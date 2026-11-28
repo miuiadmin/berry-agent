@@ -312,7 +312,7 @@ describe('工作区行全路径 + 中段截断（挖掘 44 轮件 C——codex /
 
   it('A4 middleTruncatePath 段形中截：保首尾段 + 中部 …（修前红：导出缺席）', () => {
     expect(middleTruncatePath('/Users/alice/work/very/deep/nested/berry-agent', 30)).toBe('/Users/…/berry-agent'); // 全宽 46 超帽、段形 22 容
-    expect(middleTruncatePath('~/Documents/code/berry-agent', 15)).toBe('~/…/berry-agent'); // 全宽 28 超帽、段形恰 15 临帽容（边界语料）
+    expect(middleTruncatePath('~/code/berry-agent', 15)).toBe('~/…/berry-agent'); // 全宽 28 超帽、段形恰 15 临帽容（边界语料）
   });
 
   it('A5 兜底头尾配额：不足三段 / 段形仍超宽 → 字素宽 floor/ceil 对半 + … 居中', () => {
