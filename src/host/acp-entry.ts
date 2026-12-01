@@ -33,7 +33,8 @@ import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions } from '../../plugi
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { setSessionMode, setSessionModel } from '../conversation/index.js';
 import type { SandboxMode } from '../safety/index.js';
-import type { Provider } from '../llm/index.js';
+import { parseModelSpec, type Provider } from '../llm/index.js';
+import { BaseError } from '../contracts/index.js';
 import { resolveDataDir } from '../persist/index.js';
 
 import { assembleHostStack } from './assembly.js';
@@ -152,7 +153,28 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
           .map((model) => ({ id: model.id, name: model.name })),
       modelOf: (sessionId) => stack.sessionModelOf(sessionId),
       setModelSpec: (sessionId, spec) => {
-        setSessionModel((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, spec);
+        // 设置位凭证就绪闸（07 ux-4 批注② / 04 篇模型标识解析细则同批注——
+        // 2026-11-09 ACP 接入修批，随 dev 重写面兑现）：校验序 = 会话解析 →
+        // 语法段 → 就绪闸 → 落账。
+        // - 会话解析：未开但库面在册的 id 经 manager.open 回库装载（未知 id 已由面在
+        //   触达本位前拒——03 篇设置位专门律①；setSandboxMode 腿无此前置查，不在本批射程）
+        // - 语法段：parseModelSpec 同源执法——坏形抛 LLM_MODEL_SPEC_INVALID，先于
+        //   就绪闸（坏形报语法码而非凭证码）
+        // - 就绪闸：判据 = modelCredentialStatus 单点（/model 面板、ctrl+p 循环、
+        //   /status 计数、models 块同源——env 键 ∨ 凭证绑定行命中，自定义渠道天然
+        //   走绑定行）；只认 provider 段凭证面——目录层不在此路执法（目录外 spec
+        //   凭证就绪即落账合法，fold 单源律）
+        // - 逃生口律不受涉：闸只在 ACP 客户端面——TUI 面与 BERRY_AGENT_MODEL /
+        //   settings 直达行为零改
+        const session = (stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session;
+        parseModelSpec(spec);
+        if (stack.modelCredentialStatus(spec) !== 'ready') {
+          throw new BaseError(
+            'LLM_CREDENTIAL_UNCONFIGURED',
+            `模型 ${spec} 凭证未就绪（env 键与凭证绑定行均缺席）——ACP 模型列表只含已就绪模型；先配置该渠道凭证（TUI /setup 向导或 berry credentials add <渠道> <key> --model-provider <渠道>）再切换`,
+          );
+        }
+        setSessionModel(session, spec);
       },
       setSandboxMode: (sessionId, mode) => {
         setSessionMode((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, mode);
