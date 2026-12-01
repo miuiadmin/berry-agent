@@ -17,10 +17,12 @@ import { join } from 'node:path';
 
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import { fauxProvider } from '../llm/index.js';
+import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
 import { runAcpEntry } from './acp-entry.js';
 import { runMcpEntry } from './mcp-entry.js';
 import { acpSocketPath } from './acp-share.js';
+import { HOST_MIGRATION_TAIL } from './runtime.js';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -419,6 +421,212 @@ describe('ACP 入口·多连接复用（撞锁代理形）', () => {
       input2.end();
       input.end();
       await Promise.allSettled([entry, entry2]);
+    }
+  });
+});
+
+/* ---------------- 设置位凭证就绪闸（07 ux-4 批注② / 04 模型标识解析细则同批注） ---------------- */
+
+/**
+ * 就绪闸 rig 选项。凭证就绪判据 = env 键 ∨ 凭证绑定行（modelCredentialStatus
+ * 单点）——测试走 env 键：faux-acp 由 FAUX_ACP_API_KEY 供血，faux-bare 恒零凭证
+ * （临时数据目录无绑定行）= 「目录在册但未就绪」对照位。
+ */
+interface GateRigOpts {
+  /** env 面（显式注入隔离 ambient 键——{} = 全渠道未就绪的空集态形） */
+  readonly env: Record<string, string>;
+}
+
+/** 就绪闸起手：真装配 + 握手 + 建会话，回 session/new 的 models 块 */
+async function bootGateRig(opts: GateRigOpts): Promise<{
+  input: PassThrough;
+  out: LineRig;
+  entry: Promise<number>;
+  ws: string;
+  dataDir: string;
+  sessionId: string;
+  blocks: { models: { currentModelId: string; availableModels: Array<{ modelId: string }> } };
+}> {
+  const faux = fauxProvider({ provider: 'faux-acp', models: [{ id: 'm1' }, { id: 'm2' }] });
+  const bare = fauxProvider({ provider: 'faux-bare', models: [{ id: 'x1' }] });
+  const input = new PassThrough();
+  const out = new LineRig();
+  const ws = tmpDir('acp-ws-');
+  const dataDir = tmpDir('acp-data-');
+  const entry = runAcpEntry({
+    io: { input, output: out.stream },
+    cwd: ws,
+    dataDir,
+    providers: [faux.provider, bare.provider],
+    model: 'faux-acp/m1',
+    env: opts.env,
+    version: 'test',
+  });
+  await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+  const created = await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] });
+  const blocks = created.result as {
+    sessionId: string;
+    models: { currentModelId: string; availableModels: Array<{ modelId: string }> };
+  };
+  return { input, out, entry, ws, dataDir, sessionId: blocks.sessionId, blocks };
+}
+
+/** JSON-RPC 错误腿投影（应答帧 error 位——data.code 为客户端机器判定位） */
+function errorOf(
+  frame: Record<string, unknown>,
+): { code: number; message: string; data?: { code?: string } } | undefined {
+  return frame.error as { code: number; message: string; data?: { code?: string } } | undefined;
+}
+
+/** durable 实证（probe 读库——入口收线后调用，写后刷盘已尽）：该会话的模型切线落账序列 */
+async function committedModelsOf(dataDir: string, sessionId: string): Promise<string[]> {
+  const probe = Persistence.open({
+    dbPath: resolveDatabasePathIn(dataDir),
+    dataDir,
+    migrations: HOST_MIGRATION_TAIL,
+  });
+  try {
+    const events = [...probe.loadSession(sessionId).log.events()];
+    return events
+      .filter((event) => event.type === 'session/model')
+      .map((event) => (event.data as { model: string }).model);
+  } finally {
+    await probe.close();
+  }
+}
+
+describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider 全链）', () => {
+  it('无凭证 spec 拒收：-32602 + 注册码入消息与 data.code；拒收不落账；连接存活续设就绪档', async () => {
+    const { input, out, entry, dataDir, sessionId, blocks } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      // 凭证就绪过滤宇宙第四消费位（models 块）：faux-acp 两模型在列、faux-bare
+      // 零凭证全滤除；currentModelId 不过滤照实回显
+      const ids = blocks.models.availableModels.map((row) => row.modelId);
+      expect(ids).toContain('faux-acp/m1');
+      expect(ids).toContain('faux-acp/m2');
+      expect(ids.some((id) => id.startsWith('faux-bare/'))).toBe(false);
+      expect(blocks.models.currentModelId).toBe('faux-acp/m1');
+
+      // 语法良形、渠道目录在册、凭证双缺席 → 注册码折 -32602（连接存活——非传输面坏死）
+      const rejected = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'faux-bare/x1' }));
+      expect(rejected?.code).toBe(-32602);
+      expect(rejected?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
+      expect(rejected?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+
+      // 拒收不落账：resume 读口回读 currentModelId 仍为原档（闸先于 setSessionModel）
+      const reread = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
+        models: { currentModelId: string };
+      };
+      expect(reread.models.currentModelId).toBe('faux-acp/m1');
+
+      // 连接存活证：拒收后同连接续设就绪模型——回执换档成功
+      const switched = (
+        await rpcAsk(input, out, 'session/set_config_option', {
+          sessionId,
+          configId: 'model',
+          value: 'faux-acp/m2',
+        })
+      ).result as { configOptions: Array<{ currentValue: string }> };
+      expect(switched.configOptions[0]?.currentValue).toBe('faux-acp/m2');
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+      // durable 实证：库内切线序列只有随后受理的那一笔——被拒的 faux-bare/x1 不在史
+      expect(await committedModelsOf(dataDir, sessionId)).toEqual(['faux-acp/m2']);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('空集态：全渠道未就绪 → availableModels 照实为空、currentModelId 照实', async () => {
+    const { input, entry, blocks } = await bootGateRig({ env: {} });
+    try {
+      // 空集态照实（不做兜底注入）：列表空 + 当前档仍诚实呈现（缺席于列合法）
+      expect(blocks.models.availableModels).toEqual([]);
+      expect(blocks.models.currentModelId).toBe('faux-acp/m1');
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('校验序：语法段先于就绪闸（坏形报语法码而非凭证码）', async () => {
+    const { input, out, entry, sessionId } = await bootGateRig({ env: {} });
+    try {
+      // 全渠道未就绪下送坏形 spec——报语法码而非凭证码（07 ux-4 批注②校验序）
+      const bad = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'no-slash' }));
+      expect(bad?.code).toBe(-32602);
+      expect(bad?.message).toContain('LLM_MODEL_SPEC_INVALID');
+      expect(bad?.data?.code).toBe('LLM_MODEL_SPEC_INVALID');
+      expect(bad?.message).not.toContain('LLM_CREDENTIAL_UNCONFIGURED');
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('目录层不在此路执法：provider 凭证就绪的目录外 spec 照收且落账（04 模型标识解析细则批注——ACP 设置位不查目录）', async () => {
+    const { input, out, entry, dataDir, sessionId } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      // 就绪判据只认 provider 段凭证面——模型段不在目录不构成拒收（闸不查目录；
+      // 生效面另有悬空回落栈基线的既有读侧律，不属本闸射程，此处锁「照收且落账」）
+      const accepted = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'faux-acp/ghost' }));
+      expect(accepted).toBeUndefined();
+
+      // 连接存活：续设目录内就绪档照常回执
+      const switched = (
+        await rpcAsk(input, out, 'session/set_config_option', {
+          sessionId,
+          configId: 'model',
+          value: 'faux-acp/m2',
+        })
+      ).result as { configOptions: Array<{ currentValue: string }> };
+      expect(switched.configOptions[0]?.currentValue).toBe('faux-acp/m2');
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+      // durable 实证：目录外 spec 的切线事件确实入库（照收 ≠ 吞掉）
+      expect(await committedModelsOf(dataDir, sessionId)).toEqual(['faux-acp/ghost', 'faux-acp/m2']);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('会话不存在：两形均 SESSION_NOT_FOUND 业务错档（-32000 + data.code），连接存活（03 篇设置位专门律①）', async () => {
+    const { input, out, entry } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      const viaSetModel = errorOf(
+        await rpcAsk(input, out, 'session/set_model', { sessionId: 'no-such', modelId: 'faux-acp/m2' }),
+      );
+      expect(viaSetModel?.code).toBe(-32000);
+      expect(viaSetModel?.data?.code).toBe('SESSION_NOT_FOUND');
+      const viaConfig = errorOf(
+        await rpcAsk(input, out, 'session/set_config_option', {
+          sessionId: 'no-such',
+          configId: 'model',
+          value: 'faux-acp/m2',
+        }),
+      );
+      expect(viaConfig?.code).toBe(-32000);
+      expect(viaConfig?.data?.code).toBe('SESSION_NOT_FOUND');
+
+      // 连接存活：同连接对在场会话的请求照常应答
+      const created = await rpcAsk(input, out, 'session/new', { cwd: tmpDir('acp-ws-'), mcpServers: [] });
+      expect(errorOf(created)).toBeUndefined();
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
     }
   });
 });

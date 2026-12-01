@@ -39,7 +39,7 @@ import { isAbsolute } from 'node:path';
 
 import { createSdkBackend, type SdkRequest, type SdkWireFrame } from '../../src/channels/index.js';
 import type { SdkHttpBridge } from './types.js';
-import type { AgentEvent, ApprovalDecideAnswer } from '../../src/contracts/index.js';
+import { BaseError, type AgentEvent, type ApprovalDecideAnswer } from '../../src/contracts/index.js';
 import type { SdkPromptImage } from '../../src/channels/index.js';
 import { SDK_PROTOCOL_VERSION } from '../../src/channels/index.js';
 
@@ -51,7 +51,7 @@ const ACP_KNOWN_VERSIONS: readonly number[] = [1];
 /** 服务端缺省 protocolVersion（请求值不在已知集时回本值——最新支持版） */
 const ACP_DEFAULT_VERSION = 1;
 
-/** JSON-RPC 2.0 错误码（协议错档——业务错走 -32000 + data.code 承载） */
+/** JSON-RPC 2.0 错误码（协议错档——业务错走 -32000 + data.code 承载；设置位专门律的 -32602 例外见 session/set_model 处理器注） */
 const JSONRPC_PARSE_ERROR = -32700;
 const JSONRPC_METHOD_NOT_FOUND = -32601;
 const JSONRPC_INVALID_PARAMS = -32602;
@@ -60,6 +60,16 @@ const JSONRPC_INTERNAL_ERROR = -32603;
 const JSONRPC_SERVER_ERROR = -32000;
 /** 连接未初始化（initialize 先行律的执法档） */
 const JSONRPC_NOT_INITIALIZED = -32002;
+
+/**
+ * 设置位请求侧注册码（03 篇 2026-12-01 设置位专门律②）：落账位以这两码抛出的拒收
+ * 属「modelId 值为请求侧可修正的坏参」——折 -32602 + data.code；其余注册码（服务端
+ * 故障类，如存储损坏）走业务错档 -32000 + data.code，不按坏参档报。
+ */
+const SET_MODEL_REQUEST_SIDE_CODES: ReadonlySet<string> = new Set([
+  'LLM_MODEL_SPEC_INVALID',
+  'LLM_CREDENTIAL_UNCONFIGURED',
+]);
 
 /** 文本块内容帽（tool_call_update content 单块——超长工具输出截断披露） */
 const TOOL_CONTENT_CAP_CHARS = 4096;
@@ -141,6 +151,14 @@ export interface AcpFaceOptions {
    */
   readonly modelCatalog?: () => ReadonlyArray<{ id: string; name: string }>;
   readonly modelOf?: (sessionId: string) => string;
+  /**
+   * 模型落账位（session/set_config_option·set_model 两形共脚）。**拒收契约**（03 篇
+   * 2026-12-01 设置位专门律）：请求侧可修正的拒收以 `LLM_MODEL_SPEC_INVALID` /
+   * `LLM_CREDENTIAL_UNCONFIGURED` 两码的 BaseError 抛出（07 ux-4 批注②）——面折
+   * -32602、码入消息与 data.code，连接存活续答；其余注册码折业务错档 -32000 +
+   * data.code；非注册码异常折 -32000 不带码。会话不存在由面在触达本位前拒
+   * （SESSION_NOT_FOUND 业务错档）。抛出即不落账。
+   */
   readonly setModelSpec?: (sessionId: string, spec: string) => void;
   readonly setSandboxMode?: (sessionId: string, mode: 'read-only' | 'workspace-write' | 'danger') => void;
   /** 会话幂等续接(行缺席抛——session/resume 扩展面消费) */
@@ -862,10 +880,32 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, `未知 configId：${String(configId)}(仅 model 可配)`);
           return;
         }
+        // 会话不存在（03 篇 2026-12-01 设置位专门律①）：受理层经 sessionStateOf 前置查
+        // ——业务错档，与 prompt 等既有会话动词同律，且不触落账位（落账位的会话
+        // 解析经 manager.open 回库装载，坏 id 会抛数据损坏码——码面失真）
+        if (options.bridge.sessionStateOf(sessionId) === 'missing') {
+          if (hasId) writeError(id, JSONRPC_SERVER_ERROR, `会话 ${sessionId} 不存在`, { code: 'SESSION_NOT_FOUND' });
+          return;
+        }
         try {
           options.setModelSpec?.(sessionId, value);
           if (hasId) writeResult(id, isConfigOption ? { configOptions: modelConfigOptions(sessionId) } : {});
         } catch (err) {
+          // 错误面（03 篇 2026-12-01 设置位专门律②③；抛出即不落账——落账位契约：
+          // 正常返回才算落账）：②请求侧两码折 -32602、码入消息与 data.code，连接
+          // 存活续答（专门律胜「协议错/业务错两分」通则）；③其余注册码 = 服务端
+          // 故障类，业务错档携 data.code（不按坏参档报）；非注册码异常 = 真 bug
+          // 面，业务错档不带码（不冒充协议错）
+          if (err instanceof BaseError) {
+            // 留痕先于应答分支（通知形无应答帧——拒收只在本日志可见）
+            log(`模型设置拒收（连接存活续答）：${err.code} ${err.message}`);
+            if (SET_MODEL_REQUEST_SIDE_CODES.has(err.code)) {
+              if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, `${err.code}: ${err.message}`, { code: err.code });
+            } else if (hasId) {
+              writeError(id, JSONRPC_SERVER_ERROR, `${err.code}: ${err.message}`, { code: err.code });
+            }
+            return;
+          }
           if (hasId)
             writeError(id, JSONRPC_SERVER_ERROR, `模型切换失败：${err instanceof Error ? err.message : String(err)}`);
         }

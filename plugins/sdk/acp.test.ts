@@ -14,9 +14,9 @@ import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 
 import type { SdkDurableEntry } from '../../src/channels/index.js';
-import type { AgentEvent } from '../../src/contracts/index.js';
+import { BaseError, type AgentEvent } from '../../src/contracts/index.js';
 
-import { runAcpFace, type AcpFaceHandle } from './acp.js';
+import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions } from './acp.js';
 import type { SdkHttpBridge } from './types.js';
 
 /** JSON-RPC 出站帧形（应答/通知/服务端请求三类断言面） */
@@ -88,6 +88,10 @@ interface RigOpts {
   readonly backendId?: string;
   /** 写出背压 drain 超帽注入位（缺省 5s——测试确定性缩短） */
   readonly writeDrainTimeoutMs?: number;
+  /** 聚合端契约模型轴三腿注入位（set_model / set_config_option 面测试——缺席即扩展面隐藏） */
+  readonly modelLegs?: Pick<AcpFaceOptions, 'modelCatalog' | 'modelOf' | 'setModelSpec'>;
+  /** 诊断日志捕获位（face 的 log 注入——拒收留痕断言面） */
+  readonly log?: (message: string) => void;
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -173,6 +177,8 @@ function rig(opts: RigOpts = {}) {
     serverInfo: { name: 'berry-agent', version: 'test' },
     ...(opts.backendId !== undefined ? { backendId: opts.backendId } : {}),
     ...(opts.writeDrainTimeoutMs !== undefined ? { writeDrainTimeoutMs: opts.writeDrainTimeoutMs } : {}),
+    ...(opts.modelLegs ?? {}),
+    ...(opts.log !== undefined ? { log: opts.log } : {}),
   });
 
   return {
@@ -542,6 +548,207 @@ describe('ACP 面：session/request_permission（审批双向）', () => {
     await expect(askPromise).resolves.toBe('approve');
     r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
     await p;
+  });
+});
+
+describe('ACP 面：session/set_model · set_config_option（聚合端契约模型轴——错误三档与回执形）', () => {
+  /**
+   * 模型轴在场 rig：目录三档（就绪两档 + 无凭证一档）+ 生效档回执 + 落账账本。
+   * 落账语义与宿主一致——setModelSpec 正常返回才算落账（抛出即不落账）。
+   */
+  function rigWithModelLegs(
+    setModelSpec: NonNullable<AcpFaceOptions['setModelSpec']>,
+    log?: (message: string) => void,
+  ) {
+    let current = 'ready/m1';
+    const committed: Array<{ sessionId: string; spec: string }> = [];
+    const r = rig({
+      modelLegs: {
+        modelCatalog: () => [
+          { id: 'ready/m1', name: 'M1' },
+          { id: 'ready/m2', name: 'M2' },
+          { id: 'bare/x1', name: 'X1' },
+        ],
+        modelOf: () => current,
+        setModelSpec: (sessionId, spec) => {
+          setModelSpec(sessionId, spec);
+          current = spec;
+          committed.push({ sessionId, spec });
+        },
+      },
+      ...(log !== undefined ? { log } : {}),
+    });
+    return { r, committed, currentOf: () => current };
+  }
+
+  it('注册码族折 -32602：码入消息与 data.code；拒收不落账；连接存活续答（07 ux-4 批注②设置位就绪闸的传输面）', async () => {
+    const { r, committed, currentOf } = rigWithModelLegs((_sessionId, spec) => {
+      // 宿主设置位就绪闸的同形注入：无凭证 spec 抛注册码（真闸在 host/acp-entry——
+      // 此处只锁「注册码族折 -32602、连接存活」的映射律）
+      if (spec.startsWith('bare/')) {
+        throw new BaseError('LLM_CREDENTIAL_UNCONFIGURED', `模型 ${spec} 凭证未就绪`);
+      }
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws', mcpServers: [] })).result as {
+      sessionId: string;
+    };
+
+    const rejected = await r.ask('session/set_model', { sessionId, modelId: 'bare/x1' });
+    expect(rejected.error?.code).toBe(-32602);
+    expect(rejected.error?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
+    // 码入 data.code——客户端机器判定位不靠解析 message（03 篇设置位专门律②）
+    expect(rejected.error?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+    expect(rejected.result).toBeUndefined();
+    // 拒收不落账：生效档与落账账本均未动
+    expect(currentOf()).toBe('ready/m1');
+    expect(committed).toEqual([]);
+
+    // 连接存活证：拒收后同连接续设就绪档——回执换档成功
+    const switched = await r.ask('session/set_config_option', {
+      sessionId,
+      configId: 'model',
+      value: 'ready/m2',
+    });
+    expect(switched.error).toBeUndefined();
+    const options = (switched.result as { configOptions: Array<{ id: string; currentValue: string }> }).configOptions;
+    expect(options[0]?.id).toBe('model');
+    expect(options[0]?.currentValue).toBe('ready/m2');
+    expect(committed).toEqual([{ sessionId, spec: 'ready/m2' }]);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('成功两形的回执：set_model 空应答、set_config_option 回 configOptions（currentValue 随落账换档）', async () => {
+    const seen: string[] = [];
+    const { r } = rigWithModelLegs((_sessionId, spec) => {
+      seen.push(spec);
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+
+    const viaSetModel = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    expect(viaSetModel.result).toEqual({});
+    expect(seen).toEqual(['ready/m2']);
+
+    const viaConfig = await r.ask('session/set_config_option', {
+      sessionId,
+      configId: 'model',
+      value: 'ready/m1',
+    });
+    const options = (viaConfig.result as { configOptions: Array<{ id: string; currentValue: string }> }).configOptions;
+    expect(options[0]?.currentValue).toBe('ready/m1');
+    expect(seen).toEqual(['ready/m2', 'ready/m1']);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('受理层校验先于落账：缺参 / 未知 configId = -32602；模型轴腿缺席 = -32601（不声明即不受理）', async () => {
+    const { r, committed } = rigWithModelLegs(() => {});
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    expect((await r.ask('session/set_model', { sessionId })).error?.code).toBe(-32602);
+    expect((await r.ask('session/set_config_option', { sessionId, configId: 'sandbox', value: 'x' })).error?.code).toBe(
+      -32602,
+    );
+    expect(committed).toEqual([]);
+    r.end();
+
+    const bare = rig();
+    await bare.ask('initialize', { protocolVersion: 1 });
+    expect((await bare.ask('session/set_model', { sessionId: 's-1', modelId: 'a/b' })).error?.code).toBe(-32601);
+    bare.end();
+  });
+
+  it('非注册码异常折业务错档 -32000（既有形锁——真 bug 面不冒充协议错）；抛出即不落账', async () => {
+    const { r, committed, currentOf } = rigWithModelLegs(() => {
+      throw new Error('boom');
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    expect(failed.error?.code).toBe(-32000);
+    expect(failed.error?.message).toContain('模型切换失败');
+    // 真 bug 面不携码（不冒充注册码族）
+    expect(failed.error?.data).toBeUndefined();
+    expect(committed).toEqual([]);
+    expect(currentOf()).toBe('ready/m1');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('请求侧两码之外的注册码（服务端故障类）走业务错档 -32000 + data.code（不按坏参档报——03 篇专门律③）', async () => {
+    const { r, committed } = rigWithModelLegs(() => {
+      // 落账位回库装载遇损坏存储的同形注入（存储类注册码——非 modelId 之过）
+      throw new BaseError('PERSIST_DATA_CORRUPT', '会话日志损坏');
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    expect(failed.error?.code).toBe(-32000);
+    expect(failed.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
+    expect(committed).toEqual([]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('会话不存在：两形均 SESSION_NOT_FOUND 业务错档（-32000 + data.code），落账位不被触达（03 篇设置位专门律①）', async () => {
+    const { r, committed } = rigWithModelLegs(() => {});
+    await r.ask('initialize', { protocolVersion: 1 });
+    for (const params of [
+      { sessionId: 's-nope', modelId: 'ready/m2' },
+      { sessionId: 's-nope', configId: 'model', value: 'ready/m2' },
+    ]) {
+      const method = 'modelId' in params ? 'session/set_model' : 'session/set_config_option';
+      const resp = await r.ask(method, params);
+      expect(resp.error?.code).toBe(-32000);
+      expect(resp.error?.data?.code).toBe('SESSION_NOT_FOUND');
+      expect(resp.result).toBeUndefined();
+    }
+    expect(committed).toEqual([]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('通知形（无 id）：拒收不出应答帧但留诊断日志，连接存活', async () => {
+    const logs: string[] = [];
+    const { r, committed, currentOf } = rigWithModelLegs(
+      (_sessionId, spec) => {
+        if (spec.startsWith('bare/')) {
+          throw new BaseError('LLM_CREDENTIAL_UNCONFIGURED', `模型 ${spec} 凭证未就绪`);
+        }
+      },
+      (message) => logs.push(message),
+    );
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+
+    const before = r.messages.length;
+    r.sendRaw(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/set_model',
+        params: { sessionId, modelId: 'bare/x1' },
+      })}\n`,
+    );
+    await r.tick();
+    // 无 id 的通知不应答（JSON-RPC 通知语义）；拒收留痕走诊断日志；不落账
+    expect(r.messages.length).toBe(before);
+    expect(logs.some((line) => line.includes('LLM_CREDENTIAL_UNCONFIGURED'))).toBe(true);
+    expect(committed).toEqual([]);
+    expect(currentOf()).toBe('ready/m1');
+
+    // 连接存活：后续请求照常应答
+    const switched = await r.ask('session/set_config_option', {
+      sessionId,
+      configId: 'model',
+      value: 'ready/m2',
+    });
+    expect(switched.error).toBeUndefined();
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
   });
 });
 
