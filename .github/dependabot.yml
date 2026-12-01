@@ -8,8 +8,10 @@
 #
 # 分组收拢（CI 治理批 2026-09-16，研究档 E5）：dev 依赖整组 + actions 整组
 # 一 PR 收拢降噪（逐依赖一 PR 的噪音面与「批内清不积攒」纪律冲突）；生产
-# 依赖保持单开——better-sqlite3（原生模块）/ undici（网络栈钉死面）/
-# typebox（契约校验面）等动一发即须单独过全量门禁 + 真跑腿复核，不与杂项合乘。
+# 依赖保持单开——better-sqlite3（原生模块）/ undici（网络栈钉死面）等动一发
+# 即须单独过全量门禁 + 真跑腿复核，不与杂项合乘。例外 typebox：根包与 SDK
+# 子包两处精确锁且版本须全等（tools/release.test.mjs 锁版对齐锁），分目录
+# PR 单合必红——两个 npm 入口登记全量 ignore，升级转人工两处同批（2026-12-02）。
 # 处置 SOP 见 docs/development.md「依赖更新 PR 处置」。
 version: 2
 updates:
@@ -29,6 +31,12 @@ updates:
       # 抽取器到独立词法扫描件（立题另批），拒升理由登记 docs/development.md。
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # typebox 转人工同升（2026-12-02）：根包与 packages/berry-agent-sdk 两处
+      # 精确锁、版本须全等（tools/release.test.mjs 锁版对齐锁），而巡检按目录
+      # 各开一个 PR——单合任何一个必红（#54/#57 积压实证）。两个 npm 入口同律
+      # 登记全量 ignore；升级 = 两处同批改同一版本 + 全量四门禁，新版巡检靠
+      # 人工。连坐锁：tools/release.test.mjs「锁版对齐依赖的巡检口径」。
+      - dependency-name: typebox
     groups:
       # dev 依赖整组收拢（工具链抬升一 PR 过门禁——vitest/tsx/prettier 等联动换代天然同批）
       dev-dependencies:
@@ -40,8 +48,11 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    # 与仓根入口同律：typebox 锁版对齐主包，巡检转人工同升（理由见仓根入口注）
+    ignore:
+      - dependency-name: typebox
     groups:
-      # SDK 子包 dev 依赖同样整组收拢（生产依赖 typebox 等保持单开——发布物运行时面）
+      # SDK 子包 dev 依赖同样整组收拢（其余生产依赖保持单开——发布物运行时面）
       sdk-dev-dependencies:
         patterns: ['*']
         dependency-type: development
