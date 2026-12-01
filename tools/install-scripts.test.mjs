@@ -8,9 +8,11 @@ import { expect, test } from 'vitest';
 // 背景（2026-09-20 实证归档）：npm 11.16 起对「带安装脚本的依赖」打 allow-scripts
 // 警、npm 12 起默认跳过未批准脚本。本仓公开 README 承诺 `--ignore-scripts` 安装
 // 行为完全一致，其成立前提 = 依赖树中不存在「真需要安装脚本」的包：
-// - @google/genai 的 preinstall 是字面 no-op（echo 'preinstall: no-op'）；
 // - protobufjs 的 postinstall 只打赞助横幅；
-// - better-sqlite3 为 prebuildify 形（预编译 .node 随包分发、零 install 脚本）。
+// - better-sqlite3 为 prebuildify 形（预编译 .node 随包分发、零 install 脚本）；
+// - @google/genai 自 3.x 起（pi-ai 1.7.0 传递引入）无任何安装脚本——2.x 时代的字面
+//   no-op preinstall 随大版本消失，2026-12-01 由「双向恰等」锁抓出陈旧白名单项后
+//   移出（收紧方向：承诺面更小，不是放宽）。
 // 若未来依赖树混入需现场编译/下载的原生件，此锁必红——届时要么修订 README 承诺，
 // 要么换依赖，不是简单放宽白名单了事。
 //
@@ -20,10 +22,7 @@ import { expect, test } from 'vitest';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 /** 已审定的「带安装脚本但属 no-op」prod 树包（跳过零功能差——出处见头注）。 */
-const NO_OP_SCRIPTED_PROD_PACKAGES = [
-  'node_modules/@google/genai', // preinstall: echo 'preinstall: no-op'
-  'node_modules/protobufjs', // postinstall: 赞助横幅打印（node scripts/postinstall）
-];
+const NO_OP_SCRIPTED_PROD_PACKAGES = ['node_modules/protobufjs']; // postinstall: 赞助横幅打印（node scripts/postinstall）
 
 function readJson(rel) {
   return JSON.parse(readFileSync(path.join(repoRoot, rel), 'utf8'));

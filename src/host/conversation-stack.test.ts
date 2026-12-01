@@ -7,7 +7,8 @@
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessageEventStream,
@@ -56,6 +57,7 @@ import {
   lastUsageFactOf,
   LLM_IDLE_TIMEOUT_MS_ENV,
   providerApiKeyEnvNames,
+  providerApiKeyEnvSpecialIds,
   resolveLlmIdleTimeoutMs,
   resolveRunLaneCapacity,
   resolveSessionStallTimeoutMs,
@@ -2614,13 +2616,12 @@ describe('streamFn 凭证现取 wrapper（B3 联动批——裁决三供血面 +
     expect(providerApiKeyEnvNames('github-copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
   });
 
-  it('PROVIDER_API_KEY_ENV_SPECIALS 镜像对拍锁：与 pi-ai 1.0.4 env-api-keys 特例集逐键恒等（修前红=sweep22 P1——死键/错拼/漏特例俱红）', () => {
-    // pi-ai 1.0.4 dist/env-api-keys.js getApiKeyEnvVars 的「偏离一般律」特例集
-    // 钉定快照。该映射不在包 exports（不可 import——ProviderAuth 也不暴露
-    // env 键名，live 对拍不可达），故以快照锁钉形（recovery.ts QUOTA_TEXT_PATTERN
-    // 镜像同律先例）。**pi-ai 升级必重推导**：读上游 envMap + github-copilot/
-    // anthropic 两前置特判，凡与一般律（kebab→snake 大写 + _API_KEY）外推
-    // 不同者即特例，同步本快照与镜像表。
+  it('PROVIDER_API_KEY_ENV_SPECIALS 镜像对拍锁：与 pi-ai env-api-keys 特例集逐键恒等（钉定快照——pi-ai 1.7.0 实读）', () => {
+    // pi-ai dist/env-api-keys.js getApiKeyEnvVars 的「偏离一般律」特例集钉定
+    // 快照。该映射不在包 exports（不可 import——ProviderAuth 也不暴露 env 键名，
+    // live 对拍不可达），故以快照锁钉形（recovery.ts QUOTA_TEXT_PATTERN 镜像同律
+    // 先例）。快照之外另有下方「上游实读」动态锁——升级后上游增删即红；人工
+    // 重读仍可照旧法：读上游 envMap + github-copilot/anthropic 两前置特判。
     const pinned: Readonly<Record<string, readonly string[]>> = {
       'github-copilot': ['COPILOT_GITHUB_TOKEN'],
       anthropic: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'],
@@ -2637,7 +2638,12 @@ describe('streamFn 凭证现取 wrapper（B3 联动批——裁决三供血面 +
       // 上游键名拼写即 CLOUDFLARE（含 L）——镜像曾误写 CLOUDFARE（sweep22 勘正）
       'cloudflare-workers-ai': ['CLOUDFLARE_API_KEY'],
       'cloudflare-ai-gateway': ['CLOUDFLARE_API_KEY'],
-      'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_API_KEY'],
+      // pi-ai 1.7.0：qwen-token-plan 族按计划分键（每计划键在前、两计划旧共享的区域键
+      // 兜底在后）——镜像此前只钉了 individual 的旧共享键
+      'qwen-token-plan': ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+      'qwen-token-plan-cn': ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
+      'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+      'qwen-token-plan-individual-cn': ['QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
     };
     for (const [provider, envNames] of Object.entries(pinned)) {
       expect(providerApiKeyEnvNames(provider), `特例 ${provider} 键面漂移`).toEqual(envNames);
@@ -2645,6 +2651,65 @@ describe('streamFn 凭证现取 wrapper（B3 联动批——裁决三供血面 +
     // 死键锚：上游已更名的旧 id 必须落回一般律外推——特例表若残留死键
     // （pi-ai 1.0.3 起 builtinProviders 已无此 id）则 env 判定永远漏判
     expect(providerApiKeyEnvNames('azure-openai-responses')).toEqual(['AZURE_OPENAI_RESPONSES_API_KEY']);
+  });
+
+  it('PROVIDER_API_KEY_ENV_SPECIALS 镜像动态对拍锁：实读 pi-ai env-api-keys.js——envMap 逐 provider 键面恒等、前置特判两键恒等、特例表零死键（升级后上游增删即红）', () => {
+    // 上游真身 = dist/env-api-keys.js getApiKeyEnvVars：函数前段的 github-copilot /
+    // anthropic 两前置特判 + 其后的 envMap 对象字面量（不在包 exports——只能读源码
+    // 文本）。经已导出子路径反推 dist 根
+    const dist = dirname(dirname(fileURLToPath(new URL(import.meta.resolve('@earendil-works/pi-ai/providers/all')))));
+    const source = readFileSync(join(dist, 'env-api-keys.js'), 'utf8');
+    const start = source.indexOf('const envMap = {');
+    expect(start, '上游 env-api-keys.js 里找不到 envMap 字面量——上游结构变了，人工重读').toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf('};', start));
+    const entryLine = /^\s*(?:"([^"]+)"|([A-Za-z_$][\w$]*)):\s*(?:"([^"]+)"|\[([^\]]*)\]),?\s*$/gm;
+    const upstream = new Map<string, readonly string[]>();
+    for (const m of body.matchAll(entryLine)) {
+      const provider = m[1] ?? m[2] ?? '';
+      upstream.set(
+        provider,
+        m[3] !== undefined ? [m[3]] : (m[4] ?? '').split(',').map((s) => s.trim().replaceAll('"', '')),
+      );
+    }
+    expect(upstream.size, '上游 envMap 条目数').toBeGreaterThanOrEqual(30);
+    // 结构防漂移：剔掉整行注释与已取条目行后，余文不得再见任何引号/反引号——上游
+    // 条目改用拼接串或模板串时逐行正则会静默漏取，此处响亮红（人工重读）
+    const leftover = body.replace(/^\s*\/\/.*$/gm, '').replace(entryLine, '');
+    expect(/['"`]/.test(leftover), '上游 envMap 条目出现非整行字符串字面量形——人工重读').toBe(false);
+    // 逐 provider 恒等：一般律外推与特例表都必须与上游一致（多键族的序也在内）
+    for (const [provider, envNames] of upstream) {
+      expect(providerApiKeyEnvNames(provider), `provider ${provider} 的 env 键面漂移`).toEqual([...envNames]);
+    }
+    // 前置特判支数钉定：getApiKeyEnvVars 函数头到 envMap 之间恰两支（github-copilot /
+    // anthropic）——上游若新增第三支硬编码键面，envMap 对照看不见它，此处红
+    const fnHead = source.indexOf('function getApiKeyEnvVars(');
+    expect(fnHead, '上游 getApiKeyEnvVars 函数头找不到——人工重读').toBeGreaterThan(-1);
+    expect(fnHead).toBeLessThan(start);
+    const precheckProviders = [...source.slice(fnHead, start).matchAll(/if \(provider === "([^"]+)"\)/g)].map(
+      (m) => m[1]!,
+    );
+    expect(precheckProviders, '上游前置特判支数/对象变了').toEqual(['github-copilot', 'anthropic']);
+    // 前置特判两键（不在 envMap 里）照源码逐字对：anthropic 的三个 env 常量按上游
+    // return 语句里的出现序；github-copilot 的单键字面量
+    const constValue = new Map<string, string>();
+    for (const m of source.matchAll(/^export const ([A-Z_]+_ENV) = "([^"]+)";$/gm)) {
+      constValue.set(m[1]!, m[2]!);
+    }
+    const anthropicReturn = source.match(/return \[([A-Z_]+_ENV(?:, [A-Z_]+_ENV)*)\];/);
+    expect(anthropicReturn, '上游 anthropic 前置特判的 return 形变了——人工重读').not.toBeNull();
+    const anthropicExpected = (anthropicReturn![1] ?? '').split(', ').map((name) => {
+      expect(constValue.has(name), `上游 env 常量 ${name} 找不到定义`).toBe(true);
+      return constValue.get(name)!;
+    });
+    expect(providerApiKeyEnvNames('anthropic')).toEqual(anthropicExpected);
+    const copilotReturn = source.match(/return \["([A-Z_]+)"\];/);
+    expect(copilotReturn, '上游 github-copilot 前置特判的 return 形变了——人工重读').not.toBeNull();
+    expect(providerApiKeyEnvNames('github-copilot')).toEqual([copilotReturn![1]!]);
+    // 死键锚：特例表里的 id 必须仍是上游认识的 provider（上述两前置特判之外均在 envMap）
+    const hardcoded = new Set(['github-copilot', 'anthropic']);
+    for (const id of providerApiKeyEnvSpecialIds()) {
+      expect(hardcoded.has(id) || upstream.has(id), `特例表死键：${id}`).toBe(true);
+    }
   });
 
   it('modelCredentialStatus（ob-2 检测腿）：供血判据纯读投影——裸栈/env/绑定行/遮蔽位四态现算', async () => {

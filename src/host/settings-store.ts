@@ -64,6 +64,7 @@ import {
 import {
   CUSTOM_PROVIDER_PROTOCOLS,
   customCompatProblem,
+  customCompatInertKeys,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsProblem,
@@ -362,6 +363,20 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
         const reason = customProviderEntryProblem(raw, CUSTOM_PROVIDER_PROTOCOLS);
         if (reason === undefined) {
           defs[id] = raw as CustomProviderDef;
+          // 在册不生效键告知面（04 §9 ⑥ 2026-12-01 随扩注）：请求级 sessionId 依赖
+          // 的 compat 键在本宿主声明不生效（流路不传 sessionId）——受理照旧、键保留
+          // 不动，warn 点名（诚实律的告知面而非拒收面；判据单源 = llm 域
+          // customCompatInertKeys，本面不自查键名）。只走显式接警示面的读路径
+          // （装配层 boot / 向导）——写侧重校验经 writeHostSettings 复用本函数且走
+          // 缺省 stderr 汇，逐次模型切换/预设写入都重读一遍，点名在那里只是刷屏
+          if (options.warn !== undefined) {
+            const inert = customCompatInertKeys(raw as CustomProviderDef);
+            if (inert.length > 0) {
+              warn(
+                `配置键 customProviders.${id} 的 compat 键 ${inert.join('、')} 在当前宿主不生效（效果取决于请求级 sessionId，本宿主流路不传）——键保留不动`,
+              );
+            }
+          }
         } else {
           warn(`配置键 customProviders.${id} 坏形（${reason}）——丢该条`);
         }

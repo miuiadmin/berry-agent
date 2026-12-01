@@ -4,6 +4,9 @@
  * 判定序五步逐条钉死：①errorCode 码优先 ②overflow ③quota 文案族
  * ④transient 正则 ⑤保守 non-retryable。retryAssistantCall 语义三例。
  */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { AssistantMessage } from '../contracts/index.js';
 import {
@@ -13,9 +16,27 @@ import {
   isContextOverflow,
   isRecoverableLength,
   retryAssistantCall,
+  QUOTA_TEXT_PATTERN,
 } from './recovery.js';
 
 /* ---------------- 测试基建 ---------------- */
+
+/**
+ * 上游 NON_RETRYABLE 条目 → 能命中该条目的入桶样例文案。纯字面条目样例即自身；
+ * 正则源形条目（如智谱 `"code"\s*:\s*"?1308(?![0-9])`）按已知记号代换造样——
+ * 遇到未见识的正则记号即抛（人工对拍，不静默跳过）。
+ */
+function sampleOfUpstreamEntry(entry: string): string {
+  if (!/\\s|\(\?/.test(entry)) return entry;
+  const sample = entry
+    .replace(/\(\?!\[[^\]]*\]\)/g, '')
+    .replace(/\\s\*?/g, '')
+    .replace(/"\?/g, '"');
+  if (!new RegExp(entry, 'i').test(sample)) {
+    throw new Error(`上游正则条目无法自动造样（出现未见识记号）——人工对拍: ${entry}`);
+  }
+  return sample;
+}
 
 /** 零用量 */
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
@@ -73,25 +94,82 @@ describe('classifyError 判定序（04 §3.5 单源表）', () => {
     }
   });
 
-  it('③ QUOTA_TEXT_PATTERN 镜像对拍锁：pi-ai 1.0.4 NON_RETRYABLE 词表配额族逐词入桶（修前红=sweep22 quota-word-2——subscription_sharing 漏词实证）', () => {
-    // pi-ai 1.0.4 dist/utils/retry.js NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN
-    // 九词钉定快照（该正则模块内私有不导出——QUOTA_TEXT_PATTERN 镜像同源自写，
-    // env 键名镜像对拍锁同律）。pi-ai 升级必重读上游词表同步本快照与镜像
-    // 正则；本仓前缀形（GoUsageLimit 吸收 GoUsageLimitError 等）覆盖等价。
-    const pinnedQuotaWords = [
-      'GoUsageLimitError',
-      'FreeUsageLimitError',
-      'Monthly usage limit reached',
-      'available balance',
-      'insufficient_quota',
-      'out of budget',
-      'quota exceeded',
-      'billing',
-      // 1.0.x 新增：Sign in with ChatGPT 订阅共享限额（小时级重置非秒级）
-      'subscription_sharing_usage_limit_exceeded',
+  it('③ QUOTA_TEXT_PATTERN 镜像对拍锁：pi-ai NON_RETRYABLE 词表配额族逐词入桶（钉定快照 11 条——pi-ai 1.7.0 实读）', () => {
+    // pi-ai dist/utils/retry.js NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN 的钉定
+    // 快照（该正则模块内私有不导出——QUOTA_TEXT_PATTERN 镜像同源自写，env 键名
+    // 镜像对拍锁同律）。静态快照之外另有下方「上游实读」动态锁——升级后上游词表
+    // 有增删即红，不再只靠人工重读。本仓前缀形（GoUsageLimit 吸收
+    // GoUsageLimitError 等）覆盖等价。
+    const pinnedQuotaSamples: Array<[string, string]> = [
+      // [上游条目, 入桶样例文案]——纯字面条目的样例即条目本身
+      ['GoUsageLimitError', 'GoUsageLimitError'],
+      ['FreeUsageLimitError', 'FreeUsageLimitError'],
+      ['Monthly usage limit reached', 'Monthly usage limit reached'],
+      ['available balance', 'available balance'],
+      ['insufficient_quota', 'insufficient_quota'],
+      ['out of budget', 'out of budget'],
+      ['quota exceeded', 'quota exceeded'],
+      ['billing', 'billing'],
+      // 1.0.x：Sign in with ChatGPT 订阅共享限额（小时级重置非秒级）
+      ['subscription_sharing_usage_limit_exceeded', 'subscription_sharing_usage_limit_exceeded'],
+      // 1.7.0 新增两条件：ChatGPT Business 工作区级用量上限（仅管理员可提额）
+      [
+        'subscription_sharing_workplace_individual_usage_limit_exceeded',
+        'subscription_sharing_workplace_individual_usage_limit_exceeded',
+      ],
+      // 1.7.0 新增：智谱/Z.ai 用量上限错误码 1308（HTTP 429 形——上游由可重试改判不可重试）
+      ['"code"\\s*:\\s*"?1308(?![0-9])', '{"error":{"code":1308,"message":"该套餐用量已达上限"}}'],
     ];
-    for (const word of pinnedQuotaWords) {
-      expect(classifyError(messageOf({ errorMessage: word })), `上游配额词入桶: ${word}`).toBe('quota');
+    for (const [entry, sample] of pinnedQuotaSamples) {
+      expect(classifyError(messageOf({ errorMessage: sample })), `上游配额词入桶: ${entry}`).toBe('quota');
+    }
+  });
+
+  it('③ QUOTA_TEXT_PATTERN 镜像动态对拍锁：实读 pi-ai utils/retry.js 的 NON_RETRYABLE 条目——双向逐条对拍（升级后上游增删即红）', () => {
+    // 上游真身 = dist/utils/retry.js 的 NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN 数组
+    // 字面量（模块私有不导出——只能读源码文本）。经已导出子路径反推 dist 根
+    const dist = dirname(dirname(fileURLToPath(new URL(import.meta.resolve('@earendil-works/pi-ai/providers/all')))));
+    const source = readFileSync(join(dist, 'utils', 'retry.js'), 'utf8');
+    const start = source.indexOf('NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([');
+    expect(start, '上游 retry.js 里找不到 NON_RETRYABLE 数组字面量——上游结构变了，人工重读').toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf(']);', start));
+    // 逐行取字符串字面量条目（注释行不入）：双引号条目按 JSON 规则解转义，
+    // 单引号条目（正则源形——如智谱 1308）按 JS 字符串规则解转义
+    const entryLine = /^\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'),?\s*$/gm;
+    const entries = [...body.matchAll(entryLine)].map((m) =>
+      m[1] !== undefined ? (JSON.parse(`"${m[1]}"`) as string) : (m[2] ?? '').replace(/\\(['\\])/g, '$1'),
+    );
+    expect(entries.length, '上游 NON_RETRYABLE 条目数').toBeGreaterThanOrEqual(11);
+    // 结构防漂移：剔掉整行注释与已取条目行后，余文不得再见任何引号/反引号——上游改用
+    // 拼接串或模板串时逐行正则会静默漏取，此处响亮红（人工重读）
+    const leftover = body.replace(/^\s*\/\/.*$/gm, '').replace(entryLine, '');
+    expect(/['"`]/.test(leftover), '上游 NON_RETRYABLE 条目出现非整行字符串字面量形——人工重读').toBe(false);
+    // 前缀等价：本仓备选是上游字面量的前缀即视为覆盖（GoUsageLimit 吸收 GoUsageLimitError）；
+    // 正则源形条目须逐字相同
+    const isRegexSource = (text: string): boolean => /\\s|\(\?/.test(text);
+    const equivalent = (alt: string, entry: string): boolean =>
+      isRegexSource(alt) || isRegexSource(entry) ? alt === entry : alt.startsWith(entry) || entry.startsWith(alt);
+    const alternatives = QUOTA_TEXT_PATTERN.source.replace(/^\(/, '').replace(/\)$/, '').split('|');
+    // 上游 → 本镜像：每条上游条目都须被某备选覆盖
+    for (const entry of entries) {
+      expect(
+        alternatives.some((alt) => equivalent(alt, entry)),
+        `上游条目未被本镜像覆盖: ${entry}`,
+      ).toBe(true);
+    }
+    // 本镜像 → 上游：每个备选都须仍被上游承认——上游删词而本镜像留着，会把上游已
+    // 改判可重试的文案继续归 quota（重试治不了的诊断语义失真）
+    for (const alt of alternatives) {
+      expect(
+        entries.some((entry) => equivalent(alt, entry)),
+        `本镜像备选已不在上游词表: ${alt}`,
+      ).toBe(true);
+    }
+    for (const entry of entries) {
+      const sample = sampleOfUpstreamEntry(entry);
+      // 样例自检：样例须真被上游条目命中（正则形条目自动造样的防漂移位）
+      expect(new RegExp(entry, 'i').test(sample), `样例不命中上游条目: ${entry}`).toBe(true);
+      expect(classifyError(messageOf({ errorMessage: sample })), `上游条目须入 quota 桶: ${entry}`).toBe('quota');
     }
   });
 

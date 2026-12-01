@@ -68,13 +68,17 @@ export function isRetryableAssistantError(message: AssistantMessage): boolean {
 
 /**
  * 配额耗尽文案子集（pi-ai retry.ts NON_RETRYABLE 正则的配额族词表——
- * 该正则模块内私有不导出，此处同款自写；对拍锁见 recovery.test.ts 九词
- * 钉定快照，pi-ai 升级必随重读）。
+ * 该正则模块内私有不导出，此处同款自写；对拍锁见 recovery.test.ts：钉定
+ * 快照 + 实读上游源码的动态锁，pi-ai 升级后上游词表有增删即红）。
+ * 2026-12-01 随 pi-ai 1.7.0 重推导 +2 条：ChatGPT Business 工作区级用量上限、
+ * 智谱/Z.ai 错误码 1308 用量上限（上游由「429 可重试」改判不可重试——此前
+ * 本仓随 429 归 transient 会白重试，hours 级重置的限额重试治不了）。
  * quota 桶与 generic non-retryable 的分流：配额类失败要明示「重试治不了」
  * 的诊断语义（04 §3.5 桶③），不是重试判定差异——两者都不进 auto-retry。
+ * 文件级导出（不进 llm 公开面）：镜像动态对拍锁要读正则源逐条目对上游。
  */
-const QUOTA_TEXT_PATTERN =
-  /(GoUsageLimit|FreeUsageLimit|Monthly usage limit|available balance|insufficient_quota|out of budget|quota exceeded|billing|subscription_sharing_usage_limit_exceeded)/i;
+export const QUOTA_TEXT_PATTERN =
+  /(GoUsageLimit|FreeUsageLimit|Monthly usage limit|available balance|insufficient_quota|out of budget|quota exceeded|billing|subscription_sharing_usage_limit_exceeded|subscription_sharing_workplace_individual_usage_limit_exceeded|"code"\s*:\s*"?1308(?![0-9]))/i;
 
 /** 错误文案的取值面：errorMessage 优先，退而 content 首文本块（与 pi-ai 判定面同源） */
 function errorText(message: AssistantMessage): string {

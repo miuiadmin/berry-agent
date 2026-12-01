@@ -93,10 +93,15 @@ export type ResolveCustomProviderKey = () => string | undefined;
 // —— pi-8 批判据单源（04 §9 ⑥ pi-8 批注；读侧 settings-store 消费，pi-ai 知识不出 llm 域） ——
 
 /**
- * anthropic-messages 腿 compat 白名单+值域表（12 键——pi-ai
+ * anthropic-messages 腿 compat 白名单+值域表（13 键——pi-ai
  * AnthropicMessagesCompat 全键；排除 allowedFallbackModels〔服务端 fallback
  * 高级面 v1 不开〕）。值域形：'boolean'＝布尔开关 / readonly string[]＝枚举值集
  * （anthropic 腿 sessionAffinityFormat 单值 'openrouter'）。
+ * 2026-12-01 随 pi-ai 1.7.0 +1 键 supportsMessageThreads（04 §9 ⑥ 同日随扩注——
+ * Anthropic message threads 开关）。该键与既有 sessionAffinity 两键同依赖请求级
+ * sessionId，而宿主流路不向 pi-ai 传 sessionId——故在本宿主仅在册、声明不生效
+ * （白名单 = pi-ai compat 全键 − 明示排除键，不按键的在本宿主是否生效取舍；
+ * 诚实律落在读侧 warn 告知面——customCompatInertKeys）。
  */
 const ANTHROPIC_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | readonly string[]>> = {
   supportsEagerToolInputStreaming: 'boolean',
@@ -111,14 +116,20 @@ const ANTHROPIC_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | readonly stri
   supportsMidConvoEffort: 'boolean',
   supportsMidConvoSystemMessages: 'boolean',
   supportsMidConvoToolChanges: 'boolean',
+  supportsMessageThreads: 'boolean',
 };
 
 /**
- * openai-completions 腿 compat 白名单+值域表（23 标量键——pi-ai
+ * openai-completions 腿 compat 白名单+值域表（26 标量键——pi-ai
  * OpenAICompletionsCompat 标量子集；排除四嵌套键 chatTemplateKwargs/
  * chatTemplateArgs/openRouterRouting/vercelGatewayRouting〔Record/嵌套结构键
  * v1 不开〕）。openai 腿缺省非静态（pi-ai detectCompat 按 baseUrl 探测打底、
  * 用户键逐键 ?? 覆盖）——同一份声明在不同 baseUrl 下实际行为不同。
+ * 2026-12-01 随 pi-ai 1.7.0 +3 键（04 §9 ⑥ 同日随扩注）：requiresNonNullAssistantContent
+ * （仅工具调用的 assistant 消息 content 须空串非 null）/ requiresToolsWithToolHistory
+ * （pi-ai 自 1.5.1 起无工具时不发 `"tools": []`——要求历史含工具调用即必带 tools 的
+ * 旧代理须置 true）/ promptCacheKeyMode（prompt_cache_key 发送策略三值；键值取自
+ * 请求级 sessionId——本宿主不传，故同 sessionAffinity 两键仅在册、声明不生效）。
  */
 const OPENAI_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | 'number' | readonly string[]>> = {
   supportsStore: 'boolean',
@@ -129,6 +140,8 @@ const OPENAI_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | 'number' | reado
   maxTokensField: ['max_completion_tokens', 'max_tokens'],
   requiresToolResultName: 'boolean',
   requiresAssistantAfterToolResult: 'boolean',
+  requiresNonNullAssistantContent: 'boolean',
+  requiresToolsWithToolHistory: 'boolean',
   requiresThinkingAsText: 'boolean',
   requiresReasoningContentOnAssistantMessages: 'boolean',
   thinkingFormat: [
@@ -154,6 +167,7 @@ const OPENAI_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | 'number' | reado
   cacheControlFormat: ['anthropic'],
   sendSessionAffinityHeaders: 'boolean',
   sessionAffinityFormat: ['openai', 'openai-nosession', 'openrouter'],
+  promptCacheKeyMode: ['auto', 'enabled', 'disabled'],
   supportsLongCacheRetention: 'boolean',
   vllmPriority: 'number',
 };
@@ -165,7 +179,8 @@ const OPENAI_COMPAT_SCHEMA: Readonly<Record<string, 'boolean' | 'number' | reado
  * chat_template_args〕+ 预算帽动态 3〔thinkingTokenBudgetField 三值枚举——
  * samplingParams 通道注入即预算护栏旁路，恒拒〕）。samplingParams 尾段
  * Object.assign 在 buildParams 最后（覆盖一切具名请求字段）——黑名单是
- * 护栏面/组装面的防旁路执法集；升级 pi-ai 时以 adapter 赋位位全集重测绘随迁。
+ * 护栏面/组装面的防旁路执法集；升级 pi-ai 时以 adapter 赋位位全集重测绘随迁
+ * （2026-12-01 pi-ai 1.7.0 重测绘：赋位位全集与 1.1.0 一致，无新增）。
  */
 const SAMPLING_PARAM_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   'model',
@@ -233,6 +248,48 @@ export function customCompatProblem(protocol: CustomProviderProtocol, raw: unkno
     return `${additionsKey} 需与 supportsMidConvoSystemMessages 同时开启（单独开启不生效）`;
   }
   return undefined;
+}
+
+/**
+ * compat 白名单键面读面（防漂移锁的对照位——本表白名单全集，协议分家）。
+ */
+export function customCompatKeys(protocol: CustomProviderProtocol): readonly string[] {
+  return Object.keys(protocol === 'anthropic-messages' ? ANTHROPIC_COMPAT_SCHEMA : OPENAI_COMPAT_SCHEMA);
+}
+
+/**
+ * compat 值域读面（防漂移锁的对照位——'boolean' | 'number' | 枚举值集；
+ * 白名单外的键回 undefined）。
+ */
+export function customCompatDomain(
+  protocol: CustomProviderProtocol,
+  key: string,
+): 'boolean' | 'number' | readonly string[] | undefined {
+  return (protocol === 'anthropic-messages' ? ANTHROPIC_COMPAT_SCHEMA : OPENAI_COMPAT_SCHEMA)[key];
+}
+
+/**
+ * 请求级 sessionId 依赖键（两腿并集）：效果取决于宿主是否向 pi-ai 传请求级
+ * sessionId（message threads / session-affinity 头 / prompt_cache_key 的键值都
+ * 取自它）——本宿主流路不传，故这些键在册受理、声明不生效（04 §9 ⑥ 2026-12-01
+ * 随扩注：与「静默 no-op 键诚实律拒之」不冲突——诚实律执法联动键单开与读侧
+ * 坏值；本族键无伴键可齐开，拒之破坏「白名单 = pi-ai compat 全键 − 明示排除
+ * 键」的对照口径。诚实律落在告知面：读侧 warn 点名，键保留不动）。
+ */
+const SESSION_ID_DEPENDENT_COMPAT_KEYS: ReadonlySet<string> = new Set([
+  'sendSessionAffinityHeaders',
+  'sessionAffinityFormat',
+  'supportsMessageThreads',
+  'promptCacheKeyMode',
+]);
+
+/**
+ * 渠道声明的 compat 键里在本宿主不生效的那些（读侧 warn 的点名面——判据单源
+ * 在此，host 侧不自查键名；未声明 compat = 空数组）。
+ */
+export function customCompatInertKeys(def: Pick<CustomProviderDef, 'compat'>): readonly string[] {
+  if (def.compat === undefined) return [];
+  return Object.keys(def.compat).filter((key) => SESSION_ID_DEPENDENT_COMPAT_KEYS.has(key));
 }
 
 /**

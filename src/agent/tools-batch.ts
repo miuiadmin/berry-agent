@@ -56,6 +56,21 @@ function buildResult(call: AgentToolCall, content: string, isError: boolean, det
   };
 }
 
+/** 坏形实参诊断回显帽（字符）——留头部足够模型定位坏形，超帽截断并注明原长 */
+const ARGUMENTS_ERROR_ECHO_CAP = 2_000;
+
+/**
+ * 坏形实参诊断回显截断：上游 argumentsError 含模型原文（可能是一整段截断的大
+ * JSON）。本腿在管道之前拒、不经管道的输出守卫——回执长度在此自设帽，防一条
+ * 坏形调用把超大原文灌回模型上下文。入参须是**已消毒**文本（先消毒后截断——
+ * 注明的是消毒后长度）。
+ */
+function clipArgumentsError(text: string): string {
+  return text.length > ARGUMENTS_ERROR_ECHO_CAP
+    ? `${text.slice(0, ARGUMENTS_ERROR_ECHO_CAP)}…（诊断共 ${text.length} 字符，已截断）`
+    : text;
+}
+
 /**
  * 执行单条工具调用（含 beforeToolCall 守门、执行体替换、迟到进度丢弃、
  * execute 抛错包装、afterToolCall 字段级整体替换）。
@@ -71,6 +86,23 @@ async function executeOne(
   // 工具不在场：结果数据面直接回错（工具清单在 run 内静态——不可达名即配置漂移）
   if (!tool) {
     const message = buildResult(call, `工具 ${call.name} 不在本 run 工具集（配置漂移——清单与调用不同源）`, true);
+    emit({ type: 'tool_execution_end', toolCallId: call.id, result: { content: message.content, isError: true } });
+    return { message, terminate: false };
+  }
+  // 模型侧坏形实参（04 §7 schema 段的模型侧前腿——pi-ai ≥1.3.0）：模型实参终态文本
+  // 不是合法 JSON 对象时上游给 arguments={} + argumentsError。空参数对全可选参数的
+  // 工具能过 typebox 校验——不拦就会带着空参数静默执行、丢掉上游诊断。进守门之前
+  // 即拒（坏形不触审批/钩子——与 schema 段「不合法不进守门」同律），isError 回执
+  // 同码 TOOL_INVALID_ARGS 并携上游诊断（模型拿到的可纠正错误回执；模型原文经
+  // buildResult 扼点消毒）
+  if (call.argumentsError !== undefined) {
+    // 先消毒后截断：脱敏模式是引号配对形——先截断会把跨在帽上的密钥结尾引号切掉，
+    // 剩下的密钥头部就裸泄（buildResult 里的二次消毒幂等，但那时引号已经没了）
+    const message = buildResult(
+      call,
+      `[TOOL_INVALID_ARGS] 工具 ${call.name} 参数校验失败：模型侧工具调用参数不是完整的 JSON 对象——${clipArgumentsError(redactSensitiveText(call.argumentsError))}`,
+      true,
+    );
     emit({ type: 'tool_execution_end', toolCallId: call.id, result: { content: message.content, isError: true } });
     return { message, terminate: false };
   }

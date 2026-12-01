@@ -769,7 +769,7 @@
       "since": "1.0",
       "desc": "工具调用块（仅 assistant 内联；arguments 已是解析后的对象）",
       "kind": "interface",
-      "sig": "1889ece095f0a5cf"
+      "sig": "82caadae3b11902f"
     },
     {
       "symbol": "ToolContext",
