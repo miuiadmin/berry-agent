@@ -86,7 +86,7 @@ npm ci && npm test
 
 ## 依赖更新 PR 处置（Dependabot）
 
-Dependabot 周检自动开更新 PR（`.github/dependabot.yml`——dev 依赖与 actions 引用整组收拢，生产依赖单开）。处置纪律：
+Dependabot 周检自动开更新 PR（`.github/dependabot.yml`——dev 依赖与 actions 引用整组收拢，生产依赖单开，`typebox` 人工同升）。处置纪律：
 
 - **minor/patch 组 PR**：门禁绿即合并——批内清不积攒（与人工 PR 同一提交纪律：完成即处置）；
 - **major 升级 SOP**（无论组内单开）：
@@ -96,6 +96,8 @@ Dependabot 周检自动开更新 PR（`.github/dependabot.yml`——dev 依赖�
   4. 有破坏面的（API 改形、配置换代）在 PR 里写迁移说明再合，不在门禁绿后闷头合；
 - **拒升登记**（`dependabot.yml` ignore 规则——解除须先清其依赖因）：
   - `typescript` 大版本（2026-10-08）：TS 7 起转 Go 原生实现线、无 JS 编译器 API，`tools/extract-api-surface.mjs` 的 `ts.createScanner` 依赖面随之消解——重启须先迁移抽取器到独立词法扫描件（立题另批）；
+- **人工同升登记**（同 `dependabot.yml` ignore 规则；解除须先撤对应静态锁）：
+  - `typebox` 全版本（2026-12-02）：根包与 `packages/berry-agent-sdk` 两处精确锁、版本须全等（`tools/release.test.mjs` 锁版对齐锁），而 Dependabot 按目录各开一个 PR、单合任何一个必红——升级一律人工：两处同批改到同一版本、过全量四门禁。登记后周检不再有版本更新 PR，新版本靠人工巡检（`npm view typebox version`）；只挡版本更新——安全更新 PR 与安全告警不受 ignore 影响；ignore 规则本身由 `tools/release.test.mjs` 的「锁版对齐依赖的巡检口径」锁看住；
 - **积压巡检**：每周清点一次 Dependabot PR 队列——超两周未处置的升级呈维护者拍优先级（积压本身是信号：要么分组没圈住噪音面，要么升级链条有未解依赖冲突）。
 
 ## 模块拓扑（DAG 律）

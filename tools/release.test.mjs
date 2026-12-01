@@ -802,6 +802,32 @@ describe('双包发布道（PACKAGES 描述符 + SDK 差分面）', () => {
     // 全等一断言：双包版本对齐——漂移在此红（对齐即锁，不锚具体号）
     expect(sdkTypebox).toBe(mainTypebox);
   });
+
+  // 锁版对齐律的巡检口径（2026-12-02 typebox 同升批收尾）：上一锁要求根包与
+  // SDK 包两处 typebox 全等，而 dependabot 按目录各开一个 PR——单合任何一个
+  // 都过不了上一锁，周检重开即红（2026-12-01 积压两 PR 实证）。故锁版对齐的
+  // 依赖须在 dependabot 两个 npm 入口都登记全量 ignore（升级转人工同批）。
+  // 此锁与上一锁连坐：ignore 被删即红（红 PR 回潮前先在这里拦住）；他日撤
+  // 上一锁（SDK 不再依赖 typebox）时此锁同红，提醒把 ignore 一并撤、巡检交还
+  // dependabot。读面 = 解析后的 dependabot.yml（不锚注释、不锚规则行序）。
+  it('锁版对齐依赖的巡检口径：typebox 在 dependabot 两个 npm 入口均登记全量 ignore', async () => {
+    const { parse } = await import('yaml');
+    const config = parse(await readFile(fileURLToPath(new URL('../.github/dependabot.yml', import.meta.url)), 'utf8'));
+    // 按 directory 定位 npm 入口（根 manifest / SDK 子包）——入口本身缺席亦红
+    const npmEntries = new Map(
+      config.updates.filter((entry) => entry['package-ecosystem'] === 'npm').map((entry) => [entry.directory, entry]),
+    );
+    const roots = ['/', '/packages/berry-agent-sdk'];
+    expect([...npmEntries.keys()].sort()).toEqual(roots);
+    for (const directory of roots) {
+      const ignored = (npmEntries.get(directory).ignore ?? []).filter((rule) => rule['dependency-name'] === 'typebox');
+      // 全量 ignore：恰一条、不带 update-types / versions 限定——只拒大版本
+      // 不算，minor/patch 的分目录 PR 同样过不了锁版对齐锁
+      expect(ignored, `dependabot npm 入口 ${directory} 须登记 typebox ignore`).toHaveLength(1);
+      expect(ignored[0]['update-types']).toBeUndefined();
+      expect(ignored[0].versions).toBeUndefined();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
