@@ -225,6 +225,115 @@ describe('错误腿出口消毒（错误即结果 ⑤ 与正常结果同一出�
   });
 });
 
+/* ---------------- 模型侧坏形实参（04 §7 schema 段前腿——pi-ai ≥1.3.0 argumentsError） ---------------- */
+
+describe('模型侧坏形实参：argumentsError 在场 → 进守门之前即拒（不执行、不进守门）', () => {
+  /** 坏形调用块：pi-ai 对终态非合法 JSON 对象的实参给 arguments={} + argumentsError（含模型原文） */
+  function malformedCall(id: string, name: string, argumentsError: string) {
+    return { type: 'toolCall' as const, id, name, arguments: {}, argumentsError };
+  }
+
+  it('拒执行 + 不进守门 + isError 回执携 TOOL_INVALID_ARGS 与上游诊断；start/end 事件配对', async () => {
+    const started: string[] = [];
+    const { context, emit, events } = rig([gatedTool('list', started, 'read')]);
+    let guardSeen = 0;
+    const config = {
+      model: 'test/model',
+      beforeToolCall: async () => {
+        guardSeen += 1;
+        return {};
+      },
+    } as unknown as AgentLoopConfig;
+    const outcome = await executeToolBatch(
+      config,
+      context,
+      [malformedCall('c1', 'list', 'Unexpected end of JSON input\n\nReceived arguments:\n{"path": "src/t')],
+      emit,
+    );
+    // 零执行、不进守门——全可选参数的工具不会带着空参数静默跑起来
+    expect(started).toEqual([]);
+    expect(guardSeen).toBe(0);
+    expect(outcome.results[0]).toMatchObject({ toolName: 'list', isError: true });
+    const text = outcome.results[0]!.content[0] as { type: 'text'; text: string };
+    expect(text.text).toContain('[TOOL_INVALID_ARGS]');
+    expect(text.text).toContain('工具 list 参数校验失败');
+    expect(text.text).toContain('Unexpected end of JSON input'); // 上游诊断带回执——模型可纠正
+    // 事件面与「工具不在场」腿同形：start 一枚、end 携 isError
+    const starts = events.filter((e) => e.type === 'tool_execution_start');
+    const ends = events.filter((e) => e.type === 'tool_execution_end');
+    expect(starts).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    expect((ends[0] as { result: { isError: boolean } }).result.isError).toBe(true);
+    // 批不炸：terminate 不被否决
+    expect(outcome.terminate).toBe(false);
+  });
+
+  it('回执里的模型原文携秘密 → 出口同过模式消毒', async () => {
+    const started: string[] = [];
+    const { context, emit } = rig([gatedTool('t', started, 'read')]);
+    const outcome = await executeToolBatch(
+      rig([]).config,
+      context,
+      [malformedCall('c1', 't', 'Received arguments:\n{"api_key": "sk-leakme123456"')],
+      emit,
+    );
+    const text = outcome.results[0]!.content[0] as { type: 'text'; text: string };
+    expect(text.text).toContain('[REDACTED:secret]');
+    expect(text.text).not.toContain('sk-leakme123456');
+    expect(started).toEqual([]);
+  });
+
+  it('超长诊断原文（模型灌了一整段截断的大 JSON）→ 回执截断到 2000 字符并注明原长（头部保留足够定位）', async () => {
+    const started: string[] = [];
+    const { context, emit } = rig([gatedTool('t', started, 'read')]);
+    const huge = `Unexpected end of JSON input\n\nReceived arguments:\n{"blob": "${'x'.repeat(9_000)}`;
+    const outcome = await executeToolBatch(rig([]).config, context, [malformedCall('c1', 't', huge)], emit);
+    const text = (outcome.results[0]!.content[0] as { type: 'text'; text: string }).text;
+    expect(text).toContain('Unexpected end of JSON input'); // 头部完整保留
+    expect(text.length).toBeLessThan(2_200);
+    expect(text).toContain(`诊断共 ${huge.length} 字符，已截断`);
+  });
+
+  it('截断不破消毒：密钥跨在第 2000 字符上（截断后丢结尾引号）→ 仍被脱敏（先消毒后截断）', async () => {
+    const { context, emit } = rig([gatedTool('t', [], 'read')]);
+    const secret = 'sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+    // 夹具按帽值现算填充：密钥起点钉在帽内 15 字符处（帽外还有 30 字符）——先截断
+    // 的话帽内这 15 字符保住、结尾引号被切掉，引号配对形的脱敏模式就认不出这个值
+    const header = 'Unexpected end of JSON input\n\nReceived arguments:\n{"pad": "';
+    const trailer = '", "api_key": "';
+    const start = 1_985;
+    const straddling = `${header}${'x'.repeat(start - header.length - trailer.length)}${trailer}${secret}", "tail": 1}`;
+    const at = straddling.indexOf(secret);
+    expect(at).toBe(start);
+    expect(at).toBeLessThan(2_000);
+    expect(at + secret.length).toBeGreaterThan(2_000);
+    const outcome = await executeToolBatch(rig([]).config, context, [malformedCall('c1', 't', straddling)], emit);
+    const text = (outcome.results[0]!.content[0] as { type: 'text'; text: string }).text;
+    expect(text).toContain('已截断');
+    // 泄漏判据：密钥的任一 8 字符连续片段都不得出现在回执里
+    for (let offset = 0; offset + 8 <= secret.length; offset += 4) {
+      expect(text, `密钥片段泄漏: ${secret.slice(offset, offset + 8)}`).not.toContain(secret.slice(offset, offset + 8));
+    }
+  });
+
+  it('对照：argumentsError 缺席的空参数照常走守门与执行（全可选参数工具的合法空参不被误拒）', async () => {
+    const started: string[] = [];
+    const { context, emit } = rig([gatedTool('list', started, 'read')]);
+    let guardSeen = 0;
+    const config = {
+      model: 'test/model',
+      beforeToolCall: async () => {
+        guardSeen += 1;
+        return {};
+      },
+    } as unknown as AgentLoopConfig;
+    const outcome = await executeToolBatch(config, context, [callOf('c1', 'list')], emit);
+    expect(guardSeen).toBe(1);
+    expect(started).toEqual(['list']);
+    expect(outcome.results[0]).toMatchObject({ isError: false });
+  });
+});
+
 /* ---------------- 单响应工具批护栏（04 §2——闸①call_id 幂等 + 闸②批调用帽） ---------------- */
 
 describe('单响应工具批护栏（消费序前插 limiter——零改 loop 骨架）', () => {

@@ -58,12 +58,18 @@ export interface ImageRefContent {
   bytes: number;
 }
 
-/** 工具调用块（仅 assistant 内联；arguments 已是解析后的对象） */
+/**
+ * 工具调用块（仅 assistant 内联；arguments 已是解析后的对象）。
+ * argumentsError（pi-ai 同构字段，2026-12-01 升级随迁）：模型实参终态文本不是合法
+ * JSON 对象时在场——此时 arguments 恒为 `{}`，本字段携上游诊断（含模型原文）。
+ * 消费位 = agent 工具批执行腿（04 §7 schema 段的模型侧前腿——进守门之前即拒）。
+ */
 export interface ToolCallBlock {
   type: 'toolCall';
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  readonly argumentsError?: string;
 }
 
 /* ---------------- 用量与终态 ---------------- */

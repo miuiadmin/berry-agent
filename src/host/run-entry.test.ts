@@ -31,12 +31,14 @@ import Database from 'better-sqlite3';
 import type { AgentEvent, SessionEvent } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { fauxProvider } from '../llm/index.js';
+import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
 import { assembleHostStack } from './assembly.js';
 import type { RunFlags } from './cli.js';
 import type { GoalFace, SchedulerFace } from './core-plugins.js';
 import type { GoalService } from '../../plugins/goal/index.js';
 import { runRunEntry } from './run-entry.js';
+import { HOST_MIGRATION_TAIL } from './runtime.js';
 
 /* ---------------- 测试基建 ---------------- */
 
@@ -585,6 +587,46 @@ describe('runRunEntry --max-turns', () => {
     const summary = summaryOf(out);
     expect(summary['status']).toBe('truncated'); // CLI 级收场语义位
     expect(err.text).toContain('--max-turns');
+  });
+});
+
+describe('runRunEntry 模型侧坏形实参（04 §7 schema 段前腿——pi-ai ≥1.3.0 argumentsError）', () => {
+  it('全可选参数工具的坏形调用（arguments={} + argumentsError）→ 不执行、isError 回执携 TOOL_INVALID_ARGS 与上游诊断', async () => {
+    const ws = tmpDir('run-ws-');
+    writeFileSync(join(ws, 'marker.txt'), 'marker');
+    // pi-ai 对终态非合法 JSON 对象的实参给的字形：arguments 恒 {} + argumentsError
+    const malformed = toolCallOf('t-bad', 'ls', {}) as unknown as {
+      content: Array<{ argumentsError?: string }>;
+    };
+    malformed.content[0]!.argumentsError = 'Unexpected end of JSON input\n\nReceived arguments:\n{"path": "src/t';
+    const { entry, out, dataDir } = await rigRun({
+      message: '列目录',
+      flags: { outputFormat: 'json' },
+      cwd: ws,
+      responses: [malformed as unknown as PiAssistantMessage, messageOf()],
+    });
+    await expect(entry).resolves.toBe(0);
+    const sessionId = summaryOf(out)['sessionId'] as string;
+    // durable 实证（probe 读库——run 收场后写后刷盘已尽）：tool/result 落账形
+    const probe = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    let resultData: { toolCallId?: string; error?: boolean; content: Array<{ text?: string }> } | undefined;
+    try {
+      const events = [...probe.loadSession(sessionId).log.events()];
+      const event = events.find((e) => e.type === 'tool/result');
+      resultData = event?.data as typeof resultData;
+    } finally {
+      await probe.close();
+    }
+    expect(resultData?.toolCallId).toBe('t-bad');
+    expect(resultData?.error).toBe(true);
+    const text = (resultData?.content ?? []).map((part) => part.text ?? '').join('\n');
+    expect(text).toContain('[TOOL_INVALID_ARGS]');
+    expect(text).toContain('Unexpected end of JSON input'); // 上游诊断带回执——模型可纠正
+    expect(text).not.toContain('marker.txt'); // ls 未执行——目录清单没进回执（修前红：空参静默列工作区根）
   });
 });
 

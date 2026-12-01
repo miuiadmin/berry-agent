@@ -2422,12 +2422,16 @@ export function startOfTodayMs(now: number = Date.now()): number {
  *
  * pi-ai 的 getApiKeyEnvVars 映射不在 package exports（不可 import）——此处
  * 同源自写镜像（recovery.ts QUOTA_TEXT_PATTERN「模块内私有不导出，此处同款
- * 自写」同律先例）。特例表钉定 pi-ai 1.0.4 env-api-keys 偏离一般律的
- * 键面（对拍锁见 conversation-stack.test.ts 镜像对拍锁用例——pi-ai 升级
- * 必随重推导）；一般律 = provider id kebab → snake 大写 + 后缀 `_API_KEY`（pi-ai 未知 provider 不
- * 查 env，本镜像按宿主命名约定外推——03 §10.9「模型 key env 缺省位」的
- * 自定义 provider 常规命名形）。消费位 = 供血 wrapper env 占位判 + 装配根
- * seam refreshNow 的 env-static 前判（N2：env 面不在 credentials 件内注入）。
+ * 自写」同律先例）。特例表钉定 pi-ai env-api-keys 偏离一般律的键面（对拍锁
+ * 见 conversation-stack.test.ts：钉定快照 + 实读上游源码的动态锁——pi-ai
+ * 升级后上游键面有变即红）；一般律 = provider id kebab → snake 大写 + 后缀
+ * `_API_KEY`（pi-ai 未知 provider 不查 env，本镜像按宿主命名约定外推——
+ * 03 §10.9「模型 key env 缺省位」的自定义 provider 常规命名形）。消费位 =
+ * 供血 wrapper env 占位判 + 装配根 seam refreshNow 的 env-static 前判（N2：
+ * env 面不在 credentials 件内注入）。
+ * 2026-12-01 随 pi-ai 1.7.0 重推导：qwen-token-plan 族由单键改「按计划分键
+ * 在前、两计划旧共享的区域键兜底在后」的四 provider 形（镜像此前只钉了
+ * individual 的旧共享键——只设新分键的用户上游能鉴权、本宿主却报未配置）。
  */
 const PROVIDER_API_KEY_ENV_SPECIALS: Readonly<Record<string, readonly string[]>> = {
   'github-copilot': ['COPILOT_GITHUB_TOKEN'],
@@ -2446,7 +2450,11 @@ const PROVIDER_API_KEY_ENV_SPECIALS: Readonly<Record<string, readonly string[]>>
   // 上游键名拼写即 CLOUDFLARE（含 L）——曾误写 CLOUDFARE（sweep22 勘正）
   'cloudflare-workers-ai': ['CLOUDFLARE_API_KEY'],
   'cloudflare-ai-gateway': ['CLOUDFLARE_API_KEY'],
-  'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_API_KEY'],
+  // qwen-token-plan 族（pi-ai 1.7.0 envMap 同序）：每计划分键在前，区域共享键兜底
+  'qwen-token-plan': ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan-cn': ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
+  'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan-individual-cn': ['QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
 };
 
 /**
@@ -2460,6 +2468,14 @@ export function providerApiKeyEnvNames(provider: string): readonly string[] {
   const special = PROVIDER_API_KEY_ENV_SPECIALS[provider];
   if (special !== undefined) return special;
   return [`${provider.replace(/-/g, '_').toUpperCase()}_API_KEY`];
+}
+
+/**
+ * 特例表 provider id 集（镜像对拍锁的死键锚读面——表本体私有；宿主产码零
+ * 消费位）。上游更名/下架的 provider 若残留在特例表里，env 判定永远漏判。
+ */
+export function providerApiKeyEnvSpecialIds(): readonly string[] {
+  return Object.keys(PROVIDER_API_KEY_ENV_SPECIALS);
 }
 
 /**

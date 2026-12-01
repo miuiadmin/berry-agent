@@ -8,7 +8,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
 
@@ -499,6 +499,63 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     });
     expect(load.settings.customProviders?.['oa-full']?.samplingParams).toEqual({ top_p: 0.9 });
     expect(load.settings.customProviders?.['oa-full']?.samplingParamsByThinkingLevel).toEqual({ off: { top_k: 5 } });
+  });
+
+  it('在册不生效键告知面（04 §9 ⑥ 2026-12-01 随扩注）：声明了请求级 sessionId 依赖 compat 键的渠道——受理照旧 + warn 点名；未声明零 warn', () => {
+    const dir = tmpDir('settings-inert-compat-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          // 两枚依赖键 + 一枚生效键
+          'gw-inert': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://b.example.test/v1',
+            models: ['g1'],
+            compat: {
+              requiresToolsWithToolHistory: true,
+              promptCacheKeyMode: 'enabled',
+              sendSessionAffinityHeaders: true,
+            },
+          },
+          'gw-live': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://c.example.test/v1',
+            models: ['g2'],
+            compat: { requiresToolsWithToolHistory: true },
+          },
+          'gw-none': { protocol: 'openai-completions', baseUrl: 'https://d.example.test/v1', models: ['g3'] },
+        },
+      }),
+    );
+    const warns: string[] = [];
+    const load = readHostSettings(dir, { warn: (message) => warns.push(message) });
+    // 受理照旧（诚实律的告知面而非拒收面）：三条渠道全在、compat 原样、键保留不动
+    expect(Object.keys(load.settings.customProviders ?? {}).sort()).toEqual(['gw-inert', 'gw-live', 'gw-none']);
+    expect(load.settings.customProviders?.['gw-inert']?.compat).toEqual({
+      requiresToolsWithToolHistory: true,
+      promptCacheKeyMode: 'enabled',
+      sendSessionAffinityHeaders: true,
+    });
+    // 告知面：只点名声明了依赖键的那条渠道，依赖键逐一列出、生效键不点名
+    const inertWarns = warns.filter((message) => message.includes('customProviders.gw-inert'));
+    expect(inertWarns).toHaveLength(1);
+    expect(inertWarns[0]).toContain('不生效');
+    for (const key of ['promptCacheKeyMode', 'sendSessionAffinityHeaders']) {
+      expect(inertWarns[0]).toContain(key);
+    }
+    expect(inertWarns[0]).not.toContain('requiresToolsWithToolHistory');
+    expect(warns.filter((message) => message.includes('gw-live') || message.includes('gw-none'))).toEqual([]);
+    // 写侧重校验不刷屏：writeHostSettings 复用读侧校验但走缺省 stderr 汇（TUI 逐次
+    // 模型切换/预设写入都会重读）——未显式接警示面的读路径不点名
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(writeHostSettings(dir, { sandboxMode: 'read-only' })).toBe('written');
+      const inertLines = stderr.mock.calls.map((call) => String(call[0])).filter((text) => text.includes('不生效'));
+      expect(inertLines).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('pi-8 批闭集执法：未知条目键 / 未白名单 compat 键 / 黑名单采样键 / 越域档位键全坏形丢条点名', () => {

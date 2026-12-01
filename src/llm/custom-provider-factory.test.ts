@@ -11,6 +11,9 @@ import { describe, expect, it } from 'vitest';
 import {
   createCustomChannelProvider,
   customCompatProblem,
+  customCompatDomain,
+  customCompatInertKeys,
+  customCompatKeys,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsFor,
@@ -19,6 +22,7 @@ import {
   resolveModel,
   unregisterCustomProviderDef,
   type CustomProviderDef,
+  type CustomProviderProtocol,
 } from './index.js';
 import { createLlmRuntime } from './runtime.js';
 import { BaseError } from '../contracts/index.js';
@@ -152,7 +156,7 @@ describe('pi-8 批：compat/采样参三键注入（Model 级字段——读侧�
 });
 
 describe('pi-8 批判据单源（customCompatProblem——白名单按协议分家 + 值域 + 依赖执法）', () => {
-  /** anthropic 腿 12 键全好形（全键设值——计数 12 由全键通过隐锁） */
+  /** anthropic 腿 13 键全好形（全键设值——计数 13 由全键通过隐锁；2026-12-01 随 pi-ai 1.7.0 +1 键） */
   const FULL_ANTHROPIC = {
     supportsEagerToolInputStreaming: true,
     supportsLongCacheRetention: false,
@@ -166,8 +170,9 @@ describe('pi-8 批判据单源（customCompatProblem——白名单按协议分�
     supportsMidConvoEffort: false,
     supportsMidConvoSystemMessages: true,
     supportsMidConvoToolChanges: true,
+    supportsMessageThreads: false,
   } as const;
-  /** openai 腿 23 键全好形（枚举键取真值域成员；vllmPriority 数值） */
+  /** openai 腿 26 键全好形（枚举键取真值域成员；vllmPriority 数值；2026-12-01 随 pi-ai 1.7.0 +3 键） */
   const FULL_OPENAI = {
     supportsStore: true,
     supportsDeveloperRole: false,
@@ -192,11 +197,45 @@ describe('pi-8 批判据单源（customCompatProblem——白名单按协议分�
     sessionAffinityFormat: 'openai-nosession',
     supportsLongCacheRetention: false,
     vllmPriority: 1,
+    requiresNonNullAssistantContent: true,
+    requiresToolsWithToolHistory: false,
+    promptCacheKeyMode: 'auto',
   } as const;
 
-  it('两腿全键好形零问题（anthropic 12 键 / openai 23 键——计数由全键通过隐锁）', () => {
+  it('两腿全键好形零问题（anthropic 13 键 / openai 26 键——计数由全键通过隐锁）', () => {
     expect(customCompatProblem('anthropic-messages', FULL_ANTHROPIC)).toBeUndefined();
     expect(customCompatProblem('openai-completions', FULL_OPENAI)).toBeUndefined();
+  });
+
+  it('pi-ai 1.7.0 随扩四键：本腿受理 / 跨腿即未知键 / 值域照表执法（04 §9 ⑥ 2026-12-01 随扩注）', () => {
+    // anthropic 腿新键：message threads 开关（与 sessionAffinity 两键同依赖请求级 sessionId——
+    // 本宿主不传，仅在册；白名单照「pi-ai compat 全键 − 明示排除键」收录，读侧照常
+    // 受理与校验值域，另 warn 点名不生效）
+    expect(customCompatProblem('anthropic-messages', { supportsMessageThreads: true })).toBeUndefined();
+    expect(customCompatProblem('openai-completions', { supportsMessageThreads: true })).toContain('不被支持');
+    // openai 腿新键三枚：空串 content / 历史含工具调用即带 tools / prompt_cache_key 策略
+    expect(
+      customCompatProblem('openai-completions', {
+        requiresNonNullAssistantContent: false,
+        requiresToolsWithToolHistory: true,
+        promptCacheKeyMode: 'disabled',
+      }),
+    ).toBeUndefined();
+    for (const key of [
+      'requiresNonNullAssistantContent',
+      'requiresToolsWithToolHistory',
+      'promptCacheKeyMode',
+    ] as const) {
+      expect(customCompatProblem('anthropic-messages', { [key]: true })).toContain('不被支持');
+    }
+    // 值域：布尔键拒非布尔、枚举键拒越域值
+    expect(customCompatProblem('anthropic-messages', { supportsMessageThreads: 1 })).toContain(
+      'supportsMessageThreads',
+    );
+    expect(customCompatProblem('openai-completions', { requiresToolsWithToolHistory: 'yes' })).toContain(
+      'requiresToolsWithToolHistory',
+    );
+    expect(customCompatProblem('openai-completions', { promptCacheKeyMode: 'always' })).toContain('promptCacheKeyMode');
   });
 
   it('白名单外键坏形丢条点名（anthropic 腿 allowedFallbackModels / openai 腿嵌套四键）', () => {
@@ -216,6 +255,81 @@ describe('pi-8 批判据单源（customCompatProblem——白名单按协议分�
     );
     expect(customCompatProblem('openai-completions', { thinkingFormat: 'not-a-format' })).toContain('thinkingFormat');
     expect(customCompatProblem('openai-completions', { vllmPriority: 'high' })).toContain('vllmPriority');
+  });
+
+  it('白名单与 pi-ai compat schema 键面/值域双向对照（防漂移锁——上游增删键或改值域即红，须随扩）', async () => {
+    // 上游键面真源 = pi-ai 运行时 schema（JSON Schema 形对象——properties 即顶层键集）。
+    // 04 §9 ⑥：白名单 = pi-ai 同版本 compat 全键 − 明示排除键；此前「随扩」只靠
+    // 升级批人工对照（2026-12-01 pi-ai 1.7.0 才补上四键），本锁把义务变成红绿。
+    // 对照读白名单表本体（customCompatKeys/customCompatDomain）而非测试夹具——
+    // 本表多出上游没有的键同样红
+    const { AnthropicMessagesCompatSchema, OpenAICompletionsCompatSchema } =
+      await import('@earendil-works/pi-ai/providers/compat-schema');
+    interface Prop {
+      type?: string;
+      const?: string;
+      anyOf?: Array<{ const?: string }>;
+    }
+    const propsOf = (schema: unknown): Record<string, Prop> =>
+      (schema as { properties: Record<string, Prop> }).properties;
+    const legs: Array<{ protocol: CustomProviderProtocol; props: Record<string, Prop>; excluded: readonly string[] }> =
+      [
+        {
+          protocol: 'anthropic-messages',
+          props: propsOf(AnthropicMessagesCompatSchema),
+          excluded: ['allowedFallbackModels'],
+        },
+        {
+          protocol: 'openai-completions',
+          props: propsOf(OpenAICompletionsCompatSchema),
+          excluded: ['chatTemplateKwargs', 'chatTemplateArgs', 'openRouterRouting', 'vercelGatewayRouting'],
+        },
+      ];
+    for (const { protocol, props, excluded } of legs) {
+      const upstreamAll = Object.keys(props);
+      const upstream = upstreamAll.filter((key) => !excluded.includes(key)).sort();
+      // 键面双向恰等：上游增键（本表缺）与本表多键（上游无）俱红
+      expect([...customCompatKeys(protocol)].sort(), `${protocol}：白名单键面 ≠ 上游键面 − 明示排除键`).toEqual(
+        upstream,
+      );
+      // 明示排除键确在上游（排除清单不养死项）：上游下架某排除键时排除清单须同批收
+      for (const key of excluded) {
+        expect(upstreamAll, `${protocol}：排除键 ${key} 已不在上游——排除清单须收`).toContain(key);
+      }
+      // 值域逐键恰等：枚举值集全等（双向）、布尔/数值类型一致——上游改值域即红；
+      // 上游新增非枚举非布尔的嵌套键而未入排除清单时 domain 为 undefined，同红
+      for (const key of upstream) {
+        const prop = props[key]!;
+        const domain = customCompatDomain(protocol, key);
+        const literals =
+          prop.anyOf !== undefined
+            ? prop.anyOf.map((node) => node.const)
+            : prop.const !== undefined
+              ? [prop.const]
+              : [];
+        if (literals.length > 0) {
+          expect([...(Array.isArray(domain) ? domain : [])].sort(), `${protocol}：${key} 枚举值集 ≠ 上游`).toEqual(
+            literals.map((literal) => String(literal)).sort(),
+          );
+        } else {
+          expect(domain, `${protocol}：${key} 值类型 ≠ 上游`).toBe(prop.type === 'number' ? 'number' : 'boolean');
+        }
+      }
+    }
+  });
+
+  it('在册不生效键点名面（请求级 sessionId 依赖键——04 §9 ⑥ 2026-12-01 随扩注）：只点名声明了的依赖键，未声明/他键 = 空', () => {
+    expect(customCompatInertKeys({})).toEqual([]);
+    // 生效键不点名（本批真正生效的两枚新键）
+    expect(customCompatInertKeys({ compat: { supportsStore: true, requiresToolsWithToolHistory: true } })).toEqual([]);
+    expect(
+      [
+        ...customCompatInertKeys({ compat: { supportsMessageThreads: true, sendSessionAffinityHeaders: false } }),
+      ].sort(),
+    ).toEqual(['sendSessionAffinityHeaders', 'supportsMessageThreads']);
+    expect(
+      [...customCompatInertKeys({ compat: { promptCacheKeyMode: 'enabled', sessionAffinityFormat: 'openai' } })].sort(),
+    ).toEqual(['promptCacheKeyMode', 'sessionAffinityFormat']);
   });
 
   it('ToolChanges/ToolAdditions 单开依赖违例（两腿同形执法——齐开即好形）', () => {
