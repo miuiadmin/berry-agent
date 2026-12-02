@@ -17,8 +17,14 @@
  *   只换呈现不换数据）：同名注册 Map 覆写；**含插件对宿主内建工具名注册
  *   （受理不拒——呈现增强属插件表达域，回落位兜底）**。disposer 现任守卫：
  *   旧 disposer 不误注接任者。
- * - **回落恒在律**：渲染器缺席 / 抛错 / 返回空行集 → 消费位宿主缺省形
- *   （插件渲染器结构性不可劣化呈现面——try/catch 在各消费缝单源）。
+ * - **回落恒在律**：渲染器缺席 / 抛错 / 返回空行集 / 载荷缺席 / 显式让位
+ *   （null）→ 消费位宿主缺省形（插件渲染器结构性不可劣化呈现面——try/catch 在
+ *   各消费缝单源）。
+ * - **显式让位**（TUI 对标 Codex 批 R17 之一——07 §4.1 L378 勘正随落码）：
+ *   renderResult 返回型 = `readonly RendererLine[] | null`，`null` = 显式让位、
+ *   宿主缺省接管（与空行集同落点、语义是「让位」非「空产出」）。宿主内建 exec
+ *   渲染器即以让位把 bash 卡体交还宿主 exec 输出窗（窗形/折叠几何/ANSI 保真归
+ *   宿主单源——渲染器行集是无色 plain 行，携入即双源）。
  * - 模块级单册：进程生命周期注册表（后写胜出换装 / disposer 撤注即回收；
  *   host 受理面 ctx.ui.registerRenderer 与 TUI 消费面 lookupToolRenderer
  *   同册两钉）。纯注册表零外部依赖——channels 边表不破。
@@ -58,8 +64,11 @@ export interface ToolRenderResultInput {
 export interface ToolRenderer {
   /** 在飞期快照调用（消费缝 = 件 5 工具进度面板行建行/原位换行时——07 钉位注） */
   renderCall?(call: ToolRenderCallInput): readonly RendererLine[];
-  /** 定稿期调用（消费缝 = 三态卡卡体渲染时——卡头宿主恒形不可覆写） */
-  renderResult?(result: ToolRenderResultInput): readonly RendererLine[];
+  /**
+   * 定稿期调用（消费缝 = 三态卡卡体渲染时——卡头宿主恒形不可覆写）。返回
+   * `null` = 显式让位（宿主缺省卡体接管——见文件头「让位语义」）。
+   */
+  renderResult?(result: ToolRenderResultInput): readonly RendererLine[] | null;
 }
 
 /** 注册表条目（token = 后写胜出的现任判据——disposer 守卫用） */

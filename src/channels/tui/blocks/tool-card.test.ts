@@ -1,18 +1,25 @@
 /**
  * 工具卡渲染测试（批 10i R4——纯函数直锁）。
  *
- * 覆盖：三态卡头（✓/✗/⏹ 语义色 + 名/简述 dim）、折叠尾 5 行预览（整面
- * dim）/ 展开全量、cardBodyOf 尾留帽与截断标记、edit diff 档（1 删 1 增词级
- * 红绿、孤立行整行红绿、meta dim、超宽截断游程钳制）、插件卡体（renderResult
- * 消费——2026-09-17 TUI 余量收官批③：命中/回落恒在/卡头恒宿主/tone 语义键
- * 着色/折叠预览与卡体帽同律/纯函数纪律）、构造位消毒（B-render 批：tab 记宽
- * 1 发射展开 2 空格——构造位先消毒再测宽截断）。
+ * 覆盖：三态卡头（✓/✗/⏹ 语义色 + 名/简述 dim）、非内建工具卡头（TUI 对标
+ * Codex 批 R17 之二：紧凑 JSON 简述 dim + `__` → `.` + 放不下折 `  └ ` 续行槽
+ * + 内建名册对照锁）、折叠中段截断预览（整面 dim）/ 展开全量、exec 卡头
+ * （R17 之三 + R28 三态：Codex compact 形 `•` + 标题 + 命令首行、多行 ` …`、
+ * 折行帽 2、Generic 折叠控件判据）、exec 输出窗（R28 折叠形 + R17 之一：尾 3
+ * 屏行 DIM / 省略行键取键位册 / 空输出形 / Exit code 行与分节标记不入预览 /
+ * 展开正常亮度 + 折行游程平移 / 尾换行伪空行剥除 / ③ 状态行退役 / 生产装配
+ * 让位形）、cardBodyOf 尾留帽与截断标记、edit diff 档（1 删 1 增词级红绿、
+ * 孤立行整行红绿、meta dim、超宽截断游程钳制）、插件卡体（renderResult
+ * 消费——2026-09-17 TUI 余量收官批③：命中/回落恒在（含 null 显式让位）/
+ * 卡头恒宿主/tone 语义键着色/折叠预览与卡体帽同律/纯函数纪律/插件钩子优先律）、
+ * 构造位消毒（B-render 批：tab 记宽 1 发射展开 2 空格——构造位先消毒再测宽
+ * 截断）、卡体 ANSI 色彩保真（挖掘 49 轮件 B）。
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { registerToolRenderer } from '../../renderers.js';
-import { styledLineToAnsi } from '../backend/ansi-rows.js';
+import { styledLineToAnsi, type StyledLine } from '../backend/ansi-rows.js';
 import { renderBlockLines, type TranscriptBlock } from '../backend/transcript.js';
 import {
   CARD_BODY_HEAD_LINES,
@@ -24,11 +31,14 @@ import {
   cardBodyStyledOf,
   DIFF_BODY_MAX_LINES,
   diffBodyOf,
+  isBuiltinToolName,
   renderToolCardStyledLines,
+  toolDisplayName,
   type ExploringGroupEntry,
   type ToolCardView,
 } from './tool-card.js';
 import { toolFaceZh } from '../../../contracts/index.js';
+import { ACTION_CATALOG } from '../keys/registry.js';
 
 const card = (over: Partial<ToolCardView>): ToolCardView => ({
   name: 'read',
@@ -98,6 +108,77 @@ describe('工具卡三态卡头', () => {
     );
     expect(lines[0]!.plain).toContain('Ran');
     expect(lines[0]!.plain).not.toContain('命令执行');
+  });
+});
+
+describe('非内建工具卡头（R17 之二——参数紧凑 JSON 值 dim + `__` 转写 `.` + 超宽折 ` └ ` 续行槽）', () => {
+  it('`__` 转写 `.`（呈现位——数据面不动）+ 紧凑 JSON 简述段 dim：` ✓ srv.find_docs({"query":"x"})`', () => {
+    const lines = renderToolCardStyledLines(card({ name: 'srv__find_docs', brief: '({"query":"x"})', body: [] }), 60);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.plain).toBe(' ✓ srv.find_docs({"query":"x"})');
+    expect(lines[0]!.runs).toEqual([
+      { start: 0, end: 2, style: { fg: DEFAULT_THEME.success, bold: true } },
+      { start: 3 + 'srv.find_docs'.length, end: lines[0]!.plain.length, style: { dim: true } }, // 简述段 dim（名段平前景）
+    ]);
+  });
+
+  it('放不下 → 调用行独立：卡头只留符号 + 名、简述折到 `  └ ` 续行槽（dim；续行 4 空格缩进）——codex mcp.rs:181-231 同构', () => {
+    const brief = '({"query":"ratatui styling","limit":3})';
+    const lines = renderToolCardStyledLines(card({ name: 'srv__find_docs', brief, body: [] }), 30);
+    expect(lines[0]!.plain).toBe(' ✓ srv.find_docs'); // 头行不截简述（独立成行）
+    expect(lines).toHaveLength(3);
+    expect(lines[1]!.plain.startsWith('  └ (')).toBe(true);
+    expect(lines[2]!.plain.startsWith('    ')).toBe(true);
+    for (const line of lines) expect(stringWidth(line.plain)).toBeLessThanOrEqual(30);
+    for (const line of lines.slice(1)) {
+      expect(line.runs).toEqual([{ start: 0, end: line.plain.length, style: { dim: true } }]); // 简述段整行 dim
+    }
+    // 折行无损：续行槽内文本直接拼回即原简述（折点吞空格/跳空格只影响空白——归一后逐字等）
+    expect(
+      lines
+        .slice(1)
+        .map((l) => l.plain.slice(4))
+        .join('')
+        .replace(/\s+/g, ' '),
+    ).toBe(brief);
+  });
+
+  it('内建工具维持白名单键值短显形 + 超宽整行截断 `…`（不折续行——恒形律对内建族不动）', () => {
+    const inline = renderToolCardStyledLines(card({ name: 'read', brief: '(路径=x)', body: [] }), 60);
+    expect(inline).toHaveLength(1);
+    expect(inline[0]!.plain).toBe(' ✓ 读取文件(路径=x)');
+    const clipped = renderToolCardStyledLines(card({ name: 'read', brief: `(${'k'.repeat(38)}…)`, body: [] }), 30);
+    expect(clipped).toHaveLength(1);
+    expect(clipped[0]!.plain).toBe(' ✓ 读取文件(' + 'k'.repeat(17) + '…'); // 3 + 8 + 1 + 17 + … = 30
+  });
+
+  it('内建名册对照锁（防两册漂移）：宿主会话内建工具全在册（动词映射族 + exec + worktree 三件 + todo + 控制三件）、插件注册名与 `__` 复合名为非内建', () => {
+    for (const name of [
+      'agent',
+      'write',
+      'edit',
+      'read',
+      'ls',
+      'find',
+      'grep',
+      'bash',
+      'worktree_create',
+      'worktree_list',
+      'worktree_clean',
+      'todo',
+      'session_send',
+      'session_interrupt',
+      'session_withdraw',
+    ]) {
+      expect(isBuiltinToolName(name)).toBe(true);
+    }
+    for (const name of ['srv__find_docs', 'memory_search', 'fetch', 'load_skill', 'custom_probe']) {
+      expect(isBuiltinToolName(name)).toBe(false);
+    }
+    // 呈现位显示名：内建族动词转写维持、非内建 `__` → `.`、无名工具原样
+    expect(toolDisplayName('read')).toBe('读取文件');
+    expect(toolDisplayName('srv__find_docs')).toBe('srv.find_docs');
+    expect(toolDisplayName('custom_probe')).toBe('custom_probe');
   });
 });
 
@@ -240,11 +321,12 @@ describe('卡体两档与存账帽', () => {
     const storedBody = cardBodyOf('x'.repeat(65536));
     const expanded = renderToolCardStyledLines(card({ name: 'bash', body: [...storedBody], expanded: true }), 40);
     expect(expanded.length).toBeLessThan(100); // 修前 1800+ 级必红
-    // 折叠档：省略行 dropped 计数有界（修前 ⋯ +1818 行 4 位计数；修后两位数）
+    // 折叠档：省略行隐藏计数有界（修前 ⋯ +1818 行 4 位计数；R28 窗隐藏数 = 逻辑行
+    // 口径——单行体被裁切计 1）
     const collapsed = renderToolCardStyledLines(card({ name: 'bash', body: [...storedBody] }), 40);
-    const marker = collapsed.find((l) => l.plain.includes('⋯ +'));
+    const marker = collapsed.find((l) => l.plain.includes('+') && l.plain.includes('行'));
     expect(marker).toBeDefined();
-    expect(marker!.plain).toMatch(/⋯ \+\d{1,3} 行/); // 修前 4 位计数必红
+    expect(marker!.plain).toMatch(/\+\d{1,3} 行/); // 修前 4 位计数必红
   });
 
   it('cardBodyOf 头尾存账帽：超帽头 100 + 中段省略标记 + 尾 100（件 B——首错在头可辨）', () => {
@@ -256,15 +338,21 @@ describe('卡体两档与存账帽', () => {
     expect(body[body.length - 1]).toBe('L229'); // 尾行保住
   });
 
-  it('超帽形 card.body[0] 位序恢复：状态行退出码在头保留下可解析（件 B 正交受益锁——修前尾留必红）', () => {
-    // 修前：超帽 body[0] = 省略标记 → renderExecStatusLine 退出码解析静默失败
+  it('超帽形 card.body[0] 位序恢复：退出码在头保留下可解析（件 B 正交受益锁——修前尾留必红；R28 退出码位 = 折叠态卡头标题 / 展开态收尾结果行）', () => {
+    // 修前：超帽 body[0] = 省略标记 → 退出码解析静默失败（原状态行位；现折叠态 exec
+    // 卡头标题 `Exited (status N)` 与展开态结果行 `✗ (N)` 同读 card.body——头保留后
+    // 首行真身可解析）
     const text = ['Exit code: 1', ...Array.from({ length: CARD_BODY_MAX_LINES + 10 }, (_, i) => `out ${i}`)].join('\n');
-    const lines = renderToolCardStyledLines(
-      card({ name: 'bash', status: 'error', body: [...cardBodyOf(text)], expanded: true, durationMs: 1200 }),
-      40,
-    );
-    const status = lines.find((l) => l.plain.includes('(1)'));
-    expect(status).toBeDefined(); // 头保留后首行真身 → 退出码段在场
+    const over = card({
+      name: 'bash',
+      status: 'error',
+      body: [...cardBodyOf(text)],
+      renderInput: renderInputOf({ arguments: { command: 'make' } }),
+    });
+    expect(renderToolCardStyledLines(over, 60)[0]!.plain).toBe('• Exited (status 1) make'); // 折叠态标题在场
+    const expanded = renderToolCardStyledLines({ ...over, expanded: true }, 60);
+    expect(expanded[0]!.plain).toBe('$ make'); // 展开态 detailed 形 `$ ` 起头
+    expect(expanded[expanded.length - 1]!.plain).toBe('✗ (1)'); // 收尾结果行携退出码（无时长——码段独存）
   });
 
   it('护栏注记呈现层转写（V-2 笔2 注④双轨分层）：剥字节注记行 + 前置 ⋯ +N 行', () => {
@@ -778,6 +866,27 @@ describe('插件卡体（renderResult 消费——回落恒在律）', () => {
     expect(missed).toEqual(hostLinesOf('plug_miss'));
   });
 
+  it('显式让位（null——契约 `readonly RendererLine[] | null`）：渲染器返回 null → 宿主缺省卡体（回落恒在律第五形，语义是让位非空产出）', () => {
+    const hostBody = ['宿主一', '宿主二'];
+    disposers.push(registerToolRenderer('plug_yield', { renderResult: () => null }));
+    const yielded = renderToolCardStyledLines(
+      card({ name: 'plug_yield', body: hostBody, expanded: true, renderInput: renderInputOf() }),
+      40,
+    );
+    expect(yielded).toEqual(
+      renderToolCardStyledLines(card({ name: 'plug_yield', body: hostBody, expanded: true }), 40),
+    );
+  });
+
+  it('插件渲染钩子优先律维持：插件对 bash 注册非 null 行集 → 插件卡体接管（exec 输出窗让位——后写胜出）', () => {
+    disposers.push(registerToolRenderer('bash', { renderResult: () => [[{ text: '插件体' }]] }));
+    const lines = renderToolCardStyledLines(
+      card({ name: 'bash', body: ['out'], renderInput: renderInputOf({ arguments: { command: 'ls' } }) }),
+      40,
+    );
+    expect(lines.map((l) => l.plain)).toEqual(['• Ran ls', '插件体']); // 插件行直呈（无 └ 槽——窗形让位）
+  });
+
   it('载荷缺席（renderInput 无）→ 钩子不触发走宿主缺省（渲染器在场亦然）', () => {
     let invoked = 0;
     disposers.push(
@@ -843,9 +952,12 @@ describe('插件卡体（renderResult 消费——回落恒在律）', () => {
       card({ name: 'plug_wide', body: [], expanded: true, renderInput: renderInputOf() }),
       12,
     );
-    expect(lines[1]!.plain).toBe('a'.repeat(12)); // 12 列帽——越界段丢弃
-    for (const run of lines[1]!.runs) expect(run.end).toBeLessThanOrEqual(lines[1]!.plain.length);
-    expect(lines[1]!.runs).toEqual([{ start: 0, end: 12, style: { fg: DEFAULT_THEME.error } }]);
+    // 非内建名 plug_wide 在 12 列放不下简述 → 卡头折 `  └ (path)` 续行（R17 之二）；
+    // 插件体行按内容定位
+    const pluginRow = lines.find((l) => l.plain.startsWith('a'))!;
+    expect(pluginRow.plain).toBe('a'.repeat(12)); // 12 列帽——越界段丢弃
+    for (const run of pluginRow.runs) expect(run.end).toBeLessThanOrEqual(pluginRow.plain.length);
+    expect(pluginRow.runs).toEqual([{ start: 0, end: 12, style: { fg: DEFAULT_THEME.error } }]);
   });
 });
 
@@ -873,14 +985,15 @@ describe('卡头屏宽帽（2026-09-20 TUI 修复组 1 批 F6；界面美化役�
     expect(header.runs).toEqual([{ start: 0, end: 2, style: { fg: DEFAULT_THEME.success, bold: true } }]);
   });
 
-  it('尾段覆盖截断点 → 省略号随段既有着色（简述段 dim 延伸吞 …）', () => {
-    // 名 3 字符 + 简述超长：截断点落在简述段内——尾段（dim）延伸一格吞省略号
-    const lines = renderToolCardStyledLines(card({ name: 'abc', brief: 'b'.repeat(40) }), 20);
+  it('尾段覆盖截断点 → 省略号随段既有着色（简述段 dim 延伸吞 …）——内建名承载（非内建名超宽改折续行，R17 之二另锁）', () => {
+    // 内建名 read（显示名 读取文件——8 列）+ 简述超长：截断点落在简述段内——
+    // 尾段（dim）延伸一格吞省略号
+    const lines = renderToolCardStyledLines(card({ name: 'read', brief: 'b'.repeat(40) }), 20);
     const header = lines[0]!;
-    expect(header.plain).toBe(' ✓ abc' + 'b'.repeat(13) + '…'); // 6 前缀名 + 13 b + … = 20
+    expect(header.plain).toBe(' ✓ 读取文件' + 'b'.repeat(8) + '…'); // 3 + 8 + 8 b + … = 20
     expect(header.runs).toEqual([
       { start: 0, end: 2, style: { fg: DEFAULT_THEME.success, bold: true } },
-      { start: 6, end: 20, style: { dim: true } }, // 简述段跨截断点延伸吞 …（' ✓ ' 3 + 名 'abc' 3 = 6 起——名末字符不入 dim）
+      { start: 7, end: header.plain.length, style: { dim: true } }, // 简述段跨截断点延伸吞 …（' ✓ ' 3 + 名 4 = 7 起——名末字符不入 dim）
     ]);
   });
 });
@@ -956,57 +1069,121 @@ describe('构造位消毒：tab 记宽 1 发射展开 2 空格（修前截断记
   });
 });
 
-/* ---------------- UX 五问题批①/③：exec 卡头复刻与状态行 ---------------- */
+/* ---------------- R17 之三 + R28 三态：exec 卡头（Codex compact 形——`•` + 标题 + 命令首行） ---------------- */
 
-describe('exec 卡头复刻（UX 五问题批①——bash 族）', () => {
+describe('exec 卡头（R17 之三 + R28 三态——Codex compact 形：`•` + 标题 + 命令首行）', () => {
   /** bash 卡速构（命令经 renderInput.arguments.command 携带——数据面事实只读） */
   const bashCard = (command: string, over: Partial<ToolCardView> = {}): ToolCardView =>
     card({ name: 'bash', body: ['Exit code: 0'], renderInput: renderInputOf({ arguments: { command } }), ...over });
 
-  it('Ran 动词 bold + 符号语义色 + `$` 命令位 dim（注⑩）+ `bash -lc` 外壳剥除（一层外引号同剥）', () => {
+  it('成功腿：`• Ran echo hi`——• success 色 bold + Ran bold + 命令高亮；无 `$ ` 位符、无 ✓ 符号（修前 ` ✓ Ran $ echo hi` 必红）', () => {
     const lines = renderToolCardStyledLines(bashCard(`bash -lc 'echo hi'`), 40);
-    expect(lines[0]!.plain).toBe(' ✓ Ran $ echo hi'); // 外壳动词与引号剥除——`$ ` 命令位前缀（注⑩）
-    // 符号段（含首空格）语义色 + 动词段 Ran bold（成功/失败同词）+ `$` 段 dim
-    // （命令位符弱存在感）；命令段词法高亮游程自 col 9 起（词色具体值不锁——
-    // 高亮表面内聚）
-    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.success, bold: true } });
-    expect(lines[0]!.runs[1]).toEqual({ start: 3, end: 6, style: { bold: true } });
-    expect(lines[0]!.runs[2]).toEqual({ start: 7, end: 8, style: { dim: true } }); // $ 段 dim（注⑩）
-    for (const run of lines[0]!.runs.slice(3)) expect(run.start).toBeGreaterThanOrEqual(9);
+    expect(lines[0]!.plain).toBe('• Ran echo hi'); // 外壳动词与引号剥除维持；`$ ` 位符退役（R17 之三）
+    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.success, bold: true } }); // • green bold
+    expect(lines[0]!.runs[1]).toEqual({ start: 2, end: 5, style: { bold: true } }); // Ran 动词 bold
+    // 命令段词法高亮游程自 `• Ran ` 6 列起；`$` dim 段不在场
+    for (const run of lines[0]!.runs.slice(2)) expect(run.start).toBeGreaterThanOrEqual(6);
+    expect(lines[0]!.plain).not.toContain('$');
+    expect(lines[0]!.runs.some((r) => r.style.dim === true)).toBe(false);
   });
 
-  it('失败腿同词 Ran：✗ 符号 error 色（动词段不动）', () => {
-    const lines = renderToolCardStyledLines(bashCard('echo hi', { status: 'error' }), 40);
-    expect(lines[0]!.plain).toBe(' ✗ Ran $ echo hi');
-    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.error, bold: true } });
-    expect(lines[0]!.runs[1]).toEqual({ start: 3, end: 6, style: { bold: true } });
-    expect(lines[0]!.runs[2]).toEqual({ start: 7, end: 8, style: { dim: true } }); // $ 段 dim 同律
+  it('失败腿：`• Exited (status 1) npm test`——• bold 无前景色（red bold 形属全屏模式）+ 标题 bold；退出码取卡体 Exit code 行', () => {
+    const lines = renderToolCardStyledLines(
+      bashCard('npm test', { status: 'error', body: ['Exit code: 1', 'err'] }),
+      60,
+    );
+    expect(lines[0]!.plain).toBe('• Exited (status 1) npm test');
+    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 1, style: { bold: true } }); // • bold（无 fg——compact.rs:88-89）
+    expect(lines[0]!.runs[1]).toEqual({ start: 2, end: 19, style: { bold: true } }); // `Exited (status 1)` bold
+    expect(lines[1]!.plain).toBe('  └ err'); // 输出窗紧随（Exit code 行不入窗）
   });
 
-  it('中止腿：⏹ 符号 secondary（次文同档弱存在感）', () => {
+  it('失败无码形（EXEC_TIMEOUT 等错误族）：标题 `Exited` 无括号段', () => {
+    const lines = renderToolCardStyledLines(
+      bashCard('sleep 5', { status: 'error', body: ['[EXEC_TIMEOUT] 超时'] }),
+      60,
+    );
+    expect(lines[0]!.plain).toBe('• Exited sleep 5');
+    expect(lines[1]!.plain).toBe('  └ [EXEC_TIMEOUT] 超时');
+  });
+
+  it('信号终止 null 形：标题 `Exited（信号终止）`（既有文案复用——Exit code 行不入窗）', () => {
+    const lines = renderToolCardStyledLines(
+      bashCard('sleep 5', { status: 'error', body: ['Exit code: null（信号终止）'] }),
+      60,
+    );
+    expect(lines[0]!.plain).toBe('• Exited（信号终止） sleep 5'); // 标题后恒空格再接命令
+    expect(lines[1]!.plain).toBe('  └ (no output)');
+  });
+
+  it('中止腿：⏹ secondary + Ran（三态未列中止——R4 中止非失败显式分档，专符维持；`$ ` 同退役）', () => {
     const lines = renderToolCardStyledLines(bashCard('echo hi', { status: 'aborted' }), 40);
-    expect(lines[0]!.plain.startsWith(' ⏹ Ran $ ')).toBe(true);
-    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.secondary } });
+    expect(lines[0]!.plain).toBe('⏹ Ran echo hi'); // 列 0 起（与 `•` 同轴——卡头无左缘空格）
+    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.secondary } });
   });
 
-  it('命令折行帽 2 + 超出省略行（⑦ 续行 `  │ ` 独立窄槽 dim + 真实行数明示）', () => {
-    // 宽 19：首行预算 19−9=10（` ✓ Ran $ ` 前缀让位）、续行预算 19−4=15（⑦
-    // 独立窄槽——不对齐命令起始列）：'a'×10 首行 + 余量 'b'×16+'cccc' 续 2 行
-    //（'b'×15 / 'bcccc'）→ 帽 2 收口省 1 行
-    const lines = renderToolCardStyledLines(bashCard('a'.repeat(10) + 'b'.repeat(16) + 'cccc'), 19);
-    // 头 2 视觉行 + 省略行 + 卡体输出窗 1 行（④ └ 形——body 单行 ≤ 帽、无
-    // durationMs 无状态行）
-    expect(lines).toHaveLength(4);
-    expect(lines[0]!.plain).toBe(' ✓ Ran $ ' + 'a'.repeat(10));
-    expect(lines[1]!.plain).toBe('  │ ' + 'b'.repeat(15)); // 续行 │ 轨道线（⑦ 窄槽宽 15）
-    expect(lines[1]!.runs[0]).toEqual({ start: 0, end: 4, style: { dim: true } }); // │ 槽前缀 dim（⑦）
-    expect(lines[1]!.runs.some((r) => r.style.bold === true)).toBe(false); // 续行无动词段
-    // 省略行同获 │ 槽（⑦——槽前缀 + 文案整行 dim；文案与 ④ 输出窗省略行
-    // `⋯ +N 行` 同族单源：`  │ ⋯ +1 行` 11 列 ≤ 19 自洽〔修前长文案
-    // `⋯（命令已省 N 行）` 宽 22 越帽——锚勘正〕）
-    expect(lines[2]!.plain).toBe('  │ ⋯ +1 行');
-    expect(lines[2]!.runs).toEqual([{ start: 0, end: lines[2]!.plain.length, style: { dim: true } }]);
-    expect(lines[3]!.plain).toBe('  └ Exit code: 0'); // ④ exec 输出窗首行 └ 形
+  it('多行命令折叠态：首行只显首逻辑行 + 尾 ` …`（compact.rs:109-111）；展开态 detailed 形 `$ ` 起头 + 逻辑行 4 空格缩进', () => {
+    const folded = renderToolCardStyledLines(bashCard('set -o pipefail\ncargo test --quiet'), 60);
+    expect(folded[0]!.plain).toBe('• Ran set -o pipefail …');
+    expect(folded[1]!.plain).toBe('  └ (no output)');
+    expect(folded[2]!.plain).toBe('    + Show details'); // 非输出类详情（多行命令）折叠控件取 Generic 形
+    const expanded = renderToolCardStyledLines(bashCard('set -o pipefail\ncargo test --quiet', { expanded: true }), 60);
+    expect(expanded.map((l) => l.plain)).toEqual(['$ set -o pipefail', '    cargo test --quiet', '  └ (no output)']);
+  });
+
+  it('多行命令且首逻辑行超宽：折叠态首行屏宽帽裁（尾 `…`）；展开态首行余量进 4 空格缩进续行、余逻辑行全量（命令零丢）', () => {
+    const command = 'a'.repeat(50) + '\necho b';
+    const folded = renderToolCardStyledLines(bashCard(command), 30);
+    expect(folded[0]!.plain).toBe('• Ran ' + 'a'.repeat(23) + '…'); // 首行预算 24 + ` …` 越帽 → 裁 23 + …（30 恰满）
+    expect(folded[1]!.plain).toBe('  └ (no output)');
+    const expanded = renderToolCardStyledLines(bashCard(command, { expanded: true }), 30);
+    expect(expanded.map((l) => l.plain)).toEqual([
+      '$ ' + 'a'.repeat(28), // 首行预算 30 − 2 恰满（无裁切）
+      '    ' + 'a'.repeat(22), // 首逻辑行余量
+      '    echo b',
+      '  └ (no output)',
+    ]);
+  });
+
+  it('单行超宽折叠态：首行 + `  │ ` 续行 1 行 + 溢出省略行（折行帽 2——⑦ 维持）；展开态 detailed 形命令全量', () => {
+    // 宽 19：首行预算 19−6=13（`• Ran ` 前缀让位）、续行预算 19−4=15：'a'×10+'bbb' 首行 +
+    // 余量 'b'×13+'cccc' 续 2 行（'b'×13+'cc' / 'cc'）→ 帽 2 收口省 1 行
+    const command = 'a'.repeat(10) + 'b'.repeat(16) + 'cccc';
+    const folded = renderToolCardStyledLines(bashCard(command), 19);
+    expect(folded.map((l) => l.plain)).toEqual([
+      '• Ran ' + 'a'.repeat(10) + 'bbb',
+      '  │ ' + 'b'.repeat(13) + 'cc', // 续行 │ 轨道线（⑦ 窄槽宽 15）
+      '  │ ⋯ +1 行',
+      '  └ (no output)',
+      '    + Show details', // 命令详情被帽（非输出类详情）→ Generic 折叠控件
+    ]);
+    expect(folded[1]!.runs[0]).toEqual({ start: 0, end: 4, style: { dim: true } }); // │ 槽前缀 dim（⑦）
+    expect(folded[1]!.runs.some((r) => r.style.bold === true)).toBe(false); // 续行无动词段
+    expect(folded[2]!.runs).toEqual([{ start: 0, end: '  │ ⋯ +1 行'.length, style: { dim: true } }]);
+    const expanded = renderToolCardStyledLines(bashCard(command, { expanded: true }), 19);
+    // 展开态：`$ ` 起头预算 19−2=17（'a'×10+'b'×7）+ 余量 'b'×9+'cccc' 折宽 15 一行
+    expect(expanded.map((l) => l.plain)).toEqual([
+      '$ ' + 'a'.repeat(10) + 'b'.repeat(7),
+      '    ' + 'b'.repeat(9) + 'cccc',
+      '  └ (no output)',
+    ]);
+  });
+
+  it('折叠控件 Generic 形判据：输出全显 ∧ 命令全显 → 零控件；输出有隐藏 → 只出 `+N 行`（OutputLines 优先——layout.rs:37-53）', () => {
+    // 命令全显 + 输出全显：无控件行
+    const plain = renderToolCardStyledLines(bashCard('echo hi', { body: ['out'] }), 60);
+    expect(plain.map((l) => l.plain)).toEqual(['• Ran echo hi', '  └ out']);
+    // 命令被帽 + 输出有隐藏：只出 `+N 行`（输出省略行优先，Generic 不叠出）
+    const both = renderToolCardStyledLines(bashCard('a'.repeat(80), { body: ['1', '2', '3', '4', '5'] }), 40);
+    expect(both.map((l) => l.plain)).toEqual([
+      '• Ran ' + 'a'.repeat(34), // 首行预算 40 − 6
+      '  │ ' + 'a'.repeat(36),
+      '  │ ⋯ +1 行',
+      '  └ 3',
+      '    4',
+      '    5',
+      '    +2 行（ctrl+o 展开）',
+    ]);
   });
 
   it('命令缺席/非字符串 → 回落常量卡头（generic 形）', () => {
@@ -1201,96 +1378,323 @@ describe('exec 折叠组卡（组级形——卡头 • Ran N commands + 最差�
   });
 });
 
-describe('exec 卡体状态行（UX 五问题批③——bash 卡族卡体首行）', () => {
-  const bashCard = (over: Partial<ToolCardView>): ToolCardView =>
-    card({ name: 'bash', body: ['Exit code: 1', '输出行'], durationMs: 1500, ...over });
+describe('exec 展开态（R28 批注——codex detailed 单元格形：`$ ` 起头 + 全量输出 + 收尾结果行）', () => {
+  const bashCard = (command: string, over: Partial<ToolCardView> = {}): ToolCardView =>
+    card({ name: 'bash', body: ['Exit code: 0'], renderInput: renderInputOf({ arguments: { command } }), ...over });
 
-  it('失败腿：`(退出码) · {时长}` 整行 dim（折行帽内——注⑩ 括号段串接符 ·）', () => {
-    const lines = renderToolCardStyledLines(bashCard({ status: 'error' }), 40);
-    expect(lines[1]!.plain).toBe('(1) · 1.50s');
-    expect(lines[1]!.runs).toEqual([{ start: 0, end: '(1) · 1.50s'.length, style: { dim: true } }]);
+  it('命令行以 `$ ` accent 起头、续行 4 空格缩进、命令词法高亮保留；不画 `•` 卡头（修前 `• Ran` 两档同头必红）', () => {
+    const lines = renderToolCardStyledLines(bashCard('echo hi', { expanded: true }), 40);
+    expect(lines[0]!.plain).toBe('$ echo hi');
+    // `$ ` = accent 提示符位（主题键「输入件提示符」同键——codex Magenta 对位；不 bold——codex `"$ ".magenta()` 无修饰）
+    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.accent } });
+    for (const run of lines[0]!.runs.slice(1)) expect(run.start).toBeGreaterThanOrEqual(2); // 命令高亮自 col 2 起
+    expect(lines[0]!.plain).not.toContain('•');
+    // 多行命令：逻辑行逐行 4 空格缩进（无 │ 轨道线、无 ` …`）
+    const multi = renderToolCardStyledLines(bashCard('set -o pipefail\ncargo test --quiet', { expanded: true }), 60);
+    expect(multi.map((l) => l.plain)).toEqual(['$ set -o pipefail', '    cargo test --quiet', '  └ (no output)']);
+    expect(multi[1]!.runs.every((r) => r.start >= 4)).toBe(true); // 续行无前缀游程——命令高亮自 col 4 起
   });
 
-  it('成功腿：不显退出码（Exit code: 0 渲染层不显）——仅时长', () => {
-    const lines = renderToolCardStyledLines(bashCard({ status: 'success', body: ['Exit code: 0'] }), 40);
-    expect(lines[1]!.plain).toBe('• 1.50s');
-  });
-
-  it('信号终止 null 形：`（信号终止）` 段替代退出码', () => {
-    const lines = renderToolCardStyledLines(bashCard({ status: 'error', body: ['Exit code: null（信号终止）'] }), 40);
-    expect(lines[1]!.plain).toBe('（信号终止） · 1.50s');
-  });
-
-  it('错误族无码形（EXEC_TIMEOUT 等）仅时长；时长格式四档（ms/秒/分/时）', () => {
-    const timeout = renderToolCardStyledLines(bashCard({ status: 'error', body: ['[EXEC_TIMEOUT] 超时'] }), 40);
-    expect(timeout[1]!.plain).toBe('• 1.50s'); // 无 Exit code 行——空码段
-    const ms = renderToolCardStyledLines(bashCard({ durationMs: 250 }), 40);
-    expect(ms[1]!.plain).toBe('• 250ms'); // < 1s → ms 形
-    const min = renderToolCardStyledLines(bashCard({ durationMs: 75_000 }), 40);
-    expect(min[1]!.plain).toBe('• 1m 15s'); // < 60m → 分秒形
-    const hour = renderToolCardStyledLines(bashCard({ durationMs: 3_660_000 }), 40);
-    expect(hour[1]!.plain).toBe('• 1h 01m'); // ≥ 60m → 时分形
-  });
-
-  it('折叠/展开两档恒在（钉卡头之后预览窗之前）；非 bash 卡无状态行', () => {
-    const collapsed = renderToolCardStyledLines(
-      bashCard({ status: 'error', body: ['Exit code: 1', ...Array.from({ length: 12 }, (_, i) => `第 ${i} 行`)] }),
-      40,
+  it('零 DIM：命令行 / 输出行 / 结果行符号段皆不叠 dim（仅 ` • {时长}` 段 dim——codex detailed 律）', () => {
+    const styled = cardBodyStyledOf('\x1b[31mFAIL\x1b[0m ok');
+    const lines = renderToolCardStyledLines(
+      bashCard('npm test', {
+        body: ['Exit code: 1', ...styled.lines],
+        bodyRuns: [null, ...styled.runs],
+        status: 'error',
+        durationMs: 1500,
+        expanded: true,
+      }),
+      60,
     );
-    expect(collapsed[1]!.plain).toBe('(1) · 1.50s'); // 折叠档状态行在场
-    expect(collapsed[2]!.plain).toBe('  └ Exit code: 1'); // 输出窗紧随（④——└ 首行 = 窗首行）
-    expect(collapsed[3]!.plain).toBe('    第 0 行'); // 头 2 次行（④ 4 空格槽）
-    const expanded = renderToolCardStyledLines(
-      bashCard({ status: 'error', body: ['Exit code: 1'], expanded: true }),
-      40,
+    expect(lines.map((l) => l.plain)).toEqual(['$ npm test', '  └ FAIL ok', '✗ (1) • 1.50s']);
+    expect(lines[0]!.runs.some((r) => r.style.dim === true)).toBe(false); // 命令行零 dim
+    expect(lines[1]!.runs).toEqual([
+      { start: 0, end: 4, style: { dim: true } }, // 首行槽前缀 dim（窗几何维持——④ 首行槽不动）
+      { start: 4, end: 8, style: { fg: ansiColor(1) } }, // 输出原色零 dim
+    ]);
+    expect(lines[2]!.runs).toEqual([
+      { start: 0, end: 1, style: { fg: DEFAULT_THEME.error, bold: true } }, // ✗ red bold
+      { start: 5, end: 13, style: { dim: true } }, // ` • 1.50s` dim
+    ]);
+  });
+
+  it('结果行成功形：`✓ • {时长}`——✓ success bold + 时长段 dim（时长格式 = formatDuration 四档）', () => {
+    const lines = renderToolCardStyledLines(bashCard('npm test', { durationMs: 1500, expanded: true }), 60);
+    expect(lines.map((l) => l.plain)).toEqual(['$ npm test', '  └ (no output)', '✓ • 1.50s']);
+    expect(lines[2]!.runs).toEqual([
+      { start: 0, end: 1, style: { fg: DEFAULT_THEME.success, bold: true } },
+      { start: 1, end: 9, style: { dim: true } },
+    ]);
+    expect(renderToolCardStyledLines(bashCard('ls', { durationMs: 250, expanded: true }), 60)[2]!.plain).toBe(
+      '✓ • 250ms',
     );
-    expect(expanded[1]!.plain).toBe('(1) · 1.50s'); // 展开档同形
-    // 非 bash 卡（grep）恒无状态行——退出码是 exec 专属呈现
-    const grep = renderToolCardStyledLines(card({ name: 'grep', durationMs: 500, status: 'error' }), 40);
-    expect(grep[1]!.plain).toBe('行一'); // 无状态行——卡体直接开始
-    // durationMs 缺席（孤儿/旧投影形）= 无状态行
-    const noDur = renderToolCardStyledLines(card({ name: 'bash', status: 'error', body: ['Exit code: 1'] }), 40);
-    expect(noDur[1]!.plain).toBe('  └ Exit code: 1'); // 输出窗按名施用（卡头形无关——④）
+    expect(renderToolCardStyledLines(bashCard('ls', { durationMs: 75_000, expanded: true }), 60)[2]!.plain).toBe(
+      '✓ • 1m 15s',
+    );
+    expect(renderToolCardStyledLines(bashCard('ls', { durationMs: 3_660_000, expanded: true }), 60)[2]!.plain).toBe(
+      '✓ • 1h 01m',
+    );
   });
 
-  it('exec 输出窗折叠档（④）：帽 5 头 2 + 省略行 + 尾 2——整窗 dim + 省略行 4 空格槽 `⋯ +N 行 · {hint} 展开`（件 D 补提示）', () => {
-    // 顶层 card 直构（无 durationMs → 无状态行；输出窗按名施用与卡头形无关）
-    const body = ['第一行', ...Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 行`)];
-    const lines = renderToolCardStyledLines(card({ name: 'bash', body }), 40); // 卡头 1 + 窗 5
-    expect(lines).toHaveLength(6);
-    expect(lines[1]!.plain).toBe('  └ 第一行'); // 首行 └ 形（dim）
-    expect(lines[1]!.runs).toEqual([{ start: 0, end: lines[1]!.plain.length, style: { dim: true } }]); // 整窗 dim（前缀与内容同档）
-    expect(lines[2]!.plain).toBe('    第 1 行'); // 头 2 次行（4 空格槽）
-    expect(lines[3]!.plain).toBe('    ⋯ +5 行 · ctrl+o 展开'); // 省略行 4 空格槽（9 行 − 4 = 5）+ 展开提示（hint 随册——rig 缺省 ctrl+o）
-    expect(lines[3]!.runs).toEqual([{ start: 0, end: lines[3]!.plain.length, style: { dim: true } }]);
-    expect(lines[4]!.plain).toBe('    第 7 行'); // 尾 2（body 尾 = 第一行 + 第 1..8 行共 9 行——尾 2 即第 7/8 行）
-    expect(lines[5]!.plain).toBe('    第 8 行');
-    expect(lines.slice(1).every((l) => l.runs.every((r) => r.style.dim === true))).toBe(true); // 整窗 dim
+  it('结果行失败形：`✗ (N)` red bold（码段裸）——带时长 `✗ (1) • 1.50s` / 无时长 `✗ (1)`；无码错误族有时长 `✗ • 5.00s`', () => {
+    const withDuration = renderToolCardStyledLines(
+      bashCard('npm test', { body: ['Exit code: 1', 'boom'], status: 'error', durationMs: 1500, expanded: true }),
+      60,
+    );
+    expect(withDuration.map((l) => l.plain)).toEqual(['$ npm test', '  └ boom', '✗ (1) • 1.50s']);
+    expect(withDuration[2]!.runs).toEqual([
+      { start: 0, end: 1, style: { fg: DEFAULT_THEME.error, bold: true } },
+      { start: 5, end: 13, style: { dim: true } },
+    ]);
+    const noDuration = renderToolCardStyledLines(
+      bashCard('npm test', { body: ['Exit code: 1', 'boom'], status: 'error', expanded: true }),
+      60,
+    );
+    expect(noDuration.map((l) => l.plain)).toEqual(['$ npm test', '  └ boom', '✗ (1)']);
+    expect(noDuration[2]!.runs).toEqual([{ start: 0, end: 1, style: { fg: DEFAULT_THEME.error, bold: true } }]); // 码段裸
+    const noCode = renderToolCardStyledLines(
+      bashCard('sleep 5', { body: ['[EXEC_TIMEOUT] 超时'], status: 'error', durationMs: 5000, expanded: true }),
+      60,
+    );
+    expect(noCode[2]!.plain).toBe('✗ • 5.00s');
   });
 
-  it('exec 窗省略行 hint 注入与空回退（件 D——previewWindow 同律）', () => {
-    const body = ['第一行', ...Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 行`)];
-    // 注入形：非空 hint 直用
-    const injected = renderToolCardStyledLines(card({ name: 'bash', body, toggleHint: 'ctrl+t' }), 40);
-    expect(injected[3]!.plain).toBe('    ⋯ +5 行 · ctrl+t 展开');
-    // 空串回退：册首缺省 ctrl+o（previewWindow L754 同律）
-    const fallback = renderToolCardStyledLines(card({ name: 'bash', body, toggleHint: '' }), 40);
-    expect(fallback[3]!.plain).toBe('    ⋯ +5 行 · ctrl+o 展开');
+  it('两缺席整行缺席（同 codex 判据 duration.is_some() || exit_code != 0）：成功无时长 / 失败无码无时长', () => {
+    expect(renderToolCardStyledLines(bashCard('ls', { expanded: true }), 60).map((l) => l.plain)).toEqual([
+      '$ ls',
+      '  └ (no output)',
+    ]);
+    expect(
+      renderToolCardStyledLines(
+        bashCard('sleep 5', { body: ['[EXEC_TIMEOUT] 超时'], status: 'error', expanded: true }),
+        60,
+      ).map((l) => l.plain),
+    ).toEqual(['$ sleep 5', '  └ [EXEC_TIMEOUT] 超时']);
   });
 
-  it('exec 输出窗空输出形（④）：`  └ (no output)` dim 单行', () => {
-    const lines = renderToolCardStyledLines(card({ name: 'bash', body: [''] }), 40);
+  it('折叠态不受展开形影响：`•` 卡头三态 + 尾 3 行 DIM + 省略行、无结果行', () => {
+    const folded = renderToolCardStyledLines(
+      bashCard('npm test', { body: ['Exit code: 1', 'a', 'b', 'c', 'd'], status: 'error', durationMs: 1500 }),
+      60,
+    );
+    expect(folded.map((l) => l.plain)).toEqual([
+      '• Exited (status 1) npm test',
+      '  └ b',
+      '    c',
+      '    d',
+      '    +1 行（ctrl+o 展开）',
+    ]);
+  });
+
+  it('中止腿结果行：`⏹ • {时长}` 次文不 bold（三态未列中止——专符维持；码位只取数字码）', () => {
+    const lines = renderToolCardStyledLines(
+      bashCard('sleep 5', {
+        body: ['Exit code: null（信号终止）'],
+        status: 'aborted',
+        durationMs: 800,
+        expanded: true,
+      }),
+      60,
+    );
+    expect(lines.map((l) => l.plain)).toEqual(['$ sleep 5', '  └ (no output)', '⏹ • 800ms']);
+    expect(lines[2]!.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.secondary } });
+  });
+});
+
+describe('exec 输出窗（R28 折叠形 + R17 之一 ANSI 保真——bash 卡族卡体）', () => {
+  /** 输出行速构：n 行 `第 k 行` */
+  const outputOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `第 ${i + 1} 行`);
+  /** 键位册缺省（ACTION_CATALOG 单源——不写死字符串：R09 让位改缺省时本锁随动） */
+  const defaultExpandKey = ACTION_CATALOG.find((a) => a.id === 'tools.toggle-expand')!.keys[0]!;
+  /** 窗行速构：无 renderInput 的 bash 卡落常量卡头（` ✓ bash(path)`）——本组只锁窗体行，剥卡头行 */
+  const windowOf = (over: Partial<ToolCardView>, columns: number): StyledLine[] =>
+    renderToolCardStyledLines(card({ name: 'bash', ...over }), columns).slice(1);
+
+  it('折叠态 = 尾 3 屏行 DIM：`  └ ` 首行槽 + 4 空格续行槽 + 省略行 `+N 行（<键> 展开）`（修前头 2 + 省略 + 尾 2 必红）', () => {
+    const body = ['第一行', ...outputOf(8)]; // 9 行
+    const lines = windowOf({ body }, 40);
+    expect(lines.map((l) => l.plain)).toEqual([
+      '  └ 第 6 行', // 尾 3 屏行（首行 └ 槽）
+      '    第 7 行',
+      '    第 8 行',
+      '    +6 行（ctrl+o 展开）', // 隐藏 9 − 3 = 6 行；键取键位册 tools.toggle-expand
+    ]);
+    // 整窗 DIM（前缀与内容同档单游程——无色行形）
+    for (const line of lines) expect(line.runs).toEqual([{ start: 0, end: line.plain.length, style: { dim: true } }]);
+  });
+
+  it('输出不足 3 行全显、无省略行；恰 3 行同（隐藏行数 = 0 → 零控件）', () => {
+    const two = windowOf({ body: ['甲', '乙'] }, 40);
+    expect(two.map((l) => l.plain)).toEqual(['  └ 甲', '    乙']);
+    const one = windowOf({ body: ['甲'] }, 40);
+    expect(one.map((l) => l.plain)).toEqual(['  └ 甲']);
+    const three = windowOf({ body: ['甲', '乙', '丙'] }, 40);
+    expect(three.map((l) => l.plain)).toEqual(['  └ 甲', '    乙', '    丙']);
+  });
+
+  it('省略行键取键位册：toggleHint 注入随动 + 空回退取册缺省（ACTION_CATALOG 单源）', () => {
+    const body = outputOf(5);
+    expect(windowOf({ body, toggleHint: 'ctrl+t' }, 40)[3]!.plain).toBe('    +2 行（ctrl+t 展开）');
+    expect(windowOf({ body, toggleHint: '' }, 40)[3]!.plain).toBe(`    +2 行（${defaultExpandKey} 展开）`);
+  });
+
+  it('空输出形 `  └ (no output)` dim：全空行 / Exit code 行滤除后零输出行 同落', () => {
+    const blank = windowOf({ body: [''] }, 40);
+    expect(blank.map((l) => l.plain)).toEqual(['  └ (no output)']);
+    expect(blank[0]!.runs).toEqual([{ start: 0, end: '  └ (no output)'.length, style: { dim: true } }]);
+    const codeOnly = windowOf({ body: ['Exit code: 0'] }, 40);
+    expect(codeOnly.map((l) => l.plain)).toEqual(['  └ (no output)']); // 修前 `  └ Exit code: 0` 必红
+  });
+
+  it('Exit code 行两形不入窗（数字码 / null 信号终止）+ 变形不误滤（前缀/内嵌/后缀——整行恒等才滤）', () => {
+    const body = ['Exit code: 1', '前缀 Exit code: 0', 'Exit code: 0 后缀', 'Exit code:'];
+    const lines = windowOf({ body, status: 'error' }, 40);
+    expect(lines.map((l) => l.plain)).toEqual(['  └ 前缀 Exit code: 0', '    Exit code: 0 后缀', '    Exit code:']);
+    const nulled = windowOf({ body: ['Exit code: null（信号终止）', 'err'], status: 'error' }, 40);
+    expect(nulled.map((l) => l.plain)).toEqual(['  └ err']);
+  });
+
+  it('分节标记不入预览：`--- stdout ---` / `--- stderr ---` 零占预算行、不计隐藏数（修前透传占 2/5 行必红）', () => {
+    const body = ['Exit code: 0', '--- stdout ---', 'out1', 'out2', 'out3', '--- stderr ---', 'err1', 'err2', 'err3'];
+    const folded = windowOf({ body }, 60);
+    expect(folded.map((l) => l.plain)).toEqual([
+      '  └ err1',
+      '    err2',
+      '    err3',
+      '    +3 行（ctrl+o 展开）', // 隐藏 = out1..3（标记行不计）
+    ]);
+    // 展开态：标记降 dim 分隔行（流身份保留——stdout 段与 stderr 段可辨）
+    const expanded = windowOf({ body, expanded: true }, 60);
+    expect(expanded.map((l) => l.plain)).toEqual([
+      '  └ --- stdout ---',
+      '    out1',
+      '    out2',
+      '    out3',
+      '    --- stderr ---',
+      '    err1',
+      '    err2',
+      '    err3',
+    ]);
+    expect(expanded[0]!.runs).toEqual([{ start: 0, end: '  └ --- stdout ---'.length, style: { dim: true } }]);
+    expect(expanded[4]!.runs).toEqual([{ start: 0, end: '    --- stderr ---'.length, style: { dim: true } }]);
+    expect(expanded[1]!.runs).toEqual([]); // 输出行正常亮度（零 dim）
+  });
+
+  it('展开态 = 全量窗行正常亮度：`  └ ` 首行 + 4 空格续行，零 dim（修前两档皆 dim 必红）', () => {
+    const lines = windowOf({ body: ['甲', '乙', '丙', '丁'], expanded: true }, 40);
+    expect(lines.map((l) => l.plain)).toEqual(['  └ 甲', '    乙', '    丙', '    丁']);
+    expect(lines[0]!.runs).toEqual([{ start: 0, end: 4, style: { dim: true } }]); // 首行槽前缀 dim（内容裸）
+    expect(lines[1]!.runs).toEqual([]);
+  });
+
+  it('ANSI 保真：折叠态 SGR 色保留 + DIM 叠加（前缀与游程间洞同 dim）；展开态原色零 dim（修前窗体行零 fg 必红）', () => {
+    const styled = cardBodyStyledOf('\x1b[31mFAIL\x1b[0m ok');
+    const folded = windowOf({ body: [...styled.lines], bodyRuns: styled.runs }, 40);
+    expect(folded[0]!.plain).toBe('  └ FAIL ok');
+    // 前缀段 dim + FAIL 段红叠 dim + 尾段裸洞补 dim（整窗 DIM 不留亮度洞）
+    expect(folded[0]!.runs).toEqual([
+      { start: 0, end: 4, style: { dim: true } },
+      { start: 4, end: 8, style: { fg: ansiColor(1), dim: true } },
+      { start: 8, end: 11, style: { dim: true } },
+    ]);
+    const expanded = windowOf({ body: [...styled.lines], bodyRuns: styled.runs, expanded: true }, 40);
+    expect(expanded[0]!.runs).toEqual([
+      { start: 0, end: 4, style: { dim: true } },
+      { start: 4, end: 8, style: { fg: ansiColor(1) } }, // 原色（无 dim）
+    ]);
+  });
+
+  it('超宽行折叠态：尾省略号裁切（不得无省略号硬截）+ 裁切行计入隐藏数（compact.rs:20-38）', () => {
+    const wide = 'x'.repeat(60);
+    const lines = windowOf({ body: [wide] }, 40);
     expect(lines).toHaveLength(2);
-    expect(lines[1]!.plain).toBe('  └ (no output)');
-    expect(lines[1]!.runs).toEqual([{ start: 0, end: '  └ (no output)'.length, style: { dim: true } }]);
+    expect(lines[0]!.plain).toBe('  └ ' + 'x'.repeat(35) + '…'); // 4 + 35 + 1 = 40 恰满
+    expect(lines[1]!.plain).toBe('    +1 行（ctrl+o 展开）'); // 输出行数 ≤ 3 但尾行被裁切 → 隐藏数 1
   });
 
-  it('exec 输出窗展开档（④）：全量窗行 └ 首行 + 槽续行、两档皆 dim（整窗 DIM 档翻档）', () => {
-    const lines = renderToolCardStyledLines(card({ name: 'bash', body: ['甲', '乙'], expanded: true }), 40);
-    expect(lines).toHaveLength(3);
-    expect(lines[1]!.plain).toBe('  └ 甲');
-    expect(lines[2]!.plain).toBe('    乙'); // 续行 4 空格槽
-    expect(lines.slice(1).every((l) => l.runs.every((r) => r.style.dim === true))).toBe(true);
+  it('展开态超宽行折行（engine wrapText 同律——贪婪填满 + 折点吞空格）+ 游程跨折行边界平移（mapRunsOntoSegment 同款——R28 折行游程映射）', () => {
+    const styled = cardBodyStyledOf('\x1b[31m' + 'x'.repeat(80) + '\x1b[0m');
+    const lines = windowOf({ body: [...styled.lines], bodyRuns: styled.runs, expanded: true }, 40);
+    expect(lines).toHaveLength(3); // 36×2 + 8
+    expect(lines.map((l) => l.plain)).toEqual([
+      '  └ ' + 'x'.repeat(36),
+      '    ' + 'x'.repeat(36),
+      '    ' + 'x'.repeat(8),
+    ]);
+    expect(lines[0]!.runs).toContainEqual({ start: 4, end: 40, style: { fg: ansiColor(1) } });
+    expect(lines[1]!.runs).toEqual([{ start: 4, end: 40, style: { fg: ansiColor(1) } }]); // 续行 4 空格槽后起
+    // 自然文折行语义维持（engine wrapText：折点恰为空格则吞掉、段首缩进保留——与字素硬
+    // 折行 wrapByGraphemes 分立；行尾恰容的空格随行保留是引擎既有律）
+    const prose = windowOf({ body: ['alpha bravo charlie delta echo foxtrot golf hotel'], expanded: true }, 24);
+    expect(prose.map((l) => l.plain)).toEqual([
+      '  └ alpha bravo charlie ',
+      '    delta echo foxtrot g',
+      '    olf hotel',
+    ]); // 槽后 20 列贪婪填满
+    // 吞空格形：折点字素为空格 → 空格不转行不占下行行首
+    const swallow = windowOf({ body: ['aaaa bbbb cccc dddd'], expanded: true }, 13);
+    expect(swallow.map((l) => l.plain)).toEqual(['  └ aaaa bbbb', '    cccc dddd']); // 槽后 9 列：折点空格吞掉不转行
+  });
+
+  it('尾换行伪空行不入窗（Rust lines() 同义——恰一个尾空行剥除；正文空行保留）', () => {
+    // bash 数据面 `--- stdout ---\n${stdout}` 的尾 \n 切出伪空行——窗内不显空白 dim 行
+    expect(windowOf({ body: ['a', ''] }, 40).map((l) => l.plain)).toEqual(['  └ a']);
+    // 两个尾空行 = 一个正文空行 + 一个尾换行伪空行
+    expect(windowOf({ body: ['a', '', ''] }, 40).map((l) => l.plain)).toEqual(['  └ a', '    ']);
+    expect(windowOf({ body: ['a', '', 'b'], expanded: true }, 40).map((l) => l.plain)).toEqual([
+      '  └ a',
+      '    ',
+      '    b',
+    ]);
+  });
+
+  it('折叠态无状态行（③ 退役锁——修前卡体首行 `(1) · 1.50s` / `• 1.50s` dim 必红）：退出状态由卡头标题承载；展开态收尾结果行回归', () => {
+    const failed = renderToolCardStyledLines(
+      card({ name: 'bash', body: ['Exit code: 1', 'x'], status: 'error', durationMs: 1500 }),
+      40,
+    );
+    expect(failed.slice(1).map((l) => l.plain)).toEqual(['  └ x']); // 常量卡头之后窗直落（折叠态状态行零落位）
+    // 展开态：结果行在窗之后收尾（成功 `✓ • {时长}`）
+    expect(windowOf({ body: ['Exit code: 0'], durationMs: 1500, expanded: true }, 40).map((l) => l.plain)).toEqual([
+      '  └ (no output)',
+      '✓ • 1.50s',
+    ]);
+    expect(windowOf({ body: ['Exit code: 0'], durationMs: 1500 }, 40).map((l) => l.plain)).toEqual(['  └ (no output)']);
+  });
+
+  it('生产装配形：注册恒让位（null）的 exec 渲染器后 bash 卡仍呈 exec 输出窗几何 + 分节标记不入预览 + ANSI 保色（P0 修前红）', () => {
+    // 宿主装配位 exec 内建渲染器 = renderResult 返回 null（显式让位——R17 之一）；修前
+    // 渲染器返回逐行行集 → pluginBody 非 null → 插件行路 sanitize 剥色 + 硬截 →
+    // 窗形生产永不可达、标记行透传占预算（exec-diff-005 P0）
+    const dispose = registerToolRenderer('bash', { renderResult: () => null });
+    try {
+      const styled = cardBodyStyledOf('\x1b[32mPASS\x1b[0m src/a.test.ts');
+      const body = ['Exit code: 0', '--- stdout ---', 'h1', 'h2', 'h3', ...styled.lines];
+      const lines = renderToolCardStyledLines(
+        card({
+          name: 'bash',
+          body,
+          bodyRuns: [null, null, null, null, null, ...styled.runs],
+          renderInput: renderInputOf({ arguments: { command: 'npm test' } }),
+        }),
+        60,
+      );
+      expect(lines.map((l) => l.plain)).toEqual([
+        '• Ran npm test',
+        '  └ h2', // 尾 3 屏行（`--- stdout ---` 标记行不入预览）
+        '    h3',
+        '    PASS src/a.test.ts',
+        '    +1 行（ctrl+o 展开）', // 隐藏 = 4 输出行 − 3（Exit code / 标记行不计）
+      ]);
+      expect(lines[3]!.runs).toEqual([
+        { start: 0, end: 4, style: { dim: true } },
+        { start: 4, end: 8, style: { fg: ansiColor(2), dim: true } }, // SGR 绿保留 + DIM 叠加
+        { start: 8, end: 22, style: { dim: true } },
+      ]);
+    } finally {
+      dispose();
+    }
   });
 });
 
@@ -1527,7 +1931,7 @@ describe('卡体 ANSI 色彩保真（挖掘 49 轮件 B——cardBodyStyledOf �
     expect(bodyLine.runs).toContainEqual({ start: 0, end: 4, style: { fg: ansiColor(1), dim: true } });
   });
 
-  it('bash exec 窗结构性不消费 bodyRuns：直灌携色卡 → 窗体行零 fg（单 DIM 维持——零扰锁；卡头 bash 高亮 fg 是既有律不在此面）', () => {
+  it('bash exec 窗消费 bodyRuns（R17 之一翻锁——修前窗体行零 fg「结构性不消费」必红）：折叠叠 DIM、展开原色', () => {
     const styled = cardBodyStyledOf('\x1b[31mFAIL\x1b[0m');
     const win = renderToolCardStyledLines(
       card({ name: 'bash', body: [...styled.lines], bodyRuns: styled.runs, expanded: true }),
@@ -1535,7 +1939,12 @@ describe('卡体 ANSI 色彩保真（挖掘 49 轮件 B——cardBodyStyledOf �
     );
     const bodyRow = win.find((line) => line.plain.includes('FAIL'))!;
     expect(bodyRow).toBeDefined();
-    expect(bodyRow.runs.every((r) => r.style.fg === undefined)).toBe(true); // exec 窗体行整窗单 DIM
+    expect(bodyRow.runs).toContainEqual({ start: 4, end: 8, style: { fg: ansiColor(1) } }); // 展开档原色
+    const foldedRow = renderToolCardStyledLines(
+      card({ name: 'bash', body: [...styled.lines], bodyRuns: styled.runs }),
+      40,
+    ).find((line) => line.plain.includes('FAIL'))!;
+    expect(foldedRow.runs).toContainEqual({ start: 4, end: 8, style: { fg: ansiColor(1), dim: true } }); // 折叠档叠 DIM
   });
 
   it('存账净化翻档锁：lines 零 ESC 字节（stripExitCodeHeadLine 对带色头行匹配可靠化）', () => {

@@ -61,12 +61,13 @@ import { capStyledLine, docRowToStyledLine, styledLineToAnsi, type StyleRun, typ
 import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
 import { renderThinkingStyledLines, type ThinkingView } from '../blocks/thinking.js';
 import {
-  cardBodyOf,
   cardBodyStyledOf,
   diffBodyOf,
   humanizeGuardedOutput,
+  isBuiltinToolName,
   renderToolCardStyledLines,
   sanitizeLineText,
+  toolDisplayName,
   type ExploringGroupEntry,
   type ToolCardGroupCommand,
   type ToolCardGroupData,
@@ -76,7 +77,6 @@ import {
 import {
   argKeyZh,
   TOOL_RUN_MARK,
-  toolFaceZh,
   lastCcrEntryOf,
   compactionSeparatorLine,
   type UiForkEditAnchor,
@@ -106,6 +106,12 @@ const ERROR_PREVIEW_LINES = 5;
 
 /** ⚙ 行 / ↳ 行的参数与结果简述显示宽帽（列） */
 const BRIEF_WIDTH = 40;
+
+/**
+ * 非内建工具参数简述（紧凑 JSON 形）显示宽帽（列——TUI 对标 Codex 批 R17
+ * 之二：整段帽 40 → 60；超宽整字截断 `…`，渲染位放不下再折 `  └ ` 续行槽）
+ */
+const COMPACT_JSON_BRIEF_WIDTH = 60;
 
 /**
  * 行块（帽单位——blockCount 即帽额度）。streaming 槽是行集末块的瞬时态
@@ -144,8 +150,9 @@ export type TranscriptBlock =
       readonly body: readonly string[];
       /**
        * 卡体按行旁挂 ANSI 游程（挖掘 49 轮件 B）：与 body 等长对齐、null =
-       * 单色行；整席缺席（diff 档 / bash / background / 旧投影）= 单色回落。
-       * 铸入位 = buildToolCard 非 diff 非 background 非 bash 腿。
+       * 单色行；整席缺席（diff 档 / background / 旧投影）= 单色回落。铸入位
+       * = buildToolCard 非 diff 非 background 腿（bash 同走——TUI 对标 Codex 批
+       * R17 之一：exec 输出窗折叠叠 DIM / 展开原色的游程单源）。
        */
       readonly bodyRuns?: readonly (readonly StyleRun[] | null)[];
       readonly diff: boolean;
@@ -158,9 +165,10 @@ export type TranscriptBlock =
       readonly expanded: boolean;
       readonly theme: ResolvedTheme;
       /**
-       * 执行时长近似（UX 五问题批③——状态行消费）：toolResult.timestamp −
-       * assistant.timestamp 差值（ms；契约零扩的诚实近似——含调度延迟非纯执行
-       * 时长）。缺席（旧投影形/孤儿兜底）= 无状态行。
+       * 执行时长（挖掘 49 轮件 C）：主位 = bash 真执行时长 details.durationMs、
+       * 回退档 = toolResult.timestamp − assistant.timestamp 差值（含调度延迟）。
+       * 消费位 = exec 展开态收尾结果行 ` • {时长}` dim（R28 批注——状态行在折叠态
+       * 退役、展开态以结果行回归）。
        */
       readonly durationMs?: number;
       /** 展开键提示（tools.toggle-expand 键名——预览省略行文案随册） */
@@ -170,7 +178,7 @@ export type TranscriptBlock =
       /**
        * exec 折叠组数据（07 §4.1 V-3 注⑩ 符号册词条）：在场 = 组卡变体
        * （窗收口 N≥3 时铸入）；缺席 = R4 逐卡既有形。组卡不携 renderInput/
-       * durationMs（组级聚合面——插件腿与单卡状态行机制不进组卡）。
+       * durationMs（组级聚合面——插件腿与单卡时长机制不进组卡）。
        */
       readonly group?: ToolCardGroupData;
     }
@@ -1162,9 +1170,10 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
         leadingGap,
       );
     case 'tool-call':
-      // ⚙ 简行（孤儿兜底）：名段用户面动词（V-0 注⑤——呈现位转写，账存原始名）
+      // ⚙ 简行（孤儿兜底）：名段用户面动词（V-0 注⑤——呈现位转写，账存原始名；
+      // 非内建名 `__` → `.` 同律——R17 之二 toolDisplayName 单源）
       // + 块前垫（R-1 制度行）
-      return withPad([dimStyledLine(` ${TOOL_RUN_MARK} ${toolFaceZh(block.name)}${block.brief}`)], leadingGap);
+      return withPad([dimStyledLine(` ${TOOL_RUN_MARK} ${toolDisplayName(block.name)}${block.brief}`)], leadingGap);
     case 'tool-result':
       return withPad([dimStyledLine(` ↳ ${block.brief}`)], leadingGap);
     case 'error': {
@@ -1556,20 +1565,42 @@ function isAbortedDetails(details: unknown): boolean {
  * 列短显（command/path/pattern 等高频可读键），非白名单键维持键名形（呈现面
  * 克制不倒任意参数值——白名单外值面不进简述）。V-0 注⑤扩容：prompt（agent
  * 任务——裸键名形 → `任务=…` 人读）与 background（boolean 直显 `后台=true`）。
+ * **射界收窄**（TUI 对标 Codex 批 R17 之二——exec-diff-026）：白名单形只辖
+ * 内建工具（isBuiltinToolName——动词映射族 + 宿主会话内建名册）；非内建工具
+ * （名含 `__` 的 MCP 复合名 / 插件注册名）改紧凑 JSON 值形——「MCP 参数可见性
+ * 对标」在其主要消费对象上兑现（query/url/limit 等几乎全在白名单外，键名形
+ * 只显 `(query, limit)`）。
  */
 const ARG_VALUE_KEYS: ReadonlySet<string> = new Set(['command', 'path', 'pattern', 'file', 'prompt', 'background']);
 
 /**
- * 工具简述：参数键名/键值序列。白名单键值短显（UX 五问题批②）：string 值
- * `${键}=${值截 40 列}`、number/boolean 值直显，其余形回退键名；整段仍受
- * BRIEF_WIDTH 帽（界面美化役批①：截断走 ellipsize `…` 单源口径——裸截无省略
- * 号的「悄然吃字」不可辨）。构造位消毒律（2026-09-21 补修批）：键名/值是
- * JSON 任意字符串可含 tab/LF——先 sanitizeLineText（tab 展开 2 空格 + LF 归
- * 一）再测宽截断（修前 tab 记宽 1 误过帽、简行发射位展开漂物理行账）。
+ * 工具简述：参数键名/键值序列。两形（TUI 对标 Codex 批 R17 之二分诊）：
+ * - **内建工具**：白名单键值短显（UX 五问题批②）——string 值 `${键}=${值截 40
+ *   列}`、number/boolean 值直显，其余形回退键名；整段受 BRIEF_WIDTH 帽；
+ * - **非内建工具**（名含 `__` 或插件注册名）：**紧凑 JSON 参数值** `({"k":v,…})`
+ *   ——codex tui/src/history_cell/mcp.rs:845-867 format_mcp_invocation 同构
+ *   （serde_json::to_string 紧凑形：键序保插入序、无空白）；整段受
+ *   COMPACT_JSON_BRIEF_WIDTH 帽 60。
+ * 截断走 ellipsize `…` 单源口径（界面美化役批①——裸截无省略号的「悄然吃字」
+ * 不可辨）。构造位消毒律（2026-09-21 补修批）：键名/值是 JSON 任意字符串可含
+ * tab/LF——先 sanitizeLineText（tab 展开 2 空格 + LF 归一）再测宽截断（修前
+ * tab 记宽 1 误过帽、简行发射位展开漂物理行账；JSON 形的控制字符已被
+ * JSON.stringify 转义为 `\t`/`\n` 两字符——消毒幂等）。空参数零简述（两族同律）。
  */
-function argsBrief(args: Record<string, unknown>): string {
+function argsBrief(args: Record<string, unknown>, toolName: string): string {
   const keys = Object.keys(args);
   if (keys.length === 0) return '';
+  if (!isBuiltinToolName(toolName)) {
+    // 非内建：紧凑 JSON（序列化失败防御——模型面参数恒 JSON 形，理论不可达；
+    // 兜底落内建白名单形不炸渲染链）
+    let json: string;
+    try {
+      json = JSON.stringify(args);
+    } catch {
+      json = '';
+    }
+    if (json !== '') return ellipsize(sanitizeLineText(`(${json})`), COMPACT_JSON_BRIEF_WIDTH);
+  }
   const parts = keys.map((key) => {
     if (!ARG_VALUE_KEYS.has(key)) return argKeyZh(key); // 非白名单键：键名形（值不进简述；键位用户面中文化 V-0 注⑤）
     const value = args[key];
@@ -2524,9 +2555,9 @@ export class LiveTranscript {
       if (block.type === 'toolCall') {
         this.pendingCalls.set(block.id, {
           name: block.name,
-          brief: argsBrief(block.arguments),
+          brief: argsBrief(block.arguments, block.name),
           arguments: block.arguments,
-          // 请求时戳入账（UX 五问题批③——状态行时长近似式的减数）
+          // 请求时戳入账（挖掘 49 轮件 C——时长回退档时戳差的减数）
           requestedAt: message.timestamp,
         });
       }
@@ -2725,20 +2756,19 @@ export class LiveTranscript {
     // 模型面结果文本不动（回执是模型的委派知情位），用户面卡体零行（过程
     // 呈现归 JobPanel 运行行）；one-shot agent / 普通工具卡体照常
     const isBackgroundDelegation = call.name === 'agent' && call.arguments.background === true;
-    // 49 轮件 B：非 diff / 非 background / 非 bash 卡体走 cardBodyStyledOf 一次
-    // 解析——body 用 lines（无 ESC 输入与 cardBodyOf 逐字节一致；带 ESC 输入
-    // 存账净化——呈现面零漂移：渲染位 sanitize 同律）+ bodyRuns 按行旁挂
-    // SGR 游程（同源对齐，锚漂移结构性不可能）。三排除位 = diff 档 patch
-    // 参数面保真不解析 / background 体空无解析面 / bash exec 窗整窗单 DIM
-    // 无消费位（省解析）；插件腿由渲染结构自动缺席（pluginBody ?? 路优先
-    // ——bodyRuns 不进插件体）
-    const styledBody =
-      !isEditPatch && !isBackgroundDelegation && call.name !== 'bash' ? cardBodyStyledOf(bodyText) : undefined;
-    // 状态行时长（07 §4.1 UX 五问题批③ 翻档——挖掘 49 轮件 C）：主位 = bash
-    // 真执行时长（ExecResult.durationMs 经 details 上浮——守卫窄化：bash
-    // 专属键 + typeof number 双守卫，他工具 details 异形〔operations 等〕
-    // 不误读）；回退档 = 时戳差值近似（孤儿/旧 durable 档/非 bash 工具——
-    // 含调度延迟〔工具排队/审批等待计入——非纯执行时长〕；钳非负防时钟回退）
+    // 49 轮件 B：非 diff / 非 background 卡体走 cardBodyStyledOf 一次解析——
+    // body 用 lines（无 ESC 输入与 cardBodyOf 逐字节一致；带 ESC 输入存账
+    // 净化——呈现面零漂移：渲染位 sanitize 同律）+ bodyRuns 按行旁挂 SGR 游程
+    // （同源对齐，锚漂移结构性不可能）。两排除位 = diff 档 patch 参数面保真
+    // 不解析 / background 体空无解析面。bash 排除位随 TUI 对标 Codex 批 R17
+    // 之一撤除——exec 输出窗消费 bodyRuns（折叠叠 DIM / 展开原色 / 折行平移；
+    // 旧「整窗单 DIM 无消费位省解析」理由随窗形翻档失效）；插件腿由渲染结构
+    // 自动缺席（pluginBody ?? 路优先——bodyRuns 不进插件体）
+    const styledBody = !isEditPatch && !isBackgroundDelegation ? cardBodyStyledOf(bodyText) : undefined;
+    // 时长铸卡（挖掘 49 轮件 C——主位 = bash 真执行时长 ExecResult.durationMs
+    // 经 details 上浮；回退档 = 时戳差值近似含调度延迟；守卫窄化：bash 专属键
+    // + typeof number 双守卫，他工具 details 异形〔operations 等〕不误读）。
+    // 消费位 = exec 展开态收尾结果行（R28 批注——③ 状态行折叠态退役、展开态回归）
     const execDuration =
       call.name === 'bash' &&
       message.details !== undefined &&
@@ -2752,15 +2782,10 @@ export class LiveTranscript {
       brief: call.brief,
       status,
       // 48 轮件 A：diff 档分立帽（diffBodyOf 2000——中段可审阅；非 diff 档
-      // cardBodyOf 帽 200 三同律位不变）；49 轮件 B：styledBody 在场 = lines
-      // 同源消费（bash 排除腿回落 cardBodyOf）
-      body: isBackgroundDelegation
-        ? []
-        : isEditPatch
-          ? diffBodyOf(bodyText)
-          : styledBody !== undefined
-            ? styledBody.lines
-            : cardBodyOf(bodyText),
+      // cardBodyStyledOf 与 cardBodyOf 同帽 200——存账律零变）；49 轮件 B：
+      // styledBody 在场 = lines 同源消费（background 腿体空）
+      // styledBody 在场 ⇒ 非 edit 非 background（上方守卫）——lines 同源消费
+      body: styledBody !== undefined ? styledBody.lines : isEditPatch ? diffBodyOf(bodyText) : [],
       ...(styledBody !== undefined ? { bodyRuns: styledBody.runs } : {}),
       diff: isEditPatch,
       ...(diffStartLines !== undefined ? { diffStartLines } : {}),

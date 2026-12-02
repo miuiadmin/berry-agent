@@ -474,7 +474,7 @@ describe('LiveTranscript 投影重建与帽', () => {
     expect(card.brief).toContain('后台=true');
     expect(card.brief).not.toContain('prompt');
     expect(card.brief).not.toContain('background');
-    // 无映射键（插件自定义参数）英文键名直呈兜底
+    // 非内建工具（插件注册名——R17 之二）：参数简述改紧凑 JSON 值形（修前 `(region)` 键名形必红）
     const t2 = new LiveTranscript();
     t2.loadProjection([
       userMsg('去查'),
@@ -482,7 +482,48 @@ describe('LiveTranscript 投影重建与帽', () => {
       toolResultMsg('ok', { toolCallId: 'tcB' }),
     ]);
     const card2 = t2.snapshot.find((b) => b.kind === 'tool-card') as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(card2.brief).toContain('region'); // 映射集外键名零转写
+    expect(card2.brief).toBe('({"region":"ap"})');
+  });
+
+  it('非内建工具卡头参数简述（R17 之二——exec-diff-026）：`__` 复合名 / 插件注册名走紧凑 JSON（帽 60 列），内建族白名单形不动', () => {
+    const briefOf = (name: string, args: Record<string, unknown>): string => {
+      const t = new LiveTranscript();
+      t.loadProjection([assistantMsg('', [{ id: 'tc', name, arguments: args }])]);
+      return (t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-call' }>).brief;
+    };
+    // MCP 复合名：参数值全量可见（紧凑 JSON——codex format_mcp_invocation 同构）
+    expect(briefOf('srv__find_docs', { query: 'ratatui styling', limit: 3 })).toBe(
+      '({"query":"ratatui styling","limit":3})',
+    );
+    // 插件注册名（无 `__`）同走紧凑 JSON；嵌套复合值序列化不发明简写
+    expect(briefOf('memory_search', { query: 'x', filter: { tags: ['a'] } })).toBe(
+      '({"query":"x","filter":{"tags":["a"]}})',
+    );
+    // 帽 60 列（内建族 40 列维持）：超宽整字截断 + `…`
+    const long = briefOf('fetch', { url: 'https://example.' + 'p'.repeat(80) });
+    expect(stringWidth(long)).toBe(60);
+    expect(long.endsWith('…')).toBe(true);
+    expect(stringWidth(briefOf('read', { path: 'p'.repeat(80) }))).toBe(40); // 内建族帽 40 不动
+    // 内建族（动词映射族 + bash）白名单键值短显形维持
+    expect(briefOf('read', { path: 'a.ts', offset: 7 })).toBe('(路径=a.ts, offset)');
+    expect(briefOf('agent', { prompt: 'x', background: true })).toBe('(任务=x, 后台=true)');
+    // 空参数：零简述（两族同律）
+    expect(briefOf('srv__find_docs', {})).toBe('');
+    // 控制字符不入简述：JSON 转义保证零 tab/LF
+    expect(briefOf('srv__echo', { text: 'a\tb\nc' })).not.toMatch(/[\t\n]/);
+  });
+
+  it('孤儿 ⚙ 简行同律：非内建名 `__` 转写 `.` + 紧凑 JSON 简述（呈现位转写——账存原始名）', () => {
+    const t = new LiveTranscript();
+    t.loadProjection([assistantMsg('', [{ id: 'tc1', name: 'srv__find_docs', arguments: { query: 'x' } }])]);
+    expect(t.snapshot[0]).toEqual({
+      kind: 'tool-call',
+      name: 'srv__find_docs',
+      brief: '({"query":"x"})',
+      toolCallId: 'tc1',
+    });
+    const styled = renderBlockStyledLines(t.snapshot[0]!, 60, false);
+    expect(styled[0]!.plain).toBe(' ⚙ srv.find_docs({"query":"x"})');
   });
 
   it('loadProjection 清流式槽位（投影是 durable 快照）', () => {
@@ -1603,10 +1644,10 @@ describe('LiveTranscript exec 折叠组（直播路——agent_end 窗口收口�
     >;
     expect(cards).toHaveLength(2); // 两条逐卡（非组卡）
     expect(cards.every((c) => c.group === undefined)).toBe(true);
-    // 保序 + R4 逐卡形（exec 单卡头 Ran + `$` 命令位；卡间上空行垫前置——卡头在 [1]）
+    // 保序 + R28 逐卡 compact 形（`• Ran` + 命令——`$` 位符退役，R17 之三；卡间上空行垫前置——卡头在 [1]）
     expect(cards.map((c) => c.name)).toEqual(['bash', 'bash']);
-    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe(' ✓ Ran $ echo a');
-    expect(renderBlockStyledLines(cards[1]!, 60)[1]!.plain).toBe(' ✓ Ran $ echo b');
+    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe('• Ran echo a');
+    expect(renderBlockStyledLines(cards[1]!, 60)[1]!.plain).toBe('• Ran echo b');
   });
 
   it('组级最差态聚合三态：全成 ✓ / 任一失败 ✗ / 任一 aborted ⏹（中止优先于失败）', () => {
@@ -1719,21 +1760,36 @@ describe('exec 卡时长主位真执行（挖掘 49 轮件 C）', () => {
     expect(card.durationMs).toBe(5000);
   });
 
-  it('状态行两形单源锁：真值档 100ms 与回退档 5.00s（renderExecStatusLine 零改消费 card.durationMs——本件零渲染面改动）', () => {
+  it('状态行退役锁（R28——③ 卡体首行状态行随 compact 形在折叠态退役；修前 `• 100ms` / `• 5.00s` dim 行在场必红）：durationMs 仍铸、展开态以收尾结果行回归', () => {
     const durationLine = (card: TranscriptBlock): string | undefined =>
       renderBlockStyledLines(card, 80)
         .map((l) => l.plain)
-        // 状态行形 `• {时长}`（成功腿无码形——谓词收窄防卡头命令词误中）
-        .find((p) => /^• \d/.test(p));
+        // 状态行形 `• {时长}` / `({码}) · {时长}`（谓词收窄防卡头命令词误中）
+        .find((p) => /^• \d/.test(p) || /^\(\d+\) · /.test(p));
     const t1 = new LiveTranscript();
     runBashGap(t1, 'e1', 5001, { durationMs: 100 });
     apply(t1, { type: 'agent_end', status: 'completed' });
-    // 成功腿无码形：`• {时长}`（100 < 1s → 100ms——ms 档格式化 codex 形）
-    expect(durationLine(singleCard(t1))).toBe('• 100ms');
+    expect(singleCard(t1).durationMs).toBe(100); // 铸卡维持
+    expect(durationLine(singleCard(t1))).toBeUndefined(); // 渲染面零状态行
     const t2 = new LiveTranscript();
     runBashGap(t2, 'e1', 5001);
     apply(t2, { type: 'agent_end', status: 'completed' });
-    expect(durationLine(singleCard(t2))).toBe('• 5.00s');
+    expect(singleCard(t2).durationMs).toBe(5000);
+    expect(durationLine(singleCard(t2))).toBeUndefined();
+    // 失败腿折叠态同退役：退出码由卡头标题 `Exited (status N)` 承载（无 `(1) · 时长` 行）
+    const t3 = new LiveTranscript();
+    apply(t3, { type: 'message_end', message: bashCallMsg('e1', 'npm test') });
+    apply(t3, {
+      type: 'message_end',
+      message: toolResultMsg('Exit code: 1\nboom', { toolCallId: 'e1', isError: true, details: { durationMs: 1500 } }),
+    });
+    apply(t3, { type: 'agent_end', status: 'completed' });
+    const folded = renderBlockStyledLines(singleCard(t3), 80).map((l) => l.plain);
+    expect(folded.slice(1)).toEqual(['• Exited (status 1) npm test', '  └ boom']);
+    // 展开态（R28 批注——codex detailed 形）：`$ ` 起头 + 收尾结果行 `✗ (1) • 1.50s`
+    // （card.durationMs 消费位回归——铸卡维持由此兑现）
+    const lines = renderBlockStyledLines({ ...singleCard(t3), expanded: true }, 80).map((l) => l.plain);
+    expect(lines.slice(1)).toEqual(['$ npm test', '  └ boom', '✗ (1) • 1.50s']);
   });
 });
 
@@ -3440,8 +3496,8 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     expect(bodyRow.runs).toContainEqual({ start: 3, end: 7, style: { fg: ansiColor(1) } });
   });
 
-  it('三排除位铸卡锁：bash 与 edit diff 与 background 卡 bodyRuns 结构性缺席（回落单色）', () => {
-    // bash：exec 窗整窗单 DIM 无消费位（省解析）
+  it('铸卡排除位翻锁（R17 之一）：bash 卡走 cardBodyStyledOf 携 bodyRuns（修前 bash 排除位 bodyRuns 缺席必红）；edit diff 与 background 两排除位维持', () => {
+    // bash：exec 窗折叠叠 DIM / 展开原色——SGR 游程消费位在场（省解析的旧理由随窗形翻档失效）
     const t1 = new LiveTranscript();
     apply(t1, {
       type: 'message_end',
@@ -3450,7 +3506,11 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     apply(t1, { type: 'message_end', message: toolResultMsg('\x1b[31mout\x1b[0m', { toolCallId: 'tc1' }) });
     apply(t1, { type: 'agent_end', status: 'completed' });
     const bashCard = t1.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(bashCard.bodyRuns).toBeUndefined();
+    expect(bashCard.body).toEqual(['out']);
+    expect(bashCard.bodyRuns).toEqual([[{ start: 0, end: 3, style: { fg: ansiColor(1) } }]]);
+    // 渲染链消费：折叠档窗体行红 + dim 并置
+    const row = renderBlockStyledLines(bashCard, 40).find((l) => l.plain.includes('out'))!;
+    expect(row.runs).toContainEqual({ start: 4, end: 7, style: { fg: ansiColor(1), dim: true } });
     // edit diff 档：patch 参数面保真不解析
     const t2 = new LiveTranscript();
     apply(t2, {

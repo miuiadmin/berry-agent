@@ -1060,14 +1060,19 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       fn: () => Promise.resolve(budgetBroadcast.dispose()),
     });
 
-    // —— exec 内建渲染器（UX 五问题批④ + 07 §4.1 ⑥ 内建渲染器挂载位）：
-    // bash 工具卡体的呈现层 Exit code 行过滤。数据面（exec/bash.ts 结果文本
-    // 首行 `Exit code: N`）不动——呈现层成功腿不显 `Exit code: 0`（信息零值
-    // 不占屏）；失败腿退出码改由卡体首行状态行 `({码}) • {时长}` 承载
-    // （tool-card 件），故两腿同滤防双报。注册位 = 宿主装配处（注册表法
-    // 「受理不拒」含内建名——插件后写可胜出，回落恒在律不破）。
+    // —— exec 内建渲染器（07 §4.1 ⑥ 内建渲染器挂载位 + TUI 对标 Codex 批 R17
+    // 之一/R28）：bash 卡体归**宿主 exec 输出窗**——renderResult 返回 null =
+    // 显式让位（宿主缺省形接管 = exec 输出窗：折叠尾 3 屏行 DIM / 展开全量
+    // 正常亮度 / SGR 保色——游程源是铸卡位 cardBodyStyledOf 的 bodyRuns 单源）。
+    // 退出码行与分节标记的呈现层分诊随窗自持（channels tool-card 件
+    // classifyExecBodyLine——退出状态由卡头标题 `Exited (status N)` 承载），数据
+    // 面（exec/bash.ts 结果文本）不动。修前形 = 渲染器返回逐行行集 → 插件腿
+    // 非 null → 插件行路剥色硬截，exec 输出窗在生产永不可达（exec-diff-005 P0）
+    // ——渲染器行集是无色 plain 行，携入即与 bodyRuns 双源，故只让位不产行。
+    // 注册位维持宿主装配处（注册表法「受理不拒」含内建名——插件对 bash 注册
+    // 非 null 行集仍后写胜出，插件渲染钩子优先律与回落恒在律不破）。
     const execRendererDispose = registerToolRenderer('bash', {
-      renderResult: (result) => execResultRendererLines(result.content),
+      renderResult: () => null,
     });
     runtime.registerCloser({
       label: 'exec-tool-renderer',
@@ -2121,31 +2126,6 @@ function readHostApiVersion(): string {
     apiVersion?: string;
   };
   return pkg.apiVersion ?? '1.0';
-}
-
-/**
- * exec 内建渲染器行集（UX 五问题批④——bash 工具卡体呈现腿，纯函数）：
- * toolResult 消息面文本块拼接 → 逐行滤除 `Exit code: N`（含 null 信号终止
- * 形）→ 中性单段行（tone 缺省 = text——卡体着色归折叠档 dim/词法高亮，
- * 本渲染器不发明色）。数据面不动（exec/bash.ts 照旧铸造）——纯呈现过滤。
- * 行段形结构兼容 RendererLine（channels 公开面窄出——不深路径 import）。
- */
-export function execResultRendererLines(content: unknown): ReadonlyArray<ReadonlyArray<{ readonly text: string }>> {
-  let text = '';
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'text') {
-        const piece = (block as { text?: unknown }).text;
-        if (typeof piece === 'string') text += piece;
-      }
-    }
-  }
-  // Exit code 行判形（bash 数据面首行形——数字码 / null（信号终止）两形）
-  const lines = text.split('\n').filter((line) => !/^Exit code: (?:\d+|null（信号终止）)$/.test(line));
-  // 空载荷（undefined / 无文本块 / 全滤除）= 零行——回落恒在律：空行集走宿主
-  // 缺省卡体，不为空行占位（''.split('\n') 产 [''] 单空行的陷阱在此收口）
-  if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) return [];
-  return lines.map((line) => [{ text: line }]);
 }
 
 /**

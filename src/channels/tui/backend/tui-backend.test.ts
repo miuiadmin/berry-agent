@@ -3474,13 +3474,15 @@ describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
     expect(io.bytes).not.toContain('收起');
   });
 
-  it('ctrl+o 翻工具卡会话级展开：折叠尾 5 预览 → 全量（帽外首行回场）', () => {
+  it('ctrl+o 翻工具卡会话级展开：bash 卡折叠 = 尾 3 屏行 DIM + 省略行 → 全量（帽外首行回场；分节标记不入预览）', () => {
+    // 卡形用例改用 bash 工具（TUI 对标 Codex 批 R28——exec 命令卡 compact 形是主锁面；
+    // 修前 read 卡「头 2 + 省略 + 尾 2」形对 bash 生产路径零覆盖——exec-diff-005 P0 漏网位）
     const { io, backend } = makeBackend();
     emit(backend, {
       type: 'message_end',
       message: {
         role: 'assistant',
-        content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: {} }],
+        content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'npm test' } }],
         usage,
         stopReason: 'stop',
         timestamp: 1,
@@ -3491,27 +3493,37 @@ describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
       message: {
         role: 'toolResult',
         toolCallId: 'tc1',
-        toolName: 'read',
-        content: [{ type: 'text', text: Array.from({ length: 8 }, (_, i) => `行${i + 1}`).join('\n') }],
+        toolName: 'bash',
+        // bash 数据面结果拼装形：首行退出码 + stdout 分节标记 + 8 行输出
+        content: [
+          {
+            type: 'text',
+            text: 'Exit code: 0\n--- stdout ---\n' + Array.from({ length: 8 }, (_, i) => `行${i + 1}`).join('\n'),
+          },
+        ],
         isError: false,
         timestamp: 1,
       },
     });
-    emit(backend, { type: 'agent_end', status: 'completed' }); // read 入探索窗——收口补落单卡（N=1 < 2）
-    expect(io.bytes).toContain('✓'); // 三态卡头（success——符号段与名段间有转义重置不连续）
-    expect(io.bytes).toContain('读取文件'); // 名段用户面动词（V-0 注⑤——原 'read'）
-    // 折叠预览中段截断（界面美化役批③——头 2 + 省略行 + 尾 2）：帽外中段不在场
-    expect(io.bytes).toContain('行1'); // 头 2 在场（首行不滑失）
-    expect(io.bytes).toContain('行2');
-    expect(io.bytes).toContain('行7'); // 尾 2 在场
+    emit(backend, { type: 'agent_end', status: 'completed' }); // bash 入 exec 窗——收口补落单卡（N=1 < 3）
+    // compact 卡头 `• Ran npm test`（符号段/动词段/命令词法段间有转义重置不连续——分段断言）
+    expect(io.bytes).toContain('Ran');
+    expect(io.bytes).toContain('npm');
+    expect(io.bytes).toContain('test');
+    expect(io.bytes).not.toContain('Ran $'); // exec 族卡头 `$` 位符退役（R17 之三）
+    // 折叠态 = 尾 3 屏行 DIM（行6/7/8）+ 省略行（隐藏 8 − 3 = 5 行；键取键位册 tools.toggle-expand）
+    expect(io.bytes).toContain('行6');
+    expect(io.bytes).toContain('行7');
     expect(io.bytes).toContain('行8');
-    expect(io.bytes).toContain('⋯（已省 4 行——ctrl+o 展开）'); // 中段省略行（真键位提示）
-    expect(io.bytes).not.toContain('行3'); // 中段 4 行不在场
-    expect(io.bytes).not.toContain('行6');
+    expect(io.bytes).toContain('+5 行（ctrl+o 展开）');
+    expect(io.bytes).not.toContain('行1'); // 头 5 行不在场（修前 read 卡头 2 + 省略 + 尾 2 形：行1/行2 在场必红）
+    expect(io.bytes).not.toContain('行5');
+    expect(io.bytes).not.toContain('--- stdout ---'); // 分节标记不入预览
     io.bytes = '';
     io.emitInput('\x0f'); // ctrl+o
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
-    expect(io.bytes).toContain('行3'); // 全量展开——中段回场
+    expect(io.bytes).toContain('行1'); // 全量展开——帽外行回场
+    expect(io.bytes).toContain('--- stdout ---'); // 展开态：分节标记降 dim 分隔行
   });
 
   // 挖掘 26 轮 [6]：翻转前入队的 present op 持翻转前块对象（rewriteExpandedFlags
