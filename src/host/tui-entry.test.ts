@@ -18,6 +18,8 @@ import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-
 import type { TerminalIO } from '../channels/index.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
+// 受控子代理只读门白名单单源（Wave 2 二轮冷读 #1 结构锁——深面 import 走测试文件豁免律）
+import { PARENT_OWNED_ALLOWED_COMMANDS } from '../channels/tui/backend/tui-backend.js';
 import { BaseError } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { fauxProvider } from '../llm/index.js';
@@ -45,6 +47,19 @@ const todoForCapture = vi.hoisted(() => ({
 /** 终退排空接线序事件账（挖掘 26 轮 [9]）：drainInput/stop 调用序——drain 先于 stop */
 const exitSeqCapture = vi.hoisted(() => ({ events: [] as string[] }));
 
+/** 命令注册面捕获位（Wave 2 二轮冷读 #1 结构锁——观测真实装配的 localCommands 与 lookupCommand） */
+const commandSurfaceCapture = vi.hoisted(() => ({
+  localCommands: undefined as
+    | readonly {
+        readonly name: string;
+        readonly aliases?: readonly string[];
+        readonly availableDuringTask?: boolean;
+      }[]
+    | undefined,
+  lookupCommand: undefined as
+    ((name: string) => { readonly name: string; readonly availableDuringTask?: boolean } | undefined) | undefined,
+}));
+
 // passthrough 单点包裹（issue barrel 捕获先例同形——run-issue-verify.test.ts）：
 // spread 全真导出 + TuiBackend 构造时记录注入的 todoFor 后原样转发——零行为
 // 替身，捕获到的是 tui-entry 装配的生产闭包本体（todoFor 折叠 memo 行为锁
@@ -58,6 +73,8 @@ vi.mock('../channels/index.js', async (importOriginal) => {
       options: ConstructorParameters<typeof RealTuiBackend>[1],
     ) {
       todoForCapture.fn = options?.todoFor;
+      commandSurfaceCapture.localCommands = options?.localCommands;
+      commandSurfaceCapture.lookupCommand = options?.lookupCommand;
       super(io, options);
       // 终退排空接线序观测缝（挖掘 26 轮 [9]）：drainInput 先于 stop = 07
       // §4.1 件5 编舞序。运行时条件探测 wrap——修前 drainInput 缺席零记录
@@ -901,12 +918,14 @@ describe('runTuiEntry 装配序', () => {
     expect(await first.entry).toBe(0);
 
     // 二启：同库异 cwd（该 cwd 无会话——新建 s2 焦位）；/sessions 副屏在册：
-    // s2 零事件无库行（createSession 零 I/O、行首事件才落库——清单 = 库行真源），
-    // 故清单恰 1 行 = s1，光标起位即在 s1
+    // R185 起缺省过滤 = 当前目录（ws2 无库行），工具栏默认聚焦 Filter → 按 → 切到「全部」
+    // 重载全库行：s2 零事件无库行，故清单恰 1 行 = s1，光标起位即在 s1
     const second = await rigEntry(dataDir, rigDir('entry-sess-ws2-'));
     await until(() => second.io.output.includes('工作区写 · ')); // footer 就绪门
     second.io.send('/sessions\r');
-    await until(() => second.io.output.includes('⇄ 会话切换 · 1 会话'));
+    await until(() => second.io.output.includes('切换会话')); // R34 标题行（粗体动作题——旧头行「⇄ 会话切换 · N 会话」退役）
+    second.io.send('\x1b[C'); // →：Filter 切「全部」重载跨工作区会话 s1
+    await until(() => second.io.output.includes('旧会话探针'));
     // enter 切焦：registry.focus 只投影不开驱动 → repaint 回读 s1 历史
     // （user 块 '> ' 锚形与清单行标题形可区分）
     second.io.send('\r');
@@ -952,8 +971,8 @@ describe('runTuiEntry 装配序', () => {
     // I/O、行随首事件落库——05 §1.2/§6.3 write-behind；OSC title 短 id 即其
     // 可见位，非缺陷）：清单恰 1 行 = s1（旧会话不动可回切）
     second.io.send('/sessions\r');
-    await until(() => second.io.output.includes('⇄ 会话切换 · 1 会话'));
-    second.io.send('q'); // q text 轨收副屏（独立 ESC 字节有序列等待窗——避并包歧义）
+    await until(() => second.io.output.includes('切换会话')); // R34 标题行
+    second.io.send('\x03'); // Ctrl+C 收副屏（R10/R183 列表态裸 q 归搜索输入，退出走空查询 Esc / Ctrl+C）
     await until(() => second.io.output.includes('\x1b[?1049l'));
     // 新会话可用（create 已开驱动——提交直达模型，首事件落库后清单即两行）
     second.io.send('新会话探针\r');
@@ -3294,9 +3313,9 @@ describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R2
     expect(io.output.slice(mark)).toContain('不可恢复'); // 规范明文案（05 §2.5 定形注①）
     expect(io.output.slice(mark)).toContain('enter 确认删除');
     expect(io.output.slice(mark)).not.toContain('enter 切换'); // 非清单态直开
-    io.send('q'); // 取消 → 清单态 → 再 q 回主屏
+    io.send('q'); // 确认视图内 q 取消 → 清单态 → Ctrl+C 回主屏（R10/R183 列表态裸 q 归搜索输入）
     await until(() => io.output.slice(mark).includes('enter 切换'));
-    io.send('q');
+    io.send('\x03');
     await until(() => io.output.includes('\x1b[?1049l'));
     // 补全与 /help 词条随增（补全源与命令册两消费面）——终端拉高整册一屏可见
     io.rows = 120;
@@ -3321,7 +3340,7 @@ describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R2
     io.send('\r');
     // deleted → 就地滤行回清单（唯一会话被删 = 空清单诚实空态头行）
     await until(() => io.output.slice(mark).includes('无会话'));
-    io.send('q'); // 回主屏——停屏缓冲补吐（删除回执 + 复焦回执）
+    io.send('\x03'); // 回主屏——停屏缓冲补吐（删除回执 + 复焦回执；列表态退出走 Esc / Ctrl+C）
     await until(() => io.output.includes('已删除会话'));
     await until(() => io.output.includes('当前会话已被删除——已切到新会话')); // R11 复焦回执措辞真源 = 07 L308 批注
     io.send('\x04');
@@ -3659,6 +3678,43 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     mark = io.output.length;
     io.send('/approval preset nope\r');
     await until(() => io.output.slice(mark).includes('未知预设名：nope'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('Wave 2 二轮冷读 #1 结构锁（修前红）：PARENT_OWNED_ALLOWED_COMMANDS 每一名必在本仓真实命令注册面可查、非 availableDuringTask:false 且不含写盘/重载/发问命令', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r36-allowlist-data-'), rigDir('tui-r36-allowlist-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    const localCommands = commandSurfaceCapture.localCommands ?? [];
+    const lookupCommand = commandSurfaceCapture.lookupCommand;
+    expect(lookupCommand).toBeInstanceOf(Function);
+
+    const exitWords = new Set(['exit', 'quit']);
+    const missing: string[] = [];
+    const taskGated: string[] = [];
+    for (const name of PARENT_OWNED_ALLOWED_COMMANDS) {
+      if (exitWords.has(name)) continue;
+      const local = localCommands.find((cmd) => cmd.name === name);
+      if (local !== undefined) {
+        if (local.availableDuringTask === false) taskGated.push(name);
+        continue;
+      }
+      const spec = lookupCommand?.(name);
+      if (spec === undefined) {
+        missing.push(name);
+      } else if (spec.availableDuringTask === false) {
+        taskGated.push(name);
+      }
+    }
+    // 零幽灵词（修前红：keymap / memories / hooks / mcp / agents / subagents 全仓未注册）
+    expect(missing).toEqual([]);
+    // 零任务门 false 词（修前红：themes / memory 均 availableDuringTask: false）
+    expect(taskGated).toEqual([]);
+    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列）
+    for (const writeCmd of ['plugins', 'skills', 'memory', 'themes', 'doors', 'approval', 'rename', 'model']) {
+      expect(PARENT_OWNED_ALLOWED_COMMANDS.has(writeCmd), `禁止写/开关命令入只读白名单：${writeCmd}`).toBe(false);
+    }
+
     io.send('\x04');
     expect(await entry).toBe(0);
   });

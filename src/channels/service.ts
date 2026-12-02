@@ -28,11 +28,15 @@ import type {
   UiSelectChoice,
   UiSessionDeleteResult,
   UiSessionArchiveResult,
+  UiSessionListQuery,
   UiSessionListView,
+  UiSessionOriginScope,
+  UiSessionPickerInit,
+  UiSessionScope,
   UiSessionSummary,
 } from './types.js';
 import { resolve } from 'node:path';
-import { BaseError } from '../contracts/index.js';
+import { BaseError, UI_SESSION_LIST_DEFAULT_QUERY } from '../contracts/index.js';
 import { CommandRegistry } from './commands.js';
 import { AskQueue } from './ask-queue.js';
 import { UiCore } from './ui-core.js';
@@ -293,15 +297,50 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     // 还原 (view, storeCursor) 再真拉——服务层无态，reopen/'o' 复原位重发
     // 只携包装形（视图信息随 token 自持），跨视图续页竞窗结构性免疫。坏形
     // 宽容回落 active 原样透传（store 侧 decode 坏令牌自有 fail-loud）。
-    const wrapCursor = (view: 'active' | 'archived', storeCursor: string | null): string | null =>
-      storeCursor === null ? null : `v:${view}:${storeCursor}`;
-    const unwrapCursor = (wrapped: string): { view: 'active' | 'archived'; storeCursor: string } => {
-      if (!wrapped.startsWith('v:')) return { view: 'active', storeCursor: wrapped };
-      const rest = wrapped.slice(2);
-      const colon = rest.indexOf(':'); // view 段闭集无冒号；storeCursor 自持 updatedAt:id 形
-      const view = colon < 0 ? '' : rest.slice(0, colon);
-      if (view !== 'active' && view !== 'archived') return { view: 'active', storeCursor: wrapped };
-      return { view, storeCursor: rest.slice(colon + 1) };
+    // R34 / R185 扩形（07 §4.1 L220 批注）：
+    // `v:<view>:<scope>:<sort>:<originScope>:<storeCursor>`——查询四元组随 token 自持
+    // （scope ∈ cwd/repo/all，sort ∈ updated/created，originScope ∈ interactive/all，
+    // 均闭集无冒号）；兼容旧 4 段形 `v:<view>:<scope>:<sort>:<storeCursor>`（补缺省
+    // originScope 'interactive'）与更早 3 段形 `v:<view>:<storeCursor>`（补缺省查询）。
+    type CursorQuery = Required<Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>>;
+    const DEFAULT_QUERY: CursorQuery = UI_SESSION_LIST_DEFAULT_QUERY;
+    const isScope = (s: string): s is UiSessionScope => s === 'cwd' || s === 'repo' || s === 'all';
+    const isOriginScope = (s: string): s is UiSessionOriginScope => s === 'interactive' || s === 'all';
+    const normalizeQuery = (query: Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>): CursorQuery => ({
+      scope: query.scope,
+      sort: query.sort,
+      originScope: query.originScope ?? DEFAULT_QUERY.originScope,
+    });
+    const wrapCursor = (view: 'active' | 'archived', query: CursorQuery, storeCursor: string | null): string | null =>
+      storeCursor === null ? null : `v:${view}:${query.scope}:${query.sort}:${query.originScope}:${storeCursor}`;
+    const unwrapCursor = (
+      wrapped: string,
+    ): { view: 'active' | 'archived'; query: CursorQuery; storeCursor: string } => {
+      if (!wrapped.startsWith('v:')) return { view: 'active', query: DEFAULT_QUERY, storeCursor: wrapped };
+      const segments = wrapped.slice(2).split(':');
+      const view = segments[0] ?? '';
+      if (view !== 'active' && view !== 'archived')
+        return { view: 'active', query: DEFAULT_QUERY, storeCursor: wrapped };
+      const scope = segments[1] ?? '';
+      const sort = segments[2] ?? '';
+      if (isScope(scope) && (sort === 'updated' || sort === 'created')) {
+        const fourth = segments[3] ?? '';
+        if (isOriginScope(fourth)) {
+          return {
+            view,
+            query: { scope, sort, originScope: fourth },
+            storeCursor: segments.slice(4).join(':'), // storeCursor 自持 `<ts>:<id>`——余段重拼
+          };
+        }
+        // 兼容旧 4 段形 `v:<view>:<scope>:<sort>:<storeCursor>`
+        return {
+          view,
+          query: { scope, sort, originScope: DEFAULT_QUERY.originScope },
+          storeCursor: segments.slice(3).join(':'),
+        };
+      }
+      // 旧形 `v:<view>:<storeCursor>`——storeCursor 自 updatedAt:id 形（含冒号）
+      return { view, query: DEFAULT_QUERY, storeCursor: segments.slice(1).join(':') };
     };
     // 删除回调 wrapper（05 §2.5 会话删除编排定形注①——deleteSession 注入在场
     // 即接 picker 删除键回调，缺席 = undefined 键无效零行为变）：回执三态路由
@@ -355,11 +394,31 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     // 在场 = 呈现件预置删除确认视图锚该会话（聚焦会话不在首拉清单 → 诚实拒
     // 不开屏——零事件会话无库行，静默落到清单态是虚报形）；返是否已开
     openSessionsPicker = async (confirmTargetId?: string): Promise<boolean> => {
-      // 首拉（挖掘 51 轮件 A 分页形）：rows 直承既有清单消费（selectSession
-      // /两扇出位零动），nextCursor 快照经第九参直达呈现件（53 轮件 B 起
-      // token 单形包装——首开恒活跃视图，装配侧 wrapper 钉 'active'）
-      const first = await fetchSessions();
+      // 首拉（挖掘 51 轮件 A 分页形 + R185 缺省查询单源）：
+      // - 常规 /sessions：走 DEFAULT_QUERY（scope 'cwd' / sort 'updated' / originScope 'interactive'），
+      //   与 SessionPicker 控件初值同源；
+      // - /delete 薄壳（confirmTargetId 在场）：不加目录与来源过滤（放行已切焦的跨工作区或
+      //   delegation / trigger 聚焦会话，避免删当前会话被缺省过滤错拒），并通过 pickerInit.initialQuery
+      //   告知呈现件，取消确认回清单后工具栏如实显示。
+      const initialQuery: CursorQuery =
+        confirmTargetId !== undefined ? { scope: 'all', sort: 'updated', originScope: 'all' } : DEFAULT_QUERY;
+      const first = await fetchSessions(undefined, 'active', initialQuery);
       const sessions = first.rows;
+      // 已知会话摘要索引（Wave 2 二轮冷读 #3——首拉 + onReload / onLoadMore / onSwitchView 回包持续合入）：
+      // R185 缺省首拉只含当前 cwd 会话，切 All / Repo 或续页后选跨工作区会话时若只查静态快照 `sessions`，
+      // 跨工作区切焦告知（39 轮件 III）会 100% 静默失效；合入索引保 prevRoot 与 chosen 恒可查。
+      const knownSessions = new Map<string, UiSessionSummary>();
+      const rememberSessions = (rows: readonly UiSessionSummary[]): void => {
+        for (const row of rows) knownSessions.set(row.id, row);
+      };
+      rememberSessions(sessions);
+      const pickerInit: UiSessionPickerInit = {
+        ...(first.repoFilterAvailable !== undefined ? { repoFilterAvailable: first.repoFilterAvailable } : {}),
+        ...(confirmTargetId !== undefined
+          ? { initialQuery: { scope: initialQuery.scope, originScope: initialQuery.originScope } }
+          : {}),
+      };
+      const hasInit = pickerInit.repoFilterAvailable !== undefined || pickerInit.initialQuery !== undefined;
       // R11 预置位守卫：确认目标不在首拉清单（呈现件确认视图需目标在清单——锚不到
       // 即不开屏，不静默落到清单态）。文案按清单是否截断分诚实形（§4.4 律二：事实句
       // + 出路句——Wave 1a 冷读闸清偿：原句「还没有对话记录」对「超一页且刚续接的旧
@@ -369,44 +428,67 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       if (confirmTargetId !== undefined && !sessions.some((s) => s.id === confirmTargetId)) {
         uiCore.notify(
           first.nextCursor !== null
-            ? `当前会话不在最近 ${sessions.length} 个会话的清单内——可能尚无对话记录（新会话发出首条消息后才会保存），也可能是较旧会话不在首屏：输入 /sessions 翻页定位后按 d 删除`
+            ? `当前会话不在最近 ${sessions.length} 个会话的清单内——可能尚无对话记录（新会话发出首条消息后才会保存），也可能是较旧会话不在首屏：输入 /sessions 定位后按 ctrl+x 删除`
             : '当前会话还没有对话记录——没有可删除的内容（新会话发出首条消息后才会保存）',
           { level: 'warn' },
         );
         return false;
       }
       // 续页拉 wrapper（53 轮件 B——注入不再直通）：剥标记还原
-      // (view, storeCursor) 同视图真拉，nextCursor 以同视图再包装出
+      // (view, query, storeCursor) 同查询真拉，nextCursor 以同查询再包装出
+      // （R34 / R185：scope / sort / originScope 随 token 自持——改值重载后的续页与新查询同域）
       const onLoadMore = (
         cursor: string,
       ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null }> => {
-        const { view, storeCursor } = unwrapCursor(cursor);
-        return fetchSessions(storeCursor, view).then((page) => ({
-          rows: page.rows,
-          nextCursor: wrapCursor(view, page.nextCursor),
-        }));
+        const { view, query, storeCursor } = unwrapCursor(cursor);
+        return fetchSessions(storeCursor, view, query).then((page) => {
+          rememberSessions(page.rows);
+          return {
+            rows: page.rows,
+            nextCursor: wrapCursor(view, query, page.nextCursor),
+          };
+        });
       };
-      // 视图切换闭包（53 轮件 B 's' 键——sessions 注入自合成）：整页真拉 +
-      // 视图域总数（B2「清单与总数同过滤」律的视图化延伸）
+      // 视图切换闭包（53 轮件 B——sessions 注入自合成；R34 起 Status 控件
+      // 在 onReload 在场时走重载路、本闭包为旧装配回落）：整页真拉 + 视图域总数
       const onSwitchView = (
         view: UiSessionListView,
       ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }> =>
-        fetchSessions(undefined, view).then(async (page) => ({
-          rows: page.rows,
-          nextCursor: wrapCursor(view, page.nextCursor),
-          total: (await opts.sessionsTotal?.(view)) ?? page.rows.length,
-        }));
-      // B2 截断披露：总数注入在场即取（超窗时切换器头行注记）；缺席回退
-      // 清单长度（= 全量已呈现，头行原形）
-      const total = (await opts.sessionsTotal?.()) ?? sessions.length;
+        fetchSessions(undefined, view, initialQuery).then(async (page) => {
+          rememberSessions(page.rows);
+          return {
+            rows: page.rows,
+            nextCursor: wrapCursor(view, initialQuery, page.nextCursor),
+            total: (await opts.sessionsTotal?.(view, initialQuery)) ?? page.rows.length,
+          };
+        });
+      // 整表重载闭包（R34 / R185 工具栏——Filter / Status / Sort / 来源改值后整表重载，
+      // codex resume_picker.rs:2397-2431 同构）：查询四元组拆位真拉 + 查询域总数
+      // （「清单与总数同过滤」律的四维延伸）
+      const onReload = (
+        query: UiSessionListQuery,
+      ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }> => {
+        const normalized = normalizeQuery(query);
+        return fetchSessions(undefined, query.view, normalized).then(async (page) => {
+          rememberSessions(page.rows);
+          return {
+            rows: page.rows,
+            nextCursor: wrapCursor(query.view, normalized, page.nextCursor),
+            total: (await opts.sessionsTotal?.(query.view, normalized)) ?? page.rows.length,
+          };
+        });
+      };
+      // B2 截断披露：总数注入在场即取（与首拉同查询过滤——清单与总数同过滤）；
+      // 缺席回退清单长度（= 全量已呈现，头行原形）
+      const total = (await opts.sessionsTotal?.('active', initialQuery)) ?? sessions.length;
       // 尾段预览懒加载闭包（挖掘 35 轮 B5——注入在场才透传，缺席 undefined
       // 键无效零行为变；异步回执归呈现件缓存不经核路由）
       const preview = opts.sessionPreview;
       // 选定回调（核内铸，定义在 handler 内——挖掘 39 轮件 III 勘正：清单
       // 绑定在本 handler 的 fetchSessions 之后（原定义在 register 块外闭包
-      // 捕不到清单），跨工作区告知须查清单 workspaceRoot/title，两行 find
-      // 与呈现同源零竞态）；registry.focus() 既有权威路（未注册会话 focus
-      // 视同注册——焦点即活跃声明）
+      // 捕不到清单），跨工作区告知须查 knownSessions（首拉 + 重载/续页/切视图合入）
+      // 的 workspaceRoot/title，与呈现同源零竞态）；registry.focus() 既有权威路
+      // （未注册会话 focus 视同注册——焦点即活跃声明）
       // 〔2026-09-30 选定回调升级：resumeSession 注入在场时 = open+focus
       // （选定即续接可写）；注入缺席保持纯 focus 查看器（零行为变）。
       // 副屏 onSelect 是用户面不是异常面：注入闭包非 async（生产形在读面
@@ -421,8 +503,8 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       // resolve 后读 registry.focusedId 恒新焦点，「事后比对」判据恒假）；
       // focus 成功回调内两路同挂告知〕
       const selectSession = (sessionId: string) => {
-        const chosen = sessions.find((s) => s.id === sessionId);
-        const prevRoot = sessions.find((s) => s.id === registry.focusedId)?.workspaceRoot;
+        const chosen = knownSessions.get(sessionId);
+        const prevRoot = registry.focusedId !== null ? knownSessions.get(registry.focusedId)?.workspaceRoot : undefined;
         // 跨工作区切焦告知（两路同挂）：双侧根在场且 path.resolve 归一后
         // 不等才发（@ 引用与命令以新工作区为根——用户预期锚定；尾斜杠/
         // 相对形经 resolve 归一同库不误报）；同库零噪音；任一缺席诚实不
@@ -494,9 +576,12 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
                         openHistoryAt,
                         cursorAt,
                         onLoadMore,
-                        wrapCursor('active', first.nextCursor),
+                        wrapCursor('active', initialQuery, first.nextCursor),
                         archiveWithReceipt,
                         onSwitchView,
+                        undefined,
+                        onReload,
+                        hasInit ? pickerInit : undefined,
                       );
                   };
                   for (const b of allBackends()) b.openHistory?.(id, messages, undefined, reopen);
@@ -517,10 +602,12 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
             openHistoryAt,
             undefined,
             onLoadMore,
-            wrapCursor('active', first.nextCursor),
+            wrapCursor('active', initialQuery, first.nextCursor),
             archiveWithReceipt,
             onSwitchView,
             confirmTargetId,
+            onReload,
+            hasInit ? pickerInit : undefined,
           ) === true
         )
           opened = true;

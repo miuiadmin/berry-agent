@@ -5,7 +5,7 @@
  * （mock 只停在模型层）。钉死：启动会话策略（新建/按 cwd 续接）/ 投影拉取
  * （活体优先 + 回库装载）/ 信封回流 / memory 形工具缺席降级 / 退出序接线。
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,14 @@ import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest } from '../con
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
 import type { SessionEnvelope, UiBackend } from '../channels/index.js';
-import type { UiForkEditAnchor, UiForkEditReceipt, UiSessionDeleteResult } from '../channels/types.js';
+import type {
+  UiForkEditAnchor,
+  UiForkEditReceipt,
+  UiSessionDeleteResult,
+  UiSessionListQuery,
+  UiSessionPickerInit,
+  UiSessionSummary,
+} from '../channels/types.js';
 import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.js';
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
 import { setSessionMode } from '../conversation/index.js';
@@ -3931,6 +3938,326 @@ describe('/sessions 尾段预览注入（挖掘 35 轮 B5——装配读面：�
     stack.channels.addBackend(backend);
     await stack.channels.dispatchCommand('/sessions', session.sessionId);
     await expect(backend.captured!(session.sessionId)).resolves.toEqual([]); // 零事件会话如实空
+    await rt.shutdown();
+  });
+});
+
+/* ---------------- /sessions 清单来源位（R36 受控子代理会话只读——契约先行） ---------------- */
+
+describe('/sessions 清单来源位（R36——07 §4.1 L340 批注；契约先行 UiSessionSummary.origin 装配自 SessionRow.origin）', () => {
+  /** 清单捕获型后端（openSessions 首参原样捕——核透传律归 channels 域，本组只锁装配闭包映射） */
+  class RowsCaptureBackend implements UiBackend<AgentMessage> {
+    readonly id = 'rows-cap';
+    readonly capabilities = {
+      notify: true,
+      confirm: false,
+      select: false,
+      input: false,
+      approval: false,
+      setStatus: true,
+      setWidget: false,
+    };
+    rows: readonly UiSessionSummary[] | undefined;
+    onReload:
+      | ((
+          query: UiSessionListQuery,
+        ) => Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }>)
+      | undefined;
+    init: UiSessionPickerInit | undefined;
+    hasAudience(): boolean {
+      return true;
+    }
+    notify(): void {}
+    onEnvelope(): void {}
+    onRepaint(): void {}
+    openSessions(
+      sessions: readonly never[],
+      _onSelect: (sessionId: string) => void,
+      _totalCount?: number,
+      _onDelete?: unknown,
+      _onPreview?: unknown,
+      _onOpenHistory?: unknown,
+      _initialCursor?: number,
+      _onLoadMore?: unknown,
+      _moreCursor?: string | null,
+      _onArchive?: unknown,
+      _onSwitchView?: unknown,
+      _confirmTargetId?: string,
+      onReload?: (
+        query: UiSessionListQuery,
+      ) => Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }>,
+      init?: UiSessionPickerInit,
+    ): boolean {
+      this.rows = sessions as readonly UiSessionSummary[];
+      this.onReload = onReload;
+      this.init = init;
+      return true;
+    }
+  }
+
+  it('真链（R36 × R185）：缺省 /sessions 只列人面来源（滤除 delegation/trigger）；切 originScope all 放行并如实映射 origin', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    const ws = rigWorkspace();
+    const parent = stack.openStartupSession(ws);
+    const child = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
+    const trig = stack.manager.create({ workspaceRoot: ws, origin: 'trigger', title: 'issue（headless）' });
+    // durable 直落（零事件会话无库行——首事件才落库）
+    for (const id of [parent.sessionId, child.sessionId, trig.sessionId]) {
+      stack.driverOf(id)!.session.append('user/message', { content: `问 ${id}` });
+    }
+    await rt.persistence.flush(); // write-behind 落库（store 读面）
+    const backend = new RowsCaptureBackend();
+    stack.channels.addBackend(backend);
+    await stack.channels.focus(parent.sessionId);
+    const ok = await stack.channels.dispatchCommand('/sessions', parent.sessionId);
+    expect(ok).toBe(true);
+    // 缺省只列人面来源（conversation / fork / import），delegation / trigger 不入选
+    expect(backend.rows!.map((r) => r.id)).toEqual([parent.sessionId]);
+    expect(backend.rows![0]!.origin).toBe('conversation');
+    // 切来源过滤到 all → 三形全现且 origin 如实映射（R36「子代理」dim 标可见可辨）
+    const allOrigins = await backend.onReload!({
+      scope: 'cwd',
+      view: 'active',
+      sort: 'updated',
+      originScope: 'all',
+    });
+    expect(allOrigins.total).toBe(3);
+    const byId = new Map(allOrigins.rows.map((r) => [r.id, r]));
+    expect(byId.get(parent.sessionId)?.origin).toBe('conversation');
+    expect(byId.get(child.sessionId)?.origin).toBe('delegation');
+    expect(byId.get(trig.sessionId)?.origin).toBe('trigger');
+    await rt.shutdown();
+  });
+
+  it('B4 R185 Repo 谓词与多 worktree 探测：同 git 仓库多 linked worktree 时 repoFilterAvailable=true、scope repo 命中全部 worktree 且总数同过滤；非 git 目录 repoFilterAvailable=false', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    // 构造模拟同 git 仓库多 worktree 目录结构（主仓 + 关联 worktree，零 git 子进程）
+    const mainDir = rigWorkspace();
+    const wtDir = rigWorkspace();
+    const otherDir = rigWorkspace();
+    const mainGitDir = join(mainDir, '.git');
+    const wtAdminDir = join(mainGitDir, 'worktrees', 'feat');
+    mkdirSync(wtAdminDir, { recursive: true });
+    writeFileSync(join(wtAdminDir, 'gitdir'), `${join(wtDir, '.git')}\n`);
+    writeFileSync(join(wtAdminDir, 'commondir'), '../..\n');
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${wtAdminDir}\n`);
+
+    const sMain = stack.manager.create({ workspaceRoot: mainDir });
+    const sWt = stack.manager.create({ workspaceRoot: wtDir });
+    const sOther = stack.manager.create({ workspaceRoot: otherDir });
+    for (const id of [sMain.sessionId, sWt.sessionId, sOther.sessionId]) {
+      stack.driverOf(id)!.session.append('user/message', { content: `msg ${id}` });
+    }
+    await rt.persistence.flush();
+    const backend = new RowsCaptureBackend();
+    stack.channels.addBackend(backend);
+    await stack.channels.focus(sMain.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sMain.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(true); // 多 worktree 仓 → Repo 可用
+    // 缺省 cwd：只见主仓
+    expect(backend.rows!.map((r) => r.id)).toEqual([sMain.sessionId]);
+    // scope repo：主仓 + 关联 worktree，不含 unrelated
+    const repo = await backend.onReload!({ scope: 'repo', view: 'active', sort: 'updated' });
+    expect(new Set(repo.rows.map((r) => r.id))).toEqual(new Set([sMain.sessionId, sWt.sessionId]));
+    expect(repo.total).toBe(2);
+    // scope all：三者全见
+    const all = await backend.onReload!({ scope: 'all', view: 'active', sort: 'updated' });
+    expect(all.total).toBe(3);
+
+    // 切焦到非 git 目录 → repoFilterAvailable=false
+    await stack.channels.focus(sOther.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sOther.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(false);
+    await rt.shutdown();
+  });
+
+  it('Wave 2 二轮冷读 #2（修前红）：单 worktree 仓子目录 / submodule 子目录 / bare repo+单 worktree / 残留 worktrees/stale/gitdir 均报 repoFilterAvailable=false（bare repo 不吞父目录）；真多 worktree 与 bare+双 worktree 报 true', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    const backend = new RowsCaptureBackend();
+    stack.channels.addBackend(backend);
+
+    // 形 1：单 worktree 仓子目录（零 linked worktree）+ 相对 gitdir submodule 子目录
+    const singleRepo = rigWorkspace();
+    mkdirSync(join(singleRepo, '.git'), { recursive: true });
+    const singleSub = join(singleRepo, 'packages', 'sub');
+    mkdirSync(singleSub, { recursive: true });
+    const sSingleSub = stack.manager.create({ workspaceRoot: singleSub });
+    stack.driverOf(sSingleSub.sessionId)!.session.append('user/message', { content: 'sub' });
+
+    const submodDir = join(singleRepo, 'vendor', 'mod');
+    const submodPkg = join(submodDir, 'pkg');
+    mkdirSync(join(singleRepo, '.git', 'modules', 'mod'), { recursive: true });
+    mkdirSync(submodPkg, { recursive: true });
+    writeFileSync(join(submodDir, '.git'), 'gitdir: ../../.git/modules/mod\n');
+    const sSubmodPkg = stack.manager.create({ workspaceRoot: submodPkg });
+    stack.driverOf(sSubmodPkg.sessionId)!.session.append('user/message', { content: 'submod' });
+
+    // 形 2：bare repo `/tmp/.../srv/proj.git` + 仅 1 个 worktree（父目录 /srv 有无关会话，绝不可误吞）
+    const srvDir = rigWorkspace();
+    const bareGitDir = join(srvDir, 'proj.git');
+    const bareWt1 = join(srvDir, 'wt1');
+    const bareWt1Admin = join(bareGitDir, 'worktrees', 'wt1');
+    mkdirSync(bareWt1Admin, { recursive: true });
+    mkdirSync(bareWt1, { recursive: true });
+    writeFileSync(join(bareWt1Admin, 'gitdir'), `${join(bareWt1, '.git')}\n`);
+    writeFileSync(join(bareWt1Admin, 'commondir'), '../..\n');
+    writeFileSync(join(bareWt1, '.git'), `gitdir: ${bareWt1Admin}\n`);
+    const sBareParent = stack.manager.create({ workspaceRoot: srvDir });
+    const sBareWt1 = stack.manager.create({ workspaceRoot: bareWt1 });
+    stack.driverOf(sBareParent.sessionId)!.session.append('user/message', { content: 'srv-unrelated' });
+    stack.driverOf(sBareWt1.sessionId)!.session.append('user/message', { content: 'bare-wt1' });
+
+    // 形 3：单 worktree 仓存在残留 worktrees/stale/gitdir 指向仍存在的普通目录（.git 文件已删）
+    const staleRepo = rigWorkspace();
+    const staleTarget = rigWorkspace(); // 普通目录，无 .git 文件
+    const staleAdmin = join(staleRepo, '.git', 'worktrees', 'stale');
+    mkdirSync(staleAdmin, { recursive: true });
+    writeFileSync(join(staleAdmin, 'gitdir'), `${join(staleTarget, '.git')}\n`);
+    writeFileSync(join(staleAdmin, 'commondir'), '../..\n');
+    const sStaleRepo = stack.manager.create({ workspaceRoot: staleRepo });
+    stack.driverOf(sStaleRepo.sessionId)!.session.append('user/message', { content: 'stale-repo' });
+
+    // 对照：真多 worktree 仓（主仓 + 关联 worktree，从 linked worktree 侧探测同样报 true）
+    const realMain = rigWorkspace();
+    const realWt = rigWorkspace();
+    const realWtAdmin = join(realMain, '.git', 'worktrees', 'feat');
+    mkdirSync(realWtAdmin, { recursive: true });
+    writeFileSync(join(realWtAdmin, 'gitdir'), `${join(realWt, '.git')}\n`);
+    writeFileSync(join(realWtAdmin, 'commondir'), '../..\n');
+    writeFileSync(join(realWt, '.git'), `gitdir: ${realWtAdmin}\n`);
+    const sRealMain = stack.manager.create({ workspaceRoot: realMain });
+    const sRealWt = stack.manager.create({ workspaceRoot: realWt });
+    stack.driverOf(sRealMain.sessionId)!.session.append('user/message', { content: 'real-main' });
+    stack.driverOf(sRealWt.sessionId)!.session.append('user/message', { content: 'real-wt' });
+
+    await rt.persistence.flush();
+
+    // 断言形 1：单 worktree 仓子目录 & submodule 子目录
+    await stack.channels.focus(sSingleSub.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sSingleSub.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(false);
+
+    await stack.channels.focus(sSubmodPkg.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sSubmodPkg.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(false);
+
+    // 断言形 2：bare repo + 1 worktree → false 且 scope: 'repo' 不误吞裸仓父目录 /srv 会话
+    await stack.channels.focus(sBareWt1.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sBareWt1.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(false);
+    const bareSingleRepo = await backend.onReload!({ scope: 'repo', view: 'active', sort: 'updated' });
+    expect(bareSingleRepo.rows.map((r) => r.id)).toEqual([sBareWt1.sessionId]);
+
+    // 追加 bare repo 第二个有效 worktree → repoFilterAvailable=true，仍绝不吞裸仓父目录 /srv
+    const bareWt2 = join(srvDir, 'wt2');
+    const bareWt2Admin = join(bareGitDir, 'worktrees', 'wt2');
+    mkdirSync(bareWt2Admin, { recursive: true });
+    mkdirSync(bareWt2, { recursive: true });
+    writeFileSync(join(bareWt2Admin, 'gitdir'), `${join(bareWt2, '.git')}\n`);
+    writeFileSync(join(bareWt2Admin, 'commondir'), '../..\n');
+    writeFileSync(join(bareWt2, '.git'), `gitdir: ${bareWt2Admin}\n`);
+    const sBareWt2 = stack.manager.create({ workspaceRoot: bareWt2 });
+    stack.driverOf(sBareWt2.sessionId)!.session.append('user/message', { content: 'bare-wt2' });
+    await rt.persistence.flush();
+    await stack.channels.focus(sBareWt1.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sBareWt1.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(true);
+    const bareMultiRepo = await backend.onReload!({ scope: 'repo', view: 'active', sort: 'updated' });
+    expect(new Set(bareMultiRepo.rows.map((r) => r.id))).toEqual(new Set([sBareWt1.sessionId, sBareWt2.sessionId]));
+
+    // 断言形 3：残留 worktrees/stale/gitdir（.git 已删）→ false
+    await stack.channels.focus(sStaleRepo.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sStaleRepo.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(false);
+
+    // 断言对照：真多 worktree 仓（从 linked worktree 侧）→ true 且 roots 恰为主仓 + worktree
+    await stack.channels.focus(sRealWt.sessionId);
+    await stack.channels.dispatchCommand('/sessions', sRealWt.sessionId);
+    expect(backend.init?.repoFilterAvailable).toBe(true);
+    const realMulti = await backend.onReload!({ scope: 'repo', view: 'active', sort: 'updated' });
+    expect(new Set(realMulti.rows.map((r) => r.id))).toEqual(new Set([sRealMain.sessionId, sRealWt.sessionId]));
+
+    await rt.shutdown();
+  });
+
+  it('B4 R185 启动选取人面来源限定：同 cwd 最新为 trigger/delegation 无头会话时，openStartupSession 跳过无头会话续接人面会话', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    const ws = rigWorkspace();
+    const human = stack.manager.create({ workspaceRoot: ws, origin: 'conversation' });
+    stack.driverOf(human.sessionId)!.session.append('user/message', { content: '人面首问' });
+    await rt.persistence.flush();
+    // 晚于人面会话落库的 trigger 与 delegation 无头会话
+    const trig = stack.manager.create({ workspaceRoot: ws, origin: 'trigger' });
+    stack.driverOf(trig.sessionId)!.session.append('user/message', { content: '触发器首问' });
+    const del = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
+    stack.driverOf(del.sessionId)!.session.append('user/message', { content: '子代理首问' });
+    await rt.persistence.flush();
+    // 强推 trigger/delegation 的 updated_at 严格大于 human（消同毫秒不确定性）
+    rt.persistence.store
+      .sqlite()
+      .prepare('UPDATE sessions SET updated_at = updated_at + 10000 WHERE id IN (?, ?)')
+      .run(trig.sessionId, del.sessionId);
+
+    const startup = stack.openStartupSession(ws);
+    expect(startup.resumed).toBe(true);
+    expect(startup.sessionId).toBe(human.sessionId); // 修前红：续接了 trigger / delegation 无头会话
+    await rt.shutdown();
+  });
+
+  it('R34 工具栏查询透传：scope cwd → 聚焦会话工作区根谓词（活体镜像优先）+ sort created → 创建序；sessionsTotal 同过滤（修前红：注入无第三参、cwd 无解析位）', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    const wsA = rigWorkspace();
+    const wsB = rigWorkspace();
+    const a = stack.openStartupSession(wsA); // 聚焦 = a（工作区 A）
+    const b = stack.manager.create({ workspaceRoot: wsB });
+    // 时序：a 先建、后更新（updated 新 / created 旧）；b 后建不更新
+    stack.driverOf(a.sessionId)!.session.append('user/message', { content: 'a1' });
+    stack.driverOf(b.sessionId)!.session.append('user/message', { content: 'b1' });
+    stack.driverOf(a.sessionId)!.session.append('user/message', { content: 'a2' });
+    await rt.persistence.flush();
+    const backend = new RowsCaptureBackend();
+    stack.channels.addBackend(backend);
+    await stack.channels.focus(a.sessionId); // 聚焦 a（TUI 启动态同形——cwd 过滤锚 = 聚焦会话工作区）
+    await stack.channels.dispatchCommand('/sessions', a.sessionId);
+    const reload = backend.onReload!;
+    // 期望序自库行现算（运行时时钟不可注入——同毫秒并列由 id DESC 决序，与 SQL 同序）
+    const rowOf = (id: string) => rt.persistence.store.getSessionRow(id)!;
+    const ids = [a.sessionId, b.sessionId];
+    const expectedOrder = (key: 'createdAt' | 'updatedAt'): string[] =>
+      [...ids].sort((x, y) => {
+        const diff = rowOf(y)[key] - rowOf(x)[key];
+        return diff !== 0 ? diff : rowOf(y).id < rowOf(x).id ? -1 : 1;
+      });
+    const byUpdated = await reload({ scope: 'all', view: 'active', sort: 'updated' });
+    expect(byUpdated.rows.map((r) => r.id)).toEqual(expectedOrder('updatedAt'));
+    expect(byUpdated.total).toBe(2);
+    // created 序：与库行 created_at 降序一致（排序键换列透传）
+    const byCreated = await reload({ scope: 'all', view: 'active', sort: 'created' });
+    expect(byCreated.rows.map((r) => r.id)).toEqual(expectedOrder('createdAt'));
+    expect(byCreated.nextCursor).toBeNull();
+    // cwd 过滤：聚焦 a（工作区 A）→ 只见 a；总数同过滤
+    const cwd = await reload({ scope: 'cwd', view: 'active', sort: 'updated' });
+    expect(cwd.rows.map((r) => r.id)).toEqual([a.sessionId]);
+    expect(cwd.total).toBe(1);
+    await rt.shutdown();
+  });
+
+  it('manager.originOf 活体面：已开会话按登记 origin 读、未开 / 未知 id 诚实 undefined（R36 只读门的来源读面）', async () => {
+    const { rt } = rigRuntime();
+    const { stack } = rigStack(rt);
+    const ws = rigWorkspace();
+    const child = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
+    const plain = stack.openStartupSession(ws);
+    expect(stack.manager.originOf(child.sessionId)).toBe('delegation');
+    expect(stack.manager.originOf(plain.sessionId)).toBe('conversation');
+    expect(stack.manager.originOf('nope')).toBeUndefined();
+    stack.manager.retire(child.sessionId);
+    expect(stack.manager.originOf(child.sessionId)).toBeUndefined(); // 已 retire 不在册——子代理任务收场后门即开
     await rt.shutdown();
   });
 });

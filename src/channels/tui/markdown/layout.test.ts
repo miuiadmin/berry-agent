@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { wrapText } from '../../engine/index.js';
 import { DEFAULT_THEME } from '../theme/index.js';
 import { layoutParts, layoutPlain, layoutSpans, rowWidth, spansWidth, type StyledGrapheme } from './layout.js';
+import { MarkdownDoc } from './markdown.js';
 
 /** 行集 → 纯串数组（断言辅助——字素行拼接回字符串对拍 wrapText 同律） */
 const joined = (rows: StyledGrapheme[][]): string[] => rows.map((row) => row.map((c) => c.grapheme).join(''));
@@ -120,10 +121,117 @@ describe('TUI 第四役批二同律（回送弹丢空格 / 整字独行 / 三族
   it('折点空守卫同律：禁则弹空不推幽灵空行（挖掘 26 轮 [0]）', () => {
     // 修前 ['','a。']——弹丢空格+回送 a 把 current 弹空，无守卫推空行占位
     expect(joined(layoutPlain('a 。', 3))).toEqual(['a。']);
-    // 段首空格全弹丢形——修前 ['','）','你']
-    expect(joined(layoutPlain('  ）你', 2))).toEqual(['）', '你']);
+    // 段首空格全弹丢形——修前 ['','）','你']（R32 起续行按行首空白前缀宽悬挂——' 你'）
+    expect(joined(layoutPlain('  ）你', 2))).toEqual(['）', ' 你']);
     // 与 wrapText 侧守卫同形同律（width 件已锁——此处锁 layout 侧不复发）
     expect(wrapText('a 。', 3)).toEqual(['a。']);
+  });
+});
+
+describe('词优先折行 + URL 感知 + 悬挂缩进（2026-12-02 R32——L206 整字三原语条翻档；原语 engine wrap-words）', () => {
+  it('长句按词断、超宽词字素切、折点行尾无空格（修前字素贪心切词）', () => {
+    expect(joined(layoutPlain('Hello World', 8))).toEqual(['Hello', 'World']);
+    expect(joined(layoutPlain('aa bbbbbbbbbb', 6))).toEqual(['aa', 'bbbbbb', 'bbbb']);
+    expect(joined(layoutPlain('hello wonderful world foo bar', 11))).toEqual([
+      'hello',
+      'wonderful',
+      'world foo',
+      'bar',
+    ]);
+    for (const row of layoutPlain('hello wonderful world foo bar', 11))
+      expect(row[row.length - 1]!.grapheme).not.toBe(' ');
+  });
+
+  it('混合行 URL 整体保留、样式与 href 随字素跨折行保持（修前 URL 任意字符处断开）', () => {
+    const url = 'https://example.com/a/very/long/path';
+    const rows = layoutSpans([{ text: 'see ' }, { text: url, underline: true, href: url }], 20, DEFAULT_THEME);
+    // URL 比行宽还宽：独占新行后回退字素切（仍超宽 break_words），token 起点不与 'see' 同行
+    expect(joined(rows)).toEqual(['see', 'https://example.com/', 'a/very/long/path']);
+    for (const row of rows) {
+      for (const g of row) {
+        if (g.href !== undefined) {
+          expect(g.href).toBe(url);
+          expect(g.style?.underline).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('整行仅 URL：缺省 split 切到行宽内；urlOnly = unwrap 单行不预折（越宽——主屏交终端软折）', () => {
+    const url = 'https://example.com/a/very/long/path/that/exceeds?query=1#frag';
+    expect(joined(layoutPlain(url, 20))).toEqual([
+      'https://example.com/',
+      'a/very/long/path/tha',
+      't/exceeds?query=1#fr',
+      'ag',
+    ]);
+    const unwrapped = layoutParts([{ text: url, style: undefined, href: url }], 20, { urlOnly: 'unwrap' });
+    expect(unwrapped).toHaveLength(1);
+    expect(joined(unwrapped)).toEqual([url]);
+    expect(rowWidth(unwrapped[0]!)).toBe(url.length);
+  });
+
+  it('悬挂缩进：续行补行首空白前缀宽的无样式空格；代码块行关档不加（R31）', () => {
+    const rows = layoutPlain('    indented line that is long enough to wrap around here', 24);
+    expect(joined(rows)).toEqual(['    indented line that', '    is long enough to', '    wrap around here']);
+    expect(rows[1]!.slice(0, 4).every((c) => c.grapheme === ' ' && c.style === undefined)).toBe(true);
+    expect(
+      joined(
+        layoutParts([{ text: '    indented line that is long enough to wrap around here', style: undefined }], 24, {
+          hangingIndent: false,
+        }),
+      ),
+    ).toEqual(['    indented line that', 'is long enough to wrap', 'around here']);
+  });
+
+  it('三引擎对拍之一：wrapText 行集 === layoutPlain 行集（词界 / URL / 悬挂缩进同律）', () => {
+    const corpus = [
+      'hello wonderful world foo bar',
+      'Run npm run typecheck before commit please',
+      'see https://example.com/a/very/long/path/that/exceeds?query=1#frag here',
+      'https://example.com/a/very/long/path/that/exceeds?query=1#frag',
+      '    indented line that is long enough to wrap around here',
+      '运行 npm ci 安装依赖然后执行门禁',
+      'a foo-barbaz',
+      'abc「 world',
+      '他说「 你好」然后走了',
+      'x《 y',
+      'a（ b',
+      '引用「 空格」丢失',
+      'abc「   world',
+    ];
+    // w ≥ 6：超宽前导缩进语料在 w ≤ 4 时 wrapText 有「悬挂缩进归零重折」特例、layoutPlain
+    // 无（既有引擎差异，非 N1 辖）——对拍宽度维持原下界 6
+    for (const w of [6, 8, 10, 11, 20, 24, 30]) {
+      for (const t of corpus)
+        expect(wrapText(t, w), `t=${JSON.stringify(t)} w=${w}`).toEqual(joined(layoutPlain(t, w)));
+    }
+  });
+
+  it('【N1 修前红】MarkdownDoc.of("引用「 空格」丢失").rowsFor(6) 不丢开括号后空格、不黏词', () => {
+    const rows = MarkdownDoc.of('引用「 空格」丢失')
+      .rowsFor(6)
+      .map((row) => row.map((c) => c.grapheme).join(''));
+    // 修前（e3579c8）：["引用","「空","格」丢","失"] —— 「 与 空 之间空格被丢弃黏连
+    expect(rows).toEqual(['引用', '「 空', '格」丢', '失']);
+  });
+
+  it('【N1 不变量锁】开括号 + 空格 + 词族 layoutPlain：开括号同行后继必为空白（不黏词）、行尾不留开括号', () => {
+    for (const open of '（【「『〈《') {
+      for (const w of [3, 4, 5, 6, 8]) {
+        for (const text of [`abc${open} world`, `abc${open}   world`, `x${open} y`, `ab${open} cd`]) {
+          const rows = joined(layoutPlain(text, w));
+          const label = `${JSON.stringify(text)}@${w}`;
+          for (const row of rows) {
+            const at = row.indexOf(open);
+            if (at >= 0 && at < row.length - 1 && !'（【「『〈《'.includes(row[at + 1]!)) {
+              expect(/\s/.test(row[at + 1]!), `${label} 黏词 ${JSON.stringify(row)}`).toBe(true);
+            }
+          }
+          expect(rows.join('').replace(/\s/g, ''), label).toBe(text.replace(/\s/g, ''));
+        }
+      }
+    }
   });
 });
 
@@ -169,9 +277,10 @@ describe('R08 行内 code 去反引号定界（对标来源 codex code() 裸文�
   });
 
   it('折行算术随定界退役：code 段宽 = 原文宽（折点不再被两列定界推移）', () => {
-    // 修前 'aaaa `bbbb`'（11 列）折为 ['aaaa `bb', "bb`'"]；去定界后 9 列折为 ['aaaa bbb', 'b']
+    // 修前 'aaaa `bbbb`'（11 列）按字素硬折为 ['aaaa `bb', "bb`'"]；去定界后 9 列——折行引擎取词优先
+    // （R32 并入后合流）：'aaaa' 与 'bbbb' 并排 9 列超宽 8 → 各占一行
     const rows = layoutSpans([{ text: 'aaaa ' }, { text: 'bbbb', code: true }], 8, DEFAULT_THEME);
-    expect(joined(rows)).toEqual(['aaaa bbb', 'b']);
+    expect(joined(rows)).toEqual(['aaaa', 'bbbb']);
     expect(rows[1]!.every((g) => g.style?.fg === DEFAULT_THEME.codeInline)).toBe(true); // 折行样式随字素保持
   });
 });

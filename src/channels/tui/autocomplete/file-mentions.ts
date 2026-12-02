@@ -21,6 +21,12 @@
  *   透律承载）；
  * - **引号形**（provider 协议条款）：路径含空白或前缀已引号 → replacement
  *   以 `@"…"` 包裹防尾空格击穿（tokenAtCursor 引号感知整 token 的续补位）。
+ * - **类别位与次级说明位**（R38——2026-12-02 TUI 对标 Codex 批，07 §4.1 L211
+ *   统一提及弹层批注；对标 codex tui/src/bottom_pane/mentions_v2/render.rs
+ *   secondary_line / path_spans）：条目携 kind（目录 `dir`——label 尾 / 同判；
+ *   文件 `file`）；段导航腿次级说明 = 用户敲的父目录段（根列举示 `./`、`~/`
+ *   与绝对形原样续接），全库腿 label 已是完整相对路径故不设次级说明；超帽披露
+ *   行非文件条目无类别位。`@路径` 前缀保留 = 有意分歧（弹层件头注）。
  *
  * 段导航腿件内零缓存（单目录列举毫秒级）；全库腿缓存归 RepoFileIndex
  * （per-root TTL + 在途承诺共享）。补全失败不呈报律：两腿一切失败形态
@@ -115,7 +121,7 @@ export class FileMentionSource {
       if (hit === null) continue;
       // 引号形律同段导航腿：路径含空白以 @"…" 包裹防尾空格击穿
       const replacement = /\s/.test(rel) ? `@"${rel}"` : `@${rel}`;
-      (hit === 'prefix' ? prefixHits : fuzzyHits).push({ label: rel, replacement });
+      (hit === 'prefix' ? prefixHits : fuzzyHits).push({ label: rel, kind: 'file', replacement });
     }
     const hits = [...prefixHits, ...fuzzyHits];
     if (hits.length <= this.maxItems) return hits;
@@ -164,6 +170,10 @@ export class FileMentionSource {
       const pathValue = `${dirPart}${entry.name}${isDirectory ? '/' : ''}`;
       const item: AutocompleteItem = {
         label: `${entry.name}${isDirectory ? '/' : ''}`,
+        kind: isDirectory ? 'dir' : 'file',
+        // 次级说明 = 父目录段（R38）：根列举示 ./——codex render.rs file_name_start
+        // == 0 形 "./" 同示；引号态剥引号头后同相对根
+        secondary: dirPart === '' ? './' : dirPart,
         replacement: `@${isQuoted || /\s/.test(pathValue) ? `"${pathValue}"` : pathValue}`,
       };
       (hit === 'prefix' ? prefixHits : fuzzyHits).push(item);

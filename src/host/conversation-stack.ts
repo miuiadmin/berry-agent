@@ -25,7 +25,8 @@
  * 缺席（守门恒排除位必填真 dataDir）——纯对话 run，工具面类型可选的诚实降级。
  */
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { canonicalWorkspaceRoot, createLogger, EventDispatch, LogLevelState, Scope } from '../context/index.js';
 import type { Disposer } from '../context/index.js';
@@ -40,7 +41,7 @@ import type {
   ToolDefinition,
   Usage,
 } from '../contracts/index.js';
-import { getMessageRoleDefinition, isStandardMessage } from '../contracts/index.js';
+import { getMessageRoleDefinition, isStandardMessage, UI_SESSION_LIST_DEFAULT_QUERY } from '../contracts/index.js';
 import {
   createCompactionService,
   createCompactionSlots,
@@ -1271,7 +1272,11 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     return values;
   };
 
-  const channels = createChannels<AgentMessage & { readonly seq: number }>({
+  // 显式标注类型（R34 起 sessions / sessionsTotal 闭包晚绑定引用 channels.focusedId
+  // 解析 cwd 过滤锚——自引用初始化器须显式类型防 TS7022 隐式 any）
+  const channels: ChannelsService<AgentMessage & { readonly seq: number }> = createChannels<
+    AgentMessage & { readonly seq: number }
+  >({
     fetchProjection: (sessionId) => projectionWithSeqOf(sessionId),
     history: (sessionId) => projectionWithSeqOf(sessionId),
     // /memory 注册位（06 §7——mm 批）：库座在位即注册（persistence 在场 ⇒
@@ -1281,11 +1286,46 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // （复合序 updated_at DESC, id DESC 单源——listPage ORDER BY 定序，装配位
     // 不再 sort；listActive 空集时全 inactive 如实呈现；挖掘 51 轮件 A 分页形）。
     // 53 轮件 B：TUI 装配显式钉活跃视图（view ?? 'active'——清单与总数同
-    // 过滤；视图域与游标分页域正交，同视图内续页）
-    sessions: (cursor, view) => {
+    // 过滤；视图域与游标分页域正交，同视图内续页）。
+    // R34 / R185 工具栏第三参（07 §4.1 L220 批注）：scope 三态 cwd / repo / all
+    // （缺省 cwd——UI_SESSION_LIST_DEFAULT_QUERY 单源）+ sort 排序键 + originScope
+    // 来源过滤独立位（缺省 interactive 仅人面来源）。
+    // - cwd 锚 = 聚焦会话工作区根（活体镜像优先——03 §10.7「锚不能走库读」律，
+    //   manager.workspaceRootOf；焦点空悬 / 无锚回落栈级锚；**取登记值原样不再
+    //   归一**——库行 workspace_root 即建会话时传入的同一字面值，再归一反与行失配
+    //   〔macOS /var 符链谱〕）；
+    // - repo = 同 git 仓库全部 linked worktree 检出根 IN 谓词（linkedWorktreeRoots——
+    //   复现 codex git-utils/src/worktree.rs:93-134 linked_worktree_cwds：当前锚 +
+    //   规范化锚 + 主仓根 + common_dir/worktrees/*/gitdir 指向的各检出根，realpath
+    //   去重；非 git 目录 / 单工作树仓回落 cwd 语义）；回执 repoFilterAvailable =
+    //   规范化去重后 > 1（呈现件据此渲染 Repo 值并在环行经过）；
+    // - 谓词经 runtime.persistence 直落 store（manager.listPage / countSessions 的
+    //   选项型未扩——透传层零改，persistence 同一门面）。
+    // channels 本位晚绑定——闭包调时已建
+    sessions: (cursor, view, query) => {
       const effectiveView = view ?? 'active';
+      const sort = query?.sort ?? UI_SESSION_LIST_DEFAULT_QUERY.sort;
+      const scope = query?.scope ?? UI_SESSION_LIST_DEFAULT_QUERY.scope;
+      const originScope = query?.originScope ?? UI_SESSION_LIST_DEFAULT_QUERY.originScope;
+      const anchor = manager.workspaceRootOf(channels.focusedId ?? undefined) ?? workspaceAnchor();
+      // Repo 档探测（每次拉取即时探测，确保首拉 cwd 态即知 Repo 档是否可用）
+      const repo = linkedWorktreeRoots(anchor);
+      const repoFilterAvailable = repo !== null && repo.checkouts > 1;
+      const workspaceFilter =
+        scope === 'all'
+          ? {}
+          : scope === 'repo'
+            ? { workspaceRoots: repoFilterAvailable ? repo.roots : [anchor] }
+            : { workspaceRoot: anchor };
+      const origins = originScope === 'all' ? undefined : HUMAN_SESSION_ORIGINS;
       const active = new Set(manager.listActive().map((entry) => entry.sessionId));
-      const page = manager.listPage(cursor !== undefined ? { cursor, view: effectiveView } : { view: effectiveView });
+      const page = options.runtime.persistence.listSessionsPage({
+        ...(cursor !== undefined ? { cursor } : {}),
+        view: effectiveView,
+        sort,
+        ...workspaceFilter,
+        ...(origins !== undefined ? { origins } : {}),
+      });
       return Promise.resolve({
         rows: page.rows.map((row) => ({
           id: row.id,
@@ -1294,14 +1334,39 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           workspaceRoot: row.workspaceRoot,
           updatedAt: row.updatedAt,
           active: active.has(row.id),
+          // 来源位（R36——07 §4.1 L340 批注：清单行「子代理」标注的数据源，自库行直映）
+          origin: row.origin,
         })),
         nextCursor: page.nextCursor,
+        repoFilterAvailable,
       });
     },
     // /sessions 总数注入（B2 截断披露）：manager.list 默认 100 窗，超窗时
     // 切换器头行注记「N/M（仅显示最近）」——总数独立单源不随窗走；53 轮件 B
-    // 视图参数同过滤（缺省同钉 'active'——与清单注入同一钉位）
-    sessionsTotal: (view) => Promise.resolve(manager.countSessions({ view: view ?? 'active' })),
+    // 视图参数同过滤（缺省同钉 'active'——与清单注入同一钉位）；R34 / R185
+    // 目录过滤与来源过滤同律（「清单与总数同过滤」——锚解析与清单注入同式）
+    sessionsTotal: (view, query) => {
+      const effectiveView = view ?? 'active';
+      const scope = query?.scope ?? UI_SESSION_LIST_DEFAULT_QUERY.scope;
+      const originScope = query?.originScope ?? UI_SESSION_LIST_DEFAULT_QUERY.originScope;
+      const anchor = manager.workspaceRootOf(channels.focusedId ?? undefined) ?? workspaceAnchor();
+      const repo = scope === 'repo' ? linkedWorktreeRoots(anchor) : null;
+      const repoFilterAvailable = repo !== null && repo.checkouts > 1;
+      const workspaceFilter =
+        scope === 'all'
+          ? {}
+          : scope === 'repo'
+            ? { workspaceRoots: repoFilterAvailable ? repo.roots : [anchor] }
+            : { workspaceRoot: anchor };
+      const origins = originScope === 'all' ? undefined : HUMAN_SESSION_ORIGINS;
+      return Promise.resolve(
+        options.runtime.persistence.countSessions({
+          view: effectiveView,
+          ...workspaceFilter,
+          ...(origins !== undefined ? { origins } : {}),
+        }),
+      );
+    },
     // /usage 数据源注入（R7——同 projectionOf 双事实源纪律：驱动活体优先，
     // 未开回库装载；fold 口径 = 全 run 累计含被遮蔽 retry）
     usage: (sessionId) => {
@@ -1350,7 +1415,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 收口→登记拆除→物理三删→授予回收→焦点处置——seam 接线见 manager 构造
     // 位）；回执三态路由归通道核 wrapper（/sessions 面板删除键消费）
     deleteSession: (sessionId) => manager.deleteSession(sessionId),
-    // 会话归档位翻注入（53 轮件 B 'a' 键）：manager.archiveSession 位翻真身
+    // 会话归档位翻注入（53 轮件 B 归档键〔R10 起 ctrl+a〕）：manager.archiveSession 位翻真身
     // （位翻非删行、归档纯视图性——无 busy 守卫驱动不拆）；回执三态路由归
     // 通道核 wrapper（archived/unarchived 静默就地滤行、missing warn）
     archiveSession: (sessionId, archive) => Promise.resolve({ status: manager.archiveSession(sessionId, archive) }),
@@ -1793,11 +1858,18 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   };
   // 开机会话缺省策略（提取为函数声明——栈字面量 openStartupSession 与删除
   // 编排焦点处置 seam 两消费位单源；05 §2.5 定形注②「openStartupSession 缺省
-  // 策略复用」）：cwd 归一根取最新续接 / 无则新建
+  // 策略复用」）：cwd 归一根取最新续接 / 无则新建。R185（07 §4.1 L811 / 05 篇
+  // L306 对端）：选取限定人面来源（origin ∈ conversation / fork / import）——
+  // trigger / delegation 无头会话不入选取，cwd 内最新若为无头会话即顺延至下一个人面
+  // 会话、无则新建（manager.list 选项型未扩 origins，经 runtime.persistence 同门面直落）
   function openStartupSessionFor(cwd?: string): StartupSession {
     const workspaceRoot = canonicalWorkspaceRoot(cwd);
-    // 按 cwd 归一根取最新会话（会话表 workspace_root 选取键——07 §5 策略真源）
-    const [latest] = manager.list({ workspaceRoot, limit: 1 });
+    // 按 cwd 归一根取最新人面会话（会话表 workspace_root 选取键——07 §5 策略真源）
+    const [latest] = options.runtime.persistence.listSessions({
+      workspaceRoot,
+      origins: HUMAN_SESSION_ORIGINS,
+      limit: 1,
+    });
     if (latest !== undefined) {
       const opened = manager.open(latest.id);
       // 展示题随行（R11 复焦回执消费位——读路合并单源 sessionDisplayTitleOf）
@@ -2693,6 +2765,216 @@ export function createRunLaneGate(capacity: number): RunLaneGate {
       return waiting.length;
     },
   };
+}
+
+/**
+ * 人面会话来源闭集（R185——07 §4.1 L220 / L811、05 §2.5 L306 对端）：
+ * `/sessions` 清单缺省与启动按 cwd 选取最新会话均限定此三来源，
+ * `trigger` / `delegation` 无头会话不入选（`/sessions` 独立来源位切至「全部来源」后可见）。
+ */
+const HUMAN_SESSION_ORIGINS: readonly string[] = Object.freeze(['conversation', 'fork', 'import']);
+
+/** 路径存在性探测（文件或目录均可；权限/断链异常视同不存在） */
+function fsPathExists(p: string): boolean {
+  try {
+    statSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** realpath 兜底（断链或未落盘路径回退 resolve） */
+function safeRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+/** 解析 `.git` 文件内的 `gitdir:` 指针（缺席 / 不可读返回 undefined） */
+function readDotGitPointer(gitFile: string): string | undefined {
+  try {
+    const content = readFileSync(gitFile, 'utf8');
+    for (const line of content.split('\n')) {
+      if (line.startsWith('gitdir:')) return line.slice('gitdir:'.length).trim();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 解析检出根下 `.git` 条目（目录或 `gitdir:` 指针文件）对应的规范 `commonDir`：
+ * - 目录形（常规主仓）：`commonDir === safeRealpath(dotGitPath)`；
+ * - 文件形（linked worktree / submodule）：解析 `gitdir:`（相对路径以 `.git` 文件物理所在目录为基），
+ *   校验目标目录实存；若其下有 `commondir` 文件则按相对该目录解析为规范 `commonDir`，
+ *   否则（submodule 独立成域）`commonDir = gitdir 目标目录`；
+ * - 同返未 realpath 的 `literalCommonDir`，保留 macOS `/var` ↔ `/private/var` 符链字面形供库行匹配；
+ * - 不存在、不可读、指针畸形或目标目录缺席均返回 null。
+ */
+function resolveDotGitCommonDir(dotGitPath: string): {
+  readonly commonDir: string;
+  readonly literalCommonDir: string;
+  readonly isDir: boolean;
+} | null {
+  let st;
+  try {
+    st = statSync(dotGitPath);
+  } catch {
+    return null;
+  }
+  if (st.isDirectory()) {
+    const real = safeRealpath(dotGitPath);
+    return { commonDir: real, literalCommonDir: resolve(dotGitPath), isDir: true };
+  }
+  if (!st.isFile()) return null;
+  const rawGitdir = readDotGitPointer(dotGitPath);
+  if (rawGitdir === undefined || rawGitdir === '') return null;
+  const dotGitParentLiteral = dirname(resolve(dotGitPath));
+  const dotGitParentReal = safeRealpath(dotGitParentLiteral);
+  const literalGitDir = isAbsolute(rawGitdir) ? resolve(rawGitdir) : resolve(dotGitParentLiteral, rawGitdir);
+  const gitDir = safeRealpath(isAbsolute(rawGitdir) ? rawGitdir : resolve(dotGitParentReal, rawGitdir));
+  let gitDirSt;
+  try {
+    gitDirSt = statSync(gitDir);
+  } catch {
+    return null;
+  }
+  if (!gitDirSt.isDirectory()) return null;
+  const commondirPath = join(gitDir, 'commondir');
+  if (fsPathExists(commondirPath)) {
+    let rawCommon: string;
+    try {
+      rawCommon = readFileSync(commondirPath, 'utf8').trim();
+    } catch {
+      return null;
+    }
+    if (rawCommon === '') return null;
+    const commonDir = safeRealpath(isAbsolute(rawCommon) ? rawCommon : resolve(gitDir, rawCommon));
+    const literalCommonDir = isAbsolute(rawCommon) ? resolve(rawCommon) : resolve(literalGitDir, rawCommon);
+    return { commonDir, literalCommonDir, isDir: false };
+  }
+  // submodule 无 commondir：独立成域（gitdir 目标目录实身即公共目录）
+  return { commonDir: gitDir, literalCommonDir: literalGitDir, isDir: false };
+}
+
+/**
+ * 校验 `primaryRoot = dirname(commonDir)` 是否为有效主仓检出（对位 codex worktree.rs:74-81）：
+ * 仅当 `basename(commonDir) === '.git'`，且 `primaryRoot/.git` 实存为非符号链目录并规范解析回同一 `commonDir`
+ * 时成立——裸仓（bare repo，如 `/srv/proj.git`）的父目录 `/srv` 不满足此判据，绝不被误当主检出或纳入 `roots`。
+ */
+function isPrimaryCheckoutRoot(primaryRoot: string, commonDir: string): boolean {
+  if (basename(commonDir) !== '.git') return false;
+  const primaryDotGit = join(primaryRoot, '.git');
+  try {
+    const lst = lstatSync(primaryDotGit);
+    if (!lst.isDirectory() || lst.isSymbolicLink()) return false;
+    return safeRealpath(primaryDotGit) === commonDir;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 同 git 仓库全部 linked worktree 检出根收集（R185——复现 codex
+ * `git-utils/src/worktree.rs:93-155 linked_worktree_cwds` 与
+ * `resume_picker.rs:2676-2684 local_repo_filter_available`，零 git 子进程、纯 fs 直读）：
+ * - 自 `cwd` 向上找最近 `.git`；非 git 目录或损坏指针返 null（无 Repo 档）；
+ * - 常规库（`.git` 目录）与 linked worktree（`.git` 文件 → `gitdir` → `commondir`）
+ *   归一到同一主仓 `commonDir`；submodule 无 `commondir` 独立成域；
+ * - `canonicalCheckouts` **只记检出根**（子目录 `cwd` 仅入 `roots` 匹配子目录会话、不计入检出数——
+ *   避免单 worktree 仓子目录或 submodule 子目录误报 `checkouts = 2`）；
+ * - 主仓根仅当 `basename(commonDir) === '.git'` 且主根下 `.git` 为非符号链目录指向 `commonDir`
+ *   时才视为有效主检出（排除 bare repo 父目录误计检出与误吞无关会话）；
+ * - 扫描 `commonDir/worktrees/<name>/gitdir` 时校验目标 `.git` 文件实存且反向解析回同一 `commonDir`
+ *   才计入（过滤已删 `.git` 或异仓的残留 stale 记录）；
+ * - `roots` 含字面路径与 realpath 双形（库行 workspace_root 取登记值原样——兼容
+ *   macOS `/var` ↔ `/private/var` 符链形）；
+ * - `checkouts` = realpath 去重后的独立检出数——`> 1` 即 Repo 档可用（codex 同判）。
+ */
+function linkedWorktreeRoots(cwd: string): { readonly roots: readonly string[]; readonly checkouts: number } | null {
+  let dir = resolve(cwd);
+  let gitPath: string | undefined;
+  for (;;) {
+    const candidate = join(dir, '.git');
+    if (fsPathExists(candidate)) {
+      gitPath = candidate;
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (gitPath === undefined) return null;
+
+  const currentMeta = resolveDotGitCommonDir(gitPath);
+  if (currentMeta === null) return null;
+
+  const resolvedCwd = resolve(cwd);
+  const realCwd = safeRealpath(cwd);
+  const checkoutRootLiteral = dirname(gitPath);
+  const { commonDir } = currentMeta;
+
+  const roots = new Set<string>();
+  const canonicalCheckouts = new Set<string>();
+  const addCheckout = (target: string): void => {
+    if (!fsPathExists(target)) return; // 已移除的 worktree（prunable）——跳过
+    roots.add(target);
+    const real = safeRealpath(target);
+    roots.add(real);
+    canonicalCheckouts.add(real);
+  };
+
+  // 当前锚（字面 + realpath）仅入 roots 供子目录会话匹配，不计入检出计数
+  roots.add(resolvedCwd);
+  roots.add(realCwd);
+  addCheckout(checkoutRootLiteral);
+
+  // 仅当 commonDir 实为有效主仓 `.git` 目录时才将主仓根计入检出与 roots（排除 bare repo 父目录）
+  const primaryRoot = safeRealpath(dirname(commonDir));
+  if (isPrimaryCheckoutRoot(primaryRoot, commonDir)) {
+    addCheckout(primaryRoot);
+    // 同步保留主仓未 realpath 的字面形（macOS `/var` ↔ `/private/var` 符链同库匹配）
+    const literalPrimaryRoot = dirname(currentMeta.literalCommonDir);
+    if (fsPathExists(literalPrimaryRoot) && safeRealpath(literalPrimaryRoot) === primaryRoot) {
+      roots.add(literalPrimaryRoot);
+    }
+  }
+
+  // 扫描 commonDir/worktrees/*/gitdir 收集全部有效 linked worktree
+  const worktreesDir = join(commonDir, 'worktrees');
+  if (fsPathExists(worktreesDir)) {
+    try {
+      const entries = readdirSync(worktreesDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        const adminDir = join(worktreesDir, entry.name);
+        const gitdirFile = join(adminDir, 'gitdir');
+        if (!fsPathExists(gitdirFile)) continue;
+        let rawTarget: string;
+        try {
+          rawTarget = readFileSync(gitdirFile, 'utf8').trim();
+        } catch {
+          continue;
+        }
+        if (rawTarget === '') continue;
+        const wtDotGit = isAbsolute(rawTarget) ? rawTarget : resolve(adminDir, rawTarget);
+        if (basename(wtDotGit) !== '.git') continue; // 非检出指针形（codex 同判）
+        // 严格反向校验：`.git` 必须为实存文件且反向解析回同一 commonDir（过滤残留 stale worktree 记录）
+        const wtMeta = resolveDotGitCommonDir(wtDotGit);
+        if (wtMeta === null || wtMeta.isDir || wtMeta.commonDir !== commonDir) continue;
+        addCheckout(dirname(wtDotGit));
+      }
+    } catch {
+      // worktrees 目录不可读——降级为当前已知检出集
+    }
+  }
+
+  return { roots: [...roots], checkouts: canonicalCheckouts.size };
 }
 
 /** closer 内在飞 run 结算等待帽（件D1——须小于运行时 closer 总帽 5s：留强杀余量） */

@@ -352,14 +352,24 @@ describe('ScrollView 滚轮（mu-2：缺省三视觉行 · 显式滚动路 · �
 
 /* ---------------- 悬挂缩进档 + 分段头 dim 档（界面美化役 2026-10-01） ---------------- */
 
-describe('ScrollView 悬挂缩进档（hangingIndent——续行 2 空格悬挂 · 折宽预算 -2）', () => {
-  it('续行前置 2 空格、首段顶格（缩进计入折宽预算）', () => {
+describe('ScrollView 悬挂缩进档（hangingIndent——续行 2 空格悬挂；R32 起统一到 foldLine subsequentIndent 原语：首段满宽、续段折宽 −2）', () => {
+  it('续行前置 2 空格、首段满宽顶格（续段折宽预算 −2——修前全段统一 −2 致首段丢 2 列）', () => {
     const view = new ScrollView({ maxHeight: 10, hangingIndent: true });
-    view.setLines(['a'.repeat(22)]); // 折宽 20-2=18 → 段 [0,18) + [18,22)
+    view.setLines(['a'.repeat(22)]); // 首段宽 20 → 段 [0,20)；续段宽 18 容余 4 → 段 [20,22)
     const grid = new CellGrid(20, 10);
     view.render(grid, { row: 0, col: 0, width: 20, height: 10 });
-    expect(readRow(grid, 0, 20)).toBe('a'.repeat(18)); // 首段顶格
-    expect(readRow(grid, 1, 20)).toBe('  ' + 'a'.repeat(4)); // 续行悬挂 2 空格
+    expect(readRow(grid, 0, 20)).toBe('a'.repeat(20)); // 首段顶格满宽
+    expect(readRow(grid, 1, 20)).toBe('  ' + 'a'.repeat(2)); // 续行悬挂 2 空格
+  });
+
+  it('续段按 −2 宽重折：首段放不下的整词在续段按 18 列再切', () => {
+    const view = new ScrollView({ maxHeight: 10, hangingIndent: true });
+    view.setLines(['a'.repeat(20) + ' ' + 'b'.repeat(19)]); // 首段 20 个 a（空格悬挂）；b 词 19 > 续段 18 → 18 + 1
+    const grid = new CellGrid(20, 10);
+    view.render(grid, { row: 0, col: 0, width: 20, height: 10 });
+    expect(readRow(grid, 0, 20)).toBe('a'.repeat(20));
+    expect(readRow(grid, 1, 20)).toBe('  ' + 'b'.repeat(18));
+    expect(readRow(grid, 2, 20)).toBe('  ' + 'b');
   });
 
   it('缺省关：既有折行帧零漂（首段满宽、续行顶格）', () => {
@@ -371,20 +381,20 @@ describe('ScrollView 悬挂缩进档（hangingIndent——续行 2 空格悬挂 
     expect(readRow(grid, 1, 20)).toBe('a'.repeat(2));
   });
 
-  it('滚动条让列与悬挂扣列并存（溢出档折宽再 -2——续行不出视口）', () => {
+  it('滚动条让列与悬挂扣列并存（让列后首段 19、续段 17——续行不出视口）', () => {
     const view = new ScrollView({ maxHeight: 2, hangingIndent: true });
-    view.setLines(['a'.repeat(40)]); // 溢出 → 让列后折宽 20-1-2=17 → 3 段
+    view.setLines(['a'.repeat(40)]); // 溢出 → 让列后首段 19、续段 17 → 3 段 [0,19) [19,36) [36,40)
     const grid = new CellGrid(20, 2);
     view.render(grid, { row: 0, col: 0, width: 20, height: 2 });
-    // follow 贴尾 → 视口显段 [17,34) + [34,40)，末列 thumb
+    // follow 贴尾 → 视口显段 [19,36) + [36,40)，末列 thumb
     expect(readRow(grid, 0, 19)).toBe('  ' + 'a'.repeat(17));
-    expect(readRow(grid, 1, 19)).toBe('  ' + 'a'.repeat(6));
+    expect(readRow(grid, 1, 19)).toBe('  ' + 'a'.repeat(4));
     expect(grid.getCell(1, 19)?.grapheme).toBe('┃');
   });
 
-  it('量高以悬挂档折后行数计（预算 -2 全段统一）', () => {
+  it('量高以悬挂档折后行数计', () => {
     const view = new ScrollView({ maxHeight: 10, hangingIndent: true });
-    view.setLines(['a'.repeat(22)]); // 折宽 18 → 2 视觉行
+    view.setLines(['a'.repeat(22)]); // 首段 20 + 续段 2 → 2 视觉行
     expect(view.measure(20)).toBe(2);
   });
 });
@@ -463,5 +473,16 @@ describe('ScrollView 滚动位置读数（挖掘 31 轮 [5]——viewer 底行 N
     view.scrollTo(3); // 显式破随（几何已真——clampNow 呈现口径 3 带内保留）
     view.render(grid, { row: 0, col: 0, width: 10, height: 3 });
     expect(view.scrollPercent()).toBe(50);
+  });
+
+  it('【须修 #9 修前红】极窄宽 hangingIndent 不吞字：width=2, height=6 渲染 ["abcdef"] 网格完整含 a..f', () => {
+    const view = new ScrollView({ hangingIndent: true });
+    view.setLines(['abcdef']);
+    const grid = new CellGrid(2, 6);
+    view.render(grid, { row: 0, col: 0, width: 2, height: 6 });
+    const rendered = Array.from({ length: 6 }, (_, r) => readRow(grid, r, 2))
+      .join('')
+      .replace(/\s+/g, '');
+    expect(rendered).toBe('abcdef');
   });
 });

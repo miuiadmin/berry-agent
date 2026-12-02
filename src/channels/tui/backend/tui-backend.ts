@@ -70,6 +70,7 @@ import {
   runRecapLine,
   type AgentMessage,
   type ClockHourCycle,
+  type SessionOrigin,
   type Usage,
 } from '../../../contracts/index.js';
 import type {
@@ -95,6 +96,8 @@ import type {
   UiUsageSummary,
   UiRewindEntry,
   UiRewindActions,
+  UiSessionListQuery,
+  UiSessionPickerInit,
 } from '../../types.js';
 import { foldErrorText } from '../../service.js';
 // 命令名解析（03 §2.2 R06 批注——词法外的命令尝试判定面：行首 / 起手即命令
@@ -167,6 +170,7 @@ import { toolFaceZh } from '../../../contracts/index.js';
 import { keyEventToBinding, Keymap, type ActionView, type KeybindingRejection } from '../keys/registry.js';
 import { LEADER_WINDOW_MS, resolveLeaderIntent, type LeaderBranch, type LeaderIntent } from '../keys/leader.js';
 import { Editor, type EditorSubmitOptions } from '../editor/editor.js';
+import type { EditorDraftSnapshot, EditorState } from '../editor/editor-model.js';
 import { editorHeightCap } from '../editor/height-cap.js';
 import { runExternalEditor, type ExternalEditorOutcome } from '../editor/external-editor.js';
 import { spawnSync } from 'node:child_process';
@@ -461,6 +465,16 @@ export interface TuiBackendOptions {
    * 经 appendReviewLine 直灌不受影响）。
    */
   readonly reviewsOf?: (sessionId: string) => readonly ReviewLineInput[];
+  /**
+   * 会话来源读面（R36 受控子代理会话只读——2026-12-02 TUI 对标 Codex 批 07
+   * §4.1 L340 批注）：聚焦会话 origin 的活体面查询（装配位真身 = manager.originOf
+   * ——已开会话按登记值、未开 / 已 retire 诚实 undefined）。消费位 = 提交前门
+   * （blockUnroutableCommand 顶部——R06 之前的模式级闸）：origin === 'delegation'
+   * 且该子代理任务仍在运行（focusedTaskRunning 同口径）→ 提交类动作报「此子代理
+   * 由父会话控制，直接输入已禁用」error 行、草稿保留；ctrl+c 打断 / 查看 / 切出
+   * 不拦。注入缺席 = 门缺席（旧装配零扰动——不虚拦）。
+   */
+  readonly sessionOriginOf?: (sessionId: string) => SessionOrigin | undefined;
   /**
    * 外部编辑器执行器（挖掘 31 轮 [9]——ctrl+g 挂起交出形，codex
    * external_editor 对标）：seed = 当前草稿全文，返结局三态（edited /
@@ -893,6 +907,38 @@ const EXIT_WORD_ALIASES: readonly string[] = ['quit'];
  */
 const UNKNOWN_COMMAND_TEXT = (name: string): string => `未识别命令 '/${name}'——输入 / 查看命令列表`;
 const COMMAND_GATED_TEXT = (name: string): string => `'/${name}' 在任务进行中不可用——等本轮回复结束后再试`;
+/**
+ * 受控子代理会话只读门文案（R36——07 §4.1 L340 批注措辞真源；codex
+ * tui/src/chatwidget.rs:182-183 PARENT_OWNED_INPUT_MESSAGE 同义）。
+ */
+const PARENT_OWNED_INPUT_TEXT = '此子代理由父会话控制，直接输入已禁用';
+/**
+ * 受控子代理只读态放行的查看 / 切出 / 退出类命令白名单（R36——07 §4.1 L340 落码注；
+ * Wave 2 二轮冷读 #1 正向封闭版）：逐项实核本仓命令注册面与动作后仅保留已注册、
+ * `availableDuringTask !== false`、且无写盘 / 写配置 / 重载 / 发问 / 写会话 / 触发 run 能力
+ * 的 16 枚只读 / 切出 / 退出命令（`tui-entry.test.ts` 结构锁硬验零幽灵词与零任务门 false）。
+ * 剔除具写盘 / 重载 / 发问能力的 `/plugins`、任务门 false 的 `/themes` 与 `/memory`、含写
+ * settings 开关视图的 `/skills`（按 07 L340 本意取保守解）及全部未注册幽灵词；其余写会话 /
+ * 写配置 / 触发 run 命令、未注册词、`!` 直达与普通消息全部由只读门拦截并保留草稿。
+ */
+export const PARENT_OWNED_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
+  'exit',
+  'quit',
+  'sessions',
+  'resume',
+  'history',
+  'status',
+  'help',
+  'guide',
+  'diff',
+  'jobs',
+  'calls',
+  'usage',
+  'copy',
+  'new',
+  'debug',
+  'feedback',
+]);
 /** footer 教学提示闲态文案（V-3 注⑦④——`?` 键投影与 footer 提示同文单源） */
 const FOOTER_HINT_TEXT = '? 快捷键';
 /**
@@ -922,6 +968,8 @@ const FOOTER_HINT_BUSY_TEXT =
  * 提示滞留 wart）；三键名与册面复合投影串同文（b 任务 / m 模型 / h 帮助）。
  */
 const FOOTER_HINT_LEADER = 'Ctrl+X 已按 · b 任务 · c 复制 · m 模型 · h 帮助';
+/** esc esc 回溯 prime 态教学位文案（R10——07 §4.1 L245 翻档注明句） */
+const FOOTER_HINT_BACKTRACK = '再按 esc 编辑上一条消息';
 /**
  * 主屏空态引导行集（07 §4.1 空转写态注 2026-10-05）：零块空稿态转录区引
  * 导——logo 字形随启动动画字形语系（纯文本零 CSI）+ 提示行。与 ob-2 启动
@@ -1208,6 +1256,68 @@ function dropStagedImagesForDeletedMarkers(
   return out;
 }
 
+/** 回收问句引用帽（UTF-8 字节——codex MAX_RECOVERED_QUESTION_TITLE_BYTES 同值；超帽尾加 …） */
+const RECOVERED_QUESTION_BYTE_CAP = 512;
+
+/**
+ * 应答窗半截回答回收的纯函数（R37——07 §4.1 L252 批注与落码注；对标 codex
+ * async_questions/state.rs:262-278 recovered_draft〔`> 问句` + 两换行 + 回答〕与
+ * chat_composer/inline_input.rs:21-64 append_recovered_drafts〔命令前缀转义 + 空稿
+ * 免两换行否则 `\n\n` 分隔追加〕）：问句逐行 `> ` 引用（行内 C0 控制符剥成空格、
+ * 512 字节帽超帽尾加 …）；草稿非空时以两换行分隔追加；命令形判定单源复用
+ * `parseSlashCommandName(line) !== null`（裸 `/`、`/ foo`、路径起手如 `/usr/bin/env`、
+ * 行首空白稿皆不视为命令，不误加 `\`）或行首直接 `!` 起头。当 `hasStagedImages` 为真时
+ * 定位跳过前导独占 `[图片]` 占位行后的首个有效内容行，在**该行首**前置反斜杠（保留前面
+ * `[图片]` 占位行，避免 `[图片]\n!ls` 或 `[图片]\n/vim` 回收后提交被误路由进 shell 直达
+ * 或命令拦截）。路由层自此认 `\/` 与 `\!` 为字面文本（提交时反斜杠原样保留送模型）。
+ */
+export function appendRecoveredAnswer(
+  draftLines: readonly string[],
+  question: string,
+  answer: string,
+  hasStagedImages = false,
+): string[] {
+  const quoted = question
+    .split('\n')
+    .map((line) => `> ${line.replace(/[\u0000-\u001f\u007f]/g, ' ')}`)
+    .join('\n');
+  const capped = truncateUtf8Bytes(quoted, RECOVERED_QUESTION_BYTE_CAP);
+  const recoveredLines = `${capped}\n\n${answer}`.split('\n');
+  if (draftLines.length === 1 && draftLines[0] === '') return recoveredLines;
+  const escapedLines = [...draftLines];
+  // 定位首个有效内容行：带暂存图时跳过前导独占 `[图片]` 占位行（与 unfoldedNetDraft 同源）
+  let targetIndex = 0;
+  if (hasStagedImages) {
+    while (targetIndex < escapedLines.length && escapedLines[targetIndex]!.trim() === COMPOSER_IMAGE_PLACEHOLDER) {
+      targetIndex += 1;
+    }
+  }
+  if (targetIndex < escapedLines.length) {
+    const firstContentLine = escapedLines[targetIndex]!;
+    // 命令形判据单源：parseSlashCommandName（排除裸 `/`、`/ foo`、路径起手、行首空白）或行首 `!`
+    const slashCommandDraft = parseSlashCommandName(firstContentLine) !== null;
+    const bangDraft = firstContentLine.startsWith('!');
+    if (slashCommandDraft || bangDraft) {
+      escapedLines[targetIndex] = `\\${firstContentLine}`;
+    }
+  }
+  return [...escapedLines, '', ...recoveredLines];
+}
+
+/** UTF-8 字节帽截断（字符边界——超帽尾加 …） */
+function truncateUtf8Bytes(text: string, cap: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= cap) return text;
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const width = Buffer.byteLength(ch, 'utf8');
+    if (bytes + width > cap - 3) break; // 预留 …（3 字节）
+    out += ch;
+    bytes += width;
+  }
+  return `${out}…`;
+}
+
 /**
  * TUI 后端：单终端 inline 主屏 + 自持输入管线。构造后须 start()（模式串 +
  * 清屏 + 滚动区确立）再接核事件；stop() 对称出屏（模式串反序 + raw 复原）。
@@ -1381,6 +1491,29 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** input-ask 在飞体（null = 常态——提交落 onSubmit） */
   private inputAsk: InputAsk | null = null;
+  /**
+   * 应答窗草稿快照（R37——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252 批注：开窗不
+   * 清在敲的草稿与暂存图、应答完原样恢复）：null = 无在持快照（常态）。开窗位
+   * （activateInputAsk）首问取快照——编辑器态 {行集, 光标, 粘贴标记登记} + 暂存图
+   * （自主账面移出、由快照持有——应答期 stagedImages 恒空）；FIFO 接续窗不重取
+   * （沿用首问快照——中途 abort 的半截回答折入快照文本）；空队退役位
+   * （continueInputQueue else 支）恢复并清槽。对标 codex 问题编辑器独立于主
+   * composer（tui/src/bottom_pane/questions.rs:21-35——主草稿全程不动）：berry
+   * 应答车复用主编辑器，以「快照—换稿—恢复」兑现同义。
+   */
+  private askDraftSnapshot: {
+    readonly sessionId: string;
+    readonly draft: EditorDraftSnapshot;
+    readonly stagedImages: readonly ImageRefContent[];
+  } | null = null;
+  /**
+   * 换稿帧守卫位（R37——规范「快照与恢复换稿帧不得被帧式对账误判」）：快照清稿
+   * 与恢复两处 setText / restoreDraft 的 change 帧在飞期间为 true，
+   * reconcileClearedDraftImages 据此让位（占位行对账仍滚帧——帧连续是差分前提）。
+   * 既有 inputAsk 守卫已覆盖开窗帧；本位补恢复帧（彼时 inputAsk 已 null）并
+   * 把两换稿帧的让位显式化——不依赖调用序的隐式不变式。
+   */
+  private askDraftSwap = false;
   /** ask 生命周期悬置的模态编辑旗（冷读闸 P1：开窗悬置、空队退役恢复——接续窗续悬置） */
   private modalSuspendedByAsk = false;
   /** 排队问（异会话 FIFO——07 §4.1 路由序条 input() 异会话 FIFO 定形注〔节号勘正 2026-10-04：原引 §4.3 系错引，该定形注真源在 §4.1〕：在飞问未收场时新问入队不抢占） */
@@ -1429,6 +1562,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly noticesSource: ((sessionId: string) => readonly NoticeLineInput[]) | undefined;
   /** 评审 findings 读面（35 池件 9——重建路共用；直播腿经 appendReviewLine 直灌） */
   private readonly reviewsSource: ((sessionId: string) => readonly ReviewLineInput[]) | undefined;
+  /** 会话来源读面（R36——只读门「核会话来源」位；缺席 = 门缺席） */
+  private readonly sessionOriginOf: ((sessionId: string) => SessionOrigin | undefined) | undefined;
   /**
    * goal 持续态数据源（件 G）：注入缺席 = 段缺席零变化（footer 态词与
    * JobPanel goal 段两消费面同判此位）；在场时帧首拉取持续态行集。
@@ -1722,7 +1857,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （「输入仍可用」教学——忙态恰是空稿可输入的教学窗）。syncFooterHint
    * 翻转才重建（缓存短路——编辑器每键消费后/agent 起停锚对账，未翻转零重画）。
    */
-  private footerHint: 'off' | 'idle' | 'busy' | 'leader' = 'off';
+  private footerHint: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' = 'off';
+  /**
+   * esc esc 回溯 prime 位（R10——2026-12-02 TUI 对标 Codex 批 07 §4.1 L245 翻档注；
+   * codex tui/src/app_backtrack.rs:65 `primed` 布尔同形）：闲态空稿首 Esc 置位 +
+   * footer 教学位提示；**无时限**——由任何非 Esc 键 / 稿件变更 / 切焦 / 浮层 /
+   * 应答窗 / 忙态解除（codex app/input.rs:779「任何非 Esc 键取消 prime」同律；
+   * 规范「复用 escapeWindowMs 窗」措辞在裸 ESC 需判定窗的终端上人手不可达——
+   * 取 Codex 实况形，歧义已报）；窗内二击 = 派发 /history 且下次 openHistory 开屏
+   * 即进 fork 选择态（forkSelectOnNextHistory 旗）。
+   */
+  private backtrackPrimed = false;
+  /** 下次 openHistory 开屏即进 fork 选择态（esc esc 二击 → 核侧 /history 扇出回本件） */
+  private forkSelectOnNextHistory = false;
   /**
    * 空态引导门控位（07 §4.1 空转写态注 2026-10-05）：零块（快照空 + 无裁块
    * 前史）× 空稿 × 闲态 × 非等回声窗 → 主屏转录区呈引导；syncEmptyGuide
@@ -1794,6 +1941,35 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 稿即不得回填。null = 槽空。
    */
   private clearedDraftText: string | null = null;
+
+  /**
+   * 按会话分账的草稿账（R35 切焦草稿分账——2026-12-02 TUI 对标 Codex 批 07
+   * §4.1 L253 批注；codex tui/src/app/session_picker.rs:1-21 capture_session_inputs
+   * 按线程存输入态）：onRepaint 检出 focusSwitched 先存旧焦（真实草稿快照〔文本
+   * + 光标 + 粘贴登记——model.captureDraft〕+ 暂存图）再还原新焦（无则清稿；空
+   * 态引导对账随后）。清账位 = 清稿动作（ctrl+c）/ 会话删除（openSessions onDelete
+   * 包装位 + 墓碑）；`/new` 新会话无账自然空稿、旧会话稿经切焦入账；fork 种子稿
+   * 落在新焦（切焦先于 seed——registry.focus 内 repaint 同步到达）。应答窗草稿
+   * 不属本车道（inputAsk 在场切焦不动稿——R37 独立快照）。
+   */
+  private readonly sessionDrafts = new Map<
+    string,
+    { readonly draft: EditorState; readonly stagedImages: readonly ImageRefContent[] }
+  >();
+  /**
+   * 已删会话墓碑（R35——经本面删除回调落定的会话 id）：其后焦点清空触发的切焦
+   * 不再为其存账（删除聚焦会话 → openStartupSessionFor 切焦的 repaint 会把空稿
+   * 之外的残留状态当草稿存——墓碑拦截）。
+   */
+  private readonly deletedSessionIds = new Set<string>();
+  /**
+   * 换稿守卫位（R35 × 清稿暂存图单槽——Wave 1a 冷读清偿引入的帧式对账
+   * reconcileClearedDraftImages / reconcileStagedImageMarkers 在换稿帧让位：
+   * 「A 有稿带图 → B 空稿」的换稿若被判成「可逆清稿帧」会把 A 的图移入单槽
+   * 并清账，随后按会话存账即读到空账——图静默丢失。守卫期内换稿帧既不入槽
+   * 也不回填、不重发补全；imageMarkerFrameText 随换稿重同步）。
+   */
+  private draftSwitching = false;
   /**
    * 正在清除历史浏览态史目稿的一次性旗（Wave 1b 冷读闸乙-3）：handleInterruptKey
    * ⑤ 在 clearDraftToHistory() 之前捕获 `model.isBrowsingHistory()`（setText('')
@@ -2015,11 +2191,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // Tab 即派发回调（R25 ① 例外——选中项携 dispatchOnTab 位〔/skills〕）：
     // 弹层已整 token 代换成命令全文并收层——此处走 editor.submit 既有提交路
     // （入史 / 帽 / onSubmit → 本地命令族拦截单源；codex slash_input.rs:289-308
-    // 选中项即派发 + stage_selected_slash_command_history 同律）
-    this.popup.onTabDispatch = () => {
+    // 选中项即派发 + stage_selected_slash_command_history 同律）。
+    // Enter 即派发回调（R38——2026-12-02 TUI 对标 Codex 批，07 §4.1 L211 键面定形
+    // 批注「命令弹层有选中项时 Enter = 补全并执行」）同一闭包：与手敲命令同一条
+    // 路由——提交帽 → blockedSubmission（R06 未识别 / R27 任务门 / R36 只读闸）→
+    // 本地命令拦截 → dispatchCommand；受控命令被拒即草稿保留（berry 有意取舍——
+    // codex 该路径先清稿再派发、被拒不保留）。弹层侧不另写门逻辑
+    const dispatchCompletedCommand = (): void => {
       this.presetAwaitingEcho();
       this.editor.submit();
     };
+    this.popup.onTabDispatch = dispatchCompletedCommand;
+    this.popup.onEnterDispatch = dispatchCompletedCommand;
     this.autocompleteCompleter = new AutocompleteCompleter({
       query: (signal) => {
         const cursor = this.editor.model.getCursor();
@@ -2093,6 +2276,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.modelChangesSource = options.modelChangesOf;
     this.noticesSource = options.noticesOf;
     this.reviewsSource = options.reviewsOf;
+    this.sessionOriginOf = options.sessionOriginOf;
     this.jobPanel = new JobPanel({ now: () => this.now() });
     this.injectTheme(); // 构造期注入（accent 派生样式定值；重画归 start 首帧）
     // 浮层开/关两触点：重绘请求 + 注意态对账（件 C——stack 尺寸迁移即 sync；
@@ -2549,10 +2733,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           })
       : undefined;
     const firstPage = page?.(Number.POSITIVE_INFINITY);
+    // R10 esc esc 二击：开屏即进 fork 选择态（旗一次性消费——核侧 /history 扇出回本件）
+    const initialForkSelect = this.forkSelectOnNextHistory && onForkEdit !== undefined;
+    this.forkSelectOnNextHistory = false;
     const handle = this.altHost.open(
       new HistoryViewer({
         sessionId,
         messages: firstPage !== undefined ? firstPage.messages : messages,
+        ...(initialForkSelect ? { initialForkSelect: true } : {}),
         // 审批决策行随回看重建（挖掘 31 轮 [1]——openHistory 签名零改：数据
         // 经 backend 闭包数据源注入，缺席零变化）；todo 快照块同路（挖掘 35
         // 轮 B8——todoSnapshotsOf 同源，缺席零变化）。分页在场时三族改走页产物
@@ -2661,9 +2849,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ——透传前包装即收形：先同步 closeAlt 收切换器再入回调链，竞窗结构性
    * 消解）。initialCursor = 光标复原位（'o' 开史退出复原时重开传入）。
    * 已在副屏 / 主屏不在 running 返 false（核侧 notify 降级）。打断柄锚当前
-   * 交互会话位（切焦前语义）。onArchive = 归档回调（53 轮件 B 'a' 键——通道
+   * 交互会话位（切焦前语义）。onArchive = 归档回调（53 轮件 B 归档键〔R10 起 ctrl+a〕——通道
    * 核 wrapper 透传，注入缺席 undefined 键无效）；onSwitchView = 视图切换
-   * 闭包（53 轮件 B 's' 键——sessions 注入自合成同源，回执带视图域 total）。
+   * 闭包（53 轮件 B——R34 起 Status 控件在 onReload 缺席时的回落路；sessions 注入自合成同源，回执带视图域 total）。
    * confirmTargetId = 删除确认预置目标位（2026-12-02 TUI 对标 Codex 批 R11
    * 批注——`/delete` 薄壳直达确认：呈现件开屏即确认视图锚该会话，复用 'd'
    * 键同一确认视图；/sessions 路恒缺席 = 清单态零变）。
@@ -2688,6 +2876,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       total: number;
     }>,
     confirmTargetId?: string,
+    onReload?: (query: UiSessionListQuery) => Promise<{
+      rows: readonly UiSessionSummary[];
+      nextCursor: string | null;
+      total: number;
+    }>,
+    init?: UiSessionPickerInit,
   ): boolean {
     if (this.altHandle !== null) return false;
     const handle = this.altHost.open(
@@ -2698,8 +2892,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         onExit: () => this.closeAlt(),
         onInterrupt: () => this.onInterrupt?.(this.sessionId),
         onQuit: this.onQuit,
-        ...(onDelete !== undefined ? { onDelete } : {}),
+        // R35 会话删除同步清账：onDelete 包装——回执 deleted 即删该会话草稿账 +
+        // 立墓碑（删除聚焦会话随后的焦点清空切焦不再为其存账）；其余回执透传
+        ...(onDelete !== undefined
+          ? {
+              onDelete: async (sessionId: string): Promise<UiSessionDeleteResult> => {
+                const result = await onDelete(sessionId);
+                if (result.status === 'deleted') {
+                  this.sessionDrafts.delete(sessionId);
+                  this.deletedSessionIds.add(sessionId);
+                }
+                return result;
+              },
+            }
+          : {}),
         ...(confirmTargetId !== undefined ? { confirmTargetId } : {}), // R11 /delete 预置确认位（呈现件自守卫）
+        ...(onReload !== undefined ? { onReload } : {}), // R34 工具栏整表重载（注入在场四控件齐现）
+        ...(init?.repoFilterAvailable !== undefined ? { repoFilterAvailable: init.repoFilterAvailable } : {}),
+        ...(init?.initialQuery !== undefined ? { initialQuery: init.initialQuery } : {}),
         ...(onPreview !== undefined ? { onPreview } : {}),
         ...(onOpenHistory !== undefined
           ? {
@@ -3696,7 +3906,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             ? FOOTER_HINT_TEXT
             : this.footerHint === 'busy'
               ? FOOTER_HINT_BUSY_TEXT
-              : '',
+              : this.footerHint === 'backtrack'
+                ? FOOTER_HINT_BACKTRACK
+                : '',
       modeDanger: this.footerModeDanger,
       // goal 态词供数器（件 G——行2 首槽）：读帧首缓存（goalRowsCache——SQL
       // 不进渲染帧同律），goalStatus 注入缺席 = 恒 null 零占位旧槽序
@@ -3929,10 +4141,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private syncFooterHint(): void {
     if (!this.footerEnabled) return;
-    let next: 'off' | 'idle' | 'busy' | 'leader';
+    let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack';
     if (!this.editor.model.isEmpty() || this.inputAsk !== null) next = 'off';
     else if (this.leaderArmedUntilMs !== null) next = 'leader';
     else if (this.progressBusy) next = 'busy';
+    else if (this.backtrackPrimed)
+      next = 'backtrack'; // R10 esc esc prime 态教学位
     else next = 'idle';
     if (next === this.footerHint) return;
     this.footerHint = next;
@@ -4060,7 +4274,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 交互会话位跟随（提交/打断柄机器位锚新焦——/sessions 选定切焦路）。
     // 切焦判定须在位覆盖**前**比对（等回声分治支消费）
     const focusSwitched = sessionId !== this.sessionId;
+    const previousSessionId = this.sessionId; // R35：旧焦 id 先取（位覆盖前——存账键）
     this.sessionId = sessionId;
+    // 切焦草稿分账（R35——07 §4.1 L253 批注）：先存旧焦稿再还原新焦稿。本位在
+    // 投影重建之前——换稿帧经 handleEditorChange 对账链时陈账让位（守卫位），
+    // 空态引导对账由本方法尾部 syncEmptyGuide 收敛
+    if (focusSwitched) {
+      this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
+      this.swapFocusDraft(previousSessionId, sessionId);
+    }
     this.refreshTodo(); // 件 4：todo 源锚新焦（refreshTodo 三时点之外的本位）
     // 模型半场照常（repaint 是新真相——挂起期也不丢投影：复起全帧重画携带）；
     // 审批决策行随投影重建（挖掘 31 轮 [1]——数据源装配注入闭包，缺席零变化）；
@@ -4306,9 +4528,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 自由文本：input-ask 形——提示行入固定区 + 编辑器转应答车（提交即应答，
-   * 弹层抑制）；signal abort → '' 保守值 + 残稿清框（撤销呈现归 ask-decision
-   * 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，07 §4.3 撤销面句翻档为审批 ask
-   * 专属）。
+   * 弹层抑制）；开窗快照在敲的草稿与暂存图、空队退役位原样恢复（R37——07
+   * §4.1 L252 批注）；signal abort → '' 保守值 + 半截回答回收入稿（撤销呈现
+   * 归 ask-decision 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，07 §4.3 撤销面句
+   * 翻档为审批 ask 专属）。
    *
    * 异会话 FIFO 队列化（07 §4.1 路由序条 input() 异会话 FIFO 定形注——十六役
    * 扫 #2；节号勘正 2026-10-04：原引 §4.3 系错引，该定形注真源在 §4.1）：
@@ -4334,9 +4557,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         'abort',
         () => {
           if (this.inputAsk === ask) {
-            // 激活态 abort：残稿清框 + 保守值收口（撤销呈现归 ask-decision
-            // 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，此处不再落瞬时行）——
-            // 收口单源 cancelActiveInputAsk（R26 ② ctrl+c 取消提问同路）
+            // 激活态 abort：半截回答回收（R37）+ 清框 + 保守值收口（撤销呈现归
+            // ask-decision 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，此处不再落瞬时
+            // 行）——收口单源 cancelActiveInputAsk（R26 ② ctrl+c 取消提问同路）
             this.cancelActiveInputAsk();
           } else {
             // 排队态 abort：静默出队（从未上屏——不落撤销说明行）
@@ -4360,12 +4583,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 激活态提问取消收口单源（R26 ②——2026-12-02 TUI 对标 Codex 批：ctrl+c 取消
-   * 提问与 signal abort 激活态路同体）：残稿清框 + 保守值 '' 收口 + FIFO 接续。
-   * 无在身问 no-op。
+   * 提问与 signal abort 激活态路同体）：残稿回收（R37）+ 清框 + 保守值 '' 收口 +
+   * FIFO 接续。无在身问 no-op。
+   *
+   * R37 中止回收（07 §4.1 L252 批注；对标 codex tui/src/bottom_pane/
+   * async_questions/state.rs:217-278 take_pending_drafts + chat_composer/
+   * inline_input.rs:21-64 append_recovered_drafts）：应答车里已敲的半截回答
+   * 不丢——折入草稿快照（`> 问句` 引用块 + 两换行 + 回答，追加到草稿尾；草稿
+   * 以 `/` / `!` 起头时前置反斜杠转义），空队退役位随稿恢复。敏感形（sensitive）
+   * 不回收——掩码应答稿不得回灌进送模型的主稿。ctrl+c 首击已清备注稿的形
+   * 到此稿空、零回收（R26 ② 语义不变）。
    */
   private cancelActiveInputAsk(): void {
     const ask = this.inputAsk;
     if (ask === null) return;
+    this.recoverPartialAnswer(ask);
     this.inputAsk = null;
     this.resumeElapsedClock(); // 应答窗关——耗时恢复走表（挖掘 31 轮 [8]；比对位=单汇点盖四值收口）
     this.editor.setText('');
@@ -4379,7 +4611,32 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.syncAttentionTitle();
   }
 
-  /** 队首问激活（首问直入与队列出队接续共用——清框 + 弹层抑制 + 请帧） */
+  /**
+   * 半截回答回收（R37——cancelActiveInputAsk 收口位）：应答车稿非空且非敏感形
+   * 且快照在持 → 折入快照文本。稿取展开投影（粘贴标记展开——半截含大段粘贴
+   * 时原文随行）trim；空稿零动作。
+   */
+  private recoverPartialAnswer(ask: InputAsk): void {
+    const snapshot = this.askDraftSnapshot;
+    if (snapshot === null || ask.sensitive === true) return;
+    const answer = this.editor.model.getExpandedText().trim();
+    if (answer === '') return;
+    const lines = appendRecoveredAnswer(snapshot.draft.lines, ask.message, answer, snapshot.stagedImages.length > 0);
+    const last = lines[lines.length - 1] ?? '';
+    // 光标落回收文尾（codex append_recovered_drafts move_cursor_to_end 同义）——
+    // 用户续打接在半截回答之后（原稿光标位自此作废：稿尾已被追加新段）
+    this.askDraftSnapshot = {
+      ...snapshot,
+      draft: { ...snapshot.draft, lines, cursorLine: lines.length - 1, cursorCol: last.length },
+    };
+  }
+
+  /**
+   * 队首问激活（首问直入与队列出队接续共用——快照 + 清框 + 弹层抑制 + 请帧）。
+   * R37：开窗不清稿——首问取草稿快照（编辑器态 + 暂存图移出账面），接续窗沿用
+   * 首问快照不重取（彼时编辑器恒空、暂存恒空；中途 abort 的半截已折入快照）；
+   * 编辑器仍换稿为空给应答（应答车复用主编辑器），恢复归空队退役位。
+   */
   private activateInputAsk(ask: InputAsk): void {
     // 开窗位 lone-ESC 挂起隔离（39 池 P4 typeahead 竞窗批）：开窗前按下的
     // ESC 判定窗（30ms）定时器尚在飞——不隔离则窗到点 settle 成键落入新开
@@ -4389,6 +4646,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 恒无挂起、空转无害）。
     this.cancelTimer('escape');
     this.decoder.discardPendingEscape();
+    this.disarmBacktrack(); // R10：应答窗接管编辑器，开窗前武装的 esc esc prime 须解除（防 abort 后单按 Esc 误跳 /history）
     this.inputAsk = ask;
     // 模态编辑悬置（冷读闸 P1）：应答车复用主编辑器（路由层④无条件落
     // editor.handleEvent）——模态 normal 态会把应答文本吃成命令（字母静默丢、
@@ -4401,11 +4659,31 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.editor.setModalEditing(false);
     }
     this.pauseElapsedClock(); // 应答车开窗——耗时暂停（挖掘 31 轮 [8]：浮层等待期不计）
-    this.editor.setText(''); // 应答起始清框（草稿让位——提交路模型自清）
-    this.stagedImages = []; // 暂存图同笔让位（56 轮闸 P2）：应答提交走 ask 早退支不经 consumeStagedImages——不清则陈账孤儿化（无占位提交=图静默消失；先再贴新图则 min 帽顶掉旧账反挂错图）。图随稿弃与 ctrl+v/路径变体两贴图路对 inputAsk 的让位姿态对齐（草稿车道一票让位）
-    this.clearedDraftStagedImages = null; // 清稿单槽同笔让位（应答车窗内 undo 不回填陈图——草稿车道一票让位同律）
+    // 草稿快照（R37）：首问取快照——暂存图移出账面由快照持有（应答期 stagedImages
+    // 恒空：应答提交走 ask 早退支不经 consumeStagedImages——留在账面即陈账孤儿化；
+    // 56 轮闸 P2「陈图不劫后续提交」在新序下由移出兑现）；清稿单槽同笔让位
+    //（应答车窗内 undo 不回填陈图——草稿车道一票让位同律；被清稿记录同清）
+    if (this.askDraftSnapshot === null) {
+      // 拍快照前先结清采编离场陈账（Wave 1 暂存图归属律与 R37 应答窗合流——
+      // 回搜采编不发 change 帧，不结清会把已弃原稿的图带进快照并在关窗后回填）
+      this.reconcileYieldExitStagedImages();
+      this.askDraftSnapshot = {
+        sessionId: this.sessionId,
+        draft: this.editor.model.snapshotDraft(),
+        stagedImages: this.stagedImages,
+      };
+      this.stagedImages = [];
+    }
+    this.clearedDraftStagedImages = null;
     this.clearedDraftText = null;
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的 2s 窗跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
+    // 换稿帧（R37）：编辑器清空给应答——守卫位置起，清稿暂存图单槽对账让位
+    this.askDraftSwap = true;
+    try {
+      this.editor.setText('');
+    } finally {
+      this.askDraftSwap = false;
+    }
     // 应答车占位文换装（挖掘 29 轮件 4）：enter 是收窗非提交——composer 缺省
     // 「输入消息…」在应答窗误导；opts.placeholder 透传优先、缺席用应答缺省
     this.editor.setPlaceholder(ask.placeholder ?? INPUT_ASK_PLACEHOLDER_TEXT);
@@ -4419,7 +4697,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.touchFixed();
   }
 
-  /** 出队接续（应答/取消收场后队首晋升——FIFO 串行链不断；空队退役占位文回 composer 缺省） */
+  /**
+   * 出队接续（应答/取消收场后队首晋升——FIFO 串行链不断；空队退役占位文回 composer 缺省）。
+   * R37：空队退役位同时是草稿恢复位——暂存图回账 + 编辑器态回填（换稿帧守卫位置起）。
+   */
   private continueInputQueue(): void {
     const next = this.inputQueue.shift();
     if (next !== undefined) this.activateInputAsk(next);
@@ -4443,6 +4724,66 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.modalSuspendedByAsk = false;
         this.editor.setModalEditing(true);
       }
+      // 草稿恢复（R37）：置末——占位文 / 敏感位 / 模态复位先行，恢复帧的
+      // onChange 对账（教学提示 / shell 模式 / 补全重查）读到的是终态
+      this.restoreAskDraft();
+    }
+  }
+
+  /**
+   * 草稿恢复（R37 × R35——07 §4.1 L253 落码注，空队退役位）：
+   * - 快照归属会话 === 当前聚焦会话：回填编辑器与暂存图账；
+   * - 快照归属会话 !== 当前聚焦会话（应答期切焦）：若归属会话未被删（无墓碑），
+   *   把快照（含已回收的半截回答）归还 `sessionDrafts.set(snapshot.sessionId, ...)`，
+   *   再从 `sessionDrafts` 取出当前聚焦会话自己的草稿恢复进编辑器（单源：取后即删）。
+   * 全过程置 `draftSwitching = true` + `askDraftSwap = true` 双守卫，并同步重置
+   * `imageMarkerFrameText` / `clearedDraft*` / 让位态，防止帧式对账误判或陈态残留。
+   * 无快照 no-op（防御位）。
+   */
+  private restoreAskDraft(): void {
+    const snapshot = this.askDraftSnapshot;
+    if (snapshot === null) return;
+    this.askDraftSnapshot = null;
+    let targetDraft: EditorDraftSnapshot | undefined;
+    let targetImages: readonly ImageRefContent[];
+    if (snapshot.sessionId === this.sessionId) {
+      targetDraft = snapshot.draft;
+      targetImages = snapshot.stagedImages;
+    } else {
+      // 异会话归还：快照（含已回收的半截回答）写回归属会话草稿账（墓碑已删会话不存）
+      if (!this.deletedSessionIds.has(snapshot.sessionId)) {
+        const empty =
+          snapshot.draft.lines.length === 1 && snapshot.draft.lines[0] === '' && snapshot.stagedImages.length === 0;
+        if (empty) this.sessionDrafts.delete(snapshot.sessionId);
+        else {
+          // 归还账的是独立深拷贝（账面型 EditorState 与快照只读型仅静态型别——运行时同形，
+          // 断言同 restoreDraft 先例）
+          this.sessionDrafts.set(snapshot.sessionId, {
+            draft: structuredClone(snapshot.draft) as EditorState,
+            stagedImages: [...snapshot.stagedImages],
+          });
+        }
+      }
+      const saved = this.sessionDrafts.get(this.sessionId);
+      this.sessionDrafts.delete(this.sessionId); // 单源：稿要么在编辑器、要么在账
+      targetDraft = saved?.draft;
+      targetImages = saved?.stagedImages ?? [];
+    }
+    this.draftSwitching = true;
+    this.askDraftSwap = true;
+    try {
+      this.stagedImages = [...targetImages];
+      this.editor.model.restoreDraft(targetDraft);
+      const nextText = this.editor.model.getText();
+      this.imageMarkerFrameText = nextText;
+      this.clearedDraftStagedImages = null;
+      this.clearedDraftText = null;
+      this.prevFrameYielded = false;
+      this.yieldOwnedImages = [];
+      this.draftTextBeforeYield = nextText;
+    } finally {
+      this.askDraftSwap = false;
+      this.draftSwitching = false;
     }
   }
 
@@ -4669,6 +5010,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 层④ 编辑器（未消费键终局丢弃——escape 等无全局绑定）。
    */
   private routeEvent(ev: import('../../engine/types.js').InputEvent): void {
+    // R10 esc esc prime 解除（codex app/input.rs:779「任何非 Esc 键取消 prime」同律）：
+    // 非 Esc 键按下 / 文本 / 鼠标事件即解除——Esc 本键归 escape 三分诊内的
+    // handleBacktrackEscape（prime / 二击）；release 相不解除（键松开非新意图）
+    if (this.backtrackPrimed && !(ev.kind === 'key' && keyEventToBinding(ev) === 'escape')) this.disarmBacktrack();
     // 层⓪ leader 待续态分诊（B4）：族激活（柄在场 + ctrl+x 未被占用）才参与。
     // followup 分发复用装配柄（命令 dispatch 单源——backend 不自持面板路由）；
     // 合并游程余字素补入稿（jump 待靶态同律——不随分支字母丢字）
@@ -4707,8 +5052,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           } else if (this.clearJobsCursor()) {
             // 后台任务段光标态在场——escape 收光标即消费（清后态）
           } else if (!this.editor.isSearchingHistory() && this.taskLine.isBusy) {
+            this.disarmBacktrack(); // 忙态 Esc = 打断——prime 态解除
             this.onInterrupt?.(this.sessionId);
             return;
+          } else if (this.handleBacktrackEscape()) {
+            return; // 闲态空稿 Esc：R10 esc esc 回溯 prime / 二击（已收口）
           }
         } else {
           // ctrl+c 六步分诊序（R26）——返回 true = 本键已收口（不再下行）
@@ -4999,6 +5347,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // 的镜像防御位（对账不达时账面仍不滞留——57 轮件③修A 陈图不劫后续提交
       // 之律不破）
       this.stagedImages = [];
+      this.sessionDrafts.delete(this.sessionId); // R35 清稿动作同步清账（规范明句；空稿切焦本就不立账——双保险）
       this.autocompleteCompleter.cancel(); // 补全弹层锚在草稿前缀——清稿即撤层
       this.popup.applyResult(null);
       this.syncFooterHint(); // 教学提示门控对账
@@ -5010,6 +5359,56 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
     else this.onQuit?.();
     return true;
+  }
+
+  /**
+   * esc esc 回溯（R10——07 §4.1 L245 翻档注；codex tui/src/app_backtrack.rs:143-154
+   * handle_backtrack_esc_key + app/input.rs:758-783）：闲态空稿首 Esc 置 prime +
+   * footer 教学位提示「再按 esc 编辑上一条消息」；prime 态再 Esc = 派发 /history
+   * 且下次 openHistory 开屏即进 fork 选择态（高亮最近用户消息——←/→ 选提问、
+   * enter 回溯至该提问前并还原其稿，既有 fork 路承接）。资格 = 无浮层 / 无应答
+   * 窗 / 非回搜 / 非 vim 模态 / 空稿 / 闲态 / /history 可路由（lookupCommand 查册缺席按可在册
+   * ——注入缺席律；在册查无则不 prime 不虚报）。返回 true = 本键已收口。
+   */
+  private handleBacktrackEscape(): boolean {
+    const eligible =
+      this.inputAsk === null &&
+      !this.editor.isSearchingHistory() &&
+      this.editor.modalMode === null && // vim 模态在场：Esc 归模态层（insert → normal）非回溯
+      this.editor.model.isEmpty() &&
+      !this.taskLine.isBusy &&
+      this.stack.size === 0 &&
+      !this.popup.visible &&
+      (this.lookupCommand === undefined || this.lookupCommand('history') !== undefined);
+    if (!eligible) {
+      this.disarmBacktrack();
+      return false;
+    }
+    if (this.backtrackPrimed) {
+      this.disarmBacktrack();
+      if (this.dispatchCommand === undefined) return true; // 无派发柄——二击零动作（诚实不虚报）
+      this.forkSelectOnNextHistory = true;
+      try {
+        void Promise.resolve(this.dispatchCommand('/history'))
+          .catch(() => undefined)
+          .finally(() => {
+            this.forkSelectOnNextHistory = false; // 同步/异步未开回看器或派发失败——旗恒复位（下次 /history 常态开屏）
+          });
+      } catch {
+        this.forkSelectOnNextHistory = false;
+      }
+      return true;
+    }
+    this.backtrackPrimed = true;
+    this.syncFooterHint();
+    return true;
+  }
+
+  /** esc esc prime 解除（幂等）：位翻才推屏（footerHint 对账——零翻转零重画） */
+  private disarmBacktrack(): void {
+    if (!this.backtrackPrimed) return;
+    this.backtrackPrimed = false;
+    this.syncFooterHint();
   }
 
   /**
@@ -5420,6 +5819,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private reconcileYieldExitStagedImages(): boolean {
     const text = this.editor.model.getText();
+    // R35 切焦换稿 / R37 应答窗借窗换稿属程序设值帧——不是离场弃稿，重置让位态并滚留底
+    if (this.draftSwitching || this.askDraftSwap) {
+      this.prevFrameYielded = false;
+      this.yieldOwnedImages = [];
+      this.draftTextBeforeYield = text;
+      return false;
+    }
     if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) {
       if (!this.prevFrameYielded) this.yieldOwnedImages = [...this.stagedImages]; // 首入让位态：记下原稿所属图的身份集
       this.prevFrameYielded = true; // 让位帧：只记态（账面不动）
@@ -5476,6 +5882,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const next = this.editor.model.getText();
     const prev = this.imageMarkerFrameText;
     this.imageMarkerFrameText = next;
+    if (this.draftSwitching || this.askDraftSwap) return; // R35 / R37 换稿帧：让位也滚帧（帧连续是差分前提）——换稿既不入槽也不弹账
     if (leaveFrame) return; // ④ 离场帧：只滚帧（前帧是史目稿——差分无意义且有害）
     if (this.stagedImages.length === 0 || prev === next) return;
     if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory() || next === '') return;
@@ -5505,7 +5912,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 与暂存图账对读；prev = 前帧全文、现帧取编辑器现值）。两帧形：
    * - **清空帧**（现帧空）：可逆清稿——ctrl+c 清稿走 setText('')（pushUndo，
    *   canUndo 真）与 undo 复原后的 redo 回空同形；提交清（model.submit 先清
-   *   undo 栈——canUndo 恒假）不在内、应答车两清稿位（inputAsk 在场）不在内。
+   *   undo 栈——canUndo 恒假）不在内、应答车两清稿位（inputAsk 在场——暂存图已
+   *   移入 R37 草稿快照、账面恒空）不在内。
    *   被清稿须含占位行且暂存图非空——取 min(占位数, 暂存数) 随稿入槽、账面清零
    *   （原 ctrl+c 显式清账位与本位同义——单源）；被清稿全文随槽记录。被清稿
    *   无占位（历史浏览态下清稿——被清的是史目稿，原稿的图属让位帧遗留陈账）
@@ -5515,6 +5923,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *   undo 能在空稿后产出该形；手敲 / ↑ 召回 / setText 回填 / ctrl+v 贴图皆
    *   新编辑步或非 undo 路，redo 域已弃或从未开）且**现帧全文 === 槽记录的被清
    *   稿**：槽回填账面（撤销复原的稿 = 被清的原稿，图随行）；
+   * - **换稿帧**（R37——askDraftSwap 守卫位）：应答窗开窗清稿与空队退役恢复两处
+   *   程序换稿的 change 帧整段让位（不入槽不回填——恢复帧与撤销帧同貌，靠
+   *   canRedo 判据本不误判，显式让位不依赖调用序的隐式不变式）；
    * - 其余任何帧：槽即弃（单槽只在清空帧与紧随其后的撤销帧之间有效）。
    * 调用位在 reconcileStagedImageMarkers 之后（占位行差分先结——撤销帧回填时
    * 前帧为空、差分零动作，回填后下一帧以前帧=复原稿继续差分，账目连续）；
@@ -5523,9 +5934,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 回填；乙-3 旗维持为镜像防御位）。
    */
   private reconcileClearedDraftImages(prev: string): void {
+    if (this.draftSwitching) return; // R35 换稿帧：显式让位——换稿非清稿（单槽由 swapFocusDraft 随会话清）
     const next = this.editor.model.getText();
     if (prev === next) return;
     const model = this.editor.model;
+    // 换稿帧守卫（R37）：应答窗开窗清稿 / 空队退役恢复两处程序换稿的 change 帧——
+    // 非用户清稿亦非 undo，不入槽不回填（恢复帧「prev 空 → 现帧非空」与撤销帧同貌，
+    // 靠 canRedo 判据本不误判——此处显式让位，不依赖调用序的隐式不变式）
+    if (this.askDraftSwap) return;
     if (next === '') {
       // 可逆清稿帧（应答车两清稿位 inputAsk 在场——草稿车道一票让位，不入槽）
       if (this.inputAsk === null && this.stagedImages.length > 0 && model.canUndo()) {
@@ -5740,6 +6156,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 聚焦会话是否「受父会话控制」（R36——07 §4.1 L340 批注：委派来源 + 该子代理
+   * 任务仍在运行两条件并存）。来源 = sessionOriginOf 活体面（已开子会话在册；
+   * 已 retire 的完成子会话不在册 → 条件即破，门开可续写）；运行态 = focusedTaskRunning
+   * 同口径（run 未终态含重试退避窗——勿只读在飞净计数，Wave 1a 冷读清偿同律）。
+   * 子会话事件经 channels.emit 全量到达本面（trackProgress 按会话 id 记账），
+   * 切到子会话后三账即其运行态。
+   */
+  private focusedSessionParentOwned(): boolean {
+    return this.sessionOriginOf?.(this.sessionId) === 'delegation' && this.focusedTaskRunning();
+  }
+
+  /**
    * 提交前门（2026-12-02 TUI 对标 Codex 批——07 §4.1 拦截链条 R06 批注「未知
    * 斜杠命令」+ 命令面归属律条 R27 批注「斜杠命令任务门」；03 §2.2 命令面
    * 分发语义注）。编辑器 handleSubmit 在清稿前调用（提交帽之后）；返 true =
@@ -5748,6 +6176,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *
    * 判据序：
    * ① 应答车窗（input-ask 在场）恒放行——'/' 开头文本是应答非命令（既有裁决）；
+   * ①' 受控子代理只读门（R36——07 §4.1 L340 批注；置于 R06 之前的**模式级闸**：
+   *    受控会话内任何提交类动作先报只读——普通消息提交与触发 run 的斜杠命令同门、
+   *    Tab 候跑提交与命令弹层 Enter 走 editor.submit() 同路自动过门）：聚焦会话
+   *    origin === 'delegation' **且**该子代理任务仍在运行（focusedTaskRunning 同口径
+   *    ——在飞净计数 / 任务行忙态 / 退避窗事件账三读）→ error 级「此子代理由父会话
+   *    控制，直接输入已禁用」阻断、草稿保留；空稿（无提交意图）不报；ctrl+c 打断 /
+   *    查看 / 切出不经本门（「打断永可达」零复议维持项）；来源读面缺席 = 门缺席；
    * ② 命令尝试判定 = 净稿首行（剥图片占位——与提交流同源变换）经
    *    parseSlashCommandName：行首空白起手 / 路径起手（名含 /）/ 裸 / 不作
    *    命令 → 放行照常送模型（codex slash_input.rs:82-87 同形）；
@@ -5774,6 +6209,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const net = this.unfoldedNetDraft(draft);
     const firstLine = net.split('\n')[0] ?? '';
     const attempt = parseSlashCommandName(firstLine);
+    // 受控子代理只读门（R36——07 §4.1 L340 落码注）：
+    // 先判是否已注册的只读 / 切出 / 查看 / 退出类斜杠命令——命中且已注册放行（仍过下方任务门 / 参数校验）；
+    // 其余非空提交（普通文本、未注册词、`!` 直达、以及写会话 / 触发 run 类命令如 /compact 等）全拦。
+    if (draft.trim() !== '' && this.focusedSessionParentOwned()) {
+      if (attempt === null || !this.isParentOwnedReadonlyAllowedCommand(attempt.name)) {
+        this.notify(PARENT_OWNED_INPUT_TEXT, { level: 'error' });
+        return true;
+      }
+    }
     if (attempt === null) return false; // 不作命令的形——照常送模型
     const { name } = attempt;
     if (!this.isCommandRegistered(name)) {
@@ -5797,6 +6241,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
     }
     return false;
+  }
+
+  /**
+   * 受控子代理只读门放行判据（R36——07 §4.1 L340 落码注；Wave 2 二轮冷读 #1）：
+   * 仅放行**已注册**、非任务门关闭（`availableDuringTask !== false`）且在只读 / 切出 / 查看 /
+   * 退出正向白名单内的命令（退出词正名与别名 / 本地命令族 / 通道已注册命令三面按主名查白名单；
+   * `dispatchCommand` 缺席时通道命令无路由承载、会穿透至 `onSubmit`，故不放行）。
+   */
+  private isParentOwnedReadonlyAllowedCommand(name: string): boolean {
+    if (name === EXIT_WORD || EXIT_WORD_ALIASES.includes(name)) return true;
+    const local = this.findLocalCommand(name);
+    if (local !== undefined) {
+      return local.availableDuringTask !== false && PARENT_OWNED_ALLOWED_COMMANDS.has(local.name);
+    }
+    if (this.dispatchCommand === undefined) return false;
+    if (this.lookupCommand !== undefined) {
+      const spec = this.lookupCommand(name);
+      return spec !== undefined && spec.availableDuringTask !== false && PARENT_OWNED_ALLOWED_COMMANDS.has(spec.name);
+    }
+    return PARENT_OWNED_ALLOWED_COMMANDS.has(name);
   }
 
   /**
@@ -5853,13 +6317,54 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 切焦草稿换账（R35——07 §4.1 L253 批注；onRepaint 检出 focusSwitched 时调用）：
+   * ① 存旧焦——真实草稿快照（model.captureDraft：浏览 / 回搜态读底稿非预览）+
+   * 暂存图账；全空稿不立账（删条目——账面只持「有稿」会话）；已删会话（墓碑）
+   * 不存；
+   * ② 还原新焦——有账整替（model.restoreDraft：行集 / 光标 / 粘贴登记 + undo 两栈
+   * 清）、无账清稿；暂存图随账；清稿单槽随会话清（他会话 undo 不得回填旧焦图）；
+   * ③ 换稿帧守卫：期间 reconcileStagedImageMarkers / reconcileClearedDraftImages /
+   * 补全重发让位（换稿非用户编辑——帧式对账误判「可逆清稿帧」即图静默丢失）；
+   * imageMarkerFrameText 随换稿重同步（下一帧差分自新稿起）；旧焦补全弹层撤。
+   * 应答车窗在场（inputAsk ≠ null）整段让位——应答窗草稿归 R37 独立车道。
+   */
+  private swapFocusDraft(previousId: string, nextId: string): void {
+    if (this.inputAsk !== null) return;
+    // 存旧焦前先结清采编离场陈账（Wave 1 暂存图归属律与 R35 切焦合流）
+    this.reconcileYieldExitStagedImages();
+    if (!this.deletedSessionIds.has(previousId)) {
+      const draft = this.editor.model.captureDraft();
+      const staged = this.stagedImages;
+      const empty = draft.lines.length === 1 && draft.lines[0] === '' && staged.length === 0;
+      if (empty) this.sessionDrafts.delete(previousId);
+      else this.sessionDrafts.set(previousId, { draft, stagedImages: [...staged] });
+    }
+    const saved = this.sessionDrafts.get(nextId);
+    this.sessionDrafts.delete(nextId); // 单源：稿要么在编辑器、要么在账——不在两处
+    this.draftSwitching = true;
+    try {
+      this.stagedImages = saved === undefined ? [] : [...saved.stagedImages];
+      this.editor.model.restoreDraft(saved?.draft);
+      this.imageMarkerFrameText = this.editor.model.getText(); // 显式重同步（守卫让位帧已滚帧——双保险）
+      this.clearedDraftStagedImages = null;
+      this.clearedDraftText = null;
+    } finally {
+      this.draftSwitching = false;
+    }
+    this.autocompleteCompleter.cancel();
+    this.popup.applyResult(null);
+  }
+
+  /**
    * 编辑器内容变更（每帧单源锚——model.notify 契约）：暂存图三路对账 + 补全层
    * 重发查询（尾沿防抖——R6 批 10j）+ 固定区脏位。对账序定形：
    * ① 暂存图归属律（reconcileYieldExitStagedImages——让位态离场帧先清账；
    *    Wave 1 整分支冷读闸第二轮）；② 占位行差分滚帧（reconcileStagedImageMarkers
    *    ——前帧全文须先取，滚帧会覆写）；③ 清稿暂存图单槽（reconcileClearedDraftImages
    *    ——要前/现两帧判「清空帧 / 撤销帧」）。① 在前——离场清账先结，②③ 见空账
-   * 即零动作，三路不互相回填。
+   * 即零动作，三路不互相回填。R35 换稿帧（draftSwitching）与 R37 应答窗换稿帧
+   * （askDraftSwap）是程序设值帧——不在让位态、不留离场帧：① 只滚让位前草稿留底，
+   * ②③ 由守卫位显式让位。
    */
   private handleEditorChange(): void {
     const leftYield = this.reconcileYieldExitStagedImages(); // ① 暂存图归属律（让位态离场对账）
@@ -5867,8 +6372,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.reconcileStagedImageMarkers(leftYield); // ② 占位行差分滚帧（离场帧只滚帧不差分——Wave 1 三轮阻断 #2）
     this.reconcileClearedDraftImages(prevText); // ③ 清稿暂存图单槽
     // 补全门（挖掘 31 轮 [3]）：回搜态的 change 是预览/还原翻转（applySearchPreview
-    // 换稿、cancel 还原草稿）非用户编辑——不重发补全（弹层已随开搜撤，锚也失效）
-    if (this.inputAsk === null && !this.editor.isSearchingHistory()) this.autocompleteCompleter.request();
+    // 换稿、cancel 还原草稿）非用户编辑——不重发补全（弹层已随开搜撤，锚也失效）；
+    // R35 换稿帧同门（切焦还原的 `/` 起头稿不自动弹命令层——续敲再发）
+    if (!this.draftSwitching && this.inputAsk === null && !this.editor.isSearchingHistory())
+      this.autocompleteCompleter.request();
+    if (!this.editor.model.isEmpty()) this.disarmBacktrack(); // R10：稿件变更（非空）解除 prime——首字素入稿即新意图
     // 门控对账先于触脏（2026-10-04 B2 序修正）：翻转自带 rebuildFooter+touchFixed
     // ——若 touchFixed 在前，同步直出档会先落一帧旧 hint 态再落新态（应答窗
     // 开窗帧混入假键位残影）；注入调度档两请求虽合并无害，序仍以对账先行定形
@@ -5986,6 +6494,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 前（漏收则 settle 恒无挂起、空转无害）。
     this.cancelTimer('escape');
     this.decoder.discardPendingEscape();
+    this.disarmBacktrack(); // R10：ask 浮层开层解除 prime（防面板 abort 后单按 Esc 误跳 /history）
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：层⓪ 先于层② 分诊——闲态窗内 ESC 被⓪ cancel 消费吞一击（面板 ESC 失灵）；分支字母虽有 stack 闸挡，开层即拥有完整键面（陈窗不跨层续——suspendMain/stop 收口同律）
     // 引臂窗残位同收（56 轮件 ②——54B 只收 lone-ESC）：ctrl+] 待靶臂与 IME
     // 组字态跨层存活是陈态泄漏——面板期事件先经路由层⓪/①再入层②模态吃尽
@@ -6328,6 +6837,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private applyFocusedEvent(event: AgentEvent): void {
     switch (event.type) {
       case 'agent_start':
+        this.disarmBacktrack(); // R10：聚焦会话入忙态解除 prime（防 run 结束后单按 Esc 误跳 /history）
         if (this.retryContinuation) {
           // 重试续入（界面美化役批 4——整 run 口径律）：同一 run 的断点续跑
           // 非新 run——run 级账（用量/起止时戳/工具计数/种子时戳）零清零，
@@ -6403,6 +6913,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         break;
       case 'retry_wait_start':
+        this.disarmBacktrack(); // R10：入重试退避忙态解除 prime
         // 态③ 重试中（E-1）：转轮不停 + 倒计时本地钟现算（nextAt 绝对时刻律）
         this.runRetryCount += 1; // 收尾行重试段计数（整 run 口径——resetUsage 才清）
         if (this.runStartedAt === null) this.runCountsPartial = true; // 部分观察旗：未见 agent_start 窗内累加即置位（计数=接入点起算的部分值）
@@ -6411,6 +6922,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         break;
       case 'retry_wait_end':
         if (event.outcome === 'resumed') {
+          this.disarmBacktrack(); // R10：续入忙态解除 prime
           // 续入：下一 agent_start 消费标记（run 账不清）+ 任务行归态①
           this.retryContinuation = true;
           this.taskLine.enterWorking();
@@ -6433,6 +6945,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 态② 思考中（V-4 注⑪⑦ 细分起跑缺省——首 update 尾块分诊纠正，零空窗；
         // assistant 流式窗口开，message_end 归态①）
         if (event.role === 'assistant') {
+          this.disarmBacktrack(); // R10：入思考忙态解除 prime
           this.turnEstimator.reset(); // 本轮重置（每 turn 起跑——基线重建，重试续入同律新账）
           this.turnStreamStartedAt = this.now(); // 流中相位分母起跑（注⑪⑥c 速度腿——行1 速度槽流中读数）
           this.contextStreamLive = true; // 上下文流中平滑开窗（注⑪②——settled + 估值器）

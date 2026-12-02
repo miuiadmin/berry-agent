@@ -47,8 +47,25 @@ export {
   splitGraphemes,
   stringWidth,
   truncateToWidth,
-  wrapText,
 } from './width.js';
+export {
+  BREAK_AFTER_CODE_POINTS,
+  canBreakInsideWord,
+  hangingIndentOf,
+  isBreakableSpace,
+  isSubstantiveNonUrlToken,
+  isUrlLikeToken,
+  leadingWhitespaceWidth,
+  textContainsUrlLike,
+  textHasMixedUrlAndNonUrlTokens,
+  textIsUrlOnly,
+  trimUrlToken,
+  urlBranchOf,
+  urlTokenRanges,
+  wrapGraphemes,
+  wrapText,
+} from './wrap-words.js';
+export type { WrapTextOptions, WordWrapOptions } from './wrap-words.js';
 export { CellGrid, cellEquals, DIM_STYLE, EMPTY_STYLE, styleEquals } from './cell.js';
 export { renderFrameDiff } from './diff.js';
 export type { InputDecoderOptions } from './input.js';

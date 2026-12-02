@@ -33,6 +33,11 @@ export type {
   UiSessionDeleteResult,
   UiSessionArchiveResult,
   UiSessionListView,
+  UiSessionSort,
+  UiSessionScope,
+  UiSessionOriginScope,
+  UiSessionListQuery,
+  UiSessionPickerInit,
   UiForkEditAnchor,
   UiForkBeforeMessageResult,
   UiForkEditReceipt,
@@ -51,6 +56,7 @@ import type {
   UiCallLedger,
   UiSessionPreviewLine,
   UiSessionArchiveResult,
+  UiSessionListQuery,
 } from '../contracts/index.js';
 import type { UiSessionDeleteResult } from '../contracts/index.js';
 import type { UiForkBeforeMessageResult } from '../contracts/index.js';
@@ -214,22 +220,37 @@ export interface ChannelsOptions<TProjection> {
    * 视图第二参（53 轮件 B）：view 缺省 = 注入侧缺省（TUI 装配钉
    * 'active'——清单与总数同过滤）；'active'/'archived' 两视图各自过滤
    * 归档位。视图域与游标分页域正交（同视图内续页）。
+   *
+   * 查询第三参（R34 工具栏——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220 批注）：
+   * scope 目录过滤 / sort 排序键（UiSessionListQuery 的三维；view 仍走第二参
+   * 不重复携）——与游标分页域正交（同查询内续页）；缺省 = UI_SESSION_LIST_DEFAULT_QUERY
+   * （R185 起缺省 'cwd' / 'updated' / 'interactive'——注入侧自行解析缺省，本参缺席
+   * 即按缺省拉）。scope 'cwd' 的工作区根由注入侧解析（聚焦会话锚——呈现件
+   * 不持路径）；scope 'repo' 由注入侧收集同 git 仓库全部 linked worktree 根做 IN
+   * 谓词；originScope 'all' 放行 trigger / delegation 无头会话（缺省仅人面来源）。
+   * 回执 repoFilterAvailable（R185）：同 git 仓库多 linked worktree 时 true——
+   * 呈现件据此渲染 Repo 档并在 ←／→ 环行经过；缺席 = Repo 不可用（跳过）。
    */
   readonly sessions?: (
     cursor?: string,
     view?: 'active' | 'archived' | 'all',
+    query?: Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>,
   ) => Promise<{
     rows: readonly UiSessionSummary[];
     nextCursor: string | null;
+    repoFilterAvailable?: boolean;
   }>;
   /**
    * 会话全量总数注入（B2 截断披露——清单注入有默认 100 窗，总数独立单源：
    * 超窗时切换器头行注记「N/M（仅显示最近）」；缺席 = 不披露〔与清单长度
    * 同〕，与 sessions 注入同装配层成对出现）。view 参数（53 轮件 B）与清单
    * 同过滤——「清单与总数同过滤」律；缺省 = 注入侧缺省（TUI 装配钉
-   * 'active'）。
+   * 'active'）。query（R34 / R185）同律——目录过滤与来源过滤随清单。
    */
-  readonly sessionsTotal?: (view?: 'active' | 'archived' | 'all') => Promise<number>;
+  readonly sessionsTotal?: (
+    view?: 'active' | 'archived' | 'all',
+    query?: Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>,
+  ) => Promise<number>;
   /**
    * 会话用量聚合注入（07 §4.1 R7 批 10k `/usage`——注册面律同上）：数据源
    * = 件 6 同数据源（message.usage）但独立聚合——会话全 run 累计，非复用
@@ -272,7 +293,7 @@ export interface ChannelsOptions<TProjection> {
    */
   readonly deleteSession?: (sessionId: string) => Promise<UiSessionDeleteResult>;
   /**
-   * 会话归档位翻注入（53 轮件 B 'a' 键——注入模板同 deleteSession「注入在场
+   * 会话归档位翻注入（53 轮件 B 归档键〔R10 起 ctrl+a〕——注入模板同 deleteSession「注入在场
    * 即接键回调、缺席 = 键无效零行为变」）。机器路 = persistence.archiveSession
    * 位翻（装配侧薄透传——归档纯视图性：无 busy 守卫、驱动不拆）。回执三态
    * 归核统一路由（archived/unarchived 静默——就地滤行归呈现件；missing →

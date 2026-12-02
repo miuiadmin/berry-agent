@@ -11,6 +11,11 @@
  *   告知（present B 段）；start 首画不清（用户入场前史不销毁）；
  * - **固定区钉屏底**（区外行不被滚动卷入、绝对位可知）：输入框 + 状态行，
  *   行级差分重画（变行整行重写、未变行零写出——擦除只走 EL 禁空格填充）；
+ * - **物理行账**（2026-12-02 R32 + 2026-12-03 N2——07 §4.1 L206「整行仅 URL 不预折（交终端软折）」）：
+ *   markdown 层对整行仅 URL 的行不预折，终端 autowrap 占多物理行——writeLine 按
+ *   终端折行模拟（`measureTerminalWrap`：行末剩 1 列遇双宽字整字下移 + pending-wrap
+ *   恰满列判据）推进账、流式槽尾窗带 / 溢出判据 / 余行清除按同源模拟物理高（尾窗渲染件的
+ *   heights / totalPhysical）；非越宽行恒 1——「每渲染行 = 恰一物理行」旧账零变。
  * - **正文块直写**：块 → 行序列化 → 追加写（追加不回改——直播路「消息事件
  *   唯一渲染源」的物理形）；流式槽原位换装是视口内唯一差分。序列化单源走
  *   renderBlockLines（批 10f-4 提取——件 8 回看器全量档复用同一渲染管线，
@@ -25,15 +30,15 @@
  * 归固定区末行行首（呈现不变式——编舞内相对定位全由此出发；固定区自身用
  * 绝对 CUP，钉屏底位可知）。
  *
- * **超视口冻结提交**（批 10h R1——流式 markdown 直推的 append-only 相容
- * 编舞）：槽稳定面前缀溢出可变区时逐行**升格 durable 直写**（写行即交
- * scrollback，物理不可回改——冻结额 = min(溢出量, StreamingMarkdown
- * stableLineCount - 已冻结)；回流/开栏形不稳定止冻于其开行前）；message_end
- * 定稿换装时 B 段跳过已冻结行数（流式 doc 与定稿 doc 同文同宽同行集——
- * 定位差零，冻结行不重写不重复）；槽代次（epoch）变更即冻结账清零；稳定
- * 面前缀收缩（settled 非单调——后到思考翻回 false 形）时冻结账让位重算
- * 收缩、让位行回换装重写域（交错思考标签字数勘正，2026-09-15 挂账解挂批
- * 让位形）。
+ * **超视口冻结提交**（批 10h R1 + 2026-12-02 L211 R33——流式 markdown 直推的
+ * append-only 相容编舞）：槽稳定面前缀溢出可变区时逐行**升格 durable 直写**（写行即
+ * 交 scrollback，物理不可回改——冻结额 = min(溢出量, StreamingMarkdown stableLineCount
+ * - 已冻结)；R33 行级稳定下已换行段落行与开栏代码行逐行入稳定面，仅表格 / 可变围栏
+ * mermaid / 裸列表标记行四形回持集止冻于回持起点前）；message_end 定稿换装时 B 段跳
+ * 过已冻结行数（流式已稳定前缀与定稿 doc 同文同宽同行集——定位差零，冻结行不重写不
+ * 重复）；槽代次（epoch）变更即冻结账清零；稳定面前缀收缩（settled 非单调——后到思
+ * 考翻回 false 形）时冻结账让位重算收缩、让位行回换装重写域（交错思考标签字数勘正，
+ * 2026-09-15 挂账解挂批让位形）。
  *
  * v1 已知边界：流式槽 partial 回缩（新行数少于旧）按余行 EL 清——inline
  * 终端无删行机制；固定区高度变化时光标账按区底钳制（内容可能被固定区
@@ -57,8 +62,11 @@ import {
   cuu,
   EL_TO_EOL,
   LF,
+  measureTerminalWrap,
   renderFixedRegionDiff,
   REPAINT_PURGE_CLEAR,
+  RESTORE_CURSOR,
+  SAVE_CURSOR,
   setScrollRegion,
   SGR_RESET,
   cup,
@@ -122,6 +130,12 @@ export class MainScreen {
   private slotLineCount = 0;
   /** 当前槽已冻结升格 durable 的行数（epoch 变更清零 + 稳定面收缩让位重算——槽同一性与前缀稳定性双账） */
   private frozenSlotLines = 0;
+  /**
+   * 已冻结行逐行物理高（2026-12-02 R32——主屏不预折 URL 行交终端软折，渲染行可占
+   * 多物理行）：未冻段物理高 = 槽总物理高 − Σ本账；让位重算按让出行的物理高回抬
+   * durableEndRow。与 frozenSlotLines 同置零同让位。
+   */
+  private frozenHeights: number[] = [];
   /** 在场槽代次（null = 无槽——epoch 判据） */
   private slotEpoch: number | null = null;
   /**
@@ -269,6 +283,7 @@ export class MainScreen {
     if (slot === null) {
       // 槽不在场即冻结账收口（残值防御清——epoch 账只在槽在场期有意义）
       this.frozenSlotLines = 0;
+      this.frozenHeights = [];
       this.slotEpoch = null;
       this.releasedSlotLines = -1; // 释放账随槽收口置哨兵（下槽开账即全量）
       this.releaseBacklogSince = null; // 收口戳同清（旧戳跨槽会误触发龄门 CatchUp）
@@ -276,12 +291,13 @@ export class MainScreen {
       // 槽代次变更 = 新槽开账：冻结行数清零（旧槽冻结行已交 scrollback 不回收）
       this.slotEpoch = slot.epoch;
       this.frozenSlotLines = 0;
+      this.frozenHeights = [];
       this.releasedSlotLines = -1; // 释放账新槽哨兵（开账即全量）
       this.releaseBacklogSince = null; // 旧槽积压戳不跨槽
     }
 
     // C. 槽换装（光标已在槽尾段首 = durable 末；partial 是完整快照——逐行整写）
-    let slotTotal = 0;
+    let slotTotalPhysical = 0; // 槽总物理高（R32——余行清除上界账源）
     if (slot !== null) {
       // R-1 首槽豁免位（B 段首块判据同源）：槽即绝对首块（无 durable 前块且无
       // 裁块前缀）时无头垫——判据跨 epoch 稳定（durable 前块 append-only 不
@@ -297,8 +313,11 @@ export class MainScreen {
       // 留旧行副本是 append-only 物理律的接受代价，非账面失真）
       const stableNow = stableSlotLineCount(slot, this.columns, slotLeadingGap);
       if (stableNow < this.frozenSlotLines) {
-        this.durableEndRow = Math.max(0, this.durableEndRow - (this.frozenSlotLines - stableNow));
+        // 让位行回抬量按其物理高（R32——冻结行可占多物理行；非越宽行高恒 1 与旧算全等）
+        const giveBack = this.frozenHeights.slice(stableNow).reduce((sum, h) => sum + h, 0);
+        this.durableEndRow = Math.max(0, this.durableEndRow - giveBack);
         this.frozenSlotLines = stableNow;
+        this.frozenHeights = this.frozenHeights.slice(0, stableNow);
       }
       // 步① 冻结带取源（43 轮件 B——分离双渲染）：渲染热路径 D1 尾窗语义
       // 维持（只渲染 [冻结行, 总行) 段——已冻结行是升格 durable 的不可回改
@@ -318,7 +337,7 @@ export class MainScreen {
         slotLeadingGap,
         Number.POSITIVE_INFINITY,
       );
-      slotTotal = frozenBand.total;
+      slotTotalPhysical = frozenBand.totalPhysical;
       const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
       // 步② 节拍步（43 轮件 B——溢出期稳定行匀速释放 + burst 追赶）：capacity
       // 取**冻结前值**（冻结写出触滚容量自衡）。四小步单源：
@@ -332,7 +351,9 @@ export class MainScreen {
       //   跳后/让位〕清戳、null 门即重戳——陈戳不可能残留，Smooth 恒可再
       //   入场；缺 now 跳过防 +Infinity 入戳账）。
       const capacity = regionBottom - this.durableEndRow + 1;
-      const overflow = frozenBand.total - this.frozenSlotLines - capacity;
+      // 溢出判据按物理行（R32）：未冻段物理高 = 槽总物理高 − Σ已冻行物理高
+      const frozenPhysical = this.frozenHeights.reduce((sum, h) => sum + h, 0);
+      const overflow = frozenBand.totalPhysical - frozenPhysical - capacity;
       const now = opts?.now ?? Number.POSITIVE_INFINITY; // 缺席 = 同步直出档：时基失效恒 CatchUp
       if (this.releasedSlotLines < 0) this.releasedSlotLines = stableNow; // 开账即全量
       this.releasedSlotLines = Math.min(this.releasedSlotLines, stableNow); // 让位
@@ -364,6 +385,7 @@ export class MainScreen {
         this.gotoRow(this.durableEndRow);
         for (let i = 0; i < freezeNow; i++) {
           this.writeSlotLine(frozenBand.lines[i]!);
+          this.frozenHeights.push(frozenBand.heights[i] ?? 1);
         }
         this.frozenSlotLines += freezeNow;
         this.durableEndRow = this.cursorRow;
@@ -413,7 +435,9 @@ export class MainScreen {
       this.guideSig = '';
     }
     this.redrawFixed();
-    this.slotLineCount = slot === null ? 0 : Math.max(0, slotTotal - this.frozenSlotLines);
+    // 余行清除上界的槽账按物理行（R32——不预折 URL 行占多物理行）
+    this.slotLineCount =
+      slot === null ? 0 : Math.max(0, slotTotalPhysical - this.frozenHeights.reduce((sum, h) => sum + h, 0));
   }
 
   /**
@@ -534,6 +558,7 @@ export class MainScreen {
     this.writtenAbsolute = blocksOffset;
     this.slotLineCount = 0;
     this.frozenSlotLines = 0;
+    this.frozenHeights = [];
     this.slotEpoch = null;
     this.releasedSlotLines = -1; // 释放账随权威重建置哨兵（下帧开账即全量——零重放动画）
     this.releaseBacklogSince = null; // 重建戳同清（旧戳会误触发龄门）
@@ -597,6 +622,7 @@ export class MainScreen {
    */
   private writeLine(text: string): void {
     const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
+    const cols = Math.max(1, this.columns);
     for (const line of text.split('\n')) {
       // 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2；第五役 G7 扩 tab）：
       // 残余 C0/DEL 剥除——CR 落屏即回列覆写正文、其余 C0 终端误解执行；LF
@@ -607,9 +633,39 @@ export class MainScreen {
       // 交终端按制表位展开最宽 8 列，未记账物理宽与 autowrap 漂账同族
       //（capAnsiLine tab 零宽透传的潜伏分歧在此收口）
       const clean = line.replace(/\t/g, '  ').replace(/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g, '');
-      this.io.write(CR + clean + LF);
-      if (this.cursorRow < regionBottom) this.cursorRow++;
-      else if (this.durableEndRow > 0) this.durableEndRow--; // 触滚：已写内容上移（B 段随后整账重赋、槽写路保持真值）
+      // 物理行数与恰满列判据（2026-12-03 Wave 2 第二轮冷读 N2——终端折行模拟单源）：
+      // 逐字素按 autowrap 模拟（「行末剩 1 列 + 2 列宽字」整字下移，规范 L206「第二列
+      // 不悬挂」），取代线性除法 ceil(总宽/cols)——修前宽字 URL 在列缘早折时少计物理行、
+      // 误判 lineWidth % cols === 0 跳过 EL 且续行预清少清一行，致第 3 行残影与 cursorRow 漂移；
+      // 非越宽行与纯 ASCII 恰满列行均精确一致
+      const { rows: physical, endsAtColumnEdge } = measureTerminalWrap(clean, cols);
+      // 续行预清（2026-12-03 L206 落码注 / visual-r1-019，对标 codex insert_history.rs:301-308）：
+      // 物理行数 > 1 的不预折（URL-only）行写入前，先对滚动区内将被终端软折覆盖的后续物理行
+      // 执行 SavePosition → 逐续行 MoveDown + CR + Clear(UntilNewLine) → RestorePosition，
+      // 消除前帧长行在续行残留的旧字符；越过 regionBottom 的续行由终端 autowrap 滚入全空新行。
+      const contRows = Math.min(physical - 1, Math.max(0, regionBottom - this.cursorRow));
+      if (contRows > 0) {
+        let preClear = SAVE_CURSOR;
+        for (let k = 0; k < contRows; k++) preClear += cud(1) + CR + EL_TO_EOL;
+        preClear += RESTORE_CURSOR;
+        this.io.write(preClear);
+      }
+      // 原位重写行尾清除（2026-12-03 L206 落码注——阻断 #2；N2 按模拟态判恰满列）：
+      // 写出 clean 后补发 EL_TO_EOL，消除流式行内标记闭合、预览抑制、尾窗回抬致行收缩后的
+      // 永久行尾残影。两类豁免：
+      // ① clean 末尾已含 fillBg BCE 的 EL_TO_EOL + SGR_RESET（或 EL_TO_EOL）——不重复发素
+      //   EL_TO_EOL，避免擦毁全宽背景色带；
+      // ② 模拟末物理行恰写满全列（endsAtColumnEdge）——整行全部列已被覆写、无残影，且
+      //   VT100 pending-wrap 态光标停在末列，此时发 EL 0 会擦除末列字符。
+      const hasTrailingEl = clean.endsWith(EL_TO_EOL + SGR_RESET) || clean.endsWith(EL_TO_EOL);
+      const eolClear = hasTrailingEl || endsAtColumnEdge ? '' : EL_TO_EOL;
+      this.io.write(CR + clean + eolClear + LF);
+      // 每物理行一步：区底内下移、触滚（终端 autowrap 越区底即滚——与 LF 触滚同效）
+      // durableEndRow 同步减一（账不漂移）
+      for (let p = 0; p < physical; p++) {
+        if (this.cursorRow < regionBottom) this.cursorRow++;
+        else if (this.durableEndRow > 0) this.durableEndRow--; // 触滚：已写内容上移（B 段随后整账重赋、槽写路保持真值）
+      }
     }
   }
 

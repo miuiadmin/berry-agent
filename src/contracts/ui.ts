@@ -15,6 +15,7 @@
 
 import type { AgentEvent } from './agent-events.js';
 import type { ApprovalAnswer, ApprovalAskRequest } from './approval.js';
+import type { SessionOrigin } from './types.js';
 
 /**
  * 多会话信封（07 §4.1 channels 纵切批定形三则②）：AgentEvent 不带会话归属
@@ -178,7 +179,7 @@ export interface UiBackend<TProjection> {
     onPreview?: (sessionId: string) => Promise<readonly UiSessionPreviewLine[]>,
     /**
      * 开史回调（挖掘 50 轮件 C 'o' 开史——光标行会话完整史两段开合的数据源
-     * 闭包：注入在场才有 'o' 键行为，缺席 = 键无效零行为变〔onDelete/
+     * 闭包：注入在场才有开史键行为（R10 起 ctrl+t），缺席 = 键无效零行为变〔onDelete/
      * onPreview 同律〕）。TUI 实装透传前包装即收形（先收切换器再入回调链
      * ——竞窗结构性消解）。
      */
@@ -202,14 +203,14 @@ export interface UiBackend<TProjection> {
      */
     moreCursor?: string | null,
     /**
-     * 归档回调（53 轮件 B 'a' 键——光标行会话归档/恢复位翻的数据源闭包：
+     * 归档回调（53 轮件 B 归档键〔R10 起 ctrl+a〕——光标行会话归档/恢复位翻的数据源闭包：
      * 注入在场才有键行为，缺席 = 键无效零行为变〔onDelete 同律〕；archive
      * 方向位 true=归档 false=恢复）。免确认就地滤行归呈现件；回执三态路由
      * 归通道核 wrapper（missing → warn notify）。
      */
     onArchive?: (sessionId: string, archive: boolean) => Promise<UiSessionArchiveResult>,
     /**
-     * 视图切换闭包（53 轮件 B 's' 键——active/archived 两视图切换的整页数据
+     * 视图切换闭包（53 轮件 B 立视图两态〔R34 起为工具栏 Status 控件在 onReload 缺席时的回落路〕——active/archived 两视图切换的整页数据
      * 源：注入在场才有切换键行为，缺席 = 键无效零行为变）。回执行集整页替换
      * + nextCursor（token 单形经核包装）+ total（视图域总数——B2 截断披露
      * 「清单与总数同过滤」律的视图化延伸：归档视图头行 N/M 同诚实）归呈现
@@ -228,6 +229,24 @@ export interface UiBackend<TProjection> {
      * 自守卫回落清单态（调用方守卫在通道核 confirmDeleteFocusedSession）。
      */
     confirmTargetId?: string,
+    /**
+     * 整表重载闭包（R34 工具栏——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220 批注：
+     * Filter / Status / Sort 三控件改值后整表重载；R185 起 Filter 严格三态
+     * Cwd / Repo / All + 来源过滤独立位）：入参 = 当前查询四元组
+     * （scope / view / sort / originScope），回执 = 首页行集 + 续页位（token 单形
+     * 经核包装）+ 查询域总数。注入在场 = 四控件齐现且改值生效；缺席 = 工具栏只有
+     * Status（回落 onSwitchView 既有路）/ 无 Filter·Sort·来源控件（不虚报——旧装配零行为变）。
+     */
+    onReload?: (query: UiSessionListQuery) => Promise<{
+      rows: readonly UiSessionSummary[];
+      nextCursor: string | null;
+      total: number;
+    }>,
+    /**
+     * 呈现件初始化位（R185——首拉回执的 Repo 档可用性 + 首拉查询位；缺省 =
+     * Repo 不可用 + UI_SESSION_LIST_DEFAULT_QUERY 控件初值）。
+     */
+    init?: UiSessionPickerInit,
   ): boolean;
   /**
    * 开副屏用量面板（07 §4.1 R7 批 10k `/usage` 命令的呈现面——数据源 =
@@ -298,10 +317,72 @@ export type UiSessionArchiveResult =
   { readonly status: 'archived' } | { readonly status: 'unarchived' } | { readonly status: 'missing' };
 
 /**
- * `/sessions` 视图两态（53 轮件 B 's' 键——active=活跃 / archived=已归档；
+ * `/sessions` 视图两态（53 轮件 B 立两态——R34 起即工具栏 Status 控件值；active=活跃 / archived=已归档；
  * all 不入呈现面：切换器永远处于两视图之一）。
  */
 export type UiSessionListView = 'active' | 'archived';
+
+/**
+ * `/sessions` 清单排序键（R34 工具栏 Sort 控件值域——2026-12-02 TUI 对标 Codex 批
+ * 07 §4.1 L220 批注；codex resume_picker.rs:279-308 ThreadSortKey 两值）：
+ * 'updated' = 最近活动（缺省——既有复合序）/ 'created' = 创建时间。
+ */
+export type UiSessionSort = 'updated' | 'created';
+
+/**
+ * `/sessions` 清单目录过滤档（R185——2026-12-03 TUI 对标 Codex 批 3a 规范先行
+ * 07 §4.1 L220 批注；codex SessionFilterMode 严格三态 Cwd / Repo / All）：
+ * 'cwd' = 聚焦会话工作区根〔装配侧解析锚——呈现件不持路径〕/ 'repo' = 同 git 仓库
+ * 全部 linked worktree 根 IN 谓词〔仅本地仓多 worktree 时出现，←／→ 环行不可用
+ * 跳过〕/ 'all' = 放开。缺省 'cwd'（UI_SESSION_LIST_DEFAULT_QUERY 单源）。
+ */
+export type UiSessionScope = 'cwd' | 'repo' | 'all';
+
+/**
+ * `/sessions` 清单来源过滤档（R185 来源过滤独立位——不并入 Filter 控件值域；
+ * 对位 codex `--include-non-interactive` 旗标）：'interactive' = 仅人面来源
+ * （origin ∈ conversation / fork / import——trigger / delegation 无头会话不入选）/
+ * 'all' = 全部来源（无头会话可见、保留 R36「子代理」dim 标）。缺省 'interactive'。
+ */
+export type UiSessionOriginScope = 'interactive' | 'all';
+
+/**
+ * `/sessions` 清单查询（R34 工具栏三控件 → 数据面的整表重载参数；codex
+ * resume_picker.rs:2397-2431 toggle_sort_key / change_filter_mode /
+ * toggle_status 均 start_initial_load 整表重载）：scope = 目录过滤三档
+ * （UiSessionScope）/ view = 状态（活跃 / 已归档）/ sort = 排序键 /
+ * originScope = 来源过滤独立位（可选——缺省按 UI_SESSION_LIST_DEFAULT_QUERY 取
+ * 'interactive'）。四者与游标分页域正交——同查询内续页，改值即整表重载（光标归零）。
+ */
+export interface UiSessionListQuery {
+  readonly scope: UiSessionScope;
+  readonly view: UiSessionListView;
+  readonly sort: UiSessionSort;
+  readonly originScope?: UiSessionOriginScope;
+}
+
+/**
+ * `/sessions` 清单查询缺省（R185——首拉、通道核 token 包装与 SessionPicker 初始
+ * 控件态三处同源单源）：目录过滤 'cwd' / 排序 'updated' / 来源 'interactive'。
+ * 视图位不入本常量（装配面各自钉——TUI 切换器钉 'active'）。
+ */
+export const UI_SESSION_LIST_DEFAULT_QUERY: Readonly<
+  Required<Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>>
+> = Object.freeze({ scope: 'cwd', sort: 'updated', originScope: 'interactive' });
+
+/**
+ * `/sessions` 切换器呈现件初始化位（R185——UiBackend.openSessions 末参；装配
+ * 透传首拉回执的 Repo 档可用性与首拉查询）：repoFilterAvailable = 同 git 仓库
+ * 多 linked worktree 时为 true（Filter 控件渲染 Repo 值、←／→ 环行经 Repo；
+ * 缺席 / false = 非 git 目录或单工作树仓——Repo 档跳过不画）；initialQuery =
+ * 首拉实际使用的查询位（呈现件控件初值与之对齐——如 /delete 薄壳以不过滤
+ * 首拉锚聚焦会话，取消确认回清单后工具栏如实显示；缺省 =
+ * UI_SESSION_LIST_DEFAULT_QUERY）。
+ */
+export interface UiSessionPickerInit {
+  readonly repoFilterAvailable?: boolean;
+  readonly initialQuery?: Pick<UiSessionListQuery, 'scope' | 'originScope'>;
+}
 
 /**
  * 回退点选择器条目（批3 `/rewind` 副屏载荷——插件域 manifestLine 成品行）。
@@ -386,6 +467,14 @@ export interface UiSessionSummary {
   readonly updatedAt: number;
   /** 活跃位（当前进程内有 driver 在场——行级标记显示用） */
   readonly active: boolean;
+  /**
+   * 会话来源（R36 受控子代理会话只读——2026-12-02 TUI 对标 Codex 批 07 §4.1 L340
+   * 批注；装配自 SessionRow.origin 映射，缺席 = 旧装配 / 不披露来源）。呈现消费：
+   * 委派来源（'delegation'）与 trigger 无头会话在清单行加「子代理」dim 标；委派
+   * 来源会话在子代理任务仍在运行时为只读态（提交类动作前核来源与运行态——
+   * 判据位在 TUI 提交路由，非本契约）。
+   */
+  readonly origin?: SessionOrigin;
 }
 
 /**

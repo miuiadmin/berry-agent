@@ -862,6 +862,15 @@
       "sig": "7806806ab5b8cd06"
     },
     {
+      "symbol": "UI_SESSION_LIST_DEFAULT_QUERY",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 清单查询缺省（R185——首拉、通道核 token 包装与 SessionPicker 初始控件态三处同源单源）：目录过滤 'cwd' / 排序 'updated' / 来源 'interactive'",
+      "kind": "const",
+      "sig": "53f060f5f25e3983"
+    },
+    {
       "symbol": "UiAskOptions",
       "module": "berry-agent",
       "tier": "stable",
@@ -877,7 +886,7 @@
       "since": "1.0",
       "desc": "通道后端接口（通道核的呈现消费面）",
       "kind": "interface",
-      "sig": "9edb6dbf5c075af2"
+      "sig": "477b6d5a2a018f7a"
     },
     {
       "symbol": "UiCallLedger",
@@ -1015,13 +1024,40 @@
       "sig": "f0c1ce6d7b4b6086"
     },
     {
+      "symbol": "UiSessionListQuery",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 清单查询（R34 工具栏三控件 → 数据面的整表重载参数；codex resume_picker.rs:2397-2431 toggle_sort_key / change_filter_mode / toggle_status 均 start_initial_load 整表重载）：scope = 目录过滤三档（UiSessionScope）/ view = 状态（活跃 / 已归档）/ sort = 排序键 / originScope = 来源过滤独立位（可选——缺省按 UI_SESSION_LIST_DEFAULT_QUERY 取 'interactive'）",
+      "kind": "interface",
+      "sig": "05d211cd1a3277d9"
+    },
+    {
       "symbol": "UiSessionListView",
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 视图两态（53 轮件 B 's' 键——active=活跃 / archived=已归档； all 不入呈现面：切换器永远处于两视图之一）",
+      "desc": "`/sessions` 视图两态（53 轮件 B 立两态——R34 起即工具栏 Status 控件值；active=活跃 / archived=已归档； all 不入呈现面：切换器永远处于两视图之一）",
       "kind": "type",
       "sig": "042977b2ddadfa44"
+    },
+    {
+      "symbol": "UiSessionOriginScope",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 清单来源过滤档（R185 来源过滤独立位——不并入 Filter 控件值域；对位 codex `--include-non-interactive` 旗标）：'interactive' = 仅人面来源（origin ∈ conversation / fork / import——trigger / delegation 无头会话不入选）/ 'all' = 全部来源（无头会话可见、保留 R36「子代理」dim 标）",
+      "kind": "type",
+      "sig": "69028dc02168e24f"
+    },
+    {
+      "symbol": "UiSessionPickerInit",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 切换器呈现件初始化位（R185——UiBackend.openSessions 末参；装配透传首拉回执的 Repo 档可用性与首拉查询）：repoFilterAvailable = 同 git 仓库多 linked worktree 时为 true（Filter 控件渲染 Repo 值、←／→ 环行经 Repo；缺席 / false = 非 git 目录或单工作树仓——Repo 档跳过不画）；initialQuery = 首拉实际使用的查询位（呈现件控件初值与之对齐——如 /delete 薄壳以不过滤首拉锚聚焦会话，取消确认回清单后工具栏如实显示；缺省 = UI_SESSION_LIST_DEFAULT_QUERY）",
+      "kind": "interface",
+      "sig": "a255665adaf8ed77"
     },
     {
       "symbol": "UiSessionPreviewLine",
@@ -1033,13 +1069,31 @@
       "sig": "9f7f8d0dad652484"
     },
     {
+      "symbol": "UiSessionScope",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 清单目录过滤档（R185——2026-12-03 TUI 对标 Codex 批 3a 规范先行 07 §4.1 L220 批注；codex SessionFilterMode 严格三态 Cwd / Repo / All）： 'cwd' = 聚焦会话工作区根〔装配侧解析锚——呈现件不持路径〕/ 'repo' = 同 git 仓库全部 linked worktree 根 IN 谓词〔仅本地仓多 worktree 时出现，←／→ 环行不可用跳过〕/ 'all' = 放开",
+      "kind": "type",
+      "sig": "eb56112a622bfcb7"
+    },
+    {
+      "symbol": "UiSessionSort",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 清单排序键（R34 工具栏 Sort 控件值域——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220 批注；codex resume_picker.rs:279-308 ThreadSortKey 两值）： 'updated' = 最近活动（缺省——既有复合序）/ 'created' = 创建时间",
+      "kind": "type",
+      "sig": "214c15157a6eb1a8"
+    },
+    {
       "symbol": "UiSessionSummary",
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
       "desc": "会话清单条目（R7 批 10k `/sessions` 副屏切换器载荷——通道核拉取注入数据源的产物形；装配从 SessionRow 映射）",
       "kind": "interface",
-      "sig": "ba9e5c57d05e39c7"
+      "sig": "f7116cfe88287ca1"
     },
     {
       "symbol": "UiUsageModelRow",

@@ -16,12 +16,13 @@
  *   词条——R4 到达即落在 exec/探索两族翻档）：exec（bash）与探索（read/
  *   ls/find/grep——宿主内建只读族白名单）toolResult 到达不即时落卡、**单
  *   组窗**内暂存；**异族 toolResult 到达即收口**（窗边界泛化——单窗账，
- *   呈现序保真；探索族另失败封闭：窗内已见失败/中止后续探索开新窗）；窗
- *   收口余位（直播路 = agent_end / 真用户消息边界，投影路 = user 消息段
- *   切分近似）统一求值——exec 族 N≥3 落 `• Ran N commands` 组卡、探索族
- *   N≥2 落探索组卡（`已探索 N 项` + 归并动词子行——同工具相邻成功归并去
- *   重），N<阈值逐条补落 R4 既有卡形；孤儿在飞不入 N 不入组卡；其他工
- *   具到达即落律不变；
+ *   呈现序保真；窗内失败/中止**不切窗**——2026-12-02 R43 翻档，07 §4.1 L196
+ *   R29/spec-7：失败由条目行尾 `(exit N)` 标注）；窗收口余位（直播路 =
+ *   agent_end / 真用户消息边界，投影路 = user 消息段切分近似）统一求值——
+ *   探索族 N≥2 落探索组卡（`已探索 N 项` + 归并动词子行——同工具相邻成功
+ *   归并去重），N<阈值逐条补落 R4 既有卡形；孤儿在飞不入 N 不入组卡；exec
+ *   折叠组卡随 R43 退役（非探索 exec 每命令独占一卡——到达即落 R28 compact
+ *   形，spec-9）；其他工具到达即落律不变；
  * - **流式三段**（呈现面件 1 批 10h R1 三段化）：流式期 **markdown 直推**
  *   （streaming 槽携 StreamingMarkdown——增量装配 + 稳定面计量；doc = null
  *   为纯文本降档——字节帽超标回退形）、message_end 定稿换装（摘槽 →
@@ -57,7 +58,14 @@ import {
 } from '../../engine/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
-import { capStyledLine, docRowToStyledLine, styledLineToAnsi, type StyleRun, type StyledLine } from './ansi-rows.js';
+import {
+  capStyledLine,
+  docRowToStyledLine,
+  measureTerminalWrap,
+  styledLineToAnsi,
+  type StyleRun,
+  type StyledLine,
+} from './ansi-rows.js';
 import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
 import { renderThinkingStyledLines, type ThinkingView } from '../blocks/thinking.js';
 import {
@@ -69,7 +77,6 @@ import {
   sanitizeLineText,
   toolDisplayName,
   type ExploringGroupEntry,
-  type ToolCardGroupCommand,
   type ToolCardGroupData,
   type ToolCardRenderInput,
   type ToolCardStatus,
@@ -1057,7 +1064,12 @@ function bulletSlotLine(line: StyledLine, rowIndex: number): StyledLine {
  * 走同引用快路，帽真实咬合的是无折行简行族（tool-call ⚙ / tool-result ↳）。
  */
 export function renderBlockStyledLines(block: TranscriptBlock, columns: number, leadingGap = true): StyledLine[] {
-  return renderBlockStyledLinesUncapped(block, columns, leadingGap).map((line) => capStyledLine(line, columns));
+  // R32 射界注（2026-12-03 须修 #3）：仅 markdown / streaming 散文块正文显式豁免
+  // URL-only 不预折，其余块（工具卡 / 通知 / 决策行等单行面）缺省严格按屏宽帽截断
+  const capOpts = block.kind === 'markdown' || block.kind === 'streaming' ? { preserveUrlOnly: true } : undefined;
+  return renderBlockStyledLinesUncapped(block, columns, leadingGap).map((line) =>
+    capStyledLine(line, columns, capOpts),
+  );
 }
 
 /** 各块类型本体渲染（无帽——出口帽单点在 renderBlockStyledLines；leadingGap = 块前垫开关，R-1 块间空行制度——首块豁免位 false） */
@@ -1293,16 +1305,15 @@ function slotThinkingView(slot: Extract<TranscriptBlock, { kind: 'streaming' }>)
 }
 
 /**
- * 槽稳定行数（批 10i——main-screen 冻结账消费）：思考行稳定判据 =
- * thinkingSettled（思考块全在末文本块前——标签字数与体行此后不再变，全行
- * 皆稳）+ doc 稳定面（既有三判）。**思考在场未定 → 冻结面整体为空**：槽行
- * 头是逐帧变的标签行，冻结是前缀连续操作（头行不可跳）——其后 doc 稳定面
- * 不得越过不稳头行先冻（未冻起步形：settled 翻 false 即冻结面为零、帧帧
- * 全量重写）。settled 非单调（思考/文本交错——后到思考翻回 false）：已冻
- * 思考行随之变不稳内容，main-screen 冻结账按本值让位重算收缩、让位行回
- * 换装重写域（终值标签随定稿换装收敛——2026-09-15 挂账解挂批勘正：原
- * 「冻结面收缩到零、帧帧全量重写、正确性不破」句只述未冻起步形、漏
- * frozen-then-flip 形，冻结账不清即陈旧字数永久呈现缺陷）。
+ * 槽稳定行数（批 10i + 2026-12-02 L211 R33——main-screen 冻结账消费）：思考行稳定
+ * 判据 = thinkingSettled（思考块全在末文本块前——标签字数与体行此后不再变，全行
+ * 皆稳）+ doc 稳定面（R33 行级稳定 + 四形回持集：块内已终态行数计量，普通段落与
+ * 开栏代码块已换行源行直入稳定面；表格 / 可变围栏 / 裸列表标记行回持）。**思考在场
+ * 未定 → 冻结面整体为空**：槽行头是逐帧变的标签行，冻结是前缀连续操作（头行不可跳）
+ * ——其后 doc 稳定面不得越过不稳头行先冻（未冻起步形：settled 翻 false 即冻结面为
+ * 零、帧帧全量重写）。settled 非单调（思考/文本交错——后到思考翻回 false）：已冻
+ * 思考行随之变不稳内容，main-screen 冻结账按本值让位重算收缩、让位行回换装重写域
+ * （终值标签随定稿换装收敛——2026-09-15 挂账解挂批勘正）。
  */
 export function stableSlotLineCount(
   slot: Extract<TranscriptBlock, { kind: 'streaming' }>,
@@ -1368,8 +1379,26 @@ function renderDocLines(doc: RowsSource, columns: number): StyledLine[] {
 export interface SlotTailLines {
   /** 槽总行数（thinking 前缀 + doc 行——与全量渲染 renderBlockLines 同源计数） */
   readonly total: number;
+  /**
+   * 槽总物理行数（2026-12-02 R32 + 2026-12-03 N2——主屏不预折 URL 行交终端软折：
+   * 渲染行可占多物理行）：Σ逐行物理高 = 终端折行模拟行数（`measureTerminalWrap`，
+   * 含宽字列缘早折），非越宽行恒 1。主屏容量 / 溢出 / 余行清除按此账（append-only
+   * 块账「每渲染行 = 恰一物理行」律的物理形）。
+   */
+  readonly totalPhysical: number;
   /** 尾窗行（ANSI 串；索引 0 = 槽第 startRow 行——与全量渲染切片逐字节一致） */
   readonly lines: string[];
+  /** 尾窗行逐行物理高（与 lines 同长——主屏冻结段物理行累加源） */
+  readonly heights: number[];
+}
+
+/**
+ * 渲染行物理高（R32 + N2 终端折行模拟单源）：与主屏 `writeLine` 同用
+ * `measureTerminalWrap`——行末剩 1 列遇双宽字整字下移时物理高与终端实占行数一致
+ * （修前 `ceil(宽/列)` 少计一行，致槽收缩回退时余行 EL 漏清末物理行）；非越宽行恒 1。
+ */
+function physicalRowsOf(plain: string, columns: number): number {
+  return measureTerminalWrap(plain, columns).rows;
 }
 
 /**
@@ -1386,7 +1415,8 @@ export interface SlotTailLines {
  * renderBlockLines(slot, columns, leadingGap).slice(effectiveStart))`——effectiveStart =
  * max(startRow, total − tailCap)（tailCap 缺省无穷 = startRow 本值——缺省调用形
  * 零变）；对拍锁在 transcript.test.ts（多形语料 × 多宽 × 多起点 × 双 leadingGap ×
- * 多 tailCap）。legs：
+ * 多 tailCap）。R32 起尾窗帽按**物理行**选带（自尾累高至越帽止——非越宽行高恒 1，
+ * 与行数帽全等、契约维持）；越宽行（整行仅 URL 不预折）整行入带不可再切。legs：
  * - thinking 腿：行数走 thinkingRowCount 算术；startRow 落思考区内才渲染
  *   （折叠档 = 标签单行便宜；展开档 opt-in 走原渲染函数——ctrl+t 罕见路径，
  *   仍经 renderThinkingStyledLines 保字节同源）；
@@ -1405,7 +1435,7 @@ export function renderSlotTailLines(
   columns: number,
   startRow: number,
   leadingGap = true,
-  /** 渲染帽（42 轮件 A——不稳尾段溢出尾窗化）：尾窗行数上限；缺省无穷零变 */
+  /** 渲染帽（42 轮件 A——不稳尾段溢出尾窗化）：尾窗**物理行**数上限（R32）；缺省无穷零变 */
   tailCap = Number.POSITIVE_INFINITY,
 ): SlotTailLines {
   // R-1 槽组合镜像账（renderBlockStyledLinesUncapped streaming case 同形）：
@@ -1421,47 +1451,100 @@ export function renderSlotTailLines(
           slot.thinkingDoc,
         )
       : 0;
-  // doc 行集/降档行集先取 + total 前置折算：渲染帽判据 effectiveStart =
-  // max(startRow, total − tailCap) 需先知 total（42 轮件 A——行集算术与全量
-  // 渲染同源不变，仅取行前置）
-  const docRows = slot.doc !== null ? slot.doc.rowsFor(bulletDocWidth(columns)) : null;
-  const plainRows = slot.doc === null && slot.text !== '' ? wrapText(slot.text, bulletDocWidth(columns)) : null;
+  // doc 行集/降档行集先取 + total 前置折算：渲染帽判据需先知 total（42 轮件 A——
+  // 行集算术与全量渲染同源不变，仅取行前置）
+  const docWidth = bulletDocWidth(columns);
+  const docRows = slot.doc !== null ? slot.doc.rowsFor(docWidth) : null;
+  const plainRows = slot.doc === null && slot.text !== '' ? wrapText(slot.text, docWidth) : null;
   const docRowCount = docRows !== null ? docRows.length : plainRows !== null ? plainRows.length : 0;
-  const total = gap + thinkingRows + interGap + docRowCount;
+  const docOffset = gap + thinkingRows + interGap;
+  const total = docOffset + docRowCount;
+  // 逐行物理高（R32 + R33 热路径收窄）：仅未冻段（[startRow, total)）做完整
+  // docRowToStyledLine + bulletSlotLine + capStyledLine 转换；已冻前缀（[0, startRow)）
+  // 免全量转换——字素数 × 2 + 前缀宽 ≤ 列宽的常规行数学上恒占 1 物理行（零分配快路），
+  // 仅潜在越宽行（整行仅 URL 不预折形）才回落精确算术，兼保长开栏代码块 O(未冻行) 与
+  // totalPhysical 逐行精确。
+  const needThinkingStyled = slot.thinking !== '' && (startRow < gap + thinkingRows || slot.thinkingExpanded);
+  const thinkingStyled = needThinkingStyled
+    ? renderThinkingStyledLines(slotThinkingView(slot), columns, slot.thinkingDoc)
+    : [];
+  const docTailFrom = Math.max(0, startRow - docOffset);
+  const docStyledTail = new Map<number, StyledLine>();
+  const styleDocRow = (r: number): StyledLine => {
+    const cached = docStyledTail.get(r);
+    if (cached !== undefined) return cached;
+    const styled =
+      docRows !== null
+        ? capStyledLine(bulletSlotLine(docRowToStyledLine(docRows[r]!, docWidth), r), columns, {
+            preserveUrlOnly: true,
+          })
+        : capStyledLine(bulletSlotLine({ plain: plainRows![r]!, runs: [] }, r), columns, { preserveUrlOnly: true });
+    if (r >= docTailFrom) docStyledTail.set(r, styled);
+    return styled;
+  };
+  const heights: number[] = [];
+  for (let i = 0; i < gap; i++) heights.push(1);
+  for (let i = 0; i < thinkingRows; i++) {
+    // 折叠思考标签恒单行且经出口帽 ≤ 列宽 → 物理高恒 1；展开档走精确计量
+    heights.push(
+      needThinkingStyled
+        ? physicalRowsOf(capStyledLine(thinkingStyled[i]!, columns, { preserveUrlOnly: true }).plain, columns)
+        : 1,
+    );
+  }
+  for (let i = 0; i < interGap; i++) heights.push(1);
+  const safeFastMaxGraphemes = Math.floor((columns - BULLET_PREFIX_WIDTH) / 2);
+  for (let r = 0; r < docRowCount; r++) {
+    if (r < docTailFrom) {
+      if (docRows !== null) {
+        const row = docRows[r]!;
+        // 快路：每字素宽 ≤ 2，行长 × 2 + 前缀宽 ≤ 列宽即必不越宽 → 物理高恒 1（零分配）
+        if (row.length === 0 || row.length <= safeFastMaxGraphemes) {
+          heights.push(1);
+        } else {
+          heights.push(physicalRowsOf(styleDocRow(r).plain, columns));
+        }
+      } else {
+        const text = plainRows![r]!;
+        if (text.length === 0 || text.length <= safeFastMaxGraphemes) {
+          heights.push(1);
+        } else {
+          heights.push(physicalRowsOf(styleDocRow(r).plain, columns));
+        }
+      }
+    } else {
+      heights.push(physicalRowsOf(styleDocRow(r).plain, columns));
+    }
+  }
+  const totalPhysical = heights.reduce((sum, h) => sum + h, 0);
   // 渲染帽（42 轮件 A——尾窗化）：帽外顶行流式期不渲染（mutable tail 语义
-  // ——尾窗只保底段；调用方帽值 = 零触滚余量 + 冻结源）。缺省无穷时
-  // effectiveStart ≡ startRow——三/四参既有调用形零变
-  const effectiveStart = Math.max(startRow, total - tailCap);
+  //——尾窗只保底段；调用方帽值 = 零触滚余量 + 冻结源）。缺省无穷时
+  // effectiveStart ≡ startRow——三/四参既有调用形零变。自尾累物理高至越帽止
+  //（钉底：至少含尾行）
+  let effectiveStart = total;
+  let acc = 0;
+  while (effectiveStart > startRow && acc + heights[effectiveStart - 1]! <= tailCap) {
+    effectiveStart--;
+    acc += heights[effectiveStart]!;
+  }
+  if (effectiveStart === total && total > startRow) effectiveStart = total - 1;
   const lines: string[] = [];
   // 头垫尾窗段（effectiveStart = 0 落垫上——仅全量形触达，垫行单字节空串）
   if (effectiveStart < gap) lines.push('');
   // thinking 尾窗段（effectiveStart 落思考区内——超出则思考行全在冻结前缀，零渲染）
   if (slot.thinking !== '' && effectiveStart < gap + thinkingRows) {
-    const thinkingLines = renderThinkingStyledLines(slotThinkingView(slot), columns, slot.thinkingDoc).map((line) =>
-      styledLineToAnsi(capStyledLine(line, columns)),
+    const thinkingLines = thinkingStyled.map((line) =>
+      styledLineToAnsi(capStyledLine(line, columns, { preserveUrlOnly: true })),
     );
     for (let i = Math.max(0, effectiveStart - gap); i < thinkingLines.length; i++) lines.push(thinkingLines[i]!);
   }
   // 腿间垫尾窗段（垫行槽位 = gap+thinkingRows——effectiveStart 未越过才发；空串与
   // BLANK_LINE 序列化同形）
-  if (interGap === 1 && effectiveStart < gap + thinkingRows + interGap) lines.push('');
-  // doc 尾窗段（行集直转——自 docStart 起逐行；bullet 槽前缀同轴〔注⑩〕；
-  // 行宽 = columns−2 内容 + 前缀 2 = columns——出口帽 + 序列化与全量管线同律）
-  const docStart = Math.max(0, effectiveStart - gap - thinkingRows - interGap);
-  if (docRows !== null) {
-    for (let r = docStart; r < docRows.length; r++) {
-      lines.push(
-        styledLineToAnsi(
-          capStyledLine(bulletSlotLine(docRowToStyledLine(docRows[r]!, bulletDocWidth(columns)), r), columns),
-        ),
-      );
-    }
-  } else if (plainRows !== null) {
-    // 降档纯文本腿（零样式直推——bullet 前缀同律；切片同律）
-    for (let i = docStart; i < plainRows.length; i++)
-      lines.push(styledLineToAnsi(capStyledLine(bulletSlotLine({ plain: plainRows[i]!, runs: [] }, i), columns)));
-  }
-  return { total, lines };
+  if (interGap === 1 && effectiveStart < docOffset) lines.push('');
+  // doc / 降档腿尾窗段（仅对 [docStart, docRowCount) 序列化；已冻前缀零转换零序列化）
+  const docStart = Math.max(0, effectiveStart - docOffset);
+  for (let i = docStart; i < docRowCount; i++) lines.push(styledLineToAnsi(styleDocRow(i)));
+  return { total, totalPhysical, lines, heights: heights.slice(effectiveStart) };
 }
 
 /** 简行块的带样式形（整行 dim——与 ANSI 形 dim() 字节同源） */
@@ -1698,46 +1781,20 @@ interface PendingToolCall {
 const MAX_PENDING_CALLS = 64;
 
 /**
- * exec 折叠组阈值（07 §4.1 V-3 注⑩ 符号册 exec 折叠组词条）：窗内已完成
- * toolResult 配对条数 N ≥ 3 → 窗收口落一张组卡；N < 3 逐条补落 R4 逐卡形
- * （短窗不聚合——两三条逐卡更可读）。
- */
-export const EXEC_GROUP_THRESHOLD = 3;
-
-/**
  * 探索组卡阈值（07 §4.1 V-3 注⑩ 探索组卡批词条）：N ≥ 2 落一张探索组卡；
- * N < 2 逐条补落 R4。与 exec 族阈值 3 分立（探索单卡信息量低——一串路径
- * 预览瀑布正是组卡要收敛的问题，2 即聚；exec 单卡信息量大，3 维持）。
+ * N < 2 逐条补落 R4（探索单卡信息量低——一串路径预览瀑布正是组卡要收敛的
+ * 问题，2 即聚）。exec 折叠组阈值随 2026-12-02 R43 退役（非探索 exec 不聚合）。
  */
 export const EXPLORE_GROUP_THRESHOLD = 2;
 
 /**
- * exec 内建族判据（词条——exec（bash）族）：工具名 === 'bash'（载荷保原始
- * 名，判断位单源；插件若注册同名渲染腿只作用于单卡面——组卡是宿主组级
- * 聚合面不铸 renderInput，结构性无插件腿）。
- */
-function isExecToolCallName(name: string): boolean {
-  return name === 'bash';
-}
-
-/**
  * 探索族内建白名单判据（07 §4.1 V-3 注⑩ 探索组卡批词条）：read/ls/find/
- * grep 四员只读工具（宿主内建名单源——与 isExecToolCallName 同文件同形；
+ * grep 四员只读工具（宿主内建名单源——入窗判据单源；
  * effect 位不借〔DAG 硬约束——channels 物理不可达 tools 注册面〕、插件
  * 工具不进组〔ΔA⇏ΔC〕；未入册新工具退化逐卡现状形——良性降级方向）。
  */
 function isExploratoryToolCallName(name: string): boolean {
   return name === 'read' || name === 'ls' || name === 'find' || name === 'grep';
-}
-
-/** 组窗族标签（单窗账分诊——exec/探索两入窗族 + other 即落族） */
-type GroupWindowFamily = 'exec' | 'exploring' | 'other';
-
-/** 组窗族判定（单源分诊——appendToolResult 入窗/即落分支与续窗切窗共用） */
-function windowFamilyOf(name: string): GroupWindowFamily {
-  if (isExecToolCallName(name)) return 'exec';
-  if (isExploratoryToolCallName(name)) return 'exploring';
-  return 'other';
 }
 
 /**
@@ -1769,7 +1826,11 @@ function exploreArgsOf(name: string, args: Record<string, unknown>): string[] {
  */
 function errorFirstLineOf(message: Extract<AgentMessage, { role: 'toolResult' }>): string | undefined {
   for (const line of cardBodyStyledOf(textOf(message)).lines) {
-    if (line.trim() !== '') return line;
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    // 跳过 `Exit code: N` 头行（含负退出码——信号终止 / 子进程替换形；退出码已由行尾 `(exit N)` 标注承载）
+    if (/^Exit code: -?\d+$/.test(trimmed)) continue;
+    return line;
   }
   return undefined;
 }
@@ -1789,19 +1850,8 @@ function toolResultStatus(message: Extract<AgentMessage, { role: 'toolResult' }>
  */
 function parseExecExitCode(message: Extract<AgentMessage, { role: 'toolResult' }>): number | undefined {
   const first = cardBodyStyledOf(textOf(message)).lines[0] ?? '';
-  const m = /^Exit code: (\d+)$/.exec(first);
+  const m = /^Exit code: (-?\d+)$/.exec(first);
   return m !== null ? Number(m[1]) : undefined;
-}
-
-/**
- * 失败条目输出窗首行剥除（挖掘 40 轮件 B——铸卡位配套）：`Exit code: N`
- * 码形首行已由条目退出码位呈现，窗内再显即双显——剥纯码形首行；信号终止
- * （Exit code: null 形文本）/EXEC_TIMEOUT 等无码形不剥（判据与
- * parseExecExitCode 同正则——首行命中才剥，中段出现不动）。
- */
-function stripExitCodeHeadLine(lines: readonly string[]): readonly string[] {
-  if (lines.length > 0 && /^Exit code: \d+$/.test(lines[0]!)) return lines.slice(1);
-  return lines;
 }
 
 /** 组窗条目（窗收口求值的数据源——调用面 + 结果消息全存，收口现铸卡；exec/探索两族共形） */
@@ -2593,54 +2643,34 @@ export class LiveTranscript {
     // scrollback 物理不可回改，splice 撤账是账屏失同步的假象收敛（屏上 ⚙
     // 残留而块账消失，下次 repaint 前两账错位）。留账留屏 + 卡追加 = 净 +1
     // 块（呈现侧 B 段照常写卡）；再投影自然收敛仅卡（pendingCalls 已出账）
-    // 组窗族分诊（07 §4.1 V-3 注⑩ 探索组卡批——单窗泛化）：exec/探索两族
-    // 入窗暂存；其他族到达即落（窗收口先行——异族 toolResult 到达即窗边界）
-    const family = windowFamilyOf(call.name);
-    if (family === 'other') {
+    // 入窗分诊（07 §4.1 V-3 注⑩ 探索组卡批——单窗；2026-12-02 R43 翻档：exec 折叠组
+    // 退役——非探索族〔含 bash〕到达即落 R28 compact 卡，先收口探索窗保呈现序）
+    if (!isExploratoryToolCallName(call.name)) {
       this.flushGroupWindow(target);
       target.push(this.buildToolCard(call, message));
       return;
     }
-    this.cutGroupWindowIfNeeded(target, family);
     this.groupWindow.push({ call, message });
   }
 
   /**
-   * 组窗续窗判定（窗边界泛化——词条探索组卡批 + exec 窗「连续段」勘正笔）：
-   * 同窗需同族且（探索族）窗内未见失败/中止——异族到达先收口当前窗（呈现
-   * 序保真：先收口后落本条）、探索族失败封闭（窗内已见失败/中止条目 → 后续
-   * 探索开新窗——失败不被后续成功淹没；exec 族不封闭维持）。空窗无切。
-   */
-  private cutGroupWindowIfNeeded(target: TranscriptBlock[], family: Exclude<GroupWindowFamily, 'other'>): void {
-    if (this.groupWindow.length === 0) return;
-    const current = windowFamilyOf(this.groupWindow[0]!.call.name);
-    if (current !== family) {
-      this.flushGroupWindow(target);
-      return;
-    }
-    if (family === 'exploring' && this.groupWindow.some((entry) => toolResultStatus(entry.message) !== 'success')) {
-      this.flushGroupWindow(target);
-    }
-  }
-
-  /**
-   * 组窗收口（07 §4.1 V-3 注⑩ 符号册词条——两族同壳）：窗内条目统一求值
-   * 落卡——N ≥ 阈值落一张组卡（exec `• Ran N commands` / 探索 `已探索
-   * N 项`——组级最差态聚合；两族阈值分立：exec 3 / 探索 2）、N < 阈值逐条
-   * 补落 R4 既有卡形（保序）；孤儿在飞不在窗内（无 toolResult 不入 N——
-   * 直播路在飞可见性归面板/状态行，投影路走查毕 ⚙ 兜底照旧族）。收口后清
-   * 窗。调用位：直播路 agent_end / user 边界（先收口后落 user 块——窗不跨
-   * user 消息）/ 异族到达（appendToolResult 即落前）；投影路 user 段切分 +
-   * 走查毕（孤儿 ⚙ 扫描前——组卡位与直播路 agent_end 收口位对齐）。
+   * 组窗收口（07 §4.1 V-3 注⑩ 探索组卡批词条——R43 起探索族单窗）：窗内条目统一
+   * 求值落卡——N ≥ EXPLORE_GROUP_THRESHOLD 落一张探索组卡（`已探索 N 项` + 归并
+   * 动词子行——组级最差态聚合）、N < 阈值逐条补落 R4 既有卡形（保序）；孤儿在飞
+   * 不在窗内（无 toolResult 不入 N——直播路在飞可见性归面板/状态行，投影路走查毕
+   * ⚙ 兜底照旧族）。收口后清窗。调用位：直播路 agent_end / user 边界（先收口后落
+   * user 块——窗不跨 user 消息）/ 异族到达（appendToolResult 即落前）；投影路 user
+   * 段切分 + 走查毕（孤儿 ⚙ 扫描前——组卡位与直播路 agent_end 收口位对齐）。
+   * 窗内失败 / 中止**不切窗**（2026-12-02 R43——07 §4.1 L196 R29/spec-7 翻档；对标
+   * 来源 codex tui/src/exec_cell/model.rs:183-186 should_flush 注：探索组在失败
+   * read / list / search 之后仍保持开窗——失败由条目行尾 `(exit N)` 标注承载）。
    */
   private flushGroupWindow(target: TranscriptBlock[]): void {
     if (this.groupWindow.length === 0) return;
     const entries = this.groupWindow;
     this.groupWindow = [];
-    const family = windowFamilyOf(entries[0]!.call.name);
-    const threshold = family === 'exec' ? EXEC_GROUP_THRESHOLD : EXPLORE_GROUP_THRESHOLD;
-    if (entries.length >= threshold) {
-      target.push(family === 'exec' ? this.buildExecGroupCard(entries) : this.buildExploreGroupCard(entries));
+    if (entries.length >= EXPLORE_GROUP_THRESHOLD) {
+      target.push(this.buildExploreGroupCard(entries));
       return;
     }
     // N < 阈值：逐条补落 R4 既有卡形（buildToolCard 现铸——窗期 toggle/theme
@@ -2649,56 +2679,14 @@ export class LiveTranscript {
   }
 
   /**
-   * exec 组卡铸造（词条——组级形）：status = 组级最差态（aborted > error >
-   * success，与渲染位 worstGroupStatus 同式——块面字段是账面冗余位）；
-   * commands = 各条目一行摘要数据源（命令文本 = call 参数 command 键只读
-   * + 三态 + 退出码解析）；组卡不铸 renderInput/durationMs（插件腿与单卡
-   * 状态行机制不进组卡——组级聚合面）。
-   */
-  private buildExecGroupCard(entries: readonly GroupWindowEntry[]): TranscriptBlock {
-    const commands: ToolCardGroupCommand[] = entries.map((entry) => {
-      const status = toolResultStatus(entry.message);
-      return {
-        command: typeof entry.call.arguments.command === 'string' ? entry.call.arguments.command : '',
-        status,
-        exitCode: parseExecExitCode(entry.message),
-        // 失败条目输出窗（挖掘 40 轮件 B）：cardBodyStyledOf 单源过账（49 轮
-        // 件 B——帽三同律 + 剥后 plain：ESC 序列不再伪影入窗）；头尾 100+100
-        // 存账帽 + 2000 码点单行帽自动继承零新帽；首行 Exit code 码形剥除
-        // （退出码位已显码防双显——只剥纯码形，信号终止/超时无码形不剥；
-        // 带色头行剥后正则可靠命中）
-        ...(status !== 'success'
-          ? { outputLines: stripExitCodeHeadLine(cardBodyStyledOf(textOf(entry.message)).lines) }
-          : {}),
-      };
-    });
-    const status: ToolCardStatus = commands.some((c) => c.status === 'aborted')
-      ? 'aborted'
-      : commands.some((c) => c.status === 'error')
-        ? 'error'
-        : 'success';
-    return {
-      kind: 'tool-card',
-      name: 'bash',
-      brief: '',
-      status,
-      body: [],
-      diff: false,
-      expanded: this.toolCardsExpanded,
-      theme: this.theme,
-      toggleHint: this.keyText('tools.toggle-expand'),
-      group: { kind: 'exec', count: commands.length, commands },
-    };
-  }
-
-  /**
    * 探索组卡铸造（07 §4.1 V-3 注⑩ 探索组卡批词条——组级形）：**归并住铸
    * 卡位**（组数据是摘要终形、渲染位零算法）——同工具 ∧ 相邻 ∧ 双侧成功
    * 条目归并一 entry（args 保序去重并集——Codex `Read a, b` 同构）、失败/
-   * 中止条目恒独立行（可见性优先——✗/⏹ 前置 + 嵌套诊断行数据源）；count =
+   * 中止条目恒独立行（可见性优先——有码形行尾 `(exit N)` 标注 / 无码形 ✗/⏹
+   * 前置 + 嵌套诊断行数据源——R43）；count =
    * **归并前**条目数 N（卡头 `已探索 N 项` 消费）；name = 窗首条目工具名
    * （事实位不虚造）；status = 组级最差态（与 worstGroupStatus 同式）；组
-   * 卡不铸 renderInput/durationMs（exec 组卡同律）。
+   * 卡不铸 renderInput/durationMs（R43 起唯一组卡形）。
    */
   private buildExploreGroupCard(entries: readonly GroupWindowEntry[]): TranscriptBlock {
     // 归并段（mutable 账——收口即弃，末尾整装冻结入组数据）
@@ -2706,6 +2694,7 @@ export class LiveTranscript {
       tool: string;
       args: string[];
       status: ToolCardStatus;
+      exitCode?: number;
       errorFirstLine?: string;
     }[] = [];
     for (const entry of entries) {
@@ -2722,6 +2711,11 @@ export class LiveTranscript {
         tool: entry.call.name,
         args: exploreArgsOf(entry.call.name, entry.call.arguments),
         status,
+        // 退出码入账（R43）：失败 / 中止条目回执首行 `Exit code: N` 解析值——行尾
+        // `(exit N)` 标注的数据源；成功条目与无码形缺席
+        ...(status !== 'success' && parseExecExitCode(entry.message) !== undefined
+          ? { exitCode: parseExecExitCode(entry.message) }
+          : {}),
         ...(status === 'error' ? { errorFirstLine: errorFirstLineOf(entry.message) } : {}),
       });
     }

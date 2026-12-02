@@ -143,6 +143,15 @@ export interface HistoryViewerOptions {
   readonly now?: () => number;
   readonly animationsEnabled?: boolean;
   readonly scheduleFrame?: (delayMs: number) => void;
+
+  /**
+   * 开屏即进回溯选择态（R10 esc esc 回溯——2026-12-02 TUI 对标 Codex 批 07 §4.1
+   * L245 翻档注；codex tui/src/app_backtrack.rs:10-15 次击「开紧凑转录浏览、
+   * 高亮最近用户消息」）：在场且锚非空时构造即 forkActive、光标落**尾锚**（最近
+   * 提问——与 e 键进入的首锚位分立）；←/→ 在选择态与 ↑/↓ 同义步进。缺席 =
+   * 常态开屏现行行为零变。
+   */
+  readonly initialForkSelect?: boolean;
 }
 
 /** 搜索匹配定位（逻辑行 + UTF-16 区间〔start 含 end 不含〕） */
@@ -324,6 +333,14 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       keymap: this.keymap, // 同册注入（缺席 = 缺省册单测语义）
     });
     this.searchEditor.setFocused(false);
+    // R10 esc esc 入口：开屏即选择态、锚落最近提问（尾锚）——onForkEdit 缺席则不进
+    // （无确认路的 选择态是死端——注入缺席律）
+    if (options.initialForkSelect === true && options.onForkEdit !== undefined && this.forkAnchors.length > 0) {
+      this.forkActive = true;
+      this.forkIndex = this.forkAnchors.length - 1;
+      const latest = this.forkBlockRows[this.forkIndex];
+      if (latest !== undefined) this.scrollToLine(latest.from, 0);
+    }
   }
 
   /**
@@ -672,11 +689,12 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
           this.forkActive = false;
           return true;
         }
-        if (isPlainKey(k, 'up')) {
+        if (isPlainKey(k, 'up') || isPlainKey(k, 'left')) {
+          // ← = 向旧一步（R10 esc esc 入口——codex app_backtrack.rs:10-15「← / → 选提问」别名）
           this.stepFork(-1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (isPlainKey(k, 'down') || isPlainKey(k, 'right')) {
           this.stepFork(1);
           return true;
         }
@@ -952,7 +970,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
    * 键名走 keyText 单源（改键面提示随动）。
    */
   private hintText(): string {
-    if (this.forkActive) return hintLine('↑↓ 选择', 'enter 确认回溯', 'q/esc 退选择');
+    if (this.forkActive) return hintLine('↑↓/←→ 选择', 'enter 确认回溯', 'q/esc 退选择');
     if (this.onForkEdit !== undefined && this.forkAnchors.length > 0) {
       const forkKey = this.keymap.keyText('history.fork-edit');
       if (forkKey.length === 1) {

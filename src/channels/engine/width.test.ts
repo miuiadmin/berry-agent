@@ -11,8 +11,9 @@ import {
   splitGraphemes,
   stringWidth,
   truncateToWidth,
-  wrapText,
 } from './width.js';
+// R32 起整字换行 wrapText 迁入 wrap-words 件（宽度度量件测试面仍在此——三原语同测）
+import { wrapText } from './wrap-words.js';
 
 describe('字素级宽度四规则', () => {
   it('规则①：EAW wide/fullwidth 码点 → 2（CJK / 全角标点）', () => {
@@ -157,7 +158,8 @@ describe('TUI 第四役批二（tab 记宽 / 段尾尾推守卫 / 禁则扩集 /
     // 吞空格路收笔后紧接宽字素：current 被吞空格清空再折——修前 ['e','c','h','o','','你']
     expect(wrapText('echo 你', 1)).toEqual(['e', 'c', 'h', 'o', '你']);
     // 禁则回送弹空格把 current 弹空：段首两空格弹丢后折点——修前 ['', '）', '你']
-    expect(wrapText('  ）你', 2)).toEqual(['）', '你']);
+    // （R32 起续行按行首空白前缀宽悬挂缩进——2 空格 @2 帽 ⌊2/2⌋ = 1 列：' 你'）
+    expect(wrapText('  ）你', 2)).toEqual(['）', ' 你']);
     // 显式空段的空行语义不受扰（守卫只作用于段中折点——段首空段仍产空行）
     expect(wrapText('\n你', 1)).toEqual(['', '你']);
   });
@@ -204,7 +206,8 @@ describe('控制字符消毒（sanitizeDisplayText 单源）', () => {
   });
 
   it('wrapText 源头消毒：tab 展开后参与折行', () => {
-    expect(wrapText('col1\tcol2\tcol3', 8)).toEqual(['col1  co', 'l2  col3']);
+    // R32 词优先：词放不下词前断（修前字素贪心 ['col1  co', 'l2  col3'] 切词）
+    expect(wrapText('col1\tcol2\tcol3', 8)).toEqual(['col1', 'col2', 'col3']);
   });
 
   it('wrapText 源头消毒：CR 剥除不产幻行', () => {

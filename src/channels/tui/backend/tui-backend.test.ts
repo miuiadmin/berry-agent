@@ -25,6 +25,7 @@ import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import {
   TuiBackend,
+  appendRecoveredAnswer,
   wireForkEdit,
   type ProcessSignalsSeam,
   type TuiBackendOptions,
@@ -289,7 +290,7 @@ describe('TuiBackend 直播呈现', () => {
   it('聚焦 user 消息：› 前缀行（界面美化役批⑦——bold+dim 前缀段）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'message_end', message: { role: 'user', content: '帮我看下', timestamp: 1 } });
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m帮我看下\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m帮我看下\x1b[K\n');
   });
 
   it('非聚焦 agent 事件零正文行（07 §4.1 V-0 注①——瀑布退役，呈现归 JobPanel）', () => {
@@ -476,7 +477,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     const { io, backend } = makeBackend();
     backend.notify('普通', { level: 'info' });
     // info 档整行 DIM 包裹（V-0 注③ 斜杠命令回执弱化——行尾 SGR_RESET 复原）
-    expect(io.bytes).toContain('\r\x1b[2m• 普通\x1b[0m\n');
+    expect(io.bytes).toContain('\r\x1b[2m• 普通\x1b[0m\x1b[K\n');
     backend.notify('成了', { level: 'success' });
     expect(io.bytes).toContain('\x1b[2m✓ 成了\x1b[0m'); // success 同弱化档
     backend.notify('小心', { level: 'warn' });
@@ -581,7 +582,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     // 滚动区 1..2（R-1 转录 3 行 + 间隔行 1）：回执 4 行超区 1 行，末两次 LF
     // 触滚——首行入 scrollback、末三行落行 0..2 → 追加位行 2 → CUU 3；
     // 漂账形 = 追加位行 1 → CUU 4（修前编辑声明位 8 = 单行 composer 屏底上 1）
-    expect(io.bytes).toContain('\x1b[3A\r\x1b[2m• 后继行\x1b[0m\n');
+    expect(io.bytes).toContain('\x1b[3A\r\x1b[2m• 后继行\x1b[0m\x1b[K\n');
     expect(io.bytes).not.toContain('\x1b[4A\r\x1b[2m• 后继行');
   });
 
@@ -591,7 +592,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     io.bytes = '';
     backend.onRepaint(SESSION, [{ role: 'user', content: '投影问题', timestamp: 1 }], null);
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m投影问题\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m投影问题\x1b[K\n');
     expect(io.bytes).not.toContain('旧问题');
   });
 
@@ -606,7 +607,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     clock.advance(75); // 尾随防抖窗到（41 轮件 I）——handleResize 汇流末次事件
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
     expect(io.bytes).toContain('\x1b[1;3r'); // 6 行 - 固定区 2（状态 1 + 编辑器 1——V-0 注③ 框退役）- R-1 间隔 1 = DECSTBM 1..3
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集重画
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n'); // 行集重画
   });
 
   it('【件 I 修前红→R19 之一 翻档】resize 尾随防抖只辖 scrollback 权威重建：拖拽连发窗内零清屏（固定区即帧）、75ms 后恰一次清屏重画（末次几何）', () => {
@@ -625,7 +626,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     clock.advance(75);
     const clears = io.bytes.split('\x1b[2J\x1b[H').length - 1;
     expect(clears).toBe(1); // 拖拽窗内两事件只认末次——恰一次清屏重画（修前红：两次）
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集按末次几何重画
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n'); // 行集按末次几何重画
   });
 
   /* ---- R19 之一（TUI 对标 Codex 批 Wave 1b）：resize 即刻重画固定区——防抖只辖 scrollback 权威重建（07 篇 L219 批注；对标来源 tui/src/app.rs TuiEvent::Resize 即帧 + tui/src/tui/screen_size.rs:21-30） ---- */
@@ -648,7 +649,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     clock.advance(75);
     const clears = io.bytes.split('\x1b[2J\x1b[H').length - 1;
     expect(clears).toBe(1); // 权威重建恰一次
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集按新几何重画
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n'); // 行集按新几何重画
   });
 
   it('【R19 之一 修前红】流式宽度即时重算：resize 后 75ms 窗内流式帧按新宽折行（修前 screen.columns 停旧宽至防抖到点）', () => {
@@ -660,7 +661,13 @@ describe('TuiBackend notify / repaint / resize', () => {
     rig.io.bytes = '';
     rig.io.columns = 40;
     rig.io.emitResize(); // 即刻路收敛 screen.columns
-    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(`${text}\ny`) });
+    // 末源行取长行：段落逐源行独立折行（R32 并入后合流）——y×60 在 40 宽折为 40 + 20，
+    // 本窗尾窗只容 1 物理行、露出余段（修前 screen.columns 停旧宽时为 60 宽单行）
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistantMsg(`${text}\n${'y'.repeat(60)}`),
+    });
     rig.clock.advance(1); // < 75ms：合并帧落屏，防抖未到点
     expect(rig.io.bytes).not.toContain('\x1b[2J\x1b[H'); // 权威重建未发生（仍在防抖窗）
     // 槽行恒以 CR 起笔 + LF 推进；固定区行走 cup + EL（无换行）——按 \n 分段后取
@@ -668,7 +675,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     const lines = stripAnsi(rig.io.bytes)
       .split('\n')
       .map((segment) => segment.slice(segment.lastIndexOf('\r') + 1))
-      .filter((line) => line.includes('x'));
+      .filter((line) => line.includes('y'));
     expect(lines.length).toBeGreaterThan(0); // 前置自证：流式帧确在新宽窗内落屏
     for (const line of lines) {
       expect(stringWidth(line.trimEnd())).toBeLessThanOrEqual(40); // 新宽折行（修前：60 宽单行）
@@ -704,7 +711,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     io.reset();
     backend.resumeMain();
     expect(io.bytes).toContain('\x1b[1;3r'); // 复起按停屏期新几何重取（80→40 列、10 行：固定区 6 → DECSTBM 1..3）
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n');
   });
 
   /* ---- 已落屏瞬时行跨权威重建保全（e2e /resume 竞窗根因——三面对称锁） ---- */
@@ -1514,7 +1521,7 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     expect(calls.submitted).toEqual([['s1', 'x']]);
   });
 
-  it('input：提示行在场 → 提交应答；abort → 空串 + 残稿清框', async () => {
+  it('input：提示行在场 → 提交应答；abort → 空串 + 残稿回收入稿（R37 翻档——修前「残稿清框」：半截回答以引用块追加、光标落回收文尾）', async () => {
     const { io, backend, calls, pump } = makeInteractive();
     const p1 = backend.input('名字？');
     pump();
@@ -1534,9 +1541,9 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     pump();
     ac.abort();
     await expect(p2).resolves.toBe('');
-    io.emitInput('x\r'); // 残稿已清——框内只有 x
+    io.emitInput('x\r'); // 残稿已回收（引用块 + 半截）、光标在回收文尾——续打接在其后
     pump();
-    expect(calls.submitted).toEqual([['s1', 'x']]);
+    expect(calls.submitted).toEqual([['s1', '> 补充？\n\n残稿x']]);
   });
 
   it('overlay 占焦期编辑器非聚焦：› 降档 dim（bold 退）+ 光标回退屏底（R-6 翻档——两态色退役）', async () => {
@@ -1734,7 +1741,7 @@ describe('TuiBackend ask 撤销面（07 §4.3 撤销句翻档——⏹ 行审批
     ac1.abort();
     await expect(p1).resolves.toBe('cancel'); // 审批项保守值（收口三则同源条款）
     pump();
-    expect(io.bytes).toContain('\r⏹ 已取消审批\n'); // 「审批」文案与提问/确认/选择分立
+    expect(io.bytes).toContain('\r⏹ 已取消审批\x1b[K\n'); // 「审批」文案与提问/确认/选择分立
 
     const ac2 = new AbortController();
     const p2 = backend.askApproval('s1', { summary: '二' }, { signal: ac2.signal });
@@ -3913,13 +3920,14 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(backend.lifecycle).toBe('suspended');
     expect(io.frames[0]).toBe(MAIN_LEAVE); // 进序：主屏挂起出屏串在前
     expect(io.frames[1]).toBe(ALT_ENTER); // 副屏 Engine 进屏
-    expect(io.bytes).toContain('⇄ 会话切换 · 2 会话'); // 头行
+    expect(io.bytes).toContain('切换会话'); // R34 标题行（粗体动作题）
     expect(io.bytes).toContain('调 TUI'); // 清单行（标题）
     expect(io.bytes).toContain('●'); // 活跃位（sess-dd 活跃行）
   });
 
   it('副屏加载位转轮帧调度（R21——scheduleAltFrame 单待发合并 + closeAlt 收待发）：续页拉在飞 100ms 推帧、收屏后零迟到帧', () => {
-    const rigInt = makeInteractive();
+    // R34 五段布局下占位行排在装饰空行之后才让位——缺省 10 行窗只余 3 行时占位不显，须高窗取证
+    const rigInt = makeInteractive({}, 24);
     const many = Array.from({ length: 12 }, (_, i) => ({
       id: `sess-${String(i).padStart(4, '0')}aaaaaa`,
       title: `会话 ${i}`,
@@ -3951,8 +3959,8 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     rigInt.io.reset();
     rigInt.clock.advance(100);
     expect(stripAnsi(rigInt.io.bytes)).toContain('⠹ 加载中…');
-    // 收屏（q）：待发帧随副屏收——推进时钟零迟到副屏帧（alt 已收，requestRepaint 静默）
-    rigInt.io.emitInput('q');
+    // 收屏（ctrl+c——R10/R183 列表态裸 q 归搜索输入、退出走空查询 Esc 或 Ctrl+C）：待发帧随副屏收——推进时钟零迟到副屏帧
+    rigInt.io.emitInput('\x03');
     const framesAfterClose = rigInt.io.frames.length;
     rigInt.clock.advance(1_000);
     expect(rigInt.io.frames.length).toBe(framesAfterClose);
@@ -3987,7 +3995,7 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(stripAnsi(io.bytes)).toContain('正在对话中');
   });
 
-  it("openSessions 'o' 开史即收形：透传前先收切换器副屏再达 onOpenHistory（id + initialCursor 位双参）；已收后连续 'o' 结构性不可能", () => {
+  it('openSessions 开史（ctrl+t——R10 键迁 ctrl 系）即收形：透传前先收切换器副屏再达 onOpenHistory（id + initialCursor 位双参）；已收后连续 ctrl+t 结构性不可能', () => {
     const { io, backend } = rig();
     const opened: Array<[string, number, string]> = [];
     backend.openSessions(
@@ -4000,12 +4008,12 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
       1, // initialCursor——光标复原位（构造位透传）
     );
     io.reset();
-    io.emitInput('o'); // kitty 轨 text 事件 → picker text 轨 'o'（光标位 = initialCursor）
+    io.emitInput('\x14'); // ctrl+t（C0 0x14 → key {t, ctrl}）——光标位 = initialCursor
     expect(opened).toEqual([['sess-dddddddddd', 1, 'running']]); // 即收形铁证：回调到达时切换器已收主屏已复起
     expect(io.frames[0]).toBe(ALT_LEAVE);
     expect(io.frames[1]).toBe(MAIN_ENTER);
     io.reset();
-    io.emitInput('o'); // 已收切换器无键源——竞窗结构性消解（主屏编辑器归输入）
+    io.emitInput('o'); // 已收切换器无键源——竞窗结构性消解（主屏编辑器归输入；R10 裸字符 'o' 亦非开史键）
     expect(opened.length).toBe(1);
   });
 
@@ -4853,6 +4861,763 @@ describe('TuiBackend 提交前门——R27 任务门（07 §4.1 命令面归属�
     io.emitInput('/exit\r');
     pump();
     expect(calls.quit).toBe(1); // 退出词在忙态照常退出（Ctrl+D 同语义——在飞 run 由退出序 abort 步收口）
+  });
+});
+
+/* ---------------- R38 命令弹层 Enter = 补全并执行（07 §4.1 L211 键面定形批注；Wave 2 输入泳道） ---------------- */
+
+describe('TuiBackend 命令弹层 Enter = 补全并执行（R38——2026-12-02 TUI 对标 Codex 批）', () => {
+  const completePump = (clock: { advance: (ms: number) => void }): void => {
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1);
+  };
+
+  /** 门 rig：本地 vim（受控 false）+ status（缺省 true）+ 通道命令 copy + 命令名补全源（生产形尾空格） */
+  function popupRig() {
+    const runs: string[] = [];
+    const rig = makeInteractive({
+      localCommands: [
+        { name: 'vim', description: '受控探针', availableDuringTask: false, run: () => runs.push('vim') },
+        { name: 'status', description: '非受控探针', run: () => runs.push('status') },
+      ],
+      lookupCommand: (name) =>
+        name === 'copy'
+          ? { name, handler: () => undefined, aliases: [], hidden: false, availableDuringTask: true }
+          : undefined,
+      dispatchCommand: async (input) => {
+        rig.calls.dispatched.push(input);
+        return input === '/copy';
+      },
+      autocomplete: {
+        commands: (query) =>
+          [
+            { name: 'vim', detail: '受控探针' },
+            { name: 'status', detail: '非受控探针' },
+            { name: 'copy', detail: '通道探针' },
+          ]
+            .filter((spec) => spec.name.startsWith(query))
+            .map((spec) => ({ label: `/${spec.name}`, detail: spec.detail, replacement: `/${spec.name} ` })),
+      },
+    });
+    const focusBusy = (): void => {
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    };
+    return { ...rig, runs, focusBusy };
+  }
+
+  it('本地命令：`/sta` + Enter → 补全并执行（/status 一次回车即执行——修前红：只应用补全、runs 空、须二次回车）', async () => {
+    const { io, backend, runs, calls, clock, pump } = popupRig();
+    io.emitInput('/sta');
+    completePump(clock); // 防抖窗到——命令弹层在场（高亮首项 /status）
+    expect(io.bytes).toContain('/status');
+    io.emitInput('\r');
+    pump();
+    await Promise.resolve();
+    expect(runs).toEqual(['status']); // 补全并执行——同拍派发（editor.submit 同路）
+    expect(calls.submitted).toEqual([]); // 不落 onSubmit
+    expect(draftTextOf(backend)).toBe(''); // 提交清稿
+  });
+
+  it('通道命令：`/co` + Enter → dispatchCommand("/copy")（与手敲命令同一条路由；尾空格经 trim 不出空实参）', async () => {
+    const { io, calls, clock, pump } = popupRig();
+    io.emitInput('/co');
+    completePump(clock);
+    io.emitInput('\r');
+    pump();
+    await Promise.resolve();
+    expect(calls.dispatched).toEqual(['/copy']);
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('受控命令忙态被拒且草稿保留（R27 任务门经同链继承）：`/vi` + Enter → error 行 + 不执行 + 稿 `/vim ` 保留 + 弹层不重开', () => {
+    const { io, backend, runs, focusBusy, clock, pump } = popupRig();
+    focusBusy();
+    io.emitInput('/vi');
+    completePump(clock);
+    io.emitInput('\r');
+    pump();
+    expect(io.bytes).toContain("'/vim' 在任务进行中不可用");
+    expect(runs).toEqual([]); // 不执行
+    expect(draftTextOf(backend)).toBe('/vim '); // 草稿保留（补全后的命令全文——非原前缀）
+    io.bytes = '';
+    pump();
+    expect(io.bytes).not.toContain('受控探针'); // 应用后记已关闭令牌身份——弹层不重开（防闪回）
+  });
+
+  it('未识别命令：`/claer` + Enter（空态「无匹配」穿透）→ 未识别命令提示 + 草稿保留', async () => {
+    const { io, backend, calls, clock, pump } = popupRig();
+    io.emitInput('/claer');
+    completePump(clock); // 命令源零候选——弹层弹「无匹配」空态行
+    expect(io.bytes).toContain('无匹配');
+    io.emitInput('\r'); // 空态 enter 穿透——归编辑器提交路（R06 门拦下）
+    pump();
+    await Promise.resolve();
+    expect(io.bytes).toContain("未识别命令 '/claer'");
+    expect(calls.dispatched).toEqual([]);
+    expect(calls.submitted).toEqual([]);
+    expect(draftTextOf(backend)).toBe('/claer'); // 草稿全量保留
+  });
+
+  it('行首空白稿无弹层：` /vi` → 零弹层 → Enter 整稿送模型（Wave 1a 冷读清偿锁不回退）', async () => {
+    const { io, calls, clock, pump } = popupRig();
+    io.emitInput(' /vi');
+    completePump(clock);
+    expect(io.bytes).not.toContain('受控探针'); // 弹层未开（detail 不在场）
+    io.emitInput('\r');
+    pump();
+    await Promise.resolve();
+    expect(calls.submitted).toEqual([['s1', '/vi']]); // 行首空白起手——不作命令、整稿送模型（trim 后）
+    expect(calls.dispatched).toEqual([]);
+  });
+
+  it('Tab 维持只补全：`/sta` + Tab → 稿 `/status `、零执行；再 Enter 才执行', async () => {
+    const { io, backend, runs, clock, pump } = popupRig();
+    io.emitInput('/sta');
+    completePump(clock);
+    io.emitInput('\t');
+    pump();
+    expect(draftTextOf(backend)).toBe('/status ');
+    expect(runs).toEqual([]); // Tab 只补全（键面分离）
+    io.emitInput('\r'); // 全量输入——弹层若在场亦穿透（特例律）
+    pump();
+    await Promise.resolve();
+    expect(runs).toEqual(['status']);
+  });
+
+  it('全量输入 + Enter（穿透律特例）：`/status` 敲全后弹层在场，Enter 穿透提交（零代换、一次回车执行）', async () => {
+    const { io, backend, runs, clock, pump } = popupRig();
+    io.emitInput('/status');
+    completePump(clock);
+    io.emitInput('\r');
+    pump();
+    await Promise.resolve();
+    expect(runs).toEqual(['status']);
+    expect(draftTextOf(backend)).toBe('');
+  });
+});
+
+describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.1 L340 批注；契约先行 UiSessionSummary.origin）', () => {
+  /** 只读门措辞真源 = 07 L340 批注 */
+  const READONLY_TEXT = '此子代理由父会话控制，直接输入已禁用';
+
+  /**
+   * 只读门 rig：聚焦会话 's1' 来源经 sessionOriginOf 注入（装配位真身 =
+   * manager.originOf 活体面）；本地 status 探针命令记执行；在飞 / 收场两柄。
+   */
+  function ownedRig(origin: 'delegation' | 'trigger' | 'conversation' | undefined, withOrigin = true) {
+    const runs: string[] = [];
+    const shells: string[] = [];
+    const dispatched: string[] = [];
+    const channelNames = new Set(['sessions', 'history', 'help', 'compact']);
+    const rig = makeInteractive({
+      localCommands: [{ name: 'status', description: '探针', run: () => runs.push('status') }],
+      lookupCommand: (name) => (channelNames.has(name) ? { name, handler: () => undefined } : undefined),
+      dispatchCommand: async (input) => {
+        dispatched.push(input);
+        return true;
+      },
+      runDirectShell: (command) => shells.push(command),
+      ...(withOrigin ? { sessionOriginOf: (sessionId: string) => (sessionId === 's1' ? origin : undefined) } : {}),
+    });
+    const focusBusy = (): void => {
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    };
+    const focusIdle = (): void => {
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'completed' } }, true);
+    };
+    return { ...rig, runs, shells, dispatched, focusBusy, focusIdle };
+  }
+
+  it('委派来源 + 子代理任务在飞：普通消息提交被拒 → error 行 + 草稿全量保留 + onSubmit 不触发（修前红：用户轮直注子会话、污染子代理上下文）', () => {
+    const { io, backend, calls, focusBusy, pump } = ownedRig('delegation');
+    focusBusy();
+    io.emitInput('直接插一句');
+    io.emitInput('\r');
+    pump();
+    expect(calls.submitted).toEqual([]); // 不入子会话
+    expect(io.bytes).toContain(READONLY_TEXT);
+    expect(io.bytes).toContain('✗'); // error 档符号
+    expect(draftTextOf(backend)).toBe('直接插一句'); // 草稿保留不清稿
+  });
+
+  it('B1 只读门判类：查看 / 切出 / 退出类已注册命令真实键入全放行（/sessions /status /history /help /exit）；普通文本 / /compact / 未注册词 / !直达 / Tab 候跑全拦', async () => {
+    const { io, backend, runs, shells, dispatched, calls, focusBusy, pump } = ownedRig('delegation');
+    focusBusy();
+    // 放行组：查看 / 切出 / 退出类命令真实键入回车
+    for (const cmd of ['/sessions\r', '/status\r', '/history\r', '/help\r', '/exit\r']) {
+      io.bytes = '';
+      io.emitInput(cmd);
+      pump();
+      await Promise.resolve();
+      expect(io.bytes).not.toContain(READONLY_TEXT);
+      expect(draftTextOf(backend)).toBe('');
+    }
+    expect(dispatched).toEqual(['/sessions', '/history', '/help']);
+    expect(runs).toEqual(['status']);
+    expect(calls.quit).toBe(1);
+    expect(calls.submitted).toEqual([]);
+    // 拦截组：/compact（写/变会话命令）、/claer（未注册词，先报只读不报未识别）、!ls（直达）、Tab 候跑
+    io.bytes = '';
+    io.emitInput('/compact\r');
+    pump();
+    expect(io.bytes).toContain(READONLY_TEXT);
+    expect(draftTextOf(backend)).toBe('/compact');
+    expect(dispatched).toEqual(['/sessions', '/history', '/help']);
+    io.emitInput('\x15');
+    io.bytes = '';
+    io.emitInput('/claer\r');
+    pump();
+    expect(io.bytes).toContain(READONLY_TEXT);
+    expect(io.bytes).not.toContain('未识别命令');
+    expect(draftTextOf(backend)).toBe('/claer');
+    io.emitInput('\x15');
+    io.bytes = '';
+    io.emitInput('!ls\r');
+    pump();
+    expect(io.bytes).toContain(READONLY_TEXT);
+    expect(shells).toEqual([]);
+    expect(draftTextOf(backend)).toBe('!ls');
+    io.emitInput('\x15');
+    io.bytes = '';
+    io.emitInput('候跑文');
+    io.emitInput('\t');
+    pump();
+    expect(io.bytes).toContain(READONLY_TEXT);
+    expect(calls.submitted).toEqual([]);
+    expect(draftTextOf(backend)).toBe('候跑文');
+  });
+
+  it('门射程：ctrl+c 打断仍可达（「打断永可达」）；空稿 enter 零反馈', () => {
+    const { io, calls, focusBusy, pump } = ownedRig('delegation');
+    focusBusy();
+    io.emitInput('\x03'); // 稿空 + 忙态 = 打断——只读门不拦
+    pump();
+    expect(calls.interrupted).toEqual(['s1']);
+    io.bytes = '';
+    io.emitInput('\r'); // 空稿 enter：不报只读（无提交意图零反馈）
+    pump();
+    expect(io.bytes).not.toContain(READONLY_TEXT);
+  });
+
+  it('非委派来源不受影响（普通对话在飞照常提交）；委派但任务已收场不拦（已完成子会话可作普通对话续写）；trigger 来源只标不拦', () => {
+    const plain = ownedRig('conversation');
+    plain.focusBusy();
+    plain.io.emitInput('普通会话在飞照常发');
+    plain.io.emitInput('\r');
+    plain.pump();
+    expect(plain.calls.submitted).toEqual([['s1', '普通会话在飞照常发']]);
+    expect(plain.io.bytes).not.toContain(READONLY_TEXT);
+    // 委派来源——任务收场后门开
+    const owned = ownedRig('delegation');
+    owned.focusBusy();
+    owned.focusIdle();
+    owned.io.emitInput('续写已完成子会话');
+    owned.io.emitInput('\r');
+    owned.pump();
+    expect(owned.calls.submitted).toEqual([['s1', '续写已完成子会话']]);
+    expect(owned.io.bytes).not.toContain(READONLY_TEXT);
+    // trigger 无头会话——清单同标但只读门只辖委派来源
+    const trig = ownedRig('trigger');
+    trig.focusBusy();
+    trig.io.emitInput('触发会话直输');
+    trig.io.emitInput('\r');
+    trig.pump();
+    expect(trig.calls.submitted).toEqual([['s1', '触发会话直输']]);
+    expect(trig.io.bytes).not.toContain(READONLY_TEXT);
+  });
+
+  it('退避窗内同口径（focusedTaskRunning 三读——agent_end failed 后在飞净计数归零、run 未终态仍只读；切焦往返后仍合）', () => {
+    const { io, backend, calls, focusBusy, pump } = ownedRig('delegation');
+    focusBusy();
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '网络' } }, true);
+    backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: Date.now() + 5_000 } },
+      true,
+    );
+    backend.onRepaint('s2', [], null); // 切走再切回——任务行重建路径同口径
+    backend.onRepaint('s1', [], null);
+    io.emitInput('退避窗内直输');
+    io.emitInput('\r');
+    pump();
+    expect(calls.submitted).toEqual([]);
+    expect(io.bytes).toContain(READONLY_TEXT);
+    // 终态揭示后门开
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'retry_wait_end', outcome: 'exhausted' } }, true);
+    io.emitInput('\r');
+    pump();
+    expect(calls.submitted).toEqual([['s1', '退避窗内直输']]);
+  });
+
+  it('注入缺席 = 门缺席（旧装配零扰动——origin 读面不在场不虚拦）；应答车窗恒放行（应答非提交）', () => {
+    const absent = ownedRig('delegation', false);
+    absent.focusBusy();
+    absent.io.emitInput('无注入照常');
+    absent.io.emitInput('\r');
+    absent.pump();
+    expect(absent.calls.submitted).toEqual([['s1', '无注入照常']]);
+    expect(absent.io.bytes).not.toContain(READONLY_TEXT);
+  });
+
+  it('Wave 2 二轮冷读 #1（修前红）：/plugins toggle|config、/memory、/themes、/skills 在受控子代理运行中被只读门拦并保稿；首版 16 项只读/切出/退出白名单逐项放行、写动作与幽灵词全拦', async () => {
+    const allowed16 = [
+      'exit',
+      'quit',
+      'sessions',
+      'resume',
+      'history',
+      'status',
+      'help',
+      'guide',
+      'diff',
+      'jobs',
+      'calls',
+      'usage',
+      'copy',
+      'new',
+      'debug',
+      'feedback',
+    ] as const;
+    // 拦阻组：写盘/重载/发问命令（/plugins）、任务门 false 命令（/memory /themes）、
+    // 含写 settings 开关视图（/skills）、其余写配置/会话/触发 run 命令及原白名单幽灵词
+    const blockedCases = [
+      { input: '/plugins toggle demo', name: 'plugins' },
+      { input: '/plugins config demo', name: 'plugins' },
+      { input: '/memory', name: 'memory' },
+      { input: '/themes', name: 'themes' },
+      { input: '/skills', name: 'skills' },
+      { input: '/model', name: 'model' },
+      { input: '/doors list', name: 'doors' },
+      { input: '/approval status', name: 'approval' },
+      { input: '/rename 新题', name: 'rename' },
+      { input: '/keymap', name: 'keymap' },
+      { input: '/memories', name: 'memories' },
+      { input: '/hooks', name: 'hooks' },
+      { input: '/mcp', name: 'mcp' },
+      { input: '/agents', name: 'agents' },
+      { input: '/subagents', name: 'subagents' },
+    ] as const;
+
+    const runs: string[] = [];
+    const dispatched: string[] = [];
+    const localSet = new Set([
+      'status',
+      'guide',
+      'diff',
+      'jobs',
+      'new',
+      'debug',
+      'feedback',
+      'themes',
+      'skills',
+      'model',
+    ]);
+    const channelSpecs = new Map<string, { name: string; availableDuringTask?: boolean }>([
+      ['sessions', { name: 'sessions' }],
+      ['resume', { name: 'resume' }],
+      ['history', { name: 'history' }],
+      ['help', { name: 'help' }],
+      ['calls', { name: 'calls' }],
+      ['usage', { name: 'usage' }],
+      ['copy', { name: 'copy' }],
+      ['plugins', { name: 'plugins', availableDuringTask: true }],
+      ['memory', { name: 'memory', availableDuringTask: false }],
+      ['doors', { name: 'doors', availableDuringTask: true }],
+      ['approval', { name: 'approval', availableDuringTask: true }],
+      ['rename', { name: 'rename', availableDuringTask: true }],
+    ]);
+    const rig = makeInteractive({
+      localCommands: [...localSet].map((name) => ({
+        name,
+        description: `探针 ${name}`,
+        run: () => runs.push(name),
+        ...(name === 'themes' ? { availableDuringTask: false } : {}),
+      })),
+      lookupCommand: (name) => {
+        const spec = channelSpecs.get(name);
+        return spec === undefined ? undefined : { ...spec, handler: () => undefined };
+      },
+      dispatchCommand: async (input) => {
+        dispatched.push(input);
+        return true;
+      },
+      sessionOriginOf: (sid) => (sid === 's1' ? 'delegation' : undefined),
+    });
+    rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+
+    // 拦截组逐项实核：必被只读门拦（error 行）+ 保留草稿 + 零派发零执行
+    for (const c of blockedCases) {
+      rig.io.bytes = '';
+      rig.io.emitInput(`${c.input}\r`);
+      rig.pump();
+      await Promise.resolve();
+      expect(rig.io.bytes, `应被只读门拦：${c.input}`).toContain(READONLY_TEXT);
+      expect(draftTextOf(rig.backend), `被拦应保稿：${c.input}`).toBe(c.input);
+      rig.io.emitInput('\x15'); // ctrl+u 清稿测下一条
+      rig.pump();
+    }
+    expect(dispatched).toEqual([]);
+    expect(runs).toEqual([]);
+    expect(rig.calls.submitted).toEqual([]);
+
+    // 首版 16 项白名单逐项放行
+    for (const name of allowed16) {
+      rig.io.bytes = '';
+      rig.io.emitInput(`/${name}\r`);
+      rig.pump();
+      await Promise.resolve();
+      expect(rig.io.bytes, `应放行：/${name}`).not.toContain(READONLY_TEXT);
+      expect(draftTextOf(rig.backend), `放行应清稿：/${name}`).toBe('');
+    }
+    expect(rig.calls.quit).toBe(2); // exit + quit
+    expect(runs).toEqual(['status', 'guide', 'diff', 'jobs', 'new', 'debug', 'feedback']);
+    expect(dispatched).toEqual(['/sessions', '/resume', '/history', '/help', '/calls', '/usage', '/copy']);
+  });
+});
+
+/* ---------------- R37 应答窗草稿快照与中止回收（07 §4.1 L252 批注；Wave 2 输入泳道） ---------------- */
+
+describe('TuiBackend 应答窗草稿快照与中止回收（R37——2026-12-02 TUI 对标 Codex 批）', () => {
+  interface PasteSubmission {
+    text: string;
+    images: readonly ImageRefContent[];
+  }
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const refBlock = (n: number): ImageRefContent => ({
+    type: 'image-ref',
+    ref: `sha256:${String(n).repeat(64)}`,
+    mimeType: 'image/png',
+    bytes: PNG_BYTES.length,
+  });
+  /** 微任务冲刷（剪贴板读链——同文件既有助手同形） */
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  /** 编辑器光标读取（结构化穿透同 draftTextOf） */
+  const cursorOf = (backend: TuiBackend): { line: number; col: number } =>
+    (
+      backend as unknown as { editor: { model: { getCursor(): { line: number; col: number } } } }
+    ).editor.model.getCursor();
+
+  /** 带图受理缝的 rig */
+  function imageRig() {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const rig = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images: images ?? [] }),
+    });
+    return { ...rig, submissions };
+  }
+
+  it('主稿带暂存图 → 应答窗开 → 应答完：稿、暂存图复原（修前红：开窗 setText("") 清稿 + stagedImages 清账——稿与图静默销毁）', async () => {
+    const { io, backend, submissions, pump } = imageRig();
+    io.emitInput('看这张');
+    pump();
+    io.emitInput('\x16'); // ctrl+v 贴图（暂存 + [图片] 占位）
+    await flushMicrotasks();
+    pump();
+    const before = draftTextOf(backend);
+    expect(before).toContain('[图片]');
+    const asked = backend.input('补充说明？');
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // 应答车换稿——编辑器清空给应答
+    io.emitInput('答\r');
+    pump();
+    await expect(asked).resolves.toBe('答');
+    expect(draftTextOf(backend)).toBe(before); // 稿原样恢复
+    io.emitInput('\r'); // 提交恢复稿——图随行（占位剥除、附图在）
+    pump();
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]);
+  });
+
+  it('光标位复原：开窗前光标在行中，应答完后回到原位（非归尾）', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('hello');
+    pump();
+    io.emitInput('\x1b[D\x1b[D'); // ←← 光标到 col 3
+    pump();
+    expect(cursorOf(backend)).toEqual({ line: 0, col: 3 });
+    const asked = backend.input('问？');
+    pump();
+    io.emitInput('y\r');
+    pump();
+    await asked;
+    expect(draftTextOf(backend)).toBe('hello');
+    expect(cursorOf(backend)).toEqual({ line: 0, col: 3 });
+  });
+
+  it('abort 后半截回答不丢：以 `> 问句` 引用块加两换行追加到恢复后的草稿尾（修前红：残稿 setText("") 直接丢弃）', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('原稿');
+    pump();
+    const ac = new AbortController();
+    const asked = backend.input('继续吗？', { signal: ac.signal });
+    pump();
+    io.emitInput('半截'); // 应答车窗内敲了半截
+    pump();
+    ac.abort();
+    await expect(asked).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('原稿\n\n> 继续吗？\n\n半截');
+  });
+
+  it('空草稿 + abort 半截 → 仅引用块（无前导两换行）；多行问句逐行 `> ` 引用', async () => {
+    const { io, backend, pump } = makeInteractive();
+    const ac = new AbortController();
+    const asked = backend.input('第一行\n第二行', { signal: ac.signal });
+    pump();
+    io.emitInput('半截');
+    pump();
+    ac.abort();
+    await asked;
+    expect(draftTextOf(backend)).toBe('> 第一行\n> 第二行\n\n半截');
+  });
+
+  it('草稿以 `/` 起头：abort 回收后前置反斜杠、提交为字面文本（不派发命令——修前红：`/vim` + 回答会被当带参命令）', async () => {
+    const runs: string[] = [];
+    const { io, backend, calls, pump } = makeInteractive({
+      localCommands: [{ name: 'vim', description: '探针', run: () => runs.push('vim') }],
+      dispatchCommand: async (input) => {
+        calls.dispatched.push(input);
+        return false;
+      },
+    });
+    io.emitInput('/vim');
+    pump();
+    const ac = new AbortController();
+    const asked = backend.input('确认？', { signal: ac.signal });
+    pump();
+    io.emitInput('y');
+    pump();
+    ac.abort();
+    await asked;
+    expect(draftTextOf(backend)).toBe('\\/vim\n\n> 确认？\n\ny'); // 前置反斜杠转义
+    io.emitInput('\r');
+    pump();
+    await Promise.resolve();
+    expect(runs).toEqual([]); // 不执行命令
+    expect(calls.dispatched).toEqual([]);
+    expect(calls.submitted).toEqual([['s1', '\\/vim\n\n> 确认？\n\ny']]); // 反斜杠原样保留送模型（不剥）
+  });
+
+  it('草稿以 `!` 起头：abort 回收后前置反斜杠、提交为字面文本（不走 shell 直达）', async () => {
+    const shells: string[] = [];
+    const { io, backend, calls, pump } = makeInteractive({
+      runDirectShell: (command) => shells.push(command),
+    });
+    io.emitInput('!ls');
+    pump();
+    const ac = new AbortController();
+    const asked = backend.input('确认？', { signal: ac.signal });
+    pump();
+    io.emitInput('n');
+    pump();
+    ac.abort();
+    await asked;
+    expect(draftTextOf(backend)).toBe('\\!ls\n\n> 确认？\n\nn');
+    io.emitInput('\r');
+    pump();
+    expect(shells).toEqual([]); // 不走 shell 直达
+    expect(calls.submitted).toEqual([['s1', '\\!ls\n\n> 确认？\n\nn']]);
+  });
+
+  it('敏感应答（sensitive）的半截不回收——不把应答车掩码稿回灌进送模型的主稿', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('原稿');
+    pump();
+    const ac = new AbortController();
+    const asked = backend.input('密钥？', { signal: ac.signal, sensitive: true });
+    pump();
+    io.emitInput('secret');
+    pump();
+    ac.abort();
+    await asked;
+    expect(draftTextOf(backend)).toBe('原稿'); // 敏感半截不回收
+  });
+
+  it('恢复后 ctrl+c 清稿 → undo 复原稿与图（Wave 1a 锁在新序下不翻）；窗内 ctrl+c 两击语义按 R26 ② 不变', async () => {
+    const { io, backend, submissions, pump } = imageRig();
+    io.emitInput('看这张');
+    pump();
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    const before = draftTextOf(backend);
+    const asked = backend.input('补充说明？');
+    pump();
+    // 窗内 ctrl+c 首击：备注稿（半截）先清、问仍在身；次击取消提问并中断
+    io.emitInput('半截');
+    pump();
+    io.emitInput('\x03');
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // 首击清备注稿（R26 ②）——问仍在
+    io.emitInput('\x03');
+    pump();
+    await expect(asked).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe(before); // 恢复（半截已被首击显式清——不回收）
+    // 恢复后 ctrl+c 清稿 → undo → 提交 = 原稿同义（图随行）
+    io.emitInput('\x03');
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bz'); // alt+z undo
+    pump();
+    expect(draftTextOf(backend)).toBe(before);
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]);
+  });
+
+  it('FIFO 队列：两问连答——草稿只在空队退役时恢复一次；接续窗期稿不回灌', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('草稿');
+    pump();
+    const p1 = backend.input('一？');
+    const p2 = backend.input('二？'); // 入队
+    pump();
+    io.emitInput('甲\r');
+    pump();
+    await expect(p1).resolves.toBe('甲');
+    expect(draftTextOf(backend)).toBe(''); // 接续窗（二？）在场——稿未恢复
+    io.emitInput('乙\r');
+    pump();
+    await expect(p2).resolves.toBe('乙');
+    expect(draftTextOf(backend)).toBe('草稿'); // 空队退役——恢复一次
+  });
+
+  it('FIFO 队列 + 中途 abort：半截折入快照、接续窗照开、空队退役时恢复稿 + 引用块', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('草稿');
+    pump();
+    const ac = new AbortController();
+    const p1 = backend.input('一？', { signal: ac.signal });
+    const p2 = backend.input('二？');
+    pump();
+    io.emitInput('半截');
+    pump();
+    ac.abort();
+    await expect(p1).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe(''); // 接续窗在场（二？）——稿未恢复
+    io.emitInput('乙\r');
+    pump();
+    await expect(p2).resolves.toBe('乙');
+    expect(draftTextOf(backend)).toBe('草稿\n\n> 一？\n\n半截');
+  });
+
+  it('appendRecoveredAnswer 纯函数：命令形稿转义（行首直接 `/` 且命令名不含 `/`、行首直接 `!`——对标同判）/ 路径起手与行首空白稿不转义 / 已转义稿不双转义 / 问句控制符剥除 / 512 字节帽尾加 …', () => {
+    expect(appendRecoveredAnswer(['/vim'], '问', '答')).toEqual(['\\/vim', '', '> 问', '', '答']); // 命令形——行首前置反斜杠
+    expect(appendRecoveredAnswer(['!ls'], '问', '答')).toEqual(['\\!ls', '', '> 问', '', '答']);
+    // 非命令形不转义（对标 inline_input.rs:36-38 同判）：路径起手的命令名含 `/`、行首空白稿——
+    // R06 下本就不视为命令，稿面照原样送模型
+    expect(appendRecoveredAnswer(['/usr/bin/env FOO=1'], '问', '答')[0]).toBe('/usr/bin/env FOO=1');
+    expect(appendRecoveredAnswer(['  /vim', 'x'], '问', '答')).toEqual(['  /vim', 'x', '', '> 问', '', '答']);
+    expect(appendRecoveredAnswer(['\\!ls'], '问', '答')).toEqual(['\\!ls', '', '> 问', '', '答']); // `\` 起手非命令——原样
+    expect(appendRecoveredAnswer([''], 'a\x1b[2Jb\x07c', '答')).toEqual(['> a [2Jb c', '', '答']); // C0 / ESC 剥成空格
+    const long = appendRecoveredAnswer([''], '问'.repeat(400), '答')[0] ?? '';
+    expect(long.endsWith('…')).toBe(true);
+    expect(Buffer.byteLength(long, 'utf8')).toBeLessThanOrEqual(512);
+    // M4：裸 `/` 与 `/ foo` 不是命令尝试（parseSlashCommandName 单源）——不误前置 `\`
+    expect(appendRecoveredAnswer(['/'], '问', '答')).toEqual(['/', '', '> 问', '', '答']);
+    expect(appendRecoveredAnswer(['/ foo'], '问', '答')).toEqual(['/ foo', '', '> 问', '', '答']);
+    // M3：带暂存图混合稿定位跳过前导 `[图片]` 占位行后的首个有效内容行并转义（保留前面占位行）
+    expect(appendRecoveredAnswer(['[图片]', '!ls'], '问', '答', true)).toEqual([
+      '[图片]',
+      '\\!ls',
+      '',
+      '> 问',
+      '',
+      '答',
+    ]);
+    expect(appendRecoveredAnswer(['[图片]', '/vim'], '问', '答', true)).toEqual([
+      '[图片]',
+      '\\/vim',
+      '',
+      '> 问',
+      '',
+      '答',
+    ]);
+    expect(appendRecoveredAnswer(['[图片]', '!ls'], '问', '答', false)).toEqual([
+      '[图片]',
+      '!ls',
+      '',
+      '> 问',
+      '',
+      '答',
+    ]);
+  });
+
+  it('M3/M4 端到端：带暂存图 `[图片]\\n!ls` 与 `[图片]\\n/vim` 中止回收后提交送模型不触发 shell/命令；裸 `/` 与 `/ foo` 回收不误加 `\\`', async () => {
+    const shells: string[] = [];
+    const runs: string[] = [];
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      localCommands: [{ name: 'vim', description: '探针', run: () => runs.push('vim') }],
+      runDirectShell: (command) => shells.push(command),
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images: images ?? [] }),
+    });
+    // ① `[图片]\n!ls` 回收后提交不进 shell 直达
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a!ls');
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n!ls');
+    const ac1 = new AbortController();
+    const p1 = backend.input('确认？', { signal: ac1.signal });
+    pump();
+    io.emitInput('半截1');
+    pump();
+    ac1.abort();
+    await p1;
+    expect(draftTextOf(backend)).toBe('[图片]\n\\!ls\n\n> 确认？\n\n半截1');
+    io.emitInput('\r');
+    pump();
+    expect(shells).toEqual([]);
+    expect(submissions[0]).toEqual({ text: '\\!ls\n\n> 确认？\n\n半截1', images: [refBlock(1)] });
+
+    // ② `[图片]\n/vim` 回收后提交不触发命令
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a/vim');
+    pump();
+    const ac2 = new AbortController();
+    const p2 = backend.input('确认？', { signal: ac2.signal });
+    pump();
+    io.emitInput('半截2');
+    pump();
+    ac2.abort();
+    await p2;
+    expect(draftTextOf(backend)).toBe('[图片]\n\\/vim\n\n> 确认？\n\n半截2');
+    io.emitInput('\r');
+    pump();
+    expect(runs).toEqual([]);
+    expect(submissions[1]).toEqual({ text: '\\/vim\n\n> 确认？\n\n半截2', images: [refBlock(2)] });
+
+    // ③ 裸 `/` 与 `/ foo` 回收不前置 `\`
+    io.emitInput('/');
+    pump();
+    const ac3 = new AbortController();
+    const p3 = backend.input('确认？', { signal: ac3.signal });
+    pump();
+    io.emitInput('半截3');
+    pump();
+    ac3.abort();
+    await p3;
+    expect(draftTextOf(backend)).toBe('/\n\n> 确认？\n\n半截3');
+    io.emitInput('\x03'); // 清稿
+    pump();
+    io.emitInput('/ foo');
+    pump();
+    const ac4 = new AbortController();
+    const p4 = backend.input('确认？', { signal: ac4.signal });
+    pump();
+    io.emitInput('半截4');
+    pump();
+    ac4.abort();
+    await p4;
+    expect(draftTextOf(backend)).toBe('/ foo\n\n> 确认？\n\n半截4');
   });
 });
 
@@ -6103,7 +6868,7 @@ describe('主屏空态引导（07 §4.1 空转写态注 2026-10-05——零块�
     expect(io.bytes).not.toContain('输入消息开始对话'); // 引导退场（块集非零门控）
     // 零滞留锁：引导 5 行 − 块 3 行 = 尾 2 行必须 EL 清（修前红：无引导账可清——
     // EL 数 0；实现后恰 2——多余 EL 即清账漂移，少即残屏）
-    expect(io.bytes.match(/\x1b\[K/g)?.length ?? 0).toBe(2);
+    expect(io.bytes.match(/\x1b\[K/g)?.length ?? 0).toBe(5); // B 段 3 行行尾 EL（writeLine 07 L206）+ D 段清引导尾 2 行 = 5
   });
 
   it('提交清稿的等回声抑制：非命令草稿提交后回声未落前不闪引导', () => {
@@ -9943,9 +10708,9 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '纯文本', images: [] }]); // 无占位 → 零附图 + 暂存清账
   });
 
-  it('ask 应答窗让位清暂存图账（56 轮闸 P2）：陈图不劫后续提交——再贴新图按新账随行（修前红：min 帽顶掉旧账反挂错图）', async () => {
+  it('ask 应答窗 × 暂存图账（56 轮闸 P2「陈图不劫后续提交」在 R37 新序下的形）：开窗不弃图——应答完稿与图复原、再贴新图两图随行；清稿后陈图不入后续提交（修前红：开窗 setText("") 清稿 + 清账——图 1 随稿销毁，提交只剩图 2）', async () => {
     const submissions: PasteSubmission[] = [];
-    let seq = 0; // 逐贴产异图（图 1 → 图 2——陈账/新账可分辨）
+    let seq = 0; // 逐贴产异图（图 1 → 图 2 → 图 3——账目可分辨）
     const { io, backend, pump } = makeInteractive({
       clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
       imageIntake: () => [refBlock((seq += 1))],
@@ -9954,17 +10719,32 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('\x16'); // ctrl+v → 图 1 暂存 + [图片] 占位入稿
     await flushMicrotasks();
     pump();
-    const p = backend.input('补充说明？'); // ask 应答窗开（setText 清稿——占位随之灭）
+    const before = draftTextOf(backend);
+    const p = backend.input('补充说明？'); // ask 应答窗开（R37：快照持稿与图——编辑器换稿为空）
     pump();
+    expect(draftTextOf(backend)).toBe('');
     io.emitInput('答\r'); // 应答提交（ask 早退支——不经 consumeStagedImages）
     pump();
     await expect(p).resolves.toBe('答');
-    io.emitInput('\x16'); // 再贴图 2（新账应唯一）
+    expect(draftTextOf(backend)).toBe(before); // 稿复原（占位随稿）
+    io.emitInput('\x16'); // 再贴图 2（图 1 在稿、图 2 新入——两占位两图）
     await flushMicrotasks();
     pump();
-    io.emitInput('\r'); // 主稿提交（空文本剥占位 + 暂存附图随行）
+    io.emitInput('\r'); // 主稿提交——两图随行（图 1 非「陈账」：它是复原稿的一部分）
     pump();
-    expect(submissions).toEqual([{ text: '', images: [refBlock(2)] }]); // 修前红位：陈账在前——min 帽顶掉旧账反挂图 1
+    expect(submissions).toEqual([{ text: '', images: [refBlock(1), refBlock(2)] }]);
+    // 陈图不劫的兑现形：清稿（ctrl+c）后图账同笔清——再贴图 3 提交只剩图 3
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x03'); // ctrl+c 清稿（图 3 占位随稿灭——账面同清）
+    pump();
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions[1]).toEqual({ text: '', images: [refBlock(4)] }); // 第 4 贴——陈图（第 3 贴）零残留
   });
 
   it('ctrl+c 清稿腿清暂存图账（57 轮件③修A——修前红：清稿不清账；R26 起清稿职能归 ctrl+c）：陈图不劫后续提交 + 清稿后手敲 `[图片]` 字面不被剥', async () => {
@@ -10403,6 +11183,35 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '[图片]\n/nosuchcmd', images: [] }]);
   });
 
+  it('暂存图归属律 × R37 应答窗合流：带图草稿回搜采编 `[图片]\\n旧史` 后直接开应答窗 → 答完恢复采编稿、不把已弃原稿的图带回提交', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, clock, pump } = makeInteractive({
+      history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x12'); // ctrl+r 开搜
+    clock.advance(1);
+    io.emitInput('旧'); // 命中 '[图片]\n旧史'
+    clock.advance(1);
+    pump();
+    io.emitInput('\r'); // Enter 采编（不发 change 帧——开窗拍快照前须由归属律先结清）
+    pump();
+    const asked = backend.input('请确认');
+    pump();
+    io.emitInput('好\r');
+    pump();
+    await expect(asked).resolves.toBe('好');
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '[图片]\n旧史', images: [] }]);
+  });
+
   it('暂存图归属律·浏览史目贴新图后现文恰等带图原稿（Wave 1 三轮冷读阻断 #1 修前红）：ctrl+v 与路径变体两路均只挂新图、原稿旧图随原稿弃', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'clip-yield-eq-'));
     try {
@@ -10526,6 +11335,47 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
       pump();
       expect(submissions).toEqual([{ text: '原稿', images: [refBlock(1)] }]); // 修前红位：{ text: '原稿\n[图片]', images: [] }
     }
+  });
+
+  it('Wave 2 二轮冷读 #4（修前红）：带图原稿 → ↑ 浏览史目 → ctrl+r 开回搜 → Esc 取消还原原稿 → undo 不退回从未采编的史目且原稿暂存图幸存', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, clock, pump } = makeInteractive({
+      history: { seed: ['未采编史目'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('原稿');
+    pump();
+    io.emitInput('\x16'); // ctrl+v 贴图 → '原稿\n[图片]'
+    await flushMicrotasks();
+    pump();
+    expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+    expect(stagedCountOf(backend)).toBe(1);
+    // ↑ 进历史浏览态（首视觉行先移上）
+    io.emitInput('\x01');
+    io.emitInput('\x1b[A');
+    io.emitInput('\x1b[A'); // ↑ 浏览 '未采编史目'
+    pump();
+    expect(draftTextOf(backend)).toBe('未采编史目');
+    // 浏览态开回搜 → Esc 取消还原带图原稿
+    io.emitInput('\x12'); // ctrl+r
+    clock.advance(1);
+    pump();
+    io.emitInput('\x1b'); // Esc
+    escapePump(clock);
+    pump();
+    expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+    expect(stagedCountOf(backend)).toBe(1);
+    // 紧跟 undo（alt+z）：修前 beginHistorySearch 把预览史目推入 undo 栈，此处会退回 '未采编史目' 并随占位差分弹掉原稿图
+    io.emitInput('\x1bz');
+    pump();
+    expect(draftTextOf(backend)).not.toBe('未采编史目');
+    expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+    expect(stagedCountOf(backend)).toBe(1);
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '原稿', images: [refBlock(1)] }]);
   });
 
   it('暂存图归属律·满帽原稿浏览字面相同史目贴新图（Wave 1 三轮冷读须修 #3 修前红）：不被原稿满帽误拒，旧 4 图随原稿弃、只挂新图 5', async () => {
@@ -11137,6 +11987,502 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('[图片]\r'); // 手敲占位词面（暂存空——不剥不入史变换）
     pump();
     expect(records).toEqual(['看这张', '[图片]']); // 恒等入册（手敲文本非占位代理——54D 零误伤律延伸到史面）
+  });
+});
+
+/* ================= 切焦草稿分账（R35——07 §4.1 L253 批注，Wave 2 会话泳道） ================= */
+
+describe('TuiBackend 切焦草稿分账（R35——07 §4.1 L253 批注：每会话各自保留草稿文本 / 光标位 / 暂存图）', () => {
+  /** 光标读取（断言面——draftTextOf 同形结构化穿透） */
+  const cursorOf = (backend: TuiBackend): { line: number; col: number } =>
+    (
+      backend as unknown as { editor: { model: { getCursor(): { line: number; col: number } } } }
+    ).editor.model.getCursor();
+  /** 暂存图账读取（结构化穿透——账面断言位） */
+  const stagedOf = (backend: TuiBackend): readonly unknown[] =>
+    (backend as unknown as { stagedImages: readonly unknown[] }).stagedImages;
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const refBlock = (n: number): ImageRefContent => ({
+    type: 'image-ref',
+    ref: `sha256:${String(n).repeat(64)}`,
+    mimeType: 'image/png',
+    bytes: PNG_BYTES.length,
+  });
+
+  it('A 有稿切到 B 再切回：A 文本与光标位复原、B 为空稿（修前红：编辑器单例——A 稿被原样带到 B、切回时光标随 setText 归尾）', () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('hello world');
+    pump();
+    expect(cursorOf(backend)).toEqual({ line: 0, col: 11 });
+    io.emitInput('\x1b[D'); // ← 光标左移一格（col 11 → 10）
+    pump();
+    expect(cursorOf(backend)).toEqual({ line: 0, col: 10 });
+    backend.onRepaint('s2', [], null); // 切焦权威信号——切到 B
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // 修前红锚：B 内稿 = 'hello world'（A 稿串台）
+    backend.onRepaint('s1', [], null); // 切回 A
+    pump();
+    expect(draftTextOf(backend)).toBe('hello world');
+    expect(cursorOf(backend)).toEqual({ line: 0, col: 10 }); // 光标位复原（非归尾 11）
+  });
+
+  it('B 内 undo 不得召回 A 的稿（修前红：换稿 setText 推 undo——B 内 undo 召回 A 稿、enter 即误发 B）', () => {
+    const { io, backend, calls, pump } = makeInteractive();
+    io.emitInput('给 A 的半成品');
+    pump();
+    backend.onRepaint('s2', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // 修前红锚①：B 内稿 = A 稿串台
+    io.emitInput('B 自己的字'); // B 内新编辑步（undo 栈顶 = B 的空稿）
+    pump();
+    io.emitInput('\x1bz'); // alt+z undo——只回 B 的空稿
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // 修前红锚②：若 A 稿在 undo 链上即被召回
+    io.emitInput('\x1bz'); // 再 undo——B 链已尽，仍不得越过会话界召回到 A 稿
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\r');
+    pump();
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('A（稿带暂存图）→ B → A：文本 + 暂存图复原、提交图随行；B 内 undo 不召回 A 的图（修前红：换稿 setText 被判「可逆清稿帧」——A 图入单槽账清、切回读空账——图静默丢失）', async () => {
+    const submissions: Array<{ text: string; images: readonly ImageRefContent[] | undefined }> = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('看这张');
+    io.emitInput('\x16'); // ctrl+v 贴图（光标后劈行独占）
+    await flushMicrotasks();
+    pump();
+    const before = draftTextOf(backend);
+    expect(before).toContain('[图片]');
+    expect(stagedOf(backend)).toHaveLength(1);
+    backend.onRepaint('s2', [], null); // → B
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    expect(stagedOf(backend)).toHaveLength(0); // B 的账空
+    io.emitInput('\x1bz'); // B 内 undo——不得召回 A 的稿/图
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    expect(stagedOf(backend)).toHaveLength(0);
+    backend.onRepaint('s1', [], null); // → A
+    pump();
+    expect(draftTextOf(backend)).toBe(before); // 文本复原
+    expect(stagedOf(backend)).toEqual([refBlock(1)]); // 修前红锚：修前切回账空（图入槽后被弃）
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]); // 与原稿直接提交同义
+  });
+
+  it('A 内 ctrl+c 清稿 → undo 仍复原 A 的图（切焦往返后同律——Wave 1a 清稿单槽锁在分账下维持）', async () => {
+    const submissions: Array<{ text: string; images: readonly ImageRefContent[] | undefined }> = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('看这张');
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    backend.onRepaint('s2', [], null);
+    backend.onRepaint('s1', [], null); // 往返
+    pump();
+    io.emitInput('\x03'); // ctrl+c 清稿
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bz'); // undo
+    pump();
+    expect(draftTextOf(backend)).toContain('[图片]');
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]);
+  });
+
+  it('清稿动作同步清账：A 有稿 → ctrl+c 清稿 → 切走 → 切回 = 空稿（不 resurrect 已清草稿）', () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('将清');
+    pump();
+    io.emitInput('\x03');
+    pump();
+    backend.onRepaint('s2', [], null);
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+  });
+
+  it('/new 形切焦（新会话首拉 repaint）：新会话空稿；切回旧会话草稿复原（旧会话不动——/sessions 可切回）', () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('旧会话草稿');
+    pump();
+    backend.onRepaint('s-new', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe('旧会话草稿');
+  });
+
+  it('会话删除同步清账：/sessions d 键删除回执 deleted → 该会话账条目随删 + 墓碑（其后切焦不为其存账）', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('待删会话的稿');
+    pump();
+    backend.onRepaint('s2', [], null); // s1 稿入账
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    const deleted: string[] = [];
+    expect(
+      backend.openSessions(
+        [{ id: 's1', updatedAt: 1, active: false }],
+        () => undefined,
+        undefined,
+        async (id) => {
+          deleted.push(id);
+          return { status: 'deleted' as const };
+        },
+      ),
+    ).toBe(true);
+    io.emitInput('\x18'); // ctrl+x（C0 0x18）——光标行进删除确认视图（R10 删除键迁 ctrl 系）
+    io.emitInput('\r'); // 确认删除
+    pump();
+    await flushMicrotasks();
+    expect(deleted).toEqual(['s1']);
+    backend.onRepaint('s1', [], null); // 修前红锚：账未清即 resurrect '待删会话的稿'
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+  });
+
+  it('应答窗草稿不属此车道：inputAsk 在场时切焦不动稿（R37 应答窗快照独立）', async () => {
+    const { io, backend, pump } = makeInteractive();
+    const p = backend.input('补充说明？');
+    pump();
+    io.emitInput('备注稿');
+    pump();
+    expect(draftTextOf(backend)).toBe('备注稿');
+    backend.onRepaint('s2', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe('备注稿'); // 应答车窗内切焦——草稿车道一票让位
+    io.emitInput('\r'); // 收窗（应答提交）
+    pump();
+    await expect(p).resolves.toBe('备注稿');
+  });
+
+  it('B2 R35×R37 探针 1：s1 开 inputAsk 期间切焦 s2 后答完（及 abort 回收半截），s2 保 s2 带图原稿、切回 s1 保 s1 带图原稿', async () => {
+    const submissions: Array<{ sessionId: string; text: string; images: readonly ImageRefContent[] | undefined }> = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (sessionId, text, _opts, images) => submissions.push({ sessionId, text, images }),
+    });
+    // s1 备带图草稿（图 1）
+    io.emitInput('s1草稿');
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    const s1Draft = draftTextOf(backend);
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+
+    // 切到 s2 备带图草稿（图 2）
+    backend.onRepaint('s2', [], null);
+    pump();
+    io.emitInput('s2草稿');
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    const s2Draft = draftTextOf(backend);
+    expect(stagedOf(backend)).toEqual([refBlock(2)]);
+
+    // 切回 s1 → s1 开 inputAsk → 应答期切焦 s2 → 答完
+    backend.onRepaint('s1', [], null);
+    pump();
+    const p1 = backend.input('请答1');
+    pump();
+    backend.onRepaint('s2', [], null);
+    pump();
+    io.emitInput('回答1\r');
+    pump();
+    await expect(p1).resolves.toBe('回答1');
+    // s2 仍保留 s2 草稿与图 2（不被 s1 覆毁）
+    expect(draftTextOf(backend)).toBe(s2Draft);
+    expect(stagedOf(backend)).toEqual([refBlock(2)]);
+
+    // 切回 s1 → s1 仍保留 s1 草稿与图 1
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe(s1Draft);
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+
+    // 变体：s1 开 inputAsk 后切焦 s2 并 abort 回收半截 → 回收段归 s1、s2 原稿不动
+    const ac = new AbortController();
+    const p2 = backend.input('请答2', { signal: ac.signal });
+    pump();
+    io.emitInput('半截回复');
+    pump();
+    backend.onRepaint('s2', [], null);
+    pump();
+    ac.abort();
+    await expect(p2).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe(s2Draft);
+    expect(stagedOf(backend)).toEqual([refBlock(2)]);
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe(`${s1Draft}\n\n> 请答2\n\n半截回复`);
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+    io.emitInput('\r');
+    pump();
+    expect(submissions[0]).toEqual({
+      sessionId: 's1',
+      text: 's1草稿\n\n> 请答2\n\n半截回复',
+      images: [refBlock(1)],
+    });
+  });
+
+  it('B3 探针 2C：带图草稿 → ↑ 浏览史目 → ctrl+r 开回搜 → 切焦往返 / 开应答窗再答完，恢复真实带图草稿且不变量 stagedImages.length <= markerCount 恒成立', async () => {
+    const submissions: Array<{ text: string; images: readonly ImageRefContent[] | undefined }> = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['旧史目一', '旧史目二'], onRecord: () => undefined },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('真实带图稿');
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    const realDraft = draftTextOf(backend);
+    expect(realDraft).toContain('[图片]');
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+
+    // 移光标到首行首（0, 0）→ ↑ 进历史浏览态 → ctrl+r 开回搜
+    io.emitInput('\x1b[A'); // ↑ 移至首行
+    io.emitInput('\x01'); // ctrl+a 移至行首
+    io.emitInput('\x1b[A'); // ↑ 进入历史浏览（稿面现为史目）
+    io.emitInput('\x12'); // ctrl+r 开回搜
+    pump();
+
+    // 路径①：切焦 s2 再切回 s1 → 恢复真实带图草稿与图 1
+    backend.onRepaint('s2', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    expect(stagedOf(backend)).toEqual([]);
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(draftTextOf(backend)).toBe(realDraft);
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+    const markerCountAfterSwitch = draftTextOf(backend)
+      .split('\n')
+      .filter((line) => line.trim() === '[图片]').length;
+    expect(stagedOf(backend).length).toBeLessThanOrEqual(markerCountAfterSwitch);
+
+    // 路径②：同场景再次 ↑ 浏览 → ctrl+r 回搜 → 开 inputAsk → 答完 → 恢复真实带图草稿与图 1
+    io.emitInput('\x1b[A');
+    io.emitInput('\x01');
+    io.emitInput('\x1b[A');
+    io.emitInput('\x12');
+    pump();
+    const asked = backend.input('补充？');
+    pump();
+    io.emitInput('好了\r');
+    pump();
+    await expect(asked).resolves.toBe('好了');
+    expect(draftTextOf(backend)).toBe(realDraft);
+    expect(stagedOf(backend)).toEqual([refBlock(1)]);
+    const markerCountAfterAsk = draftTextOf(backend)
+      .split('\n')
+      .filter((line) => line.trim() === '[图片]').length;
+    expect(stagedOf(backend).length).toBeLessThanOrEqual(markerCountAfterAsk);
+
+    // 提交验证：与真实带图稿直提同义
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '真实带图稿', images: [refBlock(1)] }]);
+  });
+});
+
+/* ================= esc esc 回溯（R10——07 §4.1 L245 翻档注；codex app_backtrack.rs） ================= */
+
+describe('TuiBackend esc esc 回溯（R10——07 §4.1 L245 翻档注：闲态空稿首 Esc prime + 二击开 /history 进 fork 选择态）', () => {
+  const ESC = '\x1b';
+  /** 两问史（seq 在场——fork 锚判据） */
+  const HISTORY: AgentMessage[] = [
+    { role: 'user', content: '第一问', timestamp: 1, seq: 3 } as unknown as AgentMessage,
+    { role: 'assistant', content: [{ type: 'text', text: '第一答' }], timestamp: 2 } as unknown as AgentMessage,
+    { role: 'user', content: '第二问', timestamp: 3, seq: 7 } as unknown as AgentMessage,
+  ];
+
+  /**
+   * rig：dispatchCommand 捕获 + 在 dispatch 内模拟核侧 /history handler（拉投影 → 扇出 openHistory 携
+   * fork 回调）；footer 在场（教学位提示承载面）。esc() = 发裸 ESC 并推过 lone-ESC 判定窗
+   * （escapeWindowMs + 1——键事件才到达）。
+   */
+  function backtrackRig(options: { historyRegistered?: boolean } = {}) {
+    const dispatched: string[] = [];
+    let backend!: TuiBackend;
+    const rig = makeInteractive({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      lookupCommand: (name) =>
+        name === 'history' && options.historyRegistered !== false
+          ? { name, handler: () => undefined, aliases: [], hidden: false }
+          : undefined,
+      dispatchCommand: async (input) => {
+        dispatched.push(input);
+        // 核侧扇出（fork 回调在场——/history 焦点路；回执形按契约 Promise）
+        backend.openHistory(SESSION, HISTORY, async () => ({ status: 'failed' as const }));
+        return true;
+      },
+    });
+    backend = rig.backend;
+    const esc = (): void => {
+      rig.io.emitInput(ESC);
+      rig.clock.advance(31);
+    };
+    return { ...rig, dispatched, esc };
+  }
+
+  it('闲态空稿首 Esc 置 prime：footer 教学位换「再按 esc 编辑上一条消息」；二击 = 派发 /history 且副屏开（修前红：闲态 Esc 零动作——无提示无派发）', () => {
+    const { io, backend, dispatched, esc } = backtrackRig();
+    esc();
+    expect(stripAnsi(io.bytes)).toContain('再按 esc 编辑上一条消息'); // 教学位提示
+    expect(dispatched).toEqual([]); // 首击只 prime
+    esc();
+    expect(dispatched).toEqual(['/history']); // 二击派发
+    expect(backend.lifecycle).toBe('suspended'); // 副屏开（主屏出屏）
+  });
+
+  it('二击后开屏即 fork 选择态：最近用户消息高亮 + 提示「enter 确认回溯」（openHistory 携 initialForkSelect——无需按 e）', async () => {
+    const { io, esc } = backtrackRig();
+    esc();
+    esc();
+    await Promise.resolve(); // dispatch 异步链
+    await Promise.resolve();
+    const text = stripAnsi(io.bytes);
+    expect(text).toContain('enter 确认回溯'); // 选择态提示换装
+    expect(text).not.toContain('e 回溯'); // 非常态键面
+    expect(text).toContain('第二问'); // 最近提问在屏
+  });
+
+  it('草稿非空不 prime（Esc 归编辑器——codex app_backtrack.rs:143-154 composer 非空不 prime）；忙态 Esc = 打断非 prime；/history 不在册不 prime 不虚报', () => {
+    const draft = backtrackRig();
+    draft.io.emitInput('有稿');
+    draft.clock.advance(1);
+    draft.io.bytes = '';
+    draft.esc();
+    expect(stripAnsi(draft.io.bytes)).not.toContain('再按 esc');
+    draft.esc();
+    expect(draft.dispatched).toEqual([]);
+    // 忙态：Esc = 打断（不 prime）
+    const busy = backtrackRig();
+    busy.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    busy.esc();
+    expect(busy.calls.interrupted).toEqual(['s1']);
+    expect(busy.dispatched).toEqual([]);
+    // /history 不在册（lookupCommand 回 undefined）：prime 不成立——不虚报提示
+    const noHistory = backtrackRig({ historyRegistered: false });
+    noHistory.esc();
+    expect(stripAnsi(noHistory.io.bytes)).not.toContain('再按 esc');
+  });
+
+  it('prime 无时限（codex primed 布尔形）；其他键 / 稿件变更解除 prime——解除后再 Esc = 新 prime 非派发', () => {
+    const { io, dispatched, esc, clock } = backtrackRig();
+    esc();
+    clock.advance(5_000); // 无时限——久置仍在 prime 态
+    io.bytes = '';
+    esc();
+    expect(dispatched).toEqual(['/history']); // 久置后二击仍派发
+    // 其他键解除：prime 后按非 Esc 键 → 再 Esc = 新 prime（不派发）
+    const other = backtrackRig();
+    other.esc();
+    other.io.emitInput('\x1b[A'); // ↑（非 Esc）解除
+    other.clock.advance(1);
+    other.io.bytes = '';
+    other.esc();
+    expect(other.dispatched).toEqual([]); // 新 prime 非派发
+    expect(stripAnsi(other.io.bytes)).toContain('再按 esc'); // 上击为新 prime（提示在场）
+    // 稿件变更解除：prime 后输入首字素 → 提示退场；清稿后 Esc = 新 prime
+    const typed = backtrackRig();
+    typed.esc();
+    typed.io.bytes = ''; // 清 prime 帧字节——只看输入后的帧
+    typed.io.emitInput('字');
+    typed.clock.advance(1);
+    expect(stripAnsi(typed.io.bytes)).not.toContain('再按 esc'); // 提示随稿件变更退场
+    typed.io.emitInput('\x7f'); // 退格清稿
+    typed.clock.advance(1);
+    typed.io.bytes = '';
+    typed.esc();
+    expect(typed.dispatched).toEqual([]); // 新 prime 非派发
+  });
+
+  it('M9 prime 解除完备性：经 agent_start→agent_end / inputAsk abort / openAskLayer abort 后单按 Esc 不跳 /history', async () => {
+    // ① agent_start → agent_end
+    const runRig = backtrackRig();
+    runRig.esc(); // prime
+    runRig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    runRig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'completed' } }, true);
+    runRig.esc(); // 应重 prime 而非直接跳 /history
+    expect(runRig.dispatched).toEqual([]);
+
+    // ② inputAsk 打开后 abort
+    const askRig = backtrackRig();
+    askRig.esc(); // prime
+    const ac1 = new AbortController();
+    const p1 = askRig.backend.input('问题？', { signal: ac1.signal });
+    askRig.clock.advance(1);
+    ac1.abort();
+    await p1;
+    askRig.esc(); // 应重 prime 而非直接跳 /history
+    expect(askRig.dispatched).toEqual([]);
+
+    // ③ openAskLayer（confirm）打开后 abort
+    const layerRig = backtrackRig();
+    layerRig.esc(); // prime
+    const ac2 = new AbortController();
+    const p2 = layerRig.backend.confirm('确认？', { signal: ac2.signal });
+    layerRig.clock.advance(1);
+    ac2.abort();
+    await p2;
+    layerRig.esc(); // 应重 prime 而非直接跳 /history
+    expect(layerRig.dispatched).toEqual([]);
+  });
+
+  it('M9 forkSelectOnNextHistory 复位：dispatchCommand("/history") 返 false 未开回看器时，后续正常 /history 不误进 fork 选择态', async () => {
+    let allowOpen = false;
+    let backend!: TuiBackend;
+    const rig = makeInteractive({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      lookupCommand: (name) => (name === 'history' ? { name, handler: () => undefined } : undefined),
+      dispatchCommand: async () => {
+        if (!allowOpen) return false;
+        backend.openHistory(SESSION, HISTORY, async () => ({ status: 'failed' as const }));
+        return true;
+      },
+    });
+    backend = rig.backend;
+    const esc = (): void => {
+      rig.io.emitInput(ESC);
+      rig.clock.advance(31);
+    };
+    esc();
+    esc(); // 派发 /history，但返 false 未开屏
+    await Promise.resolve();
+    await Promise.resolve();
+    // 随后正常打开 /history（非 esc esc）
+    allowOpen = true;
+    rig.io.bytes = '';
+    backend.openHistory(SESSION, HISTORY, async () => ({ status: 'failed' as const }));
+    rig.clock.advance(1); // 泵一帧（回看器首帧落屏）
+    const text = stripAnsi(rig.io.bytes);
+    expect(text).toContain('第一问'); // 回看器已开屏（断言面在场）
+    expect(text).not.toContain('enter 确认回溯');
+    expect(text).toContain('e 回溯');
   });
 });
 

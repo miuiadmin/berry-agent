@@ -31,17 +31,47 @@
  *   参数位铸造形 replacement 惯携尾空格，精确比对被差一击穿即吞提交键）、
  *   tab 恒应用（例外——R25 ① Tab 分职：选中项携 dispatchOnTab 位〔/skills〕
  *   时 Tab 不补全、代换成命令全文后即刻派发——onTabDispatch 回调宿主提交路）；
+ *   **命令弹层 Enter = 补全并执行**（R38——2026-12-02 TUI 对标 Codex 批，07
+ *   §4.1 L211 键面定形批注；对标 codex tui/src/bottom_pane/chat_composer/
+ *   slash_input.rs:382-428 选中项即派发、scroll_state.rs:75-80 缺省选中首行）：
+ *   结果路由为 command（命令名段）且有选中项时，enter 整 token 代换后回调
+ *   onEnterDispatch——派发本体归宿主（backend 接线 editor.submit——提交帽 →
+ *   blockedSubmission〔R06 未识别 / R27 任务门 / R36 只读闸〕→ 本地命令拦截 →
+ *   dispatchCommand 与手敲命令同一条路由，三道门自动继承、弹层侧不另写门；
+ *   被拒即草稿保留）。全量输入穿透律自此成为其特例（token 已是全文时 enter
+ *   本就穿透执行）。Tab 维持只补全；参数 / 提及路 Enter 仍只应用（参数 Enter
+ *   误提交防）。柄缺席 = 退化为应用补全（功能关）。
+ * - **应用后记已关闭令牌身份**（R38——07 §4.1 L211 补全弹层条批注；对标 codex
+ *   chat_composer.rs:2615-2650 dismiss_completed_prefixed_token）：applySelection
+ *   代换前按「代换后行 + 光标落点」现算新 token 身份入 dismissed——代换触发的
+ *   重查（同 token）续关不重开（修前：应用即隐后 onChange 重查立即重开显示
+ *   自身——高频闪回），用户续打扩展 query（token 变更）即断链重开。三路由同律
+ *   （命令路被门拒后草稿保留时亦不重开；提交清稿的 null 交付即清忆）。
+ * - **提及路插入尾补分隔符**（R38 同批注；对标 codex chat_composer.rs:2578-2609
+ *   advance_past_completion_separator）：mention 路代换时 replacement 未携尾空白
+ *   且光标后（token 终点后的字符）非空白 → 尾补一个空格（光标落空格后——下一
+ *   键入是新 token）；光标后已有空白分隔符则不补；replacement 自带尾空白视为
+ *   已携分隔符。command / argument 路不辖（命令名级与参数级 replacement 铸造
+ *   时自带尾空格——Wave 1a 冷读清偿）。**保留 `@路径` 前缀 = 有意分歧**
+ *   （berry 模型侧无 codex 式提及预处理，`@` 是给模型的显式文件意图信号——架构
+ *   硬约束；codex 代换为裸路径、含空白加引号）。
  * - 陈旧窗守卫（R6 批 10j）：20ms 防抖窗内弹层可持上轮 result（输入已变更、
  *   新查未发），enter/tab 应用陈旧 replaceStart/End 会劈坏文本——应用前对拍
  *   光标 token 现区间，陈旧即收层穿透；
  * - 应用 = 整 token 代换（模型 replaceToken 原语——replacement 含触发前缀
- *   与引号形）。
+ *   与引号形）；
+ * - 类别呈现（R38——统一提及弹层三类来源：条目 kind 位在场 → 行尾右对齐类别
+ *   标签〔文件 / 目录 / 技能 / 插件——对标 codex mentions_v2/candidate.rs:22-48
+ *   MentionType 标签列〕，选中行标签走次级段样式、未选中 dim；次级说明位
+ *   secondary〔父目录 / 描述〕与 detail 同列（desc 列对齐制不变——在场优先），
+ *   右界同时受 70% 帽与标签列约束（标签前 … 收口）。弹出位（编辑器上方）归
+ *   R29 回迁批，本件不动位置。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region, Renderable } from '../../engine/index.js';
 import { ellipsize, splitGraphemes, stringWidth } from '../../engine/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import type { EditorModel } from '../editor/editor-model.js';
-import type { AutocompleteResult } from './provider.js';
+import type { AutocompleteItemKind, AutocompleteResult } from './provider.js';
 import { subsequenceMatchRanges } from './fuzzy.js';
 import { tokenAtCursor } from './token.js';
 import { activeRowStyleOf, activeSecondaryStyleOf, CURSOR_MARK, paintSelectionRow } from '../panels/panel-chrome.js';
@@ -66,6 +96,20 @@ const DETAIL_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true });
 
 /** 命中字符样式（挖掘 29 轮批 C 件 a——未选中行 per-char bold，不着色：选中行整行填充档） */
 const HIT_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
+
+/**
+ * 类别标签文案（R38——统一提及弹层按类别呈现；四类皆 2 个 CJK 字 = 4 显示列，
+ * 标签列宽恒定右对齐）。缺席 kind 位 = 无标签（命令族条目）。
+ */
+const KIND_LABELS: Readonly<Record<AutocompleteItemKind, string>> = Object.freeze({
+  file: '文件',
+  dir: '目录',
+  skill: '技能',
+  plugin: '插件',
+});
+
+/** 类别标签列宽（显示列——四类等宽，单源） */
+const KIND_TAG_WIDTH = 4;
 
 /** 弹层件：结果落位面 + 模型代换原语调用（provider 归 backend 调度器持有） */
 export class AutocompletePopup implements Renderable {
@@ -108,6 +152,16 @@ export class AutocompletePopup implements Renderable {
    * 回调；缺席 = 退化为普通应用补全（柄缺席 = 功能关）。
    */
   onTabDispatch?: () => void;
+  /**
+   * 命令弹层 Enter 即派发回调（R38——07 §4.1 L211 键面定形批注「命令弹层有选中
+   * 项时 Enter = 补全并执行」；对标 codex slash_input.rs:382-428）：结果路由为
+   * command 且有选中项时，弹层先整 token 代换并收层，再回调——派发本体（提交
+   * 路）归宿主（backend 接线 editor.submit——与手敲命令同一条路由：提交帽 →
+   * blockedSubmission〔R06 / R27 / R36〕→ 本地命令拦截 → dispatchCommand；被拒
+   * 即草稿保留，弹层侧不另写门逻辑）。全量输入穿透（token 已是全文）不走本柄
+   * ——enter 穿透回编辑器提交。缺席 = 退化为应用补全（柄缺席 = 功能关）。
+   */
+  onEnterDispatch?: () => void;
 
   constructor(model: EditorModel) {
     this.model = model;
@@ -190,25 +244,47 @@ export class AutocompletePopup implements Renderable {
     // desc 起列（全集基准——滚动不挪列）：缩进 2 + max(label 显示宽) + 间隔 2
     const descCol = ROW_INDENT.length + Math.max(...items.map((item) => stringWidth(item.label))) + ROW_INDENT.length;
     // desc 段右界帽 ≤ 区域宽 70%——起列已越帽的极长 label 形 desc 诚实不显
-    const descAvail = Math.floor(region.width * DESC_RIGHT_RATIO) - descCol;
+    const descCap = Math.floor(region.width * DESC_RIGHT_RATIO);
+    const descAvail = descCap - descCol;
     const end = Math.min(items.length, this.windowStart + MAX_VISIBLE_ITEMS);
+    // 类别标签列（R38）：区域容得下标签才显（极窄窗诚实不显）；label 段让出标签列
+    // + 1 间隔（长 label … 收口不与标签相撞）
+    const tagFits = region.width > KIND_TAG_WIDTH + 1;
     for (let i = this.windowStart; i < end; i++) {
       const row = region.row + (i - this.windowStart);
       const item = items[i]!;
       const active = i === this.activeIndex;
+      const kind = item.kind;
+      const hasTag = kind !== undefined && tagFits;
+      const labelWidth = hasTag ? region.width - KIND_TAG_WIDTH - 1 : region.width;
       if (active) {
         // 选中行：先整行铺选中底（区域宽到右缘——截断行尾段亦补齐），再写
         // `› ` 沟槽 + label 段（label 帽 = 行宽 … 收口）；desc 段另走次级段样式
         paintSelectionRow(buffer, row, region.col, region.width, this.activeStyle);
         const full = `${ACTIVE_PREFIX}${item.label}`;
-        buffer.writeText(row, region.col, ellipsize(full, region.width), this.activeStyle);
+        buffer.writeText(row, region.col, ellipsize(full, labelWidth), this.activeStyle);
       } else {
         const full = `${ROW_INDENT}${item.label}`;
-        this.writeLabelWithHits(buffer, row, region.col, item.label, full, region.width);
+        this.writeLabelWithHits(buffer, row, region.col, item.label, full, labelWidth);
       }
-      if (descAvail > 0 && item.detail !== undefined && item.detail !== '') {
-        const detail = ellipsize(item.detail, descAvail);
-        buffer.writeText(row, region.col + descCol, detail, active ? this.activeSecondaryStyle : DETAIL_STYLE);
+      // 类别标签（R38）：行尾右对齐——选中行次级段样式、未选中 dim
+      if (kind !== undefined && hasTag) {
+        buffer.writeText(
+          row,
+          region.col + region.width - KIND_TAG_WIDTH,
+          KIND_LABELS[kind],
+          active ? this.activeSecondaryStyle : DETAIL_STYLE,
+        );
+      }
+      // 次级说明位（R38——secondary 在场优先于 detail；命令族条目仍走 detail）：
+      // 右界同时受 70% 帽与标签列（前留 1 间隔）约束，越界 … 收口
+      const secondary = item.secondary ?? item.detail;
+      if (secondary !== undefined && secondary !== '') {
+        const avail = Math.min(descAvail, region.width - descCol - (hasTag ? KIND_TAG_WIDTH + 1 : 0));
+        if (avail > 0) {
+          const detail = ellipsize(secondary, avail);
+          buffer.writeText(row, region.col + descCol, detail, active ? this.activeSecondaryStyle : DETAIL_STYLE);
+        }
       }
     }
   }
@@ -322,6 +398,15 @@ export class AutocompletePopup implements Renderable {
         this.onTabDispatch?.();
         return true;
       }
+      // 命令弹层 Enter = 补全并执行（R38）：命令名路且有选中项——整 token 代换并收层
+      // 后回调宿主提交路（editor.submit 同路：三道门自动继承、被拒草稿保留）。
+      // 全量输入穿透已在前位放行（token 已是全文 → enter 穿透回编辑器提交）；
+      // 参数 / 提及路不入本支（Enter 仍只应用——参数 Enter 误提交防）
+      if (event.key === 'enter' && this.result?.route === 'command') {
+        this.applySelection();
+        this.onEnterDispatch?.();
+        return true;
+      }
       this.applySelection();
       return true;
     }
@@ -354,14 +439,48 @@ export class AutocompletePopup implements Renderable {
     }
   }
 
-  /** 应用选中项：整 token 代换（模型原语——光标落代换尾） */
+  /**
+   * 应用选中项：整 token 代换（模型原语——光标落代换尾）。R38 两随动：
+   * - 提及路插入尾补分隔符（见 separatorAwareReplacement）；
+   * - 代换前按「代换后行 + 光标落点」现算新 token 身份入 dismissed（记忆门先于
+   *   代换——同步快路调度器在 replaceToken 的 onChange 内即重查交付，事后记录
+   *   拦不住那次重开）。
+   */
   private applySelection(): void {
     const result = this.result;
     if (result === null || result.items.length === 0) return;
     const item = result.items[this.activeIndex]!;
-    this.result = null; // 应用即隐（先隐后代换——代换的 notify 可能再触发 refresh 重开，属新轮）
+    this.result = null; // 应用即隐（先隐后代换——代换的 notify 可能再触发 refresh，属新轮）
     const cursor = this.model.getCursor();
-    this.model.replaceToken(cursor.line, result.replaceStart, result.replaceEnd, item.replacement);
+    const line = this.model.getLines()[cursor.line] ?? '';
+    const replacement = this.separatorAwareReplacement(result, item, line);
+    // 新 token 身份（代换后行 = 前 + replacement + 后；光标落 replacement 尾）：
+    // 光标落空白段（尾补分隔符 / 自带尾空白）即无 token → 不记（后续 null 交付
+    // 本就无重开）；否则记 {line, start, text}——与 escape 粘滞同一记忆槽同一判据
+    const token = tokenAtCursor(
+      line.slice(0, result.replaceStart) + replacement + line.slice(result.replaceEnd),
+      result.replaceStart + replacement.length,
+    );
+    this.dismissed = token === null ? null : { line: cursor.line, start: token.start, text: token.text };
+    this.model.replaceToken(cursor.line, result.replaceStart, result.replaceEnd, replacement);
+  }
+
+  /**
+   * 提及路分隔符律（R38——对标 codex advance_past_completion_separator）：
+   * mention 路 replacement 未携尾空白（空格 / 制表）且 token 终点后的字符非空白
+   * （行尾无字符亦算）→ 尾补一个空格；光标后已有空白分隔符则不补。command /
+   * argument 路原样（命令名级与参数级 replacement 铸造时自带尾空格）。
+   */
+  private separatorAwareReplacement(
+    result: AutocompleteResult,
+    item: { readonly replacement: string },
+    line: string,
+  ): string {
+    if (result.route !== 'mention') return item.replacement;
+    if (/[ \t]$/.test(item.replacement)) return item.replacement; // 已携分隔符
+    const next = line[result.replaceEnd];
+    if (next !== undefined && /\s/.test(next)) return item.replacement; // 光标后已有空白分隔符
+    return `${item.replacement} `;
   }
 
   /**
