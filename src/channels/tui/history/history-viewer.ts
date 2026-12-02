@@ -587,7 +587,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
         }
       }
       // enter 族含 alt 修饰（挖掘 26 轮 [3]）+ 册驱动确认键（挖掘 27 轮 [5]/[6]）：
-      // 字面 Enter 族（!ctrl/!meta——alt/shift 组合全兼容，alt+enter 候跑习惯键
+      // 字面 Enter 族（!ctrl/!meta——alt/shift 组合全兼容，alt+enter〔R25 起换行键〕习惯键
       // 与 shift 定向既有锁）或册内 submit/queue-followup 命中（改键面习惯提交键
       // ——修前字面拦截对改键盲视，穿透命中 handleSubmit 全清取文静默丢查询）
       // 同语义归并跳匹配

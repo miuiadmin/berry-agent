@@ -631,3 +631,72 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
     expect(popup.visible).toBe(false); // 空态层同律续关（被拒的是该 token 的补全——空非空无关）
   });
 });
+
+describe('AutocompletePopup Tab 即派发例外（R25 ①——命令弹层选中项 dispatchOnTab 位：Tab 不补全、直接派发）', () => {
+  it('选中项携 dispatchOnTab：Tab 先整 token 代换、再回调 onTabDispatch 恰一次（派发本体归宿主）；弹层同拍收层', () => {
+    const model = new EditorModel();
+    model.setText('/sk'); // 光标落尾——token 区间 [0,3) 新鲜
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onTabDispatch = () => dispatched.push(model.getText().length); // 回调时读稿——证代换先于派发
+    popup.applyResult({
+      items: [{ label: '/skills', replacement: '/skills', dispatchOnTab: true }],
+      query: 'sk',
+      replaceStart: 0,
+      replaceEnd: 3,
+    });
+    expect(popup.handleEvent(key('tab'))).toBe(true);
+    expect(model.getText()).toBe('/skills'); // 代换成命令全文（codex slash_input.rs:289-308 选中项即派发形——不补尾空格）
+    expect(dispatched).toEqual(['/skills'.length]); // 修前红锚：tab 恒应用补全、无派发回调
+    expect(popup.visible).toBe(false);
+  });
+
+  it('未携位条目 Tab 恒应用补全、零派发回调（其余命令键面零扰动）', () => {
+    const model = new EditorModel();
+    model.setText('/he');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onTabDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: '/help', replacement: '/help ' }],
+      query: 'he',
+      replaceStart: 0,
+      replaceEnd: 3,
+    });
+    expect(popup.handleEvent(key('tab'))).toBe(true);
+    expect(model.getText()).toBe('/help ');
+    expect(dispatched).toEqual([]);
+  });
+
+  it('enter 路不受 dispatchOnTab 位影响（仍是应用补全——派发例外只辖 Tab）', () => {
+    const model = new EditorModel();
+    model.setText('/sk');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onTabDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: '/skills', replacement: '/skills', dispatchOnTab: true }],
+      query: 'sk',
+      replaceStart: 0,
+      replaceEnd: 3,
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/skills');
+    expect(dispatched).toEqual([]);
+  });
+
+  it('onTabDispatch 缺席（裸件）：携位条目 Tab 退化为普通应用（派发柄缺席 = 功能关，零炸）', () => {
+    const model = new EditorModel();
+    model.setText('/sk');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [{ label: '/skills', replacement: '/skills', dispatchOnTab: true }],
+      query: 'sk',
+      replaceStart: 0,
+      replaceEnd: 3,
+    });
+    expect(popup.handleEvent(key('tab'))).toBe(true);
+    expect(model.getText()).toBe('/skills');
+    expect(popup.visible).toBe(false);
+  });
+});

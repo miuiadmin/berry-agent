@@ -253,7 +253,7 @@ export interface TuiBackendOptions {
   readonly sessionId?: string;
   /**
    * 装配向接线柄（07 §4.3 两柄）：提交（非命令形文本——驱动 conversation）。
-   * 第三参候跑标记（挂账解挂批 2026-09-15——alt+enter 提交形）：随
+   * 第三参候跑标记（挂账解挂批 2026-09-15——R25 ① 起缺省键形 = Tab 入队判据命中 / 用户自绑 queue-followup 键）：随
    * SubmitOptions.queueFollowUp 同义透传（busy 期排队候 run 终态种子新 run）。
    * 第四参剪贴板图（TUI 剪贴板图片直贴批——ctrl+v 直贴/路径变体面两路共出）：
    * 受理链铸形的 image-ref 引用块族（image-only 合法——空文本不铸空块）；
@@ -762,16 +762,17 @@ const NOTICE_COALESCE_MS = 250;
 const QUEUE_PREVIEW_LIMIT = 3;
 /**
  * footer 教学提示忙态文案（07 §4.1 教学位扩双态注 2026-10-05）：忙态空稿
- * （应答进行中输入仍可用）——Enter 追加本轮 / Alt+Enter 排队后继 run 的
- * 键位教学，与闲态文案同位（footer 行 2 教学位）分态呈现。`?` 教学键仍
- * 闲态专属（忙态 `?` 落编辑器是字符——提示面与键位实况对齐，键位门控
- * 不随本批扩忙态）。
+ * （应答进行中输入仍可用）——Enter 追加本轮 / Tab 排队后继 run（R25 ① ③
+ * ——2026-12-02 TUI 对标 Codex 批：排队缺省键自 Alt+Enter 让位 Tab，codex
+ * footer.rs:327「tab to queue message」同义）/ Alt+↑ 弹回的键位教学，与闲态
+ * 文案同位（footer 行 2 教学位）分态呈现。`?` 教学键仍闲态专属（忙态 `?`
+ * 落编辑器是字符——提示面与键位实况对齐，键位门控不随本批扩忙态）。
  */
 const FOOTER_HINT_BUSY_TEXT =
   // 宽度预算（行2 hint 槽与 env 短 id 共存 ≤80 列）：三键教学位全保——
   // 「进行/后继」省 8 列（键名教学为主、语义细节由实操验证；全保形 79 列
   // 在 80 列标准宽与 env 槽共存必被坍缩梯⑧整槽挤丢——教学位先丢律）
-  '回复中——输入仍可用：Enter 追加 / Alt+Enter 排队 / Alt+↑ 弹回';
+  '回复中——输入仍可用：Enter 追加 / Tab 排队 / Alt+↑ 弹回';
 /**
  * footer 教学提示待续态文案（B4——2026-10-05 ZCode TUI 对标批 07 §4.1 定形
  * 注）：ctrl+x 入待续态期间示分支菜单（待续提示随窗定时退场——不搬 ZCode
@@ -877,8 +878,16 @@ interface AskLayerWaiter {
   readonly content: OverlayContent;
   /** 保守值收口回调（调用方 promise 的保守 resolve） */
   readonly abort: () => void;
-  /** 撤销说明行文案（曾在屏的 abort 收场才写——07 §4.3 撤销面；审批 ask 专属词面，undefined = 阻塞三件形不落瞬时行——挖掘 36 轮 [2] ⏹ 退役） */
+  /**
+   * 撤销说明行文案（曾在屏的 abort 收场才写——07 §4.3 撤销面；审批 ask 专属词面，undefined = 阻塞三件形不落瞬时行——挖掘 36 轮 [2] ⏹ 退役）
+   */
   readonly cancelLine: string | undefined;
+  /**
+   * ask 类别（R26 ③——2026-12-02 TUI 对标 Codex 批）：'approval' = 审批 ask
+   * （ctrl+c 结算后**不中断** run——只取消当前审批 + 清审批类等待位）；
+   * 'question' = select / confirm 阻塞件（问题卡语义——ctrl+c 取消后发中断）。
+   */
+  readonly kind: 'approval' | 'question';
   /** 本件已落定（应答/撤销收场）——槽释放扫队的败腿锁判据（07 §4.3） */
   settled: boolean;
   /** 已开层的真句柄（null = 尚在等待位——从未在屏） */
@@ -1726,6 +1735,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       historyText: (text) => (this.stagedImages.length > 0 ? splitImageMarkerLines(text).text : text),
       // 弹回排队末条（47 轮件 A）：门序判据全归本闭包（编辑器只司键分发）
       onQueueEditLast: () => this.handleQueueEditLast(),
+      // Tab 提交键（R25 ① Tab 分职）：入队判据与 `!` 直达稿例外全归本闭包
+      // （编辑器只司键分发——提交本体经 editor.submit 回调单源）
+      onQueueKey: () => this.handleQueueKey(),
       // 模态态翻转（39 池 P4·L）：footer 指示词重建 + DECSCUSR 光标形写出
       onModalChange: () => this.syncModalCursor(),
     });
@@ -1743,6 +1755,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 作废在途——否则 kitty 轨 escape 即达即决后，20ms 窗内已武装的查询迟到
     // fire 会重开刚关的弹层
     this.popup.onDismiss = () => this.autocompleteCompleter.cancel();
+    // Tab 即派发回调（R25 ① 例外——选中项携 dispatchOnTab 位〔/skills〕）：
+    // 弹层已整 token 代换成命令全文并收层——此处走 editor.submit 既有提交路
+    // （入史 / 帽 / onSubmit → 本地命令族拦截单源；codex slash_input.rs:289-308
+    // 选中项即派发 + stage_selected_slash_command_history 同律）
+    this.popup.onTabDispatch = () => {
+      this.presetAwaitingEcho();
+      this.editor.submit();
+    };
     this.autocompleteCompleter = new AutocompleteCompleter({
       query: (signal) => {
         const cursor = this.editor.model.getCursor();
@@ -3574,7 +3594,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （overlay 在场性不入判——浮层收屏后随下一键对账）；待续态（B4——
    * ctrl+x 窗内）leader 优先于忙闲（窗内恰是分支菜单呈现窗——arm 后转忙
    * 仍示分支）；余按忙闲分态：闲态 `? 快捷键`（`?` 键教学投影）、忙态
-   * 「输入仍可用」（忙态恰是空稿可输入的教学窗——Enter 追加/Alt+Enter
+   * 「输入仍可用」（忙态恰是空稿可输入的教学窗——Enter 追加/Tab 排队
    * 排队键位实况）。
    */
   private syncFooterHint(): void {
@@ -3626,7 +3646,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * present 入队（E' 段编舞收敛——首块到达 D 段并账 EL 清零滞退场）。锚位 =
    * 构造期/ start 首画 / onEnvelope（块集与忙闲翻转源之后）/ onRepaint 与
    * handleResize（权威清点——瞬时行清点量重置第四门后、全量重画前）/
-   * handleEditorChange（稿件翻转）/ ctrl+d 清稿与 /skills 回填两 setText
+   * handleEditorChange（稿件翻转）/ ctrl+c 清稿与 /skills 回填两 setText
    * 旁路位。瞬时行落地路的收引导不走本对账（retireEmptyGuideAtLanding
    * ——appendTransient 自身以旧 guideRows 并账清尾，零额外帧）。
    */
@@ -3936,18 +3956,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         () => {
           if (this.inputAsk === ask) {
             // 激活态 abort：残稿清框 + 保守值收口（撤销呈现归 ask-decision
-            // 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，此处不再落瞬时行）
-            this.inputAsk = null;
-            this.resumeElapsedClock(); // 应答窗关——耗时恢复走表（挖掘 31 轮 [8]；比对位=单汇点盖四值收口）
-            this.editor.setText('');
-            this.autocompleteCompleter.cancel();
-            this.popup.applyResult(null);
-            resolve('');
-            this.continueInputQueue();
-            // 注意态对账在接续之后（件 C）：接续激活会话开新窗——先 sync 会写
-            // 一次假收态帧（接续窗即刻又开），置后则接续的 activateInputAsk
-            // sync 直开真态，零中间帧
-            this.syncAttentionTitle();
+            // 落史行——挖掘 36 轮 [2] ⏹ 瞬时行退役，此处不再落瞬时行）——
+            // 收口单源 cancelActiveInputAsk（R26 ② ctrl+c 取消提问同路）
+            this.cancelActiveInputAsk();
           } else {
             // 排队态 abort：静默出队（从未上屏——不落撤销说明行）
             const idx = this.inputQueue.indexOf(ask);
@@ -3966,6 +3977,27 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.activateInputAsk(ask);
       }
     });
+  }
+
+  /**
+   * 激活态提问取消收口单源（R26 ②——2026-12-02 TUI 对标 Codex 批：ctrl+c 取消
+   * 提问与 signal abort 激活态路同体）：残稿清框 + 保守值 '' 收口 + FIFO 接续。
+   * 无在身问 no-op。
+   */
+  private cancelActiveInputAsk(): void {
+    const ask = this.inputAsk;
+    if (ask === null) return;
+    this.inputAsk = null;
+    this.resumeElapsedClock(); // 应答窗关——耗时恢复走表（挖掘 31 轮 [8]；比对位=单汇点盖四值收口）
+    this.editor.setText('');
+    this.autocompleteCompleter.cancel();
+    this.popup.applyResult(null);
+    ask.resolve('');
+    this.continueInputQueue();
+    // 注意态对账在接续之后（件 C）：接续激活会话开新窗——先 sync 会写
+    // 一次假收态帧（接续窗即刻又开），置后则接续的 activateInputAsk
+    // sync 直开真态，零中间帧
+    this.syncAttentionTitle();
   }
 
   /** 队首问激活（首问直入与队列出队接续共用——清框 + 弹层抑制 + 请帧） */
@@ -4096,7 +4128,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
         onQuit: this.onQuit, // ctrl+d 浮层期退出（confirm/select 三路同接）
       });
-      const handle = this.openAskLayer(panel, () => resolve('cancel'), opts?.signal, '⏹ 已取消审批');
+      const handle = this.openAskLayer(panel, () => resolve('cancel'), opts?.signal, '⏹ 已取消审批', 'approval');
       panel.onFinish = (value) => {
         handle.close();
         // 值集即 ApprovalAskAnswer 四值（面板 Esc 收 '' → cancel 映射）
@@ -4247,9 +4279,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 其余任意事件解除 + 透传（吞零键——层①②③先消费的键也在此解除，待续
    * 态不滞留成陈态）；arm 意图在此不消费（归层③.4——模态期间不 arm 的
    * 结构位）；
-   * 层① 全局键先于 overlay（ctrl+c 打断 run——ask 链收口经装配侧信号折入；
-   * ctrl+d 两步序——浮层在场让路、非空草稿首击清稿+回执、空稿单击直退，
-   * 2026-10-05 ZCode 对标批翻档；2026-10-06 死面收口窗维度退役）；
+   * 层① 全局键先于 overlay：ctrl+c 六步分诊序（R26——2026-12-02 TUI 对标
+   * Codex 批，07 §4.1 L252 翻档注，见 handleInterruptKey）；ctrl+d 两态
+   * （R26——07 §4.1 L253 翻档注：浮层在场让路、非空稿透传编辑器删后一字、
+   * 空稿且无浮层直退；2026-10-05 ZCode 对标批「防误退两步序」自此退役）；
    * 层② overlay 模态独占（未消费键不穿透）；层③ 补全弹层非模态穿透；
    * 层③.4 leader arm 位（B4——ctrl+x 五闸入待续态，见下点位注）；
    * 层④ 编辑器（未消费键终局丢弃——escape 等无全局绑定）。
@@ -4276,66 +4309,47 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (intent.kind === 'disarm') this.disarmLeaderWindow(); // 解除 + 透传（吞零键）
       // 'arm' / 'none' 透传——arm 归层③.4（模态期间不 arm 结构位）
     }
-    // 层① 全局键经键位注册表解析（批 10i R5——册单源取代硬编码判键；ctrl+d
-    // 两步序的浮层让路/草稿分诊留在路由层：册只管键匹配、分层消解
-    // 归层序——不可覆盖动作无用户改键面）。ESC 接线让路（界面美化役批 2）：
-    // escape 扩入中断键集后在此分诊——浮层（overlay/补全弹层）在场归浮层
-    // 收屏（不穿透打断）、栈空且忙态才打断、闲态终局丢弃（编辑器无绑定）；
-    // ctrl+c 恒打断（与 escape 分诊无关——生命线键无让路面）。退避窗内
-    // escape 同走打断（onInterrupt → 驱动侧 abortableSleep 收假 → aborted）。
+    // 层① 全局键经键位注册表解析（批 10i R5——册单源取代硬编码判键；浮层
+    // 让路/草稿分诊留在路由层：册只管键匹配、分层消解归层序——不可覆盖动作
+    // 无用户改键面）。
     if (ev.kind === 'key' && ev.phase === 'press') {
       if (this.keymap.actionMatches(ev, 'global.interrupt')) {
         const isEscape = keyEventToBinding(ev) === 'escape';
-        // 三分诊（+ 后台任务光标态收场位——界面美化役批6）：浮层在场 →
-        // 让路收屏（不穿透打断）；escape 且任务段光标态在场 → 收光标
-        //（导航模式退出优先于打断——收场非打断意图）；escape 且闲态 →
-        // 丢弃（透传编辑器终局丢弃）；其余（ctrl+c 恒 / escape 忙态）→ 打断
-        if (isEscape && (this.stack.size > 0 || this.popup.visible)) {
-          // 让路（落层② overlay / 层③ 弹层收屏——不吃中断）
-        } else if (isEscape && this.clearJobsCursor()) {
-          // 后台任务段光标态在场——escape 收光标即消费（清后态）；
-          // 不在场时 clearJobsCursor 返 false 落入后续分诊零扰动
-        } else if (isEscape && this.editor.isSearchingHistory()) {
-          // 回搜态让路（挖掘 31 轮 [3]）：escape 收搜还原草稿——搜索模态
-          // 收场优先于打断与丢弃（含忙态——忙期回搜备稿是正态，收场非中断）
-        } else if (!isEscape || this.taskLine.isBusy) {
-          this.onInterrupt?.(this.sessionId);
-          return;
+        if (isEscape) {
+          // escape 三分诊（界面美化役批 2 接线让路 + 批6 光标收场位——本批
+          // 不动）：浮层在场 → 让路收屏（不穿透打断）；任务段光标态在场 →
+          // 收光标（导航模式退出优先于打断——收场非打断意图）；回搜态 → 收搜
+          // 还原草稿（挖掘 31 轮 [3]——含忙态，忙期回搜备稿是正态）；闲态 →
+          // 丢弃（透传编辑器终局丢弃）；忙态 → 打断。退避窗内 escape 同走打断
+          if (this.stack.size > 0 || this.popup.visible) {
+            // 让路（落层② overlay / 层③ 弹层收屏——不吃中断）
+          } else if (this.clearJobsCursor()) {
+            // 后台任务段光标态在场——escape 收光标即消费（清后态）
+          } else if (!this.editor.isSearchingHistory() && this.taskLine.isBusy) {
+            this.onInterrupt?.(this.sessionId);
+            return;
+          }
+        } else {
+          // ctrl+c 六步分诊序（R26）——返回 true = 本键已收口（不再下行）
+          if (this.handleInterruptKey()) return;
         }
       }
-      // ctrl+d 防误退两步序（2026-10-05 ZCode TUI 对标批——07 §4.1 R5 ctrl+d
-      // 翻档注）：自「三条件闸单击直退」翻档为序判——①浮层在场=让路不退
-      // （不变——透传浮层，面板族自持「先收屏再转 onQuit」）；②非空草稿
-      // =清稿 + notify「已清空——再按 Ctrl+D 退出」（次击落空稿腿直退）；
-      // ③空稿+无浮层=单击直退（空稿无清稿步、维持即时性——②清稿后的次击
-      // 同归此腿）。global.quit 不可覆盖位语义不变（册面零动）。
-      // 2026-10-06 死面收口（复盘件1·零行为变删除）：原②装 2 秒双击窗、③
-      // 按窗内/窗外分「二击进退闸/直退」两分支——两分支体逐语句全等（窗维
-      // 度零读位差异），且 arm 窗零视觉面（纯置旗 + 定时器清旗），属机械死
-      // 面；窗五标识符（armed 位/定时器柄/装窗/收窗两方法/窗常量）全删，两
-      // 分支合一为空稿直退单腿。
+      // ctrl+d 两态（R26——2026-12-02 TUI 对标 Codex 批，07 §4.1 L253 翻档注；
+      // 对标 codex tui/src/chatwidget/interaction.rs:756-766 + bottom_pane/
+      // chat_composer.rs:3724-3733）：①浮层在场 = 让路（不变——透传浮层，
+      // 面板族自持「先收屏再转 onQuit」）；②非空稿 = 层① 不消费透传编辑器
+      // editor.delete-forward 键路（删后一字——ctrl+d 缺省双绑的另一腿自此
+      // 真可达）；③空稿 + 无浮层 = 直退。清稿职能归 ctrl+c（见上）。
+      // global.quit 不可覆盖位语义不变（册面零动）。
       if (this.keymap.actionMatches(ev, 'global.quit')) {
         if (this.stack.size > 0) {
           // ① 让路：浮层模态先消费（ctrl+d 归面板——不在此退）
-        } else if (!this.editor.model.isEmpty()) {
-          // ② 首击：清稿 + 回执（次击直退——见③）
-          this.editor.setText('');
-          // 暂存图同笔让位（57 轮件③修A）：清稿腿是稿 wipe 位——占位随稿灭而
-          // 图账不清则陈账孤儿化（与 activateInputAsk 让位位对称——草稿车道
-          // 一票让位；占位对账器不辖空稿终态帧，本位是显式清账位）
-          this.stagedImages = [];
-          this.autocompleteCompleter.cancel(); // 补全弹层锚在草稿前缀——清稿即撤层
-          this.popup.applyResult(null);
-          this.notify('已清空——再按 Ctrl+D 退出');
-          this.syncFooterHint(); // 教学提示门控对账（setText 绕 handleEvent 单源锚）
-          this.syncEmptyGuide(); // 空态引导对账（同 setText 旁路——零块态清稿即复现）
-          this.touchFixed();
-          return;
-        } else {
-          // ③ 直退（空稿——②清稿后的次击同归此腿，无窗维度）
+        } else if (this.editor.model.isEmpty()) {
+          // ③ 直退（空稿）
           this.onQuit?.();
           return;
         }
+        // ② 非空稿——透传（落层④ 编辑器 delete-forward）
       }
       // 真挂起（挖掘 41 轮件 III）：ctrl+z SIGTSTP 交终端给 shell——SIGCONT
       // 复起（fire-and-forget 异步链，handler 内 resumeFromShell）。win32
@@ -4472,33 +4486,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return;
     }
     // 空态引导等回声预置（07 §4.1 空转写态注落码定值）：非 '/' 起草稿的提交
-    // 键（enter / alt+enter 候跑腿同形）在编辑器清稿**前**置位——清稿的
-    // change 事件先于 onSubmit 到达，事后置位拦不住零块空稿瞬间的引导闪现帧。
-    // '/' 起草稿走命令族（exit/本地/通道命令——无用户块回声）不置位：命令
-    // 清稿后引导复现是正确终态；未注册 '/' 词兜底进消息（03 §2.2 驱动侧语
-    // 义）形接受一次瞬现（回声到达即收——罕见形注记）。应答窗（inputAsk）
-    // 的 enter 是收窗非提交，不入本预置；回搜态（挖掘 31 轮 [3]）enter 是采编
-    // 预览非提交（无清稿无回声——预置会成永锁残留），亦不入
+    // 键在编辑器清稿**前**置位——清稿的 change 事件先于 onSubmit 到达，事后
+    // 置位拦不住零块空稿瞬间的引导闪现帧。此处只辖裸 enter（R25 ③ 起修饰形
+    // Enter 属换行键集不提交——alt 不再放行）；Tab 提交键的预置在
+    // handleQueueKey 闭包内（键序分派归闭包、预置随提交同拍）；应答窗
+    //（inputAsk）的 enter 是收窗非提交，回搜态（挖掘 31 轮 [3]）enter 是采编
+    // 预览非提交——两窗由 presetAwaitingEcho 内闸排除
     if (
       ev.kind === 'key' &&
       ev.phase === 'press' &&
       ev.key === 'enter' &&
       !ev.ctrl &&
+      !ev.alt &&
       !ev.shift &&
-      !ev.meta &&
-      this.inputAsk === null &&
-      !this.editor.isSearchingHistory() &&
-      !this.editor.model.isEmpty() &&
-      // 斜杠判据净稿化（63 轮件 G——判据位与执法消费位同源〔61 轮件 C 谱〕）：
-      // 提交位 handleSubmit 先 consumeStagedImages 剥 `[图片]` 占位再按净稿分
-      // 发命令族——「占位 + 换行 + /命令」混合稿原始 line0 是占位词面非斜杠，
-      // 直判会误置 awaitingEcho（命令族零用户块回声——抑制位永锁、空态引导
-      // 压到次键）。暂存在场按剥占位净稿首行判（echoGateFirstLine——与
-      // historyText 同源 splitImageMarkerLines 变换）；暂存空保持原 line0 直
-      // 判（手敲 `[图片]` 文本零误伤）
-      !this.echoGateFirstLine().startsWith('/')
+      !ev.meta
     ) {
-      this.awaitingEcho = true;
+      this.presetAwaitingEcho();
     }
     // 粘贴路径变体面（39 轮 normalize_pasted_path——TUI 剪贴板图片直贴批）：
     // bracketed paste 文本恰为图片绝对路径/file:// URL 且文件在场（四族扩展名
@@ -4525,6 +4528,112 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       this.touchFixed();
     } // 稿件变更对账走 handleEditorChange 单源锚
+  }
+
+  /**
+   * ctrl+c 六步分诊序（R26——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252 翻档注；
+   * 对标 codex tui/src/bottom_pane/mod.rs:1059-1096 on_ctrl_c + chatwidget/
+   * interaction.rs:674-738：bottom_pane 返 Handled 即 return 不 Interrupt）。
+   * ① 警告视图先收——berry 无对位（瞬时行非视图、无收面）——空转；
+   * ② 问题卡（input-ask 应答车——规范「ask 队列三件」之 input；select/confirm
+   *    挂栈归③同语义）：备注稿非空时首击先清备注稿（Handled、问仍在身——
+   *    codex request_user_input/mod.rs:1459-1478 / async_questions/input.rs:266-277
+   *    焦点备注稿位）；稿空 = 取消提问（保守值 '' 收场）后发 interrupt；仅在
+   *    视图栈为空时先于模态（codex view_stack.is_empty 门——栈上有面板时面板先）；
+   * ③ 视图栈顶模态先消费（OverlayContent.onInterruptKey 结算钩——消费即结算
+   *    在身 ask，04 §9「审批在身挂死」禁区不破）：审批面板 = 当前 ask 以
+   *    cancelled 收场 + 清审批类等待位（问题卡条目不动）+ 关面板、**不发中断**
+   *    （run 不中断——codex approval_overlay.rs:618-622）；select / confirm
+   *    面板 = 保守值收场 + 发中断（问题卡语义）；钩返 not-handled / 缺席 =
+   *    模态不处理 → 直通 ⑥（不清稿不弹）；
+   * ④ 取消历史回搜态（还原草稿——codex cancel_history_search；vim 搜索 berry
+   *    无对位）；
+   * ⑤ 稿非空 = 清稿并入输入史（↑ 可召回、可撤销；无可见回执）——任务运行中
+   *    亦同、不中断（codex clear_composer_for_ctrl_c + interaction.rs Handled 即
+   *    return）；
+   * ⑥ 稿空：忙态 = 打断在飞 run；闲态 = 直接请求退出（无二次确认——codex
+   *    DOUBLE_PRESS_QUIT_SHORTCUT_ENABLED = false）。
+   * 「打断永可达」兑现形 = 草稿非空时首击清稿、次击必达中断。返回 true = 本键
+   * 已收口（不再下行）。编辑器在应答车稿窗态时 ctrl+c 的射程随此序。
+   */
+  private handleInterruptKey(): boolean {
+    // ② 问题卡：input-ask 应答车（视图栈为空时先于模态）
+    if (this.inputAsk !== null && this.stack.size === 0) {
+      if (!this.editor.model.isEmpty()) {
+        // 备注稿非空：首击先清备注稿（不走入史——应答稿非提交；setText 路
+        // undo 一步可回）；弹层在应答期本就抑制，撤窗是对称防御位
+        this.editor.setText('');
+        this.stagedImages = []; // 暂存图同笔让位（应答车贴图路让位位对称——56 轮闸 P2）
+        this.autocompleteCompleter.cancel();
+        this.popup.applyResult(null);
+        this.touchFixed();
+        return true;
+      }
+      // 稿空：取消提问（激活态 abort 同路——保守值 '' + FIFO 接续）后发中断
+      this.cancelActiveInputAsk();
+      this.onInterrupt?.(this.sessionId);
+      this.touchFixed();
+      return true;
+    }
+    // ③ 视图栈顶模态先消费
+    if (this.stack.size > 0) {
+      const top = this.stack.contents[this.stack.size - 1]!;
+      const isApproval = this.askLayerOwner?.kind === 'approval';
+      // 审批件：先清等待位的审批类条目——关层扫队不把排队审批顶上屏
+      if (isApproval) this.cancelQueuedApprovals();
+      if ((top.onInterruptKey?.() ?? 'not-handled') === 'handled') {
+        // 审批：run 不中断（只取消审批）；问题卡（select/confirm）：取消后中断
+        if (!isApproval) this.onInterrupt?.(this.sessionId);
+        this.touchFixed();
+        return true;
+      }
+      // 模态不处理——直通中断或退出判据（不清稿不弹）
+      if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
+      else this.onQuit?.();
+      return true;
+    }
+    // ④ 回搜态收搜（还原草稿）
+    if (this.editor.isSearchingHistory()) {
+      this.editor.model.cancelHistorySearch();
+      this.touchFixed();
+      return true;
+    }
+    // ⑤ 稿非空 = 清稿入史（不中断——忙态亦同）
+    if (!this.editor.model.isEmpty()) {
+      this.editor.clearDraftToHistory();
+      // 暂存图同笔让位（57 轮件③修A）：清稿腿是稿 wipe 位——占位对账器不辖
+      // 空稿终态帧（next === '' 早退），本位是显式清账位
+      this.stagedImages = [];
+      this.autocompleteCompleter.cancel(); // 补全弹层锚在草稿前缀——清稿即撤层
+      this.popup.applyResult(null);
+      this.syncFooterHint(); // 教学提示门控对账
+      this.syncEmptyGuide(); // 空态引导对账（零块态清稿即复现）
+      this.touchFixed();
+      return true;
+    }
+    // ⑥ 稿空：忙态打断 / 闲态直接退出
+    if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
+    else this.onQuit?.();
+    return true;
+  }
+
+  /**
+   * 清审批类等待位（R26 ③——审批面板 ctrl+c：只清 askLayerQueue 里的审批件、
+   * 问题卡条目不动；对标 codex approval_overlay.rs:522-557 cancel_current_request
+   * 的 queue.clear）：等待位从未在屏——静默撤销（保守值收口、零撤销说明行——
+   * 与 signal abort 等待态路同律）。激活位（当前面板）由调用方的结算钩收场。
+   */
+  private cancelQueuedApprovals(): void {
+    for (let i = 0; i < this.askLayerQueue.length;) {
+      const waiter = this.askLayerQueue[i]!;
+      if (waiter.kind !== 'approval' || waiter.settled) {
+        i += 1; // 已落定残位留给槽释放扫队的败腿锁（不动）
+        continue;
+      }
+      waiter.settled = true;
+      this.askLayerQueue.splice(i, 1);
+      waiter.abort(); // 保守值 'cancel' 收口
+    }
   }
 
   /**
@@ -4577,8 +4686,54 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 编辑器提交路由：input-ask 应答优先 → 退出词本地拦截 → TUI 本地命令族
    * 拦截 → '/' 命令柄（false 兜底）→ onSubmit。候跑标记随两落点透传（挂账
-   * 解挂批 2026-09-15——alt+enter 提交形第三参）。
+   * 解挂批 2026-09-15——R25 起 Tab 入队判据命中形 / 自绑候跑键第三参）。
    *
+  /**
+   * 空态引导等回声预置（裸 enter 与 Tab 提交键共用——07 §4.1 空转写态注落码
+   * 定值）：非 '/' 起草稿的提交在编辑器清稿前置位——清稿的 change 事件先于
+   * onSubmit 到达，事后置位拦不住零块空稿瞬间的引导闪现帧。'/' 起草稿走命令
+   * 族（exit/本地/通道命令——无用户块回声）不置位：命令清稿后引导复现是正确
+   * 终态；未注册 '/' 词兜底进消息（03 §2.2 驱动侧语义）形接受一次瞬现（回声
+   * 到达即收——罕见形注记）。应答窗（inputAsk）的提交是收窗非提交，不入本
+   * 预置；回搜态（挖掘 31 轮 [3]）enter 是采编预览非提交（无清稿无回声——
+   * 预置会成永锁残留），亦不入。
+   */
+  private presetAwaitingEcho(): void {
+    if (this.inputAsk !== null || this.editor.isSearchingHistory() || this.editor.model.isEmpty()) return;
+    // 斜杠判据净稿化（63 轮件 G——判据位与执法消费位同源〔61 轮件 C 谱〕）：
+    // 提交位 handleSubmit 先 consumeStagedImages 剥 `[图片]` 占位再按净稿分
+    // 发命令族——「占位 + 换行 + /命令」混合稿原始 line0 是占位词面非斜杠，
+    // 直判会误置 awaitingEcho（命令族零用户块回声——抑制位永锁、空态引导
+    // 压到次键）。暂存在场按剥占位净稿首行判（echoGateFirstLine——与
+    // historyText 同源 splitImageMarkerLines 变换）；暂存空保持原 line0 直
+    // 判（手敲 `[图片]` 文本零误伤）
+    if (this.echoGateFirstLine().startsWith('/')) return;
+    this.awaitingEcho = true;
+  }
+
+  /**
+   * Tab 提交键分诊（R25 ① Tab 分职——editor.queue 册位；onQueueKey 闭包体；
+   * 对标 codex tui/src/bottom_pane/chat_composer.rs:3714-3722）：
+   * - 入队判据 = 任务运行中（聚焦会话 taskLine 忙态）或已有排队提交（queueFor
+   *   现取——与排队常驻面板同源）→ 候跑提交（等同 queue-followup 动作：
+   *   onSubmit 携 queueFollowUp——busy 期候 run 终态种子新 run、idle 期退化普通
+   *   提交）；否则立即普通提交；
+   * - 例外：闲态且无排队的 `!` 直达稿——Tab 无效（消费不动作；codex 外层条件
+   *   `!is_bang_shell_command()` 排除位）；
+   * - 忙态 `!` 直达稿：入队判据命中走候跑形，但提交路经 maybeHandleBangCommand
+   *   （候跑旗忽略、即时直跑——47 轮件 B 既有律：驱动队列无 `!` 直达消费位，
+   *   候跑件出队会直送模型）；
+   * - 弹层在场 Tab 归层③ 弹层（应用补全 / dispatchOnTab 即派发）——不到本闭包。
+   * 返回是否消费（终局消费——等回声预置随提交同拍）。
+   */
+  private handleQueueKey(): boolean {
+    const queued = this.queueFor !== undefined && (this.queueFor(this.sessionId) ?? []).length > 0;
+    const shouldQueue = this.taskLine.isBusy || queued;
+    if (!shouldQueue && this.editor.model.getText().trimStart().startsWith('!')) return true; // 无效（稿保留）
+    this.presetAwaitingEcho();
+    return this.editor.submit(shouldQueue ? { queueFollowUp: true } : undefined);
+  }
+
   /**
    * 弹回排队末条（挖掘 47 轮件 A——alt+↑ 收回编辑，onQueueEditLast 闭包体）：
    * 门序判据全归本闭包（编辑器只司键分发）。返回是否消费——应答窗/seam
@@ -4603,7 +4758,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.notify('没有可弹回的排队文本件（空队或仅图片/操控件）', { level: 'info' });
       return true;
     }
-    // ⑤ 成功：整替编辑稿（setText 旁路对账——ctrl+d 清稿双对账同形：syncFooterHint
+    // ⑤ 成功：整替编辑稿（setText 旁路对账——ctrl+c 清稿双对账同形：syncFooterHint
     // + syncEmptyGuide）；成功不 notify（草稿可见填充即反馈）；touchFixed 帧首
     // 重拉 queueFor 面板自然缩容（renderFixed 帧首锚——手动重拉冗余）
     this.editor.setText(text);
@@ -4917,7 +5072,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ②停机闸 → true 静默丢弃（onSubmit 同闸语义——终退不可复用）；③剥后空 →
    * 用法 fail-loud（/exit 带参同律）；④seam 缺席 → 诚实拒（不虚报律——不兜底
    * 进模型消息）；⑤执行。queueFollowUp 旗忽略（直跑无排队义——'!' 态
-   * alt+enter 同走本路由）；`!` 文不入 timeline、编辑器历史册照入（↑ 可回灌）。
+   * Tab 忙态候跑形同走本路由——R25 ①）；`!` 文不入 timeline、编辑器历史册照入（↑ 可回灌）。
    * ask 应答窗由调用序天然排除（ask 分支先行——'!' 开头应答是应答）。
    */
   private maybeHandleBangCommand(text: string): boolean {
@@ -4983,6 +5138,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     abort: () => void,
     signal: AbortSignal | undefined,
     cancelLine?: string,
+    kind: 'approval' | 'question' = 'question',
   ): OverlayHandle {
     // 入参 signal 已中止早检（纵深防御——十六役 N1 同族在 ask 浮层位的兜底）：
     // abort 事件是一次性广播，已发毕的 signal 再挂监听永不再触发——开层即成
@@ -4993,7 +5149,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       abort();
       return { close: () => {}, closed: true }; // 预关死句柄：调用方 onFinish 迟到 close 幂等 no-op
     }
-    const waiter: AskLayerWaiter = { content, abort, cancelLine, settled: false, handle: null };
+    const waiter: AskLayerWaiter = { content, abort, cancelLine, kind, settled: false, handle: null };
     // abort 收场编舞（等待/激活两态分治——同一监听按触发时态走面）：
     // - 激活态（已开层）：曾在屏 → 撤销说明行 + 关层（关层内含槽释放扫队）；
     // - 等待态（未开层）：从未在屏 → 静默撤销——出等待队列，零呈现零撤销行。

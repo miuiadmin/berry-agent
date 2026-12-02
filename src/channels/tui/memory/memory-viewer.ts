@@ -421,10 +421,11 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
         }
       }
       // enter 族含 alt 修饰（挖掘 26 轮 [3]）+ 册驱动升格（挖掘 27 轮 [5]/[6]）：
-      // 册内 submit/queue-followup 命中（出厂 enter/alt+enter 与改键面习惯提交
-      // 键同义——修前字面拦截对改键盲视，穿透命中 handleSubmit 全清取文静默
-      // 丢已输路径）或字面 enter 回退（挖掘 28 轮 [4]：submit 改键后 plain
-      // enter 册内三动作皆不中成死键——/history 同景同形补齐）归并执行导出；
+      // 册内 submit/queue-followup 命中（出厂 enter〔用户自绑候跑键同义〕——修前
+      // 字面拦截对改键盲视，穿透命中 handleSubmit 全清取文静默丢已输路径）或
+      // 字面 enter 回退（挖掘 28 轮 [4]：submit 改键后 plain enter 册内动作皆不
+      // 中成死键——/history 同景同形补齐；alt+enter 自 R25 归换行键集，在本输入
+      // 行仍走字面回退归并执行——习惯键面不变）归并执行导出；
       // shift 排除——shift+enter 仍归编辑器换行语义位（记名拍板 5fb5ba6）
       if (k !== null && k.phase !== 'release') {
         const confirmHit =

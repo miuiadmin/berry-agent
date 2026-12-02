@@ -501,3 +501,50 @@ describe('ctrl+d 问答浮层期退出（两面板——修前修饰键分支纯
     expect(calls).toEqual([]); // 例外只 ctrl+d——其余修饰组合零回调
   });
 });
+
+describe('ctrl+c 结算钩 onInterruptKey（R26 ③——视图栈顶模态先消费；消费即结算在身 ask）', () => {
+  it('SelectPanel：onInterruptKey → onFinish 收空串保守值 + 返 handled；单次语义（再调零二次回调）；ctrl+d 仍走收层转 onQuit', () => {
+    const values: string[] = [];
+    const panel = new SelectPanel({
+      options: [
+        { value: 'approve', label: '批准' },
+        { value: 'reject', label: '拒绝' },
+      ],
+      onQuit: () => values.push('quit'),
+    });
+    panel.onFinish = (value) => values.push(`finish:${JSON.stringify(value)}`);
+    expect(panel.onInterruptKey()).toBe('handled'); // 修前红锚：面板无 ctrl+c 结算钩
+    expect(values).toEqual(['finish:""']); // select 保守值 ''（撤销面同语义——审批面板由装配映射 'cancel'）
+    expect(panel.onInterruptKey()).toBe('handled'); // 幂等——完成态再调零二次
+    expect(values).toEqual(['finish:""']);
+    // handleEvent 的 ctrl+d 路不受影响（先收屏再转 onQuit）
+    const quitCalls: string[] = [];
+    const second = new SelectPanel({ options: [{ value: 'a', label: '甲' }], onQuit: () => quitCalls.push('quit') });
+    second.onFinish = () => quitCalls.push('finish');
+    expect(second.handleEvent({ ...key('d'), ctrl: true })).toBe(true);
+    expect(quitCalls).toEqual(['finish', 'quit']);
+  });
+
+  it('直调面防御位：handleEvent 收 ctrl+c 同走结算钩（生产路经路由层① 不到此——两路同收场形）', () => {
+    const values: string[] = [];
+    const panel = new SelectPanel({ options: [{ value: 'a', label: '甲' }] });
+    panel.onFinish = (value) => values.push(value);
+    expect(panel.handleEvent({ ...key('c'), ctrl: true })).toBe(true); // 终局吞
+    expect(values).toEqual(['']);
+    const flags: boolean[] = [];
+    const confirm = new ConfirmPanel({ message: '做吗？' });
+    confirm.onFinish = (confirmed) => flags.push(confirmed);
+    expect(confirm.handleEvent({ ...key('c'), ctrl: true })).toBe(true);
+    expect(flags).toEqual([false]);
+  });
+
+  it('ConfirmPanel：onInterruptKey → onFinish(false) 保守收场 + 返 handled', () => {
+    const values: boolean[] = [];
+    const panel = new ConfirmPanel({ message: '做吗？' });
+    panel.onFinish = (confirmed) => values.push(confirmed);
+    expect(panel.onInterruptKey()).toBe('handled');
+    expect(values).toEqual([false]);
+    expect(panel.onInterruptKey()).toBe('handled');
+    expect(values).toEqual([false]);
+  });
+});

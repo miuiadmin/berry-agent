@@ -5,9 +5,18 @@
  * - handleEvent 四路分发（key / text / ime / paste），返回是否消费；
  * - mouse 事件零消费直达 false（主屏零鼠标——到达即吞归上层；2026-09-11
  *   鼠标解码批输入模型扩五分，本件非 mouse 消费方）；
- * - ctrl+c 不消费（返 false 归上层 abort 路——复制语义在无选区模型下无承接）；
+ * - ctrl+c 不消费（返 false 归上层——R26 三态分诊在 backend 路由层①：警告视图
+ *   → 问题卡 → 模态 → 回搜态 → 清稿入史 → 中断/退出；本件只司清稿入史面
+ *   clearDraftToHistory）；
  * - 键位 dispatch 走 keys/registry 册单源（批 10j 迁册——本件内部键表退役；
  *   动作 id 与缺省键位见 ACTION_CATALOG；用户覆盖装配归 10k）；
+ * - 提交键族（R25——2026-12-02 TUI 对标 Codex 批，07 §4.1 L253 翻档注）：裸
+ *   Enter 提交；Tab 提交键（editor.queue——入队判据与 `!` 直达稿例外归宿主
+ *   onQueueKey 闭包，提交本体经本件 submit() 回调——入史 / 帽 / 清稿 / onSubmit
+ *   单源）；换行键集 ctrl+j / ctrl+m / shift+enter / alt+enter（另含裸 Enter
+ *   与提交键共键——键序提交先判）；候跑席 editor.queue-followup 无缺省键
+ *   （用户自绑后携候跑标记提交）；undo / redo 键族（alt+z / F7 / ctrl 别名与
+ *   shift 形重做——模型线性 undo·redo 栈）；
  * - jump 词向两态（ctrl+] / ctrl+alt+] 进入待靶态、下一可打印字符为靶）；
  * - ↑ 在首视觉行且（空框 / 浏览态 / 行首）触发历史回溯，否则视觉行上移；
  *   ↓ 在末视觉行触发历史回新，否则下移；
@@ -27,8 +36,10 @@ import { Keymap } from '../keys/registry.js';
 /** 提交选项（候跑位——挂账解挂批 2026-09-15） */
 export interface EditorSubmitOptions {
   /**
-   * 候跑标记（alt+enter 提交形）：true = busy 期本条显式排队候 run 终态种子
-   * 新 run（04 §4 SubmitOptions.queueFollowUp 同名位）；idle 期与普通提交同形。
+   * 候跑标记（Tab 入队判据命中形 / 用户自绑 queue-followup 键）：true = busy
+   * 期本条显式排队候 run 终态种子新 run（04 §4 SubmitOptions.queueFollowUp
+   * 同名位）；idle 期与普通提交同形。R25 ③ 起缺省键形 = Tab（alt+enter 已归
+   * 换行键集）。
    */
   readonly queueFollowUp?: boolean;
   /**
@@ -122,6 +133,15 @@ export interface EditorOptions {
    */
   onQueueEditLast?: () => boolean;
   /**
+   * Tab 提交键（R25 ① Tab 分职——editor.queue 册位；2026-12-02 TUI 对标
+   * Codex 批）：弹层不在场时 Tab 是提交键——入队判据（任务运行中或已有排队
+   * → 候跑提交，否则普通提交）与闲态无排队 `!` 直达稿「Tab 无效」例外全归
+   * 宿主闭包（queue-edit-last 同律——编辑器只司键分发）；提交本体经本件
+   * submit() 回调（入史 / 帽 / 清稿 / onSubmit 单源不动）。返回是否消费
+   * （false = 键落终局）；闭包缺席 = Tab 无绑定归终局丢弃（裸构旧形）。
+   */
+  onQueueKey?: () => boolean;
+  /**
    * 模态态翻转通知（39 池 P4·L——07 §4.1 R5 mode 域）：normal/insert/
    * pending 三指示态任一翻转时触发（backend 消费——footer 指示词重建 +
    * DECSCUSR 光标形写出）。态去抖在模态层（同态零发）。
@@ -154,6 +174,8 @@ export class Editor implements Renderable {
   private readonly onSubmitRejected: ((info: { cap: number; actual: number }) => void) | undefined;
   /** 弹回排队末条钩（47 轮件 A；缺席 = 键落终局无害） */
   private readonly onQueueEditLast: (() => boolean) | undefined;
+  /** Tab 提交键钩（R25 ①；缺席 = Tab 无绑定归终局——裸构旧形） */
+  private readonly onQueueKey: (() => boolean) | undefined;
   /** 翻页步幅（= 呈现帽——帽随 resize 重算时同步，见 setMaxVisibleLines） */
   private pageSize: number;
   private readonly keymap: Keymap;
@@ -172,6 +194,7 @@ export class Editor implements Renderable {
     this.onSubmit = options.onSubmit;
     this.onSubmitRejected = options.onSubmitRejected;
     this.onQueueEditLast = options.onQueueEditLast;
+    this.onQueueKey = options.onQueueKey;
     this.onModalChange = options.onModalChange;
     this.pageSize = Math.max(1, options.maxVisibleLines ?? 8);
     this.keymap = options.keymap ?? new Keymap();
@@ -479,13 +502,20 @@ export class Editor implements Renderable {
         return true;
       }
     }
-    if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') return false; // ctrl+c 透传上层 abort
-    // 候跑提交（alt+enter——挂账解挂批 2026-09-15）：与 enter 键序分立（规范键串
-    // 'alt+enter' ≠ 'enter'，两 hit 互不误触）；空框消费不回调与 submit 同判据
+    if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') return false; // ctrl+c 透传上层（R26 三态分诊在路由层①）
+    // Tab 提交键（R25 ① Tab 分职——editor.queue）：入队判据与 `!` 直达稿例外
+    // 归宿主 onQueueKey 闭包（编辑器只司键分发；提交本体经 submit() 回调）；
+    // 闭包缺席 = 键落终局无害（裸构旧形——Tab 无绑定）。与 shift+tab 档位循环
+    // 键空间分立（册面只收裸 tab）
+    if (hit('editor.queue')) return this.onQueueKey?.() ?? false;
+    // 候跑提交（用户自绑键——R25 ③ 起无缺省键；规范键串 ≠ 'enter'，两 hit 互不
+    // 误触）；空框消费不回调与 submit 同判据
     if (hit('editor.queue-followup')) return this.handleSubmit({ queueFollowUp: true });
     // 弹回排队末条（alt+↑——47 轮件 A）：门序判据归宿主闭包（onQueueEditLast），
     // 缺席或返 false = 键落终局无害（seam 关 = 功能关）
     if (hit('editor.queue-edit-last')) return this.onQueueEditLast?.() ?? false;
+    // 提交先于换行（R25 ③——裸 Enter 与换行键集共键：此处先判即提交；用户
+    // 改绑提交键后 enter 落下方换行腿——「Enter 回归换行」的路由面）
     if (hit('editor.submit')) return this.handleSubmit();
     if (hit('editor.new-line')) {
       this.jumpPending = null;
@@ -495,6 +525,12 @@ export class Editor implements Renderable {
     if (hit('editor.undo')) {
       this.jumpPending = null;
       this.model.undo();
+      return true;
+    }
+    // 重做（R25 ⑤——editor.redo 新席：undo 键族的 shift 形；模型线性 undo·redo 栈）
+    if (hit('editor.redo')) {
+      this.jumpPending = null;
+      this.model.redo();
       return true;
     }
     if (hit('editor.yank')) {
@@ -616,17 +652,19 @@ export class Editor implements Renderable {
       this.model.beginHistorySearch();
       return true;
     }
-    return false; // 未绑定键归上层（escape / f 键 / tab…）
+    return false; // 未绑定键归上层（escape / f 键…）
   }
 
   /**
    * 回搜态事件分诊（挖掘 31 轮 [3]——搜索态吃尽一切事件，codex history_search
    * 同序）。步进键双绑定：ctrl+r/↑ 向旧、ctrl+s/↓ 向新（↑/↓ 复用既有
    * history-prev/next 册位——搜索态内不翻阅直接步进命中）；enter 采编恰
-   * editor.submit 键（alt+enter 候跑腿不命中——键序分立）；escape 收搜还原
-   * 草稿；退格 / ctrl+u 编辑 query（字素退格不劈组合字素）；ctrl+c 生命线
-   * 透传（backend 层① 先拦——此处防御位，直调测试面同守）；paste 消费丢弃
-   * （query 是短词输入面——大段粘贴不进 query 不进稿）；mouse 归上层。
+   * editor.submit 键（修饰形 Enter〔shift/alt/ctrl+j/ctrl+m 换行键族〕与 Tab
+   * 提交键均不命中——搜索态内消费丢弃）；escape 收搜还原草稿；退格 / ctrl+u
+   * 编辑 query（字素退格不劈组合字素）；ctrl+c 生命线透传（backend 层① 先拦
+   * ——R26 ④ 回搜态 ctrl+c = 收搜还原草稿，此处防御位，直调测试面同守）；
+   * paste 消费丢弃（query 是短词输入面——大段粘贴不进 query 不进稿）；mouse
+   * 归上层。
    */
   private handleSearchEvent(event: InputEvent): boolean {
     if (event.kind === 'mouse') return false;
@@ -713,29 +751,66 @@ export class Editor implements Renderable {
     const literalBang = !rawExpanded.startsWith('!') && expanded.startsWith('!');
     const text = this.model.submit();
     if (text !== '') {
-      // sensitive 模式位自动注入提交选项（应答车 sensitive 形的携带位）
+      // sensitive 模式位自动注入提交选项（应答车 sensitive 形的携带位）；`!` 字面量旗
+      // （R18 翻档）同形注入——两旗合并后再发 onSubmit
       let merged: EditorSubmitOptions | undefined = opts;
       if (this.sensitiveInput) merged = { ...merged, sensitive: true };
       if (literalBang) merged = { ...merged, literalBang: true };
-      // 入史词面变换（56 轮件 1e——重发即真值）：占位行剥除等提交语义入史面，
-      // 内存册 + B1 镜像钩同源单值；变换后空串（image-only 稿）不入册不镜像
-      //（与 trim 空闸同语义——空史目零意义）；onSubmit 恒收原稿（词面分诊归调用方）
-      const historyText = this.historyText !== undefined ? this.historyText(text) : text;
-      // 载密 argv 判别（61 轮件 C + 闸 P2 清偿）：判据位在**入史净稿**
-      // historyText（与命令分派 submitText 同源同值——56 轮 1e 占位行剥除后
-      // 判；mixed 草稿 '[图片]+/cmd' 分派序剥占位在先、命令真执行，原稿判据
-      // words[0]='[图片]' 漏判即净稿载密全文入两册）；谓词真 = 下面两跳整段全跳
-      const secretArgv = this.secretSubmission !== undefined && this.secretSubmission(historyText);
-      if (historyText !== '' && !secretArgv) {
-        if (!this.sensitiveInput && this.model.addToHistory(historyText)) {
-          this.onHistoryAdd?.(historyText);
-        } else if (this.sensitiveInput) {
-          // 双跳第一跳已跳内存册；镜像钩携位仍发（第二跳归持久回调）
-          this.onHistoryAdd?.(historyText, { sensitive: true });
-        }
-      }
+      // 入史单源（R26 ⑤ 抽出——ctrl+c 清稿入史与提交共用；词面变换、载密判别、
+      // sensitive 双跳三闸原样在内）
+      this.recordHistory(text);
       this.onSubmit?.(text, merged);
     }
+    return true;
+  }
+
+  /**
+   * 提交本体公开面（R25 ① Tab 提交键——宿主 onQueueKey 闭包的回调位）：键序
+   * 分派（候跑 / 普通 / `!` 直达稿无效）归宿主，入史 / 帽 / 清稿 / onSubmit
+   * 单源仍在本件（handleSubmit 同一体——闭包不得自拼提交路）。返回是否消费
+   * （帽拒亦消费——同 handleSubmit）。
+   */
+  submit(opts?: EditorSubmitOptions): boolean {
+    return this.handleSubmit(opts);
+  }
+
+  /**
+   * 入史单源（handleSubmit 与 ctrl+c 清稿入史两消费位共用）：入史词面变换
+   * （56 轮件 1e——重发即真值）：占位行剥除等提交语义入史面，内存册 + B1
+   * 镜像钩同源单值；变换后空串（image-only 稿）不入册不镜像（与 trim 空闸
+   * 同语义——空史目零意义）。
+   */
+  private recordHistory(text: string): void {
+    const historyText = this.historyText !== undefined ? this.historyText(text) : text;
+    // 载密 argv 判别（61 轮件 C + 闸 P2 清偿）：判据位在**入史净稿**
+    // historyText（与命令分派 submitText 同源同值——56 轮 1e 占位行剥除后
+    // 判；mixed 草稿 '[图片]+/cmd' 分派序剥占位在先、命令真执行，原稿判据
+    // words[0]='[图片]' 漏判即净稿载密全文入两册）；谓词真 = 下面两跳整段全跳
+    const secretArgv = this.secretSubmission !== undefined && this.secretSubmission(historyText);
+    if (historyText === '' || secretArgv) return;
+    if (!this.sensitiveInput && this.model.addToHistory(historyText)) {
+      this.onHistoryAdd?.(historyText);
+    } else if (this.sensitiveInput) {
+      // 双跳第一跳已跳内存册；镜像钩携位仍发（第二跳归持久回调）
+      this.onHistoryAdd?.(historyText, { sensitive: true });
+    }
+  }
+
+  /**
+   * ctrl+c 清稿入史（R26 ⑤——对标 codex tui/src/bottom_pane/chat_composer.rs
+   * :1853-1885 clear_for_ctrl_c：编辑事务包裹 + 完整草稿入史）：稿空返 false
+   * 零动作；稿非空 = 完整草稿（展开投影——粘贴标记展开同提交口径）经入史单源
+   * 入册（↑ 可召回；historyText 变换缝 / 载密判别 / sensitive 双跳三闸与提交
+   * 入史同判）后清稿——清稿走 setText 路（undo 一步可撤、jump 待靶清、历史
+   * 浏览态退出）。不发 onSubmit（非提交）、不另发回执（可见回执归宿主裁量
+   * ——规范「清稿不另发可见回执」）。返回是否清稿。
+   */
+  clearDraftToHistory(): boolean {
+    if (this.model.isEmpty()) return false;
+    // trim 口径同提交（model.submit 取 trim 全文）——内存册与镜像钩同值
+    const draft = this.model.getExpandedText().trim();
+    this.recordHistory(draft);
+    this.setText('');
     return true;
   }
 }

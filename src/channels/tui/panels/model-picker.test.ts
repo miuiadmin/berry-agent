@@ -276,17 +276,20 @@ describe('ModelPicker 选定与退出', () => {
     expect(sel2).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+C 打断在飞 run 不退屏 / Ctrl+D 先收屏再退柄 / 闭锁单次', () => {
+  it('Ctrl+C 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））/ Ctrl+D 先收屏再退柄 / 闭锁单次', () => {
     const { picker, onInterrupt, onExit, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled(); // 不退屏
-    picker.handleEvent(k('d', { ctrl: true }));
-    expect(onExit).toHaveBeenCalledTimes(1);
-    expect(onQuit).toHaveBeenCalledTimes(1);
-    // 闭锁后残键终局吞——选定零二次回调
+    expect(onExit).toHaveBeenCalledTimes(1); // 退出选择器
+    expect(onInterrupt).not.toHaveBeenCalled(); // 不打断
+    expect(onQuit).not.toHaveBeenCalled(); // 不退进程
+    // 闭锁后残键终局吞——退出零二次回调
     picker.handleEvent(k('enter'));
-    expect(onQuit).toHaveBeenCalledTimes(1);
+    expect(onExit).toHaveBeenCalledTimes(1);
+    // ctrl+d 腿另起一件（ctrl+c 已闭锁收屏）
+    const fresh = makePicker();
+    fresh.picker.handleEvent(k('d', { ctrl: true }));
+    expect(fresh.onExit).toHaveBeenCalledTimes(1);
+    expect(fresh.onQuit).toHaveBeenCalledTimes(1);
   });
 
   it('滚轮 ±3 行光标（件族 WHEEL_LINES 同值）', () => {

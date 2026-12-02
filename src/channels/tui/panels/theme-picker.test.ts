@@ -130,13 +130,13 @@ describe('ThemePicker 呈现', () => {
     picker.render(grid, { row: 0, col: 0, width, height: 2 });
     expect(readRow(grid, 0, width)).toBe('◆ 主题切换 · 5 个主题'); // 头行在场
     // 底行 = 键面提示独占整行（修前残留首条目右段「跟随终端明暗（自动检测）」红）
-    expect(readRow(grid, 1, width)).toBe('↑↓ 移动 · enter 选定（立即生效并保存） · q/esc 返回');
+    expect(readRow(grid, 1, width)).toBe('↑↓ 移动 · enter 选定（立即生效并保存） · q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
 
     // 空条目同律：空态行不写（写了也被底行覆写留残段）
     const { picker: empty } = makePicker({ entries: [] });
     const g2 = new CellGrid(width, 2);
     empty.render(g2, { row: 0, col: 0, width, height: 2 });
-    expect(readRow(g2, 1, width)).toBe('q/esc 返回'); // 修前残留「（无条目）」尾段红
+    expect(readRow(g2, 1, width)).toBe('q/esc 返回 · ctrl+c 返回'); // 修前残留「（无条目）」尾段红
   });
 
   it('窄窗右段预算律：右段先按预算 … 截断再右对齐——负起列劈毁档名坏形封堵（修前红）', () => {
@@ -509,12 +509,12 @@ describe('ThemePicker 键面', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id）不退屏', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））', () => {
     const onInterrupt = vi.fn();
     const { picker, onExit } = makePicker({ onInterrupt });
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {

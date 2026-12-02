@@ -831,27 +831,28 @@ describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
     expect(io.pauseCount).toBe(0); // 已停同理
   });
 
-  it('ctrl+c → onInterrupt 连按计次；ctrl+d 空框 → onQuit', () => {
+  it('ctrl+c 闲态空稿 → onQuit（R26 ⑥——闲态直接请求退出、无二次确认）；ctrl+d 空框 → onQuit（两态之空稿腿）', () => {
     const { io, calls } = makeInteractive();
     io.emitInput('\x03');
-    io.emitInput('\x03');
-    expect(calls.interrupted).toEqual(['s1', 's1']);
+    expect(calls.quit).toBe(1); // 修前红锚：ctrl+c 恒 onInterrupt（闲态空稿 no-op 或打断）
+    expect(calls.interrupted).toEqual([]);
     io.emitInput('\x04');
-    expect(calls.quit).toBe(1);
+    expect(calls.quit).toBe(2);
   });
 
-  it('ctrl+d 非空草稿首击 = 清稿 + 回执不退（两步序②——2026-10-05 ZCode 对标批）；ask 浮层在场同路收层转 onQuit（E4 翻档——修前占焦纯吞死键）', async () => {
+  it('ctrl+d 非空草稿 = 删后一字不退（R26 两态——editor.delete-forward 键路真可达）；ask 浮层在场同路收层转 onQuit（不变位）', async () => {
     const first = makeInteractive();
     first.io.emitInput('ab');
     first.pump();
-    first.io.bytes = ''; // 首击帧起收窗
-    first.io.emitInput('\x04'); // 首击：清稿 + notify（次击直退——非旧 delete-forward 编辑器吞）
+    first.io.emitInput('\x1b[H'); // Home——光标归行首
+    first.io.emitInput('\x04'); // ctrl+d：删后一字（'a'）
     first.pump();
-    expect(first.calls.quit).toBe(0); // 首击不退
-    expect(first.io.bytes).toContain('已清空——再按 Ctrl+D 退出'); // 回执形（07 §4.1 R5 翻档）
-
-    // 修前：浮层占焦期 ctrl+d 修饰键分支纯吞（完全死键）；现与副屏件族同路
-    // ——先与 esc 同语义保守收层（confirm → false）再转装配 onQuit
+    expect(first.calls.quit).toBe(0); // 不退（修前红锚：首击清稿 + 回执「已清空——再按 Ctrl+D 退出」）
+    expect(first.io.bytes).not.toContain('已清空');
+    first.io.emitInput('\r'); // 余稿提交——证删后一字非清稿
+    first.pump();
+    expect(first.calls.submitted).toEqual([['s1', 'b']]);
+    // 浮层在场：与副屏件族同路——先与 esc 同语义保守收层（confirm → false）再转装配 onQuit
     const second = makeInteractive();
     const p = second.backend.confirm('做吗？');
     second.pump();
@@ -3636,13 +3637,21 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(backend.lifecycle).toBe('running');
   });
 
-  it('openSessions 副屏内 Ctrl+C：打断目标 = 当前交互会话位（不退副屏）', () => {
+  it('openSessions 副屏内 Ctrl+C：退出选择器回原会话、不打断在飞 run（R26 选择器族——修前红锚：onInterrupt 打断且留屏）', () => {
     const { io, backend, calls } = rig();
+    // 在飞 run：聚焦会话 agent_start——切换器遮屏期 run 忙态
+    backend.onEnvelope({ sessionId: SESSION, event: { type: 'agent_start' } }, true);
     backend.openSessions(SESSIONS, () => {});
     io.reset();
     io.emitInput('\x03');
-    expect(calls.interrupted).toEqual([SESSION]); // 装配闭包锚交互会话（切焦前语义）
-    expect(backend.lifecycle).toBe('suspended');
+    expect(calls.interrupted).toEqual([]); // 不打断（codex resume_picker.rs:1669-1676 Ctrl+C → Exit）
+    expect(io.frames[0]).toBe(ALT_LEAVE); // 先收副屏
+    expect(io.frames[1]).toBe(MAIN_ENTER);
+    expect(backend.lifecycle).toBe('running'); // 回原会话
+    // run 仍忙——复起帧任务行 working 态在场（未被打断）。判据走 stripAnsi：忙态
+    // 文案段扫光逐字素着色（挖掘 35 轮 B0），裸字节里词面被 SGR 码按扫光相位
+    // 切碎——连排与否随时漂（修前裸 includes 形偶红）
+    expect(stripAnsi(io.bytes)).toContain('正在对话中');
   });
 
   it("openSessions 'o' 开史即收形：透传前先收切换器副屏再达 onOpenHistory（id + initialCursor 位双参）；已收后连续 'o' 结构性不可能", () => {
@@ -4909,7 +4918,7 @@ describe('TuiBackend footer 教学提示门控 + `?` 闲态教学键（V-3 注�
     expect(io.bytes).toContain('? 快捷键'); // 闲态空稿基线（`?` 教学键闲态专属）
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(io.bytes).toContain('回复中——输入仍可用：Enter 追加 / Alt+Enter 排队 / Alt+↑ 弹回'); // 忙态空稿——busy 文案在场（修前红：忙态退场零文案；47 轮件 A 扩尾跟新——宽度预算形）
+    expect(io.bytes).toContain('回复中——输入仍可用：Enter 追加 / Tab 排队 / Alt+↑ 弹回'); // 忙态空稿——busy 文案在场（R25 ③ 起排队键 = Tab；修前红：忙态退场零文案；47 轮件 A 扩尾跟新——宽度预算形）
     expect(io.bytes).not.toContain('? 快捷键'); // 闲态文案退场（忙态 `?` 落编辑器是字符——提示面与键位实况对齐）
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
@@ -5299,11 +5308,12 @@ describe('TuiBackend 候跑提交 + 模型循环键（挂账解挂批 2026-09-15
     return { io, backend, clock, submitted, modelCycles, pump: () => clock.advance(1) };
   }
 
-  it('alt+enter（kitty 13;3u）→ onSubmit 第三参携候跑标记；enter 提交无标记', () => {
-    const { io, submitted, pump } = makeKeyRig();
+  it('Tab（kitty 9u / legacy 0x09）忙态 → onSubmit 第三参携候跑标记；enter 提交无标记；alt+enter 换行无标记（R25 ③）', () => {
+    const { io, submitted, backend, pump } = makeKeyRig();
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true); // 忙态——Tab 入队判据命中
     io.emitInput('候跑文');
     pump();
-    io.emitInput('\x1b[13;3u'); // kitty 形 alt+enter
+    io.emitInput('\x1b[9u'); // kitty 形 Tab
     pump();
     io.emitInput('普通文');
     pump();
@@ -5331,43 +5341,40 @@ describe('TuiBackend 候跑提交 + 模型循环键（挂账解挂批 2026-09-15
   });
 });
 
-describe('TuiBackend ctrl+d 防误退两步序 + 档位模式循环键（2026-10-05 ZCode TUI 对标批——07 §4.1 R5 翻档/增册；2026-10-06 死面收口：双击窗维度退役）', () => {
-  it('两步序①②：非空草稿首击 = 清稿 + 回执「已清空——再按 Ctrl+D 退出」不退；清稿后次击 → onQuit（直退）', () => {
+describe('TuiBackend ctrl+d 两态 + 档位模式循环键（R26 两态——2026-12-02 TUI 对标 Codex 批 07 §4.1 L253 翻档注：防误退两步序退役；shift+tab 增册承 2026-10-05 ZCode 对标批）', () => {
+  it('两态之一：非空草稿 ctrl+d 不进退闸——删后一字（不退、无回执）；逐字删空后次击 → onQuit', () => {
     const { io, calls, pump } = makeInteractive();
-    io.emitInput('ab');
+    io.emitInput('a');
     pump();
+    io.emitInput('\x1b[H'); // Home——光标归行首（末行行尾 ctrl+d 无操作——deleteForward 既有语义）
     io.bytes = ''; // 首击帧起收窗
-    io.emitInput('\x04'); // 首击：清稿 + 回执（次击直退——无窗维度）
+    io.emitInput('\x04'); // 非空稿——层① 不消费透传编辑器 delete-forward
     pump();
-    expect(calls.quit).toBe(0); // 首击不退
-    expect(io.bytes).toContain('已清空——再按 Ctrl+D 退出'); // 回执形（07 §4.1 R5 翻注定值）
-    expect(io.bytes).not.toContain('ab'); // 清稿——重画帧不再持旧稿
-    io.emitInput('\x04'); // 次击（清稿后空稿——直退）
-    pump();
-    expect(calls.quit).toBe(1); // 次击直退
-  });
-
-  it('清稿后次击直退与时间推进无关（窗维度退役——任意时点同直退，无定时器参与）', () => {
-    const { io, calls, clock, pump } = makeInteractive();
-    io.emitInput('ab');
-    pump();
-    io.emitInput('\x04'); // 首击清稿
-    pump();
-    expect(calls.quit).toBe(0);
-    clock.advance(2001); // 时间推进（死面证明：推进前后行为不可区分——正是退役依据）
-    io.bytes = '';
-    io.emitInput('\x04'); // 次击 = 空稿单击直退（无清稿步无回执）
+    expect(calls.quit).toBe(0); // 不退
+    expect(io.bytes).not.toContain('已清空'); // 修前红锚：两步序「已清空——再按 Ctrl+D 退出」回执
+    io.emitInput('\x04'); // 稿已空——空稿腿直退
     pump();
     expect(calls.quit).toBe(1);
-    expect(io.bytes).not.toContain('已清空——再按 Ctrl+D 退出'); // 直退形不复发回执
   });
 
-  it('两步序③：空稿 + 无浮层 = 单击直退（不变位——无清稿回执）', () => {
+  it('回搜态 ctrl+d：搜索态吃尽（预览稿非用户草稿——不删不退；escape/ctrl+c 收搜归位）', () => {
+    const { io, calls, pump } = makeInteractive({ history: { seed: ['hello'], onRecord: () => {} } });
+    io.emitInput('\x12'); // ctrl+r 开搜
+    pump();
+    io.emitInput('he'); // 预览入稿
+    pump();
+    io.emitInput('\x04');
+    pump();
+    expect(calls.quit).toBe(0); // 修前红锚：两步序清稿腿清掉预览 + 回执
+    expect(io.bytes).toContain('回搜'); // 搜索态仍在
+  });
+
+  it('两态之二：空稿 + 无浮层 = 单击直退（不变位——无清稿回执）', () => {
     const { io, calls, pump } = makeInteractive();
     io.emitInput('\x04');
     pump();
     expect(calls.quit).toBe(1);
-    expect(io.bytes).not.toContain('已清空——再按 Ctrl+D 退出');
+    expect(io.bytes).not.toContain('已清空');
   });
 
   it('shift+tab → onModeCycle 柄（层③.5 应用动作路——ctrl+p 同构接法）；柄缺席不炸', () => {
@@ -5456,18 +5463,19 @@ describe('TuiBackend shell 直达（挖掘 47 轮件 B——07 §4.1 shell 直�
     expect(calls.submitted).toEqual([['s1', '!git status']]);
   });
 
-  it("'!' 提交路由：剥前缀净命令走 seam + onSubmit 零达 + alt+enter 旗忽略同走", () => {
+  it("'!' 提交路由：剥前缀净命令走 seam + onSubmit 零达 + 忙态 Tab 候跑旗忽略同走（R25 ① 例外位）", () => {
     const commands: string[] = [];
-    const { io, calls, pump } = makeInteractive({ runDirectShell: (command) => commands.push(command) });
+    const { io, backend, calls, pump } = makeInteractive({ runDirectShell: (command) => commands.push(command) });
     io.emitInput('!git status');
     pump();
     io.emitInput('\r');
     pump();
     expect(commands).toEqual(['git status']); // 剥 '!' 净命令
     expect(calls.submitted).toEqual([]); // 不进模型消息（timeline 零污染）
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true); // 忙态——Tab 入队判据命中
     io.emitInput('!  ls -la  ');
     pump();
-    io.emitInput('\x1b[13;3u'); // alt+enter（kitty 形）——queueFollowUp 旗忽略，同走 bang 路由
+    io.emitInput('\t'); // Tab 候跑形——queueFollowUp 旗忽略，同走 bang 路由
     pump();
     expect(commands).toEqual(['git status', 'ls -la']); // 首尾空白剥净
     expect(calls.submitted).toEqual([]);
@@ -5739,7 +5747,7 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
     expect(branches).toEqual([]); // 已解除
   });
 
-  it('窗内 ctrl+d：解除透传进退闸序（空稿直退——两步序键空间互不干扰）', () => {
+  it('窗内 ctrl+d：解除透传进退闸序（空稿直退——ctrl+d 两态键空间互不干扰）', () => {
     const { io, calls, branches, pump } = leaderRig();
     io.emitInput('\x18');
     pump();
@@ -8454,7 +8462,11 @@ describe('TuiBackend 交互屏开屏 typeahead 竞窗（pending lone-ESC 隔离�
     });
     io.emitInput('?\x03'); // 同一 stdin chunk：'?'（text 事件——开屏触发）+ ctrl+c（key 事件——尾随）
     expect(io.bytes).toContain('\x1b[?1049h'); // 副屏已进（触发事件已路由完开屏编舞）
-    expect(calls.interrupted).toEqual(['s1']); // 尾随事件经 flushDecoderEvents 既有批次路由走旧屏层①——不进副屏
+    // 尾随事件经 flushDecoderEvents 既有批次路由走旧屏层①——不进副屏：R26 起
+    // 闲态空稿 ctrl+c = onQuit（六步序⑥——原「恒打断」形不再适用；两柄皆是
+    // 主屏层① 的可观测收口，副屏 Engine 解码器零到达的判据不变）
+    expect(calls.quit).toBe(1);
+    expect(calls.interrupted).toEqual([]);
   });
 });
 
@@ -8771,7 +8783,7 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '', images: [refBlock(2)] }]); // 修前红位：陈账在前——min 帽顶掉旧账反挂图 1
   });
 
-  it('ctrl+d 清稿腿清暂存图账（57 轮件③修A——修前红：清稿不清账）：陈图不劫后续提交 + 清稿后手敲 `[图片]` 字面不被剥', async () => {
+  it('ctrl+c 清稿腿清暂存图账（57 轮件③修A——修前红：清稿不清账；R26 起清稿职能归 ctrl+c）：陈图不劫后续提交 + 清稿后手敲 `[图片]` 字面不被剥', async () => {
     const submissions: PasteSubmission[] = [];
     let seq = 0; // 逐贴产异图（图 1 → 图 2——陈账/新账可分辨）
     const { io, pump } = makeInteractive({
@@ -8782,9 +8794,9 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('\x16'); // ctrl+v → 图 1 暂存 + [图片] 占位入稿
     await flushMicrotasks();
     pump();
-    io.emitInput('\x04'); // ctrl+d 首击：清稿腿（占位随稿灭——图账应同笔让位）
+    io.emitInput('\x03'); // ctrl+c：清稿腿（占位随稿灭——图账应同笔让位）
     pump();
-    expect(io.bytes).toContain('已清空——再按 Ctrl+D 退出'); // 清稿回执在场（两步序②）
+    expect(io.bytes).not.toContain('已清空'); // 无可见回执（R26 ⑤）
     io.emitInput('\x16'); // 再贴图 2（新账应唯一）
     await flushMicrotasks();
     pump();
@@ -9343,12 +9355,14 @@ describe('TuiBackend 模态编辑（开关 / 指示词 / DECSCUSR / dd+yy+p 全�
     expect(calls.submitted).toEqual([['s1', 'aaa\naaa\nbbb']]); // 成稿全链（yy+p 行形贴）
   });
 
-  it('normal 态拦截不夺既有键面：ctrl+c 生命线照旧打断', () => {
+  it('normal 态拦截不夺既有键面：ctrl+c 生命线照旧打断（R26 六步序——忙态空稿腿）', () => {
     const { io, backend, calls, pump } = makeInteractive(footerRig);
     backend.setModalEditing(true);
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true); // 忙态——空稿 ctrl+c 落中断腿
     io.emitInput('\x03'); // ctrl+c（normal 态在身）
     pump();
     expect(calls.interrupted).toEqual(['s1']); // 键路放行——生命线优先
+    expect(calls.quit).toBe(0);
   });
 
   // 冷读闸 P1 回归锁（ask 应答车模态悬置）：应答车复用主编辑器（路由层④
@@ -9398,5 +9412,318 @@ describe('TuiBackend 模态编辑（开关 / 指示词 / DECSCUSR / dd+yy+p 全�
     pump();
     await expect(p).resolves.toBe('答');
     expect(backend.isModalEditing()).toBe(false); // 退役位不误开（旗零残留）
+  });
+});
+
+/* ---------------- R26 Ctrl+C 三态 + Ctrl+D 两态（2026-12-02 TUI 对标 Codex 批——07 §4.1 L252/L253 翻档注） ---------------- */
+
+describe('TuiBackend ctrl+c 六步分诊序（R26——对标 codex bottom_pane/mod.rs:1059-1096 + chatwidget/interaction.rs:674-738）', () => {
+  /** 忙态置位（聚焦会话 agent_start——taskLine 忙态 + progressBusy） */
+  const startRun = (backend: TuiBackend): void => {
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+  };
+
+  it('⑤⑥ 闲态非空稿 → 清稿入史不打断不退出（无可见回执；↑ 可召回；清稿可撤销）', () => {
+    const rig = makeInteractive();
+    rig.io.emitInput('ab');
+    rig.pump();
+    rig.io.emitInput('\x03'); // ctrl+c 首击
+    rig.pump();
+    expect(rig.calls.quit).toBe(0); // 修前红锚：闲态非空稿 ctrl+c 恒 onInterrupt
+    expect(rig.calls.interrupted).toEqual([]);
+    expect(rig.io.bytes).not.toContain('已清空'); // 无可见回执（规范「清稿不另发可见回执」）
+    rig.io.emitInput('\x1b'); // 上箭头——召回史
+    rig.pump();
+    expect(rig.io.bytes).toContain('ab'); // 清稿已入史——↑ 可召回
+  });
+
+  it('⑤ 清稿是可撤销的编辑事务：ctrl+c 后 alt+z 复原草稿', () => {
+    const rig = makeInteractive();
+    rig.io.emitInput('ab');
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    rig.io.bytes = '';
+    rig.io.emitInput('\x1bz'); // alt+z（R25 undo 缺省键）
+    rig.pump();
+    expect(rig.io.bytes).toContain('ab');
+    expect(rig.calls.interrupted).toEqual([]);
+  });
+
+  it('⑤ 清稿入史走持久镜像钩（onHistoryAdd——与提交入史同源双跳）', () => {
+    const recorded: string[] = [];
+    const rig = makeInteractive({ history: { seed: [], onRecord: (text) => recorded.push(text) } });
+    rig.io.emitInput('草稿');
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(recorded).toEqual(['草稿']); // 修前红锚：ctrl+c 从不清稿更不入史
+  });
+
+  it('⑤⑥ 忙态非空稿 → 首击清稿不中断、次击必达中断（打断永可达的兑现形）', () => {
+    const rig = makeInteractive();
+    startRun(rig.backend);
+    rig.io.emitInput('ab');
+    rig.pump();
+    rig.io.emitInput('\x03'); // 首击——清稿
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual([]); // 修前红锚：忙态非空稿 ctrl+c 直接打断 run
+    expect(rig.calls.quit).toBe(0);
+    rig.io.bytes = '';
+    rig.io.emitInput('\x03'); // 次击——稿空 → 中断
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual(['s1']);
+  });
+
+  it('⑥ 忙态空稿 → onInterrupt', () => {
+    const rig = makeInteractive();
+    startRun(rig.backend);
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual(['s1']);
+    expect(rig.calls.quit).toBe(0);
+  });
+
+  it('④ 回搜态 ctrl+c → 收搜还原草稿（不打断不退出——codex cancel_history_search 位）', () => {
+    const rig = makeInteractive({ history: { seed: ['hello world'], onRecord: () => {} } });
+    rig.io.emitInput('\x12'); // ctrl+r 开搜
+    rig.pump();
+    expect(rig.io.bytes).toContain('回搜');
+    rig.io.bytes = ''; // 收窗——ctrl+c 帧起
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual([]); // 修前红锚：回搜态 ctrl+c 恒打断（让路仅限 escape）
+    expect(rig.calls.quit).toBe(0);
+    expect(rig.io.bytes).not.toContain('回搜');
+  });
+
+  it('② 问题卡 input-ask：备注稿非空首击先清备注稿（不中断、问仍在身）；次击取消提问 + 中断', async () => {
+    const rig = makeInteractive();
+    const answer = rig.backend.input('继续？');
+    rig.pump();
+    rig.io.emitInput('备'); // 应答稿
+    rig.pump();
+    rig.io.emitInput('\x03'); // 首击——清备注稿
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual([]); // 修前红锚：应答车期 ctrl+c 直送打断
+    let settled = false;
+    void answer.then(() => {
+      settled = true;
+    });
+    rig.io.emitInput('\x03'); // 次击——取消提问 + 中断
+    rig.pump();
+    await expect(answer).resolves.toBe(''); // 在身 ask 以保守值取消收场
+    expect(settled).toBe(true);
+    expect(rig.calls.interrupted).toEqual(['s1']);
+    expect(rig.calls.quit).toBe(0);
+  });
+
+  it('② 问题卡 select 面板 ctrl+c → ask 取消收场（保守值）+ 中断（run 收口）；面板关', async () => {
+    const rig = makeInteractive();
+    const answer = rig.backend.select('选哪个？', [
+      { value: 'a', label: '甲' },
+      { value: 'b', label: '乙' },
+    ]);
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    await expect(answer).resolves.toBe(''); // 修前红锚：ctrl+c 恒打断且面板留在场（promise 永悬）
+    expect(rig.calls.interrupted).toEqual(['s1']);
+    expect(rig.calls.quit).toBe(0);
+    // 面板已关——后随键入落编辑器
+    rig.io.emitInput('x');
+    rig.pump();
+    expect(rig.io.bytes).toContain('x');
+  });
+
+  it('② 问题卡 confirm 面板 ctrl+c → 保守值 false 收场 + 中断', async () => {
+    const rig = makeInteractive();
+    const answer = rig.backend.confirm('做吗？');
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    await expect(answer).resolves.toBe(false);
+    expect(rig.calls.interrupted).toEqual(['s1']);
+  });
+
+  it('③ 审批面板 ctrl+c → 当前审批 ask 以 cancelled 收场、run 不中断（04 §9 禁区不破——消费即结算）', async () => {
+    const rig = makeInteractive();
+    startRun(rig.backend);
+    const approval = rig.backend.askApproval('s1', { summary: '执行 rm -rf' });
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    await expect(approval).resolves.toBe('cancel'); // 修前红锚：ctrl+c 恒 onInterrupt、审批面板留场
+    expect(rig.calls.interrupted).toEqual([]); // run 不中断
+    expect(rig.calls.quit).toBe(0);
+  });
+
+  it('③ 审批面板 ctrl+c 清审批队列（只清审批类条目、问题卡条目不动）——等待位审批静默撤销', async () => {
+    const rig = makeInteractive();
+    const first = rig.backend.askApproval('s1', { summary: '审批一' });
+    const queuedApproval = rig.backend.askApproval('s1', { summary: '审批二' });
+    const queuedSelect = rig.backend.select('问题', [{ value: 'y', label: '是' }]);
+    rig.pump();
+    rig.io.emitInput('\x03');
+    rig.pump();
+    await expect(first).resolves.toBe('cancel');
+    await expect(queuedApproval).resolves.toBe('cancel'); // 从未在屏——静默撤销（保守值 'cancel'）
+    // 问题卡条目不动：槽释放后顶上呈现
+    rig.io.emitInput('\r'); // 选「是」
+    rig.pump();
+    await expect(queuedSelect).resolves.toBe('y');
+    expect(rig.calls.interrupted).toEqual([]);
+  });
+
+  it('问题卡收场后栈空：次击 ctrl+c 直通忙态空稿腿（中断必达——收口权不滞留）', async () => {
+    const rig = makeInteractive();
+    startRun(rig.backend);
+    const answer = rig.backend.confirm('做吗？');
+    rig.pump();
+    rig.io.emitInput('\x03'); // 问题卡 → 取消 + 中断
+    rig.pump();
+    await expect(answer).resolves.toBe(false);
+    rig.io.emitInput('\x03'); // 栈已空——忙态空稿直通中断
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual(['s1', 's1']);
+  });
+
+  it('现行「浮层让路」规则保留：escape 在浮层/弹层在场时归浮层收屏（不穿透打断）', () => {
+    const rig = makeInteractive();
+    startRun(rig.backend);
+    void rig.backend.select('选哪个？', [{ value: 'a', label: '甲' }]);
+    rig.pump();
+    rig.io.emitInput('\x1b'); // escape——层① 让路 → 层② 面板收层
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual([]); // 不穿透打断（既有律不变）
+  });
+});
+
+describe('TuiBackend Tab 提交键（R25 ① Tab 分职——对标 codex chat_composer.rs:3714-3722）', () => {
+  const startRun = (backend: TuiBackend): void => {
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+  };
+
+  it('闲态且无排队 → Tab 立即普通提交（无候跑标记）', () => {
+    const rig = makeInteractive();
+    rig.io.emitInput('Tab 稿');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(rig.calls.submitted).toEqual([['s1', 'Tab 稿']]); // 修前红锚：Tab 未绑定归终局丢弃
+    expect(rig.calls.quit).toBe(0);
+  });
+
+  it('任务运行中 → Tab 候跑提交（queueFollowUp 标记——等同 queue-followup 动作）', () => {
+    const submitted: Array<[string, string, { queueFollowUp?: boolean } | undefined]> = [];
+    const rig = makeInteractive({ onSubmit: (sessionId, text, opts) => submitted.push([sessionId, text, opts]) });
+    startRun(rig.backend);
+    rig.io.emitInput('候跑文');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(submitted).toEqual([['s1', '候跑文', { queueFollowUp: true }]]);
+  });
+
+  it('已有排队（闲态）→ Tab 候跑提交', () => {
+    const submitted: Array<[string, string, { queueFollowUp?: boolean } | undefined]> = [];
+    const rig = makeInteractive({
+      onSubmit: (sessionId, text, opts) => submitted.push([sessionId, text, opts]),
+      queueFor: () => ['在队件'],
+    });
+    rig.pump();
+    rig.io.emitInput('第二件');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(submitted).toEqual([['s1', '第二件', { queueFollowUp: true }]]);
+  });
+
+  it('闲态且无排队的 `!` 直达稿 → Tab 无效（不提交、不直跑、稿保留）', () => {
+    const commands: string[] = [];
+    const rig = makeInteractive({ runDirectShell: (command) => commands.push(command) });
+    rig.io.emitInput('!ls');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(commands).toEqual([]); // 无效
+    expect(rig.calls.submitted).toEqual([]);
+    rig.io.emitInput('\r'); // enter 仍直跑（提交键面不变）
+    rig.pump();
+    expect(commands).toEqual(['ls']);
+  });
+
+  it('忙态 `!` 直达稿 Tab → 走既有 `!` 直达路即时直跑（候跑旗忽略——驱动队列无 `!` 消费位，见返回报告）', () => {
+    const commands: string[] = [];
+    const rig = makeInteractive({ runDirectShell: (command) => commands.push(command) });
+    startRun(rig.backend);
+    rig.io.emitInput('!git status');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(commands).toEqual(['git status']);
+    expect(rig.calls.submitted).toEqual([]);
+  });
+
+  it('弹层在场 → Tab 应用补全不提交（层③ 先于层④——既有律）；斜杠弹层补成 `/name `', () => {
+    const rig = makeInteractive({
+      autocomplete: { commands: (query) => (query === 'he' ? [{ label: '/help', replacement: '/help ' }] : []) },
+    });
+    rig.io.emitInput('/he');
+    rig.clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1);
+    rig.pump();
+    expect(rig.io.bytes).toContain('/help'); // 弹层在场
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(rig.calls.submitted).toEqual([]); // 不提交
+    expect(rig.calls.dispatched).toEqual([]);
+    rig.io.emitInput('\r'); // 补全后再 enter 才派发
+    rig.pump();
+    expect(rig.calls.submitted).toEqual([['s1', '/help']]);
+  });
+
+  it('命令弹层选中项为 /skills 时 Tab 不补全、直接派发（dispatchOnTab 位——本地命令族拦截）', () => {
+    const ran: number[] = [];
+    const rig = makeInteractive({
+      localCommands: [{ name: 'skills', description: '技能清单', run: () => ran.push(1) }],
+      autocomplete: {
+        commands: (query) =>
+          query === 'sk' ? [{ label: '/skills', replacement: '/skills', dispatchOnTab: true }] : [],
+      },
+    });
+    rig.io.emitInput('/sk');
+    rig.clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1);
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    // 修前红锚：Tab 恒应用补全——仅补成 '/skills' 不派发
+    expect(ran).toEqual([1]); // 直接派发——本地命令族 run 到达
+    expect(rig.calls.submitted).toEqual([]); // 本地拦截不兜底 onSubmit
+  });
+
+  it('alt+enter 归换行键集（不再候跑提交）；shift+tab 档位循环键空间不争', () => {
+    const rig = makeInteractive({ onModeCycle: () => {} });
+    startRun(rig.backend);
+    rig.io.emitInput('甲');
+    rig.pump();
+    rig.io.emitInput('\x1b[13;3u'); // kitty 形 alt+enter
+    rig.pump();
+    expect(rig.calls.submitted).toEqual([]); // 修前红锚：alt+enter → onSubmit 携 queueFollowUp
+    rig.io.emitInput('\r');
+    rig.pump();
+    expect(rig.calls.submitted).toEqual([['s1', '甲']]); // trim 后尾换行剥除
+  });
+
+  it('候跑席用户自绑（keybindings）：alt+enter 先迁走换行键后生效——携候跑标记提交', () => {
+    const submitted: Array<[string, string, { queueFollowUp?: boolean } | undefined]> = [];
+    const rig = makeInteractive({
+      onSubmit: (sessionId, text, opts) => submitted.push([sessionId, text, opts]),
+      keybindings: { 'editor.queue-followup': 'alt+enter', 'editor.new-line': 'ctrl+j' },
+    });
+    rig.io.emitInput('自绑候跑');
+    rig.pump();
+    rig.io.emitInput('\x1b[13;3u');
+    rig.pump();
+    expect(submitted).toEqual([['s1', '自绑候跑', { queueFollowUp: true }]]);
   });
 });

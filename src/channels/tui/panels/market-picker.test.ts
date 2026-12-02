@@ -367,12 +367,12 @@ describe('MarketPicker 键面', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id）不退屏', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））', () => {
     const onInterrupt = vi.fn();
     const { picker, onExit } = makePicker({ onInterrupt });
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {

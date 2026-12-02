@@ -24,7 +24,8 @@
  *   enter 的全量输入穿透律——token 已是高亮项全文时 enter 不消费（穿透提交，
  *   归编辑器——2026-09-13 真模型五轮实测定罪补；2026-10-02 尾空白容差——
  *   参数位铸造形 replacement 惯携尾空格，精确比对被差一击穿即吞提交键）、
- *   tab 恒应用；
+ *   tab 恒应用（例外——R25 ① Tab 分职：选中项携 dispatchOnTab 位〔/skills〕
+ *   时 Tab 不补全、代换成命令全文后即刻派发——onTabDispatch 回调宿主提交路）；
  * - 陈旧窗守卫（R6 批 10j）：20ms 防抖窗内弹层可持上轮 result（输入已变更、
  *   新查未发），enter/tab 应用陈旧 replaceStart/End 会劈坏文本——应用前对拍
  *   光标 token 现区间，陈旧即收层穿透；
@@ -85,6 +86,14 @@ export class AutocompletePopup implements Renderable {
    * 都不算「用户撤销本轮」。
    */
   onDismiss?: () => void;
+  /**
+   * Tab 即派发回调（R25 ① 例外——选中项携 dispatchOnTab 位：`/skills` 等命令
+   * Tab 不补全、直接派发；对标 codex slash_input.rs:289-308 选中项即派发形）：
+   * 弹层先整 token 代换成命令全文并收层，再回调——派发本体（提交路）归宿主
+   * （backend 接线 editor.submit——入史 / 帽 / 本地命令族拦截单源）。仅 Tab 路
+   * 回调；缺席 = 退化为普通应用补全（柄缺席 = 功能关）。
+   */
+  onTabDispatch?: () => void;
 
   constructor(model: EditorModel) {
     this.model = model;
@@ -286,6 +295,15 @@ export class AutocompletePopup implements Renderable {
       // 与残留拼接进模型）。此处 enter 穿透回编辑器走提交语义；tab 专职填充
       // 无提交歧义、恒应用（键面分离）。
       if (event.key === 'enter' && this.selectionAlreadyTyped()) return false;
+      // Tab 即派发例外（R25 ①——选中项携 dispatchOnTab 位：命令弹层选中项为
+      // /skills 时 Tab 不补全、直接派发——codex slash_input.rs:289-308 同形）：
+      // 先整 token 代换成命令全文（入史词面 = 命令全文，codex stage_selected_
+      // slash_command_history 同律）并收层，再回调宿主走提交路；enter 路不辖
+      if (event.key === 'tab' && this.result?.items[this.activeIndex]?.dispatchOnTab === true) {
+        this.applySelection();
+        this.onTabDispatch?.();
+        return true;
+      }
       this.applySelection();
       return true;
     }

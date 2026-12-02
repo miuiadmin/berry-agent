@@ -18,8 +18,9 @@
  *   驻留可连选连贴）；剪贴板写链 + notify 回执全归 onCopy 装配闭包（本件零
  *   边外面）；onCopy 缺席 = 'c' 键零动作零回执（注入缺席键无效零行为变——
  *   onDelete/onPreview 同律）且底行提示不含复制段（缺席保持原形不虚报）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面件族律。
+ * - **退出键面**：q/Esc 退出、Ctrl+C 退出选择器回原会话（R26 选择器族——
+ *   不打断在飞 run）、Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面
+ *   件族律。
  */
 import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../../engine/index.js';
 import { fitLine, fitRowSegments } from '../row-segments.js';
@@ -72,6 +73,10 @@ export interface ThemePickerOptions {
   readonly onSelect: (name: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -149,9 +154,7 @@ export class ThemePicker implements OverlayContent {
   private readonly entries: readonly ThemePickEntry[];
   private readonly current: string;
   private readonly onSelect: (name: string) => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 复制柄（56 轮件 3——缺席 'c' 键零动作） */
   private readonly onCopy: ((name: string) => void) | undefined;
@@ -174,9 +177,7 @@ export class ThemePicker implements OverlayContent {
     this.entries = options.entries;
     this.current = options.current;
     this.onSelect = options.onSelect;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.onCopy = options.onCopy;
     this.baseTheme = options.theme ?? DEFAULT_THEME;
@@ -257,10 +258,10 @@ export class ThemePicker implements OverlayContent {
     // 键无效则提示面同步缺席）；空表零键段（无可复制对象）
     const hint =
       this.entries.length === 0
-        ? 'q/esc 返回'
+        ? hintLine('q/esc 返回', 'ctrl+c 返回')
         : this.onCopy !== undefined
-          ? hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'c 复制名', 'q/esc 返回')
-          : hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'q/esc 返回');
+          ? hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'c 复制名', 'q/esc 返回', 'ctrl+c 返回')
+          : hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'q/esc 返回', 'ctrl+c 返回');
     buffer.writeText(region.row + region.height - 1, region.col, fitLine(hint, region.width), HINT_STYLE);
   }
 
@@ -354,9 +355,12 @@ export class ThemePicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）

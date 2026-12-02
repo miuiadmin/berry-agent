@@ -5,6 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { InputDecoder } from '../../engine/index.js';
+import { Keymap } from '../keys/registry.js';
 import { Editor, type EditorSubmitOptions } from './editor.js';
 
 /** 键事件便捷构造 */
@@ -355,12 +356,24 @@ describe('Editor 帽随几何重算（批 10k 遗漏修——resize 重接线）
   });
 });
 
-describe('Editor 候跑提交（挂账解挂批——alt+enter follow-up 排队）', () => {
-  it('alt+enter 提交携候跑标记：onSubmit 第二参 opts.queueFollowUp=true；enter 提交无标记（键序分立）', () => {
+describe('Editor 候跑提交（挂账解挂批——动作保留；R25 ③ 起缺省键让位 Tab、alt+enter 归换行键集）', () => {
+  it('alt+enter 换行不提交（R25 ③——codex insert_newline 同列；修前红锚：alt+enter 候跑提交）', () => {
     const calls: Array<[string, { queueFollowUp?: boolean } | undefined]> = [];
     const editor = new Editor({ onSubmit: (t, opts) => calls.push([t, opts]) });
     editor.handleEvent(text('候跑文'));
     expect(editor.handleEvent(key('enter', { alt: true }))).toBe(true);
+    expect(calls).toEqual([]); // 未提交
+    expect(editor.getText()).toBe('候跑文\n'); // 换行入稿
+  });
+
+  it('候跑动作用户自绑键（ctrl+enter）仍携候跑标记提交；enter 提交无标记', () => {
+    const calls: Array<[string, { queueFollowUp?: boolean } | undefined]> = [];
+    const editor = new Editor({
+      onSubmit: (t, opts) => calls.push([t, opts]),
+      keymap: new Keymap({ 'editor.queue-followup': 'ctrl+enter' }),
+    });
+    editor.handleEvent(text('候跑文'));
+    expect(editor.handleEvent(key('enter', { ctrl: true }))).toBe(true);
     editor.handleEvent(text('普通文'));
     expect(editor.handleEvent(key('enter'))).toBe(true);
     // 两提交互异可观测：候跑形带标记、普通形不带
@@ -370,10 +383,10 @@ describe('Editor 候跑提交（挂账解挂批——alt+enter follow-up 排队�
     expect(editor.getText()).toBe(''); // 两形都清框入册
   });
 
-  it('空框 alt+enter：消费但不回调（与 enter 同判据）', () => {
+  it('空框候跑自绑键：消费但不回调（与 enter 同判据）', () => {
     const spy = vi.fn();
-    const editor = new Editor({ onSubmit: spy });
-    expect(editor.handleEvent(key('enter', { alt: true }))).toBe(true);
+    const editor = new Editor({ onSubmit: spy, keymap: new Keymap({ 'editor.queue-followup': 'ctrl+enter' }) });
+    expect(editor.handleEvent(key('enter', { ctrl: true }))).toBe(true);
     expect(spy).not.toHaveBeenCalled();
   });
 });
@@ -405,6 +418,161 @@ describe('Editor `!` 前导空格逃逸旗（R18 翻档——07 §4.1 L362：she
     editor.handleEvent(text('a\n!b'));
     editor.handleEvent(key('enter'));
     expect(calls).toEqual([['a\n!b', undefined]]);
+  });
+});
+
+describe('Editor Tab 提交键（R25 ① Tab 分职——editor.queue 册位；入队判据归宿主闭包）', () => {
+  it('Tab 命中 editor.queue → 转宿主 onQueueKey 闭包（编辑器只司键分发）；闭包返 true 即消费', () => {
+    const calls: string[] = [];
+    const editor = new Editor({ onQueueKey: () => (calls.push('tab'), true) });
+    editor.handleEvent(text('稿'));
+    expect(editor.handleEvent(key('tab'))).toBe(true);
+    expect(calls).toEqual(['tab']);
+    expect(editor.getText()).toBe('稿'); // 分发本身不动稿——提交本体归闭包经 submit() 回调
+  });
+
+  it('闭包缺席（裸构）= Tab 无绑定归终局（返 false 不消费——旧行为零扰动）', () => {
+    const editor = new Editor();
+    expect(editor.handleEvent(key('tab'))).toBe(false);
+  });
+
+  it('闭包经 editor.submit() 回调提交本体：入册 + 清框 + onSubmit（候跑标记随 opts 透传）', () => {
+    const calls: Array<[string, { queueFollowUp?: boolean } | undefined]> = [];
+    const editor: Editor = new Editor({
+      onSubmit: (t, opts) => calls.push([t, opts]),
+      onQueueKey: () => editor.submit({ queueFollowUp: true }),
+    });
+    editor.handleEvent(text('Tab 稿'));
+    expect(editor.handleEvent(key('tab'))).toBe(true);
+    expect(calls).toEqual([['Tab 稿', { queueFollowUp: true }]]);
+    expect(editor.getText()).toBe('');
+    editor.handleEvent(key('up'));
+    expect(editor.getText()).toBe('Tab 稿'); // 已入册——↑ 可召回
+  });
+
+  it('shift+tab 不属提交键（档位循环键空间不争——册面只收裸 tab）', () => {
+    const calls: string[] = [];
+    const editor = new Editor({ onQueueKey: () => (calls.push('tab'), true) });
+    expect(editor.handleEvent(key('tab', { shift: true }))).toBe(false);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('Editor 换行键集（R25 ③——ctrl+j / ctrl+m / shift+enter / alt+enter 逐键；裸 Enter 提交先判）', () => {
+  it('四键逐键换行；裸 enter 仍提交（共键路由序提交先判）', () => {
+    const submitted: string[] = [];
+    const editor = new Editor({ onSubmit: (t) => submitted.push(t) });
+    for (const ev of [
+      key('j', { ctrl: true }),
+      key('m', { ctrl: true }),
+      key('enter', { shift: true }),
+      key('enter', { alt: true }),
+    ]) {
+      editor.handleEvent(ev);
+    }
+    expect(editor.getText()).toBe('\n\n\n\n');
+    expect(submitted).toEqual([]);
+    editor.handleEvent(text('尾'));
+    editor.handleEvent(key('enter'));
+    expect(submitted).toEqual(['尾']); // submit 取 trim 全文（前导空行剥除——既有律）
+  });
+
+  it('改绑提交键后 Enter 回归换行（规范 R25 ③ 括注——共键放行的路由面兑现）', () => {
+    const submitted: string[] = [];
+    const editor = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      keymap: new Keymap({ 'editor.submit': 'ctrl+enter' }),
+    });
+    editor.handleEvent(text('a'));
+    editor.handleEvent(key('enter'));
+    expect(editor.getText()).toBe('a\n'); // enter 换行
+    editor.handleEvent(key('enter', { ctrl: true }));
+    expect(submitted).toEqual(['a']); // 提交取 trim 全文（尾换行剥除——既有律）
+  });
+});
+
+describe('Editor undo / redo 键（R25 ⑤——alt+z / F7 / ctrl 别名；redo = shift 形；macOS cmd 形经 meta 入册）', () => {
+  /** 带.meta 形键事件（本文件 key() 助手不含 meta——cmd 族专用构造） */
+  const metaKey = (k: string, mods: { shift?: boolean } = {}): Parameters<Editor['handleEvent']>[0] => ({
+    kind: 'key',
+    key: k,
+    ctrl: false,
+    alt: false,
+    shift: mods.shift ?? false,
+    meta: true,
+    phase: 'press',
+  });
+
+  it('undo 键逐键：alt+z / F7 / ctrl+- / ctrl+_ 均撤销上一步', () => {
+    for (const ev of [key('z', { alt: true }), key('f7'), key('-', { ctrl: true }), key('_', { ctrl: true })]) {
+      const editor = new Editor();
+      editor.handleEvent(text('abc'));
+      expect(editor.handleEvent(ev)).toBe(true);
+      expect(editor.getText(), `undo via ${ev.key}`).toBe('');
+    }
+  });
+
+  it('redo 键逐键：alt+shift+z / shift+F7 重做已撤销步（修前红锚：册无 redo 席——键落终局不消费）', () => {
+    for (const ev of [key('z', { alt: true, shift: true }), key('f7', { shift: true })]) {
+      const editor = new Editor();
+      editor.handleEvent(text('ab'));
+      editor.handleEvent(key('z', { alt: true })); // undo → 空
+      expect(editor.getText()).toBe('');
+      expect(editor.handleEvent(ev), `redo via ${ev.key}`).toBe(true);
+      expect(editor.getText(), `redo via ${ev.key}`).toBe('ab');
+    }
+  });
+
+  it('macOS cmd+z / cmd+shift+z（册面 meta+z / meta+shift+z——平台档显式注入 keymap 覆盖位控矩阵）', () => {
+    const editor = new Editor({
+      keymap: new Keymap({ 'editor.undo': 'meta+z', 'editor.redo': 'meta+shift+z' }),
+    });
+    editor.handleEvent(text('ab'));
+    expect(editor.handleEvent(metaKey('z'))).toBe(true);
+    expect(editor.getText()).toBe('');
+    expect(editor.handleEvent(metaKey('z', { shift: true }))).toBe(true);
+    expect(editor.getText()).toBe('ab');
+  });
+
+  it('redo 线性语义：新编辑后 redo 不可达；undo→redo→undo 链各步时点正确；提交清两域', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('a'));
+    editor.handleEvent(text('b')); // 'ab'（词游程合并——'ab' 一步）
+    editor.model.undo();
+    expect(editor.getText()).toBe('');
+    editor.handleEvent(key('z', { alt: true, shift: true })); // redo
+    expect(editor.getText()).toBe('ab');
+    editor.handleEvent(key('z', { alt: true })); // undo
+    expect(editor.getText()).toBe('');
+    editor.handleEvent(text('x')); // 新编辑——redo 域弃
+    expect(editor.handleEvent(key('z', { alt: true, shift: true }))).toBe(true); // 消费但无可重做
+    expect(editor.getText()).toBe('x');
+    editor.handleEvent(key('enter'));
+    expect(editor.model.canRedo()).toBe(false);
+    expect(editor.model.canUndo()).toBe(false);
+  });
+
+  it('legacy 轨真字节链：\\x1bz（alt+z）撤销、\\x1bZ（alt+shift+z）重做——经 InputDecoder 两形可分辨（R25 ⑤ shift 形在 legacy 轨可达）', () => {
+    const editor = new Editor();
+    const decoder = new InputDecoder();
+    const feed = (bytes: string): void => {
+      decoder.feed(bytes);
+      for (const ev of decoder.take()) editor.handleEvent(ev);
+    };
+    feed('ab');
+    feed('\x1bz'); // alt+z → undo
+    expect(editor.getText()).toBe('');
+    feed('\x1bZ'); // alt+shift+z → redo（修前红锚：解码 key 'Z' 无 shift 位——落 alt+z 再撤一次空转，稿不回）
+    expect(editor.getText()).toBe('ab');
+  });
+
+  it('ctrl+c 在 redo 后仍透传上层（生命线不夺）；redo 不改 undo 栈之外的 kill 环语义', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('ab'));
+    editor.handleEvent(key('z', { alt: true }));
+    editor.handleEvent(key('z', { alt: true, shift: true }));
+    expect(editor.handleEvent(key('c', { ctrl: true }))).toBe(false);
+    expect(editor.getText()).toBe('ab');
   });
 });
 

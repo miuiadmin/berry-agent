@@ -53,8 +53,11 @@
  *   光标窗口非 ScrollView——离散行序直读免 percent 算术；行源 visibleSessions
  *   单源〔搜索过滤随动〕；空清单/搜索零命中态读数不现〔无行可读〕；行宽
  *   窄于地板 24 读数退场提示独占——viewer 底行读数同律）；
- * - **退出键面**：q/Esc 取消退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏
- *   再转退出柄）——副屏键面补丁三件套与件 8 同律。
+ * - **退出键面**：q/Esc 取消退出、Ctrl+C 退出选择器回原会话（R26 选择器族
+ *   ——2026-12-02 TUI 对标 Codex 批 07 §4.1 L283 翻档注：不打断在飞 run、恒
+ *   退出〔搜索态 / 确认视图不逐层退〕——codex resume_picker.rs:1669-1676
+ *   Ctrl+C → Exit；页脚「ctrl+c 返回」段随增）、Ctrl+D 退出进程（先收副屏
+ *   再转退出柄）——副屏键面补丁与件 8 同律（ctrl+c 一键自此分立）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { basename } from 'node:path';
@@ -91,7 +94,11 @@ export interface SessionPickerOptions {
   /** 选定回调（通道核闭包——registry.focus() 既有权威路） */
   readonly onSelect: (sessionId: string) => void;
   readonly onExit: () => void;
-  /** 打断在飞 run（打断目标 = 当前聚焦会话——装配闭包自知，非光标行） */
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批，
+   * 07 §4.1 L283 翻档注）后本键面不再消费（保留供装配面零改接线；待后续批
+   * 统一摘除死注入位）。打断仍归主屏 ctrl+c。
+   */
   readonly onInterrupt?: () => void;
   readonly onQuit?: () => void;
   /**
@@ -254,7 +261,6 @@ export class SessionPicker implements OverlayContent {
   private totalCount: number | undefined;
   private readonly onSelect: (sessionId: string) => void;
   private readonly onExit: () => void;
-  private readonly onInterrupt: (() => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   private readonly onDelete: ((sessionId: string) => Promise<UiSessionDeleteResult>) | undefined;
   private readonly onPreview: ((sessionId: string) => Promise<readonly UiSessionPreviewLine[]>) | undefined;
@@ -323,7 +329,6 @@ export class SessionPicker implements OverlayContent {
     this.totalCount = options.totalCount;
     this.onSelect = options.onSelect;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.onDelete = options.onDelete;
     this.onPreview = options.onPreview;
@@ -537,14 +542,21 @@ export class SessionPicker implements OverlayContent {
     const bottomHint =
       this.sessions.length === 0
         ? this.onSwitchView !== undefined
-          ? hintLine(switchLabel, 'q/esc 返回')
-          : 'q/esc 返回'
+          ? hintLine(switchLabel, 'q/esc 返回', 'ctrl+c 返回')
+          : hintLine('q/esc 返回', 'ctrl+c 返回')
         : this.searchQuery !== null
           ? visible.length === 0
             ? hintLine('输入过滤', 'esc 清搜索')
             : this.onPreview !== undefined
-              ? hintLine('输入过滤', '↑↓ 移动', enterLabel, this.previewOpen ? 'tab 收预览' : 'tab 预览', 'esc 清搜索')
-              : hintLine('输入过滤', '↑↓ 移动', enterLabel, 'esc 清搜索')
+              ? hintLine(
+                  '输入过滤',
+                  '↑↓ 移动',
+                  enterLabel,
+                  this.previewOpen ? 'tab 收预览' : 'tab 预览',
+                  'esc 清搜索',
+                  'ctrl+c 返回',
+                )
+              : hintLine('输入过滤', '↑↓ 移动', enterLabel, 'esc 清搜索', 'ctrl+c 返回')
           : (() => {
               // 非搜索态段收集（挖掘 50 轮件 C——段族化：'o 开史' 段注入在场才
               // 入，段序 'd 删除' 后 'q/esc 返回' 前〔窄窗 fitLine 尾段让位截断
@@ -557,7 +569,7 @@ export class SessionPicker implements OverlayContent {
               if (this.onDelete !== undefined) segments.push('d 删除');
               if (this.onOpenHistory !== undefined && this.sessionView === 'active') segments.push('o 开史');
               if (this.onSwitchView !== undefined) segments.push(switchLabel);
-              segments.push('q/esc 返回');
+              segments.push('q/esc 返回', 'ctrl+c 返回'); // R26：选择器族 ctrl+c = 返回（退出段邻位——窄窗 fitLine 尾段让位序同退出键）
               return hintLine(...segments);
             })();
     // 底行提示 + 右缘位置读数（39 池 P4 件）：键面如实——缺席保持原形不虚报；
@@ -698,9 +710,13 @@ export class SessionPicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：恒退出——搜索态 / 确认
+      // 视图不逐层退（codex「ctrl+c 恒 Exit」）；打断仍归主屏 ctrl+c——onInterrupt
+      // 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        // Ctrl+C = 打断在飞 run（目标 = 当前聚焦会话——装配闭包自知）
-        this.onInterrupt?.();
+        this.exit();
         return true;
       }
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {

@@ -19,7 +19,8 @@
  * - **光标选择模型**（theme-picker 同基建）：↑/↓/PgUp/PgDn/Home/End +
  *   光标驱动视口夹取 + 滚轮 ±3 行（ScrollView WHEEL_LINES 同档——picker 族
  *   补齐族内一致；视口先行 + 光标随视口拉回窗缘）；退出键面 q/Esc 收屏、
- *   Ctrl+C 打断、Ctrl+D 先收屏再转退出柄——副屏键面件族律；裸字母键
+ *   Ctrl+C 退出选择器回原会话（R26 选择器族——不打断在飞 run）、Ctrl+D
+ *   先收屏再转退出柄——副屏键面件族律；裸字母键
  *   q/u/r 补 kitty disambiguate 轨 text 事件分派（theme-picker 'q' 先例
  *   同形坑——三键全补；u/r 两轨经 dispatchLetter 单源分派零手抄）。
  */
@@ -98,6 +99,10 @@ export interface MarketPickerOptions {
   readonly requestRepaint: () => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -144,9 +149,7 @@ export class MarketPicker implements OverlayContent {
   private readonly actions: MarketPanelActions;
   private readonly notifyWarn: (text: string) => void;
   private readonly requestRepaint: () => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 光标行（条目下标；空表恒 0） */
   private cursor = 0;
@@ -166,9 +169,7 @@ export class MarketPicker implements OverlayContent {
     this.actions = options.actions;
     this.notifyWarn = options.notifyWarn;
     this.requestRepaint = options.requestRepaint;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
@@ -249,7 +250,7 @@ export class MarketPicker implements OverlayContent {
     buffer.writeText(
       region.row + region.height - 1,
       region.col,
-      fitLine(hintLine('↑↓ 移动', 'enter 安装/卸载', 'u 更新', 'r 刷新', 'q/esc 返回'), region.width),
+      fitLine(hintLine('↑↓ 移动', 'enter 安装/卸载', 'u 更新', 'r 刷新', 'q/esc 返回', 'ctrl+c 返回'), region.width),
       HINT_STYLE,
     );
   }
@@ -287,9 +288,12 @@ export class MarketPicker implements OverlayContent {
     this.clampCursor();
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）

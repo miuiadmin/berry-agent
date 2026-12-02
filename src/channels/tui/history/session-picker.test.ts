@@ -165,7 +165,7 @@ describe('SessionPicker 光标与选择模型', () => {
     picker.render(grid, { row: 0, col: 0, width: 40, height: 5 });
     expect(readRow(grid, 0, 40)).toBe('⇄ 会话切换 · 无会话');
     expect(readRow(grid, 1, 40)).toBe('（暂无会话——esc 返回，输入 /new 新建）');
-    expect(readRow(grid, 4, 40)).toBe('q/esc 返回');
+    expect(readRow(grid, 4, 40)).toBe('q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
     expect(picker.handleEvent(k('down'))).toBe(true); // 吞而不动
     picker.handleEvent(k('enter'));
     expect(onSelect).not.toHaveBeenCalled();
@@ -188,9 +188,11 @@ describe('SessionPicker 行呈现', () => {
     // 左段 10 列 · 右段 20 列右对齐（col 40）→ 中间 30 空格
     expect(readRow(grid, 1, 60)).toBe('›   调 TUI' + ' '.repeat(30) + '09-15 10:30 aaa11111');
     expect(readRow(grid, 2, 60)).toBe('  ● 旧会话' + ' '.repeat(30) + '09-15 09:05 bbb22222');
-    // 底行 = 键面提示 + 右缘位置读数（39 池 P4 件——两载同行右对齐：左段 33
-    // 列 + 间隔 24 列 + 读数 3 列 = 60；读数 (cursor+1)/n 随光标单源）
-    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 切换 · q/esc 返回' + ' '.repeat(24) + '1/2');
+    // 底行 = 键面提示 + 右缘位置读数（39 池 P4 件——两载同行右对齐：左段
+    // + 间隔 + 读数 3 列 = 60；读数 (cursor+1)/n 随光标单源）。R26 起左段
+    // 扩「ctrl+c 返回」——间隔按显示宽现算
+    const leftHint = '↑↓ 移动 · enter 切换 · q/esc 返回 · ctrl+c 返回';
+    expect(readRow(grid, 5, 60)).toBe(leftHint + ' '.repeat(60 - stringWidth(leftHint) - 3) + '1/2');
   });
 
   it('时间列相对时分档 + ≥7d 回退绝对（挖掘 35 轮 B10——分档边界锁）', () => {
@@ -360,11 +362,33 @@ describe('SessionPicker 行呈现', () => {
 });
 
 describe('SessionPicker 副屏键面三件套', () => {
-  it('Ctrl+C 打断目标 = 装配闭包（无参柄——聚焦会话自知）不退屏', () => {
+  it('Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且不退屏）', () => {
     const { picker, onInterrupt, onExit } = makePicker([row({ id: 'a' })]);
-    picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith(); // 无参
-    expect(onExit).not.toHaveBeenCalled();
+    expect(picker.handleEvent(k('c', { ctrl: true }))).toBe(true); // 终局吞
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('Ctrl+C 恒退出：搜索态 / 确认视图亦直接收屏（codex「ctrl+c 恒 Exit」——不逐层清搜索、不取消确认再退）', () => {
+    // 搜索态：ctrl+c 不清 query 逐步退——直接退出
+    const a = makePicker([row({ id: 'a', title: '甲' }), row({ id: 'b', title: '乙' })]);
+    a.picker.handleEvent(k('/'));
+    a.picker.handleEvent(k('c', { ctrl: true }));
+    expect(a.onExit).toHaveBeenCalledTimes(1);
+    expect(a.onInterrupt).not.toHaveBeenCalled();
+    // 确认视图：ctrl+c 直接退出（不留在确认视图）
+    const b = makePicker([row({ id: 'a' })], { onDelete: async () => ({ status: 'deleted' as const }) });
+    b.picker.handleEvent(k('d'));
+    b.picker.handleEvent(k('c', { ctrl: true }));
+    expect(b.onExit).toHaveBeenCalledTimes(1);
+    expect(b.onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('页脚提示段含「ctrl+c 返回」（R26——键面如实）', () => {
+    const { picker } = makePicker([row({ id: 'a', title: '行' })]);
+    const grid = new CellGrid(80, 8);
+    picker.render(grid, { row: 0, col: 0, width: 80, height: 8 });
+    expect(readRow(grid, 7, 80)).toContain('ctrl+c 返回');
   });
 
   it('Ctrl+D 先收副屏再退出柄（序断言）', () => {
@@ -1579,7 +1603,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
 
   it('空态零读数：空清单底行原形 / 搜索零命中读数不现（无行可读）', () => {
     const { picker } = makePicker([]);
-    expect(paintLines(picker, 60, 5)[4]).toBe('q/esc 返回'); // 空清单零读数（原形字节不变）
+    expect(paintLines(picker, 60, 5)[4]).toBe('q/esc 返回 · ctrl+c 返回'); // 空清单零读数（R26：ctrl+c 返回段随增）
     const { picker: searching } = makePicker([
       row({ id: 'sea111111111', title: '修复甲' }),
       row({ id: 'docs22222222', title: '写文档' }),

@@ -153,12 +153,14 @@ describe('select 相（provider 选择）', () => {
     await expect(pc).resolves.toBeUndefined();
   });
 
-  it('Ctrl+C 打断在飞 run 不退屏；Ctrl+D 撤题 + 退出柄', async () => {
+  it('Ctrl+C 退出向导回原会话不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏）——撤悬题 + 闭锁收屏，流程侧按取消收场）；Ctrl+D 撤题 + 退出柄', async () => {
     const a = makePanel();
-    void a.panel.select(SELECT_REQ); // 悬置（Ctrl+C 不收题——打断柄独立）
+    const pa = a.panel.select(SELECT_REQ); // 悬题——Ctrl+C 撤题（undefined 形）
     a.panel.handleEvent(k('c', { ctrl: true }));
-    expect(a.onInterrupt).toHaveBeenCalledWith('s1');
-    expect(a.onExit).not.toHaveBeenCalled();
+    await expect(pa).resolves.toBeUndefined();
+    expect(a.onExit).toHaveBeenCalledTimes(1);
+    expect(a.onInterrupt).not.toHaveBeenCalled();
+    expect(a.onQuit).not.toHaveBeenCalled(); // 不退进程
 
     const b = makePanel();
     const pb = b.panel.select(SELECT_REQ);

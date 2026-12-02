@@ -69,6 +69,24 @@ describe('buildHelpLines 行集构造（纯函数）', () => {
     ]);
   });
 
+  it('无缺省键动作（R25 ③ 候跑席 keys=[]）：键段注记「未绑定」不呈空段（修前红锚：裸标签无键段——读者无从知其可自绑）', () => {
+    const lines = buildHelpLines(
+      [],
+      [
+        {
+          id: 'editor.queue',
+          scope: 'editor',
+          label: '提交（任务运行中则排队候跑）',
+          keys: ['tab'],
+          overridable: true,
+        },
+        { id: 'editor.queue-followup', scope: 'editor', label: '候跑提交', keys: [], overridable: true },
+      ],
+    );
+    const keyIndex = lines.indexOf('── 键位 ──');
+    expect(lines.slice(keyIndex + 1)).toEqual(['· 编辑器', 'tab  提交（任务运行中则排队候跑）', '未绑定  候跑提交']);
+  });
+
   it('命令描述缺席 = 裸名行（trimEnd 不留尾随空格）', () => {
     const lines = buildHelpLines([{ name: 'usage' }], []);
     expect(lines[1]).toBe('/usage');

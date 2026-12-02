@@ -11,6 +11,12 @@
  * - ctrl+d（两面板同路）：与 esc 同语义保守收层 + 转装配 onQuit——副屏件族
  *   「先收屏再转 onQuit」在主屏浮层期的同律（修前修饰键分支纯吞即死键）；
  *   其余修饰键维持纯吞（模态独占不穿透主屏键路）；
+ * - ctrl+c（R26 ③——2026-12-02 TUI 对标 Codex 批）：路由层① 先于栈把它交给
+ *   栈顶的 onInterruptKey 结算钩——与 esc 同路保守收层（select '' / confirm
+ *   false——在身 ask 即刻以保守值收场，04 §9「审批在身挂死」禁区不破）；
+ *   ApprovalPanel 同钩收 '' → askApproval 装配映射 'cancel'（codex
+ *   approval_overlay.rs:618-622 cancel_current_request 同义）；收场后「中断 /
+ *   不中断」分诊归路由层（问题卡中断、审批不中断）——面板只司结算；
  * - 一次性问答不值得整屏切换——主屏浮层形态（挂 OverlayStack，不进 1049）；
  * - 面板底先铺空格再写内容（写格覆盖下层浮出内容——不写格的位置会透出
  *   主树文字）；select 面板 menu surface（2026-10-10 Codex 样式复刻批 R-6）：
@@ -231,11 +237,14 @@ export class SelectPanel implements Renderable, ViewportCapAware {
     if (e.phase === 'release' || this.done) return true;
     if (e.ctrl || e.alt || e.shift || e.meta) {
       // ctrl+d 例外（副屏件族「先收屏再转 onQuit」同路）：与 esc 同路保守收层
-      // （select = ''——撤销面同语义）后转装配退出柄；其余修饰键维持纯吞
-      // （模态独占不穿透主屏键路——ctrl+d 之外无退出义）
+      // （select = ''——撤销面同语义）后转装配退出柄；ctrl+c 走结算钩（R26 ③
+      // ——生产路经路由层① 先交 onInterruptKey，此处是直调面防御位：同路保守
+      // 收层）；其余修饰键维持纯吞（模态独占不穿透主屏键路）
       if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'd') {
         this.finish(SELECT_CANCELLED);
         this.onQuit?.();
+      } else if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') {
+        this.onInterruptKey();
       }
       return true;
     }
@@ -282,6 +291,16 @@ export class SelectPanel implements Renderable, ViewportCapAware {
     if (this.done) return;
     this.done = true;
     this.onFinish?.(value);
+  }
+
+  /**
+   * ctrl+c 结算钩（R26 ③——OverlayContent 协议）：与 esc 同路保守收层（''——
+   * select 撤销面同语义；ApprovalPanel 由 askApproval 装配映射 'cancel'）。
+   * 消费即结算在身 ask——返 'handled'（路由层据此不再下行）。
+   */
+  onInterruptKey(): 'handled' {
+    this.finish(SELECT_CANCELLED);
+    return 'handled';
   }
 }
 
@@ -382,11 +401,14 @@ export class ConfirmPanel implements Renderable {
     if (e.phase === 'release' || this.done) return true;
     if (e.ctrl || e.alt || e.shift || e.meta) {
       // ctrl+d 例外（副屏件族「先收屏再转 onQuit」同路——SelectPanel 同形）：
-      // 与 esc 同路保守收层（false = 不动原状态）后转装配退出柄；其余修饰键
-      // 维持纯吞（模态独占不穿透主屏键路）
+      // 与 esc 同路保守收层（false = 不动原状态）后转装配退出柄；ctrl+c 走
+      // 结算钩（R26 ③——直调面防御位，生产路经路由层①）；其余修饰键维持
+      // 纯吞（模态独占不穿透主屏键路）
       if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'd') {
         this.finish(false);
         this.onQuit?.();
+      } else if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') {
+        this.onInterruptKey();
       }
       return true;
     }
@@ -406,6 +428,12 @@ export class ConfirmPanel implements Renderable {
     if (this.done) return;
     this.done = true;
     this.onFinish?.(confirmed);
+  }
+
+  /** ctrl+c 结算钩（R26 ③——与 esc 同路保守收层 false；SelectPanel 同形） */
+  onInterruptKey(): 'handled' {
+    this.finish(false);
+    return 'handled';
   }
 }
 

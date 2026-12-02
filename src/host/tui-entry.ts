@@ -1513,6 +1513,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     };
 
     // 本地命令族单源（拦截表 / 补全源 / /help 命令册三消费面同文）
+    /**
+     * Tab 即派发命令名单源（R25 ① 例外位——/skills：技能清单副屏是「选定回填」
+     * 面而非补全续打位，Tab 补成 `/skills ` 再 enter 是双击形；codex 同采）。
+     */
+    const DISPATCH_ON_TAB_COMMANDS: ReadonlySet<string> = new Set(['skills']);
+
     const localCommands = [
       {
         name: 'new',
@@ -1595,12 +1601,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         },
       },
     ] as const;
-    /** 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约） */
+    /**
+     * 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约）。
+     * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批 07 §4.1
+     * L253 翻档注；codex slash_input.rs:539-541 selected_command_dispatches_
+     * immediately_on_tab：命令弹层选中项为 /skills 时 Tab 不补全、直接派发
+     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB ��位。
+     */
     const localCommandItems = (query: string): readonly AutocompleteItem[] =>
       fuzzyFilter(localCommands, (command) => command.name, query).map((command) => ({
         label: `/${command.name}`,
         detail: command.description,
         replacement: `/${command.name}`,
+        ...(DISPATCH_ON_TAB_COMMANDS.has(command.name) ? { dispatchOnTab: true } : {}),
       }));
 
     // —— /help 帮助副屏开屏体（R7 批 10k host 装配侧直挂；V-3 注⑦④ `?`

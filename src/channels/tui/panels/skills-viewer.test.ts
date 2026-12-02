@@ -69,7 +69,7 @@ describe('SkillsViewer 副屏件', () => {
     expect(readRow(grid, 2, 60).startsWith('  dataviz')).toBe(true);
     expect(readRow(grid, 2, 60)).toContain('隐 · user');
     expect(readRow(grid, 3, 60)).toContain('plugin:demo'); // 插件层名原样
-    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 填入输入框 · q/esc 返回');
+    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 填入输入框 · q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
   });
 
   it('空清单：无技能行 + 提示缩位（q/esc 返回）', () => {
@@ -77,7 +77,7 @@ describe('SkillsViewer 副屏件', () => {
     const grid = render(viewer, 4);
     expect(readRow(grid, 0, 60)).toBe('◆ 技能清单 · 无技能');
     expect(readRow(grid, 1, 60)).toContain('未安装提供技能的插件');
-    expect(readRow(grid, 3, 60)).toBe('q/esc 返回');
+    expect(readRow(grid, 3, 60)).toBe('q/esc 返回 · ctrl+c 返回');
   });
 
   it('窄窗右段预算律：插件层 id 右段先按预算 … 截断再右对齐——负起列劈毁技能名坏形封堵（修前红）', () => {
@@ -156,13 +156,13 @@ describe('SkillsViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id 透传）不退屏', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））', () => {
     const onExit = vi.fn();
     const onInterrupt = vi.fn();
     const viewer = new SkillsViewer({ entries: ENTRIES, onSelect: () => {}, sessionId: 'sess-9', onExit, onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-9');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {

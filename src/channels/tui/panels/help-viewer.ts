@@ -189,7 +189,9 @@ export function buildHelpLines(commands: readonly HelpCommandEntry[], actions: r
       currentScope = action.scope;
       lines.push(`· ${SCOPE_LABELS[action.scope]}`);
     }
-    const keys = action.keys.join(' / ');
+    // 无缺省键动作（R25 ③——候跑席 keys=[]：动作保留、可自绑）注记「未绑定」
+    // ——裸标签无键段读者无从知其存在与可绑（键列对齐同册参与）
+    const keys = action.keys.length > 0 ? action.keys.join(' / ') : '未绑定';
     // 注记随可覆盖性不随域（2026-10-03 三轮深扫批勘正——ctrl+p 等可覆盖
     // 全局键此前被按域一刀切误标「不可覆盖」，与 resolveKeybindings 受理其
     // 覆盖的事实相抵；判据真源 = ActionView.overridable 册位透传）

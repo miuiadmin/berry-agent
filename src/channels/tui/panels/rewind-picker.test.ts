@@ -569,7 +569,7 @@ describe('RewindPicker preview 段极小窗守卫（E6 十件守卫修后缝隙�
     await Promise.resolve();
     await Promise.resolve();
     const width = 72;
-    const bottomHint = 'enter 确认回退（将新建分支会话） · q/esc 返回列表';
+    const bottomHint = 'enter 确认回退（将新建分支会话） · q/esc 返回列表 · ctrl+c 返回'; // R26：ctrl+c 返回段随增
 
     // height=2：零内容行只头行+底行（守卫族语义——对齐 theme-picker E6 锁形）
     const g2 = new CellGrid(width, 2);
@@ -617,14 +617,17 @@ describe('RewindPicker 退出族与闭锁', () => {
     void grid;
   });
 
-  it('Ctrl+C 打断不退屏；Ctrl+D 先收屏再转退出柄（件族同律）', async () => {
+  it('Ctrl+C 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））；Ctrl+D 先收屏再转退出柄（件族同律）', async () => {
     const { picker, onInterrupt, onQuit, onExit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled();
-    picker.handleEvent(k('d', { ctrl: true }));
     expect(onExit).toHaveBeenCalledTimes(1);
-    expect(onQuit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
+    expect(onQuit).not.toHaveBeenCalled(); // 不退进程
+    // ctrl+d 腿另起一件（ctrl+c 已闭锁收屏）
+    const fresh = makePicker();
+    fresh.picker.handleEvent(k('d', { ctrl: true }));
+    expect(fresh.onExit).toHaveBeenCalledTimes(1);
+    expect(fresh.onQuit).toHaveBeenCalledTimes(1);
   });
 });
 

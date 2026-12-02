@@ -1494,7 +1494,7 @@ describe('runTuiEntry 装配序', () => {
   });
 });
 
-describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 / ctrl+p 模型循环）', () => {
+describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R25 起缺省键 Tab〕/ ctrl+p 模型循环）', () => {
   /** 双模型 rig（循环序可观测——m1 → m2 → m1） */
   async function rigTwoModelEntry(dataDir: string, cwd: string) {
     const faux = fauxProvider({ provider: 'faux-key3', models: [{ id: 'm1' }, { id: 'm2' }] });
@@ -1516,7 +1516,7 @@ describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 
     return { entry, io, faux };
   }
 
-  it('alt+enter 候跑全链：busy 期排队回执上屏 + run 终态候跑文种子新 run', async () => {
+  it('Tab 候跑全链（R25 ①——排队缺省键自 alt+enter 让位 Tab）：busy 期排队回执上屏 + run 终态候跑文种子新 run', async () => {
     const { entry, io, faux } = await rigTwoModelEntry(rigDir('entry-qf-'), rigDir('entry-ws-qf-'));
     // 首 run 迟响应（Promise 工厂延迟——busy 窗口可控制）；次 run 即答
     let releaseFirst!: () => void;
@@ -1542,7 +1542,7 @@ describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 
     io.send('一问\r');
     await until(() => faux.state.callCount >= 1); // 首 run 在飞（响应挂起——busy 窗口）
     io.send('候跑问');
-    io.send('\x1b[13;3u'); // alt+enter（kitty 形）——候跑提交
+    io.send('\t'); // Tab（R25 ① 入队判据：任务运行中 → 候跑提交）
     await until(() => io.output.includes('已排队 1：候跑问')); // 排队常驻面板段（notify 单行回执已退役——常驻面板接管可见性）
     expect(faux.state.callCount).toBe(1); // 候跑未顶注在飞 run（零新调用）
     releaseFirst(); // 首 run 放行——候跑件种子新起 run
@@ -2960,8 +2960,9 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     // '› ' 前缀段带 SGR 样式（界面美化役批⑦——stripAnsi 期望帧法，字面匹配
     // 恒假）
     await until(() => stripAnsi(second.io.output).includes('› persisted-input')); // 编辑器框内召回（种子路到达）
-    // 召回后框内有文——ctrl+d 两步序（A组 R5 翻档形）：首击清稿、清稿后次击直退（2026-10-06 死面收口——窗维度退役）
-    second.io.send('\x04');
+    // 召回后框内有文——R26 起清稿职能归 ctrl+c（⑤ 非空稿清稿入史不退出）、
+    // 清稿后 ctrl+d 空稿直退（ctrl+d 两步序退役——非空稿 ctrl+d 只删后一字）
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -3021,7 +3022,8 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     second.io.send('\x1b[A'); // ↑ 空框直入历史回溯
     await until(() => stripAnsi(second.io.output).includes('› 普通消息')); // 召回顶位非敏感词
     expect(stripAnsi(second.io.output)).not.toContain('sk-live-9876543210abcdef'); // 修前红：明文回灌
-    second.io.send('\x04');
+    // 召回稿非空——R26 起清稿归 ctrl+c（⑤），清稿后 ctrl+d 空稿直退（非空稿 ctrl+d 只删后一字）
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -3058,7 +3060,8 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     second.io.send('\x1b[A'); // ↑ 空框直入历史回溯
     await until(() => stripAnsi(second.io.output).includes('› 普通消息')); // 召回顶位非载密形
     expect(stripAnsi(second.io.output)).not.toContain('sk-plain-leak-9f2a'); // 修前红：明文回灌
-    second.io.send('\x04');
+    // 召回稿非空——R26 起清稿归 ctrl+c（⑤），清稿后 ctrl+d 空稿直退
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });

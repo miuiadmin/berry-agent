@@ -11,8 +11,9 @@
  *   过滤词呈现于底行 + backspace 删词；过滤后分组头随条目重算）；
  * - **选定先收副屏再回调**（件族同序律）：onSelect 收 spec 全形——setModel +
  *   回执 + footer 活写全归装配闭包，本件零边外面；
- * - **退出键面**：q/Esc 退出（kitty text 'q' 双轨）、Ctrl+C 打断在飞 run
- *   （不退屏）、Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面件族律。
+ * - **退出键面**：q/Esc 退出（kitty text 'q' 双轨）、Ctrl+C 退出选择器回原
+ *   会话（R26 选择器族——不打断在飞 run；恒退出——过滤态不逐层退）、
+ *   Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面件族律。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { fitLine, fitRowSegments } from '../row-segments.js';
@@ -50,6 +51,10 @@ export interface ModelPickerOptions {
   readonly onSelect: (spec: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -97,9 +102,7 @@ export class ModelPicker implements OverlayContent {
   private readonly entries: readonly ModelPickEntry[];
   private readonly current: string | undefined;
   private readonly onSelect: (spec: string) => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 过滤词（空串 = 全量；子串匹配 spec 不区分大小写） */
   private query = '';
@@ -122,9 +125,7 @@ export class ModelPicker implements OverlayContent {
     this.entries = options.entries;
     this.current = options.current;
     this.onSelect = options.onSelect;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.panelHeadStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
@@ -241,7 +242,7 @@ export class ModelPicker implements OverlayContent {
         region.row + region.height - 1,
         region.col,
         fitLine(
-          `过滤：${this.query}_ · ` + hintLine('↑↓ 移动', 'enter 选定', 'backspace 删词', 'esc 返回'),
+          `过滤：${this.query}_ · ` + hintLine('↑↓ 移动', 'enter 选定', 'backspace 删词', 'esc 返回', 'ctrl+c 返回'),
           region.width,
         ),
         HINT_STYLE,
@@ -251,7 +252,8 @@ export class ModelPicker implements OverlayContent {
         region.row + region.height - 1,
         region.col,
         fitLine(
-          hintLine('↑↓ 移动', 'enter 选定', '打字过滤', 'q/esc 返回', 'BERRY_AGENT_MODEL 可设全量'),
+          // ctrl+c 返回段居末（R26）——窄窗 fitLine 尾段让位序不伤逃生口段
+          hintLine('↑↓ 移动', 'enter 选定', '打字过滤', 'q/esc 返回', 'BERRY_AGENT_MODEL 可设全量', 'ctrl+c 返回'),
           region.width,
         ),
         HINT_STYLE,
@@ -260,7 +262,10 @@ export class ModelPicker implements OverlayContent {
       buffer.writeText(
         region.row + region.height - 1,
         region.col,
-        fitLine(hintLine('↑↓ 移动', 'enter 选定（下一轮对话起生效）', '打字过滤', 'q/esc 返回'), region.width),
+        fitLine(
+          hintLine('↑↓ 移动', 'enter 选定（下一轮对话起生效）', '打字过滤', 'q/esc 返回', 'ctrl+c 返回'),
+          region.width,
+        ),
         HINT_STYLE,
       );
     }
@@ -299,9 +304,12 @@ export class ModelPicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（不退屏——件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）

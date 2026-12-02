@@ -2,7 +2,7 @@
  * 多行输入编辑模型（Editor 件族核心——纯状态机，零渲染依赖）。
  *
  * 07 §4.1 引擎节件 6（组件与呈现装配件） 多行输入件条款的语义载体：字素光标算术（永不落半字）、
- * 词级删除、undo（上限 100）、输入历史（100 帽 + draft 保底）、IME 预编辑
+ * 词级删除、undo（上限 100；线性 redo 伴生栈——R25 ⑤）、输入历史（100 帽 + draft 保底）、IME 预编辑
  * 挂起态、垂直移动 sticky 列（显示列制——CJK 双宽对齐）、kill 环 + 粘贴
  * 标记化（R3 批 10j 规范修订后采纳——头注原「粘贴标记机制不采纳」句随修订
  * 勘正：裁 ⓪ 时规范钉「多行粘贴整段入框呈现」，10j 改裁入册）。机制语义
@@ -909,11 +909,12 @@ export class EditorModel {
     }
   }
 
-  /* ---------------- undo ---------------- */
+  /* ---------------- undo / redo ---------------- */
 
+  /** 撤销一步：现态入 redo 栈、恢复最近快照（线性 undo——R25 ⑤） */
   undo(): void {
     this.exitHistoryBrowsing();
-    const snapshot = this.undoStack.pop();
+    const snapshot = this.undoStack.undo(this.state);
     if (!snapshot) return;
     this.state = snapshot;
     this.lastAction = null;
@@ -924,6 +925,26 @@ export class EditorModel {
 
   canUndo(): boolean {
     return this.undoStack.length > 0;
+  }
+
+  /**
+   * 重做一步（R25 ⑤——editor.redo 键族的模型原语）：恢复 redo 栈顶快照、
+   * 现态回 undo 栈（不清 redo——链上后续重做仍可达）。恢复的占位行**不复挂**
+   * 暂存图（57 轮件 3「撤销即解除挂附」律同适用于重做——新增占位零动作）。
+   */
+  redo(): void {
+    this.exitHistoryBrowsing();
+    const snapshot = this.undoStack.redo(this.state);
+    if (!snapshot) return;
+    this.state = snapshot;
+    this.lastAction = null;
+    this.preedit = null;
+    this.preferredVisualCol = null;
+    this.notify();
+  }
+
+  canRedo(): boolean {
+    return this.undoStack.redoLength > 0;
   }
 
   /* ---------------- IME 预编辑 ---------------- */

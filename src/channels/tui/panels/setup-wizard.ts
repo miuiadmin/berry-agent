@@ -23,7 +23,9 @@
  * - **paste 剥所有换行**（#22 修——单行字段无换行语义，内嵌换行不入睡值）、
  *   **confirm 相 q 双轨同收**（#23 修——kitty text 轨 q 同 esc 取消，
  *   select/multiselect 两键轨同律；text 相字母 q 仍为合法录入）；
- * - **Ctrl+C = 打断在飞 run**（目标 = 当前交互会话位——不退屏，件族同律）、
+ * - **Ctrl+C = 退出向导回原会话**（R26 选择器族——2026-12-02 TUI 对标 Codex
+ *   批 07 §4.1 L283 翻档注：撤悬题〔undefined 形〕+ 闭锁收屏、流程侧按取消
+ *   收场；不打断在飞 run、不退进程）、
  *   **Ctrl+D = 先撤悬题再退出柄**（text 相有文不退——主屏空框闸让路同律
  *   〔07 §4.1 输入路由 2026-09-07 实装对账裁决①：退出判据含输入框空、
  *   在场让路〕；空缓冲后照常退出（逃生舱不锁死）；退出闭锁后一切
@@ -99,6 +101,10 @@ export interface SetupWizardPanelOptions {
   /** 面板自持态变更后的重画请求（backend.requestAltRepaint 注入） */
   readonly requestRepaint: () => void;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -162,10 +168,8 @@ function tailEllipsize(text: string, width: number): string {
  * overlay 栈的截断预算恒等式）。
  */
 export class SetupWizardPanel implements OverlayContent, WizardPrompter {
-  private readonly sessionId: string;
   private readonly requestRepaint: () => void;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 当前相（static 起——prompter 法切换） */
   private phase: Phase = { kind: 'static', title: '', lines: [] };
@@ -179,10 +183,8 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
   private readonly activeRowStyle: Readonly<CellStyle>;
 
   constructor(options: SetupWizardPanelOptions) {
-    this.sessionId = options.sessionId;
     this.requestRepaint = options.requestRepaint;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
   }
@@ -443,9 +445,13 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 退出向导回原会话（R26 选择器族——2026-12-02 TUI 对标 Codex 批
+      // 07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit）：
+      // 撤悬题（undefined 形——流程侧按取消收场）+ 闭锁收屏；不打断在飞 run、
+      // 不转退出柄（ctrl+d 专责）。onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.cancelPending();
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（text 相有文不退——主屏空框闸让路同律〔07 §4.1

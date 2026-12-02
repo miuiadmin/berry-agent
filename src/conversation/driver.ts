@@ -331,7 +331,7 @@ export class ConversationDriver {
    *  - dismantled 停摆 → **inject**：只落 durable user/message 不唤醒（随下次
    *    启动 timeline 重播种带入——队列内存态崩即丢，durable 落账是唯一诚实承载）；
    *  - busy → **steer**：入待发队列（唤醒位随条目透传）+ 搭在飞 run 结算；
-   *    候跑标记形（alt+enter）分叉**候跑腿**——入列携候跑位（在飞 run 的
+   *    候跑标记形（TUI Tab 入队判据命中 / 自绑候跑键）分叉**候跑腿**——入列携候跑位（在飞 run 的
    *    steer 取件集跳过——不顶注不打断）+ 回执改搭「run 终态候跑种子批」
    *    （seedQueuedFollowUps——候 run 收场作种子新起 run）；
    *  - idle → **followUp**：搁浅件合批消费 + 新输入作种子起跑（候跑标记在
@@ -357,7 +357,7 @@ export class ConversationDriver {
       return Promise.resolve({ status: 'injected', seq: this.wiring.appendInjectedUser(message) });
     }
     if (this.currentRun !== undefined) {
-      // 候跑腿（04 §4 queueFollowUp——alt+enter 排队）：入列携候跑位（在飞
+      // 候跑腿（04 §4 queueFollowUp——TUI Tab 入队判据命中 / 自绑候跑键）：入列携候跑位（在飞
       // run 的 steer 取件集跳过）+ 回执搭 run 终态后的候跑种子批（非在飞
       // run 本体——与 enter 的 steer 搭车回执分叉可观测）
       if (queueFollowUp) {
