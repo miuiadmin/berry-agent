@@ -104,4 +104,51 @@ describe('acp-share 多连接复用原语', () => {
     expect(server).toBeNull(); // 降级单连接形——启动不为此阻断
     expect(warnings.length).toBe(1);
   });
+
+  it('聚合端输出流坏死（EPIPE）：代理退 1 不逃逸、断开复用连接、收口后迟到 error 不逃逸不重打 warn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-share-'));
+    dirs.push(dir);
+    let peerClosed = false;
+    const server = await listenAcpShare({
+      dataDir: dir,
+      onConnection: (socket) => {
+        socket.on('close', () => {
+          peerClosed = true;
+        });
+        socket.on('data', (chunk: Buffer) => socket.write(chunk));
+      },
+      warn: warnBoom,
+    });
+    expect(server).not.toBeNull();
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.setEncoding('utf8');
+    const warnings: string[] = [];
+    const proxied = proxyAcpShare({
+      dataDir: dir,
+      input,
+      output,
+      retryMs: 500,
+      warn: (message) => warnings.push(message),
+    });
+
+    // 先跑通一帧确认双管已接上
+    input.write('ping\n');
+    await until(() => (output.read() ?? '').includes('ping'));
+
+    // 模拟聚合端读端已亡（写向 EPIPE）：修前无人接 output error，pipe 的前置 onerror
+    // 见监听数归零即重抛成未捕获异常
+    output.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    expect(await proxied).toBe(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('EPIPE');
+    await until(() => peerClosed); // 复用连接已销毁（holder 侧 face 能感知收线）
+
+    // 收口后迟到的 output / input error 均不逃逸、不二次 warn
+    expect(() => output.emit('error', new Error('late EPIPE'))).not.toThrow();
+    expect(() => input.emit('error', new Error('late read error'))).not.toThrow();
+    expect(warnings).toHaveLength(1);
+    server?.close();
+  });
 });

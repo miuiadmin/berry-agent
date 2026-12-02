@@ -27,7 +27,7 @@ interface RpcMessage {
   params?: {
     sessionId?: string;
     update?: { sessionUpdate?: string; [key: string]: unknown };
-    toolCall?: { toolCallId?: string; title?: string };
+    toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
     options?: Array<{ optionId: string; kind: string }>;
     [key: string]: unknown;
   };
@@ -221,6 +221,8 @@ function rig(opts: RigOpts = {}) {
 
   return {
     face,
+    input,
+    output,
     messages,
     sessions,
     closed: closedSessions,
@@ -236,6 +238,10 @@ function rig(opts: RigOpts = {}) {
     /** 应答服务端→客户端请求（request_permission 等） */
     respond: (id: string, result: unknown): void => {
       input.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+    },
+    /** 以 JSON-RPC error 拒答服务端→客户端请求（request_permission 等） */
+    respondError: (id: string, code: number, message: string): void => {
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
     },
     notify: (method: string, params?: unknown): void => {
       input.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
@@ -491,11 +497,19 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     expect(kinds).toContain('agent_thought_chunk');
   });
 
-  it('agent_end(failed) → 错误应答（非 stopReason——错误面两分）', async () => {
+  it('agent_end(failed) 只是持有 → retry_wait_end(exhausted) 才错误应答（非 stopReason——错误面两分）', async () => {
     const r = await bootSession();
     const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'q' }] });
     await r.tick();
     r.emit(r.sessionId, { type: 'agent_end', status: 'failed', errorMessage: '上游 500' });
+    // 持有档：failed 的 agent_end 不即答——驱动在可重试失败后先外推它（2026-12-03 批壬）
+    await r.tick();
+    await r.tick();
+    const settledEarly = r.messages.some(
+      (m) => m.method === undefined && m.id !== undefined && m.id !== null && m.error !== undefined,
+    );
+    expect(settledEarly).toBe(false); // 修前在此处已回 -32603
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
     const resp = await p;
     expect(resp.error?.code).toBe(-32603);
     expect(resp.error?.message).toContain('上游 500');
@@ -1159,10 +1173,11 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
     expect(missing.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
     expect(touched.resume).toEqual([sessionId]); // 拒收均未触达续接位
 
-    // 在场会话：续接位恰再触达一次，回执携 sessionId
+    // 在场会话：续接位恰再触达一次，回执不带根级 sessionId（官方 ResumeSessionResponse
+    // 无此键——2026-12-03 批戊收窄；客户端以自己请求里的会话 id 为准）
     const ok = await r.ask('session/resume', { sessionId });
     expect(ok.error).toBeUndefined();
-    expect((ok.result as { sessionId: string }).sessionId).toBe(sessionId);
+    expect(ok.result).not.toHaveProperty('sessionId');
     expect(touched.resume).toEqual([sessionId, sessionId]);
     r.end();
     await expect(r.face.done).resolves.toBe(0);
@@ -1198,11 +1213,10 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
 
     fail.resume = undefined;
     const ok = (await r.ask('session/resume', { sessionId })).result as {
-      sessionId: string;
       models: { currentModelId: string };
       configOptions: Array<{ id: string; currentValue: string }>;
     };
-    expect(ok.sessionId).toBe(sessionId);
+    expect(ok).not.toHaveProperty('sessionId'); // 根级无 sessionId（官方类型形）
     expect(ok.models.currentModelId).toBe('ready/m1');
     expect(ok.configOptions[0]?.id).toBe('model');
     r.end();
@@ -1886,5 +1900,425 @@ describe('ACP 面：backendId 唯一档（多连接复用形——净除义务�
     expect(r2.face.backend.id).toBe('acp-sock-1');
     r.end();
     r2.end();
+  });
+});
+
+describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', () => {
+  it('批甲：request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；非工具审批回落 approvalId', async () => {
+    const r = await bootSession();
+    const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '写文件' }] });
+    await r.tick();
+
+    // 先流一条 tool_execution_start → 客户端收到 tool_call（toolCallId = call-write-7）
+    r.emit(r.sessionId, {
+      type: 'tool_execution_start',
+      toolCallId: 'call-write-7',
+      name: 'write',
+      arguments: { path: '/tmp/ws/a.txt', content: 'secret' },
+    });
+    // 再外推带 toolCall 工具级明细（已呈现消毒）的 ask
+    const toolAsk = r.face.backend.askApproval!(r.sessionId, {
+      summary: '写入 /tmp/ws/a.txt',
+      toolName: 'write',
+      toolCall: {
+        callId: 'call-write-7',
+        toolName: 'write',
+        arguments: { path: '/tmp/ws/a.txt', content: '[REDACTED]' },
+      },
+    });
+    await r.tick();
+
+    const toolUpdate = r.messages.find(
+      (m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'tool_call',
+    );
+    const req1 = r.messages.find((m) => m.method === 'session/request_permission');
+    expect(toolUpdate?.params?.update?.toolCallId).toBe('call-write-7');
+    expect(req1?.params?.toolCall).toEqual({
+      toolCallId: 'call-write-7', // 与前序 tool_call 等值（修前为 approvalId，两者永不相等）
+      title: '写入 /tmp/ws/a.txt',
+      kind: 'edit',
+      rawInput: { path: '/tmp/ws/a.txt', content: '[REDACTED]' },
+    });
+    r.respond(req1!.id as string, { outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    await expect(toolAsk).resolves.toBe('approve');
+
+    // 非工具类审批（升权等——ask 未携 toolCall 明细）：回落 approvalId，不虚造 kind / rawInput
+    const nonToolAsk = r.face.backend.askApproval!(r.sessionId, {
+      approvalId: 'esc-99',
+      summary: '沙箱升权 read-only → workspace-write',
+    });
+    await r.tick();
+    const req2 = r.messages.filter((m) => m.method === 'session/request_permission').pop();
+    expect(req2?.params?.toolCall).toEqual({
+      toolCallId: 'esc-99',
+      title: '沙箱升权 read-only → workspace-write',
+    });
+    r.respond(req2!.id as string, { outcome: { outcome: 'selected', optionId: 'reject-once' } });
+    await expect(nonToolAsk).resolves.toBe('reject');
+
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    await expect(p).resolves.toMatchObject({ result: { stopReason: 'end_turn' } });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批乙：客户端以 JSON-RPC error 拒答 request_permission → unavailable（非 cancel），迟到合法应答无效、重订阅不重推', async () => {
+    const r = await bootSession();
+    const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '写文件' }] });
+    await r.tick();
+
+    const askPromise = r.face.backend.askApproval!(r.sessionId, {
+      summary: '写入 /tmp/ws/a.txt',
+      suggestedEntry: 'write:/tmp/ws/a.txt',
+    });
+    await r.tick();
+    const req = r.messages.find((m) => m.method === 'session/request_permission')!;
+    expect(req).toBeDefined();
+
+    // 客户端以 JSON-RPC error 拒答（例如未实现 request_permission 报 -32601）
+    r.respondError(req.id as string, -32601, 'Method not found');
+    await expect(askPromise).resolves.toBe('unavailable'); // 修前折 'cancel'（用户取消）
+
+    // 同 req.id 迟到一条合法选中应答 → 已被出账忽略，不炸也不改结果
+    r.respond(req.id as string, { outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    await r.tick();
+
+    // 同会话重新 session/load（内部触发 hello 重订阅）→ 已弃答的 ask 绝不再重推
+    const beforePerms = r.messages.filter((m) => m.method === 'session/request_permission').length;
+    const loaded = await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
+    expect(loaded.error).toBeUndefined();
+    const afterPerms = r.messages.filter((m) => m.method === 'session/request_permission').length;
+    expect(afterPerms).toBe(beforePerms);
+
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    await expect(p).resolves.toMatchObject({ result: { stopReason: 'end_turn' } });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批丙：systemPrompt / additionalDirectories 两参数 × 三方法各 -32602（不带 data），null/[]/缺席仍受理，load 拒收先于重放零 update', async () => {
+    let createdCount = 0;
+    let resumedCount = 0;
+    const r = rig({
+      createSession: () => {
+        createdCount += 1;
+        const sid = `s-setup-${createdCount}`;
+        return sid;
+      },
+      sessionLegs: {
+        resumeSession: () => {
+          resumedCount += 1;
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    // 预造一条带 durable 记录的会话（验证 load 拒收时零 session/update 外推）
+    const sid = 's-existing';
+    r.sessions.set(sid, [{ type: 'user/message', seq: 0, time: 1, data: { content: '历史消息' } }]);
+
+    const badPayloads: Array<Record<string, unknown>> = [
+      { systemPrompt: '你是资深工程师' },
+      { systemPrompt: '' }, // 空串仍非 null——拒收
+      { systemPrompt: { append: '追加一句' } },
+      { additionalDirectories: ['/tmp/other'] },
+      { additionalDirectories: '/tmp/other' }, // 非数组字符串形——拒收
+      { additionalDirectories: {} }, // 非数组对象形——拒收
+      { additionalDirectories: true }, // 非数组布尔形——拒收
+    ];
+
+    for (const extra of badPayloads) {
+      const n = await r.ask('session/new', { cwd: '/tmp/ws', ...extra });
+      expect(n.error?.code).toBe(-32602);
+      expect(n.error?.data).toBeUndefined();
+
+      const beforeUpdates = r.messages.filter((m) => m.method === 'session/update').length;
+      const l = await r.ask('session/load', { sessionId: sid, cwd: '/tmp/ws', ...extra });
+      expect(l.error?.code).toBe(-32602);
+      expect(l.error?.data).toBeUndefined();
+      // load 的拒收先于重放：一条 session/update 都不得外发
+      expect(r.messages.filter((m) => m.method === 'session/update')).toHaveLength(beforeUpdates);
+
+      const res = await r.ask('session/resume', { sessionId: sid, cwd: '/tmp/ws', ...extra });
+      expect(res.error?.code).toBe(-32602);
+      expect(res.error?.data).toBeUndefined();
+    }
+    // 全部拒收都未触达铸造与续接位
+    expect(createdCount).toBe(0);
+    expect(resumedCount).toBe(0);
+
+    // 受理对照：缺席 / null / additionalDirectories 空数组在三方法均放行
+    const okPayloads: Array<Record<string, unknown>> = [
+      {},
+      { systemPrompt: null, additionalDirectories: null },
+      { systemPrompt: null, additionalDirectories: [] },
+    ];
+    for (const extra of okPayloads) {
+      const n = await r.ask('session/new', { cwd: '/tmp/ws', ...extra });
+      expect(n.error).toBeUndefined();
+      const l = await r.ask('session/load', { sessionId: sid, cwd: '/tmp/ws', ...extra });
+      expect(l.error).toBeUndefined();
+      const res = await r.ask('session/resume', { sessionId: sid, cwd: '/tmp/ws', ...extra });
+      expect(res.error).toBeUndefined();
+    }
+    expect(createdCount).toBe(okPayloads.length);
+    expect(resumedCount).toBe(okPayloads.length);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批丁与批壬：agent_end(failed) 持有不停、length → max_tokens、其余 failed → -32603、resumed 撤销与多次失败取末错、退避窗 aborted → cancelled', async () => {
+    const r = await bootSession();
+    const isSettled = async (promise: Promise<RpcMessage>): Promise<boolean> =>
+      Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 15))]);
+
+    // 1) failed(length) 持有不停 → retry_wait_end(exhausted) 才结算为 max_tokens 成功回执
+    const p1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '长输出' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '截断' });
+    expect(await isSettled(p1)).toBe(false); // 持有不停（修前即答 -32603）
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const r1 = await p1;
+    expect(r1.error).toBeUndefined();
+    expect(r1.result).toEqual({ stopReason: 'max_tokens' });
+
+    // 2) 首败(429) 持有 → retry_wait_start 不结算 → resumed 撤销持有 → 续入新流 chunk + completed → end_turn
+    const p2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '重试救回' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '429' });
+    r.emit(r.sessionId, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: Date.now() + 500 });
+    expect(await isSettled(p2)).toBe(false);
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    expect(await isSettled(p2)).toBe(false);
+    r.emit(r.sessionId, { type: 'agent_start' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed', stopReason: 'stop' });
+    expect((await p2).result).toEqual({ stopReason: 'end_turn' });
+
+    // 3) 钩子重试救回 length 后，续入再败为普通错 → 以续入的普通错 -32603 结算（不残留陈旧的 length / max_tokens）
+    const p3 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '救回后异错' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '首败截断' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    r.emit(r.sessionId, { type: 'agent_start' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '续入 503' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const r3 = await p3;
+    expect(r3.result).toBeUndefined();
+    expect(r3.error?.code).toBe(-32603);
+    expect(r3.error?.message).toContain('续入 503');
+
+    // 4) 多次失败燃尽 → 携带最后一次失败的 errorMessage（含无中间 resumed 的连续 failed 重持有覆写）
+    const p4 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '连错燃尽' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '第一次错' });
+    r.emit(r.sessionId, { type: 'retry_wait_start', attempt: 1, maxAttempts: 2, nextAt: Date.now() + 100 });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '中间截断' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '最后一次错' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const r4 = await p4;
+    expect(r4.error?.code).toBe(-32603);
+    expect(r4.error?.message).toContain('最后一次错');
+    expect(r4.error?.message).not.toContain('第一次错');
+    expect(r4.error?.message).not.toContain('中间截断');
+
+    // 5) 退避窗内被打断：retry_wait_end(aborted) → cancelled（非错误应答）并撤销持有
+    const p5 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '退避打断' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '429' });
+    r.emit(r.sessionId, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: Date.now() + 5000 });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'aborted' });
+    const r5 = await p5;
+    expect(r5.error).toBeUndefined();
+    expect(r5.result).toEqual({ stopReason: 'cancelled' });
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批壬边界：持有期共桶齐结算 / 无持有桶非空两结局 / 桶空无动作 / agent_start 清陈持有', async () => {
+    const r = await bootSession();
+
+    // 1) 持有期共桶：第一问进入 failed 持有后，同会话第二问入同一桶，exhausted 两问齐收 max_tokens
+    const a1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '一' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length' });
+    const a2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '二' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    expect((await a1).result).toEqual({ stopReason: 'max_tokens' });
+    expect((await a2).result).toEqual({ stopReason: 'max_tokens' });
+
+    // 2) 桶空时 retry_wait_end 无动作（不出多余帧）
+    const countBefore = r.messages.length;
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'aborted' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    await r.tick();
+    expect(r.messages.length).toBe(countBefore);
+
+    // 3) 无持有而桶非空：aborted → cancelled；exhausted → 通用失败 -32603
+    const b1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '无持有aborted' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'aborted' });
+    expect((await b1).result).toEqual({ stopReason: 'cancelled' });
+
+    const b2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '无持有exhausted' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const rb2 = await b2;
+    expect(rb2.error?.code).toBe(-32603);
+    expect(rb2.error?.message).toContain('无失败详情');
+
+    // 4) agent_start 清陈持有（防御崩溃路径留下的陈持有跨 run 污染）：
+    //    先留下一枚孤立 failed(length) 持有，随后新 prompt + agent_start 清除它，
+    //    再直接来 retry_wait_end(exhausted) 必须落无持有的通用失败 -32603（而非陈旧的 max_tokens）
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '陈旧截断' });
+    const c1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '新run' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_start' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const rc1 = await c1;
+    expect(rc1.result).toBeUndefined();
+    expect(rc1.error?.code).toBe(-32603);
+    expect(rc1.error?.message).toContain('无失败详情');
+
+    // 5) retry_wait_end(resumed) 自身清持有（不靠后续 agent_start 或新 failed 覆写）：
+    //    failed(length) → resumed → 直接 exhausted（无 agent_start）须落通用失败，非陈旧 max_tokens
+    const d1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'resumed清持有' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '被resumed清' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const rd1 = await d1;
+    expect(rd1.result).toBeUndefined();
+    expect(rd1.error?.code).toBe(-32603);
+    expect(rd1.error?.message).toContain('无失败详情');
+
+    // 6) retry_wait_end(aborted) 结算并清持有（不靠后续 agent_start）：
+    //    failed(length) → aborted（回 cancelled）→ 新 prompt 直接 exhausted 须落通用失败，非陈旧 max_tokens
+    const e1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'aborted清持有1' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '被aborted清' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'aborted' });
+    expect((await e1).result).toEqual({ stopReason: 'cancelled' });
+    const e2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'aborted清持有2' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const re2 = await e2;
+    expect(re2.result).toBeUndefined();
+    expect(re2.error?.code).toBe(-32603);
+    expect(re2.error?.message).toContain('无失败详情');
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批庚：输出流 error → face 退 1、零再写；收口后再来输入 / 输出 error 零逃逸且不二次记日志', async () => {
+    const logs: string[] = [];
+    const sink = new GatedSink();
+    const r = rig({ output: sink, log: (m) => logs.push(m) });
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }));
+    await r.tick();
+    const writesBefore = sink.writeCount;
+
+    // 写侧 EPIPE：修前未挂 output error，此 emit 直接作未捕获异常抛崩进程
+    sink.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    await expect(r.face.done).resolves.toBe(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('写侧');
+    expect(logs[0]).toContain('EPIPE');
+
+    // 死面零再写
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp/ws' } }));
+    await r.tick();
+    expect(sink.writeCount).toBe(writesBefore);
+
+    // 收口后迟到的输入 / 输出 error 均零逃逸（监听保留作 no-op，不摘光）、不二次打日志
+    expect(() => sink.emit('error', new Error('late write EPIPE'))).not.toThrow();
+    expect(() => r.input.emit('error', new Error('late read ECONNRESET'))).not.toThrow();
+    expect(logs).toHaveLength(1);
+
+    // EOF 优雅收口后再来输入 / 输出 error 同零逃逸
+    const r2 = rig();
+    r2.end();
+    await expect(r2.face.done).resolves.toBe(0);
+    expect(() => r2.output.emit('error', new Error('after EOF output'))).not.toThrow();
+    expect(() => r2.input.emit('error', new Error('after EOF input'))).not.toThrow();
+  });
+
+  it('批庚并发：背压逾帽与输出 error 并发只收口一次；冲刷途中同步坏死的两道 closed 守卫', async () => {
+    const logs: string[] = [];
+    const sink = new GatedSink();
+    const r = rig({ output: sink, writeDrainTimeoutMs: 40, log: (m) => logs.push(m) });
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }));
+    await r.tick();
+    expect(sink.heldCount).toBe(1); // 背压逾帽表已起
+
+    // 逾帽前输出流坏死 → 立即收口退 1 并撤销 drainWatch
+    sink.emit('error', new Error('EPIPE race'));
+    await expect(r.face.done).resolves.toBe(1);
+    expect(logs).toHaveLength(1);
+
+    // 等超过 drainTimeoutMs：被撤销的逾帽表不再触发，日志仍唯有一条
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(logs).toHaveLength(1);
+
+    // 同步写错形（注入面 io 是公开注入位——自定义 Writable 可在 _write 内同步 emit('error')）：
+    // drain 恢复冲刷途中坏死 → shutdown(1) 在 write() 返回前已收口。两变体各锁冲刷环的一道守卫：
+    const frameOf = (id: number): string =>
+      JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: 1 } });
+    const pumpThree = async (r: ReturnType<typeof rig>): Promise<void> => {
+      r.sendRaw(frameOf(1));
+      await r.tick(); // 首帧塞写（write 返 false）——背压位起
+      r.sendRaw(frameOf(2));
+      r.sendRaw(frameOf(3));
+      await r.tick(); // 余两帧入队
+    };
+    // 变体 a：坏死写不调 cb → write() 返 false → write 后守卫挡住「closed 后重挂 drainWatch」
+    const logsA: string[] = [];
+    let writesA = 0;
+    let heldCbA: ((error?: Error | null) => void) | undefined;
+    const sinkA = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _enc, cb) {
+        writesA += 1;
+        if (writesA === 1) {
+          heldCbA = cb; // 首写挂起
+          return;
+        }
+        this.emit('error', new Error('sync EPIPE')); // 续写同步坏死，cb 不调
+      },
+    });
+    const rA = rig({ output: sinkA, writeDrainTimeoutMs: 30, log: (m) => logsA.push(m) });
+    await pumpThree(rA);
+    heldCbA?.(null);
+    sinkA.emit('drain');
+    await expect(rA.face.done).resolves.toBe(1);
+    expect(writesA).toBe(2); // 第 2 帧触达 sink 即坏死；第 3 帧属死面零再写
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(logsA).toHaveLength(1); // 仅写侧坏死一条；drainWatch 未被重挂（否则 30ms 后多一条背压超时）
+
+    // 变体 b：坏死写同步调 cb → write() 返 true（write 后守卫不可达）→ while 守卫挡住余队续写死面
+    let writesB = 0;
+    let heldCbB: ((error?: Error | null) => void) | undefined;
+    const sinkB = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _enc, cb) {
+        writesB += 1;
+        if (writesB === 1) {
+          heldCbB = cb;
+          return;
+        }
+        this.emit('error', new Error('sync EPIPE'));
+        cb(); // 同步完成 → 缓冲清空 → write() 返 true
+      },
+    });
+    const rB = rig({ output: sinkB, writeDrainTimeoutMs: 30 });
+    await pumpThree(rB);
+    heldCbB?.(null);
+    sinkB.emit('drain');
+    await expect(rB.face.done).resolves.toBe(1);
+    expect(writesB).toBe(2); // 冲刷环见 closed 即停——第 3 帧不再写出
   });
 });

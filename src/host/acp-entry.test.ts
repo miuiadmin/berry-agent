@@ -11,7 +11,7 @@
 import { PassThrough } from 'node:stream';
 import net from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,7 +23,7 @@ import { canonicalWorkspaceRoot } from '../context/index.js';
 import { runAcpEntry } from './acp-entry.js';
 import { runMcpEntry } from './mcp-entry.js';
 import { acpSocketPath } from './acp-share.js';
-import { HOST_MIGRATION_TAIL } from './runtime.js';
+import { HOST_MIGRATION_TAIL, type HostRuntime } from './runtime.js';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -265,6 +265,16 @@ class SocketRig {
       this.waiters.set(id, resolve);
       this.socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
+  }
+
+  /** 应答服务端→客户端请求（session/request_permission 等） */
+  respond(id: string, result: unknown): void {
+    this.socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+  }
+
+  /** 以 JSON-RPC error 拒答服务端→客户端请求 */
+  respondError(id: string, code: number, message: string): void {
+    this.socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
   }
 
   end(): void {
@@ -938,7 +948,7 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
     }
   });
 
-  it('session/resume：mcpServers 非空与对象形 -32602（与 new·load 同拒收形）；在场会话回执携 sessionId 与 models 块', async () => {
+  it('session/resume：mcpServers 非空与对象形 -32602（与 new·load 同拒收形）；在场会话回执携 models 块、不带根级 sessionId', async () => {
     const { input, out, entry, sessionId, blocks } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
     try {
       for (const mcpServers of [[{ name: 'x', command: 'y' }], {}]) {
@@ -946,10 +956,10 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
         expect(rejected?.code).toBe(-32602);
       }
       const resumed = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
-        sessionId: string;
+        sessionId?: string;
         models: unknown;
       };
-      expect(resumed.sessionId).toBe(sessionId);
+      expect(resumed.sessionId).toBeUndefined(); // 官方 ResumeSessionResponse 无此键（2026-12-03 批戊）
       expect(resumed.models).toEqual(blocks.models);
 
       input.end();
@@ -1375,6 +1385,477 @@ describe('ACP 入口·session/list 官方契约形与能力位转报（真装配
     } finally {
       input.end();
       await entry.catch(() => 1);
+    }
+  });
+});
+
+/* ---------------- 审批与受理边界勘正（03 §10.6 2026-12-03 批——真组合根回归锁） ---------------- */
+
+/** 解析出站行里的 session/request_permission 请求列表 */
+function permissionRequestsOf(lines: readonly string[]): Array<{
+  id: string;
+  sessionId?: string;
+  toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
+  options?: Array<{ optionId: string; kind: string }>;
+}> {
+  const out: Array<{
+    id: string;
+    sessionId?: string;
+    toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
+    options?: Array<{ optionId: string; kind: string }>;
+  }> = [];
+  for (const line of lines) {
+    let msg: {
+      id?: string;
+      method?: string;
+      params?: {
+        sessionId?: string;
+        toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
+        options?: Array<{ optionId: string; kind: string }>;
+      };
+    };
+    try {
+      msg = JSON.parse(line) as typeof msg;
+    } catch {
+      continue;
+    }
+    if (msg.method === 'session/request_permission' && typeof msg.id === 'string') {
+      out.push({
+        id: msg.id,
+        sessionId: msg.params?.sessionId,
+        toolCall: msg.params?.toolCall,
+        options: msg.params?.options,
+      });
+    }
+  }
+  return out;
+}
+
+/** durable 实证（入口收线后读库）：会话全部事件快照 */
+async function durableEventsOf(
+  dataDir: string,
+  sessionId: string,
+): Promise<Array<{ type: string; data: Record<string, unknown> }>> {
+  const probe = Persistence.open({
+    dbPath: resolveDatabasePathIn(dataDir),
+    dataDir,
+    migrations: HOST_MIGRATION_TAIL,
+  });
+  try {
+    return [...probe.loadSession(sessionId).log.events()].map((event) => ({
+      type: event.type,
+      data: (event.data ?? {}) as Record<string, unknown>,
+    }));
+  } finally {
+    await probe.close();
+  }
+}
+
+describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 2026-12-03 批）', () => {
+  it('批甲：faux 工具调用 request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；升权 ask 回落 approvalId', async () => {
+    const faux = fauxProvider({ provider: 'faux-perm-id', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-write-check', 'write', { path: 'perm-check.txt', content: 'hi' }),
+      () => messageOf('写入完成'),
+      () =>
+        toolCallMessage('call-bash-esc', 'bash', {
+          command: 'echo hi',
+          sandbox_permissions: 'workspace-write',
+          justification: '验证升权回落',
+        }),
+      () => messageOf('升权演示完成'),
+    ]);
+    const ws = tmpDir('acp-perm-id-ws-');
+    const dataDir = tmpDir('acp-perm-id-data-');
+    const rig = bootAcp({ faux, model: 'faux-perm-id/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      // 第一轮（缺省 workspace-write 档）：write 触发 gate.ts 工具级审批（携 toolCall 明细）
+      const prompt1 = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '写文件'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 1);
+      const toolCallUpdates = rig.out.lines
+        .map((line) => JSON.parse(line) as { method?: string; params?: { update?: Record<string, unknown> } })
+        .filter((m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'tool_call')
+        .map((m) => m.params!.update!);
+      expect(toolCallUpdates[0]?.toolCallId).toBe('call-write-check');
+
+      const firstReq = permissionRequestsOf(rig.out.lines)[0]!;
+      expect(firstReq.toolCall?.toolCallId).toBe('call-write-check'); // 与前序 tool_call 等值（修前为 approvalId）
+      expect(firstReq.toolCall?.kind).toBe('edit');
+      expect(firstReq.toolCall?.rawInput).toEqual({ path: 'perm-check.txt', content: 'hi' });
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: firstReq.id, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } })}\n`,
+      );
+      expect(stopReasonOf(await prompt1)).toBe('end_turn');
+
+      // 第二轮：切到 read_only 档（gate 跳过），bash 带 sandbox_permissions 触发升权审批（无 toolCall 明细）
+      expect(
+        (await rpcAsk(rig.input, rig.out, 'session/set_mode', { sessionId, modeId: 'read_only' })).error,
+      ).toBeUndefined();
+      const prompt2 = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '运行升权命令'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 2);
+      const secondReq = permissionRequestsOf(rig.out.lines)[1]!;
+      expect(secondReq.toolCall?.toolCallId).not.toBe('call-bash-esc');
+      expect(secondReq.toolCall?.title).toContain('沙箱升权');
+      expect(secondReq.toolCall?.kind).toBeUndefined();
+      expect(secondReq.toolCall?.rawInput).toBeUndefined();
+      // 拒绝升权（避免真 spawn 依赖本机沙箱后端），让模型收到拒绝结果后干净收口
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: secondReq.id, result: { outcome: { outcome: 'selected', optionId: 'reject-once' } } })}\n`,
+      );
+      expect(stopReasonOf(await prompt2)).toBe('end_turn');
+
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+
+      // 与 durable approval/asked 核对：第一枚 toolCallId ≠ approvalId，第二枚恰等于 approvalId
+      const asked = (await durableEventsOf(dataDir, sessionId)).filter((e) => e.type === 'approval/asked');
+      expect(asked).toHaveLength(2);
+      expect(firstReq.toolCall?.toolCallId).not.toBe(asked[0]!.data.approvalId);
+      expect(secondReq.toolCall?.toolCallId).toBe(asked[1]!.data.approvalId);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('批乙：客户端以 JSON-RPC error 拒答 request_permission → durable decided 落 unavailable / timeout、闸文案「无人应答」', async () => {
+    const faux = fauxProvider({ provider: 'faux-perm-err', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-write-err', 'write', { path: 'denied.txt', content: 'blocked' }),
+      () => messageOf('收到拒绝结果'),
+    ]);
+    const ws = tmpDir('acp-perm-err-ws-');
+    const dataDir = tmpDir('acp-perm-err-data-');
+    const rig = bootAcp({ faux, model: 'faux-perm-err/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      const promptPromise = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '写文件'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 1);
+      const req = permissionRequestsOf(rig.out.lines)[0]!;
+
+      // 客户端以 JSON-RPC error 拒答（修前折 cancel，审计记 cancel/user、闸文案写「审批已取消——run 已打断」）
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } })}\n`,
+      );
+      expect(stopReasonOf(await promptPromise)).toBe('end_turn');
+      expect(existsSync(join(ws, 'denied.txt'))).toBe(false);
+
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+
+      const events = await durableEventsOf(dataDir, sessionId);
+      const decided = events.filter((e) => e.type === 'approval/decided');
+      expect(decided).toHaveLength(1);
+      expect(decided[0]!.data).toMatchObject({ decision: 'unavailable', source: 'timeout' });
+
+      const toolResults = events.filter((e) => e.type === 'tool/result');
+      const resultText = JSON.stringify(toolResults);
+      expect(resultText).toContain('无人应答，fail-closed 拒执行');
+      expect(resultText).not.toContain('审批已取消');
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('批乙多 face 竞速：同会话 A error 拒答 + B approve → approve（修前 A 折 cancel 直接抢胜撤销 B）', async () => {
+    const faux = fauxProvider({ provider: 'faux-perm-race', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-race-1', 'write', { path: 'shared.txt', content: 'approved-by-b' }),
+      () => messageOf('写入成功'),
+    ]);
+    const ws = tmpDir('acp-perm-race-ws-');
+    const dataDir = tmpDir('acp-perm-race-data-');
+    const holder = bootAcp({ faux, model: 'faux-perm-race/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      // face B（socket 连接）经 session/load 挂同一会话订阅 → 两 face 并发收到审批请求
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      expect((await sockRig.ask('session/load', { sessionId, cwd: ws, mcpServers: [] })).error).toBeUndefined();
+
+      const promptPromise = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, '写共享文件'));
+      await waitFor(
+        () => permissionRequestsOf(holder.out.lines).length >= 1 && permissionRequestsOf(sockRig.lines).length >= 1,
+      );
+      const reqA = permissionRequestsOf(holder.out.lines)[0]!;
+      const reqB = permissionRequestsOf(sockRig.lines)[0]!;
+
+      // A 先以 error 拒答 → 按 unavailable 计票，UiCore 继续等 B（不提前结算）
+      holder.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: reqA.id, error: { code: -32601, message: 'no prompt ui' } })}\n`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(existsSync(join(ws, 'shared.txt'))).toBe(false);
+
+      // B 再批准 → 胜出并真写盘
+      sockRig.respond(reqB.id, { outcome: { outcome: 'selected', optionId: 'allow-once' } });
+      expect(stopReasonOf(await promptPromise)).toBe('end_turn');
+      expect(readFileSync(join(ws, 'shared.txt'), 'utf8')).toBe('approved-by-b');
+
+      holder.input.end();
+      sockRig.end();
+      await expect(holder.entry).resolves.toBe(0);
+
+      const events = await durableEventsOf(dataDir, sessionId);
+      const decided = events.filter((e) => e.type === 'approval/decided');
+      expect(decided).toHaveLength(1);
+      expect(decided[0]!.data).toMatchObject({ decision: 'approve', source: 'user' });
+    } finally {
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('批丁：faux stopReason=length → stopReason: "max_tokens" 成功回执（非 -32603 错误）', async () => {
+    const faux = fauxProvider({ provider: 'faux-maxlen', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [{ type: 'text', text: '被上限截断' }],
+          usage: NO_USAGE,
+          stopReason: 'length',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+    ]);
+    const ws = tmpDir('acp-maxlen-ws-');
+    const dataDir = tmpDir('acp-maxlen-data-');
+    const rig = bootAcp({ faux, model: 'faux-maxlen/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      const resp = await rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '说很长'));
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ stopReason: 'max_tokens' });
+
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('批壬：faux 首答 429 → prompt 不提前应答、重试成功后 update 先于应答', async () => {
+    let promptId = 0;
+    let answeredBeforeRetry = false;
+    const faux = fauxProvider({ provider: 'faux-retry-ok', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: '429 Too Many Requests',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+      () => {
+        // 第二次模型调用启动时，prompt 绝不能已提前收到首败的 -32603 应答
+        answeredBeforeRetry = rig.out.lines.some((line) => (JSON.parse(line) as { id?: number }).id === promptId);
+        return messageOf('重试后的回答');
+      },
+    ]);
+    const ws = tmpDir('acp-retry-ok-ws-');
+    const dataDir = tmpDir('acp-retry-ok-data-');
+    const rig = bootAcp({ faux, model: 'faux-retry-ok/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      promptId = ++rpcSeq;
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: promptId, method: 'session/prompt', params: promptOf(sessionId, '试一次') })}\n`,
+      );
+      await waitFor(() => rig.out.lines.some((line) => (JSON.parse(line) as { id?: number }).id === promptId));
+      const answerIdx = rig.out.lines.findIndex((line) => (JSON.parse(line) as { id?: number }).id === promptId);
+      const resp = JSON.parse(rig.out.lines[answerIdx]!) as Record<string, unknown>;
+      expect(answeredBeforeRetry).toBe(false); // 修前首败即答 -32603，此处必 true
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ stopReason: 'end_turn' });
+
+      // 官方 MUST：重试成功的 agent_message_chunk 全部先于 prompt 应答到达
+      const chunkIndices: number[] = [];
+      let combined = '';
+      for (let i = 0; i < rig.out.lines.length; i++) {
+        const msg = JSON.parse(rig.out.lines[i]!) as {
+          method?: string;
+          params?: { update?: { sessionUpdate?: string; content?: { text?: string } } };
+        };
+        if (msg.method === 'session/update' && msg.params?.update?.sessionUpdate === 'agent_message_chunk') {
+          chunkIndices.push(i);
+          combined += msg.params.update.content?.text ?? '';
+        }
+      }
+      expect(chunkIndices.length).toBeGreaterThan(0);
+      expect(chunkIndices.every((i) => i < answerIdx)).toBe(true);
+      expect(combined).toBe('重试后的回答');
+
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('批壬：退避窗内 session/cancel → stopReason: "cancelled"（不进入二次调用、durable 落 llm/retry aborted）', async () => {
+    let modelCalls = 0;
+    const faux = fauxProvider({ provider: 'faux-retry-cancel', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => {
+        modelCalls += 1;
+        return {
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: '429 Too Many Requests',
+          timestamp: 1,
+        } as unknown as PiAssistantMessage;
+      },
+      () => {
+        modelCalls += 1;
+        return messageOf('不应进入第二次调用');
+      },
+    ]);
+    const ws = tmpDir('acp-retry-cancel-ws-');
+    const dataDir = tmpDir('acp-retry-cancel-data-');
+    const input = new PassThrough();
+    const out = new LineRig();
+    let capturedRuntime: HostRuntime | undefined;
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-retry-cancel/m1',
+      env: {},
+      version: 'test',
+      onRuntime: (rt) => {
+        capturedRuntime = rt;
+      },
+    });
+    try {
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      const promptPromise = rpcAsk(input, out, 'session/prompt', promptOf(sessionId, '退避期取消'));
+      // 等驱动把 llm/retry(scheduled) 落库——此刻已同步落账并进入 [500ms, 1000ms) 退避窗
+      await waitFor(() => {
+        if (capturedRuntime === undefined) return false;
+        try {
+          return [...capturedRuntime.persistence.loadSession(sessionId).log.events()].some(
+            (e) => e.type === 'llm/retry' && (e.data as { phase?: string }).phase === 'scheduled',
+          );
+        } catch {
+          return false;
+        }
+      });
+
+      // 退避窗内发 session/cancel 通知 → 驱动走 abortableSleep 中断并只发 retry_wait_end(aborted)
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })}\n`);
+      const resp = await promptPromise;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ stopReason: 'cancelled' });
+      expect(modelCalls).toBe(1);
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+
+      const retries = (await durableEventsOf(dataDir, sessionId)).filter((e) => e.type === 'llm/retry');
+      expect(retries.some((e) => e.data.phase === 'aborted')).toBe(true);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('批庚多连接：stdio face 输出流坏死（EPIPE）→ socket face 仍正常应答，全退后感染码 1 且无 crash.log', async () => {
+    const faux = fauxProvider({ provider: 'faux-epipe-mux', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('socket-still-alive')]);
+    const ws = tmpDir('acp-epipe-mux-ws-');
+    const dataDir = tmpDir('acp-epipe-mux-data-');
+    const holder = bootAcp({ faux, model: 'faux-epipe-mux/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+
+      // 模拟 stdio 客户端突然崩溃、写向报 EPIPE：只收场 stdio face，holder 与 socket face 续活
+      holder.out.stream.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(await settledEarly(holder.entry)).toBe(false);
+
+      // socket face 仍可完整建会话与问答
+      const created = await sockRig.ask('session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      const prompted = await sockRig.ask('session/prompt', promptOf(sessionId, '还活着吗'));
+      expect(stopReasonOf(prompted)).toBe('end_turn');
+      expect(
+        updateEntries(sockRig.lines)
+          .filter((e) => e.sessionId === sessionId && e.sessionUpdate === 'agent_message_chunk')
+          .map((e) => e.text)
+          .join(''),
+      ).toBe('socket-still-alive');
+
+      // 末连接退场：进程按非零终值感染退 1，但不是崩溃路径——数据目录无 crash.log
+      sockRig.end();
+      await expect(holder.entry).resolves.toBe(1);
+      expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    } finally {
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('批庚代理形：撞锁代理的输出流坏死（EPIPE）→ 代理退 1 不崩，holder 续活且无 crash.log', async () => {
+    const faux = fauxProvider({ provider: 'faux-epipe-proxy', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('holder-healthy')]);
+    const ws = tmpDir('acp-epipe-proxy-ws-');
+    const dataDir = tmpDir('acp-epipe-proxy-data-');
+    const holder = bootAcp({ faux, model: 'faux-epipe-proxy/m1', ws, dataDir });
+    const input2 = new PassThrough();
+    const out2 = new LineRig();
+    const proxyEntry = runAcpEntry({ io: { input: input2, output: out2.stream }, dataDir, version: 'test' });
+    try {
+      await rpcAsk(input2, out2, 'initialize', { protocolVersion: 1 });
+      // 代理输出流写向 EPIPE → 代理收场退 1，不未捕获崩溃也不写 crash.log
+      out2.stream.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      await expect(proxyEntry).resolves.toBe(1);
+
+      // holder 完好无损，正常应答
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      expect(stopReasonOf(await rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, 'ok')))).toBe(
+        'end_turn',
+      );
+
+      holder.input.end();
+      await expect(holder.entry).resolves.toBe(0);
+      expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    } finally {
+      input2.end();
+      holder.input.end();
+      await Promise.allSettled([holder.entry, proxyEntry]);
     }
   });
 });

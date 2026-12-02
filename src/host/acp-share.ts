@@ -123,19 +123,36 @@ export async function proxyAcpShare(opts: {
     const finish = (code: number) => {
       if (settled) return;
       settled = true;
+      // 双向 unpipe 在 destroy 之前——pipe 的前置 onerror 会 unpipe 后把 error 重抛，
+      // 先拆管可免对端再吃到一次转发出来的 error
+      opts.input.unpipe(wire);
+      wire.unpipe(opts.output);
       wire.destroy();
       resolve(code);
     };
+    // 聚合端读端坏死（写向 EPIPE——聚合端进程崩溃 / 被 kill 后 stdin 尚开而 stdout
+    // 读端已关）：同档代理退 1。先于 pipe 挂载，且收口后留作 no-op（不摘），保证
+    // pipe 的前置 onerror 见本监听在场不重抛，迟到的 EPIPE 也不逃逸成未捕获异常
+    //（修前无人接，代理进程走崩溃编舞退 1 并把 crash.log 写进 holder 的数据目录——
+    // 2026-12-03 ACP 面审批与受理边界码面勘正批庚）
+    opts.input.on('error', () => finish(1));
+    opts.output.on('error', (err) => {
+      if (settled) return;
+      opts.warn(`acp-share: 聚合端读端坏死——${err.message}`);
+      finish(1);
+    });
     // 纯字节双管（零协议解析——聚合端协议帧原样透传）
     opts.input.pipe(wire);
     wire.pipe(opts.output);
     // input EOF → 半关写向（holder face 见 end → 收口该连接；其余连接不受涉）
-    opts.input.on('end', () => wire.end());
-    opts.input.on('error', () => finish(1));
+    opts.input.on('end', () => {
+      if (!settled) wire.end();
+    });
     // holder 侧收线（正常 face 收口 end / 异常 destroy）→ 代理退场
     wire.on('end', () => finish(0));
     wire.on('close', (hadError) => finish(hadError ? 1 : 0));
     wire.on('error', (err) => {
+      if (settled) return;
       opts.warn(`acp-share: 复用连接坏死——${err.message}`);
       finish(1);
     });

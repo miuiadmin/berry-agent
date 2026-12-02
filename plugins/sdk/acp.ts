@@ -17,11 +17,21 @@
  *    四值闭集：allow_once→approve / allow_always→always / reject_once→reject /
  *    cancelled→cancel），应答汇入跨入口审批竞速漏斗（serve decide 腿同蒙）；
  *    客户端不答/断线 = 既有 fail-closed 语义不豁免（backend.dispose 保守
- *    unavailable 收口）；
+ *    unavailable 收口）；**客户端以 JSON-RPC error 拒答同属无应答者档**——按
+ *    unavailable 收场（backend.abandonAsk），不折成用户取消（2026-12-03 审批与
+ *    受理边界批乙：修前折 decide 'cancel'，审计与闸文案把「应答者拒答」记成
+ *    「用户取消、run 已打断」而 run 照常续行）。审批帧的 toolCall 取 ask 帧上的
+ *    工具级明细（toolCallId = 核内 call id，与先前 tool_call 同号——客户端据此
+ *    把审批卡挂到工具卡上；帧未携工具级明细时回落 approvalId）；
  *  - **prompt 晚应答**：session/prompt 受理得 ack 即挂 pending（ack 不回给
- *    客户端），agent_end 终态到达才以 stopReason 应答（end_turn / cancelled /
- *    错误三形——B-2：session/cancel → interrupt → agent_end(aborted) →
- *    cancelled 收口，官方 MUST「停止按钮不静默失效」）。
+ *    客户端），run 终态到达才以 stopReason 应答。终态判据取驱动的重试收口信号
+ *    （2026-12-03 批壬——与 TUI / webui 的「⚠ 持有档」同律）：agent_end
+ *    (completed) → end_turn、agent_end(aborted) → cancelled 即结算；agent_end
+ *    (failed) 只是持有档（驱动在可重试失败后先外推它，再进退避窗）——
+ *    retry_wait_end {exhausted} 才以持有的失败结算（stopReason 为 length →
+ *    max_tokens 成功回执；其余 -32603 + errorMessage）；retry_wait_end {aborted}
+ *    （退避窗内被打断——驱动不再发 agent_end(aborted)）→ cancelled（B-2：
+ *    官方 MUST「停止按钮不静默失效」）；{resumed} 撤销持有。
  *
  * 写出背压（ACP 多连接复用批）：writeMessage 写 output 返 false（对端不收）
  * 即入队等 drain，drain 恢复按序冲刷；恒塞面逾帽（缺省 5s）drain 缺席判
@@ -32,7 +42,11 @@
  * session/prompt / session/cancel（通知）/ session/load（全量重放 + loadSession
  * 能力位闸）/ session/update（通知外推）/ session/request_permission（审批
  * 双向）。v1 可选方法族的其余成员（session/close、fs/*、terminal/* 等）
- * **不声明即不受理**——未知方法 -32601（挂账随真实客户端需求另裁）。
+ * **不声明即不受理**——未知方法 -32601（挂账随真实客户端需求另裁）。未声明
+ * 能力位的会话设置参数如实拒（2026-12-03 批丙）：本面不声明
+ * sessionCapabilities.systemPrompt / additionalDirectories，session/new·load·resume
+ * 携非 null 的 systemPrompt、或非空数组 / 非 null 非数组形的 additionalDirectories
+ * 即 -32602（缺席与 null 等义；load 的拒收先于重放）——修前静默吞掉并照常建会话。
  *
  * 聚合端扩展腿（03 §10.6 2026-12-02 定形注 + 能力位转报批注——宿主注入在场才受理，
  * 缺席 -32601；resume·list 两能力位按注入腿在场如实声明，其余扩展方法官方面无对应
@@ -40,12 +54,22 @@
  * session/set_config_option·set_model；session/new·load·resume 应答携 models 与
  * configOptions 块。session/list 取官方契约形——受理 cwd 过滤与 cursor 分页、回执
  * 携 nextCursor；面只管形状，归一与读取在装配腿（面不得 import context）。
+ * 回执根级的 models 是与官方扩展律（不得在规范类型根级加自定义字段）冲突的
+ * **已知偏离**——它是聚合端扩展契约的一部分（2026-11-10 深度适配批所设，服务按
+ * 该契约调用的客户端），撤除是线面破坏；对 hapi 0.36.5 无运行时消费者（见下
+ * 「消费位实况」）。session/resume 回执不带根级 sessionId（官方
+ * ResumeSessionResponse 无此键；2026-12-03 批戊收窄）。
  *
  * 错误码表（03 §10.6 2026-12-02 对齐官方 v1 Errors 页——全表只用官方表内值）：
- * 坏行 -32700 / 连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602 /
- * 会话不存在·不活跃 -32002（携 data.sessionId + data.code）/ agent 侧失败与
- * 面自身 bug -32603（注册码携 data.code）。data.code 是 berry 注册码的机器判定
+ * 坏行 -32700 / 连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602（含
+ * 未声明能力位的 systemPrompt / additionalDirectories）/ 会话不存在·不活跃
+ * -32002（携 data.sessionId + data.code）/ agent 侧失败与面自身 bug -32603（注册码
+ * 携 data.code；run 以 failed 收口且 stopReason 为 length 时不走错误应答，回官方
+ * stopReason "max_tokens" 成功回执）。data.code 是 berry 注册码的机器判定
  * 位（客户端勿解析 message）；通知形（无 id）各档均不应答、一律留诊断日志。
+ * 传输面坏死三形同档（读侧 error / 写侧 error / 背压逾帽 → face 终值 1，其余
+ * 连接受涉面为零——2026-12-03 批庚）；收口后流上的 error 监听不摘（迟到的
+ * EPIPE 不逃逸成进程级崩溃）。
  */
 import { randomUUID } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
@@ -194,11 +218,15 @@ export interface AcpFaceOptions {
    * 聚合端契约六注入位（2026-11-10 深度适配批——模型轴三位 + 会话动词三位）：session/new|load|resume
    * 响应携 models 块 + configOptions、session/set_config_option·set_model 落 durable 事件、
    * session/set_mode 走沙箱档轴。全部可选——缺席时这些扩展面降级隐藏（models 块不发、
-   * set_* 方法 -32601）。消费位实况（hapi 0.36.5 二进制取证）：其 berry 适配模块内不出现
-   * configOptions·availableModels，也不调用 setMode·setConfigOption·setModel（仅有的 setModel(
-   * 是 hapi 自有会话包装的同名调用）——这些扩展面当前服务的是
-   * 按官方契约调用的客户端，不是 hapi 的在用面（resume / list 自 2026-12-02 能力位转报起对
-   * 按能力位判定的客户端开放）。
+   * set_* 方法 -32601）。消费位实况（hapi 0.36.5 二进制取证，2026-12-03 三层分记）：
+   * berry 会话包装类对后端的协议请求类调用只有 initialize / loadSession / newSession /
+   * prompt / cancelPrompt / disconnect（权限处理器另调 respondToPermission），对 berry 的
+   * 「应用配置」只更新包装层属性、把权限模式应用到显示层——不调 set_*、不读 models；
+   * 后端是 hapi 的共享 ACP 适配类，会在 new / load 回执后执行元数据采集（读根级
+   * models·configOptions·modes 入表），但 berry 侧无读取位。即 hapi 0.36.5 运行时
+   * 不消费这些扩展面（resume / list 两能力位它也不读——以 session/load 续接）；
+   * 这些扩展面服务的是按聚合端扩展契约调用的客户端。证据档：
+   * 设计文档/.agents/research/2026-12-02-hapi-ACP错误码消费位证据.md 第四、五节。
    */
   readonly modelCatalog?: () => ReadonlyArray<{ id: string; name: string }>;
   readonly modelOf?: (sessionId: string) => string;
@@ -306,8 +334,29 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   let serverRequestId = 0; // 服务端→客户端请求 id 游标（request_permission——JSON-RPC 请求 id 按连接计域）
   /** roundtrip 应答捕获位（受理事务内收 ack/error/entries/sessions/hello 应答帧；直播帧旁路） */
   let capturingAnswer: { take: (frame: SdkWireFrame) => boolean } | undefined;
-  /** pending session/prompt（acp 请求 id 按会话聚桶——agent_end 全桶齐应答；同会话并发 prompt 共桶共终态） */
+  /** pending session/prompt（acp 请求 id 按会话聚桶——run 终态到达全桶齐应答；同会话并发 prompt 共桶共终态） */
   const pendingPrompts = new Map<string, unknown[]>();
+  /**
+   * failed 持有档（会话 → 最近一次 agent_end(failed) 的 stopReason / errorMessage——
+   * 2026-12-03 批壬）：驱动在可重试失败后先外推 agent_end(failed)，再发
+   * retry_wait_start 进退避窗；真正的终态揭示信号是其后的 retry_wait_end
+   * {exhausted}（燃尽 / 不可重试首败）。面在 failed 的 agent_end 上只持有不停——
+   * 修前即答 -32603，客户端先收到失败应答、随后重试成功的 chunk 才到（违官方
+   * 「updates MUST 先于应答」）。每次 failed 重持有（取最后一次）；agent_start /
+   * {resumed} / {aborted} 与结算时清。
+   */
+  const heldFailure = new Map<string, { stopReason?: string; errorMessage?: string }>();
+  /** prompt 应答形（stopReason 成功回执三值 / JSON-RPC 错误应答） */
+  type PromptAnswer =
+    { stopReason: 'end_turn' } | { stopReason: 'cancelled' } | { stopReason: 'max_tokens' } | { error: string };
+  /**
+   * 活体事件对 pending prompt 的收口信号：settle = 即结算全桶；hold = 只持有
+   * （failed 持有档）；release = 撤销持有不结算。
+   */
+  type PromptSignal =
+    | { kind: 'settle'; answer: PromptAnswer }
+    | { kind: 'hold'; stopReason?: string; errorMessage?: string }
+    | { kind: 'release' };
   /** 在飞 session/request_permission（服务端请求 id → 审批身份） */
   const pendingPermissions = new Map<string, { approvalId: string; sessionId: string }>();
 
@@ -326,9 +375,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   let awaitingDrain = false; // write 返 false 位（drain 事件复位）
   let drainWatch: ReturnType<typeof setTimeout> | undefined; // 逾帽表（drain 恢复即撤）
   const flushOutbound = (): void => {
-    while (!awaitingDrain && outboundQueue.length > 0) {
+    while (!closed && !awaitingDrain && outboundQueue.length > 0) {
       const line = outboundQueue.shift()!;
       if (!options.io.output.write(line)) {
+        if (closed) return; // write 同步触发 error → shutdown 已收口时不再重挂 drainWatch
         awaitingDrain = true;
         armDrainWatch();
       }
@@ -379,18 +429,18 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
 
   /**
    * AgentEvent → session/update 序列（映射单源薄层——直播腿专用；重放腿走
-   * durable entries 投影 {@link replayUpdatesOf}）。返回 runEnd 位 = 终态
-   * 信号（agent_end——pending prompt 收口判据）。
+   * durable entries 投影 {@link replayUpdatesOf}）。另返回 prompt 收口信号
+   * （{@link PromptSignal}——终态判据取驱动的重试收口信号，见 heldFailure 注）。
    *
    * 助手 message_update 到此已是增量形（通道核剥快照转 delta——05 §3.5 第三腿；
    * 本面投影零改动即输出增量 chunk）。
    */
-  const updatesOfEvent = (
-    sessionId: string,
-    event: AgentEvent,
-  ): { updates: unknown[]; runEnd?: { status: string; errorMessage?: string } } => {
+  const updatesOfEvent = (sessionId: string, event: AgentEvent): { updates: unknown[]; signal?: PromptSignal } => {
     const updates: unknown[] = [];
     switch (event.type) {
+      case 'agent_start':
+        // 新 run 起跑——清陈持有（防御位：崩溃路径留下的持有不跨 run）
+        return { updates, signal: { kind: 'release' } };
       case 'message_start':
         // 助手消息锚定新 messageId（user 消息客户端自有——live 不回声）
         if (event.role === 'assistant') assistantAnchor.set(sessionId, `msg-live-${++liveMsgCounter}`);
@@ -456,25 +506,73 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return { updates };
       }
       case 'agent_end':
-        // 终态三形映射：completed→end_turn / aborted→cancelled / failed→错误应答
         assistantAnchor.delete(sessionId); // 兜底清锚（异常路径漏 message_end 时锚不滞留）
-        return { updates, runEnd: { status: event.status, errorMessage: event.errorMessage } };
+        // 终态判据（2026-12-03 批壬）：completed / aborted 是真终态，即结算；failed
+        // 只是持有档——驱动在可重试失败后先外推它，终态揭示信号是其后的
+        // retry_wait_end（与 TUI / webui 的「⚠ 持有档」同律）
+        if (event.status === 'completed')
+          return { updates, signal: { kind: 'settle', answer: { stopReason: 'end_turn' } } };
+        if (event.status === 'aborted')
+          return { updates, signal: { kind: 'settle', answer: { stopReason: 'cancelled' } } };
+        return {
+          updates,
+          signal: { kind: 'hold', stopReason: event.stopReason, errorMessage: event.errorMessage },
+        };
+      case 'retry_wait_start':
+        // 退避窗开——持有不变、不结算（重试续入后新流的 agent_end 再走同一判据）
+        return { updates };
+      case 'retry_wait_end': {
+        if (event.outcome === 'aborted') {
+          // 退避窗内被打断（客户端 cancel 等）：驱动不再发 agent_end(aborted)、run
+          // 终态维持 failed——客户端叫停必须得到取消应答（官方 Cancellation 节 MUST、
+          // B-2 同律）。TUI / webui 把 aborted 归失败通知档是呈现分类，本面有意分立
+          return { updates, signal: { kind: 'settle', answer: { stopReason: 'cancelled' } } };
+        }
+        if (event.outcome === 'exhausted') {
+          // 终态揭示信号（可无配对 start——不可重试首败 / 达帽燃尽 / 钩子 stop）：以
+          // 持有的失败结算；无持有而桶非空（最后一段 failed 之后、信号之前的钩子窗内
+          // 入桶）答通用失败文案
+          const held = heldFailure.get(sessionId);
+          const answer: PromptAnswer =
+            held === undefined
+              ? { error: 'run 失败（重试链收口，无失败详情）' }
+              : held.stopReason === 'length'
+                ? // 输出撞上限——官方 StopReason 闭集成员，截断不是故障（成功回执）
+                  { stopReason: 'max_tokens' }
+                : { error: `run 失败：${held.errorMessage ?? '无错误说明'}` };
+          return { updates, signal: { kind: 'settle', answer } };
+        }
+        // resumed：续入即新流——撤销持有，新流自带的 agent_end 再走同一判据
+        return { updates, signal: { kind: 'release' } };
+      }
       default:
-        // turn 族/retry 窗/context_usage 等无 ACP live 投影（节奏与用量位
-        // v1 不外推——usage_update 挂账随真实客户端需求）
+        // turn 族/context_usage 等无 ACP live 投影（节奏与用量位 v1 不外推——
+        // usage_update 挂账随真实客户端需求）
         return { updates };
     }
   };
 
-  /** agent_end → pending prompt 齐应答（B-2：cancelled 收口律的落码位） */
-  const settlePrompts = (sessionId: string, runEnd: { status: string; errorMessage?: string }): void => {
+  /**
+   * pending prompt 收口信号的执行位：settle = 全桶齐应答并清持有；hold = 记下
+   * 该次失败；release = 撤销持有不结算。桶空时 settle 无应答面（持有照清）。
+   */
+  const applyPromptSignal = (sessionId: string, signal: PromptSignal | undefined): void => {
+    if (signal === undefined) return;
+    if (signal.kind === 'hold') {
+      heldFailure.set(sessionId, { stopReason: signal.stopReason, errorMessage: signal.errorMessage });
+      return;
+    }
+    if (signal.kind === 'release') {
+      heldFailure.delete(sessionId);
+      return;
+    }
+    heldFailure.delete(sessionId);
     const bucket = pendingPrompts.get(sessionId);
     if (bucket === undefined) return;
     pendingPrompts.delete(sessionId);
     for (const id of bucket) {
-      if (runEnd.status === 'completed') writeResult(id, { stopReason: 'end_turn' });
-      else if (runEnd.status === 'aborted') writeResult(id, { stopReason: 'cancelled' });
-      else writeError(id, JSONRPC_INTERNAL_ERROR, `run 失败：${runEnd.errorMessage ?? '无错误说明'}`);
+      if ('error' in signal.answer) writeError(id, JSONRPC_INTERNAL_ERROR, signal.answer.error);
+      else writeResult(id, { stopReason: signal.answer.stopReason });
     }
   };
 
@@ -504,13 +602,26 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
     ];
     pendingPermissions.set(requestId, { approvalId: frame.approvalId, sessionId: frame.sessionId });
+    // toolCall 投影（2026-12-03 批甲——04 §9 ①「同蒙投影 toolCall」）：toolCallId 取
+    // ask 帧上的工具级明细 callId（= 核内 call id，与先前 tool_call 同号——客户端据此
+    // 把审批卡挂到工具卡上）；修前填每次 ask 新铸的 approvalId，两者永不相等。帧未携
+    // 工具级明细（升权类等非工具审批）时回落 approvalId
+    const toolCall: Record<string, unknown> =
+      frame.toolCall !== undefined
+        ? {
+            toolCallId: frame.toolCall.callId,
+            title: frame.summary,
+            kind: toolKindOf(frame.toolCall.toolName),
+            rawInput: frame.toolCall.arguments,
+          }
+        : { toolCallId: frame.approvalId, title: frame.summary };
     writeMessage({
       jsonrpc: '2.0',
       id: requestId,
       method: 'session/request_permission',
       params: {
         sessionId: frame.sessionId,
-        toolCall: { toolCallId: frame.approvalId, title: frame.summary },
+        toolCall,
         options: acpOptions,
       },
     });
@@ -527,9 +638,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         switch (frame.kind) {
           case 'event': {
             if (frame.sessionId === undefined) return true; // 类型上恒携——防御位
-            const { updates, runEnd } = updatesOfEvent(frame.sessionId, frame.event);
+            const { updates, signal } = updatesOfEvent(frame.sessionId, frame.event);
             for (const update of updates) writeUpdate(frame.sessionId, update);
-            if (runEnd !== undefined) settlePrompts(frame.sessionId, runEnd);
+            applyPromptSignal(frame.sessionId, signal);
             return true;
           }
           case 'ask':
@@ -676,6 +787,29 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     if (Array.isArray(servers) && servers.length === 0) return undefined;
     return 'mcpServers 动态注入 v1 未承载（有意边界——MCP 客户端配置经 berry 插件面装载：plugins 命令族）；如需该能力请向上游反馈';
   };
+
+  /**
+   * 未声明能力位的会话设置参数拒收（2026-12-03 批丙——与 mcpServers「如实拒优于
+   * 静默吞」同一规则）。本面不声明 sessionCapabilities.systemPrompt /
+   * additionalDirectories：官方对 systemPrompt 要求 agent 用不了就必须报错、不得
+   * 建 / 续会话；对 additionalDirectories 只约束客户端，本面同拒（自定政策）。
+   * 判法：缺席与 null 等义（受理）；systemPrompt 非 null 即拒；additionalDirectories
+   * 非空数组即拒、非 null 的非数组形（对象 / 字符串）亦拒。
+   */
+  const unsupportedSessionSetupRejection = (params: Record<string, unknown>): string | undefined => {
+    const systemPrompt = params.systemPrompt;
+    if (systemPrompt !== undefined && systemPrompt !== null) {
+      return 'systemPrompt 未承载（本面未声明 sessionCapabilities.systemPrompt——会话系统提示词不随 ACP 请求注入）；请省略或传 null';
+    }
+    const dirs = params.additionalDirectories;
+    if (dirs === undefined || dirs === null) return undefined;
+    if (Array.isArray(dirs) && dirs.length === 0) return undefined;
+    return 'additionalDirectories 未承载（本面未声明 sessionCapabilities.additionalDirectories——附加目录不随 ACP 请求注入）；请省略、传 null 或空数组';
+  };
+
+  /** 会话设置类拒收总判（mcpServers + 未声明能力位的两参数——session/new·load·resume 共用） */
+  const sessionSetupRejection = (params: Record<string, unknown>): string | undefined =>
+    mcpServersRejection(params) ?? unsupportedSessionSetupRejection(params);
 
   /**
    * 形状坏参拒收单源（错误码表③——-32602 不带 data）：请求形应答、通知形只留诊断
@@ -852,11 +986,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     // 服务端→客户端请求的应答（无 method 有 id）——审批应答处置
     if (msg.method === undefined && msg.id !== undefined) {
       if (msg.error !== undefined) {
-        // 客户端拒答（应答面错误）——保守 cancel（挂起审批不悬死）
+        // 应答者以错误拒答 = 无应答者（2026-12-03 批乙）：按 unavailable 收场——与
+        // 连接断开同语义（审计落 unavailable / timeout 源、闸文案「无人应答」）。修前
+        // 折 decide 'cancel'：审计记「用户取消」、闸文案「run 已打断」而 run 照常续行
         const pending = pendingPermissions.get(String(msg.id));
         if (pending !== undefined) {
           pendingPermissions.delete(String(msg.id));
-          wire.core.handleRequest({ verb: 'decide', approvalId: pending.approvalId, answer: 'cancel' });
+          wire.abandonAsk(pending.approvalId);
         }
         return;
       }
@@ -909,7 +1045,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'cwd 必须为非空绝对路径（官方 v1 MUST absolute）');
           return;
         }
-        const mcpRejection = mcpServersRejection(params);
+        const mcpRejection = sessionSetupRejection(params);
         if (mcpRejection !== undefined) {
           rejectParams(id, hasId, mcpRejection);
           return;
@@ -1001,7 +1137,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'sessionId 必填');
           return;
         }
-        const mcpRejection = mcpServersRejection(params);
+        const mcpRejection = sessionSetupRejection(params);
         if (mcpRejection !== undefined) {
           rejectParams(id, hasId, mcpRejection);
           return;
@@ -1048,9 +1184,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       case 'session/resume': {
         // 聚合端扩展面（2026-11-10 深度适配批）——库面幂等续接：只恢复句柄、不重放
-        // 历史（与官方 v1 resume 语义同向）。hapi 0.36.5 的 berry 适配路以 session/load
-        // 续接、不调本方法（其通用适配路才按 resume 能力位判定）——本方法自 2026-12-02
-        // 能力位转报起对按能力位判定的官方客户端开放。
+        // 历史（与官方 v1 resume 语义同向）。hapi 0.36.5 的 berry 会话以 session/load
+        // 续接、不调本方法（session/resume 对它的 berry 会话不可达）——本方法自
+        // 2026-12-02 能力位转报起对按能力位判定的官方客户端开放。
         // 可选腿缺席即 -32601（受理判据 = 注入腿在场；resume 能力位按腿在场如实
         // 声明——03 篇 2026-12-02 能力位转报批注丁）
         if (options.resumeSession === undefined) {
@@ -1064,7 +1200,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         }
         // mcpServers 与 session/new·session/load 同拒收形（03 篇 2026-12-02 甲——
         // 如实拒优于静默吞；修前为静默忽略）；cwd 只是客户端提示位，不作改根受理
-        const mcpRejection = mcpServersRejection(params);
+        const mcpRejection = sessionSetupRejection(params);
         if (mcpRejection !== undefined) {
           rejectParams(id, hasId, mcpRejection);
           return;
@@ -1078,7 +1214,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectVerbFailure(id, hasId, '会话续接失败', err);
           return;
         }
-        if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
+        // 回执 = 官方 ResumeSessionResponse 形之外的聚合端扩展块（models / configOptions），
+        // 不带根级 sessionId（官方类型无此键——2026-12-03 批戊收窄；hapi 取不到即回落
+        // 请求里的会话 id）
+        if (hasId) writeResult(id, hapiSessionBlocks(sessionId));
         return;
       }
       case 'session/list': {
@@ -1263,13 +1402,28 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   const onEnd = (): void => {
     shutdown(0); // EOF 优雅 0——调用方收线
   };
+  /**
+   * 传输面坏死（读侧 error / 写侧 error / 背压逾帽三形同档 1——2026-12-03 批庚）：
+   * 该 face 收口退 1，其余连接不受涉。收口后监听**不摘**：收口时在飞的写在对端
+   * 已亡时可晚到一个 EPIPE——监听摘光即未捕获异常，逃逸成进程级崩溃（多连接
+   * 持有者被炸掉、全部 socket face 连坐，且每次留一份假崩溃取证）。修前只挂了
+   * 输入流的 error——stdio 形的输入与输出是两条流，输出流写向坏死无人接。
+   */
+  const sameStream = Object.is(options.io.input, options.io.output);
   const onError = (err: Error): void => {
-    log(`传输面坏死：${err.message}`);
+    if (closed) return; // 收口后的迟到 error——吞掉（no-op）
+    log(sameStream ? `传输面坏死：${err.message}` : `传输面坏死（读侧）：${err.message}`);
+    shutdown(1);
+  };
+  const onOutputError = (err: Error): void => {
+    if (closed) return;
+    log(`传输面坏死（写侧）：${err.message}`);
     shutdown(1);
   };
   options.io.input.on('data', onData);
   options.io.input.on('end', onEnd);
   options.io.input.on('error', onError);
+  if (!sameStream) options.io.output.on('error', onOutputError);
 
   /** 收口（幂等——closed 单闸）：直播线撤挂 + 背压队列清空 + 后端 dispose（在飞 ask 保守 unavailable + 核关闭） */
   const shutdown = (code: number): void => {
@@ -1277,7 +1431,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     closed = true;
     options.io.input.off('data', onData);
     options.io.input.off('end', onEnd);
-    options.io.input.off('error', onError);
+    // 两条流的 error 监听有意不摘（见 onError 注——迟到的 EPIPE 不逃逸）；它们在
+    // closed 之后是 no-op
     // 背压收口三件：撤 drain 监听 + 清待写队列 + 撤逾帽表（死面零残留——
     // writeMessage 的 closed 守卫与之成双保险）
     options.io.output.off('drain', onDrain);
