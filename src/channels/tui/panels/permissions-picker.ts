@@ -1,16 +1,24 @@
 /**
- * /sandbox 沙箱档位切换副屏件（2026-09-17 会话档位切换面批 F2——TUI 本地
- * 拦截族第九枚，thinking-picker 同族同基建）：theme-picker 形选择器——›
- * 光标 + enter 选定 + 当前档 ● 标记。
+ * /permissions 统一权限弹层件（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1 L288
+ * R39 批注；承 2026-09-17 会话档位切换面批 F2 sandbox-picker 形）：theme-picker
+ * 形选择器——› 光标 + enter 选定 + 当前项「（当前）」文本标记（● 锚并存）。
  *
+ * - **标题式头行**「更新模型权限」（规范钉死句——07 L288 R39 批注「统一权限
+ *   弹层（标题式「更新模型权限」…）」；旧 /sandbox「沙箱 · N 级」计数头退役，
+ *   /sandbox 自本件落码起降为 /permissions 隐藏别名）；
  * - **行集三档**：词表单源 safety SANDBOX_MODES（read-only / workspace-write
  *   / danger——装配位注入条目，本件只收纯数据行原样呈现，不 import
  *   conversation/safety〔channels 不入两域——边表律〕）；
- * - **当前档锚**：● 标记判据 = 装配位注入的 current（会话 fold 现值——boot
- *   解析值 fallback；本面恒有锚，undefined 形仅测试/防御位）；光标 › 与
- *   当前 ● 两记分立（光标独立游走）；
+ * - **当前项锚**：「（当前）」文本标记 + ● 并存（判据 = 装配位注入的 current
+ *   ——会话 fold 现值，boot 解析值 fallback；本面恒有锚，undefined 形仅测试/
+ *   防御位——两标记同判据同生同灭）；光标 › 与当前锚两记分立（光标独立游走）；
+ * - **审批策略行与预设**：条目行之后、页脚之前独立一行（非条目——光标不停
+ *   留、enter 不选定），文案由 host 侧单源合成后注入（session-tier-copy
+ *   permissionsApprovalLine——本件零拼装，channels 不持预设词表）；
  * - **danger 行警示语**：说明位「无沙箱——任何命令直跑宿主」——规范 07
- *   §4.1 钉死措辞（第三档语义不粉饰）；
+ *   §4.1 L322 钉死措辞（第三档语义不粉饰）；选定 danger 行的确认闸不在本件
+ *   ——「选定先收副屏再回调」后由装配闭包 selectSandbox 内聚（R03：两入口
+ *   一动作一闸）；
  * - **选定先收副屏再回调**（SessionPicker/ThemePicker 同序律）：onSelect 收
  *   档位词——append durable 事件 + setStatus 回执全归装配闭包，本件零边外面；
  * - **退出键面**：q/Esc 退出（kitty text 'q' 双轨）、Ctrl+C 退出选择器回原
@@ -33,21 +41,28 @@ import {
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 
-/** 档位条目（装配位从 SANDBOX_MODES 单源合成——本件不 import safety） */
-export interface SandboxPickEntry {
-  /** 档位词（三档之一——onSelect 原样回传） */
+/** 标题式头行文案（07 §4.1 L288 R39 批注钉死句——host 测试断言同引） */
+export const PERMISSIONS_PICKER_TITLE = '更新模型权限';
+/** 当前项文本标记（07 §4.1 L288 R39 批注「当前项「（当前）」文本标记」） */
+export const CURRENT_TIER_MARK = '（当前）';
+
+/** 权限档条目（装配位从 SANDBOX_MODES 单源合成——本件不 import safety） */
+export interface PermissionTierEntry {
+  /** 档位词（三档之一——onSelect 原样回传；亦即 /permissions <档> 内联实参词） */
   readonly mode: string;
   /** 行说明（右段——档位语义短注；danger 行警示语规范钉死） */
   readonly detail: string;
 }
 
-/** 沙箱档位选择器装配选项 */
-export interface SandboxPickerOptions {
+/** 统一权限弹层装配选项 */
+export interface PermissionsPickerOptions {
   /** 条目快照（三档序由装配保证——本件原样呈现） */
-  readonly entries: readonly SandboxPickEntry[];
-  /** 当前档（● 标记判据——会话 fold 现值；undefined = 诚实无锚） */
+  readonly entries: readonly PermissionTierEntry[];
+  /** 当前档（「（当前）」与 ● 标记判据——会话 fold 现值；undefined = 诚实无锚） */
   readonly current: string | undefined;
-  /** 选定回调（档位词——先收副屏再回调；append + 回执归装配闭包） */
+  /** 审批策略行与预设文案（host 侧单源合成——本件只呈现；空串 = 省行） */
+  readonly approvalLine: string;
+  /** 选定回调（档位词——先收副屏再回调；append + 回执 + danger 确认闸归装配闭包） */
   readonly onSelect: (mode: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
@@ -66,7 +81,7 @@ export interface SandboxPickerOptions {
 
 /** 提示行样式（dim） */
 const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
-/** 当前档标记 */
+/** 当前档标记（● 与「（当前）」文本标记并存——两记同判据） */
 const CURRENT_MARK = '●';
 /** 滚轮单步行数（ScrollView WHEEL_LINES 同值——vim mousescroll ver 缺省档三行；mu-2 件族面） */
 const WHEEL_LINES = 3;
@@ -82,17 +97,18 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
 }
 
 /**
- * 沙箱档位选择器内容件（OverlayContent——副屏 root 直收全屏 region；自持
- * 光标与视口窗口，ThemePicker/ThinkingPicker 同基建）。快照档——构造后静态，
+ * 统一权限弹层内容件（OverlayContent——副屏 root 直收全屏 region；自持光标
+ * 与视口窗口，ThemePicker/ThinkingPicker 同基建）。快照档——构造后静态，
  * 返回主屏全帧补显。
  */
-export class SandboxPicker implements OverlayContent {
-  private readonly entries: readonly SandboxPickEntry[];
+export class PermissionsPicker implements OverlayContent {
+  private readonly entries: readonly PermissionTierEntry[];
   private readonly current: string | undefined;
+  private readonly approvalLine: string;
   private readonly onSelect: (mode: string) => void;
   private readonly onExit: () => void;
   private readonly onQuit: (() => void) | undefined;
-  /** 光标行（条目下标） */
+  /** 光标行（条目下标——审批策略行非条目，光标不停留） */
   private cursor = 0;
   /** 视口首行（光标驱动夹取——三档通常一屏，防御极小终端） */
   private offset = 0;
@@ -110,9 +126,10 @@ export class SandboxPicker implements OverlayContent {
   /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
   private readonly activeSecondaryStyle: Readonly<CellStyle>;
 
-  constructor(options: SandboxPickerOptions) {
+  constructor(options: PermissionsPickerOptions) {
     this.entries = options.entries;
     this.current = options.current;
+    this.approvalLine = options.approvalLine;
     this.onSelect = options.onSelect;
     this.onExit = options.onExit;
     this.onQuit = options.onQuit;
@@ -121,24 +138,36 @@ export class SandboxPicker implements OverlayContent {
     this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
   }
 
-  /** 量高：头行 + 条目全量 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化） */
-  measure(width: number): number {
-    void width;
-    return 1 + Math.max(1, this.entries.length) + 1;
+  /** 审批策略行是否占行（空串 = 省行——host 可按态省写） */
+  private get approvalRows(): number {
+    return this.approvalLine.length > 0 ? 1 : 0;
   }
 
-  /** 落位：头行（accent + fitLine 收口）→ 条目视口（光标 › + 当前 ● + 档名 / 说明右段）→ 底行提示（fitLine 收口） */
+  /** 量高：头行 + 条目全量 + 审批策略行 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化） */
+  measure(width: number): number {
+    void width;
+    return 1 + Math.max(1, this.entries.length) + this.approvalRows + 1;
+  }
+
+  /** 落位：头行（accent + fitLine 收口）→ 条目视口 → 审批策略行（dim）→ 底行提示（fitLine 收口） */
   render(buffer: CellBuffer, region: Region): void {
     if (region.height < 2) return; // 防御位（极小终端）
-    // 界面美化役美学注④/⑤：头符 ◆（选择器族词汇单源化）accent 着色 + 非条目行 fitLine 收口
-    const head =
-      this.entries.length === 0
-        ? `${PICKER_HEAD_MARK} 沙箱 · 无条目`
-        : `${PICKER_HEAD_MARK} 沙箱 · ${this.entries.length} 级`;
-    buffer.writeText(region.row, region.col, fitLine(head, region.width), this.headStyle);
-    // 守卫族语义（height=2 → 零内容行只头行+底行）：下限 0——旧 Math.max(1,·)
-    // 在 height=2 强立 1 行内容，首内容行先写后又被底行覆写留残段
-    const viewHeight = Math.max(0, region.height - 2);
+    // 界面美化役美学注④/⑤：头符 ◆（选择器族词汇单源化）accent 着色 + 标题式头行 fitLine 收口
+    buffer.writeText(
+      region.row,
+      region.col,
+      fitLine(
+        this.entries.length === 0
+          ? `${PICKER_HEAD_MARK} ${PERMISSIONS_PICKER_TITLE} · 无条目`
+          : `${PICKER_HEAD_MARK} ${PERMISSIONS_PICKER_TITLE}`,
+        region.width,
+      ),
+      this.headStyle,
+    );
+    // 底部固行预算：审批策略行 + 底行提示（条目视口 = 余高；守卫族语义 height=2 → 零内容行
+    // 只头行+底行：下限 0——旧 Math.max(1,·) 在 height=2 强立 1 行内容，首内容行先写后
+    // 又被底行覆写留残段）
+    const viewHeight = Math.max(0, region.height - 2 - this.approvalRows);
     this.viewportHeight = viewHeight;
     this.clampOffset();
     if (viewHeight > 0) {
@@ -151,6 +180,15 @@ export class SandboxPicker implements OverlayContent {
           this.renderRow(buffer, region.row + 1 + i, region.col, region.width, index);
         }
       }
+    }
+    // 审批策略行与预设（非条目——dim；窄窗 fitLine 收口不溢出）
+    if (this.approvalRows > 0) {
+      buffer.writeText(
+        region.row + region.height - 2,
+        region.col,
+        fitLine(this.approvalLine, region.width),
+        HINT_STYLE,
+      );
     }
     // 界面美化役美学注⑤：底行提示 fitLine 收口补漏（窄屏不溢出）
     buffer.writeText(
@@ -166,14 +204,16 @@ export class SandboxPicker implements OverlayContent {
     );
   }
 
-  /** 单行落位：左段（光标 + 当前档标记 + 档名）+ 右段（说明）右对齐 */
+  /** 单行落位：左段（光标 + 当前锚 + 档名 +「（当前）」）+ 右段（说明）右对齐 */
   private renderRow(buffer: CellBuffer, row: number, col: number, width: number, index: number): void {
     const entry = this.entries[index]!;
     const right = entry.detail;
-    // 左段 = 光标标记 + 当前档标记 + 档名
+    const isCurrent = this.current !== undefined && entry.mode === this.current;
+    // 左段 = 光标标记 + 当前档标记（● 与「（当前）」同生同灭）+ 档名
     const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-    const mark = this.current !== undefined && entry.mode === this.current ? `${CURRENT_MARK} ` : '  ';
-    const left = `${prefix}${mark}${entry.mode}`;
+    const mark = isCurrent ? `${CURRENT_MARK} ` : '  ';
+    const name = isCurrent ? `${entry.mode}${CURRENT_TIER_MARK}` : entry.mode;
+    const left = `${prefix}${mark}${name}`;
     // 右段预算律单源：警示语先按预算 … 截断再右对齐（窄窗不再负起列劈毁档名）
     const fit = fitRowSegments(left, right, width);
     // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
@@ -248,7 +288,7 @@ export class SandboxPicker implements OverlayContent {
         }
         if (isPlainKey(k, 'enter')) {
           const chosen = this.entries[this.cursor]!.mode;
-          this.exit(); // 先收副屏再选定（append + 回执归装配闭包）
+          this.exit(); // 先收副屏再选定（append + 回执 + danger 确认闸归装配闭包）
           this.onSelect(chosen);
           return true;
         }

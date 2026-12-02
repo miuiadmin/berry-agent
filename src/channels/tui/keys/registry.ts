@@ -118,8 +118,10 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // 档位模式循环（2026-10-05 ZCode TUI 对标批增册至 31——shift+tab 轮换沙箱档位
   // 模式：计划/Auto/YOLO 循环前进；与 ctrl+p model-cycle 同构循环族——模式词/
   // 模型词两循环分立；数据源与 footer 行1 模式词同源单源（MODE_SHORT 换词表），
-  // 循环即时换词、下一 run 起生效不写盘（写盘正门仍是 /sandbox 等命令族——
-  // 07 §4.1 R5 增册注）；可覆盖位——非「打断永可达」安全位族）
+  // 循环即时换词、不写盘（写盘正门仍是 /approval preset 等命令族——07 §4.1 R5
+  // 增册注）；可覆盖位——非「打断永可达」安全位族。2026-12-02 TUI 对标 Codex
+  // 批 R03：循环至 danger 先经确认闸（闸内聚在宿主装配动作体 selectSandbox
+  // ——本册只记键位；对标 codex 循环不含 Full Access，berry 循环含 danger 故设闸）
   {
     id: 'global.mode-cycle',
     scope: 'global',

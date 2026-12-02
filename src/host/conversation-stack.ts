@@ -394,12 +394,20 @@ export interface ConversationStack {
   readonly thinkingLevel: ThinkingLevel | undefined;
   /**
    * 沙箱档位 boot 解析值活读（2026-09-17 会话档位切换面批 F2）：TUI
-   * /sandbox 副屏 current 锚（picker ● 标）的栈级读面——会话生效档以
+   * 权限弹层 current 锚（picker ● 标；2026-12-02 R39 起由 /permissions 统一
+   * 弹层承载，/sandbox 为其隐藏别名）的栈级读面——会话生效档以
    * `foldSessionSandboxMode(session.events(), boot)` 为准（:850 三面单源
    * 闭包——守门行/fence/bash 同源执法），本面只供宿主位读 boot 锚；会话级
    * 切档事件改 fold 面不改本值（boot 恒定——settings 解析产物）。
    */
   readonly sandboxMode: SandboxMode;
+  /**
+   * 审批策略 boot 解析值活读（2026-12-02 TUI 对标 Codex 批 R39——/permissions
+   * 弹层「审批策略行」取数位）：装配根四层解析胜者（CLI > settings.json >
+   * 代码常量 'ask'）= approval 服务构造期定值的同一入参；进程内无会话级
+   * 策略切换面（持久写走 settings.json 下次启动生效），本面 boot 恒定。
+   */
+  readonly approvalPolicy: ApprovalPolicyMode;
   /**
    * 模型旋钮（07 §4.1 R5——挂账解挂批 2026-09-15 ctrl+p 模型循环数据路）：
    * 会话级内存旋钮换档——不写盘（持久化不在此面，重启回落装配基线）。换档
@@ -2209,11 +2217,21 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       return options.thinkingLevel;
     },
     // 沙箱档位 boot 解析值活读（会话档位切换面批 F2——ConversationStack 面）：
-    // TUI /sandbox 副屏 current 锚（picker ● 标 = boot 值；切档回执的「当前
-    // 档」= 会话 fold 现值，tui-entry 侧取）。会话生效档读面 = 会话 fold
+    // TUI 权限弹层 current 锚（picker ● 标 = boot 值；2026-12-02 R39 起由
+    // /permissions 统一弹层承载，/sandbox 为其隐藏别名；切档回执的「当前档」
+    // = 会话 fold 现值，tui-entry 侧取）。会话生效档读面 = 会话 fold
     // （:850 三面单源闭包）——本 getter 只回 boot，不是执法面。
     get sandboxMode() {
       return sandboxMode();
+    },
+    // 审批策略 boot 解析值活读（2026-12-02 TUI 对标 Codex 批 R39——/permissions
+    // 弹层「审批策略行」取数位）：装配根四层解析胜者（CLI > settings.json >
+    // 代码常量）= approval 服务构造期定值的同一入参（options.approvalPolicy
+    // ——装配根已按 settings 补位）；缺省 'ask' 与 approval 服务内缺省同值
+    // （safety/approval.ts `opts.policy ?? 'ask'`——两处同值，本位只读不执法；
+    // 进程内无会话级策略切换面，持久写走 settings.json 下次启动生效）。
+    get approvalPolicy(): ApprovalPolicyMode {
+      return options.approvalPolicy ?? 'ask';
     },
     sessionView,
     sessionsControl,

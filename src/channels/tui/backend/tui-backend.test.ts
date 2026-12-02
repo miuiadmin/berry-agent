@@ -4147,6 +4147,143 @@ describe('TuiBackend 本地命令族拦截（07 §4.1 命令面增补批）', ()
     expect(runs).toEqual(['probe', 'probe']);
     expect(io.bytes).toContain('/probe 不带参数（探针说明）');
   });
+
+  // —— 内联实参位（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1 L288 R39 批注：
+  // /permissions <档> [--approval-policy=<策略>]；校验失败回执带可用清单并还原
+  // 草稿。契约 = TuiLocalCommand.inlineArgs { validate, run }：validate 在提交
+  // 前门（清稿前——R06/R27 同律「清稿后判则复原语义不成立」）、run 在清稿后。
+  describe('内联实参位 inlineArgs（R39 /permissions）', () => {
+    /** 内联命令 rig：validate = 三档词表外拒；run 记 argv */
+    function inlineRig() {
+      const runs: string[][] = [];
+      const rig = makeInteractive({
+        localCommands: [
+          {
+            name: 'perm',
+            description: '权限设置页',
+            aliases: ['sb'],
+            run: () => runs.push([]),
+            inlineArgs: {
+              validate: (argv) =>
+                argv[0] === 'danger' || argv[0] === 'read-only'
+                  ? null
+                  : `未知权限档「${argv[0] ?? ''}」——可用：read-only | workspace-write | danger`,
+              run: (argv) => runs.push([...argv]),
+            },
+          },
+        ],
+        dispatchCommand: async () => false,
+      });
+      return { ...rig, runs };
+    }
+
+    it('合法内联形 → 清稿后 run(argv)（修前红：带参形一律 fail-loud「不带参数」且不达 run）', () => {
+      const { io, runs, calls, pump } = inlineRig();
+      io.emitInput('/perm danger\r');
+      pump();
+      expect(io.bytes).not.toContain('不带参数');
+      expect(runs).toEqual([['danger']]);
+      expect(calls.dispatched).toEqual([]); // 本地族终局——不落通道命令柄
+      expect(calls.submitted).toEqual([]); // 不兜底进模型消息
+    });
+
+    it('校验失败 → 提交前门即时 warn 回执（带可用清单）+ 草稿全量保留（续键重画全文可证）+ run 零达 + 不入召回史（修前红：带参形清稿后提示——草稿丢失）', () => {
+      const { io, runs, calls, pump } = inlineRig();
+      io.emitInput('/perm bogus\r');
+      pump();
+      expect(io.bytes).toContain('未知权限档「bogus」'); // 回执带可用清单
+      expect(io.bytes).toContain('read-only | workspace-write | danger');
+      expect(io.bytes).toContain('⚠'); // warn 档
+      expect(io.bytes).not.toContain('不带参数'); // 不落旧 fail-loud 形
+      expect(runs).toEqual([]); // 不执行
+      expect(calls.submitted).toEqual([]);
+      // 还原草稿：续键一字符即重画全文（编辑器未清稿——非清稿后回填）
+      io.bytes = '';
+      io.emitInput('x');
+      pump();
+      expect(io.bytes).toContain('bogusx');
+      // 不入召回史：清稿后 ↑ 无可召回
+      io.emitInput('\x15');
+      io.bytes = '';
+      io.emitInput('\x1b[A');
+      pump();
+      expect(io.bytes).not.toContain('bogus');
+    });
+
+    it('校验失败后再 enter 仍拒（非一次性吞键）；修正后同稿可过（草稿在框续编）', () => {
+      const { io, runs, pump } = inlineRig();
+      io.emitInput('/perm bogus\r');
+      pump();
+      expect(runs).toEqual([]);
+      io.emitInput('\r');
+      pump();
+      expect(runs).toEqual([]); // 仍拒
+      // 退格 5 删「bogus」续打合法档
+      for (let i = 0; i < 5; i += 1) io.emitInput('\x7f');
+      io.emitInput('read-only');
+      io.emitInput('\r');
+      pump();
+      expect(runs).toEqual([['read-only']]);
+    });
+
+    it('别名带参随主名条目走内联位（/sb danger 同路）；无 inlineArgs 条目带参形维持旧 fail-loud 律不变', () => {
+      const { io, runs, pump } = inlineRig();
+      io.emitInput('/sb danger\r');
+      pump();
+      expect(runs).toEqual([['danger']]);
+      const plain = makeInteractive({
+        localCommands: [{ name: 'status', description: '状态页', run: () => undefined }],
+        dispatchCommand: async () => false,
+      });
+      plain.io.emitInput('/status now\r');
+      plain.pump();
+      expect(plain.io.bytes).toContain('/status 不带参数'); // 旧律零变
+    });
+
+    it('任务门先于实参校验：受控命令忙态带坏参 → 报任务门错误（不报实参错）且草稿保留', () => {
+      const rig = makeInteractive({
+        localCommands: [
+          {
+            name: 'perm',
+            description: '受控内联探针',
+            availableDuringTask: false,
+            run: () => undefined,
+            inlineArgs: { validate: () => '实参错', run: () => undefined },
+          },
+        ],
+        dispatchCommand: async () => false,
+      });
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+      rig.io.emitInput('/perm bogus\r');
+      rig.pump();
+      expect(rig.io.bytes).toContain("'/perm' 在任务进行中不可用");
+      expect(rig.io.bytes).not.toContain('实参错'); // 门先于实参校验
+    });
+
+    it('inlineArgs.run 异常 → notify error 兜底不崩（零参 run() 同句单源）', () => {
+      const rig = makeInteractive({
+        localCommands: [
+          {
+            name: 'perm',
+            description: '内联探针',
+            run: () => undefined,
+            inlineArgs: {
+              validate: () => null,
+              run: () => {
+                throw new Error('炸了');
+              },
+            },
+          },
+        ],
+        dispatchCommand: async () => false,
+      });
+      expect(() => {
+        rig.io.emitInput('/perm danger\r');
+        rig.pump();
+      }).not.toThrow();
+      expect(rig.io.bytes).toContain('✗ 命令异常');
+    });
+  });
 });
 
 describe('TuiBackend 提交前门——R06 未识别命令（07 §4.1 拦截链条 R06 批注 / 03 §2.2 命令面分发语义注）', () => {
@@ -4704,12 +4841,15 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     { level: 'max', detail: '最大思考' },
   ];
 
-  /** /sandbox 三档条目（2026-09-17 会话档位切换面批 F2——词序同 SANDBOX_MODES） */
+  /** /permissions 权限档三档条目（2026-09-17 F2 批 /sandbox 行集承袭——词序同 SANDBOX_MODES；R39 起由统一权限弹层承载） */
   const SANDBOX_ENTRIES = [
     { mode: 'read-only', detail: '只读——写与执行全拒' },
     { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
     { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
   ];
+
+  /** 审批策略行（R39——host 侧 session-tier-copy 单源合成后注入；本件只呈现不拼装，测试给探针串） */
+  const APPROVAL_LINE = '审批策略：ask · 预设 conservative / balanced / open';
 
   const DIFF_MESSAGES = [
     {
@@ -4827,28 +4967,38 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(true);
   });
 
-  it('openSandbox 编舞：主屏出屏 → 副屏进 → 档位首帧（计数头 + 当前档 ● + danger 警示语 + 底行「即刻生效于后续工具调用」提示）', () => {
+  // —— /permissions 统一权限弹层（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1 L288
+  // R39 批注：标题式「更新模型权限」+ 权限档三档 + 当前项「（当前）」文本标记 +
+  // 审批策略行与预设 + 页脚 enter 选定 · esc 返回；/sandbox 降为其隐藏别名，
+  // 原 openSandbox 退场）
+  it('openPermissions 编舞：主屏出屏 → 副屏进 → 首帧（标题「更新模型权限」+ 三档行 + 「（当前）」文本标记 + danger 警示语 + 审批策略行 + 页脚 enter 选定/esc 返回）', () => {
     const { io, backend } = rig();
-    expect(backend.openSandbox(SANDBOX_ENTRIES, 'workspace-write', () => {})).toBe(true);
+    expect(backend.openPermissions(SANDBOX_ENTRIES, 'workspace-write', APPROVAL_LINE, () => {})).toBe(true);
     expect(backend.lifecycle).toBe('suspended');
     expect(io.frames[0]).toBe(MAIN_LEAVE);
     expect(io.frames[1]).toBe(ALT_ENTER);
-    expect(io.bytes).toContain('◆ 沙箱 · 3 级');
-    expect(io.bytes).toContain('● workspace-write'); // 当前档标记
-    expect(io.bytes).toContain('直跑宿主'); // danger 行警示语
-    expect(io.bytes).toContain('即刻生效于后续工具调用'); // 生效语义提示（底行——A4 分拆形：per 工具调用现取）
+    expect(io.bytes).toContain('◆ 更新模型权限'); // 标题式头行（07 L288 R39 批注）
+    expect(io.bytes).not.toContain('◆ 沙箱 · 3 级'); // 旧 /sandbox 计数头退场
+    expect(io.bytes).toContain('workspace-write（当前）'); // 当前项「（当前）」文本标记
+    expect(io.bytes).toContain('● workspace-write'); // ● 锚并存（approvals-049：「● 可并存」）
+    expect(io.bytes).toContain('直跑宿主'); // danger 行警示语（07 L322 钉死句不动）
+    expect(io.bytes).toContain(APPROVAL_LINE); // 审批策略行与预设（host 侧文案单源注入）
+    expect(io.bytes).toContain('enter 选定'); // 页脚（07 L288 R39 批注「enter 选定 · esc 返回」）
+    expect(io.bytes).toContain('esc 返回');
+    expect(io.bytes).toContain('即刻生效于后续工具调用'); // 生效语义提示（A4 分拆形：per 工具调用现取）
   });
 
-  it('openSandbox current 缺席 = 零 ● 锚（诚实无锚——boot 未设且无切档事件）', () => {
+  it('openPermissions current 缺席 = 零 ● 与零「（当前）」锚（诚实无锚——boot 未设且无切档事件）', () => {
     const { io, backend } = rig();
-    expect(backend.openSandbox(SANDBOX_ENTRIES, undefined, () => {})).toBe(true);
+    expect(backend.openPermissions(SANDBOX_ENTRIES, undefined, APPROVAL_LINE, () => {})).toBe(true);
     expect(io.bytes).not.toContain('●');
+    expect(io.bytes).not.toContain('（当前）');
   });
 
-  it('openSandbox enter 选定：先收副屏再回调（档位词透传——SessionPicker 同序律）+ 与主题面互斥', () => {
+  it('openPermissions enter 选定：先收副屏再回调（档位词透传——SessionPicker 同序律）+ 与主题面互斥', () => {
     const { io, backend } = rig();
     const selected: string[] = [];
-    backend.openSandbox(SANDBOX_ENTRIES, 'read-only', (mode) => selected.push(mode));
+    backend.openPermissions(SANDBOX_ENTRIES, 'read-only', APPROVAL_LINE, (mode) => selected.push(mode));
     io.emitInput('\x1b[B'); // ↓ → workspace-write
     io.reset();
     io.emitInput('\r'); // enter 选定
@@ -4858,6 +5008,71 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(selected).toEqual(['workspace-write']);
     // 单值备屏律：收屏后可再开主题面（互斥位已释放）
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(true);
+  });
+
+  // —— danger 档确认闸承载件（2026-12-02 R03——07 §4.1 L322 翻档注：进 danger 两路
+  // 皆先弹确认；标题「启用无沙箱模式？」+ 红字后果句 + 否定项排前；确认后才切档）
+  it('openDangerTierConfirm 编舞：副屏进 + 首帧标题 + 否定项排前且光标缺省落否定项；enter 缺省路 = 取消回调（零确认回调）', () => {
+    const { io, backend } = rig();
+    let confirmed = 0;
+    let cancelled = 0;
+    expect(
+      backend.openDangerTierConfirm(
+        () => (confirmed += 1),
+        () => (cancelled += 1),
+      ),
+    ).toBe(true);
+    expect(backend.lifecycle).toBe('suspended');
+    expect(io.frames[0]).toBe(MAIN_LEAVE);
+    expect(io.frames[1]).toBe(ALT_ENTER);
+    expect(io.bytes).toContain('启用无沙箱模式？');
+    // 否定项排前：取消行带光标 ›（缺省落点）且先于肯定项行
+    const frame = io.bytes;
+    const cancelRow = frame.indexOf('› 取消');
+    const acceptRow = frame.indexOf('是，仍要继续');
+    expect(cancelRow).toBeGreaterThan(-1);
+    expect(acceptRow).toBeGreaterThan(cancelRow);
+    io.reset();
+    io.emitInput('\r'); // 缺省光标在「取消」——enter = 取消
+    expect(io.frames[0]).toBe(ALT_LEAVE); // 先收副屏
+    expect(io.frames[1]).toBe(MAIN_ENTER);
+    expect(backend.lifecycle).toBe('running');
+    expect(cancelled).toBe(1);
+    expect(confirmed).toBe(0);
+  });
+
+  it('openDangerTierConfirm ↓ + enter = 确认回调（先收副屏再回调）；q = 取消路；副屏占用时返 false（调用位据此 fail-closed 不切档）', () => {
+    const { io, backend } = rig();
+    let confirmed = 0;
+    let cancelled = 0;
+    backend.openDangerTierConfirm(
+      () => (confirmed += 1),
+      () => (cancelled += 1),
+    );
+    io.emitInput('\x1b[B'); // ↓ → 肯定项
+    io.reset();
+    io.emitInput('\r');
+    expect(io.frames[0]).toBe(ALT_LEAVE);
+    expect(confirmed).toBe(1);
+    expect(cancelled).toBe(0);
+    // 取消路：重开 → q → 取消回调（lone-ESC 判定窗需注入钟——ESC 路由面板单测直调覆盖）
+    backend.openDangerTierConfirm(
+      () => (confirmed += 1),
+      () => (cancelled += 1),
+    );
+    io.reset();
+    io.emitInput('q');
+    expect(io.frames[0]).toBe(ALT_LEAVE);
+    expect(cancelled).toBe(1);
+    expect(confirmed).toBe(1);
+    // 副屏占用态：再开返 false（不抢占——调用位保守不切档）
+    backend.openThemes(THEME_ENTRIES, 'dark', () => {});
+    expect(
+      backend.openDangerTierConfirm(
+        () => (confirmed += 1),
+        () => (cancelled += 1),
+      ),
+    ).toBe(false);
   });
 
   it('openDiff 编舞：改动总览首帧（组头路径 + 计数）；零 edit 投影 = 诚实空态', () => {

@@ -30,7 +30,7 @@ import { selectionFgOn, type ResolvedTheme } from '../theme/index.js';
  * 消费位（± ↩ ⇄ ⏳ ⚙ 各面板字面量）统一走本表；选型翻档只改一处。
  */
 export const HEAD_MARKS = Object.freeze({
-  /** 选择器族（enter 选定/回填语义——theme/model/market/rewind/thinking/sandbox/skills 族） */
+  /** 选择器族（enter 选定/回填语义——theme/model/market/rewind/thinking/permissions/skills 族） */
   picker: '◆',
   /** 查看族（滚动阅读语义——help/status/usage/guide/debug/memory 族） */
   viewer: '◉',

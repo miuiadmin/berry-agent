@@ -207,7 +207,8 @@ import { ThemePicker, type ThemePickEntry } from '../panels/theme-picker.js';
 import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picker.js';
 import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
-import { SandboxPicker, type SandboxPickEntry } from '../panels/sandbox-picker.js';
+import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
+import { DangerTierConfirm } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
 import { MarketPicker, type MarketPanelActions, type MarketPanelModel } from '../panels/market-picker.js';
 import { SetupWizardPanel } from '../panels/setup-wizard.js';
@@ -230,6 +231,16 @@ import { AutocompleteCompleter } from '../autocomplete/async.js';
  * 同主名）/ hidden 隐藏位（只从命令册类消费面隐去——补全源与 /help 按位
  * 滤，装配位单源）/ availableDuringTask 任务门位（缺省 true——false = 聚焦
  * 会话 run 在飞时提交路由报错并保留草稿；受控清单真源 07 §4.1 R27 批注）。
+ *
+ * 内联实参位 inlineArgs（同批 R39——07 §4.1 L288 R39 批注 `/permissions <档>
+ * [--approval-policy=<策略>]`）：缺省缺席 = 带参形用法 fail-loud 不变（/exit
+ * 律）；在场 = 带参形走「前门校验、清稿后执行」两段——校验在提交前门
+ * （清稿之前——R06/R27 同律「清稿后判则复原语义不成立」：不过即拦、草稿
+ * 全量保留、反馈行即时发出；规范「校验失败…还原草稿」的机制真身），执行
+ * 在清稿之后（argv 与校验位同源同值）。对标来源（只作注释引证——标识符
+ * 零品牌词）：codex tui/src/chatwidget/permission_discovery.rs:63-85
+ * （select_permission_profile 解析失败 → add_error_message +
+ * retain_input_after_failed_permission_selection）。
  */
 export interface TuiLocalCommand {
   /** 命令名词干（词法同通道核 COMMAND_NAME_RE——^[a-z][a-z0-9-]*$） */
@@ -244,6 +255,23 @@ export interface TuiLocalCommand {
   readonly hidden?: boolean;
   /** 任务门位（缺省 true）：false = 聚焦会话 run 在飞时不可用（提交路由执法） */
   readonly availableDuringTask?: boolean;
+  /** 内联实参位（缺省缺席 = 带参形用法 fail-loud 律不变） */
+  readonly inlineArgs?: TuiLocalInlineArgs;
+}
+
+/**
+ * 本地命令内联实参位（TuiLocalCommand.inlineArgs——R39）：validate / run 两段
+ * 分立，分别落在提交链的清稿前与清稿后两位。
+ */
+export interface TuiLocalInlineArgs {
+  /**
+   * 校验（纯函数——提交前门调用，入参 = 词干后的空白切分实参）：返 null =
+   * 合法放行；返文案 = 拦截本条提交（草稿全量保留）并把文案作 warn 反馈行
+   * 即时发出（规范「校验失败回执带可用清单并还原草稿」）。
+   */
+  readonly validate: (argv: readonly string[]) => string | null;
+  /** 执行（清稿后调用——入参与 validate 同源同值；validate 已过） */
+  readonly run: (argv: readonly string[]) => void;
 }
 
 /** 进程信号 seam（挖掘 41 轮件 III——ctrl+z SIGTSTP 真挂起可测注入面） */
@@ -2982,27 +3010,56 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 开副屏沙箱档位切换（2026-09-17 会话档位切换面批 F2 /sandbox——TUI 本地
-   * 拦截族第九枚）：三档条目与当前档装配位现取注入（词表单源在 safety
-   * SANDBOX_MODES——本件收纯数据行，DAG 边表 channels 不入 safety）；选定
-   * 先收副屏再回调（SessionPicker 同序律），append durable 事件 + setStatus
-   * 回执归装配闭包。返 boolean 同 openThemes 律。
+   * 开副屏统一权限弹层（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1 L288 R39 批注；
+   * 承 2026-09-17 会话档位切换面批 F2 /sandbox 位，/sandbox 自此降为 /permissions
+   * 隐藏别名）：三档条目、当前档与审批策略行文案装配位现取注入（词表单源在
+   * safety SANDBOX_MODES / 预设词表在 safety APPROVAL_PRESETS——本件收纯数据行，
+   * DAG 边表 channels 不入 safety；文案 host 侧单源合成）；选定先收副屏再回调
+   * （SessionPicker 同序律），append durable 事件 + setStatus 回执 + danger 档
+   * 确认闸（R03——两入口一闸，内聚在装配闭包 selectSandbox）归装配闭包。返
+   * boolean 同 openThemes 律。
    */
-  openSandbox(
-    entries: readonly SandboxPickEntry[],
+  openPermissions(
+    entries: readonly PermissionTierEntry[],
     current: string | undefined,
+    approvalLine: string,
     onSelect: (mode: string) => void,
   ): boolean {
     if (this.altHandle !== null) return false;
     const handle = this.altHost.open(
-      new SandboxPicker({
+      new PermissionsPicker({
         entries,
         current,
+        approvalLine,
         onSelect,
         sessionId: this.sessionId,
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
+        onQuit: this.onQuit,
+      }),
+    );
+    if (handle === null) return false;
+    this.altHandle = handle;
+    return true;
+  }
+
+  /**
+   * 开副屏 danger 档确认闸（2026-12-02 TUI 对标 Codex 批 R03——07 §4.1 L322 翻档注）：
+   * 进 danger 的两路（弹层选定 / shift+tab 循环——含内联形）都先经本屏，确认才
+   * 切档、取消留原档；回调二择一恰一次（先收副屏再回调——picker 族同序律）。
+   * 副屏占用返 false——调用位据此**保守不切档**（fail-closed：闸开不出来就不进
+   * 档，无任何绕过路）。返 boolean 同 openPermissions 律。
+   */
+  openDangerTierConfirm(onConfirm: () => void, onCancel: () => void): boolean {
+    if (this.altHandle !== null) return false;
+    const handle = this.altHost.open(
+      new DangerTierConfirm({
+        onConfirm,
+        onCancel,
+        sessionId: this.sessionId,
+        theme: this.theme, // 头行 accent / 警示段 error 色 / 在选行样式派生
+        onExit: () => this.closeAlt(),
         onQuit: this.onQuit,
       }),
     );
@@ -4570,7 +4627,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       // 档位模式循环（2026-10-05 ZCode TUI 对标批——shift+tab 层③.5 应用动作
       // 路，ctrl+p 同构接法）：动作体在装配闭包（单源消费 fold 现值 + 走
-      // selectSandbox 写面——两入口一动作）；路由层只判键分发
+      // selectSandbox 写面——两入口一动作；循环至 danger 先经 R03 确认闸
+      // ——闸内聚在 selectSandbox，路由层不持闸）；路由层只判键分发
       if (this.onModeCycle !== undefined && this.keymap.actionMatches(ev, 'global.mode-cycle')) {
         this.onModeCycle();
         return;
@@ -5262,6 +5320,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 天然排除（退出词先行同判——'/' 开头文本是应答非命令）。别名
    * （TuiLocalCommand.aliases——R27 批注「TUI 本地拦截族同位」）随主名条目
    * 分发；带参提示词面用正名（别名带参亦指路正名语义）。
+   *
+   * 内联实参位（R39——TuiLocalCommand.inlineArgs 在场）：带参形走 run(argv)
+   * 终局；argv = 词干后的空白切分（与提交前门校验位同源同值——前门已放行，
+   * 此处为清稿后的执行位）。防御位：前门缺席 / 判据面错位形下再校验一次，
+   * 不过则**还原草稿**（整替单源路 setText + 空稿引导对账——「清稿后判则
+   * 复原语义不成立」的补救腿，生产链不可达）+ warn 提示；两段异常面同
+   * 零参 run()（命令异常 error 兜底不崩）。
    */
   private maybeHandleLocalCommand(text: string): boolean {
     const trimmed = text.trim();
@@ -5270,6 +5335,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const spec = this.findLocalCommand(stem);
     if (spec === undefined) return false;
     if (trimmed !== `/${stem}`) {
+      const inline = spec.inlineArgs;
+      if (inline !== undefined) {
+        const argv = trimmed.split(/\s+/).slice(1);
+        const problem = inline.validate(argv);
+        if (problem !== null) {
+          // 防御位（前门已拦——仅 blockedSubmission 缺席 / 混合稿判据面错位可达）：
+          // 还原草稿 + 提示（整替单源路旁路必随 syncEmptyGuide——斜杠回填对账律位同形）
+          this.editor.setText(trimmed);
+          this.syncEmptyGuide();
+          this.notify(problem, { level: 'warn' });
+          return true;
+        }
+        try {
+          inline.run(argv);
+        } catch (err: unknown) {
+          // 执行体异常不静默不崩进程——零参 run() 同句单源（dispatchCommand 路同形）
+          this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
+        }
+        return true;
+      }
       // 带参形——用法提示后终局消费，不执行也不兜底进消息
       this.notify(`/${spec.name} 不带参数（${spec.description}）`, { level: 'warn' });
       return true;
@@ -5330,16 +5415,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ④ 任务门：聚焦会话任务进行中（在飞或重试退避窗——见 focusedTaskRunning）
    *    且命中条目 availableDuringTask 为 false → error 级「在任务进行中不可用」
    *    阻断；受控清单 = 装配位按 07 L288 批注逐名映射置位（本件只承载执法、
-   *    不持清单）。
+   *    不持清单）；
+   * ⑤ 内联实参校验（R39——TuiLocalCommand.inlineArgs 在场且带参形）：validate
+   *    返文案 → warn 级回执（带可用清单）阻断、草稿全量保留——规范「校验失败
+   *    回执带可用清单并还原草稿」的清稿前机制真身（codex
+   *    permission_discovery.rs:63-67 同位）。argv 源 = 净稿（暂存图在场时剥
+   *    占位——与提交流 consumeStagedImages 同变换）整稿空白切分去词干，与清稿
+   *    后执行位 maybeHandleLocalCommand 同源同值；门序在任务门之后（受控命令
+   *    忙态先报任务门）。
    */
   private blockUnroutableCommand(draft: string): boolean {
     if (this.inputAsk !== null) return false; // 应答车：应答非命令
-    // 净稿首行：暂存图在场时剥占位（与提交流 consumeStagedImages 同源——
-    // 「[图片]+/cmd」混合稿按净稿判；暂存空恒原稿首行）
-    const firstLine =
-      this.stagedImages.length > 0
-        ? (splitImageMarkerLines(draft).text.split('\n')[0] ?? '')
-        : (draft.split('\n')[0] ?? '');
+    // 净稿：暂存图在场时剥占位（与提交流 consumeStagedImages 同源——
+    // 「[图片]+/cmd」混合稿按净稿判；暂存空恒原稿）
+    const net = this.stagedImages.length > 0 ? splitImageMarkerLines(draft).text : draft;
+    const firstLine = net.split('\n')[0] ?? '';
     const attempt = parseSlashCommandName(firstLine);
     if (attempt === null) return false; // 不作命令的形——照常送模型
     const { name } = attempt;
@@ -5350,6 +5440,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.focusedTaskRunning() && !this.commandAvailableDuringTask(name)) {
       this.notify(COMMAND_GATED_TEXT(name), { level: 'error' });
       return true;
+    }
+    // ⑤ 内联实参校验（R39）：缺省缺席 = 零动作（带参形维持清稿后 fail-loud 律）
+    const local = this.findLocalCommand(name);
+    if (local?.inlineArgs !== undefined) {
+      const argv = net.trim().split(/\s+/).slice(1);
+      if (argv.length > 0) {
+        const problem = local.inlineArgs.validate(argv);
+        if (problem !== null) {
+          this.notify(problem, { level: 'warn' });
+          return true; // 阻断——草稿全量保留（清稿前判）
+        }
+      }
     }
     return false;
   }

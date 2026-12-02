@@ -707,32 +707,39 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
   );
 
   it.skipIf(!hasUsableTmux())(
-    '/sandbox 副屏（F2 同构）：三档头行与 danger 档条目呈现 → down+enter 选定 danger → 回执 + 收屏回主屏',
+    '/permissions 统一权限弹层（2026-12-02 R39——承 /sandbox 位）：标题与 danger 档条目呈现 → end+enter 选定 danger → R03 确认闸 → down+enter 确认 → 回执 + 收屏回主屏',
     async () => {
       const session = startTuiSession();
       await waitForStartup(session.name);
-      sendLiteral(session.name, '/sandbox');
+      sendLiteral(session.name, '/permissions');
       sendKey(session.name, 'Enter');
-      // 副屏进屏判据两锚：头行（◆ 沙箱档位 · 3 档——三档词表单源 SANDBOX_MODES）
+      // 副屏进屏判据两锚：标题式头行（◆ 更新模型权限——07 §4.1 L288 R39 批注）
       // + danger 档条目行（面板独有词——警示语行右段另锚，此处只锚档名）
       await waitForScreen(
-        '/sandbox 副屏进屏',
+        '/permissions 副屏进屏',
         STEP_TIMEOUT_MS,
         session.name,
-        (lines) => lines.some((line) => line.includes('沙箱 · 3 级')) && lines.some((line) => line.includes('danger')),
+        (lines) => lines.some((line) => line.includes('更新模型权限')) && lines.some((line) => line.includes('danger')),
       );
-      // end 一步跳尾档 danger → enter 选定（即刻生效语义——回执文案与 thinking
-      // 「下一轮对话起生效」分拆两形的 F2 形）；选档只 append 会话事件 +
-      // setStatus 回执，无工具调用触发——临时会话零副作用。ESC[4~ 解码链
-      // 同 /thinking 面（end 死键缺陷已修，end 键消费在环）
+      // end 一步跳尾档 danger → enter 选定 → R03 确认闸先弹（标题「启用无沙箱
+      // 模式？」；否定项排前、缺省光标落取消）；down → 肯定项 → enter 确认后才
+      // 切档（即刻生效语义——回执文案与 thinking「下一轮对话起生效」分拆两形）；
+      // 选档只 append 会话事件 + setStatus 回执，无工具调用触发——临时会话零
+      // 副作用。ESC[4~ 解码链同 /thinking 面（end 死键缺陷已修，end 键消费在环）
       sendKey(session.name, 'End');
       sendKey(session.name, 'Enter');
+      await waitForScreen('R03 danger 档确认闸进屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('启用无沙箱模式？')),
+      );
+      sendKey(session.name, 'Down');
+      sendKey(session.name, 'Enter');
       await waitForScreen(
-        '/sandbox 选定收屏回主屏（头行消失 + footer 行回执在场）',
+        '/permissions 选定收屏回主屏（标题消失 + footer 行回执在场）',
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          !lines.some((line) => line.includes('沙箱 · 3 级')) &&
+          !lines.some((line) => line.includes('更新模型权限')) &&
+          !lines.some((line) => line.includes('启用无沙箱模式？')) &&
           lines.some((line) => line.includes('沙箱模式：danger（即刻生效')),
       );
     },
