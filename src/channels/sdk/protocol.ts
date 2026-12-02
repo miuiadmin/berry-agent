@@ -49,12 +49,21 @@ export type SdkHeartbeatStage =
  * 通道核外推腿、不改活体层事件形状——05 §3.5 第三腿），`--no-delta` 退订降
  * 流量档（07 §5）。
  *
+ * **增量语义**（05 §3.5 第三腿落码——03 §10.6 2026-12-02「ACP 续接与直播数据面
+ * 码面勘正批」乙）：助手 `message_update` 的 `partial.content` 里 text / thinking
+ * 块只携自上一帧以来的增量（按块序号 + 块型记账——客户端追加拼接），其余块与
+ * 事件形不变；新快照不是上一快照的前缀延伸（供应商收尾重赋整块）时该块增量为
+ * 空——整消息终值以 `message_end` 的 `message` 校正。中途接入的订阅首帧是到此
+ * 为止的全文。主包 0.1.1-alpha.10 及之前本帧实为累计快照（迁移注见
+ * docs/aggregators.md）。
+ *
  * **双轨律（批 13b 落码定形——立题批可抄清单 #2「delta 仅直播、Ended 可重放」
  * 同源）**：直播段 = 本帧族（AgentEvent 直出/改造形）；重放段 = durable 平铺
  * 投影（{@link SdkDurableEntry}，queryEntries 同源读面）——两段词汇按构造零
  * 重叠（durable 词 ≠ 活体十型），衔接 = 先重放（至订阅时高水位）后全量吐直播
- * 缓冲，无跨段去重面。掉帧语义：纯活体帧（message_update delta/工具进度）
- * 丢失无害——重放兜底在 durable 面（05 §3.5「累积错无立足点」）。
+ * 缓冲，无跨段去重面。掉帧语义：纯活体帧（message_update 增量/工具进度）丢失
+ * 即流式中间态缺口（纯活体帧 seq 同号——调用方无从侦测），终值由直播 `message_end`
+ * 或断连后的重放（assistant/message 终值）校正。
  */
 export interface SdkEventFrame {
   kind: 'event';

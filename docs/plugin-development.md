@@ -122,7 +122,7 @@ export default async function apply(ctx, config) {
 | `turn_start`            | emit      | `src/agent/loop.ts` — 轮界起                                        |
 | `turn_end`              | emit      | `src/agent/loop.ts` — 轮界终                                        |
 | `message_start`         | emit      | `src/agent/stream.ts` — 模型流开流                                  |
-| `message_update`        | emit      | `src/agent/stream.ts` — 模型流增量                                  |
+| `message_update`        | emit      | `src/agent/stream.ts` — 模型流累计快照（partial 为到此为止的全文；SDK 线面经通道核剥成增量再外推） |
 | `message_end`           | waterfall | `src/agent/stream.ts` — 模型流收口                                  |
 | `context_transform`     | waterfall | `src/conversation/driver.ts` — 请求组装关口（上下文变换链）         |
 | `tools_pre_execute`     | waterfall | `src/tools/pipeline.ts` — 工具管道守门位（改参 / 否决）             |

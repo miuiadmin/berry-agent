@@ -146,6 +146,15 @@ export interface SdkWireOptions {
    */
   initialConnectionNoDelta?: boolean;
   /**
+   * 核内增量投影开关（05 §3.5 第三腿——通道核外推腿剥快照转 delta；03 §10.6
+   * 2026-12-02「ACP 续接与直播数据面码面勘正批」乙）。缺省开：单订阅核（serve
+   * stdio / MCP / ACP）在 {@link SdkWireCore.pushEvent} 按会话订阅态投影。一核
+   * 多流的 HTTP 面须显式关掉——由扇出位给每条流各挂一个 {@link createDeltaProjector}
+   * 逐流投影（中途接入的流首帧 = 到此为止的全文）。核内与扇出位不得双重投影：
+   * 核内剥过的增量到扇出位不再是前缀延伸，会被判零增量静默。
+   */
+  projectDelta?: boolean;
+  /**
    * 幂等账条目帽（④ 幂等 admit 定形注——03 §10.6 sdk-wire#2）：admit 已知
    * 键账（按全连接内层条目合计计）与 messageId→sessionId 反查账（按条目直计）
    * 各设帽，插满后续插即 FIFO 淘汰本账最旧。缺省
@@ -159,6 +168,96 @@ type SubPhase = 'live' | 'closed';
 
 /** 幂等账帽缺省（④ 定形注——03 §10.6：daemon 单核 / stdio / MCP 长连下连接级账有界） */
 const DEFAULT_ADMIT_ACCOUNT_CAP = 4_096;
+
+/**
+ * 流增量投影器（05 §3.5 第三腿——通道核外推腿剥快照转 delta；03 §10.6 2026-12-02
+ * 「ACP 续接与直播数据面码面勘正批」乙）。
+ *
+ * 输入活体事件、返回线面事件。助手 `message_update` 的 partial 是累计快照
+ * （stream.ts 就地替换律），本投影器按「块序号 + 块型（text / thinking）」记各块
+ * 已发文本，只让 text / thinking 块携增量：
+ * - 同型且新快照以上一快照为前缀 → 外推后缀；
+ * - 异型（同下标换块型）→ 视同新块全量外推；
+ * - 同型而非前缀延伸（终值重赋、中段改写——openai-responses 腿收尾即重赋整块）
+ *   → 零增量静默、不重发（追加语义下重发只会再造重复前缀），账移到新快照；
+ * - 非 text / thinking 块原样；thinking 块的签名位等非文本字段随增量块保留；
+ * - 空增量帧照发（发不发由调用方决定）。
+ * 清账：`message_start`（助手）/ `message_end`（助手），并以 `agent_start` /
+ * `agent_end` 兜底。
+ *
+ * **产出新对象，不原地修改入参**：助手 `message_update` 一律返回新 event / 新 partial /
+ * 新内容块（含全量外推的首帧）——活体层的 partial 与块对象被模型适配器累加器原地
+ * 扩写，背压期暂存在出站队列里的旧帧若仍指向它们，会被连带改写成后续全文。该对象
+ * 同时被落库正文与同帧的后序消费位（TUI / webui、HTTP 面的其它流）共用。
+ * 其余事件与非助手 / 非数组 content 的 `message_update` 原样返回（同一引用）。
+ */
+export interface DeltaProjector {
+  (event: AgentEvent): AgentEvent;
+  /** 清账（订阅由 noDelta 翻回 delta 等需要重来一副账的时刻） */
+  reset(): void;
+}
+
+/** 造一枚流增量投影器（每条流 / 每个订阅各一枚——账不共享） */
+export function createDeltaProjector(): DeltaProjector {
+  interface Sent {
+    type: 'text' | 'thinking';
+    text: string;
+  }
+  const sent = new Map<number, Sent>();
+  /** 推进该下标的账并返回增量 */
+  const advance = (index: number, type: Sent['type'], text: string): string => {
+    const prev = sent.get(index);
+    let delta: string;
+    if (prev === undefined || prev.type !== type) delta = text;
+    else if (text.startsWith(prev.text)) delta = text.slice(prev.text.length);
+    else delta = ''; // 非前缀延伸——静默，终值由 message_end 校正
+    if (prev === undefined || prev.type !== type || prev.text !== text) sent.set(index, { type, text });
+    return delta;
+  };
+  function project(event: AgentEvent): AgentEvent {
+    switch (event.type) {
+      case 'agent_start':
+      case 'agent_end':
+        sent.clear(); // run 边界兜底清账（异常路径漏 message_end 时旧账不滞留到下一轮）
+        return event;
+      case 'message_start':
+        if (event.role === 'assistant') sent.clear();
+        return event;
+      case 'message_end':
+        if ((event.message as { role?: unknown }).role === 'assistant') sent.clear();
+        return event;
+      case 'message_update': {
+        if (event.role !== 'assistant') return event;
+        const content = event.partial.content as unknown;
+        if (!Array.isArray(content)) return event;
+        // 槽清理：content 收缩即删越界旧槽（真实流只增不缩——零成本防御）
+        for (const index of sent.keys()) if (index >= content.length) sent.delete(index);
+        const blocks: unknown[] = [];
+        // 恒产出新对象（含全量外推的首帧与空增量帧）：活体层的块对象被模型适配器累加器
+        // 原地扩写——交出原引用时，背压期暂存在出站队列里的旧帧会被连带改写成后续全文
+        // （拼接出重复文本）。非文本块原样（toolCall 等不在本投影器的改写面）
+        content.forEach((block, index) => {
+          const b = block as Record<string, unknown>;
+          if (b.type === 'text' && typeof b.text === 'string') {
+            blocks.push({ ...b, text: advance(index, 'text', b.text) });
+          } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
+            blocks.push({ ...b, thinking: advance(index, 'thinking', b.thinking) });
+          } else {
+            sent.delete(index); // 该下标不是文本块——旧槽作废
+            blocks.push(block);
+          }
+        });
+        return { ...event, partial: { ...event.partial, content: blocks } } as unknown as AgentEvent;
+      }
+      default:
+        return event;
+    }
+  }
+  project.reset = (): void => {
+    sent.clear();
+  };
+  return project;
+}
 
 /** 单会话订阅态（活体外推 + 心跳推导账） */
 interface SubState {
@@ -180,6 +279,8 @@ interface SubState {
   toolNames: Map<string, string>;
   /** 该会话最近一帧写出时刻（心跳静默判据——任何携会话帧都刷新） */
   lastFrameAt: number;
+  /** 增量投影账（05 §3.5 第三腿——核内投影开启时按会话订阅态剥快照转 delta） */
+  projector: DeltaProjector;
 }
 
 /** 出站帧去向（⑦ 背压三态 + 过载态） */
@@ -280,6 +381,8 @@ export class SdkWireCore {
   private readonly admitAccountCap: number;
   /** 连接级缺省 noDelta（连接级 hello 落定；prompt 自动订阅继承） */
   private connectionNoDelta: boolean;
+  /** 核内增量投影开关（缺省开——一核多流的 HTTP 面关掉、在扇出位逐流投影） */
+  private readonly projectDelta: boolean;
   private closed = false;
 
   constructor(
@@ -291,6 +394,7 @@ export class SdkWireCore {
     this.overloadRetryAfterMs = options.overloadRetryAfterMs ?? 1_000;
     this.admitAccountCap = options.admitAccountCap ?? DEFAULT_ADMIT_ACCOUNT_CAP;
     this.connectionNoDelta = options.initialConnectionNoDelta ?? false;
+    this.projectDelta = options.projectDelta ?? true;
     this.queue = new SdkOutboundQueue(deps.sink, options.queueCap ?? 512);
   }
 
@@ -422,7 +526,10 @@ export class SdkWireCore {
     // 守卫同律）；onSubscribed 照发（重连补推语义——保账不等于拒受理）
     const existing = this.subs.get(sessionId);
     if (existing !== undefined && existing.phase === 'live') {
+      const wasNoDelta = existing.noDelta;
       existing.noDelta = existing.noDelta && (noDelta ?? this.connectionNoDelta);
+      // 翻回 delta 即清投影账：退订期间未投影未记账，翻回后首帧 = 到此为止的全文
+      if (wasNoDelta && !existing.noDelta) existing.projector.reset();
       existing.lastFrameAt = this.now();
       this.deps.onSubscribed?.(sessionId);
       return;
@@ -436,6 +543,7 @@ export class SdkWireCore {
       stage: null,
       toolNames: new Map<string, string>(),
       lastFrameAt: this.now(),
+      projector: createDeltaProjector(),
     });
     this.deps.onSubscribed?.(sessionId);
   }
@@ -558,6 +666,7 @@ export class SdkWireCore {
         stage: null,
         toolNames: new Map<string, string>(),
         lastFrameAt: this.now(),
+        projector: createDeltaProjector(),
       });
       this.deps.onSubscribed?.(outcome.sessionId);
     }
@@ -643,14 +752,37 @@ export class SdkWireCore {
    * 活体事件推入（双轨律直播段唯一入口）。未订阅会话丢弃；noDelta 订阅剥
    * message_update；seq = 推入时刻高水位（durable 水位语义——弱单调，协议
    * 文注定形）。同步推入顺带推导心跳账（run 态/阶段）。
+   *
+   * 增量投影（05 §3.5 第三腿——核内投影开启时）：助手 `message_update` 的累计
+   * 快照经 {@link createDeltaProjector} 剥成增量外推；退订期间不投影不记账；
+   * 其余事件过投影器只为边界清账（返回即原引用）。一核多流的 HTTP 面关核内
+   * 投影、在扇出位逐流投影。
    */
   pushEvent(sessionId: string, event: AgentEvent): void {
     if (this.closed) return;
     const sub = this.subs.get(sessionId);
     if (sub === undefined || sub.phase !== 'live') return;
     this.trackHeartbeat(sub, event);
-    if (sub.noDelta && event.type === 'message_update') return; // ① delta 缺省开、--no-delta 退订
-    this.emit({ kind: 'event', seq: this.deps.highWaterOf(sessionId) ?? 0, sessionId, event }, sessionId);
+    let outbound = event;
+    if (this.projectDelta) {
+      if (event.type === 'message_update' && sub.noDelta) return; // ① delta 缺省开、--no-delta 退订
+      outbound = sub.projector(event);
+    } else if (sub.noDelta && event.type === 'message_update') return;
+    this.emit({ kind: 'event', seq: this.deps.highWaterOf(sessionId) ?? 0, sessionId, event: outbound }, sessionId);
+  }
+
+  /**
+   * 既有 live 订阅的 noDelta 直写（一核多流的 HTTP 面用：某会话要增量的流全撤后，
+   * 把订阅态同步回「只剩不要增量的流」——否则核继续外推 message_update 刷新静默
+   * 账，剩余流既收不到增量也收不到心跳）。无 live 订阅即无动作；翻回 delta 时清
+   * 投影账（首帧 = 到此为止的全文）。
+   */
+  setSubscriptionNoDelta(sessionId: string, noDelta: boolean): void {
+    const sub = this.subs.get(sessionId);
+    if (sub === undefined || sub.phase !== 'live') return;
+    const was = sub.noDelta;
+    sub.noDelta = noDelta;
+    if (was && !noDelta) sub.projector.reset();
   }
 
   /**

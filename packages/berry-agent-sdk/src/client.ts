@@ -3,9 +3,11 @@
  *
  * 薄层：动词方法面 → 传输 request/send/openLive 三档；错误帧在本层投形
  * {@link SdkError}（transport 原样返回、client 抛——投形单点）。请求构造
- * 全部走线协议词面（verb 判别 + 缺省填充——messageId 计数器形/since -1 哨兵），
+ * 全部走线协议词面（verb 判别 + 缺省填充——messageId 随机唯一形/since -1 哨兵），
  * 零第二套载荷形。
  */
+import { randomUUID } from 'node:crypto';
+
 import type { ApprovalDecideAnswer, ApprovalDecisionPayload } from '../../../src/contracts/approval.js';
 import type { SdkErrorFrame, SdkWireFrame } from '../../../src/channels/sdk/protocol.js';
 
@@ -31,15 +33,15 @@ function ensureNotError(frame: SdkWireFrame): void {
 }
 
 /**
- * 建客户端。messageId 缺省计数器形（每客户端实例独立 `sdk-N` 自增——
- * 幂等语义未申请即不虚构；跨实例幂等由调用方自选键）。
+ * 建客户端。messageId 缺省随机唯一形（每次调用铸 `sdk-<randomUUID>`——幂等语义
+ * 未申请即不虚构；要幂等由调用方自选键）。修前为每实例计数器形 `sdk-N`：新实例
+ * 续接旧会话的首问必撞旧实例的同号键（durable 查重是会话级跨进程——03 §10.6
+ * 2026-12-02「ACP 续接与直播数据面码面勘正批」甲）。
  */
 export function createSdkClient(transport: SdkTransport): SdkClient {
-  let unkeyedSeq = 0;
-
   return {
     prompt: async (input: SdkPromptInput) => {
-      const messageId = input.messageId ?? `sdk-${++unkeyedSeq}`;
+      const messageId = input.messageId ?? `sdk-${randomUUID()}`;
       const frame = await transport.request({
         verb: 'prompt',
         messageId,
