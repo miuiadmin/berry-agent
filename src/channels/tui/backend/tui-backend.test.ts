@@ -9731,6 +9731,125 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '', images: [refBlock(2)] }]);
   });
 
+  it('历史浏览态下 ctrl+c 清稿：原稿的图不入清稿单槽（Wave 1a 冷读闸第二轮——修前红：被清的是无占位的史目稿，原稿的图入槽后被撤销帧回填进史目稿，再贴新图即错挂旧图）', async () => {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['史目'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首（↑ 触发条件之一）
+    io.emitInput('\x1b[A'); // ↑：进入历史浏览——稿面换成史目稿（图 1 仍挂带图草稿）
+    pump();
+    expect(draftTextOf(backend)).toBe('史目');
+    io.emitInput('\x03'); // ctrl+c 清稿——被清的是史目稿（无占位）
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bz'); // alt+z 撤销 → 复原的是史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('史目');
+    io.emitInput('\x16'); // 贴图 2
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '史目', images: [refBlock(2)] }]); // 修前红位：挂出图 1
+  });
+
+  it('历史浏览态直接打字弃带图草稿：陈图不滞留账面——再贴新图只挂新图（Wave 1a 冷读闸第二轮——修前红：让位帧期间占位消失不经差分，陈图滞留后提交期反挂旧图）', async () => {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['史目'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ 浏览史目稿
+    pump();
+    io.emitInput('\x05'); // ctrl+e 行尾（续打落在史目稿之后）
+    io.emitInput('续'); // 浏览态打字——带图草稿被弃，稿面 = 史目续（占位消失不经差分）
+    pump();
+    expect(draftTextOf(backend)).toBe('史目续');
+    io.emitInput('\x16'); // 贴图 2
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '史目续', images: [refBlock(2)] }]); // 修前红位：挂出图 1
+  });
+
+  it('占位行之后起手的逃逸稿：`[图片]` + 换行 + ` /vim` 与 ` !cmd` 不视为命令——整稿送模型（Wave 1a 冷读闸第二轮——修前红：旗算在原稿而执行路读净稿，门放行后仍当命令执行 / 直跑 shell）', async () => {
+    const runs: string[] = [];
+    const shells: string[] = [];
+    const texts: string[] = [];
+    const { io, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      localCommands: [{ name: 'vim', description: '受控探针', run: () => runs.push('vim') }],
+      runDirectShell: (command) => shells.push(command),
+      onSubmit: (_sessionId, text) => texts.push(text),
+    });
+    io.emitInput('\x16'); // 图 → 占位行
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a'); // ctrl+j 换行
+    io.emitInput(' /vim');
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(runs).toEqual([]); // 修前红位：净稿 ` /vim` 被当命令执行
+    expect(texts[0]).toBe('/vim'); // 字面文本送模型（提交文去首空白——与原稿逃逸形同归）
+    io.emitInput('\x16'); // 再贴一张
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a');
+    io.emitInput(' !echo hi');
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(shells).toEqual([]); // 修前红位：净稿 ` !echo hi` 直跑 shell
+    expect(texts[1]).toBe('!echo hi');
+  });
+
+  it('占位行之后起头的 `!` 直达稿：footer shell 态与 Tab 排除位同读净稿（Wave 1a 冷读闸第二轮——修前读原稿：footer 不显 shell 态而 Tab 走提交直跑 shell，与 Enter 路终点不一致）', async () => {
+    const shells: string[] = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      runDirectShell: (command) => shells.push(command),
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读', sandboxDanger: false }),
+        cwdLabel: () => 'w',
+      },
+    });
+    io.emitInput('\x16'); // 图 → 占位行
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a');
+    io.emitInput('!echo hi');
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n!echo hi');
+    expect(io.bytes).toContain('shell'); // 修前红位：读原稿首字符 `[` → 态关
+    shells.length = 0;
+    io.emitInput('\t'); // 闲态无排队的直达稿——Tab 无效（稿保留）
+    pump();
+    expect(shells).toEqual([]); // 修前红位：Tab 走提交 → 直跑 shell
+    expect(draftTextOf(backend)).toBe('[图片]\n!echo hi');
+    io.emitInput('\r');
+    pump();
+    expect(shells).toEqual(['echo hi']); // Enter 路照旧直达——两键终点一致
+  });
+
   it('占位行删除身份对账（57 轮件③修B——修前红：FIFO 取首错挂）：删首个占位行 → 幸存占位挂幸存图', async () => {
     const submissions: PasteSubmission[] = [];
     let seq = 0; // 逐贴产异图（占位行 0 ↔ 图 1、占位行 1 ↔ 图 2——删谁可分辨）
