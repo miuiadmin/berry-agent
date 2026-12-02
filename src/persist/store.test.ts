@@ -589,6 +589,42 @@ describe('sessions 行面', () => {
     expect(() => s.listSessionsPage({ cursor: 'garbage' })).toThrow(/游标不可解码/);
   });
 
+  it('listSessionsPage sort 排序键（R34 工具栏 Sort——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220 批注）：缺省 updated 既有复合序零变；created = created_at DESC, id DESC，续页游标时间戳段随键换列（两页同序防重）；countSessions workspaceRoot 谓词同过滤（修前红：无 sort 位、count 无目录谓词）', () => {
+    let clock = 1_000;
+    const s = open({ dbPath: join(dir, 'page-sort.db'), clock: () => clock });
+    const logOld = new SessionLog({ sessionId: 'old' });
+    logOld.append('turn/start', {});
+    logOld.append('user/message', { content: 'o1', source: 'user' });
+    s.writeEvents(writesFor('old', logOld.events())); // created 1000
+    clock = 2_000;
+    s.writeEvents(writesFor('mid', makeEvents('m1'))); // created 2000
+    clock = 3_000;
+    s.writeEvents(writesFor('new', makeEvents('n1'))); // created 3000
+    clock = 9_000;
+    logOld.append('turn/start', {}); // 续写（seq 递增——写序律）
+    logOld.append('user/message', { content: 'o2', source: 'user' });
+    s.writeEvents(writesFor('old', logOld.events().slice(2))); // old 后续写——updated 9000
+    // 缺省 updated：old(9000) → new → mid（既有零变）
+    expect(s.listSessionsPage().rows.map((r) => r.id)).toEqual(['old', 'new', 'mid']);
+    expect(s.listSessionsPage({ sort: 'updated' }).rows.map((r) => r.id)).toEqual(['old', 'new', 'mid']);
+    // created：new(3000) → mid(2000) → old(1000)；续页游标时间戳段 = created_at
+    const c1 = s.listSessionsPage({ sort: 'created', limit: 2 });
+    expect(c1.rows.map((r) => r.id)).toEqual(['new', 'mid']);
+    expect(c1.nextCursor).toBe('2000:mid');
+    const c2 = s.listSessionsPage({ sort: 'created', limit: 2, cursor: c1.nextCursor! });
+    expect(c2.rows.map((r) => r.id)).toEqual(['old']);
+    expect(c2.nextCursor).toBeNull();
+    // countSessions workspaceRoot 谓词（R34 Filter——「清单与总数同过滤」）
+    const regA: SessionRegistration = { ...REG, workspaceRoot: '/ws/sort-a' };
+    const regB: SessionRegistration = { ...REG, workspaceRoot: '/ws/sort-b' };
+    s.writeEvents(writesFor('wa', makeEvents('wa1'), regA));
+    s.writeEvents(writesFor('wb', makeEvents('wb1'), regB));
+    s.writeEvents(writesFor('wc', makeEvents('wc1'), regA));
+    expect(s.countSessions({ workspaceRoot: '/ws/sort-a' })).toBe(2);
+    expect(s.countSessions({ workspaceRoot: '/ws/sort-b' })).toBe(1);
+    expect(s.countSessions()).toBe(6);
+  });
+
   it('countSessions 全量计数（不受清单 limit 窗影响——B2 截断披露单源）', () => {
     let clock = 1_000;
     const s = open({ dbPath: join(dir, 'count.db'), clock: () => clock });
@@ -646,6 +682,67 @@ describe('sessions 行面', () => {
     // 分页同过滤
     expect(s.listSessionsPage({ view: 'archived' }).rows.map((r) => r.id)).toEqual(['vb']);
     expect(s.listSessionsPage({ view: 'active', limit: 1 }).rows.map((r) => r.id)).toEqual(['vc']);
+  });
+
+  it('B4 R185 workspaceRoots IN 谓词与 origins 过滤谓词（listSessions / listSessionsPage / countSessions 同过滤；空数组返回空不炸 SQL；缺省零行为变）', () => {
+    let clock = 1_000;
+    const s = open({ dbPath: join(dir, 'r185.db'), clock: () => clock });
+    const write = (id: string, workspaceRoot: string, origin: SessionRegistration['origin']) => {
+      clock += 1_000;
+      s.writeEvents(writesFor(id, makeEvents(`${id}-ev`), { ...REG, workspaceRoot, origin }));
+    };
+    write('m-conv', '/repo/main', 'conversation');
+    write('w-fork', '/repo/wt1', 'fork');
+    write('w-imp', '/repo/wt1', 'import');
+    write('m-del', '/repo/main', 'delegation');
+    write('w-trig', '/repo/wt1', 'trigger');
+    write('other', '/elsewhere', 'conversation');
+
+    // ① workspaceRoots IN 谓词（同仓多 worktree 根）
+    const repoOpts = { workspaceRoots: ['/repo/main', '/repo/wt1'] };
+    expect(s.listSessions(repoOpts).map((r) => r.id)).toEqual(['w-trig', 'm-del', 'w-imp', 'w-fork', 'm-conv']);
+    expect(s.listSessionsPage(repoOpts).rows.map((r) => r.id)).toEqual([
+      'w-trig',
+      'm-del',
+      'w-imp',
+      'w-fork',
+      'm-conv',
+    ]);
+    expect(s.countSessions(repoOpts)).toBe(5);
+    // 空数组安全返回空 / 0（不拼非法 SQL IN ()）
+    expect(s.listSessions({ workspaceRoots: [] })).toEqual([]);
+    expect(s.listSessionsPage({ workspaceRoots: [] })).toEqual({ rows: [], nextCursor: null });
+    expect(s.countSessions({ workspaceRoots: [] })).toBe(0);
+
+    // ② origins 过滤谓词（人面来源 vs 全部来源）
+    const human = ['conversation', 'fork', 'import'] as const;
+    expect(s.listSessions({ origins: human }).map((r) => r.id)).toEqual(['other', 'w-imp', 'w-fork', 'm-conv']);
+    expect(s.listSessionsPage({ origins: human }).rows.map((r) => r.id)).toEqual([
+      'other',
+      'w-imp',
+      'w-fork',
+      'm-conv',
+    ]);
+    expect(s.countSessions({ origins: human })).toBe(4);
+    expect(s.listSessions({ origins: [] })).toEqual([]);
+    expect(s.countSessions({ origins: [] })).toBe(0);
+
+    // ③ 复合：workspaceRoots + origins + 分页游标
+    const p1 = s.listSessionsPage({ workspaceRoots: ['/repo/main', '/repo/wt1'], origins: human, limit: 2 });
+    expect(p1.rows.map((r) => r.id)).toEqual(['w-imp', 'w-fork']);
+    expect(p1.nextCursor).not.toBeNull();
+    const p2 = s.listSessionsPage({
+      workspaceRoots: ['/repo/main', '/repo/wt1'],
+      origins: human,
+      limit: 2,
+      cursor: p1.nextCursor!,
+    });
+    expect(p2.rows.map((r) => r.id)).toEqual(['m-conv']);
+    expect(p2.nextCursor).toBeNull();
+    expect(s.countSessions({ workspaceRoots: ['/repo/main', '/repo/wt1'], origins: human })).toBe(3);
+
+    // ④ 缺省无过滤（既有消费面零行为变）
+    expect(s.countSessions()).toBe(6);
   });
 
   it('listSessionsPage view 腿与游标分页正交：archived 视图分页不漏不重', () => {

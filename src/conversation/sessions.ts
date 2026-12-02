@@ -277,13 +277,14 @@ export class SessionManager {
     return this.persistence.listSessions(options);
   }
 
-  /** 会话清单游标分页（挖掘 51 轮件 A——切换器超窗老会话可达；旧 list 保留；view 同透） */
+  /** 会话清单游标分页（挖掘 51 轮件 A——切换器超窗老会话可达；旧 list 保留；view / sort 同透——R34 工具栏排序键） */
   listPage(
     options: {
       workspaceRoot?: string;
       limit?: number;
       cursor?: string;
       view?: 'active' | 'archived' | 'all';
+      sort?: 'updated' | 'created';
     } = {},
   ): {
     rows: SessionRow[];
@@ -292,8 +293,8 @@ export class SessionManager {
     return this.persistence.listSessionsPage(options);
   }
 
-  /** 会话全量计数（B2 截断披露单源——list 默认 100 窗，超窗披露的总数真源；view 同透） */
-  countSessions(options: { view?: 'active' | 'archived' | 'all' } = {}): number {
+  /** 会话全量计数（B2 截断披露单源——list 默认 100 窗，超窗披露的总数真源；view / workspaceRoot 同透——R34「清单与总数同过滤」） */
+  countSessions(options: { view?: 'active' | 'archived' | 'all'; workspaceRoot?: string } = {}): number {
     return this.persistence.countSessions(options);
   }
 
@@ -315,6 +316,18 @@ export class SessionManager {
    */
   workspaceRootOf(sessionId: string | undefined): string | undefined {
     return sessionId !== undefined ? this.records.get(sessionId)?.workspaceRoot : undefined;
+  }
+
+  /**
+   * 单会话来源读面（R36 受控子代理会话只读——2026-12-02 TUI 对标 Codex 批 07
+   * §4.1 L340 批注的「核会话来源」位）：**活体面**同 workspaceRootOf 律——读
+   * adopt 时登记值；未在册（未开 / 已 retire / 未知 id）诚实 undefined。只读门
+   * 消费语义 = 「委派来源 + 子代理任务仍在运行」两条件并存才拦：已 retire 的
+   * 已完成子会话不在册 → 门即开（可作普通对话续写），与 durable 行 origin
+   * （清单标注位）分立两读面。
+   */
+  originOf(sessionId: string | undefined): SessionOrigin | undefined {
+    return sessionId !== undefined ? this.records.get(sessionId)?.origin : undefined;
   }
 
   /** 新开会话（origin 缺省普通对话；model/systemPrompt/shapeTools/askApproval/extraTools/onEvent 为本会话装配覆盖——纯内存载体，批 19c-1 子代理通道同 model 律） */

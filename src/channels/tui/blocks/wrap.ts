@@ -25,9 +25,14 @@ export interface WrapSegment {
  * 语义，与字素硬折行 wrapByGraphemes 分立），产物行逐行回锚到源串 UTF-16
  * 区间供游程平移（mapRunsOntoSegment 同款）。
  *
+ * R32（2026-12-02）：wrapText 升级为词优先（FirstFit 词界折 + 超宽词字素切 + URL
+ * 感知——engine wrap-words 原语）；本件关其悬挂缩进档（hangingIndent: false——
+ * 续行补列不在源串，回锚不变量要求行集 verbatim；codex exec 输出行折行亦无
+ * 续行缩入：exec_cell/render.rs:650 output_opts 无 subsequent_indent）。
+ *
  * 回锚依据（wrapText 不变量）：折行产物行是消毒后源串的**逐字verbatim 连续
- * 子串且保序**——行与行之间只可能丢掉被吞的折点空格 / 被跳过的续行行首空格
- * （禁则回送只搬字素不造字、弹丢的只有空格）。故自游标起 `indexOf(row)` 的
+ * 子串且保序**——行与行之间只可能丢掉折点弹丢的空白（折点行尾空格修掉 /
+ * 禁则回送弹丢空格；回送只搬字素不造字）。故自游标起 `indexOf(row)` 的
  * 首个命中即该行真实起点（行首不可能是被跳过的空格——段首行游标 0 直中）。
  * 回锚失守（不变量被上游改动破坏）→ 整体降级 wrapByGraphemes 硬折段（弃词
  * 边界不弃游程——诚实降级）。入参须是**已消毒**的行文本（card.body 行——
@@ -36,7 +41,7 @@ export interface WrapSegment {
  */
 export function wrapTextSegments(text: string, avail: number): WrapSegment[] {
   if (avail <= 0 || text === '') return [{ text, start: 0, end: text.length }];
-  const rows = wrapText(text, avail);
+  const rows = wrapText(text, avail, { hangingIndent: false }); // 行集须 verbatim——关悬挂缩进档
   const segments: WrapSegment[] = [];
   let cursor = 0;
   for (const row of rows) {

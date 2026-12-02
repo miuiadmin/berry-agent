@@ -47,6 +47,7 @@ const resultOf = (label: string): AutocompleteResult => ({
   query: '', // 命中 bold 供数位（批 C 件 a）——异步件观测不涉渲染，空 query 零加亮档
   replaceStart: 0,
   replaceEnd: 1,
+  route: 'command',
 });
 
 describe('AutocompleteCompleter 防抖三律', () => {

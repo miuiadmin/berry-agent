@@ -3,30 +3,49 @@
  *
  * 新增面（R1 批 10h）：GFM 表格（codex 双线制 + 自适应列宽 + 等分帽 +
  * weakRule 优先线色 + 逐列对齐 + 单元格级折行——V-3 注⑨④）；代码块自研
- * 高亮（五类 token → 主题键族）：闭栏全量重排 + **开栏增量高亮**（41 轮
- * 件 II——tokenizeLine 逐行续算同词法器单源；codex 开栏即高亮对标）；
- * 未知语言（开栏/闭栏同判据）诚实退单色。开栏防闪烁律的残理由 = 流式粘字
- * 回翻（streaming 件 tailSafe），样式回翻已随增量高亮消失。
+ * 高亮（五类 token → 主题键族）：开栏增量高亮（41 轮件 II——tokenizeLine
+ * 逐行续算同词法器单源；codex 开栏即高亮对标）+ **R33 闭栏承接**（2026-12-02：
+ * 闭栏路径同读 codeFoldCarry 逐行承接账——因开/闭同词法器单源恒同产出，闭栏帧
+ * 复用已冻前缀行、只重算未承接分歧行，全等时零重排）；未知语言（开栏/闭栏同
+ * 判据）诚实退单色。
  *
  * 观感定值（2026-10-10 R-3 观感翻档——codex markdown 渲染同构，规范 07
  * §4.3 ⑨；2026-10-01 界面美化役批 §⑥ 全项重定值承此）：标题 = 字面 #
  * 前缀保留呈现（渲染层重建）+ 六级属性梯度（H1 bold+underline / H2 bold /
  * H3 bold+italic / H4-6 italic）+ **headingText 键前景**（R08 连带件——# 前缀与
  * 正文同染；R-3「仅属性位」形翻档）；代码块裸文本形（│ 沟线与语言标签收尾双
- * 退役、超宽不折行截断——每源行单视觉行）；引用块 > 前缀 + 整行 quoteText
+ * 退役；2026-12-02 R31 起超宽行按词折多视觉行、不截断）；引用块 > 前缀 + 整行 quoteText
  * 行级基础色；列表每层 4 列缩进 + 无序全深度统一 '- '（BULLET_LADDER 轮换
  * 退役）染 **listMarker 键** + 有序数字右对齐两位染 **listMarkerOrdered 键**
  * （LightBlue 色板位——R08 连带件；几何不动：右对齐两位 + 原标点 + 起始号照源）；
  * hr 固定三 em-dash。表格 codex 双线制维持（表头 ━ 重线 + 表体行间 ─ 轻线、
  * 无纵向线——V-3 注⑨④）。
  */
-import { ellipsize, graphemeWidth, sanitizeDisplayText, splitGraphemes, type CellStyle } from '../../engine/index.js';
+import { ellipsize, graphemeWidth, splitGraphemes, type CellStyle } from '../../engine/index.js';
 import type { ResolvedTheme } from '../theme/index.js';
-import { blockGap, type MarkdownBlock } from './blocks.js';
+import { blockGap, childGap, type MarkdownBlock } from './blocks.js';
 import type { InlineSpan } from './inline.js';
-import { highlight, resolveSpec, tokenizeLine, tokenStyle } from './highlight/index.js';
+import { resolveSpec, tokenizeLine, tokenStyle } from './highlight/index.js';
 import type { CarryState, LanguageSpec } from './highlight/index.js';
-import { DIM_STYLE, layoutSpans, prefixCells, spansWidth, type StylePart, type StyledGrapheme } from './layout.js';
+import {
+  DIM_STYLE,
+  layoutParts,
+  layoutSpans,
+  prefixCells,
+  spansWidth,
+  type LayoutOptions,
+  type StylePart,
+  type StyledGrapheme,
+} from './layout.js';
+
+/**
+ * 散文块折行档（R32——07 §4.1 L206「整行仅 URL 不预折（交终端软折）」）：markdown 层对
+ * 整行仅 URL 的标题 / 段落行不预折（insert_history.rs:241-250 PreWrap ∧ URL-only ∧ 非混合
+ * → 原样直写同律），主屏经 docRowToStyledLine 不裁格 + capStyledLine 不尾截贯通、终端
+ * 软折、writeLine 账物理行；副屏（/history 等）取 ANSI 行后经 ScrollView 自折不丢字。
+ * 代码块行 / 表格单元格维持 split（越宽即切——R31 标准路 / 单元格须可容）。
+ */
+const PROSE_WRAP: LayoutOptions = { urlOnly: 'unwrap' };
 
 /** 表格列最小宽（三连定界形下限） */
 const TABLE_MIN_COL = 3;
@@ -277,9 +296,9 @@ function tableRows(
  *
  * 修法：呈现按源行独立——行产出只依赖（该行文本, bodyWidth, spec, theme,
  * 前行词法承载态），不随后续行增长变化，故按源行粒度承接（R-3 裸文本形
- * 下每源行恰一视觉行，账目与源行 1:1）：
+ * 下按源行存视觉行组——R31 起每源行可多行，账目与源行组 1:1）：
  * - 命中判据（内容键）= 记账 bodyWidth / spec / theme 相同 + 源行前缀逐行
- *   全等——跨块对象成立（tokenizeLine + capPartsLine 纯函数确定性：同键
+ *   全等——跨块对象成立（tokenizeLine + foldCodeRows 纯函数确定性：同键
  *   同产出，引用复用即字节等价）。41 轮件 II 键扩四维：spec / theme 入键
  *   （语言表与主题均为单例引用比对；theme 对标 codex theme_revision）；
  * - 前缀行呈现结果按**引用复用**（零重算零分配——与 MarkdownDoc.fromBlocks
@@ -287,13 +306,15 @@ function tableRows(
  *   分歧行起重算，不丢字不错位；词法承载链 per-line 入账——transducer 纯
  *   左到右：前缀行全等即承载链前缀全等，分歧行从账面承载态续算天然正确，
  *   免全量重算）；
- * - 闭栏帧**不读不写**本账（闭栏 = 整体高亮重排全量重算——产出形与开栏
- *   单色不同，互承即污染样式回翻）；换宽/换语言/换主题帧键失配自然全量
- *   重算；
+ * - 闭栏帧（2026-12-02 R33）：因 41 轮件 II 开/闭已共用同一 tokenizeLine
+ *   词法器且同产恒同，闭栏帧**只读承接**本账（命中同宽/同 spec/同主题 + 源行
+ *   前缀全等即引用直承前缀，只重算分歧行起的新行，全等时零行重排——兑现「闭栏帧
+ *   只重排未冻行」）；闭栏帧不覆写本账（防静态历史闭栏顶掉活跃流式开栏账）；
+ *   换宽/换语言/换主题帧键失配自然全量重算；
  * - 单条目记账：开栏围栏必吃到文末 → 每文档至多一个开栏块；多文档交错
  *   渲染时键失配仅退化为全量重算（性能回退、无正确性风险）。
  */
-interface CodeFoldCarry {
+export interface CodeFoldCarry {
   /** 记账时的代码体可用宽（R-3 裸文本形 = 全宽；换宽失配键） */
   readonly bodyWidth: number;
   /** 记账时的语言表引用（null = 未知语言单色腿；spec 为 languages.ts 模块级单例——引用比对即语言同一性；41 轮件 II 入键） */
@@ -302,149 +323,123 @@ interface CodeFoldCarry {
   readonly theme: Readonly<ResolvedTheme>;
   /** 记账时的源行文本（前缀比对键——slice 防外側改写） */
   readonly lines: readonly string[];
-  /** 每源行呈现产出的视觉行组（R-3 恰单行——引用复用单元；外层账本不可改写，内层行集账面约定只读） */
+  /** 每源行呈现产出的视觉行组（R31 起可多行——引用复用单元；外层账本不可改写，内层行集账面约定只读） */
   readonly rowsByLine: readonly StyledGrapheme[][][];
   /** 每源行行尾词法承载态（carries[i] = 行 i 扫后 carry，行 i+1 续算入参；41 轮件 II 入账） */
   readonly carries: readonly (CarryState | null)[];
 }
 
-/** 模块级单条目承接账（上次开栏路径呈现结果；闭栏路径不触碰） */
+/** 模块级单条目承接账（活跃开栏路径写回；开栏与闭栏两路只读承接） */
 let codeFoldCarry: CodeFoldCarry | null = null;
 
+/** 累计实际执行词法+折行布局的代码源行数（只增不减——供 StreamingMarkdown 性能回归观测） */
+let codeLineLayoutCounter = 0;
+
+/** 同步写入承接账（StreamingMarkdown 开栏追加式快路用——使闭栏帧退出快路时零重排无缝接管） */
+export function syncCodeFoldCarry(carry: CodeFoldCarry): void {
+  codeFoldCarry = carry;
+}
+
+/** 读取模块级承接账（StreamingMarkdown 快路激活 / 换宽帧按源行前缀承接——与 codeRows 同律复用） */
+export function readCodeFoldCarry(): CodeFoldCarry | null {
+  return codeFoldCarry;
+}
+
+/** 读取累计代码源行布局计数（性能回归观测用——单调递增） */
+export function getCodeLineLayoutCounter(): number {
+  return codeLineLayoutCounter;
+}
+
 /**
- * 单视觉行截断（R-3 代码块裸文本形——不折行律）：段序列按显示宽截断、
- * 截断时帽内省 1 位让给省略号（ellipsize 律同族——'abcdefg…' 形）；适装
- * 整行直出零截断。段文本先消毒（与 layoutParts 同律）；样式随段携带
- *（高亮 token 跨截断点按段边界保留）。
+ * 单视觉行截断已退役（2026-12-02 R31——L196 ⑨「超宽不折行截断呈现」翻档）：超宽
+ * 代码行改按词优先折（标准路，与 R32 同引擎——layoutParts 词界折 + 超宽 token
+ * 字素切）、不加悬挂缩进、不加省略号；首行前导空白保留（对标来源 codex
+ * tui/src/markdown.rs:38-66 render_markdown_for_viewport 逐行 word_wrap_line_with_source
+ * ——textwrap 首行缩进保留 leading_spaces_preserved_on_first_line、续行顶格无
+ * subsequent_indent）；每源行可产多视觉行（承接账 rowsByLine 本就按源行存行组）。
  */
-function capPartsLine(parts: readonly StylePart[], width: number): StyledGrapheme[] {
-  const cells: StyledGrapheme[] = [];
-  let used = 0;
-  for (const part of parts) {
-    for (const g of splitGraphemes(sanitizeDisplayText(part.text))) {
-      const w = graphemeWidth(g);
-      if (used + w > width) {
-        // 已满仍遇内容：退尾腾 1 位（帽内省 1 位给 '…'——宽 1）再收口
-        while (used > width - 1 && cells.length > 0) {
-          const last = cells.pop()!;
-          used -= graphemeWidth(last.grapheme);
-        }
-        cells.push({ grapheme: '…', style: part.style });
-        return cells;
-      }
-      cells.push({ grapheme: g, style: part.style });
-      used += w;
-    }
+function foldCodeRows(parts: readonly StylePart[], width: number): StyledGrapheme[][] {
+  return layoutParts(parts, width, { hangingIndent: false });
+}
+
+/**
+ * 单源行代码词法高亮与折行（41 轮件 II + R31 + R33 单源）：
+ * 开栏增量、闭栏承接、流式开栏追加式快路三路共调本函数——同键恒产同视觉行集。
+ */
+export function renderCodeSourceLine(
+  line: string,
+  bodyWidth: number,
+  spec: LanguageSpec | null,
+  theme: Readonly<ResolvedTheme>,
+  carryIn: CarryState | null,
+): { readonly rows: StyledGrapheme[][]; readonly carryOut: CarryState | null } {
+  codeLineLayoutCounter++;
+  let parts: StylePart[];
+  let carryOut: CarryState | null = null;
+  if (spec === null) {
+    // 未知语言：整行单段单色（每行独立——carry 恒 null）
+    parts = [{ text: line, style: undefined }];
+  } else {
+    // 已知语言：单行词法续算 + 产出映射（plain→undefined，与 tokenize 全量同源单函数）
+    const r = tokenizeLine(line, spec, carryIn);
+    carryOut = r.carryOut;
+    parts = r.tokens.map((token) => ({
+      text: token.text,
+      style: token.type === 'plain' ? undefined : tokenStyle(token.type, theme),
+    }));
   }
-  return cells;
+  return { rows: foldCodeRows(parts, bodyWidth), carryOut };
 }
 
 /**
- * 开栏单源行呈现 → 单视觉行（R-3 裸文本形：无 │ 前缀、不折行截断——
- * D4 承接的增量单元每帧只对新增/分歧行调用，前缀行引用复用不经本函数；
- * 每源行恰一行故承接账 rowsByLine 与源行 1:1）。parts 由调用方构造：
- * 已知语言 = tokenizeLine 单行 token 产出映射（plain→undefined、余四类
- * tokenStyle——与闭栏产出映射同一单源）；未知语言 = 整行单段无样式。
+ * 代码块 → 渲染行集（开栏增量高亮〔41 轮件 II〕+ 闭栏承接〔R33〕统一单管线——
+ * 同词法器 tokenizeLine 逐行续算 + codeFoldCarry 逐源行引用复用，未知语言退单色；
+ * R-3 裸文本形：无 │ 沟线、无语言标签收尾；R31：超宽行按词折多视觉行）。
  */
-function foldOpenCodeLine(parts: readonly StylePart[], width: number): StyledGrapheme[][] {
-  return [capPartsLine(parts, width)];
-}
-
-/** 代码块 → 渲染行集（闭栏 + 已知语言走五类高亮全量重排；开栏已知语言
- * 增量高亮〔41 轮件 II〕、开栏未知语言退单色——R-3 裸文本形：无 │ 沟线、
- * 无语言标签收尾、超宽不折行截断每源行单视觉行） */
 function codeRows(
   block: Extract<MarkdownBlock, { type: 'code' }>,
   width: number,
   theme: Readonly<ResolvedTheme>,
 ): StyledGrapheme[][] {
   const bodyWidth = Math.max(1, width);
-  // 开栏路径（流式半截尾块）：逐源行增量承接（D4）+ 已知语言增量高亮
-  //（41 轮件 II——tokenizeLine 单行续算，与闭栏同词法器单源；codex 开栏
-  // 即高亮对标）——见 codeFoldCarry 头注。未知语言 spec = null 走整行单色
-  // 腿（resolveSpec 同闭栏同一判据——诚实不发明半高亮）
-  if (block.open === true) {
-    const spec = resolveSpec(block.language);
-    const prev =
-      codeFoldCarry !== null &&
-      codeFoldCarry.bodyWidth === bodyWidth &&
-      codeFoldCarry.spec === spec &&
-      codeFoldCarry.theme === theme
-        ? codeFoldCarry
-        : null;
-    // 前缀比对：与账目逐源行文本全等比对，首个分歧行前全部命中（纯增长
-    // 热路 = O(前缀行数) 字符串引用比对 + O(新增行) 词法+截断呈现）。词法
-    // 承载链纯左到右：前缀行全等（同 spec）即各前行尾承载态与账面全等
-    // ——前缀行呈现引用复用合法（同键同产出）
-    let reuse = 0;
-    if (prev !== null) {
-      const maxReuse = Math.min(prev.lines.length, block.lines.length);
-      while (reuse < maxReuse && prev.lines[reuse] === block.lines[reuse]) reuse++;
-    }
-    const rows: StyledGrapheme[][] = [];
-    const rowsByLine: StyledGrapheme[][][] = [];
-    const carries: (CarryState | null)[] = [];
-    if (prev !== null) {
-      for (let i = 0; i < reuse; i++) {
-        // 前缀行呈现结果引用直入——零重算零分配（消费面只读不改行数组）
-        const carried = prev.rowsByLine[i]!;
-        rows.push(...carried);
-        rowsByLine.push(carried);
-        carries.push(prev.carries[i]!);
-      }
-    }
-    // 分歧行起词法续算：承接段末位承载态作首行入参（无承接 = null 从零起）
-    let carry: CarryState | null = reuse > 0 && prev !== null ? (prev.carries[reuse - 1] ?? null) : null;
-    for (let i = reuse; i < block.lines.length; i++) {
-      const line = block.lines[i] ?? '';
-      let parts: StylePart[];
-      if (spec === null) {
-        // 未知语言：整行单段单色（每行独立——carry 恒 null）
-        parts = [{ text: line, style: undefined }];
-      } else {
-        // 已知语言：单行词法续算 + 产出映射（plain→undefined 与闭栏同源）
-        const r = tokenizeLine(line, spec, carry);
-        carry = r.carryOut;
-        parts = r.tokens.map((token) => ({
-          text: token.text,
-          style: token.type === 'plain' ? undefined : tokenStyle(token.type, theme),
-        }));
-      }
-      const lineRows = foldOpenCodeLine(parts, bodyWidth);
-      rows.push(...lineRows);
-      rowsByLine.push(lineRows);
-      carries.push(carry);
-    }
-    // 写回新账：承接段引用直入 + 新算段（下帧前缀比对的键与值）
-    codeFoldCarry = { bodyWidth, spec, theme, lines: block.lines.slice(), rowsByLine, carries };
-    return rows;
+  const spec = resolveSpec(block.language);
+  const prev =
+    codeFoldCarry !== null &&
+    codeFoldCarry.bodyWidth === bodyWidth &&
+    codeFoldCarry.spec === spec &&
+    codeFoldCarry.theme === theme
+      ? codeFoldCarry
+      : null;
+  // 前缀比对：与承接账逐源行文本全等比对，首个分歧行前全部命中（词法承载链纯左到右：
+  // 前缀行全等即各前行尾承载态全等——开栏与闭栏同词法器同产出，引用复用合法）
+  let reuse = 0;
+  if (prev !== null) {
+    const maxReuse = Math.min(prev.lines.length, block.lines.length);
+    while (reuse < maxReuse && prev.lines[reuse] === block.lines[reuse]) reuse++;
   }
-  // 闭栏路径：整体高亮重排（每原文行的样式段序列——token 按换行位切块
-  // 分发；串接恒等原文律）+ 全量单行呈现；不读不写承接账（防闭开互承染样式）
-  const partsByLine: StylePart[][] = [];
-  const tokens = highlight(block.lines.join('\n'), block.language);
-  if (tokens !== null) {
-    let current: StylePart[] = [];
-    for (const token of tokens) {
-      const style = token.type === 'plain' ? undefined : tokenStyle(token.type, theme);
-      const pieces = token.text.split('\n');
-      for (let k = 0; k < pieces.length; k++) {
-        if (k > 0) {
-          partsByLine.push(current);
-          current = [];
-        }
-        if (pieces[k]! !== '') current.push({ text: pieces[k]!, style });
-      }
-    }
-    partsByLine.push(current);
-  }
-  // 每源行单视觉行（R-3 不折行律——超宽截断 capPartsLine 单源收口；高亮
-  // token 段跨截断点保留、无前缀列）
   const rows: StyledGrapheme[][] = [];
-  const lineCount = tokens !== null ? partsByLine.length : block.lines.length;
-  for (let i = 0; i < lineCount; i++) {
-    const parts = tokens !== null ? (partsByLine[i] ?? []) : [{ text: block.lines[i] ?? '', style: undefined }];
-    rows.push(capPartsLine(parts, bodyWidth));
+  const rowsByLine: StyledGrapheme[][][] = [];
+  const carries: (CarryState | null)[] = [];
+  if (prev !== null) {
+    for (let i = 0; i < reuse; i++) {
+      const carried = prev.rowsByLine[i]!;
+      rows.push(...carried);
+      rowsByLine.push(carried);
+      carries.push(prev.carries[i]!);
+    }
+  }
+  // 分歧行起词法续算：承接段末位承载态作首行入参（无承接 = null 从零起）
+  let carry: CarryState | null = reuse > 0 && prev !== null ? (prev.carries[reuse - 1] ?? null) : null;
+  for (let i = reuse; i < block.lines.length; i++) {
+    const rendered = renderCodeSourceLine(block.lines[i] ?? '', bodyWidth, spec, theme, carry);
+    carry = rendered.carryOut;
+    rows.push(...rendered.rows);
+    rowsByLine.push(rendered.rows);
+    carries.push(carry);
+  }
+  // 仅开栏路径写回承接账（闭栏只读承接——防静态历史闭栏顶掉活跃流式开栏账）
+  if (block.open === true) {
+    codeFoldCarry = { bodyWidth, spec, theme, lines: block.lines.slice(), rowsByLine, carries };
   }
   return rows;
 }
@@ -461,8 +456,22 @@ function headingBaseStyle(level: number): Readonly<CellStyle> {
   return { italic: true };
 }
 
-/** 单块布局 → 渲染行集（块型分派；行首前缀 + 折行 + 层级缩进） */
-export function blockRows(block: MarkdownBlock, width: number, theme: Readonly<ResolvedTheme>): StyledGrapheme[][] {
+/**
+ * 单块布局 → 渲染行集（块型分派；行首前缀 + 折行 + 层级缩进）。
+ *
+ * baseColumn（R31——列表绝对网格承载）：本块原点之上已被外层容器悬挂前缀占
+ * 去的列数。列表项标记列 = 层级×4 − baseColumn（每层 4 列网格——对标来源
+ * codex tui/src/markdown_render.rs:1152-1182 start_item：标记自带绝对缩进、
+ * 外层列表缩进前缀不叠加；:2757-2786 prefix_spans：标记行取最内层标记、续行
+ * 只叠最内层列表缩进）；引用是非列表容器——其 '> ' 前缀不计入网格（原样透传
+ * baseColumn，嵌套列表在引用内另起网格：codex 引用前缀 + 列表标记同构）。
+ */
+export function blockRows(
+  block: MarkdownBlock,
+  width: number,
+  theme: Readonly<ResolvedTheme>,
+  baseColumn = 0,
+): StyledGrapheme[][] {
   switch (block.type) {
     case 'heading': {
       // R-3：字面 # 前缀保留呈现（渲染层重建——HEADING_RE 剥 # 的解析语义
@@ -472,50 +481,73 @@ export function blockRows(block: MarkdownBlock, width: number, theme: Readonly<R
       const prefix = `${'#'.repeat(block.level)} `;
       const base: Readonly<CellStyle> = { fg: theme.headingText, ...headingBaseStyle(block.level) };
       const prefixWidth = prefix.length; // '#' 恒窄字符——长度即显示宽
-      const body = layoutSpans(block.spans, Math.max(1, width - prefixWidth), theme, base);
+      const body = layoutSpans(block.spans, Math.max(1, width - prefixWidth), theme, base, PROSE_WRAP);
       return body.map((row, index) => [
         ...(index === 0 ? prefixCells(prefix, base) : prefixCells(' '.repeat(prefixWidth))),
         ...row,
       ]);
     }
-    case 'paragraph':
-      return layoutSpans(block.spans, width, theme);
+    case 'paragraph': {
+      // R32：逐源行独立折行（软换行即新视觉行——codex soft_break push_line；
+      // 不 join 重折）；各行续行顶格（无悬挂缩进——bullet 槽前缀由主屏叠加）
+      const rows: StyledGrapheme[][] = [];
+      for (const line of block.lines) rows.push(...layoutSpans(line, width, theme, undefined, PROSE_WRAP));
+      return rows;
+    }
     case 'list-item': {
       // R-3：每层 4 列缩进 + 无序全深度统一 '- '（BULLET_LADDER 轮换退役）；
       // 有序 marker 数字右对齐两位（1-99 正文列恒对齐——≥100 退化不破）。
       // R08：标记前景语义键分立——无序 = listMarker（codex markup.list scope
       // 同构）、有序 = listMarkerOrdered（codex ordered_list_marker LightBlue
-      // 色板位同构——修前复用 link 键 cyan 系近似）；起始号照源（block.marker
-      // 原样——不重编号）、原标点保留（几何与标点不在 R08 翻档面）。
-      // 续行对齐前缀宽（视觉续挂）
+      // 色板位同构）；起始号照源（block.marker 原样——不重编号）、原标点保留
+      //（几何与标点不在 R08 翻档面）。
+      // R31 容器化：标记列 = 层级×4 − baseColumn（外层悬挂前缀之上的额外缩进，
+      // 负值钳 0）；首行 = 标记 + 首子块首行；续行与项内子块前缀 = 标记宽空格
+      // （子块宽 = width − 标记宽；子块基列 = baseColumn + 标记宽——嵌套列表共享
+      // 网格）；子块间距走 childGap（代码块前恒垫 / 嵌套列表起始不垫 / 兄弟项多行
+      // 后补空行）；空项标记行占位
+      const indentCols = Math.max(0, block.indent * 4 - baseColumn);
       let prefix: string;
       let prefixStyle: Readonly<CellStyle> | undefined;
       if (block.ordered) {
         const digits = block.marker.replace(/[.)]$/, ''); // marker 原样（'1.'/'2)'）
         const punct = block.marker.slice(digits.length);
-        prefix = `${' '.repeat(block.indent * 4)}${digits.padStart(2, ' ')}${punct} `;
+        prefix = `${' '.repeat(indentCols)}${digits.padStart(2, ' ')}${punct} `;
         prefixStyle = { fg: theme.listMarkerOrdered };
       } else {
-        prefix = `${' '.repeat(block.indent * 4)}- `;
+        prefix = `${' '.repeat(indentCols)}- `;
         prefixStyle = { fg: theme.listMarker };
       }
-      const prefixWidth = splitGraphemes(prefix).reduce((sum, g) => sum + graphemeWidth(g), 0);
-      const body = layoutSpans(block.spans, Math.max(1, width - prefixWidth), theme);
-      return body.map((row, index) => [
-        ...(index === 0 ? prefixCells(prefix, prefixStyle) : prefixCells(' '.repeat(prefixWidth))),
-        ...row,
-      ]);
+      const prefixWidth = prefix.length; // 标记段恒窄字符——长度即显示宽
+      const innerWidth = Math.max(1, width - prefixWidth);
+      const hang = prefixCells(' '.repeat(prefixWidth));
+      const rows: StyledGrapheme[][] = [];
+      let prevRowCount = 0; // 前子块渲染行数（childGap 第三参——兄弟项多行判据同律）
+      for (let k = 0; k < block.children.length; k++) {
+        const child = block.children[k]!;
+        // 项内子块间距（childGap 单源；首子块不垫——codex first_item_block）
+        if (k > 0 && prevRowCount > 0 && childGap(block.children[k - 1]!, child, prevRowCount) === 1) {
+          rows.push([]); // 空行无悬挂前缀（金样：代码块前后空行整行空）
+        }
+        const childRows = blockRows(child, innerWidth, theme, baseColumn + prefixWidth);
+        prevRowCount = childRows.length;
+        for (let r = 0; r < childRows.length; r++) {
+          rows.push([...(k === 0 && r === 0 ? prefixCells(prefix, prefixStyle) : hang), ...childRows[r]!]);
+        }
+      }
+      if (rows.length === 0) rows.push(prefixCells(prefix, prefixStyle)); // 空项：标记行占位
+      return rows;
     }
     case 'code':
       return codeRows(block, width, theme);
     case 'quote': {
       // 子块化渲染（42 轮件 C——引用内嵌套块，codex 同语义）：children 逐块
       // blockRows 递归（子块宽 width−2）+ 块间 blockGap 空行行（判据循顶层
-      // 组装律——同类相邻不隔，gap 行同 '> ' 前缀）；基色贯通 B 腿后处理
-      //（不动 blockRows 签名——41 轮件 II 刚收口的全支路零波及）：子行集
-      // 逐格无显式 fg 补 quoteText、显式 fg/属性位保留（code/link 色不丢，
+      // 组装律——同类相邻不隔，gap 行同 '> ' 前缀）；基色贯通 B 腿后处理：
+      // 子行集逐格无显式 fg 补 quoteText、显式 fg/属性位保留（code/link 色不丢，
       // 与 R-3 行级基色落 fg 位同构）；每视觉行行尾无样式空白裁；空块
-      // 单行 '> ' 占位（空 children 占位行可被子块化改写——流式侧恒不稳）
+      // 单行 '> ' 占位（空 children 占位行可被子块化改写——流式侧恒不稳）。
+      // baseColumn 原样透传（引用前缀不计入列表网格——R31）
       const base: Readonly<CellStyle> = { fg: theme.quoteText };
       const innerWidth = Math.max(1, width - 2);
       const rows: StyledGrapheme[][] = [];
@@ -526,7 +558,7 @@ export function blockRows(block: MarkdownBlock, width: number, theme: Readonly<R
         if (k > 0 && prevRowCount > 0 && blockGap(block.children[k - 1]!, child, prevRowCount) === 1) {
           rows.push(prefixCells('> ', base));
         }
-        const childRows = blockRows(child, innerWidth, theme);
+        const childRows = blockRows(child, innerWidth, theme, baseColumn);
         prevRowCount = childRows.length;
         for (const raw of childRows) {
           const row = [...raw];

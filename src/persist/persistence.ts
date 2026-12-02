@@ -388,21 +388,30 @@ export class Persistence {
     return true;
   }
 
-  /** 会话列表透传（「按 cwd 取最新会话」选取面） */
+  /** 会话列表透传（「按 cwd 取最新会话」选取面；R185 扩 workspaceRoots / origins 过滤谓词） */
   listSessions(
-    options: { workspaceRoot?: string; limit?: number; view?: 'active' | 'archived' | 'all' } = {},
+    options: {
+      workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
+      limit?: number;
+      view?: 'active' | 'archived' | 'all';
+    } = {},
   ): SessionRow[] {
     this.ensureOpen();
     return this.store.listSessions(options);
   }
 
-  /** 会话清单游标分页透传（挖掘 51 轮件 A——切换器超窗老会话可达；旧法保留） */
+  /** 会话清单游标分页透传（挖掘 51 轮件 A——切换器超窗老会话可达；旧法保留；sort / workspaceRoots / origins 同透） */
   listSessionsPage(
     options: {
       workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
       limit?: number;
       cursor?: string;
       view?: 'active' | 'archived' | 'all';
+      sort?: 'updated' | 'created';
     } = {},
   ): {
     rows: SessionRow[];
@@ -412,8 +421,15 @@ export class Persistence {
     return this.store.listSessionsPage(options);
   }
 
-  /** 会话全量计数（B2 截断披露单源——store 同名透传） */
-  countSessions(options: { view?: 'active' | 'archived' | 'all' } = {}): number {
+  /** 会话全量计数（B2 截断披露单源——store 同名透传；workspaceRoot / workspaceRoots / origins 谓词同透） */
+  countSessions(
+    options: {
+      view?: 'active' | 'archived' | 'all';
+      workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
+    } = {},
+  ): number {
     return this.store.countSessions(options);
   }
 

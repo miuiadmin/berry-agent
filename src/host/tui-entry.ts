@@ -93,6 +93,7 @@ import type { GoalFace } from './core-plugins.js';
 import type { CorePluginReference } from './loader.js';
 import { runWithSessionAnchor } from './session-anchor.js';
 import { liveCommandArgumentItems, type LiveCompletionDeps } from './live-completions.js';
+import { mentionCatalogItems, mergeMentionItems, type MentionCatalogDeps } from './mention-completions.js';
 import {
   commandArgumentItems,
   commandItems,
@@ -572,6 +573,17 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           }
         | undefined;
     }>('plugin-load-report');
+    // 统一提及弹层目录源依赖（R38——2026-12-02 TUI 对标 Codex 批，07 §4.1 L211 补全
+    // 弹层条批注：`@` 弹层并流文件 / 目录、技能、插件三类来源）：技能清单取 'skills'
+    // 服务面（core:skills provide——件缺席 = 技能类诚实缺席）、插件集取上方的
+    // 'plugin-load-report' 服务面（已启用 ∪ 已跳过——与 /plugins 尾参位同集）；两取
+    // 器每查询现取（与 live-completions per-query 律一致——不缓存）。目录铸造与去重
+    // 律归 mention-completions 件；与文件源合流在下方 autocomplete.mentions 装配位
+    // （mergeMentionItems——目录在前文件在后，union 两腿透传）
+    const mentionCatalogDeps: MentionCatalogDeps = {
+      skills: () => scope.tryGet<SkillsRegistry>('skills')?.list(),
+      ...(pluginLoadReport !== undefined ? { pluginReport: () => pluginLoadReport.report() } : {}),
+    };
     // goal 服务面（'goal' 窄面 GoalFace——core 件注册；件缺席 = 诚实缺席）
     const goalFace = scope.tryGet<GoalFace>('goal');
     const liveCompletionDeps: LiveCompletionDeps = {
@@ -2019,6 +2031,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 跳过，本层零过滤零闸知识，backend 收到干净子集）
       reviewsOf: (sessionId) =>
         stack.reviewsOf(sessionId).map(({ seq, findings }) => ({ seq, findings: findings.map((f) => ({ ...f })) })),
+      // 会话来源读面（R36 受控子代理会话只读——07 §4.1 L340 批注）：manager.originOf
+      // 活体面（workspaceRootOf 同律——已开会话按登记值、已 retire / 未开诚实
+      // undefined；只读门两条件〔委派来源 + 任务仍在运行〕的来源位）
+      sessionOriginOf: (sessionId) => stack.manager.originOf(sessionId),
       // 持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定形注③种写双路）：
       // 域键 = 启动锚工作区根（session.workspaceRoot——resume/--session 续接
       // 会话根与 openStartupSession 缺省 cwd 归一两路均已 canonical 归一形；
@@ -2082,7 +2098,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           if (live !== null) return live;
           return commandArgumentItems(command, query, priorArgs);
         },
-        mentions: (query, signal) => mentionSourceFor().get(query, signal),
+        // 统一提及弹层（R38）：目录（技能 `$名` / 插件 `@名`——mentionCatalogItems 每查询
+        // 现取）在前、文件 / 目录源在后合流；文件源腿 signal 线传（全库腿交付位受理）
+        mentions: (query, signal) =>
+          mergeMentionItems(mentionSourceFor().get(query, signal), mentionCatalogItems(query, mentionCatalogDeps)),
       },
       // 高度帽生产路零注入（07 §4.1 R3 批 10j 帽公式单源在 backend）：显式帽
       // 键省略 = backend 构造期按当值几何解析初帽、resize/复起两路随新几何

@@ -39,6 +39,22 @@ export interface EditorState {
 }
 
 /**
+ * 草稿快照（R37 应答窗草稿快照——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252
+ * 批注：开窗快照 {文本, 光标, 暂存图, 粘贴标记登记}）。编辑器态载荷 = 行集 +
+ * 光标位 + 粘贴标记登记（EditorState 的只读投影；暂存图归装配层持有——模型
+ * 不识图片）；由 snapshotDraft 深拷贝产出、与模型现态脱钩（快照后继续编辑
+ * / 清登记不改快照），restoreDraft 原样恢复。对标 codex 问题编辑器独立于主
+ * composer（tui/src/bottom_pane/questions.rs:21-35）——主草稿全程不动；berry
+ * 应答车复用主编辑器，以「快照—换稿—恢复」兑现同义。
+ */
+export interface EditorDraftSnapshot {
+  readonly lines: readonly string[];
+  readonly cursorLine: number;
+  readonly cursorCol: number;
+  readonly markers: ReadonlyMap<number, string>;
+}
+
+/**
  * 输入历史帽（07 呈现面件 2 语义：输入历史 100 条）。值 = persist
  * INPUT_HISTORY_CAP（persist/input-history.ts）同值镜像（07 §4.1 件 2 B1
  * 定值）——两侧各持常量注释互指，值动两处同笔（DAG 两侧互无边使 import
@@ -200,6 +216,57 @@ export class EditorModel {
     this.exitHistoryBrowsing();
     this.notify();
     return expanded.trim();
+  }
+
+  /**
+   * 草稿快照读取（R35 切焦草稿分账——2026-12-02 TUI 对标 Codex 批 07 §4.1 L253
+   * 批注；TuiBackend 按会话存账的读面）：返回**真实草稿**状态的深拷贝——历史
+   * 浏览态（↑ 翻阅）优先读 historyDraft（即使叠加回搜态亦保浏览前真实底稿——
+   * 07 §4.1 L253 落码注），常态回搜（ctrl+r 预览）读 search.draft，不读被预览
+   * 占用的行集；粘贴标记登记随行（还原后占位行仍可展开）；光标位随行。只读不动状态。
+   */
+  captureDraft(): EditorState {
+    const source =
+      this.historyIndex > -1 && this.historyDraft !== null
+        ? this.historyDraft
+        : this.search !== null
+          ? this.search.draft
+          : this.state;
+    return structuredClone(source);
+  }
+
+  /**
+   * 草稿快照（R37——应答窗开窗位调用）：同 captureDraft（并入后合流——应答车道
+   * 与切焦车道同读**真实草稿**：浏览 / 回搜态下开窗不丢底稿）；markers 为独立
+   * Map 副本，与模型现态脱钩。零副作用：不动状态、不入 undo、不通知。
+   */
+  snapshotDraft(): EditorDraftSnapshot {
+    return this.captureDraft();
+  }
+
+  /**
+   * 草稿快照还原（R35——切到已有账的会话时整替编辑器状态；R37——应答完 /
+   * 队列空退役位同用）：行集 / 光标 / 粘贴登记一并落位；历史浏览与回搜态连清；
+   * **undo / redo 两栈同清**——线性 undo 栈是编辑器单例非按会话分账，不清即他
+   * 会话内 undo 可召回旧焦稿（跨会话误发面）；应答车道同理——应答车窗内的编辑
+   * 链属应答车道（半截不应经 undo 回潮到恢复后的主稿），清后恢复稿是新基线。
+   * 入参 undefined = 清稿（空状态）。onChange 照发（宿主对账链随帧——TuiBackend
+   * 换稿期置守卫位让帧式对账让位）。入参型取只读快照形（R37 的
+   * EditorDraftSnapshot）——R35 的 captureDraft 产物（EditorState）与 R37 的
+   * snapshotDraft 产物皆可回填。
+   */
+  restoreDraft(snapshot: EditorDraftSnapshot | undefined): void {
+    this.exitHistoryBrowsing();
+    // structuredClone 运行时产出独立可变深拷贝（静态型随入参——断言归 EditorState）
+    this.state =
+      snapshot === undefined
+        ? { lines: [''], cursorLine: 0, cursorCol: 0, markers: new Map() }
+        : (structuredClone(snapshot) as EditorState);
+    this.undoStack.clear();
+    this.lastAction = null;
+    this.preedit = null; // IME 预编辑不跨会话携带
+    this.preferredVisualCol = null;
+    this.notify();
   }
 
   /* ---------------- 插入路（text 游程 / IME 提交 / 粘贴共用） ---------------- */
@@ -1064,10 +1131,20 @@ export class EditorModel {
     return this.search === null ? null : { query: this.search.query, status: this.search.status };
   }
 
-  /** 开搜（ctrl+r）：pushUndo（采编后 undo 一步可回搜前稿）+ 草稿快照（esc 还原源） */
+  /**
+   * 开搜（ctrl+r）：pushUndo（采编后 undo 一步可回搜前稿）+ 草稿快照（esc 还原源）。
+   * 历史浏览态下开回搜（07 §4.1 L253 落码注——暂存图归属律 × R35/R37；Wave 2 二轮冷读 #4）：
+   * - `search.draft` 继承浏览前的真实草稿 `historyDraft`（而非当前预览的史目 `this.state`），
+   *   防止切焦存账 / 应答窗快照 / Esc 取消丢失原稿并打破「暂存图数 ≤ 现稿占位数」不变量；
+   * - 首入浏览态 `navigateHistory` 已把浏览前真实底稿推入 undo 栈，此处不再重复 `pushUndo()`，
+   *   避免把预览中的史目写入 undo 栈导致 Esc 取消还原后 `undo` 退回未采编史目并随占位差分弹掉原稿图。
+   */
   beginHistorySearch(): void {
-    this.pushUndo();
-    this.search = { query: '', matches: [], cursor: -1, status: 'idle', draft: structuredClone(this.state) };
+    // 浏览态判据（与下方 baseDraft 取值同式——属性访问不被别名窄化，内联重判）
+    const browsing = this.historyIndex > -1 && this.historyDraft !== null;
+    if (!browsing) this.pushUndo();
+    const baseDraft = this.historyIndex > -1 && this.historyDraft !== null ? this.historyDraft : this.state;
+    this.search = { query: '', matches: [], cursor: -1, status: 'idle', draft: structuredClone(baseDraft) };
   }
 
   /**
@@ -1137,11 +1214,15 @@ export class EditorModel {
     this.exitHistoryBrowsing(); // 清 search + 浏览账（只清账不还原——程序面语义优先）
   }
 
-  /** 取消（esc）：还原搜索前草稿 */
+  /** 取消（esc）：还原搜索前真实草稿；若由历史浏览态进回搜，已回到浏览前底稿故连清浏览态 */
   cancelHistorySearch(): void {
     if (this.search === null) return;
     const draft = this.search.draft;
     this.search = null;
+    if (this.historyIndex > -1 && this.historyDraft !== null) {
+      this.historyIndex = -1;
+      this.historyDraft = null;
+    }
     this.state = structuredClone(draft);
     this.notify();
   }

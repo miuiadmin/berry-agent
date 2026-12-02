@@ -242,6 +242,25 @@ describe('CombinedAutocompleteProvider 三源路由', () => {
     expect(queries).toEqual(['']);
     expect(result?.items.length).toBe(2);
   });
+
+  it('路由位收口注入（R38——修前红：result 无 route 位，弹层键面分职无从判别）：三路由各自命名言 + 异步腿同收口', async () => {
+    const provider = new CombinedAutocompleteProvider({
+      commands: () => [item('/model')],
+      commandArguments: () => [item('sn')],
+      mentions: () => [item('docs/', '@/docs/')],
+    });
+    expect(syncOf(provider.getCompletions({ lines: ['/mo'], cursorLine: 0, cursorCol: 3 }))?.route).toBe('command');
+    expect(syncOf(provider.getCompletions({ lines: ['/model sn'], cursorLine: 0, cursorCol: 9 }))?.route).toBe(
+      'argument',
+    );
+    expect(syncOf(provider.getCompletions({ lines: ['/model @do'], cursorLine: 0, cursorCol: 10 }))?.route).toBe(
+      'mention', // @ 优先于参数段——路由位同判
+    );
+    const asyncMention = new CombinedAutocompleteProvider({ mentions: () => Promise.resolve([item('x')]) });
+    const outcome = asyncMention.getCompletions({ lines: ['see @'], cursorLine: 0, cursorCol: 5 });
+    expect(isPromiseOutcome(outcome)).toBe(true);
+    expect(((await outcome) as AutocompleteResult | null)?.route).toBe('mention');
+  });
 });
 
 /* ---------------- 弹层 ---------------- */
@@ -397,11 +416,14 @@ describe('AutocompletePopup', () => {
     expect(model.getText()).toBe('/help'); // 幂等代换——文本不变但键被消费
   });
 
-  it('半输入前缀形：enter 照常应用（补全流保形防矫枉过正）', () => {
+  it('半输入前缀形：R38 翻档——命令路 enter 应用高亮首项后即派发（onEnterDispatch 恰一次；修前红锚：只应用不派发、须二次回车——补全流「照常应用」旧锁自此翻档）', () => {
     const { model, popup, refresh } = rig(['/m']);
     refresh();
+    const dispatched: string[] = [];
+    popup.onEnterDispatch = () => dispatched.push(model.getText());
     expect(popup.handleEvent(key('enter'))).toBe(true);
     expect(model.getText()).toBe('/model'); // 前缀两候选（/model、/memory）——应用高亮首项
+    expect(dispatched).toEqual(['/model']); // 补全并执行——同拍派发（代换先于派发）
   });
 
   // —— 全量输入穿透律·尾空格铸造形（2026-10-02 e2e Enter 间歇丢失定罪修复）：
@@ -414,7 +436,13 @@ describe('AutocompletePopup', () => {
     model.setText('/resume e2ehist');
     const popup = new AutocompletePopup(model);
     // live-completions 位判三铸造形：label 短形、replacement 全 id 尾空格
-    popup.applyResult({ items: [item('e2ehist', 'e2ehist ', '测试会话')], query: '', replaceStart: 8, replaceEnd: 15 });
+    popup.applyResult({
+      items: [item('e2ehist', 'e2ehist ', '测试会话')],
+      query: '',
+      replaceStart: 8,
+      replaceEnd: 15,
+      route: 'argument',
+    });
     expect(popup.visible).toBe(true);
     expect(popup.handleEvent(key('enter'))).toBe(false); // 穿透——修前 'e2ehist' !== 'e2ehist ' 判非全量 → applySelection 吞键
     expect(model.getText()).toBe('/resume e2ehist'); // 无代换发生（修前追加不可见尾空格）
@@ -424,7 +452,13 @@ describe('AutocompletePopup', () => {
     const model = new EditorModel();
     model.setText('/resume e2ehist');
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [item('e2ehist', 'e2ehist ', '测试会话')], query: '', replaceStart: 8, replaceEnd: 15 });
+    popup.applyResult({
+      items: [item('e2ehist', 'e2ehist ', '测试会话')],
+      query: '',
+      replaceStart: 8,
+      replaceEnd: 15,
+      route: 'argument',
+    });
     expect(popup.handleEvent(key('tab'))).toBe(true);
     expect(model.getText()).toBe('/resume e2ehist '); // 尾空格补齐（应用后直进下一 token 位）
   });
@@ -461,21 +495,22 @@ describe('AutocompletePopup', () => {
     expect(popup.visible).toBe(false);
   });
 
-  it('全量输入穿透：@ 文件段源同律（label 与 replacement 异形时不穿透）', () => {
+  it('全量输入穿透：@ 文件段源同律（label 与 replacement 异形时不穿透）——R38 提及路应用尾补分隔符', () => {
     // mentions 源 label 'docs/' replacement '@/docs/'——输入 '@' 后 token '@'
-    // 与候选 replacement '@/docs/' 异形 → enter 仍应用（异形不穿透）
+    // 与候选 replacement '@/docs/' 异形 → enter 仍应用（异形不穿透）；R38：提及路
+    // 行尾形尾补一个空格（光标落空格后——下一键入是新 token）
     const { model, popup, refresh } = rig(['see @']);
     refresh();
     expect(popup.handleEvent(key('enter'))).toBe(true);
-    expect(model.getText()).toBe('see @/docs/');
+    expect(model.getText()).toBe('see @/docs/ ');
   });
 
   it('引号形 replacement：代换后行内引号形 + 后续空格不再触发（防尾空格击穿）', () => {
     const { model, popup, refresh } = rig(['see @doc']);
     refresh();
-    popup.handleEvent(key('enter')); // 选中 docs/ → replacement '@/docs/'
-    expect(model.getText()).toBe('see @/docs/');
-    // 引号形演示：label 含空格的源给引号形 replacement
+    popup.handleEvent(key('enter')); // 选中 docs/ → replacement '@/docs/'（R38：行尾尾补空格）
+    expect(model.getText()).toBe('see @/docs/ ');
+    // 引号形演示：label 含空格的源给引号形 replacement（分隔符补在闭引号后——token 整体仍是引号形）
     const model2 = new EditorModel();
     const provider2 = new CombinedAutocompleteProvider({
       mentions: () => [item('my file.txt', '@"my file.txt"')],
@@ -491,7 +526,7 @@ describe('AutocompletePopup', () => {
     refresh2();
     expect(popup2.visible).toBe(true); // 引号内空格未断 token——补全仍触发
     popup2.handleEvent(key('enter'));
-    expect(model2.getText()).toBe('see @"my file.txt"'); // 引号形防尾空格击穿
+    expect(model2.getText()).toBe('see @"my file.txt" '); // 引号形防尾空格击穿（R38 尾补分隔符在闭引号后）
   });
 
   it('渲染：候选行 + 选中行 `› ` 沟槽填充形（16 档 inverse 回退）+ desc 列对齐 dim + 铺底遮蔽（R29/spec-34 翻档）', () => {
