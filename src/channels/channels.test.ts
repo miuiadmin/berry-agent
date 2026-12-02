@@ -87,6 +87,8 @@ function fakeBackend(
       nextCursor: string | null;
       total: number;
     }>;
+    /** 第十二参（R11 /delete 薄壳——删除确认预置目标位；/sessions 路恒 undefined） */
+    confirmTargetId?: string;
   }[] = [];
   let sessionsOpenReturn = false;
   const usageOpens: { sessionId: string; summary: unknown }[] = [];
@@ -160,6 +162,7 @@ function fakeBackend(
               nextCursor: string | null;
               total: number;
             }>,
+            confirmTargetId?: string,
           ) => {
             sessionsOpens.push({
               sessions,
@@ -173,6 +176,7 @@ function fakeBackend(
               moreCursor,
               onArchive,
               onSwitchView,
+              confirmTargetId,
             });
             return sessionsOpenReturn;
           },
@@ -1968,5 +1972,122 @@ describe('foldErrorText 码单写律（07 §4.1 V-0 注⑤——前缀码 XOR �
   it('message 含码但非前缀位（中段引用）→ 前缀维持（判据锚前缀非全文含）', () => {
     const err = new BaseError('SESSION_CLOSED', '会话已关，他处码可查注册表');
     expect(foldErrorText(err)).toBe('SESSION_CLOSED：会话已关，他处码可查注册表');
+  });
+});
+
+describe('命令面三新位服务面透传（03 §2.2 registerCommand 条 R27 批注——ctx.channels.registerCommand 同形第四位）', () => {
+  it('registerCommand 第四位 options 透传注册表：listCommands 全量含位 / getCommand 别名可中返主名 / 别名分发随主名', async () => {
+    const s = createChannels();
+    const calls: string[] = [];
+    s.registerCommand(
+      'gated',
+      () => {
+        calls.push('gated');
+      },
+      '说明',
+      { aliases: ['g'], hidden: true, availableDuringTask: false },
+    );
+    expect(s.listCommands().find((c) => c.name === 'gated')).toMatchObject({
+      aliases: ['g'],
+      hidden: true,
+      availableDuringTask: false,
+    });
+    expect(s.getCommand('g')?.name).toBe('gated'); // 别名键 → 主名条目
+    expect(s.getCommand('gated')?.availableDuringTask).toBe(false);
+    expect(s.getCommand('nope')).toBeUndefined();
+    expect(await s.dispatchCommand('/g')).toBe(true);
+    expect(calls).toEqual(['gated']);
+  });
+
+  it('既有三参形零破坏：不传 options 即缺省位（aliases 空 / hidden false / availableDuringTask true）', () => {
+    const s = createChannels();
+    s.registerCommand('legacy', () => undefined, '旧形');
+    expect(s.getCommand('legacy')).toMatchObject({
+      description: '旧形',
+      aliases: [],
+      hidden: false,
+      availableDuringTask: true,
+    });
+  });
+});
+
+describe('confirmDeleteFocusedSession（R11 /delete 薄壳——复用 /sessions 确认视图的编排位，锚当前聚焦会话）', () => {
+  const list = [
+    { id: 's2', title: '乙', updatedAt: 1, active: false },
+    { id: 's1', updatedAt: 2, active: true },
+  ];
+  const fetchList = async () => ({ rows: list, nextCursor: null as string | null });
+
+  it('注入在场 + 聚焦会话在清单：扇出 openSessions 带第十二参 confirmTargetId = 聚焦会话 + onDelete 在场（零第二套确认 UI）', async () => {
+    const s = createChannels({
+      sessions: fetchList,
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    expect(await s.confirmDeleteFocusedSession()).toBe(true);
+    expect(b.sessionsOpens).toHaveLength(1);
+    expect(b.sessionsOpens[0]!.confirmTargetId).toBe('s1'); // 锚当前聚焦会话
+    expect(b.sessionsOpens[0]!.onDelete).toBeInstanceOf(Function); // 删除回调 = /sessions d 键同款 wrapper
+    expect(b.notified).toEqual([]);
+    // /sessions 路不受扰：第十二参恒 undefined（清单态开屏）
+    await s.dispatchCommand('/sessions');
+    expect(b.sessionsOpens[1]!.confirmTargetId).toBeUndefined();
+  });
+
+  it('deleteSession 注入缺席：不虚报——warn 提示 + 零扇出 + 返 false', async () => {
+    const s = createChannels({ sessions: fetchList });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    expect(await s.confirmDeleteFocusedSession()).toBe(false);
+    expect(b.sessionsOpens).toEqual([]);
+    expect(b.notified).toEqual([{ message: expect.stringContaining('不支持删除会话'), level: 'warn' }]);
+  });
+
+  it('焦点空悬：warn 提示没有可删除的对象 + 零扇出', async () => {
+    const s = createChannels({
+      sessions: fetchList,
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    expect(await s.confirmDeleteFocusedSession()).toBe(false);
+    expect(b.sessionsOpens).toEqual([]);
+    expect(b.notified).toEqual([{ message: expect.stringContaining('没有聚焦会话'), level: 'warn' }]);
+  });
+
+  it('聚焦会话不在清单（零事件会话无库行）：warn 诚实拒不开屏（不静默落到清单态）', async () => {
+    const s = createChannels({
+      sessions: fetchList,
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('s-fresh'); // 未入清单的零事件会话
+    await s.focus('s-fresh');
+    expect(await s.confirmDeleteFocusedSession()).toBe(false);
+    expect(b.sessionsOpens).toEqual([]);
+    expect(b.notified).toEqual([{ message: expect.stringContaining('没有可删除的内容'), level: 'warn' }]);
+  });
+
+  it('全体 falsy（无副屏钩后端）：warn 降级提示 + 返 false（不静默假装已开）', async () => {
+    const s = createChannels({
+      sessions: fetchList,
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('web');
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    expect(await s.confirmDeleteFocusedSession()).toBe(false);
+    expect(b.notified).toEqual([{ message: expect.stringContaining('不支持删除会话'), level: 'warn' }]);
   });
 });

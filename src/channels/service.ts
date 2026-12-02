@@ -16,6 +16,7 @@ import type {
   AskKind,
   ChannelsOptions,
   CommandHandler,
+  CommandRegisterOptions,
   CommandSpec,
   NotifyLevel,
   SessionEnvelope,
@@ -105,9 +106,31 @@ export interface ChannelsService<TProjection> {
   pendingAsks(sessionId: string): readonly AskKind[];
 
   // ---- 命令面便捷透传（ctx.channels.registerCommand 同形——host 装配侧直挂） ----
-  registerCommand(name: string, handler: CommandHandler, description?: string): Disposer;
+  /**
+   * 命令注册（03 §2.2 registerCommand 条 R27 批注——第四位 options 三新位
+   * aliases / hidden / availableDuringTask，皆可选有缺省；前三位不动）。
+   */
+  registerCommand(
+    name: string,
+    handler: CommandHandler,
+    description?: string,
+    options?: CommandRegisterOptions,
+  ): Disposer;
   dispatchCommand(input: string, sessionId?: string): Promise<boolean>;
   listCommands(): readonly CommandSpec[];
+  /**
+   * 按名查册（主名或别名可中——返主名条目；未注册返 undefined）。同步读面：
+   * TUI 提交路由的未识别命令判定（R06）与任务门判据位（R27）消费——执法位
+   * 在 TUI 后端提交路由、不在 dispatch（CLI / webui 面暂不执法）。
+   */
+  getCommand(name: string): CommandSpec | undefined;
+  /**
+   * 开会话切换器并预置删除确认、锚当前聚焦会话（07 §4.1 R11 批注——`/delete`
+   * 薄壳的编排复用位：复用 /sessions 的确认视图与删除回调 wrapper，零第二套
+   * 确认 UI；/sessions d 键保留）。回执路由归核：注入缺席 / 焦点空悬 / 聚焦
+   * 会话不在清单（零事件会话无库行）/ 后端未开 → warn 诚实提示、返 false。
+   */
+  confirmDeleteFocusedSession(): Promise<boolean>;
 }
 
 /** 未知异常折用户面串（与 checkpoint 命令面折面同形）：BaseError 码直呈
@@ -241,6 +264,9 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
         }
       },
       '记忆管理页（冻结/忘掉/恢复/导出）',
+      // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射 /memory ↔
+      // Memories 取 false）：执法位在 TUI 提交路由（注册面只承载位）
+      { availableDuringTask: false },
     );
   }
 
@@ -253,6 +279,13 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
   // 选定回调 = open+focus（选定即续接可写——submitText 未开会话返
   // undefined 的「理论不达」防御位补上机器路；open 幂等使已开会话零成本
   // 直达）；注入缺席保持纯 focus 查看器（零行为变）〕
+  // 〔2026-12-02 TUI 对标 Codex 批 R11 批注——/delete 薄壳的编排复用位：开屏体
+  // 自 /sessions handler 提取为 openSessionsPicker（同一闭包族——选定回调 /
+  // 删除回调 wrapper / 续页 / 视图切换 / 开史复原全复用，零第二套确认 UI）；
+  // /sessions 命令走无参形（清单态），confirmDeleteFocusedSession 走带
+  // confirmTargetId 形（呈现件预置确认视图锚聚焦会话）。注入缺席 = 缺席不
+  // 虚报（confirmDeleteFocusedSession 的 deleteSession 守卫在方法体内）〕
+  let openSessionsPicker: ((confirmTargetId?: string) => Promise<boolean>) | undefined;
   if (opts.sessions !== undefined) {
     const fetchSessions = opts.sessions;
     // ── cursor token 单形（53 轮件 B）`v:<view>:<storeCursor>`：所有
@@ -318,166 +351,184 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
               },
             )
         : undefined;
+    // 开屏体（/sessions 命令与 R11 /delete 薄壳两消费位单源）：confirmTargetId
+    // 在场 = 呈现件预置删除确认视图锚该会话（聚焦会话不在首拉清单 → 诚实拒
+    // 不开屏——零事件会话无库行，静默落到清单态是虚报形）；返是否已开
+    openSessionsPicker = async (confirmTargetId?: string): Promise<boolean> => {
+      // 首拉（挖掘 51 轮件 A 分页形）：rows 直承既有清单消费（selectSession
+      // /两扇出位零动），nextCursor 快照经第九参直达呈现件（53 轮件 B 起
+      // token 单形包装——首开恒活跃视图，装配侧 wrapper 钉 'active'）
+      const first = await fetchSessions();
+      const sessions = first.rows;
+      // R11 预置位守卫：确认目标不在首拉清单（零事件会话无库行）→ 诚实拒不
+      // 开屏（§4.4 律二：事实句 + 出路句）
+      if (confirmTargetId !== undefined && !sessions.some((s) => s.id === confirmTargetId)) {
+        uiCore.notify('当前会话还没有对话记录——没有可删除的内容（新会话发出首条消息后才会保存）', {
+          level: 'warn',
+        });
+        return false;
+      }
+      // 续页拉 wrapper（53 轮件 B——注入不再直通）：剥标记还原
+      // (view, storeCursor) 同视图真拉，nextCursor 以同视图再包装出
+      const onLoadMore = (
+        cursor: string,
+      ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null }> => {
+        const { view, storeCursor } = unwrapCursor(cursor);
+        return fetchSessions(storeCursor, view).then((page) => ({
+          rows: page.rows,
+          nextCursor: wrapCursor(view, page.nextCursor),
+        }));
+      };
+      // 视图切换闭包（53 轮件 B 's' 键——sessions 注入自合成）：整页真拉 +
+      // 视图域总数（B2「清单与总数同过滤」律的视图化延伸）
+      const onSwitchView = (
+        view: UiSessionListView,
+      ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }> =>
+        fetchSessions(undefined, view).then(async (page) => ({
+          rows: page.rows,
+          nextCursor: wrapCursor(view, page.nextCursor),
+          total: (await opts.sessionsTotal?.(view)) ?? page.rows.length,
+        }));
+      // B2 截断披露：总数注入在场即取（超窗时切换器头行注记）；缺席回退
+      // 清单长度（= 全量已呈现，头行原形）
+      const total = (await opts.sessionsTotal?.()) ?? sessions.length;
+      // 尾段预览懒加载闭包（挖掘 35 轮 B5——注入在场才透传，缺席 undefined
+      // 键无效零行为变；异步回执归呈现件缓存不经核路由）
+      const preview = opts.sessionPreview;
+      // 选定回调（核内铸，定义在 handler 内——挖掘 39 轮件 III 勘正：清单
+      // 绑定在本 handler 的 fetchSessions 之后（原定义在 register 块外闭包
+      // 捕不到清单），跨工作区告知须查清单 workspaceRoot/title，两行 find
+      // 与呈现同源零竞态）；registry.focus() 既有权威路（未注册会话 focus
+      // 视同注册——焦点即活跃声明）
+      // 〔2026-09-30 选定回调升级：resumeSession 注入在场时 = open+focus
+      // （选定即续接可写）；注入缺席保持纯 focus 查看器（零行为变）。
+      // 副屏 onSelect 是用户面不是异常面：注入闭包非 async（生产形在读面
+      // 预检同步抛 PERSIST_DATA_CORRUPT）与异步 reject 都就地折 error
+      // notify——直穿会沿 onSelect→alt-screen→engine 成
+      // uncaughtException 杀整个 TUI；false 回执（会话不在场）焦点不动 +
+      // warn 诚实拒（true 才走 focus——与 /resume 文本路回执路由同律）；
+      // focus 本身拒绝（拉投影失败）同折「切焦失败」——void 弃接会让
+      // rejection 逃出成 unhandledRejection〕
+      // 〔挖掘 39 轮件 III——跨工作区切焦告知：chosen/prevRoot 须在 focus
+      // 调用前捕获（registry.focus 入口 await 前同步置位 currentFocus——
+      // resolve 后读 registry.focusedId 恒新焦点，「事后比对」判据恒假）；
+      // focus 成功回调内两路同挂告知〕
+      const selectSession = (sessionId: string) => {
+        const chosen = sessions.find((s) => s.id === sessionId);
+        const prevRoot = sessions.find((s) => s.id === registry.focusedId)?.workspaceRoot;
+        // 跨工作区切焦告知（两路同挂）：双侧根在场且 path.resolve 归一后
+        // 不等才发（@ 引用与命令以新工作区为根——用户预期锚定；尾斜杠/
+        // 相对形经 resolve 归一同库不误报）；同库零噪音；任一缺席诚实不
+        // 发（清单截断窗外会话根不可知——宁缺勿谎）；题严格同 picker
+        // 词汇（title 非 undefined 且非空串，否则「（无题）」）
+        const notifyCrossWorkspace = (): void => {
+          if (chosen === undefined) return;
+          const root = chosen.workspaceRoot;
+          if (root === undefined || prevRoot === undefined) return;
+          if (resolve(root) === resolve(prevRoot)) return;
+          const title = chosen.title !== undefined && chosen.title !== '' ? chosen.title : '（无题）';
+          uiCore.notify(`已切到『${title}』——工作区 ${root}，@ 引用与命令将以该工作区为根`);
+        };
+        if (opts.resumeSession !== undefined) {
+          try {
+            void opts
+              .resumeSession(sessionId)
+              .then((ok) => {
+                if (ok)
+                  void registry
+                    .focus(sessionId)
+                    .then(() => {
+                      notifyCrossWorkspace(); // 续接路同挂（成功位才告知）
+                    })
+                    .catch((err: unknown) => {
+                      uiCore.notify(`切换会话失败：${foldErrorText(err)}`, { level: 'error' });
+                    });
+                else uiCore.notify(`会话不存在：${sessionId}——输入 /sessions 查看会话列表`, { level: 'warn' });
+              })
+              .catch((err: unknown) => {
+                uiCore.notify(`续接失败：${foldErrorText(err)}`, { level: 'error' });
+              });
+          } catch (err) {
+            uiCore.notify(`续接失败：${foldErrorText(err)}`, { level: 'error' });
+          }
+        } else
+          void registry
+            .focus(sessionId)
+            .then(() => {
+              notifyCrossWorkspace(); // 纯 focus 查看器路同挂
+            })
+            .catch((err: unknown) => {
+              uiCore.notify(`切换会话失败：${foldErrorText(err)}`, { level: 'error' }); // 同防
+            });
+      };
+      // 'o' 开史闭包（挖掘 50 轮件 C）：picker 光标行会话完整史两段开合——
+      // backend 即收形收切换器后，按既有 /history 注入拉全量投影（签名本支
+      // 持任意 id）→ 开回看器（onForkEdit 诚实缺席——回溯是焦点会话
+      // /history 路独有面，'o' 路是快照查看语义）；键面退出复原切换器含
+      // 光标位（reopen 重发 openSessions 带 initialCursor）；投影拉取失败
+      // 折 error notify 不直穿（selectSession 同律——直穿沿 alt 输入链成
+      // uncaughtException 杀整个 TUI）。先铸局部别名（谓词闭包窄化不传播
+      // ——/history handler 同形）
+      const fetch = opts.history;
+      const openHistoryAt =
+        fetch === undefined
+          ? undefined
+          : (id: string, cursorAt: number): void => {
+              void fetch(id)
+                .then((messages) => {
+                  const reopen = (): void => {
+                    for (const b of allBackends())
+                      b.openSessions?.(
+                        sessions,
+                        selectSession,
+                        total,
+                        deleteSessionWithReceipt,
+                        preview,
+                        openHistoryAt,
+                        cursorAt,
+                        onLoadMore,
+                        wrapCursor('active', first.nextCursor),
+                        archiveWithReceipt,
+                        onSwitchView,
+                      );
+                  };
+                  for (const b of allBackends()) b.openHistory?.(id, messages, undefined, reopen);
+                })
+                .catch((err: unknown) => {
+                  uiCore.notify(`回看拉取失败：${foldErrorText(err)}`, { level: 'error' });
+                });
+            };
+      let opened = false;
+      for (const b of allBackends()) {
+        if (
+          b.openSessions?.(
+            sessions,
+            selectSession,
+            total,
+            deleteSessionWithReceipt,
+            preview,
+            openHistoryAt,
+            undefined,
+            onLoadMore,
+            wrapCursor('active', first.nextCursor),
+            archiveWithReceipt,
+            onSwitchView,
+            confirmTargetId,
+          ) === true
+        )
+          opened = true;
+      }
+      if (!opened) {
+        uiCore.notify(confirmTargetId !== undefined ? '当前界面不支持删除会话' : '当前界面不支持会话切换', {
+          level: 'warn',
+        });
+      }
+      return opened;
+    };
     commands.register(
       'sessions',
       async () => {
-        // 首拉（挖掘 51 轮件 A 分页形）：rows 直承既有清单消费（selectSession
-        // /两扇出位零动），nextCursor 快照经第九参直达呈现件（53 轮件 B 起
-        // token 单形包装——首开恒活跃视图，装配侧 wrapper 钉 'active'）
-        const first = await fetchSessions();
-        const sessions = first.rows;
-        // 续页拉 wrapper（53 轮件 B——注入不再直通）：剥标记还原
-        // (view, storeCursor) 同视图真拉，nextCursor 以同视图再包装出
-        const onLoadMore = (
-          cursor: string,
-        ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null }> => {
-          const { view, storeCursor } = unwrapCursor(cursor);
-          return fetchSessions(storeCursor, view).then((page) => ({
-            rows: page.rows,
-            nextCursor: wrapCursor(view, page.nextCursor),
-          }));
-        };
-        // 视图切换闭包（53 轮件 B 's' 键——sessions 注入自合成）：整页真拉 +
-        // 视图域总数（B2「清单与总数同过滤」律的视图化延伸）
-        const onSwitchView = (
-          view: UiSessionListView,
-        ): Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null; total: number }> =>
-          fetchSessions(undefined, view).then(async (page) => ({
-            rows: page.rows,
-            nextCursor: wrapCursor(view, page.nextCursor),
-            total: (await opts.sessionsTotal?.(view)) ?? page.rows.length,
-          }));
-        // B2 截断披露：总数注入在场即取（超窗时切换器头行注记）；缺席回退
-        // 清单长度（= 全量已呈现，头行原形）
-        const total = (await opts.sessionsTotal?.()) ?? sessions.length;
-        // 尾段预览懒加载闭包（挖掘 35 轮 B5——注入在场才透传，缺席 undefined
-        // 键无效零行为变；异步回执归呈现件缓存不经核路由）
-        const preview = opts.sessionPreview;
-        // 选定回调（核内铸，定义在 handler 内——挖掘 39 轮件 III 勘正：清单
-        // 绑定在本 handler 的 fetchSessions 之后（原定义在 register 块外闭包
-        // 捕不到清单），跨工作区告知须查清单 workspaceRoot/title，两行 find
-        // 与呈现同源零竞态）；registry.focus() 既有权威路（未注册会话 focus
-        // 视同注册——焦点即活跃声明）
-        // 〔2026-09-30 选定回调升级：resumeSession 注入在场时 = open+focus
-        // （选定即续接可写）；注入缺席保持纯 focus 查看器（零行为变）。
-        // 副屏 onSelect 是用户面不是异常面：注入闭包非 async（生产形在读面
-        // 预检同步抛 PERSIST_DATA_CORRUPT）与异步 reject 都就地折 error
-        // notify——直穿会沿 onSelect→alt-screen→engine 成
-        // uncaughtException 杀整个 TUI；false 回执（会话不在场）焦点不动 +
-        // warn 诚实拒（true 才走 focus——与 /resume 文本路回执路由同律）；
-        // focus 本身拒绝（拉投影失败）同折「切焦失败」——void 弃接会让
-        // rejection 逃出成 unhandledRejection〕
-        // 〔挖掘 39 轮件 III——跨工作区切焦告知：chosen/prevRoot 须在 focus
-        // 调用前捕获（registry.focus 入口 await 前同步置位 currentFocus——
-        // resolve 后读 registry.focusedId 恒新焦点，「事后比对」判据恒假）；
-        // focus 成功回调内两路同挂告知〕
-        const selectSession = (sessionId: string) => {
-          const chosen = sessions.find((s) => s.id === sessionId);
-          const prevRoot = sessions.find((s) => s.id === registry.focusedId)?.workspaceRoot;
-          // 跨工作区切焦告知（两路同挂）：双侧根在场且 path.resolve 归一后
-          // 不等才发（@ 引用与命令以新工作区为根——用户预期锚定；尾斜杠/
-          // 相对形经 resolve 归一同库不误报）；同库零噪音；任一缺席诚实不
-          // 发（清单截断窗外会话根不可知——宁缺勿谎）；题严格同 picker
-          // 词汇（title 非 undefined 且非空串，否则「（无题）」）
-          const notifyCrossWorkspace = (): void => {
-            if (chosen === undefined) return;
-            const root = chosen.workspaceRoot;
-            if (root === undefined || prevRoot === undefined) return;
-            if (resolve(root) === resolve(prevRoot)) return;
-            const title = chosen.title !== undefined && chosen.title !== '' ? chosen.title : '（无题）';
-            uiCore.notify(`已切到『${title}』——工作区 ${root}，@ 引用与命令将以该工作区为根`);
-          };
-          if (opts.resumeSession !== undefined) {
-            try {
-              void opts
-                .resumeSession(sessionId)
-                .then((ok) => {
-                  if (ok)
-                    void registry
-                      .focus(sessionId)
-                      .then(() => {
-                        notifyCrossWorkspace(); // 续接路同挂（成功位才告知）
-                      })
-                      .catch((err: unknown) => {
-                        uiCore.notify(`切换会话失败：${foldErrorText(err)}`, { level: 'error' });
-                      });
-                  else uiCore.notify(`会话不存在：${sessionId}——输入 /sessions 查看会话列表`, { level: 'warn' });
-                })
-                .catch((err: unknown) => {
-                  uiCore.notify(`续接失败：${foldErrorText(err)}`, { level: 'error' });
-                });
-            } catch (err) {
-              uiCore.notify(`续接失败：${foldErrorText(err)}`, { level: 'error' });
-            }
-          } else
-            void registry
-              .focus(sessionId)
-              .then(() => {
-                notifyCrossWorkspace(); // 纯 focus 查看器路同挂
-              })
-              .catch((err: unknown) => {
-                uiCore.notify(`切换会话失败：${foldErrorText(err)}`, { level: 'error' }); // 同防
-              });
-        };
-        // 'o' 开史闭包（挖掘 50 轮件 C）：picker 光标行会话完整史两段开合——
-        // backend 即收形收切换器后，按既有 /history 注入拉全量投影（签名本支
-        // 持任意 id）→ 开回看器（onForkEdit 诚实缺席——回溯是焦点会话
-        // /history 路独有面，'o' 路是快照查看语义）；键面退出复原切换器含
-        // 光标位（reopen 重发 openSessions 带 initialCursor）；投影拉取失败
-        // 折 error notify 不直穿（selectSession 同律——直穿沿 alt 输入链成
-        // uncaughtException 杀整个 TUI）。先铸局部别名（谓词闭包窄化不传播
-        // ——/history handler 同形）
-        const fetch = opts.history;
-        const openHistoryAt =
-          fetch === undefined
-            ? undefined
-            : (id: string, cursorAt: number): void => {
-                void fetch(id)
-                  .then((messages) => {
-                    const reopen = (): void => {
-                      for (const b of allBackends())
-                        b.openSessions?.(
-                          sessions,
-                          selectSession,
-                          total,
-                          deleteSessionWithReceipt,
-                          preview,
-                          openHistoryAt,
-                          cursorAt,
-                          onLoadMore,
-                          wrapCursor('active', first.nextCursor),
-                          archiveWithReceipt,
-                          onSwitchView,
-                        );
-                    };
-                    for (const b of allBackends()) b.openHistory?.(id, messages, undefined, reopen);
-                  })
-                  .catch((err: unknown) => {
-                    uiCore.notify(`回看拉取失败：${foldErrorText(err)}`, { level: 'error' });
-                  });
-              };
-        let opened = false;
-        for (const b of allBackends()) {
-          if (
-            b.openSessions?.(
-              sessions,
-              selectSession,
-              total,
-              deleteSessionWithReceipt,
-              preview,
-              openHistoryAt,
-              undefined,
-              onLoadMore,
-              wrapCursor('active', first.nextCursor),
-              archiveWithReceipt,
-              onSwitchView,
-            ) === true
-          )
-            opened = true;
-        }
-        if (!opened) {
-          uiCore.notify('当前界面不支持会话切换', { level: 'warn' });
-        }
+        await openSessionsPicker?.();
       },
       '会话切换器（打开清单页——选定即切换）',
     );
@@ -761,14 +812,33 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     pendingAsks(sessionId) {
       return uiCore.pending(sessionId);
     },
-    registerCommand(name, handler, description) {
-      return commands.register(name, handler, description);
+    registerCommand(name, handler, description, options) {
+      return commands.register(name, handler, description, options);
     },
     dispatchCommand(input, sessionId) {
       return commands.dispatch(input, sessionId);
     },
     listCommands() {
       return commands.list();
+    },
+    getCommand(name) {
+      return commands.get(name);
+    },
+    async confirmDeleteFocusedSession() {
+      // 注入守卫（05 §2.5 注入模板「在场即接、缺席不虚报」）：删除回调与清单
+      // 拉取任一缺席 = 无删除能力面——诚实拒不开屏
+      if (opts.sessions === undefined || opts.deleteSession === undefined) {
+        uiCore.notify('当前界面不支持删除会话', { level: 'warn' });
+        return false;
+      }
+      const focusedId = registry.focusedId;
+      if (focusedId === null) {
+        uiCore.notify('没有聚焦会话——没有可删除的对象', { level: 'warn' });
+        return false;
+      }
+      const open = openSessionsPicker;
+      if (open === undefined) return false; // 结构性不可达（sessions 注入在场即铸）——防御位
+      return open(focusedId);
     },
   };
 }

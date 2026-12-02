@@ -214,11 +214,11 @@ async function rigEntry(dataDir: string, cwd: string, overrides: Partial<Paramet
   return { entry, io, faux };
 }
 
-describe('exitCommandItems 退出词补全源（07 §4.1 /exit 批）', () => {
-  it('空 query 单词（/quit 已退役——三反馈批A）；前缀过滤；replacement/detail 形齐', () => {
+describe('exitCommandItems 退出词补全源（07 §4.1 /exit 批；2026-12-02 R06 批注②——/quit 恢复为隐藏别名，补全源仍不列）', () => {
+  it('空 query 单词（/quit 隐藏别名——补全面不供给）；前缀过滤；replacement/detail 形齐', () => {
     expect(exitCommandItems('')).toEqual([expect.objectContaining({ label: '/exit', replacement: '/exit' })]);
     expect(exitCommandItems('ex').map((item) => item.label)).toEqual(['/exit']);
-    expect(exitCommandItems('qu')).toEqual([]); // /quit 已退役（三反馈批A）——补全面不再供给
+    expect(exitCommandItems('qu')).toEqual([]); // /quit 隐藏别名——补全源与 /help 不列、键入即生效（R06 批注②）
     expect(exitCommandItems('zz')).toEqual([]); // 无关前缀零条目
   });
 });
@@ -2737,8 +2737,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // +1 = mode-cycle 档位循环 fold 坏词回执（2026-10-05 ZCode 对标批——
     // onModeCycle 同 openSandboxPanel 律）→ 8；
     // +1 = leader copy 分支浮动 promise 拒面回执（59 轮件 A-1——「命令异常：」
-    // 前缀单源镜像 tui-backend typed 路）→ 9
-    expect(source.split('foldErrorText(').length - 1).toBe(9);
+    // 前缀单源镜像 tui-backend typed 路）→ 9；
+    // +1 = /delete 薄壳开屏体浮动 promise 拒面回执（2026-12-02 TUI 对标 Codex
+    // 批 R11——confirmDeleteFocusedSession 拉取/后端异常折「删除会话失败：」
+    // 不直穿）→ 10
+    expect(source.split('foldErrorText(').length - 1).toBe(10);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -3091,6 +3094,241 @@ describe('/vim 命令全链（host 命令面 ↔ backend 模态面接缝——�
     // 关态零拦截：字母照入稿（提交取证——'x' 入册非命令面吞噬）
     io.send('x\r');
     await until(() => stripAnsi(io.output).includes('› x'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
+
+describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R27 任务门 / R06 未识别命令与 /quit 隐藏别名 / R11 /delete）', () => {
+  /** 就绪门：footer 三行栈首画（起屏完成） */
+  const FOOTER_READY = '工作区写 · ';
+  /** 在飞锚：件 7 OSC 进度序列忙态（trackProgress 忙闲迁移写出——与任务门判据 inFlightBySession 同一翻转；footer 教学文案受宽度预算挤占不作锚） */
+  const BUSY_HINT = '\x1b]9;4;3\x07';
+  /** 闲态锚：件 7 OSC 进度序列闲态（run 收场 → 门开） */
+  const IDLE_HINT = '\x1b]9;4;0\x07';
+
+  /** busy 窗口 rig：首 run 迟响应（闸门手控）——在飞锚 = 忙态 footer 文案 */
+  async function rigBusy(dataDir: string, ws: string) {
+    const { entry, io, faux } = await rigEntry(dataDir, ws, { env: { FAUX_ENTRY_API_KEY: 'ready-key' } });
+    await until(() => io.output.includes(FOOTER_READY));
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    faux.setResponses([
+      async () => {
+        await gate;
+        return messageOf();
+      },
+      () => messageOf(),
+    ]);
+    io.send('一问\r');
+    await until(() => io.output.includes(BUSY_HINT));
+    return { entry, io, faux, release: () => releaseFirst() };
+  }
+
+  it('R27：忙态受控命令报错留稿不执行（/vim /themes /delete）；非受控 /status 照常开；run 收场门开（修前红：忙态 /vim 即刻翻转）', async () => {
+    const { entry, io, release } = await rigBusy(rigDir('tui-gate-data-'), rigDir('tui-gate-ws-'));
+    io.send('/vim\r');
+    await until(() => io.output.includes("'/vim' 在任务进行中不可用")); // 错误行措辞真源 = 07 L288 批注
+    expect(io.output).not.toContain('模态编辑已开'); // 未执行
+    io.send('x'); // 续键重画——草稿保留可证（非清稿后回填）
+    await until(() => stripAnsi(io.output).includes('/vimx'));
+    io.send('\x15'); // 清稿
+    io.send('/themes\r');
+    await until(() => io.output.includes("'/themes' 在任务进行中不可用"));
+    io.send('\x15');
+    io.send('/delete\r'); // /delete ↔ codex Delete 取 false（确认视图不达）
+    await until(() => io.output.includes("'/delete' 在任务进行中不可用"));
+    expect(io.output).not.toContain('将删除：');
+    io.send('\x15');
+    io.send('/status\r'); // 非受控（Status 在 Codex true 组）：忙态照常开
+    await until(() => io.output.includes('状态汇总'));
+    io.send('q'); // 收副屏
+    await until(() => io.output.includes('\x1b[?1049l'));
+    release(); // 首 run 放行 → run 收场
+    const mark = io.output.length;
+    await until(() => io.output.slice(mark).includes(IDLE_HINT)); // 进度闲态（门开锚——与门同账）
+    io.send('/vim\r');
+    await until(() => io.output.includes('模态编辑已开')); // 门开：同词即执行
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R06：未识别命令即时提示 + 草稿还原 + 不入召回史 + 不送模型；带参同处置；行首空白 / 路径起手照常送模型（修前红：现落 onSubmit 兜底进模型）', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-unknown-data-'), rigDir('tui-unknown-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    io.send('/claer\r');
+    await until(() => io.output.includes("未识别命令 '/claer'"));
+    expect(io.output).toContain('输入 / 查看命令列表'); // 指路段（§4.4 律二出路句）
+    expect(faux.state.callCount).toBe(0); // 不送模型
+    io.send('x');
+    await until(() => stripAnsi(io.output).includes('/claerx')); // 草稿还原（续键重画全文）
+    io.send('\x15'); // 清稿
+    io.send('\x1b[A'); // ↑ 无可召回（未识别词不入召回史）
+    await tick();
+    io.send('\r'); // 空稿 enter 无事——史空稿空
+    await tick();
+    expect(faux.state.callCount).toBe(0);
+    io.send('/claer foo "bar baz"\r'); // 带空格实参同处置（不设带实参豁免）
+    await until(() => io.output.includes("未识别命令 '/claer'"));
+    expect(faux.state.callCount).toBe(0);
+    io.send('\x15');
+    // 行首空白起手 → 非命令尝试 → 照常送模型（trim 后稿面 '/claer' 上行）；
+    // 锚窗自提交前取（闲态 footer 教学文案随 run 收场回归——忙态帧无该段）
+    let mark = io.output.length;
+    io.send(' /claer\r');
+    await until(() => faux.state.callCount >= 1);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('› /claer')); // 用户块回声
+    await until(() => io.output.slice(mark).includes(IDLE_HINT));
+    // 路径起手（命令名含 /）→ 非命令尝试 → 照常送模型
+    mark = io.output.length;
+    io.send('/usr/bin/env FOO=1 cmd\r');
+    await until(() => faux.state.callCount >= 2);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/usr/bin/env'));
+    expect(io.output).not.toContain("未识别命令 '/usr"); // 路径起手不报未识别
+    // 已注册命令带前导空白同律（R06 裁定——主控：对本地命令族与通道命令族一律
+    // 成立）：` /status` 不开状态页、整稿送模型（修前红：trim 后照常执行）
+    mark = io.output.length;
+    io.send(' /status\r');
+    await until(() => faux.state.callCount >= 3);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('› /status')); // 用户块回声
+    expect(io.output.slice(mark)).not.toContain('状态汇总'); // 状态页未开
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R06②：/quit 是 /exit 的隐藏别名——键入即退出；/help 命令册与补全源不列', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-quit-data-'), rigDir('tui-quit-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 终端拉高（几何可设——resize 重算）：命令册 ~45 行 + 键位册同量，整册一屏
+    // 可见才可在单帧内断言册尾词条（/exit 在本地族 + 退出词末段）
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    let mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    const helpFrame = stripAnsi(io.output.slice(mark));
+    expect(helpFrame).toContain('/exit'); // 正名在册
+    expect(helpFrame).not.toContain('/quit'); // 隐藏别名不列（册首帧 + 册尾帧皆无）
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    mark = io.output.length;
+    io.send('/qu'); // 前缀补全——弹层不供给隐藏别名
+    await tick();
+    await tick();
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('/quit');
+    io.send('\x15');
+    io.send('/quit\r');
+    expect(await entry).toBe(0); // 键入即生效——与 /exit 同一退出路
+  });
+
+  it('R11：/delete 直达删除确认锚当前会话（复用 /sessions 确认视图）；确认后复焦回执；补全与 /help 词条随增；零事件会话诚实拒（修前红：无 /delete 命令）', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-delete-data-'), rigDir('tui-delete-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 零事件会话无库行——诚实拒不开屏
+    io.send('/delete\r');
+    await until(() => io.output.includes('没有可删除的内容'));
+    expect(io.output).not.toContain('将删除：');
+    // 一问后有库行 → 直达确认视图锚当前会话（/sessions d 键同一确认视图）
+    let mark = io.output.length;
+    io.send('一问\r');
+    await until(() => faux.state.callCount >= 1);
+    await until(() => io.output.slice(mark).includes(IDLE_HINT)); // run 收场（会话有库行——门同账的进度闲态锚）
+    mark = io.output.length;
+    io.send('/delete\r');
+    await until(() => io.output.includes('将删除：'));
+    expect(io.output.slice(mark)).toContain('不可恢复'); // 规范明文案（05 §2.5 定形注①）
+    expect(io.output.slice(mark)).toContain('enter 确认删除');
+    expect(io.output.slice(mark)).not.toContain('enter 切换'); // 非清单态直开
+    io.send('q'); // 取消 → 清单态 → 再 q 回主屏
+    await until(() => io.output.slice(mark).includes('enter 切换'));
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 补全与 /help 词条随增（补全源与命令册两消费面）——终端拉高整册一屏可见
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/del');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/delete'));
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('/delete');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 确认删除 → 编排复用（05 §2.5 六步）→ 复焦回执（归一根无会话 → 新会话）
+    mark = io.output.length;
+    io.send('/delete\r');
+    // 开屏是异步的（首拉清单后开副屏）——锚窗取新鲜切片（全文 includes 会命中上一次
+    // 确认帧的旧字节，enter 就会抢在副屏开出来之前发到主屏）
+    await until(() => io.output.slice(mark).includes('将删除：'));
+    io.send('\r');
+    // deleted → 就地滤行回清单（唯一会话被删 = 空清单诚实空态头行）
+    await until(() => io.output.slice(mark).includes('无会话'));
+    io.send('q'); // 回主屏——停屏缓冲补吐（删除回执 + 复焦回执）
+    await until(() => io.output.includes('已删除会话'));
+    await until(() => io.output.includes('当前会话已被删除——已切到新会话')); // R11 复焦回执措辞真源 = 07 L308 批注
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+  it('R27④：hidden 位只从命令册类消费面隐去——通道命令带 hidden=true 时补全源与 /help 命令册不列、键入即生效（修前红：无按位过滤照常列）', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('tui-hidden-data-'), rigDir('tui-hidden-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    stack.channels.registerCommand(
+      'probe-x',
+      () => stack.channels.notify(stack.channels.focusedId ?? '', '隐藏探针已执行'),
+      '隐藏探针（不应出现在补全与帮助）',
+      { hidden: true },
+    );
+    stack.channels.registerCommand('probe-y', () => undefined, '可见对照探针'); // 同前缀可见对照——弹层渲染落定锚
+    stack.channels.registerCommand('alias-probe', () => undefined, '别名探针', { aliases: ['aprobe'] });
+    // 补全源：弹层有防抖——以同前缀可见对照项出现为「弹层已渲染」锚，再断言隐藏项缺席
+    let mark = io.output.length;
+    io.send('/probe');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/probe-y')); // 对照项在场 = 弹层已落定
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('/probe-x'); // hidden 位过滤
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/aprob');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/alias-probe')); // 正名在场
+    expect(stripAnsi(io.output.slice(mark))).not.toMatch(/\/aprobe(?![a-z-])/); // 别名键不供给
+    io.send('\x15');
+    // /help 命令册：整册一屏可见（终端拉高）——隐藏命令不列、可见命令照列
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    const frame = stripAnsi(io.output.slice(mark));
+    expect(frame).not.toContain('/probe-x');
+    expect(frame).toContain('/probe-y'); // 非隐藏命令照列
+    expect(frame).toContain('/alias-probe'); // 正名照列
+    expect(frame).not.toMatch(/\/aprobe(?![a-z-])/); // 别名键不列
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 键入即生效：隐藏不拦截分发；别名随主名条目分发
+    io.send('/probe-x\r');
+    await until(() => io.output.includes('隐藏探针已执行'));
+    io.send('/aprobe\r');
+    await tick();
+    await tick();
     io.send('\x04');
     expect(await entry).toBe(0);
   });

@@ -14,8 +14,11 @@
  * 回执五档（07 B2 定形注一字不差）：成功（数字源 = compaction/end 载荷
  * 同笔 occludedMessages）/ 薄会话 / 失败三段式（原因一句自 end 载荷 error
  * 补读——通道缺席形无 end 事件，防御性兜底原因）/ busy 排队 / 防重入。
- * busy 判据 = 命令 handler 层读驱动 running 位随参传入（05 §2.2 第 2 条
- * 「服务层无驱动边」——本件是 handler 域执法位）。
+ * busy 档的来路（2026-12-02 TUI 对标 Codex 批 R27——07 L288「/compact 现行
+ * handler 层 busy 自排队让位」）：TUI 命令腿不再读驱动 running 位——聚焦
+ * 会话 run 在飞时 TUI 提交路由任务门先行报错留稿（命令腿不可达）；busy →
+ * 'queued' 档只剩服务层自排队形（compactNow options.busy 的其他调用方与
+ * 排队兑现告知腿 onManualQueuedSettled 消费），回执文本单源不动。
  */
 import type { SessionEvent } from '../contracts/index.js';
 import { BaseError } from '../contracts/index.js';
@@ -24,7 +27,7 @@ import type { SessionLog } from '../session/index.js';
 
 /** /compact 用法（assembly 通道命令注册 description 位——SESSION_EXPORT_USAGE 同族） */
 export const COMPACT_USAGE =
-  '用法：/compact [指引] —— 手动压缩早期对话为摘要（指引 = 对本次摘要的额外要求，可省略；回复进行中会自动排队）';
+  '用法：/compact [指引] —— 手动压缩早期对话为摘要（指引 = 对本次摘要的额外要求，可省略；回复进行中不可用）';
 
 /**
  * 回执事实件（数字/原因的补读面——compactNow 立即形只返枚举，数字与原因
@@ -120,8 +123,6 @@ export interface CompactCommandOutcome {
 export interface CompactCommandDeps {
   /** 会话日志取值器（驱动活体真源；undefined = 会话不在场） */
   readonly logOf: (sessionId: string) => SessionLog | undefined;
-  /** busy 位取值器（命令 handler 层执法判据——驱动 running 位现读） */
-  readonly busyOf: (sessionId: string) => boolean;
   /** 焦点会话现取（无参形真源——TUI 装配位注入） */
   readonly focusedId: () => string | null;
   /** compactNow 服务面（装配位注入真身；测试注入替身） */
@@ -138,8 +139,10 @@ export interface CompactCommandDeps {
  * /compact 命令腿（argv + 命令锚会话 → 回执）：指引 = 尾参全文 join 复原
  * （argv 引号感知分词后 join——含空格指引经引号形无损；恰零参合法），trim
  * 后空白视为缺席（05 §2.2 第 7 条）。会话解析序与 /export 同：显式无（本
- * 命令无 id 参位——argv 全是指引）> 命令锚会话 > focusedId 现取。busy =
- * 驱动 running 位（随参传入服务面）。回执 = 五档单源 compactOutcomeText。
+ * 命令无 id 参位——argv 全是指引）> 命令锚会话 > focusedId 现取。busy 不在
+ * 本腿判（R27 让位注——TUI 提交路由任务门先行；服务层自排队形经
+ * compactNow options 由其调用方自判，本腿恒立即形）。回执 = 五档单源
+ * compactOutcomeText。
  */
 export async function runCompactCommand(
   argv: readonly string[],
@@ -166,10 +169,8 @@ export async function runCompactCommand(
   // 指引参：尾参全文 join 复原 + trim 后空白视为缺席（空白串不透传——
   // buildSummaryPrompt 同判，此处前置归一使缺席形确定）
   const joined = argv.join(' ').trim();
-  const options: ManualCompactOptions = {
-    busy: deps.busyOf(sessionId),
-    ...(joined !== '' ? { instructions: joined } : {}),
-  };
+  // 立即形（R27 让位注——命令腿不携 busy：TUI 任务门已保证聚焦会话闲态）
+  const options: ManualCompactOptions = joined !== '' ? { instructions: joined } : {};
   const outcome = await deps.compactNow(log, options);
   // 完成尾强制重画（07 B2 定形注挂账销账）：仅 'compacted' 档投影已变
   // （nothing/failed 投影未变；queued 的兑现腿在 onManualQueuedSettled 位

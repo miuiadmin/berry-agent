@@ -62,6 +62,7 @@ function assemble(overrides?: {
   subagents: ReturnType<typeof createSubagentService>;
   channels: ReturnType<typeof createChannels>;
   tools: ReturnType<typeof createToolRegistry>;
+  commands: CommandRegistry;
 } {
   const scope = Scope.createRoot();
   const dispatch = new EventDispatch();
@@ -80,12 +81,15 @@ function assemble(overrides?: {
   const channels = overrides?.channels ?? createChannels();
   // 工具注册表真源（受理壳铸造例的 owner 断言面——listFor 读已铸定义）
   const tools = createToolRegistry(dispatch);
+  // 命令注册表真源（ctx.channels.registerCommand 第四位透传锁的观测面——
+  // 2026-12-02 TUI 对标 Codex 批 R27：三新位经 ctx 面同形到达注册表）
+  const commands = new CommandRegistry();
   const handle = createPluginContext({
     pluginId: overrides?.pluginId ?? 'acme-widgets',
     scope,
     dispatch,
     tools,
-    commands: new CommandRegistry(),
+    commands,
     uiBackends: channels,
     llm: { registerProvider: () => () => undefined },
     promptSections,
@@ -107,7 +111,7 @@ function assemble(overrides?: {
     ...(overrides?.hookDispatchGuard !== undefined ? { hookDispatchGuard: overrides.hookDispatchGuard } : {}),
     ...(overrides?.uiWarn !== undefined ? { uiWarn: overrides.uiWarn } : {}),
   });
-  return { handle, dispatch, scope, promptSections, triggers, subagents, channels, tools };
+  return { handle, dispatch, scope, promptSections, triggers, subagents, channels, tools, commands };
 }
 
 /** BaseError 码断言辅助（错码即契约——修 bug 必带回归锁的判据面） */
@@ -151,6 +155,24 @@ describe('装载窗口律（03 §2.1）', () => {
     });
     expect(typeof dispose).toBe('function');
     dispose();
+  });
+
+  it('ctx.channels.registerCommand 第四位 options 同形透传注册表（R27 批注三新位——别名 / 隐藏 / 任务门）', async () => {
+    const { handle, commands } = assemble();
+    const dispose = handle.ctx.channels.registerCommand('ctx-gated', () => undefined, '说明', {
+      aliases: ['cg'],
+      hidden: true,
+      availableDuringTask: false,
+    });
+    // 注册表读面全量含位；别名键 → 主名条目（插件命令与宿主直注册同律）
+    expect(commands.get('ctx-gated')).toMatchObject({ aliases: ['cg'], hidden: true, availableDuringTask: false });
+    expect(commands.get('cg')?.name).toBe('ctx-gated');
+    expect(await commands.dispatch('/cg')).toBe(true);
+    dispose();
+    expect(commands.has('cg')).toBe(false); // disposer 别名键同摘
+    // 既有三参形零破坏（缺省位物化）
+    handle.ctx.channels.registerCommand('ctx-legacy', () => undefined, '旧形');
+    expect(commands.get('ctx-legacy')).toMatchObject({ aliases: [], hidden: false, availableDuringTask: true });
   });
 
   it('关窗后注册动词族七路全拒（PLUGIN_WINDOW_CLOSED）', () => {

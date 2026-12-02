@@ -81,6 +81,8 @@ function makePicker(
     }>;
     requestRepaint?: () => void;
     nowMs?: number;
+    /** 删除确认预置目标位（R11 /delete 薄壳——/sessions 路恒缺席） */
+    confirmTargetId?: string;
   } = {},
 ) {
   const onSelect = vi.fn();
@@ -534,6 +536,49 @@ describe('SessionPicker 删除键与确认位（05 §2.5 定形注①——破�
     expect(repaint).toHaveBeenCalled(); // 异步落位请帧（面板不自驱重画）
     picker.handleEvent(k('enter')); // 回清单后选择面恢复
     expect(onSelect).toHaveBeenCalledWith('bbb222222222');
+  });
+
+  // —— confirmTargetId 预置位（2026-12-02 TUI 对标 Codex 批 R11 批注——/delete
+  // 薄壳直达确认：复用本件确认视图，零第二套确认 UI）——
+  it('confirmTargetId 预置：开屏即确认视图锚该会话（明示删除对象 = 预置会话非光标首行）；enter 确认删除预置会话（修前红：构造无预置位——开屏恒清单态）', async () => {
+    const rig = deferredDelete();
+    const { picker } = makePicker(sessions, {
+      onDelete: rig.onDelete,
+      confirmTargetId: 'ccc333333333', // 预置 = 第三行（非首行默认光标）
+    });
+    const text = paintAll(picker, 70, 8);
+    expect(text).toContain('将删除：丙'); // 确认视图直接开屏——删除对象明示 = 预置会话
+    expect(text).toContain('ccc33333');
+    expect(text).not.toContain('enter 切换'); // 非清单态（清单底行键面不在场）
+    expect(text).toContain('不可恢复'); // 规范明文案照常在场（同一确认视图）
+    picker.handleEvent(k('enter'));
+    expect(rig.calls).toEqual(['ccc333333333']); // 确认即删预置会话
+    rig.settle({ status: 'deleted' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const after = paintAll(picker, 70, 8);
+    expect(after).toContain('会话切换 · 2 会话'); // 删除后回清单（/sessions d 键同路）
+    expect(after).not.toContain('丙');
+  });
+
+  it('confirmTargetId 预置取消：esc/q 回清单态——光标落预置会话行（取消后可续浏览，零第二套 UI）', () => {
+    const rig = deferredDelete();
+    const { picker } = makePicker(sessions, { onDelete: rig.onDelete, confirmTargetId: 'bbb222222222' });
+    picker.handleEvent(k('escape'));
+    const text = paintAll(picker, 70, 8);
+    expect(text).toContain('会话切换 · 3 会话'); // 回清单
+    expect(text).toContain('enter 切换');
+    expect(rig.calls).toEqual([]); // 未确认零回调
+  });
+
+  it('预置守卫：目标不在清单 / onDelete 缺席 → 回落清单态（不虚报确认视图）；/sessions 路恒缺席 = 清单态零变', () => {
+    const rig = deferredDelete();
+    const missing = makePicker(sessions, { onDelete: rig.onDelete, confirmTargetId: 'zzz999999999' });
+    expect(paintAll(missing.picker, 70, 8)).toContain('会话切换 · 3 会话'); // 目标不在清单 → 清单态
+    const noDelete = makePicker(sessions, { confirmTargetId: 'aaa111111111' }); // onDelete 缺席
+    expect(paintAll(noDelete.picker, 70, 8)).toContain('会话切换 · 3 会话'); // 无回调不进确认（死端防御）
+    const plain = makePicker(sessions, { onDelete: rig.onDelete }); // /sessions 路：无预置位
+    expect(paintAll(plain.picker, 70, 8)).toContain('会话切换 · 3 会话');
   });
 
   it('busy/missing 留确认视图：就地状态行明示因（notify 副屏期走停屏缓冲——面板须自带呈现）', async () => {

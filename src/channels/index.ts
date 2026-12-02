@@ -23,6 +23,7 @@ export type {
   CommandArgs,
   CommandHandler,
   CommandSpec,
+  CommandRegisterOptions,
   ChannelsOptions,
   UiClipboardResult,
   AskSettledNotice,

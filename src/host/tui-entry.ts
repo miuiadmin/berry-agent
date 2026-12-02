@@ -1519,6 +1519,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
      */
     const DISPATCH_ON_TAB_COMMANDS: ReadonlySet<string> = new Set(['skills']);
 
+    // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：
+    // TUI 本地拦截族 false 组 = /themes（Theme）/ /vim（Vim）/ /update（无 Codex
+    // 对位、主控裁取 false——安全面：在飞 run 期自更新避开）/ /delete（Delete）；
+    // /new 属切焦类例外维持可用——多会话「切焦不打断——in-flight run 跨切焦
+    // 继续」成文语义优先，记有意偏离）；其余缺省 true。
     const localCommands = [
       {
         name: 'new',
@@ -1538,7 +1543,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       },
       { name: 'debug', description: '调试信息页（日志尾快照/生效配置/插件清单）', run: () => openDebugPanel() },
       { name: 'skills', description: '技能清单页（enter 填入输入框）', run: () => openSkillsPanel() },
-      { name: 'themes', description: '选定主题（立即生效并保存）', run: () => openThemesPanel() },
+      {
+        name: 'themes',
+        description: '选定主题（立即生效并保存）',
+        run: () => openThemesPanel(),
+        availableDuringTask: false,
+      },
       {
         name: 'thinking',
         description: '选择思考级别（七级可选——下一轮对话起生效，随模型能力）',
@@ -1559,6 +1569,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         name: 'update',
         description: '检查更新（本地/远端版本——退出后执行 berry update）',
         run: () => runUpgradeShell(),
+        availableDuringTask: false,
       },
       {
         name: 'guide',
@@ -1599,17 +1610,40 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             { level: 'info' },
           );
         },
+        availableDuringTask: false,
+      },
+      {
+        // /delete 薄壳（2026-12-02 TUI 对标 Codex 批 R11——07 §4.1 L308 翻档注）：
+        // 直达删除确认并锚当前聚焦会话——编排复用位 = 通道核
+        // confirmDeleteFocusedSession（/sessions 同一闭包族：确认视图 / 删除回调
+        // wrapper / 六步编排 05 §2.5——零第二套确认 UI、不新造删除路径）；/sessions
+        // d 键保留。busy 守卫沿 05 §2.5 既有律 + 任务门先行（Delete ↔ codex
+        // false 组）。命令面归属 = TUI 本地拦截族（带参形 fail-loud 律同族）
+        name: 'delete',
+        description: '删除当前会话（确认后不可恢复——已切到下一会话时给回执）',
+        run: () => {
+          // 开屏体异步（首拉清单）——fire-and-forget；拉取/后端异常折 error 不
+          // 直穿（直穿成 unhandledRejection 杀 TUI——openMarketplacePanel 同律）
+          void stack.channels.confirmDeleteFocusedSession().catch((err: unknown) => {
+            backend.notify(`删除会话失败：${foldErrorText(err)}`, { level: 'error' });
+          });
+        },
+        availableDuringTask: false,
       },
     ] as const;
     /**
-     * 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约）。
+     * 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约；hidden 位按位过滤——R27 批注 ④）。
      * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批 07 §4.1
      * L253 翻档注；codex slash_input.rs:539-541 selected_command_dispatches_
      * immediately_on_tab：命令弹层选中项为 /skills 时 Tab 不补全、直接派发
-     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB ��位。
+     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB_COMMANDS 铸位。
      */
     const localCommandItems = (query: string): readonly AutocompleteItem[] =>
-      fuzzyFilter(localCommands, (command) => command.name, query).map((command) => ({
+      fuzzyFilter(
+        localCommands.filter((command) => !('hidden' in command && command.hidden === true)),
+        (command) => command.name,
+        query,
+      ).map((command) => ({
         label: `/${command.name}`,
         detail: command.description,
         replacement: `/${command.name}`,
@@ -1620,16 +1654,23 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 闲态教学键与 /help 命令同一开屏本体）：命令册三源合流 = 通道核命令表 +
     // TUI 本地命令族 + TUI 本地退出词（三源与补全源同面，本地族文案单源
     // localCommands、退出词文案单源 EXIT_DESCRIPTIONS）；键位册 = backend
-    // Keymap 投影（openHelp 内取）。副屏占用时 openHelp false → notify 诚实
-    // 降级（服务端 handler 同律）。闭包捕获构造后 backend 柄——仅输入期触发
-    // 无 TDZ（onSubmit 同先例）
+    // Keymap 投影（openHelp 内取）。hidden 位透传（2026-12-02 TUI 对标 Codex 批
+    // R27 批注 ④——命令册类消费面按位过滤，/quit 隐藏别名不列；help-viewer
+    // 消费侧再滤一道）。副屏占用时 openHelp false → notify 诚实降级（服务端
+    // handler 同律）。闭包捕获构造后 backend 柄——仅输入期触发无 TDZ（onSubmit
+    // 同先例）
     const openHelpPanel = (): void => {
       const entries = [
         ...stack.channels.listCommands().map((spec) => ({
           name: spec.name,
           ...(spec.description !== undefined ? { description: spec.description } : {}),
+          ...(spec.hidden === true ? { hidden: true } : {}),
         })),
-        ...localCommands.map(({ name, description }) => ({ name, description })),
+        ...localCommands.map((command) => ({
+          name: command.name,
+          description: command.description,
+          ...('hidden' in command && command.hidden === true ? { hidden: true } : {}),
+        })),
         ...EXIT_WORDS.map((name) => ({ name, description: EXIT_DESCRIPTIONS[name] })),
       ];
       if (!backend.openHelp(entries)) {
@@ -1776,7 +1817,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       //——命令 handler 及其 fire-and-forget 尾链零自觉锚定（显式 opts
       // .sessionId 优先）。sessionId 实参同笔透传（CommandArgs 显式位）。
       dispatchCommand: dispatchAnchored,
-      // TUI 本地命令族（07 §4.1 命令面增补批——本地拦截三词注入）
+      // 通道命令同步查册位（2026-12-02 TUI 对标 Codex 批 R06/R27——TUI 提交前门
+      // 的未识别判定与任务门判据源：主名或别名可中；接通道核 getCommand 公开面）
+      lookupCommand: (name) => stack.channels.getCommand(name),
+      // TUI 本地命令族（07 §4.1 命令面增补批——本地拦截词注入；三新位见
+      // localCommands 头注）
       localCommands,
       todoFor: (sessionId) => {
         const driver = stack.driverOf(sessionId);
@@ -1887,9 +1932,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       autocomplete: {
         // 通道核命令表 + TUI 本地命令族 + TUI 本地退出词三源并流（07 §4.1
         // 2026-09-15 /exit 批定形注 + 命令面增补批扩编——本地族与退出词均不
-        // 进通道命令表，补全源在此并入）
+        // 进通道命令表，补全源在此并入）。hidden 位按位过滤（2026-12-02 TUI
+        // 对标 Codex 批 R27 批注 ④——补全源是命令册类消费面；任务门禁用项
+        // 照常呈现不滤不降暗：门只在提交路由执法，codex 弹层同形）
         commands: (query) => [
-          ...commandItems(stack.channels.listCommands(), query),
+          ...commandItems(
+            stack.channels.listCommands().filter((spec) => spec.hidden !== true),
+            query,
+          ),
           ...localCommandItems(query),
           ...exitCommandItems(query),
         ],

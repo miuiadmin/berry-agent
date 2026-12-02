@@ -859,7 +859,7 @@
       "since": "1.0",
       "desc": "通道后端接口（通道核的呈现消费面）",
       "kind": "interface",
-      "sig": "f7a97e3cc5345cce"
+      "sig": "9edb6dbf5c075af2"
     },
     {
       "symbol": "UiCallLedger",

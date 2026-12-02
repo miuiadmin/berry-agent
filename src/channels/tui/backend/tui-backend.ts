@@ -11,10 +11,14 @@
  * - **路由四层**（07 §4.3 拦截链序）：①全局键（ctrl+c 打断 / ctrl+d 空框
  *   退出——overlay 在场或框有文时 ctrl+d 让路）→ ②overlay 模态独占（未消费
  *   键不穿透）→ ③补全弹层（非模态——未消费穿透）→ ④编辑器（未消费键终局
- *   丢弃）；提交路由：input-ask 应答优先 → 退出词本地拦截（/exit
- *   ——07 §4.1 /exit 批，先于通道命令分发；/quit 别名已随 2026-09-21 三反馈
- *   批A 退役）→ '/' 起手命令柄（false 落
- *   onSubmit 兜底——03 §2.2 驱动侧语义归 conversation）→ onSubmit；
+ *   丢弃）；提交路由：编辑器提交前门（blockedSubmission——2026-12-02 TUI
+ *   对标 Codex 批 R06 未识别命令 / R27 任务门：拒即草稿保留不入册不回调）
+ *   → input-ask 应答优先 → 原稿空白起头（编辑器注入 leadingWhitespace 位——
+ *   R06 裁定：行首空白起手一律不视为命令，命令形拦截族整段跳过、整稿送模型）
+ *   → 退出词本地拦截（/exit + 隐藏别名 /quit——07 §4.1 /exit 批 + R06 批注②，
+ *   先于通道命令分发）→ TUI 本地命令族 → `!` 直达 → '/' 起手命令柄（未注册词
+ *   经提交前门即时提示不再兜底——03 §2.2 R06 命令面分发语义注；false 兜底腿
+ *   仅查册注入缺席时可达）→ onSubmit；
  * - **固定区 v2 动态布局**（自上而下——V-4 注⑪① 笔3 定序 + 2026-10-08 TUI
  *   对标 Codex 五件批 D 件应答段底部迁移〔07 §4.3 呈现位翻档 + V-3 注⑦ ⑤
  *   底栈扩段对端注〕）：todo 面板（件 4）→ 任务状态行（件 12）→ 排队常驻
@@ -69,6 +73,7 @@ import {
 import type {
   ApprovalAskAnswer,
   ApprovalAskRequest,
+  CommandSpec,
   NotifyLevel,
   SessionEnvelope,
   TodoItem,
@@ -90,6 +95,9 @@ import type {
   UiRewindActions,
 } from '../../types.js';
 import { foldErrorText } from '../../service.js';
+// 命令名解析（03 §2.2 R06 批注——词法外的命令尝试判定面：行首 / 起手即命令
+// 尝试，首空白前整段为名；行首空白 / 路径起手 / 空名不作命令）
+import { parseSlashCommandName } from '../../commands.js';
 import {
   CellGrid,
   InputDecoder,
@@ -208,6 +216,12 @@ import { AutocompleteCompleter } from '../autocomplete/async.js';
  * TUI 本地命令注入件（07 §4.1 命令面增补批——装配根到达 UiBackend 实装层）：
  * 一切边外面（skills registry / settings 读面 / daemon.log / 插件清单）经
  * run 闭包现取——本件只认词干命中与终局消费，不触任何边外面。
+ *
+ * 三新位（2026-12-02 TUI 对标 Codex 批——03 §2.2 registerCommand 条 R27 批注
+ * 「TUI 本地拦截族同位」：与通道命令面同位同义）：aliases 第二查找键（词法
+ * 同主名）/ hidden 隐藏位（只从命令册类消费面隐去——补全源与 /help 按位
+ * 滤，装配位单源）/ availableDuringTask 任务门位（缺省 true——false = 聚焦
+ * 会话 run 在飞时提交路由报错并保留草稿；受控清单真源 07 §4.1 R27 批注）。
  */
 export interface TuiLocalCommand {
   /** 命令名词干（词法同通道核 COMMAND_NAME_RE——^[a-z][a-z0-9-]*$） */
@@ -216,6 +230,12 @@ export interface TuiLocalCommand {
   readonly description: string;
   /** 恰零参命中执行体（开副屏等——终局消费；带参形不达此位） */
   readonly run: () => void;
+  /** 别名键集（缺省空——键入即随本条目分发；不入命令册类消费面） */
+  readonly aliases?: readonly string[];
+  /** 隐藏位（缺省 false）：键入即生效，只从补全源与 /help 命令册隐去 */
+  readonly hidden?: boolean;
+  /** 任务门位（缺省 true）：false = 聚焦会话 run 在飞时不可用（提交路由执法） */
+  readonly availableDuringTask?: boolean;
 }
 
 /** 进程信号 seam（挖掘 41 轮件 III——ctrl+z SIGTSTP 真挂起可测注入面） */
@@ -296,14 +316,29 @@ export interface TuiBackendOptions {
   readonly onLeaderBranch?: (branch: LeaderBranch) => void;
   /** 装配向接线柄：退出（ctrl+d 空框） */
   readonly onQuit?: () => void;
-  /** 命令柄（'/' 起手文本——03 §2.2 dispatch；false = 未命中落 onSubmit 兜底） */
+  /**
+   * 命令柄（'/' 起手文本——03 §2.2 dispatch）。真装配下命中即 true；返 false
+   * = 未命中（03 §2.2 R06 批注：TUI 通道未注册词**不再兜底送模型**——提交
+   * 前门经 lookupCommand 同步查册先行拦截，本柄的 false 兜底腿只在
+   * lookupCommand 注入缺席时可达——注入缺席律）。
+   */
   readonly dispatchCommand?: (input: string) => Promise<boolean>;
+  /**
+   * 通道命令同步查册位（2026-12-02 TUI 对标 Codex 批——R06 未识别命令判定与
+   * R27 任务门判据的数据源；装配位接 channels.getCommand：主名或别名可中）。
+   * 缺席 = R06 门缺席（未注册词仍落 onSubmit 兜底——旧形零扰动）；在场时
+   * 提交前门按「行首 / 起手即命令尝试」判：未注册即时提示并保留草稿，受控
+   * 命令（availableDuringTask false）在聚焦会话 run 在飞时报错并保留草稿。
+   */
+  readonly lookupCommand?: (name: string) => CommandSpec | undefined;
   /**
    * TUI 本地命令族（07 §4.1 命令面增补批——副屏/瞬时交互族本地拦截，/exit
    * 批先例扩编）：词干恰零参命中即 run() 终局消费；带参形 = 用法 fail-loud
    * 提示后终局（不执行也不兜底进模型消息）；未命中落通道命令柄。不进通道
    * 核命令表（webui 零污染——六词在非 TUI 面未注册，落驱动侧普通消息路）；
-   * 一切边外面经装配根注入到达（run 闭包现取数据开副屏）。
+   * 一切边外面经装配根注入到达（run 闭包现取数据开副屏）。三新位
+   * （aliases / hidden / availableDuringTask——R27 批注「TUI 本地拦截族同位」）
+   * 见 TuiLocalCommand。
    */
   readonly localCommands?: readonly TuiLocalCommand[];
   /** 补全三源注入（命令名源注入查询函数接 CommandRegistry.list()；@ 文件段源归装配批） */
@@ -750,6 +785,21 @@ const DEFAULT_ESCAPE_WINDOW_MS = 30;
  */
 const DRAIN_MAX_MS = 1000;
 const DRAIN_IDLE_MS = 50;
+/**
+ * TUI 本地退出词正名（07 §4.1 斜杠退出词条——单正名 /exit）与隐藏别名
+ * （2026-12-02 TUI 对标 Codex 批 R06 批注②：/quit 恢复为 /exit 的隐藏别名
+ * ——键入即生效、不入补全源与 /help 命令册；翻了 2026-09-21 批A「/quit 别名
+ * 退役」，用户「只留 exit」的可见面意图不变、肌肉记忆可达）。拦截位 =
+ * 提交路由在命令序内、通道核命令分发之前（前端生命周期词不进通道核命令表）。
+ */
+const EXIT_WORD = 'exit';
+const EXIT_WORD_ALIASES: readonly string[] = ['quit'];
+/**
+ * 提交前门两拒形文案（07 §4.1 R06 批注 / R27 批注措辞真源；§4.4 话术律——
+ * 律二错误回执三段式：事实句 + 出路句；用户面禁内部机制词）。
+ */
+const UNKNOWN_COMMAND_TEXT = (name: string): string => `未识别命令 '/${name}'——输入 / 查看命令列表`;
+const COMMAND_GATED_TEXT = (name: string): string => `'/${name}' 在任务进行中不可用——等本轮回复结束后再试`;
 /** footer 教学提示闲态文案（V-3 注⑦④——`?` 键投影与 footer 提示同文单源） */
 const FOOTER_HINT_TEXT = '? 快捷键';
 /**
@@ -1116,6 +1166,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private readonly leaderArmOccupant: ActionView | null;
   private readonly dispatchCommand: ((input: string) => Promise<boolean>) | undefined;
+  /** 通道命令同步查册位（R06/R27 提交前门判据源——缺席 = R06 门缺席旧形） */
+  private readonly lookupCommand: ((name: string) => CommandSpec | undefined) | undefined;
 
   /* ---- 输入管线态 ---- */
   private readonly decoder: InputDecoder;
@@ -1618,6 +1670,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.onHelpShortcut = options.onHelpShortcut;
     this.onLeaderBranch = options.onLeaderBranch;
     this.dispatchCommand = options.dispatchCommand;
+    this.lookupCommand = options.lookupCommand;
     this.localCommands = options.localCommands ?? [];
     this.todoFor = options.todoFor;
     this.scheduleFn = options.schedule ?? null;
@@ -1717,6 +1770,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.notify(`输入超长：当前 ${actual.toLocaleString()} 字符，上限 ${cap.toLocaleString()} 字符——删短后再发送`, {
           level: 'error',
         }),
+      // 提交前门（2026-12-02 TUI 对标 Codex 批 R06 未识别命令 / R27 任务门）：
+      // 入参 = 未 trim 展开原稿；拒 = 草稿全量保留不入册不回调（编辑器帽判
+      // 同位同序——清稿后判则复原语义不成立）；判据与反馈行全归本闭包
+      blockedSubmission: (draft) => this.blockUnroutableCommand(draft),
       maxVisibleLines: this.fixedEditorCap ?? editorHeightCap(this.io.size().rows),
       // 键位注册表注入（批 10k 遗漏修——此前缺注 = 用户覆盖对编辑器不生效，
       // Editor 自建缺省册与 backend 册两册分叉）；子编辑器（副屏搜索/导出行）
@@ -2397,6 +2454,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 交互会话位（切焦前语义）。onArchive = 归档回调（53 轮件 B 'a' 键——通道
    * 核 wrapper 透传，注入缺席 undefined 键无效）；onSwitchView = 视图切换
    * 闭包（53 轮件 B 's' 键——sessions 注入自合成同源，回执带视图域 total）。
+   * confirmTargetId = 删除确认预置目标位（2026-12-02 TUI 对标 Codex 批 R11
+   * 批注——`/delete` 薄壳直达确认：呈现件开屏即确认视图锚该会话，复用 'd'
+   * 键同一确认视图；/sessions 路恒缺席 = 清单态零变）。
    */
   openSessions(
     sessions: readonly UiSessionSummary[],
@@ -2417,6 +2477,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       nextCursor: string | null;
       total: number;
     }>,
+    confirmTargetId?: string,
   ): boolean {
     if (this.altHandle !== null) return false;
     const handle = this.altHost.open(
@@ -2428,6 +2489,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         onInterrupt: () => this.onInterrupt?.(this.sessionId),
         onQuit: this.onQuit,
         ...(onDelete !== undefined ? { onDelete } : {}),
+        ...(confirmTargetId !== undefined ? { confirmTargetId } : {}), // R11 /delete 预置确认位（呈现件自守卫）
         ...(onPreview !== undefined ? { onPreview } : {}),
         ...(onOpenHistory !== undefined
           ? {
@@ -4686,7 +4748,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 编辑器提交路由：input-ask 应答优先 → 退出词本地拦截 → TUI 本地命令族
    * 拦截 → '/' 命令柄（false 兜底）→ onSubmit。候跑标记随两落点透传（挂账
-   * 解挂批 2026-09-15——R25 起 Tab 入队判据命中形 / 自绑候跑键第三参）。
+   * 解挂批 2026-09-15——R25 起 Tab 入队判据命中形 / 自绑候跑键第三参）。编辑器侧提交前门
+   * （blockUnroutableCommand——R06/R27）在本位之前已放行：到此的 '/词' 必
+   * 是已注册且可用的命令（或查册注入缺席的旧兜底形）。原稿空白起头
+   * （opts.leadingWhitespace——R06 裁定）= 命令形资格缺席：四路拦截整段跳过。
    *
   /**
    * 空态引导等回声预置（裸 enter 与 Tab 提交键共用——07 §4.1 空转写态注落码
@@ -4805,14 +4870,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 提交）
     const staged = this.consumeStagedImages(text);
     const submitText = staged.text;
+    // 命令形资格（2026-12-02 R06 裁定——主控：「行首空白起手不视为命令」对本地
+    // 命令族与通道命令族一律成立；codex validate_submission 的 input_starts_with_space
+    // 为真直接放行、不做任何命令解析——slash_input.rs:74-93）：原稿（未 trim 的
+    // 展开全文）以空白起头 → 下列四路命令形拦截（退出词 / 本地命令族 / `!` 直达 /
+    // 通道命令分派）整段跳过，整稿按现行提交语义送模型（提交文本自身已 trim——
+    // 尾随空白照旧；粘贴标记等非空白首字符仍按现行判据）。判据位 = 编辑器注入
+    // 的 leadingWhitespace 位（submitText 已 trim 不可判原稿首字符——不在判定前
+    // trimStart 的同律落法）；行首即命令字符的稿零变
+    const commandForm = opts?.leadingWhitespace !== true;
     // 退出词先于通道命令分发（前端生命周期词不进通道核命令表——07 §4.1
     // 2026-09-15 /exit 批定形注：本地终局消费，永不兜底进模型消息）
-    if (this.maybeHandleExitWord(submitText)) {
+    if (commandForm && this.maybeHandleExitWord(submitText)) {
       return;
     }
     // TUI 本地命令族拦截（07 §4.1 命令面增补批——副屏/瞬时交互族同律：
     // 通道命令分发前本地终局消费，webui 面零污染）
-    if (this.maybeHandleLocalCommand(submitText)) {
+    if (commandForm && this.maybeHandleLocalCommand(submitText)) {
       return;
     }
     // shell 直达拦截（47 轮件 B——`!` 起头本地终局消费族：/exit 同律不穿透
@@ -4820,15 +4894,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 闸在判据后只兜最终落点不前置吞后续 '/' 路由）。literalBang 旗（R18 翻档）
     // = 原稿前导空白逃逸——提交文已 trim 成 `!` 起头，凭旗跳过拦截落 onSubmit
     // （送模型）；判据面在原稿，编辑器侧携出（submit 文已 trim 此处无法自判）
-    if (!opts?.literalBang && this.maybeHandleBangCommand(submitText)) {
+    if (commandForm && !opts?.literalBang && this.maybeHandleBangCommand(submitText)) {
       return;
     }
-    if (submitText.startsWith('/') && this.dispatchCommand !== undefined) {
+    if (commandForm && submitText.startsWith('/') && this.dispatchCommand !== undefined) {
       this.dispatchCommand(submitText)
         .then((handled) => {
           // lifecycle 闸（迟到续链防——头注窄窗形）：续链后到时已停机则不触
-          // 达 onSubmit（false 兜底与闸合判——两条件皆真才落）
-          if (!handled && this.running) this.onSubmit?.(this.sessionId, submitText, opts, staged.images); // 未命中兜底（03 §2.2 驱动侧语义）
+          // 达 onSubmit（false 兜底与闸合判——两条件皆真才落）。R06 翻档
+          // （2026-12-02）：未注册词已在提交前门即时提示并保留草稿、不到本
+          // 位；本兜底腿只在 lookupCommand 注入缺席（门缺席）时可达——旧形
+          if (!handled && this.running) this.onSubmit?.(this.sessionId, submitText, opts, staged.images);
         })
         .catch((err: unknown) => {
           // 命令处理器异常不静默不崩进程——呈现面兜底（命令面纪律归命令面）；
@@ -5010,27 +5086,28 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 退出词拦截：`/exit` 恰零参命中即走 onQuit——与 Ctrl+D 空框同一优雅
-   * 退出路（07 §4.1 /exit 批定形注；/quit 别名已随 2026-09-21 三反馈批A
-   * 退役——退役词与一切未注册 /词 同路，走 '/' 起手命令柄兜底语义）。
-   * 带参形 = 用法 fail-loud 提示不退出；onQuit 柄缺席 = 诚实拒（不虚报律）。
-   * 返回 true = 已终局消费（调用位不再下渗）。ask 接管窗由调用序天然
-   * 排除（应答优先——'/' 开头文本是应答非命令，既有裁决）。
+   * 退出路（07 §4.1 /exit 批定形注）。带参形 = 用法 fail-loud 提示不退出；
+   * onQuit 柄缺席 = 诚实拒（不虚报律）。返回 true = 已终局消费（调用位不再
+   * 下渗）。ask 接管窗由调用序天然排除（应答优先——'/' 开头文本是应答非
+   * 命令，既有裁决）。隐藏别名 /quit（2026-12-02 TUI 对标 Codex 批 R06 批注②
+   * ——翻了 2026-09-21 批A 退役注）：键入即生效、与正名同路，只从补全源与
+   * /help 命令册隐去。
    */
   private maybeHandleExitWord(text: string): boolean {
     const trimmed = text.trim();
-    if (trimmed !== '/exit') {
-      // 带参形（/exit xxx）——用法提示后终局消费，不退不出也不兜底进消息
-      if (trimmed.startsWith('/exit ')) {
-        this.notify('/exit 不带参数（退出 TUI——效果同 Ctrl+D）', { level: 'warn' });
+    const [stem, ...rest] = trimmed.split(/\s+/);
+    const isExitWord = stem !== undefined && (stem === `/${EXIT_WORD}` || EXIT_WORD_ALIASES.includes(stem.slice(1)));
+    if (!isExitWord) return false;
+    if (rest.length === 0) {
+      if (this.onQuit === undefined) {
+        this.notify(`当前界面不支持 /${EXIT_WORD}——可按 Ctrl+D 退出`, { level: 'warn' });
         return true;
       }
-      return false;
-    }
-    if (this.onQuit === undefined) {
-      this.notify('当前界面不支持 /exit——可按 Ctrl+D 退出', { level: 'warn' });
+      this.onQuit();
       return true;
     }
-    this.onQuit();
+    // 带参形（/exit xxx / /quit xxx）——用法提示后终局消费，不退不出也不兜底进消息
+    this.notify(`/${EXIT_WORD} 不带参数（退出 TUI——效果同 Ctrl+D）`, { level: 'warn' });
     return true;
   }
 
@@ -5038,13 +5115,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * TUI 本地命令族拦截（07 §4.1 命令面增补批——/exit 同律不穿透）：`/name`
    * 恰零参命中 → run() 终局；带参形 = 用法 fail-loud 提示后终局（不执行也
    * 不兜底进模型消息）；未命中返 false 落通道命令柄。ask 应答窗由调用序
-   * 天然排除（退出词先行同判——'/' 开头文本是应答非命令）。
+   * 天然排除（退出词先行同判——'/' 开头文本是应答非命令）。别名
+   * （TuiLocalCommand.aliases——R27 批注「TUI 本地拦截族同位」）随主名条目
+   * 分发；带参提示词面用正名（别名带参亦指路正名语义）。
    */
   private maybeHandleLocalCommand(text: string): boolean {
     const trimmed = text.trim();
     if (this.localCommands.length === 0 || !trimmed.startsWith('/')) return false;
     const stem = (trimmed.split(/\s+/, 1)[0] ?? '').slice(1); // 首 token 去斜杠（词干）
-    const spec = this.localCommands.find((command) => command.name === stem);
+    const spec = this.findLocalCommand(stem);
     if (spec === undefined) return false;
     if (trimmed !== `/${stem}`) {
       // 带参形——用法提示后终局消费，不执行也不兜底进消息
@@ -5060,6 +5139,84 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
     }
     return true;
+  }
+
+  /** 本地命令族按词干查条目（主名或别名可中——R27 批注别名第二查找键） */
+  private findLocalCommand(stem: string): TuiLocalCommand | undefined {
+    return this.localCommands.find((command) => command.name === stem || command.aliases?.includes(stem) === true);
+  }
+
+  /**
+   * 聚焦会话 run 在飞判据（R27 任务门射程）：件 7 各会话在飞净计数
+   * （agent_start +1 / agent_end −1）按聚焦会话读——多会话「切焦不打断——
+   * in-flight run 跨切焦继续」成文语义下门只辖聚焦会话（他会话在飞不拦）。
+   */
+  private focusedTaskRunning(): boolean {
+    return (this.inFlightBySession.get(this.sessionId) ?? 0) > 0;
+  }
+
+  /**
+   * 提交前门（2026-12-02 TUI 对标 Codex 批——07 §4.1 拦截链条 R06 批注「未知
+   * 斜杠命令」+ 命令面归属律条 R27 批注「斜杠命令任务门」；03 §2.2 命令面
+   * 分发语义注）。编辑器 handleSubmit 在清稿前调用（提交帽之后）；返 true =
+   * 阻断本条提交——草稿全量保留（文本 / 附件 / 光标位皆未动——非事后回填）、
+   * 不入召回史、不派发、onSubmit 不触发；反馈行在本闭包即时发出。
+   *
+   * 判据序：
+   * ① 应答车窗（input-ask 在场）恒放行——'/' 开头文本是应答非命令（既有裁决）；
+   * ② 命令尝试判定 = 净稿首行（剥图片占位——与提交流同源变换）经
+   *    parseSlashCommandName：行首空白起手 / 路径起手（名含 /）/ 裸 / 不作
+   *    命令 → 放行照常送模型（codex slash_input.rs:82-87 同形）；
+   * ③ 未注册（本地族主名与别名 / 退出词正名与别名 / 通道命令查册三面皆
+   *    未中）→ info 级「未识别命令 + 指路」阻断（带空格实参同处置——不设
+   *    「带实参仍进模型」豁免）；通道查册注入缺席时该面按「可能在册」放行
+   *    （注入缺席律——旧兜底形零扰动）；
+   * ④ 任务门：聚焦会话 run 在飞且命中条目 availableDuringTask 为 false →
+   *    error 级「在任务进行中不可用」阻断；受控清单 = 装配位按 07 L288 批注
+   *    逐名映射置位（本件只承载执法、不持清单）。
+   */
+  private blockUnroutableCommand(draft: string): boolean {
+    if (this.inputAsk !== null) return false; // 应答车：应答非命令
+    // 净稿首行：暂存图在场时剥占位（与提交流 consumeStagedImages 同源——
+    // 「[图片]+/cmd」混合稿按净稿判；暂存空恒原稿首行）
+    const firstLine =
+      this.stagedImages.length > 0
+        ? (splitImageMarkerLines(draft).text.split('\n')[0] ?? '')
+        : (draft.split('\n')[0] ?? '');
+    const attempt = parseSlashCommandName(firstLine);
+    if (attempt === null) return false; // 不作命令的形——照常送模型
+    const { name } = attempt;
+    if (!this.isCommandRegistered(name)) {
+      this.notify(UNKNOWN_COMMAND_TEXT(name), { level: 'info' });
+      return true;
+    }
+    if (this.focusedTaskRunning() && !this.commandAvailableDuringTask(name)) {
+      this.notify(COMMAND_GATED_TEXT(name), { level: 'error' });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 三面注册查册（本地族主名/别名 → 退出词正名/别名 → 通道命令查册注入）。
+   * 通道查册缺席 = 该面按可能在册放行（R06 门缺席——未注册词落旧兜底）。
+   */
+  private isCommandRegistered(name: string): boolean {
+    if (this.findLocalCommand(name) !== undefined) return true;
+    if (name === EXIT_WORD || EXIT_WORD_ALIASES.includes(name)) return true;
+    if (this.lookupCommand === undefined) return true;
+    return this.lookupCommand(name) !== undefined;
+  }
+
+  /**
+   * 任务门位读取（R27）：本地族条目位 → 退出词恒可用（codex Exit/Quit 在
+   * true 组）→ 通道命令条目位；查册缺席面恒 true（未注册名不达本位）。
+   */
+  private commandAvailableDuringTask(name: string): boolean {
+    const local = this.findLocalCommand(name);
+    if (local !== undefined) return local.availableDuringTask !== false;
+    if (name === EXIT_WORD || EXIT_WORD_ALIASES.includes(name)) return true;
+    return this.lookupCommand?.(name)?.availableDuringTask !== false;
   }
 
   /**

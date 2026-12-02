@@ -1174,11 +1174,16 @@ function makeMemoryPlugin(deps: CorePluginHostDeps): CorePluginReference {
             }),
           ),
         MEMORY_EXPORT_USAGE,
+        // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/memory-export ↔
+        // Memories 族取 false；执法位在 TUI 提交路由、注册面只承载位）
+        { availableDuringTask: false },
       );
       const disposeImport = context.channels.registerCommand(
         'memory-import',
         (args) => runCommand(() => runMemoryImportCommand(args.argv, { dao })),
         MEMORY_IMPORT_USAGE,
+        // 任务门位（R27——/memory-import ↔ Import 取 false）
+        { availableDuringTask: false },
       );
 
       // 服务面：dao/cycle（既有消费面）+ 管理面材料位（mm 批——装配根 boot 后
@@ -2772,6 +2777,9 @@ function makeIssuePlugin(deps: CorePluginHostDeps): CorePluginReference {
             }
           },
           DANGER_CMD_USAGE,
+          // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/danger 无 Codex
+          // 对位、主控裁取 false——安全面：在飞 run 期越档避开；进档确认闸另归 R03）
+          { availableDuringTask: false },
         );
       }
       const service = createIssueService({
@@ -3326,6 +3334,9 @@ function makeCredentialsPlugin(deps: CorePluginHostDeps): CorePluginReference {
           );
         },
         CREDENTIALS_USAGE,
+        // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/credentials ↔
+        // Logout 凭证面同族取 false；执法位在 TUI 提交路由、注册面只承载位）
+        { availableDuringTask: false },
       );
 
       // 刷新链（c-6）：受局面在场即起（件内自持挂钟 intervalMs 缺省 60s；

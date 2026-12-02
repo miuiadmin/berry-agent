@@ -18,6 +18,11 @@
  *   esc·q 取消；回执 busy/missing 留确认视图呈就地状态行（notify 副屏期
  *   走停屏缓冲——面板须自带呈现），deleted 就地滤行回清单（刷新重拉最小
  *   形）；注入缺席 'd' 键无效零行为变；
+ * - **删除确认预置位**（2026-12-02 TUI 对标 Codex 批 R11 批注——`/delete`
+ *   薄壳）：confirmTargetId 在场、在清单内且 onDelete 在场时**开屏即确认
+ *   视图**锚该会话——复用 'd' 键同一确认视图与回调（零第二套确认 UI）；
+ *   取消回清单态、光标落预置会话行；目标不在清单 / onDelete 缺席回落清单
+ *   态（不虚报确认视图——调用方守卫在通道核 confirmDeleteFocusedSession）；
  * - **归档与视图切换**（53 轮件 B——05 §9 archived_at 专列兑现）：'a'
  *   （key/text 双轨）当前视图向位翻（active 归档 / archived 恢复）免确认
  *   就地滤行 + totalCount 恒 −1〔行离当前视图——视图域总数两向统一〕+
@@ -107,6 +112,13 @@ export interface SessionPickerOptions {
    * 面板另呈就地状态行：busy/missing/异常留确认视图，用户可取消重试）。
    */
   readonly onDelete?: (sessionId: string) => Promise<UiSessionDeleteResult>;
+  /**
+   * 删除确认预置目标位（2026-12-02 TUI 对标 Codex 批 R11 批注——`/delete`
+   * 薄壳直达确认）：在场、在清单内且 onDelete 在场时开屏即确认视图锚该会话
+   * （复用 'd' 键同一确认视图）；缺席 = 清单态现行行为零变。自守卫：目标
+   * 不在清单 / onDelete 缺席回落清单态（不虚报确认视图）。
+   */
+  readonly confirmTargetId?: string;
   /**
    * 尾段预览懒加载闭包（挖掘 35 轮 B5——注入在场才有 tab 展开键行为，
    * 缺席键无效零行为变〔onDelete 同律〕）。异步回执归本面板缓存 +
@@ -348,6 +360,19 @@ export class SessionPicker implements OverlayContent {
     this.requestRepaint = options.requestRepaint;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
     this.nowMs = options.nowMs ?? Date.now();
+    // 删除确认预置位（R11——/delete 薄壳）：目标在清单且 onDelete 在场才进确认
+    // 视图（无回调的确认是死端——enter 无从删除）；光标落预置行（取消回清单
+    // 后续浏览的位）。目标不在清单 / onDelete 缺席零动作 = 清单态现行行为
+    if (options.confirmTargetId !== undefined && this.onDelete !== undefined) {
+      const at = this.sessions.findIndex((s) => s.id === options.confirmTargetId);
+      if (at >= 0) {
+        this.cursor = at;
+        this.confirmTarget = this.sessions[at];
+        this.confirmStatus = undefined;
+        this.deleteInFlight = false;
+        this.view = 'confirm';
+      }
+    }
   }
 
   /** 量高：清单形 = 头行 + 清单全量 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化）；展开态加预览区（空行 + 内容行——缓存态单源）；确认视图定高（头 + 警示 + 状态行预留 + 底行） */

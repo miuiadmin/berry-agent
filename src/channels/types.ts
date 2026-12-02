@@ -86,11 +86,46 @@ export interface CommandArgs {
 /** TUI 命令 handler 形（03 §2.2：void/Promise 双形） */
 export type CommandHandler = (args: CommandArgs) => void | Promise<void>;
 
-/** 命令注册条目（/help 与补全面消费——description 可选） */
+/**
+ * 命令注册选项（03 §2.2 registerCommand 条 2026-12-02 TUI 对标 Codex 批
+ * Wave 0 批注——R27 斜杠命令任务门，第四位 `options`；前三位不动，三位皆
+ * 可选有缺省，既有调用零破坏）。
+ *
+ * 三位的执法位分立（注册面只承载位）：
+ * - aliases 是同一 handler 的第二查找键（词法与执法同主名——违例拒
+ *   CHANNEL_COMMAND_INVALID；撞名不拒、后写胜出，§2.7 冲突律同律）；
+ * - hidden 的过滤位在命令册类消费面（/help 命令册与 TUI 补全源按位滤）；
+ * - availableDuringTask 的执法位在通道核分发前的 TUI 提交路由（聚焦会话
+ *   run 在飞时 false 位命令报错并保留草稿、不派发——受控清单与错误行措辞
+ *   真源 07 §4.1 R27 批注；CLI 面与 webui 面暂不执法）。
+ */
+export interface CommandRegisterOptions {
+  /** 别名键集（缺省空——别名不进命令册类消费面，键入即随主名条目分发） */
+  readonly aliases?: readonly string[];
+  /** 隐藏位（缺省 false）：隐藏命令键入即生效、分发与可见命令同路，只从命令册类消费面隐去 */
+  readonly hidden?: boolean;
+  /** 任务门位（缺省 true）：false = 聚焦会话任务进行中不可用（执法在 TUI 提交路由） */
+  readonly availableDuringTask?: boolean;
+}
+
+/**
+ * 命令注册条目（/help 与补全面消费——description 可选）。
+ *
+ * 三新位（2026-12-02 TUI 对标 Codex 批 Wave 0 批注 R27——`CommandSpec` 同批
+ * 扩三字段，`listCommands()` 返回全量含位）：类型面可选（手构条目零破坏），
+ * 注册表读面（get / list）恒物化缺省值（aliases 空 / hidden false /
+ * availableDuringTask true）——消费方免判 undefined；缺省值 = 现行行为。
+ */
 export interface CommandSpec {
   readonly name: string;
   readonly handler: CommandHandler;
   readonly description?: string;
+  /** 别名键集（注册表读面恒物化——缺省空数组） */
+  readonly aliases?: readonly string[];
+  /** 隐藏位（注册表读面恒物化——缺省 false） */
+  readonly hidden?: boolean;
+  /** 任务门位（注册表读面恒物化——缺省 true） */
+  readonly availableDuringTask?: boolean;
 }
 
 /** 提问队列项 kind（07 §4.3 提问队列：阻塞原语与审批 ask 统一入队） */

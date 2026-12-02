@@ -55,6 +55,17 @@ export interface EditorSubmitOptions {
    * 凭本旗跳过 shell 直达拦截、按普通文本送模型。行首直接 `!` 与普通文不携。
    */
   readonly literalBang?: boolean;
+  /**
+   * 原稿以空白起头位（2026-12-02 TUI 对标 Codex 批 R06 裁定——主控：「行首空白
+   * 起手不视为命令」对本地命令族与通道命令族一律成立，对标 codex
+   * validate_submission 的 input_starts_with_space 直接放行〔slash_input.rs:
+   * 74-93〕）：true = 提交前**展开原稿**（未 trim）首字符是空白——宿主据此跳过
+   * 一切命令形拦截（退出词 / 本地命令族 / `!` 直达 / 通道命令分派），整稿按
+   * 普通消息提交；提交文本自身仍 trim（现行提交语义——尾随空白照旧）。编辑器
+   * 自动注入（sensitive 同形——编辑器是唯一见得到清稿前原稿的位）；非空白
+   * 起头不携（opts 形零变）。
+   */
+  readonly leadingWhitespace?: boolean;
 }
 
 /** 组件装配面 */
@@ -127,6 +138,15 @@ export interface EditorOptions {
    */
   onSubmitRejected?: (info: { cap: number; actual: number }) => void;
   /**
+   * 提交前门判别（2026-12-02 TUI 对标 Codex 批 R06 未识别命令 / R27 任务门
+   * ——两拒形的草稿保全位；帽判同位同序：必在 model.submit() 前，判后置则
+   * 草稿已失）。入参 = 提交前**展开原稿**（未 trim——行首空白判据的真源）；
+   * 返 true = 阻断本条提交：草稿全量保留（文本 / 粘贴标记 / 光标位）、不入
+   * 历史册、镜像钩不发、onSubmit 不触发——反馈行归宿主闭包自发（编辑器只司
+   * 键分发，命令面知识零入）。缺席 = 无门（既有提交路零扰动）。
+   */
+  blockedSubmission?: (draft: string) => boolean;
+  /**
    * 弹回排队末条回调（挖掘 47 轮件 A——alt+↑ 收回编辑）：返回是否消费
    * （true = 已消费不落后续键路；false = 键落终局）。门序判据（应答窗/
    * seam 缺席/草稿非空/空弹）全归宿主闭包——编辑器只司键分发。
@@ -172,6 +192,8 @@ export class Editor implements Renderable {
   private readonly onSubmit: ((text: string, opts?: EditorSubmitOptions) => void) | undefined;
   /** 提交帽拒绝反馈钩（件 B——挖掘 46 轮；缺席 = 静默拒） */
   private readonly onSubmitRejected: ((info: { cap: number; actual: number }) => void) | undefined;
+  /** 提交前门判别（R06/R27——缺席 = 无门；真 = 阻断本条提交、草稿保留） */
+  private readonly blockedSubmission: ((draft: string) => boolean) | undefined;
   /** 弹回排队末条钩（47 轮件 A；缺席 = 键落终局无害） */
   private readonly onQueueEditLast: (() => boolean) | undefined;
   /** Tab 提交键钩（R25 ①；缺席 = Tab 无绑定归终局——裸构旧形） */
@@ -193,6 +215,7 @@ export class Editor implements Renderable {
   constructor(options: EditorOptions = {}) {
     this.onSubmit = options.onSubmit;
     this.onSubmitRejected = options.onSubmitRejected;
+    this.blockedSubmission = options.blockedSubmission;
     this.onQueueEditLast = options.onQueueEditLast;
     this.onQueueKey = options.onQueueKey;
     this.onModalChange = options.onModalChange;
@@ -730,6 +753,15 @@ export class Editor implements Renderable {
    * C——双闭锁）：谓词真 = 双跳全跳（addToHistory 与 onHistoryAdd 都不
    * 发——明文不出编辑器组件；较 sensitive 更严：sensitive 明文仍达宿主
    * 回调由其自判，本类宿主回调零到达）。
+   *
+   * 两道前置拒形（皆在 model.submit() 前——清稿后判则复原语义不成立）：
+   * ①提交帽（件 B）；②提交前门 blockedSubmission（R06 未识别命令 / R27
+   * 任务门——拒即草稿全量保留、不入册、onSubmit 不触发）。帽先于门。
+   *
+   * 自动注入位（提交选项三枚——编辑器是唯一见得到清稿前原稿的位）：sensitive
+   * 模式位 + leadingWhitespace 原稿空白起头位（2026-12-02 R06 裁定：原稿以空白
+   * 起头一律不视为命令——宿主据此跳过命令形拦截；提交文本自身仍 trim）
+   * + literalBang 字面量旗（R18 翻档：前导空白逃逸 shell 直达）。
    */
   private handleSubmit(opts?: EditorSubmitOptions): boolean {
     this.jumpPending = null;
@@ -738,23 +770,29 @@ export class Editor implements Renderable {
     // （粘贴标记展开单源）trim 后码点数（[...text].length——代理对计 1，
     // 对齐 codex chars().count()）；trim 空串恒不过帽，纯空白稿照旧走
     // submit+返回值过滤（空稿行为零改动——不新增 submit 前空判直返）
-    const rawExpanded = this.model.getExpandedText(); // 原稿（未 trim——`!` 字面量旗判据面）
+    const rawExpanded = this.model.getExpandedText(); // 原稿（未 trim——`!` 字面量旗、行首空白位、提交前门的判据面）
     const expanded = rawExpanded.trim();
     const actual = [...expanded].length;
     if (actual > MAX_SUBMIT_CHARS) {
       this.onSubmitRejected?.({ cap: MAX_SUBMIT_CHARS, actual });
       return true; // enter 已消费（拒非吞键）——草稿全量保留可删改后再交
     }
-    // `!` 字面量旗（R18 翻档——07 §4.1 L362）：判在**原稿**（展开全文未 trim 面）——
-    // 原稿非 `!` 起头而 trim 后 `!` 起头 = 前导空白逃逸；提交文已 trim，后端
-    // 无法自判，旗随 onSubmit 选项携出（sensitive 旗同形注入位）
+    // 提交前门（R06/R27）：入参 = 未 trim 展开原稿（行首空白判据的真源——
+    // submit 返文已 trim 不可用）；拒 = 终局消费不清稿不入册不回调
+    if (this.blockedSubmission !== undefined && this.blockedSubmission(rawExpanded)) {
+      return true; // enter 已消费——草稿全量保留，反馈行归门闭包
+    }
+    // `!` 字面量旗（R18 翻档——07 §4.1 L362）：判在原稿——原稿非 `!` 起头而 trim 后
+    // `!` 起头 = 前导空白逃逸；提交文已 trim，后端无法自判，旗随 onSubmit 选项携出
     const literalBang = !rawExpanded.startsWith('!') && expanded.startsWith('!');
     const text = this.model.submit();
     if (text !== '') {
-      // sensitive 模式位自动注入提交选项（应答车 sensitive 形的携带位）；`!` 字面量旗
-      // （R18 翻档）同形注入——两旗合并后再发 onSubmit
+      // 自动注入位三枚（编辑器是唯一见得到清稿前原稿的位——位只陈述事实、处置归宿主）：
+      // sensitive 模式位（应答车 sensitive 形的携带位）、leadingWhitespace 原稿空白起头位
+      // （R06 裁定——原稿首字符判，非空白起头不携）、literalBang 字面量旗（R18 翻档）
       let merged: EditorSubmitOptions | undefined = opts;
       if (this.sensitiveInput) merged = { ...merged, sensitive: true };
+      if (/^\s/.test(rawExpanded)) merged = { ...merged, leadingWhitespace: true };
       if (literalBang) merged = { ...merged, literalBang: true };
       // 入史单源（R26 ⑤ 抽出——ctrl+c 清稿入史与提交共用；词面变换、载密判别、
       // sensitive 双跳三闸原样在内）

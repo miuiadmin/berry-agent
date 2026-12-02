@@ -1798,11 +1798,16 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       warn: (message) => logger.warn(message),
     });
     // TUI 命令面注册（03 §5.7 词面权威；fire-and-forget——回执走 notify，
-    // handler 不 await 编舞〔busy 期排队等 run 收场，await 会卡输入流〕）
+    // handler 不 await 编舞〔他会话运行期排队等 run 收场，await 会卡输入流〕）。
+    // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/reload 无 Codex
+    // 对位、主控裁取 false——安全面：在飞 run 期重载插件避开）：聚焦会话 run
+    // 在飞时 TUI 提交路由报错留稿不派发；reloader 的排队编舞只剩「他会话
+    // 运行中」一形（isBusy = anyRunning——多会话语义），说明句随之同步
     stack.channels.commands.register(
       'reload',
       async () => reloader.request(),
-      '重载插件挂载态（会话运行中自动排队，当前回复结束后执行）',
+      '重载插件挂载态（聚焦会话回复中不可用；其他会话运行中自动排队、其回复结束后执行）',
+      { availableDuringTask: false },
     );
 
     // —— /plugins TUI 命令面（03 §5.8 三面同源之 TUI 面——task #88 笔二）：
@@ -1993,14 +1998,20 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         void stack.channels.notify('export', outcome.text);
       },
       SESSION_EXPORT_USAGE,
+      // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射 /export ↔ Export
+      // 取 false）：聚焦会话 run 在飞时 TUI 提交路由报错留稿不派发
+      { availableDuringTask: false },
     );
 
     // —— /compact TUI 命令面（07 §4.1 ZCode TUI 对标批 B组 B2 批 2）：宿主级
     // 直注册（/export 同位族——机制宿主有不随插件换代卸除）；命令腿单源
     // host/compact-cmd.ts（回执五档 07 定形注一字不差；CLI 对等律豁免——
     // 零 CLI 动词、webui 挂账零改、键面无 ACTION_CATALOG 不动）。busy 判据
-    // = handler 层读驱动 running 位随参传入（05 §2.2 第 2 条「服务层无驱动
-    // 边」——DAG 不为 busy 判断新边）；数字/原因 = 日志末条 compaction/end
+    // = TUI 提交路由任务门（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射
+    // /compact ↔ Compact 取 false：聚焦会话 run 在飞时提交路由报错留稿不派发，
+    // 原 handler 层「busy 自排队」让位——命令腿不再读驱动 running 位，DAG
+    // 零新边；排队兑现腿 onManualQueuedSettled 仍服务服务层自排队形）；
+    // 数字/原因 = 日志末条 compaction/end
     // 载荷同笔补读（compactNow 立即形只返枚举）。排队兑现回执不经本位——
     // conversation-stack onManualQueuedSettled 接线（排干时点在 run 终态）。
     // 完成尾强制重画（07 B2 定形注挂账销账——B2R）：'compacted' 档经
@@ -2011,7 +2022,6 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       async (args) => {
         const outcome = await runCompactCommand(args.argv, args.sessionId, {
           logOf: (sessionId) => stack.driverOf(sessionId)?.session,
-          busyOf: (sessionId) => stack.driverOf(sessionId)?.running === true,
           focusedId: () => stack.channels.focusedId,
           compactNow: (log, options) => stack.compaction.compactNow(log, options),
           // 重画 seam 真身（07 B2 定形注挂账销账——B2R）：呈现位
@@ -2027,6 +2037,8 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         void stack.channels.notify('compact', outcome.text);
       },
       COMPACT_USAGE,
+      // 任务门位（R27——/compact ↔ Compact 取 false；handler 层 busy 自排队让位）
+      { availableDuringTask: false },
     );
 
     // ready 瞬时相位只发 end（start/end 成对落在耗时阶段——收尾行无起跑行）

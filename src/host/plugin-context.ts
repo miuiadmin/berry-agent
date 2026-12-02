@@ -59,7 +59,7 @@ import type {
   UiSelectChoice,
 } from '../contracts/index.js';
 import type { LlmRuntime } from '../llm/index.js';
-import type { CommandHandler, ToolRenderer } from '../channels/index.js';
+import type { CommandHandler, CommandRegisterOptions, ToolRenderer } from '../channels/index.js';
 // containment 单源（grants 调用级执法——04 §7 编舞条款·①段二 2026-10-17
 // 〔定谳注：boot 授予交集冻结档〕；host→safety 边在册）
 import { isInsideRoot } from '../safety/index.js';
@@ -170,9 +170,14 @@ export interface PluginContext {
   emit(name: string, data?: unknown): Promise<void>;
   /** 工具面注册（拒绝式撞名执法在 ToolRegistry——本面只过窗/频率闸） */
   readonly tools: { register(def: ToolDefinition, opts?: { driver?: string }): Disposer };
-  /** 命令面注册（后写胜出——执法在 CommandRegistry）+ 界面后端注册（门检前置） */
+  /** 命令面注册（后写胜出——执法在 CommandRegistry；第四位 options = 03 §2.2 R27 批注三新位 aliases / hidden / availableDuringTask 同形透传）+ 界面后端注册（门检前置） */
   readonly channels: {
-    registerCommand(name: string, handler: CommandHandler, description?: string): Disposer;
+    registerCommand(
+      name: string,
+      handler: CommandHandler,
+      description?: string,
+      options?: CommandRegisterOptions,
+    ): Disposer;
     /**
      * 界面后端注册（第十三动词——U3 批 U3-4）：执法序 = 窗/频率 → 门检
      * （channels.ui-backend 高危面开门制〔03 §4.6〕**前置先于撞名律**——未开门
@@ -460,9 +465,9 @@ export interface PluginContextOptions {
   };
 }
 
-/** 命令注册表受局面（CommandRegistry 的结构面——测试替身免建全量） */
+/** 命令注册表受局面（CommandRegistry 的结构面——测试替身免建全量；第四位 options 透传形同 03 §2.2 R27 批注） */
 export interface CommandRegistryLike {
-  register(name: string, handler: CommandHandler, description?: string): Disposer;
+  register(name: string, handler: CommandHandler, description?: string, options?: CommandRegisterOptions): Disposer;
 }
 
 /** 触发器注册表受局面（TriggerRegistry 的结构面——测试替身免建全量） */
@@ -1029,13 +1034,19 @@ export function createPluginContext(options: PluginContextOptions): PluginContex
       },
     },
     channels: {
-      registerCommand(name: string, handler: CommandHandler, description?: string): Disposer {
+      registerCommand(
+        name: string,
+        handler: CommandHandler,
+        description?: string,
+        registerOptions?: CommandRegisterOptions,
+      ): Disposer {
         assertWindow('ctx.channels.registerCommand');
         countAction();
         return required(options.commands, 'commands', 'ctx.channels.registerCommand').register(
           name,
           handler,
           description,
+          registerOptions,
         );
       },
       registerUiBackend(backend: UiBackend<never>): Disposer {

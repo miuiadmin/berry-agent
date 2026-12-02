@@ -7,6 +7,8 @@
  *   副屏/瞬时交互族——本地拦截不进通道核命令表）+ TUI 本地退出词（装配位
  *   合流注入）；键位册 = Keymap.actions 投影（解析后当前键集——用户覆盖
  *   生效形随动，按域分组呈现）；
+ * - **隐藏位过滤**（2026-12-02 TUI 对标 Codex 批 R27 批注 ④）：hidden 命令
+ *   （如 /quit 隐藏别名）只从命令册类消费面隐去——本件按位过滤不列；
  * - **静态行集**（快照档——同件 8 回看器快照律：构造后静态，返回主屏
  *   全帧补显；活体跟随挂账同源）；
  * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
@@ -26,6 +28,12 @@ import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 export interface HelpCommandEntry {
   readonly name: string;
   readonly description?: string;
+  /**
+   * 隐藏位（2026-12-02 TUI 对标 Codex 批 R27 批注 ④——hidden 命令只从命令册
+   * 类消费面隐去：/help 命令册按位过滤；装配位透传注册面的 hidden 位，本件
+   * 消费侧再滤一道——生产方漏滤亦不泄隐藏词）。缺省 false。
+   */
+  readonly hidden?: boolean;
 }
 
 /** 帮助面装配选项 */
@@ -161,9 +169,12 @@ export class HelpViewer extends ScrollView implements OverlayContent {
 /**
  * 帮助行集构造（纯函数——测试直锁消费）：命令册段（/name 对齐 + 描述）+
  * 键位册段（按域分组，键集对齐 + 标签；不可覆盖条目带注记——随册位非随域）。
+ * 隐藏位过滤在命令册段入口（hidden 条目不进册——名列宽按过滤后可见集算）。
  */
-export function buildHelpLines(commands: readonly HelpCommandEntry[], actions: readonly ActionView[]): string[] {
+export function buildHelpLines(allCommands: readonly HelpCommandEntry[], actions: readonly ActionView[]): string[] {
   const lines: string[] = [];
+  // 隐藏位过滤（R27 批注 ④——消费侧按位再滤：命令册类消费面不列隐藏命令）
+  const commands = allCommands.filter((cmd) => cmd.hidden !== true);
   // 命令册段：名列对齐（最宽名 + 2，帽 24——超宽名独行列）
   const nameCol = Math.min(24, Math.max(...commands.map((c) => c.name.length), 0) + 2);
   lines.push('── 命令 ──');

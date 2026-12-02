@@ -23,7 +23,13 @@ import { join } from 'node:path';
 import { MemoryTerminalIO, ProcessTerminalIO } from '../../engine/index.js';
 import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
-import { TuiBackend, wireForkEdit, type ProcessSignalsSeam, type TuiBackendOptions } from './tui-backend.js';
+import {
+  TuiBackend,
+  wireForkEdit,
+  type ProcessSignalsSeam,
+  type TuiBackendOptions,
+  type TuiLocalCommand,
+} from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
 import { LEADER_WINDOW_MS } from '../keys/leader.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
@@ -964,19 +970,18 @@ describe('TuiBackend 提交路由', () => {
     expect(calls.submitted).toEqual([]); // 前端生命周期词永不兜底进模型消息
   });
 
-  it("'/quit' 已退役（三反馈批A）——不再终局拦截，与未注册 /词 同路落 onSubmit", () => {
+  it("'/quit' 是 /exit 的隐藏别名（R06 翻档——2026-12-02 TUI 对标 Codex 批）：恰零参 → onQuit；带参形 warn 用法提示；永不兜底进 onSubmit（修前红：退役词落 onSubmit）", () => {
     const { io, calls, pump } = makeInteractive();
     io.emitInput('/quit\r');
     pump();
-    expect(calls.quit).toBe(0); // 退役词不再走退出路（07 §4.1 批A 修订注）
-    expect(calls.submitted).toEqual([['s1', '/quit']]); // 驱动侧既有兜底语义——未注册 /词 落模型消息（07 §4.1 批A 退役注）
-    io.emitInput('/quit now\r'); // 带参形拦截分支同删——同路兜底
+    expect(calls.quit).toBe(1); // 隐藏别名键入即生效——与 /exit 同一退出路（07 §4.1 R06 批注②）
+    expect(calls.submitted).toEqual([]); // 前端生命周期词永不兜底进模型消息
+    io.emitInput('/quit now\r'); // 带参形 = 用法 fail-loud 同 /exit 律
     pump();
-    expect(calls.quit).toBe(0);
-    expect(calls.submitted).toEqual([
-      ['s1', '/quit'],
-      ['s1', '/quit now'],
-    ]);
+    expect(io.bytes).toContain('⚠'); // warn 档符号
+    expect(io.bytes).toContain('不带参数');
+    expect(calls.quit).toBe(1); // 不退出
+    expect(calls.submitted).toEqual([]); // 终局消费不兜底
   });
 
   it('带参形 /exit xxx → warn 用法提示不退出；尾随空白 trim 后恰命中仍退出', () => {
@@ -3851,16 +3856,68 @@ describe('TuiBackend 本地命令族拦截（07 §4.1 命令面增补批）', ()
     return { ...rig, runs };
   }
 
-  it('恰零参命中 → run() 终局（先于通道命令分发、不落 onSubmit）', () => {
+  it('恰零参命中 → run() 终局（先于通道命令分发、不落 onSubmit）；尾随空白仍 trim 后命中', () => {
     const { io, runs, calls, pump } = localRig();
     io.emitInput('/status\r');
     pump();
     expect(runs).toEqual(['status']);
     expect(calls.dispatched).toEqual([]); // 本地族先于通道命令面
     expect(calls.submitted).toEqual([]); // 永不兜底进模型消息
-    io.emitInput('  /debug  \r'); // 尾随空白 trim 后恰命中
+    io.emitInput('/debug  \r'); // 尾随空白 trim 后恰命中（行首即命令字符——命令形不受 R06 裁定影响）
     pump();
     expect(runs).toEqual(['status', 'debug']);
+  });
+
+  // —— 2026-12-02 R06 裁定（主控）：「行首空白起手不视为命令」对本地命令族与通道命令族
+  // 一律成立（codex validate_submission：input_starts_with_space 为真直接放行、不做任何
+  // 命令解析——slash_input.rs:74-93）；原稿以空白起头 → 跳过一切命令形拦截，整稿按现行
+  // 提交语义送模型（trim 后稿面）。翻档旧锁「'  /debug  ' 执行 /debug」。
+  it('行首空白起手 → 本地命令不当命令、送模型（修前红：旧锁 trim 后执行 /debug）', async () => {
+    const { io, runs, calls, pump } = localRig();
+    io.emitInput('  /debug  \r'); // 前导 + 尾随空白——首字符是空白即非命令尝试
+    pump();
+    await Promise.resolve();
+    expect(runs).toEqual([]); // 不执行
+    expect(calls.submitted).toEqual([['s1', '/debug']]); // 整稿送模型（提交文本 trim——现行语义）
+    expect(io.bytes).not.toContain('不带参数'); // 带参用法判定亦不达（根本不当命令）
+  });
+
+  it('行首空白起头 → 通道命令不分派、送模型；行首即 / 的同一词照常分派', async () => {
+    const dispatched: string[] = [];
+    const { io, calls, pump } = makeInteractive({
+      dispatchCommand: async (input) => {
+        dispatched.push(input);
+        return true; // 通道命令柄命中
+      },
+    });
+    io.emitInput(' /copy\r');
+    pump();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]); // 分派跳过
+    expect(calls.submitted).toEqual([['s1', '/copy']]);
+    io.emitInput('/copy\r');
+    pump();
+    await Promise.resolve();
+    expect(dispatched).toEqual(['/copy']); // 行首即 '/'：现行行为零变
+    expect(calls.submitted).toEqual([['s1', '/copy']]);
+  });
+
+  it('行首空白起头 → 退出词不当命令（/exit 是送模型的普通文本——本地拦截族同律）；`!` 直达同律不触发', () => {
+    const shell: string[] = [];
+    const { io, calls, pump } = makeInteractive({
+      runDirectShell: (command) => shell.push(command),
+    });
+    io.emitInput(' /exit\r');
+    pump();
+    expect(calls.quit).toBe(0); // 不退出
+    io.emitInput('  !echo hi\r');
+    pump();
+    expect(shell).toEqual([]); // 直达不触发
+    expect(io.bytes).not.toContain('不支持 shell 直达'); // 亦不落用法/诚实拒分支——根本不当命令
+    expect(calls.submitted).toEqual([
+      ['s1', '/exit'],
+      ['s1', '!echo hi'],
+    ]);
   });
 
   it('带参形 → warn 用法提示终局（不执行不兜底）', () => {
@@ -3894,13 +3951,13 @@ describe('TuiBackend 本地命令族拦截（07 §4.1 命令面增补批）', ()
     expect(rig.io.bytes).toContain('✗ 命令异常'); // error 档符号 + 兜底文案（与 dispatchCommand 同句）
   });
 
-  it('词干未命中 → 落通道命令柄（false 兜底进 onSubmit）；注入缺席 = 零拦截', async () => {
+  it('词干未命中 → 落通道命令柄；lookupCommand 注入缺席 = R06 门缺席（未注册词仍落 onSubmit 兜底——注入缺席律零扰动）', async () => {
     const { io, calls, pump } = localRig();
     io.emitInput('/statusy\r'); // 前缀近似但非词干——不拦
     pump();
     await Promise.resolve(); // dispatch 异步链微任务排空
     expect(calls.dispatched).toEqual(['/statusy']);
-    expect(calls.submitted).toEqual([['s1', '/statusy']]);
+    expect(calls.submitted).toEqual([['s1', '/statusy']]); // 无查册注入：未识别判定面缺席——旧兜底零变
     // 注入缺席：'/status' 是普通 '/' 文本（既有路由零扰动）
     const bare = makeInteractive();
     bare.io.emitInput('/status\r');
@@ -3914,6 +3971,312 @@ describe('TuiBackend 本地命令族拦截（07 §4.1 命令面增补批）', ()
     pump();
     expect(calls.quit).toBe(1); // 退出词先于本地族（handleSubmit 调用序）
     expect(runs).toEqual([]);
+  });
+
+  it('三新位不扰分发：hidden 本地命令键入即生效、别名随主名条目分发、带参别名提示用正名（R27 批注「TUI 本地拦截族同位」）', () => {
+    const runs: string[] = [];
+    const { io, pump } = makeInteractive({
+      localCommands: [
+        { name: 'probe', description: '探针说明', aliases: ['p', 'pr'], hidden: true, run: () => runs.push('probe') },
+      ],
+      dispatchCommand: async () => false,
+    });
+    io.emitInput('/probe\r'); // hidden 只从命令册类消费面隐去——分发同路
+    pump();
+    io.emitInput('/p\r'); // 别名
+    pump();
+    io.emitInput('/pr now\r'); // 别名带参 → 用法 fail-loud（词面用正名）
+    pump();
+    expect(runs).toEqual(['probe', 'probe']);
+    expect(io.bytes).toContain('/probe 不带参数（探针说明）');
+  });
+});
+
+describe('TuiBackend 提交前门——R06 未识别命令（07 §4.1 拦截链条 R06 批注 / 03 §2.2 命令面分发语义注）', () => {
+  /** 微任务冲刷（剪贴板读链 / dispatch .then 续链——同文件既有 describe 局部助手同形） */
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  interface PasteSubmission {
+    text: string;
+    images: readonly ImageRefContent[];
+  }
+  /** 最小 PNG 魔数字节 + image-ref 引用块桩（剪贴板直贴 describe 同形——受理缝是假桩只认往返） */
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const refBlock = (n: number): ImageRefContent => ({
+    type: 'image-ref',
+    ref: `sha256:${String(n).repeat(64)}`,
+    mimeType: 'image/png',
+    bytes: PNG_BYTES.length,
+  });
+
+  /** 查册注入 rig：registered 名集 + 分发记录（dispatch 恒返 registered 判） */
+  function lookupRig(registered: readonly string[], local: readonly TuiLocalCommand[] = []) {
+    const rig = makeInteractive({
+      localCommands: local,
+      lookupCommand: (name) =>
+        registered.includes(name)
+          ? {
+              name,
+              handler: () => undefined,
+              description: '查册探针',
+              aliases: [],
+              hidden: false,
+              availableDuringTask: true,
+            }
+          : undefined,
+      dispatchCommand: async (input) => {
+        rig.calls.dispatched.push(input);
+        return registered.includes(input.slice(1).split(/\s/, 1)[0] ?? '');
+      },
+    });
+    return rig;
+  }
+
+  it('未注册词 → 即时 info 级行（未识别命令 + 指路 /）+ 草稿全量保留 + 不派发 + 不入召回史（修前红：现落 onSubmit 兜底进模型）', async () => {
+    const { io, calls, pump } = lookupRig(['status']);
+    io.emitInput('/claer\r');
+    pump();
+    await Promise.resolve();
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/claer'"); // 提示行事实段（文案 §4.4 话术律）
+    expect(io.bytes).toContain('输入 / 查看命令列表'); // 指路段
+    expect(calls.dispatched).toEqual([]); // 不派发（提交前门在命令柄之前终局）
+    expect(calls.submitted).toEqual([]); // 不送模型
+    // 草稿保留在框（复原语义——编辑器未清稿）：续键一字符即重画全文可证
+    io.bytes = '';
+    io.emitInput('x');
+    pump();
+    expect(io.bytes).toContain('claerx');
+    // 再 enter 仍拒（稿件未清）——非一次性吞键
+    io.emitInput('\r');
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/claerx'");
+    expect(calls.submitted).toEqual([]);
+    // 不入召回史：清稿后 ↑ 无可召回（若入了史，↑ 会把 '/claerx' 回灌）
+    io.emitInput('\x15'); // ctrl+u 清稿
+    io.bytes = '';
+    io.emitInput('\x1b[A'); // ↑
+    pump();
+    expect(io.bytes).not.toContain('claer');
+  });
+
+  it('带空格实参的未注册词同样处置（不设「带实参仍进模型」豁免）', async () => {
+    const { io, calls, pump } = lookupRig(['status']);
+    io.emitInput('/claer foo "bar baz"\r');
+    pump();
+    await Promise.resolve();
+    expect(io.bytes).toContain("未识别命令 '/claer'");
+    expect(calls.dispatched).toEqual([]);
+    expect(calls.submitted).toEqual([]);
+    io.bytes = '';
+    io.emitInput('x');
+    pump();
+    expect(io.bytes).toContain('foo "bar baz"x'); // 草稿连实参全量保留（引号形态原样）
+  });
+
+  it('词法外名字照样判未知（03 §2.2 词法只约束注册面）：大写 / 冒号子段未注册皆未识别', () => {
+    const { io, calls, pump } = lookupRig(['status']);
+    io.emitInput('/Claer\r');
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/Claer'");
+    io.emitInput('\x15');
+    io.emitInput('/skill:name\r');
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/skill:name'");
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('别名可中即放行（含通道命令别名与本地命令别名）：别名未命中才未识别', async () => {
+    const runs: string[] = [];
+    const { io, calls, pump } = lookupRig(
+      ['status', 'st'],
+      [{ name: 'vim', description: '探针', aliases: ['v'], run: () => runs.push('vim') }],
+    );
+    io.emitInput('/st\r'); // 通道命令别名命中（查册可中）
+    pump();
+    await Promise.resolve();
+    expect(calls.dispatched).toEqual(['/st']);
+    io.emitInput('/v\r'); // 本地命令别名命中
+    pump();
+    expect(runs).toEqual(['vim']);
+    expect(io.bytes).not.toContain('未识别命令');
+  });
+
+  it('不作命令的形照常送模型：行首空白起手（未注册词与已注册命令同律——R06 裁定）/ 路径起手（命令名含 /）/ 裸 /（空名）', async () => {
+    const runs: string[] = [];
+    const { io, calls, pump } = lookupRig(
+      ['status', 'copy'],
+      [{ name: 'vim', description: '探针', run: () => runs.push('vim') }],
+    );
+    io.emitInput(' /claer\r'); // 行首空白起手——非命令尝试（未注册词不报未识别）
+    pump();
+    await Promise.resolve();
+    io.emitInput('/usr/bin/env FOO=1 cmd\r'); // 路径起手
+    pump();
+    await Promise.resolve();
+    io.emitInput('/\r'); // 裸 /
+    pump();
+    await Promise.resolve();
+    // 已注册命令带前导空白同律：本地命令不执行、通道命令不分派，整稿送模型
+    io.emitInput(' /vim\r');
+    pump();
+    io.emitInput(' /copy\r');
+    pump();
+    await Promise.resolve();
+    expect(io.bytes).not.toContain('未识别命令');
+    expect(runs).toEqual([]); // 本地命令未执行
+    // 通道命令分派只达命令形两稿（路径起手 / 裸 / 门放行后照旧试分派——既有形）；
+    // 带前导空白的 ' /copy' 不分派
+    expect(calls.dispatched).toEqual(['/usr/bin/env FOO=1 cmd', '/']);
+    expect(calls.submitted).toEqual([
+      ['s1', '/claer'], // submit 返文已 trim——行首空白不入稿面
+      ['s1', '/usr/bin/env FOO=1 cmd'],
+      ['s1', '/'],
+      ['s1', '/vim'],
+      ['s1', '/copy'],
+    ]);
+  });
+
+  it('input-ask 应答窗：/ 起头文本是应答非命令（门不拦——既有裁决）', async () => {
+    const { io, backend, calls, pump } = lookupRig(['status']);
+    const p = backend.input('填啥？');
+    pump();
+    io.emitInput('/claer\r');
+    pump();
+    await expect(p).resolves.toBe('/claer');
+    expect(io.bytes).not.toContain('未识别命令');
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('占位+未注册词混合稿（56 轮件 1d 现状锁翻档——R06）：整稿保留——占位行与暂存图皆不动（全量还原非事后回填）', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(3)],
+      lookupCommand: () => undefined, // 查册全空——'/unregistered' 未识别
+      dispatchCommand: async () => false,
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images: images ?? [] }),
+    });
+    io.emitInput('\x16'); // 贴图——占位行入稿
+    await flushMicrotasks();
+    io.emitInput('\n/unregistered\r'); // 混合稿：占位行 + 换行 + 未注册词
+    pump();
+    await flushMicrotasks();
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/unregistered'");
+    expect(submissions).toEqual([]); // 不上行
+    expect(io.bytes).toContain('[图片]'); // 占位行仍在稿（草稿全量保留——附件绑定不动）
+    // 剥占位后的净稿提交照常携图（暂存未清账——图不丢）：清末行（ctrl+u 删至
+    // 行首——末行即 '/unregistered'）后补普通文提交，占位行仍在稿
+    io.emitInput('\x15');
+    io.emitInput('后续稿\r');
+    pump();
+    await flushMicrotasks();
+    const last = submissions.at(-1);
+    expect(last?.text).toBe('后续稿');
+    expect(last?.images).toEqual([refBlock(3)]); // 图随本次提交上行（未因未识别词而孤儿化）
+  });
+});
+
+describe('TuiBackend 提交前门——R27 任务门（07 §4.1 命令面归属律条 R27 批注）', () => {
+  /** 门 rig：本地 vim（受控 false）+ status（缺省 true）+ 通道命令查册（export 受控） */
+  function gateRig() {
+    const runs: string[] = [];
+    const rig = makeInteractive({
+      localCommands: [
+        { name: 'vim', description: '受控探针', availableDuringTask: false, run: () => runs.push('vim') },
+        { name: 'status', description: '非受控探针', run: () => runs.push('status') },
+      ],
+      lookupCommand: (name) =>
+        name === 'export'
+          ? { name, handler: () => undefined, aliases: [], hidden: false, availableDuringTask: false }
+          : name === 'copy'
+            ? { name, handler: () => undefined, aliases: [], hidden: false, availableDuringTask: true }
+            : undefined,
+      dispatchCommand: async (input) => {
+        const name = input.slice(1).split(/\s/, 1)[0] ?? '';
+        rig.calls.dispatched.push(name);
+        return name === 'export' || name === 'copy';
+      },
+    });
+    // 聚焦会话在飞/收场（rig 聚焦会话 = 's1'——门读聚焦会话账；文件级 emit
+    // 助手用的是常量会话 id，在本组即「他会话」）
+    const focusBusy = (): void => {
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    };
+    const focusIdle = (): void => {
+      rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'completed' } }, true);
+    };
+    return { ...rig, runs, focusBusy, focusIdle };
+  }
+
+  it('聚焦会话 run 在飞 + 受控本地命令 → error 行（任务进行中不可用）+ 草稿保留 + 不执行（修前红：忙态 /vim 即刻执行）', () => {
+    const { io, runs, focusBusy, focusIdle, pump } = gateRig();
+    focusBusy();
+    io.emitInput('/vim\r');
+    pump();
+    expect(io.bytes).toContain("'/vim' 在任务进行中不可用"); // 错误行措辞真源 = 07 L288 批注
+    expect(io.bytes).toContain('✗'); // error 档符号
+    expect(runs).toEqual([]); // 不执行
+    io.bytes = '';
+    io.emitInput('x');
+    pump();
+    expect(io.bytes).toContain('vimx'); // 草稿保留不清稿（续键重画全文可证）
+    io.emitInput('\x15'); // 清稿重敲同词——run 收场 → 门开：即执行
+    focusIdle();
+    io.emitInput('/vim\r');
+    pump();
+    expect(runs).toEqual(['vim']);
+  });
+
+  it('忙态非受控命令照常（缺省 true——/new 切焦类例外同律）；带参受控词同拒', () => {
+    const { io, runs, focusBusy, pump } = gateRig();
+    focusBusy();
+    io.emitInput('/status\r');
+    pump();
+    expect(runs).toEqual(['status']); // 缺省位命令照常执行
+    io.emitInput('/vim on\r'); // 带参形：门先于带参用法判定
+    pump();
+    expect(io.bytes).toContain("'/vim' 在任务进行中不可用");
+    expect(runs).toEqual(['status']);
+  });
+
+  it('通道命令同受门辖（执法位 = 通道核分发前）：受控命令报错不派发、非受控照常派发', async () => {
+    const { io, focusBusy, calls, pump } = gateRig();
+    focusBusy();
+    io.emitInput('/export\r');
+    pump();
+    expect(io.bytes).toContain("'/export' 在任务进行中不可用");
+    expect(calls.dispatched).toEqual([]); // 不派发
+    io.emitInput('\x15');
+    io.emitInput('/copy\r');
+    pump();
+    await Promise.resolve();
+    expect(calls.dispatched).toEqual(['copy']); // 非受控通道命令照常
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('门射程 = 聚焦会话在飞（他会话 run 不拦——多会话「切焦不打断」成文语义）；闲态不拦', () => {
+    const { io, backend, runs, pump } = gateRig();
+    emit(backend, { type: 'agent_start' }, false); // 他会话在飞（常量会话 id ≠ 聚焦 's1'）
+    io.emitInput('/vim\r');
+    pump();
+    expect(runs).toEqual(['vim']); // 聚焦会话闲态——不拦
+    emit(backend, { type: 'agent_end', status: 'completed' }, false);
+  });
+
+  it('未知判定先于任务门（未注册词在忙态仍报未识别——注册面判定在前）；/exit 不受门辖（Exit 在 Codex true 组）', () => {
+    const { io, focusBusy, calls, pump } = gateRig();
+    focusBusy();
+    io.emitInput('/claer\r');
+    pump();
+    expect(io.bytes).toContain("未识别命令 '/claer'");
+    expect(io.bytes).not.toContain('任务进行中不可用');
+    io.emitInput('\x15');
+    io.emitInput('/exit\r');
+    pump();
+    expect(calls.quit).toBe(1); // 退出词在忙态照常退出（Ctrl+D 同语义——在飞 run 由退出序 abort 步收口）
   });
 });
 
@@ -9192,7 +9555,7 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '后续稿', images: [] }]);
   });
 
-  it('占位+斜杠命令混合稿（56 轮件 1d 现状锁）：未注册 / 词兜底腿——剥占位净稿随图上行（03 §2.2 兜底语义）', async () => {
+  it('占位+斜杠命令混合稿（56 轮件 1d）：未注册 / 词——lookupCommand 注入缺席 = R06 门缺席的旧兜底腿（剥占位净稿随图上行）；注入在场翻档见「提交前门 R06」组', async () => {
     const submissions: PasteSubmission[] = [];
     const { io, pump } = makeInteractive({
       clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),

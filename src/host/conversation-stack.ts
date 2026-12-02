@@ -76,6 +76,7 @@ import {
   provideAgentService,
   reseedTimeline,
   SessionManager,
+  appendSessionNotice,
 } from '../conversation/index.js';
 import type {
   ControlCaller,
@@ -310,6 +311,23 @@ export interface StartupSession {
   readonly resumed: boolean;
   /** 归一工作区根（会话表 workspace_root 选取键同源） */
   readonly workspaceRoot: string;
+  /**
+   * 续接形的展示题（2026-12-02 TUI 对标 Codex 批 R11 批注——删除编排焦点处置
+   * 的复焦回执消费位：「当前会话已被删除——已切到 <题>」；sessionDisplayTitleOf
+   * 合并单源——picker 行同源词汇）；全新会话缺席。
+   */
+  readonly title?: string;
+}
+
+/**
+ * 删除编排焦点处置的复焦回执文案（2026-12-02 TUI 对标 Codex 批 R11 批注——
+ * 07 L308「当前会话已被删除——已切到 <题>」；§4.4 话术律：切焦 → 切换到）。
+ * `<题>` = 续接会话的展示题（无题如实「（无题）」——picker 行同源词汇）；
+ * 全新会话无题 → 「新会话」。程序常量非 AI 生成文本。
+ */
+export function refocusReceiptText(next: Pick<StartupSession, 'resumed' | 'title'>): string {
+  if (!next.resumed) return '当前会话已被删除——已切到新会话';
+  return `当前会话已被删除——已切到 ${next.title !== undefined && next.title !== '' ? next.title : '（无题）'}`;
 }
 
 /**
@@ -1774,7 +1792,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     const [latest] = manager.list({ workspaceRoot, limit: 1 });
     if (latest !== undefined) {
       const opened = manager.open(latest.id);
-      return { ...opened, resumed: true, workspaceRoot };
+      // 展示题随行（R11 复焦回执消费位——读路合并单源 sessionDisplayTitleOf）
+      const title = sessionDisplayTitleOf(latest);
+      return { ...opened, resumed: true, workspaceRoot, ...(title !== undefined ? { title } : {}) };
     }
     const created = manager.create({ workspaceRoot });
     return { ...created, resumed: false, workspaceRoot };
@@ -1850,14 +1870,32 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       if (channels.focusedId !== null) return; // 他者聚焦 = 删非聚焦——焦点不动
       if (!channels.hasEverFocused) return; // 从未聚焦（headless 常态）——零复焦零开新
       const next = openStartupSessionFor(workspaceRoot);
-      void channels.focus(next.sessionId).catch((err: unknown) => {
-        // foldErrorText 单源（挖掘 27 轮 [11]）：focus 拒绝的 BaseError（如
-        // PERSIST_DATA_CORRUPT）码直呈——与 /sessions 切焦命令路同口径（689e5ba
-        // 立规用户面折面禁裸 String；此前裸三元丢码属 wf_3c8b00b8 组α漏网位）
-        channels.notify(next.sessionId, `切换会话失败：${foldErrorText(err)}`, {
-          level: 'error',
+      void channels
+        .focus(next.sessionId)
+        .then(() => {
+          // 复焦回执（2026-12-02 TUI 对标 Codex 批 R11 批注——07 L308：「删除后
+          // 复焦成功 notify 持久回执『当前会话已被删除——已切到 <题>』」）。
+          // 持久形分档（53 轮件 C 宿主通知 durable 化同律）：续接既有会话且
+          // 日志非空 → durable notice 落该会话日志 + refresh 重画携带（瞬时行
+          // 滚出即永失）；全新会话（零事件）→ 瞬时 notify 不落史（零事件会话
+          // 落首事件会造无标题空会话行——升级提示腿同款降级）
+          const text = refocusReceiptText(next);
+          const driver = manager.driverOf(next.sessionId);
+          if (next.resumed && driver !== undefined && driver.session.events().length > 0) {
+            appendSessionNotice(driver.session, 'info', text);
+            void channels.refresh(next.sessionId).catch(() => undefined); // 重画失败不升级——durable 块留待下次回该会话呈现
+            return;
+          }
+          channels.notify(next.sessionId, text, { level: 'info' });
+        })
+        .catch((err: unknown) => {
+          // foldErrorText 单源（挖掘 27 轮 [11]）：focus 拒绝的 BaseError（如
+          // PERSIST_DATA_CORRUPT）码直呈——与 /sessions 切焦命令路同口径（689e5ba
+          // 立规用户面折面禁裸 String；此前裸三元丢码属 wf_3c8b00b8 组α漏网位）
+          channels.notify(next.sessionId, `切换会话失败：${foldErrorText(err)}`, {
+            level: 'error',
+          });
         });
-      });
     },
   });
 

@@ -405,10 +405,11 @@ describe('Editor `!` 前导空格逃逸旗（R18 翻档——07 §4.1 L362：she
     editor.handleEvent(text('\n !'));
     editor.handleEvent(key('enter'));
     expect(calls).toEqual([
-      ['!x', { literalBang: true }],
+      // 合并后（斜杠泳道 R06）：原稿空白起头同时携 leadingWhitespace 位——两位并立
+      ['!x', { leadingWhitespace: true, literalBang: true }],
       ['!y', undefined],
       ['z', undefined],
-      ['!', { literalBang: true }],
+      ['!', { leadingWhitespace: true, literalBang: true }],
     ]);
   });
 
@@ -1029,6 +1030,121 @@ describe('Editor 提交帽（件 B——挖掘 46 轮）', () => {
     expect(submitted).toEqual([]); // 计展开后拒交
     expect(rejected).toEqual([{ cap: 1 << 20, actual: 1250024 }]);
     expect(editor.model.getText()).toContain('[paste #'); // 草稿（标记形）保留
+  });
+});
+
+/* ---------------- 提交前门（2026-12-02 TUI 对标 Codex 批 R06/R27——未识别命令与任务门两拒形的草稿保全位） ---------------- */
+
+describe('Editor 提交前门 blockedSubmission（R06 未识别命令 / R27 任务门——拒即草稿全量保留、不入册、onSubmit 不触发）', () => {
+  it('判真拒交——草稿全文与光标位保留 + 不入历史册（↑ 无可召回）+ 镜像钩不发 + onSubmit 零达（修前红：无门照常清稿提交入册）', () => {
+    const submitted: string[] = [];
+    const mirrored: string[] = [];
+    const drafts: string[] = [];
+    const editor = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      onHistoryAdd: (t) => mirrored.push(t),
+      blockedSubmission: (draft) => {
+        drafts.push(draft);
+        return true; // 拒
+      },
+    });
+    editor.model.setText('/claer');
+    editor.model.moveLeft(); // 光标离尾——复原语义含光标位
+    const cursorBefore = editor.model.getCursor();
+    expect(editor.handleEvent(key('enter'))).toBe(true); // enter 仍消费（拒非吞键）
+    expect(drafts).toEqual(['/claer']); // 判别收到提交前原稿（展开全文）
+    expect(submitted).toEqual([]); // 不下发
+    expect(mirrored).toEqual([]); // 不入册（内存册 addToHistory 跳过——镜像钩同源不发）
+    expect(editor.model.getText()).toBe('/claer'); // 草稿全量保留
+    expect(editor.model.getCursor()).toEqual(cursorBefore); // 光标位不动
+    // ↑ 无可召回（未识别词不入召回史——07 §4.1 R06 批注）
+    editor.model.moveHome();
+    editor.handleEvent(key('up'));
+    expect(editor.model.getText()).toBe('/claer'); // 首行行首 ↑ 触发历史回溯——史空则稿不动
+  });
+
+  it('判假放行——照常提交清稿入册；门缺席零扰动（既有提交路零改）', () => {
+    const submitted: string[] = [];
+    const gated = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      blockedSubmission: () => false,
+    });
+    gated.model.setText('/status');
+    gated.handleEvent(key('enter'));
+    expect(submitted).toEqual(['/status']);
+    expect(gated.model.getText()).toBe('');
+    const bare = new Editor({ onSubmit: (t) => submitted.push(t) });
+    bare.model.setText('普通稿');
+    bare.handleEvent(key('enter'));
+    expect(submitted).toEqual(['/status', '普通稿']);
+  });
+
+  it('判别入参 = 未 trim 的展开原稿（行首空白判据的真源——submit 返文已 trim，门须看原文）', () => {
+    const drafts: string[] = [];
+    const editor = new Editor({
+      onSubmit: () => undefined,
+      blockedSubmission: (draft) => {
+        drafts.push(draft);
+        return draft.startsWith(' '); // 行首空白起手 → 本测试约定为拒
+      },
+    });
+    editor.model.setText('  /vim');
+    editor.handleEvent(key('enter'));
+    expect(drafts).toEqual(['  /vim']); // 原文含行首空白
+    expect(editor.model.getText()).toBe('  /vim'); // 拒 → 保留
+  });
+
+  it('序：提交帽先于门——超帽稿走帽拒（门不触达）；候跑形（Tab 入队判据命中的 submit 携旗形）同受门辖', () => {
+    const drafts: string[] = [];
+    const rejected: Array<{ cap: number; actual: number }> = [];
+    const submitted: string[] = [];
+    const editor = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      onSubmitRejected: (info) => rejected.push(info),
+      blockedSubmission: (draft) => {
+        drafts.push(draft);
+        return true;
+      },
+    });
+    editor.model.setText('a'.repeat((1 << 20) + 1));
+    editor.handleEvent(key('enter'));
+    expect(rejected).toHaveLength(1); // 帽拒在先
+    expect(drafts).toEqual([]); // 门未触达
+    editor.model.setText('/gated');
+    editor.submit({ queueFollowUp: true }); // 候跑形同受门辖（排队也不是出路）——R25 起 alt+enter 归换行键集，候跑形经 Tab 闭包回调 submit 携旗
+    expect(drafts).toEqual(['/gated']);
+    expect(submitted).toEqual([]);
+    expect(editor.model.getText()).toBe('/gated');
+  });
+});
+
+/* ---------------- 提交选项 leadingWhitespace 注入（R06 裁定——原稿以空白起头不作命令；编辑器是唯一见得到清稿前原稿的位） ---------------- */
+
+describe('Editor 提交选项 leadingWhitespace（2026-12-02 R06 裁定：行首空白起手一律不视为命令——编辑器自动注入位，sensitive 同形）', () => {
+  it('原稿以空白起头 → onSubmit opts 携 leadingWhitespace:true；行首即命令字符 / 普通稿不携（opts 形零变——无位即 undefined）（修前红：无注入位）', () => {
+    const seen: Array<[string, EditorSubmitOptions | undefined]> = [];
+    const editor = new Editor({
+      onSubmit: (t, opts) => seen.push([t, opts]),
+    });
+    editor.model.setText('  /vim');
+    editor.handleEvent(key('enter'));
+    editor.model.setText('/vim');
+    editor.handleEvent(key('enter'));
+    editor.model.setText('  普通稿');
+    editor.handleEvent(key('enter'));
+    expect(seen[0]).toEqual(['/vim', { leadingWhitespace: true }]); // 提交文本仍 trim（现行提交语义）
+    expect(seen[1]).toEqual(['/vim', undefined]); // 行首即 '/'：零位零扰动
+    expect(seen[2]).toEqual(['普通稿', { leadingWhitespace: true }]); // 空白起头的普通稿同样携位（位只陈述事实，处置归宿主）
+  });
+
+  it('与既有注入位并立：候跑形（submit 携 queueFollowUp——R25 起经 Tab 闭包回调）+ 空白起头 → queueFollowUp 与 leadingWhitespace 同携', () => {
+    const seen: Array<EditorSubmitOptions | undefined> = [];
+    const editor = new Editor({
+      onSubmit: (_t, opts) => seen.push(opts),
+    });
+    editor.model.setText(' /status');
+    editor.submit({ queueFollowUp: true });
+    expect(seen[0]).toEqual({ queueFollowUp: true, leadingWhitespace: true });
   });
 });
 

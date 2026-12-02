@@ -35,7 +35,12 @@ function commandItems(
   }));
 }
 
-/** TUI 本地退出词表（07 §4.1 /exit 批——单正名；/quit 别名已随 2026-09-21 三反馈批A 退役） */
+/**
+ * TUI 本地退出词表（07 §4.1 /exit 批——单正名 /exit；命令册类消费面〔补全源 +
+ * /help 命令册〕只列正名）。隐藏别名 /quit（2026-12-02 TUI 对标 Codex 批 R06
+ * 批注②——翻了 2026-09-21 批A 退役注）：键入即生效、不进本表——拦截位在
+ * TuiBackend 退出词本地拦截（EXIT_WORD_ALIASES 模块私有），别名不入命令册。
+ */
 const EXIT_WORDS = ['exit'] as const;
 
 /** 退出词说明（单源——补全条目与 /help 命令册两消费面同文） */

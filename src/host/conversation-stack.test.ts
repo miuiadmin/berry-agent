@@ -43,7 +43,12 @@ import {
 } from '../persist/index.js';
 
 import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
-import { appendSessionNotice, appendSessionReview, setSessionModel } from '../conversation/index.js';
+import {
+  appendSessionNotice,
+  appendSessionReview,
+  collectSessionNotices,
+  setSessionModel,
+} from '../conversation/index.js';
 import {
   aggregateBackgroundSpentToday,
   aggregateSessionSpent,
@@ -3716,6 +3721,57 @@ describe('会话删除编排接线（05 §2.5 定形注②——装配位：chan
     expect(stack.channels.focusedId).toBe(b); // 焦点处置：归一根最新续接（focus 前半同步置位）
     await new Promise<void>((resolve) => queueMicrotask(resolve)); // 切焦异步 repaint 尾步冲刷
     await rt.shutdown();
+  });
+
+  it('删聚焦会话复焦回执（R11——2026-12-02 TUI 对标 Codex 批；修前红：复焦零回执）：续接既有会话 → durable 宿主通知落其日志 + 重画；无可续接 → 新会话零事件不落史、仅瞬时回执', async () => {
+    // 续接腿：b 带题、日志非空——删聚焦者 a 后复焦 b，回执 durable 落 b 日志
+    // （53 轮件 C 宿主通知 notice 块同路——瞬时行滚出即永失、durable 随史回放）
+    const first = rigRuntime();
+    const ws = rigWorkspace();
+    const { stack } = rigStack(first.rt, { workspace: () => ws });
+    const a = await seedOpenStack(first.rt, stack, ws);
+    const b = stack.manager.create({ workspaceRoot: ws, title: '乙题' });
+    b.driver.session.append('turn/start', {});
+    await first.rt.persistence.flush();
+    stack.channels.registerSession(a);
+    stack.channels.registerSession(b.sessionId);
+    await stack.channels.focus(a);
+    const notified: string[][] = [];
+    const refreshSpy = vi.spyOn(stack.channels, 'refresh');
+    vi.spyOn(stack.channels, 'notify').mockImplementation((sessionId, message) => {
+      notified.push([sessionId, message]);
+    });
+    await stack.manager.deleteSession(a);
+    await new Promise<void>((resolve) => queueMicrotask(resolve)); // focus .then 续链冲刷
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(stack.channels.focusedId).toBe(b.sessionId);
+    const notices = collectSessionNotices(stack.manager.driverOf(b.sessionId)!.session.events());
+    expect(notices.at(-1)?.text).toBe('当前会话已被删除——已切到 乙题'); // durable 回执措辞真源 = 07 L308 批注
+    expect(notices.at(-1)?.level).toBe('info');
+    expect(refreshSpy).toHaveBeenCalledWith(b.sessionId); // 直播腿：聚焦者重画携带 notice 块
+    expect(notified).toEqual([]); // durable 路不另发瞬时行（免双行）
+    await first.rt.shutdown();
+
+    // 新建腿：归一根无会话可续接 → 开新会话（零事件）——不落史（空会话降级
+    // 瞬时 notify，53 轮件 C 同律：零事件会话落首事件会造无标题空会话行）
+    const second = rigRuntime();
+    const ws2 = rigWorkspace();
+    const { stack: stack2 } = rigStack(second.rt, { workspace: () => ws2 });
+    const only = await seedOpenStack(second.rt, stack2, ws2);
+    stack2.channels.registerSession(only);
+    await stack2.channels.focus(only);
+    const notified2: string[][] = [];
+    vi.spyOn(stack2.channels, 'notify').mockImplementation((sessionId, message) => {
+      notified2.push([sessionId, message]);
+    });
+    await stack2.manager.deleteSession(only);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    const next = stack2.channels.focusedId!;
+    expect(next).not.toBe(only);
+    expect(notified2).toEqual([[next, '当前会话已被删除——已切到新会话']]); // 瞬时回执（不落史）
+    expect(stack2.manager.driverOf(next)!.session.events()).toHaveLength(0); // 新会话零事件——不造空会话 notice 行
+    await second.rt.shutdown();
   });
 
   it('授予回收接线：worktree 注入在场时 releaseSession 随删发射（05 §2.5 定形注②授予回收步）', async () => {

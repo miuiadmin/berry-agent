@@ -3822,3 +3822,58 @@ describe('持久缺省模型装配序（2026-11-09 缺省模型持久化批—�
     }
   });
 });
+
+describe('命令面任务门位装配（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：通道命令面 false 组置位）', () => {
+  it('通道命令 false 组置 false（7 枚恒在册 + /danger 条件注册在册则 false）、其余缺省 true；/reload /compact 说明句不再承诺自排队（修前红：无位置位、说明句与任务门矛盾）', async () => {
+    const dir = tmpDir('host-asm-gate-');
+    const faux = fauxProvider({ provider: 'faux-gate', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false, // core 内置态全装——memory-export / credentials / danger 等通道命令在场
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-gate/m1',
+      env: {},
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const list = assembly.stack.channels.listCommands();
+      const bits = Object.fromEntries(list.map((c) => [c.name, c.availableDuringTask]));
+      const byName = Object.fromEntries(list.map((c) => [c.name, c]));
+      // false 组（通道命令面——07 L288 批注逐名映射：Memories 族 / Import / Export / Compact / Logout 族 + 无 Codex 对位 /reload）
+      for (const name of ['memory', 'memory-export', 'memory-import', 'export', 'compact', 'credentials', 'reload']) {
+        expect(bits[name], name).toBe(false);
+      }
+      // /danger 注册是条件性的（core:issue 危险闸面随装配语境）——在册则必 false
+      if ('danger' in bits) expect(bits.danger).toBe(false);
+      // true 组（Codex 对位取 Codex 值 + 无对位缺省——切焦类例外维持可用）
+      for (const name of [
+        'plugins',
+        'doors',
+        'approval',
+        'history',
+        'sessions',
+        'rename',
+        'resume',
+        'usage',
+        'calls',
+        'copy',
+        'tick',
+        'goal',
+        'rewind',
+        'browser',
+      ]) {
+        expect(bits[name], name).toBe(true);
+      }
+      // 说明句同步（纪律 8：不留与新行为矛盾的头注/说明）——聚焦会话在飞时任务门先拒，
+      // handler 层 busy 自排队（/compact）让位、/reload 的排队只剩他会话运行中一形
+      expect(byName.reload?.description).toContain('聚焦会话回复中不可用');
+      expect(byName.reload?.description).not.toContain('挂载态（会话运行中自动排队'); // 旧句（聚焦在飞亦排队的承诺）退役
+      expect(byName.compact?.description).not.toContain('回复进行中会自动排队');
+      expect(byName.compact?.description).toContain('回复进行中不可用');
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
