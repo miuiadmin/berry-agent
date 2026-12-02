@@ -3,8 +3,9 @@
  *
  * dark / light 两套（自定义主题文件形随 /themes 命令批落码——custom 件
  * 承载，缺键回退本件基板同位键）。取值基调：GitHub Primer 明暗两系的低饱和工程色——三档降采
- * 后仍可辨（256 cube 量化级距 > 阈值）、16 色最近邻落点集中（accent 例外
- * ——终端色板位直通，见 semantic 件注）。
+ * 后仍可辨（256 cube 量化级距 > 阈值）、16 色最近邻落点集中（R08 起 accent
+ * 为精确色形且 16 档回退终端缺省前景——见 semantic 件注；listMarkerOrdered
+ * 为 LightBlue 色板位直通）。
  */
 import { ansiColor, color256, colorRgb, rgbChannels } from '../../engine/index.js';
 import type { ExactBgColor, ExactColor, SemanticPalette } from './semantic.js';
@@ -35,16 +36,22 @@ function rgb(hex: string) {
 }
 
 /**
- * 精确对位简写（批 10k 遗漏修 + 七役扫描批扩面）：rgb 主值 + 16 档覆写位。
+ * 精确对位简写（批 10k 遗漏修 + 七役扫描批扩面 + R08 ansi16 可缺省）：rgb
+ * 主值 + 16 档覆写位（可缺省——缺省 = 16 档回退终端缺省前景，accent 专用形）。
  * 最近邻降采在低饱和蓝灰域系统性塌缩——高亮五键族（dark 板 4/5 键合流
  * ANSI 7）与非高亮同域塌缩键（七役扫描批：dark 板 tableRule → 0 黑零对比）
  * 照收。覆写值按「同键两板同色相族 + 互离 + 可见」人工定值：高亮五键
  * dark 9/6/8/12/13、light 1/4/8/12/5；非高亮键 dark tableRule→8（暗灰
  * 暗底可见）；R-3 行内色翻档——link/codeInline 由绿/蓝系迁 cyan 系（codex
- * 行内同构，16 档覆写位随迁 6；七役批注「codeInline→2 复绿」半句随批勘正）。
+ * 行内同构，16 档覆写位随迁 6；七役批注「codeInline→2 复绿」半句随批勘正）；
+ * R08 三键——headingText dark 9 / light 1（codex 缺省主题 markup.heading 红系
+ * ——最近邻落 7 亮灰塌缩故覆写）、listMarker dark 14 / light 6（markup.list
+ * 青系——dark 最近邻亦塌缩 7）。
  */
-function exact(hex: string, ansi16: number): ExactColor {
-  return { rgb: rgbChannels(colorRgb(hex)), ansi16: ansiColor(ansi16) };
+function exact(hex: string, ansi16?: number): ExactColor {
+  return ansi16 === undefined
+    ? { rgb: rgbChannels(colorRgb(hex)) }
+    : { rgb: rgbChannels(colorRgb(hex)), ansi16: ansiColor(ansi16) };
 }
 
 /**
@@ -58,14 +65,17 @@ function bgExact(hex: string, color256Idx: number): ExactBgColor {
 }
 
 /**
- * dark 板：accent = ANSI 6 cyan 终端色板位（R2「dark 的 accent 沿 ANSI 6
- * cyan」——全档直通，尊重终端用户自定义 cyan；真彩键取 GitHub dark 系）。
+ * dark 板：accent = `#63A8F8` 精确色形（**R08 翻档——07 篇 L207 注**：对标
+ * 来源 codex UI_ACCENT = ChatGPT Blue 200，tui/src/style.rs:27-30；256 档走
+ * resolve 件「达标且感知最近」专腿；16 档 ansi16 缺省 = 回退终端缺省前景
+ * ——R2 旧裁「dark 的 accent 沿 ANSI 6 cyan」自此不再适用）。真彩键取 GitHub
+ * dark 系。
  */
 export const DARK_PALETTE: BuiltinPalette = {
   id: 'dark',
   dark: true,
   colors: {
-    accent: ansiColor(6),
+    accent: exact('#63A8F8'),
     text: undefined,
     secondary: rgb('#8b949e'),
     thinkingText: rgb('#94a3b8'),
@@ -82,9 +92,10 @@ export const DARK_PALETTE: BuiltinPalette = {
     diffRemovedBg: bgExact('#4a221d', 52),
     // 非高亮塌缩键 16 档覆写（七役扫描批 A1——最近邻塌缩：tableRule 落 0 黑
     // 暗底零对比）；link/codeInline R-3 批迁 cyan 系（codex 行内同构——真彩源
-    // #39c5cf、16 档覆写 14 亮青：恰为最近邻落点且与 accent 6 互离——「accent
-    // 色不入场」纪律在 16 档 dark 板的防线）；thinkingText 维持最近邻
-    // （#94a3b8→7 亮灰：italic 属性位已可辨，不占覆写位——规范笔定裁）
+    // #39c5cf、16 档覆写 14 亮青：恰为最近邻落点；R08 起 accent 不再占 16 档
+    // 色位，「accent 色不入场」纪律在 16 档 dark 板改由 accent 缺席承载）；
+    // thinkingText 维持最近邻（#94a3b8→7 亮灰：italic 属性位已可辨，不占覆写
+    // 位——规范笔定裁）
     link: exact('#39c5cf', 14),
     tableRule: exact('#30363d', 8),
     codeInline: exact('#39c5cf', 14),
@@ -96,6 +107,15 @@ export const DARK_PALETTE: BuiltinPalette = {
     codeComment: exact('#8b949e', 8),
     codeNumber: exact('#79c0ff', 12),
     codeFunction: exact('#d2a8ff', 13),
+    // R08 连带三键（07 篇 L207 注——markdown 正文配色语义键）：标题前景取
+    // 对标来源 codex 缺省语法主题 markup.heading（catppuccin-mocha 红
+    // #f38ba8；16 档最近邻落 7 亮灰塌缩 → 覆写 9 亮红）；无序标记取
+    // markup.list（mocha 青 #94e2d5；最近邻亦塌缩 7 → 覆写 14 亮青）；有序
+    // 标记 = LightBlue 终端色板位（codex ordered_list_marker 同构——SGR 94
+    // 恒指终端色板位，两板同值全档直通）
+    headingText: exact('#f38ba8', 9),
+    listMarker: exact('#94e2d5', 14),
+    listMarkerOrdered: ansiColor(12),
     // user 块背景带（界面美化役批⑦ R2 扩键注）：内置板无静态定值位——恒
     // undefined，值由 resolve 件按 OSC 11 探测背景动态混合（dark 白 12%）
     userMessageBg: undefined,
@@ -115,14 +135,16 @@ export const DARK_PALETTE: BuiltinPalette = {
 };
 
 /**
- * light 板：accent = ANSI 4 blue（10g 定值——cyan 6 在亮底对比不足，蓝 4 是
- * 16 色板亮底经典强调位、暗底 cyan 的亮底对位；同为终端色板位全档直通）。
+ * light 板：accent = `#1C64C8` 精确色形（**R08 翻档**：对标来源 codex
+ * LIGHT_BG_ACCENT_RGB，style.rs:21——accent_color_for 按终端背景明暗二选一
+ * 的亮底支；10g 定值「ANSI 4 blue 色板位直通」自此不再适用，16 档同 dark
+ * 板回退终端缺省前景）。
  */
 export const LIGHT_PALETTE: BuiltinPalette = {
   id: 'light',
   dark: false,
   colors: {
-    accent: ansiColor(4),
+    accent: exact('#1C64C8'),
     text: undefined,
     secondary: rgb('#57606a'),
     thinkingText: rgb('#64748b'),
@@ -149,6 +171,13 @@ export const LIGHT_PALETTE: BuiltinPalette = {
     codeComment: exact('#57606a', 8),
     codeNumber: exact('#0550ae', 12),
     codeFunction: exact('#8250df', 5),
+    // R08 连带三键（同 dark 板注）：标题前景取 catppuccin-latte markup.heading
+    // 红 #d20f39（16 档覆写 1 暗红——亮底可辨取暗变体，light 板覆写惯例）；
+    // 无序标记取 latte markup.list 青 #148386（16 档覆写 6 青）；有序标记
+    // LightBlue 色板位两板同值
+    headingText: exact('#d20f39', 1),
+    listMarker: exact('#148386', 6),
+    listMarkerOrdered: ansiColor(12),
     // user 块背景带（同 dark 板注——light 档混合黑 4%，resolve 件动态产出）
     userMessageBg: undefined,
     // 工具卡卡面带（同 dark 板注——light 档混合黑 3% 弱一档，resolve 件动态产出）

@@ -5,6 +5,12 @@
  * 开销——样式恒等比较不被降采抖动破坏；07 R2 降采语义条款的执法位）。
  * 降采算法单源 = engine color 件（rgbTo256 饱和度感知 / rgbTo16 最近邻）；
  * AnsiColor 源值全档直通（终端色板位——尊重用户自定义色板）。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R08（07 篇 L207 翻档注）：accent 256 档改走
+ * contrast 件「达标且感知最近」专腿（key 级——源值带 RGB 主值即适用；AnsiColor /
+ * Color256 直通形不扩）；ExactColor.ansi16 缺省 → 16 档键缺席（accent 回退终端
+ * 缺省前景）；markdown 正文语义键三键（headingText / listMarker /
+ * listMarkerOrdered）随 SEMANTIC_KEYS 表驱动遍历入产物。
  */
 import {
   colorRgbOf,
@@ -17,6 +23,7 @@ import {
   type ColorValue,
   type RgbChannels,
 } from '../../engine/index.js';
+import { accentColor256 } from './contrast.js';
 import { DARK_PALETTE, type ThemeBoard } from './palette.js';
 import { isDarkBackground } from './detect.js';
 import {
@@ -40,7 +47,14 @@ export interface ResolvedTheme {
   readonly depth: ColorDepth;
   /** 暗底板旗标（板 id 单源——探测件裁定 auto 档用） */
   readonly dark: boolean;
-  readonly accent: ColorValue;
+  /**
+   * 焦点指示色（R08——**16 档合法 undefined** = 终端缺省前景 Reset，不硬映射
+   * ANSI 色位）：truecolor 精确主值 / 256 档达标感知最近 / 16 档缺席。消费
+   * 位样式律见 semantic 件 accent 条（焦点/选中形自带 bold = Reset + bold；
+   * 纯着色形 = Reset 无 bold）。类型变更影响面：原非可选键位 → 可选，直取
+   * 赋 `ColorValue` 局部变量的消费位须改收 undefined（transcript 件两处）。
+   */
+  readonly accent: ColorValue | undefined;
   readonly text: ColorValue | undefined;
   readonly secondary: ColorValue;
   readonly thinkingText: ColorValue;
@@ -70,6 +84,15 @@ export interface ResolvedTheme {
   readonly codeComment: ColorValue;
   readonly codeNumber: ColorValue;
   readonly codeFunction: ColorValue;
+  /**
+   * R08 连带三键（07 篇 L207 注——markdown 正文配色语义键；消费位 block-rows
+   * 标题/列表标记支路）：headingText 标题前景（# 前缀与正文同染）、listMarker
+   * 无序标记 `- ` 前景、listMarkerOrdered 有序标记 `N. ` 前景（内置板 =
+   * LightBlue 色板位全档直通）。
+   */
+  readonly headingText: ColorValue;
+  readonly listMarker: ColorValue;
+  readonly listMarkerOrdered: ColorValue;
   /**
    * user 块背景带（界面美化役批⑦ R2 扩键注——首个背景键）：undefined = 无
    * 背景（探测失败/缺席、16 档降采、自定义板缺本键四形同落本位）。
@@ -130,8 +153,9 @@ function color256ToRgb(index: Color256): RgbChannels {
 /**
  * 单键源值降采：undefined / AnsiColor（0-15）直通；Color256（16-255）
  * truecolor/256 档直通、16 档展开回真彩走 rgbTo16 单源最近邻；ExactColor
- * 16 档走覆写位；ExactBgColor 16 档回退 undefined（R-3 批——diff bg 纯前景
- * 律）；RgbChannels 按档降采。
+ * 16 档走覆写位（ansi16 缺省 → undefined——R08 accent 16 档回退终端缺省前景；
+ * 256 档的 rgbTo256 最近邻对 accent 键随后被 resolveTheme 专腿覆写）；ExactBgColor
+ * 16 档回退 undefined（R-3 批——diff bg 纯前景律）；RgbChannels 按档降采。
  */
 function toDepthValue(
   value: RgbChannels | AnsiColor | Color256 | ExactColor | ExactBgColor | undefined,
@@ -144,16 +168,19 @@ function toDepthValue(
     if (value <= 15 || depth !== '16') return value;
     return rgbTo16(color256ToRgb(value as Color256));
   }
-  if ('ansi16' in value) {
+  if ('rgb' in value) {
+    // 包裹形（ExactColor / ExactBgColor 共带 rgb 主值位）——ansi16 可缺省后不可用
+    // 'ansi16' in 判别（单键 {rgb} 形会漏判）；以 color256 位分背景形
+    if ('color256' in value) {
+      // 背景精确对位形（R-3 批）：truecolor rgb 直出 / 256 color256 直通（覆写
+      // 位非最近邻）/ 16 档 undefined 回退纯前景（低档位宁可无带不错色）
+      if (depth === '16') return undefined;
+      return depth === '256' ? value.color256 : colorRgbOf(value.rgb.r, value.rgb.g, value.rgb.b);
+    }
     // 精确对位形：rgb 主值两档照常（truecolor 直出 / 256 最近邻）、16 档覆写
+    // 位（可缺省——缺省即键缺席，accent R08 回退形）
     if (depth === '16') return value.ansi16;
     return depth === '256' ? rgbTo256(value.rgb) : colorRgbOf(value.rgb.r, value.rgb.g, value.rgb.b);
-  }
-  if ('color256' in value) {
-    // 背景精确对位形（R-3 批）：truecolor rgb 直出 / 256 color256 直通（覆写
-    // 位非最近邻）/ 16 档 undefined 回退纯前景（低档位宁可无带不错色）
-    if (depth === '16') return undefined;
-    return depth === '256' ? value.color256 : colorRgbOf(value.rgb.r, value.rgb.g, value.rgb.b);
   }
   switch (depth) {
     case 'truecolor':
@@ -324,9 +351,9 @@ export function selectionFgOn(bg: ColorValue | undefined): ColorValue | undefine
 
 /**
  * 混合基通道展开（V-3 注⑨②）：text 源值 → 可参与混合的 RGB 通道。RgbChannels
- * 直取 / ExactColor 取 rgb 主值 / Color256 经 color256ToRgb 展开；undefined 与
- * AnsiColor（0-15 色板位——RGB 随终端用户配置不可知）→ 无混合基（键缺席，
- * 不猜未知 fg）。
+ * 直取 / 两种包裹形（ExactColor / ExactBgColor）取 rgb 主值 / Color256 经
+ * color256ToRgb 展开；undefined 与 AnsiColor（0-15 色板位——RGB 随终端用户配置
+ * 不可知）→ 无混合基（键缺席，不猜未知 fg）。
  */
 function textRgbOf(value: SemanticPalette['text']): RgbChannels | undefined {
   if (value === undefined) return undefined;
@@ -334,8 +361,20 @@ function textRgbOf(value: SemanticPalette['text']): RgbChannels | undefined {
     // 数值色双 brand 运行时同形：0-15 色板位不可知；≥16 = 256 索引可展开
     return value <= 15 ? undefined : color256ToRgb(value as Color256);
   }
-  if ('ansi16' in value) return value.rgb; // 精确对位形——rgb 主值即混合基
-  if ('color256' in value) return value.rgb; // 背景精确对位形（R-3 批 union 扩员）——同取 rgb 主值
+  if ('rgb' in value) return value.rgb; // 包裹形（精确对位 / 背景精确对位）——rgb 主值即混合基
+  return value;
+}
+
+/**
+ * accent 256 档专腿的 RGB 主值提取（R08——key 级规则：源值带 RGB 主值即走
+ * contrast 件「达标且感知最近」）：RgbChannels 直取 / 两种包裹形取 rgb 主值；
+ * 数值色（AnsiColor 终端色板位 / Color256 显式索引）= 用户显式选色——尊重
+ * 不扩、直通维持遍历腿产物；缺席同 undefined。
+ */
+function accentRgbOf(value: SemanticPalette['accent']): RgbChannels | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number') return undefined;
+  if ('rgb' in value) return value.rgb;
   return value;
 }
 
@@ -356,11 +395,27 @@ function textRgbOf(value: SemanticPalette['text']): RgbChannels | undefined {
  * userMessageBg 同链降深；对比不足键缺席）与 selectionBg（TUI 对标 Codex 批
  * R29/spec-12——板缺本键 + 探测在场 + 非 16 档 → 按背景明暗取对标来源填充色、
  * 对比不足 1.25 换档，同链降深；16 档 / 探测缺席 = 键缺席回退 inverse）。
+ *
+ * `contrastBg`（R08——accent 256 档对比取色的背景参考）：缺省同 `terminalBg`；
+ * backend 位在混合门关（自定义板缺 bg 键）时仍可经本参喂真探测底——对比取色
+ * 只读背景值、不产背景带，不受「探测传值门」统辖。
  */
-export function resolveTheme(board: ThemeBoard, depth: ColorDepth, terminalBg?: RgbChannels): ResolvedTheme {
+export function resolveTheme(
+  board: ThemeBoard,
+  depth: ColorDepth,
+  terminalBg?: RgbChannels,
+  contrastBg: RgbChannels | undefined = terminalBg,
+): ResolvedTheme {
   const colors = {} as Record<SemanticKey, ColorValue | undefined>;
   for (const key of SEMANTIC_KEYS) {
     colors[key] = toDepthValue(board.colors[key], depth);
+  }
+  // accent 256 档专腿（R08——07 篇 L207 注「256 档取达标且感知最近色」）：源值
+  // 带 RGB 主值 → contrast 件重算（覆写遍历腿的 rgbTo256 量化最近邻）；色板位
+  // 直通形与缺席维持遍历腿产物。候选全不达标 → undefined（Reset 语义）
+  if (depth === '256') {
+    const accentRgb = accentRgbOf(board.colors.accent);
+    if (accentRgb !== undefined) colors.accent = accentColor256(accentRgb, contrastBg);
   }
   // userMessageBg 动态混合腿（背景键族——表驱动遍历后的特例单写位）：
   // 板缺本键 + 探测背景在场 + 非 16 档 → 按板档混合产出；否则维持 undefined
@@ -400,8 +455,8 @@ export function resolveTheme(board: ThemeBoard, depth: ColorDepth, terminalBg?: 
 }
 
 /**
- * 缺省主题（组件构造的无注入回退位 = dark 板 16 色档）：accent 落 ANSI 6
- * cyan——与批 10g 前 ACCENT_INDEX=ansiColor(6) 字节同源（既有快照/字节断言
- * 不动的确定性基线）。
+ * 缺省主题（组件构造的无注入回退位 = dark 板 16 色档）：accent 缺席 = 终端
+ * 缺省前景（R08——16 档回退 Reset，不硬映射 ANSI 色位；批 10g「ANSI 6 字节
+ * 同源」锚随 R08 翻档退役）。焦点/选中形消费位自带 bold 保可辨。
  */
 export const DEFAULT_THEME: ResolvedTheme = resolveTheme(DARK_PALETTE, '16');

@@ -9,7 +9,15 @@
  * 「清单随落码批定值回填注记」兑现位；自定义主题文件形随 /themes 命令批
  * 落码——custom 件承载）：
  * - `accent` 焦点指示（输入件提示符 / 任务行转轮〔V-3 笔1 状态行退役——转轮
- *   现唯任务行 task-status-line 件消费〕/ overlay 占焦族 / 弹层空态）
+ *   现唯任务行 task-status-line 件消费〕/ overlay 占焦族 / 弹层空态）。
+ *   **2026-12-02 TUI 对标 Codex 批 R08 翻档（07 篇 L207 注）**：源值由 ANSI
+ *   6 / 4 色板位改 ExactColor 精确色形——truecolor 主值 dark `#63A8F8` /
+ *   light `#1C64C8`，256 档「达标且感知最近」xterm 固定色（resolve 件专腿），
+ *   **16 档回退终端缺省前景（Reset——不硬映射 ANSI 色位）**：源形 ansi16
+ *   缺省位即该语义，解析产物 `accent` 在 16 档为 undefined；消费位样式律 =
+ *   焦点/选中形（activeRowStyleOf 族）自带 bold → 字节面「Reset + bold」
+ *   （对标来源 codex accent_style_for 同构）；纯着色形（头行 / 转轮 / 提示符）
+ *   = Reset 无 bold（codex accent_color 同构——色域档降级非退场）。
  * - `text` 正文（undefined = 终端缺省前景——着色克制：正文恒随终端用户配置）
  * - `secondary` 次文（弱存在感段——工具卡中止态复用本键，专键不设：定稿形
  *   三态无 pending 期、中止卡与次文同档弱存在感〔R2「复用次文键或专键随
@@ -26,10 +34,24 @@
  * - `link` 链接（markdown 行内链接——10h 消费；R-3 批迁 cyan 系 + underline
  *   属性位辨链接）
  * - `tableRule` 表格线（GFM 表格框线——10h 消费）
- * - `codeInline` 行内代码（原 ANSI 2 绿中性定值的语义键承接位）
+ * - `codeInline` 行内代码（原 ANSI 2 绿中性定值的语义键承接位；R08 批去
+ *   定界反引号后为行内 code 唯一着色源）
  * - `codeKeyword` / `codeString` / `codeComment` / `codeNumber` / `codeFunction`
  *   高亮键族五键（10h 定值——自研词法器五类 token 各一键；覆盖语言外诚实
  *   退单色不发明半高亮）
+ * - `headingText` markdown 标题前景（**R08 连带件**——07 篇 L207 注「标题与
+ *   列表标记语义键」）：`#` 前缀与标题正文同染；六级属性梯度不动（属性位
+ *   承载层级、本键只供前景）。定值 = 对标来源 codex 缺省语法主题
+ *   markup.heading scope（catppuccin-mocha 红 / latte 红——快照
+ *   inline_code_and_file_paths_follow_syntax_theme 锁值）；R-3「标题无 fg」
+ *   形自此翻档。
+ * - `listMarker` markdown 无序列表标记 `- ` 前景（**R08 连带件**）：定值 =
+ *   codex 缺省主题 markup.list scope（mocha 青 / latte 青）；修前零样式。
+ * - `listMarkerOrdered` markdown 有序列表标记 `N. ` 前景（**R08 连带件**）：
+ *   源值 = **LightBlue 终端色板位（ANSI 12）全档直通**——对标来源 codex
+ *   ordered_list_marker 的 `Color::LightBlue`（SGR 94 恒指终端色板位，
+ *   codex 测试名 ordered_list_markers_use_terminal_palette 即此律）；R-3
+ *   「light_blue 档」句的真色板位兑现（修前复用 link 键 cyan 系近似）。
  * - `userMessageBg` user 块背景带（界面美化役批⑦ + R2 扩键注——**首个背景
  *   键**）：源值语义与前景键分立——两内置板恒 `undefined`（无静态定值位），
  *   值由 resolve 件在解析期按 OSC 11 探测背景动态混合产出（dark 板白 12%
@@ -92,6 +114,10 @@ export const SEMANTIC_KEYS = [
   'codeComment',
   'codeNumber',
   'codeFunction',
+  // R08 连带三键（2026-12-02 TUI 对标 Codex 批——markdown 正文配色语义键）
+  'headingText',
+  'listMarker',
+  'listMarkerOrdered',
   'userMessageBg',
   'toolCardBg',
   'weakRule',
@@ -106,10 +132,19 @@ export type SemanticKey = (typeof SEMANTIC_KEYS)[number];
  * （truecolor 直出 / 256 最近邻），16 档走 `ansi16` 覆写位——最近邻降采在
  * 低饱和蓝灰域系统性塌缩（GitHub 系语法色 dark 板 4/5 键合流 ANSI 7），
  * 五键互离是可辨性硬需求，人工对板位定值（palette 件注记值表）。
+ *
+ * **`ansi16` 可缺省（R08 批——07 篇 L207 注「accent 色型须容 16 档缺省位」）**：
+ * 缺省 = 16 档回退终端缺省前景（Reset，不硬映射 ANSI 色位——对标来源
+ * codex contrast::foreground 的 Ansi16|Unknown → Reset 分支）。类型变更影响
+ * 面：①内置板仅 `accent` 用缺省位（两板 16 档 accent 皆缺席）；②自定义主题
+ * 文件 `{rgb}` 单键对象形照载（custom 件收），任一键缺 ansi16 在 16 档即
+ * 键缺席——ResolvedTheme 上非可选键位（error / codeKeyword 等）的类型承诺
+ * 对此类文件不成立、运行时消费得 undefined fg（= 终端缺省前景，诚实降级
+ * 不炸）；③toDepthValue 返回型本就含 undefined，遍历腿零改。
  */
 export interface ExactColor {
   readonly rgb: RgbChannels;
-  readonly ansi16: AnsiColor;
+  readonly ansi16?: AnsiColor;
 }
 
 /**
@@ -128,12 +163,14 @@ export interface ExactBgColor {
  * 语义色板（键 → 源色值）。源值五形：
  * - `RgbChannels` 自带色值——随终端色域档降采（truecolor 直出 / 256→16 降采）；
  * - `AnsiColor` 终端色板位（0-15）——**全档直通不降采**（尊重终端用户自定义
- *   色板——dark accent 沿 ANSI 6 cyan 的载体形）；
+ *   色板——R08 起在册载体 = listMarkerOrdered LightBlue 位；accent 已迁
+ *   ExactColor 精确色形）；
  * - `Color256` xterm 256 索引（16-255）——truecolor/256 档直通（38;5;n 两档
  *   同受支持）、16 档展开回真彩走最近邻单源降采（/themes 批——自定义主题
  *   文件「色值收 truecolor RGB 与 256 索引两形」条款；运行时与 AnsiColor 同
  *   为 number，按值域 0-15 / 16-255 分档——engine color 件 isAnsi16 律）；
- * - `ExactColor` 精确对位——rgb 主值两档照常、16 档覆写位（塌缩修正形）；
+ * - `ExactColor` 精确对位——rgb 主值两档照常、16 档覆写位（塌缩修正形；
+ *   ansi16 可缺省——R08：缺省 = 16 档回退终端缺省前景）；
  * - `ExactBgColor` 背景精确对位（R-3 批——diff bg 双键专用）——truecolor rgb
  *   直出 / 256 color256 直通 / 16 档 undefined 回退；
  * - `undefined` 终端缺省（`text` 专用——正文恒随终端前景配置）。

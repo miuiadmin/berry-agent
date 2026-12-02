@@ -157,21 +157,26 @@ describe('ThemePicker 呈现', () => {
 });
 
 describe('ThemePicker 语义色样段（界面美化役 2026-10-01 美学批）', () => {
-  it('内置 dark/light 档行尾画四段真色块（resolve 管线现算）；auto/坏文件/未注入自定义诚实不画', () => {
+  it('内置 dark/light 档行尾画真色块（resolve 管线现算；R08 16 档 accent 缺席段诚实不画→三段）；auto/坏文件/未注入自定义诚实不画', () => {
     const { picker } = makePicker();
     const width = 72;
     const grid = new CellGrid(width, picker.measure(width));
     picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 期望色 = 复用 resolve 管线现算（accent/success/error/secondary 四段）
+    // 期望色 = 复用 resolve 管线现算（accent/success/error/secondary 四段；accent 在
+    // DEFAULT_THEME.depth=16 档合法缺席〔R08 回退终端缺省前景〕→ 无色可画段过滤）
     const dark = resolveTheme(builtinPalette('dark'), DEFAULT_THEME.depth);
-    const expected = [dark.accent, dark.success, dark.error, dark.secondary];
+    expect(dark.accent).toBeUndefined();
+    const expected = [dark.accent, dark.success, dark.error, dark.secondary].filter((c) => c !== undefined);
+    expect(expected).toHaveLength(3);
     expect(swatchOf(ENTRIES[1]!)).toEqual(expected); // 取值面：builtin 回退路径
-    // 渲染面：dark 行（行 2）尾四列 ■ 逐块着色
-    for (let i = 0; i < 4; i++) {
-      const cell = grid.getCell(2, width - 4 + i);
+    // 渲染面：dark 行（行 2）尾三列 ■ 逐块着色
+    for (let i = 0; i < expected.length; i++) {
+      const cell = grid.getCell(2, width - expected.length + i);
       expect(cell?.grapheme).toBe('■');
       expect(cell?.style?.fg).toEqual(expected[i]);
     }
+    // 真彩档四段齐（accent #63A8F8 在场——R08）：swatchOf 随 depth 定段数
+    expect(resolveTheme(builtinPalette('dark'), 'truecolor').accent).toEqual(colorRgbOf(0x63, 0xa8, 0xf8));
     // auto（探测依赖）/my-theme（未注入）/broken-one（坏文件）不画
     expect(swatchOf(ENTRIES[0]!)).toBeNull();
     expect(swatchOf(ENTRIES[3]!)).toBeNull();
@@ -594,11 +599,13 @@ describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充�
     expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
     expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
-    // 色样带四格（col 68-71）：保语义前景色（不参与覆写）、携整行 bg
+    // 色样带（右缘贴齐）：保语义前景色（不参与覆写）、携整行 bg。预览按缺省 16 档
+    // 解析——主题泳道 R08 起 accent 在 16 档合法缺席，色样带为三段（列位按段数现算）
     const swatch = swatchOf(ENTRIES[1]!)!; // 在选行 = 预选 current 'dark' 条目
-    for (let i = 0; i < 4; i++) {
-      expect(grid.getCell(2, 68 + i)?.style?.fg).toEqual(swatch[i]);
-      expect(grid.getCell(2, 68 + i)?.style?.bg).toBe(tc.selectionBg);
+    expect(swatch.length).toBe(3);
+    for (let i = 0; i < swatch.length; i++) {
+      expect(grid.getCell(2, 72 - swatch.length + i)?.style?.fg).toEqual(swatch[i]);
+      expect(grid.getCell(2, 72 - swatch.length + i)?.style?.bg).toBe(tc.selectionBg);
     }
     // 未选中行（行 3）：两空格缩进、无 bg、无 inverse
     expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
@@ -610,11 +617,11 @@ describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充�
     expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
     expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
     expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
-    expect(grid16.getCell(2, 67)?.style?.inverse).toBe(true);
     const swatch16 = swatchOf(ENTRIES[1]!)!;
-    for (let i = 0; i < 4; i++) {
-      expect(grid16.getCell(2, 68 + i)?.style?.fg).toEqual(swatch16[i]);
-      expect(grid16.getCell(2, 68 + i)?.style?.inverse).toBeUndefined();
+    expect(grid16.getCell(2, 72 - swatch16.length - 1)?.style?.inverse).toBe(true); // 色样带前一格仍反显
+    for (let i = 0; i < swatch16.length; i++) {
+      expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.fg).toEqual(swatch16[i]);
+      expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.inverse).toBeUndefined();
     }
   });
 });

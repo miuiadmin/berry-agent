@@ -109,9 +109,9 @@ describe('blockRows 表格渲染（V-3 注⑨④ codex 双线制）', () => {
     expect(texts(rows)[2]).toBe(' 1     2     3'); // 中列两空格均分（列间双空格分隔）
   });
 
-  it('单元格行内样式入场（code 键不因表格丢样式；定界反引号同入列宽）', () => {
+  it('单元格行内样式入场（code 键不因表格丢样式；R08 去定界后 code 段宽 = 原文宽入列宽）', () => {
     const rows = blockRows(first('| a |\n| --- |\n| `c` |'), 20, DEFAULT_THEME);
-    expect(texts(rows)[2]).toBe(' `c`'); // code 定界形入格（列宽测量含定界两列）
+    expect(texts(rows)[2]).toBe(' c'); // 裸文本形入格（修前 ' `c`'——定界两列随 R08 退役）
     expect(rows[2]!.find((cell) => cell.grapheme === 'c')?.style?.fg).toBe(DEFAULT_THEME.codeInline);
   });
 

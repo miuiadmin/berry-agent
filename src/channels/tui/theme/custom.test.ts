@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { ansiColor, color256, colorRgb, rgbChannels } from '../../engine/index.js';
 import { DARK_PALETTE, LIGHT_PALETTE } from './palette.js';
+import { resolveTheme } from './resolve.js';
 import {
   CUSTOM_THEME_DIR,
   isValidCustomThemeName,
@@ -103,6 +104,24 @@ describe('loadCustomThemeColors（四色形 + 坏文件处置律）', () => {
     // ansi16 坏档（16 越界）= 整文件拒载
     writeTheme(dir, 'bad16', JSON.stringify({ accent: { rgb: '#8b949e', ansi16: 16 } }));
     expect(loadCustomThemeColors(dir, 'bad16')).toBeNull();
+  });
+  it('R08 ExactColor 对象 ansi16 可缺省（`{rgb}` 单键形照载——16 档回退终端缺省前景；修前 = 坏形整文件拒载）', () => {
+    const dir = tmpDataDir('theme-no16-');
+    writeTheme(dir, 'no16', JSON.stringify({ accent: { rgb: '#63a8f8' } }));
+    const colors = loadCustomThemeColors(dir, 'no16');
+    expect(colors).toEqual({ accent: { rgb: rgbChannels(colorRgb('#63a8f8')) } });
+    // 合成板解析：truecolor 主值直出、16 档键缺席（Reset 语义——不硬映射 ANSI 色位）
+    const board = overlayBoard(DARK_PALETTE, colors!);
+    expect(resolveTheme(board, 'truecolor').accent).toEqual(colorRgb('#63a8f8'));
+    expect(resolveTheme(board, '16').accent).toBeUndefined();
+    // ansi16 坏形（非整数 / 越界）仍整文件拒载——可缺省不等于放宽值域
+    writeTheme(dir, 'str16', JSON.stringify({ accent: { rgb: '#63a8f8', ansi16: '6' } }));
+    expect(loadCustomThemeColors(dir, 'str16')).toBeNull();
+    writeTheme(dir, 'neg16', JSON.stringify({ accent: { rgb: '#63a8f8', ansi16: -1 } }));
+    expect(loadCustomThemeColors(dir, 'neg16')).toBeNull();
+    // rgb 缺席的空对象非 ExactColor 形 → 坏形拒载（防 `{}` 被当成「全缺省」键）
+    writeTheme(dir, 'empty', JSON.stringify({ accent: {} }));
+    expect(loadCustomThemeColors(dir, 'empty')).toBeNull();
   });
   it('文件缺席/读失败/非法 JSON/顶层非对象 = null + warn 点名', () => {
     const dir = tmpDataDir('theme-bad-');

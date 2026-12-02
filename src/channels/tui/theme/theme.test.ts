@@ -2,12 +2,18 @@
  * 主题面单测（批 10g——07 §4.1 引擎节件 3 R2：语义键 / 色板 / 解析 / 探测）。
  *
  * 锁面：语义键表与 ResolvedTheme 键位对齐（完整性契约）、AnsiColor 全档直通
- * 律、三档降采落点（抽值手推 + 值域全键两律）、DEFAULT_THEME 基线（与批 10g
- * 前 accent 字节同源的确定性锚）、冻结律；色域档探测矩阵（COLORTERM/TERM
- * 组合含 tmux 内层形）；OSC 11 应答四位宽归一与诚实拒形；明暗裁定判例。
+ * 律、三档降采落点（抽值手推 + 值域全键两律）、DEFAULT_THEME 基线（确定性
+ * 锚）、冻结律；色域档探测矩阵（COLORTERM/TERM 组合含 tmux 内层形）；OSC 11
+ * 应答位宽归一与诚实拒形；明暗裁定判例。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R08（07 篇 L207 翻档注）：accent 两板改精确色
+ * 形——truecolor `#63A8F8` / `#1C64C8`、256 档「达标（WCAG 对比 ≥ 4.5 对探测
+ * 背景）且感知最近（CIE76）」xterm 固定色、16 档回退终端缺省前景（Reset，
+ * 不硬映射 ANSI 色位）；连带 markdown 正文语义键三键（headingText / listMarker
+ * / listMarkerOrdered）。
  */
 import { describe, expect, it } from 'vitest';
-import { ansiColor, color256, colorRgb, rgbTo256 } from '../../engine/index.js';
+import { ansiColor, color256, colorRgb, rgbChannels, rgbTo256 } from '../../engine/index.js';
 import {
   builtinPalette,
   DARK_PALETTE,
@@ -15,6 +21,7 @@ import {
   detectColorDepth,
   isDarkBackground,
   LIGHT_PALETTE,
+  overlayBoard,
   paletteForBackground,
   parseOsc11Reply,
   resolveTheme,
@@ -24,11 +31,97 @@ import {
 import type { SemanticKey } from './index.js';
 
 describe('resolveTheme（构造期一次降采 + 冻结）', () => {
-  it('AnsiColor 源值全档直通：dark accent 恒 ANSI 6、light accent 恒 ANSI 4', () => {
+  it('R08 accent truecolor 档精确色：dark #63A8F8（对标来源 codex UI_ACCENT）/ light #1C64C8（LIGHT_BG_ACCENT）', () => {
+    // 修前形：dark accent = ANSI 6 cyan 色板位直通（R2 旧裁自此不再适用）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').accent).toEqual(colorRgb('#63a8f8'));
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor').accent).toEqual(colorRgb('#1c64c8'));
+  });
+
+  it('R08 accent 256 档 = 感知最近 xterm 固定色（探测缺席无对比过滤）：dark 75 / light 26', () => {
+    // 手推：#63A8F8 (99,168,248) → cube (95,175,255) = 16+36×1+6×3+5 = 75
+    //      #1C64C8 (28,100,200) → cube (0,95,215)   = 16+36×0+6×1+4 = 26
+    expect(resolveTheme(DARK_PALETTE, '256').accent).toEqual(color256(75));
+    expect(resolveTheme(LIGHT_PALETTE, '256').accent).toEqual(color256(26));
+  });
+
+  it('R08 accent 256 档达标过滤：对比 ≥ 4.5 的 xterm 色中取 CIE76 最近——常规暗/亮底落点不变、中亮度底改选可达标色', () => {
+    // 常规底：最近邻本就达标（75 对 #0d1117 对比 8.17、26 对白底 5.80）——落点与无探测同
+    expect(resolveTheme(DARK_PALETTE, '256', { r: 13, g: 17, b: 23 }).accent).toEqual(color256(75));
+    expect(resolveTheme(LIGHT_PALETTE, '256', { r: 255, g: 255, b: 255 }).accent).toEqual(color256(26));
+    // 中灰底 (128,128,128)：75 对比 1.70 不达标 → 达标集内最近 = 17 (0,0,95)（对比 4.56）
+    expect(resolveTheme(DARK_PALETTE, '256', { r: 128, g: 128, b: 128 }).accent).toEqual(color256(17));
+    // light accent 遇黑底：26 对比 3.71 不达标 → 33 (0,135,255)（对比 5.91）
+    expect(resolveTheme(LIGHT_PALETTE, '256', { r: 0, g: 0, b: 0 }).accent).toEqual(color256(33));
+  });
+
+  it('R08 accent 256 档第四参 contrastBg 独立于混合 bg（自定义板缺 bg 键仍可对比取色）', () => {
+    const board = overlayBoard(DARK_PALETTE, { link: { r: 1, g: 2, b: 3 } }); // 覆盖表缺 userMessageBg → 混合门关
+    // 第三参缺省（混合门关）→ 无对比过滤 75；第四参喂真探测底 → 中灰底改选 17
+    expect(resolveTheme(board, '256').accent).toEqual(color256(75));
+    expect(resolveTheme(board, '256', undefined, { r: 128, g: 128, b: 128 }).accent).toEqual(color256(17));
+  });
+
+  it('R08 accent 16 档回退终端缺省前景（Reset——不硬映射 ANSI 色位；两板同缺、DEFAULT_THEME 同律）', () => {
+    // 修前形：dark = ANSI 6 / light = ANSI 4 色板位直通
+    expect(resolveTheme(DARK_PALETTE, '16').accent).toBeUndefined();
+    expect(resolveTheme(LIGHT_PALETTE, '16').accent).toBeUndefined();
+    expect(DEFAULT_THEME.accent).toBeUndefined();
+  });
+
+  it('R08 自定义板缺 accent 键 → 回退基板精确色形（16 档同随基板缺席）；显式带键照常覆写', () => {
+    const missing = overlayBoard(DARK_PALETTE, { link: { r: 1, g: 2, b: 3 } });
+    expect(resolveTheme(missing, 'truecolor').accent).toEqual(colorRgb('#63a8f8'));
+    expect(resolveTheme(missing, '16').accent).toBeUndefined();
+    // 显式 ExactColor 带 ansi16 → 16 档覆写位照常（ansi16 可缺省不破既有形）
+    const own = overlayBoard(LIGHT_PALETTE, {
+      accent: { rgb: rgbChannels(colorRgb('#ff0000')), ansi16: ansiColor(1) },
+    });
+    expect(resolveTheme(own, 'truecolor').accent).toEqual(colorRgb('#ff0000'));
+    expect(resolveTheme(own, '16').accent).toEqual(ansiColor(1));
+    // 显式 ansi16 缺省形 → 16 档缺席（文件面 `{rgb}` 单键形——custom 件收）
+    const no16 = overlayBoard(LIGHT_PALETTE, { accent: { rgb: rgbChannels(colorRgb('#ff0000')) } });
+    expect(resolveTheme(no16, 'truecolor').accent).toEqual(colorRgb('#ff0000'));
+    expect(resolveTheme(no16, '16').accent).toBeUndefined();
+  });
+
+  it('R08 accent 256 档专腿作用域：RGB 主值源（裸通道 / 包裹形）入对比取色；显式数值色（AnsiColor / Color256）尊重用户选色直通不扩', () => {
+    const gray = { r: 128, g: 128, b: 128 }; // 中灰底——#63A8F8 的最近邻 75 不达标
+    // 裸 RgbChannels 源与 ExactColor 源同走专腿：落达标集内最近 17
+    const bare = overlayBoard(DARK_PALETTE, { accent: { r: 99, g: 168, b: 248 } });
+    expect(resolveTheme(bare, '256', gray).accent).toEqual(color256(17));
+    const wrapped = overlayBoard(DARK_PALETTE, {
+      accent: { rgb: rgbChannels(colorRgb('#63a8f8')), ansi16: ansiColor(9) },
+    });
+    expect(resolveTheme(wrapped, '256', gray).accent).toEqual(color256(17));
+    // 显式 256 索引 / 16 色板位 = 用户显式选色：直通维持（不被对比专腿改写）
+    const idx = overlayBoard(DARK_PALETTE, { accent: color256(75) });
+    expect(resolveTheme(idx, '256', gray).accent).toEqual(color256(75));
+    const slot = overlayBoard(DARK_PALETTE, { accent: ansiColor(3) });
+    expect(resolveTheme(slot, '256', gray).accent).toEqual(ansiColor(3));
+  });
+
+  it('R08 AnsiColor 源值全档直通律维持（listMarkerOrdered = LightBlue 色板位——accent 退场后的在册载体）', () => {
     for (const depth of ['16', '256', 'truecolor'] as const) {
-      expect(resolveTheme(DARK_PALETTE, depth).accent).toEqual(ansiColor(6));
-      expect(resolveTheme(LIGHT_PALETTE, depth).accent).toEqual(ansiColor(4));
+      expect(resolveTheme(DARK_PALETTE, depth).listMarkerOrdered).toEqual(ansiColor(12));
+      expect(resolveTheme(LIGHT_PALETTE, depth).listMarkerOrdered).toEqual(ansiColor(12));
     }
+  });
+
+  it('R08 markdown 正文语义键三键三档定值（headingText / listMarker / listMarkerOrdered）', () => {
+    // 标题前景 = 对标来源 codex 缺省语法主题 markup.heading（catppuccin-mocha 红 / latte 红）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').headingText).toEqual(colorRgb('#f38ba8'));
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor').headingText).toEqual(colorRgb('#d20f39'));
+    // 无序标记 = markup.list（mocha 青 #94e2d5 / latte 青 #148386）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').listMarker).toEqual(colorRgb('#94e2d5'));
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor').listMarker).toEqual(colorRgb('#148386'));
+    // 256 档 cube 量化手推：#f38ba8 → (255,135,175) = 211；#94e2d5 → (135,215,215) = 116
+    expect(resolveTheme(DARK_PALETTE, '256').headingText).toEqual(color256(211));
+    expect(resolveTheme(DARK_PALETTE, '256').listMarker).toEqual(color256(116));
+    // 16 档覆写位（最近邻塌缩修正：#f38ba8 与 #94e2d5 最近邻均落 7 亮灰）
+    expect(resolveTheme(DARK_PALETTE, '16').headingText).toEqual(ansiColor(9));
+    expect(resolveTheme(DARK_PALETTE, '16').listMarker).toEqual(ansiColor(14));
+    expect(resolveTheme(LIGHT_PALETTE, '16').headingText).toEqual(ansiColor(1));
+    expect(resolveTheme(LIGHT_PALETTE, '16').listMarker).toEqual(ansiColor(6));
   });
 
   it('text 恒 undefined（终端缺省前景——正文随终端用户配置）', () => {
@@ -122,7 +215,8 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
   });
 
   it('值域两律全键遍历：256 档 RGB 源键落 16-255、16 档落 0-15', () => {
-    // RGB 源键 = 除 accent（AnsiColor 直通）、text（undefined）与动态混合键
+    // RGB 源键 = 除 accent（R08 起 16 档合法缺席——回退终端缺省前景）、
+    // listMarkerOrdered（AnsiColor 直通）、text（undefined）与动态混合键
     //（userMessageBg / weakRule / toolCardBg / selectionBg——探测缺席恒 undefined，
     //回退腿另册单测）及 diff bg 双键（ExactBgColor 形——16 档合法 undefined 键
     //缺席，R-3 批）外全集
@@ -135,8 +229,12 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
       'diffRemovedBg',
     ] as const;
     const rgbKeys = SEMANTIC_KEYS.filter(
-      (k) => k !== 'accent' && k !== 'text' && !(ABSENT_16_KEYS as readonly string[]).includes(k),
-    ) as Exclude<SemanticKey, 'accent' | 'text' | (typeof ABSENT_16_KEYS)[number]>[];
+      (k) =>
+        k !== 'accent' &&
+        k !== 'listMarkerOrdered' &&
+        k !== 'text' &&
+        !(ABSENT_16_KEYS as readonly string[]).includes(k),
+    ) as Exclude<SemanticKey, 'accent' | 'listMarkerOrdered' | 'text' | (typeof ABSENT_16_KEYS)[number]>[];
     for (const key of rgbKeys) {
       const v256 = resolveTheme(DARK_PALETTE, '256')[key];
       const v16 = resolveTheme(DARK_PALETTE, '16')[key];
@@ -153,23 +251,29 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
     expect(Object.isFrozen(d)).toBe(true);
   });
 
-  it('DEFAULT_THEME = dark@16 且 accent 落 ANSI 6（批 10g 前字节同源基线）', () => {
+  it('DEFAULT_THEME = dark@16 且 accent 缺席（R08——16 档回退终端缺省前景，批 10g 前「ANSI 6 字节同源」锚退役）', () => {
     expect(DEFAULT_THEME).toEqual(resolveTheme(DARK_PALETTE, '16'));
-    expect(DEFAULT_THEME.accent).toEqual(ansiColor(6));
+    expect(DEFAULT_THEME.accent).toBeUndefined();
     expect(DEFAULT_THEME.depth).toBe('16');
   });
 });
 
 describe('语义键面（SEMANTIC_KEYS 单源表）', () => {
-  it('表恒 23 键且 ResolvedTheme 全键位定值（完整性契约——编译器不核此处）', () => {
-    expect(SEMANTIC_KEYS.length).toBe(23); // 11 核心键批 10g + 高亮键族五键批 10h + userMessageBg 界面美化役 R2 扩键 + weakRule V-3 注⑨ + toolCardBg 五件批 C 件 + R-3 批三键（quoteText/diffAddedBg/diffRemovedBg）+ selectionBg TUI 对标 Codex 批 R29/spec-12
+  it('表恒 26 键且 ResolvedTheme 全键位定值（完整性契约——编译器不核此处）', () => {
+    // 11 核心键批 10g + 高亮键族五键批 10h + userMessageBg 界面美化役 R2 扩键 + weakRule V-3 注⑨
+    // + toolCardBg 五件批 C 件 + R-3 批三键（quoteText/diffAddedBg/diffRemovedBg）
+    // + selectionBg（R29/spec-12 选中形）+ R08 批三键（headingText/listMarker/listMarkerOrdered——07 篇 L207 翻档注连带件）
+    expect(SEMANTIC_KEYS.length).toBe(26);
     const t = resolveTheme(DARK_PALETTE, 'truecolor');
     for (const key of SEMANTIC_KEYS) {
-      // text / 四动态键（userMessageBg / weakRule / toolCardBg / selectionBg）合法
-      // undefined；余键恒有值——缺值即编程错 fail-loud 于消费
+      // text / 四动态键（userMessageBg / weakRule / toolCardBg / selectionBg）合法 undefined；accent 仅 16 档
+      // 合法缺席（R08）；余键恒有值——缺值即编程错 fail-loud 于消费
       expect(key in t).toBe(true);
     }
     expect(t.accent).toBeDefined();
+    expect(
+      ['headingText', 'listMarker', 'listMarkerOrdered'].every((k) => SEMANTIC_KEYS.includes(k as SemanticKey)),
+    ).toBe(true);
   });
 });
 

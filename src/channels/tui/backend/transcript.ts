@@ -581,7 +581,8 @@ function approvalDecisionLine(block: Extract<TranscriptBlock, { kind: 'approval-
  */
 function modelChangeLine(block: Extract<TranscriptBlock, { kind: 'model-change' }>): StyledLine {
   const head = '↻ 模型已切换';
-  const fg: ColorValue = block.theme.accent;
+  // accent 16 档合法缺席（R08——终端缺省前景 Reset；CellGrid fg 可选位天然承接）
+  const fg: ColorValue | undefined = block.theme.accent;
   const spec = sanitizeDisplayText(block.model).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
   if (spec === '') return { plain: head, runs: [{ start: 0, end: head.length, style: Object.freeze({ fg }) }] };
   const plain = `${head} · ${spec}`;
@@ -698,7 +699,8 @@ function renderReviewLines(block: Extract<TranscriptBlock, { kind: 'review' }>, 
  */
 function askDecisionLine(block: Extract<TranscriptBlock, { kind: 'ask-decision' }>): StyledLine {
   const head = block.outcome === 'answered' ? '↳ 已回复' : '↳ 已取消';
-  const fg: ColorValue = block.outcome === 'answered' ? block.theme.accent : block.theme.secondary;
+  // accent 16 档合法缺席（R08）——answered 态退终端缺省前景，cancelled 态 secondary 恒在
+  const fg: ColorValue | undefined = block.outcome === 'answered' ? block.theme.accent : block.theme.secondary;
   const oneLine = (text: string) => sanitizeDisplayText(text).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
   const question = oneLine(block.question);
   const answer = block.outcome === 'answered' && block.answer !== undefined ? oneLine(block.answer) : undefined;

@@ -263,14 +263,15 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 }
 ```
 
-- `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；
+- `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；内置 accent 色随终端色域降级：真彩 `#63A8F8`（亮板 `#1C64C8`）、256 色取对比达标且最接近的索引色、16 色终端退终端默认前景（焦点/选中行加粗保持可辨）；
+
 - `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+meta+shift+`（可选项，序错即畸形；`meta` = macOS cmd 键）+ 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space` `f1` 到 `f12`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
 - `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态转轮退 dim 静态符、tick 定时器不摆）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
 - `notifyTriggers`——桌面通知触发档白名单（字符串数组）：四档 `turn-completed`（轮完成）/ `turn-aborted`（轮中止）/ `turn-failed`（轮失败——含重试耗尽）/ `approval-waiting`（等待审批）；键缺席 = 四档全发（默认）、`[]` = 显式全静默、坏元素丢该元素并警告；与载波门 env `BERRY_AGENT_TUI_NOTIFY`（`auto|osc9|bel|off`，默认 `auto`——OSC 9 优先、tmux 环境自动走 DCS 包裹、无载波退响铃）两维分立：载波关（`off` 或探测无载波）时不经白名单直接全静默。
 
 该文件同时承载 `/approval preset` 写入的 `sandboxMode` / `approvalPolicy` 两键（审批持久默认值）；机器写盘只动自己的键，手编的其他键原样保留。
 
-**自定义主题**：`theme` 键值域另收自定义主题名——`~/.berry-agent/themes/<名>.json`（文件名即主题名：字母数字开头，可含 `.` `_` `-`，上限 64 字符；`dark` / `light` / `auto` 为保留词，同名文件被内置主题遮蔽）。文件 = 主题语义键 19 枚的部分覆盖，缺键回退内置基板同位键（基板按终端明暗探测选定——与主题文件选择正交）。键清单：`accent` / `text` / `secondary` / `thinkingText` / `success` / `error` / `diffAdded` / `diffRemoved` / `link` / `tableRule` / `codeInline` + 高亮五键 `codeKeyword` / `codeString` / `codeComment` / `codeNumber` / `codeFunction` + 背景与弱线三键 `userMessageBg`（用户消息底色带）/ `toolCardBg`（工具卡卡面底色带）/ `weakRule`（弱分隔线——回合记账线等）。后三键内置板不预置静态值（运行时按终端探测背景动态混合产出），自定义板可静态覆盖、缺键即无该效果。色值三形（示例最小形）：
+**自定义主题**：`theme` 键值域另收自定义主题名——`~/.berry-agent/themes/<名>.json`（文件名即主题名：字母数字开头，可含 `.` `_` `-`，上限 64 字符；`dark` / `light` / `auto` 为保留词，同名文件被内置主题遮蔽）。文件 = 主题语义键 26 枚的部分覆盖，缺键回退内置基板同位键（基板按终端明暗探测选定——与主题文件选择正交）。键清单：`accent` / `text` / `secondary` / `thinkingText` / `success` / `error` / `diffAdded` / `diffRemoved` / `quoteText`（引用块文字）/ `diffAddedBg` / `diffRemovedBg`（diff 行底色带）/ `link` / `tableRule` / `codeInline` + 高亮五键 `codeKeyword` / `codeString` / `codeComment` / `codeNumber` / `codeFunction` + Markdown 正文三键 `headingText`（标题前景）/ `listMarker`（无序列表标记）/ `listMarkerOrdered`（有序列表标记——内置为终端 16 色板的亮蓝位）+ 背景与弱线四键 `userMessageBg`（用户消息底色带）/ `toolCardBg`（工具卡卡面底色带）/ `weakRule`（弱分隔线——回合记账线等）/ `selectionBg`（选中行整行底色——按终端探测背景的明暗取亮、暗两种填充色）。四键内置板均不预置静态值（运行时按终端探测背景动态产出），自定义板可静态覆盖；缺键时前三键即无该效果、`selectionBg` 退反显加粗（16 色终端同样退反显加粗）。色值三形（示例最小形）：
 
 ```json
 {
@@ -280,7 +281,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 }
 ```
 
-hex 串（`#rrggbb` / `#rgb`）、数值（0-15 = 终端 16 色板位、16-255 = 256 色索引）、`{ "rgb", "ansi16" }` 对象（精确对位——`rgb` 主值随终端色域降采，16 色用 `ansi16` 覆写位）。坏文件（缺席 / 非法 JSON / 顶层非对象 / 任一色值格式不对）= 警告一行点名并回退既有主题（不炸启动）；未知键点名忽略、文件照常载入。
+hex 串（`#rrggbb` / `#rgb`）、数值（0-15 = 终端 16 色板位、16-255 = 256 色索引）、`{ "rgb", "ansi16" }` 对象（精确对位——`rgb` 主值随终端色域降采，16 色用 `ansi16` 覆写位；`ansi16` 可省略，省略即 16 色终端上该键退终端默认前景——内置 `accent` 即此形）。坏文件（缺席 / 非法 JSON / 顶层非对象 / 任一色值格式不对）= 警告一行点名并回退既有主题（不炸启动）；未知键点名忽略、文件照常载入。
 
 ### run 单次执行
 

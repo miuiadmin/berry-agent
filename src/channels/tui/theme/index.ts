@@ -1,9 +1,11 @@
 /**
  * TUI 主题面聚合（07 §4.1 引擎节件 3 R2——批 10g 目录化：原单文件 theme.ts
- * 拆六件——语义键 / 色板 / 解析 / 探测 / 会话区分色 / 自定义文件）。
+ * 拆六件——语义键 / 色板 / 解析 / 探测 / 会话区分色 / 自定义文件；R08 批增
+ * 第七件 contrast——accent 256 档对比取色纯函数，消费位唯一 = resolve 件）。
  *
  * 消费纪律：组件**只认 ResolvedTheme**（构造注入 + setTheme 换装），源色板
- * 与降采不进组件；accent 载体清单见 semantic 件头注。
+ * 与降采不进组件；accent 载体清单见 semantic 件头注（16 档 accent 合法缺席
+ * ——消费位须容 undefined：焦点/选中形自带 bold、纯着色形 Reset）。
  */
 export type { SemanticKey, SemanticPalette, PartialSemanticPalette, ThemeSetting } from './semantic.js';
 export { SEMANTIC_KEYS } from './semantic.js';

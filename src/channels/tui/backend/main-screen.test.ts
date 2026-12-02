@@ -109,7 +109,7 @@ describe('MainScreen 启动与基础编舞', () => {
     screen.start();
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of('# 标题') }]);
-    expect(io.bytes).toContain('\x1b[1;4m# 标题\x1b[0m'); // 前缀与正文同属性单游程
+    expect(io.bytes).toContain('\x1b[1;4;91m# 标题\x1b[0m'); // 前缀与正文同属性单游程（R08：+ headingText 16 档覆写 9 → SGR 91）
     expect(io.bytes).not.toContain('──'); // H1 下划线行退役（R-3 属性位承载）
   });
 });

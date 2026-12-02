@@ -723,7 +723,7 @@ describe('renderBlockLines 渲染行提取（主屏直写与件 8 回看器共�
   it('markdown 块：经 CellGrid 渲染（R-3 H1 # 前缀 + bold+underline 单游程）+ bullet 槽前缀（注⑩）', () => {
     const lines = renderBlockLines({ kind: 'markdown', doc: MarkdownDoc.of('# 标题') }, 20, false); // R-1 豁免位
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines[0]).toBe('\x1b[2m• \x1b[0m\x1b[1;4m# 标题\x1b[0m'); // 首行 • 前缀 dim（R-4）+ R-3 H1 整行单游程
+    expect(lines[0]).toBe('\x1b[2m• \x1b[0m\x1b[1;4;91m# 标题\x1b[0m'); // 首行 • 前缀 dim（R-4）+ R-3 H1 整行单游程（R08：headingText 16 档覆写 9 → SGR 91）
     expect(lines.length).toBe(1); // 下划线行退役——单行收口
   });
 

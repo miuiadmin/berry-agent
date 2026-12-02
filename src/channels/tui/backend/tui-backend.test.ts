@@ -173,7 +173,7 @@ describe('TuiBackend 直播呈现', () => {
     io.bytes = '';
     emit(backend, { type: 'message_end', message: assistantMsg('# 定稿标题') });
     expect(io.bytes).toContain('定稿标题'); // 定稿换装在场
-    expect(io.bytes).toContain('\x1b[1;4m# 定稿标题\x1b[0m'); // markdown 渲染（R-3：# 前缀保留 + H1 bold+underline 单游程）
+    expect(io.bytes).toContain('\x1b[1;4;91m# 定稿标题\x1b[0m'); // markdown 渲染（R-3：# 前缀保留 + H1 bold+underline 单游程；R08 headingText 16 档覆写 9 → SGR 91）
   });
 
   it('流式帧字节帽超帽降档纯文本（批 10h R1 perf 护栏——streamFrameByteCap 注入面使触发路可测）', () => {
@@ -188,7 +188,7 @@ describe('TuiBackend 直播呈现', () => {
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('甲') }); // 1 字节不超帽
     io.bytes = '';
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('甲\n# 标题行加长使单行超帽') });
-    expect(io.bytes).toContain('\x1b[1;4m# 标题'); // 超帽帧本帧仍 markdown（R-3 H1 属性游程——降档不回改已落帧）
+    expect(io.bytes).toContain('\x1b[1;4;91m# 标题'); // 超帽帧本帧仍 markdown（R-3 H1 属性游程——降档不回改已落帧；R08 +SGR 91）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
@@ -196,7 +196,7 @@ describe('TuiBackend 直播呈现', () => {
       partial: assistantMsg('甲\n# 标题行加长使单行超帽\n乙'),
     });
     expect(io.bytes).toContain('\r  乙'); // 降档纯文本直推尾窗底行（42 轮件 A 尾窗化——顶行帽外，2 空格前缀纯文本形）
-    expect(io.bytes).not.toContain('\x1b[1;4m'); // 零属性游程——流式 markdown 直推档已降（R-3 分辨形）
+    expect(io.bytes).not.toContain('\x1b[1;4'); // 零属性游程——流式 markdown 直推档已降（R-3 分辨形；前缀形兼锁 R08 的 1;4;91 游程）
     // 对称面（缺省帽 256KB 生产定值不降档）：同序列次帧仍 markdown 直推——
     // H1 属性游程在场（R-3：# 前缀保留 + bold+underline；与降档帧零游程互为分辨形）
     const ctl = makeBackend();
@@ -213,7 +213,7 @@ describe('TuiBackend 直播呈现', () => {
       role: 'assistant',
       partial: assistantMsg('甲\n# 标题行加长使单行超帽\n乙'),
     });
-    expect(ctl.io.bytes).toContain('\x1b[1;4m# 标题'); // markdown 直推档（H1 属性游程在场）
+    expect(ctl.io.bytes).toContain('\x1b[1;4;91m# 标题'); // markdown 直推档（H1 属性游程在场；R08 +SGR 91）
   });
 
   it('流式帧字节锁·块型族（B4——H1 例之外的闭栏代码块/表格/CJK 三形；固定注入文本非 AI 生成物）', () => {
@@ -311,11 +311,11 @@ describe('TuiBackend 直播呈现', () => {
 });
 
 describe('TuiBackend 状态面', () => {
-  it('agent_start → 转轮 accent 首帧；agent_end → 归闲', () => {
-    const { io, backend } = makeBackend();
+  it('agent_start → 转轮 accent 首帧；agent_end → 归闲（R08：真彩档 accent 精确色 #63A8F8）', () => {
+    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(io.bytes).toContain('\x1b[36m⠋'); // accent（ANSI 6 cyan）转轮首帧
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋'); // accent（R08 精确色——修前 ANSI 6 cyan）转轮首帧
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
     expect(io.bytes).not.toContain('⠋');
@@ -3251,14 +3251,23 @@ describe('TuiBackend /memory 副屏装配（setMemoryScreen / openMemory——mm
 });
 
 describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明暗）', () => {
-  it('缺省注入缺席 = dark 确定性基线：零探测写出、accent 落 ANSI 6（与批 10g 前字节同源）', () => {
+  it('缺省注入缺席 = dark@16 确定性基线：零探测写出、accent 16 档回退终端缺省前景（R08 Reset——ANSI 6 字节退役）', () => {
     const { io, backend } = makeBackend();
     expect(io.bytes).not.toContain('\x1b]11;?'); // 无 OSC 11 查询
     expect(io.bytes).not.toContain('\x1b[?2031h'); // 无明暗变化订阅
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    // accent ANSI 6 cyan（转轮载体——R-6 翻档后编辑器 › 恒 bold 不再携 accent）
-    expect(io.bytes).toContain('\x1b[36m');
+    // 16 档 accent 合法缺席——转轮（纯着色形）无色字节上帧：ANSI 6 cyan 不再出现（R-6 翻档后编辑器 › 恒 bold 不携 accent）
+    expect(io.bytes).toContain('⠋');
+    expect(io.bytes).not.toContain('\x1b[36m');
+    expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m'); // 真彩主值亦不越档上帧
+  });
+
+  it('真彩档基线：accent 精确色 #63A8F8 上帧（R08——dark 板 truecolor 主值）', () => {
+    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
+    io.bytes = '';
+    emit(backend, { type: 'agent_start' });
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋');
   });
 
   it('auto 档 start：OSC 11 查询 + 2031 订阅两写点', () => {
@@ -3267,13 +3276,13 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(io.bytes).toContain('\x1b[?2031h');
   });
 
-  it('auto 亮底应答换装：accent 翻 ANSI 4（SGR 34）固定区重画', () => {
-    const { io, backend } = makeBackend({ theme: 'auto' });
+  it('auto 亮底应答换装：accent 翻 light 精确色 #1C64C8（R08——修前 ANSI 4 / SGR 34）固定区重画', () => {
+    const { io, backend } = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏（换装重画帧可锚）
     io.bytes = '';
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 白底应答（同步直出——换装即时落帧）
-    expect(io.bytes).toContain('\x1b[34m'); // light accent ANSI 4 blue（转轮换装重建）
-    expect(io.bytes).not.toContain('\x1b[36m'); // dark accent 不再上帧
+    expect(io.bytes).toContain('\x1b[38;2;28;100;200m'); // light accent #1C64C8（转轮换装重建）
+    expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m'); // dark accent 不再上帧
   });
 
   it('auto 同板应答零重画（2031 冗余应答与噪声不触发无谓帧）', () => {
@@ -3372,14 +3381,14 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(tc.io.bytes).toBe('');
   });
 
-  it('auto 暗底应答迟到照常换装（无钟不设窗——2031 通知语义等价）', () => {
-    const { io, backend } = makeBackend({ theme: 'auto' });
+  it('auto 暗底应答迟到照常换装（无钟不设窗——2031 通知语义等价；R08 精确色形）', () => {
+    const { io, backend } = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 先亮底换装
     io.bytes = '';
     io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 再暗底（GitHub dark #0d1117）——换回
-    expect(io.bytes).toContain('\x1b[36m');
-    expect(io.bytes).not.toContain('\x1b[34m');
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m');
+    expect(io.bytes).not.toContain('\x1b[38;2;28;100;200m');
   });
 
   it('显式档短路：dark 显式下应答全忽略（防御位——查询本未发）', () => {
@@ -3587,12 +3596,15 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(io.bytes).not.toContain('\x1b]11;?');
   });
 
-  it('colorEnv 三档接线：truecolor 档 accent 仍 ANSI 6 直通、RGB 键走 38;2 直出', () => {
-    // accent AnsiColor 全档直通——truecolor 档字节与 16 档同源
+  it('colorEnv 三档接线：truecolor 档 accent 精确色 38;2 直出、256 档达标感知最近 38;5;75（R08）', () => {
     const tc = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
     emit(tc.backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
-    expect(tc.io.bytes).toContain('\x1b[36m');
-    expect(tc.io.bytes).not.toContain('38;5;'); // 非聚焦会话色表未进帧（accent 直通自证）
+    expect(tc.io.bytes).toContain('\x1b[38;2;99;168;248m');
+    expect(tc.io.bytes).not.toContain('38;5;'); // 真彩档无 256 索引色（非聚焦会话色表未进帧——精确色直出自证）
+    // 256 档：accent 走 contrast 件（#63A8F8 → xterm 75 (95,175,255)——探测缺席无对比过滤）
+    const c256 = makeBackend({ colorEnv: { COLORTERM: 'yes' } });
+    emit(c256.backend, { type: 'agent_start' });
+    expect(c256.io.bytes).toContain('\x1b[38;5;75m⠋');
   });
 });
 
@@ -4902,13 +4914,13 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(io.bytes).not.toContain('\x1b[?2031h'); // 已开不重开
   });
 
-  it('setThemeChoice 换装即时落帧：dark → light accent 翻 ANSI 4（SGR 34）', () => {
-    const { io, backend } = rig(); // dark 基线
+  it('setThemeChoice 换装即时落帧：dark → light accent 翻 #1C64C8（R08 精确色形——修前 ANSI 4 / SGR 34）', () => {
+    const { io, backend } = rig({ colorEnv: { COLORTERM: 'truecolor' } }); // dark 基线（真彩档）
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
     io.reset();
     backend.setThemeChoice('light', null);
-    expect(io.bytes).toContain('\x1b[34m');
-    expect(io.bytes).not.toContain('\x1b[36m');
+    expect(io.bytes).toContain('\x1b[38;2;28;100;200m');
+    expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m');
   });
 
   it('自定义档运行时切档：覆盖表随装 + 探测开（customOverlay 即探测档）', () => {
@@ -4923,10 +4935,11 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   it('自定义档 OSC 11 应答重合成：覆盖键恒胜（accent 3 不被基板明暗翻转冲掉）', () => {
     // 裸帧可见色 = 编辑器 › 提示符 accent（secondary 无承载行——基板翻转另测）。
     // 重合成后走脏格差分渲染：覆盖键保住 = 提示符色不变 = 零色字节写出（若
-    // 覆盖丢失翻 light 裸 accent 4，差分必写 \x1b[34m——负断言即证据）
+    // 覆盖丢失翻 light 基板 accent，差分必写 \x1b[38;2;28;100;200m——负断言即证据；R08 真彩档）
     const { io, backend } = makeBackend({
       sessionId: SESSION,
       theme: 'custom-x',
+      colorEnv: { COLORTERM: 'truecolor' }, // 真彩档——基板 accent 有字节，负断言才有分辨力（R08 16 档基板缺席）
       customThemeOverlay: { accent: ansiColor(3) },
     });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
@@ -4934,26 +4947,27 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     io.reset();
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 亮底应答——重合成
     expect(io.bytes).not.toBe(''); // 重画路过（换装四面重渲染发生了）
-    expect(io.bytes).not.toContain('\x1b[34m'); // 覆盖键未被冲掉（丢失则差分必现 4）
-    expect(io.bytes).not.toContain('\x1b[36m'); // 亦未回落 dark 裸 accent 6
+    expect(io.bytes).not.toContain('\x1b[38;2;28;100;200m'); // 覆盖键未被冲掉（丢失则差分必现 light 基板 accent——R08 精确色形）
+    expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m'); // 亦未回落 dark 基板 accent
     io.reset();
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 同板应答——零重画
     expect(io.bytes).toBe('');
     expect(backend.themeChoice).toBe('custom-x');
   });
 
-  it('自定义档 OSC 11 应答重合成：缺键随基板（accent 未覆盖——dark 6 翻 light 4）', () => {
+  it('自定义档 OSC 11 应答重合成：缺键随基板（accent 未覆盖——dark #63A8F8 翻 light #1C64C8，R08）', () => {
     const { io, backend } = makeBackend({
       sessionId: SESSION,
       theme: 'custom-x',
+      colorEnv: { COLORTERM: 'truecolor' },
       customThemeOverlay: { secondary: ansiColor(5) }, // 覆盖非 accent 键
     });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
-    expect(io.bytes).toContain('\x1b[36m'); // dark 基板 accent 6（转轮载体）
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m'); // dark 基板 accent 精确色（转轮载体）
     io.reset();
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 亮底应答
-    expect(io.bytes).toContain('\x1b[34m'); // 基板翻 light——缺键回退同位键（accent 4）
-    expect(io.bytes).not.toContain('\x1b[36m');
+    expect(io.bytes).toContain('\x1b[38;2;28;100;200m'); // 基板翻 light——缺键回退同位键（accent #1C64C8）
+    expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m');
   });
 
   it('自定义档明暗翻转后同板零重画（dark 应答在 dark 基板期）', () => {
@@ -6860,8 +6874,9 @@ describe('TuiBackend SelectPanel 视口帽（fx2-B——选项超可用预算开
     // 终态窗块 = 末次 ↑ 指示之后的 diff 段（onRepaint 的 repaint 先陈货全量
     // 重画再同帧 diff 收敛——流中旧窗字节是中间态非终态证据，同 fx2-A 谱）
     const finalWindow = io.bytes.slice(io.bytes.lastIndexOf('↑'));
-    // R29/spec-12 翻档：选中行 `› ` 沟槽 + 填充形（缺省 16 档主题 → inverse + bold 回退；
-    // SGR 段 bold 位 1 先于 inverse 位 7——'\x1b[1;7m'；R-6「\x1b[1;36m + 两空格」形退役）
+    // R29/spec-12 翻档（选中形泳道）：选中行 `› ` 沟槽 + 填充形（缺省 16 档主题 → inverse + bold 回退；
+    // SGR 段 bold 位 1 先于 inverse 位 7——'\x1b[1;7m'；R-6「\x1b[1;36m + 两空格」形退役；accent 不再
+    // 驱动选中形——主题泳道 R08 的「16 档 accent 缺席 → Reset + bold」只辖纯着色位）
     expect(finalWindow).toContain('\x1b[1;7m› opt-20'); // 高亮末项——光标移动且窗沉底跟随
     expect(finalWindow).not.toContain('↓ '); // 窗沉底——底部无隐藏（指示行消失）
     io.emitInput('\r');
@@ -7349,10 +7364,10 @@ describe('TUI 全域清扫 G1/G2/G5/G6（扇出锚 + repaint 清账 + 速度段/
 
 describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 段缺席 + 滚动区联动）', () => {
   it('忙态在场：agent_start → 转轮 + 「正在对话中」+ ESC 提示（keyText 单源）+ 滚动区让 1 行', () => {
-    const { io, backend } = makeBackend();
+    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } }); // 真彩档——accent 精确色可锚
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(io.bytes).toContain('\x1b[36m⠋'); // 态① accent 转轮（与文本段分立 SGR——不拼串断言）
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋'); // 态① accent 转轮（与文本段分立 SGR——不拼串断言；R08 精确色）
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 态① 基础文案
     expect(io.bytes).toContain('按 ESC 取消对话'); // keyText('global.interrupt') 首键 escape → ESC 显示单源
     expect(io.bytes).toContain('\x1b[1;2r'); // 10 行 - 固定区 7（任务行 1 + 编辑器 5〔上垫 1+呈现 3+下垫 1〕+ 状态行 1——五件批 A+B）- R-1 间隔 1

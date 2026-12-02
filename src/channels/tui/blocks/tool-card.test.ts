@@ -805,7 +805,7 @@ describe('插件卡体（renderResult 消费——回落恒在律）', () => {
     ]);
   });
 
-  it('tone 五值语义键直取着色（text/缺省无前景——正文恒随终端）', () => {
+  it('tone 五值语义键直取着色（text/缺省无前景——正文恒随终端；accent 16 档缺席无游程、真彩档在）', () => {
     disposers.push(
       registerToolRenderer('plug_tone', {
         renderResult: () => [
@@ -820,18 +820,20 @@ describe('插件卡体（renderResult 消费——回落恒在律）', () => {
         ],
       }),
     );
-    const lines = renderToolCardStyledLines(
-      card({ name: 'plug_tone', body: [], expanded: true, renderInput: renderInputOf() }),
-      40,
-    );
+    const view = { name: 'plug_tone', body: [], expanded: true, renderInput: renderInputOf() };
+    const lines = renderToolCardStyledLines(card(view), 40);
     expect(lines[1]!.plain).toBe('错成焦次中裸');
+    // DEFAULT_THEME = dark@16：accent 合法缺席（R08——回退终端缺省前景，无前景游程同 text 档）
     expect(lines[1]!.runs).toEqual([
       { start: 0, end: 1, style: { fg: DEFAULT_THEME.error } },
       { start: 1, end: 2, style: { fg: DEFAULT_THEME.success } },
-      { start: 2, end: 3, style: { fg: DEFAULT_THEME.accent } },
       { start: 3, end: 4, style: { fg: DEFAULT_THEME.secondary } },
-      // tone 'text' 与缺省段无前景游程（DEFAULT_THEME.text = undefined——终端缺省前景）
+      // tone 'accent'（16 档缺席）/'text'/缺省段无前景游程——终端缺省前景
     ]);
+    // 真彩档：accent 段游程在场（#63A8F8 精确色——R08）
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor');
+    const tcLines = renderToolCardStyledLines(card({ ...view, theme: tc }), 40);
+    expect(tcLines[1]!.runs).toContainEqual({ start: 2, end: 3, style: { fg: colorRgb('#63a8f8') } });
   });
 
   it('回落恒在律三形：抛错 / 空行集 / 未注册——恒宿主缺省卡体', () => {

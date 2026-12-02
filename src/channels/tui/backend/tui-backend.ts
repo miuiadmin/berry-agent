@@ -5766,7 +5766,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 不可回改——零重排义务）。
    */
   private applyPalette(board: ThemeBoard): void {
-    this.theme = resolveTheme(board, this.colorDepth, this.terminalBgForTheme());
+    // contrastBg 喂真探测底（R08 accent 256 档对比取色——只读背景值不受混合门统辖）
+    this.theme = resolveTheme(board, this.colorDepth, this.terminalBgForTheme(), this.terminalBg ?? undefined);
     this.transcript.setTheme(this.theme); // 行集换装——后续新建 doc 生效（durable 已交 scrollback 不回改）
     this.injectTheme();
     this.touchFixed();
@@ -5823,7 +5824,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 开、查询未发——防御位）；非 11 码/畸形诚实忽略。同明暗且动态键
    * 呈现值无变 = 零换装（2031 通知的冗余应答与噪声不触发无谓重画——16 档/
    * 自定义缺键/同值应答恒无带变）；**背景值变化 → 带随新值重出**（界面美化
-   * 役批⑦：动态键族混合随新值重算，applyPalette 单入口换装）。
+   * 役批⑦：动态键族混合随新值重算，applyPalette 单入口换装；R08：accent 256
+   * 档对比取色随底变亦入零换装比对）。
    */
   private handleOscReply(data: string): void {
     if (!this.probeActive) return;
@@ -5834,14 +5836,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
     if (board.dark === this.theme.dark) {
       // 同明暗：动态键呈现值有变才换装（解析单源现算比对——不在 backend 复
-      // 刻混合算式；动态键族全键比对：任一键值变即换装）
-      const next = resolveTheme(board, this.colorDepth, this.terminalBgForTheme());
+      // 刻混合算式；动态键族全键比对 + accent〔R08 256 档对比取色随底变〕：
+      // 任一键值变即换装）
+      const next = resolveTheme(board, this.colorDepth, this.terminalBgForTheme(), this.terminalBg ?? undefined);
       if (
         this.theme.userMessageBg === next.userMessageBg &&
         this.theme.toolCardBg === next.toolCardBg &&
-        this.theme.weakRule === next.weakRule
+        this.theme.weakRule === next.weakRule &&
+        this.theme.accent === next.accent
       )
-        return; // 同板三键零变零重画（userMessageBg/toolCardBg/weakRule）
+        return; // 同板四键零变零重画（userMessageBg/toolCardBg/weakRule/accent）
     }
     this.applyPalette(board);
   }

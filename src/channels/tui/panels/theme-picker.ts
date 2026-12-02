@@ -145,7 +145,12 @@ export function swatchOf(entry: ThemePickEntry): readonly ColorValue[] | null {
   if (entry.broken) return null;
   if (entry.swatch !== undefined) return entry.swatch;
   const resolved = previewThemeOf(entry);
-  return resolved !== null ? [resolved.accent, resolved.success, resolved.error, resolved.secondary] : null;
+  // accent 16 档合法缺席（R08——终端缺省前景无色可画）→ 该段诚实不画，余三段照常
+  return resolved !== null
+    ? [resolved.accent, resolved.success, resolved.error, resolved.secondary].filter(
+        (color): color is ColorValue => color !== undefined,
+      )
+    : null;
 }
 
 /**
