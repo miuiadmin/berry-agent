@@ -3705,21 +3705,23 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(backend.lifecycle).toBe('disposed');
   });
 
-  it('resumeMain auto 档补发 OSC 11 重查（七役扫描批——副屏在场窗通知丢弃的复起补偿）', () => {
+  it('resumeMain auto 档补发 OSC 10 + 11 重查（七役扫描批——副屏在场窗通知丢弃的复起补偿）', () => {
     const { io, backend } = makeBackend({ theme: 'auto' });
     backend.suspendMain();
     io.reset();
     backend.resumeMain();
     expect(io.frames[0]).toBe(MAIN_ENTER); // 复起起手仍是进屏串（重查不打头）
     expect(io.bytes).toContain('\x1b]11;?\x07'); // 第二次 OSC 11 查询——修前缺席（红锚）
+    expect(io.bytes).toContain('\x1b]10;?\x07'); // OSC 10 重查同笔（Wave 1 整分支冷读闸第二轮补断言——两查询同串单源，前景 shimmer 基色同补偿）
   });
 
-  it('resumeMain 显式档不补发 OSC 11（显式档零探测——对称面）', () => {
+  it('resumeMain 显式档不补发 OSC 10 / 11（显式档零探测——对称面）', () => {
     const { io, backend } = makeBackend(); // 缺省 dark
     backend.suspendMain();
     io.reset();
     backend.resumeMain();
     expect(io.bytes).not.toContain('\x1b]11;?');
+    expect(io.bytes).not.toContain('\x1b]10;?'); // 对称负断言（探测重查锁补全——两查询同串，缺席亦须同缺）
   });
 
   it('colorEnv 三档接线：truecolor 档 accent 精确色 38;2 直出、256 档达标感知最近 38;5;75（R08）', () => {
@@ -5299,6 +5301,23 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(io.bytes).not.toContain('\x1b[?2031h'); // 已开不重开
   });
 
+  it('setThemeChoice 探测档内切档重查（Wave 1 整分支冷读闸第二轮回归锁）：auto → 自定义甲 → 自定义乙 → auto 每步恰发一次 OSC 10 + 11 两查询、不重复订 2031 也不关', () => {
+    const { io, backend } = rig({ theme: 'auto' }); // 起手 auto——start 已订 2031
+    const steps: Array<[Parameters<TuiBackend['setThemeChoice']>[0], Parameters<TuiBackend['setThemeChoice']>[1]]> = [
+      ['probe-a', { accent: ansiColor(3) }], // 自定义甲（自定义名 = 键级回退探测恒在）
+      ['probe-b', { accent: ansiColor(4) }], // 自定义乙
+      ['auto', null], // 回 auto
+    ];
+    for (const [setting, overlay] of steps) {
+      io.reset();
+      backend.setThemeChoice(setting, overlay);
+      expect(io.bytes.split('\x1b]10;?\x07').length - 1).toBe(1); // OSC 10 重查恰一次
+      expect(io.bytes.split('\x1b]11;?\x07').length - 1).toBe(1); // OSC 11 重查恰一次
+      expect(io.bytes).not.toContain('\x1b[?2031h'); // 订阅已在——不重订
+      expect(io.bytes).not.toContain('\x1b[?2031l'); // 仍在探测档——不关
+    }
+  });
+
   it('setThemeChoice 换装即时落帧：dark → light accent 翻 #1C64C8（R08 精确色形——修前 ANSI 4 / SGR 34）', () => {
     const { io, backend } = rig({ colorEnv: { COLORTERM: 'truecolor' }, activityIndicator: 'braille' }); // dark 基线（真彩档；R21：accent 载体取可选转轮）
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
@@ -6831,7 +6850,7 @@ describe('TuiBackend copyToClipboard 分诊（挖掘 38 轮件 A——tmux 三�
   });
 
   it('非 tmux 环境：裸 OSC 52 直写 + 零子进程（现行为不变腿）', () => {
-    vi.stubEnv('TMUX', undefined); // 删键（空串形 env 在场会误走 tmux 腿——缺席须 undefined）
+    vi.stubEnv('TMUX', undefined); // 删键（在场性单源 osc isTmuxPresent——空串与缺席同判非在场，见下方两例）
     const calls: string[][] = [];
     const { io, backend, pump } = makeInteractive({
       tmuxSpawn: (args) => {
@@ -6845,6 +6864,42 @@ describe('TuiBackend copyToClipboard 分诊（挖掘 38 轮件 A——tmux 三�
     expect(io.bytes).toContain(`\x1b]52;c;${Buffer.from('hi').toString('base64')}\x07`);
     expect(io.bytes).not.toContain('\x1bPtmux;');
     expect(calls).toHaveLength(0); // 零子进程（调时读 env 缺席直走裸序列）
+  });
+
+  it('tmux 在场性单源（Wave 1 整分支冷读闸第二轮修前红）：TMUX 空串不算在场——裸 OSC 52 直写、零子进程（与通知路由 has_non_empty 同判）', () => {
+    vi.stubEnv('TMUX', ''); // 空串在场（旧判 `=== undefined` 误判在场）
+    vi.stubEnv('TMUX_PANE', undefined);
+    const calls: string[][] = [];
+    const { io, backend, pump } = makeInteractive({
+      tmuxSpawn: (args) => {
+        calls.push([...args]);
+        return { status: 0, stdout: 'on' };
+      },
+    });
+    backend.writeClipboard('s1', 'hi');
+    pump();
+    expect(io.bytes).toContain(`\x1b]52;c;${Buffer.from('hi').toString('base64')}\x07`);
+    expect(io.bytes).not.toContain('\x1bPtmux;');
+    expect(calls).toHaveLength(0); // 修前红位：2（show-options + load-buffer）——空串被当在场误走 tmux 腿
+  });
+
+  it('tmux 在场性单源（修前红）：仅 TMUX_PANE 非空算在场——走 tmux 腿（预检 + load-buffer，零裸序列直写）', () => {
+    vi.stubEnv('TMUX', undefined);
+    vi.stubEnv('TMUX_PANE', '%0'); // 仅 pane 变量在场（tmux 内 fork 的子 shell 形）
+    const calls: Array<{ args: string[]; input?: string }> = [];
+    const { io, backend, pump } = makeInteractive({
+      tmuxSpawn: (args, input) => {
+        calls.push({ args: [...args], input });
+        return { status: 0, stdout: args[0] === 'show-options' ? 'on' : '' };
+      },
+    });
+    backend.writeClipboard('s1', 'hi');
+    pump();
+    expect(calls).toEqual([
+      { args: ['show-options', '-gv', 'set-clipboard'], input: undefined }, // 修前红位：[]——TMUX 缺席被当非 tmux 直写裸序列
+      { args: ['load-buffer', '-w', '-'], input: 'hi' },
+    ]);
+    expect(io.bytes).not.toContain('\x1b]52;');
   });
 
   it('tmux + set-clipboard on：load-buffer -w - 首选举荐（stdin 喂文本、零序列直写）', () => {
@@ -10100,6 +10155,252 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('\r');
     pump();
     expect(submissions).toEqual([{ text: '史目续', images: [refBlock(2)] }]); // 修前红位：挂出图 1
+  });
+
+  /* ---- 暂存图归属律（Wave 1 整分支冷读闸第二轮）：暂存图属于「真实草稿」，不属于「稿面上正显示的东西」——
+   * 离开历史浏览 / 回搜态时没有回到进入前的那份草稿，原稿即被弃，图账须清；判据 = 前后两帧全文相等
+   * （史目稿里的字面 `[图片]` 独立行与真占位同形，占位计数分不开——下列四条修前红锁即计数法的破口） ---- */
+
+  it('暂存图归属律·浏览态直接提交史目（修前红）：带图草稿下 ↑ 翻到字面含 `[图片]` 独立行的史目 → 直接 Enter → 提交史目原文、零附图', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首（↑ 触发条件之一）
+    io.emitInput('\x1b[A'); // ↑ 翻到史目稿——稿面是史目，原稿的图仍在账上
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\r'); // 直接 Enter 提交史目——没有回到进入前的草稿，原稿已弃
+    pump();
+    // 修前红位：{ text: '旧史', images: [refBlock(1)] }——原稿的图挂到史目上，史目字面 `[图片]` 被当作占位剥掉
+    expect(submissions).toEqual([{ text: '[图片]\n旧史', images: [] }]);
+  });
+
+  it('暂存图归属律·浏览态在史目上打字（修前红）：带图草稿下 ↑ 翻到字面含 `[图片]` 独立行的史目 → 第 2 行打一个字退出浏览态 → Enter → 提交 `[图片]\\nx旧史`、零附图', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ 翻到史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\x1b[B'); // ↓ 光标落到第 2 行行首（浏览态非末行 = 视觉行下移，不翻阅）
+    io.emitInput('x'); // 在史目上打字——退出浏览态，带图草稿被弃
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\nx旧史');
+    io.emitInput('\r');
+    pump();
+    // 修前红位：{ text: 'x旧史', images: [refBlock(1)] }——史目字面 `[图片]` 行与暂存数同为 1，陈账未被差分 / 修裁弹掉
+    expect(submissions).toEqual([{ text: '[图片]\nx旧史', images: [] }]);
+  });
+
+  it('暂存图归属律·回搜采编（修前红）：带图草稿下 ctrl+r 回搜命中字面含 `[图片]` 独立行的史目 → Enter 采编 → Enter 提交 → 提交史目原文、零附图', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, clock, pump } = makeInteractive({
+      history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x12'); // ctrl+r 开搜
+    clock.advance(1);
+    io.emitInput('旧'); // 搜索词——预览帧换成史目稿（回搜态让位，原稿的图仍在账上）
+    clock.advance(1);
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\r'); // Enter 采编——预览稿转工作稿，没有回到进入前的草稿
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\r'); // Enter 提交
+    pump();
+    // 修前红位：{ text: '旧史', images: [refBlock(1)] }——原稿的图挂到采编稿上，史目字面 `[图片]` 被剥
+    expect(submissions).toEqual([{ text: '[图片]\n旧史', images: [] }]);
+  });
+
+  it('暂存图归属律·浏览态 ctrl+c 清稿入史（修前红）：带图草稿下翻到字面含 `[图片]` 独立行的史目 → ctrl+c → 历史记录收到原文 `[图片]\\n旧史`（修前被改写成 `旧史` 多录一条）', async () => {
+    const records: string[] = [];
+    const { io, backend, pump } = makeInteractive({
+      // 两级种子：目标史目不在最新位——清稿入史须真入册，镜像钩才有可断言的词面
+      history: { seed: ['更新的', '[图片]\n旧史'], onRecord: (text) => records.push(text) },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: () => {},
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ → 更新的
+    io.emitInput('\x1b[A'); // ↑ → 目标史目
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\x03'); // ctrl+c 清稿入史——被清的是史目稿，原稿的图随离场帧清账
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    expect(records).toEqual(['[图片]\n旧史']); // 修前红位：['旧史']——入史缝按原稿的暂存图把史目改写后再录一条
+    io.emitInput('\x1b[A'); // ↑ 召回最新史目
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史'); // 修前红位：'旧史'（改写形占了最新位）
+  });
+
+  it('暂存图归属律·对照锁：带文字的带图草稿 ↑ 浏览史目后 ↓ 回到原稿 → Enter 提交带图（回到进入前的草稿即保留——全文相等判据）', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['史目'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('看这张'); // 文本先行
+    pump();
+    io.emitInput('\x16'); // 贴图（光标后劈行独占）→ 看这张\n[图片]
+    await flushMicrotasks();
+    pump();
+    const before = draftTextOf(backend);
+    expect(before).toBe('看这张\n[图片]');
+    io.emitInput('\x01'); // ctrl+a（第 2 行行首）
+    io.emitInput('\x1b[A'); // ↑ 视觉行上移到第 1 行行首
+    io.emitInput('\x1b[A'); // ↑ 进入历史浏览——稿面换成史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('史目');
+    io.emitInput('\x1b[B'); // ↓ 还原草稿
+    pump();
+    expect(draftTextOf(backend)).toBe(before);
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]);
+  });
+
+  it('暂存图归属律·空稿浏览态贴图（清偿自身引入面的回归锁）：空稿 ↑ 召回史目 → ctrl+v 贴图 → Enter → 史目随新贴的图提交（让位期间新贴的图不属于被弃的原稿，离场清账不得连坐）', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['旧稿'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x1b[A'); // 空稿 ↑ 召回史目（进入浏览态）
+    pump();
+    expect(draftTextOf(backend)).toBe('旧稿');
+    io.emitInput('\x16'); // 浏览态下贴图——占位入稿帧即离场帧
+    await flushMicrotasks();
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧稿');
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '旧稿', images: [refBlock(1)] }]);
+  });
+
+  it('暂存图归属律·带图草稿浏览态贴图（清偿自身引入面的回归锁）：带图草稿 ↑ 翻到史目 → ctrl+v 贴新图 → Enter → 只带新图（原稿的旧图随原稿弃，新图不被连坐）', async () => {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['史目'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(++seq)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ 翻到史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('史目');
+    io.emitInput('\x16'); // 浏览态下贴图 2
+    await flushMicrotasks();
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n史目');
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '史目', images: [refBlock(2)] }]);
+  });
+
+  it('暂存图归属律·回搜采编后 ctrl+c 清稿入史（修前红）：acceptHistorySearch 离场即清账——采编含字面 `[图片]` 史目后 ctrl+c 入史不剥字面', async () => {
+    const records: string[] = [];
+    const { io, clock, pump } = makeInteractive({
+      history: { seed: ['更新的', '[图片]\n旧史'], onRecord: (text) => records.push(text) },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: () => {},
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x12'); // ctrl+r 开搜
+    clock.advance(1);
+    io.emitInput('旧'); // 命中 '[图片]\n旧史'
+    clock.advance(1);
+    pump();
+    io.emitInput('\r'); // Enter 采编——退出回搜态，未回到原稿，应立即清账
+    pump();
+    io.emitInput('\x03'); // 采编后 ctrl+c 清稿入史——账面须已空，不得剥史目字面 `[图片]`
+    pump();
+    expect(records).toEqual(['[图片]\n旧史']);
+  });
+
+  it('暂存图归属律·回搜采编后读位即结清（清偿自检探针）：采编 `[图片]\\n!ls` 史目后不待下一帧直接 Tab → 按普通文本送模型（读位不按原稿暂存图剥成直达稿）', async () => {
+    const submissions: PasteSubmission[] = [];
+    const shells: string[] = [];
+    const { io, backend, clock, pump } = makeInteractive({
+      history: { seed: ['[图片]\n!ls'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+      runDirectShell: (command) => shells.push(command),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x12'); // ctrl+r 开搜
+    clock.advance(1);
+    io.emitInput('ls'); // 命中 '[图片]\n!ls'
+    clock.advance(1);
+    pump();
+    io.emitInput('\r'); // Enter 采编——只清回搜账，不发 change 帧
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n!ls');
+    io.emitInput('\t'); // Tab 提交——读前对账须已把原稿的图结清，史目不被剥成直达稿
+    pump();
+    expect(shells).toEqual([]);
+    expect(submissions).toEqual([{ text: '[图片]\n!ls', images: [] }]);
+  });
+
+  it('暂存图归属律·浏览态提交含命令样字面的史目（修前红）：带图草稿下 ↑ 翻到 `[图片]\\n/nosuchcmd` → 直接 Enter → 提交前门不按原稿暂存图剥占位误判为未知命令', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['[图片]\n/nosuchcmd'], onRecord: () => {} },
+      lookupCommand: () => undefined,
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ 翻到 '[图片]\n/nosuchcmd'
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n/nosuchcmd');
+    io.emitInput('\r'); // 直接 Enter 提交史目——前门不得把史目剥成 '/nosuchcmd' 拦下
+    pump();
+    expect(submissions).toEqual([{ text: '[图片]\n/nosuchcmd', images: [] }]);
   });
 
   it('占位行之后起手的逃逸稿：`[图片]` + 换行 + ` /vim` 与 ` !cmd` 不视为命令——整稿送模型（Wave 1a 冷读闸第二轮——修前红：旗算在原稿而执行路读净稿，门放行后仍当命令执行 / 直跑 shell）', async () => {

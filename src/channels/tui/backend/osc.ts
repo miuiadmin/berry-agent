@@ -162,8 +162,14 @@ function hasNonEmpty(value: string | undefined): boolean {
   return value !== undefined && value.trim().length > 0;
 }
 
-/** tmux 在场性判（对标来源 :369 `has_non_empty(TMUX) || has_non_empty(TMUX_PANE)`——空串不算在场） */
-function isTmuxPresent(env: NotifyEnv): boolean {
+/**
+ * tmux 在场性判**单源**（对标来源 :369 `has_non_empty(TMUX) ||
+ * has_non_empty(TMUX_PANE)`——空串 / 纯空白不算在场）。两消费位同判：通知路由
+ * （detectNotifyCarrier / resolveNotifyRoute）与剪贴板写出分诊（TuiBackend
+ * copyToClipboard 的 tmux 腿判——Wave 1 整分支冷读闸第二轮归一：该位原以
+ * `TMUX === undefined` 独判，空串形误走 tmux 腿、仅 TMUX_PANE 在场形误走裸序列）。
+ */
+export function isTmuxPresent(env: NotifyEnv): boolean {
   return hasNonEmpty(env.TMUX) || hasNonEmpty(env.TMUX_PANE);
 }
 

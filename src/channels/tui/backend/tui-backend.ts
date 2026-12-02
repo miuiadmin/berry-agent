@@ -133,6 +133,7 @@ import {
   OscDisplay,
   buildOsc52Copy,
   buildOsc52CopyDcs,
+  isTmuxPresent,
   resolveNotifyRoute,
   sanitizeNotifyText,
 } from './osc.js';
@@ -1771,7 +1772,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 暂存图清单（读得图受理铸形后、提交消费前的驻留位）：稿面 `[图片]` 占位行
    * 是其可见代理——提交期占位行计数 × 本清单长度取小定附图数（占位行删除/撤销
-   * 即解除挂附）；每提交清账不跨提交滞留。
+   * 即解除挂附）；每提交清账不跨提交滞留。归属（Wave 1 整分支冷读闸第二轮
+   * ——暂存图归属律）：图属于「真实草稿」而非「稿面上正显示的东西」，离开
+   * 历史浏览 / 回搜态而未回到进入前的草稿即清账（reconcileYieldExitStagedImages）。
    */
   private stagedImages: ImageRefContent[] = [];
   /**
@@ -1796,6 +1799,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ⑤ 在 clearDraftToHistory() 之前捕获 `model.isBrowsingHistory()`（setText('')
    * 会先退浏览态再发 change，回调内再读已恒假）；为真时 reconcileClearedDraftImages
    * 一律不入清稿单槽只清账（即便史目正文含手敲 `[图片]` 独立行亦不回填原稿陈图）。
+   * Wave 1 整分支冷读闸第二轮起同一 change 帧先经暂存图归属律离场清账（见
+   * reconcileYieldExitStagedImages——浏览态离场且现文为空稿 ≠ 让位前草稿），本旗
+   * 维持为镜像防御位（对账不达时账面仍不入槽）。
    */
   private clearingBrowsingHistory = false;
   /**
@@ -1804,6 +1810,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 是图的可见代理，删占位即解除挂附）。构造期空稿起帧（首帧零 diff）。
    */
   private imageMarkerFrameText = '';
+  /**
+   * 让位前草稿留底（暂存图归属律——Wave 1 整分支冷读闸第二轮）：编辑器进入
+   * 历史浏览态 / 回搜态之前最后一份**真实草稿**的全文。离场帧（上一帧在让位
+   * 态、本帧不在）以「现文 === 本留底」判是否回到了进入前的草稿——相等保留
+   * 暂存图，不等即原稿已弃、清账。每个非让位帧滚为现文；构造期空稿。
+   */
+  private draftTextBeforeYield = '';
+  /** 上一帧是否处于让位态（历史浏览态 / 回搜态）——离场帧判据的前件 */
+  private prevFrameYielded = false;
+  /**
+   * 让位前草稿所属暂存图的**身份集**（归属律清账射界）：首入让位态那一帧账面
+   * 全体的浅拷贝——离场清账只清这一集，按对象身份比对。让位期间新贴的图不在
+   * 集内（浏览史目时 ctrl+v 贴图：占位入稿帧即离场帧，新图若被连坐清掉则提交
+   * 只剩字面占位——清偿自检探针实红）；贴图入口对齐账面时原稿旧图已被修裁掉
+   * 的形，身份比对亦不误伤新图。
+   */
+  private yieldOwnedImages: readonly ImageRefContent[] = [];
   /** ctrl+v 读链在飞位（防重入——异步读期同键再按零响应） */
   private pasteImageInFlight = false;
   /** 进程信号 seam（挖掘 41 轮件 III——真挂起 SIGTSTP/SIGCONT；缺省真 process 封装） */
@@ -1962,9 +1985,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       secretSubmission: options.history?.secretSubmission,
       // 入史净稿缝（56 轮件 1e——重发即真值律）：暂存在场的提交入史剥 `[图片]`
       // 占位行后净稿（图不随史重建——召回重发不携幻影占位词面；内存册 + B1
-      // 持久镜像同源单值）；暂存空恒等（手敲 `[图片]` 词面零误伤）。onSubmit
-      // 不经本缝——提交流剥除单源仍在 consumeStagedImages。
-      historyText: (text) => (this.stagedImages.length > 0 ? splitImageMarkerLines(text).text : text),
+      // 持久镜像同源单值）；暂存空恒等（手敲 `[图片]` 词面零误伤）；编辑器在
+      // 历史浏览态 / 回搜态恒等（Wave 1 整分支冷读闸第二轮——暂存图归属律：
+      // 入史的是史目稿，原稿的暂存图不剥史目里的字面 `[图片]`；判据面见
+      // netHistoryText）。onSubmit 不经本缝——提交流剥除单源仍在 consumeStagedImages。
+      historyText: (text) => this.netHistoryText(text),
       // 弹回排队末条（47 轮件 A）：门序判据全归本闭包（编辑器只司键分发）
       onQueueEditLast: () => this.handleQueueEditLast(),
       // Tab 提交键（R25 ① Tab 分职）：入队判据与 `!` 直达稿例外全归本闭包
@@ -2784,9 +2809,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *    wl-copy / linux+X11→xclip / win32→clip.exe）且 seam 在场 → 原生
    *    子进程腿首选、'ok' 即早退（SSH 会话原生剪贴板属本地机不可达——
    *    判定先于平台；缺席/失败落穿下述三层，三层原序不动作终腿）；
-   * ① TMUX env 缺席（**调时读现值**——externalEditor 同律，中途进/出 tmux
-   *    即时生效）→ 裸 OSC 52 直写（现行为不变）；
-   * ② TMUX 在场 → 预检 set-clipboard（on/external）→ `tmux load-buffer -w -`
+   * ① tmux 不在场（**调时读现值**——externalEditor 同律，中途进/出 tmux
+   *    即时生效；在场性 = TMUX 或 TMUX_PANE 任一非空，osc isTmuxPresent 单源
+   *    ——与通知路由同判，空串不算在场）→ 裸 OSC 52 直写（现行为不变）；
+   * ② tmux 在场 → 预检 set-clipboard（on/external）→ `tmux load-buffer -w -`
    *    子进程首选举荐（stdin 喂文本——转发由 tmux 承担；off 时 load-buffer
    *    同样 exit 0 但不转发，故必预检防静默吞）；
    * ③ off/预检失败/load-buffer 失败 → DCS 包裹形 OSC 52 直穿 tmux 至外层
@@ -2808,7 +2834,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     ) {
       return; // 原生子进程面已写出——不再终端介导
     }
-    if (process.env.TMUX === undefined) {
+    // 第①层 tmux 在场性单源（Wave 1 整分支冷读闸第二轮）：原 `TMUX === undefined`
+    // 独判——空串形误走 tmux 腿、仅 TMUX_PANE 在场形误走裸序列；归一 osc 判
+    if (!isTmuxPresent(process.env)) {
       this.io.write(buildOsc52Copy(text));
       return;
     }
@@ -4964,9 +4992,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       // 暂存图随稿入清稿单槽（reconcileClearedDraftImages——清稿 setText('') 的
       // change 帧内已结：可逆清稿帧把暂存图移入槽、账面清零；undo 复原时回填，
-      // 使「清稿 → undo → 提交」与原稿提交同义——Wave 1a 冷读闸清偿）。本位
-      // 显式清账是对账位的镜像防御位（对账不达时账面仍不滞留——57 轮件③修A
-      // 陈图不劫后续提交之律不破）
+      // 使「清稿 → undo → 提交」与原稿提交同义——Wave 1a 冷读闸清偿）。历史
+      // 浏览态下清的是史目稿：同一 change 帧先经暂存图归属律离场清账（现文空稿
+      // ≠ 让位前的带图草稿——Wave 1 整分支冷读闸第二轮），原稿的图既不入槽也
+      // 不滞留；入史词面经 netHistoryText 保留史目原文。本位显式清账是对账位
+      // 的镜像防御位（对账不达时账面仍不滞留——57 轮件③修A 陈图不劫后续提交
+      // 之律不破）
       this.stagedImages = [];
       this.autocompleteCompleter.cancel(); // 补全弹层锚在草稿前缀——清稿即撤层
       this.popup.applyResult(null);
@@ -5172,7 +5203,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 后、退出词/本地命令/`!` 直达前——剥除形单文本流贯通下游全分支（占位随
     // 草稿属提交语义，命令形吞稿路径图一并弃——「[图片]+/cmd」极端混合稿的可
     // 接受形）。暂存每提交清账（未附图一并弃——不跨提交滞留：防陈图错挂后续
-    // 提交）
+    // 提交）。史目稿的提交到此恒空账：浏览态直接 Enter / 回搜采编后提交的提交
+    // 清稿帧即让位离场帧，归属律先清（Wave 1 整分支冷读闸第二轮——
+    // reconcileYieldExitStagedImages），原稿的图不挂到史目上、史目字面 `[图片]` 不剥；
     // 未折叠净稿首空白判据须在 consumeStagedImages 清账前取（Wave 1b 冷读闸乙-2）：
     // `[图片]\n\n/vim` 与 `[图片]\n\n!echo hi` 剥占位后首个非占位行为空行（未折叠
     // 净稿以 `\n` 起头），与无图稿 `\n/vim` 同判逃逸；提交文仍走下方折叠后的 trimStart 形
@@ -5278,12 +5311,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private stageClipboardImage(payload: ClipboardImagePayload): void {
     const intake = this.imageIntake;
     if (intake === undefined) return;
-    // 贴图前对齐账面（Wave 1a 冷读闸第二轮）：让位帧遗留的陈图先弃——否则账面
-    // [陈图, 新图] 而稿上只有一个占位，提交期反挂陈图；累积帽按对齐后的账面判
-    this.trimStaleStagedImages(this.editor.model.getText());
+    // 贴图前对齐账面（Wave 1a 冷读闸第二轮 + Wave 1 整分支二轮归属律）：
+    // ① 采编离场（exitHistoryBrowsing 不发 change 帧）先经归属律结清；
+    // ② 让位态下若现文 ≠ 让位前草稿，原稿所属图（yieldOwnedImages）随占位入稿即弃，
+    //    不计入每消息累积帽（否则原稿满帽会误拒史目贴图；intake 失败时不伤原稿）；
+    // ③ 非让位态按现稿占位数修裁残账。
+    this.reconcileYieldExitStagedImages();
+    const pastingInYield =
+      (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) &&
+      this.editor.model.getText() !== this.draftTextBeforeYield;
+    if (!pastingInYield) this.trimStaleStagedImages(this.editor.model.getText());
+    const stagedCountForCap = pastingInYield
+      ? this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref)).length
+      : this.stagedImages.length;
     // 每消息累积帽（冷读闸 P3②）：超帽在受理前拒——先受理后弃会孤儿化已
     // 落盘附件。ctrl+v 显式图片意图 → notify 呈报（与受理拒同姿态分职）。
-    if (this.stagedImages.length >= PASTE_IMAGE_MAX_STAGED) {
+    if (stagedCountForCap >= PASTE_IMAGE_MAX_STAGED) {
       this.notify(`图片未附加：一条消息最多带 ${PASTE_IMAGE_MAX_STAGED} 张图片`, { level: 'error' });
       return;
     }
@@ -5331,9 +5374,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const payload = readImageFilePayload(path);
     if (payload === null) return false;
     // 贴图前对齐账面（与 ctrl+v 路同律——见 stageClipboardImage）
-    this.trimStaleStagedImages(this.editor.model.getText());
+    this.reconcileYieldExitStagedImages();
+    const pastingInYield =
+      (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) &&
+      this.editor.model.getText() !== this.draftTextBeforeYield;
+    if (!pastingInYield) this.trimStaleStagedImages(this.editor.model.getText());
+    const stagedCountForCap = pastingInYield
+      ? this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref)).length
+      : this.stagedImages.length;
     // 每消息累积帽（冷读闸 P3②）：变体面保守姿态——超帽静默回退原文本粘贴
-    if (this.stagedImages.length >= PASTE_IMAGE_MAX_STAGED) return false;
+    if (stagedCountForCap >= PASTE_IMAGE_MAX_STAGED) return false;
     let refs: readonly ImageRefContent[];
     try {
       refs = intake([payload]);
@@ -5347,6 +5397,46 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 暂存图归属律对账（Wave 1 整分支冷读闸第二轮——根因修，替掉逐路径打旗）：
+   * 暂存图属于「真实草稿」，不属于「稿面上正显示的东西」。编辑器每变一帧必经
+   * 本位（onChange 单源），按前后两帧让位态判形：
+   * - **让位帧**（历史浏览态 / 回搜态——↑↓ 浏览换稿、回搜预览 / 还原帧）：只
+   *   记态，账面不动（让位不伤图账既有承诺——reconcileStagedImageMarkers 让位形②）；
+   * - **离场帧**（上一帧在让位态、本帧不在）：现文与让位前草稿（draftTextBeforeYield）
+   *   全文相等 = 回到了进入前的那份真实草稿（↑ 后 ↓ 还原、Esc 取消回搜）→ 保留；
+   *   不等 = 没有回到原稿（直接提交史目的提交清稿帧、在史目上打字、ctrl+r 采编
+   *   后的提交）→ 原稿已弃，原稿所属的暂存图清账 + 清稿单槽一并作废。判据取全文
+   *   相等不取占位计数——史目稿里的字面 `[图片]` 独立行与真占位同形，计数分不开；
+   *   清账射界取**身份集**（yieldOwnedImages——首入让位态帧的账面全体），不整账
+   *   清空：让位期间新贴的图不属原稿（见该字段注）。
+   * - **其余非让位帧**：让位前草稿留底滚为现文。
+   * 调用位在 reconcileStagedImageMarkers / reconcileClearedDraftImages 之前——离场
+   * 清账先结，后两路见空账即零动作，三路不互相回填。**读前对账**：采编
+   * （acceptHistorySearch）只清回搜账、不发 change 帧——离场在两帧之间不可见，
+   * 账面读位（未折叠净稿 unfoldedNetDraft、入史缝 netHistoryText）读前先过本位
+   * 结清（幂等：已结清即零动作）。
+   */
+  private reconcileYieldExitStagedImages(): void {
+    const text = this.editor.model.getText();
+    if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) {
+      if (!this.prevFrameYielded) this.yieldOwnedImages = [...this.stagedImages]; // 首入让位态：记下原稿所属图的身份集
+      this.prevFrameYielded = true; // 让位帧：只记态（账面不动）
+      return;
+    }
+    if (this.prevFrameYielded && text !== this.draftTextBeforeYield) {
+      // 离场未归稿：原稿已被弃——原稿所属的暂存图与清稿单槽一并清（单槽的被清稿亦随原稿作废）
+      if (this.yieldOwnedImages.length > 0) {
+        this.stagedImages = this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref));
+      }
+      this.clearedDraftStagedImages = null;
+      this.clearedDraftText = null;
+    }
+    this.prevFrameYielded = false;
+    this.yieldOwnedImages = [];
+    this.draftTextBeforeYield = text;
+  }
+
+  /**
    * 占位行对账滚帧（57 轮件③修B）：编辑器每变必经（onChange 单源——model
    * notify() 契约），prev/next 两帧占位行差分 → 被删占位从暂存清单弹除
    * （FIFO 取首在「多图部分删占位」形错挂——被删的图上行、留下的图被弃）。
@@ -5354,9 +5444,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ① 暂存空：纯记账零对账（对账只服务在账图）；
    * ② 回搜态 + 历史浏览态：预览/还原与 ↑↓ 浏览换稿均非用户删稿（57 轮
    *   闸 P1——browse 换稿帧 prev 占位「消失」会被判删弹空账、↓ 还原不可
-   *   不可逆，让位保「浏览不伤图账」零漂移；浏览态编辑必先弃 draft，该形由
-   *   提交期 markerCount 兜底清账——让位结束后的首个非让位帧与贴图入口另按
-   *   trimStaleStagedImages 修裁陈账）；
+   *   不可逆，让位保「浏览不伤图账」零漂移）；让位结束后的首个非让位帧先经
+   *   暂存图归属律（reconcileYieldExitStagedImages——未回到让位前草稿即清账，
+   *   调用位在本位之前），贴图入口另按 trimStaleStagedImages 修裁陈账；
    * ③ 空稿帧（next === ''）：终态清稿两义位不辖——提交清（editor 先
    *   model.submit 清稿后 onSubmit，彼时暂存待 consumeStagedImages 消费，
    *   此帧弹除即全灭）/ 程序清稿（ctrl+d 与 ask 窗两腿自持显式清账）/ 用户
@@ -5375,9 +5465,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 暂存图陈账修裁（Wave 1a 冷读闸第二轮）：维持不变量「暂存图数 ≤ 现稿占位
    * 行数」。差分对账只认「看得见的删除」——回搜预览帧、历史浏览换稿帧让位
-   * 期间占位的消失不经差分（历史浏览态直接打字弃带图草稿、预览采编后换稿），
-   * 原稿的图滞留账面；此后贴新图 → 账面 [陈图, 新图] 而稿上只有一个占位 →
-   * 提交期 min 帽取首反挂陈图（57 轮「陈图不劫后续提交」之破）。两处消费：
+   * 期间占位的消失不经差分；让位离场的陈图自 Wave 1 整分支冷读闸第二轮起归
+   * 暂存图归属律清账（reconcileYieldExitStagedImages——离场帧先于本位结账），
+   * 本位维持为差分尾的残帽兜底与贴图入口对齐位。两处消费：
    * ① 对账滚帧尾（非让位、非空帧）按现帧占位数修裁；② 贴图入口 push 前
    * （占位尚未入稿——账面须先对齐现稿，否则占位帧上「取首」会留陈图弃新图）。
    * 让位帧与空稿帧不修裁（空稿帧 = 提交清 / 可逆清稿——暂存待
@@ -5406,7 +5496,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *   稿**：槽回填账面（撤销复原的稿 = 被清的原稿，图随行）；
    * - 其余任何帧：槽即弃（单槽只在清空帧与紧随其后的撤销帧之间有效）。
    * 调用位在 reconcileStagedImageMarkers 之后（占位行差分先结——撤销帧回填时
-   * 前帧为空、差分零动作，回填后下一帧以前帧=复原稿继续差分，账目连续）。
+   * 前帧为空、差分零动作，回填后下一帧以前帧=复原稿继续差分，账目连续）；
+   * 暂存图归属律离场清账（reconcileYieldExitStagedImages）在本位之前——历史
+   * 浏览态下清稿的 change 帧先清空账面，本位的清空帧判据即不达（两路不互相
+   * 回填；乙-3 旗维持为镜像防御位）。
    */
   private reconcileClearedDraftImages(prev: string): void {
     const next = this.editor.model.getText();
@@ -5442,10 +5535,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * **不折叠前导空行**（首个非占位行为空行或以空白起手即 `/^\s/` 为真），令提交路
    * `handleSubmit`、提交前门 `blockUnroutableCommand`、`netDraftText`（footer
    * shell 态与 Tab 排除位）及 `echoGateFirstLine` 四处首空白/直达/命令判据同源；
-   * 暂存空恒返原稿（手敲 `[图片]` 字面零误伤）。
+   * 暂存空恒返原稿（手敲 `[图片]` 字面零误伤）。暂存图归属律两条（Wave 1 整分支
+   * 冷读闸第二轮）：① 读前先过让位离场对账（采编 exitHistoryBrowsing 不发 change
+   * 帧——离场在两帧之间不可见，不结清则读位仍按原稿暂存图剥史目字面）；② 让位态
+   * （历史浏览 / 回搜）恒不剥——暂存图属于真实草稿，不属于稿面上正显示的史目稿：
+   * 浏览 `[图片]\n!ls`、`[图片]\n/xxx` 史目时 footer 不闪 shell 态、提交前门不把
+   * 史目剥成命令误拦（与随后的提交清稿帧归属律清账同判）。
    */
   private unfoldedNetDraft(draft: string): string {
-    return this.stagedImages.length > 0 ? stripImageMarkerLinesUnfolded(draft) : draft;
+    if (this.stagedImages.length === 0) return draft;
+    this.reconcileYieldExitStagedImages(); // 读前对账（幂等）
+    if (this.stagedImages.length === 0) return draft; // 离场清账已结——原稿的图不再剥现稿
+    if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) return draft; // 让位态恒不剥
+    return stripImageMarkerLinesUnfolded(draft);
   }
 
   /**
@@ -5474,7 +5576,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 位即解除挂附」的交互承诺由编辑期对账兑现；撤销恢复占位不复挂（新增占位
    * 零动作）。暂存空不剥（手敲 `[图片]` 文本零误伤——剥除只在真有暂存图的
    * 提交发生）；占位多于暂存时剥全部占位（手敲+直贴混合稿归直贴数——保守
-   * 防幽灵占位）。
+   * 防幽灵占位）。史目稿的提交（浏览态直接 Enter / 回搜采编后提交）到此恒
+   * 空账——提交清稿帧已是让位离场帧，归属律先清（reconcileYieldExitStagedImages），
+   * 史目里的字面 `[图片]` 不被剥、原稿的图不挂。
    */
   private consumeStagedImages(text: string): { text: string; images: readonly ImageRefContent[] } {
     const staged = this.stagedImages;
@@ -5484,6 +5588,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const attachCount = Math.min(split.markerCount, staged.length);
     if (attachCount === 0) return { text, images: [] };
     return { text: split.text, images: staged.slice(0, attachCount) };
+  }
+
+  /**
+   * 入史词面变换（historyText 缝宿主侧——56 轮件 1e「重发即真值」× 暂存图归属律，
+   * Wave 1 整分支冷读闸第二轮）：暂存在场且编辑器**不在**历史浏览态 / 回搜态 →
+   * 剥 `[图片]` 占位行后净稿入史；暂存空恒等（手敲 `[图片]` 词面零误伤）；
+   * 浏览 / 回搜态恒等——此时入史的是史目稿，原稿的暂存图不得去剥史目里的字面
+   * `[图片]`（ctrl+c 清稿入史走 clearDraftToHistory：入史先于清稿，离场帧尚未
+   * 发生、暂存仍在账上；不设本判即把史目改写成净稿再多录一条）。读前先过让位
+   * 离场对账：回搜采编（Enter）只清回搜账、不发 change 帧——采编后紧接 ctrl+c
+   * 时账面仍挂着原稿的图，不结清即把采编稿剥成净稿（清偿自检探针实红）。
+   */
+  private netHistoryText(text: string): string {
+    if (this.stagedImages.length === 0) return text;
+    this.reconcileYieldExitStagedImages(); // 读前对账（幂等）——采编离场未归稿即清账
+    if (this.stagedImages.length === 0) return text;
+    if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) return text;
+    return splitImageMarkerLines(text).text;
   }
 
   /**
@@ -5709,13 +5831,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return true;
   }
 
-  /** 编辑器内容变更：补全层重发查询（尾沿防抖——R6 批 10j）+ 固定区脏位 */
+  /**
+   * 编辑器内容变更（每帧单源锚——model.notify 契约）：暂存图三路对账 + 补全层
+   * 重发查询（尾沿防抖——R6 批 10j）+ 固定区脏位。对账序定形：
+   * ① 暂存图归属律（reconcileYieldExitStagedImages——让位态离场帧先清账；
+   *    Wave 1 整分支冷读闸第二轮）；② 占位行差分滚帧（reconcileStagedImageMarkers
+   *    ——前帧全文须先取，滚帧会覆写）；③ 清稿暂存图单槽（reconcileClearedDraftImages
+   *    ——要前/现两帧判「清空帧 / 撤销帧」）。① 在前——离场清账先结，②③ 见空账
+   * 即零动作，三路不互相回填。
+   */
   private handleEditorChange(): void {
-    // 占位行对账滚帧（57 轮件③修B）——先于其余对账（纯暂存账面，无呈现序约束）；
-    // 前帧全文先取（滚帧会覆写——清稿暂存图单槽对账要前/现两帧判「清空帧 / 撤销帧」）
-    const prevText = this.imageMarkerFrameText;
-    this.reconcileStagedImageMarkers();
-    this.reconcileClearedDraftImages(prevText);
+    this.reconcileYieldExitStagedImages(); // ① 暂存图归属律（让位态离场对账）
+    const prevText = this.imageMarkerFrameText; // 前帧全文先取（② 滚帧会覆写——③ 要用）
+    this.reconcileStagedImageMarkers(); // ② 占位行差分滚帧（57 轮件③修B）
+    this.reconcileClearedDraftImages(prevText); // ③ 清稿暂存图单槽
     // 补全门（挖掘 31 轮 [3]）：回搜态的 change 是预览/还原翻转（applySearchPreview
     // 换稿、cancel 还原草稿）非用户编辑——不重发补全（弹层已随开搜撤，锚也失效）
     if (this.inputAsk === null && !this.editor.isSearchingHistory()) this.autocompleteCompleter.request();
