@@ -90,17 +90,26 @@ describe('createSdkClient 方法面', () => {
     expect(fake.requests[1]).toEqual({ verb: 'prompt', messageId: 'm-plain', content: '纯文本' });
   });
 
-  it('prompt：messageId 缺省计数器形 sdk-N 每客户端独立自增', async () => {
+  it('prompt：messageId 缺省随机唯一键 sdk-<randomUUID>——同实例与跨实例都不复用（修前每实例计数器形 sdk-N：新实例续接旧会话必撞旧实例同号键）', async () => {
     const fake = fakeTransport();
     fake.setResponder(() => ackFrame);
     const client = createSdkClient(fake.transport);
     await client.prompt({ content: '一' });
     await client.prompt({ content: '二' });
-    expect(fake.requests[0]).toMatchObject({ verb: 'prompt', messageId: 'sdk-1' });
-    expect(fake.requests[1]).toMatchObject({ verb: 'prompt', messageId: 'sdk-2' });
+    const uuidForm = /^sdk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const keyOf = (request: unknown): string => (request as { messageId: string }).messageId;
+    expect(keyOf(fake.requests[0])).toMatch(uuidForm);
+    expect(keyOf(fake.requests[1])).toMatch(uuidForm);
+    expect(keyOf(fake.requests[1])).not.toBe(keyOf(fake.requests[0]));
     // 续接形：显式 sessionId 透传
     await client.prompt({ sessionId: 's-9', content: '三' });
-    expect(fake.requests[2]).toMatchObject({ sessionId: 's-9', messageId: 'sdk-3' });
+    expect(fake.requests[2]).toMatchObject({ sessionId: 's-9' });
+    // 新实例（如进程重启后）续接同一会话——键不与旧实例相撞
+    const client2 = createSdkClient(fake.transport);
+    await client2.prompt({ sessionId: 's-9', content: '续接首问' });
+    expect(keyOf(fake.requests[3])).toMatch(uuidForm);
+    const keys = fake.requests.map(keyOf);
+    expect(new Set(keys).size).toBe(4);
   });
 
   it('错误帧 → 投形 SdkError（code/message/sessionId/name）', async () => {

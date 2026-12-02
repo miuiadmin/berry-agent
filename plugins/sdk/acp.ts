@@ -47,6 +47,7 @@
  * 面自身 bug -32603（注册码携 data.code）。data.code 是 berry 注册码的机器判定
  * 位（客户端勿解析 message）；通知形（无 id）各档均不应答、一律留诊断日志。
  */
+import { randomUUID } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
 import { isAbsolute } from 'node:path';
 
@@ -111,16 +112,24 @@ function toolKindOf(name: string): string {
   return 'other';
 }
 
-/** 工具结果 → ACP 内容块族（text 拼接 + 帽截断；image 块直传 image content） */
-function toolResultContentOf(result: { content?: readonly unknown[]; isError?: boolean }): unknown[] {
+/**
+ * 工具结果 → ACP 内容块族（text 拼接 + 帽截断；image 块直传 image content）。
+ * content 两形：数组形（工具真结果）；字符串形（崩溃恢复为孤儿调用合成的占位
+ * 结果——session/recover 写 `${outcome}: …` + error）按单文本块投影。
+ */
+function toolResultContentOf(result: { content?: unknown; isError?: boolean }): unknown[] {
   const blocks: unknown[] = [];
   const textParts: string[] = [];
   if (result.isError === true) textParts.push('[工具报错]');
-  for (const block of result.content ?? []) {
-    const b = block as { type?: string; text?: string; data?: string; mimeType?: string };
-    if (b?.type === 'text' && typeof b.text === 'string') textParts.push(b.text);
-    else if (b?.type === 'image' && typeof b.data === 'string')
-      blocks.push({ type: 'image', data: b.data, mimeType: b.mimeType ?? 'application/octet-stream' });
+  if (typeof result.content === 'string') {
+    if (result.content !== '') textParts.push(result.content);
+  } else if (Array.isArray(result.content)) {
+    for (const block of result.content) {
+      const b = block as { type?: string; text?: string; data?: string; mimeType?: string };
+      if (b?.type === 'text' && typeof b.text === 'string') textParts.push(b.text);
+      else if (b?.type === 'image' && typeof b.data === 'string')
+        blocks.push({ type: 'image', data: b.data, mimeType: b.mimeType ?? 'application/octet-stream' });
+    }
   }
   const text = textParts.join('\n');
   if (text !== '') {
@@ -128,6 +137,23 @@ function toolResultContentOf(result: { content?: readonly unknown[]; isError?: b
     blocks.unshift({ type: 'text', text: capped });
   }
   return blocks.map((content) => ({ type: 'content', content }));
+}
+
+/**
+ * durable `tool/call.arguments` → ACP rawInput（官方 rawInput 为对象）。真写者存
+ * JSON 串（conversation wiring）；解析失败（如被预算刀截断）回落空对象。
+ */
+function rawInputOf(argumentsValue: unknown): Record<string, unknown> {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (isRecord(argumentsValue)) return argumentsValue;
+  if (typeof argumentsValue !== 'string') return {};
+  try {
+    const parsed: unknown = JSON.parse(argumentsValue);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 /** ask 帧型窄化速记 */
@@ -270,9 +296,14 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   // —— 连接级状态（行解码环与直播路由共用的单连接状态机位）——
   let closed = false; // 收口幂等位（dispose/EOF/error 三路单次）
   let initialized = false; // initialize 先行律执法位
-  let liveMsgCounter = 0; // 直播助手消息 id 游标（message_start 锚定新消息）
-  let assistantMessageId: string | undefined; // 当前助手消息 id（chunk 续用锚）
-  let serverRequestId = 0; // 服务端→客户端请求 id 游标（request_permission）
+  let liveMsgCounter = 0; // 直播助手消息 id 游标（连接级单调累加——messageId 须逐消息唯一，不随消息归零）
+  /**
+   * 各会话当前的助手消息锚（按会话分账——03 §10.6 2026-12-02「ACP 续接与直播
+   * 数据面码面勘正批」丁：一连接多会话并发流交错时回复不被裂成两个 messageId、
+   * 不与另一会话的 id 串用）。助手 message_end / agent_end 清锚不清游标。
+   */
+  const assistantAnchor = new Map<string, string>();
+  let serverRequestId = 0; // 服务端→客户端请求 id 游标（request_permission——JSON-RPC 请求 id 按连接计域）
   /** roundtrip 应答捕获位（受理事务内收 ack/error/entries/sessions/hello 应答帧；直播帧旁路） */
   let capturingAnswer: { take: (frame: SdkWireFrame) => boolean } | undefined;
   /** pending session/prompt（acp 请求 id 按会话聚桶——agent_end 全桶齐应答；同会话并发 prompt 共桶共终态） */
@@ -337,23 +368,38 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     writeMessage({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
   };
 
+  /** 该会话当前的助手消息锚；无锚即铸新锚并回写（后续块续用同一 messageId） */
+  const anchorOf = (sessionId: string): string => {
+    const current = assistantAnchor.get(sessionId);
+    if (current !== undefined) return current;
+    const minted = `msg-live-${++liveMsgCounter}`;
+    assistantAnchor.set(sessionId, minted);
+    return minted;
+  };
+
   /**
    * AgentEvent → session/update 序列（映射单源薄层——直播腿专用；重放腿走
    * durable entries 投影 {@link replayUpdatesOf}）。返回 runEnd 位 = 终态
    * 信号（agent_end——pending prompt 收口判据）。
+   *
+   * 助手 message_update 到此已是增量形（通道核剥快照转 delta——05 §3.5 第三腿；
+   * 本面投影零改动即输出增量 chunk）。
    */
   const updatesOfEvent = (
+    sessionId: string,
     event: AgentEvent,
   ): { updates: unknown[]; runEnd?: { status: string; errorMessage?: string } } => {
     const updates: unknown[] = [];
     switch (event.type) {
       case 'message_start':
         // 助手消息锚定新 messageId（user 消息客户端自有——live 不回声）
-        if (event.role === 'assistant') assistantMessageId = `msg-live-${++liveMsgCounter}`;
+        if (event.role === 'assistant') assistantAnchor.set(sessionId, `msg-live-${++liveMsgCounter}`);
         return { updates };
       case 'message_update': {
         if (event.role !== 'assistant') return { updates };
-        const messageId = assistantMessageId ?? `msg-live-${++liveMsgCounter}`;
+        // 缺 message_start 而直达 message_update（订阅挂接晚于 message_start——如
+        // session/load 重放毕时会话正在流式回复）：铸新锚并回写，后续块续用同一 id
+        const messageId = anchorOf(sessionId);
         const blocks = (event.partial.content ?? []) as readonly { type?: string; text?: string; thinking?: string }[];
         for (const block of blocks) {
           if (block.type === 'text' && block.text !== '')
@@ -372,7 +418,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return { updates };
       }
       case 'message_end':
-        assistantMessageId = undefined;
+        // 清锚限助手（user / toolResult 的 end 不动助手锚）；游标不清——逐消息唯一
+        if ((event.message as { role?: unknown }).role === 'assistant') assistantAnchor.delete(sessionId);
         return { updates };
       case 'tool_execution_start':
         updates.push({
@@ -410,6 +457,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       case 'agent_end':
         // 终态三形映射：completed→end_turn / aborted→cancelled / failed→错误应答
+        assistantAnchor.delete(sessionId); // 兜底清锚（异常路径漏 message_end 时锚不滞留）
         return { updates, runEnd: { status: event.status, errorMessage: event.errorMessage } };
       default:
         // turn 族/retry 窗/context_usage 等无 ACP live 投影（节奏与用量位
@@ -478,7 +526,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         if (capturingAnswer?.take(frame) === true) return true;
         switch (frame.kind) {
           case 'event': {
-            const { updates, runEnd } = updatesOfEvent(frame.event);
+            if (frame.sessionId === undefined) return true; // 类型上恒携——防御位
+            const { updates, runEnd } = updatesOfEvent(frame.sessionId, frame.event);
             for (const update of updates) writeUpdate(frame.sessionId, update);
             if (runEnd !== undefined) settlePrompts(frame.sessionId, runEnd);
             return true;
@@ -755,29 +804,36 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       return updates;
     }
+    // 工具两族读持久层真写者形（conversation/wiring：tool/call 写 toolCallId / name /
+    // arguments〔JSON 串〕/ owner；tool/result 写 toolCallId / content + error + meta——
+    // 03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」丙：修前读 callId / result
+    // 两个不存在的字段名，工具族整段不重放）
     if (entry.type === 'tool/call') {
-      const data = entry.data as { callId?: string; name?: string; arguments?: unknown };
-      if (typeof data.callId === 'string' && typeof data.name === 'string') {
+      const data = entry.data as { toolCallId?: unknown; name?: unknown; arguments?: unknown };
+      if (typeof data.toolCallId === 'string' && typeof data.name === 'string') {
         updates.push({
           sessionUpdate: 'tool_call',
-          toolCallId: data.callId,
+          toolCallId: data.toolCallId,
           title: data.name,
           name: data.name,
           kind: toolKindOf(data.name),
           status: 'pending',
-          rawInput: data.arguments,
+          rawInput: rawInputOf(data.arguments),
         });
       }
       return updates;
     }
     if (entry.type === 'tool/result') {
-      const data = entry.data as { callId?: string; result?: { content?: readonly unknown[]; isError?: boolean } };
-      if (typeof data.callId === 'string' && data.result !== undefined) {
+      const data = entry.data as { toolCallId?: unknown; content?: unknown; error?: unknown };
+      if (typeof data.toolCallId === 'string' && data.content !== undefined) {
         updates.push({
           sessionUpdate: 'tool_call_update',
-          toolCallId: data.callId,
-          status: data.result.isError === true ? 'failed' : 'completed',
-          content: toolResultContentOf(data.result),
+          toolCallId: data.toolCallId,
+          status: data.error === true ? 'failed' : 'completed',
+          content: toolResultContentOf({
+            content: data.content,
+            isError: data.error === true,
+          }),
         });
       }
       return updates;
@@ -882,10 +938,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, parsed.reason);
           return;
         }
-        serverRequestId += 1;
+        // 缺省幂等键每问唯一（03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正
+        // 批」甲）：ACP 的 prompt 不携客户端消息 id——修前按连接计数铸 acp-N，而 durable
+        // 查重是会话级跨进程，新 face（换进程 load / resume、多连接复用的第二条连接）
+        // 续接后的首问必撞旧 face 的同号键
         const frame = roundTrip({
           verb: 'prompt',
-          messageId: `acp-${serverRequestId}`,
+          messageId: `acp-${randomUUID()}`,
           content: parsed.text,
           ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
           sessionId,
@@ -902,8 +961,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectInternal(id, hasId, `意外回复帧形 ${String(frame.kind)}`);
           return;
         }
-        // ack 到手：挂 pending 晚应答（agent_end 终态到达才 stopReason 收口）；
-        // duplicate 幂等重收执同蒙（原次提交的终态统一收口本桶）
+        if (frame.duplicate) {
+          // 键每问唯一下 duplicate 回执只能是内部不变式破——不入晚应答桶（修前入桶
+          // 无应答，被该会话随后任一 run 的 agent_end 伪收口），即答
+          rejectInternal(id, hasId, '幂等重收执但本 face 的 prompt 键每问唯一（内部不变式破）');
+          return;
+        }
+        // ack 到手：挂 pending 晚应答（agent_end 终态到达才 stopReason 收口）
         if (hasId) {
           const bucket = pendingPrompts.get(sessionId) ?? [];
           bucket.push(id);

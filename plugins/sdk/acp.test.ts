@@ -107,6 +107,12 @@ interface RigOpts {
    * 'throw' = highWaterOf 抛（协议核在 hello 帧之前抛、被面收容为错误帧）
    */
   readonly breakLiveSubscribe?: 'cursor' | 'throw';
+  /**
+   * durable 查重强制命中位：对任何 messageId 都回该会话首条消息的内容键——协议核随即
+   * 判 duplicate 并回 duplicate 回执（键每问唯一的生产码面到不了这一档；锁的是「面收
+   * duplicate 回执即答、不入晚应答桶」这条防御位）
+   */
+  readonly duplicateFromDurable?: boolean;
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -163,12 +169,13 @@ function rig(opts: RigOpts = {}) {
       return { sessionId: sid, routedChannel: 'followUp' };
     },
     lookupDedupeKey: (sessionId, messageId) => {
-      for (const event of sessions.get(sessionId) ?? []) {
-        if (event.type !== 'user/message') continue;
-        const data = event.data as { dedupeKey?: string; content?: unknown };
-        if (data.dedupeKey === messageId) return typeof data.content === 'string' ? data.content : '';
-      }
-      return undefined;
+      const stored = (sessions.get(sessionId) ?? []).filter((e) => e.type === 'user/message');
+      const hit = opts.duplicateFromDurable
+        ? stored[0]
+        : stored.find((e) => (e.data as { dedupeKey?: string }).dedupeKey === messageId);
+      if (hit === undefined) return undefined;
+      const data = hit.data as { dedupeKey?: string; content?: unknown };
+      return typeof data.content === 'string' ? data.content : '';
     },
     interruptSession: (sessionId) => interrupted.push(sessionId),
     queryEntries: (sessionId, since) => {
@@ -527,6 +534,120 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     const userEntry = r.sessions.get(r.sessionId)?.find((e) => e.type === 'user/message');
     expect(userEntry).toBeDefined();
   });
+
+  // —— 03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」甲 / 乙 / 丁 ——
+  it('缺省幂等键每问唯一：acp-<randomUUID>、两问不同（修前按连接计数 acp-N——换 face 续接必撞旧 face 同号键）', async () => {
+    const r = await bootSession();
+    const first = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '一' }] });
+    await r.tick();
+    const second = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '二' }] });
+    await r.tick();
+    const keys = r.sessions
+      .get(r.sessionId)!
+      .filter((e) => e.type === 'user/message')
+      .map((e) => (e.data as { dedupeKey: string }).dedupeKey);
+    expect(keys).toHaveLength(2);
+    for (const key of keys) expect(key).toMatch(/^acp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(new Set(keys).size).toBe(2);
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' }); // 同会话并发 prompt 共桶共终态
+    expect((await first).result).toEqual({ stopReason: 'end_turn' });
+    expect((await second).result).toEqual({ stopReason: 'end_turn' });
+  });
+
+  it('duplicate 回执即答 -32603 不带 data、不入晚应答桶（修前入桶无应答，被随后 run 的 agent_end 伪收口）', async () => {
+    const r = await bootSession({ duplicateFromDurable: true });
+    const first = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '同文' }] });
+    await r.tick();
+    const dup = await r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '同文' }] }); // 须立即应答
+    expect(dup.error?.code).toBe(-32603);
+    expect(dup.error?.data).toBeUndefined();
+    expect(dup.result).toBeUndefined(); // 不是伪成功的 end_turn
+    // 第一条仍在晚应答桶——agent_end 只收口它；重复那条未落账
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await first).result).toEqual({ stopReason: 'end_turn' });
+    expect(r.sessions.get(r.sessionId)!.filter((e) => e.type === 'user/message')).toHaveLength(1);
+  });
+
+  it('流式 chunk 为增量：渐增快照注入 → agent_message_chunk / agent_thought_chunk 拼接等于终文（修前每条 chunk 是整段累计快照）', async () => {
+    const r = await bootSession();
+    const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'q' }] });
+    await r.tick();
+    const snap = (thinking: string, text: string): AgentEvent =>
+      ({
+        type: 'message_update',
+        role: 'assistant',
+        partial: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking },
+            { type: 'text', text },
+          ],
+        },
+      }) as unknown as AgentEvent;
+    r.emit(r.sessionId, { type: 'message_start', role: 'assistant' });
+    r.emit(r.sessionId, snap('想', 'Hel'));
+    r.emit(r.sessionId, snap('想一想', 'Hello wor'));
+    r.emit(r.sessionId, snap('想一想', 'Hello world')); // thinking 无新增——不发空 chunk
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    await p;
+    const updates = r.messages
+      .filter((m) => m.method === 'session/update')
+      .map((m) => m.params!.update as { sessionUpdate: string; messageId: string; content: { text: string } });
+    // 修前形：每条 chunk 是整段累计快照——拼接成「想想一想 HelHello worHello world」
+    expect(updates.map((u) => [u.sessionUpdate, u.content.text])).toEqual([
+      ['agent_thought_chunk', '想'],
+      ['agent_message_chunk', 'Hel'],
+      ['agent_thought_chunk', '一想'],
+      ['agent_message_chunk', 'lo wor'],
+      ['agent_message_chunk', 'ld'],
+    ]);
+    expect(
+      updates
+        .filter((u) => u.sessionUpdate === 'agent_message_chunk')
+        .map((u) => u.content.text)
+        .join(''),
+    ).toBe('Hello world');
+    expect(new Set(updates.map((u) => u.messageId)).size).toBe(1); // 同一条消息的块续用同一 messageId
+  });
+
+  it('直播助手消息锚按会话分账：一连接两会同流交错不裂不串；缺 message_start 时后续块同锚；助手收口后新消息新号、user 收口不清锚', async () => {
+    const r = await bootSession();
+    const other = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    const a = r.sessionId;
+    const b = other.sessionId;
+    const pa = r.ask('session/prompt', { sessionId: a, prompt: [{ type: 'text', text: 'a' }] });
+    const pb = r.ask('session/prompt', { sessionId: b, prompt: [{ type: 'text', text: 'b' }] });
+    await r.tick();
+    const text = (t: string): AgentEvent =>
+      ({
+        type: 'message_update',
+        role: 'assistant',
+        partial: { role: 'assistant', content: [{ type: 'text', text: t }] },
+      }) as unknown as AgentEvent;
+    const end = (role: string): AgentEvent =>
+      ({ type: 'message_end', message: { role, content: [], timestamp: 1 } }) as unknown as AgentEvent;
+    r.emit(a, { type: 'message_start', role: 'assistant' });
+    r.emit(a, text('a1'));
+    r.emit(b, text('b1')); // B 缺 message_start（订阅晚于起流）
+    r.emit(a, text('a1a2'));
+    r.emit(b, text('b1b2'));
+    r.emit(a, end('assistant'));
+    r.emit(a, text('a3')); // 新消息——messageId 须是新号（游标不归零）
+    r.emit(b, end('user')); // user 消息的 end 不清助手锚
+    r.emit(b, text('b1b2b3'));
+    r.emit(a, { type: 'agent_end', status: 'completed' });
+    r.emit(b, { type: 'agent_end', status: 'completed' });
+    await Promise.all([pa, pb]);
+    const idsOf = (sid: string): string[] =>
+      r.messages
+        .filter((m) => m.method === 'session/update' && m.params?.sessionId === sid)
+        .map((m) => (m.params!.update as { messageId: string }).messageId);
+    expect(idsOf(a)).toHaveLength(3);
+    expect(idsOf(a)[0]).toBe(idsOf(a)[1]); // 同一条消息两块同锚
+    expect(idsOf(a)[2]).not.toBe(idsOf(a)[0]); // 收口后的新消息新号
+    expect(new Set(idsOf(b)).size).toBe(1); // 缺 start 铸一次并回写；user end 不清
+    expect(idsOf(b)[0]).not.toBe(idsOf(a)[0]); // 两会话不串
+  });
 });
 
 describe('ACP 面：session/cancel（B-2 cancelled 收口律）', () => {
@@ -549,7 +670,10 @@ describe('ACP 面：session/load（全量重放 + 订阅挂接；B-13 定谳：l
     await r.ask('initialize', { protocolVersion: 1 });
     const created = await r.ask('session/new', { cwd: '/tmp/ws' });
     const sessionId = (created.result as { sessionId: string }).sessionId;
-    // 假桥宇宙预落 durable 四族
+    // 假桥宇宙预落 durable 四族——工具两族用持久层真写者形（conversation/wiring：
+    // tool/call 写 toolCallId / name / arguments〔JSON 串〕/ owner；tool/result 写
+    // toolCallId / content + error + meta。修前面级夹具手写 callId / result 假形，
+    // 读侧同错故全绿而真库重放丢整个工具族——03 §10.6 2026-12-02 码面勘正批丙）
     const log = r.sessions.get(sessionId)!;
     log.push({ type: 'user/message', seq: 0, time: 1, data: { content: '问个问题' } });
     log.push({
@@ -563,12 +687,17 @@ describe('ACP 面：session/load（全量重放 + 订阅挂接；B-13 定谳：l
         ],
       },
     });
-    log.push({ type: 'tool/call', seq: 2, time: 3, data: { callId: 'c-1', name: 'search', arguments: { q: 'x' } } });
+    log.push({
+      type: 'tool/call',
+      seq: 2,
+      time: 3,
+      data: { toolCallId: 'c-1', name: 'search', arguments: '{"q":"x"}', owner: 'core:tools' },
+    });
     log.push({
       type: 'tool/result',
       seq: 3,
       time: 4,
-      data: { callId: 'c-1', result: { content: [{ type: 'text', text: '命中 3 条' }] } },
+      data: { toolCallId: 'c-1', content: [{ type: 'text', text: '命中 3 条' }], meta: { lines: 3 } },
     });
 
     const before = r.messages.filter((m) => m.method === 'session/update').length;
@@ -587,8 +716,86 @@ describe('ACP 面：session/load（全量重放 + 订阅挂接；B-13 定谳：l
       'tool_call_update',
     ]);
     expect((updates[0] as unknown as { content: { text: string } }).content.text).toBe('问个问题');
+    // 工具族投影：rawInput = JSON 串解析后的对象；结果 content 照投影
+    expect(updates[3]).toMatchObject({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'c-1',
+      title: 'search',
+      name: 'search',
+      status: 'pending',
+      rawInput: { q: 'x' },
+    });
+    expect(updates[4]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: '命中 3 条' } }],
+    });
     // 重放毕挂直播订阅（hello after=尾 seq——后续 prompt 事件直达）
     expect(r.face.core.isSubscribed(sessionId)).toBe(true);
+  });
+
+  it('重放工具族真写者形的边界：坏 JSON 入参回落空对象 / 字符串形 content + error（崩溃恢复占位）/ 空结果 / 并行双调用', async () => {
+    const r = rig();
+    await r.ask('initialize', { protocolVersion: 1 });
+    const created = await r.ask('session/new', { cwd: '/tmp/ws' });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    const log = r.sessions.get(sessionId)!;
+    let seq = 0;
+    const put = (type: string, data: unknown): void => {
+      log.push({ type, seq: seq++, time: seq, data } as (typeof log)[number]);
+    };
+    // c-1：入参被预算刀截断（坏 JSON）；结果 = 崩溃恢复为孤儿调用合成的字符串形占位（session/recover）
+    put('tool/call', { toolCallId: 'c-1', name: 'read', arguments: '{"path":"/very/long/tru' });
+    put('tool/result', {
+      toolCallId: 'c-1',
+      content: 'TOOL_NOT_STARTED: session recovered before completion',
+      error: true,
+    });
+    // c-2 / c-3：并行双调用——空结果与带 meta 的结果
+    put('tool/call', { toolCallId: 'c-2', name: 'read', arguments: '{"path":"a"}' });
+    put('tool/call', { toolCallId: 'c-3', name: 'read', arguments: '{"path":"b"}' });
+    put('tool/result', { toolCallId: 'c-2', content: [] });
+    put('tool/result', { toolCallId: 'c-3', content: [{ type: 'text', text: 'ok' }], meta: { bytes: 1 } });
+
+    const before = r.messages.filter((m) => m.method === 'session/update').length;
+    await r.ask('session/load', { sessionId, cwd: '/tmp/ws', mcpServers: [] });
+    const updates = r.messages
+      .filter((m) => m.method === 'session/update')
+      .slice(before)
+      .map((m) => m.params!.update as { sessionUpdate: string; [k: string]: unknown });
+    expect(updates.map((u) => [u.sessionUpdate, u.toolCallId])).toEqual([
+      ['tool_call', 'c-1'],
+      ['tool_call_update', 'c-1'],
+      ['tool_call', 'c-2'],
+      ['tool_call', 'c-3'],
+      ['tool_call_update', 'c-2'],
+      ['tool_call_update', 'c-3'],
+    ]);
+    expect(updates[0]).toMatchObject({ rawInput: {} }); // 坏 JSON 回落空对象
+    expect(updates[1]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-1',
+      status: 'failed',
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: '[工具报错]\nTOOL_NOT_STARTED: session recovered before completion' },
+        },
+      ],
+    });
+    expect(updates[4]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-2',
+      status: 'completed',
+      content: [],
+    });
+    expect(updates[5]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-3',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    });
   });
 
   it('mcpServers 非空同拒；未知会话业务错', async () => {

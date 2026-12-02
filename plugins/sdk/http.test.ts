@@ -17,6 +17,7 @@
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -204,6 +205,72 @@ function rawRequest(
   });
 }
 
+/**
+ * 裸 socket SSE 读腿（背压测试位——读侧可暂停再恢复；fetch 形的读节奏不可控）。
+ * 建流即暂停读：服务端写缓冲随之积压，`res.write` 返 false 进入背压态。
+ */
+function openRawSse(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): {
+  frames: () => SdkWireFrame[];
+  resume: () => void;
+  /** 轮询至谓词命中的帧出现（超时 false） */
+  until: (predicate: (frame: SdkWireFrame) => boolean, timeoutMs?: number) => Promise<boolean>;
+  close: () => void;
+} {
+  const socket = connect({ host: '127.0.0.1', port });
+  const frames: SdkWireFrame[] = [];
+  let buffer = '';
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk: string) => {
+    buffer += chunk;
+    for (;;) {
+      const idx = buffer.indexOf('\n\n');
+      if (idx === -1) break;
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+      if (dataLine !== undefined) frames.push(JSON.parse(dataLine.slice(6)) as SdkWireFrame);
+    }
+  });
+  socket.pause();
+  socket.write(
+    `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${Object.entries(headers)
+      .map(([key, value]) => `${key}: ${value}\r\n`)
+      .join('')}\r\n`,
+  );
+  return {
+    frames: () => frames,
+    resume: () => socket.resume(),
+    until: async (predicate, timeoutMs = 5_000) => {
+      const t0 = Date.now();
+      while (!frames.some(predicate)) {
+        if (Date.now() - t0 > timeoutMs) return false;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return true;
+    },
+    close: () => socket.destroy(),
+  };
+}
+
+/** 助手累计快照 message_update 桩（面级——content 为数组才进投影器） */
+type PushedEvent = Parameters<SdkHttpFaceHandle['core']['pushEvent']>[1];
+const snapshot = (text: string): PushedEvent =>
+  ({
+    type: 'message_update',
+    role: 'assistant',
+    partial: { role: 'assistant', content: [{ type: 'text', text }], timestamp: 1 },
+  }) as unknown as PushedEvent;
+const eventTypeOf = (frame: SdkWireFrame | undefined): string | undefined =>
+  frame?.kind === 'event' ? (frame.event as { type: string }).type : undefined;
+const textOf = (frame: SdkWireFrame | undefined): string | undefined =>
+  frame?.kind === 'event' && frame.event.type === 'message_update'
+    ? ((frame.event as { partial: { content: Array<{ text?: string }> } }).partial.content[0]?.text ?? '')
+    : undefined;
+
 describe('sdk/http 传输面（一核多流）', () => {
   let face: SdkHttpFaceHandle;
   let stub: BridgeStub;
@@ -364,6 +431,176 @@ describe('sdk/http 传输面（一核多流）', () => {
     expect(live?.kind).toBe('event');
     if (live?.kind === 'event') expect(live.event.type).toBe('message_end'); // delta 帧被剥——首达即定稿帧
     sse.abort();
+  });
+
+  // —— 流增量语义（05 §3.5 第三腿；03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」乙：
+  //    本面一核多流——核内投影关闭，扇出位逐流投影）——
+  it('SSE 增量语义：两条渐增快照 → event 帧的 partial 只携增量（拼接等于终文；修前为累计快照）', async () => {
+    stub.setSession('s-1', 'open');
+    const sse = await openSse(info.tcp[0]!.port, '?sessionId=s-1', baseHeaders());
+    await sse.nextOf('replay-end');
+    face.core.pushEvent('s-1', snapshot('Hello wor'));
+    face.core.pushEvent('s-1', snapshot('Hello world'));
+    expect([textOf(await sse.nextOf('event')), textOf(await sse.nextOf('event'))]).toEqual(['Hello wor', 'ld']);
+    sse.abort();
+  });
+
+  it('一核多流：第二条流中途接入，首帧 = 到此为止的全文；两流各自拼接均等于终文（零双重投影）', async () => {
+    stub.setSession('s-1', 'open');
+    const port = info.tcp[0]!.port;
+    const first = await openSse(port, '?sessionId=s-1', baseHeaders());
+    await first.nextOf('replay-end');
+    face.core.pushEvent('s-1', snapshot('Hello wor'));
+    expect(textOf(await first.nextOf('event'))).toBe('Hello wor');
+    const second = await openSse(port, '?sessionId=s-1', baseHeaders());
+    await second.nextOf('replay-end');
+    face.core.pushEvent('s-1', snapshot('Hello world, thi'));
+    face.core.pushEvent('s-1', snapshot('Hello world, this is it'));
+    // 核内若也投影：流 2 首帧只会拿到核内剥过的增量「ld, thi」——前半句永久缺席
+    expect([textOf(await second.nextOf('event')), textOf(await second.nextOf('event'))]).toEqual([
+      'Hello world, thi',
+      's is it',
+    ]);
+    expect([textOf(await first.nextOf('event')), textOf(await first.nextOf('event'))]).toEqual(['ld, thi', 's is it']);
+    first.abort();
+    second.abort();
+  });
+
+  it('同会话双流 noDelta 各自生效；要增量的流先撤后核内订阅态同步回退（剩余流不收增量、心跳照拍）', async () => {
+    stub.setSession('s-1', 'open');
+    const port = info.tcp[0]!.port;
+    const quiet = await openSse(port, '?sessionId=s-1&noDelta=true', baseHeaders());
+    await quiet.nextOf('replay-end');
+    const live = await openSse(port, '?sessionId=s-1&noDelta=false', baseHeaders());
+    await live.nextOf('replay-end');
+    face.core.pushEvent('s-1', snapshot('Hello'));
+    expect(textOf(await live.nextOf('event'))).toBe('Hello');
+    face.core.pushEvent('s-1', {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], timestamp: 1 },
+    } as unknown as PushedEvent);
+    expect(eventTypeOf(await quiet.nextOf('event'))).toBe('message_end'); // quiet 流没收到上面那条增量——下一条即定稿帧
+    live.abort();
+    // 要增量的流撤后，持续推快照：核内订阅态须同步回「只剩不要增量的流」——否则核照推
+    // message_update 一路刷新静默账，quiet 流既收不到增量（本流滤掉）也收不到心跳
+    let heartbeatDuringPushes = false;
+    void quiet.nextOf('heartbeat').then((frame) => {
+      heartbeatDuringPushes = frame !== undefined;
+    });
+    for (let i = 0; i < 15; i++) {
+      face.core.pushEvent('s-1', snapshot(`tick ${i}`));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    // 持续推快照期间（450ms，远超心跳阈 60ms）心跳须照拍
+    expect(heartbeatDuringPushes).toBe(true);
+    face.core.pushEvent('s-1', {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], timestamp: 1 },
+    } as unknown as PushedEvent);
+    expect(eventTypeOf(await quiet.nextOf('event'))).toBe('message_end');
+    quiet.abort();
+  });
+
+  it('背压丢弃在投影之前：读侧暂停期间被丢的 message_update 不推进该流的账，恢复后下一帧补回累积增量', async () => {
+    stub.setSession('s-1', 'open');
+    const raw = openRawSse(info.tcp[0]!.port, '/v1/events?sessionId=s-1', baseHeaders());
+    try {
+      for (let i = 0; i < 200 && !face.core.isSubscribed('s-1'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(face.core.isSubscribed('s-1')).toBe(true);
+      // 读侧暂停：不可丢帧持续写满服务端缓冲 → 流进入背压态
+      const pad = 'x'.repeat(1 << 20);
+      for (let i = 0; i < 16; i++) {
+        face.core.pushEvent('s-1', {
+          type: 'tool_execution_start',
+          toolCallId: `pad-${i}`,
+          name: 'pad',
+          arguments: { pad },
+        } as unknown as PushedEvent);
+      }
+      face.core.pushEvent('s-1', snapshot('Hello wor')); // 背压期可丢帧——被丢，账不推进
+      // 不可丢界标——选不清投影账的事件（agent_start / message_end 会清账，掩盖「丢弃前是否推进了账」）
+      face.core.pushEvent('s-1', { type: 'turn_start' } as unknown as PushedEvent);
+      raw.resume();
+      expect(await raw.until((f) => eventTypeOf(f) === 'turn_start', 15_000)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 300)); // 等服务端 drain 落定
+      face.core.pushEvent('s-1', snapshot('Hello world'));
+      face.core.pushEvent('s-1', snapshot('Hello world!'));
+      const updates = (): string[] =>
+        raw
+          .frames()
+          .filter((f) => eventTypeOf(f) === 'message_update')
+          .map((f) => textOf(f) ?? '');
+      expect(await raw.until(() => updates().length >= 2, 5_000)).toBe(true);
+      // 投影若先于丢弃：「Hello wor」的账已推进，恢复后首帧只剩「ld」
+      expect(updates()).toEqual(['Hello world', '!']);
+    } finally {
+      raw.close(); // 断言失败也不留裸 TCP socket
+    }
+  });
+
+  it('扩展路由的 openSse 流不受扇出投影影响：核直播不外泄到它，路由自写的 message_update 快照原样到达', async () => {
+    // 逐流投影只作用于 /v1/events 的订阅流账；扩展路由流（webui events 等）自管载荷。
+    // 核须对 s-1 有真实订阅——否则 core.pushEvent 在核内早退，根本走不到扇出位（假锁形）
+    stub.setSession('s-1', 'open');
+    let routeStream: { write(data: unknown): void } | undefined;
+    const detach = face.register({
+      method: 'GET',
+      path: '/api/pipe',
+      auth: { mode: 'open', purpose: 'static-shell' },
+      handler: (_req, res, ctx) => {
+        routeStream = ctx.openSse(res);
+      },
+    });
+    const events = await openSse(info.tcp[0]!.port, '?sessionId=s-1', baseHeaders()); // 核的真实订阅流
+    await events.nextOf('replay-end');
+    const controller = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${info.tcp[0]!.port}/api/pipe`, { signal: controller.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    const routeFrames: SdkWireFrame[] = [];
+    let buffer = '';
+    const pump = (async (): Promise<void> => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (;;) {
+          const idx = buffer.indexOf('\n\n');
+          if (idx === -1) break;
+          const block = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+          if (dataLine !== undefined) routeFrames.push(JSON.parse(dataLine.slice(6)) as SdkWireFrame);
+        }
+      }
+    })();
+    try {
+      for (let i = 0; i < 200 && routeStream === undefined; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      // 核直播：订阅流收到增量，扩展路由流零收到（扇出位若把核帧外泄给全部 openStreams 即红）
+      face.core.pushEvent('s-1', snapshot('Hello wor'));
+      expect(textOf(await events.nextOf('event'))).toBe('Hello wor');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(routeFrames).toEqual([]);
+      // 路由自写：同形的 message_update 快照原样到达——不被剥成增量
+      const frameOf = (text: string): SdkWireFrame =>
+        ({ kind: 'event', sessionId: 's-1', seq: 0, event: snapshot(text) }) as unknown as SdkWireFrame;
+      routeStream!.write(frameOf('Hello world, thi'));
+      routeStream!.write(frameOf('Hello world, this is it'));
+      for (let i = 0; i < 200 && routeFrames.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(routeFrames.map(textOf)).toEqual(['Hello world, thi', 'Hello world, this is it']);
+    } finally {
+      controller.abort();
+      await pump.catch(() => {});
+      events.abort();
+      detach();
+    }
   });
 
   it('SSE sessionId 缺席 → 400（诚实拒——流未开）', async () => {

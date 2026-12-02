@@ -11,9 +11,10 @@
  * 注入面全桩（mock 只停在注入位——组合根纪律）；时钟假钟注入确定性。
  */
 import { describe, expect, it } from 'vitest';
-import type { RetryProbe } from '../../contracts/index.js';
+import type { AgentEvent, RetryProbe } from '../../contracts/index.js';
 import type { SdkCapabilities, SdkDurableEntry, SdkWireFrame } from './protocol.js';
 import {
+  createDeltaProjector,
   SdkWireCore,
   type SdkSessionState,
   type SdkSubmitInput,
@@ -1009,5 +1010,238 @@ describe('hello 能力公告位（B2——03 §10.6）', () => {
     });
     core.handleRequest({ verb: 'hello', protocolVersion: 1 });
     expect((frames[0] as { capabilities?: unknown }).capabilities).toBeUndefined();
+  });
+});
+
+/* ---------------- 流增量投影（05 §3.5 第三腿；03 §10.6 2026-12-02 码面勘正批乙） ---------------- */
+
+/** 助手累计快照 message_update 桩（块序即 content 下标——与活体层同形） */
+function updateOf(...blocks: Array<Record<string, unknown>>): AgentEvent {
+  return {
+    type: 'message_update',
+    role: 'assistant',
+    partial: { role: 'assistant', content: blocks, usage: undefined, stopReason: 'stop', timestamp: 1 },
+  } as unknown as AgentEvent;
+}
+const textBlock = (text: string): Record<string, unknown> => ({ type: 'text', text });
+const thinkBlock = (thinking: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  type: 'thinking',
+  thinking,
+  ...extra,
+});
+/** 取 message_update 各文本块（text 或 thinking——拼接断言面；toolCall 等非文本块不入） */
+function textsOf(event: AgentEvent): string[] {
+  const blocks = (event as { partial: { content: Array<{ type?: string; text?: string; thinking?: string }> } }).partial
+    .content;
+  return blocks.filter((b) => b.type === 'text' || b.type === 'thinking').map((b) => b.text ?? b.thinking ?? '');
+}
+const eventsOf = (frames: SdkWireFrame[]): AgentEvent[] =>
+  frames.filter((f) => f.kind === 'event').map((f) => (f as { event: AgentEvent }).event);
+const messageEnd = (role: string): AgentEvent =>
+  ({ type: 'message_end', message: { role, content: [], timestamp: 1 } }) as unknown as AgentEvent;
+
+describe('流增量投影器（投影器级——剥快照转 delta；产出新对象不原地修改入参）', () => {
+  it('两条渐增快照 → 只外推增量，拼接等于终文', () => {
+    const project = createDeltaProjector();
+    expect(textsOf(project(updateOf(textBlock('Hello wor'))))).toEqual(['Hello wor']);
+    expect(textsOf(project(updateOf(textBlock('Hello world, thi'))))).toEqual(['ld, thi']);
+    expect(textsOf(project(updateOf(textBlock('Hello world, this is it'))))).toEqual(['s is it']);
+  });
+
+  it('重复快照 → 零增量', () => {
+    const project = createDeltaProjector();
+    project(updateOf(textBlock('abc')));
+    expect(textsOf(project(updateOf(textBlock('abc'))))).toEqual(['']);
+  });
+
+  it('非前缀延伸 / 尾裁剪 → 零增量静默、不重发；账移到新快照后延伸照常外推', () => {
+    // openai-responses 腿收尾重赋整块（'Step 1\n\n' → 'Step 1'）：修前形若整块重发即再造重复前缀
+    const project = createDeltaProjector();
+    project(updateOf(textBlock('Step 1\n\nStep 2')));
+    expect(textsOf(project(updateOf(textBlock('Step 1\n\n'))))).toEqual(['']); // 尾裁剪——静默
+    expect(textsOf(project(updateOf(textBlock('Rewritten whole'))))).toEqual(['']); // 中段改写——静默
+    expect(textsOf(project(updateOf(textBlock('Rewritten whole + tail'))))).toEqual([' + tail']); // 账已移到新快照
+  });
+
+  it('同下标换块型 → 视同新块全量外推（不因前缀比对被误吞）', () => {
+    const project = createDeltaProjector();
+    project(updateOf(thinkBlock('abc')));
+    expect(textsOf(project(updateOf(textBlock('xyz'))))).toEqual(['xyz']);
+  });
+
+  it('跨消息清账：助手 message_start / message_end 与 agent 边界清；user / toolResult 的消息边界不清', () => {
+    const project = createDeltaProjector();
+    project(updateOf(textBlock('first')));
+    project({ type: 'message_start', role: 'assistant' } as AgentEvent);
+    expect(textsOf(project(updateOf(textBlock('second'))))).toEqual(['second']); // 新消息首块全量
+
+    project(messageEnd('toolResult'));
+    expect(textsOf(project(updateOf(textBlock('second!'))))).toEqual(['!']); // 非助手 end 不清账
+    project(messageEnd('assistant'));
+    expect(textsOf(project(updateOf(textBlock('third'))))).toEqual(['third']); // 助手 end 清账
+
+    project({ type: 'agent_start' } as AgentEvent);
+    expect(textsOf(project(updateOf(textBlock('fourth'))))).toEqual(['fourth']); // run 边界兜底
+    project({ type: 'agent_end', status: 'completed' } as unknown as AgentEvent);
+    expect(textsOf(project(updateOf(textBlock('fifth'))))).toEqual(['fifth']);
+  });
+
+  it('thinking 块增量保留签名位等非文本字段', () => {
+    const project = createDeltaProjector();
+    project(updateOf(thinkBlock('Let me', { thinkingSignature: 'sig-1' })));
+    const out = project(updateOf(thinkBlock('Let me think', { thinkingSignature: 'sig-2' })));
+    const block = (out as { partial: { content: Array<Record<string, unknown>> } }).partial.content[0]!;
+    expect(block).toMatchObject({ type: 'thinking', thinking: ' think', thinkingSignature: 'sig-2' }); // 其余字段随新快照
+  });
+
+  it('多块逐块记账；toolCall 等非文本块原样（同一引用）', () => {
+    const project = createDeltaProjector();
+    const call = { type: 'toolCall', id: 'c1', name: 'read', arguments: {} };
+    project(updateOf(thinkBlock('t1'), textBlock('a1'), call));
+    const out = project(updateOf(thinkBlock('t1t2'), textBlock('a1a2'), call));
+    expect(textsOf(out)).toEqual(['t2', 'a2']);
+    expect((out as { partial: { content: unknown[] } }).partial.content[2]).toBe(call);
+  });
+
+  it('非数组 content / 非助手 message_update / 其它事件原样透传（同一引用）', () => {
+    const project = createDeltaProjector();
+    const legacy = {
+      type: 'message_update',
+      role: 'test/partial',
+      partial: { role: 'test/partial', content: '' },
+    } as AgentEvent;
+    expect(project(legacy)).toBe(legacy);
+    const userUpdate = {
+      type: 'message_update',
+      role: 'user',
+      partial: { role: 'user', content: 'x' },
+    } as unknown as AgentEvent;
+    expect(project(userUpdate)).toBe(userUpdate);
+    const other = { type: 'tool_execution_start', toolCallId: 'c', name: 'n', arguments: {} } as unknown as AgentEvent;
+    expect(project(other)).toBe(other);
+  });
+
+  it('可变入参零原地修改：同一 partial 对象被累加器复用，每帧产出自己的新对象——首帧不交出原引用', () => {
+    const project = createDeltaProjector();
+    const block = textBlock('Hello');
+    const partial = { role: 'assistant', content: [block], timestamp: 1 };
+    const event = { type: 'message_update', role: 'assistant', partial } as unknown as AgentEvent;
+    const first = project(event);
+    expect(textsOf(first)).toEqual(['Hello']);
+    expect(first).not.toBe(event); // 首帧全量也须是新对象——原引用会在背压入队期被累加器连带改写
+    block.text = 'Hello world'; // 累加器原地扩写（pi-ai 形）
+    expect(textsOf(first)).toEqual(['Hello']); // 已外推的首帧不受后续扩写影响
+    const second = project(event);
+    expect(textsOf(second)).toEqual([' world']);
+    expect(second).not.toBe(event);
+    expect(block.text).toBe('Hello world'); // 入参未被投影改写
+    expect(partial.content[0]).toBe(block);
+  });
+});
+
+describe('通道核级增量投影（pushEvent 按会话订阅态投影——迟到入订 / 退订再订 / noDelta 翻转 / 核内开关）', () => {
+  const subscribe = (h: Harness, noDelta?: boolean): void => {
+    h.core.handleRequest({
+      verb: 'hello',
+      protocolVersion: 1,
+      sessionId: 's1',
+      ...(noDelta !== undefined ? { noDelta } : {}),
+    });
+  };
+
+  it('两条渐增快照经核外推即增量（修前原样透传累计快照）', () => {
+    const h = createHarness();
+    seedS1(h);
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello wor')));
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world')));
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['Hello wor'], ['ld']]);
+  });
+
+  it('迟到入订（订阅晚于 message_start 与首帧）首帧 = 到此为止的全文', () => {
+    const h = createHarness();
+    seedS1(h);
+    h.core.pushEvent('s1', { type: 'message_start', role: 'assistant' } as AgentEvent); // 未订阅——丢
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello wor')));
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world')));
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['Hello wor'], ['ld']]);
+  });
+
+  it('退订再订首帧 = 全量（旧订阅账不滞留）', () => {
+    const h = createHarness();
+    seedS1(h);
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello wor')));
+    h.core.unsubscribe('s1');
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world')));
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['Hello wor'], ['Hello world']]);
+  });
+
+  it('noDelta 期间不投影不记账；翻回 delta 后首帧 = 到此为止的全文', () => {
+    const h = createHarness();
+    seedS1(h);
+    subscribe(h, true);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello wor')));
+    expect(eventsOf(h.frames)).toEqual([]);
+    subscribe(h, false); // 并集开闸
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world')));
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world!')));
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['Hello world'], ['!']]);
+  });
+
+  it('空增量帧照发并刷新静默账（重复快照不致心跳误拍）', () => {
+    const h = createHarness();
+    seedS1(h);
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('same')));
+    h.clock.now += 4_000;
+    h.core.pushEvent('s1', updateOf(textBlock('same'))); // 零增量
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['same'], ['']]);
+    h.clock.now += 4_000;
+    h.core.heartbeatTick(); // 距最近一帧 4s < 5s 阈——静默账被空增量帧刷新
+    expect(h.frames.filter((f) => f.kind === 'heartbeat')).toEqual([]);
+  });
+
+  it('setSubscriptionNoDelta：false → true → false 翻回 delta 即清账（翻回后首帧 = 到此为止的全文）；无 live 订阅即无动作', () => {
+    const h = createHarness();
+    seedS1(h);
+    subscribe(h);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello wor'))); // 账推进到「Hello wor」
+    h.core.setSubscriptionNoDelta('s1', true);
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world, thi'))); // 退订期不外推
+    h.core.setSubscriptionNoDelta('s1', false); // 翻回——须清账，否则下一帧只吐「ld, thi」
+    h.core.pushEvent('s1', updateOf(textBlock('Hello world, thi')));
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([['Hello wor'], ['Hello world, thi']]);
+    h.core.setSubscriptionNoDelta('s-none', true); // 不抛
+  });
+
+  it('背压入队不沾活体别名：sink 不可写期入队的三帧在原地扩写后 drain，拼接仍等于终文（修前首帧交出原引用——队内旧帧被连带改写成后续全文）', () => {
+    const h = createHarness({ sinkWritable: false });
+    seedS1(h);
+    subscribe(h);
+    const block = textBlock(''); // pi-ai text_start 形：空块起步，随后原地扩写
+    const partial = { role: 'assistant', content: [block], timestamp: 1 };
+    const event = { type: 'message_update', role: 'assistant', partial } as unknown as AgentEvent;
+    h.core.pushEvent('s1', event); // ''——入队
+    block.text = 'Hello';
+    h.core.pushEvent('s1', event); // 'Hello'——入队
+    block.text = 'Hello world';
+    h.core.pushEvent('s1', event); // ' world'——入队
+    h.setSinkWritable(true);
+    h.core.drain();
+    expect(eventsOf(h.frames).map(textsOf)).toEqual([[''], ['Hello'], [' world']]);
+    expect(eventsOf(h.frames).map(textsOf).flat().join('')).toBe('Hello world');
+  });
+
+  it('关核内投影（projectDelta: false——一核多流的 HTTP 面）→ 原样透传累计快照（同一引用）', () => {
+    const h = createHarness({ projectDelta: false });
+    seedS1(h);
+    subscribe(h);
+    const snapshot = updateOf(textBlock('Hello world'));
+    h.core.pushEvent('s1', snapshot);
+    h.core.pushEvent('s1', snapshot);
+    expect(eventsOf(h.frames)).toEqual([snapshot, snapshot]);
   });
 });

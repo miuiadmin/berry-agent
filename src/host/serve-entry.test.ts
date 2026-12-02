@@ -412,6 +412,21 @@ describe('prompt 受理全环（fresh 新建 + 直播事件流）', () => {
     expect(eventTypes).toContain('message_end'); // 整消息事件仍在（定稿锚定帧）
     await closeExpect0(rig, entry);
   });
+
+  it('流式增量语义：faux 长回复多分片 → event 帧 message_update 的文本块拼接恰等于终文（修前每帧是整段累计快照——05 §3.5 第三腿未落码）', async () => {
+    const text = '落霞与孤鹜齐飞，秋水共长天一色。'.repeat(16);
+    const reply = { ...messageOf(), content: [{ type: 'text', text }] } as PiAssistantMessage;
+    const { rig, entry } = rigServe({}, undefined, undefined, [() => reply]);
+    rig.send({ verb: 'prompt', messageId: 'm-1', content: '问' });
+    await rig.until(() => rig.frames.some((f) => f.kind === 'event' && f.event.type === 'agent_end'), 15_000);
+    const updates = rig.frames.filter((f) => f.kind === 'event' && f.event.type === 'message_update') as Array<{
+      event: { partial: { content: Array<{ type?: string; text?: string }> } };
+    }>;
+    expect(updates.length).toBeGreaterThan(1); // 确是多分片流
+    const joined = updates.map((f) => f.event.partial.content.map((b) => b.text ?? '').join('')).join('');
+    expect(joined).toBe(text); // 修前形：各帧累计快照拼接远长于终文
+    await closeExpect0(rig, entry);
+  });
 });
 
 describe('订阅重放与读面动词', () => {

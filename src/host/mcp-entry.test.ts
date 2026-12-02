@@ -216,6 +216,46 @@ describe('runMcpEntry 装配全环（异步档：受理即回执 + 轮询读面�
     await expect(entry).resolves.toBe(0);
   });
 
+  it('进程重启后续接：不带 messageId 的调用在新进程里续接同会话——首问受理不撞幂等键（修前铸 mcp-1 撞旧进程同号键，报 SDK_MESSAGE_CONFLICT）', async () => {
+    const faux = fauxProvider({ provider: 'faux-mcp', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf(), () => messageOf()]);
+    const dataDir = mkdtempSync(join(tmpdir(), 'mcp-data-'));
+    dirs.push(dataDir);
+    const ws = mkdtempSync(join(tmpdir(), 'mcp-ws-'));
+    const boot = (): { rig: JsonRpcRig; entry: Promise<number> } => {
+      const rig = new JsonRpcRig();
+      const entry = runMcpEntry({
+        io: { input: rig.input, output: rig.output },
+        dataDir,
+        cwd: ws,
+        providers: [faux.provider],
+        model: 'faux-mcp/m1',
+        env: {},
+        version: 'v-test',
+      });
+      return { rig, entry };
+    };
+    const first = boot();
+    await first.rig.ask('initialize', { protocolVersion: '2025-06-18' });
+    const ack = await callTool(first.rig, 'berry-agent', { message: '旧进程首问' }); // 不带 messageId
+    const sessionId = ack.sessionId as string;
+    expect(ack.duplicate).toBe(false);
+    await pollToSettled(first.rig, sessionId, 1);
+    first.rig.end();
+    await expect(first.entry).resolves.toBe(0);
+
+    // 新进程语义：同数据目录、全新入口——修前缺省键计数器在此归零
+    const second = boot();
+    await second.rig.ask('initialize', { protocolVersion: '2025-06-18' });
+    const resumed = await callTool(second.rig, 'berry-agent', { message: '新进程续接首问', sessionId }); // 同样不带键
+    expect(JSON.stringify(resumed)).not.toContain('SDK_MESSAGE_CONFLICT');
+    expect(resumed.duplicate).toBe(false);
+    const all = await pollToSettled(second.rig, sessionId, 2);
+    expect(all.filter((e) => e.type === 'user/message')).toHaveLength(2);
+    second.rig.end();
+    await expect(second.entry).resolves.toBe(0);
+  });
+
   it('装载面活（批 19a-3 迁 assembly 公共段）：坏形清单 fail-loud 退 1——零帧出站拒在 face 装配前', async () => {
     const faux = fauxProvider({ provider: 'faux-mcp2', models: [{ id: 'm1' }] });
     const dataDir = mkdtempSync(join(tmpdir(), 'mcp-data-'));

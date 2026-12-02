@@ -227,7 +227,7 @@ describe('berry-agent 工具（→ prompt 动词——受理即回执）', () =>
     r.end();
   });
 
-  it('messageId 缺省计数器形（每次全新——幂等语义未申请即不虚构）', async () => {
+  it('messageId 缺省随机唯一键 mcp-<randomUUID>（幂等语义未申请即不虚构——键不复用；修前按连接计数 mcp-N，进程重启后续接会话的首个不带键调用必撞旧进程同号键）', async () => {
     const r = rig();
     const first = toolJson(await r.ask('tools/call', { name: MCP_PROMPT_TOOL_NAME, arguments: { message: 'a' } }));
     const second = toolJson(
@@ -236,7 +236,9 @@ describe('berry-agent 工具（→ prompt 动词——受理即回执）', () =>
         arguments: { message: 'b', sessionId: String(first.sessionId) },
       }),
     );
-    expect(String(first.messageId)).toMatch(/^mcp-\d+$/); // 计数器形
+    const uuidForm = /^mcp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    expect(String(first.messageId)).toMatch(uuidForm);
+    expect(String(second.messageId)).toMatch(uuidForm);
     expect(second.messageId).not.toBe(first.messageId);
     expect(second.duplicate).toBe(false);
     r.end();
