@@ -91,8 +91,9 @@ export interface ConfinedArgv {
 /* （conversation foldSessionSandboxMode 预过滤后委托本函数；守门行/      */
 /* fs fence/bash currentMode 三面单源闭包 + 披露段第六件四消费位经        */
 /* ToolContext.sessionId 穿线 per-session 解档）；append 写点 =           */
-/* conversation 件档位切换面 setSessionMode（TUI /sandbox 副屏选定回调    */
-/* ——单写者律，插件零写入位）。                                          */
+/* conversation 件档位切换面 setSessionMode（TUI /permissions 弹层选定回调 */
+/* ——/sandbox 为其隐藏别名；进 danger 先经 R03 确认闸——单写者律，        */
+/* 插件零写入位）。                                                      */
 /* ------------------------------------------------------------------ */
 
 /** 三档词汇表单源（2026-09-17 会话档位切换面批 F2——picker 行集序同此；contracts SandboxMode 的运行期词法面） */

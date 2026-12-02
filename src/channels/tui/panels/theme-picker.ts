@@ -18,8 +18,9 @@
  *   驻留可连选连贴）；剪贴板写链 + notify 回执全归 onCopy 装配闭包（本件零
  *   边外面）；onCopy 缺席 = 'c' 键零动作零回执（注入缺席键无效零行为变——
  *   onDelete/onPreview 同律）且底行提示不含复制段（缺席保持原形不虚报）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面件族律。
+ * - **退出键面**：q/Esc 退出、Ctrl+C 退出选择器回原会话（R26 选择器族——
+ *   不打断在飞 run）、Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面
+ *   件族律。
  */
 import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../../engine/index.js';
 import { fitLine, fitRowSegments } from '../row-segments.js';
@@ -27,10 +28,12 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import {
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   CURSOR_MARK,
   fitIndicatorViewport,
   headStyleOf,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -72,6 +75,10 @@ export interface ThemePickerOptions {
   readonly onSelect: (name: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -138,7 +145,12 @@ export function swatchOf(entry: ThemePickEntry): readonly ColorValue[] | null {
   if (entry.broken) return null;
   if (entry.swatch !== undefined) return entry.swatch;
   const resolved = previewThemeOf(entry);
-  return resolved !== null ? [resolved.accent, resolved.success, resolved.error, resolved.secondary] : null;
+  // accent 16 档合法缺席（R08——终端缺省前景无色可画）→ 该段诚实不画，余三段照常
+  return resolved !== null
+    ? [resolved.accent, resolved.success, resolved.error, resolved.secondary].filter(
+        (color): color is ColorValue => color !== undefined,
+      )
+    : null;
 }
 
 /**
@@ -149,9 +161,7 @@ export class ThemePicker implements OverlayContent {
   private readonly entries: readonly ThemePickEntry[];
   private readonly current: string;
   private readonly onSelect: (name: string) => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 复制柄（56 轮件 3——缺席 'c' 键零动作） */
   private readonly onCopy: ((name: string) => void) | undefined;
@@ -165,8 +175,13 @@ export class ThemePicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /** 样例区基样（48 轮件 C——预览缺席时样例行维持注入档；缺省 DEFAULT_THEME） */
   private readonly baseTheme: ResolvedTheme;
 
@@ -174,14 +189,13 @@ export class ThemePicker implements OverlayContent {
     this.entries = options.entries;
     this.current = options.current;
     this.onSelect = options.onSelect;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.onCopy = options.onCopy;
     this.baseTheme = options.theme ?? DEFAULT_THEME;
     this.headStyle = headStyleOf(this.baseTheme);
     this.activeRowStyle = activeRowStyleOf(this.baseTheme);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(this.baseTheme);
     // 光标预选 current（48 轮件 C——跟 codex initial_selected_idx 同语义）：
     // 开屏定位现档（条目多时省找）+ 初帧样例 = 现装档自洽；不在清单 -1 → 0 兜底
     this.cursor = Math.max(
@@ -257,10 +271,10 @@ export class ThemePicker implements OverlayContent {
     // 键无效则提示面同步缺席）；空表零键段（无可复制对象）
     const hint =
       this.entries.length === 0
-        ? 'q/esc 返回'
+        ? hintLine('q/esc 返回', 'ctrl+c 返回')
         : this.onCopy !== undefined
-          ? hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'c 复制名', 'q/esc 返回')
-          : hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'q/esc 返回');
+          ? hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'c 复制名', 'q/esc 返回', 'ctrl+c 返回')
+          : hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'q/esc 返回', 'ctrl+c 返回');
     buffer.writeText(region.row + region.height - 1, region.col, fitLine(hint, region.width), HINT_STYLE);
   }
 
@@ -279,15 +293,34 @@ export class ThemePicker implements OverlayContent {
     const budget = reserveSwatch ? width - swatch!.length - 1 : width;
     // 右段预算律单源：右段先按预算 … 截断再右对齐（窄窗不再负起列劈毁档名）
     const fit = fitRowSegments(left, right, budget);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）；
-    // 行尾色样段语义色不参与覆写（语义色优先于装饰律——setCell 独立写位不动）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底（区域宽到右缘——含色样带位），再写段——左段主样式、右段辅助段次级段样式
+    //（同底、去 dim、不 bold）；行尾色样段语义色**前景**不参与覆写（语义色优先于装饰
+    // 律），底色随整行统一填充（codex apply_row_state_style「bg 统一填充、各 span 保自身
+    // fg」；inverse 回退档色样格不动——反显下前景背景互换会改写色样语义）；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + budget - fit.rightWidth, fit.right, active ?? HINT_STYLE);
-    // 色样段：右缘贴齐逐块着色（accent/success/error/secondary 语义四段）
+    if (fit.rightWidth > 0) {
+      buffer.writeText(
+        row,
+        col + budget - fit.rightWidth,
+        fit.right,
+        selected ? this.activeSecondaryStyle : HINT_STYLE,
+      );
+    }
+    // 色样段：右缘贴齐逐块着色（accent/success/error/secondary 语义四段）；在选行
+    // 填充档携整行 bg（前景语义色不动）
     if (reserveSwatch) {
+      const swatchBase = selected && this.activeRowStyle.bg !== undefined ? { bg: this.activeRowStyle.bg } : undefined;
       for (let i = 0; i < swatch!.length; i++) {
-        buffer.setCell(row, col + width - swatch!.length + i, SWATCH_CELL, { fg: swatch![i]! });
+        buffer.setCell(
+          row,
+          col + width - swatch!.length + i,
+          SWATCH_CELL,
+          swatchBase === undefined ? { fg: swatch![i]! } : { fg: swatch![i]!, ...swatchBase },
+        );
       }
     }
   }
@@ -354,9 +387,12 @@ export class ThemePicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）

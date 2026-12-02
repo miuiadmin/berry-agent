@@ -10,15 +10,37 @@
  * tools.toggle-expand 两动作 + **编辑器族 dispatch 迁册**（批 10j——editor.ts
  * 内部键表退役，册为唯一真源；yank / yank-pop 两动作随 R3 kill-ring 同批入册）。
  * keyText 与冲突检测的判据域随册走。缺省册自身的历史双绑（ctrl+d = 全局退出 /
- * 编辑器删字——分层消解的既定形：路由层① quit 序判先消费——空稿直退、非空
- * 草稿首击清稿两步（2026-10-05 ZCode 对标批翻档），编辑器侧 ctrl+d 删字腿
- * 路由上不可达、delete 键仍在）按「键 → 动作集」整集对拍缺省册放行（见
- * conflict 检测注）。
+ * 编辑器删字）按「键 → 动作集」整集对拍缺省册放行（见 conflict 检测注）——
+ * 分层消解形随 R26 翻档（2026-12-02 TUI 对标 Codex 批）：层① quit 序只在
+ * 空稿且无浮层时退出，非空稿 ctrl+d 透传编辑器 delete-forward 腿（真可达）
+ * ——对标 codex tui/src/chatwidget/interaction.rs:756-766（空稿才参与退出）+
+ * tui/src/keymap.rs:2006-2010（delete_forward 含 ctrl+d）。
  *
  * 用户覆盖（settings.json `keybindings` 键——10k 装配接线）经
  * resolveKeybindings 四形校验 fail-loud 点名拒载：未知动作 / 不可覆盖动作 /
  * 畸形键串 / 冲突（覆盖后某键的动作集 ≠ 缺省册该键既有集且非单动作）。
  * 拒载 = 弃该键 + 清单呈报（不炸会话——其余覆盖照常生效）。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R25（07 §4.1 L253 翻档注——输入框缺省键族）：
+ * - Tab 分职：弹层在场 Tab 应用补全（弹层件键面）；不在场 Tab 是提交键
+ *   （`editor.queue` 新席——入队判据 = 任务运行中或已有排队，否则普通提交；
+ *   闲态且无排队的 `!` 直达稿 Tab 无效——分诊真源在 backend onQueueKey 闭包，
+ *   编辑器只司键分发）；
+ * - 提交键 = 裸 Enter；换行键集取 codex 缺省册全列 ctrl+j / ctrl+m /
+ *   shift+enter / alt+enter（keymap.rs:1970-1976）另含裸 Enter 与提交键共用
+ *   （路由序提交先判——editor.ts 键序；改绑提交键后 Enter 回归换行）；
+ *   `editor.queue-followup` 缺省键 alt+enter 撤下——动作保留、无缺省键、
+ *   可由覆盖位自绑（随 R09 键位可配机制落地后用户自配为排队）；
+ * - 冲突校验（keymap.rs:2663-2667 放行表同律）：submit 与 new-line 共键的
+ *   唯一放行重叠 = 裸 Enter（缺省册既有集——整集对拍律天然放行），其余共键
+ *   配置拒载点名；
+ * - undo / redo 缺省键（keymap.rs:1884-1901）：undo = alt+z + F7（macOS 另加
+ *   cmd+z），redo = 其 shift 形（`editor.redo` 新席）；berry 既有 ctrl+- /
+ *   ctrl+_ 两别名保留在 undo 集（legacy 轨两键同发 0x1f——同集方能两轨同义）；
+ *   codex 的 Windows 档 ctrl+z 不采（berry ctrl+z = global.suspend 不可覆盖位）。
+ * - 键串文法扩第四修饰 `meta+`（固序 ctrl+alt+meta+shift+——macOS cmd 键入册
+ *   的表达位；kitty 轨 super/cmd 位折叠进 meta——engine input-keys decodeMods）
+ *   与 F 键具名（f1–f12；legacy 轨 TILDE_KEYS 同源）。
  */
 
 /** 动作域（冲突检测与 /help 分组〔10k〕的判据位） */
@@ -34,8 +56,31 @@ export interface ActionDef {
 }
 
 /**
+ * undo 缺省键集（R25 ⑤——对标 codex tui/src/keymap.rs:1884-1901）：alt+z（全
+ * 平台主键）+ F7；macOS 另加 cmd+z（册面 meta+z——kitty 轨 super/cmd 位折叠进
+ * meta，居首 = keyText 显示单源）；berry 既有 ctrl+- / ctrl+_ 两别名保留（legacy
+ * 轨两键同发 0x1f 解码为 ctrl+_——同入 undo 集方能两轨同义；规范「ctrl+- 与
+ * ctrl+_ 保留为 undo 别名」句）。codex 的 Windows 档 ctrl+z 不采——berry ctrl+z
+ * 是 global.suspend 不可覆盖位（挖掘 41 轮件 III），层① 先消费使 undo 不可达。
+ * 平台参数显式注入（native-clipboard 缺省参先例）——测试控平台矩阵、缺省读
+ * process.platform。
+ */
+export function undoDefaultKeys(platform: NodeJS.Platform = process.platform): readonly string[] {
+  return [...(platform === 'darwin' ? ['meta+z'] : []), 'alt+z', 'f7', 'ctrl+-', 'ctrl+_'];
+}
+
+/**
+ * redo 缺省键集（R25 ⑤——redo = undo 各键的 shift 形，keymap.rs:1893-1900）：
+ * alt+shift+z / shift+F7，macOS 另加 cmd+shift+z（meta+shift+z）。ctrl 别名不
+ * 产 shift 形（ctrl+- / ctrl+_ 在 legacy 轨与 ctrl+_ 同码——shift 形无从分辨）。
+ */
+export function redoDefaultKeys(platform: NodeJS.Platform = process.platform): readonly string[] {
+  return [...(platform === 'darwin' ? ['meta+shift+z'] : []), 'alt+shift+z', 'shift+f7'];
+}
+
+/**
  * 缺省动作册（单源——缺省键位与动作同册）。键串文法：修饰键序 ctrl+alt+
- * shift+ + 键名（单字符或具名键，全小写）；具名键集 = NAMED_KEYS。
+ * meta+shift+ + 键名（单字符或具名键，全小写）；具名键集 = NAMED_KEYS。
  * 编辑器族键位 = editor.ts dispatch 真源（批 10j 迁册——内部键表退役）。
  */
 export const ACTION_CATALOG: readonly ActionDef[] = [
@@ -44,7 +89,18 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // 改；escape 在路由层自带让路判据（overlay/popup 栈非空归浮层收屏——
   // ctrl+d 双绑同构先例：键在全局层、动作面携分诊）。escape 居首 =
   // keyText() 首键显示单源返回 escape（提示文案「按 ESC 取消对话」）。
-  { id: 'global.interrupt', scope: 'global', label: '中断当前 run', keys: ['escape', 'ctrl+c'], overridable: false },
+  // ctrl+c 三态（R26——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252 翻档注）：
+  // 分诊序在 backend 路由层①（警告视图→问题卡→模态→回搜态→清稿→中断/退出），
+  // 册面只登键——标签如实带三态说明。
+  {
+    id: 'global.interrupt',
+    scope: 'global',
+    label: '中断当前 run（Ctrl+C：非空稿先清稿，闲态空稿退出）',
+    keys: ['escape', 'ctrl+c'],
+    overridable: false,
+  },
+  // ctrl+d 两态（R26——07 §4.1 L253 翻档注）：空稿且无浮层 = 退出；非空稿 =
+  // 删后一字（editor.delete-forward 键路——层① 非空稿不消费透传编辑器）
   { id: 'global.quit', scope: 'global', label: '退出（空框时）', keys: ['ctrl+d'], overridable: false },
   // 真挂起（挖掘 41 轮件 III 增册至 39——ctrl+z SIGTSTP 交终端给 shell：
   // 换防底座 + priorRaw 复原 + 自发 SIGTSTP，SIGCONT 单次消费驱动
@@ -62,8 +118,10 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // 档位模式循环（2026-10-05 ZCode TUI 对标批增册至 31——shift+tab 轮换沙箱档位
   // 模式：计划/Auto/YOLO 循环前进；与 ctrl+p model-cycle 同构循环族——模式词/
   // 模型词两循环分立；数据源与 footer 行1 模式词同源单源（MODE_SHORT 换词表），
-  // 循环即时换词、下一 run 起生效不写盘（写盘正门仍是 /sandbox 等命令族——
-  // 07 §4.1 R5 增册注）；可覆盖位——非「打断永可达」安全位族）
+  // 循环即时换词、不写盘（写盘正门仍是 /approval preset 等命令族——07 §4.1 R5
+  // 增册注）；可覆盖位——非「打断永可达」安全位族。2026-12-02 TUI 对标 Codex
+  // 批 R03：循环至 danger 先经确认闸（闸内聚在宿主装配动作体 selectSandbox
+  // ——本册只记键位；对标 codex 循环不含 Full Access，berry 循环含 danger 故设闸）
   {
     id: 'global.mode-cycle',
     scope: 'global',
@@ -116,14 +174,25 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // 工具卡开关（批 10i——会话级展开/收起）
   { id: 'tools.toggle-expand', scope: 'tools', label: '工具卡展开/收起', keys: ['ctrl+o'], overridable: true },
   // 编辑器族（批 10j 迁册——dispatch 真源）
+  // 提交键 = 裸 Enter（R25 ②——codex keymap.rs:1958 submit = Enter）；与换行
+  // 键集共键裸 Enter 是唯一放行重叠（路由序提交先判——editor.ts 键序）
   { id: 'editor.submit', scope: 'editor', label: '提交输入', keys: ['enter'], overridable: true },
-  // 候跑提交（挂账解挂批 2026-09-15——alt+enter 提交携候跑标记：busy 期显式
-  // 排队候 run 终态种子新 run，不顶注不打断在飞 run；与 enter 键序分立）
+  // Tab 提交键（R25 ① Tab 分职——2026-12-02 TUI 对标 Codex 批：codex keymap.rs:1959
+  // queue = Tab）：弹层不在场时 Tab 是提交键——入队判据 = 任务运行中或已有排队
+  // → 候跑提交（等同 queue-followup 动作），否则立即普通提交；闲态且无排队的
+  // `!` 直达稿 Tab 无效（codex chat_composer.rs:3714-3722）。分诊真源 = backend
+  // onQueueKey 闭包（编辑器只司键分发）；弹层在场 Tab 归弹层应用补全（层③ 先）
+  { id: 'editor.queue', scope: 'editor', label: '提交（任务运行中则排队候跑）', keys: ['tab'], overridable: true },
+  // 候跑提交（挂账解挂批 2026-09-15——busy 期显式排队候 run 终态种子新 run，不
+  // 顶注不打断在飞 run）。R25 ③（2026-12-02）：缺省键 alt+enter 撤下让位换行
+  // 键集——动作保留、**无缺省键**（keys 空集——keyText 诚实空串、/help 注记
+  // 「未绑定」），可由键位覆盖位自绑（随 R09 键位可配机制落地后用户自配为
+  // 排队；自绑到换行键集既占键须先迁走换行键——冲突校验整集对拍律）
   {
     id: 'editor.queue-followup',
     scope: 'editor',
-    label: '提交并排队（当前回复结束后自动开始）',
-    keys: ['alt+enter'],
+    label: '候跑提交（当前回复结束后自动开始）',
+    keys: [],
     overridable: true,
   },
   // 弹回排队末条（挖掘 47 轮件 A——codex edit_queued_message 对标：alt+↑ 收回
@@ -147,11 +216,25 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
     keys: ['ctrl+v'],
     overridable: true,
   },
-  { id: 'editor.new-line', scope: 'editor', label: '换行', keys: ['shift+enter', 'ctrl+j'], overridable: true },
+  // 换行键集（R25 ③——codex keymap.rs:1970-1976 insert_newline 全列）：ctrl+j /
+  // ctrl+m / shift+enter / alt+enter 另含裸 Enter 与提交键共用（共键放行重叠
+  // ——editor.ts 键序提交先判，Enter 实提交；改绑提交键后 Enter 回归换行）。
+  // alt+enter 自此不再作排队缺省（候跑缺省键让位 Tab）。ctrl+m 仅 kitty 轨可
+  // 达（legacy 轨 ctrl+m 与 Enter 同发 CR——解码面归一 enter，键位册两轨同登）
+  {
+    id: 'editor.new-line',
+    scope: 'editor',
+    label: '换行',
+    keys: ['shift+enter', 'ctrl+j', 'ctrl+m', 'alt+enter', 'enter'],
+    overridable: true,
+  },
   // 外部编辑器（挖掘 31 轮 [9]——codex external_editor 对标：ctrl+g 挂起主屏
   // 交出子进程，草稿播种临时 .md、退出读回整替；规范 07 §5 词条）
   { id: 'editor.external-edit', scope: 'editor', label: '用外部编辑器编辑草稿', keys: ['ctrl+g'], overridable: true },
-  { id: 'editor.undo', scope: 'editor', label: '撤销', keys: ['ctrl+-', 'ctrl+_'], overridable: true },
+  // undo / redo（R25 ⑤——codex keymap.rs:1884-1901 缺省键族；键集按平台档铸
+  // ——undoDefaultKeys / redoDefaultKeys 两纯函数单源，测试显式注入平台控矩阵）
+  { id: 'editor.undo', scope: 'editor', label: '撤销', keys: undoDefaultKeys(), overridable: true },
+  { id: 'editor.redo', scope: 'editor', label: '重做', keys: redoDefaultKeys(), overridable: true },
   { id: 'editor.move-left', scope: 'editor', label: '光标左移', keys: ['left', 'ctrl+b'], overridable: true },
   { id: 'editor.move-right', scope: 'editor', label: '光标右移', keys: ['right', 'ctrl+f'], overridable: true },
   {
@@ -279,7 +362,10 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   { id: 'mode.undo', scope: 'mode', label: '撤销（普通态）', keys: ['u'], overridable: false },
 ];
 
-/** 具名键全集（键串文法的非单字符键位——键名与 InputDecoder 输出形同源小写） */
+/**
+ * 具名键全集（键串文法的非单字符键位——键名与 InputDecoder 输出形同源小写）。
+ * f1–f12 随 R25 ⑤ 入册（F7 = undo 键族——legacy 轨 TILDE_KEYS / SS3 同源键名）。
+ */
 const NAMED_KEYS: ReadonlySet<string> = new Set([
   'enter',
   'escape',
@@ -296,11 +382,26 @@ const NAMED_KEYS: ReadonlySet<string> = new Set([
   'pageup',
   'pagedown',
   'space',
+  'f1',
+  'f2',
+  'f3',
+  'f4',
+  'f5',
+  'f6',
+  'f7',
+  'f8',
+  'f9',
+  'f10',
+  'f11',
+  'f12',
 ]);
 
-/** 键串文法校验：修饰键（固序可选项 ctrl+alt+shift+——序错即畸形）+ 单字符（非空白可打印）或具名键 */
+/**
+ * 键串文法校验：修饰键（固序可选项 ctrl+alt+meta+shift+——序错即畸形）+ 单字符
+ * （非空白可打印）或具名键。meta 第四修饰随 R25 ⑤ 入文法（macOS cmd 键表达位）。
+ */
 function isValidBinding(binding: string): boolean {
-  const match = /^(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(\S.*)$/.exec(binding);
+  const match = /^(?:ctrl\+)?(?:alt\+)?(?:meta\+)?(?:shift\+)?(\S.*)$/.exec(binding);
   if (match === null) return false;
   const key = match[1]!;
   if (key.includes('+')) return false; // 键位段内不纳 '+' 号本身之外的修饰残留（畸形形）
@@ -331,16 +432,27 @@ export interface ActionView {
 
 /**
  * 键事件 → 规范键串（'ctrl+t' / 'alt+ctrl+]' / 'shift+enter' 形——修饰键序
- * 恒 ctrl+alt+shift+）。meta 修饰返回 null 不入门（macOS cmd 家族留终端与
- * 系统——不与终端快捷键争键）。
+ * 恒 ctrl+alt+meta+shift+）。meta 修饰随 R25 ⑤ 入串（'meta+z'——macOS cmd+z
+ * 撤销键；kitty 轨 super/cmd 位折叠进 meta）：此前「meta 返回 null 不入门」律
+ * 自此不再适用——cmd 族仅入 undo / redo 两席，未入册的 meta 组合仍无动作
+ * 命中（零争终端快捷键面）。
+ *
+ * 大写字母 = shift 形（R25 ⑤——2026-12-02 TUI 对标 Codex 批）：legacy 轨无
+ * shift 修饰位，大小写即 shift 的唯一载体（`\x1bZ` = alt+shift+z 解码为
+ * key 'Z' + alt——裸小写化会丢 shift 形，redo 的 shift 形在 legacy 轨落成
+ * alt+z 误触 undo）。仅辖单字符且大小写相异之形（ASCII 字母及同类）；具名键
+ * （enter / f7 …）与 kitty 轨（shift 位显式、键名恒小写）不受波及。
  */
 export function keyEventToBinding(ev: KeyInput): string | null {
-  if (ev.meta === true) return null;
+  const lower = ev.key.toLowerCase();
+  // 大写字母即 shift（legacy 轨载体）；显式 shift 位恒认
+  const shift = ev.shift === true || (ev.key.length === 1 && ev.key !== lower);
   let prefix = '';
   if (ev.ctrl === true) prefix += 'ctrl+';
   if (ev.alt === true) prefix += 'alt+';
-  if (ev.shift === true) prefix += 'shift+';
-  return prefix + ev.key.toLowerCase();
+  if (ev.meta === true) prefix += 'meta+';
+  if (shift) prefix += 'shift+';
+  return prefix + lower;
 }
 
 /** 拒载形（四形——见件头注；detail 为点名文案） */

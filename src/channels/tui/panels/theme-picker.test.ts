@@ -9,7 +9,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { ThemePicker, swatchOf } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
 
 /** key 事件夹具 */
@@ -130,13 +130,13 @@ describe('ThemePicker 呈现', () => {
     picker.render(grid, { row: 0, col: 0, width, height: 2 });
     expect(readRow(grid, 0, width)).toBe('◆ 主题切换 · 5 个主题'); // 头行在场
     // 底行 = 键面提示独占整行（修前残留首条目右段「跟随终端明暗（自动检测）」红）
-    expect(readRow(grid, 1, width)).toBe('↑↓ 移动 · enter 选定（立即生效并保存） · q/esc 返回');
+    expect(readRow(grid, 1, width)).toBe('↑↓ 移动 · enter 选定（立即生效并保存） · q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
 
     // 空条目同律：空态行不写（写了也被底行覆写留残段）
     const { picker: empty } = makePicker({ entries: [] });
     const g2 = new CellGrid(width, 2);
     empty.render(g2, { row: 0, col: 0, width, height: 2 });
-    expect(readRow(g2, 1, width)).toBe('q/esc 返回'); // 修前残留「（无条目）」尾段红
+    expect(readRow(g2, 1, width)).toBe('q/esc 返回 · ctrl+c 返回'); // 修前残留「（无条目）」尾段红
   });
 
   it('窄窗右段预算律：右段先按预算 … 截断再右对齐——负起列劈毁档名坏形封堵（修前红）', () => {
@@ -157,21 +157,26 @@ describe('ThemePicker 呈现', () => {
 });
 
 describe('ThemePicker 语义色样段（界面美化役 2026-10-01 美学批）', () => {
-  it('内置 dark/light 档行尾画四段真色块（resolve 管线现算）；auto/坏文件/未注入自定义诚实不画', () => {
+  it('内置 dark/light 档行尾画真色块（resolve 管线现算；R08 16 档 accent 缺席段诚实不画→三段）；auto/坏文件/未注入自定义诚实不画', () => {
     const { picker } = makePicker();
     const width = 72;
     const grid = new CellGrid(width, picker.measure(width));
     picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 期望色 = 复用 resolve 管线现算（accent/success/error/secondary 四段）
+    // 期望色 = 复用 resolve 管线现算（accent/success/error/secondary 四段；accent 在
+    // DEFAULT_THEME.depth=16 档合法缺席〔R08 回退终端缺省前景〕→ 无色可画段过滤）
     const dark = resolveTheme(builtinPalette('dark'), DEFAULT_THEME.depth);
-    const expected = [dark.accent, dark.success, dark.error, dark.secondary];
+    expect(dark.accent).toBeUndefined();
+    const expected = [dark.accent, dark.success, dark.error, dark.secondary].filter((c) => c !== undefined);
+    expect(expected).toHaveLength(3);
     expect(swatchOf(ENTRIES[1]!)).toEqual(expected); // 取值面：builtin 回退路径
-    // 渲染面：dark 行（行 2）尾四列 ■ 逐块着色
-    for (let i = 0; i < 4; i++) {
-      const cell = grid.getCell(2, width - 4 + i);
+    // 渲染面：dark 行（行 2）尾三列 ■ 逐块着色
+    for (let i = 0; i < expected.length; i++) {
+      const cell = grid.getCell(2, width - expected.length + i);
       expect(cell?.grapheme).toBe('■');
       expect(cell?.style?.fg).toEqual(expected[i]);
     }
+    // 真彩档四段齐（accent #63A8F8 在场——R08）：swatchOf 随 depth 定段数
+    expect(resolveTheme(builtinPalette('dark'), 'truecolor').accent).toEqual(colorRgbOf(0x63, 0xa8, 0xf8));
     // auto（探测依赖）/my-theme（未注入）/broken-one（坏文件）不画
     expect(swatchOf(ENTRIES[0]!)).toBeNull();
     expect(swatchOf(ENTRIES[3]!)).toBeNull();
@@ -509,12 +514,12 @@ describe('ThemePicker 键面', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id）不退屏', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））', () => {
     const onInterrupt = vi.fn();
     const { picker, onExit } = makePicker({ onInterrupt });
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {
@@ -564,5 +569,59 @@ describe('ThemePicker 键面', () => {
     const empty = makePicker({ entries: [] });
     expect(empty.picker.handleEvent(wheel('wheel-down'))).toBe(true);
     expect(empty.onSelect).not.toHaveBeenCalled();
+  });
+});
+
+/** 渲染一帧（按面板量高满高——选中形组夹具） */
+function paintSelectionFrame(
+  picker: {
+    measure(width: number): number;
+    render(buffer: CellGrid, region: { row: number; col: number; width: number; height: number }): void;
+  },
+  width = 72,
+): CellGrid {
+  const grid = new CellGrid(width, picker.measure(width));
+  picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+  return grid;
+}
+
+describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
+  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
+    const grid = paintSelectionFrame(makePicker({ theme: tc }).picker);
+    // 在选行（行 2）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格与色样带四格——
+    // codex「bg 统一填充、各 span 保自身 fg」）、fg = 深藏青可读色（非 accent）、bold、
+    // 无 inverse（修前红：fg accent 无 bg）
+    expect(grid.getCell(2, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 72; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 色样带（右缘贴齐）：保语义前景色（不参与覆写）、携整行 bg。预览按缺省 16 档
+    // 解析——主题泳道 R08 起 accent 在 16 档合法缺席，色样带为三段（列位按段数现算）
+    const swatch = swatchOf(ENTRIES[1]!)!; // 在选行 = 预选 current 'dark' 条目
+    expect(swatch.length).toBe(3);
+    for (let i = 0; i < swatch.length; i++) {
+      expect(grid.getCell(2, 72 - swatch.length + i)?.style?.fg).toEqual(swatch[i]);
+      expect(grid.getCell(2, 72 - swatch.length + i)?.style?.bg).toBe(tc.selectionBg);
+    }
+    // 未选中行（行 3）：两空格缩进、无 bg、无 inverse
+    expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(3, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档主题：在选行回退 inverse + bold 到色样带前（col 0-67）；色样带四格
+    // 语义前景不参与覆写（反显下前景背景互换会改写色样语义——格不动）
+    const grid16 = paintSelectionFrame(makePicker({ theme: DEFAULT_THEME }).picker);
+    expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
+    const swatch16 = swatchOf(ENTRIES[1]!)!;
+    expect(grid16.getCell(2, 72 - swatch16.length - 1)?.style?.inverse).toBe(true); // 色样带前一格仍反显
+    for (let i = 0; i < swatch16.length; i++) {
+      expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.fg).toEqual(swatch16[i]);
+      expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.inverse).toBeUndefined();
+    }
   });
 });

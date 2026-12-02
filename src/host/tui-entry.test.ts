@@ -26,9 +26,9 @@ import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
 import { createHostRuntime, HOST_MIGRATION_TAIL } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
-import { readRawCustomProviders } from './settings-store.js';
+import { readHostSettings, readRawCustomProviders } from './settings-store.js';
 import { sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
-import { exitCommandItems, commandArgumentItems } from './static-completions.js';
+import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
 import { runTuiEntry, readSingleKeyFromIo, readLogTailLines } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
@@ -214,12 +214,25 @@ async function rigEntry(dataDir: string, cwd: string, overrides: Partial<Paramet
   return { entry, io, faux };
 }
 
-describe('exitCommandItems 退出词补全源（07 §4.1 /exit 批）', () => {
-  it('空 query 单词（/quit 已退役——三反馈批A）；前缀过滤；replacement/detail 形齐', () => {
-    expect(exitCommandItems('')).toEqual([expect.objectContaining({ label: '/exit', replacement: '/exit' })]);
+describe('exitCommandItems 退出词补全源（07 §4.1 /exit 批；2026-12-02 R06 批注②——/quit 恢复为隐藏别名，补全源仍不列）', () => {
+  it('空 query 单词（/quit 隐藏别名——补全面不供给）；前缀过滤；replacement/detail 形齐', () => {
+    expect(exitCommandItems('')).toEqual([expect.objectContaining({ label: '/exit', replacement: '/exit ' })]); // 命令条目尾空格（R25 ①——Wave 1a 冷读闸清偿同律）
     expect(exitCommandItems('ex').map((item) => item.label)).toEqual(['/exit']);
-    expect(exitCommandItems('qu')).toEqual([]); // /quit 已退役（三反馈批A）——补全面不再供给
+    expect(exitCommandItems('qu')).toEqual([]); // /quit 隐藏别名——补全源与 /help 不列、键入即生效（R06 批注②）
     expect(exitCommandItems('zz')).toEqual([]); // 无关前缀零条目
+  });
+});
+
+describe('commandItems 命令名补全源尾空格（R25 ①「斜杠弹层补 `/name `」——Wave 1a 冷读闸清偿：规范批注与 codex slash_input.rs:543-552 同形；修前红：replacement `/name` 无尾空格、应用后光标停在词尾不进续打位）', () => {
+  it('通道命令条目 replacement 尾补一个空格（与参数源「尾空格直进续打位」同律）；label 不带尾空格、detail 透传', () => {
+    const specs = [{ name: 'status', description: '状态页' }, { name: 'sessions' }];
+    const all = commandItems(specs, '');
+    expect(all.map((item) => [item.label, item.replacement])).toEqual([
+      ['/status', '/status '],
+      ['/sessions', '/sessions '],
+    ]);
+    expect(all[0]?.detail).toBe('状态页'); // 说明位透传不变
+    expect(commandItems(specs, 'se').map((item) => item.replacement)).toEqual(['/sessions ']); // 前缀过滤后同形
   });
 });
 
@@ -394,16 +407,31 @@ describe('runTuiEntry 装配序', () => {
     expect(io.output).toContain('berry-agent'); // 起屏 title 基线（version 注入）
   });
 
-  it('会话头卡装配正锁（挖掘 29 轮 #9——ASM-1 装配缺口族判据：单测直注恒绿+生产零注入——删装配位 sessionHeader 注入四门禁不红，本测是唯一防线）：起屏头卡三值 version/model/directory', async () => {
+  it('会话头卡装配正锁（挖掘 29 轮 #9——ASM-1 装配缺口族判据：单测直注恒绿+生产零注入——删装配位 sessionHeader 注入四门禁不红，本测是唯一防线）：起屏头卡三值 version/model/directory（R29/spec-1 平面形）', async () => {
     const cwd = rigDir('entry-ws-hdr-');
     const { entry, io } = await rigEntry(rigDir('entry-hdr-'), cwd);
-    // 头卡 durable 首块起屏即写；头行三段样式（'>_ ' dim / 名 bold / 版本 dim）
+    // 头卡 durable 首块起屏即写；首行三段样式（'>_ ' accent / 名 bold / 版本 dim）
     // SGR 隔断字面匹配——剥除后整行连续（stripAnsi 既有族同法）
     await until(() => stripAnsi(io.output).includes('>_ berry-agent'));
     const screen = stripAnsi(io.output);
-    expect(screen).toContain('>_ berry-agent (vtest)'); // version 注入（rigEntry version: 'test'）
+    expect(screen).toContain('  >_ berry-agent (vtest)'); // version 注入（rigEntry version: 'test'）+ 两列缩进
     expect(screen).toContain('model: faux-entry/m1'); // 初始模型全形（stack.model 出生快照——运行期换模不回写）
-    expect(screen).toContain('directory: '); // session.workspaceRoot canonical（超宽 ellipsize 收口——前缀锚）
+    // 目录行（R29/spec-1）：五列缩进裸路径、无 'directory: ' 标签——rig 工作区在
+    // tmpdir（$HOME 外）故 ~ 相对化回落 canonical 全路径直呈（前缀锚）
+    expect(screen).toMatch(/^ {5}\S*entry-ws-hdr-/m);
+    expect(screen).not.toContain('directory: ');
+    // 缺省沙箱模式 workspace-write（非 danger）——零权限提示行
+    expect(screen).not.toContain('权限：');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('会话头卡权限提示行装配锁（R29/spec-1——建卡时沙箱模式 danger → 注入 session-tier-copy 短词「无沙箱」单源；删装配位该注入本测即红）', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-hdr-danger-'), rigDir('entry-ws-hdr-danger-'), {
+      sandboxMode: () => 'danger',
+    });
+    await until(() => stripAnsi(io.output).includes('>_ berry-agent'));
+    expect(stripAnsi(io.output)).toContain('  权限：无沙箱'); // 两列缩进 + 标签 + 值词（短词表单源）
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -471,8 +499,8 @@ describe('runTuiEntry 装配序', () => {
     expect(await t1.entry).toBe(0);
     spy1.mockRestore();
     const out1 = chunks1.join('');
-    // 用量行紧凑值形（formatTokensCompact 单源：<1K 纯数字 / K / M 档）
-    expect(out1).toMatch(/用量：\d+( K| M)? 入 · \d+( K| M)? 出 · \d+( K| M)? 缓存读 · \d+ 轮/);
+    // 用量行紧凑值形（formatTokensCompact 单源——R14 Codex 全规则：<1K 纯数字 / K·M·B·T 紧跟数字可带小数）
+    expect(out1).toMatch(/用量：\d+(\.\d+)?[KMBT]? 入 · \d+(\.\d+)?[KMBT]? 出 · \d+(\.\d+)?[KMBT]? 缓存读 · \d+ 轮/);
     // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）
     expect(out1).toContain('继续会话：berry run --session ');
     expect(out1).toContain('\x1b[36m');
@@ -1014,16 +1042,21 @@ describe('runTuiEntry 装配序', () => {
     expect(await entry).toBe(0);
   });
 
-  it('/sandbox 装配单源锁：danger 行警示语 07 §4.1 钉死句 + 选定回执全文 = 单源 helper 逐字符', async () => {
+  it('/permissions 装配单源锁（承 /sandbox 位——2026-12-02 R39）：danger 行警示语 07 §4.1 钉死句 + 确认闸（R03）后选定回执全文 = 单源 helper 逐字符', async () => {
     const { entry, io } = await rigEntry(rigDir('entry-tier-s-data-'), rigDir('entry-tier-s-ws-'));
     await until(() => io.output.includes('工作区写 · '));
-    io.send('/sandbox\r');
-    await until(() => io.output.includes('沙箱 · 3 级'));
+    io.send('/permissions\r');
+    await until(() => io.output.includes('更新模型权限'));
     // danger 行警示语 = 07 §4.1 钦定措辞（07 §4.1 danger 档行说明位文案钉死
     // 「无沙箱——任何命令直跑宿主」——第三档语义不粉饰）
     expect(io.output).toContain('无沙箱——任何命令直跑宿主');
     io.send('\x1b[4~'); // End → 尾档 danger
+    io.send('\r'); // 选定 danger → R03 确认闸先弹
+    await until(() => io.output.includes('启用无沙箱模式？'));
+    io.send('\x1b[B'); // ↓ → 是，仍要继续（否定项排前——须下移）
     io.send('\r');
+    // 回执全文逐字符 = 单源 helper（绕 helper 内联模板漂移尾句即红——全文
+    // 只经 selectSandbox → sandboxModeReceipt 产出）
     await until(() => io.output.includes(sandboxModeReceipt('danger')));
     expect(io.output).toContain('沙箱模式：danger（即刻生效于后续工具调用）');
     io.send('\x04');
@@ -1044,12 +1077,15 @@ describe('runTuiEntry 装配序', () => {
     // THINKING_LEVEL_SHORT——本测不开 /thinking 面无 detail 词族混入）
     expect(io.output).not.toContain('思考关');
     expect(io.output).not.toContain('思考高');
-    // 选定切换即时刷：/sandbox → End(danger) → Enter → 回执落定 + footer 段
-    // 翻「无沙箱」（' · ' 分隔形 = footer 段独有锚——面板 detail 行是「无沙箱
-    // ——」连缀形不撞此锚）
-    io.send('/sandbox\r');
-    await until(() => io.output.includes('沙箱 · 3 级'));
+    // 选定切换即时刷：/permissions → End(danger) → Enter → R03 确认闸 → ↓ Enter →
+    // 回执落定 + footer 段翻「无沙箱」（' · ' 分隔形 = footer 段独有锚——面板 detail
+    // 行是「无沙箱——」连缀形不撞此锚）
+    io.send('/permissions\r');
+    await until(() => io.output.includes('更新模型权限'));
     io.send('\x1b[4~');
+    io.send('\r');
+    await until(() => io.output.includes('启用无沙箱模式？'));
+    io.send('\x1b[B');
     io.send('\r');
     await until(() => io.output.includes(sandboxModeReceipt('danger')));
     await until(() => io.output.includes('无沙箱 · ')); // 沙箱段居首形（换档后同位）
@@ -1230,6 +1266,22 @@ describe('runTuiEntry 装配序', () => {
     await until(() => t3.io.output.includes('\x1b]9;本轮完成：ok'));
     t3.io.send('\x04');
     expect(await t3.entry).toBe(0);
+  });
+
+  // ── R13 真装配锁（TUI 对标 Codex 批 Wave 1b——07 篇 L282 批注）：tmux 内二级探针
+  // → DCS 包裹。tui-entry 的 notifyEnv 传 env **引用**（非启动期两键投影快照——
+  // 探针变量 KITTY_WINDOW_ID 等须可达且发送期现读）→ backend 发送期解析 → osc
+  // 包裹路；三级穿线任一拆线（投影漏键 / 构造期定格 / 无二级探针）则本测红 ──
+  it('【R13 修前红】BERRY_AGENT_TUI_NOTIFY 真装配：auto + TMUX 在场 + KITTY_WINDOW_ID → 失焦轮完成通知为 DCS 包裹字节', async () => {
+    const t1 = await rigEntry(rigDir('entry-notify-tmux-data-'), rigDir('entry-notify-tmux-ws-'), {
+      env: { TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0', KITTY_WINDOW_ID: '1' },
+    });
+    t1.io.send('\x1b[O');
+    t1.io.send('hi\r');
+    // 修前红：TMUX 在场恒降 BEL——OSC 9 字节永不落 io（until 超时红）
+    await until(() => t1.io.output.includes('\x1bPtmux;\x1b\x1b]9;本轮完成：ok\x07\x1b\\'));
+    t1.io.send('\x04');
+    expect(await t1.entry).toBe(0);
   });
 
   // ── 触发档白名单真装配锁（挖掘 37 轮 settings-notify-key——ASM-1 反制：
@@ -1479,7 +1531,7 @@ describe('runTuiEntry 装配序', () => {
   });
 });
 
-describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 / ctrl+p 模型循环）', () => {
+describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R25 起缺省键 Tab〕/ ctrl+p 模型循环）', () => {
   /** 双模型 rig（循环序可观测——m1 → m2 → m1） */
   async function rigTwoModelEntry(dataDir: string, cwd: string) {
     const faux = fauxProvider({ provider: 'faux-key3', models: [{ id: 'm1' }, { id: 'm2' }] });
@@ -1501,7 +1553,7 @@ describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 
     return { entry, io, faux };
   }
 
-  it('alt+enter 候跑全链：busy 期排队回执上屏 + run 终态候跑文种子新 run', async () => {
+  it('Tab 候跑全链（R25 ①——排队缺省键自 alt+enter 让位 Tab）：busy 期排队回执上屏 + run 终态候跑文种子新 run', async () => {
     const { entry, io, faux } = await rigTwoModelEntry(rigDir('entry-qf-'), rigDir('entry-ws-qf-'));
     // 首 run 迟响应（Promise 工厂延迟——busy 窗口可控制）；次 run 即答
     let releaseFirst!: () => void;
@@ -1527,7 +1579,7 @@ describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 
     io.send('一问\r');
     await until(() => faux.state.callCount >= 1); // 首 run 在飞（响应挂起——busy 窗口）
     io.send('候跑问');
-    io.send('\x1b[13;3u'); // alt+enter（kitty 形）——候跑提交
+    io.send('\t'); // Tab（R25 ① 入队判据：任务运行中 → 候跑提交）
     await until(() => io.output.includes('已排队 1：候跑问')); // 排队常驻面板段（notify 单行回执已退役——常驻面板接管可见性）
     expect(faux.state.callCount).toBe(1); // 候跑未顶注在飞 run（零新调用）
     releaseFirst(); // 首 run 放行——候跑件种子新起 run
@@ -1574,17 +1626,23 @@ describe('键位三件装配（挂账解挂批 2026-09-15——alt+enter 候跑 
     expect(modelsByCall[1]).toContain('m2'); // 生效语义 = 下一 run 起跑
   });
 
-  it('shift+tab 档位模式循环全链：footer 模式词同源换词（Auto→YOLO→计划→Auto 环回）+ 回执单源 + fold 现值取数（2026-10-05 ZCode 对标批）', async () => {
+  it('shift+tab 档位模式循环全链：footer 模式词同源换词（Auto→YOLO→计划→Auto 环回）+ 回执单源 + fold 现值取数（2026-10-05 ZCode 对标批；2026-12-02 R03——循环至 danger 先经确认闸）', async () => {
     const { entry, io } = await rigEntry(rigDir('entry-mcyc-'), rigDir('entry-ws-mcyc-'));
     await until(() => stripAnsi(io.output).includes('工作区写')); // footer 就绪门（行2 沙箱原词——boot 档 workspace-write）
     // 三步循环：workspace-write → danger → read-only → workspace-write
-    //（SANDBOX_MODES 词序单源——/sandbox picker 行集同源；第二三击从 fold 现值
-    // 前进而非栈基线重发 danger——「数据源与 footer 档位模式词同源单源」行为锁）
+    //（SANDBOX_MODES 词序单源——/permissions picker 行集同源；第二三击从 fold 现值
+    // 前进而非栈基线重发 danger——「数据源与 footer 档位模式词同源单源」行为锁）。
+    // 第一击循环至 danger：R03 确认闸先弹（berry 循环键含 danger——强于 codex），
+    // ↓ Enter 确认后切档
     io.send('\x1b[Z'); // shift+tab（CSI Z）
+    await until(() => stripAnsi(io.output).includes('启用无沙箱模式？')); // 确认闸
+    expect(stripAnsi(io.output)).not.toContain('沙箱模式：danger'); // 未确认不切档
+    io.send('\x1b[B');
+    io.send('\r');
     await until(() => stripAnsi(io.output).includes('YOLO')); // 行1 模式词（MODE_SHORT 同源换词）
     await until(() => stripAnsi(io.output).includes('沙箱模式：danger')); // 回执（sandboxModeReceipt 单源）
     io.output = '';
-    io.send('\x1b[Z');
+    io.send('\x1b[Z'); // danger → read-only：切回不设闸、直切
     await until(() => stripAnsi(io.output).includes('计划'));
     await until(() => stripAnsi(io.output).includes('沙箱模式：read-only'));
     io.output = '';
@@ -2722,8 +2780,14 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // +1 = mode-cycle 档位循环 fold 坏词回执（2026-10-05 ZCode 对标批——
     // onModeCycle 同 openSandboxPanel 律）→ 8；
     // +1 = leader copy 分支浮动 promise 拒面回执（59 轮件 A-1——「命令异常：」
-    // 前缀单源镜像 tui-backend typed 路）→ 9
-    expect(source.split('foldErrorText(').length - 1).toBe(9);
+    // 前缀单源镜像 tui-backend typed 路）→ 9；
+    // +1 = /delete 薄壳开屏体浮动 promise 拒面回执（2026-12-02 TUI 对标 Codex
+    // 批 R11——confirmDeleteFocusedSession 拉取/后端异常折「删除会话失败：」
+    // 不直穿）→ 10；
+    // +1 = R03 danger 档确认闸 selectSandbox 现值 fold 坏词回执（2026-12-02
+    // TUI 对标 Codex 批——闸判据读会话现值，坏词 fail-loud 收为错误回执不切档
+    // ——fail-closed）→ 11
+    expect(source.split('foldErrorText(').length - 1).toBe(11);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -2945,8 +3009,9 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     // '› ' 前缀段带 SGR 样式（界面美化役批⑦——stripAnsi 期望帧法，字面匹配
     // 恒假）
     await until(() => stripAnsi(second.io.output).includes('› persisted-input')); // 编辑器框内召回（种子路到达）
-    // 召回后框内有文——ctrl+d 两步序（A组 R5 翻档形）：首击清稿、清稿后次击直退（2026-10-06 死面收口——窗维度退役）
-    second.io.send('\x04');
+    // 召回后框内有文——R26 起清稿职能归 ctrl+c（⑤ 非空稿清稿入史不退出）、
+    // 清稿后 ctrl+d 空稿直退（ctrl+d 两步序退役——非空稿 ctrl+d 只删后一字）
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -3006,7 +3071,8 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     second.io.send('\x1b[A'); // ↑ 空框直入历史回溯
     await until(() => stripAnsi(second.io.output).includes('› 普通消息')); // 召回顶位非敏感词
     expect(stripAnsi(second.io.output)).not.toContain('sk-live-9876543210abcdef'); // 修前红：明文回灌
-    second.io.send('\x04');
+    // 召回稿非空——R26 起清稿归 ctrl+c（⑤），清稿后 ctrl+d 空稿直退（非空稿 ctrl+d 只删后一字）
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -3043,7 +3109,8 @@ describe('持久化分项目输入历史（B1——07 §4.1 呈现面件 2 定�
     second.io.send('\x1b[A'); // ↑ 空框直入历史回溯
     await until(() => stripAnsi(second.io.output).includes('› 普通消息')); // 召回顶位非载密形
     expect(stripAnsi(second.io.output)).not.toContain('sk-plain-leak-9f2a'); // 修前红：明文回灌
-    second.io.send('\x04');
+    // 召回稿非空——R26 起清稿归 ctrl+c（⑤），清稿后 ctrl+d 空稿直退
+    second.io.send('\x03');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -3073,6 +3140,525 @@ describe('/vim 命令全链（host 命令面 ↔ backend 模态面接缝——�
     // 关态零拦截：字母照入稿（提交取证——'x' 入册非命令面吞噬）
     io.send('x\r');
     await until(() => stripAnsi(io.output).includes('› x'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
+
+describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R27 任务门 / R06 未识别命令与 /quit 隐藏别名 / R11 /delete）', () => {
+  /** 就绪门：footer 三行栈首画（起屏完成） */
+  const FOOTER_READY = '工作区写 · ';
+  /** 在飞锚：件 7 OSC 进度序列忙态（trackProgress 忙闲迁移写出——与任务门判据 inFlightBySession 同一翻转；footer 教学文案受宽度预算挤占不作锚） */
+  const BUSY_HINT = '\x1b]9;4;3\x07';
+  /** 闲态锚：件 7 OSC 进度序列闲态（run 收场 → 门开） */
+  const IDLE_HINT = '\x1b]9;4;0\x07';
+
+  /** busy 窗口 rig：首 run 迟响应（闸门手控）——在飞锚 = 忙态 footer 文案 */
+  async function rigBusy(dataDir: string, ws: string) {
+    const { entry, io, faux } = await rigEntry(dataDir, ws, { env: { FAUX_ENTRY_API_KEY: 'ready-key' } });
+    await until(() => io.output.includes(FOOTER_READY));
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    faux.setResponses([
+      async () => {
+        await gate;
+        return messageOf();
+      },
+      () => messageOf(),
+    ]);
+    io.send('一问\r');
+    await until(() => io.output.includes(BUSY_HINT));
+    return { entry, io, faux, release: () => releaseFirst() };
+  }
+
+  it('R27：忙态受控命令报错留稿不执行（/vim /themes /delete）；非受控 /status 照常开；run 收场门开（修前红：忙态 /vim 即刻翻转）', async () => {
+    const { entry, io, release } = await rigBusy(rigDir('tui-gate-data-'), rigDir('tui-gate-ws-'));
+    io.send('/vim\r');
+    await until(() => io.output.includes("'/vim' 在任务进行中不可用")); // 错误行措辞真源 = 07 L288 批注
+    expect(io.output).not.toContain('模态编辑已开'); // 未执行
+    io.send('x'); // 续键重画——草稿保留可证（非清稿后回填）
+    await until(() => stripAnsi(io.output).includes('/vimx'));
+    io.send('\x15'); // 清稿
+    io.send('/themes\r');
+    await until(() => io.output.includes("'/themes' 在任务进行中不可用"));
+    io.send('\x15');
+    io.send('/delete\r'); // /delete ↔ codex Delete 取 false（确认视图不达）
+    await until(() => io.output.includes("'/delete' 在任务进行中不可用"));
+    expect(io.output).not.toContain('将删除：');
+    io.send('\x15');
+    io.send('/status\r'); // 非受控（Status 在 Codex true 组）：忙态照常开
+    await until(() => io.output.includes('状态汇总'));
+    io.send('q'); // 收副屏
+    await until(() => io.output.includes('\x1b[?1049l'));
+    release(); // 首 run 放行 → run 收场
+    const mark = io.output.length;
+    await until(() => io.output.slice(mark).includes(IDLE_HINT)); // 进度闲态（门开锚——与门同账）
+    io.send('/vim\r');
+    await until(() => io.output.includes('模态编辑已开')); // 门开：同词即执行
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R06：未识别命令即时提示 + 草稿还原 + 不入召回史 + 不送模型；带参同处置；行首空白 / 路径起手照常送模型（修前红：现落 onSubmit 兜底进模型）', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-unknown-data-'), rigDir('tui-unknown-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    io.send('/claer\r');
+    await until(() => io.output.includes("未识别命令 '/claer'"));
+    expect(io.output).toContain('输入 / 查看命令列表'); // 指路段（§4.4 律二出路句）
+    expect(faux.state.callCount).toBe(0); // 不送模型
+    io.send('x');
+    await until(() => stripAnsi(io.output).includes('/claerx')); // 草稿还原（续键重画全文）
+    io.send('\x15'); // 清稿
+    io.send('\x1b[A'); // ↑ 无可召回（未识别词不入召回史）
+    await tick();
+    io.send('\r'); // 空稿 enter 无事——史空稿空
+    await tick();
+    expect(faux.state.callCount).toBe(0);
+    io.send('/claer foo "bar baz"\r'); // 带空格实参同处置（不设带实参豁免）
+    await until(() => io.output.includes("未识别命令 '/claer'"));
+    expect(faux.state.callCount).toBe(0);
+    io.send('\x15');
+    // 行首空白起手 → 非命令尝试 → 照常送模型（trim 后稿面 '/claer' 上行）；
+    // 锚窗自提交前取（闲态 footer 教学文案随 run 收场回归——忙态帧无该段）
+    let mark = io.output.length;
+    io.send(' /claer\r');
+    await until(() => faux.state.callCount >= 1);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('› /claer')); // 用户块回声
+    await until(() => io.output.slice(mark).includes(IDLE_HINT));
+    // 路径起手（命令名含 /）→ 非命令尝试 → 照常送模型
+    mark = io.output.length;
+    io.send('/usr/bin/env FOO=1 cmd\r');
+    await until(() => faux.state.callCount >= 2);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/usr/bin/env'));
+    expect(io.output).not.toContain("未识别命令 '/usr"); // 路径起手不报未识别
+    // 已注册命令带前导空白同律（R06 裁定——主控：对本地命令族与通道命令族一律
+    // 成立）：` /status` 不开状态页、整稿送模型（修前红：trim 后照常执行）
+    mark = io.output.length;
+    io.send(' /status\r');
+    await until(() => faux.state.callCount >= 3);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('› /status')); // 用户块回声
+    expect(io.output.slice(mark)).not.toContain('状态汇总'); // 状态页未开
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R06②：/quit 是 /exit 的隐藏别名——键入即退出；/help 命令册与补全源不列', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-quit-data-'), rigDir('tui-quit-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 终端拉高（几何可设——resize 重算）：命令册 ~45 行 + 键位册同量，整册一屏
+    // 可见才可在单帧内断言册尾词条（/exit 在本地族 + 退出词末段）
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    let mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    const helpFrame = stripAnsi(io.output.slice(mark));
+    expect(helpFrame).toContain('/exit'); // 正名在册
+    expect(helpFrame).not.toContain('/quit'); // 隐藏别名不列（册首帧 + 册尾帧皆无）
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    mark = io.output.length;
+    io.send('/qu'); // 前缀补全——弹层不供给隐藏别名
+    await tick();
+    await tick();
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('/quit');
+    io.send('\x15');
+    io.send('/quit\r');
+    expect(await entry).toBe(0); // 键入即生效——与 /exit 同一退出路
+  });
+
+  it('R11：/delete 直达删除确认锚当前会话（复用 /sessions 确认视图）；确认后复焦回执；补全与 /help 词条随增；零事件会话诚实拒（修前红：无 /delete 命令）', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-delete-data-'), rigDir('tui-delete-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 零事件会话无库行——诚实拒不开屏
+    io.send('/delete\r');
+    await until(() => io.output.includes('没有可删除的内容'));
+    expect(io.output).not.toContain('将删除：');
+    // 一问后有库行 → 直达确认视图锚当前会话（/sessions d 键同一确认视图）
+    let mark = io.output.length;
+    io.send('一问\r');
+    await until(() => faux.state.callCount >= 1);
+    await until(() => io.output.slice(mark).includes(IDLE_HINT)); // run 收场（会话有库行——门同账的进度闲态锚）
+    mark = io.output.length;
+    io.send('/delete\r');
+    await until(() => io.output.includes('将删除：'));
+    expect(io.output.slice(mark)).toContain('不可恢复'); // 规范明文案（05 §2.5 定形注①）
+    expect(io.output.slice(mark)).toContain('enter 确认删除');
+    expect(io.output.slice(mark)).not.toContain('enter 切换'); // 非清单态直开
+    io.send('q'); // 取消 → 清单态 → 再 q 回主屏
+    await until(() => io.output.slice(mark).includes('enter 切换'));
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 补全与 /help 词条随增（补全源与命令册两消费面）——终端拉高整册一屏可见
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/del');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/delete'));
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('/delete');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 确认删除 → 编排复用（05 §2.5 六步）→ 复焦回执（归一根无会话 → 新会话）
+    mark = io.output.length;
+    io.send('/delete\r');
+    // 开屏是异步的（首拉清单后开副屏）——锚窗取新鲜切片（全文 includes 会命中上一次
+    // 确认帧的旧字节，enter 就会抢在副屏开出来之前发到主屏）
+    await until(() => io.output.slice(mark).includes('将删除：'));
+    io.send('\r');
+    // deleted → 就地滤行回清单（唯一会话被删 = 空清单诚实空态头行）
+    await until(() => io.output.slice(mark).includes('无会话'));
+    io.send('q'); // 回主屏——停屏缓冲补吐（删除回执 + 复焦回执）
+    await until(() => io.output.includes('已删除会话'));
+    await until(() => io.output.includes('当前会话已被删除——已切到新会话')); // R11 复焦回执措辞真源 = 07 L308 批注
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+  it('R27④：hidden 位只从命令册类消费面隐去——通道命令带 hidden=true 时补全源与 /help 命令册不列、键入即生效（修前红：无按位过滤照常列）', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('tui-hidden-data-'), rigDir('tui-hidden-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    stack.channels.registerCommand(
+      'probe-x',
+      () => stack.channels.notify(stack.channels.focusedId ?? '', '隐藏探针已执行'),
+      '隐藏探针（不应出现在补全与帮助）',
+      { hidden: true },
+    );
+    stack.channels.registerCommand('probe-y', () => undefined, '可见对照探针'); // 同前缀可见对照——弹层渲染落定锚
+    stack.channels.registerCommand('alias-probe', () => undefined, '别名探针', { aliases: ['aprobe'] });
+    // 补全源：弹层有防抖——以同前缀可见对照项出现为「弹层已渲染」锚，再断言隐藏项缺席
+    let mark = io.output.length;
+    io.send('/probe');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/probe-y')); // 对照项在场 = 弹层已落定
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('/probe-x'); // hidden 位过滤
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/aprob');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/alias-probe')); // 正名在场
+    expect(stripAnsi(io.output.slice(mark))).not.toMatch(/\/aprobe(?![a-z-])/); // 别名键不供给
+    io.send('\x15');
+    // /help 命令册：整册一屏可见（终端拉高）——隐藏命令不列、可见命令照列
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    const frame = stripAnsi(io.output.slice(mark));
+    expect(frame).not.toContain('/probe-x');
+    expect(frame).toContain('/probe-y'); // 非隐藏命令照列
+    expect(frame).toContain('/alias-probe'); // 正名照列
+    expect(frame).not.toMatch(/\/aprobe(?![a-z-])/); // 别名键不列
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    // 键入即生效：隐藏不拦截分发；别名随主名条目分发
+    io.send('/probe-x\r');
+    await until(() => io.output.includes('隐藏探针已执行'));
+    io.send('/aprobe\r');
+    await tick();
+    await tick();
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
+
+describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave 1b——R03 danger 档确认 / R39 /permissions 统一权限弹层）', () => {
+  /** 就绪门：footer 三行栈首画（起屏完成） */
+  const FOOTER_READY = '工作区写 · ';
+  /** danger 确认闸标题锚（07 §4.1 L322 翻档注钉死句） */
+  const CONFIRM_TITLE = '启用无沙箱模式？';
+  /** 统一权限弹层标题锚（07 §4.1 L288 R39 批注） */
+  const PICKER_TITLE = '更新模型权限';
+  /** 副屏出屏锚（末次收屏后主屏回显） */
+  const ALT_LEAVE = '\x1b[?1049l';
+  /** 在飞锚：件 7 OSC 进度序列忙态 */
+  const BUSY_HINT = '\x1b]9;4;3\x07';
+
+  /** 主屏回显等待：自 mark 起副屏出屏序计数达 n（picker 收 + confirm 收 = 2） */
+  const waitAltLeaveCount = (io: FakeTerminalIO, mark: number, n: number): Promise<void> =>
+    until(() => io.output.slice(mark).split(ALT_LEAVE).length - 1 >= n);
+
+  it('R03 路①（弹层选定 danger）：先弹确认——未确认不切档；缺省 enter = 取消 → 留原档 + 回执；footer 档位段不动（修前红：选定即切 danger）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r03-p1-data-'), rigDir('tui-r03-p1-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => io.output.slice(mark).includes(PICKER_TITLE));
+    io.send('\x1b[4~'); // End → danger 行
+    io.send('\r'); // 选定 danger → 应先弹确认
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+    expect(io.output.slice(mark)).not.toContain('沙箱模式：danger'); // 未确认不切档
+    expect(io.output.slice(mark)).not.toContain('YOLO');
+    mark = io.output.length;
+    io.send('\r'); // 缺省光标落「取消」——enter 即取消
+    await until(() => io.output.slice(mark).includes('已取消')); // 取消回执
+    await waitAltLeaveCount(io, mark, 1);
+    await until(() => io.output.slice(mark).includes(FOOTER_READY)); // 回主屏——footer 档位段原档
+    expect(io.output.slice(mark)).not.toContain('沙箱模式：danger');
+    expect(io.output.slice(mark)).not.toContain('无沙箱 · ');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R03 路①（弹层选定 danger）：↓ + enter = 确认 → 进档且回执正确（sandboxModeReceipt 单源）+ footer 换「无沙箱」/YOLO', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r03-p2-data-'), rigDir('tui-r03-p2-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => io.output.slice(mark).includes(PICKER_TITLE));
+    io.send('\x1b[4~');
+    io.send('\r');
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+    expect(io.output.slice(mark)).not.toContain('沙箱模式：danger');
+    mark = io.output.length;
+    io.send('\x1b[B'); // ↓ → 是，仍要继续
+    io.send('\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('danger')));
+    expect(stripAnsi(io.output.slice(mark))).toContain('沙箱模式：danger（即刻生效于后续工具调用）');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('无沙箱 · ')); // footer 沙箱段换词
+    expect(stripAnsi(io.output.slice(mark))).toContain('YOLO'); // 行1 模式词同源换词
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R03 路②（shift+tab 循环到 danger）：先弹确认——esc 取消留原档；再循环 ↓ enter 确认进档；从 danger 循环到 read-only 不弹确认（修前红：循环即切 danger）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r03-c1-data-'), rigDir('tui-r03-c1-ws-'));
+    await until(() => stripAnsi(io.output).includes('工作区写')); // footer 就绪门
+    let mark = io.output.length;
+    io.send('\x1b[Z'); // shift+tab：workspace-write → danger 候选
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE)); // 确认闸先弹
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('沙箱模式：danger');
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('YOLO');
+    mark = io.output.length;
+    io.send('\x1b'); // esc = 取消
+    await until(() => io.output.slice(mark).includes('已取消'));
+    await waitAltLeaveCount(io, mark, 1);
+    await until(() => stripAnsi(io.output.slice(mark)).includes(FOOTER_READY)); // 留原档
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('无沙箱 · ');
+    mark = io.output.length;
+    io.send('\x1b[Z'); // 再循环 → 确认闸
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+    io.send('\x1b[B'); // ↓ → 是，仍要继续
+    io.send('\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('danger')));
+    await until(() => stripAnsi(io.output.slice(mark)).includes('YOLO'));
+    // danger → read-only（SANDBOX_MODES 词序环回）：切回不弹确认、直切
+    mark = io.output.length;
+    io.send('\x1b[Z');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('read-only')));
+    expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('计划')); // MODE_SHORT read-only
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39 弹层：标题「更新模型权限」+ 三档行 + 当前项「（当前）」+ danger 警示语 + 审批策略行与预设；q 收屏', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r39-p-Data-'), rigDir('tui-r39-p-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    const mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE));
+    const frame = stripAnsi(io.output.slice(mark));
+    expect(frame).toContain('workspace-write（当前）'); // 当前项文本标记（boot 档 workspace-write）
+    expect(frame).toContain('read-only');
+    expect(frame).toContain('danger');
+    expect(frame).toContain('无沙箱——任何命令直跑宿主'); // danger 行警示语（07 L322 钉死句）
+    expect(frame).toContain('审批策略：ask'); // 审批策略行（boot 解析值——缺省 ask）
+    expect(frame).toContain('conservative / balanced / open'); // 预设名单源 APPROVAL_PRESETS
+    expect(frame).toContain('enter 选定');
+    expect(frame).toContain('esc 返回');
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39 内联成功：/permissions read-only 直切回执（不开弹层）；/permissions danger 内联形同门——先弹确认，esc 留原档，↓ enter 进档', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r39-i1-data-'), rigDir('tui-r39-i1-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/permissions read-only\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('read-only')));
+    expect(io.output.slice(mark)).not.toContain(PICKER_TITLE); // 内联形不开弹层
+    mark = io.output.length;
+    io.send('/permissions danger\r'); // 内联进 danger——同门
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+    expect(stripAnsi(io.output.slice(mark))).not.toContain('沙箱模式：danger');
+    mark = io.output.length;
+    io.send('\x1b'); // 取消
+    await until(() => io.output.slice(mark).includes('已取消'));
+    await waitAltLeaveCount(io, mark, 1);
+    await until(() => stripAnsi(io.output.slice(mark)).includes('只读 · ')); // 留原档 read-only
+    mark = io.output.length;
+    io.send('/permissions danger\r');
+    await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+    io.send('\x1b[B');
+    io.send('\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('danger')));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39 内联用法错：未知档 / 未知策略 / 多余参数 → 回执带可用清单 + 还原草稿（续键重画全文）+ 不送模型；修正后同稿可过', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-r39-i2-data-'), rigDir('tui-r39-i2-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/permissions bogus\r');
+    await until(() => io.output.slice(mark).includes('未知权限档「bogus」'));
+    expect(io.output.slice(mark)).toContain('read-only | workspace-write | danger'); // 可用清单
+    expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // 不进确认闸
+    expect(faux.state.callCount).toBe(0); // 不送模型
+    mark = io.output.length;
+    io.send('x'); // 还原草稿——续键重画全文
+    await until(() => stripAnsi(io.output.slice(mark)).includes('bogusx'));
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/permissions danger --approval-policy=nope\r');
+    await until(() => io.output.slice(mark).includes('未知审批策略「nope」'));
+    expect(io.output.slice(mark)).toContain('ask | never');
+    expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // 校验失败整笔不执行——档位亦不进确认闸
+    mark = io.output.length;
+    io.send('y');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('nopey'));
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/permissions danger extra\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('用法：/permissions'));
+    expect(faux.state.callCount).toBe(0);
+    // 修正后同稿可过：ctrl+u 清稿 → 合法形直切
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/permissions workspace-write\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('workspace-write')));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39 审批策略参数：--approval-policy=never 写 settings.json（与 /approval preset 的 policy 键同一正门）+ 回执明示下次启动生效；当前进程审批策略行不变', async () => {
+    const dataDir = rigDir('tui-r39-pol-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r39-pol-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    expect(readHostSettings(dataDir).settings.approvalPolicy).toBeUndefined(); // 写前：键缺席（缺省 ask）
+    let mark = io.output.length;
+    io.send('/permissions --approval-policy=never\r'); // 只给策略不给档——档位不动
+    await until(() => io.output.slice(mark).includes('审批策略'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('approvalPolicy=never');
+    expect(stripAnsi(io.output.slice(mark))).toContain('下次启动'); // 生效时点诚实句
+    expect(stripAnsi(io.output.slice(mark))).not.toContain(sandboxModeReceipt('danger'));
+    expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('never'); // 落盘
+    // 当前进程审批策略行仍报 boot 解析值（ask）——弹层现取 stack 读面
+    mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('审批策略：ask'));
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39：/sandbox 是 /permissions 的隐藏别名——键入开同一弹层（含带参形）；补全源与 /help 命令册不列，/permissions 正名在册（修前红：/sandbox 自带计数头弹层且在册）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-r39-alias-data-'), rigDir('tui-r39-alias-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/sandbox\r'); // 别名键入即生效——同一统一弹层
+    await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE));
+    expect(io.output.slice(mark)).not.toContain('◆ 沙箱 · 3 级'); // 旧计数头退场
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    mark = io.output.length;
+    io.send('/sandbox read-only\r'); // 别名带参随主名条目走内联位
+    await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('read-only')));
+    // 补全源：/san 无 /sandbox；/perm 有 /permissions（弹层有防抖——以正名在场为落定锚）
+    io.send('\x15');
+    io.rows = 60;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/san');
+    await tick();
+    await tick();
+    await tick();
+    expect(stripAnsi(io.output.slice(mark))).not.toMatch(/\/sandbox(?![a-z-])/);
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/permi');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/permissions'));
+    io.send('\x15');
+    // /help 命令册（终端拉高整册一屏可见）
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    const helpFrame = stripAnsi(io.output.slice(mark));
+    expect(helpFrame).toContain('/permissions');
+    expect(helpFrame).not.toMatch(/\/sandbox(?![a-z-])/); // 隐藏别名不列
+    io.send('q');
+    await until(() => io.output.includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R39：availableDuringTask 取 true——任务进行中 /permissions 照常开弹层（codex Permissions 在 true 组）', async () => {
+    const { entry, io, faux } = await rigEntry(rigDir('tui-r39-busy-data-'), rigDir('tui-r39-busy-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    faux.setResponses([
+      async () => {
+        await gate;
+        return messageOf();
+      },
+    ]);
+    io.send('一问\r');
+    await until(() => io.output.includes(BUSY_HINT)); // run 在飞
+    const mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE)); // 忙态照常开
+    expect(io.output.slice(mark)).not.toContain('在任务进行中不可用');
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    releaseFirst(); // 首 run 放行 → run 收场
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/approval 既有子动词保留不动：status 缺省回执（sandbox 模式 + 审批 policy 两旋钮）与坏参用法错同旧', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-approval-keep-data-'), rigDir('tui-approval-keep-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/approval\r');
+    await until(() => io.output.slice(mark).includes('sandbox 模式 = '));
+    expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = ask');
+    expect(stripAnsi(io.output.slice(mark))).toContain('balanced'); // 三档预设一览
+    mark = io.output.length;
+    io.send('/approval preset nope\r');
+    await until(() => io.output.slice(mark).includes('未知预设名：nope'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });

@@ -57,8 +57,10 @@ import type { StyledLine } from '../backend/ansi-rows.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import type { AgentMessage, UiForkEditAnchor } from '../../../contracts/index.js';
 import { sessionColor, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import { HEAD_MARKS, renderViewerHintBar } from '../panels/panel-chrome.js';
+import { loadingGlyph, loadingNextFrameDelay } from '../status/loading-glyph.js';
 
 /** 回看器装配选项 */
 export interface HistoryViewerOptions {
@@ -130,6 +132,17 @@ export interface HistoryViewerOptions {
    * 重画；装配接 altHost requestRepaint——openSessions 同柄同律）。
    */
   readonly requestRepaint?: () => void;
+  /**
+   * 加载位转轮三注入（R21——braille 转轮迁加载位；2026-12-02 TUI 对标 Codex
+   * 批 07 篇 L271）：now = 活钟（更早页拉起点起算 elapsed；测试注入固定钟；
+   * 缺省 Date.now）；animationsEnabled = 动效门（settings.json animations 键装配
+   * 位注入；缺省 true；false = 静态 `◌` 零帧调度）；scheduleFrame = 渲染期下一
+   * 帧请求柄（装配接 backend scheduleAltFrame；缺席 = 静态首帧零动画）——与
+   * requestRepaint 同「viewer 不自驱重画」纪律。
+   */
+  readonly now?: () => number;
+  readonly animationsEnabled?: boolean;
+  readonly scheduleFrame?: (delayMs: number) => void;
 }
 
 /** 搜索匹配定位（逻辑行 + UTF-16 区间〔start 含 end 不含〕） */
@@ -250,6 +263,13 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   private autoPagesLoaded = 0;
   /** 异步请帧（prepend 回执/失败态落位后重画——装配接 altHost requestRepaint） */
   private readonly requestRepaint: (() => void) | undefined;
+  /** 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄 + 字形样式（accent 主题单源） */
+  private readonly clock: () => number;
+  private readonly animationsEnabled: boolean;
+  private readonly scheduleFrame: ((delayMs: number) => void) | undefined;
+  private readonly loadingGlyphStyle: Readonly<CellStyle>;
+  /** 更早页拉起点（R21——转轮 elapsed 基准；null = 不在飞） */
+  private loadingSinceMs: number | null = null;
   /** 页级行集构建锚（构造期定格——折宽/主题快照档，prepend 页同锚同板） */
   private readonly pageColumns: number;
   private readonly pageTheme: ResolvedTheme | undefined;
@@ -285,6 +305,11 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     this.onLoadOlder = options.onLoadOlder;
     this.nextBeforeSeq = options.onLoadOlder !== undefined ? (options.nextBeforeSeq ?? null) : null;
     this.requestRepaint = options.requestRepaint;
+    // 加载位转轮（R21）：缺省形 = 真钟 + 动效开 + 零调度（静态首帧）
+    this.clock = options.now ?? Date.now;
+    this.animationsEnabled = options.animationsEnabled ?? true;
+    this.scheduleFrame = options.scheduleFrame;
+    this.loadingGlyphStyle = Object.freeze({ fg: (options.theme ?? DEFAULT_THEME).accent });
     super.setLines(first.styled.map((line) => line.plain)); // 开屏贴尾（follow 初始 true）
     this.searchEditor = new Editor({
       maxVisibleLines: 1, // 单行档——搜索框
@@ -353,6 +378,25 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   }
 
   /**
+   * 加载位占位行（R21——更早页拉在飞）：`<glyph> 正在加载更早…`——glyph accent、
+   * label dim（对标来源 sidebar_document.rs:261-266 同形）；帧 = loadingGlyph
+   * (elapsed / 动效门)，渲染期经 scheduleFrame 请求下一帧（帧界对齐——宿主合并
+   * 调度，viewer 零定时器）。起点缺席（防御）按 elapsed 0 首帧形。
+   */
+  private writeLoadingLine(buffer: CellBuffer, row: number, col: number, width: number, label: string): void {
+    const elapsed = this.loadingSinceMs === null ? 0 : Math.max(0, this.clock() - this.loadingSinceMs);
+    const glyph = loadingGlyph(elapsed, this.animationsEnabled);
+    if (glyph !== '') {
+      buffer.writeText(row, col, glyph, this.loadingGlyphStyle);
+      buffer.writeText(row, col + 2, fitLine(label, Math.max(0, width - 2)), HINT_STYLE);
+    } else {
+      buffer.writeText(row, col, fitLine(label, width), HINT_STYLE);
+    }
+    const delay = loadingNextFrameDelay(elapsed, this.animationsEnabled);
+    if (delay !== null) this.scheduleFrame?.(delay);
+  }
+
+  /**
    * 更早页触发（挂点三处：handleEvent 尾 / 滚轮向上路 / render 尾自动续拉）：
    * 判据 = 注入在场 + 游标非空 + 单飞锁 + **到顶**（scrollOffset === 0——溢出态
    * 上滚到顶的用户触发与不溢出一屏装下的自动续拉场景在到顶判据上统一：不溢出
@@ -367,16 +411,19 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     const beforeSeq = this.nextBeforeSeq;
     this.loadingOlder = true;
     this.loadFailed = false;
+    this.loadingSinceMs = this.clock(); // 转轮起点（R21）
     this.requestRepaint?.(); // 占位行换装 loading 态
     this.onLoadOlder(beforeSeq).then(
       (page) => {
         this.loadingOlder = false;
+        this.loadingSinceMs = null;
         this.loadAttempted = true;
         this.prependPage(page);
         this.requestRepaint?.();
       },
       () => {
         this.loadingOlder = false;
+        this.loadingSinceMs = null;
         this.loadAttempted = true;
         this.loadFailed = true;
         this.requestRepaint?.(); // 占位行换装 failed 态（重试 = 到顶事件再触发）
@@ -510,9 +557,14 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     const viewHeight = region.height - 1 - placeholderArea - chromeBottom;
     if (viewHeight > 0) {
       // 占位行（固定行位——不进 ScrollView 行集：结构性不污染搜索域/fork 行位
-      // 账/选区坐标系；四态词面随分页态换装，dim 同 hint 族；fitLine 收口同头行）
+      // 账/选区坐标系；四态词面随分页态换装，dim 同 hint 族；fitLine 收口同头行）；
+      // 在飞 loading 形前缀加载转轮（R21——braille 十帧 100ms / 动效关 `◌`）
       if (placeholderArea > 0) {
-        buffer.writeText(region.row + 1, region.col, fitLine(this.placeholderText(), region.width), HINT_STYLE);
+        if (this.loadingOlder) {
+          this.writeLoadingLine(buffer, region.row + 1, region.col, region.width, '正在加载更早…');
+        } else {
+          buffer.writeText(region.row + 1, region.col, fitLine(this.placeholderText(), region.width), HINT_STYLE);
+        }
       }
       super.render(buffer, {
         row: region.row + 1 + placeholderArea,
@@ -587,7 +639,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
         }
       }
       // enter 族含 alt 修饰（挖掘 26 轮 [3]）+ 册驱动确认键（挖掘 27 轮 [5]/[6]）：
-      // 字面 Enter 族（!ctrl/!meta——alt/shift 组合全兼容，alt+enter 候跑习惯键
+      // 字面 Enter 族（!ctrl/!meta——alt/shift 组合全兼容，alt+enter〔R25 起换行键〕习惯键
       // 与 shift 定向既有锁）或册内 submit/queue-followup 命中（改键面习惯提交键
       // ——修前字面拦截对改键盲视，穿透命中 handleSubmit 全清取文静默丢查询）
       // 同语义归并跳匹配

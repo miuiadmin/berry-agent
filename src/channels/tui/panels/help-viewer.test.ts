@@ -53,6 +53,34 @@ describe('buildHelpLines 行集构造（纯函数）', () => {
     expect(empty[1]).toBe('（暂无可用命令）');
   });
 
+  it('隐藏位过滤（R06/R27 批注——hidden 命令只从命令册类消费面隐去）：hidden 条目不进命令册；非隐藏条目照常（修前红：无按位过滤照常列）', () => {
+    const lines = buildHelpLines(
+      [
+        { name: 'exit', description: '退出' },
+        { name: 'quit', description: '隐藏别名', hidden: true },
+        { name: 'status', description: '状态', hidden: false },
+      ],
+      [],
+    );
+    const has = (name: string, desc: string): boolean =>
+      lines.some((line) => line.startsWith(`/${name}`) && line.includes(desc));
+    expect(has('exit', '退出')).toBe(true);
+    expect(has('status', '状态')).toBe(true);
+    expect(lines.some((line) => line.startsWith('/quit'))).toBe(false); // 隐藏条目不列
+    // 全隐藏形 = 空册如实（「（暂无可用命令）」——不虚报空段）
+    const allHidden = buildHelpLines([{ name: 'quit', hidden: true }], []);
+    expect(allHidden[1]).toBe('（暂无可用命令）');
+    // 名列宽按过滤后的可见集计算（隐藏长名不撑宽对齐列）
+    const width = buildHelpLines(
+      [
+        { name: 'a-very-long-hidden-name', hidden: true },
+        { name: 'go', description: '走' },
+      ],
+      [],
+    );
+    expect(width[1]).toBe('/go 走');
+  });
+
   it('键位册段：按域分组头 + 不可覆盖注记随可覆盖性（ctrl+p 可覆盖不标）', () => {
     const lines = buildHelpLines([], ACTIONS);
     const keyIndex = lines.indexOf('── 键位 ──');
@@ -67,6 +95,24 @@ describe('buildHelpLines 行集构造（纯函数）', () => {
       '· 思考块',
       'ctrl+t  思考块折叠/展开',
     ]);
+  });
+
+  it('无缺省键动作（R25 ③ 候跑席 keys=[]）：键段注记「未绑定」不呈空段（修前红锚：裸标签无键段——读者无从知其可自绑）', () => {
+    const lines = buildHelpLines(
+      [],
+      [
+        {
+          id: 'editor.queue',
+          scope: 'editor',
+          label: '提交（任务运行中则排队候跑）',
+          keys: ['tab'],
+          overridable: true,
+        },
+        { id: 'editor.queue-followup', scope: 'editor', label: '候跑提交', keys: [], overridable: true },
+      ],
+    );
+    const keyIndex = lines.indexOf('── 键位 ──');
+    expect(lines.slice(keyIndex + 1)).toEqual(['· 编辑器', 'tab  提交（任务运行中则排队候跑）', '未绑定  候跑提交']);
   });
 
   it('命令描述缺席 = 裸名行（trimEnd 不留尾随空格）', () => {

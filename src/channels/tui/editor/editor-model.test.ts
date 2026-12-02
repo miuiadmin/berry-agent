@@ -609,6 +609,71 @@ describe('EditorModel 视觉行查询', () => {
   });
 });
 
+/* ---------------- 词边界软折下的光标算术（R30 editor-033——2026-12-02 翻档回归锁） ---------------- */
+
+describe('EditorModel 词边界软折下的光标映射与垂直移动', () => {
+  it('上下键按视觉行跨词折段移动：段界随词折点（修前硬折段界下落位不同）', () => {
+    // 段 [0,6) 'hello ' / [6,15) 'world foo'（宽 10）
+    const m = modelWith('hello world foo', 10);
+    // 光标落 'world' 内（wo|rld，col 8）：显示列 = 8 − 6 = 2 → 上移落 'hello' 同列
+    m.moveHome();
+    m.jumpToChar('r', 'forward');
+    expect(m.getCursor()).toEqual({ line: 0, col: 8 });
+    expect(m.currentVisualLine(m.visualLines())).toBe(1);
+    m.moveUp();
+    expect(m.getCursor()).toEqual({ line: 0, col: 2 }); // he|llo（修前：硬折单段内 no-op 留 col 8）
+    m.moveDown();
+    expect(m.getCursor()).toEqual({ line: 0, col: 8 }); // 回 wo|rld
+    // 行首起下移：显示列 3 → 次段同列
+    m.moveHome();
+    for (let i = 0; i < 3; i++) m.moveRight();
+    m.moveDown();
+    expect(m.getCursor()).toEqual({ line: 0, col: 9 }); // wor|ld foo（修前 no-op 留 col 3）
+  });
+
+  it('悬挂空白内的光标仍属前段（显示列越段宽不换行）、跨过空白即落次段首', () => {
+    // 段 [0,6) 'ab    '（宽 2——四空格悬挂）/ [6,8) 'cd'（宽 2）
+    const m = modelWith('ab    cd', 4);
+    const map = m.visualLines();
+    m.moveHome();
+    for (let i = 0; i < 3; i++) m.moveRight();
+    expect(m.currentVisualLine(map)).toBe(0); // 悬挂空格内 col 3（修前：硬折段界 4 → 行 1）
+    for (let i = 0; i < 2; i++) m.moveRight();
+    expect(m.getCursor()).toEqual({ line: 0, col: 5 });
+    expect(m.currentVisualLine(map)).toBe(0); // 仍属前段（修前行 1）
+    m.moveRight();
+    expect(m.getCursor()).toEqual({ line: 0, col: 6 });
+    expect(m.currentVisualLine(map)).toBe(1); // 跨过空白 → 次段首
+    // 悬挂位上下移：源显示列 5 越段宽 2 夹尾 → 目标段尾
+    m.moveLeft();
+    expect(m.getCursor()).toEqual({ line: 0, col: 5 });
+    m.moveDown();
+    expect(m.getCursor()).toEqual({ line: 0, col: 8 });
+    m.moveUp(); // 回程 sticky 列 5 > 段宽 2 → 夹前段可见尾（'ab' 后）
+    expect(m.getCursor()).toEqual({ line: 0, col: 2 });
+  });
+
+  it('home / end 语义不随折形变：逻辑行首尾（词折多段下仍一步到边）', () => {
+    const m = modelWith('hello world foo', 10);
+    m.moveHome();
+    expect(m.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(m.currentVisualLine(m.visualLines())).toBe(0);
+    m.moveEnd();
+    expect(m.getCursor()).toEqual({ line: 0, col: 15 }); // 行尾属末段
+    expect(m.currentVisualLine(m.visualLines())).toBe(1);
+    expect(m.cursorDisplayColumn()).toBe(15);
+  });
+
+  it('CJK 逐字可断的混排行：上下移显示列对齐（双宽不漂移）', () => {
+    // '你好 world' @6：段 [0,3) '你好 '（宽 4）/ [3,8) 'world'（宽 5）
+    const m = modelWith('你好 world', 6);
+    m.moveUp(); // 行尾（显示列 9）→ 夹尾到前段宽 4 → '你好' 后（col 2）
+    expect(m.getCursor()).toEqual({ line: 0, col: 2 });
+    m.moveDown(); // sticky 9 > 5 → 夹后段尾
+    expect(m.getCursor()).toEqual({ line: 0, col: 8 });
+  });
+});
+
 /* ---------------- kill-ring 集成（R3 批 10j） ---------------- */
 
 describe('EditorModel kill-ring 集成', () => {
@@ -749,6 +814,52 @@ describe('EditorModel 粘贴标记化', () => {
     m.insertPaste(smallPaste);
     expect(m.getLines()).toEqual(['a', 'b', 'c']);
     expect(m.isPasteMarkerLine(0)).toBe(false);
+  });
+
+  it('R18 双判据边界——行数：恰 20 行整段入框、21 行标记化', () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `行${i}`).join('\n');
+    const m = new EditorModel();
+    m.insertPaste(twenty);
+    expect(m.getLines()).toHaveLength(20);
+    expect(m.isPasteMarkerLine(0)).toBe(false);
+    const m2 = new EditorModel();
+    m2.insertPaste(`${twenty}\n行20`);
+    expect(m2.getLines()).toEqual(['[paste #1 +21 lines]']);
+  });
+
+  it('R18 双判据边界——字符数：单行恰 1000 码点整段入框、1001 码点标记化（修前长单行永不折叠）', () => {
+    const m = new EditorModel();
+    m.insertPaste('a'.repeat(1000)); // 恰阈——不折叠
+    expect(m.getLines()).toEqual(['a'.repeat(1000)]);
+    expect(m.isPasteMarkerLine(0)).toBe(false);
+    const m2 = new EditorModel();
+    m2.insertPaste('a'.repeat(1001)); // 超阈——单行亦折叠
+    expect(m2.getLines()).toEqual(['[paste #1 +1 lines]']);
+    expect(m2.isPasteMarkerLine(0)).toBe(true);
+    // 码点计数（代理对计 1——与提交帽 chars().count() 口径同）：1000 个 emoji（2000 码元）
+    // 不折叠、1001 个折叠
+    const m3 = new EditorModel();
+    m3.insertPaste('😀'.repeat(1000));
+    expect(m3.isPasteMarkerLine(0)).toBe(false);
+    const m4 = new EditorModel();
+    m4.insertPaste('😀'.repeat(1001));
+    expect(m4.isPasteMarkerLine(0)).toBe(true);
+  });
+
+  it('R18 双判据取或：行数阈内而字符数超阈走标记化——四律维持（原子占位 / 提交展开 / undo 整段 / 光标整段算术）', () => {
+    // 10 行 × 100 字符 + 9 换行 = 1009 码点（行数 ≤ 20、字符 > 1000）
+    const longLines = Array.from({ length: 10 }, () => 'b'.repeat(100)).join('\n');
+    const m = new EditorModel();
+    m.insertPaste(longLines);
+    expect(m.getLines()).toEqual(['[paste #1 +10 lines]']); // 修前：10 行整段入框
+    expect(m.getCursor()).toEqual({ line: 0, col: 20 }); // 光标落标记行尾（整段算术）
+    m.moveHome();
+    m.backspace(); // 标记行上删除 = 删整行 + 注销登记
+    expect(m.getText()).toBe('');
+    m.undo(); // undo 单步整段复回
+    expect(m.getLines()).toEqual(['[paste #1 +10 lines]']);
+    expect(m.isPasteMarkerLine(0)).toBe(true);
+    expect(m.submit()).toBe(longLines); // 提交时展开回正文
   });
 
   it('行中粘贴标记：劈行独占、前后文本保全', () => {

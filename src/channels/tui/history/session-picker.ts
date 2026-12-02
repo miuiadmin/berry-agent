@@ -18,6 +18,11 @@
  *   esc·q 取消；回执 busy/missing 留确认视图呈就地状态行（notify 副屏期
  *   走停屏缓冲——面板须自带呈现），deleted 就地滤行回清单（刷新重拉最小
  *   形）；注入缺席 'd' 键无效零行为变；
+ * - **删除确认预置位**（2026-12-02 TUI 对标 Codex 批 R11 批注——`/delete`
+ *   薄壳）：confirmTargetId 在场、在清单内且 onDelete 在场时**开屏即确认
+ *   视图**锚该会话——复用 'd' 键同一确认视图与回调（零第二套确认 UI）；
+ *   取消回清单态、光标落预置会话行；目标不在清单 / onDelete 缺席回落清单
+ *   态（不虚报确认视图——调用方守卫在通道核 confirmDeleteFocusedSession）；
  * - **归档与视图切换**（53 轮件 B——05 §9 archived_at 专列兑现）：'a'
  *   （key/text 双轨）当前视图向位翻（active 归档 / archived 恢复）免确认
  *   就地滤行 + totalCount 恒 −1〔行离当前视图——视图域总数两向统一〕+
@@ -53,8 +58,11 @@
  *   光标窗口非 ScrollView——离散行序直读免 percent 算术；行源 visibleSessions
  *   单源〔搜索过滤随动〕；空清单/搜索零命中态读数不现〔无行可读〕；行宽
  *   窄于地板 24 读数退场提示独占——viewer 底行读数同律）；
- * - **退出键面**：q/Esc 取消退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏
- *   再转退出柄）——副屏键面补丁三件套与件 8 同律。
+ * - **退出键面**：q/Esc 取消退出、Ctrl+C 退出选择器回原会话（R26 选择器族
+ *   ——2026-12-02 TUI 对标 Codex 批 07 §4.1 L283 翻档注：不打断在飞 run、恒
+ *   退出〔搜索态 / 确认视图不逐层退〕——codex resume_picker.rs:1669-1676
+ *   Ctrl+C → Exit；页脚「ctrl+c 返回」段随增）、Ctrl+D 退出进程（先收副屏
+ *   再转退出柄）——副屏键面补丁与件 8 同律（ctrl+c 一键自此分立）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { basename } from 'node:path';
@@ -75,11 +83,14 @@ import {
   CURSOR_MARK,
   HEAD_MARKS,
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   fitIndicatorViewport,
   moreHint,
+  paintSelectionRow,
   stepCursorWrap,
 } from '../panels/panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { loadingGlyph, loadingNextFrameDelay } from '../status/loading-glyph.js';
 
 /** 切换器装配选项 */
 export interface SessionPickerOptions {
@@ -91,7 +102,11 @@ export interface SessionPickerOptions {
   /** 选定回调（通道核闭包——registry.focus() 既有权威路） */
   readonly onSelect: (sessionId: string) => void;
   readonly onExit: () => void;
-  /** 打断在飞 run（打断目标 = 当前聚焦会话——装配闭包自知，非光标行） */
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批，
+   * 07 §4.1 L283 翻档注）后本键面不再消费（保留供装配面零改接线；待后续批
+   * 统一摘除死注入位）。打断仍归主屏 ctrl+c。
+   */
   readonly onInterrupt?: () => void;
   readonly onQuit?: () => void;
   /**
@@ -100,6 +115,13 @@ export interface SessionPickerOptions {
    * 面板另呈就地状态行：busy/missing/异常留确认视图，用户可取消重试）。
    */
   readonly onDelete?: (sessionId: string) => Promise<UiSessionDeleteResult>;
+  /**
+   * 删除确认预置目标位（2026-12-02 TUI 对标 Codex 批 R11 批注——`/delete`
+   * 薄壳直达确认）：在场、在清单内且 onDelete 在场时开屏即确认视图锚该会话
+   * （复用 'd' 键同一确认视图）；缺席 = 清单态现行行为零变。自守卫：目标
+   * 不在清单 / onDelete 缺席回落清单态（不虚报确认视图）。
+   */
+  readonly confirmTargetId?: string;
   /**
    * 尾段预览懒加载闭包（挖掘 35 轮 B5——注入在场才有 tab 展开键行为，
    * 缺席键无效零行为变〔onDelete 同律〕）。异步回执归本面板缓存 +
@@ -164,6 +186,24 @@ export interface SessionPickerOptions {
    * 才换新基准；测试注入固定钟；缺省 Date.now()）。
    */
   readonly nowMs?: number;
+  /**
+   * 加载位注入钟（R21——加载转轮 elapsed 基准：续页拉 / 预览拉起点起算；
+   * 测试注入固定钟步进；缺省 Date.now）。与 nowMs（相对时基准，构造期定格）
+   * 分职：本位是活钟（每帧现拉）。
+   */
+  readonly now?: () => number;
+  /**
+   * 动效门（R21——settings.json animations 键装配位注入；缺省 true；false =
+   * 加载位静态 `◌`、零帧调度）。
+   */
+  readonly animationsEnabled?: boolean;
+  /**
+   * 加载位帧请求柄（R21——渲染期请求下一帧〔帧界对齐 100ms〕；装配接
+   * backend scheduleAltFrame → altHost requestRepaint；缺席 = 静态首帧零动画
+   * 〔测试缺省形〕）。与 requestRepaint 同「面板不自驱重画」纪律：本件零
+   * 定时器，只请求宿主调度。
+   */
+  readonly scheduleFrame?: (delayMs: number) => void;
 }
 
 /** 提示行样式（dim——注⑩：engine DIM_STYLE 单源） */
@@ -185,9 +225,9 @@ const LOAD_NEAR_THRESHOLD = 5;
  * 百分比〕，值同律非同源）。
  */
 const READOUT_FLOOR_WIDTH = 24;
-/** 预览缓存态（呈现即缓存——三占位态与成功态同账） */
+/** 预览缓存态（呈现即缓存——三占位态与成功态同账；loading 携起点供转轮 elapsed） */
 type PreviewState =
-  | { readonly status: 'loading' }
+  | { readonly status: 'loading'; readonly since: number }
   | { readonly status: 'ok'; readonly lines: readonly UiSessionPreviewLine[] }
   | { readonly status: 'empty' }
   | { readonly status: 'error'; readonly message: string };
@@ -254,7 +294,6 @@ export class SessionPicker implements OverlayContent {
   private totalCount: number | undefined;
   private readonly onSelect: (sessionId: string) => void;
   private readonly onExit: () => void;
-  private readonly onInterrupt: (() => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   private readonly onDelete: ((sessionId: string) => Promise<UiSessionDeleteResult>) | undefined;
   private readonly onPreview: ((sessionId: string) => Promise<readonly UiSessionPreviewLine[]>) | undefined;
@@ -276,10 +315,25 @@ export class SessionPicker implements OverlayContent {
   private viewportHeight = 1;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
+  /** 加载位转轮字形样式（R21——accent；主题单源） */
+  private readonly loadingGlyphStyle: Readonly<CellStyle>;
   /** 相对时基准（构造期定格——挖掘 35 轮 B10） */
   private readonly nowMs: number;
+  /** 加载位注入钟（R21——转轮 elapsed 活钟；缺省 Date.now） */
+  private readonly clock: () => number;
+  /** 动效门（R21——false = 加载位静态 `◌` 零帧调度） */
+  private readonly animationsEnabled: boolean;
+  /** 加载位帧请求柄（R21——缺席 = 静态首帧零动画） */
+  private readonly scheduleFrame: ((delayMs: number) => void) | undefined;
+  /** 续页拉起点（R21——转轮 elapsed 基准；null = 不在飞） */
+  private loadingMoreSinceMs: number | null = null;
   /** 预览区展开态（挖掘 35 轮 B5——tab toggle；展开才拉才画） */
   private previewOpen = false;
   /** 预览缓存（会话 id → 呈现态——光标回访免重复拉；迟到回执落缓存无害） */
@@ -323,7 +377,6 @@ export class SessionPicker implements OverlayContent {
     this.totalCount = options.totalCount;
     this.onSelect = options.onSelect;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.onDelete = options.onDelete;
     this.onPreview = options.onPreview;
@@ -342,7 +395,27 @@ export class SessionPicker implements OverlayContent {
     this.onSwitchView = options.onSwitchView;
     this.requestRepaint = options.requestRepaint;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
+    this.loadingGlyphStyle = Object.freeze({ fg: (options.theme ?? DEFAULT_THEME).accent });
     this.nowMs = options.nowMs ?? Date.now();
+    // 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄——缺省形 = 真钟 + 动效开
+    // + 零调度（静态首帧：测试与未接线装配零自驱）
+    this.clock = options.now ?? Date.now;
+    this.animationsEnabled = options.animationsEnabled ?? true;
+    this.scheduleFrame = options.scheduleFrame;
+    // 删除确认预置位（R11——/delete 薄壳）：目标在清单且 onDelete 在场才进确认
+    // 视图（无回调的确认是死端——enter 无从删除）；光标落预置行（取消回清单
+    // 后续浏览的位）。目标不在清单 / onDelete 缺席零动作 = 清单态现行行为
+    if (options.confirmTargetId !== undefined && this.onDelete !== undefined) {
+      const at = this.sessions.findIndex((s) => s.id === options.confirmTargetId);
+      if (at >= 0) {
+        this.cursor = at;
+        this.confirmTarget = this.sessions[at];
+        this.confirmStatus = undefined;
+        this.deleteInFlight = false;
+        this.view = 'confirm';
+      }
+    }
   }
 
   /** 量高：清单形 = 头行 + 清单全量 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化）；展开态加预览区（空行 + 内容行——缓存态单源）；确认视图定高（头 + 警示 + 状态行预留 + 底行） */
@@ -392,10 +465,12 @@ export class SessionPicker implements OverlayContent {
     if (visible.length === 0) return;
     if (visible.length - (this.offset + this.viewportHeight) > LOAD_NEAR_THRESHOLD) return;
     this.loadingMore = true;
+    this.loadingMoreSinceMs = this.clock(); // 转轮起点（R21）
     const cursor = this.moreCursor;
     this.onLoadMore(cursor).then(
       (page) => {
         this.loadingMore = false;
+        this.loadingMoreSinceMs = null;
         this.loadAttempted = true;
         // append 去重按 id（双保险——游标序两页同序防重为主，构造/删除竞窗兜底）
         const known = new Set(this.sessions.map((s) => s.id));
@@ -407,6 +482,7 @@ export class SessionPicker implements OverlayContent {
       },
       () => {
         this.loadingMore = false;
+        this.loadingMoreSinceMs = null;
         this.loadAttempted = true;
         // 续页位不动（可重试）——占位回「↓ 加载更早…」形
         this.requestRepaint?.();
@@ -513,10 +589,22 @@ export class SessionPicker implements OverlayContent {
     }
     // 占位行（挖掘 51 轮件 A——清单视口正下方固定行，不随滚动〔虚拟尾行需
     // 扩 clampOffset 才可达，固定行位零交互〕；三态词面：在飞「加载中…」/
-    // 有续页「↓ 加载更早…」/ 终态「已到最早」——dim 同 hint 族）
+    // 有续页「↓ 加载更早…」/ 终态「已到最早」——dim 同 hint 族）；在飞形前缀
+    // 加载转轮（R21——braille 十帧 100ms / 动效关 `◌`）
     if (placeholderArea > 0) {
-      const placeholder = this.loadingMore ? '加载中…' : this.moreCursor !== null ? '↓ 加载更早…' : '已到最早';
-      buffer.writeText(region.row + 1 + viewHeight, region.col, fitLine(placeholder, region.width), HINT_STYLE);
+      if (this.loadingMore) {
+        this.writeLoadingLine(
+          buffer,
+          region.row + 1 + viewHeight,
+          region.col,
+          region.width,
+          '加载中…',
+          this.loadingMoreSinceMs,
+        );
+      } else {
+        const placeholder = this.moreCursor !== null ? '↓ 加载更早…' : '已到最早';
+        buffer.writeText(region.row + 1 + viewHeight, region.col, fitLine(placeholder, region.width), HINT_STYLE);
+      }
     }
     if (previewArea > 0)
       this.renderPreview(
@@ -537,14 +625,21 @@ export class SessionPicker implements OverlayContent {
     const bottomHint =
       this.sessions.length === 0
         ? this.onSwitchView !== undefined
-          ? hintLine(switchLabel, 'q/esc 返回')
-          : 'q/esc 返回'
+          ? hintLine(switchLabel, 'q/esc 返回', 'ctrl+c 返回')
+          : hintLine('q/esc 返回', 'ctrl+c 返回')
         : this.searchQuery !== null
           ? visible.length === 0
             ? hintLine('输入过滤', 'esc 清搜索')
             : this.onPreview !== undefined
-              ? hintLine('输入过滤', '↑↓ 移动', enterLabel, this.previewOpen ? 'tab 收预览' : 'tab 预览', 'esc 清搜索')
-              : hintLine('输入过滤', '↑↓ 移动', enterLabel, 'esc 清搜索')
+              ? hintLine(
+                  '输入过滤',
+                  '↑↓ 移动',
+                  enterLabel,
+                  this.previewOpen ? 'tab 收预览' : 'tab 预览',
+                  'esc 清搜索',
+                  'ctrl+c 返回',
+                )
+              : hintLine('输入过滤', '↑↓ 移动', enterLabel, 'esc 清搜索', 'ctrl+c 返回')
           : (() => {
               // 非搜索态段收集（挖掘 50 轮件 C——段族化：'o 开史' 段注入在场才
               // 入，段序 'd 删除' 后 'q/esc 返回' 前〔窄窗 fitLine 尾段让位截断
@@ -557,7 +652,7 @@ export class SessionPicker implements OverlayContent {
               if (this.onDelete !== undefined) segments.push('d 删除');
               if (this.onOpenHistory !== undefined && this.sessionView === 'active') segments.push('o 开史');
               if (this.onSwitchView !== undefined) segments.push(switchLabel);
-              segments.push('q/esc 返回');
+              segments.push('q/esc 返回', 'ctrl+c 返回'); // R26：选择器族 ctrl+c = 返回（退出段邻位——窄窗 fitLine 尾段让位序同退出键）
               return hintLine(...segments);
             })();
     // 底行提示 + 右缘位置读数（39 池 P4 件）：键面如实——缺席保持原形不虚报；
@@ -582,6 +677,33 @@ export class SessionPicker implements OverlayContent {
   }
 
   /**
+   * 加载位占位行（R21——braille 转轮迁加载位）：`<glyph> <label>`——glyph accent
+   * （对标来源 sidebar_document.rs:261-266 `glyph accent + label dim` 同形），
+   * label dim（hint 族同档）；帧 = loadingGlyph(elapsed / 动效门)，延迟出场期
+   * 空串零写（label 顶到行首）；渲染期经 scheduleFrame 请求下一帧（帧界对齐
+   * ——宿主合并调度，面板零定时器）。since null = 起点缺席防御形（elapsed 0）。
+   */
+  private writeLoadingLine(
+    buffer: CellBuffer,
+    row: number,
+    col: number,
+    width: number,
+    label: string,
+    since: number | null,
+  ): void {
+    const elapsed = since === null ? 0 : Math.max(0, this.clock() - since);
+    const glyph = loadingGlyph(elapsed, this.animationsEnabled);
+    if (glyph !== '') {
+      buffer.writeText(row, col, glyph, this.loadingGlyphStyle);
+      buffer.writeText(row, col + 2, fitLine(label, Math.max(0, width - 2)), HINT_STYLE);
+    } else {
+      buffer.writeText(row, col, fitLine(label, width), HINT_STYLE);
+    }
+    const delay = loadingNextFrameDelay(elapsed, this.animationsEnabled);
+    if (delay !== null) this.scheduleFrame?.(delay);
+  }
+
+  /**
    * 预览区落位（挖掘 35 轮 B5——清单视口下方：空行分隔 + 内容行）。占位
    * 三态诚实（加载中 / 无转录 / 失败折面）；成功态尾段帽内升序行（user `› `
    * 前缀与主屏 user 块同词汇、assistant 两空格缩进对齐，正文 dim 单行整字
@@ -601,7 +723,15 @@ export class SessionPicker implements OverlayContent {
       lines -= 1;
     };
     if (state === undefined || state.status === 'loading') {
-      write('加载中…');
+      // 预览加载位（R21 转轮）：缓存缺席（尚未起拉）按 elapsed 0 首帧形
+      this.writeLoadingLine(
+        buffer,
+        row,
+        col,
+        width,
+        '加载中…',
+        state !== undefined && state.status === 'loading' ? state.since : null,
+      );
       return;
     }
     if (state.status === 'empty') {
@@ -673,10 +803,16 @@ export class SessionPicker implements OverlayContent {
     // 右段预算律单源：各段先按预算 … 截断再右对齐（窄窗不再负起列
     // 劈毁标题——两段各自整字截断不撕宽字符）
     const fit = fitRowSegments(left, right, width);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底到右缘，再写段——左段主样式、右段辅助段次级段样式（同底、去 dim、不 bold）；
+    // 「全 spans 覆写为 accent」自 R-9 形退役；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + width - fit.rightWidth, fit.right, active ?? HINT_STYLE);
+    if (fit.rightWidth > 0) {
+      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
+    }
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 确认视图（enter 确认 / esc·q 取消）→ 搜索态键面（esc 清搜索 / backspace 删尾 / 打印键归输入）→ 搜索态进态（'/'）→ 删除键 → 选定/取消 → 移动键 */
@@ -698,9 +834,13 @@ export class SessionPicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：恒退出——搜索态 / 确认
+      // 视图不逐层退（codex「ctrl+c 恒 Exit」）；打断仍归主屏 ctrl+c——onInterrupt
+      // 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        // Ctrl+C = 打断在飞 run（目标 = 当前聚焦会话——装配闭包自知）
-        this.onInterrupt?.();
+        this.exit();
         return true;
       }
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
@@ -1039,7 +1179,7 @@ export class SessionPicker implements OverlayContent {
     if (visible.length === 0) return;
     const id = visible[this.cursor]!.id;
     if (this.previewCache.has(id)) return; // 缓存命中（含 loading 在飞——不双发）
-    this.previewCache.set(id, { status: 'loading' });
+    this.previewCache.set(id, { status: 'loading', since: this.clock() }); // 转轮起点（R21）
     this.onPreview(id).then(
       (lines) => {
         this.previewCache.set(id, lines.length === 0 ? { status: 'empty' } : { status: 'ok', lines });

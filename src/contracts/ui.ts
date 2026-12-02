@@ -220,6 +220,14 @@ export interface UiBackend<TProjection> {
       nextCursor: string | null;
       total: number;
     }>,
+    /**
+     * 删除确认预置目标位（2026-12-02 TUI 对标 Codex 批 R11 批注——`/delete`
+     * 薄壳直达确认：在场且在清单内时呈现件直接以删除确认视图开屏、锚该会话
+     * 〔复用 onDelete 回调与 /sessions d 键同一确认视图——零第二套确认 UI〕；
+     * 缺席 = 清单态开屏现行行为零变。目标不在清单 / onDelete 缺席时呈现件
+     * 自守卫回落清单态（调用方守卫在通道核 confirmDeleteFocusedSession）。
+     */
+    confirmTargetId?: string,
   ): boolean;
   /**
    * 开副屏用量面板（07 §4.1 R7 批 10k `/usage` 命令的呈现面——数据源 =

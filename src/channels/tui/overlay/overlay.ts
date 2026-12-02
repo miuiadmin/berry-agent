@@ -25,6 +25,16 @@ export interface OverlayContent extends Renderable {
    * 路〔规范 07 §4.1 定形注原文〕）。
    */
   onClosed?(): void;
+  /**
+   * ctrl+c 结算钩（R26 ③——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252 翻档注；
+   * 对标 codex bottom_pane CancellationEvent 视图协议）：视图栈顶模态先消费
+   * ctrl+c——返 'handled' = 消费即结算在身的 ask（面板 promise 已以保守值收场
+   * ——04 §9「审批在身挂死」禁区不破）；返 'not-handled' 或钩缺席 = 模态不处理
+   * ctrl+c，路由层直通后面的中断或退出判据（不清稿不弹）。主屏 overlay 栈成员
+   * = ask 三面板（select / confirm / approval）——副屏内容件走 AltScreenHost
+   * 自持键面不经本钩。
+   */
+  onInterruptKey?(): 'handled' | 'not-handled';
 }
 
 /** 浮层句柄（两形态共用——主屏浮层与副屏同形接口） */

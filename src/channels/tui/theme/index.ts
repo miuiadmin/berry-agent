@@ -1,18 +1,26 @@
 /**
  * TUI 主题面聚合（07 §4.1 引擎节件 3 R2——批 10g 目录化：原单文件 theme.ts
- * 拆六件——语义键 / 色板 / 解析 / 探测 / 会话区分色 / 自定义文件）。
+ * 拆六件——语义键 / 色板 / 解析 / 探测 / 会话区分色 / 自定义文件；R08 批增
+ * 第七件 contrast——accent 256 档对比取色纯函数，消费位唯一 = resolve 件）。
  *
  * 消费纪律：组件**只认 ResolvedTheme**（构造注入 + setTheme 换装），源色板
- * 与降采不进组件；accent 载体清单见 semantic 件头注。
+ * 与降采不进组件；accent 载体清单见 semantic 件头注（16 档 accent 合法缺席
+ * ——消费位须容 undefined：焦点/选中形自带 bold、纯着色形 Reset）。
  */
 export type { SemanticKey, SemanticPalette, PartialSemanticPalette, ThemeSetting } from './semantic.js';
 export { SEMANTIC_KEYS } from './semantic.js';
 export type { BuiltinPalette, ThemeBoard } from './palette.js';
 export { builtinPalette, DARK_PALETTE, LIGHT_PALETTE } from './palette.js';
 export type { ColorDepth, ResolvedTheme } from './resolve.js';
-export { DEFAULT_THEME, resolveTheme } from './resolve.js';
+export { DEFAULT_THEME, resolveTheme, selectionFgOn } from './resolve.js';
 export type { ColorEnv } from './detect.js';
-export { detectColorDepth, isDarkBackground, paletteForBackground, parseOsc11Reply } from './detect.js';
+export {
+  detectColorDepth,
+  isDarkBackground,
+  paletteForBackground,
+  parseOsc10Reply,
+  parseOsc11Reply,
+} from './detect.js';
 export { sessionColor } from './session-color.js';
 // 自定义主题文件面（/themes 批——07 §4.1 R2 挂账解挂批 + 命令面增补批）
 export type { LoadCustomThemeOptions } from './custom.js';

@@ -17,6 +17,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { sessionEventsUrl } from './api.js';
+// 跨通道单源（收尾行时刻段期望——contracts 同算式，时制随运行时 locale 不钉字面）
+import { detectHourCycle, formatCompletedClock } from '../../../src/contracts/index.js';
 import type { ClientEnvelope } from './protocol.js';
 import {
   appliedDecide,
@@ -393,7 +395,10 @@ describe('frames 工具族与状态行', () => {
     // 定形注词面翻档「接入」〕）
     expect(state.messages).toHaveLength(1);
     expect(state.messages[0]).toMatchObject({ role: RUN_CLOSE_ROLE, streaming: false });
-    expect(state.messages[0]?.text).toBe('── 工具 1 次（自本次接入起算） ──');
+    // R29/spec-95：耗时缺席 → 时刻段领头（now 缺省墙钟——不钉字面）、无 ── 壳
+    expect(state.messages[0]?.text).toMatch(/^\d{1,2}:\d{2}(?: [AP]M)? · 工具 1 次（自本次接入起算）$/); // 当日时刻段（时制随时钟）
+    expect(state.messages[0]?.text).not.toContain('用时');
+    expect(state.messages[0]?.text).not.toContain('──');
     state = applyEnvelope(state, display({ type: 'agent_start' }));
     state = applyEnvelope(state, display({ type: 'turn_start', turn: 1 }));
     // stopReason 七值闭集真源 = contracts/llm.ts StopReason（pending/stop/length/
@@ -616,11 +621,13 @@ describe('frames 问答收场瞬时行（挖掘 37 轮件 4——ask/settled dis
   });
 });
 
-describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形——07 §4.1 收尾行条款 webui 腿）', () => {
+describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥ → R29/spec-95 Codex 形对端翻档——07 §4.1 收尾行条款 webui 腿）', () => {
   /** 固定钟（now 注入口——观察窗/时刻段的确定性测试面） */
   const T0 = 1_700_000_000_000;
+  /** 完成时刻段期望（contracts 同算式——时制随运行时 locale，与实现同源不钉字面） */
+  const at = (t: number): string => formatCompletedClock(t, t, detectHourCycle());
 
-  it('成功形：「── 用时 1m 30s · 工具 1 次 ──」（时刻段退役）；耗时回退位 = 客户端观察窗', () => {
+  it('成功形：「用时 1m 30s · HH:MM · 工具 1 次」（R29/spec-95：时刻段加回、── 壳退役——修前红：旧形「── 用时 1m 30s · 工具 1 次 ──」）；耗时回退位 = 客户端观察窗', () => {
     // 种子回显（客户端钟 T0-5s）→ run 开（T0）→ 工具活动 → 成功终态（T0+90s）
     let state = echoedUserMessage(initialAppState, 's-1', '跑个工具', T0 - 5_000);
     state = applyEnvelope(state, display({ type: 'agent_start' }), T0);
@@ -636,11 +643,11 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     expect(state.messages).toHaveLength(2); // 回显 + 收尾行
     const close = state.messages[state.messages.length - 1]!;
     expect(close.role).toBe(RUN_CLOSE_ROLE);
-    // 耗时 = 观察窗 90s（服务端 durationMs 缺席回退位）；修前红：旧形「─ 用时 … · HH:MM ─」时刻段在场
-    expect(close.text).toBe('── 用时 1m 30s · 工具 1 次 ──');
+    // 耗时 = 观察窗 90s（服务端 durationMs 缺席回退位）；时刻 = agent_end 到达时刻（客户端钟）
+    expect(close.text).toBe(`用时 1m 30s · ${at(T0 + 90_000)} · 工具 1 次`);
   });
 
-  it('文案标签门（⑧ 两级门制——修前红：旧形 <60s 恒文案）：<60s 纯线空串；>60s 文案照常', () => {
+  it('文案标签门退役（R29/spec-95——修前红：旧形 <60s 纯线空串）：<60s 恒显时长标签；>60s 同形', () => {
     let state = applyEnvelope(initialAppState, display({ type: 'agent_start' }), T0);
     state = applyEnvelope(
       state,
@@ -648,15 +655,15 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     );
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed' }), T0 + 30_000);
     expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]?.text).toBe(''); // ≤60s：文案段缺席——纯线空串（Transcript 渲染 hairline）
-    // >60s（62s 门外语）：文案照常（观察窗回退位）
+    expect(state.messages[0]?.text).toBe(`用时 30s · ${at(T0 + 30_000)} · 工具 1 次`); // ≤60s 恒显标签（纯线形退役）
+    // >60s（62s）：同形（观察窗回退位）
     let long = applyEnvelope(initialAppState, display({ type: 'agent_start' }), T0);
     long = applyEnvelope(
       long,
       display({ type: 'tool_execution_start', toolCallId: 't-1', name: 'bash', arguments: {} }),
     );
     long = applyEnvelope(long, display({ type: 'agent_end', status: 'completed' }), T0 + 62_000);
-    expect(long.messages[long.messages.length - 1]?.text).toBe('── 用时 1m 02s · 工具 1 次 ──');
+    expect(long.messages[long.messages.length - 1]?.text).toBe(`用时 1m 2s · ${at(T0 + 62_000)} · 工具 1 次`); // 秒不补零
   });
 
   it('纯对话轮（工具 ∧ 重试双零）成功收尾行整行缺席', () => {
@@ -681,8 +688,7 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed', durationMs: 95_000 }), T0 + 45_000);
     const close = state.messages[state.messages.length - 1]!;
     expect(close.role).toBe(RUN_CLOSE_ROLE);
-    // 95s = 文案标签门外语（>60s 文案照常——门内形另测）
-    expect(close.text).toBe('── 用时 1m 35s · 重试 1 ──'); // 重试独场：工具段缺席（修前红：纯对话轮判据整行缺席）
+    expect(close.text).toBe(`用时 1m 35s · ${at(T0 + 45_000)} · 重试 1`); // 重试独场：工具段缺席（修前红：纯对话轮判据整行缺席）
   });
 
   it('取消形不受纯对话轮判据约束：零工具 abort 也呈「⏹ 对话已取消——HH:MM」', () => {
@@ -700,7 +706,7 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     );
     // 观察窗仅 1s，但载荷声明整 run 95s（重试续跑重开窗的回退位只覆末次尝试）
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed', durationMs: 95_000 }), T0 + 1_000);
-    expect(state.messages[0]?.text).toBe('── 用时 1m 35s · 工具 1 次 ──');
+    expect(state.messages[0]?.text).toBe(`用时 1m 35s · ${at(T0 + 1_000)} · 工具 1 次`);
   });
 
   it('中途附着（无 agent_start）：耗时段诚实缺席、计数段加注起算口径（工具/重试部分观察值不冒充整 run——第九轮 laneE2 件3）', () => {
@@ -711,7 +717,7 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     );
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed' }), T0);
     expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]?.text).toBe('── 工具 1 次（自本次接入起算） ──'); // 修前红：旧形「工具 1 次」整 run 口径词面
+    expect(state.messages[0]?.text).toBe(`${at(T0)} · 工具 1 次（自本次接入起算）`); // 耗时缺席 → 时刻段领头（修前红：旧形「工具 1 次」整 run 口径词面）
     // 双计数段皆加注 + durationMs 载荷在场不加注（服务端真值即整 run 口径
     // ——耗时段与计数段的口径分立）
     let both = applyEnvelope(
@@ -722,7 +728,7 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     both = applyEnvelope(both, display({ type: 'agent_end', status: 'completed', durationMs: 95_000 }), T0 + 1_000);
     const close = both.messages[both.messages.length - 1]!;
     expect(close.role).toBe(RUN_CLOSE_ROLE);
-    expect(close.text).toBe('── 用时 1m 35s · 工具 1 次（自本次接入起算） · 重试 1（自本次接入起算） ──');
+    expect(close.text).toBe(`用时 1m 35s · ${at(T0 + 1_000)} · 工具 1 次（自本次接入起算） · 重试 1（自本次接入起算）`);
   });
 
   it('中途附着+retry 续入：agent_start 重开观察窗而部分观察旗不清——计数段仍加注（修前红：runStartedAt 判据破口——部分观察冒充整 run 口径）', () => {
@@ -740,9 +746,9 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed', durationMs: 95_000 }), T0 + 95_000);
     const close = state.messages[state.messages.length - 1]!;
     expect(close.role).toBe(RUN_CLOSE_ROLE);
-    // 修前红：'── 用时 1m 35s · 工具 1 次 ──'（不加注——部分观察冒充整 run 口径）；
-    // 95s = 文案标签门外语（>60s 文案照常——门内形另测）
-    expect(close.text).toBe('── 用时 1m 35s · 工具 1 次（自本次接入起算） ──');
+    // 修前红：无注整 run 口径词面（部分观察冒充整 run 口径）
+    expect(close.text).toBe(`用时 1m 35s · ${at(T0 + 95_000)} · 工具 1 次（自本次接入起算）`);
+    expect(close.text).not.toContain('工具 1 次 ·');
     // 耗时段不加注维持（durationMs 载荷在场即服务端整 run 真值——口径分立）
     expect(close.text).toContain('用时 1m 35s ·');
   });
@@ -794,6 +800,8 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥对端翻形�
 describe('frames 失败持有档与终态清行（E1/E2——TUI tui-backend 持有档同律）', () => {
   /** 固定钟（now 注入口——持有窗/续入观察窗的确定性测试面） */
   const T0 = 1_700_000_000_000;
+  /** 完成时刻段期望（contracts 同算式——时制随运行时 locale） */
+  const at = (t: number): string => formatCompletedClock(t, t, detectHourCycle());
 
   it('agent_end(failed) 持有档：不立即终态化——状态行不闪 ✗、run 账不清、活体窗维持（修前红：✗ 伪终态 + 账全清 + 窗收束）', () => {
     // 退避窗与续入全程 run 仍在跑（TUI「揭示前账不冻结」）：打断键维持使能、
@@ -866,8 +874,7 @@ describe('frames 失败持有档与终态清行（E1/E2——TUI tui-backend 持
     state = applyEnvelope(state, display({ type: 'agent_end', status: 'completed', durationMs: 75_000 }), T0 + 90_000);
     const close = state.messages[state.messages.length - 1]!;
     expect(close.role).toBe(RUN_CLOSE_ROLE);
-    // 75s = 文案标签门外语（>60s 文案照常——门内形另测）；恰 60_000 门界另测
-    expect(close.text).toBe('── 用时 1m 15s · 工具 1 次 · 重试 1 ──'); // 修前红：'── 用时 1m 15s · 重试 1 ──'（工具段缺席）
+    expect(close.text).toBe(`用时 1m 15s · ${at(T0 + 90_000)} · 工具 1 次 · 重试 1`); // 工具段在场（修前红：旧形工具段缺席）
   });
 
   it('fresh agent_start 清状态行：终态文案不跨 run 残留（对齐 TUI resetUsage 末句清行腿；修前红：⏹ 驻留新 run）', () => {

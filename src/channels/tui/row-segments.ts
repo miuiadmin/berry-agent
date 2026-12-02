@@ -7,7 +7,7 @@
  *
  * - **谱系**：2026-09-20 TUI 视觉品质战役·组 2 起源（select-confirm 与
  *   autocomplete popup 各持私拷贝 + market-picker 内联同律）——本件把该律
- *   提为件外单源；副屏选择器族（theme/sandbox/thinking/skills/market
+ *   提为件外单源；副屏选择器族（theme/permissions/thinking/skills/market
  *   picker 与 sessions 切换器）renderRow 的时间/短 id/说明/层名右段全走本
  *   律，窄窗右段不再负起列劈毁档名/标题；
  * - **收紧位**：私拷贝形在预算 0（窗宽 ≤ 2 且右段非空）放行原宽右段——

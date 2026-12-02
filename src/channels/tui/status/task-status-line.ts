@@ -4,15 +4,23 @@
  *
  * 忙态在场、闲态离场（零高度缺席——measure 随态归零，闲态不占固定区预算）。
  * 四态编舞（驱动事件面 = backend applyFocusedEvent，本件零事件知识）：
- * - ① working 正在对话中：转轮 + 工具段 `⚙ 名 …` 优先（无工具显「正在对话中」）；
+ * - ① working 正在对话中：活动指示 + 工具段 `⚙ 名 …` 优先（无工具显「正在对话中」）；
  * - ② 细分双态（注⑪⑦——streaming 拆分，message_update 尾块分诊零新事件型）：
  *   thinking 思考中（message_start 起跑缺省 + thinking 尾块维持；活头在场替位
- *   ——末思考块首个粗体段、缺席兜底现词面，挖掘 31 轮 [2]）/
+ *   ——末思考块最新摘要行〔R29/spec-97〕、缺席兜底现词面，挖掘 31 轮 [2]）/
  *   generating 生成中（text 尾块词面迁移一次）；message_end 归态①；
- * - ③ retrying 重试中：转轮不停 + 「重试中 第 n/N 次 · Ns 后」整段 dim——
+ * - ③ retrying 重试中：指示不停 + 「重试中 第 n/N 次 · Ns 后」整段 dim——
  *   倒计时消费端本地钟渲染（04 §2 绝对时刻律：事件只携 nextAt 绝对时刻）；
  * - ④ error 错误终态：红 ✗（agent_end(failed) 的终态揭示——retry_wait_end
  *   aborted/exhausted 翻档位；在下次 agent_start 前驻留）。
+ *
+ * **活动指示位**（R21——2026-12-02 TUI 对标 Codex 批 07 篇 L271 翻档：对标来源
+ * tui/src/motion.rs:73-115 activity_indicator 形）：缺省 `bullet` 样式——动效开
+ * + 真彩档（theme.shimmer 在场）= 微光 `•`（复用扫光混色——单字素扫光带、
+ * 相位注入钟渲染期现算）；动效开 + 非真彩 = 600ms `•` / `◦` dim 交替（段序
+ * = 忙态起点起算 elapsed ÷ 600 的奇偶）；动效关 = dim `•` 静态符（禁用形
+ * 既有回退）。`braille` 样式（setActivityIndicatorStyle——settings 键装配位
+ * 注入）保留十帧转轮 accent 形（帧序 loading-glyph 单源、tick 推帧）。
  *
  * 统一格式 `文案 · 本轮 N (1m 02s · 按 ESC 取消对话)`：括号段恒 dim（注⑩
  * ——括号段内串接符 ·）；耗时
@@ -32,9 +40,20 @@ import { DIM_STYLE, colorRgbOf, ellipsize, graphemeWidth, splitGraphemes, string
 import { formatElapsedCompact, joinSegments } from '../../../contracts/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { HEAD_MARKS } from '../panels/panel-chrome.js';
+import { LOADING_FRAMES } from './loading-glyph.js';
 
-/** 转轮帧序（braille 十帧——件内自持单源） */
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+/**
+ * 活动指示样式值域（R21）：bullet = 缺省活动指示形；braille = 可选转轮（settings
+ * json activityIndicator 键——host settings-store 反向消费本单源〔NOTIFY_TRIGGER_
+ * VALUES 同形先例〕；tui-entry 装配铸值经 TuiBackendOptions 注入）。
+ */
+export const ACTIVITY_INDICATOR_VALUES = ['bullet', 'braille'] as const;
+
+/** 活动指示样式（值域 = ACTIVITY_INDICATOR_VALUES） */
+export type ActivityIndicatorStyle = (typeof ACTIVITY_INDICATOR_VALUES)[number];
+
+/** 非真彩档闪烁段长（ms——对标来源 motion.rs:112 `(elapsed / 600) % 2`） */
+const ACTIVITY_BLINK_MS = 600;
 
 /** 扫光带参数（挖掘 35 轮 B0+B3——codex shimmer.rs 同形：2s 周期、半带宽
  * 5 列、两侧 padding 10 列——带自文案左侧入场至右侧离场匀速扫过） */
@@ -81,17 +100,25 @@ export class TaskStatusLine implements Renderable {
   private state: TaskLineState = 'idle';
   /** 实时工具名（态① 优先段；null = 无工具） */
   private toolName: string | null = null;
-  /** 态② 思考活状态头（message_update 末思考块首个粗体段——backend 派生注入；
+  /** 态② 思考活状态头（message_update 末思考块最新摘要行——backend 派生注入；
    * null = 缺席兜底「思考中」——挖掘 31 轮 [2] 词面律） */
   private thinkingHeader: string | null = null;
   /** 重试窗参数（态③——nextAt 绝对时刻，倒计时渲染期现算） */
   private retryAttempt = 0;
   private retryMaxAttempts = 0;
   private retryNextAt = 0;
+  /** braille 样式转轮帧位（indicatorStyle='braille' 时 tick 推进；bullet 样式零推） */
   private frameIndex = 0;
+  /**
+   * 忙态起点（R21——非真彩档闪烁段序与微光相位的 elapsed 基准；fresh agent_start
+   * 置位、retry 续入不清〔整 run 口径〕、goIdle/enterError 清）
+   */
+  private busySinceMs: number | null = null;
+  /** 活动指示样式（R21：缺省 bullet；braille = settings 键装配位注入的可选转轮） */
+  private indicatorStyle: ActivityIndicatorStyle = 'bullet';
   /** 态④ 失败原因（失败直呈律 V-0 注②——同句携因；null = 无因裸形） */
   private errorReason: string | null = null;
-  /** 转轮样式（accent 派生——主题单源，setTheme 重建） */
+  /** 转轮样式（braille 样式 accent 派生——主题单源，setTheme 重建） */
   private spinnerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
   /** 错误终态样式（error 语义键） */
   private errorStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error });
@@ -123,6 +150,15 @@ export class TaskStatusLine implements Renderable {
     this.animationsEnabled = enabled;
   }
 
+  /**
+   * 活动指示样式（R21——backend 装配单源注入：settings.json activityIndicator
+   * 键，缺省 bullet；braille = 保留的可选转轮样式）。换装即时生效（下一帧
+   * 重画——不触通知：装配位早于首 render 注入，运行期换装由调用侧请帧）。
+   */
+  setActivityIndicatorStyle(style: ActivityIndicatorStyle): void {
+    this.indicatorStyle = style;
+  }
+
   /** 量高：闲态零高度缺席、其余恒 1 行 */
   measure(_width: number): number {
     return this.state === 'idle' ? 0 : 1;
@@ -133,16 +169,16 @@ export class TaskStatusLine implements Renderable {
     return this.state;
   }
 
-  /** 忙态观测（转轮驱动闸——终态 error 与离场 idle 不推帧） */
+  /** 忙态观测（指示驱动闸——终态 error 与离场 idle 不推帧） */
   get isBusy(): boolean {
     return (
       this.state === 'working' || this.state === 'thinking' || this.state === 'generating' || this.state === 'retrying'
     );
   }
 
-  /** 当前转轮帧观测面（测试断言帧推进用） */
+  /** 当前转轮帧观测面（braille 样式断言帧推进用——bullet 样式恒首帧） */
   get frame(): string {
-    return SPINNER_FRAMES[this.frameIndex % SPINNER_FRAMES.length]!;
+    return LOADING_FRAMES[this.frameIndex % LOADING_FRAMES.length]!;
   }
 
   /** 态① 正在对话中（agent_start / retry_wait_end(resumed) 驱动；工具段让位律同状态行） */
@@ -150,6 +186,8 @@ export class TaskStatusLine implements Renderable {
     this.state = 'working';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（工具段相位无活头——态迁移连清律）
+    // 忙态起点：fresh run 置位（null → now）；retry 续入/resumed 不清（整 run 口径——闪烁段序不跳）
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
@@ -159,6 +197,7 @@ export class TaskStatusLine implements Renderable {
   enterThinking(): void {
     this.state = 'thinking';
     this.thinkingHeader = null;
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
@@ -166,15 +205,19 @@ export class TaskStatusLine implements Renderable {
   enterGenerating(): void {
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
-  /** 态③ 重试中（retry_wait_start 驱动——attempt 将续入序号 / nextAt 绝对时刻） */
+  /** 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对时刻） */
   enterRetry(attempt: number, maxAttempts: number, nextAt: number): void {
     this.state = 'retrying';
     this.retryAttempt = attempt;
     this.retryMaxAttempts = maxAttempts;
     this.retryNextAt = nextAt;
+    // 忙态起点缺席即补（Wave 1b 冷读闸甲-3：切焦往返 onRepaint 经 goIdle → enterRetry
+    // 复原态③时，不补起点则 elapsed 恒 0、非真彩指示冻结在 • 不随拍推进）
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
@@ -185,6 +228,7 @@ export class TaskStatusLine implements Renderable {
     this.state = 'error';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（终态词面独立——不残留流中活头）
+    this.busySinceMs = null; // 忙态起点清（终态——下一 fresh run 重钉）
     this.errorReason = reason !== undefined && reason !== '' ? reason : null;
     this.onChange?.();
   }
@@ -194,6 +238,7 @@ export class TaskStatusLine implements Renderable {
     this.state = 'idle';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（repaint 清账既有律——流中窗内下一 delta 重建）
+    this.busySinceMs = null; // 忙态起点清（离场——下一 fresh run 重钉）
     this.onChange?.();
   }
 
@@ -203,7 +248,7 @@ export class TaskStatusLine implements Renderable {
     this.onChange?.();
   }
 
-  /** 思考活状态头（message_update 末思考块首个粗体段——挖掘 31 轮 [2]；setTool
+  /** 思考活状态头（message_update 末思考块最新摘要行——R29/spec-97；setTool
    * 同族注入面：backend 消毒后供入，null/空串归一缺席——同值零通知（同词零重绘
    * 律——流中逐 delta 重提、恒头一零重绘）） */
   setThinkingHeader(text: string | null): void {
@@ -213,20 +258,49 @@ export class TaskStatusLine implements Renderable {
     this.onChange?.();
   }
 
-  /** 推帧（装配层定时驱动——仅忙态有意义；闲态/终态零变化零通知；禁用形
-   * 零推帧零通知——静止回退，态变/供数变才触重绘〔挖掘 35 轮 B2+B4〕） */
+  /**
+   * 推帧（装配层定时驱动——仅忙态有意义；闲态/终态零变化零通知；禁用形
+   * 零推帧零通知——静止回退，态变/供数变才触重绘〔挖掘 35 轮 B2+B4〕）。
+   * braille 样式推转轮帧位；bullet 样式帧位不动、只通知重绘（微光相位与
+   * 闪烁段序渲染期按注入钟现算——R21）
+   */
   tick(): void {
     if (!this.animationsEnabled) return;
     if (!this.isBusy) return;
-    this.frameIndex++;
+    if (this.indicatorStyle === 'braille') this.frameIndex++;
     this.onChange?.();
   }
 
-  /** 落位（左起：转轮/✗ + 文案段 + dim 括号段；文案段超宽让位截断加省略号） */
+  /**
+   * 活动指示落格（R21 三形）：动效关 → dim `•` 静态；braille 样式 → 转轮帧
+   * accent；真彩档（shimmerBlend 在场）→ 微光 `•`（单字素扫光——带外基色
+   * 恒 bold、带心向探测 bg 混 t×0.9）；非真彩 → 600ms 段序偶 `•` 默认前景 /
+   * 奇 `◦` dim（elapsed 自忙态起点；起点缺席〔防御〕按 now 归 0 段）。
+   */
+  private writeIndicator(buffer: CellBuffer, row: number, col: number): void {
+    if (!this.animationsEnabled) {
+      buffer.writeText(row, col, '•', this.dimStyle);
+      return;
+    }
+    if (this.indicatorStyle === 'braille') {
+      buffer.writeText(row, col, this.frame, this.spinnerStyle);
+      return;
+    }
+    const nowMs = this.providers.now();
+    if (this.shimmerBlend !== undefined) {
+      buffer.writeText(row, col, '•', this.shimmerStyle(shimmerIntensity(0, 1, nowMs)));
+      return;
+    }
+    const elapsed = this.busySinceMs === null ? 0 : Math.max(0, nowMs - this.busySinceMs);
+    if (Math.floor(elapsed / ACTIVITY_BLINK_MS) % 2 === 0) buffer.writeText(row, col, '•');
+    else buffer.writeText(row, col, '◦', this.dimStyle);
+  }
+
+  /** 落位（左起：活动指示/✗ + 文案段 + dim 括号段；文案段超宽让位截断加省略号） */
   render(buffer: CellBuffer, region: Region): void {
     if (this.state === 'idle' || region.width <= 0) return;
     if (this.state === 'error') {
-      // 态④：红 ✗ 终态——无转轮无括号（失败腿不写 footer 用量尾注——V-3 注⑧
+      // 态④：红 ✗ 终态——无指示无括号（失败腿不写 footer 用量尾注——V-3 注⑧
       // 已退役，用量经行1 累计槽；速度段亦退役 V-4 注⑪⑦）；失败直呈律
       // （V-0 注②）同句携因 `✗ 失败 · 原因`（缺席裸形兜底）；原因行宽帽 = 段帽
       // （ellipsize 一句话帽——不溢行产漂账物理行）
@@ -234,14 +308,8 @@ export class TaskStatusLine implements Renderable {
       buffer.writeText(region.row, region.col, ellipsize(text, region.width), this.errorStyle);
       return;
     }
-    // 动效门（挖掘 35 轮 B2+B4）：启用形 = braille 转轮帧 accent；禁用形退
-    // • dim 静态符——前庭敏感/慢 SSH 的静止回退（07 §4.1 呈现面动效门控）
-    if (this.animationsEnabled) {
-      const frame = SPINNER_FRAMES[this.frameIndex % SPINNER_FRAMES.length]!;
-      buffer.writeText(region.row, region.col, frame, this.spinnerStyle);
-    } else {
-      buffer.writeText(region.row, region.col, '•', this.dimStyle);
-    }
+    // 活动指示位（R21 三形——见 writeIndicator）
+    this.writeIndicator(buffer, region.row, region.col);
     const text = this.statusText();
     const paren = this.parenText();
     // 宽度分配：转轮 1 列 + 间隔 1 列 + 文案段弹性（超宽截断加省略号）+ 括号

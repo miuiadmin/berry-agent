@@ -278,7 +278,8 @@ export class InputDecoder {
           //（2026-09-21 修复批）——option-as-meta 终端 alt+backspace 恒
           // \x1b\x7f；CR/LF 批（挖掘 26 轮 [4]）——metaSendsEscape 终端
           // option+enter 恒 \x1b\r，两形出厂键位册均注册绑定（delete-word-
-          // backward / queue-followup 消费面）——解码面与册契约一致；
+          // backward / new-line 换行键集消费面——R25 ③ 起 alt+enter 归换行，
+          // 此前为 queue-followup 缺省键）——解码面与册契约一致；
           // 其余控制码罕见——吞。LF 形（\x1b\n）保持 alt+enter 宽容（挖掘
           // 27 轮 [2] 注记：alt+enter 主发 \x1b\r，LF 形终端归并同键不折
           // alt+ctrl+j——与裸 0x0a 归 ctrl+j 的地面态归义分立）
@@ -386,8 +387,8 @@ export class InputDecoder {
             } else if (cp < 0x20 && cp !== 0x1b) {
               // C0 半边回地面重解（挖掘 28 轮 [8]）：oscEsc 分支排在体积攒
               // 期 C0 自愈分支之前——修前任意非 '\' 字节无条件转 esc 态重
-              // 解，CR/LF 变体被 esc 态归义 alt+enter（册内 queue-followup
-              // 键=幻动作实害）；地面态派发素 enter。ESC 保留 esc 态重解
+              // 解，CR/LF 变体被 esc 态归义 alt+enter（册内换行键集键=幻动
+              // 作实害）；地面态派发素 enter。ESC 保留 esc 态重解
               //（新转义起手 + ESC-ESC 迟答分支——既有形不破）
               this.mode = 'ground';
             } else {

@@ -132,6 +132,112 @@ describe('highlight 自研高亮器', () => {
     expect(highlight('x', undefined)).toBeNull();
   });
 
+  /* 2026-12-02 TUI 对标 Codex 批 R08 连带件：语法高亮扩语言（07 篇 L207 翻档注——
+   * 以对标来源 codex ~250 语言清单为对位，自研词法器数据表能诚实覆盖的才列） */
+
+  /** R08 扩语言十三种样本（注释定界 / 引号形 / 关键字集各语言形全覆盖） */
+  const EXTENDED_SAMPLES: ReadonlyArray<readonly [string, string]> = [
+    ['java', 'public class A { /* 块注 */ String s = "x"; // 注\nint n = 42; }'],
+    ['c', "#include <stdio.h>\nint main(void) { char c = 'a'; /* c */ return 0; }"],
+    ['cpp', 'namespace n { auto x = nullptr; // c\n}'],
+    ['csharp', 'public async Task<int> Get() => await Task.FromResult(1); // c'],
+    ['kotlin', 'fun main() { val x: Int = 1 /* c */ }'],
+    ['swift', 'func f() -> Int { return 1 // c\n}'],
+    ['ruby', 'def f(a) # c\n  puts "x"\nend'],
+    ['php', 'function f(int $a): int { return $a; // c\n}'],
+    ['toml', '[section] # c\nkey = "value"'],
+    ['lua', 'local function f(x) -- c\n  return x\nend'],
+    ['r', 'f <- function(x) { # c\n  return(x)\n}'],
+    ['makefile', 'all: build # c\n\t@echo "hi"'],
+    ['dockerfile', 'FROM node:20 # c\nRUN echo "hi"'],
+  ];
+
+  it('R08 扩语言十三种串接恒等原文律（修前：resolveSpec null 退单色）', () => {
+    for (const [language, code] of EXTENDED_SAMPLES) {
+      const tokens = highlight(code, language);
+      expect(tokens, `语言 ${language} 应可高亮`).not.toBeNull();
+      expect(tokens!.map((t) => t.text).join('')).toBe(code);
+    }
+  });
+
+  it('R08 扩语言 token 级判例（关键字 / 注释 / 字符串各就位；dockerfile 指令大小写不敏感）', () => {
+    expect(tokenOf(highlight('public class A {}', 'java')!, 'class')?.type).toBe('keyword');
+    expect(tokenOf(highlight('int main(void) { return 0; }', 'c')!, 'return')?.type).toBe('keyword');
+    expect(tokenOf(highlight('auto x = nullptr;', 'cpp')!, 'nullptr')?.type).toBe('keyword');
+    expect(tokenOf(highlight('val x = 1;', 'kotlin')!, 'val')?.type).toBe('keyword');
+    // 行注释整段收（前导空白归 plain 弥合——注释 token 文本恰为 '-- c'）
+    expect(highlight('local x = 1 -- c', 'lua')!.some((t) => t.type === 'comment' && t.text === '-- c')).toBe(true);
+    expect(tokenOf(highlight('puts "x"', 'ruby')!, '"x"')?.type).toBe('string');
+    expect(tokenOf(highlight('# comment', 'dockerfile')!, '# comment')?.type).toBe('comment');
+    expect(tokenOf(highlight('RUN echo "hi"', 'dockerfile')!, 'RUN')?.type).toBe('keyword');
+    expect(tokenOf(highlight('run echo "hi"', 'dockerfile')!, 'run')?.type).toBe('keyword'); // ci 档
+    expect(tokenOf(highlight('key = "value" # c', 'toml')!, '"value"')?.type).toBe('string');
+    expect(tokenOf(highlight('f <- function(x) { }', 'r')!, 'function')?.type).toBe('keyword');
+    expect(tokenOf(highlight('include $(wildcard *.mk)', 'makefile')!, 'include')?.type).toBe('keyword');
+  });
+
+  it('R08 别名面：语言名 + 扩展名 + 对标来源 codex 补丁别名（find_syntax 同对位）全同达', () => {
+    for (const alias of [
+      'java',
+      'c',
+      'h',
+      'cpp',
+      'c++',
+      'cc',
+      'cxx',
+      'hpp',
+      'hh',
+      'hxx',
+      'csharp',
+      'c-sharp',
+      'c#',
+      'cs',
+      'cu',
+      'cuh',
+      'cppm',
+      'cxxm',
+      'ixx',
+      'kotlin',
+      'kt',
+      'kts',
+      'swift',
+      'ruby',
+      'rb',
+      'php',
+      'toml',
+      'lua',
+      'r',
+      'makefile',
+      'make',
+      'mk',
+      'dockerfile',
+      'docker',
+    ]) {
+      expect(highlight('x', alias), `别名 ${alias}`).not.toBeNull();
+    }
+    expect(tokenOf(highlight('x = nullptr;', 'c++')!, 'nullptr')?.type).toBe('keyword'); // c++ 键 → CPP_SPEC
+    expect(tokenOf(highlight('x = nullptr;', 'ixx')!, 'nullptr')?.type).toBe('keyword'); // cu/ixx 族归 cpp（codex 同律）
+    // 覆盖外诚实退单色维持：diff 的行首 +/- 前缀形非本词法器所能（不发明半高亮）
+    expect(highlight('x', 'diff')).toBeNull();
+    expect(highlight('x', 'objective-c')).toBeNull();
+  });
+
+  it('R08 languageForPath：新扩展名直查 ALIASES 一跳（diff 段体语法着色入口随扩）', () => {
+    expect(languageForPath('src/A.java')).toBe('java');
+    expect(languageForPath('lib/foo.c')).toBe('c');
+    expect(languageForPath('inc/bar.h')).toBe('h');
+    expect(languageForPath('x/y.cpp')).toBe('cpp');
+    expect(languageForPath('z/zz.hpp')).toBe('hpp');
+    expect(languageForPath('P.cs')).toBe('cs');
+    expect(languageForPath('M.kt')).toBe('kt');
+    expect(languageForPath('s.rb')).toBe('rb');
+    expect(languageForPath('i.php')).toBe('php');
+    expect(languageForPath('c.toml')).toBe('toml');
+    expect(languageForPath('m.lua')).toBe('lua');
+    expect(languageForPath('a.R')).toBe('r');
+    expect(languageForPath('x.mk')).toBe('mk');
+  });
+
   it('tokenStyle 五类各映主题键（fg 单源 = ResolvedTheme 高亮键族）', () => {
     expect(tokenStyle('keyword', DEFAULT_THEME)).toEqual({ fg: DEFAULT_THEME.codeKeyword });
     expect(tokenStyle('string', DEFAULT_THEME)).toEqual({ fg: DEFAULT_THEME.codeString });

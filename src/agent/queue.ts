@@ -37,7 +37,7 @@ export interface PendingItem {
   id?: string;
   /**
    * 候跑标记（04 §4 queueFollowUp——挂账解挂批 2026-09-15）：busy 期显式
-   * 排队位（alt+enter 形）——不入在飞 run 的 steer 取件集，候 run 终态由
+   * 排队位（候跑形——TUI 侧 Tab 入队判据命中 / 自绑候跑键）——不入在飞 run 的 steer 取件集，候 run 终态由
    * 候跑取件点种子新起 run。队列只承载不判定（取件过滤归消费侧 drain 判据）。
    */
   queueFollowUp?: boolean;
@@ -107,7 +107,7 @@ export class PendingMessageQueue {
    * @param message 待发消息 @param channel 通道判定结果（驱动侧已裁）
    * @param options.backgroundWake 后台唤醒标记位（随条目透传——消费侧合批/预算面）
    * @param options.id 撤回关联键（随条目透传——withdraw 消费面；e-4）
-   * @param options.queueFollowUp 候跑标记位（随条目透传——busy 期 alt+enter
+   * @param options.queueFollowUp 候跑标记位（随条目透传——busy 期 Tab 入队判据命中形
    * 显式排队；消费侧取件过滤判据，见 drain/takeWaiting）
    * @returns 回执：accepted=true 正常入列；false 时 dropped 载被丢/被拒项
    */

@@ -6,21 +6,41 @@
  * （meta 不入门、shift+enter 具名形）与 keyText 缺省回退。
  */
 import { describe, expect, it } from 'vitest';
-import { ACTION_CATALOG, Keymap, keyEventToBinding, resolveKeybindings, type KeyInput } from './registry.js';
+import {
+  ACTION_CATALOG,
+  Keymap,
+  keyEventToBinding,
+  redoDefaultKeys,
+  resolveKeybindings,
+  undoDefaultKeys,
+  type KeyInput,
+} from './registry.js';
 
 const key = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({ key: k, ...mods });
 
 describe('keyEventToBinding 规范串', () => {
-  it('修饰序恒 ctrl+alt+shift+ + 键名小写', () => {
+  it('修饰序恒 ctrl+alt+meta+shift+ + 键名小写', () => {
     expect(keyEventToBinding(key('t', { ctrl: true }))).toBe('ctrl+t');
     expect(keyEventToBinding(key(']', { alt: true, ctrl: true }))).toBe('ctrl+alt+]');
     expect(keyEventToBinding(key('enter', { shift: true }))).toBe('shift+enter');
-    expect(keyEventToBinding(key('T'))).toBe('t'); // 大写键名归小写（shift 修饰独立判）
   });
 
-  it('meta 修饰不入门（cmd 家族留终端——返回 null）', () => {
-    expect(keyEventToBinding(key('t', { meta: true }))).toBeNull();
-    expect(keyEventToBinding(key('t', { ctrl: true, meta: true }))).toBeNull();
+  it('大写字母 = shift 形（R25 ⑤——legacy 轨无 shift 位，大小写即 shift 的唯一载体：ESC Z = alt+shift+z 重做键可达）', () => {
+    // 修前红锚：keyEventToBinding(key('T')) 裸小写化返 't'——shift 形丢失，
+    // redo 的 alt+shift+z 在 legacy 轨（\x1bZ）落成 alt+z 误触 undo
+    expect(keyEventToBinding(key('T'))).toBe('shift+t');
+    expect(keyEventToBinding(key('Z', { alt: true }))).toBe('alt+shift+z');
+    expect(keyEventToBinding(key('z', { alt: true }))).toBe('alt+z'); // 小写无 shift——两形可分辨
+    // 非 ASCII 字母（功能键名 / 数字 / 符号）不受大小写判定波及
+    expect(keyEventToBinding(key('f7', { shift: true }))).toBe('shift+f7');
+    expect(keyEventToBinding(key(']'))).toBe(']');
+  });
+
+  it('meta 修饰入门（R25 ⑤——macOS cmd+z 入册：文法扩第四修饰 meta，固序 ctrl+alt+meta+shift+）', () => {
+    // 修前红锚：meta 修饰返回 null（「cmd 家族留终端」旧律）——cmd+z 撤销键无从表达
+    expect(keyEventToBinding(key('z', { meta: true }))).toBe('meta+z');
+    expect(keyEventToBinding(key('z', { meta: true, shift: true }))).toBe('meta+shift+z');
+    expect(keyEventToBinding(key('t', { ctrl: true, meta: true }))).toBe('ctrl+meta+t');
   });
 });
 
@@ -29,7 +49,13 @@ describe('resolveKeybindings 缺省与覆盖校验', () => {
     const r = resolveKeybindings();
     expect(r.rejections).toEqual([]);
     expect(r.keysByAction.get('global.interrupt')).toEqual(['escape', 'ctrl+c']);
-    expect(r.keysByAction.get('editor.undo')).toEqual(['ctrl+-', 'ctrl+_']);
+    // undo 键集（R25 ⑤）：ctrl+- / ctrl+_ 两别名保留（legacy 轨两键同发 0x1f——
+    // 同入 undo 集方能两轨同义），alt+z 与 F7 随批入册；平台位另锁于下
+    const undo = r.keysByAction.get('editor.undo')!;
+    expect(undo).toContain('alt+z');
+    expect(undo).toContain('f7');
+    expect(undo).toContain('ctrl+-');
+    expect(undo).toContain('ctrl+_');
   });
 
   it('合法覆盖生效（动作键位整替）', () => {
@@ -90,7 +116,7 @@ describe('Keymap 消费面', () => {
     const map = new Keymap({ 'thinking.toggle': 'ctrl+q' });
     expect(map.actionMatches(key('t', { ctrl: true }), 'thinking.toggle')).toBe(false); // 旧键已迁（样例键自 ctrl+g 迁 ctrl+q——ctrl+g 自挖掘 31 轮 [9] 起册占 external-edit）
     expect(map.actionMatches(key('q', { ctrl: true }), 'thinking.toggle')).toBe(true);
-    expect(map.actionMatches(key('q', { ctrl: true, meta: true }), 'thinking.toggle')).toBe(false); // meta 不入门
+    expect(map.actionMatches(key('q', { ctrl: true, meta: true }), 'thinking.toggle')).toBe(false); // meta 入串（ctrl+meta+q ≠ ctrl+q）——带 cmd 的组合不误命中裸 ctrl 键
   });
 
   it('keyText 首键名单源（显示面消费；覆盖后随动）', () => {
@@ -121,7 +147,8 @@ describe('Keymap.actions 投影（批 10k——/help 键位册消费源）', () 
     expect(first).toMatchObject({
       id: 'global.interrupt',
       scope: 'global',
-      label: '中断当前 run',
+      // R26 起标签带 ctrl+c 三态说明（非空稿先清稿 / 闲态空稿退出）
+      label: '中断当前 run（Ctrl+C：非空稿先清稿，闲态空稿退出）',
       keys: ['escape', 'ctrl+c'],
     });
   });
@@ -170,17 +197,22 @@ describe('jump 族标签对拍锁（2026-09-20 TUI 战役定谳——两态字�
 });
 
 describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模型循环）', () => {
-  it('册数 48：候跑/模型循环/闲态教学键在册（V-3 注⑦④ global.help 投影位随批入册）+ 档位模式循环（2026-10-05 ZCode 对标批）+ leader 分支投影三席（B4 同批；挖掘 36 轮批 [2] c 扩集）+ 外部编辑器（挖掘 31 轮 [9]）+ 历史回搜两席（挖掘 31 轮 [3]）+ 回看器回溯席（挖掘 36 轮末件 [5]——history 域首枚）+ 真挂起（挖掘 41 轮件 III global.suspend）+ 弹回排队末条（挖掘 47 轮件 A）+ 剪贴板图片直贴（TUI 剪贴板图片直贴批）+ 模态编辑域七席（39 池 P4·L 模态编辑批）', () => {
-    // 修前红锚：册数 41（mode 域增册前）
-    expect(ACTION_CATALOG).toHaveLength(48);
+  it('册数 50：候跑/模型循环/闲态教学键在册（V-3 注⑦④ global.help 投影位随批入册）+ 档位模式循环（2026-10-05 ZCode 对标批）+ leader 分支投影三席（B4 同批；挖掘 36 轮批 [2] c 扩集）+ 外部编辑器（挖掘 31 轮 [9]）+ 历史回搜两席（挖掘 31 轮 [3]）+ 回看器回溯席（挖掘 36 轮末件 [5]——history 域首枚）+ 真挂起（挖掘 41 轮件 III global.suspend）+ 弹回排队末条（挖掘 47 轮件 A）+ 剪贴板图片直贴（TUI 剪贴板图片直贴批）+ 模态编辑域七席（39 池 P4·L 模态编辑批）+ Tab 提交键与重做两席（R25——2026-12-02 TUI 对标 Codex 批）', () => {
+    // 修前红锚：册数 48（R25 增册前）
+    expect(ACTION_CATALOG).toHaveLength(50);
     // 弹回席（47 轮件 A）：editor 域可覆盖 + alt+up 单键
     const editLast = ACTION_CATALOG.find((d) => d.id === 'editor.queue-edit-last');
     expect(editLast).toMatchObject({ scope: 'editor', keys: ['alt+up'], overridable: true });
     // 真挂起席（41 轮件 III）：安全位族不可覆盖 + ctrl+z 单键
     const suspend = ACTION_CATALOG.find((d) => d.id === 'global.suspend');
     expect(suspend).toMatchObject({ scope: 'global', keys: ['ctrl+z'], overridable: false });
+    // 候跑席（R25 ②③）：动作保留、无缺省键（alt+enter 让位换行键集——可由
+    // 键位覆盖位自绑）；可覆盖位维持
     const followUp = ACTION_CATALOG.find((d) => d.id === 'editor.queue-followup');
-    expect(followUp).toMatchObject({ scope: 'editor', keys: ['alt+enter'], overridable: true });
+    expect(followUp).toMatchObject({ scope: 'editor', keys: [], overridable: true });
+    // Tab 提交键（R25 ①——editor.queue 新席）
+    const queue = ACTION_CATALOG.find((d) => d.id === 'editor.queue');
+    expect(queue).toMatchObject({ scope: 'editor', keys: ['tab'], overridable: true });
     const modelCycle = ACTION_CATALOG.find((d) => d.id === 'global.model-cycle');
     expect(modelCycle).toMatchObject({ scope: 'global', keys: ['ctrl+p'], overridable: true });
     // 教学键投影位：不可覆盖（text 路分诊真源在 backend——绑定永不命中）；
@@ -235,11 +267,86 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(escapeActions).toEqual(['global.interrupt', 'mode.exit-insert']);
   });
 
-  it('alt+enter 命中候跑动作（与 editor.submit 键序分立——enter 不误触）', () => {
+  it('R25 ③ alt+enter 归换行键集（候跑缺省键让位 Tab）：alt+enter 命中 new-line 不命中候跑；Tab 命中 editor.queue', () => {
     const map = new Keymap();
-    expect(map.actionMatches(key('enter', { alt: true }), 'editor.queue-followup')).toBe(true);
-    expect(map.actionMatches(key('enter'), 'editor.queue-followup')).toBe(false); // 裸 enter 不属候跑
-    expect(map.actionMatches(key('enter'), 'editor.submit')).toBe(true); // 裸 enter 仍提交
+    // 修前红锚：alt+enter 命中候跑动作且不入换行键集
+    expect(map.actionMatches(key('enter', { alt: true }), 'editor.new-line')).toBe(true);
+    expect(map.actionMatches(key('enter', { alt: true }), 'editor.queue-followup')).toBe(false);
+    expect(map.actionMatches(key('enter'), 'editor.queue-followup')).toBe(false);
+    // Tab 提交键：命中 editor.queue，不误触 shift+tab 档位循环与候跑席
+    expect(map.actionMatches(key('tab'), 'editor.queue')).toBe(true);
+    expect(map.actionMatches(key('tab', { shift: true }), 'editor.queue')).toBe(false);
+    // 候跑席无缺省键：keyText 诚实空串（显示面可据此注记「未绑定」）
+    expect(map.keyText('editor.queue-followup')).toBe('');
+  });
+
+  it('R25 ③ 换行键集全列：ctrl+j / ctrl+m / shift+enter / alt+enter 逐键命中；裸 Enter 与提交键共键（路由序提交先判归编辑器层）', () => {
+    const map = new Keymap();
+    const cases: Array<[string, KeyInput]> = [
+      ['ctrl+j', key('j', { ctrl: true })],
+      ['ctrl+m', key('m', { ctrl: true })],
+      ['shift+enter', key('enter', { shift: true })],
+      ['alt+enter', key('enter', { alt: true })],
+    ];
+    for (const [binding, ev] of cases) {
+      expect(map.actionMatches(ev, 'editor.new-line'), binding).toBe(true);
+      expect(map.actionMatches(ev, 'editor.submit'), binding).toBe(false); // 修饰形 Enter 不提交
+    }
+    // 裸 Enter 同时在提交键集与换行键集（共键放行重叠——规范 R25 ③④）
+    expect(map.actionMatches(key('enter'), 'editor.submit')).toBe(true);
+    expect(map.actionMatches(key('enter'), 'editor.new-line')).toBe(true);
+  });
+
+  it('R25 ④ 冲突校验：submit 与 new-line 共键唯一放行重叠 = 裸 Enter；其余共键配置拒载点名', () => {
+    // 缺省共键（裸 Enter）零拒载
+    expect(resolveKeybindings().rejections).toEqual([]);
+    // 用户把 new-line 显式绑回 enter（集恰等缺省集）——放行
+    const same = resolveKeybindings({ 'editor.new-line': 'enter' });
+    expect(same.rejections).toEqual([]);
+    // 改绑提交键后 Enter 回归换行：submit 迁 ctrl+enter（与 new-line 缺省集无共键）
+    const moved = resolveKeybindings({ 'editor.submit': 'ctrl+enter' });
+    expect(moved.rejections).toEqual([]);
+    expect(moved.keysByAction.get('editor.submit')).toEqual(['ctrl+enter']);
+    // 其余共键拒载：submit 挪上 shift+enter（new-line 缺省位）——集不等于缺省集
+    const shadow = resolveKeybindings({ 'editor.submit': 'shift+enter' });
+    expect(shadow.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'editor.submit')).toBe(true);
+    expect(shadow.keysByAction.get('editor.submit')).toEqual(['enter']); // 回退缺省
+    // Tab 提交键同律：他动作挪上 tab 拒载
+    const tab = resolveKeybindings({ 'editor.submit': 'tab' });
+    expect(tab.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'editor.submit')).toBe(true);
+    // 候跑席无缺省键：用户自绑 alt+enter 与换行键集撞——拒载（须先迁走换行键）
+    const followUp = resolveKeybindings({ 'editor.queue-followup': 'alt+enter' });
+    expect(followUp.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'editor.queue-followup')).toBe(true);
+    // 自绑到位形：换行键迁 ctrl+j 后 alt+enter 候跑生效（规范「随键位可配机制自配」）
+    const both = resolveKeybindings({ 'editor.queue-followup': 'alt+enter', 'editor.new-line': 'ctrl+j' });
+    expect(both.rejections).toEqual([]);
+    expect(both.keysByAction.get('editor.queue-followup')).toEqual(['alt+enter']);
+  });
+
+  it('R25 ⑤ undo / redo 缺省键（平台矩阵显式注入）：alt+z + F7 + ctrl+- / ctrl+_ 别名；redo = shift 形；macOS 另加 cmd+z / cmd+shift+z', () => {
+    // 修前红锚：册无 editor.redo 席、undo 仅两 ctrl 别名
+    const redo = ACTION_CATALOG.find((d) => d.id === 'editor.redo');
+    expect(redo).toMatchObject({ scope: 'editor', overridable: true });
+    expect(redo!.label).not.toBe('');
+    // 非 macOS：alt+z / F7 + 两 ctrl 别名；redo = alt+shift+z / shift+F7
+    expect(undoDefaultKeys('linux')).toEqual(['alt+z', 'f7', 'ctrl+-', 'ctrl+_']);
+    expect(redoDefaultKeys('linux')).toEqual(['alt+shift+z', 'shift+f7']);
+    // Windows 档不采 ctrl+z（berry ctrl+z = global.suspend 不可覆盖位——见返回报告）
+    expect(undoDefaultKeys('win32')).toEqual(['alt+z', 'f7', 'ctrl+-', 'ctrl+_']);
+    // macOS：另加 cmd+z（册面 meta+z，居首 = keyText 显示单源）；redo 另加 cmd+shift+z
+    expect(undoDefaultKeys('darwin')).toEqual(['meta+z', 'alt+z', 'f7', 'ctrl+-', 'ctrl+_']);
+    expect(redoDefaultKeys('darwin')).toEqual(['meta+shift+z', 'alt+shift+z', 'shift+f7']);
+    // 缺省册与宿主平台一致（运行时平台档——CI 矩阵两档各自成立）
+    expect(ACTION_CATALOG.find((d) => d.id === 'editor.undo')!.keys).toEqual(undoDefaultKeys());
+    expect(ACTION_CATALOG.find((d) => d.id === 'editor.redo')!.keys).toEqual(redoDefaultKeys());
+  });
+
+  it('R25 ⑤ 键串文法：F 键具名（f1–f12）与 meta 修饰合法；修饰序错即畸形', () => {
+    const ok = resolveKeybindings({ 'editor.undo': 'f7', 'editor.redo': 'meta+shift+z' });
+    expect(ok.rejections).toEqual([]);
+    expect(ok.keysByAction.get('editor.undo')).toEqual(['f7']);
+    const bad = resolveKeybindings({ 'editor.undo': 'shift+meta+z', 'editor.redo': 'f13' });
+    expect(bad.rejections.map((x) => x.kind)).toEqual(['malformed-binding', 'malformed-binding']);
   });
 
   it('ctrl+p 命中模型循环动作（可覆盖——不与全局两键同拒载面）', () => {
@@ -257,7 +364,7 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(map.actionMatches(key('v'), 'editor.paste-image')).toBe(false); // 裸 v 是打字
   });
 
-  it('他动作挪上 alt+enter 撞候跑缺省 → conflict 拒载（候跑缺省位不裸让）', () => {
+  it('他动作挪上 alt+enter 撞换行缺省位 → conflict 拒载（R25 ③ 起 alt+enter 属换行键集——缺省位不裸让）', () => {
     const r = resolveKeybindings({ 'editor.submit': 'alt+enter' });
     expect(r.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'editor.submit')).toBe(true);
     expect(r.keysByAction.get('editor.submit')).toEqual(['enter']); // 回退缺省

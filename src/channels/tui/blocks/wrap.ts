@@ -5,9 +5,11 @@
  * 交集映射）；与 engine wrapText 分立——wrapText 折点吞空格、续行跳行首
  * 空格（自然文折行语义），本件保真优先（内容对齐是代码 diff 的语义）。
  * 两消费面：tool-card diff 档 diffRowStyledLines（卡内 patch 体）/
- * diff-viewer 超宽行续行（49 轮件 A——/diff 副屏硬折行）。
+ * diff-viewer 超宽行续行（49 轮件 A——/diff 副屏硬折行）。自然文折行段
+ * （wrapTextSegments——TUI 对标 Codex 批 R28）消费面 = exec 输出窗展开档
+ * 超宽行（词边界折行 + 游程平移）。
  */
-import { graphemeWidth, splitGraphemes } from '../../engine/index.js';
+import { graphemeWidth, splitGraphemes, wrapText } from '../../engine/index.js';
 import type { StyleRun } from '../backend/ansi-rows.js';
 
 /** 硬折行段（text = 段文本；start/end = 源串 UTF-16 闭开区间） */
@@ -15,6 +17,40 @@ export interface WrapSegment {
   readonly text: string;
   readonly start: number;
   readonly end: number;
+}
+
+/**
+ * 自然文折行段（TUI 对标 Codex 批 R28——exec 输出窗展开档超宽行折行）：折行
+ * 算法单源 = engine wrapText（词边界折行 + CJK 禁则 + 折点吞空格——自然文
+ * 语义，与字素硬折行 wrapByGraphemes 分立），产物行逐行回锚到源串 UTF-16
+ * 区间供游程平移（mapRunsOntoSegment 同款）。
+ *
+ * 回锚依据（wrapText 不变量）：折行产物行是消毒后源串的**逐字verbatim 连续
+ * 子串且保序**——行与行之间只可能丢掉被吞的折点空格 / 被跳过的续行行首空格
+ * （禁则回送只搬字素不造字、弹丢的只有空格）。故自游标起 `indexOf(row)` 的
+ * 首个命中即该行真实起点（行首不可能是被跳过的空格——段首行游标 0 直中）。
+ * 回锚失守（不变量被上游改动破坏）→ 整体降级 wrapByGraphemes 硬折段（弃词
+ * 边界不弃游程——诚实降级）。入参须是**已消毒**的行文本（card.body 行——
+ * parseAnsiRuns 剥后 plain 与 sanitizeDisplayText 逐字节一致，wrapText 内消毒
+ * 幂等）。avail ≤ 0 不折行（单段全文——调用位 Math.max(1,·) 自守）。
+ */
+export function wrapTextSegments(text: string, avail: number): WrapSegment[] {
+  if (avail <= 0 || text === '') return [{ text, start: 0, end: text.length }];
+  const rows = wrapText(text, avail);
+  const segments: WrapSegment[] = [];
+  let cursor = 0;
+  for (const row of rows) {
+    if (row === '') {
+      // 空产物行只出于空段（本件输入无 \n——即空文本，上方已速返）；防御位保零宽段
+      segments.push({ text: '', start: cursor, end: cursor });
+      continue;
+    }
+    const start = text.indexOf(row, cursor);
+    if (start < 0) return wrapByGraphemes(text, avail); // 回锚失守 → 硬折段降级
+    segments.push({ text: row, start, end: start + row.length });
+    cursor = start + row.length;
+  }
+  return segments;
 }
 
 /**

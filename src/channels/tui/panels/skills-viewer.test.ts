@@ -8,6 +8,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import { SkillsViewer } from './skills-viewer.js';
 import type { SkillListEntry } from './skills-viewer.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -69,7 +70,7 @@ describe('SkillsViewer 副屏件', () => {
     expect(readRow(grid, 2, 60).startsWith('  dataviz')).toBe(true);
     expect(readRow(grid, 2, 60)).toContain('隐 · user');
     expect(readRow(grid, 3, 60)).toContain('plugin:demo'); // 插件层名原样
-    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 填入输入框 · q/esc 返回');
+    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 填入输入框 · q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
   });
 
   it('空清单：无技能行 + 提示缩位（q/esc 返回）', () => {
@@ -77,7 +78,7 @@ describe('SkillsViewer 副屏件', () => {
     const grid = render(viewer, 4);
     expect(readRow(grid, 0, 60)).toBe('◆ 技能清单 · 无技能');
     expect(readRow(grid, 1, 60)).toContain('未安装提供技能的插件');
-    expect(readRow(grid, 3, 60)).toBe('q/esc 返回');
+    expect(readRow(grid, 3, 60)).toBe('q/esc 返回 · ctrl+c 返回');
   });
 
   it('窄窗右段预算律：插件层 id 右段先按预算 … 截断再右对齐——负起列劈毁技能名坏形封堵（修前红）', () => {
@@ -156,13 +157,13 @@ describe('SkillsViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id 透传）不退屏', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））', () => {
     const onExit = vi.fn();
     const onInterrupt = vi.fn();
     const viewer = new SkillsViewer({ entries: ENTRIES, onSelect: () => {}, sessionId: 'sess-9', onExit, onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-9');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {
@@ -204,5 +205,56 @@ describe('SkillsViewer 副屏件', () => {
     // 空清单滚轮零动作吞（不炸不动作）
     const empty = new SkillsViewer({ entries: [], onSelect: () => {}, sessionId: 's', onExit: () => {} });
     expect(empty.handleEvent(wheel('wheel-down'))).toBe(true);
+  });
+});
+
+/** 渲染一帧（按面板量高满高——选中形组夹具） */
+function paintSelectionFrame(
+  picker: {
+    measure(width: number): number;
+    render(buffer: CellGrid, region: { row: number; col: number; width: number; height: number }): void;
+  },
+  width = 72,
+): CellGrid {
+  const grid = new CellGrid(width, picker.measure(width));
+  picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+  return grid;
+}
+
+describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
+  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
+    const grid = paintSelectionFrame(
+      new SkillsViewer({ entries: ENTRIES, theme: tc, onSelect: () => {}, sessionId: 's', onExit: () => {} }),
+      60,
+    );
+    // 在选行（行 1）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格——截断行亦补齐）、
+    // fg = 深藏青可读色（非 accent）、bold、无 inverse（修前红：fg accent 无 bg）
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 60; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
+    // 未选中行（行 2）：两空格缩进、无 bg、无 inverse
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档主题：在选行回退 inverse + bold 整行（修前红：无 inverse）
+    const grid16 = paintSelectionFrame(
+      new SkillsViewer({
+        entries: ENTRIES,
+        theme: DEFAULT_THEME,
+        onSelect: () => {},
+        sessionId: 's',
+        onExit: () => {},
+      }),
+      60,
+    );
+    expect(grid16.getCell(1, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 59)?.style?.inverse).toBe(true);
   });
 });

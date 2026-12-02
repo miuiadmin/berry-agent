@@ -13,7 +13,7 @@
 
 /**
  * 副屏占用降级回执句尾（两装配面共用——tui-entry 命令族十三词 /status
- * /debug /skills /model /themes /thinking /sandbox /diff /guide /feedback
+ * /debug /skills /model /themes /thinking /permissions /diff /guide /feedback
  * /setup /help /jobs + marketplace-tui-face 插件市场开屏位）：open* 返
  * false = 恰一屏一副屏、占用中先收后开，回执指路 esc 收屏再试。面名（含
  * 「页/清单/向导」量词）由各命令位注入。「反馈页暂不可用——稍后再试」

@@ -22,7 +22,7 @@
 import { describe, expect, it } from 'vitest';
 import { CellGrid, truncateToWidth } from '../../engine/index.js';
 import { ConfirmPanel, SELECT_CANCELLED, SelectPanel } from './select-confirm.js';
-import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 
 /** 读回一行（未写格按空格、宽字素续格空串——trimEnd） */
 function readRow(grid: CellGrid, row: number, width: number): string {
@@ -76,11 +76,11 @@ describe('SelectPanel 呈现宽度预算（组 2 修前红）', () => {
     const panel = new SelectPanel({ options: [{ value: 'x', label: 'a'.repeat(70), hint: 'h' }] });
     const grid = new CellGrid(30, 1);
     panel.render(grid, { row: 0, col: 0, width: 30, height: 1 });
-    // item 0 恒选中 → 前缀统一 2 空格缩进（R-6 翻档——› 光标前缀符退役，
-    // 与旧 '› ' 同占 2 列，列算不变）；
+    // item 0 恒选中 → 前缀 `› `（R29/spec-12 翻档——› 沟槽回归，仍占 2 列，
+    // 列算不变）；
     // leftReserve = min(72, 15) = 15 → rightBudget = 30-1-15 = 14（hint 'h' 适装）
     // maxLeft = 30 - 1 - 1 = 28 → label 段 = 缩进 + 'a'×25 + '…'（28 列）+ 间隔 1 + 'h'
-    expect(readRow(grid, 0, 30)).toBe(`  ${'a'.repeat(25)}… h`);
+    expect(readRow(grid, 0, 30)).toBe(`› ${'a'.repeat(25)}… h`);
   });
 
   it('title 超宽 … 截断（修前裸裁到缓冲界——写目标身份段静默丢失红）', () => {
@@ -102,18 +102,19 @@ describe('SelectPanel 呈现宽度预算（组 2 修前红）', () => {
     const grid = new CellGrid(24, 4);
     panel.render(grid, { row: 0, col: 0, width: 24, height: 4 });
     expect(readRow(grid, 0, 24)).toBe('标题');
-    expect(readRow(grid, 1, 24)).toBe('  选项甲          hint-a'); // R-6 翻档：› 前缀符退役
+    expect(readRow(grid, 1, 24)).toBe('› 选项甲          hint-a'); // R29/spec-12：选中行 › 沟槽
     expect(readRow(grid, 2, 24)).toBe('  选项乙');
   });
 
   it('极窄窗（宽 2）预算 0 丢右段：hint 不放行原宽（单源收紧位——私拷贝放行原宽右对齐起列为负、尾段从行首覆写行内容红）', () => {
-    // 宽 2：left = '  approve'（9 列）→ leftReserve = min(9, 1) = 1 →
+    // 宽 2：left = '› approve'（9 列）→ leftReserve = min(9, 1) = 1 →
     // rightBudget = 2 - 1 - 1 = 0——单源 row-segments 收紧为丢弃右段
-    // （预算 0 = 无位可放），行内只剩左段按帽 2 … 收口（R-6 翻档：' …'）
+    // （预算 0 = 无位可放），行内只剩左段按帽 2 … 收口（R29/spec-12：'›…'——
+    // 选中行沟槽符占首格）
     const panel = new SelectPanel({ options: [{ value: 'a', label: 'approve', hint: 'hint-x' }] });
     const grid = new CellGrid(2, 1);
     panel.render(grid, { row: 0, col: 0, width: 2, height: 1 });
-    expect(readRow(grid, 0, 2)).toBe(' …');
+    expect(readRow(grid, 0, 2)).toBe('›…');
   });
 
   it('键面与预算律互不扰动（截断呈现不影响应答值）', () => {
@@ -214,7 +215,7 @@ describe('SelectPanel 视口帽窗口化（fx2-B）', () => {
     expect(panel.measure(80)).toBe(5);
     const grid = new CellGrid(20, 5);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 5 });
-    expect(readRow(grid, 1, 20)).toBe('  opt-0');
+    expect(readRow(grid, 1, 20)).toBe('› opt-0'); // 选中行 › 沟槽
     expect(readRow(grid, 4, 20)).toBe('  opt-3'); // 全集在场
   });
 
@@ -225,7 +226,7 @@ describe('SelectPanel 视口帽窗口化（fx2-B）', () => {
     const grid = new CellGrid(20, 6);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 6 });
     expect(readRow(grid, 0, 20)).toBe('T');
-    expect(readRow(grid, 1, 20)).toBe('  opt-0'); // 光标项窗首（居中钳 0）
+    expect(readRow(grid, 1, 20)).toBe('› opt-0'); // 光标项窗首（居中钳 0）
     expect(readRow(grid, 4, 20)).toBe('  opt-3'); // 窗尾
     expect(readRow(grid, 5, 20)).toBe('↓ 6 更多'); // 窗外 6 项隐藏
   });
@@ -238,7 +239,7 @@ describe('SelectPanel 视口帽窗口化（fx2-B）', () => {
     const grid = new CellGrid(20, 7);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 7 });
     expect(readRow(grid, 1, 20)).toBe('↑ 3 更多'); // start = 5-2 = 3
-    expect(readRow(grid, 4, 20)).toBe('  opt-5'); // 居中可视
+    expect(readRow(grid, 4, 20)).toBe('› opt-5'); // 居中可视（选中行 ›）
     expect(readRow(grid, 6, 20)).toBe('↓ 3 更多');
   });
 
@@ -250,7 +251,7 @@ describe('SelectPanel 视口帽窗口化（fx2-B）', () => {
     const grid = new CellGrid(20, 6);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 6 });
     expect(readRow(grid, 1, 20)).toBe('↑ 6 更多'); // start = 6（沉底钳）
-    expect(readRow(grid, 5, 20)).toBe('  opt-9'); // 末项窗尾可视
+    expect(readRow(grid, 5, 20)).toBe('› opt-9'); // 末项窗尾可视（选中行 ›）
   });
 
   it('退化小帽防御：measure 恒 ≤ 帽、render 区域界内不越写（不抛不丢格）', () => {
@@ -260,7 +261,7 @@ describe('SelectPanel 视口帽窗口化（fx2-B）', () => {
     const grid = new CellGrid(20, 2);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 2 });
     expect(readRow(grid, 0, 20)).toBe('T'); // 标题优先在场
-    expect(readRow(grid, 1, 20)).toBe('  opt-0'); // 光标行保底可视
+    expect(readRow(grid, 1, 20)).toBe('› opt-0'); // 光标行保底可视
   });
 
   it('窗口化不改选值语义（enter 应答高亮项全集值——呈现取景非数据截断）', () => {
@@ -347,7 +348,7 @@ describe('SelectPanel 翻页键族（B1——pagedown/pageup/home/end）', () =>
     const grid = new CellGrid(20, 6);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 6 });
     expect(readRow(grid, 1, 20)).toBe('↑ 6 更多'); // 顶指示（窗外 6 项）
-    expect(readRow(grid, 5, 20)).toBe('  opt-9'); // 末项窗尾可视（居中钳沉底）
+    expect(readRow(grid, 5, 20)).toBe('› opt-9'); // 末项窗尾可视（居中钳沉底）
   });
 
   it('空集防御：四键零选项不炸、enter 应答保守值（end = max(0, -1) = 0 钳位）', () => {
@@ -365,25 +366,94 @@ describe('SelectPanel 翻页键族（B1——pagedown/pageup/home/end）', () =>
   });
 });
 
-describe('SelectPanel 选中行 accent bold（R-6 翻档——光标符/inverse 退役）', () => {
-  it('选中行整行 accent bold、无 › 前缀符无 inverse；未选中行 2 空格缩进默认前景', () => {
-    const panel = new SelectPanel({
-      options: [
-        { value: 'a', label: '选项甲' },
-        { value: 'b', label: '选项乙' },
-      ],
-    });
+describe('SelectPanel 选中形（TUI 对标 Codex 批 R29/spec-12 翻档——› 沟槽 + 填充形）', () => {
+  /** truecolor 主题（探测背景在场 → selectionBg 动态取色腿产出；16 档 DEFAULT_THEME 天然回退腿对照） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+  /**
+   * 无 surface 的 truecolor 主题：剥离 userMessageBg（探测在场时混合腿与 selectionBg
+   * 同门产出）——本组前三例锁选中形本身（无 inset 偏移的平面布局），surface 并存
+   * 形另立一例
+   */
+  const tcFlat = Object.freeze({ ...tc, userMessageBg: undefined });
+  const options = [
+    { value: 'a', label: '选项甲', hint: 'hint-a' },
+    { value: 'b', label: '选项乙', hint: 'hint-b' },
+  ];
+
+  it('选中行：`› ` 光标前缀 + 整行 bg 填充到区域右缘 + fg 可读色 + bold；未选中行两空格缩进默认前景', () => {
+    const panel = new SelectPanel({ options, theme: tcFlat });
     const grid = new CellGrid(20, 2);
     panel.render(grid, { row: 0, col: 0, width: 20, height: 2 });
-    // 选中行（行 0）：首格 = 空格（› 光标前缀符退役）、label 格 accent +
-    // bold、无 inverse（修前红：inverse 反色 + › 符位 accent 合成）
-    expect(grid.getCell(0, 0)?.grapheme).toBe(' ');
-    expect(grid.getCell(0, 2)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // 选中行（行 0）：前缀 `› `（修前红：首格空格——R-6 弃符形）；label 格 bg = 填充、
+    // fg = 深藏青可读色（非 accent）、bold、无 inverse
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(0, 1)?.grapheme).toBe(' ');
+    expect(readRow(grid, 0, 20)).toBe('› 选项甲      hint-a'); // CJK 选项甲宽 6：› 2 + 6 + 间隔 6 + hint 6 = 20
+    expect(grid.getCell(0, 2)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, 2)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
     expect(grid.getCell(0, 2)?.style?.inverse).toBeUndefined();
-    // 未选中行（行 1）：默认前景无 bold
+    // 整行填充：label 与 hint 之间的空格格、hint 尾部到区域右缘的空格格均携 bg
+    for (let c = 0; c < 20; c++) expect(grid.getCell(0, c)?.style?.bg).toBe(tc.selectionBg);
+    // 次级段（hint）：同底、去 dim、不 bold（次级描述段维持其字重）
+    const hintCol = 20 - 'hint-a'.length;
+    expect(grid.getCell(0, hintCol)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, hintCol)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(0, hintCol)?.style?.dim).toBeUndefined();
+    // 未选中行（行 1）：两空格缩进、默认前景、无 bg、hint dim
+    expect(readRow(grid, 1, 20)).toBe('  选项乙      hint-b');
+    expect(grid.getCell(1, 0)?.grapheme).toBe(' ');
     expect(grid.getCell(1, 2)?.style?.fg).toBeUndefined();
     expect(grid.getCell(1, 2)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(1, 2)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(1, 20 - 'hint-b'.length)?.style?.dim).toBe(true);
+  });
+
+  it('回退档（16 档缺省主题）：`› ` 前缀 + inverse + bold 整行、无 bg', () => {
+    const panel = new SelectPanel({ options }); // 缺省 = DEFAULT_THEME（16 档——selectionBg 缺席）
+    const grid = new CellGrid(20, 2);
+    panel.render(grid, { row: 0, col: 0, width: 20, height: 2 });
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(0, 2)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(0, 2)?.style?.bg).toBeUndefined();
+    // 整行反显到区域右缘：label 与 hint 之间的尾垫格（col 8-13）inverse + bold；
+    // hint 段恰抵右缘（col 14-19）inverse 不 bold（次级段维持字重）
+    for (let c = 8; c <= 13; c++) {
+      expect(grid.getCell(0, c)?.style?.inverse).toBe(true);
+      expect(grid.getCell(0, c)?.style?.bold).toBe(true);
+    }
+    expect(grid.getCell(0, 19)?.style?.inverse).toBe(true);
+    // 次级段 inverse 不 bold
+    expect(grid.getCell(0, 14)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 14)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(0, 19)?.style?.bold).toBeUndefined();
+    // 未选中行不受扰
+    expect(grid.getCell(1, 2)?.style?.inverse).toBeUndefined();
+  });
+
+  it('窄宽截断行仍整行填充：label … 收口后尾段补齐到区域右缘', () => {
+    const panel = new SelectPanel({
+      theme: tcFlat,
+      options: [{ value: 'a', label: '很长的选项标签文字很长很长' }],
+    });
+    const grid = new CellGrid(8, 1);
+    panel.render(grid, { row: 0, col: 0, width: 8, height: 1 });
+    // 修前红：fitRowSegments 只产 … 收口文本段（宽 < 8），尾段不铺——bg 只覆盖文本格
+    for (let c = 0; c < 8; c++) expect(grid.getCell(0, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(readRow(grid, 0, 8).endsWith('…')).toBe(true);
+  });
+
+  it('surface 在场：填充只铺 inset 内容宽 [col0, col0+width)——inset 边带维持 userMessageBg', () => {
+    const panel = new SelectPanel({ title: 'T', theme: tc, options: [{ value: 'a', label: '选项甲' }] });
+    const grid = new CellGrid(20, 5);
+    panel.render(grid, { row: 0, col: 0, width: 20, height: 5 });
+    // 选中行 = row 2（inset 顶 1 + 标题 1）：内容区 col 2..17 填充、col 0-1 / 18-19 维持 surface
+    expect(readRow(grid, 2, 20)).toBe('  › 选项甲');
+    for (let c = 2; c < 18; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.bg).toBe(tc.userMessageBg);
+    expect(grid.getCell(2, 19)?.style?.bg).toBe(tc.userMessageBg);
   });
 });
 
@@ -413,8 +483,8 @@ describe('SelectPanel menu surface 底色块（R-6 修前红）', () => {
     expect(grid.getCell(1, 2)?.grapheme).toBe('T');
     expect(grid.getCell(0, 2)?.grapheme).toBe(' '); // 顶 inset 行无内容
     // 选项行随 inset 下移：row 2/3、行头 = inset 左 2 + 前缀缩进 2（共 4 空格头）
-    expect(readRow(grid, 2, 20)).toBe('    选项甲');
-    expect(readRow(grid, 3, 20)).toBe('    选项乙');
+    expect(readRow(grid, 2, 20)).toBe('  › 选项甲'); // 选中行：inset 左 2 + › 沟槽
+    expect(readRow(grid, 3, 20)).toBe('    选项乙'); // 未选中：inset 左 2 + 两空格
   });
 
   it('userMessageBg 缺席诚实回退：无底色无 inset——量高与内容原点维持现状形（16 档天然缺席腿）', () => {
@@ -427,7 +497,7 @@ describe('SelectPanel menu surface 底色块（R-6 修前红）', () => {
     panel.render(grid, { row: 0, col: 0, width: 20, height: 2 });
     expect(grid.getCell(0, 0)?.grapheme).toBe('T'); // 标题在原点
     expect(grid.getCell(0, 0)?.style?.bg).toBeUndefined(); // 无底色铺底
-    expect(readRow(grid, 1, 20)).toBe('  选项甲');
+    expect(readRow(grid, 1, 20)).toBe('› 选项甲'); // 选中行 › 沟槽
   });
 
   it('surface 在场窗口化：inset 行计入帽扣减（帽内自洽——固定区总高不因 surface 超帽）', () => {
@@ -439,7 +509,7 @@ describe('SelectPanel menu surface 底色块（R-6 修前红）', () => {
     panel.render(grid, { row: 0, col: 0, width: 20, height: panel.measure(80) });
     // 窗口化内容序：inset(row0) → 标题(row1) → 选项窗(row2-5，首帧贴顶无顶
     // 指示) → 底指示(row6) → 底 inset(row7)；行头 = inset 左 2 + 前缀缩进 2
-    expect(readRow(grid, 2, 20)).toBe('    opt-0'); // 首窗项
+    expect(readRow(grid, 2, 20)).toBe('  › opt-0'); // 首窗项（选中行 inset 左 2 + ›）
     expect(readRow(grid, 6, 20)).toBe('  ↓ 6 更多'); // 底指示（inset 下移后随行）
     expect(grid.getCell(7, 19)?.style?.bg).toBe(tc.userMessageBg); // 底 inset 行
   });
@@ -499,5 +569,52 @@ describe('ctrl+d 问答浮层期退出（两面板——修前修饰键分支纯
       panel.handleEvent({ kind: 'key', phase: 'press', ...mods });
     }
     expect(calls).toEqual([]); // 例外只 ctrl+d——其余修饰组合零回调
+  });
+});
+
+describe('ctrl+c 结算钩 onInterruptKey（R26 ③——视图栈顶模态先消费；消费即结算在身 ask）', () => {
+  it('SelectPanel：onInterruptKey → onFinish 收空串保守值 + 返 handled；单次语义（再调零二次回调）；ctrl+d 仍走收层转 onQuit', () => {
+    const values: string[] = [];
+    const panel = new SelectPanel({
+      options: [
+        { value: 'approve', label: '批准' },
+        { value: 'reject', label: '拒绝' },
+      ],
+      onQuit: () => values.push('quit'),
+    });
+    panel.onFinish = (value) => values.push(`finish:${JSON.stringify(value)}`);
+    expect(panel.onInterruptKey()).toBe('handled'); // 修前红锚：面板无 ctrl+c 结算钩
+    expect(values).toEqual(['finish:""']); // select 保守值 ''（撤销面同语义——审批面板由装配映射 'cancel'）
+    expect(panel.onInterruptKey()).toBe('handled'); // 幂等——完成态再调零二次
+    expect(values).toEqual(['finish:""']);
+    // handleEvent 的 ctrl+d 路不受影响（先收屏再转 onQuit）
+    const quitCalls: string[] = [];
+    const second = new SelectPanel({ options: [{ value: 'a', label: '甲' }], onQuit: () => quitCalls.push('quit') });
+    second.onFinish = () => quitCalls.push('finish');
+    expect(second.handleEvent({ ...key('d'), ctrl: true })).toBe(true);
+    expect(quitCalls).toEqual(['finish', 'quit']);
+  });
+
+  it('直调面防御位：handleEvent 收 ctrl+c 同走结算钩（生产路经路由层① 不到此——两路同收场形）', () => {
+    const values: string[] = [];
+    const panel = new SelectPanel({ options: [{ value: 'a', label: '甲' }] });
+    panel.onFinish = (value) => values.push(value);
+    expect(panel.handleEvent({ ...key('c'), ctrl: true })).toBe(true); // 终局吞
+    expect(values).toEqual(['']);
+    const flags: boolean[] = [];
+    const confirm = new ConfirmPanel({ message: '做吗？' });
+    confirm.onFinish = (confirmed) => flags.push(confirmed);
+    expect(confirm.handleEvent({ ...key('c'), ctrl: true })).toBe(true);
+    expect(flags).toEqual([false]);
+  });
+
+  it('ConfirmPanel：onInterruptKey → onFinish(false) 保守收场 + 返 handled', () => {
+    const values: boolean[] = [];
+    const panel = new ConfirmPanel({ message: '做吗？' });
+    panel.onFinish = (confirmed) => values.push(confirmed);
+    expect(panel.onInterruptKey()).toBe('handled');
+    expect(values).toEqual([false]);
+    expect(panel.onInterruptKey()).toBe('handled');
+    expect(values).toEqual([false]);
   });
 });

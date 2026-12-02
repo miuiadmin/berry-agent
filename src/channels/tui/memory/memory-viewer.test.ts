@@ -21,6 +21,7 @@ import { CellGrid, type CellBuffer, type InputEvent, type MouseEvent } from '../
 import { BaseError } from '../../../contracts/index.js';
 import { MemoryViewer, type MemoryDaoFace, type MemoryRowFace, type MemorySanitize } from './memory-viewer.js';
 import { Keymap } from '../keys/registry.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme, selectionFgOn, type ResolvedTheme } from '../theme/index.js';
 
 /* ---------------- 工厂与便捷 ---------------- */
 
@@ -124,6 +125,7 @@ function rig(
     sanitize?: MemorySanitize;
     exportImpl?: (argv: readonly string[]) => Promise<string>;
     keybindings?: Readonly<Record<string, string>>;
+    theme?: ResolvedTheme;
   } = {},
 ) {
   const log: string[] = [];
@@ -141,6 +143,7 @@ function rig(
     onQuit: () => log.push('quit'),
     onCopy: (t) => copies.push(t), // 拖选复制捕获（挂账解挂批①——件 8 细则）
     ...(opts.keybindings !== undefined ? { keymap: new Keymap(opts.keybindings) } : {}),
+    ...(opts.theme !== undefined ? { theme: opts.theme } : {}),
   });
   const render = (): CellGrid => {
     const grid = new CellGrid(COLS, ROWS);
@@ -244,7 +247,7 @@ describe('行集三段式构建（头行 / 健康投影恒全库 / 三分区）'
   it('冻结行行首 ✱；终态行 supersededBy 尾缀 + 整行 dim（cell 级证据）', () => {
     const { render } = rig();
     const grid = render();
-    expect(readRow(grid, 6)).toMatch(/^✱ \[m:fbbbbbbb\]/); // 冻结行首记号
+    expect(readRow(grid, 6)).toMatch(/^  ✱ \[m:fbbbbbbb\]/); // 冻结行首记号（含左侧 2 列对齐沟槽——甲-4）
     const terminal = readRow(grid, 8);
     expect(terminal).toContain('supersededBy=user'); // 终态来源记号
     expect(grid.getCell(8, 0)?.style.dim).toBe(true); // 终态整行 dim
@@ -818,13 +821,14 @@ describe('拖选复制（挂账解挂批①——线性选区 / LF 拼 / 反相�
   it('拖选三连：release 行间拼 LF 经 onCopy（首行按列切 · 中间行全文 · 尾行按列切）', () => {
     const { viewer, copies, render } = rig();
     render(); // 行集进屏（屏行映射确立）
-    drag(viewer, { row: 4, col: 2 }, { row: 8, col: 4 });
+    // 条目行 plain 自带左侧 2 列光标沟槽（甲-4）——锚/焦点列位较裸条目文 +2
+    drag(viewer, { row: 4, col: 4 }, { row: 8, col: 6 });
     expect(copies).toHaveLength(1);
     const parts = copies[0]!.split('\n');
     expect(parts).toHaveLength(5);
     expect(parts[0]).toBe(L3.slice(2)); // 首行 = 条目甲按锚列切（前缀 ASCII 段——显示列即 UTF-16 下标）
     expect(parts[1]).toBe('── 冻结（1）──'); // 中间行全文（分区头也是可选正文）
-    expect(parts[2]).toBe(L5); // 中间行全文（条目行）
+    expect(parts[2]).toBe(L5); // 中间行全文（条目行——沟槽不入复制文）
     expect(parts[3]).toBe('── 已结束（1）──');
     expect(parts[4]).toBe('[m:t'); // 尾行按焦点列切
   });
@@ -832,7 +836,7 @@ describe('拖选复制（挂账解挂批①——线性选区 / LF 拼 / 反相�
   it('反向拖选同文（锚/焦点规范化——升序两端点与拖动方向无关）', () => {
     const { viewer, copies, render } = rig();
     render();
-    drag(viewer, { row: 8, col: 4 }, { row: 4, col: 2 }); // 尾 → 首反向
+    drag(viewer, { row: 8, col: 6 }, { row: 4, col: 4 }); // 尾 → 首反向
     expect(copies).toHaveLength(1);
     expect(copies[0]).toBe(`${L3.slice(2)}\n── 冻结（1）──\n${L5}\n── 已结束（1）──\n[m:t`); // 与正向同文
   });
@@ -840,10 +844,10 @@ describe('拖选复制（挂账解挂批①——线性选区 / LF 拼 / 反相�
   it('CJK 半格命中归字素首（双宽字素中列 → 该字素 UTF-16 首下标）', () => {
     const { viewer, copies, render } = rig();
     render();
-    // 屏行 4 前缀 `[m:maaaaaaa] [pref]` 占列 0-18、空格 19、「摘要甲」占
-    // 20-25：press 列 21 = 摘右半格（归字素首 → UTF-16 下标 20）、motion 列
-    // 26 = 甲后首格（→ 下标 26）→ 选区恰为「摘要甲」三字素
-    drag(viewer, { row: 4, col: 21 }, { row: 4, col: 26 });
+    // 屏行 4（含 2 列沟槽）`[m:maaaaaaa] [pref]` 占列 2-20、空格 21、「摘要甲」占
+    // 22-27：press 列 23 = 摘右半格（归字素首 → UTF-16 下标 22）、motion 列
+    // 28 = 甲后首格（→ 下标 25）→ 选区恰为「摘要甲」三字素
+    drag(viewer, { row: 4, col: 23 }, { row: 4, col: 28 });
     expect(copies).toEqual(['摘要甲']);
   });
 
@@ -859,14 +863,15 @@ describe('拖选复制（挂账解挂批①——线性选区 / LF 拼 / 反相�
   it('选区反相高亮（release 后保留）+ 下次 press 清除', () => {
     const { viewer, copies, render } = rig();
     render();
-    // 锚在分区头行（非光标行——光标初始在首条目行，避免反相载体混淆）
+    // 锚在分区头行（非光标行——光标初始在首条目行，避免反相载体混淆）；条目行
+    // 含 2 列沟槽（甲-4）——motion 列 4 = 条目甲 plain 下标 4（沟槽不入复制文）
     viewer.handleEvent(mouse('left', { row: 3, col: 0 }, 'press'));
-    viewer.handleEvent(mouse('left', { row: 4, col: 2 }, 'motion'));
+    viewer.handleEvent(mouse('left', { row: 4, col: 4 }, 'motion'));
     let grid = render();
     expect(grid.getCell(3, 0)?.style.inverse).toBe(true); // 选区首行整行反相（叠加在 dim 上）
     expect(grid.getCell(3, 6)?.style.inverse).toBe(true);
     expect(grid.getCell(2, 0)?.style.inverse).toBeUndefined(); // 选区外的投影行不反相
-    viewer.handleEvent(mouse('left', { row: 4, col: 2 }, 'release'));
+    viewer.handleEvent(mouse('left', { row: 4, col: 4 }, 'release'));
     expect(copies).toEqual(['── 生效中（1）──\n[m']); // 分区头全文 + 条目甲首两列
     grid = render();
     expect(grid.getCell(3, 0)?.style.inverse).toBe(true); // release 后高亮保留
@@ -915,5 +920,73 @@ describe('拖选复制（挂账解挂批①——线性选区 / LF 拼 / 反相�
     viewer.handleEvent(mouse('left', { row: 1, col: 2 }, 'press')); // 下次 press = 清除位
     expect(readRow(render(), ROWS - 1)).toContain('tab 筛选'); // 回常态键面提示
     expect(copies).toEqual([]); // 全程零复制
+  });
+});
+
+/* ---------------- 选中形单源（Wave 1b 冷读闸甲-4） ---------------- */
+
+describe('光标行选中形单源（Wave 1b 冷读闸甲-4——全屏 viewer 族统一）', () => {
+  const DARK_BG = { r: 13, g: 17, b: 23 };
+
+  it('truecolor + 探测背景：光标行 `› ` 前缀 + 整行底色到右缘 + 主段加粗 + 终态次级段同底去 dim 不加粗（修前红：裸 inverse、无 `› `、未铺到右缘）', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    const { viewer, render } = rig(basicRows(), { theme });
+    const grid = render();
+    // 屏行 4 = 活体光标行：› 前缀 + 整行填充底色到右缘 + 主段 bold
+    expect(readRow(grid, 4).startsWith('› [m:maaaaaaa]')).toBe(true);
+    expect(grid.getCell(4, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(4, 0)?.style.bg).toBe(theme.selectionBg);
+    expect(grid.getCell(4, 0)?.style.fg).toBe(selectionFgOn(theme.selectionBg));
+    expect(grid.getCell(4, 0)?.style.bold).toBe(true);
+    expect(grid.getCell(4, 0)?.style.inverse).toBeUndefined();
+    expect(grid.getCell(4, 2)?.style.bg).toBe(theme.selectionBg);
+    expect(grid.getCell(4, 2)?.style.bold).toBe(true);
+    // 整行底色填到右缘（COLS - 1 空格亦带 selectionBg）
+    expect(grid.getCell(4, COLS - 1)?.style.bg).toBe(theme.selectionBg);
+    // 非光标行（屏行 6 冻结）：两空格对齐沟槽、无选中底
+    expect(readRow(grid, 6).startsWith('  ✱ [m:fbbbbbbb]')).toBe(true);
+    expect(grid.getCell(6, 0)?.style.bg).toBeUndefined();
+
+    // 光标移到终态行（屏行 8——整行 DIM_STYLE 次级段）：› 沟槽 + 整行同底到右缘，次级段去 dim 不加粗
+    viewer.handleEvent(key('down'));
+    viewer.handleEvent(key('down'));
+    const termGrid = render();
+    expect(readRow(termGrid, 8).startsWith('› [m:tccccccc]')).toBe(true);
+    expect(termGrid.getCell(8, 0)?.style.bg).toBe(theme.selectionBg);
+    expect(termGrid.getCell(8, 0)?.style.bold).toBe(true);
+    expect(termGrid.getCell(8, 2)?.style.bg).toBe(theme.selectionBg);
+    expect(termGrid.getCell(8, 2)?.style.fg).toBe(selectionFgOn(theme.selectionBg));
+    expect(termGrid.getCell(8, 2)?.style.dim).toBeUndefined(); // 次级段去 dim
+    expect(termGrid.getCell(8, 2)?.style.bold).toBeUndefined(); // 次级段不加粗
+    expect(termGrid.getCell(8, COLS - 1)?.style.bg).toBe(theme.selectionBg); // 整行底色到右缘
+  });
+
+  it('16 档（DEFAULT_THEME，selectionBg 缺席）：回退反显加粗 + `› ` 前缀 + 铺到右缘；终态次级段反显不加粗', () => {
+    const { viewer, render } = rig(basicRows(), { theme: DEFAULT_THEME });
+    const grid = render();
+    expect(readRow(grid, 4).startsWith('› [m:maaaaaaa]')).toBe(true);
+    expect(grid.getCell(4, 0)?.style.inverse).toBe(true);
+    expect(grid.getCell(4, 0)?.style.bold).toBe(true);
+    expect(grid.getCell(4, 2)?.style.inverse).toBe(true);
+    expect(grid.getCell(4, 2)?.style.bold).toBe(true);
+    expect(grid.getCell(4, COLS - 1)?.style.inverse).toBe(true);
+    expect(grid.getCell(4, COLS - 1)?.style.bold).toBe(true);
+    // 移到终态行：次级段反显、去 dim、不加粗
+    viewer.handleEvent(key('down'));
+    viewer.handleEvent(key('down'));
+    const termGrid = render();
+    expect(termGrid.getCell(8, 2)?.style.inverse).toBe(true);
+    expect(termGrid.getCell(8, 2)?.style.bold).toBeUndefined();
+    expect(termGrid.getCell(8, 2)?.style.dim).toBeUndefined();
+  });
+
+  it('setTheme 运行时换装：16 档 → truecolor 探测主题后光标行切填充底色', () => {
+    const { viewer, render } = rig(basicRows(), { theme: DEFAULT_THEME });
+    expect(render().getCell(4, 0)?.style.inverse).toBe(true);
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    viewer.setTheme(tc);
+    const grid = render();
+    expect(grid.getCell(4, 0)?.style.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(4, 0)?.style.inverse).toBeUndefined();
   });
 });

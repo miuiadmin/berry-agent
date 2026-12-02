@@ -11,11 +11,14 @@
  * 观感定值（2026-10-10 R-3 观感翻档——codex markdown 渲染同构，规范 07
  * §4.3 ⑨；2026-10-01 界面美化役批 §⑥ 全项重定值承此）：标题 = 字面 #
  * 前缀保留呈现（渲染层重建）+ 六级属性梯度（H1 bold+underline / H2 bold /
- * H3 bold+italic / H4-6 italic）；代码块裸文本形（│ 沟线与语言标签收尾双
+ * H3 bold+italic / H4-6 italic）+ **headingText 键前景**（R08 连带件——# 前缀与
+ * 正文同染；R-3「仅属性位」形翻档）；代码块裸文本形（│ 沟线与语言标签收尾双
  * 退役、超宽不折行截断——每源行单视觉行）；引用块 > 前缀 + 整行 quoteText
  * 行级基础色；列表每层 4 列缩进 + 无序全深度统一 '- '（BULLET_LADDER 轮换
- * 退役）+ 有序数字右对齐两位 link 键色；hr 固定三 em-dash。表格 codex 双线
- * 制维持（表头 ━ 重线 + 表体行间 ─ 轻线、无纵向线——V-3 注⑨④）。
+ * 退役）染 **listMarker 键** + 有序数字右对齐两位染 **listMarkerOrdered 键**
+ * （LightBlue 色板位——R08 连带件；几何不动：右对齐两位 + 原标点 + 起始号照源）；
+ * hr 固定三 em-dash。表格 codex 双线制维持（表头 ━ 重线 + 表体行间 ─ 轻线、
+ * 无纵向线——V-3 注⑨④）。
  */
 import { ellipsize, graphemeWidth, sanitizeDisplayText, splitGraphemes, type CellStyle } from '../../engine/index.js';
 import type { ResolvedTheme } from '../theme/index.js';
@@ -464,8 +467,10 @@ export function blockRows(block: MarkdownBlock, width: number, theme: Readonly<R
     case 'heading': {
       // R-3：字面 # 前缀保留呈现（渲染层重建——HEADING_RE 剥 # 的解析语义
       // 不动、spans 仍纯正文）+ 六级属性梯度（前缀与正文同属性——base 传播）
+      // + R08：headingText 键前景随 base 传播（# 前缀与正文同染——对标来源
+      // codex MarkdownStyles h1-h6 = markup.heading scope 前景 + 属性位）
       const prefix = `${'#'.repeat(block.level)} `;
-      const base = headingBaseStyle(block.level);
+      const base: Readonly<CellStyle> = { fg: theme.headingText, ...headingBaseStyle(block.level) };
       const prefixWidth = prefix.length; // '#' 恒窄字符——长度即显示宽
       const body = layoutSpans(block.spans, Math.max(1, width - prefixWidth), theme, base);
       return body.map((row, index) => [
@@ -477,18 +482,22 @@ export function blockRows(block: MarkdownBlock, width: number, theme: Readonly<R
       return layoutSpans(block.spans, width, theme);
     case 'list-item': {
       // R-3：每层 4 列缩进 + 无序全深度统一 '- '（BULLET_LADDER 轮换退役）；
-      // 有序 marker 数字右对齐两位（1-99 正文列恒对齐——≥100 退化不破）+
-      // link 键色（codex LightBlue 档定值——cyan 族复用 link 键）；续行对齐
-      // 前缀宽（视觉续挂）
+      // 有序 marker 数字右对齐两位（1-99 正文列恒对齐——≥100 退化不破）。
+      // R08：标记前景语义键分立——无序 = listMarker（codex markup.list scope
+      // 同构）、有序 = listMarkerOrdered（codex ordered_list_marker LightBlue
+      // 色板位同构——修前复用 link 键 cyan 系近似）；起始号照源（block.marker
+      // 原样——不重编号）、原标点保留（几何与标点不在 R08 翻档面）。
+      // 续行对齐前缀宽（视觉续挂）
       let prefix: string;
       let prefixStyle: Readonly<CellStyle> | undefined;
       if (block.ordered) {
         const digits = block.marker.replace(/[.)]$/, ''); // marker 原样（'1.'/'2)'）
         const punct = block.marker.slice(digits.length);
         prefix = `${' '.repeat(block.indent * 4)}${digits.padStart(2, ' ')}${punct} `;
-        prefixStyle = { fg: theme.link };
+        prefixStyle = { fg: theme.listMarkerOrdered };
       } else {
         prefix = `${' '.repeat(block.indent * 4)}- `;
+        prefixStyle = { fg: theme.listMarker };
       }
       const prefixWidth = splitGraphemes(prefix).reduce((sum, g) => sum + graphemeWidth(g), 0);
       const body = layoutSpans(block.spans, Math.max(1, width - prefixWidth), theme);

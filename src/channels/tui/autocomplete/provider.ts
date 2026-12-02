@@ -26,6 +26,14 @@ export interface AutocompleteItem {
    * 后续输入的空白不再把 token 劈开击穿补全）。
    */
   readonly replacement: string;
+  /**
+   * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批，对标
+   * codex tui/src/bottom_pane/chat_composer/slash_input.rs:289-308、:539-541
+   * selected_command_dispatches_immediately_on_tab）：true = 弹层选中本条时
+   * Tab 不补全、整 token 代换成 replacement 后即刻提交派发（消费例 = 命令弹层
+   * 选中项 `/skills`——源侧铸造条目时置位）。缺省 false = Tab 应用补全。
+   */
+  readonly dispatchOnTab?: boolean;
 }
 
 /** 取补全结果（token 代换区间 = 光标所在逻辑行的 [start,end)） */

@@ -3,7 +3,8 @@
  *
  * 路由序（@ 优先 → 命令名 → 参数段）：
  * - @ 前缀 token → mention 源（任意位置——命令参数段内也可 mention 文件）；
- * - 首逻辑行行首 / 前缀 token（光标在首 token 内）→ 命令名源；
+ * - 首逻辑行行首（列 0 起手——前导空白后的 `/` 不算）/ 前缀 token（光标在首
+ *   token 内）→ 命令名源；
  * - 首行 /xxx 命令名已终结后的 token → 命令参数源（带命令名上下文）；
  * - 其余 null（普通对话文本不补——弹层不显）。
  *
@@ -74,6 +75,10 @@ export class CombinedAutocompleteProvider {
     if (context.cursorLine !== 0) return null;
     const first = firstTokenRange(line);
     if (first === null) return null; // 行首无 token（光标 token 不在行首矛盾——防御位）
+    // 首 token 须起于列 0——行首空白起手的 `/` 不是命令尝试（codex slash_input.rs
+    // :594-596 command_under_cursor 要求首行以 `/` 起头；与 R06「行首空白起手不视为
+    // 命令」提交前门同判据——Wave 1a 冷读闸清偿：` /vi` 不再出命令弹层）
+    if (first.start !== 0) return null;
     if (token.start === first.start) {
       // 路由二：光标就在首 token 内且 / 前缀——命令名段
       if (!token.text.startsWith('/')) return null; // 首 token 非命令——普通文本不补
