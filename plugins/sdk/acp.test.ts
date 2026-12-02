@@ -1988,12 +1988,12 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     await r.tick();
     const reqNull = r.messages.filter((m) => m.method === 'session/request_permission').pop()!;
     r.sendRaw(
-      `${JSON.stringify({
+      JSON.stringify({
         jsonrpc: '2.0',
         id: reqNull.id,
         result: { outcome: { outcome: 'selected', optionId: 'allow-once' } },
         error: null,
-      })}\n`,
+      }),
     );
     await expect(nullErrorAsk).resolves.toBe('approve'); // 修前按 error 档弃答（unavailable）
 
@@ -2359,5 +2359,56 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     await expect(r.face.done).resolves.toBe(1);
     await r.tick();
     expect(created).toBe(0);
+  });
+
+  it('畸形审批应答不悬死：optionId 为 null / 非字符串 → 保守拒（fail-closed，不抛 TypeError）', async () => {
+    const r = await bootSession();
+    const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '写文件' }] });
+    await r.tick();
+    for (const [index, optionId] of [null, 7, { id: 'allow-once' }, true].entries()) {
+      const askPromise = r.face.backend.askApproval!(r.sessionId, { summary: `第 ${index + 1} 次写入` });
+      await r.tick();
+      const req = r.messages.filter((m) => m.method === 'session/request_permission').pop()!;
+      r.respond(req.id as string, { outcome: { outcome: 'selected', optionId } });
+      // 修前：null / 非字符串上调 startsWith 抛 TypeError——面账已出、ask 永悬至断连
+      await expect(askPromise).resolves.toBe('reject');
+    }
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    await p;
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批庚 session/load：重放写出途中同步坏死 → 收口即早退，不再挂订阅、不造「不变式破」伪告警', async () => {
+    const logs: string[] = [];
+    let writes = 0;
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        writes += 1;
+        // 第 1 次写是 initialize 应答（放行）；第 2 次写是 session/load 首条重放 update（同步坏死）
+        if (writes === 2) this.emit('error', new Error('sync EPIPE during replay'));
+        cb();
+      },
+    });
+    const r = rig({ output: sink, log: (m) => logs.push(m) });
+    r.sessions.set('s-hist', [
+      { type: 'user/message', seq: 0, time: 1, data: { content: '第一条' } },
+      { type: 'user/message', seq: 1, time: 2, data: { content: '第二条' } },
+    ]);
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }));
+    await r.tick();
+    r.sendRaw(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/load',
+        params: { sessionId: 's-hist', cwd: '/tmp/ws' },
+      }),
+    );
+    await expect(r.face.done).resolves.toBe(1);
+    await r.tick();
+    expect(writes).toBe(2); // 首条重放坏死即早退——不再写出第二条或结果帧
+    expect(logs).toHaveLength(1); // 仅写侧坏死一条；无「直播订阅挂接无回帧（协议核不变式破）」伪告警
+    expect(logs[0]).toContain('写侧');
   });
 });

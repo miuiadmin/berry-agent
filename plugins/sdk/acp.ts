@@ -717,7 +717,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     let suggestionIndex: number | undefined;
     const optionId = outcome?.outcome === 'selected' ? outcome.optionId : undefined;
     if (optionId === 'allow-once') answer = 'approve';
-    else if (optionId !== undefined && optionId.startsWith('allow-always-')) {
+    else if (typeof optionId === 'string' && optionId.startsWith('allow-always-')) {
       answer = 'always';
       // B1：索引后缀 → suggestionIndex（N-1？否——后缀即原索引，allow-always-0 = 索引 0）
       const parsed = Number(optionId.slice('allow-always-'.length));
@@ -1163,7 +1163,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         let lastSeq = -1;
         for (const entry of frame.entries) {
           lastSeq = Math.max(lastSeq, entry.seq);
-          for (const update of replayUpdatesOf(entry)) writeUpdate(sessionId, update);
+          for (const update of replayUpdatesOf(entry)) {
+            writeUpdate(sessionId, update);
+            if (closed) return; // 重放写出途中同步坏死收口即早退——不再调 hello 造伪不变式告警
+          }
         }
         // 直播订阅挂接（hello after=尾 seq：重放窗已手动消费——建流零重放；
         // 未决 ask 重推经直播路由转发 request_permission——重连客户端的正当补推）
