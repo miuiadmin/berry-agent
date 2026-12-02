@@ -25,6 +25,7 @@
  * 装配桥撞注册码族 BaseError 按请求折 error 帧续答（连接存活），非注册码
  * 异常维持崩溃编排 fail-loud。
  */
+import { randomUUID } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
 
 import {
@@ -154,9 +155,6 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
   // hello——noDelta 无承载位，核选项全缺省）
   const backend = createSdkBackend({ ...options.bridge, sink });
 
-  // 未携幂等键的 prompt 计数（「幂等语义未申请即不虚构」——每次全新）
-  let unkeyedSeq = 0;
-
   /**
    * 经协议核受理一请求并同步取应答帧（映射层薄——全部受理语义单源在核）。
    * 应答缺席 = 核内不变式破（理论不达）——由 {@link translate} 出内部错。
@@ -266,9 +264,12 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
   /** 工具调用 → 协议核动词映射（两件收窄面） */
   const callTool = (id: unknown, name: unknown, args: Record<string, unknown> | undefined): void => {
     if (name === MCP_PROMPT_TOOL_NAME) {
-      // 幂等键调用方自选律：缺席 = 计数器形全新键（幂等语义未申请即不虚构）
+      // 幂等键调用方自选律：缺席 = 每次受理铸随机唯一键（「幂等语义未申请即不虚构」
+      // ——03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」甲：修前按连接计数
+      // 铸 mcp-N，而 durable 查重是会话级跨进程，MCP 进程重启后续接会话的首个不带键
+      // 调用必撞旧进程的同号键）
       const messageId =
-        typeof args?.messageId === 'string' && args.messageId !== '' ? args.messageId : `mcp-${++unkeyedSeq}`;
+        typeof args?.messageId === 'string' && args.messageId !== '' ? args.messageId : `mcp-${randomUUID()}`;
       const v = validate(id, {
         verb: 'prompt',
         messageId,

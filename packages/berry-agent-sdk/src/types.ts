@@ -152,11 +152,11 @@ export interface SdkTransport {
   close(): Promise<void>;
 }
 
-/** prompt 入参（messageId 缺省 = 客户端计数器形 `sdk-N` 每次全新——幂等语义未申请即不虚构） */
+/** prompt 入参（messageId 缺省 = 每次调用铸随机唯一键 `sdk-<randomUUID>`——幂等语义未申请即不虚构） */
 export interface SdkPromptInput {
   /** 续接会话句柄——缺席即新建 */
   readonly sessionId?: string;
-  /** 幂等键（同键同内容重发收 duplicate 收执）——缺席计数器形全新 */
+  /** 幂等键（同键同内容重发收 duplicate 收执）——缺席即随机唯一键（不与任何既有键相撞） */
   readonly messageId?: string;
   readonly content: string;
   /** 携图粘贴族（缺席/空数组 = 纯文本零漂移；上限 4 件、受理链五族校验在 host——2026-10-08 剪贴板附件批 03 §10.4 ①） */

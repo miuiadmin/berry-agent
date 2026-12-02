@@ -27,13 +27,15 @@ const transport = spawnServeTransport({
 
 const client = createSdkClient(transport);
 
-// 发起会话（sessionId 缺席即新建；messageId 默认客户端计数器形 sdk-N）
+// 发起会话（sessionId 缺席即新建；messageId 默认每次铸随机唯一键 sdk-<uuid>——要幂等自选键）
 const ack = await client.prompt({ content: '帮我看看这个仓库' });
 
 // 直播订阅：重放段（entries → replay-end）与直播段（event/heartbeat/ask）
 // 一律入 onFrame；订阅柄在 replay-end 后 resolve
 const handle = await client.subscribe({ sessionId: ack.sessionId }, (frame) => {
-  if (frame.kind === 'event') console.log(frame.event);
+  if (frame.kind === 'event' && frame.event.type === 'message_update') {
+    // partial 的 text / thinking 块是增量——追加拼接；整消息终值以 message_end 为准
+  }
 });
 
 await client.close(); // 收线子进程（stdin EOF → 优雅退出）
@@ -88,6 +90,12 @@ await client.close();
   `suggestionIndex` 选定索引）；传输选项面
   `SpawnServeOptions` / `SdkStdioTransport` / `HttpSdkOptions`；值常量
   `SDK_FRAME_KINDS` / `SDK_PROTOCOL_VERSION`。
+
+## 流式帧是增量
+
+直播段的 `message_update` 帧携**增量**：`partial` 的 text / thinking 块只含自上一帧以来新增的部分，客户端按追加拼接；整消息终值以 `message_end` 帧的 `message` 为准（中途接入的订阅，首帧是到此为止的全文）。同一会话多条 HTTP 流各自独立——每条流按自己的 `noDelta` 生效。
+
+**迁移注**：主包 0.1.1-alpha.10 及更早的版本，serve / HTTP 发出的 `message_update` 事实上是累计快照（与线协议自述不符）。升级后按整段替换实现的客户端须改为追加，否则后一帧覆写前一帧、流式期只见最后一片（整消息终值仍可由 `message_end` 取回）。本客户端 `prompt` 不带 `messageId` 时的默认键，同时由每实例计数器形 `sdk-N` 改为随机唯一键 `sdk-<uuid>`——新实例续接旧会话不再撞幂等键报 `SDK_MESSAGE_CONFLICT`。
 
 ## 状态
 

@@ -408,7 +408,7 @@ describe('ACP 入口·多连接复用（撞锁代理形）', () => {
           .filter((e) => e.sessionId === sessionB && e.sessionUpdate === 'agent_message_chunk')
           .map((e) => e.text)
           .join(''),
-      ).toContain('answer-via-proxy'); // faux 直播多帧照透(累计 partial)——内容到位即证
+      ).toBe('answer-via-proxy'); // 直播 chunk 是增量——拼接恰等于终文（修前每条是整段累计快照）
 
       // 代理退场（注入 io EOF → 半关写向 → holder face 收口）→ 第二入口退 0；
       // holder 不受涉（stdio face 在场——entry 仍活）
@@ -422,6 +422,209 @@ describe('ACP 入口·多连接复用（撞锁代理形）', () => {
       input2.end();
       input.end();
       await Promise.allSettled([entry, entry2]);
+    }
+  });
+});
+
+/* ---------------- 续接与直播数据面（03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」——真组合根回归锁） ---------------- */
+
+/** 起一个 ACP 入口（与生产同形的组合根——每调一次 = 一个独立进程语义的 face 集） */
+function bootAcp(opts: { faux: ReturnType<typeof fauxProvider>; model: string; ws: string; dataDir: string }): {
+  input: PassThrough;
+  out: LineRig;
+  entry: Promise<number>;
+} {
+  const input = new PassThrough();
+  const out = new LineRig();
+  const entry = runAcpEntry({
+    io: { input, output: out.stream },
+    cwd: opts.ws,
+    dataDir: opts.dataDir,
+    providers: [opts.faux.provider],
+    model: opts.model,
+    env: {},
+    version: 'test',
+  });
+  return { input, out, entry };
+}
+
+/** session/prompt 应答的 stopReason（错误应答 / 悬挂后超时皆 undefined） */
+const stopReasonOf = (resp: Record<string, unknown>): string | undefined =>
+  (resp.result as { stopReason?: string } | undefined)?.stopReason;
+const promptOf = (sessionId: string, text: string): Record<string, unknown> => ({
+  sessionId,
+  prompt: [{ type: 'text', text }],
+});
+
+/** faux 响应脚本件（工具调用形——驱动真跑工具，durable 落 tool/call + tool/result） */
+function toolCallMessage(id: string, name: string, args: Record<string, unknown>): PiAssistantMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'toolCall', id, name, arguments: args }],
+    usage: NO_USAGE,
+    stopReason: 'toolUse',
+    timestamp: 1,
+  } as unknown as PiAssistantMessage;
+}
+
+describe('ACP 入口·续接与直播数据面（真组合根——03 §10.6 2026-12-02 码面勘正批）', () => {
+  const STREAM_TEXT = '流水不争先，争的是滔滔不绝。'.repeat(24);
+
+  it('流式 chunk 为增量：faux 长回复多分片，agent_message_chunk 拼接恰等于终文（修前每条 chunk 是整段累计快照）', async () => {
+    const faux = fauxProvider({ provider: 'faux-delta', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf(STREAM_TEXT)]);
+    const rig = bootAcp({
+      faux,
+      model: 'faux-delta/m1',
+      ws: tmpDir('acp-delta-ws-'),
+      dataDir: tmpDir('acp-delta-data-'),
+    });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', {
+        cwd: tmpDir('acp-delta-cwd-'),
+        mcpServers: [],
+      });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      expect(stopReasonOf(await rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '长一点')))).toBe(
+        'end_turn',
+      );
+      const chunks = updateEntries(rig.out.lines).filter(
+        (e) => e.sessionId === sessionId && e.sessionUpdate === 'agent_message_chunk',
+      );
+      expect(chunks.length).toBeGreaterThan(1); // 确是多分片流
+      expect(chunks.map((c) => c.text).join('')).toBe(STREAM_TEXT);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  /**
+   * 换进程续接首问（真组合根）：入口 1 建会话并问出首条；入口 2（同数据目录的新入口 = 新进程语义）
+   * 以 verb 续接后，**第一问**发 secondText——须受理并真跑出一轮（模型调用数 +1）。
+   * 同文形必须作为新入口的第一问发出：放到第二问时旧码铸的是 acp-2，根本不撞旧进程的 acp-1。
+   */
+  const firstPromptAfterResume = async (verb: 'session/load' | 'session/resume', secondText: string): Promise<void> => {
+    const tag = verb.slice('session/'.length);
+    let modelCalls = 0;
+    const faux = fauxProvider({ provider: `faux-${tag}`, models: [{ id: 'm1' }] });
+    const reply = (): PiAssistantMessage => {
+      modelCalls += 1;
+      return messageOf(`r${modelCalls}`);
+    };
+    faux.setResponses([reply, reply]);
+    const model = `faux-${tag}/m1`;
+    const ws = tmpDir(`acp-${tag}-ws-`);
+    const dataDir = tmpDir(`acp-${tag}-data-`);
+    const first = bootAcp({ faux, model, ws, dataDir });
+    await rpcAsk(first.input, first.out, 'initialize', { protocolVersion: 1 });
+    const created = await rpcAsk(first.input, first.out, 'session/new', { cwd: ws, mcpServers: [] });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    expect(
+      stopReasonOf(await rpcAsk(first.input, first.out, 'session/prompt', promptOf(sessionId, '旧进程首问'))),
+    ).toBe('end_turn');
+    expect(modelCalls).toBe(1);
+    first.input.end();
+    await expect(first.entry).resolves.toBe(0);
+
+    // 新入口 = 新进程语义（同数据目录、全新 face——修前幂等键计数器在此归零）
+    const second = bootAcp({ faux, model, ws, dataDir });
+    try {
+      await rpcAsk(second.input, second.out, 'initialize', { protocolVersion: 1 });
+      const resumed = await rpcAsk(second.input, second.out, verb, { sessionId, cwd: ws, mcpServers: [] });
+      expect(resumed.error).toBeUndefined();
+      const prompt = await rpcAsk(second.input, second.out, 'session/prompt', promptOf(sessionId, secondText));
+      expect(prompt.error).toBeUndefined(); // 修前异文形：SDK_MESSAGE_CONFLICT
+      expect(stopReasonOf(prompt)).toBe('end_turn');
+      expect(modelCalls).toBe(2); // 模型真为新入口的首问跑了一轮（修前同文形收 duplicate 不跑模型、悬挂到别的 run 收口）
+    } finally {
+      second.input.end();
+      await second.entry.catch(() => 1);
+    }
+  };
+
+  it.each([
+    ['session/load', '续接后的第一条'],
+    ['session/load', '旧进程首问'],
+    ['session/resume', '续接后的第一条'],
+    ['session/resume', '旧进程首问'],
+  ] as const)(
+    '换进程续接：%s 后新入口的第一问（「%s」）受理并真跑——修前异文报 SDK_MESSAGE_CONFLICT、同文悬挂',
+    async (verb, text) => {
+      await firstPromptAfterResume(verb, text);
+    },
+  );
+
+  it('同进程多连接复用形：第二条连接 load 既有会话后首问受理（修前第二 face 的计数器归零，撞第一 face 的 acp-1）', async () => {
+    const faux = fauxProvider({ provider: 'faux-mux-resume', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('first-conn'), () => messageOf('second-conn')]);
+    const ws = tmpDir('acp-mux-r-ws-');
+    const dataDir = tmpDir('acp-mux-r-data-');
+    const holder = bootAcp({ faux, model: 'faux-mux-resume/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      expect(
+        stopReasonOf(await rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, 'first-conn'))),
+      ).toBe('end_turn');
+      // 第二条连接 = holder 内另一枚 face（修前各 face 的幂等键计数器彼此独立）
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      const loaded = await sockRig.ask('session/load', { sessionId, cwd: ws, mcpServers: [] });
+      expect(loaded.error).toBeUndefined();
+      expect(stopReasonOf(await sockRig.ask('session/prompt', promptOf(sessionId, 'second-conn')))).toBe('end_turn');
+    } finally {
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('faux 真发工具调用后，新入口 session/load 重放含 tool_call + tool_call_update(completed)——修前读错 durable 字段名、工具族整段不重放', async () => {
+    const faux = fauxProvider({ provider: 'faux-replay', models: [{ id: 'm1' }] });
+    faux.setResponses([() => toolCallMessage('call-1', 'read', { path: 'note.txt' }), () => messageOf('读到了')]);
+    const ws = tmpDir('acp-replay-ws-');
+    writeFileSync(join(ws, 'note.txt'), 'hello note');
+    const dataDir = tmpDir('acp-replay-data-');
+    const first = bootAcp({ faux, model: 'faux-replay/m1', ws, dataDir });
+    await rpcAsk(first.input, first.out, 'initialize', { protocolVersion: 1 });
+    const created = await rpcAsk(first.input, first.out, 'session/new', { cwd: ws, mcpServers: [] });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    expect(stopReasonOf(await rpcAsk(first.input, first.out, 'session/prompt', promptOf(sessionId, '读一下')))).toBe(
+      'end_turn',
+    );
+    first.input.end();
+    await expect(first.entry).resolves.toBe(0);
+
+    const second = bootAcp({ faux, model: 'faux-replay/m1', ws, dataDir });
+    try {
+      await rpcAsk(second.input, second.out, 'initialize', { protocolVersion: 1 });
+      const loaded = await rpcAsk(second.input, second.out, 'session/load', { sessionId, cwd: ws, mcpServers: [] });
+      expect(loaded.error).toBeUndefined();
+      const lines = second.out.lines
+        .map((line) => JSON.parse(line) as { method?: string; params?: { update?: Record<string, unknown> } })
+        .filter((m) => m.method === 'session/update')
+        .map((m) => m.params!.update!);
+      expect(lines.map((u) => u.sessionUpdate)).toEqual([
+        'user_message_chunk',
+        'tool_call',
+        'tool_call_update',
+        'agent_message_chunk',
+      ]);
+      expect(lines[1]).toMatchObject({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        name: 'read',
+        status: 'pending',
+        rawInput: { path: 'note.txt' },
+      });
+      expect(lines[2]).toMatchObject({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' });
+      expect(JSON.stringify(lines[2])).toContain('hello note');
+    } finally {
+      second.input.end();
+      await second.entry.catch(() => 1);
     }
   });
 });

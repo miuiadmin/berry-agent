@@ -50,12 +50,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { connect } from 'node:net';
 
 import {
+  createDeltaProjector,
   createSdkBackend,
   isDroppableFrame,
   SDK_PROTOCOL_VERSION,
   validateSdkRequest,
 } from '../../src/channels/index.js';
 import type {
+  DeltaProjector,
   SdkOutboundSink,
   SdkRequest,
   SdkWireCore,
@@ -311,6 +313,15 @@ class SseStream implements SdkRouteSseStream {
     this.send(`data: ${JSON.stringify(data)}\n\n`);
   }
 
+  /**
+   * 此刻写入会不会被丢（已终结，或背压期且载荷可丢）——扇出位在投影之前问：
+   * 会丢就不投影（不推进该流的增量账），背压恢复后下一帧自然补回期间累积的增量。
+   * 与 {@link write} 的丢弃判据同式。
+   */
+  wouldDrop(data: unknown): boolean {
+    return this.ended || (this.backedUp && this.droppable?.(data) === true);
+  }
+
   /** 宿主收场腿（stop() 全流收口——幂等） */
   close(): void {
     this.end();
@@ -518,8 +529,18 @@ export function createSdkHttpFace(options: SdkHttpFaceOptions): SdkHttpFaceHandl
   const now = options.coreOptions?.now ?? Date.now;
 
   // —— 一核多流出站路由（定形注②）——
-  /** 活体扇出账（sessionId → 订阅流集——订阅生命周期与真观众同步） */
-  const streamsBySession = new Map<string, Set<SseStream>>();
+  /** 单条 /v1/events 流的直播消费态：增量投影器 + 本流实效 noDelta（查询参 ?? 宿主缺省 ?? false） */
+  interface StreamLive {
+    projector: DeltaProjector;
+    noDelta: boolean;
+  }
+  /**
+   * 活体扇出账（sessionId → 订阅流集——订阅生命周期与真观众同步）。增量投影属于
+   * 流的消费位（05 §3.5 第三腿；03 §10.6 2026-12-02「ACP 续接与直播数据面码面
+   * 勘正批」乙）：本面一核多流，核内投影关闭（核原样透传累计快照），每条流各挂
+   * 一枚投影器——中途接入的第二条流首帧 = 到此为止的全文，不丢前半句。
+   */
+  const streamsBySession = new Map<string, Map<SseStream, StreamLive>>();
   /** 面级流账（一切 SSE 流含扩展路由 openSse 流——stop() 统一收口） */
   const openStreams = new Set<SseStream>();
   /** 请求作用域栈（handleRequest 同步期非空——应答帧定向回触发请求） */
@@ -532,24 +553,46 @@ export function createSdkHttpFace(options: SdkHttpFaceOptions): SdkHttpFaceHandl
       // 活体相位：按 sessionId 扇出（无观众即弃——帧词汇里活体帧恒携会话）
       const sid = (frame as { sessionId?: string }).sessionId;
       if (typeof sid === 'string' && sid !== '') {
-        for (const stream of streamsBySession.get(sid) ?? []) stream.write(frame);
+        const streams = streamsBySession.get(sid);
+        if (streams !== undefined) {
+          for (const [stream, live] of streams) {
+            if (frame.kind !== 'event') {
+              stream.write(frame);
+              continue;
+            }
+            // 本流实效 noDelta：不进投影器（核内订阅态是各流并集——任一流要增量即推）
+            if (frame.event.type === 'message_update') {
+              if (live.noDelta) continue;
+              // 背压丢弃在投影之前——丢弃不推进该流的账
+              if (stream.wouldDrop(frame)) continue;
+            }
+            const projected = live.projector(frame.event);
+            stream.write(projected === frame.event ? frame : { ...frame, event: projected });
+          }
+        }
       }
       return true; // 活体相位恒收（per-stream shedding 自治——核级队列不背压）
     },
   };
 
-  const handle = createSdkBackend({ ...options.bridge, sink }, options.coreOptions);
+  // 核内投影关闭——本面在扇出位逐流投影（双重投影是结构性禁区：核内剥过的增量
+  // 到扇出位不再是前缀延伸，会被判零增量静默）
+  const handle = createSdkBackend({ ...options.bridge, sink }, { ...options.coreOptions, projectDelta: false });
   const core = handle.core;
 
   /** 末流退订（流撤即撤核内订阅——ask fail-closed 判据与真观众同步） */
   const deregister = (sessionId: string, stream: SseStream): void => {
-    const set = streamsBySession.get(sessionId);
-    if (set === undefined) return;
-    set.delete(stream);
-    if (set.size === 0) {
+    const streams = streamsBySession.get(sessionId);
+    if (streams === undefined) return;
+    streams.delete(stream);
+    if (streams.size === 0) {
       streamsBySession.delete(sessionId);
       core.unsubscribe(sessionId);
+      return;
     }
+    // 要增量的流全撤即把核内订阅态同步回「只剩不要增量的流」——否则核继续外推
+    // message_update 刷新静默账，剩余流既收不到增量（本流滤掉）也收不到心跳
+    if ([...streams.values()].every((live) => live.noDelta)) core.setSubscriptionNoDelta(sessionId, true);
   };
 
   /** 请求作用域受理（收集器进栈 → 核受理 → 出栈——零交织窗口） */
@@ -724,12 +767,15 @@ export function createSdkHttpFace(options: SdkHttpFaceOptions): SdkHttpFaceHandl
       res.end();
       return;
     }
-    let set = streamsBySession.get(sessionId);
-    if (set === undefined) {
-      set = new Set();
-      streamsBySession.set(sessionId, set);
+    let streams = streamsBySession.get(sessionId);
+    if (streams === undefined) {
+      streams = new Map();
+      streamsBySession.set(sessionId, streams);
     }
-    set.add(stream);
+    streams.set(stream, {
+      projector: createDeltaProjector(),
+      noDelta: noDelta ?? options.coreOptions?.initialConnectionNoDelta ?? false,
+    });
   };
 
   /* ---------------- 路由扩展位实装（03 §10.6 路由扩展位段） ---------------- */
