@@ -11,7 +11,7 @@
 import { PassThrough } from 'node:stream';
 import net from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -893,6 +893,285 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
     } finally {
       blank.input.end();
       await blank.entry.catch(() => 1);
+    }
+  });
+});
+
+describe('ACP 入口·session/list 官方契约形与能力位转报（真装配——03 篇 2026-12-02 能力位转报批注）', () => {
+  type ListRow = { sessionId: string; cwd: string; title?: string; updatedAt: string };
+  type ListResult = { sessions: ListRow[]; nextCursor?: string };
+
+  /** 起一个入口并握手（不建会话——会话按用例需要以指定 cwd 铸造） */
+  async function bootListRig(dataDir?: string): Promise<{
+    input: PassThrough;
+    out: LineRig;
+    entry: Promise<number>;
+    dataDir: string;
+  }> {
+    const faux = fauxProvider({ provider: 'faux-acp', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const input = new PassThrough();
+    const out = new LineRig();
+    const dir = dataDir ?? tmpDir('acp-list-data-');
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: tmpDir('acp-list-ws-'),
+      dataDir: dir,
+      providers: [faux.provider],
+      model: 'faux-acp/m1',
+      env: {},
+      version: 'test',
+    });
+    await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+    return { input, out, entry, dataDir: dir };
+  }
+
+  /** 在指定 cwd 铸会话并落首事件（set_mode 落 durable sandbox/mode——会话行随首事件落库） */
+  async function mintRootedSession(input: PassThrough, out: LineRig, cwd: string): Promise<string> {
+    const created = await rpcAsk(input, out, 'session/new', { cwd });
+    expect(errorOf(created)).toBeUndefined();
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    expect(errorOf(await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'read_only' }))).toBeUndefined();
+    return sessionId;
+  }
+
+  /** 入口收线后以 probe 直写会话行（预落行形——registerSessionRow，行在库、零事件） */
+  async function registerRows(
+    dataDir: string,
+    rows: Array<{ id: string; workspaceRoot?: string; title?: string; origin?: 'conversation' | 'import' }>,
+  ): Promise<void> {
+    const probe = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    for (const row of rows) {
+      probe.store.registerSessionRow(row.id, {
+        origin: row.origin ?? 'conversation',
+        parentId: undefined,
+        seedLength: 0,
+        workspaceRoot: row.workspaceRoot,
+        title: row.title,
+      });
+    }
+    await probe.close();
+  }
+
+  it('initialize 声明 sessionCapabilities.resume·list（装配恒注入两腿——声明 ⇔ 受理）', async () => {
+    const { input, out, entry } = await bootListRig();
+    try {
+      const again = await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      const caps = (again.result as { agentCapabilities: { sessionCapabilities?: unknown } }).agentCapabilities
+        .sessionCapabilities;
+      expect(caps).toEqual({ resume: {}, list: {} });
+      // 声明即可达：resume 与 list 在同一连接受理
+      expect(errorOf(await rpcAsk(input, out, 'session/list', {}))).toBeUndefined();
+      expect(errorOf(await rpcAsk(input, out, 'session/resume', { sessionId: 'no-such' }))?.code).toBe(-32002);
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('cwd 过滤：非 git 目录按字面精确匹配——父目录过滤看不到子目录会话、子目录过滤看不到父目录会话（后果④）', async () => {
+    const wsA = tmpDir('acp-list-a-');
+    const wsB = tmpDir('acp-list-b-');
+    const { input, out, entry } = await bootListRig();
+    try {
+      const a = await mintRootedSession(input, out, wsA);
+      const b = await mintRootedSession(input, out, wsB);
+      const sub = await mintRootedSession(input, out, join(wsA, 'sub'));
+
+      const viaA = (await rpcAsk(input, out, 'session/list', { cwd: wsA })).result as ListResult;
+      expect(viaA.sessions.map((row) => row.sessionId)).toEqual([a]);
+      expect(viaA.sessions[0]?.cwd).toBe(wsA);
+      const viaSub = (await rpcAsk(input, out, 'session/list', { cwd: join(wsA, 'sub') })).result as ListResult;
+      expect(viaSub.sessions.map((row) => row.sessionId)).toEqual([sub]);
+      expect(viaSub.sessions[0]?.cwd).toBe(join(wsA, 'sub'));
+
+      // 无过滤：三会在列（行 cwd = 各自的根）
+      const all = (await rpcAsk(input, out, 'session/list', {})).result as ListResult;
+      expect(all.sessions.map((row) => row.sessionId).sort()).toEqual([a, b, sub].sort());
+      expect(all.nextCursor).toBeUndefined();
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('cwd 过滤：git 仓库内各子目录与各 worktree 归并到主仓库根——同根互见，行 cwd 报归一后的根（后果①②）', async () => {
+    const base = tmpDir('acp-list-git-');
+    const mainRoot = join(base, 'main');
+    const mainGit = join(mainRoot, '.git');
+    // worktree 夹具（git 结构手摆——workspace.test.ts 同式）：.git 文件指 gitdir，commondir 指主 .git
+    mkdirSync(join(mainGit, 'worktrees', 'wt'), { recursive: true });
+    writeFileSync(join(mainGit, 'worktrees', 'wt', 'commondir'), '../..');
+    const wtRoot = join(base, 'wt');
+    mkdirSync(wtRoot, { recursive: true });
+    writeFileSync(join(wtRoot, '.git'), `gitdir: ${join(mainGit, 'worktrees', 'wt')}\n`);
+    const expectedRoot = realpathSync(mainRoot);
+
+    const { input, out, entry } = await bootListRig();
+    try {
+      const inMain = await mintRootedSession(input, out, mainRoot);
+      const inSub = await mintRootedSession(input, out, join(mainRoot, 'pkg'));
+      const inWorktree = await mintRootedSession(input, out, wtRoot);
+      const every = [inMain, inSub, inWorktree].sort();
+
+      // 以主仓根、主仓子目录（含不存在的深层）、worktree 任一为过滤位——三会皆可见、同根
+      for (const filter of [mainRoot, join(mainRoot, 'pkg', 'deep'), wtRoot]) {
+        const listed = (await rpcAsk(input, out, 'session/list', { cwd: filter })).result as ListResult;
+        expect(listed.sessions.map((row) => row.sessionId).sort(), filter).toEqual(every);
+        expect([...new Set(listed.sessions.map((row) => row.cwd))], filter).toEqual([expectedRoot]);
+      }
+      // 别处的非 git 目录为过滤位：三者皆不可见
+      const elsewhere = (await rpcAsk(input, out, 'session/list', { cwd: tmpDir('acp-list-else-') }))
+        .result as ListResult;
+      expect(elsewhere).toEqual({ sessions: [] });
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('无根行：cwd 报本进程工作区锚（webui / 导入会话两源之一在此以导入形代表）；带 cwd 过滤时不出现', async () => {
+    const first = await bootListRig();
+    const wsX = tmpDir('acp-list-x-');
+    const rooted = await mintRootedSession(first.input, first.out, wsX);
+    first.input.end();
+    await first.entry.catch(() => 1);
+    await registerRows(first.dataDir, [{ id: 'rootless-import', origin: 'import', title: '导入会话' }]);
+
+    const relay = await bootListRig(first.dataDir);
+    try {
+      const anchor = canonicalWorkspaceRoot(); // 本进程工作区锚（无自有根的会话在本进程的工具工作目录）
+      const all = (await rpcAsk(relay.input, relay.out, 'session/list', {})).result as ListResult;
+      const rootless = all.sessions.find((row) => row.sessionId === 'rootless-import');
+      expect(rootless).toMatchObject({ sessionId: 'rootless-import', cwd: anchor, title: '导入会话' });
+      expect(rootless?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/); // ISO 8601
+      expect(all.sessions.some((row) => row.sessionId === rooted)).toBe(true);
+
+      // 以锚为过滤位：无根行不与过滤位比对——不出现（本数据目录内以锚为根的会话亦无）
+      const viaAnchor = (await rpcAsk(relay.input, relay.out, 'session/list', { cwd: anchor })).result as ListResult;
+      expect(viaAnchor.sessions.some((row) => row.sessionId === 'rootless-import')).toBe(false);
+      // 以有根会话的根为过滤位：只见该会话
+      const viaX = (await rpcAsk(relay.input, relay.out, 'session/list', { cwd: wsX })).result as ListResult;
+      expect(viaX.sessions.map((row) => row.sessionId)).toEqual([rooted]);
+      relay.input.end();
+      await expect(relay.entry).resolves.toBe(0);
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+  });
+
+  it('cursor 分页：每页至多 100 行、nextCursor 续页、末页缺席、无重复无漏项；坏游标 -32602 不带 data', async () => {
+    const first = await bootListRig();
+    first.input.end();
+    await first.entry.catch(() => 1);
+    const pageRoot = tmpDir('acp-list-page-');
+    const ids = Array.from({ length: 101 }, (_, i) => `page-${String(i).padStart(3, '0')}`);
+    const otherRoot = tmpDir('acp-list-other-');
+    const otherIds = ['other-a', 'other-b', 'other-c'];
+    // 另一根的三行先登记——updated_at 不晚于本根各行，排序落在本根行之下（同刻按 id 倒序：
+    // 'other-' < 'page-'），故在游标之后可见
+    await registerRows(first.dataDir, [
+      ...otherIds.map((id) => ({ id, workspaceRoot: otherRoot })),
+      ...ids.map((id) => ({ id, workspaceRoot: pageRoot })),
+    ]);
+
+    const relay = await bootListRig(first.dataDir);
+    try {
+      const page1 = (await rpcAsk(relay.input, relay.out, 'session/list', { cwd: pageRoot })).result as ListResult;
+      expect(page1.sessions).toHaveLength(100);
+      expect(typeof page1.nextCursor).toBe('string');
+      const page2 = (await rpcAsk(relay.input, relay.out, 'session/list', { cwd: pageRoot, cursor: page1.nextCursor }))
+        .result as ListResult;
+      expect(page2.sessions).toHaveLength(1);
+      expect(page2.nextCursor).toBeUndefined(); // 末页缺席
+      // 两页并集 = 本根全量 101、无重复（updated_at DESC, id DESC 键集分页）
+      expect([...page1.sessions, ...page2.sessions].map((row) => row.sessionId).sort()).toEqual(ids);
+      expect(page1.sessions.every((row) => row.cwd === pageRoot)).toBe(true);
+      // cwd 与 cursor 并携 = AND：同一游标不带过滤续页，得本根余下的一行 + 另一根的三行
+      const page2Unfiltered = (await rpcAsk(relay.input, relay.out, 'session/list', { cursor: page1.nextCursor }))
+        .result as ListResult;
+      expect(page2Unfiltered.sessions.map((row) => row.sessionId).sort()).toEqual(
+        [...page2.sessions.map((row) => row.sessionId), ...otherIds].sort(),
+      );
+
+      // 坏游标：请求侧坏参 -32602 不带 data（不外泄库面的存储损坏码）——四种坏形
+      for (const cursor of ['garbage', '5:', ':abc', '1:2:3']) {
+        const bad = await rpcAsk(relay.input, relay.out, 'session/list', { cwd: pageRoot, cursor });
+        expect(errorOf(bad)?.code, cursor).toBe(-32602);
+        expect(errorOf(bad)?.data, cursor).toBeUndefined();
+        expect(errorOf(bad)?.message, cursor).toContain('nextCursor');
+      }
+      // 连接存活
+      expect(errorOf(await rpcAsk(relay.input, relay.out, 'session/list', { cursor: null }))).toBeUndefined();
+      relay.input.end();
+      await expect(relay.entry).resolves.toBe(0);
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+  });
+
+  it('cwd 过滤：submodule 会话的根是 gitdir 实身——经 submodule 工作目录可命中，以行 cwd 回作过滤位则落到父仓库根（后果③）', async () => {
+    const base = tmpDir('acp-list-sub-');
+    const parentRoot = join(base, 'parent');
+    // submodule 夹具（git 实写形）：父仓 .git 目录 + modules gitdir（无 commondir），
+    // submodule 工作目录的 .git 文件写相对 gitdir
+    const subGitdir = join(parentRoot, '.git', 'modules', 'sub');
+    mkdirSync(subGitdir, { recursive: true });
+    const subRoot = join(parentRoot, 'sub');
+    mkdirSync(subRoot, { recursive: true });
+    writeFileSync(join(subRoot, '.git'), 'gitdir: ../.git/modules/sub\n');
+
+    const { input, out, entry } = await bootListRig();
+    try {
+      const inParent = await mintRootedSession(input, out, parentRoot);
+      const inSub = await mintRootedSession(input, out, subRoot);
+
+      // 经 submodule 工作目录过滤：只见 submodule 会话；行 cwd = gitdir 实身
+      const viaSub = (await rpcAsk(input, out, 'session/list', { cwd: subRoot })).result as ListResult;
+      expect(viaSub.sessions.map((row) => row.sessionId)).toEqual([inSub]);
+      const subCwd = viaSub.sessions[0]?.cwd;
+      expect(subCwd).toBe(realpathSync(subGitdir));
+
+      // 以行的 cwd（gitdir 实身）回作过滤位：再归一落到父仓库根——不见 submodule 会话、只见父仓会话
+      const viaRowCwd = (await rpcAsk(input, out, 'session/list', { cwd: subCwd })).result as ListResult;
+      expect(viaRowCwd.sessions.map((row) => row.sessionId)).toEqual([inParent]);
+      // 无过滤：两者皆在列
+      const all = (await rpcAsk(input, out, 'session/list', {})).result as ListResult;
+      expect(all.sessions.map((row) => row.sessionId).sort()).toEqual([inParent, inSub].sort());
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('cwd 归一失败（悬空 gitdir）：-32602 不带 data——请求侧可修正，不报成服务端故障', async () => {
+    const dangling = tmpDir('acp-list-dangling-');
+    writeFileSync(join(dangling, '.git'), 'gitdir: ../nowhere/worktrees/x\n');
+    const { input, out, entry } = await bootListRig();
+    try {
+      const resp = await rpcAsk(input, out, 'session/list', { cwd: dangling });
+      expect(resp.result).toBeUndefined();
+      expect(errorOf(resp)?.code).toBe(-32602);
+      expect(errorOf(resp)?.data).toBeUndefined();
+      expect(errorOf(resp)?.message).toContain('cwd 无法解析为工作区根');
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
     }
   });
 });
