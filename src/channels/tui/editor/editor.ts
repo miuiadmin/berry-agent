@@ -37,6 +37,13 @@ export interface EditorSubmitOptions {
    * 由持久回调自判）。正常提交路由不携（应答车 sensitive 模式位自动注入）。
    */
   readonly sensitive?: boolean;
+  /**
+   * `!` 字面量旗（07 §4.1 L362 R18 翻档——2026-12-02 TUI 对标 Codex 批：shell 直达
+   * 判据改裸 startsWith('!')，前导空白是用户显式逃逸路）：true = 原稿（展开全文）
+   * 以空白起头、trim 后才以 `!` 起头——提交文已 trim（submit 既有语义），后端
+   * 凭本旗跳过 shell 直达拦截、按普通文本送模型。行首直接 `!` 与普通文不携。
+   */
+  readonly literalBang?: boolean;
 }
 
 /** 组件装配面 */
@@ -362,8 +369,9 @@ export class Editor implements Renderable {
         }
         return true;
       case 'paste': {
-        // 粘贴分阈（R3 批 10j）：超阈大段走粘贴标记原子段、阈内整段入框
-        // ——分阈与标记化编舞归模型 insertPaste 单源
+        // 粘贴分阈（R3 批 10j；阈值 R18 翻档双判据——行数 > 20 或码点 > 1000）：
+        // 超阈大段走粘贴标记原子段、阈内整段入框——分阈与标记化编舞归模型
+        // insertPaste 单源
         this.jumpPending = null;
         this.model.insertPaste(event.text);
         return true;
@@ -692,16 +700,23 @@ export class Editor implements Renderable {
     // （粘贴标记展开单源）trim 后码点数（[...text].length——代理对计 1，
     // 对齐 codex chars().count()）；trim 空串恒不过帽，纯空白稿照旧走
     // submit+返回值过滤（空稿行为零改动——不新增 submit 前空判直返）
-    const expanded = this.model.getExpandedText().trim();
+    const rawExpanded = this.model.getExpandedText(); // 原稿（未 trim——`!` 字面量旗判据面）
+    const expanded = rawExpanded.trim();
     const actual = [...expanded].length;
     if (actual > MAX_SUBMIT_CHARS) {
       this.onSubmitRejected?.({ cap: MAX_SUBMIT_CHARS, actual });
       return true; // enter 已消费（拒非吞键）——草稿全量保留可删改后再交
     }
+    // `!` 字面量旗（R18 翻档——07 §4.1 L362）：判在**原稿**（展开全文未 trim 面）——
+    // 原稿非 `!` 起头而 trim 后 `!` 起头 = 前导空白逃逸；提交文已 trim，后端
+    // 无法自判，旗随 onSubmit 选项携出（sensitive 旗同形注入位）
+    const literalBang = !rawExpanded.startsWith('!') && expanded.startsWith('!');
     const text = this.model.submit();
     if (text !== '') {
       // sensitive 模式位自动注入提交选项（应答车 sensitive 形的携带位）
-      const merged: EditorSubmitOptions | undefined = this.sensitiveInput ? { ...opts, sensitive: true } : opts;
+      let merged: EditorSubmitOptions | undefined = opts;
+      if (this.sensitiveInput) merged = { ...merged, sensitive: true };
+      if (literalBang) merged = { ...merged, literalBang: true };
       // 入史词面变换（56 轮件 1e——重发即真值）：占位行剥除等提交语义入史面，
       // 内存册 + B1 镜像钩同源单值；变换后空串（image-only 稿）不入册不镜像
       //（与 trim 空闸同语义——空史目零意义）；onSubmit 恒收原稿（词面分诊归调用方）

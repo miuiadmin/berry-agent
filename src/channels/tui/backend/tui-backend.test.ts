@@ -5405,6 +5405,45 @@ describe('TuiBackend shell 直达（挖掘 47 轮件 B——07 §4.1 shell 直�
     expect(io.bytes).not.toContain('shell');
   });
 
+  it("前导空格逃逸（R18 翻档）：' !git' 不进 shell 态（footer 不换词）；删去前导空格后进态（派生态——删即进维持）", () => {
+    const io = new MemoryTerminalIO(COLS, ROWS);
+    const backend = new TuiBackend(io, {
+      sessionId: SESSION,
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读', sandboxDanger: false }),
+        cwdLabel: () => 'w',
+      },
+    });
+    backend.start();
+    expect(io.bytes).toContain('Auto'); // 基线（非 shell 态归 tiers）
+    io.reset();
+    io.emitInput(' !git'); // 前导空格——判据改裸 startsWith('!')：非行首直接 '!' 不进态
+    expect(io.bytes).not.toContain('shell'); // 修前：trimStart 判据进态（模式槽换词）
+    io.reset();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[C'); // → 空格后
+    io.emitInput('\x7f'); // 退格删前导空格 → 稿 '!git' → 进态
+    expect(io.bytes).toContain('shell');
+    expect(io.bytes).not.toContain('Auto');
+  });
+
+  it("前导空格逃逸（R18 翻档）：' !cmd' 提交按普通文本送模型、shell seam 零达；行首 '!cmd' 仍直达", () => {
+    const commands: string[] = [];
+    const { io, calls, pump } = makeInteractive({ runDirectShell: (command) => commands.push(command) });
+    io.emitInput(' !git status');
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(commands).toEqual([]); // 修前：['git status'] 直达 shell（提交路 trim 后 '!' 起头拦）
+    expect(calls.submitted).toEqual([['s1', '!git status']]); // 送模型（提交文已 trim——既有提交语义不变）
+    io.emitInput('!ls');
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(commands).toEqual(['ls']); // 行首直接 '!' 维持直达
+    expect(calls.submitted).toEqual([['s1', '!git status']]);
+  });
+
   it("'!' 提交路由：剥前缀净命令走 seam + onSubmit 零达 + alt+enter 旗忽略同走", () => {
     const commands: string[] = [];
     const { io, calls, pump } = makeInteractive({ runDirectShell: (command) => commands.push(command) });

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { InputDecoder } from '../../engine/index.js';
-import { Editor } from './editor.js';
+import { Editor, type EditorSubmitOptions } from './editor.js';
 
 /** 键事件便捷构造 */
 function key(
@@ -375,6 +375,36 @@ describe('Editor 候跑提交（挂账解挂批——alt+enter follow-up 排队�
     const editor = new Editor({ onSubmit: spy });
     expect(editor.handleEvent(key('enter', { alt: true }))).toBe(true);
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Editor `!` 前导空格逃逸旗（R18 翻档——07 §4.1 L362：shell 直达判据改裸 startsWith）', () => {
+  it("原稿以空白起头、trim 后以 '!' 起头 → onSubmit 携 literalBang=true；行首直接 '!' 与普通文不携（opts 保持 undefined）", () => {
+    const calls: Array<[string, EditorSubmitOptions | undefined]> = [];
+    const editor = new Editor({ onSubmit: (t, opts) => calls.push([t, opts]) });
+    editor.handleEvent(text(' !x'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(text('!y'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(text('z'));
+    editor.handleEvent(key('enter'));
+    // 换行起头同理（trim 剥前导换行）；裸 '!' 两侧空白——剥后是用法稿，旗仍真
+    editor.handleEvent(text('\n !'));
+    editor.handleEvent(key('enter'));
+    expect(calls).toEqual([
+      ['!x', { literalBang: true }],
+      ['!y', undefined],
+      ['z', undefined],
+      ['!', { literalBang: true }],
+    ]);
+  });
+
+  it("多行稿的 '!' 不在行首（行中起头）不携旗——与 shell 态判据同形（整稿首字符）", () => {
+    const calls: Array<[string, EditorSubmitOptions | undefined]> = [];
+    const editor = new Editor({ onSubmit: (t, opts) => calls.push([t, opts]) });
+    editor.handleEvent(text('a\n!b'));
+    editor.handleEvent(key('enter'));
+    expect(calls).toEqual([['a\n!b', undefined]]);
   });
 });
 

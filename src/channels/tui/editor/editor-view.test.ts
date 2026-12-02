@@ -1,9 +1,10 @@
 /**
  * 编辑器视图单测：CellGrid 真身读回——composer 形（V-0 注③ 框退役：`› `
  * 提示符 + 底色染色块 + 框线零占位；› 恒 bold 默认前景 / 失焦·禁用档 dim
- * 〔R-6 翻档——accent/secondary 两态色退役〕+ 空稿占位符 dim）、长行字素
- * 硬折落格、滚动指示 overlay、视口滚动光标恒可视、光标声明（聚焦独占）、
- * IME 预编辑下划线段。
+ * 〔R-6 翻档——accent/secondary 两态色退役〕+ 空稿占位符 dim）、长行折行
+ * 落格（词边界软折 + 超宽词字素硬折——R30 翻档；折点悬挂空白不越 region、
+ * 悬挂位光标钳末格）、滚动指示 overlay、视口滚动光标恒可视、光标声明
+ * （聚焦独占）、IME 预编辑下划线段。
  */
 import { describe, expect, it } from 'vitest';
 import { CellGrid, sanitizeDisplayText } from '../../engine/index.js';
@@ -221,7 +222,7 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
   });
 });
 
-describe('EditorView 长行字素硬折', () => {
+describe('EditorView 长行折行', () => {
   it('超宽逻辑行折入多行（整字下移、续行两空格缩进对齐）', () => {
     // R-1 右缘 1 列：region 7 → 内容宽 7−3 = 4（layoutWidth 直注 4 同宽）
     const { view } = viewOf('中中中中', { layoutWidth: 4 });
@@ -230,6 +231,27 @@ describe('EditorView 长行字素硬折', () => {
     // 每视觉行恰 2 个 CJK（4 列），共 2 行；续行缩进 2 与 › 前缀同宽对齐
     expect(readRow(grid, 0, 7)).toBe('› 中中');
     expect(readRow(grid, 1, 7)).toBe('  中中');
+  });
+
+  it('词边界软折落格（R30 editor-033）：hello world foo @10 → › hello / ␠␠world foo（修前词中断裂）', () => {
+    // region 13 → 内容宽 13−3 = 10
+    const { view } = viewOf('hello world foo', { layoutWidth: 10 });
+    const grid = new CellGrid(13, 5);
+    view.render(grid, { row: 0, col: 0, width: 13, height: 3 });
+    expect(readRow(grid, 0, 13)).toBe('› hello'); // 修前「› hello worl」
+    expect(readRow(grid, 1, 13)).toBe('  world foo'); // 修前「  d foo」
+  });
+
+  it('折点悬挂空白不越 region 右界：越界格零写、邻区内容不被空格覆盖', () => {
+    // 'ab' + 六空格 + 'cd' @4：段 [0,8) 真宽 8（悬挂六空格）、可见宽 2；region 7 列
+    // （内容 4 + 前缀 2 + 右缘 1）——悬挂空白只许落在 region 内，不得写到 col 7 以外
+    const { view } = viewOf('ab      cd', { layoutWidth: 4 });
+    const grid = new CellGrid(16, 3);
+    for (let col = 7; col < 16; col++) grid.setCell(0, col, 'X'); // region 右侧哨兵
+    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    expect(readRow(grid, 0, 7)).toBe('› ab');
+    expect(readRow(grid, 1, 7)).toBe('  cd');
+    for (let col = 7; col < 16; col++) expect(grid.getCell(0, col)?.grapheme).toBe('X'); // 修前：col 7..9 被空格覆写
   });
 });
 
@@ -316,6 +338,26 @@ describe('EditorView 光标声明', () => {
     const grid = new CellGrid(10, 5);
     view.render(grid, { row: 0, col: 0, width: 10, height: 1 });
     expect(grid.cursor).toEqual({ row: 0, col: 6, visible: true }); // 前缀 2 + 显示列 4
+  });
+
+  it('词折段上的光标声明：可见尾落本段、次词首落次行；悬挂空白内钳 region 末格不越界', () => {
+    // 'ab' + 六空格 + 'cd' @4：段 [0,8)（可见宽 2，六空格悬挂）/ [8,10) 'cd'；region 7 列
+    const { view, model } = viewOf('ab      cd', { layoutWidth: 4 });
+    view.setFocused(true);
+    const grid = new CellGrid(16, 3);
+    model.moveHome();
+    model.moveRight();
+    model.moveRight(); // col 2：'ab' 可见尾 → 行 0 列 2+2
+    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    expect(grid.cursor).toEqual({ row: 0, col: 4, visible: true });
+    model.moveEnd(); // col 10：次段 'cd' 尾 → 行 1 列 2+2
+    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    expect(grid.cursor).toEqual({ row: 1, col: 4, visible: true });
+    model.moveHome();
+    for (let i = 0; i < 5; i++) model.moveRight(); // col 5：悬挂空格内——显示列 5 越内容宽
+    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    // 前缀 2 + 显示列 5 = 7 恰在 region 右界外 → 钳到末格 6（修前：越界声明 col 7）
+    expect(grid.cursor).toEqual({ row: 0, col: 6, visible: true });
   });
 });
 

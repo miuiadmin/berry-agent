@@ -3597,6 +3597,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *（应答非编辑、预览稿不闪词）。单锚 = handleEditorChange（syncFooterHint
    * 邻位）——setText 全调用位经 editor-model 尾部无条件 notify() 收敛进
    * onChange 对账路，稿件位翻转全覆盖（设计档单锚定谳）。
+   *
+   * 判据 = **裸 startsWith('!')**（07 §4.1 L362 R18 翻档——2026-12-02 TUI 对标
+   * Codex 批）：行首直接 `!` 才进态，前导空白后的 `!` 不进（用户显式逃逸路——
+   * 该稿提交按普通文本送模型，见 handleSubmit 的 literalBang 旗消费位）；原
+   * trimStart 判据下前导空格稿仍进态直达 shell、`!` 起头文本无路送模型。
+   * 对标来源 codex chat_composer.rs:28-29（shell 模式只在输入插入前导 `!` 时起、
+   * 字面前导 bang 作普通消息）、:3680-3697（空稿键入 `!` 进 bash 模式）。
    */
   private syncShellMode(): void {
     if (!this.footerEnabled) return;
@@ -3605,7 +3612,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.inputAsk === null &&
       !this.editor.isSearchingHistory() &&
       !this.editor.model.isEmpty() &&
-      draft.trimStart().startsWith('!');
+      draft.startsWith('!');
     if (next === this.shellModeOn) return;
     this.shellModeOn = next;
     this.rebuildFooter();
@@ -4655,8 +4662,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     // shell 直达拦截（47 轮件 B——`!` 起头本地终局消费族：/exit 同律不穿透
     // 不兜底进模型消息；分支序 = '!' 判先、停机闸后——与 onSubmit 闸同构，
-    // 闸在判据后只兜最终落点不前置吞后续 '/' 路由）
-    if (this.maybeHandleBangCommand(submitText)) {
+    // 闸在判据后只兜最终落点不前置吞后续 '/' 路由）。literalBang 旗（R18 翻档）
+    // = 原稿前导空白逃逸——提交文已 trim 成 `!` 起头，凭旗跳过拦截落 onSubmit
+    // （送模型）；判据面在原稿，编辑器侧携出（submit 文已 trim 此处无法自判）
+    if (!opts?.literalBang && this.maybeHandleBangCommand(submitText)) {
       return;
     }
     if (submitText.startsWith('/') && this.dispatchCommand !== undefined) {
@@ -4901,7 +4910,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * shell 直达拦截（挖掘 47 轮件 B——07 §4.1 shell 直达条款）：`!` 起头提交
    * 剥前缀净命令走 runDirectShell seam（执行与回执归 host 装配——direct-shell
-   * 机制件）。分支序：①非 `!` 起头 → false 落后续路（'/' dispatch / onSubmit）；
+   * 机制件）。判据 = 原稿**裸 startsWith('!')**（R18 翻档——前导空白逃逸路）：
+   * 入参 text 是 model.submit() 的 trim 产物，原稿面的判由调用序前位的
+   * literalBang 旗承担（旗真即不达本位）；本位的 startsWith 判只剩行首直接
+   * `!` 一形。分支序：①非 `!` 起头 → false 落后续路（'/' dispatch / onSubmit）；
    * ②停机闸 → true 静默丢弃（onSubmit 同闸语义——终退不可复用）；③剥后空 →
    * 用法 fail-loud（/exit 带参同律）；④seam 缺席 → 诚实拒（不虚报律——不兜底
    * 进模型消息）；⑤执行。queueFollowUp 旗忽略（直跑无排队义——'!' 态
