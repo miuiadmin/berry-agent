@@ -1983,6 +1983,20 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     r.respond(req.id as string, { outcome: { outcome: 'selected', optionId: 'allow-once' } });
     await r.tick();
 
+    // 对照：成功应答里恒出 "error": null 的序列化器形不是拒答——合法 result 照常生效
+    const nullErrorAsk = r.face.backend.askApproval!(r.sessionId, { summary: '写入 /tmp/ws/b.txt' });
+    await r.tick();
+    const reqNull = r.messages.filter((m) => m.method === 'session/request_permission').pop()!;
+    r.sendRaw(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: reqNull.id,
+        result: { outcome: { outcome: 'selected', optionId: 'allow-once' } },
+        error: null,
+      })}\n`,
+    );
+    await expect(nullErrorAsk).resolves.toBe('approve'); // 修前按 error 档弃答（unavailable）
+
     // 同会话重新 session/load（内部触发 hello 重订阅）→ 已弃答的 ask 绝不再重推
     const beforePerms = r.messages.filter((m) => m.method === 'session/request_permission').length;
     const loaded = await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
@@ -2247,7 +2261,7 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     expect(() => r2.input.emit('error', new Error('after EOF input'))).not.toThrow();
   });
 
-  it('批庚并发：背压逾帽与输出 error 并发只收口一次；冲刷途中同步坏死的两道 closed 守卫', async () => {
+  it('批庚并发：背压逾帽与输出 error 并发只收口一次；冲刷途中同步坏死不重挂 drainWatch、死面零再写', async () => {
     const logs: string[] = [];
     const sink = new GatedSink();
     const r = rig({ output: sink, writeDrainTimeoutMs: 40, log: (m) => logs.push(m) });
@@ -2265,7 +2279,7 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     expect(logs).toHaveLength(1);
 
     // 同步写错形（注入面 io 是公开注入位——自定义 Writable 可在 _write 内同步 emit('error')）：
-    // drain 恢复冲刷途中坏死 → shutdown(1) 在 write() 返回前已收口。两变体各锁冲刷环的一道守卫：
+    // drain 恢复冲刷途中坏死 → shutdown(1) 在 write() 返回前已收口：
     const frameOf = (id: number): string =>
       JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: 1 } });
     const pumpThree = async (r: ReturnType<typeof rig>): Promise<void> => {
@@ -2299,7 +2313,8 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(logsA).toHaveLength(1); // 仅写侧坏死一条；drainWatch 未被重挂（否则 30ms 后多一条背压超时）
 
-    // 变体 b：坏死写同步调 cb → write() 返 true（write 后守卫不可达）→ while 守卫挡住余队续写死面
+    // 变体 b（端到端不变量，非单守卫锁）：坏死写同步调 cb → write() 返 true（write 后守卫
+    // 不可达）——第 3 帧仍不写出：shutdown 清队 + writeMessage 的 closed 守卫两道既有防线
     let writesB = 0;
     let heldCbB: ((error?: Error | null) => void) | undefined;
     const sinkB = new Writable({
@@ -2319,6 +2334,30 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     heldCbB?.(null);
     sinkB.emit('drain');
     await expect(rB.face.done).resolves.toBe(1);
-    expect(writesB).toBe(2); // 冲刷环见 closed 即停——第 3 帧不再写出
+    expect(writesB).toBe(2); // 死面零再写——第 3 帧不再写出
+  });
+
+  it('批庚行解码环：同 chunk 多行、首行应答写出即同步坏死 → 收口后余行不再分派（零持久副作用）', async () => {
+    let created = 0;
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        this.emit('error', new Error('sync EPIPE on first write'));
+        cb();
+      },
+    });
+    const r = rig({
+      output: sink,
+      createSession: () => {
+        created += 1;
+        return 's-should-not-exist';
+      },
+    });
+    // 一个 chunk 携两行：initialize 的应答写出即坏死 → session/new 不得再分派
+    r.sendRaw(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp/ws' } })}`,
+    );
+    await expect(r.face.done).resolves.toBe(1);
+    await r.tick();
+    expect(created).toBe(0);
   });
 });

@@ -1757,17 +1757,24 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       const sessionId = (created.result as { sessionId: string }).sessionId;
 
       const promptPromise = rpcAsk(input, out, 'session/prompt', promptOf(sessionId, '退避期取消'));
-      // 等驱动把 llm/retry(scheduled) 落库——此刻已同步落账并进入 [500ms, 1000ms) 退避窗
-      await waitFor(() => {
+      // 等驱动把 llm/retry(scheduled) 落库——它与开窗在同一同步段内先后发生，查到即已在
+      // 退避窗内（缺省策略 attempt=1 的窗长 ∈ [500ms, 1000ms)）。读面走排干屏障 + 只读
+      // queryEvents——不在活体会话上 loadSession（那会覆写登记并另接一条写队列）。5ms 步进
+      // 下 cancel 经进程内同步链路送达驱动，距窗口下界仍有两个量级余量（不 mock Math.random：
+      // mock 只停在模型层）
+      const backoffOpened = (): boolean => {
         if (capturedRuntime === undefined) return false;
-        try {
-          return [...capturedRuntime.persistence.loadSession(sessionId).log.events()].some(
-            (e) => e.type === 'llm/retry' && (e.data as { phase?: string }).phase === 'scheduled',
-          );
-        } catch {
-          return false;
-        }
-      });
+        const persistence = capturedRuntime.persistence;
+        persistence.drainSessionNow(sessionId);
+        return persistence
+          .queryEvents({ sessionId, types: ['llm/retry'] })
+          .events.some((e) => (e.data as { phase?: string }).phase === 'scheduled');
+      };
+      const deadline = Date.now() + 15_000;
+      while (!backoffOpened()) {
+        if (Date.now() > deadline) throw new Error('waitFor 超时（退避窗未开）');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
 
       // 退避窗内发 session/cancel 通知 → 驱动走 abortableSleep 中断并只发 retry_wait_end(aborted)
       input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })}\n`);

@@ -375,7 +375,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   let awaitingDrain = false; // write 返 false 位（drain 事件复位）
   let drainWatch: ReturnType<typeof setTimeout> | undefined; // 逾帽表（drain 恢复即撤）
   const flushOutbound = (): void => {
-    while (!closed && !awaitingDrain && outboundQueue.length > 0) {
+    while (!awaitingDrain && outboundQueue.length > 0) {
       const line = outboundQueue.shift()!;
       if (!options.io.output.write(line)) {
         if (closed) return; // write 同步触发 error → shutdown 已收口时不再重挂 drainWatch
@@ -985,10 +985,12 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   }): void => {
     // 服务端→客户端请求的应答（无 method 有 id）——审批应答处置
     if (msg.method === undefined && msg.id !== undefined) {
-      if (msg.error !== undefined) {
+      if (msg.error !== undefined && msg.error !== null) {
         // 应答者以错误拒答 = 无应答者（2026-12-03 批乙）：按 unavailable 收场——与
         // 连接断开同语义（审计落 unavailable / timeout 源、闸文案「无人应答」）。修前
-        // 折 decide 'cancel'：审计记「用户取消」、闸文案「run 已打断」而 run 照常续行
+        // 折 decide 'cancel'：审计记「用户取消」、闸文案「run 已打断」而 run 照常续行。
+        // error 为 null 的应答不是拒答——部分序列化器在成功应答里恒出 "error": null，
+        // 与 result 并存时按成功应答处置（JSON-RPC 的 error 值恒为对象，null 非其值域）
         const pending = pendingPermissions.get(String(msg.id));
         if (pending !== undefined) {
           pendingPermissions.delete(String(msg.id));
@@ -1045,9 +1047,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'cwd 必须为非空绝对路径（官方 v1 MUST absolute）');
           return;
         }
-        const mcpRejection = sessionSetupRejection(params);
-        if (mcpRejection !== undefined) {
-          rejectParams(id, hasId, mcpRejection);
+        const setupRejection = sessionSetupRejection(params);
+        if (setupRejection !== undefined) {
+          rejectParams(id, hasId, setupRejection);
           return;
         }
         // try 只包铸造位（动词位异常——03 篇 2026-12-02 错误码表⑤：注册码携
@@ -1103,7 +1105,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectInternal(id, hasId, '幂等重收执但本 face 的 prompt 键每问唯一（内部不变式破）');
           return;
         }
-        // ack 到手：挂 pending 晚应答（agent_end 终态到达才 stopReason 收口）
+        // ack 到手：挂 pending 晚应答（run 终态到达才以 stopReason / 错误收口——终态判据
+        // 见 updatesOfEvent 的 agent_end / retry_wait_end 分支，2026-12-03 批壬）
         if (hasId) {
           const bucket = pendingPrompts.get(sessionId) ?? [];
           bucket.push(id);
@@ -1113,7 +1116,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       case 'session/cancel': {
         // 标准通知位（官方：客户端以通知发送——无应答通道）：interrupt 同蒙——
-        // agent_end(aborted) 以 cancelled stopReason 收口原 session/prompt（官方 MUST）。
+        // agent_end(aborted) 以 cancelled stopReason 收口原 session/prompt（官方 MUST；
+        // 退避窗内叫停由 retry_wait_end(aborted) 收口——2026-12-03 批壬）。
         // 带 id 的请求形（非官方 SDK 形）按请求律应答——JSON-RPC 带 id 即请求，不以
         // 静默悬死代替应答（错误码表⑥同律）：缺参 -32602 / 会话不存在 -32002 / 受理 {}
         const sessionId = params.sessionId;
@@ -1137,9 +1141,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'sessionId 必填');
           return;
         }
-        const mcpRejection = sessionSetupRejection(params);
-        if (mcpRejection !== undefined) {
-          rejectParams(id, hasId, mcpRejection);
+        const setupRejection = sessionSetupRejection(params);
+        if (setupRejection !== undefined) {
+          rejectParams(id, hasId, setupRejection);
           return;
         }
         // 全量重放（官方 MUST replay 整段对话——无游标参数，增量合并归客户端）
@@ -1199,10 +1203,11 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           return;
         }
         // mcpServers 与 session/new·session/load 同拒收形（03 篇 2026-12-02 甲——
-        // 如实拒优于静默吞；修前为静默忽略）；cwd 只是客户端提示位，不作改根受理
-        const mcpRejection = sessionSetupRejection(params);
-        if (mcpRejection !== undefined) {
-          rejectParams(id, hasId, mcpRejection);
+        // 如实拒优于静默吞；修前为静默忽略）；未声明能力位的 systemPrompt /
+        // additionalDirectories 同拒（2026-12-03 批丙）；cwd 只是客户端提示位，不作改根受理
+        const setupRejection = sessionSetupRejection(params);
+        if (setupRejection !== undefined) {
+          rejectParams(id, hasId, setupRejection);
           return;
         }
         // 会话不可用前置查（03 篇 2026-12-02 会话动词错误面专门律——错误码表④）——
@@ -1365,7 +1370,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   const onData = (chunk: Buffer): void => {
     buffer += chunk.toString('utf8');
     let newline = buffer.indexOf('\n');
-    while (newline !== -1) {
+    // 收口即停：同一 chunk 余下的行不再分派（同步写坏死可在 dispatch 内 shutdown——
+    // 已收口的 face 不得再触发铸造 / 落账 / 受理等持久副作用）
+    while (!closed && newline !== -1) {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
       if (line !== '') {

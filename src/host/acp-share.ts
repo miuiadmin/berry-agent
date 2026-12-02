@@ -123,8 +123,8 @@ export async function proxyAcpShare(opts: {
     const finish = (code: number) => {
       if (settled) return;
       settled = true;
-      // 双向 unpipe 在 destroy 之前——pipe 的前置 onerror 会 unpipe 后把 error 重抛，
-      // 先拆管可免对端再吃到一次转发出来的 error
+      // 先断双管再销毁复用连接——收场后不再向任一侧（已坏死的聚合端读端 / 已收线的
+      // 复用连接）写入
       opts.input.unpipe(wire);
       wire.unpipe(opts.output);
       wire.destroy();
