@@ -226,6 +226,34 @@ describe('审批 ask 编舞（03 §10.6 第三腿——独立帧族 + 幂等 dec
     expect(h.frames.filter((f) => f.kind === 'ask')).toHaveLength(1);
   });
 
+  it('abandonAsk：命中在飞 ask 返 true 并按 unavailable 收场、迟到 decide 归 superseded、重订不重推；未知 / 已决返 false', async () => {
+    const h = createHarness();
+    subscribeS1(h);
+    // 未知 approvalId → false，无动作
+    expect(h.handle.abandonAsk('ghost')).toBe(false);
+
+    const p = h.handle.backend.askApproval!('s1', { summary: '写文件' });
+    expect(h.frames[0]).toMatchObject({ kind: 'ask', approvalId: 'sdk-1' });
+    // 首次弃答命中 → true，promise 按无应答者语义 resolve 'unavailable'（非 'cancel'）
+    expect(h.handle.abandonAsk('sdk-1')).toBe(true);
+    await expect(p).resolves.toBe('unavailable');
+    // 重复弃答（已决）→ false
+    expect(h.handle.abandonAsk('sdk-1')).toBe(false);
+    // 迟到的 decide 归 superseded（已出账，不改结果）
+    h.handle.core.handleRequest({ verb: 'decide', approvalId: 'sdk-1', answer: 'approve' });
+    expect(h.frames.at(-1)).toEqual({ kind: 'decide-result', approvalId: 'sdk-1', outcome: 'superseded' });
+    // 同会话重新订阅不再重推已弃答的 ask
+    h.frames.length = 0;
+    h.handle.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' });
+    expect(h.frames.filter((f) => f.kind === 'ask')).toEqual([]);
+
+    // 已由 decide 决出的 ask 再调 abandonAsk → false，不改原结果
+    const p2 = h.handle.backend.askApproval!('s1', { summary: '第二条' });
+    h.handle.core.handleRequest({ verb: 'decide', approvalId: 'sdk-2', answer: 'approve' });
+    expect(h.handle.abandonAsk('sdk-2')).toBe(false);
+    await expect(p2).resolves.toBe('approve');
+  });
+
   it('dispose：在飞 ask 全部 unavailable 收场（通道消失非用户打断——04 §9）+ core.close（后续 push/decide 静默）', async () => {
     const h = createHarness();
     subscribeS1(h);

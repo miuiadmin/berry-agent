@@ -36,12 +36,20 @@ interface PendingAsk {
   readonly resolve: (answer: ApprovalAnswer) => void;
 }
 
-/** createSdkBackend 产物（后端 + 线核 + 收口三位——装配面 13c/13e 消费） */
+/** createSdkBackend 产物（后端 + 线核 + 弃答位 + 收口位——装配面 13c/13e 消费） */
 export interface SdkBackendHandle {
   /** 通道核注册面（UiBackend 契约件） */
   readonly backend: UiBackend<never>;
   /** 线协议核（宿主行解码 → handleRequest / 定时 heartbeatTick+drain） */
   readonly core: SdkWireCore;
+  /**
+   * 弃答一枚在飞 ask（03 §10.6 2026-12-03「ACP 面审批与受理边界码面勘正批」乙）：应答者以
+   * 错误拒答——按无应答者语义收场（`'unavailable'`，与连接断开 / 无订阅者同档：ApprovalService
+   * 落 unavailable / timeout 源，不落用户取消）并出账；迟到的 decide 归 superseded。
+   *
+   * @returns 是否命中未决账项（未知 / 已决的 approvalId → false，无动作）
+   */
+  abandonAsk(approvalId: string): boolean;
   /** 连接收口：在飞 ask 全部 unavailable 收场（通道消失语义）+ core.close()（后续全静默） */
   dispose(): void;
 }
@@ -61,6 +69,20 @@ export function createSdkBackend(
   const pending = new Map<string, PendingAsk>();
   /** 后端内 ask 计数（调用方未指派 approvalId 时生成 `sdk-N`——连接内唯一） */
   let askSeq = 0;
+
+  /**
+   * 按无应答者语义收场一枚在飞 ask（弃答位与连接收口共用）：命中未决账项才动——已决
+   * （先答先得 / abort 已收）或未知 approvalId 即无动作；收场即出账，迟到的 decide
+   * 归 superseded、重订阅不再重推。
+   */
+  const settleAsUnavailable = (approvalId: string): boolean => {
+    const entry = pending.get(approvalId);
+    if (entry === undefined || entry.settled) return false;
+    entry.settled = true;
+    pending.delete(approvalId);
+    entry.resolve('unavailable');
+    return true;
+  };
 
   const core = new SdkWireCore(
     {
@@ -150,15 +172,11 @@ export function createSdkBackend(
   return {
     backend,
     core,
+    abandonAsk: (approvalId) => settleAsUnavailable(approvalId),
     dispose: () => {
       // 连接收口：在飞 ask 按通道消失语义收场（unavailable——连接断了无观众
       // 可答，ApprovalService 落 timeout 源；用户主动打断走 abort 路 cancel）
-      for (const entry of pending.values()) {
-        if (entry.settled) continue;
-        entry.settled = true;
-        entry.resolve('unavailable');
-      }
-      pending.clear();
+      for (const approvalId of [...pending.keys()]) settleAsUnavailable(approvalId);
       core.close();
     },
   };
