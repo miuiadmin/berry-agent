@@ -1645,6 +1645,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       const sid = stack.channels.focusedId ?? session.sessionId;
       return runWithSessionAnchor(sid, () => stack.channels.dispatchCommand(input, sid));
     };
+    // 会话头卡权限行判据（R29/spec-1——建卡时沙箱模式定格、切档不回改）：与
+    // footer tiers 同律取聚焦会话 fold 现值 ?? 栈基线；读失败 fail-open 落栈
+    // 基线（头卡是出生快照——判据失败不反噬装配）
+    const headerSandboxMode = (() => {
+      try {
+        const driver = stack.driverOf(stack.channels.focusedId ?? session.sessionId);
+        return driver !== undefined
+          ? foldSessionSandboxMode(driver.session.events(), stack.sandboxMode)
+          : stack.sandboxMode;
+      } catch {
+        return stack.sandboxMode;
+      }
+    })();
     const backend = new TuiBackend(io, {
       sessionId: session.sessionId,
       onSubmit: (sessionId, text, opts, images) => {
@@ -2001,17 +2014,21 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         }
         localCommands.find((command) => command.name === branch)?.run();
       },
-      // 会话头卡（07 §4.3 R-7——07 §4.1 2026-10-10 Codex 样式复刻批）：构造期
-      // 一次定格三值（值随会话装配快照、repaint 投影同源重建不换头）。
+      // 会话头卡（07 §4.3 R-7 / R29/spec-1——07 §4.1 2026-12-02 去框平面形）：
+      // 构造期一次定格（值随会话装配快照、repaint 投影同源重铸不换头）。
       // version 与 openStatus 值源同律（缺席兜底 '0.0.0'——BERRY_AGENT_PACKAGE
       // 桌装形外直跑无版本可读）；model = 初始模型全形（stack.model——运行期
       // 换模不回写头卡：头卡是会话出生快照非活值面板）；directory =
-      // session.workspaceRoot（canonical 归一形、进程内恒定不随切焦漂移——
-      // 与输入史域键同源；完整路径非 basename 短名——/status 副屏同源值域）
+      // session.workspaceRoot 的呈现形（canonical 归一形、进程内恒定不随切焦
+      // 漂移——与输入史域键同源；$HOME 下 ~ 相对化与 /status cwdFull 同源同形
+      // 〔homeRelativePath 纯函数注入 home——面板不见 env 边外面律维持〕，超宽
+      // 中段截断归渲染位）；permissionWord = 建卡时沙箱模式 danger 才注入档位
+      // 短词「无沙箱」（session-tier-copy 单源——非 danger 零权限行）
       sessionHeader: {
         version: options.version ?? '0.0.0',
         model: stack.model,
-        directory: session.workspaceRoot,
+        directory: homeRelativePath(session.workspaceRoot, homedir()),
+        ...(headerSandboxMode === 'danger' ? { permissionWord: SANDBOX_MODE_SHORT.danger } : {}),
       },
       ...(options.version !== undefined ? { version: options.version } : {}),
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）

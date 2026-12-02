@@ -47,7 +47,9 @@ import { isStandardMessage, type AgentMessage, type NotifyLevel } from '../../..
 import {
   DIM_STYLE,
   ellipsize,
+  graphemeWidth,
   sanitizeDisplayText,
+  splitGraphemes,
   stringWidth,
   wrapText,
   type CellStyle,
@@ -199,20 +201,29 @@ export type TranscriptBlock =
     }
   | {
       /**
-       * 会话头卡（07 §4.1 2026-10-10 Codex 样式复刻批 R-7——durable 首块）：
-       * 转录区首块的单块自定界卡（codex session header 同构）。值随会话装配
-       * 快照、构造期一次定格（repaint 投影 loadProjection 同源前插重建）。
-       * 「框语言退役」（V-0 注③）的**显式例外**——头卡是单块自定界非面板
-       * chrome，╭╮╰╯ 圆角框即其全部装饰；top:0 无前分隔空行（块间空行制
-       * 首块豁免位——main-screen B 段 leadingGap=false 同判据）。
+       * 会话头卡（07 §4.1 2026-10-10 R-7 durable 首块 → 2026-12-02 R29/spec-1
+       * 去框翻档）：转录区首块的平面形卡（对标来源 codex session header 同构
+       * ——1 前导空行 + 两列缩进标题行 + 目录行 + 可选权限行，无框线；「框语言
+       * 退役」V-0 注③的旧例外随批退役——头卡不再画框）。值随会话装配快照、
+       * 构造期一次定格（repaint 投影 loadProjection 同源前插重铸同值——切档
+       * 不回改）。前导空行归块内（首块 leadingGap=false 豁免位不动——main-screen
+       * B 段同判据）。
        */
       readonly kind: 'session-header';
       /** 宿主版本（空串 = 无版本缀裸名形） */
       readonly version: string;
       /** 初始模型全形（空串 = model 行诚实缺席） */
       readonly model: string;
-      /** 工作目录全路径（空串 = directory 行诚实缺席） */
+      /** 工作目录呈现形（空串 = 目录行诚实缺席；$HOME 下 ~ 相对形由装配位现算注入） */
       readonly directory: string;
+      /**
+       * 权限提示值词（R29/spec-1：建卡时沙箱模式为 danger → 装配位注入档位短词
+       * 〔session-tier-copy 单源〕；缺席/空串 = 无权限行）。按建卡时档位定格，
+       * 实时档位词归 footer 模式槽。
+       */
+      readonly permissionWord?: string;
+      /** 构造期主题（accent/error 语义键渲染位取用——与 user/notice 块同携主题律） */
+      readonly theme: ResolvedTheme;
     }
   | {
       /**
@@ -740,7 +751,8 @@ const BLANK_LINE: StyledLine = { plain: '', runs: [] };
 /**
  * 块前垫施加（Codex 样式复刻批 R-1——07 §4.1 直播路注①：块间空行制度）：
  * 每块渲染层行首垫 1 素空行（块账不动——垫是渲染层行）；首块豁免位
- * leadingGap=false（top:0 无垫，头卡即首块）；流式续接块豁免对齐冻结面前缀
+ * leadingGap=false（top:0 无垫，头卡即首块——头卡自带的前导空行归块内非垫，
+ * R29/spec-1）；流式续接块豁免对齐冻结面前缀
  * 连续律（续接块不另起垫——垫只在槽组合的腿界插入，见 streaming case）。
  * 五件批「卡间上空行垫」与本制度同律（tool-card case 既有垫即制度行）。
  */
@@ -748,82 +760,235 @@ function withPad(lines: readonly StyledLine[], leadingGap: boolean): StyledLine[
   return leadingGap ? [BLANK_LINE, ...lines] : [...lines];
 }
 
-/** bold 样式（会话头卡名段——engine 无 bold 单源，本件局部定） */
+/** bold 样式（会话头卡名段与权限提示值段——engine 无 bold 单源，本件局部定） */
 const BOLD_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
 
-/** 会话头卡内宽帽（R-7：内宽 = min(columns−4, 56)——窄终端随收、宽终端封顶 56） */
-const SESSION_HEADER_INNER_CAP = 56;
-
-/** 头卡名段（R-7 首行 `>_ berry-agent (v{version})`——名恒 berry-agent 零参数化） */
-const SESSION_HEADER_NAME = 'berry-agent';
+/** 会话头卡标题 / model / 权限行缩进列数（R29/spec-1——对标来源 codex 同形两列缩进） */
+const SESSION_HEADER_INDENT = 2;
 
 /**
- * 头卡内容行装箱（R-7）：内容宽感知垫空至内宽（CJK 显示宽算术——StyleRun
- * 端点是码位下标、垫空是显示宽算术，两账分立见 ansi-rows StyleRun 注），
- * 左右 │ 框符恒落 inner+2 列位；框符 dim、内容游程由调用方给（升序不交叠
- * 由构造保证——段间空隙 = 裸文本）。
+ * 会话头卡目录行缩进列数（R29/spec-1——对标来源 codex `"     "` 五列缩进；目录
+ * 截断预算 = 列宽 − 本值，列宽不足时预算钳 0）
  */
-function sessionHeaderBoxedLine(content: string, runs: readonly StyleRun[], inner: number): StyledLine {
-  const pad = ' '.repeat(Math.max(0, inner - stringWidth(content)));
-  const plain = `│${content}${pad}│`;
-  return {
-    plain,
-    runs: [
-      { start: 0, end: 1, style: DIM_STYLE },
-      ...runs,
-      { start: plain.length - 1, end: plain.length, style: DIM_STYLE },
-    ],
-  };
+const SESSION_HEADER_DIRECTORY_INDENT = 5;
+
+/** 头卡名段（首行 `>_ berry-agent (v{version})`——名恒 berry-agent 零参数化） */
+const SESSION_HEADER_NAME = 'berry-agent';
+
+/** 头卡首行前缀段（`>_ ` accent 色——对标来源 codex codex_title 同形） */
+const SESSION_HEADER_PROMPT = '>_ ';
+
+/**
+ * 头卡 model 行标签（berry 有意偏离暂留行——对标来源 codex 已把 model 移出
+ * display 面、只留 raw_lines；落位随 R02 / composer 状态面批次定，07 §4.1
+ * R29/spec-1 批注）。行序承 codex raw_lines：标题 → model → 目录 → 权限。
+ */
+const SESSION_HEADER_MODEL_LABEL = 'model: ';
+
+/** 头卡权限提示行标签（R29/spec-1 danger 档——07 §4.4 话术律：中文全角冒号） */
+const SESSION_HEADER_PERMISSION_LABEL = '权限：';
+
+/**
+ * 路径前置省略号截尾（对标来源 codex center_truncate_path::front_truncate
+ * 同律）：丢头保尾、`…` 占 1 列；allowedWidth ≤ 0 → 空串、恰 1 → 裸省略号；
+ * 按字素自尾收字不撕宽字（graphemeWidth 显示宽账）。
+ */
+function frontTruncatePath(text: string, allowedWidth: number): string {
+  if (allowedWidth <= 0) return '';
+  if (stringWidth(text) <= allowedWidth) return text;
+  if (allowedWidth === 1) return '…';
+  const graphemes = splitGraphemes(text);
+  const kept: string[] = [];
+  let used = 1; // 首列留给省略号
+  for (let i = graphemes.length - 1; i >= 0; i--) {
+    const width = graphemeWidth(graphemes[i]!);
+    if (used + width > allowedWidth) break; // 余宽不足整字——整字放弃
+    used += width;
+    kept.unshift(graphemes[i]!);
+  }
+  return `…${kept.join('')}`;
+}
+
+/** 中段截断候选段（original = 原段文本〔前置截断取字源〕；text = 当前文本；is_suffix = 尾侧保留段） */
+interface TruncateSegment {
+  readonly original: string;
+  text: string;
+  readonly truncatable: boolean;
+  readonly isSuffix: boolean;
 }
 
 /**
- * 会话头卡行集（07 §4.1 R-7——durable 首块渲染本体）：╭╮╰╯ 圆角框线 dim
- * （「框语言退役」的显式例外——单块自定界非面板 chrome）；内容首行
- * `>_ berry-agent (v{version})`（`>_ ` dim、名 bold、版本 dim——空版本 =
- * 无版本缀裸名形）+ `model: <模型>` / `directory: <工作目录>` 行（值空串
- * 该行诚实缺席；超宽 ellipsize 收口）；极窄终端（inner ≤ 0）零行诚实缺席。
+ * 路径中段截断（R29/spec-1 头卡目录行超宽收口——对标来源 codex
+ * center_truncate_path 忠实移植，tui/src/text_formatting.rs；与 panels/
+ * status-viewer middleTruncatePath 的简化形分立：本件保 codex 段候选全集序）：
+ * - 不超宽原样；maxWidth ≤ 0 → 空串；
+ * - 按 `/` 切段（剥首尾空段），候选 (left, right) = 保留首 left 段 + `…`
+ *   段（left+right < 段数时）+ 尾 right 段；「尾段数 ≥ desired（多段取
+ *   min(2, 段数−1)）」候选优先，组内按 left 降序 → right 降序 → 段数和降序
+ *   （首段保得越多越优先）；
+ * - 候选超宽时：已丢中段（带 `…`）或路径 ≤ 2 段才开段内前置截断（尾段
+ *   自末向前 → 非尾段自末向前；多段路径中自身不超宽的段不截——留给换更少
+ *   段的候选）；全候选不容 → 整串前置 … 保尾兜底（无分隔符长串即落此形）。
+ * 导出供直测（codex 自带四单测样例同值锁——transcript.test 头卡 describe）。
+ */
+export function centerTruncatePath(path: string, maxWidth: number): string {
+  if (maxWidth <= 0) return '';
+  if (stringWidth(path) <= maxWidth) return path;
+  const hasLeadingSep = path.startsWith('/');
+  const segments = path.split('/');
+  if (hasLeadingSep && segments.length > 0 && segments[0] === '') segments.shift();
+  if (path.endsWith('/') && segments.length > 0 && segments[segments.length - 1] === '') segments.pop();
+  if (segments.length === 0) {
+    // 纯根形（'/'、'//'）：根可容即根，否则裸省略号
+    if (hasLeadingSep && stringWidth('/') <= maxWidth) return '/';
+    return '…';
+  }
+  const count = segments.length;
+  const assemble = (parts: readonly TruncateSegment[]): string => {
+    let out = hasLeadingSep ? '/' : '';
+    for (const part of parts) {
+      if (out !== '' && !out.endsWith('/')) out += '/';
+      out += part.text;
+    }
+    return out;
+  };
+  // 候选 (left, right) 全集：left ≥ 1；right 在 left < 段数时 ≥ 1、left == 段数时恒 0
+  const combos: Array<[number, number]> = [];
+  for (let left = 1; left <= count; left++) {
+    const minRight = left === count ? 0 : 1;
+    for (let right = minRight; right <= count - left; right++) combos.push([left, right]);
+  }
+  const desiredSuffix = count > 1 ? Math.min(2, count - 1) : 0;
+  const prioritized = combos.filter((combo) => combo[1] >= desiredSuffix);
+  const fallback = combos.filter((combo) => combo[1] < desiredSuffix);
+  const sortCombos = (items: Array<[number, number]>): void => {
+    items.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[0] + b[1] - (a[0] + a[1]));
+  };
+  sortCombos(prioritized);
+  sortCombos(fallback);
+  /** 候选装配后循环收口：可容即返；开着段内前置截断门时逐段收一步重试，无可收即败 */
+  const fitSegments = (parts: TruncateSegment[], allowFrontTruncate: boolean): string | null => {
+    for (;;) {
+      const candidate = assemble(parts);
+      const width = stringWidth(candidate);
+      if (width <= maxWidth) return candidate;
+      if (!allowFrontTruncate) return null;
+      const indices: number[] = [];
+      for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.truncatable && parts[i]!.isSuffix) indices.push(i);
+      for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.truncatable && !parts[i]!.isSuffix) indices.push(i);
+      if (indices.length === 0) return null;
+      let changed = false;
+      for (const index of indices) {
+        // 多段路径中自身不超宽的段不截（留给换更少段的候选——codex 同律）
+        if (stringWidth(parts[index]!.original) <= maxWidth && count > 2) continue;
+        const otherWidth = Math.max(0, width - stringWidth(parts[index]!.text));
+        const allowed = Math.max(maxWidth - otherWidth, 1);
+        const next = frontTruncatePath(parts[index]!.original, allowed);
+        if (next !== parts[index]!.text) {
+          parts[index]!.text = next;
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return null;
+    }
+  };
+  for (const [left, right] of [...prioritized, ...fallback]) {
+    const parts: TruncateSegment[] = segments
+      .slice(0, left)
+      .map((segment) => ({ original: segment, text: segment, truncatable: true, isSuffix: false }));
+    const needEllipsis = left + right < count;
+    if (needEllipsis) parts.push({ original: '…', text: '…', truncatable: false, isSuffix: false });
+    if (right > 0) {
+      parts.push(
+        ...segments
+          .slice(count - right)
+          .map((segment) => ({ original: segment, text: segment, truncatable: true, isSuffix: true })),
+      );
+    }
+    // 段内前置截断门：已丢中段（带 …）或路径 ≤ 2 段（无中段可丢）时才开
+    const fitted = fitSegments(parts, needEllipsis || count <= 2);
+    if (fitted !== null) return fitted;
+  }
+  return frontTruncatePath(path, maxWidth);
+}
+
+/**
+ * 会话头卡行集（07 §4.1 R29/spec-1——durable 首块渲染本体，去框平面形；对标
+ * 来源 codex tui/src/history_cell/session.rs:381-404 display_lines）：
+ * - 行 0 前导空行（codex Line::default——归块内：首块 leadingGap=false 豁免
+ *   位不动，净效果 = 标题上方恰 1 空行，与 codex 头卡 top:0 同形）；
+ * - 标题行 `  >_ berry-agent (v{version})`（两列缩进；`>_ ` accent、名 bold、
+ *   版本 dim——空版本 = 无版本缀裸名形）；
+ * - model 行 `  model: <模型>`（berry 有意偏离暂留——标签 dim、值裸文本；空值
+ *   诚实缺席）；
+ * - 目录行 `     <目录>`（五列缩进；路径 dim 裸文本无标签；超宽走
+ *   centerTruncatePath 路径感知中段截断，预算 = 列宽 − 缩进；空值诚实缺席）；
+ * - 权限提示行 `  权限：<值词>`（danger 档建卡时定格——标签 dim、值 error
+ *   语义键借键 + bold〔codex magenta bold 的 berry 主题映射：主题无 magenta
+ *   键，danger 警示色承 status-line 模式槽 / notice 行 error 借键先例〕；值词
+ *   缺席/空串 = 无此行）。
+ * 不画框线；各行超宽不在此处理——出口帽 capStyledLine（renderBlockStyledLines
+ * 单点）尾截 `…` 与 codex truncate_line_with_ellipsis_if_overflow 同律（列宽 <
+ * 五列时目录预算 0 → 纯缩进行，同帽尾截）。
  */
 function renderSessionHeaderLines(
   block: Extract<TranscriptBlock, { kind: 'session-header' }>,
   columns: number,
 ): StyledLine[] {
-  const inner = Math.min(Math.max(columns - 4, 0), SESSION_HEADER_INNER_CAP);
-  if (inner <= 0) return []; // 极窄终端诚实缺席——框字符都容不下
-  const bar = '─'.repeat(inner);
-  const frameLine = (edgeL: string, edgeR: string): StyledLine => ({
-    plain: `${edgeL}${bar}${edgeR}`,
-    runs: [{ start: 0, end: inner + 2, style: DIM_STYLE }],
-  });
-  const lines: StyledLine[] = [frameLine('╭', '╮')];
-  // 首行：>_ dim + 名 bold + (v…) dim；极窄放不下全形时整行 dim 退化（游程
-  // 三段并一——宽度优先于样式档）
-  const prefix = '>_ ';
+  const indent = ' '.repeat(SESSION_HEADER_INDENT);
+  const lines: StyledLine[] = [BLANK_LINE]; // 行 0：前导空行（块自定界）
+  // 标题行：缩进裸文本 + `>_ ` accent + 名 bold + 版本 dim（游程端点 = UTF-16 下标）
   const ver = block.version === '' ? '' : ` (v${block.version})`;
-  const head = `${prefix}${SESSION_HEADER_NAME}${ver}`;
-  if (stringWidth(head) <= inner) {
-    const nameStart = 1 + prefix.length;
-    lines.push(
-      sessionHeaderBoxedLine(
-        head,
-        [
-          { start: 1, end: nameStart, style: DIM_STYLE },
-          { start: nameStart, end: nameStart + SESSION_HEADER_NAME.length, style: BOLD_STYLE },
-          ...(ver === ''
-            ? []
-            : [{ start: nameStart + SESSION_HEADER_NAME.length, end: 1 + head.length, style: DIM_STYLE }]),
-        ],
-        inner,
-      ),
-    );
-  } else {
-    const clamped = ellipsize(head, inner);
-    lines.push(sessionHeaderBoxedLine(clamped, [{ start: 1, end: 1 + clamped.length, style: DIM_STYLE }], inner));
+  const promptStart = SESSION_HEADER_INDENT;
+  const nameStart = promptStart + SESSION_HEADER_PROMPT.length;
+  const versionStart = nameStart + SESSION_HEADER_NAME.length;
+  lines.push({
+    plain: `${indent}${SESSION_HEADER_PROMPT}${SESSION_HEADER_NAME}${ver}`,
+    runs: [
+      { start: promptStart, end: nameStart, style: { fg: block.theme.accent } },
+      { start: nameStart, end: versionStart, style: BOLD_STYLE },
+      ...(ver === '' ? [] : [{ start: versionStart, end: versionStart + ver.length, style: DIM_STYLE }]),
+    ],
+  });
+  // model 行：标签 dim + 值裸文本（默认前景——bold 留给名段与 danger 值段两处注意位）
+  if (block.model !== '') {
+    const labelEnd = SESSION_HEADER_INDENT + SESSION_HEADER_MODEL_LABEL.length;
+    lines.push({
+      plain: `${indent}${SESSION_HEADER_MODEL_LABEL}${block.model}`,
+      runs: [{ start: SESSION_HEADER_INDENT, end: labelEnd, style: DIM_STYLE }],
+    });
   }
-  // model / directory 行（值空串该行缺席——诚实缺席非空标签）
-  if (block.model !== '') lines.push(sessionHeaderBoxedLine(ellipsize(`model: ${block.model}`, inner), [], inner));
-  if (block.directory !== '')
-    lines.push(sessionHeaderBoxedLine(ellipsize(`directory: ${block.directory}`, inner), [], inner));
-  lines.push(frameLine('╰', '╯'));
+  // 目录行：五列缩进裸文本 + 路径段 dim（~ 相对化在装配位——块值即呈现形）
+  if (block.directory !== '') {
+    const budget = Math.max(columns - SESSION_HEADER_DIRECTORY_INDENT, 0);
+    const shown = centerTruncatePath(block.directory, budget);
+    lines.push({
+      plain: `${' '.repeat(SESSION_HEADER_DIRECTORY_INDENT)}${shown}`,
+      runs:
+        shown === ''
+          ? []
+          : [
+              {
+                start: SESSION_HEADER_DIRECTORY_INDENT,
+                end: SESSION_HEADER_DIRECTORY_INDENT + shown.length,
+                style: DIM_STYLE,
+              },
+            ],
+    });
+  }
+  // 权限提示行：标签 dim + 值 error 借键 bold（建卡时档位定格——切档不回改）
+  const permissionWord = block.permissionWord ?? '';
+  if (permissionWord !== '') {
+    const valueStart = SESSION_HEADER_INDENT + SESSION_HEADER_PERMISSION_LABEL.length;
+    lines.push({
+      plain: `${indent}${SESSION_HEADER_PERMISSION_LABEL}${permissionWord}`,
+      runs: [
+        { start: SESSION_HEADER_INDENT, end: valueStart, style: DIM_STYLE },
+        { start: valueStart, end: valueStart + permissionWord.length, style: { fg: block.theme.error, bold: true } },
+      ],
+    });
+  }
   return lines;
 }
 
@@ -1031,9 +1196,9 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // 原两形模板串收敛单源）+ 块前垫（R-1 制度行）
       return withPad([dimStyledLine(compactionSeparatorLine(block.count))], leadingGap);
     case 'session-header':
-      // 会话头卡（R-7 durable 首块）：圆角框自定界——首块豁免位由调用侧
-      // leadingGap=false 施加（main-screen B 段 !(i===0 && blocksOffset===0)
-      // 同判据——头卡即首块 top:0 无垫）
+      // 会话头卡（R29/spec-1 去框平面形）：首块豁免位由调用侧 leadingGap=false
+      // 施加（main-screen B 段 !(i===0 && blocksOffset===0) 同判据——头卡即首块
+      // top:0 无垫）；前导空行归块内（renderSessionHeaderLines 行 0）
       return withPad(renderSessionHeaderLines(block, columns), leadingGap);
     case 'approval-decision':
       // 审批决策行（挖掘 31 轮 [1]）：单行制（无折行族——超宽走出口帽
@@ -1451,19 +1616,33 @@ export interface LiveTranscriptOptions {
 }
 
 /**
- * 会话头卡数据（R-7——会话装配快照构造期定格三值）：version 宿主版本、
- * model 初始模型全形、directory 工作目录全路径（空串 = 对应行/版本缀诚实
- * 缺席）。
+ * 会话头卡数据（R-7 / R29/spec-1——会话装配快照构造期定格四值）：version 宿主
+ * 版本、model 初始模型全形、directory 工作目录**呈现形**（$HOME 下 `~/` 相对形
+ * 由装配位 homeRelativePath 现算注入——/status cwdFull 同源同形；空串 = 对应行
+ * 诚实缺席）、permissionWord 权限提示值词（建卡时沙箱模式 danger 才注入——
+ * 档位短词单源经装配位传入；缺席 = 无权限行）。
  */
 export interface SessionHeaderData {
   readonly version: string;
   readonly model: string;
   readonly directory: string;
+  readonly permissionWord?: string;
 }
 
-/** 头卡块铸造（构造注入与投影前插同源——值经 SessionHeaderData 定格快照） */
-function sessionHeaderBlockOf(data: SessionHeaderData): TranscriptBlock {
-  return { kind: 'session-header', version: data.version, model: data.model, directory: data.directory };
+/**
+ * 头卡块铸造（构造注入与投影前插同源——值经 SessionHeaderData 定格快照；主题
+ * 取 LiveTranscript 现主题——换装后的 repaint 重铸随新主题，与 loadProjection
+ * 其余块 theme: this.theme 同律）
+ */
+function sessionHeaderBlockOf(data: SessionHeaderData, theme: ResolvedTheme): TranscriptBlock {
+  return {
+    kind: 'session-header',
+    version: data.version,
+    model: data.model,
+    directory: data.directory,
+    ...(data.permissionWord !== undefined ? { permissionWord: data.permissionWord } : {}),
+    theme,
+  };
 }
 
 /** 缺省键名回退表（册单源派生——直构档〔测试/回看器〕无 Keymap 时的取键面） */
@@ -1769,8 +1948,8 @@ export class LiveTranscript {
     this.keyText = options.keyText ?? ((actionId) => DEFAULT_KEY_TEXT.get(actionId) ?? '');
     this.now = options.now ?? (() => Date.now());
     this.headerData = options.header ?? null;
-    // 头卡即构造注入 durable 首块（值一次定格——后续 repaint 投影同源前插）
-    this.blocks = this.headerData === null ? [] : [sessionHeaderBlockOf(this.headerData)];
+    // 头卡即构造注入 durable 首块（值一次定格——后续 repaint 投影同源前插；携构造期主题）
+    this.blocks = this.headerData === null ? [] : [sessionHeaderBlockOf(this.headerData, this.theme)];
   }
 
   /** 主题换装（probe 应答/显式档切换——后续新建 doc 生效，已建 doc 不回改） */
@@ -2192,7 +2371,7 @@ export class LiveTranscript {
     }
     // 头卡前插（R-7）：投影重建与构造注入同源定格值——repaint 重拉不换头
     // （帽裁 slice 卸前缀时头卡与旧对话块同队让位——头卡是块账在册非特权位）
-    if (this.headerData !== null) rebuilt.unshift(sessionHeaderBlockOf(this.headerData));
+    if (this.headerData !== null) rebuilt.unshift(sessionHeaderBlockOf(this.headerData, this.theme));
     this.blocks = rebuilt;
     this.slotOpen = false; // 投影是 durable 快照——无在飞槽
     this.trimToCap();

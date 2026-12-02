@@ -394,16 +394,31 @@ describe('runTuiEntry 装配序', () => {
     expect(io.output).toContain('berry-agent'); // 起屏 title 基线（version 注入）
   });
 
-  it('会话头卡装配正锁（挖掘 29 轮 #9——ASM-1 装配缺口族判据：单测直注恒绿+生产零注入——删装配位 sessionHeader 注入四门禁不红，本测是唯一防线）：起屏头卡三值 version/model/directory', async () => {
+  it('会话头卡装配正锁（挖掘 29 轮 #9——ASM-1 装配缺口族判据：单测直注恒绿+生产零注入——删装配位 sessionHeader 注入四门禁不红，本测是唯一防线）：起屏头卡三值 version/model/directory（R29/spec-1 平面形）', async () => {
     const cwd = rigDir('entry-ws-hdr-');
     const { entry, io } = await rigEntry(rigDir('entry-hdr-'), cwd);
-    // 头卡 durable 首块起屏即写；头行三段样式（'>_ ' dim / 名 bold / 版本 dim）
+    // 头卡 durable 首块起屏即写；首行三段样式（'>_ ' accent / 名 bold / 版本 dim）
     // SGR 隔断字面匹配——剥除后整行连续（stripAnsi 既有族同法）
     await until(() => stripAnsi(io.output).includes('>_ berry-agent'));
     const screen = stripAnsi(io.output);
-    expect(screen).toContain('>_ berry-agent (vtest)'); // version 注入（rigEntry version: 'test'）
+    expect(screen).toContain('  >_ berry-agent (vtest)'); // version 注入（rigEntry version: 'test'）+ 两列缩进
     expect(screen).toContain('model: faux-entry/m1'); // 初始模型全形（stack.model 出生快照——运行期换模不回写）
-    expect(screen).toContain('directory: '); // session.workspaceRoot canonical（超宽 ellipsize 收口——前缀锚）
+    // 目录行（R29/spec-1）：五列缩进裸路径、无 'directory: ' 标签——rig 工作区在
+    // tmpdir（$HOME 外）故 ~ 相对化回落 canonical 全路径直呈（前缀锚）
+    expect(screen).toMatch(/^ {5}\S*entry-ws-hdr-/m);
+    expect(screen).not.toContain('directory: ');
+    // 缺省沙箱模式 workspace-write（非 danger）——零权限提示行
+    expect(screen).not.toContain('权限：');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('会话头卡权限提示行装配锁（R29/spec-1——建卡时沙箱模式 danger → 注入 session-tier-copy 短词「无沙箱」单源；删装配位该注入本测即红）', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-hdr-danger-'), rigDir('entry-ws-hdr-danger-'), {
+      sandboxMode: () => 'danger',
+    });
+    await until(() => stripAnsi(io.output).includes('>_ berry-agent'));
+    expect(stripAnsi(io.output)).toContain('  权限：无沙箱'); // 两列缩进 + 标签 + 值词（短词表单源）
     io.send('\x04');
     expect(await entry).toBe(0);
   });

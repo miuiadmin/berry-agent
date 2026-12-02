@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ansiColor, CellGrid, colorRgb, sanitizeDisplayText, stringWidth } from '../../engine/index.js';
+import { ansiColor, CellGrid, colorRgb, sanitizeDisplayText, stringWidth, type CellStyle } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type { AgentMessage, AssistantMessage, NotifyLevel } from '../../../contracts/index.js';
@@ -18,6 +18,7 @@ import { DIM_STYLE } from '../markdown/layout.js';
 import type { ToolCardGroupData } from '../blocks/tool-card.js';
 import { renderThinkingStyledLines } from '../blocks/thinking.js';
 import {
+  centerTruncatePath,
   dialogueBlockCount,
   forkEditAnchorsOf,
   HISTORY_PAGE_MESSAGES,
@@ -31,7 +32,7 @@ import {
   TRANSCRIPT_BLOCK_CAP,
   type TranscriptBlock,
 } from './transcript.js';
-import { buildSgr, docRowToStyledLine, gridRowToStyled, styledLineToAnsi } from './ansi-rows.js';
+import { buildSgr, docRowToStyledLine, gridRowToStyled, styledLineToAnsi, type StyledLine } from './ansi-rows.js';
 
 /** 直构槽块（测试速构——思考面缺席位 = 零思考槽形，批 10i 字段族全数到场） */
 const slotOf = (epoch: number, text: string, doc: StreamingMarkdown | null): TranscriptBlock => ({
@@ -2217,95 +2218,167 @@ describe('块间空行制度（Codex 样式复刻批 R-1——07 §4.1 直播路
   });
 });
 
-describe('会话头卡（Codex 样式复刻批 R-7——07 §4.1 2026-10-10 durable 首块）', () => {
-  /** 头卡块速构（三值全在场基形；覆写键零散传） */
-  const headerBlock = (over: { version?: string; model?: string; directory?: string } = {}): TranscriptBlock => ({
+describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；承 2026-10-10 R-7 durable 首块）', () => {
+  /** 框字符全集（规范「帧断言头卡无框」——去框后头卡任何一行不得含框线/框符） */
+  const FRAME_CHARS = ['╭', '╮', '╰', '╯', '│', '─'] as const;
+  /** `>_ ` 段样式（主题 accent 键——codex `>_ `.fg(accent) 对位） */
+  const ACCENT_STYLE: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
+  /** 权限提示值样式（danger 档——error 语义键借键〔status-line danger 档同律〕+ bold） */
+  const PERMISSION_VALUE_STYLE: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error, bold: true });
+  /** 头卡块速构（三值全在场基形；覆写键零散传；permissionWord 缺席 = 无权限行） */
+  const headerBlock = (
+    over: { version?: string; model?: string; directory?: string; permissionWord?: string } = {},
+  ): TranscriptBlock => ({
     kind: 'session-header',
     version: over.version ?? '0.1.1',
     model: over.model ?? 'zhipu/glm-4.7',
     directory: over.directory ?? '/Users/w/demo',
+    theme: DEFAULT_THEME,
+    ...(over.permissionWord !== undefined ? { permissionWord: over.permissionWord } : {}),
   });
+  /** 行集 → 词面数组（整组逐行断言用） */
+  const plains = (lines: readonly StyledLine[]): string[] => lines.map((line) => line.plain);
 
-  it('渲染形 80 列：inner 帽 56 咬合 + 圆角框线 dim + 首行三段游程（>_ dim/名 bold/版本 dim）', () => {
-    const styled = renderBlockStyledLines(headerBlock(), 80, false); // 首块豁免位——top:0 无垫
-    expect(styled).toHaveLength(5); // 顶框 + 首行 + model + directory + 底框
-    const bar = '─'.repeat(56);
-    // 顶/底框：整行单 dim 游程
-    expect(styled[0]).toEqual({ plain: `╭${bar}╮`, runs: [{ start: 0, end: 58, style: DIM_STYLE }] });
-    expect(styled[4]).toEqual({ plain: `╰${bar}╯`, runs: [{ start: 0, end: 58, style: DIM_STYLE }] });
-    // 首行：│ + >_ berry-agent (v0.1.1)（宽 23：3+11+9）+ 垫 33 + │；三段内容游程
-    // nameStart = 1+3 = 4、名段 [4,15)、版本段 [15,24)
-    expect(styled[1]!.plain).toBe(`│>_ berry-agent (v0.1.1)${' '.repeat(33)}│`);
+  it('平面形 80 列：1 空行 + 两列缩进 `>_ berry-agent (v…)`（>_ accent/名 bold/版本 dim）+ model 行（标签 dim）+ 五列缩进目录行（dim 裸路径）；全行无框字符（修前红：圆角框五行形）', () => {
+    const styled = renderBlockStyledLines(headerBlock({ directory: '~/w/demo' }), 80, false); // 首块豁免位——top:0 无垫
+    expect(plains(styled)).toEqual(['', '  >_ berry-agent (v0.1.1)', '  model: zhipu/glm-4.7', '     ~/w/demo']);
+    // 首行三段游程：缩进 [0,2) 裸文本、`>_ ` [2,5) accent、名 [5,16) bold、版本 [16,25) dim
     expect(styled[1]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 1, end: 4, style: DIM_STYLE },
-      { start: 4, end: 15, style: { bold: true } },
-      { start: 15, end: 24, style: DIM_STYLE },
-      { start: 57, end: 58, style: DIM_STYLE },
+      { start: 2, end: 5, style: ACCENT_STYLE },
+      { start: 5, end: 16, style: { bold: true } },
+      { start: 16, end: 25, style: DIM_STYLE },
     ]);
-    // model/directory 行：内容零游程（默认前景）+ 左右框符 dim
-    expect(styled[2]!.plain.startsWith('│model: zhipu/glm-4.7')).toBe(true);
-    expect(styled[2]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 57, end: 58, style: DIM_STYLE },
-    ]);
-    expect(styled[3]!.plain.startsWith('│directory: /Users/w/demo')).toBe(true);
+    // model 行：标签段 dim（[2,9) = 'model: '）、值段裸文本（默认前景）
+    expect(styled[2]!.runs).toEqual([{ start: 2, end: 9, style: DIM_STYLE }]);
+    // 目录行：五列缩进裸文本 + 路径段 dim（[5,13)——无 'directory: ' 标签）
+    expect(styled[3]!.runs).toEqual([{ start: 5, end: 13, style: DIM_STYLE }]);
+    for (const line of styled) for (const ch of FRAME_CHARS) expect(line.plain).not.toContain(ch);
   });
 
-  it('窄终端随收：40 列 inner=36（columns−4）；CJK 宽算术——stringWidth(plain) 恒 inner+2（垫空显示宽账）', () => {
-    const styled = renderBlockStyledLines(headerBlock({ directory: '/w/中文目录' }), 40, false);
-    expect(styled).toHaveLength(5);
-    const top = styled[0]!;
-    expect(top.plain).toBe(`╭${'─'.repeat(36)}╮`); // inner 36 = min(40−4, 56)
-    // directory 行：内容宽 = 'directory: /w/中文目录'（12 + 8 = 20 显示宽），
-    // 垫空 16 → │ 落码位 37（码位 length = 38 ≠ 显示宽 38——CJK 垫空按显示宽算术）
-    const dirLine = styled[3]!;
-    expect(stringWidth(dirLine.plain)).toBe(38); // inner + 2
-    expect(dirLine.plain.endsWith('│')).toBe(true);
-    expect(dirLine.plain.startsWith('│directory: /w/中文目录')).toBe(true);
-    // 右框符游程端点是码位账：[plain.length−1, plain.length)
-    expect(dirLine.runs[dirLine.runs.length - 1]).toEqual({
-      start: dirLine.plain.length - 1,
-      end: dirLine.plain.length,
-      style: DIM_STYLE,
-    });
+  it('窄宽金样同形（session_header_clamps_to_narrow_width 对位）：44 列四行 + 权限行皆 ≤ 44、目录裸路径不截；danger 档权限行 = 标签 dim + 值 error bold', () => {
+    const styled = renderBlockStyledLines(
+      headerBlock({ version: 'test', model: 'gpt-5.6-sol', directory: 'project', permissionWord: '无沙箱' }),
+      44,
+      false,
+    );
+    expect(plains(styled)).toEqual([
+      '',
+      '  >_ berry-agent (vtest)',
+      '  model: gpt-5.6-sol',
+      '     project',
+      '  权限：无沙箱',
+    ]);
+    for (const line of styled) expect(stringWidth(line.plain)).toBeLessThanOrEqual(44);
+    // 权限行：缩进裸文本 + 标签 [2,5) dim（'权限：' 三码元〔端点是 UTF-16 下标〕、显示宽六列）+ 值 [5,8) error bold
+    expect(styled[4]!.runs).toEqual([
+      { start: 2, end: 5, style: DIM_STYLE },
+      { start: 5, end: 8, style: PERMISSION_VALUE_STYLE },
+    ]);
   });
 
-  it('超长 directory ellipsize 收口 + 空值诚实缺席（空版本裸名/空 model 行不显）', () => {
-    // 80 列 inner 56：超长目录截断（'directory: ' 11 + 目录 100 → ellipsize 至 56）
-    const long = renderBlockStyledLines(headerBlock({ directory: '/'.repeat(100) }), 80, false);
-    const dirLine = long[3]!;
-    expect(dirLine.plain).toBe(`│directory: ${'/'.repeat(44)}…│`); // 11 + 44 + 1 = 56
-    // 空串三缺席位：空版本（裸名无缀）+ 空 model（行不显）+ 空 directory（行不显）
+  it('权限提示行缺席律：permissionWord 缺席 / 空串皆无该行（非 danger 档建卡）', () => {
+    expect(renderBlockStyledLines(headerBlock(), 80, false)).toHaveLength(4);
+    expect(renderBlockStyledLines(headerBlock({ permissionWord: '' }), 80, false)).toHaveLength(4);
+  });
+
+  it('目录行超宽：段感知中段截断（codex center_truncate_path 同律；预算 = 列宽 − 5）——首段/…/尾两段、整行恰 ≤ 列宽', () => {
+    // 28 列路径在 29 列终端：预算 24 → '~/hello/the/…/very/fast'（23 列；codex 单测样例同值）
+    const styled = renderBlockStyledLines(headerBlock({ directory: '~/hello/the/fox/is/very/fast' }), 29, false);
+    expect(styled[3]!.plain).toBe('     ~/hello/the/…/very/fast');
+    expect(stringWidth(styled[3]!.plain)).toBe(28);
+    // 同路径 33 列恰容（预算 28）：不截
+    const fit = renderBlockStyledLines(headerBlock({ directory: '~/hello/the/fox/is/very/fast' }), 33, false);
+    expect(fit[3]!.plain).toBe('     ~/hello/the/fox/is/very/fast');
+    // 截断后路径段仍整段 dim（游程随词面长度）
+    expect(styled[3]!.runs).toEqual([{ start: 5, end: 28, style: DIM_STYLE }]);
+  });
+
+  it('目录行超宽：无分隔符长串前置 … 保尾（金样 session_header_halfwidth_directory 的截断形——codex front_truncate 兜底）', () => {
+    // 36 字符无分隔符串在 20 列终端：预算 15 → '…' + 尾 14 字符
+    const styled = renderBlockStyledLines(
+      headerBlock({ directory: 'abcdefghijklmnopqrstuvwxyz0123456789' }),
+      20,
+      false,
+    );
+    expect(styled[3]!.plain).toBe('     …wxyz0123456789');
+    expect(stringWidth(styled[3]!.plain)).toBe(20);
+  });
+
+  it('金样 halfwidth 入参备案：42 列下 berry 宽度账（半浊点字素 1 列）不触发截断——codex display_width 半浊点各记 +1（50 列）才截；宽度账差异归引擎泳道', () => {
+    const half = 'ｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟ-project';
+    expect(stringWidth(half)).toBe(22); // 7 对（各 1+1）+ '-project' 8
+    const styled = renderBlockStyledLines(headerBlock({ directory: half }), 42, false);
+    expect(styled[3]!.plain).toBe(`     ${half}`);
+  });
+
+  it('CJK 目录宽算术：五列缩进 + 路径显示宽账；超宽兜底前置 … 按字素收尾不撕宽字', () => {
+    const wide = renderBlockStyledLines(headerBlock({ directory: '~/w/中文目录' }), 40, false);
+    expect(wide[3]!.plain).toBe('     ~/w/中文目录');
+    expect(stringWidth(wide[3]!.plain)).toBe(17); // 5 + 4 + 8
+    // 16 列终端：预算 11 < 12，段形全不容 → 前置 … 保尾（尾 10 列 = 'w/中文目录'）
+    const narrow = renderBlockStyledLines(headerBlock({ directory: '~/w/中文目录' }), 16, false);
+    expect(narrow[3]!.plain).toBe('     …w/中文目录');
+    expect(stringWidth(narrow[3]!.plain)).toBe(16);
+  });
+
+  it('极窄终端：列宽 < 5 目录预算 0——五列缩进行经出口帽尾截 `…`（codex truncate_line_with_ellipsis_if_overflow 同律）；首行/model 行同帽、省略号随截断点着色', () => {
+    const styled = renderBlockStyledLines(headerBlock(), 4, false);
+    expect(plains(styled)).toEqual(['', '  >…', '  m…', '   …']);
+    for (const line of styled) expect(stringWidth(line.plain)).toBeLessThanOrEqual(4);
+    // capStyledLine 律：省略号随截断点既有着色——首行 … 落 accent 段延伸、model 行 … 落 dim 段延伸
+    expect(styled[1]!.runs).toEqual([{ start: 2, end: 4, style: ACCENT_STYLE }]);
+    expect(styled[2]!.runs).toEqual([{ start: 2, end: 4, style: DIM_STYLE }]);
+  });
+
+  it('空值诚实缺席：空版本裸名（无缀）/ 空 model 行不显 / 空 directory 行不显', () => {
     const sparse = renderBlockStyledLines(headerBlock({ version: '', model: '', directory: '' }), 80, false);
-    expect(sparse).toHaveLength(3); // 顶框 + 首行 + 底框
-    expect(sparse[1]!.plain).toBe(`│>_ berry-agent${' '.repeat(42)}│`); // 头宽 14 + 垫 42 = 56
+    expect(plains(sparse)).toEqual(['', '  >_ berry-agent']);
     expect(sparse[1]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 1, end: 4, style: DIM_STYLE },
-      { start: 4, end: 15, style: { bold: true } },
-      { start: 57, end: 58, style: DIM_STYLE },
+      { start: 2, end: 5, style: ACCENT_STYLE },
+      { start: 5, end: 16, style: { bold: true } },
     ]);
   });
 
-  it('极窄终端（inner ≤ 0）零行诚实缺席', () => {
-    expect(renderBlockStyledLines(headerBlock(), 4, false)).toEqual([]); // columns−4 = 0
+  it('centerTruncatePath 直测：codex text_formatting 四单测样例同值 + 零宽/单列守卫', () => {
+    expect(centerTruncatePath('/Users/codex/Public', 40)).toBe('/Users/codex/Public'); // 不超宽原样
+    expect(centerTruncatePath('~/hello/the/fox/is/very/fast', 24)).toBe('~/hello/the/…/very/fast');
+    expect(centerTruncatePath('C:/Users/codex/Projects/super/long/windows/path/file.txt', 36)).toBe(
+      'C:/Users/codex/…/path/file.txt',
+    );
+    expect(centerTruncatePath('~/supercalifragilisticexpialidocious', 18)).toBe('~/…cexpialidocious'); // 单长段前置 … 截尾
+    expect(centerTruncatePath('abc', 0)).toBe(''); // 预算 0 → 空串（codex max_width == 0 律）
+    expect(centerTruncatePath('abcdef', 1)).toBe('…'); // 预算 1 → 裸省略号
+    expect(centerTruncatePath('/', 5)).toBe('/'); // 纯根不截
   });
 
-  it('构造注入：header 在场即 durable 首块；缺席 = 无头卡旧形（viewer 复用/测试基线零扰动）', () => {
-    const withHeader = new LiveTranscript({ header: { version: '1.0.0', model: 'm-1', directory: '/w' } });
+  it('构造注入：header 在场即 durable 首块（块携构造期主题 + 权限词——建卡时定格）；缺席 = 无头卡旧形（viewer 复用/测试基线零扰动）', () => {
+    const withHeader = new LiveTranscript({
+      header: { version: '1.0.0', model: 'm-1', directory: '~/w', permissionWord: '无沙箱' },
+    });
     expect(withHeader.snapshot).toHaveLength(1);
-    expect(withHeader.snapshot[0]!.kind).toBe('session-header');
+    // 块 = 装配快照四值 + 主题引用（accent/error 语义键渲染位取用——与 user/notice 块同携主题律）
+    expect(withHeader.snapshot[0]).toEqual({
+      kind: 'session-header',
+      version: '1.0.0',
+      model: 'm-1',
+      directory: '~/w',
+      permissionWord: '无沙箱',
+      theme: DEFAULT_THEME,
+    });
     expect(dialogueBlockCount(withHeader.snapshot)).toBe(0); // 头卡不计对话块
     expect(withHeader.blockCount).toBe(1); // 块位账计入（帽观测面不排除）
     expect(new LiveTranscript().snapshot).toHaveLength(0); // 缺席旧形
   });
 
-  it('loadProjection 前插同源：投影重建头卡仍首位 + 帽裁同队让位（头卡无特权位）', () => {
-    const t = new LiveTranscript({ header: { version: '1.0.0', model: 'm-1', directory: '/w' }, blockCap: 3 });
+  it('loadProjection 前插同源：投影重建头卡仍首位（权限词随装配快照同值——切档不回改的结构位）+ 帽裁同队让位（头卡无特权位）', () => {
+    const t = new LiveTranscript({
+      header: { version: '1.0.0', model: 'm-1', directory: '~/w', permissionWord: '无沙箱' },
+      blockCap: 3,
+    });
     t.loadProjection([userMsg('你好'), assistantMsg('在的')]);
     expect(t.blockCount).toBe(3); // 头卡 + user + assistant = 3 ≤ 帽 3
     expect(t.snapshot[0]!.kind).toBe('session-header'); // 前插首位——repaint 不换头
+    expect(t.snapshot[0]).toMatchObject({ permissionWord: '无沙箱', directory: '~/w' }); // 重铸同值
     expect(dialogueBlockCount(t.snapshot)).toBe(2);
     // 超帽裁前缀：头卡与旧对话块同队让位（slice 卸前缀——头卡块 0 先出列）
     t.loadProjection([userMsg('a'), assistantMsg('b'), userMsg('c')]);

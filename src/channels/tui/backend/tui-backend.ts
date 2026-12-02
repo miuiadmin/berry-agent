@@ -611,16 +611,19 @@ export interface TuiBackendOptions {
    */
   readonly landedTransientCap?: number;
   /**
-   * 会话头卡数据（07 §4.3 R-7——07 §4.1 2026-10-10 Codex 样式复刻批）：
-   * 注入在场 = transcript 构造即带 durable 头卡块（值一次定格——version/
-   * model/directory 会话装配快照；空串 = 对应行诚实缺席）。注入缺席 =
-   * 无头卡旧形（footer 门控同律：既有测试基线零扰动，生产 tui-entry
-   * 恒传）。
+   * 会话头卡数据（07 §4.3 R-7 / R29/spec-1——07 §4.1 2026-10-10 durable 首块 →
+   * 2026-12-02 去框平面形）：注入在场 = transcript 构造即带 durable 头卡块
+   * （值一次定格——version/model/directory 会话装配快照；空串 = 对应行诚实
+   * 缺席；directory 为呈现形〔$HOME 下 ~ 相对化归装配位〕；permissionWord =
+   * danger 档权限提示值词——建卡时档位定格、切档不回改，缺席 = 无权限行）。
+   * 注入缺席 = 无头卡旧形（footer 门控同律：既有测试基线零扰动，生产
+   * tui-entry 恒传）。
    */
   readonly sessionHeader?: {
     readonly version: string;
     readonly model: string;
     readonly directory: string;
+    readonly permissionWord?: string;
   };
 }
 

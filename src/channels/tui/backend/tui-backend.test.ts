@@ -5122,29 +5122,41 @@ describe('主屏空态引导（07 §4.1 空转写态注 2026-10-05——零块�
   });
 });
 
-/* 头卡几何注：18 行屏转录区 12 行——头卡 5（框 4 + 首行 1……实为顶框+首行+
- * model+directory+底框 5 行）+ 引导 5 + 余量；共存/退场/抑制三面在足容几何
- * 下锁语义（渲染形细节归 transcript.test 头卡 describe） */
-describe('会话头卡（Codex 样式复刻批 R-7——07 §4.1 2026-10-10 durable 首块）', () => {
+/* 头卡几何注：18 行屏转录区 12 行——头卡 4（前导空行 + 首行 + model + directory；
+ * danger 档 +1 权限行）+ 引导 5 + 余量；共存/退场/抑制三面在足容几何下锁语义
+ * （渲染形细节归 transcript.test 头卡 describe） */
+describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；承 2026-10-10 R-7 durable 首块）', () => {
   const HEADER = { version: '0.1.1', model: 'zhipu/glm-4.7', directory: '/Users/w/demo' };
   const HEADER_ROWS = 18;
 
-  it('注入即首帧头卡（╭ 圆角框 + >_ 首行 + model/directory 行）；注入缺席旧形零头卡', () => {
+  it('注入即首帧头卡（平面形：>_ 首行 + model 行 + 五列缩进目录行，无框字符——修前红：圆角框在场）；注入缺席旧形零头卡', () => {
     const io = new MemoryTerminalIO(COLS, HEADER_ROWS);
     const backend = new TuiBackend(io, { sessionId: SESSION, sessionHeader: HEADER });
     backend.start();
-    expect(io.bytes).toContain('╭'); // 圆角框线（「框语言退役」的显式例外——单块自定界）
-    // 首行三段各属 SGR 游程（>_ dim/名 bold/版本 dim）——跨段纯文本被转义码
-    // 切割，锚取段内连续子串（段形细节归 transcript.test styled 层锁）
-    expect(io.bytes).toContain('>_ ');
-    expect(io.bytes).toContain('berry-agent');
-    expect(io.bytes).toContain('(v0.1.1)');
-    expect(io.bytes).toContain('model: zhipu/glm-4.7');
-    expect(io.bytes).toContain('directory: /Users/w/demo');
+    // 首行三段各属 SGR 游程（>_ accent/名 bold/版本 dim）、model 行标签 dim + 值裸
+    // ——跨段纯文本被转义码切割，剥除后整行连续（段形细节归 transcript.test styled 层锁）
+    const screen = stripAnsi(io.bytes);
+    expect(screen).toContain('  >_ berry-agent (v0.1.1)');
+    expect(screen).toContain('  model: zhipu/glm-4.7');
+    expect(screen).toContain('     /Users/w/demo'); // 目录行：五列缩进裸路径（无 'directory: ' 标签）
+    expect(screen).not.toContain('directory: ');
+    // 帧断言头卡无框（规范 R29/spec-1）：圆角框符全屏零出现（修前红位）
+    for (const ch of ['╭', '╮', '╰', '╯', '│']) expect(screen).not.toContain(ch);
     // 缺席旧形（确定性测试基线零扰动——footer 门控同律）
     const bare = new MemoryTerminalIO(COLS, HEADER_ROWS);
     new TuiBackend(bare, { sessionId: SESSION }).start();
     expect(bare.bytes).not.toContain('>_ '); // 引导 logo 字形行不含 >_ 前缀——判据纯头卡
+  });
+
+  it('danger 档权限提示行：permissionWord 在场即多一行（标签 dim + 值 error bold 的 SGR 面）；缺席零行', () => {
+    const io = new MemoryTerminalIO(COLS, HEADER_ROWS);
+    new TuiBackend(io, { sessionId: SESSION, sessionHeader: { ...HEADER, permissionWord: '无沙箱' } }).start();
+    expect(stripAnsi(io.bytes)).toContain('  权限：无沙箱');
+    // 值段 SGR：bold（参数 1）与 error 前景同序列发出（buildSgr 律——bold 先于 fg）
+    expect(io.bytes).toMatch(/\x1b\[1;[0-9;]+m无沙箱/);
+    const bare = new MemoryTerminalIO(COLS, HEADER_ROWS);
+    new TuiBackend(bare, { sessionId: SESSION, sessionHeader: HEADER }).start();
+    expect(stripAnsi(bare.bytes)).not.toContain('权限：');
   });
 
   it('头卡与空态引导并存 + 首对话块到达退场（修前红：零块判据旧形 snapshot.length===0 头卡在场恒 false——引导饿死永不显示）', () => {
