@@ -580,7 +580,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集重画
   });
 
-  it('【件 I 修前红】resize 尾随防抖：拖拽连发窗内零写出、75ms 后恰一次清屏重画（末次几何）', () => {
+  it('【件 I 修前红→R19 之一 翻档】resize 尾随防抖只辖 scrollback 权威重建：拖拽连发窗内零清屏（固定区即帧）、75ms 后恰一次清屏重画（末次几何）', () => {
     const clock = new ManualClock();
     const { io, backend } = makeBackend({ schedule: clock.schedule, cancelSchedule: clock.cancel });
     emit(backend, { type: 'message_end', message: { role: 'user', content: '内容', timestamp: 1 } });
@@ -589,12 +589,93 @@ describe('TuiBackend notify / repaint / resize', () => {
     io.emitResize();
     io.columns = 20;
     io.emitResize();
-    // 修前红：零防抖同步直呼——首事件即全量重画（bytes 非空）
-    expect(io.bytes).toBe('');
+    // R19 之一翻档（07 篇 L219 批注——「窗内零写出」自此不再适用）：防抖窗内固定区
+    // 按事件几何即帧（下条锁）；本锁保留的是防抖辖面——窗内**零清屏**（权威重建零写出）
+    expect(io.bytes).not.toContain('\x1b[2J\x1b[H');
+    expect(io.bytes).toContain('›'); // 固定区（编辑器 composer）即帧在场——非空白帧
     clock.advance(75);
     const clears = io.bytes.split('\x1b[2J\x1b[H').length - 1;
     expect(clears).toBe(1); // 拖拽窗内两事件只认末次——恰一次清屏重画（修前红：两次）
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集按末次几何重画
+  });
+
+  /* ---- R19 之一（TUI 对标 Codex 批 Wave 1b）：resize 即刻重画固定区——防抖只辖 scrollback 权威重建（07 篇 L219 批注；对标来源 tui/src/app.rs TuiEvent::Resize 即帧 + tui/src/tui/screen_size.rs:21-30） ---- */
+
+  it('【R19 之一 修前红】resize 即刻重画固定区：事件帧（钟未推进）含新几何滚动区 + 固定区行落新位、无清屏（无空白帧）；75ms 后恰一次权威重建', () => {
+    const clock = new ManualClock();
+    const { io, backend } = makeBackend({ schedule: clock.schedule, cancelSchedule: clock.cancel });
+    emit(backend, { type: 'message_end', message: { role: 'user', content: '内容', timestamp: 1 } });
+    io.bytes = '';
+    io.columns = 40;
+    io.rows = 14;
+    io.emitResize(); // 事件到达——即刻路（修前：75ms 内零写出，bytes 恒空）
+    // 即帧三件：新几何 DECSTBM（14 - 固定区 6 - 间隔 1 = 7）+ 光标归新屏底 + 固定区按新宽落位
+    expect(io.bytes).toContain('\x1b[1;7r');
+    expect(io.bytes).toContain('\x1b[14;1H');
+    expect(io.bytes).toContain('\x1b[1m› \x1b[0m'); // 固定区编辑器行（renderFixed 字形——bold 提示符）
+    expect(io.bytes).toContain('\x1b[9;1H'); // 固定区落新位：6 行占 0 基行 8..13——首行 1 基 9 定位在场
+    expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 无清屏——首帧非空白帧
+    expect(io.bytes).not.toContain('内容'); // 行集重写不在此帧（归防抖后权威重建）
+    clock.advance(75);
+    const clears = io.bytes.split('\x1b[2J\x1b[H').length - 1;
+    expect(clears).toBe(1); // 权威重建恰一次
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n'); // 行集按新几何重画
+  });
+
+  it('【R19 之一 修前红】流式宽度即时重算：resize 后 75ms 窗内流式帧按新宽折行（修前 screen.columns 停旧宽至防抖到点）', () => {
+    const rig = makeInteractive();
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const text = 'x'.repeat(60); // 80 宽单行；40 宽须折行
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(text) });
+    rig.pump(); // 旧宽帧落屏
+    rig.io.bytes = '';
+    rig.io.columns = 40;
+    rig.io.emitResize(); // 即刻路收敛 screen.columns
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(`${text}\ny`) });
+    rig.clock.advance(1); // < 75ms：合并帧落屏，防抖未到点
+    expect(rig.io.bytes).not.toContain('\x1b[2J\x1b[H'); // 权威重建未发生（仍在防抖窗）
+    // 槽行恒以 CR 起笔 + LF 推进；固定区行走 cup + EL（无换行）——按 \n 分段后取
+    // 末个 \r 之后的内容才是纯槽行（否则固定区文案粘在段首混入量宽）
+    const lines = stripAnsi(rig.io.bytes)
+      .split('\n')
+      .map((segment) => segment.slice(segment.lastIndexOf('\r') + 1))
+      .filter((line) => line.includes('x'));
+    expect(lines.length).toBeGreaterThan(0); // 前置自证：流式帧确在新宽窗内落屏
+    for (const line of lines) {
+      expect(stringWidth(line.trimEnd())).toBeLessThanOrEqual(40); // 新宽折行（修前：60 宽单行）
+    }
+  });
+
+  it('拖拽连发：每事件即帧一次几何收敛（输入框随拖随新）、权威重建只在末次事件后一次', () => {
+    const clock = new ManualClock();
+    const { io, backend } = makeBackend({ schedule: clock.schedule, cancelSchedule: clock.cancel });
+    emit(backend, { type: 'message_end', message: { role: 'user', content: '内容', timestamp: 1 } });
+    io.bytes = '';
+    for (const cols of [70, 60, 50]) {
+      io.columns = cols;
+      io.emitResize();
+    }
+    // 三事件三即帧：DECSTBM 随 retake 重设三次（行数未变仍重设——几何收敛幂等写出）
+    expect(io.bytes.split('\x1b[1;3r').length - 1).toBe(3);
+    expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 窗内零权威重建
+    clock.advance(75);
+    expect(io.bytes.split('\x1b[2J\x1b[H').length - 1).toBe(1); // 末次后恰一次
+  });
+
+  it('即刻路挂起闸（回归锁——非修前红）：挂起期（副屏在场）resize 事件零写出——几何真值由复起全帧重画重取吸收', () => {
+    const clock = new ManualClock();
+    const { io, backend } = makeBackend({ schedule: clock.schedule, cancelSchedule: clock.cancel });
+    emit(backend, { type: 'message_end', message: { role: 'user', content: '内容', timestamp: 1 } });
+    backend.suspendMain();
+    io.reset();
+    io.columns = 40;
+    io.emitResize(); // 即刻路须被挂起闸吞（即刻路若漏闸即写出污染在场副屏）
+    clock.advance(75); // 防抖到点——handleResize 挂起闸同吞
+    expect(io.bytes).toBe('');
+    io.reset();
+    backend.resumeMain();
+    expect(io.bytes).toContain('\x1b[1;3r'); // 复起按停屏期新几何重取（80→40 列、10 行：固定区 6 → DECSTBM 1..3）
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n');
   });
 
   /* ---- 已落屏瞬时行跨权威重建保全（e2e /resume 竞窗根因——三面对称锁） ---- */
@@ -2350,6 +2431,62 @@ describe('TuiBackend 终端外显（件 7）', () => {
     emit(bel.backend, { type: 'agent_end', status: 'aborted' });
     expect(notifyFrames(bel.io)).toEqual([]);
     expect(belFrames(bel.io)).toEqual(['\x07']);
+  });
+
+  /* ---- R13（TUI 对标 Codex 批 Wave 1b）：auto 档 TMUX 在场的二级探针 + 发送时读环境（07 篇 L282 批注；对标来源 terminal-detection/src/lib.rs:292-320 + tui/src/notifications/osc.rs:35,79-84） ---- */
+
+  it('【R13 修前红】auto + TMUX 在场 + KITTY_WINDOW_ID → DCS 包裹 OSC 9（tmux 内 kitty 仍桌面通知——原 TMUX 在场恒降 BEL）', () => {
+    const { io, backend } = makeBackend({
+      desktopNotify: 'auto',
+      notifyEnv: { TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0', KITTY_WINDOW_ID: '1' },
+    });
+    blur(io);
+    emit(backend, { type: 'agent_end', status: 'aborted' });
+    expect(io.frames).toContain('\x1bPtmux;\x1b\x1b]9;本轮已中止\x07\x1b\\'); // 包裹形（载荷 ESC 双写）
+    expect(notifyFrames(io)).toEqual([]); // 裸 OSC 9 帧零（包裹帧不以 ESC ]9 起首）
+    expect(belFrames(io)).toEqual([]); // 不再降级响铃
+  });
+
+  it('auto + TMUX 在场 + TERM_PROGRAM=tmux 无探针 → BEL 诚实降级；空 GHOSTTY_RESOURCES_DIR 不算命中', () => {
+    const { io, backend } = makeBackend({
+      desktopNotify: 'auto',
+      notifyEnv: { TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0', GHOSTTY_RESOURCES_DIR: '' },
+    });
+    blur(io);
+    emit(backend, { type: 'agent_end', status: 'aborted' });
+    expect(notifyFrames(io)).toEqual([]);
+    expect(io.frames).not.toContain('\x1bPtmux;');
+    expect(belFrames(io)).toEqual(['\x07']);
+  });
+
+  it('【R13 修前红】环境运行中变化按发送时值：同 backend 首发无探针 BEL → 注入 KITTY_WINDOW_ID 后再发 DCS 包裹 OSC 9（探测不缓存启动期快照）', () => {
+    const env: { TERM_PROGRAM?: string; TMUX?: string; KITTY_WINDOW_ID?: string } = {
+      TERM_PROGRAM: 'tmux',
+      TMUX: '/tmp/tmux-501/default,1,0',
+    };
+    const { io, backend } = makeBackend({ desktopNotify: 'auto', notifyEnv: env }); // 装配层传引用
+    blur(io);
+    emit(backend, { type: 'agent_end', status: 'aborted' });
+    expect(belFrames(io)).toEqual(['\x07']); // 构造期无探针——首发送送时值 = BEL
+    io.frames.length = 0;
+    env.KITTY_WINDOW_ID = '7'; // 运行中环境变化
+    emit(backend, { type: 'message_end', message: assistantMsg('答') });
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    expect(io.frames).toContain('\x1bPtmux;\x1b\x1b]9;本轮完成：答\x07\x1b\\'); // 发送时探针在场——包裹形
+    expect(belFrames(io)).toEqual([]);
+  });
+
+  it('明示 osc9 的 TMUX 包裹位同按发送时值：首发 TMUX 在场 DCS → 撤 TMUX 后裸形', () => {
+    const env: { TMUX?: string } = { TMUX: '/tmp/tmux-501/default,1,0' };
+    const { io, backend } = makeBackend({ desktopNotify: 'osc9', notifyEnv: env });
+    blur(io);
+    emit(backend, { type: 'agent_end', status: 'aborted' });
+    expect(io.frames).toContain('\x1bPtmux;\x1b\x1b]9;本轮已中止\x07\x1b\\');
+    io.frames.length = 0;
+    env.TMUX = undefined;
+    emit(backend, { type: 'message_end', message: assistantMsg('答') });
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    expect(notifyFrames(io)).toEqual(['\x1b]9;本轮完成：答\x07']);
   });
 
   it('同窗合并律：轮完成(0) 后窗内审批(1) 压过——到点只发最高（250ms 假钟窗）', () => {

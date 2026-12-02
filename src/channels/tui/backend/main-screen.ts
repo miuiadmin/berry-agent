@@ -546,12 +546,36 @@ export class MainScreen {
     this.present(blocks, blocksOffset);
   }
 
-  /** resize 编舞：几何重取 + 滚动区重设 + 全量重画（弃旧换新——宽字符 reflow 必失真） */
+  /** resize 编舞：几何重取 + 滚动区重设 + 全量重画（弃旧换新——宽字符 reflow 必失真）——scrollback 权威重建路（装配层 75ms 防抖后调用） */
   handleResize(blocks: readonly TranscriptBlock[], blocksOffset = 0): void {
     const size = this.io.size();
     this.columns = size.columns;
     this.rows = size.rows;
     this.repaint(blocks, blocksOffset);
+  }
+
+  /**
+   * 几何收敛（R19 之一——resize 即刻重画固定区；TUI 对标 Codex 批 Wave 1b，
+   * 07 §4.1 主屏条 2026-12-02 批注）：重取 io.size() 收敛 columns/rows + 滚动区
+   * 重设（终端 resize 自身会复位 DECSTBM——即刻重设，后续正文写出才滚对区）
+   * + durable 末行钳入新区（setFixed 几何收账守卫同式）+ 固定区差分基准失效
+   * （**必须**——差分只比网格行内容：仅行数变时网格同值，基准不失效即零写出、
+   * 固定区不落新位）。**不重建行集、不清屏**——scrollback 权威重建归 75ms 防抖
+   * 后的 handleResize（对标来源同分工：tui/src/tui/screen_size.rs:21-30 Resize
+   * 事件即取事件尺寸出帧、另排 TRANSCRIPT_REFLOW_DEBOUNCE 后一次后端复查）。
+   * 调用方（装配层 resize 事件路）紧随 renderFixed 按新几何落固定区；流式槽宽
+   * 随 columns 即时收敛（下帧 present 按新宽重算）。几何未变零写出（重复事件
+   * / 复起核对同形）。旧行位残影不在即刻路擦除（终端 resize 对既有内容的处置
+   * 因终端而异——增高自历史回拉与否不定），统一归权威重建 2J+3J 收敛。
+   */
+  retakeGeometry(): void {
+    const size = this.io.size();
+    if (size.columns === this.columns && size.rows === this.rows) return;
+    this.columns = size.columns;
+    this.rows = size.rows;
+    this.applyScrollRegion();
+    this.prevFixed = null;
+    this.durableEndRow = Math.min(this.durableEndRow, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1);
   }
 
   /* ---------------- 内部编舞 ---------------- */

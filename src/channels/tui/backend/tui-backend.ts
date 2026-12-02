@@ -125,7 +125,15 @@ import {
   type TodoSnapshotLineInput,
   type TranscriptBlock,
 } from './transcript.js';
-import { OscDisplay, buildOsc52Copy, buildOsc52CopyDcs, detectNotifyCarrier, sanitizeNotifyText } from './osc.js';
+import {
+  type NotifyEnv,
+  type NotifyRouteResolver,
+  OscDisplay,
+  buildOsc52Copy,
+  buildOsc52CopyDcs,
+  resolveNotifyRoute,
+  sanitizeNotifyText,
+} from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows } from './fixed-budget.js';
 import { StatusLine } from '../status/status-line.js';
 import { TaskStatusLine } from '../status/task-status-line.js';
@@ -546,13 +554,18 @@ export interface TuiBackendOptions {
    * 桌面通知门（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：缺席或
    * 'off' = 通道整体关闭（零通知字节零合并账——缺席注入律，旧测试/旧装配
    * 零扰动）；生产 tui-entry 恒传（对位——BERRY_AGENT_TUI_NOTIFY 解析值）。
-   * 'auto' = 载波探测（detectNotifyCarrier——TERM_PROGRAM 五家 osc9 / TMUX
-   * 在场 bel 诚实降级）；'osc9' / 'bel' 明示直用（明示 osc9 且 TMUX 在场 →
-   * DCS 包裹透传）。
+   * 'auto' = 载波探测（detectNotifyCarrier——TMUX 在场先走二级探针〔R13〕无
+   * 命中才 bel / TERM_PROGRAM 五家 osc9）；'osc9' / 'bel' 明示直用（明示 osc9
+   * 且 TMUX 在场 → DCS 包裹透传）。**探测在发送时读环境**（R13——不缓存启动期
+   * 快照，notifyEnv 引用每次发送现读）。
    */
   readonly desktopNotify?: 'auto' | 'osc9' | 'bel' | 'off';
-  /** 载波探测环境快照（TERM_PROGRAM/TMUX——tui-entry 装配时定值注入，colorEnv 同例） */
-  readonly notifyEnv?: { readonly TERM_PROGRAM?: string; readonly TMUX?: string };
+  /**
+   * 载波探测环境投影（探针册键集单源 = NotifyEnv——colorEnv 同例的注入面）。
+   * 装配层传**环境引用非启动期快照**（tui-entry 直传 env 对象）：解析器形每次
+   * 发送现读（R13）——运行中环境变化按发送时的值。
+   */
+  readonly notifyEnv?: NotifyEnv;
   /**
    * 触发档白名单（挖掘 37 轮 settings-notify-key——settings 第七键装配注入）：
    * 缺席 = 四档全集（缺席注入律，现行为零变化）；空数组 = 合法显式全静默。
@@ -730,9 +743,11 @@ const THEME_CHANGE_DISABLE = '\x1b[?2031l';
 const DEFAULT_FPS_CAP = 60;
 
 /**
- * resize 尾随防抖窗（41 轮件 I——codex 同值 75ms）：SIGWINCH 风暴（拖拽期连
- * 发）窗内只认末次事件——纯尾随重置（窗内新事件重开窗，已到期未执行的也顺
- * 延）。权威重建全量重画成本高，逐事件同步重画即旧宽/新宽双卷交错的成因之一。
+ * resize 尾随防抖窗（41 轮件 I——codex TRANSCRIPT_REFLOW_DEBOUNCE 同值 75ms）：
+ * SIGWINCH 风暴（拖拽期连发）窗内只认末次事件——纯尾随重置（窗内新事件重开
+ * 窗，已到期未执行的也顺延）。R19 之一（TUI 对标 Codex 批 Wave 1b）起**辖面收窄
+ * 为 scrollback 权威重建**（清屏 + 行集重排全量重画——成本高，逐事件同步重画即
+ * 旧宽/新宽双卷交错的成因之一）；固定区按事件几何**即刻**重画不经此窗。
  */
 const RESIZE_DEBOUNCE_MS = 75;
 
@@ -1188,10 +1203,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private unsubInput: (() => void) | null = null;
   private unsubResize: (() => void) | null = null;
   /**
-   * resize 防抖定时器柄（41 轮件 I）：onResize 回调不再同步直呼 handleResize
-   * ——经 scheduleResizeRepaint 尾随防抖（75ms 窗内只认末次）；走 scheduleFn
-   * seam（注入钟 rig 以 clock.advance 自然驱动）。挂起期 timer 到点 →
-   * handleResize 挂起闸早退零写出（几何真值由复起重取吸收——无害悬挂）。
+   * resize 防抖定时器柄（41 轮件 I；R19 之一辖面收窄）：只辖 scrollback 权威
+   * 重建——onResize 回调先即刻重画固定区（redrawFixedOnResize），再经
+   * scheduleResizeRepaint 尾随防抖（75ms 窗内只认末次）排 handleResize；走
+   * scheduleFn seam（注入钟 rig 以 clock.advance 自然驱动）。挂起期 timer 到点
+   * → handleResize 挂起闸早退零写出（几何真值由复起重取吸收——无害悬挂）。
    */
   private resizeDebounceHandle: unknown = null;
   private running = false;
@@ -1450,10 +1466,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private terminalFocused = true;
   /**
-   * 通知定值（构造期由 desktopNotify/notifyEnv 解析）：null = 通道关闭
-   * （enqueueNotice 恒零账、osc.notify 恒零写——缺席注入律）。
+   * 通知路由解析器（构造期由 desktopNotify/notifyEnv 铸闭包；**每次发送现调**
+   * ——R13 发送时读环境不缓存启动期快照）：null = 通道关闭（enqueueNotice 恒零
+   * 账、osc.notify 恒零写——缺席注入律）。
    */
-  private readonly notifyConf: { readonly carrier: 'osc9' | 'bel'; readonly tmux: boolean } | null;
+  private readonly notifyConf: NotifyRouteResolver | null;
   /**
    * 触发档白名单集（构造期由 notifyTriggers 铸）：null = 缺席档 = 四档全集
    * （不滤——缺席注入律）；Set 形按档滤（空集 = 显式全静默）。档位判断单点
@@ -1717,16 +1734,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 件 7：title 基线（version 注入缺席 = 裸名）；外显件复用本件调度注入
     // （schedule 缺席 = 保活缺位——同步测试语义，与渲染合并同构）
     this.titleBaseline = options.version ? `berry-agent ${options.version}` : 'berry-agent'; // 空串同缺席归裸名（无尾随空格脏基线）
-    // 桌面通知定值（挖掘 36 轮 notify-osc9）：门缺席/'off' = 通道关（null）；
-    // auto = 探测（TMUX 在场 bel 诚实降级 / TERM_PROGRAM 五家 osc9）；明示
-    // osc9/bel 直用——明示 osc9 且 TMUX 在场 → DCS 包裹（tmux:true）
+    // 桌面通知路由解析器（挖掘 36 轮 notify-osc9）：门缺席/'off' = 通道关（null）；
+    // auto = 探测（TMUX 在场先走二级探针、无命中才 bel〔R13〕/ TERM_PROGRAM 五家
+    // osc9）；明示 osc9/bel 直用——osc9 且 TMUX 在场 → DCS 包裹。探测**在发送时**
+    // 读 notifyEnv 引用（不缓存启动期快照——R13）：闭包只捕获门与引用，路由每次
+    // 发送现解析；tmux 位随 TMUX 在场性如实投影（明示 osc9 的包裹位同按发送时值）
     const notifyGate = options.desktopNotify ?? 'off';
     if (notifyGate === 'off') {
       this.notifyConf = null;
     } else {
       const notifyEnv = options.notifyEnv ?? {};
-      const carrier = notifyGate === 'auto' ? detectNotifyCarrier(notifyEnv) : notifyGate;
-      this.notifyConf = { carrier, tmux: carrier === 'osc9' && notifyEnv.TMUX !== undefined };
+      this.notifyConf = () => {
+        const route = resolveNotifyRoute(notifyEnv);
+        return notifyGate === 'auto' ? route : { carrier: notifyGate, tmux: route.tmux };
+      };
     }
     // 触发档白名单铸集（挖掘 37 轮）：缺席 = null = 四档全集不滤（旧装配零
     // 扰动）；在场铸 Set（空数组 = 空集 = 显式全静默——合法形非坏值）
@@ -1741,7 +1762,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       cancel: this.cancelFn,
       // 注意拍动效门同源透传（件 C——挖掘 46 轮）：禁用形显形帧静态常驻
       animations: this.animationsEnabled,
-      notify: this.notifyConf ?? undefined, // 通道关 = 定值缺席（osc.notify 恒零写）
+      notify: this.notifyConf ?? undefined, // 通道关 = 定值缺席（osc.notify 恒零写）；在场 = 解析器形（每次发送现解析——R13）
     });
     this.decoder = new InputDecoder({
       now: this.now,
@@ -2014,7 +2035,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.enqueuePresent();
       this.requestRender();
     }
-    this.unsubResize = this.io.onResize(() => this.scheduleResizeRepaint());
+    // resize 订阅（R19 之一——即刻固定区重画 + 防抖权威重建两段汇流单点）
+    this.unsubResize = this.io.onResize(() => this.handleResizeEvent());
     // 动效门（挖掘 35 轮 B2+B4）：禁用形 tick 定时器不摆——忙态零 80ms 自
     // 重排（态变/供数变才触重绘，慢 SSH/前庭静止回退）
     if (this.scheduleFn !== null && this.animationsEnabled) this.armTick();
@@ -2181,8 +2203,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 不走（通道）repaint 的行为锁：通道 repaint 按投影重建行集，投影不含停屏
    * 期直写主屏的瞬时行——全帧重画以行集 + 瞬时缓冲为真相，瞬时行在场即补显
    * （07 件 8「repaint 清树会抹掉停屏期入树的瞬时行」+ 2026-09-07 勘正笔）。
-   * 停屏期 resize 由几何真值重取吸收（挂起期 handleResize 安全 no-op——此刻
-   * 写出会污染在场副屏）。
+   * 停屏期 resize 由几何真值重取吸收（挂起期即刻路 redrawFixedOnResize 与防抖后
+   * handleResize 双闸早退——此刻写出会污染在场副屏）；本路直呼 screen.handleResize
+   * 同步重取几何 + 全量重画，即 R19 之一「复起与外部程序返回后立即复查」的落点
+   * （openExternalEditor / suspendToShell 两交出形复起皆经此）。
    */
   resumeMain(): void {
     if (!this.running || !this.suspendedMain) return; // 幂等 + 非挂起态防御
@@ -3952,11 +3976,43 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * resize 尾随防抖（41 轮件 I）：onResize 回调经 75ms 尾随重置窗汇流——SIGWINCH
-   * 风暴（拖拽期连发）只认末次事件后执行 handleResize（窗内新事件重开窗）。
-   * 走 scheduleFn seam（照 drainInput :1606 先例——注入钟 rig 以
-   * clock.advance(75) 自然驱动，缺省真 setTimeout）；handleResize 非事件路
-   * （resumeMain 直呼）不受辖。
+   * resize 事件路（R19 之一——即刻重画固定区；TUI 对标 Codex 批 Wave 1b，07 §4.1
+   * 主屏条 2026-12-02 批注）：事件到达**即刻**按事件携带几何重取尺寸并重画底部
+   * 固定区（去 75ms 零写出等待——拖拽期输入框随拖随新、无空白帧），再排 75ms
+   * 尾随防抖只辖 scrollback 权威重建。对标来源同分工：tui/src/app.rs
+   * TuiEvent::Resize 即帧 + tui/src/tui/screen_size.rs:21-30（事件尺寸即用、
+   * 另排 TRANSCRIPT_REFLOW_DEBOUNCE 后一次后端复查）。
+   */
+  private handleResizeEvent(): void {
+    this.redrawFixedOnResize();
+    this.scheduleResizeRepaint();
+  }
+
+  /**
+   * 即刻固定区重画（R19 之一）：几何收敛（MainScreen.retakeGeometry——不重建
+   * 行集不清屏、差分基准置空）+ 编辑器高度帽随新几何重算（handleResize 同款
+   * 附件）+ footer 段集重算（resize 收敛锚同款——零 git 读盘）+ 固定区按新几何
+   * 全量落位（renderFixed 直呼——handleResize/resumeMain 同形，不走请求合并队列：
+   * 事件帧即首帧）。流式槽宽随 screen.columns 即时收敛（下帧 present 按新宽
+   * 重算）；行集权威重建（清屏 + 重排 + 瞬时行补吐）归防抖后的 handleResize。
+   * 挂起闸同 handleResize：停屏期零写出（副屏在场——几何真值由复起全帧重画
+   * 重取吸收；resumeMain 直呼 screen.handleResize 属「复起与外部程序返回后
+   * 立即复查」的既有路）。
+   */
+  private redrawFixedOnResize(): void {
+    if (this.suspendedMain) return;
+    this.screen.retakeGeometry();
+    this.editor.setMaxVisibleLines(this.fixedEditorCap ?? editorHeightCap(this.io.size().rows));
+    this.rebuildFooter();
+    this.renderFixed();
+  }
+
+  /**
+   * resize 权威重建尾随防抖（41 轮件 I；R19 之一辖面收窄为 scrollback 重建）：
+   * 经 75ms 尾随重置窗汇流——SIGWINCH 风暴（拖拽期连发）只认末次事件后执行
+   * handleResize 一次（窗内新事件重开窗）。走 scheduleFn seam（照 drainInput
+   * :1606 先例——注入钟 rig 以 clock.advance(75) 自然驱动，缺省真 setTimeout）；
+   * handleResize 非事件路（resumeMain 直呼 screen.handleResize）不受辖。
    */
   private scheduleResizeRepaint(): void {
     const schedule = this.scheduleFn ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
@@ -3967,7 +4023,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }, RESIZE_DEBOUNCE_MS);
   }
 
-  /** resize 编舞：几何重取 + 主屏全量重画 + 固定区按新几何重建（权威重建不走队列） */
+  /**
+   * resize 权威重建（scrollback 侧——防抖后一次源重建，R19 之一）：几何重取 +
+   * 主屏全量重画 + 固定区按新几何重建（不走队列）。固定区的即时呈现已由
+   * redrawFixedOnResize 在事件帧落位，本路是末次事件后 75ms 的收敛重画（清屏
+   * 连 scrollback——旧宽残卷交错消除）。
+   */
   handleResize(): void {
     if (this.suspendedMain) return; // 挂起闸：停屏期零写出（此刻写出污染在场副屏）——几何真值由复起全帧重画重取吸收
     // 编辑器高度帽随几何重算（批 10k 遗漏修——此前构造期一算永不随动：缩窗后

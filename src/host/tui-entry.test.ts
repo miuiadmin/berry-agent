@@ -1260,6 +1260,22 @@ describe('runTuiEntry 装配序', () => {
     expect(await t3.entry).toBe(0);
   });
 
+  // ── R13 真装配锁（TUI 对标 Codex 批 Wave 1b——07 篇 L282 批注）：tmux 内二级探针
+  // → DCS 包裹。tui-entry 的 notifyEnv 传 env **引用**（非启动期两键投影快照——
+  // 探针变量 KITTY_WINDOW_ID 等须可达且发送期现读）→ backend 发送期解析 → osc
+  // 包裹路；三级穿线任一拆线（投影漏键 / 构造期定格 / 无二级探针）则本测红 ──
+  it('【R13 修前红】BERRY_AGENT_TUI_NOTIFY 真装配：auto + TMUX 在场 + KITTY_WINDOW_ID → 失焦轮完成通知为 DCS 包裹字节', async () => {
+    const t1 = await rigEntry(rigDir('entry-notify-tmux-data-'), rigDir('entry-notify-tmux-ws-'), {
+      env: { TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0', KITTY_WINDOW_ID: '1' },
+    });
+    t1.io.send('\x1b[O');
+    t1.io.send('hi\r');
+    // 修前红：TMUX 在场恒降 BEL——OSC 9 字节永不落 io（until 超时红）
+    await until(() => t1.io.output.includes('\x1bPtmux;\x1b\x1b]9;本轮完成：ok\x07\x1b\\'));
+    t1.io.send('\x04');
+    expect(await t1.entry).toBe(0);
+  });
+
   // ── 触发档白名单真装配锁（挖掘 37 轮 settings-notify-key——ASM-1 反制：
   // settings.json 第七键 → tui-entry 铸值 → TuiBackendOptions.notifyTriggers →
   // backend 构造铸集四级穿线任一拆线则档位失效、通知照发、本测红。修前红锚：

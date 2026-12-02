@@ -43,6 +43,8 @@
  *    头行（条目/源计数）与条目行（寻址形 name@market）呈现 → q 收屏；
  * 6. resize：resize-window 100→120 后 repaint 完整（composer 输入行重绘在场 +
  *    footer 仍在场 + › 行唯一无残行——V-0 注③ 框退役后无满宽边框可量宽）；
+ *    变高形（R19 之一即刻固定区重画真终端回归锁）：30→36 行后收敛态
+ *    composer/footer 恰一枚（即刻路落新位 + 75ms 权威重建清旧位）；
  * 7. /exit：干净退出（会话消亡 + 壳层落盘退出码 0——send-keys /exit Enter 形）；
  * 8. /thinking 副屏（会话档位切换面批 F1）：头行（◆ 思考档位 · 七档计数）
  *    与尾档条目行呈现 → end+enter 选定 max → footer 行右段回执
@@ -869,6 +871,31 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       });
       // repaint 完整判据②：无残行——composer 输入行恰一枚（旧几何残留会现出
       // 第二枚 › 行）；footer 行恰一枚
+      const lines = captureLines(session.name);
+      expect(lines.filter(isComposerLine).length).toBe(1);
+      expect(lines.filter(isFooterLine).length).toBe(1);
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'resize 变高（R19 之一即刻固定区重画——真终端回归锁）：resize-window 30→36 行后收敛态 composer/footer 恰一枚无残行（即刻路落新位 + 75ms 权威重建清旧位）',
+    async () => {
+      const session = startTuiSession();
+      await waitForStartup(session.name);
+      // 变高：行数 30 → 36——固定区位随新屏底下移。即刻路先把固定区落到新位
+      // （07 篇 L219 批注：resize 事件即刻重画固定区），旧行位残影归 75ms 后
+      // 权威重建（2J + 3J）收敛；等高纯宽变由上例覆盖。tmux 对增高的处置
+      // （自历史回拉与否）不定——即刻路与重建之间窗内可见新旧两枚，收敛判据
+      // 取「恰一枚」
+      const resized = tmux(['resize-window', '-t', session.name, '-x', String(GEOM_W), '-y', String(GEOM_H + 6)]);
+      expect(resized.status, `resize-window 失败：${resized.stderr ?? ''}`).toBe(0);
+      await waitForScreen('变高 resize 收敛（composer/footer 恰一枚）', STEP_TIMEOUT_MS, session.name, (lines) => {
+        return lines.filter(isComposerLine).length === 1 && lines.filter(isFooterLine).length === 1;
+      });
+      // 稳定窗：越过 75ms 权威重建再断言（恰一枚判据可在即刻帧后立即成立——
+      // tmux 回拉形；重建后仍恰一枚才是收敛态）
+      await sleep(300);
       const lines = captureLines(session.name);
       expect(lines.filter(isComposerLine).length).toBe(1);
       expect(lines.filter(isFooterLine).length).toBe(1);

@@ -269,6 +269,61 @@ describe('MainScreen 滚动与重建', () => {
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n');
   });
 
+  /* ---- R19 之一（TUI 对标 Codex 批 Wave 1b）：retakeGeometry——resize 即刻几何收敛，不重建行集 ---- */
+
+  it('【R19 之一 修前红】retakeGeometry：几何收敛（新 DECSTBM + 光标归屏底）但不清屏不重写行集（权威重建归防抖后的 handleResize）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('内容')]);
+    io.columns = 40;
+    io.rows = 14;
+    io.bytes = '';
+    screen.retakeGeometry();
+    expect(screen.geometry).toEqual({ columns: 40, rows: 14 }); // 几何观测面即新值（流式槽宽随此即时收敛）
+    expect(io.bytes).toContain('\x1b[1;11r'); // 14 行 - 固定区 2 - 间隔 1 = DECSTBM 1..11
+    expect(io.bytes).toContain('\x1b[14;1H'); // 光标归新屏底（applyScrollRegion 同形）
+    expect(io.bytes).not.toContain('\x1b[2J'); // 零清屏——无空白帧
+    expect(io.bytes).not.toContain('内容'); // 零行集重写——scrollback 权威重建不在即刻路
+  });
+
+  it('【R19 之一 修前红】retakeGeometry 置空差分基准：仅行数变（网格同值）固定区仍在新位全量写出（不置空即零写出——固定区不落新位）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.setFixed(fixedGrid('固定区行')); // 80×10：固定区占 0 基行 8..9
+    io.rows = 14; // 只增高（宽不变——固定区网格内容逐格同值）
+    io.bytes = '';
+    screen.retakeGeometry();
+    screen.setFixed(fixedGrid('固定区行')); // 装配层 renderFixed 同网格再入位
+    // 修前红：差分只比网格行内容——同值零写出，固定区滞旧行 8..9（新位应为 12..13）
+    expect(io.bytes).toContain('\x1b[13;1H'); // 新基行 0 基 12 = 1 基 13 行首定位在场
+    expect(io.bytes).toContain('固定区行');
+  });
+
+  it('retakeGeometry 几何未变零写出（重复事件 / 复起核对同形）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('内容')]);
+    io.bytes = '';
+    screen.retakeGeometry(); // 几何未变
+    expect(io.bytes).toBe('');
+  });
+
+  it('retakeGeometry 缩行：durable 末行钳入新区——后续 present 起笔相对定位向上（未钳即向下越入固定区）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('一\n二\n三\n四\n五\n六\n七\n八')]); // 写满 0 基行 0..7——durable 末 = 区底 7
+    io.rows = 6; // 内容区 8 行 → 3 行（区底 2）
+    io.bytes = '';
+    screen.retakeGeometry();
+    expect(io.bytes).toContain('\x1b[1;3r');
+    io.bytes = '';
+    screen.present([userBlock('一\n二\n三\n四\n五\n六\n七\n八'), userBlock('追加')]);
+    // 光标在屏底行 5、钳后 durable 末 = 2 → CUU 3；修前未钳 = 7 → CUD 2 向下越入固定区行
+    expect(io.bytes).toContain('\x1b[3A');
+    expect(io.bytes).not.toContain('\x1b[2B');
+    expect(io.bytes).toContain('追加');
+  });
+
   it('appendTransient：瞬时行直写不记 writtenBlocks（后续 present 不重写）', () => {
     const { io, screen } = makeScreen();
     screen.start();

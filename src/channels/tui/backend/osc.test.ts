@@ -14,9 +14,11 @@ import {
   buildOsc52Copy,
   buildOsc52CopyDcs,
   detectNotifyCarrier,
+  type NotifyEnv,
   OscDisplay,
   OSC_ATTENTION_BLINK_MS,
   OSC_PROGRESS_KEEPALIVE_MS,
+  resolveNotifyRoute,
   sanitizeNotifyText,
   sanitizeTitle,
 } from './osc.js';
@@ -217,14 +219,83 @@ describe('detectNotifyCarrier（载波探测纯函数）', () => {
     }
   });
 
-  it('TMUX 在场优先 → bel 诚实降级（外层不可探测——五家猜测不作数）', () => {
-    expect(detectNotifyCarrier({ TERM_PROGRAM: 'ghostty', TMUX: '/tmp/tmux-501/default,123,0' })).toBe('bel');
+  it('TMUX 在场 + TERM_PROGRAM 五家且 ≠ tmux → osc9（R13 翻档：一级探针非 tmux 即采信——原「TMUX 在场恒 bel、外层不可探测」自 2026-12-02 不再适用）', () => {
+    expect(detectNotifyCarrier({ TERM_PROGRAM: 'ghostty', TMUX: '/tmp/tmux-501/default,123,0' })).toBe('osc9');
   });
 
   it('缺席/不支持终端 → bel', () => {
     expect(detectNotifyCarrier({})).toBe('bel');
     expect(detectNotifyCarrier({ TERM_PROGRAM: 'Apple_Terminal' })).toBe('bel');
     expect(detectNotifyCarrier({ TERM_PROGRAM: 'vscode' })).toBe('bel');
+  });
+
+  /* ---- R13（TUI 对标 Codex 批 Wave 1b）：TMUX 在场的二级探针——对标来源 codex-rs/terminal-detection/src/lib.rs:292-320（TERM_PROGRAM 为 tmux 时跳过一级、依次探 Ghostty / WezTerm / iTerm2 / kitty） ---- */
+
+  /** tmux 在场环境（现代 tmux 把 pane 内 TERM_PROGRAM 改写为 tmux——审计 terminal-025 本机 3.7c 实证） */
+  const TMUX_ENV = { TMUX: '/tmp/tmux-501/default,123,0' };
+
+  it('【R13 修前红】TMUX 在场 + TERM_PROGRAM=tmux + 二级探针各变量 → osc9（探针经 tmux 继承进 pane——kitty/wezterm/ghostty/iTerm2 四家透传形）', () => {
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux', KITTY_WINDOW_ID: '1' })).toBe('osc9');
+    expect(
+      detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux', WEZTERM_VERSION: '20240203-110809-5046fc22' }),
+    ).toBe('osc9');
+    expect(
+      detectNotifyCarrier({
+        ...TMUX_ENV,
+        TERM_PROGRAM: 'tmux',
+        GHOSTTY_RESOURCES_DIR: '/Applications/Ghostty.app/Contents/Resources/ghostty',
+      }),
+    ).toBe('osc9');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux', ITERM_SESSION_ID: 'w0t1p0:ABCDEF-1234' })).toBe(
+      'osc9',
+    );
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux', ITERM_PROFILE: 'Default' })).toBe('osc9');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux', ITERM_PROFILE_NAME: 'Default' })).toBe('osc9');
+  });
+
+  it('【R13 修前红】TMUX 在场 + 无探针 → bel（诚实降级保留；TERM_PROGRAM 缺席 / =tmux / 空串 / 纯空白三形同归）', () => {
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'tmux' })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: '' })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: '   ' })).toBe('bel');
+  });
+
+  it('TERM_PROGRAM=tmux 大小写不敏感跳过一级（对标来源 eq_ignore_ascii_case 同参）→ 二级探针仍采信', () => {
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'TMUX', KITTY_WINDOW_ID: '1' })).toBe('osc9');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'Tmux' })).toBe('bel');
+  });
+
+  it('TMUX 在场 + TERM_PROGRAM 为非五家且 ≠ tmux → 一级权威早退 bel（二级探针不越权——对标来源 :292-298 非 tmux 即返的早退律；歧义注见泳道返回）', () => {
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'Apple_Terminal', KITTY_WINDOW_ID: '1' })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: 'vscode', WEZTERM_VERSION: '1' })).toBe('bel');
+  });
+
+  it('探针在场性语义逐项对齐对标来源：GHOSTTY_RESOURCES_DIR 须非空（has_non_empty）、其余三族在场即可（has）', () => {
+    expect(detectNotifyCarrier({ ...TMUX_ENV, GHOSTTY_RESOURCES_DIR: '' })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, GHOSTTY_RESOURCES_DIR: ' ' })).toBe('bel');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, WEZTERM_VERSION: '' })).toBe('osc9');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, KITTY_WINDOW_ID: '' })).toBe('osc9');
+    expect(detectNotifyCarrier({ ...TMUX_ENV, ITERM_SESSION_ID: '' })).toBe('osc9');
+  });
+
+  it('非 tmux 不变：二级探针不外扩到非 tmux 路（R13 辖面只在 TMUX 在场——规范 L282 载波三形前句维持）', () => {
+    const env: NotifyEnv = { KITTY_WINDOW_ID: '1', TERM_PROGRAM: 'Apple_Terminal' };
+    expect(detectNotifyCarrier(env)).toBe('bel');
+    expect(detectNotifyCarrier({ KITTY_WINDOW_ID: '1' })).toBe('bel');
+    expect(detectNotifyCarrier({ TERM_PROGRAM: 'kitty' })).toBe('osc9');
+  });
+});
+
+describe('resolveNotifyRoute（载波 + tmux 包裹位合成——发送期解析器形的数据源）', () => {
+  it('tmux 位随 TMUX 在场性、与载波分账（bel 时 tmux 位仍如实——包裹只在 osc9 载波消费）', () => {
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'kitty' })).toEqual({ carrier: 'osc9', tmux: false });
+    expect(
+      resolveNotifyRoute({ TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0', KITTY_WINDOW_ID: '1' }),
+    ).toEqual({ carrier: 'osc9', tmux: true });
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'tmux', TMUX: '/tmp/tmux-501/default,1,0' })).toEqual({
+      carrier: 'bel',
+      tmux: true,
+    });
   });
 });
 
@@ -362,6 +433,38 @@ describe('OscDisplay.notify（第三写点——定值缺席/载波分档/写失
     const io = new MemoryTerminalIO(80, 24);
     new OscDisplay(io, { baseline: 'x', notify: { carrier: 'osc9', tmux: true } }).notify('done');
     expect(io.frames).toEqual(['\x1bPtmux;\x1b\x1b]9;done\x07\x1b\\']);
+  });
+
+  /* ---- R13（TUI 对标 Codex 批 Wave 1b）：解析器形——发送时读环境，不缓存启动期快照 ---- */
+
+  it('【R13 修前红】解析器形：每次 notify 现调——同实例两次发送间环境翻转按发送时值（无探针 bel → KITTY_WINDOW_ID 在场 osc9+DCS）', () => {
+    const io = new MemoryTerminalIO(80, 24);
+    // 装配层传环境引用（非启动期快照）——运行中变化即生效
+    const env: { TERM_PROGRAM?: string; TMUX?: string; KITTY_WINDOW_ID?: string } = {
+      TERM_PROGRAM: 'tmux',
+      TMUX: '/tmp/tmux-501/default,1,0',
+    };
+    const osc = new OscDisplay(io, { baseline: 'x', notify: () => resolveNotifyRoute(env) });
+    osc.notify('一');
+    expect(io.frames).toEqual(['\x07']); // 发送时无探针——响铃
+    env.KITTY_WINDOW_ID = '7'; // 运行中环境变化（如用户在 tmux 内重开外层）
+    osc.notify('二');
+    expect(io.frames.slice(-1)).toEqual(['\x1bPtmux;\x1b\x1b]9;二\x07\x1b\\']); // 发送时探针命中——OSC 9 + DCS 包裹
+    env.TMUX = undefined; // 离开 tmux（外层真终端名回归 TERM_PROGRAM）
+    env.TERM_PROGRAM = 'kitty';
+    osc.notify('三');
+    expect(io.frames.slice(-1)).toEqual(['\x1b]9;三\x07']); // 发送时无 TMUX——裸形
+  });
+
+  it('解析器形：通道关语义归解析器缺席（notify 缺席恒零写不受解析器形影响）+ 定值形仍一次构造期定格（旧装配零扰动）', () => {
+    const io = new MemoryTerminalIO(80, 24);
+    new OscDisplay(io, { baseline: 'x' }).notify('零');
+    expect(io.frames).toEqual([]);
+    const fixed = new MemoryTerminalIO(80, 24);
+    const osc = new OscDisplay(fixed, { baseline: 'x', notify: { carrier: 'osc9', tmux: false } });
+    osc.notify('定值一');
+    osc.notify('定值二');
+    expect(fixed.frames).toEqual(['\x1b]9;定值一\x07', '\x1b]9;定值二\x07']);
   });
 
   it('io.write 抛错即闩死——后续 notify 零写零上抛（teardown EPIPE 不炸）', () => {

@@ -623,8 +623,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       animationsEnv === '0' ? false : animationsEnv === '1' ? true : (themeLoad?.settings.animations ?? true);
     // —— 桌面通知门铸值（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：
     // env BERRY_AGENT_TUI_NOTIFY = auto|osc9|bel|off（缺省 auto；坏值 warn 点名
-    // 忽略走缺省——animations 律同构）。载波探测材料 = TERM_PROGRAM/TMUX
-    // 两键投影（backend 内 detectNotifyCarrier 消费）。
+    // 忽略走缺省——animations 律同构）。载波探测材料 = env **引用**直传
+    // （backend 内 detectNotifyCarrier 每次发送现读——R13：TMUX 在场先走二级探针
+    // KITTY_WINDOW_ID / WEZTERM_VERSION / GHOSTTY_RESOURCES_DIR / ITERM_*；原
+    // TERM_PROGRAM/TMUX 两键启动期投影快照不再适用——投影既漏探针键又定格）。
     const notifyEnvRaw = env.BERRY_AGENT_TUI_NOTIFY;
     if (
       notifyEnvRaw !== undefined &&
@@ -1970,9 +1972,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 动效门单值（挖掘 35 轮 B2+B4——settings animations 键 + env 覆盖铸值）
       animations: animationsEnabled,
       // 桌面通知门（挖掘 36 轮 notify-osc9）：生产恒传（对位——缺席注入律的
-      // 生产半边）；载波探测 env 快照同装（colorEnv 同例）
+      // 生产半边）；载波探测 env **引用**直传（R13——每次发送现读，非启动期快照；
+      // 探针册键集归 NotifyEnv 类型单源约束）
       desktopNotify,
-      notifyEnv: { TERM_PROGRAM: env.TERM_PROGRAM, TMUX: env.TMUX },
+      notifyEnv: env,
       // 触发档白名单（挖掘 37 轮 settings-notify-key）：缺席不传 = backend 四档
       // 全集不滤（缺席注入律）；在场〔含空数组〕铸集档位过滤
       ...(notifyTriggers !== undefined ? { notifyTriggers } : {}),
