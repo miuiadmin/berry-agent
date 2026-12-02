@@ -10,7 +10,7 @@
  */
 import { describe, expect, it, afterAll } from 'vitest';
 import { execPath } from 'node:process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolContext } from '../../src/contracts/index.js';
@@ -572,12 +572,30 @@ describe('createBashTool .git 拦截面（04 §8 腿一/腿二——成熟度缺
   });
 
   it('邻形不误伤：.gitignore/.github 写照常进沙箱执行', { timeout: 15_000 }, async () => {
-    const result = await dangerTool(createSpawnPipeline()).execute(
-      { command: 'echo x > /tmp/berry-gg-adjacent-test && echo ok' },
-      CTX,
-    );
-    expect(result.isError).toBeUndefined();
-    expect(textOf(result)).toContain('ok');
+    // 2026-12-02 勘正两处：①命令原写死 /tmp/berry-gg-adjacent-test——每跑一次留一个
+    // 文件、并行跑互相踩；②原命令根本不含 .gitignore/.github，标题所称的「邻形」
+    // 没被走到（真空测试）。改为在一次性工作区里真写两处邻形路径，断言工具全链
+    // （重定向扫描不误拒 + 真 spawn 落盘）放行，且两文件确已写出。
+    const ws = mkdtempSync(join(tmpdir(), 'bash-adjacent-'));
+    try {
+      const result = await createBashTool({
+        pipeline: createSpawnPipeline(),
+        workspaceRoot: () => ws,
+        currentMode: () => 'danger',
+        sandboxService: identitySandbox(),
+      }).execute(
+        {
+          command: 'echo x > .gitignore && mkdir -p .github/workflows && echo y > .github/workflows/ci.yml && echo ok',
+        },
+        CTX,
+      );
+      expect(result.isError).toBeUndefined();
+      expect(textOf(result)).toContain('ok');
+      expect(readFileSync(join(ws, '.gitignore'), 'utf8')).toBe('x\n');
+      expect(readFileSync(join(ws, '.github/workflows/ci.yml'), 'utf8')).toBe('y\n');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 
   it('腿二：非豁免形（echo）→ 策略恒携 workspace .git 写 deny（danger 档同律）', async () => {
