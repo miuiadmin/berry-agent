@@ -294,6 +294,21 @@ export function splitImageMarkerLines(text: string): ImageMarkerSplit {
   return { text: stripped, markerCount };
 }
 
+/**
+ * 占位行剥除（不折叠边界空行——Wave 1b 冷读闸乙-2 首空白逃逸判据单源）：只过滤
+ * 独占 `[图片]` 占位行、保留其余行原文与前导空行——首个非占位行为空行或以空白
+ * 起手即以空白字符起头（`/^\s/` 为真），令 `[图片]\n\n/vim` 与 `[图片]\n\n!cmd`
+ * 与无图稿 `\n/vim` 同判逃逸；提交文仍取 `splitImageMarkerLines` 的折叠形。
+ */
+export function stripImageMarkerLinesUnfolded(text: string): string {
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === COMPOSER_IMAGE_PLACEHOLDER) continue;
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
 /* ---------------- 路径变体面（normalize_pasted_path） ---------------- */
 
 /**

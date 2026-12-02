@@ -211,6 +211,43 @@ describe('TaskStatusLine 活动指示位三形（R21——Codex activity indicat
     expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
   });
 
+  it('truecolor 档内置板（text 缺席）：缺省活动指示仍为微光 `•`（非 600ms 交替——Wave 1b 冷读闸甲-1 修前红）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setTheme(resolveTheme(DARK_PALETTE, 'truecolor'));
+    line.enterWorking();
+    // 推进 600ms：若退化为非真彩 600ms 交替会出 `◦` dim；微光形恒 `•` + bold + RGB fg
+    p.advance(600);
+    const grid = renderLine(line);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('•');
+    expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
+    expect(typeof grid.getCell(0, 0)?.style?.fg).toBe('string');
+    expect(grid.getCell(0, 0)?.style?.dim).toBeUndefined();
+  });
+
+  it('goIdle 后直入态③（enterRetry）/ 态②（enterThinking / enterGenerating）：忙态起点缺席即补——推进 600ms 翻 `◦`（Wave 1b 冷读闸甲-3 修前红）', () => {
+    // 复原态③（切焦往返 onRepaint: goIdle → enterRetry）
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.goIdle();
+    line.enterRetry(1, 3, p.now() + 5_000);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
+    p.advance(600);
+    const retryGrid = renderLine(line);
+    expect(retryGrid.getCell(0, 0)?.grapheme).toBe('◦'); // 修前红：busySinceMs 仍 null，恒停在 `•`
+    expect(retryGrid.getCell(0, 0)?.style?.dim).toBe(true);
+    // 同律：goIdle → enterThinking / enterGenerating 亦补起点
+    line.goIdle();
+    line.enterThinking();
+    p.advance(600);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('◦');
+    line.goIdle();
+    line.enterGenerating();
+    p.advance(600);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('◦');
+  });
+
   it('动效关：dim `•` 静态符——tick 零推帧零通知（静止回退，三档同形）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);

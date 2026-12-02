@@ -855,6 +855,10 @@ const escapePump = (clock: ManualClock): void => clock.advance(31);
 const draftTextOf = (backend: TuiBackend): string =>
   (backend as unknown as { editor: { getText(): string } }).editor.getText();
 
+/** 暂存图账面长度读取（乙-4 结构化穿透——与 draftTextOf 同例，undo 后直读账面断言零滞留） */
+const stagedCountOf = (backend: TuiBackend): number =>
+  (backend as unknown as { stagedImages: readonly unknown[] }).stagedImages.length;
+
 describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
   it('字符键入 → 编辑器收字 + 光标声明落位；enter → onSubmit(sessionId, text)', () => {
     const { io, calls, pump } = makeInteractive();
@@ -3157,11 +3161,11 @@ describe('TuiBackend /memory 鼠标面 e2e（挂账解挂批①）', () => {
     });
     backend.openMemory();
     io.reset(); // 进屏 / 首帧字节不计入——聚焦复制写出
-    // 条目行 `[m:maaaaaaa] [pref] 摘要甲 ...`：列 13-18 = `[pref]`（纯 ASCII
-    // 段——显示列即 UTF-16 下标，宽度算术不介入）
-    io.emitInput(sgr(0, 14, 5)); // 左键 press（1 基 col 14/row 5 → 0 基 13/4）
-    io.emitInput(sgr(32, 20, 5)); // 按住拖动（motion → 0 基 col 19）
-    io.emitInput(sgr(0, 20, 5, 'm')); // 释放——触发复制
+    // 条目行 `  [m:maaaaaaa] [pref] 摘要甲 ...`（含 2 列光标沟槽——甲-4）：列
+    // 15-20 = `[pref]`（纯 ASCII 段——显示列即 UTF-16 下标，宽度算术不介入）
+    io.emitInput(sgr(0, 16, 5)); // 左键 press（1 基 col 16/row 5 → 0 基 15/4）
+    io.emitInput(sgr(32, 22, 5)); // 按住拖动（motion → 0 基 col 21）
+    io.emitInput(sgr(0, 22, 5, 'm')); // 释放——触发复制
     expect(io.bytes).toContain(`\x1b]52;c;${Buffer.from('[pref]', 'utf8').toString('base64')}\x07`);
   });
 });
@@ -3310,10 +3314,83 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋');
   });
 
-  it('auto 档 start：OSC 11 查询 + 2031 订阅两写点', () => {
+  it('auto 档 start：OSC 10 + OSC 11 查询 + 2031 订阅两写点（甲-1 修前红：缺 ]10;?）', () => {
     const { io } = makeBackend({ theme: 'auto' });
+    expect(io.bytes).toContain('\x1b]10;?\x07');
     expect(io.bytes).toContain('\x1b]11;?\x07');
     expect(io.bytes).toContain('\x1b[?2031h');
+    // 显式档零写出（OSC 10 与 OSC 11 均不发）
+    const explicit = makeBackend({ theme: 'dark' });
+    expect(explicit.io.bytes).not.toContain('\x1b]10;?');
+    expect(explicit.io.bytes).not.toContain('\x1b]11;?');
+  });
+
+  it('OSC 10 探测与 shimmer 换装：真彩档 10 码入账重画固定区、同值零重画、10/11 乱序终态一致、畸形忽略、切档双缓存同清（Wave 1b 冷读闸甲-1 修前红）', () => {
+    // ① 10 码应答入账且 shimmer 变 → 固定区重画（忙态相位 0：微光 • 与文案带外 fg = base）
+    const a = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' }, now: () => 0 });
+    emit(a.backend, { type: 'agent_start' });
+    // 未收到 OSC 10 前：基色 = 中性常量 (128,128,128)
+    expect(a.io.bytes).toContain('\x1b[1;38;2;128;128;128m•');
+    a.io.bytes = '';
+    // OSC 10 前景应答 (#c8d2dc = 200,210,220) → shimmer.base 变更 → 固定区重画
+    a.io.emitInput('\x1b]10;rgb:c8c8/d2d2/dcdc\x07');
+    expect(a.io.bytes).toContain('\x1b[1;38;2;200;210;220m•');
+    // ② 同值冗余 OSC 10 应答 → 零重画
+    a.io.bytes = '';
+    a.io.emitInput('\x1b]10;rgb:c8c8/d2d2/dcdc\x07');
+    expect(a.io.bytes).toBe('');
+    // ③ 畸形与非 10/11 码应答 → 诚实忽略零重画
+    a.io.emitInput('\x1b]12;rgb:ffff/ffff/ffff\x07');
+    a.io.emitInput('\x1b]10;rgb:zz/0/0\x07');
+    expect(a.io.bytes).toBe('');
+
+    // ④ 10 先到 11 后到 vs 11 先到 10 后到：终态一致（同板 + 同 shimmer + 同 selectionBg）
+    const first10 = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' }, now: () => 1_000 });
+    emit(first10.backend, { type: 'agent_start' });
+    first10.io.emitInput('\x1b]10;rgb:c8c8/d2d2/dcdc\x07');
+    first10.io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07');
+    const theme10Then11 = (first10.backend as unknown as { theme: unknown }).theme;
+
+    const first11 = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' }, now: () => 1_000 });
+    emit(first11.backend, { type: 'agent_start' });
+    first11.io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07');
+    first11.io.emitInput('\x1b]10;rgb:c8c8/d2d2/dcdc\x07');
+    const theme11Then10 = (first11.backend as unknown as { theme: unknown }).theme;
+    expect(theme10Then11).toEqual(theme11Then10);
+
+    // ⑤ 切档两缓存同清：切显式档清 terminalBg/terminalFg → 切回 auto 重发 10+11 查询
+    a.io.bytes = '';
+    a.backend.setThemeChoice('dark', null);
+    expect((a.backend as unknown as { theme: { shimmer?: unknown } }).theme.shimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: { r: 255, g: 255, b: 255 },
+    });
+    a.io.bytes = '';
+    a.backend.setThemeChoice('auto', null);
+    expect(a.io.bytes).toContain('\x1b]10;?\x07');
+    expect(a.io.bytes).toContain('\x1b]11;?\x07');
+  });
+
+  it('自定义板缺 userMessageBg + OSC 11 应答 → 面板选中行为填充形（Wave 1b 冷读闸甲-2 修前红：旧形混合传值门关致 selectionBg 缺席退反显）', () => {
+    const { io, backend } = makeBackend({
+      theme: 'custom-no-bg',
+      customThemeOverlay: { accent: ansiColor(3) },
+      colorEnv: { COLORTERM: 'truecolor' },
+    });
+    io.emitInput('\x1b]11;rgb:0d11/1117/1723\x07'); // 暗底探测入账
+    io.bytes = '';
+    expect(
+      backend.openThinking(
+        [
+          { level: 'off', detail: '关闭思考' },
+          { level: 'medium', detail: '中强度思考' },
+        ],
+        'off',
+        () => {},
+      ),
+    ).toBe(true);
+    // 选中行以暗底 Blue 200 (#63a8f8 = 99,168,248) 整行填充（非反显回退）
+    expect(io.bytes).toContain('\x1b[1;38;2;0;0;46;48;2;99;168;248m');
   });
 
   it('auto 亮底应答换装：accent 翻 light 精确色 #1C64C8（R08——修前 ANSI 4 / SGR 34）固定区重画', () => {
@@ -3446,10 +3523,11 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(io.bytes).toBe('');
   });
 
-  it('畸形应答诚实忽略：非 11 码 / 非 rgb 形不换装', () => {
-    const { io } = makeBackend({ theme: 'auto' });
+  it('畸形应答诚实忽略：非 10 / 11 码 / 非 rgb 形不换装', () => {
+    const { io } = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
     io.bytes = '';
-    io.emitInput('\x1b]10;rgb:ffff/ffff/ffff\x07'); // 前景色码（OSC 10）——非本面
+    io.emitInput('\x1b]12;rgb:ffff/ffff/ffff\x07'); // 光标色码（OSC 12）——非 10/11 码
+    io.emitInput('\x1b]10;rgb:zz/0/0\x07'); // 非 hex
     io.emitInput('\x1b]11;rgb:zz/0/0\x07'); // 非 hex
     expect(io.bytes).toBe('');
   });
@@ -7677,7 +7755,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } }); // 真彩档——accent 精确色可锚
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // 态① 活动指示（R21 bullet 样式——真彩档微光 •；文案段扫光阶梯 SGR 在剥除后相连）
+    expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // 态① 活动指示（R21 bullet 样式——真彩档微光 •，文案段真彩扫光 SGR 在剥除后相连）
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 态① 基础文案
     expect(io.bytes).toContain('按 ESC 取消对话'); // keyText('global.interrupt') 首键 escape → ESC 显示单源
     expect(io.bytes).toContain('\x1b[1;2r'); // 10 行 - 固定区 7（任务行 1 + 编辑器 5〔上垫 1+呈现 3+下垫 1〕+ 状态行 1——五件批 A+B）- R-1 间隔 1
@@ -7867,6 +7945,23 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     rig.io.bytes = '';
     rig.clock.advance(700); // tick 推进跨 600ms 段界——闪烁翻帧可观测
     expect(stripAnsi(rig.io.bytes)).toContain('◦ 重试中'); // 活动指示不停（退避窗内忙态闸在开）
+  });
+
+  it('切焦往返复原态③（重试退避窗）后指示随拍推进（Wave 1b 冷读闸甲-3 修前红：enterRetry 未补忙态起点、复原后冻结在 •）', () => {
+    const rig = makeInteractive();
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'agent_end', status: 'failed' });
+    emit(rig.backend, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: rig.clock.t + 10_000 });
+    rig.pump();
+    // 切焦到另一会话再切回本会话：onRepaint 经 goIdle → enterRetry 复原态③
+    rig.backend.onRepaint('sess-other', [], null);
+    rig.pump();
+    rig.backend.onRepaint(SESSION, [], null);
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes)).toContain('• 重试中 第 1/3 次');
+    rig.io.bytes = '';
+    rig.clock.advance(700); // 跨 600ms 段界——指示翻 `◦`
+    expect(stripAnsi(rig.io.bytes)).toContain('◦ 重试中');
   });
 
   it('态④ 错误终态驻留不推帧 + 再入清场：exhausted → 红 ✗；下一 agent_start 回态①', () => {
@@ -9940,12 +10035,44 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('\x1bz'); // alt+z 撤销 → 复原的是史目稿
     pump();
     expect(draftTextOf(backend)).toBe('史目');
+    expect(stagedCountOf(backend)).toBe(0); // 乙-4 加固：undo 后直读账面为空（不依赖后段贴图入口修裁遮蔽）
     io.emitInput('\x16'); // 贴图 2
     await flushMicrotasks();
     pump();
     io.emitInput('\r');
     pump();
     expect(submissions).toEqual([{ text: '史目', images: [refBlock(2)] }]); // 修前红位：挂出图 1
+  });
+
+  it('历史浏览态史目稿字面含 `[图片]` 独立行 → ctrl+c 清稿 → undo 不回填原稿陈图（Wave 1b 冷读闸乙-3 修前红）', async () => {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1 → 草稿 [图片]
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x01'); // ctrl+a 行首
+    io.emitInput('\x1b[A'); // ↑ 浏览含手敲 `[图片]` 独立行的史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    io.emitInput('\x03'); // ctrl+c 清稿（被清的是浏览态史目稿，原稿陈图不得入槽）
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bz'); // undo 复原史目稿
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+    expect(stagedCountOf(backend)).toBe(0); // 修前红位：1（史目含 `[图片]` 命中占位判据致原稿图 1 回填）
+    io.emitInput('\x16'); // 再贴图 2
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '旧史', images: [refBlock(2)] }]); // 只挂新图（修前红：两图皆挂）
   });
 
   it('历史浏览态直接打字弃带图草稿：陈图不滞留账面——再贴新图只挂新图（Wave 1a 冷读闸第二轮——修前红：让位帧期间占位消失不经差分，陈图滞留后提交期反挂旧图）', async () => {
@@ -10035,6 +10162,61 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     io.emitInput('\r');
     pump();
     expect(shells).toEqual(['echo hi']); // Enter 路照旧直达——两键终点一致
+  });
+
+  it('占位行 + 空行逃逸稿：`[图片]\\n\\n/vim` 送模型、`[图片]\\n\\n!echo hi` 不进 shell 且 footer shell 态与 Tab 排除位同判非直达（Wave 1b 冷读闸乙-2 修前红）', async () => {
+    const runs: string[] = [];
+    const shells: string[] = [];
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      localCommands: [{ name: 'vim', description: '受控探针', run: () => runs.push('vim') }],
+      lookupCommand: (name) => (name === 'vim' ? { name, handler: () => undefined } : undefined),
+      runDirectShell: (command) => shells.push(command),
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读', sandboxDanger: false }),
+        cwdLabel: () => 'w',
+      },
+    });
+    // ① `[图片]\n\n/vim`：前导空行逃逸——不作命令执行、不进提交前门，送模型
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a\x0a/vim');
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n\n/vim');
+    io.emitInput('\r');
+    pump();
+    expect(runs).toEqual([]); // 修前红：splitImageMarkerLines 折叠前导空行成 `/vim` 当命令执行
+    expect(submissions[0]).toEqual({ text: '/vim', images: [refBlock(1)] });
+
+    // ② `[图片]\n\n!echo hi`：footer shell 态关闭 + Tab 不排除（直接提交送模型）+ 不进直达 shell
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.bytes = '';
+    io.emitInput('\x0a\x0a!echo hi');
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]\n\n!echo hi');
+    expect(io.bytes).not.toContain('shell'); // 修前红：折叠后 startsWith('!') → footer 误亮 shell 态
+    io.emitInput('\t'); // Tab 在逃逸稿上是普通提交键（不排除）
+    pump();
+    expect(shells).toEqual([]); // 不进直达 shell
+    expect(draftTextOf(backend)).toBe(''); // Tab 已提交清稿（修前红：被 Tab 排除、稿残留）
+    expect(submissions[1]).toEqual({ text: '!echo hi', images: [refBlock(1)] });
+
+    // ③ Enter 路 `[图片]\n\n!echo hi` 同判逃逸（不进 shell、送模型）
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x0a\x0a!echo hi');
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(shells).toEqual([]);
+    expect(submissions[2]).toEqual({ text: '!echo hi', images: [refBlock(1)] });
   });
 
   it('占位行删除身份对账（57 轮件③修B——修前红：FIFO 取首错挂）：删首个占位行 → 幸存占位挂幸存图', async () => {

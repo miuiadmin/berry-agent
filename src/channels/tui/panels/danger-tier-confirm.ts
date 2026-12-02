@@ -23,7 +23,9 @@
  * - **先收副屏再回调**（picker 族同序律）：onConfirm / onCancel 二择一恰一次，
  *   闭锁后残键零二次回调；ctrl+d = 先收屏再转退出柄（件族同律——不切档）；
  * - **矮窗保底**：固行 = 头行 + 两选项 + 页脚恒在；后果句块（陈述 → 空 →
- *   警示 → 空）矮窗自块尾让位（measure / render 同源折行）；
+ *   警示 → 空）矮窗按优先级让位（Wave 1b 冷读闸乙-5——先让尾空行与中空行、再
+ *   让陈述段尾行至首行、最后让警示段尾行，红字警示段首行保留到最后；measure /
+ *   render 同源折行）；
  * - **零边外面**：本件不持切档写面——确认回调归装配闭包（setSessionMode 单写者
  *   + 回执 + footer 刷新）；副屏占用时装配位 open 返 false → 调用位保守不切档
  *   （fail-closed：闸开不出来就不进档）。
@@ -150,7 +152,7 @@ export class DangerTierConfirm implements OverlayContent {
     return 1 + copy.statement.length + 1 + copy.warning.length + 1 + CHOICES.length + 1;
   }
 
-  /** 落位：头行 → 后果句块（陈述 → 空 → 警示〔红〕→ 空）→ 两选项 → 页脚；矮窗后果句块自块尾让位、固行（头 + 选项 + 页脚）恒在 */
+  /** 落位：头行 → 后果句块（陈述 → 空 → 警示〔红〕→ 空）→ 两选项 → 页脚；矮窗陈述段尾行先让、警示段红字首行保留到最后，固行（头 + 选项 + 页脚）恒在 */
   render(buffer: CellBuffer, region: Region): void {
     const bottom = region.row + region.height;
     buffer.writeText(
@@ -160,18 +162,23 @@ export class DangerTierConfirm implements OverlayContent {
       this.headStyle,
     );
     if (region.height < 4) return; // 极小终端：固行（头 + 两选项 + 页脚）放不下——只画头行不画半截
-    // 后果句块（measure 同源折行）：矮窗自块尾让位——先让尾空行、再让警示段
-    // 尾行、再让中空行、最后让陈述段尾行（陈述段首行「无沙箱模式下任何命令…」
-    // 保留到最后；标题「启用无沙箱模式？」与两选项属固行恒在）
+    // 后果句块（measure 同源折行）：矮窗保留序（Wave 1b 冷读闸乙-5）= 警示段（红
+    // 字）首行至尾行最先保 → 余预算按自上而下给陈述段（尾行先让、首行也在警示段
+    // 之后让）→ 再余预算补中空行 → 最后补尾空行。落位维持「陈述 → 空 → 警示 → 空」
+    // 视觉序；标题「启用无沙箱模式？」与两选项属固行恒在
     const copy = this.wrapCopy(region.width);
-    const block: readonly { readonly text: string; readonly style?: Readonly<CellStyle> }[] = [
-      ...copy.statement.map((text) => ({ text })),
-      { text: '' },
-      ...copy.warning.map((text) => ({ text, style: this.warningStyle })),
-      { text: '' },
-    ];
     const budget = Math.max(0, region.height - 1 - CHOICES.length - 1);
-    const shown = block.slice(0, Math.min(block.length, budget));
+    const warnKeep = Math.min(copy.warning.length, budget);
+    const stmtKeep = Math.min(copy.statement.length, Math.max(0, budget - warnKeep));
+    const afterText = budget - warnKeep - stmtKeep;
+    const midBlank = stmtKeep > 0 && warnKeep > 0 && afterText >= 1;
+    const tailBlank = afterText >= (midBlank ? 2 : 1);
+    const shown: { readonly text: string; readonly style?: Readonly<CellStyle> }[] = [
+      ...copy.statement.slice(0, stmtKeep).map((text) => ({ text })),
+      ...(midBlank ? [{ text: '' }] : []),
+      ...copy.warning.slice(0, warnKeep).map((text) => ({ text, style: this.warningStyle })),
+      ...(tailBlank ? [{ text: '' }] : []),
+    ];
     let row = region.row + 1;
     for (const line of shown) {
       buffer.writeText(row, region.col + 2, line.text, line.style);

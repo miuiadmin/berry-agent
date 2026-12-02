@@ -197,6 +197,7 @@ export class TaskStatusLine implements Renderable {
   enterThinking(): void {
     this.state = 'thinking';
     this.thinkingHeader = null;
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
@@ -204,15 +205,19 @@ export class TaskStatusLine implements Renderable {
   enterGenerating(): void {
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
-  /** 态③ 重试中（retry_wait_start 驱动——attempt 将续入序号 / nextAt 绝对时刻） */
+  /** 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对时刻） */
   enterRetry(attempt: number, maxAttempts: number, nextAt: number): void {
     this.state = 'retrying';
     this.retryAttempt = attempt;
     this.retryMaxAttempts = maxAttempts;
     this.retryNextAt = nextAt;
+    // 忙态起点缺席即补（Wave 1b 冷读闸甲-3：切焦往返 onRepaint 经 goIdle → enterRetry
+    // 复原态③时，不补起点则 elapsed 恒 0、非真彩指示冻结在 • 不随拍推进）
+    if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 

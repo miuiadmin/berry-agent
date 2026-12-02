@@ -99,6 +99,9 @@ describe('detectHourCycle 系统时制探测（Codex ClockFormat::system 同义�
     expect(detectHourCycle({ LANG: 'en_GB.UTF-8' })).toBe('h23');
     // 坏形 locale 串（Intl 拒收）→ 不抛、回退缺省 24 小时制
     expect(detectHourCycle({ LANG: 'zzzz_XX' })).toBe('h23');
+    // 合法但未知 locale（Intl 无法匹配、回落根语言/宿主默认——Wave 1b 冷读闸甲-5 修前红）→ 视同未知偏好回退 24 小时制
+    expect(detectHourCycle({ LANG: 'xx_YY' })).toBe('h23');
+    expect(detectHourCycle({ LANG: 'und' })).toBe('h23');
   });
 
   it('env 全缺席 → 运行时缺省 locale 的时制', () => {

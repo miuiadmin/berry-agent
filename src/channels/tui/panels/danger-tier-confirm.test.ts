@@ -133,11 +133,30 @@ describe('DangerTierConfirm 呈现', () => {
     expect(readRow(short, 1, width)).toContain(DANGER_CONFIRM_CANCEL);
     expect(readRow(short, 2, width)).toContain(DANGER_CONFIRM_ACCEPT);
     expect(readRow(short, 3, width)).toContain('enter 选定');
-    // 矮窗 5 行：后果句块恰余 1 行预算——陈述段首行保留
+    // 矮窗 5 行：后果句块恰余 1 行预算——警示段（红字）首行保留到最后（Wave 1b 冷读闸乙-5 修前红：旧形留陈述段首行、红字警示整段缺席）
     const five = new CellGrid(width, 5);
     panel.render(five, { row: 0, col: 0, width, height: 5 });
-    expect(readRow(five, 1, width)).toContain('无沙箱模式下任何命令');
+    expect(readRow(five, 1, width)).toContain('启用无沙箱会');
+    expect(five.getCell(1, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
     expect(readRow(five, 2, width)).toContain(DANGER_CONFIRM_CANCEL);
+    // 窄×矮窗口（宽 24 × 高 6）：余 2 行预算 → 红字警示段先占满，陈述段退场
+    const six = new CellGrid(width, 6);
+    panel.render(six, { row: 0, col: 0, width, height: 6 });
+    expect(rowOf(six, '启用无沙箱会', width)).toBeGreaterThan(0);
+    expect(six.getCell(rowOf(six, '启用无沙箱会', width), 2)?.style?.fg).toBe(DEFAULT_THEME.error);
+    // 窄×矮窗口（宽 24 × 高 8）：余 4 行预算 → 警示段 4 行全保、陈述段整段先让
+    const eight = new CellGrid(width, 8);
+    panel.render(eight, { row: 0, col: 0, width, height: 8 });
+    expect(rowOf(eight, '启用无沙箱会', width)).toBe(1);
+    expect(eight.getCell(1, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
+    expect(rowOf(eight, '无沙箱模式下任何命令', width)).toBe(-1);
+    // 窄×矮窗口（宽 24 × 高 9）：余 5 行预算（警示段 4 行 + 陈述段首行 1 行；陈述段尾行与设计空行先让）
+    const nine = new CellGrid(width, 9);
+    panel.render(nine, { row: 0, col: 0, width, height: 9 });
+    expect(rowOf(nine, '无沙箱模式下任何命令', width)).toBe(1);
+    const wRow9 = rowOf(nine, '启用无沙箱会', width);
+    expect(wRow9).toBe(2);
+    expect(nine.getCell(wRow9, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
   });
 });
 

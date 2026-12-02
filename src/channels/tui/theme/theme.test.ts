@@ -23,6 +23,7 @@ import {
   LIGHT_PALETTE,
   overlayBoard,
   paletteForBackground,
+  parseOsc10Reply,
   parseOsc11Reply,
   resolveTheme,
   selectionFgOn,
@@ -339,6 +340,20 @@ describe('selectionBg 选中填充键（TUI 对标 Codex 批 R29/spec-12——07
     expect(resolveTheme(partial, 'truecolor', DARK_BG).selectionBg).toEqual(colorRgb('#63a8f8'));
   });
 
+  it('自定义板缺 userMessageBg（混合传值门关——第三参 undefined）：真探测底经第四参在场仍产出（Wave 1b 冷读闸甲-2——修前红：判据读第三参 → undefined 退反显）', () => {
+    const noUserBg = { id: 'custom-no-userbg', dark: true, colors: { ...DARK_PALETTE.colors, accent: ansiColor(3) } };
+    const resolved = resolveTheme(noUserBg, 'truecolor', undefined, DARK_BG);
+    expect(resolved.userMessageBg).toBeUndefined(); // 背景混合键族仍受传值门统辖
+    expect(resolved.toolCardBg).toBeUndefined();
+    expect(resolved.selectionBg).toEqual(colorRgb('#63a8f8')); // 选中填充读真探测底
+    expect(resolveTheme(noUserBg, '256', undefined, LIGHT_BG).selectionBg).toEqual(color256(153));
+    // 仅传第三参（第四参缺省同第三参）→ 旧行为不变：照常产出
+    expect(resolveTheme(noUserBg, 'truecolor', DARK_BG).selectionBg).toEqual(colorRgb('#63a8f8'));
+    // 第四参缺席（16 档 / 无探测）维持键缺席
+    expect(resolveTheme(noUserBg, 'truecolor').selectionBg).toBeUndefined();
+    expect(resolveTheme(noUserBg, '16', undefined, DARK_BG).selectionBg).toBeUndefined();
+  });
+
   it('selectionFgOn 缺省前景：两档填充上深藏青 (0,0,46) 对比达标直出 truecolor', () => {
     // 手算 WCAG 对比：Blue 200 上 8.16 / Blue 100 上 12.22——均 ≥ 4.5 不触发校正
     expect(selectionFgOn(colorRgb('#63a8f8'))).toEqual(colorRgb('#00002e'));
@@ -487,27 +502,58 @@ describe('weakRule 动态混合键（V-3 注⑨——弱存在感线取色链）
   });
 });
 
-describe('shimmer 混色对键（挖掘 35 轮 B0+B3——忙指示扫光真彩档取色链）', () => {
-  /** 自定义板夹具：text 定义（GitHub dark fg #e6edf3）——内置板 text 恒缺席无混合基 */
+describe('shimmer 混色对键（挖掘 35 轮 B0+B3 + Wave 1b 冷读闸甲-1——忙指示扫光真彩档取色链）', () => {
+  /** 自定义板夹具：text 定义（GitHub dark fg #e6edf3） */
   const CUSTOM_FG_BOARD = {
     id: 'custom-fg',
     dark: true,
     colors: { ...DARK_PALETTE.colors, text: { r: 230, g: 237, b: 243 } },
   };
   const BG = { r: 13, g: 17, b: 23 }; // GitHub dark bg #0d1117
+  const PROBED_FG = { r: 200, g: 210, b: 220 };
 
-  it('truecolor + fg 可展 + 探测在场 → {base=主题 fg, highlight=探测 bg} 原值对', () => {
+  it('truecolor 档 shimmer 恒定值：基色三源（主题 text → 探测前景 → 中性常量 128）与高光两源（真探测底 → 常量 255）', () => {
+    // ① 主题 text 可展 + 真探测底在场
     expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', BG).shimmer).toEqual({
       base: { r: 230, g: 237, b: 243 },
       highlight: { r: 13, g: 17, b: 23 },
     });
+    // ② 主题 text 缺席（内置两板）+ 无探测 → 中性常量基色 (128,128,128) + 白高光 (255,255,255)（修前红：undefined）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').shimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: { r: 255, g: 255, b: 255 },
+    });
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor').shimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: { r: 255, g: 255, b: 255 },
+    });
+    // ③ 内置板 + 探测底在场、前景缺席 → 中性常量基色 + 探测底高光
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', BG).shimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: BG,
+    });
+    // ④ 自定义板缺 userMessageBg（第三参 undefined）但真探测底（第四参）在场 → 高光仍取真探测底
+    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', undefined, BG).shimmer).toEqual({
+      base: { r: 230, g: 237, b: 243 },
+      highlight: BG,
+    });
+    // ⑤ 自定义板 text 缺席 + 探测底缺席 + 探测前景在场（第五参）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', undefined, undefined, PROBED_FG).shimmer).toEqual({
+      base: PROBED_FG,
+      highlight: { r: 255, g: 255, b: 255 },
+    });
+    // ⑥ 主题 text 优先于探测前景
+    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', BG, BG, PROBED_FG).shimmer).toEqual({
+      base: { r: 230, g: 237, b: 243 },
+      highlight: BG,
+    });
   });
 
-  it('缺席三形全 undefined：非 truecolor 档 / 探测缺席 / fg 混合基缺席（weakRule 同律）', () => {
+  it('非 truecolor 档（256 / 16）shimmer 维持 undefined（走阶梯与 600ms 交替回退）', () => {
     expect(resolveTheme(CUSTOM_FG_BOARD, '256', BG).shimmer).toBeUndefined(); // 阶梯档不走混色
-    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor').shimmer).toBeUndefined(); // OSC 11 未应答/失败
-    expect(resolveTheme(DARK_PALETTE, 'truecolor', BG).shimmer).toBeUndefined(); // text=undefined 终端缺省前景
-    expect(DEFAULT_THEME.shimmer).toBeUndefined(); // 缺省主题 = dark@16 双缺席
+    expect(resolveTheme(DARK_PALETTE, '256', BG).shimmer).toBeUndefined();
+    expect(resolveTheme(DARK_PALETTE, '16', BG).shimmer).toBeUndefined();
+    expect(DEFAULT_THEME.shimmer).toBeUndefined(); // 缺省主题 = dark@16
   });
 });
 
@@ -565,11 +611,27 @@ describe('parseOsc11Reply（应答解析——位宽归一与诚实拒）', () =
   });
 
   it('非 11 码 / 非 rgb 形 / 越界位宽 / 空串 → null 诚实拒', () => {
-    expect(parseOsc11Reply('10;rgb:0/0/0')).toBeNull(); // 前景色码非本面
+    expect(parseOsc11Reply('10;rgb:0/0/0')).toBeNull(); // 前景色码归 parseOsc10Reply
     expect(parseOsc11Reply('11;rgb:zz/0/0')).toBeNull();
     expect(parseOsc11Reply('11;rgb:01234/0/0')).toBeNull(); // 5 位越界
     expect(parseOsc11Reply('')).toBeNull();
     expect(parseOsc11Reply('11;rgb:0/0')).toBeNull(); // 两段缺一
+  });
+});
+
+describe('parseOsc10Reply（前景色应答解析——位宽归一与诚实拒，Wave 1b 冷读闸甲-1）', () => {
+  it('一位至四位宽形归一与 OSC 11 同律', () => {
+    expect(parseOsc10Reply('10;rgb:ffff/ffff/ffff')).toEqual({ r: 255, g: 255, b: 255 });
+    expect(parseOsc10Reply('10;rgb:0/7/f')).toEqual({ r: 0, g: 119, b: 255 });
+    expect(parseOsc10Reply('10;rgb:c8c8/d2d2/dcdc')).toEqual({ r: 200, g: 210, b: 220 });
+  });
+
+  it('非 10 码 / 非 rgb 形 / 越界位宽 / 空串 → null 诚实拒', () => {
+    expect(parseOsc10Reply('11;rgb:0/0/0')).toBeNull(); // 背景色码归 parseOsc11Reply
+    expect(parseOsc10Reply('12;rgb:0/0/0')).toBeNull();
+    expect(parseOsc10Reply('10;rgb:zz/0/0')).toBeNull();
+    expect(parseOsc10Reply('10;rgb:01234/0/0')).toBeNull();
+    expect(parseOsc10Reply('')).toBeNull();
   });
 });
 

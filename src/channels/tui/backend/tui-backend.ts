@@ -150,6 +150,7 @@ import {
   detectColorDepth,
   overlayBoard,
   paletteForBackground,
+  parseOsc10Reply,
   parseOsc11Reply,
   resolveTheme,
   type ColorDepth,
@@ -191,6 +192,7 @@ import {
   pastedImagePath,
   readImageFilePayload,
   splitImageMarkerLines,
+  stripImageMarkerLinesUnfolded,
   type ClipboardImagePayload,
   type ClipboardImageReader,
 } from './clipboard-image.js';
@@ -777,11 +779,42 @@ const LEAVE_MAIN = '\x1b[<u' + '\x1b[?1004l' + '\x1b[?2004l';
  * cup 回屏底（复位不孤写）。
  */
 const SCROLL_REGION_RESET = '\x1b[r';
-/** OSC 11 背景色查询（BEL 终结形——xterm 主流；auto 档 start 时发） */
-const OSC11_QUERY = '\x1b]11;?\x07';
+/**
+ * OSC 10 前景色 + OSC 11 背景色合并查询（BEL 终结形——xterm 主流；探测档一次写出：
+ * 10 码供 shimmer 基色、11 码供明暗裁定 / 动态键 / shimmer 高光，Wave 1b 冷读闸甲-1）。
+ */
+const OSC_COLOR_QUERY = '\x1b]10;?\x07\x1b]11;?\x07';
 /** 明暗变化通知订阅开/关（CSI ?2031——支持终端主题切换即时跟随、不支持无感） */
 const THEME_CHANGE_ENABLE = '\x1b[?2031h';
 const THEME_CHANGE_DISABLE = '\x1b[?2031l';
+
+/** RGB 三通道逐项恒等（shimmer 深比原子） */
+function rgbEqual(a: RgbChannels, b: RgbChannels): boolean {
+  return a.r === b.r && a.g === b.g && a.b === b.b;
+}
+
+/** shimmer 混色对深比（同 undefined 恒等 / 仅一侧 undefined 异 / 两侧 base+highlight 逐通道比对） */
+function shimmerEqual(a: ResolvedTheme['shimmer'], b: ResolvedTheme['shimmer']): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return rgbEqual(a.base, b.base) && rgbEqual(a.highlight, b.highlight);
+}
+
+/**
+ * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2）：六动态位全等即零变零重画
+ * （背景混合三键 userMessageBg / toolCardBg / weakRule + accent 256 档对比取色 +
+ * selectionBg 选中填充 + shimmer 前景/高光深比）。
+ */
+function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
+  return (
+    a.userMessageBg === b.userMessageBg &&
+    a.toolCardBg === b.toolCardBg &&
+    a.weakRule === b.weakRule &&
+    a.accent === b.accent &&
+    a.selectionBg === b.selectionBg &&
+    shimmerEqual(a.shimmer, b.shimmer)
+  );
+}
 
 /** 渲染合并帧率帽缺省（对齐 Engine DEFAULT_FPS_CAP——批 10f-3 性能回归锁校准定值 60，实机校准后收紧留批 12） */
 const DEFAULT_FPS_CAP = 60;
@@ -1578,12 +1611,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 色域档（构造期一次探测——env 注入面，渲染路径零探测） */
   private readonly colorDepth: ColorDepth;
   /**
-   * OSC 11 探测背景（界面美化役批⑦ R2 扩键注——userMessageBg 动态混合腿的
-   * 数据位）：null = 探测未应答/缺席（→ 无背景带）。应答入账后随明暗换板/
-   * 背景值变化重算（解析位混合，本件只传值）；离开探测档清位（显式内置档
-   * 无探测语义——带随档消失）。
+   * OSC 11 探测背景（界面美化役批⑦ R2 扩键注 + Wave 1b 冷读闸甲-2）：null = 探测
+   * 未应答/缺席。背景混合键族经 terminalBgForTheme 门控，accent 256 档对比取色 /
+   * selectionBg / shimmer 高光端直读本真值；切档与 terminalFg 同清。
    */
   private terminalBg: RgbChannels | null = null;
+  /**
+   * OSC 10 探测前景（Wave 1b 冷读闸甲-1——shimmer 族基色第二源）：null = 探测未
+   * 应答/缺席（真彩档回退中性常量 (128,128,128)）。切档与 terminalBg 同清。
+   */
+  private terminalFg: RgbChannels | null = null;
   /** 当前主题（构造期解析 auto 先 dark；probe 回执换装走整体换引用） */
   private theme: ResolvedTheme;
   /**
@@ -1754,6 +1791,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 稿即不得回填。null = 槽空。
    */
   private clearedDraftText: string | null = null;
+  /**
+   * 正在清除历史浏览态史目稿的一次性旗（Wave 1b 冷读闸乙-3）：handleInterruptKey
+   * ⑤ 在 clearDraftToHistory() 之前捕获 `model.isBrowsingHistory()`（setText('')
+   * 会先退浏览态再发 change，回调内再读已恒假）；为真时 reconcileClearedDraftImages
+   * 一律不入清稿单槽只清账（即便史目正文含手敲 `[图片]` 独立行亦不回填原稿陈图）。
+   */
+  private clearingBrowsingHistory = false;
   /**
    * 占位行对账上一帧全文（57 轮件③修B）：编辑器每变必经 onChange 单源滚帧
    * ——与现帧差分定位「被删除的占位行」位次，从暂存清单弹除对应图（占位行
@@ -2091,11 +2135,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.io.write(ENTER_MAIN);
     this.armExitRestore();
     this.osc.setTitle(this.titleBaseline); // 件 7：起屏基线 title（OSC 0——值缓存首写）
-    // 主题探测（批 10g）：auto 档发 OSC 11 背景查询 + 明暗变化通知订阅（2031
-    // ——支持终端切换即时跟随）；显式档短路零写出。无应答超时降缺省 dark =
-    // 自然维持构造期 dark 板（无钟不设窗——应答迟到照常换装，语义等价且免竞）
+    // 主题探测（批 10g + Wave 1b 冷读闸甲-1）：探测档一次写出 OSC 10 前景与 OSC 11
+    // 背景查询 + 明暗变化通知订阅（2031——支持终端切换即时跟随）；显式内置档短路
+    // 零写出。无应答自然维持构造期 dark 板 + 中性 shimmer（无钟不设窗——迟到照常换装）
     if (this.probeActive) {
-      this.io.write(OSC11_QUERY + THEME_CHANGE_ENABLE);
+      this.io.write(OSC_COLOR_QUERY + THEME_CHANGE_ENABLE);
     }
     this.unsubInput = this.io.onInput(this.handleInput);
     // 显式放流（共享 io 换防接缝——副屏 Engine 复用同 io 场景；首启 no-op）
@@ -2298,11 +2342,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.io.setRawMode(true);
     this.io.write(ENTER_MAIN); // 进屏模式串（与出屏对称）
     this.armExitRestore(); // 复进屏重武装（arm 幂等——先解除旧钩再挂）
-    // OSC 11 重查（七役扫描批 A3）：挂起窗副屏 decoder 无 onOsc 透传、2031
-    // 明暗通知丢弃（v1 已知边界——副屏在场期即时跟随不做），复起重查即补偿。
-    // 同板应答 handleOscReply 短路零重画（零噪声）、迟到照常换装（无钟不设窗
+    // OSC 10 + 11 重查（七役扫描批 A3 + 甲-1）：挂起窗副屏 decoder 无 onOsc 透传、
+    // 2031 明暗通知丢弃（v1 已知边界——副屏在场期即时跟随不做），复起重查即补偿。
+    // 同值应答 handleOscReply 短路零重画（零噪声）、迟到照常换装（无钟不设窗
     // 语义同源）；2031 订阅挂起期未关（suspendMain 不写 disable）无须重开
-    if (this.probeActive) this.io.write(OSC11_QUERY);
+    if (this.probeActive) this.io.write(OSC_COLOR_QUERY);
     this.unsubInput = this.io.onInput(this.handleInput);
     this.io.resume(); // 显式放流（副屏 dispose 已 pause——共享 io 换防接缝）
     // 排队旧帧作废 + 固定区脏位重建（全帧重画是新真相——挂起期积压 op 合并无意义）
@@ -2565,7 +2609,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const handle = this.altHost.open(
       new MemoryViewer({
         ...deps,
-        theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
+        theme: this.theme, // 头行 accent 着色 + 光标行选中形（界面美化役 + Wave 1b 冷读闸甲-4——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: () => this.onInterrupt?.(this.sessionId), // 零参形——装配闭包已知目标会话
         onQuit: this.onQuit,
@@ -4910,7 +4954,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     // ⑤ 稿非空 = 清稿入史（不中断——忙态亦同）
     if (!this.editor.model.isEmpty()) {
-      this.editor.clearDraftToHistory();
+      // 浏览态旗须在 clearDraftToHistory() 前捕获（Wave 1b 冷读闸乙-3：setText('')
+      // 先退出历史浏览态再发 change，reconcileClearedDraftImages 内再读已恒假）
+      this.clearingBrowsingHistory = this.editor.model.isBrowsingHistory();
+      try {
+        this.editor.clearDraftToHistory();
+      } finally {
+        this.clearingBrowsingHistory = false;
+      }
       // 暂存图随稿入清稿单槽（reconcileClearedDraftImages——清稿 setText('') 的
       // change 帧内已结：可逆清稿帧把暂存图移入槽、账面清零；undo 复原时回填，
       // 使「清稿 → undo → 提交」与原稿提交同义——Wave 1a 冷读闸清偿）。本位
@@ -5122,6 +5173,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 草稿属提交语义，命令形吞稿路径图一并弃——「[图片]+/cmd」极端混合稿的可
     // 接受形）。暂存每提交清账（未附图一并弃——不跨提交滞留：防陈图错挂后续
     // 提交）
+    // 未折叠净稿首空白判据须在 consumeStagedImages 清账前取（Wave 1b 冷读闸乙-2）：
+    // `[图片]\n\n/vim` 与 `[图片]\n\n!echo hi` 剥占位后首个非占位行为空行（未折叠
+    // 净稿以 `\n` 起头），与无图稿 `\n/vim` 同判逃逸；提交文仍走下方折叠后的 trimStart 形
+    const netLeadingWhitespace = /^\s/.test(this.unfoldedNetDraft(text));
     const staged = this.consumeStagedImages(text);
     let submitText = staged.text; // 净稿逃逸形在下方去首空白（见 netLeadingWhitespace）
     // 命令形资格（2026-12-02 R06 裁定——主控：「行首空白起手不视为命令」对本地
@@ -5132,10 +5187,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 尾随空白照旧；粘贴标记等非空白首字符仍按现行判据）。判据位 = 编辑器注入
     // 的 leadingWhitespace 位（submitText 已 trim 不可判原稿首字符——不在判定前
     // trimStart 的同律落法）；行首即命令字符的稿零变
-    // 净稿首空白（Wave 1a 冷读闸第二轮）：占位行剥除后净稿以空白起手（`[图片]\n !x`
-    // / `[图片]\n /vim`）——与原稿旗同义：四路命令形整段跳过、整稿送模型（修前旗
-    // 算在原稿——首字符是占位词面——而执行路读净稿，门放行后却被当命令或 shell 直跑）
-    const netLeadingWhitespace = /^\s/.test(submitText);
+    // 净稿首空白（Wave 1a 冷读闸第二轮 + Wave 1b 乙-2）：未折叠净稿以空白起手
+    // （`[图片]\n /vim`、`[图片]\n\n/vim`、`[图片]\n !x`、`[图片]\n\n!x`）与原稿旗同义
     const commandForm = opts?.leadingWhitespace !== true && !netLeadingWhitespace;
     const literalBang = opts?.literalBang === true || netLeadingWhitespace; // 逃逸稿：`!` 作字面文本送模型
     // 净稿逃逸形与原稿逃逸形同归——提交文本去首空白（原稿形经 model.submit 已 trim）
@@ -5362,11 +5415,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (next === '') {
       // 可逆清稿帧（应答车两清稿位 inputAsk 在场——草稿车道一票让位，不入槽）
       if (this.inputAsk === null && this.stagedImages.length > 0 && model.canUndo()) {
-        // 被清稿含占位才入槽；入槽数 = min(占位数, 暂存数)——被清稿全文随槽记录
-        const markers = splitImageMarkerLines(prev).markerCount;
-        if (markers > 0) {
-          this.clearedDraftStagedImages = this.stagedImages.slice(0, markers);
-          this.clearedDraftText = prev;
+        // 历史浏览态下被清的是史目稿（乙-3——哪怕史目含手敲 `[图片]` 独立行）一律不入槽只清账；
+        // 否则被清稿含占位才入槽，入槽数 = min(占位数, 暂存数)——被清稿全文随槽记录
+        if (!this.clearingBrowsingHistory) {
+          const markers = splitImageMarkerLines(prev).markerCount;
+          if (markers > 0) {
+            this.clearedDraftStagedImages = this.stagedImages.slice(0, markers);
+            this.clearedDraftText = prev;
+          }
         }
         this.stagedImages = [];
       }
@@ -5382,28 +5438,32 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 净稿全文（Wave 1a 冷读闸第二轮）：暂存图在场时剥占位行——与提交流
-   * consumeStagedImages 同变换；稿面判据（shell 直达态门控、Tab 直达稿排除位）
-   * 单源取此，令「占位行 + 换行 + !x」混合稿的呈现与提交终点一致（修前读原稿：
-   * footer 不显 shell 态而提交却直跑 shell）。暂存空保持原稿（手敲 `[图片]` 字面
-   * 零误伤）。
+   * 未折叠净稿单源（Wave 1b 冷读闸乙-2）：暂存图在场时只剥独占 `[图片]` 占位行、
+   * **不折叠前导空行**（首个非占位行为空行或以空白起手即 `/^\s/` 为真），令提交路
+   * `handleSubmit`、提交前门 `blockUnroutableCommand`、`netDraftText`（footer
+   * shell 态与 Tab 排除位）及 `echoGateFirstLine` 四处首空白/直达/命令判据同源；
+   * 暂存空恒返原稿（手敲 `[图片]` 字面零误伤）。
    */
-  private netDraftText(): string {
-    const text = this.editor.model.getText();
-    return this.stagedImages.length > 0 ? splitImageMarkerLines(text).text : text;
+  private unfoldedNetDraft(draft: string): string {
+    return this.stagedImages.length > 0 ? stripImageMarkerLinesUnfolded(draft) : draft;
   }
 
   /**
-   * 等回声预置门的斜杠判据首行（63 轮件 G）：暂存图在场时与提交流同源变换
-   * （splitImageMarkerLines 剥占位——historyText 缝 / consumeStagedImages 同族）
-   * 取净稿首行，令「图片占位 + 换行 + /命令」混合稿按净稿命令形判、不置
-   * awaitingEcho（命令族本地终局消费零用户块回声——置位即永锁引导）；暂存空
-   * 恒原始首行（手敲 `[图片]` 文本零误伤——剥除只在真有暂存图的提交发生）。
+   * 净稿全文（Wave 1a 冷读闸第二轮 + Wave 1b 乙-2 收口）：经 unfoldedNetDraft 单源
+   * 供 footer shell 态与 Tab 直达稿排除位——`[图片]\n!x` 为直达稿、`[图片]\n !x` 与
+   * `[图片]\n\n!x` 均判逃逸非直达，与提交路终点一致。
+   */
+  private netDraftText(): string {
+    return this.unfoldedNetDraft(this.editor.model.getText());
+  }
+
+  /**
+   * 等回声预置门的斜杠判据首行（63 轮件 G + 乙-2 同源）：经 unfoldedNetDraft 取
+   * 首行——`[图片]\n/cmd` 判命令不置 awaitingEcho、`[图片]\n\n/cmd` 判逃逸送模型
+   * 照置 awaitingEcho；暂存空恒原始首行。
    */
   private echoGateFirstLine(): string {
-    const lines = this.editor.model.getLines();
-    if (this.stagedImages.length === 0) return lines[0] ?? '';
-    return splitImageMarkerLines(lines.join('\n')).text.split('\n')[0] ?? '';
+    return this.unfoldedNetDraft(this.editor.model.getText()).split('\n')[0] ?? '';
   }
 
   /**
@@ -5566,9 +5626,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private blockUnroutableCommand(draft: string): boolean {
     if (this.inputAsk !== null) return false; // 应答车：应答非命令
-    // 净稿：暂存图在场时剥占位（与提交流 consumeStagedImages 同源——
-    // 「[图片]+/cmd」混合稿按净稿判；暂存空恒原稿）
-    const net = this.stagedImages.length > 0 ? splitImageMarkerLines(draft).text : draft;
+    // 未折叠净稿（乙-2 单源）：`[图片]\n\n/cmd` 首行为空串 → parseSlashCommandName
+    // 返 null 放行送模型，与提交路逃逸判据一致；暂存空恒原稿
+    const net = this.unfoldedNetDraft(draft);
     const firstLine = net.split('\n')[0] ?? '';
     const attempt = parseSlashCommandName(firstLine);
     if (attempt === null) return false; // 不作命令的形——照常送模型
@@ -5974,7 +6034,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /* ---------------- 内部：主题面（批 10g + /themes 批） ---------------- */
 
   /**
-   * 探测档判（auto ∪ 自定义名——「键级回退探测恒在」）：探测 = OSC 11 查询
+   * 探测档判（auto ∪ 自定义名——「键级回退探测恒在」）：探测 = OSC 10 + 11 查询
    * + 2031 订阅两编舞的开关位。显式内置档（dark/light）恒 false 零写出。
    */
   private get probeActive(): boolean {
@@ -5982,13 +6042,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 当前档基板解析（构造/切档/OSC 回执三消费单源）：内置档 = builtinPalette
-   * 按档名（light 显指、auto 缺省 dark）；自定义名 = dark 基板 + 覆盖表合成
-   * （overlayBoard——缺键回退基板同位键；基板明暗交 OSC 回执重合成裁定）。
+   * 当前档基板解析（构造/切档三消费单源）：内置档 = builtinPalette 按档名
+   * （light 显指、auto 缺省 dark）；自定义名 = dark 基板 + 覆盖表合成
+   * （overlayBoard——缺键回退基板同位键；基板明暗交 OSC 11 回执重合成裁定）。
    */
   private currentBoard(): ThemeBoard {
     if (this.customOverlay !== null) return overlayBoard(builtinPalette('dark'), this.customOverlay);
     return builtinPalette(this.themeSetting === 'light' ? 'light' : 'dark');
+  }
+
+  /** 现板解析单源（applyPalette 与 handleOscReply 零换装比对共用——传五参：第三参经背景混合传值门、第四参真探测底、第五参探测前景） */
+  private resolveForBoard(board: ThemeBoard): ResolvedTheme {
+    return resolveTheme(
+      board,
+      this.colorDepth,
+      this.terminalBgForTheme(),
+      this.terminalBg ?? undefined,
+      this.terminalFg ?? undefined,
+    );
   }
 
   /** 主题注入长存组件（editor 视图 / 状态行 / 任务行 / 补全弹层 / 工具面板 / 后台任务面板——accent 派生样式重建） */
@@ -6008,22 +6079,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 不可回改——零重排义务）。
    */
   private applyPalette(board: ThemeBoard): void {
-    // contrastBg 喂真探测底（R08 accent 256 档对比取色——只读背景值不受混合门统辖）
-    this.theme = resolveTheme(board, this.colorDepth, this.terminalBgForTheme(), this.terminalBg ?? undefined);
+    this.theme = this.resolveForBoard(board);
     this.transcript.setTheme(this.theme); // 行集换装——后续新建 doc 生效（durable 已交 scrollback 不回改）
     this.injectTheme();
     this.touchFixed();
   }
 
   /**
-   * 探测背景传值门（界面美化役批⑦ R2 扩键注 + V-3 注⑨② 动态键族统辖——
-   * applyPalette 与同板零换装判定共源）：内置探测档照传（解析位混合 dark 白
-   * 12% / light 黑 4% + toolCardBg 白 8% / 黑 3%〔五件批 C 件 R2——第二背景
-   * 键供血同门无独立门：显式带键则板值静态在位不需探测〕+ weakRule fg@20%
-   * 现算）；自定义板缺 bg 键 = 无背景回退（旧主题文件缺新键非破坏性——不倒
-   * 退内置板混合值，weakRule 同门：缺 userMessageBg 键即无探测 bg 供血、混
-   * 合腿不产），显式带键则板值在解析位优先、传值同腿无害；探测缺席恒
-   * undefined（16 档降采由解析位收——低档位宁可无带不可错色）。
+   * 探测背景传值门（界面美化役批⑦ R2 扩键注 + V-3 注⑨②——**射程仅限背景混合
+   * 键族**：userMessageBg / toolCardBg / weakRule；accent 256 档对比取色、
+   * selectionBg 选中填充与 shimmer 高光端直读第四参真探测底，**不受本门统辖**
+   * 〔Wave 1b 冷读闸甲-1 / 甲-2〕）：内置探测档照传；自定义板缺 userMessageBg
+   * 键 = 背景混合键族无探测 bg 供血（旧主题文件缺新键非破坏性——不倒退内置板
+   * 混合值），显式带键则板值优先；探测缺席恒 undefined（16 档降采归解析位）。
    */
   private terminalBgForTheme(): RgbChannels | undefined {
     if (this.terminalBg === null) return undefined;
@@ -6034,24 +6102,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 运行时切档（/themes 批——装配闭包单入口，选定即换装）：换档值 + 换覆盖
    * 表 + applyPalette 单入口换装一步。**运行时切档 = 重走下装同律**（07 §4.1
-   * /themes 条款）：入探测档（auto 或自定义名）补发 OSC 11 查询 + 订 2031
-   * 通知、出探测档复原对称（2031 disable——显式内置档从未订）；自定义名入
-   * 档先 dark 基板合成、探测回执重合成换基板（探测即重跑不沿用缓存）。
-   * 坏文件选定不达此位（装配位 loadCustomThemeColors null 即 warn 回退零切）。
+   * /themes 条款）：切档作废 terminalBg 与 terminalFg 两缓存；入探测档（auto
+   * 或自定义名）补发 OSC 10 + 11 查询 + 订 2031 通知、出探测档复原对称（2031
+   * disable——显式内置档从未订）；探测档内再切档（含 auto 重选 / 切自定义名）
+   * 补发 OSC 10 + 11 重查（2031 已在无须重订）。坏文件选定不达此位。
    */
   setThemeChoice(setting: ThemeSetting, overlay: PartialSemanticPalette | null): void {
     const priorProbe = this.probeActive;
     this.themeSetting = setting;
     this.customOverlay = overlay;
-    // 切档即作废旧探测应答（「探测即重跑不沿用缓存」——含离开探测档清位：
-    // 显式内置档无探测语义，userMessageBg 背景带随档消失）
+    // 切档即作废旧探测应答（「探测即重跑不沿用缓存」——terminalBg 与 terminalFg 两缓存同清）
     this.terminalBg = null;
+    this.terminalFg = null;
     this.applyPalette(this.currentBoard());
     if (!this.running) return; // 未启动零 OSC 编舞（start 下装路自带）
     const probe = this.probeActive;
-    if (probe && !priorProbe) this.io.write(OSC11_QUERY + THEME_CHANGE_ENABLE);
+    if (probe && !priorProbe) this.io.write(OSC_COLOR_QUERY + THEME_CHANGE_ENABLE);
     else if (!probe && priorProbe) this.io.write(THEME_CHANGE_DISABLE);
-    else if (setting === 'auto') this.io.write(OSC11_QUERY); // auto 重选——探测即重跑（2031 已在无须重订）
+    else if (probe) this.io.write(OSC_COLOR_QUERY); // 探测档内切档 / auto 重选——重查（2031 已在无须重订）
   }
 
   /** 当前主题档观测面（/themes 副屏 ● 当前档标记的装配注入源） */
@@ -6060,34 +6128,41 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * OSC 串上抛消费（decoder onOsc 接线）：OSC 11 背景色应答 → 明暗裁定换板。
-   * 内置 auto 档 = 探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成（键级
-   * 回退基板随探测翻转——「键级回退探测恒在」）。显式内置档短路（2031 未
-   * 开、查询未发——防御位）；非 11 码/畸形诚实忽略。同明暗且动态键
-   * 呈现值无变 = 零换装（2031 通知的冗余应答与噪声不触发无谓重画——16 档/
-   * 自定义缺键/同值应答恒无带变）；**背景值变化 → 带随新值重出**（界面美化
-   * 役批⑦：动态键族混合随新值重算，applyPalette 单入口换装；R08：accent 256
-   * 档对比取色随底变亦入零换装比对）。
+   * OSC 串上抛消费（decoder onOsc 接线——Wave 1b 冷读闸甲-1 / 甲-2 分流 OSC 10 与 11）：
+   * - **OSC 10 前景色应答**：入账 `terminalFg` 后按现板重解析（保留已由 OSC 11
+   *   裁定的基板明暗——10 与 11 任一先到终态一致），六动态位有变（shimmer 基色变）
+   *   即换装重画固定区，同值零重画；
+   * - **OSC 11 背景色应答**：入账 `terminalBg` 并明暗裁定换板（内置 auto 档 =
+   *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且六动态位
+   *   （userMessageBg / toolCardBg / weakRule / accent / selectionBg / shimmer）
+   *   全等 = 零换装零重画；
+   * - 显式内置档短路（查询未发——防御位）；畸形与非 10 / 11 码诚实忽略。
    */
   private handleOscReply(data: string): void {
     if (!this.probeActive) return;
+    const fg = parseOsc10Reply(data);
+    if (fg !== null) {
+      this.terminalFg = fg; // OSC 10 探测前景入账（shimmer 基色数据位）
+      // 按现板重解析（保留已由 OSC 11 裁定的明暗基板——乱序到达终态一致）
+      const baseBoard =
+        this.terminalBg !== null
+          ? paletteForBackground(this.terminalBg)
+          : builtinPalette(this.theme.dark ? 'dark' : 'light');
+      const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
+      const next = this.resolveForBoard(board);
+      if (dynamicThemeEqual(this.theme, next)) return; // 六动态位全等零重画
+      this.applyPalette(board);
+      return;
+    }
     const bg = parseOsc11Reply(data);
     if (bg === null) return;
-    this.terminalBg = bg; // 探测背景入账（动态键族混合腿数据位）
+    this.terminalBg = bg; // OSC 11 探测背景入账（混合键族 / 对比取色 / selectionBg / shimmer 高光）
     const baseBoard = paletteForBackground(bg); // 探测基板（明暗裁定）
     const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
     if (board.dark === this.theme.dark) {
-      // 同明暗：动态键呈现值有变才换装（解析单源现算比对——不在 backend 复
-      // 刻混合算式；动态键族全键比对 + accent〔R08 256 档对比取色随底变〕：
-      // 任一键值变即换装）
-      const next = resolveTheme(board, this.colorDepth, this.terminalBgForTheme(), this.terminalBg ?? undefined);
-      if (
-        this.theme.userMessageBg === next.userMessageBg &&
-        this.theme.toolCardBg === next.toolCardBg &&
-        this.theme.weakRule === next.weakRule &&
-        this.theme.accent === next.accent
-      )
-        return; // 同板四键零变零重画（userMessageBg/toolCardBg/weakRule/accent）
+      // 同明暗：六动态位呈现值有变才换装（解析单源现算 + 零换装比对单源）
+      const next = this.resolveForBoard(board);
+      if (dynamicThemeEqual(this.theme, next)) return;
     }
     this.applyPalette(board);
   }

@@ -63,7 +63,9 @@
  *   `undefined`（无静态定值位），值由 resolve 件按 OSC 11 探测背景动态混合
  *   产出（dark 板白 8% / light 板黑 3%——比 userMessageBg 弱一档：卡面是
  *   密集块面，同档带与 user 块并置时层级不可辨）；探测缺席、16 档降采、
- *   自定义板缺本键 = 无卡面带（供血同门——探测传值门单源，无独立门）。
+ *   自定义板缺本键 = 无卡面带（供血同门——探测传值门单源，无独立门）。传值门
+ *   射程 = 本背景混合键族（userMessageBg / toolCardBg / weakRule）；selectionBg
+ *   与 shimmer 高光读真探测底不受统辖（Wave 1b 冷读闸甲-2）。
  * - `weakRule` 弱存在感线（V-3 注⑨——**首个混合键**）：回合记账分隔线 /
  *   markdown 表格线 / 面板分段线三线族共用的通用弱线色，值由 resolve 件
  *   在解析期按「主题 fg @ 20% alpha 混 OSC 11 探测 bg」动态现算（与
@@ -75,12 +77,16 @@
  *   键族 bg 供血）。
  * - `selectionBg` 选中行填充（TUI 对标 Codex 批 R29/spec-12——07 篇 L196 翻档注；
  *   **第三动态键**）：弹层 / 选单选中行整行底色。两内置板恒 `undefined`（无
- *   静态定值位），值由 resolve 件按 OSC 11 探测背景**与色域档**动态产出：
- *   truecolor 取对标来源填充色（暗底 Blue 200 `#63A8F8` / 亮底 Blue 100
- *   `#A4CDFB`，与底色对比不足 1.25 换另一档）、256 档经 rgbTo256 单源降采；
- *   探测缺席 / 16 档 = 键缺席（消费位回退 inverse + bold——「背景未知或色档
- *   不可解析时回退 inverse」）。自定义板可显式带本键覆盖（板值优先、不依赖
+ *   静态定值位），值由 resolve 件按**真探测背景**（resolveTheme 第四参
+ *   `contrastBg`——Wave 1b 冷读闸甲-2：只读背景值不产背景带，**不受背景混合
+ *   键族的「探测传值门」统辖**——自定义板缺 userMessageBg 时仍随探测产出）与
+ *   色域档动态产出：truecolor 取对标来源填充色（暗底 Blue 200 `#63A8F8` / 亮底
+ *   Blue 100 `#A4CDFB`，与底色对比不足 1.25 换另一档）、256 档经 rgbTo256 单源
+ *   降采；探测缺席 / 16 档 = 键缺席（消费位回退 inverse + bold——「背景未知或
+ *   色档不可解析时回退 inverse」）。自定义板可显式带本键覆盖（板值优先、不依赖
  *   探测）、缺键回退动态腿。旧主题文件无新键非破坏性——缺键即走动态腿。
+ *   shimmer 混色对（忙态扫光与 R21 微光点——非语义计算键，不入本表）同理取
+ *   真探测底作高光端、OSC 10 探测前景作基色第二源（甲-1）。
  */
 import type { AnsiColor, Color256, RgbChannels } from '../../engine/index.js';
 

@@ -10,7 +10,13 @@
  * contrast 件「达标且感知最近」专腿（key 级——源值带 RGB 主值即适用；AnsiColor /
  * Color256 直通形不扩）；ExactColor.ansi16 缺省 → 16 档键缺席（accent 回退终端
  * 缺省前景）；markdown 正文语义键三键（headingText / listMarker /
- * listMarkerOrdered）随 SEMANTIC_KEYS 表驱动遍历入产物。
+ * 2026-12-02 Wave 1b 冷读闸甲-1 / 甲-2 翻档：
+ * - `selectionBg` 动态腿改读第四参真探测底 `contrastBg`（不受「自定义板缺
+ *   userMessageBg 即关混合传值门」统辖）；
+ * - `resolveTheme` 增第五参 `terminalFg`（OSC 10 探测前景）；truecolor 档
+ *   `shimmer` 恒定值——基色优先序 = 主题 `text` 可展值 → `terminalFg` → 中性
+ *   常量 `(128,128,128)`，高光端 = 第四参真探测底 → `(255,255,255)`（对标来源
+ *   codex tui/src/shimmer.rs:39-40 同款回退）；非 truecolor 档维持 undefined。
  */
 import {
   colorRgbOf,
@@ -115,18 +121,25 @@ export interface ResolvedTheme {
    * 选中行填充（TUI 对标 Codex 批 R29/spec-12——第三动态键）：弹层 / 选单
    * 选中行整行底色。truecolor = 对标来源填充色（暗底 Blue 200 / 亮底 Blue 100，
    * 与底色对比不足 1.25 换另一档）、256 档 rgbTo256 单源降采；undefined = 键
-   * 缺席（探测缺席 / 16 档——消费位回退 inverse + bold）。
+   * 缺席（探测缺席 / 16 档——消费位回退 inverse + bold）。判据读**真探测底**
+   * （第四参——Wave 1b 冷读闸甲-2：自定义板缺 userMessageBg 不再使其缺席）。
    */
   readonly selectionBg: ColorValue | undefined;
   /**
    * 忙指示扫光混色对（挖掘 35 轮 B0+B3——非语义计算键，同 depth/dark 位：
-   * 板不可覆写、增键不动 SEMANTIC_KEYS）：base = 主题 fg、highlight = 探测
-   * bg。truecolor 档 + fg 可展 + 探测背景在场三条件齐才定值；缺席 = 消费位
-   * （任务行忙态文案段）走非真彩三档阶梯回退（dim/无样式/bold——色域档
-   * 降级非退场）。
+   * 板不可覆写、增键不动 SEMANTIC_KEYS）：**truecolor 档恒定值**（Wave 1b
+   * 冷读闸甲-1——R21 缺省微光形在内置板下可达）：`base` = 主题 text 可展值 →
+   * 探测前景 → 中性常量 (128,128,128)、`highlight` = 真探测底 → 常量
+   * (255,255,255)；非 truecolor 档 undefined = 消费位（任务行忙态文案段）走
+   * 阶梯回退（dim/无样式/bold——色域档降级非退场）。
    */
   readonly shimmer: { readonly base: RgbChannels; readonly highlight: RgbChannels } | undefined;
 }
+
+/** shimmer 中性基色（探测与主题 text 双缺席——对标来源 shimmer.rs:39 `unwrap_or((128,128,128))`） */
+const SHIMMER_NEUTRAL_BASE: RgbChannels = { r: 128, g: 128, b: 128 };
+/** shimmer 缺省高光（探测底缺席——对标来源 shimmer.rs:40 `unwrap_or((255,255,255))`） */
+const SHIMMER_NEUTRAL_HIGHLIGHT: RgbChannels = { r: 255, g: 255, b: 255 };
 
 /**
  * xterm 256 色板索引 → 真彩通道展开（/themes 批——Color256 源值 16 档降采的
@@ -386,25 +399,31 @@ function accentRgbOf(value: SemanticPalette['accent']): RgbChannels | undefined 
  * 覆盖 ResolvedTheme 全部语义键（semantic 件头注两处清单同步义务）——编译器
  * 不核此约束，越键漏值属编程错、fail-loud 于消费。
  *
- * `terminalBg`（OSC 11 探测背景——界面美化役批⑦ R2 扩键注）喂动态键族的
- * 混合腿：userMessageBg（板缺本键 + 探测在场 + 非 16 档 → 按板档混合；16 档
+ * `terminalBg`（OSC 11 探测背景——界面美化役批⑦ R2 扩键注）喂**背景混合键族**
+ * 的混合腿：userMessageBg（板缺本键 + 探测在场 + 非 16 档 → 按板档混合；16 档
  * 降采回退 undefined——背景带真彩近似混色不降采对位，低档位宁可无带不可错
  * 色；自定义板显式带本键值则板值优先）、toolCardBg（五件批 C 件 R2——第二
  * 背景键同构腿，强度弱一档）与 weakRule（V-3 注⑨——板缺本键 + 主题 fg 可
  * 展 + 探测在场 + 非 16 档 → fg @ 20% alpha 现算，走 toDepthValue 与
- * userMessageBg 同链降深；对比不足键缺席）与 selectionBg（TUI 对标 Codex 批
- * R29/spec-12——板缺本键 + 探测在场 + 非 16 档 → 按背景明暗取对标来源填充色、
- * 对比不足 1.25 换档，同链降深；16 档 / 探测缺席 = 键缺席回退 inverse）。
+ * userMessageBg 同链降深；对比不足键缺席）。
  *
- * `contrastBg`（R08——accent 256 档对比取色的背景参考）：缺省同 `terminalBg`；
- * backend 位在混合门关（自定义板缺 bg 键）时仍可经本参喂真探测底——对比取色
- * 只读背景值、不产背景带，不受「探测传值门」统辖。
+ * `contrastBg`（R08——accent 256 档对比取色的背景参考；Wave 1b 冷读闸甲-2 起
+ * 兼 selectionBg 与 shimmer 高光的真探测底）：缺省同 `terminalBg`；backend 位
+ * 在混合门关（自定义板缺 bg 键）时仍可经本参喂真探测底——本参只读背景值、
+ * 不产背景带，**不受「探测传值门」统辖**。selectionBg（R29/spec-12——板缺本键
+ * + 本参在场 + 非 16 档 → 按背景明暗取对标来源填充色、对比不足 1.25 换档，
+ * 同链降深；16 档 / 本参缺席 = 键缺席回退 inverse）。
+ *
+ * `terminalFg`（Wave 1b 冷读闸甲-1——OSC 10 探测前景）：shimmer 基色的第二
+ * 优先源（主题 text 可展值 → 本参 → 中性常量）；真彩档 shimmer 恒定值（高光
+ * 端 = `contrastBg` → 常量），非真彩档 undefined。
  */
 export function resolveTheme(
   board: ThemeBoard,
   depth: ColorDepth,
   terminalBg?: RgbChannels,
   contrastBg: RgbChannels | undefined = terminalBg,
+  terminalFg?: RgbChannels,
 ): ResolvedTheme {
   const colors = {} as Record<SemanticKey, ColorValue | undefined>;
   for (const key of SEMANTIC_KEYS) {
@@ -438,19 +457,20 @@ export function resolveTheme(
     }
   }
   // selectionBg 动态取色腿（TUI 对标 Codex 批 R29/spec-12——第四个特例单写位）：
-  // 板缺本键 + 探测背景在场 + 非 16 档 → 按背景明暗取对标来源填充色（对比
-  // 不足 1.25 换档）走 toDepthValue 与 userMessageBg 同链降深；16 档 / 探测
-  // 缺席维持 undefined（消费位回退 inverse + bold——codex selection_style
-  // fallback 分支同构）。自定义板显式带键则板值在主遍历腿已解析优先。
-  if (board.colors.selectionBg === undefined && terminalBg !== undefined && depth !== '16') {
-    colors.selectionBg = toDepthValue(selectionFillFor(terminalBg), depth);
+  // 板缺本键 + 真探测底（contrastBg——甲-2：不受混合传值门统辖）在场 + 非 16 档
+  // → 按背景明暗取对标来源填充色（对比不足 1.25 换档）走 toDepthValue 与
+  // userMessageBg 同链降深；16 档 / 探测缺席维持 undefined（消费位回退 inverse +
+  // bold——codex selection_style fallback 分支同构）。自定义板显式带键则板值在
+  // 主遍历腿已解析优先。
+  if (board.colors.selectionBg === undefined && contrastBg !== undefined && depth !== '16') {
+    colors.selectionBg = toDepthValue(selectionFillFor(contrastBg), depth);
   }
-  // shimmer 混色对腿（挖掘 35 轮 B0+B3——第三个特例单写位）：truecolor 档 +
-  // 主题 fg 可展（textRgbOf 同门）+ 探测背景在场三条件齐才定值。base = 主题
-  // fg、highlight = 探测 bg（codex blend 同向：带内字素向终端底色迁移）
-  const shimmerBase = depth === 'truecolor' ? textRgbOf(board.colors.text) : undefined;
+  // shimmer 混色对腿（挖掘 35 轮 B0+B3——甲-1 起真彩档恒定值）：基色优先序 =
+  // 主题 text 可展值 → 探测前景 terminalFg → 中性常量；高光端 = 真探测底
+  // contrastBg → 常量（codex blend 同向：带内字素向终端底色迁移）；非真彩档缺席
+  const shimmerBase = textRgbOf(board.colors.text) ?? terminalFg ?? SHIMMER_NEUTRAL_BASE;
   const shimmer =
-    shimmerBase !== undefined && terminalBg !== undefined ? { base: shimmerBase, highlight: terminalBg } : undefined;
+    depth === 'truecolor' ? { base: shimmerBase, highlight: contrastBg ?? SHIMMER_NEUTRAL_HIGHLIGHT } : undefined;
   return Object.freeze({ depth, dark: board.dark, ...colors, shimmer }) as ResolvedTheme;
 }
 

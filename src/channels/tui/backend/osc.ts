@@ -96,14 +96,17 @@ export type NotifyCarrier = 'osc9' | 'bel';
 /**
  * 通知载波探测的环境投影（装配层注入——**传引用非快照**：解析器形每次发送
  * 现读，运行中环境变化按发送时的值）。键集 = 探针册单源（R13）：
- * TERM_PROGRAM（一级）/ TMUX（在场性）/ GHOSTTY_RESOURCES_DIR / WEZTERM_VERSION /
- * ITERM_SESSION_ID / ITERM_PROFILE / ITERM_PROFILE_NAME / KITTY_WINDOW_ID（二级
- * ——对标来源 codex-rs/terminal-detection/src/lib.rs:300-320 同册；ITERM_PROFILE*
- * 在对标来源展开为 ITERM_PROFILE | ITERM_PROFILE_NAME 两名，本投影显式枚举）。
+ * TERM_PROGRAM（一级）/ TMUX·TMUX_PANE（在场性——Wave 1b 冷读闸乙-1 对标
+ * `has_non_empty(TMUX) || has_non_empty(TMUX_PANE)`）/ GHOSTTY_RESOURCES_DIR /
+ * WEZTERM_VERSION / ITERM_SESSION_ID / ITERM_PROFILE / ITERM_PROFILE_NAME /
+ * KITTY_WINDOW_ID（二级——对标来源 codex-rs/terminal-detection/src/lib.rs:300-320
+ * 同册；ITERM_PROFILE* 在对标来源展开为 ITERM_PROFILE | ITERM_PROFILE_NAME
+ * 两名，本投影显式枚举）。
  */
 export interface NotifyEnv {
   readonly TERM_PROGRAM?: string;
   readonly TMUX?: string;
+  readonly TMUX_PANE?: string;
   readonly GHOSTTY_RESOURCES_DIR?: string;
   readonly WEZTERM_VERSION?: string;
   readonly ITERM_SESSION_ID?: string;
@@ -113,9 +116,10 @@ export interface NotifyEnv {
 }
 
 /**
- * 通知路由（一次发送的载波 + tmux 在场位）：tmux 位是 TMUX 在场性的如实投影
- * （与载波分账）——osc9 载波且 tmux=true → DCS 包裹（tmux 透传形——直穿 tmux
- * 至外层终端）；bel 载波不消费 tmux 位。
+ * 通知路由（一次发送的载波 + tmux 在场位）：tmux 位是 tmux 在场性
+ * （TMUX 或 TMUX_PANE 任一非空）的如实投影（与载波分账）——osc9 载波且
+ * tmux=true → DCS 包裹（tmux 透传形——直穿 tmux 至外层终端）；bel 载波不消费
+ * tmux 位。
  */
 export interface NotifyRoute {
   readonly carrier: NotifyCarrier;
@@ -128,36 +132,69 @@ export interface NotifyRoute {
  */
 export type NotifyRouteResolver = () => NotifyRoute;
 
-/** OSC 9 通知的支持终端名册（TERM_PROGRAM 五家——codex supports_osc9 同参） */
-const OSC9_TERM_PROGRAMS: readonly string[] = ['ghostty', 'iTerm.app', 'kitty', 'wezterm', 'WarpTerminal'];
+/**
+ * OSC 9 通知的支持终端名册（归一化键——Wave 1b 冷读闸乙-1 对标来源
+ * codex-rs/terminal-detection/src/lib.rs:412-437 `terminal_name_from_term_program`
+ * 同法：去首尾空白 + 剔除 ` -_.` + 小写——真值 `WezTerm` / `iTerm.app` /
+ * `Ghostty` / `WarpTerminal` / `Kitty` 均命中五家）。
+ */
+const OSC9_TERM_PROGRAMS: ReadonlySet<string> = new Set([
+  'ghostty',
+  'iterm',
+  'iterm2',
+  'itermapp',
+  'kitty',
+  'wezterm',
+  'warp',
+  'warpterminal',
+]);
+
+/** TERM_PROGRAM 归一化（对标来源 :412-418：trim + 剔除空格/`-`/`_`/`.` + ASCII 小写） */
+function normalizeTermProgram(value: string): string {
+  return value
+    .trim()
+    .replace(/[ \-_.]/g, '')
+    .toLowerCase();
+}
+
+/** 非空串判（对标来源 `has_non_empty`：去首尾空白后长度 > 0） */
+function hasNonEmpty(value: string | undefined): boolean {
+  return value !== undefined && value.trim().length > 0;
+}
+
+/** tmux 在场性判（对标来源 :369 `has_non_empty(TMUX) || has_non_empty(TMUX_PANE)`——空串不算在场） */
+function isTmuxPresent(env: NotifyEnv): boolean {
+  return hasNonEmpty(env.TMUX) || hasNonEmpty(env.TMUX_PANE);
+}
 
 /**
  * 通知载波探测（纯函数，detectColorDepth 同例）——R13（07 篇 L282 批注；TUI 对标
- * Codex 批 Wave 1b）：
- * - **TMUX 在场**：先走探针链——TERM_PROGRAM 非空且 ≠ tmux（大小写不敏感）即
- *   一级采信（五家 → osc9，其余 → bel 早退——对标来源 :292-298 非 tmux 即返的
- *   早退律，二级探针不越权）；TERM_PROGRAM 为 tmux / 缺席 / 空白 → 二级探针依次
- *   GHOSTTY_RESOURCES_DIR（须非空）/ WEZTERM_VERSION / ITERM_SESSION_ID |
- *   ITERM_PROFILE | ITERM_PROFILE_NAME / KITTY_WINDOW_ID（后三族在场即算——
- *   has 与 has_non_empty 的分野逐项对齐 :300-320），任一命中 → osc9；无命中才
- *   降 bel（诚实降级保留）。现代 tmux 把 pane 内 TERM_PROGRAM 改写为 tmux，而
- *   随 new-session 环境传入的探针变量原样在场——二级探针正是这条透传缝；
- * - **TMUX 不在场**：维持原律——TERM_PROGRAM 五家 → osc9；其余/缺席 → bel
- *   （R13 辖面只在 TMUX 在场，二级探针不外扩到非 tmux 路）。
+ * Codex 批 Wave 1b + 冷读闸乙-1）：
+ * - **tmux 在场**（TMUX 或 TMUX_PANE 任一非空）：先走探针链——TERM_PROGRAM 非空
+ *   且 ≠ tmux（大小写不敏感）即一级采信（归一化比对名册五家 → osc9，其余 →
+ *   bel 早退——对标来源 :292-298 非 tmux 即返的早退律，二级探针不越权）；
+ *   TERM_PROGRAM 为 tmux / 缺席 / 空白 → 二级探针依次 GHOSTTY_RESOURCES_DIR
+ *   （须非空）/ WEZTERM_VERSION / ITERM_SESSION_ID | ITERM_PROFILE |
+ *   ITERM_PROFILE_NAME / KITTY_WINDOW_ID（后三族在场即算——has 与 has_non_empty
+ *   的分野逐项对齐 :300-320），任一命中 → osc9；无命中才降 bel（诚实降级保留）。
+ *   现代 tmux 把 pane 内 TERM_PROGRAM 改写为 tmux，而随 new-session 环境传入的
+ *   探针变量原样在场——二级探针正是这条透传缝；
+ * - **tmux 不在场**：维持原律——TERM_PROGRAM 归一化命中五家 → osc9；其余/缺席 →
+ *   bel（R13 辖面只在 tmux 在场，二级探针不外扩到非 tmux 路）。
  */
 export function detectNotifyCarrier(env: NotifyEnv): NotifyCarrier {
   const termProgram = env.TERM_PROGRAM ?? '';
-  if (env.TMUX === undefined) {
-    return OSC9_TERM_PROGRAMS.includes(termProgram) ? 'osc9' : 'bel';
+  if (!isTmuxPresent(env)) {
+    return OSC9_TERM_PROGRAMS.has(normalizeTermProgram(termProgram)) ? 'osc9' : 'bel';
   }
-  // TMUX 在场——一级：TERM_PROGRAM 非空（trim 后）且 ≠ tmux 即采信（权威早退）
+  // tmux 在场——一级：TERM_PROGRAM 非空（trim 后）且 ≠ tmux 即采信（权威早退）
   const trimmed = termProgram.trim();
   if (trimmed.length > 0 && trimmed.toLowerCase() !== 'tmux') {
-    return OSC9_TERM_PROGRAMS.includes(trimmed) ? 'osc9' : 'bel';
+    return OSC9_TERM_PROGRAMS.has(normalizeTermProgram(trimmed)) ? 'osc9' : 'bel';
   }
   // 二级探针（对标来源 :300-320 同序）：命中任一即 OSC 9 支持终端
   //（四家皆在 supports_osc9 名册——命中与「支持 OSC 9」等价）
-  const ghostty = (env.GHOSTTY_RESOURCES_DIR ?? '').trim().length > 0; // has_non_empty
+  const ghostty = hasNonEmpty(env.GHOSTTY_RESOURCES_DIR); // has_non_empty
   const wezterm = env.WEZTERM_VERSION !== undefined; // has
   const iterm =
     env.ITERM_SESSION_ID !== undefined || env.ITERM_PROFILE !== undefined || env.ITERM_PROFILE_NAME !== undefined; // has
@@ -167,11 +204,12 @@ export function detectNotifyCarrier(env: NotifyEnv): NotifyCarrier {
 
 /**
  * 通知路由合成（纯函数——解析器形的数据源）：载波 = detectNotifyCarrier；tmux
- * 位 = TMUX 在场性的如实投影（与载波分账——对标来源 dcs_passthrough 与协议
- * 分立同形；包裹与否归 notify 消费：仅 osc9 载波走 DCS 包裹）。
+ * 位 = tmux 在场性（TMUX 或 TMUX_PANE 任一非空）的如实投影（与载波分账——对标
+ * 来源 dcs_passthrough 与协议分立同形；包裹与否归 notify 消费：仅 osc9 载波走
+ * DCS 包裹）。
  */
 export function resolveNotifyRoute(env: NotifyEnv): NotifyRoute {
-  return { carrier: detectNotifyCarrier(env), tmux: env.TMUX !== undefined };
+  return { carrier: detectNotifyCarrier(env), tmux: isTmuxPresent(env) };
 }
 
 /**

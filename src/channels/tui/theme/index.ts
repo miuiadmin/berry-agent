@@ -14,7 +14,13 @@ export { builtinPalette, DARK_PALETTE, LIGHT_PALETTE } from './palette.js';
 export type { ColorDepth, ResolvedTheme } from './resolve.js';
 export { DEFAULT_THEME, resolveTheme, selectionFgOn } from './resolve.js';
 export type { ColorEnv } from './detect.js';
-export { detectColorDepth, isDarkBackground, paletteForBackground, parseOsc11Reply } from './detect.js';
+export {
+  detectColorDepth,
+  isDarkBackground,
+  paletteForBackground,
+  parseOsc10Reply,
+  parseOsc11Reply,
+} from './detect.js';
 export { sessionColor } from './session-color.js';
 // 自定义主题文件面（/themes 批——07 §4.1 R2 挂账解挂批 + 命令面增补批）
 export type { LoadCustomThemeOptions } from './custom.js';

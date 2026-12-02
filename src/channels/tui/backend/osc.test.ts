@@ -284,6 +284,34 @@ describe('detectNotifyCarrier（载波探测纯函数）', () => {
     expect(detectNotifyCarrier({ KITTY_WINDOW_ID: '1' })).toBe('bel');
     expect(detectNotifyCarrier({ TERM_PROGRAM: 'kitty' })).toBe('osc9');
   });
+
+  it('【乙-1 修前红】TERM_PROGRAM 真值大小写归一（WezTerm / iTerm.app / Ghostty 直连与 tmux 内两路均命中 osc9）', () => {
+    // 直连路：真值大小写混写（WezTerm / Ghostty / iTerm.app / WarpTerminal / Kitty）
+    for (const tp of ['WezTerm', 'iTerm.app', 'Ghostty', 'WarpTerminal', 'Kitty', 'iTerm2', '  wez_term  ']) {
+      expect(detectNotifyCarrier({ TERM_PROGRAM: tp })).toBe('osc9');
+    }
+    // tmux 内继承路：一级非 tmux 且为支持终端真值 → 直接 osc9（不退 bel 误早退）
+    for (const tp of ['WezTerm', 'iTerm.app', 'Ghostty']) {
+      expect(detectNotifyCarrier({ ...TMUX_ENV, TERM_PROGRAM: tp })).toBe('osc9');
+    }
+  });
+
+  it('【乙-1 修前红】tmux 在场性 = TMUX 或 TMUX_PANE 任一非空（空串 / 纯空白不算在场、不包 DCS）', () => {
+    // 空串 / 纯空白 TMUX 不算 tmux 在场
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'WezTerm', TMUX: '' })).toEqual({ carrier: 'osc9', tmux: false });
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'WezTerm', TMUX: '   ' })).toEqual({ carrier: 'osc9', tmux: false });
+    // TMUX 空串时二级探针不启用（非 tmux 路）
+    expect(detectNotifyCarrier({ TMUX: '', KITTY_WINDOW_ID: '1' })).toBe('bel');
+    // 仅 TMUX_PANE 非空即算 tmux 在场（一级跳过 + 二级探针 + tmux:true DCS 位）
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'tmux', KITTY_WINDOW_ID: '1', TMUX_PANE: '%0' })).toEqual({
+      carrier: 'osc9',
+      tmux: true,
+    });
+    expect(resolveNotifyRoute({ TERM_PROGRAM: 'WezTerm', TMUX_PANE: '' })).toEqual({
+      carrier: 'osc9',
+      tmux: false,
+    });
+  });
 });
 
 describe('resolveNotifyRoute（载波 + tmux 包裹位合成——发送期解析器形的数据源）', () => {

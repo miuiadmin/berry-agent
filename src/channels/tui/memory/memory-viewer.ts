@@ -11,8 +11,10 @@
  *   行首 ✱〕→ 终态区〔listForExport 客户端 ownerKey + status ∈
  *   {dismissed, expired} 双过滤；TTL 未物化 active 行三区皆不进〕）；
  *   条目行与工具读面同形（`[m:短id] [kind] summary  id=<完整id>
- *   updated=<ISO>`——p-1 批时效尾缀同源），读出消毒经注入的 §8.2 统一函数
- *   罩住（secret 命中遮蔽原文保留 id 操作面、指令样命中引述注记）；
+ *   updated=<ISO>`——p-1 批时效尾缀同源；条目行 plain 自带左侧 2 列光标沟槽，
+ *   光标行 `› ` + 整行选中底色到右缘——panel-chrome 选中形单源，全屏 viewer /
+ *   picker 族同形〔Wave 1b 冷读闸甲-4〕；沟槽不入拖选复制文），读出消毒经注入的
+ *   §8.2 统一函数罩住（secret 命中遮蔽原文保留 id 操作面、指令样命中引述注记）；
  * - **键面动词族**（定形注③）：行动词 f（冻结切换——呈现层判向调
  *   freeze/unfreeze，终态行零义吞）/ d（忘掉——confirm 两段式；终态行零义
  *   吞、冻结行零义吞 + 底行提示「先 f 解冻」）/ r（恢复——终态行免
@@ -67,7 +69,15 @@ import { SELECTION_CAP_BYTES, SELECTION_CAP_NOTICE } from '../history/history-vi
 import type { OverlayContent } from '../overlay/overlay.js';
 import { tokenize } from '../../commands.js';
 import { fitLine } from '../row-segments.js';
-import { headStyleOf, renderViewerHintBar, VIEWER_HEAD_MARK } from '../panels/panel-chrome.js';
+import {
+  activeRowStyleOf,
+  CURSOR_MARK,
+  headStyleOf,
+  paintSelectionRow,
+  renderViewerHintBar,
+  selectedSpanStyleOf,
+  VIEWER_HEAD_MARK,
+} from '../panels/panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 // 提示行/分区头/投影行 dim——engine DIM_STYLE 单源直用（注⑩收编）
 import { DIM_STYLE } from '../../engine/index.js';
@@ -166,7 +176,8 @@ export interface MemoryViewerOptions extends MemoryViewerDataDeps {
    */
   readonly onCopy?: (text: string) => void;
   /**
-   * 主题（界面美化役 2026-10-01 美学批——头行 accent 着色注入位）：测试装配
+   * 主题（头行 accent 着色 + 光标行选中形注入位——Wave 1b 冷读闸甲-4：沿 picker
+   * 族先例，光标行走 panel-chrome 选中形单源 `› ` 沟槽 + 整行底色到右缘）：测试装配
    * 缺省 DEFAULT_THEME；主会话装配位已接线（tui-backend theme: this.theme）。
    */
   readonly theme?: ResolvedTheme;
@@ -187,8 +198,10 @@ const SECTION_LABEL: Readonly<Record<Section, string>> = Object.freeze({
   terminal: '已结束',
 });
 
-/** 光标行反色样式（整行最强存在感——SelectPanel 高亮行同载体） */
-const CURSOR_STYLE: Readonly<CellStyle> = Object.freeze({ inverse: true });
+/** 鼠标选区反相样式（拖选高亮——与光标选中形分职） */
+const SELECTION_INVERSE_STYLE: Readonly<CellStyle> = Object.freeze({ inverse: true });
+/** 条目行左侧光标沟槽宽（`› ` / `  `——全屏 viewer/picker 族统一两列沟槽） */
+const ENTRY_GUTTER_COLS = 2;
 
 /** 常态底行键面提示（按光标行分区动态拼段——零条目可见时行动词消隐；
  * 拼装走 hintLine 单源〔07 §4.4 律三——键位提示行全局统一形，串接符
@@ -257,6 +270,8 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
   /* ---- 视图态（rebuild 全量重建——动词后整表重取） ---- */
   private styledLines: readonly StyledLine[] = [];
   private entries: readonly EntryDesc[] = [];
+  /** 条目行逻辑行号集合（沟槽剔除与选区边界跳过用） */
+  private entryLineSet: ReadonlySet<number> = new Set();
   /** 光标（entries 下标；-1 = 零条目可见无处可指） */
   private cursor = -1;
   /** 健康五计数（投影两行数据源） */
@@ -286,8 +301,15 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
   private selectionNotice: string | null = null;
   /** 选区复制写出柄（装配位注入——缺席 = release 零写出） */
   private readonly onCopy: ((text: string) => void) | undefined;
+  /** 当前主题（构造注入 + setTheme 运行时换装单源——Wave 1b 冷读闸甲-4） */
+  private theme: ResolvedTheme;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
-  private readonly headStyle: Readonly<CellStyle>;
+  private headStyle: Readonly<CellStyle>;
+  /**
+   * 光标行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = 整行填充底色 + 可读前景 + bold；缺席回退 inverse + bold）
+   */
+  private activeRowStyle: Readonly<CellStyle>;
 
   constructor(options: MemoryViewerOptions) {
     super(); // 无 maxHeight——副屏 root 直收 region 全高
@@ -302,7 +324,9 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     // 会话键位册自持（单行守卫册驱动判据用——与 exportEditor 同实例；缺席
     // 自建缺省册，单测语义）
     this.keymap = options.keymap ?? new Keymap();
-    this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
+    this.theme = options.theme ?? DEFAULT_THEME;
+    this.headStyle = headStyleOf(this.theme);
+    this.activeRowStyle = activeRowStyleOf(this.theme);
     // 单行档——导出参数行（同册注入）；minPresentedLines 1 + padRows 0 =
     // 底铬瞬时输入行 opt-out（五件批 A+B 呈现策略辖主 composer 不辖底铬——
     // 单行形设计锁，量高恒 1 回归旧几何）
@@ -317,6 +341,13 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     });
     this.exportEditor.setFocused(false);
     this.rebuild(); // 开屏快照（光标落首条——顶部对齐）
+  }
+
+  /** 主题换装（沿 picker 族 setTheme 先例——头行 / 光标行派生样式同步重建） */
+  setTheme(theme: ResolvedTheme): void {
+    this.theme = theme;
+    this.headStyle = headStyleOf(theme);
+    this.activeRowStyle = activeRowStyleOf(theme);
   }
 
   /** 量高：头行 + 视口全量 + 底铬（输入态 = Editor；其余恒 1 行） */
@@ -613,7 +644,7 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     return flip ? [this.selFocus, this.selAnchor] : [this.selAnchor, this.selFocus];
   }
 
-  /** 选区明文（行间拼 LF——release 复制与帽计量的单源；空选区空串） */
+  /** 选区明文（行间拼 LF——release 复制与帽计量的单源；条目行剔除左侧 2 列装饰沟槽；空选区空串） */
   private selectionText(): string {
     const bounds = this.selectionBounds();
     if (bounds === null) return '';
@@ -621,8 +652,9 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     const parts: string[] = [];
     for (let line = from.line; line <= to.line; line++) {
       const plain = this.styledLines[line]?.plain ?? '';
-      const start = line === from.line ? from.col : 0;
-      const end = line === to.line ? to.col : plain.length;
+      const gutter = this.entryLineSet.has(line) ? ENTRY_GUTTER_COLS : 0;
+      const start = Math.max(gutter, line === from.line ? from.col : 0);
+      const end = Math.max(start, line === to.line ? to.col : plain.length);
       parts.push(plain.slice(start, end));
     }
     return parts.join('\n');
@@ -823,6 +855,7 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     }
     this.styledLines = lines;
     this.entries = entries;
+    this.entryLineSet = new Set(entries.map((e) => e.lineIndex));
     super.setLines(lines.map((l) => l.plain));
 
     // —— 光标锚定（同 id 优先 → 原位就近钳制 → 零条目 -1）——
@@ -862,9 +895,11 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
       section !== 'terminal' && row.validFrom !== null && row.validFrom > Date.now()
         ? `（${Math.ceil((row.validFrom - Date.now()) / 86_400_000)}天后生效）`
         : '';
-    const plain = sanitizeLineText(
+    // 条目行首预留 2 列光标沟槽（非光标行两空格、光标行首段写 `› `——与全屏
+    // viewer/picker 族对齐；预留进 plain 使 ScrollView 折宽天然计入不溢右缘）
+    const plain = `  ${sanitizeLineText(
       `${section === 'frozen' ? '✱ ' : ''}[m:${shortIdOf(row.id)}] [${row.kind}] ${body}${pendingFrom}  id=${row.id}  updated=${fmtTs(row.updatedAt)}${suffix}`,
-    );
+    )}`;
     return section === 'terminal'
       ? { plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] }
       : { plain, runs: [] };
@@ -881,9 +916,11 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
 
   /**
    * 视口切片带样式写出：样式段（dim 分区头/投影行/终态行）按切片边界分段
-   * 落格 + 光标行整行反色叠加 + 选区段反相叠加（挂账解挂批①——HistoryViewer
-   * 同载体）。列位经 prefixDisplayWidth 换算（CJK 双宽对齐与折叠算术同源
-   * ——HistoryViewer writeSlice 同构的简化形：无搜索高亮面）。
+   * 落格 + 光标行走选中形单源（Wave 1b 冷读闸甲-4——`paintSelectionRow` 整行
+   * 铺底到右缘、`› ` 沟槽、行内各 span 走 `selectedSpanStyleOf` 保自身语义前景、
+   * 次级 dim 段同底去 dim 不加粗、16 档回退反显加粗）+ 选区段反相叠加（挂账
+   * 解挂批①——HistoryViewer 同载体）。列位经 prefixDisplayWidth 换算（CJK 双宽
+   * 对齐与折叠算术同源——HistoryViewer writeSlice 同构的简化形：无搜索高亮面）。
    */
   protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
     const styled = this.styledLines[seg.line];
@@ -891,19 +928,31 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     const start = seg.startCol;
     const end = seg.startCol + seg.length;
     const cursorLine = this.cursorEntry()?.lineIndex;
-    const isCursor = cursorLine === seg.line; // 光标行——整切片反色（叠加在样式段上）
-    // 选区段（本切片所在逻辑行的选中区间——与光标行同 inverse 载体叠加）
-    const sel = this.selectionSpanFor(seg.line);
-    const selStart = sel !== null ? Math.max(sel.start, start) : end;
-    const selEnd = sel !== null ? Math.min(sel.end, end) : start;
-    // 分段边界：切片端点 ∪ 样式段端点 ∪ 选区端点（升序去重）
-    const cuts = new Set<number>([start, end]);
-    for (const run of styled.runs) {
-      if (run.start > start && run.start < end) cuts.add(run.start);
-      if (run.end > start && run.end < end) cuts.add(run.end);
+    const isCursor = cursorLine === seg.line;
+    const isEntry = this.entryLineSet.has(seg.line);
+    const gutter = isEntry ? ENTRY_GUTTER_COLS : 0;
+    const row = region.row + displayRow;
+    // 光标行先整行铺选中底到区域右缘（截断行 / 短行尾段补齐；溢出档滚动条在
+    // super.render 末尾盖画最右列不冲突）；首段写 `›` 沟槽（列 1 空格已在底色中）
+    if (isCursor) {
+      paintSelectionRow(buffer, row, region.col, region.width, this.activeRowStyle);
+      if (start === 0) buffer.writeText(row, region.col, CURSOR_MARK, this.activeRowStyle);
     }
-    if (selStart > start && selStart < end) cuts.add(selStart);
-    if (selEnd > start && selEnd < end) cuts.add(selEnd);
+    // 光标行首段跳过前 2 列沟槽（已以 activeRowStyle 落 `› `，避免被终态行
+    // DIM_STYLE 覆写抹去 `›`）
+    const contentStart = isCursor && start === 0 ? Math.min(ENTRY_GUTTER_COLS, end) : start;
+    // 选区段（本切片所在逻辑行的选中区间——条目行剔除左侧 2 列装饰沟槽）
+    const sel = this.selectionSpanFor(seg.line);
+    const selStart = sel !== null ? Math.max(sel.start, contentStart, gutter) : end;
+    const selEnd = sel !== null ? Math.min(sel.end, end) : contentStart;
+    // 分段边界：内容端点 ∪ 样式段端点 ∪ 选区端点（升序去重）
+    const cuts = new Set<number>([contentStart, end]);
+    for (const run of styled.runs) {
+      if (run.start > contentStart && run.start < end) cuts.add(run.start);
+      if (run.end > contentStart && run.end < end) cuts.add(run.end);
+    }
+    if (selStart > contentStart && selStart < end) cuts.add(selStart);
+    if (selEnd > contentStart && selEnd < end) cuts.add(selEnd);
     const bounds = [...cuts].sort((a, b) => a - b);
     const baseCols = prefixDisplayWidth(styled.plain, start);
     for (let i = 0; i + 1 < bounds.length; i++) {
@@ -917,13 +966,13 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
         }
       }
       if (isCursor) {
-        style = style === undefined ? CURSOR_STYLE : { ...style, inverse: true };
+        style = selectedSpanStyleOf(this.theme, style);
       }
       if (from >= selStart && from < selEnd) {
-        style = style === undefined ? CURSOR_STYLE : { ...style, inverse: true };
+        style = style === undefined ? SELECTION_INVERSE_STYLE : { ...style, inverse: true };
       }
       buffer.writeText(
-        region.row + displayRow,
+        row,
         region.col + prefixDisplayWidth(styled.plain, from) - baseCols,
         styled.plain.slice(from, to),
         style,

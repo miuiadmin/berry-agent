@@ -96,8 +96,15 @@ export function detectHourCycle(env: HourCycleEnv = {}): ClockHourCycle {
   if (/^(c|posix)(\.|$)/i.test(name)) return 'h23';
   const locale = name === '' ? undefined : name.split('@')[0]!.split('.')[0]!.replace(/_/g, '-');
   try {
-    const cycle = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions().hourCycle;
-    return cycle === 'h11' || cycle === 'h12' ? 'h12' : 'h23';
+    // 合法但未知的 locale（如 xx_YY / und——Intl 无匹配条目时 Node 回落到宿主默认
+    // 或根语言 und，ICU 根档是 12 小时制；Wave 1b 冷读闸甲-5）：supportedLocalesOf
+    // 判空或解析结果落 und 均视同未知偏好，回退 24 小时制
+    if (locale !== undefined && Intl.DateTimeFormat.supportedLocalesOf([locale]).length === 0) {
+      return 'h23';
+    }
+    const resolved = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions();
+    if (resolved.locale === 'und') return 'h23';
+    return resolved.hourCycle === 'h11' || resolved.hourCycle === 'h12' ? 'h12' : 'h23';
   } catch {
     return 'h23'; // 坏形 locale 串（Intl RangeError）——回退既有 24 小时制
   }
