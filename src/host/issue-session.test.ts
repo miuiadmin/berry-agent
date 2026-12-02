@@ -460,32 +460,35 @@ describe('createIssueSessionFactory（成熟度缺口 #5——真工厂全环）
     // 本景误判 needs-human，故注 allow 条目免问（非 fs 族 pattern 忽略）
     const { faux, stack } = rigStack(rt, ws, { toolPolicy: [{ tool: 'issue_slow_probe', decision: 'allow' }] });
     const afford = mutableAfford(true);
+    // 每段慢工具时长与时滞帽（两常量成对——余量账见下）
+    const STEP_MS = 240;
+    const STALL_CAP_MS = 840;
     const factory = createIssueSessionFactory({
       stack,
       canAfford: afford.canAfford,
       warn: () => {},
       pollMs: 5,
-      // 余量账（2026-10-09 CI run 37813819227 coverage 腿 flake 定谳后扩容）：
-      // 段间隔 ≈ sleep 80 + 管线开销，须 < 帽 200（抖动余量 120ms——原 60/120
-      // 仅 2×，coverage 仪表化拉伸事件管线即破帽误杀；破帽本身即证 CI 慢机
-      // 单段间隔曾 ≥120ms，即管线开销 ≥60ms）；总时长 ≈ 4×80=320 > 帽 200
-      // （总时长超帽侧余量同 120ms——覆盖槽两侧余量等量的平衡点通式
-      // cap=(段数+1)/2×sleep，4 段即 2.5×80=200；挖 25 轮勘正：原句
-      // 「cap=2×sleep」系 3 段形系数（(3+1)/2=2、2×60=120 旧形恒等）随
-      // 四段扩容漏迁，2×80=160≠200）。
-      stallTimeoutMs: 200,
+      // 余量账（2026-10-09 CI run 37813819227 coverage 腿 flake 后 60/120 → 80/200；
+      // 2026-12-02 定时 CI run 46917552892 flaky-probe 腿第二轮再破 → 240/840）：
+      // 段间隔 ≈ sleep + 管线开销，须 < 帽；总时长 ≥ 4×sleep（四段慢工具，管线
+      // 开销只会加长），须 > 帽。两侧不对称：总时长侧由构造恒成立（4×240=960 >
+      // 840，余量 120ms 不随机器快慢变），帽可以尽量往总时长侧靠——段间隔侧余量
+      // 840−240=600ms（2.5×sleep）全给管线抖动。原「两侧余量等量」通式
+      // cap=(段数+1)/2×sleep 把一半余量留给了不需要的一侧：80/200 时段间隔侧只有
+      // 120ms，慢机上单段管线开销超它即被误杀（破帽 = 机器慢，不是被测行为错）。
+      stallTimeoutMs: STALL_CAP_MS,
     });
 
-    // 四段工具环（每段慢工具 80ms）：种子 → toolCall assistant（durable）→
-    // 80ms → tool/result（durable）→ toolCall → … ×4 → 终答。
-    // 总时长 ~320ms > 帽 200ms，但任意两 durable 事件间隔 ~80ms + 管线开销
+    // 四段工具环（每段慢工具 STEP_MS）：种子 → toolCall assistant（durable）→
+    // STEP_MS → tool/result（durable）→ toolCall → … ×4 → 终答。
+    // 总时长 ≥ 960ms > 帽 840ms，但任意两 durable 事件间隔 ~240ms + 管线开销
     // < 帽——末位事件 time 逐段刷新钟，不误杀（帽停滞不帽时长的 durable 级锁）
     const slowTool = (): ToolDefinition => ({
       name: 'issue_slow_probe',
-      description: '慢探针（80ms——durable 推进间隔制造位）',
+      description: `慢探针（${STEP_MS}ms——durable 推进间隔制造位）`,
       parameters: { type: 'object', properties: {} },
       execute: async () => {
-        await sleep(80);
+        await sleep(STEP_MS);
         return { content: [{ type: 'text', text: 'ok' }] };
       },
     });
@@ -503,7 +506,10 @@ describe('createIssueSessionFactory（成熟度缺口 #5——真工厂全环）
       tools: [slowTool()],
     });
     const result = await settle(outcome, 8000);
-    expect(result.status).toBe('completed'); // 总时长超帽不误杀（对照 ⑦ 零推进景）
+    // 断言消息带终态 reason——再 flare 时可直接定性是哪一臂收口（watchdog 归因文案 / 其它失败因）
+    expect(result.status, `终态 reason：${result.status === 'failed' ? result.reason : '（非 failed）'}`).toBe(
+      'completed',
+    ); // 总时长超帽不误杀（对照 ⑦ 零推进景）
     factory.dispose();
     await rt.shutdown();
   });
