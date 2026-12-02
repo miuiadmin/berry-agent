@@ -1870,12 +1870,16 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
 /* ---------------- 背压、退出码与回归锁补齐（03 §10.6 2026-12-03 批丁①·丁④） ---------------- */
 
 describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出码（真组合根——03 §10.6 2026-12-03 批）', () => {
-  /** 起一只携带 faux 渠道凭证与双模型（m1/m2）的冷入口（独立进程语义，无活体会话） */
+  /**
+   * 起一只携带 faux 渠道凭证与双模型（m1/m2）的冷入口（独立进程语义，无活体会话）。
+   * onRuntime 透传位——跨进程续接族用例经它观测 persistence.loadSession 的回库读数。
+   */
   function bootCrossProcEntry(opts: {
     faux: ReturnType<typeof fauxProvider>;
     ws: string;
     dataDir: string;
     model?: string;
+    onRuntime?: (runtime: HostRuntime) => void;
   }) {
     const input = new PassThrough();
     const out = new LineRig();
@@ -1887,6 +1891,7 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       model: opts.model ?? 'faux-cross/m1',
       env: { FAUX_CROSS_API_KEY: 'k' },
       version: 'test',
+      ...(opts.onRuntime !== undefined ? { onRuntime: opts.onRuntime } : {}),
     });
     return { input, out, entry };
   }
@@ -1921,7 +1926,17 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
 
     // 入口 2（全新进程语义，三枚会话 driverOf 均为 undefined）：分别首调 resume / set_mode / set_model
-    const e2 = bootCrossProcEntry({ faux, ws, dataDir });
+    // 回库读数观测位（观察 spy——包住真实现不替换）：resume 是否真把会话开进活体表只在这里可见
+    let loadsOf = (_sessionId: string): number => 0;
+    const e2 = bootCrossProcEntry({
+      faux,
+      ws,
+      dataDir,
+      onRuntime: (rt) => {
+        const loadSessionSpy = vi.spyOn(rt.persistence, 'loadSession');
+        loadsOf = (sessionId: string): number => loadSessionSpy.mock.calls.filter(([id]) => id === sessionId).length;
+      },
+    });
     try {
       await rpcAsk(e2.input, e2.out, 'initialize', { protocolVersion: 1 });
 
@@ -1937,6 +1952,13 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       expect(resumedBody.models?.currentModelId).toBe('faux-cross/m1');
       expect(resumedBody.models?.availableModels.map((m) => m.modelId)).toEqual(['faux-cross/m1', 'faux-cross/m2']);
       expect(resumedBody.configOptions?.[0]).toMatchObject({ id: 'model', currentValue: 'faux-cross/m1' });
+      // resume 确把会话开进活体表（恢复句柄）：sResume 的回库装载恰 1 次、来自 manager.open。
+      // 紧接着二调——manager.open 对在册会话幂等、sessionModelOf 读活体，合计仍 1 次；
+      // resumeSession 失效成空操作时，两调的回执都靠 sessionModelOf 回库各读一次（计数 2）
+      expect(loadsOf(sResume)).toBe(1);
+      const resumedAgain = await rpcAsk(e2.input, e2.out, 'session/resume', { sessionId: sResume });
+      expect(resumedAgain.error).toBeUndefined();
+      expect(loadsOf(sResume)).toBe(1);
 
       // 2) sMode 冷态首调 session/set_mode → 直走 ?? manager.open 回落
       const modeResp = await rpcAsk(e2.input, e2.out, 'session/set_mode', { sessionId: sMode, modeId: 'read_only' });
@@ -2068,11 +2090,16 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
         };
       },
     });
-    await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
-    input.end();
-    // 修前 acp-entry 未读 runtime.shutdownFlushFailure，EOF 恒退 0
-    await expect(entry).resolves.toBe(1);
-    expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    try {
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      input.end();
+      // 修前 acp-entry 未读 runtime.shutdownFlushFailure，EOF 恒退 0
+      await expect(entry).resolves.toBe(1);
+      expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
   });
 
   it(
@@ -2083,6 +2110,13 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       faux.setResponses([() => messageOf('stdio-healthy')]);
       const ws = tmpDir('acp-sock-stall-ws-');
       const dataDir = tmpDir('acp-sock-stall-data-');
+      // 事件驱动等待（不盲睡）：face 的背压逾帽日志经 logger.warn 落 process.stderr——
+      // 观察到「写出背压超时」才确认服务端 socket face 确因逾帽收口
+      const stderrChunks: string[] = [];
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+        stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stderr.write);
       const holder = bootAcp({ faux, model: 'faux-sock-stall/m1', ws, dataDir });
       // 等待 holder 听好 acp.sock 后连上一枚裸 unix socket 客户端
       let sock: net.Socket | undefined;
@@ -2118,9 +2152,10 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
         const batch = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'noop' })}\n`.repeat(30_000);
         peerSocket.write(batch);
 
-        // 等待服务端 socket face 5s 写出背压逾帽触发 shutdown(1) → socket.end()；
+        // 等待服务端 socket face 5s 写出背压逾帽触发 shutdown(1) → socket.end()——以逾帽日志为
+        // 事件锚（盲睡 5.4s 在慢机上有竞态：逾帽表自首次塞写起算，排空早于逾帽即前功尽弃）；
         // 对端恢复排空读取才能观察到半关 FIN（不读则 FIN 滞留在未读数据之后）
-        await new Promise((resolve) => setTimeout(resolve, 5_400));
+        await waitFor(() => stderrChunks.join('').includes('写出背压超时'), 15_000);
         peerSocket.resume();
         await waitFor(() => peerEnded, 5_000);
 
@@ -2141,6 +2176,7 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
         sock?.destroy();
         holder.input.end();
         await holder.entry.catch(() => 1);
+        stderrSpy.mockRestore();
       }
     },
   );

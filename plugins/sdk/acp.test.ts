@@ -2506,7 +2506,11 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
       expect(update.sessionUpdate).toBe('tool_call_update');
       expect(update.toolCallId).toBe('call-9');
     }
-    expect((updates[0]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe('{"percent":50}');
+    expect(updates[0]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: '{"percent":50}' } }],
+    });
     expect((updates[1]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe(
       '{"content":[{"type":"text","text":"$ ls\\nfile1"}]}',
     );
@@ -2631,10 +2635,7 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
     const r = await bootSession();
     /** 该会话全部 prompt 应答帧（无 method、带 id 的出站帧） */
     const answers = (): Array<{ id: number | string | null; result?: unknown; error?: { message?: string } }> =>
-      r.messages.filter(
-        (m) =>
-          m.method === undefined && m.id !== undefined && m.id !== null && m.method !== 'session/request_permission',
-      ) as never;
+      r.messages.filter((m) => m.method === undefined && m.id !== undefined && m.id !== null) as never;
 
     // 1) completed：两问齐收 end_turn
     const a1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'a1' }] });
