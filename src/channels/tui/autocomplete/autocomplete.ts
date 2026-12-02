@@ -17,12 +17,17 @@
  * registerCommand 签名三参数无 schema）、@ 文件段源实机行走归装配批。
  */
 import { isThenable } from './async.js';
-import type { AutocompleteContext, AutocompleteItems, AutocompleteOutcome } from './provider.js';
+import type { AutocompleteContext, AutocompleteItems, AutocompleteOutcome, AutocompleteRoute } from './provider.js';
 import { firstTokenRange, tokenAtCursor } from './token.js';
 
 /**
  * 三源注入面（R6 批 10j——异步形协议：源可返同步数组〔快路〕或 Promise；
  * signal 取消在途。缺省无源——装配按需接）。
+ *
+ * R38（2026-12-02 TUI 对标 Codex 批——07 §4.1 L211 补全弹层条批注「统一提及
+ * 弹层」）：`mentions` 是**装配位并流面**——文件 / 目录（FileMentionSource 现件）
+ * 、技能（`$名`）、插件（`@名`）三类来源在装配根合并后经本位注入（并流与
+ * 去重律归 host 装配件，本件只路由）；三源路由序 @ 优先 → 命令名 → 参数段不变。
  */
 export interface AutocompleteSources {
   /** 命令名源（query = 去斜杠前缀） */
@@ -68,7 +73,7 @@ export class CombinedAutocompleteProvider {
     // 路由一：@ 前缀（任意位置——命令参数段内也可 mention 文件）
     if (token.text.startsWith('@')) {
       const query = token.text.slice(1);
-      return this.collect(this.sources.mentions?.(query, effectiveSignal), query, token.start, token.end);
+      return this.collect(this.sources.mentions?.(query, effectiveSignal), query, token.start, token.end, 'mention');
     }
 
     // 命令段判据只在首逻辑行（多行输入的斜杠命令 = 首行起手式）
@@ -83,7 +88,7 @@ export class CombinedAutocompleteProvider {
       // 路由二：光标就在首 token 内且 / 前缀——命令名段
       if (!token.text.startsWith('/')) return null; // 首 token 非命令——普通文本不补
       const query = token.text.slice(1);
-      return this.collect(this.sources.commands?.(query, effectiveSignal), query, token.start, token.end);
+      return this.collect(this.sources.commands?.(query, effectiveSignal), query, token.start, token.end, 'command');
     }
     // 路由三：首 token 是已终结命令（/xxx）——光标 token 属参数段
     const firstText = line.slice(first.start, first.end);
@@ -98,6 +103,7 @@ export class CombinedAutocompleteProvider {
       token.text,
       token.start,
       token.end,
+      'argument',
     );
   }
 
@@ -110,17 +116,20 @@ export class CombinedAutocompleteProvider {
    *   修前此处归一 null 使该分支结构性不可达）。
    * query 收口注入（批 C 件 a）：三路由各自的去前缀 query 随 result 单源
    * 透出（弹层命中 bold 供数——(label, query) 现算）。
+   * route 收口注入（R38）：三路由各自的命名言随 result 透出——弹层键面分职
+   * 判据（command 路 Enter 补全并执行 / mention 路插入尾补分隔符）。
    */
   private collect(
     items: AutocompleteItems | undefined,
     query: string,
     replaceStart: number,
     replaceEnd: number,
+    route: AutocompleteRoute,
   ): AutocompleteOutcome {
     if (items === undefined) return null;
     if (isThenable(items)) {
-      return items.then((list) => ({ items: list, query, replaceStart, replaceEnd }));
+      return items.then((list) => ({ items: list, query, replaceStart, replaceEnd, route }));
     }
-    return { items, query, replaceStart, replaceEnd };
+    return { items, query, replaceStart, replaceEnd, route };
   }
 }

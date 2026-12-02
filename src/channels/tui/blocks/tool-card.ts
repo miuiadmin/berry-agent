@@ -45,13 +45,13 @@
  * 行集是无色 plain 行，携入即与 bodyRuns 双源）；插件对 bash 注册非 null 行集
  * 仍后写胜出（插件渲染钩子优先律不破）。
  *
- * ⑤（R-5 件 B）：组卡折叠态收敛单行 ` • Ran N commands · hint 展开`（• =
- * 最差态语义色、Ran bold、hint dim、无终态符号位）——失败/未完成组不收敛
- * 恒逐条展开（失败可见性优先）；组卡折叠预览帽路退役（折叠即单行、展开即
- * 全量）；终态符号族 ✓/✗ 恒加 bold（⏹ 维持次文档——statusSymbolStyle 单源）。
- * 组卡失败条目嵌套输出窗维持头 2 + 省略 + 尾 2 整窗单色形（07 §4.1 L378
- * 「组卡嵌套窗维持」——renderExecOutputWindow 旧形唯一消费位；exec 组卡逐卡化
- * 归 R29 另批）。
+ * ⑤（R-5 件 B）：探索组卡折叠态收敛单行 ` • 已探索 N 项 · hint 展开`（• =
+ * 语义色、动词 bold、hint dim、无终态符号位）——失败/未完成组不收敛恒逐条
+ * 展开（失败可见性优先）；终态符号族 ✓/✗ 恒加 bold（⏹ 维持次文档——
+ * statusSymbolStyle 单源）。exec 折叠组卡（`• Ran N commands`）随 2026-12-02
+ * R43 退役（07 §4.1 L196 R29/spec-9 翻档）——非探索 exec 每命令独占一卡按 R28
+ * compact 形呈现；探索组失败条目行尾红 `(exit N)` 标注、失败不切窗（spec-7）。
+ *
  *
  * diff 档（edit 类工具——patch 体卡；⑥ Codex 样式复刻批 R-5 件 C）：patch
  * 体段结构化（word-diff 件 parsePatchSections）→ 专用卡头（`• ` dim + 动词
@@ -104,25 +104,6 @@ import { toolFaceZh } from '../../../contracts/index.js';
 /** 卡终态（↔ ToolResultMessage isError / details.aborted 的呈现分档） */
 export type ToolCardStatus = 'success' | 'error' | 'aborted';
 
-/** exec 折叠组命令条目（07 §4.1 V-3 注⑩ 符号册 exec 折叠组词条——窗收口时铸入） */
-export interface ToolCardGroupCommand {
-  /** 命令文本（bash 调用参数 command 键——数据面事实，呈现层只读） */
-  readonly command: string;
-  /** 条目终态（组级最差态聚合的数据源） */
-  readonly status: ToolCardStatus;
-  /** 退出码（bash 数据面卡体首行 `Exit code: N` 解析值；缺席 = 无码形） */
-  readonly exitCode?: number;
-  /**
-   * 失败条目输出窗行（挖掘 40 轮件 B——失败可见性扩至输出可见）：仅
-   * status !== 'success' 条目铸入（成功条目纯摘要零变）；源 = cardBodyOf
-   * 单源过账（头尾 100+100 存账帽 + 2000 码点单行帽自动继承零新帽），首行
-   * `Exit code: N` 码形已剥（防与退出码位双显——只剥码形，信号终止/超时
-   * 无码形不剥）。呈现面失败摘要行后嵌套窗（折叠档头2+省略+尾2 预览 /
-   * ctrl+o 会话级展开档全量——复用会话级展开既有律）。
-   */
-  readonly outputLines?: readonly string[];
-}
-
 /**
  * 探索组条目（07 §4.1 V-3 注⑩ 探索组卡批词条——窗收口时从 toolCall 参数 +
  * toolResult 终态铸入）：**归并住铸卡位**——同工具 ∧ 相邻 ∧ 双侧成功的条目
@@ -136,25 +117,23 @@ export interface ExploringGroupEntry {
   readonly args: readonly string[];
   /** 条目终态（组级最差态聚合 + ✗/⏹ 前置位的数据源） */
   readonly status: ToolCardStatus;
+  /**
+   * 退出码（R43——07 §4.1 L196 R29/spec-7 翻档：失败 / 中止条目回执首行
+   * `Exit code: N` 解析值；缺席 = 无码形〔内建工具 `[CODE]` 回执 / 信号终止〕；
+   * 成功条目不铸——零码不显）。呈现位 = 行尾 ` (exit N)` 标注（search〔grep〕
+   * exit 1 取 dim）。
+   */
+  readonly exitCode?: number;
   /** 错误首行（error 态嵌套诊断行数据源；缺席 = 无诊断行） */
   readonly errorFirstLine?: string;
 }
 
 /**
- * exec 折叠组卡数据（07 §4.1 V-3 注⑩ 符号册 exec 折叠组词条——tool-card 块
- * 组变体之一）：count = 窗内**已完成 toolResult 配对**条数 N（卡头 `• Ran N
- * commands` 消费——孤儿在飞不入 N）；commands = 各命令一行摘要的数据源。
- */
-export interface ToolCardExecGroupData {
-  readonly kind: 'exec';
-  readonly count: number;
-  readonly commands: readonly ToolCardGroupCommand[];
-}
-
-/**
- * 探索组卡数据（07 §4.1 V-3 注⑩ 探索组卡批词条——tool-card 块组变体之二）：
- * count = 窗内已完成配对条目数 N（**归并前**——卡头 `已探索 N 项` 消费）；
- * entries = 归并后行数据源（渲染位零算法——组数据是摘要终形）。
+ * 探索组卡数据（07 §4.1 V-3 注⑩ 探索组卡批词条——tool-card 块组变体）：count =
+ * 窗内已完成配对条目数 N（**归并前**——卡头 `已探索 N 项` 消费）；entries = 归并后
+ * 行数据源（渲染位零算法——组数据是摘要终形）。exec 折叠组数据随 R43 退役
+ * （`• Ran N commands` 组卡形不在类型面——非探索 exec 每命令独占一卡，codex
+ * tui/src/exec_cell/model.rs:111-135 add_call 仅探索 cell 接探索调用）。
  */
 export interface ToolCardExploringGroupData {
   readonly kind: 'exploring';
@@ -162,8 +141,8 @@ export interface ToolCardExploringGroupData {
   readonly entries: readonly ExploringGroupEntry[];
 }
 
-/** 组卡数据判别联合（exec/探索两族——显式判别位，渲染位按 kind 分诊） */
-export type ToolCardGroupData = ToolCardExecGroupData | ToolCardExploringGroupData;
+/** 组卡数据（R43 起仅探索一族——判别位 kind 保留供渲染分诊与退役锁） */
+export type ToolCardGroupData = ToolCardExploringGroupData;
 
 /**
  * 折叠档预览帽（UX 五问题批⑤——帽值语义翻**总帽 5**）：修前语义 = 尾 5 行
@@ -255,10 +234,9 @@ export interface ToolCardView {
   /** 插件渲染腿载荷（07 §4.1 钉位注——缺席 = 宿主缺省卡体） */
   readonly renderInput?: ToolCardRenderInput;
   /**
-   * 折叠组数据（判别联合 ToolCardGroupData——exec/探索两族，07 §4.1 V-3 注⑩
-   * 符号册 exec 折叠组 + 探索组卡两词条）：在场 = 组卡变体（exec 族卡头
-   * `• Ran N commands` + 组级最差态符号 + 各命令一行摘要体；探索族卡头
-   * `• 已探索 N 项`——两族按 kind 分诊渲染）；缺席 = 单卡三态形（R4 既有律）。
+   * 组卡数据（ToolCardGroupData——07 §4.1 V-3 注⑩ 探索组卡批词条；exec 折叠组
+   * 随 2026-12-02 R43 退役）：在场 = 探索组卡变体（卡头 `• 已探索 N 项` + 逐条
+   * 子行）；缺席 = 单卡三态形（R4 既有律——exec 族每命令独占一卡）。
    * 组卡是宿主组级聚合面——不铸 renderInput（插件腿不进组卡）。
    */
   readonly group?: ToolCardGroupData;
@@ -640,8 +618,8 @@ const EXEC_TITLE_EXITED = 'Exited';
 /** 信号终止 null 形标题括号段（既有状态行文案 `（信号终止）` 复用——R28 状态行退役后信息位迁标题） */
 const EXEC_TITLE_SIGNAL = '（信号终止）';
 
-/** exec 退出码行判形（bash 数据面 `Exit code: N` 首行——数字码 / null 信号终止两形；整行恒等才中） */
-const EXEC_EXIT_CODE_LINE = /^Exit code: (\d+)$/;
+/** exec 退出码行判形（bash 数据面 `Exit code: N` 首行——整数码含负码 / null 信号终止两形；整行恒等才中） */
+const EXEC_EXIT_CODE_LINE = /^Exit code: (-?\d+)$/;
 
 /** exec 信号终止行判形（null（信号终止）形——退出状态缺席的显式形） */
 const EXEC_SIGNAL_LINE = /^Exit code: null（信号终止）$/;
@@ -899,168 +877,32 @@ function commandRuns(line: string, offset: number, theme: Readonly<ResolvedTheme
 /**
  * 组级最差态聚合（词条三态序：任一 aborted ⏹ > 任一 error ✗ > 全成 ✓——
  * 中止优先于失败）：渲染位从组数据现算（数据单源——与铸卡位同式，块面
- * status 字段是账面冗余位非渲染源）。exec/探索两族同式（判别联合分诊
- * 取条目集）。
+ * status 字段是账面冗余位非渲染源）。R43 起 exec 折叠组卡退役——组数据仅探索一族。
  */
 function worstGroupStatus(group: ToolCardGroupData): ToolCardStatus {
-  const statuses =
-    group.kind === 'exec'
-      ? group.commands.map((command) => command.status)
-      : group.entries.map((entry) => entry.status);
+  const statuses = group.entries.map((entry) => entry.status);
   if (statuses.some((status) => status === 'aborted')) return 'aborted';
   if (statuses.some((status) => status === 'error')) return 'error';
   return 'success';
 }
 
 /**
- * 组卡渲染分诊（判别联合——exec/探索两族同壳）：折叠收敛判据两族同律
- * （折叠档 × 全成功组才收敛；失败/未完成组不收敛——失败可见性优先），
- * 展开形各自渲染。
- *
- * exec 折叠组卡形（07 §4.1 V-3 注⑩ 符号册 exec 折叠组词条——组级形；
- * ⑤ 收敛翻档）：折叠态 × 全成功组 → **收敛单行** ` • Ran {N} commands ·
- * {hint} 展开`（• = 组内最差态语义色〔非新键〕含首空格段、Ran 动词段
- * bold 〔exec 单卡先例〕、` · hint 展开` 段 dim；**无终态符号位**——「组级
- * 最差态符号」半句随 ⑤ 翻档）；展开态逐条形维持（头 = 终态符号 +
- * `• Ran {N} commands`）。逐条行 = 各命令一行摘要（`$ ` 前缀 dim +
- * 命令文本截断〔ellipsize `…` 单源——界面美化役注① 全域律〕+ 退出码位
- * 〔失败腿非零码 ` (N)` 后缀 error 色；成功零码不显——UX 批④ 信息零值不
- * 占屏同律〕）；卡体帽 200 行同律；折叠/展开走 ctrl+o 会话级既有律（组卡
- * 即卡零新展开机制——折叠预览帽路在组卡随 ⑤ 退役：折叠即单行、展开即
- * 全量）。纯函数：同 (组数据, columns) 恒同行集（repaint 投影重建同管线
- * 零漂移）。
+ * 组卡渲染分诊（探索族——exec 折叠组卡随 R43 退役，07 §4.1 L196 R29/spec-9）：
+ * 折叠收敛判据 = 折叠档 × 全成功组才收敛（失败/未完成组不收敛——失败可见性
+ * 优先），展开形 = 头 + 逐条子行。纯函数：同 (组数据, columns) 恒同行集
+ * （repaint 投影重建同管线零漂移）。
  */
 function renderGroupCardStyledLines(card: ToolCardView, group: ToolCardGroupData, columns: number): StyledLine[] {
-  if (group.kind === 'exploring') {
-    return renderExploringGroupCardStyledLines(card, group, columns);
-  }
-  const status = worstGroupStatus(group);
-  // ⑤ 收敛判据：折叠档 × 全成功组——失败/未完成（error/aborted）组不收敛
-  //（失败可见性优先——命令列表恒可见），走下方展开形
-  if (!card.expanded && status === 'success') {
-    return [collapsedGroupLine(group, columns, card.toggleHint, card.theme.success)];
-  }
-  const statusColor =
-    status === 'success' ? card.theme.success : status === 'error' ? card.theme.error : card.theme.secondary;
-  const headerPlain = ` ${STATUS_SYMBOL[status]} • Ran ${group.count} commands`;
-  const header = capStyledLine(
-    {
-      plain: headerPlain,
-      runs: [
-        { start: 0, end: 2, style: statusSymbolStyle(status, statusColor) }, // 符号段（含首空格——语义色，✓/✗ 恒 bold）
-        { start: 5, end: 8, style: { bold: true } }, // Ran 动词段（exec 单卡先例——成功/失败同词）
-      ],
-    },
-    columns,
-  );
-  return [header, ...groupCommandLines(group.commands, columns, card.theme, card.expanded, card.toggleHint)];
+  return renderExploringGroupCardStyledLines(card, group, columns);
 }
 
 /**
- * 组卡折叠收敛单行（⑤）：` • Ran {N} commands · {hint} 展开`——• 段（含首
- * 空格——组内最差态语义色，非终态符号族不 bold）+ Ran 动词段 bold + ` ·
- * hint 展开` 段 dim（hint 空回退册缺省键 expandHintOf——previewWindow 同律）。行恒受
- * 屏宽帽（卡头族 F6 律）。
- */
-function collapsedGroupLine(group: ToolCardGroupData, columns: number, toggleHint: string, fg: ColorValue): StyledLine {
-  const head = ` • Ran ${group.count} commands`;
-  const hint = expandHintOf(toggleHint);
-  const tail = ` · ${hint} 展开`;
-  return capStyledLine(
-    {
-      plain: head + tail,
-      runs: [
-        { start: 0, end: 2, style: { fg } },
-        { start: 3, end: 6, style: { bold: true } },
-        { start: head.length, end: head.length + tail.length, style: DIM_STYLE },
-      ],
-    },
-    columns,
-  );
-}
-
-/**
- * 组卡体命令行集：各命令一行摘要 + 卡体帽同律（件 B 头尾化：超帽头 100 +
- * 省略标记行 + 尾 100——CARD_BODY_MAX_LINES 同语义；组命令数超帽属病理性
- * 长窗，防御位在册）。
- */
-function groupCommandLines(
-  commands: readonly ToolCardGroupCommand[],
-  columns: number,
-  theme: Readonly<ResolvedTheme>,
-  expanded: boolean,
-  toggleHint: string,
-): StyledLine[] {
-  const lines = commands.flatMap((command) => groupCommandLine(command, columns, theme, expanded, toggleHint));
-  if (lines.length <= CARD_BODY_MAX_LINES) return lines;
-  const dropped = lines.length - CARD_BODY_MAX_LINES;
-  const marker = cardBodyOmissionMarker(dropped);
-  return [
-    ...lines.slice(0, CARD_BODY_HEAD_LINES),
-    { plain: marker, runs: [{ start: 0, end: marker.length, style: DIM_STYLE }] },
-    ...lines.slice(-CARD_BODY_TAIL_LINES),
-  ];
-}
-
-/**
- * 单命令摘要行（+失败条目嵌套输出窗——挖掘 40 轮件 B）：`$ ` 前缀（`$`
- * 位符 dim——注⑩ 命令位，同 exec 单卡头）+ 命令文本（消毒 + `bash -lc`
- * 外壳剥除 + ellipsize 截到剩余宽）+ 退出码位。预算 = columns − `$ ` 前缀
- * 2 − 退出码后缀宽（后缀在场恒保——失败定位可辨）。失败/中止条目携
- * outputLines 时摘要行后嵌套输出窗（复用 renderExecOutputWindow 窗形——
- * 折叠档头2+省略+尾2 预览、ctrl+o 会话级展开档全量存账行；嵌套缩进一层
- * 与探索组诊断行前缀同宽——窗行整体 dim 重铸游程）。
- */
-function groupCommandLine(
-  command: ToolCardGroupCommand,
-  columns: number,
-  theme: Readonly<ResolvedTheme>,
-  expanded: boolean,
-  toggleHint: string,
-): StyledLine[] {
-  // 退出码位：非零码 ` (N)` 后缀（零码不显——UX 批④ 同律；无码形〔aborted/
-  // EXEC_TIMEOUT 族〕无后缀）
-  const suffix = command.exitCode !== undefined && command.exitCode !== 0 ? ` (${command.exitCode})` : '';
-  const text = ellipsize(
-    stripShellWrapper(sanitizeLineText(command.command)),
-    Math.max(1, columns - 2 - suffix.length),
-  );
-  const plain = `$ ${text}${suffix}`;
-  const runs: StyleRun[] = [{ start: 0, end: 1, style: DIM_STYLE }]; // `$` 位符段
-  if (suffix !== '' && command.status === 'error') {
-    // 退出码段失败可辨（` (N)` 的括号段——前导空格不染色，弱存在感同 `$` 位）
-    runs.push({ start: plain.length - suffix.length + 1, end: plain.length, style: { fg: theme.error } });
-  }
-  const line = capStyledLine({ plain, runs }, columns);
-  // 失败条目嵌套输出窗：输出可见性（数据面 outputLines 在场才显——成功
-  // 条目纯摘要零变；aborted 无体形窗缺席自然）
-  if (command.status !== 'success' && command.outputLines !== undefined) {
-    const window = renderExecOutputWindow(
-      command.outputLines,
-      Math.max(1, columns - GROUP_WINDOW_INDENT),
-      expanded,
-      toggleHint,
-    );
-    // 嵌套缩进：窗行（└ 槽/空格槽/省略行）整体前插缩进层——窗行全 dim 单
-    // 游程，前插后整行重铸即可（游程全长覆盖）
-    return [
-      line,
-      ...window.map((l): StyledLine => {
-        const nested = GROUP_WINDOW_INDENT_STR + l.plain;
-        return { plain: nested, runs: [{ start: 0, end: nested.length, style: DIM_STYLE }] };
-      }),
-    ];
-  }
-  return [line];
-}
-
-/**
- * 探索组卡渲染（07 §4.1 V-3 注⑩ 探索组卡批词条——组级形，exec 组卡同壳
+ * 探索组卡渲染（07 §4.1 V-3 注⑩ 探索组卡批词条——组级形；R43 起唯一组卡形——
  * 两态）：折叠态 × 全成功组 → 收敛单行 ` • 已探索 {N} 项 · {hint} 展开`
- * （与 exec 收敛行同构）；失败/未完成组不收敛（失败可见性优先——子行恒
+ * （收敛行与 exec 组卡同构形退役后自持）；失败/未完成组不收敛（失败可见性优先——子行恒
  * 可见）。展开态：头 ` {终态符号} • 已探索 {N} 项`（符号段语义色 ✓/✗ 恒
- * bold——exec 组卡展开头同构、`已探索` 动词段 [5,8) bold 平前景〔accent
- * 是焦点指示专属键、正文不混用律〕）+ 逐条子行（exploringEntryLine）。
+ * bold——`已探索` 动词段 [5,8) bold 平前景〔accent 是焦点指示专属键、正文不
+ * 混用律〕）+ 逐条子行（exploringEntryLine）。
  * 卡面染色由 renderToolCardStyledLines 出口统一施加（组卡分诊位既有）。
  */
 function renderExploringGroupCardStyledLines(
@@ -1139,22 +981,32 @@ function exploringEntryLines(
 }
 
 /**
- * 探索条目子行：`  └ {✗/⏹ 前置}{动词} {参数摘要}`——`  └ ` 前缀 dim
- * （EXEC_WINDOW_PREFIX 第四消费位）、失败/中止符前置（✗ error 键 / ⏹
- * secondary 键）、动词段 toolFaceZh 转写 bold 平前景、参数摘要 ` · ` 串接
- * + 超宽 ellipsize + sanitizeLineText 消毒（path/pattern 是模型生成面文本
- * ——grid 零控制字节律）；空摘要退化裸动词行（非 string 坏形守卫的诚实
- * 缺席形）。error 态且有错误首行 → 追加嵌套诊断行 `    └ {首行}` 整行
- * error 色（失败载体可诊断性——Codex 失败子行保全转译）。
+ * 探索条目子行：`  └ {✗/⏹ 前置}{动词} {参数摘要}{ (exit N)}`——`  └ ` 前缀 dim
+ * （EXEC_WINDOW_PREFIX 第四消费位）、动词段 toolFaceZh 转写 bold 平前景、参数
+ * 摘要 ` · ` 串接 + 超宽 ellipsize + sanitizeLineText 消毒（path/pattern 是模型
+ * 生成面文本——grid 零控制字节律）；空摘要退化裸动词行（非 string 坏形守卫的
+ * 诚实缺席形）。失败态表述（R43——07 §4.1 L196 R29/spec-7 翻档，对标来源 codex
+ * tui/src/exec_cell/render.rs:455-477）：条目携数值退出码 → 行尾 ` (exit N)` 标注
+ * （红 error 键；search〔grep〕exit 1 = 无匹配非失败取 dim）、不前置 ✗/⏹；无码形
+ * （内建工具 `[CODE]` 回执——无 Exit code 行）维持 ✗ error 键 / ⏹ secondary 键
+ * 前置（符号册失败位——R28 无码族裸 `Exited` 先例同轴）。error 态且有错误首行 →
+ * 追加嵌套诊断行 `    └ {首行}` 整行 error 色（失败载体可诊断性）。
  */
 function exploringEntryLine(entry: ExploringGroupEntry, columns: number, theme: Readonly<ResolvedTheme>): StyledLine[] {
-  const mark = entry.status === 'error' ? '✗ ' : entry.status === 'aborted' ? '⏹ ' : '';
+  // 行尾标注：失败 / 中止条目携数值退出码（成功零码不显——信息零值不占屏）
+  const exitSuffix = entry.status !== 'success' && entry.exitCode !== undefined ? ` (exit ${entry.exitCode})` : '';
+  // 有码失败不前置符号（失败态由行尾标注承载）；无码形维持前置符（✗ error 键 / ⏹ secondary 键）
+  const mark = exitSuffix !== '' ? '' : entry.status === 'error' ? '✗ ' : entry.status === 'aborted' ? '⏹ ' : '';
   const verb = sanitizeLineText(toolFaceZh(entry.tool));
   const argsText = entry.args.map((arg) => sanitizeLineText(arg)).join(' · ');
-  // args 预算：屏宽 − └ 前缀 4 − 前置符 2 − 动词显示宽 − 连接空格 1（动词以显示宽计——CJK 双列）
-  const budget = Math.max(1, columns - EXEC_WINDOW_SLOT_WIDTH - mark.length - stringWidth(verb) - 1);
+  // args 预算：屏宽 − └ 前缀 4 − 前置符 − 动词显示宽 − 连接空格 1 − 行尾标注宽（动词以
+  // 显示宽计——CJK 双列；标注在场恒保——失败定位可辨）
+  const budget = Math.max(
+    1,
+    columns - EXEC_WINDOW_SLOT_WIDTH - mark.length - stringWidth(verb) - 1 - stringWidth(exitSuffix),
+  );
   const body = argsText === '' ? verb : `${verb} ${ellipsize(argsText, budget)}`;
-  const plain = EXEC_WINDOW_PREFIX + mark + body;
+  const plain = EXEC_WINDOW_PREFIX + mark + body + exitSuffix;
   const runs: StyleRun[] = [{ start: 0, end: EXEC_WINDOW_SLOT_WIDTH, style: DIM_STYLE }]; // `  └ ` 前缀段
   let cursor = EXEC_WINDOW_SLOT_WIDTH;
   if (mark !== '') {
@@ -1167,6 +1019,15 @@ function exploringEntryLine(entry: ExploringGroupEntry, columns: number, theme: 
     cursor += mark.length;
   }
   runs.push({ start: cursor, end: cursor + verb.length, style: { bold: true } }); // 动词段（平前景 bold）
+  if (exitSuffix !== '') {
+    // 行尾标注段：红（grep exit 1 = 无匹配非失败 → dim——codex Search 同律）
+    const noMatch = entry.exitCode === 1 && entry.tool === 'grep';
+    runs.push({
+      start: plain.length - exitSuffix.length,
+      end: plain.length,
+      style: noMatch ? DIM_STYLE : { fg: theme.error },
+    });
+  }
   const line = capStyledLine({ plain, runs }, columns);
   if (entry.status === 'error' && entry.errorFirstLine !== undefined) {
     // 嵌套诊断行：`    └ ` 六字符前缀 + 错误首行（消毒 + ellipsize），整行 error 色
@@ -1191,9 +1052,6 @@ const EXEC_SHOW_DETAILS_TEXT = '+ Show details';
 
 /** exec 输出窗首行转折前缀（④——`  └ `：2 空格 + 转折符 + 空格；与 4 空格续行槽同 4 列对齐） */
 const EXEC_WINDOW_PREFIX = '  └ ';
-/** 组卡失败条目嵌套输出窗缩进层（挖掘 40 轮件 B——与探索组诊断行前缀同宽 4） */
-const GROUP_WINDOW_INDENT = 4;
-const GROUP_WINDOW_INDENT_STR = ' '.repeat(GROUP_WINDOW_INDENT);
 
 /**
  * exec 输出窗槽宽（④——`  └ ` 首行与 4 空格续行/省略行槽同宽；窗行折宽
@@ -1341,50 +1199,6 @@ function previewWindow(lines: readonly StyledLine[], toggleHint: string, columns
     ...lines.slice(0, 2),
     ...(marker === '' ? [] : [{ plain: marker, runs: [{ start: 0, end: marker.length, style: DIM_STYLE }] }]),
     ...lines.slice(-2),
-  ];
-}
-
-/**
- * 组卡嵌套输出窗（挖掘 40 轮件 B——失败条目摘要行后嵌套窗的窗形；**唯一消费
- * 位 = groupCommandLine**）：头 2 + 省略行（4 空格槽 `⋯ +N 行 · {hint} 展开`
- * ——N = 中段省略的视觉行数、hint 随键位册注入空回退册缺省 expandHintOf——
- * 挖掘 38 轮件 D 补提示尾段）+ 尾 2 中段截断（CARD_PREVIEW_LINES 同源）、
- * **两档皆整窗单 DIM**（07 §4.1 L378「组卡嵌套窗维持（前插缩进重铸单游程）」
- * ——TUI 对标 Codex 批 R28 只翻单卡 exec 输出窗的形与亮度，嵌套窗维持）。
- * exec 单卡窗形 = renderExecWindow（R28）；本形随 exec 组卡逐卡化归 R29 另批。
- */
-function renderExecOutputWindow(
-  body: readonly string[],
-  columns: number,
-  expanded: boolean,
-  toggleHint: string,
-): StyledLine[] {
-  // 空输出判据：全行皆空串（多空行形同落——「无输出」语义不看行数看内容）
-  if (body.every((line) => line === '')) {
-    const plain = `${EXEC_WINDOW_PREFIX}(no output)`;
-    return [{ plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] }];
-  }
-  // 体行 join 整体折行（wrapText 显式 \n 分段保留空行段——窗内空行语义不
-  // 丢）；首视觉行 └、其余视觉行 4 空格槽——源行界与折行续行界同形（视觉
-  // 行序 ≥ 1 恒槽，两界无需区分）
-  const wrapped = wrapText(body.join('\n'), Math.max(1, columns - EXEC_WINDOW_SLOT_WIDTH));
-  const visual: StyledLine[] = wrapped.map((line, i): StyledLine => {
-    const plain = (i === 0 ? EXEC_WINDOW_PREFIX : ' '.repeat(EXEC_WINDOW_SLOT_WIDTH)) + line;
-    // 整窗 dim 单游程（纯空格槽行同律——前缀槽也是窗体）
-    return { plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] };
-  });
-  if (expanded || visual.length <= CARD_PREVIEW_LINES) return visual;
-  const dropped = visual.length - (CARD_PREVIEW_LINES - 1); // 头 2 + 尾 2 之外的省略视觉行数
-  // 展开提示（件 D——previewWindow 同律空回退；提示只属可展开截断面）
-  const hint = expandHintOf(toggleHint);
-  const marker = truncateToWidth(
-    `${' '.repeat(EXEC_WINDOW_SLOT_WIDTH)}⋯ +${dropped} 行 · ${hint} 展开`,
-    Math.max(0, columns),
-  );
-  return [
-    ...visual.slice(0, 2),
-    ...(marker === '' ? [] : [{ plain: marker, runs: [{ start: 0, end: marker.length, style: DIM_STYLE }] }]),
-    ...visual.slice(-2),
   ];
 }
 

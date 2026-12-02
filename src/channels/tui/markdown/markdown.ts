@@ -10,7 +10,9 @@
  *   （prevDoc）或结构比对双路命中，布局算术只跑增量块（流式件帧路径）；
  *   缓存基链深恒 1（fromBlocks 剪链——防流式换代全史可达的内存二次方）；
  * - 滚动帽语义 = 块数（呈现面件 1）——`blockCount` 即帽额度计数面；
- * - 折行按显示宽字素硬折（layout 件三规则——宽字不产半字、不悬挂）。
+ * - 折行 = engine wrap-words 词优先原语（2026-12-02 R32：FirstFit 词界折 + 超宽词
+ *   字素切 + URL 感知三分支——宽字不产半字、不悬挂）；段落逐源行独立折行（R33
+ *   行级稳定的前提）。
  */
 import { graphemeWidth, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
 import { blockEquals, blockGap, parseMarkdown, type MarkdownBlock } from './blocks.js';

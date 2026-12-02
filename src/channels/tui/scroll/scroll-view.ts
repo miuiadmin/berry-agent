@@ -51,11 +51,11 @@ export interface ScrollViewOptions {
   /** 量高帽（呈现场景自设上限；缺省全量——副屏 root 直收全屏 region。原「嵌入 Flex 布局」提法随组合子注销〔07 §4.1 2026-09-23 注销笔〕勘正） */
   readonly maxHeight?: number;
   /**
-   * 折行悬挂缩进档（界面美化役 2026-10-01 美学批）：折行续行前置 2 空格悬挂
-   * ——缩进计入行宽预算（每段可用宽 -2，全段统一折宽即满足）。缺省关：
-   * writeSlice 覆写子类（history-viewer 等）与既有折行帧零漂；消费位按需
-   * 开（help/status/usage/guide/debug 五副屏）。编辑器 foldLine 共享函数
-   * 不动（编辑器光标列语义硬边界——续行悬挂只在只读滚动视口成立）。
+   * 折行悬挂缩进档（界面美化役 2026-10-01 美学批）：折行续行前置 2 空格悬挂。
+   * 缺省关：writeSlice 覆写子类（history-viewer 等）与既有折行帧零漂；消费位按需
+   * 开（help/status/usage/guide/debug 五副屏）。2026-12-02 R32（07 §4.1 L206）
+   * 统一到 foldLine subsequentIndent 原语：首段按全宽折、续段可用宽 −2 并由
+   * 写出位前补 2 空格（修前全段统一 −2 折宽——首段白丢 2 列）。
    */
   readonly hangingIndent?: boolean;
   /**
@@ -71,7 +71,8 @@ export interface ScrollViewOptions {
 }
 
 /**
- * 滚动视口：逻辑行集为数据源，字素硬折视觉行（复用 editor 基件折行算术），
+ * 滚动视口：逻辑行集为数据源，词优先折行视觉行（复用 editor 基件 foldLine 算术——
+ * R32 起与主屏 wrapText / layoutParts 三引擎同律），
  * 自持视口偏移与尾随态。
  */
 export class ScrollView implements Renderable {
@@ -85,6 +86,8 @@ export class ScrollView implements Renderable {
   private follow = true;
   /** 折宽与视口高实测（render / measure 回写——显式滚动的即时夹取依据） */
   private lastWidth = DEFAULT_WIDTH;
+  /** 本帧实际折行宽（扣除滚动条占列后——writeSlice 与 visualMap 共用悬挂缩进钳制宽） */
+  private lastFoldWidth = DEFAULT_WIDTH;
   private viewportHeight = DEFAULT_PAGE_SIZE;
   /** 量高帽（呈现场景自设上限；缺省全量——副屏 root 直收全屏 region。原「嵌入 Flex 布局」提法随组合子注销〔07 §4.1 2026-09-23 注销笔〕勘正） */
   private readonly maxHeight: number | undefined;
@@ -195,6 +198,7 @@ export class ScrollView implements Renderable {
     let map = this.visualMap(region.width, false);
     const reservesBar = map.length > region.height;
     if (reservesBar) map = this.visualMap(region.width, true);
+    this.lastFoldWidth = Math.max(1, region.width - (reservesBar ? 1 : 0));
     // follow 物化：尾随态贴真尾后再夹取（防御 setLines 时几何缺省值的贴尾失真
     // ——批 10f-4 回看器开屏场景：构造期 clampNow 用缺省页高，首帧真几何才对齐）
     if (this.follow) this.offset = Number.MAX_SAFE_INTEGER;
@@ -222,12 +226,14 @@ export class ScrollView implements Renderable {
   protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
     const line = this.lines[seg.line] ?? '';
     const text = line.slice(seg.startCol, seg.startCol + seg.length);
-    // 悬挂缩进：续行段（startCol>0）前置 2 空格——首段顶格不受扰
-    const indent = this.hangingIndent && seg.startCol > 0 ? ' '.repeat(HANGING_INDENT_COLS) : '';
+    // 悬挂缩进：续行段（startCol>0）前置钳制宽空格——与 visualMap 共用 hangingIndentCols
+    //（须修 #9：极窄宽 width=2 时钳为 1、foldWidth≤1 时退 0，防续行正文越出 region 被静默吞掉）
+    const indentCols = seg.startCol > 0 ? this.hangingIndentCols(this.lastFoldWidth) : 0;
+    const indent = indentCols > 0 ? ' '.repeat(indentCols) : '';
     // 行样式档：provider 按逻辑行判（全段一致——非按视觉段），未命中裸文本
     const style = this.lineStyle?.(line);
     if (indent) buffer.writeText(region.row + displayRow, region.col, indent);
-    buffer.writeText(region.row + displayRow, region.col + indent.length, text, style);
+    buffer.writeText(region.row + displayRow, region.col + indentCols, text, style);
   }
 
   /* ---------------- 输入事件 ---------------- */
@@ -300,17 +306,25 @@ export class ScrollView implements Renderable {
     return map.length > this.viewportHeight && col === this.lastWidth - 1;
   }
 
+  /** 续行悬挂缩进列数（单源钳制——writeSlice 与 visualMap 共用：极窄宽留至少 1 列正文，foldWidth ≤ 1 退 0） */
+  private hangingIndentCols(foldWidth: number): number {
+    if (!this.hangingIndent) return 0;
+    return Math.min(HANGING_INDENT_COLS, Math.max(0, foldWidth - 1));
+  }
+
   /** 折叠缓存取（行集引用 + 折宽双键——分槽并存） */
   private visualMap(width: number, reserveBar: boolean): VisualSegment[] {
-    // 折宽预算：滚动条让列 + 悬挂缩进扣列（缩进计入预算——续行 2 空格不出视口）
-    const foldWidth = Math.max(1, width - (reserveBar ? 1 : 0) - (this.hangingIndent ? HANGING_INDENT_COLS : 0));
+    // 折宽预算：滚动条让列（悬挂缩进不再扣首段折宽——续段由 foldLine subsequentIndent
+    // 原语按钳制宽折、写出位前补同宽空格）
+    const foldWidth = Math.max(1, width - (reserveBar ? 1 : 0));
     if (this.cacheLines !== this.lines) {
       this.cacheLines = this.lines;
       this.cacheMaps.clear();
     }
     let map = this.cacheMaps.get(foldWidth);
     if (map === undefined) {
-      map = buildVisualLineMap(this.lines, foldWidth);
+      const indentCols = this.hangingIndentCols(foldWidth);
+      map = buildVisualLineMap(this.lines, foldWidth, indentCols > 0 ? { subsequentIndent: indentCols } : undefined);
       this.cacheMaps.set(foldWidth, map);
     }
     return map;

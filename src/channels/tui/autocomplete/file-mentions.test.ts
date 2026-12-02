@@ -303,9 +303,86 @@ describe('FileMentionSource 全库异步腿（07 §4.1 @ 文件全库模糊腿�
   it('词法锁——tui-entry 装配 lambda 透传 signal【修前红：现行 lambda 无 signal 形】', () => {
     // 防装配缺口（ASM-1 族）：signal 线传面（autocomplete.ts sources.mentions）单测
     // 恒绿而装配丢参的假绿形——锁装配位源文恰一命中（词法锁 count==1 谱，宽松
-    // 空白正则防格式化变体破锁）
+    // 空白正则防格式化变体破锁）。R38 起 mentions 位是装配位并流面（文件源 +
+    // 技能 / 插件目录经 mergeMentionItems 合流）——锁的仍是文件源腿的 signal 透传
     const source = readFileSync(new URL('../../../host/tui-entry.ts', import.meta.url), 'utf8');
-    const pattern = /mentions:\s*\(query,\s*signal\)\s*=>\s*mentionSourceFor\(\)\.get\(query,\s*signal\)/g;
+    const pattern =
+      /mentions:\s*\(query,\s*signal\)\s*=>\s*\n?\s*mergeMentionItems\(\s*\n?\s*mentionSourceFor\(\)\.get\(query,\s*signal\)/g;
     expect(source.match(pattern)?.length ?? 0).toBe(1);
+  });
+});
+
+describe('FileMentionSource 类别与次级说明位（R38 统一提及弹层——修前红：条目无 kind / secondary 位）', () => {
+  it('段导航腿：目录条目 kind=dir、文件条目 kind=file；次级说明 = 用户敲的父目录段（根列举示 ./）', () => {
+    const { source, root, cleanup } = makeSource();
+    try {
+      const rootItems = syncGet(source, '');
+      const srcDir = rootItems.find((item) => item.label === 'src/');
+      const pkg = rootItems.find((item) => item.label === 'package.json');
+      expect(srcDir?.kind).toBe('dir');
+      expect(srcDir?.secondary).toBe('./'); // 根列举——父目录示 ./
+      expect(pkg?.kind).toBe('file');
+      expect(pkg?.secondary).toBe('./');
+      const inSrc = syncGet(source, 'src/');
+      expect(inSrc.map((item) => [item.label, item.kind, item.secondary])).toEqual([
+        ['app.ts', 'file', 'src/'],
+        ['util.ts', 'file', 'src/'],
+      ]);
+      // 引号态与绝对形：次级说明保用户敲的 dirPart 形
+      const abs = syncGet(source, `${root}/pack`);
+      expect(abs[0]?.secondary).toBe(`${root}/`);
+      const quoted = syncGet(source, '"my f');
+      expect(quoted[0]?.secondary).toBe('./'); // 引号头剥后 dirPart 仍相对根
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('全库异步腿：条目 kind=file（索引只收常规文件）、无次级说明（label 已是完整相对路径）；披露行无类别位', async () => {
+    const { source, cleanup } = makeSource();
+    try {
+      const items = await source.get('app');
+      expect(items.every((item) => item.kind === 'file' && item.secondary === undefined)).toBe(true);
+      expect(items[0]?.replacement).toBe('@src/app.ts');
+    } finally {
+      cleanup();
+    }
+    const root = mkdtempSync(path.join(tmpdir(), 'berry-agent-file-kindcap-'));
+    writeFileSync(path.join(root, 'ap.ts'), '');
+    writeFileSync(path.join(root, 'azp.ts'), '');
+    try {
+      const capped = await new FileMentionSource({ basePath: root, maxItems: 1 }).get('ap');
+      expect(capped[0]?.kind).toBe('file');
+      expect(capped[1]?.kind).toBeUndefined(); // 超帽披露行——非文件条目无类别位
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('~ 形次级说明保 ~/ 段', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'berry-agent-home-kind-'));
+    homes.push(home);
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    writeFileSync(path.join(home, 'notes.md'), '');
+    const { source, cleanup } = makeSource();
+    try {
+      expect(syncGet(source, '~/').map((item) => item.secondary)).toEqual(['~/']);
+    } finally {
+      cleanup();
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+  });
+
+  it('符号链指目录归类目录 kind=dir（label 尾 / 同判）', () => {
+    const { source, root, cleanup } = makeSource();
+    try {
+      symlinkSync(path.join(root, 'src'), path.join(root, 'link-to-src'));
+      const items = syncGet(source, '"link'); // 引号态走段导航同步腿（裸段走全库腿——符号链不入索引）
+      expect(items.find((item) => item.label === 'link-to-src/')?.kind).toBe('dir');
+    } finally {
+      cleanup();
+    }
   });
 });

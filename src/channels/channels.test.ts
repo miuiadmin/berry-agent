@@ -19,6 +19,8 @@ import type {
   UiSessionDeleteResult,
   UiSessionArchiveResult,
   UiSessionPreviewLine,
+  UiSessionListQuery,
+  UiSessionPickerInit,
 } from './types.js';
 import type { AgentEvent } from '../agent/index.js';
 
@@ -89,6 +91,14 @@ function fakeBackend(
     }>;
     /** 第十二参（R11 /delete 薄壳——删除确认预置目标位；/sessions 路恒 undefined） */
     confirmTargetId?: string;
+    /** 第十三参（R34 工具栏——整表重载闭包：查询四元组 → 首页 + 续页 + 总数） */
+    onReload?: (query: UiSessionListQuery) => Promise<{
+      rows: readonly unknown[];
+      nextCursor: string | null;
+      total: number;
+    }>;
+    /** 第十四参（R185——Repo 档可用性与首拉控件初值） */
+    init?: UiSessionPickerInit;
   }[] = [];
   let sessionsOpenReturn = false;
   const usageOpens: { sessionId: string; summary: unknown }[] = [];
@@ -163,6 +173,12 @@ function fakeBackend(
               total: number;
             }>,
             confirmTargetId?: string,
+            onReload?: (query: UiSessionListQuery) => Promise<{
+              rows: readonly never[];
+              nextCursor: string | null;
+              total: number;
+            }>,
+            init?: UiSessionPickerInit,
           ) => {
             sessionsOpens.push({
               sessions,
@@ -177,6 +193,8 @@ function fakeBackend(
               onArchive,
               onSwitchView,
               confirmTargetId,
+              onReload,
+              init,
             });
             return sessionsOpenReturn;
           },
@@ -1129,6 +1147,63 @@ describe('/sessions 命令面（07 §4.1 R7 批 10k——注入在场即注册�
     ]);
   });
 
+  it('Wave 2 二轮冷读 #3（修前红）：首拉 cwd → onReload(all) / onLoadMore / onSwitchView 拉出跨工作区会话 → 选定照常触发跨工作区告知，同工作区不误发', async () => {
+    const sA = { id: 'sA', title: '甲仓会话', workspaceRoot: '/w/alpha', updatedAt: 3, active: true };
+    const sB = { id: 'sB', title: '乙仓会话', workspaceRoot: '/w/beta', updatedAt: 2, active: false };
+    const sA2 = { id: 'sA2', title: '甲仓二', workspaceRoot: '/w/alpha/', updatedAt: 1, active: false };
+    const sArch = { id: 'sArch', title: '归档乙仓', workspaceRoot: '/w/gamma', updatedAt: 0, active: false };
+    const s = createChannels({
+      sessions: async (cursor, view, query) => {
+        if (view === 'archived') return { rows: [sArch], nextCursor: null };
+        if (cursor === 'page-2') return { rows: [sB], nextCursor: null };
+        if (query?.scope === 'all') return { rows: [sA, sB, sA2], nextCursor: null };
+        // 缺省 scope: 'cwd' 首拉仅含当前工作区 sA
+        return { rows: [sA], nextCursor: 'page-2' };
+      },
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('sA');
+    await s.focus('sA');
+    await s.dispatchCommand('/sessions');
+    const open = b.sessionsOpens[0]!;
+    // 路一：onReload(all) 拉出跨仓 sB → 选定必发跨工作区告知
+    await open.onReload!({ scope: 'all', view: 'active', sort: 'updated' });
+    open.onSelect('sB');
+    await settle();
+    expect(s.focusedId).toBe('sB');
+    expect(b.notified).toEqual([
+      { message: expect.stringContaining('已切到『乙仓会话』——工作区 /w/beta'), level: undefined },
+    ]);
+    // 路二：同工作区切换（sA → sA2，尾斜杠归一）不误发
+    b.notified.length = 0;
+    await s.focus('sA');
+    open.onSelect('sA2');
+    await settle();
+    expect(b.notified).toEqual([]);
+    // 路三：续页 onLoadMore 拉出跨仓 sB → 选定照常触发告知
+    b.notified.length = 0;
+    await s.focus('sA');
+    await s.dispatchCommand('/sessions');
+    const open2 = b.sessionsOpens[1]!;
+    await open2.onLoadMore!(open2.moreCursor!);
+    open2.onSelect('sB');
+    await settle();
+    expect(b.notified).toEqual([
+      { message: expect.stringContaining('已切到『乙仓会话』——工作区 /w/beta'), level: undefined },
+    ]);
+    // 路四：onSwitchView('archived') 拉出跨仓归档会话 → 选定照常触发告知
+    b.notified.length = 0;
+    await s.focus('sA');
+    await open2.onSwitchView!('archived');
+    open2.onSelect('sArch');
+    await settle();
+    expect(b.notified).toEqual([
+      { message: expect.stringContaining('已切到『归档乙仓』——工作区 /w/gamma'), level: undefined },
+    ]);
+  });
+
   // —— 'o' 开史闭包（挖掘 50 轮件 C——两段开合：第六参 openHistoryAt 铸闭包
   // 拉投影开回看器；键面退出 reopen 重发 openSessions 带光标复原位）——
   it('history 注入在场：第六参铸闭包——任意 id 拉投影扇出 openHistory 带 reopen（onForkEdit 诚实缺席）；reopen 重发 openSessions 带 cursorAt 且链自续', async () => {
@@ -1161,10 +1236,14 @@ describe('/sessions 命令面（07 §4.1 R7 批 10k——注入在场即注册�
   // —— 分页两参扇出（挖掘 51 轮件 A——首开与 reopen 两扇出位同带；正向断言
   // 修前红锚：旧代码扇出零第八/九参 = undefined 恒红；53 轮件 B 起 moreCursor
   // 服务层包装 token 单形 v:<view>:<storeCursor>，续页拉剥标记还原真拉）——
-  it('分页两参扇出：第八参 onLoadMore 为 Function + 第九参 moreCursor 首拉值（token 包装形）；续页拉剥标记还原 (view, storeCursor) 真拉；reopen 重发同带两参', async () => {
-    const pulls: Array<[string, string | undefined]> = [];
-    const fetchPage = async (cursor?: string, view?: 'active' | 'archived' | 'all') => {
-      pulls.push([cursor ?? '(first)', view]);
+  it('分页两参扇出：第八参 onLoadMore 为 Function + 第九参 moreCursor 首拉值（token 包装形）；续页拉剥标记还原 (view, query, storeCursor) 真拉；reopen 重发同带两参', async () => {
+    const pulls: Array<[string, string | undefined, unknown]> = [];
+    const fetchPage = async (
+      cursor?: string,
+      view?: 'active' | 'archived' | 'all',
+      query?: Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>,
+    ) => {
+      pulls.push([cursor ?? '(first)', view, query]);
       return { rows: list, nextCursor: 'next-1' as string | null };
     };
     const s = createChannels({ sessions: fetchPage, history: async (id) => [{ role: 'user', content: id }] });
@@ -1172,16 +1251,16 @@ describe('/sessions 命令面（07 §4.1 R7 批 10k——注入在场即注册�
     b.setSessionsOpen(true);
     s.addBackend(b.backend);
     await s.dispatchCommand('/sessions');
-    expect(pulls).toEqual([['(first)', undefined]]); // 首拉腿（cursor 缺席；view 缺省=装配侧钉）
+    expect(pulls).toEqual([['(first)', 'active', { scope: 'cwd', sort: 'updated', originScope: 'interactive' }]]); // 首拉与 SessionPicker 缺省同源（R185）
     const open = b.sessionsOpens[0]!;
     expect(open.onLoadMore).toBeInstanceOf(Function); // 修前红锚：旧扇出零此参
-    expect(open.moreCursor).toBe('v:active:next-1'); // 53 轮件 B：token 单形包装（首开恒活跃视图）
-    // 续页拉：剥标记还原 (view, storeCursor)——store cursor 原样真拉 + view 随 token 还原
+    expect(open.moreCursor).toBe('v:active:cwd:updated:interactive:next-1'); // R185 缺省 cwd / updated / interactive
+    // 续页拉：旧形 token（v:<view>:<storeCursor>）兼容剥解为缺省查询
     const page = await open.onLoadMore!('v:active:next-1');
-    expect(page).toEqual({ rows: list, nextCursor: 'v:active:next-1' }); // 回执 nextCursor 同视图再包装
+    expect(page).toEqual({ rows: list, nextCursor: 'v:active:cwd:updated:interactive:next-1' });
     expect(pulls).toEqual([
-      ['(first)', undefined],
-      ['next-1', 'active'],
+      ['(first)', 'active', { scope: 'cwd', sort: 'updated', originScope: 'interactive' }],
+      ['next-1', 'active', { scope: 'cwd', sort: 'updated', originScope: 'interactive' }],
     ]);
     // reopen 重发同带两参（'o' 开史退出复原后分页活——漏带即复原后分页死键）
     open.onOpenHistory!('s2', 0);
@@ -1190,7 +1269,54 @@ describe('/sessions 命令面（07 §4.1 R7 批 10k——注入在场即注册�
     const reopen = b.historyOpens[b.historyOpens.length - 1]!.reopen as () => void;
     reopen();
     expect(b.sessionsOpens[1]!.onLoadMore).toBeInstanceOf(Function);
-    expect(b.sessionsOpens[1]!.moreCursor).toBe('v:active:next-1');
+    expect(b.sessionsOpens[1]!.moreCursor).toBe('v:active:cwd:updated:interactive:next-1');
+  });
+
+  // —— R34 / R185 工具栏整表重载（07 §4.1 L220 批注）：
+  // 第十三参 onReload 自合成（sessions 注入第三参携 scope[cwd/repo/all] / sort / originScope + sessionsTotal 同过滤）；
+  // token 新形 v:<view>:<scope>:<sort>:<originScope>:<storeCursor> 续页同查询再包装；第十四参 init 透传 repoFilterAvailable；reopen 重发同带——
+  it('R34/R185 整表重载扇出：scope repo 与 originScope all 拆位真拉 + token 携查询段（含 repo/originScope）+ init.repoFilterAvailable 透传；reopen 重发同带', async () => {
+    const pulls: Array<[string | undefined, string | undefined, unknown]> = [];
+    const totals: Array<[string | undefined, unknown]> = [];
+    const fetchPage = async (
+      cursor?: string,
+      view?: 'active' | 'archived' | 'all',
+      query?: Pick<UiSessionListQuery, 'scope' | 'sort' | 'originScope'>,
+    ) => {
+      pulls.push([cursor, view, query]);
+      return { rows: list, nextCursor: 'store-2' as string | null, repoFilterAvailable: true };
+    };
+    const s = createChannels({
+      sessions: fetchPage,
+      sessionsTotal: async (view, query) => {
+        totals.push([view, query]);
+        return 42;
+      },
+      history: async (id) => [{ role: 'user', content: id }],
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    await s.dispatchCommand('/sessions');
+    const open = b.sessionsOpens[0]!;
+    expect(open.onReload).toBeInstanceOf(Function);
+    expect(open.init?.repoFilterAvailable).toBe(true); // R185：首拉回执 repoFilterAvailable 透传给呈现件
+    expect(totals[0]).toEqual(['active', { scope: 'cwd', sort: 'updated', originScope: 'interactive' }]);
+    const page = await open.onReload!({ scope: 'repo', view: 'archived', sort: 'created', originScope: 'all' });
+    expect(pulls[1]).toEqual([undefined, 'archived', { scope: 'repo', sort: 'created', originScope: 'all' }]);
+    expect(totals.at(-1)).toEqual(['archived', { scope: 'repo', sort: 'created', originScope: 'all' }]);
+    expect(page).toEqual({ rows: list, nextCursor: 'v:archived:repo:created:all:store-2', total: 42 });
+    // 续页拉：新形 token 还原 (archived, repo/created/all, store-2) 同查询真拉（unwrapCursor 白名单含 repo）
+    await open.onLoadMore!('v:archived:repo:created:all:store-2');
+    expect(pulls[2]).toEqual(['store-2', 'archived', { scope: 'repo', sort: 'created', originScope: 'all' }]);
+    // reopen 重发同带
+    open.onOpenHistory!('s2', 0);
+    await Promise.resolve();
+    await Promise.resolve();
+    const reopen = b.historyOpens[b.historyOpens.length - 1]!.reopen as () => void;
+    reopen();
+    expect(b.sessionsOpens[1]!.onReload).toBeInstanceOf(Function);
+    expect(b.sessionsOpens[1]!.init?.repoFilterAvailable).toBe(true);
   });
 
   // —— 归档/视图切换三参扇出（53 轮件 B——onArchive wrapper 三态路由 +
@@ -1228,8 +1354,13 @@ describe('/sessions 命令面（07 §4.1 R7 批 10k——注入在场即注册�
     expect(b.notified).toEqual([{ message: expect.stringContaining('会话不存在'), level: 'warn' }]);
     b.notified.length = 0;
     // 视图切换：同 sessions 注入真拉（首拉腿 view=archived）+ total 视图域 + token 包装
+    // （R185：onSwitchView 携首拉同款缺省查询 cwd / updated / interactive——与首拉同过滤）
     const switched = await open.onSwitchView!('archived');
-    expect(switched).toEqual({ rows: list.slice(0, 1), nextCursor: 'v:archived:more:', total: 42 });
+    expect(switched).toEqual({
+      rows: list.slice(0, 1),
+      nextCursor: 'v:archived:cwd:updated:interactive:more:',
+      total: 42,
+    });
     // 注入缺席形：archiveSession 缺席 → 第十参 undefined（键无效零行为变）
     const s2 = createChannels({ sessions: fetchList });
     const b2 = fakeBackend('tui', {}, true);
@@ -2113,5 +2244,29 @@ describe('confirmDeleteFocusedSession（R11 /delete 薄壳——复用 /sessions
     await s.focus('s1');
     expect(await s.confirmDeleteFocusedSession()).toBe(false);
     expect(b.notified).toEqual([{ message: expect.stringContaining('不支持删除会话'), level: 'warn' }]);
+  });
+
+  it('Wave 2 二轮冷读 #3：/delete 放开过滤路径下取消确认后选跨工作区会话（含续页拉出）同样触发跨工作区切焦告知', async () => {
+    const sA = { id: 'sA', title: '甲仓', workspaceRoot: '/w/alpha', updatedAt: 2, active: true };
+    const sB = { id: 'sB', title: '乙仓', workspaceRoot: '/w/beta', updatedAt: 1, active: false };
+    const s = createChannels({
+      sessions: async (cursor) =>
+        cursor === 'p2' ? { rows: [sB], nextCursor: null } : { rows: [sA], nextCursor: 'p2' },
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('sA');
+    await s.focus('sA');
+    expect(await s.confirmDeleteFocusedSession()).toBe(true);
+    const open = b.sessionsOpens[0]!;
+    await open.onLoadMore!(open.moreCursor!);
+    open.onSelect('sB');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(s.focusedId).toBe('sB');
+    expect(b.notified).toEqual([
+      { message: expect.stringContaining('已切到『乙仓』——工作区 /w/beta'), level: undefined },
+    ]);
   });
 });

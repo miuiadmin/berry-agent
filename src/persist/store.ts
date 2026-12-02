@@ -1217,35 +1217,81 @@ export class Store implements WriteTarget {
     return row ? parseSessionRow(row) : undefined;
   }
 
-  /** 会话列表（updated_at 倒序；workspaceRoot 过滤 = 「按 cwd 取最新会话」选取面；
-   *  view 视图过滤缺省 all——既有消费面零行为变） */
+  /**
+   * 会话列表（updated_at 倒序；workspaceRoot / workspaceRoots 过滤 = 「按 cwd / 同仓
+   * 多 worktree 取会话」选取面；origins 过滤 = R185 人面来源限定；view 视图过滤缺省
+   * all——既有消费面零行为变）。workspaceRoots 与 origins 传空数组安全返空不拼非法
+   * SQL `IN ()`。
+   */
   listSessions(
-    options: { workspaceRoot?: string; limit?: number; view?: 'active' | 'archived' | 'all' } = {},
+    options: {
+      workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
+      limit?: number;
+      view?: 'active' | 'archived' | 'all';
+    } = {},
   ): SessionRow[] {
     this.ensureOpen();
+    if (options.workspaceRoots?.length === 0 || options.origins?.length === 0) return [];
     const limit = options.limit ?? 100;
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.workspaceRoots !== undefined) {
+      clauses.push(`workspace_root IN (${options.workspaceRoots.map(() => '?').join(', ')})`);
+      params.push(...options.workspaceRoots);
+    } else if (options.workspaceRoot !== undefined) {
+      clauses.push('workspace_root = ?');
+      params.push(options.workspaceRoot);
+    }
+    if (options.origins !== undefined) {
+      clauses.push(`origin IN (${options.origins.map(() => '?').join(', ')})`);
+      params.push(...options.origins);
+    }
     const viewSql = Store.viewClause(options.view);
-    const rows =
-      options.workspaceRoot !== undefined
-        ? (this.stmt(
-            `SELECT id, title, first_question_summary, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at
-             FROM sessions WHERE workspace_root = ? ${viewSql ? `AND ${viewSql}` : ''} ORDER BY updated_at DESC LIMIT ?`,
-          ).all(options.workspaceRoot, limit) as RawSessionRow[])
-        : (this.stmt(
-            `SELECT id, title, first_question_summary, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at
-             FROM sessions ${viewSql ? `WHERE ${viewSql}` : ''} ORDER BY updated_at DESC LIMIT ?`,
-          ).all(limit) as RawSessionRow[]);
+    if (viewSql !== undefined) clauses.push(viewSql);
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.stmt(
+      `SELECT id, title, first_question_summary, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at
+       FROM sessions ${where} ORDER BY updated_at DESC LIMIT ?`,
+    ).all(...params, limit) as RawSessionRow[];
     return rows.map(parseSessionRow);
   }
 
-  /** 会话全量计数（B2 截断披露单源——不受 listSessions limit 窗影响；
-   *  清单消费位〔切换器/CLI/webui〕据此向用户披露「所见非全量」；view 视图
-   *  过滤缺省 all——TUI 清单与总数同视图〔分母一致〕） */
-  countSessions(options: { view?: 'active' | 'archived' | 'all' } = {}): number {
+  /**
+   * 会话全量计数（B2 截断披露单源——不受 listSessions limit 窗影响；清单消费位
+   * 〔切换器/CLI/webui〕据此向用户披露「所见非全量」；view 视图过滤缺省 all——
+   * TUI 清单与总数同视图〔分母一致〕；workspaceRoot / workspaceRoots / origins
+   * 谓词同 listSessionsPage——R34 / R185「清单与总数同过滤」）。
+   */
+  countSessions(
+    options: {
+      view?: 'active' | 'archived' | 'all';
+      workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
+    } = {},
+  ): number {
     this.ensureOpen();
+    if (options.workspaceRoots?.length === 0 || options.origins?.length === 0) return 0;
     const viewSql = Store.viewClause(options.view);
-    return (this.stmt(`SELECT COUNT(*) AS n FROM sessions ${viewSql ? `WHERE ${viewSql}` : ''}`).get() as { n: number })
-      .n;
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (viewSql !== undefined) clauses.push(viewSql);
+    // workspaceRoots / workspaceRoot 谓词（R34 / R185「清单与总数同过滤」——多 worktree IN 优先）
+    if (options.workspaceRoots !== undefined) {
+      clauses.push(`workspace_root IN (${options.workspaceRoots.map(() => '?').join(', ')})`);
+      params.push(...options.workspaceRoots);
+    } else if (options.workspaceRoot !== undefined) {
+      clauses.push('workspace_root = ?');
+      params.push(options.workspaceRoot);
+    }
+    if (options.origins !== undefined) {
+      clauses.push(`origin IN (${options.origins.map(() => '?').join(', ')})`);
+      params.push(...options.origins);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    return (this.stmt(`SELECT COUNT(*) AS n FROM sessions ${where}`).all(...params) as { n: number }[])[0]!.n;
   }
 
   /**
@@ -1258,42 +1304,69 @@ export class Store implements WriteTarget {
    * lastIndexOf 切两段——id 尾段无冒号；坏令牌 fail-loud）。
    * view 视图过滤（53 轮件 B）与游标谓词同 WHERE 合取——分页域=视图域，
    * 不越视图借行；缺省 all 零行为变。
+   * sort 排序键（R34 工具栏 Sort——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220
+   * 批注）：缺省 'updated'（既有复合序零变）；'created' = `created_at DESC, id DESC`
+   * ——ORDER BY、续页谓词列、游标串时间戳段三处随键换列（两页同序是游标防重的
+   * 前提；游标串自持 `${ts}:${id}` 透明形对两键同形，调用侧按当前排序键解释）。
+   * workspaceRoots / origins 谓词（R185——多 worktree 同仓 IN 谓词 + 来源独立过滤）：
+   * 与游标谓词同 WHERE 合取，空数组安全返空不拼非法 SQL。
    * 旧 listSessions 原样保留（CLI/obs/webui/serve/SDK 消费面零动）。
    */
   listSessionsPage(
-    options: { workspaceRoot?: string; limit?: number; cursor?: string; view?: 'active' | 'archived' | 'all' } = {},
+    options: {
+      workspaceRoot?: string;
+      workspaceRoots?: readonly string[];
+      origins?: readonly string[];
+      limit?: number;
+      cursor?: string;
+      view?: 'active' | 'archived' | 'all';
+      sort?: 'updated' | 'created';
+    } = {},
   ): {
     rows: SessionRow[];
     nextCursor: string | null;
   } {
     this.ensureOpen();
+    if (options.workspaceRoots?.length === 0 || options.origins?.length === 0) {
+      return { rows: [], nextCursor: null };
+    }
     const limit = options.limit ?? 100;
+    // 排序键 → 列名（R34）：两键同形复合序，游标与 ORDER BY 同列
+    const sortColumn = options.sort === 'created' ? 'created_at' : 'updated_at';
     const clauses: string[] = [];
     const params: (string | number)[] = [];
-    if (options.workspaceRoot !== undefined) {
+    if (options.workspaceRoots !== undefined) {
+      clauses.push(`workspace_root IN (${options.workspaceRoots.map(() => '?').join(', ')})`);
+      params.push(...options.workspaceRoots);
+    } else if (options.workspaceRoot !== undefined) {
       clauses.push('workspace_root = ?');
       params.push(options.workspaceRoot);
+    }
+    if (options.origins !== undefined) {
+      clauses.push(`origin IN (${options.origins.map(() => '?').join(', ')})`);
+      params.push(...options.origins);
     }
     const viewSql = Store.viewClause(options.view);
     if (viewSql !== undefined) clauses.push(viewSql);
     if (options.cursor !== undefined) {
-      // 游标 = 上一页末行 (updated_at, id)——行值比较续页（降序镜像）
-      const [updatedAt, id] = decodeSessionsCursor(options.cursor);
-      clauses.push('(updated_at, id) < (?, ?)');
-      params.push(updatedAt, id);
+      // 游标 = 上一页末行 (排序键, id)——行值比较续页（降序镜像）
+      const [sortKey, id] = decodeSessionsCursor(options.cursor);
+      clauses.push(`(${sortColumn}, id) < (?, ?)`);
+      params.push(sortKey, id);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.stmt(
       `SELECT id, title, first_question_summary, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at
-       FROM sessions ${where} ORDER BY updated_at DESC, id DESC LIMIT ?`,
+       FROM sessions ${where} ORDER BY ${sortColumn} DESC, id DESC LIMIT ?`,
     ).all(...params, limit + 1) as RawSessionRow[];
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const last = page[page.length - 1];
     return {
       rows: page.map(parseSessionRow),
-      // nextCursor 取探针前末行（多取行留给下一页不跳行）
-      nextCursor: hasMore && last ? `${last.updated_at}:${last.id}` : null,
+      // nextCursor 取探针前末行（多取行留给下一页不跳行）——时间戳段随排序键
+      nextCursor:
+        hasMore && last ? `${options.sort === 'created' ? last.created_at : last.updated_at}:${last.id}` : null,
     };
   }
 

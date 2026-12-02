@@ -469,17 +469,21 @@ describe('EditorModel 输入历史', () => {
     expect(m.getText()).toBe('search-target-entry'); // 修前红：''（陈旧 draft 整替抹稿）
   });
 
-  it('回搜取消（esc）浏览续接保留——还原搜索前草稿后 ↑ 续接旧浏览位', () => {
+  it('B3 浏览态开回搜：search.draft 继承浏览前真实草稿（historyDraft），captureDraft 与 cancelHistorySearch 均保真实底稿', () => {
     const m = new EditorModel();
     m.addToHistory('h-old');
     m.addToHistory('h-new');
-    m.navigateHistory(-1); // 浏览 index 0（h-new）
-    m.beginHistorySearch();
-    m.updateSearchQuery('old');
-    m.cancelHistorySearch(); // esc：还原开搜时草稿（= h-new 浏览预览态）
+    m.insertText('真实底稿');
+    m.navigateHistory(-1); // 浏览 index 0（h-new），historyDraft = '真实底稿'
     expect(m.getText()).toBe('h-new');
-    m.navigateHistory(-1); // ↑ 续接浏览（index 1 = h-old）
+    m.beginHistorySearch(); // 浏览态开回搜：search.draft 继承 '真实底稿'
+    expect(m.captureDraft().lines).toEqual(['真实底稿']);
+    m.updateSearchQuery('old');
     expect(m.getText()).toBe('h-old');
+    expect(m.captureDraft().lines).toEqual(['真实底稿']);
+    m.cancelHistorySearch(); // esc：还原浏览前真实底稿并退出浏览态
+    expect(m.getText()).toBe('真实底稿');
+    expect(m.isBrowsingHistory()).toBe(false);
   });
 });
 
@@ -1423,5 +1427,102 @@ describe('EditorModel 模态原语（moveToFirstLine / moveToLastLine / deleteCu
     const m = modelWith('aaa');
     m.deleteCurrentLine();
     expect(m.killRing.size).toBe(0);
+  });
+});
+
+/* ---------------- 草稿快照与恢复原语（R37——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252） ---------------- */
+
+describe('EditorModel 草稿快照与恢复（R37 应答窗草稿快照——修前红：无 snapshotDraft / restoreDraft 原语）', () => {
+  /** 超阈粘贴文本（THRESHOLD+1 行——标记化形，登记表随快照的观测面） */
+  const bigPaste = Array.from({ length: 21 }, (_, i) => `行${i}`).join('\n');
+
+  it('快照 → 清稿 → 恢复：行集、光标位、粘贴标记登记原样回来 + onChange 通知', () => {
+    const m = modelWith('第一行\n第二行');
+    m.moveToFirstLine();
+    m.moveHome();
+    m.moveRight(); // 光标停在 {0, 1}——非行尾位（恢复须复原光标位而非归尾）
+    expect(m.getCursor()).toEqual({ line: 0, col: 1 });
+    m.insertPaste(bigPaste); // 标记行独占（劈行落位——光标位标记行）
+    expect(m.isPasteMarkerLine(1)).toBe(true);
+    const snapshot = m.snapshotDraft();
+    const before = { lines: m.getLines(), cursor: m.getCursor(), expanded: m.getExpandedText() };
+    m.setText(''); // 应答车换稿帧
+    expect(m.getText()).toBe('');
+    const spy = vi.fn();
+    m.onChange = spy;
+    m.restoreDraft(snapshot);
+    expect(m.getLines()).toEqual(before.lines);
+    expect(m.getCursor()).toEqual(before.cursor); // 光标位复原（标记行尾整段算术）
+    expect(m.getExpandedText()).toBe(before.expanded); // 登记原文随快照回来（展开同值）
+    expect(m.isPasteMarkerLine(1)).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1); // 恢复是程序换稿——onChange 单源通知（装配层对账锚）
+    expect(spy).toHaveBeenCalledWith(before.lines.join('\n'));
+  });
+
+  it('快照与模型脱钩（深拷贝）：快照后继续编辑 / 清登记不改快照', () => {
+    const m = new EditorModel();
+    m.insertPaste(bigPaste);
+    const snapshot = m.snapshotDraft();
+    m.deleteCurrentLine(); // 删标记行（登记注销）
+    expect(m.isPasteMarkerLine(0)).toBe(false);
+    m.setText('应答');
+    m.restoreDraft(snapshot);
+    expect(m.getLines()).toEqual(['[paste #1 +21 lines]']);
+    expect(m.getExpandedText()).toBe(bigPaste); // 登记表独立于模型现态
+  });
+
+  it('恢复清应答期撤销域：应答车窗内敲的半截不应经 undo 回潮；恢复后新编辑步可撤', () => {
+    const m = modelWith('原稿');
+    const snapshot = m.snapshotDraft();
+    m.setText('');
+    m.insertText('半截'); // 应答车窗内键入
+    m.setText('');
+    expect(m.canUndo()).toBe(true); // 应答期撤销链在场
+    m.restoreDraft(snapshot);
+    expect(m.canUndo()).toBe(false); // 应答期撤销域随恢复清空（半截不回潮）
+    m.undo(); // no-op
+    expect(m.getText()).toBe('原稿');
+    m.insertText('续写');
+    m.undo();
+    expect(m.getText()).toBe('原稿'); // 恢复后新编辑步照常可撤
+  });
+
+  it('恢复退出历史浏览态与预编辑（程序换稿语义优先——与 setText 同律）', () => {
+    const m = modelWith('草稿');
+    m.seedHistory(['史一']);
+    m.addToHistory('史一');
+    const snapshot = m.snapshotDraft();
+    m.navigateHistory(-1); // 进浏览态
+    expect(m.isBrowsingHistory()).toBe(true);
+    m.setPreedit('zu');
+    m.restoreDraft(snapshot);
+    expect(m.isBrowsingHistory()).toBe(false);
+    expect(m.pendingPreedit).toBeNull();
+    expect(m.getText()).toBe('草稿');
+  });
+
+  it('Wave 2 二轮冷读 #4（修前红）：历史浏览态下 beginHistorySearch 不把预览史目推入 undo 栈——Esc 取消后 undo 不退回未采编史目，采编后 undo 一步回浏览前真实原稿', () => {
+    // 路一：↑ 浏览 → ctrl+r 开搜 → Esc 取消 → undo 绝不退回未采编的预览史目
+    const m = modelWith('真实原稿');
+    m.seedHistory(['未采编史目', '较早史目']);
+    m.navigateHistory(-1);
+    expect(m.getText()).toBe('未采编史目');
+    m.beginHistorySearch();
+    m.cancelHistorySearch();
+    expect(m.getText()).toBe('真实原稿');
+    m.undo();
+    expect(m.getText()).not.toBe('未采编史目');
+    expect(m.getText()).toBe('真实原稿');
+
+    // 路二：↑ 浏览 → ctrl+r 开搜 → 命中并采编 → undo 一步回到浏览前真实原稿
+    const m2 = modelWith('真实原稿');
+    m2.seedHistory(['未采编史目', '目标史目']);
+    m2.navigateHistory(-1);
+    m2.beginHistorySearch();
+    m2.updateSearchQuery('目标');
+    expect(m2.getText()).toBe('目标史目');
+    m2.acceptHistorySearch();
+    m2.undo();
+    expect(m2.getText()).toBe('真实原稿');
   });
 });

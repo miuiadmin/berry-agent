@@ -10,9 +10,10 @@
  *   制（row-segments）已退役本件位。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid } from '../../engine/index.js';
+import { CellGrid, stringWidth } from '../../engine/index.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { AutocompletePopup } from './popup.js';
+import { tokenAtCursor } from './token.js';
 import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** 键事件便捷构造 */
@@ -46,7 +47,13 @@ describe('AutocompletePopup escape 关层通知（组 2）', () => {
     popup.onDismiss = () => {
       dismissed += 1;
     };
-    popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 2 });
+    popup.applyResult({
+      items: [{ label: '/help', replacement: '/help' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 2,
+      route: 'command',
+    });
     expect(popup.handleEvent(key('escape'))).toBe(true); // 消费关本轮
     expect(popup.visible).toBe(false);
     expect(dismissed).toBe(1); // 修前红：escape 路无任何关层通知——backend 撤窗无从接线
@@ -63,7 +70,13 @@ describe('AutocompletePopup escape 关层通知（组 2）', () => {
     popup.onDismiss = () => {
       dismissed += 1;
     };
-    popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 2 });
+    popup.applyResult({
+      items: [{ label: '/help', replacement: '/help' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 2,
+      route: 'command',
+    });
     expect(popup.handleEvent(key('enter'))).toBe(true); // 应用代换即隐
     expect(popup.visible).toBe(false);
     expect(model.getText()).toBe('/help');
@@ -80,6 +93,7 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(30, 1);
     popup.render(grid, { row: 0, col: 0, width: 30, height: 1 });
@@ -96,6 +110,7 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
@@ -112,6 +127,7 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(2, 1);
     popup.render(grid, { row: 0, col: 0, width: 2, height: 1 });
@@ -135,6 +151,7 @@ describe('AutocompletePopup 选中形（TUI 对标 Codex 批 R29/spec-12 翻档�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -157,7 +174,13 @@ describe('AutocompletePopup 选中形（TUI 对标 Codex 批 R29/spec-12 翻档�
   it('回退档（16 档缺省主题）：`› ` 沟槽 + inverse + bold 整行', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 1 });
+    popup.applyResult({
+      items: [{ label: '/help', replacement: '/help' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+      route: 'command',
+    });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
     expect(grid.getCell(0, 0)?.grapheme).toBe('›');
@@ -176,6 +199,7 @@ describe('AutocompletePopup 选中形（TUI 对标 Codex 批 R29/spec-12 翻档�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
@@ -190,7 +214,13 @@ describe('AutocompletePopup 选中形（TUI 对标 Codex 批 R29/spec-12 翻档�
   it('setTheme 换装后选中形随迁（activeStyle 重建——真彩填充 / 16 档 inverse 回退）', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 1 });
+    popup.applyResult({
+      items: [{ label: '/help', replacement: '/help' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+      route: 'command',
+    });
     popup.setTheme(tc);
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
@@ -214,6 +244,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     expect(popup.measure(80)).toBe(8);
   });
@@ -221,7 +252,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
   it('空态行 dim + italic（修前红：accent 空态档——fg=accent 无 dim/italic）', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2 });
+    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2, route: 'command' });
     const grid = new CellGrid(10, 1);
     popup.render(grid, { row: 0, col: 0, width: 10, height: 1 });
     const style = grid.getCell(0, 0)?.style;
@@ -241,6 +272,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -264,6 +296,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
@@ -280,6 +313,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     // 高亮移到 item 8 → 窗口滚动（windowStart = 1），可见窗 [1..8]
     for (let i = 0; i < 8; i++) popup.handleEvent(key('down'));
@@ -304,6 +338,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
       query: 'plg',
       replaceStart: 0,
       replaceEnd: 4,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -325,6 +360,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
       query: 'plg',
       replaceStart: 0,
       replaceEnd: 4,
+      route: 'command',
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
@@ -348,6 +384,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
       query: '',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -361,6 +398,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
       query: 'zzz',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     const grid2 = new CellGrid(20, 2);
     popup.render(grid2, { row: 0, col: 0, width: 20, height: 2 });
@@ -378,6 +416,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
       query: 'xy',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     const grid = new CellGrid(30, 2);
     popup.render(grid, { row: 0, col: 0, width: 30, height: 2 });
@@ -436,6 +475,7 @@ describe('AutocompletePopup 命中游程字素对齐（67 轮）', () => {
       query: '🎉',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -465,6 +505,7 @@ describe('AutocompletePopup 命中游程字素对齐（67 轮）', () => {
       query: 'e',
       replaceStart: 0,
       replaceEnd: 1,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -492,6 +533,7 @@ describe('AutocompletePopup 命中游程字素对齐（67 轮）', () => {
       query: 'plg',
       replaceStart: 0,
       replaceEnd: 4,
+      route: 'command',
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
@@ -515,14 +557,14 @@ describe('AutocompletePopup 空条目诚实反馈（空结果诚实行律）', (
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
     expect(popup.measure(80)).toBe(0); // 不在场零高（浮层不占布局——旧锚不漂）
-    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2 }); // 空结果（打错前缀）
+    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2, route: 'command' }); // 空结果（打错前缀）
     expect(popup.measure(80)).toBe(1); // 修前红位：0——「无匹配」行被预算链结构性抹除
   });
 
   it('空条目 render 行为锁：铺底 + 「无匹配」串在位（空态行也是信息——model-picker「（无匹配…）」行同律）', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2 });
+    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 2, route: 'command' });
     const grid = new CellGrid(10, 1);
     popup.render(grid, { row: 0, col: 0, width: 10, height: 1 });
     expect(readRow(grid, 0, 10)).toContain('无匹配'); // 空分支呈现（修前结构不可达）
@@ -532,7 +574,7 @@ describe('AutocompletePopup 空条目诚实反馈（空结果诚实行律）', (
     const model = new EditorModel();
     model.setText('/zz'); // 光标落尾——token 区间 [0,3) 与 result 对拍新鲜（排除陈旧守卫相位）
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 3 });
+    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 3, route: 'command' });
     expect(popup.handleEvent(key('enter'))).toBe(false); // 修前红位：吞键 true——回车必须透传编辑器走提交
     expect(popup.handleEvent(key('tab'))).toBe(false); // 空态无可选可应用——tab 回编辑器键面（编辑器未绑 tab 归终局）
     expect(model.getText()).toBe('/zz'); // 无代换发生
@@ -547,7 +589,7 @@ describe('AutocompletePopup 空条目诚实反馈（空结果诚实行律）', (
     popup.onDismiss = () => {
       dismissed += 1;
     };
-    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 3 });
+    popup.applyResult({ items: [], query: '', replaceStart: 0, replaceEnd: 3, route: 'command' });
     expect(popup.handleEvent(key('up'))).toBe(false); // 修前红位：moveActive 空转吞箭头 true——堵编辑器历史回溯
     expect(popup.handleEvent(key('down'))).toBe(false);
     expect(popup.visible).toBe(true); // 穿透不关层
@@ -569,6 +611,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     expect(popup.handleEvent(key('escape'))).toBe(true); // 拒——捕获身份 {line:0, start:0, text:'/h'}
     expect(popup.visible).toBe(false);
@@ -578,6 +621,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     expect(popup.visible).toBe(false); // 身份全等丢弃交付——续关不闪回
   });
@@ -591,6 +635,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     popup.handleEvent(key('escape')); // 记忆 {0, 0, '/h'}
     model.setText('/he'); // 续打扩展（光标落尾 col 3）
@@ -599,6 +644,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'he',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     expect(popup.visible).toBe(true); // 身份不匹断链清忆——正常落位重开
   });
@@ -612,6 +658,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     popup.handleEvent(key('escape')); // 记忆在身
     model.setText('');
@@ -622,6 +669,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     expect(popup.visible).toBe(true); // null 交付已清忆——首交付正常落位
   });
@@ -635,6 +683,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 2,
       replaceEnd: 4,
+      route: 'command',
     });
     popup.handleEvent(key('escape')); // 记忆 {0, 2, '/h'}
     // 同长置换（置换 col 0 的 x——start 不移；setText 光标落行尾 col 4 仍在 token 界）
@@ -644,6 +693,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 2,
       replaceEnd: 4,
+      route: 'command',
     });
     expect(popup.visible).toBe(false); // 光标 token 与被拒身份全等——续关
   });
@@ -657,6 +707,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     expect(popup.handleEvent(key('tab'))).toBe(true); // 正常轮 tab 恒应用（键面分离——记忆零涉）
     expect(model.getText()).toBe('/help');
@@ -670,6 +721,7 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
       query: 'h',
       replaceStart: 0,
       replaceEnd: 2,
+      route: 'command',
     });
     popup2.handleEvent(key('escape'));
     expect(popup2.handleEvent(key('tab'))).toBe(false); // 不在场不挡键
@@ -679,9 +731,9 @@ describe('AutocompletePopup escape 粘滞（件 A——挖掘 46 轮）', () => 
     const model = new EditorModel();
     model.setText('/zz'); // 打错前缀——空态行
     const popup = new AutocompletePopup(model);
-    popup.applyResult({ items: [], query: 'zz', replaceStart: 0, replaceEnd: 3 });
+    popup.applyResult({ items: [], query: 'zz', replaceStart: 0, replaceEnd: 3, route: 'command' });
     expect(popup.handleEvent(key('escape'))).toBe(true); // 空态层显式收层——身份同样捕获
-    popup.applyResult({ items: [], query: 'zz', replaceStart: 0, replaceEnd: 3 }); // 同 token 再查仍空
+    popup.applyResult({ items: [], query: 'zz', replaceStart: 0, replaceEnd: 3, route: 'command' }); // 同 token 再查仍空
     expect(popup.visible).toBe(false); // 空态层同律续关（被拒的是该 token 的补全——空非空无关）
   });
 });
@@ -698,6 +750,7 @@ describe('AutocompletePopup Tab 即派发例外（R25 ①——命令弹层选�
       query: 'sk',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     expect(popup.handleEvent(key('tab'))).toBe(true);
     expect(model.getText()).toBe('/skills'); // 代换成命令全文（codex slash_input.rs:289-308 选中项即派发形——不补尾空格）
@@ -716,27 +769,32 @@ describe('AutocompletePopup Tab 即派发例外（R25 ①——命令弹层选�
       query: 'he',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     expect(popup.handleEvent(key('tab'))).toBe(true);
     expect(model.getText()).toBe('/help ');
     expect(dispatched).toEqual([]);
   });
 
-  it('enter 路不受 dispatchOnTab 位影响（仍是应用补全——派发例外只辖 Tab）', () => {
+  it('enter 路：携 dispatchOnTab 位的条目 Enter 走 R38 命令弹层 Enter 路（补全并执行——onEnterDispatch 回调，非 Tab 柄）', () => {
     const model = new EditorModel();
     model.setText('/sk');
     const popup = new AutocompletePopup(model);
-    const dispatched: number[] = [];
-    popup.onTabDispatch = () => dispatched.push(1);
+    const tabDispatched: number[] = [];
+    const enterDispatched: number[] = [];
+    popup.onTabDispatch = () => tabDispatched.push(1);
+    popup.onEnterDispatch = () => enterDispatched.push(model.getText().length);
     popup.applyResult({
       items: [{ label: '/skills', replacement: '/skills', dispatchOnTab: true }],
       query: 'sk',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     expect(popup.handleEvent(key('enter'))).toBe(true);
     expect(model.getText()).toBe('/skills');
-    expect(dispatched).toEqual([]);
+    expect(enterDispatched).toEqual(['/skills'.length]); // R38：Enter 补全并执行（代换先于派发）
+    expect(tabDispatched).toEqual([]); // Tab 柄不涉（派发柄分立）
   });
 
   it('onTabDispatch 缺席（裸件）：携位条目 Tab 退化为普通应用（派发柄缺席 = 功能关，零炸）', () => {
@@ -748,9 +806,272 @@ describe('AutocompletePopup Tab 即派发例外（R25 ①——命令弹层选�
       query: 'sk',
       replaceStart: 0,
       replaceEnd: 3,
+      route: 'command',
     });
     expect(popup.handleEvent(key('tab'))).toBe(true);
     expect(model.getText()).toBe('/skills');
     expect(popup.visible).toBe(false);
+  });
+});
+
+/* ---------------- R38 命令弹层 Enter = 补全并执行（07 §4.1 L211 键面定形批注） ---------------- */
+
+describe('AutocompletePopup 命令弹层 Enter = 补全并执行（R38——2026-12-02 TUI 对标 Codex 批；修前红：enter 只应用补全、无派发回调）', () => {
+  it('command 路：半输入前缀 + Enter → 整 token 代换后 onEnterDispatch 恰一次（代换先于派发）；弹层收层', () => {
+    const model = new EditorModel();
+    model.setText('/mo'); // 光标落尾——token 区间 [0,3) 新鲜
+    const popup = new AutocompletePopup(model);
+    const dispatched: string[] = [];
+    popup.onEnterDispatch = () => dispatched.push(model.getText());
+    popup.applyResult({
+      items: [{ label: '/model', replacement: '/model ' }],
+      query: 'mo',
+      replaceStart: 0,
+      replaceEnd: 3,
+      route: 'command',
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/model '); // 命令名级 replacement 尾空格铸造形（Wave 1a 冷读清偿——不另补）
+    expect(dispatched).toEqual(['/model ']); // 修前红锚：enter 恒「应用补全」、宿主无从派发（须二次回车）
+    expect(popup.visible).toBe(false);
+  });
+
+  it('argument 路：Enter 维持只应用（参数 Enter 误提交防——`/plugins mount <id>` 形）、零派发', () => {
+    const model = new EditorModel();
+    model.setText('/plugins mou');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: 'mount', replacement: 'mount ' }],
+      query: 'mou',
+      replaceStart: 9,
+      replaceEnd: 12,
+      route: 'argument',
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/plugins mount ');
+    expect(dispatched).toEqual([]);
+  });
+
+  it('mention 路：Enter 维持只应用（提及插入非命令）、零派发', () => {
+    const model = new EditorModel();
+    model.setText('see @doc');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: 'docs/', replacement: '@/docs/', kind: 'dir' }],
+      query: 'doc',
+      replaceStart: 4,
+      replaceEnd: 8,
+      route: 'mention',
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('see @/docs/ ');
+    expect(dispatched).toEqual([]);
+  });
+
+  it('全量输入穿透律成为特例：token 已是 replacement 全文（尾空格容差）→ Enter 穿透不消费（提交归编辑器），零派发回调', () => {
+    const model = new EditorModel();
+    model.setText('/model'); // 全量输入（replacement '/model ' 剥尾空白比对相等）
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: '/model', replacement: '/model ' }],
+      query: 'model',
+      replaceStart: 0,
+      replaceEnd: 6,
+      route: 'command',
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(false); // 穿透——编辑器提交路本就执行
+    expect(dispatched).toEqual([]);
+  });
+
+  it('Tab 维持只补全（command 路 Tab 零派发——键面分离不破）', () => {
+    const model = new EditorModel();
+    model.setText('/mo');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    popup.applyResult({
+      items: [{ label: '/model', replacement: '/model ' }],
+      query: 'mo',
+      replaceStart: 0,
+      replaceEnd: 3,
+      route: 'command',
+    });
+    expect(popup.handleEvent(key('tab'))).toBe(true);
+    expect(model.getText()).toBe('/model ');
+    expect(dispatched).toEqual([]);
+  });
+
+  it('onEnterDispatch 缺席（裸件）：Enter 退化为应用补全（柄缺席 = 功能关，零炸）', () => {
+    const model = new EditorModel();
+    model.setText('/mo');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [{ label: '/model', replacement: '/model ' }],
+      query: 'mo',
+      replaceStart: 0,
+      replaceEnd: 3,
+      route: 'command',
+    });
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/model ');
+    expect(popup.visible).toBe(false);
+  });
+});
+
+/* ---------------- R38 统一提及弹层：应用后记已关闭令牌身份 + 插入尾补分隔符 + 类别呈现 ---------------- */
+
+describe('AutocompletePopup 统一提及弹层（R38——07 §4.1 L211 补全弹层条批注）', () => {
+  /** 模拟 backend 调度器：代换触发的 onChange 重查（同步快路交付）——记忆门须在此路拦住重开 */
+  function mentionRig(text: string, cursorCol = stringWidth(text)) {
+    const model = new EditorModel();
+    model.setText(text);
+    model.moveHome();
+    for (let i = 0; i < cursorCol; i++) model.moveRight(); // 光标落指定列（行中形——token 尾后随空白 + 后缀）
+    const popup = new AutocompletePopup(model);
+    const refresh = (): void => {
+      const cursor = model.getCursor();
+      const line = model.getLines()[cursor.line] ?? '';
+      const token = tokenAtCursor(line, cursor.col);
+      if (token === null || !token.text.startsWith('@')) {
+        popup.applyResult(null);
+        return;
+      }
+      // 文件源段导航腿同形：含 `/` 即列该目录（代换后的 `@/docs/` 自身即重开源）
+      const query = token.text.slice(1);
+      const items = query.endsWith('/')
+        ? [{ label: 'a.ts', replacement: `@${query}a.ts`, kind: 'file' as const, secondary: query }]
+        : [{ label: 'docs/', replacement: '@/docs/', kind: 'dir' as const, secondary: './' }];
+      popup.applyResult({ items, query, replaceStart: token.start, replaceEnd: token.end, route: 'mention' });
+    };
+    return { model, popup, refresh };
+  }
+
+  it('应用后记已关闭令牌身份：光标后已有空白（不补分隔符、光标停在 token 尾）→ 代换触发的重查同 token 续关不重开；续打扩展 query 即重开（修前红：应用即隐后重开显示自身）', () => {
+    const { model, popup, refresh } = mentionRig('see @doc more', 'see @doc'.length);
+    refresh();
+    expect(popup.visible).toBe(true);
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('see @/docs/ more'); // 光标后已有空白——不补分隔符
+    expect(popup.visible).toBe(false);
+    refresh(); // 代换触发 onChange 重查——token 仍是 `@/docs/`
+    expect(popup.visible).toBe(false); // 修前红：同 token 交付重开（弹层闪回显示目录内容）
+    model.insertText('a'); // 续打扩展 query（`@/docs/a`）——新意图
+    refresh();
+    expect(popup.visible).toBe(true); // 身份不匹断链——重开
+  });
+
+  it('插入文本尾补一个空格：行尾形（光标后无字符）→ 补一个空格、光标落空格后（下一键入是新 token）', () => {
+    const { model, popup, refresh } = mentionRig('see @doc');
+    refresh();
+    expect(popup.handleEvent(key('tab'))).toBe(true);
+    expect(model.getText()).toBe('see @/docs/ ');
+    expect(model.getCursor()).toEqual({ line: 0, col: 12 });
+    refresh(); // 光标在空白段——无 token，不重开
+    expect(popup.visible).toBe(false);
+  });
+
+  it('不重复补分隔符：replacement 已携尾空格（引号形后的续打位铸造）→ 不再补', () => {
+    const model = new EditorModel();
+    model.setText('see @"my fi');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [{ label: 'my file.txt', replacement: '@"my file.txt" ', kind: 'file' }],
+      query: '"my fi',
+      replaceStart: 4,
+      replaceEnd: 11,
+      route: 'mention',
+    });
+    popup.handleEvent(key('enter'));
+    expect(model.getText()).toBe('see @"my file.txt" '); // 恰一个空格
+  });
+
+  it('分隔符只辖 mention 路：command / argument 路无尾空格的 replacement 不补（既有键面零扰动）', () => {
+    const model = new EditorModel();
+    model.setText('/sk');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [{ label: '/skills', replacement: '/skills' }],
+      query: 'sk',
+      replaceStart: 0,
+      replaceEnd: 3,
+      route: 'command',
+    });
+    popup.handleEvent(key('tab'));
+    expect(model.getText()).toBe('/skills');
+  });
+
+  /** 显示宽右垫（期望行构造——CJK 宽字素按显示宽对齐，readRow 回读同坐标系） */
+  const padTo = (text: string, col: number): string => `${text}${' '.repeat(Math.max(0, col - stringWidth(text)))}`;
+
+  it('类别标签呈现：kind 位 → 行尾右对齐类别标签（文件 / 目录 / 技能 / 插件）、次级说明位 secondary 落 desc 列 dim（detail 缺席时同列）', () => {
+    const model = new EditorModel();
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [
+        { label: 'core-skills', replacement: '@core-skills', kind: 'plugin', secondary: '已启用' },
+        { label: 'review', replacement: '$review', kind: 'skill', secondary: '代码评审指南' },
+        { label: 'docs/', replacement: '@/docs/', kind: 'dir', secondary: './' },
+        { label: 'popup.ts', replacement: '@/popup.ts', kind: 'file', secondary: 'src/channels/tui/' },
+      ],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+      route: 'mention',
+    });
+    const grid = new CellGrid(60, 4);
+    popup.render(grid, { row: 0, col: 0, width: 60, height: 4 });
+    // desc 列 = 2 + max(label 宽 11) + 2 = 15；标签 4 列右对齐落 [56,60)
+    // （desc 70% 帽 = ⌊60×0.7⌋ − 15 = 27 ≥ 最长 secondary 16——不触收口）
+    expect(readRow(grid, 0, 60)).toBe(`${padTo('› core-skills', 15)}${padTo('已启用', 56 - 15)}插件`);
+    expect(readRow(grid, 1, 60)).toBe(`${padTo('  review', 15)}${padTo('代码评审指南', 56 - 15)}技能`);
+    expect(readRow(grid, 2, 60)).toBe(`${padTo('  docs/', 15)}${padTo('./', 56 - 15)}目录`);
+    expect(readRow(grid, 3, 60)).toBe(`${padTo('  popup.ts', 15)}${padTo('src/channels/tui/', 56 - 15)}文件`);
+    // 选中行标签走次级段样式（inverse 回退、不 bold）；未选中行标签 dim
+    expect(grid.getCell(0, 58)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 58)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(1, 58)?.style?.dim).toBe(true);
+  });
+
+  it('无 kind 位条目零标签（命令族条目呈现零变化）；secondary 在场优先于 detail', () => {
+    const model = new EditorModel();
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [
+        { label: '/help', replacement: '/help', detail: '帮助' },
+        { label: 'x', replacement: 'x', detail: 'd', secondary: 's', kind: 'file' },
+      ],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+      route: 'command',
+    });
+    const grid = new CellGrid(30, 2);
+    popup.render(grid, { row: 0, col: 0, width: 30, height: 2 });
+    // desc 列 = 2 + 5 + 2 = 9；行 0 无 kind → 无标签（命令族呈现零变化）；行 1 标签落 [26,30)
+    expect(readRow(grid, 0, 30)).toBe(`${padTo('› /help', 9)}帮助`);
+    expect(readRow(grid, 1, 30)).toBe(`${padTo('  x', 9)}${padTo('s', 26 - 9)}文件`); // secondary 优先于 detail
+  });
+
+  it('次级说明让位类别标签：长 secondary 在标签前 … 收口（不覆写标签列）', () => {
+    const model = new EditorModel();
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [{ label: 'name', replacement: '@name', kind: 'plugin', secondary: '描述描述描述描述描述描述描述描述' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+      route: 'mention',
+    });
+    const grid = new CellGrid(30, 1);
+    popup.render(grid, { row: 0, col: 0, width: 30, height: 1 });
+    const row = readRow(grid, 0, 30);
+    expect(row.endsWith('插件')).toBe(true); // 标签列不被次级说明覆写
+    expect(row).toContain('…'); // 次级说明在标签前收口
   });
 });

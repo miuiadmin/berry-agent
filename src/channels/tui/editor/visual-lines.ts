@@ -32,10 +32,46 @@
  *   不间断空格归词不可拆；
  * - 段映射仍记 UTF-16 起止 + 显示宽，光标算术（findVisualLineAt /
  *   colAtDisplayColumn / moveToVisualLine）零改；折行缓存键含宽（消费方已有）。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R32（07 §4.1 L206 整字三原语条翻档——三引擎
+ * layoutParts / wrapText / editor foldLine 同律）：
+ * - 词界规则（断点字符集 / 可断空白 / 词内断点判）上提 engine wrap-words 件单源，
+ *   本件改消费（L211 R30 已落的集合零改——只是家搬走了）；
+ * - **URL 感知**：URL 样 token（engine isUrlLikeToken——对标来源 codex
+ *   tui/src/wrapping.rs:474-680 启发式）内部不设词内断点（斜杠 / 连字符处不断，
+ *   整体保留），比段宽还宽时仍退化为字素硬折（break_words——CellBuffer 面无终端
+ *   软折可交，「整行仅 URL 不预折」只在主屏原生 scrollback 成立）；
+ * - **subsequentIndent 选项**：续段可用宽 = width − 缩进（RtOptions
+ *   subsequent_indent 同律）——副屏 ScrollView hangingIndent 档经此统一到同一
+ *   原语（写出位续段前补缩进列）；编辑器自身不传（光标列语义零改）。
+ *
+ * 2026-12-03 Wave 2 第二轮冷读 N1 / N3（悬挂空白两引擎分工记）：
+ * 本件须保持 1:1 无损分区（光标偏移与源串切片恒等），故折点悬挂空白归前段
+ * `length`、不计入 `width`；而展示折行引擎（engine `wrapGraphemes` → `wrapText` /
+ * `layoutParts`）在普通词界折点弹出悬挂空白、仅在行尾禁则回送时将开括号连同其后
+ * 空白整块携入新行（不丢空格、不黏词）。两面对同一输入折点一致（本件各段 `trimEnd`
+ * 后 === `wrapText` 行集，对拍锁在 `visual-lines.test.ts`）。
  */
 // 禁则谓词与度量经 engine 聚合面（index）消费——TUI 第四役残腿收纳
 // （子目录直达形撤除）
-import { graphemeWidth, isLineEndProhibited, isLineStartProhibited, splitGraphemes } from '../../engine/index.js';
+import {
+  canBreakInsideWord,
+  graphemeWidth,
+  isBreakableSpace,
+  isLineEndProhibited,
+  isLineStartProhibited,
+  splitGraphemes,
+  urlTokenRanges,
+} from '../../engine/index.js';
+
+/** 折行选项（R32——副屏 ScrollView hangingIndent 档消费；编辑器自身缺省零改） */
+export interface FoldOptions {
+  /**
+   * 续段悬挂缩进列数（缺省 0）：续段可用宽 = width − 缩进；缩进列由写出位补
+   * （段文本不含缩进——源文本与光标偏移不变）。
+   */
+  readonly subsequentIndent?: number;
+}
 
 /** 视觉行段（一段 = 一条折行后的可视行） */
 export interface VisualSegment {
@@ -50,67 +86,10 @@ export interface VisualSegment {
 }
 
 /**
- * 不间断空格三件（U+00A0 / U+2007 / U+202F）：归词不可拆、不作折点（对标来源
- * codex wrapping.rs is_breakable_space 排除面——本仓禁则字集无此三位，在此单源）
- */
-const NONBREAKING_SPACES = new Set(['\u00a0', '\u2007', '\u202f']);
-
-/**
  * 强制断行位（不可悬挂——\n \r \v \f \u0085 \u2028 \u2029；\n / \r 已被行切分与
  * 粘贴规范化消化，余者粘贴路可达：归可断空白但不悬挂，放不下即字素前硬断）
  */
 const MANDATORY_BREAK = new Set(['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029']);
-
-/**
- * \u65ad\u70b9\u5b57\u7b26\uff08\u8bcd\u754c\u2014\u201407 \u00a74.1 L211 R30 \u52d8\u6b63\uff1a\u8bcd\u754c\u53d6\u5bf9\u6807\u6765\u6e90 codex \u6240\u7528 textwrap \u8bcd
- * \u5206\u9694\u7b26\u96c6\uff0c\u7a7a\u767d\u4e4b\u5916\u8fde\u5b57\u7b26\u3001\u659c\u6760\u3001\u7834\u6298\u53f7**\u4e4b\u540e**\u53ef\u65ad\u2014\u2014wrapping_tests.rs
- * preserves_textwrap_word_boundaries \u91d1\u6837 `a foo-barbaz` \u5bbd 10 \u6298 `a foo-` /
- * `barbaz`\uff0c`/` `\u2014` \u540c\u5f8b\uff09\uff1a\u8fde\u5b57\u7b26\u65cf U+002D / U+2010 / U+2012 / U+2013 / U+2015\u3001
- * \u659c\u6760 U+002F / U+2215\u3001\u7834\u6298\u53f7 U+2014\uff08\u53ea\u5728\u5176\u540e\u65ad\uff09\u3002**\u4e0d\u542b U+2011 \u4e0d\u65ad\u884c\u8fde\u5b57\u7b26**
- * \u2014\u2014\u5176 Unicode \u884c\u7c7b\u4e3a GL \u7c98\u8fde\u3001\u524d\u540e\u7686\u4e0d\u53ef\u65ad\uff0c\u5f52\u8bcd\u5185\u4e0d\u53ef\u65ad\uff08\u8d85\u5bbd\u65f6\u968f\u5b57\u7d20\u786c\u6298
- * \u515c\u5e95\uff09\u3002\u6309\u7801\u70b9\u5efa\u96c6\uff08\u5224\u5b57\u7d20\u9996\u7801\u70b9\uff09\u3002\u65ad\u70b9\u5b57\u7b26\u662f\u6b63\u6587\uff1a\u7559\u524d\u6bb5\u884c\u5c3e\u3001\u8ba1\u5165 width
- * \uff08\u4e0d\u60ac\u6302\u3001\u4e0d\u541e\u3001\u4e0d\u843d\u884c\u9996\u2014\u2014\u5176\u524d\u4e0d\u65ad\uff09\uff1b\u884c\u9996\u5373\u65ad\u70b9\u5b57\u7b26\u65f6\u6309\u8bcd\u5185\u5904\u7406\uff08\u53ea\u5728\u5176\u540e
- * \u4ea7\u751f\u65ad\u70b9\uff09\u3002\u4e24\u4fa7\u4e0d\u505a CJK \u7981\u5219\u4e4b\u5916\u7684\u989d\u5916\u5904\u7406\u3002
- */
-const BREAK_AFTER_CODE_POINTS = new Set([0x2d, 0x2010, 0x2012, 0x2013, 0x2015, 0x2f, 0x2215, 0x2014]);
-
-/**
- * Unicode White_Space 单码点判（Rust char::is_whitespace 同集——JS `\s` 缺 U+0085
- * 而多 U+FEFF，不直接借用）：0009..000D / 0020 / 0085 / 00A0 / 1680 /
- * 2000..200A / 2028 / 2029 / 202F / 205F / 3000
- */
-function isWhiteSpaceCodePoint(cp: number): boolean {
-  if (cp < 0x80) return cp === 0x20 || (cp >= 0x09 && cp <= 0x0d);
-  switch (cp) {
-    case 0x85:
-    case 0xa0:
-    case 0x1680:
-    case 0x2028:
-    case 0x2029:
-    case 0x202f:
-    case 0x205f:
-    case 0x3000:
-      return true;
-    default:
-      return cp >= 0x2000 && cp <= 0x200a;
-  }
-}
-
-/**
- * 可断空白字素判：全部码点皆 White_Space 且不含不间断空格三件（对标来源 codex
- * is_breakable_space 的 chars().all 形——空白 + 组合符族的字素因组合符非空白
- * 而归词）。ASCII 快路（热路径——正文以 ASCII 空格 / tab 为主）
- */
-function isBreakableSpace(grapheme: string): boolean {
-  if (grapheme.length === 1) {
-    const code = grapheme.charCodeAt(0);
-    if (code < 0x80) return isWhiteSpaceCodePoint(code);
-  }
-  for (const ch of grapheme) {
-    if (NONBREAKING_SPACES.has(ch) || !isWhiteSpaceCodePoint(ch.codePointAt(0)!)) return false;
-  }
-  return grapheme.length > 0;
-}
 
 /**
  * 单逻辑行词边界软折（FirstFit——2026-12-02 R30 editor-033 / editor-034 翻档；
@@ -123,10 +102,12 @@ function isBreakableSpace(grapheme: string): boolean {
  *    开括号不可收行：当段末字素弹出携下移，回送后新段 [carry…+g] 越帽即放弃
  *    硬断——不无限回送，原折点保持）；行首字素即超宽〔width=1 遇双宽字素〕
  *    不产零长幽灵段——超宽字素随新段承载。
+ * R32：URL 样 token 内不设词内断点（整体保留）；indent > 0 时续段可用宽 =
+ * width − indent（首段仍 width——弹空未收段时新段即首段）。
  * 返回段的 UTF-16 与显示宽双坐标；空行占一段零宽；分区恒等（切片拼回原行——
  * 光标算术无损）。
  */
-function foldLine(line: string, lineNo: number, width: number): VisualSegment[] {
+function foldLine(line: string, lineNo: number, width: number, indent = 0): VisualSegment[] {
   if (width <= 0) return [{ line: lineNo, startCol: 0, length: line.length, width: 0 }];
   if (line === '') return [{ line: lineNo, startCol: 0, length: 0, width: 0 }];
   const graphemes = splitGraphemes(line);
@@ -156,22 +137,35 @@ function foldLine(line: string, lineNo: number, width: number): VisualSegment[] 
   // 之外）：行尾空白是内容不悬挂，放不下另起段、宽全计
   let contentEnd = n;
   while (contentEnd > 0 && hangable[contentEnd - 1]) contentEnd--;
+  // URL token 区间（R32——engine 启发式单源）：token 内不设词内断点
+  const urlRanges = urlTokenRanges(graphemes);
+  const restLimit = Math.max(1, width - Math.max(0, Math.min(indent, width - 1)));
 
   const segments: VisualSegment[] = [];
   let segStart = 0; // 当前段首字素下标
   let segEnd = 0; // 当前段末字素下标（开区间——禁则回送要从未尾收缩）
   let usedCols = 0; // 当前段已占显示宽（含已入段的悬挂空白——它是后续词放不下判据的分母）
   let hasText = false; // 当前段含非空白字素（悬挂前提——纯空白段的空白是内容）
+  let limit = width; // 当前段可用宽（首段 width / 续段 width − indent）
+
+  /** 字素 j 是否在 URL token 内部（不含两端——token 起止仍可断） */
+  const insideUrlToken = (j: number): boolean => {
+    for (const [start, end] of urlRanges) {
+      if (start < j && j < end) return true;
+      if (j < end) return false;
+    }
+    return false;
+  };
 
   /**
    * 词内断点：j-1 与 j 皆非空白时 j 前可断 ⟺ ①断点字符之后（连字符 / 斜杠 /
    * 破折号——R30 勘正，textwrap 词分隔符集）或 ②CJK 逐字可断（UAX #14 ID 类断点
-   * 近似——宽字素在侧）；禁则谓词先拦（闭合标点不可起行 / 开括号不可收行）
+   * 近似——宽字素在侧）；禁则谓词先拦（闭合标点不可起行 / 开括号不可收行）；
+   * URL token 内不断（R32——engine canBreakInsideWord 单源）
    */
   const breakInsideWord = (j: number): boolean => {
-    if (isLineStartProhibited(graphemes[j]!) || isLineEndProhibited(graphemes[j - 1]!)) return false;
-    if (BREAK_AFTER_CODE_POINTS.has(graphemes[j - 1]!.codePointAt(0)!)) return true;
-    return widths[j - 1] === 2 || widths[j] === 2;
+    if (insideUrlToken(j)) return false;
+    return canBreakInsideWord(graphemes[j - 1]!, widths[j - 1]!, graphemes[j]!, widths[j]!);
   };
 
   /** 词终点：自 i 起到下一断点（空白 / 词内断点）前的字素下标（开区间） */
@@ -208,15 +202,30 @@ function foldLine(line: string, lineNo: number, width: number): VisualSegment[] 
    */
   const emitBefore = (i: number): void => {
     const w = widths[i]!;
-    let carryWidth = 0;
     while (segEnd > segStart) {
       const nextFirst = segEnd < i ? graphemes[segEnd]! : graphemes[i]!; // 新段行首候选
-      const currentLast = graphemes[segEnd - 1]!; // 当段末候选
-      if (!isLineStartProhibited(nextFirst) && !isLineEndProhibited(currentLast)) break;
-      const headWidth = widths[segEnd - 1]!;
-      if (carryWidth + headWidth + w > width) break; // 回送无解——放弃硬断
-      segEnd--;
-      carryWidth += headWidth;
+      // 跳过当段尾悬挂可断空白，检查真实内容末字素（须修 #6：修前词间空格遮蔽
+      // 真实末字素导致 LINE_END_PROHIBITED 被绕过、如 'abc「   world'@5 把 '「' 留行尾）
+      let contentEndIdx = segEnd;
+      while (contentEndIdx > segStart && breakable[contentEndIdx - 1]!) contentEndIdx--;
+      const hasContent = contentEndIdx > segStart;
+      const contentLast = hasContent ? graphemes[contentEndIdx - 1]! : graphemes[segEnd - 1]!;
+      const startProhibited = isLineStartProhibited(nextFirst);
+      const endProhibited = hasContent && isLineEndProhibited(contentLast);
+      if (!startProhibited && !endProhibited) break;
+      // 目标回退位：跳过尾随空白回退一格真实内容字素（无内容仅剩空白时单步退）
+      const candidate = hasContent ? contentEndIdx - 1 : segEnd - 1;
+      const spanWidth = prefixWidth[i]! - prefixWidth[candidate]!;
+      if (spanWidth + w > restLimit) {
+        // 含尾随悬挂空白的区间连同字素 i 越帽：若仅因尾随空格致超帽且 candidate > segStart
+        // （回退后当段仍有剩余内容可收，且回送内容自身在悬挂语义下不超帽），仍退至 candidate，
+        // 使当段干净收行、新段由紧随硬折收口为独立承载段（零丢字且不超宽）
+        const strippedWidth = prefixWidth[contentEndIdx]! - prefixWidth[candidate]!;
+        if (!(endProhibited && candidate > segStart && contentEndIdx < segEnd && strippedWidth <= restLimit)) {
+          break;
+        }
+      }
+      segEnd = candidate;
     }
     if (segEnd > segStart) {
       segments.push({
@@ -226,10 +235,14 @@ function foldLine(line: string, lineNo: number, width: number): VisualSegment[] 
         width: middleSegmentWidth(segStart, segEnd, rangeHasText(segStart, segEnd)),
       });
     }
-    // 回送字素随新段（段首 = 收缩后的段末；UTF-16 与显示宽双账同步）
+    // 回送字素 [segStart, i) 随新段（UTF-16 与显示宽双账同步；须修 #6 同步修死逻辑
+    // rangeHasText(segStart, segEnd) → rangeHasText(segStart, i)）；续段起宽切
+    // restLimit——弹空未收且此前零段时新段即首段，仍按首段宽
     segStart = segEnd;
-    usedCols = carryWidth;
-    hasText = rangeHasText(segStart, segEnd);
+    segEnd = i;
+    usedCols = prefixWidth[i]! - prefixWidth[segStart]!;
+    hasText = rangeHasText(segStart, i);
+    limit = segments.length > 0 ? restLimit : width;
   };
 
   for (let i = 0; i < n; i++) {
@@ -240,12 +253,12 @@ function foldLine(line: string, lineNo: number, width: number): VisualSegment[] 
     // ① 词边界软折：空白后首字素 / 宽字素侧词内断点起的整词放不下 → 词前断。
     //    纯空白段（缩进）无正文不判——吸纳次词后按 ② 逐字素硬折
     if (!isWs && hasText && (afterWs || breakInsideWord(i))) {
-      if (usedCols + (prefixWidth[wordEndAt(i)]! - prefixWidth[i]!) > width) emitBefore(i);
+      if (usedCols + (prefixWidth[wordEndAt(i)]! - prefixWidth[i]!) > limit) emitBefore(i);
     }
     // ② 超宽词字素硬折：不悬挂的字素放不下 → 字素前断。悬挂 = 正文后的可悬挂
     //    空白且非行尾（行尾空白是内容——满行后继续敲空格开新视觉行）
     const hanging = hasText && isWs && hangable[i]! && i < contentEnd;
-    if (!hanging && usedCols > 0 && usedCols + w > width) emitBefore(i);
+    if (!hanging && usedCols > 0 && usedCols + w > limit) emitBefore(i);
     // 入段（悬挂空白照入段、照计宽——它是后续词放不下判据的分母；渲染越右缘裁掉）
     segEnd = i + 1;
     usedCols += w;
@@ -260,10 +273,11 @@ function foldLine(line: string, lineNo: number, width: number): VisualSegment[] 
   return segments;
 }
 
-/** 全文档视觉行映射（逻辑行逐行词折串接） */
-export function buildVisualLineMap(lines: string[], width: number): VisualSegment[] {
+/** 全文档视觉行映射（逻辑行逐行词折串接；options.subsequentIndent——副屏悬挂档，编辑器缺省不传） */
+export function buildVisualLineMap(lines: readonly string[], width: number, options?: FoldOptions): VisualSegment[] {
   const out: VisualSegment[] = [];
-  for (let i = 0; i < lines.length; i++) out.push(...foldLine(lines[i] ?? '', i, width));
+  const indent = options?.subsequentIndent ?? 0;
+  for (let i = 0; i < lines.length; i++) out.push(...foldLine(lines[i] ?? '', i, width, indent));
   return out;
 }
 

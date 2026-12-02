@@ -4,27 +4,42 @@
  *
  * 块模型 = 滚动帽单位（呈现面件 1：一个 Markdown 块一子行——blockCount
  * 即帽额度计数）。v1 支持面（CommonMark 子集，边界注释在案）：
- * 标题 #..######、段落（段内软换行折叠为空格——标准语义）、无序/有序
- * 列表（嵌套缩进 4 空格一层——R-3 渲染每层 4 列缩进同构；tight/loose
- * 逐邻近似记录源文形态——R-3 起呈现层不消费，见 list-item.loose 注）、
- * 围栏代码块（```/~~~）、引用（>，连续行归块——子块化：剥一层前缀递归
- * 解析，引用内表格/代码/列表/多层引用结构化，42 轮件 C）、水平线（三连
- * - 或 * 或 _）、GFM 表格（批 10h——表头 + 定界行 + 数据行，单元格行内
- * 解析，转义竖线 `\|` 不支撑）。缩进四空格代码块、
- * 脚注不支撑（未列形按段落回退——坏输入不丢字）。
+ * 标题 #..######、段落（**逐源行结构**——2026-12-02 R32：软换行即源行界，
+ * 渲染逐源行独立折行不 join 重折，codex soft_break → 新视觉行；R33 行级稳定
+ * 的前提）、无序/有序列表（**列表项容器块**——2026-12-02 R31：续行与项内
+ * 子块归项，嵌套按 CommonMark「子项缩进 ≥ 父标记宽」；层缩进算式仍每层
+ * 4 列——R-3）、tight/loose 逐邻近似记录源文形态（R-3 起呈现层不消费，见
+ * list-item.loose 注）、围栏代码块（```/~~~）、引用（>，连续行归块——子块化：
+ * 剥一层前缀递归解析，引用内表格/代码/列表/多层引用结构化，42 轮件 C）、
+ * 水平线（三连 - 或 * 或 _）、GFM 表格（批 10h——表头 + 定界行 + 数据行，单元
+ * 格行内解析，转义竖线 `\|` 不支撑）、CommonMark 惰性续行（2026-12-03 R31 补笔：
+ * 列表项 / 引用块末子块为段落且未隔空行、非块起手的续行并入前段；结构缩进按
+ * CommonMark 4 列 Tab 停靠；列表内围栏体行追踪防 0 缩进断块）。缩进四空格代码
+ * 块与脚注不支撑。
  */
 import { parseInline, type InlineSpan } from './inline.js';
 
-/** Markdown 块（代数和：块型各携自身载荷；spans 已行内解析） */
+/** Markdown 块（代数和：块型各携自身载荷；spans / lines 已行内解析） */
 export type MarkdownBlock =
   | { readonly type: 'heading'; readonly level: number; readonly spans: InlineSpan[] }
-  | { readonly type: 'paragraph'; readonly spans: InlineSpan[] }
+  | {
+      readonly type: 'paragraph';
+      /**
+       * 逐源行行内段（R32 / 2026-12-03 L211 落码注）：每元素 = 对应源行独立
+       * `parseInline(line)` 产物（行间软换行不折叠、不跨软换行拼接切分——零吃字
+       * 且与 R33 行级稳定冻结前缀严格一致）。
+       */
+      readonly lines: readonly (readonly InlineSpan[])[];
+    }
   | {
       readonly type: 'list-item';
       readonly ordered: boolean;
       /** 序号/圆点呈现（无序 '•'、有序原样如 '1.'——渲染位按深度翻梯度形） */
       readonly marker: string;
-      /** 嵌套层级（前导空格 / 2，向下取整） */
+      /**
+       * 绝对嵌套层级（0 基——R-3 每层 4 列缩进算式的层序：顶层 = 前导空格 / 4
+       * 向下取整；项内子项 = 父层级 + 1 + 体行残余缩进 / 4）
+       */
       readonly indent: number;
       /**
        * 松散项标记（CommonMark tight/loose 近似——界面美化役批）：前源行非
@@ -34,13 +49,19 @@ export type MarkdownBlock =
        * 形态数据面记录 + blockEquals 承载（位差仍一票否决——缓存承接防错位）。
        */
       readonly loose?: true;
-      readonly spans: InlineSpan[];
+      /**
+       * 项体子块（R31 容器化）：首行内容 + 后续「非空且前导空白 ≥ 标记宽」的
+       * 行剥标记宽前缀后递归 parseMarkdown 的产物（段落 / 代码块 / 嵌套列表 /
+       * 引用 / 表格结构化）；空行后的缩进行仍归项（项内段落分隔），尾随空行
+       * 不入项。渲染：首行 = 标记 + 首子块首行，续行与子块悬挂 = 标记宽。
+       */
+      readonly children: MarkdownBlock[];
     }
   | {
       readonly type: 'code';
       readonly lines: string[];
       readonly language?: string;
-      /** 开栏未闭标记（流式半截形——渲染退单色不高亮、永不入稳定面） */
+      /** 开栏未闭标记（流式半截形——R33 行级稳定起普通开栏已换行代码行入稳定面，仅可变围栏 mermaid / md 围栏表格回持；增量高亮同词法器单源） */
       readonly open?: true;
     }
   | {
@@ -48,7 +69,7 @@ export type MarkdownBlock =
       /**
        * 子块列表（42 轮件 C——子块化）：剥一层 '>' 前缀后的体文本递归
        * parseMarkdown 产物（引用内标题/表格/代码/列表/多层引用结构化）；
-       * 引用内空行 = 子块分隔、软换行折叠与顶层段落同律。空数组 = 空
+       * 引用内空行 = 子块分隔、子段落逐源行结构与顶层段落同律。空数组 = 空
        * 引用（渲染单行 '> ' 占位）。
        */
       readonly children: MarkdownBlock[];
@@ -73,7 +94,7 @@ export type MarkdownBlock =
  * `s.split([',', ' ', '\t']).next()` 同律；反引号围栏 info 串本不得含反引号
  * （CommonMark）——捕获类维持排除。捕获空串（```,meta 形）= 无语言。
  */
-const FENCE_RE = /^(`{3,}|~{3,})[ \t]*([^`\s,]*).*$/;
+export const FENCE_RE = /^(`{3,}|~{3,})[ \t]*([^`\s,]*).*$/;
 /** 标题行（# 1-6 个 + 空格） */
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 
@@ -96,7 +117,7 @@ const TABLE_SEP_RE = /^[\s|:-]+$/;
  * 围栏体内 '`bold` means emphasis' 类反引号起首行（首字符同、总长 ≥3 但
  * 非全围栏字符）不得误闭栏（B-render 批——修前只查首字符与总长）。
  */
-function closesFence(line: string, marker: string): boolean {
+export function closesFence(line: string, marker: string): boolean {
   const t = line.trim();
   return t.length >= marker.length && [...t].every((ch) => ch === marker[0]!);
 }
@@ -122,13 +143,13 @@ function alignsOf(sepLine: string): ('left' | 'center' | 'right' | null)[] {
 }
 
 /** 定界行判据：字符面合规 + 含至少一竖线一横线 */
-function isTableSeparator(line: string): boolean {
+export function isTableSeparator(line: string): boolean {
   const t = line.trim();
   return t.includes('|') && t.includes('-') && TABLE_SEP_RE.test(t);
 }
 
 /** md/markdown 围栏语言键字面二键集（解包判据——不走 ALIASES：高亮域≠解析变换域，防别名扩充静默放宽解包） */
-const MD_FENCE_LANGS = new Set(['md', 'markdown']);
+export const MD_FENCE_LANGS = new Set(['md', 'markdown']);
 
 /**
  * 体内是否含相邻「含竖线行 + 定界行」对（解包条件③）：空行重置配对
@@ -208,11 +229,146 @@ export function unwrapMarkdownTableFences(lines: readonly string[]): string[] {
   return changed ? out : (lines as string[]);
 }
 
+/** 块解析选项（递归用——顶层调用缺省） */
+export interface ParseMarkdownOptions {
+  /**
+   * 外层列表项层级（顶层 / 引用内缺省 −1 = 列表网格重置）：项内子项绝对层级 =
+   * 本值 + 1 + 体行残余缩进 / 4（R-3 每层 4 列算式的层序承载）。
+   */
+  readonly listDepth?: number;
+}
+
+/**
+ * 段落逐源行行内解析（R32 / 2026-12-03 L211 落码注）：逐源行独立 `parseInline`，
+ * 不跨软换行拼接后按定界符宽度切分（修前 `lines.join(' ')` 剥定界符后按原始
+ * `line.length` 切分导致吃字错行、且在 R33 行级稳定下引发已冻首行突变）。
+ */
+function parseParagraphLines(lines: readonly string[]): InlineSpan[][] {
+  return lines.map((line) => parseInline(line));
+}
+
+/** CommonMark §2.2 结构缩进列宽（空格 +1，Tab 按 4 列停靠） */
+function leadingIndentColumns(line: string): number {
+  let col = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === ' ') col += 1;
+    else if (ch === '\t') col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+/** 剥除行首至多 targetCols 列结构缩进（CommonMark §2.2：Tab 跨界时余量以空格补回） */
+function stripLeadingIndentColumns(line: string, targetCols: number): string {
+  let col = 0;
+  let idx = 0;
+  while (idx < line.length && col < targetCols) {
+    const ch = line[idx]!;
+    if (ch === ' ') {
+      col += 1;
+      idx += 1;
+    } else if (ch === '\t') {
+      const nextStop = col + (4 - (col % 4));
+      idx += 1;
+      if (nextStop > targetCols) {
+        return ' '.repeat(nextStop - targetCols) + line.slice(idx);
+      }
+      col = nextStop;
+    } else {
+      break;
+    }
+  }
+  return line.slice(idx);
+}
+
+/** CommonMark 块起手判据（惰性续行打断条件——空行 / 围栏 / 标题 / 水平线 / 引用 / 列表 / GFM 表格） */
+function startsNewBlock(raw: string, lines: readonly string[], idx: number): boolean {
+  const line = raw.trimEnd();
+  const trimmed = line.trim();
+  if (trimmed === '') return true;
+  if (FENCE_RE.test(trimmed)) return true;
+  if (HEADING_RE.test(trimmed)) return true;
+  if (SETEXT_RE.test(trimmed)) return true;
+  if (HR_RE.test(trimmed)) return true;
+  if (trimmed.startsWith('>')) return true;
+  if (LIST_RE.test(line)) return true;
+  if (trimmed.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!)) return true;
+  return false;
+}
+
+/** 容器项（列表项 / 引用块）体行收集期轻量块态（追踪围栏开闭与末子块是否为段落——O(1)/行） */
+interface ContainerBodyState {
+  inFence: string | null;
+  endsWithPara: boolean;
+  inTable: boolean;
+  prevPipe: boolean;
+}
+
+/** 步进容器项体行状态（纯状态推进——列表项与引用块共用） */
+function advanceContainerBodyState(state: ContainerBodyState, stripped: string): void {
+  if (state.inFence !== null) {
+    if (closesFence(stripped, state.inFence)) {
+      state.inFence = null;
+      state.endsWithPara = false;
+      state.inTable = false;
+      state.prevPipe = false;
+    }
+    return;
+  }
+  const trimmed = stripped.trim();
+  if (trimmed === '') {
+    state.endsWithPara = false;
+    state.inTable = false;
+    state.prevPipe = false;
+    return;
+  }
+  const fence = FENCE_RE.exec(trimmed);
+  if (fence !== null) {
+    state.inFence = fence[1]!;
+    state.endsWithPara = false;
+    state.inTable = false;
+    state.prevPipe = false;
+    return;
+  }
+  if (HEADING_RE.test(trimmed) || HR_RE.test(trimmed) || (state.endsWithPara && SETEXT_RE.test(trimmed))) {
+    state.endsWithPara = false;
+    state.inTable = false;
+    state.prevPipe = false;
+    return;
+  }
+  if (state.inTable) {
+    if (trimmed.includes('|')) {
+      state.endsWithPara = false;
+      return;
+    }
+    state.inTable = false;
+  }
+  if (state.prevPipe && isTableSeparator(trimmed)) {
+    state.inTable = true;
+    state.endsWithPara = false;
+    state.prevPipe = false;
+    return;
+  }
+  if (trimmed.startsWith('>')) {
+    advanceContainerBodyState(state, trimmed.replace(/^>\s?/, ''));
+    return;
+  }
+  const nestedList = LIST_RE.exec(stripped);
+  if (nestedList !== null) {
+    advanceContainerBodyState(state, nestedList[3]!);
+    return;
+  }
+  state.endsWithPara = true;
+  state.prevPipe = trimmed.includes('|');
+}
+
 /**
  * 块解析：全文 → 块序列。CRLF/CR 统一 LF；未闭围栏收至文末（防御——
  * 流式半截文本换装前的定稿才进本件，但防御不依赖调用方）。
  */
-export function parseMarkdown(text: string): MarkdownBlock[] {
+export function parseMarkdown(text: string, options?: ParseMarkdownOptions): MarkdownBlock[] {
+  const listDepth = options?.listDepth ?? -1;
   // md 围栏表格解包预扫（挖掘 40 轮件 C——四条件判据见 unwrapMarkdownTableFences
   // 分句；单点收口本位：streaming 增量与 MarkdownDoc 构造两路自动同律）
   const lines = unwrapMarkdownTableFences(text.replace(/\r\n?/g, '\n').split('\n'));
@@ -220,8 +376,8 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
   let paragraph: string[] = [];
   const flushParagraph = (): void => {
     if (paragraph.length > 0) {
-      // 段内软换行折叠为空格（Markdown 标准语义——渲染时按宽重折）
-      blocks.push({ type: 'paragraph', spans: parseInline(paragraph.join(' ')) });
+      // 逐源行结构（R32）——软换行即源行界（修前 join(' ') 折叠后整体重折）
+      blocks.push({ type: 'paragraph', lines: parseParagraphLines(paragraph) });
       paragraph = [];
     }
   };
@@ -263,7 +419,7 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
     // setext 标题（挖掘 51 轮件 B）：段落已累积 ≥1 内容行 + 当前行纯 =/- 下划线
     // → 段落整体翻标题（'='→1 / '-'→2）；下划线行消费不入段。**位次在 HR 分支
     // 前即天然分界**：段落在场优先 setext（'---' 跟段落 = setext 2），段落缺席
-    // （独立 '---'）仍 hr。段内软换行折叠 join(' ')——同 flushParagraph 同式
+    // （独立 '---'）仍 hr。setext 标题是单逻辑行——段行 join(' ') 一次行内解析
     //（拦截式铸 heading 位无法复用 flushParagraph——软折叠策略若变两处同笔改）
     const setext = SETEXT_RE.exec(line.trim());
     if (setext !== null && paragraph.length > 0) {
@@ -283,40 +439,117 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
       i++;
       continue;
     }
-    // 引用（连续 > 行归一块——子块化：剥一层前缀整段递归解析，42 轮件 C）
+    // 引用（连续 > 行归一块——子块化：剥一层前缀整段递归解析，42 轮件 C；
+    // 2026-12-03 R31 补笔：支承 CommonMark 引用块惰性续行——非空、非围栏、
+    // 末子块为段落且非新块起手的续行并入前段）
     if (line.startsWith('>')) {
       flushParagraph();
       const bodies: string[] = [];
-      while (i < lines.length && lines[i]!.startsWith('>')) {
-        // 剥 '> ' 或 '>' 前缀（无空格紧贴形同剥）
-        bodies.push(lines[i]!.replace(/^>\s?/, ''));
-        i++;
+      const quoteState: ContainerBodyState = { inFence: null, endsWithPara: false, inTable: false, prevPipe: false };
+      while (i < lines.length) {
+        const raw = lines[i]!;
+        if (raw.startsWith('>')) {
+          // 剥 '> ' 或 '>' 前缀（无空格紧贴形同剥）
+          const stripped = raw.replace(/^>\s?/, '');
+          bodies.push(stripped);
+          advanceContainerBodyState(quoteState, stripped);
+          i++;
+          continue;
+        }
+        // CommonMark 引用块惰性续行
+        if (quoteState.inFence === null && quoteState.endsWithPara && !startsNewBlock(raw, lines, i)) {
+          const lazy = raw.trimStart();
+          bodies.push(lazy);
+          advanceContainerBodyState(quoteState, lazy);
+          i++;
+          continue;
+        }
+        break;
       }
       // 体行剥前缀 join 喂 parseMarkdown 递归——纯函数递归零共享态；引用内
-      // 空行 = 子块分隔、软换行折叠与顶层同律；```md 围栏解包预扫天然重入
+      // 空行 = 子块分隔、子段落逐源行结构与顶层同律；```md 围栏解包预扫天然重入
       //（条件④按子文本末行判——流式判稳侧 consequences 见 streaming tailSafe）
       blocks.push({ type: 'quote', children: parseMarkdown(bodies.join('\n')) });
       continue;
     }
-    // 列表项（每项一块——滚动帽子行单位）
+    // 列表项（每项一块——容器块 R31：首行内容 + 后续归属行递归解析为子块）
     const list = LIST_RE.exec(line);
     if (list !== null) {
       flushParagraph();
+      const leading = list[1]!;
+      const leadingCols = leadingIndentColumns(leading);
+      const marker = list[2]!;
+      const ordered = /\d/.test(marker);
+      // 嵌套归属阈值 = 标记宽（CommonMark §2.2 4 列 Tab 停靠前导宽 + 标记 + 其后一个空格）
+      const markerWidth = leadingCols + marker.length + 1;
       // 紧凑/松散判据（界面美化役批 §⑥——CommonMark tight/loose 逐邻近似）：
       // 前源行是列表项行 → 紧凑（源文相邻项渲染零空距）；前源行为空行或非
       // 列表行 → 松散（项前维持空行）。逐邻读取而非整列表判定——与拍板措辞
       // 「源文项间有空行的松散列表维持空行」逐对一致（严格 CommonMark 的
       // 整列表传染形不采）
       const tight = i > 0 && LIST_RE.test(lines[i - 1]!.trim());
+      // 项体收集（2026-12-03 R31 补笔）：
+      // ① 缩进 ≥ 标记宽（CommonMark 4 列 Tab 停靠）的行剥标记宽前缀归项；
+      // ② 项内围栏未闭时（bodyState.inFence !== null）所有体行（含 0 缩进）均归项直至闭栏；
+      // ③ 围栏外且未隔空行（pendingBlanks === 0）、末子块为段落且非新块起手的未缩进 /
+      //    缩进不足行（如无序 0 空格续行、有序 2 空格续行）按 CommonMark 惰性续行并入项体；
+      // ④ 空行待定——后随归属行才并入（项内段落分隔），尾随空行不入项交回主循环。
+      const body: string[] = [list[3]!];
+      const bodyState: ContainerBodyState = { inFence: null, endsWithPara: false, inTable: false, prevPipe: false };
+      advanceContainerBodyState(bodyState, list[3]!);
+      let j = i + 1;
+      let pendingBlanks = 0;
+      while (j < lines.length) {
+        const next = lines[j]!;
+        if (next.trim() === '') {
+          pendingBlanks++;
+          j++;
+          continue;
+        }
+        if (bodyState.inFence !== null) {
+          // 列表项内围栏体行追踪：空行与 0 缩进体行均不断块，直至匹配闭栏
+          for (let b = 0; b < pendingBlanks; b++) body.push('');
+          pendingBlanks = 0;
+          const stripped = stripLeadingIndentColumns(next, markerWidth);
+          body.push(stripped);
+          advanceContainerBodyState(bodyState, stripped);
+          j++;
+          continue;
+        }
+        if (leadingIndentColumns(next) >= markerWidth) {
+          for (let b = 0; b < pendingBlanks; b++) {
+            body.push('');
+            advanceContainerBodyState(bodyState, '');
+          }
+          pendingBlanks = 0;
+          const stripped = stripLeadingIndentColumns(next, markerWidth);
+          body.push(stripped);
+          advanceContainerBodyState(bodyState, stripped);
+          j++;
+          continue;
+        }
+        // CommonMark 惰性续行：未隔空行 + 末子块为段落 + 非新块起手 → 并入项内段落
+        if (pendingBlanks === 0 && bodyState.endsWithPara && !startsNewBlock(next, lines, j)) {
+          const lazy = stripLeadingIndentColumns(next, markerWidth);
+          body.push(lazy);
+          advanceContainerBodyState(bodyState, lazy);
+          j++;
+          continue;
+        }
+        break;
+      }
+      i = j - pendingBlanks;
+      const itemIndent = listDepth + 1 + Math.floor(leadingCols / 4);
       blocks.push({
         type: 'list-item',
-        ordered: /\d/.test(list[2]!),
-        marker: /\d/.test(list[2]!) ? list[2]! : '•',
-        indent: Math.floor(list[1]!.length / 4), // R-3：嵌套 4 空格一层（渲染每层 4 列缩进同构）
+        ordered,
+        marker: ordered ? marker : '•',
+        // R-3 每层 4 列算式的层序：外层层级 + 1 + 体行残余缩进列 / 4（顶层外层 = −1）
+        indent: itemIndent,
         loose: tight ? undefined : true,
-        spans: parseInline(list[3]!),
+        // 递归解析体行（纯函数递归零共享态——引用子块化同法；子列表层级以本项为基）
+        children: parseMarkdown(body.join('\n'), { listDepth: itemIndent }),
       });
-      i++;
       continue;
     }
     // GFM 表格：当前行含竖线 + 次行定界行 → 表头 + 定界 + 连续数据行
@@ -361,6 +594,18 @@ export function blockGap(prev: MarkdownBlock, next: MarkdownBlock, prevRowCount 
   return 1;
 }
 
+/**
+ * 项内子块间距（R31 容器化——对标来源 codex tui/src/markdown_render.rs 列表
+ * 间距规则）：代码块前恒垫 1 空行（start_codeblock :1190-1221 AfterMultiline
+ * 形）；嵌套列表起始不垫（start_list :1091-1097——仅最外层列表前垫，段落后
+ * 紧跟的子项零空距）；其余循 blockGap（兄弟项多行后补空行——兄弟项间保空行）。
+ */
+export function childGap(prev: MarkdownBlock, next: MarkdownBlock, prevRowCount = 1): 0 | 1 {
+  if (next.type === 'code') return 1;
+  if (next.type === 'list-item' && prev.type !== 'list-item' && prev.type !== 'code') return 0;
+  return blockGap(prev, next, prevRowCount);
+}
+
 /** 行内段结构相等（blockEquals 的 span 位支路——href 第 6 字段随 OSC-8 批入册：
  *  流式块缓存承接判据含链接目标——目标漂移即结构漂移不承接） */
 function spanEquals(a: InlineSpan, b: InlineSpan): boolean {
@@ -383,6 +628,11 @@ function spansEquals(a: readonly InlineSpan[], b: readonly InlineSpan[]): boolea
   return true;
 }
 
+/** 逐源行 span 序列结构相等（paragraph.lines） */
+function linesEquals(a: readonly (readonly InlineSpan[])[], b: readonly (readonly InlineSpan[])[]): boolean {
+  return a.length === b.length && a.every((line, k) => spansEquals(line, b[k]!));
+}
+
 /**
  * 块结构相等（深比较无引用相等捷径——流式增量件的块级缓存命中判据，
  * R1「(text,width) 块级缓存」的 text 侧；同构同内容即命中）。
@@ -393,14 +643,16 @@ export function blockEquals(a: MarkdownBlock, b: MarkdownBlock): boolean {
     case 'heading':
       return a.level === (b as typeof a).level && spansEquals(a.spans, (b as typeof a).spans);
     case 'paragraph':
-      return spansEquals(a.spans, (b as typeof a).spans);
+      return linesEquals(a.lines, (b as typeof a).lines);
     case 'list-item':
       return (
         a.ordered === (b as typeof a).ordered &&
         a.marker === (b as typeof a).marker &&
         a.indent === (b as typeof a).indent &&
         a.loose === (b as typeof a).loose && // 松散位参与相等（缓存承接防错位）
-        spansEquals(a.spans, (b as typeof a).spans)
+        // 子块递归结构相等（R31 容器化——续行到达使 children 变即不承接）
+        a.children.length === (b as typeof a).children.length &&
+        a.children.every((child, k) => blockEquals(child, (b as typeof a).children[k]!))
       );
     case 'code': {
       const other = b as typeof a;

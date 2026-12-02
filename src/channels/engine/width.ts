@@ -14,6 +14,11 @@
  *   ESC 序列剥除、其余 C0/DEL 剥除（与 cell.ts 网格面零控制字节律对齐，
  *   inline 呈现面不再裸写控制字节产未记账物理行）；
  * - graphemeWidth 增零宽字素分支——孤立 ZWSP/SHY/ZWJ/WJ/BOM 按 0 列记账。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R32（07 篇 §4.1 L206 整字三原语条翻档）：整字三原语
+ * 之三「整字换行」wrapText 迁入同模块 wrap-words 件（词优先折行原语——FirstFit 词界
+ * 折 + 超宽词字素切 + URL 感知三分支；本件保持度量 / 截断 / 消毒 / 禁则谓词单源，
+ * 与 wrap-words 件单向依赖——禁则字集仍只在本件定义）；公开面经 index 聚合不变。
  */
 import { eastAsianWidthType } from 'get-east-asian-width';
 
@@ -265,89 +270,4 @@ export function consumeEscapeSequence(text: string, start: number): number {
     return i; // 非法形——截断
   }
   return i;
-}
-
-/**
- * 整字三原语之三·整字换行：按 cols 折行——
- * - 行末剩一列遇双宽字素整字下移**第二列不悬挂**；ZWJ 家族**跨行不撕裂**
- *   （字素切分在前、折行只动字素边界）；
- * - 显式 \n 强制换行（段语义保留，空行保留）；
- * - **CJK 折行禁则（kinsoku，2026-09-20 增）**：折点行首不可为闭合标点
- *   （回送当行末字素下移）、行尾不可悬挂开括号（推下开行）——两规则同一
- *   操作「当行末字素携下移」；回送后新行越帽即放弃硬断（不无限回送）；
- * - **折点空守卫（幽灵空行防线，挖掘 26 轮 [0]）**：折点落在行首（current
- *   空——吞空格收笔 / 禁则弹空 / 段首字素越帽）不推空行——foldLine /
- *   layoutParts 两引擎同律；
- * - **折点空格处理**：折点字素为空格时吞掉不转行、续行行首空格跳过
- *   （段首行缩进保留——与 markdown layoutParts 对齐）；
- * - **源头消毒**：段文本先经 sanitizeDisplayText（tab 展开 / CR 与 ESC
- *   序列剥除）再折行——控制字节不产未记账物理行。
- */
-export function wrapText(text: string, cols: number): string[] {
-  if (cols <= 0) return [sanitizeDisplayText(text)]; // 非法宽防御：不折行整段返回（坏参不丢字；消毒仍做）
-  const lines: string[] = [];
-  // 先单源消毒再按显式换行分段（空段保留——空行语义），段内再按宽折行
-  for (const paragraph of sanitizeDisplayText(text).split('\n')) {
-    if (paragraph === '') {
-      lines.push('');
-      continue;
-    }
-    const paragraphStart = lines.length; // 段首行界（续行行首空格跳过只作用于折行产生的行——段首行缩进保留）
-    let current: string[] = []; // 当行字素累积（数组形——禁则回送要从未尾弹出）
-    let used = 0;
-    for (const g of splitGraphemes(paragraph)) {
-      // 续行行首空格跳过（折行产物不保留行首空格——段首行不受此律）
-      if (g === ' ' && current.length === 0 && lines.length > paragraphStart) continue;
-      const w = graphemeWidth(g);
-      if (used + w > cols) {
-        // 折点吞空格：折点字素是空格 → 当前行收笔、空格不转行不占下行行首
-        if (g === ' ') {
-          lines.push(current.join(''));
-          current = [];
-          used = 0;
-          continue;
-        }
-        // CJK 禁则回送（kinsoku）：行首禁则（折点后字素不可起行）与行尾禁则
-        // （当行末字素不可收行）同一操作——当行末字素弹出携下移；回送后新行
-        // [carry…+g] 越帽即放弃（禁则让位硬断——不无限回送，原折点保持）；
-        // 被弹空格弹丢不入 carry（空格不是排版内容——不占新行行首，回送位
-        // 与迭代位两路同守「续行行首空格跳过」自规则，2026-09-21 批二）
-        const carry: string[] = [];
-        let carryWidth = 0;
-        while (current.length > 0) {
-          const nextFirst = carry.length > 0 ? carry[0]! : g; // 新行行首候选
-          const currentLast = current[current.length - 1]!; // 当行行末候选
-          if (!isLineStartProhibited(nextFirst) && !isLineEndProhibited(currentLast)) break;
-          const head = currentLast;
-          if (head === ' ') {
-            // 空格弹丢：只出当行不入 carry——弹丢不耗 carry 宽、不受回送
-            // 越帽判据约束（丢字不占新行，无解风险不存在）
-            current.pop();
-            used -= 1;
-            continue;
-          }
-          const headW = graphemeWidth(head);
-          if (carryWidth + headW + w > cols) break; // 回送无解——放弃硬断
-          current.pop();
-          used -= headW;
-          carry.unshift(head);
-          carryWidth += headW;
-        }
-        // 折点空守卫（挖掘 26 轮 [0]）：折点落在行首（current 空——吞空格路
-        // 收笔清空 / 禁则弹丢弹空 / 段首字素即越帽）不推幽灵空行——与 foldLine
-        // （segLen>0）/ layoutParts（current.length>0）两引擎防线同律
-        if (current.length > 0) lines.push(current.join('')); // 当前行满——整字下移开新行（双宽字不悬挂第二列）
-        current = carry.length > 0 ? [...carry, g] : [g];
-        used = carryWidth + w;
-      } else {
-        current.push(g);
-        used += w;
-      }
-    }
-    // 段尾行（含整段未折情形）——尾推守卫与 layoutParts 同律（2026-09-21 批二）：
-    // 段尾折点吞空格后 current 为空且已有前行时不推空行（恰满行空格收尾不产
-    // 多余空白行）；lines 仍空（首段整段折空——理论不可达的防御位）保底一行
-    if (current.length > 0 || lines.length === 0) lines.push(current.join(''));
-  }
-  return lines;
 }

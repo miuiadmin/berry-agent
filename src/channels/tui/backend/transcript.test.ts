@@ -32,7 +32,14 @@ import {
   TRANSCRIPT_BLOCK_CAP,
   type TranscriptBlock,
 } from './transcript.js';
-import { buildSgr, docRowToStyledLine, gridRowToStyled, styledLineToAnsi, type StyledLine } from './ansi-rows.js';
+import {
+  buildSgr,
+  capStyledLine,
+  docRowToStyledLine,
+  gridRowToStyled,
+  styledLineToAnsi,
+  type StyledLine,
+} from './ansi-rows.js';
 
 /** 直构槽块（测试速构——思考面缺席位 = 零思考槽形，批 10i 字段族全数到场） */
 const slotOf = (epoch: number, text: string, doc: StreamingMarkdown | null): TranscriptBlock => ({
@@ -1045,7 +1052,7 @@ describe('LiveTranscript 工具卡配对账（批 10i R4——直播路）', () 
     expect(t.snapshot).toEqual([{ kind: 'tool-result', brief: '野结果' }]);
   });
 
-  it('三态判定：details.aborted 结构化标记 → aborted 优先于 isError（探索族失败封闭——逐窗逐卡）', () => {
+  it('三态判定：details.aborted 结构化标记 → aborted 优先于 isError（探索族同窗逐条目——R43 失败/中止不切窗）', () => {
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: assistantMsg('', [{ id: 'a', name: 'read', arguments: {} }]) });
     apply(t, { type: 'message_end', message: assistantMsg('', [{ id: 'b', name: 'read', arguments: {} }]) });
@@ -1054,13 +1061,16 @@ describe('LiveTranscript 工具卡配对账（批 10i R4——直播路）', () 
       type: 'message_end',
       message: toolResultMsg('中断兼错', { toolCallId: 'b', details: { aborted: true }, isError: true }),
     });
-    // a 入窗（失败封闭窗）；b 到达切窗收口 a → N=1 单卡
-    expect((t.snapshot[0] as { status: string }).status).toBe('aborted');
+    // a、b 同窗（中止不封闭——修前 a 入窗失败封闭窗、b 到达切窗收口 a 成单卡）
+    expect(t.snapshot).toHaveLength(0);
     apply(t, { type: 'message_end', message: assistantMsg('', [{ id: 'c', name: 'read', arguments: {} }]) });
     apply(t, { type: 'message_end', message: toolResultMsg('出错了', { toolCallId: 'c', isError: true }) });
     apply(t, { type: 'agent_end', status: 'completed' });
-    expect((t.snapshot[1] as { status: string }).status).toBe('aborted'); // b 单卡（aborted 标记优先于 isError）
-    expect((t.snapshot[2] as { status: string }).status).toBe('error'); // c 单卡（agent_end 收口 N=1）
+    expect(t.snapshot).toHaveLength(1); // 一组三 entry
+    const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    expect(group.status).toBe('aborted'); // 组级最差态（中止优先于失败）
+    const entries = (group.group as Extract<ToolCardGroupData, { kind: 'exploring' }>).entries;
+    expect(entries.map((e) => e.status)).toEqual(['aborted', 'aborted', 'error']); // b：aborted 标记优先于 isError
   });
 
   it('edit 词级 diff 档：patch 参数体作卡体（diff: true——呈现的是改了什么非结果文本）', () => {
@@ -1587,105 +1597,74 @@ function runBashPair(t: LiveTranscript, id: string, command: string, isError = f
   });
 }
 
-describe('LiveTranscript exec 折叠组（直播路——agent_end 窗口收口）', () => {
-  it('窗内暂存 + N≥3 收口组卡：toolResult 到达不即时落卡（到达即落翻档——修前红锚），agent_end 落一张组卡', () => {
+describe('LiveTranscript exec 逐卡（直播路——R43：07 §4.1 L196 R29/spec-9 翻档，exec 折叠组卡退役）', () => {
+  it('到达即落逐卡：三 bash 结果 → 三张 R28 compact 卡（修前窗内暂存、agent_end 收口一张 `• Ran 3 commands` 组卡）', () => {
     const t = new LiveTranscript();
     runBashPair(t, 'e1', 'echo a');
     runBashPair(t, 'e2', 'echo b');
     runBashPair(t, 'e3', 'echo c');
-    // 窗内在飞零正文行：配对完成也不落卡（修前红锚——到达即落三张单卡）
-    expect(t.snapshot.filter((b) => b.kind === 'tool-card')).toHaveLength(0);
+    // 修前红锚：三卡到达即落、零组数据（对标来源 codex tui/src/exec_cell/model.rs:111-135
+    // add_call 仅探索 cell 接探索调用——非探索 exec 每命令独占一 cell 不聚合）
+    const cards = t.snapshot.filter((b) => b.kind === 'tool-card') as Array<
+      Extract<TranscriptBlock, { kind: 'tool-card' }>
+    >;
+    expect(cards).toHaveLength(3);
+    expect(cards.every((c) => c.group === undefined)).toBe(true);
+    expect(cards.map((c) => renderBlockStyledLines(c, 60)[1]!.plain)).toEqual([
+      '• Ran echo a',
+      '• Ran echo b',
+      '• Ran echo c',
+    ]);
     apply(t, { type: 'agent_end', status: 'completed' });
-    // 收口求值 N = 3 ≥ 3 → 一张组卡（卡头 `• Ran N commands` + 组数据）
-    const cards = t.snapshot.filter((b) => b.kind === 'tool-card');
-    expect(cards).toHaveLength(1);
-    const group = cards[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(group.group).toMatchObject({
-      kind: 'exec',
-      count: 3,
-      commands: [{ command: 'echo a' }, { command: 'echo b' }, { command: 'echo c' }],
-    });
-    const lines = renderBlockStyledLines(group, 60);
-    // 卡间上空行垫（五件批 C 件 R4）前置——首行空垫、收敛行后移一位；⑤ 全成
-    // 组折叠态收敛单行（` • Ran N commands · hint 展开`——无终态符号位、逐条
-    // 摘要行退役归展开态）
-    expect(lines[0]!.plain).toBe('');
-    expect(lines[1]!.plain).toBe(' • Ran 3 commands · ctrl+o 展开');
-    expect(lines).toHaveLength(2);
+    expect(t.snapshot.filter((b) => b.kind === 'tool-card')).toHaveLength(3); // 收口零新增
   });
 
-  it('失败条目铸输出窗（挖掘 40 轮件 B）——outputLines 含诊断行不含 Exit code 码形；成功条目缺席', () => {
+  it('失败卡逐卡呈现：失败条目卡头 `Exited (status N)` + 输出窗携诊断行（挖掘 40 轮件 B 逐卡形）、成功卡纯摘要', () => {
     const t = new LiveTranscript();
     runBashPair(t, 'e1', 'ls');
-    // 中条直构：失败体带诊断 stderr（runBashPair 体硬编码无体参——面一构造法）
     apply(t, { type: 'message_end', message: bashCallMsg('e2', 'npm test') });
     apply(t, {
       type: 'message_end',
       message: toolResultMsg('Exit code: 1\nboom stderr', { toolCallId: 'e2', isError: true }),
     });
     runBashPair(t, 'e3', 'pwd');
-    apply(t, { type: 'agent_end', status: 'completed' });
-    const group = t.snapshot.find((b) => b.kind === 'tool-card') as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    // 修前红锚：铸卡位原丢 toolResult 全文（body: []），outputLines 恒 undefined
-    // （组数据窄化 exec 侧——commands 只在 exec 组不在探索组）
-    const execGroup = group.group as Extract<ToolCardGroupData, { kind: 'exec' }> | undefined;
-    expect(execGroup?.commands[1]?.outputLines).toEqual(['boom stderr']); // 码形首行剥除（防与退出码位双显）
-    expect(execGroup?.commands[0]?.outputLines).toBeUndefined(); // 成功条目纯摘要零窗
-    expect(execGroup?.commands[2]?.outputLines).toBeUndefined();
-  });
-
-  it('N<3 逐条补落保序（R4 逐卡形不变——exec 单卡不携组数据）', () => {
-    const t = new LiveTranscript();
-    runBashPair(t, 'e1', 'echo a');
-    runBashPair(t, 'e2', 'echo b');
-    apply(t, { type: 'agent_end', status: 'completed' });
     const cards = t.snapshot.filter((b) => b.kind === 'tool-card') as Array<
       Extract<TranscriptBlock, { kind: 'tool-card' }>
     >;
-    expect(cards).toHaveLength(2); // 两条逐卡（非组卡）
-    expect(cards.every((c) => c.group === undefined)).toBe(true);
-    // 保序 + R28 逐卡 compact 形（`• Ran` + 命令——`$` 位符退役，R17 之三；卡间上空行垫前置——卡头在 [1]）
-    expect(cards.map((c) => c.name)).toEqual(['bash', 'bash']);
-    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe('• Ran echo a');
-    expect(renderBlockStyledLines(cards[1]!, 60)[1]!.plain).toBe('• Ran echo b');
+    expect(cards.map((c) => c.status)).toEqual(['success', 'error', 'success']);
+    expect(
+      renderBlockStyledLines(cards[1]!, 60)
+        .map((l) => l.plain)
+        .slice(1),
+    ).toEqual(['• Exited (status 1) npm test', '  └ boom stderr']);
+    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe('• Ran ls');
   });
 
-  it('组级最差态聚合三态：全成 ✓ / 任一失败 ✗ / 任一 aborted ⏹（中止优先于失败）', () => {
-    const run = (specs: Array<{ isError?: boolean; details?: unknown }>): string => {
-      const t = new LiveTranscript();
-      specs.forEach((spec, i) => runBashPair(t, `e${i}`, `echo ${i}`, spec.isError ?? false, spec.details));
-      apply(t, { type: 'agent_end', status: 'completed' });
-      const card = t.snapshot.find((b) => b.kind === 'tool-card') as { status: string };
-      return card.status;
-    };
-    expect(run([{}, {}, {}])).toBe('success');
-    expect(run([{}, { isError: true }, {}])).toBe('error');
-    // 中止优先律：error 与 aborted 并存 → ⏹
-    expect(run([{ isError: true }, {}, { details: { aborted: true } }])).toBe('aborted');
+  it('逐卡三态：各卡自带终态（组级最差态聚合随组卡退役）', () => {
+    const t = new LiveTranscript();
+    runBashPair(t, 'e0', 'echo 0');
+    runBashPair(t, 'e1', 'echo 1', true);
+    runBashPair(t, 'e2', 'echo 2', false, { aborted: true });
+    const cards = t.snapshot.filter((b) => b.kind === 'tool-card') as Array<{ status: string }>;
+    expect(cards.map((c) => c.status)).toEqual(['success', 'error', 'aborted']);
   });
 
-  it('孤儿在飞不入 N 不入组卡（无 toolResult 的 exec 调用不计数；直播路无 ⚙ 显形——在飞可见性归面板/状态行）', () => {
+  it('孤儿在飞不落卡（无 toolResult 的 exec 调用不铸卡——在飞可见性归面板/状态行；直播路无 ⚙ 显形）', () => {
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: bashCallMsg('e1', 'echo a') });
     runBashPair(t, 'e2', 'echo b');
     runBashPair(t, 'e3', 'echo c');
     apply(t, { type: 'agent_end', status: 'aborted', durationMs: 100 });
-    // N = 2（e1 孤儿不计）→ 逐卡非组卡；孤儿零 ⚙ 块（直播路孤儿兜底是投影专属显形）
-    const cards = t.snapshot.filter((b) => b.kind === 'tool-card') as Array<
-      Extract<TranscriptBlock, { kind: 'tool-card' }>
-    >;
+    const cards = t.snapshot.filter((b) => b.kind === 'tool-card');
     expect(cards).toHaveLength(2);
-    expect(cards.every((c) => c.group === undefined)).toBe(true);
     expect(t.snapshot.some((b) => b.kind === 'tool-call')).toBe(false);
   });
 
-  it('user 消息窗边界：收口先于 user 块落位（窗不跨 user 消息——agent_end 之外的防御位收口锚）', () => {
+  it('user 消息边界：逐卡已落、user 块在后（窗不跨 user 消息的防御位对逐卡零影响）', () => {
     const t = new LiveTranscript();
     runBashPair(t, 'e1', 'echo a');
     runBashPair(t, 'e2', 'echo b');
-    expect(t.snapshot.filter((b) => b.kind === 'tool-card')).toHaveLength(0); // 窗内暂存（修前红锚）
     apply(t, { type: 'message_end', message: userMsg('打断追问') });
-    // 收口先落、user 块在后（窗不跨 user 消息）
     expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card', 'user']);
   });
 
@@ -1698,6 +1677,16 @@ describe('LiveTranscript exec 折叠组（直播路——agent_end 窗口收口�
     apply(t, { type: 'agent_end', status: 'completed' });
     expect(t.snapshot).toHaveLength(1); // N=1 < 2 → 逐条补落
     expect(t.snapshot[0]).toMatchObject({ kind: 'tool-card', name: 'read' });
+  });
+
+  it('bash 到达切探索窗（探索组卡先收口、bash 卡即落——呈现序保真）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_end', message: assistantMsg('', [{ id: 'r1', name: 'read', arguments: {} }]) });
+    apply(t, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'r1' }) });
+    runBashPair(t, 'e1', 'echo a');
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card']);
+    expect((t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>).name).toBe('read'); // 探索单卡先收口
+    expect((t.snapshot[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).name).toBe('bash');
   });
 });
 
@@ -1793,8 +1782,8 @@ describe('exec 卡时长主位真执行（挖掘 49 轮件 C）', () => {
   });
 });
 
-describe('LiveTranscript exec 折叠组（投影路——user 消息段窗聚合重建）', () => {
-  /** 三对 bash 的投影语料（同窗 ≥3 形） */
+describe('LiveTranscript exec 逐卡（投影路——R43 两路一致律：组卡退役后无窗聚合）', () => {
+  /** 三对 bash 的投影语料 */
   const threePairs = [
     userMsg('问'),
     bashCallMsg('e1', 'echo a'),
@@ -1805,18 +1794,18 @@ describe('LiveTranscript exec 折叠组（投影路——user 消息段窗聚合
     toolResultMsg('Exit code: 0', { toolCallId: 'e3' }),
   ];
 
-  it('loadProjection 同款窗聚合：与直播路组卡同形（两路一致律）', () => {
+  it('loadProjection 与直播路逐卡同形（两路一致律——修前两路各聚一张 N=3 组卡）', () => {
     const live = new LiveTranscript();
     for (const message of threePairs) apply(live, { type: 'message_end', message });
     apply(live, { type: 'agent_end', status: 'completed' });
     const proj = new LiveTranscript();
     proj.loadProjection(threePairs);
-    // 投影窗聚合重建组卡——块账与直播路逐字段一致（直播收口组卡/投影窗聚合组卡）
     expect(proj.snapshot).toEqual(live.snapshot);
-    expect((proj.snapshot[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).group).toMatchObject({ count: 3 });
+    expect(proj.snapshot.map((b) => b.kind)).toEqual(['user', 'tool-card', 'tool-card', 'tool-card']);
+    expect(proj.snapshot.slice(1).every((b) => (b as { group?: unknown }).group === undefined)).toBe(true);
   });
 
-  it('窗切分按 user 消息段近似：两窗各自求值（投影序列无 agent_end 信号——段即窗）', () => {
+  it('两 user 段逐卡保序（投影序列无 agent_end 信号——段切分对 exec 逐卡零影响）', () => {
     const t = new LiveTranscript();
     t.loadProjection([
       userMsg('一问'),
@@ -1828,11 +1817,10 @@ describe('LiveTranscript exec 折叠组（投影路——user 消息段窗聚合
       bashCallMsg('b1', 'echo c'),
       toolResultMsg('Exit code: 0', { toolCallId: 'b1' }),
     ]);
-    // 前窗 N=2（<3 逐卡）+ 后窗 N=1（逐卡）——两窗互不串账
     expect(t.snapshot.map((b) => b.kind)).toEqual(['user', 'tool-card', 'tool-card', 'user', 'tool-card']);
   });
 
-  it('孤儿 ⚙ 显形不入 N：组卡只含配对条目、孤儿简行在组卡后（投影走查毕收口序）', () => {
+  it('孤儿 ⚙ 显形：逐卡在前、孤儿简行在后（投影走查毕收口序与直播路同序）', () => {
     const t = new LiveTranscript();
     t.loadProjection([
       bashCallMsg('e1', 'echo a'),
@@ -1843,11 +1831,8 @@ describe('LiveTranscript exec 折叠组（投影路——user 消息段窗聚合
       toolResultMsg('Exit code: 0', { toolCallId: 'e3' }),
       bashCallMsg('e4', 'echo d'), // 孤儿：无 toolResult（agent_end aborted 形常见）
     ]);
-    const kinds = t.snapshot.map((b) => b.kind);
-    expect(kinds).toEqual(['tool-card', 'tool-call']); // 组卡在前、孤儿 ⚙ 兜底在后
-    const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(group.group).toMatchObject({ count: 3 }); // 孤儿不入 N
-    expect((t.snapshot[1] as { name: string }).name).toBe('bash'); // 孤儿 ⚙ 简行照旧族
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card', 'tool-card', 'tool-call']);
+    expect((t.snapshot[3] as { name: string }).name).toBe('bash'); // 孤儿 ⚙ 简行照旧族
   });
 });
 
@@ -1950,18 +1935,18 @@ describe('LiveTranscript 探索组卡（探索组卡批——单窗泛化直播�
     });
   });
 
-  it('异族到达先收口后落保序：read×2 → bash 到达 → [探索组卡, bash 单卡]（bash 入 exec 窗）', () => {
+  it('异族到达先收口后落保序：read×2 → bash 到达 → [探索组卡, bash 单卡]（R43：bash 到达即落逐卡——修前入 exec 窗暂存至 agent_end）', () => {
     const t = new LiveTranscript();
     runExplorePair(t, 'r1', { args: { path: 'a.ts' } });
     runExplorePair(t, 'r2', { args: { path: 'b.ts' } });
     runBashPair(t, 'e1', 'echo hi');
-    // bash（exec 族）到达即收口探索窗（N=2 组卡落位）+ bash 入 exec 窗暂存
-    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card']);
+    // bash 到达即收口探索窗（N=2 组卡落位）+ bash 卡即落（修前红锚：bash 入 exec 窗暂存、仅 1 卡）
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card']);
     apply(t, { type: 'agent_end', status: 'completed' });
     expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card']);
     expect(t.snapshot[0]).toMatchObject({ group: { kind: 'exploring', count: 2 } });
     expect(t.snapshot[1]).toMatchObject({ name: 'bash' });
-    expect((t.snapshot[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).group).toBeUndefined(); // N=1 逐卡
+    expect((t.snapshot[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).group).toBeUndefined(); // 逐卡
   });
 
   it('修前红锚：bash→read→bash 到达序 = 三窗各 N=1 三逐卡序（异族到达即切窗——修前 read 即时落+exec 窗跨打断合组 N=2）', () => {
@@ -1969,8 +1954,8 @@ describe('LiveTranscript 探索组卡（探索组卡批——单窗泛化直播�
     runBashPair(t, 'e1', 'echo a');
     runExplorePair(t, 'r1', { args: { path: 'x.ts' } });
     runBashPair(t, 'e2', 'echo b');
-    // read 到达切 exec 窗（e1 收口 N=1 单卡）+ read 入探索窗；e2 到达切探索窗（r1 单卡）
-    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card']);
+    // e1 即落逐卡 + read 入探索窗；e2 到达切探索窗（r1 单卡）+ e2 即落（R43——三卡到达即齐）
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-card', 'tool-card']);
     apply(t, { type: 'agent_end', status: 'completed' });
     expect(t.snapshot.map((b) => b.kind).every((k) => k === 'tool-card')).toBe(true);
     expect(t.snapshot.map((b) => (b as Extract<TranscriptBlock, { kind: 'tool-card' }>).name)).toEqual([
@@ -1981,29 +1966,91 @@ describe('LiveTranscript 探索组卡（探索组卡批——单窗泛化直播�
     expect(t.snapshot.every((b) => (b as { group?: unknown }).group === undefined)).toBe(true); // 三窗各 N=1 全逐卡
   });
 
-  it('失败封闭 + 失败入组：失败条目入组不归并、后续探索开新窗（组头 error + 嵌套诊断行数据源）', () => {
+  it('失败不切窗（R43——07 §4.1 L196 R29/spec-7、spec-9 翻档）：失败条目留在同组、后续探索续窗（修前 failedSeen 封闭——失败后探索开新窗）', () => {
     const t = new LiveTranscript();
     runExplorePair(t, 'r1', { args: { path: 'a.ts' } });
     runExplorePair(t, 'r2', { args: { path: 'bad.toml' }, text: 'ENOENT: no such file', isError: true });
-    // r2 失败入窗（封闭）；r3 到达切窗收口前窗
     runExplorePair(t, 'r3', { args: { path: 'c.ts' } });
-    expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card']);
+    // r2 失败入窗不封闭：r3 续同窗——到达零切窗、零落卡（修前红锚：r3 到达即切窗落 r1/r2 组卡）
+    expect(t.snapshot).toHaveLength(0);
+    apply(t, { type: 'agent_end', status: 'completed' });
+    expect(t.snapshot).toHaveLength(1);
     const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
     expect(group.status).toBe('error'); // 组级最差态
     expect(group.group).toMatchObject({
-      count: 2,
+      kind: 'exploring',
+      count: 3,
       entries: [
         { tool: 'read', args: ['a.ts'], status: 'success' },
         { tool: 'read', args: ['bad.toml'], status: 'error', errorFirstLine: 'ENOENT: no such file' }, // 失败独立行不归并
+        { tool: 'read', args: ['c.ts'], status: 'success' },
       ],
     });
-    apply(t, { type: 'agent_end', status: 'completed' });
-    expect(t.snapshot).toHaveLength(2); // 新窗 r3 单卡（N=1 < 2）
-    expect(t.snapshot[1]).toMatchObject({ name: 'read' });
-    expect((t.snapshot[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).group).toBeUndefined();
   });
 
-  it('中止同律：⏹ 条目入组独立行、窗封闭', () => {
+  it('失败条目携退出码（R43）：回执首行 Exit code: N 解析入 entry.exitCode（无码形缺席；成功零码不铸）', () => {
+    const t = new LiveTranscript();
+    runExplorePair(t, 'g1', {
+      name: 'grep',
+      args: { pattern: 'x' },
+      text: 'Exit code: 1\n(no matches)',
+      isError: true,
+    });
+    runExplorePair(t, 'r1', { args: { path: 'ok.ts' }, text: 'Exit code: 0\ncontent' });
+    runExplorePair(t, 'r2', { args: { path: 'bad.ts' }, text: '[FS_NOT_FOUND] 文件不存在', isError: true });
+    apply(t, { type: 'agent_end', status: 'completed' });
+    const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    const entries = (group.group as Extract<ToolCardGroupData, { kind: 'exploring' }>).entries;
+    expect(entries[0]).toMatchObject({ tool: 'grep', status: 'error', exitCode: 1 });
+    expect(entries[1]).toMatchObject({ tool: 'read', args: ['ok.ts'], status: 'success' });
+    expect(entries[1]!.exitCode).toBeUndefined();
+    expect(entries[2]).toMatchObject({ tool: 'read', args: ['bad.ts'], status: 'error' });
+    expect(entries[2]!.exitCode).toBeUndefined(); // 内建工具无码形
+  });
+
+  it('【说明级 #10 修前红】探索组有码失败条目诊断行跳过 Exit code: 行取真实诊断首行（仅退出码行时不重复挂诊断行）', () => {
+    const t = new LiveTranscript();
+    runExplorePair(t, 'g1', {
+      name: 'grep',
+      args: { pattern: 'foo' },
+      text: 'Exit code: 2\nrg: permission denied',
+      isError: true,
+    });
+    runExplorePair(t, 'g2', {
+      name: 'grep',
+      args: { pattern: 'bar' },
+      text: 'Exit code: 1',
+      isError: true,
+    });
+    apply(t, { type: 'agent_end', status: 'completed' });
+    const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    const entries = (group.group as Extract<ToolCardGroupData, { kind: 'exploring' }>).entries;
+    expect(entries[0]).toMatchObject({
+      tool: 'grep',
+      status: 'error',
+      exitCode: 2,
+      errorFirstLine: 'rg: permission denied',
+    });
+    expect(entries[1]).toMatchObject({ tool: 'grep', status: 'error', exitCode: 1 });
+    expect(entries[1]!.errorFirstLine).toBeUndefined();
+  });
+
+  it('【N4 修前红】负退出码头行不作诊断行下挂：Exit code: -1 整行跳过（信号终止 / 子进程替换形）', () => {
+    // 修前正则 /^Exit code: \d+$/ 不认负号 → `Exit code: -1` 被当诊断首行下挂
+    const t = new LiveTranscript();
+    runExplorePair(t, 'r1', { args: { path: 'a.ts' } });
+    runExplorePair(t, 'g1', { name: 'grep', args: { pattern: 'x' }, text: 'Exit code: -1', isError: true });
+    runExplorePair(t, 'g2', { name: 'grep', args: { pattern: 'y' }, text: 'Exit code: -2\nkilled', isError: true });
+    apply(t, { type: 'agent_end', status: 'completed' });
+    const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    const entries = (group.group as Extract<ToolCardGroupData, { kind: 'exploring' }>).entries;
+    expect(entries[1]).toMatchObject({ tool: 'grep', status: 'error', exitCode: -1 });
+    expect(entries[1]!.errorFirstLine).toBeUndefined(); // 仅退出码行——不下挂诊断
+    expect(entries[2]).toMatchObject({ tool: 'grep', status: 'error', exitCode: -2 });
+    expect(entries[2]!.errorFirstLine).toBe('killed'); // 退出码行跳过、取真实诊断行
+  });
+
+  it('中止同律（R43 同轴）：⏹ 条目入组独立行、窗不封闭', () => {
     const t = new LiveTranscript();
     runExplorePair(t, 'r1', { args: { path: 'a.ts' } });
     runExplorePair(t, 'r2', { args: { path: 'b.ts' }, text: '中断', details: { aborted: true } });
@@ -2012,9 +2059,11 @@ describe('LiveTranscript 探索组卡（探索组卡批——单窗泛化直播�
     const group = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
     expect(group.status).toBe('aborted'); // 中止优先于失败（最差态序）
     expect(group.group).toMatchObject({
+      count: 3,
       entries: [
         { tool: 'read', args: ['a.ts'], status: 'success' },
         { tool: 'read', args: ['b.ts'], status: 'aborted' }, // 无 errorFirstLine（仅 error 态铸诊断行）
+        { tool: 'read', args: ['c.ts'], status: 'success' },
       ],
     });
   });
@@ -3522,27 +3571,21 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     expect(bgCard.bodyRuns).toBeUndefined();
   });
 
-  it('组卡带色退出码头行解析：commands exitCode 剥后命中 + outputLines 码形首行剥除（修前 ESC 夹带必红——存账净化受益锁）', () => {
+  it('逐卡带色退出码头行解析（R43 组卡退役——挖掘 49 轮件 B 存账净化受益锁）：卡体首行剥后 Exit code 命中卡头 `Exited (status 1)`、体窗零 ESC 残留', () => {
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: bashCallMsg('a', 'x') });
     apply(t, {
       type: 'message_end',
       message: toolResultMsg('\x1b[31mExit code: 1\x1b[0m\nerr line', { toolCallId: 'a', isError: true }),
     });
-    apply(t, { type: 'message_end', message: bashCallMsg('b', 'y') });
-    apply(t, { type: 'message_end', message: toolResultMsg('Exit code: 0', { toolCallId: 'b' }) });
-    apply(t, { type: 'message_end', message: bashCallMsg('c', 'z') });
-    apply(t, { type: 'message_end', message: toolResultMsg('Exit code: 0', { toolCallId: 'c' }) });
-    apply(t, { type: 'agent_end', status: 'completed' });
-    const cards = t.snapshot.filter((b) => b.kind === 'tool-card');
-    expect(cards).toHaveLength(1); // N = 3 ≥ 3 收口一张组卡
-    const group = cards[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    const g = group.group as Extract<ToolCardGroupData, { kind: 'exec' }>;
-    expect(g.kind).toBe('exec');
-    // 修前 ESC 夹带（\x1b[31mExit code: 1\x1b[0m）正则不中 → undefined 必红
-    expect(g.commands[0]!.exitCode).toBe(1);
-    // 码形首行剥除（带色头行剥后命中）——窗体零 ESC 残留
-    expect(g.commands[0]!.outputLines).toEqual(['err line']);
+    const card = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    expect(card.body).toEqual(['Exit code: 1', 'err line']); // 修前 ESC 夹带正则不中 → undefined 必红
+    // R28 compact 形：码形首行不入预览、退出码由卡头标题承载
+    expect(
+      renderBlockStyledLines(card, 60)
+        .map((l) => l.plain)
+        .slice(1),
+    ).toEqual(['• Exited (status 1) x', '  └ err line']);
   });
 });
 
@@ -3570,4 +3613,75 @@ it('装配链行号透传锁：renderBlockStyledLines 出口 diffStartLines 在�
   const row = lines.find((l) => l.plain.includes('ctx'));
   expect(row).toBeDefined();
   expect(row!.plain).toContain('7'); // ctx 行双计数器旧侧号（startLine 起）
+});
+
+/* ---------------- 整行仅 URL 不预折贯通主屏（2026-12-02 R32——07 §4.1 L206「整行仅 URL 不预折（交终端软折）」） ---------------- */
+
+describe('整行仅 URL 不预折（R32——insert_history.rs:241-250 PreWrap ∧ URL-only ∧ 非混合 → 原样直写）', () => {
+  const url = `https://example.com/${'a'.repeat(100)}`; // 119 列
+  // 剥 SGR 与 OSC-8 超链序列取纯文（裸 URL 行携链元数据——呈现零变）
+  const sgrOf = (ansi: string): string =>
+    ansi.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+
+  it('markdown 行集 unwrap 档：URL-only 段落单行不预折（修前按词折切成多行）', () => {
+    const doc = MarkdownDoc.of(url);
+    const rows = doc.rowsFor(40);
+    expect(rows).toHaveLength(1); // 修前 3 行
+    expect(rows[0]!.map((c) => c.grapheme).join('')).toBe(url);
+  });
+
+  it('docRowToStyledLine 不裁 URL-only 越宽行、出口帽 capStyledLine 不尾截（修前 col ≥ columns 裁格 / 尾截 …）；非 URL 越宽行仍受帽', () => {
+    const styled = renderBlockStyledLines({ kind: 'markdown', doc: MarkdownDoc.of(url) }, 40, false);
+    expect(styled).toHaveLength(1);
+    expect(styled[0]!.plain).toBe(`• ${url}`); // bullet 槽前缀叠加（装饰性标记不破坏 URL-only 判定）
+    expect(stringWidth(styled[0]!.plain)).toBe(url.length + 2);
+    expect(styled[0]!.runs.some((r) => r.href === url)).toBe(true); // OSC-8 元数据贯通
+    expect(capStyledLine({ plain: 'x'.repeat(50), runs: [] }, 40).plain).toBe(`${'x'.repeat(39)}…`); // 防御帽维持
+    // 混合行不受档影响（仍按词折、恒不越宽）
+    const mixed = renderBlockStyledLines({ kind: 'markdown', doc: MarkdownDoc.of(`see ${url}`) }, 40, false);
+    expect(mixed.map((l) => l.plain)).toEqual([
+      '• see',
+      `  ${url.slice(0, 38)}`,
+      `  ${url.slice(38, 76)}`,
+      `  ${url.slice(76, 114)}`,
+      `  ${url.slice(114)}`,
+    ]); // URL 独占新行后超宽回退字素切（内容宽 38）
+  });
+
+  it('renderSlotTailLines 逐行物理高度：URL-only 越宽行 height = ceil(宽/列宽)，totalPhysical 入账、尾窗带按物理高选取', () => {
+    const text = `前文\n\n${url}\n\n后文`;
+    const doc = new StreamingMarkdown();
+    doc.update(text);
+    const slot = slotOf(1, text, doc) as Extract<TranscriptBlock, { kind: 'streaming' }>;
+    const full = renderSlotTailLines(slot, 40, 0, false);
+    expect(full.total).toBe(5); // 前文 / 空 / URL 行 / 空 / 后文
+    expect(full.heights).toEqual([1, 1, 4, 1, 1]); // '• ' + 119 = 121 列 @40 → 4 物理行
+    expect(full.totalPhysical).toBe(8);
+    expect(full.lines.map(sgrOf)).toEqual(['• 前文', '', `  ${url}`, '', '  后文']); // bullet 槽：首行 • 其余两空格
+    // 尾窗带帽 6 物理行：自尾累 后文 1 + 空 1 + URL 4 = 6 ≤ 6；再加前一空行 1 → 7 > 6 → 带起于 URL 行（整行入带不可再切）
+    const band = renderSlotTailLines(slot, 40, 0, false, 6);
+    expect(band.lines.map(sgrOf)).toEqual([`  ${url}`, '', '  后文']);
+    expect(band.heights).toEqual([4, 1, 1]);
+    // 帽 7：恰容 URL 行前的空行——带起于该空行（旧行数帽 max(0, 5−7) = 0 会取全量：物理帽更紧）
+    const seven = renderSlotTailLines(slot, 40, 0, false, 7);
+    expect(seven.lines.map(sgrOf)).toEqual(['', `  ${url}`, '', '  后文']);
+    // 帽 4：后文 1 + 空 1 = 2 ≤ 4；URL 行 4 → 6 > 4 不入 → 带起于 URL 行后的空行（物理高按整行计不可再切）
+    const narrow = renderSlotTailLines(slot, 40, 0, false, 4);
+    expect(narrow.lines.map(sgrOf)).toEqual(['', '  后文']);
+    // 帽 2：后文 1 + 空 1 = 2 ≤ 2 → 带起于 URL 行后的空行
+    const two = renderSlotTailLines(slot, 40, 0, false, 2);
+    expect(two.lines.map(sgrOf)).toEqual(['', '  后文']);
+  });
+
+  it('字节等价契约维持：无越宽行语料下 tailCap 行帧行为不变', () => {
+    const doc = new StreamingMarkdown();
+    doc.update('# 标\n\n段落一\n\n段落二\n');
+    const slot = slotOf(1, '# 标\n\n段落一\n\n段落二\n', doc) as Extract<TranscriptBlock, { kind: 'streaming' }>;
+    const full = renderSlotTailLines(slot, 40, 0, true);
+    expect(full.heights.every((h) => h === 1)).toBe(true);
+    expect(full.totalPhysical).toBe(full.total);
+    const band = renderSlotTailLines(slot, 40, 0, true, 2);
+    // 帽 2 物理行：尾行「段落二」+ 其前一空行（非越宽行高恒 1——与行数帽 max(0, total−2) 全等）
+    expect(band.lines.map(sgrOf)).toEqual(['', '  段落二']);
+  });
 });

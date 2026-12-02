@@ -747,7 +747,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
   );
 
   it.skipIf(!hasUsableTmux())(
-    '/rename 改名（2026-09-30 人面改名批）：带参直通回执行含新名 + /sessions 清单显式题呈现 → q 收屏',
+    '/rename 改名（2026-09-30 人面改名批）：带参直通回执行含新名 + /sessions 清单显式题呈现 → esc 收屏',
     async () => {
       const session = startTuiSession();
       await waitForStartup(session.name);
@@ -758,7 +758,8 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       await waitForScreen('/rename 回执行在场（已改名 + 净化后新名）', STEP_TIMEOUT_MS, session.name, (lines) =>
         lines.some((line) => line.includes('已改名：e2e改名测试')),
       );
-      // /sessions 切换器清单行显式题呈现（读路合并单源——title 列直读生效）
+      // /sessions 切换器清单行显式题呈现（读路合并单源——title 列直读生效）；
+      // R34 五段版式：标题行「切换会话」+ 搜索行占位「输入以搜索」为开屏锚
       sendLiteral(session.name, '/sessions');
       sendKey(session.name, 'Enter');
       await waitForScreen(
@@ -766,22 +767,23 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          lines.some((line) => line.includes('会话切换 · 1 会话')) &&
+          lines.some((line) => line.includes('切换会话')) &&
+          lines.some((line) => line.includes('输入以搜索')) &&
           lines.some((line) => line.includes('e2e改名测试')),
       );
-      sendKey(session.name, 'q');
+      sendKey(session.name, 'Escape'); // R10/R183：列表态裸 q 归搜索输入，空查询 Esc 收屏
       await waitForScreen(
-        '/sessions 收屏回主屏（头行消失 + footer 复在场）',
+        '/sessions 收屏回主屏（搜索行消失 + footer 复在场）',
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
-        (lines) => !lines.some((line) => line.includes('会话切换 ·')) && lines.some(isFooterLine),
+        (lines) => !lines.some((line) => line.includes('输入以搜索')) && lines.some(isFooterLine),
       );
     },
     90_000,
   );
 
   it.skipIf(!hasUsableTmux())(
-    '/resume 续接（2026-09-30 会话管理命令批批2）：带参 open+focus → 回执行 + OSC title 短 id 翻位 + /sessions 清单 2 会话 → q 收屏',
+    '/resume 续接（2026-09-30 会话管理命令批批2）：带参 open+focus → 回执行 + OSC title 短 id 翻位 + /sessions 清单 2 会话 → esc 收屏',
     async () => {
       // 预置历史行先行（目录提前造 → seed → 再起 TUI 复用目录——预置开库与
       // TUI 开库不并发）；e2ehist 7 字符不触发 8 位短 id 截断（OSC title 点缀
@@ -812,15 +814,16 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          lines.some((line) => line.includes('会话切换 · 1 会话')) &&
+          lines.some((line) => line.includes('切换会话')) && // R34 标题行
+          lines.some((line) => line.includes('输入以搜索')) && // R34 独立搜索行占位
           lines.some((line) => line.includes('● e2e历史会话') && line.includes('e2ehist')),
       );
-      sendKey(session.name, 'q');
+      sendKey(session.name, 'Escape'); // R10/R183：列表态裸 q 归搜索输入，空查询 Esc 收屏
       await waitForScreen(
-        '/sessions 收屏回主屏（头行消失 + footer 复在场）',
+        '/sessions 收屏回主屏（搜索行消失 + footer 复在场）',
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
-        (lines) => !lines.some((line) => line.includes('会话切换 ·')) && lines.some(isFooterLine),
+        (lines) => !lines.some((line) => line.includes('输入以搜索')) && lines.some(isFooterLine),
       );
     },
     90_000,

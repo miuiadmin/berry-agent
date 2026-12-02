@@ -12,6 +12,7 @@
  * 用例即退化形回归锁。
  */
 import { describe, expect, it } from 'vitest';
+import { wrapText } from '../../engine/index.js';
 import {
   buildVisualLineMap,
   colAtDisplayColumn,
@@ -130,6 +131,51 @@ describe('buildVisualLineMap 硬折映射', () => {
       { line: 1, startCol: 0, length: 2, width: 0 },
     ]);
     expect(buildVisualLineMap(['abc'], -1)).toEqual([{ line: 0, startCol: 0, length: 3, width: 0 }]);
+  });
+});
+
+describe('buildVisualLineMap URL 感知 + 悬挂缩进（R32——L206 三引擎同律：词界 / URL 原语单源 engine wrap-words）', () => {
+  it('URL token 整体保留：token 内斜杠 / 连字符不作断点（修前「aa https://」/「a.io」在 // 后断开）', () => {
+    expect(buildVisualLineMap(['aa https://a.io'], 14)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 2 },
+      { line: 0, startCol: 3, length: 12, width: 12 },
+    ]);
+    // 比段宽还宽的 URL 仍退化为字素硬折（break_words——编辑器无终端软折可交）
+    expect(rowTexts('aa https://a.io/x/y', 10)).toEqual(['aa ', 'https://a.', 'io/x/y']);
+    // 非 URL 的路径仍在斜杠后可断（文件路径不算 URL——wrapping.rs 负例集同律；
+    // 「.」不是断点——main.rs 整词随其后斜杠）
+    expect(rowTexts('aa src/main.rs/x', 12)).toEqual(['aa src/', 'main.rs/x']);
+  });
+
+  it('subsequentIndent：续段可用宽 = width − 缩进（副屏 ScrollView hangingIndent 档同原语）', () => {
+    // 首段宽 10 放不下整词 → 次段按 10−4 = 6 重切（无缩进档次段整词容得下）
+    expect(buildVisualLineMap(['aaaaaaa bbbbbbbbbb'], 10, { subsequentIndent: 4 })).toEqual([
+      { line: 0, startCol: 0, length: 8, width: 7 },
+      { line: 0, startCol: 8, length: 6, width: 6 },
+      { line: 0, startCol: 14, length: 4, width: 4 },
+    ]);
+    expect(buildVisualLineMap(['aaaaaaa bbbbbbbbbb'], 10)).toEqual([
+      { line: 0, startCol: 0, length: 8, width: 7 },
+      { line: 0, startCol: 8, length: 10, width: 10 },
+    ]);
+  });
+
+  it('三引擎对拍：同输入 foldLine / wrapText / layoutPlain 折点一致（悬挂空白裁后逐行同文）', () => {
+    const corpus = [
+      'hello wonderful world foo bar',
+      'Run npm run typecheck before commit please',
+      'see https://example.com/docs for more',
+      'aa https://a.io',
+      '运行 npm ci 安装依赖然后执行门禁',
+      'a foo-barbaz',
+      '模型回答了问题（详见下文）',
+    ];
+    for (const w of [6, 10, 11, 14, 20, 30]) {
+      for (const t of corpus) {
+        const editor = rowTexts(t, w).map((r) => r.replace(/ +$/, '')); // 折点悬挂空白不计
+        expect(editor, `t=${JSON.stringify(t)} w=${w}`).toEqual(wrapText(t, w));
+      }
+    }
   });
 });
 
@@ -495,5 +541,45 @@ describe('buildVisualLineMap 词边界软折（R30 editor-033——07 §4.1 L211
     expect(rowTexts('-foo-barbazqux', 10)).toEqual(['-foo-', 'barbazqux']);
     // 断点字符前不断（破折号不落行首）：'a fo—barbazqux' @10 → 'a fo—' / 'barbazqux'
     expect(rowTexts('a fo—barbazqux', 10)).toEqual(['a fo—', 'barbazqux']);
+  });
+
+  it('【须修 #6 修前红】CJK 折行禁则遇词间空白不被绕过：buildVisualLineMap(["abc「   world"], 5) 第 0 行尾不含「且零丢字不超宽', () => {
+    const text = 'abc「   world';
+    const map = buildVisualLineMap([text], 5);
+    const slices = map.map((seg) => text.slice(seg.startCol, seg.startCol + seg.length));
+    expect(slices.join('')).toBe(text);
+    expect(slices[0]!.trimEnd().endsWith('「')).toBe(false);
+    for (const seg of map) expect(seg.width).toBeLessThanOrEqual(5);
+  });
+
+  it('【N1 三引擎对拍 修前红】buildVisualLineMap 与 wrapText 同输入折点一致：悬挂空白 editor 入段不计宽 / wrapText 弹出，空格不丢词不黏', () => {
+    // 07 篇 L206「三引擎同律」与悬挂空白分工：
+    // - editor foldLine：保留源串 1:1 无损分区（光标算术无损），折点悬挂空白归前段 length、不计 width；
+    // - wrapText / layoutParts（展示折行）：折点悬挂空白弹出不入新行行首；
+    // - 两者对同一「开括号 + 空格 + 词」输入：段界一致（editor 每段 trimEnd 后 === wrapText 对应行），
+    //   且开括号被回送进新行时其后空格随行保留、绝不与后词黏连。
+    const corpus: ReadonlyArray<readonly [string, number]> = [
+      ['abc「   world', 5],
+      ['abc「   world', 8],
+      ['abc「 world', 8],
+      ['他说「 你好」然后走了', 8],
+      ['x《 y', 4],
+      ['a（ b', 4],
+      ['引用「 空格」丢失', 6],
+      ['x「 y', 3],
+      ['ab「 cd', 4],
+      ['a「 「 b', 6],
+    ];
+    for (const [text, width] of corpus) {
+      const map = buildVisualLineMap([text], width);
+      const slices = map.map((seg) => text.slice(seg.startCol, seg.startCol + seg.length));
+      // editor 分区恒等（零丢字、零丢空格）
+      expect(slices.join(''), `partition ${text}@${width}`).toBe(text);
+      // 展示层与编辑层段界对拍：剥去 editor 折点悬挂尾空白后与 wrapText 逐行完全一致
+      expect(
+        slices.map((s) => s.trimEnd()),
+        `parity ${text}@${width}`,
+      ).toEqual(wrapText(text, width));
+    }
   });
 });

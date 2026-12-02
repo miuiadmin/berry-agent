@@ -31,7 +31,9 @@ import {
   graphemeWidth,
   sanitizeDisplayText,
   splitGraphemes,
+  stringWidth,
   styleEquals,
+  textIsUrlOnly,
   truncateToWidth,
   type CellGrid,
   type CellStyle,
@@ -134,6 +136,10 @@ export function osc8Open(destination: string): string {
 
 /** OSC-8 闭序列（空目标形——与开序列同 ST 终界） */
 export const OSC8_CLOSE = `${ESC}]8;;${ESC}\\`;
+/** 保存光标位置（DECSC——VT100 标准；主屏超宽 URL 行续行预清用，与 codex SavePosition 同效） */
+export const SAVE_CURSOR = `${ESC}7`;
+/** 恢复光标位置（DECRC——VT100 标准；与 SAVE_CURSOR 配对） */
+export const RESTORE_CURSOR = `${ESC}8`;
 
 /** 样式 → SGR（与 diff 件 buildSgr 同语义：属性位 + 三档前景背景全量形——色段单源 = engine color 件；简行块直拼消费） */
 export function buildSgr(style: {
@@ -250,6 +256,11 @@ export function gridRowToStyled(grid: CellGrid, row: number): StyledLine | null 
 export function docRowToStyledLine(row: readonly StyledGrapheme[], columns: number): StyledLine {
   // 虚拟落格（dense 形——写入连续无洞：零宽/控制跳过不推进列位）；href 随
   // 字素入格（Cell 无此位——正是行集直转替代 CellGrid 往返的动因）
+  // R32「整行仅 URL 不预折」行（markdown 层 unwrap 档产出——越宽交终端软折）：不按
+  // columns 裁格；判据 = 行宽 > columns ∧ 整行仅 URL（装饰性标记不计）。其余越宽形
+  //（整字独行 / 防御）照旧裁格。副屏不经本函数取超宽行（ScrollView 自折）。
+  const rowText = row.map((cell) => cell.grapheme).join('');
+  const clip = !(stringWidth(rowText) > columns && textIsUrlOnly(rowText));
   const cells: { grapheme: string; style: Readonly<CellStyle> | undefined; href?: string }[] = [];
   let col = 0;
   for (const cell of row) {
@@ -264,7 +275,7 @@ export function docRowToStyledLine(row: readonly StyledGrapheme[], columns: numb
     if (code < 0x20 || code === 0x7f) continue; // 控制字素落格跳过不占宽（防御镜像——行集已消毒）
     const w = graphemeWidth(cell.grapheme);
     if (w === 0) continue; // 零宽字素 setCell 丢弃（防御镜像——splitGraphemes 已合流）
-    if (col >= columns) break; // 越列写静默吸收（整字独行超帽形与网格兜底同律）
+    if (clip && col >= columns) break; // 越列写静默吸收（整字独行超帽形与网格兜底同律；URL-only 不预折行例外）
     cells.push({ grapheme: cell.grapheme, style: cell.style, href: cell.href });
     col += w;
   }
@@ -411,8 +422,20 @@ export function clampRuns(runs: readonly StyleRun[], limit: number): StyleRun[] 
  * 延伸一格吞入；截断点在裸文本段 = 裸省略号（diff-viewer ellipsize 同律——
  * 记号随段既有着色）。
  */
-export function capStyledLine(line: StyledLine, columns: number): StyledLine {
+/** capStyledLine 选项（2026-12-03 R32 射界注：URL-only 不预折豁免收窄为 opt-in） */
+export interface CapStyledLineOptions {
+  /**
+   * 整行仅 URL 不预折豁免（缺省 false——严格截断到 columns）：
+   * 仅 markdown / streaming 散文块正文出口显式开启（07 §4.1 L206 射界注）；
+   * 工具卡、exec 折叠窗、通知与决策行等单行产出面保持严格截断与行数计数自洽。
+   */
+  readonly preserveUrlOnly?: boolean;
+}
+
+export function capStyledLine(line: StyledLine, columns: number, options?: CapStyledLineOptions): StyledLine {
   if (columns <= 0) return { plain: '', runs: [] }; // 帽 0 防御——空行形（不产半记号）
+  // R32（opt-in）：仅散文块正文显式声明 preserveUrlOnly 才豁免整行仅 URL 越宽行
+  if (options?.preserveUrlOnly === true && stringWidth(line.plain) > columns && textIsUrlOnly(line.plain)) return line;
   const plain = truncateToWidth(line.plain, columns);
   if (plain === line.plain) return line; // 未超帽——同引用快路
   const cut = truncateToWidth(line.plain, columns - 1); // 留 1 格给省略号
@@ -424,6 +447,83 @@ export function capStyledLine(line: StyledLine, columns: number): StyledLine {
     runs[runs.length - 1] = { ...last, end: cut.length + 1 };
   }
   return { plain: cut + '…', runs, fillBg: line.fillBg };
+}
+
+/**
+ * ANSI 行显示宽（R32——行宽汇总原语）：已序列化整行的显示宽——ESC 序列零宽整段
+ * 透传（consumeEscapeSequence 单源）、tab 记 2（graphemeWidth 同律）、其余字素按
+ * 显示宽累加。与 capAnsiLine 同扫描口径（不截断只计量）。
+ */
+export function ansiLineWidth(line: string): number {
+  let width = 0;
+  let i = 0;
+  while (i < line.length) {
+    if (line.charCodeAt(i) === 0x1b) {
+      i = consumeEscapeSequence(line, i);
+      continue;
+    }
+    let j = i;
+    while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
+    for (const g of splitGraphemes(line.slice(i, j))) width += graphemeWidth(g);
+    i = j;
+  }
+  return width;
+}
+
+/** 终端软折物理行模拟结果（N2——主屏 writeLine 与槽物理高单源） */
+export interface TerminalWrapMetrics {
+  /** 终端 autowrap 实际占用的物理行数（下限 1） */
+  readonly rows: number;
+  /**
+   * 末字素是否恰好落在最右列缘（VT100 pending-wrap 态）：
+   * - true：末物理行全部列已被覆写且光标停在末列，发 EL 0 会擦除末列字符，故免发 EL；
+   * - false：末物理行右侧仍有未覆写列（含宽字在行末剩 1 列早折后落新行之形），须发 EL 清残影。
+   */
+  readonly endsAtColumnEdge: boolean;
+}
+
+/**
+ * 终端软折物理行模拟（2026-12-03 Wave 2 第二轮冷读 N2——主屏物理行账单源）：
+ * 逐字素按终端 autowrap 规则累宽（ESC 序列零宽整段透传，兼容已序列化 ANSI 串与纯文本）：
+ * - 行末剩 1 列遇 2 列宽字（`col + w > cols` 且 `col > 0`）→ 整字下移至下一物理行
+ *   （规范 07 篇 L206「第二列不悬挂」），而非按 `ceil(总宽 / cols)` 线性除法估算；
+ * - 前一字素恰写满列（`col === cols` pending-wrap 态）后再来非零宽字素 → 进位至下一物理行；
+ * - 零宽字素（`w === 0`）不推进列也不触发进位；单字素宽 > cols（如 1 列屏遇双宽字）在行首
+ *   直接承载并钳满列（不空推前一行）；
+ * - 末态 `col === cols` 即终端处于 pending-wrap 恰满列态（`endsAtColumnEdge = true`）。
+ * O(行宽)，复用 `consumeEscapeSequence` + `splitGraphemes` + `graphemeWidth`。
+ */
+export function measureTerminalWrap(line: string, cols: number): TerminalWrapMetrics {
+  const limit = Math.max(1, Math.trunc(cols));
+  let rows = 1;
+  let col = 0;
+  let i = 0;
+  while (i < line.length) {
+    if (line.charCodeAt(i) === 0x1b) {
+      i = consumeEscapeSequence(line, i);
+      continue;
+    }
+    let j = i;
+    while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
+    for (const g of splitGraphemes(line.slice(i, j))) {
+      const w = graphemeWidth(g);
+      if (w === 0) continue; // 零宽组合/控制字素不推进列也不触发软折
+      if (col + w > limit) {
+        if (col > 0) {
+          // 行末余宽不足（含 pending-wrap 与剩 1 列遇双宽字早折）→ 整字落下一物理行
+          rows++;
+          col = Math.min(w, limit);
+        } else {
+          // 行首单字素自身超列宽（如 1 列终端遇双宽字）→ 承载于当行并钳满列
+          col = limit;
+        }
+      } else {
+        col += w;
+      }
+    }
+    i = j;
+  }
+  return { rows, endsAtColumnEdge: col === limit };
 }
 
 /**
@@ -447,15 +547,20 @@ export function capAnsiLine(line: string, columns: number): string {
   const parts: string[] = [];
   let used = 0; // 已计显示宽（ESC 序列零宽不占）
   let styled = false; // 终端着色态跟踪（未复位的 SGR 已透传）
+  let inOsc8 = false; // OSC-8 超链接开链态跟踪（须修 #8：截断退出时补 OSC8_CLOSE 闭合）
   let fit = true;
   let i = 0;
   while (i < line.length && fit) {
     if (line.charCodeAt(i) === 0x1b) {
-      // ESC 序列整段透传——零宽不占帽；SGR 形同步跟踪着色态
+      // ESC 序列整段透传——零宽不占帽；SGR / OSC-8 同步跟踪终端状态
       const end = consumeEscapeSequence(line, i);
       const seq = line.slice(i, end);
       if (isSgrReset(seq)) styled = false;
       else if (isSgrSequence(seq)) styled = true;
+      else {
+        const osc8 = parseOsc8State(seq);
+        if (osc8 !== null) inOsc8 = osc8;
+      }
       parts.push(seq);
       i = end;
       continue;
@@ -476,7 +581,27 @@ export function capAnsiLine(line: string, columns: number): string {
     i = j;
   }
   if (fit) return line; // 全量适装——同引用快路
-  return styled ? parts.join('') + SGR_RESET : parts.join('');
+  // 闭合顺序与 styledLineToAnsi 同律：先闭 OSC-8 链再 SGR 复位（链不染后续写出）
+  const suffix = (inOsc8 ? OSC8_CLOSE : '') + (styled ? SGR_RESET : '');
+  return parts.join('') + suffix;
+}
+
+/**
+ * OSC-8 序列态判据（\x1b]8;<params>;<uri><ST|BEL>）：
+ * - URI 非空 → true（开链）
+ * - URI 为空 → false（闭链）
+ * - 非 OSC-8 → null（无关序列）
+ */
+function parseOsc8State(seq: string): boolean | null {
+  if (!seq.startsWith(`${ESC}]8;`)) return null;
+  let bodyEnd = seq.length;
+  if (seq.endsWith(`${ESC}\\`)) bodyEnd -= 2;
+  else if (seq.endsWith('\x07')) bodyEnd -= 1;
+  else return null; // 截尾未终结畸形序列不置链态
+  const payload = seq.slice(4, bodyEnd); // 跳过 "\x1b]8;"
+  const sep = payload.indexOf(';');
+  if (sep < 0) return null;
+  return payload.slice(sep + 1).length > 0;
 }
 
 /** SGR 形判据（CSI + 参数串 + 'm' final——仅着色序列参与状态跟踪） */

@@ -26,6 +26,10 @@
  *   （`editor.queue` 新席——入队判据 = 任务运行中或已有排队，否则普通提交；
  *   闲态且无排队的 `!` 直达稿 Tab 无效——分诊真源在 backend onQueueKey 闭包，
  *   编辑器只司键分发）；
+ * - Enter 分职（R38——2026-12-02 TUI 对标 Codex 批，07 §4.1 L211 键面定形批注）：
+ *   命令补全弹层有选中项时 Enter = 补全并执行（派发走 editor.submit 同路——
+ *   R06 / R27 / R36 三道门自动继承、被拒草稿保留）；全量输入穿透提交（特例律）；
+ *   参数 / 提及弹层 Enter 仍只应用；
  * - 提交键 = 裸 Enter；换行键集取 codex 缺省册全列 ctrl+j / ctrl+m /
  *   shift+enter / alt+enter（keymap.rs:1970-1976）另含裸 Enter 与提交键共用
  *   （路由序提交先判——editor.ts 键序；改绑提交键后 Enter 回归换行）；
@@ -175,8 +179,18 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   { id: 'tools.toggle-expand', scope: 'tools', label: '工具卡展开/收起', keys: ['ctrl+o'], overridable: true },
   // 编辑器族（批 10j 迁册——dispatch 真源）
   // 提交键 = 裸 Enter（R25 ②——codex keymap.rs:1958 submit = Enter）；与换行
-  // 键集共键裸 Enter 是唯一放行重叠（路由序提交先判——editor.ts 键序）
-  { id: 'editor.submit', scope: 'editor', label: '提交输入', keys: ['enter'], overridable: true },
+  // 键集共键裸 Enter 是唯一放行重叠（路由序提交先判——editor.ts 键序）。
+  // R38（2026-12-02 TUI 对标 Codex 批，07 §4.1 L211 键面定形批注）：命令补全
+  // 弹层有选中项时 Enter = 补全并执行（codex slash_input.rs:382-428 选中项即
+  // 派发——`/mo` + Enter 直接执行 /model）；全量输入时穿透提交（特例律）；参数
+  // / 提及弹层 Enter 仍只应用——标签如实带注（/help 键位册呈现）
+  {
+    id: 'editor.submit',
+    scope: 'editor',
+    label: '提交输入（命令补全弹层在场时补全并执行）',
+    keys: ['enter'],
+    overridable: true,
+  },
   // Tab 提交键（R25 ① Tab 分职——2026-12-02 TUI 对标 Codex 批：codex keymap.rs:1959
   // queue = Tab）：弹层不在场时 Tab 是提交键——入队判据 = 任务运行中或已有排队
   // → 候跑提交（等同 queue-followup 动作），否则立即普通提交；闲态且无排队的

@@ -4,9 +4,10 @@
  * 几何：80 列 × 10 行、固定区高 2 → 滚动区 DECSTBM 1..8（0 基行 0..7）、
  * 固定区钉行 8..9。断言收帧字节序（定位序列 + 内容行 + EL 擦除）。
  */
+import { Terminal } from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { CellGrid, MemoryTerminalIO, sanitizeDisplayText, stringWidth } from '../../engine/index.js';
+import { CellGrid, colorRgb, MemoryTerminalIO, sanitizeDisplayText, stringWidth } from '../../engine/index.js';
 import { MainScreen } from './main-screen.js';
 import type { TranscriptBlock } from './transcript.js';
 import { MarkdownDoc } from '../markdown/markdown.js';
@@ -46,6 +47,12 @@ const slotBlock = (text: string): TranscriptBlock => ({
   toggleHint: 'ctrl+t',
 });
 
+/** 流式槽块（doc 携 StreamingMarkdown——R32 不预折 URL 行物理行账用例） */
+function slotBlockOf(text: string, doc: StreamingMarkdown): Extract<TranscriptBlock, { kind: 'streaming' }> {
+  const base = slotBlock(text) as Extract<TranscriptBlock, { kind: 'streaming' }>;
+  return { ...base, doc };
+}
+
 /** 固定区网格（两行占位——差分路径行走用） */
 function fixedGrid(text: string): CellGrid {
   const grid = new CellGrid(COLS, FIXED);
@@ -65,9 +72,9 @@ describe('MainScreen 启动与基础编舞', () => {
     screen.start();
     io.bytes = '';
     screen.present([userBlock('你好')]);
-    // 追加位 = 行 0（光标从行 9 上移 9）→ 写行 → 光标归固定区末行。
+    // 追加位 = 行 0（光标从行 9 上移 9）→ 写行（2026-12-03 L206 落码注：writeLine 尾补 EL_TO_EOL）→ 光标归固定区末行。
     // user 块三要素（界面美化役批⑦）：上下空行包夹 + `› ` 前缀 bold+dim 游程
-    expect(io.bytes).toBe('\x1b[9A' + '\r\n' + '\r\x1b[1;2m› \x1b[0m你好\n' + '\r\n' + '\x1b[10;1H');
+    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[K\n' + '\r\x1b[1;2m› \x1b[0m你好\x1b[K\n' + '\r\x1b[K\n' + '\x1b[10;1H');
   });
 
   it('增量追加：第二块从 durable 末起笔（CUU 距离随账推进）', () => {
@@ -78,7 +85,9 @@ describe('MainScreen 启动与基础编舞', () => {
     screen.present([userBlock('第一'), userBlock('第二')]);
     // 前块 3 行（空行 + 正文 + 空行——首块豁免无垫）→ 追加位行 3：CUU 距离
     // = 9 - 3 = 6；第二块 R-1 块前垫 1 行 + 三明治 3 行
-    expect(io.bytes).toBe('\x1b[6A' + '\r\n' + '\r\n' + '\r\x1b[1;2m› \x1b[0m第二\n' + '\r\n' + '\x1b[10;1H');
+    expect(io.bytes).toBe(
+      '\x1b[6A' + '\r\x1b[K\n' + '\r\x1b[K\n' + '\r\x1b[1;2m› \x1b[0m第二\x1b[K\n' + '\r\x1b[K\n' + '\x1b[10;1H',
+    );
   });
 
   it('user 块折行续挂对齐（续行两空格前缀）', () => {
@@ -88,8 +97,8 @@ describe('MainScreen 启动与基础编舞', () => {
     // R-1 折行宽 −3（前缀 2 + 右缘 1 恒空——与 composer innerWidth 同口径）：
     // 内容宽 77 列 → 38 字（76 列）+ 7 字两行
     screen.present([userBlock('一'.repeat(45))]);
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m' + '一'.repeat(38) + '\n');
-    expect(io.bytes).toContain('\n\r  ' + '一'.repeat(7) + '\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m' + '一'.repeat(38) + '\x1b[K\n');
+    expect(io.bytes).toContain('\n\r  ' + '一'.repeat(7) + '\x1b[K\n');
   });
 
   it('⚙ / ↳ 简行块 dim 包裹', () => {
@@ -100,8 +109,8 @@ describe('MainScreen 启动与基础编舞', () => {
       { kind: 'tool-call', name: 'read', brief: '(path)' },
       { kind: 'tool-result', brief: '命中 3 处' },
     ]);
-    expect(io.bytes).toContain('\r\x1b[2m ⚙ 读取文件(path)\x1b[0m\n');
-    expect(io.bytes).toContain('\r\x1b[2m ↳ 命中 3 处\x1b[0m\n');
+    expect(io.bytes).toContain('\r\x1b[2m ⚙ 读取文件(path)\x1b[0m\x1b[K\n');
+    expect(io.bytes).toContain('\r\x1b[2m ↳ 命中 3 处\x1b[0m\x1b[K\n');
   });
 
   it('markdown 块经 CellGrid 渲染（R-3：# 前缀保留 + H1 bold+underline 游程贯通）', () => {
@@ -123,7 +132,7 @@ describe('MainScreen 流式槽与固定区', () => {
     screen.present([userBlock('问'), slotBlock('流式回答')]);
     // user 块 3 行（行 0..2）→ 槽首 = 行 3：光标从行 9 CUU 6 → 写槽行 → 归位；
     // R-1 非首槽头垫 1 行（durable 前块在场）；• 前缀 dim（R-4）
-    expect(io.bytes).toBe('\x1b[6A' + '\r\n' + '\r\x1b[2m• \x1b[0m流式回答\n' + '\x1b[10;1H');
+    expect(io.bytes).toBe('\x1b[6A' + '\r\x1b[K\n' + '\r\x1b[2m• \x1b[0m流式回答\x1b[K\n' + '\x1b[10;1H');
   });
 
   it('槽增长换装：整槽重写（旧槽行被覆盖）', () => {
@@ -132,7 +141,7 @@ describe('MainScreen 流式槽与固定区', () => {
     screen.present([slotBlock('短')]);
     io.bytes = '';
     screen.present([slotBlock('短文变长了')]);
-    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0m短文变长了\n' + '\x1b[10;1H');
+    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0m短文变长了\x1b[K\n' + '\x1b[10;1H');
   });
 
   it('槽回缩：余行 EL 清除（EL 擦除禁空格填充）', () => {
@@ -141,8 +150,8 @@ describe('MainScreen 流式槽与固定区', () => {
     screen.present([slotBlock('a'.repeat(100))]); // 100 列 → 槽两行（行 0..1）
     io.bytes = '';
     screen.present([slotBlock('b')]);
-    // 新槽一行（行 0）→ 余行清除：行 1（cursorRow=1 位 CR+EL）→ 归位
-    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0mb\n' + '\r\x1b[K' + '\x1b[10;1H');
+    // 新槽一行（行 0，行尾 EL_TO_EOL）→ 余行清除：行 1（cursorRow=1 位 CR+EL）→ 归位
+    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0mb\x1b[K\n' + '\r\x1b[K' + '\x1b[10;1H');
   });
 
   it('定稿换装：槽关闭 + markdown 块追加（旧槽行清除）', () => {
@@ -152,7 +161,7 @@ describe('MainScreen 流式槽与固定区', () => {
     io.bytes = '';
     screen.present([userBlock('问'), { kind: 'markdown', doc: MarkdownDoc.of('定稿') }]);
     // 追加位 = durable 末（行 1）：markdown 一行 → 行 3..4 清除（余行）→ 归位
-    expect(io.bytes).toContain('\r\x1b[2m• \x1b[0m定稿\n');
+    expect(io.bytes).toContain('\r\x1b[2m• \x1b[0m定稿\x1b[K\n');
     expect(io.bytes).toContain('\x1b[K'); // 旧槽 stale 行 EL 清除在场
   });
 
@@ -197,7 +206,7 @@ describe('MainScreen 流式槽与固定区', () => {
     io.bytes = '';
     screen.present([userBlock('问'), userBlock('答')]);
     expect(io.bytes.startsWith('\x1b[4A')).toBe(true);
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m答\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m答\x1b[K\n');
   });
 
   it('setFixed 无光标声明：回退屏底归位（呈现不变式原样）', () => {
@@ -223,8 +232,8 @@ describe('MainScreen 滚动与重建', () => {
     // 滚动区 8 行（0..7）：写 12 个单行块 → 区底持续触滚
     const blocks: TranscriptBlock[] = Array.from({ length: 12 }, (_, i) => userBlock(`行 ${i}`));
     screen.present(blocks);
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 0\n');
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 11\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 0\x1b[K\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 11\x1b[K\n');
     expect(io.bytes.endsWith('\x1b[10;1H')).toBe(true); // 尾帧光标归位不变式
   });
 
@@ -235,7 +244,7 @@ describe('MainScreen 滚动与重建', () => {
     io.bytes = '';
     screen.repaint([userBlock('新 1')]);
     expect(io.bytes).toContain('\x1b[2J\x1b[H'); // 清屏
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m新 1\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m新 1\x1b[K\n');
     expect(io.bytes).not.toContain('旧'); // 全量重写不写卸载块
   });
 
@@ -266,7 +275,7 @@ describe('MainScreen 滚动与重建', () => {
     screen.handleResize([userBlock('内容')]);
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
     expect(io.bytes).toContain('\x1b[1;3r'); // 6 行 - 固定区 2 - 间隔 1 = DECSTBM 1..3（R-1 间隔折入）
-    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n');
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n');
   });
 
   /* ---- R19 之一（TUI 对标 Codex 批 Wave 1b）：retakeGeometry——resize 即刻几何收敛，不重建行集 ---- */
@@ -880,8 +889,8 @@ describe('MainScreen 块账绝对位与越界防御（批 10k 遗漏修）', () 
     // 提示行自身即分隔：其后首块剥通用外垫（R-1 豁免位延伸）——user 块内包
     // 夹空行是块内行保留——恰一空行间隔非两空行（外垫未剥形 = 外素垫 + 内
     // 包夹双空行）
-    expect(io.bytes).toContain('──\x1b[0m\n\r\n\r\x1b[1;2m› \x1b[0mB');
-    expect(io.bytes).not.toContain('──\x1b[0m\n\r\n\r\n\r\x1b[1;2m› \x1b[0mB');
+    expect(io.bytes).toContain('──\x1b[0m\x1b[K\n\r\x1b[K\n\r\x1b[1;2m› \x1b[0mB');
+    expect(io.bytes).not.toContain('──\x1b[0m\x1b[K\n\r\x1b[K\n\r\x1b[K\n\r\x1b[1;2m› \x1b[0mB');
   });
 
   it('【件 I 防回归守卫】增量帧（start>0）与无裁块帧不垫提示行', () => {
@@ -918,9 +927,9 @@ describe('writeLine 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2）', 
     // 调用方（TuiBackend）序列化的瞬时行可能夹带残余控制字——writeLine 是
     // inline 面落屏末道防线：CR/NUL/DEL 剥除；SGR 配色 ESC 序列是合法载荷保留
     screen.appendTransient(['a\rb\x00', `x\x1b[31mred\x1b[0m`]);
-    expect(io.bytes).toContain('\rab\n'); // CR 在内容段内剥除（前导 \r 是 CR 起笔定位）
+    expect(io.bytes).toContain('\rab\x1b[K\n'); // CR 在内容段内剥除（前导 \r 是 CR 起笔定位）
     expect(io.bytes).not.toContain('a\rb');
-    expect(io.bytes).toContain('x\x1b[31mred\x1b[0m\n'); // SGR 序列原样过线
+    expect(io.bytes).toContain('x\x1b[31mred\x1b[0m\x1b[K\n'); // SGR 序列原样过线
   });
 
   it('durable 块路径同律（writeLine 单点——present 追加直写同走兜底）', () => {
@@ -930,7 +939,7 @@ describe('writeLine 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2）', 
     // user 块文本经 wrapText 已源头消毒——此处注入残余控制字验证 writeLine
     // 兜底独立于上游（appendTransient 形直喂）
     screen.appendTransient(['n\x07o']);
-    expect(io.bytes).toContain('\rno\n'); // BEL 剥除
+    expect(io.bytes).toContain('\rno\x1b[K\n'); // BEL 剥除
   });
 
   it('残余 tab 展开两空格（第五役 G7——发射面兜底对齐 tab 宽度单源模型）', () => {
@@ -942,7 +951,7 @@ describe('writeLine 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2）', 
     // 收口）。展开两空格 = graphemeWidth 记 2 / CellGrid writeText /
     // sanitizeDisplayText 消毒层三面同形的第四面（发射面）
     screen.appendTransient(['a\tb']);
-    expect(io.bytes).toContain('\ra  b\n'); // tab → 两空格
+    expect(io.bytes).toContain('\ra  b\x1b[K\n'); // tab → 两空格
     expect(io.bytes).not.toContain('\t');
   });
 });
@@ -968,9 +977,9 @@ describe('tab 四面互证（第五役 S2 建议①——跨面派生不变式�
       // 落格面 ↔ 模型面：writeText 展开推进列恰等于模型宽（cell 对拍锁同式收入互证册）
       const grid = new CellGrid(40, 1);
       expect(grid.writeText(0, 0, s), label).toBe(stringWidth(s));
-      // 发射面 ↔ 消毒面：writeLine 落屏字节与消毒形逐字节同形（语料无 ESC/LF）
+      // 发射面 ↔ 消毒面：writeLine 落屏字节与消毒形逐字节同形（语料无 ESC/LF；尾补 EL_TO_EOL）
       screen.appendTransient([s]);
-      expect(io.bytes, label).toContain('\r' + sanitizeDisplayText(s) + '\n');
+      expect(io.bytes, label).toContain('\r' + sanitizeDisplayText(s) + '\x1b[K\n');
     }
     // 发射面零裸 tab：语料全部过线后整帧无一处制表符（G7 兜底恒在的总账断言）
     expect(io.bytes).not.toContain('\t');
@@ -1131,5 +1140,379 @@ describe('主屏直写链接全链（挖掘 36 轮〔5〕OSC-8——组合根真
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of('[邮件](mailto:a@b.c)') }]);
     expect(io.bytes).not.toMatch(/\x1b\]8;/); // 零开链零闭链（label underline 照常）
+  });
+});
+
+/* ---------------- 不预折 URL 行物理行账（2026-12-02 R32——整行仅 URL 不预折交终端软折；append-only 块账按物理行计） ---------------- */
+
+describe('MainScreen 不预折 URL 行物理行账（R32）', () => {
+  const url = `https://example.com/${'a'.repeat(90)}`; // 109 列 + bullet 2 = 111 → 80 列下 2 物理行
+
+  it('durable 写行按 ceil(宽/列宽) 推进 cursorRow——后续块从真实 durable 末起笔（修前账 1 行：CUU 距离多 1、后块起笔覆盖 URL 续行）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(url) }]);
+    io.bytes = '';
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(url) }, userBlock('第二')]);
+    // 首块 1 渲染行 = 2 物理行 → durable 末 = 行 2 → CUU 距离 9 − 2 = 7（修前 8A）
+    expect(io.bytes.startsWith('\x1b[7A')).toBe(true);
+    expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m第二\x1b[K\n');
+  });
+
+  it('槽行账按物理行计：越宽 URL 槽行回缩后余行 EL 清到真实底（修前账 1 行→续行残屏）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const wide = new StreamingMarkdown();
+    wide.update(url);
+    screen.present([slotBlockOf(url, wide)]);
+    io.bytes = '';
+    const short = new StreamingMarkdown();
+    short.update('hi');
+    screen.present([slotBlockOf('hi', short)]);
+    // 上帧槽末物理行 = durable 末 + 2 − 1；新槽 1 物理行 → 光标在其后一行 → 恰 1 行待 EL 清
+    expect(io.bytes.split('\r\x1b[K').length - 1 + io.bytes.split('\x1b[B\r\x1b[K').length - 1).toBe(1);
+  });
+
+  it('整行仅 URL 不预折的物理行数与终端口径一致：恰等列宽不产额外行、宽 1 列即多 1 行', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    // '• ' + 78 = 80 列恰满 → 1 物理行；'• ' + 79 = 81 列 → 2 物理行
+    const exact = new StreamingMarkdown();
+    exact.update('https://example.com/' + 'a'.repeat(59)); // 78 列
+    screen.present([slotBlockOf('https://example.com/' + 'a'.repeat(59), exact)]);
+    io.bytes = '';
+    const over = new StreamingMarkdown();
+    over.update('https://example.com/' + 'a'.repeat(60)); // 79 列
+    screen.present([slotBlockOf('https://example.com/' + 'a'.repeat(60), over)]);
+    // 恰满帧槽账 1 → 新槽 2 物理行写至更底；回缩方向另测——此处锁恰满不产幻影第 2 行：
+    // 2 物理行写前有 1 次续行预清（\x1b7\x1b[1B\r\x1b[K\x1b8），行写完 LF 后直归屏底（零 D 段余行清除）
+    expect(io.bytes).toContain('\x1b7\x1b[1B\r\x1b[K\x1b8');
+    expect(io.bytes.endsWith('\x1b[K\n\x1b[10;1H')).toBe(true);
+  });
+});
+
+/* ---------------- R33 行级稳定：长开栏代码块流式升格与性能回归（07 §4.1 L211 R33） ---------------- */
+
+describe('MainScreen R33 长开栏代码块行级升格与段落行级稳定', () => {
+  it('200 行开栏代码块流式中段：首屏外行冻结写入滚动区（进 scrollback 可回看），单帧字节量有界不随长度线性增长，闭栏零重复写', () => {
+    const { io, screen } = makeScreen(); // 80×10 固定区 2 → 滚动区 7 行
+    screen.start();
+    const doc = new StreamingMarkdown();
+    let acc = '```ts\n';
+    doc.update(acc);
+    screen.present([docSlot(acc, doc)]);
+
+    let emitted = '';
+    const frameBytes: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      acc += `const line_${String(i).padStart(3, '0')} = ${i};\n`;
+      doc.update(acc);
+      io.bytes = '';
+      screen.present([docSlot(acc, doc)]);
+      emitted += stripAnsi(io.bytes);
+      frameBytes.push(screen.lastSlotFrameBytes);
+    }
+
+    // 流式中段（仍开栏未闭）：首屏之外的早期行（line_000..line_180）已经冻结写入滚动区（进 scrollback 可回看）
+    expect(emitted).toContain('line_000');
+    expect(emitted).toContain('line_050');
+    expect(emitted).toContain('line_150');
+    // 关键判据：流式到第 199 行仍未闭栏时，已冻行须已被写出且后段闭栏帧不得再一跳全量补写早期行
+    //（修前块级稳定：开栏期 stable=0 → line_000..line_192 既不在屏也不在滚动区，直到闭栏帧才一跳全量升格）
+    const lateMaxBytes = Math.max(...frameBytes.slice(100));
+    expect(lateMaxBytes).toBeLessThan(2048);
+
+    // 闭栏帧：开栏期首屏外行已逐行冻结入 scrollback，闭栏帧不得再补写早期行（line_000 / line_050 / line_150）
+    acc += '```\n';
+    doc.update(acc);
+    io.bytes = '';
+    screen.present([docSlot(acc, doc)]);
+    const closeFramePlain = stripAnsi(io.bytes);
+    expect(closeFramePlain).not.toContain('line_000');
+    expect(closeFramePlain).not.toContain('line_050');
+    expect(closeFramePlain).not.toContain('line_150');
+    expect(screen.lastSlotFrameBytes).toBeLessThan(2048);
+
+    // 定稿换装：已冻早期行（line_000..line_150）在定稿帧零重复写出
+    io.bytes = '';
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(acc) }]);
+    const finalPlain = stripAnsi(io.bytes);
+    expect(finalPlain).not.toContain('line_000');
+    expect(finalPlain).not.toContain('line_050');
+    expect(finalPlain).not.toContain('line_150');
+  });
+
+  it('多源行段落流式中段：已换行源行冻结后帧间零重写，未换行尾行仅在尾窗预览', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const doc = new StreamingMarkdown();
+    // 12 行已换行源行（超出 7 行滚动区容量 → 触发冻结升格）+ 1 行未换行尾
+    const lines = Array.from({ length: 12 }, (_, i) => `para_line_${String(i).padStart(2, '0')}`);
+    const frame1 = lines.join('\n') + '\ntail_preview_a';
+    doc.update(frame1);
+    io.bytes = '';
+    screen.present([docSlot(frame1, doc)]);
+    expect(stripAnsi(io.bytes)).toContain('para_line_00'); // 已换行早期行冻结入滚动区
+    expect(stripAnsi(io.bytes)).toContain('tail_preview_a'); // 未换行尾行在尾窗预览
+
+    // 帧二仅延长未换行尾行：已冻结的 12 行零重写，尾窗仅重写未换行尾行
+    const frame2 = lines.join('\n') + '\ntail_preview_ab';
+    doc.update(frame2);
+    io.bytes = '';
+    screen.present([docSlot(frame2, doc)]);
+    const f2Plain = stripAnsi(io.bytes);
+    expect(f2Plain).not.toContain('para_line_00');
+    expect(f2Plain).not.toContain('para_line_11');
+    expect(f2Plain).toContain('tail_preview_ab');
+  });
+});
+
+/* ---------------- Wave 2 冷读闸乙路清偿：writeLine 原位重写 EL_TO_EOL 与 URL 续行预清（阻断 #2） ---------------- */
+
+describe('MainScreen 原位重写 EL_TO_EOL 与 URL 续行预清（阻断 #2——@xterm/headless 仿真）', () => {
+  async function feedChunks(cols: number, rows: number, chunks: readonly string[]): Promise<Terminal> {
+    const term = new Terminal({ cols, rows, allowProposedApi: true });
+    for (const chunk of chunks) {
+      await new Promise<void>((resolve) => term.write(chunk, () => resolve()));
+    }
+    return term;
+  }
+
+  function rowText(term: Terminal, row: number): string {
+    return term.buffer.active.getLine(row)?.translateToString(true) ?? '';
+  }
+
+  it('【阻断 #2 修前红】流式行内链接闭合与加粗闭合收缩后行尾零旧字符残影（含定稿换装）', async () => {
+    const io = new MemoryTerminalIO(40, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    const chunks: string[] = [];
+    const flush = (): void => {
+      chunks.push(io.bytes);
+      io.bytes = '';
+    };
+    screen.start();
+    flush();
+
+    // 1. 半截链接写满第 0 行 → 闭合为 '• docs' → 定稿换装
+    const doc = new StreamingMarkdown();
+    const partialLink = '[docs](https://example.com/very/long/url';
+    doc.update(partialLink);
+    screen.present([slotBlockOf(partialLink, doc)]);
+    flush();
+
+    const closedLink = `${partialLink})`;
+    doc.update(closedLink);
+    screen.present([slotBlockOf(closedLink, doc)]);
+    flush();
+
+    let term = await feedChunks(40, 10, chunks);
+    expect(rowText(term, 0)).toBe('• docs');
+
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(closedLink) }]);
+    flush();
+    term = await feedChunks(40, 10, chunks);
+    expect(rowText(term, 0)).toBe('• docs');
+
+    // 2. '**hello' → '**hello**' 同形验证
+    const io2 = new MemoryTerminalIO(40, 10);
+    const screen2 = new MainScreen(io2, { fixedHeight: 2 });
+    const chunks2: string[] = [];
+    screen2.start();
+    chunks2.push(io2.bytes);
+    io2.bytes = '';
+
+    const doc2 = new StreamingMarkdown();
+    doc2.update('**hello');
+    screen2.present([slotBlockOf('**hello', doc2)]);
+    chunks2.push(io2.bytes);
+    io2.bytes = '';
+
+    doc2.update('**hello**');
+    screen2.present([slotBlockOf('**hello**', doc2)]);
+    chunks2.push(io2.bytes);
+    io2.bytes = '';
+
+    const term2 = await feedChunks(40, 10, chunks2);
+    expect(rowText(term2, 0)).toBe('• hello');
+  });
+
+  it('【阻断 #2 修前红】前有填满旧字符行时超宽不预折 URL 续行零旧字符残留（对标 vt100_unwrapped_url_like_clears_continuation_rows）', async () => {
+    const io = new MemoryTerminalIO(20, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    const chunks: string[] = [];
+    const flush = (): void => {
+      chunks.push(io.bytes);
+      io.bytes = '';
+    };
+    screen.start();
+    flush();
+
+    // 帧 1：槽内 3 行全填满 'X'（占行 0, 1, 2）
+    const fill = `${'X'.repeat(18)}\n${'X'.repeat(18)}\n${'X'.repeat(18)}\n`;
+    const fillDoc = new StreamingMarkdown();
+    fillDoc.update(fill);
+    screen.present([slotBlockOf(fill, fillDoc)]);
+    flush();
+
+    // 帧 2：槽原位改写为 2 物理行不预折 URL（宽 28 @20 列 → 行 0 写 20 列 + 行 1 写 8 列）
+    // 若 writeLine 缺续行预清，行 1 后 12 列残留 'X'
+    const url = 'https://ex.test/api/v1/ok';
+    const urlDoc = new StreamingMarkdown();
+    urlDoc.update(`${url}\n`);
+    screen.present([slotBlockOf(`${url}\n`, urlDoc)]);
+    flush();
+
+    const term = await feedChunks(20, 10, chunks);
+    expect(rowText(term, 0)).toBe('• https://ex.test/ap');
+    expect(rowText(term, 1)).toBe('i/v1/ok');
+    expect(rowText(term, 1)).not.toContain('X');
+    expect(rowText(term, 2)).toBe('');
+
+    // 帧 3：多物理行 URL 收缩为单物理行后，下方续行零残影
+    const shortDoc = new StreamingMarkdown();
+    shortDoc.update('ok\n');
+    screen.present([slotBlockOf('ok\n', shortDoc)]);
+    flush();
+    const term3 = await feedChunks(20, 10, chunks);
+    expect(rowText(term3, 0)).toBe('• ok');
+    expect(rowText(term3, 1)).toBe('');
+  });
+
+  it('带 fillBg 背景带行（user 块）不重复发素 EL_TO_EOL，BCE 背景带保持完整', () => {
+    const io = new MemoryTerminalIO(40, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    screen.start();
+    io.bytes = '';
+    const bgTheme = { ...DEFAULT_THEME, userMessageBg: colorRgb('#223344') };
+    screen.present([{ kind: 'user', text: 'hello', theme: bgTheme }]);
+    // styledLineToAnsi 已发 `...EL_TO_EOL + SGR_RESET`，writeLine 不得在其后再追素 EL_TO_EOL
+    expect(io.bytes).not.toContain('\x1b[K\x1b[0m\x1b[K');
+  });
+});
+
+/* ---------------- Wave 2 第二轮冷读 N2：CJK 宽字 URL 列缘早折的物理行账（终端折行模拟） ---------------- */
+
+describe('MainScreen 宽字 URL 列缘早折物理行账（N2——@xterm/headless 仿真）', () => {
+  async function feedChunks(cols: number, rows: number, chunks: readonly string[]): Promise<Terminal> {
+    const term = new Terminal({ cols, rows, allowProposedApi: true });
+    for (const chunk of chunks) {
+      await new Promise<void>((resolve) => term.write(chunk, () => resolve()));
+    }
+    return term;
+  }
+
+  function rowText(term: Terminal, row: number): string {
+    return term.buffer.active.getLine(row)?.translateToString(true) ?? '';
+  }
+
+  /** 前帧 3 行 X 填充 + URL 槽帧 + 定稿与增量 END/AFTER 帧（续行残影 + cursorRow 漂移双观测） */
+  async function runWideUrlCase(
+    cols: number,
+    fillLen: number,
+    url: string,
+  ): Promise<{ afterUrl: Terminal; afterFollowup: Terminal }> {
+    const io = new MemoryTerminalIO(cols, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    const chunks: string[] = [];
+    const flush = (): void => {
+      chunks.push(io.bytes);
+      io.bytes = '';
+    };
+    screen.start();
+    flush();
+    // 帧 1：槽内 3 行全填满 'X'（占行 0, 1, 2——续行残留源）
+    const fill = `${'X'.repeat(fillLen)}\n`.repeat(3);
+    const fillDoc = new StreamingMarkdown();
+    fillDoc.update(fill);
+    screen.present([slotBlockOf(fill, fillDoc)]);
+    flush();
+    // 帧 2：URL-only 行不预折交终端软折（`• ` + URL）
+    const urlDoc = new StreamingMarkdown();
+    urlDoc.update(url);
+    screen.present([slotBlockOf(url, urlDoc)]);
+    flush();
+    const afterUrl = await feedChunks(cols, 10, chunks);
+    // 帧 3：URL 块定稿 → durableEndRow 须按真实物理行（3）推进；
+    // 帧 4：再增量追加 END 块——若 durableEndRow 少计 1 行（漂移为 2），帧 4 的 CUU 会回到行 2 覆写 URL 末物理行
+    const urlBlock: TranscriptBlock = { kind: 'markdown', doc: MarkdownDoc.of(url) };
+    screen.present([urlBlock]);
+    flush();
+    screen.present([urlBlock, { kind: 'markdown', doc: MarkdownDoc.of('END') }]);
+    flush();
+    const afterFollowup = await feedChunks(cols, 10, chunks);
+    return { afterUrl, afterFollowup };
+  }
+
+  it('【N2 修前红】80 列：行末剩 1 列遇双宽字整字下移——账 3 物理行，第 3 行零幻影残留、后块不漂行覆写', async () => {
+    // `• ` + URL 显示宽恰 160 = 2×80：ceil 口径误判「恰满列」账 2 行且不发 EL；终端实占 3 行
+    //（第 1 物理行末剩 1 列、2 列宽「中」整字下移——第二列不悬挂），第 3 行残留 `a XXXX…`
+    const url = 'https://zh.wikipedia.org/wiki/a' + '中'.repeat(63) + 'a';
+    const { afterUrl, afterFollowup } = await runWideUrlCase(80, 78, url);
+    expect(rowText(afterUrl, 2)).toBe('a'); // 第 3 物理行：仅 URL 尾字 'a'——行尾 EL 已发、零 X 残影
+    // 增量追加 END 块：行 2 保持 'a' 不被覆写、行 3 为块间空行、行 4 为 '• END'
+    expect(rowText(afterFollowup, 2)).toBe('a');
+    expect(rowText(afterFollowup, 3)).toBe('');
+    expect(rowText(afterFollowup, 4)).toBe('• END');
+  });
+
+  it('【N2 修前红】19 列同形：宽 38 = 2×19 却占 3 物理行——第 3 行零幻影残留、END 不漂行覆写（URL 槽与瞬时行两形）', async () => {
+    // 形一：URL-only 槽/定稿路（`• ` + 'https://a.co/a' + '中'×11 = 2+14+22 = 38 = 2×19）
+    // 行 0 占 18 列剩 1 列 → 「中」下移；行 1 占 18 列剩 1 列 → 末「中」下移至行 2；修前行 2 残留 "中XXXXXXXXXXXXXXXXX"
+    const url19 = 'https://a.co/a' + '中'.repeat(11);
+    const { afterUrl, afterFollowup } = await runWideUrlCase(19, 17, url19);
+    expect(rowText(afterUrl, 2)).toBe('中');
+    expect(rowText(afterFollowup, 2)).toBe('中');
+    expect(rowText(afterFollowup, 3)).toBe('');
+    expect(rowText(afterFollowup, 4)).toBe('• END');
+
+    // 形二：瞬时直写路（'aa' + '中'×18，显示宽 2+36 = 38 = 2×19——前有 3 行 X 占位，紧接 END 行不覆写行 2）
+    const io = new MemoryTerminalIO(19, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    const chunks: string[] = [];
+    const flush = (): void => {
+      chunks.push(io.bytes);
+      io.bytes = '';
+    };
+    screen.start();
+    flush();
+    // 用空态引导填满 0..2 三行 X（不推进 durableEndRow——下次 appendTransient 从行 0 原位覆写）
+    screen.setEmptyGuide(['X'.repeat(19), 'X'.repeat(19), 'X'.repeat(19)]);
+    screen.present([]);
+    flush();
+    screen.setEmptyGuide(null);
+    screen.appendTransient(['aa' + '中'.repeat(18)]);
+    flush();
+    screen.appendTransient(['END']);
+    flush();
+    const term = await feedChunks(19, 10, chunks);
+    expect(rowText(term, 2)).toBe('中'); // 修前 row2 = "中XXXXXXXXXXXXXXXXX" 或被 END 覆写
+    expect(rowText(term, 3)).toBe('END'); // 修前 END 漂移落行 2 覆写末「中」
+  });
+
+  it('【N2 槽收缩清理】宽字 URL 槽行（实占 3 物理行）收缩为单行后，第 3 物理行被 D 段余行清除干净', async () => {
+    // 锁 transcript.ts physicalRowsOf 与 writeLine 同用终端折行模拟：若 slotLineCount 按 ceil
+    // 少记为 2，收缩为 'ok' 时 D 段只清行 1、行 2 永久残留 'a'
+    const url = 'https://zh.wikipedia.org/wiki/a' + '中'.repeat(63) + 'a';
+    const io = new MemoryTerminalIO(80, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    const chunks: string[] = [];
+    const flush = (): void => {
+      chunks.push(io.bytes);
+      io.bytes = '';
+    };
+    screen.start();
+    flush();
+    const wideDoc = new StreamingMarkdown();
+    wideDoc.update(url);
+    screen.present([slotBlockOf(url, wideDoc)]);
+    flush();
+    const shortDoc = new StreamingMarkdown();
+    shortDoc.update('ok');
+    screen.present([slotBlockOf('ok', shortDoc)]);
+    flush();
+    const term = await feedChunks(80, 10, chunks);
+    expect(rowText(term, 0)).toBe('• ok');
+    expect(rowText(term, 1)).toBe('');
+    expect(rowText(term, 2)).toBe('');
   });
 });

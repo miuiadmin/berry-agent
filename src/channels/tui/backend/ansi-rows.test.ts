@@ -9,6 +9,7 @@ import {
   capAnsiLine,
   capStyledLine,
   clampRuns,
+  measureTerminalWrap,
   OSC8_CLOSE,
   osc8Open,
   parseAnsiRuns,
@@ -268,9 +269,23 @@ describe('OSC-8 超链发射（挖掘 36 轮〔5〕——styledLineToAnsi 链态
     expect(clampRuns([{ start: 0, end: 50, style: { dim: true }, href: url }], 5)).toEqual([
       { start: 0, end: 5, style: { dim: true }, href: url },
     ]);
-    const capped = capStyledLine({ plain: url, runs: [{ start: 0, end: url.length, style: {}, href: url }] }, 10);
-    expect(capped.plain).toBe('https://a' + '…'); // 帽 10：截 9 + 省略号
-    expect(capped.runs[0]!.href).toBe(url); // 截断链段保 href（开部分 URL）
+    // 混合行（URL 与普通词同列）仍受帽：截断链段保 href（开部分 URL）
+    const mixed = capStyledLine(
+      { plain: `see ${url}`, runs: [{ start: 4, end: 4 + url.length, style: {}, href: url }] },
+      10,
+    );
+    expect(mixed.plain).toBe('see https' + '…'); // 帽 10：截 9 + 省略号
+    expect(mixed.runs[0]!.href).toBe(url);
+    // R32 射界注（07 §4.1 L206 / 须修 #3）：缺省严格截断（截断链段保 href）；
+    // 仅显式传 preserveUrlOnly: true（散文块出口）才豁免不尾截、链段完整
+    const strictOnly = capStyledLine({ plain: url, runs: [{ start: 0, end: url.length, style: {}, href: url }] }, 10);
+    expect(strictOnly.plain).toBe('https://a…');
+    expect(strictOnly.runs[0]!.href).toBe(url);
+    const only = capStyledLine({ plain: url, runs: [{ start: 0, end: url.length, style: {}, href: url }] }, 10, {
+      preserveUrlOnly: true,
+    });
+    expect(only.plain).toBe(url);
+    expect(only.runs[0]).toEqual({ start: 0, end: url.length, style: {}, href: url });
   });
 });
 
@@ -375,5 +390,65 @@ describe('parseAnsiRuns SGR 游程解析（挖掘 49 轮件 B——工具输出�
     const merged = parseAnsiRuns('\x1b[31mA\x1b[0m\x1b[31mB\x1b[0m');
     expect(merged.plain).toBe('AB');
     expect(merged.runs).toEqual([{ start: 0, end: 2, style: { fg: ansiColor(1) } }]);
+  });
+});
+
+describe('Wave 2 冷读乙路清偿：capStyledLine URL 豁免 opt-in（须修 #3）+ capAnsiLine 补 OSC8_CLOSE（须修 #8）', () => {
+  it('【须修 #3 修前红】capStyledLine 缺省对超宽 URL-only 行严格截断到 columns，仅 preserveUrlOnly: true 显式豁免', () => {
+    const url = 'https://example.com/' + 'a'.repeat(50);
+    const line = { plain: `  └ ${url}`, runs: [] };
+    // 缺省严格截断到 30 列并带省略号
+    const strict = capStyledLine(line, 30);
+    expect(stringWidth(strict.plain)).toBeLessThanOrEqual(30);
+    expect(strict.plain.endsWith('…')).toBe(true);
+    // 显式 opt-in 才豁免不截断（散文块出口）
+    const preserved = capStyledLine(line, 30, { preserveUrlOnly: true });
+    expect(preserved).toBe(line);
+  });
+
+  it('【须修 #8 修前红】capAnsiLine 截断含 OSC-8 超链接的行时先补 OSC8_CLOSE 再补 SGR_RESET', () => {
+    const line = '\x1b]8;;https://example.com\x1b\\\x1b[4mhello world link\x1b[0m\x1b]8;;\x1b\\';
+    const capped = capAnsiLine(line, 8);
+    expect(capped).toContain(OSC8_CLOSE);
+    expect(capped.indexOf(OSC8_CLOSE)).toBeLessThan(capped.indexOf('\x1b[0m'));
+    // 带 id 参数的 OSC-8 开序列同律；已闭链截断不重复发 OSC8_CLOSE
+    const withParam = '\x1b]8;id=1;https://example.com\x1b\\hello world link\x1b]8;;\x1b\\';
+    expect(capAnsiLine(withParam, 5)).toBe('\x1b]8;id=1;https://example.com\x1b\\hello' + OSC8_CLOSE);
+    const closedBeforeCut = '\x1b]8;;https://example.com\x1b\\hi\x1b]8;;\x1b\\ trailing long text';
+    const cutAfterClose = capAnsiLine(closedBeforeCut, 6);
+    expect(cutAfterClose.split(OSC8_CLOSE).length - 1).toBe(1);
+  });
+});
+
+describe('Wave 2 第二轮冷读 N2：measureTerminalWrap 终端软折物理行模拟（主屏 writeLine 与槽物理高单源）', () => {
+  it('宽字在列缘早折：行末剩 1 列遇双宽字整字下移，物理行数多于 ceil(宽/列) 且末行非恰满列', () => {
+    // 'aa' + '中'×18：显示宽 38 = 2×19——ceil 口径账 2 行且误判「恰满列」；终端实占 3 行
+    expect(measureTerminalWrap('aa' + '中'.repeat(18), 19)).toEqual({ rows: 3, endsAtColumnEdge: false });
+    // 80 列：'• ' + URL 总宽 160 = 2×80 仍占 3 行（行 0 容 79 列剩 1 列、首「中」下移）
+    expect(measureTerminalWrap('• https://zh.wikipedia.org/wiki/a' + '中'.repeat(63) + 'a', 80)).toEqual({
+      rows: 3,
+      endsAtColumnEdge: false,
+    });
+  });
+
+  it('纯 ASCII 恰满列与越宽行：线性除法与模拟一致，ESC 序列零宽透传', () => {
+    expect(measureTerminalWrap('abc', 80)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('', 80)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('a'.repeat(80), 80)).toEqual({ rows: 1, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('a'.repeat(81), 80)).toEqual({ rows: 2, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('a'.repeat(160), 80)).toEqual({ rows: 2, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('\x1b]8;;https://x\x1b\\' + 'a'.repeat(80) + '\x1b]8;;\x1b\\', 80)).toEqual({
+      rows: 1,
+      endsAtColumnEdge: true,
+    });
+    expect(measureTerminalWrap('中'.repeat(9), 19)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('中'.repeat(10), 20)).toEqual({ rows: 1, endsAtColumnEdge: true });
+  });
+
+  it('零宽字素不进位；行首单字素超列宽钳满列不空推', () => {
+    expect(measureTerminalWrap('a​b', 1)).toEqual({ rows: 2, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('中', 1)).toEqual({ rows: 1, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('中中', 1)).toEqual({ rows: 2, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('ab', 0)).toEqual({ rows: 2, endsAtColumnEdge: true });
   });
 });

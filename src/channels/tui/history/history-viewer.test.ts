@@ -737,8 +737,12 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
     return -1;
   }
 
-  /** 回溯装配：rig 同形 + onForkEdit 捕获（fire-and-forget 锚账） */
-  function forkRig(messages: readonly AgentMessage[], keybindings?: Readonly<Record<string, string>>) {
+  /** 回溯装配：rig 同形 + onForkEdit 捕获（fire-and-forget 锚账）；extra = 其余可选项覆写（R10 initialForkSelect） */
+  function forkRig(
+    messages: readonly AgentMessage[],
+    keybindings?: Readonly<Record<string, string>>,
+    extra: { initialForkSelect?: boolean } = {},
+  ) {
     const log: string[] = [];
     const copies: string[] = [];
     const forks: Array<{ seq: number; text: string }> = [];
@@ -752,6 +756,7 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
       onCopy: (text) => copies.push(text),
       onForkEdit: (anchor) => forks.push({ seq: anchor.seq, text: anchor.text }),
       ...(keybindings !== undefined ? { keymap: new Keymap(keybindings) } : {}),
+      ...extra,
     });
     const render = (): CellGrid => {
       const grid = new CellGrid(COLS, ROWS);
@@ -763,6 +768,25 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
 
   // 3 user 块 = 12 body 行（块 4 行/块）；视口 8——初始贴尾 offset 4（m0 屏外）
   const THREE = [seqUser('m0', 3), seqUser('m1', 7), seqUser('m2', 11)];
+
+  it('R10 esc esc 回溯入口：initialForkSelect 开屏即进选择态、高亮最近用户消息（尾锚）+ ←/→ 步进别名 + 提示行换装（codex app_backtrack.rs:10-15）（修前红：无开屏选择态位）', () => {
+    const { viewer, render, forks } = forkRig(THREE, undefined, { initialForkSelect: true });
+    const g0 = render(); // 贴尾——最近用户消息 m2 在屏
+    expect(g0.getCell(rowOf(g0, '› m2'), 0)?.style.inverse).toBe(true); // 开屏即高亮尾锚（最近提问）
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('enter 确认回溯'); // 选择态提示换装（无需按 e）
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('←→'); // ←/→ 别名入提示
+    // ← = 向旧一步（↑ 同义）：m2 → m1
+    viewer.handleEvent(key('left'));
+    const g1 = render();
+    expect(g1.getCell(rowOf(g1, '› m1'), 0)?.style.inverse).toBe(true);
+    // → = 向新一步：回 m2
+    viewer.handleEvent(key('right'));
+    const g2 = render();
+    expect(g2.getCell(rowOf(g2, '› m2'), 0)?.style.inverse).toBe(true);
+    // Enter 确认 = 尾锚投递（最近提问前回溯——还原其稿）
+    viewer.handleEvent(key('enter'));
+    expect(forks).toEqual([{ seq: 11, text: 'm2' }]);
+  });
 
   it('进入/步进/整块反位：e 进入滚至首锚 + ↑↓ 步进反色迁移 + 端点 clamp + 滚动共存（修前红）', () => {
     const { viewer, render } = forkRig(THREE);
