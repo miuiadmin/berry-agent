@@ -45,11 +45,13 @@ npm run format:check    # 门禁四：prettier 检查
 
 ```bash
 npm run format          # prettier 写入（写后如再手编须重读文件）
-npm run build           # 构建链：恒清 dist（前置全清——旧布局孤儿不滞留）→ webui（vite）→ tsc 直出 dist/ → API 声明快照 → 溯源戳（build-meta）
+npm run build           # 构建链：恒清 dist（前置全清——旧布局孤儿不滞留）→ webui（vite）→ tsc 直出 dist/ → API 声明快照 → 溯源戳（build-meta）→ bin 可执行位
 npm run build:sdk       # SDK 包独立构建（packages/berry-agent-sdk）
 ```
 
 注意构建链序制：**禁止单独倒跑 `build:webui`**（vite `emptyOutDir` 会抹掉 tsc 产物——必须整链 `npm run build`）。
+
+链尾的 bin 可执行位一步：构建链恒清 `dist/`，入口脚本每次都是新建，`tsc` 以缺省建文件模式落盘（umask 022 即 0644，与源文件模式无关——不带可执行位）。npm 装机形态由安装期在建 bin 链接时补一次位；`npm link` 形态下重建 `dist/` 后不再有人补——所以构建链自己钉上（`tools/mark-bin-executable.mjs`：bin 目标不在 `dist/` 内、缺席或不是普通文件即构建红）。经 `npm link` 使用时，重建后命令直接可用。
 
 **门禁命中台账（可选道——不是第五门禁）**：`npm run gates:ledger` 包装四门禁、只记 error 级红跑至 `.gates-hits.jsonl`（gitignored——绿跑零落账零建文件）；`npm run gates:ledger:report` 复算分布表（窗口 `--since`）。旁路观测道：不动任何既有 script、门禁判定不因它改变。
 
