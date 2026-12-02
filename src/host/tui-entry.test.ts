@@ -28,7 +28,7 @@ import { createHostRuntime, HOST_MIGRATION_TAIL } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
 import { readRawCustomProviders } from './settings-store.js';
 import { sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
-import { exitCommandItems, commandArgumentItems } from './static-completions.js';
+import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
 import { runTuiEntry, readSingleKeyFromIo, readLogTailLines } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
@@ -216,10 +216,23 @@ async function rigEntry(dataDir: string, cwd: string, overrides: Partial<Paramet
 
 describe('exitCommandItems 退出词补全源（07 §4.1 /exit 批；2026-12-02 R06 批注②——/quit 恢复为隐藏别名，补全源仍不列）', () => {
   it('空 query 单词（/quit 隐藏别名——补全面不供给）；前缀过滤；replacement/detail 形齐', () => {
-    expect(exitCommandItems('')).toEqual([expect.objectContaining({ label: '/exit', replacement: '/exit' })]);
+    expect(exitCommandItems('')).toEqual([expect.objectContaining({ label: '/exit', replacement: '/exit ' })]); // 命令条目尾空格（R25 ①——Wave 1a 冷读闸清偿同律）
     expect(exitCommandItems('ex').map((item) => item.label)).toEqual(['/exit']);
     expect(exitCommandItems('qu')).toEqual([]); // /quit 隐藏别名——补全源与 /help 不列、键入即生效（R06 批注②）
     expect(exitCommandItems('zz')).toEqual([]); // 无关前缀零条目
+  });
+});
+
+describe('commandItems 命令名补全源尾空格（R25 ①「斜杠弹层补 `/name `」——Wave 1a 冷读闸清偿：规范批注与 codex slash_input.rs:543-552 同形；修前红：replacement `/name` 无尾空格、应用后光标停在词尾不进续打位）', () => {
+  it('通道命令条目 replacement 尾补一个空格（与参数源「尾空格直进续打位」同律）；label 不带尾空格、detail 透传', () => {
+    const specs = [{ name: 'status', description: '状态页' }, { name: 'sessions' }];
+    const all = commandItems(specs, '');
+    expect(all.map((item) => [item.label, item.replacement])).toEqual([
+      ['/status', '/status '],
+      ['/sessions', '/sessions '],
+    ]);
+    expect(all[0]?.detail).toBe('状态页'); // 说明位透传不变
+    expect(commandItems(specs, 'se').map((item) => item.replacement)).toEqual(['/sessions ']); // 前缀过滤后同形
   });
 });
 

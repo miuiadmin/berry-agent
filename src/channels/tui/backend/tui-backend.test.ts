@@ -737,6 +737,14 @@ function makeInteractive(options: Partial<TuiBackendOptions> = {}, rows: number 
 /** lone-ESC 判定窗推进（缺省 30ms 窗——advance 顺带泵掉窗内到期帧） */
 const escapePump = (clock: ManualClock): void => clock.advance(31);
 
+/**
+ * 编辑器草稿文本读取（断言面——TuiBackend.editor 私有，结构化穿透同
+ * overlayLayout / altHost 两位 `as unknown as` 先例）：清稿 / 撤销复原 / 草稿
+ * 保留等稿面状态锁直接读稿，不再借 io.bytes 陈帧字节间接断言。
+ */
+const draftTextOf = (backend: TuiBackend): string =>
+  (backend as unknown as { editor: { getText(): string } }).editor.getText();
+
 describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
   it('字符键入 → 编辑器收字 + 光标声明落位；enter → onSubmit(sessionId, text)', () => {
     const { io, calls, pump } = makeInteractive();
@@ -4266,6 +4274,116 @@ describe('TuiBackend 提交前门——R27 任务门（07 §4.1 命令面归属�
     emit(backend, { type: 'agent_end', status: 'completed' }, false);
   });
 
+  it('重试退避窗内任务门仍合（Wave 1a 冷读闸清偿——修前红：agent_end failed 后在飞净计数归零、门敞开，退避窗内 /vim 直接放行；规范 R27「任务进行中」= run 未终态，退避窗 run 仍在跑）：/vim 拒且留稿、同窗 Tab 候跑提交（与入队判据同源）', () => {
+    const { io, backend, runs, focusBusy, pump } = gateRig();
+    focusBusy();
+    // failed → 退避窗开：在飞净计数归零、任务行转 retrying（isBusy 真）等退避后续跑
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '网络' } }, true);
+    backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: 1_000_000 } },
+      true,
+    );
+    io.emitInput('/vim\r');
+    pump();
+    expect(runs).toEqual([]); // 修前红锚：门读在飞净计数（已归零）→ /vim 直接执行
+    expect(io.bytes).toContain("'/vim' 在任务进行中不可用");
+    expect(draftTextOf(backend)).toBe('/vim'); // 草稿保留不清稿
+    // 同窗 Tab——候跑提交（taskLine.isBusy 入队判据）：门与入队两判据同源的对照
+    const submitted: Array<[string, string, { queueFollowUp?: boolean } | undefined]> = [];
+    const tab = makeInteractive({
+      localCommands: [{ name: 'vim', description: '受控探针', availableDuringTask: false, run: () => undefined }],
+      onSubmit: (sessionId, text, opts) => submitted.push([sessionId, text, opts]),
+    });
+    tab.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    tab.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '网络' } },
+      true,
+    );
+    tab.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: 1_000_000 } },
+      true,
+    );
+    tab.io.emitInput('候跑文');
+    tab.pump();
+    tab.io.emitInput('\t');
+    tab.pump();
+    expect(submitted).toEqual([['s1', '候跑文', { queueFollowUp: true }]]); // 同窗 Tab 走候跑——两判据同源
+  });
+
+  it('退避窗内切焦往返：任务行复原态③（转轮不停）且任务门仍合（修前红：onRepaint 只读在飞净计数重建任务行——退避窗内切走再切回即重建成闲态，退避窗随切焦丢失、任务门同根敞开）', () => {
+    const { io, backend, runs, focusBusy, pump } = gateRig();
+    focusBusy();
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '网络' } }, true);
+    backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'retry_wait_start', attempt: 2, maxAttempts: 3, nextAt: Date.now() + 3_000 } },
+      true,
+    );
+    // 切焦往返：切到他会话再切回（onRepaint = 焦点切换的权威信号——任务行随之重建）
+    backend.onRepaint('s2', [], null);
+    io.bytes = '';
+    backend.onRepaint('s1', [], null);
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('重试中 第 2/3 次'); // 态③ 复原（退避窗内 run 未终态）
+    io.emitInput('/vim\r');
+    pump();
+    expect(runs).toEqual([]); // 修前红锚：任务行重建为闲态 → 门敞 → /vim 直接执行
+    expect(io.bytes).toContain("'/vim' 在任务进行中不可用");
+    expect(draftTextOf(backend)).toBe('/vim'); // 草稿保留不清稿
+    // 对照：退避窗收场（他会话聚焦期间到达的终态揭示）后切回 = 闲态、门开
+    backend.onRepaint('s2', [], null);
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'retry_wait_end', outcome: 'exhausted' } }, false);
+    backend.onRepaint('s1', [], null);
+    io.emitInput('\x15');
+    io.emitInput('/vim\r');
+    pump();
+    expect(runs).toEqual(['vim']); // 退避窗记录已清——不再拦
+  });
+
+  it('退避窗内终端级忙态维持（件 7 判据与 R27「任务进行中」同律——修前红：agent_end failed 即按在飞净计数归零翻闲 → 进度清零序列写出、续入再翻忙；他会话退避窗同计）', () => {
+    const { io, backend } = makeBackend();
+    emit(backend, { type: 'agent_start' });
+    io.bytes = '';
+    // failed → 退避窗开 → 续入 → 新代理轮：全程 run 未终态——进度序列不翻闲
+    emit(backend, { type: 'agent_end', status: 'failed', errorMessage: '网络' });
+    emit(backend, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: Date.now() + 5_000 });
+    emit(backend, { type: 'retry_wait_end', outcome: 'resumed' });
+    emit(backend, { type: 'agent_start' });
+    expect(io.bytes).not.toContain(PROGRESS_CLEAR);
+    // 终态揭示（燃尽）才翻闲
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'failed', errorMessage: '网络' });
+    emit(backend, { type: 'retry_wait_start', attempt: 2, maxAttempts: 3, nextAt: Date.now() + 5_000 });
+    expect(io.bytes).not.toContain(PROGRESS_CLEAR); // 修前红锚：failed 即写清零序列
+    io.bytes = '';
+    emit(backend, { type: 'retry_wait_end', outcome: 'exhausted' });
+    expect(io.bytes).toContain(PROGRESS_CLEAR);
+    // 他会话退避窗在账亦忙（任一会话 run 未终态即忙——终端标签页注意力模型）
+    io.bytes = '';
+    emit(backend, { type: 'agent_start' }, false);
+    emit(backend, { type: 'agent_end', status: 'failed' }, false);
+    emit(backend, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: Date.now() + 5_000 }, false);
+    expect(io.bytes).toContain(PROGRESS_ACTIVE);
+    expect(io.bytes).not.toContain(PROGRESS_CLEAR);
+    io.bytes = '';
+    emit(backend, { type: 'retry_wait_end', outcome: 'aborted' }, false);
+    expect(io.bytes).toContain(PROGRESS_CLEAR); // 退避中被取消——终态揭示才翻闲
+  });
+
+  it('退避窗收场（retry_wait_end exhausted → error 终态）任务门开：run 已终态，受控命令放行', () => {
+    const { io, backend, runs, focusBusy, pump } = gateRig();
+    focusBusy();
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '网络' } }, true);
+    backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'retry_wait_start', attempt: 3, maxAttempts: 3, nextAt: 1_000_000 } },
+      true,
+    );
+    backend.onEnvelope({ sessionId: 's1', event: { type: 'retry_wait_end', outcome: 'exhausted' } }, true);
+    io.emitInput('/vim\r'); // 终态揭示后（任务行 error 态、非忙态）——门开
+    pump();
+    expect(runs).toEqual(['vim']); // run 已终态——门开
+    expect(io.bytes).not.toContain('在任务进行中不可用');
+  });
+
   it('未知判定先于任务门（未注册词在忙态仍报未识别——注册面判定在前）；/exit 不受门辖（Exit 在 Codex true 组）', () => {
     const { io, focusBusy, calls, pump } = gateRig();
     focusBusy();
@@ -7361,7 +7479,7 @@ describe('TuiBackend 重试续入整 run 口径（界面美化役批 4——B：
 });
 
 describe('TuiBackend ESC 让路三分支（界面美化役批 2——escape 扩入中断键集）', () => {
-  it('忙态 escape → 打断（含退避窗内）；闲态 escape → 丢弃；ctrl+c 恒打断（浮层在场亦然）', () => {
+  it('忙态 escape → 打断（含退避窗内）；闲态 escape → 丢弃；ctrl+c 浮层在场 = 模态先消费（R26 ③：confirm 面板保守值收场 + 发中断——非「恒打断不收浮层」）', async () => {
     const busy = makeInteractive();
     emit(busy.backend, { type: 'agent_start' });
     busy.io.emitInput('\x1b');
@@ -7384,10 +7502,9 @@ describe('TuiBackend ESC 让路三分支（界面美化役批 2——escape 扩�
     const overlay = makeInteractive();
     const settle = overlay.backend.confirm('做吗？');
     overlay.pump();
-    overlay.io.emitInput('\x03'); // ctrl+c 恒打断——浮层在场不让路（escape 才让路）
-    expect(overlay.calls.interrupted).toEqual(['s1']);
-    overlay.backend.stop();
-    void settle.catch(() => undefined); // 挂起 promise 不悬（中断不收浮层——用户收屏续办）
+    overlay.io.emitInput('\x03'); // ctrl+c——R26 ③ 视图栈顶模态先消费（escape 让路律只辖 escape）
+    expect(overlay.calls.interrupted).toEqual(['s1']); // 问题卡语义：取消后发中断
+    await expect(settle).resolves.toBe(false); // 模态消费即结算在身 ask（保守值收场——04 §9 禁区不破；非「中断不收浮层」）
   });
 
   it('浮层在场 escape → 归浮层收屏（让路非打断）', async () => {
@@ -9174,6 +9291,79 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions[1]).toEqual({ text: '[图片]', images: [] });
   });
 
+  it('清稿 → undo → 提交 = 原稿提交同义（Wave 1a 冷读闸清偿——R26 ⑤「清稿是可撤销的编辑事务」× 暂存图账：修前红——清稿清账后 undo 只复原文本，提交出的文本含 `[图片]` 字面而 images 空、图静默丢失）', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('看这张'); // 文本先行
+    pump();
+    io.emitInput('\x16'); // ctrl+v 贴图（光标后劈行独占）
+    await flushMicrotasks();
+    pump();
+    const before = draftTextOf(backend);
+    expect(before).toContain('[图片]');
+    io.emitInput('\x03'); // ctrl+c 清稿（入史 + 可撤销）
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bz'); // alt+z 撤销（R25 ⑤ undo 缺省键）
+    pump();
+    expect(draftTextOf(backend)).toBe(before); // 文本复原（既有律）
+    io.emitInput('\r');
+    pump();
+    // 与原稿直接提交同义：占位剥除、图随行
+    expect(submissions).toEqual([{ text: '看这张', images: [refBlock(1)] }]);
+  });
+
+  it('清稿后手敲 `[图片]` 字面不触发暂存图回填（撤销帧判据 = canRedo——手敲是新编辑步、redo 域已弃）：提交原文直通零附图', async () => {
+    const submissions: PasteSubmission[] = [];
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(1)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16');
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x03'); // 清稿
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('[图片]'); // 手敲占位字面（非 undo——首字符入稿即新编辑步）
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '[图片]', images: [] }]); // 字面直通、零附图（既有锁「清稿后手敲不被剥」不动）
+  });
+
+  it('清稿 → undo 复原 → redo 回空：暂存图随稿回槽不滞留（再贴新图提交只挂新图——陈账不劫后续提交）', async () => {
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const { io, backend, pump } = makeInteractive({
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock((seq += 1))],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    io.emitInput('\x16'); // 图 1
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\x03'); // 清稿
+    pump();
+    io.emitInput('\x1bz'); // undo → 文本 + 图 1 回账
+    pump();
+    expect(draftTextOf(backend)).toBe('[图片]');
+    io.emitInput('\x1b[122;4u'); // alt+shift+z（kitty 形：alt=2+shift=1 → 修饰段 4）redo → 回空
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x16'); // 再贴图 2——新账应唯一（图 1 已随 redo 回槽，不得滞留账面）
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '', images: [refBlock(2)] }]);
+  });
+
   it('占位行删除身份对账（57 轮件③修B——修前红：FIFO 取首错挂）：删首个占位行 → 幸存占位挂幸存图', async () => {
     const submissions: PasteSubmission[] = [];
     let seq = 0; // 逐贴产异图（占位行 0 ↔ 图 1、占位行 1 ↔ 图 2——删谁可分辨）
@@ -9795,9 +9985,10 @@ describe('TuiBackend ctrl+c 六步分诊序（R26——对标 codex bottom_pane/
     expect(rig.calls.quit).toBe(0); // 修前红锚：闲态非空稿 ctrl+c 恒 onInterrupt
     expect(rig.calls.interrupted).toEqual([]);
     expect(rig.io.bytes).not.toContain('已清空'); // 无可见回执（规范「清稿不另发可见回执」）
-    rig.io.emitInput('\x1b'); // 上箭头——召回史
+    rig.io.bytes = ''; // 收窗——↑ 召回帧起（陈帧字节不计入召回断言）
+    rig.io.emitInput('\x1b[A'); // 上箭头——召回史（Wave 1a 冷读闸清偿：原锁发裸 ESC 非上箭头，toContain('ab') 命中的是打字帧陈字节）
     rig.pump();
-    expect(rig.io.bytes).toContain('ab'); // 清稿已入史——↑ 可召回
+    expect(draftTextOf(rig.backend)).toBe('ab'); // 清稿已入史——↑ 召回回灌编辑器
   });
 
   it('⑤ 清稿是可撤销的编辑事务：ctrl+c 后 alt+z 复原草稿', () => {
@@ -10014,6 +10205,18 @@ describe('TuiBackend Tab 提交键（R25 ① Tab 分职——对标 codex chat_c
     rig.io.emitInput('\r'); // enter 仍直跑（提交键面不变）
     rig.pump();
     expect(commands).toEqual(['ls']);
+  });
+
+  it('闲态且无排队的 ` !x` 前导空格逃逸稿（R18——非 shell 直达稿）→ Tab 普通提交送模型（Wave 1a 冷读闸清偿：Tab 判据与 syncShellMode 同裸 startsWith——修前红：trimStart 判据把逃逸稿误当直达稿、Tab 静默无效）', () => {
+    const commands: string[] = [];
+    const rig = makeInteractive({ runDirectShell: (command) => commands.push(command) });
+    rig.io.emitInput(' !git status');
+    rig.pump();
+    rig.io.emitInput('\t');
+    rig.pump();
+    expect(commands).toEqual([]); // 不直跑
+    expect(rig.calls.submitted).toEqual([['s1', '!git status']]); // 修前红锚：Tab 对该稿静默无效——submitted 为空
+    expect(draftTextOf(rig.backend)).toBe(''); // 稿已随提交清空
   });
 
   it('忙态 `!` 直达稿 Tab → 走既有 `!` 直达路即时直跑（候跑旗忽略——驱动队列无 `!` 消费位，见返回报告）', () => {

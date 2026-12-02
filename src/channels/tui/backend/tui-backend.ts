@@ -1417,6 +1417,28 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * end 被 clamp 吞致忙态永残留，07 件 7 判据勘正）。
    */
   private readonly inFlightBySession = new Map<string, number>();
+  /**
+   * 各会话「run 未终态而代理轮不在飞」的事件账——重试退避窗及其两翼（Wave 1a
+   * 冷读闸清偿；与在飞净计数同族：按信封 sessionId 归账、聚焦位不参账）。在飞
+   * 净计数只覆盖「代理轮在飞」段（agent_end failed 即减一），而 failed 之后 run
+   * 并未终态——驱动侧保证 failed 后必随发收口信号（retry_wait_start 退避窗开
+   * → retry_wait_end 全 outcome 收口，见 conversation/driver 重试腿）。账目形：
+   * - failed 待收口：agent_end failed 置 null（持有至窗开或收口——窗开前一帧不翻闲）；
+   * - 退避窗开：retry_wait_start 置 { attempt, maxAttempts, nextAt }（态③ 复原供数）；
+   * - 续入待起跑：retry_wait_end resumed 置 null（孤儿 resumed——溢出续入无窗——
+   *   同形；保持至下一 agent_start）；
+   * - 清位：retry_wait_end aborted / exhausted（终态揭示）、agent_start、agent_end
+   *   非 failed（防御位）。
+   * 三处消费：① 件 7 进度态判据（trackProgress——退避窗在账的会话亦忙：进度
+   * 序列、footer 教学提示门控、空态引导第四门同律不翻闲）；② 任务门判据
+   * （focusedTaskRunning——R27「任务进行中」= run 未终态，读事件账不读呈现态）；
+   * ③ 切焦往返时任务行态③ 复原（onRepaint 重建任务行——只读在飞计数会把退避窗
+   * 内的会话重建成闲态，退避窗随切焦丢失）。
+   */
+  private readonly retryWaitBySession = new Map<
+    string,
+    { attempt: number; maxAttempts: number; nextAt: number } | null
+  >();
   /** 进度态上次写出（忙闲迁移门——同态静默，周期重发归保活自持） */
   private progressBusy = false;
 
@@ -1629,6 +1651,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 即解除挂附）；每提交清账不跨提交滞留。
    */
   private stagedImages: ImageRefContent[] = [];
+  /**
+   * 清稿暂存图单槽（Wave 1a 冷读闸清偿——R26 ⑤「清稿是可撤销的编辑事务」×
+   * 暂存图账）：稿被**可逆清空**（ctrl+c 清稿 / redo 回空——非提交清）时暂存图
+   * 随稿入槽、账面清零；撤销帧（前帧空 → 新稿非空且 canRedo——见
+   * reconcileClearedDraftImages）把槽回填账面，使「清稿 → undo → 提交」与原稿
+   * 提交同义（图随行、占位被剥）。单槽：只在清空帧与紧随其后的撤销帧之间有
+   * 效——期间任何其他编辑帧即弃（手敲 `[图片]` 字面不回填：新编辑步弃 redo
+   * 域、canRedo 为假）。null = 槽空。
+   */
+  private clearedDraftStagedImages: ImageRefContent[] | null = null;
   /**
    * 占位行对账上一帧全文（57 轮件③修B）：编辑器每变必经 onChange 单源滚帧
    * ——与现帧差分定位「被删除的占位行」位次，从暂存清单弹除对应图（占位行
@@ -3818,7 +3850,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 残留）；新焦在飞（trackProgress 按会话净计数——聚焦位不参账）重建忙态
     // （界面美化役批 4：忙态呈现归任务行——中途附着 elapsed 无起点诚实缺席）
     this.taskLine.goIdle();
-    if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) this.taskLine.enterWorking();
+    if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) {
+      this.taskLine.enterWorking();
+    } else {
+      // run 未终态而代理轮不在飞（retryWaitBySession 在账）：退避窗开着的会话复原
+      // 态③（转轮与倒计时随行——nextAt 绝对时刻律下余时本地钟现算）；failed 待
+      // 收口 / 续入待起跑占位复原态①。Wave 1a 冷读闸清偿：只读在飞计数会把这类
+      // 会话重建成闲态——退避窗随切焦丢失、任务门同根敞开（门另读本账兜底）
+      const retryWait = this.retryWaitBySession.get(sessionId);
+      if (retryWait !== undefined) {
+        if (retryWait === null) this.taskLine.enterWorking();
+        else this.taskLine.enterRetry(retryWait.attempt, retryWait.maxAttempts, retryWait.nextAt);
+      }
+    }
     this.toolPanel.clear(); // 件 5：瞬时面不跨 repaint 保存
     // 切焦低频锚族（注⑪②③）：⎇ 槽 git 重读（cwd 漂移——git IO 三锚之一：
     // 构造期/本位 onRepaint/会话复起 resumeMain）
@@ -4086,6 +4130,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.pauseElapsedClock(); // 应答车开窗——耗时暂停（挖掘 31 轮 [8]：浮层等待期不计）
     this.editor.setText(''); // 应答起始清框（草稿让位——提交路模型自清）
     this.stagedImages = []; // 暂存图同笔让位（56 轮闸 P2）：应答提交走 ask 早退支不经 consumeStagedImages——不清则陈账孤儿化（无占位提交=图静默消失；先再贴新图则 min 帽顶掉旧账反挂错图）。图随稿弃与 ctrl+v/路径变体两贴图路对 inputAsk 的让位姿态对齐（草稿车道一票让位）
+    this.clearedDraftStagedImages = null; // 清稿单槽同笔让位（应答车窗内 undo 不回填陈图——草稿车道一票让位同律）
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的 2s 窗跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
     // 应答车占位文换装（挖掘 29 轮件 4）：enter 是收窗非提交——composer 缺省
     // 「输入消息…」在应答窗误导；opts.placeholder 透传优先、缺席用应答缺省
@@ -4663,8 +4708,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // ⑤ 稿非空 = 清稿入史（不中断——忙态亦同）
     if (!this.editor.model.isEmpty()) {
       this.editor.clearDraftToHistory();
-      // 暂存图同笔让位（57 轮件③修A）：清稿腿是稿 wipe 位——占位对账器不辖
-      // 空稿终态帧（next === '' 早退），本位是显式清账位
+      // 暂存图随稿入清稿单槽（reconcileClearedDraftImages——清稿 setText('') 的
+      // change 帧内已结：可逆清稿帧把暂存图移入槽、账面清零；undo 复原时回填，
+      // 使「清稿 → undo → 提交」与原稿提交同义——Wave 1a 冷读闸清偿）。本位
+      // 显式清账是对账位的镜像防御位（对账不达时账面仍不滞留——57 轮件③修A
+      // 陈图不劫后续提交之律不破）
       this.stagedImages = [];
       this.autocompleteCompleter.cancel(); // 补全弹层锚在草稿前缀——清稿即撤层
       this.popup.applyResult(null);
@@ -4784,7 +4832,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *   onSubmit 携 queueFollowUp——busy 期候 run 终态种子新 run、idle 期退化普通
    *   提交）；否则立即普通提交；
    * - 例外：闲态且无排队的 `!` 直达稿——Tab 无效（消费不动作；codex 外层条件
-   *   `!is_bang_shell_command()` 排除位）；
+   *   `!is_bang_shell_command()` 排除位）；判据 = 原稿**裸 startsWith('!')**
+   *   （R18——与 syncShellMode / maybeHandleBangCommand 的 shell 直达判据同源；
+   *   前导空白后的 `!` 是逃逸稿、非直达稿，Tab 对其是普通提交键——Wave 1a
+   *   冷读闸清偿：原 trimStart 判据把逃逸稿误当直达稿致 Tab 静默无效）；
    * - 忙态 `!` 直达稿：入队判据命中走候跑形，但提交路经 maybeHandleBangCommand
    *   （候跑旗忽略、即时直跑——47 轮件 B 既有律：驱动队列无 `!` 直达消费位，
    *   候跑件出队会直送模型）；
@@ -4794,7 +4845,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private handleQueueKey(): boolean {
     const queued = this.queueFor !== undefined && (this.queueFor(this.sessionId) ?? []).length > 0;
     const shouldQueue = this.taskLine.isBusy || queued;
-    if (!shouldQueue && this.editor.model.getText().trimStart().startsWith('!')) return true; // 无效（稿保留）
+    if (!shouldQueue && this.editor.model.getText().startsWith('!')) return true; // 无效（稿保留）——裸 `!` 起头才是直达稿
     this.presetAwaitingEcho();
     return this.editor.submit(shouldQueue ? { queueFollowUp: true } : undefined);
   }
@@ -5052,6 +5103,38 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 清稿暂存图单槽对账（Wave 1a 冷读闸清偿——R26 ⑤「清稿是可撤销的编辑事务」
+   * 与暂存图账对读；prev = 前帧全文、现帧取编辑器现值）。两帧形：
+   * - **清空帧**（现帧空）：可逆清稿——ctrl+c 清稿走 setText('')（pushUndo，
+   *   canUndo 真）与 undo 复原后的 redo 回空同形；提交清（model.submit 先清
+   *   undo 栈——canUndo 恒假）不在内、应答车两清稿位（inputAsk 在场）不在内。
+   *   暂存图非空即随稿入槽、账面清零（原 ctrl+c 显式清账位与本位同义——单源）；
+   * - **撤销帧**（前帧空 → 现帧非空且 canRedo——undo() 把现态推 redo 栈，只有
+   *   undo 能在空稿后产出该形；手敲 / ↑ 召回 / setText 回填 / ctrl+v 贴图皆
+   *   新编辑步或非 undo 路，redo 域已弃或从未开）：槽回填账面；
+   * - 其余任何帧：槽即弃（单槽只在清空帧与紧随其后的撤销帧之间有效）。
+   * 调用位在 reconcileStagedImageMarkers 之后（占位行差分先结——撤销帧回填时
+   * 前帧为空、差分零动作，回填后下一帧以前帧=复原稿继续差分，账目连续）。
+   */
+  private reconcileClearedDraftImages(prev: string): void {
+    const next = this.editor.model.getText();
+    if (prev === next) return;
+    const model = this.editor.model;
+    if (next === '') {
+      // 可逆清稿帧（应答车两清稿位 inputAsk 在场——草稿车道一票让位，不入槽）
+      if (this.inputAsk === null && this.stagedImages.length > 0 && model.canUndo()) {
+        this.clearedDraftStagedImages = this.stagedImages;
+        this.stagedImages = [];
+      }
+      return;
+    }
+    if (this.clearedDraftStagedImages === null) return;
+    const undoFrame = prev === '' && this.inputAsk === null && model.canRedo();
+    if (undoFrame) this.stagedImages = this.clearedDraftStagedImages; // 槽回填（撤销复原稿 = 原稿，图随行）
+    this.clearedDraftStagedImages = null;
+  }
+
+  /**
    * 等回声预置门的斜杠判据首行（63 轮件 G）：暂存图在场时与提交流同源变换
    * （splitImageMarkerLines 剥占位——historyText 缝 / consumeStagedImages 同族）
    * 取净稿首行，令「图片占位 + 换行 + /命令」混合稿按净稿命令形判、不置
@@ -5147,12 +5230,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 聚焦会话 run 在飞判据（R27 任务门射程）：件 7 各会话在飞净计数
-   * （agent_start +1 / agent_end −1）按聚焦会话读——多会话「切焦不打断——
-   * in-flight run 跨切焦继续」成文语义下门只辖聚焦会话（他会话在飞不拦）。
+   * 聚焦会话任务进行中判据（R27 任务门射程）= 在飞净计数 > 0 **或** 任务行忙态
+   * （working / thinking / generating / retrying——与 Tab 入队判据（taskLine.isBusy）
+   * 同源）**或** 聚焦会话退避窗在账（retryWaitBySession——呈现态读不到的窗：
+   * repaint 只读在飞计数时退避窗内的会话被重建成闲态，事件账兜底门不敞）。
+   * 件 7 各会话在飞净计数（agent_start +1 / agent_end −1）只覆盖「代理轮
+   * 在飞」段；`agent_end{failed}` 即减一、随后 `retry_wait_start` 把任务行置
+   * retrying 等退避后续跑——该退避窗 run 并未终态（终态揭示在 retry_wait_end
+   * {aborted|exhausted}），在飞净计数却已归零。Wave 1a 冷读闸清偿：原单读在飞
+   * 计数致退避窗内 /vim、/reload、/danger、/update 等 false 组命令直接放行（规范
+   * 取 false 是安全面——在飞 run 期重载插件/自更新/越档避开）。多会话「切焦不
+   * 打断——in-flight run 跨切焦继续」成文语义下门只辖聚焦会话（任务行随
+   * applyFocusedEvent 只记聚焦会话态；他会话在飞不拦）。
    */
   private focusedTaskRunning(): boolean {
-    return (this.inFlightBySession.get(this.sessionId) ?? 0) > 0;
+    // 三读并立：在飞净计数（代理轮在飞）/ 任务行忙态（呈现态——与 Tab 入队判据同
+    // 源）/ 退避窗事件账（呈现态读不到的窗——repaint 重建后由本账兜底，见 onRepaint）
+    const inFlight = (this.inFlightBySession.get(this.sessionId) ?? 0) > 0;
+    return inFlight || this.taskLine.isBusy || this.retryWaitBySession.has(this.sessionId);
   }
 
   /**
@@ -5171,9 +5266,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *    未中）→ info 级「未识别命令 + 指路」阻断（带空格实参同处置——不设
    *    「带实参仍进模型」豁免）；通道查册注入缺席时该面按「可能在册」放行
    *    （注入缺席律——旧兜底形零扰动）；
-   * ④ 任务门：聚焦会话 run 在飞且命中条目 availableDuringTask 为 false →
-   *    error 级「在任务进行中不可用」阻断；受控清单 = 装配位按 07 L288 批注
-   *    逐名映射置位（本件只承载执法、不持清单）。
+   * ④ 任务门：聚焦会话任务进行中（在飞或重试退避窗——见 focusedTaskRunning）
+   *    且命中条目 availableDuringTask 为 false → error 级「在任务进行中不可用」
+   *    阻断；受控清单 = 装配位按 07 L288 批注逐名映射置位（本件只承载执法、
+   *    不持清单）。
    */
   private blockUnroutableCommand(draft: string): boolean {
     if (this.inputAsk !== null) return false; // 应答车：应答非命令
@@ -5252,8 +5348,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 编辑器内容变更：补全层重发查询（尾沿防抖——R6 批 10j）+ 固定区脏位 */
   private handleEditorChange(): void {
-    // 占位行对账滚帧（57 轮件③修B）——先于其余对账（纯暂存账面，无呈现序约束）
+    // 占位行对账滚帧（57 轮件③修B）——先于其余对账（纯暂存账面，无呈现序约束）；
+    // 前帧全文先取（滚帧会覆写——清稿暂存图单槽对账要前/现两帧判「清空帧 / 撤销帧」）
+    const prevText = this.imageMarkerFrameText;
     this.reconcileStagedImageMarkers();
+    this.reconcileClearedDraftImages(prevText);
     // 补全门（挖掘 31 轮 [3]）：回搜态的 change 是预览/还原翻转（applySearchPreview
     // 换稿、cancel 还原草稿）非用户编辑——不重发补全（弹层已随开搜撤，锚也失效）
     if (this.inputAsk === null && !this.editor.isSearchingHistory()) this.autocompleteCompleter.request();
@@ -6051,10 +6150,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 件 7 进度态按会话净计数（任一会话在飞即忙——终端标签页注意力模型）：
-   * agent_start +1 / agent_end -1，均按信封 sessionId 归账、clamp ≥ 0（进程
-   * 内事件无错过窗——clamp 只防重复 end 不穿底；归零删条目）。聚焦位不参
+   * 件 7 进度态按会话事件账（任一会话 run 未终态即忙——终端标签页注意力模型）：
+   * 在飞净计数 agent_start +1 / agent_end -1，均按信封 sessionId 归账、clamp ≥ 0
+   * （进程内事件无错过窗——clamp 只防重复 end 不穿底；归零删条目）。聚焦位不参
    * 账（07 件 7 判据勘正——事件时刻聚焦位分两路在切焦场景与主句背离）。
+   * 退避窗族（retry_wait_start / end 与 failed 待收口）同位记入
+   * retryWaitBySession 事件账——在账会话亦忙（Wave 1a 冷读闸清偿：修前 failed
+   * 即按净计数归零翻闲——退避窗内进度清零、教学提示与空态引导闪现、续入再翻忙）。
    * 忙闲迁移才写 progress 序列（同态静默——周期重发归 osc 保活自持）。
    * stop 后静默短路（终退不再写字节）。
    */
@@ -6063,15 +6165,39 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const { event } = env;
     if (event.type === 'agent_start') {
       this.inFlightBySession.set(env.sessionId, (this.inFlightBySession.get(env.sessionId) ?? 0) + 1);
+      this.retryWaitBySession.delete(env.sessionId); // 代理轮起跑——退避窗 / 续入待起跑占位清位
     } else if (event.type === 'agent_end') {
       // clamp ≥ 0：净计数不越零（重复 end 不累积负账）；归零删条目
       const next = Math.max(0, (this.inFlightBySession.get(env.sessionId) ?? 0) - 1);
       if (next > 0) this.inFlightBySession.set(env.sessionId, next);
       else this.inFlightBySession.delete(env.sessionId);
+      if (event.status === 'failed') {
+        // failed 待收口：run 未终态——持有忙态至窗开（retry_wait_start）或收口
+        // （retry_wait_end 各 outcome；驱动侧保证必随发其一）
+        this.retryWaitBySession.set(env.sessionId, null);
+      } else {
+        this.retryWaitBySession.delete(env.sessionId); // 真终态（completed / aborted）防御清位
+      }
+    } else if (event.type === 'retry_wait_start') {
+      // 退避窗开（与聚焦位任务行态③ 同刻置位——attempt / maxAttempts / nextAt 供
+      // 切焦往返复原态③；nextAt 绝对时刻律：倒计时消费端本地钟现算）
+      this.retryWaitBySession.set(env.sessionId, {
+        attempt: event.attempt,
+        maxAttempts: event.maxAttempts,
+        nextAt: event.nextAt,
+      });
+    } else if (event.type === 'retry_wait_end') {
+      if (event.outcome === 'resumed') {
+        // 续入待起跑：保持忙态至下一 agent_start（孤儿 resumed——溢出续入无窗——同形）
+        this.retryWaitBySession.set(env.sessionId, null);
+      } else {
+        this.retryWaitBySession.delete(env.sessionId); // aborted 取消 / exhausted 燃尽：终态揭示——窗关
+      }
     } else {
-      return; // run 启停族之外零扰动
+      return; // run 启停与退避窗族之外零扰动
     }
-    let busy = false;
+    // 忙态判据 = 在飞净计数 > 0 或退避窗在账（同会话两账不同时在账——起跑即清位）
+    let busy = this.retryWaitBySession.size > 0;
     for (const count of this.inFlightBySession.values()) {
       if (count > 0) {
         busy = true;

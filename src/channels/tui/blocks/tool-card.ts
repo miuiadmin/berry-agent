@@ -749,8 +749,10 @@ function renderExecHeader(card: ToolCardView, columns: number, statusColor: Colo
   const prefix = `${marker} ${title} `; // 标记符 + 空格 + 标题 + 空格（首行命令预算让位）
   const multiLine = logical.length >= 2;
   // 首行命令文本 = 首逻辑行在前缀让位预算内的纯截断段（truncateToWidth 纯前缀形
-  // ——余量 slice 精确衔接进续行）；多行命令折叠态尾加 ` …`（compact.rs:109-111）
-  const firstCommand = truncateToWidth(logical[0]!, Math.max(1, columns - stringWidth(prefix)));
+  // ——余量 slice 精确衔接进续行）；截后去行尾空白（Wave 1a 冷读闸清偿——截断恰落
+  // 空格串时多行形 ` …` 前叠出多余空格、单行形首行尾留空格）；多行命令折叠态尾加
+  // ` …`（compact.rs:109-111）
+  const firstCommand = truncateToWidth(logical[0]!, Math.max(1, columns - stringWidth(prefix))).trimEnd();
   const firstPlain = multiLine ? `${prefix}${firstCommand} …` : `${prefix}${firstCommand}`;
   // 首行游程：标记符段 + 标题段 bold + 命令段高亮（` …` 后缀裸——省略记号不染色）
   const firstLineRuns: StyleRun[] = [
@@ -759,9 +761,11 @@ function renderExecHeader(card: ToolCardView, columns: number, statusColor: Colo
     ...rowRuns(firstCommand, prefix.length),
   ];
   const firstLine = capStyledLine({ plain: firstPlain, runs: firstLineRuns }, columns);
-  // 续行视觉行集（`  │ ` 槽后文本）：首逻辑行余量 + 余逻辑行各自行折行
+  // 续行视觉行集（`  │ ` 槽后文本）：首逻辑行余量 + 余逻辑行各自行折行。余量
+  // 自截断段尾起并跳过被截掉的行首空白（wrapText 段首行缩进保留——不跳则续行槽
+  // 多出一格；被去的是首行截断边界的空白、非命令文本内容）
   const continuation: string[] = [];
-  const restFirst = logical[0]!.slice(firstCommand.length);
+  const restFirst = logical[0]!.slice(firstCommand.length).trimStart();
   if (restFirst !== '') continuation.push(...wrapText(restFirst, Math.max(1, columns - EXEC_TRACK_PREFIX.length)));
   for (const line of logical.slice(1)) {
     continuation.push(...wrapText(line, Math.max(1, columns - EXEC_TRACK_PREFIX.length)));

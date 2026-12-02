@@ -1636,7 +1636,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
      * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批 07 §4.1
      * L253 翻档注；codex slash_input.rs:539-541 selected_command_dispatches_
      * immediately_on_tab：命令弹层选中项为 /skills 时 Tab 不补全、直接派发
-     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB_COMMANDS 铸位。
+     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB_COMMANDS 铸位。replacement
+     * 尾空格与通道命令条目 / 退出词同律（R25 ①「斜杠弹层补 `/name `」）。
      */
     const localCommandItems = (query: string): readonly AutocompleteItem[] =>
       fuzzyFilter(
@@ -1646,7 +1647,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       ).map((command) => ({
         label: `/${command.name}`,
         detail: command.description,
-        replacement: `/${command.name}`,
+        replacement: `/${command.name} `,
         ...(DISPATCH_ON_TAB_COMMANDS.has(command.name) ? { dispatchOnTab: true } : {}),
       }));
 

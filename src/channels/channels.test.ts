@@ -2078,6 +2078,30 @@ describe('confirmDeleteFocusedSession（R11 /delete 薄壳——复用 /sessions
     expect(b.notified).toEqual([{ message: expect.stringContaining('没有可删除的内容'), level: 'warn' }]);
   });
 
+  it('清单超一页（nextCursor 非 null）且聚焦会话不在首拉页：文案诚实——不说「还没有对话记录」（Wave 1a 冷读闸清偿——修前红：刚续接的旧会话未发消息时被误报零事件；出路句指路 /sessions）', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `old-${i}`,
+      title: `会话${i}`,
+      updatedAt: i,
+      active: false,
+    }));
+    const s = createChannels({
+      sessions: async () => ({ rows: firstPage, nextCursor: 'v:active:page-2' }),
+      deleteSession: async () => ({ status: 'deleted' as const }),
+    });
+    const b = fakeBackend('tui', {}, true);
+    b.setSessionsOpen(true);
+    s.addBackend(b.backend);
+    s.registerSession('resumed-old'); // 续接的旧会话（库行在第 2 页——未发消息 updatedAt 未前移）
+    await s.focus('resumed-old');
+    expect(await s.confirmDeleteFocusedSession()).toBe(false); // 首拉页锚不到目标——仍不开屏（呈现件确认视图需目标在清单）
+    expect(b.sessionsOpens).toEqual([]);
+    expect(b.notified).toHaveLength(1);
+    expect(b.notified[0]!.level).toBe('warn');
+    expect(b.notified[0]!.message).not.toContain('还没有对话记录'); // 修前红锚：原句对「旧会话在第 2 页」是误报
+    expect(b.notified[0]!.message).toContain('/sessions'); // 出路句（§4.4 律二：事实句 + 出路句）
+  });
+
   it('全体 falsy（无副屏钩后端）：warn 降级提示 + 返 false（不静默假装已开）', async () => {
     const s = createChannels({
       sessions: fetchList,

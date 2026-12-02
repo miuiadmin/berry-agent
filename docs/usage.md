@@ -139,68 +139,78 @@ alias berry='node /path/to/berry-agent/dist/src/host/main.js'
 
 键位册（50 个动作按域分组——`/help` 键位册同源呈现；动作 id 用于下文「用户设置」的键位覆盖）：
 
-| 域       | 键位                                          | 动作 id                       | 说明                                                                              |
-| -------- | --------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------- |
-| 全局     | `escape` / `ctrl+c`                           | `global.interrupt`            | 中断当前 run（不可覆盖；`escape` 在浮层/弹窗在场时先归浮层收屏；`ctrl+c` 三态见下文） |
-| 全局     | `ctrl+d`                                      | `global.quit`                 | 退出（空框时；非空框删后一字）（不可覆盖）                                        |
-| 全局     | `ctrl+z`                                      | `global.suspend`              | 挂起回 shell（不可覆盖；win32 不生效）                                            |
-| 全局     | `ctrl+p`                                      | `global.model-cycle`          | 切换模型（下一轮对话起生效）                                                      |
-| 全局     | `shift+tab`                                   | `global.mode-cycle`           | 循环切换沙箱模式（下一轮起生效）                                                  |
-| 全局     | `?` / `ctrl+x h`                              | `global.help`                 | 打开快捷键帮助（不可覆盖；`?` 输入框空且空闲时——底栏教学提示同键）                |
-| 全局     | `ctrl+x b`                                    | `global.jobs`                 | 打开后台任务清单页（不可覆盖）                                                    |
-| 全局     | `ctrl+x c`                                    | `global.copy-response`        | 复制最近一条回复（不可覆盖）                                                      |
-| 全局     | `ctrl+x m`                                    | `global.model-picker`         | 打开模型选择页（不可覆盖）                                                        |
-| 思考块   | `ctrl+t`                                      | `thinking.toggle`             | 思考块折叠/展开                                                                   |
-| 工具卡   | `ctrl+o`                                      | `tools.toggle-expand`         | 工具卡展开/收起                                                                   |
-| 编辑器   | `enter`                                       | `editor.submit`               | 提交输入                                                                          |
-| 编辑器   | `tab`                                         | `editor.queue`                | 提交（任务运行中或已有排队时排队候跑，否则即提交；补全弹窗在场时应用补全）       |
-| 编辑器   | （无默认键，可自绑）                          | `editor.queue-followup`       | 排队提交（当前回复结束后自动开始）                                                |
-| 编辑器   | `alt+↑`                                       | `editor.queue-edit-last`      | 弹回排队末条收回编辑（操控件/图片件跳过）                                         |
-| 编辑器   | `ctrl+v`                                      | `editor.paste-image`          | 粘贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道，不经此键）               |
-| 编辑器   | `shift+enter` / `ctrl+j` / `ctrl+m` / `alt+enter` | `editor.new-line`          | 换行（裸 `enter` 与提交键共键——提交先判）                                         |
-| 编辑器   | `alt+z` / `f7` / `ctrl+-` / `ctrl+_`（macOS 另含 `cmd+z`） | `editor.undo`  | 撤销                                                                              |
-| 编辑器   | `alt+shift+z` / `shift+f7`（macOS 另含 `cmd+shift+z`） | `editor.redo`        | 重做                                                                              |
-| 编辑器   | `left` / `ctrl+b`                             | `editor.move-left`            | 光标左移                                                                          |
-| 编辑器   | `right` / `ctrl+f`                            | `editor.move-right`           | 光标右移                                                                          |
-| 编辑器   | `alt+left` / `ctrl+left` / `alt+b`            | `editor.move-word-left`       | 左移一词                                                                          |
-| 编辑器   | `alt+right` / `ctrl+right` / `alt+f`          | `editor.move-word-right`      | 右移一词                                                                          |
-| 编辑器   | `home` / `ctrl+a`                             | `editor.line-start`           | 行首                                                                              |
-| 编辑器   | `end` / `ctrl+e`                              | `editor.line-end`             | 行尾                                                                              |
-| 编辑器   | `ctrl+]`                                      | `editor.jump-forward`         | 跳至下一指定字符（按键后再输入目标字符）                                          |
-| 编辑器   | `ctrl+alt+]`                                  | `editor.jump-backward`        | 跳至上一指定字符（按键后再输入目标字符）                                          |
-| 编辑器   | `pageup`                                      | `editor.page-up`              | 编辑器上翻页                                                                      |
-| 编辑器   | `pagedown`                                    | `editor.page-down`            | 编辑器下翻页                                                                      |
-| 编辑器   | `backspace`                                   | `editor.delete-backward`      | 向前删字符                                                                        |
-| 编辑器   | `delete` / `ctrl+d`                           | `editor.delete-forward`       | 向后删字符                                                                        |
-| 编辑器   | `ctrl+w` / `alt+backspace`                    | `editor.delete-word-backward` | 向前删一词（被删段入 kill 环）                                                    |
-| 编辑器   | `alt+d` / `alt+delete`                        | `editor.delete-word-forward`  | 向后删一词                                                                        |
-| 编辑器   | `ctrl+u`                                      | `editor.delete-to-line-start` | 删至行首（被删段入 kill 环）                                                      |
-| 编辑器   | `ctrl+k`                                      | `editor.delete-to-line-end`   | 删至行尾（被删段入 kill 环）                                                      |
-| 编辑器   | `ctrl+y`                                      | `editor.yank`                 | 粘贴最近 kill 段                                                                  |
-| 编辑器   | `alt+y`                                       | `editor.yank-pop`             | 环游标步进替换（kill 环）                                                         |
-| 编辑器   | `up`                                          | `editor.history-prev`         | 上一条历史                                                                        |
-| 编辑器   | `down`                                        | `editor.history-next`         | 下一条历史                                                                        |
-| 编辑器   | `ctrl+r`                                      | `editor.history-search`       | 回搜历史（开搜兼向旧步进）                                                        |
-| 编辑器   | `ctrl+s`                                      | `editor.history-search-next`  | 回搜历史（向新步进）                                                              |
-| 编辑器   | `ctrl+g`                                      | `editor.external-edit`        | 用外部编辑器编辑草稿                                                              |
-| 回看器   | `e`                                           | `history.fork-edit`           | 回看页选中用户消息回溯编辑（`e` 进入回溯选择态；投影位——绑定永不命中）            |
-| 模态编辑 | `i` / `a` / `I` / `A` / `o` / `O`             | `mode.enter-insert`           | 进入插入态（i 光标处 / a 追加 / I 行首 / A 行尾 / o 下开行 / O 上开行；不可覆盖） |
-| 模态编辑 | `escape`                                      | `mode.exit-insert`            | 插入态归普通态（不可覆盖）                                                        |
-| 模态编辑 | `h` / `l` / `w` / `b` / `0` / `$` / `g` / `G` | `mode.motion`                 | 移动（h/l 字符 · w/b 词 · 0/$ 行首尾 · gg/G 首末行；不可覆盖）                    |
-| 模态编辑 | `x` / `dd` / `dw` / `db` / `d0` / `d$`        | `mode.delete`                 | 删除（x 字符 · dd 行 · dw/db 词 · d0/d$ 行段；不可覆盖）                          |
-| 模态编辑 | `yy` / `yw` / `yb` / `y0` / `y$`              | `mode.yank`                   | 复制（yy 行 · yw/yb 词 · y0/y$ 行段；不可覆盖）                                   |
-| 模态编辑 | `p` / `P`                                     | `mode.paste`                  | 贴寄存器（p 后 / P 前；不可覆盖）                                                 |
-| 模态编辑 | `u`                                           | `mode.undo`                   | 撤销（普通态；不可覆盖）                                                          |
+| 域       | 键位                                                       | 动作 id                       | 说明                                                                                      |
+| -------- | ---------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------- |
+| 全局     | `escape` / `ctrl+c`                                        | `global.interrupt`            | 中断当前 run（不可覆盖；`escape` 在浮层/弹窗在场时先归浮层收屏；`ctrl+c` 六步分诊见下文） |
+| 全局     | `ctrl+d`                                                   | `global.quit`                 | 退出（空框时；非空框删后一字）（不可覆盖）                                                |
+| 全局     | `ctrl+z`                                                   | `global.suspend`              | 挂起回 shell（不可覆盖；win32 不生效）                                                    |
+| 全局     | `ctrl+p`                                                   | `global.model-cycle`          | 切换模型（下一轮对话起生效）                                                              |
+| 全局     | `shift+tab`                                                | `global.mode-cycle`           | 循环切换沙箱模式（下一轮起生效）                                                          |
+| 全局     | `?` / `ctrl+x h`                                           | `global.help`                 | 打开快捷键帮助（不可覆盖；`?` 输入框空且空闲时——底栏教学提示同键）                        |
+| 全局     | `ctrl+x b`                                                 | `global.jobs`                 | 打开后台任务清单页（不可覆盖）                                                            |
+| 全局     | `ctrl+x c`                                                 | `global.copy-response`        | 复制最近一条回复（不可覆盖）                                                              |
+| 全局     | `ctrl+x m`                                                 | `global.model-picker`         | 打开模型选择页（不可覆盖）                                                                |
+| 思考块   | `ctrl+t`                                                   | `thinking.toggle`             | 思考块折叠/展开                                                                           |
+| 工具卡   | `ctrl+o`                                                   | `tools.toggle-expand`         | 工具卡展开/收起                                                                           |
+| 编辑器   | `enter`                                                    | `editor.submit`               | 提交输入                                                                                  |
+| 编辑器   | `tab`                                                      | `editor.queue`                | 提交（任务运行中或已有排队时排队候跑，否则即提交；补全弹窗在场时应用补全）                |
+| 编辑器   | （无默认键，可自绑）                                       | `editor.queue-followup`       | 排队提交（当前回复结束后自动开始）                                                        |
+| 编辑器   | `alt+↑`                                                    | `editor.queue-edit-last`      | 弹回排队末条收回编辑（操控件/图片件跳过）                                                 |
+| 编辑器   | `ctrl+v`                                                   | `editor.paste-image`          | 粘贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道，不经此键）                       |
+| 编辑器   | `shift+enter` / `ctrl+j` / `ctrl+m` / `alt+enter`          | `editor.new-line`             | 换行（裸 `enter` 与提交键共键——提交先判）                                                 |
+| 编辑器   | `alt+z` / `f7` / `ctrl+-` / `ctrl+_`（macOS 另含 `cmd+z`） | `editor.undo`                 | 撤销                                                                                      |
+| 编辑器   | `alt+shift+z` / `shift+f7`（macOS 另含 `cmd+shift+z`）     | `editor.redo`                 | 重做                                                                                      |
+| 编辑器   | `left` / `ctrl+b`                                          | `editor.move-left`            | 光标左移                                                                                  |
+| 编辑器   | `right` / `ctrl+f`                                         | `editor.move-right`           | 光标右移                                                                                  |
+| 编辑器   | `alt+left` / `ctrl+left` / `alt+b`                         | `editor.move-word-left`       | 左移一词                                                                                  |
+| 编辑器   | `alt+right` / `ctrl+right` / `alt+f`                       | `editor.move-word-right`      | 右移一词                                                                                  |
+| 编辑器   | `home` / `ctrl+a`                                          | `editor.line-start`           | 行首                                                                                      |
+| 编辑器   | `end` / `ctrl+e`                                           | `editor.line-end`             | 行尾                                                                                      |
+| 编辑器   | `ctrl+]`                                                   | `editor.jump-forward`         | 跳至下一指定字符（按键后再输入目标字符）                                                  |
+| 编辑器   | `ctrl+alt+]`                                               | `editor.jump-backward`        | 跳至上一指定字符（按键后再输入目标字符）                                                  |
+| 编辑器   | `pageup`                                                   | `editor.page-up`              | 编辑器上翻页                                                                              |
+| 编辑器   | `pagedown`                                                 | `editor.page-down`            | 编辑器下翻页                                                                              |
+| 编辑器   | `backspace`                                                | `editor.delete-backward`      | 向前删字符                                                                                |
+| 编辑器   | `delete` / `ctrl+d`                                        | `editor.delete-forward`       | 向后删字符                                                                                |
+| 编辑器   | `ctrl+w` / `alt+backspace`                                 | `editor.delete-word-backward` | 向前删一词（被删段入 kill 环）                                                            |
+| 编辑器   | `alt+d` / `alt+delete`                                     | `editor.delete-word-forward`  | 向后删一词                                                                                |
+| 编辑器   | `ctrl+u`                                                   | `editor.delete-to-line-start` | 删至行首（被删段入 kill 环）                                                              |
+| 编辑器   | `ctrl+k`                                                   | `editor.delete-to-line-end`   | 删至行尾（被删段入 kill 环）                                                              |
+| 编辑器   | `ctrl+y`                                                   | `editor.yank`                 | 粘贴最近 kill 段                                                                          |
+| 编辑器   | `alt+y`                                                    | `editor.yank-pop`             | 环游标步进替换（kill 环）                                                                 |
+| 编辑器   | `up`                                                       | `editor.history-prev`         | 上一条历史                                                                                |
+| 编辑器   | `down`                                                     | `editor.history-next`         | 下一条历史                                                                                |
+| 编辑器   | `ctrl+r`                                                   | `editor.history-search`       | 回搜历史（开搜兼向旧步进）                                                                |
+| 编辑器   | `ctrl+s`                                                   | `editor.history-search-next`  | 回搜历史（向新步进）                                                                      |
+| 编辑器   | `ctrl+g`                                                   | `editor.external-edit`        | 用外部编辑器编辑草稿                                                                      |
+| 回看器   | `e`                                                        | `history.fork-edit`           | 回看页选中用户消息回溯编辑（`e` 进入回溯选择态；投影位——绑定永不命中）                    |
+| 模态编辑 | `i` / `a` / `I` / `A` / `o` / `O`                          | `mode.enter-insert`           | 进入插入态（i 光标处 / a 追加 / I 行首 / A 行尾 / o 下开行 / O 上开行；不可覆盖）         |
+| 模态编辑 | `escape`                                                   | `mode.exit-insert`            | 插入态归普通态（不可覆盖）                                                                |
+| 模态编辑 | `h` / `l` / `w` / `b` / `0` / `$` / `g` / `G`              | `mode.motion`                 | 移动（h/l 字符 · w/b 词 · 0/$ 行首尾 · gg/G 首末行；不可覆盖）                            |
+| 模态编辑 | `x` / `dd` / `dw` / `db` / `d0` / `d$`                     | `mode.delete`                 | 删除（x 字符 · dd 行 · dw/db 词 · d0/d$ 行段；不可覆盖）                                  |
+| 模态编辑 | `yy` / `yw` / `yb` / `y0` / `y$`                           | `mode.yank`                   | 复制（yy 行 · yw/yb 词 · y0/y$ 行段；不可覆盖）                                           |
+| 模态编辑 | `p` / `P`                                                  | `mode.paste`                  | 贴寄存器（p 后 / P 前；不可覆盖）                                                         |
+| 模态编辑 | `u`                                                        | `mode.undo`                   | 撤销（普通态；不可覆盖）                                                                  |
 
-**不可覆盖**十四条（全局域七条 + 模态编辑域七条）——中断/退出/挂起是会话生命线；`?` 帮助是闲态教学键、走 text 事件路由（键位册绑定永不命中——非键位绑定面；`ctrl+x h` 是同一动作的前缀键形）；`ctrl+x b` / `ctrl+x c` / `ctrl+x m` 三分支属前缀键族（同样不可覆盖）；模态编辑域七条目全为投影位（模态键面无用户改键面）；其余动作均可经 `settings.json` 的 `keybindings` 键覆盖（见下文「用户设置」）。`ctrl+x` 是两步前缀键——输入框空且空闲、无浮层/弹窗时按下进入前缀态（等待期间底栏有提示），2 秒内再按分支键生效（`b` 后台任务清单 / `c` 复制最近一条回复 / `m` 模型选择 / `h` 帮助）；按了不认识的键即取消前缀态、该键照常起原有作用（`escape` 亦取消）。`ctrl+c` 按序分诊——输入框非空时首击只清稿（草稿入输入史，`↑` 可召回、`alt+z` 可撤销；不打断正在进行的 run）；输入框已空时：回复进行中打断 run、空闲则直接退出（无二次确认）。回复进行中审批面板在场时 `ctrl+c` 取消当前审批（审批以「取消」收场、run 不中断）；问询/确认面板在场时取消该提问并打断；历史回搜态先收搜。`ctrl+d` 退出——有面板先收屏再转退出；输入框非空时只删光标后一字（`editor.delete-forward`）；输入框已空则直接退出。`ctrl+p` 模型循环——切换即时登记、**下一轮对话起生效**（运行中的 run 不中途换模型），footer 模型段随切刷新；会话级旋钮不写盘，重启回 env/默认模型位。`tab` 排队提交——运行中的 run 期间（或已有排队时）不等待不打断：显式排队，当前 run 终态后作种子新起 run（busy 期输入仍可用——两键分职：`enter` 照常发送、追加进当前回复 / `tab` 排队〔当前回复结束后自动开始〕；空闲且无排队时 `tab` 即普通提交；补全弹窗在场时 `tab` 应用补全）；排队提交动作 `editor.queue-followup` 自此无默认键，可经 `keybindings` 自绑，主屏常驻排队清单：首行「已排队 N：首条预览」，第二条起各占一行「↳ 预览」（最多列出 3 条，更多的折叠计数；回复结束后自动开始，队列清空即收起）。词删/行删三键（`ctrl+w`、`ctrl+u`、`ctrl+k`）的被删段入 kill 环，`ctrl+y` 取回最近一段、`alt+y` 环游标步进替换。`ctrl+z` 挂起回 shell（SIGTSTP 真挂起——终端 `fg` 返回续跑；win32 不生效）；排队中 `alt+↑` 弹回末条收回编辑。`ctrl+v` 直贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道零争键）；回看页 `e` 进入用户消息回溯选择态。模态编辑域默认关——`/vim` 命令会话内开关（开 = 装模态拦截层：普通态命令面 h/l/w/b 移动、dd 删行、yy 复制、p 贴、i 进插入、escape 归普通；关 = 零呈现零拦截；不跨进程持久）。`↑`/`↓` 翻阅输入历史——按工作区分域、跨启动持久（每域最近 100 条，重启不丢）。`meta`（macOS cmd）族键仅撤销/重做两席入册（`cmd+z` / `cmd+shift+z`——键串文法 `meta+` 修饰），其余 cmd 组合留给终端与系统快捷键。
+**不可覆盖**十四条（全局域七条 + 模态编辑域七条）——中断/退出/挂起是会话生命线；`?` 帮助是闲态教学键、走 text 事件路由（键位册绑定永不命中——非键位绑定面；`ctrl+x h` 是同一动作的前缀键形）；`ctrl+x b` / `ctrl+x c` / `ctrl+x m` 三分支属前缀键族（同样不可覆盖）；模态编辑域七条目全为投影位（模态键面无用户改键面）；其余动作均可经 `settings.json` 的 `keybindings` 键覆盖（见下文「用户设置」）。`ctrl+x` 是两步前缀键——输入框空且空闲、无浮层/弹窗时按下进入前缀态（等待期间底栏有提示），2 秒内再按分支键生效（`b` 后台任务清单 / `c` 复制最近一条回复 / `m` 模型选择 / `h` 帮助）；按了不认识的键即取消前缀态、该键照常起原有作用（`escape` 亦取消）。`ctrl+c` 按序分诊（六步序见下文「`ctrl+c` 六步分诊序」）。`ctrl+d` 退出——有面板先收屏再转退出；输入框非空时只删光标后一字（`editor.delete-forward`）；输入框已空则直接退出。`ctrl+p` 模型循环——切换即时登记、**下一轮对话起生效**（运行中的 run 不中途换模型），footer 模型段随切刷新；会话级旋钮不写盘，重启回 env/默认模型位。`tab` 排队提交——运行中的 run 期间（或已有排队时）不等待不打断：显式排队，当前 run 终态后作种子新起 run（busy 期输入仍可用——两键分职：`enter` 照常发送、追加进当前回复 / `tab` 排队〔当前回复结束后自动开始〕；空闲且无排队时 `tab` 即普通提交；补全弹窗在场时 `tab` 应用补全）；排队提交动作 `editor.queue-followup` 自此无默认键，可经 `keybindings` 自绑，主屏常驻排队清单：首行「已排队 N：首条预览」，第二条起各占一行「↳ 预览」（最多列出 3 条，更多的折叠计数；回复结束后自动开始，队列清空即收起）。词删/行删三键（`ctrl+w`、`ctrl+u`、`ctrl+k`）的被删段入 kill 环，`ctrl+y` 取回最近一段、`alt+y` 环游标步进替换。`ctrl+z` 挂起回 shell（SIGTSTP 真挂起——终端 `fg` 返回续跑；win32 不生效）；排队中 `alt+↑` 弹回末条收回编辑。`ctrl+v` 直贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道零争键）；回看页 `e` 进入用户消息回溯选择态。模态编辑域默认关——`/vim` 命令会话内开关（开 = 装模态拦截层：普通态命令面 h/l/w/b 移动、dd 删行、yy 复制、p 贴、i 进插入、escape 归普通；关 = 零呈现零拦截；不跨进程持久）。`↑`/`↓` 翻阅输入历史——按工作区分域、跨启动持久（每域最近 100 条，重启不丢）。`meta`（macOS cmd）族键仅撤销/重做两席入册（`cmd+z` / `cmd+shift+z`——键串文法 `meta+` 修饰），其余 cmd 组合留给终端与系统快捷键。
+
+**`ctrl+c` 六步分诊序**（不可覆盖；按下列序自上而下判、首中即收口——「打断永可达」的兑现形 = 草稿非空时首击清稿、次击必达中断；六步之中「警告视图先收」一步在 TUI 无对位，下列为实际可见的五步）：
+
+1. 模型提问中、输入框里已有**打了一半的回复**（问题卡展开且无其他面板叠放）：首击只清这份草稿，问题仍在场、不打断；再击取消该提问并发送中断。
+2. **审批面板在场**：取消当前审批请求（审批以「取消」收场、正在进行的 run **不中断**）并关面板；**问询 / 确认面板在场**：取消该提问（按保守值收场）并发送中断。
+3. **历史回搜态**（`ctrl+r` 开搜中）：收搜并还原草稿，不打断不退出。
+4. **输入框非空**：清稿并入输入史（`↑` 可召回、`alt+z` 可撤销——撤销复原的稿连同暂存图片一起回来，提交与原稿同义）；不另给回执、**不打断正在进行的 run**（回复进行中亦同）。
+5. **输入框为空**：回复进行中（含失败重试的退避等待）→ 打断 run；空闲 → 直接退出（无二次确认）。
 
 触发前缀与鼠标（非键位册动作）：
 
-| 键   | 作用                                                                                                            |
-| ---- | --------------------------------------------------------------------------------------------------------------- |
-| `@`  | 文件路径补全（工作区根锚定；`@"带空格 路径"` 引号形；子序列模糊过滤同律）                                       |
-| `/`  | 命令补全（注册命令表——子序列模糊过滤〔大小写不敏感、前缀命中置顶〕；五命令子动词与深位枚举随位补全）            |
-| 鼠标 | 内建面板（十九个）滚轮滚动；`/history` 另有左键拖选复制（OSC 52——终端支持时直达剪贴板）；主对话面 v1 不消费鼠标 |
+| 键   | 作用                                                                                                                                                                        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@`  | 文件路径补全（工作区根锚定；`@"带空格 路径"` 引号形；子序列模糊过滤同律）                                                                                                   |
+| `/`  | 命令补全（注册命令表——子序列模糊过滤〔大小写不敏感、前缀命中置顶〕；五命令子动词与深位枚举随位补全；须顶格——行首带空格不出弹层）                                            |
+| `!`  | shell 直达——行首 `!` 起头的稿不送模型，直接在用户 shell 执行（如 `!git status`；底栏模式槽换词 `shell`）。想让以 `!` 开头的文本作为消息发给模型，在行首先敲一个空格即可逃逸 |
+| 粘贴 | 大段粘贴折叠为单行占位 `[paste #N +L lines]`——超过 1000 个字符**或**超过 20 行即折叠（占位整体编辑、提交时自动展开；阈内粘贴整段入框）                                      |
+| 鼠标 | 内建面板（十九个）滚轮滚动；`/history` 另有左键拖选复制（OSC 52——终端支持时直达剪贴板）；主对话面 v1 不消费鼠标                                                             |
 
 底栏三行常驻栈（自上而下；窄屏按让位梯缩位、段缺席不虚报）：
 
@@ -254,7 +264,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 ```
 
 - `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；
-- `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+shift+` + 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
+- `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+meta+shift+`（可选项，序错即畸形；`meta` = macOS cmd 键）+ 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space` `f1` 到 `f12`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
 - `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态转轮退 dim 静态符、tick 定时器不摆）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
 - `notifyTriggers`——桌面通知触发档白名单（字符串数组）：四档 `turn-completed`（轮完成）/ `turn-aborted`（轮中止）/ `turn-failed`（轮失败——含重试耗尽）/ `approval-waiting`（等待审批）；键缺席 = 四档全发（默认）、`[]` = 显式全静默、坏元素丢该元素并警告；与载波门 env `BERRY_AGENT_TUI_NOTIFY`（`auto|osc9|bel|off`，默认 `auto`——OSC 9 优先、tmux 环境自动走 DCS 包裹、无载波退响铃）两维分立：载波关（`off` 或探测无载波）时不经白名单直接全静默。
 

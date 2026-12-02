@@ -1169,6 +1169,17 @@ describe('exec 卡头（R17 之三 + R28 三态——Codex compact 形：`•` +
     ]);
   });
 
+  it('折叠态首行命令按宽截断落在空格上：截后去行尾空白（Wave 1a 冷读闸清偿——观感小项；修前红：多行形 `echo hello  …` 省略记号前多出空格、单行形首行尾留空格）', () => {
+    // 宽 19：首行预算 19−6=13——'echo hello   world' 截 13 恰落空格串（'echo hello  '）
+    const multi = renderToolCardStyledLines(bashCard('echo hello   world\nsecond'), 19);
+    expect(multi[0]!.plain).toBe('• Ran echo hello …'); // 修前红锚：'• Ran echo hello  …'（截断尾空格 + ` …` 前置空格叠出）
+    expect(multi[0]!.runs.at(-1)!.end).toBeLessThanOrEqual('• Ran echo hello'.length); // 命令高亮游程不越进尾空白与省略记号
+    const single = renderToolCardStyledLines(bashCard('echo hello   world'), 19);
+    expect(single[0]!.plain).toBe('• Ran echo hello'); // 修前红锚：'• Ran echo hello  '（尾两空格）
+    expect(single[1]!.plain).toBe('  │ world'); // 续行槽：余量跳过被截的空格串（不让位成 '  │  world' 或空续行）
+    expect(single[0]!.runs.at(-1)!.end).toBeLessThanOrEqual('• Ran echo hello'.length);
+  });
+
   it('折叠控件 Generic 形判据：输出全显 ∧ 命令全显 → 零控件；输出有隐藏 → 只出 `+N 行`（OutputLines 优先——layout.rs:37-53）', () => {
     // 命令全显 + 输出全显：无控件行
     const plain = renderToolCardStyledLines(bashCard('echo hi', { body: ['out'] }), 60);

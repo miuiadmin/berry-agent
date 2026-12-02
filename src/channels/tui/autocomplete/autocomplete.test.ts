@@ -191,6 +191,31 @@ describe('CombinedAutocompleteProvider 三源路由', () => {
     expect(syncOf(provider.getCompletions({ lines: ['line0', '/mo'], cursorLine: 1, cursorCol: 3 }))).toBeNull();
   });
 
+  it('行首空白起手的 `/` token → 命令名源与参数源皆 null（Wave 1a 冷读闸清偿——codex command_under_cursor 要求首行以 `/` 起头；修前红：前导空白后首 token 被判命令段、` /vi` 出弹层）', () => {
+    const queries: string[] = [];
+    const argCalls: string[] = [];
+    const provider = new CombinedAutocompleteProvider({
+      commands: (q) => {
+        queries.push(q);
+        return [item('/vim')];
+      },
+      commandArguments: (cmd) => {
+        argCalls.push(cmd);
+        return [item('y')];
+      },
+    });
+    // 命令名段：` /vi`（前导空格 + 斜杠 token）——首 token 不起于列 0 → null
+    expect(syncOf(provider.getCompletions({ lines: [' /vi'], cursorLine: 0, cursorCol: 4 }))).toBeNull();
+    // 参数段：` /vim sn`——首 token（/vim）不起于列 0 → null
+    expect(syncOf(provider.getCompletions({ lines: [' /vim sn'], cursorLine: 0, cursorCol: 9 }))).toBeNull();
+    expect(queries).toEqual([]); // 命令名源零触达（修前红锚：query 'vi' 到达源）
+    expect(argCalls).toEqual([]);
+    // 对照：顶格 `/vi` 照常路由命令名源（既有律不动）
+    const hit = syncOf(provider.getCompletions({ lines: ['/vi'], cursorLine: 0, cursorCol: 3 }));
+    expect(queries).toEqual(['vi']);
+    expect(hit?.items[0]?.replacement).toBe('/vim');
+  });
+
   it('无 token / 源缺席 → null（词位无补全语义——弹层不显）', () => {
     const provider = new CombinedAutocompleteProvider({});
     expect(syncOf(provider.getCompletions({ lines: [''], cursorLine: 0, cursorCol: 0 }))).toBeNull();

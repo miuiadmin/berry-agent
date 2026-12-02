@@ -360,12 +360,19 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       // token 单形包装——首开恒活跃视图，装配侧 wrapper 钉 'active'）
       const first = await fetchSessions();
       const sessions = first.rows;
-      // R11 预置位守卫：确认目标不在首拉清单（零事件会话无库行）→ 诚实拒不
-      // 开屏（§4.4 律二：事实句 + 出路句）
+      // R11 预置位守卫：确认目标不在首拉清单（呈现件确认视图需目标在清单——锚不到
+      // 即不开屏，不静默落到清单态）。文案按清单是否截断分诚实形（§4.4 律二：事实句
+      // + 出路句——Wave 1a 冷读闸清偿：原句「还没有对话记录」对「超一页且刚续接的旧
+      // 会话」是误报——其库行在后页、未发消息 updatedAt 未前移）：
+      // - nextCursor 非空（清单超一页）：只能说「不在最近清单内」，出路指 /sessions 翻页；
+      // - nextCursor 空（清单全量）：目标不在全量清单 = 零事件会话无库行（原句成立）。
       if (confirmTargetId !== undefined && !sessions.some((s) => s.id === confirmTargetId)) {
-        uiCore.notify('当前会话还没有对话记录——没有可删除的内容（新会话发出首条消息后才会保存）', {
-          level: 'warn',
-        });
+        uiCore.notify(
+          first.nextCursor !== null
+            ? `当前会话不在最近 ${sessions.length} 个会话的清单内——可能尚无对话记录（新会话发出首条消息后才会保存），也可能是较旧会话不在首屏：输入 /sessions 翻页定位后按 d 删除`
+            : '当前会话还没有对话记录——没有可删除的内容（新会话发出首条消息后才会保存）',
+          { level: 'warn' },
+        );
         return false;
       }
       // 续页拉 wrapper（53 轮件 B——注入不再直通）：剥标记还原
