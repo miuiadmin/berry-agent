@@ -5311,15 +5311,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private stageClipboardImage(payload: ClipboardImagePayload): void {
     const intake = this.imageIntake;
     if (intake === undefined) return;
-    // 贴图前对齐账面（Wave 1a 冷读闸第二轮 + Wave 1 整分支二轮归属律）：
+    // 贴图前对齐账面（Wave 1a 冷读闸第二轮 + Wave 1 整分支二/三轮归属律）：
     // ① 采编离场（exitHistoryBrowsing 不发 change 帧）先经归属律结清；
-    // ② 让位态下若现文 ≠ 让位前草稿，原稿所属图（yieldOwnedImages）随占位入稿即弃，
-    //    不计入每消息累积帽（否则原稿满帽会误拒史目贴图；intake 失败时不伤原稿）；
+    // ② 让位态下贴图本步必然离场弃原稿（不论史目字面是否恰等原稿），原稿所属图
+    //    （yieldOwnedImages）不计入每消息累积帽；受理成功后再就地弃（abandonYieldOwnedImages
+    //    ——避免新占位入稿后现文恰等带图原稿被误判「归稿」反挂旧图，且 intake 失败不伤原稿）；
     // ③ 非让位态按现稿占位数修裁残账。
     this.reconcileYieldExitStagedImages();
-    const pastingInYield =
-      (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) &&
-      this.editor.model.getText() !== this.draftTextBeforeYield;
+    const pastingInYield = this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory();
     if (!pastingInYield) this.trimStaleStagedImages(this.editor.model.getText());
     const stagedCountForCap = pastingInYield
       ? this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref)).length
@@ -5338,6 +5337,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return;
     }
     if (refs.length === 0) return; // 空回执防御位（受理缝契约：非空即铸或抛）
+    if (pastingInYield) this.abandonYieldOwnedImages(); // 受理成功即弃原稿旧图（Wave 1 三轮阻断 #1）
     this.stagedImages.push(...refs);
     this.insertImagePlaceholder();
   }
@@ -5375,9 +5375,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (payload === null) return false;
     // 贴图前对齐账面（与 ctrl+v 路同律——见 stageClipboardImage）
     this.reconcileYieldExitStagedImages();
-    const pastingInYield =
-      (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) &&
-      this.editor.model.getText() !== this.draftTextBeforeYield;
+    const pastingInYield = this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory();
     if (!pastingInYield) this.trimStaleStagedImages(this.editor.model.getText());
     const stagedCountForCap = pastingInYield
       ? this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref)).length
@@ -5391,6 +5389,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return false; // 受理拒静默回退原文本粘贴
     }
     if (refs.length === 0) return false;
+    if (pastingInYield) this.abandonYieldOwnedImages(); // 受理成功即弃原稿旧图（Wave 1 三轮阻断 #1）
     this.stagedImages.push(...refs);
     this.insertImagePlaceholder();
     return true;
@@ -5414,26 +5413,42 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 清账先结，后两路见空账即零动作，三路不互相回填。**读前对账**：采编
    * （acceptHistorySearch）只清回搜账、不发 change 帧——离场在两帧之间不可见，
    * 账面读位（未折叠净稿 unfoldedNetDraft、入史缝 netHistoryText）读前先过本位
-   * 结清（幂等：已结清即零动作）。
+   * 结清（幂等：已结清即零动作）。返回值 = 本帧是否**离场帧**（上一帧在让位态、
+   * 本帧不在）——离场帧的前帧全文是史目稿，占位行差分不得以它为前帧（Wave 1
+   * 整分支冷读闸第三轮阻断项：归稿帧 prev = 含字面 `[图片]` 的史目，差分把字面
+   * 当被删占位、弹掉原稿真图），调用位据此让 reconcileStagedImageMarkers 只滚帧。
    */
-  private reconcileYieldExitStagedImages(): void {
+  private reconcileYieldExitStagedImages(): boolean {
     const text = this.editor.model.getText();
     if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) {
       if (!this.prevFrameYielded) this.yieldOwnedImages = [...this.stagedImages]; // 首入让位态：记下原稿所属图的身份集
       this.prevFrameYielded = true; // 让位帧：只记态（账面不动）
-      return;
+      return false;
     }
-    if (this.prevFrameYielded && text !== this.draftTextBeforeYield) {
-      // 离场未归稿：原稿已被弃——原稿所属的暂存图与清稿单槽一并清（单槽的被清稿亦随原稿作废）
-      if (this.yieldOwnedImages.length > 0) {
-        this.stagedImages = this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref));
-      }
-      this.clearedDraftStagedImages = null;
-      this.clearedDraftText = null;
-    }
+    const leftYield = this.prevFrameYielded;
+    if (leftYield && text !== this.draftTextBeforeYield) this.abandonYieldOwnedImages(); // 离场未归稿：原稿已弃
     this.prevFrameYielded = false;
     this.yieldOwnedImages = [];
     this.draftTextBeforeYield = text;
+    return leftYield;
+  }
+
+  /**
+   * 弃原稿所属暂存图（暂存图归属律清账单源——离场未归稿帧与让位态贴图受理成功位
+   * 共用）：按身份集（yieldOwnedImages）从账面剔除原稿的图，清稿单槽一并作废
+   * （单槽的被清稿亦随原稿弃）。**让位态贴图就地弃**（Wave 1 整分支冷读闸第三轮
+   * 阻断项）：历史浏览态下贴图——占位入稿帧即离场帧、原稿必然被弃，不等离场帧的
+   * 全文比对判：新占位入稿后的现文可能恰与带图原稿全文相等（原稿 `[图片]` + 换行
+   * + 史目、史目恰为上次带图提交剥占位后的入史词面——日常高频形），全文比对会误判
+   * 「归稿」而连坐新图、反挂旧图。受理成功后才弃——受理失败（拒 / 抛）不伤原稿账。
+   */
+  private abandonYieldOwnedImages(): void {
+    if (this.yieldOwnedImages.length > 0) {
+      this.stagedImages = this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref));
+    }
+    this.yieldOwnedImages = [];
+    this.clearedDraftStagedImages = null;
+    this.clearedDraftText = null;
   }
 
   /**
@@ -5450,12 +5465,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * ③ 空稿帧（next === ''）：终态清稿两义位不辖——提交清（editor 先
    *   model.submit 清稿后 onSubmit，彼时暂存待 consumeStagedImages 消费，
    *   此帧弹除即全灭）/ 程序清稿（ctrl+d 与 ask 窗两腿自持显式清账）/ 用户
-   *   删空（提交期 markerCount=0 兜底不附图）。
+   *   删空（提交期 markerCount=0 兜底不附图）；
+   * ④ 离场帧（leaveFrame——上一帧在让位态、本帧不在；Wave 1 整分支冷读闸第三
+   *   轮阻断项）：只滚帧不差分不修裁——离场帧的前帧全文是史目稿而非真实草稿的
+   *   前一帧：归稿帧（↑ 后 ↓ 还原、Esc 取消回搜、浏览态 undo）prev = 含字面
+   *   `[图片]` 独立行的史目、next = 带真占位的原稿，差分会把史目字面当被删占位
+   *   弹掉原稿真图；离场弃稿帧的原稿图已由归属律按身份集清账，亦无差分可做。
    */
-  private reconcileStagedImageMarkers(): void {
+  private reconcileStagedImageMarkers(leaveFrame = false): void {
     const next = this.editor.model.getText();
     const prev = this.imageMarkerFrameText;
     this.imageMarkerFrameText = next;
+    if (leaveFrame) return; // ④ 离场帧：只滚帧（前帧是史目稿——差分无意义且有害）
     if (this.stagedImages.length === 0 || prev === next) return;
     if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory() || next === '') return;
     this.stagedImages = dropStagedImagesForDeletedMarkers(prev, next, this.stagedImages);
@@ -5841,9 +5862,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 即零动作，三路不互相回填。
    */
   private handleEditorChange(): void {
-    this.reconcileYieldExitStagedImages(); // ① 暂存图归属律（让位态离场对账）
+    const leftYield = this.reconcileYieldExitStagedImages(); // ① 暂存图归属律（让位态离场对账）
     const prevText = this.imageMarkerFrameText; // 前帧全文先取（② 滚帧会覆写——③ 要用）
-    this.reconcileStagedImageMarkers(); // ② 占位行差分滚帧（57 轮件③修B）
+    this.reconcileStagedImageMarkers(leftYield); // ② 占位行差分滚帧（离场帧只滚帧不差分——Wave 1 三轮阻断 #2）
     this.reconcileClearedDraftImages(prevText); // ③ 清稿暂存图单槽
     // 补全门（挖掘 31 轮 [3]）：回搜态的 change 是预览/还原翻转（applySearchPreview
     // 换稿、cancel 还原草稿）非用户编辑——不重发补全（弹层已随开搜撤，锚也失效）

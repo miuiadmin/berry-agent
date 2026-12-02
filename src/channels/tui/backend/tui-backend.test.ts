@@ -10403,6 +10403,160 @@ describe('TuiBackend 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + �
     expect(submissions).toEqual([{ text: '[图片]\n/nosuchcmd', images: [] }]);
   });
 
+  it('暂存图归属律·浏览史目贴新图后现文恰等带图原稿（Wave 1 三轮冷读阻断 #1 修前红）：ctrl+v 与路径变体两路均只挂新图、原稿旧图随原稿弃', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clip-yield-eq-'));
+    try {
+      const file = join(dir, 'new.png');
+      writeFileSync(file, PNG_BYTES);
+      // 路一：ctrl+v
+      {
+        const submissions: PasteSubmission[] = [];
+        let seq = 0;
+        const { io, backend, pump } = makeInteractive({
+          history: { seed: ['史目'], onRecord: () => {} },
+          clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+          imageIntake: () => [refBlock(++seq)],
+          onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+        });
+        io.emitInput('史目');
+        pump();
+        io.emitInput('\x01'); // 行首插图 → '[图片]\n史目'
+        io.emitInput('\x16'); // 图 1
+        await flushMicrotasks();
+        pump();
+        expect(draftTextOf(backend)).toBe('[图片]\n史目');
+        io.emitInput('\x01');
+        io.emitInput('\x1b[A'); // ↑ 到第 1 行行首
+        io.emitInput('\x1b[A'); // ↑ 进浏览态 → '史目'（光标自动归 (0,0)）
+        pump();
+        expect(draftTextOf(backend)).toBe('史目');
+        io.emitInput('\x16'); // 浏览态贴图 2 → 现文恰成 '[图片]\n史目'（等于原稿全文）
+        await flushMicrotasks();
+        pump();
+        expect(draftTextOf(backend)).toBe('[图片]\n史目');
+        io.emitInput('\r');
+        pump();
+        expect(submissions).toEqual([{ text: '史目', images: [refBlock(2)] }]); // 修前红位：挂出 refBlock(1)
+      }
+      // 路二：路径变体面
+      {
+        const submissions: PasteSubmission[] = [];
+        let seq = 0;
+        const { io, backend, pump } = makeInteractive({
+          history: { seed: ['史目'], onRecord: () => {} },
+          imageIntake: () => [refBlock(++seq)],
+          onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+        });
+        io.emitInput('史目');
+        pump();
+        io.emitInput('\x01');
+        io.emitInput(`\x1b[200~${file}\x1b[201~`); // 图 1 → '[图片]\n史目'
+        pump();
+        expect(draftTextOf(backend)).toBe('[图片]\n史目');
+        io.emitInput('\x01');
+        io.emitInput('\x1b[A');
+        io.emitInput('\x1b[A'); // ↑ 进浏览态 → '史目'
+        pump();
+        expect(draftTextOf(backend)).toBe('史目');
+        io.emitInput(`\x1b[200~${file}\x1b[201~`); // 路径变体贴图 2 → '[图片]\n史目'
+        pump();
+        io.emitInput('\r');
+        pump();
+        expect(submissions).toEqual([{ text: '史目', images: [refBlock(2)] }]); // 修前红位：挂出 refBlock(1)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('暂存图归属律·含字面 `[图片]` 史目的离场归稿帧（Wave 1 三轮冷读阻断 #2 修前红）：↑↓ 还原与 ctrl+r→Esc 还原均保留原稿暂存图（不被差分把史目字面当删占位误弹）', async () => {
+    // 路一：↑ 后 ↓ 还原
+    {
+      const submissions: PasteSubmission[] = [];
+      const { io, backend, pump } = makeInteractive({
+        history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+        clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+        imageIntake: () => [refBlock(1)],
+        onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+      });
+      io.emitInput('原稿');
+      pump();
+      io.emitInput('\x16'); // → '原稿\n[图片]'
+      await flushMicrotasks();
+      pump();
+      expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+      io.emitInput('\x01');
+      io.emitInput('\x1b[A'); // 第 1 行
+      io.emitInput('\x1b[A'); // ↑ 进浏览态 → '[图片]\n旧史'
+      pump();
+      expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+      io.emitInput('\x1b[B'); // ↓ 到第 2 行
+      io.emitInput('\x1b[B'); // ↓ 归原稿 → '原稿\n[图片]'
+      pump();
+      expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+      io.emitInput('\r');
+      pump();
+      expect(submissions).toEqual([{ text: '原稿', images: [refBlock(1)] }]); // 修前红位：{ text: '原稿\n[图片]', images: [] }
+    }
+    // 路二：ctrl+r 预览含字面 `[图片]` 史目后 Esc 取消还原
+    {
+      const submissions: PasteSubmission[] = [];
+      const { io, backend, clock, pump } = makeInteractive({
+        history: { seed: ['[图片]\n旧史'], onRecord: () => {} },
+        clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+        imageIntake: () => [refBlock(1)],
+        onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+      });
+      io.emitInput('原稿');
+      pump();
+      io.emitInput('\x16'); // → '原稿\n[图片]'
+      await flushMicrotasks();
+      pump();
+      io.emitInput('\x12'); // ctrl+r 开搜
+      clock.advance(1);
+      io.emitInput('旧'); // 预览 '[图片]\n旧史'
+      clock.advance(1);
+      pump();
+      expect(draftTextOf(backend)).toBe('[图片]\n旧史');
+      io.emitInput('\x1b'); // Esc 取消回搜 → 还原 '原稿\n[图片]'
+      clock.advance(100);
+      pump();
+      expect(draftTextOf(backend)).toBe('原稿\n[图片]');
+      io.emitInput('\r');
+      pump();
+      expect(submissions).toEqual([{ text: '原稿', images: [refBlock(1)] }]); // 修前红位：{ text: '原稿\n[图片]', images: [] }
+    }
+  });
+
+  it('暂存图归属律·满帽原稿浏览字面相同史目贴新图（Wave 1 三轮冷读须修 #3 修前红）：不被原稿满帽误拒，旧 4 图随原稿弃、只挂新图 5', async () => {
+    const max = 4; // PASTE_IMAGE_MAX_STAGED
+    const submissions: PasteSubmission[] = [];
+    let seq = 0;
+    const fourMarkers = Array.from({ length: max }, () => '[图片]').join('\n');
+    const { io, backend, pump } = makeInteractive({
+      history: { seed: [fourMarkers], onRecord: () => {} },
+      clipboardImageReader: async () => ({ data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }),
+      imageIntake: () => [refBlock(++seq)],
+      onSubmit: (_sessionId, text, _opts, images) => submissions.push({ text, images }),
+    });
+    for (let i = 0; i < max; i += 1) {
+      io.emitInput('\x16');
+      await flushMicrotasks();
+      pump();
+    }
+    expect(draftTextOf(backend)).toBe(fourMarkers);
+    io.emitInput('\x01');
+    for (let i = 0; i < max; i += 1) io.emitInput('\x1b[A'); // 回到第 0 行并 ↑ 进浏览态
+    pump();
+    expect(draftTextOf(backend)).toBe(fourMarkers);
+    io.emitInput('\x16'); // 浏览态贴第 5 张（原稿 4 图即将随原稿弃，不应超帽拒）
+    await flushMicrotasks();
+    pump();
+    io.emitInput('\r');
+    pump();
+    expect(submissions).toEqual([{ text: '', images: [refBlock(max + 1)] }]);
+  });
+
   it('占位行之后起手的逃逸稿：`[图片]` + 换行 + ` /vim` 与 ` !cmd` 不视为命令——整稿送模型（Wave 1a 冷读闸第二轮——修前红：旗算在原稿而执行路读净稿，门放行后仍当命令执行 / 直跑 shell）', async () => {
     const runs: string[] = [];
     const shells: string[] = [];
