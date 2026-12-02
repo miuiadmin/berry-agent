@@ -320,6 +320,12 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     await allDrained; // 全部连接退场（EOF 0 / 传输面坏死 1——感染位取 max）
     exitCode = worstExit;
     await runtime.shutdown().catch(() => {}); // 六步退出序（closer 内已 dispose——幂等双保险）
+    // 退出序落盘失败折非零（05 §6.3#6「flush 失败 = 退出非零码」——03 §10.6 2026-12-03
+    // 背压与退出码批乙）：run / tui / serve / main 信号路均已接此位，本入口原漏——
+    // 落盘失败仍退 0 是吞错假绿形。零码只在落盘两步（③ flush / ⑥ close）皆净时成立；
+    // 非零终值保持（传输面坏死感染 1 不被覆写）。观测位的失败态在 shutdown() 收场
+    // 后才完整，须在 await 之后读
+    if (exitCode === 0 && runtime.shutdownFlushFailure?.() !== undefined) exitCode = 1;
   } catch (err) {
     runtime.writeCrashLog(err); // 崩溃取证先行（memory 形跳过——件内语义）
     stderr.write(`acp 运行失败：${err instanceof Error ? err.message : String(err)}\n`);

@@ -10,7 +10,7 @@
  */
 import { PassThrough } from 'node:stream';
 import net from 'node:net';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ import { canonicalWorkspaceRoot } from '../context/index.js';
 import { runAcpEntry } from './acp-entry.js';
 import { runMcpEntry } from './mcp-entry.js';
 import { acpSocketPath } from './acp-share.js';
-import { HOST_MIGRATION_TAIL, type HostRuntime } from './runtime.js';
+import { createHostRuntime, HOST_MIGRATION_TAIL, type HostRuntime } from './runtime.js';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -1865,4 +1865,283 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       await Promise.allSettled([holder.entry, proxyEntry]);
     }
   });
+});
+
+/* ---------------- 背压、退出码与回归锁补齐（03 §10.6 2026-12-03 批丁①·丁④） ---------------- */
+
+describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出码（真组合根——03 §10.6 2026-12-03 批）', () => {
+  /** 起一只携带 faux 渠道凭证与双模型（m1/m2）的冷入口（独立进程语义，无活体会话） */
+  function bootCrossProcEntry(opts: {
+    faux: ReturnType<typeof fauxProvider>;
+    ws: string;
+    dataDir: string;
+    model?: string;
+  }) {
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: opts.ws,
+      dataDir: opts.dataDir,
+      providers: [opts.faux.provider],
+      model: opts.model ?? 'faux-cross/m1',
+      env: { FAUX_CROSS_API_KEY: 'k' },
+      version: 'test',
+    });
+    return { input, out, entry };
+  }
+
+  it('丁①跨进程续接族：三枚冷会话各自首调 resume / set_mode / set_model（防 driverOf 短路假锁），入口 3 冷态 session/load 读回更新模型并全量重放', async () => {
+    const faux = fauxProvider({ provider: 'faux-cross', models: [{ id: 'm1' }, { id: 'm2' }] });
+    faux.setResponses([() => messageOf('答一'), () => messageOf('答二'), () => messageOf('答三')]);
+    const ws = tmpDir('acp-cross-ws-');
+    const dataDir = tmpDir('acp-cross-data-');
+
+    // 入口 1：造三枚有事件落库的会话并优雅收线
+    const e1 = bootCrossProcEntry({ faux, ws, dataDir });
+    let sResume!: string;
+    let sMode!: string;
+    let sModel!: string;
+    try {
+      await rpcAsk(e1.input, e1.out, 'initialize', { protocolVersion: 1 });
+      const mk = async (q: string): Promise<string> => {
+        const created = await rpcAsk(e1.input, e1.out, 'session/new', { cwd: ws, mcpServers: [] });
+        const sid = (created.result as { sessionId: string }).sessionId;
+        expect(stopReasonOf(await rpcAsk(e1.input, e1.out, 'session/prompt', promptOf(sid, q)))).toBe('end_turn');
+        return sid;
+      };
+      sResume = await mk('供 resume 测');
+      sMode = await mk('供 set_mode 测');
+      sModel = await mk('供 set_model 与 load 测');
+      e1.input.end();
+      await expect(e1.entry).resolves.toBe(0);
+    } finally {
+      e1.input.end();
+      await e1.entry.catch(() => 1);
+    }
+
+    // 入口 2（全新进程语义，三枚会话 driverOf 均为 undefined）：分别首调 resume / set_mode / set_model
+    const e2 = bootCrossProcEntry({ faux, ws, dataDir });
+    try {
+      await rpcAsk(e2.input, e2.out, 'initialize', { protocolVersion: 1 });
+
+      // 1) sResume 首调 session/resume → 走 manager.open，携 models / configOptions、无根级 sessionId
+      const resumed = await rpcAsk(e2.input, e2.out, 'session/resume', { sessionId: sResume });
+      expect(resumed.error).toBeUndefined();
+      const resumedBody = resumed.result as {
+        sessionId?: string;
+        models?: { currentModelId: string; availableModels: Array<{ modelId: string }> };
+        configOptions?: Array<{ id: string; currentValue: string }>;
+      };
+      expect(resumedBody.sessionId).toBeUndefined();
+      expect(resumedBody.models?.currentModelId).toBe('faux-cross/m1');
+      expect(resumedBody.models?.availableModels.map((m) => m.modelId)).toEqual(['faux-cross/m1', 'faux-cross/m2']);
+      expect(resumedBody.configOptions?.[0]).toMatchObject({ id: 'model', currentValue: 'faux-cross/m1' });
+
+      // 2) sMode 冷态首调 session/set_mode → 直走 ?? manager.open 回落
+      const modeResp = await rpcAsk(e2.input, e2.out, 'session/set_mode', { sessionId: sMode, modeId: 'read_only' });
+      expect(modeResp.error).toBeUndefined();
+      expect(modeResp.result).toEqual({});
+
+      // 3) sModel 冷态首调 session/set_model → 直走 ?? manager.open 回落 + 凭证就绪闸放行
+      const modelResp = await rpcAsk(e2.input, e2.out, 'session/set_model', {
+        sessionId: sModel,
+        modelId: 'faux-cross/m2',
+      });
+      expect(modelResp.error).toBeUndefined();
+      expect(modelResp.result).toEqual({});
+
+      e2.input.end();
+      await expect(e2.entry).resolves.toBe(0);
+    } finally {
+      e2.input.end();
+      await e2.entry.catch(() => 1);
+    }
+
+    // durable 落账核实：sMode / sModel 均已跨进程落库
+    expect(await committedModesOf(dataDir, sMode)).toEqual(['read-only']);
+    expect(await committedModelsOf(dataDir, sModel)).toEqual(['faux-cross/m2']);
+
+    // 入口 3（全新进程语义，缺省模型仍为 m1）：对冷会话 sModel 首调 session/load →
+    // sessionModelOf 真走 persistence.loadSession 回库读回更新后的 m2，并全量重放历史
+    const e3 = bootCrossProcEntry({ faux, ws, dataDir, model: 'faux-cross/m1' });
+    try {
+      await rpcAsk(e3.input, e3.out, 'initialize', { protocolVersion: 1 });
+      const loaded = await rpcAsk(e3.input, e3.out, 'session/load', { sessionId: sModel, cwd: ws, mcpServers: [] });
+      expect(loaded.error).toBeUndefined();
+      const loadBody = loaded.result as {
+        models?: { currentModelId: string; availableModels: Array<{ modelId: string }> };
+        configOptions?: Array<{ id: string; currentValue: string }>;
+      };
+      expect(loadBody.models?.currentModelId).toBe('faux-cross/m2');
+      expect(loadBody.models?.availableModels.map((m) => m.modelId)).toEqual(['faux-cross/m1', 'faux-cross/m2']);
+      expect(loadBody.configOptions?.[0]).toMatchObject({ id: 'model', currentValue: 'faux-cross/m2' });
+
+      const replayed = updateEntries(e3.out.lines).filter((u) => u.sessionId === sModel);
+      expect(replayed.map((u) => u.sessionUpdate)).toEqual(['user_message_chunk', 'agent_message_chunk']);
+      expect(replayed[0]!.text).toBe('供 set_model 与 load 测');
+      expect(replayed[1]!.text).toBe('答三');
+
+      e3.input.end();
+      await expect(e3.entry).resolves.toBe(0);
+    } finally {
+      e3.input.end();
+      await e3.entry.catch(() => 1);
+    }
+  });
+
+  it('丁④多连接 fail-loud 回落：锁持有者非 ACP 形态（无 acp.sock）→ 探测窗耗尽退 1、stderr 呈报 BUSY、无 crash.log', async () => {
+    const dataDir = tmpDir('acp-busy-nonacp-data-');
+    // 真占单活跃机锁但不听 acp.sock（模拟 TUI / serve 正在运行）
+    const holder = createHostRuntime({ dataDir });
+    const chunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      const code = await runAcpEntry({
+        io: { input: new PassThrough(), output: new PassThrough() },
+        dataDir,
+        version: 'test',
+      });
+      expect(code).toBe(1);
+      expect(chunks.join('')).toContain('数据目录已有活跃进程');
+      expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    } finally {
+      stderrSpy.mockRestore();
+      await holder.shutdown().catch(() => {});
+    }
+  });
+
+  it('丁④集空关监听：末连接收线后 acp.sock 拒连（ECONNREFUSED / ENOENT）、不建新 face、entry 终值仍为 0', async () => {
+    const faux = fauxProvider({ provider: 'faux-drain-close', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('ok')]);
+    const ws = tmpDir('acp-drain-ws-');
+    const dataDir = tmpDir('acp-drain-data-');
+    const holder = bootAcp({ faux, model: 'faux-drain-close/m1', ws, dataDir });
+    try {
+      // 先经 socket 短连一次证实 acp.sock 确已就绪在听，再优雅退场留 stdio 为末连接
+      const probe = await connectRig(acpSocketPath(dataDir));
+      await probe.ask('initialize', { protocolVersion: 1 });
+      probe.end();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // 末连接（stdio）收线 → liveFaces 清空瞬间 shareServer.close()（停 accept + 摘 socket 文件）
+      holder.input.end();
+      await expect(holder.entry).resolves.toBe(0);
+
+      // 收线后尝试再连 acp.sock 必拒连（ENOENT 或 ECONNREFUSED），不复活进程
+      const connectErr = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+        const s = net.connect(acpSocketPath(dataDir));
+        s.once('connect', () => {
+          s.destroy();
+          resolve(null);
+        });
+        s.once('error', (err) => resolve(err as NodeJS.ErrnoException));
+      });
+      expect(connectErr).not.toBeNull();
+      expect(['ENOENT', 'ECONNREFUSED']).toContain(connectErr!.code);
+    } finally {
+      holder.input.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('乙与丁④退出序落盘失败折非零（05 §6.3#6）：persistence.flush 抛错 → EOF 收线折退 1（不再零码假绿）', async () => {
+    const faux = fauxProvider({ provider: 'faux-flush-fail', models: [{ id: 'm1' }] });
+    const ws = tmpDir('acp-flush-ws-');
+    const dataDir = tmpDir('acp-flush-data-');
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-flush-fail/m1',
+      env: {},
+      version: 'test',
+      onRuntime: (rt) => {
+        (rt.persistence as { flush: () => Promise<void> }).flush = async () => {
+          throw new Error('disk full');
+        };
+      },
+    });
+    await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+    input.end();
+    // 修前 acp-entry 未读 runtime.shutdownFlushFailure，EOF 恒退 0
+    await expect(entry).resolves.toBe(1);
+    expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+  });
+
+  it(
+    '丁④socket face 传输坏死感染退 1（零竞态背压逾 5s 实证）：对端停读不断连灌满缓冲 → 5s 背压逾帽仅收场该 socket face，stdio 续活，末连接退场感染码 1 且无 crash.log',
+    { timeout: 20_000 },
+    async () => {
+      const faux = fauxProvider({ provider: 'faux-sock-stall', models: [{ id: 'm1' }] });
+      faux.setResponses([() => messageOf('stdio-healthy')]);
+      const ws = tmpDir('acp-sock-stall-ws-');
+      const dataDir = tmpDir('acp-sock-stall-data-');
+      const holder = bootAcp({ faux, model: 'faux-sock-stall/m1', ws, dataDir });
+      // 等待 holder 听好 acp.sock 后连上一枚裸 unix socket 客户端
+      let sock: net.Socket | undefined;
+      try {
+        const sockPath = acpSocketPath(dataDir);
+        const t0 = Date.now();
+        for (;;) {
+          try {
+            sock = await new Promise<net.Socket>((resolve, reject) => {
+              const s = net.connect(sockPath);
+              s.once('connect', () => resolve(s));
+              s.once('error', reject);
+            });
+            break;
+          } catch {
+            if (Date.now() - t0 > 4_000) throw new Error('socket 接入超时');
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        }
+        const peerSocket = sock;
+        peerSocket.on('error', () => {}); // 对端后续被服务端收线时吞本侧错
+        let peerEnded = false;
+        peerSocket.once('end', () => {
+          peerEnded = true;
+        });
+        peerSocket.once('close', () => {
+          peerEnded = true;
+        });
+
+        // 停读不断连（彻底消灭 EOF 竞态）：灌入 3 万条未初始化请求触发 ~3MB 出站错误应答，
+        // 撑爆 macOS（8KB）与 Ubuntu Linux（~208KB+）双平台 AF_UNIX 缓冲使服务端 socket.write() 返 false
+        peerSocket.pause();
+        const batch = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'noop' })}\n`.repeat(30_000);
+        peerSocket.write(batch);
+
+        // 等待服务端 socket face 5s 写出背压逾帽触发 shutdown(1) → socket.end()；
+        // 对端恢复排空读取才能观察到半关 FIN（不读则 FIN 滞留在未读数据之后）
+        await new Promise((resolve) => setTimeout(resolve, 5_400));
+        peerSocket.resume();
+        await waitFor(() => peerEnded, 5_000);
+
+        // socket face 坏死不连坐 holder：stdio face 仍可完整握手与问答
+        expect(await settledEarly(holder.entry)).toBe(false);
+        await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+        const created = await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] });
+        const sessionId = (created.result as { sessionId: string }).sessionId;
+        expect(stopReasonOf(await rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, 'ok')))).toBe(
+          'end_turn',
+        );
+
+        // 末连接（stdio）正常 EOF 收线：受 socket face 非零终值感染退 1，且无 crash.log
+        holder.input.end();
+        await expect(holder.entry).resolves.toBe(1);
+        expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+      } finally {
+        sock?.destroy();
+        holder.input.end();
+        await holder.entry.catch(() => 1);
+      }
+    },
+  );
 });

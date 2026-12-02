@@ -124,6 +124,12 @@ berry acp     # stdio 直连（客户端 spawn 形态——宿主配置里填可
   - 迁移注（续接与直播数据面勘正）：① **续接后首问不再失败**——`berry acp` 与 `berry mcp` 未携幂等键的 prompt 现每次铸随机唯一键（原按连接计数 `acp-N` / `mcp-N`，换进程或第二条连接续接会话后的首问必撞旧键：内容不同一律报 `SDK_MESSAGE_CONFLICT`；内容相同——`berry acp` 悬挂、被该会话随后任一 run 的终态伪收口成 `end_turn`，`berry mcp` 立即回 `duplicate: true` 但不跑模型）；② **流式 chunk 现为增量**——`agent_message_chunk` / `agent_thought_chunk` 只含自上一帧以来新增的部分（原每条是整段累计快照，追加型客户端会拼出重复前缀）；③ **`session/load` 重放含工具调用与结果**（原丢整个工具族）；④ 一条连接上多会话并发流式时，各会话的 `messageId` 不再串用。
   - 迁移注（审批与受理边界勘正）：① **未声明能力位的参数由静默忽略变为 `-32602`**——`session/new` / `load` / `resume` 携非 `null` 的 `systemPrompt` 或非空 / 非数组形的 `additionalDirectories` 现按 `-32602` 拒收（原静默成功、参数未生效）；② **输出撞上限由 `-32603` 变为 `{ stopReason: "max_tokens" }`**；③ **`session/resume` 回执撤除根级 `sessionId`**（官方类型无此键，客户端应沿用请求中的 `sessionId`）；④ **`session/request_permission` 的 `toolCall` 改读工具级明细**——工具级审批的 `toolCallId` 现等于前序 `tool_call` 的 `toolCallId` 并携 `kind` 与 `rawInput`（原填审批 id）；⑤ **客户端以 JSON-RPC error 拒答审批由折为用户取消变为无应答者**（`unavailable / timeout` 源）；⑥ **可重试失败期间不再提前回 `-32603`**，等驱动重试收口信号，退避窗内 `session/cancel` 回 `{ stopReason: "cancelled" }`。
 - **多连接复用**：首 `berry acp` 持数据目录锁后顺带监听 `<数据目录>/acp.sock`——每 socket 连接独立 face（多连接入同一进程内多 face 承载）；后到 spawn 撞 `HOST_DATA_DIR_BUSY` 时自动纯字节代理 stdio↔socket（零装配零协议解析——聚合端「每会话一 spawn」拓扑免改）；进程退场条件 = **全部连接退场**（非仅 stdio EOF）——单活跃不变式不动，不放宽单活跃律。单连接输出流坏死（写向 EPIPE）与读侧坏死同档：只收场该连接，其余连接续活、不留 `crash.log`；撞锁代理输出流坏死同退 1 不崩。锁持有者非 ACP 形态（TUI/serve 等）时无 socket 可接，后到 `berry acp` 回落既有 fail-loud 拒启（诚实拒入不静默）。
+- **写出背压**：对端不收导致 `write` 返回 `false` 时，ACP 面暂停直写、将后续已序列化 JSON-RPC 行排入先入先出队列并在 `drain` 后按序冲刷；每段连续塞写期各自自首次塞写起计时逾 5s（不经 CLI / 环境变量调参，守零旗标律）`drain` 仍缺席即判传输面坏死，仅收场该连接并退 1，其余连接不受涉；收口即清队列、撤 `drain` 监听与超时表。与 `berry serve` 的线协议背压分立：ACP 面不丢协议帧，恒塞即判死。
+- **进程退出码**：
+  - `0`：全部连接正常退场且退出序落盘皆净（`SIGINT` 首次 / `SIGTERM` 触发同一优雅收口，正常在 1s 让位窗内收场取主序收场码，已有非零连接感染或落盘失败同为 `1`；`--help` / `--version` 短路退 `0`）；
+  - `1`：任一连接传输面坏死（读错 / 写错 / 写出背压逾 5s）、代理自身输入 / 输出 / 复用连接坏死、退出序落盘失败、撞 `HOST_DATA_DIR_BUSY` 且复用 socket 探测不通（约 1.5s 重试窗耗尽，如锁持有者非 ACP 形态）、或启动 / 运行期失败与崩溃（仅意外异常留 `crash.log`，单活跃机拒入 / 开库失败 / 启用清单损坏属干净退出不留 `crash.log`）；
+  - `2`：用法错（含任何未识别旗标，零旗标律；`--help` / `--version` 除外）或 `core:sdk` 插件未装载；
+  - `130`：优雅退出窗内二次 `SIGINT`（硬退不经退出序，write-behind 尾批不保证落盘）。
 
 ---
 

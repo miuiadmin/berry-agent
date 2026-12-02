@@ -82,6 +82,8 @@ class GatedSink extends Writable {
 
 /** rig 选项（背压/多连接复用注入面——缺省全 PassThrough 直通形） */
 interface RigOpts {
+  /** 入站流替换位（同流 socket 形断言面——与 output 传同一流实例） */
+  readonly input?: PassThrough;
   /** 出站流替换位（GatedSink 注入——背压确定性） */
   readonly output?: Writable;
   /** 后端 id 注入位（多连接复用形——唯一档断言面） */
@@ -117,12 +119,12 @@ interface RigOpts {
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
 function rig(opts: RigOpts = {}) {
-  const input = new PassThrough();
+  const input = opts.input ?? new PassThrough();
   const output = opts.output ?? new PassThrough();
   const messages: RpcMessage[] = [];
   const waiters = new Map<number | string, (m: RpcMessage) => void>();
   let buf = '';
-  if (output instanceof PassThrough) {
+  if (output instanceof PassThrough && !Object.is(input, output)) {
     output.setEncoding('utf8');
     output.on('data', (chunk: string) => {
       buf += chunk;
@@ -2410,5 +2412,273 @@ describe('ACP 面：审批与受理边界勘正（03 §10.6 2026-12-03 批）', 
     expect(writes).toBe(2); // 首条重放坏死即早退——不再写出第二条或结果帧
     expect(logs).toHaveLength(1); // 仅写侧坏死一条；无「直播订阅挂接无回帧（协议核不变式破）」伪告警
     expect(logs[0]).toContain('写侧');
+  });
+
+  it('批庚同流形（socket 读写同流 sameStream === true）：单监听不重复挂、error → face 退 1、收口后迟到 error 零逃逸不重记日志', async () => {
+    const logs: string[] = [];
+    const duplex = new PassThrough();
+    const r = rig({ input: duplex, output: duplex, log: (m) => logs.push(m) });
+    // 同流形只挂一枚 error 监听（不按双流重复挂 onOutputError）
+    expect(duplex.listenerCount('error')).toBe(1);
+    duplex.emit('error', new Error('read ECONNRESET'));
+    await expect(r.face.done).resolves.toBe(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toBe('传输面坏死：read ECONNRESET');
+    // 收口后迟到 error 零逃逸、不二次记日志
+    expect(() => duplex.emit('error', new Error('late EPIPE'))).not.toThrow();
+    expect(logs).toHaveLength(1);
+  });
+});
+
+describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 背压与退出码批丁②·丁③）', () => {
+  /** 该会话自 fromIndex 起的 session/update 列表 */
+  const updatesSince = (
+    r: ReturnType<typeof rig>,
+    sessionId: string,
+    fromIndex: number,
+  ): Array<Record<string, unknown>> =>
+    r.messages
+      .slice(fromIndex)
+      .filter((m) => m.method === 'session/update' && m.params?.sessionId === sessionId)
+      .map((m) => m.params!.update as Record<string, unknown>);
+
+  /** 建会话并挂直播订阅（session/load 挂 hello 订阅——不留悬置 prompt） */
+  const subscribedSession = async (): Promise<ReturnType<typeof rig> & { sessionId: string }> => {
+    const r = await bootSession();
+    const loaded = await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
+    expect(loaded.error).toBeUndefined();
+    return r;
+  };
+
+  it('tool_execution_start → tool_call(pending) + tool_call_update(in_progress) 双发同 id；end isError → failed + [工具报错]', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, {
+      type: 'tool_execution_start',
+      toolCallId: 'call-1',
+      name: 'write_file',
+      arguments: { path: 'a.ts', content: 'x' },
+    });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'call-1',
+      result: { content: [{ type: 'text', text: 'EACCES: permission denied' }], isError: true },
+    });
+    await r.tick();
+    expect(updatesSince(r, r.sessionId, before)).toEqual([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        title: 'write_file',
+        name: 'write_file',
+        kind: 'edit',
+        status: 'pending',
+        rawInput: { path: 'a.ts', content: 'x' },
+      },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'in_progress' },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        status: 'failed',
+        content: [{ type: 'content', content: { type: 'text', text: '[工具报错]\nEACCES: permission denied' } }],
+      },
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('tool_execution_update → tool_call_update 携 content 进度（当前 = update 载荷 JSON 串，截 4096）', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { percent: 50 } });
+    // exec 件真形（rank 38 归批 3——当前仍整体 JSON 串）：锁现行形，改读 content 数组时本断言同步改
+    r.emit(r.sessionId, {
+      type: 'tool_execution_update',
+      toolCallId: 'call-9',
+      update: { content: [{ type: 'text', text: '$ ls\nfile1' }] },
+    });
+    // 超长 update 载荷：JSON 串截 4096 字符
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { blob: 'x'.repeat(5000) } });
+    await r.tick();
+    const updates = updatesSince(r, r.sessionId, before);
+    expect(updates).toHaveLength(3);
+    for (const update of updates) {
+      expect(update.sessionUpdate).toBe('tool_call_update');
+      expect(update.toolCallId).toBe('call-9');
+    }
+    expect((updates[0]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe('{"percent":50}');
+    expect((updates[1]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe(
+      '{"content":[{"type":"text","text":"$ ls\\nfile1"}]}',
+    );
+    const capped = (updates[2]!.content as Array<{ content: { text: string } }>)[0]!.content.text;
+    expect(capped).toHaveLength(4096);
+    expect(capped.startsWith('{"blob":"xxxx')).toBe(true);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('工具输出超 4096 字符截断并附「\\n[超长截断]」；image 块直传 image content', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'call-big',
+      result: {
+        content: [
+          { type: 'text', text: 'y'.repeat(5000) },
+          { type: 'text', text: 'z' },
+        ],
+        isError: false,
+      },
+    });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'call-exact',
+      result: { content: [{ type: 'text', text: 'e'.repeat(4096) }], isError: false },
+    });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'call-img',
+      result: {
+        content: [
+          { type: 'text', text: '截图如下' },
+          { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+          { type: 'image', data: 'd29ybGQ=' } as never,
+        ],
+        isError: false,
+      },
+    });
+    await r.tick();
+    const updates = updatesSince(r, r.sessionId, before);
+    expect(updates[0]).toMatchObject({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-big',
+      status: 'completed',
+    });
+    // text 块以换行拼接后整体截断：前 4096 字符 + 截断标注
+    const bigText = (updates[0]!.content as Array<{ content: { text: string } }>)[0]!.content.text;
+    expect(bigText).toBe(`${'y'.repeat(4096)}\n[超长截断]`);
+    // 恰 4096 字符边界不截断、不附标注
+    const exactText = (updates[1]!.content as Array<{ content: { text: string } }>)[0]!.content.text;
+    expect(exactText).toBe('e'.repeat(4096));
+    expect(updates[2]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-img',
+      status: 'completed',
+      content: [
+        { type: 'content', content: { type: 'text', text: '截图如下' } },
+        { type: 'content', content: { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' } },
+        { type: 'content', content: { type: 'image', data: 'd29ybGQ=', mimeType: 'application/octet-stream' } },
+      ],
+    });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('user 角色 message_update 零外推（客户端自有——不回声）；助手增量 chunk 照推', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, {
+      type: 'message_update',
+      role: 'user',
+      partial: { role: 'user', content: [{ type: 'text', text: '用户自己发的' }] } as never,
+    });
+    r.emit(r.sessionId, {
+      type: 'message_start',
+      role: 'user',
+    });
+    await r.tick();
+    expect(updatesSince(r, r.sessionId, before)).toEqual([]);
+    r.emit(r.sessionId, { type: 'message_start', role: 'assistant' });
+    r.emit(r.sessionId, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: '助手回的' }] } as never,
+    });
+    await r.tick();
+    expect(updatesSince(r, r.sessionId, before).map((u) => u.sessionUpdate)).toEqual(['agent_message_chunk']);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('kind 前缀启发八档：代表工具名各归其档', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    const cases: Array<[string, string]> = [
+      ['read_file', 'read'],
+      ['write_file', 'edit'],
+      ['delete_file', 'delete'],
+      ['move_file', 'move'],
+      ['bash', 'execute'],
+      ['fetch_url', 'fetch'],
+      ['think', 'think'],
+      ['todo', 'other'],
+    ];
+    for (const [name] of cases) {
+      r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: `call-${name}`, name, arguments: {} });
+    }
+    await r.tick();
+    expect(
+      updatesSince(r, r.sessionId, before)
+        .filter((u) => u.sessionUpdate === 'tool_call')
+        .map((u) => [u.name, u.kind]),
+    ).toEqual(cases);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('同会话并发 prompt 共桶共终态：completed / aborted / failed+exhausted 三终态两 id 齐收同一应答；结算清桶后新 prompt 独立结算', async () => {
+    const r = await bootSession();
+    /** 该会话全部 prompt 应答帧（无 method、带 id 的出站帧） */
+    const answers = (): Array<{ id: number | string | null; result?: unknown; error?: { message?: string } }> =>
+      r.messages.filter(
+        (m) =>
+          m.method === undefined && m.id !== undefined && m.id !== null && m.method !== 'session/request_permission',
+      ) as never;
+
+    // 1) completed：两问齐收 end_turn
+    const a1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'a1' }] });
+    const a2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'a2' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await a1).result).toEqual({ stopReason: 'end_turn' });
+    expect((await a2).result).toEqual({ stopReason: 'end_turn' });
+
+    // 2) aborted：两问齐收 cancelled
+    const b1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'b1' }] });
+    const b2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'b2' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
+    expect((await b1).result).toEqual({ stopReason: 'cancelled' });
+    expect((await b2).result).toEqual({ stopReason: 'cancelled' });
+
+    // 3) failed + exhausted：两次 failed 重持有——两问齐收最后一次失败的错误应答
+    const c1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'c1' }] });
+    const c2 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'c2' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '第一次错' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'resumed' });
+    r.emit(r.sessionId, { type: 'agent_start' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '最后一次错' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const rc1 = await c1;
+    const rc2 = await c2;
+    expect(rc1.error?.code).toBe(-32603);
+    expect(rc2.error?.code).toBe(-32603);
+    expect(rc1.error?.message).toContain('最后一次错');
+    expect(rc2.error?.message).toContain('最后一次错');
+    expect(rc1.error?.message).not.toContain('第一次错');
+    expect(rc2.error?.message).not.toContain('第一次错');
+
+    // 4) 结算清桶：此后新 prompt 独立结算——一次 agent_end 只应答它自己（恰一帧）
+    const answeredBefore = answers().length;
+    const d1 = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'd1' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await d1).result).toEqual({ stopReason: 'end_turn' });
+    expect(answers().length).toBe(answeredBefore + 1);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
   });
 });
