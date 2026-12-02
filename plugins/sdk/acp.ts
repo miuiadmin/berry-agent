@@ -31,13 +31,24 @@
  * v1 基线集：initialize / session/new（cwd 受理律 + mcpServers 拒收形）/
  * session/prompt / session/cancel（通知）/ session/load（全量重放 + loadSession
  * 能力位闸）/ session/update（通知外推）/ session/request_permission（审批
- * 双向）。v1 可选方法族（session/resume·close·list、fs/*、terminal/* 等）
+ * 双向）。v1 可选方法族的其余成员（session/close、fs/*、terminal/* 等）
  * **不声明即不受理**——未知方法 -32601（挂账随真实客户端需求另裁）。
+ *
+ * 聚合端扩展腿（03 §10.6 2026-12-02 定形注——宿主注入在场才受理，缺席 -32601；
+ * 能力位有意不声明，受理判据 = 注入腿在场）：session/resume / session/list /
+ * session/set_mode / session/set_config_option·set_model；session/new·load·resume
+ * 应答携 models 与 configOptions 块。
+ *
+ * 错误码表（03 §10.6 2026-12-02 对齐官方 v1 Errors 页——全表只用官方表内值）：
+ * 坏行 -32700 / 连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602 /
+ * 会话不存在·不活跃 -32002（携 data.sessionId + data.code）/ agent 侧失败与
+ * 面自身 bug -32603（注册码携 data.code）。data.code 是 berry 注册码的机器判定
+ * 位（客户端勿解析 message）；通知形（无 id）各档均不应答、一律留诊断日志。
  */
 import type { Readable, Writable } from 'node:stream';
 import { isAbsolute } from 'node:path';
 
-import { createSdkBackend, type SdkRequest, type SdkWireFrame } from '../../src/channels/index.js';
+import { createSdkBackend, type SdkErrorFrame, type SdkRequest, type SdkWireFrame } from '../../src/channels/index.js';
 import type { SdkHttpBridge } from './types.js';
 import { BaseError, type AgentEvent, type ApprovalDecideAnswer } from '../../src/contracts/index.js';
 import type { SdkPromptImage } from '../../src/channels/index.js';
@@ -51,20 +62,29 @@ const ACP_KNOWN_VERSIONS: readonly number[] = [1];
 /** 服务端缺省 protocolVersion（请求值不在已知集时回本值——最新支持版） */
 const ACP_DEFAULT_VERSION = 1;
 
-/** JSON-RPC 2.0 错误码（协议错档——业务错走 -32000 + data.code 承载；设置位专门律的 -32602 例外见 session/set_model 处理器注） */
+/**
+ * JSON-RPC 2.0 / ACP v1 官方错误码（03 §10.6 2026-12-02 错误码对齐官方表——批内
+ * web 核验 Errors 页与 schema ErrorCode 联合：面内不再出现表外码位）。
+ *  - -32600 Invalid request：官方含「initialize 之前的请求」档（修前用 -32002——
+ *    该码官方义为 Resource not found，对按码判义的客户端是误报）；
+ *  - -32603 Internal error：官方注「Reserved for implementation-defined server
+ *    errors」——agent 侧失败（动词位异常、run 失败）与面自身 bug 同归此码，注册码
+ *    入 data.code 区分（修前业务错走 -32000——该码官方义为 Authentication
+ *    required，按官方 SDK 解码的客户端会把任何业务失败当成要认证）；
+ *  - -32002 Resource not found：会话不存在/不活跃（官方 SHOULD 携 data.sessionId）；
+ *  - -32000 Authentication required：本面不发（authMethods 空）。
+ */
 const JSONRPC_PARSE_ERROR = -32700;
+const JSONRPC_INVALID_REQUEST = -32600;
 const JSONRPC_METHOD_NOT_FOUND = -32601;
 const JSONRPC_INVALID_PARAMS = -32602;
 const JSONRPC_INTERNAL_ERROR = -32603;
-/** 服务端业务错档（SDK_/SESSION_ 族经 data.code 直出——协议错/业务错两分律） */
-const JSONRPC_SERVER_ERROR = -32000;
-/** 连接未初始化（initialize 先行律的执法档） */
-const JSONRPC_NOT_INITIALIZED = -32002;
+const ACP_RESOURCE_NOT_FOUND = -32002;
 
 /**
  * 设置位请求侧注册码（03 篇 2026-12-01 设置位专门律②）：落账位以这两码抛出的拒收
  * 属「modelId 值为请求侧可修正的坏参」——折 -32602 + data.code；其余注册码（服务端
- * 故障类，如存储损坏）走业务错档 -32000 + data.code，不按坏参档报。
+ * 故障类，如存储损坏）走 agent 侧失败档 -32603 + data.code，不按坏参档报。
  */
 const SET_MODEL_REQUEST_SIDE_CODES: ReadonlySet<string> = new Set([
   'LLM_MODEL_SPEC_INVALID',
@@ -143,8 +163,8 @@ export interface AcpFaceOptions {
   /** 诊断日志位（传输面 warn——宿主注入 stderr logger；缺席静默） */
   readonly log?: (message: string) => void;
   /**
-   * hapi 契约四腿（2026-11-10 深度适配批）——session/new|load 响应携 models
-   * 块 + configOptions（hapi ListBerryModels 数据源）、session/set_config_option·
+   * 聚合端契约六注入位（2026-11-10 深度适配批——模型轴三位 + 会话动词三位）：session/new|load|resume
+   * 响应携 models 块 + configOptions（hapi ListBerryModels 数据源）、session/set_config_option·
    * set_model 落 durable 事件、session/set_mode 走沙箱档轴。全部可选——
    * 缺席时这些扩展面降级隐藏（models 块不发、set_* 方法 -32601），非 hapi
    * 客户端（Zed 等官方 v1 消费者）零感知。
@@ -153,18 +173,40 @@ export interface AcpFaceOptions {
   readonly modelOf?: (sessionId: string) => string;
   /**
    * 模型落账位（session/set_config_option·set_model 两形共脚）。**拒收契约**（03 篇
-   * 2026-12-01 设置位专门律）：请求侧可修正的拒收以 `LLM_MODEL_SPEC_INVALID` /
-   * `LLM_CREDENTIAL_UNCONFIGURED` 两码的 BaseError 抛出（07 ux-4 批注②）——面折
-   * -32602、码入消息与 data.code，连接存活续答；其余注册码折业务错档 -32000 +
-   * data.code；非注册码异常折 -32000 不带码。会话不存在由面在触达本位前拒
-   * （SESSION_NOT_FOUND 业务错档）。抛出即不落账。
+   * 2026-12-01 设置位专门律 + 2026-12-02 错误码对齐官方表）：请求侧可修正的拒收以
+   * `LLM_MODEL_SPEC_INVALID` / `LLM_CREDENTIAL_UNCONFIGURED` 两码的 BaseError 抛出
+   * （07 ux-4 批注②）——面折 -32602、码入消息与 data.code，连接存活续答；其余注册
+   * 码折 -32603 + data.code；非注册码异常折 -32603 不带码。会话不存在/不活跃由面
+   * 在触达本位前拒（-32002 + data.sessionId + data.code）。抛出即不落账。
    */
   readonly setModelSpec?: (sessionId: string, spec: string) => void;
+  /**
+   * 沙箱档落账位（session/set_mode 扩展面消费）。**拒收契约**（03 篇 2026-12-02
+   * 会话动词错误面专门律）：会话不存在/不活跃由面在触达本位前拒（-32002 +
+   * data.sessionId + data.code）——本位只管落账；本位抛出的注册码折 -32603 +
+   * data.code，非注册码折 -32603 不带码（消息前缀「沙箱档切换失败」）。
+   */
   readonly setSandboxMode?: (sessionId: string, mode: 'read-only' | 'workspace-write' | 'danger') => void;
-  /** 会话幂等续接(行缺席抛——session/resume 扩展面消费) */
+  /**
+   * 会话幂等续接位（session/resume 扩展面消费）。**拒收契约**（03 篇 2026-12-02
+   * 会话动词错误面专门律）：会话不存在/不活跃由面在触达本位前拒（同上形）；本位
+   * 抛出的注册码折 -32603 + data.code，非注册码折 -32603 不带码（消息前缀
+   * 「会话续接失败」）。
+   */
   readonly resumeSession?: (sessionId: string) => void;
-  /** 会话清单投影(session/list 扩展面——title 空值 null 诚实缺席) */
-  readonly listSessions?: () => ReadonlyArray<{ id: string; title: string | null; lastActivityAt: number }>;
+  /**
+   * 会话清单投影位（session/list 扩展面消费）。行形：id + 展示题（空值 null 诚实
+   * 缺席——装配位经 sessionDisplayTitleOf 合并与 sanitizeTitleText 净化，05 §9
+   * 读路单源）+ 末活动时刻（epoch 毫秒——面折 ISO 8601 外发）+ 工作区根（无根行
+   * 缺席）。抛出即 agent 侧失败档（03 篇 2026-12-02 会话动词错误面专门律：注册码
+   * 携 data.code，非注册码不带码——消息前缀「会话清单读取失败」）。
+   */
+  readonly listSessions?: () => ReadonlyArray<{
+    id: string;
+    title: string | null;
+    lastActivityAt: number;
+    cwd?: string;
+  }>;
 }
 
 /** ACP 面产物（后端 + 终局 promise + 收口——serve/MCP 形同族三件） */
@@ -553,12 +595,105 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     return { ok: true, text: textParts.join('\n'), images };
   };
 
-  /** mcpServers 拒收执法（v1 有意边界——非空即 -32602 指路插件面；空/缺席受理） */
+  /**
+   * mcpServers 拒收执法（v1 有意边界——指路插件面）。受理形 = 缺席 / null / 空数组；其余
+   * 一律拒（非空数组，以及任何对象形——含空对象：官方 v1 类型是数组，对象形属坏参）。
+   */
   const mcpServersRejection = (params: Record<string, unknown>): string | undefined => {
     const servers = params.mcpServers;
     if (servers === undefined || servers === null) return undefined;
     if (Array.isArray(servers) && servers.length === 0) return undefined;
     return 'mcpServers 动态注入 v1 未承载（有意边界——MCP 客户端配置经 berry 插件面装载：plugins 命令族）；如需该能力请向上游反馈';
+  };
+
+  /**
+   * 形状坏参拒收单源（错误码表③——-32602 不带 data）：请求形应答、通知形只留诊断
+   * 日志。拒收判定与应答分支只写这一处——通知形（无 id）各档均不出应答帧，日志是
+   * 其唯一可见位，散写 `if (hasId)` 会把通知形的拒收吞成无痕。
+   */
+  const rejectParams = (id: unknown, hasId: boolean, message: string): void => {
+    if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, message);
+    else log(`坏参拒收（通知形不回帧）：${message}`);
+  };
+
+  /**
+   * 方法未承载（错误码表②——v1 基线集外的未知方法 / 扩展腿缺席）。消息恒携官方
+   * 词面 `Method not found`：不验能力位的聚合端按消息文本判回退（hapi 的
+   * set_mode·set_config_option·set_model 三处 `/method not found/i` 实证）——
+   * 中文词面会让这类客户端把「可降级」误判成硬失败。
+   */
+  const methodNotFound = (id: unknown, hasId: boolean, method: string, hint: string): void => {
+    if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `Method not found: ${method}（${hint}）`);
+    else log(`方法未受理（通知形不回帧）：${method}（${hint}）`);
+  };
+
+  /**
+   * 会话不存在/不活跃前置查（03 篇 2026-12-01 设置位专门律① / 2026-12-02 会话动词
+   * 错误面专门律——错误码表④）：受理层经 sessionStateOf 判定——缺失 =
+   * SESSION_NOT_FOUND（库面无行）、已收口 = SESSION_CLOSED（进程内已 dismantle，
+   * 与 prompt「新发拒收」同判），均 -32002 + data.sessionId + data.code 应答并返
+   * true，调用方据此不触达续接位/落账位。判定点只设这一处：续接位与落账位的会话
+   * 解析都经 manager.open——未开但库面在册的 id 回库装载、在册已 dismantle 的原样
+   * 返回，让它们去撞不可用会话，报出来的码面取决于装载走到哪一步；受理层判定与
+   * wire-core 对 prompt / getEntries 的判缺同源同码——客户端对「会话不可用」在
+   * 任何会话动词上读同一个码位与 data.code。
+   */
+  const rejectIfSessionUnavailable = (id: unknown, hasId: boolean, sessionId: string): boolean => {
+    const state = options.bridge.sessionStateOf(sessionId);
+    if (state === 'open') return false;
+    const closed = state === 'closed';
+    const code = closed ? 'SESSION_CLOSED' : 'SESSION_NOT_FOUND';
+    const message = closed ? `会话 ${sessionId} 已关闭` : `会话 ${sessionId} 不存在`;
+    log(`${code}（连接存活续答）：${sessionId}`);
+    if (hasId) writeError(id, ACP_RESOURCE_NOT_FOUND, message, { sessionId, code });
+    return true;
+  };
+
+  /**
+   * 面自身 bug 档应答单源（错误码表⑥——-32603 不带 data）：请求形应答、通知形只留
+   * 诊断日志（协议核无回复 / 意外帧形两类内部不变式破——通知形同样是唯一可见位）。
+   */
+  const rejectInternal = (id: unknown, hasId: boolean, message: string): void => {
+    if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, message);
+    else log(`面内部错误（通知形不回帧）：${message}`);
+  };
+
+  /**
+   * 协议核错误帧 → ACP 错误应答（session/prompt·session/load 的受理帧——与会话动词
+   * 前置查同码）：会话资源错（SESSION_NOT_FOUND / SESSION_CLOSED）折 -32002 +
+   * data.sessionId + data.code；其余注册码折 -32603 + data.code。
+   */
+  const rejectCoreFrame = (id: unknown, hasId: boolean, frame: SdkErrorFrame): void => {
+    if (!hasId) {
+      log(`协议核错误帧（通知形不回帧）：${frame.code} ${frame.message}`);
+      return;
+    }
+    if (frame.code === 'SESSION_NOT_FOUND' || frame.code === 'SESSION_CLOSED') {
+      writeError(id, ACP_RESOURCE_NOT_FOUND, frame.message, {
+        ...(frame.sessionId !== undefined ? { sessionId: frame.sessionId } : {}),
+        code: frame.code,
+      });
+      return;
+    }
+    writeError(id, JSONRPC_INTERNAL_ERROR, frame.message, { code: frame.code });
+  };
+
+  /**
+   * 动词位异常折面（03 篇 2026-12-01 设置位专门律③ / 2026-12-02 会话动词错误面
+   * 专门律——错误码表⑤：agent 侧失败 -32603）——new 铸造位 / resume 续接位 /
+   * set_mode 落账位 / list 清单位 / 模型轴落账位共用单源：注册码 → 携 data.code、
+   * 消息以码为前缀（客户端机器判定位不靠解析消息）；非注册码 → 不带码、消息携
+   * 动词前缀（面自身 bug 不冒充注册故障）。通知形不出应答帧——留痕只在本日志。
+   */
+  const rejectVerbFailure = (id: unknown, hasId: boolean, verbPrefix: string, err: unknown): void => {
+    const detail = err instanceof Error ? err.message : String(err);
+    log(`${verbPrefix}（连接存活续答）：${err instanceof BaseError ? `${err.code} ` : ''}${detail}`);
+    if (!hasId) return;
+    if (err instanceof BaseError) {
+      writeError(id, JSONRPC_INTERNAL_ERROR, `${err.code}: ${detail}`, { code: err.code });
+      return;
+    }
+    writeError(id, JSONRPC_INTERNAL_ERROR, `${verbPrefix}：${detail}`);
   };
 
   /** durable entry → 重放 session/update 序列（session/load 腿——user/assistant 消息 + 工具两族） */
@@ -654,9 +789,11 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     const id = msg.id;
     const params = (msg.params ?? {}) as Record<string, unknown>;
     const hasId = id !== undefined;
-    // initialize 先行律（除 initialize 本身外一切请求先过闸）
+    // initialize 先行律（除 initialize 本身外一切请求先过闸——官方 v1「initialize
+    // 之前的请求」档 = -32600 Invalid request；通知形不出应答帧只留诊断日志）
     if (!initialized && msg.method !== 'initialize') {
-      if (hasId) writeError(id, JSONRPC_NOT_INITIALIZED, '未初始化——必须先调 initialize');
+      if (hasId) writeError(id, JSONRPC_INVALID_REQUEST, '未初始化——必须先调 initialize');
+      else log('未初始化拒收（通知形不回帧）');
       return;
     }
     switch (msg.method) {
@@ -684,33 +821,36 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       case 'session/new': {
         const cwd = params.cwd;
         if (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd)) {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, 'cwd 必须为非空绝对路径（官方 v1 MUST absolute）');
+          rejectParams(id, hasId, 'cwd 必须为非空绝对路径（官方 v1 MUST absolute）');
           return;
         }
         const mcpRejection = mcpServersRejection(params);
         if (mcpRejection !== undefined) {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, mcpRejection);
+          rejectParams(id, hasId, mcpRejection);
           return;
         }
+        // try 只包铸造位（动词位异常——03 篇 2026-12-02 错误码表⑤：注册码携
+        // data.code、非注册码不带码，同归 -32603）；回执组装留在 try 之外——那里
+        // 抛出属面自身 bug，逃逸到行解码环兜底应答 -32603 不带码（同表⑥）
+        let sessionId: string;
         try {
-          const sessionId = options.createSession(cwd);
-          if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
+          sessionId = options.createSession(cwd);
         } catch (err) {
-          if (hasId)
-            writeError(id, JSONRPC_SERVER_ERROR, `会话创建失败：${err instanceof Error ? err.message : String(err)}`);
+          rejectVerbFailure(id, hasId, '会话创建失败', err);
+          return;
         }
+        if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
         return;
       }
       case 'session/prompt': {
         const sessionId = params.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '') {
-          if (hasId)
-            writeError(id, JSONRPC_INVALID_PARAMS, 'sessionId 必填（新会话走 session/new——官方 v1 恒携带恒续接语义）');
+          rejectParams(id, hasId, 'sessionId 必填（新会话走 session/new——官方 v1 恒携带恒续接语义）');
           return;
         }
         const parsed = parsePrompt(params.prompt);
         if (!parsed.ok) {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, parsed.reason);
+          rejectParams(id, hasId, parsed.reason);
           return;
         }
         serverRequestId += 1;
@@ -722,15 +862,15 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           sessionId,
         });
         if (frame === undefined) {
-          if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, '协议核无回复（内部不变式破）');
+          rejectInternal(id, hasId, '协议核无回复（内部不变式破）');
           return;
         }
         if (frame.kind === 'error') {
-          if (hasId) writeError(id, JSONRPC_SERVER_ERROR, frame.message, { code: frame.code });
+          rejectCoreFrame(id, hasId, frame);
           return;
         }
         if (frame.kind !== 'ack') {
-          if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, `意外回复帧形 ${String(frame.kind)}`);
+          rejectInternal(id, hasId, `意外回复帧形 ${String(frame.kind)}`);
           return;
         }
         // ack 到手：挂 pending 晚应答（agent_end 终态到达才 stopReason 收口）；
@@ -743,37 +883,48 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       case 'session/cancel': {
-        // 标准通知位（无应答通道）：interrupt 同蒙——agent_end(aborted) 以
-        // cancelled stopReason 收口原 session/prompt（官方 MUST）
+        // 标准通知位（官方：客户端以通知发送——无应答通道）：interrupt 同蒙——
+        // agent_end(aborted) 以 cancelled stopReason 收口原 session/prompt（官方 MUST）。
+        // 带 id 的请求形（非官方 SDK 形）按请求律应答——JSON-RPC 带 id 即请求，不以
+        // 静默悬死代替应答（错误码表⑥同律）：缺参 -32602 / 会话不存在 -32002 / 受理 {}
         const sessionId = params.sessionId;
-        if (typeof sessionId === 'string' && sessionId !== '') {
-          roundTrip({ verb: 'interrupt', sessionId });
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          rejectParams(id, hasId, 'session/cancel 的 sessionId 必填');
+          return;
         }
+        const cancelled = roundTrip({ verb: 'interrupt', sessionId });
+        // interrupt 无成功应答帧（受理经事件流可观察）——回形只有错误帧一种：会话不存在，或
+        // interruptSession 抛出被 roundTrip 收容的 SDK_SUBMIT_REJECTED 帧
+        if (cancelled?.kind === 'error') {
+          rejectCoreFrame(id, hasId, cancelled);
+          return;
+        }
+        if (hasId) writeResult(id, {});
         return;
       }
       case 'session/load': {
         const sessionId = params.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '') {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, 'sessionId 必填');
+          rejectParams(id, hasId, 'sessionId 必填');
           return;
         }
         const mcpRejection = mcpServersRejection(params);
         if (mcpRejection !== undefined) {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, mcpRejection);
+          rejectParams(id, hasId, mcpRejection);
           return;
         }
         // 全量重放（官方 MUST replay 整段对话——无游标参数，增量合并归客户端）
         const frame = roundTrip({ verb: 'getEntries', sessionId, since: -1 });
         if (frame === undefined) {
-          if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, '协议核无回复（内部不变式破）');
+          rejectInternal(id, hasId, '协议核无回复（内部不变式破）');
           return;
         }
         if (frame.kind === 'error') {
-          if (hasId) writeError(id, JSONRPC_SERVER_ERROR, frame.message, { code: frame.code });
+          rejectCoreFrame(id, hasId, frame);
           return;
         }
         if (frame.kind !== 'entries') {
-          if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, `意外回复帧形 ${String(frame.kind)}`);
+          rejectInternal(id, hasId, `意外回复帧形 ${String(frame.kind)}`);
           return;
         }
         let lastSeq = -1;
@@ -783,45 +934,81 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         }
         // 直播订阅挂接（hello after=尾 seq：重放窗已手动消费——建流零重放；
         // 未决 ask 重推经直播路由转发 request_permission——重连客户端的正当补推）
-        roundTrip({ verb: 'hello', protocolVersion: SDK_PROTOCOL_VERSION, sessionId, after: lastSeq });
+        const subscribed = roundTrip({
+          verb: 'hello',
+          protocolVersion: SDK_PROTOCOL_VERSION,
+          sessionId,
+          after: lastSeq,
+        });
+        // 订阅挂接失败只留诊断日志、结果不变：重放已外发，回错误会让客户端丢弃已收到的
+        // 历史——客户端此后收不到直播是已知窄面，日志是唯一可见位。失败三形：协议核
+        // 抛出（roundTrip 收容为错误帧）/ 无回帧（不变式破）/ hello 帧先出而随后的错帧
+        // （游标被拒·会话不可用）走直播路由——roundTrip 只取首帧取不到它，故以协议核
+        // 订阅账复核为准
+        if (subscribed === undefined) log(`直播订阅挂接无回帧（协议核不变式破）：${sessionId}`);
+        else if (subscribed.kind === 'error')
+          log(`直播订阅挂接失败（重放已外发，结果不变）：${subscribed.code} ${sessionId}`);
+        else if (!wire.core.isSubscribed(sessionId))
+          log(`直播订阅未挂接（重放已外发，结果不变）：订阅游标被拒或会话不可用 ${sessionId}`);
         if (hasId) writeResult(id, hapiSessionBlocks(sessionId));
         return;
       }
       case 'session/resume': {
         // hapi 扩展面（深度适配批）——berry 会话在 SQLite 库面幂等续接:
         // 不重放历史（hapi Hub 是转录源——resume 只需恢复句柄与 blocks）。
-        // 可选腿缺席时与「不声明即不受理」同律(-32601)——非 hapi 宿主零感知
+        // 可选腿缺席即 -32601（受理判据 = 注入腿在场——能力位不声明，03 篇
+        // 2026-12-02 定形注）
         if (options.resumeSession === undefined) {
-          if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `方法未受理：${msg.method}（v1 声明集外）`);
+          methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
         }
         const sessionId = params.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '') {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, 'sessionId 必填');
+          rejectParams(id, hasId, 'sessionId 必填');
           return;
         }
+        // mcpServers 与 session/new·session/load 同拒收形（03 篇 2026-12-02 甲——
+        // 如实拒优于静默吞；修前为静默忽略）；cwd 只是客户端提示位，不作改根受理
+        const mcpRejection = mcpServersRejection(params);
+        if (mcpRejection !== undefined) {
+          rejectParams(id, hasId, mcpRejection);
+          return;
+        }
+        // 会话不可用前置查（03 篇 2026-12-02 会话动词错误面专门律——错误码表④）——
+        // 不存在/已收口均不触续接位
+        if (rejectIfSessionUnavailable(id, hasId, sessionId)) return;
         try {
           options.resumeSession?.(sessionId);
-          if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
         } catch (err) {
-          if (hasId)
-            writeError(id, JSONRPC_SERVER_ERROR, `会话续接失败：${err instanceof Error ? err.message : String(err)}`);
+          rejectVerbFailure(id, hasId, '会话续接失败', err);
+          return;
         }
+        if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
         return;
       }
       case 'session/list': {
-        // hapi 扩展面——标题净化投影(title 空值诚实缺席)
+        // hapi 扩展面——库面行投影（title 空值诚实缺席；cwd/updatedAt 取官方
+        // SessionInfo 类型位——入参 cwd/cursor 不受理，03 篇 2026-12-02 定形注）
         if (options.listSessions === undefined) {
-          if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `方法未受理：${msg.method}（v1 声明集外）`);
+          methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
         }
-        const rows = options.listSessions();
+        // 清单位也在动词位异常律内（修前无 try——抛出即无应答，客户端悬挂至超时）
+        let rows: ReturnType<NonNullable<AcpFaceOptions['listSessions']>>;
+        try {
+          rows = options.listSessions();
+        } catch (err) {
+          rejectVerbFailure(id, hasId, '会话清单读取失败', err);
+          return;
+        }
         if (hasId)
           writeResult(id, {
             sessions: rows.map((row) => ({
               sessionId: row.id,
+              ...(row.cwd !== undefined ? { cwd: row.cwd } : {}),
               ...(row.title !== null ? { title: row.title } : {}),
-              updatedAt: row.lastActivityAt,
+              // 官方 SessionInfo.updatedAt = ISO 8601 字符串（注入位给 epoch 毫秒——面折）
+              updatedAt: new Date(row.lastActivityAt).toISOString(),
             })),
           });
         return;
@@ -829,13 +1016,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       case 'session/set_mode': {
         // hapi 扩展面——沙箱档轴(与 DSH/Hermes 家族的 set_mode 轴同形)
         if (options.setSandboxMode === undefined) {
-          if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `方法未受理：${msg.method}（v1 声明集外）`);
+          methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
         }
         const sessionId = params.sessionId;
         const modeId = params.modeId;
         if (typeof sessionId !== 'string' || sessionId === '' || typeof modeId !== 'string') {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, 'sessionId 与 modeId 必填');
+          rejectParams(id, hasId, 'sessionId 与 modeId 必填');
           return;
         }
         const SANDBOX_BY_ACP_MODE: Record<string, string> = {
@@ -846,17 +1033,19 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         };
         const sandbox = SANDBOX_BY_ACP_MODE[modeId];
         if (sandbox === undefined) {
-          if (hasId)
-            writeError(id, JSONRPC_INVALID_PARAMS, `modeId 须为 ${Object.keys(SANDBOX_BY_ACP_MODE).join('/')} 之一`);
+          rejectParams(id, hasId, `modeId 须为 ${Object.keys(SANDBOX_BY_ACP_MODE).join('/')} 之一`);
           return;
         }
+        // 会话不可用前置查（03 篇 2026-12-02 会话动词错误面专门律——错误码表④）——
+        // 不存在/已收口均不触落账位
+        if (rejectIfSessionUnavailable(id, hasId, sessionId)) return;
         try {
           options.setSandboxMode?.(sessionId, sandbox as 'read-only' | 'workspace-write' | 'danger');
-          if (hasId) writeResult(id, {});
         } catch (err) {
-          if (hasId)
-            writeError(id, JSONRPC_SERVER_ERROR, `沙箱档切换失败：${err instanceof Error ? err.message : String(err)}`);
+          rejectVerbFailure(id, hasId, '沙箱档切换失败', err);
+          return;
         }
+        if (hasId) writeResult(id, {});
         return;
       }
       case 'session/set_config_option':
@@ -866,55 +1055,47 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         // 官方回执形——schema 强制携带)
         const sessionId = params.sessionId;
         if (options.setModelSpec === undefined) {
-          if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `方法未受理：${msg.method}（v1 声明集外）`);
+          methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
         }
         const isConfigOption = msg.method === 'session/set_config_option';
         const configId = isConfigOption ? params.configId : 'model';
         const value = isConfigOption ? params.value : params.modelId;
         if (typeof sessionId !== 'string' || sessionId === '' || typeof value !== 'string' || value === '') {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, 'sessionId 与模型标识必填');
+          rejectParams(id, hasId, 'sessionId 与模型标识必填');
           return;
         }
         if (isConfigOption && configId !== 'model') {
-          if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, `未知 configId：${String(configId)}(仅 model 可配)`);
+          rejectParams(id, hasId, `未知 configId：${String(configId)}(仅 model 可配)`);
           return;
         }
-        // 会话不存在（03 篇 2026-12-01 设置位专门律①）：受理层经 sessionStateOf 前置查
-        // ——业务错档，与 prompt 等既有会话动词同律，且不触落账位（落账位的会话
-        // 解析经 manager.open 回库装载，坏 id 会抛数据损坏码——码面失真）
-        if (options.bridge.sessionStateOf(sessionId) === 'missing') {
-          if (hasId) writeError(id, JSONRPC_SERVER_ERROR, `会话 ${sessionId} 不存在`, { code: 'SESSION_NOT_FOUND' });
-          return;
-        }
+        // 会话不可用（03 篇 2026-12-01 设置位专门律① + 2026-12-02 错误码表④）：
+        // 受理层前置查，不触落账位
+        if (rejectIfSessionUnavailable(id, hasId, sessionId)) return;
+        // try 只包落账位（抛出即不落账——落账位契约：正常返回才算落账）；回执组装
+        // 留在 try 之外（同 session/new 注——组装抛出走行解码环兜底 -32603）
         try {
           options.setModelSpec?.(sessionId, value);
-          if (hasId) writeResult(id, isConfigOption ? { configOptions: modelConfigOptions(sessionId) } : {});
         } catch (err) {
-          // 错误面（03 篇 2026-12-01 设置位专门律②③；抛出即不落账——落账位契约：
-          // 正常返回才算落账）：②请求侧两码折 -32602、码入消息与 data.code，连接
-          // 存活续答（专门律胜「协议错/业务错两分」通则）；③其余注册码 = 服务端
-          // 故障类，业务错档携 data.code（不按坏参档报）；非注册码异常 = 真 bug
-          // 面，业务错档不带码（不冒充协议错）
-          if (err instanceof BaseError) {
+          // 错误面（03 篇 2026-12-01 设置位专门律②③）：②请求侧两码折 -32602、码入
+          // 消息与 data.code，连接存活续答（模型轴独有的请求侧注册码档——错误码表
+          // ③′）；③其余走与会话动词同款的 rejectVerbFailure（错误码表⑤）
+          if (err instanceof BaseError && SET_MODEL_REQUEST_SIDE_CODES.has(err.code)) {
             // 留痕先于应答分支（通知形无应答帧——拒收只在本日志可见）
             log(`模型设置拒收（连接存活续答）：${err.code} ${err.message}`);
-            if (SET_MODEL_REQUEST_SIDE_CODES.has(err.code)) {
-              if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, `${err.code}: ${err.message}`, { code: err.code });
-            } else if (hasId) {
-              writeError(id, JSONRPC_SERVER_ERROR, `${err.code}: ${err.message}`, { code: err.code });
-            }
+            if (hasId) writeError(id, JSONRPC_INVALID_PARAMS, `${err.code}: ${err.message}`, { code: err.code });
             return;
           }
-          if (hasId)
-            writeError(id, JSONRPC_SERVER_ERROR, `模型切换失败：${err instanceof Error ? err.message : String(err)}`);
+          rejectVerbFailure(id, hasId, '模型切换失败', err);
+          return;
         }
+        if (hasId) writeResult(id, isConfigOption ? { configOptions: modelConfigOptions(sessionId) } : {});
         return;
       }
       default:
-        // v1 可选方法族不声明即不受理（session/resume·close·list、fs/*、
-        // terminal/* 等——挂账随真实客户端需求另裁）
-        if (hasId) writeError(id, JSONRPC_METHOD_NOT_FOUND, `方法未受理：${msg.method}（v1 声明集外）`);
+        // v1 可选方法族不声明即不受理（session/close、fs/*、terminal/* 等——
+        // 挂账随真实客户端需求另裁；resume·list 等扩展腿在场时在前序 case 受理）
+        methodNotFound(id, hasId, msg.method, 'v1 声明集外');
         return;
     }
   };
@@ -928,8 +1109,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
       if (line !== '') {
+        let parsed: Parameters<typeof dispatch>[0] | undefined;
         try {
-          dispatch(JSON.parse(line) as Parameters<typeof dispatch>[0]);
+          parsed = JSON.parse(line) as Parameters<typeof dispatch>[0];
+          dispatch(parsed);
         } catch (err) {
           if (err instanceof SyntaxError) {
             writeMessage({
@@ -938,7 +1121,18 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
               error: { code: JSONRPC_PARSE_ERROR, message: `坏行（非合法 JSON）：${err.message}` },
             });
           } else {
-            log(`分派异常：${err instanceof Error ? err.message : String(err)}`);
+            // 兜底应答（03 篇 2026-12-02 错误码表⑥）：动词位 try 之外的抛出 = 面
+            // 自身 bug——请求形（有 method 且带 id，含 JSON-RPC 合法但不鼓励的 null）
+            // 回 -32603 不带码，不以静默悬死代替应答（id null 照答——与其余各档同形：
+            // 形状坏参档对 {id: null} 请求即回 id null 应答，兜底档不该有第二套规则）；
+            // 通知形（无 id）不出应答帧，对服务端请求的应答帧也不回（其 id 是本面
+            // 自己的请求 id——回错误帧会造成协议错位）——两者一律留诊断日志
+            const detail = err instanceof Error ? err.message : String(err);
+            log(`分派异常（连接存活续答）：${detail}`);
+            const id = parsed?.id;
+            if (typeof parsed?.method === 'string' && id !== undefined) {
+              writeError(id, JSONRPC_INTERNAL_ERROR, `内部错误：${detail}`);
+            }
           }
         }
       }

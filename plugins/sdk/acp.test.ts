@@ -32,7 +32,7 @@ interface RpcMessage {
     [key: string]: unknown;
   };
   result?: unknown;
-  error?: { code: number; message: string; data?: { code?: string } };
+  error?: { code: number; message: string; data?: { code?: string; sessionId?: string } };
 }
 
 /** 内存会话事件（假桥宇宙） */
@@ -92,6 +92,21 @@ interface RigOpts {
   readonly modelLegs?: Pick<AcpFaceOptions, 'modelCatalog' | 'modelOf' | 'setModelSpec'>;
   /** 诊断日志捕获位（face 的 log 注入——拒收留痕断言面） */
   readonly log?: (message: string) => void;
+  /** 聚合端扩展腿注入位（resume / list / set_mode 三腿——缺席即扩展面隐藏 -32601） */
+  readonly sessionLegs?: Pick<AcpFaceOptions, 'resumeSession' | 'listSessions' | 'setSandboxMode'>;
+  /** 会话铸造位注入位（createSession 抛出形的断言面——缺席用缺省铸造） */
+  readonly createSession?: AcpFaceOptions['createSession'];
+  /** prompt 受理拒收注入位（桥 submitPrompt 抛 status 400——协议核受理拒帧的断言面） */
+  readonly rejectPrompt?: Error;
+  /** getEntries 抛错注入位（桥 queryEntries 抛非 400——协议核上抛后由面收容折帧的断言面） */
+  readonly rejectEntries?: Error;
+  /**
+   * 直播订阅挂接失败注入位（只作用在重放读面之后——恰在 session/load 的 hello 腿上）：
+   * 'cursor' = 高水位报 0（hello 帧先出、随后的游标被拒错帧走直播路由——协议核的真实拒订序；
+   * 生产序里 after 恒小于高水位、当前不触发，本形是防御面的锁）；
+   * 'throw' = highWaterOf 抛（协议核在 hello 帧之前抛、被面收容为错误帧）
+   */
+  readonly breakLiveSubscribe?: 'cursor' | 'throw';
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -123,11 +138,16 @@ function rig(opts: RigOpts = {}) {
   }
 
   const sessions = new Map<string, MemEvent[]>();
+  /** 进程内已收口会话集（sessionStateOf = 'closed' 的假桥宇宙位——dismantle 态钉位形） */
+  const closedSessions = new Set<string>();
   const createdCWds = new Map<string, string>();
   const interrupted: string[] = [];
+  let entriesServed = false; // getEntries 读面已服务位（直播订阅挂接失败注入的相位判据）
 
   const bridge: SdkHttpBridge = {
     submitPrompt: (submit) => {
+      // 受理拒收注入（host 受理链 400 拒收形——协议核折 SDK_SUBMIT_REJECTED 错误帧）
+      if (opts.rejectPrompt !== undefined) throw opts.rejectPrompt;
       let sid = submit.sessionId;
       if (sid === undefined) {
         sid = `s-${sessions.size + 1}`;
@@ -152,6 +172,8 @@ function rig(opts: RigOpts = {}) {
     },
     interruptSession: (sessionId) => interrupted.push(sessionId),
     queryEntries: (sessionId, since) => {
+      if (opts.rejectEntries !== undefined) throw opts.rejectEntries;
+      entriesServed = true;
       const log = sessions.get(sessionId) ?? [];
       const entries: SdkDurableEntry[] = log
         .filter((e) => e.seq > since && e.seq < log.length)
@@ -160,24 +182,33 @@ function rig(opts: RigOpts = {}) {
     },
     listSessions: () => [],
     countSessions: () => 0,
-    highWaterOf: (sessionId) => sessions.get(sessionId)?.length,
-    sessionStateOf: (sessionId) => (sessions.has(sessionId) ? 'open' : 'missing'),
+    highWaterOf: (sessionId) => {
+      // 重放读面已服务后再抛 = 恰在 session/load 的直播订阅挂接（hello）腿上失败
+      if (entriesServed && opts.breakLiveSubscribe === 'throw') throw new Error('boom-hello');
+      if (entriesServed && opts.breakLiveSubscribe === 'cursor') return 0;
+      return sessions.get(sessionId)?.length;
+    },
+    sessionStateOf: (sessionId) =>
+      closedSessions.has(sessionId) ? 'closed' : sessions.has(sessionId) ? 'open' : 'missing',
     retryProbeOf: () => null,
   };
 
   const face: AcpFaceHandle = runAcpFace({
     io: { input, output },
     bridge,
-    createSession: (cwd) => {
-      const sid = `s-new-${sessions.size + 1}`;
-      sessions.set(sid, []);
-      createdCWds.set(sid, cwd);
-      return sid;
-    },
+    createSession:
+      opts.createSession ??
+      ((cwd) => {
+        const sid = `s-new-${sessions.size + 1}`;
+        sessions.set(sid, []);
+        createdCWds.set(sid, cwd);
+        return sid;
+      }),
     serverInfo: { name: 'berry-agent', version: 'test' },
     ...(opts.backendId !== undefined ? { backendId: opts.backendId } : {}),
     ...(opts.writeDrainTimeoutMs !== undefined ? { writeDrainTimeoutMs: opts.writeDrainTimeoutMs } : {}),
     ...(opts.modelLegs ?? {}),
+    ...(opts.sessionLegs ?? {}),
     ...(opts.log !== undefined ? { log: opts.log } : {}),
   });
 
@@ -185,6 +216,7 @@ function rig(opts: RigOpts = {}) {
     face,
     messages,
     sessions,
+    closed: closedSessions,
     createdCWds,
     interrupted,
     /** 发请求并等该 id 应答 */
@@ -218,8 +250,8 @@ function rig(opts: RigOpts = {}) {
 }
 
 /** 先 initialize + session/new 起手（多数用例公共序） */
-async function bootSession(): Promise<ReturnType<typeof rig> & { sessionId: string }> {
-  const r = rig();
+async function bootSession(opts: RigOpts = {}): Promise<ReturnType<typeof rig> & { sessionId: string }> {
+  const r = rig(opts);
   const init = await r.ask('initialize', { protocolVersion: 1, clientCapabilities: {} });
   expect(init.error).toBeUndefined();
   const created = await r.ask('session/new', { cwd: '/tmp/ws', mcpServers: [] });
@@ -249,10 +281,20 @@ describe('ACP 面：initialize（握手与能力位）', () => {
     expect((resp.result as { protocolVersion: number }).protocolVersion).toBe(1);
   });
 
-  it('initialize 先行律：未初始化请求 -32002', async () => {
+  it('initialize 先行律：未初始化请求 -32600（官方「initialize 之前的请求」档——不带 data）', async () => {
     const r = rig();
     const resp = await r.ask('session/new', { cwd: '/tmp/ws' });
-    expect(resp.error?.code).toBe(-32002);
+    expect(resp.error?.code).toBe(-32600);
+    expect(resp.error?.data).toBeUndefined();
+    // 通知形不出应答帧，只留诊断日志
+    const logs: string[] = [];
+    const quiet = rig({ log: (message) => logs.push(message) });
+    quiet.notify('session/new', { cwd: '/tmp/ws' });
+    await quiet.tick();
+    expect(quiet.messages.length).toBe(0);
+    expect(logs.some((line) => line.includes('未初始化拒收'))).toBe(true);
+    quiet.end();
+    r.end();
   });
 });
 
@@ -377,15 +419,15 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     expect(resp.error?.message).toContain('上游 500');
   });
 
-  it('未知会话 = 业务错档（-32000 + data.code SESSION_NOT_FOUND）', async () => {
+  it('未知会话 = 会话资源错（-32002 + data.sessionId + data.code SESSION_NOT_FOUND）', async () => {
     const r = rig();
     await r.ask('initialize', { protocolVersion: 1 });
     const resp = await r.ask('session/prompt', {
       sessionId: 's-nope',
       prompt: [{ type: 'text', text: 'q' }],
     });
-    expect(resp.error?.code).toBe(-32000);
-    expect(resp.error?.data?.code).toBe('SESSION_NOT_FOUND');
+    expect(resp.error?.code).toBe(-32002);
+    expect(resp.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
   });
 
   it('image 内容块受理（promptCapabilities.image 的兑现）+ 不支持类型拒 -32602', async () => {
@@ -645,7 +687,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('受理层校验先于落账：缺参 / 未知 configId = -32602；模型轴腿缺席 = -32601（不声明即不受理）', async () => {
+  it('受理层校验先于落账：缺参 / 未知 configId = -32602；模型轴腿缺席 = -32601（消息携官方词面 Method not found）', async () => {
     const { r, committed } = rigWithModelLegs(() => {});
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
@@ -658,18 +700,20 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
 
     const bare = rig();
     await bare.ask('initialize', { protocolVersion: 1 });
-    expect((await bare.ask('session/set_model', { sessionId: 's-1', modelId: 'a/b' })).error?.code).toBe(-32601);
+    const absent = await bare.ask('session/set_model', { sessionId: 's-1', modelId: 'a/b' });
+    expect(absent.error?.code).toBe(-32601);
+    expect(absent.error?.message).toMatch(/method not found/i);
     bare.end();
   });
 
-  it('非注册码异常折业务错档 -32000（既有形锁——真 bug 面不冒充协议错）；抛出即不落账', async () => {
+  it('非注册码异常折 agent 侧失败档 -32603 不带码（真 bug 面不冒充注册码族）；抛出即不落账', async () => {
     const { r, committed, currentOf } = rigWithModelLegs(() => {
       throw new Error('boom');
     });
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
     const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
-    expect(failed.error?.code).toBe(-32000);
+    expect(failed.error?.code).toBe(-32603);
     expect(failed.error?.message).toContain('模型切换失败');
     // 真 bug 面不携码（不冒充注册码族）
     expect(failed.error?.data).toBeUndefined();
@@ -679,7 +723,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('请求侧两码之外的注册码（服务端故障类）走业务错档 -32000 + data.code（不按坏参档报——03 篇专门律③）', async () => {
+  it('请求侧两码之外的注册码（服务端故障类）走 agent 侧失败档 -32603 + data.code（不按坏参档报——03 篇专门律③）', async () => {
     const { r, committed } = rigWithModelLegs(() => {
       // 落账位回库装载遇损坏存储的同形注入（存储类注册码——非 modelId 之过）
       throw new BaseError('PERSIST_DATA_CORRUPT', '会话日志损坏');
@@ -687,14 +731,14 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
     const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
-    expect(failed.error?.code).toBe(-32000);
+    expect(failed.error?.code).toBe(-32603);
     expect(failed.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
     expect(committed).toEqual([]);
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('会话不存在：两形均 SESSION_NOT_FOUND 业务错档（-32000 + data.code），落账位不被触达（03 篇设置位专门律①）', async () => {
+  it('会话不存在：两形均 -32002 + data.sessionId + data.code SESSION_NOT_FOUND，落账位不被触达（03 篇设置位专门律①）', async () => {
     const { r, committed } = rigWithModelLegs(() => {});
     await r.ask('initialize', { protocolVersion: 1 });
     for (const params of [
@@ -703,8 +747,8 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     ]) {
       const method = 'modelId' in params ? 'session/set_model' : 'session/set_config_option';
       const resp = await r.ask(method, params);
-      expect(resp.error?.code).toBe(-32000);
-      expect(resp.error?.data?.code).toBe('SESSION_NOT_FOUND');
+      expect(resp.error?.code).toBe(-32002);
+      expect(resp.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
       expect(resp.result).toBeUndefined();
     }
     expect(committed).toEqual([]);
@@ -752,8 +796,588 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
   });
 });
 
+describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿——会话动词错误面与回执形）', () => {
+  type LegFailure = { resume?: unknown; mode?: unknown; list?: unknown };
+  /** 三腿在场 rig：各腿按需抛出（undefined = 正常返回），落账账本记录触达 */
+  function rigWithSessionLegs(fail: LegFailure, log?: (message: string) => void) {
+    const touched = { resume: [] as string[], mode: [] as Array<[string, string]>, list: 0 };
+    const r = rig({
+      sessionLegs: {
+        resumeSession: (sessionId) => {
+          touched.resume.push(sessionId);
+          if (fail.resume !== undefined) throw fail.resume;
+        },
+        setSandboxMode: (sessionId, mode) => {
+          touched.mode.push([sessionId, mode]);
+          if (fail.mode !== undefined) throw fail.mode;
+        },
+        listSessions: () => {
+          touched.list += 1;
+          if (fail.list !== undefined) throw fail.list;
+          return [];
+        },
+      },
+      ...(log !== undefined ? { log } : {}),
+    });
+    return { r, touched };
+  }
+
+  it('session/new 铸造位异常：注册码 -32603 + data.code（消息以码为前缀）；非注册码 -32603 不带码（消息携「会话创建失败」）', async () => {
+    let failure: unknown = new BaseError('PERSIST_DATA_CORRUPT', '会话日志损坏');
+    const r = rig({
+      createSession: () => {
+        if (failure !== undefined) throw failure;
+        return 's-recovered';
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const registered = await r.ask('session/new', { cwd: '/tmp/ws' });
+    expect(registered.result).toBeUndefined();
+    expect(registered.error?.code).toBe(-32603);
+    expect(registered.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
+    expect(registered.error?.message).toBe('PERSIST_DATA_CORRUPT: 会话日志损坏');
+
+    failure = new Error('boom');
+    const plain = await r.ask('session/new', { cwd: '/tmp/ws' });
+    expect(plain.error?.code).toBe(-32603);
+    expect(plain.error?.data).toBeUndefined(); // 面 bug 不携码（不冒充注册码族）
+    expect(plain.error?.message).toBe('会话创建失败：boom');
+
+    // 连接存活：铸造位恢复后照常回执
+    failure = undefined;
+    expect((await r.ask('session/new', { cwd: '/tmp/ws' })).result).toBeDefined();
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/resume：腿缺席 -32601（消息携官方词面）；缺 sessionId / mcpServers 非空（含对象形）-32602 且不触续接位；会话不存在 -32002 且不触续接位', async () => {
+    const bare = rig();
+    await bare.ask('initialize', { protocolVersion: 1 });
+    const absent = await bare.ask('session/resume', { sessionId: 's-1' });
+    expect(absent.error?.code).toBe(-32601);
+    expect(absent.error?.message).toMatch(/^Method not found: session\/resume/);
+    bare.end();
+
+    const { r, touched } = rigWithSessionLegs({});
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    expect((await r.ask('session/resume', {})).error?.code).toBe(-32602);
+    // mcpServers 与 session/new·load 同拒收形（修前为静默忽略——如实拒优于静默吞）：
+    // 受理形 = 缺席/null/空数组；非空数组与任何对象形（含空对象）一律拒
+    expect((await r.ask('session/resume', { sessionId, mcpServers: [{ name: 'x', command: 'y' }] })).error?.code).toBe(
+      -32602,
+    );
+    expect((await r.ask('session/resume', { sessionId, mcpServers: {} })).error?.code).toBe(-32602);
+    expect((await r.ask('session/resume', { sessionId, mcpServers: null, cwd: '/tmp/ws' })).error).toBeUndefined();
+    expect(touched.resume).toEqual([sessionId]);
+
+    const missing = await r.ask('session/resume', { sessionId: 's-nope' });
+    expect(missing.result).toBeUndefined();
+    expect(missing.error?.code).toBe(-32002);
+    expect(missing.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
+    expect(touched.resume).toEqual([sessionId]); // 拒收均未触达续接位
+
+    // 在场会话：续接位恰再触达一次，回执携 sessionId
+    const ok = await r.ask('session/resume', { sessionId });
+    expect(ok.error).toBeUndefined();
+    expect((ok.result as { sessionId: string }).sessionId).toBe(sessionId);
+    expect(touched.resume).toEqual([sessionId, sessionId]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/resume 续接位异常：注册码 -32603 携 data.code；非注册码不带码（「会话续接失败」前缀）；在场会话回执携 models 块', async () => {
+    const fail: LegFailure = { resume: new BaseError('PERSIST_DATA_CORRUPT', '续接装载遇库损坏') };
+    const r = rig({
+      sessionLegs: {
+        resumeSession: () => {
+          if (fail.resume !== undefined) throw fail.resume;
+        },
+      },
+      modelLegs: {
+        modelCatalog: () => [{ id: 'ready/m1', name: 'M1' }],
+        modelOf: () => 'ready/m1',
+        setModelSpec: () => {},
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+
+    const registered = await r.ask('session/resume', { sessionId });
+    expect(registered.error?.code).toBe(-32603);
+    expect(registered.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
+    expect(registered.error?.message).toBe('PERSIST_DATA_CORRUPT: 续接装载遇库损坏');
+
+    fail.resume = new Error('boom');
+    const plain = await r.ask('session/resume', { sessionId });
+    expect(plain.error?.code).toBe(-32603);
+    expect(plain.error?.data).toBeUndefined();
+    expect(plain.error?.message).toBe('会话续接失败：boom');
+
+    fail.resume = undefined;
+    const ok = (await r.ask('session/resume', { sessionId })).result as {
+      sessionId: string;
+      models: { currentModelId: string };
+      configOptions: Array<{ id: string; currentValue: string }>;
+    };
+    expect(ok.sessionId).toBe(sessionId);
+    expect(ok.models.currentModelId).toBe('ready/m1');
+    expect(ok.configOptions[0]?.id).toBe('model');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/list：腿缺席 -32601；回执投影（cwd 在场、title 空值缺席、updatedAt = ISO 8601）；入参 cwd/cursor 不受理；清单位异常两档；连接存活', async () => {
+    const bare = rig();
+    await bare.ask('initialize', { protocolVersion: 1 });
+    expect((await bare.ask('session/list', {})).error?.code).toBe(-32601);
+    bare.end();
+
+    const fail: LegFailure = {};
+    const rows = [
+      { id: 'a', title: 'T', lastActivityAt: Date.UTC(2026, 10, 30, 12, 0, 0), cwd: '/ws/a' },
+      { id: 'b', title: null, lastActivityAt: 7 },
+    ];
+    const r = rig({
+      sessionLegs: {
+        listSessions: () => {
+          if (fail.list !== undefined) throw fail.list;
+          return rows;
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const expected = {
+      sessions: [
+        { sessionId: 'a', cwd: '/ws/a', title: 'T', updatedAt: '2026-11-30T12:00:00.000Z' },
+        { sessionId: 'b', updatedAt: '1970-01-01T00:00:00.007Z' },
+      ],
+    };
+    expect((await r.ask('session/list', {})).result).toEqual(expected);
+    // 入参 cwd/cursor 不受理（03 篇 2026-12-02 定形注：会话根是探测出的工作区根，
+    // 非调用方 cwd——按 cwd 逐字过滤必漏子目录会话）
+    expect((await r.ask('session/list', { cwd: '/elsewhere', cursor: 'opaque' })).result).toEqual(expected);
+
+    fail.list = new BaseError('PERSIST_DATA_CORRUPT', '库损坏');
+    const registered = await r.ask('session/list', {});
+    expect(registered.error?.code).toBe(-32603);
+    expect(registered.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
+    expect(registered.error?.message).toBe('PERSIST_DATA_CORRUPT: 库损坏');
+
+    fail.list = new Error('boom');
+    const plain = await r.ask('session/list', {});
+    expect(plain.error?.code).toBe(-32603);
+    expect(plain.error?.data).toBeUndefined();
+    expect(plain.error?.message).toBe('会话清单读取失败：boom');
+
+    fail.list = undefined;
+    expect((await r.ask('session/list', {})).error).toBeUndefined(); // 连接存活
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/set_mode：腿缺席 -32601；缺参 / 词表外 -32602 且不触落账位；会话不存在 -32002 且不触落账位', async () => {
+    const bare = rig();
+    await bare.ask('initialize', { protocolVersion: 1 });
+    expect((await bare.ask('session/set_mode', { sessionId: 's-1', modeId: 'read_only' })).error?.code).toBe(-32601);
+    bare.end();
+
+    const { r, touched } = rigWithSessionLegs({});
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    expect((await r.ask('session/set_mode', { sessionId })).error?.code).toBe(-32602);
+    expect((await r.ask('session/set_mode', { modeId: 'read_only' })).error?.code).toBe(-32602);
+    expect((await r.ask('session/set_mode', { sessionId, modeId: 'yolo' })).error?.code).toBe(-32602);
+    const missing = await r.ask('session/set_mode', { sessionId: 's-nope', modeId: 'read_only' });
+    expect(missing.result).toBeUndefined();
+    expect(missing.error?.code).toBe(-32002);
+    expect(missing.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
+    expect(touched.mode).toEqual([]); // 四次拒收均未触达落账位
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/set_mode 四词映射与回执：default/accept_edits→workspace-write、read_only→read-only、dont_ask→danger，回执 {}', async () => {
+    const { r, touched } = rigWithSessionLegs({});
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    for (const modeId of ['default', 'read_only', 'accept_edits', 'dont_ask']) {
+      const resp = await r.ask('session/set_mode', { sessionId, modeId });
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({});
+    }
+    expect(touched.mode).toEqual([
+      [sessionId, 'workspace-write'],
+      [sessionId, 'read-only'],
+      [sessionId, 'workspace-write'],
+      [sessionId, 'danger'],
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/set_mode 落账位异常：注册码 -32603 携 data.code；非注册码不带码（「沙箱档切换失败」前缀）', async () => {
+    const fail: LegFailure = { mode: new BaseError('PERSIST_DATA_CORRUPT', '落账遇库损坏') };
+    const { r } = rigWithSessionLegs(fail);
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+
+    const registered = await r.ask('session/set_mode', { sessionId, modeId: 'read_only' });
+    expect(registered.error?.code).toBe(-32603);
+    expect(registered.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
+    expect(registered.error?.message).toBe('PERSIST_DATA_CORRUPT: 落账遇库损坏');
+
+    fail.mode = new Error('boom');
+    const plain = await r.ask('session/set_mode', { sessionId, modeId: 'read_only' });
+    expect(plain.error?.code).toBe(-32603);
+    expect(plain.error?.data).toBeUndefined();
+    expect(plain.error?.message).toBe('沙箱档切换失败：boom');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('会话已收口（closed）：resume / set_mode / set_model / set_config_option 均 -32002 + SESSION_CLOSED，四腿不被触达', async () => {
+    const touched = { resume: [] as string[], mode: [] as string[], model: [] as string[] };
+    const r = rig({
+      sessionLegs: {
+        resumeSession: (sessionId) => touched.resume.push(sessionId),
+        setSandboxMode: (sessionId) => touched.mode.push(sessionId),
+      },
+      modelLegs: {
+        modelCatalog: () => [{ id: 'ready/m1', name: 'M1' }],
+        modelOf: () => 'ready/m1',
+        setModelSpec: (sessionId) => touched.model.push(sessionId),
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    // 进程内已收口形（dismantle 态钉位——库面在册但驱动终态停摆）
+    r.closed.add(sessionId);
+    for (const [method, params] of [
+      ['session/resume', { sessionId }],
+      ['session/set_mode', { sessionId, modeId: 'read_only' }],
+      ['session/set_model', { sessionId, modelId: 'ready/m2' }],
+      ['session/set_config_option', { sessionId, configId: 'model', value: 'ready/m2' }],
+    ] as const) {
+      const resp = await r.ask(method, params);
+      expect(resp.result).toBeUndefined();
+      expect(resp.error?.code).toBe(-32002);
+      expect(resp.error?.data).toEqual({ sessionId, code: 'SESSION_CLOSED' });
+    }
+    expect(touched).toEqual({ resume: [], mode: [], model: [] }); // 四腿均未被触达
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('通知形（无 id）：动词位抛出、会话不存在、坏参、腿缺席均不出应答帧，各留诊断日志，连接存活', async () => {
+    const logs: string[] = [];
+    const { r } = rigWithSessionLegs(
+      {
+        resume: new BaseError('PERSIST_DATA_CORRUPT', '续接遇库损坏'),
+        mode: new Error('mode-boom'),
+        list: new Error('list-boom'),
+      },
+      (message) => logs.push(message),
+    );
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+
+    const before = r.messages.length;
+    const notify = (method: string, params: unknown): void =>
+      r.sendRaw(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    notify('session/resume', { sessionId });
+    notify('session/set_mode', { sessionId, modeId: 'read_only' });
+    notify('session/list', {});
+    notify('session/set_mode', { sessionId: 's-nope', modeId: 'read_only' });
+    notify('session/set_mode', { sessionId, modeId: 'yolo' });
+    notify('session/set_model', { sessionId, modelId: 'ready/m1' }); // 模型轴腿缺席
+    await r.tick();
+    expect(r.messages.length).toBe(before); // 通知不应答（JSON-RPC 通知语义）
+    // 各档留痕一律走诊断日志（通知形拒收的唯一可见位）
+    expect(logs.some((line) => line.includes('会话续接失败') && line.includes('PERSIST_DATA_CORRUPT'))).toBe(true);
+    expect(logs.some((line) => line.includes('沙箱档切换失败') && line.includes('mode-boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('会话清单读取失败') && line.includes('list-boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('SESSION_NOT_FOUND') && line.includes('s-nope'))).toBe(true);
+    expect(logs.some((line) => line.includes('坏参拒收') && line.includes('modeId'))).toBe(true);
+    expect(logs.some((line) => line.includes('方法未受理') && line.includes('session/set_model'))).toBe(true);
+
+    // 连接存活：后续请求照常应答
+    expect((await r.ask('session/list', {})).error?.code).toBe(-32603); // 清单位仍抛——有应答即连接存活
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('动词位之外的未预期异常（面自身 bug）：请求形 -32603 不带码、连接存活；id 为 null 的请求形照答（与其余各档同形）', async () => {
+    const logs: string[] = [];
+    const r = rig({
+      log: (message) => logs.push(message),
+      modelLegs: {
+        modelCatalog: () => [{ id: 'ready/m1', name: 'M1' }],
+        // 生效模型读数抛出——回执组装位的面自身 bug（动词位之外）
+        modelOf: () => {
+          throw new Error('catalog-expired');
+        },
+        setModelSpec: () => {},
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    // session/new：铸造位成功、回执组装抛出——不按「会话创建失败」报（那不是铸造位异常）
+    const viaNew = await r.ask('session/new', { cwd: '/tmp/ws' });
+    expect(viaNew.error?.code).toBe(-32603);
+    expect(viaNew.error?.data).toBeUndefined();
+    expect(viaNew.error?.message).toBe('内部错误：catalog-expired');
+    expect(viaNew.result).toBeUndefined();
+
+    // session/set_config_option：落账位正常返回、回执组装（configOptions 读生效模型）抛出
+    const sid = [...r.sessions.keys()][0]!;
+    const viaConfig = await r.ask('session/set_config_option', {
+      sessionId: sid,
+      configId: 'model',
+      value: 'ready/m1',
+    });
+    expect(viaConfig.error?.code).toBe(-32603);
+    expect(viaConfig.result).toBeUndefined();
+
+    // id 为 null 的请求形：回执组装同样抛出——照答 id null 的 -32603（JSON-RPC 允许 null id、
+    // 仅不鼓励；形状坏参档对 id null 请求本就照答，兜底档不设第二套规则）
+    const before = r.messages.length;
+    r.sendRaw(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        method: 'session/set_config_option',
+        params: { sessionId: sid, configId: 'model', value: 'ready/m1' },
+      })}\n`,
+    );
+    await r.tick();
+    expect(r.messages.length).toBe(before + 1);
+    const nullId = r.messages[r.messages.length - 1]!;
+    expect(nullId.id).toBeNull();
+    expect(nullId.error?.code).toBe(-32603);
+    expect(nullId.error?.message).toBe('内部错误：catalog-expired');
+    expect(logs.filter((line) => line.includes('分派异常') && line.includes('catalog-expired')).length).toBe(3);
+
+    // 连接存活：不读模型的脸面照常应答
+    expect((await r.ask('session/list', {})).error?.code).toBe(-32601);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+});
+
+describe('ACP 面：错误码表（03 篇 2026-12-02 对齐官方 v1 Errors 页）', () => {
+  it('session/prompt：会话已收口 = -32002 + SESSION_CLOSED（协议核错误帧同码透传）；受理拒帧 = -32603 + data.code', async () => {
+    // 已收口形：协议核对新发拒收（SESSION_CLOSED）——面折会话资源错档
+    const closedRig = await bootSession();
+    closedRig.closed.add(closedRig.sessionId);
+    const closedResp = await closedRig.ask('session/prompt', {
+      sessionId: closedRig.sessionId,
+      prompt: [{ type: 'text', text: 'q' }],
+    });
+    expect(closedResp.error?.code).toBe(-32002);
+    expect(closedResp.error?.data).toEqual({ sessionId: closedRig.sessionId, code: 'SESSION_CLOSED' });
+    closedRig.end();
+
+    // 受理拒帧（host 受理链 400 拒收 → 协议核折 SDK_SUBMIT_REJECTED）：非会话资源错的
+    // 注册码走 agent 侧失败档，码入 data.code
+    const rejected = rig({ rejectPrompt: Object.assign(new Error('附件超帽'), { status: 400 }) });
+    await rejected.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await rejected.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    const resp = await rejected.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'q' }] });
+    expect(resp.result).toBeUndefined();
+    expect(resp.error?.code).toBe(-32603);
+    expect(resp.error?.data?.code).toBe('SDK_SUBMIT_REJECTED');
+    rejected.end();
+  });
+
+  it('session/load：会话不存在 = -32002 + data.sessionId + data.code', async () => {
+    const r = rig();
+    await r.ask('initialize', { protocolVersion: 1 });
+    const resp = await r.ask('session/load', { sessionId: 's-nope', cwd: '/tmp/ws', mcpServers: [] });
+    expect(resp.error?.code).toBe(-32002);
+    expect(resp.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
+    // mcpServers 受理形三处同律（new / load / resume）：对象形（含空对象）一律 -32602
+    for (const method of ['session/new', 'session/load'] as const) {
+      const bad = await r.ask(method, { sessionId: 's-nope', cwd: '/tmp/ws', mcpServers: {} });
+      expect(bad.error?.code).toBe(-32602);
+    }
+    r.end();
+  });
+
+  it('③ 形状坏参一律 -32602 且不带 data（各方法的代表性坏参形）', async () => {
+    const r = rig({
+      sessionLegs: { resumeSession: () => {}, setSandboxMode: () => {}, listSessions: () => [] },
+      modelLegs: { modelCatalog: () => [], modelOf: () => 'ready/m1', setModelSpec: () => {} },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
+    const badRequests: Array<[string, Record<string, unknown>]> = [
+      ['session/new', { cwd: 'relative/path' }],
+      ['session/new', { cwd: '/tmp/ws', mcpServers: {} }],
+      ['session/new', { cwd: '/tmp/ws', mcpServers: [{ name: 'x', command: 'y' }] }],
+      ['session/prompt', { prompt: [{ type: 'text', text: 'q' }] }],
+      ['session/prompt', { sessionId, prompt: [{ type: 'audio', data: 'a' }] }],
+      ['session/load', {}],
+      ['session/load', { sessionId, mcpServers: {} }],
+      ['session/resume', {}],
+      ['session/resume', { sessionId, mcpServers: [{ name: 'x', command: 'y' }] }],
+      ['session/set_mode', { sessionId }],
+      ['session/set_mode', { sessionId, modeId: 'yolo' }],
+      ['session/set_model', { sessionId }],
+      ['session/set_model', { sessionId, modelId: '' }],
+      ['session/set_config_option', { sessionId, configId: 'sandbox', value: 'x' }],
+      ['session/set_config_option', { sessionId, configId: 'model' }],
+    ];
+    for (const [method, params] of badRequests) {
+      const resp = await r.ask(method, params);
+      expect(resp.result, method).toBeUndefined();
+      expect(resp.error?.code, `${method} ${JSON.stringify(params)}`).toBe(-32602);
+      expect(resp.error?.data, `${method} ${JSON.stringify(params)}`).toBeUndefined();
+    }
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/load 对已收口会话读史放行（SESSION_CLOSED 只拒新发与四扩展方法）；重放读面抛错折 -32603 + data.code', async () => {
+    const logs: string[] = [];
+    const closed = await bootSession({ log: (message) => logs.push(message) });
+    closed.sessions.get(closed.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: { content: '史', dedupeKey: 'k1', source: 'user' },
+    });
+    closed.closed.add(closed.sessionId); // 进程内已收口形
+    const resp = await closed.ask('session/load', { sessionId: closed.sessionId, cwd: '/tmp/ws', mcpServers: [] });
+    expect(resp.error).toBeUndefined();
+    const chunk = closed.messages.find(
+      (m) => (m.params?.update as { sessionUpdate?: string } | undefined)?.sessionUpdate === 'user_message_chunk',
+    );
+    expect(chunk).toBeDefined(); // 历史照常重放外发
+    expect(logs.some((line) => line.includes('SESSION_CLOSED'))).toBe(false);
+    closed.end();
+    await expect(closed.face.done).resolves.toBe(0);
+
+    // 协议核重放读面上抛（非 400）→ 面收容折帧 → agent 侧失败档携码
+    const broken = await bootSession({ rejectEntries: new Error('库读失败') });
+    const rejected = await broken.ask('session/load', {
+      sessionId: broken.sessionId,
+      cwd: '/tmp/ws',
+      mcpServers: [],
+    });
+    expect(rejected.result).toBeUndefined();
+    expect(rejected.error?.code).toBe(-32603);
+    expect(rejected.error?.data?.code).toBe('SDK_SUBMIT_REJECTED');
+    broken.end();
+  });
+
+  it('session/load 重放后的直播订阅挂接失败：只留诊断日志、结果不变（重放已外发——不以回错误让其被丢弃）', async () => {
+    // 游标被拒形（协议核的真实拒订序——生产序里当前不触发，锁的是防御面）：协议核先出 hello 帧、
+    // 随后的错帧走直播路由——roundTrip 取不到，面以订阅账复核判失败
+    const cursorLogs: string[] = [];
+    const cursor = await bootSession({ breakLiveSubscribe: 'cursor', log: (message) => cursorLogs.push(message) });
+    cursor.sessions.get(cursor.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: { content: '史', dedupeKey: 'k1', source: 'user' },
+    });
+    const viaCursor = await cursor.ask('session/load', { sessionId: cursor.sessionId, cwd: '/tmp/ws', mcpServers: [] });
+    expect(viaCursor.error).toBeUndefined();
+    expect(viaCursor.result).toBeDefined();
+    expect(cursorLogs.some((line) => line.includes('直播订阅未挂接'))).toBe(true);
+    cursor.end();
+    await expect(cursor.face.done).resolves.toBe(0);
+
+    // 协议核抛出形：roundTrip 收容为错误帧
+    const throwLogs: string[] = [];
+    const thrown = await bootSession({ breakLiveSubscribe: 'throw', log: (message) => throwLogs.push(message) });
+    const viaThrow = await thrown.ask('session/load', { sessionId: thrown.sessionId, cwd: '/tmp/ws', mcpServers: [] });
+    expect(viaThrow.error).toBeUndefined();
+    expect(throwLogs.some((line) => line.includes('直播订阅挂接失败'))).toBe(true);
+    thrown.end();
+    await expect(thrown.face.done).resolves.toBe(0);
+
+    // 对照：订阅正常挂接时无留痕
+    const quietLogs: string[] = [];
+    const fine = await bootSession({ log: (message) => quietLogs.push(message) });
+    expect(
+      (await fine.ask('session/load', { sessionId: fine.sessionId, cwd: '/tmp/ws', mcpServers: [] })).error,
+    ).toBeUndefined();
+    expect(fine.face.core.isSubscribed(fine.sessionId)).toBe(true);
+    expect(quietLogs.some((line) => line.includes('直播订阅'))).toBe(false);
+    fine.end();
+    await expect(fine.face.done).resolves.toBe(0);
+  });
+
+  it('session/cancel：通知形不出应答帧、缺参与未知会话留诊断日志；带 id 的请求形按请求律应答（缺参 -32602 / 会话不存在 -32002 / 受理 {}）', async () => {
+    const logs: string[] = [];
+    const r = await bootSession({ log: (message) => logs.push(message) });
+    const before = r.messages.length;
+    r.notify('session/cancel', {});
+    r.notify('session/cancel', { sessionId: 's-nope' });
+    r.notify('session/cancel', { sessionId: r.sessionId });
+    await r.tick();
+    expect(r.messages.length).toBe(before); // 通知位无应答通道
+    expect(r.interrupted).toEqual([r.sessionId]); // 受理经事件流可观察
+    expect(logs.some((line) => line.includes('坏参拒收') && line.includes('session/cancel'))).toBe(true);
+    expect(logs.some((line) => line.includes('协议核错误帧') && line.includes('SESSION_NOT_FOUND'))).toBe(true);
+
+    // 带 id 的请求形（非官方 SDK 形）：JSON-RPC 带 id 即请求——不以静默悬死代替应答
+    expect((await r.ask('session/cancel', {})).error?.code).toBe(-32602);
+    const missing = await r.ask('session/cancel', { sessionId: 's-nope' });
+    expect(missing.error?.code).toBe(-32002);
+    expect(missing.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
+    expect((await r.ask('session/cancel', { sessionId: r.sessionId })).result).toEqual({});
+    expect(r.interrupted).toEqual([r.sessionId, r.sessionId]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('通知形的协议核错误帧只留诊断日志（不应答——通知形拒收一律留痕律覆盖协议核帧）', async () => {
+    const logs: string[] = [];
+    const r = rig({ log: (message) => logs.push(message) });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const before = r.messages.length;
+    r.notify('session/prompt', { sessionId: 's-nope', prompt: [{ type: 'text', text: 'q' }] });
+    await r.tick();
+    expect(r.messages.length).toBe(before);
+    expect(logs.some((line) => line.includes('协议核错误帧') && line.includes('SESSION_NOT_FOUND'))).toBe(true);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('全表码位闭集：一次全档巡礼后，面内出现的错误码恰为官方表内六档', async () => {
+    const r = rig({
+      sessionLegs: {
+        resumeSession: () => {
+          throw new Error('x');
+        },
+        setSandboxMode: () => {},
+        listSessions: () => {
+          throw new Error('y');
+        },
+      },
+    });
+    await r.ask('session/new', { cwd: '/tmp/ws' }); // 未初始化档
+    await r.ask('initialize', { protocolVersion: 1 });
+    r.sendRaw('{bad'); // 坏行档
+    await r.ask('fs/read_text_file', { sessionId: 's', path: '/x' }); // 方法未承载档
+    await r.ask('session/new', { cwd: 'relative' }); // 形状坏参档
+    await r.ask('session/resume', { sessionId: 's-nope' }); // 会话资源错档
+    await r.ask('session/list', {}); // agent 侧失败档（清单位抛出）
+    r.end();
+    await r.face.done;
+    // 官方 v1 Errors 表全量（-32000 Authentication required 与 -32800 Request cancelled
+    // 本面不发——闭集断言里不出现）
+    const OFFICIAL_TABLE = new Set([-32700, -32600, -32601, -32602, -32603, -32800, -32000, -32002]);
+    const seen = r.messages.map((m) => m.error?.code).filter((code) => code !== undefined);
+    expect([...new Set(seen)].sort((a, b) => a - b)).toEqual([-32700, -32603, -32602, -32601, -32600, -32002]);
+    for (const code of seen) expect(OFFICIAL_TABLE.has(code)).toBe(true);
+  });
+});
+
 describe('ACP 面：行帧与错误面', () => {
-  it('坏行 -32700（id null 形）；未知方法 -32601（v1 声明集外）', async () => {
+  it('坏行 -32700（id null 形）；未知方法 -32601（v1 声明集外——消息携官方词面 Method not found）', async () => {
     const r = rig();
     await r.ask('initialize', { protocolVersion: 1 });
     r.sendRaw('{bad json');
@@ -763,6 +1387,10 @@ describe('ACP 面：行帧与错误面', () => {
     expect(parseError?.id).toBeNull();
     const resp = await r.ask('session/resume', { sessionId: 's-1', cwd: '/tmp' });
     expect(resp.error?.code).toBe(-32601); // 不声明即不受理（挂账族）
+    expect(resp.error?.message).toBe('Method not found: session/resume（扩展腿缺席——宿主未注入）');
+    const unknown = await r.ask('fs/read_text_file', { sessionId: 's-1', path: '/x' });
+    expect(unknown.error?.code).toBe(-32601);
+    expect(unknown.error?.message).toMatch(/^Method not found: fs\/read_text_file/);
   });
 
   it('EOF 收口 → done 0；dispose 幂等', async () => {

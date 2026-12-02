@@ -19,6 +19,7 @@ import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-
 import { fauxProvider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
+import { canonicalWorkspaceRoot } from '../context/index.js';
 import { runAcpEntry } from './acp-entry.js';
 import { runMcpEntry } from './mcp-entry.js';
 import { acpSocketPath } from './acp-share.js';
@@ -435,6 +436,8 @@ describe('ACP 入口·多连接复用（撞锁代理形）', () => {
 interface GateRigOpts {
   /** env 面（显式注入隔离 ambient 键——{} = 全渠道未就绪的空集态形） */
   readonly env: Record<string, string>;
+  /** faux 回文注入位（在场即真跑一轮 turn——session/prompt → end_turn） */
+  readonly reply?: PiAssistantMessage;
 }
 
 /** 就绪闸起手：真装配 + 握手 + 建会话，回 session/new 的 models 块 */
@@ -449,6 +452,7 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
 }> {
   const faux = fauxProvider({ provider: 'faux-acp', models: [{ id: 'm1' }, { id: 'm2' }] });
   const bare = fauxProvider({ provider: 'faux-bare', models: [{ id: 'x1' }] });
+  if (opts.reply !== undefined) faux.setResponses([() => opts.reply!]);
   const input = new PassThrough();
   const out = new LineRig();
   const ws = tmpDir('acp-ws-');
@@ -475,7 +479,7 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
 function errorOf(
   frame: Record<string, unknown>,
 ): { code: number; message: string; data?: { code?: string } } | undefined {
-  return frame.error as { code: number; message: string; data?: { code?: string } } | undefined;
+  return frame.error as { code: number; message: string; data?: { code?: string; sessionId?: string } } | undefined;
 }
 
 /** durable 实证（probe 读库——入口收线后调用，写后刷盘已尽）：该会话的模型切线落账序列 */
@@ -600,14 +604,14 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     }
   });
 
-  it('会话不存在：两形均 SESSION_NOT_FOUND 业务错档（-32000 + data.code），连接存活（03 篇设置位专门律①）', async () => {
+  it('会话不存在：两形均 -32002 + data.sessionId + data.code SESSION_NOT_FOUND，连接存活（03 篇设置位专门律①）', async () => {
     const { input, out, entry } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
     try {
       const viaSetModel = errorOf(
         await rpcAsk(input, out, 'session/set_model', { sessionId: 'no-such', modelId: 'faux-acp/m2' }),
       );
-      expect(viaSetModel?.code).toBe(-32000);
-      expect(viaSetModel?.data?.code).toBe('SESSION_NOT_FOUND');
+      expect(viaSetModel?.code).toBe(-32002);
+      expect(viaSetModel?.data).toEqual({ sessionId: 'no-such', code: 'SESSION_NOT_FOUND' });
       const viaConfig = errorOf(
         await rpcAsk(input, out, 'session/set_config_option', {
           sessionId: 'no-such',
@@ -615,8 +619,8 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
           value: 'faux-acp/m2',
         }),
       );
-      expect(viaConfig?.code).toBe(-32000);
-      expect(viaConfig?.data?.code).toBe('SESSION_NOT_FOUND');
+      expect(viaConfig?.code).toBe(-32002);
+      expect(viaConfig?.data).toEqual({ sessionId: 'no-such', code: 'SESSION_NOT_FOUND' });
 
       // 连接存活：同连接对在场会话的请求照常应答
       const created = await rpcAsk(input, out, 'session/new', { cwd: tmpDir('acp-ws-'), mcpServers: [] });
@@ -627,6 +631,268 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     } finally {
       input.end();
       await entry.catch(() => 1);
+    }
+  });
+});
+
+/** durable 实证：该会话的沙箱档切换落账序列（sandbox/mode 事件——最后一条胜出的 fold 源） */
+async function committedModesOf(dataDir: string, sessionId: string): Promise<string[]> {
+  const probe = Persistence.open({
+    dbPath: resolveDatabasePathIn(dataDir),
+    dataDir,
+    migrations: HOST_MIGRATION_TAIL,
+  });
+  try {
+    const events = [...probe.loadSession(sessionId).log.events()];
+    return events
+      .filter((event) => event.type === 'sandbox/mode')
+      .map((event) => (event.data as { mode: string }).mode);
+  } finally {
+    await probe.close();
+  }
+}
+
+describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 会话动词错误面专门律 + 错误码表）', () => {
+  /** 同数据目录重开入口（新进程形——不新建会话，只验库面读路） */
+  async function bootRelayRig(
+    dataDir: string,
+    ws: string,
+  ): Promise<{
+    input: PassThrough;
+    out: LineRig;
+    entry: Promise<number>;
+  }> {
+    const faux = fauxProvider({ provider: 'faux-acp', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-acp/m1',
+      env: { FAUX_ACP_API_KEY: 'k' },
+      version: 'test',
+    });
+    await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+    return { input, out, entry };
+  }
+
+  it('session/set_mode：四词映射落 durable sandbox/mode、回执 {}；词表外 -32602 不落账', async () => {
+    const { input, out, entry, dataDir, sessionId } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      const mapping = [
+        ['default', 'workspace-write'],
+        ['read_only', 'read-only'],
+        ['accept_edits', 'workspace-write'],
+        ['dont_ask', 'danger'],
+      ] as const;
+      for (const [modeId] of mapping) {
+        const resp = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId });
+        expect(errorOf(resp)).toBeUndefined();
+        expect(resp.result).toEqual({});
+      }
+      const bad = errorOf(await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'yolo' }));
+      expect(bad?.code).toBe(-32602);
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+      // durable 实证：四笔切换入库、词表外那笔不在史
+      expect(await committedModesOf(dataDir, sessionId)).toEqual(mapping.map(([, sandbox]) => sandbox));
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('会话不存在：resume / set_mode / 设置位两形 / prompt / load 同码同形（-32002 + data.sessionId + data.code），连接存活', async () => {
+    const { input, out, entry, ws } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      const expects = [
+        ['session/resume', { sessionId: 'no-such' }],
+        ['session/set_mode', { sessionId: 'no-such', modeId: 'read_only' }],
+        ['session/set_model', { sessionId: 'no-such', modelId: 'faux-acp/m2' }],
+        ['session/set_config_option', { sessionId: 'no-such', configId: 'model', value: 'faux-acp/m2' }],
+        ['session/prompt', { sessionId: 'no-such', prompt: [{ type: 'text', text: 'q' }] }],
+        ['session/load', { sessionId: 'no-such', cwd: ws, mcpServers: [] }],
+      ] as const;
+      for (const [method, params] of expects) {
+        const resp = await rpcAsk(input, out, method, params);
+        expect(errorOf(resp)?.code, method).toBe(-32002);
+        expect(errorOf(resp)?.data, method).toEqual({ sessionId: 'no-such', code: 'SESSION_NOT_FOUND' });
+        expect(resp.result, method).toBeUndefined();
+      }
+
+      // 连接存活：同连接新建会话照常回执
+      const created = await rpcAsk(input, out, 'session/new', { cwd: tmpDir('acp-ws-'), mcpServers: [] });
+      expect(errorOf(created)).toBeUndefined();
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('session/resume：mcpServers 非空与对象形 -32602（与 new·load 同拒收形）；在场会话回执携 sessionId 与 models 块', async () => {
+    const { input, out, entry, sessionId, blocks } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    try {
+      for (const mcpServers of [[{ name: 'x', command: 'y' }], {}]) {
+        const rejected = errorOf(await rpcAsk(input, out, 'session/resume', { sessionId, mcpServers }));
+        expect(rejected?.code).toBe(-32602);
+      }
+      const resumed = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
+        sessionId: string;
+        models: unknown;
+      };
+      expect(resumed.sessionId).toBe(sessionId);
+      expect(resumed.models).toEqual(blocks.models);
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('session/list 标题走读路合并单源：首问快照兜底、显式题优先（05 §9 分家③——装配位不各自手写 ?? 链）', async () => {
+    const reply = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok-from-faux' }],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason: 'stop',
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+    const first = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' }, reply });
+    const { dataDir, ws, sessionId } = first;
+    try {
+      // 真跑一轮 turn：首问经 ACP 面落库 → 首问快照物化在专列（写路源头净化——控制字节不入列）
+      const turn = await rpcAsk(first.input, first.out, 'session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text: '首问快照题\u0007' }],
+      });
+      expect(turn.result).toEqual({ stopReason: 'end_turn' });
+      first.input.end();
+      await expect(first.entry).resolves.toBe(0);
+    } finally {
+      first.input.end();
+      await first.entry.catch(() => 1);
+    }
+
+    // 无显式题：清单标题 = 首问快照（新进程形重开读库行）
+    const summary = await bootRelayRig(dataDir, ws);
+    try {
+      const listed = (await rpcAsk(summary.input, summary.out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string; title?: string }>;
+      };
+      expect(listed.sessions.find((item) => item.sessionId === sessionId)?.title).toBe('首问快照题');
+      summary.input.end();
+      await expect(summary.entry).resolves.toBe(0);
+    } finally {
+      summary.input.end();
+      await summary.entry.catch(() => 1);
+    }
+
+    // 显式题（/rename 面同列——probe 直写模拟）优先于首问快照
+    const probe = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    probe.updateSessionTitle(sessionId, '显式题');
+    await probe.close();
+    const explicit = await bootRelayRig(dataDir, ws);
+    try {
+      const listed = (await rpcAsk(explicit.input, explicit.out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string; title?: string }>;
+      };
+      expect(listed.sessions.find((item) => item.sessionId === sessionId)?.title).toBe('显式题');
+      explicit.input.end();
+      await expect(explicit.entry).resolves.toBe(0);
+    } finally {
+      explicit.input.end();
+      await explicit.entry.catch(() => 1);
+    }
+  });
+
+  it('session/list：零事件会话不在列；在列行 cwd = 会话工作区根、updatedAt = ISO 8601；title 经读路单源合并与净化（05 §9）', async () => {
+    const first = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    const { dataDir, ws, sessionId } = first;
+    try {
+      // 铸后尚无事件的空会话不在列——会话行随首事件落库（createSession 零 I/O 是
+      // 既有设计：行未落库，库面清单自然读不到）
+      const empty = (await rpcAsk(first.input, first.out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string }>;
+      };
+      expect(empty.sessions.some((item) => item.sessionId === sessionId)).toBe(false);
+
+      // 首事件落库（set_mode 落 durable sandbox/mode）之后在列
+      expect(
+        errorOf(await rpcAsk(first.input, first.out, 'session/set_mode', { sessionId, modeId: 'read_only' })),
+      ).toBeUndefined();
+      const listed = (await rpcAsk(first.input, first.out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string; cwd?: string; title?: string; updatedAt?: string }>;
+      };
+      const row = listed.sessions.find((item) => item.sessionId === sessionId);
+      expect(row?.cwd).toBe(canonicalWorkspaceRoot(ws)); // 官方 SessionInfo.cwd 必携位
+      expect(row?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/); // 官方类型 = ISO 8601
+      expect(Date.parse(row!.updatedAt!)).toBeGreaterThan(0);
+      expect(row?.title).toBeUndefined(); // 新会话无标题——诚实缺席（不回空串或 null）
+
+      first.input.end();
+      await expect(first.entry).resolves.toBe(0);
+
+      // 异源写落库的脏题（旧码/导入形——读位净化兜底面）：控制字节 + ANSI 逃逸序列
+      // 剥净后外发；显式题优先于首问快照（sessionDisplayTitleOf 合并单源）
+      const probe = Persistence.open({
+        dbPath: resolveDatabasePathIn(dataDir),
+        dataDir,
+        migrations: HOST_MIGRATION_TAIL,
+      });
+      probe.updateSessionTitle(sessionId, '\u0007脏题\u001b[31m');
+      await probe.close();
+    } finally {
+      first.input.end();
+      await first.entry.catch(() => 1);
+    }
+
+    // 新进程形重开（同数据目录）：读路走库行
+    const dirty = await bootRelayRig(dataDir, ws);
+    try {
+      const listed = (await rpcAsk(dirty.input, dirty.out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string; title?: string }>;
+      };
+      expect(listed.sessions.find((item) => item.sessionId === sessionId)?.title).toBe('脏题');
+      dirty.input.end();
+      await expect(dirty.entry).resolves.toBe(0);
+    } finally {
+      dirty.input.end();
+      await dirty.entry.catch(() => 1);
+    }
+
+    // 净化归空（零宽/控制-only 题——不可见形态）诚实缺席，不外发空串
+    const probe = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    probe.updateSessionTitle(sessionId, '\u001b[31m\u0007');
+    await probe.close();
+    const blank = await bootRelayRig(dataDir, ws);
+    try {
+      const resp = await rpcAsk(blank.input, blank.out, 'session/list', {});
+      const row = (resp.result as { sessions: Array<{ sessionId: string; title?: string }> }).sessions.find(
+        (item) => item.sessionId === sessionId,
+      );
+      expect(row).toBeDefined();
+      expect(row?.title).toBeUndefined();
+      blank.input.end();
+      await expect(blank.entry).resolves.toBe(0);
+    } finally {
+      blank.input.end();
+      await blank.entry.catch(() => 1);
     }
   });
 });
