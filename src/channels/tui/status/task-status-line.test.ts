@@ -1,16 +1,21 @@
 /**
  * 任务状态行单测（V-4 底栏重做批笔 2——件 12 翻档：态② 细分 + 本轮 N + 速度退役）。
  *
- * 锁面：四态呈现形（转轮/工具段/思考中·生成中细分/重试倒计时/红 ✗）、闲态
+ * 锁面：四态呈现形（活动指示/工具段/思考中·生成中细分/重试倒计时/红 ✗）、闲态
  * 零高度缺席律、统一括号段（耗时 · 按 ESC 取消对话——dim）、供数器段缺席缩位
  * （无起点耗时/本轮/提示各自缺席不虚报）、倒计时本地钟现算（绝对时刻律——
- * nextAt 注入、now 推进随动）、转轮忙态推帧闸（终态/离场零推帧）。
+ * nextAt 注入、now 推进随动）、忙态推帧闸（终态/离场零推帧）。
  *
  * 本批翻档（07 §4.1 注⑪⑦）：态② streaming 拆 thinking「思考中」/
  * generating「生成中」（message_update 尾块分诊——零新事件型）；速度段退役
  * （taskLine speedText 尾拼 + agent_end completed 尾注速段双撤——速度面归
  * 行1 笔 3），任务行新增「本轮 N」段（位 = 状态词后括号段前——态①②，流中
  * 估值器 ⑥c 供数）。
+ *
+ * 2026-12-02 R21（07 篇 L271 翻档——忙态指示改活动指示形）：活动指示位缺省
+ * `bullet` 样式——truecolor 档微光 `•`（复用 shimmer 混色）、非 truecolor 档
+ * 600ms `•` / `◦` dim 交替、动效关 dim `•` 静态；braille 转轮降为可选样式
+ * （setActivityIndicatorStyle('braille')——settings 键装配位注入）。
  */
 import { describe, expect, it } from 'vitest';
 import { CellGrid, colorRgbOf } from '../../engine/index.js';
@@ -157,6 +162,118 @@ describe('TaskStatusLine 忙态文案段扫光（挖掘 35 轮 B0+B3）', () => 
   });
 });
 
+describe('TaskStatusLine 活动指示位三形（R21——Codex activity indicator 形）', () => {
+  /** 真彩档主题（fg 可展 + 探测 bg 在场 → theme.shimmer 定值） */
+  const truecolorTheme = (): ReturnType<typeof resolveTheme> =>
+    resolveTheme(
+      { ...DARK_PALETTE, colors: { ...DARK_PALETTE.colors, text: { r: 216, g: 222, b: 233 } } },
+      'truecolor',
+      { r: 30, g: 30, b: 30 },
+    );
+
+  it('非 truecolor 档：600ms `•` / `◦` dim 交替（修前红：旧形 braille 转轮帧）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking(); // 忙态起点 = now（1_000_000）
+    // elapsed 0 → 段 0 偶 → `•` 默认前景（无 dim / 无 accent——对标来源 "•".into() 裸 Span）
+    let grid = renderLine(line);
+    expect(readRow(grid, 0, 40)).toBe('• 正在对话中');
+    expect(grid.getCell(0, 0)?.grapheme).toBe('•');
+    expect(grid.getCell(0, 0)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(0, 0)?.style?.fg).toBeUndefined();
+    // 599ms 仍在偶段；600ms 翻奇段 → `◦` dim
+    p.advance(599);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
+    p.advance(1);
+    grid = renderLine(line);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('◦');
+    expect(grid.getCell(0, 0)?.style?.dim).toBe(true);
+    // 1200ms 回偶段
+    p.advance(600);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
+  });
+
+  it('truecolor 档：微光 `•`——shimmer 混色 + 恒 bold（单字素扫光带：带外基色、带心向 bg 混 t×0.9）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setTheme(truecolorTheme());
+    line.enterWorking();
+    // 相位 0（now mod 2000 = 0 → pos 0 → dist 10 带外 t=0）：fg = base 恒 bold
+    let grid = renderLine(line);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('•');
+    expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(0, 0)?.style?.fg).toEqual(colorRgbOf(216, 222, 233));
+    expect(grid.getCell(0, 0)?.style?.dim).toBeUndefined();
+    // advance 1000 → phase 0.5 → pos 10.5 → dist 0.5 → t = 0.5(1+cos(0.1π)) ≈ 0.9755 → a ≈ 0.878
+    p.advance(1000);
+    grid = renderLine(line);
+    expect(grid.getCell(0, 0)?.style?.fg).toEqual(colorRgbOf(53, 53, 55));
+    expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
+  });
+
+  it('动效关：dim `•` 静态符——tick 零推帧零通知（静止回退，三档同形）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setTheme(truecolorTheme());
+    line.enterWorking();
+    line.setAnimations(false);
+    const grid = renderLine(line);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('•');
+    expect(grid.getCell(0, 0)?.style?.dim).toBe(true);
+    expect(grid.getCell(0, 0)?.style?.bold).toBeUndefined();
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.tick();
+    expect(changes).toBe(0);
+  });
+
+  it('braille 可选样式（setActivityIndicatorStyle——settings 键装配位）：accent 转轮帧 + tick 推帧', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setActivityIndicatorStyle('braille');
+    line.enterWorking();
+    let grid = renderLine(line);
+    expect(readRow(grid, 0, 40)).toBe('⠋ 正在对话中');
+    expect(grid.getCell(0, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    line.tick();
+    grid = renderLine(line);
+    expect(line.frame).toBe('⠙');
+    expect(readRow(grid, 0, 40)).toBe('⠙ 正在对话中');
+    // 换回缺省 bullet 样式：转轮退场
+    line.setActivityIndicatorStyle('bullet');
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
+  });
+
+  it('bullet 样式 tick：仍通知重绘（微光/闪烁相位随钟推进）但不推转轮帧', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.tick();
+    expect(changes).toBe(1);
+    expect(line.frame).toBe('⠋');
+  });
+
+  it('忙态起点跨 retry 续入不清（整 run 口径——闪烁相位不跳）；goIdle/enterError 清起点', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    p.advance(600);
+    line.enterRetry(1, 3, p.now() + 3_000);
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('◦'); // elapsed 600 仍奇段
+    line.enterWorking(); // resumed 续入
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('◦');
+    line.goIdle();
+    line.enterWorking(); // 新 run：起点重钉 → elapsed 0 → `•`
+    expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
+  });
+});
+
 describe('TaskStatusLine', () => {
   it('闲态零高度缺席（measure 0 + render 零写出——不占固定区预算）', () => {
     const line = new TaskStatusLine(makeProviders());
@@ -166,7 +283,7 @@ describe('TaskStatusLine', () => {
     expect(readRow(grid, 0, 60)).toBe('');
   });
 
-  it('态① 正在对话中：转轮 accent + 基础文案 + 本轮段 + dim 括号段（速度段退役）', () => {
+  it('态① 正在对话中：活动指示 + 基础文案 + 本轮段 + dim 括号段（速度段退役）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
     line.enterWorking();
@@ -175,12 +292,11 @@ describe('TaskStatusLine', () => {
     p.setTurnTokens('本轮 350');
     p.setHint('按 ESC 取消对话');
     const grid = renderLine(line);
-    expect(readRow(grid, 0, 60)).toBe('⠋ 正在对话中 · 本轮 350 (1m 02s · 按 ESC 取消对话)');
+    expect(readRow(grid, 0, 60)).toBe('• 正在对话中 · 本轮 350 (1m 02s · 按 ESC 取消对话)');
     // 速度段退役锁（注⑪⑦——任务行与收尾尾注双撤，速度面归行1 笔 3）
     expect(readRow(grid, 0, 60)).not.toContain('tok/s');
-    // 转轮 accent 定值（主题单源）；文案段不着色；括号段 dim（文案宽 21 → '(' 落 col 23）
-    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.accent);
-    expect(grid.getCell(0, 2)?.style.fg).toBeUndefined();
+    // 文案段不着色；括号段 dim（文案宽 21 → '(' 落 col 23）
+    expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined();
     expect(grid.getCell(0, 23)?.style.dim).toBe(true);
   });
 
@@ -192,7 +308,7 @@ describe('TaskStatusLine', () => {
     p.setElapsed(0);
     p.setHint('按 ESC 取消对话');
     const grid = renderLine(line);
-    expect(readRow(grid, 0, 40)).toBe('⠋ ⚙ grep … (0s · 按 ESC 取消对话)');
+    expect(readRow(grid, 0, 40)).toBe('• ⚙ grep … (0s · 按 ESC 取消对话)');
   });
 
   it('态② 细分：思考中（thinking 尾块）→ 生成中（text 尾块）+ 本轮段（注⑪⑦）', () => {
@@ -204,14 +320,14 @@ describe('TaskStatusLine', () => {
     p.setTurnTokens('本轮 120');
     p.setHint('按 ESC 取消对话');
     expect(line.taskState).toBe('thinking');
-    expect(line.isBusy).toBe(true); // 双细分态皆忙（转轮闸在开）
+    expect(line.isBusy).toBe(true); // 双细分态皆忙（指示闸在开）
     const grid = renderLine(line);
-    expect(readRow(grid, 0, 60)).toBe('⠋ 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
+    expect(readRow(grid, 0, 60)).toBe('• 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
     // text 尾块到达 → 生成中（词面迁移一次、状态词随流相位走）
     line.enterGenerating();
     p.setTurnTokens('本轮 180');
     expect(line.taskState).toBe('generating');
-    expect(readRow(renderLine(line), 0, 60)).toBe('⠋ 生成中 · 本轮 180 (2s · 按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 生成中 · 本轮 180 (2s · 按 ESC 取消对话)');
     expect(readRow(renderLine(line), 0, 60)).not.toContain('获取响应中'); // 旧词退役
   });
 
@@ -229,18 +345,18 @@ describe('TaskStatusLine', () => {
     p.setHint('按 ESC 取消对话');
     // 活头在场替「思考中」（backend 已消毒单行化——组件零呈现知识）
     line.setThinkingHeader('解析用户意图');
-    expect(readRow(renderLine(line), 0, 60)).toBe('⠋ 解析用户意图 · 本轮 120 (2s · 按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 解析用户意图 · 本轮 120 (2s · 按 ESC 取消对话)');
     // 空串与 null 同缺席（setter 归一）——回兜底词面
     line.setThinkingHeader('');
-    expect(readRow(renderLine(line), 0, 60)).toBe('⠋ 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
     line.setThinkingHeader('旧头');
     // 态迁移连清：enterGenerating 归位「生成中」+ 活头清（text 相位活头退场）
     line.enterGenerating();
-    expect(readRow(renderLine(line), 0, 60)).toBe('⠋ 生成中 · 本轮 120 (2s · 按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 生成中 · 本轮 120 (2s · 按 ESC 取消对话)');
     expect(readRow(renderLine(line), 0, 60)).not.toContain('旧头');
     // thinking 重入（enterThinking 重置——新段起步语义）→ 旧头不残留走兜底
     line.enterThinking();
-    expect(readRow(renderLine(line), 0, 60)).toBe('⠋ 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 思考中 · 本轮 120 (2s · 按 ESC 取消对话)');
     // enterWorking / enterError / goIdle 连清（工具段与终态不残留活头）
     line.setThinkingHeader('驻留头');
     line.enterWorking();
@@ -258,7 +374,7 @@ describe('TaskStatusLine', () => {
     expect(afterEnter).toBe(before + 1); // enterThinking 自身一次通知
   });
 
-  it('态③ 重试中：dim 整段 + 倒计时本地钟现算（绝对时刻律）+ 转轮不停不闪 ✗', () => {
+  it('态③ 重试中：dim 整段 + 倒计时本地钟现算（绝对时刻律）+ 活动指示不停不闪 ✗', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
     line.enterWorking();
@@ -267,8 +383,8 @@ describe('TaskStatusLine', () => {
     p.setElapsed(8_000);
     p.setHint('按 ESC 取消对话');
     const grid = renderLine(line);
-    expect(readRow(grid, 0, 60)).toBe('⠋ 重试中 第 2/3 次 · 3s 后 (8s · 按 ESC 取消对话)');
-    // 整段 dim（转轮不停——仅文案降存在感）；本轮段缺席（态③ 由倒计时顶替）
+    expect(readRow(grid, 0, 60)).toBe('• 重试中 第 2/3 次 · 3s 后 (8s · 按 ESC 取消对话)');
+    // 整段 dim（活动指示不停——仅文案降存在感）；本轮段缺席（态③ 由倒计时顶替）
     expect(grid.getCell(0, 2)?.style.dim).toBe(true);
     expect(readRow(grid, 0, 60)).not.toContain('✗');
     // 倒计时随本地钟推进（渲染期现算——同窗重渲随动）
@@ -278,12 +394,16 @@ describe('TaskStatusLine', () => {
     // 窗尽 clamp 0s（resumed 事件随后续到达）
     p.advance(1_000);
     expect(readRow(renderLine(line), 0, 60)).toContain('0s 后');
-    // 转轮仍在推帧（退避窗内忙态闸在开）
+    // 活动指示仍在（退避窗内忙态闸在开——tick 通知重绘）
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
     line.tick();
-    expect(line.frame).toBe('⠙');
+    expect(changes).toBe(1);
   });
 
-  it('态④ 错误终态：红 ✗ 无转轮无括号（用量归 footer 尾注——速度段已退役）', () => {
+  it('态④ 错误终态：红 ✗ 无活动指示无括号（用量归 footer 尾注——速度段已退役）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
     line.enterWorking();
@@ -293,10 +413,14 @@ describe('TaskStatusLine', () => {
     p.setHint('按 ESC 取消对话');
     const grid = renderLine(line);
     expect(readRow(grid, 0, 40)).toBe('✗ 失败');
-    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.error);
-    // 终态不推帧（转轮闸关闭）
+    expect(grid.getCell(0, 0)?.style?.fg).toBe(DEFAULT_THEME.error);
+    // 终态不推帧（指示闸关闭）
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
     line.tick();
-    expect(line.frame).toBe('⠋');
+    expect(changes).toBe(0);
     expect(line.isBusy).toBe(false);
   });
 
@@ -306,13 +430,13 @@ describe('TaskStatusLine', () => {
     line.enterWorking();
     p.setHint('按 ESC 取消对话');
     // 切焦中途附着形：无 runStartedAt——耗时段诚实缺席、提示段仍显
-    expect(readRow(renderLine(line), 0, 40)).toBe('⠋ 正在对话中 (按 ESC 取消对话)');
+    expect(readRow(renderLine(line), 0, 40)).toBe('• 正在对话中 (按 ESC 取消对话)');
     // 提示也缺席（防御形）——整括号退场
     p.setHint('');
-    expect(readRow(renderLine(line), 0, 40)).toBe('⠋ 正在对话中');
+    expect(readRow(renderLine(line), 0, 40)).toBe('• 正在对话中');
     // 耗时在场提示缺席 → 括号只括耗时
     p.setElapsed(120_000);
-    expect(readRow(renderLine(line), 0, 40)).toBe('⠋ 正在对话中 (2m 00s)');
+    expect(readRow(renderLine(line), 0, 40)).toBe('• 正在对话中 (2m 00s)');
   });
 
   it('超宽让位：文案段截断加省略号；括号段装不下整段退场（不截半括号）', () => {
@@ -346,17 +470,17 @@ describe('TaskStatusLine', () => {
     // 再入工作态工具名已清（离场连清）
     line.enterWorking();
     const grid = renderLine(line);
-    expect(readRow(grid, 0, 40)).toBe('⠋ 正在对话中');
+    expect(readRow(grid, 0, 40)).toBe('• 正在对话中');
   });
 
-  it('动效门禁用形（挖掘 35 轮 B2+B4）：转轮退 • dim 静态符 + tick 零推帧零通知（静止回退）', () => {
+  it('动效门禁用形（挖掘 35 轮 B2+B4）：指示位退 • dim 静态符 + tick 零推帧零通知（静止回退）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
     line.enterWorking();
     p.setElapsed(62_000);
     line.setAnimations(false);
     const grid = renderLine(line);
-    // 行首 • 静态符（非 braille 帧）+ dim 样式（accent 退役）；文案照常在场
+    // 行首 • 静态符 dim（非 braille 帧、非闪烁）；文案照常在场
     expect(readRow(grid, 0, 60)).toBe('• 正在对话中 (1m 02s)');
     expect(grid.getCell(0, 0)?.style.dim).toBe(true);
     expect(grid.getCell(0, 0)?.style.fg).toBeUndefined();
@@ -369,11 +493,12 @@ describe('TaskStatusLine', () => {
     line.tick();
     expect(changes).toBe(0);
     expect(line.frame).toBe(frameBefore);
-    // 恢复启用形：tick 推帧 + 通知回归（门可逆——运行期换装同源）
+    // 恢复启用形：tick 通知回归（门可逆——运行期换装同源）；指示回缺省 bullet 闪烁档
     line.setAnimations(true);
     line.tick();
     expect(changes).toBe(1);
     const grid2 = renderLine(line);
-    expect(readRow(grid2, 0, 40)).toBe('⠙ 正在对话中 (1m 02s)'); // elapsed 供数仍在（62s）
+    expect(readRow(grid2, 0, 40)).toBe('• 正在对话中 (1m 02s)'); // elapsed 供数仍在（62s）
+    expect(grid2.getCell(0, 0)?.style.dim).toBeUndefined();
   });
 });

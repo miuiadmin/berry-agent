@@ -41,6 +41,12 @@
  * 本面零行为耦合只存取）。档位-事件映射与载波门两维分立真源 = 04 §9 ⑥
  * notifyTriggers 批注；消费位 = tui-entry 装配铸集注入。非敏感件。
  *
+ * 第九键 `activityIndicator?`（2026-12-02 TUI 对标 Codex 批 R21——04 §9 ⑥ 键面
+ * 扩容 8→9）：任务状态行活动指示样式（值域单源 = channels ACTIVITY_
+ * INDICATOR_VALUES——bullet 缺省 / braille 可选转轮）。本面只存取与值域校验
+ * （值域外忽略点名——sandboxMode 律同形）；消费位 = tui-entry 装配铸值注入
+ * TuiBackendOptions.activityIndicator。非敏感件。
+ *
  * 读写纪律（与 tool-policy-store 同族——「文件即用户资产」律）：
  * - 读侧缺席 = {}（零负担首启）；文件级坏 JSON = warn 降级 {}（配置层坏形
  *   取缺省 = 现状常量，非 fail-stop 面）；键级坏值 = 忽略该键 + warn 点名
@@ -56,8 +62,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 
 import {
+  ACTIVITY_INDICATOR_VALUES,
   NOTIFY_TRIGGER_VALUES,
   isValidCustomThemeName,
+  type ActivityIndicatorStyle,
   type NotifyTrigger,
   type ThemeSetting,
 } from '../channels/index.js';
@@ -76,7 +84,7 @@ import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 /** 配置文件名（数据目录单段——04 §9 ⑥「本批定名」） */
 export const SETTINGS_BASENAME = 'settings.json';
 
-/** 配置面形状（八键均可选——缺席走代码常量层） */
+/** 配置面形状（九键均可选——缺席走代码常量层） */
 export interface HostSettings {
   readonly sandboxMode?: SandboxMode;
   readonly approvalPolicy?: ApprovalPolicyMode;
@@ -116,6 +124,14 @@ export interface HostSettings {
    * 校验，零解析行为）。非敏感件（渠道 key 走凭证表单源）。
    */
   readonly defaultModel?: string;
+  /**
+   * 任务状态行活动指示样式（R21——2026-12-02 TUI 对标 Codex 批 07 篇 L271：
+   * 第九键）：值域单源 = channels ACTIVITY_INDICATOR_VALUES（bullet 缺省活动
+   * 指示形 / braille 保留的可选转轮——NotifyTrigger 同形跨域单源）。本面只
+   * 存取与值域校验（值域外忽略点名），装配消费位 = tui-entry（铸值注入
+   * TuiBackendOptions.activityIndicator）。非敏感件。
+   */
+  readonly activityIndicator?: ActivityIndicatorStyle;
 }
 
 /** 读侧选项 */
@@ -280,8 +296,8 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     warn(`配置坏形（${path}，顶层须为对象）——视同缺席；手改修复前回写拒`);
     return { settings: {}, healthy: false };
   }
-  // 键级校验：八键值域/形校验外忽略点名；未知键 warn 保留不动（读侧不区分
-  // 「保留在内存」与否——本面只产八键，未知键经写侧合并律存活）
+  // 键级校验：九键值域/形校验外忽略点名；未知键 warn 保留不动（读侧不区分
+  // 「保留在内存」与否——本面只产九键，未知键经写侧合并律存活）
   const record = doc as Record<string, unknown>;
   const {
     sandboxMode,
@@ -292,6 +308,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     animations,
     notifyTriggers,
     defaultModel,
+    activityIndicator,
     ...rest
   } = record;
   const unknownKeys = Object.keys(rest);
@@ -307,6 +324,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     animations?: boolean;
     notifyTriggers?: readonly NotifyTrigger[];
     defaultModel?: string;
+    activityIndicator?: ActivityIndicatorStyle;
   } = {};
   if (sandboxMode !== undefined) {
     if (typeof sandboxMode === 'string' && SANDBOX_MODES.includes(sandboxMode)) {
@@ -429,6 +447,19 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       warn('配置键 defaultModel 须为字符串（provider/model 形）——已忽略该键');
     }
   }
+  // activityIndicator 值域校验（R21——settings 第九键）：值域单源 = channels
+  // ACTIVITY_INDICATOR_VALUES（跨域单源——本面零副本判断）；值域外/非字符串
+  // 忽略点名不殃及其余键（sandboxMode 律同形）
+  if (activityIndicator !== undefined) {
+    if (
+      typeof activityIndicator === 'string' &&
+      (ACTIVITY_INDICATOR_VALUES as readonly string[]).includes(activityIndicator)
+    ) {
+      settings.activityIndicator = activityIndicator as ActivityIndicatorStyle;
+    } else {
+      warn(`配置键 activityIndicator 值域外（${ACTIVITY_INDICATOR_VALUES.join('|')}）——忽略该键`);
+    }
+  }
   return { settings, healthy: true };
 }
 
@@ -483,7 +514,7 @@ export function writeHostSettings(
   const load = readHostSettings(dataDir, options);
   if (!load.healthy) return 'rejected';
   // 合并基 = 原文件解析出的全键形（含未知键——保留律）。重读一次拿未剥离
-  // 的原始对象（readHostSettings 产物只含八键，未知键需原始面承载）
+  // 的原始对象（readHostSettings 产物只含九键，未知键需原始面承载）
   const path = join(dataDir, SETTINGS_BASENAME);
   let base: Record<string, unknown> = {};
   if (existsSync(path)) {
@@ -501,6 +532,7 @@ export function writeHostSettings(
   // defaultModel 单键增量同形（2026-11-09 持久化批——写径两位均为单键落值，
   // 不携带其余键、不触键清除）
   if (patch.defaultModel !== undefined) next.defaultModel = patch.defaultModel;
+  if (patch.activityIndicator !== undefined) next.activityIndicator = patch.activityIndicator; // R21 第九键同律
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;
   // 敏感产物落盘 0600 纵深档（05 §6.6——2026-10-18 59 轮 L3 批扩列）：mode 落

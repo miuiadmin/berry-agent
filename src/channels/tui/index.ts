@@ -14,6 +14,10 @@ export { TuiBackend } from './backend/tui-backend.js';
 // host settings-store 反向消费（ThemeSetting 同形先例）+ tui-entry 装配铸集
 export type { NotifyTrigger } from './backend/tui-backend.js';
 export { NOTIFY_TRIGGER_VALUES } from './backend/tui-backend.js';
+// 活动指示样式值域（R21——settings 第九键 activityIndicator 值域单源）：host
+// settings-store 反向消费 + tui-entry 装配铸值（NOTIFY_TRIGGER_VALUES 同形先例）
+export type { ActivityIndicatorStyle } from './status/task-status-line.js';
+export { ACTIVITY_INDICATOR_VALUES } from './status/task-status-line.js';
 
 // 启动动画件（07 §4.1 呈现面件 10 批D——tui-entry 装配位消费；host 经
 // channels 公开面取件）

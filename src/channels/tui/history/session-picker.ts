@@ -90,6 +90,7 @@ import {
   stepCursorWrap,
 } from '../panels/panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { loadingGlyph, loadingNextFrameDelay } from '../status/loading-glyph.js';
 
 /** 切换器装配选项 */
 export interface SessionPickerOptions {
@@ -185,6 +186,24 @@ export interface SessionPickerOptions {
    * 才换新基准；测试注入固定钟；缺省 Date.now()）。
    */
   readonly nowMs?: number;
+  /**
+   * 加载位注入钟（R21——加载转轮 elapsed 基准：续页拉 / 预览拉起点起算；
+   * 测试注入固定钟步进；缺省 Date.now）。与 nowMs（相对时基准，构造期定格）
+   * 分职：本位是活钟（每帧现拉）。
+   */
+  readonly now?: () => number;
+  /**
+   * 动效门（R21——settings.json animations 键装配位注入；缺省 true；false =
+   * 加载位静态 `◌`、零帧调度）。
+   */
+  readonly animationsEnabled?: boolean;
+  /**
+   * 加载位帧请求柄（R21——渲染期请求下一帧〔帧界对齐 100ms〕；装配接
+   * backend scheduleAltFrame → altHost requestRepaint；缺席 = 静态首帧零动画
+   * 〔测试缺省形〕）。与 requestRepaint 同「面板不自驱重画」纪律：本件零
+   * 定时器，只请求宿主调度。
+   */
+  readonly scheduleFrame?: (delayMs: number) => void;
 }
 
 /** 提示行样式（dim——注⑩：engine DIM_STYLE 单源） */
@@ -206,9 +225,9 @@ const LOAD_NEAR_THRESHOLD = 5;
  * 百分比〕，值同律非同源）。
  */
 const READOUT_FLOOR_WIDTH = 24;
-/** 预览缓存态（呈现即缓存——三占位态与成功态同账） */
+/** 预览缓存态（呈现即缓存——三占位态与成功态同账；loading 携起点供转轮 elapsed） */
 type PreviewState =
-  | { readonly status: 'loading' }
+  | { readonly status: 'loading'; readonly since: number }
   | { readonly status: 'ok'; readonly lines: readonly UiSessionPreviewLine[] }
   | { readonly status: 'empty' }
   | { readonly status: 'error'; readonly message: string };
@@ -303,8 +322,18 @@ export class SessionPicker implements OverlayContent {
   private readonly activeRowStyle: Readonly<CellStyle>;
   /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
   private readonly activeSecondaryStyle: Readonly<CellStyle>;
+  /** 加载位转轮字形样式（R21——accent；主题单源） */
+  private readonly loadingGlyphStyle: Readonly<CellStyle>;
   /** 相对时基准（构造期定格——挖掘 35 轮 B10） */
   private readonly nowMs: number;
+  /** 加载位注入钟（R21——转轮 elapsed 活钟；缺省 Date.now） */
+  private readonly clock: () => number;
+  /** 动效门（R21——false = 加载位静态 `◌` 零帧调度） */
+  private readonly animationsEnabled: boolean;
+  /** 加载位帧请求柄（R21——缺席 = 静态首帧零动画） */
+  private readonly scheduleFrame: ((delayMs: number) => void) | undefined;
+  /** 续页拉起点（R21——转轮 elapsed 基准；null = 不在飞） */
+  private loadingMoreSinceMs: number | null = null;
   /** 预览区展开态（挖掘 35 轮 B5——tab toggle；展开才拉才画） */
   private previewOpen = false;
   /** 预览缓存（会话 id → 呈现态——光标回访免重复拉；迟到回执落缓存无害） */
@@ -367,7 +396,13 @@ export class SessionPicker implements OverlayContent {
     this.requestRepaint = options.requestRepaint;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
+    this.loadingGlyphStyle = Object.freeze({ fg: (options.theme ?? DEFAULT_THEME).accent });
     this.nowMs = options.nowMs ?? Date.now();
+    // 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄——缺省形 = 真钟 + 动效开
+    // + 零调度（静态首帧：测试与未接线装配零自驱）
+    this.clock = options.now ?? Date.now;
+    this.animationsEnabled = options.animationsEnabled ?? true;
+    this.scheduleFrame = options.scheduleFrame;
     // 删除确认预置位（R11——/delete 薄壳）：目标在清单且 onDelete 在场才进确认
     // 视图（无回调的确认是死端——enter 无从删除）；光标落预置行（取消回清单
     // 后续浏览的位）。目标不在清单 / onDelete 缺席零动作 = 清单态现行行为
@@ -430,10 +465,12 @@ export class SessionPicker implements OverlayContent {
     if (visible.length === 0) return;
     if (visible.length - (this.offset + this.viewportHeight) > LOAD_NEAR_THRESHOLD) return;
     this.loadingMore = true;
+    this.loadingMoreSinceMs = this.clock(); // 转轮起点（R21）
     const cursor = this.moreCursor;
     this.onLoadMore(cursor).then(
       (page) => {
         this.loadingMore = false;
+        this.loadingMoreSinceMs = null;
         this.loadAttempted = true;
         // append 去重按 id（双保险——游标序两页同序防重为主，构造/删除竞窗兜底）
         const known = new Set(this.sessions.map((s) => s.id));
@@ -445,6 +482,7 @@ export class SessionPicker implements OverlayContent {
       },
       () => {
         this.loadingMore = false;
+        this.loadingMoreSinceMs = null;
         this.loadAttempted = true;
         // 续页位不动（可重试）——占位回「↓ 加载更早…」形
         this.requestRepaint?.();
@@ -551,10 +589,22 @@ export class SessionPicker implements OverlayContent {
     }
     // 占位行（挖掘 51 轮件 A——清单视口正下方固定行，不随滚动〔虚拟尾行需
     // 扩 clampOffset 才可达，固定行位零交互〕；三态词面：在飞「加载中…」/
-    // 有续页「↓ 加载更早…」/ 终态「已到最早」——dim 同 hint 族）
+    // 有续页「↓ 加载更早…」/ 终态「已到最早」——dim 同 hint 族）；在飞形前缀
+    // 加载转轮（R21——braille 十帧 100ms / 动效关 `◌`）
     if (placeholderArea > 0) {
-      const placeholder = this.loadingMore ? '加载中…' : this.moreCursor !== null ? '↓ 加载更早…' : '已到最早';
-      buffer.writeText(region.row + 1 + viewHeight, region.col, fitLine(placeholder, region.width), HINT_STYLE);
+      if (this.loadingMore) {
+        this.writeLoadingLine(
+          buffer,
+          region.row + 1 + viewHeight,
+          region.col,
+          region.width,
+          '加载中…',
+          this.loadingMoreSinceMs,
+        );
+      } else {
+        const placeholder = this.moreCursor !== null ? '↓ 加载更早…' : '已到最早';
+        buffer.writeText(region.row + 1 + viewHeight, region.col, fitLine(placeholder, region.width), HINT_STYLE);
+      }
     }
     if (previewArea > 0)
       this.renderPreview(
@@ -627,6 +677,33 @@ export class SessionPicker implements OverlayContent {
   }
 
   /**
+   * 加载位占位行（R21——braille 转轮迁加载位）：`<glyph> <label>`——glyph accent
+   * （对标来源 sidebar_document.rs:261-266 `glyph accent + label dim` 同形），
+   * label dim（hint 族同档）；帧 = loadingGlyph(elapsed / 动效门)，延迟出场期
+   * 空串零写（label 顶到行首）；渲染期经 scheduleFrame 请求下一帧（帧界对齐
+   * ——宿主合并调度，面板零定时器）。since null = 起点缺席防御形（elapsed 0）。
+   */
+  private writeLoadingLine(
+    buffer: CellBuffer,
+    row: number,
+    col: number,
+    width: number,
+    label: string,
+    since: number | null,
+  ): void {
+    const elapsed = since === null ? 0 : Math.max(0, this.clock() - since);
+    const glyph = loadingGlyph(elapsed, this.animationsEnabled);
+    if (glyph !== '') {
+      buffer.writeText(row, col, glyph, this.loadingGlyphStyle);
+      buffer.writeText(row, col + 2, fitLine(label, Math.max(0, width - 2)), HINT_STYLE);
+    } else {
+      buffer.writeText(row, col, fitLine(label, width), HINT_STYLE);
+    }
+    const delay = loadingNextFrameDelay(elapsed, this.animationsEnabled);
+    if (delay !== null) this.scheduleFrame?.(delay);
+  }
+
+  /**
    * 预览区落位（挖掘 35 轮 B5——清单视口下方：空行分隔 + 内容行）。占位
    * 三态诚实（加载中 / 无转录 / 失败折面）；成功态尾段帽内升序行（user `› `
    * 前缀与主屏 user 块同词汇、assistant 两空格缩进对齐，正文 dim 单行整字
@@ -646,7 +723,15 @@ export class SessionPicker implements OverlayContent {
       lines -= 1;
     };
     if (state === undefined || state.status === 'loading') {
-      write('加载中…');
+      // 预览加载位（R21 转轮）：缓存缺席（尚未起拉）按 elapsed 0 首帧形
+      this.writeLoadingLine(
+        buffer,
+        row,
+        col,
+        width,
+        '加载中…',
+        state !== undefined && state.status === 'loading' ? state.since : null,
+      );
       return;
     }
     if (state.status === 'empty') {
@@ -1094,7 +1179,7 @@ export class SessionPicker implements OverlayContent {
     if (visible.length === 0) return;
     const id = visible[this.cursor]!.id;
     if (this.previewCache.has(id)) return; // 缓存命中（含 loading 在飞——不双发）
-    this.previewCache.set(id, { status: 'loading' });
+    this.previewCache.set(id, { status: 'loading', since: this.clock() }); // 转轮起点（R21）
     this.onPreview(id).then(
       (lines) => {
         this.previewCache.set(id, lines.length === 0 ? { status: 'empty' } : { status: 'ok', lines });

@@ -624,6 +624,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
     const animationsEnabled =
       animationsEnv === '0' ? false : animationsEnv === '1' ? true : (themeLoad?.settings.animations ?? true);
+    // —— 活动指示样式铸值（R21——settings.json `activityIndicator` 键，缺省
+    // bullet；读侧值域校验已拦坏值——装配缺席注入律同 animations；无 env 覆盖位）
+    const activityIndicator = themeLoad?.settings.activityIndicator ?? 'bullet';
     // —— 桌面通知门铸值（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：
     // env BERRY_AGENT_TUI_NOTIFY = auto|osc9|bel|off（缺省 auto；坏值 warn 点名
     // 忽略走缺省——animations 律同构）。载波探测材料 = env **引用**直传
@@ -2092,6 +2095,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       theme: startupThemeSetting,
       // 动效门单值（挖掘 35 轮 B2+B4——settings animations 键 + env 覆盖铸值）
       animations: animationsEnabled,
+      // 活动指示样式（R21——settings activityIndicator 键铸值；读侧值域校验已拦坏值）
+      activityIndicator,
       // 桌面通知门（挖掘 36 轮 notify-osc9）：生产恒传（对位——缺席注入律的
       // 生产半边）；载波探测 env **引用**直传（R13——每次发送现读，非启动期快照；
       // 探针册键集归 NotifyEnv 类型单源约束）

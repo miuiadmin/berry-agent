@@ -16,6 +16,7 @@ import type {
 import { SessionPicker } from './session-picker.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { formatRelativeStamp } from './session-picker.js';
+import { DEFAULT_THEME } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -84,6 +85,10 @@ function makePicker(
     nowMs?: number;
     /** 删除确认预置目标位（R11 /delete 薄壳——/sessions 路恒缺席） */
     confirmTargetId?: string;
+    /** 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄 */
+    now?: () => number;
+    animationsEnabled?: boolean;
+    scheduleFrame?: (delayMs: number) => void;
   } = {},
 ) {
   const onSelect = vi.fn();
@@ -1727,5 +1732,122 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
     const lines = paintLines(picker, 20, 6);
     expect(lines[5]).not.toMatch(/\d+\/\d+$/); // 读数退场
     expect(lines[5]).toContain('移动'); // 键面提示独占（不可省铬——首段存活）
+  });
+});
+
+/* ---------------- 加载位转轮（R21——2026-12-02 TUI 对标 Codex 批：braille 转轮迁加载位） ---------------- */
+
+describe('加载位转轮（R21——续页拉 / 预览拉在飞占位前缀 braille 十帧 100ms；动效关静态 ◌）', () => {
+  const many = Array.from({ length: 12 }, (_, i) => row({ id: `id-${i}-00000000` }));
+
+  /** 渲染到 60×10 网格并读回全屏文本 + 网格（字形样式断言用） */
+  function paint(picker: SessionPicker): { text: string; grid: CellGrid } {
+    const grid = new CellGrid(60, 10);
+    picker.render(grid, { row: 0, col: 0, width: 60, height: 10 });
+    const lines: string[] = [];
+    for (let r = 0; r < 10; r++) {
+      let out = '';
+      for (let c = 0; c < 60; c++) out += grid.getCell(r, c)?.grapheme ?? ' ';
+      lines.push(out.trimEnd());
+    }
+    return { text: lines.join('\n'), grid };
+  }
+
+  /** 可步进活钟 */
+  function makeClock(start = 5_000): { now: () => number; advance: (ms: number) => void } {
+    let t = start;
+    return {
+      now: () => t,
+      advance: (ms) => {
+        t += ms;
+      },
+    };
+  }
+
+  it('续页拉在飞：`⠋ 加载中…` 首帧（字形 accent + label dim）→ 钟 100ms 推帧 `⠙`；回执落位转轮退场（修前红：旧形无字形前缀）', async () => {
+    const clock = makeClock();
+    const schedule = vi.fn();
+    let settle: (page: { rows: readonly UiSessionSummary[]; nextCursor: string | null }) => void = () => {};
+    const { picker } = makePicker(many, {
+      onLoadMore: () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      moreCursor: 'c1',
+      now: clock.now,
+      scheduleFrame: schedule,
+    });
+    paint(picker); // viewportHeight 回写
+    picker.handleEvent(k('down')); // 触发续页拉（在飞）
+    const first = paint(picker);
+    expect(first.text).toContain('⠋ 加载中…'); // 修前红锚：旧形 '加载中…' 无字形
+    const loadingRow = first.text.split('\n').findIndex((l) => l.startsWith('⠋ 加载中…'));
+    expect(loadingRow).toBeGreaterThan(0);
+    expect(first.grid.getCell(loadingRow, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // 字形 accent
+    expect(first.grid.getCell(loadingRow, 2)?.style?.dim).toBe(true); // label dim
+    // 帧请求：首帧 elapsed 0 → 到下一帧界 100ms
+    expect(schedule).toHaveBeenLastCalledWith(100);
+    clock.advance(100);
+    expect(paint(picker).text).toContain('⠙ 加载中…');
+    clock.advance(100);
+    expect(paint(picker).text).toContain('⠹ 加载中…');
+    clock.advance(40); // elapsed 240 → 到下一帧界（300）剩 60
+    paint(picker);
+    expect(schedule).toHaveBeenLastCalledWith(60);
+    // 回执落位：转轮退场、占位回续页形
+    settle({ rows: [], nextCursor: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    const done = paint(picker);
+    expect(done.text).not.toContain('加载中');
+    expect(done.text).toContain('已到最早');
+  });
+
+  it('预览拉在飞：tab 展开 → `⠋ 加载中…`；回执落位换装成功态', async () => {
+    const clock = makeClock();
+    let settle: (lines: readonly UiSessionPreviewLine[]) => void = () => {};
+    const { picker } = makePicker(many, {
+      onPreview: () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      now: clock.now,
+    });
+    picker.handleEvent(k('tab')); // 展开即拉光标行
+    expect(paint(picker).text).toContain('⠋ 加载中…');
+    clock.advance(300);
+    expect(paint(picker).text).toContain('⠸ 加载中…'); // 第 4 帧（300ms）
+    settle([{ speaker: 'user', text: '你好' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const done = paint(picker).text;
+    expect(done).not.toContain('加载中');
+    expect(done).toContain('› 你好');
+  });
+
+  it('动效关：静态 `◌ 加载中…` + 零帧调度（scheduleFrame 不被调）', () => {
+    const clock = makeClock();
+    const schedule = vi.fn();
+    const { picker } = makePicker(many, {
+      onLoadMore: () => new Promise(() => {}), // 永不落位（在飞驻留）
+      moreCursor: 'c1',
+      now: clock.now,
+      animationsEnabled: false,
+      scheduleFrame: schedule,
+    });
+    paint(picker);
+    picker.handleEvent(k('down'));
+    expect(paint(picker).text).toContain('◌ 加载中…');
+    clock.advance(1_000);
+    expect(paint(picker).text).toContain('◌ 加载中…'); // 静态不随钟换帧
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('帧请求柄缺席（未接线装配 / 测试缺省）：字形照常首帧、零调度零抛', () => {
+    const { picker } = makePicker(many, { onLoadMore: () => new Promise(() => {}), moreCursor: 'c1' });
+    paint(picker);
+    picker.handleEvent(k('down'));
+    expect(() => paint(picker)).not.toThrow();
+    expect(paint(picker).text).toContain('⠋ 加载中…');
   });
 });

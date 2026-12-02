@@ -192,6 +192,15 @@
       "sig": "61510b237045419e"
     },
     {
+      "symbol": "ClockHourCycle",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "时制（完成时刻段消费——系统钟设置探测单源；取消形不涉）",
+      "kind": "type",
+      "sig": "9e4c7e7294b65c72"
+    },
+    {
       "symbol": "CredentialEnvRef",
       "module": "berry-agent",
       "tier": "stable",
@@ -351,6 +360,15 @@
       "desc": "HostFace 的纯数据输入（装配根物化用）：capabilities/experimentalKeys 清单派生源 = surface.json capabilities[] 与键表 tier=experimental 子集",
       "kind": "interface",
       "sig": "b8ca034cce360edd"
+    },
+    {
+      "symbol": "HourCycleEnv",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "系统时制探测的 env 面（Node 侧传 process.env；浏览器侧不传——运行时缺省 locale）",
+      "kind": "interface",
+      "sig": "338e24184e957cb6"
     },
     {
       "symbol": "ImageContent",
@@ -521,7 +539,7 @@
       "since": "1.0",
       "desc": "run 收尾行段集输入（耗时终值或诚实缺席 null——真源序折取在调用侧）",
       "kind": "interface",
-      "sig": "6e50c24a2a8ecc29"
+      "sig": "9ac4d60b81194488"
     },
     {
       "symbol": "RunStatus",
@@ -1105,6 +1123,15 @@
       "sig": "57a9ec6695ced147"
     },
     {
+      "symbol": "detectHourCycle",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "系统时制探测（R29/spec-95「时制随系统钟设置」——对标来源 clock_format.rs `ClockFormat::system()` 同义）：①env 优先序 LC_ALL → LC_TIME → LANG 取首个非空；C / POSIX / C.UTF-8 族 → 24 小时制（detect_time_locale 同判）；②其余 env locale 串归一 BCP 47（`en_US.UTF-8` → `en-US`：`_` 转连字符、剥 `@修饰` 与 `.编码`）交 Intl 解析 hourCycle；③env 全缺席 → 运行时缺省 locale 的 hourCycle",
+      "kind": "function",
+      "sig": "a82b615ad3a0b750"
+    },
+    {
       "symbol": "formatClockHM",
       "module": "berry-agent",
       "tier": "stable",
@@ -1114,6 +1141,15 @@
       "sig": "451cdbdc88e5a97a"
     },
     {
+      "symbol": "formatCompletedClock",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "完成时刻段（R29/spec-95——对标来源 separators.rs:123-135 三档）：当日只显时刻、同年非当日带月日、跨年带年；日期段取本仓既有数值形（MM-DD / YYYY-MM-DD——会话选择器 / 调用记录时间戳同族）",
+      "kind": "function",
+      "sig": "386041fa6494f235"
+    },
+    {
       "symbol": "formatElapsedCompact",
       "module": "berry-agent",
       "tier": "stable",
@@ -1121,6 +1157,15 @@
       "desc": "紧凑耗时格式：0s（亚秒）/ Ns / Nm NNs / Nh NNm NNs——秒位两位补零（1m 02s）、分级段不补（1h 00m 00s）",
       "kind": "function",
       "sig": "e21373e49eed1297"
+    },
+    {
+      "symbol": "formatElapsedRecap",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收尾行耗时格式（R29/spec-95——对标来源 separators.rs:112-120 `Worked for` 形）：亚秒 `<1s` / `Ns` / `Nm Ns` / `Nh Nm Ns`——秒位**不补零**（1m 2s）、整分秒位 0 仍在场（1m 0s）、进时档分位不补零（1h 0m 5s）",
+      "kind": "function",
+      "sig": "c97dafe8e3e927a8"
     },
     {
       "symbol": "getErrorCodeInfo",
@@ -1343,7 +1388,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "run 收尾行整行（`── 段 · 段 ──` 段头段尾横线）：色壳与全宽补齐不归本件—— tui 侧双载体分述（挖掘 43 轮件 A）：成功形走 turn-recap 块渲染路（弱线双档 + 列宽 ─ 补齐在渲染位 turnRecapLine——渲染时合成随 resize 重算）、取消形维持瞬时行路（SGR 包壳在调用侧 appendTransientLine 纯文本路）；webui 侧无色直用（DOM 居中/hairline 呈现层）",
+      "desc": "run 收尾行整行（R29/spec-95 裸词面 `用时 1m 2s · 14:32 · 工具 3 次 · 重试 1` ——`── ` 段头段尾壳与 >60s 文案标签门两形退役）：缩进（2 列）与 dim 归 TUI 渲染位 turnRecapLine（turn-recap 块载体）、居中弱化归 SPA Transcript；webui 侧无色直用",
       "kind": "function",
       "sig": "837667328e704703"
     },
@@ -1352,7 +1397,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "run 收尾行段集构造（07 §4.1 V-0 注④族——收尾行三面真同源）：用时/ 工具次数/重试三段序，段形随规范真源——**重试段无「次」字**；工具/重试双零段缺席（「纯对话轮整行缺席」的双零判据在调用侧——本函数只管段集，双零入参返回空集）",
+      "desc": "run 收尾行段集构造（07 §4.1 V-0 注④族 + R29/spec-95——收尾行三面真同源）：用时/完成时刻/工具次数/重试四段序，段形随规范真源——**重试段无「次」字**；耗时/时刻/工具/重试各段缺席形（null / 零计数段省——「纯对话轮整行缺席」的双零判据在调用侧——本函数只管段集，双零入参返回其余在场段）",
       "kind": "function",
       "sig": "676436a938ab3997"
     },

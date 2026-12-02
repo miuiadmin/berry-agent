@@ -59,11 +59,13 @@ function AttachmentImage({
 
 /** 单条消息（assistant → Markdown / 其余 → 纯文本；流式尾巴呼吸态样式） */
 const MessageView = memo(function MessageView({ message }: { message: ViewMessage }): ReactElement {
-  // run 收尾行：居中弱化的分隔线形（瞬时追加位——无角色标签、无 markdown、
-  // 无缩进让位，整行即内容）。⑧ 两级门制纯线形（≤60s 文案标签门内空文案）：
-  // DOM 原生 hairline 兑现「全宽补齐」的 webui 载体形（TUI 侧字符补齐对端）
+  // run 收尾行：居中弱化呈现裸词面「用时 … · HH:MM · 工具 N 次 · 重试 N」（瞬时
+  // 追加位——无角色标签、无 markdown、无缩进让位，整行即内容；R29/spec-95 起词面
+  // 取 Codex 形、`──` 壳与 >60s 文案标签门双退役——TUI 侧 2 列缩进 dim 的 SPA
+  // 对端：居中弱化是 SPA 既有呈现形〔03 §10.4〕）。空词面零节点——缺席元数据不
+  // 占行（旧 hairline 全宽补齐形随门制退役）
   if (message.role === RUN_CLOSE_ROLE) {
-    if (message.text === '') return <div aria-hidden className="h-px w-full bg-edge" />;
+    if (message.text === '') return <></>; // MessageView 返回型 ReactElement——空片段即零 DOM 节点
     return <p className="whitespace-pre-wrap text-center text-2xs text-ink-faint">{message.text}</p>;
   }
   // 问答收场瞬时行（挖掘 37 轮件 4——ask/settled 帧视图）：run_close 同族

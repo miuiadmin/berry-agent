@@ -6,25 +6,30 @@
  *   `tool_execution_end` 即摘行 / `clear()` 清板（agent_start·end·repaint
  *   三时点——瞬时面律：不入正文、不跨 repaint 保存）；
  * - 宽容解码（update 载荷契约面 `unknown`——03 §2.3 自由载荷，呈现侧零
- *   契约收紧）：string 直显 / AgentToolResult 形〔content 块数组〕取文本块
- *   倒扫末条非空行 / 其余视为文本缺席退化为 ` • 名 …`；
- * - 帽 4 行 + 溢出行「+ N 更多」；**行首行号列**（挖掘 29 轮批 C 件 b——
- *   Codex tools 行号列兑现）：工具序 0 基 dim 右对齐槽（位数自适应 = 末序
- *   位数；插件行集续行空槽对齐——edit diff 行号槽同律；溢出行无号空槽）；
- *   宿主行内容省略形收口（界面美化役
- *   2026-10-01 ①——超宽 … 记号；插件行集段序维持段级预算——结构化段非
- *   纯文本，与 tool-card 卡体同律不另拼记号）；
+ *   契约收紧）：string 形按换行拆行 / AgentToolResult 形〔content 块数组〕
+ *   取文本块行序列（空行剔除、逐行消毒）/ 其余视为文本缺席退化为 ` • 名 …`；
+ * - **宿主形**（R22——2026-12-02 TUI 对标 Codex 批 07 篇 L280 批注，在飞可见
+ *   性之一）：头行 ` • 名` + **末 3 行各占一视觉行**——行形与 R28 折叠预览同
+ *   轴（`  └ ` 首行 + 4 空格续行、整行 dim；对标来源 exec_cell/compact.rs:114-125
+ *   运行中预览同形），视觉行计入帽 4；
+ * - 帽 4 行 + 溢出行「+ N 更多」（N 按视觉行计）；**行首行号列**（挖掘 29 轮
+ *   批 C 件 b——Codex tools 行号列兑现）：工具序 0 基 dim 右对齐槽（位数自适应
+ *   = 末序位数；头行落号、预览续行/插件行集续行空槽对齐——edit diff 行号槽
+ *   同律；溢出行无号空槽）；宿主行内容省略形收口（界面美化役 2026-10-01 ①
+ *   ——超宽 … 记号；插件行集段序维持段级预算——结构化段非纯文本，与 tool-card
+ *   卡体同律不另拼记号）；
  * - 与件 3 分职互补：状态行示「执行哪个工具」、本件行示「输出到哪了」；
  * - 插件面板行（2026-09-17 TUI 余量收官批③——07 §4.1 插件工具渲染钩子
  *   签名钉位）：行建行/原位换行时以当下快照现调 renderCall（tool_execution_
  *   update 驱动既有律不变——update 只驱时机不驱内容），行集命中即**整体
- *   替换该工具的面板行**（宿主 ` • 名 · 末行` 形让位）、多行行集按视觉行
- *   计入面板帽 4 行；**零 update 的静默工具有进无面板行、renderCall 不触发**
- *   （在飞可见性归件 3 状态行不变）。回落恒在律：未命中/抛错/空行集 →
- *   宿主缺省形（try/catch 单源 pluginLinesOf）。tone → 语义键着色（渲染时
- *   以当下主题直取——行集是呈现态非事实源，不缓存）。
+ *   替换该工具的面板行**（宿主头行 + 尾行形让位）、多行行集按视觉行计入面板
+ *   帽 4 行；**零 update 的静默工具有进无面板行、renderCall 不触发**（在飞
+ *   可见性归件 3 状态行不变）。回落恒在律：未命中/抛错/空行集 → 宿主缺省形
+ *   （try/catch 单源 pluginLinesOf）。tone → 语义键着色（渲染时以当下主题直
+ *   取——行集是呈现态非事实源，不缓存）。
  */
 import {
+  DIM_STYLE,
   ellipsize,
   stringWidth,
   truncateToWidth,
@@ -38,25 +43,36 @@ import { lookupToolRenderer, type RendererLine } from '../../renderers.js';
 import { sanitizeLineText } from '../blocks/tool-card.js';
 import { toolFaceZh } from '../../../contracts/index.js';
 
-/** 帽内行数（溢出行另计——spec 定形） */
+/** 帽内视觉行数（溢出行另计——spec 定形） */
 const MAX_ROWS = 4;
 
+/** 宿主形尾行预览行数（R22——末 3 行；对标来源 DETAIL_PREVIEW_LINES = 3 同值） */
+const HOST_TAIL_LINES = 3;
+
+/** 尾行首行转折前缀（`  └ `——R28 折叠预览 EXEC_WINDOW_PREFIX 同形；与 4 空格续行槽同 4 列对齐） */
+const HOST_TAIL_PREFIX_FIRST = '  └ ';
+/** 尾行续行槽（4 空格） */
+const HOST_TAIL_PREFIX_REST = '    ';
+
 /**
- * update 载荷宽容解码 → 末行输出文本（null = 文本缺席）。
- * 网格行是单行物理面——string 形内部换行折叠空格（直显语义的物理收口）。
- * 构造位消毒（2026-09-21 第六役修复组 2——S2 宽度账族）：sanitizeLineText
- * 单源（LF 归空格之外，CR/ESC 序列/其余 C0 同律剥除）——修前仅 \n 折叠，
- * \r 计宽 1 落格 0（stringWidth 与 CellGrid.writeText 的宽度模型分歧）、
- * ESC 序列的可打印载荷（如 '[31m'）照写落屏伪残留。
+ * update 载荷宽容解码 → 文本行序列（null = 文本缺席）。R22 起行序列形：
+ * - string 形按换行拆行（旧 decodeUpdateText 折叠空格单行——「网格行是单行
+ *   物理面」前提随多行预览退役）；
+ * - AgentToolResult 形：content 块数组的文本块行序拼接；
+ * - 两形同律：逐行 sanitizeLineText（2026-09-21 第六役修复组 2——S2 宽度账
+ *   族：CR/ESC 序列/其余 C0 剥除——修前仅 \n 折叠，\r 计宽 1 落格 0、ESC 后可
+ *   打印载荷〔如 '[31m'〕照写落屏伪残留）+ trim、空行剔除；全空 = 缺席 null。
  */
-export function decodeUpdateText(update: unknown): string | null {
+export function decodeUpdateLines(update: unknown): string[] | null {
+  const raw: string[] = [];
   if (typeof update === 'string') {
-    const collapsed = sanitizeLineText(update);
-    return collapsed.trim() === '' ? null : collapsed;
-  }
-  // AgentToolResult 形：content 块数组——取文本块的行序列倒扫末条非空行
-  if (typeof update === 'object' && update !== null && Array.isArray((update as { content?: unknown }).content)) {
-    const lines: string[] = [];
+    raw.push(...update.split('\n'));
+  } else if (
+    typeof update === 'object' &&
+    update !== null &&
+    Array.isArray((update as { content?: unknown }).content)
+  ) {
+    // AgentToolResult 形：content 块数组——文本块行序列（块间行序拼接）
     for (const block of (update as { content: readonly unknown[] }).content) {
       if (
         typeof block === 'object' &&
@@ -64,15 +80,18 @@ export function decodeUpdateText(update: unknown): string | null {
         (block as { type?: unknown }).type === 'text' &&
         typeof (block as { text?: unknown }).text === 'string'
       ) {
-        lines.push(...(block as { text: string }).text.split('\n'));
+        raw.push(...(block as { text: string }).text.split('\n'));
       }
     }
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = sanitizeLineText(lines[i]!.trim());
-      if (line !== '') return line;
-    }
+  } else {
+    return null; // 数字/布尔/null/无 content 对象——文本缺席
   }
-  return null; // 数字/布尔/无文本块对象——文本缺席
+  const lines: string[] = [];
+  for (const line of raw) {
+    const cleaned = sanitizeLineText(line.trim());
+    if (cleaned !== '') lines.push(cleaned);
+  }
+  return lines.length === 0 ? null : lines; // 全空白行 = 缺席
 }
 
 /** 建档条目（tool_execution_start 面事实——renderCall 在飞期快照的载荷源） */
@@ -81,22 +100,29 @@ interface ToolRecord {
   readonly arguments: unknown;
 }
 
-/** 面板行（text null = 缺席退化形；lines null = 宿主形、非 null = 插件行集） */
+/** 面板行（lines null = 宿主形；宿主形内 linesOf = 尾行序列，null = 文本缺席退化形） */
 interface ProgressRow {
   readonly toolCallId: string;
   readonly name: string;
-  text: string | null;
-  /** 插件行集（renderCall 现调产物——行集整体替换宿主面板行） */
+  /** 宿主形尾行序列（decodeUpdateLines 产物；null = 文本缺席 → 头行退化形 ` • 名 …`） */
+  tailLines: readonly string[] | null;
+  /** 插件行集（renderCall 现调产物——行集整体替换宿主形） */
   lines: readonly RendererLine[] | null;
 }
 
 /**
- * 展开后的可视行（宿主形单行 / 插件行集逐行——帽与溢出按视觉行计）。
+ * 展开后的可视行（宿主形头行 + 尾行 / 插件行集逐行——帽与溢出按视觉行计）。
  * 行号列（挂账 c 兑现——Codex tools 行号列）：ordinal = 源工具在 rows 的
- * 0 基序；first = 该视觉行是否行集/宿主行的首行（首行落号、续行空槽对齐）。
+ * 0 基序；first = 该视觉行是否行集/宿主形的头行（头行落号、续行空槽对齐）。
+ * 宿主尾行槽：part = 'head'（` • 名`）/ 'tail-first'（`  └ `）/ 'tail-rest'（4 空格）。
  */
 type VisualRow =
-  | { readonly kind: 'host'; readonly text: string; readonly ordinal: number }
+  | {
+      readonly kind: 'host';
+      readonly part: 'head' | 'tail-first' | 'tail-rest';
+      readonly text: string;
+      readonly ordinal: number;
+    }
   | { readonly kind: 'plugin'; readonly line: RendererLine; readonly ordinal: number; readonly first: boolean };
 
 /** 工具进度面板：正在流 partial 的工具各占一行（清板即零行） */
@@ -120,19 +146,19 @@ export class ToolProgressPanel implements Renderable {
     this.records.set(toolCallId, { name, arguments: args });
   }
 
-  /** update 消费：已有行原位换行；无行建行（首 update 建行条款）。行内容 = 插件行集（命中）或宿主末行文本（回落） */
+  /** update 消费：已有行原位换行；无行建行（首 update 建行条款）。行内容 = 插件行集（命中）或宿主头行 + 尾行（回落） */
   applyUpdate(toolCallId: string, update: unknown): void {
-    const text = decodeUpdateText(update);
+    const tailLines = decodeUpdateLines(update);
     const existing = this.rows.find((row) => row.toolCallId === toolCallId);
     // 消费缝现调（07 钉位注）：行建行/原位换行两形都以当下快照调 renderCall
     const name = existing?.name ?? this.records.get(toolCallId)?.name ?? toolCallId;
     const lines = this.pluginLinesOf(toolCallId, name, this.records.get(toolCallId)?.arguments);
     if (existing !== undefined) {
-      existing.text = text;
+      existing.tailLines = tailLines;
       existing.lines = lines;
       return;
     }
-    this.rows.push({ toolCallId, name, text, lines });
+    this.rows.push({ toolCallId, name, tailLines, lines });
   }
 
   /** end 即摘行（建档同摘——迟到 update 无档退 id 名） */
@@ -147,7 +173,7 @@ export class ToolProgressPanel implements Renderable {
     this.records.clear();
   }
 
-  /** 量高：清板 0；帽内视觉行数（插件多行行集逐行计）+ 溢出行 */
+  /** 量高：清板 0；帽内视觉行数（宿主尾行/插件多行行集逐行计）+ 溢出行 */
   measure(width: number): number {
     void width; // 行单行制——宽度不敏感（截断吸收）
     if (this.rows.length === 0) return 0;
@@ -155,7 +181,12 @@ export class ToolProgressPanel implements Renderable {
     return Math.min(total, MAX_ROWS) + (total > MAX_ROWS ? 1 : 0);
   }
 
-  /** 行集展开为可视行序列（宿主形 = ` • 名 · 末行` 单行；插件行集 = 多行段序——均携源工具序） */
+  /**
+   * 行集展开为可视行序列（宿主形 = 头行 ` • 名` + 末 3 行尾行 / 插件行集 =
+   * 多行段序——均携源工具序）。宿主形三态：文本缺席 → 头行退化 ` • 名 …`
+   * 零尾行；文本在场 → 头行 + 尾行（末 HOST_TAIL_LINES 条非空行——`  └ ` 首行
+   * + 4 空格续行）。
+   */
   private visualRows(): VisualRow[] {
     const visual: VisualRow[] = [];
     this.rows.forEach((row, ordinal) => {
@@ -163,8 +194,14 @@ export class ToolProgressPanel implements Renderable {
         row.lines.forEach((line, i) => visual.push({ kind: 'plugin', line, ordinal, first: i === 0 }));
         return;
       }
-      const tail = row.text !== null ? ` · ${row.text}` : ' …';
-      visual.push({ kind: 'host', text: ` • ${toolFaceZh(row.name)}${tail}`, ordinal }); // 名段用户面动词（V-0 注⑤——行呈现位转写，账存原始名）；注⑩：在飞工具行 = 列点位 •
+      // 名段用户面动词（V-0 注⑤——行呈现位转写，账存原始名）；注⑩：在飞工具行 = 列点位 •
+      const head = row.tailLines === null ? ` • ${toolFaceZh(row.name)} …` : ` • ${toolFaceZh(row.name)}`;
+      visual.push({ kind: 'host', part: 'head', text: head, ordinal });
+      if (row.tailLines === null) return;
+      const tail = row.tailLines.slice(-HOST_TAIL_LINES);
+      tail.forEach((line, i) =>
+        visual.push({ kind: 'host', part: i === 0 ? 'tail-first' : 'tail-rest', text: line, ordinal }),
+      );
     });
     return visual;
   }
@@ -212,15 +249,25 @@ export class ToolProgressPanel implements Renderable {
     const shown = visual.slice(0, capacity);
     shown.forEach((row, i) => {
       const line = region.row + i;
-      // 序槽：宿主行/插件行集首行落号、行集续行空槽（edit diff 行号槽同律）
+      // 序槽：宿主头行/插件行集首行落号、宿主尾行与行集续行空槽（edit diff 行号槽同律）
+      const isFirst = row.kind === 'host' ? row.part === 'head' : row.first;
       if (slotWidth > 0) {
-        const label =
-          row.kind === 'host' || row.first ? String(row.ordinal).padStart(slotWidth) : ' '.repeat(slotWidth);
+        const label = isFirst ? String(row.ordinal).padStart(slotWidth) : ' '.repeat(slotWidth);
         buffer.writeText(line, region.col, label, { dim: true });
       }
       if (row.kind === 'host') {
-        // 宿主行省略形收口（界面美化役①——超宽 … 可辨「输出到哪了」被切）
-        buffer.writeText(line, contentCol, ellipsize(row.text, contentWidth));
+        if (row.part === 'head') {
+          // 头行默认前景 + 省略形收口（界面美化役①——超宽 … 可辨）
+          buffer.writeText(line, contentCol, ellipsize(row.text, contentWidth));
+          return;
+        }
+        // 尾行：`  └ ` 首行槽 / 4 空格续行槽 + 内容，整行 dim（R28 折叠预览同轴——
+        // 对标来源 `"  └ ".dim()` + 逐 span 叠 DIM）；内容帽让位槽宽后省略形收口
+        const prefix = row.part === 'tail-first' ? HOST_TAIL_PREFIX_FIRST : HOST_TAIL_PREFIX_REST;
+        const textBudget = contentWidth - prefix.length;
+        buffer.writeText(line, contentCol, prefix, DIM_STYLE);
+        if (textBudget > 0)
+          buffer.writeText(line, contentCol + prefix.length, ellipsize(row.text, textBudget), DIM_STYLE);
         return;
       }
       // 插件行：段序逐段写（tone → 当下主题语义键直取；text/缺省无前景）。

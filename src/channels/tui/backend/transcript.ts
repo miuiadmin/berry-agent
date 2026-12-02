@@ -343,19 +343,19 @@ export type TranscriptBlock =
     }
   | {
       /**
-       * 回合收尾记账线块（挖掘 43 轮件 A——29 轮批 B 瞬时行 durable 化）：
-       * agent_end completed 腿的 recap 行（runRecapLine 产物）从瞬时行迁块账
-       * 载体——**live-only 旁支**（同 ask-decision 律）：无 seq 归位锚、不进
-       * durable 投影源（agent_end 信号非投影源成员），onRepaint 重建后诚实
-       * 消失 = 语义（scrollback 是呈现缓存非事实源）。一行制：label + 右缘 ─
-       * 补至列宽（**渲染时合成**——resize 后按新宽重算，瞬时行按写时宽定格）；
-       * 样式弱线双档（weakRule 在场 fg 单游程 / 缺席回退 DIM——收尾行 V-3
-       * 注⑨② 同律）。
+       * 回合收尾记账线块（挖掘 43 轮件 A——29 轮批 B 瞬时行 durable 化；
+       * R29/spec-95 翻档——2026-12-02 TUI 对标 Codex 批 07 篇 L302 真源段）：
+       * agent_end completed 腿的 recap 行（runRecapLine 产物）块账载体——
+       * **live-only 旁支**（同 ask-decision 律）：无 seq 归位锚、不进 durable
+       * 投影源（agent_end 信号非投影源成员），onRepaint 重建后诚实消失 = 语义
+       * （scrollback 是呈现缓存非事实源）。呈现 = **2 列缩进的 dim 文本行**
+       * （对标来源 separators.rs:143-158 textwrap initial/subsequent indent——
+       * 超宽按列宽折行、续行同缩进；全宽 ── 补齐与 weakRule 弱线双档随批退役，
+       * theme 位不再需要）。
        */
       readonly kind: 'turn-recap';
-      /** recap 词面（runRecapLine 产物；空串 = 纯线形全宽 ─） */
+      /** recap 词面（runRecapLine 裸词面；空串 = 零行——缺席元数据不占行） */
       readonly label: string;
-      readonly theme: ResolvedTheme;
     }
   | {
       readonly kind: 'streaming';
@@ -721,20 +721,23 @@ function askDecisionLine(block: Extract<TranscriptBlock, { kind: 'ask-decision' 
   return { plain, runs };
 }
 
+/** 收尾行缩进宽（R29/spec-95——对标来源 separators.rs:150 `"  "`；列宽 ≤ 2 时零缩进） */
+const TURN_RECAP_INDENT = 2;
+
 /**
- * 回合收尾行词面单源（挖掘 43 轮件 A）：label + 右缘 ─ 补至列宽——与
- * appendClosingLine 写时合成逐字节同形，但**合成移渲染时刻**（每渲染按现
- * columns 重算，resize 后新宽收口——瞬时行按写时宽定格，本件的正确性增益）。
- * label 空 = 纯线形全宽 ─（≤60s 无标签档的渲染等价形）。样式弱线双档：
- * weakRule 在场整行单游程 fg（V-3 注⑨②）、缺席回退 DIM（error 块 CellStyle
- * 先例同形）。超宽保护：label 已短串，极端窄（列宽 < label 宽）repeat 结果
- * 0 行宽恰满——出口帽 capStyledLine 整字截断兜底（简行族同律）。
+ * 回合收尾行词面单源（R29/spec-95——Codex 形 2 列缩进 dim 文本行；挖掘 43 轮
+ * 件 A 的「右缘 ─ 补至列宽 + 弱线双档」形随批退役）：label 按 columns − 2 折行
+ * （engine wrapText 单源——每渲染按现 columns 重算，resize 后新宽收口），首行与
+ * 续行同 2 列缩进（textwrap initial/subsequent indent 同义），整行 DIM。label 空
+ * = 零行（缺席元数据不占行）。极窄（列宽 ≤ 2）零缩进直落。
  */
-function turnRecapLine(block: Extract<TranscriptBlock, { kind: 'turn-recap' }>, columns: number): StyledLine {
-  const plain = block.label + '─'.repeat(Math.max(0, columns - stringWidth(block.label)));
-  // 弱线双档：weakRule 在场混合现算弱线色、键缺席回退 DIM（SGR 2）
-  const style = block.theme.weakRule !== undefined ? Object.freeze({ fg: block.theme.weakRule }) : DIM_STYLE;
-  return { plain, runs: [{ start: 0, end: plain.length, style }] };
+function turnRecapLines(block: Extract<TranscriptBlock, { kind: 'turn-recap' }>, columns: number): StyledLine[] {
+  if (block.label === '') return [];
+  const indent = columns > TURN_RECAP_INDENT ? ' '.repeat(TURN_RECAP_INDENT) : '';
+  return wrapText(block.label, Math.max(1, columns - stringWidth(indent))).map((text) => {
+    const plain = indent + text;
+    return { plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] };
+  });
 }
 
 /** dim 样式（简行块的整行样式——SGR 2；注⑩：engine 正典单源） */
@@ -1240,9 +1243,10 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       //（重建后诚实消失——块型注释律）
       return withPad([askDecisionLine(block)], leadingGap);
     case 'turn-recap':
-      // 回合收尾记账线（挖掘 43 轮件 A）：单行制 + 渲染时全宽补齐（resize 后
-      // 按新宽重算）+ 块前垫（R-1 制度行）；live-only 旁支（重建后诚实消失）
-      return withPad([turnRecapLine(block, columns)], leadingGap);
+      // 回合收尾记账线（R29/spec-95 Codex 形）：2 列缩进 dim 文本行、超宽按现
+      // columns 折行（resize 后重算）+ 块前垫（R-1 制度行）；live-only 旁支（重建
+      // 后诚实消失）；空 label 零行零垫
+      return block.label === '' ? [] : withPad(turnRecapLines(block, columns), leadingGap);
     case 'streaming': {
       // 槽渲染 = 思考前缀行 + doc 行（拼接序与定稿换装块序一致——冻结跳行前提）；
       // markdown 直推档走网格管线（bullet 槽同轴——与定稿 markdown 块逐行同形）；
@@ -2110,14 +2114,13 @@ export class LiveTranscript {
    * 锚、不进 durable 投影源（agent_end 信号非投影源成员），onRepaint 投影
    * 重建后本块诚实消失（scrollback 是呈现缓存非事实源——同 ask-decision
    * 律，勿补 durable 化）。块账在册（计入 dialogueBlockCount、占 blockCap
-   * 帽）非瞬时行路；全宽补齐与弱线双档归渲染位单源（turnRecapLine——
-   * resize 后按新宽重算）。双零整行缺席判据（纯对话轮）留调用侧。
+   * 帽）非瞬时行路；缩进折行与 dim 归渲染位单源（turnRecapLines——resize 后
+   * 按新宽重算）。双零整行缺席判据（纯对话轮）留调用侧。
    */
   appendTurnRecap(entry: { label: string }): void {
     this.blocks.push({
       kind: 'turn-recap',
       label: entry.label,
-      theme: this.theme,
     });
     this.trimToCap();
   }

@@ -144,22 +144,23 @@ describe('Transcript 流式尾巴与状态行', () => {
   });
 });
 
-describe('Transcript run 收尾行（界面美化役批⑪）', () => {
-  it('run_close 角色居中呈现收尾行文本：无角色标签（非消息形）', () => {
+describe('Transcript run 收尾行（界面美化役批⑪ → R29/spec-95 Codex 形对端）', () => {
+  it('run_close 角色居中弱化呈现收尾行裸词面「用时 … · HH:MM · 工具 N 次」：无角色标签、无 ── 壳（非消息形）', () => {
     render(
       <Transcript
-        messages={[msg({ key: 'm-close', role: RUN_CLOSE_ROLE, text: '── 用时 1m 30s · 工具 2 次 ──' })]}
+        messages={[msg({ key: 'm-close', role: RUN_CLOSE_ROLE, text: '用时 1m 30s · 14:32 · 工具 2 次' })]}
         status={null}
         preview={null}
         bottomRef={createRef<HTMLDivElement>()}
       />,
     );
-    expect(screen.getByText('── 用时 1m 30s · 工具 2 次 ──')).toBeTruthy();
+    const line = screen.getByText('用时 1m 30s · 14:32 · 工具 2 次');
+    expect(line.tagName).toBe('P'); // 居中弱化文本（非消息形——零角色标签/零缩进让位）
     // 收尾行是瞬时追加位非消息——不呈 run_close 角色标签
     expect(screen.queryByText('run_close')).toBeNull();
   });
 
-  it('纯线形（⑧ 文案标签门 ≤60s）：空文案呈全宽 hairline 分隔线（修前红：空 <p> 零视觉——行呈现门照常兑现）', () => {
+  it('空词面零行（R29/spec-95：文案标签门与全宽 hairline 形退役——缺席元数据不占行；修前红：旧形空文案呈 hairline）', () => {
     const { container } = render(
       <Transcript
         messages={[msg({ key: 'm-close', role: RUN_CLOSE_ROLE, text: '' })]}
@@ -168,8 +169,8 @@ describe('Transcript run 收尾行（界面美化役批⑪）', () => {
         bottomRef={createRef<HTMLDivElement>()}
       />,
     );
-    // 纯线 = DOM 原生 hairline（h-px 全宽——「全宽补齐」的 webui 载体形）
-    expect(container.querySelector('div.h-px.bg-edge')).toBeTruthy();
+    expect(container.querySelector('div.h-px.bg-edge')).toBeNull(); // hairline 分隔线退役
+    expect(container.textContent).toBe(''); // 零 DOM 节点——空 <p> 也不落
   });
 });
 

@@ -5,12 +5,17 @@
  * 余量收官批③——行集整体替换面板行 / 回落恒在 / 零 update 不触发 / 多行
  * 行集按视觉行计入帽 4 行）+ edit 在飞预览行（39 池 P4——fs apply 开始一次
  * update 携一行摘要，宿主行直显 / end 摘行）。
+ *
+ * 2026-12-02 R22（07 篇 L280 批注——在飞可见性之一）：宿主行由「末 1 行」改
+ * **末 3 行各占一视觉行**（行形与 R28 折叠预览同轴：`  └ ` 首行 + 4 空格
+ * 续行 dim，计入帽 4）；解码面改 decodeUpdateLines（行序列——string 形按
+ * 换行拆行，不再折叠空格）。
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { CellGrid } from '../../engine/index.js';
 import { DEFAULT_THEME } from '../theme/index.js';
 import { registerToolRenderer } from '../../renderers.js';
-import { decodeUpdateText, ToolProgressPanel } from './tool-progress-panel.js';
+import { decodeUpdateLines, ToolProgressPanel } from './tool-progress-panel.js';
 
 const WIDTH = 60;
 
@@ -31,40 +36,40 @@ function renderPanel(panel: ToolProgressPanel, width = WIDTH): CellGrid {
   return grid;
 }
 
-describe('decodeUpdateText 宽容解码', () => {
-  it('string 直显（内部换行折叠空格——网格行是单行物理面）', () => {
-    expect(decodeUpdateText('扫描中 42%')).toBe('扫描中 42%');
-    expect(decodeUpdateText('第一行\n第二行')).toBe('第一行 第二行');
+describe('decodeUpdateLines 宽容解码（R22 行序列形）', () => {
+  it('string 形按换行拆行（修前红：旧 decodeUpdateText 折叠空格「第一行 第二行」单行）', () => {
+    expect(decodeUpdateLines('扫描中 42%')).toEqual(['扫描中 42%']);
+    expect(decodeUpdateLines('第一行\n第二行')).toEqual(['第一行', '第二行']);
   });
 
-  it('AgentToolResult 形：content 块数组取文本块倒扫末条非空行', () => {
+  it('AgentToolResult 形：content 块数组取文本块行序列（块间行序拼接、空行剔除）', () => {
     const result = {
       content: [
         { type: 'text', text: '头部\n\n命中 3 处\n\n' },
         { type: 'image', data: 'x' },
       ],
     };
-    expect(decodeUpdateText(result)).toBe('命中 3 处');
+    expect(decodeUpdateLines(result)).toEqual(['头部', '命中 3 处']);
   });
 
-  it('其余形态视为文本缺席（null）——数字/布尔/无文本块对象', () => {
-    expect(decodeUpdateText(42)).toBeNull();
-    expect(decodeUpdateText(true)).toBeNull();
-    expect(decodeUpdateText(null)).toBeNull();
-    expect(decodeUpdateText({ content: [{ type: 'image', data: 'x' }] })).toBeNull();
-    expect(decodeUpdateText({ content: [{ type: 'text', text: '  \n \n' }] })).toBeNull(); // 全空白行
+  it('其余形态视为文本缺席（null）——数字/布尔/无文本块对象/全空白', () => {
+    expect(decodeUpdateLines(42)).toBeNull();
+    expect(decodeUpdateLines(true)).toBeNull();
+    expect(decodeUpdateLines(null)).toBeNull();
+    expect(decodeUpdateLines({ content: [{ type: 'image', data: 'x' }] })).toBeNull();
+    expect(decodeUpdateLines({ content: [{ type: 'text', text: '  \n \n' }] })).toBeNull(); // 全空白行
   });
 
   /* ---- S2 宽度账族（2026-09-21 第六役修复组 2）：构造位消毒单源收口 ---- */
 
-  it('string 形构造位消毒：CR 剥除 + ESC 序列整段剥除（修前仅 \\n 折叠——\\r 计宽 1 落格 0、ESC 后可打印载荷 [31m 落屏）', () => {
-    expect(decodeUpdateText('AB\r\nCD')).toBe('AB CD'); // CR 剥除 + LF 归空格（修前 'AB\r CD'）
-    expect(decodeUpdateText('扫\u001b[31m42%')).toBe('扫42%'); // 修前 ESC 序列原样存活
-    expect(decodeUpdateText('\u001b[0m')).toBeNull(); // 纯 ESC 序列 = 呈现文本缺席（修前原样返回）
+  it('string 形构造位消毒：CR 剥除 + ESC 序列整段剥除（逐行）', () => {
+    expect(decodeUpdateLines('AB\r\nCD')).toEqual(['AB', 'CD']); // CR 剥除（修前 'AB\r CD'）
+    expect(decodeUpdateLines('扫\u001b[31m42%')).toEqual(['扫42%']); // 修前 ESC 序列原样存活
+    expect(decodeUpdateLines('\u001b[0m')).toBeNull(); // 纯 ESC 序列 = 呈现文本缺席
   });
 
-  it('AgentToolResult 形末条非空行同律消毒（ESC 序列剥除）', () => {
-    expect(decodeUpdateText({ content: [{ type: 'text', text: 'x\u001b[31m 完成' }] })).toBe('x 完成');
+  it('AgentToolResult 形逐行同律消毒（ESC 序列剥除）', () => {
+    expect(decodeUpdateLines({ content: [{ type: 'text', text: 'x\u001b[31m 完成' }] })).toEqual(['x 完成']);
   });
 });
 
@@ -74,43 +79,85 @@ describe('ToolProgressPanel 行生命周期', () => {
     panel.begin('t1', 'grep');
     expect(panel.measure(WIDTH)).toBe(0);
     panel.applyUpdate('t1', '扫描中');
-    expect(panel.measure(WIDTH)).toBe(1);
-    expect(readRow(renderPanel(panel), 0)).toBe('0  • 搜索文本 · 扫描中');
+    expect(panel.measure(WIDTH)).toBe(2);
+    expect(readRow(renderPanel(panel), 0)).toBe('0  • 搜索文本');
+    expect(readRow(renderPanel(panel), 1)).toBe('    └ 扫描中');
   });
 
-  it('行首行号列（挂账 c 兑现——Codex tools 行号列）：工具序 0 基 dim 右对齐槽、内容列右移 1 空格（修前红：无行号列直接 • 起笔）', () => {
+  it('行首行号列（挂账 c 兑现——Codex tools 行号列）：工具序 0 基 dim 右对齐槽、内容列右移 1 空格；预览续行空槽对齐', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'grep');
     panel.applyUpdate('t1', '扫描中');
     const grid = renderPanel(panel);
-    expect(readRow(grid, 0)).toBe('0  • 搜索文本 · 扫描中');
+    expect(readRow(grid, 0)).toBe('0  • 搜索文本');
     expect(grid.getCell(0, 0)?.style?.dim).toBe(true); // 序槽 dim（弱存在感——diff 行号槽同律）
-    expect(grid.getCell(0, 2)?.style?.dim).toBeUndefined(); // 内容列默认前景
+    expect(grid.getCell(0, 2)?.style?.dim).toBeUndefined(); // 头行内容列默认前景
+    // 预览行：空槽对齐 + `  └ ` 槽前缀 dim + 整行 dim（R28 折叠预览同轴）
+    expect(readRow(grid, 1)).toBe('    └ 扫描中');
+    expect(grid.getCell(1, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true); // '  └ ' 的首格
+    expect(grid.getCell(1, 6)?.style?.dim).toBe(true); // 文本格
   });
 
-  it('行号列多工具递增 + 插件行集续行空槽对齐 + 溢出行无号空槽', () => {
+  it('行号列多工具递增 + 溢出行无号空槽（单行预览形 2 视觉行/工具）', () => {
     const panel = new ToolProgressPanel();
     for (const name of ['a', 'b', 'c']) {
       panel.begin(`t-${name}`, name);
       panel.applyUpdate(`t-${name}`, `${name} 跑着`);
     }
     const grid = renderPanel(panel);
-    expect(readRow(grid, 0)).toBe('0  • a · a 跑着');
-    expect(readRow(grid, 2)).toBe('2  • c · c 跑着');
+    expect(readRow(grid, 0)).toBe('0  • a');
+    expect(readRow(grid, 1)).toBe('    └ a 跑着');
+    expect(readRow(grid, 2)).toBe('1  • b');
+    expect(readRow(grid, 3)).toBe('    └ b 跑着');
+    expect(readRow(grid, 4)).toBe('  + 2 更多'); // c 的头行 + 预览行帽外（溢出按视觉行计——既有语义）
   });
 
-  it('后续 update 原位换行（尾行文本更新）', () => {
+  it('R22 末 3 行各占一视觉行：`  └ ` 首行 + 4 空格续行 dim（修前红：旧形单行「 • 名 · 末行」）', () => {
+    const panel = new ToolProgressPanel();
+    panel.begin('t1', 'grep');
+    panel.applyUpdate('t1', { content: [{ type: 'text', text: 'l1\nl2\nl3\nl4\nl5\n' }] });
+    expect(panel.measure(WIDTH)).toBe(4); // 头行 + 尾 3 行 = 恰满帽 4
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 0)).toBe('0  • 搜索文本');
+    expect(readRow(grid, 1)).toBe('    └ l3'); // 末 3 行 = l3/l4/l5（l1/l2 溢尾窗不入预览）
+    expect(readRow(grid, 2)).toBe('      l4');
+    expect(readRow(grid, 3)).toBe('      l5');
+    expect(readRow(grid, 3)).not.toContain('l1'); // 修前红锚：旧形 ' • 搜索文本 · l5'
+    // 续行 dim + 头行默认前景
+    expect(grid.getCell(2, 6)?.style?.dim).toBe(true);
+    expect(grid.getCell(3, 6)?.style?.dim).toBe(true);
+    expect(grid.getCell(0, 2)?.style?.dim).toBeUndefined();
+  });
+
+  it('尾行不足 3：1 行 → 头行 + `  └ `；2 行 → 头行 + `  └ ` + 4 空格续行（空行剔除不占位）', () => {
+    const panel = new ToolProgressPanel();
+    panel.begin('t1', 'grep');
+    panel.applyUpdate('t1', { content: [{ type: 'text', text: '\n\nonly\n\n' }] });
+    expect(panel.measure(WIDTH)).toBe(2);
+    expect(readRow(renderPanel(panel), 1)).toBe('    └ only');
+    panel.applyUpdate('t1', { content: [{ type: 'text', text: 'a\n\nb\n' }] });
+    expect(panel.measure(WIDTH)).toBe(3);
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 1)).toBe('    └ a');
+    expect(readRow(grid, 2)).toBe('      b');
+  });
+
+  it('后续 update 原位换行（尾行行集随最新快照）', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'grep');
     panel.applyUpdate('t1', '第一段');
     panel.applyUpdate('t1', '第二段');
-    expect(readRow(renderPanel(panel), 0)).toBe('0  • 搜索文本 · 第二段');
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 0)).toBe('0  • 搜索文本');
+    expect(readRow(grid, 1)).toBe('    └ 第二段');
   });
 
-  it('文本缺席退化形：` • 名 …`', () => {
+  it('文本缺席退化形：头行 ` • 名 …`（无预览行）', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'search');
     panel.applyUpdate('t1', { progress: 0.5 }); // 非解码形
+    expect(panel.measure(WIDTH)).toBe(1);
     expect(readRow(renderPanel(panel), 0)).toBe('0  • search …');
   });
 
@@ -121,7 +168,9 @@ describe('ToolProgressPanel 行生命周期', () => {
     panel.end('t1');
     expect(panel.measure(WIDTH)).toBe(0);
     panel.applyUpdate('t1', '迟到进度'); // 档已随 end 摘——名退 id
-    expect(readRow(renderPanel(panel), 0)).toBe('0  • t1 · 迟到进度');
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 0)).toBe('0  • t1');
+    expect(readRow(grid, 1)).toBe('    └ 迟到进度');
   });
 
   it('clear 清板（行与建档同清——瞬时面律）', () => {
@@ -131,32 +180,32 @@ describe('ToolProgressPanel 行生命周期', () => {
     panel.clear();
     expect(panel.measure(WIDTH)).toBe(0);
     panel.applyUpdate('t1', '清板后'); // 无档退 id 名——建档确已清
-    expect(readRow(renderPanel(panel), 0)).toBe('0  • t1 · 清板后');
+    expect(readRow(renderPanel(panel), 0)).toBe('0  • t1');
   });
 
-  it('多工具并行各占一行（建档序）；帽 4 行 + 溢出行', () => {
+  it('多工具并行（建档序）；帽 4 行 + 溢出行（单行预览 2 视觉行/工具——溢出按视觉行计）', () => {
     const panel = new ToolProgressPanel();
     for (const name of ['a', 'b', 'c', 'd', 'e']) {
       panel.begin(`t-${name}`, name);
       panel.applyUpdate(`t-${name}`, `${name} 跑着`);
     }
-    expect(panel.measure(WIDTH)).toBe(5); // 4 行 + 溢出行
+    expect(panel.measure(WIDTH)).toBe(5); // 4 视觉行 + 溢出行
     const grid = renderPanel(panel);
-    expect(readRow(grid, 0)).toBe('0  • a · a 跑着');
-    expect(readRow(grid, 3)).toBe('3  • d · d 跑着');
-    expect(readRow(grid, 4)).toBe('  + 1 更多');
+    expect(readRow(grid, 0)).toBe('0  • a');
+    expect(readRow(grid, 3)).toBe('    └ b 跑着');
+    expect(readRow(grid, 4)).toBe('  + 6 更多'); // c/d/e 三工具 × 2 视觉行帽外
   });
 
-  it('宿主行窄宽省略形收口（界面美化役①——超宽 … 记号；修前红：硬切无记号）', () => {
+  it('宿主行窄宽省略形收口（界面美化役①——超宽 … 记号）：头行与预览行各自收口', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'grep');
     panel.applyUpdate('t1', 'x'.repeat(80));
     const width = 24;
     const grid = new CellGrid(width, panel.measure(width));
     panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 前缀 ' • 搜索文本 · ' 14 列（V-0 注⑤动词位）+ 9 x（23 列整字帽）+ '…' = 24 列恰满
-    //（修前红锚：14 x 硬切到帽、尾部无 …）
-    expect(readRow(grid, 0, width)).toBe('0  • 搜索文本 · ' + 'x'.repeat(7) + '…');
+    expect(readRow(grid, 0, width)).toBe('0  • 搜索文本');
+    // 预览行：空槽 2 + '  └ ' 4 + 内容帽 18（x×17 + … = 24 列恰满）
+    expect(readRow(grid, 1, width)).toBe('    └ ' + 'x'.repeat(17) + '…');
   });
 });
 
@@ -169,7 +218,7 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     for (const dispose of disposers.splice(0)) dispose();
   });
 
-  it('行集整体替换面板行（宿主 ` • 名 · 末行` 形让位）＋ renderCall 收在飞期快照', () => {
+  it('行集整体替换面板行（宿主头行 + 尾 3 行形让位）＋ renderCall 收在飞期快照', () => {
     const received: unknown[] = [];
     disposers.push(
       registerToolRenderer('plug_scan', {
@@ -183,7 +232,7 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     panel.begin('t1', 'plug_scan', { depth: 3 });
     panel.applyUpdate('t1', '进度文本'); // 行集替换——update 文本不进呈现面
     expect(panel.measure(WIDTH)).toBe(1);
-    expect(readRow(renderPanel(panel), 0)).toBe('0 扫描 42%'); // 非 ` • plug_scan · 进度文本`
+    expect(readRow(renderPanel(panel), 0)).toBe('0 扫描 42%'); // 非宿主头行 + `  └ 进度文本` 形
     // 在飞期快照 = start 面事实（toolCallId/toolName/arguments——无 update 载荷）
     expect(received).toEqual([{ toolCallId: 't1', toolName: 'plug_scan', arguments: { depth: 3 } }]);
   });
@@ -208,7 +257,7 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     expect(grid.getCell(0, 4)?.style.fg).toBe(DEFAULT_THEME.secondary); // 红宽字占 col2-3、灰 col4
   });
 
-  it('回落恒在律三形：抛错 / 空行集 / 未注册——恒宿主 ` • 名 · 末行` 形', () => {
+  it('回落恒在律三形：抛错 / 空行集 / 未注册——恒宿主形（头行 + `  └ ` 尾行）', () => {
     disposers.push(
       registerToolRenderer('plug_throw', {
         renderCall: () => {
@@ -225,9 +274,11 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     panel.begin('t3', 'plug_miss');
     panel.applyUpdate('t3', '进度');
     const grid = renderPanel(panel);
-    expect(readRow(grid, 0)).toBe('0  • plug_throw · 进度');
-    expect(readRow(grid, 1)).toBe('1  • plug_empty · 进度');
-    expect(readRow(grid, 2)).toBe('2  • plug_miss · 进度');
+    expect(readRow(grid, 0)).toBe('0  • plug_throw');
+    expect(readRow(grid, 1)).toBe('    └ 进度');
+    expect(readRow(grid, 2)).toBe('1  • plug_empty');
+    expect(readRow(grid, 3)).toBe('    └ 进度');
+    expect(readRow(grid, 4)).toBe('  + 2 更多'); // t3 头行 + 预览行帽外（视觉行计）
   });
 
   it('回落恒在律段坏形两形：字符串当段 / 段缺 text——恒宿主形（修前穿透校验致渲染帧 TypeError 沿无守卫链杀进程——挖掘 34 轮）', () => {
@@ -248,8 +299,9 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     panel.begin('t2', 'plug_missText', {});
     panel.applyUpdate('t2', '进度');
     const grid = renderPanel(panel); // 修前红：render 内 sanitizeLineText(undefined) 抛 TypeError
-    expect(readRow(grid, 0)).toBe('0  • plug_segstr · 进度');
-    expect(readRow(grid, 1)).toBe('1  • plug_missText · 进度');
+    expect(readRow(grid, 0)).toBe('0  • plug_segstr');
+    expect(readRow(grid, 1)).toBe('    └ 进度');
+    expect(readRow(grid, 2)).toBe('1  • plug_missText');
   });
 
   it('零 update 的静默工具：renderCall 不触发（有进无面板行——在飞可见性归件 3）', () => {
@@ -288,7 +340,7 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     expect(panel.measure(WIDTH)).toBe(1); // 行集替换非追加
   });
 
-  it('多行行集按视觉行计入面板帽 4 行（+ 溢出行）', () => {
+  it('多行行集按视觉行计入面板帽 4 行（+ 溢出行）——宿主缺席退化形（无文本）单视觉行对照', () => {
     disposers.push(
       registerToolRenderer('plug_multi', {
         renderCall: () => [[{ text: '甲行' }], [{ text: '乙行' }], [{ text: '丙行' }]],
@@ -298,16 +350,16 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     panel.begin('t1', 'plug_multi', {});
     panel.applyUpdate('t1', 'x'); // 3 视觉行
     panel.begin('t2', 'b');
-    panel.applyUpdate('t2', '跑着'); // 1 视觉行——合计 4 恰满帽
+    panel.applyUpdate('t2', { progress: 0.5 }); // 宿主缺席退化形 1 视觉行——合计 4 恰满帽
     expect(panel.measure(WIDTH)).toBe(4);
     panel.begin('t3', 'c');
-    panel.applyUpdate('t3', '溢出'); // 第 5 视觉行——帽外
+    panel.applyUpdate('t3', '溢出'); // 头行 + 预览行 2 视觉行——帽外
     expect(panel.measure(WIDTH)).toBe(5); // 4 + 溢出行
     const grid = renderPanel(panel);
     expect(readRow(grid, 0)).toBe('0 甲行');
     expect(readRow(grid, 2)).toBe('  丙行');
-    expect(readRow(grid, 3)).toBe('1  • b · 跑着');
-    expect(readRow(grid, 4)).toBe('  + 1 更多');
+    expect(readRow(grid, 3)).toBe('1  • b …');
+    expect(readRow(grid, 4)).toBe('  + 2 更多');
   });
 
   it('迟到 update 无档退 id 名时查表仍按 id 名（防御路径同回落律）', () => {
@@ -356,30 +408,33 @@ describe('ToolProgressPanel 溢出行窄窗收口', () => {
     const width = 6;
     const grid = new CellGrid(width, panel.measure(width));
     panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 行号列让位后内容帽 4 列：'+ 1 更多' → '+ 1…'（空槽 2 + 4 = 6 列恰满；
-    // 修前红锚：'+ 1 更' 硬切满无 …）
-    expect(readRow(grid, 4, width)).toBe('  + 1…');
+    // 行号列让位后内容帽 4 列：'+ 6 更多' → '+ 6…'（空槽 2 + 4 = 6 列恰满；
+    // 修前红锚：'+ 6 更' 硬切满无 …）——R22 后 5 工具 × 2 视觉行 = 10，帽 4 溢出 6
+    expect(readRow(grid, 4, width)).toBe('  + 6…');
   });
 });
 
 /* ---------------- edit 在飞预览行（39 池 P4——fs apply 开始一次 update 携一行摘要） ---------------- */
 
-describe('edit 在飞预览行（update 携补丁摘要 string——宿主行直显）', () => {
-  it('有 update 即行：摘要载荷宿主行直显 ` • 编辑文件 · N 文件：…`（无 update 即无行——既有零行行为对照锁）', () => {
+describe('edit 在飞预览行（update 携补丁摘要 string——宿主形直显；R22 起头行 + `  └ ` 单尾行）', () => {
+  it('有 update 即行：摘要载荷宿主形直显 ` • 编辑文件` + `  └ N 文件：…`（无 update 即无行——既有零行行为对照锁）', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'edit', { patch: '*** Begin Patch' });
     expect(panel.measure(WIDTH)).toBe(0); // 建档不建行（edit 与他工具同律——零 update 零行）
     // 载荷 = fs 件 apply 开始经 tool_execution_update 发出的一行摘要
-    //（真源 summarizePatch——字面在此钉呈现形；宽度账：全行 46 列 ≤ 60 帽内）
+    //（真源 summarizePatch——字面在此钉呈现形；R22 起单行摘要落 `  └ ` 尾行槽 dim）
     panel.applyUpdate('t1', '2 文件：a.ts +2 -1，c.md 删除');
-    expect(readRow(renderPanel(panel), 0)).toBe('0  • 编辑文件 · 2 文件：a.ts +2 -1，c.md 删除');
+    expect(panel.measure(WIDTH)).toBe(2);
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 0)).toBe('0  • 编辑文件');
+    expect(readRow(grid, 1)).toBe('    └ 2 文件：a.ts +2 -1，c.md 删除');
   });
 
   it('end 即摘行：预览行生命周期 = 工具在飞期（终态归三态卡——面板零残留）', () => {
     const panel = new ToolProgressPanel();
     panel.begin('t1', 'edit', {});
     panel.applyUpdate('t1', '1 文件：a.ts +1 -1');
-    expect(panel.measure(WIDTH)).toBe(1); // 在飞期可见
+    expect(panel.measure(WIDTH)).toBe(2); // 在飞期可见（头行 + 尾行）
     panel.end('t1'); // tool_execution_end——预览行让位终态三态卡
     expect(panel.measure(WIDTH)).toBe(0);
   });

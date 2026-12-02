@@ -29,6 +29,7 @@ import type { ClientApprovalEntry, ClientEnvelope, ClientSessionSummary } from '
 // 时刻段 HH:MM（formatClockHM——原 clockOf 逐字克隆收编，双消费面
 // （tui-backend 收尾行 / webui 取消回执）均已改引本源）。
 import {
+  detectHourCycle,
   formatClockHM,
   lastPreviewLineOf,
   runRecapLine,
@@ -132,13 +133,14 @@ export interface ViewNotice {
 
 /**
  * run 收尾行角色名（收尾行的瞬时追加位专用——非对话角色，投影真源永不含
- * 此角色；Transcript 据此分派居中分隔线呈现形。07 §4.1 收尾行措辞细则 webui
- * 腿现行形（V-0 注⑥翻档 + ⑧ 两级门制/全宽补齐——挖掘 29 轮批 B 规范立法
- * 兑现）：成功形「── 用时 X · 工具 N 次 · 重试 M ──」〔零计数段缺席；双零即
- * 纯对话轮整行缺席——行呈现门 = 作业判据；**文案标签门 >60s**（≤60s 空文案
- * 纯线——Transcript hairline 全宽形）；部分观察计数段加注「（自本次接入
- * 起算）」——2026-10-04 第十轮定形注〕/ 取消形「⏹ 对话已取消——
- * HH:MM」〔取消回执非记账行——时刻段保留形维持〕/ failed 终态无收尾行〔错误
+ * 此角色；Transcript 据此分派居中弱化呈现形。07 §4.1 收尾行条款 webui 腿
+ * 现行形（R29/spec-95——2026-12-02 TUI 对标 Codex 批 Codex 形对端翻档）：
+ * 成功形「用时 X · HH:MM · 工具 N 次 · 重试 M」裸词面〔时刻段加回（完成时刻 =
+ * agent_end 到达时刻，时制随浏览器运行时 locale）、时长秒不补零亚秒 <1s、
+ * 文案标签门与 ── 壳双退役；零计数段缺席；双零即纯对话轮整行缺席——行呈现
+ * 门 = 作业判据；部分观察计数段加注「（自本次接入起算）」〕/ 取消形
+ * 「⏹ 对话已取消——HH:MM」〔取消回执非记账行——时刻段保留形维持〕/ failed
+ * 终态无收尾行〔错误
  * 块本体呈现〕；瞬时追加行 = 不落投影、重拉即清、回放不可见。整行组形与门
  * 单源 runCloseLine（段形知识 + 文案标签门在 contracts durations）。
  */
@@ -424,10 +426,12 @@ function streamingSlotOf(messages: readonly ViewMessage[], role: string): number
  *   观察时刻近似，不虚造）；
  * - 纯对话轮（工具 ∧ 重试计数双零）→ null（整行缺席——行呈现门 = 作业判据，
  *   与时长无关）；
- * - 成功形 → 「── 用时 X · 工具 N 次 · 重试 M ──」（段缺席形：零计数段省略；
- *   重试段无「次」字——规范真源措辞；**文案标签门 >60s**〔⑧ 两级门制——门
- *   归 contracts runRecapLine 单源：≤60s 返空串、Transcript 渲染 hairline
- *   纯线；耗时缺席（中途附着）门不可判文案照常〕）；部分观察形（计数非整
+ * - 成功形 → 「用时 X · HH:MM · 工具 N 次 · 重试 M」（R29/spec-95——2026-12-02
+ *   TUI 对标 Codex 批 07 篇 L302/L345 翻档、03 §10.4 SPA 对端：Codex 形裸词面
+ *   ——时刻段加回〔完成时刻 = agent_end 到达时刻 now，时制随系统钟设置
+ *   detectHourCycle——浏览器运行时缺省 locale〕、时长 Codex 形〔秒不补零、亚秒
+ *   <1s〕、文案标签门 >60s 两级制与全宽 ── 壳双退役；段缺席形：零计数段省略；
+ *   重试段无「次」字——规范真源措辞）；部分观察形（计数非整
  *   run 口径）计数段加注「（自本次接入起算）」——部分观察值不冒充整 run 口
  *   径（第九轮
  *   laneE2 件3 首落；词面与判据随 2026-10-04 第十轮深扫定形注翻档——07 收尾
@@ -465,11 +469,16 @@ function runCloseLine(
   // 段集/整行构造单源（contracts runRecapLine——2026-10-04 双站单源化批收编：
   // 本函数原三段 push + 段头段尾拼装与 tui-backend appendClosingLine 逐字同构
   // 双拷贝，自此段形知识单源；调用侧只守失败/取消/双零/耗时折取四判据）
+  // R29/spec-95：完成时刻 = agent_end 到达时刻（客户端钟——与服务端时区无关）、
+  // 时制随浏览器运行时缺省 locale（detectHourCycle 零参——浏览器无 env 面）
   return runRecapLine({
     durationMs,
     toolCount: state.runToolCount,
     retryCount: state.runRetryCount,
     partialObserved: state.runStartedAt === null || state.runCountsPartial,
+    completedAt: now,
+    nowMs: now,
+    hourCycle: detectHourCycle(),
   });
 }
 

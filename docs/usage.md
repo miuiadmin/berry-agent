@@ -214,7 +214,7 @@ alias berry='node /path/to/berry-agent/dist/src/host/main.js'
 
 底栏三行常驻栈（自上而下；窄屏按让位梯缩位、段缺席不虚报）：
 
-- **行1 仪表**：`模式 · 思考 · 模型 · 累计 · 速度 · 上下文` 六段连缀——模式词按沙箱模式换词（只读→**计划** / 工作区写→**Auto** / 无沙箱→**YOLO**〔警示色〕）；思考 = 思考级别短词（思考关/思考低/…，未设置时不显示）；模型呈短名（全形归 `/status`；`ctrl+p` / `/model` 切换即时活写）；累计 = 会话全 run token 累计（零耗不显）；速度 = 生成速度 `N tok/s`（run 中现算，中止/失败终态缩位）；上下文 = 窗口剩余（`上下文 12 K / 1 M · 剩 62%` 形——剩余口径，与 /usage 余量行同读数；首轮前缺席）。**尾注**右对齐于行1 右缘（`setStatus` 写入的瞬时信息——run 终态回执 `✓ 用量 N` / `⏹ 已中止`、插件 `setStatus` 同载体；在场即自右起挤占仪表段）。失败态不落尾注——任务行 `✗ 失败 · 原因` 是唯一主呈位。
+- **行1 仪表**：`模式 · 思考 · 模型 · 累计 · 速度 · 上下文` 六段连缀——模式词按沙箱模式换词（只读→**计划** / 工作区写→**Auto** / 无沙箱→**YOLO**〔警示色〕）；思考 = 思考级别短词（思考关/思考低/…，未设置时不显示）；模型呈短名（全形归 `/status`；`ctrl+p` / `/model` 切换即时活写）；累计 = 会话全 run token 累计（零耗不显）；速度 = 生成速度 `N tok/s`（run 中现算，中止/失败终态缩位）；上下文 = 窗口剩余（`上下文 384K / 1M · 剩 62%` 形——剩余口径，与 /usage 余量行同读数；剩余率按 12,000 token 输出保留基线折算〔有效窗 = 上限 − 12,000〕，数值取紧凑格式〔K/M/B/T、单位紧跟数字〕；首轮前缺席）。**尾注**右对齐于行1 右缘（`setStatus` 写入的瞬时信息——run 终态回执 `✓ 用量 N` / `⏹ 已中止`、插件 `setStatus` 同载体；在场即自右起挤占仪表段）。失败态不落尾注——任务行 `✗ 失败 · 原因` 是唯一主呈位。
 - **行2 环境**：`目录 · 会话短 id · ⎇ 支名@短哈希 · 沙箱原词 · 教学提示`——目录取 cwd 短名；`⎇` 段在 git 仓库内呈现（直读 `.git/HEAD`——detached HEAD 时支名缺席、段呈短哈希形 `⎇ abc1234`，仅非 git 目录缺席不显占位；不轮询，checkout 后随切换或重画收敛）；沙箱呈原词（只读/工作区写/无沙箱——与行1 模式词对照呈现）；教学提示 `? 快捷键`（弱化显示——输入框空且空闲时在场；回复进行中换呈「输入仍可用：Enter 追加 / Tab 排队后继」）。
 - **行3 后台任务清单**（JobPanel）：运行中后台任务每行 `{图标} {名} · {用时}`（上限 5 行，溢出行指路 `/jobs`；`alt+↑`/`alt+↓` 段内光标、`enter` 进 `/jobs` 定位该任务），全闲整区收起零占行。
 
@@ -250,7 +250,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 
 ### 用户设置（settings.json）
 
-数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键四枚：
+数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键五枚：
 
 ```json
 {
@@ -259,6 +259,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
     "thinking.toggle": "ctrl+alt+t"
   },
   "animations": true,
+  "activityIndicator": "bullet",
   "notifyTriggers": ["turn-completed", "approval-waiting"]
 }
 ```
@@ -266,7 +267,8 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 - `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；内置 accent 色随终端色域降级：真彩 `#63A8F8`（亮板 `#1C64C8`）、256 色取对比达标且最接近的索引色、16 色终端退终端默认前景（焦点/选中行加粗保持可辨）；
 
 - `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+meta+shift+`（可选项，序错即畸形；`meta` = macOS cmd 键）+ 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space` `f1` 到 `f12`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
-- `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态转轮退 dim 静态符、tick 定时器不摆）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
+- `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态活动指示退 dim `•` 静态符、tick 定时器不摆，加载位转轮退静态 `◌`）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
+- `activityIndicator`——任务状态行活动指示样式：`bullet`（默认——真彩终端微光 `•`、其余终端 600ms `•`/`◦` 交替）/ `braille`（可选的十帧转轮）；braille 转轮默认只出现在加载位（历史加载、会话预览加载）；值域外忽略该键并警告；
 - `notifyTriggers`——桌面通知触发档白名单（字符串数组）：四档 `turn-completed`（轮完成）/ `turn-aborted`（轮中止）/ `turn-failed`（轮失败——含重试耗尽）/ `approval-waiting`（等待审批）；键缺席 = 四档全发（默认）、`[]` = 显式全静默、坏元素丢该元素并警告；与载波门 env `BERRY_AGENT_TUI_NOTIFY`（`auto|osc9|bel|off`，默认 `auto`——OSC 9 优先、tmux 环境自动走 DCS 包裹、无载波退响铃）两维分立：载波关（`off` 或探测无载波）时不经白名单直接全静默。
 
 该文件同时承载 `/approval preset` 写入的 `sandboxMode` / `approvalPolicy` 两键（审批持久默认值）；机器写盘只动自己的键，手编的其他键原样保留。

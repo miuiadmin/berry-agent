@@ -64,10 +64,12 @@
  */
 import type { AgentEvent } from '../../../agent/index.js';
 import {
+  detectHourCycle,
   formatClockHM,
   isStandardMessage,
   runRecapLine,
   type AgentMessage,
+  type ClockHourCycle,
   type Usage,
 } from '../../../contracts/index.js';
 import type {
@@ -136,7 +138,7 @@ import {
 } from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows } from './fixed-budget.js';
 import { StatusLine } from '../status/status-line.js';
-import { TaskStatusLine } from '../status/task-status-line.js';
+import { TaskStatusLine, type ActivityIndicatorStyle } from '../status/task-status-line.js';
 import { createStreamingTokenEstimator } from '../status/streaming-token-estimator.js';
 import { TodoPanel } from '../panels/todo-panel.js';
 import { ToolProgressPanel } from '../panels/tool-progress-panel.js';
@@ -578,6 +580,20 @@ export interface TuiBackendOptions {
    * 单值注入本键）。
    */
   readonly animations?: boolean;
+  /**
+   * 任务状态行活动指示样式（R21——2026-12-02 TUI 对标 Codex 批 07 篇 L271）：
+   * 缺省 bullet（活动指示形：truecolor 微光 • / 非真彩 600ms •◦ 交替 / 动效关
+   * dim •）；braille = 保留的可选转轮（十帧 accent——帧序 loading-glyph 单源）。
+   * 真源 = settings.json `activityIndicator` 键（host settings-store 读侧值域校验
+   * ——tui-entry 装配铸单值注入本键）。
+   */
+  readonly activityIndicator?: ActivityIndicatorStyle;
+  /**
+   * 收尾行完成时刻段时制（R29/spec-95「时制随系统钟设置」）：缺席 = contracts
+   * detectHourCycle() 系统探测（env LC_ALL/LC_TIME/LANG → Intl hourCycle；未知回
+   * 退 24 小时制）——装配缺席注入律；测试面注入钉死与运行环境 locale 解耦。
+   */
+  readonly hourCycle?: ClockHourCycle;
   /**
    * 桌面通知门（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：缺席或
    * 'off' = 通道整体关闭（零通知字节零合并账——缺席注入律，旧测试/旧装配
@@ -1037,31 +1053,46 @@ function tailBlockKind(partial: AgentMessage): 'thinking' | 'text' | null {
 }
 
 /**
- * 思考活状态头提取（挖掘 31 轮 [2]——codex extract_first_bold 律移植）：首个
- * `**粗体**` 段内文（trim 非空）；无粗体/无闭合/空内文均返 null（不硬造——
- * 无闭合待后续增量，闭合到达即出头；空粗体内文同缺席）。
+ * 思考活状态头提取（R29/spec-97——2026-12-02 TUI 对标 Codex 批 07 篇 L351
+ * 翻档：对标来源 tui/src/chatwidget/streaming.rs:16-31 latest_summary_line 律；
+ * 旧 extract_first_bold 律〔末思考块首个粗体段〕自此退役）：自末思考块文本
+ * 按行倒扫，取**首个**（即最后一条）trim 非空且非 `<!--` 起头的行 → 剥行首
+ * 连续 `#` 再 trim → 该行以 `**` 起头则取粗体 + 闭合 `**` 之后的尾文（无闭合
+ * 则该行不可用、回退更早行——对标来源 `split_once("**")?` 的 find_map 续扫同义）
+ * → 非粗体行整行当头（纯文本推理行亦出头）；剥后空串视同不可用续扫。全块
+ * 无命中返 null（调用侧沿用上一活头——不硬造不闪回）。
  */
-function firstBoldHeader(text: string): string | null {
-  const open = text.indexOf('**');
-  if (open < 0) return null;
-  const start = open + 2;
-  const close = text.indexOf('**', start);
-  if (close < 0) return null;
-  const inner = text.slice(start, close).trim();
-  return inner === '' ? null : inner;
+function latestSummaryLine(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === '' || trimmed.startsWith('<!--')) continue;
+    const stripped = trimmed.replace(/^#+/, '').trim();
+    let candidate: string;
+    if (stripped.startsWith('**')) {
+      const close = stripped.indexOf('**', 2);
+      if (close < 0) continue; // 无闭合——该行不可用，回退更早行
+      candidate = stripped.slice(2, close) + stripped.slice(close + 2);
+    } else {
+      candidate = stripped;
+    }
+    if (candidate.trim() !== '') return candidate;
+  }
+  return null;
 }
 
 /**
- * 末思考块活头（partial 累计快照——倒扫 content 取末 thinking 块）：末块换段
- * 即天然清头从新段重提（块界清头重建律——与 tailBlockKind 同依赖 stream.ts
- * 就地替换律）；redacted/无 thinking 块形自然走 null 兜底。
+ * 末思考块活头（partial 累计快照——倒扫 content 取末 thinking 块）：换块即清头
+ * 从新块重提（块界清头重建律——与 tailBlockKind 同依赖 stream.ts 就地替换律；
+ * 块身份判据 = 末块在 content 的下标，见 thinkingHeaderBlockIndex）；redacted/
+ * 无 thinking 块形自然走 null。
  */
 function thinkingTailHeader(partial: AgentMessage): string | null {
   const content = partial.content;
   if (!Array.isArray(content)) return null;
   for (let i = content.length - 1; i >= 0; i--) {
     const block = content[i]!;
-    if (block.type === 'thinking') return firstBoldHeader(block.thinking);
+    if (block.type === 'thinking') return latestSummaryLine(block.thinking);
   }
   return null;
 }
@@ -1282,6 +1313,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly altHost: AltScreenHost;
   /** 在场副屏句柄（单值承载 /history /memory /help /sessions /usage 五件——无嵌套备屏律；开、q/Esc/Ctrl+D/ask 收四路共闭） */
   private altHandle: OverlayHandle | null = null;
+  /** 副屏加载位帧请求待发柄（R21——单待发合并；closeAlt 收口） */
+  private altFrameHandle: unknown = null;
   /**
    * 记忆管理面材料位（mm 批——后置注入）：构造期不可达（memory 件的 dao
    * 生命周期在插件 apply 内、且 channels 不可 import memory——边表），装配
@@ -1431,6 +1464,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private runCountsPartial = false;
   /**
+   * 思考活头的末块身份账（R29/spec-97 块界判据）：当前活头所属 thinking 块在
+   * partial.content 的下标——下标变即换块（清头重建）；message_start 重开。
+   * pi-ai 逐 delta 产新块对象（引用不稳定），故以位置为身份。
+   */
+  private thinkingHeaderBlockIndex: number | null = null;
+  /**
    * 失败原因**持有档**（失败直呈律 V-0 注②）：agent_end failed 的 errorMessage
    * 存账（终态揭示延后——批 4 持有档），retry_wait_end {aborted|exhausted} 揭示
    * 时消费（任务行态④单源承载〔V-3 注⑧：footer 尾注腿已退役〕）；消费即清、
@@ -1529,6 +1568,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private themeSetting: ThemeSetting;
   /** 动效门单值（挖掘 35 轮 B2+B4——false = tick 定时器不摆 + taskLine 禁用形） */
   private readonly animationsEnabled: boolean;
+  /** 收尾行时刻段时制（R29/spec-95——选项注入 ?? 系统探测，构造期定格） */
+  private readonly hourCycle: ClockHourCycle;
   /**
    * 自定义主题覆盖表（/themes 批）：theme 值为自定义名时在场——OSC 回执按
    * 探测基板重合成（overlayBoard 单源）；null = 内置形。运行时切档可改。
@@ -1791,6 +1832,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 在构造位消费，须先于 osc 构造赋值；tick 定时器摆/不摆与 taskLine 禁用
     // 形两消费位在 start/装配尾
     this.animationsEnabled = options.animations ?? true;
+    // 收尾行时制（R29/spec-95）：注入优先、缺席系统探测——构造期定格（同屏一致）
+    this.hourCycle = options.hourCycle ?? detectHourCycle();
     this.osc = new OscDisplay(io, {
       baseline: this.titleBaseline,
       schedule: this.scheduleFn ?? undefined,
@@ -1958,6 +2001,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.taskLine.onChange = () => this.touchFixed();
     // 动效门下装（挖掘 35 轮 B2+B4——禁用形转轮退静态符；早于首 render）
     this.taskLine.setAnimations(this.animationsEnabled);
+    // 活动指示样式下装（R21——settings activityIndicator 键铸值；缺省 bullet；早于首 render）
+    this.taskLine.setActivityIndicatorStyle(options.activityIndicator ?? 'bullet');
     // 后台任务面板（界面美化役批6）：jobs 注入缺席 = 段缺席零变化；本地钟
     // 注入（时长基准——测试确定性）；须早于 injectTheme（主题注入位消费）
     this.jobsSource = options.jobs;
@@ -2110,6 +2155,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.cancelTimer('tick');
     this.cancelTimer('escape');
     this.cancelTimer('notice'); // 通知合并窗收口（notify-osc9——窗内未 flush 零写出）
+    this.cancelAltFrame(); // 副屏加载位待发帧收口（R21——停机后零迟到请帧）
     this.disarmLeaderWindow(); // leader 待续窗收口（B4——提示定时器同收、复起陈窗不续）
     this.autocompleteCompleter.cancel(); // 补全在途全收（停机后零迟到交付）
     this.osc.restore(); // 件 7：复原两写点（title 基线 + 进度清零）+ 保活停针（名册语义）
@@ -2488,6 +2534,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
               onLoadOlder: (beforeSeq: number) => Promise.resolve(page(beforeSeq)),
               nextBeforeSeq: firstPage !== undefined ? firstPage.nextBeforeSeq : null,
               requestRepaint: () => this.altHost.requestRepaint(),
+              // 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄（更早页拉在飞）
+              now: () => this.now(),
+              animationsEnabled: this.animationsEnabled,
+              scheduleFrame: (delayMs: number) => this.scheduleAltFrame(delayMs),
             }
           : {}),
       }),
@@ -2602,6 +2652,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         ...(onArchive !== undefined ? { onArchive } : {}),
         ...(onSwitchView !== undefined ? { onSwitchView } : {}),
         requestRepaint: () => this.altHost.requestRepaint(),
+        // 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄（续页拉 / 预览拉在飞）
+        now: () => this.now(),
+        animationsEnabled: this.animationsEnabled,
+        scheduleFrame: (delayMs: number) => this.scheduleAltFrame(delayMs),
         theme: this.theme,
       }),
     );
@@ -3250,7 +3304,29 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const handle = this.altHandle;
     if (handle === null) return;
     this.altHandle = null; // 先置空防重入（viewer onExit 与 ask 收起竞发）
+    this.cancelAltFrame(); // 加载位待发帧随副屏收（R21——迟到帧零写出）
     handle.close(); // 幂等（句柄 closed 位自守）
+  }
+
+  /** 加载位待发帧收口（R21——closeAlt 调用位单源；无待发零动作） */
+  private cancelAltFrame(): void {
+    if (this.altFrameHandle === null) return;
+    this.cancelFn(this.altFrameHandle);
+    this.altFrameHandle = null;
+  }
+
+  /**
+   * 副屏加载位帧请求（R21——picker / viewer 渲染期经 scheduleFrame 柄请求下一
+   * 帧）：单待发合并（在飞待发柄不重摆——帧界对齐延迟由面板按 elapsed 现算，
+   * 首摆即最近帧界）；到点请副屏重画（altHost requestRepaint——FPS 帽合并），
+   * 副屏已收静默；调度器缺席（测试缺省形）no-op。closeAlt 收待发。
+   */
+  private scheduleAltFrame(delayMs: number): void {
+    if (this.altFrameHandle !== null || this.scheduleFn === null) return;
+    this.altFrameHandle = this.scheduleFn(() => {
+      this.altFrameHandle = null;
+      if (this.altHandle !== null) this.altHost.requestRepaint();
+    }, delayMs);
   }
 
   /** 一次性通知：正文瞬时行直写（级别符号前缀——不进行集） */
@@ -6136,6 +6212,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.turnStreamStartedAt = this.now(); // 流中相位分母起跑（注⑪⑥c 速度腿——行1 速度槽流中读数）
           this.contextStreamLive = true; // 上下文流中平滑开窗（注⑪②——settled + 估值器）
           this.taskLine.enterThinking();
+          this.thinkingHeaderBlockIndex = null; // 新消息——块身份账重开（R29/spec-97 块界判据）
         }
         break; // 正文流式归直播路——固定区零扰动（任务行 onChange 自触重画）
       case 'message_update':
@@ -6148,10 +6225,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           const tail = tailBlockKind(event.partial);
           if (tail === 'thinking') {
             if (this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
-            // 活状态头（挖掘 31 轮 [2]）：末思考块首个粗体段替位「思考中」——无
-            // 粗体保持兜底词面不硬造；末块换段即清头从新段重提（块界律）
+            // 活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行
+            // 替位「思考中」（纯文本行亦出头）；块界判据 = 末块在 content 的下标
+            // ——换块清头重建（新块暂无可读行即兜底「思考中」）；同块无命中沿用
+            // 上一活头（不闪回、不硬造）
+            const partialContent = event.partial.content; // tailBlockKind 已判数组非空（tail === 'thinking'）
+            const blockIndex = Array.isArray(partialContent) ? partialContent.length - 1 : null;
+            if (blockIndex !== this.thinkingHeaderBlockIndex) {
+              this.thinkingHeaderBlockIndex = blockIndex;
+              this.taskLine.setThinkingHeader(null);
+            }
             const header = thinkingTailHeader(event.partial);
-            this.taskLine.setThinkingHeader(header === null ? null : singleLineHeader(header));
+            if (header !== null) this.taskLine.setThinkingHeader(singleLineHeader(header));
           } else if (tail === 'text') {
             if (this.taskLine.taskState !== 'generating') this.taskLine.enterGenerating();
           }
@@ -6237,28 +6322,28 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻形——codex 记账线；⑧ 两级
-   * 门制 + 全宽补齐形——挖掘 29 轮批 B 规范立法兑现）：不占正文滚动帽、
-   * repaint 不重建、重放不可见的瞬时追加行。成功形 `── 用时 1m 12s · 工具
-   * 3 次 · 重试 1 ──` **全宽 dim 补齐**（文案形右缘 ─ 补至列宽；段缺席形：
-   * 工具计数零省「工具」段、重试计数零省「重试」段、双零即纯对话轮**整行
-   * 缺席**——行呈现门 = 作业判据与时长无关；**文案标签门 >60s**（contracts
-   * runRecapLine 单源——≤60s 返空串，本侧落全宽 ─ 纯线）；切焦中途附着无
-   * 起点 → 耗时段诚实缺席、行仍落（门不可判文案照常）；取消形
-   * `⏹ 对话已取消——14:32`（取消回执非记账行——时刻段保留形维持；时刻源 =
-   * 本 run 种子 user 消息时戳，中途附着无种子回退 runEndedAt）；failed 终态
-   * 无收尾行（错误块本体呈现——调用面分档）。elapsed = durationMs（驱动
-   * 结算账——A-3 唯一真源）?? 本地观察账（runStartedAt/runEndedAt 差）。
-   * 段集/整行构造走 contracts runRecapLine 单源（2026-10-04 双站收编——webui
-   * runCloseLine 同源，段形知识归单源头注；formatElapsedCompact 同件族
-   * 任务行/SPA/超时三面同源）。**部分观察加注**（收尾行中途附着计数段加注形
-   * ——webui frames 跨通道同律）：本屏未亲见 run 开头（runStartedAt === null
-   * 中途附着）或部分观察旗在场（中途接入窗内累加过计数——retry 续入重开
-   * 观察窗而 run 级账不清）→ 计数段逐段尾注「（自本次接入起算）」（加注
-   * 词面随 partialObserved 位收 contracts 单源）；耗时段恒不加注（口径分立）。
-   * dim 经 SGR 直拼（瞬时行纯文本路——appendTransientCapped 的 ANSI 感知收口
-   * 保样式存活）：weakRule 在场整行混合现算弱线色（V-3 注⑨②）、键缺席回退
-   * DIM 既有形（取消形 ⏹ 回执非记账线——恒 DIM 不沿线色）。
+   * turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥ → R29/spec-95 翻档——2026-12-02
+   * TUI 对标 Codex 批 07 篇 L302 真源段 + L345）：成功形取对标来源形 = **2 列
+   * 缩进的 dim 文本行** `  用时 1m 2s · 14:32 · 工具 3 次 · 重试 1`
+   * （separators.rs:11-18、:102-158）——①加回完成时刻段（当日只显时刻、非当日
+   * 带月日、跨年带年；时制随系统钟设置——TuiBackendOptions.hourCycle 缺省走
+   * contracts detectHourCycle 探测，测试面注入钉死；时刻真源 = runEndedAt 终点
+   * 时戳，中途附着无终点回退 now）；②时长取 Codex 形（秒不补零、亚秒 <1s——
+   * contracts formatElapsedRecap；耗时真源仍 = agent_end 载荷 durationMs 整秒档
+   * 〔A-3 唯一真源〕?? 本地观察账）；③文案标签门 >60s 两级制退役（已知时长恒
+   * 显标签——≤60s 无标签纯线形废）；④全宽 ── 补齐形退役（缩进折行与 dim 归
+   * 渲染位 transcript turnRecapLines——resize 后按新宽重算，weakRule 弱线双档随
+   * 之退役）；⑤四律维持：段缺席形（工具 / 重试零省段）、纯对话轮双零整行缺席
+   * （行呈现门 = 作业判据与时长无关）、取消形 `⏹ 对话已取消——14:32`（取消回执
+   * 非记账行——时刻段保留、恒 24 小时制 formatClockHM；时刻源 = 本 run 种子
+   * user 消息时戳，中途附着无种子回退 runEndedAt）、failed 终态无收尾行（错误
+   * 块本体呈现——调用面分档）。段集/整行构造走 contracts runRecapLine 单源
+   * （2026-10-04 双站收编——webui frames runCloseLine 同源）。**部分观察加注**
+   * （收尾行中途附着计数段加注形——webui frames 跨通道同律）：本屏未亲见 run
+   * 开头（runStartedAt === null 中途附着）或部分观察旗在场（中途接入窗内累加
+   * 过计数——retry 续入重开观察窗而 run 级账不清）→ 计数段逐段尾注「（自本次
+   * 接入起算）」；耗时与时刻段恒不加注（口径分立）。取消形 dim 经 SGR 直拼
+   * （瞬时行纯文本路——appendTransientCapped 的 ANSI 感知收口保样式存活）。
    */
   private appendClosingLine(status: 'completed' | 'aborted', durationMs?: number): void {
     if (status === 'aborted') {
@@ -6270,20 +6355,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const elapsedMs =
       durationMs ??
       (this.runStartedAt !== null && this.runEndedAt !== null ? this.runEndedAt - this.runStartedAt : null);
-    // 段集/整行构造走 contracts runRecapLine 单源（三段序/段缺席形/重试段
-    // 无「次」字等段形知识 + 文案标签门归单源头注；双零整行缺席判据留调用侧
-    // 上一行）；部分观察判据 = runStartedAt === null || runCountsPartial（TUI
-    // 侧第二支结构性冗余——见字段诚实化注；词面归 contracts 单源）
+    // 段集/整行构造走 contracts runRecapLine 单源（四段序/段缺席形/重试段
+    // 无「次」字等段形知识归单源头注；双零整行缺席判据留调用侧上一行）；
+    // 完成时刻 = run 终点时戳（markRunEnded 落账——中途附着无起点亦有终点）；
+    // 部分观察判据 = runStartedAt === null || runCountsPartial（TUI 侧第二支
+    // 结构性冗余——见字段诚实化注；词面归 contracts 单源）
     const recap = runRecapLine({
       durationMs: elapsedMs,
       toolCount: this.runToolCount,
       retryCount: this.runRetryCount,
       partialObserved: this.runStartedAt === null || this.runCountsPartial,
+      completedAt: this.runEndedAt ?? this.now(),
+      nowMs: this.now(),
+      hourCycle: this.hourCycle,
     });
     // 载体迁块（挖掘 43 轮件 A）：成功形 recap 走 turn-recap 块（live-only——
-    // 占帽、repaint 重建后诚实消失）；全宽补齐（⑧）与弱线双档（V-3 注⑨②）
-    // 移渲染位单源 turnRecapLine——resize 后按新宽重算，不再写时宽定格
-    //（label 空 = 纯线全宽 ─ 的渲染等价形）
+    // 占帽、repaint 重建后诚实消失）；2 列缩进折行与 dim 归渲染位单源
+    // turnRecapLines（R29/spec-95——resize 后按新宽重算；空词面零行）
     this.appendTurnRecapLine(recap);
   }
 

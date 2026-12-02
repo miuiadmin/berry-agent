@@ -120,6 +120,9 @@ function makeBackend(
     // ctrl+g）；误触发时 missing-editor 桩 notify 一行可诊断。外编专测
     // 显式注入覆盖此桩
     externalEditor: async () => ({ status: 'missing-editor' as const }),
+    // 收尾行时刻段时制钉 24 小时制（R29/spec-95——缺省走系统探测，测试面
+    // 须与运行环境 locale 解耦；12 小时制专测显式覆写）
+    hourCycle: 'h23',
     ...options,
   });
   backend.start();
@@ -271,9 +274,9 @@ describe('TuiBackend 直播呈现', () => {
       .split('\n')
       .filter((line) => /[中文测]/.test(line)) // CJK 段折行族（末行可恰为「测试」二字——不含「中文」串）
       .map((line) => line.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[\r\n]/g, ''))
-      // 任务行同帧重绘（V-4 注⑪⑦——message_update 触固定区收口：⠋ 生成中 ·
-      // 本轮 N 尾段与末折行同物理块）——剥至转轮止，折行族采集不受扰
-      .map((line) => line.replace(/⠋ .*$/, ''))
+      // 任务行同帧重绘（V-4 注⑪⑦——message_update 触固定区收口：R21 活动指示
+      // • / ◦〔闪烁档〕+ 生成中 · 本轮 N 尾段与末折行同物理块）——剥至指示止
+      .map((line) => line.replace(/[•◦] (生成中|正在对话中|思考中).*$/, ''))
       .map((line) => line.replace(/^• 甲 /, '').replace(/^  /, '')); // 首帧行 bullet 槽 + 前段 '• 甲 ' 剥除、续行 bullet 槽两空格剥除（注⑩——同帧重写混排）
     expect(cjkLines.length).toBeGreaterThanOrEqual(3); // 折 3 行（外加首帧甲行不计）
     for (const line of cjkLines) {
@@ -311,14 +314,28 @@ describe('TuiBackend 直播呈现', () => {
 });
 
 describe('TuiBackend 状态面', () => {
-  it('agent_start → 转轮 accent 首帧；agent_end → 归闲（R08：真彩档 accent 精确色 #63A8F8）', () => {
-    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
+  it('agent_start → 活动指示 `•` 首帧（R21 缺省 bullet 样式——非真彩档裸 `•`）；agent_end → 归闲', () => {
+    const { io, backend } = makeBackend();
+    io.bytes = '';
+    emit(backend, { type: 'agent_start' });
+    expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // 修前红锚：旧形 accent（ANSI 6）braille 首帧 \x1b[36m⠋（文案段扫光 SGR 剥除后相连）
+    expect(io.bytes).not.toContain('⠋');
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    expect(io.bytes).not.toContain('• 正在对话中');
+  });
+
+  it('agent_start → 可选 braille 转轮 accent 首帧；agent_end → 归闲（R21 可选样式 × R08：真彩档 accent 精确色 #63A8F8）', () => {
+    const { io, backend } = makeBackend({
+      colorEnv: { COLORTERM: 'truecolor' },
+      activityIndicator: 'braille', // R21：缺省 bullet 无 accent——accent 载体取保留的可选转轮
+    });
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
     expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋'); // accent（R08 精确色——修前 ANSI 6 cyan）转轮首帧
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
-    expect(io.bytes).not.toContain('⠋');
+    expect(io.bytes).not.toContain('• 正在对话中');
   });
 
   it('agent_end 终态分档：failed ✗ / aborted ⏹ 不伪装成功（P0 静默点②——不显 ✓ 用量成功形）', () => {
@@ -417,16 +434,28 @@ describe('TuiBackend 状态面', () => {
     expect(io.bytes).toContain('就绪');
   });
 
-  it('tick：忙态推帧、闲态零写出', () => {
-    const { io, backend } = makeBackend();
-    backend.tick();
-    const idleBytes = io.bytes.length;
-    backend.tick();
-    expect(io.bytes.length).toBe(idleBytes); // 闲态 tick 零写出
+  it('tick：忙态推帧、闲态零写出（R21 bullet 样式——固定区差分写出：可观测变化 = 600ms 闪烁翻帧 ◦）', () => {
+    const rig = makeInteractive();
+    rig.backend.tick();
+    const idleBytes = rig.io.bytes.length;
+    rig.backend.tick();
+    expect(rig.io.bytes.length).toBe(idleBytes); // 闲态 tick 零写出
+    emit(rig.backend, { type: 'agent_start' });
+    rig.pump();
+    rig.io.bytes = '';
+    rig.clock.advance(700); // tick 80ms 节律推进——跨 600ms 闪烁段界
+    expect(stripAnsi(rig.io.bytes)).toContain('◦ 正在对话中'); // 奇段 ◦（dim）——tick 通知重绘有据
+    expect(rig.io.bytes).not.toContain('⠙'); // bullet 样式帧位不动
+  });
+
+  it('braille 可选样式装配（R21 settings activityIndicator 键——TuiBackendOptions.activityIndicator 单值下装）：转轮 accent 帧 + tick 推帧', () => {
+    // 真彩档——accent 取 R08 精确色（16 档 accent 合法缺席，转轮无色字节——见上「缺省注入缺席」用例）
+    const { io, backend } = makeBackend({ activityIndicator: 'braille', colorEnv: { COLORTERM: 'truecolor' } });
     emit(backend, { type: 'agent_start' });
+    expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋'); // accent（R08 精确色）转轮首帧——可选样式保留
     io.bytes = '';
     backend.tick();
-    expect(io.bytes).toContain('⠙'); // 第二帧
+    expect(io.bytes).toContain('⠙'); // 第二帧（推帧有据）
   });
 
   it('动效门禁用形装配（挖掘 35 轮 B2+B4）：animations=false → 忙态渲染 • 静态符 + tick 零写出', () => {
@@ -1981,10 +2010,18 @@ describe('TuiBackend 渲染合并与 tick 自驱', () => {
     rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
     rig.pump();
     rig.io.bytes = '';
-    rig.clock.advance(100); // tick 窗到——推第二帧
-    expect(rig.io.bytes).toContain('⠙');
-    rig.clock.advance(100);
-    expect(rig.io.bytes).toContain('⠹'); // 第三帧（转轮帧序 ⠋⠙⠹——推进有据）
+    rig.clock.advance(700); // tick 80ms 节律推进——跨 600ms 闪烁段界（bullet 样式：差分写出以翻帧可观测）
+    expect(stripAnsi(rig.io.bytes)).toContain('◦ 正在对话中');
+    expect(rig.io.bytes).not.toContain('⠙');
+    // braille 可选样式（R21）：tick 推帧有据（帧序 ⠋⠙⠹）
+    const braille = makeInteractive({ activityIndicator: 'braille' });
+    braille.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    braille.pump();
+    braille.io.bytes = '';
+    braille.clock.advance(100);
+    expect(braille.io.bytes).toContain('⠙');
+    braille.clock.advance(100);
+    expect(braille.io.bytes).toContain('⠹'); // 第三帧——推进有据
     rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'completed' } }, true);
     rig.pump();
     rig.io.bytes = '';
@@ -2058,14 +2095,15 @@ describe('TuiBackend 工具进度面板（件 5）', () => {
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     io.bytes = '';
     emit(backend, { type: 'tool_execution_update', toolCallId: 't1', update: '扫描中' });
-    expect(io.bytes).toContain('• 搜索文本 · 扫描中'); // 首个 update 建行
+    expect(io.bytes).toContain('• 搜索文本'); // 首个 update 建行（头行）
+    expect(io.bytes).toContain('└ 扫描中'); // 尾行（R22 头行 + `  └ ` 首行形）
     io.bytes = '';
     emit(backend, {
       type: 'tool_execution_update',
       toolCallId: 't1',
       update: { content: [{ type: 'text', text: '头部\n\n命中 3 处\n' }] },
     });
-    expect(io.bytes).toContain('• 搜索文本 · 命中 3 处'); // 倒扫末条非空行
+    expect(io.bytes).toContain('命中 3 处'); // 空行剔除后的尾行行集末行（R22——差分写出只换尾行文本，└ 槽不重写）
     io.bytes = '';
     emit(backend, { type: 'tool_execution_end', toolCallId: 't1', result: {} as never });
     expect(io.bytes).not.toContain('• 搜索文本'); // end 即摘行
@@ -3252,7 +3290,9 @@ describe('TuiBackend /memory 副屏装配（setMemoryScreen / openMemory——mm
 
 describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明暗）', () => {
   it('缺省注入缺席 = dark@16 确定性基线：零探测写出、accent 16 档回退终端缺省前景（R08 Reset——ANSI 6 字节退役）', () => {
-    const { io, backend } = makeBackend();
+    const { io, backend } = makeBackend({
+      activityIndicator: 'braille' /* R21：accent 载体取保留的可选转轮（缺省 bullet 无 accent） */,
+    });
     expect(io.bytes).not.toContain('\x1b]11;?'); // 无 OSC 11 查询
     expect(io.bytes).not.toContain('\x1b[?2031h'); // 无明暗变化订阅
     io.bytes = '';
@@ -3264,7 +3304,7 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
   });
 
   it('真彩档基线：accent 精确色 #63A8F8 上帧（R08——dark 板 truecolor 主值）', () => {
-    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
+    const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' }, activityIndicator: 'braille' }); // R21：accent 载体取可选转轮
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
     expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋');
@@ -3277,7 +3317,11 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
   });
 
   it('auto 亮底应答换装：accent 翻 light 精确色 #1C64C8（R08——修前 ANSI 4 / SGR 34）固定区重画', () => {
-    const { io, backend } = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
+    const { io, backend } = makeBackend({
+      theme: 'auto',
+      colorEnv: { COLORTERM: 'truecolor' },
+      activityIndicator: 'braille', // R21：accent 载体取可选转轮
+    });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏（换装重画帧可锚）
     io.bytes = '';
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 白底应答（同步直出——换装即时落帧）
@@ -3382,7 +3426,11 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
   });
 
   it('auto 暗底应答迟到照常换装（无钟不设窗——2031 通知语义等价；R08 精确色形）', () => {
-    const { io, backend } = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
+    const { io, backend } = makeBackend({
+      theme: 'auto',
+      colorEnv: { COLORTERM: 'truecolor' },
+      activityIndicator: 'braille', // R21：accent 载体取可选转轮
+    });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 先亮底换装
     io.bytes = '';
@@ -3597,12 +3645,15 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
   });
 
   it('colorEnv 三档接线：truecolor 档 accent 精确色 38;2 直出、256 档达标感知最近 38;5;75（R08）', () => {
-    const tc = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } });
-    emit(tc.backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
+    const tc = makeBackend({
+      colorEnv: { COLORTERM: 'truecolor' },
+      activityIndicator: 'braille', // R21：accent 载体取可选转轮（编辑器 › 不再携 accent——R-6 翻档）
+    });
+    emit(tc.backend, { type: 'agent_start' }); // 转轮 accent 载体
     expect(tc.io.bytes).toContain('\x1b[38;2;99;168;248m');
     expect(tc.io.bytes).not.toContain('38;5;'); // 真彩档无 256 索引色（非聚焦会话色表未进帧——精确色直出自证）
     // 256 档：accent 走 contrast 件（#63A8F8 → xterm 75 (95,175,255)——探测缺席无对比过滤）
-    const c256 = makeBackend({ colorEnv: { COLORTERM: 'yes' } });
+    const c256 = makeBackend({ colorEnv: { COLORTERM: 'yes' }, activityIndicator: 'braille' });
     emit(c256.backend, { type: 'agent_start' });
     expect(c256.io.bytes).toContain('\x1b[38;5;75m⠋');
   });
@@ -3787,6 +3838,46 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(io.bytes).toContain('●'); // 活跃位（sess-dd 活跃行）
   });
 
+  it('副屏加载位转轮帧调度（R21——scheduleAltFrame 单待发合并 + closeAlt 收待发）：续页拉在飞 100ms 推帧、收屏后零迟到帧', () => {
+    const rigInt = makeInteractive();
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: `sess-${String(i).padStart(4, '0')}aaaaaa`,
+      title: `会话 ${i}`,
+      updatedAt: 1,
+      active: false,
+    }));
+    // openSessions 自带副屏进屏帧（经 altHost）——此处只需主屏 running 态
+    expect(
+      rigInt.backend.openSessions(
+        many,
+        () => {},
+        12,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => new Promise(() => {}), // onLoadMore——永不回执（在飞驻留）
+        'c1',
+      ),
+    ).toBe(true);
+    rigInt.io.reset();
+    rigInt.io.emitInput('\x1b[F'); // End——近底触发续页拉（在飞、永不回执）
+    rigInt.pump(); // 副屏输入补帧经注入调度（假钟泵出）
+    expect(stripAnsi(rigInt.io.bytes)).toContain('⠋ 加载中…'); // 首帧（elapsed 0）——修前红锚：旧形无字形前缀
+    // 渲染期经 scheduleFrame 请求下一帧：100ms 帧界到 → 副屏请帧 → 第二帧
+    rigInt.io.reset();
+    rigInt.clock.advance(100);
+    expect(stripAnsi(rigInt.io.bytes)).toContain('⠙ 加载中…');
+    rigInt.io.reset();
+    rigInt.clock.advance(100);
+    expect(stripAnsi(rigInt.io.bytes)).toContain('⠹ 加载中…');
+    // 收屏（q）：待发帧随副屏收——推进时钟零迟到副屏帧（alt 已收，requestRepaint 静默）
+    rigInt.io.emitInput('q');
+    const framesAfterClose = rigInt.io.frames.length;
+    rigInt.clock.advance(1_000);
+    expect(rigInt.io.frames.length).toBe(framesAfterClose);
+  });
+
   it('openSessions 选定：enter 先收副屏再透传 onSelect（切焦回调核闭包）', () => {
     const { io, backend } = rig();
     const selected: string[] = [];
@@ -3875,7 +3966,8 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     emit(backend, { type: 'context_usage', usedTokens: 400_000, maxTokens: 1_000_000 }); // settled 落账（非流中——无估值窗）
     io.reset();
     expect(backend.openUsage('sess-dddddddddd', SUMMARY)).toBe(true);
-    expect(io.bytes).toContain('[████████████░░░░░░░░] 剩 60% · 400 K / 1 M'); // 修前红：条形行缺席
+    // R14：12K 基线剩余率 round（400K/1M → 61%）+ Codex 紧凑格式（无空格单位）——footer 同式同值
+    expect(io.bytes).toContain('[████████████░░░░░░░░] 剩 61% · 400K / 1M'); // 修前红：条形行缺席
   });
 
   it('openUsage 上下文缺席 = 无条形行（诚实缺席双态之二——足迹面零条形符号）', () => {
@@ -5130,7 +5222,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   });
 
   it('setThemeChoice 换装即时落帧：dark → light accent 翻 #1C64C8（R08 精确色形——修前 ANSI 4 / SGR 34）', () => {
-    const { io, backend } = rig({ colorEnv: { COLORTERM: 'truecolor' } }); // dark 基线（真彩档）
+    const { io, backend } = rig({ colorEnv: { COLORTERM: 'truecolor' }, activityIndicator: 'braille' }); // dark 基线（真彩档；R21：accent 载体取可选转轮）
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
     io.reset();
     backend.setThemeChoice('light', null);
@@ -5139,7 +5231,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   });
 
   it('自定义档运行时切档：覆盖表随装 + 探测开（customOverlay 即探测档）', () => {
-    const { io, backend } = rig(); // dark 显式基线
+    const { io, backend } = rig({ activityIndicator: 'braille' }); // dark 显式基线（R21：accent 载体取可选转轮）
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体在屏
     io.reset();
     backend.setThemeChoice('my-theme', { accent: ansiColor(3) });
@@ -5156,6 +5248,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
       theme: 'custom-x',
       colorEnv: { COLORTERM: 'truecolor' }, // 真彩档——基板 accent 有字节，负断言才有分辨力（R08 16 档基板缺席）
       customThemeOverlay: { accent: ansiColor(3) },
+      activityIndicator: 'braille', // R21：accent 载体取可选转轮
     });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
     expect(io.bytes).toContain('\x1b[33m'); // dark 基板 + 覆盖 accent 3（转轮载体）
@@ -5176,6 +5269,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
       theme: 'custom-x',
       colorEnv: { COLORTERM: 'truecolor' },
       customThemeOverlay: { secondary: ansiColor(5) }, // 覆盖非 accent 键
+      activityIndicator: 'braille', // R21：accent 载体取可选转轮
     });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
     expect(io.bytes).toContain('\x1b[38;2;99;168;248m'); // dark 基板 accent 精确色（转轮载体）
@@ -5392,15 +5486,15 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
   it('context_usage 消费（注⑪② 上下文三件套）：真值在场 → 流中估值平滑 → 切焦清位', () => {
     const { io, backend } = makeBackend({ sessionId: SESSION, footer: { modelLabel: 'm', cwdLabel: () => 'w' } });
     emit(backend, { type: 'context_usage', usedTokens: 996, maxTokens: 1_000_000 });
-    expect(io.bytes).toContain('上下文 996 / 1 M · 剩 100%'); // 真值三件套（K/M 单源——<1K 原值；剩余口径+向标词——44 轮件 B）
+    expect(io.bytes).toContain('上下文 996 / 1M · 剩 100%'); // 真值三件套（R14 Codex 紧凑格式——<1K 原值、单位无空格；剩余口径+向标词）
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('你好世界') }); // 估值 +4
-    expect(io.bytes).toContain('上下文 1 K / 1 M · 剩 100%'); // 流中平滑：996 + 4 → 1000 → '1 K'
+    expect(io.bytes).toContain('上下文 1K / 1M · 剩 100%'); // 流中平滑：996 + 4 → 1000 → '1K'（R14：修前红 '1 K / 1 M'）
     // 平滑帧晚于 agent_start 间隙帧（turn 边界 settled 996 = 合法中间态——上下文
     // 会话级量跨 run 幸存；判据 = 终态帧序非全程缺席）
-    expect(io.bytes.lastIndexOf('上下文 1 K / 1 M · 剩 100%')).toBeGreaterThan(io.bytes.lastIndexOf('上下文 996'));
+    expect(io.bytes.lastIndexOf('上下文 1K / 1M · 剩 100%')).toBeGreaterThan(io.bytes.lastIndexOf('上下文 996'));
     // 切焦清位（onRepaint → resetUsage 连清——首轮前整段缺席律 per focus）
     backend.onRepaint('sess-bbbbbbbbbbbb', [], null);
     io.bytes = '';
@@ -5423,8 +5517,8 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     // 零写出——尾注变更使上下文槽重落屏可观测）
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     backend.setStatus(SESSION, '相位观测');
-    expect(io.bytes).toContain('上下文 996 / 1 M · 剩 100%'); // settled 纯值（<1K 原值直读）
-    expect(io.bytes).not.toContain('上下文 1 K'); // 双计形缺席（996 + 40/50 估值残值 → 1036/1046 → '1 K'——关窗失效形）
+    expect(io.bytes).toContain('上下文 996 / 1M · 剩 100%'); // settled 纯值（<1K 原值直读）
+    expect(io.bytes).not.toContain('上下文 1K'); // 双计形缺席（996 + 40/50 估值残值 → 1036/1046 → '1K'——关窗失效形）
   });
 
   it('context_usage 双可选缺席 = 未知不显示（E-4 事件型语义——诚实缩位）', () => {
@@ -5432,7 +5526,7 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'context_usage' });
     expect(io.bytes).not.toContain('上下文');
     emit(backend, { type: 'context_usage', usedTokens: 12_345 }); // maxTokens 缺席 = 二件套（无帽无百分比）
-    expect(io.bytes).toContain('上下文 12 K');
+    expect(io.bytes).toContain('上下文 12.3K'); // R14 紧凑格式（<100 一位小数；修前红 '12 K'）
     // 已用率裸形退役防复发锁（44 轮件 B）+ 二件套无百分比守锁
     expect(io.bytes).not.toContain(' · 0%');
     expect(io.bytes).not.toContain(' · 剩');
@@ -5444,7 +5538,7 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     // 100 − floor(0.384 × 100) = 62：footer 呈现值与 /usage 余量行（31 轮 [6] 锁
     // 「剩 60%」形——400 K/1 M 语料）同读数单源——round 变体此值仍 62 不可判别，
     // 取整向判别锁在 usage-viewer.test.ts A2 纯函数面（385 K→62 分叉）
-    expect(io.bytes).toContain('上下文 384 K / 1 M · 剩 62%');
+    expect(io.bytes).toContain('上下文 384K / 1M · 剩 62%'); // R14：384K/1M → 616/988 = 62.35 → 62（新旧同值语料）
     // 旧已用率裸形缺席（38% = 100−62 互补形退役——44 轮件 B）
     expect(io.bytes).not.toContain(' · 38%');
   });
@@ -5648,13 +5742,13 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'message_start', role: 'assistant' }); // 流中相位开窗（速度槽供数腿）
     t += 2000; // 注入钟——流中已历时 2s（分母确定性）
     io.bytes = '';
-    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('a'.repeat(400)) }); // 估值 100 → 速度 50 tok/s；上下文 996+100 → 1 K
+    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('a'.repeat(400)) }); // 估值 100 → 速度 50 tok/s；上下文 996+100 → 1.1K（R14 紧凑格式）
     const line = stripAnsi(io.bytes);
     // 整行1 连接序恰为六槽序（' · ' 连接——整行显示宽 71 < 80 无坍缩无损）
-    expect(line).toContain('Auto · 思考高 · glm-4.7 · 累计 500 · 50 tok/s · 上下文 1 K / 1 M · 剩 100%');
+    expect(line).toContain('Auto · 思考高 · glm-4.7 · 累计 500 · 50 tok/s · 上下文 1.1K / 1M · 剩 100%');
     // 各槽锚词相对位置严格右移（缺席 indexOf -1 即红——判别锚：调换速度/上下文 push 序本断言红）
     let at = -1;
-    for (const anchor of ['Auto', '思考高', 'glm-4.7', '累计 500', '50 tok/s', '上下文 1 K / 1 M · 剩 100%']) {
+    for (const anchor of ['Auto', '思考高', 'glm-4.7', '累计 500', '50 tok/s', '上下文 1.1K / 1M · 剩 100%']) {
       const next = line.indexOf(anchor, at + 1);
       expect(next).toBeGreaterThan(at);
       at = next;
@@ -7515,7 +7609,7 @@ describe('TUI 全域清扫 G1/G2/G5/G6（扇出锚 + repaint 清账 + 速度段/
     backend.onRepaint('sess-bbbbbbbbbbbb', [], null); // 切焦新会话（旧焦 run 仍在飞）
     io.bytes = '';
     backend.tick();
-    expect(io.bytes).not.toContain('⠙'); // 修前：忙态跨焦残留——tick 持续推帧
+    expect(io.bytes).not.toContain('正在对话中'); // 修前：忙态跨焦残留——tick 持续推帧
   });
 
   it('G2-#29 切焦 repaint 清工具名：旧焦工具段不跨会话残留', () => {
@@ -7529,14 +7623,15 @@ describe('TUI 全域清扫 G1/G2/G5/G6（扇出锚 + repaint 清账 + 速度段/
     expect(io.bytes).not.toContain('⚙ 搜索文本');
   });
 
-  it('G2-#29 新焦在飞重建忙态：repaint 后 trackProgress 净计数 >0 转轮照转', () => {
-    const { io, backend } = makeBackend();
+  it('G2-#29 新焦在飞重建忙态：repaint 后 trackProgress 净计数 >0 活动指示照转（闪烁翻帧可观测）', () => {
+    const rig = makeInteractive();
     // s2 在飞（信封到达即净计数 +1——聚焦位不参账，件 7 判据）
-    backend.onEnvelope({ sessionId: 'sess-bbbbbbbbbbbb', event: { type: 'agent_start' } }, false);
-    backend.onRepaint('sess-bbbbbbbbbbbb', [], null); // 切焦到在飞会话
-    io.bytes = '';
-    backend.tick();
-    expect(io.bytes).toContain('⠙'); // 重建忙态——第二帧在推
+    rig.backend.onEnvelope({ sessionId: 'sess-bbbbbbbbbbbb', event: { type: 'agent_start' } }, false);
+    rig.backend.onRepaint('sess-bbbbbbbbbbbb', [], null); // 切焦到在飞会话
+    rig.pump();
+    rig.io.bytes = '';
+    rig.clock.advance(700); // tick 推进跨 600ms 段界
+    expect(stripAnsi(rig.io.bytes)).toContain('◦ 正在对话中'); // 重建忙态——tick 重画在推（R21 bullet 闪烁）
   });
 
   it('G5-#10 aborted 终态：状态行分档形不加段 + speedView 观测面照算终值', () => {
@@ -7582,7 +7677,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     const { io, backend } = makeBackend({ colorEnv: { COLORTERM: 'truecolor' } }); // 真彩档——accent 精确色可锚
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(io.bytes).toContain('\x1b[38;2;99;168;248m⠋'); // 态① accent 转轮（与文本段分立 SGR——不拼串断言；R08 精确色）
+    expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // 态① 活动指示（R21 bullet 样式——真彩档微光 •；文案段扫光阶梯 SGR 在剥除后相连）
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 态① 基础文案
     expect(io.bytes).toContain('按 ESC 取消对话'); // keyText('global.interrupt') 首键 escape → ESC 显示单源
     expect(io.bytes).toContain('\x1b[1;2r'); // 10 行 - 固定区 7（任务行 1 + 编辑器 5〔上垫 1+呈现 3+下垫 1〕+ 状态行 1——五件批 A+B）- R-1 间隔 1
@@ -7599,13 +7694,14 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     emit(backend, { type: 'message_start', role: 'assistant' });
     expect(stripAnsi(io.bytes)).toContain('思考中'); // 起跑缺省思考中（首 update 分诊纠正——零空窗）
     io.bytes = '';
-    // thinking 尾块在场 → 思考中（词面维持——同词零重绘）
+    // thinking 尾块在场 → R29/spec-97：纯文本行「先想想」出头替「思考中」（修前红：旧式无粗体维持思考中）
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
       partial: mixedSnapshot(['先想想'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('思考中');
+    expect(stripAnsi(io.bytes)).toContain('先想想');
+    expect(stripAnsi(io.bytes)).not.toContain('思考中');
     io.bytes = '';
     // text 尾块到达 → 生成中（词面迁移一次）
     emit(backend, {
@@ -7619,36 +7715,60 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 流式窗关归态①
   });
 
-  it('态② 思考活状态头（挖掘 31 轮 [2]）：末思考块首个粗体段替位「思考中」——缺席兜底/换段清头/单行消毒', () => {
+  it('态② 思考活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行——粗体行取粗体 + 尾文、纯文本行整行当头（修前红：旧式首个粗体段 / 纯文本不出头）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
-    // 无粗体 → 兜底词面「思考中」（不硬造）
+    // 纯文本推理行出头（修前红：旧式无粗体 → 兜底「思考中」不上状态行）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
       partial: mixedSnapshot(['先想想再说'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('思考中');
-    expect(stripAnsi(io.bytes)).not.toContain('先想想再说'); // 无粗体正文不上状态行
-    // 粗体闭合到达 → 活头替位（extract_first_bold 律——首个 **bold** 段内文）
+    expect(stripAnsi(io.bytes)).toContain('先想想再说');
+    expect(stripAnsi(io.bytes)).not.toContain('思考中');
+    // 最新摘要行律：逐句随流推进——末条非空行即头（旧式钉死首个粗体段）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
-      partial: mixedSnapshot(['**解析用户意图**\n需要核对配置'], []),
+      partial: mixedSnapshot(['先想想再说\n**解析用户意图**\n需要核对配置'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('解析用户意图');
-    expect(stripAnsi(io.bytes)).not.toContain('需要核对配置'); // 粗体段外内文不上状态行
-    // 粗体未闭合 → 待后续增量（缺席兜底维持，不硬造半截）
+    expect(stripAnsi(io.bytes)).toContain('需要核对配置'); // 末条非空行整行当头
+    expect(stripAnsi(io.bytes)).not.toContain('解析用户意图');
+    // 粗体行形：取粗体 + 闭合 ** 之后的尾文（Codex format!("{bold}{trailing}")）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
-      partial: mixedSnapshot(['**解析用户意图**\n需要核对配置\n**开了没闭'], []),
+      partial: mixedSnapshot(['需要核对配置\n**核对配置**：先看 env\n'], []), // 尾空行跳过
     });
-    expect(stripAnsi(io.bytes)).toContain('解析用户意图'); // 首个闭合段维持（后续增量不清已锁头）
+    expect(stripAnsi(io.bytes)).toContain('核对配置：先看 env');
+    // 无闭合粗体行不可用 → 回退更早行（旧式「待后续增量」语义对齐：本块前行顶上）
+    io.bytes = '';
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: mixedSnapshot(['需要核对配置\n**开了没闭'], []),
+    });
+    expect(stripAnsi(io.bytes)).toContain('需要核对配置');
+    // 注释行与空行跳过；前导 # 剥除
+    io.bytes = '';
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: mixedSnapshot(['需要核对配置\n\n<!-- hidden note -->\n\n## 标题行\n'], []),
+    });
+    expect(stripAnsi(io.bytes)).toContain('标题行');
+    // 粗体内空 + 尾文形：**  + trailing → 尾文当头（空粗体不碍）
+    io.bytes = '';
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: mixedSnapshot(['需要核对配置\n**   ** 仅尾文'], []),
+    });
+    expect(stripAnsi(io.bytes)).toContain('仅尾文');
     // text 尾块到达 → 生成中 + 活头退场
     io.bytes = '';
     emit(backend, {
@@ -7665,7 +7785,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
         .split(/\r?\n/)
         .some((l) => l.includes('生成中') && l.includes('解析用户意图')),
     ).toBe(false);
-    // thinking 重入新段（interleaved 形——text 后再 thinking，mixedSnapshot 序表达不了须内联）→ 换段清头重建（块界律——旧头不残留）
+    // thinking 重入新段（interleaved 形——text 后再 thinking，mixedSnapshot 序表达不了须内联）→ 块界清头重建（旧头不残留；新块纯文本行出头）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
@@ -7682,16 +7802,37 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
         timestamp: 1,
       },
     });
-    expect(stripAnsi(io.bytes)).toContain('思考中');
+    expect(stripAnsi(io.bytes)).toContain('再想想别的');
     expect(stripAnsi(io.bytes)).not.toContain('解析用户意图');
-    // 段内换行折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠）
+    // 块内无命中沿用上一活头（同块后续增量全空 / 仅注释——不闪回「思考中」）
     io.bytes = '';
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
-      partial: mixedSnapshot(['**甲\n乙**'], []),
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '**解析用户意图**' },
+          { type: 'text', text: '你好' },
+          { type: 'thinking', thinking: '再想想别的\n<!-- x -->' },
+        ],
+        usage,
+        stopReason: 'stop',
+        timestamp: 1,
+      },
     });
-    expect(stripAnsi(io.bytes)).toContain('甲 乙');
+    expect(stripAnsi(io.bytes)).toContain('再想想别的');
+    expect(stripAnsi(io.bytes)).not.toContain('思考中');
+    // 行内多空白折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠；
+    // Codex trim-only 取单行等价——新律按行取头，换行折叠不再有语义面）
+    io.bytes = '';
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: mixedSnapshot(['需要核对配置\n##  标题   行  '], []),
+    });
+    expect(stripAnsi(io.bytes)).toContain('标题 行');
+    expect(stripAnsi(io.bytes)).not.toContain('标题   行');
   });
 
   it('本轮 N 边跑边涨 + 真值校正（估值器 ⑥c 供数——message_update 差分累计 / message_end onSettled）', () => {
@@ -7715,15 +7856,17 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(stripAnsi(io.bytes)).toContain('本轮 1'); // 前轮账已清——差分从零重计
   });
 
-  it('态③ 重试倒计时：retry_wait_start → 「重试中 第 n/N 次 · Ns 后」+ 转轮持续推帧', () => {
-    const { io, backend } = makeBackend();
-    emit(backend, { type: 'agent_start' });
-    io.bytes = '';
-    emit(backend, { type: 'retry_wait_start', attempt: 2, maxAttempts: 3, nextAt: Date.now() + 3_000 });
-    expect(stripAnsi(io.bytes)).toContain('重试中 第 2/3 次 · 3s 后'); // 绝对时刻 → 本地钟现算倒计时
-    io.bytes = '';
-    backend.tick();
-    expect(io.bytes).toContain('⠙'); // 转轮不停（退避窗内忙态闸在开）
+  it('态③ 重试倒计时：retry_wait_start → 「重试中 第 n/N 次 · Ns 后」+ 活动指示持续推帧', () => {
+    const rig = makeInteractive();
+    emit(rig.backend, { type: 'agent_start' });
+    rig.pump();
+    rig.io.bytes = '';
+    emit(rig.backend, { type: 'retry_wait_start', attempt: 2, maxAttempts: 3, nextAt: rig.clock.t + 3_000 });
+    rig.pump(); // 注入调度下帧随钟泵出
+    expect(stripAnsi(rig.io.bytes)).toContain('重试中 第 2/3 次 · 3s 后'); // 绝对时刻 → 本地钟现算倒计时
+    rig.io.bytes = '';
+    rig.clock.advance(700); // tick 推进跨 600ms 段界——闪烁翻帧可观测
+    expect(stripAnsi(rig.io.bytes)).toContain('◦ 重试中'); // 活动指示不停（退避窗内忙态闸在开）
   });
 
   it('态④ 错误终态驻留不推帧 + 再入清场：exhausted → 红 ✗；下一 agent_start 回态①', () => {
@@ -7736,7 +7879,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(io.bytes).toBe(''); // 终态不推帧（转轮闸关——闲态 tick 零写出同律）
     io.bytes = '';
     emit(backend, { type: 'agent_start' });
-    expect(io.bytes).toContain('⠋'); // ✗ 驻留清场——新 run 回忙态（转轮回场）
+    expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // ✗ 驻留清场——新 run 回忙态（活动指示回场、忙态起点重钉）
     expect(stripAnsi(io.bytes)).toContain('正在对话中');
     expect(io.bytes).not.toContain('✗ 失败');
   });
@@ -7814,11 +7957,11 @@ describe('TuiBackend 任务行耗时暂停（挖掘 31 轮 [8]——审批/应�
     pump();
     clock.advance(5000); // 窗内 5s 暂停
     io.bytes = '';
-    // durationMs 65s >60s——文案标签门开（runRecapLine 单源：≤60s 无标签纯线）
+    // R29/spec-95 起无文案标签门（已知时长恒显标签）
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 65_000 });
     pump();
-    // 收尾行用时走事件载荷 durationMs（1m 05s）——不受暂停账影响（射界②口径分立）
-    expect(stripAnsi(io.bytes)).toContain('── 用时 1m 05s');
+    // 收尾行用时走事件载荷 durationMs（Codex 形 1m 5s）——不受暂停账影响（射界②口径分立）
+    expect(stripAnsi(io.bytes)).toContain('用时 1m 5s ·');
   });
 });
 
@@ -7885,14 +8028,19 @@ describe('TuiBackend ESC 让路三分支（界面美化役批 2——escape 扩�
   });
 });
 
-describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻形——codex 记账线）', () => {
+describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥ → R29/spec-95 Codex 形翻档）', () => {
   /** 时刻形本地钟自证（与 formatClockHM 同源 getHours/getMinutes——测试期望随时区自洽） */
   const hm = (t: number): string => {
     const d = new Date(t);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   };
+  /** 12 小时制期望形（h:MM AM/PM——与 contracts formatCompletedClock 同算式，随时区自洽） */
+  const h12 = (t: number): string => {
+    const d = new Date(t);
+    return `${((d.getHours() + 11) % 12) + 1}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+  };
 
-  it('completed 有工具 → 「── 用时 1m 02s · 工具 1 次 ──」（时刻段退役）；durationMs 优先于本地观察账', () => {
+  it('completed 有工具 → 「  用时 1m 2s · HH:MM · 工具 1 次」（2 列缩进 dim 文本行：时刻段加回 / 秒不补零 / ── 壳退役）；durationMs 优先于本地观察账', () => {
     let t = 0;
     const { io, backend } = makeBackend({ now: () => t });
     emit(backend, { type: 'message_end', message: { role: 'user', content: '跑', timestamp: 1 } }); // 种子（channel 缺席）
@@ -7901,29 +8049,59 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     t += 90_000;
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 62_000 }); // 驱动结算账 62s ≠ 本地 90s
-    expect(io.bytes).toContain('── 用时 1m 02s · 工具 1 次 ──'); // 修前红：旧形「─ 用时 … · HH:MM ─」时刻段在场
-    expect(io.bytes).not.toContain(hm(1)); // 时刻段退役（成功形记账线无时刻）
-    expect(io.bytes).not.toContain('1m 30s'); // 本地观察账让位（A-3 唯一真源）
+    // 修前红：旧形「── 用时 1m 02s · 工具 1 次 ──」（无时刻段、秒补零、全宽壳）
+    expect(stripAnsi(io.bytes)).toContain(`  用时 1m 2s · ${hm(90_000)} · 工具 1 次`);
+    expect(stripAnsi(io.bytes)).not.toContain('──');
+    expect(io.bytes).toContain(`${buildSgr({ dim: true })}  用时 1m 2s`); // 整行 dim（缩进同游程——SGR 直拼）
+    expect(stripAnsi(io.bytes)).not.toContain('1m 30s'); // 本地观察账让位（A-3 唯一真源）
   });
 
-  it('weakRule 在场 → 收尾行整行混合现算弱线色（V-3 注⑨②）；键缺席回退 DIM 既有形', () => {
+  it('时长四档（Codex Worked for 形）：<1s / Ns / Nm Ns / Nh Nm Ns（修前红：旧形 0s / 1m 02s / 1h 00m 05s 补零）', () => {
+    let t = 0;
+    const { io, backend } = makeBackend({ now: () => t });
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 400 });
+    expect(stripAnsi(io.bytes)).toContain('用时 <1s ·');
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't2', name: 'grep', arguments: {} });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 7_000 });
+    expect(stripAnsi(io.bytes)).toContain('用时 7s ·');
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't3', name: 'grep', arguments: {} });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 3_605_000 });
+    expect(stripAnsi(io.bytes)).toContain('用时 1h 0m 5s ·');
+  });
+
+  it('时刻段时制随系统钟设置：hourCycle h12 → h:MM AM/PM（缺省 h23 HH:MM——上一用例）；时刻 = run 终点本地钟', () => {
+    let t = new Date(2026, 11, 2, 14, 32).getTime(); // 本地 14:32
+    const { io, backend } = makeBackend({ now: () => t, hourCycle: 'h12' });
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 62_000 });
+    expect(stripAnsi(io.bytes)).toContain(`用时 1m 2s · ${h12(t)} · 工具 1 次`); // 2:32 PM
+  });
+
+  it('weakRule 在场不再染收尾行（V-3 注⑨② 弱线双档随 R29/spec-95 退役）——恒 DIM', () => {
     let t = 0;
     const { io, backend } = makeBackend({ now: () => t, colorEnv: { COLORTERM: 'truecolor' } });
-    // 自定义板带 text（混合基）+ userMessageBg（探测传值门放行——动态键族同门）
     backend.setThemeChoice('weak-test', { text: { r: 230, g: 237, b: 243 }, userMessageBg: { r: 16, g: 16, b: 16 } });
     io.emitInput('\x1b]11;rgb:0d11/1117/1723\x07'); // 探测应答 GitHub dark bg #0d1117
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     t += 30_000;
     io.bytes = '';
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 90_000 }); // 90s = 文案标签门外语（⑧ >60s 文案照常）
-    // weakRule = round(fg×0.2 + bg×0.8) 逐通道 = (56,61,67) = #383d43——修前红：旧形恒 DIM 直拼；
-    // 尾锚随全宽补齐形改前缀式（文案尾与 SGR_RESET 间有右缘 ─ 补齐段——色壳断言经前缀保真）
-    expect(io.bytes).toContain(`${buildSgr({ fg: colorRgb('#383d43') })}── 用时 1m 30s · 工具 1 次 ──`);
-    expect(io.bytes).not.toContain(`${buildSgr({ dim: true })}── 用时`);
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 90_000 });
+    // 修前红：旧形整行 fg #383d43（weakRule 混合现算）
+    expect(io.bytes).toContain(`${buildSgr({ dim: true })}  用时 1m 30s`);
+    expect(io.bytes).not.toContain(buildSgr({ fg: colorRgb('#383d43') }));
   });
 
-  it('文案标签门（⑧ 两级门制）：>60s 文案形全宽补齐（右缘 ─ 补至列宽）；≤60s 纯线全宽（修前红：旧形恒文案无门无补齐）', () => {
+  it('文案标签门退役：≤60s 恒显时长标签（修前红：旧形 ≤60s 纯线全宽 ─ 零文案）；全宽补齐形退役', () => {
     let t = 0;
     const { io, backend } = makeBackend({ now: () => t });
     emit(backend, { type: 'agent_start' });
@@ -7931,17 +8109,15 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     t += 59_000;
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 59_000 });
-    // ≤60s：无标签纯线——全宽 ─（80 列）零文案段（修前红：'── 用时 59s · 工具 1 次 ──' 在场）
-    expect(io.bytes).toContain('─'.repeat(COLS));
-    expect(io.bytes).not.toContain('用时');
-    // >60s：文案形全宽补齐——文案 + 右缘 ─ 补至 80 列（修前红：无补齐裸壳）
+    expect(stripAnsi(io.bytes)).toContain(`用时 59s · ${hm(59_000)} · 工具 1 次`);
+    expect(io.bytes).not.toContain('─'.repeat(COLS)); // 纯线全宽形退役
+    // >60s 同形（无门——恒显）
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'tool_execution_start', toolCallId: 't2', name: 'read', arguments: {} });
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 62_000 });
-    const recapText = '── 用时 1m 02s · 工具 1 次 ──';
-    expect(io.bytes).toContain(recapText + '─'.repeat(COLS - stringWidth(recapText)));
-    expect(stripAnsi(io.bytes)).not.toContain('─'.repeat(COLS + 1)); // 恰全宽不越列
+    expect(stripAnsi(io.bytes)).toContain(`  用时 1m 2s · ${hm(59_000)} · 工具 1 次`);
+    expect(stripAnsi(io.bytes)).not.toContain('──');
   });
 
   it('重试段随行：retry_wait_start 计数 + 续入不清（整 run 口径）→ 「工具 2 次 · 重试 1」', () => {
@@ -7962,7 +8138,7 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     expect(io.bytes).not.toContain('重试 0');
   });
 
-  it('段缺席形：工具零省「工具」段（重试独场）→ 「── 用时 … · 重试 1 ──」', () => {
+  it('段缺席形：工具零省「工具」段（重试独场）→ 「用时 … · HH:MM · 重试 1」', () => {
     let t = 0;
     const { io, backend } = makeBackend({ now: () => t });
     emit(backend, { type: 'agent_start' });
@@ -7972,9 +8148,9 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     emit(backend, { type: 'agent_start' }); // 续入——纯对话腿收尾
     t += 30_000;
     io.bytes = '';
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 75_000 }); // 75s = 文案标签门外语（⑧ >60s 文案照常）
-    expect(io.bytes).toContain('── 用时 1m 15s · 重试 1 ──'); // 修前红：旧形纯对话轮判据只看工具——重试独场整行缺席
-    expect(io.bytes).not.toContain('工具'); // 工具段缺席（零计数省段）
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 75_000 });
+    expect(stripAnsi(io.bytes)).toContain(`用时 1m 15s · ${hm(30_000)} · 重试 1`); // 重试独场（四律维持）
+    expect(stripAnsi(io.bytes)).not.toContain('工具'); // 工具段缺席（零计数省段）
   });
 
   it('双零整行缺席（纯对话轮——工具 ∧ 重试双零判据）；新 run 起重试计数清零', () => {
@@ -7990,19 +8166,30 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     emit(backend, { type: 'agent_start' }); // 全新 run（resetUsage——重试账清零）
     t += 120_000;
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 120_000 });
-    expect(io.bytes).not.toContain('用时'); // 双零整行缺席（不设时长门——120s 也不落）
+    expect(io.bytes).not.toContain('用时'); // 双零整行缺席（不设时长门——120s 也不落；四律维持）
     expect(io.bytes).not.toContain('重试'); // 修前红若残账：上一 run 的重试计数泄入新 run
   });
 
-  it('aborted → 「⏹ 对话已取消——HH:MM」恒落（用户动作回执；种子时刻源优先）', () => {
-    let t = 0;
-    const { io, backend } = makeBackend({ now: () => t });
+  it('aborted → 「⏹ 对话已取消——HH:MM」恒落维持（取消回执非记账行；种子时刻源优先、恒 24 小时制）', () => {
+    let t = new Date(2026, 11, 2, 14, 32).getTime();
+    const { io, backend } = makeBackend({ now: () => t, hourCycle: 'h12' }); // 时制不辖取消形
     emit(backend, { type: 'message_end', message: { role: 'user', content: '跑', timestamp: 5_000_000 } });
     emit(backend, { type: 'agent_start' });
     t += 45_000;
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'aborted' });
-    expect(io.bytes).toContain(`⏹ 对话已取消——${hm(5_000_000)}`); // 种子时刻（非终态时刻）
+    expect(io.bytes).toContain(`⏹ 对话已取消——${hm(5_000_000)}`); // 种子时刻（非终态时刻）、24 小时制
+  });
+
+  it('failed 终态无收尾行（错误块本体呈现——四律维持）', () => {
+    const { io, backend } = makeBackend();
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'failed', errorMessage: '炸了' });
+    emit(backend, { type: 'retry_wait_end', outcome: 'exhausted' });
+    expect(stripAnsi(io.bytes)).not.toContain('用时');
+    expect(stripAnsi(io.bytes)).toContain('✗ 失败');
   });
 
   it('瞬时行语义：repaint 不重建（收尾行不在投影——切焦重画零复现）', () => {
@@ -8018,7 +8205,7 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     expect(io.bytes).not.toContain('用时'); // 不重建（重放不可见同律）
   });
 
-  it('中途附着（无 agent_start）：计数段逐段尾注「（自本次接入起算）」——部分观察不冒充整 run 口径', () => {
+  it('中途附着（无 agent_start）：计数段逐段尾注「（自本次接入起算）」——部分观察不冒充整 run 口径；耗时与时刻段恒不加注', () => {
     let t = 0;
     const { io, backend } = makeBackend({ now: () => t });
     // 中途附着形：本屏未亲见 run 开头（无 fresh agent_start——runStartedAt
@@ -8028,13 +8215,11 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     emit(backend, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: t + 60_000 });
     t += 45_000;
     io.bytes = '';
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 95_000 }); // 95s = 文案标签门外语（⑧ >60s 文案照常——门吞则加注形永不可见）
-    // 修前红：'── 用时 1m 35s · 工具 1 次 · 重试 1 ──'（整 run 口径词面冒充）
-    expect(io.bytes).toContain('工具 1 次（自本次接入起算）');
-    expect(io.bytes).toContain('重试 1（自本次接入起算）');
-    expect(io.bytes).not.toContain('── 用时 1m 35s · 工具 1 次 · 重试 1 ──'); // 修前红锚位（无注整段词面）
-    // 耗时段不加注维持（durationMs 载荷在场即服务端整 run 真值——口径分立）
-    expect(io.bytes).toContain('用时 1m 35s ·');
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 95_000 });
+    expect(stripAnsi(io.bytes)).toContain(
+      `用时 1m 35s · ${hm(45_000)} · 工具 1 次（自本次接入起算） · 重试 1（自本次接入起算）`,
+    );
+    expect(io.bytes).not.toContain('工具 1 次 ·'); // 无注整段词面缺席（修前红锚位）
   });
 
   it('中途附着+retry 续入仍加注：续入不重开观察窗（runStartedAt 维持 null）——判据由首支独立保证；旗位跨续入存活系防御冗余的回归锁', () => {
@@ -8047,7 +8232,7 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     emit(backend, { type: 'agent_start' }); // 续入（run 级账不清——runStartedAt 维持 null 观察窗，旗同律存活）
     t += 45_000;
     io.bytes = '';
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 95_000 }); // 95s = 文案标签门外语（⑧ >60s——门吞则加注形永不可见）
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 95_000 });
     // 加注真源 = runStartedAt === null 判据支（TUI 续入不重开观察窗——webui
     // frames 侧异构）；runCountsPartial 旗位在 TUI 结构性冗余（见字段诚实化
     // 注），本测兼作旗位跨续入存活的回归锁（若清位逻辑误扩到续入支，此锁红）
@@ -8065,8 +8250,8 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥翻
     emit(backend, { type: 'agent_start' }); // 全新 run（resetUsage——旗随计数连清）
     emit(backend, { type: 'tool_execution_start', toolCallId: 't2', name: 'read', arguments: {} });
     t += 30_000;
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 90_000 }); // 90s = 文案标签门外语（⑧ >60s 文案照常）
-    expect(io.bytes).toContain('── 用时 1m 30s · 工具 1 次 ──'); // 完整观察整 run 口径
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 90_000 });
+    expect(stripAnsi(io.bytes)).toContain(`  用时 1m 30s · ${hm(30_000)} · 工具 1 次`); // 完整观察整 run 口径
     expect(io.bytes).not.toContain('自本次接入起算'); // 旗若不清即泄入（回归锁锚位）
   });
 });
@@ -9000,11 +9185,11 @@ describe('TuiBackend appendAskDecisionLine（挖掘 36 轮 [2]——块账追加
 /* ---------------- 回合收尾块化（挖掘 43 轮件 A——completed 走 turn-recap 块路） ---------------- */
 
 describe('TuiBackend 回合收尾 recap 块化（挖掘 43 轮件 A——成功形瞬时行 → 块账载体）', () => {
-  it('completed → recap 块入帧：── 用时 … 词面在场（载体迁移零词面回退；修前红在 transcript 层——TS2339/union 穷尽）', () => {
+  it('completed → recap 块入帧：  用时 … 缩进词面在场（载体迁移零词面回退；R29/spec-95 形）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} }); // 有工具——双零门开
-    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 65_000 }); // >60s 标签门开（runRecapLine 单源）
-    expect(stripAnsi(io.bytes)).toContain('── 用时 1m 05s'); // 块路同步直出即入帧（enqueuePresent + requestRender）
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 65_000 });
+    expect(stripAnsi(io.bytes)).toContain('  用时 1m 5s ·'); // 块路同步直出即入帧（enqueuePresent + requestRender；R29/spec-95 缩进形）
   });
 
   it('resize 后重画：recap 行按新几何重算收口（渲染时合成——块路重算语义，非写时定格）', () => {
@@ -9018,15 +9203,17 @@ describe('TuiBackend 回合收尾 recap 块化（挖掘 43 轮件 A——成功�
     clock.advance(75); // 尾随防抖窗到——handleResize 权威清点（41 轮件 I）；帧序含
     // resize 前旧几何 flush 行（80 宽）与 resize 后重画行——断言锚**最终屏态**
     //（末匹配）：修前瞬时路重放定格 80 宽、修后块路按新宽重算
-    const matches = [...stripAnsi(io.bytes).matchAll(/── 用时 1m 05s[^\n]*/g)];
+    // R29/spec-95：缩进文本行按新宽折行（旧形右缘 ─ 补齐随批退役）——收窄到 20 列
+    // 让折行可观测：末屏态收尾行首段宽 ≤ 新列宽
+    const matches = [...stripAnsi(io.bytes).matchAll(/  用时 1m 5s[^\n]*/g)];
     expect(matches.length).toBeGreaterThan(0);
-    expect(stringWidth(matches.at(-1)![0])).toBeLessThanOrEqual(50); // 渲染腿 repeat(max(0, columns−宽))
+    expect(stringWidth(matches.at(-1)![0])).toBeLessThanOrEqual(50); // 渲染腿按现 columns 折行
   });
 
   it('双零回合零块：纯对话轮（无工具无重试）completed 不落收尾块（双零整行缺席判据留调用侧）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 65_000 });
-    expect(stripAnsi(io.bytes)).not.toContain('── 用时'); // 整行缺席与载体无关——门在 appendClosingLine 调用侧
+    expect(stripAnsi(io.bytes)).not.toContain('用时'); // 整行缺席与载体无关——门在 appendClosingLine 调用侧
   });
 
   it('aborted 仍走瞬时回执：⏹ 对话已取消在场、recap 词面缺席（回执非记账线——V-0 注⑥ 维持）', () => {
@@ -9034,17 +9221,17 @@ describe('TuiBackend 回合收尾 recap 块化（挖掘 43 轮件 A——成功�
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     emit(backend, { type: 'agent_end', status: 'aborted' });
     expect(stripAnsi(io.bytes)).toContain('⏹ 对话已取消');
-    expect(stripAnsi(io.bytes)).not.toContain('── 用时');
+    expect(stripAnsi(io.bytes)).not.toContain('用时');
   });
 
   it('onRepaint 后 recap 词面消失：live-only 呈现面（投影无源——块账重建缺席，同 ask-decision 律）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     emit(backend, { type: 'agent_end', status: 'completed', durationMs: 65_000 });
-    expect(stripAnsi(io.bytes)).toContain('── 用时 1m 05s'); // 落帧前提
+    expect(stripAnsi(io.bytes)).toContain('  用时 1m 5s ·'); // 落帧前提
     io.bytes = '';
     backend.onRepaint(SESSION, [{ role: 'user', content: '投影问题', timestamp: 1 }], null);
-    expect(stripAnsi(io.bytes)).not.toContain('── 用时'); // 重建后不在场——turn-recap 无 durable 投影源
+    expect(stripAnsi(io.bytes)).not.toContain('用时'); // 重建后不在场——turn-recap 无 durable 投影源
   });
 });
 

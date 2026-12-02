@@ -499,8 +499,8 @@ describe('runTuiEntry 装配序', () => {
     expect(await t1.entry).toBe(0);
     spy1.mockRestore();
     const out1 = chunks1.join('');
-    // 用量行紧凑值形（formatTokensCompact 单源：<1K 纯数字 / K / M 档）
-    expect(out1).toMatch(/用量：\d+( K| M)? 入 · \d+( K| M)? 出 · \d+( K| M)? 缓存读 · \d+ 轮/);
+    // 用量行紧凑值形（formatTokensCompact 单源——R14 Codex 全规则：<1K 纯数字 / K·M·B·T 紧跟数字可带小数）
+    expect(out1).toMatch(/用量：\d+(\.\d+)?[KMBT]? 入 · \d+(\.\d+)?[KMBT]? 出 · \d+(\.\d+)?[KMBT]? 缓存读 · \d+ 轮/);
     // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）
     expect(out1).toContain('继续会话：berry run --session ');
     expect(out1).toContain('\x1b[36m');

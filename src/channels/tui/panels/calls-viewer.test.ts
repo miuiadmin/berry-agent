@@ -44,7 +44,7 @@ describe('formatCallStamp 时刻短形', () => {
 
 describe('callEntryLine 行段构造（纯函数）', () => {
   it('主对话基线：时刻 · 模型短名 · 状态词 · tokens 短形 · 耗时诚实缺席「—」', () => {
-    expect(callEntryLine(entry())).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12 K · —');
+    expect(callEntryLine(entry())).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12.3K · —'); // tokens 短形随 formatTokensCompact 单源（R14）
   });
 
   it('状态词族五档：完成/调工具/截断/失败/中止（toolUse 档显「调工具」）', () => {
@@ -96,7 +96,7 @@ describe('buildCallsLines 行集构造（纯函数）', () => {
     const lines = buildCallsLines([older, entry()]);
     expect(lines).toHaveLength(3);
     expect(lines[0]).toBe('── 最近调用（最新在前）──');
-    expect(lines[1]).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12 K · —'); // 最新在前
+    expect(lines[1]).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12.3K · —'); // 最新在前（R14 紧凑格式）
     expect(lines[2]).toBe('10-05 14:30 · glm-4.7 · 连通测试 · 完成 · 155 · 2s');
   });
 });
@@ -119,7 +119,7 @@ describe('CallsViewer 副屏件（收帧断言）', () => {
     viewer.render(grid, { row: 0, col: 0, width: 72, height: grid.rows });
     expect(readRow(grid, 0, 72)).toBe('◉ 调用台账 · 12345678 · 2 条');
     expect(readRow(grid, 1, 72)).toBe('── 最近调用（最新在前）──');
-    expect(readRow(grid, 2, 72)).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12 K · —');
+    expect(readRow(grid, 2, 72)).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12.3K · —');
     expect(readRow(grid, grid.rows - 1, 72)).toBe('q/esc 返回 · ↑↓/pgup/pgdn/home/end 滚动');
   });
 
