@@ -35,7 +35,7 @@ import { setSessionMode, setSessionModel } from '../conversation/index.js';
 import type { SandboxMode } from '../safety/index.js';
 import { parseModelSpec, type Provider } from '../llm/index.js';
 import { BaseError } from '../contracts/index.js';
-import { resolveDataDir } from '../persist/index.js';
+import { resolveDataDir, sanitizeTitleText, sessionDisplayTitleOf } from '../persist/index.js';
 
 import { assembleHostStack } from './assembly.js';
 import type { AssemblySuccess } from './assembly.js';
@@ -142,10 +142,11 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       createSession: (cwd) => stack.manager.create({ workspaceRoot: canonicalWorkspaceRoot(cwd) }).sessionId,
       serverInfo,
       log,
-      // hapi 契约四腿(2026-11-10 深度适配批):模型目录(凭证瘦身)/生效模型/
-      // 会话级切模型/切沙箱——session/new 响应携 models 块 + configOptions、
-      // session/set_config_option·set_model 走 durable 事件落账、
-      // session/set_mode 走沙箱档轴(与 set_mode 轴同 DSH/Hermes 家族)
+      // 聚合端契约六注入位(2026-11-10 深度适配批):模型目录(凭证瘦身)/生效模型/
+      // 会话级切模型/切沙箱/续接/清单——session/new·load·resume 响应携 models 块 +
+      // configOptions、session/set_config_option·set_model 走 durable 事件落账、
+      // session/set_mode 走沙箱档轴(与 set_mode 轴同 DSH/Hermes 家族)、
+      // resumeSession/listSessions 两腿见下(装配恒注入)
       modelCatalog: () =>
         stack.llm
           .listModels()
@@ -157,7 +158,8 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
         // 2026-11-09 ACP 接入修批，随 dev 重写面兑现）：校验序 = 会话解析 →
         // 语法段 → 就绪闸 → 落账。
         // - 会话解析：未开但库面在册的 id 经 manager.open 回库装载（未知 id 已由面在
-        //   触达本位前拒——03 篇设置位专门律①；setSandboxMode 腿无此前置查，不在本批射程）
+        //   触达本位前拒——03 篇 2026-12-01 设置位专门律①；setSandboxMode·resumeSession
+        //   两腿自 2026-12-02 会话动词错误面专门律起同蒙前置查）
         // - 语法段：parseModelSpec 同源执法——坏形抛 LLM_MODEL_SPEC_INVALID，先于
         //   就绪闸（坏形报语法码而非凭证码）
         // - 就绪闸：判据 = modelCredentialStatus 单点（/model 面板、ctrl+p 循环、
@@ -185,8 +187,17 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       listSessions: () =>
         stack.manager.list().map((row) => ({
           id: row.id,
-          title: row.title ?? row.firstQuestionSummary ?? null,
+          // 展示题读路单源（05 §9 v13 分家③：显式题优先/首问快照兜底经
+          // sessionDisplayTitleOf 合并——装配位禁各自手写 ?? 链）+ 外发净化
+          // （sanitizeTitleText 剥控制字节/逃逸序列，兜旧码落库的脏值；净化归空
+          // 诚实退 null——与 serve 面 sessions 投影同式）
+          title: (() => {
+            const merged = sessionDisplayTitleOf(row);
+            return merged === undefined ? null : sanitizeTitleText(merged) || null;
+          })(),
           lastActivityAt: row.updatedAt,
+          // 官方 SessionInfo.cwd 类型位（绝对路径）——会话工作区根（无根行〔导入形等〕缺席）
+          ...(row.workspaceRoot !== undefined ? { cwd: row.workspaceRoot } : {}),
         })),
     });
 
