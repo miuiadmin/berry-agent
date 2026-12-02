@@ -4,9 +4,9 @@
  *
  * 文件形：`数据目录/themes/<名>.json`（BERRY_AGENT_DATA_DIR 随动——数据目录
  * 由装配传入）；文件名即主题名（`.json` 后缀剥除）。键值面 = R2 语义键面
- * （表单源 = SEMANTIC_KEYS——现 22 键：R2 扩键注后 17 + `weakRule` /
+ * （表单源 = SEMANTIC_KEYS——现 23 键：R2 扩键注后 17 + `weakRule` /
  * `toolCardBg` 两键 + R-3 批 `quoteText` / `diffAddedBg` / `diffRemovedBg`
- * 三键）的**部分覆盖**——
+ * 三键 + `selectionBg`〔TUI 对标 Codex 批 R29/spec-12〕）的**部分覆盖**——
  * 缺键回退基板同位键（基板按 OSC 11 探测明暗选、与文件
  * 选择正交——「自定义名直指文件零探测」只属文件选择面；回退合成在消费位
  * 展开，本件只产覆盖表）。diff bg 双键内置板的 ExactBgColor 形是 palette

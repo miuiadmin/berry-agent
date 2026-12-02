@@ -8,6 +8,8 @@
  */
 import {
   colorRgbOf,
+  relativeLuminance,
+  rgbChannels,
   rgbTo16,
   rgbTo256,
   type AnsiColor,
@@ -16,6 +18,7 @@ import {
   type RgbChannels,
 } from '../../engine/index.js';
 import { DARK_PALETTE, type ThemeBoard } from './palette.js';
+import { isDarkBackground } from './detect.js';
 import {
   SEMANTIC_KEYS,
   type ExactBgColor,
@@ -85,6 +88,13 @@ export interface ResolvedTheme {
    * 或 fg+dim 既有形。
    */
   readonly weakRule: ColorValue | undefined;
+  /**
+   * 选中行填充（TUI 对标 Codex 批 R29/spec-12——第三动态键）：弹层 / 选单
+   * 选中行整行底色。truecolor = 对标来源填充色（暗底 Blue 200 / 亮底 Blue 100，
+   * 与底色对比不足 1.25 换另一档）、256 档 rgbTo256 单源降采；undefined = 键
+   * 缺席（探测缺席 / 16 档——消费位回退 inverse + bold）。
+   */
+  readonly selectionBg: ColorValue | undefined;
   /**
    * 忙指示扫光混色对（挖掘 35 轮 B0+B3——非语义计算键，同 depth/dark 位：
    * 板不可覆写、增键不动 SEMANTIC_KEYS）：base = 主题 fg、highlight = 探测
@@ -211,6 +221,108 @@ function weakRuleVisible(blend: RgbChannels, bg: RgbChannels): boolean {
 }
 
 /**
+ * 选中行填充对色（TUI 对标 Codex 批 R29/spec-12——对标来源 codex tui/src/style.rs
+ * CHATGPT_BLUE_200 / CHATGPT_BLUE_100 定值）：暗底取 Blue 200、亮底取 Blue 100
+ *（「微妙填充不得消失在同色系蓝画布上」——与底色对比不足时互换，见下）。
+ */
+const SELECTION_FILL_DARK: RgbChannels = { r: 0x63, g: 0xa8, b: 0xf8 }; // #63A8F8
+const SELECTION_FILL_LIGHT: RgbChannels = { r: 0xa4, g: 0xcd, b: 0xfb }; // #A4CDFB
+
+/** 填充换档阈值（codex contrast.rs selection_style：ratio(fill, bg) < 1.25 换另一档） */
+const SELECTION_FILL_MIN_RATIO = 1.25;
+
+/** WCAG 对比度（(亮 + 0.05) / (暗 + 0.05)——与 codex contrast.rs ratio 同式） */
+function contrastRatio(a: RgbChannels, b: RgbChannels): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/**
+ * 选中填充取色（theme 侧纯函数）：按探测背景明暗取首选档；与底色对比不足
+ * 1.25 时换另一档（且仅另一档对比更高时换——codex「换档不得更差」同构）。
+ * 明暗**只随探测背景**（codex is_light(background) 同构——不取板旗标：用户
+ * 强制 dark 板配亮终端时，填充须对该亮底可见）；判据 = detect 件 isDarkBackground
+ *（WCAG 相对亮度 < 0.5——主题层明暗裁定单源；与 codex YIQ > 128 阈值在中间
+ * 调上可能分档，属同族判据的有意偏离：不另立第二判据）。
+ */
+function selectionFillFor(bg: RgbChannels): RgbChannels {
+  const dark = isDarkBackground(bg);
+  const preferred = dark ? SELECTION_FILL_DARK : SELECTION_FILL_LIGHT;
+  const alternate = dark ? SELECTION_FILL_LIGHT : SELECTION_FILL_DARK;
+  const preferredRatio = contrastRatio(preferred, bg);
+  if (preferredRatio < SELECTION_FILL_MIN_RATIO && contrastRatio(alternate, bg) > preferredRatio) {
+    return alternate;
+  }
+  return preferred;
+}
+
+/**
+ * 选中行缺省前景首选色（对标来源 codex contrast.rs selection_style：fg (0,0,46)
+ * 深藏青）——填充底上的文字色首选，经对比校正后落格。
+ */
+const SELECTION_FG_PREFERRED: RgbChannels = { r: 0, g: 0, b: 46 };
+
+/** 文字最小对比度（codex contrast.rs MIN_TEXT_CONTRAST = 4.5——WCAG AA 正文档） */
+const SELECTION_FG_MIN_CONTRAST = 4.5;
+
+/** 三通道线性混合（codex color.rs blend 同式——alpha 份 fg + 余份 bg，逐通道截整） */
+function blendRgb(fg: RgbChannels, bg: RgbChannels, alpha: number): RgbChannels {
+  return {
+    r: Math.trunc(fg.r * alpha + bg.r * (1 - alpha)),
+    g: Math.trunc(fg.g * alpha + bg.g * (1 - alpha)),
+    b: Math.trunc(fg.b * alpha + bg.b * (1 - alpha)),
+  };
+}
+
+/**
+ * 选中填充上的缺省前景（TUI 对标 Codex 批 R29/spec-12——「前景取其上可读色」；
+ * theme 侧纯函数，非语义计算键：由 selectionBg 派生、板不可覆写）：首选深藏青
+ * (0,0,46)，对比 ≥ 4.5 直出；不足时向对比更高的黑 / 白端点线性搜索首个达标
+ * 混色（codex foreground TrueColor 分支同构）。
+ * - truecolor 填充 → 真彩直出；
+ * - 256 索引填充 → 首选色经 rgbTo256 单源量化后对比达标即取之（保深色相）；
+ *   不足则取对比更高的黑 / 白端点量化（codex Ansi256 分支取「达标集内感知
+ *   最近邻」——同族近似：端点量化产物中性恒可读，免另立 Lab 距离判据）；
+ * - 16 色板位填充 / 不可解析 → undefined（终端缺省前景——用户自定义 ANSI 色板
+ *   保留终端缺省，codex「unknown capabilities retain default foreground」同义）。
+ */
+export function selectionFgOn(bg: ColorValue | undefined): ColorValue | undefined {
+  if (bg === undefined) return undefined;
+  let bgRgb: RgbChannels;
+  let depth: ColorDepth;
+  if (typeof bg === 'number') {
+    if (bg <= 15) return undefined; // 色板位——RGB 随终端用户配置不可知
+    bgRgb = color256ToRgb(bg as Color256);
+    depth = '256';
+  } else {
+    bgRgb = rgbChannels(bg);
+    depth = 'truecolor';
+  }
+  const ratio = (c: RgbChannels): number => contrastRatio(c, bgRgb);
+  // 端点选取：黑 / 白中与填充底对比更高者（校正不足时的落点基）
+  const black = { r: 0, g: 0, b: 0 };
+  const white = { r: 255, g: 255, b: 255 };
+  const endpoint = ratio(black) >= ratio(white) ? black : white;
+  if (depth === '256') {
+    // 首选色单源量化（保深色相——两档对标填充上落 16 黑、对比达标）；不达标
+    // 落端点量化
+    const quantized = rgbTo256(SELECTION_FG_PREFERRED);
+    return ratio(color256ToRgb(quantized)) >= SELECTION_FG_MIN_CONTRAST ? quantized : rgbTo256(endpoint);
+  }
+  if (ratio(SELECTION_FG_PREFERRED) >= SELECTION_FG_MIN_CONTRAST) {
+    return toDepthValue(SELECTION_FG_PREFERRED, depth);
+  }
+  // 向首选色混合搜索首个达标（有界 255 步——保留首选色相的尽可能多成分）；
+  // 全不达标落端点
+  for (let step = 1; step <= 255; step++) {
+    const candidate = blendRgb(endpoint, SELECTION_FG_PREFERRED, step / 255);
+    if (ratio(candidate) >= SELECTION_FG_MIN_CONTRAST) return toDepthValue(candidate, depth);
+  }
+  return toDepthValue(endpoint, depth);
+}
+
+/**
  * 混合基通道展开（V-3 注⑨②）：text 源值 → 可参与混合的 RGB 通道。RgbChannels
  * 直取 / ExactColor 取 rgb 主值 / Color256 经 color256ToRgb 展开；undefined 与
  * AnsiColor（0-15 色板位——RGB 随终端用户配置不可知）→ 无混合基（键缺席，
@@ -241,7 +353,9 @@ function textRgbOf(value: SemanticPalette['text']): RgbChannels | undefined {
  * 色；自定义板显式带本键值则板值优先）、toolCardBg（五件批 C 件 R2——第二
  * 背景键同构腿，强度弱一档）与 weakRule（V-3 注⑨——板缺本键 + 主题 fg 可
  * 展 + 探测在场 + 非 16 档 → fg @ 20% alpha 现算，走 toDepthValue 与
- * userMessageBg 同链降深；对比不足键缺席）。
+ * userMessageBg 同链降深；对比不足键缺席）与 selectionBg（TUI 对标 Codex 批
+ * R29/spec-12——板缺本键 + 探测在场 + 非 16 档 → 按背景明暗取对标来源填充色、
+ * 对比不足 1.25 换档，同链降深；16 档 / 探测缺席 = 键缺席回退 inverse）。
  */
 export function resolveTheme(board: ThemeBoard, depth: ColorDepth, terminalBg?: RgbChannels): ResolvedTheme {
   const colors = {} as Record<SemanticKey, ColorValue | undefined>;
@@ -267,6 +381,14 @@ export function resolveTheme(board: ThemeBoard, depth: ColorDepth, terminalBg?: 
       const blend = blendWeakRule(fg, terminalBg);
       if (weakRuleVisible(blend, terminalBg)) colors.weakRule = toDepthValue(blend, depth);
     }
+  }
+  // selectionBg 动态取色腿（TUI 对标 Codex 批 R29/spec-12——第四个特例单写位）：
+  // 板缺本键 + 探测背景在场 + 非 16 档 → 按背景明暗取对标来源填充色（对比
+  // 不足 1.25 换档）走 toDepthValue 与 userMessageBg 同链降深；16 档 / 探测
+  // 缺席维持 undefined（消费位回退 inverse + bold——codex selection_style
+  // fallback 分支同构）。自定义板显式带键则板值在主遍历腿已解析优先。
+  if (board.colors.selectionBg === undefined && terminalBg !== undefined && depth !== '16') {
+    colors.selectionBg = toDepthValue(selectionFillFor(terminalBg), depth);
   }
   // shimmer 混色对腿（挖掘 35 轮 B0+B3——第三个特例单写位）：truecolor 档 +
   // 主题 fg 可展（textRgbOf 同门）+ 探测背景在场三条件齐才定值。base = 主题

@@ -11,6 +11,7 @@ import { RewindPicker } from './rewind-picker.js';
 import type { RewindPickerOptions } from './rewind-picker.js';
 import type { UiRewindPreview } from '../../../contracts/index.js';
 import { BaseError } from '../../../contracts/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -694,5 +695,31 @@ describe('RewindPicker 长清单滚动位置指示（界面美化役 2026-10-01 
     expect(readRow(grid, 2, 72)).toContain('m-1');
     expect(readRow(grid, 1, 72)).not.toContain('更多');
     expect(readRow(grid, 2, 72)).not.toContain('更多');
+  });
+});
+
+describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
+  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
+    const grid = paint(makePicker({ theme: tc }).picker);
+    // 在选行（行 1）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格——截断行亦补齐）、
+    // fg = 深藏青可读色（非 accent）、bold、无 inverse（修前红：fg accent 无 bg）
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 72; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
+    // 未选中行（行 2）：两空格缩进、无 bg、无 inverse
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档主题：在选行回退 inverse + bold 整行（修前红：无 inverse）
+    const grid16 = paint(makePicker({ theme: DEFAULT_THEME }).picker);
+    expect(grid16.getCell(1, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 71)?.style?.inverse).toBe(true);
   });
 });

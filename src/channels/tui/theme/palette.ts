@@ -107,6 +107,10 @@ export const DARK_PALETTE: BuiltinPalette = {
     //（消费位回退 tableRule / fg+dim 既有形）；值只在自定义板定义 text 时
     // 由 resolve 件动态现算——本键无静态定值位
     weakRule: undefined,
+    // 选中行填充（TUI 对标 Codex 批 R29/spec-12）：同 userMessageBg 注——恒
+    // undefined 由 resolve 件按探测背景与色域档动态产出（truecolor 对标来源
+    // 填充色 / 256 档 rgbTo256 降采 / 16 档与探测缺席 = 键缺席回退 inverse）
+    selectionBg: undefined,
   },
 };
 
@@ -151,6 +155,8 @@ export const LIGHT_PALETTE: BuiltinPalette = {
     toolCardBg: undefined,
     // 弱存在感线（V-3 注⑨，同 dark 板注——混合基缺席恒 undefined）
     weakRule: undefined,
+    // 选中行填充（R29/spec-12，同 dark 板注——恒 undefined 由 resolve 件动态产出）
+    selectionBg: undefined,
   },
 };
 

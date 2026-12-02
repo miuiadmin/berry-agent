@@ -83,8 +83,10 @@ import {
   CURSOR_MARK,
   HEAD_MARKS,
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   fitIndicatorViewport,
   moreHint,
+  paintSelectionRow,
   stepCursorWrap,
 } from '../panels/panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
@@ -294,8 +296,13 @@ export class SessionPicker implements OverlayContent {
   private viewportHeight = 1;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /** 相对时基准（构造期定格——挖掘 35 轮 B10） */
   private readonly nowMs: number;
   /** 预览区展开态（挖掘 35 轮 B5——tab toggle；展开才拉才画） */
@@ -359,6 +366,7 @@ export class SessionPicker implements OverlayContent {
     this.onSwitchView = options.onSwitchView;
     this.requestRepaint = options.requestRepaint;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
     this.nowMs = options.nowMs ?? Date.now();
     // 删除确认预置位（R11——/delete 薄壳）：目标在清单且 onDelete 在场才进确认
     // 视图（无回调的确认是死端——enter 无从删除）；光标落预置行（取消回清单
@@ -710,10 +718,16 @@ export class SessionPicker implements OverlayContent {
     // 右段预算律单源：各段先按预算 … 截断再右对齐（窄窗不再负起列
     // 劈毁标题——两段各自整字截断不撕宽字符）
     const fit = fitRowSegments(left, right, width);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底到右缘，再写段——左段主样式、右段辅助段次级段样式（同底、去 dim、不 bold）；
+    // 「全 spans 覆写为 accent」自 R-9 形退役；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + width - fit.rightWidth, fit.right, active ?? HINT_STYLE);
+    if (fit.rightWidth > 0) {
+      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
+    }
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 确认视图（enter 确认 / esc·q 取消）→ 搜索态键面（esc 清搜索 / backspace 删尾 / 打印键归输入）→ 搜索态进态（'/'）→ 删除键 → 选定/取消 → 移动键 */

@@ -14,6 +14,7 @@ import type {
   UiSessionSummary,
 } from '../../../contracts/index.js';
 import { SessionPicker } from './session-picker.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { formatRelativeStamp } from './session-picker.js';
 
 /** key 事件夹具 */
@@ -195,6 +196,49 @@ describe('SessionPicker 行呈现', () => {
     // 扩「ctrl+c 返回」——间隔按显示宽现算
     const leftHint = '↑↓ 移动 · enter 切换 · q/esc 返回 · ctrl+c 返回';
     expect(readRow(grid, 5, 60)).toBe(leftHint + ' '.repeat(60 - stringWidth(leftHint) - 3) + '1/2');
+  });
+
+  it('在选行填充形（R29/spec-14 翻档）：`› ` 保符 + 整行 bg 到右缘 + fg 可读色 + bold；右段次级段不 bold；16 档回退 inverse', () => {
+    const sessions = [
+      row({ id: 'aaa111111111', title: '调 TUI' }),
+      row({ id: 'bbb222222222', title: '旧会话', active: true, updatedAt: stamp(9, 5) }),
+    ];
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const mk = (theme: typeof tc): CellGrid => {
+      const picker = new SessionPicker({
+        sessions,
+        onSelect: vi.fn(),
+        onExit: vi.fn(),
+        onInterrupt: vi.fn(),
+        theme,
+        nowMs: ABS_BASE,
+      });
+      const grid = new CellGrid(60, 6);
+      picker.render(grid, { row: 0, col: 0, width: 60, height: 6 });
+      return grid;
+    };
+    const grid = mk(tc);
+    // 在选行（行 1）：首格 `›`、整行每格 bg = 填充到右缘、左段 fg 可读色 + bold、无 inverse
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 60; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 4)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 4)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 4)?.style?.inverse).toBeUndefined();
+    // 右段（时间 + 短 id，col 40 起）：同底、去 dim、不 bold（次级段维持字重）
+    expect(grid.getCell(1, 40)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 40)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(1, 40)?.style?.bold).toBeUndefined();
+    // 未选行（行 2）：无 bg、右段 dim
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 40)?.style?.dim).toBe(true);
+    // 缺省 16 档：回退 inverse + bold（修前红：fg accent 无 inverse）；右段 inverse 不 bold
+    const grid16 = mk(resolveTheme(DARK_PALETTE, '16'));
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 59)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 40)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 40)?.style?.bold).toBeUndefined();
   });
 
   it('时间列相对时分档 + ≥7d 回退绝对（挖掘 35 轮 B10——分档边界锁）', () => {

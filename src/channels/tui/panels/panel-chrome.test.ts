@@ -3,10 +3,21 @@
  * 翻页夹取分立律 berry 化）：picker 族光标步进与溢出指示视口收敛的单源纯
  * 函数锁——单步 ±1 环绕（顶↑绕底、底↓绕顶）、大步（翻页/滚轮/端跳）仍
  * 夹取、空表守卫；三行预留收窄窗（视口 ≥3 且溢出才立边行、光标逐轮重夹
- * 取三轮封顶、条目+边行实占恰满视口）。
+ * 取三轮封顶、条目+边行实占恰满视口）；选中行样式单源三档降级链与整行
+ * 填充（TUI 对标 Codex 批 R29/spec-12——填充形 / inverse 回退、次级段去
+ * bold、保自身 fg、窄宽截断行仍整行填充）。
  */
 import { describe, expect, it } from 'vitest';
-import { fitIndicatorViewport, stepCursorWrap } from './panel-chrome.js';
+import { CellGrid } from '../../engine/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import {
+  activeRowStyleOf,
+  activeSecondaryStyleOf,
+  fitIndicatorViewport,
+  paintSelectionRow,
+  selectedSpanStyleOf,
+  stepCursorWrap,
+} from './panel-chrome.js';
 
 describe('stepCursorWrap 单步环绕步进（挖掘 35 轮 B6）', () => {
   it('单步 ±1 环绕：底行 ↓ 绕顶、顶行 ↑ 绕底、中间常规步进', () => {
@@ -73,5 +84,93 @@ describe('fitIndicatorViewport 溢出指示视口收敛（39 池件 S——三�
       expect(cur).toBeGreaterThanOrEqual(first.offset);
       expect(cur).toBeLessThan(first.offset + first.cap); // 预留行不遮在选行
     }
+  });
+});
+
+describe('选中行样式单源（TUI 对标 Codex 批 R29/spec-12——填充形三档降级链）', () => {
+  const DARK_BG = { r: 30, g: 30, b: 30 };
+
+  it('truecolor 探测在场：整行 bg = 填充色、fg = 其上可读色、bold、无 inverse（修前红：fg accent 无 bg）', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    const active = activeRowStyleOf(theme);
+    expect(active.bg).toEqual(theme.selectionBg); // 填充底
+    expect(active.fg).toBe('#00002e'); // 深藏青 (0,0,46) 对比达标直出——非 accent
+    expect(active.fg).not.toEqual(theme.accent);
+    expect(active.bold).toBe(true);
+    expect(active.inverse).toBeUndefined();
+  });
+
+  it('256 档：bg = rgbTo256 降采填充、fg = 16 黑、bold', () => {
+    const theme = resolveTheme(DARK_PALETTE, '256', DARK_BG);
+    const active = activeRowStyleOf(theme);
+    expect(active.bg).toBe(75); // Blue 200 → (1,3,5) → 75
+    expect(active.fg).toBe(16);
+    expect(active.bold).toBe(true);
+    expect(active.inverse).toBeUndefined();
+  });
+
+  it('16 档 / 探测缺席：回退 inverse + bold、无 fg/bg（codex fallback 分支同构）', () => {
+    for (const theme of [
+      DEFAULT_THEME,
+      resolveTheme(DARK_PALETTE, 'truecolor'),
+      resolveTheme(DARK_PALETTE, '16', DARK_BG),
+    ]) {
+      const active = activeRowStyleOf(theme);
+      expect(active.inverse).toBe(true);
+      expect(active.bold).toBe(true);
+      expect(active.fg).toBeUndefined();
+      expect(active.bg).toBeUndefined();
+    }
+  });
+
+  it('次级段样式：同底（bg / inverse）、去 dim、不 bold', () => {
+    const filled = activeSecondaryStyleOf(resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG));
+    expect(filled.bg).toBe('#63a8f8');
+    expect(filled.fg).toBe('#00002e');
+    expect(filled.bold).toBeUndefined();
+    expect(filled.dim).toBeUndefined();
+    expect(filled.inverse).toBeUndefined();
+    const fallback = activeSecondaryStyleOf(DEFAULT_THEME);
+    expect(fallback.inverse).toBe(true);
+    expect(fallback.bold).toBeUndefined();
+  });
+
+  it('selectedSpanStyleOf：填充档保自身 fg、dim 段去 dim 不 bold；回退档 inverse 不保自身 fg', () => {
+    const filled = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    // 无自身样式 → 主段（缺省可读色 + bold）
+    expect(selectedSpanStyleOf(filled, undefined)).toEqual(activeRowStyleOf(filled));
+    // 自身语义 fg（error）→ 保留前景 + 整行 bg + bold
+    const withFg = selectedSpanStyleOf(filled, { fg: filled.error });
+    expect(withFg.fg).toEqual(filled.error);
+    expect(withFg.bg).toBe('#63a8f8');
+    expect(withFg.bold).toBe(true);
+    // 自身 dim（次级段）→ 去 dim、不 bold、保自身 fg
+    const dimmed = selectedSpanStyleOf(filled, { fg: filled.secondary, dim: true });
+    expect(dimmed.dim).toBeUndefined();
+    expect(dimmed.bold).toBeUndefined();
+    expect(dimmed.fg).toEqual(filled.secondary);
+    expect(dimmed.bg).toBe('#63a8f8');
+    // 回退档：inverse；dim 段 inverse 不 bold；不保自身 fg
+    expect(selectedSpanStyleOf(DEFAULT_THEME, { fg: DEFAULT_THEME.error })).toEqual({ inverse: true, bold: true });
+    expect(selectedSpanStyleOf(DEFAULT_THEME, { dim: true })).toEqual({ inverse: true });
+  });
+
+  it('paintSelectionRow：整行铺选中样式空格到区域右缘（窄宽截断行仍整行填充）', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    const grid = new CellGrid(12, 2);
+    // 先写短文本（宽 4）再铺底 → 铺底须在文本之前；此处验证铺底覆盖整行
+    paintSelectionRow(grid, 0, 0, 12, activeRowStyleOf(theme));
+    for (let c = 0; c < 12; c++) {
+      expect(grid.getCell(0, c)?.style?.bg).toBe('#63a8f8');
+    }
+    // 非零 col 起 + 部分宽：只铺 [col, col+width)
+    paintSelectionRow(grid, 1, 3, 5, activeRowStyleOf(theme));
+    for (let c = 3; c < 8; c++) expect(grid.getCell(1, c)?.style?.bg).toBe('#63a8f8');
+    expect(grid.getCell(1, 2)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(1, 8)?.style?.bg).toBeUndefined();
+    // 回退档：铺 inverse + bold 空格（无 bg）
+    paintSelectionRow(grid, 1, 0, 2, activeRowStyleOf(DEFAULT_THEME));
+    expect(grid.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
   });
 });

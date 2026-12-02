@@ -30,6 +30,7 @@ import {
   fitIndicatorViewport,
   headStyleOf,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -126,7 +127,10 @@ export class RewindPicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；单行形无右段） */
+  /**
+   * 在选行整行样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：selectionBg
+   * 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold；单行形无右段次级段）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
 
   constructor(options: RewindPickerOptions) {
@@ -201,12 +205,16 @@ export class RewindPicker implements OverlayContent {
           if (index >= items.length) break;
           const entry = items[index]!;
           const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-          // 在选行整行 accent bold（R-9——单行形 writeText 第三参）
+          // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：单行形——
+          // 先整行铺选中底（区域宽到右缘——fitLine … 收口行尾段亦补齐），再写行文本
+          //（主样式）；› 光标符保留
+          const selected = index === this.cursor;
+          if (selected) paintSelectionRow(buffer, displayRow, region.col, region.width, this.activeRowStyle);
           buffer.writeText(
             displayRow,
             region.col,
             fitLine(`${prefix}${entry.line}`, region.width),
-            index === this.cursor ? this.activeRowStyle : undefined,
+            selected ? this.activeRowStyle : undefined,
           );
           displayRow++;
         }

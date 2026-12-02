@@ -9,7 +9,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { ThemePicker, swatchOf } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
 
 /** key 事件夹具 */
@@ -564,5 +564,57 @@ describe('ThemePicker 键面', () => {
     const empty = makePicker({ entries: [] });
     expect(empty.picker.handleEvent(wheel('wheel-down'))).toBe(true);
     expect(empty.onSelect).not.toHaveBeenCalled();
+  });
+});
+
+/** 渲染一帧（按面板量高满高——选中形组夹具） */
+function paintSelectionFrame(
+  picker: {
+    measure(width: number): number;
+    render(buffer: CellGrid, region: { row: number; col: number; width: number; height: number }): void;
+  },
+  width = 72,
+): CellGrid {
+  const grid = new CellGrid(width, picker.measure(width));
+  picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+  return grid;
+}
+
+describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
+  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
+    const grid = paintSelectionFrame(makePicker({ theme: tc }).picker);
+    // 在选行（行 2）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格与色样带四格——
+    // codex「bg 统一填充、各 span 保自身 fg」）、fg = 深藏青可读色（非 accent）、bold、
+    // 无 inverse（修前红：fg accent 无 bg）
+    expect(grid.getCell(2, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 72; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 色样带四格（col 68-71）：保语义前景色（不参与覆写）、携整行 bg
+    const swatch = swatchOf(ENTRIES[1]!)!; // 在选行 = 预选 current 'dark' 条目
+    for (let i = 0; i < 4; i++) {
+      expect(grid.getCell(2, 68 + i)?.style?.fg).toEqual(swatch[i]);
+      expect(grid.getCell(2, 68 + i)?.style?.bg).toBe(tc.selectionBg);
+    }
+    // 未选中行（行 3）：两空格缩进、无 bg、无 inverse
+    expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(3, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档主题：在选行回退 inverse + bold 到色样带前（col 0-67）；色样带四格
+    // 语义前景不参与覆写（反显下前景背景互换会改写色样语义——格不动）
+    const grid16 = paintSelectionFrame(makePicker({ theme: DEFAULT_THEME }).picker);
+    expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(2, 67)?.style?.inverse).toBe(true);
+    const swatch16 = swatchOf(ENTRIES[1]!)!;
+    for (let i = 0; i < 4; i++) {
+      expect(grid16.getCell(2, 68 + i)?.style?.fg).toEqual(swatch16[i]);
+      expect(grid16.getCell(2, 68 + i)?.style?.inverse).toBeUndefined();
+    }
   });
 });

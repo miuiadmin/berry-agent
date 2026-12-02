@@ -1421,15 +1421,15 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
   // contracts/approval.ts suggestedEntry 条款「缺席 = always 选项语义上不呈现、
   // 防御收口视同 approve」）——修前面板无条件含 always，用户选中后被 ui-core
   // settleApprovalAlways 静默折为一次性 approve（面板零提示、意图与效果分歧、
-  // 诱导审批疲劳）。恰值断言用选项行 2 空格前缀形（'  批准' 非 '总是批准'
-  // 子串——前缀形区分同尾词面）
+  // 诱导审批疲劳）。恰值断言用选项行前缀形（首项在选 = `› 批准`〔R29/spec-12
+  // 沟槽——非 2 空格〕、余项 2 空格 '  拒绝'——前缀形区分同尾词面 '总是批准'）
   it('approval 无草案载荷：选项恰三值（批准/拒绝/取消）不现总是批准（修前红：四值恒现）；有草案恰四值', async () => {
     const { io, backend, pump } = makeInteractive();
     // 无草案：恰三值——批准/拒绝/取消在场、总是批准缺席
     const p1 = backend.askApproval('s1', { summary: '写文件' });
     pump();
     const plain1 = stripAnsi(io.bytes);
-    expect(plain1).toContain('  批准');
+    expect(plain1).toContain('› 批准'); // 首项在选——`› ` 沟槽
     expect(plain1).toContain('  拒绝');
     expect(plain1).toContain('  取消');
     expect(plain1).not.toContain('总是批准'); // 修前红：无草案载荷仍呈现该选项
@@ -1441,7 +1441,7 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     const p2 = backend.askApproval('s1', { summary: '删文件', suggestedEntry: 'bash rm' });
     pump();
     const plain2 = stripAnsi(io.bytes);
-    expect(plain2).toContain('  批准');
+    expect(plain2).toContain('› 批准');
     expect(plain2).toContain('  拒绝');
     expect(plain2).toContain('  总是批准');
     expect(plain2).toContain('bash rm'); // 草案 hint 段在场
@@ -6860,9 +6860,9 @@ describe('TuiBackend SelectPanel 视口帽（fx2-B——选项超可用预算开
     // 终态窗块 = 末次 ↑ 指示之后的 diff 段（onRepaint 的 repaint 先陈货全量
     // 重画再同帧 diff 收敛——流中旧窗字节是中间态非终态证据，同 fx2-A 谱）
     const finalWindow = io.bytes.slice(io.bytes.lastIndexOf('↑'));
-    // R-6 翻档：选中行整行 accent bold（bold 属性位 1 先于色位 36——SGR 段
-    // '\x1b[1;36m'）、› 光标前缀符与 inverse 反色退役
-    expect(finalWindow).toContain('\x1b[1;36m  opt-20'); // 高亮末项——光标移动且窗沉底跟随
+    // R29/spec-12 翻档：选中行 `› ` 沟槽 + 填充形（缺省 16 档主题 → inverse + bold 回退；
+    // SGR 段 bold 位 1 先于 inverse 位 7——'\x1b[1;7m'；R-6「\x1b[1;36m + 两空格」形退役）
+    expect(finalWindow).toContain('\x1b[1;7m› opt-20'); // 高亮末项——光标移动且窗沉底跟随
     expect(finalWindow).not.toContain('↓ '); // 窗沉底——底部无隐藏（指示行消失）
     io.emitInput('\r');
     pump();
@@ -6878,7 +6878,7 @@ describe('TuiBackend SelectPanel 视口帽（fx2-B——选项超可用预算开
     io.emitInput('\x1b[B\x1b[B\x1b[B'); // ↓×3 → opt-3
     pump();
     expect(io.bytes.length).toBeGreaterThan(0); // 键即帧（修前 0——面板态已变从未画出）
-    expect(io.bytes).toContain('\x1b[1;36m  opt-3'); // 高亮随键可见（整行 accent bold——R-6 翻档锚）
+    expect(io.bytes).toContain('\x1b[1;7m› opt-3'); // 高亮随键可见（`› ` 沟槽 + inverse bold——R29/spec-12 翻档锚）
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe('v3');

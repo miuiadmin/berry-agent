@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { CellGrid } from '../../engine/index.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { AutocompletePopup } from './popup.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** 键事件便捷构造 */
 function key(k: string): {
@@ -85,7 +85,7 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
     popup.render(grid, { row: 0, col: 0, width: 30, height: 1 });
     // maxLabelW = 70 → descCol = 74；descCap = ⌊30×0.7⌋ = 21 → descAvail < 0
     // ——desc 诚实不显；label 段 = 缩进 2 + x×27 + …（行宽帽 30 … 收口）
-    expect(readRow(grid, 0, 30)).toBe(`  ${'x'.repeat(27)}…`);
+    expect(readRow(grid, 0, 30)).toBe(`› ${'x'.repeat(27)}…`); // 选中行 › 沟槽（R29/spec-12）
   });
 
   it('无 detail：label 独占全宽 … 截断（修前裸裁到缓冲界红）', () => {
@@ -99,12 +99,12 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
-    expect(readRow(grid, 0, 20)).toBe(`  ${'y'.repeat(17)}…`);
+    expect(readRow(grid, 0, 20)).toBe(`› ${'y'.repeat(17)}…`);
   });
 
   it('极窄窗（宽 2）：label 按帽 … 收口、desc 隐（起列越帽结构性封堵——右对齐制时代「预算 0 放行原宽」坏形的同位收口）', () => {
     // 宽 2：descCap = ⌊2×0.7⌋ = 1 < descCol ——desc 不放行；label 段
-    // '  cmd'（5 列）按帽 2 收口 = ' …'
+    // '› cmd'（5 列）按帽 2 收口 = '›…'
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
     popup.applyResult({
@@ -115,14 +115,18 @@ describe('AutocompletePopup 行预算排版（组 2 起；R-6 翻档锚）', () 
     });
     const grid = new CellGrid(2, 1);
     popup.render(grid, { row: 0, col: 0, width: 2, height: 1 });
-    expect(readRow(grid, 0, 2)).toBe(' …');
+    expect(readRow(grid, 0, 2)).toBe('›…'); // 选中行沟槽符占首格（R29/spec-12：原 ' …'）
   });
 });
 
-describe('AutocompletePopup 选中行 accent bold（R-6 翻档——光标符/inverse 退役）', () => {
-  it('选中行整行 accent bold、无 › 前缀符无 inverse；未选中行 2 空格缩进无样式', () => {
+describe('AutocompletePopup 选中形（TUI 对标 Codex 批 R29/spec-12 翻档——› 沟槽 + 填充形）', () => {
+  /** truecolor 主题（探测背景在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('选中行：`› ` 沟槽 + 整行 bg 填充到区域右缘 + fg 可读色 + bold；未选中行 2 空格缩进无样式', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
+    popup.setTheme(tc);
     popup.applyResult({
       items: [
         { label: '/help', replacement: '/help' },
@@ -134,26 +138,70 @@ describe('AutocompletePopup 选中行 accent bold（R-6 翻档——光标符/in
     });
     const grid = new CellGrid(20, 2);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
-    // 选中行（item 0）：首格 = 空格（2 空格缩进——› 光标前缀符退役）、
-    // label 格 accent + bold、无 inverse（修前红：inverse 反色 + › 符位）
-    expect(grid.getCell(0, 0)?.grapheme).toBe(' ');
-    expect(grid.getCell(0, 2)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // 选中行（item 0）：首格 `›`（修前红：空格——R-6 弃符形）、label 格 bg = 填充、
+    // fg = 深藏青可读色（非 accent）、bold、无 inverse；整行（含 label 尾到右缘）携 bg
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(readRow(grid, 0, 20)).toBe('› /help');
+    expect(grid.getCell(0, 2)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, 2)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
     expect(grid.getCell(0, 2)?.style?.inverse).toBeUndefined();
-    // 未选中行（item 1）：label 格默认前景（无 fg/bold——空样式对象）
+    for (let c = 0; c < 20; c++) expect(grid.getCell(0, c)?.style?.bg).toBe(tc.selectionBg);
+    // 未选中行（item 1）：label 格默认前景（无 fg/bold/bg——空样式对象）
+    expect(grid.getCell(1, 0)?.grapheme).toBe(' ');
     expect(grid.getCell(1, 2)?.style?.fg).toBeUndefined();
     expect(grid.getCell(1, 2)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(1, 2)?.style?.bg).toBeUndefined();
   });
 
-  it('setTheme 换装后选中行前景随迁（activeStyle 重建）', () => {
+  it('回退档（16 档缺省主题）：`› ` 沟槽 + inverse + bold 整行', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
     popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 1 });
-    const light = resolveTheme(builtinPalette('light'), DEFAULT_THEME.depth);
-    popup.setTheme(light);
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
-    expect(grid.getCell(0, 2)?.style?.fg).toBe(light.accent);
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(0, 2)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(0, 2)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(0, 19)?.style?.inverse).toBe(true); // 尾垫格整行反显
+  });
+
+  it('选中行 desc 段：同底、去 dim、不 bold（次级段维持字重——codex apply_row_state_style secondary 律）', () => {
+    const model = new EditorModel();
+    const popup = new AutocompletePopup(model);
+    popup.setTheme(tc);
+    popup.applyResult({
+      items: [{ label: 'cmd', replacement: 'cmd', detail: 'info' }],
+      query: '',
+      replaceStart: 0,
+      replaceEnd: 1,
+    });
+    const grid = new CellGrid(20, 1);
+    popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
+    expect(readRow(grid, 0, 20)).toBe('› cmd  info'); // descCol = 2+3+2 = 7
+    const desc = grid.getCell(0, 7)?.style;
+    expect(desc?.bg).toBe(tc.selectionBg);
+    expect(desc?.dim).toBeUndefined();
+    expect(desc?.bold).toBeUndefined();
+    expect(desc?.fg).toBe('#00002e');
+  });
+
+  it('setTheme 换装后选中形随迁（activeStyle 重建——真彩填充 / 16 档 inverse 回退）', () => {
+    const model = new EditorModel();
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({ items: [{ label: '/help', replacement: '/help' }], query: '', replaceStart: 0, replaceEnd: 1 });
+    popup.setTheme(tc);
+    const grid = new CellGrid(20, 1);
+    popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
+    expect(grid.getCell(0, 2)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, 2)?.style?.fg).toBe('#00002e');
+    // 换回 16 档 light 板：inverse 回退（selectionBg 缺席）
+    popup.setTheme(resolveTheme(builtinPalette('light'), DEFAULT_THEME.depth));
+    const grid2 = new CellGrid(20, 1);
+    popup.render(grid2, { row: 0, col: 0, width: 20, height: 1 });
+    expect(grid2.getCell(0, 2)?.style?.inverse).toBe(true);
+    expect(grid2.getCell(0, 2)?.style?.bg).toBeUndefined();
   });
 });
 
@@ -182,7 +230,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
     expect(style?.fg).toBeUndefined();
   });
 
-  it('desc 列对齐制：起列 = 全集 max(label 宽)+4、段 dim、选中行覆盖 accent bold；desc 超可用宽 … 收口', () => {
+  it('desc 列对齐制：起列 = 全集 max(label 宽)+4、段 dim、选中行走次级段样式；desc 超可用宽 … 收口', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
     popup.applyResult({
@@ -198,10 +246,13 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
     popup.render(grid, { row: 0, col: 0, width: 20, height: 2 });
     // maxLabelW = 3 → descCol = 2+3+2 = 7；descCap = ⌊20×0.7⌋ = 14 →
     // descAvail = 7。两行 desc 同列 7 起（列对齐——修前右对齐制锚退役）
-    expect(readRow(grid, 0, 20)).toBe('  cmd  info');
+    expect(readRow(grid, 0, 20)).toBe('› cmd  info'); // 选中行 › 沟槽
     expect(readRow(grid, 1, 20)).toBe('  x    y');
-    // 选中行（item 0）desc 段 accent bold 覆盖；未选中行 desc dim
-    expect(grid.getCell(0, 7)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // 选中行（item 0）desc 段走次级段样式（缺省 16 档主题 = inverse 回退、不 bold）；
+    // 未选中行 desc dim
+    expect(grid.getCell(0, 7)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 7)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(0, 7)?.style?.dim).toBeUndefined();
     expect(grid.getCell(1, 7)?.style?.dim).toBe(true);
   });
 
@@ -218,7 +269,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
     // maxLabelW = 2 → descCol = 6；descCap = 14 → descAvail = 8 →
     // 'd'×7 + …（8 列，尾列 13 ≤ 帽 14——右对齐制时代右贴 region 边形退役）
-    expect(readRow(grid, 0, 20)).toBe(`  ab  ${'d'.repeat(7)}…`);
+    expect(readRow(grid, 0, 20)).toBe(`› ab  ${'d'.repeat(7)}…`);
   });
 
   it('滚动不挪列：desc 起列按全集 max(label 宽)（不可见长 label 也在基准内——修前右对齐制无列概念，本测锁全集基准语义）', () => {
@@ -235,7 +286,7 @@ describe('AutocompletePopup 弹层观感四点（Codex 样式复刻批 R-6 修�
     const grid = new CellGrid(20, 8);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 8 });
     // 全集 maxLabelW = 5（cmd10/cmd11）→ descCol = 9（若按可见窗算会挪到
-    // col 8——锁全集基准〔滚动不挪列〕）；可见首行 item 1 = '  cmd1' + 3 空 + 'd'
+    // col 8——锁全集基准〔滚动不挪列〕）；可见首行 item 1（未选中）= '  cmd1' + 3 空 + 'd'
     expect(readRow(grid, 0, 20)).toBe('  cmd1   d');
   });
 });
@@ -266,7 +317,7 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
     expect(grid.getCell(1, 3)?.style?.fg).toBeUndefined();
   });
 
-  it('选中行整行 accent bold 覆盖命中 bold（bold 叠 bold 不分档）；缩进 2 空格恒默认前景', () => {
+  it('选中行整行选中形不分命中档（bold 叠 bold 不分档——命中/未命中格同式）；`› ` 沟槽同辖', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);
     popup.applyResult({
@@ -277,10 +328,13 @@ describe('AutocompletePopup 命中字符 bold（挖掘 29 轮批 C 件 a——�
     });
     const grid = new CellGrid(20, 1);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 1 });
-    // 选中行：整行所有 span accent bold（缩进空格同辖——「整行」义；含未命中格）
-    expect(grid.getCell(0, 2)?.style?.fg).toBe(DEFAULT_THEME.accent);
-    expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
-    expect(grid.getCell(0, 3)?.style?.fg).toBe(DEFAULT_THEME.accent); // 命中格同为整行档（bold 叠 bold 不分档）
+    // 选中行：整行所有格同一选中样式（R29/spec-34 填充形 / 16 档 inverse 回退）——
+    // 命中与否不分档（bold 叠 bold 不分档律维持）；沟槽符 `› ` 同辖
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(0, 2)?.style).toEqual(grid.getCell(0, 3)?.style); // 未命中 / 与命中 p 同式
+    expect(grid.getCell(0, 2)?.style).toEqual(grid.getCell(0, 1)?.style); // 与沟槽空格同式
+    expect(grid.getCell(0, 3)?.style?.bold).toBe(true);
+    expect(grid.getCell(0, 3)?.style?.dim).toBeUndefined();
   });
 
   it('空 query 与无命中形零 bold（源以非 label 键过滤〔id 形〕诚实不加亮）', () => {

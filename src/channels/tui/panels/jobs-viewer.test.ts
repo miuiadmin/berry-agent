@@ -9,7 +9,7 @@ import { CellGrid } from '../../engine/index.js';
 import { JobsViewer, jobEntryLine } from './jobs-viewer.js';
 import type { JobsViewerOptions } from './jobs-viewer.js';
 import type { JobEntry, JobStatus } from '../../../contracts/index.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -146,14 +146,41 @@ describe('JobsViewer 副屏件', () => {
     expect(readRow(grid, 3, width).startsWith('› 任务 job-2')).toBe(true);
   });
 
-  it('在选行 › 记 + accent 着色；未选行光标位空格占列（对齐几何）', () => {
-    const { viewer } = makeViewer();
+  it('在选行 › 记 + 选中形（R29/spec-14 填充形 / 16 档 inverse 回退）；未选行光标位空格占列（对齐几何）', () => {
     const width = 64;
+    // 缺省 16 档主题：在选行 inverse + bold 整行（修前红：fg accent 无 inverse）
+    let grid = new CellGrid(width, makeViewer().viewer.measure(width));
+    const v16 = makeViewer().viewer;
+    v16.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    expect(grid.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(2, 0)?.style?.inverse).toBe(true);
+    expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, 63)?.style?.inverse).toBe(true); // 整行到右缘
+    // truecolor 探测在场：整行 bg 填充 + fg 可读色 + bold；未选行无 bg
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    grid = new CellGrid(width, makeViewer({ theme: tc }).viewer.measure(width));
+    makeViewer({ theme: tc }).viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    for (let c = 0; c < width; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 未选行（job-2）：光标位空格、无 bg、无 inverse
+    expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(3, 0)?.style?.inverse).toBeUndefined();
+  });
+
+  it('在选行保自身语义前景（R29/spec-14「各 span 保自身 fg」）：失败行在选仍携 error 色 + 整行填充', () => {
+    const width = 64;
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const { viewer } = makeViewer({ theme: tc, initialJobId: 'job-4' });
     const grid = new CellGrid(width, viewer.measure(width));
     viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(grid.getCell(2, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // job-1 在选
-    expect(grid.getCell(3, 0)?.grapheme).toBe(' '); // 未选行光标位空格
-    expect(grid.getCell(3, 0)?.style?.fg).toBeUndefined();
+    // job-4 行 = 行 6（失败行）：整行填充 + 前景保 error 语义色（不被填充档缺省前景覆写）
+    for (let c = 0; c < width; c++) expect(grid.getCell(6, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(6, 2)?.style?.fg).toBe(tc.error);
+    expect(grid.getCell(6, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(6, 2)?.style?.dim).toBeUndefined(); // 去 dim
   });
 
   it('失败行 error 着色 / 其余终态行 dim / 运行行裸（在选 accent 之外的常态三档）', () => {

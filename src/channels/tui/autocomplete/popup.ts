@@ -8,13 +8,18 @@
  *   onResult 回调调 applyResult 注入（null 收层不显；空条目弹「无匹配」
  *   空态行——2026-10-04 空态反馈批，键面见 handleEvent 空态注）；候选窗口
  *   8 行帽（弹层族一致律——2026-10-10 Codex 样式复刻批 10→8）+ 高亮跟随滚动；
- * - 观感（2026-10-10 Codex 样式复刻批）：选中行 = 整行所有 span accent bold
- *   （弃 inverse 反色与 › 光标前缀符——未选中行 2 空格缩进维持）；未选中行
- *   命中字符 per-char bold（挖掘 29 轮批 C 件 a 挂账兑现——(label, query)
+ * - 观感（2026-12-02 TUI 对标 Codex 批 R29/spec-34 翻档——07 §4.1 L211 补全弹层
+ *   观感定值注）：选中行 = `› ` 沟槽（未选中行 2 空格缩进维持）+ 填充形选中
+ *   （selectionBg 键在场 = 整行 bg 蓝填充 + fg 其上可读色 + bold；背景未知 /
+ *   16 档回退 inverse + bold——codex tui/src/bottom_pane/command_popup.rs:237-245
+ *   `› ` / `  ` 前缀 + tui/src/style/contrast.rs:35-78 selection_style）；选中行
+ *   desc 段走次级段样式（同底、去 dim、不 bold——次级描述段维持其字重）；
+ *   未选中行命中字符 per-char bold（挖掘 29 轮批 C 件 a 挂账兑现——(label, query)
  *   fuzzy 单源现算游程；空 query/无命中/截断形诚实零 bold）；空态行
  *   dim + italic（accent 空态档退役）；desc 列对齐制——起列 = 全集条目
  *   max(label 显示宽) + 2（全集基准滚动不挪列；右对齐制退役）、段右界帽
- *   ≤ 区域宽 70%、desc 段 dim（选中行整行 accent bold 覆盖 dim）；
+ *   ≤ 区域宽 70%、desc 段 dim（选中行改走次级段样式）；样式单源 panel-chrome
+ *   activeRowStyleOf / activeSecondaryStyleOf / paintSelectionRow；
  * - 键面：↑/↓ 循环换高亮、enter/tab 应用、escape 关本轮（后续输入再发新查
  *   重开；**escape 粘滞**——件 A〔挖掘 46 轮〕：被拒 token 身份记忆，同
  *   token 后续交付续关不重开、token 变更或消失断链清忆；关层回调
@@ -39,12 +44,16 @@ import type { EditorModel } from '../editor/editor-model.js';
 import type { AutocompleteResult } from './provider.js';
 import { subsequenceMatchRanges } from './fuzzy.js';
 import { tokenAtCursor } from './token.js';
+import { activeRowStyleOf, activeSecondaryStyleOf, CURSOR_MARK, paintSelectionRow } from '../panels/panel-chrome.js';
 
 /** 弹层可见条目帽（弹层族一致律 8 行——超出窗口滚动跟随高亮） */
 const MAX_VISIBLE_ITEMS = 8;
 
-/** 未选中行首缩进（选中行同形——光标前缀符已退役，全行统一 2 空格） */
+/** 未选中行首缩进（两空格——选中行同占 2 列的 `› ` 沟槽，列算不变） */
 const ROW_INDENT = '  ';
+
+/** 选中行首前缀（R29/spec-34：`› ` 沟槽——CURSOR_MARK 单源；未选中行 ROW_INDENT） */
+const ACTIVE_PREFIX = `${CURSOR_MARK} `;
 
 /** desc 段右界帽系数（≤ 区域宽 70%——desc 短说明位不霸屏） */
 const DESC_RIGHT_RATIO = 0.7;
@@ -52,10 +61,10 @@ const DESC_RIGHT_RATIO = 0.7;
 /** 空态行样式（dim + italic——「无匹配」弱反馈，accent 空态档已退役） */
 const EMPTY_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true, italic: true });
 
-/** desc 段常态样式（dim——选中行整行 accent bold 覆盖位由 render 分派） */
+/** desc 段常态样式（dim——选中行改走 activeSecondaryStyle 次级段样式，render 分派） */
 const DETAIL_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true });
 
-/** 命中字符样式（挖掘 29 轮批 C 件 a——未选中行 per-char bold，不着色：accent 属选中行整行档） */
+/** 命中字符样式（挖掘 29 轮批 C 件 a——未选中行 per-char bold，不着色：选中行整行填充档） */
 const HIT_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
 
 /** 弹层件：结果落位面 + 模型代换原语调用（provider 归 backend 调度器持有） */
@@ -73,10 +82,15 @@ export class AutocompletePopup implements Renderable {
    */
   private dismissed: { readonly line: number; readonly start: number; readonly text: string } | null = null;
   /**
-   * 选中行样式（整行 accent bold——主题派生，setTheme 重建；codex 形：
-   * 弃 inverse 反色与 › 光标前缀符）
+   * 选中行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-34 填充形 /
+   * inverse 回退；setTheme 重建）
    */
-  private activeStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent, bold: true });
+  private activeStyle: Readonly<CellStyle> = activeRowStyleOf(DEFAULT_THEME);
+  /**
+   * 选中行次级段样式（desc 段——activeSecondaryStyleOf 单源：同底、去 dim、
+   * 不 bold；setTheme 重建）
+   */
+  private activeSecondaryStyle: Readonly<CellStyle> = activeSecondaryStyleOf(DEFAULT_THEME);
   /**
    * escape 关层通知（2026-09-20 TUI 视觉品质战役·组 2）：popup 消费 escape
    * 关本轮时回调——backend 接线 autocompleteCompleter.cancel()（撤 20ms 防
@@ -99,9 +113,10 @@ export class AutocompletePopup implements Renderable {
     this.model = model;
   }
 
-  /** 主题换装（OSC 11 probe 裁定后 backend 注入——accent 派生样式重建） */
+  /** 主题换装（OSC 11 probe 裁定后 backend 注入——选中形按主题派生样式重建） */
   setTheme(theme: ResolvedTheme): void {
-    this.activeStyle = Object.freeze({ fg: theme.accent, bold: true });
+    this.activeStyle = activeRowStyleOf(theme);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(theme);
   }
 
   /** 弹层在场态（无补全不显） */
@@ -157,7 +172,7 @@ export class AutocompletePopup implements Renderable {
     return Math.max(1, Math.min(this.result.items.length, MAX_VISIBLE_ITEMS));
   }
 
-  /** 落位：铺底空格 → 可见窗条目行（选中整行 accent bold + desc 列对齐） */
+  /** 落位：铺底空格 → 可见窗条目行（选中行 `› ` 沟槽 + 整行填充 + desc 列对齐） */
   render(buffer: CellBuffer, region: Region): void {
     if (this.result === null) return;
     // 铺底空格（写格覆盖——未写格会透出主树文字；补全弹窗不吃底色——menu
@@ -181,16 +196,19 @@ export class AutocompletePopup implements Renderable {
       const row = region.row + (i - this.windowStart);
       const item = items[i]!;
       const active = i === this.activeIndex;
-      // label 帽 = 行宽 − 缩进（… 收口）；选中行整行 accent bold（含 desc 段）
-      const full = `${ROW_INDENT}${item.label}`;
       if (active) {
+        // 选中行：先整行铺选中底（区域宽到右缘——截断行尾段亦补齐），再写
+        // `› ` 沟槽 + label 段（label 帽 = 行宽 … 收口）；desc 段另走次级段样式
+        paintSelectionRow(buffer, row, region.col, region.width, this.activeStyle);
+        const full = `${ACTIVE_PREFIX}${item.label}`;
         buffer.writeText(row, region.col, ellipsize(full, region.width), this.activeStyle);
       } else {
+        const full = `${ROW_INDENT}${item.label}`;
         this.writeLabelWithHits(buffer, row, region.col, item.label, full, region.width);
       }
       if (descAvail > 0 && item.detail !== undefined && item.detail !== '') {
         const detail = ellipsize(item.detail, descAvail);
-        buffer.writeText(row, region.col + descCol, detail, active ? this.activeStyle : DETAIL_STYLE);
+        buffer.writeText(row, region.col + descCol, detail, active ? this.activeSecondaryStyle : DETAIL_STYLE);
       }
     }
   }

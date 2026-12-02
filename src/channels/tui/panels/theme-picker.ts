@@ -28,10 +28,12 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import {
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   CURSOR_MARK,
   fitIndicatorViewport,
   headStyleOf,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -168,8 +170,13 @@ export class ThemePicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /** 样例区基样（48 轮件 C——预览缺席时样例行维持注入档；缺省 DEFAULT_THEME） */
   private readonly baseTheme: ResolvedTheme;
 
@@ -183,6 +190,7 @@ export class ThemePicker implements OverlayContent {
     this.baseTheme = options.theme ?? DEFAULT_THEME;
     this.headStyle = headStyleOf(this.baseTheme);
     this.activeRowStyle = activeRowStyleOf(this.baseTheme);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(this.baseTheme);
     // 光标预选 current（48 轮件 C——跟 codex initial_selected_idx 同语义）：
     // 开屏定位现档（条目多时省找）+ 初帧样例 = 现装档自洽；不在清单 -1 → 0 兜底
     this.cursor = Math.max(
@@ -280,15 +288,34 @@ export class ThemePicker implements OverlayContent {
     const budget = reserveSwatch ? width - swatch!.length - 1 : width;
     // 右段预算律单源：右段先按预算 … 截断再右对齐（窄窗不再负起列劈毁档名）
     const fit = fitRowSegments(left, right, budget);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）；
-    // 行尾色样段语义色不参与覆写（语义色优先于装饰律——setCell 独立写位不动）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底（区域宽到右缘——含色样带位），再写段——左段主样式、右段辅助段次级段样式
+    //（同底、去 dim、不 bold）；行尾色样段语义色**前景**不参与覆写（语义色优先于装饰
+    // 律），底色随整行统一填充（codex apply_row_state_style「bg 统一填充、各 span 保自身
+    // fg」；inverse 回退档色样格不动——反显下前景背景互换会改写色样语义）；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + budget - fit.rightWidth, fit.right, active ?? HINT_STYLE);
-    // 色样段：右缘贴齐逐块着色（accent/success/error/secondary 语义四段）
+    if (fit.rightWidth > 0) {
+      buffer.writeText(
+        row,
+        col + budget - fit.rightWidth,
+        fit.right,
+        selected ? this.activeSecondaryStyle : HINT_STYLE,
+      );
+    }
+    // 色样段：右缘贴齐逐块着色（accent/success/error/secondary 语义四段）；在选行
+    // 填充档携整行 bg（前景语义色不动）
     if (reserveSwatch) {
+      const swatchBase = selected && this.activeRowStyle.bg !== undefined ? { bg: this.activeRowStyle.bg } : undefined;
       for (let i = 0; i < swatch!.length; i++) {
-        buffer.setCell(row, col + width - swatch!.length + i, SWATCH_CELL, { fg: swatch![i]! });
+        buffer.setCell(
+          row,
+          col + width - swatch!.length + i,
+          SWATCH_CELL,
+          swatchBase === undefined ? { fg: swatch![i]! } : { fg: swatch![i]!, ...swatchBase },
+        );
       }
     }
   }

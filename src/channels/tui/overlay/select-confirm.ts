@@ -23,6 +23,11 @@
  *   探测背景在场时铺 userMessageBg 底色块 + inset 上1/下1/左2/右2（「面板即
  *   大号用户消息块」；缺席诚实回退无底色无 inset 现状形；confirm 面板不吃
  *   底色——无选中行的两键问答，非 menu surface 族）；
+ * - select 选中形（2026-12-02 TUI 对标 Codex 批 R29/spec-12——07 §4.1 L196 翻档注）：
+ *   `› ` 光标前缀（未选中两空格）+ 填充形选中——已知终端背景时整行 bg = 蓝填充
+ *   （selectionBg 键）+ fg 其上可读色 + bold、hint 次级段同底去 dim 不 bold；背景
+ *   未知 / 16 档回退 inverse + bold（codex selection_popup_common.rs:234-275
+ *   apply_row_state_style 同构；样式单源 panel-chrome activeRowStyleOf 族）；
  * - onFinish 单次语义（触发即完成态，后续事件静默——防连按双 resolve）；
  *   关层归装配（onFinish 回调里 close 句柄——裸件不持栈引用）。
  */
@@ -32,7 +37,13 @@ import type { CellStyle } from '../../engine/index.js';
 import { ellipsize } from '../../engine/index.js';
 import { hintLine } from '../keys/hint.js';
 import { fitRowSegments } from '../row-segments.js';
-import { activeRowStyleOf, moreHint } from '../panels/panel-chrome.js';
+import {
+  activeRowStyleOf,
+  activeSecondaryStyleOf,
+  CURSOR_MARK,
+  moreHint,
+  paintSelectionRow,
+} from '../panels/panel-chrome.js';
 import { DIM_STYLE } from '../../engine/index.js';
 
 /** 保守取消值（select——空串与撤销面同语义） */
@@ -112,11 +123,16 @@ export class SelectPanel implements Renderable, ViewportCapAware {
   /** 标题样式（accent 派生——构造期主题定值，一次性面板无换装面） */
   private readonly titleStyle: Readonly<CellStyle>;
   /**
-   * 选中行样式（整行 accent bold——R-6 弃 inverse 反色与 › 光标前缀符；
-   * R-9 收编 panel-chrome activeRowStyleOf 单源——全屏族与弹层族同源）。
+   * 选中行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-12 填充形：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
    * 构造期主题定值，一次性面板无换装面。
    */
   private readonly activeStyle: Readonly<CellStyle>;
+  /**
+   * 选中行次级段样式（hint 段在选中行——activeSecondaryStyleOf 单源：同底、
+   * 去 dim、不 bold；次级描述段维持其字重）。
+   */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /**
    * menu surface 底色铺底样式（userMessageBg——Codex 复刻 R-6：探测背景
    * 在场时面板铺底色块 + inset 上1/下1/左2/右2，「面板即大号用户消息块」；
@@ -137,6 +153,7 @@ export class SelectPanel implements Renderable, ViewportCapAware {
     this.options = options.options;
     this.titleStyle = Object.freeze({ fg: theme.accent });
     this.activeStyle = activeRowStyleOf(theme);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(theme);
     this.surfaceStyle = theme.userMessageBg === undefined ? null : Object.freeze({ bg: theme.userMessageBg });
     this.surfaceRows = this.surfaceStyle === null ? 0 : SURFACE_INSET_V * 2;
     this.onQuit = options.onQuit;
@@ -211,17 +228,22 @@ export class SelectPanel implements Renderable, ViewportCapAware {
     for (let i = v.start; i < end && row < bottom; i++, row++) {
       const active = i === this.activeIndex;
       const option = this.options[i]!;
-      // 前缀统一 2 空格缩进（Codex 复刻 R-6：› 光标前缀符退役——选中态 =
-      // 整行 accent bold，不再靠符位指认）
-      const prefix = '  ';
+      // 前缀：选中行 `› ` 沟槽（CURSOR_MARK 单源——R29/spec-12 翻档：R-6 弃符形
+      // 退役；codex command_popup.rs:237-245 name_prefix_spans `› ` / `  ` 同构）、
+      // 未选中行两空格缩进维持
+      const prefix = active ? `${CURSOR_MARK} ` : '  ';
+      // 选中行先整行铺底（内容宽 [col0, col0+width)——inset 边带维持 surface；
+      // 截断行尾段由此补齐到右缘），后写段覆写格样式
+      if (active) paintSelectionRow(buffer, row, col0, width, this.activeStyle);
       // 行预算排版（件外单源 row-segments）：label 段与 hint 段各自 … 收口
       // 不交叠——极长 hint 原宽右对齐会负起列覆写整行（生产链 fs 写审批
       // 路径 hint 的修前坏形）；预算 0（窗宽 ≤ 2）丢右段不放行原宽
       const { left, right, rightWidth } = fitRowSegments(`${prefix}${option.label}`, option.hint, width);
       buffer.writeText(row, col0, left, active ? this.activeStyle : undefined);
-      // 说明段右对齐（dim 恒态——不随高亮变脸；按显示宽——CJK 段宽 ≠ 码位数）
+      // 说明段右对齐（未选中 dim 恒态；选中行走次级段样式——同底去 dim 不 bold，
+      // 不随高亮变脸变粗；按显示宽——CJK 段宽 ≠ 码位数）
       if (rightWidth > 0) {
-        buffer.writeText(row, col0 + width - rightWidth, right, HINT_STYLE);
+        buffer.writeText(row, col0 + width - rightWidth, right, active ? this.activeSecondaryStyle : HINT_STYLE);
       }
     }
     if (v.windowed && v.below > 0 && row < bottom) {

@@ -47,7 +47,7 @@ import type {
   WizardTextRequest,
 } from '../../wizard-prompter.js';
 import { DIM_STYLE } from '../../engine/index.js';
-import { activeRowStyleOf, CURSOR_MARK, HEAD_MARKS } from './panel-chrome.js';
+import { activeRowStyleOf, CURSOR_MARK, HEAD_MARKS, paintSelectionRow } from './panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 
 /** 提示行样式（dim——注⑩：engine DIM_STYLE 单源） */
@@ -108,7 +108,7 @@ export interface SetupWizardPanelOptions {
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
-   * 主题（R-9——select/multiselect 相在选行 accent bold 注入位）：测试装配
+   * 主题（R-9 立 → R29/spec-14 翻档——select/multiselect 相在选行填充形注入位）：测试装配
    * 缺省 DEFAULT_THEME；主会话装配位已接线（tui-backend theme: this.theme）。
    */
   readonly theme?: ResolvedTheme;
@@ -310,11 +310,13 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       let lastDrawn = start - 1; // 窗内最后绘到的条目（预算尽提前停即低于尾条）
       for (let index = start; index < phase.req.items.length && line < end; index++) {
         const item = phase.req.items[index]!;
+        // 在选行填充形（R29/spec-14 翻档）：先整行铺选中底到右缘，再写条目行（主样式）；
+        // desc 次行 dim 不随覆写（辅助行非光标行——不吃选中底）；› 光标符保留
+        if (index === phase.cursor) paintSelectionRow(buffer, line, region.col, region.width, this.activeRowStyle);
         buffer.writeText(
           line,
           region.col,
           ellipsize(`${index === phase.cursor ? `${CURSOR_MARK} ` : '  '}${item.label}`, region.width),
-          // 在选行整行 accent bold（R-9）；desc 次行 dim 不随覆写（辅助行非光标行）
           index === phase.cursor ? this.activeRowStyle : undefined,
         );
         line++;
@@ -341,11 +343,12 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       for (let index = start; index < phase.req.items.length && line < end; index++) {
         const item = phase.req.items[index]!;
         const mark = phase.checked.has(item.id) ? CHECKED_MARK : UNCHECKED_MARK;
+        // 在选行填充形（R29/spec-14 翻档）：同 select 相——先铺选中底再写行；desc 次行不吃选中底
+        if (index === phase.cursor) paintSelectionRow(buffer, line, region.col, region.width, this.activeRowStyle);
         buffer.writeText(
           line,
           region.col,
           ellipsize(`${index === phase.cursor ? `${CURSOR_MARK} ` : '  '}${mark} ${item.label}`, region.width),
-          // 在选行整行 accent bold（R-9）；desc 次行 dim 不随覆写（辅助行非光标行）
           index === phase.cursor ? this.activeRowStyle : undefined,
         );
         line++;

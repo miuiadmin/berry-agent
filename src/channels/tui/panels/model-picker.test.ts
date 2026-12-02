@@ -8,7 +8,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
 import { ModelPicker } from './model-picker.js';
 import type { ModelPickerOptions } from './model-picker.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -110,22 +110,38 @@ describe('ModelPicker 呈现', () => {
     expect(readRow(grid2, 5, 72).startsWith('›')).toBe(false);
   });
 
-  it('在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写；› 光标符保留两账分立）', () => {
-    const { picker } = makePicker();
+  it('在选行填充形（R29/spec-14 翻档）：整行 bg 填充到右缘 + fg 可读色 + bold、`› ` 保符、右段次级段不 bold；16 档回退 inverse', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const { picker } = makePicker({ theme: tc });
     const grid = paint(picker);
-    // 光标行（行 2 = 首条目）：左段整行 accent bold（› 符位同覆写——保符不保旧样式）
-    expect(grid.getCell(2, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // 光标行（行 2 = 首条目）：`› ` 保符；整行 bg = 填充（含右缘尾垫格）、fg = 深藏青可读色、bold
+    expect(grid.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(2, 0)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
-    // 右段辅助段（右对齐 model 裸名）随光标行覆写——codex 全 spans 律
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    for (let c = 0; c < 72; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    // 右段辅助段（右对齐 model 裸名）：同底、去 dim、不 bold（次级段维持字重）
     const rightCol = 72 - 'claude-sonnet'.length;
-    expect(grid.getCell(2, rightCol)?.style?.fg).toBe(DEFAULT_THEME.accent);
-    expect(grid.getCell(2, rightCol)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, rightCol)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, rightCol)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(2, rightCol)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(2, rightCol)?.style?.dim).toBeUndefined();
     // 非光标条目行（行 3）：左段无样式、右段 dim（HINT_STYLE = {dim:true}）
     expect(grid.getCell(3, 0)?.style?.fg).toBeUndefined();
-    expect(grid.getCell(3, 0)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
     const rightCol3 = 72 - 'claude-opus'.length;
     expect(grid.getCell(3, rightCol3)?.style?.fg).toBeUndefined();
     expect(grid.getCell(3, rightCol3)?.style?.dim).toBe(true);
+    // 缺省 16 档主题：回退 inverse + bold 整行（修前红：fg accent 无 inverse）
+    const { picker: p16 } = makePicker();
+    const grid16 = paint(p16);
+    expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(2, 71)?.style?.inverse).toBe(true); // 尾垫格整行反显
+    expect(grid16.getCell(2, 72 - 'claude-sonnet'.length)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 72 - 'claude-sonnet'.length)?.style?.bold).toBeUndefined();
   });
 
   it('窄窗非条目行 … 收口（wf_3c8b00b8 组δ X-5）：头行/组头行/底行 raw writeText 硬截断封堵（修前红）', () => {

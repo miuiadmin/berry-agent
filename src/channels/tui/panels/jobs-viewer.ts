@@ -22,7 +22,14 @@ import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/ind
 import { ellipsize } from '../../engine/index.js';
 import type { JobEntry, JobStatus } from '../../../contracts/index.js';
 import type { ResolvedTheme } from '../theme/index.js';
-import { activeRowStyleOf, CURSOR_MARK, VIEWER_HEAD_MARK, headStyleOf } from './panel-chrome.js';
+import {
+  activeRowStyleOf,
+  CURSOR_MARK,
+  headStyleOf,
+  paintSelectionRow,
+  selectedSpanStyleOf,
+  VIEWER_HEAD_MARK,
+} from './panel-chrome.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import { shortIdOf } from '../backend/transcript.js';
@@ -186,12 +193,17 @@ export class JobsViewer implements OverlayContent {
           }
           const selected = this.entryPositions[this.cursor] === index;
           const line = `${selected ? CURSOR_MARK : ' '} ${row.text}`;
-          // 在选行整行 accent bold（R-9——headStyleOf 换引 activeRowStyleOf 升档）
+          // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺
+          // 选中底到右缘，再写行——各 span 保自身 fg（失败行 error / 终态 dim 段去 dim
+          // 不 bold；selectedSpanStyleOf 单源）；回退档 inverse + bold；› 光标符保留
+          if (selected) {
+            paintSelectionRow(buffer, region.row + 1 + i, region.col, region.width, activeRowStyleOf(this.theme));
+          }
           buffer.writeText(
             region.row + 1 + i,
             region.col,
             ellipsize(line, region.width),
-            selected ? activeRowStyleOf(this.theme) : this.entryStyle(row.entry),
+            selected ? selectedSpanStyleOf(this.theme, this.entryStyle(row.entry)) : this.entryStyle(row.entry),
           );
         }
       }

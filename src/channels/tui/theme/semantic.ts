@@ -51,6 +51,14 @@
  *   合并——后者兼回退位与 16 深人工覆写位。旧主题文件缺本键非破坏——
  *   text+userMessageBg 两键齐的自定义板才实质生效（探测传值门统辖动态
  *   键族 bg 供血）。
+ * - `selectionBg` 选中行填充（TUI 对标 Codex 批 R29/spec-12——07 篇 L196 翻档注；
+ *   **第三动态键**）：弹层 / 选单选中行整行底色。两内置板恒 `undefined`（无
+ *   静态定值位），值由 resolve 件按 OSC 11 探测背景**与色域档**动态产出：
+ *   truecolor 取对标来源填充色（暗底 Blue 200 `#63A8F8` / 亮底 Blue 100
+ *   `#A4CDFB`，与底色对比不足 1.25 换另一档）、256 档经 rgbTo256 单源降采；
+ *   探测缺席 / 16 档 = 键缺席（消费位回退 inverse + bold——「背景未知或色档
+ *   不可解析时回退 inverse」）。自定义板可显式带本键覆盖（板值优先、不依赖
+ *   探测）、缺键回退动态腿。旧主题文件无新键非破坏性——缺键即走动态腿。
  */
 import type { AnsiColor, Color256, RgbChannels } from '../../engine/index.js';
 
@@ -87,6 +95,7 @@ export const SEMANTIC_KEYS = [
   'userMessageBg',
   'toolCardBg',
   'weakRule',
+  'selectionBg',
 ] as const;
 
 /** 语义键（SEMANTIC_KEYS 的元素类型） */

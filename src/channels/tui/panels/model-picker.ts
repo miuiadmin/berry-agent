@@ -21,10 +21,12 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import {
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   CURSOR_MARK,
   fitIndicatorViewport,
   headStyleOf,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -116,8 +118,13 @@ export class ModelPicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly panelHeadStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /** 过滤宇宙指路（ux-4 翻档——缺省 undefined = 恒缺档零扰动） */
   private readonly notice: string | undefined;
 
@@ -129,6 +136,7 @@ export class ModelPicker implements OverlayContent {
     this.onQuit = options.onQuit;
     this.panelHeadStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
     this.notice = options.notice;
   }
 
@@ -284,10 +292,15 @@ export class ModelPicker implements OverlayContent {
     const mark = this.current !== undefined && entry.spec === this.current ? `${CURRENT_MARK} ` : '  ';
     const left = `${prefix}${mark}${entry.spec}`;
     const fit = fitRowSegments(left, entry.model, width);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底（到右缘——截断行尾段亦补齐），再写段——左段主样式、右段辅助段次级段样式
+    //（同底、去 dim、不 bold；「全 spans 覆写为 accent」自 R-9 形退役）；› 光标符保留
     const active = isCursor ? this.activeRowStyle : undefined;
+    if (isCursor) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + width - fit.rightWidth, fit.right, active ?? HINT_STYLE);
+    if (fit.rightWidth > 0) {
+      buffer.writeText(row, col + width - fit.rightWidth, fit.right, isCursor ? this.activeSecondaryStyle : HINT_STYLE);
+    }
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 移动/选定/取消 → 打字过滤 */

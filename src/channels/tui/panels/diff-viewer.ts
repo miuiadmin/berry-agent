@@ -39,7 +39,13 @@ import { wrapByGraphemes } from '../blocks/wrap.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import { DIM_STYLE } from '../../engine/index.js';
-import { activeRowStyleOf, CURSOR_MARK as PANEL_CHROME_CURSOR_MARK, HEAD_MARKS } from './panel-chrome.js';
+import {
+  activeRowStyleOf,
+  CURSOR_MARK as PANEL_CHROME_CURSOR_MARK,
+  HEAD_MARKS,
+  paintSelectionRow,
+  selectedSpanStyleOf,
+} from './panel-chrome.js';
 import { extractDiffStartLines } from '../backend/transcript.js';
 
 /**
@@ -682,14 +688,27 @@ export class DiffViewer implements OverlayContent {
     const rightStart = col + width - rightWidth;
     const maxLeft = (showRight ? rightStart : col + width) - col - 1;
     const fitLeft = ellipsize(left, maxLeft); // 省略形单源（width 件）
-    // 在选行整行 accent bold（R-9）——左段组头行；右段 ±N/-M 语义色不参与
-    // 覆写（语义色优先于装饰律——diff 计数着色保持）
-    buffer.writeText(row, col, fitLeft, index === this.cursor ? activeRowStyleOf(this.theme) : undefined);
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中底到
+    // 右缘，再写段——左段主样式；右段 ±N/-M 语义前景不参与覆写（语义色优先于装饰律——
+    // diff 计数着色保持）、底随整行统一填充（selectedSpanStyleOf 单源）；› 光标符保留
+    const selected = index === this.cursor;
+    if (selected) paintSelectionRow(buffer, row, col, width, activeRowStyleOf(this.theme));
+    buffer.writeText(row, col, fitLeft, selected ? activeRowStyleOf(this.theme) : undefined);
     if (showRight) {
       let c = rightStart;
-      buffer.writeText(row, c, addedText, { fg: this.theme.diffAdded });
+      buffer.writeText(
+        row,
+        c,
+        addedText,
+        selected ? selectedSpanStyleOf(this.theme, { fg: this.theme.diffAdded }) : { fg: this.theme.diffAdded },
+      );
       c += stringWidth(addedText) + 1;
-      buffer.writeText(row, c, removedText, { fg: this.theme.diffRemoved });
+      buffer.writeText(
+        row,
+        c,
+        removedText,
+        selected ? selectedSpanStyleOf(this.theme, { fg: this.theme.diffRemoved }) : { fg: this.theme.diffRemoved },
+      );
     }
   }
 
