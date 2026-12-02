@@ -64,11 +64,16 @@ function detect(cwd: string): string {
     return realpathSync(dirname(gitPath));
   }
   // .git 是文件：worktree / submodule——解析 gitdir: 行
-  const gitdir = parseGitdir(gitPath);
-  if (!gitdir) {
+  const rawGitdir = parseGitdir(gitPath);
+  if (!rawGitdir) {
     // 无法解析的 .git 文件（畸形）：退字面 cwd（宁可退也不炸探测）
     return resolve(cwd);
   }
+  // gitdir 可为相对形：git 为 submodule 的 .git 文件写的是相对该文件所在目录的
+  // 路径（`gitdir: ../.git/modules/<名>`），worktree.useRelativePaths 设置下 worktree
+  // 同形——按 .git 文件所在目录解析（06 §3 2026-12-02 码面勘正：修前相对值被按
+  // 进程 cwd 解析，进程 cwd 不在 submodule 目录时取错根或抛错）；绝对形原样
+  const gitdir = isAbsolute(rawGitdir) ? rawGitdir : resolve(dirname(gitPath), rawGitdir);
   const commondirPath = join(gitdir, 'commondir');
   if (pathExists(commondirPath)) {
     // worktree：commondir 内容指向主 .git 目录（相对 commondirPath 所在目录或

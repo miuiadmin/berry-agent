@@ -104,6 +104,59 @@ describe('canonical 工作区根解析（06 §3「owner_key 与 canonical 工作
     rmSync(join(repoRoot, '.git'), { recursive: true });
     expect(canonicalWorkspaceRoot(repoRoot)).toBe(first);
   });
+
+  // ── 相对 gitdir（06 篇 §3 2026-12-02 码面勘正）：git 为 submodule 的 .git 文件写的是
+  // 相对该文件所在目录的路径，worktree.useRelativePaths 设置下 worktree 同形。期望值一律
+  // 取自夹具而非 process.cwd()——vitest 进程 cwd 是仓根、与夹具无关，修前相对路径按进程
+  // cwd 解析必 ENOENT / ENOTDIR，本组用例即修前红锁 ──
+
+  it('submodule 的相对 gitdir（git 实写形）按 .git 文件所在目录解析——根 = gitdir 实身，与进程 cwd 无关', () => {
+    const base = makeRoot();
+    // 父仓 + modules gitdir（无 commondir 文件——submodule 形态）
+    const parentRoot = join(base, 'parent');
+    const subGitdir = join(parentRoot, '.git', 'modules', 'sub');
+    mkdirSync(subGitdir, { recursive: true });
+    // submodule 工作目录在父仓树内（git 的默认落位）：.git 文件写相对形
+    const subRoot = join(parentRoot, 'sub');
+    mkdirSync(join(subRoot, 'src'), { recursive: true });
+    writeFileSync(join(subRoot, '.git'), 'gitdir: ../.git/modules/sub\n');
+    const expected = realpathOf(subGitdir);
+    expect(canonicalWorkspaceRoot(subRoot)).toBe(expected);
+    // submodule 的子目录：上溯到 submodule 工作目录的 .git 文件——同一根
+    expect(canonicalWorkspaceRoot(join(subRoot, 'src'))).toBe(expected);
+    // 独立成域：不等于父仓根
+    expect(canonicalWorkspaceRoot(subRoot)).not.toBe(realpathOf(parentRoot));
+  });
+
+  it('相对形 worktree 的 gitdir（worktree.useRelativePaths）按 .git 文件所在目录解析——归并到主仓库根', () => {
+    const base = makeRoot();
+    const mainRoot = join(base, 'main');
+    const mainGit = join(mainRoot, '.git');
+    // 主仓外的 worktree：gitdir 相对 worktree 目录（../main/.git/worktrees/wt）
+    const wtGitdir = join(mainGit, 'worktrees', 'wt');
+    mkdirSync(wtGitdir, { recursive: true });
+    writeFileSync(join(wtGitdir, 'commondir'), '../..');
+    const wtRoot = join(base, 'wt');
+    mkdirSync(wtRoot, { recursive: true });
+    writeFileSync(join(wtRoot, '.git'), 'gitdir: ../main/.git/worktrees/wt\n');
+    expect(canonicalWorkspaceRoot(wtRoot)).toBe(realpathOf(mainRoot));
+    // 主仓树内的 worktree：gitdir 相对形多一层（../../.git/worktrees/wt2）
+    const wt2Gitdir = join(mainGit, 'worktrees', 'wt2');
+    mkdirSync(wt2Gitdir, { recursive: true });
+    writeFileSync(join(wt2Gitdir, 'commondir'), '../..');
+    const wt2Root = join(mainRoot, '.worktrees', 'wt2');
+    mkdirSync(wt2Root, { recursive: true });
+    writeFileSync(join(wt2Root, '.git'), 'gitdir: ../../.git/worktrees/wt2\n');
+    expect(canonicalWorkspaceRoot(wt2Root)).toBe(realpathOf(mainRoot));
+  });
+
+  it('悬空 gitdir（目标不存在）仍抛出——既有 fail-loud 不在相对形修的射程', () => {
+    const base = makeRoot();
+    const root = join(base, 'dangling');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, '.git'), 'gitdir: ../nowhere/worktrees/x\n');
+    expect(() => canonicalWorkspaceRoot(root)).toThrow();
+  });
 });
 
 /** realpath 辅助（测试断言用——与实现同源语义但独立调用） */
