@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ansiColor, CellGrid, colorRgb, sanitizeDisplayText, stringWidth } from '../../engine/index.js';
+import { ansiColor, CellGrid, sanitizeDisplayText, stringWidth, type CellStyle } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type { AgentMessage, AssistantMessage, NotifyLevel } from '../../../contracts/index.js';
@@ -18,6 +18,7 @@ import { DIM_STYLE } from '../markdown/layout.js';
 import type { ToolCardGroupData } from '../blocks/tool-card.js';
 import { renderThinkingStyledLines } from '../blocks/thinking.js';
 import {
+  centerTruncatePath,
   dialogueBlockCount,
   forkEditAnchorsOf,
   HISTORY_PAGE_MESSAGES,
@@ -31,7 +32,7 @@ import {
   TRANSCRIPT_BLOCK_CAP,
   type TranscriptBlock,
 } from './transcript.js';
-import { buildSgr, docRowToStyledLine, gridRowToStyled, styledLineToAnsi } from './ansi-rows.js';
+import { buildSgr, docRowToStyledLine, gridRowToStyled, styledLineToAnsi, type StyledLine } from './ansi-rows.js';
 
 /** 直构槽块（测试速构——思考面缺席位 = 零思考槽形，批 10i 字段族全数到场） */
 const slotOf = (epoch: number, text: string, doc: StreamingMarkdown | null): TranscriptBlock => ({
@@ -473,7 +474,7 @@ describe('LiveTranscript 投影重建与帽', () => {
     expect(card.brief).toContain('后台=true');
     expect(card.brief).not.toContain('prompt');
     expect(card.brief).not.toContain('background');
-    // 无映射键（插件自定义参数）英文键名直呈兜底
+    // 非内建工具（插件注册名——R17 之二）：参数简述改紧凑 JSON 值形（修前 `(region)` 键名形必红）
     const t2 = new LiveTranscript();
     t2.loadProjection([
       userMsg('去查'),
@@ -481,7 +482,48 @@ describe('LiveTranscript 投影重建与帽', () => {
       toolResultMsg('ok', { toolCallId: 'tcB' }),
     ]);
     const card2 = t2.snapshot.find((b) => b.kind === 'tool-card') as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(card2.brief).toContain('region'); // 映射集外键名零转写
+    expect(card2.brief).toBe('({"region":"ap"})');
+  });
+
+  it('非内建工具卡头参数简述（R17 之二——exec-diff-026）：`__` 复合名 / 插件注册名走紧凑 JSON（帽 60 列），内建族白名单形不动', () => {
+    const briefOf = (name: string, args: Record<string, unknown>): string => {
+      const t = new LiveTranscript();
+      t.loadProjection([assistantMsg('', [{ id: 'tc', name, arguments: args }])]);
+      return (t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-call' }>).brief;
+    };
+    // MCP 复合名：参数值全量可见（紧凑 JSON——codex format_mcp_invocation 同构）
+    expect(briefOf('srv__find_docs', { query: 'ratatui styling', limit: 3 })).toBe(
+      '({"query":"ratatui styling","limit":3})',
+    );
+    // 插件注册名（无 `__`）同走紧凑 JSON；嵌套复合值序列化不发明简写
+    expect(briefOf('memory_search', { query: 'x', filter: { tags: ['a'] } })).toBe(
+      '({"query":"x","filter":{"tags":["a"]}})',
+    );
+    // 帽 60 列（内建族 40 列维持）：超宽整字截断 + `…`
+    const long = briefOf('fetch', { url: 'https://example.' + 'p'.repeat(80) });
+    expect(stringWidth(long)).toBe(60);
+    expect(long.endsWith('…')).toBe(true);
+    expect(stringWidth(briefOf('read', { path: 'p'.repeat(80) }))).toBe(40); // 内建族帽 40 不动
+    // 内建族（动词映射族 + bash）白名单键值短显形维持
+    expect(briefOf('read', { path: 'a.ts', offset: 7 })).toBe('(路径=a.ts, offset)');
+    expect(briefOf('agent', { prompt: 'x', background: true })).toBe('(任务=x, 后台=true)');
+    // 空参数：零简述（两族同律）
+    expect(briefOf('srv__find_docs', {})).toBe('');
+    // 控制字符不入简述：JSON 转义保证零 tab/LF
+    expect(briefOf('srv__echo', { text: 'a\tb\nc' })).not.toMatch(/[\t\n]/);
+  });
+
+  it('孤儿 ⚙ 简行同律：非内建名 `__` 转写 `.` + 紧凑 JSON 简述（呈现位转写——账存原始名）', () => {
+    const t = new LiveTranscript();
+    t.loadProjection([assistantMsg('', [{ id: 'tc1', name: 'srv__find_docs', arguments: { query: 'x' } }])]);
+    expect(t.snapshot[0]).toEqual({
+      kind: 'tool-call',
+      name: 'srv__find_docs',
+      brief: '({"query":"x"})',
+      toolCallId: 'tc1',
+    });
+    const styled = renderBlockStyledLines(t.snapshot[0]!, 60, false);
+    expect(styled[0]!.plain).toBe(' ⚙ srv.find_docs({"query":"x"})');
   });
 
   it('loadProjection 清流式槽位（投影是 durable 快照）', () => {
@@ -681,7 +723,7 @@ describe('renderBlockLines 渲染行提取（主屏直写与件 8 回看器共�
   it('markdown 块：经 CellGrid 渲染（R-3 H1 # 前缀 + bold+underline 单游程）+ bullet 槽前缀（注⑩）', () => {
     const lines = renderBlockLines({ kind: 'markdown', doc: MarkdownDoc.of('# 标题') }, 20, false); // R-1 豁免位
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines[0]).toBe('\x1b[2m• \x1b[0m\x1b[1;4m# 标题\x1b[0m'); // 首行 • 前缀 dim（R-4）+ R-3 H1 整行单游程
+    expect(lines[0]).toBe('\x1b[2m• \x1b[0m\x1b[1;4;91m# 标题\x1b[0m'); // 首行 • 前缀 dim（R-4）+ R-3 H1 整行单游程（R08：headingText 16 档覆写 9 → SGR 91）
     expect(lines.length).toBe(1); // 下划线行退役——单行收口
   });
 
@@ -1602,10 +1644,10 @@ describe('LiveTranscript exec 折叠组（直播路——agent_end 窗口收口�
     >;
     expect(cards).toHaveLength(2); // 两条逐卡（非组卡）
     expect(cards.every((c) => c.group === undefined)).toBe(true);
-    // 保序 + R4 逐卡形（exec 单卡头 Ran + `$` 命令位；卡间上空行垫前置——卡头在 [1]）
+    // 保序 + R28 逐卡 compact 形（`• Ran` + 命令——`$` 位符退役，R17 之三；卡间上空行垫前置——卡头在 [1]）
     expect(cards.map((c) => c.name)).toEqual(['bash', 'bash']);
-    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe(' ✓ Ran $ echo a');
-    expect(renderBlockStyledLines(cards[1]!, 60)[1]!.plain).toBe(' ✓ Ran $ echo b');
+    expect(renderBlockStyledLines(cards[0]!, 60)[1]!.plain).toBe('• Ran echo a');
+    expect(renderBlockStyledLines(cards[1]!, 60)[1]!.plain).toBe('• Ran echo b');
   });
 
   it('组级最差态聚合三态：全成 ✓ / 任一失败 ✗ / 任一 aborted ⏹（中止优先于失败）', () => {
@@ -1718,21 +1760,36 @@ describe('exec 卡时长主位真执行（挖掘 49 轮件 C）', () => {
     expect(card.durationMs).toBe(5000);
   });
 
-  it('状态行两形单源锁：真值档 100ms 与回退档 5.00s（renderExecStatusLine 零改消费 card.durationMs——本件零渲染面改动）', () => {
+  it('状态行退役锁（R28——③ 卡体首行状态行随 compact 形在折叠态退役；修前 `• 100ms` / `• 5.00s` dim 行在场必红）：durationMs 仍铸、展开态以收尾结果行回归', () => {
     const durationLine = (card: TranscriptBlock): string | undefined =>
       renderBlockStyledLines(card, 80)
         .map((l) => l.plain)
-        // 状态行形 `• {时长}`（成功腿无码形——谓词收窄防卡头命令词误中）
-        .find((p) => /^• \d/.test(p));
+        // 状态行形 `• {时长}` / `({码}) · {时长}`（谓词收窄防卡头命令词误中）
+        .find((p) => /^• \d/.test(p) || /^\(\d+\) · /.test(p));
     const t1 = new LiveTranscript();
     runBashGap(t1, 'e1', 5001, { durationMs: 100 });
     apply(t1, { type: 'agent_end', status: 'completed' });
-    // 成功腿无码形：`• {时长}`（100 < 1s → 100ms——ms 档格式化 codex 形）
-    expect(durationLine(singleCard(t1))).toBe('• 100ms');
+    expect(singleCard(t1).durationMs).toBe(100); // 铸卡维持
+    expect(durationLine(singleCard(t1))).toBeUndefined(); // 渲染面零状态行
     const t2 = new LiveTranscript();
     runBashGap(t2, 'e1', 5001);
     apply(t2, { type: 'agent_end', status: 'completed' });
-    expect(durationLine(singleCard(t2))).toBe('• 5.00s');
+    expect(singleCard(t2).durationMs).toBe(5000);
+    expect(durationLine(singleCard(t2))).toBeUndefined();
+    // 失败腿折叠态同退役：退出码由卡头标题 `Exited (status N)` 承载（无 `(1) · 时长` 行）
+    const t3 = new LiveTranscript();
+    apply(t3, { type: 'message_end', message: bashCallMsg('e1', 'npm test') });
+    apply(t3, {
+      type: 'message_end',
+      message: toolResultMsg('Exit code: 1\nboom', { toolCallId: 'e1', isError: true, details: { durationMs: 1500 } }),
+    });
+    apply(t3, { type: 'agent_end', status: 'completed' });
+    const folded = renderBlockStyledLines(singleCard(t3), 80).map((l) => l.plain);
+    expect(folded.slice(1)).toEqual(['• Exited (status 1) npm test', '  └ boom']);
+    // 展开态（R28 批注——codex detailed 形）：`$ ` 起头 + 收尾结果行 `✗ (1) • 1.50s`
+    // （card.durationMs 消费位回归——铸卡维持由此兑现）
+    const lines = renderBlockStyledLines({ ...singleCard(t3), expanded: true }, 80).map((l) => l.plain);
+    expect(lines.slice(1)).toEqual(['$ npm test', '  └ boom', '✗ (1) • 1.50s']);
   });
 });
 
@@ -2217,95 +2274,167 @@ describe('块间空行制度（Codex 样式复刻批 R-1——07 §4.1 直播路
   });
 });
 
-describe('会话头卡（Codex 样式复刻批 R-7——07 §4.1 2026-10-10 durable 首块）', () => {
-  /** 头卡块速构（三值全在场基形；覆写键零散传） */
-  const headerBlock = (over: { version?: string; model?: string; directory?: string } = {}): TranscriptBlock => ({
+describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；承 2026-10-10 R-7 durable 首块）', () => {
+  /** 框字符全集（规范「帧断言头卡无框」——去框后头卡任何一行不得含框线/框符） */
+  const FRAME_CHARS = ['╭', '╮', '╰', '╯', '│', '─'] as const;
+  /** `>_ ` 段样式（主题 accent 键——codex `>_ `.fg(accent) 对位） */
+  const ACCENT_STYLE: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
+  /** 权限提示值样式（danger 档——error 语义键借键〔status-line danger 档同律〕+ bold） */
+  const PERMISSION_VALUE_STYLE: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error, bold: true });
+  /** 头卡块速构（三值全在场基形；覆写键零散传；permissionWord 缺席 = 无权限行） */
+  const headerBlock = (
+    over: { version?: string; model?: string; directory?: string; permissionWord?: string } = {},
+  ): TranscriptBlock => ({
     kind: 'session-header',
     version: over.version ?? '0.1.1',
     model: over.model ?? 'zhipu/glm-4.7',
     directory: over.directory ?? '/Users/w/demo',
+    theme: DEFAULT_THEME,
+    ...(over.permissionWord !== undefined ? { permissionWord: over.permissionWord } : {}),
   });
+  /** 行集 → 词面数组（整组逐行断言用） */
+  const plains = (lines: readonly StyledLine[]): string[] => lines.map((line) => line.plain);
 
-  it('渲染形 80 列：inner 帽 56 咬合 + 圆角框线 dim + 首行三段游程（>_ dim/名 bold/版本 dim）', () => {
-    const styled = renderBlockStyledLines(headerBlock(), 80, false); // 首块豁免位——top:0 无垫
-    expect(styled).toHaveLength(5); // 顶框 + 首行 + model + directory + 底框
-    const bar = '─'.repeat(56);
-    // 顶/底框：整行单 dim 游程
-    expect(styled[0]).toEqual({ plain: `╭${bar}╮`, runs: [{ start: 0, end: 58, style: DIM_STYLE }] });
-    expect(styled[4]).toEqual({ plain: `╰${bar}╯`, runs: [{ start: 0, end: 58, style: DIM_STYLE }] });
-    // 首行：│ + >_ berry-agent (v0.1.1)（宽 23：3+11+9）+ 垫 33 + │；三段内容游程
-    // nameStart = 1+3 = 4、名段 [4,15)、版本段 [15,24)
-    expect(styled[1]!.plain).toBe(`│>_ berry-agent (v0.1.1)${' '.repeat(33)}│`);
+  it('平面形 80 列：1 空行 + 两列缩进 `>_ berry-agent (v…)`（>_ accent/名 bold/版本 dim）+ model 行（标签 dim）+ 五列缩进目录行（dim 裸路径）；全行无框字符（修前红：圆角框五行形）', () => {
+    const styled = renderBlockStyledLines(headerBlock({ directory: '~/w/demo' }), 80, false); // 首块豁免位——top:0 无垫
+    expect(plains(styled)).toEqual(['', '  >_ berry-agent (v0.1.1)', '  model: zhipu/glm-4.7', '     ~/w/demo']);
+    // 首行三段游程：缩进 [0,2) 裸文本、`>_ ` [2,5) accent、名 [5,16) bold、版本 [16,25) dim
     expect(styled[1]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 1, end: 4, style: DIM_STYLE },
-      { start: 4, end: 15, style: { bold: true } },
-      { start: 15, end: 24, style: DIM_STYLE },
-      { start: 57, end: 58, style: DIM_STYLE },
+      { start: 2, end: 5, style: ACCENT_STYLE },
+      { start: 5, end: 16, style: { bold: true } },
+      { start: 16, end: 25, style: DIM_STYLE },
     ]);
-    // model/directory 行：内容零游程（默认前景）+ 左右框符 dim
-    expect(styled[2]!.plain.startsWith('│model: zhipu/glm-4.7')).toBe(true);
-    expect(styled[2]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 57, end: 58, style: DIM_STYLE },
-    ]);
-    expect(styled[3]!.plain.startsWith('│directory: /Users/w/demo')).toBe(true);
+    // model 行：标签段 dim（[2,9) = 'model: '）、值段裸文本（默认前景）
+    expect(styled[2]!.runs).toEqual([{ start: 2, end: 9, style: DIM_STYLE }]);
+    // 目录行：五列缩进裸文本 + 路径段 dim（[5,13)——无 'directory: ' 标签）
+    expect(styled[3]!.runs).toEqual([{ start: 5, end: 13, style: DIM_STYLE }]);
+    for (const line of styled) for (const ch of FRAME_CHARS) expect(line.plain).not.toContain(ch);
   });
 
-  it('窄终端随收：40 列 inner=36（columns−4）；CJK 宽算术——stringWidth(plain) 恒 inner+2（垫空显示宽账）', () => {
-    const styled = renderBlockStyledLines(headerBlock({ directory: '/w/中文目录' }), 40, false);
-    expect(styled).toHaveLength(5);
-    const top = styled[0]!;
-    expect(top.plain).toBe(`╭${'─'.repeat(36)}╮`); // inner 36 = min(40−4, 56)
-    // directory 行：内容宽 = 'directory: /w/中文目录'（12 + 8 = 20 显示宽），
-    // 垫空 16 → │ 落码位 37（码位 length = 38 ≠ 显示宽 38——CJK 垫空按显示宽算术）
-    const dirLine = styled[3]!;
-    expect(stringWidth(dirLine.plain)).toBe(38); // inner + 2
-    expect(dirLine.plain.endsWith('│')).toBe(true);
-    expect(dirLine.plain.startsWith('│directory: /w/中文目录')).toBe(true);
-    // 右框符游程端点是码位账：[plain.length−1, plain.length)
-    expect(dirLine.runs[dirLine.runs.length - 1]).toEqual({
-      start: dirLine.plain.length - 1,
-      end: dirLine.plain.length,
-      style: DIM_STYLE,
-    });
+  it('窄宽金样同形（session_header_clamps_to_narrow_width 对位）：44 列四行 + 权限行皆 ≤ 44、目录裸路径不截；danger 档权限行 = 标签 dim + 值 error bold', () => {
+    const styled = renderBlockStyledLines(
+      headerBlock({ version: 'test', model: 'gpt-5.6-sol', directory: 'project', permissionWord: '无沙箱' }),
+      44,
+      false,
+    );
+    expect(plains(styled)).toEqual([
+      '',
+      '  >_ berry-agent (vtest)',
+      '  model: gpt-5.6-sol',
+      '     project',
+      '  权限：无沙箱',
+    ]);
+    for (const line of styled) expect(stringWidth(line.plain)).toBeLessThanOrEqual(44);
+    // 权限行：缩进裸文本 + 标签 [2,5) dim（'权限：' 三码元〔端点是 UTF-16 下标〕、显示宽六列）+ 值 [5,8) error bold
+    expect(styled[4]!.runs).toEqual([
+      { start: 2, end: 5, style: DIM_STYLE },
+      { start: 5, end: 8, style: PERMISSION_VALUE_STYLE },
+    ]);
   });
 
-  it('超长 directory ellipsize 收口 + 空值诚实缺席（空版本裸名/空 model 行不显）', () => {
-    // 80 列 inner 56：超长目录截断（'directory: ' 11 + 目录 100 → ellipsize 至 56）
-    const long = renderBlockStyledLines(headerBlock({ directory: '/'.repeat(100) }), 80, false);
-    const dirLine = long[3]!;
-    expect(dirLine.plain).toBe(`│directory: ${'/'.repeat(44)}…│`); // 11 + 44 + 1 = 56
-    // 空串三缺席位：空版本（裸名无缀）+ 空 model（行不显）+ 空 directory（行不显）
+  it('权限提示行缺席律：permissionWord 缺席 / 空串皆无该行（非 danger 档建卡）', () => {
+    expect(renderBlockStyledLines(headerBlock(), 80, false)).toHaveLength(4);
+    expect(renderBlockStyledLines(headerBlock({ permissionWord: '' }), 80, false)).toHaveLength(4);
+  });
+
+  it('目录行超宽：段感知中段截断（codex center_truncate_path 同律；预算 = 列宽 − 5）——首段/…/尾两段、整行恰 ≤ 列宽', () => {
+    // 28 列路径在 29 列终端：预算 24 → '~/hello/the/…/very/fast'（23 列；codex 单测样例同值）
+    const styled = renderBlockStyledLines(headerBlock({ directory: '~/hello/the/fox/is/very/fast' }), 29, false);
+    expect(styled[3]!.plain).toBe('     ~/hello/the/…/very/fast');
+    expect(stringWidth(styled[3]!.plain)).toBe(28);
+    // 同路径 33 列恰容（预算 28）：不截
+    const fit = renderBlockStyledLines(headerBlock({ directory: '~/hello/the/fox/is/very/fast' }), 33, false);
+    expect(fit[3]!.plain).toBe('     ~/hello/the/fox/is/very/fast');
+    // 截断后路径段仍整段 dim（游程随词面长度）
+    expect(styled[3]!.runs).toEqual([{ start: 5, end: 28, style: DIM_STYLE }]);
+  });
+
+  it('目录行超宽：无分隔符长串前置 … 保尾（金样 session_header_halfwidth_directory 的截断形——codex front_truncate 兜底）', () => {
+    // 36 字符无分隔符串在 20 列终端：预算 15 → '…' + 尾 14 字符
+    const styled = renderBlockStyledLines(
+      headerBlock({ directory: 'abcdefghijklmnopqrstuvwxyz0123456789' }),
+      20,
+      false,
+    );
+    expect(styled[3]!.plain).toBe('     …wxyz0123456789');
+    expect(stringWidth(styled[3]!.plain)).toBe(20);
+  });
+
+  it('金样 halfwidth 入参备案：42 列下 berry 宽度账（半浊点字素 1 列）不触发截断——codex display_width 半浊点各记 +1（50 列）才截；宽度账差异归引擎泳道', () => {
+    const half = 'ｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟ-project';
+    expect(stringWidth(half)).toBe(22); // 7 对（各 1+1）+ '-project' 8
+    const styled = renderBlockStyledLines(headerBlock({ directory: half }), 42, false);
+    expect(styled[3]!.plain).toBe(`     ${half}`);
+  });
+
+  it('CJK 目录宽算术：五列缩进 + 路径显示宽账；超宽兜底前置 … 按字素收尾不撕宽字', () => {
+    const wide = renderBlockStyledLines(headerBlock({ directory: '~/w/中文目录' }), 40, false);
+    expect(wide[3]!.plain).toBe('     ~/w/中文目录');
+    expect(stringWidth(wide[3]!.plain)).toBe(17); // 5 + 4 + 8
+    // 16 列终端：预算 11 < 12，段形全不容 → 前置 … 保尾（尾 10 列 = 'w/中文目录'）
+    const narrow = renderBlockStyledLines(headerBlock({ directory: '~/w/中文目录' }), 16, false);
+    expect(narrow[3]!.plain).toBe('     …w/中文目录');
+    expect(stringWidth(narrow[3]!.plain)).toBe(16);
+  });
+
+  it('极窄终端：列宽 < 5 目录预算 0——五列缩进行经出口帽尾截 `…`（codex truncate_line_with_ellipsis_if_overflow 同律）；首行/model 行同帽、省略号随截断点着色', () => {
+    const styled = renderBlockStyledLines(headerBlock(), 4, false);
+    expect(plains(styled)).toEqual(['', '  >…', '  m…', '   …']);
+    for (const line of styled) expect(stringWidth(line.plain)).toBeLessThanOrEqual(4);
+    // capStyledLine 律：省略号随截断点既有着色——首行 … 落 accent 段延伸、model 行 … 落 dim 段延伸
+    expect(styled[1]!.runs).toEqual([{ start: 2, end: 4, style: ACCENT_STYLE }]);
+    expect(styled[2]!.runs).toEqual([{ start: 2, end: 4, style: DIM_STYLE }]);
+  });
+
+  it('空值诚实缺席：空版本裸名（无缀）/ 空 model 行不显 / 空 directory 行不显', () => {
     const sparse = renderBlockStyledLines(headerBlock({ version: '', model: '', directory: '' }), 80, false);
-    expect(sparse).toHaveLength(3); // 顶框 + 首行 + 底框
-    expect(sparse[1]!.plain).toBe(`│>_ berry-agent${' '.repeat(42)}│`); // 头宽 14 + 垫 42 = 56
+    expect(plains(sparse)).toEqual(['', '  >_ berry-agent']);
     expect(sparse[1]!.runs).toEqual([
-      { start: 0, end: 1, style: DIM_STYLE },
-      { start: 1, end: 4, style: DIM_STYLE },
-      { start: 4, end: 15, style: { bold: true } },
-      { start: 57, end: 58, style: DIM_STYLE },
+      { start: 2, end: 5, style: ACCENT_STYLE },
+      { start: 5, end: 16, style: { bold: true } },
     ]);
   });
 
-  it('极窄终端（inner ≤ 0）零行诚实缺席', () => {
-    expect(renderBlockStyledLines(headerBlock(), 4, false)).toEqual([]); // columns−4 = 0
+  it('centerTruncatePath 直测：codex text_formatting 四单测样例同值 + 零宽/单列守卫', () => {
+    expect(centerTruncatePath('/Users/codex/Public', 40)).toBe('/Users/codex/Public'); // 不超宽原样
+    expect(centerTruncatePath('~/hello/the/fox/is/very/fast', 24)).toBe('~/hello/the/…/very/fast');
+    expect(centerTruncatePath('C:/Users/codex/Projects/super/long/windows/path/file.txt', 36)).toBe(
+      'C:/Users/codex/…/path/file.txt',
+    );
+    expect(centerTruncatePath('~/supercalifragilisticexpialidocious', 18)).toBe('~/…cexpialidocious'); // 单长段前置 … 截尾
+    expect(centerTruncatePath('abc', 0)).toBe(''); // 预算 0 → 空串（codex max_width == 0 律）
+    expect(centerTruncatePath('abcdef', 1)).toBe('…'); // 预算 1 → 裸省略号
+    expect(centerTruncatePath('/', 5)).toBe('/'); // 纯根不截
   });
 
-  it('构造注入：header 在场即 durable 首块；缺席 = 无头卡旧形（viewer 复用/测试基线零扰动）', () => {
-    const withHeader = new LiveTranscript({ header: { version: '1.0.0', model: 'm-1', directory: '/w' } });
+  it('构造注入：header 在场即 durable 首块（块携构造期主题 + 权限词——建卡时定格）；缺席 = 无头卡旧形（viewer 复用/测试基线零扰动）', () => {
+    const withHeader = new LiveTranscript({
+      header: { version: '1.0.0', model: 'm-1', directory: '~/w', permissionWord: '无沙箱' },
+    });
     expect(withHeader.snapshot).toHaveLength(1);
-    expect(withHeader.snapshot[0]!.kind).toBe('session-header');
+    // 块 = 装配快照四值 + 主题引用（accent/error 语义键渲染位取用——与 user/notice 块同携主题律）
+    expect(withHeader.snapshot[0]).toEqual({
+      kind: 'session-header',
+      version: '1.0.0',
+      model: 'm-1',
+      directory: '~/w',
+      permissionWord: '无沙箱',
+      theme: DEFAULT_THEME,
+    });
     expect(dialogueBlockCount(withHeader.snapshot)).toBe(0); // 头卡不计对话块
     expect(withHeader.blockCount).toBe(1); // 块位账计入（帽观测面不排除）
     expect(new LiveTranscript().snapshot).toHaveLength(0); // 缺席旧形
   });
 
-  it('loadProjection 前插同源：投影重建头卡仍首位 + 帽裁同队让位（头卡无特权位）', () => {
-    const t = new LiveTranscript({ header: { version: '1.0.0', model: 'm-1', directory: '/w' }, blockCap: 3 });
+  it('loadProjection 前插同源：投影重建头卡仍首位（权限词随装配快照同值——切档不回改的结构位）+ 帽裁同队让位（头卡无特权位）', () => {
+    const t = new LiveTranscript({
+      header: { version: '1.0.0', model: 'm-1', directory: '~/w', permissionWord: '无沙箱' },
+      blockCap: 3,
+    });
     t.loadProjection([userMsg('你好'), assistantMsg('在的')]);
     expect(t.blockCount).toBe(3); // 头卡 + user + assistant = 3 ≤ 帽 3
     expect(t.snapshot[0]!.kind).toBe('session-header'); // 前插首位——repaint 不换头
+    expect(t.snapshot[0]).toMatchObject({ permissionWord: '无沙箱', directory: '~/w' }); // 重铸同值
     expect(dialogueBlockCount(t.snapshot)).toBe(2);
     // 超帽裁前缀：头卡与旧对话块同队让位（slice 卸前缀——头卡块 0 先出列）
     t.loadProjection([userMsg('a'), assistantMsg('b'), userMsg('c')]);
@@ -2501,60 +2630,49 @@ describe('LiveTranscript 问答落史行块（挖掘 36 轮 [2]——ask-decisio
 
 /* ---------------- 回合收尾块（挖掘 43 轮件 A——turn-recap live-only 旁支） ---------------- */
 
-describe('LiveTranscript 回合收尾块（挖掘 43 轮件 A——turn-recap durable 化）', () => {
-  /** 收尾块速构（渲染面直锁——theme 可覆写锁弱线双档） */
-  const recapBlock = (label: string, theme = DEFAULT_THEME): TranscriptBlock => ({
-    kind: 'turn-recap',
-    label,
-    theme,
+describe('LiveTranscript 回合收尾块（挖掘 43 轮件 A——turn-recap live-only 旁支；R29/spec-95 Codex 形）', () => {
+  /** 收尾块速构（渲染面直锁） */
+  const recapBlock = (label: string): TranscriptBlock => ({ kind: 'turn-recap', label });
+
+  it('2 列缩进 dim 文本行（修前红：旧形 ── 壳 + 右缘 ─ 补至列宽 + weakRule 染色）：label 裸词面前插两空格、整行单 DIM 游程、不全宽补齐', () => {
+    const label = '用时 1m 5s · 14:32 · 工具 1';
+    const lines = renderBlockStyledLines(recapBlock(label), 80, false);
+    expect(lines).toHaveLength(1); // 一行制（宽内不折）
+    expect(lines[0]!.plain).toBe('  ' + label); // 2 列缩进（对标来源 separators.rs:150 indent "  "）
+    expect(stringWidth(lines[0]!.plain)).toBe(stringWidth(label) + 2); // 修前红锚：旧形宽恰 80（─ 补齐）
+    expect(lines[0]!.plain).not.toContain('──'); // 段头段尾壳退役
+    expect(lines[0]!.runs).toHaveLength(1); // 整行单游程 dim
+    expect(lines[0]!.runs[0]).toMatchObject({ start: 0, end: lines[0]!.plain.length, style: { dim: true } });
   });
 
-  it('词面 + 右缘补齐 + 弱线双档色：label 形单行宽恰列宽、weakRule 在场 fg 单游程 / 缺席回退 DIM', () => {
-    // 修前红：union 无此 kind——switch 穷尽性红（无 default 的联合穷尽杠杆同 ask-decision）
-    const label = '── 用时 1m 05s · 工具 1';
-    const labeled = renderBlockStyledLines(recapBlock(label), 80, false);
-    expect(labeled).toHaveLength(1); // 一行制
-    expect(labeled[0]!.plain.startsWith(label)).toBe(true);
-    expect(stringWidth(labeled[0]!.plain)).toBe(80); // 右缘 ─ 补至列宽（appendClosingLine 逐字节同形——合成移渲染时刻）
-    expect(labeled[0]!.plain.slice(label.length)).toBe('─'.repeat(80 - stringWidth(label)));
-    // 弱线双档（V-3 注⑨② 收尾行同律）：weakRule 在场整行单游程 fg
-    const themed = renderBlockStyledLines(
-      recapBlock(label, { ...DEFAULT_THEME, weakRule: colorRgb('#44505a') }),
-      80,
-      false,
-    );
-    expect(themed[0]!.runs).toHaveLength(1);
-    expect(themed[0]!.runs[0]).toMatchObject({
-      start: 0,
-      end: themed[0]!.plain.length,
-      style: { fg: colorRgb('#44505a') },
-    });
-    // 缺席回退 DIM（DEFAULT_THEME = dark@16 双缺席——theme.test 明锁）
-    expect(labeled[0]!.runs[0]!.style.dim).toBe(true);
+  it('超宽按列宽折行 + 续行同 2 列缩进（textwrap initial/subsequent indent 同义——旧形单行出口帽截断退役）', () => {
+    const label = '收尾'.repeat(20); // 宽 40 > 30
+    const lines = renderBlockStyledLines(recapBlock(label), 30, false);
+    expect(lines.length).toBeGreaterThan(1); // 折行非截断（修前红：旧形 1 行 capStyledLine 截断）
+    for (const line of lines) {
+      expect(stringWidth(line.plain)).toBeLessThanOrEqual(30);
+      expect(line.plain.startsWith('  ')).toBe(true); // 首行与续行同缩进
+      expect(line.runs.every((run) => run.style.dim === true)).toBe(true);
+    }
+    // 折行无损：各行剥缩进后拼回即原 label（按字素硬断——无空格可断）
+    expect(lines.map((line) => line.plain.slice(2)).join('')).toBe(label);
   });
 
-  it('纯线形 + 随宽重算：label 空 = 全宽 ─；同块两宽两次渲染行宽随 columns（渲染时合成——resize 增益锁）', () => {
-    const bare = renderBlockStyledLines(recapBlock(''), 40, false);
-    expect(bare).toHaveLength(1);
-    expect(bare[0]!.plain).toBe('─'.repeat(40)); // 纯线全宽（≤60s 无标签档的等价形）
-    const block = recapBlock('── 用时 1m 05s');
-    expect(stringWidth(renderBlockStyledLines(block, 80, false)[0]!.plain)).toBe(80);
-    expect(stringWidth(renderBlockStyledLines(block, 40, false)[0]!.plain)).toBe(40); // 写时定格形不可能——每渲染按现 columns
-  });
-
-  it('超宽出口帽：label 宽 > 列宽时整字截断（简行族同律——capStyledLine 兜底）', () => {
-    const wide = renderBlockStyledLines(recapBlock('收尾'.repeat(20)), 30, false); // label 宽 40 > 30
-    expect(wide).toHaveLength(1);
-    expect(stringWidth(wide[0]!.plain)).toBeLessThanOrEqual(30);
+  it('极窄（列宽 ≤ 2）零缩进；空 label 零行（缺席元数据不占行）', () => {
+    const narrow = renderBlockStyledLines(recapBlock('用时 5s'), 2, false);
+    expect(narrow[0]!.plain.startsWith('用')).toBe(true); // 无缩进直落
+    expect(renderBlockStyledLines(recapBlock(''), 80, false)).toEqual([]);
   });
 
   it('直播腿：appendTurnRecap 入块账（尾块在场 + dialogueBlockCount 计入）+ 占帽同律（trimToCap 触发）', () => {
-    // 修前红：appendTurnRecap 未存在（TS2339）
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: assistantMsg('答') });
     const before = dialogueBlockCount(t.snapshot);
-    t.appendTurnRecap({ label: '── 用时 1m 05s' });
-    expect(t.snapshot[t.snapshot.length - 1]).toMatchObject({ kind: 'turn-recap', label: '── 用时 1m 05s' });
+    t.appendTurnRecap({ label: '用时 1m 5s · 14:32 · 工具 1' });
+    expect(t.snapshot[t.snapshot.length - 1]).toMatchObject({
+      kind: 'turn-recap',
+      label: '用时 1m 5s · 14:32 · 工具 1',
+    });
     expect(dialogueBlockCount(t.snapshot)).toBe(before + 1); // 块账在册——非瞬时行
     // 占帽：饱和块账后再铸 → trimToCap 让位最旧（与 user/assistant 块同律不分叉）
     for (let i = 0; i < TRANSCRIPT_BLOCK_CAP + 5; i++) apply(t, { type: 'message_end', message: userMsg(`消息 ${i}`) });
@@ -2564,7 +2682,7 @@ describe('LiveTranscript 回合收尾块（挖掘 43 轮件 A——turn-recap du
 
   it('live-only 锁：loadProjection 投影重建后诚实消失（无 durable 源参——scrollback 是呈现缓存非事实源）', () => {
     const t = new LiveTranscript();
-    t.appendTurnRecap({ label: '── 用时 1m 05s' });
+    t.appendTurnRecap({ label: '用时 1m 5s' });
     expect(t.snapshot.some((b) => b.kind === 'turn-recap')).toBe(true);
     // 回归锁：重建后块账不含 turn-recap 即绿（防后人误补 durable 化）
     t.loadProjection([
@@ -3367,8 +3485,8 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     expect(bodyRow.runs).toContainEqual({ start: 3, end: 7, style: { fg: ansiColor(1) } });
   });
 
-  it('三排除位铸卡锁：bash 与 edit diff 与 background 卡 bodyRuns 结构性缺席（回落单色）', () => {
-    // bash：exec 窗整窗单 DIM 无消费位（省解析）
+  it('铸卡排除位翻锁（R17 之一）：bash 卡走 cardBodyStyledOf 携 bodyRuns（修前 bash 排除位 bodyRuns 缺席必红）；edit diff 与 background 两排除位维持', () => {
+    // bash：exec 窗折叠叠 DIM / 展开原色——SGR 游程消费位在场（省解析的旧理由随窗形翻档失效）
     const t1 = new LiveTranscript();
     apply(t1, {
       type: 'message_end',
@@ -3377,7 +3495,11 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     apply(t1, { type: 'message_end', message: toolResultMsg('\x1b[31mout\x1b[0m', { toolCallId: 'tc1' }) });
     apply(t1, { type: 'agent_end', status: 'completed' });
     const bashCard = t1.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(bashCard.bodyRuns).toBeUndefined();
+    expect(bashCard.body).toEqual(['out']);
+    expect(bashCard.bodyRuns).toEqual([[{ start: 0, end: 3, style: { fg: ansiColor(1) } }]]);
+    // 渲染链消费：折叠档窗体行红 + dim 并置
+    const row = renderBlockStyledLines(bashCard, 40).find((l) => l.plain.includes('out'))!;
+    expect(row.runs).toContainEqual({ start: 4, end: 7, style: { fg: ansiColor(1), dim: true } });
     // edit diff 档：patch 参数面保真不解析
     const t2 = new LiveTranscript();
     apply(t2, {

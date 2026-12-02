@@ -171,14 +171,16 @@ export type ManualOutcome = 'compacted' | 'nothing' | 'failed' | 'queued' | 'pen
 /**
  * compactNow 入参（05 §2.2 第 6/7 条）：instructions = 摘要指引参（用户
  * 拍板——承 ZCode `/compact <instructions>`；透传至摘要 prompt「补充指引：」
- * 块，不入 compaction/start 载荷）；busy = 目标会话 run 在飞位（**命令
- * handler 层执法后随参传入**——服务层无驱动边，DAG 不为 busy 判断新边；
- * true = 排队形入手动排队位、false/缺席 = 立即形入全局串行链执行）。
+ * 块，不入 compaction/start 载荷）；busy = 目标会话 run 在飞位（服务层无
+ * 驱动边，DAG 不为 busy 判断新边——由调用方判定后传入；true = 排队形入手动
+ * 排队位、false/缺席 = 立即形入全局串行链执行）。2026-12-02 TUI 对标 Codex
+ * 批 R27 让位注：TUI `/compact` 命令腿不再传 busy（聚焦会话 run 在飞时 TUI
+ * 提交路由任务门先行报错留稿，命令腿恒立即形）；位保留供服务层排队形。
  */
 export interface ManualCompactOptions {
   /** 摘要指引（/compact 尾参全文 join 复原；空串/缺席 = 无指引） */
   readonly instructions?: string;
-  /** busy 位（handler 层读驱动 running 位判定后传入；缺省 false） */
+  /** busy 位（调用方判定后传入；缺省 false——TUI 命令腿自 R27 让位后不传） */
   readonly busy?: boolean;
 }
 

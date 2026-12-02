@@ -2,7 +2,7 @@
  * TuiBackend 九面板 theme 接线词法锁（界面美化役 L1-04——半程态收口）。
  *
  * 锁面：tui-backend.ts 九处副屏面板构造块（/usage /help /status /debug
- * /skills /guide /thinking /model /sandbox）各含 `theme: this.theme` 注入
+ * /skills /guide /thinking /model /permissions〔2026-12-02 R39 起承 /sandbox 位〕）各含 `theme: this.theme` 注入
  * ——与已接位（CallsViewer/RewindPicker/FeedbackViewer/ThemePicker/
  * DiffViewer/JobsViewer 等）同形同位：头行 accent 着色（headStyleOf 消费在
  * 各 viewer 件内，注入缺席即回退 DEFAULT_THEME 缺色档）。
@@ -23,7 +23,7 @@ const PANELS = [
   'GuideViewer',
   'ThinkingPicker',
   'ModelPicker',
-  'SandboxPicker',
+  'PermissionsPicker',
 ] as const;
 
 describe('TuiBackend 九面板 theme 接线词法锁（界面美化役 L1-04）', () => {

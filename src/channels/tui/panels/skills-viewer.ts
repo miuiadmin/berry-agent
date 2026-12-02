@@ -10,14 +10,22 @@
  *   （SessionPicker 同序律）——提交与否归用户，面板永不触发执行；
  * - **光标选择模型**（SessionPicker 同基建）：↑/↓ 移动（PgUp/PgDn 翻选、
  *   Home/End 到首尾）+ 光标驱动视口夹取；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面补丁三件套与件 8 同律。
+ * - **退出键面**：q/Esc 退出、Ctrl+C 退出选择器回原会话（R26 选择器族——
+ *   不打断在飞 run）、Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面
+ *   补丁与件 8 同律（ctrl+c 一键自此分立）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { fitLine, fitRowSegments } from '../row-segments.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
-import { activeRowStyleOf, CURSOR_MARK, headStyleOf, PICKER_HEAD_MARK } from './panel-chrome.js';
+import {
+  activeRowStyleOf,
+  activeSecondaryStyleOf,
+  CURSOR_MARK,
+  headStyleOf,
+  paintSelectionRow,
+  PICKER_HEAD_MARK,
+} from './panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 
@@ -41,6 +49,10 @@ export interface SkillsViewerOptions {
   readonly onSelect: (index: number) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -75,9 +87,7 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
 export class SkillsViewer implements OverlayContent {
   private readonly entries: readonly SkillListEntry[];
   private readonly onSelect: (index: number) => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 光标行（清单下标；空表恒 0） */
   private cursor = 0;
@@ -89,18 +99,22 @@ export class SkillsViewer implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
 
   constructor(options: SkillsViewerOptions) {
     this.entries = options.entries;
     this.onSelect = options.onSelect;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
   }
 
   /** 量高：头行 + 清单全量 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化） */
@@ -145,7 +159,9 @@ export class SkillsViewer implements OverlayContent {
       region.row + region.height - 1,
       region.col,
       fitLine(
-        this.entries.length === 0 ? 'q/esc 返回' : hintLine('↑↓ 移动', 'enter 填入输入框', 'q/esc 返回'),
+        this.entries.length === 0
+          ? hintLine('q/esc 返回', 'ctrl+c 返回')
+          : hintLine('↑↓ 移动', 'enter 填入输入框', 'q/esc 返回', 'ctrl+c 返回'),
         region.width,
       ),
       HINT_STYLE,
@@ -162,10 +178,16 @@ export class SkillsViewer implements OverlayContent {
     // 右段预算律单源：层名（插件 id 无界）先按预算 … 截断再右对齐（窄窗不再
     // 负起列劈毁技能名）
     const fit = fitRowSegments(left, right, width);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底（到右缘——截断行尾段亦补齐），再写段——左段主样式、右段辅助段次级段样式
+    //（同底、去 dim、不 bold；「全 spans 覆写为 accent」自 R-9 形退役）；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + width - fit.rightWidth, fit.right, active ?? HINT_STYLE);
+    if (fit.rightWidth > 0) {
+      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
+    }
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 选定/取消 → 移动键 */
@@ -184,9 +206,12 @@ export class SkillsViewer implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件 8 同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件 8 同律）

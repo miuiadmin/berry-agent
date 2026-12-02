@@ -6,20 +6,38 @@
  * 未知语言 `resolveSpec` 返 **null**（消费方诚实退单色——不发明半高亮）。
  * 围栏开栏期经 tokenizeLine 增量高亮（闭栏才走 highlight 全量——流式防
  * 闪烁律在消费方 markdown 件）。
+ *
+ * R08 扩语言（2026-12-02 TUI 对标 Codex 批——07 篇 L207 注）：别名表增 13
+ * 语言（语言名 + 文件扩展名双域键——languageForPath 直查同表）；对标来源
+ * codex render/highlight.rs find_syntax 补丁别名（csharp/c-sharp→c#、cu/cuh/
+ * cppm/cxxm/ixx→cpp、golang、python3、shell）全对位。
  */
 import { tokenize } from './scan.js';
 import type { HighlightToken, LanguageSpec } from './scan.js';
 import {
   BASH_SPEC,
+  CPP_SPEC,
+  CSHARP_SPEC,
   CSS_SPEC,
+  C_SPEC,
+  DOCKER_SPEC,
   GO_SPEC,
   HTML_SPEC,
+  JAVA_SPEC,
   JS_SPEC,
   JSON_SPEC,
+  KOTLIN_SPEC,
+  LUA_SPEC,
+  MAKE_SPEC,
   MARKDOWN_SPEC,
+  PHP_SPEC,
   PYTHON_SPEC,
+  RUBY_SPEC,
   RUST_SPEC,
+  R_SPEC,
   SQL_SPEC,
+  SWIFT_SPEC,
+  TOML_SPEC,
   TS_SPEC,
   YAML_SPEC,
 } from './languages.js';
@@ -67,6 +85,42 @@ const ALIASES: Readonly<Record<string, LanguageSpec>> = {
   htm: HTML_SPEC,
   xml: HTML_SPEC,
   svg: HTML_SPEC,
+  // R08 扩语言别名（语言名 + 扩展名；cu/cuh/cppm/cxxm/ixx 归 cpp——对标来源
+  // codex CUDA 与 C++ 模块接口扩展名补丁同律）
+  java: JAVA_SPEC,
+  c: C_SPEC,
+  h: C_SPEC,
+  cpp: CPP_SPEC,
+  'c++': CPP_SPEC,
+  cc: CPP_SPEC,
+  cxx: CPP_SPEC,
+  hpp: CPP_SPEC,
+  hh: CPP_SPEC,
+  hxx: CPP_SPEC,
+  cu: CPP_SPEC,
+  cuh: CPP_SPEC,
+  cppm: CPP_SPEC,
+  cxxm: CPP_SPEC,
+  ixx: CPP_SPEC,
+  csharp: CSHARP_SPEC,
+  'c-sharp': CSHARP_SPEC,
+  'c#': CSHARP_SPEC,
+  cs: CSHARP_SPEC,
+  kotlin: KOTLIN_SPEC,
+  kt: KOTLIN_SPEC,
+  kts: KOTLIN_SPEC,
+  swift: SWIFT_SPEC,
+  ruby: RUBY_SPEC,
+  rb: RUBY_SPEC,
+  php: PHP_SPEC,
+  toml: TOML_SPEC,
+  lua: LUA_SPEC,
+  r: R_SPEC,
+  makefile: MAKE_SPEC,
+  make: MAKE_SPEC,
+  mk: MAKE_SPEC,
+  dockerfile: DOCKER_SPEC,
+  docker: DOCKER_SPEC,
 };
 
 /**

@@ -16,13 +16,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { ACTIVE_MARKER_BASENAME } from './single-instance.js';
-import {
-  assembleHostStack,
-  createControlOpensFor,
-  execResultRendererLines,
-  readDoorsSegmentLive,
-  readTriggerOpensLive,
-} from './assembly.js';
+import { assembleHostStack, createControlOpensFor, readDoorsSegmentLive, readTriggerOpensLive } from './assembly.js';
 import type { AssemblySuccess } from './assembly.js';
 import type { CorePluginReference } from './loader.js';
 import type { PluginContext } from './plugin-context.js';
@@ -43,6 +37,7 @@ import { createAuditFace } from '../persist/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import type {
+  AgentEvent,
   AgentMessage,
   ApprovalAskAnswer,
   ApprovalAskRequest,
@@ -50,6 +45,11 @@ import type {
   UiCallLedgerEntry,
 } from '../contracts/index.js';
 import type { UiBackend } from '../channels/index.js';
+// 测试文件豁免拓扑执法（02 §4.3 #4 两账分离——harness 全真组合跨模块合法）：
+// TUI 对标 Codex 批 R28/R17 装配锁需要渲染管线真身（深路径仅此测试消费）
+import { lookupToolRenderer } from '../channels/index.js';
+import { ansiColor } from '../channels/engine/index.js';
+import { LiveTranscript, renderBlockStyledLines, type TranscriptBlock } from '../channels/tui/backend/transcript.js';
 import type { GoalService } from '../../plugins/goal/index.js';
 import type { JobRegistry } from '../../plugins/subagent/index.js';
 import { fauxProvider } from '../llm/index.js';
@@ -3284,30 +3284,98 @@ describe('自定义渠道 env 豁免快照过滤（R-1 评审修复役——修�
   });
 });
 
-/* ---------------- UX 五问题批④：exec 内建渲染器（Exit code 行呈现层过滤） ---------------- */
+/* ---------------- TUI 对标 Codex 批 R28/R17：exec 内建渲染器装配锁（生产装配下 exec 输出窗可达） ---------------- */
 
-describe('execResultRendererLines（bash 卡体呈现腿——纯函数）', () => {
-  /** toolResult 消息面文本块速构 */
-  const contentOf = (text: string): Array<{ type: 'text'; text: string }> => [{ type: 'text', text }];
-
-  it('Exit code 行两形滤除（数字码 / null 信号终止）——数据面文本其余行原样', () => {
-    const lines = execResultRendererLines(contentOf('Exit code: 0\nstdout 第 1 行\nstdout 第 2 行'));
-    expect(lines).toEqual([[{ text: 'stdout 第 1 行' }], [{ text: 'stdout 第 2 行' }]]); // 信息零值不占屏（成功腿 0 同滤——退出码改由状态行承载防双报）
-    const failed = execResultRendererLines(contentOf('Exit code: 1\nerr'));
-    expect(failed).toEqual([[{ text: 'err' }]]); // 失败腿同滤（码进状态行 (1)）
-    const nulled = execResultRendererLines(contentOf('Exit code: null（信号终止）'));
-    expect(nulled).toEqual([]); // 信号终止形同滤
-  });
-
-  it('Exit code 变形不误滤（前缀/内嵌/后缀文本同在）——判形锚整行', () => {
-    const keep = execResultRendererLines(contentOf('前缀 Exit code: 0\nExit code: 0 后缀\nExit code:'));
-    expect(keep).toHaveLength(3); // 整行恒等才滤——子串形原样保留
-  });
-
-  it('非文本块 / 空载荷防御：零行不炸（回落恒在律——渲染器结构性不劣化）', () => {
-    expect(execResultRendererLines(undefined)).toEqual([]);
-    expect(execResultRendererLines([{ type: 'image', data: 'x' } as never])).toEqual([]);
-    expect(execResultRendererLines(contentOf(''))).toEqual([]); // 空文本零行——回落宿主缺省（不为空行占位） // 空文本一行空段
+describe('exec 内建渲染器装配锁（TUI 对标 Codex 批 R28/R17——生产装配下 bash 卡 exec 输出窗可达）', () => {
+  it('装配根注册的 bash 渲染器恒让位（renderResult → null）：bash 卡经生产装配链仍呈 exec 输出窗几何 + 分节标记不入预览 + ANSI 保色 + 无状态行（修前渲染器返回行集劫持窗形——exec-diff-005 P0 必红）', async () => {
+    const dir = tmpDir('host-asm-exec-');
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: true,
+      debug: false,
+      version: 'x',
+    });
+    expect(assembly.ok).toBe(true);
+    if (!assembly.ok) return;
+    try {
+      // 装配位注册在场（07 §4.1 ⑥ 内建渲染器挂载位维持）；钩子返回 null = 显式让位
+      // （R17 之一——宿主 exec 输出窗接管；退出码行过滤与分节标记分诊随窗自持）
+      const renderer = lookupToolRenderer('bash');
+      expect(renderer?.renderResult).toBeDefined();
+      expect(
+        renderer!.renderResult!({
+          toolCallId: 'tc1',
+          toolName: 'bash',
+          arguments: { command: 'npm test' },
+          content: [{ type: 'text', text: 'Exit code: 0\n--- stdout ---\nout' }],
+          isError: false,
+          aborted: false,
+        }),
+      ).toBeNull();
+      // 生产链：LiveTranscript 铸卡（cardBodyStyledOf 产 bodyRuns）→ renderBlockStyledLines
+      // （主屏与回看器同管线——渲染器查表命中、让位后 exec 窗接管）
+      const t = new LiveTranscript();
+      const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+      const feed = (event: AgentEvent): void => t.applyEvent({ sessionId: 'sess-aaaaaaaaaa', event }, true);
+      feed({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'npm test' } }],
+          usage,
+          stopReason: 'stop',
+          timestamp: 1,
+        },
+      });
+      feed({
+        type: 'message_end',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc1',
+          toolName: 'bash',
+          // bash 数据面拼装形：退出码首行 + stdout/stderr 分节标记 + 带色输出行
+          content: [
+            {
+              type: 'text',
+              text: 'Exit code: 0\n--- stdout ---\nh1\nh2\nh3\n--- stderr ---\n\x1b[32mPASS\x1b[0m last',
+            },
+          ],
+          isError: false,
+          details: { durationMs: 1230 },
+          timestamp: 2,
+        },
+      });
+      feed({ type: 'agent_end', status: 'completed' }); // bash 入 exec 窗——收口补落单卡
+      const card = t.snapshot.find((b) => b.kind === 'tool-card') as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+      expect(card).toBeDefined();
+      // 折叠态（生产缺省）：compact 卡头 + 尾 3 屏行 + 省略行；分节标记不入预览；无状态行
+      const folded = renderBlockStyledLines(card, 80);
+      expect(folded.slice(1).map((l) => l.plain)).toEqual([
+        '• Ran npm test',
+        '  └ h2',
+        '    h3',
+        '    PASS last',
+        '    +1 行（ctrl+o 展开）', // 隐藏 = 4 输出行 − 3（Exit code / 标记行不计）
+      ]);
+      expect(folded[4]!.runs).toContainEqual({ start: 4, end: 8, style: { fg: ansiColor(2), dim: true } }); // SGR 绿 + DIM 叠加
+      expect(folded.map((l) => l.plain).some((p) => /^• \d/.test(p) || /^\(\d+\) · /.test(p))).toBe(false); // ③ 状态行退役
+      // 展开态（codex detailed 单元格形）：`$ ` 起头命令行 + 全量窗行正常亮度（原色零 dim）
+      // + 标记降 dim 分隔行 + 收尾结果行（details.durationMs=1230 → `✓ • 1.23s`——card.durationMs 消费位）
+      const expanded = renderBlockStyledLines({ ...card, expanded: true }, 80);
+      expect(expanded.slice(1).map((l) => l.plain)).toEqual([
+        '$ npm test',
+        '  └ --- stdout ---',
+        '    h1',
+        '    h2',
+        '    h3',
+        '    --- stderr ---',
+        '    PASS last',
+        '✓ • 1.23s',
+      ]);
+      expect(expanded[7]!.runs).toEqual([{ start: 4, end: 8, style: { fg: ansiColor(2) } }]); // 原色零 dim（续行槽无前缀游程）
+    } finally {
+      await assembly.runtime.shutdown();
+    }
   });
 });
 
@@ -3749,6 +3817,61 @@ describe('持久缺省模型装配序（2026-11-09 缺省模型持久化批—�
     try {
       expect(assembly.stack.model).toBe('ghost-chan/m1'); // durable 生效（fail-loud 不回落）
       expect(text.includes('缺省模型 ghost-chan/m1')).toBe(true); // 在册腿兜发
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
+
+describe('命令面任务门位装配（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：通道命令面 false 组置位）', () => {
+  it('通道命令 false 组置 false（7 枚恒在册 + /danger 条件注册在册则 false）、其余缺省 true；/reload /compact 说明句不再承诺自排队（修前红：无位置位、说明句与任务门矛盾）', async () => {
+    const dir = tmpDir('host-asm-gate-');
+    const faux = fauxProvider({ provider: 'faux-gate', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false, // core 内置态全装——memory-export / credentials / danger 等通道命令在场
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-gate/m1',
+      env: {},
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const list = assembly.stack.channels.listCommands();
+      const bits = Object.fromEntries(list.map((c) => [c.name, c.availableDuringTask]));
+      const byName = Object.fromEntries(list.map((c) => [c.name, c]));
+      // false 组（通道命令面——07 L288 批注逐名映射：Memories 族 / Import / Export / Compact / Logout 族 + 无 Codex 对位 /reload）
+      for (const name of ['memory', 'memory-export', 'memory-import', 'export', 'compact', 'credentials', 'reload']) {
+        expect(bits[name], name).toBe(false);
+      }
+      // /danger 注册是条件性的（core:issue 危险闸面随装配语境）——在册则必 false
+      if ('danger' in bits) expect(bits.danger).toBe(false);
+      // true 组（Codex 对位取 Codex 值 + 无对位缺省——切焦类例外维持可用）
+      for (const name of [
+        'plugins',
+        'doors',
+        'approval',
+        'history',
+        'sessions',
+        'rename',
+        'resume',
+        'usage',
+        'calls',
+        'copy',
+        'tick',
+        'goal',
+        'rewind',
+        'browser',
+      ]) {
+        expect(bits[name], name).toBe(true);
+      }
+      // 说明句同步（纪律 8：不留与新行为矛盾的头注/说明）——聚焦会话在飞时任务门先拒，
+      // handler 层 busy 自排队（/compact）让位、/reload 的排队只剩他会话运行中一形
+      expect(byName.reload?.description).toContain('聚焦会话回复中不可用');
+      expect(byName.reload?.description).not.toContain('挂载态（会话运行中自动排队'); // 旧句（聚焦在飞亦排队的承诺）退役
+      expect(byName.compact?.description).not.toContain('回复进行中会自动排队');
+      expect(byName.compact?.description).toContain('回复进行中不可用');
     } finally {
       await assembly.runtime.shutdown();
     }

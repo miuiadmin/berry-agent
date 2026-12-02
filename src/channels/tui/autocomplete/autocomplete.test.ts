@@ -11,7 +11,6 @@ import { tokenAtCursor } from './token.js';
 import { CombinedAutocompleteProvider } from './autocomplete.js';
 import type { AutocompleteItem, AutocompleteOutcome, AutocompleteResult } from './provider.js';
 import { AutocompletePopup } from './popup.js';
-import { DEFAULT_THEME } from '../theme/index.js';
 
 /** Promise 形判别（union 收窄用类型守卫） */
 function isPromiseOutcome(value: AutocompleteOutcome): value is Promise<AutocompleteResult | null> {
@@ -189,6 +188,31 @@ describe('CombinedAutocompleteProvider 三源路由', () => {
     });
     expect(syncOf(provider.getCompletions({ lines: ['hello wo'], cursorLine: 0, cursorCol: 8 }))).toBeNull();
     expect(syncOf(provider.getCompletions({ lines: ['line0', '/mo'], cursorLine: 1, cursorCol: 3 }))).toBeNull();
+  });
+
+  it('行首空白起手的 `/` token → 命令名源与参数源皆 null（Wave 1a 冷读闸清偿——codex command_under_cursor 要求首行以 `/` 起头；修前红：前导空白后首 token 被判命令段、` /vi` 出弹层）', () => {
+    const queries: string[] = [];
+    const argCalls: string[] = [];
+    const provider = new CombinedAutocompleteProvider({
+      commands: (q) => {
+        queries.push(q);
+        return [item('/vim')];
+      },
+      commandArguments: (cmd) => {
+        argCalls.push(cmd);
+        return [item('y')];
+      },
+    });
+    // 命令名段：` /vi`（前导空格 + 斜杠 token）——首 token 不起于列 0 → null
+    expect(syncOf(provider.getCompletions({ lines: [' /vi'], cursorLine: 0, cursorCol: 4 }))).toBeNull();
+    // 参数段：` /vim sn`——首 token（/vim）不起于列 0 → null
+    expect(syncOf(provider.getCompletions({ lines: [' /vim sn'], cursorLine: 0, cursorCol: 9 }))).toBeNull();
+    expect(queries).toEqual([]); // 命令名源零触达（修前红锚：query 'vi' 到达源）
+    expect(argCalls).toEqual([]);
+    // 对照：顶格 `/vi` 照常路由命令名源（既有律不动）
+    const hit = syncOf(provider.getCompletions({ lines: ['/vi'], cursorLine: 0, cursorCol: 3 }));
+    expect(queries).toEqual(['vi']);
+    expect(hit?.items[0]?.replacement).toBe('/vim');
   });
 
   it('无 token / 源缺席 → null（词位无补全语义——弹层不显）', () => {
@@ -470,7 +494,7 @@ describe('AutocompletePopup', () => {
     expect(model2.getText()).toBe('see @"my file.txt"'); // 引号形防尾空格击穿
   });
 
-  it('渲染：候选行 + 选中行 accent bold + desc 列对齐 dim + 铺底遮蔽（R-6 翻档——› 光标符/inverse/右对齐制退役）', () => {
+  it('渲染：候选行 + 选中行 `› ` 沟槽填充形（16 档 inverse 回退）+ desc 列对齐 dim + 铺底遮蔽（R29/spec-34 翻档）', () => {
     const { popup, refresh } = rig(['/']);
     refresh();
     const grid = new CellGrid(22, 5);
@@ -478,12 +502,18 @@ describe('AutocompletePopup', () => {
     popup.render(grid, { row: 0, col: 0, width: 22, height: 3 });
     // maxLabelW = 7（/memory）→ descCol = 11；descCap = ⌊22×0.7⌋ = 15 →
     // descAvail = 4——中文 desc 宽 8 越帽 … 收口（'查看帮助' → '查…'）
-    expect(readRow(grid, 0, 22)).toBe('  /help    查…');
-    // 选中行（item 0）整行 accent bold：label 段与 desc 段同覆盖、无 inverse
-    expect(grid.getCell(0, 2)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(readRow(grid, 0, 22)).toBe('› /help    查…'); // 选中行 › 沟槽
+    // 选中行（item 0）：缺省 16 档主题 → inverse + bold 整行回退（selectionBg 缺席）、
+    // 无 fg/bg；desc 段走次级段样式（inverse 不 bold）
+    expect(grid.getCell(0, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(0, 2)?.style?.inverse).toBe(true);
     expect(grid.getCell(0, 2)?.style?.bold).toBe(true);
-    expect(grid.getCell(0, 2)?.style?.inverse).toBeUndefined();
-    expect(grid.getCell(0, 11)?.style?.fg).toBe(DEFAULT_THEME.accent); // desc 段同覆盖
+    expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined();
+    expect(grid.getCell(0, 2)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(0, 21)?.style?.inverse).toBe(true); // 整行到右缘
+    expect(grid.getCell(0, 11)?.style?.inverse).toBe(true); // desc 段同底
+    expect(grid.getCell(0, 11)?.style?.bold).toBeUndefined(); // 次级段不 bold
+    expect(grid.getCell(0, 11)?.style?.dim).toBeUndefined(); // 去 dim
     expect(readRow(grid, 1, 22)).toBe('  /model   切…');
     expect(grid.getCell(1, 2)?.style?.fg).toBeUndefined(); // 未选中行默认前景
     expect(grid.getCell(1, 11)?.style?.dim).toBe(true); // desc 段 dim（列对齐制 col 11——修前右对齐 col 14 起）
@@ -508,7 +538,8 @@ describe('AutocompletePopup', () => {
     const grid = new CellGrid(20, 8);
     popup.render(grid, { row: 0, col: 0, width: 20, height: 8 });
     expect(readRow(grid, 0, 20)).toBe('  opt4'); // 窗口滚到 [4,12)（修前 [2,12)——帽 8 下 activeIndex 11 沉窗末）
-    expect(readRow(grid, 7, 20)).toBe('  opt11'); // 高亮行入窗末（› 光标符退役——2 空格缩进）
-    expect(grid.getCell(7, 2)?.style?.fg).toBe(DEFAULT_THEME.accent); // 选中行 accent bold
+    expect(readRow(grid, 7, 20)).toBe('› opt11'); // 高亮行入窗末（R29/spec-34：选中行 › 沟槽）
+    expect(grid.getCell(7, 2)?.style?.bold).toBe(true); // 选中行（16 档 inverse 回退 + bold）
+    expect(grid.getCell(7, 2)?.style?.inverse).toBe(true);
   });
 });

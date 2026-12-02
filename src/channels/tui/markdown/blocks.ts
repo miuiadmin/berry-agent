@@ -63,11 +63,17 @@ export type MarkdownBlock =
   | { readonly type: 'hr' };
 
 /**
- * 围栏开行（```/~~~ 可 repetitions——闭栏同字符等长以上）。info 串取首词
- * 为语言、行尾剩余忽略（CommonMark 语义）——「```python title=x」多词形
+ * 围栏开行（```/~~~ 可 repetitions——闭栏同字符等长以上）。info 串取**首
+ * token** 为语言、行尾剩余忽略（CommonMark 语义）——「```python title=x」多词形
  * 不得整块退化段落（修前单捕获组 + $ 行尾锚定只认单词形）。
+ *
+ * R08 连带件（2026-12-02 TUI 对标 Codex 批——07 篇 L207 注「info string 取首
+ * token」）：token 界扩逗号——「```rust,no_run」语言 = rust（修前整串
+ * 'rust,no_run' 当语言名 → 退单色）。对标来源 codex markdown_render.rs
+ * `s.split([',', ' ', '\t']).next()` 同律；反引号围栏 info 串本不得含反引号
+ * （CommonMark）——捕获类维持排除。捕获空串（```,meta 形）= 无语言。
  */
-const FENCE_RE = /^(`{3,}|~{3,})[ \t]*([^`\s]*).*$/;
+const FENCE_RE = /^(`{3,}|~{3,})[ \t]*([^`\s,]*).*$/;
 /** 标题行（# 1-6 个 + 空格） */
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 

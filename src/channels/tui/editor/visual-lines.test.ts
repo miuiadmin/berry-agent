@@ -3,6 +3,13 @@
  * 显示宽）/ CJK 双宽整字下移不产半字 / 字素家族（emoji 代理对 / ZWJ）跨行
  * 不撕裂 / 行尾光标归属末段 / 显示列反查半字防线 / 前缀宽 / 字素边界算术 /
  * 空串与护栏越界形（width ≤ 0 防御、col 超尾、空 map 回退）。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R30 editor-033 / editor-034（07 §4.1 L211 翻档）：
+ * 折行由纯显示宽硬折改**词边界软折 + 超宽词字素硬折**——以空白分隔的词为
+ * 单位累宽、词放不下即换段；CJK 逐字可断（宽字素两侧为词内断点）；折点
+ * 空白悬挂前段行尾（段 length 含空格、width 不计——续行行首不带空格）；
+ * 缩进与行尾空白不悬挂。无空白 / 无宽字素的行退化为硬折——上方既有硬折
+ * 用例即退化形回归锁。
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -13,6 +20,11 @@ import {
   prefixDisplayWidth,
   prevGraphemeBoundary,
 } from './visual-lines.js';
+
+/** 视觉行文本形读回（段切片——与对标来源金样的 rows 形对拍；不涉段宽账） */
+function rowTexts(text: string, width: number): string[] {
+  return buildVisualLineMap([text], width).map((seg) => text.slice(seg.startCol, seg.startCol + seg.length));
+}
 
 describe('buildVisualLineMap 硬折映射', () => {
   it('不折行：单段全长、行号与双坐标齐', () => {
@@ -145,6 +157,21 @@ describe('findVisualLineAt 逻辑位定位视觉行', () => {
   it('空 map 回退 -1（调用方保证非空——此为兜底真身）', () => {
     expect(findVisualLineAt([], 0, 0)).toBe(-1);
   });
+
+  it('词折下折点归属：折点空格前属前段、空格后（次词首）属次段；悬挂空白内光标仍属前段', () => {
+    // 'hello world foo' @10：段 [0,6) / [6,16)——col 5（hello|␠）行 0、col 6（␠|world）行 1
+    const map = buildVisualLineMap(['hello world foo'], 10);
+    expect(findVisualLineAt(map, 0, 5)).toBe(0);
+    expect(findVisualLineAt(map, 0, 6)).toBe(1);
+    expect(findVisualLineAt(map, 0, 0)).toBe(0);
+    expect(findVisualLineAt(map, 0, 15)).toBe(1); // 行尾属末段
+    // 'ab    cd' @4：段 [0,6) / [6,8)——悬挂空格内的 col 2..5 皆属行 0（修前 col 4 落行 1）
+    const hanging = buildVisualLineMap(['ab    cd'], 4);
+    expect(findVisualLineAt(hanging, 0, 2)).toBe(0);
+    expect(findVisualLineAt(hanging, 0, 3)).toBe(0);
+    expect(findVisualLineAt(hanging, 0, 5)).toBe(0);
+    expect(findVisualLineAt(hanging, 0, 6)).toBe(1);
+  });
 });
 
 describe('colAtDisplayColumn 显示列反查 UTF-16 下标', () => {
@@ -273,5 +300,200 @@ describe('buildVisualLineMap CJK 折行禁则（kinsoku——与 wrapText 三引
       { line: 0, startCol: 2, length: 1, width: 2 },
       { line: 0, startCol: 3, length: 1, width: 1 },
     ]);
+  });
+});
+
+describe('buildVisualLineMap 词边界软折（R30 editor-033——07 §4.1 L211 翻档回归锁）', () => {
+  it('回归锁：长句在词边界断行、词中不裂（hello world foo @10 → hello / world foo）', () => {
+    // 修前硬折「hello worl」/「d foo」（词中断裂）；修后 FirstFit 词折——
+    // 'world foo' 整词放不下 'hello ' 行 → 词前断，折点空格悬挂前段行尾
+    //（段 length 6 含空格、width 5 不计）
+    expect(buildVisualLineMap(['hello world foo'], 10)).toEqual([
+      { line: 0, startCol: 0, length: 6, width: 5 },
+      { line: 0, startCol: 6, length: 9, width: 9 },
+    ]);
+  });
+
+  it('词放得下不折（恰容 off-by-one）：ab cd @5 单段', () => {
+    expect(buildVisualLineMap(['ab cd'], 5)).toEqual([{ line: 0, startCol: 0, length: 5, width: 5 }]);
+    expect(buildVisualLineMap(['ab cd'], 6)).toEqual([{ line: 0, startCol: 0, length: 5, width: 5 }]);
+  });
+
+  it('词放不下即换段：折点空格归前段行尾、续行行首不带空格（abcd e @4 → abcd / e）', () => {
+    // 修前硬折「abcd」/「 e」（空格折到次行首——editor-034）；修后空格悬挂
+    expect(buildVisualLineMap(['abcd e'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 5, width: 4 },
+      { line: 0, startCol: 5, length: 1, width: 1 },
+    ]);
+    expect(buildVisualLineMap(['ab cd'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 2 },
+      { line: 0, startCol: 3, length: 2, width: 2 },
+    ]);
+  });
+
+  it('多空格整段悬挂：ab␠␠␠␠cd @4 → 段 [0,6) 宽 2 / cd（修前「ab␠␠」/「␠␠cd」）', () => {
+    expect(buildVisualLineMap(['ab    cd'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 6, width: 2 },
+      { line: 0, startCol: 6, length: 2, width: 2 },
+    ]);
+  });
+
+  it('超长词退化为字素硬折：词比可用宽长时逐字素切、后续词整体下一段', () => {
+    // 'aaaaaaaaaa' 宽 10 > 5 → 硬折 5+5；' bb' 的 bb 不被劈（修前第三段「b」/「b」）
+    expect(buildVisualLineMap(['aaaaaaaaaa bb'], 5)).toEqual([
+      { line: 0, startCol: 0, length: 5, width: 5 },
+      { line: 0, startCol: 5, length: 6, width: 5 },
+      { line: 0, startCol: 11, length: 2, width: 2 },
+    ]);
+    // 'abcdefgh ij' @5：'fgh ij' 放不下 → fgh 段（空格悬挂）/ ij 段（修前「fgh i」/「j」）
+    expect(buildVisualLineMap(['abcdefgh ij'], 5)).toEqual([
+      { line: 0, startCol: 0, length: 5, width: 5 },
+      { line: 0, startCol: 5, length: 4, width: 3 },
+      { line: 0, startCol: 9, length: 2, width: 2 },
+    ]);
+  });
+
+  it('CJK 逐字可断：中英混排在宽字素两侧断、拉丁词不裂', () => {
+    // '你好 world' @6：world 整词放不下「你好 」行 → 词前断（修前「你好 wo」/「rld」）
+    expect(buildVisualLineMap(['你好 world'], 6)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 4 },
+      { line: 0, startCol: 3, length: 5, width: 5 },
+    ]);
+    // 'ab你cd' @5：词内断点在宽字素两侧——'ab你' / 'cd'（修前硬折「ab你c」/「d」）
+    expect(buildVisualLineMap(['ab你cd'], 5)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 4 },
+      { line: 0, startCol: 3, length: 2, width: 2 },
+    ]);
+    // 'a你bcd' @4：'bcd' 是词 → 'a你' / 'bcd'（修前「a你bc」/「d」）
+    expect(buildVisualLineMap(['a你bcd'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 2, width: 3 },
+      { line: 0, startCol: 2, length: 3, width: 3 },
+    ]);
+  });
+
+  it('纯 CJK 行与无空白拉丁行退化为硬折（既有形态零改）', () => {
+    expect(buildVisualLineMap(['中'.repeat(5)], 4)).toEqual([
+      { line: 0, startCol: 0, length: 2, width: 4 },
+      { line: 0, startCol: 2, length: 2, width: 4 },
+      { line: 0, startCol: 4, length: 1, width: 2 },
+    ]);
+    expect(buildVisualLineMap(['abcdefgh'], 3)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 3 },
+      { line: 0, startCol: 3, length: 3, width: 3 },
+      { line: 0, startCol: 6, length: 2, width: 2 },
+    ]);
+  });
+
+  it('字素簇不撕裂：ZWJ 家族 / 代理对在词折下仍是单原子', () => {
+    // 家族 emoji（8 码元宽 2）是宽字素——两侧为断点；折点空格悬挂
+    expect(buildVisualLineMap(['👨‍👩‍👧 x'], 2)).toEqual([
+      { line: 0, startCol: 0, length: 9, width: 2 },
+      { line: 0, startCol: 9, length: 1, width: 1 },
+    ]);
+    // 'a👍b c' @3：'b' 整词放不下「a👍」行 → 'a👍' / 'b c'（次段恰容 3 列）
+    expect(buildVisualLineMap(['a👍b c'], 3)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 3 },
+      { line: 0, startCol: 3, length: 3, width: 3 },
+    ]);
+  });
+
+  it('缩进与行尾空白不悬挂：行首空白是内容（放不下自成段）、行尾空白另起段', () => {
+    // 缩进恰满 → 独占一行（纯空白段宽全计），词落次行
+    expect(buildVisualLineMap(['    a'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 4, width: 4 },
+      { line: 0, startCol: 4, length: 1, width: 1 },
+    ]);
+    // 缩进 + 词放得下 → 同段
+    expect(buildVisualLineMap(['  ab'], 4)).toEqual([{ line: 0, startCol: 0, length: 4, width: 4 }]);
+    // 缩进后词放不下一部分 → 吸纳词后字素硬折（空白行吸收次词）
+    expect(buildVisualLineMap(['  ab'], 3)).toEqual([
+      { line: 0, startCol: 0, length: 3, width: 3 },
+      { line: 0, startCol: 3, length: 1, width: 1 },
+    ]);
+    // 行尾空白：满行后空格开新视觉行（宽全计——非悬挂）
+    expect(buildVisualLineMap(['abcd  '], 4)).toEqual([
+      { line: 0, startCol: 0, length: 4, width: 4 },
+      { line: 0, startCol: 4, length: 2, width: 2 },
+    ]);
+  });
+
+  it('不间断空格归词不可拆：abcd␣x @4 → abcd / ␣ x（U+00A0 随词起行）', () => {
+    expect(buildVisualLineMap(['abcd\u00a0 x'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 4, width: 4 },
+      { line: 0, startCol: 4, length: 3, width: 3 },
+    ]);
+  });
+
+  it('tab 是可悬挂空白（宽 2）：abc⇥ a @4 → tab 悬挂前段、词落次行', () => {
+    expect(buildVisualLineMap(['abc\t a'], 4)).toEqual([
+      { line: 0, startCol: 0, length: 5, width: 3 },
+      { line: 0, startCol: 5, length: 1, width: 1 },
+    ]);
+  });
+
+  it('词折下恒等分区与段宽帽不破：切片拼回原行、悬挂不计入 width', () => {
+    for (const [text, width] of [
+      ['hello world foo', 10],
+      ['the quick brown fox jumps', 7],
+      ['模型回答了问题（详见下文）再补充一些说明文字', 8],
+      ['ab    cd   ef', 4],
+      ['    indented line', 6],
+      ['a👍b c👨‍👩‍👧d', 3],
+    ] as const) {
+      const map = buildVisualLineMap([text], width);
+      expect(map.map((seg) => text.slice(seg.startCol, seg.startCol + seg.length)).join('')).toBe(text);
+      for (const seg of map) {
+        expect(seg.width).toBeLessThanOrEqual(width);
+        expect(seg.length).toBeGreaterThan(0);
+      }
+      // 悬挂语义：词折产生的续行行首不是空格（样本无超宽缩进 / 行尾空白 / 禁则
+      // 回送空格三例外形——例外形各有专测）
+      for (let i = 1; i < map.length; i++) expect(text[map[i]!.startCol]).not.toBe(' ');
+    }
+  });
+
+  it('词界含断点字符之后（R30 勘正——textwrap 词分隔符集）：连字符 / 斜杠 / 破折号之后可断，断点留行尾不悬挂', () => {
+    // codex wrapping_tests.rs preserves_textwrap_word_boundaries 四例 + 破折号例：
+    // 'a foo-' 宽 6 + 'barbaz' 宽 6 = 12 > 10 → 断点字符后断、'-' 留行尾（修前整词硬折
+    // 「a foo-barb」/「az」——词内无断点）
+    expect(rowTexts('a foo-barbaz', 10)).toEqual(['a foo-', 'barbaz']);
+    expect(rowTexts('a foo-barbazqux', 10)).toEqual(['a foo-', 'barbazqux']);
+    expect(rowTexts('a café-barbaz', 10)).toEqual(['a café-', 'barbaz']);
+    expect(rowTexts('a foo/barbaz', 10)).toEqual(['a foo/', 'barbaz']);
+    expect(rowTexts('a foo—barbaz', 10)).toEqual(['a foo—', 'barbaz']);
+    // 段双坐标：断点字符是正文非空白——计入前段 width（不悬挂、不吞）
+    expect(buildVisualLineMap(['a foo-barbaz'], 10)).toEqual([
+      { line: 0, startCol: 0, length: 6, width: 6 },
+      { line: 0, startCol: 6, length: 6, width: 6 },
+    ]);
+  });
+
+  it('断点字符同族各一例（连字符族 U+2010 / U+2012 / U+2013 / U+2015、除号斜杠 U+2215）', () => {
+    expect(rowTexts('a foo‐barbaz', 10)).toEqual(['a foo‐', 'barbaz']); // U+2010
+    expect(rowTexts('a foo‒barbaz', 10)).toEqual(['a foo‒', 'barbaz']); // U+2012
+    expect(rowTexts('a foo–barbaz', 10)).toEqual(['a foo–', 'barbaz']); // U+2013
+    expect(rowTexts('a foo―barbaz', 10)).toEqual(['a foo―', 'barbaz']); // U+2015
+    expect(rowTexts('a foo∕barbaz', 10)).toEqual(['a foo∕', 'barbaz']); // U+2215
+  });
+
+  it('U+2011 不断行连字符不在断点集（行类 GL 粘连——L211 R30 勘正）：其处不断、超宽按字素硬折兜底', () => {
+    // 'foo‑barbaz'（U+2011）是一个词：恰容 10 → 整词落一行、不在 '‑' 处断
+    //（修前 U+2011 误列断点集 → ['a ', 'foo‑', 'barbaz']——产生以 '‑' 行尾的段）
+    const whole = rowTexts('a foo‑barbaz', 10);
+    expect(whole).toEqual(['a ', 'foo‑barbaz']);
+    // 整词超宽 → 既有字素硬折兜底（按宽切、非按 '‑' 切）：'foo‑barbazqux' 宽 13 → 10 + 3
+    const folded = rowTexts('a foo‑barbazqux', 10);
+    expect(folded).toEqual(['a ', 'foo‑barbaz', 'qux']);
+    expect([...whole, ...folded].some((row) => row.endsWith('‑'))).toBe(false); // 不产生以 U+2011 行尾的段
+    // 放得下：单段不拆
+    expect(buildVisualLineMap(['a foo‑bar'], 10)).toEqual([{ line: 0, startCol: 0, length: 9, width: 9 }]);
+  });
+
+  it('断点词放得下时整词不拆（a foo-bar @10 单段）；行首断点字符按词内处理（只在其后可断）', () => {
+    expect(buildVisualLineMap(['a foo-bar'], 10)).toEqual([{ line: 0, startCol: 0, length: 9, width: 9 }]);
+    // 行首 '-' 是词内容：'-foo-' 成段（'-' 后是断点——'foo-' 放得下不拆）、'barbazqux' 放不下换段
+    expect(rowTexts('-foo-barbazqux', 10)).toEqual(['-foo-', 'barbazqux']);
+    // 断点字符前不断（破折号不落行首）：'a fo—barbazqux' @10 → 'a fo—' / 'barbazqux'
+    expect(rowTexts('a fo—barbazqux', 10)).toEqual(['a fo—', 'barbazqux']);
   });
 });

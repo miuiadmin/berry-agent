@@ -5,8 +5,9 @@
  * - **色域档探测**：COLORTERM / TERM 组合 → 三档（真彩判据 = COLORTERM 含
  *   truecolor|24bit；tmux 内层按 TERM 256color 尾判——R2「tmux 内层按
  *   TERM/COLORTERM 组合判」的兑现位）；
- * - **OSC 11 应答解析**：`11;rgb:RRRR/GGGG/BBBB`（每通道 1-4 位十六进制——
- *   xterm/iTerm2/kitty 主流形）→ 通道值按位宽归一到 0-255；
+ * - **OSC 10 / 11 应答解析**：`10;rgb:RRRR/GGGG/BBBB`（前景色——shimmer 族基色
+ *   消费）与 `11;rgb:RRRR/GGGG/BBBB`（背景色——每通道 1-4 位十六进制——
+ *   xterm/iTerm2/kitty 主流形）共用解析体，通道值按位宽归一到 0-255；
  * - **明暗裁定**：WCAG 相对亮度 < 0.5 = 暗底（R2「亮度判据〔YIQ 或同族〕」
  *   ——同族取 WCAG 感知线性化；探测编舞与超时降 dark 归 backend 件）。
  */
@@ -30,19 +31,37 @@ export function detectColorDepth(env: ColorEnv): 'truecolor' | '256' | '16' {
   return '16';
 }
 
-/** OSC 11 应答正则（xterm 主流形：`11;rgb:` + 三段 1-4 位十六进制 / 分隔） */
+/** OSC 10 前景色应答正则（xterm 主流形：`10;rgb:` + 三段 1-4 位十六进制 / 分隔） */
+const OSC10_RE = /^10;rgb:([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})$/;
+/** OSC 11 背景色应答正则（xterm 主流形：`11;rgb:` + 三段 1-4 位十六进制 / 分隔） */
 const OSC11_RE = /^11;rgb:([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})$/;
 
 /**
- * OSC 11 应答解析 → 通道值（非 11 码 / 非 rgb 形 / 越界 → null 诚实拒——
- * 调用方按无应答处理维持现主题）。位宽归一：v / (16^len - 1) × 255 四舍五入
- * （1 位 [0,15] 与 4 位 [0,65535] 同归 [0,255]）。
+ * OSC 10 / 11 颜色应答共用解析体：不匹配（非对应码 / 非 rgb 形 / 越界位宽）→
+ * null 诚实拒。位宽归一：v / (16^len - 1) × 255 四舍五入（1 位 [0,15] 与
+ * 4 位 [0,65535] 同归 [0,255]）。
  */
-export function parseOsc11Reply(data: string): RgbChannels | null {
-  const m = OSC11_RE.exec(data);
+function parseOscColorReply(data: string, re: RegExp): RgbChannels | null {
+  const m = re.exec(data);
   if (m === null) return null;
   const scale = (hex: string): number => Math.round((parseInt(hex, 16) / (16 ** hex.length - 1)) * 255);
   return { r: scale(m[1]!), g: scale(m[2]!), b: scale(m[3]!) };
+}
+
+/**
+ * OSC 10 前景色应答解析 → 通道值（Wave 1b 冷读闸甲-1——shimmer 族基色消费；
+ * 非 10 码 / 非 rgb 形 / 越界 → null 诚实拒）。
+ */
+export function parseOsc10Reply(data: string): RgbChannels | null {
+  return parseOscColorReply(data, OSC10_RE);
+}
+
+/**
+ * OSC 11 背景色应答解析 → 通道值（非 11 码 / 非 rgb 形 / 越界 → null 诚实拒——
+ * 调用方按无应答处理维持现主题）。
+ */
+export function parseOsc11Reply(data: string): RgbChannels | null {
+  return parseOscColorReply(data, OSC11_RE);
 }
 
 /** 明暗裁定：相对亮度 < 0.5 = 暗底（阈值惯例值——R2 亮度判据定明暗） */

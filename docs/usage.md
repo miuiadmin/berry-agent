@@ -137,82 +137,94 @@ alias berry='node /path/to/berry-agent/dist/src/host/main.js'
 
 无参启动按当前目录取最新会话——有则续接、无则新建。新建会话的空屏呈引导文案（logo 与「输入消息开始对话——? 查看快捷键」，发出首条消息即收起）。入口旗标：`--port <n>`（开统一 HTTP 面——Web 界面与程序调用族同面）、`--no-plugins`（安全模式）、`--debug`、`--plugin-file <path>`（快速试用——插件免安装试跑，见[插件开发指南](./plugin-development.md#快速试跑--plugin-file零装机)）。
 
-键位册（48 个动作按域分组——`/help` 键位册同源呈现；动作 id 用于下文「用户设置」的键位覆盖）：
+键位册（50 个动作按域分组——`/help` 键位册同源呈现；动作 id 用于下文「用户设置」的键位覆盖）：
 
-| 域       | 键位                                          | 动作 id                       | 说明                                                                              |
-| -------- | --------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------- |
-| 全局     | `escape` / `ctrl+c`                           | `global.interrupt`            | 中断当前 run（不可覆盖；`escape` 在浮层/弹窗在场时先归浮层收屏）                  |
-| 全局     | `ctrl+d`                                      | `global.quit`                 | 退出（空框时）（不可覆盖）                                                        |
-| 全局     | `ctrl+z`                                      | `global.suspend`              | 挂起回 shell（不可覆盖；win32 不生效）                                            |
-| 全局     | `ctrl+p`                                      | `global.model-cycle`          | 切换模型（下一轮对话起生效）                                                      |
-| 全局     | `shift+tab`                                   | `global.mode-cycle`           | 循环切换沙箱模式（下一轮起生效）                                                  |
-| 全局     | `?` / `ctrl+x h`                              | `global.help`                 | 打开快捷键帮助（不可覆盖；`?` 输入框空且空闲时——底栏教学提示同键）                |
-| 全局     | `ctrl+x b`                                    | `global.jobs`                 | 打开后台任务清单页（不可覆盖）                                                    |
-| 全局     | `ctrl+x c`                                    | `global.copy-response`        | 复制最近一条回复（不可覆盖）                                                      |
-| 全局     | `ctrl+x m`                                    | `global.model-picker`         | 打开模型选择页（不可覆盖）                                                        |
-| 思考块   | `ctrl+t`                                      | `thinking.toggle`             | 思考块折叠/展开                                                                   |
-| 工具卡   | `ctrl+o`                                      | `tools.toggle-expand`         | 工具卡展开/收起                                                                   |
-| 编辑器   | `enter`                                       | `editor.submit`               | 提交输入                                                                          |
-| 编辑器   | `alt+enter`                                   | `editor.queue-followup`       | 提交并排队（当前回复结束后自动开始）                                              |
-| 编辑器   | `alt+↑`                                       | `editor.queue-edit-last`      | 弹回排队末条收回编辑（操控件/图片件跳过）                                         |
-| 编辑器   | `ctrl+v`                                      | `editor.paste-image`          | 粘贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道，不经此键）               |
-| 编辑器   | `shift+enter` / `ctrl+j`                      | `editor.new-line`             | 换行                                                                              |
-| 编辑器   | `ctrl+-` / `ctrl+_`                           | `editor.undo`                 | 撤销                                                                              |
-| 编辑器   | `left` / `ctrl+b`                             | `editor.move-left`            | 光标左移                                                                          |
-| 编辑器   | `right` / `ctrl+f`                            | `editor.move-right`           | 光标右移                                                                          |
-| 编辑器   | `alt+left` / `ctrl+left` / `alt+b`            | `editor.move-word-left`       | 左移一词                                                                          |
-| 编辑器   | `alt+right` / `ctrl+right` / `alt+f`          | `editor.move-word-right`      | 右移一词                                                                          |
-| 编辑器   | `home` / `ctrl+a`                             | `editor.line-start`           | 行首                                                                              |
-| 编辑器   | `end` / `ctrl+e`                              | `editor.line-end`             | 行尾                                                                              |
-| 编辑器   | `ctrl+]`                                      | `editor.jump-forward`         | 跳至下一指定字符（按键后再输入目标字符）                                          |
-| 编辑器   | `ctrl+alt+]`                                  | `editor.jump-backward`        | 跳至上一指定字符（按键后再输入目标字符）                                          |
-| 编辑器   | `pageup`                                      | `editor.page-up`              | 编辑器上翻页                                                                      |
-| 编辑器   | `pagedown`                                    | `editor.page-down`            | 编辑器下翻页                                                                      |
-| 编辑器   | `backspace`                                   | `editor.delete-backward`      | 向前删字符                                                                        |
-| 编辑器   | `delete` / `ctrl+d`                           | `editor.delete-forward`       | 向后删字符                                                                        |
-| 编辑器   | `ctrl+w` / `alt+backspace`                    | `editor.delete-word-backward` | 向前删一词（被删段入 kill 环）                                                    |
-| 编辑器   | `alt+d` / `alt+delete`                        | `editor.delete-word-forward`  | 向后删一词                                                                        |
-| 编辑器   | `ctrl+u`                                      | `editor.delete-to-line-start` | 删至行首（被删段入 kill 环）                                                      |
-| 编辑器   | `ctrl+k`                                      | `editor.delete-to-line-end`   | 删至行尾（被删段入 kill 环）                                                      |
-| 编辑器   | `ctrl+y`                                      | `editor.yank`                 | 粘贴最近 kill 段                                                                  |
-| 编辑器   | `alt+y`                                       | `editor.yank-pop`             | 环游标步进替换（kill 环）                                                         |
-| 编辑器   | `up`                                          | `editor.history-prev`         | 上一条历史                                                                        |
-| 编辑器   | `down`                                        | `editor.history-next`         | 下一条历史                                                                        |
-| 编辑器   | `ctrl+r`                                      | `editor.history-search`       | 回搜历史（开搜兼向旧步进）                                                        |
-| 编辑器   | `ctrl+s`                                      | `editor.history-search-next`  | 回搜历史（向新步进）                                                              |
-| 编辑器   | `ctrl+g`                                      | `editor.external-edit`        | 用外部编辑器编辑草稿                                                              |
-| 回看器   | `e`                                           | `history.fork-edit`           | 回看页选中用户消息回溯编辑（`e` 进入回溯选择态；投影位——绑定永不命中）            |
-| 模态编辑 | `i` / `a` / `I` / `A` / `o` / `O`             | `mode.enter-insert`           | 进入插入态（i 光标处 / a 追加 / I 行首 / A 行尾 / o 下开行 / O 上开行；不可覆盖） |
-| 模态编辑 | `escape`                                      | `mode.exit-insert`            | 插入态归普通态（不可覆盖）                                                        |
-| 模态编辑 | `h` / `l` / `w` / `b` / `0` / `$` / `g` / `G` | `mode.motion`                 | 移动（h/l 字符 · w/b 词 · 0/$ 行首尾 · gg/G 首末行；不可覆盖）                    |
-| 模态编辑 | `x` / `dd` / `dw` / `db` / `d0` / `d$`        | `mode.delete`                 | 删除（x 字符 · dd 行 · dw/db 词 · d0/d$ 行段；不可覆盖）                          |
-| 模态编辑 | `yy` / `yw` / `yb` / `y0` / `y$`              | `mode.yank`                   | 复制（yy 行 · yw/yb 词 · y0/y$ 行段；不可覆盖）                                   |
-| 模态编辑 | `p` / `P`                                     | `mode.paste`                  | 贴寄存器（p 后 / P 前；不可覆盖）                                                 |
-| 模态编辑 | `u`                                           | `mode.undo`                   | 撤销（普通态；不可覆盖）                                                          |
+| 域       | 键位                                                       | 动作 id                       | 说明                                                                                      |
+| -------- | ---------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------- |
+| 全局     | `escape` / `ctrl+c`                                        | `global.interrupt`            | 中断当前 run（不可覆盖；`escape` 在浮层/弹窗在场时先归浮层收屏；`ctrl+c` 六步分诊见下文） |
+| 全局     | `ctrl+d`                                                   | `global.quit`                 | 退出（空框时；非空框删后一字）（不可覆盖）                                                |
+| 全局     | `ctrl+z`                                                   | `global.suspend`              | 挂起回 shell（不可覆盖；win32 不生效）                                                    |
+| 全局     | `ctrl+p`                                                   | `global.model-cycle`          | 切换模型（下一轮对话起生效）                                                              |
+| 全局     | `shift+tab`                                                | `global.mode-cycle`           | 循环切换沙箱模式（下一轮起生效）                                                          |
+| 全局     | `?` / `ctrl+x h`                                           | `global.help`                 | 打开快捷键帮助（不可覆盖；`?` 输入框空且空闲时——底栏教学提示同键）                        |
+| 全局     | `ctrl+x b`                                                 | `global.jobs`                 | 打开后台任务清单页（不可覆盖）                                                            |
+| 全局     | `ctrl+x c`                                                 | `global.copy-response`        | 复制最近一条回复（不可覆盖）                                                              |
+| 全局     | `ctrl+x m`                                                 | `global.model-picker`         | 打开模型选择页（不可覆盖）                                                                |
+| 思考块   | `ctrl+t`                                                   | `thinking.toggle`             | 思考块折叠/展开                                                                           |
+| 工具卡   | `ctrl+o`                                                   | `tools.toggle-expand`         | 工具卡展开/收起                                                                           |
+| 编辑器   | `enter`                                                    | `editor.submit`               | 提交输入                                                                                  |
+| 编辑器   | `tab`                                                      | `editor.queue`                | 提交（任务运行中或已有排队时排队候跑，否则即提交；补全弹窗在场时应用补全）                |
+| 编辑器   | （无默认键，可自绑）                                       | `editor.queue-followup`       | 排队提交（当前回复结束后自动开始）                                                        |
+| 编辑器   | `alt+↑`                                                    | `editor.queue-edit-last`      | 弹回排队末条收回编辑（操控件/图片件跳过）                                                 |
+| 编辑器   | `ctrl+v`                                                   | `editor.paste-image`          | 粘贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道，不经此键）                       |
+| 编辑器   | `shift+enter` / `ctrl+j` / `ctrl+m` / `alt+enter`          | `editor.new-line`             | 换行（裸 `enter` 与提交键共键——提交先判）                                                 |
+| 编辑器   | `alt+z` / `f7` / `ctrl+-` / `ctrl+_`（macOS 另含 `cmd+z`） | `editor.undo`                 | 撤销                                                                                      |
+| 编辑器   | `alt+shift+z` / `shift+f7`（macOS 另含 `cmd+shift+z`）     | `editor.redo`                 | 重做                                                                                      |
+| 编辑器   | `left` / `ctrl+b`                                          | `editor.move-left`            | 光标左移                                                                                  |
+| 编辑器   | `right` / `ctrl+f`                                         | `editor.move-right`           | 光标右移                                                                                  |
+| 编辑器   | `alt+left` / `ctrl+left` / `alt+b`                         | `editor.move-word-left`       | 左移一词                                                                                  |
+| 编辑器   | `alt+right` / `ctrl+right` / `alt+f`                       | `editor.move-word-right`      | 右移一词                                                                                  |
+| 编辑器   | `home` / `ctrl+a`                                          | `editor.line-start`           | 行首                                                                                      |
+| 编辑器   | `end` / `ctrl+e`                                           | `editor.line-end`             | 行尾                                                                                      |
+| 编辑器   | `ctrl+]`                                                   | `editor.jump-forward`         | 跳至下一指定字符（按键后再输入目标字符）                                                  |
+| 编辑器   | `ctrl+alt+]`                                               | `editor.jump-backward`        | 跳至上一指定字符（按键后再输入目标字符）                                                  |
+| 编辑器   | `pageup`                                                   | `editor.page-up`              | 编辑器上翻页                                                                              |
+| 编辑器   | `pagedown`                                                 | `editor.page-down`            | 编辑器下翻页                                                                              |
+| 编辑器   | `backspace`                                                | `editor.delete-backward`      | 向前删字符                                                                                |
+| 编辑器   | `delete` / `ctrl+d`                                        | `editor.delete-forward`       | 向后删字符                                                                                |
+| 编辑器   | `ctrl+w` / `alt+backspace`                                 | `editor.delete-word-backward` | 向前删一词（被删段入 kill 环）                                                            |
+| 编辑器   | `alt+d` / `alt+delete`                                     | `editor.delete-word-forward`  | 向后删一词                                                                                |
+| 编辑器   | `ctrl+u`                                                   | `editor.delete-to-line-start` | 删至行首（被删段入 kill 环）                                                              |
+| 编辑器   | `ctrl+k`                                                   | `editor.delete-to-line-end`   | 删至行尾（被删段入 kill 环）                                                              |
+| 编辑器   | `ctrl+y`                                                   | `editor.yank`                 | 粘贴最近 kill 段                                                                          |
+| 编辑器   | `alt+y`                                                    | `editor.yank-pop`             | 环游标步进替换（kill 环）                                                                 |
+| 编辑器   | `up`                                                       | `editor.history-prev`         | 上一条历史                                                                                |
+| 编辑器   | `down`                                                     | `editor.history-next`         | 下一条历史                                                                                |
+| 编辑器   | `ctrl+r`                                                   | `editor.history-search`       | 回搜历史（开搜兼向旧步进）                                                                |
+| 编辑器   | `ctrl+s`                                                   | `editor.history-search-next`  | 回搜历史（向新步进）                                                                      |
+| 编辑器   | `ctrl+g`                                                   | `editor.external-edit`        | 用外部编辑器编辑草稿                                                                      |
+| 回看器   | `e`                                                        | `history.fork-edit`           | 回看页选中用户消息回溯编辑（`e` 进入回溯选择态；投影位——绑定永不命中）                    |
+| 模态编辑 | `i` / `a` / `I` / `A` / `o` / `O`                          | `mode.enter-insert`           | 进入插入态（i 光标处 / a 追加 / I 行首 / A 行尾 / o 下开行 / O 上开行；不可覆盖）         |
+| 模态编辑 | `escape`                                                   | `mode.exit-insert`            | 插入态归普通态（不可覆盖）                                                                |
+| 模态编辑 | `h` / `l` / `w` / `b` / `0` / `$` / `g` / `G`              | `mode.motion`                 | 移动（h/l 字符 · w/b 词 · 0/$ 行首尾 · gg/G 首末行；不可覆盖）                            |
+| 模态编辑 | `x` / `dd` / `dw` / `db` / `d0` / `d$`                     | `mode.delete`                 | 删除（x 字符 · dd 行 · dw/db 词 · d0/d$ 行段；不可覆盖）                                  |
+| 模态编辑 | `yy` / `yw` / `yb` / `y0` / `y$`                           | `mode.yank`                   | 复制（yy 行 · yw/yb 词 · y0/y$ 行段；不可覆盖）                                           |
+| 模态编辑 | `p` / `P`                                                  | `mode.paste`                  | 贴寄存器（p 后 / P 前；不可覆盖）                                                         |
+| 模态编辑 | `u`                                                        | `mode.undo`                   | 撤销（普通态；不可覆盖）                                                                  |
 
-**不可覆盖**十四条（全局域七条 + 模态编辑域七条）——中断/退出/挂起是会话生命线；`?` 帮助是闲态教学键、走 text 事件路由（键位册绑定永不命中——非键位绑定面；`ctrl+x h` 是同一动作的前缀键形）；`ctrl+x b` / `ctrl+x c` / `ctrl+x m` 三分支属前缀键族（同样不可覆盖）；模态编辑域七条目全为投影位（模态键面无用户改键面）；其余动作均可经 `settings.json` 的 `keybindings` 键覆盖（见下文「用户设置」）。`ctrl+x` 是两步前缀键——输入框空且空闲、无浮层/弹窗时按下进入前缀态（等待期间底栏有提示），2 秒内再按分支键生效（`b` 后台任务清单 / `c` 复制最近一条回复 / `m` 模型选择 / `h` 帮助）；按了不认识的键即取消前缀态、该键照常起原有作用（`escape` 亦取消）。`ctrl+c` 中断运行中的 run——挂起的审批/问询随之中止（撤销说明行落正文流）。`ctrl+d` 退出——有面板先收屏再转退出；输入框非空时首击只清空输入框（回执「已清空——再按 Ctrl+D 退出」），再按一次才退出；输入框已空则直接退出（键位册双绑 `editor.delete-forward` 仅为覆盖对拍形，路由恒归退出）。`ctrl+p` 模型循环——切换即时登记、**下一轮对话起生效**（运行中的 run 不中途换模型），footer 模型段随切刷新；会话级旋钮不写盘，重启回 env/默认模型位。`alt+enter` 排队提交——运行中的 run 期间不等待不打断：显式排队，当前 run 终态后作种子新起 run（busy 期输入仍可用——两键分职：`enter` 照常发送、追加进当前回复 / `alt+enter` 排队〔当前回复结束后自动开始〕；idle 期同普通提交），主屏常驻排队清单：首行「已排队 N：首条预览」，第二条起各占一行「↳ 预览」（最多列出 3 条，更多的折叠计数；回复结束后自动开始，队列清空即收起）。词删/行删三键（`ctrl+w`、`ctrl+u`、`ctrl+k`）的被删段入 kill 环，`ctrl+y` 取回最近一段、`alt+y` 环游标步进替换。`ctrl+z` 挂起回 shell（SIGTSTP 真挂起——终端 `fg` 返回续跑；win32 不生效）；排队中 `alt+↑` 弹回末条收回编辑。`ctrl+v` 直贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道零争键）；回看页 `e` 进入用户消息回溯选择态。模态编辑域默认关——`/vim` 命令会话内开关（开 = 装模态拦截层：普通态命令面 h/l/w/b 移动、dd 删行、yy 复制、p 贴、i 进插入、escape 归普通；关 = 零呈现零拦截；不跨进程持久）。`↑`/`↓` 翻阅输入历史——按工作区分域、跨启动持久（每域最近 100 条，重启不丢）。`meta`（macOS cmd）族键不占用——键串文法不含 meta，留给终端与系统快捷键。
+**不可覆盖**十四条（全局域七条 + 模态编辑域七条）——中断/退出/挂起是会话生命线；`?` 帮助是闲态教学键、走 text 事件路由（键位册绑定永不命中——非键位绑定面；`ctrl+x h` 是同一动作的前缀键形）；`ctrl+x b` / `ctrl+x c` / `ctrl+x m` 三分支属前缀键族（同样不可覆盖）；模态编辑域七条目全为投影位（模态键面无用户改键面）；其余动作均可经 `settings.json` 的 `keybindings` 键覆盖（见下文「用户设置」）。`ctrl+x` 是两步前缀键——输入框空且空闲、无浮层/弹窗时按下进入前缀态（等待期间底栏有提示），2 秒内再按分支键生效（`b` 后台任务清单 / `c` 复制最近一条回复 / `m` 模型选择 / `h` 帮助）；按了不认识的键即取消前缀态、该键照常起原有作用（`escape` 亦取消）。`ctrl+c` 按序分诊（六步序见下文「`ctrl+c` 六步分诊序」）。`ctrl+d` 退出——有面板先收屏再转退出；输入框非空时只删光标后一字（`editor.delete-forward`）；输入框已空则直接退出。`ctrl+p` 模型循环——切换即时登记、**下一轮对话起生效**（运行中的 run 不中途换模型），footer 模型段随切刷新；会话级旋钮不写盘，重启回 env/默认模型位。`tab` 排队提交——运行中的 run 期间（或已有排队时）不等待不打断：显式排队，当前 run 终态后作种子新起 run（busy 期输入仍可用——两键分职：`enter` 照常发送、追加进当前回复 / `tab` 排队〔当前回复结束后自动开始〕；空闲且无排队时 `tab` 即普通提交；补全弹窗在场时 `tab` 应用补全）；排队提交动作 `editor.queue-followup` 自此无默认键，可经 `keybindings` 自绑，主屏常驻排队清单：首行「已排队 N：首条预览」，第二条起各占一行「↳ 预览」（最多列出 3 条，更多的折叠计数；回复结束后自动开始，队列清空即收起）。词删/行删三键（`ctrl+w`、`ctrl+u`、`ctrl+k`）的被删段入 kill 环，`ctrl+y` 取回最近一段、`alt+y` 环游标步进替换。`ctrl+z` 挂起回 shell（SIGTSTP 真挂起——终端 `fg` 返回续跑；win32 不生效）；排队中 `alt+↑` 弹回末条收回编辑。`ctrl+v` 直贴剪贴板图片入稿占位（文本粘贴走 bracketed paste 通道零争键）；回看页 `e` 进入用户消息回溯选择态。模态编辑域默认关——`/vim` 命令会话内开关（开 = 装模态拦截层：普通态命令面 h/l/w/b 移动、dd 删行、yy 复制、p 贴、i 进插入、escape 归普通；关 = 零呈现零拦截；不跨进程持久）。`↑`/`↓` 翻阅输入历史——按工作区分域、跨启动持久（每域最近 100 条，重启不丢）。`meta`（macOS cmd）族键仅撤销/重做两席入册（`cmd+z` / `cmd+shift+z`——键串文法 `meta+` 修饰），其余 cmd 组合留给终端与系统快捷键。
+
+**`ctrl+c` 六步分诊序**（不可覆盖；按下列序自上而下判、首中即收口——「打断永可达」的兑现形 = 草稿非空时首击清稿、次击必达中断；六步之中「警告视图先收」一步在 TUI 无对位，下列为实际可见的五步）：
+
+1. 模型提问中、输入框里已有**打了一半的回复**（问题卡展开且无其他面板叠放）：首击只清这份草稿，问题仍在场、不打断；再击取消该提问并发送中断。
+2. **审批面板在场**：取消当前审批请求（审批以「取消」收场、正在进行的 run **不中断**）并关面板；**问询 / 确认面板在场**：取消该提问（按保守值收场）并发送中断。
+3. **历史回搜态**（`ctrl+r` 开搜中）：收搜并还原草稿，不打断不退出。
+4. **输入框非空**：清稿并入输入史（`↑` 可召回、`alt+z` 可撤销——撤销复原的稿连同暂存图片一起回来，提交与原稿同义）；不另给回执、**不打断正在进行的 run**（回复进行中亦同）。
+5. **输入框为空**：回复进行中（含失败重试的退避等待）→ 打断 run；空闲 → 直接退出（无二次确认）。
 
 触发前缀与鼠标（非键位册动作）：
 
-| 键   | 作用                                                                                                            |
-| ---- | --------------------------------------------------------------------------------------------------------------- |
-| `@`  | 文件路径补全（工作区根锚定；`@"带空格 路径"` 引号形；子序列模糊过滤同律）                                       |
-| `/`  | 命令补全（注册命令表——子序列模糊过滤〔大小写不敏感、前缀命中置顶〕；五命令子动词与深位枚举随位补全）            |
-| 鼠标 | 内建面板（十九个）滚轮滚动；`/history` 另有左键拖选复制（OSC 52——终端支持时直达剪贴板）；主对话面 v1 不消费鼠标 |
+| 键   | 作用                                                                                                                                                                        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@`  | 文件路径补全（工作区根锚定；`@"带空格 路径"` 引号形；子序列模糊过滤同律）                                                                                                   |
+| `/`  | 命令补全（注册命令表——子序列模糊过滤〔大小写不敏感、前缀命中置顶〕；五命令子动词与深位枚举随位补全；须顶格——行首带空格不出弹层）                                            |
+| `!`  | shell 直达——行首 `!` 起头的稿不送模型，直接在用户 shell 执行（如 `!git status`；底栏模式槽换词 `shell`）。想让以 `!` 开头的文本作为消息发给模型，在行首先敲一个空格即可逃逸 |
+| 粘贴 | 大段粘贴折叠为单行占位 `[paste #N +L lines]`——超过 1000 个字符**或**超过 20 行即折叠（占位整体编辑、提交时自动展开；阈内粘贴整段入框）                                      |
+| 鼠标 | 内建面板（十九个）滚轮滚动；`/history` 另有左键拖选复制（OSC 52——终端支持时直达剪贴板）；主对话面 v1 不消费鼠标                                                             |
 
 底栏三行常驻栈（自上而下；窄屏按让位梯缩位、段缺席不虚报）：
 
-- **行1 仪表**：`模式 · 思考 · 模型 · 累计 · 速度 · 上下文` 六段连缀——模式词按沙箱模式换词（只读→**计划** / 工作区写→**Auto** / 无沙箱→**YOLO**〔警示色〕）；思考 = 思考级别短词（思考关/思考低/…，未设置时不显示）；模型呈短名（全形归 `/status`；`ctrl+p` / `/model` 切换即时活写）；累计 = 会话全 run token 累计（零耗不显）；速度 = 生成速度 `N tok/s`（run 中现算，中止/失败终态缩位）；上下文 = 窗口剩余（`上下文 12 K / 1 M · 剩 62%` 形——剩余口径，与 /usage 余量行同读数；首轮前缺席）。**尾注**右对齐于行1 右缘（`setStatus` 写入的瞬时信息——run 终态回执 `✓ 用量 N` / `⏹ 已中止`、插件 `setStatus` 同载体；在场即自右起挤占仪表段）。失败态不落尾注——任务行 `✗ 失败 · 原因` 是唯一主呈位。
-- **行2 环境**：`目录 · 会话短 id · ⎇ 支名@短哈希 · 沙箱原词 · 教学提示`——目录取 cwd 短名；`⎇` 段在 git 仓库内呈现（直读 `.git/HEAD`——detached HEAD 时支名缺席、段呈短哈希形 `⎇ abc1234`，仅非 git 目录缺席不显占位；不轮询，checkout 后随切换或重画收敛）；沙箱呈原词（只读/工作区写/无沙箱——与行1 模式词对照呈现）；教学提示 `? 快捷键`（弱化显示——输入框空且空闲时在场；回复进行中换呈「输入仍可用：Enter 追加 / Alt+Enter 排队后继」）。
+- **行1 仪表**：`模式 · 思考 · 模型 · 累计 · 速度 · 上下文` 六段连缀——模式词按沙箱模式换词（只读→**计划** / 工作区写→**Auto** / 无沙箱→**YOLO**〔警示色〕）；思考 = 思考级别短词（思考关/思考低/…，未设置时不显示）；模型呈短名（全形归 `/status`；`ctrl+p` / `/model` 切换即时活写）；累计 = 会话全 run token 累计（零耗不显）；速度 = 生成速度 `N tok/s`（run 中现算，中止/失败终态缩位）；上下文 = 窗口剩余（`上下文 384K / 1M · 剩 62%` 形——剩余口径，与 /usage 余量行同读数；剩余率按 12,000 token 输出保留基线折算〔有效窗 = 上限 − 12,000〕，数值取紧凑格式〔K/M/B/T、单位紧跟数字〕；首轮前缺席）。**尾注**右对齐于行1 右缘（`setStatus` 写入的瞬时信息——run 终态回执 `✓ 用量 N` / `⏹ 已中止`、插件 `setStatus` 同载体；在场即自右起挤占仪表段）。失败态不落尾注——任务行 `✗ 失败 · 原因` 是唯一主呈位。
+- **行2 环境**：`目录 · 会话短 id · ⎇ 支名@短哈希 · 沙箱原词 · 教学提示`——目录取 cwd 短名；`⎇` 段在 git 仓库内呈现（直读 `.git/HEAD`——detached HEAD 时支名缺席、段呈短哈希形 `⎇ abc1234`，仅非 git 目录缺席不显占位；不轮询，checkout 后随切换或重画收敛）；沙箱呈原词（只读/工作区写/无沙箱——与行1 模式词对照呈现）；教学提示 `? 快捷键`（弱化显示——输入框空且空闲时在场；回复进行中换呈「输入仍可用：Enter 追加 / Tab 排队后继」）。
 - **行3 后台任务清单**（JobPanel）：运行中后台任务每行 `{图标} {名} · {用时}`（上限 5 行，溢出行指路 `/jobs`；`alt+↑`/`alt+↓` 段内光标、`enter` 进 `/jobs` 定位该任务），全闲整区收起零占行。
 
 窄屏自右起逐段让位（宽度不驱整行退场——防行跳动）：行2 教学提示→沙箱→⎇→短 id 依次让位（目录永不丢，独存超宽走省略号截断；数据全空整行退场）；行1 上下文→速度→累计→模型→思考依次让位，模式词恒保（安全信息最后保真）。正文中的失败消息随附**错误块**（`✖` 前缀 + 错误语义色整行——供应商报错/上下文截断兜底等 errorMessage 出现即落块，Web 界面正文列同律）。
 
-TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TUI 面——`list` 安装态清单三分区 / `mount <id>`·`unmount <id>`·`toggle <id>` 行编辑 / `config <id>` 配置表单〔configSchema 逐字段问答——secret 入凭证盒不落 yaml〕；写动词成功尾自动链重载；市场安装走 `/marketplace` 页或 CLI `berry marketplace <sub>`，ref 形 install/uninstall/update 维持 CLI `berry plugins <sub>`）、`/reload`（热重载——会话运行中自动排队、run 结束后执行；回执含新代工具面 diff）、`/danger`（危险工具闸人面——`approve [ttlDays]` 签发 consent / `status` 运维呈单）、`/doors`（开门制人面——`list` 高危面门态清单〔闭门附同源 reason〕/ `open <capability>`、`close <capability>` 进程级门段编辑；授予双源 = 插件行 `opens` 位 + `doors` 段，任一含即门开——CLI 侧另有 `berry doors list` 只读形）、`/approval`（审批分级人面——`status` 当前沙箱模式与审批 policy〔值 + 四层来源〕/ `entries` 工具策略表全列（立即读取当前生效内容） / `explain <tool> [pattern]` 真裁决干跑〔与守门行同源命中标注〕/ `preset <conservative|balanced|open>` 预设写盘〔settings.json 两键 + open 模式七条建议集 append，下次启动生效〕），`/history`（会话回看页）、`/rewind`（边界快照回卷——无参开选择器两步确认〔Enter 预览核对 → Enter 确认 fork 新会话；busy 守卫/打字过滤同族律〕，带参 `list`/`preview <id>`/`restore <id>` 文本形）、`/goal`（目标续跑管理——`create <schedule 串> <objective 全文> [--write] [--budget <n>]` 建续跑 goal〔锚定本会话；schedule 串形见下文〔/tick 定时任务〕节；`--write` = needsWrite 申请非授权——`/goal approve` 批准后生效；`--budget` = 记账刹停上限（本会话计数 + 后台代跑合计）；首跑 = schedule 首次到点〕、`wake <goalId>` 手动起闹〔停滞/预算双复位 + 定时恢复〕、`list` 全部 goal 状态·定时·预算速览、`show <goalId>` 单 goal 详情〔计划态 + 唤醒审计 + needsWrite 双位态〕、`approve <goalId>` 人面批准 needsWrite 申请〔写入工具批准位——批准后 gate kind command 可申请并真跑评测（恒 workspace-write 模式 + 30 秒上限 + 无升权出路）；exec 插件被禁用时申请照拒（如实提示未启用），files/diagnostics 判据不受影响〕；预算达上限自动停靠〔定时行停 + 会话落 paused〕、后台日池回充时自动唤醒续跑）、`/tick`（定时任务面——`add|list|rm|run|enable|disable` 六动词，用法与 schedule 串形见下文〔/tick 定时任务〕节；到点执行双形态：宿主在跑 = 进程内推进、宿主停机 = cron 可选后端子进程触发〔`BERRY_AGENT_CRON=1` 开启——见「无人值守与预算停靠」〕）、`/browser install`（浏览器引擎安装）、`/setup`（模型配置向导——选渠道/自定义网关 → 录 key → 立即生效，可选连通验证；分桶选单/明文回显/全值回执见上文「模型配置」节）、`/model`（模型选择页——仅列已配置渠道的模型（凭证就绪过滤宇宙，清单与 `ctrl+p` 循环//status 计数三处同源）+ 当前模型恒在列 + provider 分组 + `●` 当前标记 + 打字过滤（↑↓/enter/esc/backspace，输入即滤）+ 头部指路行（仅显示已配置渠道的模型——`/setup` 添加渠道）；选定下一轮对话起生效并回执一行，与 `ctrl+p` 快速循环同源同效——打字过滤即免记模型全名的直达面；未列模型可经 `BERRY_AGENT_MODEL`/settings 直达〔面板底行指路〕）、`/credentials`（凭证管理——add/list/rm 与 oauth 授权流）、`/memory`（记忆管理页——f 冻结切换 / d 忘掉〔confirm 两段式〕/ r 恢复 / e 导出 / Tab 筛选循环全部→生效中→冻结→已结束；memory 插件安装时注册、界面不支持时降级提示）、`/sessions`（会话切换器——清单光标选定即续接切换〔选定 = open+focus 可写态〕）、`/rename`（会话改名——带参直通、无参开主屏输入框〔空输入=取消不保存〕；过滤不可见字符 + 200 字上限（与 CLI `berry sessions rename` 同源））、`/resume`（会话续接——`/resume <id>` 直达切换 + 回执、无参开 `/sessions` 清单选定续接）、`/usage`（会话用量面板——本会话全 run 累计分表）、`/compact`（手动压缩早期对话为摘要——可选尾参 = 摘要指引；回复进行中自动排队、结束后压缩，结果一行回执）、`/calls`（会话调用台账页——模型调用明细·最近 50 条）、`/help`（命令与键位帮助——命令册 + 键位册双源页）、`/new`（同 cwd 建新会话即切换——回执一行新会话短 id，旧会话不动、`/sessions` 可切回；新会话首事件保存前暂不在 `/sessions` 清单——footer 短 id 即其可见位）、`/status`（状态汇总页）、`/debug`（调试信息页——日志路径/生效配置）、`/themes`（主题切换页 + 自定义主题——选定写 `theme` 键，见下文「用户设置」）、`/diff`（工作区改动总览页——本会话 edit 类工具改动按文件分组）、`/skills`（技能清单页——`enter` 回填调用形入输入框，不直接执行）、`/marketplace`（插件市场页——`enter` 安装/卸载〔卸载双相：核查清单回执 → 三选裁决（取消/保留数据/清数据）〕· `u` 更新 · `r` 刷新〔恒回源强制重取——鲜缓存亦重取，非 `discover` 的 TTL 惰性腿〕；busy 单槽跨开屏持久——收屏后动作继续、重开可见回执；源管理〔`add`/`remove`〕留 CLI `berry marketplace`，见下文「marketplace 市场聚合」节）、`/thinking`（深度思考级别选择页——off~max 七级选定、当前项 ● 标记；下一轮对话起生效，是否生效随模型能力——模型不支持思考时静默无效）、`/sandbox`（沙箱模式选择页——read-only / workspace-write / danger 三种选定、当前项 ● 标记；即刻生效于后续工具调用——运行中的 run 内下一工具调用起按新模式执法）、`/update`（检查更新薄壳——本地 / 远端 dist-tags 对照回执一行：有新版即指引「退出后执行 berry update」（TUI 内不代执行）、已是最新如实说、失败诚实报；启动另有 24h 节流的静默检查——有新版 notify 一行、按版本去重，`BERRY_AGENT_SKIP_UPDATE_CHECK` 置值即归零）、`/guide`（快速上手参考页——快速上手 / 模型配置 / 核心命令 / 文档地图 / 升级与卸载五段静态快照，版本居面板首行）（`/new` `/status` `/model` `/setup` `/debug` `/themes` `/diff` `/skills` `/marketplace` `/thinking` `/sandbox` `/update` `/guide` `/feedback` `/jobs` 十五词为 TUI 本地命令——恰零参命中、带参即用法错，不进会话命令表，与 `/exit` 同律）、`/export`（会话导出落盘并回执一行路径——不带 `--format` 即 markdown 形：`~/.berry-agent/exports/<会话id>-<时间戳>.md`；`/export [会话id] [--format markdown|jsonl]` 的 `--format jsonl` 为事件级金样 JSONL：`<会话id>-<时间戳>.jsonl`，与 `sessions import` 互为对偶；无参 = 当前会话、`/export <会话id>` 指定会话；空会话照落盘、指定 id 不存在诚实拒）、`/feedback`（反馈页——近 7 天运行错误查看 + 导出本地诊断包到 `~/.berry-agent/diagnostics/feedback-<时间戳>.md`；材料只写本机文件、面板与导出包内均明示不上传）、`/jobs`（后台任务清单页——运行中 + 近期结束的主屏清单外全量记录）、`/memory-export` `/memory-import`（记忆导入导出）、`/exit`（退出 TUI——效果同 Ctrl+D；TUI 本地退出词，不进会话命令表——`/quit` 别名已退役，输入与未注册命令同路）等。尾参动态补全四处：`/plugins` 的 `mount` / `unmount` / `toggle` / `config` 子动词收插件 id、`/rewind <id>` 收回退点 id、`/export <会话id>` 与 `/resume <会话id>` 收会话 id（两位同源合流）——四尾参位按实时清单补全（每查询现取：插件集随安装面、回退点随会话、会话清单随库行——与 `/sessions` 清单同源，零事件新会话无行不补）。Web 界面输入框同词对等：`/thinking` / `/sandbox` 恰零参命中即开设置浮层（行集与当前项取自服务端、点击选定即切换并呈现回执），带参形同用法错——折 Web 界面既有错误通知条、不提交；该设置经会话族三端点承载：`GET /api/sessions/:id/tiers`（取级别/模式词表与当前项）、`PUT /api/sessions/:id/thinking-level` / `PUT /api/sessions/:id/sandbox-mode`（切换，回执文案与 TUI 同源）。
+TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TUI 面——`list` 安装态清单三分区 / `mount <id>`·`unmount <id>`·`toggle <id>` 行编辑 / `config <id>` 配置表单〔configSchema 逐字段问答——secret 入凭证盒不落 yaml〕；写动词成功尾自动链重载；市场安装走 `/marketplace` 页或 CLI `berry marketplace <sub>`，ref 形 install/uninstall/update 维持 CLI `berry plugins <sub>`）、`/reload`（热重载——当前会话回复中不可用，其他会话运行中自动排队、其回复结束后执行；回执含新代工具面 diff）、`/danger`（危险工具闸人面——`approve [ttlDays]` 签发 consent / `status` 运维呈单）、`/doors`（开门制人面——`list` 高危面门态清单〔闭门附同源 reason〕/ `open <capability>`、`close <capability>` 进程级门段编辑；授予双源 = 插件行 `opens` 位 + `doors` 段，任一含即门开——CLI 侧另有 `berry doors list` 只读形）、`/approval`（审批分级人面——`status` 当前沙箱模式与审批 policy〔值 + 四层来源〕/ `entries` 工具策略表全列（立即读取当前生效内容） / `explain <tool> [pattern]` 真裁决干跑〔与守门行同源命中标注〕/ `preset <conservative|balanced|open>` 预设写盘〔settings.json 两键 + open 模式七条建议集 append，下次启动生效〕），`/history`（会话回看页）、`/rewind`（边界快照回卷——无参开选择器两步确认〔Enter 预览核对 → Enter 确认 fork 新会话；busy 守卫/打字过滤同族律〕，带参 `list`/`preview <id>`/`restore <id>` 文本形）、`/goal`（目标续跑管理——`create <schedule 串> <objective 全文> [--write] [--budget <n>]` 建续跑 goal〔锚定本会话；schedule 串形见下文〔/tick 定时任务〕节；`--write` = needsWrite 申请非授权——`/goal approve` 批准后生效；`--budget` = 记账刹停上限（本会话计数 + 后台代跑合计）；首跑 = schedule 首次到点〕、`wake <goalId>` 手动起闹〔停滞/预算双复位 + 定时恢复〕、`list` 全部 goal 状态·定时·预算速览、`show <goalId>` 单 goal 详情〔计划态 + 唤醒审计 + needsWrite 双位态〕、`approve <goalId>` 人面批准 needsWrite 申请〔写入工具批准位——批准后 gate kind command 可申请并真跑评测（恒 workspace-write 模式 + 30 秒上限 + 无升权出路）；exec 插件被禁用时申请照拒（如实提示未启用），files/diagnostics 判据不受影响〕；预算达上限自动停靠〔定时行停 + 会话落 paused〕、后台日池回充时自动唤醒续跑）、`/tick`（定时任务面——`add|list|rm|run|enable|disable` 六动词，用法与 schedule 串形见下文〔/tick 定时任务〕节；到点执行双形态：宿主在跑 = 进程内推进、宿主停机 = cron 可选后端子进程触发〔`BERRY_AGENT_CRON=1` 开启——见「无人值守与预算停靠」〕）、`/browser install`（浏览器引擎安装）、`/setup`（模型配置向导——选渠道/自定义网关 → 录 key → 立即生效，可选连通验证；分桶选单/明文回显/全值回执见上文「模型配置」节）、`/model`（模型选择页——仅列已配置渠道的模型（凭证就绪过滤宇宙，清单与 `ctrl+p` 循环//status 计数三处同源）+ 当前模型恒在列 + provider 分组 + `●` 当前标记 + 打字过滤（↑↓/enter/esc/backspace，输入即滤）+ 头部指路行（仅显示已配置渠道的模型——`/setup` 添加渠道）；选定下一轮对话起生效并回执一行，与 `ctrl+p` 快速循环同源同效——打字过滤即免记模型全名的直达面；未列模型可经 `BERRY_AGENT_MODEL`/settings 直达〔面板底行指路〕）、`/credentials`（凭证管理——add/list/rm 与 oauth 授权流）、`/memory`（记忆管理页——f 冻结切换 / d 忘掉〔confirm 两段式〕/ r 恢复 / e 导出 / Tab 筛选循环全部→生效中→冻结→已结束；memory 插件安装时注册、界面不支持时降级提示）、`/sessions`（会话切换器——清单光标选定即续接切换〔选定 = open+focus 可写态〕）、`/delete`（删除当前会话——直达删除确认〔与 `/sessions` 的 d 键同一确认视图〕，确认后含审批记录在内的全部会话史不可恢复；删除当前会话后自动切到同工作区最近会话〔没有则新建〕并给一行回执；回复进行中不可用）、`/rename`（会话改名——带参直通、无参开主屏输入框〔空输入=取消不保存〕；过滤不可见字符 + 200 字上限（与 CLI `berry sessions rename` 同源））、`/resume`（会话续接——`/resume <id>` 直达切换 + 回执、无参开 `/sessions` 清单选定续接）、`/usage`（会话用量面板——本会话全 run 累计分表）、`/compact`（手动压缩早期对话为摘要——可选尾参 = 摘要指引；回复进行中不可用，结果一行回执）、`/calls`（会话调用台账页——模型调用明细·最近 50 条）、`/help`（命令与键位帮助——命令册 + 键位册双源页）、`/new`（同 cwd 建新会话即切换——回执一行新会话短 id，旧会话不动、`/sessions` 可切回；新会话首事件保存前暂不在 `/sessions` 清单——footer 短 id 即其可见位）、`/status`（状态汇总页）、`/debug`（调试信息页——日志路径/生效配置）、`/themes`（主题切换页 + 自定义主题——选定写 `theme` 键，见下文「用户设置」）、`/diff`（工作区改动总览页——本会话 edit 类工具改动按文件分组）、`/skills`（技能清单页——`enter` 回填调用形入输入框，不直接执行）、`/marketplace`（插件市场页——`enter` 安装/卸载〔卸载双相：核查清单回执 → 三选裁决（取消/保留数据/清数据）〕· `u` 更新 · `r` 刷新〔恒回源强制重取——鲜缓存亦重取，非 `discover` 的 TTL 惰性腿〕；busy 单槽跨开屏持久——收屏后动作继续、重开可见回执；源管理〔`add`/`remove`〕留 CLI `berry marketplace`，见下文「marketplace 市场聚合」节）、`/thinking`（深度思考级别选择页——off~max 七级选定、当前项 ● 标记；下一轮对话起生效，是否生效随模型能力——模型不支持思考时静默无效）、`/permissions`（权限设置页——权限档 read-only / workspace-write / danger 三种选定、当前项「（当前）」标记，附审批策略行与预设；即刻生效于后续工具调用——运行中的 run 内下一工具调用起按新模式执法；**进 danger（无沙箱）须先过确认**——弹层选定、shift+tab 循环到 danger 同门，确认面板否定项排前、取消留原档；内联形 `/permissions <档> [--approval-policy=<ask|never>]` 直达切换——档即刻生效，审批策略参数写 `settings.json` 下次启动生效，用法错则提示可用清单并保留这行输入；`/sandbox` 是它的隐藏别名：键入同样生效，只是不出现在补全与帮助里）、`/update`（检查更新薄壳——本地 / 远端 dist-tags 对照回执一行：有新版即指引「退出后执行 berry update」（TUI 内不代执行）、已是最新如实说、失败诚实报；启动另有 24h 节流的静默检查——有新版 notify 一行、按版本去重，`BERRY_AGENT_SKIP_UPDATE_CHECK` 置值即归零）、`/guide`（快速上手参考页——快速上手 / 模型配置 / 核心命令 / 文档地图 / 升级与卸载五段静态快照，版本居面板首行）（`/new` `/status` `/model` `/setup` `/debug` `/themes` `/diff` `/skills` `/marketplace` `/thinking` `/permissions` `/update` `/guide` `/feedback` `/jobs` `/delete` 十七词为 TUI 本地命令——恰零参命中、带参即用法错（唯一例外 `/permissions` 收内联形），不进会话命令表，与 `/exit` 同律）、`/export`（会话导出落盘并回执一行路径——不带 `--format` 即 markdown 形：`~/.berry-agent/exports/<会话id>-<时间戳>.md`；`/export [会话id] [--format markdown|jsonl]` 的 `--format jsonl` 为事件级金样 JSONL：`<会话id>-<时间戳>.jsonl`，与 `sessions import` 互为对偶；无参 = 当前会话、`/export <会话id>` 指定会话；空会话照落盘、指定 id 不存在诚实拒）、`/feedback`（反馈页——近 7 天运行错误查看 + 导出本地诊断包到 `~/.berry-agent/diagnostics/feedback-<时间戳>.md`；材料只写本机文件、面板与导出包内均明示不上传）、`/jobs`（后台任务清单页——运行中 + 近期结束的主屏清单外全量记录）、`/memory-export` `/memory-import`（记忆导入导出）、`/exit`（退出 TUI——效果同 Ctrl+D；TUI 本地退出词，不进会话命令表——`/quit` 是它的隐藏别名：键入同样退出，只是不出现在补全与帮助里）等。**斜杠命令两律**：①回复进行中，`/themes` `/vim` `/update` `/delete` `/memory` `/memory-export` `/memory-import` `/export` `/compact` `/credentials` `/reload` `/danger` 不可用——输入框会报错并保留这行输入，等本轮回复结束后再试（`/new` `/status` 等其余命令照常）；②以 `/` 开头但未注册的词（如拼错的 `/claer`，带不带参数都一样）不再发给模型，而是提示「未识别命令」并保留输入，输入 `/` 可查看命令列表；命令须顶格书写：行首带空格的稿（如 ` /vim`，无论是否已注册）与形如路径的 `/usr/bin/env FOO=1 cmd` 都按普通消息发送，尾随空格不影响识别。尾参动态补全四处：`/plugins` 的 `mount` / `unmount` / `toggle` / `config` 子动词收插件 id、`/rewind <id>` 收回退点 id、`/export <会话id>` 与 `/resume <会话id>` 收会话 id（两位同源合流）——四尾参位按实时清单补全（每查询现取：插件集随安装面、回退点随会话、会话清单随库行——与 `/sessions` 清单同源，零事件新会话无行不补）。Web 界面输入框同词对等：`/thinking` / `/sandbox` 恰零参命中即开设置浮层（行集与当前项取自服务端、点击选定即切换并呈现回执），带参形同用法错——折 Web 界面既有错误通知条、不提交；该设置经会话族三端点承载：`GET /api/sessions/:id/tiers`（取级别/模式词表与当前项）、`PUT /api/sessions/:id/thinking-level` / `PUT /api/sessions/:id/sandbox-mode`（切换，回执文案与 TUI 同源）。
 
 ### TUI 面板
 
-面板 = 主对话面上的全屏只读覆盖层，同一时刻只开一个（占用中新开请求降级提示——先退当前面板再开）。通用退出键 `q` / `Esc`；`Ctrl+C` 打断、`Ctrl+D` 退出进程（先收面板再转退出）。十九个内建面板：
+面板 = 主对话面上的全屏只读覆盖层，同一时刻只开一个（占用中新开请求降级提示——先退当前面板再开）。通用退出键 `q` / `Esc`；`Ctrl+C` 在选择器族面板（会话切换 / 模型 / 主题 / 沙箱 / 思考级别 / 市场 / 回退点 / 技能 / 配置向导）内返回原会话、不打断正在进行的 run，在查看类面板内打断；`Ctrl+D` 退出进程（先收面板再转退出）。十九个内建面板：
 
 - `/history` —— 会话回看：全量历史正文只读快照（与主屏同一渲染管线），`↑`/`↓`/`PgUp`/`PgDn`/`Home`/`End` 键盘滚动 + 鼠标滚轮、左键拖选复制；
 - `/memory` —— 记忆管理：生效中/冻结/已结束三分区，`f` 冻结切换 / `d` 忘掉〔confirm 两段式〕/ `r` 恢复 / `e` 导出 / `Tab` 筛选循环（全部→生效中→冻结→已结束）；
@@ -223,7 +235,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 - `/debug` —— 调试信息：daemon.log 路径与尾行快照（上限 50 行、token 明文行掩码；非 daemon 形缺席行如实呈现）/ log level 生效值 / settings 解析态（键位覆盖拒载与主题坏值警告的汇总面）/ sqlite 路径 / 已装载插件 id 清单（口径 = activated 装载集）——凭证值恒不入面；
 - `/themes` —— 主题切换：内置 `auto` / `dark` / `light` 三种 + `themes/` 自定义主题（坏文件条目 ⚠ 标注）的选择器（▸ 光标 + `Enter` 选定 + 当前项 ● 标记）；选定即时切换并写 `settings.json` 的 `theme` 键（见下文「用户设置」）；
 - `/thinking` —— 深度思考级别：off~max 七级选定（▸ 光标 + `Enter` 选定 + 当前项 ● 标记）；选定后下一轮对话起生效，是否生效随模型能力——模型不支持思考时静默无效；
-- `/sandbox` —— 沙箱模式：read-only / workspace-write / danger 三种选定（▸ 光标 + `Enter` 选定 + 当前项 ● 标记）；选定即刻生效于后续工具调用（运行中的 run 内下一工具调用起按新模式执法），切会话各模式独立；
+- `/permissions` —— 权限设置：read-only / workspace-write / danger 三种选定（› 光标 + `Enter` 选定 + 当前项「（当前）」标记 + 审批策略行与预设）；选定即刻生效于后续工具调用（运行中的 run 内下一工具调用起按新模式执法），切会话各模式独立；进 danger 先过确认（「启用无沙箱模式？」——否定项排前，取消留原档），`shift+tab` 循环到 danger 同门；`/sandbox` 为隐藏别名；
 - `/diff` —— 工作区改动总览：本会话 edit 类工具的文件改动按文件分组（组头文件名 + 增删行计数、组体词级 diff；`Enter` 展开 / 收起）——数据源为会话事件投影、零 git 子进程（答「本会话改了什么」，工作树现状归 git 自查）；
 - `/skills` —— 技能列表：发现层胜者单行（标注来源层）；`Enter` 回填技能调用形入输入框并收起面板——不直接执行，技能执行走模型侧消费路；
 - `/help` —— 命令与键位帮助：命令册（会话命令 + TUI 本地命令族〔退出词与本地拦截命令〕合流）与键位册（当前生效键位按域分组——含用户覆盖生效形）双源；
@@ -238,7 +250,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 
 ### 用户设置（settings.json）
 
-数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键四枚：
+数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键五枚：
 
 ```json
 {
@@ -247,18 +259,21 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
     "thinking.toggle": "ctrl+alt+t"
   },
   "animations": true,
+  "activityIndicator": "bullet",
   "notifyTriggers": ["turn-completed", "approval-waiting"]
 }
 ```
 
-- `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；
-- `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+shift+` + 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
-- `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态转轮退 dim 静态符、tick 定时器不摆）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
+- `theme`——TUI 主题设置：内置 `dark` / `light` / `auto` 三值（默认 `auto`）或自定义主题名（形见下）；`auto` = 启动时发 OSC 10 前景色与 OSC 11 背景色查询按终端明暗裁定色板，并订阅明暗变化通知（支持的终端切换明暗即时跟随换板；无返回维持暗色）；显式 `dark`/`light` 不探测；`/themes` 选定同写本键；内置 accent 色随终端色域降级：真彩 `#63A8F8`（亮板 `#1C64C8`）、256 色取对比达标且最接近的索引色、16 色终端退终端默认前景（焦点/选中行加粗保持可辨）；
+
+- `keybindings`——键位用户覆盖（动作 id → 单个键串，**整体替换**该动作的默认键集——非追加；同动作多条以末条为准）：动作 id 见上文键位册表；键串文法 = 修饰键固定序 `ctrl+alt+meta+shift+`（可选项，序错即畸形；`meta` = macOS cmd 键）+ 单字符或具名键（`enter` `escape` `tab` `backspace` `delete` `insert` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `space` `f1` 到 `f12`，全小写）。坏条目逐条拒载并点名警告（TUI 启动落屏「键位覆盖未生效：<原因>」）——不炸启动、好条目照常生效、拒载动作回退默认键位。拒载四形：未知动作 / 不可覆盖动作（十四条——全局域七 + 模态编辑域七）/ 畸形键串 / 键冲突（覆盖后同键动作集与默认册不一致）；
+- `animations`——TUI 动效总门（boolean，默认 `true`；`false` = 忙态活动指示退 dim `•` 静态符、tick 定时器不摆，加载位转轮退静态 `◌`）；env `BERRY_AGENT_TUI_ANIMATIONS`=`0|1` 逐次覆盖（env 胜持久键，坏值警告后走持久键）；
+- `activityIndicator`——任务状态行活动指示样式：`bullet`（默认——真彩终端微光 `•`、其余终端 600ms `•`/`◦` 交替）/ `braille`（可选的十帧转轮）；braille 转轮默认只出现在加载位（历史加载、会话预览加载）；值域外忽略该键并警告；
 - `notifyTriggers`——桌面通知触发档白名单（字符串数组）：四档 `turn-completed`（轮完成）/ `turn-aborted`（轮中止）/ `turn-failed`（轮失败——含重试耗尽）/ `approval-waiting`（等待审批）；键缺席 = 四档全发（默认）、`[]` = 显式全静默、坏元素丢该元素并警告；与载波门 env `BERRY_AGENT_TUI_NOTIFY`（`auto|osc9|bel|off`，默认 `auto`——OSC 9 优先、tmux 环境自动走 DCS 包裹、无载波退响铃）两维分立：载波关（`off` 或探测无载波）时不经白名单直接全静默。
 
 该文件同时承载 `/approval preset` 写入的 `sandboxMode` / `approvalPolicy` 两键（审批持久默认值）；机器写盘只动自己的键，手编的其他键原样保留。
 
-**自定义主题**：`theme` 键值域另收自定义主题名——`~/.berry-agent/themes/<名>.json`（文件名即主题名：字母数字开头，可含 `.` `_` `-`，上限 64 字符；`dark` / `light` / `auto` 为保留词，同名文件被内置主题遮蔽）。文件 = 主题语义键 19 枚的部分覆盖，缺键回退内置基板同位键（基板按终端明暗探测选定——与主题文件选择正交）。键清单：`accent` / `text` / `secondary` / `thinkingText` / `success` / `error` / `diffAdded` / `diffRemoved` / `link` / `tableRule` / `codeInline` + 高亮五键 `codeKeyword` / `codeString` / `codeComment` / `codeNumber` / `codeFunction` + 背景与弱线三键 `userMessageBg`（用户消息底色带）/ `toolCardBg`（工具卡卡面底色带）/ `weakRule`（弱分隔线——回合记账线等）。后三键内置板不预置静态值（运行时按终端探测背景动态混合产出），自定义板可静态覆盖、缺键即无该效果。色值三形（示例最小形）：
+**自定义主题**：`theme` 键值域另收自定义主题名——`~/.berry-agent/themes/<名>.json`（文件名即主题名：字母数字开头，可含 `.` `_` `-`，上限 64 字符；`dark` / `light` / `auto` 为保留词，同名文件被内置主题遮蔽）。文件 = 主题语义键 26 枚的部分覆盖，缺键回退内置基板同位键（基板按终端明暗探测选定——与主题文件选择正交）。键清单：`accent` / `text` / `secondary` / `thinkingText` / `success` / `error` / `diffAdded` / `diffRemoved` / `quoteText`（引用块文字）/ `diffAddedBg` / `diffRemovedBg`（diff 行底色带）/ `link` / `tableRule` / `codeInline` + 高亮五键 `codeKeyword` / `codeString` / `codeComment` / `codeNumber` / `codeFunction` + Markdown 正文三键 `headingText`（标题前景）/ `listMarker`（无序列表标记）/ `listMarkerOrdered`（有序列表标记——内置为终端 16 色板的亮蓝位）+ 背景与弱线四键 `userMessageBg`（用户消息底色带）/ `toolCardBg`（工具卡卡面底色带）/ `weakRule`（弱分隔线——回合记账线等）/ `selectionBg`（选中行整行底色——按终端探测背景的明暗取亮、暗两种填充色）。四键内置板均不预置静态值（运行时按终端探测背景动态产出），自定义板可静态覆盖；缺键时前三键即无该效果、`selectionBg` 仍按终端探测背景动态产出（16 色终端退反显加粗）。色值三形（示例最小形）：
 
 ```json
 {
@@ -268,7 +283,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 }
 ```
 
-hex 串（`#rrggbb` / `#rgb`）、数值（0-15 = 终端 16 色板位、16-255 = 256 色索引）、`{ "rgb", "ansi16" }` 对象（精确对位——`rgb` 主值随终端色域降采，16 色用 `ansi16` 覆写位）。坏文件（缺席 / 非法 JSON / 顶层非对象 / 任一色值格式不对）= 警告一行点名并回退既有主题（不炸启动）；未知键点名忽略、文件照常载入。
+hex 串（`#rrggbb` / `#rgb`）、数值（0-15 = 终端 16 色板位、16-255 = 256 色索引）、`{ "rgb", "ansi16" }` 对象（精确对位——`rgb` 主值随终端色域降采，16 色用 `ansi16` 覆写位；`ansi16` 可省略，省略即 16 色终端上该键退终端默认前景——内置 `accent` 即此形）。坏文件（缺席 / 非法 JSON / 顶层非对象 / 任一色值格式不对）= 警告一行点名并回退既有主题（不炸启动）；未知键点名忽略、文件照常载入。
 
 ### run 单次执行
 

@@ -26,7 +26,10 @@
  *   ——结构性义务，非行为巧合）。
  *
  * 两条退出路各锁一腿（入口真支持的两形）：ctrl+d 空框（0x04 单字节——全局
- * 退出键）/ `/exit` 回车（退出词本地拦截——07 §4.1 /exit 批）。
+ * 退出键）/ `/exit` 回车（退出词本地拦截——07 §4.1 /exit 批）。另两腿键序锁
+ * （R25 ⑤ redo / R26 ctrl+c 三态——2026-12-02 TUI 对标 Codex 批）：判据走
+ * 草稿词在字节流中的出现数（差分帧只在格变时重写）+ 退出前「进程未退」负向
+ * 窗；稳定性说明见各用例头注。
  *
  * 模型凭证无关性：纯 TUI 起跑不发请求（模型标识只是字符串，resolveModel
  * fail-loud 推迟到 LLM 调用边界）——本锁零凭证可跑。
@@ -278,6 +281,65 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
       await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
       await sleep(300);
       lock.send('/exit\r'); // 退出词 + 回车——经真 InputDecoder 进编辑器，提交段本地拦截（零参恰命中）
+      await assertCleanExitRestored(lock);
+    },
+    120_000,
+  );
+
+  // —— R25 ⑤ / R26（2026-12-02 TUI 对标 Codex 批）两腿真终端键序锁 ——
+  // 稳定性说明：判据全走「正向 waitFor」（草稿词在输出流中的出现次数递增——
+  // 差分帧只在格变时重写，撤销清格 / 重做回写各产一次新出现），唯一负向判据
+  // （首击 ctrl+c 后 800ms 进程未退）取保守窗——退出由键处理同步触发，若误退
+  // 必在毫秒级发生；模型调用零涉（两腿都不提交——不起 run、零凭证零网络）。
+  // Tab 排队腿不入真终端锁：入队判据需任务运行中——离线无模型调用不可达，
+  // 由 tui-backend.test.ts 组合根纵切锁承担。
+
+  it.skipIf(!hasPtyRelay())(
+    'R25 ⑤ redo 真字节链：alt+z（ESC z）撤销清格 → alt+shift+z（ESC Z）重做回写（legacy 轨 shift 形可达——大写即 shift）',
+    async () => {
+      const lock = spawnTuiEntry();
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await sleep(300);
+      const seen = (): number => count(lock.output(), 'zqxv'); // 草稿词（屏面他处零出现的无意义字串）
+      lock.send('zqxv');
+      await waitFor('草稿入框', 10_000, () => seen() >= 1, lock.output);
+      const typed = seen();
+      lock.send('\x1bz'); // alt+z → undo（清格——差分帧不重写空格，出现数不增）
+      await sleep(400);
+      expect(seen()).toBe(typed); // 撤销不产生新出现（清格帧零 'zqxv' 字节）
+      lock.send('\x1bZ'); // alt+shift+z → redo（回写四格——出现数递增）
+      await waitFor('重做回写草稿', 10_000, () => seen() > typed, lock.output);
+      lock.send('\x03'); // 非空稿 ctrl+c → 清稿（不退）
+      await sleep(400);
+      lock.send('\x03'); // 空稿闲态 ctrl+c → 直接退出
+      await assertCleanExitRestored(lock);
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'R26 ctrl+c 三态真字节链：闲态非空稿首击清稿（不退）→ ↑ 召回 → 再击清稿不退 → 空稿次击直接退出',
+    async () => {
+      const lock = spawnTuiEntry();
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await sleep(300);
+      let exited = false;
+      void lock.exited.then(() => {
+        exited = true;
+      });
+      const seen = (): number => count(lock.output(), 'wkrt');
+      lock.send('wkrt');
+      await waitFor('草稿入框', 10_000, () => seen() >= 1, lock.output);
+      const typed = seen();
+      lock.send('\x03'); // 首击——非空稿：清稿入史、不中断不退出
+      await sleep(800);
+      expect(exited).toBe(false); // 未退（闲态非空稿首击不退——R26 ⑤）
+      lock.send('\x1b[A'); // ↑ 召回——证清稿已入史
+      await waitFor('↑ 召回清稿', 10_000, () => seen() > typed, lock.output);
+      lock.send('\x03'); // 再击——召回稿非空：清稿不退
+      await sleep(800);
+      expect(exited).toBe(false);
+      lock.send('\x03'); // 空稿闲态——直接退出（R26 ⑥，无二次确认）
       await assertCleanExitRestored(lock);
     },
     120_000,

@@ -23,14 +23,14 @@ import { TOOL_RUN_MARK } from '../../../contracts/index.js';
 import type { CellStyle } from '../../engine/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import { fitRowSegments } from '../row-segments.js';
-import type { ResolvedTheme } from '../theme/index.js';
+import { selectionFgOn, type ResolvedTheme } from '../theme/index.js';
 
 /**
  * 副屏头符表（V-3 注⑩ 符号册——头符动物园收敛单源）：值位七符定值，散拷
  * 消费位（± ↩ ⇄ ⏳ ⚙ 各面板字面量）统一走本表；选型翻档只改一处。
  */
 export const HEAD_MARKS = Object.freeze({
-  /** 选择器族（enter 选定/回填语义——theme/model/market/rewind/thinking/sandbox/skills 族） */
+  /** 选择器族（enter 选定/回填语义——theme/model/market/rewind/thinking/permissions/skills 族） */
   picker: '◆',
   /** 查看族（滚动阅读语义——help/status/usage/guide/debug/memory 族） */
   viewer: '◉',
@@ -52,8 +52,10 @@ export const PICKER_HEAD_MARK = HEAD_MARKS.picker;
 export const VIEWER_HEAD_MARK = HEAD_MARKS.viewer;
 /**
  * 光标行标记（在选行——注⑩ 符号册 › 输入与选中位）：picker 族与 overlay
- * 弹层、job-panel/setup-wizard/session-picker/diff-viewer 全域单形（▸ 时代
- * 符形退役——美学注③ 光标符统一律的注⑩ 翻档）。
+ * 弹层（select-confirm / 补全弹层）、job-panel/setup-wizard/session-picker/
+ * diff-viewer 全域单形（▸ 时代符形退役——美学注③ 光标符统一律的注⑩ 翻档；
+ * 2026-12-02 R29/spec-12：弹层位 R-6 弃符翻档——选中行恢复 `› ` 沟槽、未选
+ * 中行两空格，全屏族与弹层位自此同形）。
  */
 export const CURSOR_MARK = '›';
 
@@ -142,14 +144,64 @@ export function headStyleOf(theme: ResolvedTheme): Readonly<CellStyle> {
 }
 
 /**
- * 在选行整行样式（2026-10-12 Codex 样式复刻批 R-9——07 §4.1 全域观感注③
- * 光标符统一律 R-9 扩档）：全屏 picker/viewer 族光标行整行 accent bold，›
- * 光标符保留（光标导航位与选中强调两账分立——弹层位 R-6 弃符、全屏族保符）；
- * 语义色段（diff ±N 计数/词级着色/色样带）不参与覆写——语义色优先于装饰律。
- * select-confirm R-6 弹层位同律（其自铸 activeStyle 由本单源收编换引）。
+ * 选中行整行样式（2026-10-12 Codex 样式复刻批 R-9 立 → 2026-12-02 TUI 对标
+ * Codex 批 R29/spec-12 翻档——07 §4.1 L196 弹层无框条翻档注 / spec-14 全屏族
+ * 翻档注）：picker/viewer 族与弹层族（select-confirm / 补全弹层）在选行的
+ * **填充形**单源——已知终端背景（selectionBg 键在场）= 整行 bg = 蓝填充 +
+ * fg = 其上可读色（深藏青经对比校正）+ bold；背景未知或色档不可解析（键缺席）
+ * = 回退 inverse + bold（codex tui/src/style/contrast.rs:35-78 selection_style
+ * fallback 分支：Reset + bold + not_dim + reversed）。`›` 光标符保留（光标导航
+ * 位与选中强调两账分立——全屏族与弹层位自此同形）。语义色段（diff ±N 计数 /
+ * 词级着色 / 色样带）不参与覆写——语义色优先于装饰律；各行自带的次级段走
+ * activeSecondaryStyleOf（同底、去 dim、不 bold）。整行铺底走 paintSelectionRow
+ * （fitRowSegments 等只产文本段不补尾——右缘填充须显式铺）。
  */
 export function activeRowStyleOf(theme: ResolvedTheme): Readonly<CellStyle> {
-  return Object.freeze({ fg: theme.accent, bold: true });
+  if (theme.selectionBg === undefined) return Object.freeze({ inverse: true, bold: true });
+  return Object.freeze({ bg: theme.selectionBg, fg: selectionFgOn(theme.selectionBg), bold: true });
+}
+
+/**
+ * 选中行上次级段（原 dim 辅助段：hint / desc / 右段说明）的样式：与主段同底
+ * （填充 bg 或 inverse 回退）、去 dim、**不 bold**（codex selection_popup_common.rs
+ * :246-262 apply_row_state_style——secondary 段 not_dim + not_bold；次级描述段
+ * 维持其字重）。
+ */
+export function activeSecondaryStyleOf(theme: ResolvedTheme): Readonly<CellStyle> {
+  if (theme.selectionBg === undefined) return Object.freeze({ inverse: true });
+  return Object.freeze({ bg: theme.selectionBg, fg: selectionFgOn(theme.selectionBg) });
+}
+
+/**
+ * 选中行上携自身样式的单段合并（R29/spec-14「各 span 保自身 fg、次级段去 dim /
+ * bold」——codex selection_popup_common.rs:246-262 apply_row_state_style 同构）：
+ * 填充档 = 整行 bg + 自身 fg（缺席取缺省可读色）+ bold，原 dim 段去 dim 且不
+ * bold；inverse 回退档 = inverse（原 dim 段不 bold）——回退形不保自身 fg（反显
+ * 下终端以背景色画字形，codex 回退分支 fg 取 Reset 同义）。
+ */
+export function selectedSpanStyleOf(theme: ResolvedTheme, own: Readonly<CellStyle> | undefined): Readonly<CellStyle> {
+  const secondary = own?.dim === true;
+  if (theme.selectionBg === undefined)
+    return secondary ? Object.freeze({ inverse: true }) : Object.freeze({ inverse: true, bold: true });
+  const base = secondary ? activeSecondaryStyleOf(theme) : activeRowStyleOf(theme);
+  return own?.fg !== undefined ? Object.freeze({ ...base, fg: own.fg }) : base;
+}
+
+/**
+ * 选中行整行铺底（R29/spec-12——「整行 bg 填充到终端右缘」单源）：在 [col,
+ * col+width) 以选中主段样式（activeRowStyleOf 产物——消费位构造期冻结持存）
+ * 铺空格；消费位先铺底再写文本段（后写段覆写格样式——各段保自身 fg）。
+ * 截断行（… 收口后短于行宽）尾段由此补齐到区域右缘。
+ */
+export function paintSelectionRow(
+  buffer: import('../../engine/index.js').CellBuffer,
+  row: number,
+  col: number,
+  width: number,
+  style: Readonly<CellStyle>,
+): void {
+  if (width <= 0) return; // 负宽守卫（inset 后内容宽为 0 的极窄窗）
+  buffer.writeText(row, col, ' '.repeat(width), style);
 }
 
 /**

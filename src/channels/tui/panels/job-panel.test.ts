@@ -4,9 +4,9 @@
  * 夹取/清除 + › 记与 accent）/ 低段高缩形（先缩后隐梯末位）。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, ansiColor } from '../../engine/index.js';
+import { CellGrid } from '../../engine/index.js';
 import type { JobEntry, JobStatus } from '../../../contracts/index.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { JobPanel, type GoalPanelRow } from './job-panel.js';
 
 const WIDTH = 40;
@@ -142,8 +142,19 @@ describe('JobPanel 光标翻页态（批6 问题②一期直接做）', () => {
     expect(readRow(grid, 0)).toBe('› ◆ 任务 job-1 · 1m 05s'); // 光标期 › 记 + 空光标位
     expect(readRow(grid, 1)).toBe('  ◆ 任务 job-2 · 1m 05s');
     expect(panel.selectedId).toBe('job-1');
-    expect(grid.getCell(0, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
-    expect(grid.getCell(1, 0)?.style?.fg).toBeUndefined();
+    // 在选行选中形（R29/spec-14 翻档——缺省 16 档：inverse + bold 整行；修前红：fg accent 无 inverse）
+    expect(grid.getCell(0, 0)?.style?.inverse).toBe(true);
+    expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(0, WIDTH - 1)?.style?.inverse).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
+    // setTheme 真彩（探测在场）：整行 bg 填充 + fg 可读色 + bold；未选行无 bg
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    panel.setTheme(tc);
+    grid = renderPanel(panel);
+    for (let c = 0; c < WIDTH; c++) expect(grid.getCell(0, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(0, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(0, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.bg).toBeUndefined();
   });
 
   it('↑ 首按同激活置 0；激活后按 delta 界夹取（不越帽）', () => {
@@ -242,13 +253,19 @@ describe('JobPanel 光标翻页态（批6 问题②一期直接做）', () => {
     expect(readRow(grid, 0)).toContain('+ 2 更多'); // 零可见行帧只剩溢出指路（诚实边界）
   });
 
-  it('setTheme 重建在选行 accent（换装随动）', () => {
+  it('setTheme 重建在选行选中形（换装随动——自定义板 selectionBg 覆写）', () => {
     const panel = makePanel();
     panel.update([job('job-1')]);
     panel.moveCursor(1);
-    panel.setTheme({ ...DEFAULT_THEME, accent: ansiColor(9) }); // 换 accent 色号（16 色档）
+    // 自定义板显式带 selectionBg（R29/spec-12：自定义主题板可覆盖）——换装后在选行 bg 随迁
+    const custom = resolveTheme(
+      { dark: true, colors: { ...DARK_PALETTE.colors, selectionBg: { r: 80, g: 40, b: 120 } } },
+      'truecolor',
+    );
+    panel.setTheme(custom);
     const grid = renderPanel(panel);
-    expect(grid.getCell(0, 0)?.style?.fg).toBe(9);
+    expect(grid.getCell(0, 0)?.style?.bg).toBe('#502878');
+    expect(grid.getCell(0, 0)?.style?.inverse).toBeUndefined();
   });
 });
 

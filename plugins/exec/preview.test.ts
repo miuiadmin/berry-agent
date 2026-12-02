@@ -22,15 +22,15 @@ describe('createStreamPreview 流式活预览抽头（04 §8 批②）', () => {
     vi.useRealTimers();
   });
 
-  it('trailing 节流：窗内合并单发、载荷为最新尾窗（0/100ms 零发、400ms 恰一发、第二窗到点再发）', () => {
+  it('trailing 节流：窗内合并单发、载荷为最新尾窗（半窗零发、到窗恰一发、第二窗到点再发）', () => {
     const frames: unknown[] = [];
     const tap = createStreamPreview((u) => frames.push(u));
     tap.onData('stdout', Buffer.from('line1\n'));
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(BASH_PREVIEW_INTERVAL_MS / 2);
     tap.onData('stdout', Buffer.from('line2\n'));
-    // 节流窗内零发（400ms 未到——首块 0ms 起算）
+    // 节流窗内零发（间隔未到——首块 0ms 起算）
     expect(frames.length).toBe(0);
-    vi.advanceTimersByTime(300);
+    vi.advanceTimersByTime(BASH_PREVIEW_INTERVAL_MS / 2);
     // 到点恰一发且为最新尾窗（窗内两块合并）
     expect(frames.length).toBe(1);
     expect(textOfFrame(frames[0])).toBe('line1\nline2\n');
@@ -40,6 +40,22 @@ describe('createStreamPreview 流式活预览抽头（04 §8 批②）', () => {
     vi.advanceTimersByTime(BASH_PREVIEW_INTERVAL_MS);
     expect(frames.length).toBe(2);
     expect(textOfFrame(frames[1])).toBe('line1\nline2\nerr-late\n');
+    tap.dispose();
+  });
+
+  it('节流常量 100ms（R22——末 3 行预览帧节律对标；修前红：旧 400ms 常量）：首块 100ms 即发首帧、400ms 内最多 4 帧', () => {
+    expect(BASH_PREVIEW_INTERVAL_MS).toBe(100); // 修前红锚：旧值 400
+    const frames: unknown[] = [];
+    const tap = createStreamPreview((u) => frames.push(u));
+    tap.onData('stdout', Buffer.from('a\n'));
+    vi.advanceTimersByTime(100);
+    expect(frames.length).toBe(1); // 修前红：400ms 常量下 100ms 零帧
+    // 持续喂数据：每 100ms 一帧（400ms 窗内 4 帧——与 04 L309 ⑤ 对端定值同步）
+    for (let i = 0; i < 3; i++) {
+      tap.onData('stdout', Buffer.from(`l${i}\n`));
+      vi.advanceTimersByTime(100);
+    }
+    expect(frames.length).toBe(4);
     tap.dispose();
   });
 

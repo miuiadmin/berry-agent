@@ -75,12 +75,12 @@ function modelShortOf(spec: string): string {
 /**
  * 余量条形串（挖掘 31 轮 [6]）：按**剩余率**取整画段——`[████░░░░]` 满段数
  * = round(剩余率 × 20)。取向铁律：剩余率非已用率（传已用率整条倒读——
- * 剩多满少恰反转）；互补律：条形段取整与百分比 floor 同源互补，两读数恒
- * 同向不矛盾（剩 N% 口径单源 contextRemainingPercent——footer 同式同值，
- * 挖掘 44 轮件 B 起双面同源）。
+ * 剩多满少恰反转）；互补律：条形段取整与百分比同源剩余率（contextRemaining-
+ * Ratio 单源——12K 基线 Codex 式，R14），两读数恒同向不矛盾（剩 N% 口径
+ * contextRemainingPercent——footer 同式同值，挖掘 44 轮件 B 起双面同源）。
  */
 function renderRemainingBar(used: number, max: number): string {
-  const ratio = Math.max(0, 1 - used / max);
+  const ratio = contextRemainingRatio(used, max);
   const filled = Math.min(REMAINING_BAR_SEGMENTS, Math.round(ratio * REMAINING_BAR_SEGMENTS));
   return `[${REMAINING_BAR_FILLED.repeat(filled)}${REMAINING_BAR_EMPTY.repeat(REMAINING_BAR_SEGMENTS - filled)}]`;
 }
@@ -120,36 +120,87 @@ export function formatTokensPerSecond(n: number): string {
 }
 
 /**
- * token 数紧凑格式（V-4 注⑪②——footer 行1 上下文三件套单源）：≥1M 一位
- * 小数（尾零剥除——1.0 → 1）、≥1K 千位整数、<1K 原值；空格单位形（用户样例
- * `上下文 12 K / 1 M · 剩 62%`）。与 formatCount 千位分组分职（累计段用全值
- * 分组形——槽位充裕；上下文段用紧凑形——三件套并列省宽）。
+ * token 数紧凑格式（V-4 注⑪②——footer 行1 上下文三件套单源）：R14（2026-12-02
+ * TUI 对标 Codex 批，07 篇 L278 批注②）取对标来源全规则
+ * （tui/src/status/helpers.rs:106-146 format_tokens_compact）：
+ * - 零 → `0`；<1K 原值；负值下夹 0、非整数向下取整（token 计数整数口径——
+ *   对端 i64 入参）；
+ * - 进位阈值**提前升档**：≥999,500 升 M、≥999,500,000 升 B、≥999,500,000,000
+ *   升 T，否则 K（「999,500 起进位」——阈值前一值留原档）；
+ * - 缩放值 <10 两位小数 / <100 一位小数 / 否则整数，去尾零与小数点；
+ * - 单位 K / M / B / T 与数字间**无空格**（`1.9K` / `2.25K` / `272K`——旧空格
+ *   形 `12 K / 1 M` 随批退役）。
  *
- * K 档先舍入后分档（alpha.31 二轮扫描处置——修「1000 K」双单位并置）：
- * rounded 达 1000 升 M 档（999,500 起 Math.round 进到 1000——若直显
- * 「1000 K」将与 1,000,000 的「1 M」双单位制并置失真；升档复用 M 档一位
- * 小数舍入形）。M 档自身无更高档：舍入入千位（999,950,000 起「1000 M」）
- * 为单档续形非双单位并置——保留。
+ * 舍入数值路径与对端同走 f64 + 定点格式化（非十进制平局逐值一致）；二进制
+ * 精确平局（如 0.125 取两位）对端 Rust `{:.N}` 取偶、JS toFixed 半上——此位
+ * 显式取偶对齐（125 → `0.12K`）。与 formatCount 千位分组分职（累计段用全值
+ * 分组形——槽位充裕；上下文段用紧凑形——三件套并列省宽）。
  */
 export function formatTokensCompact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')} M`;
-  if (n >= 1_000) {
-    // 先舍入后分档：rounded 达 1000 升 M 档（999,500 → 1 M；999,499 → 999 K）
-    const rounded = Math.round(n / 1_000);
-    if (rounded >= 1_000) return `${(rounded / 1_000).toFixed(1).replace(/\.0$/, '')} M`;
-    return `${rounded} K`;
+  const value = Math.max(0, Math.floor(n));
+  if (value === 0) return '0';
+  if (value < 1_000) return `${value}`;
+  let scaled: number;
+  let suffix: string;
+  if (value >= 999_500_000_000) {
+    scaled = value / 1_000_000_000_000;
+    suffix = 'T';
+  } else if (value >= 999_500_000) {
+    scaled = value / 1_000_000_000;
+    suffix = 'B';
+  } else if (value >= 999_500) {
+    scaled = value / 1_000_000;
+    suffix = 'M';
+  } else {
+    scaled = value / 1_000;
+    suffix = 'K';
   }
-  return `${n}`;
+  const decimals = scaled < 10 ? 2 : scaled < 100 ? 1 : 0;
+  // 精确平局检测：scaled × 10^(d+1) 为整数且末位 5 ⟺ 二进制值恰落 x…x5（对端
+  // 取偶的分叉位）——取偶舍入；其余走 toFixed（与对端 f64 定点格式化同值）
+  const tieUnit = 10 ** (decimals + 1);
+  const tieProbe = scaled * tieUnit;
+  let formatted: string;
+  if (Number.isInteger(tieProbe) && tieProbe % 10 === 5) {
+    const even = Math.floor(tieProbe / 10);
+    const last = even % 10;
+    const rounded = last % 2 === 0 ? even : even + 1;
+    formatted = decimals === 0 ? String(rounded) : (rounded / 10 ** decimals).toFixed(decimals);
+  } else {
+    formatted = scaled.toFixed(decimals);
+  }
+  if (formatted.includes('.')) formatted = formatted.replace(/0+$/, '').replace(/\.$/, '');
+  return `${formatted}${suffix}`;
+}
+
+/** 上下文输出保留基线（token）——与自动压缩触发阈同基线（R14：显示与行为一致） */
+const CONTEXT_BASELINE_TOKENS = 12_000;
+
+/**
+ * 上下文剩余率（0..1；R14——12K 基线 Codex 式，tui/src/token_usage.rs:58-68
+ * percent_of_context_window_remaining 同算式）：窗 ≤ 12,000 → 0（有效窗非正无
+ * 百分比义）；有效窗 = 窗 − 12,000、已用 = max(0, 已用 − 12,000)、剩余 =
+ * max(0, 有效窗 − 已用)、剩余率 = 剩余 / 有效窗。基线 = 对端 BASELINE_TOKENS
+ * 输出保留量同值（2026-10-16 挖掘 44 轮件 B「不采纳」句随 R14 翻档）；条形段
+ * 与百分比两消费同源（renderRemainingBar / contextRemainingPercent）。
+ * 前置条件 max > 0（双消费位各自守门后才入——无帽二件套形不入本函数）。
+ */
+function contextRemainingRatio(used: number, max: number): number {
+  if (max <= CONTEXT_BASELINE_TOKENS) return 0;
+  const effectiveWindow = max - CONTEXT_BASELINE_TOKENS;
+  const usedAboveBaseline = Math.max(0, used - CONTEXT_BASELINE_TOKENS);
+  const remaining = Math.max(0, effectiveWindow - usedAboveBaseline);
+  return remaining / effectiveWindow;
 }
 
 /**
  * 上下文剩余百分比（挖掘 44 轮件 B——footer 行1 上下文槽与 /usage 余量行
- * 双面单源）：100 − floor(已用率 × 100)，下夹 0（越帽瞬态诚实见底）；
- * 值域 [0,100]（used ≥ 0 恒成立——settled 真值非负 + 流中估值器非负）。
+ * 双面单源）：R14 起取 12K 基线剩余率 × 100 四舍五入、夹 [0,100]（对端
+ * `.round()` 取整向——旧式 100 − floor(已用率 × 100) 下夹 0 退役）。
  * 前置条件 max > 0（双消费位各自守门后才入——无帽二件套形不入本函数）。
  */
 export function contextRemainingPercent(used: number, max: number): number {
-  return Math.max(0, 100 - Math.floor((used / max) * 100));
+  return Math.min(100, Math.max(0, Math.round(contextRemainingRatio(used, max) * 100)));
 }
 
 /**

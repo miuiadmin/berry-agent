@@ -1,10 +1,95 @@
 /**
  * 泛型 undo 栈直锁单测（UndoStack 纯数据面）：clone-on-push 深隔离 /
- * LIFO 弹出序 / 空栈与清空 / 上限丢最旧（含缺省帽 100 与帽 0 边界）。
+ * LIFO 弹出序 / 空栈与清空 / 上限丢最旧（含缺省帽 100 与帽 0 边界）/
+ * 线性 undo·redo 往返（R25 ⑤——redo 入册随批：undo(present) 现态入 redo、
+ * redo(present) 现态回 undo 且不清 redo、新编辑步 push 清 redo）。
  * 快照用纯数据形（嵌套对象 + 数组）——structuredClone 可克隆域。
  */
 import { describe, expect, it } from 'vitest';
 import { UndoStack } from './undo-stack.js';
+
+describe('UndoStack 线性 undo / redo（R25 ⑤——editor.redo 入册的栈基）', () => {
+  it('undo 把现态入 redo、弹出最近快照；空 undo 栈返 undefined 且 redo 不动', () => {
+    const s = new UndoStack<number>();
+    s.push(1); // 快照：编辑前态 1
+    expect(s.redoLength).toBe(0);
+    // undo：present=2（编辑后现态）→ 返快照 1、present 入 redo
+    expect(s.undo(2)).toBe(1);
+    expect(s.length).toBe(0);
+    expect(s.redoLength).toBe(1);
+    // redo：present=1 → 返 redo 栈顶 2、现态回 undo 栈（redo 清空）
+    expect(s.redo(1)).toBe(2);
+    expect(s.length).toBe(1); // 现态 1 回 undo 栈——可再撤
+    expect(s.redoLength).toBe(0);
+    // redo 栈空：返 undefined、undo 栈不动
+    expect(s.redo(9)).toBeUndefined();
+    expect(s.length).toBe(1);
+    // undo 栈空形（新建栈）：返 undefined、redo 栈零写入
+    const empty = new UndoStack<number>();
+    expect(empty.undo(9)).toBeUndefined();
+    expect(empty.redoLength).toBe(0);
+  });
+
+  it('多步链：undo×2 → redo×2 往返各步时点快照正确（redo 不清 redo——链上后续仍可达）', () => {
+    const s = new UndoStack<number>();
+    s.push(1);
+    s.push(2);
+    s.push(3);
+    // 现态 4：undo → 3、undo → 2
+    expect(s.undo(4)).toBe(3);
+    expect(s.redoLength).toBe(1);
+    expect(s.undo(3)).toBe(2);
+    expect(s.redoLength).toBe(2);
+    // redo → 3（redo 栈仍留 1 项——不清）
+    expect(s.redo(2)).toBe(3);
+    expect(s.redoLength).toBe(1);
+    expect(s.length).toBe(2);
+    // 再 undo → 2（现态 3 重回 redo 顶）
+    expect(s.undo(3)).toBe(2);
+    expect(s.redoLength).toBe(2);
+    // redo 到底：3 → 4
+    expect(s.redo(2)).toBe(3);
+    expect(s.redo(3)).toBe(4);
+    expect(s.redoLength).toBe(0);
+  });
+
+  it('新编辑步 push 清 redo（线性 undo 语义——分叉即弃重做域）', () => {
+    const s = new UndoStack<number>();
+    s.push(1);
+    expect(s.undo(2)).toBe(1);
+    expect(s.redoLength).toBe(1);
+    s.push(5); // 新编辑
+    expect(s.redoLength).toBe(0);
+    expect(s.redo(5)).toBeUndefined();
+  });
+
+  it('clear 两栈同清；redo 栈同帽丢最旧（与 undo 栈同 limit）', () => {
+    const s = new UndoStack<number>(2);
+    s.push(1);
+    s.push(2);
+    s.push(3);
+    // undo×3 现态依次入 redo——帽 2 丢最旧
+    s.undo(4);
+    s.undo(3);
+    s.undo(2);
+    expect(s.redoLength).toBe(2);
+    expect(s.redo(1)).toBe(3); // 最旧的 present=4 已被挤出
+    s.clear();
+    expect(s.redoLength).toBe(0);
+    expect(s.length).toBe(0);
+  });
+
+  it('undo / redo 往返的快照深隔离（present 入 redo 即深拷贝——调用方原地改不串）', () => {
+    const s = new UndoStack<{ items: number[] }>();
+    const before = { items: [1] };
+    s.push(before);
+    const present = { items: [1, 2] };
+    const got = s.undo(present)!;
+    present.items.push(99); // 调用方在 undo 后原地改现态
+    expect(got).toEqual({ items: [1] });
+    expect(s.redo({ items: [1] })).toEqual({ items: [1, 2] }); // redo 取回 undo 时刻的 present 快照
+  });
+});
 
 describe('UndoStack 基本往返', () => {
   it('LIFO 弹出序 + 空弹 undefined + 长度随弹递减', () => {

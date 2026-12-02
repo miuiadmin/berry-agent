@@ -15,7 +15,8 @@
  * - **打字过滤**（成品行子串匹配——id 全形/时刻/触发形全覆盖；过滤词呈现于
  *   底行 + backspace 删词；q 捷键与过滤面共存同件族律）；
  * - **预演失败诚实拒**（errorText 在场只显错误行、Enter 零动作不进 restore）；
- * - **退出键面**：list 段 q/Esc 退面板；Ctrl+C 打断在飞 run（不退屏）、
+ * - **退出键面**：list 段 q/Esc 退面板；Ctrl+C 退出选择器回原会话（R26
+ *   选择器族——不打断在飞 run；恒退出——preview / 过滤态不逐层退）、
  *   Ctrl+D 退出进程（先收屏再转退出柄）——副屏键面件族律。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
@@ -29,6 +30,7 @@ import {
   fitIndicatorViewport,
   headStyleOf,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -44,6 +46,10 @@ export interface RewindPickerOptions {
   readonly actions: UiRewindActions;
   readonly onExit: () => void;
   readonly sessionId: string;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -94,9 +100,7 @@ function plainChar(e: InputEvent & { kind: 'key' }): string | null {
 export class RewindPicker implements OverlayContent {
   private readonly entries: readonly UiRewindEntry[];
   private readonly actions: UiRewindActions;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 异步落位后的重画请求（可选注入——缺席 no-op） */
   private readonly requestRepaint: (() => void) | undefined;
@@ -123,15 +127,16 @@ export class RewindPicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；单行形无右段） */
+  /**
+   * 在选行整行样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：selectionBg
+   * 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold；单行形无右段次级段）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
 
   constructor(options: RewindPickerOptions) {
     this.entries = options.entries;
     this.actions = options.actions;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.requestRepaint = options.requestRepaint;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
@@ -200,12 +205,16 @@ export class RewindPicker implements OverlayContent {
           if (index >= items.length) break;
           const entry = items[index]!;
           const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-          // 在选行整行 accent bold（R-9——单行形 writeText 第三参）
+          // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：单行形——
+          // 先整行铺选中底（区域宽到右缘——fitLine … 收口行尾段亦补齐），再写行文本
+          //（主样式）；› 光标符保留
+          const selected = index === this.cursor;
+          if (selected) paintSelectionRow(buffer, displayRow, region.col, region.width, this.activeRowStyle);
           buffer.writeText(
             displayRow,
             region.col,
             fitLine(`${prefix}${entry.line}`, region.width),
-            index === this.cursor ? this.activeRowStyle : undefined,
+            selected ? this.activeRowStyle : undefined,
           );
           displayRow++;
         }
@@ -223,7 +232,7 @@ export class RewindPicker implements OverlayContent {
         region.row + region.height - 1,
         region.col,
         fitLine(
-          `过滤：${this.query}_ · ` + hintLine('↑↓ 移动', 'enter 预览', 'backspace 删词', 'esc 返回'),
+          `过滤：${this.query}_ · ` + hintLine('↑↓ 移动', 'enter 预览', 'backspace 删词', 'esc 返回', 'ctrl+c 返回'),
           region.width,
         ),
         HINT_STYLE,
@@ -232,7 +241,10 @@ export class RewindPicker implements OverlayContent {
       buffer.writeText(
         region.row + region.height - 1,
         region.col,
-        fitLine(hintLine('↑↓ 移动', 'enter 预览（不改动任何文件）', '打字过滤', 'q/esc 返回'), region.width),
+        fitLine(
+          hintLine('↑↓ 移动', 'enter 预览（不改动任何文件）', '打字过滤', 'q/esc 返回', 'ctrl+c 返回'),
+          region.width,
+        ),
         HINT_STYLE,
       );
     }
@@ -274,8 +286,8 @@ export class RewindPicker implements OverlayContent {
     // 的 q 都实返回列表——f9995d9 列表视图键序已翻 q/esc 从众，preview 视图随迁）
     const hint =
       data !== undefined && data.errorText === undefined
-        ? hintLine('enter 确认回退（将新建分支会话）', 'q/esc 返回列表')
-        : 'q/esc 返回列表';
+        ? hintLine('enter 确认回退（将新建分支会话）', 'q/esc 返回列表', 'ctrl+c 返回')
+        : hintLine('q/esc 返回列表', 'ctrl+c 返回');
     buffer.writeText(region.row + region.height - 1, region.col, fitLine(hint, region.width), HINT_STYLE);
   }
 
@@ -293,9 +305,12 @@ export class RewindPicker implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（不退屏——件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）

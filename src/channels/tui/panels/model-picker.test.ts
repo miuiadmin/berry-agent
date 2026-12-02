@@ -8,7 +8,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
 import { ModelPicker } from './model-picker.js';
 import type { ModelPickerOptions } from './model-picker.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -110,22 +110,38 @@ describe('ModelPicker 呈现', () => {
     expect(readRow(grid2, 5, 72).startsWith('›')).toBe(false);
   });
 
-  it('在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写；› 光标符保留两账分立）', () => {
-    const { picker } = makePicker();
+  it('在选行填充形（R29/spec-14 翻档）：整行 bg 填充到右缘 + fg 可读色 + bold、`› ` 保符、右段次级段不 bold；16 档回退 inverse', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const { picker } = makePicker({ theme: tc });
     const grid = paint(picker);
-    // 光标行（行 2 = 首条目）：左段整行 accent bold（› 符位同覆写——保符不保旧样式）
-    expect(grid.getCell(2, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // 光标行（行 2 = 首条目）：`› ` 保符；整行 bg = 填充（含右缘尾垫格）、fg = 深藏青可读色、bold
+    expect(grid.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(2, 0)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
-    // 右段辅助段（右对齐 model 裸名）随光标行覆写——codex 全 spans 律
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    for (let c = 0; c < 72; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    // 右段辅助段（右对齐 model 裸名）：同底、去 dim、不 bold（次级段维持字重）
     const rightCol = 72 - 'claude-sonnet'.length;
-    expect(grid.getCell(2, rightCol)?.style?.fg).toBe(DEFAULT_THEME.accent);
-    expect(grid.getCell(2, rightCol)?.style?.bold).toBe(true);
+    expect(grid.getCell(2, rightCol)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, rightCol)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(2, rightCol)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(2, rightCol)?.style?.dim).toBeUndefined();
     // 非光标条目行（行 3）：左段无样式、右段 dim（HINT_STYLE = {dim:true}）
     expect(grid.getCell(3, 0)?.style?.fg).toBeUndefined();
-    expect(grid.getCell(3, 0)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
     const rightCol3 = 72 - 'claude-opus'.length;
     expect(grid.getCell(3, rightCol3)?.style?.fg).toBeUndefined();
     expect(grid.getCell(3, rightCol3)?.style?.dim).toBe(true);
+    // 缺省 16 档主题：回退 inverse + bold 整行（修前红：fg accent 无 inverse）
+    const { picker: p16 } = makePicker();
+    const grid16 = paint(p16);
+    expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(2, 71)?.style?.inverse).toBe(true); // 尾垫格整行反显
+    expect(grid16.getCell(2, 72 - 'claude-sonnet'.length)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 72 - 'claude-sonnet'.length)?.style?.bold).toBeUndefined();
   });
 
   it('窄窗非条目行 … 收口（wf_3c8b00b8 组δ X-5）：头行/组头行/底行 raw writeText 硬截断封堵（修前红）', () => {
@@ -276,17 +292,20 @@ describe('ModelPicker 选定与退出', () => {
     expect(sel2).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+C 打断在飞 run 不退屏 / Ctrl+D 先收屏再退柄 / 闭锁单次', () => {
+  it('Ctrl+C 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））/ Ctrl+D 先收屏再退柄 / 闭锁单次', () => {
     const { picker, onInterrupt, onExit, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled(); // 不退屏
-    picker.handleEvent(k('d', { ctrl: true }));
-    expect(onExit).toHaveBeenCalledTimes(1);
-    expect(onQuit).toHaveBeenCalledTimes(1);
-    // 闭锁后残键终局吞——选定零二次回调
+    expect(onExit).toHaveBeenCalledTimes(1); // 退出选择器
+    expect(onInterrupt).not.toHaveBeenCalled(); // 不打断
+    expect(onQuit).not.toHaveBeenCalled(); // 不退进程
+    // 闭锁后残键终局吞——退出零二次回调
     picker.handleEvent(k('enter'));
-    expect(onQuit).toHaveBeenCalledTimes(1);
+    expect(onExit).toHaveBeenCalledTimes(1);
+    // ctrl+d 腿另起一件（ctrl+c 已闭锁收屏）
+    const fresh = makePicker();
+    fresh.picker.handleEvent(k('d', { ctrl: true }));
+    expect(fresh.onExit).toHaveBeenCalledTimes(1);
+    expect(fresh.onQuit).toHaveBeenCalledTimes(1);
   });
 
   it('滚轮 ±3 行光标（件族 WHEEL_LINES 同值）', () => {

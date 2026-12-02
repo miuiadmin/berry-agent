@@ -234,6 +234,36 @@ describe('DiffViewer 副屏件', () => {
     expect(readRow(grid, 3, width)).toBe('100% · ↑↓ 移动 · enter 展开/收起 · q/esc 返回');
   });
 
+  it('在选组头行填充形（R29/spec-14 翻档）：`› ` 保符 + 整行 bg 到右缘 + fg 可读色 + bold；±N 计数保语义 fg 且携 bg；16 档回退 inverse', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const width = 64;
+    const { viewer } = makeViewer({ theme: tc });
+    const grid = new CellGrid(width, viewer.measure(width));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    // 组头行 1（首组在选）：首格 `›`、整行每格 bg = 填充（到右缘）、左段 fg 可读色 + bold
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < width; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
+    // 右段 ±N 语义色不参与覆写（保 diffAdded / diffRemoved 前景）、底随整行填充
+    const row1 = readRow(grid, 1, width);
+    const addedCol = row1.indexOf('+1');
+    expect(grid.getCell(1, addedCol)?.style?.fg).toBe(tc.diffAdded);
+    expect(grid.getCell(1, addedCol)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, row1.indexOf('-0'))?.style?.fg).toBe(tc.diffRemoved);
+    // 未选组头行 2：无 bg、无 inverse
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档：在选组头回退 inverse + bold（修前红：fg accent 无 inverse）
+    const { viewer: v16 } = makeViewer();
+    const grid16 = new CellGrid(width, v16.measure(width));
+    v16.render(grid16, { row: 0, col: 0, width, height: grid16.rows });
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+  });
+
   it('组头右段预算（第五役 G8——极窄窗计数段整段丢弃）：起列不负、行首不覆写、左段 … 收口', () => {
     const { viewer } = makeViewer();
     const width = 4; // 首组右段 '+1 -0' 实占 5 > 窗宽——预算不足形

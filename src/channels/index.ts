@@ -23,6 +23,7 @@ export type {
   CommandArgs,
   CommandHandler,
   CommandSpec,
+  CommandRegisterOptions,
   ChannelsOptions,
   UiClipboardResult,
   AskSettledNotice,
@@ -111,6 +112,10 @@ export { isValidCustomThemeName, listCustomThemeNames, loadCustomThemeColors } f
 // host settings-store 读侧校验 + tui-entry 装配铸集两消费位）
 export type { NotifyTrigger } from './tui/index.js';
 export { NOTIFY_TRIGGER_VALUES } from './tui/index.js';
+// 活动指示样式（R21——settings 第九键 activityIndicator 值域单源：读侧校验 +
+// tui-entry 装配两消费位）
+export type { ActivityIndicatorStyle } from './tui/index.js';
+export { ACTIVITY_INDICATOR_VALUES } from './tui/index.js';
 // 市场选装面板模型三类型（03 §9.6 mp-5——openMarketplace 签名面：host 侧
 // 编舞 face 构造模型/动作面注入；面板件本体件内消费不出本面）
 export type { MarketEntryRow, MarketPanelModel, MarketPanelActions } from './tui/index.js';

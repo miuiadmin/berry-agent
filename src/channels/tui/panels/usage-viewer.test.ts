@@ -74,23 +74,43 @@ describe('buildUsageLines 行集构造（纯函数）', () => {
   });
 });
 
-describe('formatTokensCompact 紧凑格式（footer 行1 上下文三件套单源）', () => {
-  it('三档分界 + K 档先舍入后分档：rounded 达 1000 升 M 档（修前红——999,500 显「1000 K」与 1 M 双单位并置）', () => {
+describe('formatTokensCompact 紧凑格式（footer 行1 上下文三件套单源——R14 Codex 全规则）', () => {
+  it('零与 <1K 原值；K 档小数位三档（<10 两位 / <100 一位 / 否则整数）+ 去尾零 + 单位间无空格', () => {
+    expect(formatTokensCompact(0)).toBe('0');
     expect(formatTokensCompact(999)).toBe('999'); // <1K 原值
-    expect(formatTokensCompact(1_000)).toBe('1 K'); // K 档下界
-    expect(formatTokensCompact(12_345)).toBe('12 K'); // K 档千位整数
-    expect(formatTokensCompact(999_499)).toBe('999 K'); // K 档上界（对照组——修前后同绿）
-    expect(formatTokensCompact(999_500)).toBe('1 M'); // 修前红：Math.round(999.5)=1000 →「1000 K」
-    expect(formatTokensCompact(999_999)).toBe('1 M'); // K 档顶缘（round 进 1000——升档同族）
-    expect(formatTokensCompact(1_000_000)).toBe('1 M'); // M 档下界（与升档形衔接单值连续）
-    expect(formatTokensCompact(1_500_000)).toBe('1.5 M'); // M 档一位小数（尾零剥除）
+    expect(formatTokensCompact(1_000)).toBe('1K'); // 修前红：空格单位形「1 K」
+    expect(formatTokensCompact(1_900)).toBe('1.9K'); // scaled 1.9 → 两位小数 1.90 去尾零
+    expect(formatTokensCompact(2_250)).toBe('2.25K'); // 两位小数保真
+    expect(formatTokensCompact(12_345)).toBe('12.3K'); // scaled 12.345 → 一位小数（修前红：整数「12 K」）
+    expect(formatTokensCompact(272_000)).toBe('272K'); // scaled ≥100 → 整数
+    expect(formatTokensCompact(10_040)).toBe('10K'); // 一位小数 10.0 去尾零
+    expect(formatTokensCompact(99_960)).toBe('100K'); // 一位小数入 100.0 → 去尾零
   });
 
-  it('M 档无更高档：千位续形保留（1e9 显「1000 M」单档续形——非 K/M 双单位并置失真）', () => {
-    // 函数现状无 G 档：M 档舍入入千位无处可升，与 1.5e9「1500 M」同族单档续形
-    expect(formatTokensCompact(999_500_000)).toBe('999.5 M');
-    expect(formatTokensCompact(1_000_000_000)).toBe('1000 M');
-    expect(formatTokensCompact(1_500_000_000)).toBe('1500 M');
+  it('进位阈值提前升档：999,500 / 999,500,000 / 999,500,000,000 起升 M / B / T（阈值前一值留原档）', () => {
+    expect(formatTokensCompact(999_499)).toBe('999K'); // 阈值前一值：K 档 999.499 → 整数 999
+    expect(formatTokensCompact(999_500)).toBe('1M'); // 修前红：同值旧形「1 M」（空格）；999_499 旧形「999 K」
+    expect(formatTokensCompact(1_000_000)).toBe('1M');
+    expect(formatTokensCompact(1_500_000)).toBe('1.5M');
+    expect(formatTokensCompact(999_499_999)).toBe('999M'); // 修前红：旧形 M 档无更高档「999.5 M」
+    expect(formatTokensCompact(999_500_000)).toBe('1B'); // 修前红：旧形「1000 M」单档续形
+    expect(formatTokensCompact(2_500_000_000)).toBe('2.5B');
+    expect(formatTokensCompact(999_500_000_000)).toBe('1T'); // 修前红：旧形「1000000 M」
+    expect(formatTokensCompact(1_500_000_000_000)).toBe('1.5T');
+  });
+
+  it('负值下夹 0（i64 max(0) 同判）；非整数向下取整（token 计数整数口径）', () => {
+    expect(formatTokensCompact(-5)).toBe('0');
+    expect(formatTokensCompact(999.7)).toBe('999');
+  });
+
+  it('二进制精确平局取偶舍入（对标来源 Rust {:.N} 半偶——1125 → 1.12K 非 JS toFixed 半上 1.13K）', () => {
+    expect(formatTokensCompact(1_125)).toBe('1.12K'); // 1.125 精确平局、前位 2 偶 → 不进
+    expect(formatTokensCompact(1_375)).toBe('1.38K'); // 1.375 前位 7 奇 → 进（半偶仍进）
+    expect(formatTokensCompact(1_625)).toBe('1.62K');
+    expect(formatTokensCompact(1_875)).toBe('1.88K');
+    // 非精确平局走 f64 定点格式化（与对端同值）：1.015 的 f64 略低于平局 → 1.01
+    expect(formatTokensCompact(1_015)).toBe('1.01K');
   });
 });
 
@@ -148,7 +168,9 @@ describe('buildUsageLines 上下文余量条形行（挖掘 31 轮 [6]）', () =
     expect(lines).toHaveLength(12); // 修前红：10
     expect(lines[9]).toBe(`${label('费用')}1.5000 USD`); // 既有费用行原位不动
     expect(lines[10]).toBe('');
-    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 60% · 400 K / 1 M`);
+    // R14（12K 基线 + Codex 紧凑格式）：有效窗 988K、已用 388K → 剩余率 60.73% → round 61；
+    // 修前红：旧形「[████████████░░░░░░░░] 剩 60% · 400 K / 1 M」（空格单位 + 无基线算式）
+    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 61% · 400K / 1M`);
   });
 
   it('按剩余率取向取整（防倒读——传已用率会倒条）：600 K 帽 1 M → 8 满段 + 剩 40%', () => {
@@ -159,43 +181,49 @@ describe('buildUsageLines 上下文余量条形行（挖掘 31 轮 [6]）', () =
 
   it('边界两态：used 0 满条 剩 100% / 越帽 1.2 M 全空条 剩 0%（互补律恒和 100）', () => {
     expect(buildUsageLines(summary(), { used: 0, max: 1_000_000 })[11]).toBe(
-      `${label('上下文')}[████████████████████] 剩 100% · 0 / 1 M`,
+      `${label('上下文')}[████████████████████] 剩 100% · 0 / 1M`,
     );
     expect(buildUsageLines(summary(), { used: 1_200_000, max: 1_000_000 })[11]).toBe(
-      `${label('上下文')}[░░░░░░░░░░░░░░░░░░░░] 剩 0% · 1.2 M / 1 M`,
+      `${label('上下文')}[░░░░░░░░░░░░░░░░░░░░] 剩 0% · 1.2M / 1M`,
     );
   });
 
   it('缺席律：max null/≤0 裸呈紧凑值（无帽无条形）；context 缺席 = 行集维持 10 行', () => {
-    expect(buildUsageLines(summary(), { used: 12_000, max: null })[11]).toBe(`${label('上下文')}12 K`);
-    expect(buildUsageLines(summary(), { used: 12_000, max: 0 })[11]).toBe(`${label('上下文')}12 K`);
+    expect(buildUsageLines(summary(), { used: 12_000, max: null })[11]).toBe(`${label('上下文')}12K`);
+    expect(buildUsageLines(summary(), { used: 12_000, max: 0 })[11]).toBe(`${label('上下文')}12K`);
     expect(buildUsageLines(summary())).toHaveLength(10);
   });
 
-  it('互补律与 footer 百分比同取整向：384 K 帽 1 M → 剩 62%（floor 38 互补）', () => {
+  it('互补律与 footer 百分比同源：384 K 帽 1 M → 剩 62%（footer 双面同值语料）', () => {
     expect(buildUsageLines(summary(), { used: 384_000, max: 1_000_000 })[11]).toContain('剩 62%');
   });
 });
 
-describe('contextRemainingPercent 单源（挖掘 44 轮件 B——footer 行1 上下文槽与 /usage 余量行双面同式同值）', () => {
-  it('A1 同值族：100 − floor(已用率 × 100)——384 K/600 K/0 三档对帽 1 M', () => {
-    // footer 双面同值锁（tui-backend.test.ts 44 轮件 B it）同语料同读数：384 K → 剩 62
-    expect(contextRemainingPercent(384_000, 1_000_000)).toBe(62);
-    expect(contextRemainingPercent(600_000, 1_000_000)).toBe(40);
+describe('contextRemainingPercent 单源（R14——12K 基线剩余率：footer 行1 上下文槽与 /usage 余量行双面同式同值）', () => {
+  it('Codex 式：有效窗 = 窗 − 12,000、已用 = max(0, 已用 − 12,000)、剩余率 round 夹 [0,100]', () => {
     expect(contextRemainingPercent(0, 1_000_000)).toBe(100);
+    expect(contextRemainingPercent(384_000, 1_000_000)).toBe(62); // 616/988 = 62.35 → 62
+    expect(contextRemainingPercent(600_000, 1_000_000)).toBe(40); // 400/988 = 40.49 → 40
+    expect(contextRemainingPercent(1_000_000, 1_000_000)).toBe(0);
+    expect(contextRemainingPercent(1_200_000, 1_000_000)).toBe(0); // 越帽瞬态下夹 0
   });
 
-  it('A2 取整向判别：floor 非 round——385 K → 62（round 变体 61）/ 995 K → 1（round 变体 0）', () => {
-    // .5 档界语料：floor(38.5)=38 互补 62、round(38.5)=39 互补 61——两向在此分叉；
-    // 995 K 同理 floor(99.5)=99 → 1、round 半上入 100 → 0。若实现误取 round 两断言红。
-    expect(contextRemainingPercent(385_000, 1_000_000)).toBe(62);
-    expect(contextRemainingPercent(995_000, 1_000_000)).toBe(1);
+  it('基线内全视为未用：已用 ≤ 12,000 恒 100%（修前红：旧式 12,000/1M → 99）', () => {
+    expect(contextRemainingPercent(12_000, 1_000_000)).toBe(100);
+    expect(contextRemainingPercent(16_940, 1_000_000)).toBe(100); // 4,940/988,000 → 99.5 → round 100
+    expect(contextRemainingPercent(16_941, 1_000_000)).toBe(99); // 刚过 .5 档界
   });
 
-  it('A3 边界夹：越帽下夹 0（诚实见底）/ 帽内微量上界 100——值域 [0,100]', () => {
-    expect(contextRemainingPercent(1_200_000, 1_000_000)).toBe(0); // 越帽瞬态：100 − 120 下夹 0
-    expect(contextRemainingPercent(996, 1_000_000)).toBe(100); // footer 真值语料同款（<1K 原值直读帧）
-    expect(contextRemainingPercent(1_000, 1_000_000)).toBe(100); // 恰 0.1% —— floor 0 互补 100
+  it('取整向 round（Codex .round()）与旧 floor 互补式分叉：420 K → 59（旧式 100 − floor(42) = 58）', () => {
+    expect(contextRemainingPercent(420_000, 1_000_000)).toBe(59); // 580/988 = 58.70 → round 59
+    expect(contextRemainingPercent(385_000, 1_000_000)).toBe(62); // 615/988 = 62.25 → 62（新旧同值对照）
+  });
+
+  it('窗 ≤ 12,000 → 0（Codex context_window <= BASELINE 守卫——有效窗非正无百分比义）', () => {
+    expect(contextRemainingPercent(0, 12_000)).toBe(0);
+    expect(contextRemainingPercent(5_000, 11_000)).toBe(0);
+    expect(contextRemainingPercent(0, 13_000)).toBe(100); // 恰过基线：有效窗 1K 全未用
+    expect(contextRemainingPercent(13_000, 13_000)).toBe(0);
   });
 });
 
@@ -214,7 +242,7 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
     expect(lines).toHaveLength(16);
     expect(lines[9]).toBe(`${label('费用')}1.5000 USD`); // 既有费用行原位不动
     expect(lines[10]).toBe('');
-    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 60% · 400 K / 1 M`);
+    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 61% · 400K / 1M`); // R14 新算式/新格式（同上块语料）
     expect(lines[12]).toBe('');
     expect(lines[13]).toBe('按模型');
   });

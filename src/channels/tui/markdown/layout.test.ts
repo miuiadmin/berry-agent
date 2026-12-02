@@ -154,3 +154,24 @@ describe('href 随字素携带（挖掘 36 轮〔5〕OSC-8——链接目标跨�
     expect(spansWidth(linked)).toBe(spansWidth(plain));
   });
 });
+
+describe('R08 行内 code 去反引号定界（对标来源 codex code() 裸文本——07 篇 L207 翻档注连带件）', () => {
+  it('spansWidth 不计定界两列、layoutSpans 不并反引号 part（修前：宽 +2、行内多两粒 dim 反引号）', () => {
+    const spans = [{ text: 'a ' }, { text: 'x', code: true }, { text: ' b' }];
+    expect(spansWidth(spans)).toBe(5); // 修前 7
+    const rows = layoutSpans(spans, 20, DEFAULT_THEME);
+    expect(joined(rows)).toEqual(['a x b']); // 修前 ['a `x` b']
+    const flat = rows.flat();
+    expect(flat.some((g) => g.grapheme === '`')).toBe(false);
+    expect(flat.every((g) => g.style?.dim !== true)).toBe(true); // 无 dim 定界位
+    expect(flat[2]?.style?.fg).toBe(DEFAULT_THEME.codeInline); // code 字素键色维持
+    expect(flat[0]?.style).toBeUndefined(); // 非链非码段零样式
+  });
+
+  it('折行算术随定界退役：code 段宽 = 原文宽（折点不再被两列定界推移）', () => {
+    // 修前 'aaaa `bbbb`'（11 列）折为 ['aaaa `bb', "bb`'"]；去定界后 9 列折为 ['aaaa bbb', 'b']
+    const rows = layoutSpans([{ text: 'aaaa ' }, { text: 'bbbb', code: true }], 8, DEFAULT_THEME);
+    expect(joined(rows)).toEqual(['aaaa bbb', 'b']);
+    expect(rows[1]!.every((g) => g.style?.fg === DEFAULT_THEME.codeInline)).toBe(true); // 折行样式随字素保持
+  });
+});

@@ -10,9 +10,12 @@
  * - **OSC 52 选区复制序列构造**（2026-09-11 鼠标解码批——件 8 选区复制）：
  *   buildOsc52Copy 纯函数（无状态无缓存——写出与否归装配层注入柄）；
  * - **桌面通知第三写点**（挖掘 36 轮 notify-osc9——件 7）：载波探测
- *   detectNotifyCarrier 纯函数（TMUX 在场 bel 诚实降级 / TERM_PROGRAM 五家
- *   osc9）+ buildOsc9Notify / sanitizeNotifyText 两纯函数 + notify() 写点
- *   （定值缺席 = 通道关闭恒零写；写失败即闩死——后续零写）；
+ *   detectNotifyCarrier 纯函数（TMUX 在场先走二级探针〔R13——TUI 对标 Codex 批
+ *   Wave 1b，2026-12-02 翻档：原「TMUX 在场 bel 诚实降级」不再适用〕、无命中才
+ *   bel / TERM_PROGRAM 五家 osc9）+ resolveNotifyRoute（载波 + tmux 包裹位合成
+ *   ——发送期解析器的数据源）+ buildOsc9Notify / sanitizeNotifyText 两纯函数 +
+ *   notify() 写点（缺席 = 通道关闭恒零写；定值形 = 构造期定格、解析器形 = 每次
+ *   发送现调——不缓存启动期快照；写失败即闩死——后续零写）；
  * - **待处置注意态 title 外显**（件 C——挖掘 46 轮）：setAttention 开/收
  *   1s 交替拍（`[ ! ] 待处置 <常态title>` / `[ . ] …` 同宽防抖——常态值账
  *   与帧值分立防污染）——判据归 TuiBackend（应答车在场或模态浮层在场），
@@ -90,25 +93,137 @@ export function buildOsc52CopyDcs(text: string): string {
  */
 export type NotifyCarrier = 'osc9' | 'bel';
 
-/** OSC 9 通知的支持终端名册（TERM_PROGRAM 五家——codex supports_osc9 同参） */
-const OSC9_TERM_PROGRAMS: readonly string[] = ['ghostty', 'iTerm.app', 'kitty', 'wezterm', 'WarpTerminal'];
+/**
+ * 通知载波探测的环境投影（装配层注入——**传引用非快照**：解析器形每次发送
+ * 现读，运行中环境变化按发送时的值）。键集 = 探针册单源（R13）：
+ * TERM_PROGRAM（一级）/ TMUX·TMUX_PANE（在场性——Wave 1b 冷读闸乙-1 对标
+ * `has_non_empty(TMUX) || has_non_empty(TMUX_PANE)`）/ GHOSTTY_RESOURCES_DIR /
+ * WEZTERM_VERSION / ITERM_SESSION_ID / ITERM_PROFILE / ITERM_PROFILE_NAME /
+ * KITTY_WINDOW_ID（二级——对标来源 codex-rs/terminal-detection/src/lib.rs:300-320
+ * 同册；ITERM_PROFILE* 在对标来源展开为 ITERM_PROFILE | ITERM_PROFILE_NAME
+ * 两名，本投影显式枚举）。
+ */
+export interface NotifyEnv {
+  readonly TERM_PROGRAM?: string;
+  readonly TMUX?: string;
+  readonly TMUX_PANE?: string;
+  readonly GHOSTTY_RESOURCES_DIR?: string;
+  readonly WEZTERM_VERSION?: string;
+  readonly ITERM_SESSION_ID?: string;
+  readonly ITERM_PROFILE?: string;
+  readonly ITERM_PROFILE_NAME?: string;
+  readonly KITTY_WINDOW_ID?: string;
+}
 
 /**
- * 通知载波探测（纯函数，detectColorDepth 同例）：TMUX 在场 → bel 优先
- * （tmux 下外层终端不可探测——诚实降级，不猜）；TERM_PROGRAM 五家 →
- * osc9；其余/缺席 → bel。
+ * 通知路由（一次发送的载波 + tmux 在场位）：tmux 位是 tmux 在场性
+ * （TMUX 或 TMUX_PANE 任一非空）的如实投影（与载波分账）——osc9 载波且
+ * tmux=true → DCS 包裹（tmux 透传形——直穿 tmux 至外层终端）；bel 载波不消费
+ * tmux 位。
  */
-export function detectNotifyCarrier(env: { readonly TERM_PROGRAM?: string; readonly TMUX?: string }): NotifyCarrier {
-  // TMUX 判定优先：外层真终端是谁不可知，五家猜测在 tmux 下不作数
-  if (env.TMUX !== undefined) return 'bel';
-  return OSC9_TERM_PROGRAMS.includes(env.TERM_PROGRAM ?? '') ? 'osc9' : 'bel';
+export interface NotifyRoute {
+  readonly carrier: NotifyCarrier;
+  readonly tmux: boolean;
+}
+
+/**
+ * 通知路由解析器（发送期每次 notify 现调——不缓存启动期快照；R13）：返回当次
+ * 发送的路由。装配层闭包捕获环境引用 + 载波门（auto 探测 / 明示档直用）。
+ */
+export type NotifyRouteResolver = () => NotifyRoute;
+
+/**
+ * OSC 9 通知的支持终端名册（归一化键——Wave 1b 冷读闸乙-1 对标来源
+ * codex-rs/terminal-detection/src/lib.rs:412-437 `terminal_name_from_term_program`
+ * 同法：去首尾空白 + 剔除 ` -_.` + 小写——真值 `WezTerm` / `iTerm.app` /
+ * `Ghostty` / `WarpTerminal` / `Kitty` 均命中五家）。
+ */
+const OSC9_TERM_PROGRAMS: ReadonlySet<string> = new Set([
+  'ghostty',
+  'iterm',
+  'iterm2',
+  'itermapp',
+  'kitty',
+  'wezterm',
+  'warp',
+  'warpterminal',
+]);
+
+/** TERM_PROGRAM 归一化（对标来源 :412-418：trim + 剔除空格/`-`/`_`/`.` + ASCII 小写） */
+function normalizeTermProgram(value: string): string {
+  return value
+    .trim()
+    .replace(/[ \-_.]/g, '')
+    .toLowerCase();
+}
+
+/** 非空串判（对标来源 `has_non_empty`：去首尾空白后长度 > 0） */
+function hasNonEmpty(value: string | undefined): boolean {
+  return value !== undefined && value.trim().length > 0;
+}
+
+/**
+ * tmux 在场性判**单源**（对标来源 :369 `has_non_empty(TMUX) ||
+ * has_non_empty(TMUX_PANE)`——空串 / 纯空白不算在场）。两消费位同判：通知路由
+ * （detectNotifyCarrier / resolveNotifyRoute）与剪贴板写出分诊（TuiBackend
+ * copyToClipboard 的 tmux 腿判——Wave 1 整分支冷读闸第二轮归一：该位原以
+ * `TMUX === undefined` 独判，空串形误走 tmux 腿、仅 TMUX_PANE 在场形误走裸序列）。
+ */
+export function isTmuxPresent(env: NotifyEnv): boolean {
+  return hasNonEmpty(env.TMUX) || hasNonEmpty(env.TMUX_PANE);
+}
+
+/**
+ * 通知载波探测（纯函数，detectColorDepth 同例）——R13（07 篇 L282 批注；TUI 对标
+ * Codex 批 Wave 1b + 冷读闸乙-1）：
+ * - **tmux 在场**（TMUX 或 TMUX_PANE 任一非空）：先走探针链——TERM_PROGRAM 非空
+ *   且 ≠ tmux（大小写不敏感）即一级采信（归一化比对名册五家 → osc9，其余 →
+ *   bel 早退——对标来源 :292-298 非 tmux 即返的早退律，二级探针不越权）；
+ *   TERM_PROGRAM 为 tmux / 缺席 / 空白 → 二级探针依次 GHOSTTY_RESOURCES_DIR
+ *   （须非空）/ WEZTERM_VERSION / ITERM_SESSION_ID | ITERM_PROFILE |
+ *   ITERM_PROFILE_NAME / KITTY_WINDOW_ID（后三族在场即算——has 与 has_non_empty
+ *   的分野逐项对齐 :300-320），任一命中 → osc9；无命中才降 bel（诚实降级保留）。
+ *   现代 tmux 把 pane 内 TERM_PROGRAM 改写为 tmux，而随 new-session 环境传入的
+ *   探针变量原样在场——二级探针正是这条透传缝；
+ * - **tmux 不在场**：维持原律——TERM_PROGRAM 归一化命中五家 → osc9；其余/缺席 →
+ *   bel（R13 辖面只在 tmux 在场，二级探针不外扩到非 tmux 路）。
+ */
+export function detectNotifyCarrier(env: NotifyEnv): NotifyCarrier {
+  const termProgram = env.TERM_PROGRAM ?? '';
+  if (!isTmuxPresent(env)) {
+    return OSC9_TERM_PROGRAMS.has(normalizeTermProgram(termProgram)) ? 'osc9' : 'bel';
+  }
+  // tmux 在场——一级：TERM_PROGRAM 非空（trim 后）且 ≠ tmux 即采信（权威早退）
+  const trimmed = termProgram.trim();
+  if (trimmed.length > 0 && trimmed.toLowerCase() !== 'tmux') {
+    return OSC9_TERM_PROGRAMS.has(normalizeTermProgram(trimmed)) ? 'osc9' : 'bel';
+  }
+  // 二级探针（对标来源 :300-320 同序）：命中任一即 OSC 9 支持终端
+  //（四家皆在 supports_osc9 名册——命中与「支持 OSC 9」等价）
+  const ghostty = hasNonEmpty(env.GHOSTTY_RESOURCES_DIR); // has_non_empty
+  const wezterm = env.WEZTERM_VERSION !== undefined; // has
+  const iterm =
+    env.ITERM_SESSION_ID !== undefined || env.ITERM_PROFILE !== undefined || env.ITERM_PROFILE_NAME !== undefined; // has
+  const kitty = env.KITTY_WINDOW_ID !== undefined; // has
+  return ghostty || wezterm || iterm || kitty ? 'osc9' : 'bel';
+}
+
+/**
+ * 通知路由合成（纯函数——解析器形的数据源）：载波 = detectNotifyCarrier；tmux
+ * 位 = tmux 在场性（TMUX 或 TMUX_PANE 任一非空）的如实投影（与载波分账——对标
+ * 来源 dcs_passthrough 与协议分立同形；包裹与否归 notify 消费：仅 osc9 载波走
+ * DCS 包裹）。
+ */
+export function resolveNotifyRoute(env: NotifyEnv): NotifyRoute {
+  return { carrier: detectNotifyCarrier(env), tmux: isTmuxPresent(env) };
 }
 
 /**
  * OSC 9 通知字节（纯函数，buildOsc52Copy 同例）：
  * - 裸形：`\x1b]9;<消息>\x07`（codex PostNotification 同形）；
- * - tmux=true（明示 osc9 强开且 TMUX 在场的 DCS 透传形）：`\x1bPtmux;` 前缀
- *   + 载荷内 ESC 双写 + `\x1b\` 收尾——codex dcs_passthrough 同律。
+ * - tmux=true（载波 osc9 且 TMUX 在场的 DCS 透传形——明示 osc9 强开，或 auto
+ *   档 TMUX 在场二级探针命中〔R13〕）：`\x1bPtmux;` 前缀 + 载荷内 ESC 双写 +
+ *   `\x1b\` 收尾——codex dcs_passthrough 同律。
  */
 export function buildOsc9Notify(text: string, opts: { readonly tmux: boolean }): string {
   const payload = `\x1b]9;${text}\x07`;
@@ -190,14 +305,12 @@ export interface OscDisplayOptions {
   readonly animations?: boolean;
   /**
    * 桌面通知定值（挖掘 36 轮 notify-osc9）——缺席 = 通知通道整体关闭
-   * （notify() 恒零写零字节——缺席注入律，旧测试/旧装配零扰动）。
-   * carrier/tmux 由装配层 detectNotifyCarrier 定值注入（探测与写点分治）。
+   * （notify() 恒零写零字节——缺席注入律，旧测试/旧装配零扰动）。两形：
+   * - 定值形 NotifyRoute：构造期定格（旧装配 / 明示档直用——旧测试零扰动）；
+   * - 解析器形 NotifyRouteResolver：**每次发送现调**（R13——探测在发送时读
+   *   环境，不缓存启动期快照；TuiBackend auto 档走此形）。
    */
-  readonly notify?: {
-    readonly carrier: NotifyCarrier;
-    /** 载波 osc9 且 TMUX 在场 → DCS 包裹（明示 osc9 强开形才可能出现；auto 形 tmux 已降级 bel） */
-    readonly tmux: boolean;
-  };
+  readonly notify?: NotifyRoute | NotifyRouteResolver;
 }
 
 /**
@@ -227,8 +340,11 @@ export class OscDisplay {
   private readonly cancel: (handle: unknown) => void;
   /** 动效门（false = 注意拍不摆——显形帧静态常驻；缺省 true） */
   private readonly animations: boolean;
-  /** 桌面通知定值（null = 通道关闭——notify 恒零写；构造期定值不再变） */
-  private readonly notifyConf: { readonly carrier: NotifyCarrier; readonly tmux: boolean } | null;
+  /**
+   * 桌面通知定值（null = 通道关闭——notify 恒零写；定值形构造期定格、解析器形
+   * 每次发送现调——R13 发送时读环境）
+   */
+  private readonly notifyConf: NotifyRoute | NotifyRouteResolver | null;
   /** 通知写失败闩（true = 已闩死——io.write 抛错后后续 notify 零写，teardown EPIPE 不炸） */
   private notifyDisabled = false;
 
@@ -368,7 +484,8 @@ export class OscDisplay {
 
   /**
    * 桌面通知写点（title/setProgress 同位第三写点——挖掘 36 轮 notify-osc9）：
-   * osc9 → buildOsc9Notify（tmux 定值经 DCS 包裹）；bel → `\x07`。
+   * 路由解析（定值形直取 / 解析器形每次现调——发送时读环境，R13）→ osc9 →
+   * buildOsc9Notify（tmux 位经 DCS 包裹）；bel → `\x07`。
    * 构造期 notify 定值缺席则恒零写（通道关）；io.write 抛错（EPIPE 等）即
    * 闩死——后续 notify 零写（codex 失败禁用律同参——teardown 期写出失败
    * 不上抛不重试）。文案消毒归调用方（enqueueNotice 前置），本方法只铸字节。
@@ -376,9 +493,9 @@ export class OscDisplay {
   notify(text: string): void {
     if (this.notifyConf === null || this.notifyDisabled) return;
     try {
-      this.io.write(
-        this.notifyConf.carrier === 'osc9' ? buildOsc9Notify(text, { tmux: this.notifyConf.tmux }) : '\x07',
-      );
+      // 路由与写出同闩：解析器抛错同样闩死零上抛——通知是尽力面非故障面
+      const route = typeof this.notifyConf === 'function' ? this.notifyConf() : this.notifyConf;
+      this.io.write(route.carrier === 'osc9' ? buildOsc9Notify(text, { tmux: route.tmux }) : '\x07');
     } catch {
       // 写失败即闩死（后续零写）——吞不上抛：通知是尽力面非故障面
       this.notifyDisabled = true;

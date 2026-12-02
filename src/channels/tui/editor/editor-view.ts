@@ -10,7 +10,9 @@
  *   正文；缺席零背景带诚实回退——› 前缀独挑边界；
  * - 呈现最小高 3 + 上下空行垫各 1（2026-10-08 TUI 对标 Codex 五件批 A+B：
  *   空稿视觉块体量化、底栈视觉呼吸垫——垫随高度一并让路的高位先行分档）；
- * - 长行字素硬折的视觉行视口——光标恒可视（渲染时滚动夹取）；
+ * - 长行折行（词边界软折 + 超宽词字素硬折——2026-12-02 R30 翻档）的视觉行视口
+ *   ——光标恒可视（渲染时滚动夹取）；折点悬挂空白只落 region 内（越右界裁剪）
+ *   、悬挂位光标列钳 region 末格；
  * - 滚动指示 ↑N / ↓N overlay 写首/末内容行右端（有溢出才显；按视口宽度
  *   阈值取全形/紧凑形，不再依框形）；
  * - IME 预编辑段以下划线样式呈现于光标处（不并入正文——正文归模型提交路）；
@@ -352,8 +354,17 @@ export class EditorView implements Renderable {
         writeTextClamped(buffer, row, afterPreedit, this.maskedText(suffix), rightEdge, this.contentStyle);
         continue;
       }
-      // 正文 sensitive 形点符掩码（挖掘 37 轮件 3）——模型文本零动只掩呈现
-      buffer.writeText(row, region.col + PREFIX_WIDTH, this.maskedText(plain), this.contentStyle);
+      // 正文 sensitive 形点符掩码（挖掘 37 轮件 3）——模型文本零动只掩呈现。
+      // 悬挂空白越界裁剪（R30 editor-034）：词折段真宽（含折点悬挂空白）可超
+      // region 余宽——自段尾剥悬挂空白到右界内（剥的是空白：不可见，源文本在
+      // 模型零动；正文可见宽恒 ≤ 内容区宽不受影响）。与组字三段路「越界整字
+      // 截断」同守 region 右界——悬挂空格不得写到邻区格
+      buffer.writeText(
+        row,
+        region.col + PREFIX_WIDTH,
+        trimHangingOverflow(this.maskedText(plain), region.width - PREFIX_WIDTH),
+        this.contentStyle,
+      );
     }
   }
 
@@ -413,13 +424,43 @@ export class EditorView implements Renderable {
     let col = region.col + PREFIX_WIDTH + displayCol;
     if (preedit !== null) {
       // 组字期光标在预编辑段尾：预编辑宽计入后可越 region 右界（三段呈现右界
-      // 截断的算术镜像）——钳到 region 末格，不越网格右界（setCursor 不查界，
-      // 越界列由发射层直写终端——视图层守门；框退役后末格即原末内容格 + 1）
-      const preeditCols = prefixDisplayWidth(preedit, preedit.length);
-      col = Math.min(col + preeditCols, region.col + region.width - 1);
+      // 截断的算术镜像）
+      col += prefixDisplayWidth(preedit, preedit.length);
     }
+    // 右界钳制（region 末格——不越网格右界）：①组字期三段合成宽越界（setCursor
+    // 不查界，越界列由发射层直写终端——视图层守门；框退役后末格即原末内容格 + 1）；
+    // ②词折悬挂空白内的光标（R30 editor-034）：悬挂空白不计段宽、光标在其内仍
+    // 按前缀宽定位——显示列可越内容区乃至 region，同钳末格（光标恒可视）
+    col = Math.min(col, region.col + region.width - 1);
     buffer.setCursor(region.row + rowOff + (cursorVL - this.scrollOffset), col);
   }
+}
+
+/** 空白类字素判（JS `\s` 白空间 + U+2007 数字空格——只须覆盖模型侧可断空白，本位只做「剥的是空白」判） */
+const SPACE_LIKE = /^[\s\u2007]+$/u;
+
+/**
+ * 悬挂空白越界裁剪（R30 editor-034——折点空白悬挂前段行尾）：文本显示宽超
+ * maxCols（本位 = region 宽 − 前缀宽）时自尾端逐字素剥空白到可容。只剥空白
+ * ——剥后视觉零差（空白不可见、源文本在模型零动）；正文可见宽 ≤ 内容区宽的
+ * 结构保证使本函数实际只作用于悬挂空白。尾端非空白（正文本体越界的既有形
+ * ——宽字素落位续格吸收等）或宽未越界时原样返回（尾码点快路零测宽）。
+ */
+function trimHangingOverflow(text: string, maxCols: number): string {
+  const lastCode = text.charCodeAt(text.length - 1);
+  if (Number.isNaN(lastCode)) return text;
+  // 快路：尾码点是非空白 ASCII（字母 / 标点 / 数字）→ 无空白可剥，免测宽
+  if (lastCode < 0x80 && lastCode !== 0x20 && lastCode !== 0x09) return text;
+  const graphemes = splitGraphemes(text);
+  let width = 0;
+  for (const g of graphemes) width += graphemeWidth(g);
+  if (width <= maxCols) return text;
+  let end = graphemes.length;
+  while (end > 0 && width > maxCols && SPACE_LIKE.test(graphemes[end - 1]!)) {
+    width -= graphemeWidth(graphemes[end - 1]!);
+    end--;
+  }
+  return end === graphemes.length ? text : graphemes.slice(0, end).join('');
 }
 
 /**

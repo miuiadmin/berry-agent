@@ -362,7 +362,7 @@ export interface SubmitOptions {
    */
   readonly backgroundLane?: boolean;
   /**
-   * 候跑位（04 §4——挂账解挂批 2026-09-15，alt+enter 排队的发送方标记）：
+   * 候跑位（04 §4——挂账解挂批 2026-09-15；TUI 发送方缺省键形 = Tab 入队判据命中〔R25〕，候跑排队）：
    * true = busy 期本条显式排队候跑——不入在飞 run 的 steer 取件集（不顶注
    * 不打断），候 run 终态由候跑取件点消费种子新起 run；idle 期提交与无标记
    * 同形。纯内存态不落 durable（`backgroundLane` 同形先例）。

@@ -156,10 +156,13 @@ export function layoutParts(parts: readonly StylePart[], width: number): StyledG
 }
 
 /**
- * 行内 span 序列折行（spanStyle 解析后归 layoutParts）。code 段前后各并一
- * 窄位反引号定界（界面美化役批 §⑥——dim 定界形：单色/色弱场景 codeInline
- * 键色失效时仍有可辨边界；不引背景键——bg 键首例已归 userMessageBg，行内
- * 代码不扩）。列宽测量（spansWidth）同步计入定界两列。
+ * 行内 span 序列折行（spanStyle 解析后归 layoutParts）。
+ *
+ * 2026-12-02 TUI 对标 Codex 批 R08 连带件（07 篇 L207 注「行内 code 去反引号
+ * 定界」）：code 段**裸文本呈现**——对标来源 codex markdown_render.rs code()
+ * `Span::from(code).style(styles.code)` 同构（无定界无背景）；原界面美化役
+ * 批 §⑥ 的「前后各并一窄位 dim 反引号」形退役，列宽测量（spansWidth）同步
+ * 不计定界两列。色弱可辨性改由 codeInline 键色承载（16 档覆写位在册）。
  */
 export function layoutSpans(
   spans: readonly InlineSpan[],
@@ -169,17 +172,8 @@ export function layoutSpans(
 ): StyledGrapheme[][] {
   const parts: StylePart[] = [];
   for (const span of spans) {
-    const style = spanStyle(span, base, theme);
-    if (span.code === true) {
-      // code 段 href 随正文 part（定界反引号两 part 不携——链只罩正文不罩定界）
-      parts.push(
-        { text: '`', style: DIM_STYLE },
-        { text: span.text, style, href: span.href },
-        { text: '`', style: DIM_STYLE },
-      );
-    } else {
-      parts.push({ text: span.text, style, href: span.href });
-    }
+    // code 段 href 随正文 part（链罩正文——去定界后无旁支 part）
+    parts.push({ text: span.text, style: spanStyle(span, base, theme), href: span.href });
   }
   return layoutParts(parts, width);
 }
@@ -199,13 +193,11 @@ export function rowWidth(row: readonly StyledGrapheme[]): number {
   return row.reduce((sum, cell) => sum + graphemeWidth(cell.grapheme), 0);
 }
 
-/** span 序列自然宽（表格列宽测量——不折行前提下的整格宽；code 段含定界
- * 反引号两列——渲染位并入的定界形与列宽测量同律） */
+/** span 序列自然宽（表格列宽测量——不折行前提下的整格宽；R08 去定界后 code 段宽 = 原文宽——与 layoutSpans 渲染同律） */
 export function spansWidth(spans: readonly InlineSpan[]): number {
   let sum = 0;
   for (const span of spans) {
     for (const g of splitGraphemes(span.text)) sum += graphemeWidth(g);
-    if (span.code === true) sum += 2;
   }
   return sum;
 }

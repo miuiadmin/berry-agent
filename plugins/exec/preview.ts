@@ -4,7 +4,7 @@
  * bash 是旗舰工具（缺省 120s/上限 600s 帽），修前运行期 TUI 零输出可见——
  * 本件把 spawn 管道的 onData 抽头流加工成 tool_execution_update 载荷：
  *
- *   两流增量宽容解码合并（到达序）→ 尾窗钳尾 2KiB → trailing 节流 400ms 发
+ *   两流增量宽容解码合并（到达序）→ 尾窗钳尾 2KiB → trailing 节流 100ms 发
  *   `{content:[{type:'text',text}]}` 形（07 §4.1 件 5 面板宽容解码 AgentToolResult
  *   形零改承接——呈现面零改动）。
  *
@@ -16,10 +16,15 @@
  */
 import type { ToolUpdateCallback } from '../../src/contracts/index.js';
 
-/** 节流定值（04 §8 批⑤：面板单行换装 2.5Hz——足「活」且帧量温和；webui update 帧本列背压可丢） */
-export const BASH_PREVIEW_INTERVAL_MS = 400;
+/**
+ * 节流定值（R22——2026-12-02 TUI 对标 Codex 批 07 篇 L280 批注：面板宿主行改
+ * 末 3 行预览，帧节律 400ms → 100ms 与对端运行中预览同量级〔输出 delta 即
+ * 请求重绘受帧率帽〕；04 篇 L309 ⑤ 常量定值对端同笔。webui 侧 update 帧本列
+ * 背压可丢——提频零结构影响）。
+ */
+export const BASH_PREVIEW_INTERVAL_MS = 100;
 
-/** 载荷钳尾窗（04 §8 批⑤：末行呈现窗 2KiB） */
+/** 载荷钳尾窗（04 §8 批⑤：末行呈现窗 2KiB——R22 保尾预算不动） */
 export const BASH_PREVIEW_TAIL_BYTES = 2 * 1024;
 
 /** 抽头选项（测试注入口——缺省常量形；生产装配不传） */

@@ -1060,14 +1060,19 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       fn: () => Promise.resolve(budgetBroadcast.dispose()),
     });
 
-    // —— exec 内建渲染器（UX 五问题批④ + 07 §4.1 ⑥ 内建渲染器挂载位）：
-    // bash 工具卡体的呈现层 Exit code 行过滤。数据面（exec/bash.ts 结果文本
-    // 首行 `Exit code: N`）不动——呈现层成功腿不显 `Exit code: 0`（信息零值
-    // 不占屏）；失败腿退出码改由卡体首行状态行 `({码}) • {时长}` 承载
-    // （tool-card 件），故两腿同滤防双报。注册位 = 宿主装配处（注册表法
-    // 「受理不拒」含内建名——插件后写可胜出，回落恒在律不破）。
+    // —— exec 内建渲染器（07 §4.1 ⑥ 内建渲染器挂载位 + TUI 对标 Codex 批 R17
+    // 之一/R28）：bash 卡体归**宿主 exec 输出窗**——renderResult 返回 null =
+    // 显式让位（宿主缺省形接管 = exec 输出窗：折叠尾 3 屏行 DIM / 展开全量
+    // 正常亮度 / SGR 保色——游程源是铸卡位 cardBodyStyledOf 的 bodyRuns 单源）。
+    // 退出码行与分节标记的呈现层分诊随窗自持（channels tool-card 件
+    // classifyExecBodyLine——退出状态由卡头标题 `Exited (status N)` 承载），数据
+    // 面（exec/bash.ts 结果文本）不动。修前形 = 渲染器返回逐行行集 → 插件腿
+    // 非 null → 插件行路剥色硬截，exec 输出窗在生产永不可达（exec-diff-005 P0）
+    // ——渲染器行集是无色 plain 行，携入即与 bodyRuns 双源，故只让位不产行。
+    // 注册位维持宿主装配处（注册表法「受理不拒」含内建名——插件对 bash 注册
+    // 非 null 行集仍后写胜出，插件渲染钩子优先律与回落恒在律不破）。
     const execRendererDispose = registerToolRenderer('bash', {
-      renderResult: (result) => execResultRendererLines(result.content),
+      renderResult: () => null,
     });
     runtime.registerCloser({
       label: 'exec-tool-renderer',
@@ -1793,11 +1798,16 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       warn: (message) => logger.warn(message),
     });
     // TUI 命令面注册（03 §5.7 词面权威；fire-and-forget——回执走 notify，
-    // handler 不 await 编舞〔busy 期排队等 run 收场，await 会卡输入流〕）
+    // handler 不 await 编舞〔他会话运行期排队等 run 收场，await 会卡输入流〕）。
+    // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/reload 无 Codex
+    // 对位、主控裁取 false——安全面：在飞 run 期重载插件避开）：聚焦会话 run
+    // 在飞时 TUI 提交路由报错留稿不派发；reloader 的排队编舞只剩「他会话
+    // 运行中」一形（isBusy = anyRunning——多会话语义），说明句随之同步
     stack.channels.commands.register(
       'reload',
       async () => reloader.request(),
-      '重载插件挂载态（会话运行中自动排队，当前回复结束后执行）',
+      '重载插件挂载态（聚焦会话回复中不可用；其他会话运行中自动排队、其回复结束后执行）',
+      { availableDuringTask: false },
     );
 
     // —— /plugins TUI 命令面（03 §5.8 三面同源之 TUI 面——task #88 笔二）：
@@ -1988,14 +1998,20 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         void stack.channels.notify('export', outcome.text);
       },
       SESSION_EXPORT_USAGE,
+      // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射 /export ↔ Export
+      // 取 false）：聚焦会话 run 在飞时 TUI 提交路由报错留稿不派发
+      { availableDuringTask: false },
     );
 
     // —— /compact TUI 命令面（07 §4.1 ZCode TUI 对标批 B组 B2 批 2）：宿主级
     // 直注册（/export 同位族——机制宿主有不随插件换代卸除）；命令腿单源
     // host/compact-cmd.ts（回执五档 07 定形注一字不差；CLI 对等律豁免——
     // 零 CLI 动词、webui 挂账零改、键面无 ACTION_CATALOG 不动）。busy 判据
-    // = handler 层读驱动 running 位随参传入（05 §2.2 第 2 条「服务层无驱动
-    // 边」——DAG 不为 busy 判断新边）；数字/原因 = 日志末条 compaction/end
+    // = TUI 提交路由任务门（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射
+    // /compact ↔ Compact 取 false：聚焦会话 run 在飞时提交路由报错留稿不派发，
+    // 原 handler 层「busy 自排队」让位——命令腿不再读驱动 running 位，DAG
+    // 零新边；排队兑现腿 onManualQueuedSettled 仍服务服务层自排队形）；
+    // 数字/原因 = 日志末条 compaction/end
     // 载荷同笔补读（compactNow 立即形只返枚举）。排队兑现回执不经本位——
     // conversation-stack onManualQueuedSettled 接线（排干时点在 run 终态）。
     // 完成尾强制重画（07 B2 定形注挂账销账——B2R）：'compacted' 档经
@@ -2006,7 +2022,6 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       async (args) => {
         const outcome = await runCompactCommand(args.argv, args.sessionId, {
           logOf: (sessionId) => stack.driverOf(sessionId)?.session,
-          busyOf: (sessionId) => stack.driverOf(sessionId)?.running === true,
           focusedId: () => stack.channels.focusedId,
           compactNow: (log, options) => stack.compaction.compactNow(log, options),
           // 重画 seam 真身（07 B2 定形注挂账销账——B2R）：呈现位
@@ -2022,6 +2037,8 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         void stack.channels.notify('compact', outcome.text);
       },
       COMPACT_USAGE,
+      // 任务门位（R27——/compact ↔ Compact 取 false；handler 层 busy 自排队让位）
+      { availableDuringTask: false },
     );
 
     // ready 瞬时相位只发 end（start/end 成对落在耗时阶段——收尾行无起跑行）
@@ -2121,31 +2138,6 @@ function readHostApiVersion(): string {
     apiVersion?: string;
   };
   return pkg.apiVersion ?? '1.0';
-}
-
-/**
- * exec 内建渲染器行集（UX 五问题批④——bash 工具卡体呈现腿，纯函数）：
- * toolResult 消息面文本块拼接 → 逐行滤除 `Exit code: N`（含 null 信号终止
- * 形）→ 中性单段行（tone 缺省 = text——卡体着色归折叠档 dim/词法高亮，
- * 本渲染器不发明色）。数据面不动（exec/bash.ts 照旧铸造）——纯呈现过滤。
- * 行段形结构兼容 RendererLine（channels 公开面窄出——不深路径 import）。
- */
-export function execResultRendererLines(content: unknown): ReadonlyArray<ReadonlyArray<{ readonly text: string }>> {
-  let text = '';
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'text') {
-        const piece = (block as { text?: unknown }).text;
-        if (typeof piece === 'string') text += piece;
-      }
-    }
-  }
-  // Exit code 行判形（bash 数据面首行形——数字码 / null（信号终止）两形）
-  const lines = text.split('\n').filter((line) => !/^Exit code: (?:\d+|null（信号终止）)$/.test(line));
-  // 空载荷（undefined / 无文本块 / 全滤除）= 零行——回落恒在律：空行集走宿主
-  // 缺省卡体，不为空行占位（''.split('\n') 产 [''] 单空行的陷阱在此收口）
-  if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) return [];
-  return lines.map((line) => [{ text: line }]);
 }
 
 /**

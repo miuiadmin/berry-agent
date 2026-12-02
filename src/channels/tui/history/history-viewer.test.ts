@@ -7,12 +7,12 @@
  * 匹配反色高亮）、退出让位判据（搜索在场 q 不退出）、副屏键面补丁
  * （Ctrl+C 打断滤 release / Ctrl+D 先收副屏再退 + 空框闸）。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CellGrid, type CellBuffer, type InputEvent, type MouseEvent } from '../../engine/index.js';
 import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES } from './history-viewer.js';
 import { Keymap } from '../keys/registry.js';
 import type { AgentMessage } from '../../../contracts/index.js';
-import { sessionColor, LIGHT_PALETTE, resolveTheme } from '../theme/index.js';
+import { sessionColor, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
 
 /* ---------------- 工厂与便捷 ---------------- */
 
@@ -976,6 +976,55 @@ describe('回看器分页加载（onLoadOlder 注入——占位四态 / 到顶�
     grid = pending.render();
     expect(readRow(grid, 1, COLS)).toContain('正在加载更早');
     expect(pending.log).toContain('repaint'); // 换装请帧（requestRepaint 串账）
+  });
+
+  it('加载位转轮（R21——braille 转轮迁历史加载位）：在飞 `⠋ 正在加载更早…` 首帧 accent + 钟推帧 + 帧请求柄；动效关静态 ◌', () => {
+    let t = 9_000;
+    const schedule = vi.fn();
+    const viewer = new HistoryViewer({
+      sessionId: SESSION,
+      messages: manyUsers(3),
+      columns: COLS,
+      onExit: () => {},
+      onLoadOlder: () => new Promise(() => {}), // 永不回执——loading 态钉住
+      nextBeforeSeq: 7,
+      now: () => t,
+      scheduleFrame: schedule,
+    });
+    const render = (): CellGrid => {
+      const grid = new CellGrid(COLS, ROWS);
+      viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
+      return grid;
+    };
+    viewer.handleEvent(key('home')); // 到顶触发（在飞）
+    let grid = render();
+    expect(readRow(grid, 1, COLS)).toContain('⠋ 正在加载更早…'); // 修前红锚：旧形无字形前缀
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // 字形 accent
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true); // label dim
+    expect(schedule).toHaveBeenLastCalledWith(100); // elapsed 0 → 下一帧界 100ms
+    t += 100;
+    expect(readRow(render(), 1, COLS)).toContain('⠙ 正在加载更早…');
+    t += 250;
+    render();
+    expect(schedule).toHaveBeenLastCalledWith(50); // elapsed 350 → 帧界 400 剩 50
+    // 动效关：静态 ◌ + 零帧调度
+    const quiet = new HistoryViewer({
+      sessionId: SESSION,
+      messages: manyUsers(3),
+      columns: COLS,
+      onExit: () => {},
+      onLoadOlder: () => new Promise(() => {}),
+      nextBeforeSeq: 7,
+      now: () => t,
+      animationsEnabled: false,
+      scheduleFrame: schedule,
+    });
+    quiet.handleEvent(key('home'));
+    const quietCalls = schedule.mock.calls.length;
+    const g2 = new CellGrid(COLS, ROWS);
+    quiet.render(g2, { row: 0, col: 0, width: COLS, height: ROWS });
+    expect(readRow(g2, 1, COLS)).toContain('◌ 正在加载更早…');
+    expect(schedule.mock.calls.length).toBe(quietCalls);
   });
 
   it('到顶触发 prepend：done 占位 + 更早页上方就位 + 视口锚定不跳 + 游标收账', async () => {

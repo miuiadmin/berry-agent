@@ -43,6 +43,8 @@
  *    头行（条目/源计数）与条目行（寻址形 name@market）呈现 → q 收屏；
  * 6. resize：resize-window 100→120 后 repaint 完整（composer 输入行重绘在场 +
  *    footer 仍在场 + › 行唯一无残行——V-0 注③ 框退役后无满宽边框可量宽）；
+ *    变高形（R19 之一即刻固定区重画真终端回归锁）：30→36 行后收敛态
+ *    composer/footer 恰一枚（即刻路落新位 + 75ms 权威重建清旧位）；
  * 7. /exit：干净退出（会话消亡 + 壳层落盘退出码 0——send-keys /exit Enter 形）；
  * 8. /thinking 副屏（会话档位切换面批 F1）：头行（◆ 思考档位 · 七档计数）
  *    与尾档条目行呈现 → end+enter 选定 max → footer 行右段回执
@@ -705,32 +707,39 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
   );
 
   it.skipIf(!hasUsableTmux())(
-    '/sandbox 副屏（F2 同构）：三档头行与 danger 档条目呈现 → down+enter 选定 danger → 回执 + 收屏回主屏',
+    '/permissions 统一权限弹层（2026-12-02 R39——承 /sandbox 位）：标题与 danger 档条目呈现 → end+enter 选定 danger → R03 确认闸 → down+enter 确认 → 回执 + 收屏回主屏',
     async () => {
       const session = startTuiSession();
       await waitForStartup(session.name);
-      sendLiteral(session.name, '/sandbox');
+      sendLiteral(session.name, '/permissions');
       sendKey(session.name, 'Enter');
-      // 副屏进屏判据两锚：头行（◆ 沙箱档位 · 3 档——三档词表单源 SANDBOX_MODES）
+      // 副屏进屏判据两锚：标题式头行（◆ 更新模型权限——07 §4.1 L288 R39 批注）
       // + danger 档条目行（面板独有词——警示语行右段另锚，此处只锚档名）
       await waitForScreen(
-        '/sandbox 副屏进屏',
+        '/permissions 副屏进屏',
         STEP_TIMEOUT_MS,
         session.name,
-        (lines) => lines.some((line) => line.includes('沙箱 · 3 级')) && lines.some((line) => line.includes('danger')),
+        (lines) => lines.some((line) => line.includes('更新模型权限')) && lines.some((line) => line.includes('danger')),
       );
-      // end 一步跳尾档 danger → enter 选定（即刻生效语义——回执文案与 thinking
-      // 「下一轮对话起生效」分拆两形的 F2 形）；选档只 append 会话事件 +
-      // setStatus 回执，无工具调用触发——临时会话零副作用。ESC[4~ 解码链
-      // 同 /thinking 面（end 死键缺陷已修，end 键消费在环）
+      // end 一步跳尾档 danger → enter 选定 → R03 确认闸先弹（标题「启用无沙箱
+      // 模式？」；否定项排前、缺省光标落取消）；down → 肯定项 → enter 确认后才
+      // 切档（即刻生效语义——回执文案与 thinking「下一轮对话起生效」分拆两形）；
+      // 选档只 append 会话事件 + setStatus 回执，无工具调用触发——临时会话零
+      // 副作用。ESC[4~ 解码链同 /thinking 面（end 死键缺陷已修，end 键消费在环）
       sendKey(session.name, 'End');
       sendKey(session.name, 'Enter');
+      await waitForScreen('R03 danger 档确认闸进屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('启用无沙箱模式？')),
+      );
+      sendKey(session.name, 'Down');
+      sendKey(session.name, 'Enter');
       await waitForScreen(
-        '/sandbox 选定收屏回主屏（头行消失 + footer 行回执在场）',
+        '/permissions 选定收屏回主屏（标题消失 + footer 行回执在场）',
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          !lines.some((line) => line.includes('沙箱 · 3 级')) &&
+          !lines.some((line) => line.includes('更新模型权限')) &&
+          !lines.some((line) => line.includes('启用无沙箱模式？')) &&
           lines.some((line) => line.includes('沙箱模式：danger（即刻生效')),
       );
     },
@@ -869,6 +878,31 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       });
       // repaint 完整判据②：无残行——composer 输入行恰一枚（旧几何残留会现出
       // 第二枚 › 行）；footer 行恰一枚
+      const lines = captureLines(session.name);
+      expect(lines.filter(isComposerLine).length).toBe(1);
+      expect(lines.filter(isFooterLine).length).toBe(1);
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'resize 变高（R19 之一即刻固定区重画——真终端回归锁）：resize-window 30→36 行后收敛态 composer/footer 恰一枚无残行（即刻路落新位 + 75ms 权威重建清旧位）',
+    async () => {
+      const session = startTuiSession();
+      await waitForStartup(session.name);
+      // 变高：行数 30 → 36——固定区位随新屏底下移。即刻路先把固定区落到新位
+      // （07 篇 L219 批注：resize 事件即刻重画固定区），旧行位残影归 75ms 后
+      // 权威重建（2J + 3J）收敛；等高纯宽变由上例覆盖。tmux 对增高的处置
+      // （自历史回拉与否）不定——即刻路与重建之间窗内可见新旧两枚，收敛判据
+      // 取「恰一枚」
+      const resized = tmux(['resize-window', '-t', session.name, '-x', String(GEOM_W), '-y', String(GEOM_H + 6)]);
+      expect(resized.status, `resize-window 失败：${resized.stderr ?? ''}`).toBe(0);
+      await waitForScreen('变高 resize 收敛（composer/footer 恰一枚）', STEP_TIMEOUT_MS, session.name, (lines) => {
+        return lines.filter(isComposerLine).length === 1 && lines.filter(isFooterLine).length === 1;
+      });
+      // 稳定窗：越过 75ms 权威重建再断言（恰一枚判据可在即刻帧后立即成立——
+      // tmux 回拉形；重建后仍恰一枚才是收敛态）
+      await sleep(300);
       const lines = captureLines(session.name);
       expect(lines.filter(isComposerLine).length).toBe(1);
       expect(lines.filter(isFooterLine).length).toBe(1);

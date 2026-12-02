@@ -4,9 +4,10 @@
  *
  * 文件形：`数据目录/themes/<名>.json`（BERRY_AGENT_DATA_DIR 随动——数据目录
  * 由装配传入）；文件名即主题名（`.json` 后缀剥除）。键值面 = R2 语义键面
- * （表单源 = SEMANTIC_KEYS——现 22 键：R2 扩键注后 17 + `weakRule` /
+ * （表单源 = SEMANTIC_KEYS——现 26 键：R2 扩键注后 17 + `weakRule` /
  * `toolCardBg` 两键 + R-3 批 `quoteText` / `diffAddedBg` / `diffRemovedBg`
- * 三键）的**部分覆盖**——
+ * 三键 + `selectionBg`〔TUI 对标 Codex 批 R29/spec-12〕+ R08 批 `headingText` /
+ * `listMarker` / `listMarkerOrdered` 三键）的**部分覆盖**——
  * 缺键回退基板同位键（基板按 OSC 11 探测明暗选、与文件
  * 选择正交——「自定义名直指文件零探测」只属文件选择面；回退合成在消费位
  * 展开，本件只产覆盖表）。diff bg 双键内置板的 ExactBgColor 形是 palette
@@ -17,8 +18,9 @@
  * 值域同宽」）：
  * - 字符串 `'#rrggbb'` / `'#rgb'` → RgbChannels（真彩形）；
  * - 数字 0-15 → AnsiColor（16 色板位形）；16-255 → Color256（256 索引形）；
- * - 对象 `{rgb, ansi16}` → ExactColor（精确对位形——rgb 收 hex 串或
- *   `{r,g,b}` 通道对象、ansi16 收 0-15）。
+ * - 对象 `{rgb, ansi16?}` → ExactColor（精确对位形——rgb 收 hex 串或
+ *   `{r,g,b}` 通道对象、ansi16 收 0-15；**ansi16 可缺省**〔R08〕：缺省 = 16 档
+ *   回退终端缺省前景——内置板 accent 同形）。
  *
  * 坏文件处置（承 settings 键级坏值律——不炸进程不弃整板）：
  * - 文件缺席 / 读失败 / 非法 JSON / 顶层非对象 / **任一色值坏形** = warn 一行
@@ -116,10 +118,16 @@ function parseColorValue(value: unknown): RgbChannels | number | ExactColor | nu
     if (!Number.isInteger(value) || value < 0 || value > 255) return null;
     return value <= 15 ? ansiColor(value) : color256(value);
   }
-  // 精确对位形：{rgb: hex|通道对象, ansi16: 0-15}
+  // 精确对位形：{rgb: hex|通道对象, ansi16?: 0-15}——ansi16 可缺省（R08：缺省 =
+  // 16 档回退终端缺省前景）；在场时值域校验不放宽
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const { rgb, ansi16 } = value as Record<string, unknown>;
-    if (typeof ansi16 !== 'number' || !Number.isInteger(ansi16) || ansi16 < 0 || ansi16 > 15) return null;
+    if (
+      ansi16 !== undefined &&
+      (typeof ansi16 !== 'number' || !Number.isInteger(ansi16) || ansi16 < 0 || ansi16 > 15)
+    ) {
+      return null;
+    }
     let channels: RgbChannels | null = null;
     if (typeof rgb === 'string') {
       try {
@@ -131,7 +139,9 @@ function parseColorValue(value: unknown): RgbChannels | number | ExactColor | nu
       channels = parseChannels(rgb);
     }
     if (channels === null) return null;
-    return { rgb: channels, ansi16: ansiColor(ansi16) } satisfies ExactColor;
+    return ansi16 === undefined
+      ? ({ rgb: channels } satisfies ExactColor)
+      : { rgb: channels, ansi16: ansiColor(ansi16 as number) };
   }
   return null;
 }

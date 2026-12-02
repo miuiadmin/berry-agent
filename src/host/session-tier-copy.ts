@@ -3,7 +3,8 @@
  * 受理批；承 2026-09-17 会话档位切换面批 F1/F2 落码时住 tui-entry 的两表迁出）。
  *
  * **单源律**：本件是档位呈现面文案的唯一宿主——两装配面（TUI picker 装配
- * 〔tui-entry openThinking/openSandbox 行集〕与 webui 桥〔webui-bridge
+ * 〔tui-entry openThinking 行集与 openPermissionsPanel 权限弹层行集——2026-12-02
+ * R39 起 /sandbox 位由 /permissions 统一弹层承载〕与 webui 桥〔webui-bridge
  * tiers 注入〕）同源消费，任何一面改文案先改本件（03 §10.4 2026-09-18
  * webui 档位面受理批注：detail 行文案单源服务端、SPA 零硬编码）。回执拼装
  * helper 同律——PUT 应答体 receipt 与 TUI setStatus 回执同文单源（07 §4.1
@@ -32,7 +33,8 @@ export const THINKING_LEVEL_DETAILS: Readonly<Record<ThinkingLevel, string>> = {
 };
 
 /**
- * 沙箱档位行说明（/sandbox 副屏右段与 webui 档位浮层行集——2026-09-17 会话
+ * 沙箱档位行说明（/permissions 统一权限弹层右段〔2026-12-02 R39 起承 /sandbox 位〕
+ * 与 webui 档位浮层行集——2026-09-17 会话
  * 档位切换面批 F2；2026-09-18 webui 档位面受理批迁本单源）：三档词表单源
  * SANDBOX_MODES（safety），本表只是呈现面文案；danger 行警示语规范钉死
  * （07 §4.1「danger 档行说明位文案钉死『无沙箱——任何命令直跑宿主』」——
@@ -104,3 +106,21 @@ export function thinkingLevelReceipt(level: string): string {
 export function sandboxModeReceipt(mode: string): string {
   return `沙箱模式：${mode}（即刻生效于后续工具调用）`;
 }
+
+/**
+ * 统一权限弹层「审批策略行与预设」文案拼装（2026-12-02 TUI 对标 Codex 批 R39
+ * ——07 §4.1 L288 R39 批注「审批策略行与预设」；TUI 弹层专用——webui 档位浮层
+ * 不随增）：策略值 = stack boot 解析值（ConversationStack.approvalPolicy——装配
+ * 根四层解析胜者，与 approval 服务构造期定值同一入参）；预设名清单 = 调用位
+ * 自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼文案）。预设清单
+ * 空时省预设段（不写空「预设 」）。
+ */
+export function permissionsApprovalLine(policy: string, presetNames: readonly string[]): string {
+  return presetNames.length > 0 ? `审批策略：${policy} · 预设 ${presetNames.join(' / ')}` : `审批策略：${policy}`;
+}
+
+/**
+ * danger 档确认取消回执（R03——取消留原档；措辞避开「沙箱模式：」回执前缀族
+ * ——该前缀是 sandboxModeReceipt 切档回执的测试与呈现锚，取消路不得冒充切档）。
+ */
+export const DANGER_CONFIRM_CANCELLED_RECEIPT = '已取消——未启用无沙箱模式（沙箱模式保持不变）';

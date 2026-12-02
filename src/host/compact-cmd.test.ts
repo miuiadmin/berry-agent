@@ -96,33 +96,31 @@ describe('lastCompactionEndFactsOf 末条 end 载荷采数', () => {
 
 /* ---------------- 命令腿 runCompactCommand ---------------- */
 
-/** 装配速构（compactNow 替身捕获入参——busy/instructions 执法断言面） */
+/** 装配速构（compactNow 替身捕获入参——instructions 透传断言面；busy 位 2026-12-02 R27 让位后命令腿不再携带） */
 function rigDeps(over: {
   /** null = 会话不在场（logOf 返 undefined）；缺省 = 替身日志 */
   readonly log?: SessionLog | null;
-  readonly busy?: boolean;
   /** null = 焦点空悬；缺省 = 固定焦点会话 */
   readonly focused?: string | null;
   readonly outcome?: ManualOutcome;
   /** true = 注入 repaint 探针（完成尾强制重画腿断言面；缺省不注入——兼测缺席形） */
   readonly repaint?: boolean;
 }): { deps: CompactCommandDeps; calls: Array<{ instructions?: string; busy?: boolean }>; repainted: string[] } {
-  const calls: Array<{ instructions?: string; busy?: boolean }> = [];
+  const captured: Array<{ instructions?: string; busy?: boolean }> = [];
   const repainted: string[] = [];
   // 缺省替身日志：空事件面（compacted/failed 档补读走防御缺席形——数字位
   // 缺席回执仍成立，正锁防御腿）
   const defaultLog = { events: () => [] as readonly SessionEvent[] } as unknown as SessionLog;
   const deps: CompactCommandDeps = {
     logOf: () => (over.log === null ? undefined : (over.log ?? defaultLog)),
-    busyOf: () => over.busy ?? false,
     focusedId: () => (over.focused === null ? null : (over.focused ?? 'sess-aaaaaaaaaa')),
     compactNow: async (_log, options) => {
-      calls.push({ ...options });
+      captured.push({ ...options });
       return over.outcome ?? 'compacted';
     },
     ...(over.repaint ? { repaint: (sessionId: string) => void repainted.push(sessionId) } : {}),
   };
-  return { deps, calls, repainted };
+  return { deps, calls: captured, repainted };
 }
 
 describe('runCompactCommand 命令腿', () => {
@@ -142,11 +140,11 @@ describe('runCompactCommand 命令腿', () => {
     expect(out.text).toContain('SESSION_NOT_FOUND');
   });
 
-  it('恰零参合法：instructions 缺席形透传 + busy 位随参', async () => {
-    const { deps, calls } = rigDeps({ busy: false, outcome: 'nothing' });
+  it('恰零参合法：instructions 缺席形透传（无 instructions 键——缺席非空串；R27 让位后亦无 busy 键）', async () => {
+    const { deps, calls } = rigDeps({ outcome: 'nothing' });
     const out = await runCompactCommand([], 'sess-aaaaaaaaaa', deps);
     expect(out).toEqual({ ok: true, text: '本会话还很短，无需压缩——继续对话即可' });
-    expect(calls).toEqual([{ busy: false }]); // 无 instructions 键——缺席非空串
+    expect(calls).toEqual([{}]); // 修前红锚：曾携 { busy: false }
   });
 
   it('compacted 补读防御腿：替身日志无 end 事件 → 无数字形回执仍成立', async () => {
@@ -155,18 +153,18 @@ describe('runCompactCommand 命令腿', () => {
     expect(out).toEqual({ ok: true, text: '✓ 已压缩：早期对话已整理为摘要' });
   });
 
-  it('指引尾参全文 join 复原（引号形空格无损）+ busy=true 排队形', async () => {
-    const { deps, calls } = rigDeps({ busy: true, outcome: 'queued' });
+  it('指引尾参全文 join 复原（引号形空格无损）+ 命令腿恒立即形（R27 让位——不携 busy：TUI 任务门先行，2026-12-02 TUI 对标 Codex 批）', async () => {
+    const { deps, calls } = rigDeps({ outcome: 'compacted' });
     const out = await runCompactCommand(['侧重', '文件路径与', '错误码'], 'sess-aaaaaaaaaa', deps);
-    expect(out).toEqual({ ok: true, text: '已排队：当前回复结束后自动压缩' });
-    expect(calls).toEqual([{ busy: true, instructions: '侧重 文件路径与 错误码' }]);
+    expect(out).toEqual({ ok: true, text: '✓ 已压缩：早期对话已整理为摘要' });
+    expect(calls).toEqual([{ instructions: '侧重 文件路径与 错误码' }]); // 修前红锚：曾携 busy: true 走排队档
   });
 
   it('trim 后空白指引视为缺席（空白串不透传）', async () => {
     const { deps, calls } = rigDeps({ outcome: 'pending' });
     const out = await runCompactCommand(['   ', '\t'], 'sess-aaaaaaaaaa', deps);
     expect(out).toEqual({ ok: true, text: '已有压缩在进行或排队中' });
-    expect(calls).toEqual([{ busy: false }]);
+    expect(calls).toEqual([{}]);
   });
 
   it('锚会话优先于 focusedId（命令锚 = dispatch 注入位）', async () => {
@@ -176,7 +174,6 @@ describe('runCompactCommand 命令腿', () => {
         seen.push(id);
         return { events: () => [] } as unknown as SessionLog;
       },
-      busyOf: () => false,
       focusedId: () => 'sess-focusedxxxxx',
       compactNow: async () => 'compacted',
     };

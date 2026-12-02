@@ -109,7 +109,7 @@ describe('MainScreen 启动与基础编舞', () => {
     screen.start();
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of('# 标题') }]);
-    expect(io.bytes).toContain('\x1b[1;4m# 标题\x1b[0m'); // 前缀与正文同属性单游程
+    expect(io.bytes).toContain('\x1b[1;4;91m# 标题\x1b[0m'); // 前缀与正文同属性单游程（R08：+ headingText 16 档覆写 9 → SGR 91）
     expect(io.bytes).not.toContain('──'); // H1 下划线行退役（R-3 属性位承载）
   });
 });
@@ -267,6 +267,61 @@ describe('MainScreen 滚动与重建', () => {
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
     expect(io.bytes).toContain('\x1b[1;3r'); // 6 行 - 固定区 2 - 间隔 1 = DECSTBM 1..3（R-1 间隔折入）
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\n');
+  });
+
+  /* ---- R19 之一（TUI 对标 Codex 批 Wave 1b）：retakeGeometry——resize 即刻几何收敛，不重建行集 ---- */
+
+  it('【R19 之一 修前红】retakeGeometry：几何收敛（新 DECSTBM + 光标归屏底）但不清屏不重写行集（权威重建归防抖后的 handleResize）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('内容')]);
+    io.columns = 40;
+    io.rows = 14;
+    io.bytes = '';
+    screen.retakeGeometry();
+    expect(screen.geometry).toEqual({ columns: 40, rows: 14 }); // 几何观测面即新值（流式槽宽随此即时收敛）
+    expect(io.bytes).toContain('\x1b[1;11r'); // 14 行 - 固定区 2 - 间隔 1 = DECSTBM 1..11
+    expect(io.bytes).toContain('\x1b[14;1H'); // 光标归新屏底（applyScrollRegion 同形）
+    expect(io.bytes).not.toContain('\x1b[2J'); // 零清屏——无空白帧
+    expect(io.bytes).not.toContain('内容'); // 零行集重写——scrollback 权威重建不在即刻路
+  });
+
+  it('【R19 之一 修前红】retakeGeometry 置空差分基准：仅行数变（网格同值）固定区仍在新位全量写出（不置空即零写出——固定区不落新位）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.setFixed(fixedGrid('固定区行')); // 80×10：固定区占 0 基行 8..9
+    io.rows = 14; // 只增高（宽不变——固定区网格内容逐格同值）
+    io.bytes = '';
+    screen.retakeGeometry();
+    screen.setFixed(fixedGrid('固定区行')); // 装配层 renderFixed 同网格再入位
+    // 修前红：差分只比网格行内容——同值零写出，固定区滞旧行 8..9（新位应为 12..13）
+    expect(io.bytes).toContain('\x1b[13;1H'); // 新基行 0 基 12 = 1 基 13 行首定位在场
+    expect(io.bytes).toContain('固定区行');
+  });
+
+  it('retakeGeometry 几何未变零写出（重复事件 / 复起核对同形）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('内容')]);
+    io.bytes = '';
+    screen.retakeGeometry(); // 几何未变
+    expect(io.bytes).toBe('');
+  });
+
+  it('retakeGeometry 缩行：durable 末行钳入新区——后续 present 起笔相对定位向上（未钳即向下越入固定区）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('一\n二\n三\n四\n五\n六\n七\n八')]); // 写满 0 基行 0..7——durable 末 = 区底 7
+    io.rows = 6; // 内容区 8 行 → 3 行（区底 2）
+    io.bytes = '';
+    screen.retakeGeometry();
+    expect(io.bytes).toContain('\x1b[1;3r');
+    io.bytes = '';
+    screen.present([userBlock('一\n二\n三\n四\n五\n六\n七\n八'), userBlock('追加')]);
+    // 光标在屏底行 5、钳后 durable 末 = 2 → CUU 3；修前未钳 = 7 → CUD 2 向下越入固定区行
+    expect(io.bytes).toContain('\x1b[3A');
+    expect(io.bytes).not.toContain('\x1b[2B');
+    expect(io.bytes).toContain('追加');
   });
 
   it('appendTransient：瞬时行直写不记 writtenBlocks（后续 present 不重写）', () => {
@@ -1013,24 +1068,26 @@ describe('槽呈现尾窗化（渲染热路径 D1——冻结前缀不重渲染�
 });
 
 /* 挖掘 29 轮件 6：空态引导「放不下不写」守卫按 durable 末折算（头卡占位同缺席）。
- * 几何：15 行屏 × 固定区 6 → 区底 = 15−6−1−1 = 7（行 0..7 共 8 行）；头卡 5 行
- * （行 0..4，durableEndRow=4）+ 引导 5 行（行 4..8）——末行越区底 7 触滚头卡上移；
+ * 几何：15 行屏 × 固定区 6 → 区底 = 15−6−1−1 = 7（行 0..7 共 8 行）；头卡 4 行
+ * （R29/spec-1 平面形：行 0..3 = 前导空行 + 首行 + model + directory，
+ * durableEndRow=4）+ 引导 5 行（行 4..8）——末行越区底 7 触滚头卡上移；
  * 旧守卫只按全高（5 > 8 否）误放行。同几何无头卡（起笔行 0，末行 4 ≤ 7）照常
  * 在场——同屏对照锁非全局缺席。 */
 describe('空态引导守卫扣 durable 末（挖掘 29 轮件 6——R-7 头卡占位后紧几何诚实缺席）', () => {
-  /** 头卡块（R-7 durable 首块——renderBlockLines 走 5 行框形） */
+  /** 头卡块（R-7 durable 首块——renderBlockLines 走 4 行平面形，块携主题） */
   const headerBlock: TranscriptBlock = {
     kind: 'session-header',
     version: '0.1.1',
     model: 'm1',
     directory: '/d',
+    theme: DEFAULT_THEME,
   };
 
   it('头卡占位后引导越区底诚实缺席（修前红：旧守卫按全高放行——末行写越区底触滚头卡上移漂账）', () => {
     const io = new MemoryTerminalIO(COLS, 15);
     const screen = new MainScreen(io, { fixedHeight: 6 });
     screen.start();
-    screen.present([headerBlock]); // 头卡 5 行落账（durableEndRow=4）
+    screen.present([headerBlock]); // 头卡 4 行落账（durableEndRow=4）
     expect(io.bytes).toContain('berry-agent'); // 头卡确在场（防误锁假绿——占位前提确达）
     io.bytes = ''; // 收帧边界（逐帧记录语义——本文件同律）
     screen.setEmptyGuide(['引导一', '引导二', '引导三', '引导四', '引导五']);

@@ -79,7 +79,7 @@ import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
 import { formatSkillInvocation, type SkillsRegistry } from '../../plugins/skills/index.js';
 import type { Provider } from '../llm/index.js';
-import { SANDBOX_MODES, type SandboxMode } from '../safety/index.js';
+import { APPROVAL_PRESETS, SANDBOX_MODES, type ApprovalPolicyMode, type SandboxMode } from '../safety/index.js';
 import type { CheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { JobEntry } from '../contracts/index.js';
 import type { SessionEvent } from '../contracts/index.js';
@@ -131,14 +131,17 @@ import { MarketplaceTuiFace } from './marketplace-tui-face.js';
 import type { UninstallChoice } from './marketplace-tui-face.js';
 import { panelBusyNotice } from './tui-panel-copy.js';
 import {
+  DANGER_CONFIRM_CANCELLED_RECEIPT,
   MODE_SHORT,
   SANDBOX_MODE_DETAILS,
   SANDBOX_MODE_SHORT,
   THINKING_LEVEL_DETAILS,
   THINKING_LEVEL_SHORT,
+  permissionsApprovalLine,
   sandboxModeReceipt,
   thinkingLevelReceipt,
 } from './session-tier-copy.js';
+import { parsePermissionsArgs } from './permissions-args.js';
 import { createMarketFs } from './plugin-market/index.js';
 import { createPluginStoreFs, readLedger } from './plugin-store.js';
 import { openWebuiFace } from './webui-bridge.js';
@@ -621,10 +624,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
     const animationsEnabled =
       animationsEnv === '0' ? false : animationsEnv === '1' ? true : (themeLoad?.settings.animations ?? true);
+    // —— 活动指示样式铸值（R21——settings.json `activityIndicator` 键，缺省
+    // bullet；读侧值域校验已拦坏值——装配缺席注入律同 animations；无 env 覆盖位）
+    const activityIndicator = themeLoad?.settings.activityIndicator ?? 'bullet';
     // —— 桌面通知门铸值（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：
     // env BERRY_AGENT_TUI_NOTIFY = auto|osc9|bel|off（缺省 auto；坏值 warn 点名
-    // 忽略走缺省——animations 律同构）。载波探测材料 = TERM_PROGRAM/TMUX
-    // 两键投影（backend 内 detectNotifyCarrier 消费）。
+    // 忽略走缺省——animations 律同构）。载波探测材料 = env **引用**直传
+    // （backend 内 detectNotifyCarrier 每次发送现读——R13：TMUX 在场先走二级探针
+    // KITTY_WINDOW_ID / WEZTERM_VERSION / GHOSTTY_RESOURCES_DIR / ITERM_*；原
+    // TERM_PROGRAM/TMUX 两键启动期投影快照不再适用——投影既漏探针键又定格）。
     const notifyEnvRaw = env.BERRY_AGENT_TUI_NOTIFY;
     if (
       notifyEnvRaw !== undefined &&
@@ -962,13 +970,40 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
 
-    // —— 沙箱档位选定闭包（2026-09-17 会话档位切换面批 F2 /sandbox）：append
-    // 走 conversation 公开面单写者 setSessionMode（宿主装配独占——不注册
-    // ctx.get，插件结构性不可达；05 §1.1 单写者律）；回执 = setStatus「当前
-    // 档 +（即刻生效于后续工具调用）」——与 thinking「下一 run 起」分拆两形
-    // （07 §4.1 A4 勘正注：执法闭包 per 工具调用现取 fold 现值，在飞 run 内
-    // 下一工具调用起生效——收紧向提前生效无害，回执与生效粒度一致）。目标
-    // 会话 = 聚焦位（/sessions 切焦后随焦生效——selectThinking 同位律）。
+    // —— 权限档位选定闭包（2026-09-17 会话档位切换面批 F2；2026-12-02 TUI 对标
+    // Codex 批 R03 danger 档确认——07 §4.1 L322 翻档注）：append 走 conversation
+    // 公开面单写者 setSessionMode（宿主装配独占——不注册 ctx.get，插件结构性
+    // 不可达；05 §1.1 单写者律）；回执 = setStatus「当前档 +（即刻生效于后续
+    // 工具调用）」——与 thinking「下一 run 起」分拆两形（07 §4.1 A4 勘正注：
+    // 执法闭包 per 工具调用现取 fold 现值，在飞 run 内下一工具调用起生效——
+    // 收紧向提前生效无害，回执与生效粒度一致）。目标会话 = 聚焦位（/sessions
+    // 切焦后随焦生效——selectThinking 同位律）。
+    //
+    // R03 确认闸（安全固定件——进 danger 的 TUI 路皆经此一闸，无绕过）：目标档
+    // = danger 且会话现值 ≠ danger → 先开 DangerTierConfirm 副屏（标题「启用无
+    // 沙箱模式？」+ 红字后果句 + 否定项排前、缺省光标落取消——对标 codex
+    // tui/src/chatwidget/permission_popups.rs:425-503 open_full_access_confirmation
+    // 同构；有意加强两处：否定项排前且为缺省落点〔对标肯定项在前且为缺省〕、
+    // 循环键亦设闸〔对标 shift+tab 循环只含 read-only 与 auto——
+    // permission_shortcuts.rs:56-59；berry 循环宇宙含 danger〕——强于对标、与
+    // 「判据面属宿主裁决权」同向）；确认 → applySandboxMode 切档；取消 → 零切档
+    // + 取消回执（留原档）。三条进档路（/permissions 弹层选定 danger 行、
+    // shift+tab 循环至 danger、/permissions <档> 内联形——含 /sandbox 别名）全归
+    // 本闭包单一动作体，闸内聚于此。**fail-closed**：现值 fold 坏词抛 → 错误
+    // 回执不切档；确认闸副屏开不出（占用）→ 错误回执不切档——闸开不出来就不
+    // 进档。已在 danger 再选 danger = 非进档，直走切档回执（无状态变化）；从
+    // danger 切回其他档不设闸。
+    const applySandboxMode = (
+      sid: string,
+      driver: NonNullable<ReturnType<typeof stack.driverOf>>,
+      mode: string,
+    ): void => {
+      setSessionMode(driver.session, mode);
+      // 回执单源 + 通道核扇出同 thinking 律（CR-TIER-3 两向对称——第九役 C2）
+      stack.channels.setStatus(sid, sandboxModeReceipt(mode));
+      // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
+      backend.refreshFooter();
+    };
     const selectSandbox = (mode: string): void => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
@@ -976,19 +1011,53 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         backend.notify('先进入一个会话，再设置沙箱模式', { level: 'warn' });
         return;
       }
-      setSessionMode(driver.session, mode);
-      // 回执单源 + 通道核扇出同 thinking 律（CR-TIER-3 两向对称——第九役 C2）
-      stack.channels.setStatus(sid, sandboxModeReceipt(mode));
-      // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
-      backend.refreshFooter();
+      if (mode === 'danger') {
+        // 现值读取（R03 闸判据）：fold 坏词 fail-loud 收为错误回执——不切档
+        let current: SandboxMode;
+        try {
+          current = foldSessionSandboxMode(driver.session.events(), stack.sandboxMode);
+        } catch (err) {
+          backend.notify(`沙箱模式读取失败：${foldErrorText(err)}`, { level: 'error' });
+          return;
+        }
+        if (current !== 'danger') {
+          // 确认回调：按确认时点的聚焦位重取（模态期切焦结构性不可达——防御位
+          // 仍重取，不为陈旧 driver 落事件）
+          const confirmDanger = (): void => {
+            const confirmSid = stack.channels.focusedId ?? session.sessionId;
+            const confirmDriver = stack.driverOf(confirmSid);
+            if (confirmDriver === undefined) {
+              backend.notify('会话已不在——未切换沙箱模式', { level: 'warn' });
+              return;
+            }
+            applySandboxMode(confirmSid, confirmDriver, 'danger');
+          };
+          if (
+            !backend.openDangerTierConfirm(
+              confirmDanger,
+              // 取消 = 留原档零切档（回执措辞避开切档回执前缀族——不冒充切档）
+              () => backend.notify(DANGER_CONFIRM_CANCELLED_RECEIPT, { level: 'info' }),
+            )
+          ) {
+            // 副屏占用——闸开不出来就不进档（无绕过）
+            backend.notify('无法打开无沙箱确认——未切换（关闭已打开的面板后重试）', { level: 'error' });
+          }
+          return;
+        }
+      }
+      applySandboxMode(sid, driver, mode);
     };
 
-    const openSandboxPanel = (): void => {
-      // 行集三档单源（SANDBOX_MODES——词序即面板行序；词表与 detail 在此拼
-      // 纯数据行，picker 不 import safety——DAG 边表 channels 不入 safety）。
-      // 当前档 = fold 现值（fallback 恒 boot 解析值 stack.sandboxMode——本面
-      // 恒有锚，与 /thinking 的可无锚分立）；fold 坏词 fail-loud 在开屏面收
-      // 为错误回执——不让选择器开口即崩（selectThinking 同律）。
+    // —— /permissions 统一权限弹层开屏体（2026-12-02 TUI 对标 Codex 批 R39——07
+    // §4.1 L288 R39 批注 + L322 R39 翻档注）：行集三档单源（SANDBOX_MODES——词序
+    // 即面板行序；词表与 detail 在此拼纯数据行，picker 不 import safety——DAG
+    // 边表 channels 不入 safety）；审批策略行与预设 = session-tier-copy 单源拼装
+    // （策略值取 stack boot 解析读面、预设名取 APPROVAL_PRESETS 序）。当前档 =
+    // fold 现值（fallback 恒 boot 解析值 stack.sandboxMode——本面恒有锚，与
+    // /thinking 的可无锚分立）；fold 坏词 fail-loud 在开屏面收为错误回执——不让
+    // 选择器开口即崩（selectThinking 同律）。/sandbox 为隐藏别名（localCommands
+    // aliases 位——同一开屏体，旧「三档副屏选择器」形由本弹层承载）。
+    const openPermissionsPanel = (): void => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
       let current: string;
@@ -1004,9 +1073,50 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         current = stack.sandboxMode;
       }
       const entries = SANDBOX_MODES.map((mode) => ({ mode, detail: SANDBOX_MODE_DETAILS[mode] }));
-      if (!backend.openSandbox(entries, current, selectSandbox)) {
-        backend.notify(panelBusyNotice('沙箱模式页'), { level: 'warn' });
+      const approvalLine = permissionsApprovalLine(
+        stack.approvalPolicy,
+        APPROVAL_PRESETS.map((preset) => preset.name),
+      );
+      if (!backend.openPermissions(entries, current, approvalLine, selectSandbox)) {
+        backend.notify(panelBusyNotice('权限设置页'), { level: 'warn' });
       }
+    };
+
+    // —— /permissions 内联形（R39——`/permissions <档> [--approval-policy=<策略>]`）：
+    // 解析单源 permissions-args（纯函数）；validate 接提交前门（不过即拦、草稿
+    // 保留——机制真身在 backend），run 在清稿后。两旋钮分立（04 §9 两闸独立）：
+    // 档位 → selectSandbox（即刻生效于后续工具调用，danger 经 R03 闸）；策略 →
+    // settings.json 持久写（writeHostSettings——/approval preset 的 policy 键同一
+    // 正门；进程内无会话级策略切换面，下次启动/新装配生效，回执诚实句）。
+    // 执行序 = 先策略写盘（同步即落）后档位（可能开模态确认闸）——两旋钮互不
+    // 回滚：档位经闸取消不影响已写的策略键、策略写拒不挡档位切换。
+    const applyApprovalPolicyDurable = (policy: string): void => {
+      if (runtime.dataDir === null) {
+        backend.notify('无数据目录——审批策略无处可写（纯 memory 诊断形）', { level: 'warn' });
+        return;
+      }
+      const write = writeHostSettings(runtime.dataDir, { approvalPolicy: policy as ApprovalPolicyMode });
+      if (write === 'rejected') {
+        // 半应用防护同 /approval preset：坏形期间拒写（合并写 = 覆写扩大破坏）
+        backend.notify('settings.json 格式异常期间拒绝写入——审批策略未写（修复该文件后重试）', { level: 'error' });
+        return;
+      }
+      backend.notify(
+        `审批策略已写入 settings.json：approvalPolicy=${policy}（下次启动/新装配生效——当前进程审批策略不变）`,
+        { level: 'info' },
+      );
+    };
+    const permissionsInline = {
+      validate: (argv: readonly string[]): string | null => {
+        const parsed = parsePermissionsArgs(argv);
+        return parsed.ok ? null : parsed.message;
+      },
+      run: (argv: readonly string[]): void => {
+        const parsed = parsePermissionsArgs(argv);
+        if (!parsed.ok) return; // 前门已拦——防御位静默（清稿后位不可达）
+        if (parsed.value.policy !== undefined) applyApprovalPolicyDurable(parsed.value.policy);
+        if (parsed.value.tier !== undefined) selectSandbox(parsed.value.tier);
+      },
     };
 
     const openDiffPanel = (): void => {
@@ -1513,6 +1623,17 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     };
 
     // 本地命令族单源（拦截表 / 补全源 / /help 命令册三消费面同文）
+    /**
+     * Tab 即派发命令名单源（R25 ① 例外位——/skills：技能清单副屏是「选定回填」
+     * 面而非补全续打位，Tab 补成 `/skills ` 再 enter 是双击形；codex 同采）。
+     */
+    const DISPATCH_ON_TAB_COMMANDS: ReadonlySet<string> = new Set(['skills']);
+
+    // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：
+    // TUI 本地拦截族 false 组 = /themes（Theme）/ /vim（Vim）/ /update（无 Codex
+    // 对位、主控裁取 false——安全面：在飞 run 期自更新避开）/ /delete（Delete）；
+    // /new 属切焦类例外维持可用——多会话「切焦不打断——in-flight run 跨切焦
+    // 继续」成文语义优先，记有意偏离）；其余缺省 true。
     const localCommands = [
       {
         name: 'new',
@@ -1532,16 +1653,33 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       },
       { name: 'debug', description: '调试信息页（日志尾快照/生效配置/插件清单）', run: () => openDebugPanel() },
       { name: 'skills', description: '技能清单页（enter 填入输入框）', run: () => openSkillsPanel() },
-      { name: 'themes', description: '选定主题（立即生效并保存）', run: () => openThemesPanel() },
+      {
+        name: 'themes',
+        description: '选定主题（立即生效并保存）',
+        run: () => openThemesPanel(),
+        availableDuringTask: false,
+      },
       {
         name: 'thinking',
         description: '选择思考级别（七级可选——下一轮对话起生效，随模型能力）',
         run: () => openThinkingPanel(),
       },
       {
-        name: 'sandbox',
-        description: '沙箱模式选择（选定后立即生效，各会话独立设置）',
-        run: () => openSandboxPanel(),
+        // /permissions 统一权限弹层（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1
+        // L288 R39 批注 + L322 R39 翻档注）：TUI 本地拦截族第十七枚（16 → 17）；
+        // /sandbox 降为其隐藏别名（aliases 位——键入即生效、补全源与 /help 不列；
+        // R27 映射表 /sandbox 行随改指 /permissions）；availableDuringTask 取
+        // codex Permissions 值 true（缺省位不写）；内联形 /permissions <档>
+        // [--approval-policy=<策略>] 走 inlineArgs 位（提交前门校验失败回执带
+        // 可用清单并还原草稿）；进 danger 必经 R03 确认闸（内聚在 selectSandbox
+        // ——弹层 / 内联 / 循环键三路一闸）。描述不提 /sandbox（命令册类消费面
+        // 与描述同文——提即泄露隐藏别名）。/approval 既有子动词不动（另一命令）。
+        name: 'permissions',
+        description:
+          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|never>] 内联切换，进无沙箱须确认）',
+        aliases: ['sandbox'],
+        run: () => openPermissionsPanel(),
+        inlineArgs: permissionsInline,
       },
       { name: 'diff', description: '会话改动总览页（edit 聚合按文件分组）', run: () => openDiffPanel() },
       {
@@ -1553,6 +1691,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         name: 'update',
         description: '检查更新（本地/远端版本——退出后执行 berry update）',
         run: () => runUpgradeShell(),
+        availableDuringTask: false,
       },
       {
         name: 'guide',
@@ -1593,30 +1732,68 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             { level: 'info' },
           );
         },
+        availableDuringTask: false,
+      },
+      {
+        // /delete 薄壳（2026-12-02 TUI 对标 Codex 批 R11——07 §4.1 L308 翻档注）：
+        // 直达删除确认并锚当前聚焦会话——编排复用位 = 通道核
+        // confirmDeleteFocusedSession（/sessions 同一闭包族：确认视图 / 删除回调
+        // wrapper / 六步编排 05 §2.5——零第二套确认 UI、不新造删除路径）；/sessions
+        // d 键保留。busy 守卫沿 05 §2.5 既有律 + 任务门先行（Delete ↔ codex
+        // false 组）。命令面归属 = TUI 本地拦截族（带参形 fail-loud 律同族）
+        name: 'delete',
+        description: '删除当前会话（确认后不可恢复——已切到下一会话时给回执）',
+        run: () => {
+          // 开屏体异步（首拉清单）——fire-and-forget；拉取/后端异常折 error 不
+          // 直穿（直穿成 unhandledRejection 杀 TUI——openMarketplacePanel 同律）
+          void stack.channels.confirmDeleteFocusedSession().catch((err: unknown) => {
+            backend.notify(`删除会话失败：${foldErrorText(err)}`, { level: 'error' });
+          });
+        },
+        availableDuringTask: false,
       },
     ] as const;
-    /** 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约） */
+    /**
+     * 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约；hidden 位按位过滤——R27 批注 ④）。
+     * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批 07 §4.1
+     * L253 翻档注；codex slash_input.rs:539-541 selected_command_dispatches_
+     * immediately_on_tab：命令弹层选中项为 /skills 时 Tab 不补全、直接派发
+     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB_COMMANDS 铸位。replacement
+     * 尾空格与通道命令条目 / 退出词同律（R25 ①「斜杠弹层补 `/name `」）。
+     */
     const localCommandItems = (query: string): readonly AutocompleteItem[] =>
-      fuzzyFilter(localCommands, (command) => command.name, query).map((command) => ({
+      fuzzyFilter(
+        localCommands.filter((command) => !('hidden' in command && command.hidden === true)),
+        (command) => command.name,
+        query,
+      ).map((command) => ({
         label: `/${command.name}`,
         detail: command.description,
-        replacement: `/${command.name}`,
+        replacement: `/${command.name} `,
+        ...(DISPATCH_ON_TAB_COMMANDS.has(command.name) ? { dispatchOnTab: true } : {}),
       }));
 
     // —— /help 帮助副屏开屏体（R7 批 10k host 装配侧直挂；V-3 注⑦④ `?`
     // 闲态教学键与 /help 命令同一开屏本体）：命令册三源合流 = 通道核命令表 +
     // TUI 本地命令族 + TUI 本地退出词（三源与补全源同面，本地族文案单源
     // localCommands、退出词文案单源 EXIT_DESCRIPTIONS）；键位册 = backend
-    // Keymap 投影（openHelp 内取）。副屏占用时 openHelp false → notify 诚实
-    // 降级（服务端 handler 同律）。闭包捕获构造后 backend 柄——仅输入期触发
-    // 无 TDZ（onSubmit 同先例）
+    // Keymap 投影（openHelp 内取）。hidden 位透传（2026-12-02 TUI 对标 Codex 批
+    // R27 批注 ④——命令册类消费面按位过滤，/quit 隐藏别名不列；help-viewer
+    // 消费侧再滤一道）。副屏占用时 openHelp false → notify 诚实降级（服务端
+    // handler 同律）。闭包捕获构造后 backend 柄——仅输入期触发无 TDZ（onSubmit
+    // 同先例）
     const openHelpPanel = (): void => {
       const entries = [
         ...stack.channels.listCommands().map((spec) => ({
           name: spec.name,
           ...(spec.description !== undefined ? { description: spec.description } : {}),
+          ...(spec.hidden === true ? { hidden: true } : {}),
         })),
-        ...localCommands.map(({ name, description }) => ({ name, description })),
+        ...localCommands.map((command) => ({
+          name: command.name,
+          description: command.description,
+          ...('hidden' in command && command.hidden === true ? { hidden: true } : {}),
+        })),
         ...EXIT_WORDS.map((name) => ({ name, description: EXIT_DESCRIPTIONS[name] })),
       ];
       if (!backend.openHelp(entries)) {
@@ -1645,6 +1822,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       const sid = stack.channels.focusedId ?? session.sessionId;
       return runWithSessionAnchor(sid, () => stack.channels.dispatchCommand(input, sid));
     };
+    // 会话头卡权限行判据（R29/spec-1——建卡时沙箱模式定格、切档不回改）：与
+    // footer tiers 同律取聚焦会话 fold 现值 ?? 栈基线；读失败 fail-open 落栈
+    // 基线（头卡是出生快照——判据失败不反噬装配）
+    const headerSandboxMode = (() => {
+      try {
+        const driver = stack.driverOf(stack.channels.focusedId ?? session.sessionId);
+        return driver !== undefined
+          ? foldSessionSandboxMode(driver.session.events(), stack.sandboxMode)
+          : stack.sandboxMode;
+      } catch {
+        return stack.sandboxMode;
+      }
+    })();
     const backend = new TuiBackend(io, {
       sessionId: session.sessionId,
       onSubmit: (sessionId, text, opts, images) => {
@@ -1720,8 +1910,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 与 footer 行1 模式词同源取数，V-4 注⑪①；无第二真相源）。循环即时
       // 改会话内档位词（footer 刷新随 selectSandbox）——durable 会话事件 append
       // 是档位面单写者正门（05 §1.1），非设置面写盘；写盘正门（设置面）仍是
-      // /sandbox 等命令族。本闭包只算下一档，动作体单源走 selectSandbox
-      //（两入口一动作——setSessionMode 单写者 + 回执 + footer 刷新零第二拷贝）
+      // /approval preset 等命令族（/permissions --approval-policy= 亦走
+      // settings.json）。本闭包只算下一档，动作体单源走 selectSandbox（两入口
+      // 一动作——setSessionMode 单写者 + 回执 + footer 刷新零第二拷贝）；循环
+      // 至 danger 先经 R03 确认闸（2026-12-02 TUI 对标 Codex 批——闸内聚在
+      // selectSandbox，本闭包零闸逻辑；对标 codex 循环不含 Full Access，berry
+      // 循环含 danger 故设闸——强于对标）
       onModeCycle: () => {
         const sid = stack.channels.focusedId ?? session.sessionId;
         const driver = stack.driverOf(sid);
@@ -1730,7 +1924,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           try {
             current = foldSessionSandboxMode(driver.session.events(), stack.sandboxMode);
           } catch (err) {
-            // fold 坏词 fail-loud 收为错误回执——循环不裸炸（openSandboxPanel 同律）
+            // fold 坏词 fail-loud 收为错误回执——循环不裸炸（openPermissionsPanel 同律）
             backend.notify(`沙箱模式读取失败：${foldErrorText(err)}`, { level: 'error' });
             return;
           }
@@ -1750,7 +1944,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       //——命令 handler 及其 fire-and-forget 尾链零自觉锚定（显式 opts
       // .sessionId 优先）。sessionId 实参同笔透传（CommandArgs 显式位）。
       dispatchCommand: dispatchAnchored,
-      // TUI 本地命令族（07 §4.1 命令面增补批——本地拦截三词注入）
+      // 通道命令同步查册位（2026-12-02 TUI 对标 Codex 批 R06/R27——TUI 提交前门
+      // 的未识别判定与任务门判据源：主名或别名可中；接通道核 getCommand 公开面）
+      lookupCommand: (name) => stack.channels.getCommand(name),
+      // TUI 本地命令族（07 §4.1 命令面增补批——本地拦截词注入；三新位见
+      // localCommands 头注）
       localCommands,
       todoFor: (sessionId) => {
         const driver = stack.driverOf(sessionId);
@@ -1861,9 +2059,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       autocomplete: {
         // 通道核命令表 + TUI 本地命令族 + TUI 本地退出词三源并流（07 §4.1
         // 2026-09-15 /exit 批定形注 + 命令面增补批扩编——本地族与退出词均不
-        // 进通道命令表，补全源在此并入）
+        // 进通道命令表，补全源在此并入）。hidden 位按位过滤（2026-12-02 TUI
+        // 对标 Codex 批 R27 批注 ④——补全源是命令册类消费面；任务门禁用项
+        // 照常呈现不滤不降暗：门只在提交路由执法，codex 弹层同形）
         commands: (query) => [
-          ...commandItems(stack.channels.listCommands(), query),
+          ...commandItems(
+            stack.channels.listCommands().filter((spec) => spec.hidden !== true),
+            query,
+          ),
           ...localCommandItems(query),
           ...exitCommandItems(query),
         ],
@@ -1892,10 +2095,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       theme: startupThemeSetting,
       // 动效门单值（挖掘 35 轮 B2+B4——settings animations 键 + env 覆盖铸值）
       animations: animationsEnabled,
+      // 活动指示样式（R21——settings activityIndicator 键铸值；读侧值域校验已拦坏值）
+      activityIndicator,
       // 桌面通知门（挖掘 36 轮 notify-osc9）：生产恒传（对位——缺席注入律的
-      // 生产半边）；载波探测 env 快照同装（colorEnv 同例）
+      // 生产半边）；载波探测 env **引用**直传（R13——每次发送现读，非启动期快照；
+      // 探针册键集归 NotifyEnv 类型单源约束）
       desktopNotify,
-      notifyEnv: { TERM_PROGRAM: env.TERM_PROGRAM, TMUX: env.TMUX },
+      notifyEnv: env,
       // 触发档白名单（挖掘 37 轮 settings-notify-key）：缺席不传 = backend 四档
       // 全集不滤（缺席注入律）；在场〔含空数组〕铸集档位过滤
       ...(notifyTriggers !== undefined ? { notifyTriggers } : {}),
@@ -1908,7 +2114,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         : {}),
       // footer 底栏三行栈供数（V-4 注⑪②③——笔3 装配面）：tiers = 档位段低频
       // 锚拉取（档位 = 聚焦会话 fold 现值 ?? 栈基线，与 openThinkingPanel/
-      // openSandboxPanel 同律：thinking 可无锚诚实缩位、sandbox 恒有锚）；mode
+      // openPermissionsPanel 同律：thinking 可无锚诚实缩位、sandbox 恒有锚）；mode
       // = MODE_SHORT 换词（计划/Auto/YOLO——行1 首槽坍缩梯恒保位）、sandbox =
       // 原词（行2）两表示分职 session-tier-copy；sandboxDanger = danger 档标记
       // ——行1 模式槽 error 警示色判据。sessionSpent = 会话全 run token 耗聚合
@@ -2001,17 +2207,21 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         }
         localCommands.find((command) => command.name === branch)?.run();
       },
-      // 会话头卡（07 §4.3 R-7——07 §4.1 2026-10-10 Codex 样式复刻批）：构造期
-      // 一次定格三值（值随会话装配快照、repaint 投影同源重建不换头）。
+      // 会话头卡（07 §4.3 R-7 / R29/spec-1——07 §4.1 2026-12-02 去框平面形）：
+      // 构造期一次定格（值随会话装配快照、repaint 投影同源重铸不换头）。
       // version 与 openStatus 值源同律（缺席兜底 '0.0.0'——BERRY_AGENT_PACKAGE
       // 桌装形外直跑无版本可读）；model = 初始模型全形（stack.model——运行期
       // 换模不回写头卡：头卡是会话出生快照非活值面板）；directory =
-      // session.workspaceRoot（canonical 归一形、进程内恒定不随切焦漂移——
-      // 与输入史域键同源；完整路径非 basename 短名——/status 副屏同源值域）
+      // session.workspaceRoot 的呈现形（canonical 归一形、进程内恒定不随切焦
+      // 漂移——与输入史域键同源；$HOME 下 ~ 相对化与 /status cwdFull 同源同形
+      // 〔homeRelativePath 纯函数注入 home——面板不见 env 边外面律维持〕，超宽
+      // 中段截断归渲染位）；permissionWord = 建卡时沙箱模式 danger 才注入档位
+      // 短词「无沙箱」（session-tier-copy 单源——非 danger 零权限行）
       sessionHeader: {
         version: options.version ?? '0.0.0',
         model: stack.model,
-        directory: session.workspaceRoot,
+        directory: homeRelativePath(session.workspaceRoot, homedir()),
+        ...(headerSandboxMode === 'danger' ? { permissionWord: SANDBOX_MODE_SHORT.danger } : {}),
       },
       ...(options.version !== undefined ? { version: options.version } : {}),
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）

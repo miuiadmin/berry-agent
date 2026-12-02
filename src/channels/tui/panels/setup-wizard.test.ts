@@ -16,6 +16,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ImeEvent, KeyEvent, MouseEvent, TextInputEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { MemoryTerminalIO } from '../../engine/memory-io.js';
 import { AltScreenHost, type AltScreenPrimary } from '../overlay/alt-screen.js';
 import { SetupWizardPanel } from './setup-wizard.js';
@@ -103,6 +104,41 @@ describe('select 相（provider 选择）', () => {
     expect(readRow(grid, 4, 72)).toContain('内置 provider 目录');
   });
 
+  it('在选行填充形（R29/spec-14 翻档）：`› ` 保符 + 整行 bg 到右缘 + fg 可读色 + bold；desc 次行不吃选中底；16 档回退 inverse', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const requestRepaint = vi.fn();
+    const panel = new SetupWizardPanel({ sessionId: 's1', requestRepaint, onExit: vi.fn(), theme: tc });
+    void panel.select({
+      title: 'T',
+      items: [
+        { id: 'a', label: '甲', desc: '次行说明' },
+        { id: 'b', label: '乙' },
+      ],
+    });
+    const grid = paint(panel);
+    // 在选行（行 1）：首格 `›`、整行 bg 填充到右缘、fg 可读色 + bold、无 inverse
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 72; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 2)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 2)?.style?.inverse).toBeUndefined();
+    // desc 次行（行 2）是辅助行非光标行：dim 维持、不吃选中底
+    expect(readRow(grid, 2, 72)).toBe('    次行说明');
+    expect(grid.getCell(2, 4)?.style?.dim).toBe(true);
+    expect(grid.getCell(2, 4)?.style?.bg).toBeUndefined();
+    // 未选行（行 3）：两空格、无 bg
+    expect(readRow(grid, 3, 72)).toBe('  乙');
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    // 缺省 16 档：回退 inverse + bold（修前红：fg accent 无 inverse）
+    const p16 = makePanel().panel;
+    void p16.select(SELECT_REQ);
+    const grid16 = paint(p16);
+    expect(grid16.getCell(1, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 71)?.style?.inverse).toBe(true);
+  });
+
   it('↓ 移动 + enter 选定回 id', async () => {
     const { panel, requestRepaint } = makePanel();
     const pending = panel.select(SELECT_REQ);
@@ -153,12 +189,14 @@ describe('select 相（provider 选择）', () => {
     await expect(pc).resolves.toBeUndefined();
   });
 
-  it('Ctrl+C 打断在飞 run 不退屏；Ctrl+D 撤题 + 退出柄', async () => {
+  it('Ctrl+C 退出向导回原会话不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏）——撤悬题 + 闭锁收屏，流程侧按取消收场）；Ctrl+D 撤题 + 退出柄', async () => {
     const a = makePanel();
-    void a.panel.select(SELECT_REQ); // 悬置（Ctrl+C 不收题——打断柄独立）
+    const pa = a.panel.select(SELECT_REQ); // 悬题——Ctrl+C 撤题（undefined 形）
     a.panel.handleEvent(k('c', { ctrl: true }));
-    expect(a.onInterrupt).toHaveBeenCalledWith('s1');
-    expect(a.onExit).not.toHaveBeenCalled();
+    await expect(pa).resolves.toBeUndefined();
+    expect(a.onExit).toHaveBeenCalledTimes(1);
+    expect(a.onInterrupt).not.toHaveBeenCalled();
+    expect(a.onQuit).not.toHaveBeenCalled(); // 不退进程
 
     const b = makePanel();
     const pb = b.panel.select(SELECT_REQ);

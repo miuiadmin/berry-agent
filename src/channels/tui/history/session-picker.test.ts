@@ -14,7 +14,9 @@ import type {
   UiSessionSummary,
 } from '../../../contracts/index.js';
 import { SessionPicker } from './session-picker.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { formatRelativeStamp } from './session-picker.js';
+import { DEFAULT_THEME } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -81,6 +83,12 @@ function makePicker(
     }>;
     requestRepaint?: () => void;
     nowMs?: number;
+    /** 删除确认预置目标位（R11 /delete 薄壳——/sessions 路恒缺席） */
+    confirmTargetId?: string;
+    /** 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄 */
+    now?: () => number;
+    animationsEnabled?: boolean;
+    scheduleFrame?: (delayMs: number) => void;
   } = {},
 ) {
   const onSelect = vi.fn();
@@ -165,7 +173,7 @@ describe('SessionPicker 光标与选择模型', () => {
     picker.render(grid, { row: 0, col: 0, width: 40, height: 5 });
     expect(readRow(grid, 0, 40)).toBe('⇄ 会话切换 · 无会话');
     expect(readRow(grid, 1, 40)).toBe('（暂无会话——esc 返回，输入 /new 新建）');
-    expect(readRow(grid, 4, 40)).toBe('q/esc 返回');
+    expect(readRow(grid, 4, 40)).toBe('q/esc 返回 · ctrl+c 返回'); // R26：ctrl+c 返回段随增
     expect(picker.handleEvent(k('down'))).toBe(true); // 吞而不动
     picker.handleEvent(k('enter'));
     expect(onSelect).not.toHaveBeenCalled();
@@ -188,9 +196,54 @@ describe('SessionPicker 行呈现', () => {
     // 左段 10 列 · 右段 20 列右对齐（col 40）→ 中间 30 空格
     expect(readRow(grid, 1, 60)).toBe('›   调 TUI' + ' '.repeat(30) + '09-15 10:30 aaa11111');
     expect(readRow(grid, 2, 60)).toBe('  ● 旧会话' + ' '.repeat(30) + '09-15 09:05 bbb22222');
-    // 底行 = 键面提示 + 右缘位置读数（39 池 P4 件——两载同行右对齐：左段 33
-    // 列 + 间隔 24 列 + 读数 3 列 = 60；读数 (cursor+1)/n 随光标单源）
-    expect(readRow(grid, 5, 60)).toBe('↑↓ 移动 · enter 切换 · q/esc 返回' + ' '.repeat(24) + '1/2');
+    // 底行 = 键面提示 + 右缘位置读数（39 池 P4 件——两载同行右对齐：左段
+    // + 间隔 + 读数 3 列 = 60；读数 (cursor+1)/n 随光标单源）。R26 起左段
+    // 扩「ctrl+c 返回」——间隔按显示宽现算
+    const leftHint = '↑↓ 移动 · enter 切换 · q/esc 返回 · ctrl+c 返回';
+    expect(readRow(grid, 5, 60)).toBe(leftHint + ' '.repeat(60 - stringWidth(leftHint) - 3) + '1/2');
+  });
+
+  it('在选行填充形（R29/spec-14 翻档）：`› ` 保符 + 整行 bg 到右缘 + fg 可读色 + bold；右段次级段不 bold；16 档回退 inverse', () => {
+    const sessions = [
+      row({ id: 'aaa111111111', title: '调 TUI' }),
+      row({ id: 'bbb222222222', title: '旧会话', active: true, updatedAt: stamp(9, 5) }),
+    ];
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const mk = (theme: typeof tc): CellGrid => {
+      const picker = new SessionPicker({
+        sessions,
+        onSelect: vi.fn(),
+        onExit: vi.fn(),
+        onInterrupt: vi.fn(),
+        theme,
+        nowMs: ABS_BASE,
+      });
+      const grid = new CellGrid(60, 6);
+      picker.render(grid, { row: 0, col: 0, width: 60, height: 6 });
+      return grid;
+    };
+    const grid = mk(tc);
+    // 在选行（行 1）：首格 `›`、整行每格 bg = 填充到右缘、左段 fg 可读色 + bold、无 inverse
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 60; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 4)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 4)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 4)?.style?.inverse).toBeUndefined();
+    // 右段（时间 + 短 id，col 40 起）：同底、去 dim、不 bold（次级段维持字重）
+    expect(grid.getCell(1, 40)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 40)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(1, 40)?.style?.bold).toBeUndefined();
+    // 未选行（行 2）：无 bg、右段 dim
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 40)?.style?.dim).toBe(true);
+    // 缺省 16 档：回退 inverse + bold（修前红：fg accent 无 inverse）；右段 inverse 不 bold
+    const grid16 = mk(resolveTheme(DARK_PALETTE, '16'));
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 59)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 40)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 40)?.style?.bold).toBeUndefined();
   });
 
   it('时间列相对时分档 + ≥7d 回退绝对（挖掘 35 轮 B10——分档边界锁）', () => {
@@ -360,11 +413,33 @@ describe('SessionPicker 行呈现', () => {
 });
 
 describe('SessionPicker 副屏键面三件套', () => {
-  it('Ctrl+C 打断目标 = 装配闭包（无参柄——聚焦会话自知）不退屏', () => {
+  it('Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且不退屏）', () => {
     const { picker, onInterrupt, onExit } = makePicker([row({ id: 'a' })]);
-    picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith(); // 无参
-    expect(onExit).not.toHaveBeenCalled();
+    expect(picker.handleEvent(k('c', { ctrl: true }))).toBe(true); // 终局吞
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('Ctrl+C 恒退出：搜索态 / 确认视图亦直接收屏（codex「ctrl+c 恒 Exit」——不逐层清搜索、不取消确认再退）', () => {
+    // 搜索态：ctrl+c 不清 query 逐步退——直接退出
+    const a = makePicker([row({ id: 'a', title: '甲' }), row({ id: 'b', title: '乙' })]);
+    a.picker.handleEvent(k('/'));
+    a.picker.handleEvent(k('c', { ctrl: true }));
+    expect(a.onExit).toHaveBeenCalledTimes(1);
+    expect(a.onInterrupt).not.toHaveBeenCalled();
+    // 确认视图：ctrl+c 直接退出（不留在确认视图）
+    const b = makePicker([row({ id: 'a' })], { onDelete: async () => ({ status: 'deleted' as const }) });
+    b.picker.handleEvent(k('d'));
+    b.picker.handleEvent(k('c', { ctrl: true }));
+    expect(b.onExit).toHaveBeenCalledTimes(1);
+    expect(b.onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('页脚提示段含「ctrl+c 返回」（R26——键面如实）', () => {
+    const { picker } = makePicker([row({ id: 'a', title: '行' })]);
+    const grid = new CellGrid(80, 8);
+    picker.render(grid, { row: 0, col: 0, width: 80, height: 8 });
+    expect(readRow(grid, 7, 80)).toContain('ctrl+c 返回');
   });
 
   it('Ctrl+D 先收副屏再退出柄（序断言）', () => {
@@ -510,6 +585,49 @@ describe('SessionPicker 删除键与确认位（05 §2.5 定形注①——破�
     expect(repaint).toHaveBeenCalled(); // 异步落位请帧（面板不自驱重画）
     picker.handleEvent(k('enter')); // 回清单后选择面恢复
     expect(onSelect).toHaveBeenCalledWith('bbb222222222');
+  });
+
+  // —— confirmTargetId 预置位（2026-12-02 TUI 对标 Codex 批 R11 批注——/delete
+  // 薄壳直达确认：复用本件确认视图，零第二套确认 UI）——
+  it('confirmTargetId 预置：开屏即确认视图锚该会话（明示删除对象 = 预置会话非光标首行）；enter 确认删除预置会话（修前红：构造无预置位——开屏恒清单态）', async () => {
+    const rig = deferredDelete();
+    const { picker } = makePicker(sessions, {
+      onDelete: rig.onDelete,
+      confirmTargetId: 'ccc333333333', // 预置 = 第三行（非首行默认光标）
+    });
+    const text = paintAll(picker, 70, 8);
+    expect(text).toContain('将删除：丙'); // 确认视图直接开屏——删除对象明示 = 预置会话
+    expect(text).toContain('ccc33333');
+    expect(text).not.toContain('enter 切换'); // 非清单态（清单底行键面不在场）
+    expect(text).toContain('不可恢复'); // 规范明文案照常在场（同一确认视图）
+    picker.handleEvent(k('enter'));
+    expect(rig.calls).toEqual(['ccc333333333']); // 确认即删预置会话
+    rig.settle({ status: 'deleted' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const after = paintAll(picker, 70, 8);
+    expect(after).toContain('会话切换 · 2 会话'); // 删除后回清单（/sessions d 键同路）
+    expect(after).not.toContain('丙');
+  });
+
+  it('confirmTargetId 预置取消：esc/q 回清单态——光标落预置会话行（取消后可续浏览，零第二套 UI）', () => {
+    const rig = deferredDelete();
+    const { picker } = makePicker(sessions, { onDelete: rig.onDelete, confirmTargetId: 'bbb222222222' });
+    picker.handleEvent(k('escape'));
+    const text = paintAll(picker, 70, 8);
+    expect(text).toContain('会话切换 · 3 会话'); // 回清单
+    expect(text).toContain('enter 切换');
+    expect(rig.calls).toEqual([]); // 未确认零回调
+  });
+
+  it('预置守卫：目标不在清单 / onDelete 缺席 → 回落清单态（不虚报确认视图）；/sessions 路恒缺席 = 清单态零变', () => {
+    const rig = deferredDelete();
+    const missing = makePicker(sessions, { onDelete: rig.onDelete, confirmTargetId: 'zzz999999999' });
+    expect(paintAll(missing.picker, 70, 8)).toContain('会话切换 · 3 会话'); // 目标不在清单 → 清单态
+    const noDelete = makePicker(sessions, { confirmTargetId: 'aaa111111111' }); // onDelete 缺席
+    expect(paintAll(noDelete.picker, 70, 8)).toContain('会话切换 · 3 会话'); // 无回调不进确认（死端防御）
+    const plain = makePicker(sessions, { onDelete: rig.onDelete }); // /sessions 路：无预置位
+    expect(paintAll(plain.picker, 70, 8)).toContain('会话切换 · 3 会话');
   });
 
   it('busy/missing 留确认视图：就地状态行明示因（notify 副屏期走停屏缓冲——面板须自带呈现）', async () => {
@@ -1579,7 +1697,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
 
   it('空态零读数：空清单底行原形 / 搜索零命中读数不现（无行可读）', () => {
     const { picker } = makePicker([]);
-    expect(paintLines(picker, 60, 5)[4]).toBe('q/esc 返回'); // 空清单零读数（原形字节不变）
+    expect(paintLines(picker, 60, 5)[4]).toBe('q/esc 返回 · ctrl+c 返回'); // 空清单零读数（R26：ctrl+c 返回段随增）
     const { picker: searching } = makePicker([
       row({ id: 'sea111111111', title: '修复甲' }),
       row({ id: 'docs22222222', title: '写文档' }),
@@ -1614,5 +1732,122 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
     const lines = paintLines(picker, 20, 6);
     expect(lines[5]).not.toMatch(/\d+\/\d+$/); // 读数退场
     expect(lines[5]).toContain('移动'); // 键面提示独占（不可省铬——首段存活）
+  });
+});
+
+/* ---------------- 加载位转轮（R21——2026-12-02 TUI 对标 Codex 批：braille 转轮迁加载位） ---------------- */
+
+describe('加载位转轮（R21——续页拉 / 预览拉在飞占位前缀 braille 十帧 100ms；动效关静态 ◌）', () => {
+  const many = Array.from({ length: 12 }, (_, i) => row({ id: `id-${i}-00000000` }));
+
+  /** 渲染到 60×10 网格并读回全屏文本 + 网格（字形样式断言用） */
+  function paint(picker: SessionPicker): { text: string; grid: CellGrid } {
+    const grid = new CellGrid(60, 10);
+    picker.render(grid, { row: 0, col: 0, width: 60, height: 10 });
+    const lines: string[] = [];
+    for (let r = 0; r < 10; r++) {
+      let out = '';
+      for (let c = 0; c < 60; c++) out += grid.getCell(r, c)?.grapheme ?? ' ';
+      lines.push(out.trimEnd());
+    }
+    return { text: lines.join('\n'), grid };
+  }
+
+  /** 可步进活钟 */
+  function makeClock(start = 5_000): { now: () => number; advance: (ms: number) => void } {
+    let t = start;
+    return {
+      now: () => t,
+      advance: (ms) => {
+        t += ms;
+      },
+    };
+  }
+
+  it('续页拉在飞：`⠋ 加载中…` 首帧（字形 accent + label dim）→ 钟 100ms 推帧 `⠙`；回执落位转轮退场（修前红：旧形无字形前缀）', async () => {
+    const clock = makeClock();
+    const schedule = vi.fn();
+    let settle: (page: { rows: readonly UiSessionSummary[]; nextCursor: string | null }) => void = () => {};
+    const { picker } = makePicker(many, {
+      onLoadMore: () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      moreCursor: 'c1',
+      now: clock.now,
+      scheduleFrame: schedule,
+    });
+    paint(picker); // viewportHeight 回写
+    picker.handleEvent(k('down')); // 触发续页拉（在飞）
+    const first = paint(picker);
+    expect(first.text).toContain('⠋ 加载中…'); // 修前红锚：旧形 '加载中…' 无字形
+    const loadingRow = first.text.split('\n').findIndex((l) => l.startsWith('⠋ 加载中…'));
+    expect(loadingRow).toBeGreaterThan(0);
+    expect(first.grid.getCell(loadingRow, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // 字形 accent
+    expect(first.grid.getCell(loadingRow, 2)?.style?.dim).toBe(true); // label dim
+    // 帧请求：首帧 elapsed 0 → 到下一帧界 100ms
+    expect(schedule).toHaveBeenLastCalledWith(100);
+    clock.advance(100);
+    expect(paint(picker).text).toContain('⠙ 加载中…');
+    clock.advance(100);
+    expect(paint(picker).text).toContain('⠹ 加载中…');
+    clock.advance(40); // elapsed 240 → 到下一帧界（300）剩 60
+    paint(picker);
+    expect(schedule).toHaveBeenLastCalledWith(60);
+    // 回执落位：转轮退场、占位回续页形
+    settle({ rows: [], nextCursor: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    const done = paint(picker);
+    expect(done.text).not.toContain('加载中');
+    expect(done.text).toContain('已到最早');
+  });
+
+  it('预览拉在飞：tab 展开 → `⠋ 加载中…`；回执落位换装成功态', async () => {
+    const clock = makeClock();
+    let settle: (lines: readonly UiSessionPreviewLine[]) => void = () => {};
+    const { picker } = makePicker(many, {
+      onPreview: () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      now: clock.now,
+    });
+    picker.handleEvent(k('tab')); // 展开即拉光标行
+    expect(paint(picker).text).toContain('⠋ 加载中…');
+    clock.advance(300);
+    expect(paint(picker).text).toContain('⠸ 加载中…'); // 第 4 帧（300ms）
+    settle([{ speaker: 'user', text: '你好' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const done = paint(picker).text;
+    expect(done).not.toContain('加载中');
+    expect(done).toContain('› 你好');
+  });
+
+  it('动效关：静态 `◌ 加载中…` + 零帧调度（scheduleFrame 不被调）', () => {
+    const clock = makeClock();
+    const schedule = vi.fn();
+    const { picker } = makePicker(many, {
+      onLoadMore: () => new Promise(() => {}), // 永不落位（在飞驻留）
+      moreCursor: 'c1',
+      now: clock.now,
+      animationsEnabled: false,
+      scheduleFrame: schedule,
+    });
+    paint(picker);
+    picker.handleEvent(k('down'));
+    expect(paint(picker).text).toContain('◌ 加载中…');
+    clock.advance(1_000);
+    expect(paint(picker).text).toContain('◌ 加载中…'); // 静态不随钟换帧
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('帧请求柄缺席（未接线装配 / 测试缺省）：字形照常首帧、零调度零抛', () => {
+    const { picker } = makePicker(many, { onLoadMore: () => new Promise(() => {}), moreCursor: 'c1' });
+    paint(picker);
+    picker.handleEvent(k('down'));
+    expect(() => paint(picker)).not.toThrow();
+    expect(paint(picker).text).toContain('⠋ 加载中…');
   });
 });

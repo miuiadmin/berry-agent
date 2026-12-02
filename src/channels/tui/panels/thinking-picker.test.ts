@@ -11,6 +11,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import { ThinkingPicker } from './thinking-picker.js';
 import type { ThinkingPickerOptions } from './thinking-picker.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -237,14 +238,17 @@ describe('ThinkingPicker 键面', () => {
     expect(c.onSelect).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+C = 打断在飞 run（不退屏）；Ctrl+D = 先收屏再转退柄', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））；Ctrl+D = 先收屏再转退柄', () => {
     const { picker, onExit, onInterrupt, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890');
-    expect(onExit).not.toHaveBeenCalled(); // 打断不退副屏（件族同律）
-    picker.handleEvent(k('d', { ctrl: true }));
-    expect(onExit).toHaveBeenCalledTimes(1); // 先收屏
-    expect(onQuit).toHaveBeenCalledTimes(1); // 再转退柄
+    expect(onExit).toHaveBeenCalledTimes(1); // 退出选择器回原会话
+    expect(onInterrupt).not.toHaveBeenCalled(); // 不打断在飞 run
+    expect(onQuit).not.toHaveBeenCalled(); // 不退进程
+    // ctrl+d 腿另起一件（ctrl+c 已闭锁收屏）：先收屏、再转退柄
+    const fresh = makePicker();
+    fresh.picker.handleEvent(k('d', { ctrl: true }));
+    expect(fresh.onExit).toHaveBeenCalledTimes(1); // 先收屏
+    expect(fresh.onQuit).toHaveBeenCalledTimes(1); // 再转退柄
   });
 
   it('闭锁单次：选定后后续键零二次回调', () => {
@@ -284,5 +288,44 @@ describe('ThinkingPicker 键面', () => {
     picker.handleEvent(k('q'));
     expect(picker.handleEvent(wheel('wheel-down'))).toBe(true);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+/** 渲染一帧（按面板量高满高——选中形组夹具） */
+function paintSelectionFrame(
+  picker: {
+    measure(width: number): number;
+    render(buffer: CellGrid, region: { row: number; col: number; width: number; height: number }): void;
+  },
+  width = 72,
+): CellGrid {
+  const grid = new CellGrid(width, picker.measure(width));
+  picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+  return grid;
+}
+
+describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
+  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+  const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+
+  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
+    const grid = paintSelectionFrame(makePicker({ theme: tc }).picker);
+    // 在选行（行 1）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格——截断行亦补齐）、
+    // fg = 深藏青可读色（非 accent）、bold、无 inverse（修前红：fg accent 无 bg）
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    for (let c = 0; c < 72; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(1, 0)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
+    // 未选中行（行 2）：两空格缩进、无 bg、无 inverse
+    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
+    // 缺省 16 档主题：在选行回退 inverse + bold 整行（修前红：无 inverse）
+    const grid16 = paintSelectionFrame(makePicker({ theme: DEFAULT_THEME }).picker);
+    expect(grid16.getCell(1, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(1, 71)?.style?.inverse).toBe(true);
   });
 });

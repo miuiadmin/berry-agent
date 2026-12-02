@@ -49,6 +49,21 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
     expect(readHostSettings(dir).settings.animations).toBeUndefined(); // 缺席 undefined
   });
+  it('第九键 activityIndicator（R21——braille 转轮保留为可选指示样式）：好值 bullet/braille 读入 + 值域外忽略点名 + 缺席 undefined', () => {
+    const dir = tmpDir('settings-aind-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ activityIndicator: 'braille', animations: true }));
+    const load = readHostSettings(dir);
+    expect(load.settings.activityIndicator).toBe('braille'); // 修前红：旧形读侧不识该键（落未知键 warn）
+    expect(load.settings.animations).toBe(true);
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ activityIndicator: 'spinner' }));
+    const { warnings, warn } = captureWarn();
+    const bad = readHostSettings(dir, { warn });
+    expect(bad.settings.activityIndicator).toBeUndefined(); // 坏值忽略
+    expect(warnings.some((w) => w.includes('activityIndicator') && w.includes('bullet|braille'))).toBe(true); // 点名
+    expect(warnings.some((w) => w.includes('未知键'))).toBe(false); // 键在册——不再落未知键 warn
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
+    expect(readHostSettings(dir).settings.activityIndicator).toBeUndefined(); // 缺席 undefined
+  });
   it('第七键 notifyTriggers（挖掘 37 轮 settings-notify-key）：好值/坏元素丢元素点名/空数组合法/非数组忽略/缺席 undefined', () => {
     const dir = tmpDir('settings-ntrig-');
     writeFileSync(
@@ -245,6 +260,16 @@ describe('writeHostSettings（写侧——合并保留 + 原子 + 坏形拒）',
     writeHostSettings(dir, { sandboxMode: 'read-only' });
     doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
     expect(doc).toEqual({ theme: 'dark', notifyTriggers: ['turn-failed'], sandboxMode: 'read-only' });
+  });
+  it('activityIndicator 写侧合并（R21）：patch 落盘 + 缺席键不动现状', () => {
+    const dir = tmpDir('settings-aind-write-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
+    expect(writeHostSettings(dir, { activityIndicator: 'braille' })).toBe('written'); // 修前红：类型面无该键
+    let doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(doc).toEqual({ theme: 'dark', activityIndicator: 'braille' });
+    writeHostSettings(dir, { sandboxMode: 'read-only' });
+    doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(doc).toEqual({ theme: 'dark', activityIndicator: 'braille', sandboxMode: 'read-only' });
   });
   it('defaultModel 写侧合并（2026-11-09 持久化批）：patch 落盘 + 未知键保留 + 缺席键不动现状', () => {
     const dir = tmpDir('settings-wdmodel-');

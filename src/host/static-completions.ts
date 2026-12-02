@@ -23,7 +23,12 @@ import { APPROVAL_SUBVERBS } from './approval-cmd.js';
 import { DOORS_SUBVERBS } from './doors-cmd.js';
 import { PLUGINS_SUBVERBS } from './plugins-command.js';
 
-/** 命令表 → 补全条目（fuzzy 子序列过滤——query 已去斜杠，前缀命中置顶；R6 批 10j） */
+/**
+ * 命令表 → 补全条目（fuzzy 子序列过滤——query 已去斜杠，前缀命中置顶；R6 批 10j）
+ * replacement 尾补一个空格（R25 ①「斜杠弹层补 `/name `」——codex slash_input.rs
+ * :543-552 selected_command_completion 同形、与参数源「尾空格直进续打位」同律；
+ * Wave 1a 冷读闸清偿）：应用后光标进续打位；提交时 trim 剥、不影响命令解析。
+ */
 function commandItems(
   specs: readonly { name: string; description?: string }[],
   query: string,
@@ -31,11 +36,16 @@ function commandItems(
   return fuzzyFilter(specs, (spec) => spec.name, query).map((spec) => ({
     label: `/${spec.name}`,
     ...(spec.description !== undefined ? { detail: spec.description } : {}),
-    replacement: `/${spec.name}`,
+    replacement: `/${spec.name} `,
   }));
 }
 
-/** TUI 本地退出词表（07 §4.1 /exit 批——单正名；/quit 别名已随 2026-09-21 三反馈批A 退役） */
+/**
+ * TUI 本地退出词表（07 §4.1 /exit 批——单正名 /exit；命令册类消费面〔补全源 +
+ * /help 命令册〕只列正名）。隐藏别名 /quit（2026-12-02 TUI 对标 Codex 批 R06
+ * 批注②——翻了 2026-09-21 批A 退役注）：键入即生效、不进本表——拦截位在
+ * TuiBackend 退出词本地拦截（EXIT_WORD_ALIASES 模块私有），别名不入命令册。
+ */
 const EXIT_WORDS = ['exit'] as const;
 
 /** 退出词说明（单源——补全条目与 /help 命令册两消费面同文） */
@@ -45,13 +55,13 @@ const EXIT_DESCRIPTIONS: Readonly<Record<(typeof EXIT_WORDS)[number], string>> =
 
 /**
  * 退出词 → 补全条目（与通道命令表分源——前端生命周期词不进通道核命令表，
- * 装配位并流；query 已去斜杠，同 commandItems 契约）。
+ * 装配位并流；query 已去斜杠，同 commandItems 契约——replacement 尾空格同律）。
  */
 export function exitCommandItems(query: string): readonly AutocompleteItem[] {
   return fuzzyFilter(EXIT_WORDS, (name) => name, query).map((name) => ({
     label: `/${name}`,
     detail: EXIT_DESCRIPTIONS[name],
-    replacement: `/${name}`,
+    replacement: `/${name} `,
   }));
 }
 

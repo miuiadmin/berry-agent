@@ -4,9 +4,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ansiColor, CellGrid } from '../../engine/index.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { ansiColor, CellGrid, colorRgb } from '../../engine/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { blockEquals, parseMarkdown } from './blocks.js';
+import { highlight } from './highlight/index.js';
 import { parseInline } from './inline.js';
 import { MarkdownDoc } from './markdown.js';
 
@@ -455,16 +456,50 @@ describe('MarkdownDoc 渲染', () => {
     expect(grid.rows).toBe(1); // 无收尾行（└─ 语言标签位退役）
   });
 
-  it('行内代码着 codeInline 键 + 前后 dim 反引号定界（界面美化役批 §⑥——单色场景可辨）', () => {
+  it('R08 行内代码去反引号定界（对标来源 codex code() 裸文本同构）+ codeInline 键色维持', () => {
     const doc = MarkdownDoc.of('看 `npm test` 命令');
     const grid = renderDoc(doc, 40);
-    // '看' 宽 2 占 col 0-1、空格 col 2、前定界反引号 col 3、code 首字 col 4
-    expect(grid.getCell(0, 3)?.grapheme).toBe('`');
-    expect(grid.getCell(0, 3)?.style.dim).toBe(true); // 定界形 dim（缺省主题 #39c5cf → 亮青 14 的单色回退边界——R-3 cyan 翻档随迁）
-    const codeCell = grid.getCell(0, 4);
-    expect(codeCell?.style.fg).toBe(ansiColor(14)); // 覆写位 14 亮青（R-3 cyan 翻档——最近邻落点且与 accent 6 互离）
-    expect(codeCell?.grapheme).toBe('n');
+    // 修前形：'看 `npm test` 命令'——code 段前后并 dim 反引号定界两列
+    expect(readRow(grid, 0, 40)).toBe('看 npm test 命令');
+    expect(grid.getCell(0, 3)?.grapheme).toBe('n'); // code 首字紧随空格（col 3——定界列退役）
+    expect(grid.getCell(0, 3)?.style.fg).toBe(ansiColor(14)); // 覆写位 14 亮青（R-3 cyan 翻档维持）
+    expect(grid.getCell(0, 3)?.style.dim).toBeUndefined(); // 无 dim 定界
+    for (let c = 0; c < 40; c++) expect(grid.getCell(0, c)?.grapheme).not.toBe('`'); // 全行零反引号
     expect(grid.getCell(0, 0)?.style.fg).toBeUndefined(); // 普通文本不着色
+  });
+
+  it('R08 标题与列表标记语义键：标题前景 headingText（# 前缀与正文同色）、无序标记 listMarker、有序标记 listMarkerOrdered + 起始号照源', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor');
+    // 行集：heading 行 0 → gap 行 1 → 三列表项紧凑相邻（行 2/3/4——相邻单行项零空行律）
+    const grid = renderDoc(MarkdownDoc.of('# 标题\n\n- 无序\n\n3. 有序\n\n10) 括号', theme), 30);
+    // 标题：# 前缀与正文同染 headingText（修前仅属性位无 fg）；六级属性梯度不动（H1 bold+underline）
+    expect(grid.getCell(0, 0)?.style.fg).toBe(colorRgb('#f38ba8'));
+    expect(grid.getCell(0, 2)?.style.fg).toBe(colorRgb('#f38ba8'));
+    expect(grid.getCell(0, 0)?.style.bold).toBe(true);
+    expect(grid.getCell(0, 0)?.style.underline).toBe(true);
+    // 无序标记 '- ' 染 listMarker（修前零样式）；项正文不着色
+    expect(readRow(grid, 2, 30)).toBe('- 无序');
+    expect(grid.getCell(2, 0)?.style.fg).toBe(colorRgb('#94e2d5'));
+    expect(grid.getCell(2, 2)?.style.fg).toBeUndefined();
+    // 有序标记：起始号照源（3 非重编号 1）、几何维持右对齐两位（R08 只改色不改形——L196 ⑨ 右对齐句仍现行）
+    expect(readRow(grid, 3, 30)).toBe(' 3. 有序');
+    expect(grid.getCell(3, 1)?.style.fg).toBe(ansiColor(12)); // 数字位 LightBlue 色板位（修前 = link 键 14）
+    expect(grid.getCell(3, 2)?.style.fg).toBe(ansiColor(12)); // 标点位同染
+    expect(grid.getCell(3, 4)?.style.fg).toBeUndefined(); // 项正文不染
+    // 两位数与原标点 ')' 形照常（几何/标点不随 R08 改）
+    expect(readRow(grid, 4, 30)).toBe('10) 括号');
+    expect(grid.getCell(4, 0)?.style.fg).toBe(ansiColor(12));
+  });
+
+  it('R08 围栏 info 串逗号分隔取首 token（对标来源 codex 按逗号/空白切首词同律）：```rust,no_run → language rust 可高亮', () => {
+    // 修前形：FENCE_RE 只按空白切 → language 'rust,no_run' 整串当语言名 → resolveSpec null 退单色
+    const [block] = parseMarkdown('```rust,no_run\nfn main() {}\n```');
+    expect(block).toEqual({ type: 'code', lines: ['fn main() {}'], language: 'rust' });
+    expect(highlight('fn main() {}', 'rust')).not.toBeNull();
+    // 空白分隔形维持（```python title=x → python）；info 串带反引号仍归段落（CommonMark）
+    expect(parseMarkdown('```python title=x\npass\n```')[0]).toMatchObject({ language: 'python' });
+    // 空串首 token（```,meta 形）= 无语言
+    expect(parseMarkdown('```,meta\nx\n```')[0]).toMatchObject({ language: undefined });
   });
 
   it('链接 underline 呈现 label（URL 不入呈现面、OSC-8 元数据保达——挖掘 36 轮〔5〕翻名）', () => {
@@ -519,12 +554,12 @@ describe('MarkdownDoc 渲染', () => {
 
   it('R-3 引用块：> 前缀 + 整行 quoteText 行级基础色（行内样式叠加非整行覆盖）', () => {
     const grid = renderDoc(MarkdownDoc.of('> 引用 `x` 行'), 30);
-    expect(readRow(grid, 0, 30)).toBe('> 引用 `x` 行');
+    expect(readRow(grid, 0, 30)).toBe('> 引用 x 行'); // 行内 code 无定界反引号（R08）
     expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.quoteText); // > 前缀同染（┆ + dim 退役）
     expect(grid.getCell(0, 2)?.style.fg).toBe(DEFAULT_THEME.quoteText); // 正文行级基础色
     // 行内 code 叠加：code 段 fg 覆盖基础色为 codeInline（叠加律——'引用'
-    // 双宽占 col 2-5、空格 6、定界反引号 7，'x' 在 col 8）
-    expect(grid.getCell(0, 8)?.style.fg).toBe(DEFAULT_THEME.codeInline);
+    // 双宽占 col 2-5、空格 6，'x' 在 col 7——定界列退役后紧随）
+    expect(grid.getCell(0, 7)?.style.fg).toBe(DEFAULT_THEME.codeInline);
   });
 
   /* ---------- 引用子块化（42 轮件 C——嵌套块渲染 + 递归判稳的前提面） ---------- */
@@ -546,14 +581,18 @@ describe('MarkdownDoc 渲染', () => {
 
   it('引用多子块翻新：heading 属性梯度 + 基色贯通 + gap 行前缀 + 渲染层列表前缀重建', () => {
     const grid = renderDoc(MarkdownDoc.of('> # 引内标题\n>\n> - 项一'), 30);
-    // heading 子块：'# ' 渲染层前缀 + bold 属性位 + 基色贯通（无显式 fg 补 quoteText）
+    // heading 子块：'# ' 渲染层前缀 + bold 属性位 + 显式前景 headingText 优先于基色贯通
+    //（R08：标题取 headingText 键——显式 fg 不被 quoteText 回填；无显式 fg 的格子才补 quoteText）
     expect(readRow(grid, 0, 30)).toBe('> # 引内标题');
     expect(grid.getCell(0, 2)?.style.bold).toBe(true);
-    expect(grid.getCell(0, 4)?.style.fg).toBe(DEFAULT_THEME.quoteText); // 正文基色贯通
+    expect(grid.getCell(0, 4)?.style.fg).toBe(DEFAULT_THEME.headingText);
+    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.quoteText); // '> ' 前缀仍基色
     // 引用内空行 = 子块分隔（blockGap 空行行同 '> ' 前缀——结构分隔非空 span 行）
     expect(readRow(grid, 1, 30)).toBe('>');
-    // list-item 子块：渲染层 '- ' 前缀重建（解析位剥离）
+    // list-item 子块：渲染层 '- ' 前缀重建（解析位剥离）+ 标记 listMarker 键（R08）
     expect(readRow(grid, 2, 30)).toBe('> - 项一');
+    expect(grid.getCell(2, 2)?.style.fg).toBe(DEFAULT_THEME.listMarker);
+    expect(grid.getCell(2, 4)?.style.fg).toBe(DEFAULT_THEME.quoteText); // 项正文基色贯通
   });
 
   it('引用软换行折叠：连续行并入单段（与顶层段落同律——逐行零空距旧形退役）', () => {
@@ -596,13 +635,14 @@ describe('MarkdownDoc 渲染', () => {
     expect(readRow(grid, 2, 30)).toBe('- 回层');
   });
 
-  it('R-3 有序列表：marker 数字右对齐两位 + link 键色', () => {
+  it('R-3 有序列表：marker 数字右对齐两位 + listMarkerOrdered 键色（R08——LightBlue 色板位，修前 link 键）', () => {
     const grid = renderDoc(MarkdownDoc.of('1. 甲\n10. 丙'), 30);
     expect(readRow(grid, 0, 30)).toBe(' 1. 甲'); // 单位数字 padStart 右对齐
     expect(readRow(grid, 1, 30)).toBe('10. 丙'); // 两位数字自然对齐（正文列恒 col 3）
-    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.link); // pad 空格随 marker 整串同染（空格前景不可见——单游程）
-    expect(grid.getCell(0, 1)?.style.fg).toBe(DEFAULT_THEME.link); // 数字位 link 键
-    expect(grid.getCell(1, 1)?.style.fg).toBe(DEFAULT_THEME.link);
+    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // pad 空格随 marker 整串同染（空格前景不可见——单游程）
+    expect(grid.getCell(0, 1)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // 数字位
+    expect(DEFAULT_THEME.listMarkerOrdered).toEqual(ansiColor(12)); // 全档直通色板位（16 档缺省主题即 12）
+    expect(grid.getCell(1, 1)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered);
     expect(grid.getCell(0, 4)?.style.fg).toBeUndefined(); // 正文不着色
   });
 
@@ -656,18 +696,21 @@ describe('MarkdownDoc 渲染', () => {
   });
 
   it('宽字素游程起点正确（样式段接宽字符不错位——回归锁）', () => {
-    // 行内代码段以宽字开头：前缀普通文本 1 列 + 空格 1 列 + 定界反引号 1 列 → code 段起点 col 3
+    // 行内代码段以宽字开头：前缀普通文本 1 列 + 空格 1 列 → code 段起点 col 2（R08 定界反引号退役）
     const doc = MarkdownDoc.of('a `中文码`');
     const grid = renderDoc(doc, 20);
-    expect(readRow(grid, 0, 20)).toBe('a `中文码`');
-    expect(grid.getCell(0, 3)?.style.fg).toBe(ansiColor(14)); // 起点按格位不按码位（codeInline 覆写位 14——R-3 随迁）
-    expect(grid.getCell(0, 3)?.grapheme).toBe('中');
+    expect(readRow(grid, 0, 20)).toBe('a 中文码');
+    expect(grid.getCell(0, 2)?.style.fg).toBe(ansiColor(14)); // 起点按格位不按码位（codeInline 覆写位 14——R-3 随迁）
+    expect(grid.getCell(0, 2)?.grapheme).toBe('中');
   });
 
-  it('accent 色不入场（正文不混用——引擎节件 3 纪律）', () => {
-    const doc = MarkdownDoc.of('# 标题\n\n正文 `code` **粗** [链](u)\n\n> 引用\n\n---');
+  it('accent 色不入场（正文不混用——引擎节件 3 纪律；R08 真彩档精确色形下 markdown 语义键无一撞 accent）', () => {
+    // 16 档 accent 合法缺席（Reset）——本锁取 truecolor 档（accent 有真值才可比对）
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor');
+    const doc = MarkdownDoc.of('# 标题\n\n正文 `code` **粗** [链](u)\n\n- 项\n\n1. 序\n\n> 引用\n\n---', theme);
     const grid = renderDoc(doc, 30);
-    const accent = DEFAULT_THEME.accent;
+    const accent = theme.accent;
+    expect(accent).toBeDefined();
     for (let r = 0; r < grid.rows; r++) {
       for (let c = 0; c < grid.columns; c++) {
         const cell = grid.getCell(r, c);

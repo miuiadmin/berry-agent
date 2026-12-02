@@ -19,7 +19,8 @@
  * - **光标选择模型**（theme-picker 同基建）：↑/↓/PgUp/PgDn/Home/End +
  *   光标驱动视口夹取 + 滚轮 ±3 行（ScrollView WHEEL_LINES 同档——picker 族
  *   补齐族内一致；视口先行 + 光标随视口拉回窗缘）；退出键面 q/Esc 收屏、
- *   Ctrl+C 打断、Ctrl+D 先收屏再转退出柄——副屏键面件族律；裸字母键
+ *   Ctrl+C 退出选择器回原会话（R26 选择器族——不打断在飞 run）、Ctrl+D
+ *   先收屏再转退出柄——副屏键面件族律；裸字母键
  *   q/u/r 补 kitty disambiguate 轨 text 事件分派（theme-picker 'q' 先例
  *   同形坑——三键全补；u/r 两轨经 dispatchLetter 单源分派零手抄）。
  */
@@ -29,11 +30,13 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import {
   activeRowStyleOf,
+  activeSecondaryStyleOf,
   CURSOR_MARK,
   fitIndicatorViewport,
   headStyleOf,
   HEAD_MARKS,
   moreHint,
+  paintSelectionRow,
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
@@ -98,6 +101,10 @@ export interface MarketPickerOptions {
   readonly requestRepaint: () => void;
   readonly sessionId: string;
   readonly onExit: () => void;
+  /**
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
+   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
@@ -144,9 +151,7 @@ export class MarketPicker implements OverlayContent {
   private readonly actions: MarketPanelActions;
   private readonly notifyWarn: (text: string) => void;
   private readonly requestRepaint: () => void;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
   private readonly onQuit: (() => void) | undefined;
   /** 光标行（条目下标；空表恒 0） */
   private cursor = 0;
@@ -158,20 +163,24 @@ export class MarketPicker implements OverlayContent {
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
-  /** 在选行整行样式（R-9——accent bold；右段辅助段随光标行覆写） */
+  /**
+   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
+   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
+   */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
+  private readonly activeSecondaryStyle: Readonly<CellStyle>;
 
   constructor(options: MarketPickerOptions) {
     this.model = options.model;
     this.actions = options.actions;
     this.notifyWarn = options.notifyWarn;
     this.requestRepaint = options.requestRepaint;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
   }
 
   /**
@@ -249,7 +258,7 @@ export class MarketPicker implements OverlayContent {
     buffer.writeText(
       region.row + region.height - 1,
       region.col,
-      fitLine(hintLine('↑↓ 移动', 'enter 安装/卸载', 'u 更新', 'r 刷新', 'q/esc 返回'), region.width),
+      fitLine(hintLine('↑↓ 移动', 'enter 安装/卸载', 'u 更新', 'r 刷新', 'q/esc 返回', 'ctrl+c 返回'), region.width),
       HINT_STYLE,
     );
   }
@@ -266,10 +275,16 @@ export class MarketPicker implements OverlayContent {
     // 截断右段再对齐；两段各自整字截断（… 截断形——不撕宽字符）。
     const rightFull = `${entry.description !== undefined ? `${entry.description} · ` : ''}${entry.version}`;
     const fit = fitRowSegments(left, rightFull, width);
-    // 在选行整行 accent bold（R-9——codex 全 spans 律：右段辅助段随光标行覆写）
-    const active = index === this.cursor ? this.activeRowStyle : undefined;
+    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
+    // 底（到右缘——截断行尾段亦补齐），再写段——左段主样式、右段辅助段次级段样式
+    //（同底、去 dim、不 bold；「全 spans 覆写为 accent」自 R-9 形退役）；› 光标符保留
+    const selected = index === this.cursor;
+    const active = selected ? this.activeRowStyle : undefined;
+    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
     buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) buffer.writeText(row, col + width - fit.rightWidth, fit.right, active ?? HINT_STYLE);
+    if (fit.rightWidth > 0) {
+      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
+    }
   }
 
   /**
@@ -287,9 +302,12 @@ export class MarketPicker implements OverlayContent {
     this.clampCursor();
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
+      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
+      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
+      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
       // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）
