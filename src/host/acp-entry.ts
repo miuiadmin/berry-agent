@@ -184,21 +184,73 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       resumeSession: (sessionId) => {
         stack.manager.open(sessionId);
       },
-      listSessions: () =>
-        stack.manager.list().map((row) => ({
-          id: row.id,
-          // 展示题读路单源（05 §9 v13 分家③：显式题优先/首问快照兜底经
-          // sessionDisplayTitleOf 合并——装配位禁各自手写 ?? 链）+ 外发净化
-          // （sanitizeTitleText 剥控制字节/逃逸序列，兜旧码落库的脏值；净化归空
-          // 诚实退 null——与 serve 面 sessions 投影同式）
-          title: (() => {
-            const merged = sessionDisplayTitleOf(row);
-            return merged === undefined ? null : sanitizeTitleText(merged) || null;
-          })(),
-          lastActivityAt: row.updatedAt,
-          // 官方 SessionInfo.cwd 类型位（绝对路径）——会话工作区根（无根行〔导入形等〕缺席）
-          ...(row.workspaceRoot !== undefined ? { cwd: row.workspaceRoot } : {}),
-        })),
+      listSessions: ({ cwd, cursor }) => {
+        // 过滤比对律（03 篇 §10.6 2026-12-02 能力位转报批注戊）：请求 cwd 经与会话铸造
+        // 时同一的归一后与会话工作区根等值比对——与 run --continue 的选取面同源。归一
+        // 探测抛出 = 请求侧坏形（换一个 cwd 即解锁），不外泄成服务端故障
+        let workspaceRoot: string | undefined;
+        if (cwd !== undefined) {
+          try {
+            workspaceRoot = canonicalWorkspaceRoot(cwd);
+          } catch (err) {
+            // 消息只带错误码——OS 错误原文含由客户端 cwd 与 .git 文件内容推出的路径，
+            // 对本地 stdio 客户端不是越权面，但没有必要外发
+            const code = (err as { code?: unknown }).code;
+            return {
+              ok: false,
+              reason: 'cwd',
+              message: `cwd 无法解析为工作区根（${typeof code === 'string' ? code : '探测抛出'}）——换一个 cwd 即可`,
+            } as const;
+          }
+        }
+        let page: ReturnType<typeof stack.manager.listPage>;
+        try {
+          page = stack.manager.listPage({
+            ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+            ...(cursor !== undefined ? { cursor } : {}),
+          });
+        } catch (err) {
+          // 游标不可解码：库面按解码 fail-loud 律抛 PERSIST_DATA_CORRUPT——本读路内该码
+          // 只可能出自游标解码（已关闭抛裸 Error、库异常非注册码）。携游标的请求上折成
+          // 请求侧坏形，不外泄存储损坏码
+          if (cursor !== undefined && err instanceof BaseError && err.code === 'PERSIST_DATA_CORRUPT') {
+            return {
+              ok: false,
+              reason: 'cursor',
+              message: '会话清单游标不可解码——须原样回传上一页的 nextCursor',
+            } as const;
+          }
+          throw err;
+        }
+        // 无根行的工作区锚每页至多取一次（惰性求值——本页无无根行则不取）：锚是
+        // 进程 cwd 的归一值，逐行重算既无必要，也会把 holder 进程 cwd 目录被删这类
+        // 进程级故障放大到每一行
+        let anchor: string | undefined;
+        const anchorOf = (): string => {
+          anchor ??= stack.workspaceAnchor();
+          return anchor;
+        };
+        return {
+          ok: true,
+          sessions: page.rows.map((row) => ({
+            id: row.id,
+            // 展示题读路单源（05 §9 v13 分家③：显式题优先/首问快照兜底经
+            // sessionDisplayTitleOf 合并——装配位禁各自手写 ?? 链）+ 外发净化
+            // （sanitizeTitleText 剥控制字节/逃逸序列，兜旧码落库的脏值；净化归空
+            // 诚实退 null——与 serve 面 sessions 投影同式）
+            title: (() => {
+              const merged = sessionDisplayTitleOf(row);
+              return merged === undefined ? null : sanitizeTitleText(merged) || null;
+            })(),
+            lastActivityAt: row.updatedAt,
+            // 官方 SessionInfo.cwd 必携：有根行 = 会话工作区根（归一后的值）；无根行
+            // （webui 会话 / 导入会话）= 本进程工作区锚——无自有根的会话在本进程续接时
+            // 工具实际使用的目录。带 cwd 过滤时无根行不出现（等值谓词天然排除）
+            cwd: row.workspaceRoot ?? anchorOf(),
+          })),
+          nextCursor: page.nextCursor,
+        };
+      },
     });
 
     // —— faces 集（多连接复用编排——stdio + socket 各一 face，后端 id 唯一档）——

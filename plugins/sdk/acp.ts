@@ -34,10 +34,12 @@
  * 双向）。v1 可选方法族的其余成员（session/close、fs/*、terminal/* 等）
  * **不声明即不受理**——未知方法 -32601（挂账随真实客户端需求另裁）。
  *
- * 聚合端扩展腿（03 §10.6 2026-12-02 定形注——宿主注入在场才受理，缺席 -32601；
- * 能力位有意不声明，受理判据 = 注入腿在场）：session/resume / session/list /
- * session/set_mode / session/set_config_option·set_model；session/new·load·resume
- * 应答携 models 与 configOptions 块。
+ * 聚合端扩展腿（03 §10.6 2026-12-02 定形注 + 能力位转报批注——宿主注入在场才受理，
+ * 缺席 -32601；resume·list 两能力位按注入腿在场如实声明，其余扩展方法官方面无对应
+ * 能力位）：session/resume / session/list / session/set_mode /
+ * session/set_config_option·set_model；session/new·load·resume 应答携 models 与
+ * configOptions 块。session/list 取官方契约形——受理 cwd 过滤与 cursor 分页、回执
+ * 携 nextCursor；面只管形状，归一与读取在装配腿（面不得 import context）。
  *
  * 错误码表（03 §10.6 2026-12-02 对齐官方 v1 Errors 页——全表只用官方表内值）：
  * 坏行 -32700 / 连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602 /
@@ -164,10 +166,13 @@ export interface AcpFaceOptions {
   readonly log?: (message: string) => void;
   /**
    * 聚合端契约六注入位（2026-11-10 深度适配批——模型轴三位 + 会话动词三位）：session/new|load|resume
-   * 响应携 models 块 + configOptions（hapi ListBerryModels 数据源）、session/set_config_option·
-   * set_model 落 durable 事件、session/set_mode 走沙箱档轴。全部可选——
-   * 缺席时这些扩展面降级隐藏（models 块不发、set_* 方法 -32601），非 hapi
-   * 客户端（Zed 等官方 v1 消费者）零感知。
+   * 响应携 models 块 + configOptions、session/set_config_option·set_model 落 durable 事件、
+   * session/set_mode 走沙箱档轴。全部可选——缺席时这些扩展面降级隐藏（models 块不发、
+   * set_* 方法 -32601）。消费位实况（hapi 0.36.5 二进制取证）：其 berry 适配模块内不出现
+   * configOptions·availableModels，也不调用 setMode·setConfigOption·setModel（仅有的 setModel(
+   * 是 hapi 自有会话包装的同名调用）——这些扩展面当前服务的是
+   * 按官方契约调用的客户端，不是 hapi 的在用面（resume / list 自 2026-12-02 能力位转报起对
+   * 按能力位判定的客户端开放）。
    */
   readonly modelCatalog?: () => ReadonlyArray<{ id: string; name: string }>;
   readonly modelOf?: (sessionId: string) => string;
@@ -195,18 +200,22 @@ export interface AcpFaceOptions {
    */
   readonly resumeSession?: (sessionId: string) => void;
   /**
-   * 会话清单投影位（session/list 扩展面消费）。行形：id + 展示题（空值 null 诚实
-   * 缺席——装配位经 sessionDisplayTitleOf 合并与 sanitizeTitleText 净化，05 §9
-   * 读路单源）+ 末活动时刻（epoch 毫秒——面折 ISO 8601 外发）+ 工作区根（无根行
-   * 缺席）。抛出即 agent 侧失败档（03 篇 2026-12-02 会话动词错误面专门律：注册码
-   * 携 data.code，非注册码不带码——消息前缀「会话清单读取失败」）。
+   * 会话清单投影位（session/list——03 篇 §10.6 2026-12-02 能力位转报批注戊）。入参 = 面已过
+   * 形状校验的过滤与分页位（缺席即不传）。回执二选一：`ok: true` 携一页行与 `nextCursor`
+   * （null = 末页）；`ok: false` 携 reason——'cwd' 请求 cwd 归一失败、'cursor' 游标不可
+   * 解码——属请求侧坏参，面折 -32602 不带 data（message 即错误消息）。其余抛出走 agent
+   * 侧失败档（-32603）。行形：id + 展示题（空值 null 诚实缺席——装配位经
+   * sessionDisplayTitleOf 合并与 sanitizeTitleText 净化，05 §9 读路单源）+ 末活动时刻
+   * （epoch 毫秒——面折 ISO 8601 外发）+ 工作目录（恒携——官方 SessionInfo.cwd 必携：
+   * 有根行 = 工作区根，无根行 = 本进程工作区锚）。
    */
-  readonly listSessions?: () => ReadonlyArray<{
-    id: string;
-    title: string | null;
-    lastActivityAt: number;
-    cwd?: string;
-  }>;
+  readonly listSessions?: (query: { cwd?: string; cursor?: string }) =>
+    | {
+        ok: true;
+        sessions: ReadonlyArray<{ id: string; title: string | null; lastActivityAt: number; cwd: string }>;
+        nextCursor: string | null;
+      }
+    | { ok: false; reason: 'cwd' | 'cursor'; message: string };
 }
 
 /** ACP 面产物（后端 + 终局 promise + 收口——serve/MCP 形同族三件） */
@@ -596,6 +605,19 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   };
 
   /**
+   * 会话能力位（能力位转报批注丁——按注入腿在场如实声明）：resumeSession 在场报 resume、
+   * listSessions 在场报 list；两位皆缺席返 undefined（整个 sessionCapabilities 键缺席——
+   * 与官方缺省 `{}` 同义，不报空对象）。声明 ⇔ 受理：腿缺席的宿主不声明、调用得 -32601。
+   */
+  const sessionCapabilitiesOf = (): { resume?: Record<string, never>; list?: Record<string, never> } | undefined => {
+    const caps: { resume?: Record<string, never>; list?: Record<string, never> } = {
+      ...(options.resumeSession !== undefined ? { resume: {} } : {}),
+      ...(options.listSessions !== undefined ? { list: {} } : {}),
+    };
+    return Object.keys(caps).length > 0 ? caps : undefined;
+  };
+
+  /**
    * mcpServers 拒收执法（v1 有意边界——指路插件面）。受理形 = 缺席 / null / 空数组；其余
    * 一律拒（非空数组，以及任何对象形——含空对象：官方 v1 类型是数组，对象形属坏参）。
    */
@@ -803,11 +825,18 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           typeof requested === 'number' && ACP_KNOWN_VERSIONS.includes(requested) ? requested : ACP_DEFAULT_VERSION;
         initialized = true;
         if (hasId) {
+          const sessionCapabilities = sessionCapabilitiesOf();
           writeResult(id, {
             protocolVersion: chosen,
             // 能力位诚实律：只声明实支持位（loadSession ✓ / image ✓；
-            // audio/embeddedContext、mcpCapabilities 未承载不虚报）
-            agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+            // audio/embeddedContext、mcpCapabilities 未承载不虚报）。会话能力位按
+            // 注入腿在场如实声明（能力位转报批注丁——声明 ⇔ 受理；两位皆缺席则
+            // sessionCapabilities 键缺席）
+            agentCapabilities: {
+              loadSession: true,
+              promptCapabilities: { image: true },
+              ...(sessionCapabilities !== undefined ? { sessionCapabilities } : {}),
+            },
             agentInfo: {
               name: options.serverInfo.name,
               title: options.serverInfo.name,
@@ -954,10 +983,12 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       case 'session/resume': {
-        // hapi 扩展面（深度适配批）——berry 会话在 SQLite 库面幂等续接:
-        // 不重放历史（hapi Hub 是转录源——resume 只需恢复句柄与 blocks）。
-        // 可选腿缺席即 -32601（受理判据 = 注入腿在场——能力位不声明，03 篇
-        // 2026-12-02 定形注）
+        // 聚合端扩展面（2026-11-10 深度适配批）——库面幂等续接：只恢复句柄、不重放
+        // 历史（与官方 v1 resume 语义同向）。hapi 0.36.5 的 berry 适配路以 session/load
+        // 续接、不调本方法（其通用适配路才按 resume 能力位判定）——本方法自 2026-12-02
+        // 能力位转报起对按能力位判定的官方客户端开放。
+        // 可选腿缺席即 -32601（受理判据 = 注入腿在场；resume 能力位按腿在场如实
+        // 声明——03 篇 2026-12-02 能力位转报批注丁）
         if (options.resumeSession === undefined) {
           methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
@@ -987,29 +1018,55 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       case 'session/list': {
-        // hapi 扩展面——库面行投影（title 空值诚实缺席；cwd/updatedAt 取官方
-        // SessionInfo 类型位——入参 cwd/cursor 不受理，03 篇 2026-12-02 定形注）
-        if (options.listSessions === undefined) {
+        const listSessions = options.listSessions;
+        if (listSessions === undefined) {
           methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
         }
-        // 清单位也在动词位异常律内（修前无 try——抛出即无应答，客户端悬挂至超时）
-        let rows: ReturnType<NonNullable<AcpFaceOptions['listSessions']>>;
+        // 形状档（错误码表③）：官方两键皆可缺席或 null。cwd = 会话工作目录过滤位
+        // （绝对路径字符串）；cursor = 上一页 nextCursor 原样回传（非空字符串）
+        const cwd = params.cwd;
+        const cursor = params.cursor;
+        if (cwd !== undefined && cwd !== null && (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd))) {
+          rejectParams(id, hasId, 'cwd 须为绝对路径（官方 v1：按会话工作目录过滤）');
+          return;
+        }
+        if (cursor !== undefined && cursor !== null && (typeof cursor !== 'string' || cursor === '')) {
+          rejectParams(id, hasId, 'cursor 须为非空字符串（上一页 nextCursor 原样回传）');
+          return;
+        }
+        // 调腿（归一与库面读取在腿——面不得 import context）。腿以判别回执报请求侧
+        // 坏形（归一失败 / 游标不可解码）→ -32602 不带 data、消息取腿的；腿抛出 →
+        // 动词位档（错误码表⑤）
+        // try 只包调腿（动词位）——坏形应答与回执组装都在 try 之外（同其余处理器纪律：
+        // 应答写出若抛出走行解码环兜底 -32603，不被报成功词失败）
+        let result: ReturnType<typeof listSessions>;
         try {
-          rows = options.listSessions();
+          result = listSessions({
+            ...(typeof cwd === 'string' ? { cwd } : {}),
+            ...(typeof cursor === 'string' ? { cursor } : {}),
+          });
         } catch (err) {
           rejectVerbFailure(id, hasId, '会话清单读取失败', err);
           return;
         }
+        if (!result.ok) {
+          rejectParams(id, hasId, result.message);
+          return;
+        }
+        const page = result;
         if (hasId)
           writeResult(id, {
-            sessions: rows.map((row) => ({
+            sessions: page.sessions.map((row) => ({
               sessionId: row.id,
-              ...(row.cwd !== undefined ? { cwd: row.cwd } : {}),
+              // 官方 SessionInfo.cwd 必携（面不补值——取值两形由装配位给）
+              cwd: row.cwd,
               ...(row.title !== null ? { title: row.title } : {}),
               // 官方 SessionInfo.updatedAt = ISO 8601 字符串（注入位给 epoch 毫秒——面折）
               updatedAt: new Date(row.lastActivityAt).toISOString(),
             })),
+            // 尚有后页携 nextCursor，末页缺席（官方：缺席即无更多结果）
+            ...(page.nextCursor !== null ? { nextCursor: page.nextCursor } : {}),
           });
         return;
       }

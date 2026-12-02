@@ -273,6 +273,81 @@ describe('ACP 面：initialize（握手与能力位）', () => {
     expect((result.agentCapabilities.promptCapabilities as { image: boolean }).image).toBe(true);
     expect(result.agentCapabilities.promptCapabilities).not.toHaveProperty('audio');
     expect(result.agentInfo.name).toBe('berry-agent'); // 对外声明值位
+    // 会话能力位按注入腿在场如实声明（能力位转报批注丁）：无腿宿主整个键缺席
+    expect(result.agentCapabilities).not.toHaveProperty('sessionCapabilities');
+  });
+
+  it('sessionCapabilities 按注入腿在场如实声明（resume ⇔ resumeSession、list ⇔ listSessions；声明 ⇔ 受理）', async () => {
+    const both = rig({
+      sessionLegs: {
+        resumeSession: () => {},
+        listSessions: () => ({ ok: true as const, sessions: [], nextCursor: null }),
+        setSandboxMode: () => {},
+      },
+    });
+    const bothResult = (await both.ask('initialize', { protocolVersion: 1 })).result as {
+      agentCapabilities: Record<string, Record<string, unknown>>;
+    };
+    expect(bothResult.agentCapabilities.sessionCapabilities).toEqual({ resume: {}, list: {} });
+    both.end();
+
+    const listOnly = rig({
+      sessionLegs: { listSessions: () => ({ ok: true as const, sessions: [], nextCursor: null }) },
+    });
+    const listOnlyResult = (await listOnly.ask('initialize', { protocolVersion: 1 })).result as {
+      agentCapabilities: Record<string, Record<string, unknown>>;
+    };
+    expect(listOnlyResult.agentCapabilities.sessionCapabilities).toEqual({ list: {} }); // 只有 list：不虚报 resume
+    // 未声明即不受理——声明 ⇔ 受理自本批同源同判
+    expect((await listOnly.ask('session/resume', { sessionId: 's-1' })).error?.code).toBe(-32601);
+    listOnly.end();
+
+    const resumeOnly = rig({ sessionLegs: { resumeSession: () => {} } });
+    const resumeOnlyResult = (await resumeOnly.ask('initialize', { protocolVersion: 1 })).result as {
+      agentCapabilities: Record<string, Record<string, unknown>>;
+    };
+    expect(resumeOnlyResult.agentCapabilities.sessionCapabilities).toEqual({ resume: {} }); // 只有 resume：不虚报 list
+    expect((await resumeOnly.ask('session/list', {})).error?.code).toBe(-32601);
+    resumeOnly.end();
+  });
+
+  it('hapi berry 适配路的调用序不受能力位转报影响：loadSession 能力位恒在、session/load 续接在册会话、不在册即错（调用方回落新会话）', async () => {
+    // hapi 0.36.5 的 berry 适配路（establishAcpSession）以 session/load 续接、失败回落 newSession，
+    // 不读 resume·list 能力位——本序覆盖它对 berry 的续接相关依赖面（prompt / cancel 另有既有用例），
+    // 能力位转报不得改变其结果。注：本用例先 new 后 load（会话在本进程内铸出）；hapi 实序是
+    // 先 load、不在册再回落 new，且每次 load 都发生在新 spawn 的进程里
+    const r = await bootSession();
+    const init = (await r.ask('initialize', { protocolVersion: 1 })).result as {
+      agentCapabilities: { loadSession: boolean; sessionCapabilities: Record<string, unknown> };
+    };
+    expect(init.agentCapabilities.loadSession).toBe(true);
+    // hapi 的 load / new 实发形：携 cwd 与空 mcpServers
+    expect((await r.ask('session/load', { sessionId: 'no-such', cwd: '/tmp/ws', mcpServers: [] })).error?.code).toBe(
+      -32002,
+    ); // 回落判据：出错即回落新会话
+    // 零事件会话的同进程形：重放为空、应答成功（跨进程形恒 -32002——即上面的回落判据；dist 级冒烟覆盖）
+    expect(
+      (await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws', mcpServers: [] })).error,
+    ).toBeUndefined();
+    // 落一条历史后再载：重放外发（hapi 侧抑制显示）+ 直播订阅挂接
+    r.sessions.get(r.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: { content: '史', dedupeKey: 'k-hapi', source: 'user' },
+    });
+    const before = r.messages.length;
+    expect(
+      (await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws', mcpServers: [] })).error,
+    ).toBeUndefined();
+    const replayed = r.messages
+      .slice(before)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => (m.params!.update as { sessionUpdate?: string }).sessionUpdate);
+    expect(replayed).toContain('user_message_chunk');
+    expect(r.face.core.isSubscribed(r.sessionId)).toBe(true);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
   });
 
   it('未知版本回服务端缺省（回显制——最新支持版 1）', async () => {
@@ -814,7 +889,7 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
         listSessions: () => {
           touched.list += 1;
           if (fail.list !== undefined) throw fail.list;
-          return [];
+          return { ok: true as const, sessions: [], nextCursor: null };
         },
       },
       ...(log !== undefined ? { log } : {}),
@@ -927,22 +1002,23 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('session/list：腿缺席 -32601；回执投影（cwd 在场、title 空值缺席、updatedAt = ISO 8601）；入参 cwd/cursor 不受理；清单位异常两档；连接存活', async () => {
+  it('session/list：腿缺席 -32601；回执投影（cwd 恒携、title 空值缺席、updatedAt = ISO 8601）；入参 cwd·cursor 透传腿（缺席 / null 即不传）', async () => {
     const bare = rig();
     await bare.ask('initialize', { protocolVersion: 1 });
     expect((await bare.ask('session/list', {})).error?.code).toBe(-32601);
     bare.end();
 
-    const fail: LegFailure = {};
+    const queries: Array<{ cwd?: string; cursor?: string }> = [];
     const rows = [
       { id: 'a', title: 'T', lastActivityAt: Date.UTC(2026, 10, 30, 12, 0, 0), cwd: '/ws/a' },
-      { id: 'b', title: null, lastActivityAt: 7 },
+      // 无根行：装配位给本进程工作区锚——面不补值、恒外发（官方 SessionInfo.cwd 必携）
+      { id: 'b', title: null, lastActivityAt: 7, cwd: '/ws/anchor' },
     ];
     const r = rig({
       sessionLegs: {
-        listSessions: () => {
-          if (fail.list !== undefined) throw fail.list;
-          return rows;
+        listSessions: (query) => {
+          queries.push(query);
+          return { ok: true as const, sessions: rows, nextCursor: null };
         },
       },
     });
@@ -950,13 +1026,130 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
     const expected = {
       sessions: [
         { sessionId: 'a', cwd: '/ws/a', title: 'T', updatedAt: '2026-11-30T12:00:00.000Z' },
-        { sessionId: 'b', updatedAt: '1970-01-01T00:00:00.007Z' },
+        { sessionId: 'b', cwd: '/ws/anchor', updatedAt: '1970-01-01T00:00:00.007Z' },
       ],
     };
-    expect((await r.ask('session/list', {})).result).toEqual(expected);
-    // 入参 cwd/cursor 不受理（03 篇 2026-12-02 定形注：会话根是探测出的工作区根，
-    // 非调用方 cwd——按 cwd 逐字过滤必漏子目录会话）
-    expect((await r.ask('session/list', { cwd: '/elsewhere', cursor: 'opaque' })).result).toEqual(expected);
+    expect((await r.ask('session/list', { cwd: '/ws/a', cursor: 'c-2' })).result).toEqual(expected);
+    // 官方两键皆可缺席或 null：null 与缺席同义（不传给腿）
+    expect((await r.ask('session/list', { cwd: null, cursor: null })).result).toEqual(expected);
+    expect(queries).toEqual([{ cwd: '/ws/a', cursor: 'c-2' }, {}]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/list 形状档：cwd 须为绝对路径、cursor 须为非空字符串——-32602 不带 data 且不触腿', async () => {
+    let calls = 0;
+    const r = rig({
+      sessionLegs: {
+        listSessions: () => {
+          calls += 1;
+          return { ok: true as const, sessions: [], nextCursor: null };
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    for (const params of [
+      { cwd: 'relative/x' },
+      { cwd: '' },
+      { cwd: 42 },
+      { cursor: '' },
+      { cursor: 7 },
+      { cwd: '/ok', cursor: false },
+    ]) {
+      const resp = await r.ask('session/list', params);
+      expect(resp.result, JSON.stringify(params)).toBeUndefined();
+      expect(resp.error?.code, JSON.stringify(params)).toBe(-32602);
+      expect(resp.error?.data, JSON.stringify(params)).toBeUndefined();
+    }
+    expect(calls).toBe(0); // 形状档先于调腿
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/list 分页：尚有后页携 nextCursor、末页缺席；过滤后零行 = sessions: [] 且无 nextCursor', async () => {
+    let page = 0;
+    const r = rig({
+      sessionLegs: {
+        listSessions: (query) => {
+          page += 1;
+          if (page === 1)
+            return {
+              ok: true as const,
+              sessions: [
+                { id: 'a', title: null, lastActivityAt: 1, cwd: '/ws' },
+                { id: 'b', title: null, lastActivityAt: 2, cwd: '/ws' },
+              ],
+              nextCursor: 'opaque-2',
+            };
+          if (page === 2) {
+            expect(query).toEqual({ cursor: 'opaque-2' }); // 游标原样回传
+            return {
+              ok: true as const,
+              sessions: [{ id: 'c', title: null, lastActivityAt: 3, cwd: '/ws' }],
+              nextCursor: null,
+            };
+          }
+          return { ok: true as const, sessions: [], nextCursor: null };
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const first = (await r.ask('session/list', {})).result as { sessions: unknown[]; nextCursor?: string };
+    expect(first.sessions).toHaveLength(2);
+    expect(first.nextCursor).toBe('opaque-2');
+    // 末页：nextCursor 缺席（官方：缺席即无更多结果）
+    expect((await r.ask('session/list', { cursor: 'opaque-2' })).result).toEqual({
+      sessions: [{ sessionId: 'c', cwd: '/ws', updatedAt: '1970-01-01T00:00:00.003Z' }],
+    });
+    // 过滤后零行（官方 MUST 空数组）
+    expect((await r.ask('session/list', { cwd: '/ws/none' })).result).toEqual({ sessions: [] });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/list 腿报请求侧坏形（cwd 归一失败 / 游标不可解码）：-32602 不带 data、消息取腿的；通知形只留诊断日志', async () => {
+    const logs: string[] = [];
+    let verdict: 'cwd' | 'cursor' = 'cwd';
+    const r = rig({
+      log: (message) => logs.push(message),
+      sessionLegs: {
+        listSessions: () =>
+          verdict === 'cwd'
+            ? { ok: false as const, reason: 'cwd', message: 'cwd 无法解析为工作区根：ENOENT …' }
+            : { ok: false as const, reason: 'cursor', message: '会话清单游标不可解码——须原样回传上一页的 nextCursor' },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const viaCwd = await r.ask('session/list', { cwd: '/ws/dangling' });
+    expect(viaCwd.error?.code).toBe(-32602);
+    expect(viaCwd.error?.data).toBeUndefined(); // 请求侧坏参不携注册码
+    expect(viaCwd.error?.message).toContain('cwd 无法解析为工作区根');
+    verdict = 'cursor';
+    const viaCursor = await r.ask('session/list', { cursor: 'garbage' });
+    expect(viaCursor.error?.code).toBe(-32602);
+    expect(viaCursor.error?.data).toBeUndefined();
+    expect(viaCursor.error?.message).toContain('nextCursor');
+
+    const before = r.messages.length;
+    r.notify('session/list', { cursor: 'garbage' });
+    await r.tick();
+    expect(r.messages.length).toBe(before); // 通知不应答
+    expect(logs.some((line) => line.includes('坏参拒收') && line.includes('nextCursor'))).toBe(true);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/list 腿抛出：注册码 -32603 携 data.code；非注册码不带码（「会话清单读取失败」前缀）', async () => {
+    const fail: LegFailure = {};
+    const r = rig({
+      sessionLegs: {
+        listSessions: () => {
+          if (fail.list !== undefined) throw fail.list;
+          return { ok: true as const, sessions: [], nextCursor: null };
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
 
     fail.list = new BaseError('PERSIST_DATA_CORRUPT', '库损坏');
     const registered = await r.ask('session/list', {});
@@ -1205,7 +1398,11 @@ describe('ACP 面：错误码表（03 篇 2026-12-02 对齐官方 v1 Errors 页�
 
   it('③ 形状坏参一律 -32602 且不带 data（各方法的代表性坏参形）', async () => {
     const r = rig({
-      sessionLegs: { resumeSession: () => {}, setSandboxMode: () => {}, listSessions: () => [] },
+      sessionLegs: {
+        resumeSession: () => {},
+        setSandboxMode: () => {},
+        listSessions: () => ({ ok: true as const, sessions: [], nextCursor: null }),
+      },
       modelLegs: { modelCatalog: () => [], modelOf: () => 'ready/m1', setModelSpec: () => {} },
     });
     await r.ask('initialize', { protocolVersion: 1 });
