@@ -623,6 +623,12 @@ export interface ConversationStack {
   /** 协作中止（在飞 run 的打断柄） */
   interrupt(sessionId: string): void;
   /**
+   * 按幂等键撤回指定会话待发队列或并发帽等位段中尚未消费的用户输入（04 §4 L174 /
+   * 03 §10.6 2026-12-04 ACP 彻底收官批）：委托在册驱动 `withdrawByDedupeKey`，
+   * 未开会话返 `false`。
+   */
+  withdrawQueuedPrompt(sessionId: string, dedupeKey: string): boolean;
+  /**
    * 栈级工作区锚取值器（03 §10.7 会话锚源律——会话行无 workspaceRoot 的
    * 回落位）：装配根显式锚优先，缺省归一根（canonical）。委派子会话
    * 「子承父锚」的父行无锚回落消费位（六役子承父锚律）。
@@ -1722,7 +1728,13 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
       // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
       const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
-      channels.emit({ sessionId, event: guided ?? event });
+      // 通道腿异常隔离（03 §10.6 2026-12-04 彻底收官批丙①）：与下方外部汇腿对称隔离——
+      // 即便 channels.emit 自身同步抛错也不阻断 externalEventSink 或驱动终态收口
+      try {
+        channels.emit({ sessionId, event: guided ?? event });
+      } catch (err) {
+        warn(`会话事件通道推送抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+      }
       // 外部汇尾调（07 §4.1 V-0 注①供数链——子代理重试计数供数桥）：
       // channels.emit 之后 + 异常隔离（warn 不反卷驱动事件流；sink 返回
       // Promise 的异步腿同样兜住——防 unhandledRejection）
@@ -2559,6 +2571,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     },
     interrupt(sessionId) {
       manager.driverOf(sessionId)?.abort();
+    },
+    withdrawQueuedPrompt(sessionId, dedupeKey) {
+      return manager.driverOf(sessionId)?.withdrawByDedupeKey(dedupeKey) ?? false;
     },
     // 栈级锚取值器（闭包 const 同名 shorthand——:306 装配锚优先/缺省归一根）
     workspaceAnchor,

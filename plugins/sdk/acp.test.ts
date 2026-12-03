@@ -19,6 +19,13 @@ import { BaseError, type AgentEvent } from '../../src/contracts/index.js';
 import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions, type PromptSettled } from './acp.js';
 import type { SdkHttpBridge } from './types.js';
 
+/** ACP 扩展反域名命名空间常量（测试夹具侧字面，对齐 03 §10.6 2026-12-04 彻底收官批甲） */
+const EXT_PREFIX = 'io.github.miuiadmin.berry-agent';
+const EXT_MODELS_KEY = `${EXT_PREFIX}/models`;
+const EXT_CONFIG_OPTIONS_KEY = `${EXT_PREFIX}/configOptions`;
+const EXT_SET_MODEL_CAP_KEY = `${EXT_PREFIX}/set_model`;
+const EXT_SET_MODEL_METHOD = `_${EXT_PREFIX}/set_model`;
+
 /** JSON-RPC 出站帧形（应答/通知/服务端请求三类断言面） */
 interface RpcMessage {
   jsonrpc: string;
@@ -126,6 +133,10 @@ interface RigOpts {
   readonly autoConsume?: boolean;
   /** 逐条提交回执注入位（乙——回执兜底锁；缺席 = 无兜底） */
   readonly subscribePromptSettled?: AcpFaceOptions['subscribePromptSettled'];
+  /** 队列/等位撤回注入位（2026-12-04 彻底收官批乙①） */
+  readonly withdrawQueuedPrompt?: AcpFaceOptions['withdrawQueuedPrompt'];
+  /** 跨连接会话中断协同广播订阅位（2026-12-04 彻底收官批乙②） */
+  readonly subscribeSessionInterrupted?: AcpFaceOptions['subscribeSessionInterrupted'];
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -232,6 +243,10 @@ function rig(opts: RigOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.readAttachment !== undefined ? { readAttachment: opts.readAttachment } : {}),
     ...(opts.subscribePromptSettled !== undefined ? { subscribePromptSettled: opts.subscribePromptSettled } : {}),
+    ...(opts.withdrawQueuedPrompt !== undefined ? { withdrawQueuedPrompt: opts.withdrawQueuedPrompt } : {}),
+    ...(opts.subscribeSessionInterrupted !== undefined
+      ? { subscribeSessionInterrupted: opts.subscribeSessionInterrupted }
+      : {}),
   });
 
   return {
@@ -942,12 +957,209 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     await r.face.done;
   });
 
-  it('乙·面收口时退订回执监听（死面不再被回执触达）', async () => {
+  it('乙·面收口时退订回执监听与会话中断广播监听（死面不再被触达）', async () => {
+    let interruptUnsubscribed = 0;
     const boot = await bootWithSettlement();
     expect(boot.unsubscribed).toBe(0);
     boot.r.end();
     await boot.r.face.done;
     expect(boot.unsubscribed).toBe(1);
+
+    const r2 = await bootSession({
+      subscribeSessionInterrupted: () => () => {
+        interruptUnsubscribed += 1;
+      },
+    });
+    expect(interruptUnsubscribed).toBe(0);
+    r2.end();
+    await r2.face.done;
+    expect(interruptUnsubscribed).toBe(1);
+  });
+
+  it('乙（2026-12-04 彻底收官批）：撤回腿全量覆盖 session/cancel、跨连接中断广播、非 end_turn 结算、回执兜底与撤回异常隔离', async () => {
+    // (1) session/cancel 撤回未消费件 → cancelled；已消费件留待 agent_end(aborted)；interrupt 拒收时绝不误撤
+    {
+      const withdrawn: Array<[string, string]> = [];
+      const r = await bootSession({
+        autoConsume: false,
+        withdrawQueuedPrompt: (sid, mid) => {
+          withdrawn.push([sid, mid]);
+          return true;
+        },
+      });
+      const p1 = await askPrompt(r);
+      r.emit(r.sessionId, consumedEventOf(p1.messageId));
+      const p2 = await askPrompt(r);
+      // 缺席会话的 session/cancel 返 -32002 → 绝不触达 withdrawQueuedPrompt
+      const badCancel = await r.ask('session/cancel', { sessionId: 'no-such' });
+      expect(badCancel.error?.code).toBe(-32002);
+      expect(withdrawn).toEqual([]);
+      // 合法 session/cancel → 立即撤回未消费的 p2 答 cancelled；已消费的 p1 留待 agent_end(aborted)
+      expect((await r.ask('session/cancel', { sessionId: r.sessionId })).result).toEqual({});
+      expect(withdrawn).toEqual([[r.sessionId, p2.messageId]]);
+      expect((await p2.promise).result).toEqual({ stopReason: 'cancelled' });
+      expect(await settledWithin(p1.promise)).toBe(false);
+      r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
+      expect((await p1.promise).result).toEqual({ stopReason: 'cancelled' });
+      r.end();
+      await r.face.done;
+    }
+
+    // (2) 跨连接中断广播 subscribeSessionInterrupted：仅撤回本面未消费件答 cancelled，幂等无双答
+    {
+      let fireInterrupted!: (sessionId: string) => void;
+      const withdrawn: string[] = [];
+      const r = await bootSession({
+        autoConsume: false,
+        withdrawQueuedPrompt: (_sid, mid) => {
+          withdrawn.push(mid);
+          return true;
+        },
+        subscribeSessionInterrupted: (listener) => {
+          fireInterrupted = listener;
+          return () => {};
+        },
+      });
+      const p = await askPrompt(r);
+      fireInterrupted(r.sessionId);
+      expect(withdrawn).toEqual([p.messageId]);
+      expect((await p.promise).result).toEqual({ stopReason: 'cancelled' });
+      // 二次广播与后续 session/cancel 均幂等零动作
+      const before = r.messages.length;
+      fireInterrupted(r.sessionId);
+      await r.tick();
+      expect(r.messages.length).toBe(before);
+      r.end();
+      await r.face.done;
+    }
+
+    // (3) applyPromptSignal 非 end_turn 结算分流：aborted / length 截断 / error 失败下撤回成功 vs 失败；completed 绝不撤回
+    {
+      // (3a) agent_end(aborted) 撤回成功 → cancelled；撤回失败 → 防御文案 NOT_PROCESSED_ANSWER
+      for (const hit of [true, false]) {
+        const r = await bootSession({ autoConsume: false, withdrawQueuedPrompt: () => hit });
+        const p1 = await askPrompt(r);
+        r.emit(r.sessionId, consumedEventOf(p1.messageId));
+        const p2 = await askPrompt(r);
+        r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
+        expect((await p1.promise).result).toEqual({ stopReason: 'cancelled' });
+        const r2 = await p2.promise;
+        if (hit) expect(r2.result).toEqual({ stopReason: 'cancelled' });
+        else {
+          expect(r2.error?.code).toBe(-32603);
+          expect(r2.error?.message).toContain('勿自动重发');
+        }
+        r.end();
+        await r.face.done;
+      }
+      // (3b) retry_wait_end(exhausted) 含 length 截断（signal.answer = max_tokens 无 error 键！）与 error 两形
+      for (const stopReason of ['length', 'error'] as const) {
+        for (const hit of [true, false]) {
+          const r = await bootSession({ autoConsume: false, withdrawQueuedPrompt: () => hit });
+          const p1 = await askPrompt(r);
+          r.emit(r.sessionId, consumedEventOf(p1.messageId));
+          const p2 = await askPrompt(r);
+          r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason, errorMessage: 'boom' });
+          r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+          const r1 = await p1.promise;
+          if (stopReason === 'length') expect(r1.result).toEqual({ stopReason: 'max_tokens' });
+          else expect(r1.error?.code).toBe(-32603);
+          const r2 = await p2.promise;
+          expect(r2.result).toBeUndefined(); // 未消费件绝不收 max_tokens 成功回执
+          expect(r2.error?.code).toBe(-32603);
+          if (hit) expect(r2.error?.message).toBe('输入未被处理（前序 run 失败，本条已从会话队列撤回——可安全重发）');
+          else expect(r2.error?.message).toContain('勿自动重发');
+          r.end();
+          await r.face.done;
+        }
+      }
+      // (3c) agent_end(completed) 绝不调用 withdrawQueuedPrompt（留给续跑段）
+      let withdrawCalls = 0;
+      const rComp = await bootSession({
+        autoConsume: false,
+        withdrawQueuedPrompt: () => {
+          withdrawCalls += 1;
+          return true;
+        },
+      });
+      const pc1 = await askPrompt(rComp);
+      rComp.emit(rComp.sessionId, consumedEventOf(pc1.messageId));
+      const pc2 = await askPrompt(rComp);
+      rComp.emit(rComp.sessionId, { type: 'agent_end', status: 'completed' });
+      expect((await pc1.promise).result).toEqual({ stopReason: 'end_turn' });
+      expect(withdrawCalls).toBe(0);
+      expect(await settledWithin(pc2.promise)).toBe(false);
+      rComp.emit(rComp.sessionId, consumedEventOf(pc2.messageId));
+      rComp.emit(rComp.sessionId, { type: 'agent_end', status: 'completed' });
+      expect((await pc2.promise).result).toEqual({ stopReason: 'end_turn' });
+      rComp.end();
+      await rComp.face.done;
+    }
+
+    // (4) onPromptSettled 未消费件：error 与 completed/failed 在撤回成功时告知「已从会话队列撤回——可安全重发」；撤回抛错隔离
+    {
+      for (const status of ['error', 'completed', 'failed'] as const) {
+        let settleListener!: (settled: PromptSettled) => void;
+        const r = await bootSession({
+          autoConsume: false,
+          withdrawQueuedPrompt: () => true,
+          subscribePromptSettled: (l) => {
+            settleListener = l;
+            return () => {};
+          },
+        });
+        const p = await askPrompt(r);
+        settleListener({ sessionId: r.sessionId, messageId: p.messageId, status, message: 'crash' });
+        const resp = await p.promise;
+        expect(resp.error?.code, status).toBe(-32603);
+        if (status === 'error') {
+          expect(resp.error?.message).toBe('run 异常终止：crash（本条未被处理，已从会话队列撤回——可安全重发）');
+        } else {
+          expect(resp.error?.message).toBe('输入未被处理（本条未进入该次 run，已从会话队列撤回——可安全重发）');
+        }
+        r.end();
+        await r.face.done;
+      }
+
+      // 撤回腿抛出异常 → 隔离留日志、按未撤回防御文案应答、连接存活
+      const logs: string[] = [];
+      const rBoom = await bootSession({
+        autoConsume: false,
+        log: (m) => logs.push(m),
+        withdrawQueuedPrompt: () => {
+          throw new Error('withdraw-boom');
+        },
+      });
+      const pb = await askPrompt(rBoom);
+      rBoom.emit(rBoom.sessionId, { type: 'agent_end', status: 'aborted' });
+      const resp = await pb.promise;
+      expect(resp.error?.code).toBe(-32603);
+      expect(resp.error?.message).toContain('勿自动重发');
+      expect(logs.some((l) => l.includes('撤回排队输入异常（已隔离）') && l.includes('withdraw-boom'))).toBe(true);
+      rBoom.end();
+      await rBoom.face.done;
+
+      // (5) onPromptSettled('aborted') 未消费件防御补撤（A-m1：channels.emit 丢 agent_end(aborted) 兜底）
+      const abortedWithdrawals: string[] = [];
+      let settleAborted!: (settled: PromptSettled) => void;
+      const rAbt = await bootSession({
+        autoConsume: false,
+        withdrawQueuedPrompt: (_sid, mid) => {
+          abortedWithdrawals.push(mid);
+          return true;
+        },
+        subscribePromptSettled: (l) => {
+          settleAborted = l;
+          return () => {};
+        },
+      });
+      const pa = await askPrompt(rAbt);
+      settleAborted({ sessionId: rAbt.sessionId, messageId: pa.messageId, status: 'aborted' });
+      expect((await pa.promise).result).toEqual({ stopReason: 'cancelled' });
+      expect(abortedWithdrawals).toEqual([pa.messageId]);
+      rAbt.end();
+      await rAbt.face.done;
+    }
   });
 
   // —— 03 §10.6 2026-12-03「ACP 挂账清零批」甲：session/load 重放带图用户消息 ——
@@ -1575,7 +1787,7 @@ describe('ACP 面：session/request_permission（审批双向）', () => {
   });
 });
 
-describe('ACP 面：session/set_model · set_config_option（聚合端契约模型轴——错误三档与回执形）', () => {
+describe('ACP 面：_io.github.miuiadmin.berry-agent/set_model · set_config_option（模型轴——错误三档与回执形）', () => {
   /**
    * 模型轴在场 rig：目录三档（就绪两档 + 无凭证一档）+ 生效档回执 + 落账账本。
    * 落账语义与宿主一致——setModelSpec 正常返回才算落账（抛出即不落账）。
@@ -1618,7 +1830,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
       sessionId: string;
     };
 
-    const rejected = await r.ask('session/set_model', { sessionId, modelId: 'bare/x1' });
+    const rejected = await r.ask(EXT_SET_MODEL_METHOD, { sessionId, modelId: 'bare/x1' });
     expect(rejected.error?.code).toBe(-32602);
     expect(rejected.error?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
     // 码入 data.code——客户端机器判定位不靠解析 message（03 篇设置位专门律②）
@@ -1652,7 +1864,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
 
-    const viaSetModel = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    const viaSetModel = await r.ask(EXT_SET_MODEL_METHOD, { sessionId, modelId: 'ready/m2' });
     expect(viaSetModel.result).toEqual({});
     expect(seen).toEqual(['ready/m2']);
 
@@ -1673,7 +1885,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     const { r, committed } = rigWithModelLegs(() => {});
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
-    expect((await r.ask('session/set_model', { sessionId })).error?.code).toBe(-32602);
+    expect((await r.ask(EXT_SET_MODEL_METHOD, { sessionId })).error?.code).toBe(-32602);
     expect((await r.ask('session/set_config_option', { sessionId, configId: 'sandbox', value: 'x' })).error?.code).toBe(
       -32602,
     );
@@ -1682,7 +1894,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
 
     const bare = rig();
     await bare.ask('initialize', { protocolVersion: 1 });
-    const absent = await bare.ask('session/set_model', { sessionId: 's-1', modelId: 'a/b' });
+    const absent = await bare.ask(EXT_SET_MODEL_METHOD, { sessionId: 's-1', modelId: 'a/b' });
     expect(absent.error?.code).toBe(-32601);
     expect(absent.error?.message).toMatch(/method not found/i);
     bare.end();
@@ -1694,7 +1906,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     });
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
-    const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    const failed = await r.ask(EXT_SET_MODEL_METHOD, { sessionId, modelId: 'ready/m2' });
     expect(failed.error?.code).toBe(-32603);
     expect(failed.error?.message).toContain('模型切换失败');
     // 真 bug 面不携码（不冒充注册码族）
@@ -1712,7 +1924,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     });
     await r.ask('initialize', { protocolVersion: 1 });
     const { sessionId } = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string };
-    const failed = await r.ask('session/set_model', { sessionId, modelId: 'ready/m2' });
+    const failed = await r.ask(EXT_SET_MODEL_METHOD, { sessionId, modelId: 'ready/m2' });
     expect(failed.error?.code).toBe(-32603);
     expect(failed.error?.data?.code).toBe('PERSIST_DATA_CORRUPT');
     expect(committed).toEqual([]);
@@ -1727,7 +1939,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
       { sessionId: 's-nope', modelId: 'ready/m2' },
       { sessionId: 's-nope', configId: 'model', value: 'ready/m2' },
     ]) {
-      const method = 'modelId' in params ? 'session/set_model' : 'session/set_config_option';
+      const method = 'modelId' in params ? EXT_SET_MODEL_METHOD : 'session/set_config_option';
       const resp = await r.ask(method, params);
       expect(resp.error?.code).toBe(-32002);
       expect(resp.error?.data).toEqual({ sessionId: 's-nope', code: 'SESSION_NOT_FOUND' });
@@ -1755,7 +1967,7 @@ describe('ACP 面：session/set_model · set_config_option（聚合端契约模�
     r.sendRaw(
       `${JSON.stringify({
         jsonrpc: '2.0',
-        method: 'session/set_model',
+        method: EXT_SET_MODEL_METHOD,
         params: { sessionId, modelId: 'bare/x1' },
       })}\n`,
     );
@@ -1899,11 +2111,12 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
 
     fail.resume = undefined;
     const ok = (await r.ask('session/resume', { sessionId })).result as {
-      models: { currentModelId: string };
       configOptions: Array<{ id: string; currentValue: string }>;
+      _meta: Record<string, { currentModelId: string }>;
     };
     expect(ok).not.toHaveProperty('sessionId'); // 根级无 sessionId（官方类型形）
-    expect(ok.models.currentModelId).toBe('ready/m1');
+    expect(ok).not.toHaveProperty('models'); // 根级无自定义 models（2026-12-04 彻底收官批甲①）
+    expect(ok._meta[EXT_MODELS_KEY]?.currentModelId).toBe('ready/m1');
     expect(ok.configOptions[0]?.id).toBe('model');
     r.end();
     await expect(r.face.done).resolves.toBe(0);
@@ -2156,7 +2369,7 @@ describe('ACP 面：session/new·resume·set_mode·list（聚合端扩展腿—�
     for (const [method, params] of [
       ['session/resume', { sessionId }],
       ['session/set_mode', { sessionId, modeId: 'read_only' }],
-      ['session/set_model', { sessionId, modelId: 'ready/m2' }],
+      [EXT_SET_MODEL_METHOD, { sessionId, modelId: 'ready/m2' }],
       ['session/set_config_option', { sessionId, configId: 'model', value: 'ready/m2' }],
     ] as const) {
       const resp = await r.ask(method, params);
@@ -2326,8 +2539,8 @@ describe('ACP 面：错误码表（03 篇 2026-12-02 对齐官方 v1 Errors 页�
       ['session/resume', { sessionId, mcpServers: [{ name: 'x', command: 'y' }] }],
       ['session/set_mode', { sessionId }],
       ['session/set_mode', { sessionId, modeId: 'yolo' }],
-      ['session/set_model', { sessionId }],
-      ['session/set_model', { sessionId, modelId: '' }],
+      [EXT_SET_MODEL_METHOD, { sessionId }],
+      [EXT_SET_MODEL_METHOD, { sessionId, modelId: '' }],
       ['session/set_config_option', { sessionId, configId: 'sandbox', value: 'x' }],
       ['session/set_config_option', { sessionId, configId: 'model' }],
     ];
@@ -3763,7 +3976,7 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     expect((await bare.ask('session/resume', { sessionId: '', cwd: 'rel' })).error?.code).toBe(-32601);
     expect((await bare.ask('session/list', { cwd: 'rel', cursor: '' })).error?.code).toBe(-32601);
     expect((await bare.ask('session/set_mode', { sessionId: '', modeId: 'bogus' })).error?.code).toBe(-32601);
-    expect((await bare.ask('session/set_model', { sessionId: '', modelId: '' })).error?.code).toBe(-32601);
+    expect((await bare.ask(EXT_SET_MODEL_METHOD, { sessionId: '', modelId: '' })).error?.code).toBe(-32601);
     expect(
       (await bare.ask('session/set_config_option', { sessionId: '', configId: 'nope', value: '' })).error?.code,
     ).toBe(-32601);
@@ -3787,7 +4000,7 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     for (const [method, resp] of [
       ['resume', await full.ask('session/resume', { sessionId: 's-missing', cwd: 'rel' })],
       ['set_mode', await full.ask('session/set_mode', { sessionId: 's-missing', modeId: 'bogus' })],
-      ['set_model', await full.ask('session/set_model', { sessionId: 's-missing', modelId: '' })],
+      ['set_model', await full.ask(EXT_SET_MODEL_METHOD, { sessionId: 's-missing', modelId: '' })],
       [
         'set_config_option',
         await full.ask('session/set_config_option', { sessionId: 's-missing', configId: 'other', value: 'p/m1' }),
@@ -3850,11 +4063,10 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     };
     expect(initRes.authMethods).toEqual([]);
     expect(initRes.agentInfo).toEqual({ name: 'berry-agent', title: 'berry-agent', version: 'test' });
-    // 模型腿在场 → agentCapabilities._meta 公告官方形下划线方法（2026-12-03 挂账清零批丁②）
-    expect(initRes.agentCapabilities._meta).toEqual({ 'berry-agent/set_model': true });
+    // 模型腿在场 → agentCapabilities._meta 以反域名键公告官方下划线方法（2026-12-04 彻底收官批甲③）
+    expect(initRes.agentCapabilities._meta).toEqual({ [EXT_SET_MODEL_CAP_KEY]: true });
 
     const expectedBlocks = {
-      models: { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
       configOptions: [
         {
           id: 'model',
@@ -3865,10 +4077,10 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
           options: [{ value: 'p/m1', name: 'M1' }],
         },
       ],
-      // 官方扩展位镜像（2026-12-03 挂账清零批丁①）——三家官方 SDK 读不到根级扩展键，读 _meta
+      // 官方扩展位反域名 _meta 镜像（2026-12-04 彻底收官批甲①③——撤除根级 models，MUST + SHOULD 偏离双清零）
       _meta: {
-        'berry-agent/models': { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
-        'berry-agent/configOptions': [
+        [EXT_MODELS_KEY]: { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
+        [EXT_CONFIG_OPTIONS_KEY]: [
           {
             id: 'model',
             name: 'Model',
@@ -3911,58 +4123,65 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     await expect(partial.face.done).resolves.toBe(0);
   });
 
-  it('丁②：_berry-agent/set_model 官方形别名与 session/set_model 同器受理、同错误面；模型腿缺席不公告且 -32601', async () => {
+  it('甲②·甲③（2026-12-04 彻底收官批）：反域名 _io.github.miuiadmin.berry-agent/set_model 受理与错误面；旧名 session/set_model 与 _berry-agent/set_model 均退役回 -32601；模型腿缺席不公告且 -32601', async () => {
     const calls: Array<[string, string]> = [];
     const r = rig({ modelLegs: { setModelSpec: (sid, spec) => void calls.push([sid, spec]) } });
     await r.ask('initialize', { protocolVersion: 1 });
     const created = await r.ask('session/new', { cwd: '/tmp/ws' });
     const sessionId = (created.result as { sessionId: string }).sessionId;
-    // 官方形
-    expect((await r.ask('_berry-agent/set_model', { sessionId, modelId: 'p/m2' })).result).toEqual({});
-    // 兼容别名
-    expect((await r.ask('session/set_model', { sessionId, modelId: 'p/m3' })).result).toEqual({});
-    expect(calls).toEqual([
-      [sessionId, 'p/m2'],
-      [sessionId, 'p/m3'],
-    ]);
+    // 官方反域名下划线形
+    expect((await r.ask(EXT_SET_MODEL_METHOD, { sessionId, modelId: 'p/m2' })).result).toEqual({});
+    expect(calls).toEqual([[sessionId, 'p/m2']]);
+    // 占坑旧名 session/set_model 与旧无点段 _berry-agent/set_model 均已退役 → -32601（消息以 Method not found 起头）
+    for (const retired of ['session/set_model', '_berry-agent/set_model']) {
+      const resp = await r.ask(retired, { sessionId, modelId: 'p/m3' });
+      expect(resp.error?.code, retired).toBe(-32601);
+      expect(resp.error?.message, retired).toMatch(new RegExp(`^Method not found: ${retired.replace('/', '\\/')}`));
+    }
+    expect(calls).toEqual([[sessionId, 'p/m2']]); // 退役旧名不触达落账位
     // 同错误面：会话不存在 -32002 + data.sessionId；缺参 -32602
-    const missing = await r.ask('_berry-agent/set_model', { sessionId: 's-nope', modelId: 'p/m2' });
+    const missing = await r.ask(EXT_SET_MODEL_METHOD, { sessionId: 's-nope', modelId: 'p/m2' });
     expect(missing.error).toMatchObject({ code: -32002, data: { sessionId: 's-nope' } });
-    expect((await r.ask('_berry-agent/set_model', { sessionId })).error?.code).toBe(-32602);
+    expect((await r.ask(EXT_SET_MODEL_METHOD, { sessionId })).error?.code).toBe(-32602);
     // 未识别的下划线方法仍 -32601（官方 Extensibility：SHOULD respond with Method not found）
-    const unknown = await r.ask('_berry-agent/no_such', { sessionId });
+    const unknown = await r.ask(`_${EXT_PREFIX}/no_such`, { sessionId });
     expect(unknown.error?.code).toBe(-32601);
     expect(unknown.error?.message).toContain('Method not found');
     r.end();
     await expect(r.face.done).resolves.toBe(0);
 
-    // 模型腿缺席：不公告、别名与旧名同 -32601
+    // 模型腿缺席：不公告、反域名方法回 -32601
     const bare = rig({ sessionLegs: { setSandboxMode: () => {} } });
     const bareInit = (await bare.ask('initialize', { protocolVersion: 1 })).result as {
       agentCapabilities: Record<string, unknown>;
     };
     expect(Object.hasOwn(bareInit.agentCapabilities, '_meta')).toBe(false); // 不虚报
     const bareSid = ((await bare.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
-    expect((await bare.ask('_berry-agent/set_model', { sessionId: bareSid, modelId: 'x' })).error?.code).toBe(-32601);
-    expect((await bare.ask('session/set_model', { sessionId: bareSid, modelId: 'x' })).error?.code).toBe(-32601);
+    expect((await bare.ask(EXT_SET_MODEL_METHOD, { sessionId: bareSid, modelId: 'x' })).error?.code).toBe(-32601);
     bare.end();
     await expect(bare.face.done).resolves.toBe(0);
   });
 
-  it('丁①：_meta 镜像与根级块逐值相等；模型目录缺席时三回执零 _meta（不铸空镜像）', async () => {
+  it('甲①（2026-12-04 彻底收官批）：三回执无根级 models（零 MUST 偏离）、反域名 _meta 镜像齐备；模型目录缺席时零 _meta', async () => {
     const r = rig({
       sessionLegs: { resumeSession: () => {} },
       modelLegs: { modelCatalog: () => [{ id: 'p/m1', name: 'M1' }], modelOf: () => 'p/m1', setModelSpec: () => {} },
     });
     await r.ask('initialize', { protocolVersion: 1 });
-    const sessionId = ((await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
+    const created = (await r.ask('session/new', { cwd: '/tmp/ws' })).result as Record<string, unknown>;
+    const sessionId = created.sessionId as string;
     for (const res of [
+      created,
       (await r.ask('session/load', { sessionId })).result as Record<string, unknown>,
       (await r.ask('session/resume', { sessionId })).result as Record<string, unknown>,
     ]) {
+      expect(Object.hasOwn(res, 'models')).toBe(false); // 根级 models 彻底撤除
       const meta = res._meta as Record<string, unknown>;
-      expect(meta['berry-agent/models']).toEqual(res.models);
-      expect(meta['berry-agent/configOptions']).toEqual(res.configOptions);
+      expect(meta[EXT_MODELS_KEY]).toEqual({
+        availableModels: [{ modelId: 'p/m1', name: 'M1' }],
+        currentModelId: 'p/m1',
+      });
+      expect(meta[EXT_CONFIG_OPTIONS_KEY]).toEqual(res.configOptions);
     }
     r.end();
     await expect(r.face.done).resolves.toBe(0);
@@ -3971,7 +4190,6 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     await partial.ask('initialize', { protocolVersion: 1 });
     const pSid = ((await partial.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
     expect((await partial.ask('session/load', { sessionId: pSid })).result).toEqual({});
-    // 模型腿在场仍公告（公告判据 = setModelSpec 在场，与 models 块注入位分立）
     partial.end();
     await expect(partial.face.done).resolves.toBe(0);
   });

@@ -120,6 +120,12 @@ export interface PromptSettledInfo {
   readonly sessionId: string;
   readonly messageId: string;
   readonly run: Promise<SubmitResult> | undefined;
+  /**
+   * 同步预结算状态（03 §10.6 2026-12-04 彻底收官批乙②）：`interruptSession` 作废尚在
+   * `queueMicrotask` 的在途提交时携 `'aborted'`，由 `fanOutPromptSettled` 同步扇出——
+   * 消除跨连接 idle 微任务窗漏撤与「异步回执晚于 agent_end(aborted)」的竞态。
+   */
+  readonly preSettled?: 'aborted';
 }
 
 /**
@@ -131,7 +137,18 @@ function toDurableEntry(event: SessionEvent): SdkDurableEntry {
 }
 
 /** 装配桥注入面（SdkWireDeps 除 decideApproval/onSubscribed〔后端自持〕与 sink〔传输环自持〕） */
-export type ServeBridgeDeps = Omit<SdkWireDeps, 'decideApproval' | 'onSubscribed' | 'sink'>;
+export type ServeBridgeDeps = Omit<SdkWireDeps, 'decideApproval' | 'onSubscribed' | 'sink'> & {
+  /**
+   * 按会话与幂等键撤回尚未进入模型的排队输入（03 §10.6 / 04 §4 2026-12-04 彻底收官批乙①）：
+   * 先查本桥 `queueMicrotask` 在途提交表（命中即置作废并删键，微任务跳过 `stack.submitText`——
+   * 零 durable 落账、零 run 起跑、不发回执），未命中再委派 `stack.withdrawQueuedPrompt`（覆盖
+   * 驱动待发队列与 `waitingKicks` 并发帽等位台账）。不清线协议连接级 `known` 幂等账——调用方重发
+   * 须换新 `messageId`（ACP 面每问自铸随机 UUID）。复用本桥的嵌入式宿主若需微任务窗撤回结算，
+   * 须同时注入 `anchors.onPromptSettled` / `subscribePromptSettled`（否则 `interruptSession` 作废
+   * 微任务后无回执送达）。返回 `true` 仅当确已撤出。
+   */
+  withdrawQueuedPrompt(sessionId: string, messageId: string): boolean;
+};
 
 /**
  * 装配桥：ConversationStack → SdkWireDeps 桥接（05 §3.5 serve 外推三腿的
@@ -161,8 +178,46 @@ export function createServeBridge(
     toolsOf?: () => readonly string[];
     webuiFace?: boolean;
     onPromptSettled?: (info: PromptSettledInfo) => void;
+    /** 会话中断协同撤回钩（03 §10.6 2026-12-04 彻底收官批乙②——供 ACP 入口扇出全活体 face） */
+    onSessionInterrupted?: (sessionId: string) => void;
+    /** 桥侧可选诊断告警位（回调异常隔离留痕——缺席静默，绝不向外抛错） */
+    warn?: (message: string) => void;
   },
 ): ServeBridgeDeps {
+  const warnBridge = (message: string): void => {
+    try {
+      anchors.warn?.(message);
+    } catch {
+      // 诊断位自身异常不反噬主路径
+    }
+  };
+  const emitPromptSettledSafe = (info: PromptSettledInfo): void => {
+    if (anchors.onPromptSettled === undefined) return;
+    try {
+      anchors.onPromptSettled(info);
+    } catch (err) {
+      warnBridge(`提交回执锚回调异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const emitSessionInterruptedSafe = (sessionId: string): void => {
+    if (anchors.onSessionInterrupted === undefined) return;
+    try {
+      anchors.onSessionInterrupted(sessionId);
+    } catch (err) {
+      warnBridge(`会话中断锚回调异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  /**
+   * 尚在 `queueMicrotask` 中等待调用 `stack.submitText` 的在途提交表（复合键 `${sessionId}\0${messageId}`）：
+   * 正常微任务执行时按引用比对 `pendingMicrotasks.get(key) === entry` 删键（防长驻泄漏与同键重入误删）；
+   * `withdrawQueuedPrompt` 或 `interruptSession` 命中即置 `entry.cancelled = true` 并删键。
+   */
+  const pendingMicrotasks = new Map<
+    string,
+    { readonly sessionId: string; readonly messageId: string; cancelled: boolean }
+  >();
+  const pendingKey = (sessionId: string, messageId: string): string => `${sessionId}\0${messageId}`;
+
   /** 会话日志权威读（在册走内存——含 write-behind 在飞；未开走库面纯读） */
   const logOf = (sessionId: string): readonly SessionEvent[] => {
     const driver = stack.driverOf(sessionId);
@@ -224,16 +279,30 @@ export function createServeBridge(
       // 自动订阅——同步起跑会让 agent_start 先于订阅点入空（首帧丢）。让位
       // 一拍保证订阅点先落、直播自 agent_start 起。回执经信封回流；回执面
       // 错误经 submitText 内部 notify 收口（无未处理拒绝）
+      const key = pendingKey(sessionId, input.messageId);
+      const entry = { sessionId, messageId: input.messageId, cancelled: false };
+      pendingMicrotasks.set(key, entry);
       queueMicrotask(() => {
+        if (pendingMicrotasks.get(key) === entry) pendingMicrotasks.delete(key);
+        if (entry.cancelled) return;
         const run = stack.submitText(sessionId, submitContent, {
           source: 'channel:sdk',
           dedupeKey: input.messageId,
         });
-        // 逐条提交回执锚（2026-12-03 挂账清零批乙）：run 即 driver.submit 的原 promise（装配层只另挂
-        // .catch 走 notify 面、不换引用）——宿主在其上再挂处置零副作用
-        anchors.onPromptSettled?.({ sessionId, messageId: input.messageId, run });
+        // 逐条提交回执锚（2026-12-03 挂账清零批乙；2026-12-04 落码冷读 A-M2 补隔离防未捕获微任务异常）
+        emitPromptSettledSafe({ sessionId, messageId: input.messageId, run });
       });
       return { sessionId, routedChannel };
+    },
+    withdrawQueuedPrompt: (sessionId: string, messageId: string): boolean => {
+      const key = pendingKey(sessionId, messageId);
+      const pending = pendingMicrotasks.get(key);
+      if (pending !== undefined) {
+        pending.cancelled = true;
+        pendingMicrotasks.delete(key);
+        return true;
+      }
+      return stack.withdrawQueuedPrompt(sessionId, messageId);
     },
     lookupDedupeKey: (sessionId: string, messageId: string): string | undefined => {
       // durable 档查重（05 §3.5 第二腿）：内容经 admitKeyFromStored 重建为
@@ -249,7 +318,26 @@ export function createServeBridge(
       return undefined;
     },
     interruptSession: (sessionId: string): void => {
+      // 严格四步序（03 §10.6 2026-12-04 彻底收官批乙②——落码冷读首轮 A-M1 / A-M2 清偿）：
+      // (1) 先调 stack.interrupt：若同步抛错直接上抛不误删 pendingMicrotasks（杜绝永久悬挂），
+      //     若测试桩同步递送 agent_end(aborted) 时 pendingMicrotasks 仍在册可命中；
       stack.interrupt(sessionId);
+      // (2) 纯内存收集、置作废并删除同会话全部剩余 pendingMicrotasks（零 I/O）；
+      const cancelledMessageIds: string[] = [];
+      for (const [key, entry] of pendingMicrotasks) {
+        if (entry.sessionId !== sessionId) continue;
+        entry.cancelled = true;
+        pendingMicrotasks.delete(key);
+        cancelledMessageIds.push(entry.messageId);
+      }
+      // (3) 先广播 onSessionInterrupted（异常隔离）：令各活体 face 先完成 driver.queue 与
+      //     waitingKicks 撤回再写出——杜绝先写微任务应答遇同步 EPIPE 退订后漏撤同面在队/等位件，
+      //     且自然保持老排队件先于新微任务件的 FIFO 应答序；
+      emitSessionInterruptedSafe(sessionId);
+      // (4) 最后逐条同步扇出微任务作废的 aborted 预结算（逐条异常隔离，不阻断余下条目）
+      for (const messageId of cancelledMessageIds) {
+        emitPromptSettledSafe({ sessionId, messageId, run: undefined, preSettled: 'aborted' });
+      }
     },
     queryEntries: (sessionId: string, since: number): { entries: SdkDurableEntry[] } => {
       const log = logOf(sessionId);
