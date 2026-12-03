@@ -175,6 +175,12 @@ export interface HostSettings {
    * 与值域校验（零行为耦合——呈现语义真源 07 篇 §4.1 L220）。非敏感件。
    */
   readonly sessionPickerView?: UiSessionPickerDensity;
+  /**
+   * 内建模型工具 `request_user_input` 可用开关（R141——缺省 `false`：关闭时插件
+   * 在位但零工具，开启后注册模型工具 `request_user_input`）。非 boolean 忽略点名
+   * 警告（同 `animations` 键律）。非敏感件。
+   */
+  readonly requestUserInput?: boolean;
 }
 
 /** 读侧选项 */
@@ -363,6 +369,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     activityIndicator,
     skillsDisabled,
     sessionPickerView,
+    requestUserInput,
     ...rest
   } = record;
   const unknownKeys = Object.keys(rest);
@@ -382,6 +389,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     activityIndicator?: ActivityIndicatorStyle;
     skillsDisabled?: readonly string[];
     sessionPickerView?: UiSessionPickerDensity;
+    requestUserInput?: boolean;
   } = {};
   if (sandboxMode !== undefined) {
     if (typeof sandboxMode === 'string' && SANDBOX_MODES.includes(sandboxMode)) {
@@ -571,6 +579,14 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       warn(`配置键 sessionPickerView 值域外（${UI_SESSION_PICKER_DENSITY_VALUES.join('|')}）——忽略该键`);
     }
   }
+  // requestUserInput 布尔校验（R141——缺省 false，非 boolean 忽略点名警告）
+  if (requestUserInput !== undefined) {
+    if (typeof requestUserInput === 'boolean') {
+      settings.requestUserInput = requestUserInput;
+    } else {
+      warn('配置键 requestUserInput 须为布尔值（true|false）——忽略该键');
+    }
+  }
   return { settings, healthy: true };
 }
 
@@ -647,6 +663,7 @@ export function writeHostSettings(
   if (patch.activityIndicator !== undefined) next.activityIndicator = patch.activityIndicator; // R21 第九键同律
   if (patch.skillsDisabled !== undefined) next.skillsDisabled = patch.skillsDisabled; // R50 用户侧禁用技能集
   if (patch.sessionPickerView !== undefined) next.sessionPickerView = patch.sessionPickerView; // R174 第十键同律
+  if (patch.requestUserInput !== undefined) next.requestUserInput = patch.requestUserInput; // R141 多问题提问工具开关
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;
   // 敏感产物落盘 0600 纵深档（05 §6.6——2026-10-18 59 轮 L3 批扩列）：mode 落

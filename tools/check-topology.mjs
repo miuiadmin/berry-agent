@@ -90,6 +90,8 @@ const MODULE_EDGES = {
     // c-2 存储腿起消费（迁移机械聚合——HOST_MIGRATION_TAIL 拼
     // CREDENTIALS_MIGRATION；02 §4.1 host 行「全部」的落码同步笔）
     'credentials',
+    // Wave 3b R141 多问题提问工具件（03 §2.2 L120——host 装配注册 core:request-user-input）
+    'request-user-input',
   ],
   // ===== 件区（plugins/<id>/——④试点批先迁 2 席 + ④批量迁移 A 腿 3 席
   // 〔exec/checkpoint/skills〕+ ④批量迁移 B 腿 3 席〔memory/subagent/issue〕+
@@ -116,6 +118,8 @@ const MODULE_EDGES = {
   // 〔persist 真边消费 MigrationSpec；图示对 contracts 共边按图例省略〕；
   // 读腿 ctx.secrets/注入腿/人面/oauth 随 c-3..c-6 逐笔扩）
   credentials: ['contracts', 'persist'],
+  // Wave 3b R141 内建模型工具件 request_user_input（03 §2.2 L120——纯工具件只依赖 contracts）
+  'request-user-input': ['contracts'],
 };
 
 /** 在场模块集（占位清单语义：边表其余键 = 显式占位、不判死边；落码逐批迁移进来） */
@@ -278,6 +282,8 @@ const PRESENT_MODULES = new Set([
   // 〔2026-10-17 ④批量迁移 D 腿：物理位置迁 plugins/credentials/（件区——
   // PLUGIN_ZONE 单源）；装载轨零变（core-plugins.ts 注册表官方引用形）〕
   'credentials',
+  // Wave 3b R141 多问题提问内建工具件（plugins/request-user-input/）
+  'request-user-input',
 ]);
 
 /** 裸导入白名单（产码账；测试账豁免整个检查）——node:* 全局放行，包按模块分账 */
@@ -352,6 +358,8 @@ const MODULE_EXTERNALS = {
   // memory 的 typebox 主包 + value 子路径（工具面九件参数面 + 18c-5 周期路
   // review 候选/整理计划 schema 深校验——schema 层宿主件直用同律）
   memory: ['typebox', 'typebox/value'],
+  // request-user-input 的 typebox（request_user_input 模型工具参数 schema——schema 层宿主件直用同律）
+  'request-user-input': ['typebox'],
   // host 的装载器件（07 篇 §1/L122：jiti 免编译直载用户插件住 host；typebox/
   // value 子路径 = 启用行 config 值校验 + run --output-schema 收场深校验〔07
   // §5 落码定形注⑦：末条 assistant 文本单一 JSON 的 typebox 深校验〕——schema
@@ -491,6 +499,7 @@ const PLUGIN_ZONE = new Set([
   'webui',
   'sdk',
   'credentials',
+  'request-user-input',
 ]);
 
 /** 席位入册判定（双区各按本区在册表）：宿主区席位不得是件区席位（双址即
@@ -715,9 +724,9 @@ for (const [name, table] of Object.entries({
   const keys = [];
   for (let i = start + 1; i < selfLines.length; i++) {
     if (selfLines[i] === '};') break; // 块终止锚（列 0 闭合行）
-    // 锚两空格缩进裸键行：注释行 // 起头不匹配、数组元素更深缩进不匹配
-    const m = selfLines[i].match(/^  ([A-Za-z_]\w*):/);
-    if (m) keys.push(m[1]);
+    // 锚两空格缩进键行（裸标识符或单引号连字符键名，如 'request-user-input'）：注释行 // 起头不匹配、数组元素更深缩进不匹配
+    const m = selfLines[i].match(/^  (?:'([A-Za-z0-9_-]+)'|([A-Za-z_]\w*)):/);
+    if (m) keys.push(m[1] ?? m[2]);
   }
   if (keys.length !== Object.keys(table).length) {
     const counts = new Map();

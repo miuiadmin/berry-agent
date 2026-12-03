@@ -39,11 +39,51 @@ export interface UiAskOptions {
   readonly signal?: AbortSignal;
 }
 
-/** select 单选项（07 §4.3 签名定稿形） */
+/** select 单选项（07 §4.3 签名定稿形；R141 增可选 description 通用描述列） */
 export interface UiSelectChoice {
   readonly value: string;
   readonly label: string;
+  /** 可选描述列（R141——07 §4.3 select 行尾注 / 03 §1.2 L79 对端） */
+  readonly description?: string;
 }
+
+/**
+ * 多问题提问单选项（R141——07 §4.3 签名块 select 行尾注；与 Codex
+ * `RequestUserInputQuestionOption` 同形）。
+ */
+export interface UiQuestionOption {
+  readonly label: string;
+  readonly description?: string;
+}
+
+/**
+ * 多问题提问单题定义（R141——07 §4.3 签名块 select 行尾注；与 Codex
+ * `RequestUserInputQuestion` 同形）。
+ */
+export interface UiQuestion {
+  readonly id: string;
+  readonly header: string;
+  readonly question: string;
+  readonly options?: readonly UiQuestionOption[];
+  /** 为真且 options 非空时面板追加「以上都不是 · 可在备注中说明（tab）」末项 */
+  readonly isOther?: boolean;
+  /** 敏感回答标记（面板遮蔽回显；落史保守形不存明文答案） */
+  readonly isSecret?: boolean;
+}
+
+/**
+ * 多问题提问单题答案（R141——07 §4.3 签名块 select 行尾注）。
+ */
+export interface UiQuestionAnswer {
+  readonly answer?: string;
+  readonly note?: string;
+}
+
+/**
+ * 多问题提问整组答案映射（questionId → { answer?, note? }；整组取消或 abort
+ * 以空对象 `{}` 保守收场——07 §4.3 撤销面 R141 注）。
+ */
+export type UiQuestionsResult = Readonly<Record<string, UiQuestionAnswer>>;
 
 /** input 原语选项 */
 export interface UiInputOptions extends UiAskOptions {
@@ -82,6 +122,8 @@ export interface UiCapabilities {
   readonly confirm: boolean;
   readonly select: boolean;
   readonly input: boolean;
+  /** 多问题提问面板（R141——07 §4.3 第 10 原语位；可选以兼容未实装的既有后端，缺席即不可用） */
+  readonly questions?: boolean;
   /** 审批 ask（07 §4.3 提问队列条款——阻塞原语与审批统一入队的第四原语位） */
   readonly approval: boolean;
   readonly setStatus: boolean;
@@ -112,6 +154,8 @@ export interface UiBackend<TProjection> {
   select?(message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string>;
   /** 自由文本输入 */
   input?(message: string, opts?: UiInputOptions): Promise<string>;
+  /** 多问题提问（R141——仅 capable 后端被调；取消或 abort 以 `{}` 保守收场） */
+  questions?(questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult>;
   /**
    * 审批 ask（仅 capable 后端被调——呈现形态归后端：TUI 主屏浮层是队首呈现之一）。
    * sessionId 首参 = 会话归属承载位（批 13b-3 随 SDK 通道后端定形——ask 帧信封

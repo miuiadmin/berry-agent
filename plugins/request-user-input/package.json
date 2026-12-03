@@ -1,0 +1,7 @@
+{
+  "name": "berry-agent-plugin-request-user-input",
+  "version": "0.1.1-alpha.10",
+  "private": true,
+  "description": "core:request-user-input 多问题提问工具件元数据清单（private 不作独立发布物；装载走 core-plugins.ts 注册表官方引用形，受 settings.json requestUserInput 布尔开关控）",
+  "type": "module"
+}

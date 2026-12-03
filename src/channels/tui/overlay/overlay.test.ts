@@ -14,6 +14,7 @@ import { CellGrid } from '../../engine/index.js';
 import { MemoryTerminalIO } from '../../engine/memory-io.js';
 import type { InputEvent } from '../../engine/types.js';
 import { AltScreenHost, type AltScreenPrimary } from './alt-screen.js';
+import { QuestionsPanel } from './questions-panel.js';
 import { OverlayStack, ViewStack, type OverlayContent } from './overlay.js';
 import { ConfirmPanel, SELECT_CANCELLED, SelectPanel } from './select-confirm.js';
 
@@ -564,5 +565,32 @@ describe('AltScreenHost 副屏编舞', () => {
       io.emitInput('\x1b[M !"');
       expect(io.frames).toHaveLength(1); // 新 Engine 新 decoder——重新武装再报一次
     });
+  });
+});
+
+describe('OverlayStack × QuestionsPanel（R141 模态独占与自动弹栈）', () => {
+  it('QuestionsPanel 选定提交或 Esc 取消后经 completion() 自动弹栈且不穿透', () => {
+    const stack = new OverlayStack();
+    let result: Record<string, { answer?: string; note?: string }> | undefined;
+    const panel = new QuestionsPanel({
+      questions: [{ id: 'q1', header: '确认', question: '继续吗', options: [{ label: '是' }, { label: '否' }] }],
+    });
+    panel.onFinish = (r) => {
+      result = r;
+    };
+    stack.open(panel);
+    expect(stack.size).toBe(1);
+    const consumed = stack.routeEvent({
+      kind: 'key',
+      key: '1',
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press',
+    });
+    expect(consumed).toBe(true);
+    expect(result).toEqual({ q1: { answer: '是' } });
+    expect(stack.size).toBe(0);
   });
 });

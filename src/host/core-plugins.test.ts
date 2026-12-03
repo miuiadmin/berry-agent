@@ -156,6 +156,8 @@ async function observeNoConsoleError<T>(drive: () => Promise<T>): Promise<{ erro
 /** core 件 deps 注入面（批 19b-2 起——sqlite 主闸为 memory/scheduler/goal 共用；三 seam + 命令输出归 memory，scheduler 增闸事实位，goal 增会话读面主闸二；checkpoint 增语境/fork 两 seam + 焦点会话位——批 19c-4；19e 增 HTTP 面族十位——sdk/webui/obs/issue 四件） */
 interface DepsForTest {
   sqlite?: () => ReturnType<Persistence['store']['sqlite']>;
+  requestUserInputEnabled?: boolean;
+  hasQuestionsBackend?: () => boolean;
   /** 单会话收口订阅面（发现 ⑯——CorePluginHostDeps.subscribeSessionRetire 同形） */
   subscribeSessionRetire?: (feed: (sessionId: string) => void) => void;
   fetchEvents?: (sessionId: string) => readonly SessionEvent[];
@@ -330,6 +332,10 @@ async function bootCore(
       ...(coreDeps.credentialsOnChanged !== undefined ? { credentialsOnChanged: coreDeps.credentialsOnChanged } : {}),
       ...(coreDeps.credentialsOAuth !== undefined ? { credentialsOAuth: coreDeps.credentialsOAuth } : {}),
       ...(coreDeps.memory !== undefined ? { memory: coreDeps.memory } : {}),
+      ...(coreDeps.requestUserInputEnabled !== undefined
+        ? { requestUserInputEnabled: coreDeps.requestUserInputEnabled }
+        : {}),
+      ...(coreDeps.hasQuestionsBackend !== undefined ? { hasQuestionsBackend: coreDeps.hasQuestionsBackend } : {}),
     }),
     // sessions 受理面基础面（受局面注入——生产同构形，见上方 rig 注记）
     ...(coreDeps.sessionsFace !== undefined ? { sessions: coreDeps.sessionsFace } : {}),
@@ -3843,8 +3849,8 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     // 惰性执法全环：零 config = 零子进程（mcp servers 空 + lsp servers 空 +
     // browser 零引擎发现）——装载期间无真 spawn/真网络（测试零网络纪律）；
     // counts 口径 = activated 数：19e 四件（sdk/webui/obs/issue）在零 seam
-    // 测试形下主闸早退仍计 activated——16 件齐册全计（c-3 credentials 增席）
-    expect(boot.counts).toEqual({ total: 16, enabled: 16, failed: 0 });
+    // 测试形下主闸早退仍计 activated——17 件齐册全计（R141 request-user-input 增席）
+    expect(boot.counts).toEqual({ total: 17, enabled: 17, failed: 0 });
   });
 
   it('exec 禁用 = 三桥连坐零装载（spawn 单源不自建——04 §11）：三服务面缺席 + LSP 静态四件不注册 + /browser 不注册', async () => {
@@ -3864,7 +3870,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     expect(commands).not.toContain('browser');
     // 其余件不连坐（counts 口径 = activated 数：三桥 apply 早退无操作仍计
     // activated——诚实缺席在服务面/工具面，不在行计；exec 1 行 skipped）
-    expect(boot.counts).toEqual({ total: 16, enabled: 15, failed: 0 });
+    expect(boot.counts).toEqual({ total: 17, enabled: 16, failed: 0 });
   });
 
   it('browser 主闸 dataDir 位：纯 :memory: 形零装载（mcp/lsp 不连坐——两桥无 dataDir 闸）', async () => {
@@ -4138,7 +4144,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     expect(boot.tools.definitions().map((d) => d.name)).toContain('obs_query');
     expect(queryCount).toBeGreaterThan(0); // 装载即首拍 refresh（连接即当下——不等挂钟）
     expect(existsSync(join(dataDir, 'data', 'obs', 'rollup.db'))).toBe(true); // 自管库落盘（03 §10.8 容忍条款——data/obs/ 子目录）
-    expect(boot.counts).toEqual({ total: 16, enabled: 16, failed: 0 });
+    expect(boot.counts).toEqual({ total: 17, enabled: 17, failed: 0 });
 
     // 主闸缺席形：dataDir null（:memory: 诊断形）→ 零装载
     const bare = await bootCore(null, memoryFs(), {}, { obsEvents: events });
@@ -4181,7 +4187,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     );
     expect(bare.scope.tryGet('issue')).toBeUndefined();
     expect(bare.scope.tryGet('issue-webhook-mount')).toBeUndefined();
-    expect(bare.boot.counts).toEqual({ total: 16, enabled: 16, failed: 0 }); // 早退仍计 activated（counts 口径）
+    expect(bare.boot.counts).toEqual({ total: 17, enabled: 17, failed: 0 }); // 早退仍计 activated（counts 口径）
 
     // 形 B：全环（config + token + session seam + scheduler 件〔sqlite〕+ jobs〔bootCore 内建〕）
     const full = await bootCore(
@@ -4361,6 +4367,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       'obs',
       'issue',
       'credentials',
+      'request-user-input',
     ]);
   });
 });
@@ -4397,5 +4404,37 @@ describe('configFaceOf 配置声明面取值器（ix-3b/c——03 §1.2 表单�
     expect(boot.configFaceOf('core:bare-demo')).toBeUndefined(); // 无声明配置面
     expect(boot.configFaceOf('core:nope')).toBeUndefined(); // 不在计划面
     expect(boot.configFaceOf('user-x')).toBeUndefined();
+  });
+
+  it('R141 core:request-user-input：缺省关零工具、开启后在册且 owner=core:request-user-input、撞名律拒绝同名后注', async () => {
+    // 缺省关（requestUserInputEnabled 缺席）：插件在 activated 但工具面零 request_user_input
+    const off = await bootCore(null);
+    expect(off.boot.report.activated.map((a) => a.id)).toContain('core:request-user-input');
+    expect(off.boot.tools.definitions().map((d) => d.name)).not.toContain('request_user_input');
+
+    // 开启（requestUserInputEnabled: true）：工具在册，owner 归插件 id 不占 core:host
+    const on = await bootCore(
+      null,
+      memoryFs(),
+      {},
+      { requestUserInputEnabled: true, hasQuestionsBackend: () => false },
+    );
+    const def = on.boot.tools.definitions().find((d) => d.name === 'request_user_input');
+    expect(def).toBeDefined();
+    expect(def!.owner).toBe('core:request-user-input');
+
+    // 撞名律锁（03 §2.2 L120 / §2.7）：同名二次注册必拒 TOOL_NAME_CONFLICT
+    let conflictErr: unknown;
+    try {
+      on.boot.tools.register({
+        name: 'request_user_input',
+        description: 'dup',
+        parameters: def!.parameters,
+        execute: async () => ({ content: [{ type: 'text', text: 'dup' }] }),
+      });
+    } catch (err) {
+      conflictErr = err;
+    }
+    expect(conflictErr).toMatchObject({ code: 'TOOL_NAME_CONFLICT' });
   });
 });

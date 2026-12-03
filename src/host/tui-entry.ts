@@ -2829,7 +2829,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       dispatch.on(ASK_SETTLED_EVENT, (data) => {
         const notice = data as AskSettledNotice;
         if (notice.sessionId !== stack.channels.focusedId) return; // 聚焦限定
-        backend.appendAskDecisionLine({ outcome: notice.outcome, question: notice.question, answer: notice.answer });
+        backend.appendAskDecisionLine({
+          outcome: notice.outcome,
+          question: notice.question,
+          answer: notice.answer,
+          ...(notice.note !== undefined ? { note: notice.note } : {}),
+        });
       });
     }
 

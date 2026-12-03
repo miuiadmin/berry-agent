@@ -88,6 +88,8 @@ import type {
   UiForkEditAnchor,
   UiForkEditReceipt,
   UiInputOptions,
+  UiQuestion,
+  UiQuestionsResult,
   UiSelectChoice,
   UiSessionDeleteResult,
   UiSessionArchiveResult,
@@ -272,6 +274,7 @@ import { HEAD_MARKS } from '../panels/panel-chrome.js';
 import type { WizardPrompter } from '../../wizard-prompter.js';
 import { MemoryViewer, type MemoryViewerDataDeps } from '../memory/memory-viewer.js';
 import { ApprovalPanel, ConfirmPanel, fixedSlotOf, SelectPanel } from '../overlay/select-confirm.js';
+import { QuestionsPanel } from '../overlay/questions-panel.js';
 import { AutocompletePopup } from '../autocomplete/popup.js';
 import { CombinedAutocompleteProvider, type AutocompleteSources } from '../autocomplete/autocomplete.js';
 import { AutocompleteCompleter } from '../autocomplete/async.js';
@@ -1717,6 +1720,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     confirm: true, // 浮层面板呈现（批 10e-2 交互纵切实装）
     select: true,
     input: true,
+    questions: true, // 多问题提问面板（R141——07 §4.3 第 10 原语位）
     approval: true,
     setStatus: true,
     setWidget: false,
@@ -5284,7 +5288,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return new Promise<string>((resolve) => {
       const panel = new SelectPanel({
         title: message,
-        options: choices.map((c) => ({ value: c.value, label: c.label })),
+        options: choices.map((c) => ({
+          value: c.value,
+          label: c.label,
+          ...(c.description !== undefined ? { hint: c.description } : {}),
+        })),
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
         onQuit: this.onQuit, // ctrl+d 浮层期退出（confirm/askApproval 三路同接）
       });
@@ -5301,6 +5309,39 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.cancelQuestionNotice(); // 应答即撤账（R73——窗内不误发）
         handle.close();
         resolve(value);
+      };
+    });
+  }
+
+  /**
+   * 多问题提问面板（R141 / R143——07 §4.3 第 10 原语）：经 `openAskLayer` 入
+   * `ViewStack` 承载（inline = 主屏固定区 overlay 段零 1049 往返、owned = 底部区
+   * Inline 视图替换 composer；主草稿全程不动）；signal abort 整组保守收 `{}`，
+   * 撤销呈现归 `ask-decision` 落史行（同 confirm / select 律）。
+   */
+  questions(questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult> {
+    if (opts?.signal?.aborted) return Promise.resolve({});
+    return new Promise<UiQuestionsResult>((resolve) => {
+      const panel = new QuestionsPanel({
+        questions,
+        theme: this.theme,
+        keymap: this.keymap,
+        onQuit: this.onQuit,
+      });
+      const firstTitle = questions[0]?.question || questions[0]?.header || '请回答问题';
+      const handle = this.openAskLayer(
+        panel,
+        () => {
+          this.cancelQuestionNotice();
+          resolve({});
+        },
+        opts?.signal,
+      );
+      this.enqueueQuestionNotice(firstTitle);
+      panel.onFinish = (result) => {
+        this.cancelQuestionNotice();
+        handle.close();
+        resolve(result);
       };
     });
   }
@@ -6216,8 +6257,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // 不借合成事件走 `routeEvent`：那会先向栈顶 `handleEvent` 再投一枚合成 release
       this.stack.settleTop();
       if (outcome === 'handled') {
-        // 仅审批问题卡中的 question ask（select / confirm）取消后发中断；审批与非 ask 视图不中断
-        if (isQuestionAsk) this.onInterrupt?.(this.sessionId);
+        // 仅当 question ask（select / confirm / questions）实际收场（非备注首击仅清稿仍留屏）时发中断；
+        // 审批与非 ask 视图不中断（R26 ②：备注非空首击清备注不发中断、二次取消才发中断）
+        const panelStillActive = this.stack.contents[this.stack.size - 1] === top && top.completion?.() === 'active';
+        if (isQuestionAsk && !panelStillActive) this.onInterrupt?.(this.sessionId);
         this.touchFixed();
         return true;
       }

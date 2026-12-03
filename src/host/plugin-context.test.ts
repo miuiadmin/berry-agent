@@ -1453,6 +1453,7 @@ function adaptChannelsUi(
     confirm: (sid, message, opts) => svc.confirm(sid, message, opts),
     select: (sid, message, choices, opts) => svc.select(sid, message, choices, opts),
     input: (sid, message, opts) => svc.input(sid, message, opts),
+    questions: (sid, questions, opts) => svc.questions(sid, questions, opts),
     setStatus: (sid, status) => svc.setStatus(sid, status),
     setWidget: (sid, node) => svc.setWidget(sid, node),
     hasAudience: () => svc.hasAudience(),
@@ -1466,6 +1467,15 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
     const { handle } = assemble({ channels, channelsUi: adaptChannelsUi(channels) });
     channels.registerSession('s1');
     expectCode(() => handle.ctx.ui.confirm('继续?'), 'UI_ASK_UNANCHORED');
+  });
+
+  it('R141 ctx.ui.questions：无锚拒 UI_ASK_UNANCHORED，有锚透传至通道核 questions', async () => {
+    const channels = createChannels();
+    const { handle } = assemble({ channels, channelsUi: adaptChannelsUi(channels) });
+    channels.registerSession('s1');
+    expectCode(() => handle.ctx.ui.questions([{ id: 'q1', header: 'h', question: '问句' }]), 'UI_ASK_UNANCHORED');
+    const res = await handle.ctx.ui.questions([{ id: 'q1', header: 'h', question: '问句' }], { sessionId: 's1' });
+    expect(res).toEqual({});
   });
 
   it('受局面缺席分档：阻塞三件/notify/hasAudience 响亮 CONTEXT_SERVICE_MISSING，单向原语降档 no-op warn', () => {

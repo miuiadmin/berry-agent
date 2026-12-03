@@ -601,3 +601,143 @@ describe('widget 槽与状态面观察位', () => {
     expect(b.statusCalls).toEqual([]);
   });
 });
+
+describe('questions 多问题提问原语（R141 / R143）', () => {
+  it('能力在场：多后端竞速胜出撤销败腿、落史含首问/首答/备注、取消与 abort 落 cancelled 收 {}', async () => {
+    const qAsksA: Array<{
+      questions: readonly unknown[];
+      signal: AbortSignal | undefined;
+      resolve: (v: Record<string, { answer?: string; note?: string }>) => void;
+    }> = [];
+    const qAsksB: Array<{
+      questions: readonly unknown[];
+      signal: AbortSignal | undefined;
+      resolve: (v: Record<string, { answer?: string; note?: string }>) => void;
+    }> = [];
+    const makeQBackend = (id: string, bucket: typeof qAsksA): UiBackend<never> => ({
+      ...fakeBackend(id).backend,
+      capabilities: {
+        ...fakeBackend(id).backend.capabilities,
+        ...({ questions: true } as Partial<UiCapabilities>),
+      },
+      ...({
+        questions: (questions: readonly unknown[], opts?: { signal?: AbortSignal }) => {
+          const d = deferred<Record<string, { answer?: string; note?: string }>>();
+          bucket.push({ questions, signal: opts?.signal, resolve: d.resolve });
+          return d.promise;
+        },
+      } as Record<string, unknown>),
+    });
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore([makeQBackend('tui', qAsksA), makeQBackend('other', qAsksB)], undefined, (n) =>
+      notices.push(n as unknown as Record<string, unknown>),
+    );
+    const uiAny = ui as unknown as {
+      hasQuestionsBackend: () => boolean;
+      questions: (
+        sid: string,
+        qs: readonly {
+          id: string;
+          header: string;
+          question: string;
+          options?: readonly { label: string; description?: string }[];
+          isOther?: boolean;
+          isSecret?: boolean;
+        }[],
+        opts?: { signal?: AbortSignal },
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+
+    expect(uiAny.hasQuestionsBackend()).toBe(true);
+    const qs = [
+      { id: 'q1', header: '风格', question: '选择构建工具', options: [{ label: 'Vite' }, { label: 'esbuild' }] },
+      { id: 'q2', header: '测试', question: '选择测试框架', options: [{ label: 'Vitest' }] },
+    ];
+    const p1 = uiAny.questions('s1', qs);
+    expect(qAsksA).toHaveLength(1);
+    expect(qAsksB).toHaveLength(1);
+    qAsksA[0]!.resolve({ q1: { answer: 'Vite', note: '偏好冷启快' }, q2: { answer: 'Vitest' } });
+    expect(await p1).toEqual({ q1: { answer: 'Vite', note: '偏好冷启快' }, q2: { answer: 'Vitest' } });
+    expect(qAsksB[0]!.signal?.aborted).toBe(true);
+    expect(notices[0]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'answered',
+      answer: 'Vite',
+      note: '偏好冷启快',
+    });
+
+    // 整组取消（面板返回 {}）→ outcome: 'cancelled'
+    const p2 = uiAny.questions('s1', qs);
+    qAsksA[1]!.resolve({});
+    expect(await p2).toEqual({});
+    expect(notices[1]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'cancelled',
+    });
+
+    // 外部 abort → {} + outcome: 'cancelled'
+    const ac = new AbortController();
+    const p3 = uiAny.questions('s1', qs, { signal: ac.signal });
+    ac.abort();
+    expect(await p3).toEqual({});
+    expect(notices[2]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'cancelled',
+    });
+  });
+
+  it('isSecret 保守形：落史不存明文答案与备注、只存已答标记，resolve 原值照常返回调用方', async () => {
+    const bucket: Array<{ resolve: (v: Record<string, { answer?: string; note?: string }>) => void }> = [];
+    const b: UiBackend<never> = {
+      ...fakeBackend('tui').backend,
+      capabilities: { ...fakeBackend('tui').backend.capabilities, ...({ questions: true } as Partial<UiCapabilities>) },
+      ...({
+        questions: () => {
+          const d = deferred<Record<string, { answer?: string; note?: string }>>();
+          bucket.push({ resolve: d.resolve });
+          return d.promise;
+        },
+      } as Record<string, unknown>),
+    };
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore([b], undefined, (n) => notices.push(n as unknown as Record<string, unknown>)) as unknown as {
+      questions: (
+        sid: string,
+        qs: readonly { id: string; header: string; question: string; isSecret?: boolean }[],
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+    const p = ui.questions('s1', [{ id: 'tok', header: '密钥', question: '输入访问令牌', isSecret: true }]);
+    bucket[0]!.resolve({ tok: { answer: 'secret-token-xyz', note: 'pin-9988' } });
+    expect(await p).toEqual({ tok: { answer: 'secret-token-xyz', note: 'pin-9988' } });
+    expect(JSON.stringify(notices[0])).not.toContain('secret-token-xyz');
+    expect(JSON.stringify(notices[0])).not.toContain('pin-9988');
+    expect(notices[0]).toMatchObject({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '输入访问令牌',
+      outcome: 'answered',
+    });
+    expect(typeof notices[0]?.answer).toBe('string');
+    expect((notices[0]?.answer as string).length).toBeGreaterThan(0);
+  });
+
+  it('零 questions 能力后端：hasQuestionsBackend 为 false，questions 降级返回 {}', async () => {
+    const b = fakeBackend('webui'); // 未声明 questions 能力位
+    const ui = makeCore([b.backend]) as unknown as {
+      hasQuestionsBackend: () => boolean;
+      questions: (
+        sid: string,
+        qs: readonly { id: string; header: string; question: string }[],
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+    expect(ui.hasQuestionsBackend()).toBe(false);
+    const res = await ui.questions('s1', [{ id: 'q1', header: 'h', question: '问句' }]);
+    expect(res).toEqual({});
+  });
+});

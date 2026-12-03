@@ -18,6 +18,10 @@ export type {
   NotifyLevel,
   UiAskOptions,
   UiSelectChoice,
+  UiQuestionOption,
+  UiQuestion,
+  UiQuestionAnswer,
+  UiQuestionsResult,
   UiInputOptions,
   UiCapabilities,
   UiBackend,
@@ -134,8 +138,8 @@ export interface CommandSpec {
   readonly availableDuringTask?: boolean;
 }
 
-/** 提问队列项 kind（07 §4.3 提问队列：阻塞原语与审批 ask 统一入队） */
-export type AskKind = 'confirm' | 'select' | 'input' | 'approval';
+/** 提问队列项 kind（07 §4.3 提问队列：阻塞四原语与审批 ask 统一入队；R141 增 questions） */
+export type AskKind = 'confirm' | 'select' | 'input' | 'questions' | 'approval';
 
 /**
  * ask 收场落史总线词（挖掘 36 轮 [2]——07 §4.1 问答落史行词条；approval/
@@ -146,21 +150,23 @@ export type AskKind = 'confirm' | 'select' | 'input' | 'approval';
 export const ASK_SETTLED_EVENT = 'ask/settled';
 
 /**
- * ask 收场通知（UiCore 收场单汇点发射——阻塞三件专属；审批族走
- * approval/settled 自有面）。后端面 confirm/select/input 无会话语境——
+ * ask 收场通知（UiCore 收场单汇点发射——阻塞四件专属；审批族走
+ * approval/settled 自有面）。后端面 confirm/select/input/questions 无会话语境——
  * 后端层记录会跨会话错挂 + 竞速败腿误记已取消，两害皆结构性不可救，
  * 记录位定谳归核单汇点（07 §4.1 词条记录位定谳句）。
  */
 export interface AskSettledNotice {
   readonly sessionId: string;
-  /** 原语词（approval 不产本通知——durable 词对另立挂账） */
-  readonly kind: 'confirm' | 'select' | 'input';
-  /** 原问题文（降级腿记原问题非降级提示文——UiCore 入参单源，免问题失真） */
+  /** 原语词（approval 不产本通知——durable 词对另立挂账；R141 增 questions） */
+  readonly kind: 'confirm' | 'select' | 'input' | 'questions';
+  /** 原问题文（降级腿记原问题非降级提示文；questions 取组内首问摘要） */
   readonly question: string;
-  /** 收场态：answered = present 胜出（含他端竞速答走——真相在单汇点可辨）；cancelled = 保守收场（外 signal/队收口/present 异常伞形） */
+  /** 收场态：answered = present 胜出（含他端竞速答走——真相在单汇点可辨）；cancelled = 保守收场（整组取消/外 signal/队收口/present 异常伞形） */
   readonly outcome: 'answered' | 'cancelled';
-  /** 答案呈现段（answered 在场）：confirm→是/否；select→label 缺席回 value；input→原文/（空） */
+  /** 答案呈现段（answered 在场）：confirm→是/否；select→label 缺席回 value；input→原文/（空）；questions→首答案 label（isSecret 不落明文） */
   readonly answer?: string;
+  /** 备注呈现段（R141 questions 专用，非空才出——渲染为 ` · 备注：…`；isSecret 题不落明文） */
+  readonly note?: string;
 }
 
 /**

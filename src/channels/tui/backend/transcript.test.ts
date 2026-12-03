@@ -3219,6 +3219,20 @@ describe('LiveTranscript 问答落史行块（挖掘 36 轮 [2]——ask-decisio
     ] as never);
     expect(t.snapshot.some((b) => b.kind === 'ask-decision')).toBe(false);
   });
+
+  it('R141 落史行含「备注：」段：answered 带 note →「↳ 已回复 · 问 · 答 · 备注：…」且消毒一行化', () => {
+    const t = new LiveTranscript();
+    t.appendAskDecision({
+      outcome: 'answered',
+      question: '选哪个方案',
+      answer: '方案 A',
+      note: '第一行\n第二行',
+    });
+    const last = t.snapshot[t.snapshot.length - 1]!;
+    const lines = renderBlockStyledLines(last, 100, false);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.plain).toBe('↳ 已回复 · 选哪个方案 · 方案 A · 备注：第一行第二行');
+  });
 });
 
 /* ---------------- 回合收尾块（挖掘 43 轮件 A——turn-recap live-only 旁支） ---------------- */
