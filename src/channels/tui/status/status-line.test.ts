@@ -6,8 +6,8 @@
  * setStatus last-writer-wins / setTheme 派生重建 / onChange 通知面。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CellGrid } from '../../engine/index.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { CellGrid, colorRgb } from '../../engine/index.js';
+import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { StatusLine, type FooterSegments } from './status-line.js';
 
 /** 读回一行（未写格按空格、trimEnd） */
@@ -335,15 +335,17 @@ describe('StatusLine goal 态词（件 G）', () => {
     line.setFooter(seg({ env: () => [] }));
     expect(renderStack(line, 40).getCell(0, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
     expect(renderStack(line, 40).getCell(0, 7)?.style).toEqual({ fg: DEFAULT_THEME.secondary }); // 思考槽无 bold
-    const custom = resolveTheme(builtinPalette('light'), 'truecolor');
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
     line.setTheme(custom);
-    expect(renderStack(line, 40).getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true });
-    // goal 暂停相首槽（行2）同一 dangerStyle
+    expect(renderStack(line, 40).getCell(0, 0)?.style).toEqual({ fg: colorRgb('#040506'), bold: true });
+    // goal 暂停相首槽（行2）同一 dangerStyle（含自定义板 error 覆写随行）
     const goal = new StatusLine();
     goal.setFooter(
       seg({ instruments: () => [], goalState: () => ({ word: '目标暂停 · 预算到上限', attention: true }) }),
     );
     expect(renderStack(goal, 40).getCell(1, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    goal.setTheme(custom);
+    expect(renderStack(goal, 40).getCell(1, 0)?.style).toEqual({ fg: colorRgb('#040506'), bold: true });
     // 非 danger 档：模式槽归 secondary、无 bold（bold 只随警示样式）
     const safe = new StatusLine();
     safe.setFooter(seg({ modeDanger: false, env: () => [] }));

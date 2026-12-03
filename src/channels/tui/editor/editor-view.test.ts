@@ -293,6 +293,25 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     const customGrid = new CellGrid(20, 3);
     customView.render(customGrid, { row: 0, col: 0, width: 20, height: 1 });
     expect(customGrid.getCell(0, 0)?.style).toEqual({ fg: overridden.error, bold: true });
+    // 底色合成形：探测 terminalBg 使 userMessageBg 在场，聚焦与失焦 shell 提示符均携 bg 合成
+    const probed = resolveTheme(builtinPalette('dark'), 'truecolor', { r: 32, g: 32, b: 32 });
+    expect(probed.userMessageBg).toBeDefined();
+    const bgView = viewOf('git status').view;
+    bgView.setTheme(probed);
+    bgView.setShellMode(true);
+    bgView.setFocused(true);
+    const bgFocused = new CellGrid(20, 3);
+    bgView.render(bgFocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(bgFocused.getCell(0, 0)?.style).toEqual({ fg: probed.error, bold: true, bg: probed.userMessageBg });
+    bgView.setFocused(false);
+    const bgUnfocused = new CellGrid(20, 3);
+    bgView.render(bgUnfocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(bgUnfocused.getCell(0, 0)?.style).toEqual({
+      fg: probed.error,
+      bold: true,
+      dim: true,
+      bg: probed.userMessageBg,
+    });
   });
 
   it('region 平移：起点非零', () => {

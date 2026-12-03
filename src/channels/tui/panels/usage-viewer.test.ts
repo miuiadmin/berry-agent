@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyEvent } from '../../engine/index.js';
-import { stringWidth } from '../../engine/index.js';
+import { CellGrid, stringWidth } from '../../engine/index.js';
 import type { UiUsageSummary } from '../../../contracts/index.js';
 import {
   buildUsageLines,
@@ -328,5 +328,23 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
     expect(longLine).toBeTruthy();
     // 名词段 = 行首至「输入」前——ellipsize 帽 24 收口
     expect(stringWidth(longLine.slice(0, longLine.indexOf('输入')))).toBeLessThanOrEqual(24);
+  });
+
+  it('【B-N2 修前红】30 列宽下非字段行（前言口径注记）续段缩进 2 列，与 formatFields.continuationIndent 同源对齐', () => {
+    const width = 30;
+    const viewer = new UsageViewer({ summary: summary(), sessionId: 'sess-1234567890', onExit: () => {} });
+    const grid = new CellGrid(width, Math.max(4, viewer.measure(width)));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const readRow = (r: number): string => {
+      let out = '';
+      for (let c = 0; c < width; c++) out += grid.getCell(r, c)?.grapheme ?? ' ';
+      return out.trimEnd();
+    };
+    // row 0 = 头行；row 1 = 前言口径注记首段（`本会话累计（…`）；row 2 = 前言续段须缩进 2 列
+    expect(readRow(1).startsWith('本会话累计（')).toBe(true);
+    const cont = readRow(2);
+    expect(cont.length).toBeGreaterThan(2);
+    expect(cont.startsWith('  ')).toBe(true);
+    expect(cont[2]).not.toBe(' ');
   });
 });

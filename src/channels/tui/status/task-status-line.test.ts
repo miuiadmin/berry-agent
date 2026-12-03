@@ -25,8 +25,8 @@
  * 第五态「压缩中」与守恒律。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, colorRgbOf, stringWidth } from '../../engine/index.js';
-import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { CellGrid, colorRgb, colorRgbOf, stringWidth } from '../../engine/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
 import {
   TaskStatusLine,
@@ -222,6 +222,67 @@ describe('TaskStatusLine 忙态 header 扫光（R77——summary_shimmer 节拍�
       expect(grid.getCell(0, col)?.style?.bold).toBeUndefined();
       expect(grid.getCell(0, col)?.style?.fg).toBeUndefined();
     }
+  });
+
+  it('【B-F2 修前红】truecolor 档探测缺席（如显式内置档不发 OSC 10/11）summary_shimmer 整段退静态 dim（不吃通用中性回退、不现暗底反色灰带）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    // 显式内置板 + truecolor + 无探测：theme.shimmer 有通用中性回退，但 summaryShimmer 缺席
+    line.setTheme(resolveTheme(DARK_PALETTE, 'truecolor'));
+    line.enterWorking();
+    const at0 = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(at0.getCell(0, col)?.style).toEqual({ dim: true });
+    }
+    p.advance(1100); // 扫光窗内仍整段静态 dim（不现 #c0c0c0 / #808080 反色带）
+    const at1100 = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(at1100.getCell(0, col)?.style).toEqual({ dim: true });
+    }
+    // 仅探测底在场但前景仍缺席（内置板 text=undefined 且无 OSC 10）同样退静态 dim
+    line.setTheme(resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 }));
+    const bgOnly = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(bgOnly.getCell(0, col)?.style).toEqual({ dim: true });
+    }
+    // 仅探测前景在场但无探测底同样退静态 dim
+    line.setTheme(resolveTheme(DARK_PALETTE, 'truecolor', undefined, undefined, { r: 216, g: 222, b: 233 }));
+    const fgOnly = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(fgOnly.getCell(0, col)?.style).toEqual({ dim: true });
+    }
+    // 探测前景 + 探测底双齐才扫光
+    line.setTheme(
+      resolveTheme(
+        DARK_PALETTE,
+        'truecolor',
+        { r: 30, g: 30, b: 30 },
+        { r: 30, g: 30, b: 30 },
+        { r: 216, g: 222, b: 233 },
+      ),
+    );
+    const both = renderLine(line);
+    expect(both.getCell(0, 6)?.style?.fg).toBe(BASE);
+  });
+
+  it('【B-F3 修前红】goIdle / enterError 清 headerKey 与 headerSinceMs：跨回合再入同 header 0ms 仍处 600ms 起扫延迟（无带）', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
+    renderLine(line); // 回合 1 首帧钉 headerSinceMs = 1000
+    p.advance(8600); // 早已过 600ms 延迟
+    line.goIdle();
+    p.advance(500);
+    line.enterWorking(); // 回合 2 再次「正在对话中」——第 0ms 须重新起 600ms 延迟（全半混 HALF）
+    const r2At0 = renderLine(line);
+    expect(HEADER_COLS.every((col) => r2At0.getCell(0, col)?.style?.fg === HALF)).toBe(true);
+    // 经 enterError 离场后回合 3 同律
+    p.advance(1100);
+    expect(renderLine(line).getCell(0, 6)?.style?.fg).toBe(BASE); // 确认回合 2 已起扫
+    line.enterError('失败');
+    p.advance(500);
+    line.enterWorking();
+    const r3At0 = renderLine(line);
+    expect(HEADER_COLS.every((col) => r3At0.getCell(0, col)?.style?.fg === HALF)).toBe(true);
   });
 
   it('动效门辖扫光：禁用形文案纯文本（零 dim/bold/fg）；态③ 例外保整段 dim（注⑩ 静态语义）', () => {
@@ -620,11 +681,11 @@ describe('TaskStatusLine', () => {
     expect(readRow(grid, 0, 40)).toBe('✗ 失败 · 超时');
     expect(grid.getCell(0, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
     expect(grid.getCell(0, 1)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true }); // 整行同一样式
-    const custom = resolveTheme(DARK_PALETTE, 'truecolor'); // 真彩板 error = ANSI 1、warning 在场
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
     expect(custom.warning).toBeDefined();
     line.setTheme(custom);
     line.enterError();
-    expect(renderLine(line).getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true });
+    expect(renderLine(line).getCell(0, 0)?.style).toEqual({ fg: colorRgb('#040506'), bold: true });
   });
 
   it('态③ ⚠ 与原因段维持 dim 不换 warning 色（07 篇 L271 态③着色句 R82 加注「可按警告语义着位」为许可非律——合流批取舍：规范写 dim 就维持 dim）', () => {

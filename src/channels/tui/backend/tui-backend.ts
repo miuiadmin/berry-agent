@@ -948,11 +948,11 @@ function shimmerEqual(a: ResolvedTheme['shimmer'], b: ResolvedTheme['shimmer']):
 }
 
 /**
- * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2；第三批补笔 R82 / R83 扩三位——
- * 共九动态位）：九动态位全等即零变零重画
+ * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2；第三批补笔 R82 / R83 扩三位 +
+ * R77 summaryShimmer——共十动态位）：十动态位全等即零变零重画
  * （背景混合三键 userMessageBg / toolCardBg / weakRule + accent 256 档对比取色 +
- * selectionBg 选中填充 + shimmer 前景/高光深比 + 第三批补笔三位 historyPromptBg 历史
- * 带 / userMessageText 带前景 / warning 警告前景）。
+ * selectionBg 选中填充 + shimmer / summaryShimmer 前景与高光深比 + 第三批补笔三位
+ * historyPromptBg 历史带 / userMessageText 带前景 / warning 警告前景）。
  */
 function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
   return (
@@ -970,7 +970,10 @@ function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
     a.historyPromptBg === b.historyPromptBg &&
     a.userMessageText === b.userMessageText &&
     a.warning === b.warning &&
-    shimmerEqual(a.shimmer, b.shimmer)
+    shimmerEqual(a.shimmer, b.shimmer) &&
+    // R77 summaryShimmer：真彩下若 OSC 11 先到、后到 OSC 10 恰为 (128,128,128)，通用 shimmer
+    // 与其余八位均不变，唯有 summaryShimmer 自 undefined 变为定值——必须纳入比对以免卡死静态 dim
+    shimmerEqual(a.summaryShimmer, b.summaryShimmer)
   );
 }
 
@@ -2143,8 +2146,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   } | null = null;
   /** 合并窗定时器句柄（null = 无在飞——首入起窗、窗内后续只改账不重挂） */
   private noticeHandle: unknown = null;
-  /** 测试通知排程态（R73——单例 + generation：在场时重复触发不再排程；null = 无） */
-  private notifyTestGeneration: number | null = null;
+  /** 测试通知单调代号（R73——只增不复位，防旧排程回调串代；对标 config_panel.rs generation） */
+  private notifyTestSeq = 0;
+  /** 测试通知在飞代号（R73——单例门：非 null 即有排程在飞，重复触发不再排程；null = 空闲） */
+  private notifyTestInFlight: number | null = null;
   /** 测试通知排程定时器句柄（stop 收口——与 notice 窗针分立） */
   private notifyTestHandle: unknown = null;
   /** 载波探测环境引用（R73 测试入口 Ghostty 聚焦提示——发送时读 TERM_PROGRAM 现值） */
@@ -2878,7 +2883,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.cancelFn(this.notifyTestHandle);
       this.notifyTestHandle = null;
     }
-    this.notifyTestGeneration = null;
+    this.notifyTestInFlight = null;
     this.cancelAltFrame(); // 副屏加载位待发帧收口（R21——停机后零迟到请帧）
     this.disarmLeaderWindow(); // leader 待续窗收口（B4——提示定时器同收、复起陈窗不续）
     this.autocompleteCompleter.cancel(); // 补全在途全收（停机后零迟到交付）
@@ -4150,26 +4155,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const alert = level === 'error' || level === 'warn';
     const width = Math.max(1, this.io.size().columns - 2);
     const bodyLines = wrapText(message, width, { startColumn: 2 });
-    // hint 折行（内容宽 = 续行缩进后）：消息单行且首条 hint 行同行可容 → 同行尾段；
-    // 否则 hint 整段下行（续行 dim）——「窄宽折行后 hint 整段下行」
+    // hint 折行（内容宽 = 续行缩进后）：消息单行且 hint 自身亦为单行且同行可容 → 同行尾段；
+    // 否则 hint 整段下行（不劈裂半行放消息尾——续行统一 dim）
     const hint = opts?.hint !== undefined && opts.hint.trim() !== '' ? opts.hint.trim() : '';
     const hintLines = hint === '' ? [] : wrapText(hint, Math.max(1, width - 2), { startColumn: 2 });
     const inlineHint =
-      hintLines.length > 0 &&
+      hintLines.length === 1 &&
       bodyLines.length === 1 &&
       stringWidth(bodyLines[0]!) + 1 + stringWidth(hintLines[0]!) <= width;
     // 行集：首行 `symbol 消息`、续行 2 空格缩进（user/error 块续行同律）；样式落位：
-    // alert 档整行警示色（error → error 键 / warn → warning 键，16 档回退 error 键）；
-    // info/success 头符 dim、正文默认色、hint 段 dim
+    // alert 档正文着警示色（error → error 键 / warn → warning 键，16 档回退 error 键）；
+    // info/success 头符 dim、正文默认色；全档 hint 统一着 dim（07 篇 L403「同行尾段 dim 提示」）
     const out: string[] = [];
     if (alert) {
       const alertSgr = buildSgr({ fg: level === 'warn' ? (this.theme.warning ?? this.theme.error) : this.theme.error });
       bodyLines.forEach((line, i) => {
-        let body = i === 0 ? `${symbol} ${line}` : `  ${line}`;
-        if (i === 0 && inlineHint) body += ` ${hintLines.shift()}`;
+        const body = i === 0 ? `${symbol} ${line}` : `  ${line}`;
         out.push(`${alertSgr}${body}${SGR_RESET}`);
       });
-      for (const line of hintLines) out.push(`${alertSgr}  ${line}${SGR_RESET}`);
+      if (inlineHint) out[out.length - 1] += ` ${DIM_SGR}${hintLines.shift()}${SGR_RESET}`;
+      for (const line of hintLines) out.push(`${DIM_SGR}  ${line}${SGR_RESET}`);
     } else {
       bodyLines.forEach((line, i) => {
         out.push(i === 0 ? `${DIM_SGR}${symbol} ${SGR_RESET}${line}` : `  ${line}`);
@@ -4919,6 +4924,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (focusSwitched) {
       this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
       this.swapFocusDraft(previousSessionId, sessionId);
+      // R79：压缩 live 起点与手动标志归属旧焦——切焦清账，防跨会话串账吞自动压缩通知或借用旧焦假时长
+      this.compactionLiveSinceMs = null;
+      this.compactionManual = false;
     }
     this.refreshTodo(); // 件 4：todo 源锚新焦（refreshTodo 三时点之外的本位）
     // 模型半场照常（repaint 是新真相——挂起期也不丢投影：复起全帧重画携带）；
@@ -5135,12 +5143,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 退役：不传撤销词面即不落瞬时行）
    */
   confirm(message: string, opts?: UiAskOptions): Promise<boolean> {
+    // 预中止 signal 早退：不开层、不入 question-waiting 通知账（B-F1——与 input() 对称兜底）
+    if (opts?.signal?.aborted) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       // onQuit 透传（ctrl+d 浮层期退出——副屏件族「先收屏再转 onQuit」同路）
       const panel = new ConfirmPanel({ message, onQuit: this.onQuit });
-      // 第五档（R73）：同步提问开窗入账「问题：{标题}」（优先级 1 与审批同级）
+      const handle = this.openAskLayer(
+        panel,
+        () => {
+          this.cancelQuestionNotice(); // signal abort 收场即撤账（R73——窗内不误发）
+          resolve(false);
+        },
+        opts?.signal,
+      );
+      // 第五档（R73）：同步提问真正开窗/入队后入账「问题：{标题}」（优先级 1 与审批同级）
       this.enqueueQuestionNotice(message);
-      const handle = this.openAskLayer(panel, () => resolve(false), opts?.signal);
       panel.onFinish = (confirmed) => {
         this.cancelQuestionNotice(); // 应答即撤账（R73——窗内不误发）
         handle.close();
@@ -5151,6 +5168,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 单选：SelectPanel 浮层（Enter → value / Esc → ''；ui-core 校验不在集保守值同收 ''——撤销呈现归 ask-decision 落史行同 confirm 律） */
   select(message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string> {
+    // 预中止 signal 早退：不开层、不入 question-waiting 通知账（B-F1——与 input() 对称兜底）
+    if (opts?.signal?.aborted) return Promise.resolve('');
     return new Promise<string>((resolve) => {
       const panel = new SelectPanel({
         title: message,
@@ -5158,8 +5177,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
         onQuit: this.onQuit, // ctrl+d 浮层期退出（confirm/askApproval 三路同接）
       });
-      this.enqueueQuestionNotice(message); // 第五档（R73）：同步提问开窗入账
-      const handle = this.openAskLayer(panel, () => resolve(''), opts?.signal);
+      const handle = this.openAskLayer(
+        panel,
+        () => {
+          this.cancelQuestionNotice(); // signal abort 收场即撤账（R73——窗内不误发）
+          resolve('');
+        },
+        opts?.signal,
+      );
+      this.enqueueQuestionNotice(message); // 第五档（R73）：同步提问真正开窗/入队后入账
       panel.onFinish = (value) => {
         this.cancelQuestionNotice(); // 应答即撤账（R73——窗内不误发）
         handle.close();
@@ -8012,12 +8038,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * OSC 串上抛消费（decoder onOsc 接线——Wave 1b 冷读闸甲-1 / 甲-2 分流 OSC 10 与 11）：
    * - **OSC 10 前景色应答**：入账 `terminalFg` 后按现板重解析（保留已由 OSC 11
-   *   裁定的基板明暗——10 与 11 任一先到终态一致），九动态位有变（shimmer 基色变）
-   *   即换装重画固定区，同值零重画；
+   *   裁定的基板明暗——10 与 11 任一先到终态一致），十动态位有变（shimmer /
+   *   summaryShimmer 基色变）即换装重画固定区，同值零重画；
    * - **OSC 11 背景色应答**：入账 `terminalBg` 并明暗裁定换板（内置 auto 档 =
-   *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且九动态位
+   *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且十动态位
    *   （userMessageBg / toolCardBg / weakRule / accent / selectionBg / shimmer /
-   *   historyPromptBg / userMessageText / warning）全等 = 零换装零重画；
+   *   summaryShimmer / historyPromptBg / userMessageText / warning）全等 = 零换装
+   *   零重画；
    * - 显式内置档短路（查询未发——防御位）；畸形与非 10 / 11 码诚实忽略。
    */
   private handleOscReply(data: string): void {
@@ -8032,7 +8059,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           : builtinPalette(this.theme.dark ? 'dark' : 'light');
       const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
       const next = this.resolveForBoard(board);
-      if (dynamicThemeEqual(this.theme, next)) return; // 九动态位全等零重画
+      if (dynamicThemeEqual(this.theme, next)) return; // 十动态位全等零重画
       this.applyPalette(board);
       return;
     }
@@ -8042,7 +8069,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const baseBoard = paletteForBackground(bg); // 探测基板（明暗裁定）
     const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
     if (board.dark === this.theme.dark) {
-      // 同明暗：九动态位呈现值有变才换装（解析单源现算 + 零换装比对单源）
+      // 同明暗：十动态位呈现值有变才换装（解析单源现算 + 零换装比对单源）
       const next = this.resolveForBoard(board);
       if (dynamicThemeEqual(this.theme, next)) return;
     }
@@ -8732,24 +8759,27 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.notify('测试通知未能发出——桌面通知已关闭，请检查终端连接与通知设置', { level: 'warn' });
       return false;
     }
-    if (this.notifyTestGeneration !== null) {
+    if (this.notifyTestInFlight !== null) {
       this.notify('已有测试通知在排程——请切换到其他窗口等待', { level: 'info' });
       return false;
     }
-    this.notifyTestGeneration = (this.notifyTestGeneration ?? 0) + 1;
-    const generation = this.notifyTestGeneration;
-    const ghosttyFocused = this.terminalFocused && isGhosttyTerminal(this.notifyEnvRef?.TERM_PROGRAM);
+    this.notifyTestSeq += 1;
+    const generation = this.notifyTestSeq;
+    this.notifyTestInFlight = generation;
+    const scheduleGhosttyFocused = this.terminalFocused && isGhosttyTerminal(this.notifyEnvRef?.TERM_PROGRAM);
     this.notify('测试通知已排程：5 秒后发出——请切换到其他窗口', {
       level: 'info',
-      hint: ghosttyFocused ? 'Ghostty 在聚焦时不显示横幅' : undefined,
+      hint: scheduleGhosttyFocused ? 'Ghostty 在聚焦时不显示横幅' : undefined,
     });
     const send = (): void => {
-      if (this.notifyTestGeneration !== generation) return; // 过期代——已撤销或被重触发
-      this.notifyTestGeneration = null;
+      if (this.notifyTestInFlight !== generation) return; // 过期代——已撤销或被重触发
+      this.notifyTestInFlight = null;
+      // 发送时刻现读 Ghostty 焦点态（B-F4——用户在 5 秒窗内可能切离或切回；对标 config_panel.rs:169-175）
+      const sendGhosttyFocused = this.terminalFocused && isGhosttyTerminal(this.notifyEnvRef?.TERM_PROGRAM);
       const sent = this.osc.notify('berry-agent 测试通知');
       this.notify(
         sent
-          ? ghosttyFocused
+          ? sendGhosttyFocused
             ? '测试通知已发出——Ghostty 在聚焦时不显示横幅，请查看系统通知设置'
             : '测试通知已发出——请查看系统通知'
           : '测试通知未能发出——请检查终端连接与通知设置',

@@ -560,7 +560,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     expect(io.bytes).toContain('首行\x1b[K\n\r  次行'); // 行写出 = EL + LF + CR 回首（行协议既有形）——续行 2 列缩进无符号
   });
 
-  it('notify hint 位（R72——07 §4.3 契约加法）：同行尾段 dim `• 消息 hint`；窄宽折行后 hint 整段下行（dim）；alert 档 hint 随整行 error 色', () => {
+  it('notify hint 位（R72——07 §4.3 契约加法）：同行尾段 dim `• 消息 hint`；窄宽折行/多行 hint 整段下行不劈裂（dim）；alert 档 hint 统一着 dim', () => {
     const { io, backend } = makeBackend();
     backend.notify('已保存', { level: 'info', hint: '重启后生效' });
     expect(io.bytes).toContain('\x1b[2m• \x1b[0m已保存 \x1b[2m重启后生效\x1b[0m'); // 修前红：hint 位不存在
@@ -586,10 +586,26 @@ describe('TuiBackend notify / repaint / resize', () => {
     narrow.notify('这是一条比较长的通知消息', { level: 'info', hint: '提示语' });
     expect(stripAnsi(narrowIo.bytes)).toContain('  提示语');
     narrow.stop();
-    // alert 档 hint 随整行 error 色
+    // alert 档（error / warn）正文着警示色、hint 着 dim（07 篇 L403「同行尾段 dim 提示」；B-N1）
     io.bytes = '';
     backend.notify('出错了', { level: 'error', hint: '稍后重试' });
-    expect(io.bytes).toContain(`${buildSgr({ fg: DEFAULT_THEME.error })}✗ 出错了 稍后重试${SGR_RESET}`);
+    expect(io.bytes).toContain(`${buildSgr({ fg: DEFAULT_THEME.error })}✗ 出错了${SGR_RESET} \x1b[2m稍后重试\x1b[0m`);
+    io.bytes = '';
+    backend.notify('注意', { level: 'warn', hint: '请核对配置' });
+    expect(io.bytes).toContain(
+      `${buildSgr({ fg: DEFAULT_THEME.warning ?? DEFAULT_THEME.error })}⚠ 注意${SGR_RESET} \x1b[2m请核对配置\x1b[0m`,
+    );
+    // 多行 hint 不劈裂同行（B-N1：hintLines.length > 1 时整段下行，首行不拆到消息尾部）
+    io.bytes = '';
+    backend.notify('操作完成', { level: 'info', hint: '第一行说明\n第二行说明' });
+    expect(stripAnsi(io.bytes)).not.toContain('操作完成 第一行说明');
+    expect(io.bytes).toContain('\x1b[2m  第一行说明\x1b[0m');
+    expect(io.bytes).toContain('\x1b[2m  第二行说明\x1b[0m');
+    io.bytes = '';
+    backend.notify('出错了', { level: 'error', hint: '第一行提示\n第二行提示' });
+    expect(stripAnsi(io.bytes)).not.toContain('出错了 第一行提示');
+    expect(io.bytes).toContain('\x1b[2m  第一行提示\x1b[0m');
+    expect(io.bytes).toContain('\x1b[2m  第二行提示\x1b[0m');
     // hint 缺席 / 空白 = 零段
     io.bytes = '';
     backend.notify('无提示', { level: 'info', hint: '   ' });
@@ -4039,7 +4055,29 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(tc.io.bytes).toContain('\x1b[48;2;32;32;32m'); // 新带传导（行为锚——真彩档删比对腿本测不红，比对腿红锚见下测）
     expect(tc.io.bytes).not.toContain('\x1b[48;2;20;20;20m'); // 陈带退场
     tc.io.bytes = '';
-    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同值冗余应答——九动态位全等零重画
+    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同值冗余应答——十动态位全等零重画
+    expect(tc.io.bytes).toBe('');
+  });
+
+  it('真彩内置 auto 档：OSC 11 先到、后到 OSC 10 恰为 (128,128,128) → 唯 summaryShimmer 从 undefined 变定值仍触发换装（十动态位 summaryShimmer 腿独立红锚）', () => {
+    const tc = makeBackend({ theme: 'auto', colorEnv: { COLORTERM: 'truecolor' } });
+    // OSC 11 先到：contrastBg 定值，shimmer.base 走中性回退 (128,128,128)，summaryShimmer 仍 undefined
+    tc.io.emitInput('\x1b]11;rgb:1e1e/1e1e/1e1e\x07');
+    const themeRef = tc.backend as unknown as { theme: { summaryShimmer?: unknown; shimmer?: unknown } };
+    expect(themeRef.theme.summaryShimmer).toBeUndefined();
+    expect(themeRef.theme.shimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: { r: 30, g: 30, b: 30 },
+    });
+    // OSC 10 后到且恰为 (128,128,128)：其余九动态位全等，唯 summaryShimmer 变定值 → 必须换装
+    tc.io.emitInput('\x1b]10;rgb:8080/8080/8080\x07');
+    expect(themeRef.theme.summaryShimmer).toEqual({
+      base: { r: 128, g: 128, b: 128 },
+      highlight: { r: 30, g: 30, b: 30 },
+    });
+    // 冗余同值 OSC 10 零重画
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]10;rgb:8080/8080/8080\x07');
     expect(tc.io.bytes).toBe('');
   });
 
@@ -10548,7 +10586,7 @@ describe('TuiBackend turn 收尾行（界面美化役批 5 件 9 + V-0 注⑥ �
     expect(stripAnsi(io.bytes)).toContain(
       `用时 1m 35s • ${hm(45_000)} • 工具 1 次（自本次接入起算） • 重试 1（自本次接入起算）`,
     );
-    expect(io.bytes).not.toContain('工具 1 次 ·'); // 无注整段词面缺席（修前红锚位）
+    expect(io.bytes).not.toContain('工具 1 次 •'); // 无注整段词面缺席（修前红锚位）
   });
 
   it('中途附着+retry 续入仍加注：续入不重开观察窗（runStartedAt 维持 null）——判据由首支独立保证；旗位跨续入存活系防御冗余的回归锁', () => {
@@ -15603,6 +15641,31 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     expect(taskLineOf(backend).taskState).toBe('idle');
     expect(stripAnsi(io.bytes)).not.toContain('上下文已压缩');
   });
+
+  it('【B-F6 修前红】onRepaint 切焦清 compactionLiveSinceMs / compactionManual：s1 手动压缩切 s2 后，s2 自动压缩 completed 正常出 info 且不借用旧焦假时长', () => {
+    let t = 1_000;
+    const { io, backend } = makeBackend({ now: () => t });
+    // s1 手动压缩在途
+    backend.enterCompacting(t, { manual: true });
+    t += 5_000;
+    // 切焦到 s2：清旧焦手动压缩标志与 live 起点
+    backend.onRepaint('sess-other-2', [], null);
+    io.bytes = '';
+    // s2 收到自动压缩 completed（本屏未见 s2 start——回放/后台完成形）：须正常出 info 且无假耗时
+    backend.leaveCompacting('completed');
+    const out1 = stripAnsi(io.bytes);
+    expect(out1).toContain('上下文已压缩');
+    expect(out1).not.toContain('上下文已压缩 ·');
+    // 同理：s1 自动压缩推进 8s 后切焦 s2 → s2 未见 start 的 completed 不应借用 s1 的 8s 假时长
+    backend.enterCompacting(t);
+    t += 8_000;
+    backend.onRepaint('sess-other-3', [], null);
+    io.bytes = '';
+    backend.leaveCompacting('completed');
+    const out2 = stripAnsi(io.bytes);
+    expect(out2).toContain('上下文已压缩');
+    expect(out2).not.toContain('8s');
+  });
 });
 
 /**
@@ -15872,6 +15935,43 @@ describe('R73 桌面通知第五档、通知时机条件、空闲才响铃与测
     expect(notifyFrames(rig.io)).toEqual([]);
   });
 
+  it('【B-F1 修前红】confirm() / select() 预中止 signal 早退零入账；开窗 50ms 后 signal abort 撤账，250ms 到点零通知', async () => {
+    // ① 预中止入参：confirm / select 均直接收保守值且 250ms 后零通知
+    const pre = makeInteractive(osc9);
+    blur(pre.io);
+    await expect(pre.backend.confirm('已中止的确认', { signal: AbortSignal.abort() })).resolves.toBe(false);
+    await expect(
+      pre.backend.select('已中止的选择', [{ value: 'a', label: '甲' }], { signal: AbortSignal.abort() }),
+    ).resolves.toBe('');
+    pre.clock.advance(250);
+    expect(notifyFrames(pre.io)).toEqual([]);
+    pre.backend.stop();
+    // ② 开窗 50ms 后 abort：confirm 撤账，250ms 后零通知
+    const ac1 = new AbortController();
+    const cf = makeInteractive(osc9);
+    blur(cf.io);
+    const p1 = cf.backend.confirm('窗内中止的确认', { signal: ac1.signal });
+    cf.pump();
+    cf.clock.advance(50);
+    ac1.abort();
+    await expect(p1).resolves.toBe(false);
+    cf.clock.advance(250);
+    expect(notifyFrames(cf.io)).toEqual([]);
+    cf.backend.stop();
+    // ③ 开窗 50ms 后 abort：select 撤账，250ms 后零通知
+    const ac2 = new AbortController();
+    const sel = makeInteractive(osc9);
+    blur(sel.io);
+    const p2 = sel.backend.select('窗内中止的选择', [{ value: 'a', label: '甲' }], { signal: ac2.signal });
+    sel.pump();
+    sel.clock.advance(50);
+    ac2.abort();
+    await expect(p2).resolves.toBe('');
+    sel.clock.advance(250);
+    expect(notifyFrames(sel.io)).toEqual([]);
+    sel.backend.stop();
+  });
+
   it('【R73】档白名单不含第五档 → 零账；含第五档照发', () => {
     const off = makeInteractive({ ...osc9, notifyTriggers: ['turn-completed'] });
     blur(off.io);
@@ -15935,6 +16035,27 @@ describe('R73 桌面通知第五档、通知时机条件、空闲才响铃与测
     rig.backend.stop();
   });
 
+  it('【B-N4】250ms 窗内同会话 agent_start → agent_end(failed) 短 run 回零后到点仍零旧完成通知（独立击杀 BM8a）', () => {
+    const rig = makeInteractive(osc9);
+    blur(rig.io);
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'message_end', message: assistantMsg('旧轮完成') } },
+      true,
+    );
+    rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_end', status: 'completed' } }, true); // 入账起 250ms 窗
+    rig.clock.advance(50);
+    // 同会话后继短 run 起跑并随即 failed（揭示延后不入新通知，inFlightBySession 回 0）——
+    // 唯有 agent_start 主动清 pendingNotice 才能阻止到点误发旧「本轮完成：旧轮完成」
+    rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'agent_end', status: 'failed', errorMessage: '临时错' } },
+      true,
+    );
+    rig.clock.advance(250);
+    expect(notifyFrames(rig.io)).toEqual([]);
+    rig.backend.stop();
+  });
+
   it('【R73】goal 相位 running（空闲探针命中）→ 零调用', () => {
     const probed: string[] = [];
     const rig = makeInteractive({
@@ -15982,12 +16103,34 @@ describe('R73 桌面通知第五档、通知时机条件、空闲才响铃与测
     expect(notifyFrames(rig.io)).toEqual([]);
   });
 
-  it('【R73】Ghostty 聚焦提示：TERM_PROGRAM=ghostty ∧ 聚焦 → 排程回执携 hint；失焦无 hint', () => {
-    const g = makeInteractive({ desktopNotify: 'osc9', notifyEnv: { TERM_PROGRAM: 'ghostty' } });
-    g.backend.notifyTest();
-    g.pump();
-    expect(g.io.bytes).toContain('Ghostty 在聚焦时不显示横幅');
-    g.backend.stop();
+  it('【B-F4 修前红】Ghostty 焦点现算与失焦双锁：聚焦排程携 hint → 发送前失焦回执无 Ghostty 聚焦提示；失焦排程无 hint → 发送前切回聚焦则补提示', () => {
+    // ① Ghostty 排程聚焦 → 5 秒窗内失焦（\x1b[O）→ 发送回执无 Ghostty 聚焦提示
+    const g1 = makeInteractive({ desktopNotify: 'osc9', notifyEnv: { TERM_PROGRAM: 'ghostty' } });
+    g1.backend.notifyTest();
+    g1.pump();
+    expect(stripAnsi(g1.io.bytes)).toContain('Ghostty 在聚焦时不显示横幅');
+    blur(g1.io); // 用户按提示切到其他窗口
+    g1.io.bytes = '';
+    g1.clock.advance(5_000);
+    g1.pump();
+    const sentUnfocused = stripAnsi(g1.io.bytes);
+    expect(sentUnfocused).toContain('测试通知已发出——请查看系统通知');
+    expect(sentUnfocused).not.toContain('Ghostty 在聚焦时不显示横幅');
+    g1.backend.stop();
+    // ② Ghostty 失焦排程 → 排程回执无 hint；5 秒窗内切回聚焦（\x1b[I）→ 发送回执现读聚焦态带提示
+    const g2 = makeInteractive({ desktopNotify: 'osc9', notifyEnv: { TERM_PROGRAM: 'ghostty' } });
+    blur(g2.io);
+    g2.io.bytes = '';
+    g2.backend.notifyTest();
+    g2.pump();
+    expect(stripAnsi(g2.io.bytes)).not.toContain('Ghostty');
+    g2.io.emitInput('\x1b[I'); // 发送前切回聚焦
+    g2.io.bytes = '';
+    g2.clock.advance(5_000);
+    g2.pump();
+    expect(stripAnsi(g2.io.bytes)).toContain('测试通知已发出——Ghostty 在聚焦时不显示横幅，请查看系统通知设置');
+    g2.backend.stop();
+    // ③ 非 Ghostty（kitty）聚焦排程与发送均无 Ghostty 提示
     const k = makeInteractive({ desktopNotify: 'osc9', notifyEnv: { TERM_PROGRAM: 'kitty' } });
     k.backend.notifyTest();
     k.pump();

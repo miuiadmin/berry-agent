@@ -238,13 +238,14 @@ export class UsageViewer extends ScrollView implements OverlayContent {
 
   /**
    * 视口切片写出覆写（R87 排版）：字段行首段 = 标签 span dim + 值默认色；续段 =
-   * 缩进前缀 dim + 正文默认色；非字段行（口径注记 / 按模型表）裸文本。
+   * 缩进前缀 dim + 正文默认色；非字段行（口径注记 / 按模型表）委托基类 writeSlice，
+   * 使续段缩进与 formatFields.continuationIndent（2 列）同源一致。
    */
   protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
     const line = this.fields.lines[seg.line] ?? '';
     const geometry = this.fields.fieldAt(seg.line);
     if (geometry === undefined) {
-      buffer.writeText(region.row + displayRow, region.col, line.slice(seg.startCol, seg.startCol + seg.length));
+      super.writeSlice(buffer, region, displayRow, seg);
       return;
     }
     const indentCols = seg.startCol > 0 ? this.continuationColsOfLine(seg.line) : 0;

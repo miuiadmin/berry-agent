@@ -225,6 +225,51 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
     expect(grid.getCell(modelRow, 0)?.style?.dim).toBe(true); // 标签 dim
   });
 
+  it('【B-F5 修前红】40 列窄屏长模型名折行：续段横跨 noteStart 时注记整段（含续段内括号起始与后续行）恒 dim、值尾保默认色', () => {
+    const longData: StatusPanelData = {
+      ...DATA,
+      env: [], // 无 env 行使标签列稳定紧凑（值列 13）
+      model: 'anthropic/claude-sonnet-4-5-20250929',
+      thinkingLevel: '高',
+    };
+    const width = 40;
+    const viewer = new StatusViewer({ data: longData, onExit: () => {} });
+    const grid = new CellGrid(width, Math.max(3, viewer.measure(width)));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const readLine = (r: number): string => {
+      let s = '';
+      for (let c = 0; c < width; c++) s += grid.getCell(r, c)?.grapheme ?? ' ';
+      return s.trimEnd();
+    };
+    // 找到包含 `（可用` 的续段行（40 列下模型名折行后 `（` 落在第 2 视觉行中间）
+    let openRow = -1;
+    let openCol = -1;
+    for (let r = 1; r < grid.rows - 1; r++) {
+      const text = readLine(r);
+      if (text.includes('（可用')) {
+        openRow = r;
+        for (let c = 0; c < width; c++) {
+          if (grid.getCell(r, c)?.grapheme === '（') {
+            openCol = c;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    expect(openRow).toBeGreaterThan(1);
+    expect(openCol).toBeGreaterThan(13); // 确证 `（` 落在续段正文后半段而非段首
+    // `（` 之前的续段值字符（模型名尾段 `9`）仍为默认色（非 dim）
+    expect(grid.getCell(openRow, openCol - 1)?.grapheme).toBe('9');
+    expect(grid.getCell(openRow, openCol - 1)?.style?.dim).toBeUndefined();
+    // `（` 及其后续所有注记格（含同续段后续字符与下一续段行）均须 dim
+    expect(grid.getCell(openRow, openCol)?.style?.dim).toBe(true);
+    expect(grid.getCell(openRow, openCol + 2)?.style?.dim).toBe(true); // 「可」位
+    const nextRowText = readLine(openRow + 1);
+    expect(nextRowText).toContain('）');
+    expect(grid.getCell(openRow + 1, 13)?.style?.dim).toBe(true);
+  });
+
   it('【修前红】会话行值 == 完整 sessionId；title 空时无会话题行、origin≠fork 无派生自行', () => {
     const lines = buildStatusLines(DATA);
     expect(valueOf(rowOf(lines, '会话')!)).toBe('sess-1234567890abcdef');
@@ -374,11 +419,21 @@ describe('工作区行全路径（挖掘 44 轮件 C——codex /status Director
     expect(homeRelativePath('/Users/alice/work', '/Users/alice/')).toBe('~/work'); // 尾斜杠归一
   });
 
-  it('A4 middleTruncatePath 纯函数维持（/status 不再消费——他面复用与直锁）', () => {
+  it('A4 middleTruncatePath 纯函数维持（/status 不再消费——他面复用与直锁）：段形中截 / 超长首段兜底 / 0 与负宽 / CJK 宽计量', () => {
+    // 段形中截：保首尾段 + 中部 …（含临帽边界）
     expect(middleTruncatePath('/Users/alice/work/very/deep/nested/berry-agent', 30)).toBe('/Users/…/berry-agent');
+    expect(middleTruncatePath('~/code/berry-agent', 15)).toBe('~/…/berry-agent');
+    // 兜底头尾配额：不足三段 / 超长首段使段形仍超宽 → 字素宽 floor/ceil 对半 + … 居中
     expect(middleTruncatePath('~/berry-agent', 6)).toBe('~/…ent');
+    expect(middleTruncatePath('/averyveryverylongsegment/mid/berry-agent-x', 12)).toBe('/aver…gent-x');
+    // 0 / 负宽守卫：返空串
     expect(middleTruncatePath('/a/b/c', 0)).toBe('');
-    expect(stringWidth(middleTruncatePath('/Users/alice/工作区目录/超长中文名称的项目', 20))).toBeLessThanOrEqual(20);
+    expect(middleTruncatePath('/a/b/c', -3)).toBe('');
+    // CJK 宽计量不撕半字：不越帽、含 …、保起首 /
+    const cjk = middleTruncatePath('/Users/alice/工作区目录/超长中文名称的项目', 20);
+    expect(stringWidth(cjk)).toBeLessThanOrEqual(20);
+    expect(cjk.includes('…')).toBe(true);
+    expect(cjk.startsWith('/')).toBe(true);
   });
 });
 

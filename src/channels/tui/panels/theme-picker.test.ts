@@ -744,7 +744,7 @@ describe('色深接线（主题泳道二轮窄审 N-1——色样 / 带样 / 样
 describe('bandSwatchOf（R83 历史 user 块底色带色样——主题泳道首轮冷读 D-3 补锁）', () => {
   it('缺省 16 档无带 → null；256 档与真彩档的探测缺席回退带 → 单格 { bg, fg }', () => {
     const dark = ENTRIES[1]!;
-    // 生产装配位现按 DEFAULT_THEME（16 档）解析——带样不可达，诚实缺席
+    // 缺省不传色深时随 DEFAULT_THEME（16 档）解析——带样诚实缺席（选择器渲染时另传 baseTheme.depth）
     expect(bandSwatchOf(dark)).toBeNull();
     // 显式给定色深：探测缺席走色深回退带（256 档 238 + 255；真彩 #444444 + #EEEEEE）
     expect(bandSwatchOf(dark, '256')).toEqual({ bg: color256(238), fg: color256(255) });

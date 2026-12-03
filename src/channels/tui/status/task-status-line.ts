@@ -210,9 +210,10 @@ export class TaskStatusLine implements Renderable {
    * 着色句 R82 加注「可按警告语义着位」为许可非律——本批不改色，详合流批回执）。
    */
   private errorStyle: Readonly<CellStyle> = statusStyle('failure', DEFAULT_THEME);
-  /** 通用扫光混色对（theme.shimmer 定值——setTheme 重建；undefined = 非真彩档——
-   * header 整段静态 dim、活动指示退 600ms 交替） */
+  /** 通用扫光混色对（theme.shimmer 定值——供 bullet 活动指示使用，非真彩档退 600ms 交替） */
   private shimmerBlend: ShimmerBlend | undefined = DEFAULT_THEME.shimmer;
+  /** 忙态 header 词 summary_shimmer 混色对（theme.summaryShimmer——真彩 ∧ 前景/探测底双齐才定值，否则整段退静态 dim） */
+  private summaryShimmerBlend: ShimmerBlend | undefined = DEFAULT_THEME.summaryShimmer;
   /** dim 样式（态③ 携因段与括号段——注⑩：engine 正典单源） */
   private readonly dimStyle: Readonly<CellStyle> = DIM_STYLE;
   /** 动效门（挖掘 35 轮 B2+B4——false = 禁用形：转轮退 • dim 静态符 + tick
@@ -236,6 +237,7 @@ export class TaskStatusLine implements Renderable {
     this.spinnerStyle = Object.freeze({ fg: theme.accent });
     this.errorStyle = statusStyle('failure', theme);
     this.shimmerBlend = theme.shimmer;
+    this.summaryShimmerBlend = theme.summaryShimmer;
   }
 
   /** 动效门控（挖掘 35 轮 B2+B4——backend 构造后早于首 render 注入；真源 =
@@ -392,6 +394,8 @@ export class TaskStatusLine implements Renderable {
     this.streamTailHidden = false;
     this.compactionSinceMs = null;
     this.busySinceMs = null; // 忙态起点清（终态——下一 fresh run 重钉）
+    this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
+    this.headerSinceMs = null;
     this.errorReason = reason !== undefined && reason !== '' ? reason : null;
     this.onChange?.();
   }
@@ -406,6 +410,8 @@ export class TaskStatusLine implements Renderable {
     this.streamTailHidden = false;
     this.compactionSinceMs = null;
     this.busySinceMs = null; // 忙态起点清（离场——下一 fresh run 重钉）
+    this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
+    this.headerSinceMs = null;
     this.onChange?.();
   }
 
@@ -664,7 +670,15 @@ export class TaskStatusLine implements Renderable {
         // 门禁用形（B2）：态③ 整段 dim（注⑩ 静态降存在感语义——门辖外保留）
         buffer.writeText(region.row, col, layout.header, this.dimStyle);
       } else {
-        writeSummaryShimmer(buffer, region.row, col, layout.header, elapsed, this.animationsEnabled, this.shimmerBlend);
+        writeSummaryShimmer(
+          buffer,
+          region.row,
+          col,
+          layout.header,
+          elapsed,
+          this.animationsEnabled,
+          this.summaryShimmerBlend,
+        );
       }
     }
     col += stringWidth(layout.header);

@@ -160,10 +160,19 @@ export interface ResolvedTheme {
    * 板不可覆写、增键不动 SEMANTIC_KEYS）：**truecolor 档恒定值**（Wave 1b
    * 冷读闸甲-1——R21 缺省微光形在内置板下可达）：`base` = 主题 text 可展值 →
    * 探测前景 → 中性常量 (128,128,128)、`highlight` = 真探测底 → 常量
-   * (255,255,255)；非 truecolor 档 undefined = 消费位（任务行忙态文案段）走
-   * 阶梯回退（dim/无样式/bold——色域档降级非退场）。
+   * (255,255,255)；非 truecolor 档 undefined。供通用扫光消费位（bullet 活动
+   * 指示与历史加载占位行）承接回退链。
    */
   readonly shimmer: { readonly base: RgbChannels; readonly highlight: RgbChannels } | undefined;
+  /**
+   * 忙态 header 词 `summary_shimmer` 混色对（R77——07 篇 L271 批注，对标来源
+   * summary_shimmer.rs:43-47；非语义计算键，不动 SEMANTIC_KEYS）：不吃通用中性
+   * 回退常量——仅当 `depth === 'truecolor'` ∧ 前景基色（主题 text 可展值 → OSC 10
+   * 探测前景）在场 ∧ 真探测底 `contrastBg` 在场时定值；任一缺席（如显式内置档不发
+   * OSC 10 / 终端不答 / 非 truecolor）→ undefined，消费位整段退静态 dim（避免
+   * 暗底无探测下以中性常量混色出现反色暗带）。
+   */
+  readonly summaryShimmer: { readonly base: RgbChannels; readonly highlight: RgbChannels } | undefined;
 }
 
 /** shimmer 中性基色（探测与主题 text 双缺席——对标来源 shimmer.rs:39 `unwrap_or((128,128,128))`） */
@@ -539,10 +548,17 @@ export function resolveTheme(
   // shimmer 混色对腿（挖掘 35 轮 B0+B3——甲-1 起真彩档恒定值）：基色优先序 =
   // 主题 text 可展值 → 探测前景 terminalFg → 中性常量；高光端 = 真探测底
   // contrastBg → 常量（codex blend 同向：带内字素向终端底色迁移）；非真彩档缺席
-  const shimmerBase = textRgbOf(board.colors.text) ?? terminalFg ?? SHIMMER_NEUTRAL_BASE;
+  const summaryBase = textRgbOf(board.colors.text) ?? terminalFg;
+  const shimmerBase = summaryBase ?? SHIMMER_NEUTRAL_BASE;
   const shimmer =
     depth === 'truecolor' ? { base: shimmerBase, highlight: contrastBg ?? SHIMMER_NEUTRAL_HIGHLIGHT } : undefined;
-  return Object.freeze({ depth, dark: board.dark, ...colors, shimmer }) as ResolvedTheme;
+  // summary_shimmer 混色对腿（R77——07 篇 L271）：仅前景基色与真探测底双齐且真彩档
+  // 才定值，缺任一即 undefined 令忙态 header 整段退静态 dim（不吃中性常量免暗底反色）
+  const summaryShimmer =
+    depth === 'truecolor' && summaryBase !== undefined && contrastBg !== undefined
+      ? { base: summaryBase, highlight: contrastBg }
+      : undefined;
+  return Object.freeze({ depth, dark: board.dark, ...colors, shimmer, summaryShimmer }) as ResolvedTheme;
 }
 
 /**

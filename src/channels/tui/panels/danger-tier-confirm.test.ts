@@ -10,8 +10,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyEvent } from '../../engine/index.js';
-import { CellGrid, stringWidth } from '../../engine/index.js';
-import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { CellGrid, colorRgb, stringWidth } from '../../engine/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import {
   DangerTierConfirm,
   DANGER_CONFIRM_TITLE,
@@ -107,7 +107,7 @@ describe('DangerTierConfirm 呈现', () => {
     expect(grid.getCell(warningRow, 2)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
     const statementRow = rowOf(grid, '直跑宿主', width);
     expect(grid.getCell(statementRow, 2)?.style?.bold).toBeUndefined(); // 陈述段不染 bold
-    const custom = resolveTheme(DARK_PALETTE, 'truecolor');
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
     const customPanel = new DangerTierConfirm({
       onConfirm: () => {},
       onCancel: () => {},
@@ -118,7 +118,7 @@ describe('DangerTierConfirm 呈现', () => {
     const grid2 = new CellGrid(width, customPanel.measure(width));
     customPanel.render(grid2, { row: 0, col: 0, width, height: grid2.rows });
     expect(grid2.getCell(rowOf(grid2, DANGER_CONFIRM_WARNING.slice(0, 6), width), 2)?.style).toEqual({
-      fg: custom.error,
+      fg: colorRgb('#040506'),
       bold: true,
     });
   });

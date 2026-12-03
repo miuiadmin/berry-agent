@@ -649,6 +649,33 @@ describe('shimmer 混色对键（挖掘 35 轮 B0+B3 + Wave 1b 冷读闸甲-1—
     expect(resolveTheme(DARK_PALETTE, '16', BG).shimmer).toBeUndefined();
     expect(DEFAULT_THEME.shimmer).toBeUndefined(); // 缺省主题 = dark@16
   });
+
+  it('summaryShimmer（R77）：仅真彩 ∧ 前景基色（主题 text 或探测前景）在场 ∧ 真探测底在场时定值，任一缺席为 undefined', () => {
+    // ① 主题 text + 真探测底双齐 → 定值
+    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', BG).summaryShimmer).toEqual({
+      base: { r: 230, g: 237, b: 243 },
+      highlight: BG,
+    });
+    // ② 自定义板缺 userMessageBg（第三参 undefined）但第四参真探测底在场 → 仍定值
+    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', undefined, BG).summaryShimmer).toEqual({
+      base: { r: 230, g: 237, b: 243 },
+      highlight: BG,
+    });
+    // ③ 内置板 text 缺席 + 探测前景与探测底双齐 → 定值
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', BG, BG, PROBED_FG).summaryShimmer).toEqual({
+      base: PROBED_FG,
+      highlight: BG,
+    });
+    // ④ 探测底或前景任一缺席 → undefined（不吃中性常量回退）
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').summaryShimmer).toBeUndefined();
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', BG).summaryShimmer).toBeUndefined();
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', undefined, undefined, PROBED_FG).summaryShimmer).toBeUndefined();
+    expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor').summaryShimmer).toBeUndefined();
+    // ⑤ 非真彩档恒 undefined
+    expect(resolveTheme(CUSTOM_FG_BOARD, '256', BG).summaryShimmer).toBeUndefined();
+    expect(resolveTheme(DARK_PALETTE, '16', BG, BG, PROBED_FG).summaryShimmer).toBeUndefined();
+    expect(DEFAULT_THEME.summaryShimmer).toBeUndefined();
+  });
 });
 
 describe('builtinPalette（档 → 板）', () => {

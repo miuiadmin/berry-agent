@@ -2426,5 +2426,46 @@ describe('主题 × 状态合流批：消费位迁单源工厂（statusStyle / d
       end: 2,
       style: { fg: ansiColor(1), bold: true, bg: paletteKept.toolCardBg },
     });
+    // 探索组失败卡体三处 onCardFace 位（✗ 前缀 / (exit N) 尾标 / 诊断行 `    └ ...`）：
+    // 卡面带在场且自定义 error 低对比时三处前景均校正至对比 >= 4.5
+    const exploring = renderToolCardStyledLines(
+      card({
+        name: 'read',
+        expanded: true,
+        theme: lowContrast,
+        group: {
+          kind: 'exploring',
+          count: 2,
+          entries: [
+            { tool: 'read', args: ['a.ts'], status: 'error', errorFirstLine: 'permission denied' },
+            { tool: 'grep', args: ['foo'], status: 'error', exitCode: 2 },
+          ],
+        },
+      }),
+      80,
+    );
+    // exploring[0] = 头行 `• 已探索`；[1] = `  └ ✗ 读取 a.ts`；[2] = `    └ permission denied`；[3] = `    搜索 foo (exit 2)`
+    const markLine = exploring.find((l) => l.plain.includes('✗ '));
+    const diagLine = exploring.find((l) => l.plain.includes('permission denied'));
+    const exitLine = exploring.find((l) => l.plain.includes('(exit 2)'));
+    expect(markLine).toBeDefined();
+    expect(diagLine).toBeDefined();
+    expect(exitLine).toBeDefined();
+    const markStart = markLine!.plain.indexOf('✗ ');
+    const markRun = markLine!.runs.find((r) => r.start === markStart && r.end === markStart + 2);
+    const diagRun = diagLine!.runs.find((r) => r.start === 0 && r.end === diagLine!.plain.length);
+    const exitStart = exitLine!.plain.indexOf(' (exit 2)');
+    const exitRun = exitLine!.runs.find((r) => r.start === exitStart && r.end === exitLine!.plain.length);
+    for (const run of [markRun, diagRun, exitRun]) {
+      expect(run).toBeDefined();
+      expect(run!.style.bg).toBe(lowContrast.toolCardBg);
+      expect(run!.style.fg).not.toBe(lowContrast.error);
+      expect(
+        contrastRatio(
+          rgbChannels(colorRgb(run!.style.fg as string)),
+          rgbChannels(colorRgb(lowContrast.toolCardBg as string)),
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

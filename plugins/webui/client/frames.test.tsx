@@ -760,7 +760,7 @@ describe('frames run 收尾行（界面美化役批⑪ + V-0 注⑥ → R29/spec
     expect(close.role).toBe(RUN_CLOSE_ROLE);
     // 修前红：无注整 run 口径词面（部分观察冒充整 run 口径）
     expect(close.text).toBe(`用时 1m 35s • ${at(T0 + 95_000)} • 工具 1 次（自本次接入起算）`);
-    expect(close.text).not.toContain('工具 1 次 ·');
+    expect(close.text).not.toContain('工具 1 次 •');
     // 耗时段不加注维持（durationMs 载荷在场即服务端整 run 真值——口径分立）
     expect(close.text).toContain('用时 1m 35s •');
   });

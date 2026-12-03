@@ -206,6 +206,25 @@ describe('JobsViewer 副屏件', () => {
     const grid2 = new CellGrid(width, customViewer.measure(width));
     customViewer.render(grid2, { row: 0, col: 0, width, height: grid2.rows });
     expect(grid2.getCell(6, 1)?.style).toEqual({ fg: colorRgbOf(4, 5, 6), bold: true });
+    // 在选失败行合成（initialJobId: 'job-4'）：填充档带 selectionBg 保自定义 error + bold；16 档回退 inverse + bold
+    const probedCustom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor', {
+      r: 30,
+      g: 30,
+      b: 30,
+    });
+    expect(probedCustom.selectionBg).toBeDefined();
+    const selFillViewer = makeViewer({ theme: probedCustom, initialJobId: 'job-4' }).viewer;
+    const selFillGrid = new CellGrid(width, selFillViewer.measure(width));
+    selFillViewer.render(selFillGrid, { row: 0, col: 0, width, height: selFillGrid.rows });
+    expect(selFillGrid.getCell(6, 2)?.style).toEqual({
+      bg: probedCustom.selectionBg,
+      fg: colorRgbOf(4, 5, 6),
+      bold: true,
+    });
+    const sel16Viewer = makeViewer({ theme: DEFAULT_THEME, initialJobId: 'job-4' }).viewer;
+    const sel16Grid = new CellGrid(width, sel16Viewer.measure(width));
+    sel16Viewer.render(sel16Grid, { row: 0, col: 0, width, height: sel16Grid.rows });
+    expect(sel16Grid.getCell(6, 2)?.style).toEqual({ inverse: true, bold: true });
   });
 
   it('initialJobId 定位：光标直落该任务行（JobPanel enter 进屏面）', () => {

@@ -223,8 +223,9 @@ export class JobsViewer implements OverlayContent {
   /**
    * 条目行常态样式：失败 = status 单源工厂 Failure 档（error 前景 + 恒 bold——
    * R82「status 消费位恒 bold」；主题 × 状态合流批迁入，修前无 bold；失败行是
-   * 清单里的成败判定位，与在选行 selectedSpanStyleOf 合成时由 panel-chrome 去
-   * 属性位）、其余终态 = dim（历史感）、运行中 = 裸
+   * 清单里的成败判定位，与在选行 selectedSpanStyleOf 合成时仅取自身 fg/dim，
+   * 其余属性由 panel-chrome 的 activeRowStyleOf 统一产出 bold）、其余终态 = dim
+   * （历史感）、运行中 = 裸
    */
   private entryStyle(entry: JobEntry): Readonly<CellStyle> | undefined {
     if (entry.terminal === undefined) return undefined;

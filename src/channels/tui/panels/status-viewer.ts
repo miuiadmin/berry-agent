@@ -407,38 +407,32 @@ export class StatusViewer extends ScrollView implements OverlayContent {
     const indentCols = seg.startCol > 0 ? this.continuationColsOfLine(seg.line) : 0; // 基类同源钳制（R87 per-line 档）
     const at = region.col + indentCols;
     if (indentCols > 0) buffer.writeText(region.row + displayRow, region.col, ' '.repeat(indentCols), this.dimStyle);
-    const segEnd = seg.startCol + seg.length;
+    const segStart = seg.startCol;
+    const segEnd = segStart + seg.length;
     const noteStart = geometry.noteStart ?? null;
-    if (seg.startCol === 0) {
-      // 首段：标签 span dim（`  label:   `）→ 值默认色 → 注记尾段 dim。列偏移按**显示宽**
-      // 算（UTF-16 下标差 ≠ 列差——CJK 标签双宽）
-      const labelEnd = Math.min(geometry.labelEnd, segEnd);
-      if (labelEnd > seg.startCol)
-        buffer.writeText(region.row + displayRow, at, line.slice(seg.startCol, labelEnd), this.dimStyle);
-      const bodyEnd = noteStart === null ? segEnd : Math.min(noteStart, segEnd);
-      if (bodyEnd > labelEnd) {
-        buffer.writeText(
-          region.row + displayRow,
-          at + stringWidth(line.slice(seg.startCol, labelEnd)),
-          line.slice(labelEnd, bodyEnd),
-        );
-      }
-      if (noteStart !== null && noteStart < segEnd) {
-        buffer.writeText(
-          region.row + displayRow,
-          at + stringWidth(line.slice(seg.startCol, noteStart)),
-          line.slice(noteStart, segEnd),
-          this.dimStyle,
-        );
-      }
-      return;
+    // 首段与续段统一按三段区间切片着色（列偏移按显示宽算——UTF-16 下标差 ≠ 列差）：
+    // [segStart, labelEnd) 标签段 dim → [labelEnd, bodyEnd) 值段默认色 → [bodyEnd, segEnd) 注记尾段 dim。
+    // 续段横跨 noteStart（如窄屏长模型名折行后中途进入括号注记）时同样精准分段，不丢 dim。
+    const labelEnd = Math.min(Math.max(segStart, geometry.labelEnd), segEnd);
+    if (labelEnd > segStart) {
+      buffer.writeText(region.row + displayRow, at, line.slice(segStart, labelEnd), this.dimStyle);
     }
-    // 续段：正文默认色（缩进前缀已 dim）；落在注记尾段内的续段 dim
-    if (noteStart !== null && seg.startCol >= noteStart) {
-      buffer.writeText(region.row + displayRow, at, line.slice(seg.startCol, segEnd), this.dimStyle);
-      return;
+    const bodyEnd = noteStart === null ? segEnd : Math.min(Math.max(labelEnd, noteStart), segEnd);
+    if (bodyEnd > labelEnd) {
+      buffer.writeText(
+        region.row + displayRow,
+        at + stringWidth(line.slice(segStart, labelEnd)),
+        line.slice(labelEnd, bodyEnd),
+      );
     }
-    buffer.writeText(region.row + displayRow, at, line.slice(seg.startCol, segEnd));
+    if (noteStart !== null && segEnd > bodyEnd) {
+      buffer.writeText(
+        region.row + displayRow,
+        at + stringWidth(line.slice(segStart, bodyEnd)),
+        line.slice(bodyEnd, segEnd),
+        this.dimStyle,
+      );
+    }
   }
 
   /** 事件分发（副屏内容终局消费——键面同 HelpViewer；c 复制键 R87） */
