@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 import type { SdkDurableEntry } from '../../src/channels/index.js';
 import { BaseError, type AgentEvent } from '../../src/contracts/index.js';
 
-import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions } from './acp.js';
+import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions, type PromptSettled } from './acp.js';
 import type { SdkHttpBridge } from './types.js';
 
 /** JSON-RPC 出站帧形（应答/通知/服务端请求三类断言面） */
@@ -117,6 +117,15 @@ interface RigOpts {
   readonly duplicateFromDurable?: boolean;
   /** 附件库读腿注入位（session/load 重放带图消息——2026-12-03 挂账清零批甲；缺席 = 读腿缺席降级档） */
   readonly readAttachment?: AcpFaceOptions['readAttachment'];
+  /**
+   * 自动消费（缺省开——2026-12-03 挂账清零批乙）：r.emit(agent_end) 到达时若该会话尚有未消费的
+   * 挂起 prompt，先补发驱动真会发的 message_end（种子入列——每次 run 起跑必经 pushAll）。合成
+   * 直播夹具此前省了这一步；消费对账落地后，「未消费 ⇒ 不结算」成为面语义，旧行为锁须补上。
+   * 消费时序类新锁置 false 自控。
+   */
+  readonly autoConsume?: boolean;
+  /** 逐条提交回执注入位（乙——回执兜底锁；缺席 = 无兜底） */
+  readonly subscribePromptSettled?: AcpFaceOptions['subscribePromptSettled'];
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -222,6 +231,7 @@ function rig(opts: RigOpts = {}) {
     ...(opts.sessionLegs ?? {}),
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.readAttachment !== undefined ? { readAttachment: opts.readAttachment } : {}),
+    ...(opts.subscribePromptSettled !== undefined ? { subscribePromptSettled: opts.subscribePromptSettled } : {}),
   });
 
   return {
@@ -256,6 +266,28 @@ function rig(opts: RigOpts = {}) {
     },
     /** 直播事件注入（UiBackend.onEnvelope 生产入口同位——focused 位生产由核传） */
     emit: (sessionId: string, event: AgentEvent): void => {
+      // 自动消费（RigOpts.autoConsume 注）：终态事件到达前把未消费挂起件补记为已消费——
+      // 驱动真序是「message_end(种子) → … → agent_end」，合成夹具从 agent_start 起步省了首步
+      if (opts.autoConsume !== false && (event.type === 'agent_end' || event.type === 'retry_wait_end')) {
+        for (const entry of sessions.get(sessionId) ?? []) {
+          if (entry.type !== 'user/message') continue;
+          face.backend.onEnvelope?.(
+            {
+              sessionId,
+              event: {
+                type: 'message_end',
+                message: {
+                  role: 'user',
+                  content: '',
+                  timestamp: 0,
+                  dedupeKey: (entry.data as { dedupeKey: string }).dedupeKey,
+                },
+              },
+            },
+            true,
+          );
+        }
+      }
       face.backend.onEnvelope?.({ sessionId, event }, true);
     },
     tick: async (): Promise<void> => {
@@ -552,6 +584,264 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     // 受理事实：durable 落 user/message（假桥宇宙账）
     const userEntry = r.sessions.get(r.sessionId)?.find((e) => e.type === 'user/message');
     expect(userEntry).toBeDefined();
+  });
+
+  // —— 03 §10.6 2026-12-03「ACP 挂账清零批」乙：prompt 应答时点 = 消费该输入的 run 段终态 + 逐条提交回执兜底 ——
+  /** 发一条 prompt 并返回 { id, messageId, promise }（messageId 取自假桥宇宙的 durable dedupeKey） */
+  async function askPrompt(
+    r: Awaited<ReturnType<typeof bootSession>>,
+  ): Promise<{ messageId: string; promise: Promise<RpcMessage> }> {
+    const before = r.sessions.get(r.sessionId)?.length ?? 0;
+    const promise = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: '问' }] });
+    await r.tick();
+    const entry = r.sessions.get(r.sessionId)![before]!;
+    return { messageId: (entry.data as { dedupeKey: string }).dedupeKey, promise };
+  }
+  /** 驱动消费该输入时真发的 message_end（user 消息原样携 dedupeKey） */
+  const consumedEventOf = (messageId: string): AgentEvent => ({
+    type: 'message_end',
+    message: { role: 'user', content: '问', timestamp: 1, dedupeKey: messageId },
+  });
+  /** 结算是否已落定（不悬挂判据——不给悬挂用例 15s） */
+  const settledWithin = (promise: Promise<unknown>, ms = 150): Promise<boolean> =>
+    Promise.race([
+      promise.then(
+        () => true,
+        () => true,
+      ),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), ms)),
+    ]);
+
+  it('乙·已消费结算：message_end(同键) → agent_end(completed) → end_turn', async () => {
+    const r = await bootSession({ autoConsume: false });
+    const { messageId, promise } = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await promise).result).toEqual({ stopReason: 'end_turn' });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('乙·未消费留存：段内未消费的挂起件不在该段终态应答——后续段消费它之后才 end_turn（判别面锁——跨段留队形的面语义）', async () => {
+    const r = await bootSession({ autoConsume: false });
+    const first = await askPrompt(r);
+    const second = await askPrompt(r);
+    // 第一段：只消费第一问 → 第一段终态只结算第一问
+    r.emit(r.sessionId, consumedEventOf(first.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await first.promise).result).toEqual({ stopReason: 'end_turn' });
+    // 第二问此刻仍未应答（消费对账律：未消费 ⇒ 不结算——面语义判别位；旧面此形齐答 end_turn）
+    expect(await settledWithin(second.promise)).toBe(false);
+    // 续跑段：驱动消费第二问（message_end）→ 该段终态结算
+    r.emit(r.sessionId, { type: 'agent_start' });
+    r.emit(r.sessionId, consumedEventOf(second.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await second.promise).result).toEqual({ stopReason: 'end_turn' });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('乙·他源 user 消息不误认：异键 / 非 user 角色的 message_end 不标记消费；未消费件随 aborted 全桶收口', async () => {
+    const r = await bootSession({ autoConsume: false });
+    const { messageId, promise } = await askPrompt(r);
+    // 同会话他源输入（TUI 等送话——无同键）
+    r.emit(r.sessionId, { type: 'message_end', message: { role: 'user', content: '别的话', timestamp: 1 } });
+    r.emit(r.sessionId, {
+      type: 'message_end',
+      message: { role: 'user', content: '', timestamp: 1, dedupeKey: 'acp-other' },
+    });
+    // 非 user 角色携同键（防御形——消费标记只认 user 消息；助手消息类型无 dedupeKey 字段，故整体断言）
+    r.emit(r.sessionId, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], timestamp: 1, dedupeKey: messageId },
+    } as unknown as AgentEvent);
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect(await settledWithin(promise)).toBe(false); // 未被误认消费 → completed 不结算
+    // aborted：叫停不续跑——未消费件一并收口 cancelled
+    r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
+    expect((await promise).result).toEqual({ stopReason: 'cancelled' });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  /** 起带回执注入位的会话（initialize + session/new 起手）；settle() 手工发回执 */
+  async function bootWithSettlement(opts: Omit<RigOpts, 'autoConsume' | 'subscribePromptSettled'> = {}) {
+    let listener: ((settled: PromptSettled) => void) | undefined;
+    let unsubscribed = 0;
+    const r = await bootSession({
+      ...opts,
+      autoConsume: false,
+      subscribePromptSettled: (l) => {
+        listener = l;
+        return () => {
+          unsubscribed += 1;
+        };
+      },
+    });
+    return {
+      r,
+      sessionId: r.sessionId,
+      get unsubscribed() {
+        return unsubscribed;
+      },
+      settle: (messageId: string, status: string, message?: string): void => {
+        listener!({ sessionId: r.sessionId, messageId, status, ...(message !== undefined ? { message } : {}) });
+      },
+    };
+  }
+
+  it('乙·回执兜底八形', async () => {
+    // ① 已结算幂等忽略：事件链已结算 A → A 的回执迟到到达零动作（不重复应答、
+    //    **不动桶内其余挂起件**——早退失效时 splice(-1) 会切走别的挂起件并错答）
+    {
+      const { r, settle } = await bootWithSettlement();
+      const first = await askPrompt(r);
+      const second = await askPrompt(r);
+      r.emit(r.sessionId, consumedEventOf(first.messageId));
+      r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+      expect((await first.promise).result).toEqual({ stopReason: 'end_turn' });
+      expect(await settledWithin(second.promise)).toBe(false); // 第二问仍挂起（未消费不结算）
+      const before = r.messages.length;
+      settle(first.messageId, 'completed'); // 第一问的回执迟到（其 run promise 在续跑段后才结算）
+      await r.tick();
+      expect(r.messages.length).toBe(before); // 零重复应答、第二问未被误答
+      expect(await settledWithin(second.promise)).toBe(false);
+      // 第二问由续跑段消费后正常结算
+      r.emit(r.sessionId, consumedEventOf(second.messageId));
+      r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+      expect((await second.promise).result).toEqual({ stopReason: 'end_turn' });
+      // 桶已清空后的迟到回执（最常见形——正常完成的回执恒晚于事件链结算）同样零动作
+      const settledCount = r.messages.length;
+      expect(() => settle(second.messageId, 'completed')).not.toThrow();
+      await r.tick();
+      expect(r.messages.length).toBe(settledCount);
+      r.end();
+      await r.face.done;
+    }
+    // ② aborted（排队段停摆 / 中止重验——无 agent_end）→ cancelled
+    {
+      const { r, sessionId, settle } = await bootWithSettlement();
+      const promise = r.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: '问' }] });
+      await r.tick();
+      const messageId = (r.sessions.get(sessionId)![0]!.data as { dedupeKey: string }).dedupeKey;
+      settle(messageId, 'aborted');
+      expect((await promise).result).toEqual({ stopReason: 'cancelled' });
+      r.end();
+      await r.face.done;
+    }
+    // ③ run 链终态（completed / failed）而未消费（队列满驱逐 / 留队自愈）→ -32603
+    //    「输入未被处理（…勿自动重发）」
+    for (const status of ['completed', 'failed']) {
+      const { r, settle } = await bootWithSettlement();
+      const { messageId, promise } = await askPrompt(r);
+      settle(messageId, status);
+      const resp = await promise;
+      expect(resp.error?.code, status).toBe(-32603);
+      expect(resp.error?.message, status).toContain('输入未被处理');
+      expect(resp.error?.message, status).toContain('已被待发队列驱逐');
+      expect(resp.error?.message, status).toContain('勿自动重发');
+      r.end();
+      await r.face.done;
+    }
+    // ④ 提交失败 / enterRun 前崩溃（error）→ -32603「run 异常终止：…」
+    {
+      const { r, sessionId, settle } = await bootWithSettlement();
+      const promise = r.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: '问' }] });
+      await r.tick();
+      const messageId = (r.sessions.get(sessionId)![0]!.data as { dedupeKey: string }).dedupeKey;
+      settle(messageId, 'error', 'disk full');
+      const resp = await promise;
+      expect(resp.error?.code).toBe(-32603);
+      expect(resp.error?.message).toBe('run 异常终止：disk full');
+      r.end();
+      await r.face.done;
+    }
+    // ⑤ injected / wake-refused（从未入 run）→ -32603「输入未被受理」
+    for (const status of ['injected', 'wake-refused']) {
+      const { r, sessionId, settle } = await bootWithSettlement();
+      const promise = r.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: '问' }] });
+      await r.tick();
+      const messageId = (r.sessions.get(sessionId)![0]!.data as { dedupeKey: string }).dedupeKey;
+      settle(messageId, status);
+      const resp = await promise;
+      expect(resp.error, status).toMatchObject({ code: -32603, message: '输入未被受理' });
+      r.end();
+      await r.face.done;
+    }
+    // ⑥ 集外状态词 → injected 同档 + 诊断日志
+    {
+      const logs: string[] = [];
+      const { r, sessionId, settle } = await bootWithSettlement({ log: (line) => logs.push(line) });
+      const promise = r.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: '问' }] });
+      await r.tick();
+      const messageId = (r.sessions.get(sessionId)![0]!.data as { dedupeKey: string }).dedupeKey;
+      settle(messageId, 'some-future-status');
+      expect((await promise).error).toMatchObject({ code: -32603, message: '输入未被受理' });
+      expect(logs.some((line) => line.includes('集外状态词'))).toBe(true);
+      r.end();
+      await r.face.done;
+    }
+    // ⑦ 已消费仍留桶（不可达兜底）：completed → end_turn、failed → 燃尽式；留诊断
+    for (const [held, receipt, expected] of [
+      [undefined, 'completed', { result: { stopReason: 'end_turn' } }],
+      [{ stopReason: 'error', errorMessage: 'boom' }, 'failed', { error: { code: -32603, message: 'run 失败：boom' } }],
+      [undefined, 'failed', { error: { code: -32603, message: 'run 失败' } }],
+    ] as const) {
+      const logs: string[] = [];
+      const { r, settle } = await bootWithSettlement({ log: (line) => logs.push(line) });
+      const { messageId, promise } = await askPrompt(r);
+      r.emit(r.sessionId, consumedEventOf(messageId));
+      if (held !== undefined) r.emit(r.sessionId, { type: 'agent_end', status: 'failed', ...held });
+      settle(messageId, receipt);
+      const resp = await promise;
+      expect('result' in expected ? resp.result : resp.error, `${receipt} ${JSON.stringify(held)}`).toEqual(
+        'result' in expected ? expected.result : expected.error,
+      );
+      expect(logs.some((line) => line.includes('不变式破'))).toBe(true);
+      r.end();
+      await r.face.done;
+    }
+    // ⑧ 持有失败在场时的回执 error（收口信号未能送达的崩溃路径）→ 燃尽同式：
+    //    length → max_tokens 成功回执；其余 → -32603「run 失败：<原因>」
+    for (const [held, expected] of [
+      [{ stopReason: 'length', errorMessage: '截断' }, { result: { stopReason: 'max_tokens' } }],
+      [{ stopReason: 'error', errorMessage: 'boom' }, { error: { code: -32603, message: 'run 失败：boom' } }],
+    ] as const) {
+      const { r, settle } = await bootWithSettlement();
+      const { messageId, promise } = await askPrompt(r);
+      r.emit(r.sessionId, { type: 'agent_end', status: 'failed', ...held });
+      expect(await settledWithin(promise)).toBe(false); // failed 只持有
+      settle(messageId, 'error', '收口信号发射异常');
+      const resp = await promise;
+      expect('result' in expected ? resp.result : resp.error, JSON.stringify(held)).toEqual(
+        'result' in expected ? expected.result : expected.error,
+      );
+      r.end();
+      await r.face.done;
+    }
+  });
+
+  it('乙·持有不跨结算：settle（含 end_turn）清持有——其后的回执 error 不取陈旧失败', async () => {
+    const { r, settle } = await bootWithSettlement();
+    const first = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(first.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: 'boom' }); // 只持有
+    expect(await settledWithin(first.promise)).toBe(false);
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' }); // settle 清持有
+    expect((await first.promise).result).toEqual({ stopReason: 'end_turn' });
+    const second = await askPrompt(r);
+    settle(second.messageId, 'error', 'launch 同步抛');
+    expect((await second.promise).error).toEqual({ code: -32603, message: 'run 异常终止：launch 同步抛' });
+    r.end();
+    await r.face.done;
+  });
+
+  it('乙·面收口时退订回执监听（死面不再被回执触达）', async () => {
+    const boot = await bootWithSettlement();
+    expect(boot.unsubscribed).toBe(0);
+    boot.r.end();
+    await boot.r.face.done;
+    expect(boot.unsubscribed).toBe(1);
   });
 
   // —— 03 §10.6 2026-12-03「ACP 挂账清零批」甲：session/load 重放带图用户消息 ——

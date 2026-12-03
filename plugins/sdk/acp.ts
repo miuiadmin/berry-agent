@@ -32,6 +32,16 @@
  *    max_tokens 成功回执；其余 -32603 + errorMessage）；retry_wait_end {aborted}
  *    （退避窗内被打断——驱动不再发 agent_end(aborted)）→ cancelled（B-2：
  *    官方 MUST「停止按钮不静默失效」）；{resumed} 撤销持有。
+ *    **消费对账**（2026-12-03 挂账清零批乙）：completed 只结算本 run 链内确已消费的
+ *    prompt（message_end 携同键 dedupeKey 到达）——终止型收场（工具批批内一致
+ *    terminate，循环早于 followUp 排空 break）时留队的 prompt 由驱动续跑腿消费后随
+ *    该段终态结算；修前第一段终态即全桶齐答 end_turn，后到的 prompt 在内容被处理
+ *    前收到成功应答、回复 chunk 晚于应答（入口组合级锁在 dev 5038814 上实证）。
+ *    **逐条提交回执兜底**（宿主 subscribePromptSettled 注入在场）：终态事件链没覆盖
+ *    到的挂起件按该条自己的 run 回执收口——error → -32603「run 异常终止：…」、未消费
+ *    → -32603「输入未被处理（…勿自动重发）」、injected / wake-refused → -32603
+ *    「输入未被受理」、aborted → cancelled（run 起跑即抛、收口信号未达等崩溃路径不再
+ *    悬挂到连接收口）。
  *
  * 写出背压（ACP 多连接复用批）：writeMessage 写 output 返 false（对端不收）
  * 即入队等 drain，drain 恢复按序冲刷；恒塞面逾帽（缺省 5s）drain 缺席判
@@ -203,6 +213,19 @@ function rawInputOf(argumentsValue: unknown): Record<string, unknown> {
 /** ask 帧型窄化速记 */
 type AskFrame = Extract<SdkWireFrame, { kind: 'ask' }>;
 
+/**
+ * 逐条提交回执（AcpFaceOptions.subscribePromptSettled 的监听载荷——03 §10.6 2026-12-03 挂账
+ * 清零批乙）：`error` 档携 `message`（诊断文案——崩溃原因 / 会话已收口）；其余档为驱动
+ * SubmitResult 的 status 原词。
+ */
+export interface PromptSettled {
+  readonly sessionId: string;
+  /** 该条 prompt 的幂等键（面自铸的 acp-<uuid>——与桶内条目精确命中） */
+  readonly messageId: string;
+  readonly status: 'error' | 'completed' | 'failed' | 'aborted' | 'injected' | 'wake-refused' | (string & {});
+  readonly message?: string;
+}
+
 /* ---------------- 构造面 ---------------- */
 
 /** ACP 面选项（acp-entry 组合根注入——bridge/createSession 与 mcp 形同族） */
@@ -266,6 +289,18 @@ export interface AcpFaceOptions {
    * 在触达本位前拒（-32002 + data.sessionId + data.code）。抛出即不落账。
    */
   readonly setModelSpec?: (sessionId: string, spec: string) => void;
+  /**
+   * 逐条提交回执兜底（03 §10.6 2026-12-03 挂账清零批乙——宿主注入；缺省缺席 = 无兜底）：宿主在
+   * `createServeBridge` 发起 `stack.submitText` 时给每条 `messageId` 挂接它自己的 run promise，
+   * 结算后通知面。面只按自身挂起桶内精确 `messageId` 命中处置——不依赖驱动快照或定时延后
+   * （驱动回执链保证：种子件搭自己起的 run〔含并发帽排队等待〕、busy steer 件搭在飞 run、候跑件
+   * 搭续跑链——每条 prompt 的回执恰在消费它的 run 链结算时结算）。返回退订函数（面收口时调）。
+   *
+   * `status` 字面集 = 宿主合成词 `error`（`submitText` 返回 `undefined` / run promise 拒绝——
+   * 非 SubmitResult 成员）+ 驱动 SubmitResult 原词 `completed` / `failed` / `aborted` / `injected` /
+   * `wake-refused`（宿主原样转发、不另造归一词）。
+   */
+  readonly subscribePromptSettled?: (listener: (settled: PromptSettled) => void) => () => void;
   /**
    * 沙箱档落账位（session/set_mode 扩展面消费）。**拒收契约**（03 篇 2026-12-02
    * 会话动词错误面专门律）：会话不存在/不活跃由面在触达本位前拒（-32002 +
@@ -370,8 +405,21 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   let serverRequestId = 0; // 服务端→客户端请求 id 游标（request_permission——JSON-RPC 请求 id 按连接计域）
   /** roundtrip 应答捕获位（受理事务内收 ack/error/entries/sessions/hello 应答帧；直播帧旁路） */
   let capturingAnswer: { take: (frame: SdkWireFrame) => boolean } | undefined;
-  /** pending session/prompt（acp 请求 id 按会话聚桶——run 终态到达全桶齐应答；同会话并发 prompt 共桶共终态） */
-  const pendingPrompts = new Map<string, unknown[]>();
+  /**
+   * pending session/prompt 条目（按会话聚桶——2026-12-03 挂账清零批乙条目化）：`consumed` =
+   * 该输入已被某 run 段消费（message_end 携同键 dedupeKey 到达）。agent_end(completed) 只结算
+   * 已消费条目（未消费者留队——由驱动续跑腿消费后随该段终态结算，或 run 链收场后由逐条回执
+   * 兜底答「输入未被处理」）；aborted / exhausted 收口信号全桶结算；逐条提交回执另路兜底。
+   */
+  interface PendingPrompt {
+    /** JSON-RPC 请求 id（应答位） */
+    readonly id: unknown;
+    /** 幂等键（acp-<uuid>——durable user/message 的 dedupeKey；回执兜底按它精确命中） */
+    readonly messageId: string;
+    /** 已被某 run 段消费（message_end 携同键到达） */
+    consumed: boolean;
+  }
+  const pendingPrompts = new Map<string, PendingPrompt[]>();
   /**
    * failed 持有档（会话 → 最近一次 agent_end(failed) 的 stopReason / errorMessage——
    * 2026-12-03 批壬）：驱动在可重试失败后先外推 agent_end(failed)，再发
@@ -477,6 +525,22 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     const minted = `msg-live-${++liveMsgCounter}`;
     assistantAnchor.set(sessionId, minted);
     return minted;
+  };
+
+  /**
+   * 消费标记（03 §10.6 2026-12-03 挂账清零批乙）：message_end 的 user 消息原样携 dedupeKey
+   * （= 面自铸的 acp-<uuid>）——同键命中的最早未消费挂起条目标记 consumed。驱动每消费一条
+   * 用户输入（种子 / steer 顶注 / followUp 续跑）都发 message_end，故「已消费 ⇔ 将由本 run
+   * 段的终态结算」。他源 user 消息（TUI / webui 同会话输入——无同键）零命中。
+   */
+  const markConsumed = (sessionId: string, event: AgentEvent): void => {
+    if (event.type !== 'message_end') return;
+    const message = event.message as { role?: unknown; dedupeKey?: unknown };
+    if (message.role !== 'user' || typeof message.dedupeKey !== 'string') return;
+    const bucket = pendingPrompts.get(sessionId);
+    if (bucket === undefined) return;
+    const entry = bucket.find((candidate) => !candidate.consumed && candidate.messageId === message.dedupeKey);
+    if (entry !== undefined) entry.consumed = true;
   };
 
   /**
@@ -640,9 +704,25 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   };
 
   /**
-   * pending prompt 收口信号的执行位：settle = 全桶齐应答并清持有；hold = 记下
-   * 该次失败；release = 撤销持有不结算。桶空时 settle 无应答面（持有照清）。
+   * pending prompt 收口信号的执行位：settle = 结算并清持有（end_turn 只结算已消费条目——
+   * 消费对账律见分支注；叫停 / 失败全桶齐应答）；hold = 记下该次失败；release = 撤销持有
+   * 不结算。桶空时 settle 无应答面（持有照清）。
    */
+  /** 单条挂起 prompt 的应答写出（错误档留诊断日志——错误码表⑥同律） */
+  const answerPrompt = (entry: PendingPrompt, answer: PromptAnswer): void => {
+    if ('error' in answer) {
+      log(`run 失败（回 -32603）：${answer.error}`);
+      writeError(entry.id, JSONRPC_INTERNAL_ERROR, answer.error);
+    } else writeResult(entry.id, { stopReason: answer.stopReason });
+  };
+  /** 燃尽同式应答（持有失败在场取其 stopReason / errorMessage；length → max_tokens 成功回执） */
+  const exhaustedAnswerOf = (sessionId: string, fallbackError: string): PromptAnswer => {
+    const held = heldFailure.get(sessionId);
+    if (held === undefined) return { error: fallbackError };
+    return held.stopReason === 'length'
+      ? { stopReason: 'max_tokens' }
+      : { error: `run 失败：${held.errorMessage ?? '无错误说明'}` };
+  };
   const applyPromptSignal = (sessionId: string, signal: PromptSignal | undefined): void => {
     if (signal === undefined) return;
     if (signal.kind === 'hold') {
@@ -653,18 +733,93 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       heldFailure.delete(sessionId);
       return;
     }
+    // settle 一律清持有（与桶是否在场、结算范围无关——持有只跨「failed → 收口信号」一窗）
     heldFailure.delete(sessionId);
     const bucket = pendingPrompts.get(sessionId);
     if (bucket === undefined) return;
-    pendingPrompts.delete(sessionId);
-    for (const id of bucket) {
-      // 错误码表⑥「有 id 即应答并留诊断日志」——run 失败应答同留痕（2026-12-03 低级遗漏批丁①）
-      if ('error' in signal.answer) {
-        log(`run 失败（回 -32603）：${signal.answer.error}`);
-        writeError(id, JSONRPC_INTERNAL_ERROR, signal.answer.error);
-      } else writeResult(id, { stopReason: signal.answer.stopReason });
+    if ('stopReason' in signal.answer && signal.answer.stopReason === 'end_turn') {
+      // 只结算已消费条目（03 §10.6 2026-12-03 挂账清零批乙）：未消费者是留队的输入——终止型
+      // 收场早于 followUp 排空 break（工具批批内一致 terminate）时流式期入队的 steer 越过本段
+      // agent_end，由驱动续跑腿（runTurns continueConsumption）消费，留待该续跑段终态（修前
+      // 全桶随前一段终态齐答 end_turn——后到的 prompt 在其内容被处理前即收到成功应答、回复
+      // chunk 晚于应答；入口组合级锁「乙：终止型收场」在 dev 5038814 上实证修前帧序
+      // answer1 → answer2 → chunk2）。终答收场形下在队件在同段内即被 followUp 排空消费，
+      // 本判据零差别（序不变式锁「乙：在飞期入队」）
+      const consumed = bucket.filter((entry) => entry.consumed);
+      if (consumed.length === 0) return; // 桶内全未消费——整段续跑，零应答
+      const rest = bucket.filter((entry) => !entry.consumed);
+      if (rest.length === 0) pendingPrompts.delete(sessionId);
+      else pendingPrompts.set(sessionId, rest);
+      for (const entry of consumed) answerPrompt(entry, signal.answer);
+      return;
     }
+    // 叫停 / 失败不续跑——全桶齐结算（未消费件一并收口，不悬挂）
+    pendingPrompts.delete(sessionId);
+    for (const entry of bucket) answerPrompt(entry, signal.answer);
   };
+
+  /**
+   * 逐条提交回执兜底（03 §10.6 2026-12-03 挂账清零批乙）：该 messageId 已由活体事件链结算
+   * 清出桶者一律幂等无动作（正常完成、搁浅续跑与驱动 finally 补发 exhausted 均先于回执结算
+   * 同步完成）；仍在桶内者按①②③④处置。
+   */
+  const onPromptSettled = (settled: PromptSettled): void => {
+    const bucket = pendingPrompts.get(settled.sessionId);
+    if (bucket === undefined) return;
+    const idx = bucket.findIndex((entry) => entry.messageId === settled.messageId);
+    if (idx === -1) return; // 已由事件链结算清出桶——幂等无动作
+    const [entry] = bucket.splice(idx, 1);
+    if (bucket.length === 0) pendingPrompts.delete(settled.sessionId);
+    const wasConsumed = entry!.consumed;
+    const sessionId = settled.sessionId;
+    if (settled.status === 'error') {
+      // ①（提交前会话已收口 / launch 同步抛 / enterRun 之前的崩溃——若有持有失败按燃尽同式）
+      answerPrompt(
+        entry!,
+        heldFailure.has(sessionId)
+          ? exhaustedAnswerOf(sessionId, 'run 异常终止')
+          : { error: `run 异常终止：${settled.message ?? '提交失败'}` },
+      );
+      return;
+    }
+    if (settled.status === 'aborted') {
+      // ②（含并发帽满排队段内停摆 / 中止重验——零 LLM 收场、无 agent_end 发出）
+      answerPrompt(entry!, { stopReason: 'cancelled' });
+      return;
+    }
+    if (settled.status === 'injected' || settled.status === 'wake-refused') {
+      // ④（从未入 run：停摆期只落 durable / 唤醒预算拒收）
+      answerPrompt(entry!, { error: '输入未被受理' });
+      return;
+    }
+    if (settled.status !== 'completed' && settled.status !== 'failed') {
+      // 集外状态词（未来驱动扩型）按 injected 同档并留诊断
+      log(`提交回执携集外状态词（按输入未被受理处置）：${String(settled.status)}`);
+      answerPrompt(entry!, { error: '输入未被受理' });
+      return;
+    }
+    if (!wasConsumed) {
+      // ③（run 链终态而该条仍未消费：待发队列 drop-oldest 驱逐〔无 durable 落账〕/ 留队自愈
+      // 〔随下一条输入带入〕——保守终局答；客户端不得换 messageId 自动重发——留队形下重发 =
+      // 双处理）
+      answerPrompt(
+        entry!,
+        exhaustedAnswerOf(
+          sessionId,
+          '输入未被处理（本条未进入任何 run：或已被待发队列驱逐，或仍留在会话队列、将随下一条输入一并处理——勿自动重发）',
+        ),
+      );
+      return;
+    }
+    // 已消费而回执结算时仍留桶（同步事件链下不可达——消费段的终态事件恒先于回执结算）：
+    // 留诊断日志并按该回执折答，不悬挂
+    log(`提交回执先于终态事件到达（不变式破——按回执折答）：${settled.messageId} ${settled.status}`);
+    answerPrompt(
+      entry!,
+      settled.status === 'completed' ? { stopReason: 'end_turn' } : exhaustedAnswerOf(sessionId, 'run 失败'),
+    );
+  };
+  const unsubscribePromptSettled = options.subscribePromptSettled?.(onPromptSettled);
 
   /** ask 帧 → session/request_permission（审批双向外推——options 映射注释见函数体） */
   const forwardPermission = (frame: AskFrame): void => {
@@ -728,6 +883,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         switch (frame.kind) {
           case 'event': {
             if (frame.sessionId === undefined) return true; // 类型上恒携——防御位
+            markConsumed(frame.sessionId, frame.event);
             const { updates, signal } = updatesOfEvent(frame.sessionId, frame.event);
             for (const update of updates) writeUpdate(frame.sessionId, update);
             applyPromptSignal(frame.sessionId, signal);
@@ -1311,9 +1467,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         // 批」甲）：ACP 的 prompt 不携客户端消息 id——修前按连接计数铸 acp-N，而 durable
         // 查重是会话级跨进程，新 face（换进程 load / resume、多连接复用的第二条连接）
         // 续接后的首问必撞旧 face 的同号键
+        const messageId = `acp-${randomUUID()}`;
         const frame = roundTrip({
           verb: 'prompt',
-          messageId: `acp-${randomUUID()}`,
+          messageId,
           content: parsed.text,
           ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
           sessionId,
@@ -1340,7 +1497,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         // 见 updatesOfEvent 的 agent_end / retry_wait_end 分支，2026-12-03 批壬）
         if (hasId) {
           const bucket = pendingPrompts.get(sessionId) ?? [];
-          bucket.push(id);
+          bucket.push({ id, messageId, consumed: false });
           pendingPrompts.set(sessionId, bucket);
         }
         return;
@@ -1710,6 +1867,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       drainWatch = undefined;
     }
     wire.dispose(); // 在飞 ask 全部 unavailable 收场 + core.close（后续静默）
+    unsubscribePromptSettled?.(); // 逐条提交回执退订（死面不再被回执触达）
     doneResolve(code);
   };
 
