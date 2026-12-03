@@ -876,6 +876,8 @@ describe('questions 多问题提问原语（R141 / R143）', () => {
     expect(qBucket).toHaveLength(3);
     qBucket[2]!.resolve({ q1: { answer: '恢复' } });
     expect(await qAfterThrow).toEqual({ q1: { answer: '恢复' } });
+  });
+});
 
 describe('Wave 3b 契约与核心单源：R147 abort reason 双态 + R148(a) sourceLabel 透传', () => {
   it('R147 ④：多后端竞速他端先答 → 败腿收到的 signal.reason.outcome === "answered"', async () => {

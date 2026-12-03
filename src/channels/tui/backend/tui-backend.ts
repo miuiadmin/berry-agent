@@ -6019,7 +6019,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           entry.settled = true;
           const idx = this.delayedApprovals.indexOf(entry);
           if (idx !== -1) this.delayedApprovals.splice(idx, 1);
-          if (request.approvalId !== undefined) this.approvalOriginNames.delete(request.approvalId);
+          // R147 × R148(a)：他端已答走（outcome === 'answered'）保留 origin 簿记供随后
+          // APPROVAL_SETTLED_EVENT 在父屏落「 · 线程：{jobName}」并清理，仅取消才立即删除
+          const answeredElsewhere =
+            (opts?.signal?.reason as { readonly outcome?: unknown } | undefined)?.outcome === 'answered';
+          if (request.approvalId !== undefined && !answeredElsewhere) {
+            this.approvalOriginNames.delete(request.approvalId);
+          }
           this.syncAttentionTitle();
           resolve('cancel'); // 从未在屏——静默撤销零撤销说明行（07 §4.3 L413）
         };
@@ -6046,7 +6052,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     resolve: (answer: ApprovalAskAnswer) => void,
   ): void {
     if (opts?.signal?.aborted) {
-      if (request.approvalId !== undefined) this.approvalOriginNames.delete(request.approvalId);
+      const answeredElsewhere =
+        (opts.signal.reason as { readonly outcome?: unknown } | undefined)?.outcome === 'answered';
+      if (request.approvalId !== undefined && !answeredElsewhere) {
+        this.approvalOriginNames.delete(request.approvalId);
+      }
       resolve('cancel');
       return;
     }
@@ -6075,12 +6085,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 全屏查看器归属令牌：仅本审批自身收场/abort 时才关闭归属全屏，防排队他件 abort 误关
     const altOwner = Symbol('approval-alt');
     let settled = false;
-    const settleOnce = (answer: ApprovalAskAnswer): void => {
+    const settleOnce = (answer: ApprovalAskAnswer, preserveOrigin = false): void => {
       if (settled) return;
       settled = true;
-      // cancel 收场无后续人批决策行，立即清理 origin 簿记防 Map 无界泄漏
-      if (answer === 'cancel' && request.approvalId !== undefined) {
-        this.approvalOriginNames.delete(request.approvalId);
+      if (request.approvalId !== undefined) {
+        if (answer === 'cancel') {
+          // cancel 收场且非他端答走（R147）：立即清理 origin 簿记防 Map 无界泄漏
+          if (!preserveOrigin) this.approvalOriginNames.delete(request.approvalId);
+        } else {
+          // 批准/拒绝时以实际交互会话刷新 presentedSessionId（消除排队期间切焦滞后——F2）
+          const existing = this.approvalOriginNames.get(request.approvalId);
+          if (existing !== undefined) {
+            this.approvalOriginNames.set(request.approvalId, {
+              jobName: existing.jobName,
+              presentedSessionId: this.sessionId,
+            });
+          }
+        }
       }
       resolve(answer);
     };
@@ -6110,7 +6131,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       panel,
       () => {
         if (this.approvalAltOwner === altOwner) this.closeAlt();
-        settleOnce('cancel');
+        const answeredElsewhere =
+          (opts?.signal?.reason as { readonly outcome?: unknown } | undefined)?.outcome === 'answered';
+        settleOnce('cancel', answeredElsewhere);
       },
       opts?.signal,
       '⏹ 已取消审批',

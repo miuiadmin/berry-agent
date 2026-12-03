@@ -1707,11 +1707,16 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
   });
 
   it('ask 浮层开层撤防抖窗：连打后在 20ms 防抖窗内即时开层（confirm）撤在途查询不落层（修前删 cancel 必红）', async () => {
-    // 乙 C1 还原回归锁：confirm 不走 R146 打字延后，在 20ms 防抖窗未到期前即时开层并调用 autocompleteCompleter.cancel()
+    // 乙 C1 / 二轮 F3 还原回归锁：confirm 在 20ms 防抖窗内即时开层并调用 autocompleteCompleter.cancel()；
+    // 计数 queryCalls 并在 20ms 窗内先关闭 confirm（撤去 onResult 的 stack.size > 0 兜底），删 cancel 必双红
+    let queryCalls = 0;
     const { io, backend, clock, pump } = makeInteractive(
       {
         autocomplete: {
-          commands: (query) => (query === 'he' ? [{ label: '/help', detail: '帮助', replacement: '/help ' }] : []),
+          commands: (query) => {
+            queryCalls++;
+            return query === 'he' ? [{ label: '/help', detail: '帮助', replacement: '/help ' }] : [];
+          },
         },
       },
       14,
@@ -1720,12 +1725,13 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
     const p = backend.confirm('是否继续当前操作？'); // 20ms 窗内即时开层（不经 R146 1s 打字延后）
     pump();
     expect(stripAnsi(io.bytes)).toContain('是否继续当前操作？');
-    io.bytes = '';
-    completePump(clock); // 推进 20ms 防抖窗：若未 cancel，此处必写出弹层候选「帮助」
-    expect(stripAnsi(io.bytes)).not.toContain('帮助');
-    io.emitInput('y');
+    io.emitInput('y'); // 仍在 20ms 窗内关闭 confirm，移出 stack.size > 0 兜底
     pump();
     await expect(p).resolves.toBe(true);
+    io.bytes = '';
+    completePump(clock); // 推进 20ms 防抖窗：若未 cancel，此处必调用 commands 并在空栈落出「帮助」
+    expect(queryCalls).toBe(0);
+    expect(stripAnsi(io.bytes)).not.toContain('帮助');
   });
 
   it('R146 延后审批开层清已展开补全弹层：打字展开弹层后审批到点开层，开层帧不再显示旧弹层', async () => {
@@ -18968,9 +18974,11 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
     backend.stop();
     expect(backend.lifecycle).toBe('disposed');
 
-/* ==================================================================================================
- * Wave 3b 审批面板族回归锁（R41 / R145 / R146 / R147 / R148(a) / R143 ④）
- * ================================================================================================== */
+    /* ==================================================================================================
+     * Wave 3b 审批面板族回归锁（R41 / R145 / R146 / R147 / R148(a) / R143 ④）
+     * ================================================================================================== */
+  });
+});
 
 describe('Wave 3b 审批面板族（R41 / R145 / R146 / R147 / R148(a) / R143 ④）', () => {
   it('R145 ③④⑤：inline 下 ctrl+a 开 alt 屏「E X E C」无 `$ `、q 回审批弹层且面板仍在场、1049 往返恰一次、编辑器光标不动', async () => {
@@ -19715,6 +19723,59 @@ describe('Wave 3b 审批面板族（R41 / R145 / R146 / R147 / R148(a) / R143 �
     await expect(p3).resolves.toBe('cancel');
     await expect(p4).resolves.toBe('cancel');
     expect(originMap.size).toBe(0);
+  });
+
+  it('二轮乙 F1：R147 他端答走（outcome=answered）在屏与延后两态均保留 approvalOriginNames 供随后落行消费并清零', async () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 16);
+    // 1. 在屏态：他端答走 abort({ outcome: 'answered' }) → 静默关层且保留簿记直到落行消费
+    const ac1 = new AbortController();
+    const p1 = backend.askApproval(
+      's1',
+      {
+        approvalId: 'ap-else-1',
+        summary: '改 a.ts',
+        toolName: 'write',
+        origin: { jobName: '远端甲', sessionId: 'child-1' },
+      },
+      { signal: ac1.signal },
+    );
+    pump();
+    io.bytes = '';
+    ac1.abort({ outcome: 'answered' });
+    pump();
+    await expect(p1).resolves.toBe('cancel');
+    expect(stripAnsi(io.bytes)).not.toContain('已取消审批');
+    expect(backend.wasApprovalPresentedIn('ap-else-1', 's1')).toBe(true); // 修前红：false（提前 delete）
+    io.bytes = '';
+    backend.appendApprovalDecisionLine({ decision: 'approve', summary: '改 a.ts', approvalId: 'ap-else-1' });
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('线程：远端甲');
+    expect(backend.wasApprovalPresentedIn('ap-else-1', 's1')).toBe(false); // 消费后清零
+
+    // 2. 延后队列态：打字期入队 → 他端答走 abort({ outcome: 'answered' }) → 同样保留簿记直到落行消费
+    io.emitInput('x');
+    pump();
+    const ac2 = new AbortController();
+    const p2 = backend.askApproval(
+      's1',
+      {
+        approvalId: 'ap-else-2',
+        summary: '改 b.ts',
+        toolName: 'write',
+        origin: { jobName: '远端乙', sessionId: 'child-2' },
+      },
+      { signal: ac2.signal },
+    );
+    pump();
+    clock.advance(200);
+    ac2.abort({ outcome: 'answered' });
+    await expect(p2).resolves.toBe('cancel');
+    expect(backend.wasApprovalPresentedIn('ap-else-2', 's1')).toBe(true); // 修前红：false
+    io.bytes = '';
+    backend.appendApprovalDecisionLine({ decision: 'approve', summary: '改 b.ts', approvalId: 'ap-else-2' });
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('线程：远端乙');
+    expect(backend.wasApprovalPresentedIn('ap-else-2', 's1')).toBe(false);
   });
 });
 

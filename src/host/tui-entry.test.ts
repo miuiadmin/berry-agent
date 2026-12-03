@@ -5243,6 +5243,8 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
 
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+});
 
 describe('Wave 3b 审批面板宿主装配接线（R148(a) onFocusSession / sessionTitleOf / approvalId 决策行）', () => {
   it('tui-entry 装配词法与行为锁：onFocusSession 接 stack.channels.focus 且 approval/settled 透传 approvalId', () => {
