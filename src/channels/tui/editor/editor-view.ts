@@ -21,8 +21,11 @@
  * - 长行折行（词边界软折 + 超宽词字素硬折——2026-12-02 R30 翻档）的视觉行视口
  *   ——光标恒可视（渲染时滚动夹取）；折点悬挂空白只落 region 内（越右界裁剪）
  *   、悬挂位光标列钳 region 末格；
- * - 滚动指示 ↑N / ↓N overlay 写首/末内容行右端（有溢出才显；按视口宽度
- *   阈值取全形/紧凑形，不再依框形）；
+ * - 滚动指示按 `maxHeight` 在场与否分档（R69——07 篇 L211 翻档注 / 设计稿 §5.2 R-g）：
+ *   `setMaxHeight` 注入声明帽后取**右内衬列单列 dim `↑`／`↓` 无计数**形（对位 codex
+ *   chat_composer.rs:5038-5056：写在正文区右侧恒空的内衬列，不遮挡正文列、底色带
+ *   连续）；声明帽缺席（inline 主屏现状）维持既有 ` ↑ N 更多 ` 全形 / `↑N` 紧凑
+ *   overlay（R-1 右缘 1 列在内容不足时让位，故内衬列非恒在——窄宽无内衬列即不写）；
  * - IME 预编辑段以下划线样式呈现于光标处（不并入正文——正文归模型提交路）；
  * - **R56 回搜呈现两件**（07 §4.1 L276）：match 态正文命中段 inverse + bold
  *   （codex REVERSED | BOLD——history_search.rs:428-444）、搜索行 query 后缀
@@ -66,6 +69,13 @@ export class EditorView implements Renderable {
   private scrollOffset = 0;
   /** 最大可视行数（resize 随动可变——批 10k 遗漏修：装配层按新几何 setMaxVisibleLines） */
   private maxVisibleLines: number;
+  /**
+   * 声明高帽在场位（R69）：null = 无显式帽（inline 主屏现状——滚动指示维持既有 overlay
+   * 计数形）；非 null = `SurfaceOptions.maxHeight` 在场（owned——呈现帽同步夹至该值、
+   * 滚动指示改右内衬列单列 dim `↑`／`↓` 无计数）。帽随几何重算仍归 `setMaxVisibleLines`
+   * 单源——置 null 只回「声明帽缺席」，不改呈现帽现值。
+   */
+  private declaredMaxHeight: number | null = null;
   /** 上次呈现行数（迟滞带决策输入——R3 批 10j） */
   private lastShownLines = 0;
   /** 呈现最小高（缺省规范值 3——五件批 A+B；底铬瞬时输入行显式 1 回归旧几何） */
@@ -225,6 +235,24 @@ export class EditorView implements Renderable {
     const next = Math.max(1, cap);
     if (next === this.maxVisibleLines) return;
     this.maxVisibleLines = next;
+  }
+
+  /**
+   * 声明高帽注入（R69——对位 `SurfaceView.setMaxHeight` 契约的编辑器侧消费位）：
+   * - 非 null：`maxHeight` 在场（owned——`editorHeightCapForMode(rows, 'owned')` 值）→
+   *   呈现帽同步夹至该值（与 `setMaxVisibleLines` 同源同效果）且内部滚动指示切换为
+   *   右内衬列单列 dim `↑`／`↓` 无计数（codex chat_composer.rs:5038-5056）；
+   * - null：声明帽缺席（inline）→ 呈现帽维持现值（帽随几何归 `setMaxVisibleLines`
+   *   单源）、指示维持既有 overlay 计数形——inline 主屏逐字节等价的构造位。
+   * 非有限正数按 `Math.max(1, floor)` 钳制；`Infinity` 视同缺席（无显式帽）。
+   */
+  setMaxHeight(maxHeight: number | null): void {
+    if (maxHeight === null || !Number.isFinite(maxHeight)) {
+      this.declaredMaxHeight = null;
+      return;
+    }
+    this.declaredMaxHeight = Math.max(1, Math.floor(maxHeight));
+    this.setMaxVisibleLines(this.declaredMaxHeight);
   }
 
   /**
@@ -532,14 +560,56 @@ export class EditorView implements Renderable {
     }
   }
 
-  /* ---------------- 滚动指示 overlay（框退役——写首/末内容行右端） ---------------- */
+  /* ---------------- 滚动指示 overlay（框退役——写首/末内容行右端；声明帽缺席形） ---------------- */
 
   private drawIndicators(buffer: CellBuffer, region: Region, totalLines: number, innerH: number, rowOff: number): void {
     const above = this.scrollOffset;
     const below = totalLines - this.scrollOffset - innerH;
+    // 声明帽在场（R69 owned）：右内衬列单列 dim ↑/↓ 无计数——不占正文列
+    if (this.declaredMaxHeight !== null) {
+      this.drawInsetIndicators(buffer, region, above, below, innerH, rowOff);
+      return;
+    }
     // 首/末**内容行**右端（偏移含回搜行——垫行/搜索行不写指示）
     if (above > 0) this.writeIndicator(buffer, region.row + rowOff, region, above, '↑');
     if (below > 0) this.writeIndicator(buffer, region.row + rowOff + innerH - 1, region, below, '↓');
+  }
+
+  /**
+   * 右内衬列滚动指示（R69——codex chat_composer.rs:5038-5056 对位）：顶部有隐藏行 →
+   * 首**内容行**右内衬列 `↑`；底部有隐藏行 → 末内容行右内衬列 `↓`；单列、dim、无计数。
+   * - 内衬列 = region 末列（R-1 右缘恒空 1 列）；宽 ≤ 3 时内容区仅 1 列、右缘让位
+   *   守卫已 waiver 该列（`innerWidth`）——无内衬列即不写，不覆盖单列正文；
+   * - 不遮挡正文列：内衬列已被可见字符占用（组字三段 / 回搜高亮的右界整字截断可达
+   *   末列）时该行不画——内容胜出；空白格（含底色带铺底的空格）可写，带连续不凿洞；
+   * - 视口高 1 且上下皆溢出时两指示同行同列——↓ 后写胜出（codex 同形）。
+   */
+  private drawInsetIndicators(
+    buffer: CellBuffer,
+    region: Region,
+    above: number,
+    below: number,
+    innerH: number,
+    rowOff: number,
+  ): void {
+    if (innerH <= 0 || region.width <= PREFIX_WIDTH + RIGHT_PAD) return; // 无内衬列（宽 ≤ 3）
+    const col = region.col + region.width - 1;
+    const style = this.indicatorStyle;
+    if (above > 0) this.writeInsetIndicator(buffer, region.row + rowOff, col, '↑', style);
+    if (below > 0) this.writeInsetIndicator(buffer, region.row + rowOff + innerH - 1, col, '↓', style);
+  }
+
+  /** 右内衬单格写入（可见字符占用时不覆盖——不遮挡正文列） */
+  private writeInsetIndicator(
+    buffer: CellBuffer,
+    row: number,
+    col: number,
+    arrow: '↑' | '↓',
+    style: Readonly<CellStyle>,
+  ): void {
+    const cell = buffer.getCell(row, col);
+    if (cell !== null && cell.grapheme !== ' ') return;
+    buffer.setCell(row, col, arrow, style);
   }
 
   /**

@@ -10,7 +10,7 @@
  * 残余如实返回（兜底归 MainScreen baseRow 钳 0——条款只兜不截模态栈）。
  */
 import { describe, expect, it } from 'vitest';
-import { allocateFixedBudget, EDITOR_MIN_HEIGHT } from './fixed-budget.js';
+import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows } from './fixed-budget.js';
 
 describe('allocateFixedBudget 固定区段优先级截断', () => {
   it('预算充足：恒等直通零截断（各段原值 + statusWanted 直通）', () => {
@@ -292,5 +292,83 @@ describe('allocateFixedBudget 固定区段优先级截断', () => {
       statusWanted: 1,
     });
     expect(hidden).toMatchObject({ popup: 0, editor: 2, status: 1, total: 3 });
+  });
+
+  it('owned 底部区上限参数 maxTotalRows：缺席维持 rows-1，在场按 min(rows-1, maxTotalRows) 夹紧总预算', () => {
+    // 缺席或非有限值维持 rows - 1
+    expect(fixedBudgetRows(30)).toBe(29);
+    expect(fixedBudgetRows(30, Infinity)).toBe(29);
+    // owned 上限更紧时夹紧；更宽时不突破 rows - 1；极小值下限兜 1
+    expect(fixedBudgetRows(30, 12)).toBe(12);
+    expect(fixedBudgetRows(30, 50)).toBe(29);
+    expect(fixedBudgetRows(30, 0)).toBe(1);
+
+    const baseInput = {
+      viewportRows: 30,
+      overlay: 0,
+      ask: 0,
+      popup: 4,
+      editor: 8,
+      editorContent: 6,
+      todo: 5,
+      tool: 3,
+      statusWanted: 2,
+    };
+    // 缺席 maxTotalRows：预算 29，总和 22 零截断
+    expect(allocateFixedBudget(baseInput)).toMatchObject({
+      editor: 8,
+      todo: 5,
+      tool: 3,
+      popup: 4,
+      status: 2,
+      total: 22,
+    });
+    // 传入第二参 maxTotalRows=10：总预算夹至 10 → 编辑器收至 6、tool 隐、todo 隐、status 行2 隐（保行1）、popup 缩至 3 → total=10
+    const viaArg = allocateFixedBudget(baseInput, 10);
+    expect(viaArg).toMatchObject({
+      editor: 6,
+      tool: 0,
+      todo: 0,
+      status: 1,
+      popup: 3,
+      total: 10,
+    });
+    // 传入 input.maxTotalRows=10 同效
+    const viaField = allocateFixedBudget({ ...baseInput, maxTotalRows: 10 });
+    expect(viaField).toEqual(viaArg);
+  });
+
+  it('maxTotalRows 不改梯位与硬地板：恒保段（overlay / ask / 行1）仍满高不截、内容行仍不被噬——极端形如实返回', () => {
+    // 视口 30 行、上限 6：overlay 2 + ask 1 + 编辑器内容 5 + 行1 = 9 > 6——恒保段不动刀、
+    // 编辑器收至内容高 5 后不再下压（内容行硬地板不变式），total 如实 9（夹紧归 OwnedRoot 落位）
+    const out = allocateFixedBudget(
+      {
+        viewportRows: 30,
+        overlay: 2,
+        ask: 1,
+        popup: 0,
+        editor: 7,
+        editorContent: 5,
+        todo: 4,
+        tool: 2,
+        statusWanted: 2,
+      },
+      6,
+    );
+    expect(out).toMatchObject({ overlay: 2, ask: 1, editor: 5, todo: 0, tool: 0, status: 1, total: 9 });
+    // 无 overlay / ask 形：编辑器内容行独撑也如实返回（梯不夹编辑器内容行——R69 inline
+    // 无显式帽「仅受牺牲梯钳制」在现行梯不成立的前置缺口锁；加末位硬夹须规范先行）
+    const lone = allocateFixedBudget({
+      viewportRows: 7,
+      overlay: 0,
+      ask: 0,
+      popup: 0,
+      editor: 12,
+      editorContent: 10,
+      todo: 0,
+      tool: 0,
+      statusWanted: 1,
+    });
+    expect(lone).toMatchObject({ editor: 10, status: 1, total: 11 });
   });
 });

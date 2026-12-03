@@ -26,8 +26,10 @@ import {
   renderBlockLines,
   renderBlockStyledLines,
   renderSlotTailLines,
+  renderSlotTailStyledLines,
   shortIdOf,
   sliceHistoryWindow,
+  slotLineCount,
   stableSlotLineCount,
   TRANSCRIPT_BLOCK_CAP,
   type TranscriptBlock,
@@ -1442,6 +1444,97 @@ describe('renderSlotTailLines 尾窗渲染（渲染热路径 D1——冻结前�
               expect(tail.total).toBe(full.length);
               expect(tail.lines).toEqual(full.slice(expectStart));
             }
+          }
+        }
+      }
+    }
+  });
+
+  it('不序列化 styled 出口字节等价锁（B5）：renderSlotTailStyledLines(...).map(styledLineToAnsi) 与 renderSlotTailLines 逐行 100% 等价', () => {
+    // 覆盖普通正文、代码块、表格、OSC-8 链接、思考折叠/展开、纯文本降档、双 leadingGap、多起点与尾窗裁剪（含 URL-only 越宽行）
+    const urlText = '前导行\n\nhttps://example.com/' + 'segment-'.repeat(10) + 'end\n\n尾行';
+    const corpus = [...DOC_TEXTS, urlText];
+    for (const docText of corpus) {
+      for (const w of [40, 20, 7]) {
+        const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+        doc.update(docText);
+        const thinkingDoc = new StreamingMarkdown();
+        thinkingDoc.update('# 想法\n\n```ts\nconst n = 42;\n```\n\n思考正文');
+        const shapes = [
+          d1Slot({ doc }),
+          d1Slot({ doc, thinking: '折叠思考摘要' }),
+          d1Slot({
+            doc,
+            thinking: '# 想法\n\n```ts\nconst n = 42;\n```\n\n思考正文',
+            thinkingDoc,
+            thinkingExpanded: true,
+          }),
+          d1Slot({ doc: null, text: '纯文本降档段落\n第二行继续' }),
+          d1Slot({ doc: null, text: '降档 + 思考', thinking: '折叠思考' }),
+        ];
+        for (const slot of shapes) {
+          for (const gap of [true, false]) {
+            const fullTail = renderSlotTailLines(slot, w, 0, gap);
+            const starts = [0, 1, Math.max(0, fullTail.total - 3), fullTail.total, fullTail.total + 2];
+            const caps = [1, 2, 4, Math.max(1, fullTail.total - 1), Number.POSITIVE_INFINITY];
+            for (const startRow of starts) {
+              for (const cap of caps) {
+                const expected = renderSlotTailLines(slot, w, startRow, gap, cap).lines;
+                const styled = renderSlotTailStyledLines(slot, w, startRow, gap, cap);
+                expect(styled.map(styledLineToAnsi), `w=${w} gap=${gap} start=${startRow} cap=${cap}`).toEqual(
+                  expected,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('styled 出口视口窗口帽 maxRows（B5 owned 转录视口相交窗）：行集 ≡ 无帽尾窗前缀、缺省无穷零变', () => {
+    // 动机：owned TranscriptView 离底浏览活槽中段时视口相交窗 [a, b) 只需 b−a 行——
+    // 无帽形会自 a 渲到槽尾（3600 行槽深滚 = 整槽物化），maxRows 自窗首截断
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    doc.update('# 标\n\n段落一\n\n```ts\nconst a = 1;\nconst b = 2;\n```\n\n- 项一\n- 项二\n\n尾段正文');
+    const thinkingDoc = new StreamingMarkdown();
+    thinkingDoc.update('思考正文段落\n\n第二段思考');
+    const slot = d1Slot({ doc, thinking: '# 想法\n\n思考正文', thinkingDoc, thinkingExpanded: true });
+    const total = slotLineCount(slot, 30, true);
+    expect(total).toBeGreaterThan(8);
+    for (const start of [0, 1, 3, total - 2]) {
+      const full = renderSlotTailStyledLines(slot, 30, start, true);
+      for (const maxRows of [0, 1, 3, 8, Number.POSITIVE_INFINITY]) {
+        const windowed = renderSlotTailStyledLines(slot, 30, start, true, Number.POSITIVE_INFINITY, maxRows);
+        const take = Number.isFinite(maxRows) ? Math.min(full.length, Math.max(0, maxRows)) : full.length;
+        expect(windowed, `start=${start} max=${maxRows}`).toEqual(full.slice(0, take));
+      }
+    }
+    // 与 ANSI 出口对拍：maxRows 截断形 ≡ 无帽 ANSI 尾窗的前缀切片
+    const ansiFull = renderSlotTailLines(slot, 30, 2, true).lines;
+    const windowedStyled = renderSlotTailStyledLines(slot, 30, 2, true, Number.POSITIVE_INFINITY, 4);
+    expect(windowedStyled.map(styledLineToAnsi)).toEqual(ansiFull.slice(0, 4));
+  });
+
+  it('slotLineCount 观察面与尾窗渲染 total 同源（B5 owned 布局算术的计数腿）', () => {
+    // 布局算术每帧需先知槽总行数（定位视口相交窗）——计数不得触发渲染；
+    // 与 renderSlotTailLines(...).total 逐形逐宽逐垫相等（漂移即红）
+    for (const docText of DOC_TEXTS) {
+      for (const w of [40, 20, 7]) {
+        const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+        doc.update(docText);
+        const thinkingDoc = new StreamingMarkdown();
+        thinkingDoc.update('# 想法\n\n思考正文段落内容');
+        const shapes = [
+          d1Slot({ doc }),
+          d1Slot({ doc, thinking: '折叠思考' }),
+          d1Slot({ doc, thinking: '# 想法\n\n思考正文', thinkingDoc, thinkingExpanded: true }),
+          d1Slot({ doc: null, text: '纯文本降档段落\n第二行继续' }),
+          d1Slot({ doc: null, text: '', thinking: '' }),
+        ];
+        for (const slot of shapes) {
+          for (const gap of [true, false]) {
+            expect(slotLineCount(slot, w, gap), `w=${w} gap=${gap}`).toBe(renderSlotTailLines(slot, w, 0, gap).total);
           }
         }
       }

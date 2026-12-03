@@ -32,3 +32,43 @@ export {
   type ViewStackPushOptions,
   type ViewTransitionKeyGuardState,
 } from './view-stack.js';
+export {
+  ABOVE_SLOT_SEGMENTS,
+  BELOW_SLOT_SEGMENTS,
+  BottomArea,
+  EMPTY_BOTTOM_STACK,
+  LOW_YIELD_SEGMENT_IDS,
+  POPUP_DOWNGRADE_TRIGGER_SEGMENTS,
+  RESERVED_BELOW_SEGMENTS,
+  VIEW_SEGMENT_IDS,
+  bottomFlowHeight,
+  centeredDialogWidth,
+  resolvePopupPlacement,
+  type BottomAreaInput,
+  type BottomAreaStackFace,
+  type BottomCursorHost,
+  type BottomLayout,
+  type BottomSegmentPlacement,
+  type PopupPlacementGates,
+} from './bottom-area.js';
+export {
+  BlockCell,
+  RenderedBlockCell,
+  detailedBlockOf,
+  identityOfBlock,
+  leadingGapOfCell,
+  type BlockCellOptions,
+  type LeadingGapAwareCell,
+  type RenderedBlockCellOptions,
+  type TranscriptCell,
+} from './transcript-cell.js';
+export {
+  DEFAULT_LAYOUT_CACHE_MAX_BYTES,
+  DEFAULT_LAYOUT_CACHE_MAX_ENTRIES,
+  TranscriptView,
+  type LayoutCacheStats,
+  type StickyPromptHeaderState,
+  type SyncCellsOptions,
+  type TranscriptContentAnchor,
+  type TranscriptViewOptions,
+} from './transcript-view.js';
