@@ -732,3 +732,115 @@ describe('TUI 入口 owned 腿（B6——全屏转录驱动经真 pty：1049 进
     150_000,
   );
 });
+
+describe('Wave 3b R91 退出序两件真终端腿（07 §4.1 L252——两会话在飞退出确认 + 关闭期反馈）', () => {
+  // Wave 3b R91 真终端腿：两会话（A 聚焦空稿、B 驱动在飞，使用纯内存悬停桩 provider，
+  // 零网络零真凭证）→ ctrl+d → 确认帧「退出并停止 1 个运行中任务？」可见且进程不退 →
+  // esc → 仍在屏（键入 zqxv 落稿）→ 清稿后 ctrl+d → ↓ + Enter 选「停止任务并退出」→
+  // 见「正在关闭…」并干净退 0 + 终端态复原。
+  it.skipIf(!hasPtyRelay())(
+    'Wave 3b R91 两会话在飞真终端：ctrl+d → 确认帧可见 → esc → 仍在屏 → 确认退出 0',
+    async () => {
+      const dataDir = makeTmpDir('tui-pty-r91-data-');
+      const wsDir = makeTmpDir('tui-pty-r91-ws-');
+      const scriptDir = makeTmpDir('tui-pty-r91-script-');
+      const relayPath = join(scriptDir, 'pty-relay.py');
+      const entryPath = join(scriptDir, 'r91-entry.mts');
+      writeFileSync(relayPath, PTY_RELAY_PY);
+      const script = [
+        `const root = process.argv[2];`,
+        `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+        `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+        `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+        `const faux = fauxProvider({ provider: 'faux-pty', models: [{ id: 'm1' }] });`,
+        `faux.setResponses([async (_c, opts) => {`,
+        `  await new Promise((resolve) => {`,
+        `    if (opts?.signal?.aborted) { resolve(); return; }`,
+        `    opts?.signal?.addEventListener('abort', () => resolve(), { once: true });`,
+        `  });`,
+        `  return { role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }, stopReason: 'stop', timestamp: 1 };`,
+        `}]);`,
+        `const code = await runTuiEntry({`,
+        `  flags: { noPlugins: false, debug: false },`,
+        `  version: 'e2e-r91',`,
+        `  providers: [faux.provider],`,
+        `  model: 'faux-pty/m1',`,
+        `  onRuntime: attachRuntime,`,
+        `  onStack: (stack) => {`,
+        `    setTimeout(() => {`,
+        `      const b = stack.manager.create({ workspaceRoot: stack.workspaceAnchor(), origin: 'conversation', title: '后台任务' });`,
+        `      void stack.driverOf(b.sessionId)?.submit('hold');`,
+        `    }, 150);`,
+        `  },`,
+        `});`,
+        `process.exit(code);`,
+      ].join('\n');
+      writeFileSync(entryPath, script);
+      const hostEnv = { ...process.env };
+      delete hostEnv.BERRY_AGENT_MODEL;
+      const child = spawn('python3', [relayPath, process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
+        env: {
+          ...hostEnv,
+          BERRY_AGENT_DATA_DIR: dataDir,
+          BERRY_AGENT_DB_PATH: '',
+          BERRY_AGENT_LOG_LEVEL: 'silent',
+          BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+          FAUX_PTY_API_KEY: 'e2e-ready',
+          TERM: 'xterm-256color',
+        },
+        cwd: wsDir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      children.push(child);
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      const exitedPromise = waitExit(child);
+      let exited = false;
+      void exitedPromise.then(() => {
+        exited = true;
+      });
+      const getOut = (): string => out;
+      const send = (bytes: string): void => {
+        child.stdin.write(bytes);
+      };
+
+      // 起屏就绪 + B 会话 run 已起跑（OSC 9;4;3 进度忙态即活证）
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(out, '\x1b]0;') >= 1, getOut);
+      await waitFor('后台会话 B 进忙态（OSC 9;4;3）', 30_000, () => count(out, '\x1b]9;4;3') >= 1, getOut);
+      await sleep(300);
+
+      // ctrl+d → 弹确认帧且不退出
+      send('\x04');
+      await waitFor('确认帧可见', 15_000, () => out.includes('退出并停止 1 个运行中任务？'), getOut);
+      await sleep(600);
+      expect(exited).toBe(false); // 修前红：直退
+
+      // Esc → 面板收、仍在屏（输入 zqxv 回显落稿即正向证据）
+      send('\x1b');
+      await sleep(300);
+      expect(exited).toBe(false);
+      const beforeDraft = count(out, 'zqxv');
+      send('zqxv');
+      await waitFor('Esc 后仍在屏（草稿落框）', 10_000, () => count(out, 'zqxv') > beforeDraft, getOut);
+
+      // 清稿后再次 ctrl+d → ↓ + Enter 选「停止任务并退出」→ 见「正在关闭…」并干净退 0
+      send('\x03');
+      await sleep(250);
+      await sleep(900); // 越过 R94 守卫窗
+      send('\x04');
+      await waitFor('二次确认帧可见', 15_000, () => count(out, '退出并停止 1 个运行中任务？') >= 2, getOut);
+      await sleep(200);
+      send('\x1b[B'); // ↓ → 停止任务并退出
+      await sleep(150);
+      send('\r');
+      await assertCleanExitRestored({ output: getOut, exited: exitedPromise, send });
+      expect(out).toContain('正在关闭…');
+    },
+    150_000,
+  );
+});

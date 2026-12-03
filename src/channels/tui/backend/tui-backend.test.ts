@@ -45,7 +45,7 @@ import { buildUsageLines, formatTokensCompact } from '../panels/usage-viewer.js'
 import { buildOsc52Copy } from './osc.js';
 import { builtinPalette, DEFAULT_THEME, detectColorDepth, resolveTheme } from '../theme/index.js';
 import { AltScreenHost } from '../overlay/alt-screen.js';
-import { ApprovalPanel, SelectPanel } from '../overlay/select-confirm.js';
+import { ApprovalPanel, ConfirmPanel, SelectPanel } from '../overlay/select-confirm.js';
 import { ListSelectionView, centeredDialogWidth } from '../surface/index.js';
 import { editorHeightCapForMode } from '../editor/height-cap.js';
 import { OwnedDriver, type ScreenDriverFactory } from '../drivers/index.js';
@@ -1153,12 +1153,18 @@ describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
   });
 
   it('ctrl+c 闲态空稿 → onQuit（R26 ⑥——闲态直接请求退出、无二次确认）；ctrl+d 空框 → onQuit（两态之空稿腿）', () => {
-    const { io, calls } = makeInteractive();
-    io.emitInput('\x03');
-    expect(calls.quit).toBe(1); // 修前红锚：ctrl+c 恒 onInterrupt（闲态空稿 no-op 或打断）
-    expect(calls.interrupted).toEqual([]);
-    io.emitInput('\x04');
-    expect(calls.quit).toBe(2);
+    const first = makeInteractive();
+    first.io.emitInput('\x03');
+    expect(first.calls.quit).toBe(1); // 修前红锚：ctrl+c 恒 onInterrupt（闲态空稿 no-op 或打断）
+    expect(first.calls.interrupted).toEqual([]);
+    // R91 ② 关闭期幂等：已进关闭期后再击 ctrl+d 全吞不二次触发 onQuit
+    first.io.emitInput('\x04');
+    expect(first.calls.quit).toBe(1);
+
+    const second = makeInteractive();
+    second.io.emitInput('\x04');
+    expect(second.calls.quit).toBe(1);
+    expect(second.calls.interrupted).toEqual([]);
   });
 
   it('ctrl+d 非空草稿 = 删后一字不退（R26 两态——editor.delete-forward 键路真可达）；ask 浮层在场同路收层转 onQuit（不变位）', async () => {
@@ -1286,18 +1292,19 @@ describe('TuiBackend 提交路由', () => {
   });
 
   it("'/quit' 是 /exit 的隐藏别名（R06 翻档——2026-12-02 TUI 对标 Codex 批）：恰零参 → onQuit；带参形 error 用法提示（R72 用法错误统一 error 档）；永不兜底进 onSubmit（修前红：退役词落 onSubmit）", () => {
+    // 带参形须先于零参退出验证：R91 ② 退出成立后进入关闭期全吞后续输入（含再击 /quit）
     const { io, calls, pump } = makeInteractive();
-    io.emitInput('/quit\r');
-    pump();
-    expect(calls.quit).toBe(1); // 隐藏别名键入即生效——与 /exit 同一退出路（07 §4.1 R06 批注②）
-    expect(calls.submitted).toEqual([]); // 前端生命周期词永不兜底进模型消息
     io.emitInput('/quit now\r'); // 带参形 = 用法 fail-loud 同 /exit 律
     pump();
     expect(io.bytes).toContain('✗'); // R72：用法错误统一 error 档（修前 warn ⚠）
     expect(io.bytes).not.toContain('⚠');
     expect(io.bytes).toContain('不带参数');
-    expect(calls.quit).toBe(1); // 不退出
+    expect(calls.quit).toBe(0); // 不退出
     expect(calls.submitted).toEqual([]); // 终局消费不兜底
+    io.emitInput('/quit\r');
+    pump();
+    expect(calls.quit).toBe(1); // 隐藏别名键入即生效——与 /exit 同一退出路（07 §4.1 R06 批注②）
+    expect(calls.submitted).toEqual([]); // 前端生命周期词永不兜底进模型消息
   });
 
   it('带参形 /exit xxx → error 用法提示不退出（R72）；尾随空白 trim 后恰命中仍退出', () => {
@@ -5820,8 +5827,8 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
   it('B1 只读门判类：查看 / 切出 / 退出类已注册命令真实键入全放行（/sessions /status /history /help /exit）；普通文本 / /compact / 未注册词 / !直达 / Tab 候跑全拦', async () => {
     const { io, backend, runs, shells, dispatched, calls, focusBusy, pump } = ownedRig('delegation');
     focusBusy();
-    // 放行组：查看 / 切出 / 退出类命令真实键入回车
-    for (const cmd of ['/sessions\r', '/status\r', '/history\r', '/help\r', '/exit\r']) {
+    // 放行组：查看 / 切出类命令真实键入回车（/exit 置后验证——R91 ② 退出成立后关闭期全吞后续输入）
+    for (const cmd of ['/sessions\r', '/status\r', '/history\r', '/help\r']) {
       io.bytes = '';
       io.emitInput(cmd);
       pump();
@@ -5831,7 +5838,6 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
     }
     expect(dispatched).toEqual(['/sessions', '/history', '/help']);
     expect(runs).toEqual(['status']);
-    expect(calls.quit).toBe(1);
     expect(calls.submitted).toEqual([]);
     // 拦截组：/compact（写/变会话命令）、/claer（未注册词，先报只读不报未识别）、!ls（直达）、Tab 候跑
     io.bytes = '';
@@ -5865,6 +5871,15 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
     expect(io.bytes).toContain(READONLY_TEXT);
     expect(calls.submitted).toEqual([]);
     expect(draftTextOf(backend)).toBe('候跑文');
+    // 退出类放行（收尾验证——R91 ② 退出成立后关闭期全吞后续输入）
+    io.emitInput('\x15');
+    io.bytes = '';
+    io.emitInput('/exit\r');
+    pump();
+    await Promise.resolve();
+    expect(io.bytes).not.toContain(`✗ ${READONLY_TEXT}`);
+    expect(draftTextOf(backend)).toBe('');
+    expect(calls.quit).toBe(1);
   });
 
   it('门射程：ctrl+c 打断仍可达（「打断永可达」）；空稿 enter 零反馈', () => {
@@ -6114,8 +6129,9 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
     expect(runs).toEqual([]);
     expect(rig.calls.submitted).toEqual([]);
 
-    // 首版 16 项白名单逐项放行
-    for (const name of allowed16) {
+    // 首版 16 项白名单逐项放行（exit / quit 退出成立后关闭期全吞后续输入〔R91 ②〕，
+    // 故非退出 14 项同实例逐项核、exit / quit 各起独立受控实例核放行）
+    for (const name of allowed16.filter((n) => n !== 'exit' && n !== 'quit')) {
       rig.io.bytes = '';
       rig.io.emitInput(`/${name}\r`);
       rig.pump();
@@ -6123,7 +6139,21 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
       expect(rig.io.bytes, `应放行：/${name}`).not.toContain(READONLY_TEXT);
       expect(draftTextOf(rig.backend), `放行应清稿：/${name}`).toBe('');
     }
-    expect(rig.calls.quit).toBe(2); // exit + quit
+    let quitTotal = 0;
+    for (const exitCmd of ['exit', 'quit'] as const) {
+      const exitRig = makeInteractive({
+        sessionOriginOf: (sid) => (sid === 's1' ? 'delegation' : undefined),
+      });
+      exitRig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+      exitRig.io.bytes = '';
+      exitRig.io.emitInput(`/${exitCmd}\r`);
+      exitRig.pump();
+      await Promise.resolve();
+      expect(exitRig.io.bytes, `应放行：/${exitCmd}`).not.toContain(READONLY_TEXT);
+      expect(draftTextOf(exitRig.backend), `放行应清稿：/${exitCmd}`).toBe('');
+      quitTotal += exitRig.calls.quit;
+    }
+    expect(quitTotal).toBe(2); // exit + quit
     expect(runs).toEqual(['status', 'guide', 'diff', 'jobs', 'new', 'debug', 'feedback']);
     expect(dispatched).toEqual(['/sessions', '/resume', '/history', '/help', '/calls', '/usage', '/copy']);
   });
@@ -18905,5 +18935,565 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
     // stop 收口无异常且释放句柄
     backend.stop();
     expect(backend.lifecycle).toBe('disposed');
+  });
+});
+
+/* ---------------- Wave 3b R91：运行中任务退出确认 + 关闭期反馈（07 §4.1 L252） ---------------- */
+
+describe('Wave 3b R91 退出序两件：运行中任务退出确认 + 关闭期反馈（07 §4.1 L252）', () => {
+  /** 构造测试用运行中 Job 条目（状态可设 running / stopping / completed） */
+  function jobRow(id: string, status: 'running' | 'stopping' | 'completed' = 'running') {
+    return { id, name: `job-${id}`, kind: 'subagent' as const, owner: 's1', status, startedAt: 1 };
+  }
+
+  /** 向 backend 投递指定会话的代理事件（sessionId 可设非聚焦会话 s2） */
+  function emitFor(backend: TuiBackend, sessionId: string, event: AgentEvent, focused = sessionId === 's1'): void {
+    backend.onEnvelope({ sessionId, event }, focused);
+  }
+
+  it('两会话（A 聚焦空稿、B 在飞）+ 注入在飞计数柄 → ctrl+d → ConfirmPanel 在场且 B 未中断（修前红 = 直退）', () => {
+    let backendRef!: TuiBackend;
+    const rig = makeInteractive({
+      countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+    });
+    backendRef = rig.backend;
+    emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+    rig.pump();
+    rig.io.bytes = '';
+    rig.io.emitInput('\x04'); // 空稿 ctrl+d
+    rig.pump();
+    expect(rig.calls.quit).toBe(0); // 修前红：直退 calls.quit === 1
+    expect(rig.calls.interrupted).toEqual([]); // B 的 run 未中断
+    expect(rig.io.bytes).toContain('退出并停止 1 个运行中任务？');
+    expect(rig.io.bytes).toContain('留下');
+    expect(rig.io.bytes).toContain('停止任务并退出');
+    const stackTop = (rig.backend as unknown as { stack: { top: unknown } }).stack.top;
+    expect(stackTop).toBeInstanceOf(ConfirmPanel);
+  });
+
+  it('确认面板在场：esc 与 ctrl+c 两路 → 面板收、仍在 TUI、B 仍跑（onQuit / onInterrupt 零调用）', () => {
+    for (const cancelKey of ['esc', 'ctrl+c'] as const) {
+      let backendRef!: TuiBackend;
+      const rig = makeInteractive({
+        countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+      });
+      backendRef = rig.backend;
+      emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+      rig.pump();
+      rig.io.emitInput('\x04');
+      rig.pump();
+      expect(rig.calls.quit).toBe(0);
+
+      rig.io.bytes = '';
+      if (cancelKey === 'esc') {
+        rig.io.emitInput('\x1b');
+        escapePump(rig.clock);
+      } else {
+        rig.io.emitInput('\x03');
+        rig.pump();
+      }
+      expect(rig.calls.quit).toBe(0);
+      expect(rig.calls.interrupted).toEqual([]); // B 未中断
+      expect((rig.backend as unknown as { stack: { size: number } }).stack.size).toBe(0); // 面板已收
+      expect(rig.backend.otherRunningSessionCount('s1')).toBe(1); // B 仍在飞
+      // 仍在 TUI：键盘输入正常回到编辑器
+      rig.clock.advance(1100);
+      rig.io.emitInput('hi');
+      rig.pump();
+      expect(draftTextOf(rig.backend)).toBe('hi');
+    }
+  });
+
+  it('选默认首项「留下」→ 收面板不退；再次 ctrl+d → ↓ + Enter 选「停止任务并退出」→ 先出关闭帧再调 onQuit 恰一次', () => {
+    let backendRef!: TuiBackend;
+    let bytesAtQuit = '';
+    const rig = makeInteractive({
+      countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+      onQuit: () => {
+        rig.calls.quit += 1;
+        bytesAtQuit = rig.io.bytes;
+      },
+    });
+    backendRef = rig.backend;
+    emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+    rig.pump();
+
+    // 首轮：直接 Enter（预选安全项「留下」）→ 留下不退出
+    rig.io.emitInput('\x04');
+    rig.pump();
+    rig.io.emitInput('\r');
+    rig.pump();
+    expect(rig.calls.quit).toBe(0);
+    expect((rig.backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+
+    // 二轮：↓ + Enter 选「停止任务并退出」→ 关闭帧先落、onQuit 恰一次
+    rig.clock.advance(1100);
+    rig.io.emitInput('\x04');
+    rig.pump();
+    rig.io.bytes = '';
+    rig.io.emitInput('\x1b[B'); // ↓ → 停止任务并退出
+    rig.pump();
+    rig.io.emitInput('\r');
+    rig.pump();
+    expect(rig.calls.quit).toBe(1);
+    expect(bytesAtQuit).toContain('正在关闭…');
+  });
+
+  it('/exit 与 /quit 隐藏别名同走确认 + R94 激活键守卫同调（1s 内连发激活键吞、他键即解）', () => {
+    for (const cmd of ['/exit', '/quit'] as const) {
+      let backendRef!: TuiBackend;
+      const rig = makeInteractive({
+        countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+      });
+      backendRef = rig.backend;
+      emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+      rig.pump();
+      rig.io.bytes = '';
+      rig.io.emitInput(`${cmd}\r`);
+      rig.pump();
+      expect(rig.calls.quit).toBe(0); // 修前红：/exit /quit 直接 onQuit
+      expect(rig.io.bytes).toContain('退出并停止 1 个运行中任务？');
+
+      // R94 守卫同调：200ms 内连发 Enter 被守卫吞——不误选「留下」关面板
+      rig.clock.advance(200);
+      rig.io.emitInput('\r');
+      rig.pump();
+      expect((rig.backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+
+      // 窗内按他键 ↓ 即解守卫并移到「停止任务并退出」，随后 Enter 正常确认退出
+      rig.io.emitInput('\x1b[B');
+      rig.pump();
+      rig.io.emitInput('\r');
+      rig.pump();
+      expect(rig.calls.quit).toBe(1);
+    }
+
+    // ctrl+d 触发后 200ms 内连发 ctrl+d 同受 R94 守卫保护（面板不闪烁误关）
+    let backendRef!: TuiBackend;
+    const rig = makeInteractive({
+      countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+    });
+    backendRef = rig.backend;
+    emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+    rig.pump();
+    rig.io.emitInput('\x04');
+    rig.pump();
+    rig.clock.advance(200);
+    rig.io.emitInput('\x04');
+    rig.pump();
+    expect((rig.backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+    expect(rig.calls.quit).toBe(0);
+  });
+
+  it('单会话（含聚焦会话自身在飞 / 退避窗）无 Job + 注入柄 → 直退零确认；非聚焦会话仅在重试退避窗 → 出确认', () => {
+    // 1) 聚焦会话自身在飞 → 零确认直退
+    let backend1!: TuiBackend;
+    const rig1 = makeInteractive({
+      countRunningTasks: (focusedId) => backend1.otherRunningSessionCount(focusedId),
+    });
+    backend1 = rig1.backend;
+    emitFor(rig1.backend, 's1', { type: 'agent_start' }, true);
+    rig1.pump();
+    rig1.io.bytes = '';
+    rig1.io.emitInput('\x04');
+    rig1.pump();
+    expect(rig1.calls.quit).toBe(1);
+    expect(rig1.io.bytes).not.toContain('退出并停止');
+
+    // 2) 非聚焦会话在重试退避窗（agent_end failed + retry_wait_start）→ 触发确认
+    let backend2!: TuiBackend;
+    const rig2 = makeInteractive({
+      countRunningTasks: (focusedId) => backend2.otherRunningSessionCount(focusedId),
+    });
+    backend2 = rig2.backend;
+    emitFor(rig2.backend, 's2', { type: 'agent_start' }, false);
+    emitFor(rig2.backend, 's2', { type: 'agent_end', status: 'failed' }, false);
+    emitFor(rig2.backend, 's2', { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: 5000 }, false);
+    rig2.pump();
+    rig2.io.bytes = '';
+    rig2.io.emitInput('\x04');
+    rig2.pump();
+    expect(rig2.calls.quit).toBe(0);
+    expect(rig2.io.bytes).toContain('退出并停止 1 个运行中任务？');
+  });
+
+  it('Job running / stopping 而无他会话在飞 → 确认出且 N 含 Job；计数柄缺席 → 直退零确认', () => {
+    const activeJobs = [jobRow('j1', 'running'), jobRow('j2', 'stopping'), jobRow('j3', 'completed')];
+    const rigWithHandle = makeInteractive({
+      jobs: { running: () => activeJobs, list: () => activeJobs },
+      countRunningTasks: () => activeJobs.filter((j) => j.status === 'running' || j.status === 'stopping').length,
+    });
+    rigWithHandle.io.bytes = '';
+    rigWithHandle.io.emitInput('\x04');
+    rigWithHandle.pump();
+    expect(rigWithHandle.calls.quit).toBe(0);
+    expect(rigWithHandle.io.bytes).toContain('退出并停止 2 个运行中任务？');
+
+    // 柄缺席（countRunningTasks undefined）→ 即使他会话在飞与 Job running 也直退零确认
+    const rigNoHandle = makeInteractive({
+      jobs: { running: () => activeJobs, list: () => activeJobs },
+    });
+    emitFor(rigNoHandle.backend, 's2', { type: 'agent_start' }, false);
+    rigNoHandle.pump();
+    rigNoHandle.io.bytes = '';
+    rigNoHandle.io.emitInput('\x04');
+    rigNoHandle.pump();
+    expect(rigNoHandle.calls.quit).toBe(1);
+    expect(rigNoHandle.io.bytes).not.toContain('退出并停止');
+  });
+
+  it('关闭期反馈：慢 closer + 空稿 ctrl+d → onQuit 调用前已同步写出一帧含「正在关闭…」、footer 教学行为空；随后按键零写出、不二次调 onQuit', () => {
+    let bytesBeforeQuit = '';
+    let footerHintAtQuit = '';
+    const rig = makeInteractive({
+      footer: FOOTER_RIG,
+      onQuit: () => {
+        rig.calls.quit += 1;
+        // 慢 closer 语义：onQuit 时不立即调用 backend.stop()，停在关闭窗口
+        bytesBeforeQuit = rig.io.bytes;
+        footerHintAtQuit = (rig.backend as unknown as { footerHint: string }).footerHint;
+      },
+    });
+    // 启动闲态下 footer 教学位在场（? 快捷键）
+    expect((rig.backend as unknown as { footerHint: string }).footerHint).toBe('idle');
+    rig.io.bytes = '';
+    rig.io.emitInput('\x04'); // 注意：不调 pump()，校验「onQuit 调用前已同步写出」
+    expect(rig.calls.quit).toBe(1);
+    expect(bytesBeforeQuit).toContain('正在关闭…'); // 修前红：onQuit 前无关闭帧
+    expect(footerHintAtQuit).toBe('off'); // footer 教学行为空
+    expect(bytesBeforeQuit).not.toContain('快捷键');
+
+    // 关闭帧后再按任意键（含 ctrl+d / ctrl+c / ctrl+z / 字符 / enter）零写出、不二次调 onQuit
+    rig.io.bytes = '';
+    rig.io.emitInput('\x04');
+    rig.io.emitInput('\x03');
+    rig.io.emitInput('\x1a');
+    rig.io.emitInput('abc\r');
+    rig.pump();
+    expect(rig.io.bytes).toBe(''); // 零写出
+    expect(rig.calls.quit).toBe(1); // 不二次调 onQuit
+    expect(rig.calls.interrupted).toEqual([]);
+    expect(rig.calls.submitted).toEqual([]);
+    // showShutdownFeedback() 自身幂等（再调零写出）
+    rig.backend.showShutdownFeedback();
+    expect(rig.io.bytes).toBe('');
+  });
+
+  it('弹层（popup）或 ask（inputAsk / confirm 浮层）在场时退出 → 先收层再出关闭帧', async () => {
+    // 1) inputAsk 在场 + 空稿 ctrl+d → 先收 ask（解析保守值 ''）再出关闭帧
+    let bytesAtQuitAsk = '';
+    const askRig = makeInteractive({
+      footer: FOOTER_RIG,
+      onQuit: () => {
+        askRig.calls.quit += 1;
+        bytesAtQuitAsk = askRig.io.bytes;
+      },
+    });
+    const askPromise = askRig.backend.input('请输入口令');
+    askRig.pump();
+    askRig.io.bytes = '';
+    askRig.io.emitInput('\x04');
+    await expect(askPromise).resolves.toBe(''); // ask 先收
+    expect(askRig.calls.quit).toBe(1);
+    expect(bytesAtQuitAsk).toContain('正在关闭…');
+    expect(bytesAtQuitAsk).not.toContain('请输入口令');
+    expect((askRig.backend as unknown as { inputAsk: unknown }).inputAsk).toBeNull();
+
+    // 2) confirm 浮层在场 + ctrl+d → 先收层（保守值 false）再出关闭帧
+    let bytesAtQuitOverlay = '';
+    const overlayRig = makeInteractive({
+      footer: FOOTER_RIG,
+      onQuit: () => {
+        overlayRig.calls.quit += 1;
+        bytesAtQuitOverlay = overlayRig.io.bytes;
+      },
+    });
+    const confirmPromise = overlayRig.backend.confirm('确认执行？');
+    overlayRig.pump();
+    overlayRig.io.bytes = '';
+    overlayRig.io.emitInput('\x04');
+    await expect(confirmPromise).resolves.toBe(false);
+    expect(overlayRig.calls.quit).toBe(1);
+    expect(bytesAtQuitOverlay).toContain('正在关闭…');
+    expect((overlayRig.backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+
+    // 3) 补全弹层在场 + /exit → 先收弹层再出关闭帧
+    let bytesAtQuitPopup = '';
+    const popupRig = makeInteractive({
+      footer: FOOTER_RIG,
+      autocomplete: {
+        commands: () => [{ label: '/exit', replacement: '/exit', detail: '退出' }],
+      },
+      onQuit: () => {
+        popupRig.calls.quit += 1;
+        bytesAtQuitPopup = popupRig.io.bytes;
+      },
+    });
+    popupRig.io.emitInput('/ex');
+    popupRig.clock.advance(50);
+    expect((popupRig.backend as unknown as { popup: { visible: boolean } }).popup.visible).toBe(true);
+    popupRig.io.bytes = '';
+    popupRig.io.emitInput('it\r');
+    expect(popupRig.calls.quit).toBe(1);
+    expect((popupRig.backend as unknown as { popup: { visible: boolean } }).popup.visible).toBe(false);
+    expect(bytesAtQuitPopup).toContain('正在关闭…');
+  });
+
+  it('闲态直退路径字节对拍：注入计数柄（返回 0）与柄缺席逐字节一致，且关闭帧之外零多余字节', () => {
+    const withZero = makeInteractive({ footer: FOOTER_RIG, countRunningTasks: () => 0 });
+    const withoutHandle = makeInteractive({ footer: FOOTER_RIG });
+    const directFeedback = makeInteractive({ footer: FOOTER_RIG });
+
+    withZero.io.bytes = '';
+    withoutHandle.io.bytes = '';
+    directFeedback.io.bytes = '';
+
+    withZero.io.emitInput('\x04');
+    withoutHandle.io.emitInput('\x04');
+    directFeedback.backend.showShutdownFeedback();
+
+    // 注入柄（N = 0）与柄缺席两路逐字节相等
+    expect(withZero.io.bytes).toBe(withoutHandle.io.bytes);
+    // 与单次 showShutdownFeedback() 逐字节相等（关闭帧之外零多余字节——无确认层、无多余重绘）
+    expect(withZero.io.bytes).toBe(directFeedback.io.bytes);
+    expect(withZero.io.bytes).toContain('正在关闭…');
+    expect(withZero.io.bytes).not.toContain('退出并停止');
+  });
+
+  it.each(['inline', 'owned'] as const)(
+    '双模式承载（%s）：运行中任务退出确认 + 关闭期反馈在两种屏幕模式下均成立',
+    (mode) => {
+      let backendRef!: TuiBackend;
+      const rig = makeModeRig(
+        mode,
+        {
+          footer: FOOTER_RIG,
+          countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+        },
+        24,
+      );
+      backendRef = rig.backend;
+      emitFor(rig.backend, 's2', { type: 'agent_start' }, false);
+      rig.pump();
+
+      rig.io.bytes = '';
+      rig.io.emitInput('\x04');
+      rig.pump();
+      expect(rig.calls.quit).toBe(0);
+      expect(rig.io.bytes).toContain('退出并停止 1 个运行中任务？');
+
+      // ctrl+c 收确认面板不中断、不退出
+      rig.io.emitInput('\x03');
+      rig.pump();
+      expect(rig.calls.quit).toBe(0);
+      expect(rig.calls.interrupted).toEqual([]);
+
+      // 再按 ctrl+d → ↓ + Enter 确认 → 关闭帧 + onQuit 恰一次
+      rig.clock.advance(1100);
+      rig.io.emitInput('\x04');
+      rig.pump();
+      rig.io.bytes = '';
+      rig.io.emitInput('\x1b[B');
+      rig.pump();
+      rig.io.emitInput('\r');
+      rig.pump();
+      expect(rig.calls.quit).toBe(1);
+      expect(rig.io.bytes).toContain('正在关闭…');
+    },
+  );
+
+  it('首轮冷读 BLOCK #1a：闲态空稿 ctrl+c（含不处理 onInterruptKey 的模态）走运行中任务退出确认与关闭期反馈，防连发二次 onQuit', () => {
+    // 1) 他会话在飞 + 闲态空稿 ctrl+c → 弹退出确认、不直退；再按 ctrl+c 收确认留下、不误退
+    let backendRef!: TuiBackend;
+    const withRunning = makeInteractive({
+      footer: FOOTER_RIG,
+      countRunningTasks: (focusedId) => backendRef.otherRunningSessionCount(focusedId),
+    });
+    backendRef = withRunning.backend;
+    emitFor(withRunning.backend, 's2', { type: 'agent_start' }, false);
+    withRunning.pump();
+
+    withRunning.io.bytes = '';
+    withRunning.io.emitInput('\x03');
+    withRunning.pump();
+    expect(withRunning.calls.quit).toBe(0);
+    expect(withRunning.io.bytes).toContain('退出并停止 1 个运行中任务？');
+
+    // 确认面板在场时再按 ctrl+c → 仅收确认面板留下，不退不中断
+    withRunning.io.emitInput('\x03');
+    withRunning.pump();
+    expect(withRunning.calls.quit).toBe(0);
+    expect(withRunning.calls.interrupted).toEqual([]);
+    expect((withRunning.backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+
+    // 2) 无在飞任务 + 闲态空稿连发两次 ctrl+c → 同步落「正在关闭…」帧且仅调 onQuit 一次
+    let bytesAtQuit = '';
+    const idleRig = makeInteractive({
+      footer: FOOTER_RIG,
+      onQuit: () => {
+        idleRig.calls.quit += 1;
+        bytesAtQuit = idleRig.io.bytes;
+      },
+    });
+    idleRig.io.bytes = '';
+    idleRig.io.emitInput('\x03');
+    idleRig.io.emitInput('\x03');
+    expect(idleRig.calls.quit).toBe(1);
+    expect(bytesAtQuit).toContain('正在关闭…');
+
+    // 3) 栈顶模态不处理 onInterruptKey + 闲态 ctrl+c → 同样走退出确认，不绕开直退
+    let modalBackendRef!: TuiBackend;
+    const modalRig = makeInteractive({
+      footer: FOOTER_RIG,
+      countRunningTasks: (focusedId) => modalBackendRef.otherRunningSessionCount(focusedId),
+    });
+    modalBackendRef = modalRig.backend;
+    emitFor(modalRig.backend, 's2', { type: 'agent_start' }, false);
+    const silentModal: OverlayContent = {
+      measure: () => 1,
+      render: () => {},
+      handleEvent: () => true,
+    };
+    (modalRig.backend as unknown as { stack: { open: (v: OverlayContent) => void } }).stack.open(silentModal);
+    modalRig.pump();
+
+    modalRig.io.bytes = '';
+    modalRig.io.emitInput('\x03');
+    modalRig.pump();
+    expect(modalRig.calls.quit).toBe(0);
+    expect(modalRig.io.bytes).toContain('退出并停止 1 个运行中任务？');
+  });
+
+  it.each(['inline', 'owned'] as const)(
+    '首轮冷读 BLOCK #1b（%s）：/jobs 与 /sessions 副屏内按 ctrl+d 先收副屏再走退出确认与关闭期反馈',
+    (mode) => {
+      // 1) /jobs 副屏内 ctrl+d + 运行中任务在场 → 先收副屏，再弹退出确认、不直退
+      let jobsBackendRef!: TuiBackend;
+      const jobsRig = makeModeRig(
+        mode,
+        {
+          footer: FOOTER_RIG,
+          now: () => 65_000,
+          jobs: {
+            running: () => [
+              { id: 'job-1', kind: 'subagent', name: '侦察', owner: 's1', status: 'running', startedAt: 60_000 },
+            ],
+            list: () => [
+              { id: 'job-1', kind: 'subagent', name: '侦察', owner: 's1', status: 'running', startedAt: 60_000 },
+            ],
+          },
+          countRunningTasks: (focusedId) => jobsBackendRef.otherRunningSessionCount(focusedId) + 1,
+        },
+        24,
+      );
+      jobsBackendRef = jobsRig.backend;
+      expect(jobsRig.backend.openJobs()).toBe(true);
+      jobsRig.pump();
+
+      jobsRig.io.bytes = '';
+      jobsRig.io.emitInput('\x04');
+      jobsRig.pump();
+      expect(jobsRig.calls.quit).toBe(0);
+      expect(jobsRig.io.bytes).toContain('退出并停止 1 个运行中任务？');
+
+      // 2) /sessions 副屏内 ctrl+d + 零运行中任务 → 先收副屏，同步落「正在关闭…」帧再调 onQuit 恰一次
+      let bytesAtQuit = '';
+      const sessionsRig = makeModeRig(
+        mode,
+        {
+          footer: FOOTER_RIG,
+          onQuit: () => {
+            sessionsRig.calls.quit += 1;
+            bytesAtQuit = sessionsRig.io.bytes;
+          },
+        },
+        24,
+      );
+      const summary: UiSessionSummary = {
+        id: 's1',
+        title: '会话一',
+        updatedAt: 2000,
+        active: true,
+      };
+      expect(sessionsRig.backend.openSessions([summary], () => {})).toBe(true);
+      sessionsRig.pump();
+
+      sessionsRig.io.bytes = '';
+      sessionsRig.io.emitInput('\x04');
+      expect(sessionsRig.calls.quit).toBe(1);
+      expect(bytesAtQuit).toContain('正在关闭…');
+    },
+  );
+
+  it('首轮冷读 BLOCK #2：owned 模式下副屏在场 showShutdownFeedback() 渲染关闭帧，且带真实调度器按 ctrl+d 在 onQuit 入口已同步落盘', () => {
+    // 1) owned 副屏（/help）在场直接调 showShutdownFeedback() → 副屏收口且无需 pump 即同步落「正在关闭…」
+    const altRig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    expect(altRig.backend.openHelp([{ name: 'exit', description: '退出 TUI' }])).toBe(true);
+    altRig.pump();
+    altRig.io.bytes = '';
+    altRig.backend.showShutdownFeedback();
+    expect(altRig.io.bytes).toContain('正在关闭…');
+
+    // 2) owned 带真实异步调度器（ManualClock），空稿按 ctrl+d → onQuit 回调入口（pump 前）io.bytes 已同步含「正在关闭…」
+    let bytesAtQuit = '';
+    const syncRig = makeModeRig(
+      'owned',
+      {
+        footer: FOOTER_RIG,
+        onQuit: () => {
+          syncRig.calls.quit += 1;
+          bytesAtQuit = syncRig.io.bytes;
+        },
+      },
+      24,
+    );
+    syncRig.io.bytes = '';
+    syncRig.io.emitInput('\x04');
+    expect(syncRig.calls.quit).toBe(1);
+    expect(bytesAtQuit).toContain('正在关闭…');
+  });
+
+  it('首轮冷读 BLOCK #3：2 层自关层视图 [A, B] 与 owned [A, fullWrapper] 调 showShutdownFeedback() 后 stack.size === 0 且渲染「正在关闭…」', () => {
+    // 1) 2 层自关层视图 [SelectPanel A, ConfirmPanel B]（两者 onFinish 均调 handle.close()）
+    const twoLayerRig = makeInteractive({ footer: FOOTER_RIG }, 24);
+    const stackRef = (
+      twoLayerRig.backend as unknown as {
+        stack: { open: (v: OverlayContent) => { close: () => void }; readonly size: number };
+      }
+    ).stack;
+    const panelA = new SelectPanel({ options: [{ value: 'a', label: '选项甲' }] });
+    const handleA = stackRef.open(panelA);
+    panelA.onFinish = () => handleA.close();
+    const panelB = new ConfirmPanel({ message: '子确认？' });
+    const handleB = stackRef.open(panelB);
+    panelB.onFinish = () => handleB.close();
+    twoLayerRig.pump();
+    expect(stackRef.size).toBe(2);
+
+    twoLayerRig.io.bytes = '';
+    twoLayerRig.backend.showShutdownFeedback();
+    expect(stackRef.size).toBe(0);
+    expect(twoLayerRig.io.bytes).toContain('正在关闭…');
+    expect(twoLayerRig.io.bytes).not.toContain('选项甲');
+
+    // 2) owned 模式下 [A, fullWrapper]（底部视图 A 之上再开 /help 副屏）
+    const ownedStackRig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const ownedStack = (
+      ownedStackRig.backend as unknown as {
+        stack: { open: (v: OverlayContent) => { close: () => void }; readonly size: number };
+      }
+    ).stack;
+    const baseView = new SelectPanel({ options: [{ value: 'x', label: '底层选项' }] });
+    const baseHandle = ownedStack.open(baseView);
+    baseView.onFinish = () => baseHandle.close();
+    expect(ownedStackRig.backend.openHelp([{ name: 'exit', description: '退出 TUI' }])).toBe(true);
+    ownedStackRig.pump();
+    expect(ownedStack.size).toBe(2);
+
+    ownedStackRig.io.bytes = '';
+    ownedStackRig.backend.showShutdownFeedback();
+    expect(ownedStack.size).toBe(0);
+    expect(ownedStackRig.io.bytes).toContain('正在关闭…');
+    expect(ownedStackRig.io.bytes).not.toContain('底层选项');
   });
 });

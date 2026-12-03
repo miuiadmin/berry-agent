@@ -1036,3 +1036,106 @@ describe('B7 声明位迁建——instanceof 分组退役改声明位分诊（�
     expect(panel.measure(80)).toBeLessThanOrEqual(5);
   });
 });
+
+/* ---------------- Wave 3b R91：ConfirmPanel 两值选项形（安全项排前、光标可选） ---------------- */
+
+describe('ConfirmPanel 两值选项形（R91 ①——退出确认等安全项排前两项确认）', () => {
+  it('choices 在场：渲染标题 / 副题 / 安全项排前预选 / 确认项 / 底行提示；默认直接 Enter → false（留下）', () => {
+    const panel = new ConfirmPanel({
+      message: '退出并停止 2 个运行中任务？',
+      subtitle: '退出后这些任务会停止。',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const height = panel.measure(60);
+    expect(height).toBeGreaterThanOrEqual(6); // 修前红：旧 ConfirmPanel 恒高 2 行
+    const grid = new CellGrid(60, height);
+    panel.render(grid, { row: 0, col: 0, width: 60, height });
+    const rows = Array.from({ length: height }, (_, r) => readRow(grid, r, 60));
+    const joined = rows.join('\n');
+    expect(joined).toContain('退出并停止 2 个运行中任务？');
+    expect(joined).toContain('退出后这些任务会停止。');
+    expect(joined).toContain('› 留下'); // 安全项排前且预选
+    expect(joined).toContain('停止任务并退出');
+    expect(joined.indexOf('留下')).toBeLessThan(joined.indexOf('停止任务并退出'));
+    expect(joined).toContain('enter 选定');
+    const got: boolean[] = [];
+    panel.onFinish = (confirmed) => got.push(confirmed);
+    panel.handleEvent(key('enter'));
+    expect(got).toEqual([false]); // 修前红：旧 ConfirmPanel 直接 Enter 返回 true
+    expect(panel.completion()).toBe('cancelled');
+  });
+
+  it('choices 在场：↓ + Enter → true（停止任务并退出）；单次语义后续按键静默', () => {
+    const panel = new ConfirmPanel({
+      message: '退出并停止 1 个运行中任务？',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const got: boolean[] = [];
+    panel.onFinish = (confirmed) => got.push(confirmed);
+    panel.handleEvent(key('down'));
+    const height = panel.measure(60);
+    const grid = new CellGrid(60, height);
+    panel.render(grid, { row: 0, col: 0, width: 60, height });
+    const afterDown = Array.from({ length: height }, (_, r) => readRow(grid, r, 60)).join('\n');
+    expect(afterDown).toContain('› 停止任务并退出'); // 修前红：旧 ConfirmPanel 无选项光标
+    panel.handleEvent(key('enter'));
+    expect(got).toEqual([true]);
+    expect(panel.completion()).toBe('accepted');
+    panel.handleEvent(key('escape'));
+    expect(got).toEqual([true]);
+  });
+
+  it('choices 在场：Esc、ctrl+c（onInterruptKey 与 handleEvent 两路）与无 onQuit 时 ctrl+d 均结算 false', () => {
+    const byEsc = new ConfirmPanel({
+      message: '退出并停止 1 个运行中任务？',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const escGot: boolean[] = [];
+    byEsc.onFinish = (v) => escGot.push(v);
+    byEsc.handleEvent(key('down')); // 光标移到确认项后 Esc 仍回 false
+    byEsc.handleEvent(key('escape'));
+    expect(escGot).toEqual([false]);
+    expect(byEsc.completion()).toBe('cancelled');
+
+    const byInterrupt = new ConfirmPanel({
+      message: '退出并停止 1 个运行中任务？',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const intGot: boolean[] = [];
+    byInterrupt.onFinish = (v) => intGot.push(v);
+    byInterrupt.handleEvent(key('down'));
+    expect(byInterrupt.onInterruptKey()).toBe('handled');
+    expect(intGot).toEqual([false]);
+    expect(byInterrupt.completion()).toBe('cancelled');
+
+    const byCtrlC = new ConfirmPanel({
+      message: '退出并停止 1 个运行中任务？',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const ctrlCGot: boolean[] = [];
+    byCtrlC.onFinish = (v) => ctrlCGot.push(v);
+    byCtrlC.handleEvent(key('down'));
+    byCtrlC.handleEvent({ ...key('c'), ctrl: true });
+    expect(ctrlCGot).toEqual([false]);
+
+    const byCtrlD = new ConfirmPanel({
+      message: '退出并停止 1 个运行中任务？',
+      choices: { cancelLabel: '留下', confirmLabel: '停止任务并退出' },
+    });
+    const ctrlDGot: boolean[] = [];
+    byCtrlD.onFinish = (v) => ctrlDGot.push(v);
+    byCtrlD.handleEvent(key('down'));
+    byCtrlD.handleEvent({ ...key('d'), ctrl: true });
+    expect(ctrlDGot).toEqual([false]);
+  });
+
+  it('choices 缺席：既有两键形逐字节不变（恒高 2 行、无 setMaxHeight）', () => {
+    const legacy = new ConfirmPanel({ message: '删除这条记忆？' });
+    expect(legacy.measure(30)).toBe(2);
+    expect(typeof (legacy as { setMaxHeight?: unknown }).setMaxHeight).toBe('undefined');
+    const grid = new CellGrid(30, 2);
+    legacy.render(grid, { row: 0, col: 0, width: 30, height: 2 });
+    expect(readRow(grid, 0, 30)).toBe('删除这条记忆？');
+    expect(readRow(grid, 1, 30)).toBe('enter/y 确认 · esc/n 取消');
+  });
+});

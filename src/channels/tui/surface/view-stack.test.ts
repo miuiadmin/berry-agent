@@ -490,6 +490,57 @@ describe('OverlayHandle.requestRepaint 透传', () => {
     const hBare = bare.push(makeView());
     expect(() => hBare.requestRepaint?.()).not.toThrow();
   });
+
+  it('closeAll（R91 ②）：自栈顶至栈底逐项强收多层自关层与无 completion / full 视图，结束后 size === 0 且 onClosed 恰一次', () => {
+    const stack = new ViewStack();
+    const events: string[] = [];
+
+    // 底层 A：自关层视图（onInterruptKey 内同步 handle.close()）
+    const viewA: SurfaceView = {
+      measure: () => 1,
+      render: () => {},
+      handleEvent: () => true,
+      onInterruptKey: () => {
+        events.push('A:interrupt');
+        handleA.close();
+        return 'handled';
+      },
+      onClosed: () => events.push('A:closed'),
+    };
+    const handleA = stack.push(viewA);
+
+    // 中层 B：自关层视图（onInterruptKey 内同步 handle.close()）
+    const viewB: SurfaceView = {
+      measure: () => 1,
+      render: () => {},
+      handleEvent: () => true,
+      onInterruptKey: () => {
+        events.push('B:interrupt');
+        handleB.close();
+        return 'handled';
+      },
+      onClosed: () => events.push('B:closed'),
+    };
+    const handleB = stack.push(viewB);
+
+    // 顶层 C：模拟 owned full 包装器（不声明 completion() 且不自关层）
+    const viewFull: SurfaceView = {
+      measure: () => 1,
+      render: () => {},
+      handleEvent: () => true,
+      presentation: () => 'full',
+      onClosed: () => events.push('Full:closed'),
+    };
+    stack.push(viewFull);
+
+    expect(stack.size).toBe(3);
+    stack.closeAll();
+    expect(stack.size).toBe(0);
+    expect(events).toEqual(['Full:closed', 'B:interrupt', 'B:closed', 'A:interrupt', 'A:closed']);
+    // 幂等：空栈再调零动作
+    stack.closeAll();
+    expect(events).toEqual(['Full:closed', 'B:interrupt', 'B:closed', 'A:interrupt', 'A:closed']);
+  });
 });
 
 /* ---------------- FixedLayout / SurfaceOptions / Transcript 契约单测 ---------------- */

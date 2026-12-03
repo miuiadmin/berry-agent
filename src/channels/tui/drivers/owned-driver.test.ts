@@ -760,6 +760,36 @@ describe('OwnedDriver 首帧会话记录键（乙路 S7——聚焦会话 id 即
     expect(driver.transcriptInteraction).toBeNull();
     driver.stop();
   });
+
+  it('flushNow（R91 ② 同步刷帧）：带异步调度器时无需推进假钟即把 setFixedLayout 更新落盘，未启/挂起态无害空转', () => {
+    const io = new MemoryTerminalIO(80, 24);
+    const clock = new ManualClock();
+    const driver = new OwnedDriver(io, {
+      schedule: clock.schedule,
+      cancelSchedule: clock.cancel,
+      now: clock.now,
+    });
+    // 未启态无害空转
+    driver.flushNow();
+    expect(io.bytes).toBe('');
+
+    driver.setFixedLayout({ columns: 80, segments: [textSeg('editor', 1, 'INITIAL')], total: 1 });
+    driver.start();
+    io.bytes = '';
+
+    // 仅 setFixedLayout 在异步调度器下尚未落盘，调 flushNow() 同步写出
+    driver.setFixedLayout({ columns: 80, segments: [textSeg('editor', 1, 'SHUTDOWN')], total: 1 });
+    expect(io.bytes).toBe('');
+    driver.flushNow();
+    expect(io.bytes).toContain('SHUTDOWN-0');
+
+    // 挂起态无害空转
+    driver.suspend('external-editor');
+    io.bytes = '';
+    driver.flushNow();
+    expect(io.bytes).toBe('');
+    driver.stop();
+  });
 });
 
 describe('OwnedDriver isFullyVisible 边界（乙路 F3-9——协调者补充项 (l) 全量可见判据 ±1 行）', () => {

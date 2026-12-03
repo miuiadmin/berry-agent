@@ -395,6 +395,14 @@ export class OwnedDriver implements ScreenDriver {
     this.onRequestFrame?.();
   }
 
+  /**
+   * 同步立即刷帧（Wave 3b R91 ② 关闭期反馈）：绕过 `Engine` 异步帧调度器直出当前帧，
+   * 确保 `onQuit` 回调入口前「正在关闭…」字节已同步落到终端流；未运行或已挂起态无害空转。
+   */
+  flushNow(): void {
+    if (this.running && !this.suspended) this.engine.renderNow();
+  }
+
   /* ---------------- 转录呈现（§6.1 语义分叉） ---------------- */
 
   /** 增量呈现：同步会话视图（尾随单元一并接管）+ 标脏请帧（每帧懒排版——opts.now 不消费） */

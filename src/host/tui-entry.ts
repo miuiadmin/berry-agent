@@ -94,7 +94,7 @@ import {
   type SandboxMode,
 } from '../safety/index.js';
 import type { CheckpointStore } from '../../plugins/checkpoint/index.js';
-import type { JobEntry } from '../contracts/index.js';
+import type { JobEntry, SessionOrigin } from '../contracts/index.js';
 import type { SessionEvent } from '../contracts/index.js';
 import { recoverClosers } from '../session/index.js';
 
@@ -422,6 +422,58 @@ function unclosedSessionNotice(deps: {
   if (candidate === null) return null;
   const events = deps.loadEvents(candidate.id);
   return recoverClosers(events).length > 0 ? '上次会话未正常收尾——/resume 可继续' : null;
+}
+
+/** 运行中任务退出确认计数输入面（R91 ①） */
+export interface CountRunningTasksInput {
+  readonly focusedSessionId: string;
+  readonly otherRunningSessionIds: readonly string[];
+  readonly activeSessions: readonly { readonly sessionId: string; readonly origin: SessionOrigin }[];
+  readonly isSessionRunning: (sessionId: string) => boolean;
+  readonly runningJobs: readonly JobEntry[];
+}
+
+/**
+ * 运行中任务退出确认计数口径单源（Wave 3b R91 ①——07 §4.1 L252）：
+ * 汇聚非聚焦在飞会话（`otherRunningSessionIds` ∪ `activeSessions` 中 `running === true`）与
+ * 后台 Job 表中 `running` / `stopping` 条目；对同时落活体会话与 Job 表的后台任务按配对上限扣重，
+ * 避免 1 个后台 subagent / trigger / issue 任务被双倍计为 2：
+ * - 后台 `subagent` 同时登记 `JobEntry(kind='subagent')` 与 `Session(origin='delegation')`
+ *   → 扣减 `min(delegationSessions, subagentJobs)`；无 Job 的同步 one-shot delegation 保留计 1，
+ *   排队未建会话的 `subagent` Job 亦保留计 1；
+ * - `trigger` / `issue` 同时登记 `JobEntry(kind='trigger' | 'issue')` 与 `Session(origin='trigger')`
+ *   → 扣减 `min(triggerSessions, triggerJobs)`；无会话的纯后台 Job（如自定义/非触发器 Job）保留计 1；
+ * - 普通用户会话（`conversation` / `fork` / `import`）不进 Job 表，精确累加。
+ */
+export function countRunningTasksForQuit(input: CountRunningTasksInput): number {
+  const originBySession = new Map<string, SessionOrigin>();
+  const runningSessions = new Set<string>();
+  for (const sid of input.otherRunningSessionIds) {
+    if (sid !== input.focusedSessionId) runningSessions.add(sid);
+  }
+  for (const active of input.activeSessions) {
+    originBySession.set(active.sessionId, active.origin);
+    if (active.sessionId === input.focusedSessionId) continue;
+    if (input.isSessionRunning(active.sessionId)) {
+      runningSessions.add(active.sessionId);
+    }
+  }
+  let delegationSessions = 0;
+  let triggerSessions = 0;
+  for (const sid of runningSessions) {
+    const origin = originBySession.get(sid);
+    if (origin === 'delegation') delegationSessions += 1;
+    else if (origin === 'trigger') triggerSessions += 1;
+  }
+  const liveJobs = input.runningJobs.filter((entry) => entry.status === 'running' || entry.status === 'stopping');
+  let subagentJobs = 0;
+  let triggerJobs = 0;
+  for (const entry of liveJobs) {
+    if (entry.kind === 'subagent') subagentJobs += 1;
+    else if (entry.kind === 'trigger' || entry.kind === 'issue') triggerJobs += 1;
+  }
+  const duplicated = Math.min(delegationSessions, subagentJobs) + Math.min(triggerSessions, triggerJobs);
+  return runningSessions.size + liveJobs.length - duplicated;
 }
 
 /**
@@ -2243,7 +2295,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
       return null;
     };
-    const backend = new TuiBackend(io, {
+    const backend: TuiBackend = new TuiBackend(io, {
       sessionId: session.sessionId,
       preflightSubmit,
       onSubmit: (sessionId, text, opts, images) => {
@@ -2429,6 +2481,18 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         selectThinking(next);
       },
       onQuit: () => quitResolve(),
+      // 运行中任务退出确认计数柄（Wave 3b R91 ①——07 §4.1 L252）：汇聚非聚焦会话在飞 run
+      //（含重试退避窗——backend 事件账 otherRunningSessionIds 与 stack.manager 活体驱动
+      // driver.running 按 sessionId 去重）+ 后台 Job 表 running / stopping 条目数；聚焦会话
+      // 自身在飞排除（用户看着它在跑仍选退出即明示）；N ≥ 1 时先弹两值确认面板再退
+      countRunningTasks: (focusedSessionId) =>
+        countRunningTasksForQuit({
+          focusedSessionId,
+          otherRunningSessionIds: backend.otherRunningSessionIds(focusedSessionId),
+          activeSessions: stack.manager.listActive(),
+          isSessionRunning: (sessionId) => stack.driverOf(sessionId)?.running === true,
+          runningJobs: jobRows.running(),
+        }),
       // 命令执行窗自动锚（ix-2——07 §4.3 档位 2）：发起会话 = 聚焦会话
       //（兜底启动会话——焦点空悬时命令仍属 TUI 主会话）；ALS 语境继承语义
       //——命令 handler 及其 fire-and-forget 尾链零自觉锚定（显式 opts
