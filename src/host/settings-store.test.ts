@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import { APPROVAL_POLICY_MODES } from '../safety/index.js';
 import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
 
 /** 临时数据目录族（统一清） */
@@ -118,6 +119,35 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     const load = readHostSettings(dir);
     expect(load.settings).toEqual({ sandboxMode: 'read-only', approvalPolicy: 'ask' });
     expect(load.healthy).toBe(true);
+  });
+  it('approvalPolicy 三值受理（R190——既有键加法扩值，缺省 ask 不动）：on-request 读入；值域外忽略点名（点名带三值域）', () => {
+    const dir = tmpDir('settings-policy-r190-');
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: policy }));
+      // 修前红：旧值域表两值——on-request 落未知键 warn 被丢
+      expect(readHostSettings(dir).settings).toEqual({ approvalPolicy: policy });
+    }
+    // 值域外：忽略该键 + warn 点名（好键照常生效）——点名清单列全三值
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'yolo', sandboxMode: 'read-only' }));
+    const { warnings, warn } = captureWarn();
+    const bad = readHostSettings(dir, { warn });
+    expect(bad.healthy).toBe(true);
+    expect(bad.settings).toEqual({ sandboxMode: 'read-only' });
+    expect(warnings.some((w) => w.includes('approvalPolicy 值域外') && w.includes('on-request'))).toBe(true);
+  });
+  it('approvalPolicy 坏值点名文案表驱动（Wave 3b 泳道 1 冷读 S4）：值域列举取自 safety APPROVAL_POLICY_MODES——表内每一值都在点名文案里，用例随表走（下次扩值不漂移）', () => {
+    const dir = tmpDir('settings-policy-warn-table-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'yolo' }));
+    const { warnings, warn } = captureWarn();
+    readHostSettings(dir, { warn });
+    const text = warnings.find((w) => w.includes('approvalPolicy 值域外'));
+    expect(text).toBeDefined();
+    // 逐值在文（表驱动——表增一值而文案不随即红；修前文案为硬编码字面量）
+    for (const value of APPROVAL_POLICY_MODES) {
+      expect(text).toContain(value);
+    }
+    // 表序即呈现序（与 /approval status 值域列举同源同表）
+    expect(text).toContain(APPROVAL_POLICY_MODES.join('|'));
   });
   it('文件级坏 JSON = 降级 {} + unhealthy + warn 点名（回写拒依据）', () => {
     const dir = tmpDir('settings-badjson-');
@@ -246,6 +276,14 @@ describe('writeHostSettings（写侧——合并保留 + 原子 + 坏形拒）',
     writeHostSettings(dir, { sandboxMode: 'read-only' });
     const doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
     expect(doc).toEqual({ approvalPolicy: 'never', sandboxMode: 'read-only' });
+  });
+  it('approvalPolicy on-request 写侧落盘并回读（R190——/permissions 内联写与 /approval preset 同一正门）', () => {
+    const dir = tmpDir('settings-policy-write-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'ask', futureKnob: 1 }));
+    expect(writeHostSettings(dir, { approvalPolicy: 'on-request' })).toBe('written');
+    const doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(doc).toEqual({ approvalPolicy: 'on-request', futureKnob: 1 }); // 合并写、未知键保留
+    expect(readHostSettings(dir).settings.approvalPolicy).toBe('on-request');
   });
   it('animations 写侧合并（挖掘 35 轮 B2+B4）：patch 落盘 + 缺席键不动现状', () => {
     const dir = tmpDir('settings-anim-write-');

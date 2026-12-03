@@ -5,7 +5,8 @@
  *
  * 定位：条目双面——**allow = advisory 免问面**（只影响「问不问」，不折算
  * 执行权：fence / 可写根 / carve-out 硬拒面 / 执行段照走）；**deny = 用户
- * 主权硬拒**（不可被 sticky / allow / policy-never / sandbox danger 任何
+ * 主权硬拒**（不可被 sticky / allow / policy-never / policy-on-request 免问 /
+ * sandbox danger 任何
  * 后续面翻转——④deny 优先律：首个 deny 命中恒最先且硬拒，reason
  * `policy-deny:<条目序>`）。deny 永远最高，本引擎 deny 命中即终局返回。
  * 条目落用户配置层（`~/.berry-agent/tool-policy.json`，非模型可写面——

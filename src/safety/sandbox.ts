@@ -20,6 +20,8 @@ import { BaseError } from '../contracts/index.js';
 import type { ApprovalOutcome, ApprovalRequest, SandboxBackend, SandboxMode, ToolPolicyDraft } from './types.js';
 import { canonicalPath, deriveWritableRoots } from './roots.js';
 import { sensitiveReadFiles } from './sensitive.js';
+// 围禁面名册的 fs 写族面取自策略引擎同一名集（FS_WRITE_TOOLS——fs 写族定义唯一处）
+import { FS_WRITE_TOOLS } from './tool-policy.js';
 // 平台链引用（函数体内才调用，无顶层互调——与后端文件的双向引用安全）
 import { createSeatbeltBackend } from './seatbelt.js';
 import { createBwrapBackend } from './bwrap.js';
@@ -324,6 +326,62 @@ export function validateEscalationArgs(args: EscalationArgs): ValidEscalation {
     );
   }
   return { target: perm, justification: just };
+}
+
+/* ------------------------------------------------------------------ */
+/* 围禁面名册（04 §9 ④ 评估序定形块 R190 对端注 + 追注「免问射界口径」）    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 围禁面名册——on-request「沙箱内免问」位的受托范围单源（04 §9 ④ 评估序定形
+ * 块 L350 追注：免问只辖围禁面，围禁面 = fs 写族 ∪ 沙箱 exec 腿）。两面：
+ * - `fsFamily`：fs 写族（fence 在进程内围禁的写工具——write／edit）。**引用
+ *   即策略引擎的 FS_WRITE_TOOLS 同一对象**（fs 写族定义唯一处——守门行
+ *   `isFsFamily` 判定、策略表三族分派与本名册同集，三处不双写）；
+ * - `execLegs`：沙箱 exec 腿（经 confine 围禁的执行工具——现仅 `bash`）。
+ *
+ * 不在名册内的 write／exec 档工具（宿主侧——插件安装／装载／卸除／开关／
+ * 更新、技能管理、会话控制、浏览器、记忆、工作树等，不在围禁模型内）在
+ * `on-request` 档下照入 (6) ask、与 `ask` 档同形；要免问走策略表 allow 条目
+ * （评估序 (4)）。**新增沙箱腿先入册再享免问，缺省不在围禁面**（加法方向：
+ * 入册 = 显式把该腿的执行托付给沙箱围禁）。OS 沙箱在座与否不改名册语义
+ * （后端缺席时 confine 抛 SANDBOX_UNAVAILABLE——免问但工具腿拒执行，同
+ * danger 档律）。read 档工具不经免问位（评估序 (3) 在前放行），名册只收
+ * write／exec 档的围禁工具。
+ */
+export const SANDBOX_CONFINED_SURFACE: {
+  readonly fsFamily: ReadonlySet<string>;
+  readonly execLegs: ReadonlySet<string>;
+} = {
+  fsFamily: FS_WRITE_TOOLS,
+  execLegs: new Set(['bash']),
+};
+
+/** 围禁面成员判定（名级——on-request 免问位的「本调用落在围禁面」判据） */
+export function isSandboxConfinedTool(toolName: string): boolean {
+  return SANDBOX_CONFINED_SURFACE.fsFamily.has(toolName) || SANDBOX_CONFINED_SURFACE.execLegs.has(toolName);
+}
+
+/** 沙箱 exec 腿判定（守门行命令原文取参与 /approval explain bash 族分派共用——`bash` 名唯一处） */
+export function isSandboxExecLeg(toolName: string): boolean {
+  return SANDBOX_CONFINED_SURFACE.execLegs.has(toolName);
+}
+
+/**
+ * 升权申请携带判定（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——守门
+ * 评估序「沙箱内免问」位的豁免判据）：工具实参携 `sandbox_permissions` 或
+ * `justification` 任一键即视为升权申请（与 plugins/exec/bash.ts 升权触发条件
+ * 同判——成对残缺形亦算「携申请」：参数校验与拒绝归 validateEscalationArgs 与
+ * bash 工具自身，本判定只答「是否意图升权」）。工具名不限定：升权参数面现仅
+ * bash 声明，判定按参数键通配——他日另有工具接入升权面时守门行免问位自动不
+ * 失守；误判方向 = 多问（fail-closed 方向无害）。`on-request` 档下携升权申请
+ * 的调用**不入免问位**、照走 (6) ask 审批对——升权请求恒触发审批（04 §9
+ * 审批档位值集条 R190 注；免问的受托方是沙箱围禁，意图离开沙箱的调用不在
+ * 受托范围内）。实参缺席（无会话语境的管道调用）= 无申请。
+ */
+export function carriesEscalationRequest(args: Record<string, unknown> | undefined): boolean {
+  if (args === undefined) return false;
+  return args.sandbox_permissions !== undefined || args.justification !== undefined;
 }
 
 /** 统一拒绝标记：被策略拒绝时回给模型的固定句式（工具结果与守门 block 共用） */

@@ -16,6 +16,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
 import type { ApprovalCommandDeps, ApprovalStatusFace } from './approval-cmd.js';
+import { installSafetyGate } from '../safety/index.js';
+import type { ApprovalPolicyMode } from '../safety/index.js';
+import { TOOL_EVENT_NAMES } from '../contracts/index.js';
+import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
+import { EventDispatch } from '../context/index.js';
 import { readToolPolicy, TOOL_POLICY_BASENAME, LEGACY_ALLOWLIST_BASENAME } from './tool-policy-store.js';
 import { SETTINGS_BASENAME } from './settings-store.js';
 
@@ -101,6 +106,25 @@ describe('status（当前态呈现——两旋钮 + 来源 + 预设一览）', (
       }),
     );
     expect(outcome.text).toContain('CLI --preset open');
+  });
+  it('R190：policy 行列三值与来源——三值各作当前值时「当前值 + 来源 + 值域三值」同面呈现', () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const outcome = runApprovalCommand(
+        { sub: 'status' },
+        baseDirs({
+          status: {
+            mode: 'workspace-write',
+            policy,
+            modeSource: 'CLI --preset open',
+            policySource: 'settings.json（保存的默认值）',
+          },
+        }),
+      );
+      // 修前红：旧形只呈当前值与来源、无值域列举（07 §4.1 L322 R190 注「列三值与来源」）
+      expect(outcome.text).toContain(
+        `审批 policy = ${policy}（来源：settings.json（保存的默认值）；值域 ask | on-request | never）`,
+      );
+    }
   });
 });
 
@@ -236,6 +260,237 @@ describe('explain（真裁决干跑——与守门行同一 matchToolPolicy/poli
     const outcome = runApprovalCommand({ sub: 'explain', tool: 'todo' }, baseDirs({ dataDir: dir }));
     expect(outcome.ok).toBe(true);
     expect(outcome.text).toContain('无任何命中');
+  });
+});
+
+describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按无升权申请判；三档 × 围禁面内外 × 三族逐格）', () => {
+  /** 三档闭集（逐格矩阵的一维——与 safety APPROVAL_POLICY_MODES 同序） */
+  const POLICIES = ['ask', 'on-request', 'never'] as const;
+  /** 空策略表数据目录（无命中——档位分支面） */
+  function emptyPolicyDir(): string {
+    const dir = tmpDir('approval-explain-mode-');
+    writeFileSync(join(dir, TOOL_POLICY_BASENAME), JSON.stringify({ entries: [] }));
+    return dir;
+  }
+  function explainUnder(policy: ApprovalPolicyMode, tool: string, pattern?: string): string {
+    const outcome = runApprovalCommand(
+      { sub: 'explain', tool, ...(pattern !== undefined ? { pattern } : {}) },
+      baseDirs({
+        dataDir: emptyPolicyDir(),
+        status: { mode: 'workspace-write', policy, modeSource: 'CLI --preset', policySource: 'CLI --preset' },
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    return outcome.text;
+  }
+  /** 整名族三档并列——取指定档位行做结论断言（不锁整行文案） */
+  function levelLine(text: string, level: 'read' | 'write' | 'exec'): string {
+    const line = text.split('\n').find((l) => l.trimStart().startsWith(`${level} 级别`));
+    expect(line, `缺 ${level} 级别行`).toBeDefined();
+    return line!;
+  }
+  /** 围禁面内族的结论行（fs = write 级别行；bash = exec 级别行） */
+  function insideLine(policy: ApprovalPolicyMode, tool: 'write' | 'bash'): string {
+    return levelLine(
+      explainUnder(policy, tool, tool === 'write' ? join(tmpdir(), 'explain-mode-b.txt') : 'npm test'),
+      tool === 'write' ? 'write' : 'exec',
+    );
+  }
+
+  it('ask 档沿旧：三族无命一律「照问照审」——无免问、无直接拒', () => {
+    for (const tool of ['write', 'bash'] as const) {
+      const line = insideLine('ask', tool);
+      expect(line).toContain('无命中');
+      expect(line).toContain('照问照审');
+      expect(line).not.toContain('免问放行');
+      expect(line).not.toContain('直接拒');
+      expect(line).not.toContain('policy-on-request');
+      expect(line).not.toContain('policy-never');
+    }
+    const text = explainUnder('ask', 'todo');
+    for (const level of ['write', 'exec'] as const) {
+      expect(levelLine(text, level)).toContain('照问照审');
+    }
+    // ask 档汇总行沿旧
+    expect(text).toContain('无任何命中——该工具照问照审');
+  });
+
+  it('on-request × 围禁面内（fs 写族／bash）：免问放行（policy-on-request——沙箱内免问）+ 升权尾注 + 各自「照走」尾注', () => {
+    const fsLine = insideLine('on-request', 'write');
+    expect(fsLine).toContain('免问放行');
+    expect(fsLine).toContain('policy-on-request');
+    expect(fsLine).toContain('沙箱内免问');
+    expect(fsLine).toContain('携升权申请时照入审批');
+    // carve-out／fence／可写根三位不在干跑面——沿 allow 行既有「fence／可写根照走」形
+    expect(fsLine).toContain('fence');
+    expect(fsLine).toContain('可写根');
+    expect(fsLine).not.toContain('照问照审');
+    expect(fsLine).not.toContain('直接拒');
+
+    const bashLine = insideLine('on-request', 'bash');
+    expect(bashLine).toContain('免问放行');
+    expect(bashLine).toContain('policy-on-request');
+    expect(bashLine).toContain('沙箱内免问');
+    expect(bashLine).toContain('携升权申请时照入审批');
+    // 沙箱 read-only 让棒不在干跑面——沿 allow 行既有「confine／沙箱面照走」形
+    expect(bashLine).toContain('confine');
+    expect(bashLine).not.toContain('照问照审');
+    expect(bashLine).not.toContain('直接拒');
+  });
+
+  it('on-request × 围禁面外（整名族）：照问照审——与 ask 档同形，不冒 policy-on-request 免问', () => {
+    const text = explainUnder('on-request', 'todo');
+    for (const level of ['write', 'exec'] as const) {
+      const line = levelLine(text, level);
+      expect(line).toContain('无命中');
+      expect(line).toContain('照问照审');
+      expect(line).not.toContain('免问放行');
+      expect(line).not.toContain('policy-on-request');
+      expect(line).not.toContain('直接拒');
+    }
+  });
+
+  it('never 档：三族无命一律「直接拒（policy-never——不发起问询）」——不写「照问照审」、不写「无审批面」', () => {
+    for (const tool of ['write', 'bash'] as const) {
+      const line = insideLine('never', tool);
+      expect(line).toContain('无命中');
+      expect(line).toContain('直接拒');
+      expect(line).toContain('policy-never');
+      expect(line).toContain('不发起问询');
+      expect(line).not.toContain('照问照审');
+      expect(line).not.toContain('无审批面');
+      expect(line).not.toContain('免问放行');
+    }
+    const text = explainUnder('never', 'todo');
+    for (const level of ['write', 'exec'] as const) {
+      const line = levelLine(text, level);
+      expect(line).toContain('直接拒');
+      expect(line).toContain('policy-never');
+      expect(line).toContain('不发起问询');
+      expect(line).not.toContain('照问照审');
+      expect(line).not.toContain('无审批面');
+    }
+    // 汇总行同档位感知——不得再以「照问照审」概括 write／exec 档
+    expect(text).toContain('无任何命中');
+    expect(text).not.toContain('该工具照问照审');
+  });
+
+  it('整名族 read 档行：任何审批档都走 read 放行，不进档位分支（三档逐档）', () => {
+    for (const policy of POLICIES) {
+      const line = levelLine(explainUnder(policy, 'todo'), 'read');
+      expect(line).toContain('无命中');
+      expect(line).toContain('放行');
+      expect(line).toContain('read');
+      expect(line).not.toContain('照问照审');
+      expect(line).not.toContain('直接拒');
+      expect(line).not.toContain('policy-on-request');
+      expect(line).not.toContain('policy-never');
+    }
+  });
+
+  it('策略表 allow／deny 命中仍先于档位分支呈现（评估序 (1)／(4) 在前）', () => {
+    const dir = tmpDir('approval-explain-mode-hit-');
+    writeFileSync(
+      join(dir, TOOL_POLICY_BASENAME),
+      JSON.stringify({
+        entries: [
+          { tool: 'bash', pattern: 'npm test', decision: 'allow' },
+          { tool: 'write', pattern: dir, decision: 'deny', reason: '禁写' },
+        ],
+      }),
+    );
+    const run = (policy: ApprovalPolicyMode, tool: string, pattern: string): string => {
+      const outcome = runApprovalCommand(
+        { sub: 'explain', tool, pattern },
+        baseDirs({ dataDir: dir, status: { mode: 'workspace-write', policy, modeSource: 'x', policySource: 'x' } }),
+      );
+      expect(outcome.ok).toBe(true);
+      return outcome.text;
+    };
+    // never + allow 命中：呈现命中（免问放行 advisory），不呈现档位分支的直接拒
+    const allowUnderNever = run('never', 'bash', 'npm test');
+    expect(allowUnderNever).toContain('policy-allow:0');
+    expect(allowUnderNever).toContain('免问放行');
+    expect(allowUnderNever).not.toContain('直接拒');
+    // on-request + allow 命中：来源是策略表条目，不冒 policy-on-request
+    const allowUnderOnRequest = run('on-request', 'bash', 'npm test');
+    expect(allowUnderOnRequest).toContain('policy-allow:0');
+    expect(allowUnderOnRequest).not.toContain('policy-on-request');
+    // on-request + deny 命中：硬拒行在前，不呈现免问放行
+    const denyUnderOnRequest = run('on-request', 'write', join(dir, 'a.txt'));
+    expect(denyUnderOnRequest).toContain('policy-deny:1');
+    expect(denyUnderOnRequest).toContain('硬拒');
+    expect(denyUnderOnRequest).not.toContain('policy-on-request');
+  });
+
+  it('同判同源锁：三档 × 三族逐格——守门行 (5′) 免问位与 explain 干跑结论同判（同一纯函数，非第二实现）', async () => {
+    const dir = emptyPolicyDir();
+    const ws = tmpDir('approval-explain-sync-');
+    /** 三族：fs 写族（write）／沙箱 exec 腿（bash）／整名族宿主侧（todo，write 档） */
+    const cases: ReadonlyArray<{
+      readonly tool: string;
+      readonly effect: ToolEffect;
+      readonly args: Record<string, unknown>;
+      readonly pattern?: string;
+      readonly level: 'write' | 'exec';
+    }> = [
+      { tool: 'write', effect: 'write', args: { path: join(ws, 'a.txt') }, pattern: join(ws, 'a.txt'), level: 'write' },
+      { tool: 'bash', effect: 'exec', args: { command: 'npm test' }, pattern: 'npm test', level: 'exec' },
+      { tool: 'todo', effect: 'write', args: {}, level: 'exec' },
+    ];
+    for (const policy of POLICIES) {
+      // 守门行真派发（可编程审批恒拒——免问位放行时零审批交互，照入 (6) 时恰一问）
+      const dispatch = new EventDispatch();
+      dispatch.registerEventNames(TOOL_EVENT_NAMES);
+      let asks = 0;
+      installSafetyGate(dispatch, {
+        approval: {
+          policyMode: policy,
+          ask: async () => {
+            asks += 1;
+            return { outcome: 'rejected', source: 'user' };
+          },
+        },
+        workspace: ws,
+        mode: () => 'workspace-write',
+        dataDir: join(dir, 'host-data'),
+      });
+      for (const c of cases) {
+        asks = 0;
+        const tool: ToolDefinition = {
+          name: c.tool,
+          description: '同步对拍工具',
+          parameters: {},
+          effect: c.effect,
+          execute: async () => ({ content: [] }),
+        };
+        const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+          tool,
+          args: c.args,
+          toolCallId: 'sync-call',
+          mutated: false,
+        });
+        const gateExempt = out.allowReason === 'policy-on-request';
+        // 守门行免问 ⇔ 零审批交互；未免 ⇔ 照入 (6) 恰一问
+        expect(asks, `${policy} × ${c.tool}：守门行`).toBe(gateExempt ? 0 : 1);
+        // explain 干跑同一格的结论行（携当前档、按无升权申请判）
+        const outcome = runApprovalCommand(
+          { sub: 'explain', tool: c.tool, ...(c.pattern !== undefined ? { pattern: c.pattern } : {}) },
+          baseDirs({
+            dataDir: dir,
+            status: { mode: 'workspace-write', policy, modeSource: 'x', policySource: 'x' },
+          }),
+        );
+        expect(outcome.ok).toBe(true);
+        const line = levelLine(outcome.text, c.level);
+        const explainExempt = line.includes('policy-on-request');
+        expect(explainExempt, `${policy} × ${c.tool}：explain 与守门行同判`).toBe(gateExempt);
+        // 结论行选路同因：never → 直接拒；其余未免格 → 照问照审
+        if (!gateExempt) {
+          expect(line).toContain(policy === 'never' ? '直接拒' : '照问照审');
+        }
+      }
+    }
   });
 });
 

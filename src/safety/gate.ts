@@ -1,12 +1,14 @@
 /**
  * L3 safety — 守门固定行（04 §7 守门段 + §8 carve-out 条 + §9 审批对）。
  *
- * 本行装在 tools_pre_execute 守门段首位，评估序六步（04 §9 定形块④——
- * 2026-09-11 审批分档批重排定形，read-only 档让棒沿旧保持一切判定之前）：
+ * 本行装在 tools_pre_execute 守门段首位，评估序七步（04 §9 定形块④——
+ * 2026-09-11 审批分档批重排定形，read-only 档让棒沿旧保持一切判定之前；
+ * 2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：policy `on-request` 档下在
+ * (5) 与 (6) 之间增「沙箱内免问」位——下称 (5′)）：
  * 1. **(1) 工具策略表 deny 面**——命中即 block **硬拒**最先短路（reason
  *    `policy-deny:<条目序>`，**不可被任何后续面翻转**：sticky always /
- *    allow 命中 / policy never / sandbox danger 全不豁免——deny 是用户
- *    主权裁决；deny 可拦 read 档工具，(1) 先于 (3)）；
+ *    allow 命中 / policy never / policy on-request 免问 / sandbox danger 全
+ *    不豁免——deny 是用户主权裁决；deny 可拦 read 档工具，(1) 先于 (3)）；
  * 2. **(2) carve-out 判定**（04 §8 2026-09-06 定形）：fs 写路径在根内但命中
  *    carve-out 例外（.git / .env 族 + 数据目录族）→ block **硬拒**——denial
  *    marker 回执、无升权出路（不存在「升到哪档能写 .git」，任何档含 danger
@@ -18,13 +20,35 @@
  * 4. **(4) allow 命中免问**（策略表 allow 条目 + 偏序档位判——advisory：只
  *    影响问不问，fence/执行段照走；carve-out 硬拒面与之无交叉命中面）；
  * 5. **(5) fence 前核**（§7 outside-roots 不问直接拒，沿旧）；
- * 6. **(6) write/exec 审批对 ask**（03 §2.3「write|exec 触发审批对」——粘性
+ * 6. **(5′) on-request 沙箱内免问**（R190——审批策略档 `on-request` 专属位：
+ *    本调用**落在围禁面**〔名册单源——fs 写族 ∪ 沙箱 exec 腿 `bash`，见
+ *    sandbox.ts SANDBOX_CONFINED_SURFACE〕且**无升权申请**且非危险命令识别
+ *    命中（判据未就位——该子条件暂为真空，见位内注释）→ 放行 reason
+ *    `policy-on-request` 落 gate/decision，**不产审批对**；围禁面之外的
+ *    宿主侧 write／exec 档工具与携升权申请的调用**不入本位**、照入 (6)
+ *    ——宿主侧工具与 `ask` 档同形、升权请求恒触发审批。判据是纯函数
+ *    adjudicateOnRequestExemption——与 /approval explain 干跑共用，非第二
+ *    实现。`ask`／`never` 两档不经本位、行为零变）；
+ * 7. **(6) write/exec 审批对 ask**（03 §2.3「write|exec 触发审批对」——粘性
  *    短路在 ApprovalService 内；policy never → 直接拒沿旧）。
  *
  * 分工（防重复拦截）：粗粒度根 containment 在 tools/fs 的 fence——路径在可
  * 写根外（outside-roots）是 fence 的拒绝面，本行不拦不问（问了 fence 也会
  * 拒——审批对为可执行动作而设）；read-only 档 fence 拒全量写（空根），本行
  * 跳过不产生审批交互。
+ *
+ * on-request 免问的边界（04 §9 ④ 评估序定形块 R190 对端注 + 追注「免问射界
+ * 口径」——免问的受托方是沙箱围禁，确定性机制；射界 = 围禁面名册：fs 写族
+ * 与沙箱 exec 腿。宿主侧工具不在围禁模型内，其 write／exec 调用在 on-request
+ * 下照问——免问只免「沙箱替用户看着」的动作，不卸宿主侧工具的唯一护栏；
+ * 升权／危险命令识别／elicitation 仍由用户裁决）：(1) deny 与 (2) carve-out
+ * 两硬拒面在本位之前、恒不受免问影响；04 §8 腿三 `git push` 等预检硬拒在
+ * bash 工具腿——晚于守门行，不产生审批交互但入评估序：本位放行的调用先落
+ * 放行章再被工具腿硬拒（`EXEC_GIT_PUSH_DENIED`；读审计账以工具腿回执为准）；
+ * read-only 档本行让棒在前（fence 拒全量写、升权申请经 bash 工具审批腿照问
+ * ——「沙箱内只读放行、写申请照问」）；危险命令识别（终裁 1 判据 (b)）就位
+ * 后在免问判据纯函数增子条件、命中即照入 (6)。「无静默审批」律不破：决策
+ * 理由来源仍是用户配置的策略档（非机器审核源）。
  *
  * 链续约定：放行必须 return next(input)（waterfall 委托——不调 next 即短路
  * 会吞掉链上后续守门者）；block 置 input.outcome 后返回（不调 next）。
@@ -38,7 +62,7 @@ import type { EventDispatch } from '../context/events.js';
 import { join } from 'node:path';
 import { parseApplyPatch } from '../tools/index.js';
 import type { ApprovalService } from './approval.js';
-import type { SandboxMode } from './types.js';
+import type { ApprovalPolicyMode, SandboxMode } from './types.js';
 import {
   absolutize,
   buildCarveOutTable,
@@ -48,8 +72,97 @@ import {
   type CarveOutEntry,
   type CarveOutNode,
 } from './roots.js';
-import { FS_WRITE_TOOLS, commandStem, matchToolPolicy, policyHitNote, type ToolPolicyEntry } from './tool-policy.js';
-import { sandboxDenialMarker } from './sandbox.js';
+import { commandStem, matchToolPolicy, policyHitNote, type ToolPolicyEntry } from './tool-policy.js';
+// 围禁面名册单源（fs 写族面 + 沙箱 exec 腿）与升权申请判定——免问判据的
+// 两个取值位同出 sandbox.ts；fs 写族集与 `bash` 名在本行不另写字面量
+import {
+  SANDBOX_CONFINED_SURFACE,
+  carriesEscalationRequest,
+  isSandboxConfinedTool,
+  isSandboxExecLeg,
+  sandboxDenialMarker,
+} from './sandbox.js';
+
+/**
+ * on-request 沙箱内免问的放行来源标注（04 §9 ④ 评估序 R190 对端注：gate
+ * reason 值域增 `policy-on-request`——落 GateInput.allowReason，管道 recordGate
+ * 承接进 gate/decision 的 reason 位；与 `policy-allow:<条目序>` 同一审计面，
+ * 可分辨「谁放的行」= 用户配置的 on-request 策略档）。
+ */
+export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
+
+/**
+ * on-request 免问判据的输入（守门行 (5′) 位与 /approval explain 干跑共用的
+ * 纯函数入参——两处不得各写一份判据）。
+ */
+export interface OnRequestExemptionInput {
+  /** 当前审批策略档（守门行取 approval.policyMode 现值；干跑取当前态注入值） */
+  readonly policyMode: ApprovalPolicyMode;
+  /** 工具名（宿主面统一词汇——围禁面名册按名判，名级） */
+  readonly toolName: string;
+  /**
+   * 工具实参（undefined = 无实参语境——explain 干跑「按无升权申请判」与无
+   * 会话语境的管道调用同形：视同无升权申请）
+   */
+  readonly args: Record<string, unknown> | undefined;
+}
+
+/**
+ * 免问判据未免的原因闭集（/approval explain 档位分支的呈现依据——explain
+ * 不另写判据，只按本值选结论行；守门行不消费本值、照入 (6) 即可）。
+ */
+export type OnRequestAskCause =
+  /** 当前档 = ask：无命中照问照审（沿旧） */
+  | 'policy-ask'
+  /** 当前档 = never：直接拒、不发起问询 */
+  | 'policy-never'
+  /**
+   * on-request 档但工具不在围禁面名册（宿主侧 write／exec 档工具）——照问、
+   * 与 ask 档同形
+   */
+  | 'outside-confinement-surface'
+  /** on-request 档且在围禁面，但携升权申请——升权请求恒触发审批 */
+  | 'escalation-request';
+
+/** 免问判据结论：免问（携放行来源标注）或未免（携原因） */
+export type OnRequestExemption =
+  | { readonly exempt: true; readonly reason: typeof POLICY_ON_REQUEST_REASON }
+  | { readonly exempt: false; readonly cause: OnRequestAskCause };
+
+/**
+ * on-request 免问判据（纯函数——04 §9 ④ 评估序定形块 R190 对端注 + 追注「免问
+ * 射界口径」、⑤ explain 追注「explain 与免问位共用，非第二实现」）：当前档 +
+ * 工具名 + 实参 → 是否免问及原因。判据三条（全真才免）：
+ * 1. 策略档 = on-request（ask／never 两档不经免问位——行为零变）；
+ * 2. 本调用落在围禁面（**名级**——sandbox.ts SANDBOX_CONFINED_SURFACE 名册：
+ *    fs 写族 ∪ 沙箱 exec 腿）；宿主侧 write／exec 档工具（插件安装／装载／
+ *    卸除／开关／更新、技能管理、会话控制、浏览器、记忆、工作树等——不在围禁
+ *    模型内）不在受托范围，照入 (6)、与 ask 档同形；要免问走策略表 allow 条目；
+ * 3. 无升权申请（携 sandbox_permissions／justification 意图离开沙箱，不在
+ *    「沙箱内」受托范围——升权请求恒触发审批；成对残缺坏形同样按「携申请」
+ *    处理，fail-closed 方向）。
+ * 危险命令识别（终裁 1 判据 (b)）就位后在此增第四判据、命中即照入 (6)。
+ * 消费位两处：守门行 (5′) 位（携真实实参）与 /approval explain 干跑（实参
+ * 缺席 = 按无升权申请判）。免问位之前的评估序步（deny／carve-out／read 放
+ * 行／策略表 allow／fence 前核／fs 零目标）不在本函数——那是前序步，守门行
+ * 执法、explain 按命中呈现；本函数只答「无前序命中时当前档放不放行」。
+ */
+export function adjudicateOnRequestExemption(input: OnRequestExemptionInput): OnRequestExemption {
+  // 判据一：策略档 = on-request（其余两档按档位给因——explain 的 never 分支
+  // 与 ask 分支据此选结论行）
+  if (input.policyMode !== 'on-request') {
+    return { exempt: false, cause: input.policyMode === 'never' ? 'policy-never' : 'policy-ask' };
+  }
+  // 判据二：本调用落在围禁面（名册判、名级——宿主侧工具不享免问）
+  if (!isSandboxConfinedTool(input.toolName)) {
+    return { exempt: false, cause: 'outside-confinement-surface' };
+  }
+  // 判据三：无升权申请（携申请意图离开沙箱——照入 (6)）
+  if (carriesEscalationRequest(input.args)) {
+    return { exempt: false, cause: 'escalation-request' };
+  }
+  return { exempt: true, reason: POLICY_ON_REQUEST_REASON };
+}
 
 /** 内置默认 carve-out 条目（04 §8 例示：.git 转只读 + .env 族遮罩——含单层 glob 两形） */
 export const DEFAULT_CARVE_OUT_ENTRIES: readonly CarveOutEntry[] = [
@@ -91,11 +204,13 @@ export interface SafetyGateOptions {
   /**
    * 同源可写根提供器（六役 A1 复核 blocker 收口——守门行与 fence 同根集
    * 单源）：在场时评估序 (2) carve-out 判定与 (5) fence 前核改走本提供器
-   * （grantedRoots 已在其中并入——授予域写按「在根内」判定、照走审批对，
-   * 防误判 outside-roots 交棒后 fence 却放行的审批旁路）；缺省回落
-   * deriveWritableRoots 推导（单会话测试形 / 无授予语境行为不变）。装配位
-   * 应传与 fs fence 完全同一的 createRootsProvider 产物（同闭包同 live 源）。
-   * 可选 sessionId 形参同 mode 位（F2 M1 穿线——provider 内部转 mode(sessionId)）。
+   * （grantedRoots 已在其中并入——授予域写按「在根内」判定、不被误判
+   * outside-roots 交棒〔防「守门判 outside 交棒、fence 却放行」的审批旁路〕
+   * ：ask／never 档照走审批对，on-request 档授予域属可写根、其 fs 写入 (5′)
+   * 免问位——围禁面内）；缺省回落 deriveWritableRoots 推导（单会话测试形 /
+   * 无授予语境行为不变）。装配位应传与 fs fence 完全同一的 createRootsProvider
+   * 产物（同闭包同 live 源）。可选 sessionId 形参同 mode 位（F2 M1 穿线——
+   * provider 内部转 mode(sessionId)）。
    */
   readonly writableRoots?: (sessionId?: string) => string[];
   /**
@@ -212,7 +327,11 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 执法位〔冷读闸 m1 定位〕，deny 亦不因 read-only 档而前置执法）
     if (mode === 'read-only') return next(input);
 
-    const isFsFamily = FS_WRITE_TOOLS.has(tool.name);
+    // fs 写族判定与沙箱 exec 腿判定同取围禁面名册单源（SANDBOX_CONFINED_SURFACE
+    // ——fs 写族面即策略引擎 FS_WRITE_TOOLS 同一对象；`bash` 名唯一处在名册
+    // execLegs）：本行不另写工具名字面量，免问判据（名册）与族分派（取参／
+    // 路径提取）同源不漂移
+    const isFsFamily = SANDBOX_CONFINED_SURFACE.fsFamily.has(tool.name);
     // canonical 写目标集一次提取（fs 族）：deny 匹配 / fence 前核 / 粘性指纹
     // 三消费点共用（相对路径锚 workspace、符号链解析与 fence 同源）
     const canonicalWritePaths = isFsFamily
@@ -220,10 +339,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       : [];
     // bash 命令原文单源提取（64 轮件 E）：策略表执法穿线（(1)）/ 词干草案 /
     // ask 摘要三消费点共用（取参位 = args.command——与 plugins/exec/bash.ts
-    // 参数面同源，呈现/执法/落表不漂移）。非 bash 工具或坏参（非字符串）=
-    // undefined：策略表 bash 面恒 miss、无草案照问（fail-closed 方向无害）
+    // 参数面同源，呈现/执法/落表不漂移）。非沙箱 exec 腿工具或坏参（非字符
+    // 串）= undefined：策略表 bash 面恒 miss、无草案照问（fail-closed 方向无害）
     const bashCommand =
-      tool.name === 'bash' && typeof input.args?.command === 'string' ? input.args.command : undefined;
+      isSandboxExecLeg(tool.name) && typeof input.args?.command === 'string' ? input.args.command : undefined;
 
     /* ---- (1) 工具策略表 deny 面（04 §9 定形块④评估序①——最先短路） ---- */
     // 匹配一次全表持有：引擎 deny 优先律（首个 deny 命中即终局返回）——deny
@@ -338,12 +457,15 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       return next(input);
     }
 
-    /* ---- (5)(6) write/exec 审批对（03 §2.3；粘性短路在 ApprovalService 内） ---- */
+    /* ---- (5) fence 前核（审批对与免问位同为「可执行动作」而设——fence 必拒的不问） ---- */
     // 审批前先核 fence 面：任一写目标在可写根外 = fence 必拒（本行不问——
     // 审批对为可执行动作而设，防「批了又被 fence 拒」的空转交互）
     if (isFsFamily) {
       // 同源可写根（六役 A1——同 (2) 位）：授予根在根集内 = 不属 fence 拒绝
-      // 面 → 照走审批对（授予域写仍必问——根集并入只扩「批了能成」的域）。
+      // 面 → 照走后续序位（根集并入只扩「批了能成」的域）：ask／never 两档
+      // 授予域写仍必问（入 (6) 审批对）；on-request 档授予域属可写根——其
+      // fs 写落在围禁面内、由 (5′) 免问位放行（04 §9 ④ L350 再追注 ⑤：
+      // 「授予域写仍过审批对」自此限 ask／never 两档读）。
       // sessionId 穿线（F2 M1）——(2) 位同源同参
       const roots =
         opts.writableRoots !== undefined ? opts.writableRoots(input.sessionId) : deriveWritableRoots(workspace, mode);
@@ -351,9 +473,55 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
         const verdict = resolveWritability(p, roots, liveCarveTable);
         return !verdict.allowed && verdict.kind === 'outside-roots';
       });
-      if (outside) return next(input); // fence 的拒绝面，本行不重复拦
+      // fence 的拒绝面，本行不重复拦、亦不盖免问标注（免问位只放行「批了能
+      // 成」的沙箱内动作——fence 面与可写根判定不因 on-request 改变）
+      if (outside) return next(input);
     }
 
+    // fs 族零目标不变量（04 §9 2026-10-19 挖掘 68 轮件 D 批注）：审批对为可执行
+    // 动作而设——edit 坏补丁等解析失败折零写集时动作必败（工具自报
+    // FS_PATCH_FAILED；上方 extractWritePaths 既有管辖面句：补丁格式错不在
+    // 本行的管辖面——放行给 edit 工具自身报），立审批对既呈失实摘要
+    // （「写入 0 个目标」）又是批亦无用的空转交互（批了工具也报解析失败）。
+    // 写集空即旁路 next 交工具自报：不 ask、不落粘性指纹（空 target 键
+    // 无授权语义，不入账即不污染粘性面）。R190 起本早返上移到免问位之前
+    // ——免问位同受「可执行动作」辖：零写集调用不盖 policy-on-request 标注
+    // （动作必败，免问标注会失实为「策略放行了它」）；对 ask／never 两档
+    // 是无副作用的纯前移（原位置之前的词干／草案计算零副作用）。
+    if (isFsFamily && canonicalWritePaths.length === 0) return next(input);
+
+    /* ---- (5′) on-request 沙箱内免问（04 §9 ④ 评估序 R190 对端注 + 追注「免问射界口径」） ---- */
+    // 判据是纯函数 adjudicateOnRequestExemption（上方定义——与 /approval
+    // explain 干跑共用，非第二实现）。判据三条全真才免：
+    // 一、策略档 = on-request（ask／never 两档不经本位——行为零变）；
+    // 二、本调用落在围禁面（名册判、名级——fs 写族 ∪ 沙箱 exec 腿）：宿主侧
+    //     write／exec 档工具不在受托范围，照入 (6)、与 ask 档同形（免问只免
+    //     「沙箱替用户看着」的动作，不卸宿主侧工具的唯一护栏；要免问走策略
+    //     表 allow 条目——(4) 位已在前短路）；
+    // 三、无升权申请——携 sandbox_permissions／justification 的调用意图离开
+    //     沙箱，不在「沙箱内」受托范围，照入 (6) ask（升权请求恒触发审批；
+    //     04 §8 严格变宽升权的工具腿审批照常在后）。成对残缺的坏形同样按
+    //     「携申请」处理——入 (6) 问询而非免问（fail-closed 方向）。
+    // 第四判据「非危险命令识别命中」——**判据未就位**（终裁 1 判据 (b)，本批
+    // 不做危险命令识别）：该子条件暂为真空真；就位后在纯函数增判、命中即照
+    // 入 (6)。
+    // 已入硬拒表的动作（04 §8 腿三 git push 等）：腿三预检在工具腿、晚于
+    // 守门行——不产生审批交互但入评估序，本位放行的调用先落放行章（reason
+    // policy-on-request）再被工具腿硬拒（EXEC_GIT_PUSH_DENIED）；读审计账以
+    // 工具腿回执为准。
+    // 放行：不调 approval.ask、不产审批对（无 asked／decided——审计诚实）；
+    // 来源标注落 allowReason → gate/decision reason 位（可分辨「谁放的行」）。
+    const exemption = adjudicateOnRequestExemption({
+      policyMode: approval.policyMode,
+      toolName: tool.name,
+      args: input.args,
+    });
+    if (exemption.exempt) {
+      input.allowReason = exemption.reason;
+      return next(input); // 放行交棒（fence／执行段照走——免问只免「问」）
+    }
+
+    /* ---- (6) write/exec 审批对 ask（03 §2.3；粘性短路在 ApprovalService 内） ---- */
     // 剥壳词干（tool-policy commandStem 单源——草案生成与策略表判定同实现，
     // 双实现漂移结构性不可能）：剥出干净词干（≤2 词）才有草案；管道/串接/
     // 引号/flag 等不可判定形无草案照问（「始终允许」选项不呈现——04 §9
@@ -375,14 +543,7 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       : bashStem !== undefined
         ? [`bash ${bashStem}`]
         : [tool.name];
-    // fs 族零目标不变量（04 §9 2026-10-19 挖掘 68 轮件 D 批注）：审批对为可执行
-    // 动作而设——edit 坏补丁等解析失败折零写集时动作必败（工具自报
-    // FS_PATCH_FAILED；上方 extractWritePaths 既有管辖面句：补丁格式错不在
-    // 本行的管辖面——放行给 edit 工具自身报），立审批对既呈失实摘要
-    // （「写入 0 个目标」）又是批亦无用的空转交互（批了工具也报解析失败）。
-    // 写集空即旁路 next 交工具自报：不 ask、不落粘性指纹（空 target 键
-    // 无授权语义，不入账即不污染粘性面）。
-    if (isFsFamily && canonicalWritePaths.length === 0) return next(input);
+    // （fs 族零目标早返已上移至 (5′) 免问位之前——见该位上方不变量注）
     // 草案（04 §9 定形③）：fs 族仅在单目标时携带（精确 canonical 路径——批
     // 这一次不升格批全仓）；多目标无单一路径可代表即无草案；bash 族 = 剥壳
     // 词干（≤2 词「命令 [子命令]」——同条款明文，剥不出即无草案照问）；其余

@@ -15,8 +15,16 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolContext } from '../../src/contracts/index.js';
 import { BaseError, getErrorCodeInfo, isKnownErrorCode } from '../../src/contracts/index.js';
-import { canonicalPath } from '../../src/safety/index.js';
-import type { ConfinedArgv, SandboxMode, SandboxPolicy, SandboxService } from '../../src/safety/index.js';
+import { EventDispatch } from '../../src/context/index.js';
+import { APPROVAL_ANSWER_EVENT, canonicalPath, createApprovalService } from '../../src/safety/index.js';
+import type {
+  ApprovalAnswerEnvelope,
+  ApprovalRequest,
+  ConfinedArgv,
+  SandboxMode,
+  SandboxPolicy,
+  SandboxService,
+} from '../../src/safety/index.js';
 import { assertNoBackgroundCommand, createBashTool, discoverBash } from './bash.js';
 import { BASH_TIMEOUT_MAX_MS } from './types.js';
 // 错误码册注册腿（import 发生才注册——EXEC_ABORTED 在册断言的前置副作用）
@@ -879,6 +887,128 @@ describe('bash 流式活预览（04 §8 批②——真装配链 onUpdate 通/�
     expect(textOf(withoutTap)).toBe(textOf(withTap)); // 流不改结算——§11 保尾语义零动
     expect(withoutTap.isError).toBeUndefined();
   }, 15_000);
+});
+
+describe('createBashTool × on-request 审批档（R190——升权审批与 04 §8 腿三硬拒不因 on-request 豁免）', () => {
+  /** 计数管道：零 spawn 断言（拒绝／硬拒前置——不到执行层） */
+  function countingPipeline(): { pipeline: SpawnPipeline; runs: () => number } {
+    let count = 0;
+    return {
+      runs: () => count,
+      pipeline: {
+        run: async () => {
+          count += 1;
+          return {
+            outcome: 'exit' as const,
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            bytes: 0,
+            truncated: false,
+            durationMs: 0,
+          };
+        },
+        spawnInteractive: () => {
+          throw new Error('countingPipeline: spawnInteractive 不可达（本面只测 run 计数）');
+        },
+        registry: createProcessRegistry(),
+      },
+    };
+  }
+
+  /**
+   * 真审批服务（safety 公开面）policy=on-request + 可编程 answerer。on-request 的
+   * 免问执法位在守门行（gate.ts）——本组直接驱动工具腿，锁的是工具腿不变量：
+   * 升权请求恒经 approval.ask（服务层对 on-request 零豁免）、腿三硬拒在升权
+   * 审批前即拒、无审批面时 fail-closed（headless／serve「升权直接拒」）。
+   */
+  function onRequestRig(answer?: 'approve' | 'reject') {
+    const dispatch = new EventDispatch();
+    const asked: ApprovalRequest[] = [];
+    const service = createApprovalService(dispatch, {
+      policy: 'on-request',
+      sink: { asked: () => {}, decided: () => {} },
+    });
+    if (answer !== undefined) {
+      dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
+        asked.push(envelope.req);
+        return { ...envelope, answer }; // 能答者写答案短路
+      });
+    }
+    return { service, asked };
+  }
+
+  const escalation = {
+    command: "printf 'escalated-or'",
+    sandbox_permissions: 'danger',
+    justification: '需要出沙箱',
+  };
+
+  it('升权请求恒触发审批：answerer 批准 → 恰一问（升权 ask）且本调用执行；answerer 拒绝 → 不执行', async () => {
+    const approved = onRequestRig('approve');
+    const allowed = await createBashTool({
+      pipeline: createSpawnPipeline(),
+      workspaceRoot: () => process.cwd(),
+      currentMode: () => 'read-only',
+      sandboxService: identitySandbox(),
+      approval: approved.service,
+    }).execute(escalation, CTX);
+    expect(approved.asked).toHaveLength(1);
+    expect(approved.asked[0]?.summary).toBe('沙箱升权 read-only → danger');
+    expect(allowed.isError).toBeUndefined();
+    expect(textOf(allowed)).toContain('escalated-or');
+
+    const denied = onRequestRig('reject');
+    const counted = countingPipeline();
+    const rejected = await createBashTool({
+      pipeline: counted.pipeline,
+      workspaceRoot: () => process.cwd(),
+      currentMode: () => 'read-only',
+      sandboxService: identitySandbox(),
+      approval: denied.service,
+    }).execute(escalation, CTX);
+    expect(denied.asked).toHaveLength(1);
+    expect(rejected.isError).toBe(true);
+    expect(textOf(rejected)).toContain('升权审批未通过');
+    expect(counted.runs()).toBe(0);
+  });
+
+  it('headless／serve 形（无审批面）：on-request 下升权 ask → unavailable——直接拒、不静默放行', async () => {
+    const rig = onRequestRig();
+    const counted = countingPipeline();
+    const result = await createBashTool({
+      pipeline: counted.pipeline,
+      workspaceRoot: () => process.cwd(),
+      currentMode: () => 'read-only',
+      sandboxService: identitySandbox(),
+      approval: rig.service,
+    }).execute(escalation, CTX);
+    expect(counted.runs()).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('升权审批未通过');
+    expect(textOf(result)).toContain('unavailable');
+  });
+
+  it('04 §8 腿三 git push 恒硬拒（EXEC_GIT_PUSH_DENIED）——on-request 下零审批对、零 spawn，携升权申请亦同（硬拒在升权审批前）', async () => {
+    const rig = onRequestRig('approve'); // answerer 恒批——若误入审批即被执行，断言即红
+    for (const args of [
+      { command: 'git push' },
+      { command: 'git push origin main', sandbox_permissions: 'danger', justification: '想推' },
+    ]) {
+      const counted = countingPipeline();
+      const result = await createBashTool({
+        pipeline: counted.pipeline,
+        workspaceRoot: () => process.cwd(),
+        currentMode: () => 'workspace-write',
+        sandboxService: identitySandbox(),
+        approval: rig.service,
+      }).execute(args, CTX);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('[EXEC_GIT_PUSH_DENIED] ');
+      expect(counted.runs()).toBe(0);
+    }
+    expect(rig.asked).toHaveLength(0);
+  });
 });
 
 /** worktree 授予腿测试的临时目录族 */

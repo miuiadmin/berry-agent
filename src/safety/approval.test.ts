@@ -9,12 +9,13 @@ import { describe, it, expect } from 'vitest';
 import { EventDispatch } from '../context/index.js';
 import {
   APPROVAL_ANSWER_EVENT,
+  APPROVAL_POLICY_MODES,
   bridgeApprovalSignal,
   createApprovalService,
   type ApprovalAnswerEnvelope,
   type ApprovalDecisionSink,
 } from './approval.js';
-import type { ApprovalAnswer, ApprovalRequest } from './types.js';
+import type { ApprovalAnswer, ApprovalPolicyMode, ApprovalRequest } from './types.js';
 
 /** 审批对双腿记录器（durable sink 的测试注入形） */
 function makeSink() {
@@ -40,7 +41,7 @@ function makeSink() {
 }
 
 /** 组装「分派器 + 服务 + 可编程 answerer」一套（每用例独立——词汇撞名执法要求如此） */
-function makeRig(answer: ApprovalAnswer | undefined | Error, opts?: { policy?: 'ask' | 'never' }) {
+function makeRig(answer: ApprovalAnswer | undefined | Error, opts?: { policy?: ApprovalPolicyMode }) {
   const dispatch = new EventDispatch();
   const rec = makeSink();
   const asks: ApprovalRequest[] = []; // answerer 侧捕获的请求（织入面断言用）
@@ -140,6 +141,38 @@ describe('never 档', () => {
     expect(rig.rec.asked).toHaveLength(0); // 问都没问——asked 不落
     expect(rig.rec.decided[0]).toMatchObject({ decision: 'reject', source: 'policy-never' });
     expect(rig.asks).toHaveLength(0); // answerer 从未被派发
+  });
+});
+
+/* ---------------- on-request 档（R190——免问执法位在守门行，服务层零豁免） ---------------- */
+
+describe('on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——经本服务的 ask 与 ask 档同路）', () => {
+  it('policyMode 如实上报 on-request（守门行免问位的档位判据同读此面）；值域表三值序即呈现序；缺省仍 ask', () => {
+    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'never']);
+    expect(makeRig(undefined, { policy: 'on-request' }).service.policyMode).toBe('on-request');
+    expect(makeRig(undefined).service.policyMode).toBe('ask');
+  });
+
+  it('经本服务的 ask 照常派发 answerer（升权请求恒触发审批——免问不在服务层）：审批对两腿落账、source=user', async () => {
+    const rig = makeRig('approve', { policy: 'on-request' });
+    const result = await rig.service.ask(req({ summary: '沙箱升权 workspace-write → danger' }));
+    expect(result).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(rig.asks).toHaveLength(1);
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided[0]).toMatchObject({ decision: 'approve', source: 'user' });
+  });
+
+  it('无应答者（headless／serve 无审批面）→ unavailable／timeout——升权直接拒，不因 on-request 静默放行', async () => {
+    const rig = makeRig(undefined, { policy: 'on-request' });
+    const result = await rig.service.ask(req({ summary: '沙箱升权 read-only → danger' }));
+    expect(result).toEqual({ outcome: 'unavailable', source: 'timeout' });
+    expect(rig.rec.decided[0]).toMatchObject({ decision: 'unavailable', source: 'timeout' });
+  });
+
+  it('answerer 拒绝即拒（服务层不替用户裁决——决策理由来源仍是用户）', async () => {
+    const rig = makeRig('reject', { policy: 'on-request' });
+    const result = await rig.service.ask(req());
+    expect(result).toEqual({ outcome: 'rejected', source: 'user' });
   });
 });
 

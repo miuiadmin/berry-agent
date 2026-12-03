@@ -10,7 +10,12 @@
  *   headless 无人挂与超时同源）；answerer 自身抛错先落 decided 闭合审计对
  *   再上抛（功能面 fail-closed 由管道守门段承担，本 catch 只护审计对完整）；
  * - never 档：确定性拒绝回执（不发起问询——策略面定死「问都不问」；落
- *   decided 单腿带 source=policy-never，审计可分辨）。
+ *   decided 单腿带 source=policy-never，审计可分辨）；
+ * - on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——04 §9 审批
+ *   档位值集条：沙箱内 write／exec 免问）：免问**不在本服务执法**——守门行
+ *   评估序 (5)(6) 之间增「沙箱内免问」位（gate.ts）直接放行不调 ask；经本
+ *   服务的 ask（04 §8 严格变宽升权请求等）在该档下与 ask 档同路照问，升权
+ *   请求恒触发审批。
  *
  * 审批对 durable 落账（05 篇词汇 approval/asked + approval/decided）：经注入
  * sink 接 session.append（装配层接线）——回放时决策已是既成事实，不重问。
@@ -33,6 +38,30 @@ import type {
 
 /** answerer 监听的活体事件名（waterfall 语义：能答者置 envelope.answer 且不调 next 短路；调 next() = 本行不接） */
 export const APPROVAL_ANSWER_EVENT = 'approval/answer';
+
+/**
+ * 档位键集表——Record 形编译期双向锁（session-tier-copy 文案表同律）：类型
+ * `ApprovalPolicyMode` 多一值而本表缺键即红；表多未知键亦红。
+ */
+const APPROVAL_POLICY_SET: Readonly<Record<ApprovalPolicyMode, true>> = {
+  ask: true,
+  'on-request': true,
+  never: true,
+};
+
+/**
+ * 审批策略档位值域表（04 §9 审批档位值集条——R190 三值闭集的运行期词法面；
+ * 序即呈现序：ask／on-request／never——07 §4.1 L322 R190 注词序）。消费位 =
+ * `/permissions` 内联实参校验与可用清单回执（host/permissions-args）、
+ * `/approval status` 与 `/permissions` 审批策略行的三值列举。缺省档 `ask`
+ * 不由本表承载（缺省 = 装配根代码常量，翻档后置）。本服务的 ask 对三档的
+ * 分支只有 `never` 一支（下文 policy 判定）——`on-request` 的沙箱内免问在
+ * 守门行评估序（gate.ts）执法、不经本服务：经本服务的 ask（升权请求 /
+ * 粘性未命中的 write／exec）在 `on-request` 下与 `ask` 档同路照问。
+ */
+export const APPROVAL_POLICY_MODES: readonly ApprovalPolicyMode[] = Object.keys(
+  APPROVAL_POLICY_SET,
+) as ApprovalPolicyMode[];
 
 /**
  * approval/answer 派发信封（与守门段 GateInput.outcome 同构——本仓 waterfall
@@ -130,13 +159,16 @@ export interface ApprovalAskResult {
 export interface ApprovalService {
   /** 动作级审批：一次请求 → 一个 outcome（闭集，绝不悬空）；粘性命中短路免问 */
   ask(req: ApprovalRequest): Promise<ApprovalAskResult>;
-  /** 当前策略档（诊断/审计输出用） */
+  /** 当前策略档（诊断/审计输出用；守门行 on-request 免问位的档位判据同读此面） */
   readonly policyMode: ApprovalPolicyMode;
 }
 
 /** 组装选项 */
 export interface ApprovalServiceOptions {
-  /** 策略档（缺省 'ask'；never = 无人值守确定性拒绝） */
+  /**
+   * 策略档（缺省 'ask'——缺省翻档后置；never = 无人值守确定性拒绝；
+   * on-request = 沙箱内免问〔免问执法位在守门行，本服务只承升权等照问路〕）
+   */
   readonly policy?: ApprovalPolicyMode;
   /** durable 审批对接线（缺省不落——测试/无会话场景；装配层接 session.append） */
   readonly sink?: ApprovalDecisionSink;

@@ -155,9 +155,13 @@ export interface AssembleHostOptions {
   readonly sandboxMode?: () => SandboxMode;
   /** 沙箱档来源标注（/approval status 呈现——CLI 层胜者由入口注入，如「CLI --read-only」/「CLI --preset open」） */
   readonly sandboxModeSource?: string;
-  /** 审批策略档（04 §9 两旋钮之二——CLI --preset/--旗标层胜者；缺省走 settings.json 持久层或代码常量 'ask'） */
+  /**
+   * 审批策略档（04 §9 两旋钮之二——三值闭集 ask／on-request／never〔R190〕；
+   * CLI --preset/--旗标层胜者；缺省走 settings.json 持久层或代码常量 'ask'——
+   * 缺省翻档后置）
+   */
   readonly approvalPolicy?: ApprovalPolicyMode;
-  /** 审批策略档来源标注（同 sandboxModeSource） */
+  /** 审批策略档来源标注（同 sandboxModeSource——/approval status 与 /permissions 审批策略行同源） */
   readonly approvalPolicySource?: string;
   /** 运行时组装后回调（信号/崩溃编舞切运行时本体——main attachRuntime） */
   readonly onRuntime?: (runtime: HostRuntime) => void;
@@ -436,6 +440,19 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     const settingsLoad = dataDir !== null ? readHostSettings(dataDir, { warn: (m) => logger.warn(m) }) : null;
     const settingsMode = settingsLoad?.settings.sandboxMode;
     const settingsPolicy = settingsLoad?.settings.approvalPolicy;
+    // 审批策略四层解析胜者 + 来源标注（2026-12-03 TUI 对标 Codex 批 3b 规范先行
+    // R190 起自 /approval 命令注册段上提至此——两消费位同源：下方组合根 stack
+    // 选项〔/permissions 审批策略行「列三值与来源」的来源读面——栈在命令注册
+    // 之前构造，故须先算〕与 /approval status 快照。上提零语义变化：三输入
+    // （CLI 位 / CLI 来源标注 / settings 位）此刻均已就绪）
+    const effectivePolicy: ApprovalPolicyMode = options.approvalPolicy ?? settingsPolicy ?? 'ask';
+    const policySource =
+      options.approvalPolicySource ??
+      (options.approvalPolicy !== undefined
+        ? 'CLI --preset/参数（仅本次）'
+        : settingsPolicy !== undefined
+          ? 'settings.json（保存的默认值）'
+          : '默认（代码内置）');
     // R50 用户侧禁用技能根路径集（内存活体集合——经宿主注入 core:skills 读面，
     // `/skills` 开关视图切换即同步写盘并更新此集，三消费位零重启即生效）
     const disabledSkillPaths = new Set<string>(
@@ -638,6 +655,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       ...(options.approvalPolicy === undefined && settingsPolicy !== undefined
         ? { approvalPolicy: settingsPolicy }
         : {}),
+      // 审批策略来源标注穿线（R190——/permissions 审批策略行的来源读面；与
+      // /approval status 的 policySource 同一标注，装配段首单次解析）
+      approvalPolicySource: policySource,
       // 装载工具定义重放取值器（会话装配时点 boot 已定型——noPlugins/装载
       // 失败形 boot.tools 为空注册表，取值器返回 [] 零打扰）；插件生命周期
       // 模型工具族八件恒并入宿主全局面（03 §5.6——先于插件注册面，插件侧
@@ -1970,14 +1990,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         : settingsMode !== undefined
           ? 'settings.json（保存的默认值）'
           : '默认（代码内置）');
-    const effectivePolicy: ApprovalPolicyMode = options.approvalPolicy ?? settingsPolicy ?? 'ask';
-    const policySource =
-      options.approvalPolicySource ??
-      (options.approvalPolicy !== undefined
-        ? 'CLI --preset/参数（仅本次）'
-        : settingsPolicy !== undefined
-          ? 'settings.json（保存的默认值）'
-          : '默认（代码内置）');
+    // 审批 policy 胜者与来源同上 boot 解析（R190 起在装配段首单次解析——
+    // effectivePolicy / policySource 两常量亦经组合根穿线给 /permissions 审批
+    // 策略行；本面 status 快照同源消费，免二次推导）
     stack.channels.commands.register(
       'approval',
       async (args) => {

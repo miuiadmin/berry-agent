@@ -646,6 +646,48 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     ).toBe(true);
     await rt.shutdown();
   });
+
+  it('R190 on-request 沙箱内免问全链：零审批交互 + 工具真执行 + 无审批对 + gate/decision reason=policy-on-request', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'on-request',
+    });
+    // 若被问则恒答 reject（免问失效时本测「零请求 + 产物在盘」断言即红——不静默放水）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+
+    faux.setResponses([
+      () => toolCallOf('t-or1', 'write', { path: 'n-or.txt', content: 'free' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '免问写');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 免问：不问、工具照常执行（免问只免「问」——执行段照走）
+    expect(backend.requests).toHaveLength(0);
+    expect(readFileSync(join(ws, 'n-or.txt'), 'utf8')).toBe('free');
+    // 不产审批对（04 §9 ① R190 对端注——无 asked／decided）
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(dataOf(session.driver.session, 'approval/decided')).toHaveLength(0);
+    // 放行来源落 gate/decision reason 位（审计面可分辨「谁放的行」——修前红：修前此
+    // 路径为审批放行 reason=ok，且 asked／decided 各一笔）
+    expect(
+      dataOf(session.driver.session, 'gate/decision').some(
+        (d) =>
+          (d as { decision: string; reason: string }).decision === 'allow' &&
+          (d as { decision: string; reason: string }).reason === 'policy-on-request',
+      ),
+    ).toBe(true);
+    await rt.shutdown();
+  });
 });
 
 /* ---------------- faux 发起工具面组合根穿线（批 C A1——研究批 P0-③ 主干环链） ---------------- */
@@ -709,6 +751,128 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     const toolResult = second.find((m) => m.role === 'toolResult');
     expect(toolResult).toBeDefined();
     expect(JSON.stringify(toolResult!.content)).toContain('batch-c-a1');
+    await rt.shutdown();
+  });
+
+  it('R190 on-request：沙箱内无申请的 bash 照免真跑；携升权申请的 bash 不入免问位——守门行照问（升权请求恒触发审批）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: execScope(),
+      approvalPolicy: 'on-request',
+    });
+    // 若被问则恒答 reject——升权申请被问到即拒（拒后命令不得落产物）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+
+    faux.setResponses([
+      () => toolCallOf('t-or-b1', 'bash', { command: 'printf free > or-free.txt' }),
+      () =>
+        toolCallOf('t-or-b2', 'bash', {
+          command: 'printf esc > or-esc.txt',
+          sandbox_permissions: 'danger',
+          justification: '要出沙箱',
+        }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '免问跑命令');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 首条免问真跑（产物在盘、零审批交互）；次条携升权申请照问——恰好一问且问的是它
+    expect(existsSync(join(ws, 'or-free.txt'))).toBe(true);
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.summary).toContain('printf esc > or-esc.txt');
+    expect(existsSync(join(ws, 'or-esc.txt'))).toBe(false); // 被拒即不执行
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
+    await rt.shutdown();
+  });
+
+  it('R190 追注（修前红）：on-request 下宿主侧工具（会话操控 session_interrupt——不在沙箱围禁面）照问——恰一问、被拒不执行、不落 policy-on-request 放行章', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'on-request',
+    });
+    // 若被问则恒答 reject——照问即拒，宿主侧工具不得执行
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+
+    // 会话操控三件经 extraTools 恒挂载（effect write）——真装配在场的真实宿主侧工具
+    faux.setResponses([
+      () => toolCallOf('t-host-or1', 'session_interrupt', { sessionId: 'no-such-session' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '打断别的会话');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 修前红：免问位只判档位与升权申请 → 宿主侧工具被免问（零审批交互）
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.summary).toContain('session_interrupt');
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
+    expect(dataOf(session.driver.session, 'approval/decided')).toHaveLength(1);
+    // 被拒即守门 block（工具未执行）——放行章不得是 on-request 免问
+    const decisions = dataOf(session.driver.session, 'gate/decision') as Array<{
+      toolCallId: string;
+      decision: string;
+      reason: string;
+    }>;
+    expect(decisions.some((d) => d.toolCallId === 't-host-or1' && d.decision === 'block')).toBe(true);
+    expect(decisions.some((d) => d.reason === 'policy-on-request')).toBe(false);
+    await rt.shutdown();
+  });
+
+  it('R190 追注：on-request 下宿主侧工具无审批面 → fail-closed（真问了、decided 落 unavailable、守门 block 不执行）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'on-request',
+    });
+    // 不挂审批后端 = headless／serve 无应答者形（ RecordingBackend 声明能力而无
+    // askApproval 方法——capable 位「声明且实现俱在」律下不算审批面）
+    stack.channels.addBackend(new RecordingBackend());
+    const session = stack.openStartupSession(ws);
+
+    faux.setResponses([
+      () => toolCallOf('t-host-or2', 'session_interrupt', { sessionId: 'no-such-session' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '打断别的会话');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 工具被拒是结果非 run 失败
+
+    // 无审批面照问即 fail-closed：审批对两腿在（asked + decided unavailable），
+    // 守门 block——免问位不得替无应答者放行
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
+    expect(dataOf(session.driver.session, 'approval/decided')).toMatchObject([
+      { decision: 'unavailable', source: 'timeout' },
+    ]);
+    const decisions = dataOf(session.driver.session, 'gate/decision') as Array<{
+      toolCallId: string;
+      decision: string;
+      reason: string;
+    }>;
+    const blocked = decisions.find((d) => d.toolCallId === 't-host-or2');
+    expect(blocked?.decision).toBe('block');
+    expect(blocked?.reason).toContain('无人应答');
     await rt.shutdown();
   });
 

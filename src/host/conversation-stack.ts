@@ -165,11 +165,18 @@ export interface ConversationStackOptions {
   /** 沙箱档位取值器（缺省 workspace-write——04 §7 缺省档） */
   readonly sandboxMode?: () => SandboxMode;
   /**
-   * 审批策略档（04 §9 两旋钮之二——ask/never；缺省不注入 = approval 服务
-   * 内缺省 'ask'。装配根四层解析胜者注入：CLI --preset/旗标 > settings.json
-   * > 代码常量；会话策略层在驱动面另有 override，不经本位）
+   * 审批策略档（04 §9 两旋钮之二——ask／on-request／never 三值闭集，R190；
+   * 缺省不注入 = approval 服务内缺省 'ask'。装配根四层解析胜者注入：CLI
+   * --preset/旗标 > settings.json > 代码常量；会话策略层在驱动面另有 override，
+   * 不经本位）
    */
   readonly approvalPolicy?: ApprovalPolicyMode;
+  /**
+   * 审批策略档来源标注（R190——/permissions 审批策略行「列三值与来源」的来源
+   * 位；装配根注入四层解析胜者的来源词，与 /approval status 的 policySource
+   * 同一标注）。缺省不注入 = 读面 undefined（来源诚实缺席——行文案省来源段）。
+   */
+  readonly approvalPolicySource?: string;
   /** 工作区锚取值器（缺省 canonicalWorkspaceRoot——git 根回退字面 cwd；批 12f-4 注入面与 sandboxMode 同形态，e2e 隔离位） */
   readonly workspace?: () => string;
   /**
@@ -414,6 +421,13 @@ export interface ConversationStack {
    * 策略切换面（持久写走 settings.json 下次启动生效），本面 boot 恒定。
    */
   readonly approvalPolicy: ApprovalPolicyMode;
+  /**
+   * 审批策略来源活读（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——07 §4.1
+   * L322 R190 注「/permissions 审批策略行列三值与来源」的来源位）：装配根
+   * 注入的四层解析胜者来源词（与 /approval status 的 policySource 同一标注）；
+   * undefined = 装配根未注入（来源诚实缺席——行文案省来源段，不臆造）。
+   */
+  readonly approvalPolicySource: string | undefined;
   /**
    * 模型旋钮（07 §4.1 R5——挂账解挂批 2026-09-15 ctrl+p 模型循环数据路）：
    * 会话级内存旋钮换档——不写盘（持久化不在此面，重启回落装配基线）。换档
@@ -2431,6 +2445,12 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 进程内无会话级策略切换面，持久写走 settings.json 下次启动生效）。
     get approvalPolicy(): ApprovalPolicyMode {
       return options.approvalPolicy ?? 'ask';
+    },
+    // 审批策略来源活读（R190——/permissions 审批策略行来源位）：装配根注入即
+    // 透传；缺席 = undefined（诚实缺席——不按值反推来源词：值与来源的配对
+    // 真源在装配根四层解析，本位只读不推导）
+    get approvalPolicySource(): string | undefined {
+      return options.approvalPolicySource;
     },
     sessionView,
     sessionsControl,

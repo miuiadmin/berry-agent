@@ -15,13 +15,14 @@ import { TOOL_EVENT_NAMES } from '../contracts/index.js';
 import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
 import { canonicalPath, createRootsProvider, type CarveOutEntry } from './roots.js';
 import type { ToolPolicyEntry } from './tool-policy.js';
-import { matchToolPolicy, policyHitNote } from './tool-policy.js';
+import { FS_WRITE_TOOLS, matchToolPolicy, policyHitNote } from './tool-policy.js';
 import { presetSuggestedEntries } from './presets.js';
 import type { ApprovalService } from './approval.js';
 import type { ApprovalOutcome, ApprovalPolicyMode, ApprovalRequest, SandboxMode } from './types.js';
-import { installSafetyGate } from './gate.js';
+import { adjudicateOnRequestExemption, installSafetyGate, POLICY_ON_REQUEST_REASON } from './gate.js';
 import { APPROVAL_ANSWER_EVENT, createApprovalService } from './approval.js';
 import type { ApprovalAnswerEnvelope } from './approval.js';
+import { SANDBOX_CONFINED_SURFACE } from './sandbox.js';
 
 /** 每用例独立工作区（canonical 形） */
 let ws = '';
@@ -653,6 +654,318 @@ describe('评估序六步', () => {
     expect(result.blocked).toBe(false);
     expect(result.reached).toBe(true); // 让棒（write 的拒绝面归 fence——空根必拒，本行不重复拦）
     expect(rig.asks).toHaveLength(0);
+  });
+});
+
+/* ---------------- on-request 沙箱内免问位（R190——04 §9 ④ (5)(6) 之间增位） ---------------- */
+
+describe('on-request 沙箱内免问位（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——缺省维持 ask）', () => {
+  it('修前红锚：workspace-write + on-request 下沙箱内 write 免问——不问、放行到链尾、allowReason = policy-on-request', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(WRITE, { path: join(ws, 'notes.txt') });
+    expect(rig.asks).toHaveLength(0); // 不产审批对（无 asked／decided）
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true); // 放行交棒——fence／执行段照走
+    expect(result.allowReason).toBe(POLICY_ON_REQUEST_REASON); // 放行来源 → gate/decision reason 位
+  });
+
+  it('exec 档同免：bash 沙箱内命令免问（同一标注——免问只免「问」）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(BASH, { command: 'npm test' });
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reached).toBe(true);
+    expect(result.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+  });
+
+  it('升权请求恒触发审批：携 sandbox_permissions／justification 的 bash 调用不入免问位——照入 (6) ask、不盖免问标注', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(BASH, {
+      command: 'npm test',
+      sandbox_permissions: 'danger',
+      justification: '需要装依赖',
+    });
+    expect(rig.asks).toHaveLength(1); // 修前红锚：免问位若不判升权申请则此处为 0
+    expect(rig.asks[0]?.summary).toContain('npm test');
+    expect(result.reached).toBe(true); // 可编程 answerer 缺省批准——批后放行
+    expect(result.allowReason).toBeUndefined(); // 审批放行是普通放行，非免问面
+    // answerer 拒绝即照拒——审批结果决定、免问位未介入
+    rig.setAnswer('rejected');
+    const rejected = await rig.run(BASH, {
+      command: 'npm run build',
+      sandbox_permissions: 'danger',
+      justification: 'x',
+    });
+    expect(rejected.blocked).toBe(true);
+    expect(rejected.reason).toContain('rejected');
+    expect(rig.asks).toHaveLength(2);
+  });
+
+  it('成对残缺的升权坏形（只带 justification）同样按「携申请」入 (6) 问——不借坏形蹭免问（fail-closed 方向）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(BASH, { command: 'npm test', justification: '半参' });
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('read-only 档 + on-request：让棒在前——写工具不问亦不盖免问标注（fence 拒全量写、可写根判定不变）；升权申请的问询归 bash 工具腿', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: 'on-request' });
+    const write = await rig.run(WRITE, { path: 'out.txt' });
+    expect(write.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(write.allowReason).toBeUndefined(); // read-only 让棒 ≠ 免问位放行——不冒 policy-on-request 标注
+    // 写申请照问：携升权申请的 bash 调用本行让棒（read-only skip 位在一切判定之前），
+    // 升权审批在 bash 工具腿（plugins/exec/bash.test 锁）——本行不拦不豁免
+    const escalation = await rig.run(BASH, {
+      command: 'touch out.txt',
+      sandbox_permissions: 'workspace-write',
+      justification: '要写文件',
+    });
+    expect(escalation.reached).toBe(true);
+    expect(escalation.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('deny × on-request：deny 先于免问位短路（用户主权硬拒不被免问翻转）', async () => {
+    const rig = makeRig({ policy: 'on-request', toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }] });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('carve-out × on-request：.git 写硬拒不受免问影响（任何档恒不可写）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(WRITE, { path: join(ws, '.git', 'config') });
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain('恒不可写');
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('策略表 allow 命中在前：allowReason 仍落 policy-allow:<条目序>（(4) 先于 (5′)——不被免问标注覆写）', async () => {
+    const rig = makeRig({
+      policy: 'on-request',
+      toolPolicy: [{ tool: 'write', pattern: join(ws, 'ok'), decision: 'allow' }],
+    });
+    const result = await rig.run(WRITE, { path: join(ws, 'ok', 'a.txt') });
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBe('policy-allow:0');
+  });
+
+  it('fence 面：写目标在可写根外 → 让棒不问、不盖免问标注（outside-roots 是 fence 的拒绝面，不因 on-request 改变）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(WRITE, { path: '/etc/berry-gate-r190-outside-file' });
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('fs 零目标不变量同辖免问位：edit 坏补丁 → 旁路交工具自报、不盖免问标注（动作必败不冒「策略放行」）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(EDIT, { patch: 'not a patch' });
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('ask／never 两档不经免问位：ask 照问（allowReason 缺席）、never 照拒（policy-never 单腿）——行为零变', async () => {
+    const ask = makeRig({ policy: 'ask' });
+    const a = await ask.run(WRITE, { path: join(ws, 'a.txt') });
+    expect(ask.asks).toHaveLength(1);
+    expect(a.allowReason).toBeUndefined();
+    const never = makeRig({ policy: 'never' });
+    const n = await never.run(WRITE, { path: join(ws, 'b.txt') });
+    expect(never.asks).toHaveLength(0);
+    expect(n.blocked).toBe(true);
+    expect(n.reason).toContain('rejected');
+  });
+
+  it('danger 档 + on-request：免问位不设档位分支（规范 (5)(6) 之间增位无档位条件）——沙箱内写照免、carve-out 仍硬拒', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    const free = await rig.run(WRITE, { path: join(ws, 'anywhere.txt') });
+    expect(rig.asks).toHaveLength(0);
+    expect(free.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    const guarded = await rig.run(WRITE, { path: '.env' });
+    expect(guarded.blocked).toBe(true);
+    expect(guarded.reason).toContain('under danger');
+  });
+});
+
+/* ---------------- on-request 免问射界收口到沙箱围禁面（04 §9 ④ 评估序定形块追注——首轮冷读带出的规范补位） ---------------- */
+
+describe('on-request 免问射界收口到沙箱围禁面（免问位只辖围禁面名册——fs 写族 ∪ 沙箱 exec 腿；宿主侧工具照问）', () => {
+  it('修前红锚：宿主侧 write 档工具（整名族——不在围禁面）在 on-request 下照入 (6) ask——asked = 1、不盖免问标注', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    // 修前红：免问位判据只有「档位 = on-request ∧ 无升权申请」→ 宿主侧工具被
+    // 全部免问（asks = 0、allowReason = policy-on-request）
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+    // 与 ask 档同形：可编程 answerer 缺省批准 → 批后放行（普通放行，非免问面）
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+  });
+
+  it('宿主侧 exec 档工具同问（exec 档整名族——档位是 exec 不等于沙箱 exec 腿，按名册判）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+    expect(result.reached).toBe(true);
+  });
+
+  it('无审批面时 fail-closed：宿主侧工具在 on-request 下无人应答 → block（不因免问位静默放行）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    rig.setAnswer('unavailable');
+    const deploy = await rig.run(DEPLOY, { region: 'cn' });
+    expect(deploy.blocked).toBe(true);
+    expect(deploy.reached).toBe(false);
+    expect(deploy.reason).toContain('无人应答');
+    expect(deploy.reason).toContain('deploy'); // 问的正是这次宿主侧调用
+    const shell = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(shell.blocked).toBe(true);
+    expect(shell.reached).toBe(false);
+    expect(rig.asks).toHaveLength(2); // 两次都真问了（非免问）
+  });
+
+  it('(b) 既有免问面不翻：fs 写族根内写与 bash 无申请仍免问（收口只收宿主侧——围禁面内行为零变）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const write = await rig.run(WRITE, { path: join(ws, 'a.txt') });
+    const edit = await rig.run(EDIT, {
+      patch: ['*** Begin Patch', '*** Add File: b.txt', '+x', '*** End Patch'].join('\n'),
+    });
+    const bash = await rig.run(BASH, { command: 'npm test' });
+    expect(rig.asks).toHaveLength(0);
+    for (const result of [write, edit, bash]) {
+      expect(result.blocked).toBe(false);
+      expect(result.reached).toBe(true);
+      expect(result.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    }
+  });
+
+  it('(c) ask／never 两档对宿主侧工具零变：ask 照问一次（allowReason 缺席）、never 直接拒（policy-never 不问）', async () => {
+    const ask = makeRig({ policy: 'ask' });
+    const a = await ask.run(DEPLOY, { region: 'cn' });
+    expect(ask.asks).toHaveLength(1);
+    expect(a.allowReason).toBeUndefined();
+    expect(a.blocked).toBe(false);
+    const never = makeRig({ policy: 'never' });
+    const n = await never.run(DEPLOY, { region: 'cn' });
+    expect(never.asks).toHaveLength(0);
+    expect(n.blocked).toBe(true);
+    expect(n.reached).toBe(false);
+    expect(n.reason).toContain('rejected');
+  });
+
+  it('宿主侧工具的策略表 allow 条目仍是免问正道（(4) 位先于档位分支——要免问走策略表，不借 on-request）', async () => {
+    const rig = makeRig({
+      policy: 'on-request',
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'allow' }],
+    });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBe('policy-allow:0'); // 来源是策略表条目，非 on-request 档
+  });
+
+  it('宿主侧工具携升权参数键：本就不在围禁面——照问（原因取围禁面外，不因携申请改判）', async () => {
+    const rig = makeRig({ policy: 'on-request' });
+    const result = await rig.run(DEPLOY, { region: 'cn', justification: '想免问' });
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('(d) 名册单源锁：名册成员恰为 fs 写族 + bash，逐成员在 on-request 下免问，守门行族分派与免问判据同取名册（删名册任一项即红）', async () => {
+    // 名册成员集钉死（独立列写——不从名册反推；名册增删项皆红：新增沙箱腿须
+    // 先入册并同步本锁，缺省不在围禁面）
+    expect([...SANDBOX_CONFINED_SURFACE.fsFamily, ...SANDBOX_CONFINED_SURFACE.execLegs].sort()).toEqual([
+      'bash',
+      'edit',
+      'write',
+    ]);
+    // fs 写族面即策略引擎 FS_WRITE_TOOLS 同一对象（fs 写族定义唯一处——不双写）
+    expect(SANDBOX_CONFINED_SURFACE.fsFamily).toBe(FS_WRITE_TOOLS);
+    expect([...SANDBOX_CONFINED_SURFACE.execLegs]).toEqual(['bash']);
+
+    // 逐成员：on-request 下无申请免问（删任一名册成员 → 该成员落 ask → 红）
+    const rig = makeRig({ policy: 'on-request' });
+    const exempt = await rig.run(WRITE, { path: join(ws, 'roster-a.txt') });
+    expect(exempt.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    const editExempt = await rig.run(EDIT, {
+      patch: ['*** Begin Patch', '*** Add File: roster-b.txt', '+x', '*** End Patch'].join('\n'),
+    });
+    expect(editExempt.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    const bashExempt = await rig.run(BASH, { command: 'npm test' });
+    expect(bashExempt.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    expect(rig.asks).toHaveLength(0);
+
+    // 守门行 fs 写族判定同取名册：fs 成员仍走 (2) carve-out 硬拒面（名册 fs 面
+    // 与 isFsFamily 若非同源——此位对某成员失守即红）
+    const carveRig = makeRig({ policy: 'on-request' });
+    const writeCarve = await carveRig.run(WRITE, { path: '.git/config' });
+    expect(writeCarve.blocked).toBe(true);
+    expect(writeCarve.reason).toContain('恒不可写');
+    const editCarve = await carveRig.run(EDIT, { patch: twoFilePatch('ok.txt', '.git/evil') });
+    expect(editCarve.blocked).toBe(true);
+    // 守门行沙箱 exec 腿判定同取名册：bash 命令原文取参在（策略表 bash 词干
+    // 条目可命中——(4) 位免问，来源是条目非 on-request）
+    const stemRig = makeRig({ toolPolicy: [{ tool: 'bash', pattern: 'npm test', decision: 'allow' }] });
+    const stem = await stemRig.run(BASH, { command: 'npm test' });
+    expect(stemRig.asks).toHaveLength(0);
+    expect(stem.allowReason).toBe('policy-allow:0');
+  });
+});
+
+/* ---------------- 免问判据纯函数（守门行 (5′) 与 /approval explain 共用——非第二实现） ---------------- */
+
+describe('adjudicateOnRequestExemption（on-request 免问判据纯函数——当前档 + 工具名 + 实参 → 是否免问及原因）', () => {
+  it('ask／never 两档：未免、原因按档位给（explain 据此选「照问照审」／「直接拒」结论行）', () => {
+    expect(adjudicateOnRequestExemption({ policyMode: 'ask', toolName: 'write', args: { path: 'a.txt' } })).toEqual({
+      exempt: false,
+      cause: 'policy-ask',
+    });
+    expect(adjudicateOnRequestExemption({ policyMode: 'never', toolName: 'bash', args: { command: 'ls' } })).toEqual({
+      exempt: false,
+      cause: 'policy-never',
+    });
+  });
+
+  it('on-request × 围禁面内 × 无申请：免问、reason = policy-on-request（实参缺席 = 无申请——explain 干跑形）', () => {
+    for (const toolName of ['write', 'edit', 'bash']) {
+      expect(adjudicateOnRequestExemption({ policyMode: 'on-request', toolName, args: undefined })).toEqual({
+        exempt: true,
+        reason: POLICY_ON_REQUEST_REASON,
+      });
+      expect(adjudicateOnRequestExemption({ policyMode: 'on-request', toolName, args: {} })).toEqual({
+        exempt: true,
+        reason: POLICY_ON_REQUEST_REASON,
+      });
+    }
+  });
+
+  it('on-request × 围禁面内 × 携升权申请／成对残缺：未免、cause = escalation-request（升权请求恒触发审批）', () => {
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        args: { command: 'npm test', sandbox_permissions: 'danger', justification: '装依赖' },
+      }),
+    ).toEqual({ exempt: false, cause: 'escalation-request' });
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        args: { command: 'ls', justification: '半参' },
+      }),
+    ).toEqual({ exempt: false, cause: 'escalation-request' });
+  });
+
+  it('on-request × 围禁面外（宿主侧 write／exec 档工具）：未免、cause = outside-confinement-surface——名级判、不看档位是 exec', () => {
+    for (const toolName of ['deploy', 'shell', 'plugin_install', 'session_interrupt', 'worktree_create', 'todo']) {
+      expect(adjudicateOnRequestExemption({ policyMode: 'on-request', toolName, args: {} })).toEqual({
+        exempt: false,
+        cause: 'outside-confinement-surface',
+      });
+    }
   });
 });
 

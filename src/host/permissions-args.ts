@@ -10,11 +10,16 @@
  * 语义（两旋钮分立——04 §9 两闸独立）：
  * - `<档>` = 会话档位（SANDBOX_MODES 三档闭集）——即刻生效于后续工具调用
  *   （setSessionMode 单写者，05 §1.1）；进 danger 经 R03 确认闸（装配位）；
- * - `--approval-policy=<ask|never>` = 审批策略**持久写**（settings.json 键——与
- *   `/approval preset` 的 policy 键同一正门 writeHostSettings，下次启动/新装配
- *   生效）。berry 无会话级审批策略切换机制（approval 服务构造期定值、05 §1.1
- *   无 session/approval-policy 事件——approvals-049「需规范先行新事件」未采纳），
- *   故不承诺即时生效，回执诚实句由装配位发。
+ * - `--approval-policy=<ask|on-request|never>` = 审批策略**持久写**（settings.json
+ *   键——与 `/approval preset` 的 policy 键同一正门 writeHostSettings，下次启动/
+ *   新装配生效）。策略闭集三值——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190
+ *   （07 §4.1 L322 R190 注：内联形 `/permissions <档>
+ *   --approval-policy=on-request` 同批受理；`on-request` = 沙箱内 write／exec
+ *   免问，升权请求与 `git push` 预检硬拒不豁免）。berry 无会话级审批策略切换
+ *   机制（approval 服务构造期定值、05 §1.1 无 session/approval-policy 事件——
+ *   approvals-049「需规范先行新事件」未采纳；终裁 37 ④：会话级事件立题为终态），
+ *   故不承诺即时生效，回执诚实句由装配位发（「下次启动／新装配生效」——
+ *   生效时点诚实，三值对称）。
  *
  * 对标来源（只作注释引证——标识符零品牌词）：codex tui/src/chatwidget/
  * permission_discovery.rs:20-77（parse_approval_policy「Unknown approval policy」
@@ -22,20 +27,24 @@
  * 失败 retain_input_after_failed_permission_selection）。
  */
 import { parseCommandArgs } from '../contracts/index.js';
-import { SANDBOX_MODES } from '../safety/index.js';
+import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
-/** 审批策略闭集（04 §9——与 settings-store 校验表同值；本件只列合法值供回执清单与校验） */
-const APPROVAL_POLICY_VALUES: readonly ApprovalPolicyMode[] = ['ask', 'never'];
+/**
+ * 审批策略闭集（04 §9 三值——值域单源 safety APPROVAL_POLICY_MODES，与
+ * settings-store 校验表编译期同锁；本件只列合法值供回执清单与校验）
+ */
+const APPROVAL_POLICY_VALUES: readonly ApprovalPolicyMode[] = APPROVAL_POLICY_MODES;
 
 /** 内联实参旗标名（恰一枚——`--approval-policy=<值>` 形，值经 = 段携带） */
 const POLICY_FLAG = '--approval-policy';
 
 /**
  * 用法说明（用法错回执尾行单源——/help 词条与用法错回执同文）：无档位 = 开弹层；
- * 档位三档闭集；策略闭集与生效时点诚实句。
+ * 档位三档闭集；策略闭集三值（表驱动词序——与 APPROVAL_POLICY_VALUES 单源）与
+ * 生效时点诚实句。
  */
-export const PERMISSIONS_USAGE = `用法：/permissions [档] [--approval-policy=<ask|never>]
+export const PERMISSIONS_USAGE = `用法：/permissions [档] [--approval-policy=<${APPROVAL_POLICY_VALUES.join('|')}>]
   档                      read-only | workspace-write | danger（不填 = 打开权限设置页；进 danger 须确认）
   --approval-policy=<策略> 审批策略持久写（settings.json，下次启动/新装配生效；当前进程不变）`;
 

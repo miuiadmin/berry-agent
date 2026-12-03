@@ -15,8 +15,14 @@
  * （sandboxMode/approvalPolicy）与 allow 草案清单；草案经写侧唯一正门
  * `appendToolPolicyEntry` 落盘（host 消费腿），机器条目无 reason/effect/
  * expiresAt（与审批服务 suggestedEntry 同形——ToolPolicyDraft 两字段）。
- * 无静默审批不破：open 档不含任何 yolo 形自动放行——policy 闭集 ask/never
- * 本就无「不问放行」档，预设只打包既有合法态组合。
+ * 无静默审批不破：open 档不含任何 yolo 形自动放行——policy 闭集自 2026-12-03
+ * TUI 对标 Codex 批 3b 规范先行 R190 起为三值（ask／on-request／never——
+ * 04 §9 审批档位值集条翻档注；原「闭集 ask/never」增读为三值），**三预设的
+ * policy 打包维持 `ask`**：balanced 的 policy 由 ask 翻 on-request 是安全姿态
+ * 缺省变更，翻档后置——沙箱围禁成熟／危险命令识别／elicitation 问询全覆盖
+ * 三判据（主控终裁 1）齐备后由用户一句话翻，本件不翻（04 §9 ⑥ 预设段 R190
+ * 对端注）。`on-request` 的免问以沙箱围禁为前提、预检硬拒恒拒、升权与危险
+ * 命令识别恒问，不属 yolo 形自动放行；预设只打包既有合法态组合。
  */
 
 import type { ToolPolicyDraft } from './types.js';
@@ -38,7 +44,10 @@ export interface ApprovalPreset {
 /**
  * 三档打包表（静态单源）。balanced = 现状（workspace-write + ask）零变化；
  * conservative 只收紧沙箱档（policy 仍 ask——never 档缺省不给：无人应答
- * fail-closed 已是缺省语义，无需用户选「直接拒」档防身）。
+ * fail-closed 已是缺省语义，无需用户选「直接拒」档防身）。**三档 policy 均
+ * 维持 `ask`**（R190——`on-request` 档自本批可经 settings.json／
+ * `/permissions --approval-policy=on-request` 显式选用，但不入任何预设打包：
+ * 预设翻 on-request = 缺省姿态变更，后置——见文件头注）。
  */
 export const APPROVAL_PRESETS: readonly ApprovalPreset[] = [
   {
