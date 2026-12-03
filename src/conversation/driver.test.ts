@@ -25,6 +25,8 @@ import type {
 import { isStandardMessage } from '../contracts/index.js';
 import { EventDispatch, Scope } from '../context/index.js';
 import { SessionLog } from '../session/index.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { PendingMessageQueue } from '../agent/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import type { SessionEvent } from '../contracts/index.js';
@@ -823,6 +825,262 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
     });
     await expect(driver.submit('q')).rejects.toThrow(/boom/);
     expect(order).toEqual(['exhausted', 'run-settled']);
+  });
+
+  it('transient 救回成功后零叠发（落码冷读漏锁补钉）：失败 → 退避 → resumed → 续入成功——收口信号恰一条 resumed，finally 不得尾随 exhausted', async () => {
+    const { driver, live } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'net down #transient' }),
+        assistant({ content: [{ type: 'text', text: '好' }] }),
+      ],
+      classifyError: transientBucket,
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    await expect(driver.submit('q')).resolves.toMatchObject({ status: 'completed' });
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'resumed' }]);
+    // agent_end 恰两枚（真实 failed + 真实 completed）——零合成补发
+    expect(live.filter((e) => e.type === 'agent_end').map((e) => e.status)).toEqual(['failed', 'completed']);
+  });
+
+  it('崩溃路径补发的 sink 同步抛错隔离（落码冷读漏锁补钉）：补发信号发射时 sink 抛错 → 回执仍以原异常拒绝、留隔离告警', async () => {
+    const warns: string[] = [];
+    const { driver } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'boom #transient' })],
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      classifyError: () => {
+        throw new Error('classify boom');
+      },
+      // 覆盖 onEvent 即替换 rig 的 live 收集——补发信号一发射即炸
+      onEvent: (event) => {
+        if (event.type === 'retry_wait_end') throw new Error('sink 炸了');
+      },
+      warn: (message) => void warns.push(message),
+    });
+    await expect(driver.submit('q')).rejects.toThrow(/classify boom/); // 原异常——不被 sink 异常遮蔽
+    expect(warns.some((line) => line.includes('事件推送：同步抛错（已隔离）') && line.includes('sink 炸了'))).toBe(
+      true,
+    );
+  });
+
+  it('补发不依赖审批收口不抛（落码冷读漏锁补钉）：settleApprovals 抛错时补发信号已先发出', async () => {
+    const signals: string[] = [];
+    const { driver } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'boom #transient' })],
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      classifyError: () => {
+        throw new Error('classify boom');
+      },
+      onEvent: (event) => {
+        if (event.type === 'retry_wait_end') signals.push(event.outcome);
+      },
+      settleApprovals: () => {
+        throw new Error('settle boom');
+      },
+    });
+    await expect(driver.submit('q')).rejects.toThrow(/boom/);
+    expect(signals).toEqual(['exhausted']);
+  });
+
+  it('崩溃逃逸通则·首段崩溃（04 §3.3 2026-12-03 通则化批注——修前红：agent_start 之后零 agent_end 零收口信号）：StreamFn 抛错 → 补发 agent_end(failed) 携崩溃原因 + retry_wait_end(exhausted) 各恰一次，悬开的 durable turn 当场闭合', async () => {
+    const { driver, live } = makeDriver({
+      streamFn: () => {
+        throw new Error('崩溃注入');
+      },
+    });
+    await expect(driver.submit('q')).rejects.toThrow('崩溃注入'); // 回执仍以原异常拒绝
+    const seq = liveTypes(live);
+    expect(seq.slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
+    expect(live.filter((e) => e.type === 'agent_end')).toEqual([
+      { type: 'agent_end', status: 'failed', errorMessage: 'run 崩溃：崩溃注入', durationMs: expect.any(Number) },
+    ]);
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
+    // durable turn 安全网同蒙：崩溃时悬开的 turn 由合成 agent_end 当场闭合（不等下次装载的 closer 合成）
+    expect(dataOf(driver, 'turn/end')).toEqual([{ reason: 'error' }]);
+  });
+
+  it('崩溃逃逸通则·续入段崩溃：transient 失败 → resumed 后第二流抛错 → 合成序列恰一次（真实 failed 一枚在前、不叠发）', async () => {
+    // 只备一条脚本：重试续入的第二次调用脚本耗尽即抛——续入段在 agent_start 之后崩溃逃逸
+    const { driver, live } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'net down #transient' })],
+      classifyError: transientBucket,
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    await expect(driver.submit('q')).rejects.toThrow(/脚本耗尽/);
+    expect(live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'failed' }), // 真实失败（可重试）
+      expect.objectContaining({
+        type: 'agent_end',
+        status: 'failed',
+        errorMessage: 'run 崩溃：脚本耗尽（第 2 次调用无终值）',
+      }),
+    ]);
+    expect(live.filter((e) => e.type === 'retry_wait_end').map((e) => e.outcome)).toEqual(['resumed', 'exhausted']);
+  });
+
+  it('崩溃逃逸通则·零误发：completed / aborted / 不可重试首败三路径零合成 agent_end（「run 崩溃：」前缀零命中、agent_end 恰一枚）', async () => {
+    const completed = makeDriver({ scripts: [assistant({ content: [{ type: 'text', text: '好' }] })] });
+    await expect(completed.driver.submit('q')).resolves.toMatchObject({ status: 'completed' });
+    const aborted = makeDriver({ scripts: [assistant({ stopReason: 'aborted', content: [] })] });
+    await expect(aborted.driver.submit('q')).resolves.toMatchObject({ status: 'aborted' });
+    const nonRetryable = makeDriver({ scripts: [assistant({ stopReason: 'error', errorMessage: 'fatal' })] });
+    await expect(nonRetryable.driver.submit('q')).resolves.toMatchObject({ status: 'failed' });
+    for (const rig of [completed, aborted, nonRetryable]) {
+      expect(
+        rig.live.filter((e) => e.type === 'agent_end'),
+        'agent_end 恰一枚',
+      ).toHaveLength(1);
+      expect(
+        rig.live.some((e) => e.type === 'agent_end' && (e.errorMessage ?? '').startsWith('run 崩溃：')),
+        '零合成补发',
+      ).toBe(false);
+    }
+  });
+
+  it('崩溃逃逸通则·合成 agent_end 发射位抛错隔离：sink 在 agent_end 上抛错 → 仍补发收口信号、回执仍以原异常拒绝、留隔离告警', async () => {
+    const warns: string[] = [];
+    const signals: string[] = [];
+    const { driver } = makeDriver({
+      streamFn: () => {
+        throw new Error('崩溃注入');
+      },
+      onEvent: (event) => {
+        if (event.type === 'agent_end') throw new Error('sink 在 agent_end 上炸了');
+        if (event.type === 'retry_wait_end') signals.push(event.outcome);
+      },
+      warn: (message) => void warns.push(message),
+    });
+    await expect(driver.submit('q')).rejects.toThrow('崩溃注入');
+    expect(signals).toEqual(['exhausted']);
+    expect(warns.some((line) => line.includes('事件推送：同步抛错（已隔离）'))).toBe(true);
+  });
+
+  /**
+   * 写链熔断夹具：落盘在首个 `tripOn` 类型上熔断，此后一切落账即抛（PERSIST_WRITE_EXHAUSTED——
+   * enospc 真注入测试自证的「熔断后诚实拒写」形）。`makeDriver` 的 rest 展开在 session 之后——可覆写。
+   */
+  function circuitBrokenSession(tripOn: string): SessionLog {
+    const session = new SessionLog({ sessionId: 's-driver' });
+    const realAppend = session.append.bind(session);
+    let tripped = false;
+    session.append = (type: string, data: unknown): ReturnType<SessionLog['append']> => {
+      if (tripped || type === tripOn) {
+        tripped = true;
+        throw new Error('PERSIST_WRITE_EXHAUSTED: 写链熔断');
+      }
+      return realAppend(type, data);
+    };
+    return session;
+  }
+
+  it('崩溃逃逸通则·写链熔断形（落码冷读二轮 Major——修前红：合成 agent_end 的 durable 腿再抛、活体腿被饿死）：活体腿仍收齐 agent_end(failed) → retry_wait_end(exhausted)，留 durable 腿隔离告警', async () => {
+    // 崩溃因 = assistant/message 落账熔断（agent_start 已外推、turn 悬开）。合成 agent_end 的 durable
+    // 腿（turn 安全网落 turn/end）必再抛——补偿位两腿解耦后活体腿照发（TUI 在飞计数 / 忙态靠它离场）
+    const warns: string[] = [];
+    const { driver, live } = makeDriver({
+      session: circuitBrokenSession('assistant/message'),
+      scripts: [assistant({ content: [{ type: 'text', text: '好' }] })],
+      warn: (message) => void warns.push(message),
+    });
+    await expect(driver.submit('q')).rejects.toThrow('写链熔断'); // 回执仍以原异常拒绝
+    expect(liveTypes(live).slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
+    const ends = live.filter((e) => e.type === 'agent_end');
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('run 崩溃：') });
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
+    // 写链已断：悬开的 turn 无 turn/end 可落（诚实——不伪造 durable 终态）；隔离告警留痕
+    expect(types(driver)).not.toContain('turn/end');
+    expect(warns.some((line) => line.includes('崩溃路径补发的 durable 转译异常（已隔离——活体腿照发）'))).toBe(true);
+  });
+
+  it('写链熔断于 turn 的闭合：turn_end 落账熔断 → 合成失败揭示；真实 agent_end(failed) 的 durable 腿抛错（length 形——闭 turn 延到 agent_end）→ 活体腿仍收到该 agent_end 并补收口信号（观测式持有旗——enterRun 不返回亦置位）', async () => {
+    // 形一：completed 轮——turn 在 turn_end 即闭（durable 落账点在 agent_end 之前）：熔断于 turn_end
+    //   的落账 → agent_start 已外推而 agent_end 未外推 → 走合成路径（agent_end(failed) 携崩溃原因 +
+    //   exhausted——崩溃按失败揭示，不把半截 run 报成 completed）
+    const done = makeDriver({
+      session: circuitBrokenSession('turn/end'),
+      scripts: [assistant({ content: [{ type: 'text', text: '好' }] })],
+    });
+    await expect(done.driver.submit('q')).rejects.toThrow('写链熔断');
+    expect(done.live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({
+        type: 'agent_end',
+        status: 'failed',
+        errorMessage: expect.stringContaining('run 崩溃：'),
+      }),
+    ]);
+    expect(done.live.filter((e) => e.type === 'retry_wait_end')).toEqual([
+      { type: 'retry_wait_end', outcome: 'exhausted' },
+    ]);
+    // 形二：length 收场（turn_end 不闭 turn——闭 turn 延到 agent_end）、agent_end(failed) 的 durable 腿
+    //   抛错——活体腿收齐 agent_end(failed)，并补发 exhausted（⚠ 持有档翻终态）
+    const held = makeDriver({
+      session: circuitBrokenSession('turn/end'),
+      scripts: [assistant({ stopReason: 'length', content: [] })],
+    });
+    await expect(held.driver.submit('q')).rejects.toThrow('写链熔断');
+    expect(held.live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'failed', stopReason: 'length' }),
+    ]);
+    expect(held.live.filter((e) => e.type === 'retry_wait_end')).toEqual([
+      { type: 'retry_wait_end', outcome: 'exhausted' },
+    ]);
+  });
+
+  it('种子落账先抛（user/message 写点——agent_start 未外推）→ 零合成 agent_end、零收口信号（无孤儿终态——以 enterRun 进入位置旗的旧形在此补发孤儿终态）', async () => {
+    const { driver, live } = makeDriver({
+      session: circuitBrokenSession('user/message'),
+      scripts: [assistant({ content: [{ type: 'text', text: '好' }] })],
+    });
+    await expect(driver.submit('q')).rejects.toThrow('写链熔断');
+    expect(live.some((e) => e.type === 'agent_start')).toBe(false);
+    expect(live.filter((e) => e.type === 'agent_end')).toHaveLength(0);
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toHaveLength(0);
+  });
+
+  it('搁浅续跑段同蒙崩溃逃逸通则（零元素 toolUse 批终止 → 首段排空前 break → 续跑段第二流抛错 → 合成序列恰一次）', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // 只备一条脚本：首流 = 零元素 toolUse（批内一致 terminate 空真——loop 早于 followUp 排空 break）；
+    // 在飞期入队的第二问留队 → runTurns 的搁浅件续跑腿（continueConsumption）带入第二段 → 脚本耗尽即抛
+    const { driver, live } = makeDriver({
+      scripts: [assistant({ stopReason: 'toolUse', content: [] })],
+      gates: [gate],
+    });
+    const first = driver.submit('一');
+    driver.submit('二'); // busy steer——首流门闸未开，入列留队
+    release();
+    await expect(first).rejects.toThrow('脚本耗尽');
+    expect(live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'completed' }), // 首段真实终态
+      expect.objectContaining({
+        type: 'agent_end',
+        status: 'failed',
+        errorMessage: 'run 崩溃：脚本耗尽（第 2 次调用无终值）',
+      }),
+    ]);
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
+  });
+
+  it('结构性保证（落码冷读二轮）：runTurns 体内的段入口调用点全部经 enterRun——观测位内置其中，续入段无一能绕过（共五处：首段 + transient / overflow / 凭证刷新三续入 + 搁浅续跑）', () => {
+    const source = readFileSync(fileURLToPath(new URL('./driver.ts', import.meta.url)), 'utf8');
+    const runTurnsBody = source.slice(
+      source.indexOf('private async runTurns('),
+      source.indexOf('private async enterRun('),
+    );
+    expect(runTurnsBody.length).toBeGreaterThan(1000); // 切片自检锚
+    const calls = [
+      ...runTurnsBody.matchAll(/await this\.([A-Za-z]+)\((?:initialSeeds|\[\]|drained), controller\.signal\)/g),
+    ];
+    expect([...new Set(calls.map((m) => m[1]))]).toEqual(['enterRun']);
+    expect(calls).toHaveLength(5);
+    const enterRunStart = source.indexOf('private async enterRun(');
+    const enterRunBody = source.slice(enterRunStart, source.indexOf('\n  private ', enterRunStart + 10));
+    expect(enterRunBody.length).toBeGreaterThan(300); // 切片自检锚
+    expect(enterRunBody).toMatch(
+      /onEvent: \(event: AgentEvent\): void => \{\s*observer\(event\);\s*this\.onLiveEvent\(event\);\s*\},/,
+    );
   });
 });
 
