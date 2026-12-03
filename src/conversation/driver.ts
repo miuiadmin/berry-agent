@@ -1389,6 +1389,20 @@ export class ConversationDriver {
     let lastContinuation: 'transient-host' | 'transient-hook' | 'overflow' | 'auth-refresh' | undefined;
     /** 终态结算值（finally 面的消费位——onRunSettled 订阅回调载荷） */
     let settled: RunResult | undefined;
+    /**
+     * failed 持有旗（04 §3.3 条 3 2026-12-03 批注——崩溃路径兜底收口）：`enterRun` 返回 failed 时置位
+     * （即 agent_end(failed) 已外推），本调用内每经统一发射位发出任一 retry_wait_end 即清位。
+     * finally 内仅当旗仍置位才补发 retry_wait_end {exhausted}——重试编排段（钩子分派 / 遮蔽 /
+     * overflow 压缩 / 凭证刷新 / durable 落账）抛错跳进 finally 时，「failed 后必随发收口信号」
+     * 在崩溃路径上同样恒成立（TUI / webui ⚠ 持有档与 ACP 挂起桶不再永悬）。completed / aborted /
+     * 已发任一收口信号各路径旗为 false，零动作、绝不重复发射。
+     */
+    let failureHeld = false;
+    /** 重试收口信号统一发射位（runTurns 内全部 retry_wait_end 发射经此——清持有旗单源） */
+    const closeRetry = (outcome: 'resumed' | 'aborted' | 'exhausted'): void => {
+      failureHeld = false;
+      this.onLiveEvent({ type: 'retry_wait_end', outcome });
+    };
     // runTurns 起点墙钟（agent_end durationMs 供源——重试续入不重置，run 累计口径）
     this.runTurnsStartedAt = Date.now();
     try {
@@ -1397,6 +1411,9 @@ export class ConversationDriver {
       let result = await this.enterRun(initialSeeds, controller.signal);
       while (true) {
         if (result.status === 'failed') {
+          // agent_end(failed) 已外推——置持有旗（本分支各退出路径必经 closeRetry 清位；
+          // 中途抛错则由 finally 补发）
+          failureHeld = true;
           const assistant = lastErrorAssistant(this.context.messages);
           if (assistant !== undefined) {
             const bucket = this.options.classifyError?.(assistant) ?? 'non-retryable';
@@ -1417,7 +1434,7 @@ export class ConversationDriver {
               );
               // 终态揭示信号（E-1——可无配对 start）：消费端把 agent_end(failed)
               // 的 ⚠ 持有档翻终态红 ✗
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+              closeRetry('exhausted');
               break;
             }
             const hookRetry = effective?.action === 'retry';
@@ -1464,14 +1481,14 @@ export class ConversationDriver {
                   phase: 'aborted',
                 });
                 // 退避窗内被打断（E-1）——aborted 收口信号（消费端把 ⚠ 持有档翻终态）
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'aborted' });
+                closeRetry('aborted');
                 break;
               }
               // 窗关：续入即新流（探针蒸发；E-1 活体窗关事件随后发射）
               this.retryProbeValue = undefined;
               // 退避窗关活体事件（E-1——resumed：续入即新 agent_start，消费端清
               // 重试态恢复常规忙态呈现）
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+              closeRetry('resumed');
               result = await this.enterRun([], controller.signal);
               continue;
             }
@@ -1493,14 +1510,14 @@ export class ConversationDriver {
                 // 发射位（缺省不带 attempt/maxAttempts——孤儿形信息更少是诚实形）；
                 // durable 面已为本续入落 request/header reason='resume'——live 面
                 // 补发系两面同步非新语义；孤儿形先例 = 本腿终态 end{exhausted}
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+                closeRetry('resumed');
                 result = await this.enterRun([], controller.signal);
                 continue;
               }
               // nothing（区间不足压无可压）/ failed（摘要通道失败）——续入必再溢出，诚实报败
               this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, outcome);
               // 终态揭示信号（E-1——overflow 腿无退避窗零 start 配对）
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+              closeRetry('exhausted');
               break;
             }
             // —— 宿主凭证刷新联动腿（04 §3.3 条 8——B3 批裁决一/五/七）：插
@@ -1560,13 +1577,13 @@ export class ConversationDriver {
                     decidedBy: 'host',
                   });
                   // 退避窗内被打断（E-1）——aborted 收口信号
-                  this.onLiveEvent({ type: 'retry_wait_end', outcome: 'aborted' });
+                  closeRetry('aborted');
                   break;
                 }
                 // 窗关：续入即新流（供血面逐请求现取——刷新后新值结构性到位）
                 this.retryProbeValue = undefined;
                 // 退避窗关活体事件（E-1——resumed：续入即新 agent_start）
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+                closeRetry('resumed');
                 result = await this.enterRun([], controller.signal);
                 continue;
               }
@@ -1629,7 +1646,7 @@ export class ConversationDriver {
           // 共用此 break；可无配对 start：非重试首败全程零退避窗）。消费端据
           // 此把 agent_end(failed) 的 ⚠ 持有档翻终态红 ✗——驱动侧保证 failed
           // 终态后必随发一个收口信号（本处或 aborted/exhausted 各专属位）。
-          this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+          closeRetry('exhausted');
           break;
         }
         // 非 failed 收场：completed 且队列有搁浅件（break 时未消费）→ 作种子续跑；
@@ -1657,6 +1674,19 @@ export class ConversationDriver {
       // 收口同界；异常/上抛路径无终态即零回调）
       if (settled !== undefined) {
         notifyRunSettled(this.options.scope, { result: settled, sessionId: this.session.sessionId });
+      }
+      // 崩溃路径兜底收口（04 §3.3 条 3 2026-12-03 批注）：failed 之后、收口信号之前的重试编排段
+      // 抛错进 finally——持有旗仍置位即补发终态揭示信号（消费端把 ⚠ 持有档翻终态）。sink 同步
+      // 抛错隔离（不遮蔽原异常与后续清理——与下方 lifecycle 广播同款 try/catch 隔离纪律）
+      if (failureHeld) {
+        failureHeld = false;
+        try {
+          this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+        } catch (err) {
+          this.warnFace(
+            `failed 崩溃路径补发收口信号异常（已隔离）：${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       // session/lifecycle 终态拍广播（04 §6 e-2——finally 面恒发：崩溃路径也
       // 收口〔只报 phase 不虚构终值〕；与 onRunSettled 同界但语义分立——彼系

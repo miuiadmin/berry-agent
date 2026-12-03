@@ -741,6 +741,89 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
     // 揭示信号在终态 end 之后
     expect(types.lastIndexOf('retry_wait_end')).toBeGreaterThan(types.lastIndexOf('agent_end'));
   });
+
+  it('崩溃路径兜底收口（04 §3.3 条 3 2026-12-03 批注——修前红：failed 之后编排段抛错零收口信号，⚠ 持有档永悬）：钩子分派段抛错 → finally 补发 retry_wait_end(exhausted) 恰一次、原异常照抛', async () => {
+    for (const [label, options] of [
+      [
+        'classifyError 抛错',
+        {
+          classifyError: () => {
+            throw new Error('classify boom');
+          },
+        },
+      ],
+      [
+        'overflow 压缩位抛错',
+        {
+          classifyError: () => 'overflow' as ErrorBucket,
+          compactForOverflow: async () => {
+            throw new Error('compact boom');
+          },
+        },
+      ],
+    ] as const) {
+      const { driver, live } = makeDriver({
+        scripts: [assistant({ stopReason: 'error', errorMessage: 'boom #transient' })],
+        retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+        ...(options as Record<string, unknown>),
+      });
+      // 回执 promise 仍以原异常拒绝（崩溃投递形不变——补发只补活体信号）
+      await expect(driver.submit('q'), label).rejects.toThrow(/boom/);
+      const seq = liveTypes(live);
+      const endIdx = seq.lastIndexOf('agent_end');
+      expect(live[endIdx], label).toMatchObject({ type: 'agent_end', status: 'failed' });
+      // 补发恰一次、在 agent_end(failed) 之后、为末枚活体事件
+      const signals = live.filter((e) => e.type === 'retry_wait_end');
+      expect(signals, label).toHaveLength(1);
+      expect(signals[0], label).toEqual({ type: 'retry_wait_end', outcome: 'exhausted' });
+      expect(seq.indexOf('retry_wait_end'), label).toBeGreaterThan(endIdx);
+      expect(seq[seq.length - 1], label).toBe('retry_wait_end');
+    }
+  });
+
+  it('崩溃路径兜底不重复发射：退避窗内打断腿（已发 aborted）与 completed 路径零补发', async () => {
+    // ① aborted 退避腿：retry_wait_end(aborted) 已发——持有旗已清，不叠发 exhausted
+    const abortedRig = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'net down #transient' })],
+      classifyError: transientBucket,
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 60_000 },
+    });
+    const abortedRun = abortedRig.driver.submit('q');
+    await vi.waitFor(() => abortedRig.live.some((e) => e.type === 'retry_wait_start'));
+    abortedRig.driver.abort();
+    // run 回执终态维持已结算的 failed（既有语义——退避中被取消不改写 run 终态，收口信号走 aborted）
+    await expect(abortedRun).resolves.toMatchObject({ status: 'failed' });
+    expect(abortedRig.live.filter((e) => e.type === 'retry_wait_end')).toEqual([
+      { type: 'retry_wait_end', outcome: 'aborted' },
+    ]);
+    // ② completed 路径：全程无 failed，finally 零补发
+    const done = makeDriver({ scripts: [assistant({ content: [{ type: 'text', text: '好' }] })] });
+    await expect(done.driver.submit('q')).resolves.toMatchObject({ status: 'completed' });
+    expect(done.live.filter((e) => e.type === 'retry_wait_end')).toHaveLength(0);
+  });
+
+  it('崩溃路径兜底先于 session/lifecycle 的 run-settled（消费端先见终态揭示再见收口拍）', async () => {
+    const order: string[] = [];
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames([SESSION_LIFECYCLE_EVENT]);
+    dispatch.on(SESSION_LIFECYCLE_EVENT, (event) => {
+      if ((event as SessionLifecycleEvent).phase === 'run-settled') order.push('run-settled');
+    });
+    const { driver } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'boom #transient' })],
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      classifyError: () => {
+        throw new Error('classify boom');
+      },
+      // 覆盖 onEvent 即替换 rig 的 live 收集——此处自行观测补发信号（不动 rig 的 live 账）
+      onEvent: (event) => {
+        if (event.type === 'retry_wait_end' && event.outcome === 'exhausted') order.push('exhausted');
+      },
+      dispatch,
+    });
+    await expect(driver.submit('q')).rejects.toThrow(/boom/);
+    expect(order).toEqual(['exhausted', 'run-settled']);
+  });
 });
 
 /* ---------------- 队列通道（busy steer / followUp 搭车 / 搁浅件续跑） ---------------- */

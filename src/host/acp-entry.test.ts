@@ -2092,6 +2092,85 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
   });
 
+  it('丙收尾竞窗分支一：集空置 draining 后迟到的 socket 连接被显式销毁、不建新 face（注入伪听者——确定性上锁）', async () => {
+    const faux = fauxProvider({ provider: 'faux-drain-late', models: [{ id: 'm1' }] });
+    const ws = tmpDir('acp-drain-late-ws-');
+    const dataDir = tmpDir('acp-drain-late-data-');
+    let onConnection: ((socket: net.Socket) => void) | undefined;
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-drain-late/m1',
+      env: {},
+      version: 'test',
+      listenShare: async (opts) => {
+        onConnection = opts.onConnection;
+        return { close: () => {} };
+      },
+    });
+    try {
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      // 末连接（stdio）收线 → 集空瞬间置 draining
+      input.end();
+      await expect(entry).resolves.toBe(0);
+      // 迟到连接：face 集已空（draining 已置位）——显式销毁，不走 spawnFace
+      expect(onConnection).toBeDefined();
+      const late = { destroy: vi.fn() } as unknown as net.Socket;
+      onConnection!(late);
+      expect(late.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('丙收尾竞窗分支二：stdio face 在 listen 途中已退场 → listen 就绪即关监听（不残留监听器）', async () => {
+    const faux = fauxProvider({ provider: 'faux-drain-listening', models: [{ id: 'm1' }] });
+    const ws = tmpDir('acp-drain-listening-ws-');
+    const dataDir = tmpDir('acp-drain-listening-data-');
+    let releaseListen!: () => void;
+    const listened = new Promise<void>((resolve) => {
+      releaseListen = resolve;
+    });
+    let listenRequested!: () => void;
+    const listenBegan = new Promise<void>((resolve) => {
+      listenRequested = resolve;
+    });
+    const close = vi.fn();
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-drain-listening/m1',
+      env: {},
+      version: 'test',
+      listenShare: () => {
+        listenRequested();
+        // listen 悬着不就绪——等 stdio face 先退场
+        return listened.then(() => ({ close }));
+      },
+    });
+    try {
+      await listenBegan;
+      input.end(); // stdio face 在 listen 途中退场 → draining 置位、allDrained 落定
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseListen(); // 此后才就绪 → 补收口：立即关监听
+      await expect(entry).resolves.toBe(0);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseListen();
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
   it('乙与丁④退出序落盘失败折非零（05 §6.3#6）：persistence.flush 抛错 → EOF 收线折退 1（不再零码假绿）', async () => {
     const faux = fauxProvider({ provider: 'faux-flush-fail', models: [{ id: 'm1' }] });
     const ws = tmpDir('acp-flush-ws-');

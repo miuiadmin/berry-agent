@@ -69,6 +69,13 @@ export interface AcpEntryOptions {
   readonly onRuntime?: (runtime: HostRuntime) => void;
   /** agentInfo 版本真值（缺省 0.0.0-unknown——main 接线传 readVersion()） */
   readonly version?: string;
+  /**
+   * 复用 socket 监听器工厂（测试注入位——缺省 = listenAcpShare；03 §10.6 2026-12-03 挂账清零批丙）。
+   * 持有者收尾竞窗的两分支——集空置 draining 后迟到连接被显式销毁、stdio face 在 listen 途中
+   * 退场时 listen 就绪即关监听——此前面级不可确定性注入、只由代码审读覆盖；伪听者捕获
+   * onConnection 与就绪时点后两分支皆可确定性上锁。
+   */
+  readonly listenShare?: typeof listenAcpShare;
 }
 
 /**
@@ -298,7 +305,7 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
 
     // holder 听域内 socket（memory 形无真数据目录不挂；listen 失败降级单连接）
     if (options.memory !== true) {
-      shareServer = await listenAcpShare({
+      shareServer = await (options.listenShare ?? listenAcpShare)({
         dataDir: options.dataDir ?? resolveDataDir(),
         onConnection: (socket) => {
           if (draining) {
