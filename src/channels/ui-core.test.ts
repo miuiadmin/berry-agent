@@ -876,5 +876,133 @@ describe('questions 多问题提问原语（R141 / R143）', () => {
     expect(qBucket).toHaveLength(3);
     qBucket[2]!.resolve({ q1: { answer: '恢复' } });
     expect(await qAfterThrow).toEqual({ q1: { answer: '恢复' } });
+
+describe('Wave 3b 契约与核心单源：R147 abort reason 双态 + R148(a) sourceLabel 透传', () => {
+  it('R147 ④：多后端竞速他端先答 → 败腿收到的 signal.reason.outcome === "answered"', async () => {
+    const capturedSignals: AbortSignal[] = [];
+    let resolveWinner!: (answer: 'approve') => void;
+    const winner: UiBackend<never> = {
+      id: 'web',
+      capabilities: {
+        notify: false,
+        confirm: false,
+        select: false,
+        input: false,
+        approval: true,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      askApproval: () =>
+        new Promise((resolve) => {
+          resolveWinner = resolve;
+        }),
+    };
+    const loser: UiBackend<never> = {
+      id: 'tui',
+      capabilities: {
+        notify: false,
+        confirm: false,
+        select: false,
+        input: false,
+        approval: true,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      askApproval: (_sid, _req, opts) => {
+        if (opts?.signal !== undefined) capturedSignals.push(opts.signal);
+        return new Promise(() => {});
+      },
+    };
+    const ui = makeCore([winner, loser]);
+    const p = ui.askApproval('s1', { summary: '写文件' });
+    resolveWinner('approve');
+    expect(await p).toBe('approve');
+    expect(capturedSignals).toHaveLength(1);
+    expect(capturedSignals[0]!.aborted).toBe(true);
+    // R147 ④：修前 controller.abort() 无 reason（Node 缺省 AbortError DOMException，无 outcome 字段）→ 红
+    expect((capturedSignals[0]!.reason as { outcome?: unknown } | undefined)?.outcome).toBe('answered');
+  });
+
+  it('R147 ④：外部 signal abort 真撤销 → 后端收到的 signal.reason.outcome === "cancelled"', async () => {
+    const capturedSignals: AbortSignal[] = [];
+    const tui: UiBackend<never> = {
+      id: 'tui',
+      capabilities: {
+        notify: false,
+        confirm: false,
+        select: false,
+        input: false,
+        approval: true,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      askApproval: (_sid, _req, opts) => {
+        if (opts?.signal !== undefined) capturedSignals.push(opts.signal);
+        return new Promise(() => {});
+      },
+    };
+    const ui = makeCore([tui]);
+    const ac = new AbortController();
+    const p = ui.askApproval('s1', { summary: '写文件' }, { signal: ac.signal });
+    ac.abort();
+    expect(await p).toBe('cancel');
+    expect(capturedSignals).toHaveLength(1);
+    expect(capturedSignals[0]!.aborted).toBe(true);
+    expect((capturedSignals[0]!.reason as { outcome?: unknown } | undefined)?.outcome).toBe('cancelled');
+  });
+
+  it('R148(a)：sourceLabel 透传至 confirm / select / input / askApproval 后端（缺席不携键）', async () => {
+    const seen: Record<string, (string | undefined)[]> = { confirm: [], select: [], input: [], approval: [] };
+    const backend: UiBackend<never> = {
+      id: 'capture',
+      capabilities: {
+        notify: true,
+        confirm: true,
+        select: true,
+        input: true,
+        approval: true,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      confirm: (_m, opts) => {
+        seen['confirm']!.push(opts?.sourceLabel);
+        return Promise.resolve(true);
+      },
+      select: (_m, _c, opts) => {
+        seen['select']!.push(opts?.sourceLabel);
+        return Promise.resolve('a');
+      },
+      input: (_m, opts) => {
+        seen['input']!.push(opts?.sourceLabel);
+        return Promise.resolve('ok');
+      },
+      askApproval: (_sid, _req, opts) => {
+        seen['approval']!.push(opts?.sourceLabel);
+        return Promise.resolve('approve');
+      },
+    };
+    const ui = makeCore([backend]);
+    await ui.confirm('s1', '确认？', { sourceLabel: '后端排查' });
+    await ui.confirm('s1', '确认？');
+    await ui.select('s1', '选？', [{ value: 'a', label: 'A' }], { sourceLabel: '后端排查' });
+    await ui.select('s1', '选？', [{ value: 'a', label: 'A' }]);
+    await ui.input('s1', '填？', { sourceLabel: '后端排查' });
+    await ui.input('s1', '填？');
+    await ui.askApproval('s1', { summary: '执行' }, { sourceLabel: '后端排查' });
+    await ui.askApproval('s1', { summary: '执行' });
+    expect(seen).toEqual({
+      confirm: ['后端排查', undefined],
+      select: ['后端排查', undefined],
+      input: ['后端排查', undefined],
+      approval: ['后端排查', undefined],
+    });
   });
 });

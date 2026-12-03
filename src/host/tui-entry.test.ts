@@ -3085,8 +3085,9 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 同步抛 / 落账前异步拒回填四折点（2026-12-03 3a 批）→ 16；
     // +4 = Wave 7 泳道 1（R179 /fork · R186 /cd——2026-12-03）：聚焦会话取活体
     // 日志 open 失败折面 + /fork 分叉失败回执 + /cd 目标校验 fold 坏词 + /cd
-    // 切换失败回执 → 20
-    expect(source.split('foldErrorText(').length - 1).toBe(20);
+    // 切换失败回执 → 20；
+    // +1 = Wave 3b（R148(a) 审批面板 `o` 键跳转来源线程切焦失败回执）→ 21
+    expect(source.split('foldErrorText(').length - 1).toBe(21);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -5240,6 +5241,14 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
 
     io.send('\x04');
     expect(await entry).toBe(0);
+
+describe('Wave 3b 审批面板宿主装配接线（R148(a) onFocusSession / sessionTitleOf / approvalId 决策行）', () => {
+  it('tui-entry 装配词法与行为锁：onFocusSession 接 stack.channels.focus 且 approval/settled 透传 approvalId', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source).toContain('onFocusSession: (targetSessionId) => {');
+    expect(source).toContain('stack.channels.focus(targetSessionId)');
+    expect(source).toContain('sessionTitleOf: (targetSessionId) => {');
+    expect(source).toContain('approvalId: notice.approvalId');
   });
 });
 

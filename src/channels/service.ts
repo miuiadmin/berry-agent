@@ -845,6 +845,20 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     );
   }
 
+  /**
+   * 异会话来源标签派生（R148(a)——07 §4.3 面板来源行）：仅当请求来源会话 ≠ 当前聚焦
+   * 会话时附加 `sourceLabel`（优先会话题 `sessionTitleOf`，缺席回落 8 位短 id）；调用方
+   * 已显式传入 `sourceLabel`（如子代理形）则原样保留；聚焦会话自身请求或焦点空悬且无
+   * 显式值时零附加（缺席 = 不显来源行）。
+   */
+  const enrichAskOptions = <T extends UiAskOptions>(sessionId: string, askOpts?: T): T | undefined => {
+    if (askOpts?.sourceLabel !== undefined) return askOpts;
+    if (registry.focusedId === null || sessionId === registry.focusedId) return askOpts;
+    const rawTitle = opts.sessionTitleOf?.(sessionId)?.trim();
+    const sourceLabel = rawTitle !== undefined && rawTitle !== '' ? rawTitle : sessionId.slice(0, 8);
+    return { ...(askOpts ?? ({} as T)), sourceLabel };
+  };
+
   return {
     commands,
     addBackend(backend) {
@@ -930,19 +944,19 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       uiCore.notify(message, notifyOpts);
     },
     confirm(sessionId, message, askOpts) {
-      return uiCore.confirm(sessionId, message, askOpts);
+      return uiCore.confirm(sessionId, message, enrichAskOptions(sessionId, askOpts));
     },
     select(sessionId, message, choices, askOpts) {
-      return uiCore.select(sessionId, message, choices, askOpts);
+      return uiCore.select(sessionId, message, choices, enrichAskOptions(sessionId, askOpts));
     },
     input(sessionId, message, askOpts) {
-      return uiCore.input(sessionId, message, askOpts);
+      return uiCore.input(sessionId, message, enrichAskOptions(sessionId, askOpts));
     },
     questions(sessionId, questions, askOpts) {
       return uiCore.questions(sessionId, questions, askOpts);
     },
     askApproval(sessionId, request, askOpts) {
-      return uiCore.askApproval(sessionId, request, askOpts);
+      return uiCore.askApproval(sessionId, request, enrichAskOptions(sessionId, askOpts));
     },
     setStatus(sessionId, status) {
       uiCore.setStatus(sessionId, status);

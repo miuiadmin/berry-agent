@@ -159,8 +159,9 @@ export function ctxClear(ctx: InputContext, ...bits: number[]): boolean {
   return bits.every((bit) => (ctx & bit) === 0);
 }
 
-/** 动作域（冲突检测与 /help 分组〔10k〕的判据位） */
-export type ActionScope = 'global' | 'chat' | 'thinking' | 'tools' | 'editor' | 'history' | 'mode' | 'list' | 'pager';
+/** 动作域（冲突检测与 /help 分组〔10k〕的判据位；approval 随 Wave 3b R145 / R148(a) 入册） */
+export type ActionScope =
+  'global' | 'chat' | 'thinking' | 'tools' | 'editor' | 'history' | 'mode' | 'list' | 'pager' | 'approval';
 
 /** 动作定义（册条目——id / 域 / 中文标签 / 缺省键位 / 可覆盖性 / 可选可用性门） */
 export interface ActionDef {
@@ -730,6 +731,23 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   { id: 'pager.jump-top', scope: 'pager', label: '视口跳至顶部', keys: ['home'], overridable: false },
   { id: 'pager.jump-bottom', scope: 'pager', label: '视口跳至底部', keys: ['end'], overridable: false },
   { id: 'pager.close', scope: 'pager', label: '关闭只读查看页', keys: ['q', 'ctrl+c'], overridable: false },
+  // 审批域两席（Wave 3b——07 §4.3 L415 / L417 R145 / R148(a)；册数 75 → 77）：
+  // 模态期由 ApprovalPanel 消费，按 scope 隔离不与主面 editor.line-start（ctrl+a）或
+  // mode.enter-insert（o）冲突；单修饰键或单字符均可在审批域自由改绑（非和弦派发域）。
+  {
+    id: 'approval.open-fullscreen',
+    scope: 'approval',
+    label: '全屏查看审批内容',
+    keys: ['ctrl+a', 'ctrl+shift+a'],
+    overridable: true,
+  },
+  {
+    id: 'approval.open-thread',
+    scope: 'approval',
+    label: '查看审批来源线程',
+    keys: ['o'],
+    overridable: true,
+  },
 ];
 
 /** 具名功能键上限（R152 ④——codex config/src/tui_keymap.rs:28 MAX_FUNCTION_KEY：f1–f24 可配） */
@@ -975,9 +993,9 @@ export function isPrintableReservedBinding(binding: string): boolean {
   return isPlainTextStroke(binding);
 }
 
-/** 作用域是否参与主面冲突倒排（list / pager 为副屏与浮层投影域——R09 作用域机制落地前，层序已结构性隔离〔overlay / 副屏先于主面消费〕，不入主面冲突表以免同键异义投影位误拒主面覆盖） */
+/** 作用域是否参与主面冲突倒排（list / pager / approval 为副屏与模态浮层隔离域——层序已结构性隔离，不入主面冲突表以免同键异义误拒主面覆盖） */
 function isMainConflictScope(scope: ActionScope): boolean {
-  return scope !== 'list' && scope !== 'pager';
+  return scope !== 'list' && scope !== 'pager' && scope !== 'approval';
 }
 
 /**
@@ -1168,7 +1186,7 @@ function conflictRound(
       ? (staged.get(actionId) ?? []).filter((k) => !isChordBinding(k))
       : [];
 
-  // 第 2 遍：主面保留键显式遍
+  // 第 2 遍：主面保留键显式遍（审批等模态隔离域单键由面板自决，仍避主面保留键以免与 ctrl+c/ctrl+d/escape 冲突）
   for (const actionId of staged.keys()) {
     if (rejected.has(actionId)) continue;
     for (const key of stagedSinglesOf(actionId)) {
@@ -1181,6 +1199,33 @@ function conflictRound(
         detail: `键 ${key} 是主面保留键（${reservedKeyHolder(key)} 持有——中断 / 退出 / 粘贴 / 权限档循环 / 浮层收屏不可让位）——请换一个键`,
       });
       break;
+    }
+  }
+
+  // 第 2.5 遍：审批模态域内唯一性（scope === 'approval' 隔离于主面，但域内两动作同键仍须冲突拒载）
+  const approvalByBinding = new Map<string, Set<string>>();
+  for (const def of ACTION_CATALOG) {
+    if (def.scope !== 'approval') continue;
+    const keys = keysByAction.get(def.id) ?? [];
+    for (const key of keys) {
+      if (isChordBinding(key)) continue;
+      const set = approvalByBinding.get(key) ?? new Set<string>();
+      set.add(def.id);
+      approvalByBinding.set(key, set);
+    }
+  }
+  for (const [binding, actions] of approvalByBinding) {
+    if (actions.size < 2) continue;
+    for (const actionId of actions) {
+      if (!stagedSinglesOf(actionId).includes(binding) || marked.has(actionId)) continue;
+      marked.add(actionId);
+      const peer = [...actions].filter((id) => id !== actionId).join(', ');
+      round.push({
+        kind: 'conflict',
+        actionId,
+        binding,
+        detail: `键 ${binding} 冲突：审批域内 ${actionId} 与 ${peer} 同键——请先迁走对家或另择键位`,
+      });
     }
   }
 
@@ -1362,7 +1407,7 @@ export function resolveKeybindings(overrides?: KeybindingOverrides): ResolvedKey
           });
           continue;
         }
-      } else if (def.scope !== 'history') {
+      } else if (def.scope !== 'history' && def.scope !== 'approval') {
         const printable = normalized.keys.find((key) => isPrintableReservedBinding(key));
         if (printable !== undefined) {
           rejections.push({

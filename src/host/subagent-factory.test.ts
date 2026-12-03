@@ -71,7 +71,7 @@ class RoutingApprovalBackend implements UiBackend<AgentMessage> {
     setStatus: true,
     setWidget: false,
   };
-  readonly asks: Array<{ sessionId: string; request: ApprovalAskRequest }> = [];
+  readonly asks: Array<{ sessionId: string; request: ApprovalAskRequest; sourceLabel?: string }> = [];
   constructor(private readonly answer: ApprovalAskAnswer) {}
   hasAudience(): boolean {
     return true;
@@ -79,8 +79,16 @@ class RoutingApprovalBackend implements UiBackend<AgentMessage> {
   notify(): void {}
   onEnvelope(_env: SessionEnvelope): void {}
   onRepaint(): void {}
-  async askApproval(sessionId: string, request: ApprovalAskRequest): Promise<ApprovalAskAnswer> {
-    this.asks.push({ sessionId, request });
+  async askApproval(
+    sessionId: string,
+    request: ApprovalAskRequest,
+    opts?: { readonly sourceLabel?: string },
+  ): Promise<ApprovalAskAnswer> {
+    this.asks.push({
+      sessionId,
+      request,
+      ...(opts?.sourceLabel !== undefined ? { sourceLabel: opts.sourceLabel } : {}),
+    });
     return this.answer;
   }
 }
@@ -449,6 +457,40 @@ describe('createInProcessSubagentProvider（批 19c-1——真工厂全环）', 
     // 写落位锁（六役子承父锚律——03 §10.7 定形注）：background 形同律——
     // 子 write 落父工作区非进程 cwd
     expect(existsSync(join(ws, 'bg-note.txt'))).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('R148(a)：子代理审批载荷携 origin（jobName + childSessionId）与子代理 sourceLabel', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, ws);
+    const backend = new RoutingApprovalBackend('approve');
+    stack.channels.addBackend(backend);
+    const tracker = createDelegationSessionTracker();
+    const provider = createInProcessSubagentProvider({ stack, tracker, warn: () => {} });
+    const parent = stack.openStartupSession(ws);
+
+    faux.setResponses([
+      () => toolCallOf('t-origin', 'write', { path: 'origin-note.txt', content: 'z' }),
+      () => messageOf('stop'),
+    ]);
+    const result = await provider.run({
+      prompt: '子代理写',
+      parentSessionId: parent.sessionId,
+      depth: 1,
+      name: '调研子代理',
+      background: true,
+    });
+    expect(result.stopReason).toBe('stop');
+    const childSessionId = (result.structured as { childSessionId?: string }).childSessionId;
+    expect(backend.asks).toHaveLength(1);
+    // R148(a)：origin 携 jobName 与子会话 id
+    expect(backend.asks[0]!.request.origin).toEqual({
+      jobName: '调研子代理',
+      sessionId: childSessionId,
+    });
+    // R148(a)：sourceLabel 含子代理名
+    expect(backend.asks[0]!.sourceLabel).toContain('调研子代理');
     await rt.shutdown();
   });
 

@@ -66,6 +66,7 @@ const SCOPE_LABELS: Readonly<Record<ActionScope, string>> = Object.freeze({
   mode: '模态编辑', // 39 池 P4·L——mode 域七席随册扩（默认关，/vim 开关）
   list: '列表', // 3a R157——list 域导航投影十席
   pager: '翻页', // 3a R157——pager 域分页投影九席
+  approval: '审批', // Wave 3b R145 / R148(a)——approval 域模态审批两席
 });
 
 /** 底行键面提示 */

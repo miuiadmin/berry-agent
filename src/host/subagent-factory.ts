@@ -258,7 +258,10 @@ export function createInProcessSubagentProvider(options: InProcessSubagentProvid
       // 织入注释的执法位：恰一键 {sessionId: 父}——子代理在父会话内发起的
       // 审批落回父会话呈现面）。background 形先发挂起通知（恰一条幂等由
       // 父 driver dedupeKey 面执法；one-shot 不发——挂着等待即知情）。
+      // R148(a)（04 §10 L396 + 07 §4.3 L415）：注入 origin（jobName + childSessionId）
+      // 与子代理形 sourceLabel（「<父题> · <子代理名> [子代理]」），供 TUI 呈现来源行与 `o` 键跳转。
       const parentSessionId = request.parentSessionId;
+      let childSessionId = '';
       const askApproval =
         parentSessionId !== undefined
           ? async (req: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => {
@@ -273,7 +276,29 @@ export function createInProcessSubagentProvider(options: InProcessSubagentProvid
                   warn(`审批挂起通知失败（不阻断 ask 本体）：${err instanceof Error ? err.message : String(err)}`);
                 }
               }
-              return stack.channels.askApproval(parentSessionId, req, opts);
+              const agentName = request.name ?? (childSessionId !== '' ? childSessionId.slice(0, 8) : '子代理');
+              const parentTitle = stack.manager
+                .list({})
+                .find((row) => row.id === parentSessionId)
+                ?.title?.trim();
+              const subagentSourceLabel =
+                parentTitle !== undefined && parentTitle !== ''
+                  ? `${parentTitle} · ${agentName} [子代理]`
+                  : `${agentName} [子代理]`;
+              const enrichedReq: ApprovalAskRequest =
+                req.origin !== undefined || childSessionId === ''
+                  ? req
+                  : {
+                      ...req,
+                      origin: {
+                        ...(request.name !== undefined ? { jobName: request.name } : {}),
+                        sessionId: childSessionId,
+                      },
+                    };
+              return stack.channels.askApproval(parentSessionId, enrichedReq, {
+                ...opts,
+                sourceLabel: subagentSourceLabel,
+              });
             }
           : undefined;
       // 子会话装配（真工厂核心）：origin 'delegation' durable 归因；model/
@@ -298,6 +323,7 @@ export function createInProcessSubagentProvider(options: InProcessSubagentProvid
         // bumpRetry）。缺席不带（channels.emit 单腿维持）
         ...(request.onChildEvent !== undefined ? { onEvent: request.onChildEvent } : {}),
       });
+      childSessionId = child.sessionId;
       const driver = child.driver;
       tracker.record(child.sessionId, request.depth ?? 1);
       // 协作停止桥（只 background 形注入——one-shot 父同步等无停止位）：

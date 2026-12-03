@@ -37,6 +37,13 @@ export type NotifyLevel = 'info' | 'success' | 'warn' | 'error';
 export interface UiAskOptions {
   /** 可选中止信号——abort 时 confirm→false / select·input→'' / questions→{}（保守值收场） */
   readonly signal?: AbortSignal;
+  /**
+   * 请求来源会话标签（R148(a)——07 §4.3 面板来源行，呈现层只读）：
+   * 异会话 ask 到达时由通道层或子代理工厂填充（会话题或短 id；子代理形
+   * 「<父题> · <子代理名> [<角色>]」），仅当请求来源 ≠ 聚焦会话时显示；
+   * 缺席 = 聚焦会话自身请求（零来源行）。SDK / webui 后端不消费零变化。
+   */
+  readonly sourceLabel?: string;
 }
 
 /** select 单选项（07 §4.3 签名定稿形；R141 增可选 description 通用描述列） */

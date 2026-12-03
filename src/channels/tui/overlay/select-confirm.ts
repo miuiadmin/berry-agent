@@ -1,87 +1,58 @@
 /**
  * 一次性问答面板族（07 §4.3）：select / confirm 的主屏浮层实装 +
- * ApprovalPanel 呈现带标记（件 B——2026-10-16 用户三反馈：审批迁底栈带的
- * 分组判据，见文末）。
+ * `ApprovalPanel` 审批弹层（R41 头形、单键直选、R145 头部折行与折叠、R148(a) 面板来源行、
+ * R143 ④ esc 取消排队回调）。
  *
- * - select：↑/↓ 移动高亮（循环）、pagedown/pageup/home/end 翻页直达（钳首末
- *   不循环）、Enter 选定、Esc 取消收 ''（与撤销面保守值同语义）；
- *   选项数超视口帽时开滚动窗（fx2-B——光标居中 + 顶/底「↑/↓ N 更多」指示行，
- *   `setMaxHeight` 帽注入——固定区总高恒 ≤ 截断预算，不触发主屏陈货守卫整段不写）；
- * - confirm：Enter/y 确认 true、Esc/n 取消 false（保守值 = 不动原状态）；
- * - ctrl+d（两面板同路）：与 esc 同语义保守收层 + 转装配 onQuit——副屏件族
- *   「先收屏再转 onQuit」在主屏浮层期的同律（修前修饰键分支纯吞即死键）；
- *   其余修饰键维持纯吞（模态独占不穿透主屏键路）；
- * - ctrl+c（R26 ③——2026-12-02 TUI 对标 Codex 批）：路由层① 先于栈把它交给
- *   栈顶的 onInterruptKey 结算钩——与 esc 同路保守收层（select '' / confirm
- *   false——在身 ask 即刻以保守值收场，04 §9「审批在身挂死」禁区不破）；
- *   ApprovalPanel 同钩收 '' → askApproval 装配映射 'cancel'（codex
- *   approval_overlay.rs:618-622 cancel_current_request 同义）；收场后「中断 /
- *   不中断」分诊归路由层（问题卡中断、审批不中断）——面板只司结算；
- * - 一次性问答不值得整屏切换——主屏浮层形态（挂 OverlayStack，不进 1049）；
- * - 面板底先铺空格再写内容（写格覆盖下层浮出内容——不写格的位置会透出
- *   主树文字）；select 面板 menu surface（2026-10-10 Codex 样式复刻批 R-6）：
- *   探测背景在场时铺 userMessageBg 底色块 + inset 上1/下1/左2/右2（「面板即
- *   大号用户消息块」；缺席诚实回退无底色无 inset 现状形；confirm 面板不吃
- *   底色——无选中行的两键问答，非 menu surface 族）；
- * - select 选中形（2026-12-02 TUI 对标 Codex 批 R29/spec-12——07 §4.1 L196 翻档注）：
- *   `› ` 光标前缀（未选中两空格）+ 填充形选中——已知终端背景时整行 bg = 蓝填充
- *   （selectionBg 键）+ fg 其上可读色 + bold、hint 次级段同底去 dim 不 bold；背景
- *   未知 / 16 档回退 inverse + bold（codex selection_popup_common.rs:234-275
- *   apply_row_state_style 同构；样式单源 panel-chrome activeRowStyleOf 族）；
- * - onFinish 单次语义（触发即完成态，后续事件静默——防连按双 resolve）；
- *   关层归装配（onFinish 回调里 close 句柄——裸件不持栈引用）。
- *
- * **B7 迁建（2026-12-03 TUI 对标 Codex 批——tui-screen 设计稿 §10 B7；07 篇 L211
- * R165 / R168 批注）**：`SelectPanel` 建在统一选择列表 `ListSelectionView` 之上——
- * `› ` 沟槽 + 整行底色选中形复用 panel-chrome 单源（Wave 1b `selectionBg` 三档降级链），
- * 描述列经 `fitDescColumn`（`fitRowSegments` 右对齐制在选择器位退役——R165；列宽模式取
- * 组件缺省 `auto-all-rows`——滚动列不跳），底行键位提示 `enter 选定 · esc 返回`（R168——
- * 量高 +1、两段着色 + 整段让位），可见行帽 `maxVisibleRows = 8` 与条目超视口时上下指示位
- * 恒预留（R168——仅画隐藏侧、滚动高度稳定），`ViewportCapAware` 由
- * `SurfaceView.setMaxHeight` 取代（旧接口保留一版兼容再出）。
- * 行形三项均取 `ListSelectionView` 组件缺省（B7 首轮冷读清偿——规范胜出于「inline 零回归」
- * 的旧硬线，主控裁定）：**编号沟槽** `{›|空格} {n}. ` + 数字键 `1`–`9` 直达（R165 ④
- * 「`SelectPanel` 行形改编号沟槽」；修前 `autoNumberShortcuts: false` 与裁决及回归锁相左）；
- * **头间隙 1**（R168 `headerGap` 缺省 1——向导 inline 横幅取 0 的例外不辖本面板）；**折行**
- * （R165 `SelectionRowDisplay` 缺省 `Wrapped`——描述续行对齐描述列，修前 `single-line`
- * 为零回归取舍）。标题头维持迁建前单行 accent 纯着色形（逐字节保持——R41 审批面板头形
- * 归审批泳道）。
- * 键面、保守值、撤销面、ask-decision 落史行为零变化；`completion()` 在选定 / 取消后返
- * `'accepted'` / `'cancelled'`（承接 B3 `ViewStack` 自动弹栈——编排层 `onFinish` 内同步
- * close 令 `top.closed` 先立，自动弹栈不二次触发：「不双关、不双结」不变量）。
- * `ApprovalPanel extends SelectPanel` 现状维持并补声明位（`presentation(): 'inline'` +
- * 槽位声明 `fixedSlot(): 'approval'`）——`renderFixed` 的 `instanceof ApprovalPanel`
- * 分组退役改按声明位分诊（`fixedSlotOf`）。R94 激活键守卫、R143 审批 esc/ctrl+c 同路、
- * R41 审批面板头形均不在本批（归 Wave 3 审批泳道）。
+ * - select：建在 `ListSelectionView`（B7）之上，标题与头部按宽折行（R145 ②——退役旧单行截断），
+ *   支持可选 `sourceLabel` 来源行（R148(a)）；
+ * - confirm：Enter/y 确认 true、Esc/n 取消 false；支持可选 `sourceLabel` 来源行（R148(a)）；
+ * - ApprovalPanel：声明 `presentation(): 'inline'` 与槽位 `fixedSlot(): 'approval'`；
+ *   ① 粗体问句行（四族 + 通用兜底）按宽折行；② 来源行 / 线程行（bold + 空行）；
+ *   ③ 理由（斜体）/ 文件修改描述与逐文件目标 / 附加权限规则（accent）；
+ *   ④ 命令块 `$ ` 起头 + 全文多行 + bash 语法高亮（源头不截，超帽中段折叠 `[… 已省 N 行 · <key> 查看全部]`）；
+ *   ⑤ 参数明细独立暗色副行（≤ 3 行）；⑥ 单键直选 y / n / a / p / d 按族取子集（与编号 1–9 共存，
+ *   B7 G-2 裁定直选即执行）；⑦ `approval.open-fullscreen`（缺省 ctrl+a，与高亮行无关）开全屏查看；
+ *   ⑧ `approval.open-thread`（缺省 o，仅 origin 在场）跳来源线程，无 origin 时层内终局；
+ *   ⑨ esc 走 `onCancelQueue` 同路清空排队审批（列表内「取消」项维持只取消当前一件）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region, Renderable } from '../../engine/index.js';
+import {
+  ansiColor,
+  ellipsize,
+  sanitizeDisplayText,
+  splitGraphemes,
+  stringWidth,
+  wrapGraphemes,
+  wrapText,
+} from '../../engine/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { ellipsize } from '../../engine/index.js';
-import { hintLine } from '../keys/hint.js';
+import { displayLabelChord, hintLine, type HintSegment } from '../keys/hint.js';
+import { Keymap, keyEventToBinding } from '../keys/registry.js';
+import { resolveSpec } from '../markdown/highlight/index.js';
+import { tokenStyle, tokenizeLine, type CarryState } from '../markdown/highlight/scan.js';
+import { defaultApprovalQuestion, type ApprovalOriginRef, type ApprovalPanelRequest } from '../blocks/approval-rule.js';
 import { ListSelectionView } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
 
 /** 保守取消值（select——空串与撤销面同语义） */
 export const SELECT_CANCELLED = '';
 
+/** 审批面板头部缺省折叠行数上限（R145 ①：超帽触发中段折叠行「[… 已省 N 行 · ⌃a 查看全部]」） */
+export const APPROVAL_HEADER_MAX_ROWS = 10;
+
 /** 说明段样式（dim） */
 const HINT_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true });
+const BOLD_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
+const ITALIC_STYLE: Readonly<CellStyle> = Object.freeze({ italic: true });
 
 /** select 面板底行键位提示（R168——07 篇 L211「`SelectPanel` 增底行 `enter 选定 · esc 返回` 量高 +1」） */
-const SELECT_FOOTER_HINT: readonly { readonly keys: string; readonly label: string }[] = Object.freeze([
+const SELECT_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: 'enter', label: '选定' },
   { keys: 'esc', label: '返回' },
 ]);
 
-/**
- * 单行左右双段预算排版已迁件外单源 row-segments（2026-09-21 TUI 第四役挂账②
- * 私拷贝收尾——两处私拷贝删除，本件只消费）：hint 段先按预算截成 … 省略形再
- * 右对齐、label 段以右段实占后余宽为帽 … 收口。单源较私拷贝收紧一处——
- * 预算 0（窗宽 ≤ 2 且右段非空）由放行原宽（右对齐起列为负、尾段从行首
- * 覆写整行）收紧为丢弃右段（负起列结构性封堵）。
- * 〔B7：SelectPanel 行内双段改走 `ListSelectionView` 描述列（R165），本注仅存
- * 谱系——`row-segments` 单源仍为 picker / viewer 族既有消费位的排版律。〕
- */
+/** 共享缺省 Keymap（未显式注入 keymap 的单测/直构路径兜底） */
+const DEFAULT_KEYMAP = new Keymap();
 
 /** 无修饰单字符 / 命名键匹配 */
 function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
@@ -93,11 +64,74 @@ function asKey(event: InputEvent): (InputEvent & { kind: 'key' }) | null {
   return event.kind === 'key' ? (event as InputEvent & { kind: 'key' }) : null;
 }
 
-/** 选项（value 是应答值、label 是呈现、hint 右侧说明段） */
+/** 短 id 截断（8 位——来源行 / 线程行标题缺席兜底） */
+function shortSessionId(sessionId: string): string {
+  return sessionId.slice(0, 8);
+}
+
+/** 带样式片段与逻辑行（头渲染单源） */
+interface HeaderSpan {
+  readonly text: string;
+  readonly style?: Readonly<CellStyle>;
+}
+type HeaderLine = readonly HeaderSpan[];
+
+/** 将带样式逻辑行按宽软折为若干视觉行（保持逐字素样式不丢） */
+function wrapHeaderLine(line: HeaderLine, width: number): HeaderLine[] {
+  if (line.length === 0) return [[]];
+  const safeWidth = Math.max(1, width);
+  const clean = line.map((seg) => ({ text: sanitizeDisplayText(seg.text), style: seg.style }));
+  const text = clean.map((seg) => seg.text).join('');
+  if (text === '') return [[]];
+  const styleAt: (Readonly<CellStyle> | undefined)[] = [];
+  for (const seg of clean) {
+    for (let i = 0; i < seg.text.length; i++) styleAt.push(seg.style);
+  }
+  const graphemes = splitGraphemes(text);
+  const offsets: number[] = new Array<number>(graphemes.length);
+  for (let i = 0, cursor = 0; i < graphemes.length; i++) {
+    offsets[i] = cursor;
+    cursor += graphemes[i]!.length;
+  }
+  const out: HeaderLine[] = [];
+  for (const indices of wrapGraphemes(graphemes, { width: safeWidth, subsequentIndent: 0 })) {
+    const pieces: HeaderSpan[] = [];
+    let start = 0;
+    while (start < indices.length) {
+      const style = styleAt[offsets[indices[start]!]!];
+      let end = start + 1;
+      while (end < indices.length && styleAt[offsets[indices[end]!]!] === style) end++;
+      const pieceText = indices
+        .slice(start, end)
+        .map((idx) => graphemes[idx]!)
+        .join('');
+      pieces.push(style !== undefined ? { text: pieceText, style } : { text: pieceText });
+      start = end;
+    }
+    out.push(pieces);
+  }
+  return out.length > 0 ? out : [[]];
+}
+
+/** 将一条视觉行写入 CellBuffer（严格不越 region.width） */
+function writeHeaderLine(buffer: CellBuffer, row: number, col: number, width: number, line: HeaderLine): void {
+  let x = col;
+  const right = col + width;
+  for (const seg of line) {
+    if (x >= right) break;
+    const avail = right - x;
+    const text = stringWidth(seg.text) <= avail ? seg.text : ellipsize(seg.text, avail);
+    x = buffer.writeText(row, x, text, seg.style);
+  }
+}
+
+/** 选项（value 是应答值、label 是呈现、hint 右侧说明段、displayShortcut 单键直选标注） */
 export interface SelectOption {
   readonly value: string;
   readonly label: string;
   readonly hint?: string;
+  /** 可选单键直选字母（R41：审批面板各族子集 y / n / a / p / d） */
+  readonly displayShortcut?: string;
 }
 
 /**
@@ -113,6 +147,12 @@ export interface ViewportCapAware {
 /** select 面板选项集 */
 export interface SelectPanelOptions {
   readonly title?: string;
+  /** 来源会话标签（R148(a)——异会话 ask 在问句之下呈现「会话：<label>」bold + 空行） */
+  readonly sourceLabel?: string;
+  /** 可选自定义头（供子类如 ApprovalPanel 注入结构化头部） */
+  readonly header?: Renderable;
+  /** 可选自定义页脚键位提示（缺省 `enter 选定 · esc 返回`） */
+  readonly footerHint?: readonly HintSegment[];
   readonly options: readonly SelectOption[];
   /** 主题（一次性面板构造期定值——accent 派生标题样式；缺省 = DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
@@ -124,36 +164,45 @@ export interface SelectPanelOptions {
 }
 
 /**
- * 迁建前单行标题头（accent 纯着色 + 超宽 … 收口——标题内换行由写格面丢弃，
- * 与迁建前 `SelectPanel` 逐字节同形；B7 不动标题形——R41 审批面板头形归审批泳道）。
+ * 按宽折行标题头（R145 ②——07 篇 L415 迁建注：退役旧单行 ellipsize，标题按宽折行；
+ * R148(a)：sourceLabel 在场时在标题之下追加「会话：<label>」bold + 空行）。
  */
-class LegacyTitleHeader implements Renderable {
+class WrappingTitleHeader implements Renderable {
   constructor(
-    private readonly title: string,
-    private readonly style: Readonly<CellStyle>,
+    private readonly title: string | undefined,
+    private readonly sourceLabel: string | undefined,
+    private readonly titleStyle: Readonly<CellStyle>,
   ) {}
 
-  measure(): number {
-    return 1;
+  measure(width: number): number {
+    return this.buildLines(width).length;
   }
 
   render(buffer: CellBuffer, region: Region): void {
-    // 标题超宽 … 收口（无帽裸裁会静默丢失段尾）
-    buffer.writeText(region.row, region.col, ellipsize(this.title, region.width), this.style);
+    const lines = this.buildLines(region.width);
+    for (let i = 0; i < lines.length && i < region.height; i++) {
+      writeHeaderLine(buffer, region.row + i, region.col, region.width, lines[i]!);
+    }
+  }
+
+  private buildLines(width: number): HeaderLine[] {
+    const safeWidth = Math.max(1, width);
+    const out: HeaderLine[] = [];
+    if (this.title !== undefined) {
+      for (const wrapped of wrapText(this.title, safeWidth, { hangingIndent: false })) {
+        out.push([{ text: wrapped, style: this.titleStyle }]);
+      }
+    }
+    if (this.sourceLabel !== undefined && this.sourceLabel.trim() !== '') {
+      out.push(...wrapHeaderLine([{ text: '会话：' }, { text: this.sourceLabel, style: BOLD_STYLE }], safeWidth));
+      out.push([]);
+    }
+    return out;
   }
 }
 
 /**
- * 选择面板：单选浮层（B7 建在 `ListSelectionView` 之上——行形 / 指示位 / 页脚 /
- * 帽 / 选中形皆承统一选择列表）。onFinish 后赋（装配在 open 句柄后接线——闭包里关层）。
- *
- * 视口帽（fx2-B——`setMaxHeight` 实装）：选项数超帽时开滚动窗——外硬帽与内 8 行软帽
- * 取小、条目超视口时上下指示位各 1 行恒预留（仅画隐藏侧「↑/↓ N 更多」、滚动高度稳定
- * ——R168）；键面与选值语义不变（窗口只是呈现取景，选中恒在全集上移动）。
- *
- * 行形取组件缺省（B7 冷读清偿）：编号沟槽 `{›|空格} {n}. `、数字键 `1`–`9` 直达
- * （R165——不可搜索面；kitty text / key 双轨）、头间隙 1（R168）、折行（R165 缺省
- * `Wrapped`——长 hint 折到描述列、量高随之增长）。
+ * 选择面板：单选浮层（B7 建在 `ListSelectionView` 之上；R145 ② 标题按宽折行；R148(a) 支持来源行）。
  */
 export class SelectPanel extends ListSelectionView {
   /** 完成回调（Enter 选定 value / Esc 取消收 ''）——装配接线 */
@@ -165,15 +214,22 @@ export class SelectPanel extends ListSelectionView {
 
   constructor(options: SelectPanelOptions) {
     const theme = options.theme ?? DEFAULT_THEME;
+    const defaultHeader =
+      options.header !== undefined
+        ? options.header
+        : options.title !== undefined || (options.sourceLabel !== undefined && options.sourceLabel.trim() !== '')
+          ? new WrappingTitleHeader(options.title, options.sourceLabel, Object.freeze({ fg: theme.accent }))
+          : undefined;
     super({
-      items: options.options.map((option) => ({ name: option.label, description: option.hint })),
+      items: options.options.map((option) => ({
+        name: option.label,
+        description: option.hint,
+        ...(option.displayShortcut !== undefined ? { displayShortcut: option.displayShortcut } : {}),
+      })),
       theme,
-      header:
-        options.title === undefined
-          ? undefined
-          : new LegacyTitleHeader(options.title, Object.freeze({ fg: theme.accent })),
+      header: defaultHeader,
       surface: 'panel',
-      footerHint: SELECT_FOOTER_HINT,
+      footerHint: options.footerHint ?? SELECT_FOOTER_HINT,
       onQuit: options.onQuit,
       onSelect: (_item, index) => this.finish(this.values[index] ?? SELECT_CANCELLED),
       onCancel: () => this.finish(SELECT_CANCELLED),
@@ -182,18 +238,20 @@ export class SelectPanel extends ListSelectionView {
   }
 
   /** 单次完成路（触发后锁完成态） */
-  private finish(value: string): void {
+  protected finish(value: string): void {
     if (this.done) return;
     this.done = true;
     this.onFinish?.(value);
   }
 
+  /** 是否已完成（供子类事件守卫查） */
+  protected get isFinished(): boolean {
+    return this.done;
+  }
+
   /**
    * ctrl+c 结算钩（R26 ③——OverlayContent 协议）：与 esc 同路保守收层（''——
    * select 撤销面同语义；ApprovalPanel 由 askApproval 装配映射 'cancel'）。
-   * 完成态单次守卫已由父类 `ListSelectionView.onInterruptKey()` 单源承担（PR-B F2——
-   * 不再在子类重复 `if (!this.done)` 形成等价死守卫）；`finish` 内的 `if (this.done) return;`
-   * 保留为回调纵深防御。
    */
   onInterruptKey(): 'handled' {
     super.onInterruptKey();
@@ -220,6 +278,8 @@ export interface ConfirmPanelOptions {
   };
   /** 主题（仅 `choices` 两值选项形使用——复用 `ListSelectionView` 选中形；缺省 DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
+  /** 来源会话标签（R148(a)——异会话 ask 在问句之下呈现「会话：<label>」bold + 空行） */
+  readonly sourceLabel?: string;
   /** 确认键提示文案（缺省 'enter/y 确认'——双轨真可达后缺省明示 y） */
   readonly confirmHint?: string;
   /** 取消键提示文案（缺省 'esc/n 取消'——双轨真可达后缺省明示 n） */
@@ -246,6 +306,7 @@ export interface ConfirmPanelOptions {
  * Wave 3b R91 ①：`choices` 可选两值选项形——安全项排前预选、确认项排后，委托统一
  * 选择列表 `ListSelectionView` 承载（`presentation: 'inline'`、无数字直达防误触、
  * `setMaxHeight` 仅在两值选项形按实例挂接，既有两键形逐字节零变化）。
+ * R148(a)：sourceLabel 在场时在问句之下追加「会话：<label>」bold + 空行。
  */
 export class ConfirmPanel implements SurfaceView {
   /** 完成回调——装配接线（同 SelectPanel 形） */
@@ -255,6 +316,7 @@ export class ConfirmPanel implements SurfaceView {
   private done = false;
   private outcome: ViewCompletion = 'active';
   private readonly message: string;
+  private readonly sourceLabel: string | undefined;
   private readonly confirmHint: string;
   private readonly cancelHint: string;
   /** 退出进程柄（ctrl+d——收层后转装配；缺席 = 无退出义仅收层） */
@@ -264,6 +326,8 @@ export class ConfirmPanel implements SurfaceView {
 
   constructor(options: ConfirmPanelOptions) {
     this.message = options.message;
+    this.sourceLabel =
+      options.sourceLabel !== undefined && options.sourceLabel.trim() !== '' ? options.sourceLabel : undefined;
     this.confirmHint = options.confirmHint ?? 'enter/y 确认';
     this.cancelHint = options.cancelHint ?? 'esc/n 取消';
     this.onQuit = options.onQuit;
@@ -305,7 +369,7 @@ export class ConfirmPanel implements SurfaceView {
   measure(width: number): number {
     if (this.list !== null) return this.list.measure(width);
     void width;
-    return 2;
+    return this.sourceLabel !== undefined ? 4 : 2;
   }
 
   /** 落位：两值选项形委托 `ListSelectionView`；既有两键形铺底空格 → 消息 → 键提示（dim） */
@@ -319,22 +383,27 @@ export class ConfirmPanel implements SurfaceView {
         buffer.setCell(region.row + r, region.col + c, ' ');
       }
     }
-    // 区域界守卫（同 SelectPanel 对称形——十六役扫 #1）：measureOverlayStack
-    // 逐层硬截后本面板可收到 height 0/1 的 region（极小终端/多层叠开余量耗
-    // 尽形），消息与键提示行不判高度会溢写越区行——键提示漏进编辑器框内
     const bottom = region.row + region.height;
-    // 消息与键提示行超宽 … 收口（区域 = 全终端宽——无帽裸裁静默丢段尾）
-    if (region.row < bottom) {
-      buffer.writeText(region.row, region.col, ellipsize(this.message, region.width));
+    let y = region.row;
+    if (y < bottom) {
+      buffer.writeText(y, region.col, ellipsize(this.message, region.width));
+      y += 1;
     }
-    if (region.row + 1 < bottom) {
-      buffer.writeText(
-        region.row + 1,
-        region.col,
-        // 键位提示行拼装走 hintLine 单源（07 §4.4 律三——串接符「 · 」不自写）
-        ellipsize(hintLine(this.confirmHint, this.cancelHint), region.width),
-        HINT_STYLE,
-      );
+    if (this.sourceLabel !== undefined) {
+      if (y < bottom) {
+        writeHeaderLine(buffer, y, region.col, region.width, [
+          { text: '会话：' },
+          { text: this.sourceLabel, style: BOLD_STYLE },
+        ]);
+        y += 1;
+      }
+      if (y < bottom) {
+        // 来源行下空行（R148(a)）
+        y += 1;
+      }
+    }
+    if (y < bottom) {
+      buffer.writeText(y, region.col, ellipsize(hintLine(this.confirmHint, this.cancelHint), region.width), HINT_STYLE);
     }
   }
 
@@ -351,7 +420,7 @@ export class ConfirmPanel implements SurfaceView {
     if (this.list !== null) return this.list.handleEvent(event);
     // text 轨双判：单字符整串等值（y/n）应答；其余 text 层内终局（模态独占）
     if (event.kind === 'text') {
-      if (this.done) return true; // 完成态静默（单次语义）
+      if (this.done) return true;
       if (event.text === 'y') {
         this.finish(true);
         return true;
@@ -366,10 +435,6 @@ export class ConfirmPanel implements SurfaceView {
     if (e === null) return true;
     if (e.phase === 'release' || this.done) return true;
     if (e.ctrl || e.alt || e.shift || e.meta) {
-      // ctrl+d 例外（副屏件族「先收屏再转 onQuit」同路——SelectPanel 同形）：
-      // 与 esc 同路保守收层（false = 不动原状态）后转装配退出柄；ctrl+c 走
-      // 结算钩（R26 ③——直调面防御位，生产路经路由层①）；其余修饰键维持
-      // 纯吞（模态独占不穿透主屏键路）
       if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'd') {
         this.finish(false);
         this.onQuit?.();
@@ -386,7 +451,7 @@ export class ConfirmPanel implements SurfaceView {
       this.finish(false);
       return true;
     }
-    return true; // 其余键层内终局
+    return true;
   }
 
   /** 单次完成路 */
@@ -408,24 +473,274 @@ export class ConfirmPanel implements SurfaceView {
   }
 }
 
+/* ---------------- R41 / R145 / R148(a) 审批弹层头部渲染件 ---------------- */
+
+/** 对命令文本做 `$ ` 起头多行 bash 语法高亮（源头全文不截——R41 ③ / R145 ②） */
+function buildCommandHeaderLines(command: string, theme: ResolvedTheme): HeaderLine[] {
+  const spec = resolveSpec('bash');
+  const rawLines = command.split('\n');
+  const out: HeaderLine[] = [];
+  let carry: CarryState | null = null;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
+    const spans: HeaderSpan[] = [];
+    if (i === 0) spans.push({ text: '$ ' });
+    if (spec === null) {
+      if (line !== '') spans.push({ text: line });
+    } else {
+      const { tokens, carryOut } = tokenizeLine(line, spec, carry);
+      carry = carryOut;
+      for (const tok of tokens) {
+        spans.push({
+          text: tok.text,
+          style: tok.type === 'plain' ? undefined : tokenStyle(tok.type, theme),
+        });
+      }
+    }
+    out.push(spans);
+  }
+  return out;
+}
+
+/**
+ * 审批面板结构化头（R41 ①–④ + R145 ①②④ + R148(a)）：
+ * - 按请求族渲染粗体问句 → [线程行 / 来源行] → 理由 / 描述与逐文件目标 / 附加权限规则 →
+ *   `$ ` 语法高亮命令块 / MCP 消息 → 参数明细独立暗色副行（≤ 3 行）；
+ * - 当展开视觉行数 > 头部高帽时，呈现中段折叠行 `[… 已省 N 行 · <key> 查看全部]`（dim，
+ *   键名经 `keymap.keyText('approval.open-fullscreen')` 单源投影），保留首段问句与尾行。
+ */
+class ApprovalHeader implements Renderable {
+  private dynamicCap: number | null = null;
+
+  constructor(
+    private readonly request: ApprovalPanelRequest,
+    private readonly theme: ResolvedTheme,
+    private readonly keymap: Keymap,
+    private readonly maxRows: number,
+    private readonly platform: NodeJS.Platform = process.platform,
+  ) {}
+
+  /** 外硬帽收敛注入（由 `ApprovalPanel.setMaxHeight` 联动调用） */
+  setCap(rows: number | null): void {
+    this.dynamicCap = rows;
+  }
+
+  /** 当前有效头部高帽（外动态帽与静态构造帽取小，下限 2） */
+  private effectiveCap(): number {
+    const cap = this.dynamicCap !== null ? Math.min(this.maxRows, this.dynamicCap) : this.maxRows;
+    return Math.max(2, cap);
+  }
+
+  /** 全量未折叠逻辑行（按宽折为视觉行） */
+  private expandedVisualLines(width: number): HeaderLine[] {
+    const safeWidth = Math.max(1, width);
+    const logical: HeaderLine[] = [];
+
+    // ① 粗体问句行（按宽折行不截断）
+    logical.push([{ text: defaultApprovalQuestion(this.request), style: BOLD_STYLE }]);
+
+    const body: HeaderLine[] = [];
+
+    // ② R148(a) 线程行与异会话来源行（问句之下、明细 / 命令块之上）
+    if (this.request.origin !== undefined) {
+      const threadName =
+        this.request.origin.jobName !== undefined && this.request.origin.jobName.trim() !== ''
+          ? this.request.origin.jobName
+          : shortSessionId(this.request.origin.sessionId);
+      body.push([{ text: '线程：' }, { text: threadName, style: BOLD_STYLE }]);
+      body.push([]);
+    }
+    if (this.request.sourceLabel !== undefined && this.request.sourceLabel.trim() !== '') {
+      body.push([{ text: '会话：' }, { text: this.request.sourceLabel, style: BOLD_STYLE }]);
+      body.push([]);
+    }
+
+    // ③ 请求族主体内容
+    if (this.request.kind === 'apply-patch') {
+      const desc =
+        this.request.reason !== undefined && this.request.reason.trim() !== ''
+          ? this.request.reason
+          : '应用提议的文件修改';
+      body.push([{ text: '描述：' }, { text: desc, style: ITALIC_STYLE }]);
+      const dests = this.request.destinations ?? [];
+      if (dests.length === 0) {
+        body.push([{ text: '目标：' }, { text: '未指定', style: BOLD_STYLE }]);
+      } else {
+        for (const dest of dests) {
+          body.push([{ text: '目标：' }, { text: dest, style: BOLD_STYLE }]);
+        }
+      }
+    } else {
+      if (this.request.reason !== undefined && this.request.reason.trim() !== '') {
+        body.push([{ text: '理由：' }, { text: this.request.reason, style: ITALIC_STYLE }]);
+        body.push([]);
+      }
+      if (this.request.permissionRule !== undefined && this.request.permissionRule.trim() !== '') {
+        const accentStyle: Readonly<CellStyle> = Object.freeze({ fg: this.theme.accent ?? ansiColor(6) });
+        body.push([{ text: '权限规则：' }, { text: this.request.permissionRule, style: accentStyle }]);
+        body.push([]);
+      }
+      if (this.request.kind === 'exec' && this.request.command !== undefined && this.request.command !== '') {
+        body.push(...buildCommandHeaderLines(this.request.command, this.theme));
+      } else if (
+        this.request.kind === 'mcp-elicitation' &&
+        this.request.message !== undefined &&
+        this.request.message !== ''
+      ) {
+        for (const line of this.request.message.split('\n')) {
+          body.push(line === '' ? [] : [{ text: line }]);
+        }
+      }
+    }
+
+    // ④ 参数明细独立暗色副行（「显示名: 值」≤ 3 行）
+    if (this.request.params !== undefined && this.request.params.length > 0) {
+      if (body.length > 0 && body[body.length - 1]!.length > 0) body.push([]);
+      for (const param of this.request.params.slice(0, 3)) {
+        body.push([{ text: `${param.label}: ${param.value}`, style: HINT_STYLE }]);
+      }
+    }
+
+    // 去除末尾多余空行
+    while (body.length > 0 && body[body.length - 1]!.length === 0) body.pop();
+    if (body.length > 0) {
+      logical.push([]);
+      logical.push(...body);
+    }
+
+    const visual: HeaderLine[] = [];
+    for (const line of logical) {
+      visual.push(...wrapHeaderLine(line, safeWidth));
+    }
+    return visual;
+  }
+
+  /** 按当前高帽计算呈现行集（超帽时中段插入 `[… 已省 N 行 · <key> 查看全部]` dim 行） */
+  private foldedVisualLines(width: number, limitRows: number): HeaderLine[] {
+    const all = this.expandedVisualLines(width);
+    if (all.length <= limitRows) return all;
+    if (limitRows <= 1) {
+      return [[{ text: this.elisionText(all.length), style: HINT_STYLE }]];
+    }
+    // 中段折叠：至少保留首行（问句）+ 折叠行；容量 ≥ 3 时同时保留末 1 行
+    const tailKeep = limitRows >= 3 ? 1 : 0;
+    const headKeep = Math.max(1, limitRows - 1 - tailKeep);
+    const omitted = all.length - headKeep - tailKeep;
+    const elision: HeaderLine = [{ text: this.elisionText(omitted), style: HINT_STYLE }];
+    return [...all.slice(0, headKeep), elision, ...(tailKeep > 0 ? all.slice(all.length - tailKeep) : [])];
+  }
+
+  /** 折叠提示文案（键名经 keyText 单源 + 平台投影，如 `⌃a` / `^a`） */
+  private elisionText(omitted: number): string {
+    const rawKey = this.keymap.keyText('approval.open-fullscreen');
+    const keyLabel = rawKey !== '' ? displayLabelChord(rawKey, this.platform) : '';
+    return keyLabel !== '' ? `[… 已省 ${omitted} 行 · ${keyLabel} 查看全部]` : `[… 已省 ${omitted} 行]`;
+  }
+
+  measure(width: number): number {
+    const all = this.expandedVisualLines(width);
+    return Math.min(all.length, this.effectiveCap());
+  }
+
+  render(buffer: CellBuffer, region: Region): void {
+    if (region.width <= 0 || region.height <= 0) return;
+    const lines = this.foldedVisualLines(region.width, Math.min(region.height, this.effectiveCap()));
+    for (let i = 0; i < lines.length && i < region.height; i++) {
+      writeHeaderLine(buffer, region.row + i, region.col, region.width, lines[i]!);
+    }
+  }
+}
+
+/** 构造审批面板页脚键位提示（R41 ⑤ + R148(a)：origin 在场时追加「o 查看线程」，keyText 单源） */
+function buildApprovalFooterHint(request: ApprovalPanelRequest | undefined, keymap: Keymap): readonly HintSegment[] {
+  const segments: HintSegment[] = [
+    { keys: 'enter', label: '确认' },
+    { keys: 'esc', label: '取消' },
+  ];
+  if (request?.origin !== undefined) {
+    const threadKey = keymap.keyText('approval.open-thread');
+    if (threadKey !== '') {
+      segments.push({ keys: threadKey, label: '查看线程' });
+    }
+  }
+  return segments;
+}
+
+/** 判断输入事件是否命中审批域某动作（支持 key 轨与单字符 text 轨——统一复用 `Keymap.actionMatches` 单源） */
+function matchesApprovalAction(event: InputEvent, keymap: Keymap, actionId: string): boolean {
+  if (event.kind === 'key') {
+    if (event.phase === 'release') return false;
+    return keymap.actionMatches(event, actionId);
+  }
+  if (event.kind === 'text' && event.text.length === 1) {
+    const ch = event.text;
+    const isUpper = ch >= 'A' && ch <= 'Z';
+    return keymap.actionMatches(
+      { key: ch.toLowerCase(), ctrl: false, alt: false, meta: false, shift: isUpper },
+      actionId,
+    );
+  }
+  return false;
+}
+
 /** 视图固定区槽位声明（§5.3——编排层 `layoutFixed` 按声明位分组的读面） */
 const APPROVAL_SLOT = 'approval';
 
+/** 审批面板构造选项（在 `SelectPanelOptions` 之上扩展 R41 / R145 / R148(a) / R143 ④ 位） */
+export interface ApprovalPanelOptions extends SelectPanelOptions {
+  /** 结构化审批呈现载荷（在场即启用 R41 四族头形；缺席沿用 `SelectPanel` 兼容头形） */
+  readonly request?: ApprovalPanelRequest;
+  /** 键位册实例（单源解析 `approval.open-fullscreen` / `approval.open-thread`；缺省默认册） */
+  readonly keymap?: Keymap;
+  /** 头部折叠高帽（缺省 `APPROVAL_HEADER_MAX_ROWS = 10`） */
+  readonly headerMaxRows?: number;
+  /** 全屏查看回调（`approval.open-fullscreen` 命中触发——与高亮行无关、不关面板） */
+  readonly onOpenFullscreen?: () => void;
+  /** 查看来源线程回调（`approval.open-thread` 命中且 `request.origin` 在场时触发） */
+  readonly onOpenThread?: (sessionId: string) => void;
+  /** R143 ④：按 esc 取消审批前回调（供编排层清空排队审批并落「含排队 N 件」瞬时行） */
+  readonly onCancelQueue?: () => void;
+}
+
 /**
- * 审批面板呈现带标记（件 B——2026-10-16 用户三反馈：07 §4.3 呈现位再翻档）：
- * SelectPanel 零逻辑子类——行为/键面/量高全承父类，唯声明位供 renderFixed
- * 分组判据（B7 起 `fixedSlot(): 'approval'` 声明位取代 `instanceof`——设计稿
- * §5.3「`instanceof ApprovalPanel` 分组退役，改声明位」）。用户令「不要放在输入框
- * 下面，要放在输入框底部……输入框底部的那个区域，就跟子代理是一个区域的」——
- * 审批 ask 应答面板自编辑器下方应答段迁底栈带（footer 之后、JobPanel 之前）；
- * confirm/select 面板与 ask 提示行不随迁（用户仅点名审批）。占焦模态律/键路由
- * 零改（呈现位迁移非交互语义迁移）。
- *
- * 呈现形声明 `presentation(): 'inline'`（§5.3：`BottomArea` 按 `driver.geometry.ownsScreen`
- * 分诊——inline 模式底栈带段、owned 模式 Inline 视图替换 composer）；R41 审批面板
- * 头形与 R143 esc/ctrl+c 同路不在本批（归 Wave 3 审批泳道）。
+ * 审批面板（R41 / R145 / R148(a) / R143 ④）：
+ * - `presentation(): 'inline'` + `fixedSlot(): 'approval'`（inline 底栈带、owned Inline 视图替换 composer）；
+ * - 兼容旧形 `new ApprovalPanel({ title, options })` 构造（B7 回归锁零破坏）；
+ * - 传入 `request` 即启用 R41 四族头形、头部折叠、单键直选、全屏查看与来源线程跳转。
  */
 export class ApprovalPanel extends SelectPanel {
+  private readonly approvalHeader: ApprovalHeader | null;
+  private readonly keymap: Keymap;
+  private readonly origin: ApprovalOriginRef | undefined;
+  private readonly onOpenFullscreen: (() => void) | undefined;
+  private readonly onOpenThread: ((sessionId: string) => void) | undefined;
+  private readonly onCancelQueue: (() => void) | undefined;
+  private readonly optionCount: number;
+
+  constructor(options: ApprovalPanelOptions) {
+    const theme = options.theme ?? DEFAULT_THEME;
+    const keymap = options.keymap ?? DEFAULT_KEYMAP;
+    const approvalHeader =
+      options.request !== undefined
+        ? new ApprovalHeader(options.request, theme, keymap, options.headerMaxRows ?? APPROVAL_HEADER_MAX_ROWS)
+        : null;
+    super({
+      ...options,
+      theme,
+      ...(approvalHeader !== null ? { header: approvalHeader } : {}),
+      ...(options.request !== undefined && options.footerHint === undefined
+        ? { footerHint: buildApprovalFooterHint(options.request, keymap) }
+        : {}),
+    });
+    this.approvalHeader = approvalHeader;
+    this.keymap = keymap;
+    this.origin = options.request?.origin;
+    this.onOpenFullscreen = options.onOpenFullscreen;
+    this.onOpenThread = options.onOpenThread;
+    this.onCancelQueue = options.onCancelQueue;
+    this.optionCount = options.options.length;
+  }
+
   presentation(): ViewPresentation {
     return 'inline';
   }
@@ -433,6 +748,41 @@ export class ApprovalPanel extends SelectPanel {
   /** 固定区槽位声明——编排层据此把审批面板编入底栈带段（`approval`），不走 `overlay` 段 */
   fixedSlot(): typeof APPROVAL_SLOT {
     return APPROVAL_SLOT;
+  }
+
+  /** 外硬帽注入时联动下调头部折叠帽，避免 `ListSelectionView` 以无键提示的 `[… N 行]` 覆写中段折叠行 */
+  override setMaxHeight(maxHeight: number): void {
+    super.setMaxHeight(maxHeight);
+    if (this.approvalHeader !== null) {
+      // 仅按至少保底的选项行（≤ 3）+ 页脚 1 行扣减（头间隙在受限时由 ListSelectionView 让位序自动让出）
+      const reserve = Math.min(this.optionCount, 3) + 1;
+      const headBudget = Math.max(2, Math.floor(maxHeight) - reserve);
+      this.approvalHeader.setCap(headBudget);
+    }
+  }
+
+  /**
+   * 审批专属快捷键先于列表导航与单键直选分诊：
+   * 1. `approval.open-fullscreen`（缺省 ctrl+a / ctrl+shift+a）→ 与高亮行无关，开全屏查看且面板仍在场；
+   * 2. `approval.open-thread`（缺省 o）→ origin 在场触发 `onOpenThread(origin.sessionId)`；无 origin 层内终局；
+   * 3. `escape` → R143 ④ 先调 `onCancelQueue` 清空排队审批，再走父类取消当前面板（列表内取消项不走此支）。
+   */
+  override handleEvent(event: InputEvent): boolean {
+    if (this.isFinished || this.completion() !== 'active') return true;
+    if (matchesApprovalAction(event, this.keymap, 'approval.open-fullscreen')) {
+      this.onOpenFullscreen?.();
+      return true;
+    }
+    if (matchesApprovalAction(event, this.keymap, 'approval.open-thread')) {
+      if (this.origin !== undefined) {
+        this.onOpenThread?.(this.origin.sessionId);
+      }
+      return true; // 无 origin 时层内终局——不穿透、不选其他项
+    }
+    if (event.kind === 'key' && event.phase !== 'release' && keyEventToBinding(event) === 'escape') {
+      this.onCancelQueue?.();
+    }
+    return super.handleEvent(event);
   }
 }
 
