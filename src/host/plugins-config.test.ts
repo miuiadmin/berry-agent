@@ -485,4 +485,28 @@ describe('生效现值三级（行 config ?? 宿主默认 ?? 字段 default—�
     // 答值 = 缺省源 → 缺省烘焙回避不落行（行在场照写律——config 空对象）
     expect(rig_.rows()).toEqual([{ id: 'demo', config: {} }]);
   });
+
+  it('行 config / 宿主默认查表只认自有键：字段键名 constructor + 两载体均无该键 → 走字段 default、不落行（修前：`in` 走原型链恒真——placeholder 丢、行被烙写）', async () => {
+    const rig_ = rig({
+      fields: [{ key: 'constructor', type: 'text', default: 'https://field-default' }],
+      hostDefaults: { other: 1 },
+      enabledYaml: 'plugins:\n  - id: demo\n',
+      script: { inputs: ['https://field-default'] },
+    });
+    const out = await runPluginConfigForm('demo', rig_.deps);
+    expect(out.ok).toBe(true);
+    expect(rig_.calls.inputs[0]![1]).toEqual({ placeholder: 'https://field-default' });
+    expect(rig_.rows()).toEqual([{ id: 'demo', config: {} }]);
+  });
+
+  it('boolean 有效缺省同律：字段键名 constructor 答缺省值 → 不落行（修前：fromRow 恒真——答「关」被烙进行，违缺省烘焙回避律）', async () => {
+    const rig_ = rig({
+      fields: [{ key: 'constructor', type: 'boolean', default: false }],
+      enabledYaml: 'plugins:\n  - id: demo\n',
+      script: { selects: ['off'] },
+    });
+    const out = await runPluginConfigForm('demo', rig_.deps);
+    expect(out.ok).toBe(true);
+    expect(rig_.rows()).toEqual([{ id: 'demo', config: {} }]);
+  });
 });

@@ -114,3 +114,18 @@ describe('共享阈值盒（全树即时生效）', () => {
     expect(() => childLogger(fake as never, 'sub')).toThrowError(/createLogger 产物/);
   });
 });
+
+describe('原型链键级别名（收官复审扫尾批①）', () => {
+  it('constructor / __proto__ / toString 视同无效条目：打告警且级别维持缺省 info', () => {
+    // 修前 `lower in LEVEL_WEIGHTS` 走原型链通过校验——不打无效告警，生效级别落成非法值
+    for (const bad of ['constructor', '__proto__', 'toString']) {
+      const warnings: string[] = [];
+      const state = LogLevelState.fromEnv(bad, (m) => warnings.push(m));
+      expect(
+        warnings.some((m) => m.includes('无效条目')),
+        `level=${bad}`,
+      ).toBe(true);
+      expect(state.resolve('any'), `level=${bad}`).toBe('info');
+    }
+  });
+});

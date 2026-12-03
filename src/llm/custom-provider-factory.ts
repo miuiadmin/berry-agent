@@ -236,7 +236,9 @@ export function customCompatProblem(protocol: CustomProviderProtocol, raw: unkno
   const schema = protocol === 'anthropic-messages' ? ANTHROPIC_COMPAT_SCHEMA : OPENAI_COMPAT_SCHEMA;
   const compat = raw as Record<string, unknown>;
   for (const [key, value] of Object.entries(compat)) {
-    const domain = schema[key];
+    // 只认自有键（2026-12-03 收官复审扫尾批①）：原型链键名（toString / constructor 等）不
+    // 得查出函数——修前 compatValueProblem 对函数调 .includes 抛 TypeError 而非报「不被支持」
+    const domain = Object.hasOwn(schema, key) ? schema[key] : undefined;
     if (domain === undefined) return `compat 键「${key}」不被支持（${protocol} 协议可用键之外）`;
     const problem = compatValueProblem(key, value, domain);
     if (problem !== undefined) return problem;

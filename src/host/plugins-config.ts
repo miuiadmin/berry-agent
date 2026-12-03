@@ -105,9 +105,10 @@ export async function runPluginConfigForm(
       // 字段 default 的型外安全读（secret 型无 default 位——判别联合外共取须窄化）
       const fieldDefault = 'default' in field ? field.default : undefined;
       // 生效现值 = 行 config ?? 宿主默认 ?? 字段 default（装载合成序同源——三级）
-      const currentRaw = field.key in rowConfig ? rowConfig[field.key] : (defaults[field.key] ?? fieldDefault);
-      const fromRow = field.key in rowConfig;
-      const defaultSource = fromRow ? rowConfig[field.key] : (defaults[field.key] ?? fieldDefault);
+      const fromRow = Object.hasOwn(rowConfig, field.key);
+      const fromDefaults = Object.hasOwn(defaults, field.key) ? defaults[field.key] : undefined;
+      const currentRaw = fromRow ? rowConfig[field.key] : (fromDefaults ?? fieldDefault);
+      const defaultSource = fromRow ? rowConfig[field.key] : (fromDefaults ?? fieldDefault);
 
       if (field.type === 'text') {
         const placeholder = typeof currentRaw === 'string' ? currentRaw : undefined;
@@ -172,7 +173,7 @@ export async function runPluginConfigForm(
         // 而落行，违缺省烘焙回避律（烙进 false 后作者改 default 不再传播）；
         // 判据改用 effectiveDefault：答等于有效缺省即随缺省不落行（fromRow
         // 腿短路在前——行在场恒写语义不变）
-        const effectiveDefault = fromRow ? rowConfig[field.key] : (defaults[field.key] ?? field.default ?? false);
+        const effectiveDefault = fromRow ? rowConfig[field.key] : (fromDefaults ?? field.default ?? false);
         if (fromRow || value !== effectiveDefault) next[field.key] = value;
         receipt.push(`  ${field.key} = ${onOff(value)}`);
         continue;

@@ -286,7 +286,10 @@ const LANGUAGE_IDS: Readonly<Record<string, string>> = {
 /** languageId 派生（扩展名 → languageId；未收录回退扩展名——诚实不猜语义） */
 export function languageIdForPath(path: string): string {
   const ext = extensionOf(path);
-  return LANGUAGE_IDS[ext] ?? (ext !== '' ? ext : 'plaintext');
+  // 只认自有键（2026-12-03 收官复审扫尾批①）：文件名 foo.constructor 等原型链扩展名不得
+  // 查出函数——按「未收录回退扩展名」律诚实回退
+  const known = Object.hasOwn(LANGUAGE_IDS, ext) ? LANGUAGE_IDS[ext] : undefined;
+  return known ?? (ext !== '' ? ext : 'plaintext');
 }
 
 /** 工具结果文本项便捷构造（测试与工具面共用） */

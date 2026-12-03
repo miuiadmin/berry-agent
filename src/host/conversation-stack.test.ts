@@ -2626,6 +2626,11 @@ describe('streamFn 凭证现取 wrapper（B3 联动批——裁决三供血面 +
     expect(providerApiKeyEnvNames('google')).toEqual(['GEMINI_API_KEY']);
     expect(providerApiKeyEnvNames('huggingface')).toEqual(['HF_TOKEN']);
     expect(providerApiKeyEnvNames('github-copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
+    // 原型链名不命中特例表（修前普通对象下标查出函数对象，下游 .some() 抛 TypeError）
+    expect(providerApiKeyEnvNames('toString')).toEqual(['TOSTRING_API_KEY']);
+    expect(providerApiKeyEnvNames('constructor')).toEqual(['CONSTRUCTOR_API_KEY']);
+    expect(providerApiKeyEnvNames('__proto__')).toEqual(['__PROTO___API_KEY']);
+    expect(providerApiKeyEnvNames('hasOwnProperty')).toEqual(['HASOWNPROPERTY_API_KEY']);
   });
 
   it('PROVIDER_API_KEY_ENV_SPECIALS 镜像对拍锁：与 pi-ai env-api-keys 特例集逐键恒等（钉定快照——pi-ai 1.7.0 实读）', () => {

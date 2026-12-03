@@ -226,7 +226,7 @@ export function recordBootFailure(
 export function clearBootFailure(path: string, id: string, fs: BootFailuresFs = defaultFs()): BootFailureDoc {
   /** 纯计算：账本 − id → 新账本（锁内/降级两路共用单源；缺席 = 原样 + 跳写标记） */
   const compute = (doc: BootFailureDoc): { next: BootFailureDoc; changed: boolean } => {
-    if (doc.failures[id] === undefined) return { next: doc, changed: false }; // 无该行即无变更——不写文件不造账
+    if (!Object.hasOwn(doc.failures, id)) return { next: doc, changed: false }; // 无该行即无变更——不写文件不造账
     const { [id]: _removed, ...rest } = doc.failures;
     return { next: { failures: rest }, changed: true };
   };

@@ -245,3 +245,36 @@ describe('maskConfigSecrets 呈现纪律（人面 secret 遮蔽）', () => {
     expect(maskConfigSecrets(fields, { name: 'a' })).toEqual({ name: 'a' });
   });
 });
+
+describe('原型链形字段键（收官复审扫尾批①）', () => {
+  it('constructor 键的 secret 字段 + 空配置：不误判「携 secret 明文」', () => {
+    // 修前 `field.key in {}` 走原型链为真——无辜插件被报 PLUGIN_CONFIG_INVALID
+    const fields: readonly ConfigField[] = [{ key: 'constructor', type: 'secret' }];
+    expect(() => synthesizePluginConfig({ pluginId: 'p1', fields })).not.toThrow();
+    expect(() => synthesizePluginConfig({ pluginId: 'p1', fields, rowConfig: {} })).not.toThrow();
+    expect(() => synthesizePluginConfig({ pluginId: 'p1', fields, defaultConfig: {} })).not.toThrow();
+  });
+
+  it('constructor secret 明文的载体归因：行 config 在场报 enabled.yaml、缺席（取清单默认位）报 package.json', () => {
+    const fields: readonly ConfigField[] = [{ key: 'constructor', type: 'secret' }];
+    expect(() =>
+      synthesizePluginConfig({ pluginId: 'p1', fields, rowConfig: { constructor: 'plain-in-row' } }),
+    ).toThrow(/enabled\.yaml/);
+    expect(() =>
+      synthesizePluginConfig({ pluginId: 'p1', fields, defaultConfig: { constructor: 'plain-in-manifest' } }),
+    ).toThrow(/package\.json/);
+  });
+
+  it('constructor 非 secret 字段缺席时走 default 兜底（修前 `in merged` 为真，把 Object 函数送入 text 校验炸出「须字符串」）', () => {
+    const fields: readonly ConfigField[] = [{ key: 'constructor', type: 'text', default: 'fallback' }];
+    expect(synthesizePluginConfig({ pluginId: 'p1', fields })).toEqual({ constructor: 'fallback' });
+  });
+
+  it('maskConfigSecrets：constructor secret 键未在 config 中时原样返回，不凭空写入遮蔽键', () => {
+    const fields: readonly ConfigField[] = [{ key: 'constructor', type: 'secret' }];
+    const input = { ok: 1 };
+    const out = maskConfigSecrets(fields, input);
+    expect(out).toBe(input);
+    expect(Object.hasOwn(out as object, 'constructor')).toBe(false);
+  });
+});

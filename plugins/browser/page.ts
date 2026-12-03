@@ -301,9 +301,10 @@ export async function createBrowserPage(deps: BrowserPageDeps): Promise<BrowserP
         let role: string | undefined;
         if (tag === 'INPUT') {
           const type = attrOf(node.attributes, 'type') ?? 'text';
-          role = INPUT_ROLES[type] ?? 'textbox';
+          // 只认自有键（2026-12-03 收官复审扫尾批①）：外部网页可控的 type 不得查出原型链函数
+          role = Object.hasOwn(INPUT_ROLES, type) ? INPUT_ROLES[type] : 'textbox';
         } else {
-          role = INTERACTIVE_ROLES[tag];
+          role = Object.hasOwn(INTERACTIVE_ROLES, tag) ? INTERACTIVE_ROLES[tag] : undefined;
         }
         if (role !== undefined && typeof node.backendNodeId === 'number') {
           counter += 1;
@@ -369,7 +370,7 @@ export async function createBrowserPage(deps: BrowserPageDeps): Promise<BrowserP
         await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
         return;
       }
-      const def = NAMED_KEYS[key];
+      const def = Object.hasOwn(NAMED_KEYS, key) ? NAMED_KEYS[key] : undefined;
       if (def === undefined) {
         throw new Error(`不支持的按键 ${JSON.stringify(key)}——命名键词表或单字符`); // schema 已收词表——此为防御位
       }

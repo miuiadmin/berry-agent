@@ -53,8 +53,9 @@
  * session/resume / session/list（两能力位按注入腿在场如实声明）/ session/set_mode /
  * session/set_config_option；**berry 私有扩展方法** = session/set_model。session/list
  * 取官方契约形——受理 cwd 过滤与 cursor 分页、回执携 nextCursor；面只管形状，
- * 归一与读取在装配腿（面不得 import context）。session/new·load·resume 应答恒携
- * models 与 configOptions 块——回执根级的 models 是与官方扩展律（不得在规范类型
+ * 归一与读取在装配腿（面不得 import context）。modelCatalog / modelOf 均注入时，
+ * session/new·load·resume 应答携 models 与 configOptions 块（berry acp 恒注入）——
+ * 回执根级的 models 是与官方扩展律（不得在规范类型
  * 根级加自定义字段）冲突的**已知偏离**：它是聚合端扩展契约的一部分（2026-11-10
  * 深度适配批所设，服务按该契约调用的客户端），撤除是线面破坏；对 hapi 0.36.5
  * 无运行时消费者（见下「消费位实况」）。session/resume 回执不带根级 sessionId

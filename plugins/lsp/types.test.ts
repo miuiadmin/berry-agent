@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { BaseError } from '../../src/contracts/index.js';
-import { normalizeLspSettings } from './types.js';
+import { languageIdForPath, normalizeLspSettings } from './types.js';
 
 /** 断言归一抛 LSP_CONFIG_INVALID 并返错误（文案断言用） */
 async function expectInvalid(input: unknown): Promise<BaseError> {
@@ -139,5 +139,12 @@ describe('normalizeLspSettings 逐字段坏形', () => {
       },
       diagnostics_timeout_ms: 1,
     });
+  });
+});
+
+describe('languageIdForPath 原型链扩展名（收官复审扫尾批①）', () => {
+  it('foo.constructor / foo.__proto__ 按「未收录回退扩展名」律回退本身，不返函数', () => {
+    expect(languageIdForPath('/x/foo.constructor')).toBe('constructor');
+    expect(languageIdForPath('/x/foo.__proto__')).toBe('__proto__');
   });
 });

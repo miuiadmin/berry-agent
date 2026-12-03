@@ -730,6 +730,21 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
       expect(rejected?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
       expect(rejected?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
 
+      // 原型链 provider 名（toString/m1、constructor/m1）同样走未就绪 -32602（收官复审扫尾批①：
+      // 修前 PROVIDER_API_KEY_ENV_SPECIALS[provider] 查出函数抛 TypeError，错报成 -32603 无 data.code）
+      const protoModel = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'toString/m1' }));
+      expect(protoModel?.code).toBe(-32602);
+      expect(protoModel?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+      const protoConfig = errorOf(
+        await rpcAsk(input, out, 'session/set_config_option', {
+          sessionId,
+          configId: 'model',
+          value: 'constructor/m1',
+        }),
+      );
+      expect(protoConfig?.code).toBe(-32602);
+      expect(protoConfig?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+
       // 拒收不落账：resume 读口回读 currentModelId 仍为原档（闸先于 setSessionModel）
       const reread = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
         models: { currentModelId: string };

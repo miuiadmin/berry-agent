@@ -412,3 +412,28 @@ describe('账本写面编辑锁（75 轮件4：RMW 整段互斥 + 原子写）',
     expect(JSON.parse(base.files.get(PATH) ?? '{}').failures['plug-a']).toMatchObject({ count: 1 });
   });
 });
+
+describe('原型链形插件 id（收官复审扫尾批①）', () => {
+  it('constructor：记失败计数从 1 起；空账本上清名不误判「在册」——零写盘', () => {
+    // 修前 doc.failures[id] 查出 Object.prototype.constructor（函数）：计数仍由 ?? 0 兜住，
+    // 但 clearBootFailure 的缺席判定被函数骗过——无该行也照写一遍账本
+    const fs = memFs();
+    const doc = recordBootFailure(PATH, 'constructor', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(doc.failures['constructor']).toMatchObject({ count: 1 });
+    recordBootFailure(PATH, 'constructor', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(JSON.parse(fs.files.get(PATH) ?? '{}').failures['constructor']).toMatchObject({ count: 2 });
+
+    const empty = memFs({ [PATH]: `${JSON.stringify({ failures: {} })}\n` });
+    let writes = 0;
+    const origWrite = empty.write.bind(empty);
+    const countingFs: BootFailuresFs = {
+      ...empty,
+      write: (path, text) => {
+        writes += 1;
+        origWrite(path, text);
+      },
+    };
+    expect(clearBootFailure(PATH, 'constructor', countingFs)).toEqual({ failures: {} });
+    expect(writes).toBe(0);
+  });
+});

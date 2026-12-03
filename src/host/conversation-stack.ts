@@ -2729,7 +2729,12 @@ export const SETUP_PROBE_TIMEOUT_MS = 15_000;
 
 /** provider → env 静态 key 键名族（占位判 = 任一键非空值在场） */
 export function providerApiKeyEnvNames(provider: string): readonly string[] {
-  const special = PROVIDER_API_KEY_ENV_SPECIALS[provider];
+  // 查表只认自有键（2026-12-03 收官复审扫尾批①）：普通对象下标会把原型链名
+  //（toString / constructor / __proto__ 等）查出函数，下游 .some() 抛 TypeError——
+  // ACP set_model / set_config_option 传 toString/m1 会把 -32602 炸成 -32603
+  const special = Object.hasOwn(PROVIDER_API_KEY_ENV_SPECIALS, provider)
+    ? PROVIDER_API_KEY_ENV_SPECIALS[provider]
+    : undefined;
   if (special !== undefined) return special;
   return [`${provider.replace(/-/g, '_').toUpperCase()}_API_KEY`];
 }

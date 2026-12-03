@@ -344,7 +344,9 @@ export function parseManifest(pkg: unknown, opts: { official?: boolean } = {}): 
     // secret 明文拒（清单侧半边——宿主默认值位携 secret 键明文值拒；行 config 半边归装载器）
     if (manifest['config'] !== undefined) {
       const defaults = manifest['config'] as Record<string, unknown>;
-      const leaked = configSchema.filter((f) => f.type === 'secret' && f.key in defaults).map((f) => f.key);
+      const leaked = configSchema
+        .filter((f) => f.type === 'secret' && Object.hasOwn(defaults, f.key))
+        .map((f) => f.key);
       if (leaked.length > 0) {
         return configFail(
           `清单 config 键携 secret 型键明文值（插件 ${id}：${leaked.join('、')}）——从 package.json 删该键、走表单/凭证盒（package.json 随 npm 分发明文更烈）`,

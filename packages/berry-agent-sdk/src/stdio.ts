@@ -311,7 +311,9 @@ export function spawnServeTransport(options: SpawnServeOptions): SdkStdioTranspo
   const transport: SdkStdioTransport = {
     exited: exitedPromise,
     request: (req: SdkRequest) => {
-      const expect = EXPECTED_KINDS[req.verb];
+      // 只认自有键（2026-12-03 收官复审扫尾批①）：JS 调用方传入原型链名 verb（如 constructor）时
+      // 普通对象下标查出函数——闭集判被穿透，事务悬挂至传输收口；改拒 SDK_TRANSPORT
+      const expect = Object.hasOwn(EXPECTED_KINDS, req.verb) ? EXPECTED_KINDS[req.verb] : undefined;
       if (expect === undefined) {
         // hello/interrupt 非单帧事务位（hello = openLive 两段、interrupt = send 无应答）
         return Promise.reject(
