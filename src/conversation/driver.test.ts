@@ -1012,9 +1012,9 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
       { type: 'retry_wait_end', outcome: 'exhausted' },
     ]);
     // 形二：length 收场（turn_end 不闭 turn——闭 turn 延到 agent_end）、agent_end(failed) 的 durable 腿
-    //   注：此形悬开的 turn 不再试落 turn/end（写链已断）——由下次装载的 closer 合成为 interrupted 而非
-    //   error（durable 诚实：崩溃后的闭合时点确属中断）；落码冷读三轮登记。
     //   抛错——活体腿收齐 agent_end(failed)，并补发 exhausted（⚠ 持有档翻终态）
+    //   注：此形悬开的 turn 不再试落 turn/end（写链已断）——由下次装载的 closer 合成为 interrupted 而非
+    //   max-tokens（durable 诚实：崩溃后的闭合时点确属中断）；落码冷读三轮登记。
     const held = makeDriver({
       session: circuitBrokenSession('turn/end'),
       scripts: [assistant({ stopReason: 'length', content: [] })],
@@ -1086,8 +1086,8 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
   });
 
   it('非 failed 终态的 durable 腿抛错 → 活体腿仍收到该 agent_end（落码冷读三轮锁缺口：补发条件收窄到 failed 即饿死 completed 形）', async () => {
-    // 零元素 toolUse 批终止（批内一致 terminate 空真）→ loop 在 turn_end 之前 break → agent_end(completed)
-    // 时 turn 仍悬开 → durable 腿落 turn/end 撞熔断；活体腿须照收 completed，零收口信号（非失败）
+    // 零元素 toolUse 批终止（turn_end(toolUse) 不闭 durable turn；批内一致 terminate 空真使 loop 随即 break）
+    // → agent_end(completed) 时 turn 仍悬开 → durable 腿落 turn/end 撞熔断；活体腿须照收 completed，零收口信号（非失败）
     const { driver, live } = makeDriver({
       session: circuitBrokenSession('turn/end'),
       scripts: [assistant({ stopReason: 'toolUse', content: [] })],
