@@ -2487,21 +2487,40 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('tool_execution_update → tool_call_update 携 content 进度（当前 = update 载荷 JSON 串，截 4096）', async () => {
+  it('tool_execution_update → tool_call_update：exec 真形 {content:[...]} 投影可读块（含 4096 截断），空 content 外推空数组，非数组形回落 JSON 串', async () => {
     const r = await subscribedSession();
     const before = r.messages.length;
+    // 1) 非数组 content 形（普通对象）：回落 JSON 串
     r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { percent: 50 } });
-    // exec 件真形（rank 38 归批 3——当前仍整体 JSON 串）：锁现行形，改读 content 数组时本断言同步改
+    // 2) exec 件真形（2026-12-03 低级遗漏批丙① #38）：复用 toolResultContentOf 投影可读文本块
     r.emit(r.sessionId, {
       type: 'tool_execution_update',
       toolCallId: 'call-9',
       update: { content: [{ type: 'text', text: '$ ls\nfile1' }] },
     });
-    // 超长 update 载荷：JSON 串截 4096 字符
+    // 3) exec 真形超 4096 字符：同受 4096 帽并附 \n[超长截断]
+    r.emit(r.sessionId, {
+      type: 'tool_execution_update',
+      toolCallId: 'call-9',
+      update: { content: [{ type: 'text', text: 'p'.repeat(5000) }] },
+    });
+    // 4) 空 content 数组（含附带 isError: true）：不隐式注入 [工具报错]，仍外推空 content: [] 保帧序
+    r.emit(r.sessionId, {
+      type: 'tool_execution_update',
+      toolCallId: 'call-9',
+      update: { content: [], isError: true },
+    });
+    // 5) 非数组形超长载荷：JSON 串截 4096 字符；string 摘要行（fs.ts summarizePatch 形）回落 JSON 串
     r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { blob: 'x'.repeat(5000) } });
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: '1 文件：a.ts' });
+    // 6) undefined 与循环引用对象（ToolUpdateCallback 载荷为 unknown）：安全兜底不抛 TypeError
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: undefined });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: cyclic });
     await r.tick();
     const updates = updatesSince(r, r.sessionId, before);
-    expect(updates).toHaveLength(3);
+    expect(updates).toHaveLength(8);
     for (const update of updates) {
       expect(update.sessionUpdate).toBe('tool_call_update');
       expect(update.toolCallId).toBe('call-9');
@@ -2511,12 +2530,33 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
       toolCallId: 'call-9',
       content: [{ type: 'content', content: { type: 'text', text: '{"percent":50}' } }],
     });
-    expect((updates[1]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe(
-      '{"content":[{"type":"text","text":"$ ls\\nfile1"}]}',
+    expect(updates[1]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: '$ ls\nfile1' } }],
+    });
+    expect((updates[2]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe(
+      `${'p'.repeat(4096)}\n[超长截断]`,
     );
-    const capped = (updates[2]!.content as Array<{ content: { text: string } }>)[0]!.content.text;
+    expect(updates[3]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [],
+    });
+    const capped = (updates[4]!.content as Array<{ content: { text: string } }>)[0]!.content.text;
     expect(capped).toHaveLength(4096);
     expect(capped.startsWith('{"blob":"xxxx')).toBe(true);
+    expect((updates[5]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe('"1 文件：a.ts"');
+    expect(updates[6]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: 'undefined' } }],
+    });
+    expect(updates[7]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: '[object Object]' } }],
+    });
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });
@@ -2678,6 +2718,345 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
     r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
     expect((await d1).result).toEqual({ stopReason: 'end_turn' });
     expect(answers().length).toBe(answeredBefore + 1);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+});
+
+describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①）', () => {
+  it('批甲（#28）：JSON-RPC 坏请求对象三分界——带合法 id 回原 id、无 id / 非对象 / 非标量 id 回 id null，残缺审批应答保守拒，迟到 Response 与合法通知零出站', async () => {
+    // 未初始化前：坏请求对象校验先于 !initialized 闸（{} / null / [] 照回 id: null, -32600，不按无 id 通知吞掉）
+    const uninit = rig();
+    for (const raw of ['{}', 'null', '[]']) {
+      const before = uninit.messages.length;
+      uninit.sendRaw(raw);
+      await uninit.tick();
+      const added = uninit.messages.slice(before);
+      expect(added, `uninit raw=${raw}`).toHaveLength(1);
+      expect(added[0]!.id, `uninit raw=${raw}`).toBeNull();
+      expect(added[0]!.error?.code, `uninit raw=${raw}`).toBe(-32600);
+      expect(added[0]!.error?.message, `uninit raw=${raw}`).toContain('坏请求对象');
+    }
+    uninit.end();
+    await expect(uninit.face.done).resolves.toBe(0);
+
+    const logs: string[] = [];
+    const r = await bootSession({ log: (m) => logs.push(m) });
+    await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
+
+    const invalidCases: Array<[string, number | string | null]> = [
+      ['null', null],
+      ['[]', null],
+      ['123', null],
+      ['"bare-string"', null],
+      ['{}', null],
+      ['{"method":123}', null],
+      ['{"method":""}', null],
+      ['{"id":1}', 1],
+      ['{"id":"str-1","method":123}', 'str-1'],
+      ['{"id":2,"method":""}', 2],
+      ['{"id":null,"method":123}', null],
+      ['{"id":{},"method":123}', null],
+      ['{"id":true,"method":123}', null],
+      ['{"id":{}}', null],
+      ['{"id":{},"method":"initialize","params":{}}', null],
+      ['{"id":true,"method":"initialize","params":{}}', null],
+      // params 在场非对象（字符串 / 数组 / 数字 / 布尔）：坏请求对象（修前 ?? {} 静默折成空参数受理）
+      ['{"id":3,"method":"initialize","params":"bad"}', 3],
+      ['{"id":4,"method":"session/list","params":[]}', 4],
+      ['{"id":5,"method":"initialize","params":7}', 5],
+      ['{"method":"session/list","params":true}', null],
+    ];
+    for (const [raw, expectedId] of invalidCases) {
+      const before = r.messages.length;
+      r.sendRaw(raw);
+      await r.tick();
+      const added = r.messages.slice(before);
+      expect(added, `raw=${raw}`).toHaveLength(1);
+      expect(added[0]!.id, `raw=${raw}`).toBe(expectedId);
+      expect(added[0]!.error?.code, `raw=${raw}`).toBe(-32600);
+      expect(added[0]!.error?.data, `raw=${raw}`).toBeUndefined();
+    }
+
+    // 命中在飞审批：数组形 ["acp-perm-1"] 不得靠 String() 强转误命中——回 -32600 且审批仍悬；
+    // 残缺应答 {"id": req.id}（无 result / error 键）即时保守拒（fail-closed 不悬置）并留日志
+    const ask1 = r.face.backend.askApproval!(r.sessionId, { summary: '残缺应答验证' });
+    await r.tick();
+    const req1 = r.messages.filter((m) => m.method === 'session/request_permission').pop()!;
+    const beforeArr = r.messages.length;
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: [req1.id] }));
+    await r.tick();
+    expect(r.messages.slice(beforeArr)).toHaveLength(1);
+    expect(r.messages.slice(beforeArr)[0]!.error?.code).toBe(-32600);
+    expect(r.messages.slice(beforeArr)[0]!.id).toBeNull();
+    // 审批仍在飞，紧接着发残缺应答 {"id": req1.id} → 保守拒 + 留诊断日志
+    const logsBeforeIncomplete = logs.length;
+    const beforeIncomplete = r.messages.length;
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: req1.id }));
+    await expect(ask1).resolves.toBe('reject');
+    expect(r.messages.slice(beforeIncomplete)).toHaveLength(0); // 绝不对 Response 回 Error
+    expect(logs.slice(logsBeforeIncomplete).some((m) => m.includes('未识回复'))).toBe(true);
+
+    // 迟到 Response（已决 req1.id 携 result）与未知 Response（携 error）均静默忽略、零出站帧；
+    // 合法通知（无 id + 非空字符串 method）维持通知形零应答律
+    const beforeResp = r.messages.length;
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: req1.id, result: { outcome: { outcome: 'cancelled' } } }));
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 'ghost-req', error: { code: -1, message: 'late' } }));
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: r.sessionId } }));
+    r.sendRaw(JSON.stringify({ jsonrpc: '2.0', method: 'unknown/notification' }));
+    await r.tick();
+    expect(r.messages.slice(beforeResp)).toHaveLength(0);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批乙（#30）：session/load 与 session/resume 在场 cwd 须为非空绝对路径（-32602 先于会话状态与重放），缺席与 null 受理', async () => {
+    let resumeCalls = 0;
+    const r = rig({
+      sessionLegs: {
+        resumeSession: () => {
+          resumeCalls += 1;
+        },
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const created = await r.ask('session/new', { cwd: '/tmp/ws' });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    r.sessions.get(sessionId)!.push({ type: 'user/message', seq: 0, time: 1, data: { content: '历史' } });
+
+    for (const badCwd of ['relative/dir', '', 123, {}]) {
+      const beforeUpdates = r.messages.filter((m) => m.method === 'session/update').length;
+      const l = await r.ask('session/load', { sessionId, cwd: badCwd });
+      expect(l.error?.code, `load cwd=${JSON.stringify(badCwd)}`).toBe(-32602);
+      expect(l.error?.data).toBeUndefined();
+      // load 拒收先于重放：零 session/update 外推
+      expect(r.messages.filter((m) => m.method === 'session/update')).toHaveLength(beforeUpdates);
+
+      const res = await r.ask('session/resume', { sessionId, cwd: badCwd });
+      expect(res.error?.code, `resume cwd=${JSON.stringify(badCwd)}`).toBe(-32602);
+      expect(res.error?.data).toBeUndefined();
+    }
+    // 判定序：不存在会话 + 相对 cwd → 形状档先于会话状态前置查（-32602 非 -32002）
+    expect((await r.ask('session/load', { sessionId: 's-absent', cwd: 'rel/path' })).error?.code).toBe(-32602);
+    expect((await r.ask('session/resume', { sessionId: 's-absent', cwd: 'rel/path' })).error?.code).toBe(-32602);
+    expect(resumeCalls).toBe(0);
+
+    // 缺席与 null 的 cwd 均受理
+    expect((await r.ask('session/load', { sessionId })).error).toBeUndefined();
+    expect((await r.ask('session/load', { sessionId, cwd: null })).error).toBeUndefined();
+    expect((await r.ask('session/resume', { sessionId })).error).toBeUndefined();
+    expect((await r.ask('session/resume', { sessionId, cwd: null })).error).toBeUndefined();
+    expect(resumeCalls).toBe(2);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('批丁①与辛①（#31 / #32）：run 失败与 rejectInternal（无回帧 / 意外帧形）均回 -32603 不带 data 并留诊断日志', async () => {
+    const logs: string[] = [];
+    const r = await bootSession({ log: (m) => logs.push(m) });
+
+    // 1) run 失败应答留诊断日志（修前只 writeError 不 log）
+    const p = r.ask('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: 'fail' }] });
+    await r.tick();
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '上游 502' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    const runResp = await p;
+    expect(runResp.error?.code).toBe(-32603);
+    expect(runResp.error?.data).toBeUndefined();
+    expect(logs.some((m) => m.includes('run 失败') && m.includes('上游 502'))).toBe(true);
+
+    // 2) rejectInternal 两形：协议核无回复 / 回意外帧形 → -32603 不带 data + 留诊断日志
+    //    （生产序不可达的防御面——在协议核边界注入故障：prompt 动词无回帧 / 回 sessions 帧）
+    const origHandle = r.face.core.handleRequest.bind(r.face.core);
+    let mode: 'silent' | 'wrong-kind' = 'silent';
+    r.face.core.handleRequest = ((req: { verb: string }) => {
+      if (req.verb === 'prompt') {
+        if (mode === 'silent') return; // 无任何回帧 → frame === undefined
+        origHandle({ verb: 'sessions' }); // prompt 期待 ack → 意外帧形 sessions
+        return;
+      }
+      origHandle(req as never);
+    }) as typeof r.face.core.handleRequest;
+
+    const logsBeforeSilent = logs.length;
+    const silentResp = await r.ask('session/prompt', {
+      sessionId: r.sessionId,
+      prompt: [{ type: 'text', text: 'x' }],
+    });
+    expect(silentResp.error?.code).toBe(-32603);
+    expect(silentResp.error?.data).toBeUndefined();
+    expect(logs.slice(logsBeforeSilent).some((m) => m.includes('面内部错误') && m.includes('无回复'))).toBe(true);
+
+    mode = 'wrong-kind';
+    const logsBeforeWrong = logs.length;
+    const wrongResp = await r.ask('session/prompt', {
+      sessionId: r.sessionId,
+      prompt: [{ type: 'text', text: 'y' }],
+    });
+    expect(wrongResp.error?.code).toBe(-32603);
+    expect(wrongResp.error?.data).toBeUndefined();
+    expect(logs.slice(logsBeforeWrong).some((m) => m.includes('面内部错误') && m.includes('sessions'))).toBe(true);
+
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('辛①（#18）：扩展方法判定序交叉锁——腿缺席 + 坏参 → -32601；不存在会话 + 坏参 → -32602', async () => {
+    // 1) 腿缺席 + 坏参 → 腿在场先于形状（一律 -32601）
+    const bare = rig();
+    await bare.ask('initialize', { protocolVersion: 1 });
+    expect((await bare.ask('session/resume', { sessionId: '', cwd: 'rel' })).error?.code).toBe(-32601);
+    expect((await bare.ask('session/list', { cwd: 'rel', cursor: '' })).error?.code).toBe(-32601);
+    expect((await bare.ask('session/set_mode', { sessionId: '', modeId: 'bogus' })).error?.code).toBe(-32601);
+    expect((await bare.ask('session/set_model', { sessionId: '', modelId: '' })).error?.code).toBe(-32601);
+    expect(
+      (await bare.ask('session/set_config_option', { sessionId: '', configId: 'nope', value: '' })).error?.code,
+    ).toBe(-32601);
+    bare.end();
+    await expect(bare.face.done).resolves.toBe(0);
+
+    // 2) 腿在场 + 不存在会话 + 坏参 → 形状先于会话状态（一律 -32602 不带 data）
+    const full = rig({
+      sessionLegs: {
+        resumeSession: () => {},
+        setSandboxMode: () => {},
+        listSessions: () => ({ ok: true, sessions: [], nextCursor: null }),
+      },
+      modelLegs: {
+        modelCatalog: () => [{ id: 'p/m1', name: 'M1' }],
+        modelOf: () => 'p/m1',
+        setModelSpec: () => {},
+      },
+    });
+    await full.ask('initialize', { protocolVersion: 1 });
+    for (const [method, resp] of [
+      ['resume', await full.ask('session/resume', { sessionId: 's-missing', cwd: 'rel' })],
+      ['set_mode', await full.ask('session/set_mode', { sessionId: 's-missing', modeId: 'bogus' })],
+      ['set_model', await full.ask('session/set_model', { sessionId: 's-missing', modelId: '' })],
+      [
+        'set_config_option',
+        await full.ask('session/set_config_option', { sessionId: 's-missing', configId: 'other', value: 'p/m1' }),
+      ],
+    ] as const) {
+      expect(resp.error?.code, method).toBe(-32602);
+      expect(resp.error?.data, method).toBeUndefined();
+    }
+    full.end();
+    await expect(full.face.done).resolves.toBe(0);
+  });
+
+  it('辛①（#24）：request_permission 多条 suggestions 数组分支（allow-always-0 / 1 → suggestionIndex 精确映射）', async () => {
+    const r = await bootSession();
+    await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
+    const askPromise = r.face.backend.askApproval!(r.sessionId, {
+      summary: '写入两文件',
+      suggestions: ['write /a.txt', 'write /b.txt'],
+    });
+    await r.tick();
+    const req = r.messages.filter((m) => m.method === 'session/request_permission').pop()!;
+    expect(req.params?.options).toEqual([
+      { optionId: 'allow-always-0', name: '始终允许（write /a.txt）', kind: 'allow_always' },
+      { optionId: 'allow-always-1', name: '始终允许（write /b.txt）', kind: 'allow_always' },
+      { optionId: 'allow-once', name: '允许本次', kind: 'allow_once' },
+      { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+    ]);
+    r.respond(req.id as string, { outcome: { outcome: 'selected', optionId: 'allow-always-1' } });
+    await expect(askPromise).resolves.toEqual({ answer: 'always', decision: { suggestionIndex: 1 } });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('辛①（#26 / C-13）：EOF 收口直接摘除全会话订阅（isSubscribed 翻 false）', async () => {
+    const r = await bootSession();
+    await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
+    expect(r.face.core.isSubscribed(r.sessionId)).toBe(true);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+    expect(r.face.core.isSubscribed(r.sessionId)).toBe(false);
+  });
+
+  it('辛①（#33 / #35 / #36）：initialize authMethods 与 agentInfo 全形；三回执全形无 modes 键且 set_mode 零 update；缺模型目录时 set_config_option 回空数组', async () => {
+    const r = rig({
+      sessionLegs: {
+        resumeSession: () => {},
+        setSandboxMode: () => {},
+      },
+      modelLegs: {
+        modelCatalog: () => [{ id: 'p/m1', name: 'M1' }],
+        modelOf: () => 'p/m1',
+        setModelSpec: () => {},
+      },
+    });
+    const init = await r.ask('initialize', { protocolVersion: 1 });
+    const initRes = init.result as { authMethods: unknown; agentInfo: unknown };
+    expect(initRes.authMethods).toEqual([]);
+    expect(initRes.agentInfo).toEqual({ name: 'berry-agent', title: 'berry-agent', version: 'test' });
+
+    const expectedBlocks = {
+      models: { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          type: 'select',
+          category: 'model',
+          currentValue: 'p/m1',
+          options: [{ value: 'p/m1', name: 'M1' }],
+        },
+      ],
+    };
+    const created = await r.ask('session/new', { cwd: '/tmp/ws' });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    expect(created.result).toEqual({ sessionId, ...expectedBlocks }); // 全形锁：多出 modes 键即红
+    expect((await r.ask('session/load', { sessionId })).result).toEqual(expectedBlocks);
+    expect((await r.ask('session/resume', { sessionId })).result).toEqual(expectedBlocks);
+
+    const beforeUpdates = r.messages.filter((m) => m.method === 'session/update').length;
+    expect((await r.ask('session/set_mode', { sessionId, modeId: 'read_only' })).result).toEqual({});
+    await r.tick();
+    expect(r.messages.filter((m) => m.method === 'session/update')).toHaveLength(beforeUpdates); // 无 current_mode_update
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+
+    // 模型目录缺席但 setModelSpec 在场：new/load/resume 缺 models 与 configOptions，set_config_option 回 { configOptions: [] }
+    const partial = rig({
+      sessionLegs: { resumeSession: () => {} },
+      modelLegs: { setModelSpec: () => {} },
+    });
+    await partial.ask('initialize', { protocolVersion: 1 });
+    const pNew = await partial.ask('session/new', { cwd: '/tmp/ws' });
+    const pSid = (pNew.result as { sessionId: string }).sessionId;
+    expect(pNew.result).toEqual({ sessionId: pSid });
+    expect((await partial.ask('session/load', { sessionId: pSid })).result).toEqual({});
+    expect((await partial.ask('session/resume', { sessionId: pSid })).result).toEqual({});
+    expect(
+      (await partial.ask('session/set_config_option', { sessionId: pSid, configId: 'model', value: 'p/m1' })).result,
+    ).toEqual({ configOptions: [] });
+    partial.end();
+    await expect(partial.face.done).resolves.toBe(0);
+  });
+
+  it('批丁②·丁③（#39 / #40）：parsePrompt 错文写实本面承载集；$/cancel_request 日志标协议级可选通知', async () => {
+    const logs: string[] = [];
+    const r = await bootSession({ log: (m) => logs.push(m) });
+
+    const badBlock = await r.ask('session/prompt', {
+      sessionId: r.sessionId,
+      prompt: [{ type: 'audio', data: 'x', mimeType: 'audio/wav' }],
+    });
+    expect(badBlock.error?.code).toBe(-32602);
+    expect(badBlock.error?.message).toContain('本面仅承载 text/image/resource_link');
+    expect(badBlock.error?.message).not.toContain('v1 声明集 =');
+
+    r.notify('$/cancel_request', { requestId: 99 });
+    r.notify('fs/read_text_file', { sessionId: r.sessionId, path: '/x' });
+    await r.tick();
+    expect(logs.some((m) => m.includes('$/cancel_request') && m.includes('协议级可选通知·本面未承载'))).toBe(true);
+    expect(logs.some((m) => m.includes('$/cancel_request') && m.includes('v1 声明集外'))).toBe(false);
+    expect(logs.some((m) => m.includes('fs/read_text_file') && m.includes('v1 声明集外'))).toBe(true);
 
     r.end();
     await expect(r.face.done).resolves.toBe(0);

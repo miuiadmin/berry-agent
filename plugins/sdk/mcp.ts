@@ -201,8 +201,9 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
     return first;
   };
 
-  /** 写一行 JSON-RPC 消息 */
+  /** 写一行 JSON-RPC 消息（收口后静默——死面零再写，2026-12-03 存量同类位清偿） */
   const writeMessage = (msg: unknown): void => {
+    if (settled) return;
     options.io.output.write(`${JSON.stringify(msg)}\n`);
   };
   /** JSON-RPC 成功应答（请求 id 原样回联——string/number 两形皆透传） */
@@ -362,8 +363,9 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
     options.io.input.removeListener('data', onData);
     options.io.input.removeListener('end', onEnd);
     options.io.input.removeListener('close', onEnd);
-    options.io.input.removeListener('error', onInputError);
-    options.io.output.removeListener('error', onOutputError);
+    // 两条流的 error 监听有意不摘（2026-12-03 存量同类位清偿，与 ACP 面批庚同律——
+    // 收口时在飞的写在对端已亡时可晚到一个 EPIPE，监听摘光即未捕获异常；监听首行
+    // 以 if (settled) return 退作 no-op，零重复留痕）
     backend.dispose();
     resolveDone(code);
   };
@@ -375,6 +377,7 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
     const split = splitWireLines(chunk, remainder);
     remainder = split.remainder;
     for (const line of split.lines) {
+      if (settled) break; // 同 chunk 首行写出同步坏死收口后余行不再分派
       if (line.length === 0) continue; // 空行不理
       let msg: unknown;
       try {
@@ -389,10 +392,12 @@ export function runMcpFace(options: McpFaceOptions): McpFaceHandle {
   };
   const onEnd = (): void => finish(0); // EOF = 调用方收线（对端 agent 退出）
   const onInputError = (err: Error): void => {
+    if (settled) return;
     log(`stdin 异常：${err.message}`);
     finish(1);
   };
   const onOutputError = (err: Error): void => {
+    if (settled) return;
     log(`stdout 异常：${err.message}`);
     finish(1);
   };

@@ -421,6 +421,7 @@ export async function runServeEntry(options: ServeEntryOptions): Promise<number>
       const split = splitWireLines(chunk, remainder);
       remainder = split.remainder;
       for (const line of split.lines) {
+        if (settled) break; // 首行触发过载断连（onOverload → shutdown(1) 同步置 settled）后余行不再分派
         let decoded: unknown;
         try {
           decoded = decodeWireLine(line);

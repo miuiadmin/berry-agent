@@ -9,7 +9,7 @@
  * 续接轮事件面续长 / EOF 优雅退 0。断言只对协议面与事件类型位（禁断言
  * AI 生成文本）。
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -326,5 +326,39 @@ describe('serve 四桥会话键 canonical 统一（CL-A2）', () => {
       rig.end();
     }
     await expect(entry).resolves.toBe(0);
+  });
+});
+
+/* ---------------- 存量同类位清偿（03 §10.6 MCP 条 2026-12-03 补注——05 §6.3#6） ---------------- */
+
+describe('mcp-entry 退出序落盘失败折非零（05 §6.3#6）', () => {
+  it('persistence.flush 抛错 → EOF 收线折退 1（不再零码假绿），不留 crash.log', async () => {
+    const faux = fauxProvider({ provider: 'faux-mcp-flush', models: [{ id: 'm1' }] });
+    const dataDir = mkdtempSync(join(tmpdir(), 'mcp-flush-data-'));
+    dirs.push(dataDir);
+    const rig = new JsonRpcRig();
+    const entry = runMcpEntry({
+      io: { input: rig.input, output: rig.output },
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-mcp-flush/m1',
+      env: {},
+      version: 'v-test',
+      onRuntime: (rt) => {
+        (rt.persistence as { flush: () => Promise<void> }).flush = async () => {
+          throw new Error('disk full');
+        };
+      },
+    });
+    try {
+      await rig.ask('initialize', { protocolVersion: '2025-06-18' });
+      rig.end();
+      // 修前 mcp-entry 未读 runtime.shutdownFlushFailure，EOF 恒退 0
+      await expect(entry).resolves.toBe(1);
+      expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
+    } finally {
+      rig.end();
+      await entry.catch(() => 1);
+    }
   });
 });

@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import Database from 'better-sqlite3';
@@ -1123,5 +1123,50 @@ describe('hello 能力公告位（B2——03 §10.6）', () => {
     const second = rig.frames.find((f) => f.kind === 'hello') as { capabilities?: unknown };
     expect(second.capabilities).toBeDefined();
     await closeExpect0(rig, entry);
+  });
+});
+
+/* ---------------- stdio 入站环收口守卫（03 §10.6 2026-12-03 存量同类位清偿） ---------------- */
+
+describe('stdio 入站环：过载断连后同 chunk 余行不再分派', () => {
+  it('对端恒不读 → 有界队列灌满触发 SDK_OVERLOADED 过载断连（onOverload → shutdown(1) 同步置 settled）→ 余行零再写、entry 退 1', async () => {
+    const faux = fauxProvider({ provider: 'faux-overload', models: [{ id: 'm1' }] });
+    const dataDir = mkdtempSync(join(tmpdir(), 'serve-overload-data-'));
+    dirs.push(dataDir);
+    const input = new PassThrough();
+    /** 对端恒不读的输出流：首写即返 false（highWaterMark 1 + 回调永不调用——恒背压）；
+     *  计的是 output.write 入口调用次数（_write 在未调 cb 时 Node 会把后续写入缓冲在内部，
+     *  只调一次 _write，无法反映 sink.write 尝试次数） */
+    let writeCalls = 0;
+    const output = new Writable({
+      highWaterMark: 1,
+      write() {},
+    });
+    const origWrite = output.write.bind(output);
+    output.write = ((...args: Parameters<Writable['write']>) => {
+      writeCalls += 1;
+      return origWrite(...args);
+    }) as Writable['write'];
+    const entry = runServeEntry({
+      flags: { debug: false, daemon: false, noDelta: false },
+      io: { input, output },
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-overload/m1',
+      env: {},
+    });
+    try {
+      // 单 chunk 灌 600 条 sessions 请求（每条产一枚线控帧）：512 容量队列溢出处同步断连，
+      // 其后余行修前仍逐条 handleRequest——closedReason 在场即逐条再写一枚「残行不受理」错误帧
+      const chunk = `${JSON.stringify({ verb: 'sessions' })}\n`.repeat(600);
+      input.write(chunk);
+      await expect(entry).resolves.toBe(1); // 过载断连档
+      // 首帧直写 + 过载错误帧直写 = 恰两次触达输出流（余行零再写；修前飙至 80+ 次）
+      expect(writeCalls).toBe(2);
+    } finally {
+      input.end();
+      output.destroy();
+      await entry.catch(() => 1);
+    }
   });
 });

@@ -2181,3 +2181,98 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     },
   );
 });
+
+/* ---------------- 低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛②） ---------------- */
+
+describe('ACP 入口·低级与残余遗漏清偿（真组合根——03 §10.6 2026-12-03 批辛②）', () => {
+  it('辛②（#35）：归档会话在 session/list 仍在列（缺省视图 all——归档隐匿仅属 TUI 视图语义）', async () => {
+    const faux = fauxProvider({ provider: 'faux-archive', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('答复')]);
+    const ws = tmpDir('acp-archive-ws-');
+    const dataDir = tmpDir('acp-archive-data-');
+    const input = new PassThrough();
+    const out = new LineRig();
+    let capturedRuntime: HostRuntime | undefined;
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-archive/m1',
+      env: {},
+      version: 'test',
+      onRuntime: (rt) => {
+        capturedRuntime = rt;
+      },
+    });
+    try {
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      expect(stopReasonOf(await rpcAsk(input, out, 'session/prompt', promptOf(sessionId, '建档')))).toBe('end_turn');
+      // 排干写链确保 sessions 行已落库后翻归档位
+      capturedRuntime!.persistence.drainSessionNow(sessionId);
+      expect(capturedRuntime!.persistence.archiveSession(sessionId, true)).toBe('archived');
+
+      // session/list 不按 active 过滤：归档会话在无过滤与按 cwd 过滤下均在列
+      const listedAll = (await rpcAsk(input, out, 'session/list', {})).result as {
+        sessions: Array<{ sessionId: string }>;
+      };
+      expect(listedAll.sessions.map((row) => row.sessionId)).toContain(sessionId);
+      const listedCwd = (await rpcAsk(input, out, 'session/list', { cwd: ws })).result as {
+        sessions: Array<{ sessionId: string }>;
+      };
+      expect(listedCwd.sessions.map((row) => row.sessionId)).toContain(sessionId);
+
+      input.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      input.end();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('辛②（#41）：多连接④审批亲和端到端——stdio 会话触发工具审批时 request_permission 只达 stdio、socket 连接零外泄', async () => {
+    const faux = fauxProvider({ provider: 'faux-perm-aff', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-aff-1', 'write', { path: 'aff.txt', content: 'only-stdio' }),
+      () => messageOf('写完了'),
+    ]);
+    const ws = tmpDir('acp-perm-aff-ws-');
+    const dataDir = tmpDir('acp-perm-aff-data-');
+    const holder = bootAcp({ faux, model: 'faux-perm-aff/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      // socket 连接自建独立会话（未订阅 stdio 的会话）
+      const sockCreated = await sockRig.ask('session/new', { cwd: ws, mcpServers: [] });
+      expect((sockCreated.result as { sessionId?: string }).sessionId).toBeDefined();
+
+      const stdioCreated = await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const stdioSession = (stdioCreated.result as { sessionId: string }).sessionId;
+
+      const promptPromise = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(stdioSession, '写文件'));
+      await waitFor(() => permissionRequestsOf(holder.out.lines).length >= 1);
+      // 稍等一拍确认 socket 连接零 request_permission 外泄（后端 isSubscribed 亲和闸）
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(permissionRequestsOf(sockRig.lines)).toEqual([]);
+
+      const req = permissionRequestsOf(holder.out.lines)[0]!;
+      holder.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } })}\n`,
+      );
+      expect(stopReasonOf(await promptPromise)).toBe('end_turn');
+      expect(permissionRequestsOf(sockRig.lines)).toEqual([]);
+      expect(readFileSync(join(ws, 'aff.txt'), 'utf8')).toBe('only-stdio');
+
+      holder.input.end();
+      sockRig.end();
+      await expect(holder.entry).resolves.toBe(0);
+    } finally {
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+});

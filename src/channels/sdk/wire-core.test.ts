@@ -654,13 +654,15 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
 });
 
 describe('close 生命周期间隙', () => {
-  it('宿主 close 后：push 静默、请求静默（无因收口不重申——装配纪律位）', () => {
+  it('宿主 close 后：push 静默、请求静默、订阅已摘除（C-13 直接断言——无因收口不重申）', () => {
     const h = createHarness();
     seedS1(h);
     h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' });
+    expect(h.core.isSubscribed('s1')).toBe(true);
     h.frames.length = 0;
     h.attempted.length = 0; // 清订阅期账——只观测 close 后行为
     h.core.close();
+    expect(h.core.isSubscribed('s1')).toBe(false); // C-13 直接断言：删 this.subs.clear() 即红
     h.core.pushEvent('s1', { type: 'agent_start' });
     h.core.heartbeatTick();
     h.core.handleRequest({ verb: 'sessions' });
