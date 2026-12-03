@@ -493,4 +493,55 @@ describe('首轮独立冷读清偿——乙路（07 篇 L211 实体解码落码�
     expect(webHref('https://e.com:/p')).toBe('https://e.com:/p');
     expect(webHref('https://[::1]:8080/p')).toBe('https://[::1]:8080/p');
   });
+
+  it('二轮窄审 N1：本地路径目标的百分号解码同律——解码出的控制符（C1 / C0 除制表符 / DEL）出 U+FFFD、不进显示链（修前红：C1 CSI 原样到 ANSI 出口、ESC 吞邻字、%0a 硬换行）', () => {
+    // 期望值以码位构造（不在源码里写字面控制符或替换符）
+    const fffd = String.fromCodePoint(0xfffd);
+    const esc = String.fromCodePoint(27);
+    /** 是否含控制码位（C0 除制表符 / DEL / C1） */
+    const hasControl = (text: string): boolean =>
+      Array.from(text).some((ch) => {
+        const code = ch.codePointAt(0)!;
+        return (code < 0x20 && code !== 0x09) || (code >= 0x7f && code <= 0x9f);
+      });
+    /** ANSI 出口 → 可见文本（剥 SGR——本地目标段是 code 样式，带色带样） */
+    const visible = (ansi: string): string =>
+      ansi
+        .split(esc)
+        .map((part, index) => (index === 0 ? part : part.replace(/^\[[0-9;]*m/u, '')))
+        .join('');
+    // C1 CSI：`%c2%9b` 是 U+009B 的 UTF-8 形——修前原样到出口（字节 c2 9b）
+    //（控制码位判定在剥掉 SGR 之后的可见文本上做——SGR 序列自带 ESC）
+    const csi = visible(ansiRows('[l](./a%c2%9b31mb)')[0]!);
+    expect(csi).toBe(`l (a${fffd}31mb)`);
+    expect(hasControl(csi)).toBe(false);
+    // OSC 52 + ST 形
+    expect(hasControl(visible(ansiRows('[l](./%c2%9d52;c;ZXZpbA==%c2%9c)')[0]!))).toBe(false);
+    // ESC 吞邻字——修前显示层把 ESC + X 当转义序列整段吞（可见 `l (ab)`）
+    expect(visible(ansiRows('[l](./a%1bXb)')[0]!)).toBe(`l (a${fffd}Xb)`);
+    // 硬换行——修前折成两视觉行（表格格内第二段丢显）
+    expect(ansiRows('[l](./a%0ab)').map(visible)).toEqual([`l (a${fffd}b)`]);
+    expect(lines('| [l](./a%0ab) |\n| --- |\n| 1 |', 40)[0]).toContain('b)');
+    // 制表符保留
+    expect(visible(ansiRows('[l](./a%09b)')[0]!)).toBe(`l (a${String.fromCodePoint(9)}b)`);
+    // 引用式定义目的与 file:// 同路
+    expect(visible(ansiRows('[l][r]\n\n[r]: ./%c2%9b31m')[0]!)).toBe(`l (${fffd}31m)`);
+    expect(hasControl(visible(ansiRows('[l](file:///a%c2%9bb)')[0]!))).toBe(false);
+  });
+
+  it('二轮窄审 N2：windows-1252 C1 重映射表三十二位逐一有锁（守成锁——对调任两位即红）', () => {
+    // 期望表独立成文（Unicode 码位，序同 WHATWG windows-1252：五未定义位出 U+FFFD）
+    const expected = [
+      0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd,
+      0x017d, 0xfffd, 0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a,
+      0x0153, 0xfffd, 0x017e, 0x0178,
+    ];
+    expect(expected).toHaveLength(32);
+    for (let code = 0x80; code <= 0x9f; code += 1) {
+      const hex = `&#x${code.toString(16)};`;
+      const decimal = `&#${code};`;
+      expect(parseInline(hex), hex).toEqual([{ text: String.fromCodePoint(expected[code - 0x80]!) }]);
+      expect(parseInline(decimal), decimal).toEqual(parseInline(hex));
+    }
+  });
 });

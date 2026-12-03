@@ -377,13 +377,31 @@ function normalizeHashLocation(fragment: string): string | null {
   return `:${m[1]}${m[2] === undefined ? '' : `:${m[2]}`}${range}`;
 }
 
-/** 百分号解码（坏编码保原样） */
+/**
+ * 百分号解码（坏编码保原样）；解码出的控制符 → U+FFFD——与实体解码同律（07 篇 L211
+ * R104 落码注：解码出的控制符不进显示链）。显示层 sanitizeDisplayText 只兜 C0 / DEL：
+ * C1 原样到 ANSI 出口、ESC 连邻字被当转义序列整段吞、LF 在标题 / 表格格内注入硬换行
+ * （二轮窄审 N1——修前 decodeURIComponent 的产物直接拼进显示）。
+ */
 function decodePercent(text: string): string {
+  let decoded: string;
   try {
-    return decodeURIComponent(text);
+    decoded = decodeURIComponent(text);
   } catch {
     return text;
   }
+  return Array.from(decoded).some((ch) => isControlCodePoint(ch.codePointAt(0)!))
+    ? Array.from(decoded, (ch) => (isControlCodePoint(ch.codePointAt(0)!) ? REPLACEMENT : ch)).join('')
+    : decoded;
+}
+
+/**
+ * 是否控制码位：C0（制表符 0x09 除外）、DEL、C1——以码位判定（源码不写字面控制符）。
+ * @param {number} code 码位
+ * @returns {boolean} 判定
+ */
+function isControlCodePoint(code: number): boolean {
+  return (code < 0x20 && code !== 0x09) || (code >= 0x7f && code <= 0x9f);
 }
 
 /** 分隔符归一（反斜杠 → 正斜杠；UNC `\\server\share` → `//server/share`） */
