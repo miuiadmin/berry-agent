@@ -2020,4 +2020,34 @@ describe('PR-B 首轮冷读甲路清偿回归锁（F1 / F2 / F4 / N5）', () => 
     });
     expect(warns.some((w) => w.includes('重复绑定'))).toBe(true);
   });
+
+  it('F3-R3：validateSecondaryActions 放行单空格 key " " 并与 "space" 检出重复；text 轨 onDemand 经 singleKeyOf 支持 shift+s 与 SPACE', () => {
+    const warns: string[] = [];
+    new ListSelectionView({
+      items: [
+        { name: 'ItemA', secondaryAction: { key: ' ', hint: [] } },
+        { name: 'ItemB', secondaryAction: { key: 'space', hint: [] } },
+      ],
+      onConfigError: (msg) => warns.push(msg),
+    });
+    // 修前红：' ' 被 split(' ') 误判为「不是单键」并跳过重复校验
+    expect(warns.some((w) => w.includes('不是单键'))).toBe(false);
+    expect(warns.some((w) => w.includes('重复绑定'))).toBe(true);
+
+    const vShiftS = new ListSelectionView({
+      items: [{ name: 'Alpha' }, { name: 'Beta' }],
+      searchMode: { onDemand: 'shift+s' },
+    });
+    vShiftS.handleEvent(text('Sbeta'));
+    expect(vShiftS.searchFieldVisible).toBe(true); // 修前红：onDemand 'shift+s' text 轨不可达
+    expect(vShiftS.searchQuery).toBe('beta');
+
+    const vUpperSpace = new ListSelectionView({
+      items: [{ name: 'Alpha' }],
+      searchMode: { onDemand: 'SPACE' },
+    });
+    vUpperSpace.handleEvent(text(' a'));
+    expect(vUpperSpace.searchFieldVisible).toBe(true);
+    expect(vUpperSpace.searchQuery).toBe('a');
+  });
 });

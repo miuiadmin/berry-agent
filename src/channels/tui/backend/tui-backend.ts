@@ -2604,9 +2604,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 透传——五形拒载 fail-loud（R161 ④ 增 printable-reserved；拒载弃该键回退缺省，
     // rejections 观测面呈报）
     this.keymap = new Keymap(options.keybindings);
-    // 路由 chord 小层和弦表（B4 + Wave 8 R09 ①）：leader 前缀键占用者与可派发和弦
-    // 过滤形在 refreshChordTable 单源重算（构造期一次；rebindKeybindings 随动）
-    this.refreshChordTable();
+    // 注：refreshChordTable() 延后至 this.driver 装配就位后调用（shortcutActionHandler('global.open-transcript')
+    // 须读 this.driver.geometry.ownsScreen，否则构造期给该动作绑和弦即解引用 undefined 崩溃——PR-B F1-R3）
     // footer 三行栈供数闭包（批B→V-4 注⑪ 笔3）：注入缺席缩位（老形选项零
     // 扰动——既有测试不传新键常驻段不变）；模型短名自全形取尾段（modelShortOf）
     this.footerTiers = options.footer?.tiers;
@@ -2902,6 +2901,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       onFullSuspend: () => this.onDriverSuspended(),
       onFullResume: () => this.onDriverResumed(),
     });
+    // 路由 chord 小层和弦表（B4 + Wave 8 R09 ①；F1-R3 移至 driver 装配就位后）：
+    // leader 前缀键占用者与可派发和弦过滤形在 refreshChordTable 单源重算（构造期一次；rebindKeybindings 随动）
+    this.refreshChordTable();
     // 空态引导置态锚（07 §4.1 空转写态注 2026-10-05）：构造期零块空稿即置
     // 态入队（driver 就位后——起屏首画随 start 驱达；requestRender 未启
     // no-op，op 在队候 flush）
@@ -6421,6 +6423,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         if (this.driver.geometry.ownsScreen && this.driver.toggleTranscriptPresentation !== undefined) {
           return () => {
             this.driver.toggleTranscriptPresentation?.();
+            // F2-R3：compact / detailed 各存独立阅读位，切呈现后同步对账 footer 离底提示（退场 / 复现）
+            this.syncFooterHint();
           };
         }
         return this.dispatchCommand === undefined ? null : () => void this.dispatchCommandShortcut('/history', false);

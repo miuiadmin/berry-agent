@@ -18156,7 +18156,7 @@ describe('PR-B 首轮冷读清偿回归锁（owned 预算越帽 / S6 构造帽 /
     expect(editor.capLines).toBe(editorHeightCapForMode(24, 'owned')); // 16；M10 突变恒喂 inline → Infinity 必红
   });
 
-  it('乙 N1：owned detailed 态下 tools.toggle-expand（现行缺省 ctrl+o）静默惰性——零状态翻转、零重画帧；退回 compact 恢复原值且照常可翻', () => {
+  it('乙 N1：owned detailed 态下 tools.toggle-expand（Wave 8 缺省和弦 ctrl+x o）静默惰性——零状态翻转、零重画帧；退回 compact 恢复原值且照常可翻', () => {
     const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
     const { io, backend } = rig;
     emit(backend, {
@@ -18292,5 +18292,67 @@ describe('PR-B 首轮冷读清偿回归锁（owned 预算越帽 / S6 构造帽 /
     // 修前红：transcriptLayerTakesKey 只放行 press，repeat 落入 handleTranscriptKey 吞稿并清离底态（calls.submitted=[]、草稿未提交）
     expect(calls.submitted).toEqual([['s1', '草稿']]);
     expect(draftTextOf(backend)).toBe('');
+  });
+
+  it('F1-R3（阻断）：构造期将 global.open-transcript 绑和弦（ctrl+x v）或解绑（[]）在 owned 与 inline 两模式均零崩溃且和弦正常派发', () => {
+    // 修前红：refreshChordTable 早于 this.driver 装配 → 构造期同步抛 TypeError(reading 'geometry')
+    const ownedRig = makeModeRig('owned', { keybindings: { 'global.open-transcript': 'ctrl+x v' } }, 24);
+    expect(driverOf(ownedRig.backend).presentation).toBe('compact');
+    ownedRig.io.emitInput('\x18'); // ctrl+x
+    ownedRig.io.emitInput('v');
+    ownedRig.pump();
+    expect(driverOf(ownedRig.backend).presentation).toBe('detailed');
+
+    const dispatched: string[] = [];
+    const inlineRig = makeModeRig(
+      'inline',
+      {
+        keybindings: { 'global.open-transcript': 'ctrl+x v' },
+        dispatchCommand: (line) => {
+          dispatched.push(line);
+          return Promise.resolve(true);
+        },
+      },
+      24,
+    );
+    inlineRig.io.emitInput('\x18');
+    inlineRig.io.emitInput('v');
+    inlineRig.pump();
+    expect(dispatched).toEqual(['/history']);
+
+    // 解绑 []：ctrl+t 不再切换呈现
+    const unboundRig = makeModeRig('owned', { keybindings: { 'global.open-transcript': [] } }, 24);
+    unboundRig.io.emitInput('\x14');
+    unboundRig.pump();
+    expect(driverOf(unboundRig.backend).presentation).toBe('compact');
+  });
+
+  it('F2-R3：owned 切换转录呈现态（compact 离底 ↔ detailed 底随）后同步对账 syncFooterHint，离底提示不滞留不漏出', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    const { io, backend } = rig;
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    io.emitInput('\x1b[5~'); // compact 离底
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    expect((backend as unknown as { footerHint: string }).footerHint).toBe('transcript');
+
+    // ctrl+t 切至 detailed（独立阅读位 = 底随态）→ footer 离底提示须立即退场
+    io.emitInput('\x14');
+    rig.pump();
+    expect(driverOf(backend).presentation).toBe('detailed');
+    expect(driverOf(backend).transcriptInteraction).toBeNull();
+    // 修前红：未调 syncFooterHint()，footerHint 滞留 'transcript'
+    expect((backend as unknown as { footerHint: string }).footerHint).toBe('idle');
+
+    // ctrl+t 切回 compact（恢复原离底阅读位）→ footer 离底提示须立即复现
+    io.emitInput('\x14');
+    rig.pump();
+    expect(driverOf(backend).presentation).toBe('compact');
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    expect((backend as unknown as { footerHint: string }).footerHint).toBe('transcript');
   });
 });

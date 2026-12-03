@@ -706,7 +706,7 @@ function keyEventOfBinding(binding: string): InputEvent {
   }
   return {
     kind: 'key',
-    key: rest === 'space' ? ' ' : rest,
+    key: rest.toLowerCase() === 'space' ? ' ' : rest,
     ctrl,
     alt,
     shift,
@@ -940,9 +940,9 @@ export class ListSelectionView implements SurfaceView {
         const action = item.secondaryAction;
         if (action === undefined) continue;
         const key = action.key;
-        // 次要动作键限单键（B7 二轮窄审 G-5）：两段和弦串运行时按单键匹配永不命中——
-        // 装配期 fail-loud 告警并跳过其余冲突校验（不拿弦的末段去撞各冲突面）
-        if (key.split(' ').filter((part) => part !== '').length !== 1) {
+        // 次要动作键限单键（B7 二轮窄审 G-5；PR-B F3-R3 放行单空格 ' ' 与 singleKeyOf 同口径）：
+        // 两段和弦串运行时按单键匹配永不命中——装配期 fail-loud 告警并跳过其余冲突校验
+        if (key !== ' ' && key.split(' ').filter((part) => part !== '').length !== 1) {
           report(`ListSelectionView：次要动作键 ${key} 不是单键——两段和弦不可用于次要动作（${item.name}）`);
           continue;
         }
@@ -1384,19 +1384,13 @@ export class ListSelectionView implements SurfaceView {
     const allowPlainActions = !this.onDemandSearchActive() || !plainText;
     if (event.kind === 'text') {
       // 非搜索面：text 游程逐字符判（裸字母 / 数字在 berry 两轨恒走 text）——按需搜索
-      // 激活键仅限单字符或 'space'（防字面 'ctrl+g' 误激活）；命中后同游程余下字符整段入查询
+      // 激活键经 singleKeyOf 统一归一（覆盖 '/' / 'space' / 'SPACE' / 'shift+s'，同时单字符
+      // 不会命中 'ctrl+g' 等修饰串防字面误激活）；命中后同游程余下字符整段入查询
       if (!searchVisible && !this.onDemandSearchActive()) {
-        const onDemandChar =
-          typeof this.searchMode === 'object'
-            ? this.searchMode.onDemand === 'space'
-              ? ' '
-              : this.searchMode.onDemand.length === 1
-                ? this.searchMode.onDemand
-                : null
-            : null;
+        const onDemandKey = typeof this.searchMode === 'object' ? singleKeyOf(this.searchMode.onDemand) : null;
         let rest = event.text;
         while (rest !== '' && this.completionValue === 'active') {
-          if (onDemandChar !== null && !this.searchActive && rest[0] === onDemandChar) {
+          if (onDemandKey !== null && !this.searchActive && singleKeyOf(rest[0]) === onDemandKey) {
             this.searchActive = true;
             rest = rest.slice(1);
             if (rest !== '') this.editSearchQuery((query) => query + rest);
