@@ -72,6 +72,7 @@ export { CellGrid, cellEquals, DIM_STYLE, EMPTY_STYLE, styleEquals } from './cel
 export { renderFrameDiff } from './diff.js';
 export type { InputDecoderOptions } from './input.js';
 export { InputDecoder } from './input.js';
-export type { EngineEventMap, EngineOptions, ScreenForm } from './engine.js';
+export type { EngineEventMap, EngineOptions, PendingInputScope, ScreenForm } from './engine.js';
 export { Engine } from './engine.js';
+export { foldExitDiagnostic } from './exit-diagnostic.js';
 export { ProcessTerminalIO } from './process-io.js';

@@ -14,7 +14,7 @@
  * 归引擎编排件（批 10c）。前置条件：两帧同几何——resize 路径编排侧清屏全量
  * 重绘不走本函数，几何不同即编程错、fail-loud。
  */
-import { cellEquals, EMPTY_STYLE, styleEquals } from './cell.js';
+import { cellEquals, EMPTY_STYLE, sanitizeOsc8Href, styleEquals } from './cell.js';
 import { colorSgrBg, colorSgrFg } from './color.js';
 import type { CellBuffer, CellStyle } from './types.js';
 
@@ -25,6 +25,11 @@ const EL_TO_EOL = `${ESC}[K`; // EL 0：自光标至行尾
 const SGR_RESET = `${ESC}[0m`;
 const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
+/** OSC-8 超链接闭序列（空目标形——ST 终界，与主屏 ansi-rows.ts 链态机一致） */
+const OSC8_CLOSE = `${ESC}]8;;${ESC}\\`;
+
+/** OSC-8 开序列（ST 终界——调用方已保证 href 非空且不含控制字符） */
+const osc8Open = (href: string): string => `${ESC}]8;;${href}${ESC}\\`;
 
 /** 样式 → SGR 序列（全量形——属性位 + 三档前景背景；空样式返回空串由调用方复位。色段生成单源 = color 件 colorSgrFg/Bg——与 ansi-rows 件 buildSgr 字节同源） */
 function buildSgr(style: CellStyle): string {
@@ -98,17 +103,35 @@ function renderRowDiff(from: CellBuffer, to: CellBuffer, row: number): string {
   // 定位行首并复位样式（跨行样式残留归零——确定态起写）
   out += cup(row, 0) + SGR_RESET;
   let currentStyle: CellStyle = EMPTY_STYLE;
+  // OSC-8 链态机（R131——与主屏 ansi-rows.ts 链态机同序，ST 终界）：(style, href)
+  // 双维切游程。openHref = 当前开链的已清洗目标（undefined = 链外态）。序律：
+  // ① 离链 / 切链先闭旧链——先于 SGR 复位，链不包裹复位串与裸文本；
+  // ② 样式变更出 SGR（同链内换样式不断链）；
+  // ③ 进新链开 OSC-8（同链同目标不重开）；
+  // ④ 行尾若有未闭链必先闭合，再做残留 EL——EL 与后续行永不落入链内。
+  let openHref: string | undefined;
   for (let col = 0; col <= lastContentCol; col++) {
     const cell = to.getCell(row, col);
     if (cell !== null && cell.width === 0) continue; // 续格跳过——首格字素已携双宽
+    const rawHref = cell?.href;
+    const href = rawHref === undefined ? undefined : sanitizeOsc8Href(rawHref);
+    if (openHref !== undefined && href !== openHref) {
+      out += OSC8_CLOSE;
+      openHref = undefined;
+    }
     const style = cell?.style ?? EMPTY_STYLE;
     if (!styleEquals(currentStyle, style)) {
       // 样式变更点：先复位再全量设（差量 SGR 优化不预造——闪烁面留给组件批实证）
       out += SGR_RESET + buildSgr(style);
       currentStyle = style;
     }
+    if (href !== undefined && openHref === undefined) {
+      out += osc8Open(href);
+      openHref = href;
+    }
     out += cell === null ? ' ' : cell.grapheme; // 语义空格（行中内容洞）写字面空格
   }
+  if (openHref !== undefined) out += OSC8_CLOSE; // 行尾闭合（先于残留 EL——EL 在链外）
 
   // 行尾残留：旧帧在内容末之后还有语义非空格格 → 复位 + EL（BCE：复位后擦除
   // 才不染背景色）。内容写满至行尾列则无擦除空间、天然无残留可清。

@@ -1,11 +1,11 @@
 /**
  * 缓冲件（07 篇 §4.1 自研引擎节件 3——批 10b 引擎核心）。
  *
- * cell 网格模型：每格「码点面 + 样式 + 列宽」三元；宽字符续格与主流终端
- * 续格形同构（差分按格直比无需行结构感知）；多码点字素覆写摘痕防新旧混叠；
- * 字素面参与差分自证（同首码点不同字素不得判等——grapheme 存整素串，格直比
- * 即字素比对，结构自证）。帧路径零分配：网格跨帧复用、clear 只摘格、
- * resize 是唯一重分配点。
+ * cell 网格模型：每格「码点面 + 样式 + 列宽 + 可选 href」（R131 增可选超链
+ * 元数据，缺省 undefined）；宽字符续格与主流终端续格形同构（差分按格直比无
+ * 需行结构感知）；多码点字素覆写摘痕防新旧混叠；字素面参与差分自证（同首码
+ * 点不同字素不得判等——grapheme 存整素串，格直比即字素比对，结构自证）。帧路
+ * 径零分配：网格跨帧复用、clear 只摘格、resize 是唯一重分配点。
  */
 import type { Cell, CellBuffer, CellStyle, CursorState } from './types.js';
 import { graphemeWidth, splitGraphemes, tabStopAdvance } from './width.js';
@@ -21,11 +21,27 @@ export const EMPTY_STYLE: Readonly<CellStyle> = Object.freeze({});
  */
 export const DIM_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true });
 
-/** 默认格（未写格的语义投影：缺省空格——cellEquals 归一基准） */
+/** C0 / DEL / C1 控制字符集（OSC 载荷清洗用——防 ESC / BEL / C1 ST 逃逸注入；test/replace 分正则免 /g lastIndex 暗礁） */
+// eslint-disable-next-line no-control-regex
+const OSC_CONTROL_TEST_RE = /[\x00-\x1f\x7f-\x9f]/;
+// eslint-disable-next-line no-control-regex
+const OSC_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/g;
+
+/**
+ * 清洗 OSC-8 链接目标（R131 单源——格写入位与差分发射位共用）：剥除 C0 / DEL /
+ * C1 控制字符防止转义注入；清洗后为空串返 `undefined`（当无链处理，不发空目标开序列）。
+ */
+export function sanitizeOsc8Href(raw: string): string | undefined {
+  const cleaned = OSC_CONTROL_TEST_RE.test(raw) ? raw.replace(OSC_CONTROL_RE, '') : raw;
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/** 默认格（未写格的语义投影：缺省空格——cellEquals 归一基准；与 setCell 产格同构四键） */
 const DEFAULT_CELL: Readonly<Cell> = Object.freeze({
   grapheme: ' ',
   style: EMPTY_STYLE,
   width: 1 as const,
+  href: undefined,
 });
 
 /** 样式相等（缺省位归一比较——undefined 与 false 同为缺省） */
@@ -43,14 +59,17 @@ export function styleEquals(a: CellStyle, b: CellStyle): boolean {
 }
 
 /**
- * 单格相等（差分按格直比原语）：null 归一到默认空格格后三元比对——
+ * 单格相等（差分按格直比原语）：null 归一到默认空格格后四元比对——
  * 「写入的缺省空格」与「未写格」判等（不产生假变更帧）；
- * 续格（width 0）与空格格判不等（续格是宽字素一部分，占位语义不可丢）。
+ * 续格（width 0）与空格格判不等（续格是宽字素一部分，占位语义不可丢）；
+ * href 参与（R131——同字素同样式异链接目标判变，链目标变化须重写该行）。
  */
 export function cellEquals(a: Cell | null, b: Cell | null): boolean {
   const na = a ?? DEFAULT_CELL;
   const nb = b ?? DEFAULT_CELL;
-  return na.grapheme === nb.grapheme && na.width === nb.width && styleEquals(na.style, nb.style);
+  if (na.grapheme !== nb.grapheme || na.width !== nb.width) return false;
+  if (na.href !== nb.href && (na.href || undefined) !== (nb.href || undefined)) return false;
+  return styleEquals(na.style, nb.style);
 }
 
 /**
@@ -85,7 +104,13 @@ export class CellGrid implements CellBuffer {
     return this.grid[row * this.columns + col] ?? null; // noUncheckedIndexedAccess 归一
   }
 
-  setCell(row: number, col: number, grapheme: string, style: CellStyle = EMPTY_STYLE): void {
+  /**
+   * 写单字素格。href（可选）= OSC-8 链接目标元数据（R131）：空串与纯控制字符归
+   * undefined（不留空链位——空目标形即 OSC-8 闭序列，发射位不得当开序列写出；
+   * 控制字符在格写入位即清洗，防差分端判变触发无视觉变化的重画）；宽字素
+   * 续格同携（首格与续格一位一体，悬停命中任一列皆可读目标）。
+   */
+  setCell(row: number, col: number, grapheme: string, style: CellStyle = EMPTY_STYLE, href?: string): void {
     // 越界写静默吸收（渲染契约「越界写由缓冲吸收」——组件可信任缓冲兜底）
     if (row < 0 || row >= this.rows || col < 0 || col >= this.columns) return;
     const width = graphemeWidth(grapheme);
@@ -93,15 +118,18 @@ export class CellGrid implements CellBuffer {
     // 摘痕：覆写区内既有宽字素整字摘除（见类注——防新旧混叠）
     this.eraseWideGraphemes(row, col, width);
     // 写首格 + 续格（宽字素右界越界时续格截断丢弃——缓冲兜底；渲染层
-    // truncateToWidth 已保证整字不跨界，此为双保险）
+    // truncateToWidth 已保证整字不跨界，此为双保险）。字面量恒含 href 键
+    //（有链 / 无链同形状——帧路径格对象保持单态隐藏类，不因链位多态降速）；
+    // 覆写即新对象——旧格 href 自然复原为 undefined（无链覆写不残留旧链）
+    const link = href === undefined ? undefined : sanitizeOsc8Href(href);
     const base = row * this.columns;
-    this.grid[base + col] = { grapheme, style, width: width as 1 | 2 };
+    this.grid[base + col] = { grapheme, style, width: width as 1 | 2, href: link };
     if (width === 2 && col + 1 < this.columns) {
-      this.grid[base + col + 1] = { grapheme: '', style, width: 0 };
+      this.grid[base + col + 1] = { grapheme: '', style, width: 0, href: link };
     }
   }
 
-  writeText(row: number, col: number, text: string, style?: CellStyle): number {
+  writeText(row: number, col: number, text: string, style?: CellStyle, href?: string): number {
     let cursor = col;
     for (const g of splitGraphemes(text)) {
       // 控制字素防御位（2026-09-17 TUI 余量收官批）：cell 是呈现面字素容器，
@@ -117,12 +145,12 @@ export class CellGrid implements CellBuffer {
       // tab 原样入模型，落格面在此展开；控制字节本身仍不落 cell（零控制字节律保持）
       if (code === 0x09) {
         const advance = Math.min(tabStopAdvance(cursor), this.columns - cursor);
-        for (let k = 0; k < advance; k++) this.setCell(row, cursor + k, ' ', style);
+        for (let k = 0; k < advance; k++) this.setCell(row, cursor + k, ' ', style, href);
         cursor += Math.max(0, advance);
         continue;
       }
       if (code < 0x20 || code === 0x7f) continue;
-      this.setCell(row, cursor, g, style);
+      this.setCell(row, cursor, g, style, href);
       cursor += graphemeWidth(g);
     }
     return cursor;
