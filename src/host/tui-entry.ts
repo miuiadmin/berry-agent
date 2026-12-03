@@ -235,6 +235,14 @@ export interface TuiEntryOptions {
    * raw 窗一键；注入 io 的既有测试与 CI 管道形不注入 = 面板缺席直进主屏
    * ——键源在场律防注入测试死锁；注入键序列 = 面板行为锁测试面） */
   readonly onboardingKey?: () => Promise<string>;
+  /**
+   * 屏幕模型（B6——tui-screen 设计稿 §7.1「可选全屏转录模式，缺省维持 inline」）：
+   * `'owned'` = 全屏转录驱动（1049 备屏 + 应用自管转录）；缺省 / `'inline'` = 驻主屏
+   * （终端原生 scrollback）。**本批只做装配注入点**——settings 键 / env / CLI 旗的消解接线
+   * 归 B10 落码批（`drivers/transcript-mode.ts` 内核已落）；供 pty / tmux owned 腿注入。
+   * 运行时不切换（消解律：启动期一次性解析）。
+   */
+  readonly transcriptMode?: 'inline' | 'owned';
 }
 
 /** lone-ESC 判定窗时长（对齐主屏管线 DEFAULT_ESCAPE_WINDOW_MS = 30ms——
@@ -2692,6 +2700,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）
       schedule: (fn, ms) => setTimeout(fn, ms),
       cancelSchedule: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      // B6：屏幕模型装配注入点（owned 驱动由编排层件内装配——宿主只传消解结果）
+      ...(options.transcriptMode === 'owned' ? { screenModel: 'owned' as const } : {}),
     });
 
     // 出屏复原进退出序 closer——quit 路径与信号路径（onGraceful→shutdown）同享。

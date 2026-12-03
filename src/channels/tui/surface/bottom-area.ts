@@ -124,15 +124,6 @@ export const ABOVE_SLOT_SEGMENTS: ReadonlySet<FixedSegmentId> = new Set<FixedSeg
   'overlay',
 ]);
 
-/** composer 之下槽位的段集合（R62 inline 例外：ask 提示行维持编辑器下方；R29 inline 审批底栈带） */
-export const BELOW_SLOT_SEGMENTS: ReadonlySet<FixedSegmentId> = new Set<FixedSegmentId>([
-  'ask',
-  'tool',
-  'status',
-  'approval',
-  'jobs',
-]);
-
 /** 视图承载段集合（编排层以这两段承载视图栈内非 `'full'` 视图——按栈序逐一对应） */
 export const VIEW_SEGMENT_IDS: ReadonlySet<FixedSegmentId> = new Set<FixedSegmentId>(['overlay', 'approval']);
 
@@ -379,13 +370,35 @@ export class BottomArea {
   layout(area: Region): BottomLayout {
     const composerViewSeg = this.composerViewSegment();
     const dialogSeg = this.dialogSegment();
+    // 退化路径（area 短于顺序流高——仅极小屏或编排预算与 area 失配可达）：低段先让（R-i
+    // 「状态行恒保底 > 编辑器 > 低段先缩后隐」）——自流尾逆序把低段（todo / queue / tool / jobs）
+    // 削至填补缺口为止，恒保段与编辑器不受此削（冷读甲 ⑦）；area 不短时零削——inline 逐字节等价不变。
+    // 射界如实（二轮终审说明 1 / 2）：本路径只在「缺口可由低段让尽」的形里守住 R-i 序——缺口大过
+    // 低段总高时，下方顺序落位的余量夹紧（composer 夹「余量 − 恒保段」、其余段夹「余量 − 待落
+    // 恒保段」）会让编辑器对弹层 / overlay 等非恒保 above 段让位、多个恒保段相互也会挤（如
+    // 审批层把状态行挤出屏）；两模式的设计形均不可达（inline 的 area 恒等段总高；owned 的
+    // 接线对端要求 area 高等流高——见 B6 接线对端 c），真落入即编排层违约，不为该形立序
+    const items: { segment: FixedSegment; desired: number }[] = [...this.flowSegments()];
+    let shortfall = items.reduce((sum, item) => sum + item.desired, 0) - Math.max(0, area.height);
+    for (let i = items.length - 1; i >= 0 && shortfall > 0; i--) {
+      const item = items[i]!;
+      if (!LOW_YIELD_SEGMENT_IDS.has(item.segment.id)) continue;
+      const cut = Math.min(item.desired, shortfall);
+      item.desired -= cut;
+      shortfall -= cut;
+    }
     // composer 之下的保留行（恒保段 ask / status / approval 之和，扣除改流的 composer 承载段
     // 与对话框）——composer 矩形「夹 area 余量」的余量即 area 高扣此保留（footer / 状态行 /
     // 审批底栈带不因视图量高被挤掉，R-b「所存量高夹 area 余量」）；低段 tool / jobs 按梯序
-    // 在编辑器之后让位、不入保留（R-i，冷读甲 ⑦）
-    const reservedBelow = this.fixed.segments.reduce(
-      (sum, seg) =>
-        RESERVED_BELOW_SEGMENTS.has(seg.id) && seg !== composerViewSeg && seg !== dialogSeg ? sum + seg.height : sum,
+    // 在编辑器之后让位、不入保留（R-i，冷读甲 ⑦）。
+    // 位置感知（B6 owned 接线最小加法）：只计 composer 槽位**之后**的恒保段——owned 下 ask
+    // 提示行按 R29 Codex 序迁编辑器上方后不再属「之下」（否则 composer 被多夹一行、常态落
+    // 退化路径）；inline 段序 ask 恒在编辑器之后，逐值不变（零字节变）
+    const isReservedBelow = (seg: FixedSegment): boolean =>
+      RESERVED_BELOW_SEGMENTS.has(seg.id) && seg !== composerViewSeg && seg !== dialogSeg;
+    const composerIdx = items.findIndex((item) => item.segment === composerViewSeg || item.segment.id === 'editor');
+    const reservedBelow = items.reduce(
+      (sum, item, idx) => (idx > composerIdx && isReservedBelow(item.segment) ? sum + item.desired : sum),
       0,
     );
     const placements: BottomSegmentPlacement[] = [];
@@ -396,18 +409,6 @@ export class BottomArea {
     let popup: Region | null = null;
     let cursorRow = area.row;
     const limit = area.row + Math.max(0, area.height);
-    // 退化路径（area 短于顺序流高——仅极小屏或编排预算与 area 失配可达）：低段先让（R-i
-    // 「状态行恒保底 > 编辑器 > 低段先缩后隐」）——自流尾逆序把低段（todo / queue / tool / jobs）
-    // 削至填补缺口为止，恒保段与编辑器不受此削（冷读甲 ⑦）；area 不短时零削——inline 逐字节等价不变
-    const items: { segment: FixedSegment; desired: number }[] = [...this.flowSegments()];
-    let shortfall = items.reduce((sum, item) => sum + item.desired, 0) - Math.max(0, area.height);
-    for (let i = items.length - 1; i >= 0 && shortfall > 0; i--) {
-      const item = items[i]!;
-      if (!LOW_YIELD_SEGMENT_IDS.has(item.segment.id)) continue;
-      const cut = Math.min(item.desired, shortfall);
-      item.desired -= cut;
-      shortfall -= cut;
-    }
     const emit = (segment: FixedSegment, desiredHeight: number): Region | null => {
       if (desiredHeight <= 0) return null;
       const height = Math.min(desiredHeight, limit - cursorRow);
@@ -418,11 +419,13 @@ export class BottomArea {
       return region;
     };
     // 顺序落位：composer 夹「area 余量 − composer 之下恒保段」；其余非恒保段不得吃掉
-    // 其后恒保段的行（pendingReserved = 尚未落位的 composer 之下恒保段高之和）
+    // 其后恒保段的行（pendingReserved = 尚未落位的 composer 之下恒保段高之和）。
+    // PR-B 乙路 F2：扣减与 reservedBelow 统计同口径，须门控 `idx > composerIdx`——owned 下
+    // 位于编辑器上方的 ask 不得误扣下方状态行保留额，并按 `idx < composerIdx` 归入 above 槽
     let pendingReserved = reservedBelow;
-    for (const { segment: seg, desired: wanted } of items) {
-      const isReservedBelow = RESERVED_BELOW_SEGMENTS.has(seg.id) && seg !== composerViewSeg && seg !== dialogSeg;
-      if (isReservedBelow) pendingReserved -= wanted;
+    for (let idx = 0; idx < items.length; idx++) {
+      const { segment: seg, desired: wanted } = items[idx]!;
+      if (idx > composerIdx && isReservedBelow(seg)) pendingReserved -= wanted;
       const isComposer = seg === composerViewSeg || seg.id === 'editor';
       let desired = wanted;
       if (isComposer) desired = Math.min(desired, Math.max(0, limit - cursorRow - reservedBelow));
@@ -431,7 +434,7 @@ export class BottomArea {
       if (region === null) continue;
       if (isComposer) {
         composer = region;
-      } else if (ABOVE_SLOT_SEGMENTS.has(seg.id)) {
+      } else if (ABOVE_SLOT_SEGMENTS.has(seg.id) || (composerIdx >= 0 && idx < composerIdx)) {
         above = union(above, region);
       } else {
         // composer 之下：status 段单独记（高即 budget.status 1..2，不含 jobs 行 3）；底栈带末段随流末更新
@@ -445,7 +448,7 @@ export class BottomArea {
       const popupSeg = this.fixed.segments.find((seg) => seg.id === 'popup');
       if (popupSeg !== undefined && popupSeg.height > 0) {
         // 覆画顶界受 overlayTop 钳制（缺省 0 = 帧缓冲顶——可越出底部区上沿覆画已绘转录行；
-        // 对位 codex chat_composer.rs:4751 `composer_rect.y.saturating_sub(options.overlay_top)`）；
+        // 对位 codex chat_composer.rs:4756 `composer_rect.y.saturating_sub(options.overlay_top)`）；
         // overlayTop 向下取整（矩形行号恒整数——冷读甲 ⑧），非有限值视同缺省 0；
         // 高过可用行即夹至可用行，不足 1 行不画
         const rawTop = this.options.overlayTop ?? 0;

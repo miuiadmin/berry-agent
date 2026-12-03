@@ -21,7 +21,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryTerminalIO, ProcessTerminalIO } from '../../engine/index.js';
-import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
+import { CellGrid, ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import {
   PARENT_OWNED_ALLOWED_COMMANDS,
@@ -46,8 +46,15 @@ import { buildUsageLines, formatTokensCompact } from '../panels/usage-viewer.js'
 import { buildOsc52Copy } from './osc.js';
 import { builtinPalette, DEFAULT_THEME, detectColorDepth, resolveTheme } from '../theme/index.js';
 import { AltScreenHost } from '../overlay/alt-screen.js';
+import { ApprovalPanel, SelectPanel } from '../overlay/select-confirm.js';
+import { ListSelectionView, centeredDialogWidth } from '../surface/index.js';
+import { editorHeightCapForMode } from '../editor/height-cap.js';
+import { OwnedDriver, type ScreenDriverFactory } from '../drivers/index.js';
+import { shortIdOf } from './transcript.js';
 import { AUTOCOMPLETE_DEBOUNCE_MS } from '../autocomplete/async.js';
 import type { OverlayContent } from '../overlay/overlay.js';
+import { EditorModel } from '../editor/editor-model.js';
+import { EditorView } from '../editor/editor-view.js';
 import type { MemoryViewerDataDeps } from '../memory/memory-viewer.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type {
@@ -1860,17 +1867,18 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
   // contracts/approval.ts suggestedEntry 条款「缺席 = always 选项语义上不呈现、
   // 防御收口视同 approve」）——修前面板无条件含 always，用户选中后被 ui-core
   // settleApprovalAlways 静默折为一次性 approve（面板零提示、意图与效果分歧、
-  // 诱导审批疲劳）。恰值断言用选项行前缀形（首项在选 = `› 批准`〔R29/spec-12
-  // 沟槽——非 2 空格〕、余项 2 空格 '  拒绝'——前缀形区分同尾词面 '总是批准'）
+  // 诱导审批疲劳）。恰值断言用选项行前缀形（首项在选 = `› 1. 批准`〔R29/spec-12
+  // 沟槽 + B7 冷读清偿 R165 ④「SelectPanel 行形改编号沟槽」〕、余项 `  2. 拒绝`
+  // ——前缀形区分同尾词面 '总是批准'）
   it('approval 无草案载荷：选项恰三值（批准/拒绝/取消）不现总是批准（修前红：四值恒现）；有草案恰四值', async () => {
     const { io, backend, pump } = makeInteractive();
     // 无草案：恰三值——批准/拒绝/取消在场、总是批准缺席
     const p1 = backend.askApproval('s1', { summary: '写文件' });
     pump();
     const plain1 = stripAnsi(io.bytes);
-    expect(plain1).toContain('› 批准'); // 首项在选——`› ` 沟槽
-    expect(plain1).toContain('  拒绝');
-    expect(plain1).toContain('  取消');
+    expect(plain1).toContain('› 1. 批准'); // 首项在选——`› ` 沟槽 + 编号沟槽（R165 ④）
+    expect(plain1).toContain('  2. 拒绝');
+    expect(plain1).toContain('  3. 取消');
     expect(plain1).not.toContain('总是批准'); // 修前红：无草案载荷仍呈现该选项
     io.emitInput('\r'); // 收层（首项批准——不留僵尸浮层）
     pump();
@@ -1880,11 +1888,11 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     const p2 = backend.askApproval('s1', { summary: '删文件', suggestedEntry: 'bash rm' });
     pump();
     const plain2 = stripAnsi(io.bytes);
-    expect(plain2).toContain('› 批准');
-    expect(plain2).toContain('  拒绝');
-    expect(plain2).toContain('  总是批准');
+    expect(plain2).toContain('› 1. 批准');
+    expect(plain2).toContain('  2. 拒绝');
+    expect(plain2).toContain('  3. 总是批准');
     expect(plain2).toContain('bash rm'); // 草案 hint 段在场
-    expect(plain2).toContain('  取消');
+    expect(plain2).toContain('  4. 取消');
     io.emitInput('\x1b[B\x1b[B'); // ↓↓ = 总是批准（映射路收层——与上件映射锁同值不同夹具形态）
     pump();
     io.emitInput('\r');
@@ -9377,21 +9385,21 @@ describe('TuiBackend 固定区段优先级截断（07 §4.1 挂账解挂批 C②
     expect(io.bytes).not.toContain('\x1b[9;1H'); // 无越屏定位（修前写到第 11 行）
   });
 
-  it('【sweep23-件1 修前红→回归锁】长稿极小视口收缩目标夹帽：垫行不借道内容地板保位——固定区不超屏（修前陈货守卫整段不写）', () => {
-    const io = new MemoryTerminalIO(COLS, 7); // 编辑器帽 = max(5, floor(7×0.3)) = 5
+  it('【sweep23-件1 → R69 重钉】长稿极小视口：无显式帽下末位硬夹保固定区不超屏、状态行在场、右内衬 ↑ 在场（修前红锚两枚：30% 帽 `↑ 5 更多` 计数全形）', () => {
+    const io = new MemoryTerminalIO(COLS, 7); // R69 起 inline 无显式帽（editorHeightCapForMode = Infinity）——预算 6
     const clock = new ManualClock();
     const backend = new TuiBackend(io, {
       sessionId: SESSION,
       schedule: clock.schedule,
       cancelSchedule: clock.cancel,
+      // 档位词注入——状态行行1 仪表词在场的可见锚（无 footer 旧形闲态行零字不可辨；
+      // 沙箱词属行2——极小屏让位、本锁不以其为锚）
+      footer: { tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读' }) },
     });
     backend.start();
     // 10 行稿（kitty CSI u 形 ctrl+j = editor.new-line 缺省键；裸 \x0a 在解码
-    // 器归 enter 提交——不可用）：裸内容 10 > 帽 5——超帽部分本就不可呈现
-    // （编辑器内部滚动），梯「收缩至内容高」须取帽内 5。修前收缩目标用裸
-    // 10：量高 7（帽 5 + 垫 2）钳位不咬合、垫 2 行借内容地板永不退让 → 固定
-    // 区 total 8 > 7 行屏 → MainScreen 陈货守卫固定区整段不写（›/状态行全
-    // 缺席、键盘仍路由进不可见编辑器）
+    // 器归 enter 提交——不可用）：量高 12（内容 10 + 垫 2）> 预算 6——梯制度位先
+    // 弃垫收至内容 10、状态行行2 让位后仍越 → 末位硬夹至剩余预算 5 行
     const chars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
     chars.forEach((ch, i) => {
       if (i > 0) io.emitInput('\x1b[106;5u'); // ctrl+j 换行
@@ -9400,8 +9408,12 @@ describe('TuiBackend 固定区段优先级截断（07 §4.1 挂账解挂批 C②
     io.bytes = ''; // 打字中间帧不计——聚焦全量重画帧取证
     io.emitResize();
     clock.advance(75); // 尾随防抖窗到（41 轮件 I）——窗内积压帧先落、全量重画帧随后
-    expect(io.bytes).toContain('↑ 5 更多'); // 编辑器在场 + 内容窗恰帽内 5 行（修前：整段缺席）
-    expect(io.bytes).toContain('\x1b[1;1r'); // 滚动区 1 行非退化（固定区 6 = 编辑器 5 + 状态 1 ≤ 预算 6）
+    expect(io.bytes).not.toContain('更多'); // 修前红 ①：` ↑ 5 更多 ` 计数全形（R69 退役）
+    expect(io.bytes).toContain('↑'); // 右内衬列单列 dim ↑——光标沉底、上方 5 行隐藏（夹态）
+    expect(io.bytes).toContain('Auto'); // 状态行行1 仪表词在场（恒保底——行2 沙箱词让位不锚）
+    // 固定区总高 6 = 编辑器 5 + 状态行 1 = 预算（视口 7 − 1）——滚动区 1 行非退化、无越屏定位
+    expect(io.bytes).toContain('\x1b[1;1r');
+    expect(io.bytes).not.toContain('\x1b[8;1H');
   });
 });
 
@@ -9520,8 +9532,9 @@ describe('TuiBackend SelectPanel 视口帽（fx2-B——选项超可用预算开
     const finalWindow = io.bytes.slice(io.bytes.lastIndexOf('↑'));
     // R29/spec-12 翻档（选中形泳道）：选中行 `› ` 沟槽 + 填充形（缺省 16 档主题 → inverse + bold 回退；
     // SGR 段 bold 位 1 先于 inverse 位 7——'\x1b[1;7m'；R-6「\x1b[1;36m + 两空格」形退役；accent 不再
-    // 驱动选中形——主题泳道 R08 的「16 档 accent 缺席 → Reset + bold」只辖纯着色位）
-    expect(finalWindow).toContain('\x1b[1;7m› opt-20'); // 高亮末项——光标移动且窗沉底跟随
+    // 驱动选中形——主题泳道 R08 的「16 档 accent 缺席 → Reset + bold」只辖纯着色位）；
+    // B7 冷读清偿 R165 ④：编号沟槽——第 10 行起等宽空槽（`›     opt-20`：mark + 空格 + 4 空槽）
+    expect(finalWindow).toContain('\x1b[1;7m›     opt-20'); // 高亮末项——光标移动且窗沉底跟随
     expect(finalWindow).not.toContain('↓ '); // 窗沉底——底部无隐藏（指示行消失）
     io.emitInput('\r');
     pump();
@@ -9537,7 +9550,8 @@ describe('TuiBackend SelectPanel 视口帽（fx2-B——选项超可用预算开
     io.emitInput('\x1b[B\x1b[B\x1b[B'); // ↓×3 → opt-3
     pump();
     expect(io.bytes.length).toBeGreaterThan(0); // 键即帧（修前 0——面板态已变从未画出）
-    expect(io.bytes).toContain('\x1b[1;7m› opt-3'); // 高亮随键可见（`› ` 沟槽 + inverse bold——R29/spec-12 翻档锚）
+    // B7 冷读清偿 R165 ④：编号沟槽——`› 4. opt-3`（↓×3 后第 4 行在选）
+    expect(io.bytes).toContain('\x1b[1;7m› 4. opt-3'); // 高亮随键可见（`› ` 沟槽 + inverse bold——R29/spec-12 翻档锚）
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe('v3');
@@ -9690,22 +9704,24 @@ describe('TuiBackend overlay 锚定路残账锁（fx2-D 锚定注册表清退 + 
   });
 });
 
-describe('TuiBackend resumeMain 复起附件（fx2-E——编辑器帽随动 + footer 支名重读）', () => {
-  it('编辑器高度帽随新几何重算：缩窗复起 DECSTBM 底按新帽（修前帽停挂起前旧值必红）', () => {
+describe('TuiBackend resumeMain 复起附件（fx2-E——编辑器呈现随新几何收敛 + footer 支名重读）', () => {
+  it('【fx2-E → R69 重钉】缩窗复起：无显式帽下 14 行稿全量呈现、DECSTBM 底按新几何固定区落位（修前红锚：30% 帽夹 7 行 → 只写 1;13r）', () => {
     const io = new MemoryTerminalIO(80, 40);
     const backend = new TuiBackend(io, { sessionId: SESSION });
     backend.start();
     // 注入 14 行内容（kitty shift+enter 换行 ×13——初始空行 1 + 13 = 14 行）：
-    // 帽 = editorHeightCap(40) = 12 → 呈现 12 + 垫 2（五件批 A+B——Renderable
-    // 量高 +2）→ 固定区 15（含状态行）
+    // R69 起 inline 无显式帽 → 呈现 14 + 垫 2（五件批 A+B——Renderable 量高 +2）
     for (let i = 0; i < 13; i++) io.emitInput('\x1b[13;2u');
     backend.suspendMain();
     io.rows = 24; // 挂起期缩窗（挂起期 resize 安全 no-op——几何真值复起重取）
     io.reset();
     backend.resumeMain();
-    // 修后：帽 = editorHeightCap(24) = 7 → 呈现 7 + 垫 2 → 固定区 10 →
-    // DECSTBM 底 = 24 - 10 - R-1 间隔 1 = 13；修前帽停 12 → 固定区 13 → 底 = 10（只写 1;10r）
-    expect(io.bytes).toContain('\x1b[1;13r');
+    // 复起：预算 23 ≥ 14 + 垫 2 + 状态行 1 = 17——梯不进截断、全量呈现 →
+    // DECSTBM 底 = 24 − 17 − R-1 间隔 1 = 6；修前帽 = editorHeightCap(24) = 7 →
+    // 呈现 7 + 垫 2 → 固定区 10 → 底 = 13（只写 1;13r——首 7 行被夹出视口）
+    expect(io.bytes).toContain('\x1b[1;6r');
+    expect(io.bytes).not.toContain('\x1b[1;13r');
+    expect(io.bytes).not.toContain('↑'); // 全量呈现——无隐藏行即无右内衬指示
   });
 
   it('【注⑪③ 修前红→回归锁】⎇ 槽复起重读（refreshFooterGit 独立锚）：挂起期 checkout 换支复起即收敛——修前陈支名跨复起驻留（复起路不触发 onRepaint）', () => {
@@ -9728,6 +9744,456 @@ describe('TuiBackend resumeMain 复起附件（fx2-E——编辑器帽随动 + f
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/* ================= R69 inline 钳制承载面（牺牲梯末位硬夹 + 恒满高族先取满高 + 夹高迟滞 + 右内衬指示） ================= */
+
+/** layoutFixed 纯函数锁的假 overlay 层（ViewportCapAware 实装：帽注入内自适收缩、想占高钳帽） */
+function fakeOverlay(wanted: number): OverlayContent {
+  const layer = {
+    cap: null as number | null,
+    measure: (): number => (layer.cap === null ? wanted : Math.min(wanted, layer.cap)),
+    setMaxHeight: (rows: number): void => {
+      layer.cap = rows;
+    },
+    render: (): void => {},
+    handleEvent: (): boolean => true,
+  };
+  return layer;
+}
+
+/** layoutFixed 量高输入基线（各例按需覆写；直渲回调全空——纯函数只量高落位） */
+function measureBase(overrides: Partial<FixedLayoutMeasure>): FixedLayoutMeasure {
+  const noop = (): void => {};
+  return {
+    columns: 80,
+    rows: 24,
+    editorMeasure: 5,
+    editorContentRows: 3,
+    editorSearchRows: 0,
+    todo: 0,
+    taskWanted: 0,
+    groupedQueueLines: [],
+    queuePreviews: [],
+    queueLegacyEnabled: true,
+    popup: 0,
+    overlayRegular: [],
+    overlayApproval: [],
+    askRows: 0,
+    tool: 0,
+    statusWanted: 1,
+    jobsWanted: 0,
+    renderSegments: {
+      todo: noop,
+      task: noop,
+      popup: noop,
+      editor: noop,
+      ask: noop,
+      tool: noop,
+      status: noop,
+      jobs: noop,
+    },
+    ...overrides,
+  };
+}
+
+describe('layoutFixed 纯函数（R69——恒满高族按帽式取满高 → 让位腿按余量让位 → 编辑器末位再夹；量高一次落位分离）', () => {
+  it.each([
+    {
+      // 中间态红锚（R69 首轮冷读 S5 勘正——所指状态非父提交）：父提交 cea98f4 旧 30% 帽下
+      // contentRows = 7、旧帽式 23 − 7 − 1 = 15 ≥ 9 面板本就满高（本锁在父提交红只因
+      // editorClampHeight 新字段缺席）；「面板只剩 1 行」只存在于「帽已 Infinity、帽式仍预留
+      // 编辑器内容地板」的中间态：overlayCap = 23 − 1 − 20 = 2
+      name: '24 行屏 20 行稿配 8 行 select 面板：面板取满高 8、编辑器夹态 14 行可滚',
+      overrides: { rows: 24, editorMeasure: 22, editorContentRows: 20, overlayRegular: [fakeOverlay(8)] },
+      want: { overlay: 8, editor: 14, status: 1, total: 23, editorClampHeight: 14 },
+    },
+    {
+      name: '12 行屏 10 行稿配 6 行 confirm 面板与 1 行任务状态行（双行状态栈）：面板 6、任务行隐、编辑器 4、状态行让至 1',
+      overrides: {
+        rows: 12,
+        editorMeasure: 12,
+        editorContentRows: 10,
+        taskWanted: 1,
+        overlayRegular: [fakeOverlay(6)],
+        statusWanted: 2,
+      },
+      want: { overlay: 6, task: 0, editor: 4, status: 1, total: 11, editorClampHeight: 4 },
+    },
+    {
+      name: '4 行屏帽式取 0 不取负：面板零高不出段、编辑器夹至余量 2',
+      overrides: {
+        rows: 4,
+        editorMeasure: 12,
+        editorContentRows: 10,
+        overlayRegular: [fakeOverlay(6)],
+        statusWanted: 2,
+      },
+      want: { overlay: 0, editor: 2, status: 1, total: 3, editorClampHeight: 2 },
+    },
+    {
+      // 修前红：任务行 / 排队行入帽式预留 → 面板 0、任务行 1、排队 1
+      name: '让位腿不入帽式预留（四勘）：面板满高后任务行与排队预览随余量让位而隐——短稿配大面板形的推论非回归',
+      overrides: {
+        rows: 24,
+        editorMeasure: 22,
+        editorContentRows: 20,
+        taskWanted: 1,
+        groupedQueueLines: ['已排队 2', '  ↳ a'],
+        overlayRegular: [fakeOverlay(8)],
+        statusWanted: 2,
+      },
+      want: { overlay: 8, task: 0, queue: 0, editor: 14, status: 1, total: 23, editorClampHeight: 14 },
+    },
+    {
+      name: '11 行稿入 7 行屏（无面板）：编辑器硬夹至 5、状态行行1 恒在场',
+      overrides: { rows: 7, editorMeasure: 13, editorContentRows: 11, statusWanted: 2 },
+      want: { editor: 5, status: 1, total: 6, editorClampHeight: 5 },
+    },
+    {
+      name: '预算充足零截断：面板满高、编辑器自然高（含垫）；上帧夹高输入在非夹态被忽略（退出夹态 → 回 null）',
+      overrides: {
+        rows: 30,
+        editorMeasure: 5,
+        editorContentRows: 3,
+        overlayRegular: [fakeOverlay(6)],
+        prevClampHeight: 2,
+      },
+      want: { overlay: 6, editor: 5, status: 1, total: 12, editorClampHeight: null },
+    },
+    {
+      name: '夹高迟滞透传：预算恰增 1 行保持原夹高 5',
+      overrides: { rows: 8, editorMeasure: 13, editorContentRows: 11, statusWanted: 2, prevClampHeight: 5 },
+      want: { editor: 5, status: 1, total: 6, editorClampHeight: 5 },
+    },
+    {
+      name: '夹高迟滞透传：预算增 2 行即跟至 7',
+      overrides: { rows: 9, editorMeasure: 13, editorContentRows: 11, statusWanted: 2, prevClampHeight: 5 },
+      want: { editor: 7, status: 1, total: 8, editorClampHeight: 7 },
+    },
+  ])('$name', ({ overrides, want }) => {
+    const result = layoutFixed(measureBase(overrides));
+    const heightOf = (id: string): number => result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+    for (const [key, value] of Object.entries(want)) {
+      if (key === 'editorClampHeight') expect(result.editorClampHeight).toBe(value);
+      else if (key === 'total') expect(result.layout.total).toBe(value);
+      else expect(heightOf(key), `段 ${key} 高`).toBe(value);
+    }
+  });
+});
+
+describe('TuiBackend R69 inline 钳制承载面（07 篇 L211 落码勘正 / 勘正 / 再勘正 / 四勘合读——inline 无显式帽 + 末位硬夹 + 右内衬指示）', () => {
+  /** 灌 N 行可辨稿（bracketed paste 整段入框——≤ 20 行不触发标记化；行文 `L01`..`LNN`） */
+  const pasteLines = (io: MemoryTerminalIO, n: number): void => {
+    const body = Array.from({ length: n }, (_, i) => `L${String(i + 1).padStart(2, '0')}`).join('\n');
+    io.emitInput(`\x1b[200~${body}\x1b[201~`);
+  };
+  /** resize 编舞收敛（事件帧 + 防抖后全量重画帧——两帧同在新几何） */
+  const resizeTo = (io: MemoryTerminalIO, clock: ManualClock, rows: number): void => {
+    io.rows = rows;
+    io.emitResize();
+    clock.advance(75);
+  };
+
+  it('预算减一行夹高即落且固定区总高不超过视口 − 1（20 行稿：12 行屏夹 10 → 11 行屏夹 9）', () => {
+    const { io, clock } = makeInteractive({}, 12);
+    pasteLines(io, 20);
+    clock.advance(1);
+    // 12 行屏：预算 11 − 状态行 1 = 编辑器 10 行——视口显示 L11..L20（光标沉底）
+    expect(io.bytes).toContain('L11');
+    expect(io.bytes).not.toContain('L10'); // 修前红：30% 帽夹 4 行（L17..L20）——L11 不在场
+    expect(io.bytes).toContain('\x1b[1;1r'); // 固定区 11 = 视口 − 1
+    // 预算减 1 行：夹高 10 → 9 即落（迟滞不让位）——L11 让出视口
+    io.bytes = '';
+    resizeTo(io, clock, 11);
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11');
+    expect(io.bytes).toContain('\x1b[1;1r'); // 固定区 10 = 视口 − 1（不变式）
+    expect(io.bytes).toContain('↑');
+  });
+
+  it('夹高迟滞（跨帧态由编排层持有）：预算恰增 1 行保持原夹高、增 2 行及以上即跟', () => {
+    const { io, clock } = makeInteractive({}, 11);
+    pasteLines(io, 20);
+    clock.advance(1);
+    expect(io.bytes).toContain('L12'); // 11 行屏：夹 9（L12..L20）
+    // 预算恰增 1 行（11 → 12）：保持夹高 9——视口仍 L12..L20（修前红：30% 帽形 L15 起）
+    io.bytes = '';
+    resizeTo(io, clock, 12);
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11');
+    // 预算再增 1 行（12 → 13——较原夹高增 2）：即跟至 11——L10 进视口
+    io.bytes = '';
+    resizeTo(io, clock, 13);
+    expect(io.bytes).toContain('L10');
+    expect(io.bytes).not.toContain('L09');
+  });
+
+  it('预算恢复后无帽原样呈现（跨帧）：小屏夹态 → 放大后垫与最小高铺垫回补、指示退场', () => {
+    const { io, clock } = makeInteractive({}, 12);
+    pasteLines(io, 20);
+    clock.advance(1);
+    expect(io.bytes).toContain('↑'); // 夹态——上方有隐藏行
+    io.bytes = '';
+    resizeTo(io, clock, 30);
+    // 预算 29 ≥ 20 + 垫 2 + 状态行 1 = 23——梯不进截断、全量呈现：
+    // DECSTBM 底 = 30 − 23 − R-1 间隔 1 = 6（修前红：30% 帽夹 9 → 固定区 12 → 只写 1;18r）
+    expect(io.bytes).toContain('L01');
+    expect(io.bytes).not.toContain('↑');
+    expect(io.bytes).not.toContain('↓');
+    expect(io.bytes).toContain('\x1b[1;6r');
+  });
+
+  // 中间态锚（R69 首轮冷读 S5 勘正）：「面板只剩 1 行」非父提交形——父提交 cea98f4 旧 30% 帽下
+  // contentRows = 7、旧帽式 15 ≥ 9 面板满高，本锁在父提交绿；只剩 1 行只存在于「帽已
+  // Infinity、帽式仍预留内容地板」的中间态（保底槽突变 M2 即红——锁体是真锁）
+  it('20 行稿配 8 行 select 面板（24 行屏）：面板取满高且编辑器夹态可滚（中间态锚：帽式仍预留内容地板时面板只剩 1 行——非父提交形）', async () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 24);
+    pasteLines(io, 20);
+    pump();
+    io.bytes = ''; // 开层前全量呈现帧不计——只看面板开层后的帧面
+    const choices = Array.from({ length: 8 }, (_, i) => ({ value: `v${i}`, label: `opt-${i}` }));
+    const p = backend.select('ZZQ', choices); // 8 选项 + 标题 1 = 9 行面板
+    pump();
+    // 帽式 = 预算 23 − 状态行 1 − 编辑器保底槽 3 = 19 ≥ 9——面板满高（末项在场）
+    expect(io.bytes).toContain('opt-7');
+    expect(io.bytes).not.toContain('↓ '); // 面板无窗口化——无底部隐藏
+    // 编辑器让位：余量 23 − 面板 9 − 状态行 1 = 13 行 < 内容 20——夹态可滚
+    expect(io.bytes).toContain('↑');
+    expect(io.bytes).toContain('L20');
+    expect(io.bytes).not.toContain('L01');
+    io.emitInput('\x1b'); // esc 取消——收层（裸 esc 走 lone-ESC 判定窗）
+    escapePump(clock);
+    await expect(p).resolves.toBe('');
+  });
+
+  it('夹态视口跟随光标（主屏真键路）：↑ 上移 → 视口提顶、↑ 指示换 ↓；↓ 回尾 → 沉底', () => {
+    const { io, clock } = makeInteractive({}, 7);
+    pasteLines(io, 10);
+    clock.advance(1);
+    // 7 行屏：预算 6 − 状态行 1 = 编辑器 5 行——光标在 L10：显示 L06..L10 + ↑
+    expect(io.bytes).toContain('L06');
+    expect(io.bytes).toContain('↑');
+    expect(io.bytes).not.toContain('↓');
+    io.bytes = '';
+    io.emitInput('\x1b[A'.repeat(9)); // ↑ × 9——光标到 L01 行尾：视口提顶
+    clock.advance(1);
+    expect(io.bytes).toContain('L01');
+    expect(io.bytes).toContain('L02');
+    expect(io.bytes).toContain('↓'); // 下方 5 行隐藏
+    // 终态帧里 ↑ 不再在场（提顶后上方无隐藏）——取末次 ↓ 之后的 diff 段判
+    expect(io.bytes.slice(io.bytes.lastIndexOf('L01'))).not.toContain('↑');
+    io.bytes = '';
+    io.emitInput('\x1b[B'.repeat(9)); // ↓ × 9——回 L10：沉底
+    clock.advance(1);
+    expect(io.bytes).toContain('L10');
+    expect(io.bytes).toContain('↑');
+  });
+
+  /* -------- R69 首轮冷读清偿（07 篇 L211 七勘①② / 八勘①③ / 九勘①②③）——编排层锁 -------- */
+
+  /** 布局探针：拦截 driver.setFixedLayout 记录末帧各段高（单逻辑行折行稿的屏面文本难辨可见视觉行——取布局段高为证） */
+  const probeSegments = (backend: TuiBackend): (() => Record<string, number>) => {
+    const seen: Record<string, number>[] = [];
+    const probe = backend as unknown as {
+      driver: {
+        setFixedLayout(layout: { segments: readonly { id: string; height: number }[] }, options?: unknown): void;
+      };
+    };
+    const orig = probe.driver.setFixedLayout.bind(probe.driver);
+    probe.driver.setFixedLayout = (layout, options) => {
+      const heights: Record<string, number> = {};
+      for (const seg of layout.segments) heights[seg.id] = (heights[seg.id] ?? 0) + seg.height;
+      seen.push(heights);
+      orig(layout, options);
+    };
+    return () => seen.at(-1)!;
+  };
+  /** N 行稿文本（`L01`..`LNN`——seedDraft 整替用；与 pasteLines 同词面） */
+  const draftLines = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `L${String(i + 1).padStart(2, '0')}`).join('\n');
+
+  it.each([
+    { rows: 12, popup: 4, editor: 6 },
+    { rows: 11, popup: 4, editor: 5 },
+    { rows: 6, popup: 1, editor: 3 },
+    { rows: 5, popup: 0, editor: 3 },
+  ])(
+    '弹层余量按编辑器保底槽取式（七勘①编排层）：10 视觉行长稿配 4 行补全弹层入 $rows 行屏 → 弹层 $popup / 编辑器 $editor（修前红：@12 / @11 行屏弹层整隐）',
+    ({ rows, popup, editor }) => {
+      const items = ['opt-a', 'opt-b', 'opt-c', 'opt-d'].map((label) => ({
+        label: `/${label}`,
+        replacement: `/${label} `,
+      }));
+      const { io, backend, clock } = makeInteractive({ autocomplete: { commands: () => items } }, rows);
+      const lastLayout = probeSegments(backend);
+      // 单逻辑行 700 字符（`/h` + 698 × x）：宽 80 内容区 77 列硬折 10 视觉行（≤ 1000 字符不触发粘贴
+      // 标记化）；首 token `/` 起头走命令源、光标在 token 内——弹层 4 条目量高 4
+      io.emitInput(`\x1b[200~${'/h' + 'x'.repeat(698)}\x1b[201~`);
+      clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——查询落层弹层在场
+      const layout = lastLayout();
+      expect(layout.editor).toBe(editor);
+      expect(layout.popup ?? 0).toBe(popup);
+      expect(io.bytes).toContain('↑'); // 编辑器实得 < 内容 10——夹态内滚指示在场
+      if (popup > 0) expect(io.bytes).toContain('opt-a');
+      else expect(io.bytes).not.toContain('opt-a'); // 余量不足 1 行——弹层隐、条目不出屏
+    },
+  );
+
+  it('回搜行计入内容行数（九勘①编排层——修前红：分配 8 行不判夹态、视图隐首行画 ↑）：8 行稿加回搜行入 12 行屏分配 9 行、L01 在场不画 ↑；回搜关闭后恢复原账（自然高 10）', () => {
+    const { io, backend, clock } = makeInteractive({}, 12);
+    const lastLayout = probeSegments(backend);
+    pasteLines(io, 8);
+    clock.advance(1);
+    expect(lastLayout().editor).toBe(10); // 自然高 = 8 + 垫 2（预算 11 充足）
+    io.bytes = '';
+    io.emitInput('\x12'); // ctrl+r 开搜——回搜行在场
+    clock.advance(1);
+    expect(io.bytes).toContain('回搜');
+    expect(lastLayout().editor).toBe(9); // 修前红：8（内容行数不含回搜行）
+    expect(io.bytes).toContain('L01'); // 修前红：视图隐首行
+    expect(io.bytes).not.toContain('↑');
+    io.bytes = '';
+    io.emitInput('\x1b'); // esc 收搜——回搜行离场
+    escapePump(clock);
+    expect(lastLayout().editor).toBe(10); // 回搜行关闭后恢复原账
+    expect(io.bytes).not.toContain('↑');
+  });
+
+  it('1 行稿 + 回搜行 + 4 行弹层入 6 行屏（九勘①三处同取——修前红：保底槽不含回搜行时弹层多占 1 行、编辑器实得全被回搜行吃掉、内容视口 0 行、光标越 region）→ 弹层 2 / 编辑器 2、内容视口 1 行、光标在 region 内', () => {
+    // 真后端里回搜态抑制补全（两态不并陈）——以 layoutFixed 纯函数配分配、真 EditorView 按实得高落位取证
+    const result = layoutFixed(
+      measureBase({ rows: 6, popup: 4, editorMeasure: 6, editorContentRows: 2, editorSearchRows: 1 }),
+    );
+    const heightOf = (id: string): number => result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+    expect(heightOf('popup')).toBe(2);
+    expect(heightOf('editor')).toBe(2);
+    expect(result.editorClampHeight).toBeNull(); // 2 = 内容行数——非夹态
+    // 真视图按实得高 2 落位：回搜行 1 + 内容视口 1 行；光标声明落 region 内
+    const model = new EditorModel();
+    model.setText('only');
+    model.beginHistorySearch(); // 回搜行在场（稿件预览占据——仍 1 行稿）
+    const view = new EditorView(model, { maxVisibleLines: Infinity });
+    view.setFocused(true);
+    expect(view.measure(80)).toBe(6); // 最小高 3 + 垫 2 + 回搜行 1
+    expect(view.contentRows()).toBe(2); // 九勘①：视觉 1 + 回搜 1
+    expect(view.searchRows()).toBe(1);
+    const grid = new CellGrid(80, 2);
+    view.render(grid, { row: 0, col: 0, width: 80, height: 2 });
+    expect(view.visibleRows()).toBe(1); // 内容视口 1 行（修前红：编辑器实得 1 → 0）
+    expect(grid.cursor?.row).toBe(1); // 光标落 region 第 2 行（回搜行之下）——在 region 内
+    expect(grid.cursor?.visible).toBe(true);
+  });
+
+  it('十一勘透传：layoutFixed 把回搜行数透传给分配函数——11 行稿加回搜行入 3 行屏，编辑器段高 2（修前红：透传置 0 → 段高 1、内容视口 0 行；纯函数锁只护本体）', () => {
+    // 预算 2 全给编辑器：下界 1 + 回搜行 1 = 2——编排层透传此前零锁（二轮窄审 N2：突变置 0 时 723 例全绿）
+    const result = layoutFixed(measureBase({ rows: 3, editorMeasure: 13, editorContentRows: 11, editorSearchRows: 1 }));
+    const heightOf = (id: string): number => result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+    expect(heightOf('editor')).toBe(2);
+    expect(result.editorClampHeight).toBe(2); // 夹态（2 < 11）
+    // 对照：同形无回搜行——下界 1
+    const noSearch = layoutFixed(measureBase({ rows: 3, editorMeasure: 13, editorContentRows: 11 }));
+    expect(noSearch.layout.segments.find((s) => s.id === 'editor')?.height ?? 0).toBe(1);
+  });
+
+  it('稿整替即清夹高账（七勘②——修前红：仍显 9）：20 行稿 11 行屏夹 9 → 放大至 12 行余量回 10 保持 9 → seedDraft 整替 15 行稿即显 10（L06 进视口）', () => {
+    const { io, clock, backend } = makeInteractive({}, 11);
+    pasteLines(io, 20);
+    clock.advance(1);
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11'); // 夹 9：L12..L20
+    resizeTo(io, clock, 12); // 余量回 10——夹高迟滞保持 9
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11');
+    io.bytes = '';
+    backend.seedDraft(draftLines(15)); // 整替（setText 路）——清账、按新稿与新余量重算
+    clock.advance(1);
+    expect(io.bytes).toContain('L06'); // 修前红：仍显 9 → L07 起
+    expect(io.bytes).not.toContain('L05');
+  });
+
+  it('增量路不清账（九勘③反例锁）：夹高迟滞保持 9 后逐字符输入 / 退格删行世代不动——仍按原夹高显（误清即显 10）', () => {
+    const { io, clock } = makeInteractive({}, 11);
+    pasteLines(io, 20); // 粘贴入稿——增量路，世代不动
+    clock.advance(1);
+    resizeTo(io, clock, 12); // 余量回 10——保持 9
+    io.bytes = '';
+    io.emitInput('x'); // 逐字符输入——L20 → L20x
+    clock.advance(1);
+    expect(io.bytes).toContain('L20x');
+    expect(io.bytes).not.toContain('L11'); // 账未清——仍 9 行（L12..L20）
+    io.bytes = '';
+    io.emitInput('\x7f'.repeat(5)); // 退格 5 次：删 x / 0 / 2 / L 后再删换行——20 行稿并成 19 行（末行 L19）
+    clock.advance(1);
+    expect(io.bytes).toContain('L19');
+    expect(io.bytes).not.toContain('L10'); // 账未清——9 行（L11..L19）；误清即 10 行（L10 进视口）
+  });
+
+  it('整替世代含 undo／redo 快照恢复（八勘③——修前红：undo 后仍 9 / redo 后仍 10）：15 行稿 → 20 行稿夹 9 保持 9 → undo 回 15 行稿即显 10 → 放大保持 10 → redo 回 20 行稿即显 11', () => {
+    const { io, clock, backend } = makeInteractive({}, 11);
+    backend.seedDraft(draftLines(15)); // A
+    backend.seedDraft(draftLines(20)); // B——setText 压一步 undo 快照（A）
+    clock.advance(1);
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11'); // B 夹 9：L12..L20
+    resizeTo(io, clock, 12); // 余量 10——保持 9
+    io.bytes = '';
+    io.emitInput('\x1bz'); // alt+z undo → A（15 行）：快照恢复即整替——清账 → 10（L06..L15）
+    clock.advance(1);
+    expect(io.bytes).toContain('L06'); // 修前红：仍 9 → L07 起
+    expect(io.bytes).not.toContain('L05');
+    resizeTo(io, clock, 13); // A 余量 11——夹高 10 保持（10 < 15 仍夹态）
+    io.bytes = '';
+    io.emitInput('\x1b[122;4u'); // alt+shift+z redo → B（20 行）：整替清账 → 11（L10..L20）
+    clock.advance(1);
+    expect(io.bytes).toContain('L10'); // 修前红：仍 10 → L11 起
+    expect(io.bytes).not.toContain('L09');
+  });
+
+  it('草稿快照恢复属整替（十勘——应答窗关闭路 `restoreAskDraft` → restoreDraft；修前红：仍显 9）：15 行主稿 → 应答窗内 20 行答稿夹 9 → 关窗恢复主稿即显 10（L06 进视口）', async () => {
+    const { io, backend, clock } = makeInteractive({}, 12);
+    const lastLayout = probeSegments(backend);
+    backend.seedDraft(draftLines(15)); // 主稿 A：预算 11 − 状态行 1 = 10 行 < 15——夹态
+    clock.advance(1);
+    expect(io.bytes).toContain('L06');
+    const asked = backend.input('补充说明？'); // 开窗：setText('') 清稿给应答（整替——账清）
+    clock.advance(1);
+    io.bytes = '';
+    pasteLines(io, 20); // 答稿 B（粘贴——增量路，账不动）：ask 行恒保占 1 → 余量 9 行 < 20——夹 9（L12..L20）
+    clock.advance(1);
+    expect(lastLayout().editor).toBe(9);
+    expect(io.bytes).toContain('L12');
+    expect(io.bytes).not.toContain('L11');
+    io.bytes = '';
+    io.emitInput('\r'); // 答毕关窗：restoreAskDraft → model.restoreDraft(A)——整替清账、按新稿与余量重算
+    clock.advance(1);
+    await expect(asked).resolves.toBe(draftLines(20));
+    expect(lastLayout().editor).toBe(10); // 修前红：迟滞按答稿夹高保持 9
+    expect(io.bytes).toContain('L06'); // 修前红：L07 起——A 的 10 行窗口 L06..L15
+    expect(io.bytes).not.toContain('L05');
+  });
+
+  it('草稿快照恢复属整替（十勘——切焦路 `swapFocusDraft` → restoreDraft；修前红：仍显 11）：s1 15 行稿 → 切 s2 种 20 行稿夹 11 保持 11 → 切回 s1 即显 12（L04 进视口）', () => {
+    const { io, backend, clock } = makeInteractive({}, 13);
+    const lastLayout = probeSegments(backend);
+    backend.seedDraft(draftLines(15)); // s1 主稿 A（切焦时存账）：预算 12 − 状态行 1 = 11 行 < 15——夹 11
+    clock.advance(1);
+    backend.onRepaint('s2', [], null); // 切焦 s2（无账——restoreDraft(undefined) 清稿）
+    clock.advance(1);
+    backend.seedDraft(draftLines(20)); // s2 稿 B：余量 11 → 夹 11（11 < 20）——L10..L20
+    clock.advance(1);
+    io.bytes = '';
+    resizeTo(io, clock, 13); // 同高复 resize——全量重画帧取 B 的可见窗口（diff 帧不足辨）
+    expect(io.bytes).toContain('L10');
+    expect(io.bytes).not.toContain('L09');
+    resizeTo(io, clock, 14); // 余量 12——夹高迟滞保持 11
+    expect(lastLayout().editor).toBe(11);
+    io.bytes = '';
+    backend.onRepaint('s1', [], null); // 切回 s1：swapFocusDraft → model.restoreDraft(A)——整替清账
+    clock.advance(1);
+    expect(lastLayout().editor).toBe(12); // 修前红：迟滞按 B 夹高保持 11
+    expect(io.bytes).toContain('L04'); // A 的 12 行窗口 L04..L15——B（L10..L20）与切换前的 A（L05..L15）均未显过 L04
   });
 });
 
@@ -10274,7 +10740,10 @@ describe('TuiBackend 任务行耗时暂停（挖掘 31 轮 [8]——审批/应�
   });
 
   it('abort 收口同律：信号中止窗内冻结，取消后续走', async () => {
-    const { io, backend, clock, pump } = makeInteractive();
+    // 12 行窗：审批面板（标题 1 + 头间隙 1〔B7 冷读清偿 R168 headerGap 缺省 1——修前 0〕+
+    // 四值行 4 + 底行 1 = 7）+ 编辑器 3 + 状态行 1 = 11 > 缺省 10 行窗——状态行会被牺牲梯
+    // 挤出屏（冻结读数不可见）；计时冻结律与面板行数无关，加高窗保状态行在场
+    const { io, backend, clock, pump } = makeInteractive({}, 12);
     emit(backend, { type: 'agent_start' });
     clock.advance(1000);
     const ac = new AbortController();
@@ -16197,5 +16666,1631 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     const usageRow = usageLines.find((line) => line.startsWith('  非缓存合计:'))!;
     expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2,000'); // formatCount 同数
     expect(usageLines.find((line) => line.startsWith('  合计（含缓存）:'))!.endsWith('11,000')).toBe(true);
+  });
+});
+
+/* ==================================================================================================
+ * 屏幕模型 B6——双模式参数化用例（tui-screen 设计稿 §9.2 / §10 B6 验收）
+ *
+ * `describe.each(['inline', 'owned'])` 驱动同一组交互脚本（MemoryTerminalIO + 假钟）：断言面统一为
+ * 「可见行文本 + 光标位 + 键路由终局」，两模式同一期望；差异只在 owned 专属组（1049 / 鼠标 /
+ * 几何 / 离底提示）。inline 分支的期望与既有用例同值（缺省装配零回归的构造保证——既有 inline
+ * 用例期望值一个不改）。
+ * ================================================================================================== */
+
+type ScreenMode = 'inline' | 'owned';
+
+/** owned 驱动工厂（编排层接线回调面经工厂注入——宿主 `transcriptMode: 'owned'` 同形） */
+const ownedDriverFactory: ScreenDriverFactory = (io, options) => new OwnedDriver(io, options);
+
+/** footer 段集注入（离底提示的承载位——V-4 三行栈行 2 教学提示位；无 footer 旧形无提示位） */
+const FOOTER_RIG = {
+  tiers: () => ({ mode: 'chat', thinking: null, sandbox: 'write', sandboxDanger: false }),
+  cwdLabel: () => '/w',
+};
+
+/** 双模式 rig：同一交互脚本两模式各跑一遍——owned 经驱动工厂注入、几何 16 行给转录区留位 */
+function makeModeRig(mode: ScreenMode, options: Partial<TuiBackendOptions> = {}, rows = 16, keepStartBytes = false) {
+  const io = new MemoryTerminalIO(COLS, rows);
+  const clock = new ManualClock();
+  const calls: RigCalls = { submitted: [], interrupted: [], quit: 0, dispatched: [] };
+  const backend = new TuiBackend(io, {
+    externalEditor: async () => ({ status: 'missing-editor' as const }),
+    schedule: clock.schedule,
+    cancelSchedule: clock.cancel,
+    now: clock.now,
+    fpsCap: 1e6,
+    sessionId: 's1',
+    onSubmit: (sessionId, text) => calls.submitted.push([sessionId, text]),
+    onInterrupt: (sessionId) => calls.interrupted.push(sessionId),
+    onQuit: () => {
+      calls.quit += 1;
+    },
+    ...(mode === 'owned' ? { driver: ownedDriverFactory } : {}),
+    ...options,
+  });
+  backend.start();
+  if (!keepStartBytes) io.bytes = ''; // start 编舞字节不计入交互断言
+  return { io, backend, clock, calls, mode, pump: () => clock.advance(1) };
+}
+
+/**
+ * 帧末光标声明（两模式同一断言面）：owned 经 Engine 帧尾 `SHOW_CURSOR + cup` 落位（隐 → `HIDE_CURSOR`）；
+ * inline 由 MainScreen 直写 cup。返回可见光标位（0 基）或 null（隐藏 / 无声明）。
+ */
+function cursorStateOf(out: string): { row: number; col: number } | null {
+  const re = /\x1b\[(\d+);(\d+)H/g;
+  let last: { row: number; col: number } | null = null;
+  const shown = out.lastIndexOf('\x1b[?25h');
+  const hidden = out.lastIndexOf('\x1b[?25l');
+  if (shown >= 0 && shown > hidden) {
+    // 显式显示：取 SHOW_CURSOR 之后的第一个 cup
+    const m = /\x1b\[(\d+);(\d+)H/.exec(out.slice(shown));
+    return m === null ? null : { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };
+  }
+  if (hidden >= 0 && hidden > shown) return null; // 显式隐藏
+  for (let m = re.exec(out); m !== null; m = re.exec(out)) last = { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };
+  return last;
+}
+
+/** 可见行文本（ANSI 剥除——两模式同一断言面） */
+const seen = (out: string): string => stripAnsi(out);
+
+/** 字节计数 */
+const countOf = (out: string, seq: string): number => out.split(seq).length - 1;
+
+/** 驱动只读穿透（owned 专属断言的观测面——结构化穿透同 draftTextOf 先例） */
+interface DriverFace {
+  readonly geometry: { columns: number; ownsScreen: boolean; mouseReachable: boolean };
+  readonly transcriptInteraction: { kind: string; footerText?: string } | null;
+  readonly presentation?: 'compact' | 'detailed';
+  readonly lifecycle: string;
+}
+const driverOf = (backend: TuiBackend): DriverFace => (backend as unknown as { driver: DriverFace }).driver;
+
+/** 挂起 / 复起链 drainInput 闲窗驱动（同真挂起 describe 的 settle） */
+const settleSuspend = async (clock: ManualClock): Promise<void> => {
+  for (let elapsed = 0; elapsed < 2000; elapsed += 10) {
+    clock.advance(10);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+};
+
+/** 信号收账桩（同真挂起 describe 的 MemorySignals——零真进程纪律） */
+class RigSignals implements ProcessSignalsSeam {
+  readonly kills: Array<[number, string]> = [];
+  private readonly contListeners: Array<() => void> = [];
+  readonly pid = 4242;
+  constructor(readonly platform: string = 'darwin') {}
+  kill(pid: number, signal: string): void {
+    this.kills.push([pid, signal]);
+  }
+  on(signal: string, cb: () => void): () => void {
+    if (signal !== 'SIGCONT') return () => {};
+    this.contListeners.push(cb);
+    return () => {
+      const i = this.contListeners.indexOf(cb);
+      if (i >= 0) this.contListeners.splice(i, 1);
+    };
+  }
+  emitCont(): void {
+    for (const cb of [...this.contListeners]) cb();
+  }
+}
+
+/** user 消息投影（会话切换用例） */
+function userMessage(text: string): AgentMessage {
+  return { role: 'user', content: [{ type: 'text', text }], timestamp: 1 };
+}
+
+describe.each<ScreenMode>(['inline', 'owned'])('TuiBackend 双模式参数化（B6 §9.2）——[%s]', (mode) => {
+  it('键路由：字符入稿 + 光标落草稿行末 + enter 提交（两模式同一期望）', () => {
+    const { io, calls, pump } = makeModeRig(mode);
+    io.emitInput('hi');
+    pump();
+    expect(seen(io.bytes)).toContain('hi');
+    expect(cursorStateOf(io.bytes)?.col).toBe(2 + 2); // `› ` 前缀 2 列 + 文宽 2（0 基）
+    io.emitInput('\r');
+    pump();
+    expect(calls.submitted).toEqual([['s1', 'hi']]);
+  });
+
+  it('ctrl+c 三态：非空稿清稿不退 → 忙态空稿打断 → 闲态空稿直退', () => {
+    const { io, calls, pump, backend } = makeModeRig(mode);
+    io.emitInput('x');
+    pump();
+    expect(draftTextOf(backend)).toBe('x');
+    io.emitInput('\x03');
+    pump();
+    expect(draftTextOf(backend)).toBe(''); // ⑤ 清稿入史（不中断不退出）
+    expect(calls.quit).toBe(0);
+    expect(calls.interrupted).toEqual([]);
+    // 忙态（message_start 起流）+ 空稿 → ctrl+c 打断
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    pump();
+    io.emitInput('\x03');
+    pump();
+    expect(calls.interrupted).toEqual(['s1']);
+    expect(calls.quit).toBe(0);
+    // 闲态空稿 → 直退（agent_end 收流归闲）
+    emit(backend, { type: 'message_end', message: assistantMsg('') });
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    pump();
+    io.emitInput('\x03');
+    expect(calls.quit).toBe(1);
+  });
+
+  it('瞬时行：notify 落屏可见（inline 进 scrollback / owned 进转录行缓冲）', () => {
+    const { io, pump, backend } = makeModeRig(mode);
+    backend.notify('提示-zqx');
+    pump();
+    expect(seen(io.bytes)).toContain('提示-zqx');
+  });
+
+  it('空态引导：起屏可见、起草稿即退场（两模式同一期望）', () => {
+    const rig = makeModeRig(mode, {}, 16, true); // 保留 start 字节：引导随首画落地
+    const { io, backend } = rig;
+    rig.pump();
+    expect(seen(io.bytes)).toContain('输入消息开始对话');
+    io.reset();
+    io.emitInput('a');
+    rig.pump();
+    expect(draftTextOf(backend)).toBe('a');
+    expect(seen(io.bytes)).not.toContain('输入消息开始对话'); // 起草稿期引导不在场
+  });
+
+  it('主题换装：setThemeChoice 换板后后续帧按新板渲染（两模式同一期望；owned 视图随新修订号重同步——同值零噪帧）', () => {
+    const { io, pump, backend } = makeModeRig(mode, { footer: FOOTER_RIG });
+    pump();
+    io.reset();
+    backend.setThemeChoice('light', null);
+    pump();
+    expect(backend.themeChoice).toBe('light'); // 换装单源路生效
+    // 换板后首帧：16 档降采下固定区样式可逐格同值（owned 整帧零写出是正确行为——零噪帧），
+    // 以换装后键入渲染为统一判据
+    io.reset();
+    io.emitInput('z');
+    pump();
+    expect(draftTextOf(backend)).toBe('z');
+    expect(seen(io.bytes)).toContain('z');
+    if (mode === 'owned') {
+      expect(driverOf(backend).presentation).toBe('compact'); // 换装不动呈现态
+      expect(io.bytes).not.toContain('\x1b[?1049');
+    }
+  });
+
+  it('resize：几何变更后重排、草稿保留（两模式同一期望）', () => {
+    const { io, backend, clock } = makeModeRig(mode);
+    io.emitInput('ab');
+    clock.advance(1);
+    io.reset();
+    io.columns = 100;
+    io.rows = 20;
+    io.emitResize();
+    clock.advance(100); // 事件帧即刻固定区重画 + 75ms 权威重建
+    expect(draftTextOf(backend)).toBe('ab');
+    expect(io.frames.length).toBeGreaterThan(0);
+    expect(driverOf(backend).geometry.ownsScreen).toBe(mode === 'owned');
+    expect(driverOf(backend).geometry.columns).toBe(100);
+  });
+
+  it('stop 复原：出屏串在场、终态 raw 复先验（owned 1049l 恰一次 / inline 恒不碰 1049）', () => {
+    const { io, backend } = makeModeRig(mode);
+    io.reset();
+    backend.stop();
+    expect(io.bytes).toContain('\x1b[<u'); // kitty 弹栈（出屏公共头）
+    expect(io.bytes).toContain('\x1b[?2004l'); // 粘贴关
+    expect(io.raw).toBe(false);
+    expect(countOf(io.bytes, '\x1b[?1049l')).toBe(mode === 'owned' ? 1 : 0);
+  });
+
+  it('会话切换清屏重建：切焦后旧会话行不再可见、回切复原（owned 每会话一份视图、零 1049 往返）', () => {
+    const { io, backend, clock } = makeModeRig(mode);
+    emit(backend, { type: 'message_start', role: 'user' });
+    emit(backend, { type: 'message_end', message: userMessage('旧会话正文') });
+    clock.advance(1);
+    expect(seen(io.bytes)).toContain('旧会话正文');
+    io.reset();
+    backend.onRepaint('s2', [], null);
+    clock.advance(1);
+    expect(io.bytes).toContain(oscTitle(`berry-agent · ${shortIdOf('s2')}`)); // OSC title 点缀新焦短 id
+    // 旧会话正文不在新会话帧里（inline：REPAINT_PURGE_CLEAR 清 scrollback；owned：diff 驱动陈行 EL 清）
+    expect(seen(io.bytes)).not.toContain('旧会话正文');
+    expect(io.bytes).not.toContain('\x1b[?1049'); // 会话切换零 1049 往返
+    // 回切：行集重建可见（owned：该会话视图记录保留——阅读位与缓存原地）
+    io.reset();
+    backend.onRepaint('s1', [userMessage('旧会话正文')], null);
+    clock.advance(1);
+    expect(seen(io.bytes)).toContain('旧会话正文');
+  });
+
+  it('suspend / resume（外编 ctrl+g）：出屏 → 外编 → 复起全量重绘、草稿保留（两模式同一期望）', async () => {
+    const { io, backend, clock } = makeModeRig(mode);
+    io.emitInput('ab');
+    clock.advance(1);
+    io.reset();
+    io.emitInput('\x07'); // ctrl+g
+    await settleSuspend(clock);
+    expect(draftTextOf(backend)).toBe('ab'); // missing-editor 桩：草稿未改动
+    expect(io.bytes).toContain('\x1b[<u'); // 出屏（kitty 弹栈）
+    expect(io.bytes).toContain('\x1b[?2004h'); // 复起进屏（粘贴开）
+    expect(backend.lifecycle).toBe('running');
+    // 复起后输入路回归
+    io.emitInput('c');
+    clock.advance(1);
+    expect(draftTextOf(backend)).toBe('abc');
+  });
+
+  it('suspend / resume（ctrl+z 真挂起）：SIGTSTP → SIGCONT 复起重进、输入路回归（两模式同一期望）', async () => {
+    const signals = new RigSignals();
+    const { io, backend, clock } = makeModeRig(mode, { processSignals: signals });
+    io.emitInput('\x1a');
+    await settleSuspend(clock);
+    expect(signals.kills).toEqual([[signals.pid, 'SIGTSTP']]);
+    expect(backend.lifecycle).toBe('suspended');
+    io.reset();
+    signals.emitCont();
+    await settleSuspend(clock);
+    expect(backend.lifecycle).toBe('running');
+    expect(io.bytes).toContain('\x1b[?2004h'); // 复起进屏串
+    io.emitInput('q');
+    clock.advance(1);
+    expect(draftTextOf(backend)).toBe('q');
+  });
+
+  it('ask 四原语收屏扇出 + 视图栈模态独占：full 视图在场 → collapseAltScreen → confirm 开层吃键 → esc 保守值收口', async () => {
+    const rig = makeModeRig(mode, { footer: FOOTER_RIG });
+    const { io, backend } = rig;
+    rig.pump();
+    expect(backend.openHelp([])).toBe(true);
+    rig.pump();
+    expect(backend.hasProtectedUiState()).toBe(true);
+    // 收副屏（ask 入口扇出）→ 主屏回在场（owned：同屏换根回 owned 帧、零 1049 往返）
+    io.reset();
+    backend.collapseAltScreen();
+    rig.pump();
+    expect(backend.hasProtectedUiState()).toBe(false);
+    expect(backend.lifecycle).toBe('running');
+    // inline：1049 往返（ALT_LEAVE + ALT_ENTER 在场）；owned：同屏换根——收屏零 1049 往返、composer 回场
+    if (mode === 'inline')
+      expect(countOf(io.bytes, '\x1b[?1049l')).toBeGreaterThanOrEqual(1); // 副屏出场（1049 往返）
+    else expect(io.bytes).not.toContain('\x1b[?1049'); // 同屏换根——零 1049 往返
+    expect(seen(io.bytes)).toContain('›'); // composer 回场
+    // confirm 面板开层：模态独占——打字不入稿、面板期无 composer 光标
+    let settled: boolean | undefined;
+    const p = backend.confirm('继续吗').then((v) => {
+      settled = v;
+      return v;
+    });
+    rig.pump();
+    expect(backend.hasProtectedUiState()).toBe(true);
+    expect(seen(io.bytes)).toContain('继续吗');
+    io.emitInput('x');
+    rig.pump();
+    expect(draftTextOf(backend)).toBe(''); // 打字被面板吃（栈非空恒返 true——未消费键不穿透）
+    expect(settled).toBeUndefined();
+    rig.clock.advance(1500);
+    io.emitInput('\x1b');
+    escapePump(rig.clock); // lone-ESC 判定窗推进（30ms）——esc 结算面板
+    await p;
+    expect(settled).toBe(false); // esc 保守值收口
+    expect(backend.hasProtectedUiState()).toBe(false);
+    rig.pump();
+    expect(cursorStateOf(io.bytes)).not.toBeNull(); // composer 光标回场
+    expect(draftTextOf(backend)).toBe('');
+    // select 面板同路（开层 → esc 保守值 ''）——R94 过渡守卫 1s 窗先过（连发 esc 会被吞）
+    const sp = backend.select('选一项', [{ value: 'a', label: '甲' }]);
+    rig.pump();
+    expect(backend.hasProtectedUiState()).toBe(true);
+    expect(seen(io.bytes)).toContain('选一项');
+    rig.clock.advance(1500);
+    io.emitInput('\x1b');
+    escapePump(rig.clock);
+    await expect(sp).resolves.toBe('');
+    // input 应答车（非面板——编辑器接管）+ approval 面板（owned 为 Inline 视图替换 composer）
+    const ip = backend.input('问题');
+    rig.pump();
+    expect(seen(io.bytes)).toContain('问题');
+    io.emitInput('答\r');
+    rig.pump();
+    await expect(ip).resolves.toBe('答');
+    rig.clock.advance(1500); // R94 守卫窗（input 应答车 enter 结算不武装——防御性过窗）
+    const ap = backend.askApproval('s1', { summary: '执行命令' });
+    rig.pump();
+    expect(backend.hasProtectedUiState()).toBe(true);
+    expect(seen(io.bytes)).toContain('执行命令');
+    rig.clock.advance(1500);
+    io.emitInput('\x1b');
+    escapePump(rig.clock);
+    await expect(ap).resolves.toBe('cancel');
+    expect(backend.hasProtectedUiState()).toBe(false);
+  });
+
+  it('ctrl+t 两模式分诊（B6 × Wave 8）：inline = /history 开转录回看器；owned = 呈现切换（零 1049、零 3J）', () => {
+    const dispatched: string[] = [];
+    const { io, backend, clock } = makeModeRig(mode, {
+      dispatchCommand: (line) => {
+        dispatched.push(line);
+        return Promise.resolve(true);
+      },
+    });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    emit(backend, { type: 'message_end', message: assistantMsg('正文') });
+    clock.advance(1);
+    io.reset();
+    io.emitInput('\x14'); // ctrl+t（global.open-transcript）
+    clock.advance(1);
+    if (mode === 'inline') {
+      expect(dispatched).toEqual(['/history']);
+      expect(io.bytes).not.toContain('\x1b[?1049');
+    } else {
+      expect(driverOf(backend).presentation).toBe('detailed'); // set_presentation
+      expect(dispatched).toEqual([]);
+      expect(io.bytes).not.toContain('\x1b[3J'); // 标脏请帧——非权威重建
+      expect(io.bytes).not.toContain('\x1b[?1049');
+      clock.advance(1);
+      io.reset();
+      io.emitInput('\x14');
+      clock.advance(1);
+      expect(driverOf(backend).presentation).toBe('compact');
+    }
+  });
+});
+
+describe('TuiBackend owned 专属（B6）：驱动注入 / 双监听零字节 / 首帧就绪 / 离底提示（协调者补充项 k / l）', () => {
+  it('驱动注入：缺省装配仍是 InlineDriver（inline 零回归的构造保证）；owned 工厂注入即 ownsScreen', () => {
+    const inlineRig = makeModeRig('inline');
+    expect(driverOf(inlineRig.backend).geometry).toMatchObject({ ownsScreen: false, mouseReachable: false });
+    expect(inlineRig.backend.lifecycle).toBe('running');
+    const ownedRig = makeModeRig('owned');
+    expect(driverOf(ownedRig.backend).geometry).toMatchObject({ ownsScreen: true, mouseReachable: false });
+    expect(ownedRig.io.frames.length).toBeGreaterThan(0);
+  });
+
+  it('双监听零字节：owned 下编排层 handleInput 不装——共享 io 同一时刻监听数恰 1、单字节单事件（Engine 独占输入）', () => {
+    const { io, backend, pump } = makeModeRig('owned');
+    expect((io as unknown as { inputListeners: Set<unknown> }).inputListeners.size).toBe(1);
+    io.emitInput('h');
+    pump();
+    expect(draftTextOf(backend)).toBe('h'); // 单字节恰一事件（双份解码会成 'hh'）
+    io.emitInput('i');
+    pump();
+    expect(draftTextOf(backend)).toBe('hi');
+    expect((io as unknown as { inputListeners: Set<unknown> }).inputListeners.size).toBe(1);
+  });
+
+  it('首帧就绪才进屏：start 字节流里进屏模式串之后紧接完整首帧（布局 + 行集先于 start 就位）', () => {
+    const io = new MemoryTerminalIO(COLS, 16);
+    const backend = new TuiBackend(io, {
+      driver: ownedDriverFactory,
+      hourCycle: 'h23',
+      // 会话头卡（R-7 / R29 去框平面形——构造期定格首块；owned 下经 TranscriptView 钉顶）
+      sessionHeader: { version: '9.9.9', model: 'dummy/model-x', directory: '/w' },
+    });
+    backend.start();
+    // 帧 0 = 进屏模式串（1049h + 公共尾）；帧 1 = 首帧（头卡 + 引导 + composer + 状态行——同步直出
+    // 档下随 engine.start 即落；异步档由驱动 renderNow 立即补——进屏到首帧之间零空白 tick）；帧 2 = OSC
+    // title 基线（onStartEnter——件 7）
+    expect(io.frames[0]).toContain('\x1b[?1049h');
+    expect(io.frames[0]).not.toContain('\x1b[?1002');
+    const first = seen(io.frames[1] ?? '');
+    expect(first).toContain('>_ berry-agent'); // 头卡钉顶（去框平面形——R-7 构造期定格首块）
+    expect(first).toContain('输入消息开始对话'); // 空态引导（转录区中央）
+    expect(first).toContain('›'); // composer 草稿态
+    expect(io.frames[2]).toContain('\x1b]0;'); // title 基线（件 7）
+    expect(io.frames.length).toBe(3);
+    expect(first.indexOf('>_ berry-agent')).toBeLessThan(first.indexOf('输入消息开始对话')); // 头卡在顶、引导居中
+  });
+
+  it('离底提示 (k)：pageup 离底后 footer 教学位示「pgup/pgdn 翻页 · esc/enter 回到底部」，回到底随后退场', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    const { io, backend, calls } = rig;
+    // 内容超一屏（12 行屏：转录区约 4 行）
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    expect(seen(io.bytes)).toContain('正文-5');
+    io.reset();
+    io.emitInput('\x1b[5~'); // pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    expect(seen(io.bytes)).toContain('回到底部'); // footer 行 2 教学位承载离底提示
+    expect(cursorStateOf(io.bytes)).toBeNull(); // composer 让光标给 footer（期 1 隐）
+    // enter 回最新 → 提示退场、光标回 composer
+    io.reset();
+    io.emitInput('\r');
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull();
+    expect(seen(io.bytes)).not.toContain('回到底部');
+    expect(cursorStateOf(io.bytes)).not.toBeNull();
+    expect(seen(io.bytes)).toContain('快捷键'); // 闲态教学提示回场（`? 快捷键`）
+    // Codex 口径（owned_transcript.rs 头注「Plain Enter returns an empty composer to latest」）：
+    // 非空稿离底态 enter 归提交（不吞稿）——空稿才回最新；esc 在非空稿离底态仍回最新
+    io.emitInput('草');
+    rig.pump();
+    io.emitInput('\x1b[5~');
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    rig.clock.advance(1500); // 过 R94 守卫窗
+    io.emitInput('\r');
+    rig.pump();
+    expect(calls.submitted).toEqual([['s1', '草']]); // enter 归提交（不吞稿）
+    expect(draftTextOf(backend)).toBe(''); // 提交清稿
+  });
+
+  it('全量可见离底态 (l)：内容不足一屏时 footer 不出「回到底部」提示，enter / esc 仍清离底态', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    const { io, backend } = rig;
+    // 两块短内容：矮视口（12 行——转录区约 4 行）下超一屏可离底
+    for (const text of ['短-1', '短-2']) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(text) });
+    }
+    rig.pump();
+    // 先在矮视口离底，再拉高视口让全量可见（io.rows 变更 + resize）
+    io.emitInput('\x1b[5~'); // pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    io.rows = 40;
+    io.emitResize();
+    rig.clock.advance(100); // 事件帧 + 75ms 权威重建收敛
+    expect(driverOf(backend).transcriptInteraction).toEqual({ kind: 'scrolled' }); // 仍离底（无 footerText）
+    // 收敛态（末次写出帧）：无可滚内容——不出提示、光标回 composer
+    //（视口拉高的首帧教学位仍带上一帧提示——交互态随帧渲染更新，75ms 内对账收敛，见报告）
+    const settledFrame = io.frames[io.frames.length - 1] ?? '';
+    expect(seen(settledFrame)).not.toContain('回到底部');
+    expect(driverOf(backend).transcriptInteraction?.footerText).toBeUndefined();
+    io.emitInput('\r');
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull(); // enter 仍清离底态
+    expect(cursorStateOf(io.frames[io.frames.length - 1] ?? '')).not.toBeNull(); // 底随态光标回 composer
+  });
+
+  it('ApprovalPanel 在 owned 为 Inline 视图入视图栈（替换 composer 位、草稿保留）；inline 维持底栈带（B6 冷读 F3-2：原型判别改锁行为）', async () => {
+    // owned：16 行屏 + 10 行稿——面板满高不被帽夹、编辑器出流（提示符 `›` 与草稿不在场）、草稿保留
+    const owned = makeModeRig('owned', {}, 16);
+    owned.io.emitInput('\x1b[200~' + Array.from({ length: 10 }, (_, i) => `草-${i}`).join('\n') + '\x1b[201~');
+    owned.pump();
+    const probe = probeLayout(owned.backend);
+    owned.io.reset();
+    const ap = owned.backend.askApproval('s1', { summary: '执行命令' });
+    owned.pump();
+    const stackViews = (
+      owned.backend as unknown as { stack: { contents: readonly { presentation?(): string; fixedSlot?(): string }[] } }
+    ).stack.contents;
+    expect(stackViews.some((v) => v.presentation?.() === 'inline' && v.fixedSlot?.() === 'approval')).toBe(true); // 声明位（B7 起 ApprovalPanel 自带——零增量子类已删）
+    expect(draftTextOf(owned.backend)).toContain('草-9'); // 草稿保留（只不呈现）
+    const layout = probe.seen.at(-1)!;
+    expect(layout.ids).not.toContain('editor'); // 编辑器被 Inline 视图替换——出流（修前红 M03：ownedEditorReplaced 恒 false → 编辑器在流）
+    expect(seen(owned.io.bytes)).toContain('执行命令');
+    expect(seen(owned.io.bytes)).not.toContain('草-'); // 编辑器提示符与草稿不在场
+    const reference = new ApprovalPanel({
+      title: '执行命令',
+      options: [
+        { value: 'approve', label: '批准' },
+        { value: 'reject', label: '拒绝' },
+        { value: 'cancel', label: '取消' },
+      ],
+    });
+    expect(layout.heights.approval).toBe(reference.measure(80)); // 面板满高（不被帽夹）
+    owned.io.emitInput('\x1b');
+    escapePump(owned.clock);
+    await ap;
+    owned.pump();
+    expect(seen(owned.io.bytes)).toContain('›'); // 关视图回 composer
+    expect(draftTextOf(owned.backend)).toContain('草-9');
+    // inline 对照：同一 ApprovalPanel 本体入栈、承载仍走编排层 approval 底栈带段（编辑器在流）
+    const inline = makeModeRig('inline', {}, 16);
+    const inlineProbe = probeLayout(inline.backend);
+    const ip = inline.backend.askApproval('s1', { summary: '执行命令' });
+    inline.pump();
+    const inlineViews = (inline.backend as unknown as { stack: { contents: readonly object[] } }).stack.contents;
+    expect(inlineViews).toHaveLength(1);
+    expect(Object.getPrototypeOf(inlineViews[0]!)).toBe(ApprovalPanel.prototype);
+    const inlineLayout = inlineProbe.seen.at(-1)!;
+    expect(inlineLayout.ids).toContain('editor');
+    expect(inlineLayout.ids.indexOf('status')).toBeLessThan(inlineLayout.ids.indexOf('approval')); // 底栈带：footer 之后
+    inline.io.emitInput('\x1b');
+    escapePump(inline.clock);
+    await ip;
+  });
+});
+
+/* ==================================================================================================
+ * 屏幕模型 B6 首轮冷读清偿回归锁（甲路 B-1 / F-1；乙路 F1 / F2 / F3 九组 / S6 / S7——
+ * 甲路报告 screen-b6-cr1-a.md、乙路报告 screen-b6-cr1-b.md；主控裁定见 briefs/screen-b6-fix.md）。
+ * 修前红纪律：B-1 / F-1 / F1 / F2 对修前实现实红；F3 属回归锁缺口（现实现正确）——各锁对
+ * 冷读突变清单的对应突变实红（突变复核记录见清偿报告）。
+ * ================================================================================================== */
+
+/**
+ * owned 帧流屏面重建（行级）：只认 CUP 定位 + 可见字符落格、`EL` 自当前列清到行尾；SGR / 模式串 /
+ * OSC 忽略。宽格（CJK）按 1 格计——列位不作断言面，只取「行」级文本（composer 行位 / 弹层行位 /
+ * 转录区可见行）。owned 帧差分恒以 CUP 行首起写，重建即屏面真相。
+ */
+function screenRowsFrom(frames: readonly string[], rows: number, columns = 200): string[] {
+  const cells: string[][] = Array.from({ length: rows }, () => Array.from({ length: columns }, () => ' '));
+  let row = 0;
+  let col = 0;
+  for (const frame of frames) {
+    let i = 0;
+    while (i < frame.length) {
+      if (frame[i] === '\x1b') {
+        const rest = frame.slice(i);
+        const cup = /^\x1b\[(\d+);(\d+)H/.exec(rest);
+        if (cup !== null) {
+          row = Number(cup[1]) - 1;
+          col = Number(cup[2]) - 1;
+          i += cup[0].length;
+          continue;
+        }
+        if (rest.startsWith('\x1b[K')) {
+          if (row >= 0 && row < rows) for (let c = Math.max(0, col); c < columns; c++) cells[row]![c] = ' ';
+          i += 3;
+          continue;
+        }
+        const csi = /^\x1b\[[0-9;?<>]*[A-Za-z]/.exec(rest);
+        if (csi !== null) {
+          i += csi[0].length;
+          continue;
+        }
+        const osc = /^\x1b\][^\x07\x1b]*(\x07|\x1b\\)/.exec(rest);
+        if (osc !== null) {
+          i += osc[0].length;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (frame[i] === '\r') {
+        col = 0;
+        i += 1;
+        continue;
+      }
+      if (frame[i] === '\n') {
+        row = Math.min(rows - 1, row + 1);
+        i += 1;
+        continue;
+      }
+      if (row >= 0 && row < rows && col >= 0 && col < columns) cells[row]![col] = frame[i]!;
+      col += 1;
+      i += 1;
+    }
+  }
+  return cells.map((line) => line.join('').replace(/\s+$/u, ''));
+}
+
+/** 布局探针（owned 断言面：拦截 driver.setFixedLayout 记录段表与 SurfaceOptions 下发位） */
+interface LayoutProbe {
+  readonly ids: string[];
+  readonly heights: Record<string, number>;
+  /** 段序逐段高（同 id 多段时的序断言面） */
+  readonly heightList: number[];
+  readonly total: number;
+  readonly options: { popupPlacement?: string; unfocused?: boolean } | undefined;
+}
+function probeLayout(backend: TuiBackend): { readonly seen: LayoutProbe[] } {
+  const seen: LayoutProbe[] = [];
+  const probe = backend as unknown as {
+    driver: {
+      setFixedLayout(
+        layout: { total: number; segments: readonly { id: string; height: number }[] },
+        options?: { popupPlacement?: string; unfocused?: boolean },
+      ): void;
+    };
+  };
+  const orig = probe.driver.setFixedLayout.bind(probe.driver);
+  probe.driver.setFixedLayout = (layout, options) => {
+    const heights: Record<string, number> = {};
+    for (const seg of layout.segments) heights[seg.id] = (heights[seg.id] ?? 0) + seg.height;
+    seen.push({
+      ids: layout.segments.map((seg) => seg.id),
+      heights,
+      heightList: layout.segments.map((seg) => seg.height),
+      total: layout.total,
+      options,
+    });
+    orig(layout, options);
+  };
+  return { seen };
+}
+
+/** 不处理 ctrl+c 的 full 视图桩（B-1「面板不处理的面也不得退出」负例） */
+function ignoringFullView(label: string, received: import('../../engine/types.js').InputEvent[]) {
+  return {
+    measure: () => 3,
+    render: (
+      buffer: { writeText(row: number, col: number, text: string): void },
+      region: { row: number; col: number },
+    ) => {
+      buffer.writeText(region.row, region.col, label);
+    },
+    handleEvent: (ev: import('../../engine/types.js').InputEvent): boolean => {
+      received.push(ev);
+      return false; // 忽略——不关层
+    },
+  };
+}
+
+describe.each<ScreenMode>(['inline', 'owned'])(
+  'B6 冷读清偿 B-1：full 视图在场 ctrl+c / escape 归面板（[%s]）',
+  (mode) => {
+    it.each(['idle', 'busy'] as const)(
+      '%s 态：/help 开层后 ctrl+c = 面板收屏、onQuit / onInterrupt 零调用',
+      (state) => {
+        const rig = makeModeRig(mode);
+        const { io, backend, calls } = rig;
+        if (state === 'busy') {
+          emit(backend, { type: 'message_start', role: 'assistant' });
+          rig.pump();
+        }
+        io.reset();
+        expect(backend.openHelp([])).toBe(true);
+        rig.pump();
+        expect(backend.hasProtectedUiState()).toBe(true);
+        io.emitInput('\x03');
+        rig.pump();
+        expect(backend.hasProtectedUiState()).toBe(false); // 面板收屏（面板自处理 ctrl+c——R157「收屏不打断」）
+        expect(calls.quit).toBe(0); // 修前红（owned）：闲态 ctrl+c 直落 onQuit——应用退出、面板留在屏上
+        expect(calls.interrupted).toEqual([]); // 修前红（owned busy）：ctrl+c 直落 onInterrupt——在飞 run 被打断
+        expect(backend.lifecycle).toBe('running');
+        // 主屏输入路回归：后续键入落稿
+        io.emitInput('z');
+        rig.pump();
+        expect(draftTextOf(backend)).toBe('z');
+        if (state === 'busy') {
+          emit(backend, { type: 'message_end', message: assistantMsg('') });
+          emit(backend, { type: 'agent_end', status: 'completed' });
+        }
+      },
+    );
+
+    it('escape 同形：面板收屏、零退出零中断（两模式同一期望）', () => {
+      const rig = makeModeRig(mode);
+      const { io, backend, calls } = rig;
+      io.reset();
+      expect(backend.openHelp([])).toBe(true);
+      rig.pump();
+      io.emitInput('\x1b');
+      escapePump(rig.clock);
+      expect(backend.hasProtectedUiState()).toBe(false);
+      expect(calls.quit).toBe(0);
+      expect(calls.interrupted).toEqual([]);
+      expect(backend.lifecycle).toBe('running');
+    });
+
+    it.each(['idle', 'busy'] as const)(
+      '%s 态：面板不处理 ctrl+c 的面——事件止于模态栈（不退不中断、面板不关）',
+      (state) => {
+        const rig = makeModeRig(mode);
+        const { io, backend, calls } = rig;
+        if (state === 'busy') {
+          emit(backend, { type: 'message_start', role: 'assistant' });
+          rig.pump();
+        }
+        const received: import('../../engine/types.js').InputEvent[] = [];
+        const driver = driverOf(backend) as unknown as {
+          fullOpen: boolean;
+          openFull(view: ReturnType<typeof ignoringFullView>): { close(): void } | null;
+        };
+        io.reset();
+        const handle = driver.openFull(ignoringFullView('STUBFULL', received));
+        expect(handle).not.toBeNull();
+        rig.pump();
+        io.emitInput('\x03');
+        rig.pump();
+        // 两模式同一所有权模型：ctrl+c 先交栈顶面板 handleEvent；面板忽略 → 事件止于层②（模态独占不穿透）
+        expect(received.filter((ev) => ev.kind === 'key')).toHaveLength(1);
+        expect(driver.fullOpen).toBe(true); // 面板未关（自己不处理 ctrl+c）
+        expect(calls.quit).toBe(0);
+        expect(calls.interrupted).toEqual([]);
+        if (mode === 'owned') expect(backend.lifecycle).toBe('running'); // owned 同屏换根——主屏不挂起
+        handle!.close();
+      },
+    );
+  },
+);
+
+describe.each<ScreenMode>(['inline', 'owned'])('B6 冷读清偿 F-1：注意态标题只按非 full 视图计（[%s]）', (mode) => {
+  it('开 full 视图：标题帧零写出、attentionOn 不变、闪烁窗零拍；inline 视图（confirm）仍开注意态', async () => {
+    const rig = makeModeRig(mode);
+    const { io, backend } = rig;
+    rig.pump();
+    const osc = (backend as unknown as { osc: { attentionOn: boolean } }).osc;
+    const titleFrames = (): string[] => io.frames.filter((f) => f.includes('\x1b]0;'));
+    expect(osc.attentionOn).toBe(false);
+    io.reset();
+    expect(backend.openHelp([])).toBe(true);
+    rig.pump();
+    expect(titleFrames()).toEqual([]); // 修前红（owned）：stack.size > 0 即开注意态——写 `[ ! ] 待处置` title
+    expect(osc.attentionOn).toBe(false);
+    rig.clock.advance(3000); // 闪烁窗（1s 拍）——注意拍不在场
+    expect(titleFrames()).toEqual([]);
+    expect(io.bytes).not.toContain('待处置');
+    backend.collapseAltScreen();
+    rig.pump();
+    expect(titleFrames()).toEqual([]); // 收层同律零写出
+    expect(osc.attentionOn).toBe(false);
+    // 对照：非 full 视图入栈（confirm）仍开注意态——门控面合规、修法未过度
+    io.reset();
+    const p = backend.confirm('继续吗');
+    rig.pump();
+    expect(osc.attentionOn).toBe(true);
+    expect(io.bytes).toContain('\x1b]0;');
+    rig.clock.advance(1500);
+    io.emitInput('\x1b');
+    escapePump(rig.clock);
+    await expect(p).resolves.toBe(false);
+    expect(osc.attentionOn).toBe(false);
+  });
+});
+
+describe('B6 冷读清偿 F1 端到端：尾随瞬时行先于活槽落地——闭槽后阅读位原位', () => {
+  const readFrontRows = (backend: TuiBackend): string[] => {
+    const front = (backend as unknown as { driver: { engine: { front: CellGrid } } }).driver.engine.front;
+    return Array.from({ length: front.rows }, (_, r) => {
+      let out = '';
+      for (let c = 0; c < front.columns; c++) {
+        const cell = front.getCell(r, c);
+        if (cell === null) out += ' ';
+        else if (cell.width !== 0) out += cell.grapheme;
+      }
+      return out.trimEnd();
+    });
+  };
+
+  it('notify ×2 → 用户消息 → 流式 40 段 → pageup 离底 → message_end 闭槽：锚原位、屏面可见行内容原位、follow 仍 false', () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const { backend } = rig;
+    const driver = driverOf(backend);
+    backend.notify('瞬时-甲');
+    backend.notify('瞬时-乙');
+    emit(backend, { type: 'message_start', role: 'user' });
+    emit(backend, { type: 'message_end', message: userMessage('用户提问') });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    const text = (count: number): string =>
+      Array.from({ length: count }, (_, i) => `流式段-${String(i + 1).padStart(2, '0')}`).join('\n\n'); // 40 段 ≈ 80 行
+    for (let i = 1; i <= 40; i++) {
+      // 累计快照语义（message_update 载荷 = 全量快照——段间空行串接）
+      emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(text(i)) });
+    }
+    rig.pump();
+    rig.io.emitInput('\x1b[5~'); // pageup——锚落活槽正文腿（逻辑位在尾随 2 行之后）
+    rig.pump();
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    const beforeTranscript = readFrontRows(backend).filter((line) => line.includes('流式段-'));
+    expect(beforeTranscript.length).toBeGreaterThan(0);
+    // 闭槽：尾随单元移到 durable 末——修前回退位（逻辑下标）落到尾随单元上 → 越界钳末尾 → 复随
+    emit(backend, { type: 'message_end', message: assistantMsg(text(40)) });
+    rig.pump();
+    // message_end 闭槽当拍（底部区高度不变）：屏面转录可见行逐行原位（乙 N4 补强）
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled'); // 修前红：null（follow 翻 true、阅读位丢失）
+    const afterEndTranscript = readFrontRows(backend).filter((line) => line.includes('流式段-'));
+    expect(afterEndTranscript).toEqual(beforeTranscript);
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    rig.pump();
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    // agent_end 后任务行消失底部区可能增 1 行视口——原位各行仍在顶部保持原序原位
+    const afterAgentTranscript = readFrontRows(backend).filter((line) => line.includes('流式段-'));
+    expect(afterAgentTranscript.slice(0, beforeTranscript.length)).toEqual(beforeTranscript);
+  });
+});
+
+describe('B6 冷读清偿 F2：owned 视图帽式并入 R69 四勘（overlayCapRows 单源——两分支同式）', () => {
+  const heightOf = (result: ReturnType<typeof layoutFixed>, id: string): number =>
+    result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+  it.each([
+    [12, 10, 5],
+    [16, 14, 1],
+  ])(
+    'owned 24 行屏帽 16、对话框量高 8：稿件量高 %i（内容 %i）→ 对话框 8 行（修前 %i 行）',
+    // 第三参只入用例名（修前行数——文档值，不在体内断言）
+    (editorMeasure, editorContentRows, _beforeRows) => {
+      const dialog = fakeOverlay(8);
+      const result = layoutFixed(
+        measureBase({
+          rows: 24,
+          editorMeasure,
+          editorContentRows,
+          owned: { views: [{ content: dialog, slot: 'overlay' }], editorReplaced: false, maxTotalRows: 16 },
+        }),
+      );
+      expect(heightOf(result, 'overlay')).toBe(8); // 修前红：帽式扣编辑器内容地板（旧序遗留）→ 面板只剩 %i 行
+      expect(heightOf(result, 'editor')).toBe(16 - 1 - 8); // 编辑器让位至余量（保底槽之外的内容行让给面板）
+      expect(result.layout.total).toBeLessThanOrEqual(16); // 底部区不越帽（修前面板只剩 %i 行见题）
+    },
+  );
+
+  it('两分支同式：同预算 / ask / 状态行 / 内容行数下 inline 与 owned 的视图帽与编辑器实得逐值相同', () => {
+    for (let budget = 4; budget <= 16; budget += 3) {
+      for (const askRows of [0, 1]) {
+        for (const statusWanted of [1, 2]) {
+          for (const editorContentRows of [1, 2, 3, 6, 12]) {
+            const editorMeasure = editorContentRows + 2;
+            const inline = layoutFixed(
+              measureBase({
+                rows: budget + 1,
+                editorMeasure,
+                editorContentRows,
+                overlayRegular: [fakeOverlay(8)],
+                askRows,
+                statusWanted,
+              }),
+            );
+            const owned = layoutFixed(
+              measureBase({
+                rows: 24,
+                editorMeasure,
+                editorContentRows,
+                askRows,
+                statusWanted,
+                owned: {
+                  views: [{ content: fakeOverlay(8), slot: 'overlay' }],
+                  editorReplaced: false,
+                  maxTotalRows: budget,
+                },
+              }),
+            );
+            expect({
+              o: heightOf(owned, 'overlay'),
+              e: heightOf(owned, 'editor'),
+              s: heightOf(owned, 'status'),
+              a: heightOf(owned, 'ask'),
+            }).toEqual({
+              o: heightOf(inline, 'overlay'),
+              e: heightOf(inline, 'editor'),
+              s: heightOf(inline, 'status'),
+              a: heightOf(inline, 'ask'),
+            });
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('B6 冷读清偿补充裁定（R69 二轮窄审 N6——owned 分支三处，并入 F2 同一笔；07 篇 L211 十一勘）', () => {
+  const heightOf = (result: ReturnType<typeof layoutFixed>, id: string): number =>
+    result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+  /** N 行稿文本（`L01`..`LNN`——seedDraft 整替 / 粘贴同词面） */
+  const draftLines = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `L${String(i + 1).padStart(2, '0')}`).join('\n');
+  const pasteLines = (io: MemoryTerminalIO, n: number): void => {
+    io.emitInput(`\x1b[200~${draftLines(n)}\x1b[201~`);
+  };
+  /** resize 编舞收敛（事件帧 + 防抖后全量重画帧——两帧同在新几何） */
+  const resizeTo = (io: MemoryTerminalIO, clock: ManualClock, rows: number): void => {
+    io.rows = rows;
+    io.emitResize();
+    clock.advance(75);
+  };
+
+  it('(b) owned 透传 editorSearchRows：3 行屏 + 回搜行 → 编辑器 2 行（九勘②下界 1 + 回搜行数在 owned 同生效；修前 1 行、内容视口 0 行）', () => {
+    const result = layoutFixed(
+      measureBase({
+        rows: 3,
+        editorMeasure: 5,
+        editorContentRows: 2, // 单视觉行稿 1 + 回搜行 1（九勘①）
+        editorSearchRows: 1,
+        owned: { views: [], editorReplaced: false, maxTotalRows: 3 }, // editorHeightCapForMode(3, 'owned') = 3 → 预算 2
+      }),
+    );
+    expect(heightOf(result, 'editor')).toBe(2); // 修前红：owned 不透传回搜行 → 下界 1 → 编辑器 1
+    expect(result.editorClampHeight).toBeNull(); // 2 = 内容行数——非夹态
+  });
+
+  it.each<ScreenMode>(['inline', 'owned'])(
+    '(c) owned 同取夹高迟滞账 [%s]：预算恰增 1 行保持原夹高、增 2 行及以上即跟（上帧夹高经 prevClampHeight 透传、本帧夹高回传）',
+    (mode) => {
+      // inline：11 / 12 / 13 行屏预算 10 / 11 / 12；owned：帽 15 / 16 / 17（floor(2/3 × 23 / 24 / 26)）——两模式同为「+1 保持 → +2 即跟」
+      const [rows0, rows1, rows2, clamped, followed] =
+        mode === 'inline' ? ([11, 12, 13, 9, 11] as const) : ([23, 24, 26, 14, 16] as const);
+      const rig = makeModeRig(mode, {}, rows0);
+      const { io, clock } = rig;
+      const probe = probeLayout(rig.backend);
+      pasteLines(io, 20);
+      clock.advance(1);
+      expect(probe.seen.at(-1)!.heights.editor).toBe(clamped); // 夹态：20 行稿夹至预算 − 状态行
+      io.reset();
+      resizeTo(io, clock, rows1); // 预算恰增 1 行——保持原夹高
+      expect(probe.seen.at(-1)!.heights.editor).toBe(clamped); // 修前红（owned：prevClampHeight 不透传 → 夹高账恒空）：
+      resizeTo(io, clock, rows2); // 较原夹高增 2 行——即跟
+      expect(probe.seen.at(-1)!.heights.editor).toBe(followed);
+    },
+  );
+
+  it.each<ScreenMode>(['inline', 'owned'])(
+    '(c) 稿整替即清夹高账 [%s]：20 行稿夹态保持 → seedDraft 整替 15 行稿即按新稿与新余量重算（该进视口的行进视口）',
+    (mode) => {
+      // inline：11 行屏夹 9 → 12 行保持 9 → 整替 15 行稿即显 10（L06 进视口）；
+      // owned：22 行屏（帽 14）夹 13 → 23 行（帽 15）保持 13 → 整替 15 行稿即显 14（L02 进视口）
+      const [rows0, rows1, clamped, fresh, visible] =
+        mode === 'inline' ? ([11, 12, 9, 10, 'L06'] as const) : ([22, 23, 13, 14, 'L02'] as const);
+      const rig = makeModeRig(mode, {}, rows0);
+      const { io, clock, backend } = rig;
+      const probe = probeLayout(backend);
+      pasteLines(io, 20);
+      clock.advance(1);
+      expect(probe.seen.at(-1)!.heights.editor).toBe(clamped);
+      resizeTo(io, clock, rows1);
+      expect(probe.seen.at(-1)!.heights.editor).toBe(clamped); // 保持
+      io.reset();
+      backend.seedDraft(draftLines(15)); // 整替（setText 路）——清账、按新稿与新余量重算
+      clock.advance(1);
+      expect(probe.seen.at(-1)!.heights.editor).toBe(fresh); // 修前红（清账拆除）：迟滞按 20 行稿夹高少显 1 行
+      expect(seen(io.bytes)).toContain(visible); // 新稿按新余量重算——该行进视口
+    },
+  );
+
+  it('(d) 回搜行在场即视为多行形态：owned 底随态「单视觉行稿 + 回搜行」pageup 归编辑器与回搜、不转转录', () => {
+    const rig = makeModeRig('owned', {}, 12);
+    const { io, backend } = rig;
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    io.emitInput('单行稿'); // 单视觉行稿
+    rig.pump();
+    io.emitInput('\x12'); // ctrl+r 开搜——回搜行在场
+    rig.pump();
+    expect(seen(io.bytes)).toContain('回搜');
+    io.emitInput('\x1b[5~'); // pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull(); // 修前红：按视觉行数判单行 → 翻页转转录、离底
+    // 对照：回搜关闭后同稿 pageup 仍归编辑器（空操作）→ 转录破随（既有期 1 键盘入口不变）
+    io.emitInput('\x1b');
+    escapePump(rig.clock);
+    io.emitInput('\x1b[5~');
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+  });
+});
+
+describe('B6 冷读清偿 F3-2：「上层替换 composer」预算语义（纯函数三锁）', () => {
+  const heightOf = (result: ReturnType<typeof layoutFixed>, id: string): number =>
+    result.layout.segments.find((s) => s.id === id)?.height ?? 0;
+  it('editorReplaced：编辑器出流（无 editor 段）、保底槽供 0 不挤占视图帽——审批面板 8 行满高；让位腿判定不按内容地板预扣', () => {
+    const result = layoutFixed(
+      measureBase({
+        rows: 16,
+        editorMeasure: 12,
+        editorContentRows: 10,
+        taskWanted: 1, // 任务行在场：8 + 1 + 1 ≤ 10——有余量即占（编辑器出流不按 10 行地板预扣）
+        owned: { views: [{ content: fakeOverlay(8), slot: 'approval' }], editorReplaced: true, maxTotalRows: 10 },
+      }),
+    );
+    expect(result.layout.segments.map((s) => s.id)).not.toContain('editor'); // 编辑器被 Inline 视图替换——出流
+    expect(heightOf(result, 'approval')).toBe(8); // 修前红（保底槽被替换时供原值 3）：帽扣至 6 → 面板 6 行
+    expect(heightOf(result, 'task')).toBe(1); // 修前红（M40：editorFloor 被替换时供原值 10）：任务行被误判无余量而隐
+    expect(result.layout.total).toBeLessThanOrEqual(10);
+  });
+
+  it('视图量高前注入剩余帽（setMaxHeight 先于 measure）——帽感知视图按注入帽收缩', () => {
+    const calls: string[] = [];
+    const probeView = {
+      measure: (): number => {
+        calls.push('measure');
+        return 8;
+      },
+      setMaxHeight: (rows: number): void => {
+        calls.push(`cap:${rows}`);
+      },
+      render: (): void => {},
+      handleEvent: (): boolean => true,
+    };
+    const result = layoutFixed(
+      measureBase({
+        rows: 24,
+        editorMeasure: 5,
+        editorContentRows: 3,
+        owned: { views: [{ content: probeView, slot: 'overlay' }], editorReplaced: false, maxTotalRows: 16 },
+      }),
+    );
+    // 修前红（拆除注入）：calls 仅 ['measure']——帽感知视图量不到注入帽
+    expect(calls[0]).toBe('cap:12'); // 预算 16 − 状态行 1 − 保底槽 3 = 12（overlayCapRows 同式）
+    expect(calls[1]).toBe('measure');
+    expect(heightOf(result, 'overlay')).toBe(8);
+  });
+});
+
+describe('B6 冷读清偿 F3-3：owned 弹层整条路（设计稿 §9.2「弹层在场 composer 行不动」）', () => {
+  const popupOptions = {
+    autocomplete: {
+      commands: (query: string) => (query === 'zz' ? [{ label: '/help', detail: '帮助', replacement: '/help ' }] : []),
+    },
+  };
+
+  it('owned：弹层 overlay 覆画转录区行、composer 行不动、popupPlacement overlay 下发、失焦 hidden + unfocused 下发 + 请帧', () => {
+    const rig = makeModeRig('owned', popupOptions, 16, true);
+    const { io, clock } = rig;
+    const probe = probeLayout(rig.backend);
+    const beforeRows = screenRowsFrom(io.frames, 16);
+    const composerRowBefore = beforeRows.findIndex((r) => r.includes('›'));
+    expect(composerRowBefore).toBeGreaterThanOrEqual(0);
+    io.emitInput('/zz');
+    clock.advance(1); // 稿件变更帧——弹层未开（防抖窗内）
+    const flowBefore = probe.seen.at(-1)!.total; // 基线：弹层不在场的底部区流高
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——查询落层
+    clock.advance(1);
+    expect(io.bytes).toContain('/help'); // 弹层在场
+    const layout = probe.seen.at(-1)!;
+    expect(layout.ids).toContain('popup'); // 修前红（M44：owned 下 popup 段恒不产出）
+    expect(layout.options?.popupPlacement).toBe('overlay'); // 修前红（M38：改 above-composer）
+    const flowAfter = layout.ids.filter((id) => id !== 'popup').reduce((sum, id) => sum + (layout.heights[id] ?? 0), 0);
+    expect(flowAfter).toBe(flowBefore); // 弹层不占布局高（overlay 不入流）——底部区流高不变、composer Rect.y 不动
+    const afterRows = screenRowsFrom(io.frames, 16);
+    const composerRowAfter = afterRows.findIndex((r) => r.includes('› /zz'));
+    const popupRow = afterRows.findIndex((r) => r.includes('/help'));
+    expect(composerRowAfter).toBe(composerRowBefore); // composer Rect.y 不动
+    expect(popupRow).toBeGreaterThanOrEqual(0);
+    expect(popupRow).toBeLessThan(composerRowAfter - 1); // 弹层覆画在 composer 之上的转录区行（上下各留空行）
+    expect(popupRow).toBeGreaterThanOrEqual(composerRowAfter - 2 - (layout.heights.popup ?? 0) + 1); // 自 composer 之上紧邻起算
+    expect(beforeRows[popupRow]).not.toBe(afterRows[popupRow]); // 该行原为转录区行——被弹层覆画（转录区可见行数减）
+    expect(layout.options?.unfocused).toBe(false);
+    // 失焦：弹层 hidden + unfocused 下发 + 请帧（修前红 M15：失焦不请帧 / M36：unfocused 恒 false）
+    const framesBefore = io.frames.length;
+    io.emitInput('\x1b[O'); // focus out
+    clock.advance(1);
+    expect(io.frames.length).toBeGreaterThan(framesBefore);
+    expect(probe.seen.at(-1)!.options?.unfocused).toBe(true);
+    const blurred = screenRowsFrom(io.frames, 16);
+    expect(blurred.some((r) => r.includes('/help'))).toBe(false); // 弹层隐
+    expect(blurred[composerRowAfter]).toContain('/zz'); // 草稿与 composer 不动
+    io.emitInput('\x1b[I'); // focus in
+    clock.advance(1);
+    expect(probe.seen.at(-1)!.options?.unfocused).toBe(false);
+    expect(screenRowsFrom(io.frames, 16).some((r) => r.includes('/help'))).toBe(true); // 弹层回场
+  });
+
+  it('inline 对照：弹层 above-composer 占 above 槽、编辑器行在弹层行之下、SurfaceOptions 不消费 unfocused（零行为变化）', () => {
+    const rig = makeModeRig('inline', popupOptions, 16, true);
+    const { io, clock } = rig;
+    clock.advance(1);
+    const probe = probeLayout(rig.backend);
+    io.emitInput('/zz');
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1);
+    clock.advance(1);
+    expect(io.bytes).toContain('/help');
+    const layout = probe.seen.at(-1)!;
+    expect(layout.ids).toContain('popup');
+    expect(layout.options?.popupPlacement).toBe('above-composer');
+    expect(layout.options?.unfocused).toBeUndefined();
+    // 固定区全量重画帧：弹层行在编辑器行之上（写出序 = 行序）
+    const frame = [...io.frames].reverse().find((f) => f.includes('/help'))!;
+    expect(frame.indexOf('/help')).toBeGreaterThanOrEqual(0);
+    expect(frame.indexOf('/help')).toBeLessThan(frame.indexOf('/zz'));
+    const framesBefore = io.frames.length;
+    io.emitInput('\x1b[O'); // 失焦——inline 不消费 unfocused：不请帧（零行为变化）、弹层照常在场
+    clock.advance(1);
+    expect(io.frames.length).toBe(framesBefore);
+  });
+});
+
+describe('B6 冷读清偿 F3-4 / S6：帽同值的预算侧与四处呈现帽调用位', () => {
+  /** 灌 N 行可辨稿（bracketed paste 整段入框——≤ 20 行不触发标记化） */
+  const pasteLines = (io: MemoryTerminalIO, n: number): void => {
+    const body = Array.from({ length: n }, (_, i) => `L${String(i + 1).padStart(2, '0')}`).join('\n');
+    io.emitInput(`\x1b[200~${body}\x1b[201~`);
+  };
+
+  it('owned 24 行屏 20 行稿 + 忙态：底部区夹帽 16（任务行让位而隐、编辑器 15）——转录区余 8 行', () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const { io, backend } = rig;
+    const probe = probeLayout(backend);
+    pasteLines(io, 20);
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    rig.pump();
+    const layout = probe.seen.at(-1)!;
+    expect(layout.heights.editor).toBe(15); // 修前红（M07：maxTotalRows 不传 allocateFixedBudget）：编辑器 20、底部区 21 行
+    expect(layout.ids).not.toContain('task'); // 修前红（M07b：fixedBudgetRows 不夹帽）：任务行按 23 预算判可占
+    expect(layout.total).toBe(16);
+  });
+
+  it('S6：owned 下四处 editorHeightCapForMode 调用位按 ownsScreen 取 owned 帽（从不瞬时置 Infinity）', () => {
+    const rig = makeModeRig('owned', {}, 16);
+    const { io, backend, clock } = rig;
+    const editor = (
+      backend as unknown as { editor: { setMaxVisibleLines(cap: number): void; maxVisibleLines: number } }
+    ).editor;
+    const caps: number[] = [];
+    const orig = editor.setMaxVisibleLines.bind(editor);
+    editor.setMaxVisibleLines = (cap: number) => {
+      caps.push(cap);
+      orig(cap);
+    };
+    const ownedCap = 10; // editorHeightCapForMode(16, 'owned') = min(16, max(8, floor(16 × 2/3))) = 10
+    pasteLines(io, 3);
+    clock.advance(1);
+    io.rows = 14; // resize 事件帧（redrawFixedOnResize）+ 75ms 权威重建（handleResize）
+    io.emitResize();
+    clock.advance(100);
+    backend.suspendMain('external-editor');
+    backend.resumeMain(); // onDriverResumed
+    expect(caps.length).toBeGreaterThan(0);
+    expect(caps.every(Number.isFinite)).toBe(true); // 修前红：三处运行期调用位置 Infinity
+    expect(caps.every((cap) => cap === ownedCap || cap === 9)).toBe(true); // 16 行屏帽 10 / 14 行屏帽 9（floor(14×2/3)=9）
+  });
+});
+
+describe('B6 冷读清偿 F3-5：selectSession 接线（onRepaint 切焦先行——每会话一份视图、阅读位互不串）', () => {
+  it('切焦到新会话取新视图（底随）；回切换回原视图（阅读位原地）', () => {
+    const rig = makeModeRig('owned', {}, 12);
+    const { backend, clock } = rig;
+    const driver = driverOf(backend) as DriverFace & { activeSession?: string };
+    const historyA = Array.from({ length: 6 }, (_, i) => userMessage(`正文-${i}`));
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    rig.io.emitInput('\x1b[5~'); // pageup——A 离底
+    rig.pump();
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    const historyB = Array.from({ length: 6 }, (_, i) => userMessage(`B 正文-${i}`));
+    backend.onRepaint('s2', historyB, null); // 首次 onRepaint：切焦先行取 s2 视图
+    clock.advance(1);
+    expect(driver.activeSession).toBe('s2'); // 修前红（T10：onRepaint 不调 selectSession）
+    expect(driver.transcriptInteraction).toBeNull(); // s2 新视图底随——不承 A 的阅读位
+    rig.io.emitInput('\x1b[5~');
+    rig.pump();
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled'); // s2 自有阅读位（内容超一屏可离底）
+    backend.onRepaint('s1', historyA, null); // 回切 A：A 的视图与阅读位原地
+    clock.advance(1);
+    expect(driver.activeSession).toBe('s1');
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+  });
+});
+
+describe('B6 冷读清偿 F3-6：(j) 后端全链——换装递增修订号 / 行源携修订号 / 重同步 present', () => {
+  function paletteRig() {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG });
+    const backend = rig.backend as unknown as {
+      driver: { present(rows: { themeRevision?: number }): void; layoutCacheStats: { entries: number } };
+      themeRevision: number;
+    };
+    const presented: Array<number | undefined> = [];
+    const orig = backend.driver.present.bind(backend.driver);
+    backend.driver.present = (rows) => {
+      presented.push(rows.themeRevision);
+      orig(rows);
+    };
+    for (let i = 0; i < 4; i++) {
+      emit(rig.backend, { type: 'message_start', role: 'user' });
+      emit(rig.backend, { type: 'message_end', message: userMessage(`换装语料-${i}`) });
+    }
+    rig.pump(); // 内容帧落账（块级缓存填充）
+    return { ...rig, probe: backend, presented };
+  }
+
+  it('applyPalette 递增 themeRevision（M11）', () => {
+    const { probe, backend } = paletteRig();
+    const before = probe.themeRevision;
+    backend.setThemeChoice('light', null);
+    expect(probe.themeRevision).toBe(before + 1); // 修前红：不递增
+  });
+
+  it('rowsSource 携修订号——换装后的 present 载荷带新修订号（M27）', () => {
+    const { probe, backend, presented } = paletteRig();
+    const before = probe.themeRevision;
+    backend.setThemeChoice('light', null);
+    expect(probe.themeRevision).toBe(before + 1);
+    expect(presented.at(-1)).toBe(before + 1); // 修前红：行源恒携 0
+  });
+
+  it('换装后重同步 present——视图按新修订号清缓存（T08）', () => {
+    const { probe, backend, clock } = paletteRig();
+    expect(probe.driver.layoutCacheStats.entries).toBeGreaterThan(0); // 换装前旧修订条目在账
+    backend.setThemeChoice('light', null);
+    // present → view.sync 携新修订号 → 旧修订条目即时逐出（帧未落即观测到空缓存）
+    expect(probe.driver.layoutCacheStats.entries).toBe(0); // 修前红（T08：不重同步）：旧修订条目滞留
+    clock.advance(1);
+    expect(probe.driver.layoutCacheStats.entries).toBeGreaterThan(0); // 新修订帧重排入账
+  });
+});
+
+describe('B6 冷读清偿 F3-7：编排层段序 / Centered 量宽 / 滤 full / 两层 Inline 段序', () => {
+  it('ask 提示行迁编辑器上方（R29 Codex 序；inline 维持编辑器下方——R62）', async () => {
+    const owned = makeModeRig('owned', { footer: FOOTER_RIG });
+    const probe = probeLayout(owned.backend);
+    const p = owned.backend.input('问题');
+    owned.pump();
+    const layout = probe.seen.at(-1)!;
+    expect(layout.ids.indexOf('ask')).toBeGreaterThanOrEqual(0);
+    expect(layout.ids.indexOf('ask')).toBeLessThan(layout.ids.indexOf('editor')); // 修前红（M05c）：ask 段排到视图 / 编辑器之后
+    owned.io.emitInput('答\r');
+    owned.pump();
+    await expect(p).resolves.toBe('答');
+    const inline = makeModeRig('inline', { footer: FOOTER_RIG });
+    const inlineProbe = probeLayout(inline.backend);
+    const q = inline.backend.input('问题');
+    inline.pump();
+    const inlineLayout = inlineProbe.seen.at(-1)!;
+    expect(inlineLayout.ids.indexOf('ask')).toBeGreaterThan(inlineLayout.ids.indexOf('editor')); // R62 inline 例外不动
+    inline.io.emitInput('答\r');
+    inline.pump();
+    await expect(q).resolves.toBe('答');
+  });
+
+  it('Centered 视图按 centeredDialogWidth 量高（量高与落位同宽——M04）', () => {
+    const widths: number[] = [];
+    const centered = {
+      measure: (width: number): number => {
+        widths.push(width);
+        return 5;
+      },
+      render: (): void => {},
+      handleEvent: (): boolean => true,
+      presentation: (): 'centered' => 'centered',
+    };
+    const result = layoutFixed(
+      measureBase({
+        rows: 24,
+        editorMeasure: 5,
+        editorContentRows: 3,
+        owned: { views: [{ content: centered, slot: 'overlay' }], editorReplaced: false, maxTotalRows: 16 },
+      }),
+    );
+    expect(widths.length).toBeGreaterThan(0);
+    expect(widths.every((width) => width === centeredDialogWidth(80))).toBe(true); // 修前红：按全宽 80 量高
+    expect(result.layout.segments.find((s) => s.id === 'overlay')?.height).toBe(5);
+  });
+
+  it('滤 full：full 视图入栈不进视图承载段（M22）——栈内 full + confirm 只出 confirm 一段', async () => {
+    const rig = makeModeRig('owned', {}, 16);
+    const { backend } = rig;
+    const probe = probeLayout(backend);
+    const received: import('../../engine/types.js').InputEvent[] = [];
+    const driver = driverOf(backend) as unknown as {
+      openFull(view: ReturnType<typeof ignoringFullView>): { close(): void } | null;
+    };
+    const full = driver.openFull(ignoringFullView('STUBFULL', received));
+    expect(full).not.toBeNull();
+    const p = backend.confirm('继续吗');
+    rig.pump();
+    const layout = probe.seen.at(-1)!;
+    const viewSegments = layout.ids.filter((id) => id === 'overlay' || id === 'approval');
+    expect(viewSegments).toEqual(['overlay']); // 修前红：full 视图混入承载段（两段）
+    expect(layout.ids).not.toContain('editor'); // 栈顶 inline 视图替换 composer
+    rig.clock.advance(1500);
+    rig.io.emitInput('\r');
+    await expect(p).resolves.toBe(true);
+    full!.close();
+  });
+
+  it('两层 Inline：上层替换 composer、前序紧邻其上（段序按栈序）', () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const probe = probeLayout(rig.backend);
+    const stack = (rig.backend as unknown as { stack: { push(view: object): void } }).stack;
+    stack.push({ measure: () => 3, render: () => {}, handleEvent: () => true, presentation: () => 'inline' });
+    stack.push({ measure: () => 4, render: () => {}, handleEvent: () => true, presentation: () => 'inline' });
+    rig.pump();
+    const layout = probe.seen.at(-1)!;
+    const overlayIndices = layout.ids.flatMap((id, i) => (id === 'overlay' ? [i] : []));
+    expect(overlayIndices).toEqual([0, 1]); // 紧邻（首段即前序层）
+    expect(layout.ids).not.toContain('editor'); // 上层替换 composer
+    expect(layout.heightList).toEqual([3, 4, 1]); // 前序层（3 行）在上、栈顶层（4 行）在下、状态行末——段序按栈序
+  });
+});
+
+describe('B6 冷读清偿 F3-8 / F3-9：底随态门控负例与 (l) 全量可见根侧裁', () => {
+  function scrollableOwnedRig() {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    for (let i = 0; i < 6; i++) {
+      emit(rig.backend, { type: 'message_start', role: 'user' });
+      emit(rig.backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    return rig;
+  }
+
+  it('多行稿翻页不转转录（M01）——pageup 归编辑器翻页、底随态不变', () => {
+    const rig = scrollableOwnedRig();
+    const { io, backend } = rig;
+    io.emitInput('\x1b[200~L01\nL02\nL03\x1b[201~');
+    rig.pump();
+    rig.io.emitInput('\x1b[5~'); // pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull(); // 修前红：翻页键无条件转转录——离底
+  });
+
+  it('修饰键翻页不转转录（T14）——ctrl / shift + pageup 不破随', () => {
+    const rig = scrollableOwnedRig();
+    const { backend } = rig;
+    rig.io.emitInput('\x1b[5;5~'); // ctrl+pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull();
+    rig.io.emitInput('\x1b[5;2~'); // shift+pageup
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction).toBeNull();
+  });
+
+  it('F3-1：esc 回最新不 prime 回溯——离底态空稿闲态 esc 回最新、二击不得开 /history', () => {
+    const dispatched: string[] = [];
+    const rig = makeModeRig(
+      'owned',
+      {
+        footer: FOOTER_RIG,
+        lookupCommand: (name) =>
+          name === 'history' ? { name, handler: () => undefined, aliases: [], hidden: false } : undefined,
+        dispatchCommand: async (input) => {
+          dispatched.push(input);
+          return true;
+        },
+      },
+      12,
+    );
+    const { io, backend, clock } = rig;
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    io.emitInput('\x1b[5~'); // pageup——离底
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    const esc = (): void => {
+      io.emitInput('\x1b');
+      clock.advance(31);
+    };
+    esc(); // 回最新（转录交互层先于回溯 prime）
+    expect(driverOf(backend).transcriptInteraction).toBeNull(); // 修前红（M13：让位条件拆除）：esc 只 prime 不回最新
+    esc(); // 二击：离底已清——此时才 prime（不派发）
+    expect(dispatched).toEqual([]); // 修前红：二击开 /history
+    expect(backend.hasProtectedUiState()).toBe(false);
+    esc(); // 三击：prime 态再击——派发 /history（正对照：回溯路未被误伤）
+    expect(dispatched).toEqual(['/history']);
+  });
+
+  it('(l) 全量可见离底态：根侧裁 null → 光标回 composer（T13）', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    const { io, backend } = rig;
+    for (const text of ['短-1', '短-2']) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(text) });
+    }
+    rig.pump();
+    io.emitInput('\x1b[5~'); // 矮视口离底
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    expect(cursorStateOf(io.frames.at(-1) ?? '')).toBeNull(); // 离底有提示——composer 让光标给 footer
+    io.rows = 40;
+    io.emitResize();
+    rig.clock.advance(200); // 事件帧 + 75ms 权威重建收敛
+    expect(driverOf(backend).transcriptInteraction).toEqual({ kind: 'scrolled' }); // 仍离底、无提示
+    expect(seen(io.frames.at(-1) ?? '')).not.toContain('回到底部');
+    expect(cursorStateOf(io.frames.at(-1) ?? '')).not.toBeNull(); // 修前红（T13：根侧不裁 null）：光标仍隐
+  });
+});
+
+describe('B6 冷读清偿 S5 / S7：双 JSDoc 修注与首帧会话记录键（编排层级）', () => {
+  it('S7：编排层装配注入聚焦会话 id——owned 首帧记录直接挂 s1（无占位孤儿记录）', () => {
+    const rig = makeModeRig('owned');
+    const records = (driverOf(rig.backend) as unknown as { records: Map<string, unknown> }).records;
+    expect(records.has('s1')).toBe(true); // 修前红：首帧记录落占位键 ''
+    expect(records.has('')).toBe(false);
+  });
+});
+
+describe('PR-B 首轮冷读清偿回归锁（owned 预算越帽 / S6 构造帽 / detailed 惰性 toggle / confirmation ctrl+c / M14）', () => {
+  const pasteLines = (io: MemoryTerminalIO, n: number): void => {
+    const body = Array.from({ length: n }, (_, i) => `L${String(i + 1).padStart(2, '0')}`).join('\n');
+    io.emitInput(`\x1b[200~${body}\x1b[201~`);
+  };
+
+  it.each([
+    [
+      '甲 F3：task(1)+queue(2)+jobs(2)+todo(4)+tool(3)+editor(10/8)+status(2)',
+      {
+        editorMeasure: 10,
+        editorContentRows: 8,
+        todo: 4,
+        tool: 3,
+        statusWanted: 2,
+        taskWanted: 1,
+        groupedQueueLines: ['q1', 'q2'],
+        jobsWanted: 2,
+      },
+    ],
+    [
+      '乙 F1 Case 1A：12 行稿 + task(1) + status(2)',
+      {
+        editorMeasure: 14,
+        editorContentRows: 12,
+        taskWanted: 1,
+        statusWanted: 2,
+      },
+    ],
+    [
+      '乙 F1 Case 1B：9 行稿 + task(1) + queue(3) + todo(3) + status(2)',
+      {
+        editorMeasure: 11,
+        editorContentRows: 9,
+        todo: 3,
+        taskWanted: 1,
+        groupedQueueLines: ['q1', 'q2', 'q3'],
+        statusWanted: 2,
+      },
+    ],
+  ])('甲 F3 / 乙 F1 纯函数（%s）：owned 24 行屏帽 16 总高恒 ≤ 16', (_label, overrides) => {
+    const res = layoutFixed(
+      measureBase({
+        rows: 24,
+        ...overrides,
+        owned: { views: [], editorReplaced: false, maxTotalRows: 16 },
+      }),
+    );
+    expect(res.layout.total).toBeLessThanOrEqual(16);
+  });
+
+  it('甲 F3 / 乙 F1 端到端 Case 1C：owned 24 行屏粘贴 12 行稿 + agent_start → setFixedLayout.total ≤ ownedCap(16)', () => {
+    const io = new MemoryTerminalIO(80, 24);
+    const clock = new ManualClock();
+    const backend = new TuiBackend(io, {
+      screenModel: 'owned',
+      footer: FOOTER_RIG,
+      sessionId: 's1',
+      now: clock.now,
+      schedule: clock.schedule,
+      cancelSchedule: clock.cancel,
+    });
+    const probe = probeLayout(backend);
+    backend.start();
+    pasteLines(io, 12);
+    emit(backend, { type: 'agent_start' });
+    clock.advance(1);
+    const latest = probe.seen.at(-1)!;
+    expect(latest.ids).toContain('task');
+    expect(latest.total).toBeLessThanOrEqual(editorHeightCapForMode(24, 'owned')); // 修前红：17 > 16
+    backend.stop();
+  });
+
+  it('乙 F3（S6 构造期帽模式锁，杀 M10）：直构 screenModel: owned 在 start() 之前编辑器帽即取 owned 帽而非 Infinity', () => {
+    const io = new MemoryTerminalIO(80, 24);
+    const backend = new TuiBackend(io, { screenModel: 'owned' });
+    const editor = (backend as unknown as { editor: { capLines: number } }).editor;
+    expect(Number.isFinite(editor.capLines)).toBe(true);
+    expect(editor.capLines).toBe(editorHeightCapForMode(24, 'owned')); // 16；M10 突变恒喂 inline → Infinity 必红
+  });
+
+  it('乙 N1：owned detailed 态下 tools.toggle-expand（现行缺省 ctrl+o）静默惰性——零状态翻转、零重画帧；退回 compact 恢复原值且照常可翻', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc-d1', name: 'bash', arguments: { command: 'echo ok' } }],
+        usage,
+        stopReason: 'stop',
+        timestamp: 1,
+      },
+    });
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'tc-d1',
+        toolName: 'bash',
+        content: [
+          {
+            type: 'text',
+            text: 'Exit code: 0\n--- stdout ---\n' + Array.from({ length: 8 }, (_, i) => `详细行${i + 1}`).join('\n'),
+          },
+        ],
+        isError: false,
+        timestamp: 1,
+      },
+    });
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    rig.pump();
+    const transcript = (backend as unknown as { transcript: { toolCardsExpanded: boolean } }).transcript;
+    const repaintSpy = vi.spyOn(driverOf(backend) as unknown as { repaint: (...args: unknown[]) => void }, 'repaint');
+    expect(driverOf(backend).presentation).toBe('compact');
+    expect(transcript.toolCardsExpanded).toBe(false);
+
+    // 切 detailed
+    io.emitInput('\x14'); // ctrl+t
+    rig.pump();
+    expect(driverOf(backend).presentation).toBe('detailed');
+    io.reset();
+    repaintSpy.mockClear();
+
+    // detailed 态按 tools.toggle-expand（Wave 8 缺省和弦 ctrl+x o）：零状态翻转、零重画帧
+    io.emitInput('\x18'); // ctrl+x
+    io.emitInput('o');
+    rig.pump();
+    expect(transcript.toolCardsExpanded).toBe(false); // 修前红：翻成 true
+    expect(repaintSpy).not.toHaveBeenCalled(); // 修前红：触发 authoritativeRepaint → driver.repaint
+
+    // 退回 compact：恢复会话位原值（仍 false），再按 ctrl+x o 照常翻转展开
+    io.emitInput('\x14'); // ctrl+t
+    rig.pump();
+    expect(driverOf(backend).presentation).toBe('compact');
+    expect(transcript.toolCardsExpanded).toBe(false);
+    io.emitInput('\x18'); // ctrl+x
+    io.emitInput('o');
+    rig.pump();
+    expect(transcript.toolCardsExpanded).toBe(true);
+    expect(repaintSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('甲 N1：ListSelectionView.confirmation() 压入 backend.stack 后发 ctrl+c → 栈弹空、onInterrupt 零调用、onCancel / onClosed 恰一次', () => {
+    const interrupts: string[] = [];
+    const rig = makeModeRig('owned', { onInterrupt: (sid) => interrupts.push(sid) }, 24);
+    const { io, backend } = rig;
+    emit(backend, { type: 'agent_start' }); // 忙态下更严格验证不误打断在飞 run
+    rig.pump();
+    let cancels = 0;
+    let closed = 0;
+    const dialog = ListSelectionView.confirmation({
+      title: '确认操作？',
+      items: [{ name: '执行' }],
+      onSelect: () => {},
+      onCancel: () => {
+        cancels++;
+      },
+    });
+    dialog.onClosed = () => {
+      closed++;
+    };
+    const stack = (backend as unknown as { stack: { push(v: unknown): void; size: number } }).stack;
+    stack.push(dialog);
+    expect(stack.size).toBe(1);
+
+    io.emitInput('\x03'); // ctrl+c
+    rig.pump();
+    expect(stack.size).toBe(0); // 修前红：1（已完成视图滞留栈顶）
+    expect(interrupts).toEqual([]); // 修前红：['s1']（误调 onInterrupt）
+    expect(cancels).toBe(1);
+    expect(closed).toBe(1);
+    expect(dialog.completion()).toBe('cancelled');
+  });
+
+  it('甲 F2 / M14：SelectPanel accept 后调 onInterruptKey() 不覆写 completion 为 cancelled', () => {
+    const finishes: string[] = [];
+    const panel = new SelectPanel({
+      title: '选择',
+      options: [{ label: 'Alpha', value: 'a' }],
+    });
+    panel.onFinish = (v) => finishes.push(v);
+    panel.handleEvent({
+      kind: 'key',
+      key: 'enter',
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press',
+    });
+    expect(finishes).toEqual(['a']);
+    expect(panel.completion()).toBe('accepted');
+    expect(panel.onInterruptKey()).toBe('handled');
+    expect(panel.completion()).toBe('accepted'); // 修前若撤去 SelectPanel.onInterruptKey 的 !this.done（M14）即翻 'cancelled' 必红
+    expect(finishes).toEqual(['a']);
+  });
+
+  it('乙 N2：owned 离底态非空稿收到 enter repeat 不被转录交互层吞走（归 composer 提交）', () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 12);
+    const { io, backend, calls } = rig;
+    for (let i = 0; i < 6; i++) {
+      emit(backend, { type: 'message_start', role: 'user' });
+      emit(backend, { type: 'message_end', message: userMessage(`正文-${i}`) });
+    }
+    rig.pump();
+    io.emitInput('草稿');
+    rig.pump();
+    io.emitInput('\x1b[5~'); // PageUp 离底
+    rig.pump();
+    expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
+    rig.clock.advance(1500); // 过 R94 守卫窗
+    io.emitInput('\x1b[13;1:2u'); // CSI u enter repeat（phase === 'repeat'）
+    rig.pump();
+    // 修前红：transcriptLayerTakesKey 只放行 press，repeat 落入 handleTranscriptKey 吞稿并清离底态（calls.submitted=[]、草稿未提交）
+    expect(calls.submitted).toEqual([['s1', '草稿']]);
+    expect(draftTextOf(backend)).toBe('');
   });
 });

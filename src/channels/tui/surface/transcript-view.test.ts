@@ -832,6 +832,100 @@ describe('TranscriptView 首轮冷读乙路清偿回归锁', () => {
     expect(view2.anchor?.blockKey).toBe(identityOfBlock(plain.closed[0]!));
   });
 
+  // 二轮终审说明 5（断言缺口补锁）：须修 1 两把锁锚在腿中段——腿间交界行与越界钳未被锁
+  it('须修 1 交界补锁：锚恰在思考腿与正文腿的交界垫行——闭槽后落 markdown 块前垫行（行偏移恰等 thinking 块高）', () => {
+    const { streaming, closed } = liveCloseCorpus(thinking, corpus);
+    const view = new TranscriptView({ presentation: 'detailed' });
+    const grid = new CellGrid(60, 12);
+    view.sync({ blocks: [headerBlock(), ...streaming], offset: 0 });
+    // 先落到正文腿首行，再上滚一行——视口首行即腿间交界垫行（空行），次行仍是正文腿首行
+    scrollUpUntilTopRowContains(view, grid, region, '闭槽语料-01-段标记');
+    view.scrollBy(-1);
+    view.render(grid, region);
+    const before = dumpRows(grid, region);
+    expect(view.follow).toBe(false);
+    expect(before[0]).toBe('');
+    expect(before[1]).toContain('闭槽语料-01-段标记');
+
+    view.sync({ blocks: [headerBlock(), ...closed], offset: 0 });
+    view.render(grid, region);
+    expect(dumpRows(grid, region)).toEqual(before);
+    // 行偏移恰等 thinking 块高（头垫 + 思考腿）——推进到 markdown 块、落其前垫行 0
+    expect(view.anchor?.blockKey).toBe(identityOfBlock(closed[1]!));
+    expect(view.anchor?.lineInBlock).toBe(0);
+  });
+
+  it('须修 1 越界补锁：锚行超出替换块总行——钳到末块末行（不抛、不越界）', () => {
+    const { closed } = liveCloseCorpus(thinking, corpus);
+    const view = new TranscriptView({ presentation: 'detailed' });
+    view.sync({ blocks: [headerBlock(), ...closed], offset: 0 });
+    const probe = view as unknown as {
+      remapLiveSlotAnchor(
+        anchor: {
+          blockKey: string;
+          lineInBlock: number;
+          fallback: { kind: 'base'; absoluteIndex: number };
+          leadingGap: boolean;
+          liveSlot: boolean;
+        },
+        fromIndex: number,
+        width: number,
+      ): { index: number; lineInBlock: number };
+      entryLineCount(index: number, width: number): number;
+    };
+    const position = probe.remapLiveSlotAnchor(
+      {
+        blockKey: 'streaming:1',
+        lineInBlock: 1_000_000,
+        fallback: { kind: 'base', absoluteIndex: 1 },
+        leadingGap: true,
+        liveSlot: true,
+      },
+      1, // 回退下标 = 替换首块（头卡在 0 位）
+      60,
+    );
+    expect(position.index).toBe(closed.length); // 末块
+    expect(position.lineInBlock).toBe(probe.entryLineCount(closed.length, 60) - 1);
+  });
+
+  /* ---- B6 首轮冷读清偿 F1（尾随单元 × 活槽闭槽——阅读位重映射回退位口径改基底下标记帐） ---- */
+
+  /** 尾随瞬时行单元（owned 瞬时行缓冲形——每行一单元、无前垫） */
+  function transientCell(id: string, text: string): RenderedBlockCell {
+    return new RenderedBlockCell({ id, lines: [{ plain: text, runs: [] }], leadingGap: false });
+  }
+
+  // 修前红（冷读乙路 F1）：尾随单元有活槽时插在槽之前——锚定时的逻辑位含尾随数；闭槽后尾随单元移到
+  // durable 末，旧逻辑回退位落到尾随单元上 → 重映射自尾随起算 → 越界钳末尾 → 判「余行不足一屏而
+  // 全量超一屏」→ 复随（follow 翻 true、阅读位丢失）。修后回退位以基底下标记帐、解析时经现时
+  // trailingInsertAt() 折算——落回替换首块、按行偏移重映射原位
+  it.each(['detailed', 'compact'] as const)(
+    'F1（%s）：尾随单元在场 + 活槽闭槽——阅读位原位（follow 仍离底）',
+    (presentation) => {
+      const { streaming, closed } = liveCloseCorpus(thinking, corpus);
+      const trailing = [transientCell('transient:1', '瞬时-甲'), transientCell('transient:2', '瞬时-乙')];
+      const view = new TranscriptView({ presentation });
+      const grid = new CellGrid(60, 12);
+      view.sync({ blocks: [headerBlock(), ...streaming], offset: 0 }, { trailingCells: trailing });
+      view.render(grid, region);
+      expect(view.follow).toBe(true);
+      // 上滚入活槽正文腿中段——锚落活槽（逻辑位 = 头卡 + 尾随 2 + 槽）
+      const before = landOnTextRow(view, grid, region, 30);
+      expect(view.follow).toBe(false);
+      expect(view.anchor?.blockKey).toBe('streaming:1');
+      expect(before[0]).toContain('闭槽语料-');
+      // 闭槽（同一实例 sync 拆块后的快照——尾随随 sync 整体接管、移到 durable 末）：阅读位原位
+      view.sync({ blocks: [headerBlock(), ...closed], offset: 0 }, { trailingCells: trailing });
+      view.render(grid, region);
+      expect(view.follow).toBe(false); // 修前红：回退位落尾随单元 → 越界钳末尾 → 复随
+      expect(dumpRows(grid, region)).toEqual(before);
+      expect(view.anchor?.blockKey).toBe(identityOfBlock(closed[1]!)); // markdown 块（正文腿所在替换块）
+      // 继续上滚仍可用（锚有效——非钳末态的假离底）
+      expect(view.scrollBy(-1)).toBe(true);
+      expect(view.follow).toBe(false);
+    },
+  );
+
   it('须修 2（§9.1 resize 全量重排）：同实例 40→80→40——新宽全 miss、回到旧宽旧条目回命中、锚重解析不抛、follow 态保持', () => {
     // 长文本块在 40 宽折行、80 宽单行（两宽行集确有差异）；短文本块两宽均为「前垫 + 1 行 bullet」
     // （块行数跨宽稳定——锚阶段锚块内行不因折行漂移，属本批挂账外的固有漂移面）

@@ -2592,35 +2592,43 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
   });
 });
 
-describe('编辑器高度帽几何自适应（生产路撤启动快照注入；TuiBackendOptions.maxVisibleLines 保留给测试注入固定帽）', () => {
-  it('放大窗 resize 后帽随新几何放大：被夹出视口的首段回画 + 溢出指示退场（修前红：启动快照注入钉死帽 7——resize 重算腿被短路，首段永不回视口）', async () => {
+describe('编辑器高度随几何收敛（R69——inline 无显式帽：生产路撤启动快照注入后由固定区牺牲梯末位硬夹钳制；TuiBackendOptions.maxVisibleLines 保留给测试注入固定帽）', () => {
+  it('【帽自适应 → R69 重钉】无显式帽全量呈现 → 缩窗末位硬夹（首段让出视口 + 右内衬 ↑）→ 放大恢复原样（垫回补、指示退场）（修前红锚：24 行屏 30% 帽夹 7 段、首段永不回视口）', async () => {
     const dataDir = rigDir('entry-cap-data-');
     const { entry, io } = await rigEntry(dataDir, rigDir('entry-cap-ws-'));
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
-    // 视口 24 行 → 帽 = max(5, floor(24×0.3)) = 7；敲 12 段（11 个换行——
-    // kitty 形 shift+enter `CSI 13;2u`：legacy 字节流 0x0a 被解码器拦作
-    // enter（提交键），换行键在 legacy 轨无可表达字节，kitty 序列直达）。
-    // 光标沉底末段，视口夹取显示末 7 段（6..12）：首段被夹出视口、首行右端
-    // ↑ 溢出指示在场
+    // 视口 24 行：R69 起 inline 无显式帽（editorHeightCapForMode = Infinity）——预算 23
+    // ≥ 12 段 + 垫 2 + 状态行 → 全量呈现。敲 12 段（11 个换行——kitty 形
+    // shift+enter `CSI 13;2u`：legacy 字节流 0x0a 被解码器拦作 enter（提交键），
+    // 换行键在 legacy 轨无可表达字节，kitty 序列直达）。
     io.send('capline01');
     for (let i = 2; i <= 12; i++) {
       io.send('\x1b[13;2u');
       io.send(`capline${String(i).padStart(2, '0')}`);
     }
-    await until(() => io.output.includes('capline12')); // 末段落画（光标恒可视）
-    await until(() => stripAnsi(io.output).includes('更多')); // 溢出指示在场——截断已发生
-    // 放大窗 24 → 80 行：帽应随新几何放大到 max(5, floor(80×0.3)) = 24 ≥ 12
-    // ——全量呈现。修前红：装配期注入启动快照帽 7 钉死终身（fixedEditorCap
-    // 恒非 null 短路三处重算腿），首段永不回视口（until 轮询超时收红）
-    const before = io.output.length; // 切片基线——只看 resize 全帧重画后的新帧面
-    io.rows = 80;
+    await until(() => io.output.includes('capline12')); // 末段落画
+    // 修前红锚：30% 帽 = max(5, floor(24×0.3)) = 7 → 首段被夹出视口、首行右端
+    // ` ↑ N 更多 ` 计数指示在场；修后全量呈现——指示零在场
+    expect(stripAnsi(io.output)).not.toContain('更多');
+    expect(stripAnsi(io.output)).not.toContain('↑');
+    // 缩窗 24 → 10 行：预算 9 < 12 + 2 + 状态行——梯制度位弃垫收至 12 后仍越 →
+    // 末位硬夹至剩余预算行：首段让出视口、右内衬 ↑ 在场（夹态）
+    let before = io.output.length; // 切片基线——只看 resize 全帧重画后的新帧面
+    io.rows = 10;
     io.emitResize();
-    await until(() => stripAnsi(io.output.slice(before)).includes('capline01')); // 修前红锚
-    // 终态序锁：resize 编舞先落一帧旧帽残影（repaint 陈旧段高）再由 renderFixed
-    // 全量重建覆盖——陈旧指示帧先、全量帧后（lastIndexOf 序）；修前红在上一行
-    // until 已收（帽钉死 7——首段永不回视口）
-    const slice = stripAnsi(io.output.slice(before));
-    expect(slice.lastIndexOf('capline01')).toBeGreaterThan(slice.lastIndexOf('更多'));
+    await until(() => stripAnsi(io.output.slice(before)).includes('↑')); // 夹态指示在场
+    const shrunk = stripAnsi(io.output.slice(before));
+    expect(shrunk).not.toContain('capline01'); // 首段被夹出视口
+    expect(shrunk).not.toContain('更多'); // 旧计数全形退役——指示恒右内衬单列
+    // 放大窗 10 → 24 行：预算恢复——梯不进截断、无帽原样呈现（垫与最小高回补、
+    // 跨帧夹高清账）；修前红在上一行 until 已收（帽钉死 7——首段永不回视口）
+    before = io.output.length;
+    io.rows = 24;
+    io.emitResize();
+    await until(() => stripAnsi(io.output.slice(before)).includes('capline01')); // 首段回视口
+    const restored = stripAnsi(io.output.slice(before));
+    expect(restored.lastIndexOf('capline01')).toBeGreaterThan(restored.lastIndexOf('↑'));
+    expect(restored).not.toContain('更多');
     io.send('\r'); // 提交清稿（多行稿 ctrl+u 只删至行首清不空——提交后空框；faux 余量应答）
     await until(() => io.output.includes('ok')); // run 收口锚
     io.send('\x04');

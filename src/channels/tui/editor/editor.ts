@@ -81,7 +81,12 @@ export interface EditorOptions {
   onSubmit?: (text: string, opts?: EditorSubmitOptions) => void;
   /** 内容变更通知（装配层接重绘请求） */
   onChange?: (text: string) => void;
-  /** 最大可视行数（backend 构造期按当值行数套帽注入、resize 现值重算——生产装配层启动快照注入已撤〔第六轮批〕；缺省 8） */
+  /**
+   * 最大可视行数（backend 构造期按当值行数套帽注入、resize 现值重算——生产装配层
+   * 启动快照注入已撤〔第六轮批〕；缺省 8）。inline 主屏自 R69 起注入
+   * `editorHeightCapForMode(rows, 'inline')` = `Infinity`（无显式帽——实得高归固定区
+   * 牺牲梯末位硬夹）；有限值 = 测试固定帽 / owned 声明帽。
+   */
   maxVisibleLines?: number;
   /**
    * 呈现最小高（五件批 A+B——缺省规范值 3：内容不足 3 行铺空行至 3，主
@@ -216,6 +221,12 @@ function isPlainCharKey(e: KeyEvent): boolean {
 const MAX_SUBMIT_CHARS = 1 << 20;
 
 /**
+ * 翻页步幅缺省（R69 算术体检）：帽非有限（inline 无显式帽 = `Infinity`）且尚未
+ * 渲染过（无内容视口高可取）时的有限步幅——与 `EditorView` 构造缺省帽同值。
+ */
+const FALLBACK_PAGE_ROWS = 8;
+
+/**
  * 多行输入组件：状态归模型、呈现归视图、本件只做事件分发与装配面。
  */
 export class Editor implements Renderable {
@@ -238,8 +249,12 @@ export class Editor implements Renderable {
   private readonly onQueueEditLast: (() => boolean) | undefined;
   /** Tab 提交键钩（R25 ①；缺席 = Tab 无绑定归终局——裸构旧形） */
   private readonly onQueueKey: (() => boolean) | undefined;
-  /** 翻页步幅（= 呈现帽——帽随 resize 重算时同步，见 setMaxVisibleLines） */
-  private pageSize: number;
+  /**
+   * 呈现帽现值（`setMaxVisibleLines` 单源随动；inline 主屏自 R69 起 = `Infinity`
+   * ——无显式帽）。**不作翻页步幅**：步幅取 `pageSize` 取值器（见下），`Infinity`
+   * 只在此留存、不泄入 pageUp / pageDown。
+   */
+  private capLines: number;
   private readonly keymap: Keymap;
   /** 持久化史镜像钩（B1 写路——真入册时触发；缺席 = 纯内存旧形；sensitive 携位形见 EditorOptions 注） */
   private readonly onHistoryAdd: ((text: string, opts?: { sensitive?: boolean }) => void) | undefined;
@@ -262,7 +277,7 @@ export class Editor implements Renderable {
     this.onQueueEditLast = options.onQueueEditLast;
     this.onQueueKey = options.onQueueKey;
     this.onModalChange = options.onModalChange;
-    this.pageSize = Math.max(1, options.maxVisibleLines ?? 8);
+    this.capLines = Math.max(1, options.maxVisibleLines ?? FALLBACK_PAGE_ROWS);
     this.keymap = options.keymap ?? new Keymap();
     this.onHistoryAdd = options.onHistoryAdd;
     this.secretSubmission = options.secretSubmission;
@@ -284,13 +299,29 @@ export class Editor implements Renderable {
   }
 
   /**
-   * 帽随几何重设（批 10k 遗漏修——装配层 resize 编舞调）：呈现帽与翻页步幅
-   * 同源随动（page 键步幅 = 视口高整页——帽变步幅不变会翻过头/翻不足）。
+   * 帽随几何重设（批 10k 遗漏修——装配层 resize 编舞调）：呈现帽随动并透传视图；
+   * inline 主屏自 R69 传 `editorHeightCapForMode(rows, 'inline')` = `Infinity`（无显式
+   * 帽——实得高归固定区牺牲梯末位硬夹）。翻页步幅**不再**与帽同源（R69 算术体检：
+   * `Infinity` 泄入 pageUp / pageDown 会令翻页直跳稿首 / 稿尾）——步幅取 `pageSize`
+   * 取值器：上次渲染的内容视口高优先（实得可见行——夹态 5 行视口整页 5 行，不翻
+   * 过头 / 不足），未渲染过退有限帽、帽非有限退缺省。
    */
   setMaxVisibleLines(cap: number): void {
     const next = Math.max(1, cap);
-    this.pageSize = next;
+    this.capLines = next;
     this.view.setMaxVisibleLines(next);
+  }
+
+  /**
+   * 翻页步幅（有限——R69）：= 上次渲染的内容视口高（`view.visibleRows()`）；
+   * 未渲染过（纯逻辑裸构）取呈现帽的有限值；帽非有限（inline `Infinity`）退缺省
+   * `FALLBACK_PAGE_ROWS`。越界夹取归 `moveToVisualLine`（target < 0 落稿首、
+   * ≥ 视觉行数落稿尾）。
+   */
+  private get pageSize(): number {
+    const visible = this.view.visibleRows();
+    if (visible > 0) return visible;
+    return Number.isFinite(this.capLines) ? this.capLines : FALLBACK_PAGE_ROWS;
   }
 
   /* ---------------- 装配面便捷委托 ---------------- */
@@ -448,9 +479,26 @@ export class Editor implements Renderable {
     return this.view.measure(width);
   }
 
-  /** 帽内内容行数委托（裸视觉行数夹呈现帽——sweep23-件1；fixed-budget 梯「收缩至内容高」目标位——五件批 A+B） */
+  /** 帽内内容行数委托（帽内视觉行数 + 回搜行——九勘①单源：分配梯制度位下界 / 夹态判据 / 保底槽三处同取；sweep23-件1 夹帽口径——五件批 A+B） */
   contentRows(): number {
     return this.view.contentRows();
+  }
+
+  /** 回搜行数委托（0 / 1——上次量高口径；分配梯末位硬夹下界取 2 的判据位，九勘②） */
+  searchRows(): number {
+    return this.view.searchRows();
+  }
+
+  /**
+   * 稿整替世代读面（R69 七勘②——稿整替即清夹高账）：单调计数，`setText` 与快照恢复类
+   * （undo／redo、草稿快照恢复 `restoreDraft`——十勘）递增、增量路与提交清稿 / 历史召回 /
+   * 回搜预览还原不计。编排层 renderFixed 每帧比对——变即清夹高迟滞账、按新稿与新余量
+   * 重算（经本面 setText 替换的整替入口：排队弹回 / 命令回填 / 外编回写 / seedDraft /
+   * 清稿入史 / 应答窗与中断清稿等；undo／redo 与切焦 / 应答窗关闭的 restoreDraft 在
+   * 模型本体递增）。
+   */
+  replaceGeneration(): number {
+    return this.model.getReplaceGeneration();
   }
 
   render(buffer: CellBuffer, region: Region): void {

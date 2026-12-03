@@ -340,16 +340,38 @@ export class ViewStack {
     if (this.guard.consume(event, nowMs)) return true;
     const triggerKey = physicalKeyOfEvent(event);
     top.content.handleEvent(event); // 消费与否都在层内终局（不穿透）
-    if (!top.closed) {
-      const completion = completionOf(top.content);
-      if (completion === 'accepted' || completion === 'cancelled') {
-        this.closeEntry(top);
-      }
-    }
+    this.settleEntry(top);
     const nextTop = this.entries[this.entries.length - 1];
     if (triggerKey !== null && (top.closed || nextTop !== top)) {
       this.guard.arm(triggerKey, nowMs);
     }
+    return true;
+  }
+
+  /**
+   * 栈顶已结算即同步出栈——「completion() 离开 `'active'` 且未被手动关闭」的补弹单源：
+   * `routeEvent()` 第 3 步（按事件前的栈顶条目结算——`handleEvent` 内压入子视图时仍按
+   * 身份移除原栈顶、保留子视图）与编排层结算钩（`OverlayContent.onInterruptKey()`——
+   * 不经 `routeEvent()`，否则已完成的普通选择器 / 居中确认框滞留栈顶、吃掉后续全部按键）
+   * 共用。幂等锚 = `entry.closed`；弹栈走 `closeEntry`（`onChange` / `onClosed` 恰一次）。
+   * 不武装 R94 守卫（守卫按物理结算键在 `routeEvent()` 内就地武装——结算钩无事件入参）。
+   * @returns {boolean} 是否弹出——未结算 / 已关闭 / 空栈零动作返 false
+   */
+  settleTop(): boolean {
+    const top = this.entries[this.entries.length - 1];
+    return top === undefined ? false : this.settleEntry(top);
+  }
+
+  /**
+   * 条目结算补弹（按身份）：未关闭且 completion 为 accepted / cancelled 时经 `closeEntry` 出栈。
+   * @param {ViewEntry} entry 待结算条目
+   * @returns {boolean} 是否弹出
+   */
+  private settleEntry(entry: ViewEntry): boolean {
+    if (entry.closed) return false;
+    const completion = completionOf(entry.content);
+    if (completion !== 'accepted' && completion !== 'cancelled') return false;
+    this.closeEntry(entry);
     return true;
   }
 

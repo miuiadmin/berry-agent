@@ -23,6 +23,9 @@
  *    `StyleRun.href` → `Cell.href`）与 `fillBg` 全宽带尾腿，余列与空白行清净不留残字。
  * 5. **键盘滚动兜底**（`pageup` / `pagedown` / `home` / `end`，离底态 `escape` /
  *    `enter` 回最新；↑ / ↓ 不消费留给编辑器历史召回）与 **R125 粘性 prompt 头行预留位**。
+ * 6. **尾随单元**（B6 最小加法——owned 瞬时行缓冲成普通行）：`sync(source, { trailingCells })`
+ *    整体接管，逻辑条目序 = durable 末块 → 尾随单元 → 末位活槽；`isFullyVisible`
+ *    供 owned 接线层裁「全量可见时的离底提示」。
  *
  * 屏幕模型无关：只消费 `TranscriptRowSource` / `TranscriptCell[]` 与 `CellBuffer`，
  * 不感知任何驱动；多会话 = 每会话一份实例（LRU 帽限内存）。
@@ -130,13 +133,35 @@ export interface SyncCellsOptions {
   readonly presentation?: TranscriptPresentation;
 }
 
-/** 内部阅读位锚（附加回退绝对位与前垫状态，供块替换 / 首块 prepend 精准补偿） */
+/** `sync` 同步选项（B6 最小加法——尾随单元供给位；`TranscriptRowSource` 契约件不动） */
+export interface TranscriptSyncOptions {
+  /**
+   * 尾随单元（owned 瞬时行缓冲——排在 durable 末块之后、末位活槽之前；每次 sync 整体
+   * 接管，缺席 / 空数组即清空）：由驱动按会话持有并随 `present` 重同步。
+   */
+  readonly trailingCells?: readonly TranscriptCell[];
+}
+
+/**
+ * 阅读位锚回退位记帐（B6 首轮冷读清偿 F1——**基底下标记帐**）：逻辑下标含尾随单元数，而
+ * 尾随单元有活槽时插在槽之前、闭槽后移到 durable 末——锚若按锚定时的**逻辑**下标记回退位，
+ * 闭槽即令旧位落到尾随单元上（重映射自尾随起算 → 越界钳末尾 → 判「余行不足一屏而全量超
+ * 一屏」→ 复随，阅读位被抛回底部）。改以基底口径记帐、解析时经现时 `trailingInsertAt()`
+ * 折算成逻辑下标（`anchorFallbackLogicalIndex`）：
+ * - `base`：基底绝对位（offset + 基底下标）——基底条目在尾随之前则逻辑位即基底下标，否则加现时尾随数；
+ * - `trailing`：尾随序号——逻辑位 = 现时插入位 + 序号（尾随单元恒在 durable 末或活槽之前）。
+ */
+type AnchorFallback =
+  | { readonly kind: 'base'; readonly absoluteIndex: number }
+  | { readonly kind: 'trailing'; readonly trailingIndex: number };
+
+/** 内部阅读位锚（附加回退位与前垫状态，供块替换 / 首块 prepend 精准补偿） */
 interface InternalAnchor {
   blockKey: string;
   /** 块内行号 = 渲染行集下标（含块前垫行——与各块行计量同口径） */
   lineInBlock: number;
-  /** 锚定时的绝对块位（offset + 下标）——块身份失配（投影重建换对象）时的位置回退 */
-  fallbackAbsoluteIndex: number;
+  /** 锚定时的回退位（基底下标记帐——见 `AnchorFallback`）——块身份失配（投影重建换对象 / 闭槽拆块）时的位置回退 */
+  fallback: AnchorFallback;
   /** 锚定时该块的前垫状态——prepend 后旧首块增垫 / 重建后减垫时校准块内行号 */
   leadingGap: boolean;
   /** 锚定时该块是否为活槽——闭槽拆块身份失配时走行偏移重映射（而非绝对位回退） */
@@ -323,6 +348,12 @@ export class TranscriptView {
 
   /** 当前数据源（blocks 或自定义 TranscriptCell[]） */
   private source: ViewSource = { kind: 'blocks', blocks: [] };
+  /**
+   * 尾随单元（B6 对 B5 的最小加法——owned 瞬时行缓冲成普通行，设计稿 §6.1「瞬时行：
+   * 进转录行缓冲」）：逻辑条目序 = durable 末块 → 尾随单元 → 末位活槽（与 inline
+   * `appendTransient`「归 durable 末」同序——活槽在尾随行之下起笔）；cells 源不自带。
+   */
+  private trailing: readonly TranscriptCell[] = [];
   /** 首块之前的历史裁块累计偏移 */
   private offset = 0;
   /** 主题修订号（R111 缓存键维度之一） */
@@ -386,6 +417,20 @@ export class TranscriptView {
     return { kind: 'scrolled', footerText: SCROLLED_FOOTER_TEXT };
   }
 
+  /**
+   * 全量内容是否不超过当前视口高（B6 接线层口径——协调者补充项 (l)）：内容全量可见
+   * 而锚在中段时 `interaction` 仍报 `scrolled`，但「是否此时隐藏回最新提示」留给接线层
+   * ——无可滚内容时提示是噪音，接线层据此不出提示（enter / esc 仍清离底态）。
+   * O(min(块数, 视口高)) 早退（`hasAtMostLinesFrom` 一旦超出即返 false）。
+   */
+  get isFullyVisible(): boolean {
+    return this.hasAtMostLinesFrom(
+      { index: 0, lineInBlock: 0 },
+      Math.max(1, this.viewportHeight),
+      this.viewportColumns,
+    );
+  }
+
   /** 块级 LRU 布局缓存只读统计面 */
   get cacheStats(): LayoutCacheStats {
     return {
@@ -405,10 +450,12 @@ export class TranscriptView {
    * - `follow === true` 时 durable 追加自动贴尾；
    * - `themeRevision` 变更即时清理旧修订缓存条目，新修订必然未命中重排（R111）；
    * - 显式传入 `presentation` 且异于当前态时走 `setPresentation` 互换阅读位。
+   * - `options.trailingCells`（B6）：尾随单元整体接管（owned 瞬时行缓冲；缺席即清空）。
    */
-  sync(source: TranscriptRowSource): void {
+  sync(source: TranscriptRowSource, options?: TranscriptSyncOptions): void {
     this.source = { kind: 'blocks', blocks: source.blocks };
     this.offset = source.offset;
+    this.trailing = options?.trailingCells ?? [];
     this.applyThemeRevision(source.themeRevision);
     if (source.presentation !== undefined && source.presentation !== this.currentPresentation) {
       this.setPresentation(source.presentation);
@@ -423,6 +470,7 @@ export class TranscriptView {
   syncCells(cells: readonly TranscriptCell[], options?: SyncCellsOptions): void {
     this.source = { kind: 'cells', cells };
     this.offset = options?.offset ?? 0;
+    this.trailing = []; // cells 源自含全部单元——尾随缓冲随源切换清空
     this.applyThemeRevision(options?.themeRevision);
     if (options?.presentation !== undefined && options.presentation !== this.currentPresentation) {
       this.setPresentation(options.presentation);
@@ -673,40 +721,72 @@ export class TranscriptView {
     return this.readingStates[this.currentPresentation];
   }
 
-  private entryCount(): number {
+  /** 基底条目数（blocks 源块数 / cells 源单元数——不含尾随单元） */
+  private baseCount(): number {
     return this.source.kind === 'blocks' ? this.source.blocks.length : this.source.cells.length;
   }
 
+  /** 尾随单元插入位（逻辑下标）：末位活槽之前；无活槽 / 无尾随即基底末 */
+  private trailingInsertAt(): number {
+    if (this.trailing.length === 0 || this.source.kind !== 'blocks') return this.baseCount();
+    const last = this.source.blocks[this.source.blocks.length - 1];
+    return last !== undefined && last.kind === 'streaming' ? this.source.blocks.length - 1 : this.baseCount();
+  }
+
+  /** 逻辑下标 → 基底下标（尾随段返 −1） */
+  private baseIndexOf(index: number): number {
+    if (this.trailing.length === 0) return index;
+    const insertAt = this.trailingInsertAt();
+    if (index < insertAt) return index;
+    if (index < insertAt + this.trailing.length) return -1;
+    return index - this.trailing.length;
+  }
+
+  /** 逻辑下标 → 尾随单元（调用方已判 baseIndexOf 返 −1） */
+  private trailingCellAt(index: number): TranscriptCell {
+    return this.trailing[index - this.trailingInsertAt()]!;
+  }
+
+  /** 逻辑条目数 = 基底 + 尾随 */
+  private entryCount(): number {
+    return this.baseCount() + this.trailing.length;
+  }
+
   private entryId(index: number): string {
+    const base = this.baseIndexOf(index);
+    if (base === -1) return this.trailingCellAt(index).id;
     if (this.source.kind === 'blocks') {
-      return identityOfBlock(this.source.blocks[index]!);
+      return identityOfBlock(this.source.blocks[base]!);
     }
-    return this.source.cells[index]!.id;
+    return this.source.cells[base]!.id;
   }
 
-  /** 当前块的前垫状态：blocks 源按 R-1 制度（绝对首块豁免），cells 源取单元自声明 */
+  /** 当前块的前垫状态：blocks 源按 R-1 制度（绝对首块豁免），cells 源取单元自声明；尾随单元取单元自声明（瞬时行无前垫） */
   private entryLeadingGap(index: number): boolean {
+    const base = this.baseIndexOf(index);
+    if (base === -1) return leadingGapOfCell(this.trailingCellAt(index));
     if (this.source.kind === 'blocks') {
-      return !(this.offset === 0 && index === 0);
+      return !(this.offset === 0 && base === 0);
     }
-    return leadingGapOfCell(this.source.cells[index]!);
+    return leadingGapOfCell(this.source.cells[base]!);
   }
 
-  /** 当前块是否为活槽：blocks 源看块型，cells 源取单元自声明（`BlockCell` 直包 streaming 块） */
+  /** 当前块是否为活槽：blocks 源看块型，cells 源取单元自声明（`BlockCell` 直包 streaming 块）；尾随单元恒非活槽 */
   private isLiveSlotEntry(index: number): boolean {
+    const base = this.baseIndexOf(index);
+    if (base === -1) return false;
     if (this.source.kind === 'blocks') {
-      return this.source.blocks[index]?.kind === 'streaming';
+      return this.source.blocks[base]?.kind === 'streaming';
     }
-    return isLiveSlotCell(this.source.cells[index]!);
+    return isLiveSlotCell(this.source.cells[base]!);
   }
 
-  /** 读取 user 块原文（仅用于 R125 粘性 prompt 头行派生；非 user 块返 undefined） */
+  /** 读取 user 块原文（仅用于 R125 粘性 prompt 头行派生；非 user 块 / 尾随单元返 undefined） */
   private userTextAt(index: number): string | undefined {
-    if (this.source.kind === 'blocks') {
-      const block = this.source.blocks[index];
-      return block !== undefined && block.kind === 'user' ? block.text : undefined;
-    }
-    return undefined;
+    const base = this.baseIndexOf(index);
+    if (base === -1 || this.source.kind !== 'blocks') return undefined;
+    const block = this.source.blocks[base];
+    return block !== undefined && block.kind === 'user' ? block.text : undefined;
   }
 
   /**
@@ -719,7 +799,9 @@ export class TranscriptView {
    */
   private streamingSlotAt(index: number): StreamingSlotBlock | null {
     if (this.source.kind !== 'blocks') return null;
-    const block = this.source.blocks[index];
+    const base = this.baseIndexOf(index);
+    if (base === -1) return null; // 尾随单元恒非活槽
+    const block = this.source.blocks[base];
     if (block === undefined || block.kind !== 'streaming') return null;
     if (this.currentPresentation !== 'detailed') return block;
     if (block.thinking === '' || block.thinkingExpanded) return block; // 已展开：doc 由行集模型维护
@@ -795,12 +877,16 @@ export class TranscriptView {
     }
 
     let lines: readonly StyledLine[];
-    if (this.source.kind === 'blocks') {
-      const block = this.source.blocks[index]!;
+    const base = this.baseIndexOf(index);
+    if (base === -1) {
+      // 尾随单元（B6）：RenderedBlockCell 形——compact 与 detailed 同形、按屏宽帽截断
+      lines = this.trailingCellAt(index).retainedLines(width, presentation === 'detailed');
+    } else if (this.source.kind === 'blocks') {
+      const block = this.source.blocks[base]!;
       const effective = presentation === 'detailed' ? detailedBlockOf(block) : block;
       lines = renderBlockStyledLines(effective, width, leadingGap);
     } else {
-      lines = this.source.cells[index]!.retainedLines(width, presentation === 'detailed');
+      lines = this.source.cells[base]!.retainedLines(width, presentation === 'detailed');
     }
 
     // 严格双帽：单条即超字节帽 / 条数帽为 0 → 不入账直返（缓存任一时刻绝不越帽）
@@ -846,10 +932,29 @@ export class TranscriptView {
     return {
       blockKey: this.entryId(index),
       lineInBlock,
-      fallbackAbsoluteIndex: this.offset + index,
+      fallback: this.fallbackForEntry(index),
       leadingGap: this.entryLeadingGap(index),
       liveSlot: this.isLiveSlotEntry(index),
     };
+  }
+
+  /** 按条目逻辑下标记回退位账（基底口径）：基底条目记 offset + 基底下标；尾随单元记尾随序号 */
+  private fallbackForEntry(index: number): AnchorFallback {
+    const base = this.baseIndexOf(index);
+    if (base === -1) return { kind: 'trailing', trailingIndex: index - this.trailingInsertAt() };
+    return { kind: 'base', absoluteIndex: this.offset + base };
+  }
+
+  /**
+   * 锚回退位 → 现时逻辑下标（基底下标经现时 `trailingInsertAt()` 折算；尾随序号加现时插入位）。
+   * 无尾随单元时即基底下标本身（与修前逻辑下标记帐逐值相同——b5-fix 四锁同值）。越界由调用位钳。
+   */
+  private anchorFallbackLogicalIndex(anchor: InternalAnchor): number {
+    if (anchor.fallback.kind === 'trailing') return this.trailingInsertAt() + anchor.fallback.trailingIndex;
+    const base = anchor.fallback.absoluteIndex - this.offset;
+    if (this.trailing.length === 0) return base;
+    // 尾随在场：基底下标落在插入位之前的条目逻辑位不变；之后（仅末位活槽）加尾随数
+    return base < this.trailingInsertAt() ? base : base + this.trailing.length;
   }
 
   /** sync / 切态后校准活跃锚（prepend 后旧首块增垫 / 重建后减垫时同步平移块内行号） */
@@ -859,7 +964,7 @@ export class TranscriptView {
     const found = this.findBlockIndexForAnchor(st.anchor);
     if (found === -1) return;
     this.compensateAnchorGap(st.anchor, found);
-    st.anchor.fallbackAbsoluteIndex = this.offset + found;
+    st.anchor.fallback = this.fallbackForEntry(found);
   }
 
   /** 前垫状态变化时校准块内行号（增垫 = 行号 +1；减垫 = −1 钳 0） */
@@ -870,10 +975,10 @@ export class TranscriptView {
     anchor.leadingGap = nextGap;
   }
 
-  /** 解析内容锚对应块下标：先 O(1) 命中回退位，未命中再线性扫描匹配 `blockKey` */
+  /** 解析内容锚对应块下标：先 O(1) 命中回退位（基底下标经现时尾随插入位折算），未命中再线性扫描匹配 `blockKey` */
   private findBlockIndexForAnchor(anchor: InternalAnchor): number {
     const count = this.entryCount();
-    const hint = anchor.fallbackAbsoluteIndex - this.offset;
+    const hint = this.anchorFallbackLogicalIndex(anchor);
     if (hint >= 0 && hint < count && this.entryId(hint) === anchor.blockKey) {
       return hint;
     }
@@ -883,30 +988,31 @@ export class TranscriptView {
     return -1;
   }
 
-  /** 将内部锚解析为合法槽内定位（块替换 / 裁剪时按绝对位回退；行号钳入块内） */
+  /** 将内部锚解析为合法槽内定位（块替换 / 裁剪时按回退位回退；行号钳入块内） */
   private resolveAnchorPosition(anchor: InternalAnchor, width: number): BlockPosition {
     const count = this.entryCount();
     const found = this.findBlockIndexForAnchor(anchor);
     let idx = found;
     if (idx === -1) {
-      // 块身份失配（投影重建换对象 / 块被裁）：按锚定时的绝对块位回退并就地重锚
-      idx = Math.max(0, Math.min(count - 1, anchor.fallbackAbsoluteIndex - this.offset));
+      // 块身份失配（投影重建换对象 / 块被裁）：按锚定时的回退位（基底下标经现时尾随插入位折算——
+      // B6 冷读清偿 F1）回退并就地重锚
+      idx = Math.max(0, Math.min(count - 1, this.anchorFallbackLogicalIndex(anchor)));
       // 锚块原为活槽：闭槽拆块（`streaming:N` → thinking 块 + markdown 块〔+ error 块〕）
-      // 在同一绝对位——按行偏移跨替换块重映射，而非落回替换首块行 0
+      // 在同一基底位——按行偏移跨替换块重映射，而非落回替换首块行 0
       if (anchor.liveSlot) return this.remapLiveSlotAnchor(anchor, idx, width);
       this.reattachAnchor(anchor, idx, anchor.lineInBlock);
     } else {
       this.compensateAnchorGap(anchor, idx);
-      anchor.fallbackAbsoluteIndex = this.offset + idx; // 线性扫描命中位与回退位不同步时刷新
+      anchor.fallback = this.fallbackForEntry(idx); // 线性扫描命中位与回退位不同步时刷新
     }
     return this.clampAnchorToBlock(anchor, idx, width);
   }
 
-  /** 就地重锚到块 `index` 的行 `lineInBlock`（身份 / 前垫 / 绝对位 / 活槽位同步刷新） */
+  /** 就地重锚到块 `index` 的行 `lineInBlock`（身份 / 前垫 / 回退位 / 活槽位同步刷新） */
   private reattachAnchor(anchor: InternalAnchor, index: number, lineInBlock: number): void {
     anchor.blockKey = this.entryId(index);
     anchor.leadingGap = this.entryLeadingGap(index);
-    anchor.fallbackAbsoluteIndex = this.offset + index;
+    anchor.fallback = this.fallbackForEntry(index);
     anchor.liveSlot = this.isLiveSlotEntry(index);
     anchor.lineInBlock = lineInBlock;
   }
