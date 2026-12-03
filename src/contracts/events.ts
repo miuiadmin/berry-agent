@@ -219,7 +219,7 @@ const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
     owner: 'host',
     tier: 'stable',
     description:
-      '会话级宿主通知 durable 化（挖掘 53 轮件 C 入册——05 §1.1「升级提示首例」兑现；升级提示按版本去重一次〔update-check.json〕而瞬时行滚出即永失、repaint persist 档不跨 reload——诚实 durable 须事件背书〔52B model-change 同构〕）：载荷 {level（四档 info/success/warn/error——contracts NotifyLevel 同源）, text}；单写者 = host 装配位通知腿（插件面零写入位）；随锚会话不跨会话广播；非档位字段、不入 session_meta_changed {field} 镜像族（session/model 行同判语——呈现驱动走装配位直调 + collect 重建双路）；消费面 = transcript notice 块（07 §4.1 durable 非消息源块族第五员）',
+      '会话级宿主通知 durable 化（挖掘 53 轮件 C 入册——05 §1.1「升级提示首例」兑现；升级提示按版本去重一次〔update-check.json〕而瞬时行滚出即永失、repaint persist 档不跨 reload——诚实 durable 须事件背书〔52B model-change 同构〕）：载荷 {level（四档 info/success/warn/error——contracts NotifyLevel 同源）, text}；单写者 = host 装配位通知腿（插件面零写入位）；随锚会话不跨会话广播；非档位字段、不入 session_meta_changed {field} 镜像族（session/model 行同判语——呈现驱动走装配位直调 + collect 重建双路）；可选结构位 `lineage{parentId, parentTitle?}` 仅分叉血缘 notice 携带（2026-12-03 R187——fork 入口同接 conversation 层 appendForkLineageNotice：父题缺席 = 父行已删 / 无题只给短 id；呈现面据此把父题与短 id 着 accent）；消费面 = transcript notice 块（07 §4.1 durable 非消息源块族第五员）',
   },
   {
     type: 'session/review',

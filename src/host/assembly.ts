@@ -64,7 +64,7 @@ import { createConversationStack } from './conversation-stack.js';
 import { createHostAuthRefreshSeam } from './auth-refresh-seam.js';
 import type { RefreshChainHandle } from '../../plugins/credentials/index.js';
 import type { CredentialChangedPayload, CredentialsCommandStore } from '../../plugins/credentials/index.js';
-import { SESSION_LIFECYCLE_EVENT, APPROVAL_SETTLED_EVENT } from '../conversation/index.js';
+import { SESSION_LIFECYCLE_EVENT, APPROVAL_SETTLED_EVENT, appendForkLineageNotice } from '../conversation/index.js';
 import type { AgentService, ControlCaller } from '../conversation/index.js';
 import { AGENT_SERVICE_NAME, foldSessionSandboxMode } from '../conversation/index.js';
 // 工具渲染器注册表受理真源（收官批③——ctx.ui.registerRenderer 委派位；与
@@ -1406,7 +1406,22 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
                 },
               } satisfies SessionContextFace,
               checkpointFork: {
-                fork: (sourceSessionId, options) => stack.manager.fork(sourceSessionId, options),
+                // 分叉血缘 notice（07 L283 R187——主控裁「现行全部 fork 入口同接」：
+                // /rewind restore 的分支会话经本闭包接 conversation 层单源 helper；
+                // forked 才接、落点在消费位非 fork 体内〔05 §5.2 露头契约〕；父题取
+                // manager 展示题读面——父无题只给短 id。恢复路自带显式题
+                // rewind:<id>——缺省题不介入）
+                fork: async (sourceSessionId, options) => {
+                  const outcome = await stack.manager.fork(sourceSessionId, options);
+                  if (outcome.status === 'forked') {
+                    const parentTitle = stack.manager.displayTitleOf(sourceSessionId);
+                    appendForkLineageNotice(outcome.driver.session, {
+                      parentId: sourceSessionId,
+                      ...(parentTitle !== undefined ? { parentTitle } : {}),
+                    });
+                  }
+                  return outcome;
+                },
               } satisfies RewindForkFace,
               // 拍摄前屏障 seam 真身（2026-10-07 D② 治本批——05 §5.3 定形注）：
               // persistence.drainSessionNow 透传——gate 拍（判据 4 后 capture 前）

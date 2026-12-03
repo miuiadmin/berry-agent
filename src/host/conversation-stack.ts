@@ -83,6 +83,7 @@ import {
   reseedTimeline,
   SessionManager,
   appendSessionNotice,
+  appendForkLineageNotice,
 } from '../conversation/index.js';
 import type {
   ControlCaller,
@@ -115,7 +116,13 @@ import {
 } from '../llm/index.js';
 import type { LlmRuntime, LlmService, LlmUsageEventData, Provider } from '../llm/index.js';
 import type { QueryEventsFilter, QueryEventsResult } from '../persist/index.js';
-import { clampTitleText, createAttachmentStore, sessionDisplayTitleOf } from '../persist/index.js';
+import {
+  clampTitleText,
+  createAttachmentStore,
+  resolveSessionTarget,
+  sessionDisplayTitleOf,
+} from '../persist/index.js';
+import type { SessionTargetRow } from '../persist/index.js';
 import type { AttachmentStore } from '../persist/index.js';
 import { normalizeToolResultForLlm, rehydrateImageRefsForLlm } from './attachment-intake.js';
 import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
@@ -1410,6 +1417,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
             active: active.has(row.id),
             // 来源位（R36——07 §4.1 L340 批注：清单行「子代理」标注的数据源，自库行直映）
             origin: row.origin,
+            // 血缘父会话位（R187——07 篇 L220 批注「UiSessionSummary 增 parentId?」：
+            // 分叉会话行左段后缀 dim「⟲ 分叉自 <父短id>」的数据源，自库行直映；非分叉 /
+            // 无父 = 缺席不画）
+            ...(row.parentId !== undefined ? { parentId: row.parentId } : {}),
             // 损坏降级位（R175 sessions-082——07 篇 L306 批注）：读面 loadSession 终态错
             // （PERSIST_DATA_CORRUPT）在册的会话标「已损坏」、不从清单移除；瞬时错不入册
             ...(corruptedSessions.has(row.id) ? { corrupted: true } : {}),
@@ -1476,6 +1487,36 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           : ({ status: 'missing' } as const),
       );
     },
+    // /rename 现名读注入（07 L304 R181——无参预填现名 / 标题二分的数据源）：
+    // manager.displayTitleOf 展示题读面（05 §9 v13 分家③读路合并单源——显式题 ??
+    // 首问快照；行缺席 / 无题 → undefined → 核走「为会话命名」不预填）
+    sessionTitleOf: (sessionId) => manager.displayTitleOf(sessionId),
+    // /resume <id|名> 目标解析注入（07 L306 R178——resolveSessionTarget 纯函数单源
+    // 〔UUID → ≥8 位短 id 前缀 → 人面来源精确名〕）：池 = 库行全集（listSessionsAll
+    // 不截断——窗外行按名可命中）∪ 活体空白会话伪行（R175 sessions-045：零事件
+    // 活体新会话无库行——不入池则按 id 续接被名解析判 missing 吞掉幂等例外）；
+    // 映射 UiSessionTargetResolution（候选只需 id + 题——核只做呈现）
+    resolveSessionTarget: (target) => {
+      const rows: SessionTargetRow[] = options.runtime.persistence.listSessionsAll();
+      const known = new Set(rows.map((row) => row.id));
+      for (const active of manager.listActive()) {
+        if (!known.has(active.sessionId)) rows.push({ id: active.sessionId, origin: active.origin });
+      }
+      const resolution = resolveSessionTarget(target, rows);
+      return Promise.resolve(
+        resolution.status === 'resolved'
+          ? ({ status: 'resolved', sessionId: resolution.sessionId } as const)
+          : resolution.status === 'ambiguous'
+            ? ({
+                status: 'ambiguous',
+                candidates: resolution.candidates.map((row) => ({
+                  id: row.id,
+                  ...(sessionDisplayTitleOf(row) !== undefined ? { title: sessionDisplayTitleOf(row) } : {}),
+                })),
+              } as const)
+            : ({ status: 'missing' } as const),
+      );
+    },
     // /resume 续接注入（07 §4.1 2026-09-30 会话管理命令批批2）：manager.open
     // 幂等续接（已 open 直达活体零成本——切焦即续接可写）。缺席判定走读面
     // 预检（store.getSessionRow）——open 的 loadSession 缺席抛 PERSIST_
@@ -1523,6 +1564,14 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       try {
         const outcome = await manager.fork(sessionId, { upToSeq: beforeSeq - 1 });
         if (outcome.status === 'vetoed') return { status: 'vetoed' } as const;
+        // 分叉血缘 notice（07 L283 R187 翻档——「fork 时落 notice」：回看器 fork 路
+        // 同接 conversation 层单源 helper；落点在消费位非 fork 体内〔05 §5.2 露头
+        // 契约〕，父题取 manager 展示题读面——父无题只给短 id）
+        const forkParentTitle = manager.displayTitleOf(sessionId);
+        appendForkLineageNotice(outcome.driver.session, {
+          parentId: sessionId,
+          ...(forkParentTitle !== undefined ? { parentTitle: forkParentTitle } : {}),
+        });
         return { status: 'forked', sessionId: outcome.sessionId } as const;
       } catch (err) {
         warn(`回溯 fork 失败（${sessionId} beforeSeq=${beforeSeq}）：${foldErrorText(err)}`);

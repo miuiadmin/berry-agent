@@ -4750,6 +4750,15 @@ describe('回溯 fork 机器路真装配（forkBeforeMessage 注入 + 边界含�
     const after = stack.driverOf(session.sessionId)!.session.events();
     expect(after).toHaveLength(sourceLen);
     expect(after.some((e) => e.type === 'session/end-seed')).toBe(false);
+    // R187（07 L283 翻档）：回看器 fork 路同接血缘 notice——子会话日志种子后首条
+    // 新事件 = session/notice 血缘块（父题 = 源展示题〔首问快照〕）；修前红：零血缘行
+    const childEvents = stack.driverOf(receipt.sessionId)!.session.events();
+    expect(childEvents[childEvents.length - 2]!.type).toBe('session/end-seed'); // 种子形状不变
+    expect(childEvents[childEvents.length - 1]!.data).toMatchObject({
+      level: 'info',
+      text: `分叉自 第一轮 (${session.sessionId.slice(0, 8)})`,
+      lineage: { parentId: session.sessionId, parentTitle: '第一轮' },
+    });
     await rt.shutdown();
   });
 

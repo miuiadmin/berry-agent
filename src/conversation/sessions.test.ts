@@ -271,6 +271,50 @@ describe('SessionManager fork', () => {
     expect(appended.seq).toBe(5);
   });
 
+  it('R186／05 L423：fork({ workspaceRoot }) 覆盖源锚——子会话行 workspace_root = 覆盖值；缺省 = 源锚（修前红：签名无位、覆盖值被吞）', async () => {
+    const { manager } = makeManager();
+    const source = manager.create({ workspaceRoot: '/ws/source' });
+    closedTurn(source.driver.session, '一轮');
+    await persistence.flush();
+    // 覆盖位在场：子会话落覆盖值（/cd 新目录起新会话的 fork 路——会话锚不可变不翻，
+    // 换目录 = 新会话）
+    const moved = await manager.fork(source.sessionId, { workspaceRoot: '/ws/target' });
+    expect(moved.status).toBe('forked');
+    if (moved.status !== 'forked') return;
+    expect(persistence.store.getSessionRow(moved.sessionId)?.workspaceRoot).toBe('/ws/target');
+    expect(manager.workspaceRootOf(moved.sessionId)).toBe('/ws/target'); // 活体镜像同值（锚不能走库读律）
+    // 缺省：继承源锚（零破坏——既有消费方零行为变）
+    const kept = await manager.fork(source.sessionId);
+    expect(kept.status).toBe('forked');
+    if (kept.status !== 'forked') return;
+    expect(persistence.store.getSessionRow(kept.sessionId)?.workspaceRoot).toBe('/ws/source');
+  });
+
+  it('R187／05 L565：无名 fork 缺省题 = <父题>（分叉）——父题取展示题合并单源（首问快照兜底）；显式 title 在场不覆盖；父无题不造假题（修前红：行 title 空）', async () => {
+    const { manager } = makeManager();
+    const source = manager.create();
+    closedTurn(source.driver.session, '父会话首问');
+    await persistence.flush();
+    expect(manager.displayTitleOf(source.sessionId)).toBe('父会话首问'); // 展示题读面：首问快照兜底
+    const unnamed = await manager.fork(source.sessionId);
+    expect(unnamed.status).toBe('forked');
+    if (unnamed.status !== 'forked') return;
+    expect(persistence.store.getSessionRow(unnamed.sessionId)?.title).toBe('父会话首问（分叉）');
+    // 显式题在场：缺省题不介入
+    const named = await manager.fork(source.sessionId, { title: '自定义' });
+    expect(named.status).toBe('forked');
+    if (named.status !== 'forked') return;
+    expect(persistence.store.getSessionRow(named.sessionId)?.title).toBe('自定义');
+    // 父无题（零消息会话按显式边界 fork 空前缀）：不造假题
+    const blank = manager.create();
+    const fromBlank = await manager.fork(blank.sessionId, { upToSeq: -1 });
+    expect(fromBlank.status).toBe('forked');
+    if (fromBlank.status !== 'forked') return;
+    expect(persistence.store.getSessionRow(fromBlank.sessionId)?.title).toBeUndefined();
+    expect(manager.displayTitleOf(blank.sessionId)).toBeUndefined();
+    expect(manager.displayTitleOf('no-such-session')).toBeUndefined();
+  });
+
   it('活体优先事实源：源在飞事件未 flush 仍进种子（内存读 + 同步写）', async () => {
     const { manager } = makeManager();
     const source = manager.create();

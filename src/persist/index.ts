@@ -32,7 +32,14 @@ export {
   decryptSecret,
   ephemeralSecretKey,
 } from './secret-box.js';
-export { openStore, Store, sanitizeTitleText, clampTitleText, sessionDisplayTitleOf } from './store.js';
+export {
+  FIRST_QUESTION_SUMMARY_MAX_CHARS,
+  openStore,
+  Store,
+  sanitizeTitleText,
+  clampTitleText,
+  sessionDisplayTitleOf,
+} from './store.js';
 // sessions 档案两列迁移项（05 §9 专列兑现注——v13，2026-09-21）：export-only
 // （宿主装配根 HOST_MIGRATION_TAIL 机械聚合——audit v8 / load-generations v10
 // 同形）；读路合并单源 sessionDisplayTitleOf 同批导出（八装配位消费）
@@ -40,6 +47,16 @@ export { SESSION_ARCHIVE_MIGRATION } from './store.js';
 // sessions 归档位迁移项（53 轮件 B——05 §9 archived_at 专列兑现注，v15）：
 // export-only 同 v13 形（宿主装配根 HOST_MIGRATION_TAIL 机械聚合）
 export { SESSION_ARCHIVED_AT_MIGRATION } from './store.js';
+// 会话目标解析纯函数（07 §5 L563 R178——sessions 族目标参「id 或名」单源：UUID →
+// ≥8 位短 id 前缀 → 人面来源精确名；CLI 六动词与 TUI /resume 共用，零 I/O 池由
+// 调用方物化）
+export {
+  HUMAN_SESSION_ORIGINS,
+  SESSION_TARGET_MIN_PREFIX,
+  describeSessionTargetCandidates,
+  resolveSessionTarget,
+} from './session-target.js';
+export type { SessionTargetResolution, SessionTargetRow } from './session-target.js';
 // 进程级 durable 审计流（05 §9 audit_events——U3 落码批 U3-2）：迁移项声明
 // export-only（宿主装配根 HOST_MIGRATION_TAIL 机械聚合——同 credentials v7
 // 形）；写入面经库句柄构造，单写者 = 宿主固定件（boot 幂等 diff/高危面记账）

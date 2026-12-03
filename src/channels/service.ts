@@ -651,8 +651,21 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
         }
         let rawTitle = args.argv.join(' ').trim();
         if (rawTitle === '') {
-          // 无参形态：input ask（codex 形——预填现名挂账批4，读现名需注入拉面）
-          const answer = await uiCore.input(sessionId, '新会话名（留空回车=取消）');
+          // 无参形态：input ask（codex 形——预填现名挂账批4，读现名需注入拉面）。
+          // R181（07 L304 翻档）：sessionTitleOf 注入在场 → 预填现名（UiInputOptions
+          // .initialText——07 L406 对端）+ 标题二分「重命名会话」/「为会话命名」；空
+          // 输入 = 取消维持（有意偏离 codex 报错行——登记在案）。注入缺席 = 既有
+          // 问句零变（旧装配零行为变）。占位文保留取消提示（预填在场时隐去、清空
+          // 预填后再现——取消出口不失）
+          const sessionTitleOf = opts.sessionTitleOf;
+          const current = sessionTitleOf?.(sessionId);
+          const answer =
+            sessionTitleOf === undefined
+              ? await uiCore.input(sessionId, '新会话名（留空回车=取消）')
+              : await uiCore.input(sessionId, current === undefined ? '为会话命名' : '重命名会话', {
+                  placeholder: '留空回车=取消',
+                  ...(current !== undefined ? { initialText: current } : {}),
+                });
           rawTitle = answer.trim();
           if (rawTitle === '') {
             uiCore.notify('已取消改名（未输入新名）');
@@ -682,12 +695,35 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     commands.register(
       'resume',
       async (args) => {
-        const id = args.argv[0]?.trim() ?? '';
-        if (id === '') {
+        const raw = args.argv[0]?.trim() ?? '';
+        if (raw === '') {
           // 无参形态：复用 /sessions 扇出（选定即续接——codex 同款清单形）
           const handled = await commands.dispatch('/sessions');
           if (!handled) uiCore.notify('无会话清单可开——用 /resume <id> 直达续接', { level: 'warn' });
           return;
+        }
+        // 目标参解析（07 L306 R178——`/resume <id|名>`：注入在场走 resolveSessionTarget
+        // 单源〔UUID → 短 id 前缀 → 人面来源精确名〕：唯一命中续接、多命中 warn 指路
+        // UUID 消歧、零命中 warn 诚实拒——焦点皆不动；注入缺席 = 首词即 id 直通既有律）
+        let id = raw;
+        const resolveTarget = opts.resolveSessionTarget;
+        if (resolveTarget !== undefined) {
+          const resolution = await resolveTarget(raw);
+          if (resolution.status === 'ambiguous') {
+            const listed = resolution.candidates
+              .map(
+                (candidate) =>
+                  `${candidate.title !== undefined && candidate.title !== '' ? candidate.title : '（无题）'} ${candidate.id}`,
+              )
+              .join('；');
+            uiCore.notify(`多名匹配「${raw}」——请用会话 UUID 消歧：${listed}`, { level: 'warn' });
+            return;
+          }
+          if (resolution.status === 'missing') {
+            uiCore.notify(`会话不存在：${raw}——输入 /sessions 查看会话列表`, { level: 'warn' });
+            return;
+          }
+          id = resolution.sessionId;
         }
         const resumed = await resumeSession(id);
         if (resumed) {
@@ -702,7 +738,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify(`会话不存在：${id}——输入 /sessions 查看会话列表`, { level: 'warn' });
         }
       },
-      '会话续接（无参开清单选定续接；带参 /resume <id> 直达）',
+      '会话续接（无参开清单选定续接；带参 /resume <id|名> 直达——名须唯一，多名请用 id）',
     );
   }
 

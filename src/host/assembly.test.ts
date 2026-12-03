@@ -3132,6 +3132,97 @@ describe('checkpoint 语境面真身接线（contextOf——行反查截断窗�
   });
 });
 
+/* ---------------- checkpointFork 血缘接线（R187——/rewind restore 分支会话同接 fork-lineage 单源） ---------------- */
+
+describe('checkpointFork 血缘接线（07 L283 R187——主控裁「现行全部 fork 入口同接」：/rewind restore 的分支会话经 assembly 闭包接 appendForkLineageNotice）', () => {
+  it('真装配 /rewind restore <id>：分支会话种子后首条新事件 = session/notice 血缘块（parentId = 源会话、parentTitle = 源展示题）；显式题 rewind:<id> 与种子形状不变；修前红：零血缘行（end-seed 仍为末条）', async () => {
+    const dir = tmpDir('host-asm-cpfork-');
+    const ws = tmpDir('host-asm-cpfork-ws-');
+    writeFileSync(join(ws, 'a.txt'), 'v1'); // capture 真 walk 有物可拍
+    const faux = fauxProvider({ provider: 'faux-asm', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-asm/m1',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    const notified: string[] = [];
+    const backend: UiBackend<never> = {
+      id: 'capture',
+      capabilities: {
+        notify: true,
+        confirm: false,
+        select: false,
+        input: false,
+        setStatus: false,
+        setWidget: false,
+        approval: false,
+      },
+      hasAudience: () => true,
+      notify: (message) => notified.push(message),
+    };
+    try {
+      const session = assembly.stack.openStartupSession(ws);
+      const log = session.driver.session;
+      log.append('turn/start', {});
+      log.append('user/message', { content: '回退前一轮', source: 'user' });
+      log.append('assistant/message', {
+        content: [{ type: 'text', text: '答' }],
+        usage: NO_USAGE,
+        stopReason: 'stop',
+      });
+      log.append('turn/end', { reason: 'completed' });
+      await assembly.runtime.persistence.flush(); // 首问快照物化（源展示题 = 「回退前一轮」）
+      assembly.stack.channels.addBackend(backend);
+      assembly.stack.channels.registerSession(session.sessionId);
+      await assembly.stack.channels.focus(session.sessionId); // /rewind 焦点会话锚
+      // 写意图 gate 事件 → 真拍 manifest（boundarySeq = 闭合边界）
+      void assembly.dispatch
+        .waterfall<GateInput>('tools_pre_execute', {
+          tool: { name: 'probe-write', effect: 'write' } as GateInput['tool'],
+          args: {},
+          toolCallId: 'c-cpfork',
+          mutated: false,
+          sessionId: session.sessionId,
+        })
+        .catch(() => undefined);
+      const store = openCheckpointStore(dir);
+      await vi.waitFor(
+        async () => {
+          expect(await store.listManifests()).toHaveLength(1);
+        },
+        { timeout: 5000 },
+      );
+      const manifest = (await store.listManifests())[0]!;
+      // /rewind restore 真调——真 checkpointFork（assembly 闭包）铸分支会话
+      expect(await assembly.stack.channels.dispatchCommand(`/rewind restore ${manifest.id}`)).toBe(true);
+      const receipt = notified.find((line) => line.includes('已新建分支会话'));
+      expect(receipt).toBeDefined();
+      const forkedId = /已新建分支会话 ([0-9a-f-]+)/.exec(receipt!)![1]!;
+      const forkedRow = assembly.runtime.persistence.store.getSessionRow(forkedId)!;
+      expect(forkedRow.origin).toBe('fork');
+      expect(forkedRow.parentId).toBe(session.sessionId);
+      expect(forkedRow.title).toBe(`rewind:${manifest.id}`); // 恢复路自带显式题——缺省题不介入
+      // 种子形状不变 + 血缘 notice 为种子后首条新事件
+      const events = assembly.runtime.persistence.store.loadEvents(forkedId);
+      expect(events).toHaveLength(forkedRow.seedLength + 1);
+      expect(events[forkedRow.seedLength - 1]!.type).toBe('session/end-seed');
+      expect(events[forkedRow.seedLength]!.data).toEqual({
+        level: 'info',
+        text: `分叉自 回退前一轮 (${session.sessionId.slice(0, 8)})`,
+        lineage: { parentId: session.sessionId, parentTitle: '回退前一轮' },
+      });
+      // 源会话零污染（fork 保源 + 原会话保留不动）
+      expect(log.events().some((event) => event.type === 'session/end-seed')).toBe(false);
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
+
 /* ---------------- 装配阶段回调（TUI 启动动画供数位——三反馈批 D 先行件2） ---------------- */
 
 describe('装配阶段回调（onBootStage/onPluginLoadStart——启动动画供数注入位）', () => {
