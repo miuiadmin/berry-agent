@@ -341,18 +341,33 @@ describe('buildOsc9Notify（OSC 9 通知字节——codex PostNotification 对�
   });
 });
 
-describe('sanitizeNotifyText（通知文案消毒纯函数）', () => {
-  it('首行先行：多行只取第一行（后续行整段丢弃非并入）', () => {
-    expect(sanitizeNotifyText('第一行\n第二行', 80)).toBe('第一行');
-  });
-
-  it('C0/DEL 全剥 + 空白折叠（ESC/制表/连续空格归一——剥成空格后折叠）', () => {
+describe('sanitizeNotifyText（通知文案消毒纯函数——R73 翻档：整文归一 + 字素帽）', () => {
+  it('【R73 修前红】整文空白归一：两行 preview 并入单行（首行律退役）；C0／DEL／C1 控制字全转空格', () => {
+    expect(sanitizeNotifyText('第一行\n第二行', 80)).toBe('第一行 第二行'); // 修前红：旧形只取首行
     expect(sanitizeNotifyText('a\x1b[31m\tb   c\x7f', 80)).toBe('a [31m b c');
+    expect(sanitizeNotifyText('a\u0085b\u009bc', 80)).toBe('a b c'); // NEL（C1）与 U+009C（C1 ST）均转空格
   });
 
-  it('码点帽：超帽截 max-1 尾加「…」总长恰 max（多字节不劈半）', () => {
-    expect(sanitizeNotifyText('一二三四五', 3)).toBe('一二…');
+  it('【R73 修前红】含 U+009C 的 preview 不逃逸：ST 控制字转空格后入 OSC 9 载荷（不产裸 C1 字节）', () => {
+    const preview = sanitizeNotifyText('结果\u009c\x1b]9;注入', 200);
+    expect(preview).not.toContain('\u009c');
+    expect(preview).not.toContain('\x1b');
+    expect(preview).toBe('结果 ]9;注入');
+  });
+
+  it('【R73 修前红】字素帽 200：201 字素 → 恰 200 且尾「…」；多字节字素不被劈半（组合符／ZWJ 家族）', () => {
+    expect(sanitizeNotifyText('x'.repeat(201), 200)).toBe(`${'x'.repeat(199)}…`);
+    expect([...sanitizeNotifyText('x'.repeat(201), 200)].length).toBe(200);
+    expect(sanitizeNotifyText('一二三四五', 3)).toBe('一二…'); // 3 字素帽：截 2 + …
     expect(sanitizeNotifyText('abcdef', 3)).toBe('ab…');
+    // 组合符序列（e + U+0301 = 1 字素）按字素计——不劈半
+    const combining = 'e\u0301'.repeat(5); // 5 字素 10 码点
+    expect(sanitizeNotifyText(combining, 3)).toBe(`${'e\u0301'.repeat(2)}…`);
+    // ZWJ 家族（1 字素 5 码点）不劈
+    const family = '👨‍👩‍👧';
+    expect(sanitizeNotifyText(family.repeat(3), 2)).toBe(`${family}…`);
+    // 审批档帽 40 同律
+    expect(sanitizeNotifyText('y'.repeat(41), 40)).toBe(`${'y'.repeat(39)}…`);
   });
 
   it('帽内零扰动 + 全空白入 → 空串（诚实缺席形）', () => {

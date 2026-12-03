@@ -23,10 +23,23 @@
  *   三态无 pending 期、中止卡与次文同档弱存在感〔R2「复用次文键或专键随
  *   10g 定」的 10g 裁〕）
  * - `thinkingText` 思考块文字（10i 消费）
- * - `success` / `error` 工具卡终态 ✓ / ✗（10i 消费）
- * - `diffAdded` / `diffRemoved` 词级 diff 增 / 删（10i 消费）
+ * - `success` / `error` 工具卡终态 ✓ / ✗（10i 消费）。**2026-12-03 TUI 对标 Codex 批
+ *   3c 规范先行 R82 翻档（07 篇 L207 批注「四键改终端 ANSI 色板位」）**：两板源值改
+ *   终端色板位 ANSI 2 / 1 **全档直通**（三档同值——GitHub 真彩定值 #3fb950 / #f85149
+ *   / #1a7f37 / #cf222e 退役；16 档「青色错位」随销——修前 dark 板 16 档 success 最近邻
+ *   落 ANSI 6 cyan 与旧 accent 同位）；自定义主题文件显式 rgb 值仍生效。status 消费位
+ *   恒 bold 的样式单源 = status-style 件工厂（Success / Failure 取本两键 + bold）。
+ * - `diffAdded` / `diffRemoved` 词级 diff 增 / 删（10i 消费）——R82 同批改 ANSI 2 / 1
+ *   全档直通（diff 增删前景无 bold——消费位样式律）
+ * - `warning` 警告前景（**R82／R88 新键**——notify warn 档 / 重试态③原因段 / 警告块
+ *   借键）：源值 ExactColor 精确色形——dark 板 `#C4A767` (196,167,103) / light 板
+ *   `#8B6214` (139,98,20)（对标来源 codex warning_notice_style_for 两档首选值）；
+ *   resolve 件专腿经 `ensureContrast` 按探测背景对比校正（truecolor 达标直出 / 不足
+ *   端点搜索；256 档滤后感知最近）；**16 档 undefined**（ansi16 缺省位——终端缺省
+ *   前景，消费位回退 error 键或零着色）；探测缺席 = 首选色按档直出。
  * - `quoteText` 引用块行级基础色（R-3 批——markdown blockquote 整行 green
- *   档基础色，行内样式叠加非整行覆盖；codex blockquote green 同构）
+ *   档基础色，行内样式叠加非整行覆盖；codex blockquote green 同构；R82 四键翻档
+ *   不涉本键——源值维持 GitHub green 系 exact 形）
  * - `diffAddedBg` / `diffRemovedBg` diff 行级全宽 bg 色带（R-3 批——codex
  *   diff 静态定值键，非 OSC 11 探测混合族）：源值恒 `ExactBgColor` 形——
  *   truecolor rgb 直出 / 256 档 color256 覆写（22 / 52，非最近邻）/ 16 档
@@ -52,12 +65,28 @@
  *   ordered_list_marker 的 `Color::LightBlue`（SGR 94 恒指终端色板位，
  *   codex 测试名 ordered_list_markers_use_terminal_palette 即此律）；R-3
  *   「light_blue 档」句的真色板位兑现（修前复用 link 键 cyan 系近似）。
- * - `userMessageBg` user 块背景带（界面美化役批⑦ + R2 扩键注——**首个背景
- *   键**）：源值语义与前景键分立——两内置板恒 `undefined`（无静态定值位），
- *   值由 resolve 件在解析期按 OSC 11 探测背景动态混合产出（dark 板白 12%
- *   alpha / light 板黑 4%）；探测失败/缺席、16 档降采、自定义板缺本键 =
- *   无背景回退（不扩 ExactColor 对位表）。旧主题文件无新键非破坏性——缺键
- *   即无背景，新键随更新自然生效。
+ * - `userMessageBg` composer 染色块 / menu surface 底色带（界面美化役批⑦ + R2
+ *   扩键注——**首个背景键**）：源值语义与前景键分立——两内置板恒 `undefined`
+ *   （无静态定值位），值由 resolve 件在解析期按 OSC 11 探测背景动态混合产出
+ *   （dark 板白 12% alpha / light 板黑 4%——混合方向随板档）；探测失败/缺席、
+ *   16 档降采、自定义板缺本键 = 无背景回退（不扩 ExactColor 对位表）。旧主题
+ *   文件无新键非破坏性——缺键即无背景，新键随更新自然生效。**2026-12-03 R83
+ *   射界注（07 篇 L207 批注「userMessageBg 与 historyPromptBg 分立」）**：本键消费位
+ *   自此收窄为 composer 染色块（editor-view）与 menu surface（select-confirm）——
+ *   历史 user 块背景带改走 `historyPromptBg`。
+ * - `historyPromptBg` 历史 user 块背景带（**R83 新键**——对标来源 codex
+ *   history_prompt_style，tui/src/style.rs:103-127）：两内置板恒 `undefined`，值由
+ *   resolve 件按**真探测背景**（第四参 contrastBg——不受背景混合键族「探测传值门」
+ *   统辖）明暗动态混合：暗底混白 16% / 亮底混黑 2%（明暗随探测背景、不随板旗标）；
+ *   **带恒在**——探测缺席走色深回退带（truecolor bg `#444444` / 256 档 238），16 档
+ *   无带（「带恒在（16 档与 Unknown 除外）」）；自定义板显式带本键 → 板值优先、
+ *   仅带 userMessageBg 缺本键 → 回退 userMessageBg 同位值（07 篇 L207 R83 批注）。
+ *   消费位 = transcript 件 user 块（正文游程 + 三明治空行 fillBg）。
+ * - `userMessageText` 历史 user 块背景带上的前景（**R83 新键**——回退带前景）：
+ *   内置板恒 `undefined`；仅 `historyPromptBg` 走探测缺席回退带时同步产出
+ *   （truecolor `#EEEEEE` / 256 档 255——「回退腿须同时产前景否则终端缺省前景落
+ *   #444 底上不可读」）；混合带在场 = undefined（终端缺省前景）；16 档恒 undefined。
+ *   自定义板显式带本键 → 板值优先。
  * - `toolCardBg` 工具卡卡面背景带（TUI 对标 Codex 五件批 C 件 R2——**第二
  *   背景键**）：机制与降级全律援引 userMessageBg 既有款——两内置板恒
  *   `undefined`（无静态定值位），值由 resolve 件按 OSC 11 探测背景动态混合
@@ -81,7 +110,7 @@
  *   `contrastBg`——Wave 1b 冷读闸甲-2：只读背景值不产背景带，**不受背景混合
  *   键族的「探测传值门」统辖**——自定义板缺 userMessageBg 时仍随探测产出）与
  *   色域档动态产出：truecolor 取对标来源填充色（暗底 Blue 200 `#63A8F8` / 亮底
- *   Blue 100 `#A4CDFB`，与底色对比不足 1.25 换另一档）、256 档经 rgbTo256 单源
+ *   Blue 100 `#A4CDFB`，与底色对比不足 1.25 换另一档）、256 档经 xterm 真表最近邻单源
  *   降采；探测缺席 / 16 档 = 键缺席（消费位回退 inverse + bold——「背景未知或
  *   色档不可解析时回退 inverse」）。自定义板可显式带本键覆盖（板值优先、不依赖
  *   探测）、缺键回退动态腿。旧主题文件无新键非破坏性——缺键即走动态腿。
@@ -128,6 +157,11 @@ export const SEMANTIC_KEYS = [
   'toolCardBg',
   'weakRule',
   'selectionBg',
+  // R82 / R83 三键（2026-12-03 TUI 对标 Codex 批 3c 规范先行——07 篇 L207 批注
+  // 「语义键面同步增 warning（与 R83 historyPromptBg／userMessageText 同批计入）」）
+  'warning',
+  'historyPromptBg',
+  'userMessageText',
 ] as const;
 
 /** 语义键（SEMANTIC_KEYS 的元素类型） */
@@ -142,11 +176,11 @@ export type SemanticKey = (typeof SEMANTIC_KEYS)[number];
  * **`ansi16` 可缺省（R08 批——07 篇 L207 注「accent 色型须容 16 档缺省位」）**：
  * 缺省 = 16 档回退终端缺省前景（Reset，不硬映射 ANSI 色位——对标来源
  * codex contrast::foreground 的 Ansi16|Unknown → Reset 分支）。类型变更影响
- * 面：①内置板仅 `accent` 用缺省位（两板 16 档 accent 皆缺席）；②自定义主题
- * 文件 `{rgb}` 单键对象形照载（custom 件收），任一键缺 ansi16 在 16 档即
- * 键缺席——ResolvedTheme 上非可选键位（error / codeKeyword 等）的类型承诺
- * 对此类文件不成立、运行时消费得 undefined fg（= 终端缺省前景，诚实降级
- * 不炸）；③toDepthValue 返回型本就含 undefined，遍历腿零改。
+ * 面：①内置板 `accent`（两板 16 档皆缺席）与 `warning`（R82——16 档 undefined）
+ * 用缺省位；②自定义主题文件 `{rgb}` 单键对象形照载（custom 件收），任一键缺
+ * ansi16 在 16 档即键缺席——ResolvedTheme 上非可选键位（error / codeKeyword 等）
+ * 的类型承诺对此类文件不成立、运行时消费得 undefined fg（= 终端缺省前景，诚实
+ * 降级不炸）；③toDepthValue 返回型本就含 undefined，遍历腿零改。
  */
 export interface ExactColor {
   readonly rgb: RgbChannels;
@@ -169,7 +203,8 @@ export interface ExactBgColor {
  * 语义色板（键 → 源色值）。源值五形：
  * - `RgbChannels` 自带色值——随终端色域档降采（truecolor 直出 / 256→16 降采）；
  * - `AnsiColor` 终端色板位（0-15）——**全档直通不降采**（尊重终端用户自定义
- *   色板——R08 起在册载体 = listMarkerOrdered LightBlue 位；accent 已迁
+ *   色板——R08 起在册载体 = listMarkerOrdered LightBlue 位；R82 起扩至 success /
+ *   error / diffAdded / diffRemoved 四键〔终端 ANSI 2 / 1〕；accent 已迁
  *   ExactColor 精确色形）；
  * - `Color256` xterm 256 索引（16-255）——truecolor/256 档直通（38;5;n 两档
  *   同受支持）、16 档展开回真彩走最近邻单源降采（/themes 批——自定义主题

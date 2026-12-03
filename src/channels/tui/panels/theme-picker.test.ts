@@ -6,8 +6,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
-import { CellGrid, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
-import { ThemePicker, swatchOf } from './theme-picker.js';
+import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
+import { bandSwatchOf, previewThemeOf, ThemePicker, swatchOf } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
 import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
@@ -591,37 +591,180 @@ describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充�
 
   it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
     const grid = paintSelectionFrame(makePicker({ theme: tc }).picker);
-    // 在选行（行 2）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格与色样带四格——
-    // codex「bg 统一填充、各 span 保自身 fg」）、fg = 深藏青可读色（非 accent）、bold、
-    // 无 inverse（修前红：fg accent 无 bg）
+    // 色样带（右缘贴齐）：预览按 baseTheme.depth 解析（主题泳道二轮窄审 N-1 接线——此前
+    // 选择器渲染调用未传色深、恒按 16 档三段）：真彩基样下五段（accent / warning 两段
+    // 在场）+ 带格，列位按段数现算
+    const swatch = swatchOf(ENTRIES[1]!, tc.depth)!; // 在选行 = 预选 current 'dark' 条目
+    expect(swatch.length).toBe(5);
+    const bandCol = 72 - swatch.length - 1; // 带格列（前景段之左）
+    // 在选行（行 2）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格与色样带五格——codex
+    // 「bg 统一填充、各 span 保自身 fg」）、fg = 深藏青可读色（非 accent）、bold、
+    // 无 inverse（修前红：fg accent 无 bg）。唯一例外 = 带格：语义底色优先于在选行填充
+    // （R83 带样律）——N-1 接线后带格在生产可达，本断言自「全 72 格」收窄为「除带格外」
     expect(grid.getCell(2, 0)?.grapheme).toBe('›');
-    for (let c = 0; c < 72; c++) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    for (let c = 0; c < 72; c++) {
+      if (c !== bandCol) expect(grid.getCell(2, c)?.style?.bg).toBe(tc.selectionBg);
+    }
     expect(grid.getCell(2, 0)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(2, 0)?.style?.bold).toBe(true);
     expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
-    // 色样带（右缘贴齐）：保语义前景色（不参与覆写）、携整行 bg。预览按缺省 16 档
-    // 解析——主题泳道 R08 起 accent 在 16 档合法缺席，色样带为三段（列位按段数现算）
-    const swatch = swatchOf(ENTRIES[1]!)!; // 在选行 = 预选 current 'dark' 条目
-    expect(swatch.length).toBe(3);
+    // 色样段：保语义前景色（不参与覆写）、携整行 bg
     for (let i = 0; i < swatch.length; i++) {
       expect(grid.getCell(2, 72 - swatch.length + i)?.style?.fg).toEqual(swatch[i]);
       expect(grid.getCell(2, 72 - swatch.length + i)?.style?.bg).toBe(tc.selectionBg);
     }
+    // 带格：bg = 回退带 #444444（非 selectionBg）、fg = 回退前景 #EEEEEE
+    const bandCell = grid.getCell(2, bandCol);
+    expect(bandCell?.grapheme).toBe('■');
+    expect(bandCell?.style?.bg).toBe(colorRgb('#444444'));
+    expect(bandCell?.style?.fg).toBe(colorRgb('#eeeeee'));
     // 未选中行（行 3）：两空格缩进、无 bg、无 inverse
     expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
     expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
     expect(grid.getCell(3, 0)?.style?.inverse).toBeUndefined();
-    // 缺省 16 档主题：在选行回退 inverse + bold 到色样带前（col 0-67）；色样带四格
-    // 语义前景不参与覆写（反显下前景背景互换会改写色样语义——格不动）
+    // 缺省 16 档主题：在选行回退 inverse + bold 到色样带前（col 0-68）；色样带三段（accent
+    // 在 16 档合法缺席）语义前景不参与覆写、无带格
     const grid16 = paintSelectionFrame(makePicker({ theme: DEFAULT_THEME }).picker);
     expect(grid16.getCell(2, 0)?.grapheme).toBe('›');
     expect(grid16.getCell(2, 0)?.style?.inverse).toBe(true);
     expect(grid16.getCell(2, 0)?.style?.bold).toBe(true);
-    const swatch16 = swatchOf(ENTRIES[1]!)!;
-    expect(grid16.getCell(2, 72 - swatch16.length - 1)?.style?.inverse).toBe(true); // 色样带前一格仍反显
+    const swatch16 = swatchOf(ENTRIES[1]!, DEFAULT_THEME.depth)!; // 16 档既有期望零变（三段）
+    expect(swatch16.length).toBe(3);
+    expect(grid16.getCell(2, 72 - swatch16.length - 1)?.style?.inverse).toBe(true); // 色样带前一格仍反显（无带格）
     for (let i = 0; i < swatch16.length; i++) {
       expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.fg).toEqual(swatch16[i]);
       expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.inverse).toBeUndefined();
     }
+  });
+});
+
+describe('色深接线（主题泳道二轮窄审 N-1——色样 / 带样 / 样例区预览按 baseTheme.depth 解析）', () => {
+  /** 条目全量夹具下 dark 在选（预选 current）的样例区标签行号（头行 1 + 条目 5） */
+  const DARK_LABEL_ROW = 1 + ENTRIES.length;
+  /** 全高渲染夹具（measure 网格——条目全量在场、样例区在场） */
+  const paintFull = (picker: ThemePicker, width = 72): CellGrid => {
+    const grid = new CellGrid(width, picker.measure(width));
+    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    return grid;
+  };
+  /** 语义色样段期望值（与 swatchOf 实现同构的独立重算——五段滤缺席） */
+  const expectSwatch = (resolved: ReturnType<typeof resolveTheme>): readonly ColorValue[] =>
+    [resolved.accent, resolved.success, resolved.error, resolved.warning, resolved.secondary].filter(
+      (c): c is ColorValue => c !== undefined,
+    );
+
+  it('真彩 baseTheme：样例区与色样段按真彩解析（accent / warning 在场——非 16 档缺席形）、带格在场（修前红：选择器三处调用未传色深恒按 16 档解析）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor'); // 真彩解析的基样（backend 注入 theme 同形）
+    expect(tc.depth).toBe('truecolor');
+    const { picker } = makePicker({ theme: tc }); // current:'dark' 预选 → dark 在选
+    const grid = paintFull(picker);
+    const expected = resolveTheme(builtinPalette('dark'), 'truecolor');
+    // 样例区：用户行 '› ' 前缀 = 真彩 accent（16 档 undefined——修前无 fg）；代码行关键字 /
+    // 弱提示行 secondary 同按真彩档值
+    expect(typeof expected.accent).toBe('string'); // 真彩 hex 值形（非 256 下标 / 色板位）
+    expect(grid.getCell(DARK_LABEL_ROW + 1, 0)?.style?.fg).toEqual(expected.accent);
+    expect(grid.getCell(DARK_LABEL_ROW + 3, 0)?.style?.fg).toEqual(expected.codeKeyword);
+    expect(grid.getCell(DARK_LABEL_ROW + 5, 2)?.style?.fg).toEqual(expected.secondary);
+    // 色样段：dark 行（行 2）右缘五段（accent / success / error / warning / secondary——
+    // 真彩档 accent 与 warning 两段在场；16 档为三段）
+    const swatch = swatchOf(ENTRIES[1]!, tc.depth)!;
+    expect(swatch).toEqual(expectSwatch(expected));
+    expect(swatch).toHaveLength(5);
+    for (let i = 0; i < swatch.length; i++) {
+      const cell = grid.getCell(2, 72 - swatch.length + i);
+      expect(cell?.grapheme).toBe('■');
+      expect(cell?.style?.fg).toEqual(swatch[i]);
+    }
+    // 带格在前景段之左：探测缺席回退带真彩形（#444444 底 + #EEEEEE 字）
+    const band = grid.getCell(2, 72 - swatch.length - 1);
+    expect(band?.grapheme).toBe('■');
+    expect(band?.style?.bg).toEqual(colorRgb('#444444'));
+    expect(band?.style?.fg).toEqual(colorRgb('#eeeeee'));
+  });
+
+  it('256 baseTheme：样例区与色样段落最近邻下标形（38;5 索引）、带格 238 / 255', () => {
+    const c256 = resolveTheme(DARK_PALETTE, '256');
+    expect(c256.depth).toBe('256');
+    const { picker } = makePicker({ theme: c256 });
+    const grid = paintFull(picker);
+    const expected = resolveTheme(builtinPalette('dark'), '256');
+    expect(expected.accent).toBe(color256(75)); // #63A8F8 真表最近邻
+    expect(grid.getCell(DARK_LABEL_ROW + 1, 0)?.style?.fg).toBe(color256(75));
+    expect(grid.getCell(DARK_LABEL_ROW + 3, 0)?.style?.fg).toEqual(expected.codeKeyword);
+    expect(grid.getCell(DARK_LABEL_ROW + 5, 2)?.style?.fg).toEqual(expected.secondary);
+    const swatch = swatchOf(ENTRIES[1]!, c256.depth)!;
+    expect(swatch).toEqual(expectSwatch(expected));
+    expect(swatch).toHaveLength(5);
+    for (let i = 0; i < swatch.length; i++) {
+      const cell = grid.getCell(2, 72 - swatch.length + i);
+      expect(cell?.grapheme).toBe('■');
+      expect(cell?.style?.fg).toEqual(swatch[i]);
+    }
+    const band = grid.getCell(2, 72 - swatch.length - 1);
+    expect(band?.grapheme).toBe('■');
+    expect(band?.style?.bg).toBe(color256(238));
+    expect(band?.style?.fg).toBe(color256(255));
+  });
+
+  it('带宽与色样同参（同色深）：整带 = 带格 1 + 五段紧邻贴右缘、带外一格非带（色深错配即带宽多算 / 少算一格）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor');
+    const { picker } = makePicker({ theme: tc });
+    const grid = paintFull(picker);
+    // 在选行（dark，行 2）：带格列 66 + 五段列 67–71；列 65 在带外（在选行填充格——非 ■）
+    for (let c = 66; c < 72; c++) expect(grid.getCell(2, c)?.grapheme).toBe('■');
+    expect(grid.getCell(2, 65)?.grapheme).not.toBe('■');
+    // 非在选行（light，行 3）同带宽：带格 bg = 回退带、五段 = light 档真彩五段
+    for (let c = 66; c < 72; c++) expect(grid.getCell(3, c)?.grapheme).toBe('■');
+    expect(grid.getCell(3, 66)?.style?.bg).toEqual(colorRgb('#444444'));
+    const light = resolveTheme(builtinPalette('light'), 'truecolor');
+    const lightSwatch = swatchOf(ENTRIES[2]!, tc.depth)!;
+    expect(lightSwatch).toEqual(expectSwatch(light));
+    expect(lightSwatch).toHaveLength(5);
+    for (let i = 0; i < lightSwatch.length; i++) {
+      expect(grid.getCell(3, 72 - lightSwatch.length + i)?.style?.fg).toEqual(lightSwatch[i]);
+    }
+  });
+
+  it('swatchOf / bandSwatchOf / previewThemeOf 色深透传同源：同 depth 同板同值（三档遍历；16 档无带）', () => {
+    const entry = ENTRIES[1]!; // dark
+    for (const depth of ['16', '256', 'truecolor'] as const) {
+      const preview = previewThemeOf(entry, depth)!;
+      expect(preview.depth).toBe(depth);
+      expect(swatchOf(entry, depth)).toEqual(expectSwatch(preview));
+      expect(bandSwatchOf(entry, depth)).toEqual(
+        preview.historyPromptBg === undefined ? null : { bg: preview.historyPromptBg, fg: preview.userMessageText },
+      );
+    }
+    // 装配位注入色样优先律不随色深变（注入值照用——装配位按自身色深现算）
+    const injected: readonly ColorValue[] = [colorRgbOf(1, 2, 3)];
+    expect(swatchOf({ ...entry, swatch: injected }, 'truecolor')).toEqual(injected);
+  });
+});
+
+describe('bandSwatchOf（R83 历史 user 块底色带色样——主题泳道首轮冷读 D-3 补锁）', () => {
+  it('缺省 16 档无带 → null；256 档与真彩档的探测缺席回退带 → 单格 { bg, fg }', () => {
+    const dark = ENTRIES[1]!;
+    // 缺省不传色深时随 DEFAULT_THEME（16 档）解析——带样诚实缺席（选择器渲染时另传 baseTheme.depth）
+    expect(bandSwatchOf(dark)).toBeNull();
+    // 显式给定色深：探测缺席走色深回退带（256 档 238 + 255；真彩 #444444 + #EEEEEE）
+    expect(bandSwatchOf(dark, '256')).toEqual({ bg: color256(238), fg: color256(255) });
+    expect(bandSwatchOf(dark, 'truecolor')).toEqual({ bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') });
+  });
+
+  it('坏文件条目与 auto 条目（无真值）→ null；自定义板同管线、显式带键优先', () => {
+    expect(bandSwatchOf(ENTRIES[4]!, '256')).toBeNull(); // broken-one
+    expect(bandSwatchOf(ENTRIES[0]!, '256')).toBeNull(); // auto
+    const custom: ThemePickEntry = {
+      name: 'custom-x',
+      detail: '自定义',
+      broken: false,
+      overlay: { accent: { r: 120, g: 160, b: 220 } },
+    };
+    expect(bandSwatchOf(custom, '256')).toEqual({ bg: color256(238), fg: color256(255) });
+    const explicit: ThemePickEntry = { ...custom, overlay: { historyPromptBg: { r: 1, g: 2, b: 3 } } };
+    // 显式带键：带色取板值（256 档降采最近邻；真彩原值）；回退前景只随「探测缺席回退带」给——
+    // 板显式带键形下 userMessageText 未给即终端缺省前景（undefined）
+    expect(bandSwatchOf(explicit, '256')).toEqual({ bg: color256(16), fg: undefined });
+    expect(bandSwatchOf(explicit, 'truecolor')).toEqual({ bg: colorRgbOf(1, 2, 3), fg: undefined });
   });
 });

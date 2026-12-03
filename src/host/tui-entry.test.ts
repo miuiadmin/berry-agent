@@ -10,7 +10,7 @@
  */
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
@@ -19,6 +19,10 @@ import type { TerminalIO } from '../channels/index.js';
 // 前景色 SGR 参数段单源（Wave 7 冷读首轮 F3 M31——血缘块 accent 样式的字节级断言；
 // 深面 import 走测试文件豁免律）
 import { colorSgrFg } from '../channels/engine/index.js';
+// R105 进程级链接呈现槽观测面（首轮独立冷读乙路 F8 补锁）：探测纯函数经 channels 公开面；
+// 槽读函数不在公开面——深面 import 走测试文件豁免律（与 tui-entry 写入位同一模块实例）
+import { detectHyperlinkCarrier, hyperlinkEnvOf } from '../channels/index.js';
+import { processLinkContext } from '../channels/tui/markdown/link-display.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
 // 缺省暗板 accent 色值（同上——accent SGR 期望值由色板单源推导，不手抄色号；
@@ -774,7 +778,7 @@ describe('runTuiEntry 装配序', () => {
     // faux 走 withUsageEstimate 覆写（按真实 prompt 估算——脚本消息 usage 字段
     // 被替换），断言「行在场 + 值列数字」即锁接线腿（allLanesSpentToday 现读
     // 注入——改注入腿返 0/垃圾即红，见判别性实证）
-    expect(stripAnsi(first.io.output)).toMatch(/今日\s+[\d,]+/);
+    expect(stripAnsi(first.io.output)).toMatch(/今日:\s+[\d,]+/); // R87 排版 `今日:   值`
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -785,7 +789,7 @@ describe('runTuiEntry 装配序', () => {
     await until(() => second.io.output.includes('工作区写 · '));
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
-    expect(stripAnsi(second.io.output)).not.toMatch(/今日\s+\d/); // 零耗 = 今日行缺席
+    expect(stripAnsi(second.io.output)).not.toMatch(/今日:\s+\d/); // 零耗 = 今日行缺席
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -807,7 +811,7 @@ describe('runTuiEntry 装配序', () => {
     const s1 = stacks1[0]!.channels.focusedId!; // 一腿退出前取（栈拆后勿再读）
     first.io.send('/status\r');
     await until(() => first.io.output.includes('◉ 状态汇总')); // 副屏开屏
-    expect(stripAnsi(first.io.output)).toMatch(/轮次\s+[1-9]/); // 真值 ≥1（一轮对话）
+    expect(stripAnsi(first.io.output)).toMatch(/轮次:\s+[1-9]/); // 真值 ≥1（一轮对话）——R87 排版形
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -829,7 +833,7 @@ describe('runTuiEntry 装配序', () => {
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
     // 修前红：`轮次     0`（假零）；修后：轮次行整行缺席（不虚报不可知值）
-    expect(stripAnsi(second.io.output)).not.toMatch(/轮次\s+\d/);
+    expect(stripAnsi(second.io.output)).not.toMatch(/轮次:\s+\d/);
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -1384,6 +1388,105 @@ describe('runTuiEntry 装配序', () => {
     await until(() => t2.io.output.includes('\x1b]9;本轮完成：ok')); // 缺席档 = 四档全集
     t2.io.send('\x04');
     expect(await t2.entry).toBe(0);
+  });
+
+  // ── Wave 8 R154 ⑥ 真装配锁：ctrl+o 真绑定单键 = global.copy-response → backend
+  // dispatchCommandShortcut('/copy') → dispatchAnchored → lastResponse 注入 →
+  // TuiBackend.writeClipboard 四装配面（c 分支同链异入口——单键路不经 onLeaderBranch）──
+  it('ctrl+o 真装配（R154 ⑥）：一轮完成后 ctrl+o → /copy dispatch → io 收 OSC 52 序列（修前红：ctrl+o 为工具卡展开零复制）', async () => {
+    vi.stubEnv('SSH_TTY', '/dev/pts/9'); // 同上锁：强制终端介导腿形（OSC 52 落 io）
+    try {
+      const t = await rigEntry(rigDir('entry-copy-o-data-'), rigDir('entry-copy-o-ws-'));
+      t.io.send('hi\r');
+      await until(() => stripAnsi(t.io.output).includes('ok'));
+      await tick();
+      t.io.output = '';
+      t.io.send('\x0f'); // ctrl+o——复制最近一条回复
+      await until(() => t.io.output.includes(`\x1b]52;c;${Buffer.from('ok', 'utf8').toString('base64')}\x07`));
+      t.io.send('\x04');
+      expect(await t.entry).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // ── Wave 8 R160 三段式回执真装配锁：settings.json 坏覆盖 → 启动首画后 warn 回执含
+  // 事实句 + 配置路径（真实 settings.json 路径）+ 下一步 /help（修前红：只有 detail）──
+  it('键位拒载回执三段式（R160）：坏覆盖启动 warn 含「settings.json」路径与「/help」指路（修前红：仅 detail 一段）', async () => {
+    const dataDir = rigDir('entry-kbreject-data-');
+    // 可打印保留形坏覆盖（thinking.toggle → 裸 q）：registry 五形拒载 → 装配位呈报
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'thinking.toggle': 'q' } }));
+    const t = await rigEntry(dataDir, rigDir('entry-kbreject-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('键位覆盖未生效'));
+    const receipt = stripAnsi(t.io.output);
+    const compact = receipt.replace(/\s+/g, '');
+    expect(receipt).toContain('键位覆盖未生效：'); // ① 事实
+    // ② 配置路径与 ③ 下一步（按终端 80 列硬折行——Linux `/tmp/...` 短路径会把 `/help 查看键位册` 折断跨行，剥空白比对）
+    expect(compact).toContain(join(dataDir, 'settings.json'));
+    expect(compact).toContain('/help查看键位册'); // ③ 下一步（/keymap 本体未落——不指路未落地命令）
+    expect(compact).not.toContain('/keymap');
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
+  // ── 乙 N5 真装配锁：和弦域外拒载 detail 已自带「请改为单键（如 ctrl+q）」出路句，
+  // 外层 keybindingRejectionNote 只缀「/help 查看键位册」半句（不叠「或改为未占用的键」）；
+  // 其余四形拒载（unknown-action / not-overridable / printable-reserved / conflict）维持原尾零变 ──
+  it('乙 N5 和弦域外拒载回执省通用尾、其余四形零变（修前红：域外和弦叠出「请改为单键…或改为未占用的键」双出路）', async () => {
+    // ① 和弦域外形（editor.undo → ctrl+x u）：detail 带「请改为单键」→ 只缀「/help 查看键位册」
+    const outDir = rigDir('entry-n5-out-data-');
+    writeFileSync(join(outDir, 'settings.json'), JSON.stringify({ keybindings: { 'editor.undo': 'ctrl+x u' } }));
+    const outRig = await rigEntry(outDir, rigDir('entry-n5-out-ws-'));
+    await until(() => stripAnsi(outRig.io.output).includes('键位覆盖未生效'));
+    const outCompact = stripAnsi(outRig.io.output).replace(/\s+/g, '');
+    expect(outCompact).toContain('键位覆盖未生效：'); // ① 事实
+    expect(outCompact).toContain('请改为单键'); // detail 自带出路
+    expect(outCompact).toContain(join(outDir, 'settings.json')); // ② 位置
+    expect(outCompact).toContain('/help查看键位册'); // ③ 下一步半句仍在
+    expect(outCompact).not.toContain('或改为未占用的键'); // 修前红：通用尾不成立却照拼
+    outRig.io.send('\x04');
+    expect(await outRig.entry).toBe(0);
+
+    // ② 其余四形（unknown-action / not-overridable / printable-reserved / conflict）：通用尾零变
+    const fourDir = rigDir('entry-n5-four-data-');
+    writeFileSync(
+      join(fourDir, 'settings.json'),
+      JSON.stringify({
+        keybindings: {
+          'no.such': 'f9',
+          'global.quit': 'f9',
+          'thinking.toggle': 'q',
+          'global.open-warnings': 'ctrl+c',
+        },
+      }),
+    );
+    const fourRig = await rigEntry(fourDir, rigDir('entry-n5-four-ws-'));
+    await until(() => stripAnsi(fourRig.io.output).split('键位覆盖未生效：').length - 1 >= 4);
+    const fourCompact = stripAnsi(fourRig.io.output).replace(/\s+/g, '');
+    expect(fourCompact.split('键位覆盖未生效：').length - 1).toBe(4);
+    expect(fourCompact.split('或改为未占用的键').length - 1).toBe(4); // 四形每条仍保原通用尾
+    fourRig.io.send('\x04');
+    expect(await fourRig.entry).toBe(0);
+  });
+
+  // ── Wave 8 泳道 1 首轮冷读清偿（07 篇 L253 落码注①「受理面 = 派发面」）真装配锁：
+  // 用户把和弦绑到本装配无处理器的在域动作（global.open-warnings——处理器随警告面批
+  // 次落地）：注册表按域受理（非五形拒载）、路由按「柄缺席不劫键」剔除——剔除不得
+  // 静默：启动首画后 warn 点名「待派发柄缺席、未生效」（修前：静默剔除零呈报）──
+  it('和弦待派发柄缺席呈报（L253 落码注①）：settings.json 给 open-warnings 绑和弦 → 启动 warn 点名「待派发柄缺席、未生效」（修前：受理后静默剔除）', async () => {
+    const dataDir = rigDir('entry-chordabsent-data-');
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({ keybindings: { 'global.open-warnings': 'ctrl+x w' } }),
+    );
+    const t = await rigEntry(dataDir, rigDir('entry-chordabsent-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('待派发柄缺席'));
+    const receipt = stripAnsi(t.io.output);
+    expect(receipt).toContain('ctrl+x w'); // 和弦名在场
+    expect(receipt).toContain('未生效');
+    expect(receipt).not.toContain('键位覆盖未生效'); // 非五形拒载——不混入拒载回执句族
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
   });
 
   // ── /copy 整轮回复复制真装配锁（挖掘 36 轮批 [2]——ASM-1 反制：
@@ -2239,7 +2342,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
       // 注入键源 = 面板测试形（产线真身 = io raw 窗一键——注入面先例族）
       onboardingKey: async () => keys.shift() ?? 'q',
     });
-    expect(io.output).toContain('还没配置 API key'); // cooked 窗面板行
+    expect(io.output).toContain('还没有可用的 API key'); // cooked 窗面板行（R192 中性状态行）
     expect(io.output).toContain('--model-provider faux-entry'); // ob-1 录入位指路（provider 点名）
     io.send('\x04'); // ctrl+d 空框退出
     expect(await entry).toBe(0);
@@ -2263,7 +2366,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
     });
     expect(await entry).toBe(0); // 面板 q 直接收口（backend 未起）
     expect(io.output).not.toContain('\x1b[?2004h'); // bracketed paste 进屏字节缺席 = 未起屏证
-    expect(io.output).toContain('还没配置 API key'); // 面板行仍落屏（先写后读）
+    expect(io.output).toContain('还没有可用的 API key'); // 面板行仍落屏（先写后读；R192 状态行）
   });
 
   // 39 池 P4 真装配锁：引导面帧动画段经 tui-entry 铸门注入（动效门缺省开）——
@@ -2290,6 +2393,40 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
     expect(io.output).toContain(`\r${BOOT_FRAME_FAMILIES.orbit[0]} 等待选择…`);
     // 收口闭合：wait 行尾随换行（后续写出起于新行——离开引导面零悬行）
     expect(io.output).toContain(`${BOOT_FRAME_FAMILIES.orbit[0]} 等待选择…\n`);
+  });
+
+  // R192 欢迎头门控真装配锁：几何经 io.size() 注入面板——≥ 41 行 × 64 列呈 logo
+  // 字形三行；小窗（夹具缺省 100×24）省略 logo 只留欢迎句（修前红：无欢迎句）
+  it('R192 欢迎头：大窗（45 行）logo 字形三行 + 欢迎句落屏；小窗（24 行）只留欢迎句；选项块 hintLine 单行', async () => {
+    const run = async (rows: number): Promise<string> => {
+      const dataDir = rigDir(`tui-onboard-logo-${rows}-data-`);
+      const faux = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+      const io = new FakeTerminalIO();
+      io.rows = rows;
+      const entry = runTuiEntry({
+        flags: { noPlugins: false, debug: false },
+        io,
+        cwd: rigDir(`tui-onboard-logo-${rows}-ws-`),
+        version: 'test',
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-entry/m1',
+        env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1' },
+        onboardingKey: async () => 'q',
+      });
+      expect(await entry).toBe(0); // q 干净退 0（不起屏）
+      return io.output;
+    };
+    const roomy = await run(45);
+    expect(roomy).toContain('   _\n  (_)\n berry-agent\n'); // logo 字形三行同源常量
+    expect(roomy).toContain('欢迎使用 berry-agent，命令行编码 Agent');
+    expect(roomy.indexOf(' berry-agent\n')).toBeLessThan(roomy.indexOf('欢迎使用')); // logo 居欢迎句之前
+    expect(roomy).toContain('enter 进入 /setup 配置向导 · s 跳过进主屏 · q 退出'); // 选项块单行
+    expect(roomy).not.toContain('[enter]');
+    const small = await run(24);
+    expect(small).not.toContain('   _\n'); // 小窗 logo 省略
+    expect(small).toContain('欢迎使用 berry-agent，命令行编码 Agent'); // 欢迎句恒在
+    expect(small).toContain('enter 进入 /setup 配置向导 · s 跳过进主屏 · q 退出');
   });
 
   it('ready 态（env 键在场）：面板缺席直进主屏（键源零调用）', async () => {
@@ -2328,7 +2465,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
       model: 'my-gw/m1', // 当前模型停自定义渠道（豁免集在场：env 判据不合成 + 绑定行无 → unconfigured）
       onboardingKey: async () => keys.shift() ?? 'q',
     });
-    expect(io.output).toContain('还没配置 API key'); // 面板行（unconfigured 检测腿命中）
+    expect(io.output).toContain('还没有可用的 API key'); // 面板行（unconfigured 检测腿命中；R192 状态行）
     expect(io.output).toContain('渠道 my-gw'); // 供血目标点名
     // 修前红：env 例键行在场（providerApiKeyEnvNames 无条件合成 MY_GW_API_KEY
     // ——该指路对自定义渠道永不生效）
@@ -2429,57 +2566,69 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     io.send('/status\r');
     await until(() => io.output.slice(before).includes('◉ 状态汇总')); // 副屏开屏
     const panel = stripAnsi(io.output.slice(before)); // 切片 = 副屏帧（footer 主屏帧不混入）
-    expect(panel).toMatch(/工作区\s+\S+/); // 行在场（值列非空）
-    expect(panel).toContain(basename(wsB)); // 活体根 B——修前红：此位呈 A 短名
-    expect(panel).not.toContain(basename(wsA)); // 修前双证：回退根 A 亦在场
+    expect(panel).toMatch(/工作区:\s+\S+/); // 行在场（值列非空）——R87 排版 `工作区:   值`
+    // R87 起工作区行呈全路径且不截断（长路径按词折多视觉行——pty 帧内行间无分隔符，
+    // 故按目录名前缀匹配：tmpdir 家外路径不 ~ 相对化）
+    expect(panel).toMatch(new RegExp(`entry-status-anchor-wsB-`)); // 活体根 B——修前红：此位呈 A 短名
+    expect(panel).not.toMatch(new RegExp(`entry-status-anchor-wsA-`)); // 修前双证：回退根 A 亦在场
     io.send('q'); // q text 轨收副屏
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });
 
-  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow 零残留——防
-  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）
-  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零残留 + focusedWorkspaceRoot 单点收编', () => {
+  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow **不得供工作区根**——防
+  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）。R87 起会话题／派生自
+  // 两行合法读 sessions 行（title/origin/parentId——与工作区根无关），锁面收窄为
+  // 「零 workspaceRoot 读」
+  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零供工作区根 + focusedWorkspaceRoot 单点收编', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     const start = source.indexOf('const openStatusPanel');
     const end = source.indexOf('const openDebugPanel');
     expect(start).toBeGreaterThan(-1); // 切片锚在位（函数改名/搬位即红——锁面自检）
     const body = source.slice(start, end);
-    expect(body.split('getSessionRow').length - 1).toBe(0); // 库读腿零残留
+    expect(body.split('workspaceRoot').length - 1).toBeLessThanOrEqual(body.split('focusedWorkspaceRoot').length - 1); // 库读腿零供工作区根（workspaceRoot 字样只出现在 focusedWorkspaceRoot）
     expect(body.split('focusedWorkspaceRoot()').length - 1).toBe(1); // 单源收编恰一点
   });
 });
 
-describe('编辑器高度帽几何自适应（生产路撤启动快照注入；TuiBackendOptions.maxVisibleLines 保留给测试注入固定帽）', () => {
-  it('放大窗 resize 后帽随新几何放大：被夹出视口的首段回画 + 溢出指示退场（修前红：启动快照注入钉死帽 7——resize 重算腿被短路，首段永不回视口）', async () => {
+describe('编辑器高度随几何收敛（R69——inline 无显式帽：生产路撤启动快照注入后由固定区牺牲梯末位硬夹钳制；TuiBackendOptions.maxVisibleLines 保留给测试注入固定帽）', () => {
+  it('【帽自适应 → R69 重钉】无显式帽全量呈现 → 缩窗末位硬夹（首段让出视口 + 右内衬 ↑）→ 放大恢复原样（垫回补、指示退场）（修前红锚：24 行屏 30% 帽夹 7 段、首段永不回视口）', async () => {
     const dataDir = rigDir('entry-cap-data-');
     const { entry, io } = await rigEntry(dataDir, rigDir('entry-cap-ws-'));
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
-    // 视口 24 行 → 帽 = max(5, floor(24×0.3)) = 7；敲 12 段（11 个换行——
-    // kitty 形 shift+enter `CSI 13;2u`：legacy 字节流 0x0a 被解码器拦作
-    // enter（提交键），换行键在 legacy 轨无可表达字节，kitty 序列直达）。
-    // 光标沉底末段，视口夹取显示末 7 段（6..12）：首段被夹出视口、首行右端
-    // ↑ 溢出指示在场
+    // 视口 24 行：R69 起 inline 无显式帽（editorHeightCapForMode = Infinity）——预算 23
+    // ≥ 12 段 + 垫 2 + 状态行 → 全量呈现。敲 12 段（11 个换行——kitty 形
+    // shift+enter `CSI 13;2u`：legacy 字节流 0x0a 被解码器拦作 enter（提交键），
+    // 换行键在 legacy 轨无可表达字节，kitty 序列直达）。
     io.send('capline01');
     for (let i = 2; i <= 12; i++) {
       io.send('\x1b[13;2u');
       io.send(`capline${String(i).padStart(2, '0')}`);
     }
-    await until(() => io.output.includes('capline12')); // 末段落画（光标恒可视）
-    await until(() => stripAnsi(io.output).includes('更多')); // 溢出指示在场——截断已发生
-    // 放大窗 24 → 80 行：帽应随新几何放大到 max(5, floor(80×0.3)) = 24 ≥ 12
-    // ——全量呈现。修前红：装配期注入启动快照帽 7 钉死终身（fixedEditorCap
-    // 恒非 null 短路三处重算腿），首段永不回视口（until 轮询超时收红）
-    const before = io.output.length; // 切片基线——只看 resize 全帧重画后的新帧面
-    io.rows = 80;
+    await until(() => io.output.includes('capline12')); // 末段落画
+    // 修前红锚：30% 帽 = max(5, floor(24×0.3)) = 7 → 首段被夹出视口、首行右端
+    // ` ↑ N 更多 ` 计数指示在场；修后全量呈现——指示零在场
+    expect(stripAnsi(io.output)).not.toContain('更多');
+    expect(stripAnsi(io.output)).not.toContain('↑');
+    // 缩窗 24 → 10 行：预算 9 < 12 + 2 + 状态行——梯制度位弃垫收至 12 后仍越 →
+    // 末位硬夹至剩余预算行：首段让出视口、右内衬 ↑ 在场（夹态）
+    let before = io.output.length; // 切片基线——只看 resize 全帧重画后的新帧面
+    io.rows = 10;
     io.emitResize();
-    await until(() => stripAnsi(io.output.slice(before)).includes('capline01')); // 修前红锚
-    // 终态序锁：resize 编舞先落一帧旧帽残影（repaint 陈旧段高）再由 renderFixed
-    // 全量重建覆盖——陈旧指示帧先、全量帧后（lastIndexOf 序）；修前红在上一行
-    // until 已收（帽钉死 7——首段永不回视口）
-    const slice = stripAnsi(io.output.slice(before));
-    expect(slice.lastIndexOf('capline01')).toBeGreaterThan(slice.lastIndexOf('更多'));
+    await until(() => stripAnsi(io.output.slice(before)).includes('↑')); // 夹态指示在场
+    const shrunk = stripAnsi(io.output.slice(before));
+    expect(shrunk).not.toContain('capline01'); // 首段被夹出视口
+    expect(shrunk).not.toContain('更多'); // 旧计数全形退役——指示恒右内衬单列
+    // 放大窗 10 → 24 行：预算恢复——梯不进截断、无帽原样呈现（垫与最小高回补、
+    // 跨帧夹高清账）；修前红在上一行 until 已收（帽钉死 7——首段永不回视口）
+    before = io.output.length;
+    io.rows = 24;
+    io.emitResize();
+    await until(() => stripAnsi(io.output.slice(before)).includes('capline01')); // 首段回视口
+    const restored = stripAnsi(io.output.slice(before));
+    expect(restored.lastIndexOf('capline01')).toBeGreaterThan(restored.lastIndexOf('↑'));
+    expect(restored).not.toContain('更多');
     io.send('\r'); // 提交清稿（多行稿 ctrl+u 只删至行首清不空——提交后空框；faux 余量应答）
     await until(() => io.output.includes('ok')); // run 收口锚
     io.send('\x04');
@@ -2634,13 +2783,34 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     });
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
-    // 尾项导航（down 夹取——修前修后条目数异形同到「+ 新建自定义渠道」）
+    // 尾项导航（R193 环绕——单项表 down 绕回自身；修前修后条目数异形同到「+ 新建自定义渠道」）
     io.send('\x1b[B\r');
-    await until(() => io.output.includes('· 渠道 id'));
-    io.send('faux-entry\r'); // 注入 provider id——修前红：判「与内置渠道撞名」重问
-    await until(() => io.output.includes('· 协议（网关兼容哪家 API')); // 放行证：id 步不拦直进协议步
-    io.send('\x1b'); // esc 收场（保存前零改动）
-    await until(() => io.output.includes('向导已退出'));
+    await until(() => io.output.includes('渠道 id')); // R195 五字段表单相
+    // 注入 provider id——修前红：判「与内置渠道撞名」重问。R195 后放行证 = 提交后
+    // 不以表单内 error 拦（id 字段无红字）直进模型清单步
+    io.send('faux-entry\r'); // 渠道 id → 协议
+    io.send('\r'); // 协议（缺省首项 Anthropic 兼容）→ Base URL
+    io.send('https://gw.example.test/v1\r'); // → API key
+    io.send('\r'); // API key（可选留空）→ 名称
+    io.send('\r'); // 名称 → 保存行
+    await until(() => io.output.includes('› 保存'));
+    io.send('\r'); // 提交
+    await until(() => io.output.includes('· 模型清单')); // 放行证：id 不拦直进模型清单步
+    expect(io.output).not.toContain('与内置渠道重名');
+    // 逐级返回链（R193）：清单步 esc → 回表单；表单 esc → 回分桶；首问 esc → 中止。
+    // 重问屏的文本已在输出历史里——按「输出增量切片」等新帧（否则 until 立刻
+    // 为真、后续键落进 lone-ESC 判定窗拼成 alt 键）；R94 守卫：esc 结算后 1s 内
+    // 同键吞——每步以他键解守卫再 esc（不用方向键：其 ESC 前缀与 esc 守卫同键面）
+    const nextFrame = async (needle: string): Promise<void> => {
+      const mark = io.output.length;
+      io.send('\x1b');
+      await until(() => io.output.length > mark && stripAnsi(io.output.slice(mark)).includes(needle));
+    };
+    await nextFrame('渠道 id'); // 清单步 esc → 回表单（新帧含表单首字段）
+    io.send('x'); // 他键解守卫（录进聚焦字段——无害）
+    await nextFrame('选择模型渠道'); // 表单 esc → 回分桶
+    io.send('x'); // 他键解守卫（分桶选单上字母零动作）
+    await nextFrame('向导已退出'); // 首问 esc → 中止（保存前零改动）
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -2665,19 +2835,21 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     });
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
-    // 尾项导航（down×2 夹取——修前 3 项/修后 2 项同到「+ 新建自定义渠道」）
-    io.send('\x1b[B\x1b[B\r');
-    await until(() => io.output.includes('· 渠道 id'));
-    io.send('my-new\r');
-    await until(() => io.output.includes('· 协议（网关兼容哪家 API'));
-    // R94 向导 text 相 Enter 结算后武装 1s 同键守卫——测试 5ms 内连发需他键解除后再 Enter
-    io.send('\x1b[A\r'); // 协议首项（Anthropic 兼容）
-    await until(() => io.output.includes('· Base URL'));
-    io.send('https://gw-save.example.test\r');
-    await until(() => io.output.includes('· my-new API key'));
-    io.send('sk-wizard-key\r');
+    // 尾项导航（R193 环绕后 down×1 到「+ 新建自定义渠道」——桶 [my-gw, + 新建] 两项）
+    io.send('\x1b[B\r');
+    // R195 五字段表单相：enter = 下一字段（字段上结算不武装守卫），保存行 enter 提交
+    await until(() => io.output.includes('渠道 id'));
+    io.send('my-new\r'); // 渠道 id → 协议
+    io.send('\r'); // 协议缺省首项（Anthropic 兼容）→ Base URL
+    await until(() => io.output.includes('Base URL'));
+    io.send('https://gw-save.example.test\r'); // → API key
+    io.send('sk-wizard-key\r'); // → 名称
+    io.send('\r'); // 名称 → 保存行
+    await until(() => io.output.includes('› 保存'));
+    io.send('\r'); // 提交 → 模型清单步
     await until(() => io.output.includes('· 模型清单'));
-    io.send('\x1b[B\r'); // 次项：手动填写（清单端点不可用兜底——零网络律）
+    // R94 守卫：提交 enter 结算后武装 1s 同键守卫——首个 ↓ 兼解守卫；次项：手动填写
+    io.send('\x1b[B\r'); // （清单端点不可用兜底——零网络律）
     await until(() => io.output.includes('· 模型 id（逗号分隔）'));
     io.send('model-a\r');
     await until(() => io.output.includes('添加自定义请求头？'));
@@ -2689,7 +2861,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await until(() => io.output.includes('顺手探一下 my-new 的连通性？'));
     // R94 向导 confirm 相 'n' 结算后武装 1s 同键守卫——他键解除后再按 'n'
     io.send('\x1b[An'); // 不探（单元测试零网络律）
-    await until(() => io.output.includes('· 渠道已保存'));
+    // N3 后自定义渠道保存成功 outro 携 tone 'success'：标题段带 success SGR 前景色，按 stripAnsi 匹配
+    await until(() => stripAnsi(io.output).includes('· 渠道已保存'));
     io.send('\r'); // outro 任意键收屏
     await until(() => io.output.includes('\x1b[?1049l')); // 回主屏
     io.send('\x04');
@@ -2739,12 +2912,14 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw').length).toBeGreaterThan(0);
     expect(stack.bindingApiKeyOf('my-gw/m1')).toBe('sk-del-key');
     // 向导删除腿走完：桶选（my-gw 首项——#3 后官方桶空，自定义桶 [my-gw]，
-    // 坏形兄弟读侧已丢不入桶）→ 条目子选次项「删除渠道」→ confirm y
+    // 坏形兄弟读侧已丢不入桶）→ 条目子选第三项「删除渠道」→ confirm y
+    //（R193 子选单三段：设为当前渠道 / 编辑配置 / 删除渠道——↓×2 到删除；
+    // 首个 ↓ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
     io.send('\r');
-    await until(() => io.output.includes('自定义渠道 my-gw'));
-    io.send('\x1b[B\r'); // 次项：删除渠道
+    await until(() => io.output.includes('设为当前渠道'));
+    io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
     await until(() => io.output.includes('删除自定义渠道 my-gw？'));
     io.send('y');
     await until(() => io.output.includes('· 已删除'));
@@ -2762,6 +2937,39 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw')).toEqual([]);
     // ④ 当前模型已复位（目录首条——faux-only rig 下 faux-entry/m1）
     expect(stack.model).toBe('faux-entry/m1');
+  });
+
+  // S2 真装配回归锁：多键 provider（anthropic 键序 = ANTHROPIC_AUTH_TOKEN / ANTHROPIC_OAUTH_TOKEN / ANTHROPIC_API_KEY）
+  // 仅设次键 ANTHROPIC_API_KEY 时，API key 录入屏 env 提示必须呈实际在场的次键名，不谎报未设置的首键；且 env 值零回显
+  it('S2 apiKeyEnvNameOf 真装配：多键 provider（anthropic）只设次键 ANTHROPIC_API_KEY → 录入屏提示该次键名而非首键且值不入屏', async () => {
+    const dataDir = rigDir('tui-setup-envname-data-');
+    const ws = rigDir('tui-setup-envname-ws-');
+    const fauxMain = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+    const fauxAnthropic = fauxProvider({ provider: 'anthropic', models: [{ id: 'claude-test' }] });
+    const { entry, io } = await rigEntry(dataDir, ws, {
+      providers: [fauxMain.provider, fauxAnthropic.provider],
+      env: {
+        FAUX_ENTRY_API_KEY: 'ready-key',
+        ANTHROPIC_API_KEY: 'sk-fake-secondary-env-secret',
+      },
+    });
+    io.send('/setup\r');
+    await until(() => stripAnsi(io.output).includes('官方 ·'));
+    // 桶序：[+ 新建自定义渠道, 官方 · anthropic] → ↓ 选官方 anthropic → enter
+    io.send('\x1b[B\r');
+    await until(() => stripAnsi(io.output).includes('环境变量已设置'));
+    // envShadowed confirm（缺省否）→ 按 y 进 API key 录入屏
+    io.send('y');
+    await until(() => stripAnsi(io.output).includes('检测到环境变量'));
+    const screen = stripAnsi(io.output);
+    expect(screen).toContain('检测到环境变量 `ANTHROPIC_API_KEY`'); // 实际在场的次键名
+    expect(screen).not.toContain('ANTHROPIC_AUTH_TOKEN'); // 不谎报未设置的首键
+    expect(screen).not.toContain('sk-fake-secondary-env-secret'); // 安全纪律：env 值零回显
+    // 退出向导与主屏
+    io.send('\x03');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
   });
 });
 
@@ -2887,12 +3095,14 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     expect(source.split('hit.eventsRef === events && hit.length === events.length').length - 1).toBe(1);
   });
 
-  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引', () => {
+  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引（R160 起携配置路径第二参）', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     // 句面字面量唯单源位（helper 体内）——修前双站手拼两拷贝，漂移无门
     expect(source.split('键位覆盖未生效：').length - 1).toBe(1);
     // 双消费位（/debug settingsWarnings 列 + 启动首画 notify warn）皆走单源
-    expect(source.split('keybindingRejectionNote(rejection)').length - 1).toBe(2);
+    expect(source.split('keybindingRejectionNote(rejection, ').length - 1).toBe(2);
+    // R160 三段式的后两段（配置路径 + /help 指路）只在 helper 体内拼装（不指路未落地的 /keymap）
+    expect(source.split('的 keybindings 键；/help 查看键位册').length - 1).toBe(1);
   });
 
   // B4（2026-10-05 ZCode TUI 对标批——07 §4.1 定形注「leader 分支复用命令
@@ -2909,6 +3119,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 占用呈报接线：leaderArmBlockedNotice 消费恰一处（零占用零呈现——
     // 非拒载四形闭集内成员，独立 warn 位）
     expect(source.split('backend.leaderArmBlockedNotice').length - 1).toBe(1);
+  });
+
+  it('词法锁（L253 落码注①——和弦待派发柄缺席呈报接线）：chordHandleAbsentNotices 消费恰一处（零缺席零呈现——非五形拒载闭集成员，独立 warn 位）', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('backend.chordHandleAbsentNotices').length - 1).toBe(1);
   });
 
   it('todoFor 折叠 memo 双因子行为锁（词法锁外的行为半边）：命中路同引用不重折 + 尾追加长度增长即失效重折', async () => {
@@ -3286,6 +3501,53 @@ describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R2
     await until(() => io.output.slice(mark).includes(IDLE_HINT)); // 进度闲态（门开锚——与门同账）
     io.send('/vim\r');
     await until(() => io.output.includes('模态编辑已开')); // 门开：同词即执行
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/notify-test 命令面核定（07 篇 L282 落码注 + L288 R27 映射）：本地拦截、任务门缺省 true——在飞 run 期间照可用（不入「写会话 / 触发 run 类」）；带参形用法 fail-loud 不穿透', async () => {
+    const { entry, io, release } = await rigBusy(rigDir('tui-notify-test-data-'), rigDir('tui-notify-test-ws-'));
+    // 注册面（本 rig 装配真身捕获）：localCommands 在册且无 availableDuringTask:false（R27 false 组
+    // 无此词——规范「不入任务门映射表的写会话 / 触发 run 类」）
+    const registered = commandSurfaceCapture.localCommands?.find((cmd) => cmd.name === 'notify-test');
+    expect(registered).toBeDefined();
+    expect(registered?.availableDuringTask).not.toBe(false);
+    let mark = io.output.length;
+    io.send('/notify-test\r');
+    // 回执三形之一必落屏（载波随 rig 终端环境而定——rig 零通知环境即「未能发出」形）；
+    // 门未拦 = 不出任务门错误行
+    await until(() => /测试通知(已排程|未能发出|已发出)/.test(stripAnsi(io.output.slice(mark))));
+    expect(io.output.slice(mark)).not.toContain("'/notify-test' 在任务进行中不可用");
+    // 带参形：用法 fail-loud（error 档——与 /exit 同律）、不执行、不穿透进消息
+    mark = io.output.length;
+    io.send('/notify-test now\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/notify-test 不带参数（'));
+    release();
+    await until(() => io.output.includes(IDLE_HINT));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/notify-test 命令面：静态补全源与 /help 命令册在场（TUI 本地命令族——三源合流）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-notify-test-help-data-'), rigDir('tui-notify-test-help-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 补全源：真装配的 localCommands 表经 commandItems（静态补全源单源）投影——/notify- 前缀含 /notify-test
+    // （弹层本体走 async 防抖——补全源在场性以纯函数面锁，/se 腿已锁弹层到源的同路）
+    const localCommands = commandSurfaceCapture.localCommands ?? [];
+    expect(localCommands.some((cmd) => cmd.name === 'notify-test')).toBe(true);
+    expect(commandItems(localCommands, 'notify-').map((item) => item.label)).toEqual(['/notify-test']);
+    // /help 命令册：整册一屏可见（终端拉高——/delete 腿同形 120 行）——/notify-test 在列
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    const mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('/notify-test');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -4861,5 +5123,23 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(surface?.surfaceOp).toBeDefined();
     expect(lineageSeq).toBeGreaterThanOrEqual(surface!.surfaceOp!.start);
     expect(lineageSeq).toBeLessThanOrEqual(surface!.surfaceOp!.end);
+  });
+});
+
+describe('R105 链接呈现档进程级注入位（07 篇 L274 ①「进程级一次探测、三路同注」——首轮独立冷读乙路 F8 补锁）', () => {
+  it('装配后进程级槽已被写入：档位 = detectHyperlinkCarrier(env)（注入 IO 形按非 tty 论 → with-destination，非未配置缺省）+ cwd 闭包在场', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-link-slot-'), rigDir('entry-ws-link-'));
+    // 注入位在 backend 构造前（io.ready 已过 = 装配段跑完）：槽值 = 对同一 env 与 tty 位的探测结果
+    const expected = detectHyperlinkCarrier(
+      hyperlinkEnvOf({ BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_ENTRY_API_KEY: 'test-key' }, false),
+    );
+    expect(expected).toBe('with-destination'); // 非 tty 恒显目标——不可能由「未写入」的 label-only 缺省达成
+    const slot = processLinkContext();
+    expect(slot.linkDisplay).toBe(expected);
+    expect(typeof slot.cwd).toBe('string'); // focusedWorkspaceRoot 闭包已注入（本地链接目标相对化之本）
+    // 装配位不直写档位以外的面：槽只读（processLinkContext 不改值）
+    expect(processLinkContext()).toEqual(slot);
+    io.send('\x04'); // ctrl+d 空框直退——零模型调用
+    expect(await entry).toBe(0);
   });
 });

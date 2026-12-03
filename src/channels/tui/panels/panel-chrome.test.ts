@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { CellGrid } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import * as listViewport from '../surface/list-viewport.js';
 import {
   activeRowStyleOf,
   activeSecondaryStyleOf,
@@ -172,5 +173,12 @@ describe('选中行样式单源（TUI 对标 Codex 批 R29/spec-12——填充�
     paintSelectionRow(grid, 1, 0, 2, activeRowStyleOf(DEFAULT_THEME));
     expect(grid.getCell(1, 0)?.style?.inverse).toBe(true);
     expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
+  });
+});
+
+describe('B7 收编再出（fitIndicatorViewport / stepCursorWrap 实现迁 surface/list-viewport.ts 单源）', () => {
+  it('panel-chrome 原名再出与单源件同体（引用相等——既有调用方零破坏、零双实现）', () => {
+    expect(fitIndicatorViewport).toBe(listViewport.fitIndicatorViewport);
+    expect(stepCursorWrap).toBe(listViewport.stepCursorWrap);
   });
 });

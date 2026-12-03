@@ -17,6 +17,7 @@
 import { graphemeWidth, tabStopAdvance, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
 import { blockEquals, blockGap, parseMarkdownWithReport, type MarkdownBlock } from './blocks.js';
 import type { LinkDefinitions } from './inline.js';
+import { processLinkContext, type LinkRenderContext } from './link-display.js';
 import { blockRows } from './block-rows.js';
 import type { StyledGrapheme } from './layout.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
@@ -30,6 +31,12 @@ interface DocOptions {
    * 常量——块级缓存键（width）天然含之；tab 停靠位经 blockRows 逐块透传。
    */
   readonly startColumn?: number;
+  /**
+   * 链接呈现上下文（R105 ①②——2026-12-03 07 篇 L274 3c 规范先行）：档位 + 会话 cwd。
+   * 缺省 = 进程级槽现值（host 启动期一次解析 `detectHyperlinkCarrier` 定格——定稿 /
+   * 流式 / 回看器三路同注禁中途翻；未配置 = LabelOnly 单测确定性缺省）。
+   */
+  readonly linkContext?: LinkRenderContext;
 }
 
 /**
@@ -77,7 +84,13 @@ export class MarkdownDoc implements Renderable {
   private cacheAssembled: StyledGrapheme[][] | null = null;
 
   constructor(text: string, options?: DocOptions) {
-    const report = parseMarkdownWithReport(text);
+    // R100 ③（07 篇 L211 3c 规范先行）：定稿路径不设解包条件④——文末闭栏无尾换
+    // 的 md 围栏表格照常解包（流式增量帧维持④，见 blocks.ts unwrapMarkdownTableFences）；
+    // R105：链接呈现上下文构造期定格（显式注入 ?? 进程级槽——同槽即三路同档）
+    const report = parseMarkdownWithReport(text, {
+      eofClosed: true,
+      linkContext: options?.linkContext ?? processLinkContext(),
+    });
     this.parsed = report.blocks;
     this.linkDefinitions = report.definitions;
     this.theme = options?.theme ?? DEFAULT_THEME;
@@ -94,11 +107,15 @@ export class MarkdownDoc implements Renderable {
     return this._startColumn;
   }
 
-  /** 便捷构造（换装装配点直呼；startColumn——R121 gutter 列，缺省 0） */
-  static of(text: string, theme?: ResolvedTheme, startColumn?: number): MarkdownDoc {
+  /**
+   * 便捷构造（换装装配点直呼；startColumn——R121 gutter 列，缺省 0；linkContext——
+   * R105 链接呈现上下文，缺省进程级槽）
+   */
+  static of(text: string, theme?: ResolvedTheme, startColumn?: number, linkContext?: LinkRenderContext): MarkdownDoc {
     return new MarkdownDoc(text, {
       ...(theme === undefined ? {} : { theme }),
       ...(startColumn === undefined ? {} : { startColumn }),
+      ...(linkContext === undefined ? {} : { linkContext }),
     });
   }
 

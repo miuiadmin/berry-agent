@@ -12,7 +12,15 @@
  *   3. 显示数学（本仓 CommonMark 子集无显示数学解析/渲染器，固定为空集）；
  *   4. 裸列表标记行（末已提交行剥前后空白与引用前缀后恰为 `-`/`+`/`*`/`N.`/`N)`）；
  *   外加两处本仓防重写守卫：空引用占位行（`>` 无内容行可被后续引用子块改写）与
- *   刚开栏无代码体行的零行围栏（防提前冻结未落体的块间空行）。
+ *   刚开栏无代码体行的零行围栏（防提前冻结未落体的块间空行；列表项内「标记与围栏同行」
+ *   开栏行 `- ``` ` / `- [ ] ``` ` / 同行嵌套 `- - ``` ` 已纳入围栏追踪，其零行帧由
+ *   同一零行围栏守卫覆盖，无需独立守卫）。
+ *   **解析侧与回持侧同一围栏判定的单源位（2026-12-03 N-1 / N-7）**：顶层与引用内开栏 =
+ *   `blocks.ts` `FENCE_RE`、列表项内「标记与围栏同行」开栏（含同行嵌套与任务项）=
+ *   `blocks.ts` `matchListItemFence`、闭栏 = `blocks.ts` `closesFence`、项体缩进测算 =
+ *   `blocks.ts` `leadingIndentColumns`、md 解包语言键 = `blocks.ts` `MD_FENCE_LANGS`；其余跨侧
+ *   判据（`hasUnescapedPipe`、`isTableSeparator`、`startsNewBlock`、`matchLinkDefinitionLine`、
+ *   任意缩进 `>` 引用判定——2026-12-03 R100 落码注②）亦全量与 `blocks.ts` 同源同律。
  * - 尾行门控与预览抑制：仅在表外、非表头后、围栏外且待定尾行非疑似结构行时，
  *   待定尾行单独走有界散文预览（MAX_PREVIEW_CHARS = 8192），绝不推进稳定边界，
  *   绝不与前序已提交段落合并重折。
@@ -21,9 +29,13 @@ import {
   blockGap,
   closesFence,
   FENCE_RE,
+  hasUnescapedPipe,
   isTableSeparator,
+  leadingIndentColumns,
   matchLinkDefinitionLine,
+  matchListItemFence,
   MD_FENCE_LANGS,
+  startsNewBlock,
   type MarkdownBlock,
 } from './blocks.js';
 
@@ -45,6 +57,11 @@ export interface ActiveFenceInfo {
   readonly kind: Exclude<FenceContext, 'outside'>;
   /** 开栏行是否在引用块内 */
   readonly isBlockquoted: boolean;
+  /**
+   * 列表项内「标记与围栏同行」围栏的缩进基（标记宽列数——undefined 表示非项内同行围栏）：
+   * 体行按 min(缩进, listItemIndent) 剥除前导空白后判闭栏 / 表格扫描（2026-12-03 N-1）。
+   */
+  readonly listItemIndent?: number;
 }
 
 /** 已提交源（恒空或以 LF 结尾）的回持扫描与预览门控结果 */
@@ -100,11 +117,15 @@ export function splitCommittedAndPending(text: string): { readonly committed: st
   };
 }
 
-/** 剥去行首引用前缀（可多层 `>`——与 blocks.ts 引用剥离及 codex strip_blockquote_prefix 同律） */
+/**
+ * 剥去行首引用前缀（可多层 `>`——与 blocks.ts 引用剥离及 codex strip_blockquote_prefix 同律）。
+ * 前导缩进不限（2026-12-03 R100 落码注②——回持扫描侧与解析侧同一判据：任意缩进的 `>` 行
+ * 都归引用块；修前 `^[ \t]{0,3}>` 的 ≤3 空格限制使缩进引用的空引用守卫与围栏回持失效）。
+ */
 function stripBlockquotePrefix(line: string): string {
   let rest = line;
   while (true) {
-    const m = /^[ \t]{0,3}>[ \t]?/.exec(rest);
+    const m = /^[ \t]*>[ \t]?/.exec(rest);
     if (m === null) return rest;
     rest = rest.slice(m[0].length);
   }
@@ -151,10 +172,11 @@ export function shouldSuppressPendingPreview(pendingLine: string): boolean {
 
 /**
  * 表头候选行判据（与 blocks.ts 表格分支及 codex table_detect.rs:is_table_header_line 同律）：
- * 含未转义竖线、非定界行、剥去外缘竖线后至少有一个非空单元格。
+ * 含未转义竖线（blocks.ts hasUnescapedPipe 单源——N-6，防仅含 `\|` 行过回持）、非定界行、
+ * 剥去外缘竖线后至少有一个非空单元格。
  */
 function isTableHeaderCandidate(trimmedLine: string): boolean {
-  if (!trimmedLine.includes('|') || isTableSeparator(trimmedLine)) return false;
+  if (!hasUnescapedPipe(trimmedLine) || isTableSeparator(trimmedLine)) return false;
   let body = trimmedLine;
   if (body.startsWith('|')) body = body.slice(1);
   if (body.endsWith('|') && !body.endsWith('\\|')) body = body.slice(0, -1);
@@ -185,6 +207,10 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
   let confirmedTableLine: number | null = null;
   /** 已确认表格是否位于引用块内（非引用行到达即引用块终结——释放旧引用表格回持） */
   let confirmedTableQuoted = false;
+  /** 已确认表格是否来自列表项内「标记与围栏同行」md 围栏（记录累积标记宽，null = 否） */
+  let confirmedTableListItemIndent: number | null = null;
+  /** 列表项内已闭 md 围栏表格后是否已见过空行（下一非空行到达即释放，防空行帧早冻 code → table 翻转） */
+  let confirmedTableListSawBlank = false;
   let pendingHeaderLine: number | null = null;
   /** 闭栏但仍是尾块的可变围栏（mermaid）起始行号——新顶层块开工即释放 */
   let closedMutableFenceLine: number | null = null;
@@ -192,6 +218,13 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
   let quoteStartLine: number | null = null;
   /** 当前连续顶层引用块是否全为空引用行（仅 `>` 与空白） */
   let quoteAllEmpty = false;
+
+  const clearConfirmedTable = (): void => {
+    confirmedTableLine = null;
+    confirmedTableQuoted = false;
+    confirmedTableListItemIndent = null;
+    confirmedTableListSawBlank = false;
+  };
 
   let prevLine: {
     readonly lineIndex: number;
@@ -202,7 +235,9 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
   for (let i = 0; i < lineCount; i++) {
     const rawLine = lines[i]!;
     const fenceContext: FenceContext = activeFence?.kind ?? 'outside';
-    const isQuote = rawLine.trimEnd().startsWith('>');
+    // 引用判据与 blocks.ts 同律（R100 落码注②——先 trimStart 再判 `>`：任意缩进的 `>` 行归引用块；
+    // 修前 trimEnd().startsWith('>') 的列首判与解析侧不同律）
+    const isQuote = rawLine.trimStart().startsWith('>');
 
     // 顶层引用块起止追踪（仅在围栏外更新）
     if (activeFence === null) {
@@ -217,13 +252,15 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
       }
     }
 
-    const stripped = isQuote ? stripBlockquotePrefix(rawLine) : rawLine;
-    const trimmed = stripped.trim();
+    // 仅围栏外或引用开栏的围栏内才剥 `>` 前缀——非引用围栏内字面 `> ``` ` 行不得被剥为闭栏（R-1）
+    const quoteStripped: string =
+      isQuote && (activeFence === null || activeFence.isBlockquoted) ? stripBlockquotePrefix(rawLine) : rawLine;
+    const trimmed = quoteStripped.trim();
 
     // 1. 围栏内闭栏检查
     if (activeFence !== null) {
       const canClose = !activeFence.isBlockquoted || isQuote;
-      if (canClose && closesFence(stripped, activeFence.marker)) {
+      if (canClose && closesFence(quoteStripped, activeFence.marker)) {
         const closed = activeFence;
         activeFence = null;
         // 离开围栏后恢复表外预览状态（对标 codex table_holdback.rs:182-184），并清未确认
@@ -235,8 +272,8 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
         if (closed.kind === 'mermaid') {
           closedMutableFenceLine = closed.openLine;
         }
-        // 注：```md 围栏含表格对闭栏后（无论顶层已解包为尾 table，或引用内待后续行解包）
-        // confirmedTableLine 已锚在 closed.openLine，保持回持直至表格/引用块终结
+        // 注：```md 围栏含表格对闭栏后（无论顶层已解包为尾 table，或引用/列表项内待后续行解包）
+        // confirmedTableLine 已锚在 closed.openLine，保持回持直至表格/引用/列表项终结
         prevLine = null;
         continue;
       }
@@ -247,22 +284,22 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
       }
     }
 
-    // 2. 围栏外开栏检查（与 blocks.ts FENCE_RE 单源同律）
+    // 2. 围栏外开栏检查（与 blocks.ts FENCE_RE / matchListItemFence 单源同律——N-1 / N-5）
     if (activeFence === null) {
       const fenceMatch = FENCE_RE.exec(trimmed);
-      if (fenceMatch !== null) {
+      const listFence = fenceMatch === null ? matchListItemFence(quoteStripped) : null;
+      if (fenceMatch !== null || listFence !== null) {
         // 新块开工：释放此前顶层表格 / 闭栏 mermaid 回持
         if (!isQuote) {
-          confirmedTableLine = null;
-          confirmedTableQuoted = false;
+          clearConfirmedTable();
           closedMutableFenceLine = null;
         } else {
           quoteAllEmpty = false;
         }
         pendingHeaderLine = null;
         inTable = false;
-        const marker = fenceMatch[1]!;
-        const infoToken = fenceMatch[2] ?? '';
+        const marker = fenceMatch !== null ? fenceMatch[1]! : listFence!.marker;
+        const infoToken = fenceMatch !== null ? (fenceMatch[2] ?? '') : listFence!.infoToken;
         const language = infoToken !== '' ? infoToken : undefined;
         // 可变围栏置位条件（快照缺省偏好 mermaid:true, tables:true 下精确匹配 'mermaid'）
         const kind: Exclude<FenceContext, 'outside'> = MD_FENCE_LANGS.has(infoToken.toLowerCase())
@@ -270,7 +307,10 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
           : infoToken === 'mermaid'
             ? 'mermaid'
             : 'other';
-        activeFence = { marker, openLine: i, language, kind, isBlockquoted: isQuote };
+        activeFence =
+          listFence !== null
+            ? { marker, openLine: i, language, kind, isBlockquoted: isQuote, listItemIndent: listFence.markerWidth }
+            : { marker, openLine: i, language, kind, isBlockquoted: isQuote };
         prevLine = null;
         continue;
       }
@@ -281,10 +321,15 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
       inTable = false;
       pendingHeaderLine = null;
       prevLine = null;
-      // 顶层真实空行（围栏外、非引用行）彻底终结顶层表格（闭栏 mermaid 不因空行释放，待新块）
+      // 顶层真实空行（围栏外、非引用行）彻底终结顶层表格（闭栏 mermaid 不因空行释放，待新块）；
+      // 例外：列表项内已闭 md 围栏表格后遇空行时不立即释放——若后续来缩进 ≥ 标记宽的续行，
+      // 空行归入项体使条件④翻转（code → table），须待下一非空行到达再释放（N-1(b)）
       if (activeFence === null && !isQuote) {
-        confirmedTableLine = null;
-        confirmedTableQuoted = false;
+        if (confirmedTableListItemIndent !== null) {
+          confirmedTableListSawBlank = true;
+        } else {
+          clearConfirmedTable();
+        }
       }
       continue;
     }
@@ -296,9 +341,17 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
 
     // 围栏外离开引用块：引用内已确认表格随引用块终结释放
     if (activeFence === null && !isQuote && confirmedTableQuoted) {
-      confirmedTableLine = null;
-      confirmedTableQuoted = false;
+      clearConfirmedTable();
       inTable = false;
+    }
+
+    // 围栏外、列表项内已闭 md 围栏表格：遇空行后首条非空行（无论缩进归项解包或低缩进出项，
+    // 表体均已终结）或直接遇低缩进非空行（缩进 < 标记宽，离开列表项——条件④不再翻转）→ 释放回持
+    if (activeFence === null && !isQuote && confirmedTableListItemIndent !== null) {
+      if (confirmedTableListSawBlank || leadingIndentColumns(rawLine) < confirmedTableListItemIndent) {
+        clearConfirmedTable();
+        inTable = false;
+      }
     }
 
     // 非空顶层行：已闭栏 mermaid 不再是尾块 → 释放回持
@@ -310,11 +363,20 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
     const isSep = isTableSeparator(trimmed);
     const isHeader = !isSep && isTableHeaderCandidate(trimmed);
 
-    // 若表内或闭栏 md 解包表格后遇到顶层非竖线行：GFM 表格被后续顶层块终结 → 释放回持
-    if (activeFence === null && !isQuote && confirmedTableLine !== null && !trimmed.includes('|')) {
+    // 表内 / 闭栏 md 解包表格后的顶层非竖线行（2026-12-03 R103 ① 复核——spillover）：
+    // GFM 表体吃到空行或块级结构起手才终结——普通散文行是宽容解析的伪行（出表为
+    // 表后文本），其后的管道行仍入表 → 表格**维持回持**（防伪行到达即升格、后续
+    // 管道行入表时改写已冻行）；块级结构起手（围栏 / 标题 / 水平线 / 列表 / 新表）
+    // 才释放回持。判据与 blocks.ts 表体终结同源（startsNewBlock）
+    if (
+      activeFence === null &&
+      !isQuote &&
+      confirmedTableLine !== null &&
+      !hasUnescapedPipe(trimmed) &&
+      startsNewBlock(rawLine, lines, i)
+    ) {
       inTable = false;
-      confirmedTableLine = null;
-      confirmedTableQuoted = false;
+      clearConfirmedTable();
     }
 
     // 表头 + 定界配对 → 确认表格回持
@@ -324,11 +386,22 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
         confirmedTableLine =
           activeFence !== null && activeFence.kind === 'markdown' ? activeFence.openLine : prevLine.lineIndex;
         confirmedTableQuoted = isQuote;
+        confirmedTableListItemIndent =
+          activeFence !== null && activeFence.kind === 'markdown' && activeFence.listItemIndent !== undefined
+            ? activeFence.listItemIndent
+            : null;
+        confirmedTableListSawBlank = false;
       }
       pendingHeaderLine = null;
       inTable = true;
-    } else if (confirmedTableLine !== null && !inTable && activeFence === null && !isQuote && trimmed.includes('|')) {
-      // 闭栏 ```md 解包表格后紧跟含竖线数据行 → 表格继续吸收该行
+    } else if (
+      confirmedTableLine !== null &&
+      !inTable &&
+      activeFence === null &&
+      !isQuote &&
+      hasUnescapedPipe(trimmed)
+    ) {
+      // 闭栏 ```md 解包表格后紧跟含未转义竖线数据行 → 表格继续吸收该行
       inTable = true;
     }
 
@@ -357,7 +430,8 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
 
   // 防重写守卫①：空引用占位行（`>\n` 无空行终结，后续 `> 正文` 会覆写单行 `> ` 占位）
   const emptyQuoteGuard = activeFence === null && quoteStartLine !== null && quoteAllEmpty ? quoteStartLine : null;
-  // 防重写守卫②：刚开栏无代码体行的零行围栏（等首行代码到达再连同块间空行一并稳定）
+  // 防重写守卫②：刚开栏无代码体行的零行围栏（等首行代码到达再连同块间空行一并稳定；
+  // 列表项内「标记与围栏同行」开栏行已纳入 activeFence 追踪，零行帧由此守卫一并覆盖）
   const emptyOpenFenceGuard =
     activeFence !== null && activeFence.openLine === lineCount - 1 ? activeFence.openLine : null;
 

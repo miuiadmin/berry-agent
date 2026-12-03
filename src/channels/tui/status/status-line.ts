@@ -14,14 +14,15 @@
  *   整行退场零高度；行1 上下文 → 速度 → 累计 → 模型 → 思考 →
  *   **模式词恒保**（rung4 承袭——安全信息最后保真，ellipsize 容忍）。
  *   量高与宽度无关（宽度不驱退场——防行跳动）。
- * - 模式槽 danger 档（YOLO）→ error 语义键（承 danger 打头安全律）；其余
+ * - 模式槽 danger 档（YOLO）→ status 单源工厂 Failure 档（error 语义键 + 恒 bold
+ *   ——R82「status 消费位恒 bold」；承 danger 打头安全律）；其余
  *   仪表槽/环境槽 secondary；教学提示 dim（教学位弱存在感）。
  * - footer 缺席（setFooter 未调 / null 清除）= 旧形：闲态文案居左满行。
  * - onChange 通知：状态任何变更（换文案/换 footer 段集）触发——装配层接重绘。
  */
 import type { CellBuffer, CellStyle, Region, Renderable } from '../../engine/index.js';
 import { ellipsize, stringWidth } from '../../engine/index.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 
 /**
@@ -91,8 +92,13 @@ export class StatusLine implements Renderable {
    * errorStyle；setTheme 派生重建）。
    */
   private footerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.secondary });
-  /** 模式槽警示样式（modeDanger——error 语义键） */
-  private dangerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error });
+  /**
+   * 模式槽警示样式（modeDanger——行1 模式词 danger 档与行2 goal 暂停相首槽共用）：
+   * status 单源工厂 Failure 档（R82——07 篇 L196 R72 批注 ②「status 消费位（…footer
+   * danger、goal 暂停相）取终端 ANSI 色板位 2／1 且恒 bold」+ L207「status 消费位
+   * 恒 bold」；主题 × 状态合流批迁入——修前 error 前景无 bold）。
+   */
+  private dangerStyle: Readonly<CellStyle> = statusStyle('failure', DEFAULT_THEME);
   /** 教学提示样式（dim——教学位弱存在感，不入 §4.4 律三载体集） */
   private readonly hintStyle: Readonly<CellStyle> = DIM_STYLE;
   /** footer 段集（null = footer 缺席旧形——闲态文案居左满行） */
@@ -100,10 +106,10 @@ export class StatusLine implements Renderable {
   /** 流式期本轮读数独立供数器（R80——footer 缺席旧形亦承接「本轮 N」尾注不丢失） */
   private streamingTurnUsageFallback: (() => string) | null = null;
 
-  /** 主题换装（backend 注入——secondary/error 派生样式重建） */
+  /** 主题换装（backend 注入——secondary / 警示样式派生重建） */
   setTheme(theme: ResolvedTheme): void {
     this.footerStyle = Object.freeze({ fg: theme.secondary });
-    this.dangerStyle = Object.freeze({ fg: theme.error });
+    this.dangerStyle = statusStyle('failure', theme);
   }
 
   /** 量高：footer 缺席/行2 数据全空 = 1；行2 任一环境槽、教学或 goal 态词在场 = 2（宽度无关） */

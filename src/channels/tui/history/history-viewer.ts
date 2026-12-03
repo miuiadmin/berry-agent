@@ -45,6 +45,7 @@ import { hintLine } from '../keys/hint.js';
 import { prefixDisplayWidth, segmentDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
 import { fitLine } from '../row-segments.js';
 import { LiveTranscript, renderBlockStyledLines, shortIdOf, forkEditAnchorsOf } from '../backend/transcript.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
 import type {
   ApprovalDecisionLineInput,
   HistoryPageData,
@@ -61,6 +62,8 @@ import { DEFAULT_THEME } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import { HEAD_MARKS, renderViewerHintBar } from '../panels/panel-chrome.js';
 import { loadingGlyph, loadingNextFrameDelay } from '../status/loading-glyph.js';
+import { writeGenericShimmer, type ShimmerBlend } from '../status/shimmer.js';
+import type { ActivityIndicatorStyle } from '../status/task-status-line.js';
 
 /** 回看器装配选项 */
 export interface HistoryViewerOptions {
@@ -99,6 +102,12 @@ export interface HistoryViewerOptions {
   readonly columns: number;
   /** markdown 主题（批 10i——行集构建档与主屏同板；缺席 DEFAULT_THEME 旧形） */
   readonly theme?: ResolvedTheme;
+  /**
+   * 链接呈现上下文（R105 ①②——2026-12-03 07 篇 L274 3c 规范先行「回看器」路）：
+   * 页级 LiveTranscript 构造注入（档位 + 会话 cwd）；缺席 = 进程级槽现值（host
+   * 启动期一次解析——与流式 / 定稿两路同档禁中途翻）。
+   */
+  readonly linkContext?: LinkRenderContext;
   /** 退出回看器（q/Esc/Ctrl+C——装配接线：收副屏〔AltScreenHost close〕） */
   readonly onExit: () => void;
   /** 打断柄（R157 起 ctrl+c 收屏不打断——柄位保留供装配面零改兼容，本件不再消费） */
@@ -143,6 +152,13 @@ export interface HistoryViewerOptions {
   readonly now?: () => number;
   readonly animationsEnabled?: boolean;
   readonly scheduleFrame?: (delayMs: number) => void;
+  /**
+   * 加载位指示样式（R77——07 篇 L283「加载行微光」批注 + L271 R21 射程注）：
+   * 缺省 `bullet` = `↑ ` accent 前缀 + 通用微光文案（truecolor 档扫光、非真彩
+   * 整段 dim、动效关纯文本）；`braille` = 保留的可选转轮样式（R21 原形）。
+   * 装配位注入 settings.json activityIndicator 键（与任务状态行同源）；缺席 = bullet。
+   */
+  readonly activityIndicator?: ActivityIndicatorStyle;
 
   /**
    * 开屏即进回溯选择态（R10 esc esc 回溯——2026-12-02 TUI 对标 Codex 批 07 §4.1
@@ -176,6 +192,12 @@ interface SelPoint {
 const MATCH_STYLE: Readonly<CellStyle> = Object.freeze({ inverse: true });
 /** 提示行样式（dim——存在感弱于正文） */
 const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
+
+/** 加载位缺省指示前缀（R77——`↑ ` accent：与 more 态「↑ 上滚加载更早」同符） */
+const LOADING_PREFIX = '↑ ';
+/** 加载位微光帧距（ms——与任务行 summary_shimmer 节拍同值 32ms） */
+const LOADING_SHIMMER_FRAME_MS = 32;
+const LOADING_PREFIX_COLS = 2;
 /** 常态底行键面提示（拼装走 hintLine 单源——07 §4.4 律三全局统一形；R183 退出键改 q/ctrl+c/ctrl+t） */
 const HINT_TEXT = hintLine('q/ctrl+c/ctrl+t 返回', 'ctrl+shift+f 搜索', '↑↓/pgup/pgdn/home/end 滚动', '拖选复制');
 /** 无可回溯目标提示（R183——07 §4.1 L283 批注定文） */
@@ -297,9 +319,15 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   private readonly loadingGlyphStyle: Readonly<CellStyle>;
   /** 更早页拉起点（R21——转轮 elapsed 基准；null = 不在飞） */
   private loadingSinceMs: number | null = null;
+  /** 加载位指示样式（R77：缺省 bullet 微光文案；braille = 可选转轮） */
+  private readonly loadingStyle: ActivityIndicatorStyle;
+  /** 通用扫光混色对（主题 shimmer 计算键——undefined = 非真彩，加载文案整段 dim） */
+  private readonly shimmerBlend: ShimmerBlend | undefined;
   /** 页级行集构建锚（构造期定格——折宽/主题快照档，prepend 页同锚同板） */
   private readonly pageColumns: number;
   private readonly pageTheme: ResolvedTheme | undefined;
+  /** 链接呈现上下文（R105——页级 LiveTranscript 构造注入；undefined = 进程级槽缺省） */
+  private readonly linkContext: LinkRenderContext | undefined;
 
   constructor(options: HistoryViewerOptions) {
     super(); // 无 maxHeight——副屏 root 直收 region 全高
@@ -312,6 +340,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     this.keymap = options.keymap ?? new Keymap();
     this.pageColumns = options.columns;
     this.pageTheme = options.theme;
+    this.linkContext = options.linkContext;
     // 首窗行集（buildPageRows 单源——页级独立 loadProjection 零承接账，prepend 复用同路）
     const first = this.buildPageRows(options);
     this.styledLines = first.styled;
@@ -335,6 +364,8 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     this.animationsEnabled = options.animationsEnabled ?? true;
     this.scheduleFrame = options.scheduleFrame;
     this.loadingGlyphStyle = Object.freeze({ fg: (options.theme ?? DEFAULT_THEME).accent });
+    this.loadingStyle = options.activityIndicator ?? 'bullet';
+    this.shimmerBlend = (options.theme ?? DEFAULT_THEME).shimmer;
     super.setLines(first.styled.map((line) => line.plain)); // 开屏贴尾（follow 初始 true）
     this.searchEditor = new Editor({
       maxVisibleLines: 1, // 单行档——搜索框
@@ -371,7 +402,15 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     readonly notices?: readonly NoticeLineInput[];
     readonly reviews?: readonly ReviewLineInput[];
   }): { styled: StyledLine[]; userRows: { from: number; to: number }[]; lower: string[] } {
-    const transcript = new LiveTranscript({ blockCap: Number.POSITIVE_INFINITY, theme: this.pageTheme });
+    // R105：回看器路同注链接呈现上下文（显式注入在场才入参——缺席走 LiveTranscript 的进程级槽缺省）
+    const transcript = new LiveTranscript({
+      blockCap: Number.POSITIVE_INFINITY,
+      theme: this.pageTheme,
+      // 07 篇 L253 落码注⑥勘正（乙 N3）：回看器是只读副屏、无展开/折叠开关处理器，
+      // 注入空键名令思考块标签与工具卡省略行的提示段整段不出（不回退册缺省键名虚报）
+      keyText: () => '',
+      ...(this.linkContext !== undefined ? { linkContext: this.linkContext } : {}),
+    });
     transcript.loadProjection(
       page.messages,
       page.decisions,
@@ -409,13 +448,29 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   }
 
   /**
-   * 加载位占位行（R21——更早页拉在飞）：`<glyph> 正在加载更早…`——glyph accent、
-   * label dim（对标来源 sidebar_document.rs:261-266 同形）；帧 = loadingGlyph
-   * (elapsed / 动效门)，渲染期经 scheduleFrame 请求下一帧（帧界对齐——宿主合并
-   * 调度，viewer 零定时器）。起点缺席（防御）按 elapsed 0 首帧形。
+   * 加载位占位行（R77——07 篇 L283「历史加载占位行取 `↑ ` accent 前缀 + 通用
+   * 微光文案」；braille 转轮为可选样式）：缺省 bullet 形 = `↑ ` accent + 文案
+   * 经通用扫光件（truecolor 档逐字素扫光、非真彩整段 dim、动效关纯文本——
+   * status/shimmer 三形同律），微光在场时渲染期经 scheduleFrame 请求下一帧
+   * （32ms 帧距——与任务行节拍同值；宿主合并调度，viewer 零定时器）；
+   * braille 形维持 R21 原形（`<glyph> 文案`——glyph accent、文案 dim、
+   * loadingGlyph 按 elapsed 取帧 + 帧界对齐请求）。起点缺席（防御）按 elapsed 0。
    */
   private writeLoadingLine(buffer: CellBuffer, row: number, col: number, width: number, label: string): void {
     const elapsed = this.loadingSinceMs === null ? 0 : Math.max(0, this.clock() - this.loadingSinceMs);
+    if (this.loadingStyle === 'bullet') {
+      const text = fitLine(label, Math.max(0, width - LOADING_PREFIX_COLS));
+      if (!this.animationsEnabled) {
+        // 动效关：前缀 accent 静态 + 文案纯文本（Reduced 同形）——零帧调度
+        buffer.writeText(row, col, LOADING_PREFIX, this.loadingGlyphStyle);
+        buffer.writeText(row, col + LOADING_PREFIX_COLS, text);
+        return;
+      }
+      buffer.writeText(row, col, LOADING_PREFIX, this.loadingGlyphStyle);
+      writeGenericShimmer(buffer, row, col + LOADING_PREFIX_COLS, text, elapsed, this.shimmerBlend);
+      if (this.shimmerBlend !== undefined) this.scheduleFrame?.(LOADING_SHIMMER_FRAME_MS); // 微光在场——逐帧重画
+      return;
+    }
     const glyph = loadingGlyph(elapsed, this.animationsEnabled);
     if (glyph !== '') {
       buffer.writeText(row, col, glyph, this.loadingGlyphStyle);

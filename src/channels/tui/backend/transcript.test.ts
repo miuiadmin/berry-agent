@@ -6,14 +6,31 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ansiColor, CellGrid, sanitizeDisplayText, stringWidth, type CellStyle } from '../../engine/index.js';
+import {
+  ansiColor,
+  color256,
+  colorRgb,
+  CellGrid,
+  rgbChannels,
+  sanitizeDisplayText,
+  stringWidth,
+  type CellStyle,
+} from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type { AgentMessage, AssistantMessage, NotifyLevel } from '../../../contracts/index.js';
 import { ccrMarkerLine } from '../../../contracts/index.js';
-import { LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
+import {
+  contrastRatio,
+  DARK_PALETTE,
+  LIGHT_PALETTE,
+  overlayBoard,
+  resolveTheme,
+  DEFAULT_THEME,
+} from '../theme/index.js';
 import { MarkdownDoc } from '../markdown/markdown.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
 import { DIM_STYLE } from '../markdown/layout.js';
 import type { ToolCardGroupData } from '../blocks/tool-card.js';
 import { renderThinkingStyledLines } from '../blocks/thinking.js';
@@ -42,6 +59,10 @@ import {
   styledLineToAnsi,
   type StyledLine,
 } from './ansi-rows.js';
+
+/** 自定义板 success / error 显式 rgb（主题 × 状态合流批——消费位覆写随行锁共用；与内置 ANSI 2 / 1 异值可辨） */
+const customErrorTheme = () =>
+  resolveTheme(overlayBoard(DARK_PALETTE, { success: { r: 1, g: 2, b: 3 }, error: { r: 4, g: 5, b: 6 } }), 'truecolor');
 
 /** 直构槽块（测试速构——思考面缺席位 = 零思考槽形，批 10i 字段族全数到场） */
 const slotOf = (epoch: number, text: string, doc: StreamingMarkdown | null): TranscriptBlock => ({
@@ -712,38 +733,103 @@ describe('renderBlockLines 渲染行提取（主屏直写与件 8 回看器共�
     expect(lines).toEqual(['', '\x1b[1;2m› \x1b[0mabc', '  def', '  ghi', '  j', '']);
   });
 
-  it('user 块背景带（R2 扩键注）：userMessageBg 在场 → 正文段 bg 游程 + 前缀段并 bg；缺省板缺席 → 无 bg 游程', () => {
-    // 探测形主题：resolveTheme 携 terminalBg（真彩档）→ 混合出 userMessageBg
+  it('user 块背景带（R83——07 篇 L196 ⑦ 批注）：historyPromptBg 在场 → 正文段 bg 游程 + 前缀段并 bg；探测在场无回退前景', () => {
+    // 探测形主题：resolveTheme 携 terminalBg（真彩档）→ historyPromptBg 混白 16%（R83 起历史
+    // user 块改取本键；修前红 = 取 userMessageBg 混白 12%）
     const probed = resolveTheme(LIGHT_PALETTE, 'truecolor', { r: 32, g: 32, b: 32 });
-    expect(probed.userMessageBg).toBeDefined();
+    expect(probed.historyPromptBg).toBeDefined();
+    expect(probed.historyPromptBg).not.toBe(probed.userMessageBg); // 两键分立（12% 带留给 composer / menu surface）
+    expect(probed.userMessageText).toBeUndefined(); // 混合带在场 = 终端缺省前景
     const styled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: probed }, 20, false);
     // 首行：前缀段 bold+dim+bg + 正文段 bg
     expect(styled[1]!.runs).toEqual([
-      { start: 0, end: 2, style: { bold: true, dim: true, bg: probed.userMessageBg } },
-      { start: 2, end: '帮我看下'.length + 2, style: { bg: probed.userMessageBg } },
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: probed.historyPromptBg } },
+      { start: 2, end: '帮我看下'.length + 2, style: { bg: probed.historyPromptBg } },
     ]);
     // R-2 全宽带（fillBg 行级尾腿）：三明治两空行与正文行各携 fillBg——外素内染
     //（块前垫是制度行不染；豁免位此处剥垫，染面 = 三明治 + 正文行集本身）
-    expect(styled[0]).toEqual({ plain: '', runs: [], fillBg: probed.userMessageBg });
-    expect(styled[1]!.fillBg).toBe(probed.userMessageBg);
-    expect(styled[2]).toEqual({ plain: '', runs: [], fillBg: probed.userMessageBg });
+    expect(styled[0]).toEqual({ plain: '', runs: [], fillBg: probed.historyPromptBg });
+    expect(styled[1]!.fillBg).toBe(probed.historyPromptBg);
+    expect(styled[2]).toEqual({ plain: '', runs: [], fillBg: probed.historyPromptBg });
     // R-2 ANSI 形：空行纯带（bg + EL + 归零）；正文行尾段同 bg → 直随 EL（BCE
     // 铺满至屏宽）后归零
     const ansi = renderBlockLines({ kind: 'user', text: '帮我看下', theme: probed }, 20, false);
-    expect(ansi[0]).toBe(`${buildSgr({ bg: probed.userMessageBg! })}\x1b[K\x1b[0m`);
+    expect(ansi[0]).toBe(`${buildSgr({ bg: probed.historyPromptBg! })}\x1b[K\x1b[0m`);
     expect(ansi[1]).toBe(
-      `${buildSgr({ bold: true, dim: true, bg: probed.userMessageBg! })}› \x1b[0m` +
-        `${buildSgr({ bg: probed.userMessageBg! })}帮我看下\x1b[K\x1b[0m`,
+      `${buildSgr({ bold: true, dim: true, bg: probed.historyPromptBg! })}› \x1b[0m` +
+        `${buildSgr({ bg: probed.historyPromptBg! })}帮我看下\x1b[K\x1b[0m`,
     );
-    expect(ansi[2]).toBe(`${buildSgr({ bg: probed.userMessageBg! })}\x1b[K\x1b[0m`);
-    // 16 档降采 → 无背景（resolveTheme depth='16' 不铸键）
-    expect(resolveTheme(LIGHT_PALETTE, '16', { r: 32, g: 32, b: 32 }).userMessageBg).toBeUndefined();
-    // 缺省板（无 terminalBg）→ 无背景回退 + fillBg 尾腿缺席（素行零变）
-    expect(DEFAULT_THEME.userMessageBg).toBeUndefined();
-    const plainStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: DEFAULT_THEME }, 20, false);
+    expect(ansi[2]).toBe(`${buildSgr({ bg: probed.historyPromptBg! })}\x1b[K\x1b[0m`);
+    // 仅带 userMessageBg 的主题不再给 user 块铺带（防误迁——userMessageBg 专供 composer / menu surface）
+    const composerOnly = { ...DEFAULT_THEME, userMessageBg: colorRgb('#223344') };
+    const plainStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: composerOnly }, 20, false);
     expect(plainStyled[1]!.runs).toEqual([{ start: 0, end: 2, style: { bold: true, dim: true } }]);
-    expect(plainStyled[0]).toEqual({ plain: '', runs: [] });
     expect(plainStyled[1]!.fillBg).toBeUndefined();
+  });
+
+  it('R83 带恒在三档帧（07 篇 L196 ⑦「带恒在（16 档与 Unknown 除外）」）：探测缺席 truecolor → bg #444444 + fg #EEEEEE 游程；256 → 238／255；16 → 无带（修前红：探测缺席 → 无背景）', () => {
+    // truecolor 探测缺席：回退带 + 回退前景——前缀段与正文段同携 fg（终端缺省前景落 #444 上不可读）
+    const tc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    expect(tc.historyPromptBg).toEqual(colorRgb('#444444'));
+    expect(tc.userMessageText).toEqual(colorRgb('#eeeeee'));
+    const tcStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: tc }, 20, false);
+    expect(tcStyled[1]!.runs).toEqual([
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+      { start: 2, end: '帮我看下'.length + 2, style: { bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+    ]);
+    expect(tcStyled[0]!.fillBg).toEqual(colorRgb('#444444'));
+    // 续行：两空格缩进段（bold+dim 前缀样式）+ 正文段，同带同前景（折行宽 6−3 = 3 → 'abc'/'def'）
+    const tcWrap = renderBlockStyledLines({ kind: 'user', text: 'abcdef', theme: tc }, 6, false);
+    expect(tcWrap[2]!.runs).toEqual([
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+      { start: 2, end: 5, style: { bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+    ]);
+    // 256 档探测缺席：bg 238 + fg 255
+    const c256 = resolveTheme(LIGHT_PALETTE, '256');
+    expect(c256.historyPromptBg).toEqual(color256(238));
+    expect(c256.userMessageText).toEqual(color256(255));
+    const c256Styled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: c256 }, 20, false);
+    expect(c256Styled[1]!.runs[1]).toEqual({ start: 2, end: 6, style: { bg: color256(238), fg: color256(255) } });
+    // 16 档：无带 + 无回退前景——素行形零变（前缀 bold+dim、续行裸、fillBg 缺席）
+    const v16 = resolveTheme(LIGHT_PALETTE, '16', { r: 32, g: 32, b: 32 });
+    expect(v16.historyPromptBg).toBeUndefined();
+    expect(v16.userMessageText).toBeUndefined();
+    const plain = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: v16 }, 20, false);
+    expect(plain[1]!.runs).toEqual([{ start: 0, end: 2, style: { bold: true, dim: true } }]);
+    expect(plain[0]).toEqual({ plain: '', runs: [] });
+    expect(plain[1]!.fillBg).toBeUndefined();
+    // 缺省主题 = dark@16 无探测——同无带形
+    expect(DEFAULT_THEME.historyPromptBg).toBeUndefined();
+    expect(DEFAULT_THEME.userMessageText).toBeUndefined();
+  });
+
+  it('【主题 × 状态合流批修前红】带上前景走 readableColorOn（R82）：自定义板低对比前景对带底校正（前缀段 / 正文段同染校正色）；内置回退带达标直出不变', () => {
+    // 修前：带上游程直取 userMessageText——低对比前景原样落带（本锁红）
+    const lowContrast = resolveTheme(
+      overlayBoard(LIGHT_PALETTE, {
+        historyPromptBg: { r: 68, g: 68, b: 68 },
+        userMessageText: { r: 80, g: 80, b: 80 },
+      }),
+      'truecolor',
+    );
+    expect(lowContrast.historyPromptBg).toEqual(colorRgb('#444444'));
+    expect(lowContrast.userMessageText).toEqual(colorRgb('#505050'));
+    const styled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: lowContrast }, 20, false);
+    const prefix = styled[1]!.runs[0]!.style;
+    const body = styled[1]!.runs[1]!.style;
+    expect(prefix.fg).toBeDefined();
+    expect(prefix.fg).not.toBe(colorRgb('#505050')); // 低对比前景被校正
+    expect(body.fg).toBe(prefix.fg); // 前缀段与正文段同染
+    expect(prefix.bold).toBe(true); // 前缀段属性位不丢
+    expect(prefix.dim).toBe(true);
+    expect(
+      contrastRatio(rgbChannels(colorRgb(prefix.fg as string)), rgbChannels(colorRgb('#444444'))),
+    ).toBeGreaterThanOrEqual(4.5);
+    // 内置回退带：#EEEEEE 对 #444444 对比达标直出（上锁值不变——帧字节不变）
+    const tc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    expect(
+      renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: tc }, 20, false)[1]!.runs[1]!.style.fg,
+    ).toEqual(colorRgb('#eeeeee'));
   });
 
   it('tool-card 块卡间上空行垫（TUI 对标 Codex 五件批 C 件 R4）：渲染层块前空行、块账不动', () => {
@@ -931,7 +1017,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     // 位组合镜像另锁——[垫]+think+[腿垫]+doc）
     const lines = renderBlockStyledLines(slot, 60, false);
     expect(lines[0]!.plain).toContain('思考 · 0s');
-    expect(lines[0]!.plain).toContain('（ctrl+t 展开）'); // 缺省折叠档 + 键名提示
+    expect(lines[0]!.plain).toContain('（ctrl+x t 展开）'); // 缺省折叠档 + 键名提示（Wave 8 R154：thinking.toggle 缺省改 leader 和弦 ctrl+x t——键名经册单源）
     expect(lines.some((l) => l.plain.includes('答案正文'))).toBe(true);
   });
 
@@ -996,7 +1082,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     ]);
     const replayed = t.snapshot.find((b) => b.kind === 'thinking') as Extract<TranscriptBlock, { kind: 'thinking' }>;
     expect(replayed.durationMs).toBeUndefined();
-    expect(renderBlockStyledLines(replayed, 60, false)[0]!.plain).toBe('思考 · 先想（ctrl+t 展开）'); // R-1 豁免位 + 件 C 内容首行预览（修前红实证——60 列预算 38 预览在场）
+    expect(renderBlockStyledLines(replayed, 60, false)[0]!.plain).toBe('思考 · 先想（ctrl+x t 展开）'); // Wave 8 R154 取证迁移：缺省键名 ctrl+t → ctrl+x t；R-1 豁免位 + 件 C 内容首行预览（修前红实证——60 列预算 38 预览在场）
   });
 
   it('thinkingSettled 判据：纯思考期（无文本块）恒未定；末思考在末文本后翻回 false（保守形）', () => {
@@ -1039,7 +1125,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     apply(t, { type: 'message_end', message: assistantMsg('正文', [], '想法') });
     expect(t.snapshot.map((b) => b.kind)).toEqual(['thinking', 'markdown']);
     const thinking = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'thinking' }>;
-    expect(thinking).toMatchObject({ kind: 'thinking', text: '想法', expanded: false, toggleHint: 'ctrl+t' });
+    expect(thinking).toMatchObject({ kind: 'thinking', text: '想法', expanded: false, toggleHint: 'ctrl+x t' }); // Wave 8 R154 取证迁移：缺省键名 ctrl+t → ctrl+x t
     expect(thinking.doc).toBeInstanceOf(MarkdownDoc); // 体 doc 换装一构——repaint 免重解析
   });
 
@@ -1585,7 +1671,7 @@ describe('renderDocLines 直转携 href（OSC-8 链元数据贯通主屏管线�
     expect(run?.href).toBe('https://example.com/page');
   });
 
-  it('裸 URL 行 runs 携 href（仅元数据零观感变——无样式段 EMPTY_STYLE 也产段）【修前红】', () => {
+  it('裸 URL 行 runs 携 href + underline link 样式（2026-12-03 R105 ② 翻档——07 篇 L274「裸 URL 子段 underline」；修前仅元数据零观感变）【修前红】', () => {
     const styled = renderBlockStyledLines(
       { kind: 'markdown', doc: MarkdownDoc.of('见 https://example.com/a. 后续') },
       40,
@@ -1596,7 +1682,8 @@ describe('renderDocLines 直转携 href（OSC-8 链元数据贯通主屏管线�
     const run = line!.runs.find((r) => line!.plain.slice(r.start, r.end) === 'https://example.com/a');
     expect(run).toBeDefined();
     expect(run!.href).toBe('https://example.com/a');
-    expect(run!.style).toEqual({}); // 无观感样式（EMPTY_STYLE——序列化零 SGR 字节）
+    // 观感 = link 键（fg 14）+ underline——与显式链接 label 同样式（codex style_bare_web_urls 同构）
+    expect(run!.style).toEqual({ fg: 14, underline: true });
   });
 
   it('bulletSlotLine +2 右移 href 随段走【修前红：位移造形丢 href 位】', () => {
@@ -2756,7 +2843,7 @@ describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；
   /** 头卡块速构（三值全在场基形；覆写键零散传；permissionWord 缺席 = 无权限行） */
   const headerBlock = (
     over: { version?: string; model?: string; directory?: string; permissionWord?: string } = {},
-  ): TranscriptBlock => ({
+  ): Extract<TranscriptBlock, { kind: 'session-header' }> => ({
     kind: 'session-header',
     version: over.version ?? '0.1.1',
     model: over.model ?? 'zhipu/glm-4.7',
@@ -2807,6 +2894,13 @@ describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；
   it('权限提示行缺席律：permissionWord 缺席 / 空串皆无该行（非 danger 档建卡）', () => {
     expect(renderBlockStyledLines(headerBlock(), 80, false)).toHaveLength(4);
     expect(renderBlockStyledLines(headerBlock({ permissionWord: '' }), 80, false)).toHaveLength(4);
+  });
+
+  it('权限值段走 status 单源工厂（主题 × 状态合流批——字节恒等迁位）：自定义板 error 覆写在消费位生效且恒 bold', () => {
+    // 本位修前已是 error bold——迁移字节恒等（上锁 PERMISSION_VALUE_STYLE 不翻）；本锁补自定义板覆写随行
+    const custom = { ...headerBlock({ permissionWord: '无沙箱' }), theme: customErrorTheme() };
+    const line = renderBlockStyledLines(custom, 44, false)[4]!;
+    expect(line.runs[1]).toEqual({ start: 5, end: 8, style: { fg: colorRgb('#040506'), bold: true } });
   });
 
   it('目录行超宽：段感知中段截断（codex center_truncate_path 同律；预算 = 列宽 − 5）——首段/…/尾两段、整行恰 ≤ 列宽', () => {
@@ -2928,7 +3022,10 @@ describe('会话头卡（R29/spec-1 去框——07 §4.1 2026-12-02 翻档注；
 
 describe('LiveTranscript 审批决策块（挖掘 31 轮 [1]——approval-decision）', () => {
   /** 决策块速构（渲染面直锁） */
-  const decisionBlock = (decision: 'approve' | 'always' | 'reject', summary: string): TranscriptBlock => ({
+  const decisionBlock = (
+    decision: 'approve' | 'always' | 'reject',
+    summary: string,
+  ): Extract<TranscriptBlock, { kind: 'approval-decision' }> => ({
     kind: 'approval-decision',
     decision,
     summary,
@@ -2948,6 +3045,30 @@ describe('LiveTranscript 审批决策块（挖掘 31 轮 [1]——approval-decis
     const reject = renderBlockStyledLines(decisionBlock('reject', 'git push'), 100, false);
     expect(reject[0]!.plain).toBe('✗ 已拒绝 · git push');
     expect(reject[0]!.runs[0]!.style.fg).toEqual(DEFAULT_THEME.error);
+  });
+
+  it('【主题 × 状态合流批修前红】首游程走 status 单源工厂：✓／✗ 首游程恒 bold（R82「status 消费位恒 bold」）；自定义板 success / error 覆写在消费位生效', () => {
+    // 修前：首游程 `{ fg }` 无 bold——本锁红（07 篇 L196 符号册「审批决策行 ✓／✗ 首游程」
+    // + L196 R72 批注 ②「status 消费位…恒 bold」）
+    const approve = renderBlockStyledLines(decisionBlock('approve', 'rm'), 100, false)[0]!;
+    expect(approve.runs[0]).toEqual({ start: 0, end: 5, style: { fg: DEFAULT_THEME.success, bold: true } });
+    expect(approve.runs[1]!.style).toEqual({ dim: true }); // 次游程 dim 律不随 bold 变
+    const reject = renderBlockStyledLines(decisionBlock('reject', 'rm'), 100, false)[0]!;
+    expect(reject.runs[0]).toEqual({ start: 0, end: 5, style: { fg: DEFAULT_THEME.error, bold: true } });
+    const custom = resolveTheme(
+      overlayBoard(DARK_PALETTE, { success: { r: 1, g: 2, b: 3 }, error: { r: 4, g: 5, b: 6 } }),
+      'truecolor',
+    );
+    expect(renderBlockStyledLines({ ...decisionBlock('approve', ''), theme: custom }, 100, false)[0]!.runs[0]).toEqual({
+      start: 0,
+      end: 5,
+      style: { fg: colorRgb('#010203'), bold: true },
+    });
+    expect(renderBlockStyledLines({ ...decisionBlock('reject', ''), theme: custom }, 100, false)[0]!.runs[0]).toEqual({
+      start: 0,
+      end: 5,
+      style: { fg: colorRgb('#040506'), bold: true },
+    });
   });
 
   it('多行 summary 一行化（折空换行）+ 超宽整字截断（capStyledLine 出口帽）', () => {
@@ -3662,7 +3783,7 @@ describe('sliceHistoryWindow 轮次边界切窗（挖掘 52 轮件 A——回看
 
 describe('LiveTranscript 宿主通知块（挖掘 53 轮件 C——session/notice durable）', () => {
   /** 通知块速构（渲染面直锁） */
-  const noticeBlock = (level: NotifyLevel, text: string): TranscriptBlock => ({
+  const noticeBlock = (level: NotifyLevel, text: string): Extract<TranscriptBlock, { kind: 'notice' }> => ({
     kind: 'notice',
     seq: 1,
     level,
@@ -3670,7 +3791,7 @@ describe('LiveTranscript 宿主通知块（挖掘 53 轮件 C——session/notic
     theme: DEFAULT_THEME,
   });
 
-  it('词面四档头符 + 档位色：info「• 文案」secondary / success「✓」success / warn「⚠」error 借键 / error「✗」error——文案段 dim', () => {
+  it('词面四档头符 + 档位色：info「• 文案」secondary / success「✓」success / warn「⚠」error 回退 / error「✗」error——文案段 dim', () => {
     // 头符四档与瞬时 notify NOTIFY_SYMBOLS 同符表（tui-backend 私有——两处
     // 字面一致靠本锁：• ✓ ⚠ ✗）
     const info = renderBlockStyledLines(noticeBlock('info', '新版本可用'), 100, false);
@@ -3682,14 +3803,35 @@ describe('LiveTranscript 宿主通知块（挖掘 53 轮件 C——session/notic
     const ok = renderBlockStyledLines(noticeBlock('success', '完成'), 100, false);
     expect(ok[0]!.plain).toBe('✓ 完成');
     expect(ok[0]!.runs[0]).toMatchObject({ style: { fg: DEFAULT_THEME.success } });
-    // warn 借键 error 色（sandbox danger 档「error 警示色」先例——主题无 warn
-    // 专用键，档位语义靠头符区分）
+    // warn 取 `warning` 键（R82——主题 × 状态合流批迁入）；DEFAULT_THEME 为 16 档：
+    // warning undefined → 回退 error 键（resolve 件 warning 键注「消费位回退 error 键」）
+    expect(DEFAULT_THEME.depth).toBe('16');
+    expect(DEFAULT_THEME.warning).toBeUndefined();
     const warn = renderBlockStyledLines(noticeBlock('warn', '注意'), 100, false);
     expect(warn[0]!.plain).toBe('⚠ 注意');
     expect(warn[0]!.runs[0]).toMatchObject({ style: { fg: DEFAULT_THEME.error } });
     const err = renderBlockStyledLines(noticeBlock('error', '失败'), 100, false);
     expect(err[0]!.plain).toBe('✗ 失败');
     expect(err[0]!.runs[0]).toMatchObject({ style: { fg: DEFAULT_THEME.error } });
+  });
+
+  it('【主题 × 状态合流批修前红】warn 档取 `warning` 键：真彩档头符 = warning 色（非 error）；error 档仍 error 键；16 档回退 error 键', () => {
+    // 修前：warn 档借 error 键同色——真彩档 ⚠ 头符为 #f85149 族 error 值，本锁红
+    const tc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    expect(tc.warning).toBeDefined();
+    expect(tc.warning).not.toBe(tc.error);
+    const warn = renderBlockStyledLines({ ...noticeBlock('warn', '注意'), theme: tc }, 100, false);
+    expect(warn[0]!.runs[0]).toMatchObject({ start: 0, end: 1, style: { fg: tc.warning } });
+    expect(warn[0]!.runs[0]!.style.fg).not.toBe(tc.error);
+    expect(warn[0]!.runs[1]!.style.dim).toBe(true); // 文案段 dim 律不随换键变
+    const err = renderBlockStyledLines({ ...noticeBlock('error', '失败'), theme: tc }, 100, false);
+    expect(err[0]!.runs[0]).toMatchObject({ style: { fg: tc.error } });
+    // 16 档：warning undefined → 回退 error 键（帧字节与修前同）
+    const c16 = resolveTheme(LIGHT_PALETTE, '16');
+    expect(c16.warning).toBeUndefined();
+    expect(
+      renderBlockStyledLines({ ...noticeBlock('warn', '注意'), theme: c16 }, 100, false)[0]!.runs[0]!.style.fg,
+    ).toBe(c16.error);
   });
 
   it('多行折叠一行 + 控制字节消毒（durable 事件是异源可写面——OSC/C0 不入屏账）+ 空文案裸头符形', () => {
@@ -3804,7 +3946,7 @@ describe('LiveTranscript 评审 findings 块（35 池件 9——session/review d
   });
 
   /** 评审块速构（渲染面直锁） */
-  const reviewBlock = (findings: readonly ReturnType<typeof rv>[]): TranscriptBlock => ({
+  const reviewBlock = (findings: readonly ReturnType<typeof rv>[]): Extract<TranscriptBlock, { kind: 'review' }> => ({
     kind: 'review',
     seq: 1,
     findings,
@@ -3829,7 +3971,8 @@ describe('LiveTranscript 评审 findings 块（35 池件 9——session/review d
     // info 档：• 头符 secondary + 单行形（start==end 收 `${start}`）+ 剥 `./` 前缀
     expect(lines[1]!.plain).toBe('  • 命名可读性 · src/info.ts:10');
     expect(lines[1]!.runs[0]).toMatchObject({ start: 2, end: 3, style: { fg: DEFAULT_THEME.secondary } });
-    // warn 档：⚠ 头符 error 借键（notice level 同律——主题无 warn 专用键）
+    // warn 档：⚠ 头符取 `warning` 键（R82——主题 × 状态合流批迁入；DEFAULT_THEME 16 档
+    // warning undefined → 回退 error 键，notice level 同律）
     expect(lines[2]!.plain).toBe('  ⚠ 未处理空值 · src/example.ts:10');
     expect(lines[2]!.runs[0]).toMatchObject({ start: 2, end: 3, style: { fg: DEFAULT_THEME.error } });
     // error 档：✗ 头符 error + 行域形（start!=end 展开 `${start}-${end}`）
@@ -3840,6 +3983,21 @@ describe('LiveTranscript 评审 findings 块（35 池件 9——session/review d
     expect(tail.style.dim).toBe(true);
     expect(tail.start).toBe(4 + '未处理空值'.length + 3); // ` · ` 分隔后
     expect(tail.end).toBe(lines[2]!.plain.length);
+  });
+
+  it('【主题 × 状态合流批修前红】评审条目 warn 档取 `warning` 键：真彩档 ⚠ 头符 = warning 色（非 error）；info / error 档键位不动', () => {
+    // 修前：warn 档借 error 键同色——真彩档 ⚠ 头符为 error 值，本锁红
+    const tc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    const lines = renderBlockStyledLines(
+      { ...reviewBlock([rv({ priority: 'warn' }), rv({ priority: 'info' }), rv({ priority: 'error' })]), theme: tc },
+      100,
+      false,
+    );
+    expect(lines[1]!.plain).toBe('  ⚠ 未处理空值 · src/example.ts:10');
+    expect(lines[1]!.runs[0]).toMatchObject({ start: 2, end: 3, style: { fg: tc.warning } });
+    expect(lines[1]!.runs[0]!.style.fg).not.toBe(tc.error);
+    expect(lines[2]!.runs[0]!.style.fg).toBe(tc.secondary);
+    expect(lines[3]!.runs[0]!.style.fg).toBe(tc.error);
   });
 
   it('正文形：四空格缩进 dim + 逐行消毒（异源可写面 OSC/C0 不入屏账）+ 多行分线 + 空白行跳过 + 空标题折叠跳 ` · `', () => {
@@ -4594,5 +4752,43 @@ describe('R187 分叉血缘呈现（07 L283 翻档——血缘 notice 块名与 
     expect(renderBlockStyledLines(legacy.snapshot[0]!, 100, false).some((line) => line.plain.includes('分叉自'))).toBe(
       false,
     );
+  });
+});
+
+/* ---------------- R105 链接呈现上下文构造注入（2026-12-03——07 篇 L274 ①② 三路同注） ---------------- */
+
+describe('R105 链接呈现上下文构造注入（流式槽 doc / 定稿 doc / 思考体同注——禁中途翻）', () => {
+  const withDest: LinkRenderContext = { linkDisplay: 'with-destination', cwd: '/w' };
+  const TEXT = '见 [文档](https://e.com/p) 与 [本机](/w/src/x.ts)';
+
+  /** 块 → 带样式行（R-1 豁免位） */
+  const plains = (block: TranscriptBlock): string[] =>
+    renderBlockStyledLines(block, 60, false).map((line) => line.plain);
+
+  it('WithDestination 显式注入：流式槽 doc 行集与 message_end 定稿换装后行集皆显 `label (url)` / 本地目标相对化', () => {
+    const t = new LiveTranscript({ linkContext: withDest });
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg(TEXT) });
+    const slot = t.snapshot[0]!;
+    expect(slot.kind).toBe('streaming');
+    expect(plains(slot)).toEqual(['• 见 文档 (https://e.com/p) 与 本机 (src/x.ts)']);
+    apply(t, { type: 'message_end', message: assistantMsg(TEXT) });
+    const final = t.snapshot[t.snapshot.length - 1]!;
+    expect(final.kind).toBe('markdown');
+    expect(plains(final)).toEqual(plains(slot)); // 换装冻结跳行前提——流式 / 定稿同档同形
+    // href 元数据随 label 与目标段贯通（OSC-8 发射面）
+    const runs = renderBlockStyledLines(final, 60, false)[0]!.runs;
+    expect(runs.filter((run) => run.href === 'https://e.com/p').length).toBe(2); // label + 目标段
+    expect(runs.every((run) => !String(run.href).includes('x.ts'))).toBe(true); // 本地路径不铸链
+  });
+
+  it('缺席注入 = 进程级槽缺省（LabelOnly）：web 链接只出 label；本地路径目标两档皆显（无 cwd 不相对化）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg(TEXT) });
+    // 本地路径「不链但显目标」与终端分档无关（07 篇 L274 ②）——缺省档下 web 链接零目标串
+    expect(plains(t.snapshot[0]!)).toEqual(['• 见 文档 与 本机 (/w/src/x.ts)']);
+    apply(t, { type: 'message_end', message: assistantMsg(TEXT) });
+    expect(plains(t.snapshot[t.snapshot.length - 1]!)).toEqual(['• 见 文档 与 本机 (/w/src/x.ts)']);
   });
 });

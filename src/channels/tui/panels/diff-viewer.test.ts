@@ -8,7 +8,7 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, DIM_STYLE } from '../../engine/index.js';
 import { DiffViewer, foldSessionDiff } from './diff-viewer.js';
 import type { DiffProjectionMessage, DiffViewerOptions } from './diff-viewer.js';
-import { DARK_PALETTE, DEFAULT_THEME, LIGHT_PALETTE, resolveTheme } from '../theme/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, LIGHT_PALETTE, overlayBoard, resolveTheme } from '../theme/index.js';
 
 /**
  * diffWords 调用计数缝（挖掘 50 轮件 A）：vi.mock 部分透传——真实现零行为替身
@@ -262,6 +262,62 @@ describe('DiffViewer 副屏件', () => {
     v16.render(grid16, { row: 0, col: 0, width, height: grid16.rows });
     expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
     expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
+  });
+
+  it('diff 增删前景走 status-style 件 diffColor（主题 × 状态合流批——字节恒等迁位）：组头 ±N 与组体 del/add 行读 diffAdded / diffRemoved 键（自定义板 diff 两键独立覆写、不串 success / error）且无 bold', () => {
+    // 本位修前直读 theme.diffAdded / diffRemoved——迁移字节恒等（上两锁值不翻）；本锁补
+    // 「键位 = diff 两键」：若有人改读 success / error，自定义板异值即红
+    const custom = resolveTheme(
+      overlayBoard(DARK_PALETTE, {
+        success: { r: 1, g: 2, b: 3 },
+        error: { r: 4, g: 5, b: 6 },
+        diffAdded: { r: 10, g: 200, b: 10 },
+        diffRemoved: { r: 200, g: 10, b: 10 },
+      }),
+      'truecolor',
+    );
+    const width = 64;
+    const { viewer } = makeViewer({ theme: custom });
+    viewer.handleEvent(k('down')); // → src/one.ts 组头
+    viewer.handleEvent(k('enter')); // 展开该组——组体 ctx/del/add 行入屏（docs/two.md 组维持收起）
+    viewer.handleEvent(k('up')); // 光标回 docs/two.md 组头——src/one.ts 组头与组体皆非在选（避开选中形自带的 bold）
+    const grid = new CellGrid(width, viewer.measure(width));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    /** 首个含锚串的行号（-1 = 未找到） */
+    const rowOfText = (needle: string): number => {
+      for (let row = 0; row < grid.rows; row++) if (readRow(grid, row, width).includes(needle)) return row;
+      return -1;
+    };
+    // 组头行（非在选组 src/one.ts）：±N 两段 = diff 两键、无 bold
+    const headRow = rowOfText('src/one.ts');
+    expect(headRow).toBe(2);
+    const row2 = readRow(grid, headRow, width);
+    const addedCell = grid.getCell(headRow, row2.indexOf('+2'))?.style;
+    const removedCell = grid.getCell(headRow, row2.indexOf('-1'))?.style;
+    expect(addedCell).toEqual({ fg: custom.diffAdded });
+    expect(removedCell).toEqual({ fg: custom.diffRemoved });
+    // 组体 del / add 行：内容前景 = diff 两键（无 bold 属性位；行带 bg 随 truecolor 板在场）
+    const delRow = rowOfText('-old line');
+    const addRow = rowOfText('+new line');
+    expect(delRow).toBeGreaterThan(2);
+    expect(addRow).toBeGreaterThan(delRow);
+    const delCol = readRow(grid, delRow, width).indexOf('-old line') + 1; // `-` 前缀列之后的内容格
+    const addCol = readRow(grid, addRow, width).indexOf('+new line') + 1;
+    const delStyle = grid.getCell(delRow, delCol)?.style;
+    expect(delStyle?.fg).toBe(custom.diffRemoved);
+    expect(delStyle?.bold).toBeUndefined();
+    expect(grid.getCell(addRow, addCol)?.style?.fg).toBe(custom.diffAdded);
+    expect(grid.getCell(addRow, addCol)?.style?.bold).toBeUndefined();
+    // 符号列（`-` / `+` 前缀）同走 diff 两键
+    expect(grid.getCell(delRow, delCol - 1)?.style?.fg).toBe(custom.diffRemoved);
+    expect(grid.getCell(addRow, addCol - 1)?.style?.fg).toBe(custom.diffAdded);
+    // success / error 两键值不在任何 diff 前景位
+    for (let row = 1; row < grid.rows - 1; row++) {
+      for (let col = 0; col < width; col++) {
+        const fg = grid.getCell(row, col)?.style?.fg;
+        expect(fg === custom.success || fg === custom.error).toBe(false);
+      }
+    }
   });
 
   it('组头右段预算（第五役 G8——极窄窗计数段整段丢弃）：起列不负、行首不覆写、左段 … 收口', () => {

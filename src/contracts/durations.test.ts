@@ -186,21 +186,21 @@ describe('runRecapSegments 部分观察加注（收尾行中途附着计数段�
 describe('runRecapLine 收尾行整行（R29/spec-95 Codex 形——无段头段尾横线、无文案标签门）', () => {
   it('段串接裸形（无 `──` 壳——缩进与 dim 归呈现侧）', () => {
     expect(runRecapLine({ durationMs: 62_000, toolCount: 3, retryCount: 0, hourCycle: 'h23' })).toBe(
-      '用时 1m 2s · 工具 3 次',
+      '用时 1m 2s • 工具 3 次', // R99：段间 ` • `（修前 ` · `）
     );
   });
 
   it('含完成时刻段：用时 · 时刻 · 工具 · 重试', () => {
     const at = new Date(2026, 11, 2, 14, 32).getTime();
     expect(runRecapLine({ durationMs: 65_000, toolCount: 3, retryCount: 1, completedAt: at, hourCycle: 'h23' })).toBe(
-      '用时 1m 5s · 14:32 · 工具 3 次 · 重试 1',
+      '用时 1m 5s • 14:32 • 工具 3 次 • 重试 1',
     );
   });
 
   it('文案标签门退役：≤60s 恒显时长标签（修前红：旧形 ≤60s 返空串纯线）', () => {
-    expect(runRecapLine({ durationMs: 59_000, toolCount: 3, retryCount: 2 })).toBe('用时 59s · 工具 3 次 · 重试 2');
-    expect(runRecapLine({ durationMs: 60_000, toolCount: 1, retryCount: 0 })).toBe('用时 1m 0s · 工具 1 次');
-    expect(runRecapLine({ durationMs: 0, toolCount: 1, retryCount: 0 })).toBe('用时 <1s · 工具 1 次');
+    expect(runRecapLine({ durationMs: 59_000, toolCount: 3, retryCount: 2 })).toBe('用时 59s • 工具 3 次 • 重试 2');
+    expect(runRecapLine({ durationMs: 60_000, toolCount: 1, retryCount: 0 })).toBe('用时 1m 0s • 工具 1 次');
+    expect(runRecapLine({ durationMs: 0, toolCount: 1, retryCount: 0 })).toBe('用时 <1s • 工具 1 次');
   });
 
   it('双零防御形：空段集 → 空串（调用侧双零判据已拦，仅防御在位）', () => {
@@ -211,6 +211,66 @@ describe('runRecapLine 收尾行整行（R29/spec-95 Codex 形——无段头段
     const at = new Date(2026, 11, 2, 14, 32).getTime();
     expect(
       runRecapLine({ durationMs: null, toolCount: 1, retryCount: 0, partialObserved: true, completedAt: at }),
-    ).toBe('14:32 · 工具 1 次（自本次接入起算）');
+    ).toBe('14:32 • 工具 1 次（自本次接入起算）');
+  });
+
+  it('【R99 修前红】工具与模型段携累计时长：`工具 N 次（<累计时长>） • 模型 N 次（<累计时长>）`——段序 用时/时刻/工具/模型/重试；缺席不虚报', () => {
+    const at = new Date(2026, 11, 2, 14, 32).getTime();
+    expect(
+      runRecapSegments({
+        durationMs: 62_000,
+        toolCount: 3,
+        toolDurationMs: 12_000,
+        modelCallCount: 2,
+        modelDurationMs: 8_000,
+        retryCount: 1,
+        completedAt: at,
+        hourCycle: 'h23',
+      }),
+    ).toEqual(['用时 1m 2s', '14:32', '工具 3 次（12s）', '模型 2 次（8s）', '重试 1']);
+    expect(
+      runRecapLine({
+        durationMs: 62_000,
+        toolCount: 3,
+        toolDurationMs: 12_000,
+        modelCallCount: 2,
+        modelDurationMs: 8_000,
+        retryCount: 1,
+      }),
+    ).toBe('用时 1m 2s • 工具 3 次（12s） • 模型 2 次（8s） • 重试 1'); // 修前红：` · ` 串接、无时长
+    // 累计时长缺席 / ≤0 → 括号段省；模型计数 0 → 段省
+    expect(
+      runRecapSegments({ durationMs: 5_000, toolCount: 2, retryCount: 0, toolDurationMs: null, modelCallCount: 0 }),
+    ).toEqual(['用时 5s', '工具 2 次']);
+    expect(
+      runRecapSegments({
+        durationMs: 5_000,
+        toolCount: 2,
+        retryCount: 0,
+        toolDurationMs: 0,
+        modelCallCount: 1,
+        modelDurationMs: 0,
+      }),
+    ).toEqual(['用时 5s', '工具 2 次', '模型 1 次']);
+    // 亚秒累计 → `<1s`（formatElapsedRecap 同形）
+    expect(runRecapSegments({ durationMs: 5_000, toolCount: 1, retryCount: 0, toolDurationMs: 400 })).toEqual([
+      '用时 5s',
+      '工具 1 次（<1s）',
+    ]);
+    // 部分观察加注维持段尾
+    expect(
+      runRecapSegments({
+        durationMs: 5_000,
+        toolCount: 1,
+        retryCount: 0,
+        toolDurationMs: 2_000,
+        modelCallCount: 1,
+        partialObserved: true,
+      }),
+    ).toEqual(['用时 5s', '工具 1 次（2s）（自本次接入起算）', '模型 1 次（自本次接入起算）']);
+    // 无工具零计数但有模型调用（纯对话轮）——段集仍出模型段（行呈现门双零判据归调用侧）
+    expect(
+      runRecapSegments({ durationMs: 5_000, toolCount: 0, retryCount: 0, modelCallCount: 1, modelDurationMs: 3_000 }),
+    ).toEqual(['用时 5s', '模型 1 次（3s）']);
   });
 });

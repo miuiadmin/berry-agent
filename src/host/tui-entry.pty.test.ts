@@ -35,7 +35,7 @@
  * fail-loud 推迟到 LLM 调用边界）——本锁零凭证可跑。
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -343,5 +343,358 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
       await assertCleanExitRestored(lock);
     },
     120_000,
+  );
+
+  // —— Wave 8 R155（2026-12-03 TUI 对标 Codex 批键位契约）：legacy 轨 0x08 ^H 退格真字节链 ——
+  // 终端 Backspace 键发 0x08 的形（xterm 缺省 / tmux / screen）经 InputDecoder 落
+  // key 'h' + ctrl——修前 ctrl+h 零绑定即丢键（editor.delete-backward 增 ctrl+h 兼修）。
+  // 判据走退出路：`/exiq` 打错 → 0x08 删 q → 弹层高亮 /exit → Enter 补全并执行 → 干净退 0
+  //（退格丢键则稿留 /exiq → 未识别命令、进程不退 → exitWithTimeout fail-loud）。
+  it.skipIf(!hasPtyRelay())(
+    'R155 legacy 轨 0x08（^H）→ 退格：/exiq + 0x08 → 补全弹层高亮 /exit → Enter 补全执行 → 干净退 0',
+    async () => {
+      const lock = spawnTuiEntry();
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await sleep(300);
+      lock.send('/exiq');
+      await sleep(400); // 防抖窗过——补全弹层在场（/exiq 无匹配）
+      lock.send('\x08'); // legacy C0 0x08 = ^H → ctrl+h → delete-backward（稿回 /exi）
+      await sleep(400); // 弹层刷新：/exi 高亮 /exit
+      lock.send('\r'); // Enter = 补全并执行 /exit
+      await assertCleanExitRestored(lock);
+    },
+    120_000,
+  );
+});
+
+/* ==================================================================================================
+ * 屏幕模型 B6——owned 腿（tui-screen 设计稿 §7.3 判据二 / §9.5 / §10 B6 验收；07 篇 L194 R02 批注）。
+ * 既有 inline 腿（上方 (c) 面「主屏 inline 恒不碰 1049」与四条退出路）原样不动；本段新建 owned
+ * 专用 harness（python3 pty 中继 + tsx 起**生成入口脚本**——脚本以 `transcriptMode: 'owned'` 调
+ * `runTuiEntry` 真身，与 bin 入口零参 TUI 形只差驱动装配位）：
+ * - 进屏字节含 `?1049h` 恰一次、主屏态零 `1002` / `1006`、退出复原严格反序（`LEAVE_COMMON` + `?1049l`）；
+ * - full 视图开关鼠标字节对称（`/help` 开 → `?1002h` `?1006h`，q 关 → `?1006l` `?1002l`），
+ *   含 full 视图在场时的 ctrl+z / SIGCONT 往返（出屏 LEAVE_MOUSE + 1049l、复起 1049h + ENTER_MOUSE）；
+ * - `EDITOR=true` 下 ctrl+g 外编往返（`?1049l` 后 `?1049h`——Engine.suspend 复 priorRaw 交 cooked 终端）；
+ * - full 视图在场 ctrl+c 归面板（B6 首轮冷读甲路 B-1——面板收屏不退、主屏输入路回归、`?1006l` `?1002l` 恰一次）；
+ * - 退出零残模式 + 干净退 0 + OSC 9;4 进度清零。
+ * 零凭证可跑（纯 TUI 起跑不发请求——同 inline 腿注记）。
+ * ================================================================================================== */
+
+/**
+ * owned 专用 pty 中继（与 PTY_RELAY_PY 同构 + 一处改动：子进程 pid 落盘——SIGCONT 须直达真身进程
+ * 〔node〕而非中继；既有中继串一字不动——inline 面零触）。argv 末位 = pid 文件路径。
+ */
+const PTY_RELAY_PY_OWNED = `import os, pty, select, struct, fcntl, termios, subprocess, sys
+argv = sys.argv[1:]
+pid_file = argv.pop()
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+with open(pid_file, 'w') as f:
+    f.write(str(child.pid))
+out = sys.stdout.buffer
+watch_stdin = True
+while True:
+    if child.poll() is not None:
+        break
+    sources = [master] + ([sys.stdin] if watch_stdin else [])
+    try:
+        ready, _, _ = select.select(sources, [], [], 0.2)
+    except OSError:
+        break
+    if master in ready:
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            break
+        if data:
+            out.write(data)
+            out.flush()
+    if watch_stdin and sys.stdin in ready:
+        data = sys.stdin.buffer.read1(65536)
+        if data:
+            os.write(master, data)
+        else:
+            watch_stdin = False
+while True:
+    try:
+        data = os.read(master, 65536)
+    except OSError:
+        break
+    if not data:
+        break
+    out.write(data)
+try:
+    child.wait(timeout=30)
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.wait()
+sys.exit(child.returncode if child.returncode is not None else 1)
+`;
+
+/**
+ * owned 入口脚本（临时目录 .mts——tsx 转译真源码形态）：以 `transcriptMode: 'owned'` 调
+ * `runTuiEntry` 真身 + 产线信号 / 崩溃编舞（`attachRuntime` 同 bin 入口）；flags = 零参 TUI 形。
+ */
+const OWNED_ENTRY_SCRIPT = [
+  `const root = process.argv[2];`,
+  `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+  `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+  `const code = await runTuiEntry({`,
+  `  flags: { noPlugins: false, debug: false },`,
+  `  version: 'e2e-owned',`,
+  `  transcriptMode: 'owned',`,
+  `  onRuntime: attachRuntime,`,
+  `});`,
+  `process.exit(code);`,
+].join('\n');
+
+/** 仓根（owned 入口脚本动态导入真源码的锚） */
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+/** tsx loader（`node --import` 入口——同进程转译真源码，零 CLI 包装层） */
+const TSX_LOADER = fileURLToPath(new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url));
+
+/**
+ * 起 owned 腿子进程：中继 → tsx 起生成入口脚本（runTuiEntry 真身 + owned 驱动装配）。
+ * env 隔离同 spawnTuiEntry 三键；extraEnv 供 `EDITOR=true` 等腿级注入。
+ */
+function spawnTuiEntryOwned(extraEnv: Record<string, string> = {}): {
+  output: () => string;
+  exited: Promise<number | null>;
+  send: (bytes: string) => void;
+  /** 真身 node 进程 pid（中继启动后落盘——SIGCONT 直达位；未就绪返 null） */
+  pid: () => number | null;
+} {
+  const dataDir = makeTmpDir('tui-pty-owned-data-');
+  const wsDir = makeTmpDir('tui-pty-owned-ws-');
+  const scriptDir = makeTmpDir('tui-pty-owned-script-');
+  const relayPath = join(scriptDir, 'pty-relay-owned.py');
+  const entryPath = join(scriptDir, 'owned-entry.mts');
+  const pidFile = join(scriptDir, 'child.pid');
+  writeFileSync(relayPath, PTY_RELAY_PY_OWNED);
+  writeFileSync(entryPath, OWNED_ENTRY_SCRIPT);
+  const hostEnv = { ...process.env };
+  delete hostEnv.BERRY_AGENT_MODEL;
+  // 以 `node --import tsx` 直起（不用 tsx CLI 包装——CLI 会再 fork 一层子进程跑脚本，pid 文件
+  // 落到包装进程，SIGCONT 直达位须是跑 runTuiEntry 的真身进程本身）
+  const child = spawn('python3', [relayPath, process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT, pidFile], {
+    env: {
+      ...hostEnv,
+      BERRY_AGENT_DATA_DIR: dataDir,
+      BERRY_AGENT_DB_PATH: '',
+      BERRY_AGENT_LOG_LEVEL: 'silent',
+      BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+      ANTHROPIC_API_KEY: 'e2e-ready',
+      TERM: 'xterm-256color',
+      ...extraEnv,
+    },
+    cwd: wsDir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }) as ChildProcessWithoutNullStreams;
+  children.push(child);
+  const chunks: string[] = [];
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => chunks.push(chunk));
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => chunks.push(chunk));
+  return {
+    output: () => chunks.join(''),
+    exited: waitExit(child),
+    send: (bytes: string) => {
+      child.stdin.write(bytes);
+    },
+    pid: () => {
+      try {
+        const text = readFileSync(pidFile, 'utf8').trim();
+        return text === '' ? null : Number(text);
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** 出屏严格反序（owned：LEAVE_COMMON + ?1049l——与进屏 ?1049h + ENTER_COMMON 对称） */
+const OWNED_ENTER_MODES = '\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[?u\x1b[c';
+const OWNED_LEAVE_MODES = '\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[?1049l';
+
+describe('TUI 入口 owned 腿（B6——全屏转录驱动经真 pty：1049 进出 / 鼠标字节 / 外编与挂起往返）', () => {
+  it.skipIf(!hasPtyRelay())(
+    'owned 基线：?1049h 进屏恰一次、主屏态零 1002 / 1006、退出复原严格反序、干净退 0',
+    async () => {
+      const lock = spawnTuiEntryOwned();
+      await waitFor(
+        'owned TUI 起屏（OSC title 首写）',
+        60_000,
+        () => count(lock.output(), '\x1b]0;') >= 1,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('/exit\r');
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      expect(count(out, '\x1b[?1049h')).toBe(1); // 1049 进屏恰一次
+      expect(out).toContain(OWNED_ENTER_MODES); // 1049 + 公共尾（与 Engine 单源常量同序）
+      expect(count(out, '\x1b[?1049l')).toBe(1);
+      expect(out).toContain(OWNED_LEAVE_MODES); // 出屏严格对称反序（单次写出）
+      expect(count(out, '\x1b[?1002')).toBe(0); // 主屏态零 1002 / 1006（期 1 鼠标抑制）
+      expect(count(out, '\x1b[?1006')).toBe(0);
+      expect(count(out, '\x1b]9;4;0\x07')).toBeGreaterThanOrEqual(1); // OSC 9;4 进度清零（stop 的 osc.restore）
+      expect(out.indexOf(OWNED_LEAVE_MODES)).toBeGreaterThan(out.indexOf(OWNED_ENTER_MODES));
+      // 退出零残模式：出屏串之后无光标藏 / 粘贴开等模式位再写
+      expect(out.slice(out.lastIndexOf(OWNED_LEAVE_MODES))).not.toContain('\x1b[?25l');
+      expect(out.slice(out.lastIndexOf(OWNED_LEAVE_MODES))).not.toContain('\x1b[?2004h');
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'owned 外编往返：EDITOR=true 下 ctrl+g → ?1049l（交 cooked 终端）→ 复起 ?1049h；再 /exit 干净退 0',
+    async () => {
+      const lock = spawnTuiEntryOwned({ EDITOR: 'true' });
+      await waitFor(
+        'owned TUI 起屏（OSC title 首写）',
+        60_000,
+        () => count(lock.output(), '\x1b]0;') >= 1,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('\x07'); // ctrl+g 外编
+      await waitFor('外编挂起（1049l）', 15_000, () => count(lock.output(), '\x1b[?1049l') >= 1, lock.output);
+      await waitFor('外编复起（1049h 二次）', 15_000, () => count(lock.output(), '\x1b[?1049h') >= 2, lock.output);
+      await sleep(300);
+      lock.send('/exit\r');
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      expect(count(out, '\x1b[?1049h')).toBe(2); // 起屏 + 复起
+      expect(count(out, '\x1b[?1049l')).toBe(2); // 挂起 + 终退
+      const firstLeave = out.indexOf('\x1b[?1049l');
+      const secondEnter = out.indexOf('\x1b[?1049h', firstLeave);
+      expect(secondEnter).toBeGreaterThan(firstLeave); // ?1049l 后 ?1049h
+      expect(out).toContain(OWNED_LEAVE_MODES); // 挂起出屏 = 同一出屏串（Engine.suspend 单源）
+      expect(count(out, '\x1b[?1002')).toBe(0);
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'owned full 视图鼠标字节对称 + ctrl+z / SIGCONT 往返：/help 开 → 1002h 1006h；挂起出屏 LEAVE_MOUSE + 1049l、复起 1049h + ENTER_MOUSE；q 关 → 1006l 1002l；/exit',
+    async () => {
+      const lock = spawnTuiEntryOwned();
+      await waitFor(
+        'owned TUI 起屏（OSC title 首写）',
+        60_000,
+        () => count(lock.output(), '\x1b]0;') >= 1,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('/help\r');
+      await waitFor(
+        'full 视图开（鼠标准入 1002h）',
+        15_000,
+        () => count(lock.output(), '\x1b[?1002h\x1b[?1006h') >= 1,
+        lock.output,
+      );
+      // ctrl+z 真挂起：先 Engine.suspend（LEAVE_MOUSE + 公共头 + 1049l）再自发 SIGTSTP
+      lock.send('\x1a');
+      await waitFor('挂起出屏（1049l）', 15_000, () => count(lock.output(), '\x1b[?1049l') >= 1, lock.output);
+      await waitFor('子进程 pid 落盘', 10_000, () => lock.pid() !== null, lock.output);
+      await sleep(500); // 排空 + SIGTSTP 落定窗
+      const pid = lock.pid();
+      expect(pid).not.toBeNull();
+      const before = lock.output();
+      expect(before).toContain('\x1b[?1006l\x1b[?1002l\x1b[<u'); // LEAVE_MOUSE 前置于出屏公共头（按标志对称写出）
+      expect(before.indexOf('\x1b[?1006l\x1b[?1002l\x1b[<u')).toBeLessThan(before.indexOf('\x1b[?1049l'));
+      process.kill(pid!, 'SIGCONT'); // shell fg 恢复（真信号直达真身）
+      await waitFor('复起重进备屏（1049h 二次）', 15_000, () => count(lock.output(), '\x1b[?1049h') >= 2, lock.output);
+      await waitFor(
+        '复起鼠标重开（ENTER_MOUSE 二次）',
+        15_000,
+        () => count(lock.output(), '\x1b[?1002h\x1b[?1006h') >= 2,
+        lock.output,
+      );
+      await sleep(500);
+      lock.send('q');
+      await waitFor(
+        'full 视图关（LEAVE_MOUSE 二次）',
+        15_000,
+        () => count(lock.output(), '\x1b[?1006l\x1b[?1002l') >= 2,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('/exit\r');
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      expect(count(out, '\x1b[?1049h')).toBe(2); // 起屏 + SIGCONT 复起
+      expect(count(out, '\x1b[?1049l')).toBe(2); // SIGTSTP 挂起 + 终退
+      expect(count(out, '\x1b[?1002h\x1b[?1006h')).toBe(2); // /help 开 + 复起重开
+      expect(count(out, '\x1b[?1006l\x1b[?1002l')).toBe(2); // 挂起出屏 + q 关
+      // 复起序：1049h + 公共尾 + ENTER_MOUSE（按标志对称合成）
+      expect(out).toContain('\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[?u\x1b[c\x1b[?1002h\x1b[?1006h');
+    },
+    150_000,
+  );
+
+  // B6 首轮冷读甲路 B-1（阻断）真终端腿：owned 下 full 视图在场 ctrl+c 归面板——inline 下副屏输入直达
+  // content.handleEvent（面板自处理 ctrl+c 收屏），owned 下输入经 routeEvent、层① 全局键先于层②：
+  // 修前 ctrl+c 被 handleInterruptKey ③「模态不处理」直通落成 onQuit——应用退出、面板留在屏上。
+  // 判据：ctrl+c 后 LEAVE_MOUSE 在场（面板收屏）∧ 800ms 负向窗进程未退 ∧ 主屏键入落稿（正向）；
+  // 其后 ctrl+c ×2（清稿不退 → 空稿直退）干净退 0。模型调用零涉（不起 run）。
+  it.skipIf(!hasPtyRelay())(
+    'owned full 视图在场 ctrl+c 归面板：/help 开 → ctrl+c 面板收屏（LEAVE_MOUSE）、进程不退、主屏输入路回归 → ctrl+c ×2 干净退 0',
+    async () => {
+      const lock = spawnTuiEntryOwned();
+      await waitFor(
+        'owned TUI 起屏（OSC title 首写）',
+        60_000,
+        () => count(lock.output(), '\x1b]0;') >= 1,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('/help\r');
+      await waitFor(
+        'full 视图开（鼠标准入 1002h）',
+        15_000,
+        () => count(lock.output(), '\x1b[?1002h\x1b[?1006h') >= 1,
+        lock.output,
+      );
+      let exited = false;
+      void lock.exited.then(() => {
+        exited = true;
+      });
+      await sleep(300); // 面板过渡稳窗（ctrl+c 永不入 R94 守卫）
+      lock.send('\x03'); // ctrl+c——面板自处理收屏（R157「收屏不打断」）
+      await waitFor(
+        'full 视图关（LEAVE_MOUSE）',
+        15_000,
+        () => count(lock.output(), '\x1b[?1006l\x1b[?1002l') >= 1,
+        lock.output,
+      );
+      await sleep(800);
+      expect(exited).toBe(false); // 修前红：ctrl+c 直落 onQuit——应用退出（面板留在屏上）
+      // 主屏输入路回归：键入落稿（正向判据——退出的进程不会再回显草稿）
+      const seen = (): number => count(lock.output(), 'zqxv');
+      lock.send('zqxv');
+      await waitFor('草稿入框', 10_000, () => seen() >= 1, lock.output);
+      lock.send('\x03'); // 非空稿 ctrl+c → 清稿（不退——R26 ⑤）
+      await sleep(400);
+      expect(exited).toBe(false);
+      lock.send('\x03'); // 空稿闲态 ctrl+c → 直接退出（R26 ⑥）
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      expect(count(out, '\x1b[?1049h')).toBe(1); // 起屏一次（无往返）
+      expect(count(out, '\x1b[?1049l')).toBe(1); // 终退一次
+      expect(count(out, '\x1b[?1002h\x1b[?1006h')).toBe(1); // 仅 /help 开层
+      expect(count(out, '\x1b[?1006l\x1b[?1002l')).toBe(1); // 仅面板收屏（终退出屏不重写——标志已翻）
+      expect(out).toContain(OWNED_LEAVE_MODES); // 终退出屏严格反序
+      expect(count(out, '\x1b]9;4;0\x07')).toBeGreaterThanOrEqual(1); // OSC 9;4 进度清零
+    },
+    150_000,
   );
 });

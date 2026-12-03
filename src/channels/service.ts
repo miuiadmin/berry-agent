@@ -97,7 +97,8 @@ export interface ChannelsService<TProjection> {
   emit(env: SessionEnvelope): void;
 
   // ---- ui 七原语（07 §4.3——核级 per-session 形） ----
-  notify(sessionId: string, message: string, opts?: { level?: NotifyLevel }): void;
+  /** 一次性通知（opts 透传契约面 UiBackend.notify 全形——R72 `hint?` 加法随契约） */
+  notify(sessionId: string, message: string, opts?: { level?: NotifyLevel; hint?: string }): void;
   confirm(sessionId: string, message: string, opts?: UiAskOptions): Promise<boolean>;
   select(sessionId: string, message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string>;
   input(sessionId: string, message: string, opts?: UiInputOptions): Promise<string>;

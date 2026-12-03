@@ -620,7 +620,7 @@
       "since": "1.0",
       "desc": "run 收尾行段集输入（耗时终值或诚实缺席 null——真源序折取在调用侧）",
       "kind": "interface",
-      "sig": "9ac4d60b81194488"
+      "sig": "b9df9387f24bfdaf"
     },
     {
       "symbol": "RunStatus",
@@ -1021,7 +1021,7 @@
       "since": "1.0",
       "desc": "通道后端接口（通道核的呈现消费面）",
       "kind": "interface",
-      "sig": "477b6d5a2a018f7a"
+      "sig": "49db2545cc250046"
     },
     {
       "symbol": "UiCallLedger",
@@ -1595,7 +1595,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "run 收尾行整行（R29/spec-95 裸词面 `用时 1m 2s · 14:32 · 工具 3 次 · 重试 1` ——`── ` 段头段尾壳与 >60s 文案标签门两形退役）：缩进（2 列）与 dim 归 TUI 渲染位 turnRecapLine（turn-recap 块载体）、居中弱化归 SPA Transcript；webui 侧无色直用",
+      "desc": "run 收尾行整行（R29/spec-95 裸词面 → R99 段间 ` • `：`用时 1m 2s • 14:32 • 工具 3 次（12s） • 模型 2 次（8s） • 重试 1`——`── ` 段头段尾壳与 >60s 文案标签门两形退役）：缩进（2 列）与 dim 归 TUI 渲染位 turnRecapLine（turn-recap 块载体）、居中弱化归 SPA Transcript；webui 侧无色直用",
       "kind": "function",
       "sig": "837667328e704703"
     },

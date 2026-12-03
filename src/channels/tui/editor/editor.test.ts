@@ -4,14 +4,14 @@
  * ↑/↓ 历史触发判据、jump 两态、IME / paste 路、release 相忽略。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { InputDecoder } from '../../engine/index.js';
+import { CellGrid, InputDecoder } from '../../engine/index.js';
 import { Keymap } from '../keys/registry.js';
 import { Editor, type EditorSubmitOptions } from './editor.js';
 
 /** 键事件便捷构造 */
 function key(
   k: string,
-  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; phase?: 'press' | 'repeat' | 'release' } = {},
+  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean; phase?: 'press' | 'repeat' | 'release' } = {},
 ): {
   kind: 'key';
   key: string;
@@ -27,7 +27,7 @@ function key(
     ctrl: mods.ctrl ?? false,
     alt: mods.alt ?? false,
     shift: mods.shift ?? false,
-    meta: false,
+    meta: mods.meta ?? false,
     phase: mods.phase ?? 'press',
   };
 }
@@ -476,9 +476,45 @@ describe('Editor 帽随几何重算（批 10k 遗漏修——resize 重接线）
     expect(editor.measure(80)).toBe(5); // 内容 2 铺至最小高 3 + 垫 2（五件批 A+B——V-0 注③ 框退役零占位）
     editor.setMaxVisibleLines(1); // 终端缩窗——帽随几何收紧
     expect(editor.measure(80)).toBe(3); // 帽 1 辖上限 + 垫 2（帽 < 3 退化形帽辖优先）
-    // page-down 步幅 = 帽（1 行视口整页）——光标沉到末行
-    editor.handleEvent(key('page-down'));
-    expect(editor.model.currentVisualLine(editor.model.visualLines())).toBe(1);
+    const at = (): number => editor.model.currentVisualLine(editor.model.visualLines());
+    editor.model.moveUp(); // 回首行——步幅可观测（光标本在末行时任何步幅都落末行）
+    expect(at()).toBe(0);
+    // 键名取册面真名 pageup / pagedown（R69 落码批勘正：原写 'page-down' 与册面
+    // 'pagedown' 不匹配、handleEvent 空转——断言恒真属假绿锁）
+    editor.handleEvent(key('pageup'));
+    expect(at()).toBe(0); // 首行再翻不越界
+    editor.handleEvent(key('pagedown')); // page-down 步幅 = 帽（1 行视口整页）
+    expect(at()).toBe(1);
+  });
+
+  it('翻 Infinity 后 page 步幅有限且翻页不越界（R69 inline 无显式帽——修前红：步幅与呈现帽同源 = Infinity，pagedown 直跳稿尾 / pageup 直跳稿首）', () => {
+    const editor = new Editor({ maxVisibleLines: Infinity });
+    editor.handleEvent({ kind: 'paste', text: Array.from({ length: 18 }, (_, i) => `L${i}`).join('\n') }); // 18 行阈内整段入框
+    const at = (): number => editor.model.currentVisualLine(editor.model.visualLines());
+    editor.model.moveHome();
+    for (let i = 0; i < 17; i++) editor.model.moveUp(); // 光标到首行
+    expect(at()).toBe(0);
+    editor.handleEvent(key('pageup'));
+    expect(at()).toBe(0); // 稿首再翻不越界
+    editor.handleEvent(key('pagedown')); // 未渲染过——步幅退有限缺省
+    const afterFirst = at();
+    expect(Number.isFinite(afterFirst)).toBe(true);
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(afterFirst).toBeLessThan(17); // 修前：Infinity 步幅直跳末行 17
+    for (let i = 0; i < 20; i++) editor.handleEvent(key('pagedown')); // 连翻到尾
+    expect(at()).toBe(17); // 末行再翻不越界（停在末行）
+    // 步幅 = 上次渲染的内容视口高（夹态 5 行视口 → 整页 5 行——帽非有限时不翻过头 / 不足）
+    const grid = new CellGrid(80, 5);
+    editor.render(grid, { row: 0, col: 0, width: 80, height: 5 });
+    editor.model.moveHome();
+    for (let i = 0; i < 17; i++) editor.model.moveUp(); // 回首行
+    editor.handleEvent(key('pagedown'));
+    expect(at()).toBe(5);
+    editor.handleEvent(key('pageup'));
+    expect(at()).toBe(0); // 5 − 5 = 0
+    editor.handleEvent(key('pagedown'));
+    editor.handleEvent(key('pagedown'));
+    expect(at()).toBe(10);
   });
 });
 
@@ -700,6 +736,29 @@ describe('Editor undo / redo 键（R25 ⑤——alt+z / F7 / ctrl 别名；redo 
     editor.handleEvent(key('z', { alt: true, shift: true }));
     expect(editor.handleEvent(key('c', { ctrl: true }))).toBe(false);
     expect(editor.getText()).toBe('ab');
+  });
+});
+
+describe('Editor 整替世代读面（R69 七勘②——编排层清夹高账的信号；模型本体计数、本件只委托）', () => {
+  it('setText / undo / redo 键路递增；逐字插入与粘贴不动；vim normal `u` 经模态层直调 model.undo() 同计（模型本体递增——组件层计数会漏此路）', () => {
+    const ed = new Editor();
+    expect(ed.replaceGeneration()).toBe(0);
+    ed.handleEvent(text('ab')); // 增量路——不动
+    ed.handleEvent({ kind: 'paste', text: 'cd' }); // 粘贴——增量路不动
+    expect(ed.replaceGeneration()).toBe(0);
+    ed.setText('xy'); // 整替
+    const g = ed.replaceGeneration();
+    expect(g).toBe(1);
+    ed.handleEvent(key('z', { alt: true })); // alt+z undo——快照恢复
+    expect(ed.replaceGeneration()).toBe(g + 1);
+    ed.handleEvent(key('z', { alt: true, shift: true })); // redo——快照恢复
+    expect(ed.replaceGeneration()).toBe(g + 2);
+    expect(ed.getText()).toBe('xy');
+    ed.setModalEditing(true); // vim normal 态——`u` 由模态层直调 model.undo()（不经 handleKey）
+    expect(ed.modalMode).toBe('normal');
+    ed.handleEvent(text('u'));
+    expect(ed.getText()).toBe('abcd'); // 撤回 setText 前稿
+    expect(ed.replaceGeneration()).toBe(g + 3);
   });
 });
 
@@ -950,8 +1009,10 @@ describe('Editor 历史回搜（ctrl+r——挖掘 31 轮 [3]）', () => {
     expect(editor.isSearchingHistory()).toBe(false);
     expect(editor.handleEvent(key('r', { ctrl: true }))).toBe(true);
     expect(editor.isSearchingHistory()).toBe(true);
-    // 空稿量高：最小高 3 + 上下垫 2 + 搜索行 1 = 6（contentRows 口径不含搜索行）
+    // 空稿量高：最小高 3 + 上下垫 2 + 搜索行 1 = 6（呈现最小高只铺正文——contentRows 自 R69 九勘①起同计回搜行）
     expect(editor.measure(40)).toBe(6);
+    expect(editor.contentRows()).toBe(2); // 视觉 1（铺垫不计）+ 回搜 1——九勘①单源
+    expect(editor.searchRows()).toBe(1);
   });
 
   it('命中预览：query 子串命中整条入稿（大小写不敏感）+ 光标归位形', () => {
@@ -1475,5 +1536,110 @@ describe('Wave 3a 冷读清偿回归锁（Editor：甲 M4 recordCurrentDraftToHi
     ed.handleEvent(key('up'));
     expect(ed.isBashMode()).toBe(true);
     expect(ed.getEffectiveExpandedText()).toBe('!ls -la');
+  });
+});
+
+/* ---------------- Wave 8 键位契约泳道 1：R155 编辑器族别名补齐款（07 §4.1 L253 R155 翻档批注） ---------------- */
+
+describe('Wave 8 R155：ctrl+p 多行稿翻史 / 视觉行上移 + 编辑器族键集别名补齐款', () => {
+  /** 多行召回条目在稿（两条史目：新 = 多行、旧 = 单行），光标归末 */
+  function multiLineRecalled(): Editor {
+    const editor = new Editor();
+    editor.handleEvent(text('旧条目'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(text('第一行\n第二行\n第三行'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(key('up')); // 空稿 ↑ → 召回多行条目（光标归末行行尾）
+    expect(editor.getText()).toBe('第一行\n第二行\n第三行');
+    return editor;
+  }
+
+  it('多行稿：文本末 / 逻辑行首（∧ 文本 = 上次召回条目）ctrl+p 翻史（R55 导航闸）；非首行内部 ctrl+p → 视觉行上移', () => {
+    const multi = '第一行\n第二行\n第三行';
+    const editor = multiLineRecalled(); // 稿 = multi、光标 (2,3)、lastRecalledText = multi
+    // 文本末 ∧ = 上次召回 → ctrl+p 翻史到旧条目
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.getText()).toBe('旧条目');
+    editor.handleEvent(key('n', { ctrl: true })); // ctrl+n 翻回多行条目（光标归末）
+    expect(editor.getText()).toBe(multi);
+    expect(editor.model.getCursor()).toEqual({ line: 2, col: 3 });
+    // 移进内部（非文本首末）→ 闸关：ctrl+p 是视觉行上移
+    editor.handleEvent(key('left')); // (2,2)
+    editor.handleEvent(key('p', { ctrl: true })); // 第三行 → 第二行（同列）
+    expect(editor.model.getCursor()).toEqual({ line: 1, col: 2 });
+    editor.handleEvent(key('p', { ctrl: true })); // 第二行 → 第一行
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 2 });
+    expect(editor.getText()).toBe(multi); // 两步都是移动非翻史
+    // 首行内部（非逻辑行首）ctrl+p：R55 首视觉行再按落文本首（非翻史——光标不在 (0,0)）
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(editor.getText()).toBe(multi);
+    // 逻辑行首 (0,0) ∧ 文本 = 上次召回 → ctrl+p 翻史到旧条目
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.getText()).toBe('旧条目');
+  });
+
+  it('别名补齐款：meta+left / meta+right 行首尾；ctrl+h / shift+backspace 删字符（含 legacy 0x08 ^H 真字节链）', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('abc def'));
+    editor.handleEvent(key('left', { meta: true })); // 行首
+    expect(editor.model.getCursor().col).toBe(0);
+    editor.handleEvent(key('right', { meta: true })); // 行尾
+    expect(editor.model.getCursor().col).toBe(7);
+    editor.handleEvent(key('backspace', { shift: true })); // shift+backspace → 删 'f'
+    expect(editor.getText()).toBe('abc de');
+    editor.handleEvent(key('h', { ctrl: true })); // ctrl+h → 删 'e'
+    expect(editor.getText()).toBe('abc d');
+    // legacy 轨 0x08（^H）真字节链：InputDecoder → key 'h' + ctrl → 退格（修前零绑定丢键）
+    const wired = new Editor();
+    const decoder = new InputDecoder();
+    const feed = (bytes: string): void => {
+      decoder.feed(bytes);
+      for (const ev of decoder.take()) wired.handleEvent(ev);
+    };
+    feed('xy');
+    feed('\x08');
+    expect(wired.getText()).toBe('x');
+  });
+
+  it('别名补齐款：ctrl+backspace / ctrl+shift+backspace / ctrl+alt+h 删前词；ctrl+delete / ctrl+shift+delete 删后词；shift+delete 删后字；meta+backspace 删至行首', () => {
+    const cases: Array<[Parameters<typeof key>[1], string]> = [
+      [{ ctrl: true }, 'ctrl+backspace'],
+      [{ ctrl: true, shift: true }, 'ctrl+shift+backspace'],
+    ];
+    for (const [mods, label] of cases) {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      editor.handleEvent(key('backspace', mods));
+      expect(editor.getText(), label).toBe('one ');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      editor.handleEvent(key('h', { ctrl: true, alt: true }));
+      expect(editor.getText()).toBe('one ');
+    }
+    for (const mods of [{ ctrl: true }, { ctrl: true, shift: true }]) {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      for (let i = 0; i < 4; i += 1) editor.handleEvent(key('left')); // 光标落 'one ' 之后（词首前）
+      expect(editor.model.getCursor().col).toBe(3);
+      editor.handleEvent(key('delete', mods)); // 删后词 → 间隔空白随 'two' 整词删（模型 deleteWordForward 既有语义）
+      expect(editor.getText()).toBe('one');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('ab'));
+      editor.handleEvent(key('home'));
+      editor.handleEvent(key('delete', { shift: true })); // 删后字 'a'
+      expect(editor.getText()).toBe('b');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('abc def'));
+      for (let i = 0; i < 3; i += 1) editor.handleEvent(key('left')); // 光标落 'def' 前
+      editor.handleEvent(key('backspace', { meta: true })); // 删至行首 → 'abc ' 整段
+      expect(editor.getText()).toBe('def');
+    }
   });
 });

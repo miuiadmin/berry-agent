@@ -3,12 +3,12 @@
  * 提示符 + 底色染色块 + 框线零占位；› 恒 bold 默认前景 / 失焦·禁用档 dim
  * 〔R-6 翻档——accent/secondary 两态色退役〕+ 空稿占位符 dim）、长行折行
  * 落格（词边界软折 + 超宽词字素硬折——R30 翻档；折点悬挂空白不越 region、
- * 悬挂位光标钳末格）、滚动指示 overlay、视口滚动光标恒可视、光标声明
- * （聚焦独占）、IME 预编辑下划线段。
+ * 悬挂位光标钳末格）、滚动指示右内衬列（R69——单列 dim ↑/↓ 无计数）、
+ * 视口滚动光标恒可视、光标声明（聚焦独占）、IME 预编辑下划线段。
  */
 import { describe, expect, it } from 'vitest';
 import { CellGrid, tabStopAdvance } from '../../engine/index.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { builtinPalette, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { EditorModel } from './editor-model.js';
 import { EditorView } from './editor-view.js';
 
@@ -68,6 +68,28 @@ describe('EditorView 量高', () => {
     // MainScreen 陈货守卫整段不写（7 行屏长稿实测 ›/状态行全缺席）
     expect(view.contentRows()).toBe(5);
   });
+
+  it('【R69 九勘①修前红→回归锁】contentRows 计入回搜行：帽内视觉行数 + 回搜行 1——分配梯制度位下界 / 夹态判据 / 保底槽三处同取；searchRows 供末位硬夹下界 2 的判据位', () => {
+    const { view, model } = viewOf('a\nb\nc\nd\ne\nf\ng\nh', { maxVisibleLines: 5 });
+    expect(view.searchRows()).toBe(0); // 未量高过 0
+    view.measure(20);
+    expect(view.contentRows()).toBe(5);
+    expect(view.searchRows()).toBe(0);
+    model.beginHistorySearch(); // 回搜行在场
+    view.measure(20);
+    expect(view.contentRows()).toBe(6); // 修前红：5——回搜行不入内容行数，分配 5 行而视图只容 4 行正文（隐首行画 ↑）
+    expect(view.searchRows()).toBe(1);
+    model.cancelHistorySearch(); // 回搜关闭——恢复原账
+    view.measure(20);
+    expect(view.contentRows()).toBe(5);
+    expect(view.searchRows()).toBe(0);
+    // 无帽形（inline Infinity）：裸视觉行数 + 回搜行
+    const inline = viewOf('a\nb\nc', { maxVisibleLines: Infinity });
+    inline.model.beginHistorySearch();
+    inline.view.measure(20);
+    expect(inline.view.contentRows()).toBe(4); // 3 + 1
+    expect(inline.view.searchRows()).toBe(1);
+  });
 });
 
 describe('EditorView 上下空行垫（五件批 A+B——量高 +2 的渲染侧分档）', () => {
@@ -108,11 +130,11 @@ describe('EditorView 上下空行垫（五件批 A+B——量高 +2 的渲染侧
     expect(readRow(one, 0, 10)).toBe('› ab');
   });
 
-  it('多行稿截断（高 < 决议高）：内容区内滚 + 指示 overlay 写首/末内容行（垫已让路）', () => {
+  it('多行稿截断（高 < 决议高）：内容区内滚 + 右内衬列指示写首/末内容行（垫已让路）', () => {
     const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 8 });
     const grid = new CellGrid(10, 2);
     view.render(grid, { row: 0, col: 0, width: 10, height: 2 }); // 决议高 5 > 2——内部滚动
-    expect(readRow(grid, 0, 10)).toBe(' ↑ 3 更多'); // 光标归尾沉底——首内容行指示（零垫位）
+    expect(readRow(grid, 0, 10)).toBe('› d      ↑'); // 光标归尾沉底——首内容行右内衬列 ↑（零垫位；正文列原样）
     expect(readRow(grid, 1, 10)).toBe('  e');
   });
 });
@@ -268,6 +290,52 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     expect(readRow(back, 0, 12)).toBe('› 输入消息…');
   });
 
+  it('shell 提示符走 status 单源工厂 Failure 档（主题 × 状态合流批——字节恒等迁位）：error 键 + bold，失焦叠 dim 不丢（两者并存），自定义板 error 覆写随行', () => {
+    // 本位修前已是 `{ bold, fg: error }` / `{ bold, fg: error, dim }`——迁移字节恒等（上锁不翻）；
+    // 本锁补三面：失焦 dim 与 bold 并存（R70 整块降档不丢 bold）、自定义板覆写随行、底色合成形
+    const custom = resolveTheme(builtinPalette('dark'), 'truecolor'); // error = ANSI 1 全档同值
+    const { view } = viewOf('git status');
+    view.setTheme(custom);
+    view.setShellMode(true);
+    view.setFocused(true);
+    const focused = new CellGrid(20, 3);
+    view.render(focused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(focused.getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true });
+    view.setFocused(false);
+    const unfocused = new CellGrid(20, 3);
+    view.render(unfocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(unfocused.getCell(0, 0)?.grapheme).toBe('!');
+    expect(unfocused.getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true, dim: true });
+    // 自定义板 error 显式 rgb：提示符前景随覆写（恒 bold）
+    const overridden = resolveTheme(overlayBoard(builtinPalette('dark'), { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
+    const customView = viewOf('git status').view;
+    customView.setTheme(overridden);
+    customView.setShellMode(true);
+    customView.setFocused(true);
+    const customGrid = new CellGrid(20, 3);
+    customView.render(customGrid, { row: 0, col: 0, width: 20, height: 1 });
+    expect(customGrid.getCell(0, 0)?.style).toEqual({ fg: overridden.error, bold: true });
+    // 底色合成形：探测 terminalBg 使 userMessageBg 在场，聚焦与失焦 shell 提示符均携 bg 合成
+    const probed = resolveTheme(builtinPalette('dark'), 'truecolor', { r: 32, g: 32, b: 32 });
+    expect(probed.userMessageBg).toBeDefined();
+    const bgView = viewOf('git status').view;
+    bgView.setTheme(probed);
+    bgView.setShellMode(true);
+    bgView.setFocused(true);
+    const bgFocused = new CellGrid(20, 3);
+    bgView.render(bgFocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(bgFocused.getCell(0, 0)?.style).toEqual({ fg: probed.error, bold: true, bg: probed.userMessageBg });
+    bgView.setFocused(false);
+    const bgUnfocused = new CellGrid(20, 3);
+    bgView.render(bgUnfocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(bgUnfocused.getCell(0, 0)?.style).toEqual({
+      fg: probed.error,
+      bold: true,
+      dim: true,
+      bg: probed.userMessageBg,
+    });
+  });
+
   it('region 平移：起点非零', () => {
     const { view } = viewOf('ab');
     const grid = new CellGrid(12, 5);
@@ -338,63 +406,73 @@ describe('EditorView 长行折行', () => {
   });
 });
 
-describe('EditorView 滚动指示 overlay（框退役——指示写内容行右端；maxHeight 缺席的既有计数形）', () => {
-  it('下方溢出：底行右端 ↓N（宽区全形——覆盖内容行非边框行）', () => {
+describe('EditorView 滚动指示右内衬列（R69——inline 无显式帽夹态与 owned 声明帽同形：单列 dim ↑/↓ 无计数；` ↑ N 更多 ` 全形与 `↑N` 紧凑形退役）', () => {
+  it('下方溢出：末内容行右内衬列单列 dim ↓，正文列零遮挡（修前红：` ↓ 3 更多 ` 全形覆盖正文行）', () => {
     const { view, model } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 2 });
     model.moveHome(); // 归列
     for (let i = 0; i < 4; i++) model.moveUp(); // 光标归首行行首
     const grid = new CellGrid(10, 2);
     view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
-    expect(readRow(grid, 0, 10)).toBe('› a');
-    expect(readRow(grid, 1, 10)).toBe(' ↓ 3 更多'); // 全形恰 10 宽右贴（dim overlay）
-    expect(grid.getCell(1, 1)?.style.dim).toBe(true); // 指示段 dim
+    expect(readRow(grid, 0, 10)).toBe('› a'); // 顶行正文原样（上方无隐藏——无 ↑）
+    expect(readRow(grid, 1, 10)).toBe('  b      ↓'); // 末内容行右内衬列 col 9 单列 ↓
+    expect(grid.getCell(1, 9)?.grapheme).toBe('↓');
+    expect(grid.getCell(1, 9)?.style.dim).toBe(true); // 指示 dim
+    expect(readRow(grid, 1, 10)).not.toContain('更多'); // 旧计数全形退役
   });
 
-  it('光标滚出下方沉底 + 上方溢出：顶行右端 ↑N', () => {
+  it('光标滚出下方沉底 + 上方溢出：顶行右内衬列 dim ↑（宽 10 与宽 24 同列形）', () => {
     // setText 光标归尾（末行 'e'）——渲染须滚到光标可视
     const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 2 });
     const grid = new CellGrid(10, 2);
     view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
-    // 上方溢出 3 行且全形恰 10 宽 = region 宽——顶行整行被指示覆盖（右贴即满行）
-    expect(readRow(grid, 0, 10)).toBe(' ↑ 3 更多');
+    // 上方溢出 3 行：首内容行 `› d` 原样 + 右内衬列 ↑（修前整行被 ` ↑ 3 更多 ` 覆盖）
+    expect(readRow(grid, 0, 10)).toBe('› d      ↑');
+    expect(grid.getCell(0, 9)?.style.dim).toBe(true);
     expect(readRow(grid, 1, 10)).toBe('  e');
     const up = new CellGrid(24, 2);
     view.render(up, { row: 0, col: 0, width: 24, height: 2 });
-    expect(readRow(up, 0, 24).startsWith('› d')).toBe(true);
-    expect(readRow(up, 0, 24).endsWith(' ↑ 3 更多')).toBe(true);
+    expect(readRow(up, 0, 24)).toBe(`› d${' '.repeat(20)}↑`); // 内衬列恒 region 末列（col 23）
   });
 
-  it('窄区回退紧凑 ↑N（全形放不下——按视口宽度阈值不再依框形）', () => {
+  it('窄区（宽 8）同取右内衬列：col 7 单列 ↑（修前红：`↑3` 紧凑形占用正文列）', () => {
     const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 2 });
     const narrow = new CellGrid(8, 2);
     view.render(narrow, { row: 0, col: 0, width: 8, height: 2 });
-    expect(readRow(narrow, 0, 8)).toBe('› d   ↑3');
+    expect(readRow(narrow, 0, 8)).toBe('› d    ↑'); // 前缀 2 + 内容 5 + 内衬 1 = 8
   });
 
-  it('紧凑形也放不下（stringWidth > region 宽）：不写——前导字符不被静默吸收左移', () => {
-    // 12 单字符行、maxVisibleLines 2、光标归尾 → 顶行上方溢出 10 行：全形
-    // 放不下、紧凑 ' ↑10'（宽 4）> region 宽 3 → 修前起列 = 0 + 3 - 4 = -1，
-    // CellGrid 越界写静默吸收前导空格——'↑10' 左移贴 region 左缘整行盖掉
-    // 内容行（负起列族谱：CellGrid.setCell 对 col < 0 静默吸收）；修后窄窗
-    // 守卫放不下不写，内容行原样呈现
+  it('宽 ≤ 3 无右内衬列不写——单列正文不被覆盖（前导字符不被静默吸收左移）', () => {
+    // 12 单字符行、maxVisibleLines 2、光标归尾 → 顶行上方溢出 10 行：region 宽 3
+    // 内容区仅 1 列、右缘让位守卫已 waiver 该列——无内衬列即不写；修前紧凑
+    // ' ↑10'（宽 4）> region 宽 3 → 起列负值、CellGrid 静默吸收前导空格——'↑10'
+    // 左移贴 region 左缘整行盖掉内容行（负起列族谱）
     const overflowText = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl';
     const { view } = viewOf(overflowText, { maxVisibleLines: 2, layoutWidth: 40 });
     const grid = new CellGrid(6, 2);
     view.render(grid, { row: 0, col: 0, width: 3, height: 2 });
-    expect(readRow(grid, 0, 6)).toBe('› k'); // 顶行 = 首呈现行（指示缺席——修前 '↑10'）
+    expect(readRow(grid, 0, 6)).toBe('› k'); // 顶行 = 首呈现行（指示缺席）
     expect(readRow(grid, 1, 6)).toBe('  l');
+    // R69 首轮冷读 F1：上方夹具首内容行末格已有可见字符、被「内容胜出」闸掩蔽——
+    // 宽门 `<=` → `<` 突变存活。首内容行为空行时末格空（null）才是宽门的真承重位：
+    // 6 行稿（行 3 空行）、帽 3、光标沉底 → 视口提至行 3，上方隐藏 3 行
+    const blank = viewOf('a\nb\nc\n\ne\nf', { maxVisibleLines: 3, layoutWidth: 40 });
+    const g3 = new CellGrid(6, 3);
+    blank.view.render(g3, { row: 0, col: 0, width: 3, height: 3 });
+    expect(readRow(g3, 0, 6)).toBe('›'); // 首内容行 = 空行（仅提示符）
+    expect(g3.getCell(0, 2)).toBeNull(); // 宽 3 无内衬列——上方隐藏亦不写 ↑
   });
 
-  it('紧凑形恰容边界（宽 == region 宽）：仍右端写入不误伤', () => {
+  it('宽 4 恰有右内衬列写 ↑——不覆盖正文列（修前红：` ↑10` 起列 0 恰满覆盖整行）', () => {
     const overflowText = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl';
     const { view } = viewOf(overflowText, { maxVisibleLines: 2, layoutWidth: 40 });
     const grid = new CellGrid(6, 2);
     view.render(grid, { row: 0, col: 0, width: 4, height: 2 });
-    expect(readRow(grid, 0, 4)).toBe(' ↑10'); // 起列 0——恰满右贴（守卫用 > 不含等值）
+    expect(readRow(grid, 0, 4)).toBe('› k↑'); // col 3 = 右内衬列；正文单列 col 2 原样
+    expect(grid.getCell(0, 3)?.style.dim).toBe(true);
   });
 });
 
-describe('EditorView R69 内部滚动指示（maxHeight 在场——右内衬列单列 dim ↑/↓ 无计数）', () => {
+describe('EditorView R69 内部滚动指示——右内衬列单列 dim ↑/↓ 无计数（owned 声明帽与 inline 夹态同形）', () => {
   /** 长稿 + maxHeight 在场的便捷构造（owned 形：声明帽即呈现帽） */
   function cappedView(text: string, maxHeight: number): { view: EditorView; model: EditorModel } {
     const { view, model } = viewOf(text, { maxVisibleLines: maxHeight });
@@ -476,14 +554,102 @@ describe('EditorView R69 内部滚动指示（maxHeight 在场——右内衬列
     expect(grid.getCell(1, 9)?.grapheme).toBe('X'); // 指示不覆盖可见内容
   });
 
-  it('maxHeight 缺席（null）即便矮区域内部滚动也维持既有计数形（inline 现状锁——逐字节等价）', () => {
+  it('无显式帽（inline Infinity + setMaxHeight(null)）矮区域内部滚动同取右内衬形——指示不系于声明帽在场（修前红：维持 ` ↑ 3 更多 ` 计数形）', () => {
     const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
     view.setMaxHeight(null);
     const grid = new CellGrid(10, 2);
     view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
-    expect(readRow(grid, 0, 10)).toBe(' ↑ 3 更多'); // 既有 overlay 计数形
+    expect(readRow(grid, 0, 10)).toBe('› d      ↑'); // 右内衬列单列 ↑——正文 `› d` 原样
     expect(readRow(grid, 1, 10)).toBe('  e');
+    expect(grid.getCell(0, 9)?.grapheme).toBe('↑');
+    expect(grid.getCell(1, 9)).toBeNull(); // 底行无隐藏——无 ↓
+    expect(readRow(grid, 0, 10)).not.toContain('更多');
+  });
+
+  it('夹态视口跟随光标：光标到首行 → 视口提顶（↑ 消、↓ 现）；移回末行 → 沉底（↑ 回、↓ 消）', () => {
+    const { view, model } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    const bottom = new CellGrid(10, 2);
+    view.render(bottom, { row: 0, col: 0, width: 10, height: 2 }); // 光标在 e：显示 d/e、上方 3 行隐藏
+    expect(readRow(bottom, 0, 10)).toBe('› d      ↑');
+    model.moveHome();
+    for (let i = 0; i < 4; i++) model.moveUp(); // 光标到 a——视口提顶
+    const top = new CellGrid(10, 2);
+    view.render(top, { row: 0, col: 0, width: 10, height: 2 });
+    expect(readRow(top, 0, 10)).toBe('› a');
+    expect(readRow(top, 1, 10)).toBe('  b      ↓');
+    for (let i = 0; i < 4; i++) model.moveDown(); // 回 e——沉底
+    model.moveEnd();
+    const back = new CellGrid(10, 2);
+    view.render(back, { row: 0, col: 0, width: 10, height: 2 });
+    expect(readRow(back, 0, 10)).toBe('› d      ↑');
+    expect(readRow(back, 1, 10)).toBe('  e');
+  });
+
+  it('夹态边界——只吃垫不画指示：实得高落在内容行数与自然高之间（内容 5 / 自然 7 / 实得 6）→ 单上垫、零内滚、右内衬列空白', () => {
+    const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    expect(view.measure(20)).toBe(7); // 自然高 = 内容 5 + 垫 2
+    const grid = new CellGrid(10, 6);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 6 }); // 实得 6——夹只吃垫
+    expect(readRow(grid, 0, 10)).toBe(''); // 上垫在场（高差 1 单上垫——五件批分档）
+    expect(readRow(grid, 1, 10)).toBe('› a');
+    expect(readRow(grid, 5, 10)).toBe('  e'); // 末内容行贴底（下垫让路）
+    for (let r = 0; r < 6; r++) expect(readRow(grid, r, 10)).not.toMatch(/[↑↓]/); // 不滚动不画指示
     expect(grid.getCell(1, 9)).toBeNull();
+    expect(grid.getCell(5, 9)).toBeNull();
+  });
+
+  it('无显式帽同律：宽 ≤ 3 无内衬列不画；右内衬列被可见字符占用时该行不画（内容胜出）', () => {
+    const overflowText = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl';
+    const w3 = viewOf(overflowText, { maxVisibleLines: Infinity, layoutWidth: 40 }).view;
+    const g3 = new CellGrid(6, 2);
+    w3.render(g3, { row: 0, col: 0, width: 3, height: 2 });
+    expect(readRow(g3, 0, 6)).toBe('› k');
+    expect(readRow(g3, 1, 6)).toBe('  l');
+    // R69 首轮冷读 F1（无显式帽同律）：首内容行为空行——末格空才是宽门的真承重位
+    const blank = viewOf('a\nb\nc\n\ne\nf', { maxVisibleLines: Infinity, layoutWidth: 40 }).view;
+    const gb = new CellGrid(6, 3);
+    blank.render(gb, { row: 0, col: 0, width: 3, height: 3 });
+    expect(readRow(gb, 0, 6)).toBe('›');
+    expect(gb.getCell(0, 2)).toBeNull(); // 上方隐藏 3 行亦不写 ↑——无内衬列
+
+    const { view, model } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    model.moveHome();
+    for (let i = 0; i < 4; i++) model.moveUp(); // 顶对齐：底行有 ↓
+    const grid = new CellGrid(10, 2);
+    grid.setCell(1, 9, 'X'); // 哨兵：右内衬列被可见字符占用
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
+    expect(grid.getCell(1, 9)?.grapheme).toBe('X'); // 指示不覆盖可见内容
+    expect(readRow(grid, 0, 10)).toBe('› a');
+  });
+
+  it('visibleRows：上次渲染的内容视口高（翻页步幅供数）——未渲染 0、含垫 / 回搜行扣除', () => {
+    const { view, model } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    expect(view.visibleRows()).toBe(0); // 未渲染过
+    const full = new CellGrid(10, 7);
+    view.render(full, { row: 0, col: 0, width: 10, height: 7 }); // 自然高 7：内容 5 + 垫 2
+    expect(view.visibleRows()).toBe(5);
+    const clamped = new CellGrid(10, 3);
+    view.render(clamped, { row: 0, col: 0, width: 10, height: 3 }); // 夹态：内容区 3 行
+    expect(view.visibleRows()).toBe(3);
+    model.beginHistorySearch(); // 回搜行在场（正文上方 +1 行状态行）——内容区相应再收
+    const search = new CellGrid(10, 4);
+    view.render(search, { row: 0, col: 0, width: 10, height: 4 });
+    expect(view.visibleRows()).toBe(3); // 4 − 回搜行 1 − 垫 0
+  });
+
+  it('visibleRows 防御早退复位（R69 首轮冷读 S6(b)——突变 M16 存活位）：渲染过非零视口高后再入零内容区（高 0 / 宽 ≤ 2）即复位 0——翻页步幅不留陈值', () => {
+    const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    const full = new CellGrid(10, 7);
+    view.render(full, { row: 0, col: 0, width: 10, height: 7 }); // 自然高 7：内容 5 + 垫 2
+    expect(view.visibleRows()).toBe(5);
+    const zeroH = new CellGrid(10, 7);
+    view.render(zeroH, { row: 0, col: 0, width: 10, height: 0 }); // 高 0——无内容区（防御早退）
+    expect(view.visibleRows()).toBe(0); // 删 render 早退位的 `lastVisibleRows = 0` 复位即红（陈值 5）
+    view.render(full, { row: 0, col: 0, width: 10, height: 7 });
+    expect(view.visibleRows()).toBe(5);
+    const narrow = new CellGrid(2, 7);
+    view.render(narrow, { row: 0, col: 0, width: 2, height: 7 }); // 宽 2——内容区 0 列（w ≤ 2 防御位）
+    expect(view.visibleRows()).toBe(0);
   });
 
   it('极窄宽：width 3 无右内衬列不写（单列正文不被覆盖）；width 4 恰有右内衬列写 ↑', () => {
@@ -778,6 +944,21 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     const narrow = new CellGrid(10, 8);
     view.render(narrow, { row: 0, col: 0, width: 10, height: 6 });
     expect(readRow(narrow, 0, 10)).toBe('回搜：al');
+  });
+
+  it('乙 N4（07 篇 L253 落码注⑥勘正）：注入 keyText 返回空串（editor.submit: []）→ 省键名段只出「esc 取消」、不回退「enter 采编」（修前红）', () => {
+    const model = new EditorModel();
+    const view = new EditorView(model, { keyText: () => '' });
+    view.setFocused(true);
+    model.addToHistory('alpha');
+    model.beginHistorySearch();
+    model.updateSearchQuery('al');
+    const grid = new CellGrid(50, 8);
+    view.render(grid, { row: 0, col: 0, width: 50, height: 6 });
+    const row0 = readRow(grid, 0, 50);
+    expect(row0).toBe('回搜：al  esc 取消'); // 修前红：'回搜：al  enter 采编 · esc 取消'
+    expect(row0).not.toContain('enter 采编');
+    expect(row0).not.toContain('采编');
   });
 });
 

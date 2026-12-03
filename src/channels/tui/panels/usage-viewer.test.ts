@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyEvent } from '../../engine/index.js';
-import { stringWidth } from '../../engine/index.js';
+import { CellGrid, stringWidth } from '../../engine/index.js';
 import type { UiUsageSummary } from '../../../contracts/index.js';
 import {
   buildUsageLines,
@@ -40,37 +40,46 @@ const summary = (over: Partial<UiUsageSummary> = {}): UiUsageSummary => ({
   ...over,
 });
 
-describe('buildUsageLines 行集构造（纯函数）', () => {
-  /** 标签段期望串（按显示宽补齐——批 10k 遗漏修后的真态） */
-  const label = (text: string): string => text + ' '.repeat(Math.max(0, 8 - stringWidth(text)));
-  it('口径注记 + 分表行（标签列 8 显示宽对齐 + 千位分组）', () => {
+/**
+ * 字段行期望串（R87 formatFields 形：`  label:` + 补齐到值列——本卡最长标签
+ * 「合计（含缓存）」宽 14 → 值列 2 + 14 + 1 + 2 = 19）
+ */
+const USAGE_VALUE_COL = 19;
+const row = (text: string, value: string): string =>
+  `  ${text}:${' '.repeat(Math.max(0, USAGE_VALUE_COL - stringWidth(`  ${text}:`)))}${value}`;
+
+describe('buildUsageLines 行集构造（纯函数——R87 formatFields 排版）', () => {
+  it('口径注记 + 分表行（标签列随本卡最长标签现算——原固定 8 列退役 + 千位分组）', () => {
     const lines = buildUsageLines(summary());
     expect(lines[0]).toBe('本会话累计（含未显示的重试——重试同样消耗 token）');
-    expect(lines[2]).toBe(`${label('轮次')}3`);
-    expect(lines[3]).toBe(`${label('输入')}12,345`);
-    expect(lines[4]).toBe(`${label('输出')}6,789`);
-    expect(lines[5]).toBe(`${label('缓存读')}100,000`);
-    expect(lines[6]).toBe(`${label('缓存写')}2,500`);
-    expect(lines[7]).toBe(`${label('合计')}121,634`);
+    expect(lines[1]).toBe('');
+    expect(lines[2]).toBe(row('轮次', '3'));
+    expect(lines[3]).toBe(row('输入', '12,345'));
+    expect(lines[4]).toBe(row('输出', '6,789'));
+    expect(lines[5]).toBe(row('缓存读', '100,000'));
+    expect(lines[6]).toBe(row('缓存写', '2,500'));
+    expect(lines[7]).toBe(row('合计（含缓存）', '121,634')); // R87：标签改「合计（含缓存）」
+    expect(lines[8]).toBe(row('非缓存合计', '19,134')); // R87：input + output（/status Token 用量同口径）
   });
 
   it('费用行两态：无上报（currency null 且 cost 0）/ 四位小数 + 币种', () => {
-    expect(buildUsageLines(summary({ cost: 0, currency: null }))[9]).toBe(`${label('费用')}无上报`);
-    expect(buildUsageLines(summary({ cost: 0.12345, currency: 'CNY' }))[9]).toBe(`${label('费用')}0.1235 CNY`);
+    expect(buildUsageLines(summary({ cost: 0, currency: null }))[9]).toBe(row('费用', '无上报'));
+    expect(buildUsageLines(summary({ cost: 0.12345, currency: 'CNY' }))[9]).toBe(row('费用', '0.1235 CNY'));
   });
 
   it('cost 在场而 currency 缺席 = 数值裸呈（trimEnd 不留尾随空格）', () => {
-    expect(buildUsageLines(summary({ cost: 2, currency: null }))[9]).toBe(`${label('费用')}2.0000`);
+    expect(buildUsageLines(summary({ cost: 2, currency: null }))[9]).toBe(row('费用', '2.0000'));
   });
 
-  it('标签列按显示宽对齐（批 10k 遗漏修——padEnd 码元计量 CJK 错位 1 格）', () => {
+  it('标签列按显示宽对齐（R87——全部数据行值起点列一致；CJK 双宽标签不错位）', () => {
     const lines = buildUsageLines(summary());
-    // 数据行（轮次..合计）值首列显示位应恒同——标签段按显示宽补齐非码元
-    const cols = lines.slice(2, 8).map((line) => {
-      const value = /[\d,]+$/.exec(line)![0]!;
-      return stringWidth(line.slice(0, line.length - value.length));
-    });
-    expect(new Set(cols).size).toBe(1);
+    const valueColOf = (line: string): number => {
+      const colon = line.indexOf(':');
+      const after = line.slice(colon + 1);
+      return stringWidth(line.slice(0, colon + 1)) + (after.length - after.trimStart().length);
+    };
+    const cols = lines.slice(2, 10).map(valueColOf);
+    expect(cols.every((col) => col === USAGE_VALUE_COL)).toBe(true); // 轮次..费用全部值起点同列（按显示宽）
   });
 });
 
@@ -160,43 +169,38 @@ describe('formatTokensPerSecond 三档（TUI 对标 Codex 五件批 E 件——k
 
 /* ---------------- 上下文余量条形行（挖掘 31 轮 [6]——codex 配额条形对标） ---------------- */
 
-describe('buildUsageLines 上下文余量条形行（挖掘 31 轮 [6]）', () => {
-  /** 标签段期望串（label 系首 describe 块内函数不达——同形自建） */
-  const label = (text: string): string => text + ' '.repeat(Math.max(0, 8 - stringWidth(text)));
-
-  it('追加位：既有 0..9 行零迁移 + 空行 + 条形行殿后（修前红：无第二参行集 10 行）', () => {
+describe('buildUsageLines 上下文余量条形行（挖掘 31 轮 [6]；R87 起同卡字段行——无段间空行）', () => {
+  it('追加位：既有 0..9 行零迁移 + 条形行殿后（修前红：无第二参行集 10 行）', () => {
     const lines = buildUsageLines(summary(), { used: 400_000, max: 1_000_000 });
-    expect(lines).toHaveLength(12); // 修前红：10
-    expect(lines[9]).toBe(`${label('费用')}1.5000 USD`); // 既有费用行原位不动
-    expect(lines[10]).toBe('');
-    // R14（12K 基线 + Codex 紧凑格式）：有效窗 988K、已用 388K → 剩余率 60.73% → round 61；
-    // 修前红：旧形「[████████████░░░░░░░░] 剩 60% · 400 K / 1 M」（空格单位 + 无基线算式）
-    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 61% · 400K / 1M`);
+    expect(lines).toHaveLength(11); // R87：字段卡单段——空行退役（修前 12 / 更早 10）
+    expect(lines[9]).toBe(row('费用', '1.5000 USD')); // 既有费用行原位不动
+    // R14（12K 基线 + Codex 紧凑格式）：有效窗 988K、已用 388K → 剩余率 60.73% → round 61
+    expect(lines[10]).toBe(row('上下文', '[████████████░░░░░░░░] 剩 61% · 400K / 1M'));
   });
 
   it('按剩余率取向取整（防倒读——传已用率会倒条）：600 K 帽 1 M → 8 满段 + 剩 40%', () => {
-    const line = buildUsageLines(summary(), { used: 600_000, max: 1_000_000 })[11]!;
+    const line = buildUsageLines(summary(), { used: 600_000, max: 1_000_000 })[10]!;
     expect(line).toContain('[████████░░░░░░░░░░░░]');
     expect(line).toContain('剩 40%');
   });
 
   it('边界两态：used 0 满条 剩 100% / 越帽 1.2 M 全空条 剩 0%（互补律恒和 100）', () => {
-    expect(buildUsageLines(summary(), { used: 0, max: 1_000_000 })[11]).toBe(
-      `${label('上下文')}[████████████████████] 剩 100% · 0 / 1M`,
+    expect(buildUsageLines(summary(), { used: 0, max: 1_000_000 })[10]).toBe(
+      row('上下文', '[████████████████████] 剩 100% · 0 / 1M'),
     );
-    expect(buildUsageLines(summary(), { used: 1_200_000, max: 1_000_000 })[11]).toBe(
-      `${label('上下文')}[░░░░░░░░░░░░░░░░░░░░] 剩 0% · 1.2M / 1M`,
+    expect(buildUsageLines(summary(), { used: 1_200_000, max: 1_000_000 })[10]).toBe(
+      row('上下文', '[░░░░░░░░░░░░░░░░░░░░] 剩 0% · 1.2M / 1M'),
     );
   });
 
   it('缺席律：max null/≤0 裸呈紧凑值（无帽无条形）；context 缺席 = 行集维持 10 行', () => {
-    expect(buildUsageLines(summary(), { used: 12_000, max: null })[11]).toBe(`${label('上下文')}12K`);
-    expect(buildUsageLines(summary(), { used: 12_000, max: 0 })[11]).toBe(`${label('上下文')}12K`);
+    expect(buildUsageLines(summary(), { used: 12_000, max: null })[10]).toBe(row('上下文', '12K'));
+    expect(buildUsageLines(summary(), { used: 12_000, max: 0 })[10]).toBe(row('上下文', '12K'));
     expect(buildUsageLines(summary())).toHaveLength(10);
   });
 
   it('互补律与 footer 百分比同源：384 K 帽 1 M → 剩 62%（footer 双面同值语料）', () => {
-    expect(buildUsageLines(summary(), { used: 384_000, max: 1_000_000 })[11]).toContain('剩 62%');
+    expect(buildUsageLines(summary(), { used: 384_000, max: 1_000_000 })[10]).toContain('剩 62%');
   });
 });
 
@@ -229,23 +233,19 @@ describe('contextRemainingPercent 单源（R14——12K 基线剩余率：footer
 });
 
 describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追加）', () => {
-  /** 标签段期望串（31 轮 [6] 块内同形自建） */
-  const label = (text: string): string => text + ' '.repeat(Math.max(0, 8 - stringWidth(text)));
-
   /** 两行 byModel 语料（B2 词面锁同款——手造数值） */
   const twoRows = [
     { model: 'zai/glm-4.7', input: 12345, output: 6789, cacheRead: 0, cacheWrite: 0, totalTokens: 19134 },
     { model: 'fit/kimi-k2', input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, totalTokens: 1500 },
   ];
 
-  it('B1 追加位零迁移：12 基线 + 追加段 4 行（空行+头行+2 模型行）= 16；31 轮 [6] 三行原位（修前红：现 12 行）', () => {
+  it('B1 追加位零迁移：11 基线（R87 单段字段卡）+ 追加段 4 行（空行+头行+2 模型行）= 15；31 轮 [6] 条形行原位', () => {
     const lines = buildUsageLines(summary({ byModel: twoRows }), { used: 400_000, max: 1_000_000 });
-    expect(lines).toHaveLength(16);
-    expect(lines[9]).toBe(`${label('费用')}1.5000 USD`); // 既有费用行原位不动
-    expect(lines[10]).toBe('');
-    expect(lines[11]).toBe(`${label('上下文')}[████████████░░░░░░░░] 剩 61% · 400K / 1M`); // R14 新算式/新格式（同上块语料）
-    expect(lines[12]).toBe('');
-    expect(lines[13]).toBe('按模型');
+    expect(lines).toHaveLength(15);
+    expect(lines[9]).toBe(row('费用', '1.5000 USD')); // 既有费用行原位不动
+    expect(lines[10]).toBe(row('上下文', '[████████████░░░░░░░░] 剩 61% · 400K / 1M')); // R14 新算式/新格式（同上块语料）
+    expect(lines[11]).toBe('');
+    expect(lines[12]).toBe('按模型');
   });
 
   it('B2 分段行词面：短名 + 三段数值（formatCount 全值分组形）+ 占比%（round 四舍五入）', () => {
@@ -253,19 +253,19 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
       used: 400_000,
       max: 1_000_000,
     });
-    expect(lines[14]).toContain('glm-4.7');
-    expect(lines[14]).toContain('输入 12,345');
-    expect(lines[14]).toContain('输出 6,789');
-    expect(lines[14]).toContain('合计 19,134');
-    expect(lines[14]).toContain('93%'); // 19134/20634 = 92.78% → round 93
-    expect(lines[15]).toContain('kimi-k2');
-    expect(lines[15]).toContain('7%'); // 1500/20634 = 7.27% → round 7
+    expect(lines[13]).toContain('glm-4.7');
+    expect(lines[13]).toContain('输入 12,345');
+    expect(lines[13]).toContain('输出 6,789');
+    expect(lines[13]).toContain('合计 19,134');
+    expect(lines[13]).toContain('93%'); // 19134/20634 = 92.78% → round 93
+    expect(lines[14]).toContain('kimi-k2');
+    expect(lines[14]).toContain('7%'); // 1500/20634 = 7.27% → round 7
   });
 
-  it('B3 缺席三态：byModel undefined / 单行 / 零行 → 行长恒 12 基线且不含「按模型」（≥2 门语义——门值锁）', () => {
+  it('B3 缺席三态：byModel undefined / 单行 / 零行 → 行长恒 11 基线（R87 单段）且不含「按模型」（≥2 门语义——门值锁）', () => {
     for (const byModel of [undefined, [twoRows[0]!], []] as Partial<UiUsageSummary>['byModel'][]) {
       const lines = buildUsageLines(summary({ byModel }), { used: 400_000, max: 1_000_000 });
-      expect(lines).toHaveLength(12);
+      expect(lines).toHaveLength(11);
       expect(lines.join('\n')).not.toContain('按模型');
     }
   });
@@ -328,5 +328,23 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
     expect(longLine).toBeTruthy();
     // 名词段 = 行首至「输入」前——ellipsize 帽 24 收口
     expect(stringWidth(longLine.slice(0, longLine.indexOf('输入')))).toBeLessThanOrEqual(24);
+  });
+
+  it('【B-N2 修前红】30 列宽下非字段行（前言口径注记）续段缩进 2 列，与 formatFields.continuationIndent 同源对齐', () => {
+    const width = 30;
+    const viewer = new UsageViewer({ summary: summary(), sessionId: 'sess-1234567890', onExit: () => {} });
+    const grid = new CellGrid(width, Math.max(4, viewer.measure(width)));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const readRow = (r: number): string => {
+      let out = '';
+      for (let c = 0; c < width; c++) out += grid.getCell(r, c)?.grapheme ?? ' ';
+      return out.trimEnd();
+    };
+    // row 0 = 头行；row 1 = 前言口径注记首段（`本会话累计（…`）；row 2 = 前言续段须缩进 2 列
+    expect(readRow(1).startsWith('本会话累计（')).toBe(true);
+    const cont = readRow(2);
+    expect(cont.length).toBeGreaterThan(2);
+    expect(cont.startsWith('  ')).toBe(true);
+    expect(cont[2]).not.toBe(' ');
   });
 });

@@ -323,6 +323,62 @@ function seedHistoryRow(dataDir: string, workspaceRoot: string, id: string, titl
 }
 
 /**
+ * 预置含 markdown 链接的 assistant 定稿消息（R105 tmux 目标外显锁 rig——2026-12-03
+ * TUI 对标 Codex 批 Wave 4 渲染泳道）：独立子进程向同 dataDir 库登记会话行 + 直写
+ * 一条 `assistant/message` 持久化事件（载荷 = assistant 文本块，与 session 日志
+ * 定稿事件同形——投影路 derive 冲刷为 assistant 消息）。调用序 = TUI 起跑**前**（seedHistoryRow 同律——避开同库竞窗）。/resume 后
+ * 投影路以定稿 MarkdownDoc 渲染该消息——链接呈现档取进程级槽（tmux 在场 =
+ * WithDestination）。
+ */
+function seedAssistantLinkMessage(
+  dataDir: string,
+  workspaceRoot: string,
+  id: string,
+  title: string,
+  text: string,
+): void {
+  const scriptPath = join(makeTmpDir('tui-tmux-seed-link-'), 'seed-link.mts');
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  // argv 传参（零模板插值零转义面——seedHistoryRow 同律）
+  writeFileSync(
+    scriptPath,
+    [
+      `const root = process.argv[2];`,
+      `const { Persistence } = await import(root + '/src/persist/index.js');`,
+      `const { HOST_MIGRATION_TAIL } = await import(root + '/src/host/runtime.js');`,
+      `const persistence = Persistence.open({ dataDir: process.argv[3], migrations: HOST_MIGRATION_TAIL });`,
+      `const id = process.argv[4];`,
+      `const registration = {`,
+      `  origin: 'conversation', parentId: undefined, seedLength: 0,`,
+      `  workspaceRoot: process.argv[5], title: process.argv[6],`,
+      `};`,
+      `const now = Date.now();`,
+      `try {`,
+      `  persistence.store.registerSessionRow(id, registration);`,
+      `  persistence.store.writeEventSingle({`,
+      `    sessionId: id,`,
+      `    registration,`,
+      `    event: {`,
+      `      type: 'assistant/message', seq: 0, time: now,`,
+      `      data: { content: [{ type: 'text', text: process.argv[7] }],`,
+      `        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, stopReason: 'stop' },`,
+      `    },`,
+      `  });`,
+      `} finally {`,
+      `  await persistence.close();`,
+      `}`,
+    ].join('\n'),
+  );
+  const seeded = spawnSync(process.execPath, [TSX_CLI, scriptPath, repoRoot, dataDir, id, workspaceRoot, title, text], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    // 库路径梯子与 BERRY_AGENT_DB_PATH 空串防御——seedHistoryRow 同形
+    env: { ...process.env, BERRY_AGENT_DATA_DIR: dataDir, BERRY_AGENT_DB_PATH: '' },
+  });
+  expect(seeded.status, `assistant 链接消息预置失败：${seeded.stderr ?? ''}`).toBe(0);
+}
+
+/**
  * 预置回退点 manifest（/rewind 腿 rig——2026-09-30 会话管理命令批批3）：独立
  * 子进程（tsx 转译真源码）经 openCheckpointStore.saveManifest 直写一条零文件
  * manifest。workspaceRoot 在 seed 内经 canonicalWorkspaceRoot 归一——与 TUI
@@ -502,6 +558,205 @@ async function readExitCode(session: TmuxSession): Promise<string> {
 }
 
 /* ---------------- 验收十一面 ---------------- */
+
+/* ---------------- owned 面（屏幕模型 B6——tui-screen 设计稿 §7.3 判据二 / §9.5） ---------------- */
+
+/**
+ * owned 入口脚本（临时目录 .mts）：以 `transcriptMode: 'owned'` 调 `runTuiEntry` 真身 + 产线
+ * 信号 / 崩溃编舞（`attachRuntime` 同 bin 入口）；flags = 零参 TUI 形。B10 落码前 owned 只有
+ * 装配注入点（无 env / settings 接线）——e2e 以脚本注入消解结果，与将来 `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT=1`
+ * 殊途同归。
+ */
+const OWNED_TMUX_SCRIPT = [
+  `const root = process.argv[2];`,
+  `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+  `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+  `const code = await runTuiEntry({`,
+  `  flags: { noPlugins: false, debug: false },`,
+  `  version: 'e2e-owned',`,
+  `  transcriptMode: 'owned',`,
+  `  onRuntime: attachRuntime,`,
+  `});`,
+  `process.exit(code);`,
+].join('\n');
+
+/** tsx loader（`node --import` 入口——同进程转译真源码；tmux 面不用 tsx CLI 包装层） */
+const TSX_LOADER = fileURLToPath(new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url));
+/** 仓根（owned 入口脚本动态导入真源码的锚） */
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+/** 启动前 shell 标记行（owned 退场后 1049 复原——主屏内容完整可读的结构判据锚） */
+const SHELL_MARK = 'BERRY-E2E-MARK-BEFORE-TUI';
+
+/**
+ * 起 owned TUI tmux 会话（既有 harness 两处改动在此新建专用函数——现有 inline 面零触）：
+ * ① 启动前先打印标记行（主屏内容）；② TUI 退出后 pane 保活（`sleep`）——退出后仍可 capture。
+ */
+function startTuiSessionOwned(): TmuxSession {
+  const name = `${SOCK}-owned${++sessionCounter}`;
+  const dataDir = makeTmpDir('tui-tmux-owned-data-');
+  const wsDir = makeTmpDir('tui-tmux-owned-ws-');
+  const exitFile = join(makeTmpDir('tui-tmux-owned-meta-'), 'exit-code');
+  const scriptPath = join(makeTmpDir('tui-tmux-owned-script-'), 'owned-entry.mts');
+  writeFileSync(scriptPath, OWNED_TMUX_SCRIPT);
+  const command =
+    `printf '%s\r\n' '${SHELL_MARK}'; ` +
+    `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH BERRY_AGENT_DATA_DIR='${dataDir}' ` +
+    `BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_MODEL='${MODEL_ID}' BERRY_AGENT_SKIP_UPDATE_CHECK=1 ` +
+    `DUMMY_API_KEY='e2e-ready' TERM=xterm-256color ` +
+    `'${process.execPath}' --import '${TSX_LOADER}' '${scriptPath}' '${REPO_ROOT}'; ` +
+    `printf %s "$?" > '${exitFile}'; sleep 90`;
+  const created = tmux(['new-session', '-d', '-x', String(GEOM_W), '-y', String(GEOM_H), '-s', name, command]);
+  if (created.status !== 0) {
+    throw new Error(`tmux new-session（owned）失败（status=${created.status}）：${created.stderr ?? ''}`);
+  }
+  if (serverPid === undefined) {
+    const pid = tmux(['display-message', '-p', '-t', name, '#{pid}']);
+    if (pid.status === 0) serverPid = (pid.stdout ?? '').trim();
+  }
+  liveSessions.push(name);
+  return { name, dataDir, wsDir, exitFile };
+}
+
+/** pane 是否在备屏（tmux `alternate_on`——owned 全程恒 1；同屏换根不抖动） */
+function alternateOn(session: string): string {
+  const res = tmux(['display-message', '-p', '-t', session, '#{alternate_on}']);
+  return res.status === 0 ? (res.stdout ?? '').trim() : '';
+}
+
+/** 带滚动史的收屏（`capture-pane -S -`——owned 备屏无 scrollback：应用自管滚动的结构判据） */
+function captureWithHistory(session: string): string {
+  const cap = tmux(['capture-pane', '-p', '-S', '-', '-t', session]);
+  return cap.status === 0 ? (cap.stdout ?? '') : '';
+}
+
+describe('TUI tmux owned 面（B6——全屏转录驱动在真终端模拟器内层）', () => {
+  it.skipIf(!hasUsableTmux())(
+    '首帧几何：头卡 row 1–2 钉顶、空态引导居中、composer 末段 + footer 钉屏底；备屏在场',
+    async () => {
+      const session = startTuiSessionOwned();
+      await waitForScreen('owned 首帧（footer + composer）', STARTUP_TIMEOUT_MS, session.name, (lines) => {
+        const footer = lines.some((line) => isFooterLine(line));
+        const composer = lines.some((line) => isComposerLine(line));
+        return footer && composer;
+      });
+      const lines = captureLines(session.name);
+      // 头卡钉顶（R29 去框平面形：首块自带 1 空行 + `>_ berry-agent (v…)` + model 行 + 目录行——1 基
+      // row 2 起即头卡正文；row 1 为头卡自带空行）。注：本 harness 的 MODEL_ID 不在目录 → R175 启动
+      // 诊断行「⚠ 当前模型 … 不在目录」紧随头卡（瞬时行落地即收空态引导——引导几何由
+      // tui-backend.test「首帧就绪」锁承载，本面不断言引导）
+      expect(lines[0]!.trim()).toBe('');
+      expect(lines[1]).toContain('>_ berry-agent');
+      expect(lines[2]).toContain('model:');
+      expect(lines[3]).toContain('/'); // 目录行
+      expect(alternateOn(session.name)).toBe('1'); // owned 占 1049 备屏
+      // composer 在屏底末段（编辑器呈现 3 行 + 上下垫之内）、footer 三行栈钉最底
+      const composerIdx = lines.findIndex((line) => isComposerLine(line) && line.startsWith('›'));
+      const footerIdx = lines.findIndex((line) => isFooterLine(line));
+      expect(composerIdx).toBeGreaterThan(GEOM_H - 8);
+      expect(footerIdx).toBe(GEOM_H - 1); // footer 末行 = 屏底（锚底）
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    '内容超一屏后 capture-pane -S - 的 scrollback 为空（应用自管滚动）、composer 仍在屏底；副屏进出 alternate_on 恒 1（同屏换根）',
+    async () => {
+      const session = startTuiSessionOwned();
+      await waitForScreen('owned 首帧', STARTUP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((l) => isFooterLine(l)),
+      );
+      // 30 条瞬时行（未识别命令 → notify info 行；草稿保留故 ctrl+c 清稿）——超一屏（转录区 ≈ 22 行）
+      for (let i = 1; i <= 30; i++) {
+        const tag = `nope${String(i).padStart(2, '0')}`;
+        sendLiteral(session.name, `/x${tag}`);
+        sendKey(session.name, 'Enter');
+        await waitForScreen(`瞬时行 ${tag} 落屏`, STEP_TIMEOUT_MS, session.name, (lines) =>
+          lines.some((line) => line.includes(tag)),
+        );
+        sendKey(session.name, 'C-c'); // 清稿（R06 拒 = 草稿保留）
+      }
+      await sleep(600); // 末次清稿帧与合并帧收敛（两次收屏须同一稳态）
+      const visible = captureLines(session.name);
+      expect(visible.some((line) => line.includes('xnope30'))).toBe(true); // 尾部贴底随
+      expect(visible.some((line) => line.includes('xnope01'))).toBe(false); // 首行已滚出视口
+      // 结构判据：备屏无 scrollback——带史的收屏里出现的转录行集合 === 可见屏集合（滚出视口的
+      // 行不入 scrollback——应用自管滚动；TUI 进屏前的壳层标记 / 启动动画行属主屏合法前史）
+      const history = captureWithHistory(session.name);
+      const tagsOf = (text: string): string[] => [...text.matchAll(/xnope\d\d/g)].map((m) => m[0]).sort();
+      expect(history).not.toContain('xnope01');
+      expect(tagsOf(history)).toEqual(tagsOf(capture(session.name)));
+      // composer 仍在屏底
+      expect(visible.slice(-8).some((line) => isComposerLine(line) && line.startsWith('›'))).toBe(true);
+      expect(visible.some((line) => isFooterLine(line))).toBe(true);
+      // 副屏进出零抖动：/help 同屏换根（alternate_on 恒 1）→ q 收屏
+      expect(alternateOn(session.name)).toBe('1');
+      sendLiteral(session.name, '/help');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('/help 面板进屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('命令与键位帮助')),
+      );
+      expect(alternateOn(session.name)).toBe('1');
+      sendKey(session.name, 'q');
+      await waitForScreen('/help 收屏回 owned 帧', ESC_DISMISS_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => isComposerLine(line) && line.startsWith('›')),
+      );
+      expect(alternateOn(session.name)).toBe('1');
+    },
+    180_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'resize-window 后重排无残行；退出后 capture 见启动前 shell 标记行完整（1049 复原）',
+    async () => {
+      const session = startTuiSessionOwned();
+      await waitForScreen('owned 首帧', STARTUP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((l) => isFooterLine(l)),
+      );
+      sendLiteral(session.name, 'zqxv');
+      await waitForScreen('草稿入框', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('zqxv')),
+      );
+      const resized = tmux(['resize-window', '-t', session.name, '-x', '120', '-y', '36']);
+      expect(resized.status, `resize-window 失败：${resized.stderr ?? ''}`).toBe(0);
+      // 收敛态：36 行屏 + 草稿行（非空稿 → composer 行携草稿、footer 教学提示让位——按沙箱档词锚 footer）
+      await waitForScreen('resize 后重排（36 行屏 footer 钉底）', STEP_TIMEOUT_MS, session.name, (lines) => {
+        const footer = lines.filter((line) => line.includes('工作区写'));
+        return lines.length >= 36 && footer.length === 1 && lines[35]!.includes('工作区写'); // 36 行屏末行（0 基 35）
+      });
+      await sleep(400); // 75ms 权威重建收敛
+      const lines = captureLines(session.name);
+      // 残行判据：composer 提示符行恰一枚（携草稿形 `› zqxv`）、草稿恰一处、footer 恰一枚（旧位无残留）
+      expect(lines.filter((line) => line.startsWith('›')).length).toBe(1);
+      expect(lines.filter((line) => line.includes('zqxv')).length).toBe(1);
+      expect(lines.filter((line) => line.includes('工作区写')).length).toBe(1);
+      expect(alternateOn(session.name)).toBe('1');
+      // 退出：备屏退场 → 主屏复原——启动前 shell 标记行完整可读（pane 保活）
+      sendKey(session.name, 'C-c'); // 清稿（非空稿 ctrl+c 不退）
+      await sleep(300);
+      sendLiteral(session.name, '/exit');
+      sendKey(session.name, 'Enter');
+      const exitDeadline = Date.now() + EXIT_TIMEOUT_MS;
+      while (!existsSync(session.exitFile)) {
+        if (Date.now() > exitDeadline)
+          throw new Error(`退出码未落盘（${EXIT_TIMEOUT_MS}ms）——可见屏：\n${capture(session.name)}`);
+        await sleep(200);
+      }
+      expect(readFileSync(session.exitFile, 'utf8')).toBe('0');
+      // 主屏复原：启动前 shell 标记行完整（主屏历史可读——1049 保存的主屏缓冲与 scrollback 原样回归；
+      // 进屏前的启动引导面板帧属主屏合法内容）
+      await sleep(500);
+      const afterHistory = captureWithHistory(session.name);
+      expect(afterHistory).toContain(SHELL_MARK);
+      const after = captureLines(session.name);
+      expect(after.some((line) => line.includes('zqxv'))).toBe(false); // 备屏内容不渗主屏
+      expect(after.some((line) => isComposerLine(line))).toBe(false);
+      expect(afterHistory).not.toContain('zqxv');
+      expect(alternateOn(session.name)).toBe('0');
+    },
+    120_000,
+  );
+});
 
 describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵条款闭环）', () => {
   it.skipIf(!hasUsableTmux())(
@@ -824,6 +1079,26 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
         (lines) => !lines.some((line) => line.includes('输入以搜索')) && lines.some(isFooterLine),
+      );
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'tmux 下链接目标外显（2026-12-03 R105 ①——07 篇 L274 终端分档：multiplexer 在场取 WithDestination）：预置含 markdown 链接的定稿消息 → /resume → 收屏「文档 (https://example.com/x)」',
+    async () => {
+      // 预置先行（目录提前造 → seed → 再起 TUI 复用目录——/resume 腿同律）
+      const dataDir = makeTmpDir('tui-tmux-data-');
+      const wsDir = makeTmpDir('tui-tmux-ws-');
+      seedAssistantLinkMessage(dataDir, wsDir, 'e2elink', 'e2e链接会话', '见 [文档](https://example.com/x) 说明');
+      const session = startTuiSession({ dataDir, wsDir });
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/resume e2elink');
+      sendKey(session.name, 'Enter');
+      // tmux 会话内 TMUX 在场 → 进程级槽 WithDestination → 定稿 doc 链接渲染 `label (url)`
+      //（LabelOnly 档只出 label——目标串在场即分档生效的可见面证据）
+      await waitForScreen('tmux 下链接目标外显（label + (url)）', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('文档 (https://example.com/x)')),
       );
     },
     90_000,

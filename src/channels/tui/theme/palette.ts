@@ -3,9 +3,10 @@
  *
  * dark / light 两套（自定义主题文件形随 /themes 命令批落码——custom 件
  * 承载，缺键回退本件基板同位键）。取值基调：GitHub Primer 明暗两系的低饱和工程色——三档降采
- * 后仍可辨（256 cube 量化级距 > 阈值）、16 色最近邻落点集中（R08 起 accent
+ * 后仍可辨（256 档 R82 起走 xterm 真表 CIE76 最近邻）、16 色最近邻落点集中（R08 起 accent
  * 为精确色形且 16 档回退终端缺省前景——见 semantic 件注；listMarkerOrdered
- * 为 LightBlue 色板位直通）。
+ * 为 LightBlue 色板位直通；success / error / diffAdded / diffRemoved 四键 R82 起为
+ * 终端 ANSI 2 / 1 色板位全档直通）。
  */
 import { ansiColor, color256, colorRgb, rgbChannels, type CellStyle, type ColorValue } from '../../engine/index.js';
 import type { ExactBgColor, ExactColor, SemanticPalette } from './semantic.js';
@@ -80,12 +81,15 @@ export const DARK_PALETTE: BuiltinPalette = {
     text: undefined,
     secondary: rgb('#8b949e'),
     thinkingText: rgb('#94a3b8'),
-    success: rgb('#3fb950'),
-    error: rgb('#f85149'),
-    diffAdded: rgb('#3fb950'),
-    diffRemoved: rgb('#f85149'),
-    // 引用块行级基础色（R-3 批）：green 档与 success 同源值、16 档覆写 2 暗绿
-    //（最近邻 #3fb950 偏亮落 10——引用块行级大面积用暗绿档更克制）
+    // 终端 ANSI 色板位全档直通（R82——07 篇 L207 批注「四键改终端 ANSI 色板位」：
+    // GitHub 真彩定值 #3fb950 / #f85149 退役、16 档青色错位随销；diff 增删前景同值
+    // ——status 消费位恒 bold 的样式律归 status-style 件工厂，本表只定色值）
+    success: ansiColor(2),
+    error: ansiColor(1),
+    diffAdded: ansiColor(2),
+    diffRemoved: ansiColor(1),
+    // 引用块行级基础色（R-3 批）：green 档 exact 形、16 档覆写 2 暗绿（最近邻 #3fb950
+    // 偏亮落 10——引用块行级大面积用暗绿档更克制；R82 四键翻档不涉本键）
     quoteText: exact('#3fb950', 2),
     // diff 行级全宽 bg 色带（R-3 批）：codex diff 静态定值——truecolor 直出 /
     // 256 档覆写 22·52 / 16 档 undefined 回退纯前景（resolve 件专腿）
@@ -118,8 +122,21 @@ export const DARK_PALETTE: BuiltinPalette = {
     listMarker: exact('#94e2d5', 14),
     listMarkerOrdered: ansiColor(12),
     // user 块背景带（界面美化役批⑦ R2 扩键注）：内置板无静态定值位——恒
-    // undefined，值由 resolve 件按 OSC 11 探测背景动态混合（dark 白 12%）
+    // undefined，值由 resolve 件按 OSC 11 探测背景动态混合（dark 白 12%）；R83
+    // 起消费位收窄为 composer 染色块与 menu surface（历史 user 块改走
+    // historyPromptBg）
     userMessageBg: undefined,
+    // 历史 user 块背景带（R83 新键）：恒 undefined 由 resolve 件按真探测背景明暗
+    // 动态混合（暗底白 16% / 亮底黑 2%——方向随探测背景），探测缺席色深回退带
+    //（truecolor #444444 / 256 档 238 / 16 档无带）
+    historyPromptBg: undefined,
+    // 回退带前景（R83 新键）：内置板恒 undefined——仅 historyPromptBg 走探测缺席
+    // 回退带时由 resolve 件同步产出（truecolor #EEEEEE / 256 档 255）
+    userMessageText: undefined,
+    // 警告前景（R82／R88 新键）：对标来源 codex warning_notice_style_for 暗底首选值
+    // (196,167,103)；resolve 件专腿经 ensureContrast 按探测背景校正，ansi16 缺省 =
+    // 16 档 undefined
+    warning: exact('#c4a767'),
     // 工具卡卡面带（TUI 对标 Codex 五件批 C 件 R2——第二背景键）：同
     // userMessageBg 注——恒 undefined 由 resolve 件动态混合（dark 白 8%
     // 弱一档），探测缺席/16 档 = 无卡面带
@@ -130,7 +147,7 @@ export const DARK_PALETTE: BuiltinPalette = {
     weakRule: undefined,
     // 选中行填充（TUI 对标 Codex 批 R29/spec-12）：同 userMessageBg 注——恒
     // undefined 由 resolve 件按探测背景与色域档动态产出（truecolor 对标来源
-    // 填充色 / 256 档 rgbTo256 降采 / 16 档与探测缺席 = 键缺席回退 inverse）
+    // 填充色 / 256 档 xterm 真表最近邻降采（R82）/ 16 档与探测缺席 = 键缺席回退 inverse）
     selectionBg: undefined,
   },
 };
@@ -149,11 +166,13 @@ export const LIGHT_PALETTE: BuiltinPalette = {
     text: undefined,
     secondary: rgb('#57606a'),
     thinkingText: rgb('#64748b'),
-    success: rgb('#1a7f37'),
-    error: rgb('#cf222e'),
-    diffAdded: rgb('#1a7f37'),
-    diffRemoved: rgb('#cf222e'),
-    // 引用块行级基础色（R-3 批）：green 档与 success 同源值、16 档覆写 2 暗绿
+    // 终端 ANSI 色板位全档直通（R82——同 dark 板注；GitHub light 定值 #1a7f37 /
+    // #cf222e 退役）
+    success: ansiColor(2),
+    error: ansiColor(1),
+    diffAdded: ansiColor(2),
+    diffRemoved: ansiColor(1),
+    // 引用块行级基础色（R-3 批）：green 档 exact 形、16 档覆写 2 暗绿（R82 不涉）
     quoteText: exact('#1a7f37', 2),
     // diff 行级全宽 bg 色带（R-3 批）：亮板 codex 定值——256 档**分板**覆写
     // 194·224（R115 ① 勘正：原「与 dark 板同 22·52」只对 dark 板成立——
@@ -181,8 +200,16 @@ export const LIGHT_PALETTE: BuiltinPalette = {
     headingText: exact('#d20f39', 1),
     listMarker: exact('#148386', 6),
     listMarkerOrdered: ansiColor(12),
-    // user 块背景带（同 dark 板注——light 档混合黑 4%，resolve 件动态产出）
+    // user 块背景带（同 dark 板注——light 档混合黑 4%，resolve 件动态产出；R83 起
+    // 消费位收窄为 composer 染色块与 menu surface）
     userMessageBg: undefined,
+    // 历史 user 块背景带（R83 新键——同 dark 板注；明暗随探测背景非板旗标）
+    historyPromptBg: undefined,
+    // 回退带前景（R83 新键——同 dark 板注）
+    userMessageText: undefined,
+    // 警告前景（R82／R88 新键）：codex warning_notice_style_for 亮底首选值
+    // (139,98,20)——经 ensureContrast 校正，16 档 undefined
+    warning: exact('#8b6214'),
     // 工具卡卡面带（同 dark 板注——light 档混合黑 3% 弱一档，resolve 件动态产出）
     toolCardBg: undefined,
     // 弱存在感线（V-3 注⑨，同 dark 板注——混合基缺席恒 undefined）

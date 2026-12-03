@@ -4,8 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { editorHeightCap, editorHeightCapForMode, presentedLineCount } from './height-cap.js';
 
-describe('editorHeightCap 帽公式（inline 主屏现行呈现帽——固定区牺牲梯有限界，sweep23-件1 咬合锚）', () => {
-  it('max(5, rows×0.3)——小视口托底 5、大视口 30% 取整', () => {
+describe('editorHeightCap 遗留 30% 公式（SDK 公开面转发保留——R69 后 inline 主屏零生产消费位、改由 editorHeightCapForMode 定帽）', () => {
+  it('max(5, rows×0.3)——小视口托底 5、大视口 30% 取整（公式值零变）', () => {
     expect(editorHeightCap(10)).toBe(5); // 3 → 托底 5
     expect(editorHeightCap(16)).toBe(5); // 4.8 → 托底 5
     expect(editorHeightCap(17)).toBe(5); // 5.1 → floor 5
@@ -16,7 +16,7 @@ describe('editorHeightCap 帽公式（inline 主屏现行呈现帽——固定�
 });
 
 describe('editorHeightCapForMode 双模式帽公式（R69——07 篇 L211 翻档注 / 设计稿 §5.2 R-g）', () => {
-  it('inline 模式无显式帽：恒返 Infinity（规范目标态——仅受固定区牺牲梯钳制）', () => {
+  it('inline 模式无显式帽：恒返 Infinity（钳制承载面 = 固定区牺牲梯末位硬夹，R69 落码批已喂回主屏四处调用位）', () => {
     expect(editorHeightCapForMode(1, 'inline')).toBe(Infinity);
     expect(editorHeightCapForMode(10, 'inline')).toBe(Infinity);
     expect(editorHeightCapForMode(24, 'inline')).toBe(Infinity);

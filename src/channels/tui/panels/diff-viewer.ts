@@ -33,7 +33,7 @@
 import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize, stringWidth } from '../../engine/index.js';
 import { fitLine } from '../row-segments.js';
-import type { ResolvedTheme } from '../theme/index.js';
+import { diffColor, type ResolvedTheme } from '../theme/index.js';
 import { DIFF_TAB_WIDTH, sanitizeLineText } from '../blocks/tool-card.js';
 import { diffWords, parsePatchLines, type DiffSeg, type PatchLine } from '../blocks/word-diff.js';
 import { wrapByGraphemes } from '../blocks/wrap.js';
@@ -706,18 +706,21 @@ export class DiffViewer implements OverlayContent {
     buffer.writeText(row, col, fitLeft, selected ? activeRowStyleOf(this.theme) : undefined);
     if (showRight) {
       let c = rightStart;
+      // diff 增删前景走 status-style 件 diffColor 单源（无 bold——R82「diff 增删前景无 bold」）
+      const addedFg = diffColor('added', this.theme);
+      const removedFg = diffColor('removed', this.theme);
       buffer.writeText(
         row,
         c,
         addedText,
-        selected ? selectedSpanStyleOf(this.theme, { fg: this.theme.diffAdded }) : { fg: this.theme.diffAdded },
+        selected ? selectedSpanStyleOf(this.theme, { fg: addedFg }) : { fg: addedFg },
       );
       c += stringWidth(addedText) + 1;
       buffer.writeText(
         row,
         c,
         removedText,
-        selected ? selectedSpanStyleOf(this.theme, { fg: this.theme.diffRemoved }) : { fg: this.theme.diffRemoved },
+        selected ? selectedSpanStyleOf(this.theme, { fg: removedFg }) : { fg: removedFg },
       );
     }
   }
@@ -855,8 +858,13 @@ export class DiffViewer implements OverlayContent {
     wrap?: WrapSlice,
   ): void {
     if (room <= 0) return; // 极窄窗（槽区占满）——内容位零预算不写（带已由 caller pre-fill 铺就）
+    // 孤立 del/add 整行前景（diffColor 单源——无 bold）
     const fg: ColorValue | undefined =
-      body.kind === 'del' ? this.theme.diffRemoved : body.kind === 'add' ? this.theme.diffAdded : undefined;
+      body.kind === 'del'
+        ? diffColor('removed', this.theme)
+        : body.kind === 'add'
+          ? diffColor('added', this.theme)
+          : undefined;
     const bg = band?.bg; // undefined = 无带腿（16 档降采）——纯前景现状
     const style: CellStyle | undefined =
       fg === undefined ? (bg === undefined ? undefined : { bg }) : bg === undefined ? { fg } : { fg, bg };

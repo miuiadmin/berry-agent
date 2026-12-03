@@ -312,7 +312,7 @@ describe('WebUiRoot主面活体环', () => {
     es.emit({ kind: 'display', sessionId: 's-1', payload: { type: 'agent_start' } });
     es.emit({ kind: 'display', sessionId: 's-1', payload: { type: 'agent_end', status: 'completed' } });
     await waitFor(() => {
-      expect(screen.queryByText(/^用时 .+ · 工具/)).toBeNull();
+      expect(screen.queryByText(/^用时 .+ • 工具/)).toBeNull(); // R99：段间 • （contracts runRecapLine 单源随动）
     });
     // 工具 run completed：成功收尾行在场（R29/spec-95 Codex 形——62s 恒显标签，
     // 时刻段随浏览器时制不钉字面）
@@ -328,7 +328,7 @@ describe('WebUiRoot主面活体环', () => {
       sessionId: 's-1',
       payload: { type: 'agent_end', status: 'completed', durationMs: 62_000 },
     });
-    await screen.findByText(/^用时 1m 2s · .+ · 工具 1 次$/);
+    await screen.findByText(/^用时 1m 2s • .+ • 工具 1 次$/);
     // 取消形：取消收尾行在场（取消不设纯对话轮缺席——用户主动行为恒有回响）
     es.emit({ kind: 'display', sessionId: 's-1', payload: { type: 'agent_start' } });
     es.emit({ kind: 'display', sessionId: 's-1', payload: { type: 'agent_end', status: 'aborted' } });

@@ -64,17 +64,24 @@ export { formatTokensCompact } from './tui/index.js';
 export type { OnboardingDecision, OnboardingPanelOptions } from './tui/index.js';
 export { buildOnboardingLines, normalizeOnboardingKey, runOnboardingPanel } from './tui/index.js';
 // 配置向导提问器契约（onboarding ob-3 /setup 向导交互接口；2026-09-28 模型
-// 渠道批 C-3 v2：desc 位 + multiselect 法 + 录入明文翻裁）：host 流程件
+// 渠道批 C-3 v2：desc 位 + multiselect 法 + 录入明文翻裁；2026-12-03 TUI 对标
+// Codex 批 R193 逐级返回 / R194 录入屏 / R195 八法 form）：host 流程件
 // （runSetupWizard）与 TUI 副屏实装（tui/panels/setup-wizard 相态机）
 // 两消费面同一契约——接口居本面（host → channels 既有边零新边）
 export type {
+  WizardBack,
   WizardSelectItem,
   WizardSelectRequest,
   WizardMultiselectRequest,
   WizardTextRequest,
   WizardConfirmRequest,
+  WizardFormField,
+  WizardFormRequest,
+  WizardOutroTone,
   WizardPrompter,
 } from './wizard-prompter.js';
+// 逐级返回哨兵（R193——值导出：host 流程件按层路由 BACK 与中止分立判别）
+export { WIZARD_BACK } from './wizard-prompter.js';
 export { FileMentionSource } from './tui/index.js';
 export type {
   FileMentionSourceOptions,
@@ -105,7 +112,7 @@ export { readGitHead, gitHeadCompactLabel } from './tui/status/footer.js';
 export type { GitHeadInfo } from './tui/status/footer.js';
 // 工作区路径 ~ 相对化呈现形（挖掘 44 轮件 C）：tui-entry /status 装配位
 // openStatusPanel 现算注入——readGitHead「本面随真实件外消费扩」先例同律
-export { homeRelativePath } from './tui/panels/status-viewer.js';
+export { homeRelativePath, permissionsValue } from './tui/panels/status-viewer.js';
 // ⎇ 槽统计腿真身工厂（挖掘 39 轮件 II——host 装配注入；纯函数族测试直测不经此）
 export { createDefaultGitQuery } from './tui/status/branch-stats.js';
 // 原生剪贴板腿真身工厂（挖掘 40 轮件 A——host 装配注入；计划纯函数/桩面测试直测不经此）
@@ -116,6 +123,9 @@ export { createClipboardImageReader } from './tui/backend/clipboard-image.js';
 export type { ClipboardImagePayload, ClipboardImageReader } from './tui/backend/clipboard-image.js';
 // 高度帽公式（R3 批 10j 引入；第六轮批 D2 起 host 装配注入已撤——backend 构造期/resize 现值单源；本转发位留 SDK 公开面）
 export { editorHeightCap } from './tui/index.js';
+// 键位覆盖值形判（Wave 8 R152 ①——host/settings-store 读侧与 keys/registry 解析预检共用单源：
+// 两处不得各写一份校验；DAG 查 3 只许 host 走本公开面——`./tui/status/footer.js` 直出先例同形）
+export { keybindingValueProblem } from './tui/keys/registry.js';
 // fuzzy 子序列过滤（R6 批 10j——host 命令名补全源消费）
 export { fuzzyFilter } from './tui/index.js';
 // 主题档类型（批 10g——host settings theme 键值面消费位；/themes 批扩自定义
@@ -126,6 +136,9 @@ export { isValidCustomThemeName, listCustomThemeNames, loadCustomThemeColors } f
 // host settings-store 读侧校验 + tui-entry 装配铸集两消费位）
 export type { NotifyTrigger } from './tui/index.js';
 export { NOTIFY_TRIGGER_VALUES } from './tui/index.js';
+// 通知时机条件（R73——settings notifyCondition 键值域单源：读侧校验 + tui-entry 装配）
+export type { NotifyCondition } from './tui/index.js';
+export { NOTIFY_CONDITION_VALUES } from './tui/index.js';
 // 活动指示样式（R21——settings 第九键 activityIndicator 值域单源：读侧校验 +
 // tui-entry 装配两消费位）
 export type { ActivityIndicatorStyle } from './tui/index.js';
@@ -150,3 +163,7 @@ export { registerToolRenderer, lookupToolRenderer } from './renderers.js';
 // 编解码 + admit/游标纯逻辑四件。后端实装（事件外推/请求受理/出站队列）随批
 // 13b；stdio 传输归宿主 serve、HTTP+SSE/MCP 归 core:sdk 件〔plugins/sdk/ 13e——④批量迁移 D 腿迁位〕）
 export * from './sdk/index.js';
+// 链接呈现族进程级注入位（R105 ①——2026-12-03 07 篇 L274 3c 规范先行；tui/ 面转发——
+// host tui-entry 装配位消费：终端分档探测 + 一次定格；纯转发）
+export { detectHyperlinkCarrier, hyperlinkEnvOf, configureProcessLinkContext } from './tui/index.js';
+export type { HyperlinkEnv, LinkDisplay, LinkRenderContext } from './tui/index.js';

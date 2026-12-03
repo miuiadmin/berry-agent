@@ -9,10 +9,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CellGrid, type CellBuffer, type InputEvent, type MouseEvent } from '../../engine/index.js';
-import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES } from './history-viewer.js';
+import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES, type HistoryViewerOptions } from './history-viewer.js';
 import { Keymap } from '../keys/registry.js';
 import type { AgentMessage } from '../../../contracts/index.js';
-import { sessionColor, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
+import { sessionColor, DARK_PALETTE, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
 
 /* ---------------- 工厂与便捷 ---------------- */
 
@@ -79,7 +80,12 @@ const COLS = 40;
 const ROWS = 10;
 
 /** 装配：事件副作用经 log 串账（exit / interrupt / quit 三柄时序可断言）+ onCopy 捕获（选区复制断言面） */
-function rig(messages: readonly AgentMessage[], rows = ROWS, keybindings?: Readonly<Record<string, string>>) {
+function rig(
+  messages: readonly AgentMessage[],
+  rows = ROWS,
+  keybindings?: Readonly<Record<string, string>>,
+  linkContext?: LinkRenderContext,
+) {
   const log: string[] = [];
   const copies: string[] = [];
   const viewer = new HistoryViewer({
@@ -91,6 +97,7 @@ function rig(messages: readonly AgentMessage[], rows = ROWS, keybindings?: Reado
     onQuit: () => log.push('quit'),
     onCopy: (text) => copies.push(text),
     ...(keybindings !== undefined ? { keymap: new Keymap(keybindings) } : {}),
+    ...(linkContext !== undefined ? { linkContext } : {}),
   });
   const render = (): CellGrid => {
     const grid = new CellGrid(COLS, rows);
@@ -154,7 +161,7 @@ describe('回看器行集构建（同一渲染管线——零第二渲染器）'
     });
     const grid = new CellGrid(COLS, ROWS);
     viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
-    const bg = probed.userMessageBg;
+    const bg = probed.historyPromptBg; // R83：历史 user 块带改取 historyPromptBg（回看器走同一管线）
     // 行 2 三明治前置空行：整行染（col 0 到右缘——空行补底腿）
     expect(grid.getCell(2, 0)?.style.bg).toBe(bg);
     expect(grid.getCell(2, COLS - 1)?.style.bg).toBe(bg);
@@ -1057,53 +1064,78 @@ describe('回看器分页加载（onLoadOlder 注入——占位四态 / 到顶�
     expect(pending.log).toContain('repaint'); // 换装请帧（requestRepaint 串账）
   });
 
-  it('加载位转轮（R21——braille 转轮迁历史加载位）：在飞 `⠋ 正在加载更早…` 首帧 accent + 钟推帧 + 帧请求柄；动效关静态 ◌', () => {
+  it('加载行微光（R77——07 篇 L283：`↑ ` accent 前缀 + 通用微光文案；braille 为可选样式）：缺省形非真彩整段 dim 零帧；truecolor 带内样式随 now 变 + 32ms 请帧；动效关纯文本', () => {
     let t = 9_000;
     const schedule = vi.fn();
-    const viewer = new HistoryViewer({
-      sessionId: SESSION,
-      messages: manyUsers(3),
-      columns: COLS,
-      onExit: () => {},
-      onLoadOlder: () => new Promise(() => {}), // 永不回执——loading 态钉住
-      nextBeforeSeq: 7,
-      now: () => t,
-      scheduleFrame: schedule,
-    });
-    const render = (): CellGrid => {
-      const grid = new CellGrid(COLS, ROWS);
-      viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
-      return grid;
+    const mk = (opts: Partial<HistoryViewerOptions> = {}): { viewer: HistoryViewer; render: () => CellGrid } => {
+      const viewer = new HistoryViewer({
+        sessionId: SESSION,
+        messages: manyUsers(3),
+        columns: COLS,
+        onExit: () => {},
+        onLoadOlder: () => new Promise(() => {}), // 永不回执——loading 态钉住
+        nextBeforeSeq: 7,
+        now: () => t,
+        scheduleFrame: schedule,
+        ...opts,
+      });
+      const render = (): CellGrid => {
+        const grid = new CellGrid(COLS, ROWS);
+        viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
+        return grid;
+      };
+      return { viewer, render };
     };
-    viewer.handleEvent(key('home')); // 到顶触发（在飞）
-    let grid = render();
-    expect(readRow(grid, 1, COLS)).toContain('⠋ 正在加载更早…'); // 修前红锚：旧形无字形前缀
-    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // 字形 accent
-    expect(grid.getCell(1, 2)?.style?.dim).toBe(true); // label dim
+    // 缺省 bullet 形（DEFAULT_THEME 16 档——shimmer 缺席）：`↑ ` accent + 文案整段 dim、零帧调度
+    const plain = mk();
+    plain.viewer.handleEvent(key('home'));
+    let grid = plain.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…'); // 修前红锚：旧形 `⠋ 正在加载更早…`
+    expect(grid.getCell(1, 0)?.grapheme).toBe('↑');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true);
+    expect(schedule).not.toHaveBeenCalled(); // 非真彩整段静态 dim——零帧
+    // truecolor 档：文案经通用扫光——带外基色恒 bold、带内样式随 now 变；渲染期 32ms 请帧
+    const theme = resolveTheme(
+      { ...DARK_PALETTE, colors: { ...DARK_PALETTE.colors, text: { r: 216, g: 222, b: 233 } } },
+      'truecolor',
+      { r: 30, g: 30, b: 30 },
+    );
+    const shiny = mk({ theme });
+    shiny.viewer.handleEvent(key('home'));
+    grid = shiny.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(theme.accent); // 前缀仍 accent（主题派生——truecolor 档 #63a8f8）
+    expect(grid.getCell(1, 2)?.style?.bold).toBe(true); // 带外基色恒 bold
+    const before = grid.getCell(1, 8)?.style?.fg;
+    expect(schedule).toHaveBeenLastCalledWith(32);
+    t += 1000; // 通用扫光 2s 周期——相位 0.5 → 带过境
+    grid = shiny.render();
+    expect(grid.getCell(1, 8)?.style?.fg).not.toBe(before);
+    expect(schedule).toHaveBeenLastCalledWith(32);
+    // 动效关：`↑ ` accent 静态 + 文案纯文本（零 dim / 零 bold）、零帧调度
+    const quietCalls = schedule.mock.calls.length;
+    const quiet = mk({ animationsEnabled: false });
+    quiet.viewer.handleEvent(key('home'));
+    grid = quiet.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(1, 2)?.style?.bold).toBeUndefined();
+    expect(schedule.mock.calls.length).toBe(quietCalls);
+    // braille 可选样式（settings activityIndicator=braille）：R21 原形维持——转轮帧 accent + 文案 dim + 帧界对齐请帧
+    const wheel = mk({ activityIndicator: 'braille' });
+    wheel.viewer.handleEvent(key('home'));
+    grid = wheel.render();
+    expect(readRow(grid, 1, COLS)).toContain('⠋ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true);
     expect(schedule).toHaveBeenLastCalledWith(100); // elapsed 0 → 下一帧界 100ms
     t += 100;
-    expect(readRow(render(), 1, COLS)).toContain('⠙ 正在加载更早…');
+    expect(readRow(wheel.render(), 1, COLS)).toContain('⠙ 正在加载更早…');
     t += 250;
-    render();
+    wheel.render();
     expect(schedule).toHaveBeenLastCalledWith(50); // elapsed 350 → 帧界 400 剩 50
-    // 动效关：静态 ◌ + 零帧调度
-    const quiet = new HistoryViewer({
-      sessionId: SESSION,
-      messages: manyUsers(3),
-      columns: COLS,
-      onExit: () => {},
-      onLoadOlder: () => new Promise(() => {}),
-      nextBeforeSeq: 7,
-      now: () => t,
-      animationsEnabled: false,
-      scheduleFrame: schedule,
-    });
-    quiet.handleEvent(key('home'));
-    const quietCalls = schedule.mock.calls.length;
-    const g2 = new CellGrid(COLS, ROWS);
-    quiet.render(g2, { row: 0, col: 0, width: COLS, height: ROWS });
-    expect(readRow(g2, 1, COLS)).toContain('◌ 正在加载更早…');
-    expect(schedule.mock.calls.length).toBe(quietCalls);
   });
 
   it('到顶触发 prepend：done 占位 + 更早页上方就位 + 视口锚定不跳 + 游标收账', async () => {
@@ -1368,5 +1400,68 @@ describe('R183 回看器 Esc 二态、选择态键位、书签恢复、页脚分
     });
     emptyViewer.handleEvent(text('e'));
     expect(notices).toEqual(['没有可编辑的早先消息']);
+  });
+});
+
+describe('HistoryViewer 只读副屏显示消费位（07 篇 L253 落码注⑥勘正——乙 N3）', () => {
+  it('乙 N3：回看器帧内思考标签与工具卡省略行均不含「展开」提示段及册缺省键名（修前红：未注入 keyText 回退册缺省 ctrl+x t / ctrl+x o）', () => {
+    const messages: AgentMessage[] = [
+      userMsg('问一下'),
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '先想一下' },
+          { type: 'toolCall', id: 'tc-n3', name: 'bash', arguments: { command: 'ls' } },
+        ],
+        usage,
+        stopReason: 'toolUse',
+        timestamp: 2,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'tc-n3',
+        toolName: 'bash',
+        content: [
+          {
+            type: 'text',
+            text: 'Exit code: 0\n--- stdout ---\n' + Array.from({ length: 8 }, (_, i) => `输出${i + 1}`).join('\n'),
+          },
+        ],
+        isError: false,
+        timestamp: 3,
+      },
+      assistantMsg('答复正文'),
+    ];
+    const viewer = new HistoryViewer({
+      sessionId: SESSION,
+      messages,
+      columns: 80,
+      onExit: () => {},
+    });
+    const grid = new CellGrid(80, 24);
+    viewer.render(grid, { row: 0, col: 0, width: 80, height: 24 });
+    const body = Array.from({ length: 22 }, (_, i) => readRow(grid, i + 1, 79)).join('\n');
+    expect(body).toContain('思考'); // 思考标签在场
+    expect(body).toContain('先想一下'); // 思考内容预览照出
+    expect(body).toContain('+5 行'); // 工具卡省略行在场（8 − 3 = 5）
+    expect(body).not.toContain('展开'); // 修前红：思考标签与工具卡省略行均带「（ctrl+x t/o 展开）」
+    expect(body).not.toContain('ctrl+x t');
+    expect(body).not.toContain('ctrl+x o');
+  });
+});
+
+/* ---------------- R105 链接呈现上下文（回看器路——2026-12-03 07 篇 L274 ①② 三路同注） ---------------- */
+
+describe('回看器链接呈现档（R105——页级 LiveTranscript 构造注入，与主屏流式 / 定稿两路同注）', () => {
+  const LINK_TEXT = '见 [文档](https://e.com/p) 尾';
+
+  it('WithDestination 注入：回看器行集显 `label (url)`；缺席注入沿进程级槽缺省只出 label', () => {
+    const withDest = rig([assistantMsg(LINK_TEXT)], ROWS, undefined, { linkDisplay: 'with-destination' });
+    const lines = Array.from({ length: ROWS }, (_, r) => readBody(withDest.render(), r));
+    expect(lines).toContain('• 见 文档 (https://e.com/p) 尾');
+    const dflt = rig([assistantMsg(LINK_TEXT)]);
+    const plain = Array.from({ length: ROWS }, (_, r) => readBody(dflt.render(), r));
+    expect(plain).toContain('• 见 文档 尾');
+    expect(plain.join('\n')).not.toContain('https://e.com/p');
   });
 });

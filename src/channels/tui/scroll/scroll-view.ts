@@ -54,6 +54,16 @@ export interface ScrollViewOptions {
    * 基类裸文本写出零漂，覆写子类自理样式不受扰。
    */
   readonly lineStyle?: (line: string) => Readonly<CellStyle> | undefined;
+  /**
+   * per-line 续行偏移（R87——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇
+   * L206 `ScrollView` per-line 续行偏移批注 + L293 `/status` 排版批注；对标来源
+   * status/format.rs:16-82 `FieldFormatter.continuation`——值列对齐续行）：
+   * 按逻辑行下标返该行续段的前置缩进列数（foldWidth = 本帧折宽——值列宽 ≤ 0
+   * 回退 2 空格外缩进一类判据由 provider 自持）；0 = 无缩进。在场时**取代**
+   * hangingIndent 档（两档分立——同开以本档为准）；宽字素在缩进后装不下
+   * （任一段超宽）回退该行无续行重排（对标来源 card.rs:968-976 同律）。
+   */
+  readonly continuationIndent?: (line: number, foldWidth: number) => number;
 }
 
 /**
@@ -81,6 +91,10 @@ export class ScrollView implements Renderable {
   private readonly hangingIndent: boolean;
   /** 行样式档 provider（消费位选开——命中行 writeSlice 整行着样式） */
   private readonly lineStyle: ((line: string) => Readonly<CellStyle> | undefined) | undefined;
+  /** per-line 续行偏移 provider（R87——在场时取代 hangingIndent 档） */
+  private readonly continuationIndent: ((line: number, foldWidth: number) => number) | undefined;
+  /** 回退无续行重排的行集（R87——按折宽分槽；宽字素装不下的行，写出位零缩进） */
+  private readonly refoldedLines = new Map<number, ReadonlySet<number>>();
   /** 滚动通知（装配层接重绘请求） */
   onScroll?: () => void;
 
@@ -88,6 +102,7 @@ export class ScrollView implements Renderable {
     this.maxHeight = options.maxHeight;
     this.hangingIndent = options.hangingIndent ?? false;
     this.lineStyle = options.lineStyle;
+    this.continuationIndent = options.continuationIndent;
   }
 
   /* ---------------- 数据面 ---------------- */
@@ -212,9 +227,10 @@ export class ScrollView implements Renderable {
   protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
     const line = this.lines[seg.line] ?? '';
     const text = line.slice(seg.startCol, seg.startCol + seg.length);
-    // 悬挂缩进：续行段（startCol>0）前置钳制宽空格——与 visualMap 共用 hangingIndentCols
-    //（须修 #9：极窄宽 width=2 时钳为 1、foldWidth≤1 时退 0，防续行正文越出 region 被静默吞掉）
-    const indentCols = seg.startCol > 0 ? this.hangingIndentCols(this.lastFoldWidth) : 0;
+    // 悬挂缩进：续行段（startCol>0）前置钳制宽空格——与 visualMap 共用 continuationColsOf
+    //（须修 #9：极窄宽 width=2 时钳为 1、foldWidth≤1 时退 0，防续行正文越出 region 被静默吞掉；
+    // R87：per-line 档在场时取该行偏移——值列对齐续行）
+    const indentCols = seg.startCol > 0 ? this.continuationColsOf(seg.line, this.lastFoldWidth) : 0;
     const indent = indentCols > 0 ? ' '.repeat(indentCols) : '';
     // 行样式档：provider 按逻辑行判（全段一致——非按视觉段），未命中裸文本
     const style = this.lineStyle?.(line);
@@ -322,10 +338,51 @@ export class ScrollView implements Renderable {
     return map.length > this.viewportHeight && col === this.lastWidth - 1;
   }
 
-  /** 续行悬挂缩进列数（单源钳制——writeSlice 与 visualMap 共用：极窄宽留至少 1 列正文，foldWidth ≤ 1 退 0） */
-  private hangingIndentCols(foldWidth: number): number {
+  /**
+   * 续行缩进列数（单源钳制——writeSlice 与 visualMap 共用：极窄宽留至少 1 列正文，
+   * foldWidth ≤ 1 退 0）：per-line 档（R87）在场取该行偏移（负值钳 0）；否则
+   * 悬挂缩进档常量 2。
+   */
+  private continuationColsOf(line: number, foldWidth: number): number {
+    if (this.continuationIndent !== undefined) {
+      if (this.refoldedLines.get(foldWidth)?.has(line)) return 0; // 已回退无续行重排的行
+      return Math.min(Math.max(0, this.continuationIndent(line, foldWidth)), Math.max(0, foldWidth - 1));
+    }
     if (!this.hangingIndent) return 0;
     return Math.min(HANGING_INDENT_COLS, Math.max(0, foldWidth - 1));
+  }
+
+  /**
+   * per-line 续行偏移折叠（R87）：逐逻辑行取偏移折行（段 line 号回填——单行
+   * 折叠产物 line 恒 0）；宽字素在缩进后装不下（任一段超折宽）→ 该行回退无
+   * 续行重排（对标来源 card.rs:968-976）。
+   */
+  private buildPerLineIndentMap(foldWidth: number): VisualSegment[] {
+    const out: VisualSegment[] = [];
+    const refolded = new Set<number>();
+    this.lines.forEach((line, index) => {
+      const indent =
+        this.refoldedLines.get(foldWidth)?.has(index) === true
+          ? 0
+          : Math.min(Math.max(0, this.continuationIndent!(index, foldWidth)), Math.max(0, foldWidth - 1));
+      let segments = buildVisualLineMap([line], foldWidth, indent > 0 ? { subsequentIndent: indent } : undefined);
+      // 续段可用宽 = 折宽 − 缩进：宽字素在缩进后装不下（续段超可用宽）→ 回退无续行重排
+      if (indent > 0 && segments.some((segment) => segment.startCol > 0 && segment.width > foldWidth - indent)) {
+        segments = buildVisualLineMap([line], foldWidth);
+        refolded.add(index);
+      }
+      for (const segment of segments) out.push({ ...segment, line: index });
+    });
+    this.refoldedLines.set(foldWidth, refolded);
+    return out;
+  }
+
+  /**
+   * 逻辑行续段缩进列数（子类覆写 writeSlice 的写出同源——R87：per-line 档钳制值，
+   * 折宽 = 本帧实测折宽；基类 writeSlice 同一算式）
+   */
+  protected continuationColsOfLine(line: number): number {
+    return this.continuationColsOf(line, this.lastFoldWidth);
   }
 
   /** 折叠缓存取（行集引用 + 折宽双键——分槽并存） */
@@ -336,11 +393,20 @@ export class ScrollView implements Renderable {
     if (this.cacheLines !== this.lines) {
       this.cacheLines = this.lines;
       this.cacheMaps.clear();
+      this.refoldedLines.clear(); // 回退行集随缓存同失效
     }
     let map = this.cacheMaps.get(foldWidth);
     if (map === undefined) {
-      const indentCols = this.hangingIndentCols(foldWidth);
-      map = buildVisualLineMap(this.lines, foldWidth, indentCols > 0 ? { subsequentIndent: indentCols } : undefined);
+      map =
+        this.continuationIndent !== undefined
+          ? this.buildPerLineIndentMap(foldWidth) // R87：per-line 档（取代悬挂缩进档）
+          : buildVisualLineMap(
+              this.lines,
+              foldWidth,
+              this.continuationColsOf(0, foldWidth) > 0
+                ? { subsequentIndent: this.continuationColsOf(0, foldWidth) }
+                : undefined,
+            );
       this.cacheMaps.set(foldWidth, map);
     }
     return map;

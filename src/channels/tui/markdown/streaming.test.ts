@@ -204,8 +204,10 @@ describe('StreamingMarkdown 流式直推', () => {
     s.update('# 标\n\n> ```md\n> | a |\n> | --- |\n> ```\n> x\n');
     const f2 = rowsOf(s, 40);
     expect(f2[0]).toBe('# 标'); // 冻结面前缀不改写
-    expect(f2).not.toEqual(['# 标', '', '> | a |', '> | --- |']); // 引用翻转（table + gap + 段）
-    expect(f2.join('\n')).toContain('> x'); // 解包后段落子块同前缀呈现
+    expect(f2).not.toEqual(['# 标', '', '> | a |', '> | --- |']); // 引用翻转（code → 表格）
+    // 解包后的 '> x' 散文行按 GFM 表体连续律并入单列表为数据行（2026-12-03 R103 ① 翻档；
+    // 修前为段落子块 '> x'——Codex 仅多列表剥 spillover 伪行）
+    expect(f2).toEqual(['# 标', '', '>  a', '> ━━━━━', '>  x']);
   });
 
   it('稳定面之回持形（R33）：PendingHeader / Confirmed 表格 / 可变围栏 / 无换行尾 → 止于回持起点前', () => {
@@ -335,11 +337,11 @@ describe('StreamingMarkdown 计数算术（渲染热路径 D2——计数腿不�
     //（修前 3：R31 块级判据下尾子块段落不稳）
     expect(s.stableLineCount(40)).toBe(4);
     const rows = s.rowsFor(40).map((row) => row.map((cell) => cell.grapheme).join(''));
-    expect(rows).toEqual(['# 标', '', '- 甲', '- 乙']); // 甲乙之间无空行
+    expect(rows).toEqual(['# 标', '', '• 甲', '• 乙']); // 甲乙之间无空行（R102 ①：`• ` 标记）
     // 源文空行隔项也紧凑（R-3 收窄——松散位消费退役，单行项恒零空距）
     const loose = new StreamingMarkdown();
     loose.update('- 甲\n\n- 乙\n');
-    expect(loose.rowsFor(40).map((row) => row.map((cell) => cell.grapheme).join(''))).toEqual(['- 甲', '- 乙']);
+    expect(loose.rowsFor(40).map((row) => row.map((cell) => cell.grapheme).join(''))).toEqual(['• 甲', '• 乙']);
   });
 
   it('硬钉值（R33 改钉）：零行块空行算术 / 开栏已换行代码行即稳 / 未换行段落尾不入稳定面', () => {

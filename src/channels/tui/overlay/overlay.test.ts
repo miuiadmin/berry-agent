@@ -237,26 +237,28 @@ describe('SelectPanel', () => {
     expect(results).toEqual([]);
   });
 
-  it('渲染：铺底空格遮下层 + 高亮行 `› ` 沟槽填充形（16 档 inverse 回退）+ 说明右对齐 + 标题 accent（R29/spec-12 翻档）', () => {
+  it('渲染：铺底空格遮下层 + 高亮行 `› ` 沟槽填充形（16 档 inverse 回退）+ 说明描述列 + 标题 accent（R29/spec-12 翻档；B7 R165 右对齐制退役）', () => {
     const panel = new SelectPanel({ title: '标题', options });
     const grid = new CellGrid(24, 5);
     grid.writeText(1, 0, '████████████████████████'); // 下层主树文字
-    panel.render(grid, { row: 0, col: 0, width: 24, height: 4 }); // 1 标题 + 3 选项
+    panel.render(grid, { row: 0, col: 0, width: 24, height: 4 }); // 1 标题 + 3 选项（4 行区域：头间隙按让位序让出——R168）
     expect(readRow(grid, 0, 24)).toBe('标题');
-    expect(readRow(grid, 1, 24)).toBe('› 选项甲          hint-a'); // `› ` 沟槽 + 右对齐说明
+    // `› ` 沟槽 + 编号沟槽（B7 冷读清偿——R165 ④「SelectPanel 行形改编号沟槽」）+ 说明描述列
+    // （B7 R165：SelectPanel 建在 ListSelectionView 之上——hint 自 max 名称宽 `› 1. 选项甲` 11 + 2 = 13 列左起）
+    expect(readRow(grid, 1, 24)).toBe('› 1. 选项甲  hint-a');
     // 高亮行 label 段：缺省 16 档主题 → inverse + bold（修前红：fg accent 两空格——R-6 形）
     expect(grid.getCell(1, 0)?.grapheme).toBe('›');
     expect(grid.getCell(1, 2)?.style?.inverse).toBe(true);
     expect(grid.getCell(1, 2)?.style?.bold).toBe(true);
     expect(grid.getCell(1, 2)?.style?.fg).toBeUndefined();
     expect(grid.getCell(1, 23)?.style?.inverse).toBe(true); // 整行反显到右缘
-    expect(grid.getCell(1, 18)?.style?.inverse).toBe(true); // 说明段同底（次级段——不 bold）
-    expect(grid.getCell(1, 18)?.style?.bold).toBeUndefined();
-    expect(grid.getCell(1, 18)?.style?.dim).toBeUndefined();
-    expect(readRow(grid, 2, 24)).toBe('  选项乙');
+    expect(grid.getCell(1, 13)?.style?.inverse).toBe(true); // 说明段同底（次级段——不 bold；hint 自 col 13 起）
+    expect(grid.getCell(1, 13)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(1, 13)?.style?.dim).toBeUndefined();
+    expect(readRow(grid, 2, 24)).toBe('  2. 选项乙'); // 未选中：两空格缩进 + 编号（R165 ④）
     expect(grid.getCell(2, 2)?.style?.fg).toBeUndefined(); // 未选中行默认前景
-    // 铺底遮蔽：选项行右侧无主树 █ 残留（未写格 = null，写格空格遮下层）
-    const cell = grid.getCell(1, 17);
+    // 铺底遮蔽：选项行右侧（hint 尾 col 19 起）无主树 █ 残留（未写格 = null，写格空格遮下层）
+    const cell = grid.getCell(1, 19);
     expect(cell?.grapheme).toBe(' ');
   });
 

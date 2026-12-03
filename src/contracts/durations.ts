@@ -20,6 +20,13 @@
  * 件卡耗时等其余消费面的既有格式，两者分职）；③文案标签门 >60s 两级制退役
  * （已知时长恒显标签）；④全宽 `──` 补齐形退役——缩进与 dim 归 TUI 渲染位
  * turnRecapLine、居中弱化归 SPA Transcript，本件只出词面。
+ *
+ * 2026-12-03 R99 收尾行残量（TUI 对标 Codex 批 3c 规范先行——07 篇 L302／L345
+ * 与 03 篇 §10.4 同笔；对标来源 history_cell/separators.rs:102-141 `join(" • ")`
+ * 与 :173-200 指标段）：成功形段间串接符 ` · ` 改 **` • `**；工具段携累计时长
+ * `工具 N 次（<累计时长>）`，新增模型调用段 `模型 N 次（<累计时长>）`——
+ * 段序 用时 / 完成时刻 / 工具 / 模型 / 重试；累计时长在场才出括号段（缺席 /
+ * 零值不虚报）。WebSocket／TTFT／TBT 不做。
  */
 
 /**
@@ -168,6 +175,27 @@ export interface RunRecapInput {
   readonly nowMs?: number;
   /** 时制（缺席 = 24 小时制；系统钟设置随行由调用侧 detectHourCycle 探测后传入——本件纯函数零 env 读） */
   readonly hourCycle?: ClockHourCycle;
+  /**
+   * 工具累计时长毫秒（R99——`tool_execution_start/end` durationMs 的 run 级累计；
+   * TUI 侧本地观察账〔注入钟起止差〕）：在场（> 0）即出 `工具 N 次（<累计时长>）`；
+   * null / 缺席 / ≤0 = 括号段省（诚实缺席不虚报 0s）。
+   */
+  readonly toolDurationMs?: number | null;
+  /**
+   * 模型调用计数（R99——`llm/usage` 的 run 级次数；TUI 侧按 assistant 消息
+   * message_end 计）：> 0 才出模型调用段。
+   */
+  readonly modelCallCount?: number;
+  /** 模型调用累计时长毫秒（R99——`llm/usage` elapsedMs 的 run 级累计；TUI 侧本地观察账）：在场才出括号段 */
+  readonly modelDurationMs?: number | null;
+}
+
+/** 收尾行段间串接符（R99——对标来源 separators.rs `join(" • ")`） */
+const RECAP_SEGMENT_JOINER = ' • ';
+
+/** 累计时长括号段（在场且 > 0 才出——缺席不虚报） */
+function recapDurationParen(durationMs: number | null | undefined): string {
+  return typeof durationMs === 'number' && durationMs > 0 ? `（${formatElapsedRecap(durationMs)}）` : '';
 }
 
 /**
@@ -189,19 +217,28 @@ export function runRecapSegments(input: RunRecapInput): string[] {
   if (typeof input.completedAt === 'number') {
     segments.push(formatCompletedClock(input.completedAt, input.nowMs, input.hourCycle ?? 'h23'));
   }
-  if (input.toolCount > 0) segments.push(`工具 ${input.toolCount} 次${partialNote}`);
+  // R99：工具段携累计时长括号段（在场才出）、模型调用段（计数 > 0 才出）——
+  // 段序 用时 / 完成时刻 / 工具 / 模型 / 重试
+  if (input.toolCount > 0)
+    segments.push(`工具 ${input.toolCount} 次${recapDurationParen(input.toolDurationMs)}${partialNote}`);
+  if ((input.modelCallCount ?? 0) > 0) {
+    segments.push(`模型 ${input.modelCallCount} 次${recapDurationParen(input.modelDurationMs)}${partialNote}`);
+  }
   if (input.retryCount > 0) segments.push(`重试 ${input.retryCount}${partialNote}`); // 段形随规范真源：重试段无「次」字
   return segments;
 }
 
 /**
- * run 收尾行整行（R29/spec-95 裸词面 `用时 1m 2s · 14:32 · 工具 3 次 · 重试 1`
- * ——`── ` 段头段尾壳与 >60s 文案标签门两形退役）：缩进（2 列）与 dim 归 TUI
+ * run 收尾行整行（R29/spec-95 裸词面 → R99 段间 ` • `：`用时 1m 2s • 14:32 •
+ * 工具 3 次（12s） • 模型 2 次（8s） • 重试 1`——`── ` 段头段尾壳与 >60s
+ * 文案标签门两形退役）：缩进（2 列）与 dim 归 TUI
  * 渲染位 turnRecapLine（turn-recap 块载体）、居中弱化归 SPA Transcript；webui
  * 侧无色直用。已知时长恒显标签（≤60s 不再返回空串纯线——对标来源
  * separators.rs:37-47 只要有时长或完成时刻即出标签）。段集空时返回空串（调用
  * 侧双零判据已拦，此形仅防御）。
  */
 export function runRecapLine(input: RunRecapInput): string {
-  return joinSegments(...runRecapSegments(input));
+  // R99：段间串接符 ` • `（对标来源 separators.rs join(" • ")）——与 joinSegments 的
+  // 「 · 」串接族（括号段／键位提示行等）分域
+  return runRecapSegments(input).join(RECAP_SEGMENT_JOINER);
 }

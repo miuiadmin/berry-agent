@@ -34,7 +34,6 @@ export {
 } from './view-stack.js';
 export {
   ABOVE_SLOT_SEGMENTS,
-  BELOW_SLOT_SEGMENTS,
   BottomArea,
   EMPTY_BOTTOM_STACK,
   LOW_YIELD_SEGMENT_IDS,
@@ -56,9 +55,11 @@ export {
   RenderedBlockCell,
   detailedBlockOf,
   identityOfBlock,
+  isLiveSlotCell,
   leadingGapOfCell,
   type BlockCellOptions,
   type LeadingGapAwareCell,
+  type LiveSlotAwareCell,
   type RenderedBlockCellOptions,
   type TranscriptCell,
 } from './transcript-cell.js';
@@ -72,3 +73,29 @@ export {
   type TranscriptContentAnchor,
   type TranscriptViewOptions,
 } from './transcript-view.js';
+// B7 统一选择列表（R165–R171）与视口纯函数收编件（fitIndicatorViewport / stepCursorWrap 单源）
+export {
+  DEFAULT_MAX_VISIBLE_ROWS,
+  ListSelectionView,
+  MIN_LIST_WIDTH_FOR_SIDE,
+  SIDE_CONTENT_GAP,
+  fitDescColumn,
+  normalizePastedQuery,
+  renderTabBar,
+  sideBySideLayoutWidths,
+  // N-5：fitDescColumn 公开签名的参数类型随函数出口——外部可具名调用
+  type ColumnConfig,
+  type DisplayRow,
+  type ListColumnWidthMode,
+  type ListConfirmationOptions,
+  type ListDescriptionLayout,
+  type ListRowDisplay,
+  type ListSearchMode,
+  type ListSelectionViewOptions,
+  type ListSurface,
+  type SelectionItem,
+  type SelectionSecondaryAction,
+  type SelectionTab,
+  type SideContentWidth,
+} from './list-selection-view.js';
+export { fitIndicatorViewport, stepCursorWrap, type IndicatorViewportFit } from './list-viewport.js';

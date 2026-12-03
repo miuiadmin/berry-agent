@@ -269,6 +269,62 @@ describe('ViewStack completion() 自动弹栈与 onClosed 单源幂等', () => {
   });
 });
 
+/* ---------------- settleTop：结算钩之后的同步补弹 ---------------- */
+
+describe('ViewStack settleTop——栈顶已结算即同步出栈（onInterruptKey 结算钩不经 routeEvent 的补弹；幂等 / 未完成零动作）', () => {
+  it('栈顶 completion 已离 active → 弹栈、onChange 与 onClosed 恰一次、返回 true；再调零动作返回 false', () => {
+    const stack = new ViewStack();
+    const onChange = vi.fn();
+    const onClosed = vi.fn();
+    stack.onChange = onChange;
+    const view = makeView({ onClosed });
+    const handle = stack.push(view);
+    expect(onChange).toHaveBeenCalledTimes(1); // 仅入栈通知
+    // 未结算：零动作
+    expect(stack.settleTop()).toBe(false);
+    expect(stack.size).toBe(1);
+    expect(handle.closed).toBe(false);
+    // 结算钩只置完成态（不经 routeEvent）→ 补弹：单源 closeEntry（onChange / onClosed 恰一次）
+    view.setCompletion('cancelled');
+    expect(stack.top).toBe(view); // 补弹前仍滞留栈顶（修前：后续按键全被已完成视图吃掉）
+    expect(stack.settleTop()).toBe(true);
+    expect(stack.size).toBe(0);
+    expect(handle.closed).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(stack.viewTransitionKeyGuard).toBeNull(); // 补弹不误武装 R94 守卫（N2-R2）
+    expect(stack.settleTop()).toBe(false); // 幂等：栈空零动作
+  });
+
+  it('accepted 与 cancelled 两态都补弹；未声明 completion() 的视图零动作；空栈返回 false', () => {
+    for (const completion of ['accepted', 'cancelled'] as const) {
+      const stack = new ViewStack();
+      const view = makeView();
+      stack.push(view);
+      view.setCompletion(completion);
+      expect(stack.settleTop(), completion).toBe(true);
+      expect(stack.size).toBe(0);
+    }
+    const bare = new ViewStack();
+    bare.push(makeView({ omitCompletion: true }));
+    expect(bare.settleTop()).toBe(false);
+    expect(bare.size).toBe(1);
+    expect(new ViewStack().settleTop()).toBe(false);
+  });
+
+  it('只弹栈顶：栈顶已结算时其下的前序视图不受影响并成为新栈顶', () => {
+    const stack = new ViewStack();
+    const parent = makeView();
+    stack.push(parent);
+    const child = makeView({ presentation: 'centered' });
+    stack.push(child);
+    child.setCompletion('accepted');
+    expect(stack.settleTop()).toBe(true);
+    expect(stack.size).toBe(1);
+    expect(stack.top).toBe(parent);
+  });
+});
+
 /* ---------------- R94 ActivationKeyGuard 完整平移验证 ---------------- */
 
 describe('ViewStack R94 ActivationKeyGuard 完整平移', () => {

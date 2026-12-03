@@ -10,8 +10,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyEvent } from '../../engine/index.js';
-import { CellGrid, stringWidth } from '../../engine/index.js';
-import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { CellGrid, colorRgb, stringWidth } from '../../engine/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import {
   DangerTierConfirm,
   DANGER_CONFIRM_TITLE,
@@ -95,6 +95,32 @@ describe('DangerTierConfirm 呈现', () => {
     expect(statementRow).toBeGreaterThan(0);
     expect(statementRow).toBeLessThan(warningRow);
     expect(grid.getCell(statementRow, 2)?.style?.fg).not.toBe(DEFAULT_THEME.error);
+  });
+
+  it('【主题 × 状态合流批修前红】警示段走 status 单源工厂 Failure 档：error 键 + 恒 bold（R82「status 消费位恒 bold」——danger 档确认面板）；自定义板 error 覆写随行', () => {
+    // 修前：警示段 `{ fg: error }` 无 bold——本锁红
+    const width = 90;
+    const { panel } = makeConfirm();
+    const grid = new CellGrid(width, panel.measure(width));
+    panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const warningRow = rowOf(grid, DANGER_CONFIRM_WARNING.slice(0, 6), width);
+    expect(grid.getCell(warningRow, 2)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    const statementRow = rowOf(grid, '直跑宿主', width);
+    expect(grid.getCell(statementRow, 2)?.style?.bold).toBeUndefined(); // 陈述段不染 bold
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
+    const customPanel = new DangerTierConfirm({
+      onConfirm: () => {},
+      onCancel: () => {},
+      sessionId: 'sess-abcdef1234567890',
+      onExit: () => {},
+      theme: custom,
+    });
+    const grid2 = new CellGrid(width, customPanel.measure(width));
+    customPanel.render(grid2, { row: 0, col: 0, width, height: grid2.rows });
+    expect(grid2.getCell(rowOf(grid2, DANGER_CONFIRM_WARNING.slice(0, 6), width), 2)?.style).toEqual({
+      fg: colorRgb('#040506'),
+      bold: true,
+    });
   });
 
   it('缺省光标落否定项（取消行带 ›——enter 不移动即取消）', () => {

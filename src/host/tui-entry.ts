@@ -21,7 +21,7 @@
  * 信号路径独立：SIGINT①/SIGTERM → onGraceful → runtime.shutdown → exit(0)
  * （main.ts 编舞；本件 closer 注册保证出屏复原在该路径同样执行）。
  */
-import { basename, join, resolve as resolvePath } from 'node:path';
+import { basename, join, relative, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
 import { constants, accessSync } from 'node:fs';
 import { clampTitleText } from '../persist/index.js';
@@ -51,6 +51,7 @@ import {
   TuiBackend,
 } from '../channels/index.js';
 import type { AskSettledNotice, TerminalIO } from '../channels/index.js';
+import { configureProcessLinkContext, detectHyperlinkCarrier, hyperlinkEnvOf } from '../channels/index.js';
 import {
   ASK_SETTLED_EVENT,
   createClipboardImageReader,
@@ -58,8 +59,11 @@ import {
   createDefaultNativeClipboardSpawn,
   gitHeadCompactLabel,
   homeRelativePath,
+  permissionsValue,
   readGitHead,
 } from '../channels/index.js';
+import { discoverProjectInstructions } from './project-instructions.js';
+import { sessionDisplayTitleOf } from '../persist/index.js';
 import { admitPasteImages } from './attachment-intake.js';
 import type { ImageRefContent, TextContent, UserMessage } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
@@ -111,7 +115,7 @@ import {
 } from './mention-completions.js';
 import { resolveSkillMentionsInText, skillPopupItems } from './skill-mentions.js';
 import { commandArgumentItems, EXIT_DESCRIPTIONS, EXIT_WORDS } from './static-completions.js';
-import { readHostSettings, readRawCustomProviders, writeHostSettings } from './settings-store.js';
+import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
 import {
   builtinProviderIds,
   createCustomChannelProvider,
@@ -231,6 +235,14 @@ export interface TuiEntryOptions {
    * raw 窗一键；注入 io 的既有测试与 CI 管道形不注入 = 面板缺席直进主屏
    * ——键源在场律防注入测试死锁；注入键序列 = 面板行为锁测试面） */
   readonly onboardingKey?: () => Promise<string>;
+  /**
+   * 屏幕模型（B6——tui-screen 设计稿 §7.1「可选全屏转录模式，缺省维持 inline」）：
+   * `'owned'` = 全屏转录驱动（1049 备屏 + 应用自管转录）；缺省 / `'inline'` = 驻主屏
+   * （终端原生 scrollback）。**本批只做装配注入点**——settings 键 / env / CLI 旗的消解接线
+   * 归 B10 落码批（`drivers/transcript-mode.ts` 内核已落）；供 pty / tmux owned 腿注入。
+   * 运行时不切换（消解律：启动期一次性解析）。
+   */
+  readonly transcriptMode?: 'inline' | 'owned';
 }
 
 /** lone-ESC 判定窗时长（对齐主屏管线 DEFAULT_ESCAPE_WINDOW_MS = 30ms——
@@ -351,14 +363,21 @@ function rawCustomMergeBase(dataDir: string): Record<string, unknown> {
 }
 
 /**
- * 键位拒载报文单源（R5 批 10k——双消费位同引，词面漂移即词法锁红）：
- * ① /debug 副屏 settingsWarnings 列（坏值/拒载集中面呈现）；② 启动首画后
- * notify warn 逐条呈报（首画后落屏可见）。参数取结构子集（只消费 detail
+ * 键位拒载报文单源（R5 批 10k——双消费位同引，词面漂移即词法锁红；R160 三段式
+ * ——07 §4.4 律二 / L253 R160 翻档批注）：①事实句（拒载点名 + detail 自带该拒载形
+ * 的出路——registry 单源）；②配置路径（真实 settings.json 路径——
+ * `BERRY_AGENT_DATA_DIR` 覆盖后随动，非写死 `~/.berry-agent`）；③下一步「`/help`
+ * 查看键位册，或改为未占用的键」（`/keymap` 本体 R153 未落——不指路未落地命令，
+ * 落地后改「`/keymap` 查看与改键」）。参数取结构子集（只消费 detail
  * ——KeybindingRejection 类型不在 channels 公开面，本件不深引；同
  * webui/client 结构视界律）。
  */
-function keybindingRejectionNote(rejection: { readonly detail: string }): string {
-  return `键位覆盖未生效：${rejection.detail}`;
+function keybindingRejectionNote(rejection: { readonly detail: string }, settingsPath: string): string {
+  // 乙 N5：和弦域外拒载 detail 已自带出路句（「请改为单键（如 ctrl+q）」），通用尾
+  // 「或改为未占用的键」对本形不成立（域外动作换任何和弦皆拒）——此形只缀「/help 查看键位册」
+  // 半句（三段式事实 / 位置 / 下一步仍齐）；其余四形回执零变
+  const tail = rejection.detail.includes('请改为单键') ? '' : '，或改为未占用的键';
+  return `键位覆盖未生效：${rejection.detail}——请检查 ${settingsPath} 的 keybindings 键；/help 查看键位册${tail}`;
 }
 
 /**
@@ -682,6 +701,21 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
     const desktopNotify =
       notifyEnvRaw === 'osc9' || notifyEnvRaw === 'bel' || notifyEnvRaw === 'off' ? notifyEnvRaw : 'auto';
+    // —— 链接呈现档进程级一次解析（R105 ①——2026-12-03 07 篇 L274 3c 规范先行「终端
+    // 分档是探测非开关——门律维持不增 settings 键」）：detectHyperlinkCarrier 纯函数
+    //（支持终端 LabelOnly / Apple Terminal·Warp·dumb·未知·multiplexer·TERM screen 起头·
+    // tmux 起头·STY·非 tty 取 WithDestination——判据与通知载波探测分表）启动期定格后不翻（span
+    // 文本随档变 → 行集几何变，流式判稳须恒在同一进程级常量下）；cwd 闭包 = 聚焦会话
+    // 工作区根（本地链接目标相对化之本——doc 构造时现读）。流式 / 定稿 / 回看器三路经
+    // doc 构造读本槽同注。tty 位 = 真终端 IO（注入 IO 形〔测试〕按非 tty 论）；同进程
+    // 再起跑沿首次档位（首写定格——拒写即 warn 点名，不绕）。
+    const linkPinned = configureProcessLinkContext(
+      detectHyperlinkCarrier(hyperlinkEnvOf(env, options.io === undefined && process.stdout.isTTY === true)),
+      focusedWorkspaceRoot,
+    );
+    if (!linkPinned) {
+      logger.warn('链接呈现档已按首次起跑定格，本次环境探测结果未采用（同进程不中途翻——R105）');
+    }
     // —— 触发档白名单下装（挖掘 37 轮 settings-notify-key——挂账解挂：settings
     // 第七键 notifyTriggers 直通 TuiBackendOptions.notifyTriggers，backend 构造
     // 期铸集单点消费；缺席 = 四档全集〔缺席注入律——旧装配零扰动〕，空数组 =
@@ -689,6 +723,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 本键定「哪些事值得发」，载波关先于档位短路。无 env 逐次覆盖位（档集合
     // 无单值 env 语义形——animations 单值键先例不随迁）。
     const notifyTriggers = themeLoad?.settings.notifyTriggers;
+    // 通知时机条件（R73——settings notifyCondition 键：unfocused 缺省 / always 聚焦也发；
+    // 值域校验在读侧——此处透传合法值，缺席 = backend 缺省 unfocused）
+    const notifyCondition = themeLoad?.settings.notifyCondition;
     const isCustomTheme = themeSetting !== 'dark' && themeSetting !== 'light' && themeSetting !== 'auto';
     const customThemeOverlay =
       isCustomTheme && runtime.dataDir !== null
@@ -733,16 +770,44 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 形——双实现散拷贝已随 2026-10-04 单源化批收敛，翻档义务解除）
       const git = readGitHead(root);
       const gitHead = gitHeadCompactLabel(git);
+      // R87 行集增六行供数（07 篇 L293 批注——开屏一次现取快照档）：
+      // ① 思考档位裸词（THINKING_LEVEL_SHORT 单源去「思考」前缀——模型行括号段「思考 高」）；
+      // ② 凭证来源位（供血胜者：绑定行胜出 → 「绑定行」，否则 env 供血 → 「环境变量」）；
+      // ③ 权限行（SANDBOX_MODE_SHORT + 审批策略原值；danger + never 整词「完全访问」——
+      //    审批策略词与 R01 单源合流后改引）；
+      // ④ 指令文件（project-instructions 发现器同源——只取路径不读文；相对 cwd；缺席 <无>）；
+      // ⑤ 会话题 / 派生自（sessions 行——零事件会话无行即缺席）；⑥ Token 用量（fold 同源）。
+      const thinking = stack.thinkingLevel;
+      const credentialSource =
+        stack.modelCredentialStatus() === 'ready'
+          ? stack.bindingApiKeyOf(stack.model) !== undefined
+            ? '绑定行'
+            : '环境变量'
+          : undefined;
+      const instructionsPath = discoverProjectInstructions(root, { readBytes: () => Buffer.alloc(0) }).found?.path;
+      const sessionRow = runtime.persistence.store.getSessionRow(sid);
+      const usage = driver === undefined ? null : foldSessionUsage(driver.session.events());
       if (
         !backend.openStatus({
           version: options.version ?? '0.0.0',
           model: stack.model,
           modelCount,
+          thinkingLevel:
+            thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? thinking).replace(/^思考/, '') : undefined,
           // 模型凭证态 + 完整值（ob-2 态 + C-4 全明文翻裁值）：开屏现算注入
           // ——人面所见即供血（env 供血值/绑定行胜出原值）；env 三键白名单
           // 行集维持（04 §7——值只进凭证行不扩 env 键面）
           modelCredential: stack.modelCredentialStatus(),
           modelCredentialKey: stack.modelCredentialKeyOf() ?? null,
+          modelCredentialSource: credentialSource,
+          permissions: permissionsValue(
+            SANDBOX_MODE_SHORT[stack.sandboxMode] ?? stack.sandboxMode,
+            stack.approvalPolicy,
+          ),
+          instructionsFile: instructionsPath !== undefined ? relative(root, instructionsPath) : null,
+          sessionTitle: sessionRow !== undefined ? (sessionDisplayTitleOf(sessionRow) ?? null) : null,
+          forkedFrom: sessionRow?.origin === 'fork' ? (sessionRow.parentId ?? null) : null,
+          tokenUsage: usage === null ? null : { input: usage.input, output: usage.output },
           sessionId: sid,
           cwdLabel: basename(root),
           // 工作区全路径（挖掘 44 轮件 C——codex /status Directory 行同形）：
@@ -778,6 +843,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 拒载与键位拒载在此集中面呈现，不搅装配期 logger 流）
       const settingsWarns: string[] = [];
       const settingsLoad = dataDir !== null ? readHostSettings(dataDir, { warn: (m) => settingsWarns.push(m) }) : null;
+      // R160 三段式的配置路径段（dataDir 缺席 = 装配早期降级形——退缺省位写法）
+      const settingsJsonPath = dataDir !== null ? join(dataDir, SETTINGS_BASENAME) : '~/.berry-agent/settings.json';
       if (
         !backend.openDebug({
           daemonLogPath: logPath,
@@ -791,7 +858,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           settingsKeys: settingsLoad !== null ? Object.keys(settingsLoad.settings) : [],
           settingsWarnings: [
             ...settingsWarns,
-            ...backend.keybindingRejections.map((rejection) => keybindingRejectionNote(rejection)),
+            ...backend.keybindingRejections.map((rejection) => keybindingRejectionNote(rejection, settingsJsonPath)),
           ],
           sqlitePath: runtime.persistence.store.dbPath,
           pluginIds: boot.report.activated.map((activated) => activated.id),
@@ -1717,6 +1784,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           customIds.has(providerId)
             ? false
             : providerApiKeyEnvNames(providerId).some((name) => (env[name] ?? '') !== ''),
+        // R194 录入屏 env 提示：只呈**实际在场**的 env 名（多候选键 provider 不硬取首键——
+        // anthropic 首键 ANTHROPIC_AUTH_TOKEN 未设而次键 ANTHROPIC_API_KEY 在场时呈次键）；
+        // 值不经本面（面板只读名不回显值）
+        apiKeyEnvNameOf: (providerId) =>
+          customIds.has(providerId)
+            ? undefined
+            : providerApiKeyEnvNames(providerId).find((name) => (env[name] ?? '') !== ''),
         saveBinding: (providerId, apiKey) =>
           runCredentialsCommand(
             { sub: 'add', name: providerId, value: apiKey, modelProvider: providerId },
@@ -1936,6 +2010,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         inlineArgs: permissionsInline,
       },
       { name: 'diff', description: '会话改动总览页（edit 聚合按文件分组）', run: () => openDiffPanel() },
+      // 测试通知入口（R73——07 篇 L282 件 7「测试入口」句：「5 秒后发」测试项，临时绕焦点门与
+      // 档白名单、不动失败闩，回执三形经 backend.notifyTest 落屏）。命令面已核定（07 篇 L282
+      // 落码注 + L288 R27 映射——主题 × 状态合流批）：R201 `/config` 通知组挂点落地前的过渡期
+      // 命令面 = 本地命令 `/notify-test`（零参——同调 notifyTest；本地拦截、不入任务门映射表的
+      // 「写会话 / 触发 run 类」故 availableDuringTask 取缺省 true；受控子会话只读态下不入 R36
+      // 正向封闭白名单即照拦）；R201 落地后保留为命令面入口、`/config` 挂点同调。
+      {
+        name: 'notify-test',
+        description: '发一条测试桌面通知（5 秒后——请切换到其他窗口等待）',
+        run: () => {
+          backend.notifyTest();
+        },
+      },
       {
         name: 'marketplace',
         description: '插件市场（enter 安装/卸载 · u 更新 · r 刷新）',
@@ -2473,6 +2560,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 触发档白名单（挖掘 37 轮 settings-notify-key）：缺席不传 = backend 四档
       // 全集不滤（缺席注入律）；在场〔含空数组〕铸集档位过滤
       ...(notifyTriggers !== undefined ? { notifyTriggers } : {}),
+      ...(notifyCondition !== undefined ? { notifyCondition } : {}), // R73 通知时机条件下装
       ...(customThemeOverlay !== null ? { customThemeOverlay } : {}),
       colorEnv: { COLORTERM: env.COLORTERM, TERM: env.TERM },
       // 键位用户覆盖（R5 批 10k）：settings.json keybindings 键——形校验在读
@@ -2612,6 +2700,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）
       schedule: (fn, ms) => setTimeout(fn, ms),
       cancelSchedule: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      // B6：屏幕模型装配注入点（owned 驱动由编排层件内装配——宿主只传消解结果）
+      ...(options.transcriptMode === 'owned' ? { screenModel: 'owned' as const } : {}),
     });
 
     // 出屏复原进退出序 closer——quit 路径与信号路径（onGraceful→shutdown）同享。
@@ -2743,6 +2833,35 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       });
     }
 
+    // —— 态⑤ 压缩中驱动（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271
+    // 态⑤ 批注；终裁 13 取甲：复用既有 durable 词 compaction/start／compaction/end 经
+    // session/event 活体镜像桥消费——零新事件词）：聚焦会话过滤（他会话压缩零本屏
+    // 呈现——切焦回看路自投影重建）；start → 任务行入态⑤（事件时刻 = 独立计时起点、
+    // 闲态也可入）；end completed → 归 idle + info「上下文已压缩 · {耗时}」（live 路
+    // 附时长——start 经本屏亲见才有）、failed → 态④携因（end 载荷 error）、vetoed／
+    // aborted → 归 idle 零通知。词汇在 bootPlugins 预注册（noPlugins 纯诊断形不注册
+    // ——isRegistered 守卫前置同 session/event 桥律）。
+    if (dispatch.isRegistered('session/event')) {
+      dispatch.on('session/event', (payload) => {
+        const { sessionId, event } = payload as { sessionId: string; event: SessionEvent };
+        if (sessionId !== stack.channels.focusedId) return; // 聚焦限定
+        if (event.type === 'compaction/start') {
+          // 手动路（reason=manual）成功回执由 /compact 命令腿携耗时——收尾 info 不双出（L302 B2 定形注）
+          const manual = (event.data as { reason?: unknown } | undefined)?.reason === 'manual';
+          backend.enterCompacting(event.time, { manual });
+          return;
+        }
+        if (event.type === 'compaction/end') {
+          const data = event.data as { reason?: unknown; error?: unknown };
+          const reason = data.reason;
+          backend.leaveCompacting(
+            reason === 'completed' || reason === 'failed' || reason === 'aborted' ? reason : 'vetoed',
+            typeof data.error === 'string' ? data.error : undefined,
+          );
+        }
+      });
+    }
+
     // —— /memory 管理面材料注入（mm 批——06 §7 形态定形注）：boot 已完成
     //（assembleHostStack 内插件装载），core:memory 服务面在场（库座在位且件
     // 装载）→ 后置注入 TuiBackend 后置位：ownerKeys/runExport 经服务面传真
@@ -2797,6 +2916,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         modelSpec,
         providerId,
         ...(envNames.length > 0 ? { envExample: envNames[0] } : {}),
+        // R192 欢迎头门控注入位：logo 字形三行只在 ≥ 41 行 × 64 列时呈（面板件判据）
+        size: io.size(),
         // 引导面帧动画段（39 池 P4）：门开 = wait 行 `\r` 整行重写 80ms 帧动画；
         // 门禁形（animations=false）= 帧指针停首帧静态呈现零定时器
         frameAnimation: new GuideFrameAnimation({ animationsEnabled }),
@@ -2851,10 +2972,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.submitDraft();
     }
 
-    // —— 键位覆盖拒载呈报（R5 批 10k——Keymap fail-loud 装配位）：settings
-    // 坏覆盖逐条 warn（不炸启动——坏项忽略、好项照常生效；首画后落屏可见）
+    // —— 键位覆盖拒载呈报（R5 批 10k——Keymap fail-loud 装配位；R160 三段式回执：
+    // 事实 + 配置路径 + 下一步 /help）：settings 坏覆盖逐条 warn（不炸启动——坏项
+    // 忽略、好项照常生效；首画后落屏可见）
+    const startupSettingsPath =
+      runtime.dataDir !== null ? join(runtime.dataDir, SETTINGS_BASENAME) : '~/.berry-agent/settings.json';
     for (const rejection of backend.keybindingRejections) {
-      backend.notify(keybindingRejectionNote(rejection), { level: 'warn' });
+      backend.notify(keybindingRejectionNote(rejection, startupSettingsPath), { level: 'warn' });
     }
 
     // —— leader arm 键占用呈报（B4——2026-10-05 ZCode TUI 对标批）：用户
@@ -2863,6 +2987,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const leaderBlockedNotice = backend.leaderArmBlockedNotice;
     if (leaderBlockedNotice !== null) {
       backend.notify(leaderBlockedNotice, { level: 'warn' });
+    }
+
+    // —— 和弦待派发柄缺席呈报（07 篇 L253 落码注①「受理面 = 派发面」——Wave 8 键位
+    // 契约泳道 1 首轮冷读清偿）：用户把和弦绑到本装配无处理器的在域动作（如
+    // global.open-warnings——处理器随警告面批次落地）→ 注册表按域受理、路由侧按
+    // 「柄缺席不劫键」剔除——剔除不得静默：逐条 warn 点名「待派发柄缺席、未生效」
+    //（leaderArmBlockedNotice 同形的装配期提示；非五形拒载闭集成员；零缺席零呈现）
+    for (const notice of backend.chordHandleAbsentNotices) {
+      backend.notify(notice, { level: 'warn' });
     }
 
     // —— 上次会话未收尾提示（07 §4.1 可续提示注 2026-10-05）：boot 完成 + 首
