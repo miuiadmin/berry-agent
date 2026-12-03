@@ -13,9 +13,10 @@
  *   - 高度不足时角色样例先让，diff 样例仍在；光标移动即时随在选条目现算换色；auto / 坏文件诚实
  *     缺席明示；取消路零动作天然恢复；
  * - **独立语法色板维度不立（R172 有意分歧）**：语法着色由 UI 主题色板 `code*` 键派生；
- * - **复制主题名（`c` 键，`secondaryAction`）**：`onCopy` 在场时条目挂 `secondaryAction`（页脚自动
- *   拼 `c 复制名`），不退屏面板驻留；因 `Immediate` 搜索下 `ListSelectionView` 将裸键归查询，本件
- *   在查询为空时拦截裸 `c` 触发复制（以及查询为空时裸 `q` 退出），查询非空时字符正常入词；
+ * - **复制主题名（`ctrl+y`，`secondaryAction`——07 篇 L295 2026-12-04 落码注 / 甲 F1）**：
+ *   `onCopy` 在场时条目挂 `secondaryAction: { key: 'ctrl+y' }`（页脚自动拼 `ctrl+y 复制名`），
+ *   经 `ListSelectionView` 原生次要动作在空查询与非空查询两态均直达、不退屏面板驻留；`Immediate`
+ *   搜索下不拦截任何裸字符（`q` / `c` 均完整入查询），退出走 `esc` / `ctrl+c`；
  * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
  *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）。
  */
@@ -29,7 +30,7 @@ import { overlayBoard } from '../theme/custom.js';
 import { builtinPalette, DEFAULT_THEME, resolveTheme, type ResolvedTheme } from '../theme/index.js';
 import type { PartialSemanticPalette } from '../theme/semantic.js';
 import { headStyleOf } from './panel-chrome.js';
-import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
+import { handlePickerWheel } from './picker-surface.js';
 
 /** 主题条目（装配位合成：内置三档 + themes/ 目录文件名） */
 export interface ThemePickEntry {
@@ -63,8 +64,8 @@ export interface ThemePickerOptions {
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
-   * 复制主题名（56 轮件 3 复制回执——'c' 键复制在选主题名）：不退屏面板驻留；
-   * 缺席时 'c' 不作复制、底行提示不含复制段。
+   * 复制主题名（56 轮件 3 + 07 篇 L295 2026-12-04 落码注——`ctrl+y` 复制在选主题名）：
+   * 不退屏面板驻留；缺席时 `ctrl+y` 不作复制、底行提示不含复制段。
    */
   readonly onCopy?: (name: string) => void;
   /** 自定义主题目录展示路径（可选——副标题两档帧宽屏档文案源，如 `~/.berry-agent/themes/`） */
@@ -114,20 +115,20 @@ const NARROW_DIFF_ROWS: readonly PreviewDiffRow[] = Object.freeze([
 /** 角色样例固定行数（5 行——保留 berry 特色角色样例段） */
 const ROLE_SAMPLE_COUNT = 5;
 
-/** 页脚键位提示（非空表） */
+/** 页脚键位提示（非空表——Immediate 搜索下退出走 esc / ctrl+c，不抢裸 q） */
 const THEME_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
   { keys: 'enter', label: '选定（立即生效并保存）' },
-  { keys: 'q/esc', label: '返回' },
+  { keys: 'esc', label: '返回' },
 ]);
 
 /** 页脚键位提示（空表） */
-const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'q/esc', label: '返回' }]);
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'esc', label: '返回' }]);
 
-/** 复制名次要动作定义（R169） */
+/** 复制名次要动作定义（R169 / 07 篇 L295 2026-12-04 落码注：ctrl+y 在 Immediate 搜索两态均直达） */
 const COPY_NAME_ACTION = Object.freeze({
-  key: 'c',
-  hint: Object.freeze([{ keys: 'c', label: '复制名' }]),
+  key: 'ctrl+y',
+  hint: Object.freeze([{ keys: 'ctrl+y', label: '复制名' }]),
 });
 
 /** 内置主题名集 */
@@ -408,7 +409,7 @@ export class ThemePicker implements SurfaceView {
   private maxHeight: number | null = null;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
-  /** 显式完成态覆写（`Enter` 接受 / `q` 取消——配合 `dismissOnSelect: false` 令 `c` 复制不退屏） */
+  /** 显式完成态覆写（`Enter` 接受 / `Esc` 取消——配合 `dismissOnSelect: false` 令 `ctrl+y` 复制不退屏） */
   private completionOverride: ViewCompletion | null = null;
   onClosed?: () => void;
 
@@ -429,14 +430,15 @@ export class ThemePicker implements SurfaceView {
         isCurrent: entry.name === options.current,
         searchValue: entry.name,
         secondaryAction: options.onCopy !== undefined ? COPY_NAME_ACTION : undefined,
-        // 交由本件按 primary / secondary 分诊收场：Enter 收屏、c 复制驻留
+        // 交由本件按 primary / secondary 分诊收场：Enter 收屏、ctrl+y 复制驻留
         dismissOnSelect: false,
       };
     });
 
     const currentIdx = options.entries.findIndex((e) => e.name === options.current);
     const getHighlighted = (): ThemePickEntry | undefined => {
-      const idx = this.list?.selectedIndex ?? (currentIdx >= 0 ? currentIdx : 0);
+      // 仅在 list 尚未构造完成的极早期回落初始预选；list 就位后 0 匹配 selectedIndex === null 诚实返 undefined（甲 F2）
+      const idx = this.list === undefined ? (currentIdx >= 0 ? currentIdx : 0) : this.list.selectedIndex;
       return idx === null ? undefined : this.entries[idx];
     };
 
@@ -476,9 +478,9 @@ export class ThemePicker implements SurfaceView {
         this.exit();
       },
       onQuit: options.onQuit,
-      // ListSelectionView 跨行查重会把全表共享的 `c` 复制次要动作判为重复绑定；此处仅抑制共享 `c` 的同键提示，其余冲突仍照报
+      // ListSelectionView 跨行查重会把全表共享的 `ctrl+y` 复制次要动作判为重复绑定；此处仅抑制共享 `ctrl+y` 的同键提示，其余冲突仍照报
       onConfigError: (message) => {
-        if (message.includes('次要动作键 c 重复绑定')) return;
+        if (message.includes('次要动作键 ctrl+y 重复绑定')) return;
         console.warn(message);
       },
     });
@@ -504,10 +506,13 @@ export class ThemePicker implements SurfaceView {
     const innerWidth = Math.max(0, width - insetCols);
     const side = sideBySideLayoutWidths(innerWidth, 'half', WIDE_PREVIEW_MIN_WIDTH);
     if (side === null) return base;
-    // 宽屏并排态：侧栏共享 contentHeight（扣除 inset 与页脚），量高取列表自然高与侧栏自然高之大者
+    // 宽屏并排态：侧栏共享 contentHeight（扣除 inset 与页脚），量高取列表自然高与侧栏自然高之大者；
+    // 0 匹配时预览量高为 0，直接回缩至列表自然高（甲 F2）
+    const sideHeight = this.widePreview.measure();
+    if (sideHeight === 0) return base;
     const insetRows = this.hasPanelSurface ? 2 : 0;
     const footerRows = 1;
-    const sideWanted = insetRows + footerRows + this.widePreview.measure();
+    const sideWanted = insetRows + footerRows + sideHeight;
     const wanted = Math.max(base, sideWanted);
     return this.maxHeight === null ? wanted : Math.min(this.maxHeight, wanted);
   }
@@ -525,21 +530,6 @@ export class ThemePicker implements SurfaceView {
     if (this.exited || this.completion() !== 'active') return true;
     if (event.kind === 'mouse') {
       return handlePickerWheel(this.list, event);
-    }
-    // Immediate 搜索下查询为空时保留既有 `q` 退出与 `c` 复制捷键（查询非空时字符正常入词）
-    if (this.list.searchQuery === '') {
-      if (isPlainSingleCharEvent(event, 'q')) {
-        this.completionOverride = 'cancelled';
-        this.exit();
-        return true;
-      }
-      if (this.onCopy !== undefined && isPlainSingleCharEvent(event, 'c')) {
-        const idx = this.list.selectedIndex;
-        if (idx !== null && this.entries[idx] !== undefined) {
-          this.onCopy(this.entries[idx]!.name);
-        }
-        return true;
-      }
     }
     return this.list.handleEvent(event);
   }

@@ -296,6 +296,29 @@ describe('ModelPicker `s` 仅本会话次要动作 + 选定/退出序律（R167 
     wheeled.picker.handleEvent(k('enter'));
     expect(wheeled.onSelect).toHaveBeenCalledWith('my-gw/gw-large');
   });
+
+  it('过滤态首项 wheel-up / 末项 wheel-down 夹止不环绕跳端（甲 F3）', () => {
+    const targetEntries = [
+      { spec: 'a/alpha', provider: 'a', model: 'alpha' },
+      { spec: 'b/target-1', provider: 'b', model: 'target-1' },
+      { spec: 'c/gamma', provider: 'c', model: 'gamma' },
+      { spec: 'd/target-2', provider: 'd', model: 'target-2' },
+      { spec: 'e/epsilon', provider: 'e', model: 'epsilon' },
+    ];
+    const { picker, onSelect } = makePicker({ entries: targetEntries, current: 'b/target-1' });
+    picker.handleEvent(t('/'));
+    picker.handleEvent(t('target'));
+    const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
+    expect(selected()).toContain('b/target-1');
+    picker.handleEvent(wheel('wheel-up')); // 首可见项上滚不环绕跳 d/target-2
+    expect(selected()).toContain('b/target-1');
+    picker.handleEvent(wheel('wheel-down')); // 下滚至末可见项 d/target-2
+    expect(selected()).toContain('d/target-2');
+    picker.handleEvent(wheel('wheel-down')); // 末可见项下滚不环绕跳 b/target-1
+    expect(selected()).toContain('d/target-2');
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('d/target-2');
+  });
 });
 
 describe('ModelPicker 8 行帽、指示位恒预留与 notice 迁页脚 note 位（R168）', () => {

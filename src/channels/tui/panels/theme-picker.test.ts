@@ -7,7 +7,8 @@
  * - `sideContent` 预览：宽屏（宽 ≥ 100，侧栏 ≥ 44 ∧ 列表 ≥ 40）右侧并排 8 行代码 diff +
  *   5 行角色样例；窄屏（宽 60）清单下方堆叠 4 行紧凑 diff（1 删 1 增）+ 角色样例；
  *   高 10 矮窗角色样例先让、diff 仍在；光标移动样例色随在选条目现算变化；
- * - `c` 复制主题名不退屏（onCopy 缺席零动作不含提示）、选定先收层再回调、退出族与闭锁单次；
+ * - `ctrl+y` 复制主题名不退屏（空/非空查询两态均直达、onCopy 缺席零动作不含提示）、
+ *   `Immediate` 搜索不抢裸 `q`/`c`、选定先收层再回调、退出族与闭锁单次；
  * - `previewThemeOf` / `swatchOf` / `bandSwatchOf` 纯函数色深同源锁保留。
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,8 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { bandSwatchOf, previewThemeOf, swatchOf, ThemePicker } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
+import { PickerOverlayHost } from './picker-surface.js';
+import { displayLabel } from '../keys/hint.js';
 import { builtinPalette, DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
 
@@ -230,44 +233,114 @@ describe('ThemePicker sideContent diff + 角色样例即时预览（R171 / 07 �
     snap = dumpLines(picker, 60);
     expect(snap.lines.some((l) => l.includes('预览缺席') && l.includes('坏文件'))).toBe(true);
 
-    // 回到 auto → 诚实缺席（原因取 detail）
+    // 下移到 auto → 诚实缺席（原因取 detail）
     picker.handleEvent(k('home'));
     snap = dumpLines(picker, 60);
     expect(snap.lines.some((l) => l.includes('预览缺席') && l.includes('跟随终端明暗'))).toBe(true);
   });
+
+  it('搜索 0 匹配不回落 currentIdx：无陈旧预览残留且宽屏量高回缩（甲 F2）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const { picker } = makePicker({ theme: tc, current: 'dark' });
+    const matchedHeight = picker.measure(104);
+    picker.handleEvent({ kind: 'text', text: 'zzz' } as InputEvent);
+    const wide = dumpLines(picker, 104);
+    expect(wide.lines.some((l) => l.includes('无匹配主题'))).toBe(true);
+    expect(wide.lines.some((l) => l.includes('预览 · dark'))).toBe(false);
+    expect(wide.lines.some((l) => /\d+\s+-/.test(l))).toBe(false);
+    expect(wide.lines.some((l) => l.includes('次要信息示例'))).toBe(false);
+    expect(picker.measure(104)).toBeLessThan(matchedHeight);
+
+    const narrow = dumpLines(picker, 60);
+    expect(narrow.lines.some((l) => l.includes('无匹配主题'))).toBe(true);
+    expect(narrow.lines.some((l) => l.includes('预览 · dark'))).toBe(false);
+  });
 });
 
-describe("ThemePicker 复制主题名（'c' 双轨 + onCopy 注入缺席零行为变）", () => {
-  it("key 轨与 text 轨 'c' 复制在选主题名（不退屏面板驻留）+ 跟随光标步进", () => {
+describe('ThemePicker Immediate 搜索不抢裸 q/c + ctrl+y 复制（甲 F1 / R166 / R169 / R172）', () => {
+  it('空查询输入 q / c 完整进入搜索词不退出不偷复制（quiet-night / catppuccin 均可完整搜出）', () => {
+    const extraEntries: readonly ThemePickEntry[] = [
+      ...ENTRIES,
+      { name: 'quiet-night', detail: '自定义', broken: false, isCustom: true },
+      { name: 'catppuccin', detail: '自定义', broken: false, isCustom: true },
+    ];
     const onCopy = vi.fn();
-    const { picker, onSelect, onExit } = makePicker({ current: 'auto', onCopy });
-    expect(picker.handleEvent(k('c'))).toBe(true);
+    const qCase = makePicker({ entries: extraEntries, current: 'dark', onCopy });
+    qCase.picker.handleEvent({ kind: 'text', text: 'q' } as InputEvent);
+    expect(qCase.onExit).not.toHaveBeenCalled();
+    expect(qCase.picker.completion()).toBe('active');
+    qCase.picker.handleEvent({ kind: 'text', text: 'uiet' } as InputEvent);
+    expect(dumpLines(qCase.picker, 80).lines.some((l) => l.includes('quiet-night'))).toBe(true);
+    qCase.picker.handleEvent(k('enter'));
+    expect(qCase.onSelect).toHaveBeenCalledWith('quiet-night');
+
+    const cCase = makePicker({ entries: extraEntries, current: 'dark', onCopy });
+    cCase.picker.handleEvent({ kind: 'text', text: 'c' } as InputEvent);
+    cCase.picker.handleEvent({ kind: 'text', text: 'a' } as InputEvent);
+    cCase.picker.handleEvent({ kind: 'text', text: 't' } as InputEvent);
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(cCase.onExit).not.toHaveBeenCalled();
+    const lines = dumpLines(cCase.picker, 80).lines;
+    expect(lines.some((l) => l.includes('catppuccin'))).toBe(true);
+    expect(lines.some((l) => l.includes('cat'))).toBe(true);
+  });
+
+  it('空查询与非空查询两态按 ctrl+y 均触发 onCopy 且驻留不退屏（经 ListSelectionView 原生 secondaryAction）', () => {
+    const extraEntries: readonly ThemePickEntry[] = [
+      ...ENTRIES,
+      { name: 'catppuccin', detail: '自定义', broken: false, isCustom: true },
+    ];
+    const onCopy = vi.fn();
+    const { picker, onSelect, onExit } = makePicker({ entries: extraEntries, current: 'auto', onCopy });
+    // 空查询态按 ctrl+y
+    expect(picker.handleEvent(k('y', { ctrl: true }))).toBe(true);
     expect(onCopy).toHaveBeenCalledWith('auto');
     expect(onExit).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
     expect(picker.completion()).toBe('active');
+
+    // 下移后空查询态再按 ctrl+y
     picker.handleEvent(k('down')); // → dark
-    picker.handleEvent({ kind: 'text', text: 'c' } as InputEvent);
+    expect(picker.handleEvent(k('y', { ctrl: true }))).toBe(true);
     expect(onCopy).toHaveBeenLastCalledWith('dark');
     expect(onExit).not.toHaveBeenCalled();
+
+    // 非空查询态过滤到 catppuccin 后按 ctrl+y
+    picker.handleEvent({ kind: 'text', text: 'cat' } as InputEvent);
+    expect(picker.handleEvent(k('y', { ctrl: true }))).toBe(true);
+    expect(onCopy).toHaveBeenLastCalledWith('catppuccin');
+    expect(onExit).not.toHaveBeenCalled();
+    expect(picker.completion()).toBe('active');
   });
 
-  it('空条目 c 键零动作；onCopy 缺席时底行提示不含复制段；onCopy 在场时页脚含 `c 复制名`', () => {
+  it('空条目与 0 匹配态 ctrl+y 零动作；页脚示 esc 返回（无 q/esc），onCopy 在场示 ctrl+y 复制名', () => {
     const onCopy = vi.fn();
     const { picker: empty } = makePicker({ entries: [], onCopy });
-    empty.handleEvent({ kind: 'text', text: 'c' } as InputEvent);
+    empty.handleEvent(k('y', { ctrl: true }));
     expect(onCopy).not.toHaveBeenCalled();
+    const emptyLines = dumpLines(empty, 80).lines;
+    expect(emptyLines.some((l) => l.includes('esc 返回'))).toBe(true);
+    expect(emptyLines.some((l) => l.includes('q/esc'))).toBe(false);
 
     const { picker: noCopy } = makePicker({ current: 'auto' });
-    expect(dumpLines(noCopy, 80).lines.some((l) => l.includes('复制名'))).toBe(false);
+    const noCopyLines = dumpLines(noCopy, 90).lines;
+    expect(noCopyLines.some((l) => l.includes('复制名'))).toBe(false);
+    expect(noCopyLines.some((l) => l.includes('esc 返回'))).toBe(true);
+    expect(noCopyLines.some((l) => l.includes('q/esc'))).toBe(false);
 
-    const { picker: withCopy } = makePicker({ current: 'auto', onCopy: vi.fn() });
-    expect(dumpLines(withCopy, 90).lines.some((l) => l.includes('c 复制名'))).toBe(true);
+    const { picker: withCopy } = makePicker({ current: 'auto', onCopy });
+    const withCopyLines = dumpLines(withCopy, 100).lines;
+    // R84 平台投影：macOS `⌃y 复制名` / Linux `^y 复制名` / 其余 `ctrl+y 复制名`
+    expect(withCopyLines.some((l) => l.includes(`${displayLabel('ctrl+y')} 复制名`))).toBe(true);
+    expect(withCopyLines.some((l) => l.includes('q/esc'))).toBe(false);
+    withCopy.handleEvent({ kind: 'text', text: 'zzz' } as InputEvent);
+    withCopy.handleEvent(k('y', { ctrl: true }));
+    expect(onCopy).not.toHaveBeenCalled();
   });
 });
 
 describe('ThemePicker 键面与选中形', () => {
-  it('enter 选定：先收层再回调（序律）+ 闭锁单次；q / Esc / Ctrl+C / Ctrl+D 同族律', () => {
+  it('enter 选定：先收层再回调（序律）+ 闭锁单次；Esc / Ctrl+C / Ctrl+D 同族律', () => {
     const calls: string[] = [];
     const { picker } = makePicker({
       current: 'auto',
@@ -278,17 +351,13 @@ describe('ThemePicker 键面与选中形', () => {
     picker.handleEvent(k('enter'));
     expect(calls).toEqual(['exit', 'select:dark']);
     expect(picker.completion()).toBe('accepted');
-    picker.handleEvent(k('q'));
+    picker.handleEvent(k('escape'));
     expect(calls).toEqual(['exit', 'select:dark']);
 
-    // q / esc / ctrl+c / ctrl+d
+    // esc / ctrl+c / ctrl+d
     const pEsc = makePicker();
     pEsc.picker.handleEvent(k('escape'));
     expect(pEsc.onExit).toHaveBeenCalledTimes(1);
-
-    const pQ = makePicker();
-    pQ.picker.handleEvent({ kind: 'text', text: 'q' } as InputEvent);
-    expect(pQ.onExit).toHaveBeenCalledTimes(1);
 
     const onInterrupt = vi.fn();
     const pC = makePicker({ onInterrupt });
@@ -305,7 +374,7 @@ describe('ThemePicker 键面与选中形', () => {
     expect(dCalls).toEqual(['exit', 'quit']);
   });
 
-  it('滚轮 ±3 行夹取不环绕', () => {
+  it('滚轮 ±3 行夹取不环绕（含过滤态首项 wheel-up / 末项 wheel-down 不环绕跳端——甲 F3）', () => {
     const { picker, onSelect } = makePicker({ current: 'auto' });
     const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
     expect(selected()).toContain('auto');
@@ -314,6 +383,25 @@ describe('ThemePicker 键面与选中形', () => {
     picker.handleEvent(wheel('wheel-up')); // 3 → 0 (auto)
     expect(selected()).toContain('auto');
     expect(onSelect).not.toHaveBeenCalled();
+
+    // 过滤态仅剩 [dark-one, dark-two]，前后各有被过滤项
+    const filterEntries: readonly ThemePickEntry[] = [
+      { name: 'auto', detail: '内置', broken: false },
+      { name: 'dark-one', detail: '自定义', broken: false },
+      { name: 'light', detail: '内置', broken: false },
+      { name: 'dark-two', detail: '自定义', broken: false },
+      { name: 'zen', detail: '自定义', broken: false },
+    ];
+    const fp = makePicker({ entries: filterEntries, current: 'dark-one' });
+    const selectedFp = (): string => dumpLines(fp.picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
+    fp.picker.handleEvent({ kind: 'text', text: 'dark' } as InputEvent);
+    expect(selectedFp()).toContain('dark-one');
+    fp.picker.handleEvent(wheel('wheel-up')); // 首可见项上滚：夹止不环绕
+    expect(selectedFp()).toContain('dark-one');
+    fp.picker.handleEvent(wheel('wheel-down')); // 下滚至末可见项 dark-two
+    expect(selectedFp()).toContain('dark-two');
+    fp.picker.handleEvent(wheel('wheel-down')); // 末可见项下滚：夹止不环绕
+    expect(selectedFp()).toContain('dark-two');
   });
 
   it('在选行填充形：truecolor 整行 selectionBg + bold；16 档回退 inverse + bold', () => {
@@ -372,5 +460,19 @@ describe('previewThemeOf / swatchOf / bandSwatchOf 纯函数色深同源锁（�
     const explicit: ThemePickEntry = { ...custom, overlay: { historyPromptBg: { r: 1, g: 2, b: 3 } } };
     expect(bandSwatchOf(explicit, '256')).toEqual({ bg: color256(16), fg: undefined });
     expect(bandSwatchOf(explicit, 'truecolor')).toEqual({ bg: colorRgbOf(1, 2, 3), fg: undefined });
+  });
+});
+
+describe('PickerOverlayHost 转发 setMaxHeight 与 completion（甲 N3）', () => {
+  it('render 向内层同步 setMaxHeight(region.height)，并转发 completion()', () => {
+    const { picker } = makePicker({ current: 'dark' });
+    const spy = vi.spyOn(picker, 'setMaxHeight');
+    const host = new PickerOverlayHost(picker);
+    expect(host.completion()).toBe('active');
+    const grid = new CellGrid(100, 12);
+    host.render(grid, { row: 0, col: 0, width: 100, height: 12 });
+    expect(spy).toHaveBeenCalledWith(12);
+    host.handleEvent(k('escape'));
+    expect(host.completion()).toBe('cancelled');
   });
 });

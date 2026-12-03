@@ -1209,6 +1209,38 @@ export class ListSelectionView implements SurfaceView {
   }
 
   /**
+   * 过滤后可见启用项夹取步进（甲 F3——供鼠标滚轮等不环绕场景单源消费）：
+   * 按当前过滤后的可见集合 `filteredIndices` 向 `delta` 方向最多步进 `|delta|` 个启用项
+   * （跳过禁用 / 节头行），触达首 / 末可见启用项即夹止不环绕；返回是否发生实际移动。
+   */
+  stepSelectionClamped(delta: number): boolean {
+    if (this.completionValue !== 'active' || delta === 0) return false;
+    const len = this.visibleLength();
+    if (len === 0 || this.selectedIdx === null) return false;
+    const dir: 1 | -1 = delta > 0 ? 1 : -1;
+    const steps = Math.abs(Math.trunc(delta));
+    if (steps === 0) return false;
+    const beforeActual = this.selectedIndex;
+    let cur = this.selectedIdx;
+    for (let step = 0; step < steps; step++) {
+      let next: number | null = null;
+      for (let i = cur + dir; i >= 0 && i < len; i += dir) {
+        if (!this.visibleIsDisabled(i)) {
+          next = i;
+          break;
+        }
+      }
+      if (next === null) break;
+      cur = next;
+    }
+    if (cur === this.selectedIdx) return false;
+    this.selectedIdx = cur;
+    this.ensureVisible(len, this.scrollWindow(len));
+    if (this.selectedIndex !== beforeActual) this.fireSelectionChanged();
+    return true;
+  }
+
+  /**
    * 翻页 / 端跳：夹取不环绕；落到禁用 / 节头行时按 `prefer` 方向顺找最近启用行
    * （对偶 `skip_disabled_down_clamped` / `skip_disabled_up_clamped`——先顺向后逆向）。
    */
@@ -1957,7 +1989,12 @@ export class ListSelectionView implements SurfaceView {
   private allocateAreas(
     regionHeight: number,
     f: ReturnType<ListSelectionView['frame']>,
-  ): { readonly areas: PickerAreas; readonly contentHeight: number; readonly overflow: boolean } {
+  ): {
+    readonly areas: PickerAreas;
+    readonly contentHeight: number;
+    readonly footerRows: number;
+    readonly overflow: boolean;
+  } {
     const minimumContent = Math.min(f.headerHeight, 1) + f.tabHeight + f.searchHeight + 1;
     const footerRows = Math.min(
       f.noteLines.length + f.hintHeight,
@@ -1975,7 +2012,7 @@ export class ListSelectionView implements SurfaceView {
     const plain = this.layoutAreas(contentHeight, sizes, false);
     const overflow = f.overflow || f.naturalRowsHeight > plain[6];
     const areas = overflow ? this.layoutAreas(contentHeight, sizes, true) : plain;
-    return { areas, contentHeight, overflow };
+    return { areas, contentHeight, footerRows, overflow };
   }
 
   /**
@@ -1997,7 +2034,7 @@ export class ListSelectionView implements SurfaceView {
     const col0 = region.col + (this.surfaceStyle === null ? 0 : SURFACE_INSET_H);
     const width = Math.max(0, region.width - this.insetColumns);
     const top = region.row + (this.surfaceStyle === null ? 0 : SURFACE_INSET_V);
-    const { areas, contentHeight } = this.allocateAreas(region.height, f);
+    const { areas, contentHeight, footerRows } = this.allocateAreas(region.height, f);
     const [
       headerRows,
       headerGapRows,
@@ -2150,14 +2187,18 @@ export class ListSelectionView implements SurfaceView {
     }
 
     // 页脚两位：note（dim 折行）→ hint（两段着色 + 整段让位）；宽屏并排态侧栏占 [top, top+contentHeight)，
-    // 页脚起行取 max(y, top + contentHeight) 落于内容区之下，不覆写侧栏中段（对偶 codex footer_area）
+    // 页脚起行取 max(y, top + contentHeight) 落于内容区之下，不覆写侧栏中段（对偶 codex footer_area）；
+    // 上界以 top + contentHeight + footerRows 限界（甲 F4：极矮视口让出页脚时零绘制，不写穿底部 panel inset）
+    const footerLimit = top + contentHeight + footerRows;
     let noteRow = f.sideBySide !== null && this.sideContent !== undefined ? Math.max(y, top + contentHeight) : y;
+    let footerDrawn = 0;
     for (const line of f.noteLines) {
-      if (noteRow >= region.row + region.height) break;
+      if (footerDrawn >= footerRows || noteRow >= footerLimit) break;
       buffer.writeText(noteRow, col0, line, DIM_TEXT);
       noteRow += 1;
+      footerDrawn += 1;
     }
-    if (f.hintHeight > 0 && noteRow < region.row + region.height) {
+    if (f.hintHeight > 0 && footerDrawn < footerRows && noteRow < footerLimit) {
       renderHintSpans(buffer, noteRow, col0, this.activeFooterHint(), width, this.hintEnv, this.platform);
     }
   }

@@ -6712,18 +6712,18 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(selected).toEqual(['dark']);
   });
 
-  it("openThemes 'c' 复制主题名（56 轮件 3）：OSC 52 写出（copyToClipboard 单源）+ 收屏后 notify 回执", () => {
-    const { io, backend } = rig();
+  it("openThemes 'ctrl+y' 复制主题名（56 轮件 3 + 甲 F1）：OSC 52 写出（copyToClipboard 单源）+ 收屏后 notify 回执", () => {
+    const { io, backend } = rig({ escapeWindowMs: 0 });
     backend.openThemes(THEME_ENTRIES, 'dark', () => {});
     io.reset();
-    io.emitInput('c'); // 'c' = 复制在选主题名（光标预选现档 dark——48C 预选律）
+    io.emitInput('\x19'); // ctrl+y = 复制在选主题名（光标预选现档 dark——48C 预选律）
     // 剪贴板写链：nativeClipboardSpawn seam 缺席（makeBackend 零真进程纪律）
     // → 测试环境无 TMUX → 第①层裸 OSC 52 直写（字节形 = buildOsc52Copy 真源）
     expect(io.bytes).toContain(buildOsc52Copy('dark'));
     // notify 回执副屏期走 suspendedTransients 缓冲——主屏零双显、收屏补吐
     expect(io.bytes).not.toContain('已复制主题名');
     expect(backend.lifecycle).toBe('suspended'); // 复制不收副屏（面板驻留）
-    io.emitInput('q'); // 收屏 → resumeMain 补吐回执（「已复制最近一条回复」同族词面）
+    io.emitInput('\x1b'); // Esc 收屏 → resumeMain 补吐回执（「已复制最近一条回复」同族词面）
     expect(backend.lifecycle).toBe('running');
     expect(io.bytes).toContain('已复制主题名：dark');
   });
@@ -6752,10 +6752,10 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(screen).toContain('部分模型不支持'); // 诚实句（S3）
   });
 
-  it('openThinking current 缺席 = 零 ● 锚（诚实无锚——boot 未设且无切档事件）', () => {
+  it('openThinking current 缺席 = 零 (current) 锚（诚实无锚——boot 未设且无切档事件；乙 F3）', () => {
     const { io, backend } = rig();
     expect(backend.openThinking(THINKING_ENTRIES, undefined, () => {})).toBe(true);
-    expect(io.bytes).not.toContain('●');
+    expect(stripAnsi(io.bytes)).not.toContain('(current)');
   });
 
   it('openThinking enter 选定：先收副屏再回调（档位词透传——SessionPicker 同序律）+ 与主题面互斥', () => {
@@ -6795,11 +6795,10 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(screen).toContain('即刻生效于后续工具调用');
   });
 
-  it('openPermissions current 缺席 = 零 ● 与零「（当前）」锚（诚实无锚——boot 未设且无切档事件）', () => {
+  it('openPermissions current 缺席 = 零 (current) 锚（诚实无锚——boot 未设且无切档事件；乙 F3）', () => {
     const { io, backend } = rig();
     expect(backend.openPermissions(SANDBOX_ENTRIES, undefined, APPROVAL_LINE, () => {})).toBe(true);
-    expect(io.bytes).not.toContain('●');
-    expect(io.bytes).not.toContain('（当前）');
+    expect(stripAnsi(io.bytes)).not.toContain('(current)');
   });
 
   it('openPermissions enter 选定：先收副屏再回调（档位词透传——SessionPicker 同序律）+ 与主题面互斥', () => {
@@ -18676,7 +18675,7 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
     expect(chosenPerm).toEqual(['read-only']);
   });
 
-  it('/theme：宽屏右侧并排 diff 预览与窄屏下方堆叠 diff 预览；(自定义) 后缀 + c 复制不关层 + Esc 取消', () => {
+  it('/theme：宽屏右侧并排 diff 预览与窄屏下方堆叠 diff 预览；(自定义) 后缀 + ctrl+y 复制不关层 + Esc 取消', () => {
     const rig = makeModeRig(mode, {}, 24);
     const { io, backend } = rig;
     // 宽屏 104 列
@@ -18697,8 +18696,8 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
     expect(wide).toContain('预览 · dark');
     expect(wide).toMatch(/\d+\s+-/);
     expect(wide).toMatch(/\d+\s+\+/);
-    // 按 c 复制主题名，面板驻留不关闭
-    io.emitInput('c');
+    // 按 ctrl+y 复制主题名，面板驻留不关闭
+    io.emitInput('\x19');
     rig.pump();
     expect(selected).toEqual([]);
     // Esc 关闭（推进 50ms 跨越 30ms lone-ESC 判定窗）
@@ -18755,5 +18754,156 @@ describe('B8 编排层直调 EditorView.setDialogBackdrop（§5.2 R-c ③）', (
     handle.close();
     (backend as unknown as { renderFixed(): void }).renderFixed();
     expect(spy).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归锁（乙 F1 / F2 / S2）', () => {
+  const MODELS = [
+    { spec: 'zai/glm-5', provider: 'zai', model: 'glm-5', description: '128K 上下文' },
+    { spec: 'zai/glm-4.5', provider: 'zai', model: 'glm-4.5', description: '128K 上下文' },
+  ];
+  const THINKINGS = [
+    { level: 'off', detail: '关闭思考' },
+    { level: 'medium', detail: '中强度思考' },
+  ];
+  const PERMS = [
+    { mode: 'read-only', detail: '只读' },
+    { mode: 'workspace-write', detail: '工作区可写' },
+    { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
+  ];
+  const THEMES = [
+    { name: 'auto', detail: '跟随终端明暗', broken: false, isCustom: false },
+    { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+    { name: 'light', detail: '内置亮色', broken: false, isCustom: false },
+  ];
+  const APPROVAL = '审批策略：ask（当前） | on-request | never · 来源：默认 · 预设 conservative / balanced / open';
+
+  it('owned 打开四枚用户主动 picker 全程零 `[ ! ] 待处置` 标题帧与零 1s 闪烁（乙 F1）', async () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const { io, backend, clock } = rig;
+    const openers: readonly (() => boolean)[] = [
+      () => backend.openModelPicker(MODELS, 'zai/glm-5', () => {}),
+      () => backend.openThinking(THINKINGS, 'medium', () => {}),
+      () => backend.openPermissions(PERMS, 'workspace-write', APPROVAL, () => {}),
+      () => backend.openThemes(THEMES, 'dark', () => {}),
+    ];
+    for (const open of openers) {
+      io.reset();
+      expect(open()).toBe(true);
+      rig.pump();
+      clock.advance(2500);
+      rig.pump();
+      expect(io.bytes).not.toContain('待处置');
+      expect(io.bytes).not.toContain('[ ! ]');
+      io.emitInput('\x1b');
+      clock.advance(50);
+      rig.pump();
+    }
+    // 对照：待处置 confirm 浮层仍正常开启 `[ ! ] 待处置` 注意态
+    clock.advance(1100); // 跨过前一枚 picker Esc 收层的 R94 1s 激活键守卫窗
+    io.reset();
+    const askP = backend.confirm('确认继续？');
+    rig.pump();
+    expect(io.bytes).toContain('待处置');
+    io.emitInput('\x1b');
+    clock.advance(50);
+    rig.pump();
+    expect(await askP).toBe(false);
+  });
+
+  it('owned picker 在场双向互斥：拒开 openDangerTierConfirm / openHelp / openSetupWizard；/permissions 选 danger 先收层再弹确认闸放行（乙 F2 / S2）', () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const { io, backend, clock } = rig;
+    expect(backend.openModelPicker(MODELS, 'zai/glm-5', () => {})).toBe(true);
+    rig.pump();
+    // picker 在场期间，全屏入口一律互斥拒绝
+    expect(
+      backend.openDangerTierConfirm(
+        () => {},
+        () => {},
+      ),
+    ).toBe(false);
+    expect(backend.openHelp([])).toBe(false);
+    expect(backend.openSetupWizard()).toBeNull();
+    // 关掉 picker 后恢复可开
+    io.emitInput('\x1b');
+    clock.advance(50);
+    rig.pump();
+
+    // /permissions 选 danger → 先收层清 pickerHandle 再弹 DangerTierConfirm 照常放行，收口后焦点与光标复原
+    let confirmed = 0;
+    let cancelled = 0;
+    expect(
+      backend.openPermissions(PERMS, 'workspace-write', APPROVAL, (mode) => {
+        if (mode === 'danger') {
+          expect(
+            backend.openDangerTierConfirm(
+              () => (confirmed += 1),
+              () => (cancelled += 1),
+            ),
+          ).toBe(true);
+        }
+      }),
+    ).toBe(true);
+    rig.pump();
+    io.emitInput('3'); // 数字直达第 3 项 danger
+    rig.pump();
+    expect(stripAnsi(io.bytes)).toContain('启用无沙箱模式？');
+    // 否定项排前：直接 Enter 取消
+    io.emitInput('\r');
+    rig.pump();
+    expect(confirmed).toBe(0);
+    expect(cancelled).toBe(1);
+    expect(backend.lifecycle).toBe('running');
+    // 关层后编辑器恢复聚焦可输入
+    io.emitInput('ok');
+    rig.pump();
+    expect(draftTextOf(backend)).toBe('ok');
+  });
+
+  it('owned /theme 下移预览其他主题后 Esc 取消：themeChoice 与 themeRevision 零变化（乙 S2）', () => {
+    const rig = makeModeRig('owned', { theme: 'dark' }, 24);
+    const { io, backend, clock } = rig;
+    const revOf = (): number => (backend as unknown as { themeRevision: number }).themeRevision;
+    const revBefore = revOf();
+    expect(backend.themeChoice).toBe('dark');
+    const selected: string[] = [];
+    expect(backend.openThemes(THEMES, 'dark', (name) => selected.push(name))).toBe(true);
+    rig.pump();
+    io.emitInput('\x1b[B'); // ↓ 移动高亮至 light（即时预览换色）
+    rig.pump();
+    expect(stripAnsi(io.bytes)).toContain('预览 · light');
+    io.emitInput('\x1b'); // Esc 取消
+    clock.advance(50);
+    rig.pump();
+    expect(selected).toEqual([]);
+    expect(backend.themeChoice).toBe('dark');
+    expect(revOf()).toBe(revBefore);
+  });
+
+  it('owned picker 在场 ctrl+c 只关层不中断在飞 run；collapseAltScreen / stop 释放句柄后可重开（乙 S2）', () => {
+    const interrupted: string[] = [];
+    const rig = makeModeRig('owned', { onInterrupt: (sid) => interrupted.push(sid) }, 24);
+    const { io, backend } = rig;
+    // 启动一轮在飞 run
+    emit(backend, { type: 'agent_start' });
+    rig.pump();
+    expect(backend.openThinking(THINKINGS, 'off', () => {})).toBe(true);
+    rig.pump();
+    // ctrl+c 只关 picker，不中断在飞 run
+    io.emitInput('\x03');
+    rig.pump();
+    expect(interrupted).toEqual([]);
+    // 句柄已释放可立即重开
+    expect(backend.openThinking(THINKINGS, 'off', () => {})).toBe(true);
+    rig.pump();
+    // collapseAltScreen 收口后可重开
+    backend.collapseAltScreen();
+    rig.pump();
+    expect(backend.openThinking(THINKINGS, 'off', () => {})).toBe(true);
+    rig.pump();
+    // stop 收口无异常且释放句柄
+    backend.stop();
+    expect(backend.lifecycle).toBe('disposed');
   });
 });

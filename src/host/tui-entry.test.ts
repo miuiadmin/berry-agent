@@ -4098,8 +4098,8 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(missing).toEqual([]);
     // 零任务门 false 词（修前红：themes / memory 均 availableDuringTask: false）
     expect(taskGated).toEqual([]);
-    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列）
-    for (const writeCmd of ['plugins', 'skills', 'memory', 'themes', 'doors', 'approval', 'rename', 'model']) {
+    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列；乙 S3 并列 theme）
+    for (const writeCmd of ['plugins', 'skills', 'memory', 'theme', 'themes', 'doors', 'approval', 'rename', 'model']) {
       expect(PARENT_OWNED_ALLOWED_COMMANDS.has(writeCmd), `禁止写/开关命令入只读白名单：${writeCmd}`).toBe(false);
     }
 
