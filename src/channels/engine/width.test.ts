@@ -10,10 +10,11 @@ import {
   sanitizeDisplayText,
   splitGraphemes,
   stringWidth,
+  tabStopAdvance,
   truncateToWidth,
 } from './width.js';
 // R32 起整字换行 wrapText 迁入 wrap-words 件（宽度度量件测试面仍在此——三原语同测）
-import { wrapText } from './wrap-words.js';
+import { wrapGraphemes, wrapText } from './wrap-words.js';
 
 describe('字素级宽度四规则', () => {
   it('规则①：EAW wide/fullwidth 码点 → 2（CJK / 全角标点）', () => {
@@ -136,12 +137,29 @@ describe('CJK 折行禁则（kinsoku——三引擎同律单源）', () => {
 });
 
 describe('TUI 第四役批二（tab 记宽 / 段尾尾推守卫 / 禁则扩集 / 回送弹丢空格）', () => {
-  it('tab 记宽 2：模型宽度账与落格展开面单源（sanitizeDisplayText / cell.writeText 同律）', () => {
-    // 编辑器粘贴路 tab 原样入模型（不经 sanitizeDisplayText），模型侧全部
-    // 宽度算术（折行/光标列/垂直移动）在此单源记 2——与展开为两空格的
-    // 落格面对齐（修前记 1 与落格跳过记 0 双账分歧）
-    expect(graphemeWidth('\t')).toBe(2);
-    expect(stringWidth('a\tbc')).toBe(5); // 1 + 2 + 1 + 1
+  it('tab 8 列停靠（R121 翻档——2026-09-21 批「记 2」不再适用）：graphemeWidth 记 0、列推进行 aware（修前红：记 2 / 5）', () => {
+    // tab 无固有列宽：单素面记 0（codex display_width("\t") 同值）；推进经
+    // tabStopAdvance 到下一个 8 列停靠位——列 0 / 3 / 7 的 tab 停靠位恒 8
+    expect(graphemeWidth('\t')).toBe(0);
+    expect(tabStopAdvance(0)).toBe(8);
+    expect(tabStopAdvance(3)).toBe(5);
+    expect(tabStopAdvance(7)).toBe(1);
+    expect(0 + tabStopAdvance(0)).toBe(8);
+    expect(3 + tabStopAdvance(3)).toBe(8);
+    expect(7 + tabStopAdvance(7)).toBe(8);
+    // stringWidth 行 aware：自起列累进、tab 按停靠位、startColumn 承接 gutter
+    expect(stringWidth('a\tbc')).toBe(10); // 1 + 7 + 2
+    expect(stringWidth('\t')).toBe(8);
+    expect(stringWidth('a\tb', 3)).toBe(6); // 起 3：a→4、tab→8、b→9
+    expect(stringWidth('ab\t\tcd')).toBe(18); // ab→2、tab→8、tab→16、cd→18
+    expect(stringWidth('a\tb')).toBe(9);
+    // truncateToWidth 同律：tab 行 aware 计宽（a@0 → tab 推 7 → 恰满 8）、整素跨界丢弃
+    expect(truncateToWidth('a\tbc', 7)).toBe('a'); // tab 需推到 8 → 越帽整素丢
+    expect(truncateToWidth('a\tbc', 8)).toBe('a\t');
+    expect(truncateToWidth('a\tbc', 9)).toBe('a\tb'); // 停靠后恰余 1 列容不下 c
+    expect(truncateToWidth('a\tbc', 10)).toBe('a\tbc');
+    expect(truncateToWidth('a\tbc', 6, 3)).toBe('a\tb'); // 起 3：a→1、tab→5、b→6、c 越帽
+    expect(truncateToWidth('a\tbc', 7, 3)).toBe('a\tbc');
   });
 
   it('段尾折点吞空格不产尾空行（尾推守卫——与 layoutParts 同律）', () => {
@@ -194,8 +212,11 @@ describe('折点空格处理（行首空格跳过）', () => {
 });
 
 describe('控制字符消毒（sanitizeDisplayText 单源）', () => {
-  it('tab 按语义展开 2 空格、CR 剥除、C0/DEL 剥除', () => {
-    expect(sanitizeDisplayText('a\tb')).toBe('a  b');
+  it('tab 缺省保留（R121——inline 主屏透传终端停靠）、tabWidth 在场定宽展开（diff 档 4）、CR 剥除、C0/DEL 剥除', () => {
+    // 修前红：缺省展开两空格 'a  b'——2026-12-03 R121 翻档为保留 \t（行 aware 停靠归折行 / 落格 / 发射各面）
+    expect(sanitizeDisplayText('a\tb')).toBe('a\tb');
+    expect(sanitizeDisplayText('a\tb', 4)).toBe('a    b'); // diff 档 TAB_REPLACEMENT 同构
+    expect(sanitizeDisplayText('a\tb', 2)).toBe('a  b'); // 显式 2 仍可注入（参数化维持）
     expect(sanitizeDisplayText('a\rb')).toBe('ab');
     expect(sanitizeDisplayText('a\r\nb')).toBe('a\nb'); // CRLF 归一 LF（段语义保留）
     expect(sanitizeDisplayText('a\x00b\x7f')).toBe('ab');
@@ -247,5 +268,54 @@ describe('ellipsize 省略形截断单源（TUI 优化役 2026-09-23 收口—�
   it('0 宽守卫：width<=0 恒空串（消费位旧散形此态产 1 列 … 超帽——单源收口）', () => {
     expect(ellipsize('abc', 0)).toBe('');
     expect(ellipsize('abc', -1)).toBe('');
+  });
+});
+
+describe('R121 tab 8 列停靠——wrapText / wrapGraphemes 行 aware 折行（07 篇 L206 翻档注）', () => {
+  it('行内 tab 推进到下一个停靠位、原样入行集；行满时 tab 另起行；钳到行尾不越宽', () => {
+    expect(wrapText('a\tb', 20)).toEqual(['a\tb']); // a@0、tab→8、b@8（宽 9）
+    expect(stringWidth(wrapText('a\tb', 20)[0]!)).toBe(9);
+    // 整停靠位放不下即另起行（有意分歧于 codex 钳制形——见 wrapGraphemes 头注）：
+    // abcdefghi\tX @10 → tab@9 的停靠位 16 越行宽 → tab 前断、新行 tab@0 推 8 → X@8
+    expect(wrapText('abcdefghi\tX', 10)).toEqual(['abcdefghi', '\tX']);
+    expect(stringWidth(wrapText('abcdefghi\tX', 10)[1]!)).toBe(9);
+    // 行满遇 tab：abcdefghij\tX @10 → tab 另起行、取新行停靠位（宽 8）→ X@8
+    expect(wrapText('abcdefghij\tX', 10)).toEqual(['abcdefghij', '\tX']);
+    expect(stringWidth(wrapText('abcdefghij\tX', 10)[1]!)).toBe(9);
+    // 行未满 tab 整停靠位放得下：abcdefg\tX @10 → tab@7 推 1 → X@8（宽 9）
+    expect(wrapText('abcdefg\tX', 10)).toEqual(['abcdefg\tX']);
+    // 整停靠位放得下且余宽恰容：ab\tcd @10 → ab@0-1、tab→8、cd@8-9（宽 10）
+    expect(wrapText('ab\tcd', 10)).toEqual(['ab\tcd']);
+    // 折点悬挂 tab 弹丢（空格同律）：ab\tcde @10 → ab@0-1、tab→8、cde 放不下 → 词前断弹 tab
+    expect(wrapText('ab\tcde', 10)).toEqual(['ab', 'cde']);
+    // 次停靠宽强制钳（极窄行）：'a\tb' @3 → a 行、tab 钳 3 满行、b 行
+    expect(wrapText('a\tb', 3)).toEqual(['a', '\t', 'b']);
+  });
+
+  it('startColumn 承接 gutter：bullet 槽 2 列前缀下 tab@2 推到 8（advance 6）——续行起列 = startColumn + 悬挂缩进', () => {
+    const graphemes = splitGraphemes('a\tb');
+    const rows = wrapGraphemes(graphemes, { width: 10, startColumn: 2 });
+    expect(rows).toHaveLength(1);
+    expect(stringWidth(graphemes.join(''), 2)).toBe(7); // a@2、tab→8、b@8 → 9 − 2
+    // 续行：abcdefghij\tk @10 起 2 → 行满 tab 另起行、续行起列 2 → tab 推 6 → k@8
+    const wrapped = wrapText('abcdefghij\tk', 10, { startColumn: 2, hangingIndent: false });
+    expect(wrapped).toEqual(['abcdefghij', '\tk']);
+    expect(stringWidth(wrapped[1]!, 2)).toBe(7);
+  });
+
+  it('四面一致：wrapText 行集（携 \\t）行 aware 宽度账 === 逐行落格推进（CellGrid.writeText 返回列）', () => {
+    for (const [text, cols] of [
+      ['a\tb\tc', 20],
+      ['col1\tcol2\tcol3', 8],
+      ['\t\tindent', 24],
+      ['abcdefghi\tX\tY', 10],
+    ] as const) {
+      const rows = wrapText(text, cols);
+      for (const row of rows) {
+        expect(stringWidth(row), `row=${JSON.stringify(row)}`).toBeLessThanOrEqual(cols);
+      }
+      // 行集串联不丢字：折点弹丢的空白（空格 / tab 同律——tab 是可断空白）之外逐字保留
+      expect(rows.join('').replace(/[ \t]/g, '')).toBe(text.replace(/[ \t]/g, ''));
+    }
   });
 });

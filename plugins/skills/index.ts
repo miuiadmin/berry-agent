@@ -54,7 +54,7 @@ export type {
 } from './agents.js';
 
 // 注册表
-export { createSkillsRegistry } from './registry.js';
+export { createSkillsRegistry, normalizeSkillPath } from './registry.js';
 export type { SkillsRegistry, SkillsRegistryOptions } from './registry.js';
 
 // 渐进披露渲染层（清单块 + 具名块单源 + 激活包装）

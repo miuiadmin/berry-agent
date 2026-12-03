@@ -5,10 +5,12 @@
 import { describe, expect, it } from 'vitest';
 import { ansiColor, color256, colorRgbOf, EMPTY_STYLE, stringWidth } from '../../engine/index.js';
 import {
+  ansiLineWidth,
   buildSgr,
   capAnsiLine,
   capStyledLine,
   clampRuns,
+  docRowToStyledLine,
   measureTerminalWrap,
   OSC8_CLOSE,
   osc8Open,
@@ -18,10 +20,21 @@ import {
 } from './ansi-rows.js';
 
 describe('styledLineToAnsi 消毒兜底（控制字不落屏）', () => {
-  it('runs 空：CR 剥除 / tab 展开 / ESC 残留剥除（与 sanitizeDisplayText 同源）', () => {
+  it('runs 空：CR 剥除 / tab 透传（R121——inline 交终端停靠）/ ESC 残留剥除（与 sanitizeDisplayText 同源）', () => {
     expect(styledLineToAnsi({ plain: 'a\rb', runs: [] })).toBe('ab');
-    expect(styledLineToAnsi({ plain: 'a\tb', runs: [] })).toBe('a  b');
+    // 修前红：展开两空格 'a  b'——2026-12-03 R121：tab 原样发射（行集已在折行引擎按停靠位算宽）
+    expect(styledLineToAnsi({ plain: 'a\tb', runs: [] })).toBe('a\tb');
     expect(styledLineToAnsi({ plain: 'x\x1b[31my', runs: [] })).toBe('xy');
+  });
+
+  it('R121 发射面宽度账行 aware：ansiLineWidth tab 按 8 列停靠推进、capAnsiLine tab 整素截断', () => {
+    expect(ansiLineWidth('a\tb')).toBe(9); // a@0、tab→8、b@8
+    expect(ansiLineWidth('\x1b[31ma\tb\x1b[0m')).toBe(9); // SGR 零宽
+    expect(ansiLineWidth('ab\t\tcd')).toBe(18);
+    expect(capAnsiLine('a\tbc', 7)).toBe('a'); // tab 需推到 8 → 越帽整素丢
+    expect(capAnsiLine('a\tbc', 8)).toBe('a\t');
+    expect(capAnsiLine('a\tbc', 10)).toBe('a\tbc'); // 全量适装同引用
+    expect(capAnsiLine('\x1b[31ma\tbc', 8)).toBe('\x1b[31ma\t\x1b[0m'); // 着色态截断补复位
   });
 
   it('runs 在场：段内文本发射时同律消毒（游程下标锚原 plain 不漂）', () => {
@@ -378,8 +391,8 @@ describe('parseAnsiRuns SGR 游程解析（挖掘 49 轮件 B——工具输出�
   });
 
   it('无 ESC 速径：sanitizeDisplayText 同律消毒 + 空 runs', () => {
-    // tab 展开 2 空格（与 sanitizeDisplayText 缺省全域档同语义——锚恒对齐）
-    expect(parseAnsiRuns('a\tb')).toEqual({ plain: 'a  b', runs: [] });
+    // tab 缺省保留（R121——与 sanitizeDisplayText 缺省档同语义，plain 逐字节一致——锚恒对齐）
+    expect(parseAnsiRuns('a\tb')).toEqual({ plain: 'a\tb', runs: [] });
     // CR 剥除 / DEL 剥除 / LF 保留（行内无 LF——split 先行）
     expect(parseAnsiRuns('a\r\x7fb')).toEqual({ plain: 'ab', runs: [] });
     expect(parseAnsiRuns('纯文本')).toEqual({ plain: '纯文本', runs: [] });
@@ -450,5 +463,63 @@ describe('Wave 2 第二轮冷读 N2：measureTerminalWrap 终端软折物理行�
     expect(measureTerminalWrap('中', 1)).toEqual({ rows: 1, endsAtColumnEdge: true });
     expect(measureTerminalWrap('中中', 1)).toEqual({ rows: 2, endsAtColumnEdge: true });
     expect(measureTerminalWrap('ab', 0)).toEqual({ rows: 2, endsAtColumnEdge: true });
+  });
+
+  it('R121 × N2 合流：tab 按 8 列停靠推进且不越右缘（不自身触发软折、不置 pending-wrap、已有 pending-wrap 留末列）', () => {
+    // '\t' + 72 字符 @80：tab@0 推 8 → 总宽 80 → 单物理行恰满列（pending-wrap）
+    expect(measureTerminalWrap('\t' + 'a'.repeat(72), 80)).toEqual({ rows: 1, endsAtColumnEdge: true });
+    // '\t' + 73 字符 @80：总宽 81 → 2 物理行（次行 1 列）——主屏续行预清的账源
+    expect(measureTerminalWrap('\t' + 'a'.repeat(73), 80)).toEqual({ rows: 2, endsAtColumnEdge: false });
+    // 【乙 M3 修前红】右缘 \t 停在末列 limit - 1 但绝不置 pending-wrap；随后单列字符填入末列才置 pending-wrap
+    expect(measureTerminalWrap('123456\t', 8)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('123456\ta', 8)).toEqual({ rows: 1, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('123456\tab', 8)).toEqual({ rows: 2, endsAtColumnEdge: false });
+    // 列 7 遇 tab 留在列 7 不置 pending-wrap；已满 8 列处于 pending-wrap 后再遇 tab + 'b' 才进位
+    expect(measureTerminalWrap('a'.repeat(7) + '\t', 8)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    expect(measureTerminalWrap('a'.repeat(8) + '\t' + 'b', 8)).toEqual({ rows: 2, endsAtColumnEdge: false });
+    // 极窄终端（< 8 列）：tab 钳至末列 limit - 1（不置 pending-wrap），随后 'a' 落末列满行、行尾 tab 不置 pending-wrap
+    expect(measureTerminalWrap('\t' + 'a', 4)).toEqual({ rows: 1, endsAtColumnEdge: true });
+    expect(measureTerminalWrap('ab\t', 4)).toEqual({ rows: 1, endsAtColumnEdge: false });
+    // 已在 pending-wrap 态再遇 tab：留在末列维持 pending-wrap，不进位
+    expect(measureTerminalWrap('a'.repeat(8) + '\t' + '\t', 8)).toEqual({ rows: 1, endsAtColumnEdge: true });
+  });
+
+  it('【乙 M6 修前红】R121 极窄屏 docRowToStyledLine 首素 \\t 按剩余宽钳制放行，不产幽灵空行', () => {
+    expect(docRowToStyledLine([{ grapheme: '\t', style: undefined }], 4)).toEqual({ plain: '\t', runs: [] });
+    expect(docRowToStyledLine([{ grapheme: '\t', style: undefined }], 4, 2)).toEqual({ plain: '\t', runs: [] });
+    // 非首素越界 \t 仍裁格丢弃
+    expect(
+      docRowToStyledLine(
+        [
+          { grapheme: 'a', style: undefined },
+          { grapheme: '\t', style: undefined },
+        ],
+        4,
+      ),
+    ).toEqual({
+      plain: 'a',
+      runs: [],
+    });
+    // 【二轮乙 #2 修前红】极窄屏带引用块前缀（> ）或缩进空格（  ）的被钳制 \t 不被丢弃产幽灵空行
+    expect(
+      docRowToStyledLine(
+        [
+          { grapheme: '>', style: undefined },
+          { grapheme: ' ', style: undefined },
+          { grapheme: '\t', style: undefined },
+        ],
+        6,
+      ),
+    ).toEqual({ plain: '> \t', runs: [] });
+    expect(
+      docRowToStyledLine(
+        [
+          { grapheme: ' ', style: undefined },
+          { grapheme: ' ', style: undefined },
+          { grapheme: '\t', style: undefined },
+        ],
+        6,
+      ),
+    ).toEqual({ plain: '  \t', runs: [] });
   });
 });

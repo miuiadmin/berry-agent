@@ -27,9 +27,18 @@
  * 与单调性）。全量冲刷与定稿换装由 `LiveTranscript` 收 `message_end` 时以终态
  * `MarkdownDoc` 承接。
  */
-import { graphemeWidth, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
+import { graphemeWidth, tabStopAdvance, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { blockEquals, blockGap, closesFence, parseMarkdown, type MarkdownBlock } from './blocks.js';
+import {
+  blockEquals,
+  blockGap,
+  closesFence,
+  parseMarkdown,
+  parseMarkdownWithReport,
+  type LinkReferenceLedger,
+  type MarkdownBlock,
+} from './blocks.js';
+import type { LinkDefinitions } from './inline.js';
 import {
   blockRows,
   getCodeLineLayoutCounter,
@@ -93,6 +102,8 @@ interface StablePrefixCache {
 /** 流式 markdown 状态件（两区模型：已提交源 + 独立有界散文预览） */
 export class StreamingMarkdown implements Renderable {
   private readonly theme: ResolvedTheme;
+  /** 已提交源行集的显示起列（R121——tab 停靠位之本：assistant 正文 bullet 槽 2 列 / thinking 0；构造定格） */
+  private readonly _startColumn: number;
   /** 最近换入全文（null = 未起步；幂等短路判据） */
   private lastText: string | null = null;
   /** 已提交源（恒空或以 `\n` 结尾——唯一进入主解析与稳定面计量的源） */
@@ -123,9 +134,34 @@ export class StreamingMarkdown implements Renderable {
   private countedBlocks: readonly MarkdownBlock[] = [];
   private countedCounts: number[] = [];
 
-  constructor(theme: ResolvedTheme = DEFAULT_THEME) {
+  /**
+   * 引用式链接账（2026-12-03 R107——07 篇 L196 ⑨ R31 批注尾「流式定义晚于引用到达
+   * 时 message_end 触发既有 authoritativeRepaint 权威重建」；对标来源 codex
+   * tui/src/streaming/controller.rs:698-713 needs_scrollback_reflow 含
+   * has_reference_link_definition）：
+   * - committedDefinitions = 当前已提交源的定义表（稳定前缀计量与待定尾行预览的
+   *   行内解析注入——引用在定义到达帧即解析为链，不待定稿）；
+   * - unresolvedReferenceIds = 流式期任一帧曾**字面呈现**（当时定义表未命中）的
+   *   引用 id 累计账（单调只增）——定稿时若其中任一 id 在终态定义表命中，即早期
+   *   字面行已入 scrollback 为陈旧面 → LiveTranscript 据此请求权威重建。
+   */
+  private committedDefinitions: LinkDefinitions = new Map();
+  private readonly unresolvedReferenceIds = new Set<string>();
+
+  constructor(theme: ResolvedTheme = DEFAULT_THEME, startColumn = 0) {
     this.theme = theme;
-    this.committedDoc = MarkdownDoc.fromBlocks([], null, theme);
+    this._startColumn = startColumn;
+    this.committedDoc = MarkdownDoc.fromBlocks([], null, theme, startColumn);
+  }
+
+  /** 流式期曾字面呈现的引用 id 累计账（R107——定稿权威重建判据的输入面） */
+  get literalReferenceIds(): ReadonlySet<string> {
+    return this.unresolvedReferenceIds;
+  }
+
+  /** 行集显示起列（R121——RowsSource 契约位：docRowToStyledLine 裁格 / 列位同基） */
+  get startColumn(): number {
+    return this._startColumn;
   }
 
   /** 全量换入（换行门控切分：仅 committedSource 变化才重算主文档，pendingLine 变化只刷预览） */
@@ -190,7 +226,8 @@ export class StreamingMarkdown implements Renderable {
         } else {
           run += cell.grapheme;
         }
-        col += graphemeWidth(cell.grapheme);
+        // R121 tab 行 aware 推进（writeText 展开账同律——runStart 锚真实列）
+        col += cell.grapheme === '\t' ? tabStopAdvance(col) : graphemeWidth(cell.grapheme);
       }
       flush();
     }
@@ -234,7 +271,10 @@ export class StreamingMarkdown implements Renderable {
       return Math.min(this.stablePrefixCache.lines, committedLines);
     }
 
-    const prefixBlocks = trimCommittedOpenCodeGhostLine(parseMarkdown(prefixSource), prefixSource);
+    const prefixBlocks = trimCommittedOpenCodeGhostLine(
+      parseMarkdown(prefixSource, { refs: this.readOnlyLedger() }),
+      prefixSource,
+    );
     // 禁止把尚未布局的 this.committedDoc 作为 prev 传入 MarkdownDoc.fromBlocks
     //（fromBlocks 会执行 prev.prevDoc = null，剪断 committedDoc 承接上代缓存的链导致 O(N²) 重排）。
     // 改为复用已算术就绪的 ensureBlockCounts 前缀行数，仅对前缀分歧块（如截半引用）独立计量。
@@ -253,7 +293,7 @@ export class StreamingMarkdown implements Renderable {
         rowCount = docCounts[i]!;
       } else {
         prefixAligned = false;
-        rowCount = blockRows(blk, bodyWidth, this.theme).length;
+        rowCount = blockRows(blk, bodyWidth, this.theme, 0, this._startColumn).length;
       }
       prefixTotal += rowCount;
       prevCount = rowCount;
@@ -265,6 +305,15 @@ export class StreamingMarkdown implements Renderable {
   }
 
   /* ---------------- 内部：开栏追加式快路与已提交源重建 ---------------- */
+
+  /**
+   * 只读账（R107）：以当前已提交源定义表构造、未命中账为一次性空集——稳定前缀
+   * 计量与待定尾行预览的局部解析复用定义表但不污染累计账（累计账只在
+   * rebuildCommitted 的全量取账解析并入）。
+   */
+  private readOnlyLedger(): LinkReferenceLedger {
+    return { definitions: new Map(this.committedDefinitions), unresolved: new Set() };
+  }
 
   /**
    * 尝试走顶层开栏代码围栏追加式快路（对标 Codex streaming/code_fence.rs OpenCodeFence）：
@@ -303,9 +352,14 @@ export class StreamingMarkdown implements Renderable {
     this.committedSource = nextCommitted;
     this.scan = scanCommittedHoldback(nextCommitted);
 
-    const blocks =
-      nextCommitted === '' ? [] : trimCommittedOpenCodeGhostLine(parseMarkdown(nextCommitted), nextCommitted);
-    this.committedDoc = MarkdownDoc.fromBlocks(blocks, prevDoc, this.theme);
+    // R107：取账形解析——定义表存入 committedDefinitions（定义行到达帧即注入行内
+    // 解析，早期引用随之成链、块结构漂移经 blockEquals 不承接自然重排）；未命中
+    // 引用 id 并入累计账（流式期字面呈现过的引用——定稿权威重建判据）
+    const report = nextCommitted === '' ? null : parseMarkdownWithReport(nextCommitted);
+    const blocks = report === null ? [] : trimCommittedOpenCodeGhostLine(report.blocks, nextCommitted);
+    this.committedDefinitions = report?.definitions ?? new Map();
+    for (const id of report?.unresolvedReferenceIds ?? []) this.unresolvedReferenceIds.add(id);
+    this.committedDoc = MarkdownDoc.fromBlocks(blocks, prevDoc, this.theme, this._startColumn);
 
     // 检查是否可激活顶层非可变开栏代码块追加式快路（双重确认：扫描态 + 顶层末块为 open code）
     const active = this.scan.activeFence;
@@ -348,6 +402,7 @@ export class StreamingMarkdown implements Renderable {
         bodyWidth: Math.max(1, fast.width),
         spec: fast.spec,
         theme: this.theme,
+        startColumn: this._startColumn,
         lines: fast.codeLines.slice(0, fast.laidSourceCount),
         rowsByLine: fast.rowsByLine.slice(),
         carries: fast.carries.slice(),
@@ -381,7 +436,13 @@ export class StreamingMarkdown implements Renderable {
       // 重建前的已提交代码行已在账——同宽同 spec 同主题下源行前缀全等即引用直承，
       // 激活帧零重排、已稳前缀行集引用不变（冻结行引用稳定性 + 每源行只算 1 次）
       const carry = readCodeFoldCarry();
-      if (carry !== null && carry.bodyWidth === bodyWidth && carry.spec === fast.spec && carry.theme === this.theme) {
+      if (
+        carry !== null &&
+        carry.bodyWidth === bodyWidth &&
+        carry.spec === fast.spec &&
+        carry.theme === this.theme &&
+        carry.startColumn === this._startColumn
+      ) {
         const maxReuse = Math.min(carry.lines.length, fast.codeLines.length);
         let reuse = 0;
         while (reuse < maxReuse && carry.lines[reuse] === fast.codeLines[reuse]) reuse++;
@@ -399,7 +460,14 @@ export class StreamingMarkdown implements Renderable {
     let carry: CarryState | null = fast.laidSourceCount > 0 ? (fast.carries[fast.laidSourceCount - 1] ?? null) : null;
     const before = getCodeLineLayoutCounter();
     for (let i = fast.laidSourceCount; i < fast.codeLines.length; i++) {
-      const rendered = renderCodeSourceLine(fast.codeLines[i]!, bodyWidth, fast.spec, this.theme, carry);
+      const rendered = renderCodeSourceLine(
+        fast.codeLines[i]!,
+        bodyWidth,
+        fast.spec,
+        this.theme,
+        carry,
+        this._startColumn,
+      );
       carry = rendered.carryOut;
       fast.rowsByLine.push(rendered.rows);
       fast.carries.push(carry);
@@ -413,6 +481,7 @@ export class StreamingMarkdown implements Renderable {
       bodyWidth,
       spec: fast.spec,
       theme: this.theme,
+      startColumn: this._startColumn,
       lines: fast.codeLines.slice(),
       rowsByLine: fast.rowsByLine.slice(),
       carries: fast.carries.slice(),
@@ -471,7 +540,9 @@ export class StreamingMarkdown implements Renderable {
     if (this.previewCache !== null && this.previewCache.width === width) return this.previewCache;
 
     const { text, cropped } = boundPendingPreview(this.pendingLine);
-    const previewBlocks = parseMarkdown(text);
+    // R107：待定尾行预览注入已提交源定义表（引用在定义到达帧即成链——与换行后
+    // 纳入已提交源的解析同律，换行到达零翻转）；未命中账走一次性账不入累计
+    const previewBlocks = parseMarkdown(text, { refs: this.readOnlyLedger() });
     if (previewBlocks.length === 0) return null;
 
     const clampedWidth = Math.max(1, width);
@@ -482,7 +553,7 @@ export class StreamingMarkdown implements Renderable {
       if (i > 0 && prevRowCount > 0 && blockGap(previewBlocks[i - 1]!, previewBlocks[i]!, prevRowCount) === 1) {
         rows.push([]);
       }
-      const laid = blockRows(previewBlocks[i]!, clampedWidth, this.theme);
+      const laid = blockRows(previewBlocks[i]!, clampedWidth, this.theme, 0, this._startColumn);
       rows.push(...laid);
       prevRowCount = laid.length;
     }
@@ -531,7 +602,7 @@ export class StreamingMarkdown implements Renderable {
     const counts = this.countedCounts.slice(0, carry);
     const before = getCodeLineLayoutCounter();
     for (let i = carry; i < blocks.length; i++) {
-      counts.push(blockRows(blocks[i]!, Math.max(1, width), this.theme).length);
+      counts.push(blockRows(blocks[i]!, Math.max(1, width), this.theme, 0, this._startColumn).length);
     }
     this.codeLayouts += getCodeLineLayoutCounter() - before;
     this.countedBlocks = blocks;

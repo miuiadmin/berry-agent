@@ -18,8 +18,18 @@ import {
   nextGraphemeBoundary,
   prefixDisplayWidth,
   prevGraphemeBoundary,
+  segmentDisplayWidth,
   type VisualSegment,
 } from './visual-lines.js';
+
+/**
+ * 编辑器内容显示起列（`› ` 提示符宽 2 列——视图 PREFIX_WIDTH 同源单源）：R121 起
+ * 兼作 tab 8 列停靠位之本——视觉行映射（buildVisualLineMap startColumn）与光标
+ * 列算术（prefixDisplayWidth / segmentDisplayWidth / colAtDisplayColumn）同承此
+ * 起列，与 CellGrid.writeText 落格展开账一致（三引擎同律——否则编辑器 foldLine
+ * 与主屏折行漂账）。
+ */
+export const EDITOR_CONTENT_START_COLUMN = 2;
 import { findWordBackward, findWordForward } from './word-nav.js';
 import { UndoStack } from './undo-stack.js';
 import { KillRing } from './kill-ring.js';
@@ -36,22 +46,30 @@ export interface EditorState {
    * （nextMarkerId——无独立计数器，快照回跳不重号）。
    */
   markers: Map<number, string>;
+  /**
+   * R64 shell 直达提示符态（07 §4.1 L362 R64 翻档注——终裁 15 取甲，codex
+   * is_bash_mode 同构）：true = 行首 `!` 已被吸收为提示符态不入正文（正文
+   * `lines` 不含前导 `!`，规范全文经 `getEffectiveText()` 拼回 `!`）。入
+   * state 使 undo / redo / R35 切焦分账 / R37 应答窗快照自动携态一致。
+   */
+  bashMode?: boolean;
 }
 
 /**
  * 草稿快照（R37 应答窗草稿快照——2026-12-02 TUI 对标 Codex 批，07 §4.1 L252
  * 批注：开窗快照 {文本, 光标, 暂存图, 粘贴标记登记}）。编辑器态载荷 = 行集 +
- * 光标位 + 粘贴标记登记（EditorState 的只读投影；暂存图归装配层持有——模型
- * 不识图片）；由 snapshotDraft 深拷贝产出、与模型现态脱钩（快照后继续编辑
- * / 清登记不改快照），restoreDraft 原样恢复。对标 codex 问题编辑器独立于主
- * composer（tui/src/bottom_pane/questions.rs:21-35）——主草稿全程不动；berry
- * 应答车复用主编辑器，以「快照—换稿—恢复」兑现同义。
+ * 光标位 + 粘贴标记登记 + bashMode（EditorState 的只读投影；暂存图归装配层
+ * 持有——模型不识图片）；由 snapshotDraft 深拷贝产出、与模型现态脱钩（快照后
+ * 继续编辑 / 清登记不改快照），restoreDraft 原样恢复。对标 codex 问题编辑器
+ * 独立于主 composer（tui/src/bottom_pane/questions.rs:21-35）——主草稿全程不动；
+ * berry 应答车复用主编辑器，以「快照—换稿—恢复」兑现同义。
  */
 export interface EditorDraftSnapshot {
   readonly lines: readonly string[];
   readonly cursorLine: number;
   readonly cursorCol: number;
   readonly markers: ReadonlyMap<number, string>;
+  readonly bashMode?: boolean;
 }
 
 /**
@@ -71,6 +89,111 @@ function normalizeText(text: string): string {
 }
 
 /**
+ * 粘贴专用消毒（R57 ①——07 §4.1 L211 R57 批注；对标 codex history_cell/
+ * messages.rs:41-60 sanitize_user_text）：先 CRLF／CR → LF 归一，再剥 ESC 起始的
+ * CSI 整段（`ESC [` … 终字节 @–~）与除 LF／TAB 外的控制字；OSC 等非 CSI 的 ESC
+ * 序列只剥 ESC 本身（suffix 不以 `[` 起头——其余字节按普通控制字规则处置）。
+ * TAB 原样保留（呈现层「TAB 展开 2 列」律维持——消毒不展开）。消毒归编辑器入口
+ * insertPaste（含标记化分支的登记原文），非解码面（L209 射程注）。
+ */
+export function sanitizePastedText(text: string): string {
+  let out = '';
+  let i = 0;
+  const s = normalizeText(text);
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i]!;
+    const code = s.charCodeAt(i);
+    if (ch === '\x1b') {
+      if (s[i + 1] === '[') {
+        // CSI 整段：吞到终字节（0x40 '@' .. 0x7e '~'）；畸形无终字节——吞到末尾（坏输入宁丢不错）
+        let j = i + 2;
+        while (j < n && !(s.charCodeAt(j)! >= 0x40 && s.charCodeAt(j)! <= 0x7e)) j += 1;
+        i = j + 1;
+        continue;
+      }
+      // 非 CSI 的 ESC（OSC / SS3 等）：只剥 ESC 本身
+      i += 1;
+      continue;
+    }
+    // 除 LF / TAB 外的 C0 控制字与 DEL / C1 控制字（0x7f–0x9f）剥除
+    if ((code < 0x20 && code !== 0x0a && code !== 0x09) || (code >= 0x7f && code <= 0x9f)) {
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** 文本高亮区间（UTF-16 偏移 `[start, end)`——R56 ① 回搜命中反显单源数据形） */
+export interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * 大小写不敏感全命中区间计算（R56 ①——07 §4.1 L276；对标 codex
+ * history_search.rs:446-472 case_insensitive_match_ranges）：返回 text 内
+ * 不重叠的 `[start, end)` 升序列表。快路在 `toLowerCase()` 等长时直扫；
+ * 变长折返字符（如土耳其文 İ）走逐码点偏移表保原串 UTF-16 坐标精确。
+ */
+function findCaseInsensitiveRanges(text: string, query: string): TextRange[] {
+  if (query === '' || text === '') return [];
+  const needle = query.toLowerCase();
+  if (needle === '') return [];
+  const lower = text.toLowerCase();
+  const ranges: TextRange[] = [];
+  if (lower.length === text.length) {
+    let from = 0;
+    while (from <= lower.length - needle.length) {
+      const idx = lower.indexOf(needle, from);
+      if (idx === -1) break;
+      ranges.push({ start: idx, end: idx + needle.length });
+      from = idx + needle.length;
+    }
+    return ranges;
+  }
+  const mapOrigStart: number[] = [];
+  const mapOrigEnd: number[] = [];
+  let folded = '';
+  let offset = 0;
+  for (const ch of text) {
+    const end = offset + ch.length;
+    const low = ch.toLowerCase();
+    for (let k = 0; k < low.length; k += 1) {
+      mapOrigStart.push(offset);
+      mapOrigEnd.push(end);
+    }
+    folded += low;
+    offset = end;
+  }
+  let from = 0;
+  while (from <= folded.length - needle.length) {
+    const idx = folded.indexOf(needle, from);
+    if (idx === -1) break;
+    const start = mapOrigStart[idx]!;
+    const end = mapOrigEnd[idx + needle.length - 1]!;
+    if (start < end) ranges.push({ start, end });
+    from = idx + needle.length;
+  }
+  return ranges;
+}
+
+/**
+ * 引用块续写预处理（R57 ②——07 §4.1 L211 R57 批注；对标 codex paste_input.rs:
+ * 241-254）：光标前段行首以 `> ` 起头 ∧ 粘贴含换行 → 剥单个尾随 LF（剥后空则保
+ * 原串）、LF → `\n> `；调用方插入（含超阈标记化分支）后于光标尾再补两换行 `\n\n`。
+ * 不满足续写条件返 null。缺省开、不设设置项；调用方另判「非 `!` 稿」。
+ */
+export function continueBlockquotePaste(lineBeforeCursor: string, pasted: string): string | null {
+  if (!lineBeforeCursor.startsWith('> ') || !pasted.includes('\n')) return null;
+  const stripped = pasted.endsWith('\n') && pasted.length > 1 ? pasted.slice(0, -1) : pasted;
+  return stripped.replace(/\n/g, '\n> ');
+}
+
+/**
  * 编辑模型：状态自持、变更方法驱动；onChange 通知（渲染侧组装请求重绘）。
  */
 export class EditorModel {
@@ -82,13 +205,24 @@ export class EditorModel {
   private lastAction: 'type-word' | 'type-whitespace' | null = null;
   private readonly history: string[] = [];
   private historyIndex = -1; // -1 = 不在浏览态
-  private historyDraft: EditorState | null = null;
+  /**
+   * 上次召回的历史条目文本（R55 导航闸——07 §4.1 L211 翻档注，codex
+   * chat_composer_history.rs:394-412 last_history_text）：navigateHistory 与
+   * applySearchPreview 写入，任何编辑动作 / 退出浏览清零。非空稿仅当光标在
+   * 全文首／末且文本 === 本值才放行 ↑／↓ 历史翻阅。
+   */
+  private lastRecalledText: string | null = null;
   /** 垂直移动 sticky 列（显示列——非垂直移动清空） */
   private preferredVisualCol: number | null = null;
   /** IME 预编辑挂起段（null = 无组字；渲染呈现、不并入正文） */
   private preedit: string | null = null;
   /** 布局宽（视图渲染时回写——垂直导航的折行依据，与渲染同宽） */
   private layoutWidth = 80;
+  /**
+   * R64 bashMode 吸收开关（缺省开——主 composer 启用；应答窗 input-ask 与副屏
+   * 搜索 / 导出底铬编辑器关闭，防把普通 `!` 文本吸收进 shell 提示符态）
+   */
+  private bashModeEnabled = true;
   /**
    * visualLines memo 缓存（null = 失效）。失效锚 = notify() 单点：state 并非
    * 整体不可变替换（单段插入 / 行内删除等大量走行内原地改），逐 mutate 位
@@ -109,6 +243,71 @@ export class EditorModel {
 
   getText(): string {
     return this.state.lines.join('\n');
+  }
+
+  /** R64 是否处于 bashMode 提示符态 */
+  isBashMode(): boolean {
+    return this.state.bashMode === true;
+  }
+
+  /** R64 bashMode 吸收开关查询 */
+  isBashModeEnabled(): boolean {
+    return this.bashModeEnabled;
+  }
+
+  /** R64 bashMode 吸收开关设置（input-ask 期间与副屏底铬编辑器置 false） */
+  setBashModeEnabled(on: boolean): void {
+    this.bashModeEnabled = on;
+  }
+
+  /** R64 规范全文（bashMode 时前置被吸收的 `!`，否则等同 getText——codex current_text 同义） */
+  getEffectiveText(): string {
+    return this.isBashMode() ? `!${this.getText()}` : this.getText();
+  }
+
+  /** R64 规范展开全文（bashMode 时前置 `!` + 标记行展开——提交 / 外编播种单源） */
+  getEffectiveExpandedText(): string {
+    return this.isBashMode() ? `!${this.getExpandedText()}` : this.getExpandedText();
+  }
+
+  /**
+   * R64 主动进入 bashMode（vim normal 空稿 `!` 分支消费位——codex chat_composer.rs:
+   * 3680-3697；本批留接缝，vim 路随 R162 后置）
+   */
+  enterBashMode(): void {
+    if (!this.bashModeEnabled || this.isBashMode()) return;
+    this.exitHistoryBrowsing();
+    this.pushUndo();
+    this.lastAction = null;
+    this.state.bashMode = true;
+    this.notify();
+  }
+
+  /** R64 主动退出 bashMode（bash 态空稿 Esc 退出腿消费——codex chat_composer.rs:3664-3671） */
+  exitBashMode(): void {
+    if (!this.isBashMode()) return;
+    this.exitHistoryBrowsing();
+    this.pushUndo();
+    this.lastAction = null;
+    this.state.bashMode = undefined;
+    this.notify();
+  }
+
+  /**
+   * R64 前缀 `!` 吸收（codex chat_composer.rs:4020-4027 sync_bash_mode_from_text）：
+   * bashModeEnabled 且尚未在 bashMode 且首行以 `!` 起头 → 剥首字符 `!`、调整行 0
+   * 光标列、置 `state.bashMode = true`；`\!` 以 `\` 起头不命中（反斜杠不剥——
+   * 与 L252 R37 同律）；前导空白后的 `!` 同不命中（R18 逃逸律）。
+   */
+  private syncBashModeFromText(): void {
+    if (!this.bashModeEnabled || this.isBashMode()) return;
+    const first = this.state.lines[0] ?? '';
+    if (!first.startsWith('!')) return;
+    this.state.lines[0] = first.slice(1);
+    if (this.state.cursorLine === 0 && this.state.cursorCol > 0) {
+      this.setCursorCol(this.state.cursorCol - 1);
+    }
+    this.state.bashMode = true;
   }
 
   /**
@@ -156,7 +355,10 @@ export class EditorModel {
     if (this.visualLinesCache !== null && this.visualLinesCacheWidth === this.layoutWidth) {
       return this.visualLinesCache;
     }
-    const map = buildVisualLineMap(this.state.lines, this.layoutWidth);
+    // R121：承 `› ` 前缀起列——tab 停靠位与落格展开账同基
+    const map = buildVisualLineMap(this.state.lines, this.layoutWidth, {
+      startColumn: EDITOR_CONTENT_START_COLUMN,
+    });
     this.visualLinesCache = map;
     this.visualLinesCacheWidth = this.layoutWidth;
     return map;
@@ -170,8 +372,11 @@ export class EditorModel {
   /** 光标的视觉列（显示列——含预编辑宽：组字期光标在预编辑段尾） */
   cursorDisplayColumn(): number {
     const line = this.state.lines[this.state.cursorLine] ?? '';
-    let cols = prefixDisplayWidth(line, this.state.cursorCol);
-    if (this.preedit !== null) cols += prefixDisplayWidth(this.preedit, this.preedit.length);
+    let cols = prefixDisplayWidth(line, this.state.cursorCol, EDITOR_CONTENT_START_COLUMN);
+    if (this.preedit !== null) {
+      // 预编辑段自光标显示列续算（R121 行 aware——预编辑文本无 tab，宽度即字素宽和）
+      cols += prefixDisplayWidth(this.preedit, this.preedit.length, EDITOR_CONTENT_START_COLUMN + cols);
+    }
     return cols;
   }
 
@@ -182,17 +387,21 @@ export class EditorModel {
 
   /* ---------------- 设值与提交 ---------------- */
 
-  /** 整体设值（程序面：清历史浏览 + undo 快照 + 光标归尾） */
+  /** 整体设值（程序面：清历史浏览 + undo 快照 + 光标归尾；R64 `!` 起头稿同吸收） */
   setText(text: string): void {
     this.exitHistoryBrowsing();
     const normalized = normalizeText(text);
-    if (this.getText() !== normalized) this.pushUndo();
+    // R64：整稿导入同吸收（codex imported_text_for_textarea——`!` 起头即进 bashMode、
+    // 否则退态）；快照判据取规范全文（吸收前后 lines 不含 `!`——按有效文本比对）
+    if (this.getEffectiveText() !== normalized) this.pushUndo();
     this.state = {
       lines: normalized.split('\n'),
       cursorLine: 0,
       cursorCol: 0,
       markers: new Map(),
+      bashMode: undefined,
     };
+    this.syncBashModeFromText();
     const last = this.state.lines[this.state.lines.length - 1] ?? '';
     this.state.cursorLine = this.state.lines.length - 1;
     this.state.cursorCol = last.length;
@@ -202,12 +411,13 @@ export class EditorModel {
 
   /**
    * 提交：标记行展开回正文（R3——`[paste #N +L lines]` 换登记原文）后取
-   * trim 全文、全清（状态 / undo / 历史浏览 / 预编辑）返回。历史入册归
-   * 调用方（组件层 onSubmit 消费方决定）。登记表查不到的标记行保留原样
+   * trim 全文、全清（状态 / undo / 历史浏览 / 预编辑 / bashMode）返回。
+   * R64：bashMode 稿前置被吸收的 `!`（规范全文——下游 shell 直达判据零改）。
+   * 历史入册归调用方（组件层 onSubmit 消费方决定）。登记表查不到的标记行保留原样
    * （防御位——正常流标记恒有登记）。
    */
   submit(): string {
-    const expanded = this.getExpandedText(); // 标记展开单源（见 getExpandedText 注）
+    const expanded = this.getEffectiveExpandedText(); // 标记展开单源（见 getExpandedText 注）+ R64 规范全文
     this.state = { lines: [''], cursorLine: 0, cursorCol: 0, markers: new Map() };
     this.undoStack.clear();
     this.lastAction = null;
@@ -221,17 +431,14 @@ export class EditorModel {
   /**
    * 草稿快照读取（R35 切焦草稿分账——2026-12-02 TUI 对标 Codex 批 07 §4.1 L253
    * 批注；TuiBackend 按会话存账的读面）：返回**真实草稿**状态的深拷贝——历史
-   * 浏览态（↑ 翻阅）优先读 historyDraft（即使叠加回搜态亦保浏览前真实底稿——
-   * 07 §4.1 L253 落码注），常态回搜（ctrl+r 预览）读 search.draft，不读被预览
-   * 占用的行集；粘贴标记登记随行（还原后占位行仍可展开）；光标位随行。只读不动状态。
+   * 浏览态（R55 导航闸下仅空稿可入浏览）底稿恒为空态；常态回搜（ctrl+r 预览）
+   * 读 search.draft，不读被预览占用的行集；粘贴标记登记与光标位随行。只读不动状态。
    */
   captureDraft(): EditorState {
-    const source =
-      this.historyIndex > -1 && this.historyDraft !== null
-        ? this.historyDraft
-        : this.search !== null
-          ? this.search.draft
-          : this.state;
+    if (this.historyIndex > -1) {
+      return { lines: [''], cursorLine: 0, cursorCol: 0, markers: new Map() };
+    }
+    const source = this.search !== null ? this.search.draft : this.state;
     return structuredClone(source);
   }
 
@@ -288,7 +495,13 @@ export class EditorModel {
     if (isWhitespace || this.lastAction !== 'type-word') this.pushUndo();
     this.guardMarkerInsert();
     this.lastAction = isWhitespace ? 'type-whitespace' : 'type-word';
-    this.insertTextRaw(normalizeText(text));
+    const normalized = normalizeText(text);
+    // R64（二轮甲 B1 勘正——对标 codex chat_composer.rs:3993 prefix_insertion_revision）：
+    // 仅当本次插入发生在文首 `(0, 0)` 且插入串自身以 `!` 起头时才吸收进 bashMode，
+    // 避免 seedDraft / 回填 / 删空格露出的既有字面 `!` 草稿在非文首续敲时被倒吸进 shell 态
+    const insertsShellPrefix = this.state.cursorLine === 0 && this.state.cursorCol === 0 && normalized.startsWith('!');
+    this.insertTextRaw(normalized);
+    if (insertsShellPrefix) this.syncBashModeFromText();
     this.notify();
   }
 
@@ -300,27 +513,58 @@ export class EditorModel {
    * 提交时展开回正文（见 submit）。光标在标记行上 → 先过粘贴守卫防劈
    * （guardPasteMarkerLine——两支路共用位，直插会劈开 / 拼接标记文本致登记
    * 原文失配丢失）。
+   *
+   * R57 粘贴整合两步（07 §4.1 L211 R57 批注；codex paste_input.rs:214-284 同序）：
+   * ① 入口消毒 sanitizePastedText（剥 CSI 整段与除 LF／TAB 外控制字——归编辑器
+   *    入口非解码面，标记化分支的登记原文同经消毒）；
+   * ② 引用块续写 continueBlockquotePaste（当前行 `> ` 起头 ∧ 非 `!` 稿 ∧ 含换行：
+   *    LF → `\n> `、尾补两换行）——在阈值判定**前**预处理（R18 双判据不变，超阈
+   *    占位／登记原文同样保留引用前缀）。
    */
   insertPaste(text: string): void {
     if (text === '') return;
+    // R57 ①：粘贴专用消毒（含标记化分支的登记原文）；全控制字剥空时零动作不入 undo
+    const sanitized = sanitizePastedText(text);
+    if (sanitized === '') return;
     this.exitHistoryBrowsing();
     this.pushUndo(); // 粘贴原子一步（标记化 / 整段同律——守卫改行集随本步可撤）
     this.lastAction = null;
     this.guardPasteMarkerLine(); // 标记行防劈守卫（两支路共用位——R3 标记恒独占行）
-    if (!shouldMarkerize(normalizeText(text))) {
-      this.insertTextRaw(normalizeText(text));
+    // R57 ②：引用块续写（阈值判定前预处理——codex paste_input.rs:241-276）：
+    // 光标前行段以 `> ` 起头 ∧ 非 `!` 稿 ∧ 含换行 → 剥单尾 LF + LF→`\n> `；
+    // 插入（整段或标记）后再补两换行 `\n\n`（超阈标记行数按续写体计、不虚加尾空行）
+    const lineBeforeCursor = (this.state.lines[this.state.cursorLine] ?? '').slice(0, this.state.cursorCol);
+    const isBangDraft = this.isBashMode() || this.getText().startsWith('!');
+    const quoted = !isBangDraft ? continueBlockquotePaste(lineBeforeCursor, sanitized) : null;
+    const prepared = quoted ?? sanitized;
+    if (!shouldMarkerize(prepared)) {
+      // R64（二轮甲 B1 勘正——对标 codex paste_input.rs:36-45 target.start() == 0 && text.starts_with('!')）：
+      // 仅在文首 `(0, 0)` 且粘贴串自身以 `!` 起头（非引用续写）时吸收进 bashMode
+      const insertsShellPrefix =
+        quoted === null && this.state.cursorLine === 0 && this.state.cursorCol === 0 && prepared.startsWith('!');
+      this.insertTextRaw(quoted !== null ? `${prepared}\n\n` : prepared);
+      if (insertsShellPrefix) this.syncBashModeFromText();
       this.notify();
       return;
     }
-    const normalized = normalizeText(text);
-    const id = nextMarkerId(this.state.markers);
-    this.state.markers.set(id, normalized);
-    const marker = pasteMarkerText(id, normalized.split('\n').length);
     const line = this.state.lines[this.state.cursorLine] ?? '';
     const atStart = this.state.cursorCol === 0;
     const atEnd = this.state.cursorCol >= line.length;
-    // 劈行独占：前后换行按光标位省一侧（行首免前导 / 行尾免尾随——不留空行残骸）
-    this.insertTextRaw(`${atStart ? '' : '\n'}${marker}${atEnd ? '' : '\n'}`);
+    // R57 ② 超阈引用块粘贴：标记行须独占行（!atStart 时已脱离原行 `> ` 前缀），
+    // 故登记原文首行亦携 `> ` 前缀；若原行恰为 `> ` 且光标在行尾则直接替换该行免留悬空空引用
+    const stored = quoted !== null && !atStart ? `> ${prepared}` : prepared;
+    const id = nextMarkerId(this.state.markers);
+    this.state.markers.set(id, stored);
+    const marker = pasteMarkerText(id, stored.split('\n').length);
+    if (quoted !== null && line === '> ' && atEnd) {
+      this.state.lines[this.state.cursorLine] = marker;
+      this.setCursorCol(marker.length);
+      this.insertTextRaw('\n\n');
+    } else {
+      // 劈行独占：前后换行按光标位省一侧（行首免前导 / 行尾免尾随——不留空行残骸）
+      this.insertTextRaw(`${atStart ? '' : '\n'}${marker}${atEnd ? '' : '\n'}`);
+      if (quoted !== null) this.insertTextRaw('\n\n');
+    }
     this.notify();
   }
 
@@ -343,6 +587,49 @@ export class EditorModel {
       ];
       this.state.cursorLine += inserted.length - 1;
       this.setCursorCol(inserted[inserted.length - 1]!.length);
+    }
+  }
+
+  /**
+   * 图片占位行原子入稿（R67——稿面 `[图片 #N]` 独占占位行；宿主 insertImagePlaceholder
+   * 消费位）：与 insertPaste 标记支路同款省侧劈行形（行首免前导 / 行尾免尾随
+   * 换行——不留空行残骸），不经 R57 引用块续写（防 `> ` 行贴图把占位行染成
+   * `> [图片 #N]` 破独占形）；粘贴标记行防劈守卫复用；undo 单步；插入后按
+   * renumber 回调就地重编（1 起连续），单次 notify 使对账链读到终态文本。
+   */
+  insertImagePlaceholderLine(text: string, renumber?: (lines: readonly string[]) => readonly string[] | null): boolean {
+    if (text === '') return false;
+    this.exitHistoryBrowsing();
+    this.pushUndo(); // 原子一步（占位入稿 + 重编随本步可撤）
+    this.lastAction = null;
+    this.guardPasteMarkerLine(); // 标记行防劈守卫（insertPaste 同款——R3 标记恒独占行）
+    this.insertTextRaw(text);
+    if (renumber !== undefined) this.applyRenumberedLines(renumber(this.state.lines));
+    this.notify();
+    return true;
+  }
+
+  /**
+   * 占位行就地重编（R67——宿主在 onChange 差分弹图后对全稿 `[图片 #N]` 行 1 起连续
+   * 重标）：不入 undo（重编是删除步的对账尾、非独立编辑事务——undo 回删除前快照本就
+   * 连续）、不发 notify（调用方已在 onChange 帧内——零递归重入、同帧 touchFixed）；
+   * 视觉行缓存同步失效，光标列按新行长字素校准。返回是否发生重写。
+   */
+  renumberImagePlaceholderLines(renumber: (lines: readonly string[]) => readonly string[] | null): boolean {
+    const next = renumber(this.state.lines);
+    if (next === null) return false;
+    this.applyRenumberedLines(next);
+    this.visualLinesCache = null;
+    return true;
+  }
+
+  /** 重编行集落位（两入口共用——行数不变契约由 renumber 回调保证） */
+  private applyRenumberedLines(renumbered: readonly string[] | null): void {
+    if (renumbered === null) return;
+    this.state.lines = [...renumbered];
+    const line = this.state.lines[this.state.cursorLine] ?? '';
+    if (this.state.cursorCol > line.length) {
+      this.setCursorCol(this.calibrateColToGrapheme(line, this.state.cursorCol));
     }
   }
 
@@ -501,6 +788,10 @@ export class EditorModel {
       this.state.lines.splice(this.state.cursorLine, 1);
       this.state.cursorLine--;
       this.setCursorCol(prev.length);
+    } else if (this.isBashMode()) {
+      // R64：bashMode 下行首 `(0, 0)` 退格退出 bashMode（codex chat_composer.rs:3936-3950）
+      this.pushUndo();
+      this.state.bashMode = undefined;
     } else {
       return; // 空框行首——无操作（不空通知）
     }
@@ -1036,7 +1327,7 @@ export class EditorModel {
       if (this.history.length >= HISTORY_LIMIT) break;
     }
     this.historyIndex = -1;
-    this.historyDraft = null;
+    this.lastRecalledText = null;
   }
 
   /**
@@ -1053,55 +1344,83 @@ export class EditorModel {
     return true;
   }
 
-  /** 翻阅（-1 向旧 / +1 向新）：draft 保底、尽头 no-op */
-  navigateHistory(direction: -1 | 1): void {
+  /**
+   * ↑／↓ 历史翻阅导航闸（R55——07 §4.1 L211 翻档注；对标 codex
+   * chat_composer_history.rs:394-412 should_handle_navigation）：
+   * - 无历史条目 → false；
+   * - 空稿 → true；
+   * - 非空稿 → 光标在全文首 `(0, 0)` 或全文末 `(lastLine, lastLine.length)` 且
+   *   全文等于上次召回条目 `lastRecalledText` 才返 true，否则 false（走普通移动）。
+   */
+  canNavigateHistory(): boolean {
+    if (this.history.length === 0) return false;
+    // 仅真正空稿恒可翻（R64 空 bashMode `!` 提示符在场时不误覆写 shell 态；
+    // 召回 `!ls` 后仍由下方 lastRecalledText 比对正常续翻）
+    if (this.isEmpty()) return true;
+    const lastLineIdx = this.state.lines.length - 1;
+    const lastLineLen = (this.state.lines[lastLineIdx] ?? '').length;
+    const atStart = this.state.cursorLine === 0 && this.state.cursorCol === 0;
+    const atEnd = this.state.cursorLine === lastLineIdx && this.state.cursorCol === lastLineLen;
+    if (!atStart && !atEnd) return false;
+    return this.lastRecalledText !== null && this.getEffectiveText() === this.lastRecalledText;
+  }
+
+  /**
+   * 翻阅（-1 向旧 / +1 向新——R55 07 §4.1 L211 翻档注）：
+   * - 空史或尽头返 false（调用方落回普通光标移动）；
+   * - 召回条目：整体替换行集、清 markers、写入 `lastRecalledText`、**光标恒归条目末尾**
+   *   （R64：`!` 起头史目同吸收为 bashMode——codex apply_history_entry 经 imported_text）；
+   * - ↓ 越过最新（index 0 → -1）：清为空稿并退出浏览态（「↓ 回非空草稿」腿退役——
+   *   R55 导航闸下进入浏览前的草稿恒为空稿，codex chat_composer_history.rs:467-474 同律）。
+   */
+  navigateHistory(direction: -1 | 1): boolean {
     this.lastAction = null;
-    if (this.history.length === 0) return;
+    if (this.history.length === 0) return false;
     const newIndex = this.historyIndex - direction;
-    if (newIndex < -1 || newIndex >= this.history.length) return;
-    // 首入浏览态：快照草稿（回新态时恢复未提交编辑）
+    if (newIndex < -1 || newIndex >= this.history.length) return false;
+    // 首入浏览态：推 undo 快照（一步可撤回空稿）
     if (this.historyIndex === -1 && newIndex >= 0) {
       this.pushUndo();
-      this.historyDraft = structuredClone(this.state);
     }
     this.historyIndex = newIndex;
     if (this.historyIndex === -1) {
-      const draft = this.historyDraft;
-      this.historyDraft = null;
-      if (draft) {
-        this.state = draft;
-        this.preferredVisualCol = null;
-        this.notify();
-      }
-    } else {
-      // 向旧翻光标归首、向新翻归尾（浏览方向语义）
-      const text = this.history[this.historyIndex] ?? '';
-      const lines = text.split('\n');
-      this.state.lines = lines.length === 0 ? [''] : lines;
-      // 整体换行集同步清登记表（登记↔行集一致律——setText / submit /
-      // deleteMarkerLine / expandMarkerIfInside 四处维持，唯翻阅支漏）：浏览
-      // 行集无标记行，draft 携带的登记若残留成孤儿条目，用户浏览态编辑（弃
-      // draft）后手敲同形文本行会伪获标记原子性（markerIdAt 只按 parse +
-      // 登记双命中判）。draft 快照在首入浏览 pushUndo 时已 structuredClone
-      // 随带原 markers——回 draft 态（historyIndex 归 -1 支）与 undo 路自
-      // 恢复，一致律闭环。
-      this.state.markers = new Map();
-      const goingOld = direction === -1;
-      this.state.cursorLine = goingOld ? 0 : this.state.lines.length - 1;
-      const target = this.state.lines[this.state.cursorLine] ?? '';
-      this.setCursorCol(goingOld ? 0 : target.length);
+      this.state = { lines: [''], cursorLine: 0, cursorCol: 0, markers: new Map() };
+      this.lastRecalledText = null;
+      this.preferredVisualCol = null;
       this.notify();
+      return true;
     }
+    const text = this.history[this.historyIndex] ?? '';
+    this.applyRecalledText(text);
+    this.notify();
+    return true;
   }
 
-  /** 退出浏览态（任何编辑动作先行——draft 弃） */
   /**
-   * 退出历史浏览态（程序设值旁路统一挂点——setText/submit/删除原语等经
-   * 各自入口先调；只清账不还原：程序面语义优先）。
+   * 召回文本落位（navigateHistory / applySearchPreview 共用）：整体换行集 + 清登记 +
+   * 写 lastRecalledText + R64 `!` 起头同吸收 + 光标归末。**不 notify**（调用方收尾）。
+   */
+  private applyRecalledText(text: string): void {
+    const lines = text.split('\n');
+    this.state.lines = lines.length === 0 ? [''] : lines;
+    // 整体换行集同步清登记表（登记↔行集一致律）
+    this.state.markers = new Map();
+    this.state.bashMode = undefined;
+    this.lastRecalledText = text;
+    this.syncBashModeFromText(); // R64：`!` 起头史目吸收为 bashMode（正文不含 `!`）
+    // R55：召回后光标恒归条目末尾（多行条目归末行行尾）
+    this.state.cursorLine = this.state.lines.length - 1;
+    const target = this.state.lines[this.state.cursorLine] ?? '';
+    this.setCursorCol(target.length);
+  }
+
+  /**
+   * 退出历史浏览态（程序设值旁路与所有编辑动作的统一挂点——只清账不还原：
+   * 同步清 lastRecalledText 使任何编辑后 ↑／↓ 不再误翻历史）。
    */
   exitHistoryBrowsing(): void {
     this.historyIndex = -1;
-    this.historyDraft = null;
+    this.lastRecalledText = null;
     this.search = null; // 回搜态连清（挖掘 31 轮 [3]——草稿不还原，程序面语义优先）
   }
 
@@ -1126,9 +1445,30 @@ export class EditorModel {
     return this.search !== null;
   }
 
-  /** 回搜只读投影（视图搜索行渲染消费；null = 非搜索态） */
-  getHistorySearch(): { query: string; status: 'idle' | 'match' | 'none' } | null {
-    return this.search === null ? null : { query: this.search.query, status: this.search.status };
+  /** 回搜只读投影（视图搜索行与 R56 ① 正文命中高亮消费；null = 非搜索态） */
+  getHistorySearch(): {
+    query: string;
+    status: 'idle' | 'match' | 'none';
+    highlightRanges: readonly TextRange[];
+  } | null {
+    if (this.search === null) return null;
+    let highlightRanges: TextRange[] = [];
+    if (this.search.status === 'match' && this.search.query !== '') {
+      // R56 × R64（codex history_search.rs:435-443）：在规范全文（含被吸收的 `!`）上
+      // 匹配再扣减前缀长度，使搜索 `!ls` 或 `ls` 均精确标出正文内对应区段
+      const prefixLen = this.isBashMode() ? 1 : 0;
+      const raw = findCaseInsensitiveRanges(this.getEffectiveText(), this.search.query);
+      if (prefixLen === 0) {
+        highlightRanges = raw;
+      } else {
+        for (const r of raw) {
+          const start = Math.max(0, r.start - prefixLen);
+          const end = Math.max(0, r.end - prefixLen);
+          if (start < end) highlightRanges.push({ start, end });
+        }
+      }
+    }
+    return { query: this.search.query, status: this.search.status, highlightRanges };
   }
 
   /**
@@ -1140,10 +1480,11 @@ export class EditorModel {
    *   避免把预览中的史目写入 undo 栈导致 Esc 取消还原后 `undo` 退回未采编史目并随占位差分弹掉原稿图。
    */
   beginHistorySearch(): void {
-    // 浏览态判据（与下方 baseDraft 取值同式——属性访问不被别名窄化，内联重判）
-    const browsing = this.historyIndex > -1 && this.historyDraft !== null;
+    const browsing = this.historyIndex > -1;
     if (!browsing) this.pushUndo();
-    const baseDraft = this.historyIndex > -1 && this.historyDraft !== null ? this.historyDraft : this.state;
+    const baseDraft: EditorState = browsing
+      ? { lines: [''], cursorLine: 0, cursorCol: 0, markers: new Map() }
+      : this.state;
     this.search = { query: '', matches: [], cursor: -1, status: 'idle', draft: structuredClone(baseDraft) };
   }
 
@@ -1203,15 +1544,14 @@ export class EditorModel {
   }
 
   /**
-   * 采编（enter——恰 match 态动作）：预览转工作稿 + 清历史浏览账（挖掘
-   * 34 轮：修前 historyIndex 不动——陈旧浏览会话残留使采编后 ↓ 走恢复腿
-   * 以采前 draft 整替已采编稿〔undo 链不可回〕、↑ 续接错位锚；程序设值
-   * 旁路统一挂点同律。esc 取消路不动——还原草稿 = 浏览预览态，续接语义
-   * 保留）。
+   * 采编（enter——恰 match 态动作）：预览转工作稿 + 清回搜与浏览账（保留
+   * `lastRecalledText`——R55：采编后未编辑且光标在缓冲边界时仍可续翻历史；
+   * 任何编辑动作即清）。
    */
   acceptHistorySearch(): void {
     if (this.search === null || this.search.status !== 'match') return;
-    this.exitHistoryBrowsing(); // 清 search + 浏览账（只清账不还原——程序面语义优先）
+    this.search = null;
+    this.historyIndex = -1;
   }
 
   /** 取消（esc）：还原搜索前真实草稿；若由历史浏览态进回搜，已回到浏览前底稿故连清浏览态 */
@@ -1219,28 +1559,21 @@ export class EditorModel {
     if (this.search === null) return;
     const draft = this.search.draft;
     this.search = null;
-    if (this.historyIndex > -1 && this.historyDraft !== null) {
+    if (this.historyIndex > -1) {
       this.historyIndex = -1;
-      this.historyDraft = null;
     }
+    this.lastRecalledText = null;
     this.state = structuredClone(draft);
     this.notify();
   }
 
   /**
    * 预览应用（updateSearchQuery / searchStep 共用——镜像 navigateHistory
-   * 主体）：整体换行集替换、标记登记清空（登记↔行集一致律）、向旧光标归
-   * 首 / 向新归末行尾。
+   * 主体）：经 applyRecalledText（整体换行集替换、清登记、写 lastRecalledText、
+   * R64 `!` 吸收、光标归末）。
    */
-  private applySearchPreview(historyIndex: number, direction: -1 | 1): void {
-    const text = this.history[historyIndex] ?? '';
-    const lines = text.split('\n');
-    this.state.lines = lines.length === 0 ? [''] : lines;
-    this.state.markers = new Map();
-    const goingOld = direction === -1;
-    this.state.cursorLine = goingOld ? 0 : this.state.lines.length - 1;
-    const target = this.state.lines[this.state.cursorLine] ?? '';
-    this.setCursorCol(goingOld ? 0 : target.length);
+  private applySearchPreview(historyIndex: number, _direction: -1 | 1): void {
+    this.applyRecalledText(this.history[historyIndex] ?? '');
     this.notify();
   }
 
@@ -1249,9 +1582,19 @@ export class EditorModel {
     return this.historyIndex > -1;
   }
 
-  /** 空框判（↑ 触发判据之一） */
-  isEmpty(): boolean {
+  /** 正文是否空（仅查行集——不计 R64 bashMode 提示符态，Esc 退态与占位符门用） */
+  isBodyEmpty(): boolean {
     return this.state.lines.length === 1 && this.state.lines[0] === '';
+  }
+
+  /**
+   * 空框判（R55 / R26 / R64 同源——codex chat_composer.rs:1250
+   * `textarea.is_empty() && !is_bash_mode`）：正文空且不在 bashMode 才为空框
+   * （在 bashMode 即使正文空也有 `!` 提示符在场：ctrl+c 清态、ctrl+d 不退出、
+   * `?` 入稿不开帮助、↑ 不覆写 bashMode）
+   */
+  isEmpty(): boolean {
+    return this.isBodyEmpty() && !this.isBashMode();
   }
 
   /** 光标在首视觉行判（↑ 于首行顶端才触发历史——呈现面件 2 语义） */
@@ -1294,15 +1637,32 @@ export class EditorModel {
     return clamped; // 天然边界（含 col 0 与行长）——校准幂等直返
   }
 
-  /** 落位目标视觉行（sticky 列决策——显示列制；越界 no-op） */
+  /**
+   * 落位目标视觉行（sticky 列决策——显示列制；R55 越界落位：target < 0 落
+   * 文本首 `(0, 0)`、target ≥ map.length 落末行行尾，两路均清 sticky 列——
+   * codex textarea.rs:1540-1545 / :1610-1615）。
+   */
   private moveToVisualLine(map: VisualSegment[], target: number): void {
-    if (target < 0 || target >= map.length) return;
+    if (map.length === 0) return;
+    if (target < 0) {
+      this.state.cursorLine = 0;
+      this.setCursorCol(0);
+      return;
+    }
+    if (target >= map.length) {
+      const last = this.state.lines.length - 1;
+      this.state.cursorLine = last;
+      this.setCursorCol((this.state.lines[last] ?? '').length);
+      return;
+    }
     const curIdx = this.currentVisualLine(map);
     const curVL = map[curIdx]!;
     const tgtVL = map[target]!;
     const curLine = this.state.lines[curVL.line] ?? '';
     // 源显示列（光标在本段内的显示列）
-    const curCols = prefixDisplayWidth(curLine, this.state.cursorCol) - prefixDisplayWidth(curLine, curVL.startCol);
+    // R121：段内显示列以段起列（前缀宽）为基行 aware 计（tab 后「行首前缀宽差」与
+    // 段相对宽分歧——不可用差式）
+    const curCols = segmentDisplayWidth(curLine, curVL.startCol, this.state.cursorCol, EDITOR_CONTENT_START_COLUMN);
     // sticky 决策（pi 表简化形）：
     // - 链中（源行已夹到尾）：目标放得下回 sticky 位（清链）、放不下保持夹尾（留链）；
     // - 无链或编辑中途起链：源显示列放得下平移（不启链）、放不下落目标尾并起链
@@ -1317,7 +1677,7 @@ export class EditorModel {
     }
     const tgtLine = this.state.lines[tgtVL.line] ?? '';
     // 显示列反查（相对段起点计——与 curCols 同坐标系；夹段宽，半字防线由反查内建）
-    const col = colAtDisplayColumn(tgtLine, tgtVL.startCol, wantCols);
+    const col = colAtDisplayColumn(tgtLine, tgtVL.startCol, wantCols, EDITOR_CONTENT_START_COLUMN);
     this.state.cursorLine = tgtVL.line;
     // 垂直落位直写（不经 setCursorCol——sticky 生命周期归本路，落位不得自清）
     this.state.cursorCol = col;

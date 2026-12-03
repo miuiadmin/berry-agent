@@ -806,8 +806,8 @@ describe('parseCli marketplace 解析面（07 §5 动词族）', () => {
     expect(parsed.message).toContain('--confirm');
   });
 
-  it('顶层未知子命令报文收录 marketplace（合法清单单源）', () => {
-    const parsed = parseCli(['definitely-not-a-command']);
+  it('顶层多位置参数报文收录 marketplace（合法清单单源——R61 起单词入 TUI 初始 prompt，多词才列合法集）', () => {
+    const parsed = parseCli(['definitely-not-a-command', 'extra']);
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
     expect(parsed.message).toContain('marketplace');

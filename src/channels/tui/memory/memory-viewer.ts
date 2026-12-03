@@ -46,8 +46,8 @@
  *   命中零动作；动词/筛选重建后选区随内容换代清除（行集重建锚失效——
  *   /history 无重建面故无此清位）；
  * - **退出键面**：q/Esc 退出（确认态/输入态在场时让位——Esc 先收模态）、
- *   Ctrl+C 打断（滤 kitty release）、Ctrl+D 退出进程（先收副屏再转退出柄；
- *   输入行有文不退——主屏空框闸同律）。
+ *   Ctrl+C 收屏不打断、Ctrl+D 半页下（R157 只读 viewer 族定值——2026-12-03
+ *   TUI 对标 Codex 批 3a；输入态在场归导出行 delete-forward）。
  *
  * DAG 注记：本件不 import memory 域（02 §4.1 边表——channels 无 memory
  * 边是刻意设计）：DAO/行形经手写结构相容窄面（TS 鸭子型装配零胶水——
@@ -56,12 +56,13 @@
  */
 import { joinSegments } from '../../../contracts/index.js';
 import type { CellBuffer, CellStyle, InputEvent, MouseEvent, Region } from '../../engine/index.js';
-import { graphemeWidth, splitGraphemes } from '../../engine/index.js';
+import { graphemeWidth, splitGraphemes, tabStopAdvance } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
 import { Editor } from '../editor/editor.js';
 import { Keymap } from '../keys/registry.js';
 import { hintLine } from '../keys/hint.js';
-import { prefixDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
+import { listActionOf } from '../keys/list-nav.js';
+import { segmentDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
 import { shortIdOf } from '../backend/transcript.js';
 import { sanitizeLineText } from '../blocks/tool-card.js';
 import type { StyledLine } from '../backend/ansi-rows.js';
@@ -158,11 +159,11 @@ export interface MemoryViewerDataDeps {
 
 /** 管理面装配选项（数据材料 + 退出三柄——三柄归 TuiBackend 装配闭包） */
 export interface MemoryViewerOptions extends MemoryViewerDataDeps {
-  /** 退出管理面（q/Esc/Ctrl+D——装配接线：收副屏〔AltScreenHost close〕） */
+  /** 退出管理面（q/Esc/Ctrl+C——装配接线：收副屏〔AltScreenHost close〕） */
   readonly onExit: () => void;
-  /** 打断在飞 run（Ctrl+C 副屏键面补丁——零参形：装配闭包已知目标会话） */
+  /** 打断柄（R157 起 ctrl+c 收屏不打断——柄位保留供装配面零改兼容，本件不再消费） */
   readonly onInterrupt?: () => void;
-  /** 退出进程（Ctrl+D——先收副屏〔onExit 已先调〕再转装配退出柄） */
+  /** 退出进程柄（R157 起 ctrl+d 半页下不退进程——柄位保留供装配面零改兼容，本件不再消费） */
   readonly onQuit?: () => void;
   /**
    * 键位注册表注入（批 10k 遗漏修——导出行子编辑器同册）：缺席 = 子编辑器
@@ -264,8 +265,6 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
   private readonly sanitize: MemorySanitize;
   private readonly exportCommand: (argv: readonly string[]) => Promise<string>;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: (() => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
 
   /* ---- 视图态（rebuild 全量重建——动词后整表重取） ---- */
   private styledLines: readonly StyledLine[] = [];
@@ -318,8 +317,6 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     this.sanitize = options.sanitize;
     this.exportCommand = options.exportCommand;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.onCopy = options.onCopy;
     // 会话键位册自持（单行守卫册驱动判据用——与 exportEditor 同实例；缺席
     // 自建缺省册，单测语义）
@@ -337,6 +334,7 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
       // 空稿占位符退役（R-6 参数化续位）：导出参数行是功能输入框非消息
       // composer——composer 占位文「输入消息…」不辖该位
       placeholder: null,
+      bashModeEnabled: false, // 副屏导出参数行非消息 composer——普通 `!` 文本不吸收（R64）
       keymap: this.keymap,
     });
     this.exportEditor.setFocused(false);
@@ -416,7 +414,7 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
 
   /**
    * 事件分发（副屏内容终局消费——未消费键不穿透，模态独占）。
-   * 序：Ctrl+C/Ctrl+D 副屏键面补丁 → Tab 全局动词（输入态仍可达——Editor
+   * 序：Ctrl+C 收屏 → Tab 全局动词（输入态仍可达——Editor
    * 不消费 Tab）→ 输入态模态 → 确认态模态 → 常态（退出键/行动词/光标键
    * → ScrollView 滚动路）。
    */
@@ -424,15 +422,12 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     if (event.kind === 'mouse') return this.handleMouse(event); // mouse 路（终局消费）
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（press/repeat 相动作滤 kitty release——主屏同键面）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；Ctrl+D
+      // 归 ScrollView 半页下（不再退出进程；输入态在场归导出行 delete-forward——
+      // 下方 exportOpen 分支的 exportEditor 消费）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.();
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄；输入行有文不退——主屏空框闸同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd' && this.exportEditor.model.isEmpty()) {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       // Tab 全局动词：筛选循环单步（输入态在场仍可达——Editor 不消费 Tab，
@@ -508,11 +503,12 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
         this.exit();
         return true;
       }
-      if (isPlainKey(k, 'up')) {
+      const nav = listActionOf(k);
+      if (nav === 'move-up') {
         this.moveCursor(-1);
         return true;
       }
-      if (isPlainKey(k, 'down')) {
+      if (nav === 'move-down') {
         this.moveCursor(1);
         return true;
       }
@@ -553,6 +549,14 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
       }
       if (ch === 'e') {
         this.openExport();
+        return true;
+      }
+      if (ch === 'k') {
+        this.moveCursor(-1);
+        return true;
+      }
+      if (ch === 'j') {
+        this.moveCursor(1);
         return true;
       }
     }
@@ -628,8 +632,9 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     let index = seg.startCol;
     let seen = 0;
     for (const g of splitGraphemes(text.slice(seg.startCol, seg.startCol + seg.length))) {
-      if (seen + graphemeWidth(g) > col) break; // 命中字素（含双宽字素半格）归该字素首
-      seen += graphemeWidth(g);
+      const w = g === '\t' ? tabStopAdvance(seen) : graphemeWidth(g); // R121：tab 停靠位推进
+      if (seen + w > col) break; // 命中字素（含双宽字素半格 / tab 展开区）归该字素首
+      seen += w;
       index += g.length;
     }
     return { line: seg.line, col: index };
@@ -877,7 +882,7 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
    *
    * plain 构造位消毒（第六役修复组 #3）：summary 是 LLM/插件写入的自由文本
    * （dao 写路径无换行归一——内嵌 LF/转义残留是现实态），整拼 plain 先经
-   * sanitizeLineText（族标准——LF→空格 + tab 展开 2 空格 + CR/ESC 序列/
+   * sanitizeLineText（族标准——LF→空格 + tab 缺省保留〔R121 行 aware 停靠〕+ CR/ESC 序列/
    * 其余 C0 剥除，与 transcript 单行面同律）再喂折行算术。修前 plain 原文
    * 入账：foldLine 对 LF 按规则⑥记 1 列、cell.writeText 落格跳过记 0 格
    * ——折行账与落格账错位（每控制字素 1 列），LF 被无声吞掉两词直连，
@@ -954,7 +959,6 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
     if (selStart > contentStart && selStart < end) cuts.add(selStart);
     if (selEnd > contentStart && selEnd < end) cuts.add(selEnd);
     const bounds = [...cuts].sort((a, b) => a - b);
-    const baseCols = prefixDisplayWidth(styled.plain, start);
     for (let i = 0; i + 1 < bounds.length; i++) {
       const from = bounds[i]!;
       const to = bounds[i + 1]!;
@@ -971,9 +975,10 @@ export class MemoryViewer extends ScrollView implements OverlayContent {
       if (from >= selStart && from < selEnd) {
         style = style === undefined ? SELECTION_INVERSE_STYLE : { ...style, inverse: true };
       }
+      // R121：列位以段起列为基 tab 行 aware（折行续段自起列 0——tab 后前缀宽差与段相对宽分歧）
       buffer.writeText(
         row,
-        region.col + prefixDisplayWidth(styled.plain, from) - baseCols,
+        region.col + segmentDisplayWidth(styled.plain, start, from),
         styled.plain.slice(from, to),
         style,
       );

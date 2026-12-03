@@ -257,4 +257,19 @@ describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充�
     expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
     expect(grid16.getCell(1, 59)?.style?.inverse).toBe(true);
   });
+
+  it('丙 M3（R157）：SkillsViewer 消费 listActionOf（ctrl+n/ctrl+p/ctrl+j/ctrl+k 与 j/k 双轨导航）', () => {
+    const picked: number[] = [];
+    const viewer = new SkillsViewer({
+      entries: ENTRIES,
+      onSelect: (idx) => picked.push(idx),
+      sessionId: 's',
+      onExit: () => {},
+    });
+    viewer.handleEvent(k('n', { ctrl: true })); // 0 → 1
+    viewer.handleEvent({ kind: 'text', text: 'j' }); // 1 → 2
+    viewer.handleEvent(k('p', { ctrl: true })); // 2 → 1
+    viewer.handleEvent(k('enter'));
+    expect(picked).toEqual([1]); // 修前红：未接 listActionOf，停在 0
+  });
 });

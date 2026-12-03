@@ -17,7 +17,15 @@
  *   待定尾行单独走有界散文预览（MAX_PREVIEW_CHARS = 8192），绝不推进稳定边界，
  *   绝不与前序已提交段落合并重折。
  */
-import { blockGap, closesFence, FENCE_RE, isTableSeparator, MD_FENCE_LANGS, type MarkdownBlock } from './blocks.js';
+import {
+  blockGap,
+  closesFence,
+  FENCE_RE,
+  isTableSeparator,
+  matchLinkDefinitionLine,
+  MD_FENCE_LANGS,
+  type MarkdownBlock,
+} from './blocks.js';
 
 /** 未换行散文预览字符帽（对标来源 codex prose_preview.rs MAX_PREVIEW_BYTES = 8192） */
 export const MAX_PREVIEW_CHARS = 8192;
@@ -128,6 +136,16 @@ export function shouldSuppressPendingPreview(pendingLine: string): boolean {
   if (isBareListMarkerLine(pendingLine)) return true;
   // setext 下划线 / 水平线纯符号起手（= / - / * / _ 重复串），防后续翻块闪烁
   if (/^(?:=+|-+|\*+|_+)[ \t]*$/.test(pendingLine)) return true;
+  // 引用式链接定义行（R107——R33「定义行换行终结才纳入」同律）：半截定义行不
+  // 预览（换行到达即剔除为定义、零正文行——预览会闪一帧字面再消失）；含目的串
+  // 未到的 `[label]:` 前缀形（防「[1]:」→「[1]: h」两帧字面闪现；排除 `[^` 脚注
+  // 与全空白 label，与 matchLinkDefinitionLine 守卫同源）
+  if (
+    matchLinkDefinitionLine(pendingLine) !== null ||
+    /^ {0,3}\[[ \t]*(?!\^)[^\]\n\s][^\]\n]*\]:[ \t]*$/.test(pendingLine)
+  ) {
+    return true;
+  }
   return false;
 }
 

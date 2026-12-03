@@ -14,11 +14,11 @@
  * 回执五档（07 B2 定形注一字不差）：成功（数字源 = compaction/end 载荷
  * 同笔 occludedMessages）/ 薄会话 / 失败三段式（原因一句自 end 载荷 error
  * 补读——通道缺席形无 end 事件，防御性兜底原因）/ busy 排队 / 防重入。
- * busy 档的来路（2026-12-02 TUI 对标 Codex 批 R27——07 L288「/compact 现行
- * handler 层 busy 自排队让位」）：TUI 命令腿不再读驱动 running 位——聚焦
- * 会话 run 在飞时 TUI 提交路由任务门先行报错留稿（命令腿不可达）；busy →
- * 'queued' 档只剩服务层自排队形（compactNow options.busy 的其他调用方与
- * 排队兑现告知腿 onManualQueuedSettled 消费），回执文本单源不动。
+ * busy 档的来路（2026-12-02 TUI 对标 Codex 批 R27 + 2026-12-03 3a 批 R65——07 L288 / L302
+ * 翻档注）：TUI 命令腿不再读驱动 running 位——聚焦会话 run 在飞时，Enter 路由 TUI 提交路由
+ * 任务门报错留稿；Tab 路则由 R65 通用候跑命令件承接（原文入候跑队列、run 终态出队执行
+ * `/compact` 并返 `'stop'`），原 handler 层「busy 自排队」完全退役。busy → `'queued'` 档
+ * 只剩服务层自排队形（compactNow options.busy 的其他调用方与排队兑现告知腿），回执单源不动。
  */
 import type { SessionEvent } from '../contracts/index.js';
 import { BaseError } from '../contracts/index.js';

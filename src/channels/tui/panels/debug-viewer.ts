@@ -11,8 +11,8 @@
  *   执法（面板恒不显 Bearer 形尾段，与装配位传参无关）；
  * - **诚实缺席**：非 daemon 跑法 daemon.log 缺席 / :memory: 无数据目录——
  *   各自如实缺席行，不虚报；
- * - **静态行集 + 退出键面**：快照档同 HelpViewer；q/Esc 退出、Ctrl+C 打断、
- *   Ctrl+D 退出进程——副屏键面补丁三件套与件 8 同律。
+ * - **静态行集 + 退出键面**：快照档同 HelpViewer；q/Esc 收屏、Ctrl+C 收屏不打断、
+ *   Ctrl+D 半页下（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { stringWidth } from '../../engine/index.js';
@@ -85,10 +85,7 @@ export function maskDaemonLogLines(lines: readonly string[]): string[] {
  * 静态（快照档）。
  */
 export class DebugViewer extends ScrollView implements OverlayContent {
-  private readonly sessionId: string;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 退出闭锁（同批多事件只退一次——q 与 Esc 竞发防御位） */
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
@@ -100,10 +97,7 @@ export class DebugViewer extends ScrollView implements OverlayContent {
     // 色、`⚠ 坏值` 告警族语义色不参与混合——panel-chrome 分诊样式单源）
     const theme = options.theme ?? DEFAULT_THEME;
     super({ hangingIndent: true, lineStyle: sectionHeadLineStyle(theme) });
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(theme);
     this.setLines(buildDebugLines(options.data)); // 行集构造后静态（快照档——data 不留柄）
     this.scrollToTop(); // 开屏锚顶（ScrollView 缺省贴尾为回看器语义——调试首段是运行时头）
@@ -132,15 +126,11 @@ export class DebugViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——件 8 同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件 8 同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {

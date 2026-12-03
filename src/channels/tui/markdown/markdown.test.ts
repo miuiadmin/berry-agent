@@ -6,11 +6,19 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { ansiColor, CellGrid, colorRgb } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
-import { blockEquals, parseMarkdown, type MarkdownBlock } from './blocks.js';
+import {
+  blockEquals,
+  parseMarkdown,
+  parseMarkdownWithReport,
+  scanLinkDefinitions,
+  type MarkdownBlock,
+} from './blocks.js';
 import { highlight } from './highlight/index.js';
-import { parseInline } from './inline.js';
+import { normalizeLinkLabel, parseInline } from './inline.js';
 import { MarkdownDoc } from './markdown.js';
 import { StreamingMarkdown } from './streaming.js';
+import { shouldSuppressPendingPreview } from './holdback.js';
+import { docRowToStyledLine, styledLineToAnsi } from '../backend/ansi-rows.js';
 
 /* ---------------- 助手 ---------------- */
 
@@ -1096,5 +1104,245 @@ describe('Wave 2 冷读乙路清偿：R31 列表项容器化四项缺口（须�
     ]);
     const second = blocks[1] as Extract<MarkdownBlock, { type: 'list-item' }>;
     expect(second.children).toEqual([{ type: 'paragraph', lines: [[{ text: 'next' }]] }]);
+  });
+});
+
+/* ---------------- R107 引用式链接定义（CommonMark 6.6——2026-12-03） ---------------- */
+
+describe('R107 引用式链接定义（07 篇 L196 R31 批注尾 / L211 / L274——CommonMark 6.6）', () => {
+  /** 块文本拼接（段落逐源行 span 文本拼接） */
+  const paragraphTexts = (blocks: readonly MarkdownBlock[]): string[] =>
+    blocks.flatMap((b) => (b.type === 'paragraph' ? b.lines.map((line) => line.map((s) => s.text).join('')) : []));
+
+  it('定义行剔除 + 三形解析：[foo][1] and [bar]. + 两定义行 ⇒ 单段落、foo/bar 携 href（修前红：字面 + 定义行并段）', () => {
+    const src = '[foo][1] and [bar].\n\n[1]: https://example.com/one\n[bar]: https://example.com/two\n';
+    const blocks = parseMarkdown(src);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.type).toBe('paragraph');
+    expect((blocks[0] as Extract<MarkdownBlock, { type: 'paragraph' }>).lines).toEqual([
+      [
+        { text: 'foo', underline: true, href: 'https://example.com/one' },
+        { text: ' and ' },
+        { text: 'bar', underline: true, href: 'https://example.com/two' },
+        { text: '.' },
+      ],
+    ]);
+  });
+
+  it('未命中按字面回退不丢字：[x][nope] 与无定义快捷式 [undef] 字面保留、零 href', () => {
+    const spans = parseInline('[x][nope] then [undef]', new Map(), new Set());
+    expect(spans.map((s) => s.text).join('')).toBe('[x][nope] then [undef]');
+    expect(spans.every((s) => s.href === undefined && s.underline === undefined)).toBe(true);
+    // 后到定义的权威重建判据输入——未命中 id 记账
+    const unresolved = new Set<string>();
+    parseInline('[x][nope] [undef]', new Map(), unresolved);
+    expect([...unresolved].sort()).toEqual(['nope', 'undef']);
+  });
+
+  it('折叠式 [text][] 与快捷式 [id]：命中产 underline + href；折叠式未定义字面', () => {
+    const defs = new Map([
+      ['text', 'https://e.com/t'],
+      ['id', 'https://e.com/i'],
+    ]);
+    expect(parseInline('[text][]', defs)).toEqual([{ text: 'text', underline: true, href: 'https://e.com/t' }]);
+    expect(parseInline('see [id] here', defs)).toEqual([
+      { text: 'see ' },
+      { text: 'id', underline: true, href: 'https://e.com/i' },
+      { text: ' here' },
+    ]);
+    expect(
+      parseInline('[missing][]', defs)
+        .map((s) => s.text)
+        .join(''),
+    ).toBe('[missing][]');
+  });
+
+  it('label 归一化：大小写不敏感 + 内部空白折叠 + 首尾剥除（CommonMark）', () => {
+    expect(normalizeLinkLabel('  Foo   Bar  ')).toBe('foo bar');
+    const defs = new Map([['foo bar', 'https://e.com/x']]);
+    expect(parseInline('[FOO][Foo   Bar]', defs)[0]).toMatchObject({ text: 'FOO', href: 'https://e.com/x' });
+    // 解析层同律：定义 label 归一化后与引用 id 相等
+    expect(parseMarkdownWithReport('[a][A B]\n\n[a  b]: https://e.com/n').blocks[0]).toMatchObject({
+      type: 'paragraph',
+      lines: [[{ text: 'a', underline: true, href: 'https://e.com/n' }]],
+    });
+  });
+
+  it('定义行形：尖括号目的 + title 剥除 + 首定义优先 + 尾随空白', () => {
+    const scanned = scanLinkDefinitions([
+      '[a]: <https://e.com/a> "标题"',
+      "[b]: https://e.com/b '单引号题'",
+      '[c]: https://e.com/c1  ',
+      '[c]: https://e.com/c2',
+      '[d]:\t/usr/bin',
+    ]);
+    expect(scanned.kept).toEqual([]);
+    expect([...scanned.definitions]).toEqual([
+      ['a', 'https://e.com/a'],
+      ['b', 'https://e.com/b'],
+      ['c', 'https://e.com/c1'],
+      ['d', '/usr/bin'],
+    ]);
+  });
+
+  it('非 web 目标诚实不链：mailto / 相对路径 → underline 无 href（webHref 白名单同律）；控制字节消毒', () => {
+    const defs = new Map([
+      ['mail', 'mailto:a@b.c'],
+      ['rel', './src/x.ts'],
+      ['bad', 'https://e.com/\x07x'],
+    ]);
+    expect(parseInline('[m][mail]', defs)).toEqual([{ text: 'm', underline: true }]);
+    expect(parseInline('[r][rel]', defs)).toEqual([{ text: 'r', underline: true }]);
+    expect(parseInline('[b][bad]', defs)).toEqual([{ text: 'b', underline: true, href: 'https://e.com/x' }]);
+  });
+
+  it('脚注形 [^1] 不做（脚注引用与 ^ 起头 id 恒字面——即便有 [^1]: 定义）', () => {
+    const defs = new Map([['^1', 'https://e.com/note']]);
+    expect(
+      parseInline('here[^1]', defs)
+        .map((s) => s.text)
+        .join(''),
+    ).toBe('here[^1]');
+    expect(parseMarkdown('here[^1]\n\n[^1]: https://e.com/note').toString()).not.toContain('href');
+  });
+
+  it('围栏内定义行不收（代码块字面）；段中定义行不收（CommonMark 定义须起于段落起点）', () => {
+    const blocks = parseMarkdown('```\n[1]: https://e.com/in-fence\n```\n\nref [a][1]');
+    expect(blocks[0]).toMatchObject({ type: 'code', lines: ['[1]: https://e.com/in-fence'] });
+    expect(paragraphTexts(blocks.slice(1))).toEqual(['ref [a][1]']); // 围栏内定义未入表——字面
+
+    const midPara = parseMarkdown('para line\n[1]: https://e.com/mid\nthen [a][1]');
+    expect(paragraphTexts(midPara)).toEqual(['para line', '[1]: https://e.com/mid', 'then [a][1]']);
+  });
+
+  it('段落起点判定：标题 / 围栏闭栏 / 空行后的定义行收；列表项后的定义行是惰性续行（字面）', () => {
+    const afterHeading = parseMarkdown('# T\n[1]: https://e.com/h\n\n[a][1]');
+    expect(afterHeading[1]).toMatchObject({ type: 'paragraph' });
+    expect(paragraphTexts(afterHeading.slice(1))).toEqual(['a']);
+    const afterFence = parseMarkdown('```\ncode\n```\n[1]: https://e.com/f\n\n[a][1]');
+    expect(paragraphTexts(afterFence.slice(1))).toEqual(['a']);
+    const afterList = parseMarkdown('- item\n[1]: https://e.com/l');
+    const item = afterList[0] as Extract<MarkdownBlock, { type: 'list-item' }>;
+    expect(paragraphTexts(item.children)).toEqual(['item', '[1]: https://e.com/l']);
+  });
+
+  it('连续定义 + 定义后紧跟正文：定义剔除、正文自成段落（[foo]: /url\\nbar → 段落 bar）', () => {
+    const report = parseMarkdownWithReport('[foo]: https://e.com/f\n[bar]: https://e.com/b\nbaz\n\nqux [x][foo]');
+    expect(report.blocks.map((b) => b.type)).toEqual(['paragraph', 'paragraph']);
+    expect(paragraphTexts(report.blocks)).toEqual(['baz', 'qux x']);
+    expect([...report.definitions.keys()].sort()).toEqual(['bar', 'foo']);
+  });
+
+  it('标题与表格单元格内引用同解析（parseInline 全调用位注入定义表）', () => {
+    const blocks = parseMarkdown('# See [doc][d]\n\n| col |\n|---|\n| [r][d] |\n\n[d]: https://e.com/d');
+    expect(blocks[0]).toMatchObject({
+      type: 'heading',
+      spans: expect.arrayContaining([expect.objectContaining({ href: 'https://e.com/d' })]),
+    });
+    const table = blocks[1] as Extract<MarkdownBlock, { type: 'table' }>;
+    expect(table.rows[0]![0]).toEqual([{ text: 'r', underline: true, href: 'https://e.com/d' }]);
+  });
+
+  it('引用块内定义行收编入同一文档级定义表（递归预扫共享账）；顶层定义对引用内引用可见', () => {
+    const nested = parseMarkdown('> [q]: https://e.com/q\n> see [x][q]');
+    const quote = nested[0] as Extract<MarkdownBlock, { type: 'quote' }>;
+    expect(paragraphTexts(quote.children)).toEqual(['see x']);
+    const topDefined = parseMarkdown('[t]: https://e.com/t\n\n> [y][t]');
+    // 定义行剔除后首空行零块——引用块即块 0
+    expect(paragraphTexts((topDefined[0] as Extract<MarkdownBlock, { type: 'quote' }>).children)).toEqual(['y']);
+  });
+
+  it('定稿 doc 定义表观测面 + 缓存键含定义集签名：同宽换目标即重排携新 href（spanEquals href 位物化）', () => {
+    const docA = MarkdownDoc.of('[foo][1]\n\n[1]: https://e.com/a');
+    expect(docA.definitions.get('1')).toBe('https://e.com/a');
+    expect(
+      docA
+        .rowsFor(20)[0]!
+        .map((c) => c.grapheme)
+        .join(''),
+    ).toBe('foo');
+    // 流式承接链：定义到达帧早期段落块结构漂移（字面 → 链）→ blockEquals 不承接、行集重排
+    const sm = new StreamingMarkdown();
+    sm.update('see [foo][1] here\n');
+    const literalRows = sm
+      .rowsFor(40)[0]!
+      .map((c) => c.grapheme)
+      .join('');
+    expect(literalRows).toBe('see [foo][1] here');
+    sm.update('see [foo][1] here\n\n[1]: https://e.com/b\n');
+    const resolvedRows = sm.rowsFor(40)[0]!;
+    expect(resolvedRows.map((c) => c.grapheme).join('')).toBe('see foo here');
+    expect(resolvedRows[5]!.href).toBe('https://e.com/b');
+  });
+
+  it('流式：引用先到定义后到 → literalReferenceIds 记账；定义与引用同帧到达零记账；始终未定义不触发', () => {
+    const late = new StreamingMarkdown();
+    late.update('see [foo][1]\n');
+    expect([...late.literalReferenceIds]).toEqual(['1']);
+    late.update('see [foo][1]\n\n[1]: https://e.com/one\n');
+    expect(late.literalReferenceIds.has('1')).toBe(true); // 累计账单调
+    expect(late.rowsFor(40)[0]!.some((c) => c.href === 'https://e.com/one')).toBe(true);
+
+    const same = new StreamingMarkdown();
+    same.update('see [foo][1]\n\n[1]: https://e.com/one\n');
+    expect([...same.literalReferenceIds]).toEqual([]);
+
+    const never = new StreamingMarkdown();
+    never.update('see [x][nope]\n\n[1]: https://e.com/one\n');
+    expect([...never.literalReferenceIds]).toEqual(['nope']);
+  });
+
+  it('流式尾行门控：定义行为待定尾行不预览（半截定义零字面闪现）；换行到达零正文行', () => {
+    expect(shouldSuppressPendingPreview('[1]: https://e.com/one')).toBe(true);
+    expect(shouldSuppressPendingPreview('[1]:')).toBe(true);
+    const sm = new StreamingMarkdown();
+    sm.update('para\n\n[1]: https://e.com/one');
+    expect(sm.rowsFor(40).map((row) => row.map((c) => c.grapheme).join(''))).toEqual(['para']); // 无预览行
+    sm.update('para\n\n[1]: https://e.com/one\n');
+    expect(sm.rowsFor(40).map((row) => row.map((c) => c.grapheme).join(''))).toEqual(['para']); // 剔除零行
+  });
+
+  it('引用式链接命中形同律发射 OSC-8（L274 对端注）——行集直转 href 随字素、发射位包裹', () => {
+    const doc = MarkdownDoc.of('go [foo][1] now\n\n[1]: https://e.com/one');
+    const line = docRowToStyledLine(doc.rowsFor(40)[0]!, 40);
+    expect(line.plain).toBe('go foo now');
+    const ansi = styledLineToAnsi(line);
+    expect(ansi).toContain('\x1b]8;;https://e.com/one\x1b\\');
+    expect(ansi).toContain('foo');
+  });
+
+  it('blockEquals：定义集换目标使段落块不相等（缓存不承接——href 位参与结构相等）', () => {
+    const a = parseMarkdown('[foo][1]\n\n[1]: https://e.com/a')[0]!;
+    const b = parseMarkdown('[foo][1]\n\n[1]: https://e.com/b')[0]!;
+    const c = parseMarkdown('[foo][1]\n\n[1]: https://e.com/a')[0]!;
+    expect(blockEquals(a, b)).toBe(false);
+    expect(blockEquals(a, c)).toBe(true);
+  });
+
+  it('【乙 M1 修前红】R107 脚注定义与空白 label 不被链接定义吞掉、全式引用不匹配/不污染 unresolved、预览不误抑', () => {
+    // 1. matchLinkDefinitionLine 排除脚注（^ 开头）与空白 label
+    expect(scanLinkDefinitions(['[^1]: 这是一条中文脚注']).kept).toEqual(['[^1]: 这是一条中文脚注']);
+    expect(scanLinkDefinitions(['[^1]: 这是一条中文脚注']).definitions.size).toBe(0);
+    expect(scanLinkDefinitions(['[   ]: https://example.com']).kept).toEqual(['[   ]: https://example.com']);
+    expect(scanLinkDefinitions(['[   ]: https://example.com']).definitions.size).toBe(0);
+    // 2. parseMarkdown 保留中文脚注定义行为正文段落
+    const blocks = parseMarkdown('正文[^1]\n\n[^1]: 这是一条中文脚注');
+    expect(paragraphTexts(blocks)).toEqual(['正文[^1]', '[^1]: 这是一条中文脚注']);
+    // 3. inline 全式引用排除 ^ 与空白 id（既不解析成链接，也不污染 unresolved）
+    const unresolved = new Set<string>();
+    const defs = new Map([
+      ['^1', 'https://e.com/fn'],
+      ['', 'https://e.com/empty'],
+    ]);
+    const spans = parseInline('[foo][^1] and [bar][   ]', defs, unresolved);
+    expect(spans.map((s) => s.text).join('')).toBe('[foo][^1] and [bar][   ]');
+    expect(spans.every((s) => s.href === undefined)).toBe(true);
+    expect([...unresolved]).toEqual([]);
+    // 4. holdback 尾行预览抑制排除 [^ 与空白 label（合法定义前缀仍抑制）
+    expect(shouldSuppressPendingPreview('[^1]:')).toBe(false);
+    expect(shouldSuppressPendingPreview('[^1]: 中文脚注')).toBe(false);
+    expect(shouldSuppressPendingPreview('[   ]:')).toBe(false);
+    expect(shouldSuppressPendingPreview('[]:')).toBe(false);
+    expect(shouldSuppressPendingPreview('[1]:')).toBe(true);
   });
 });

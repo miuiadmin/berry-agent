@@ -705,3 +705,72 @@ describe('readRawCustomProviders（#2 前半——写侧合并基单源：原始
     expect(readRawCustomProviders(dir2)).toEqual([1, 2]);
   });
 });
+
+describe('skillsDisabled 设置键校验与写盘（R50——04 篇 L354 键名清单）', () => {
+  it('好形数组规范化读入 + 坏元素丢条点名 + 非数组忽略整键 + 写盘保留未知键（修前红：未知键被忽略）', () => {
+    const dir = tmpDir('settings-skills-disabled-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        skillsDisabled: ['/tmp/skills/a/', '/tmp/skills/b', '', 123, null],
+        customKeep: true,
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(load.healthy).toBe(true);
+    expect(load.settings.skillsDisabled).toEqual(['/tmp/skills/a', '/tmp/skills/b']);
+    expect(warnings.some((w) => w.includes('skillsDisabled'))).toBe(true);
+    expect(warnings.some((w) => w.includes('未知键 skillsDisabled'))).toBe(false);
+
+    // 非数组整键忽略点名
+    const dirBad = tmpDir('settings-skills-disabled-bad-');
+    writeFileSync(join(dirBad, SETTINGS_BASENAME), JSON.stringify({ skillsDisabled: 'not-array' }));
+    const bad = captureWarn();
+    const badLoad = readHostSettings(dirBad, { warn: bad.warn });
+    expect(badLoad.settings.skillsDisabled).toBeUndefined();
+    expect(bad.warnings.some((w) => w.includes('skillsDisabled'))).toBe(true);
+
+    // 写盘增量合并保留未知键
+    expect(writeHostSettings(dir, { skillsDisabled: ['/tmp/skills/c'] })).toBe('written');
+    const saved = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(saved.skillsDisabled).toEqual(['/tmp/skills/c']);
+    expect(saved.customKeep).toBe(true);
+    expect(saved.sessionPickerView).toBeUndefined(); // 写盘不殃及他人未写键
+  });
+});
+
+describe('sessionPickerView 设置键（R174——04 篇 L354 校验律）', () => {
+  it('读侧接受 normal / dense；非法值忽略并 warn 点名，不殃及其余键', () => {
+    const dir = tmpDir('settings-picker-view-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ sessionPickerView: 'dense' }));
+    expect(readHostSettings(dir).settings.sessionPickerView).toBe('dense');
+
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ sessionPickerView: 'normal' }));
+    expect(readHostSettings(dir).settings.sessionPickerView).toBe('normal');
+
+    const warnings: string[] = [];
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({ sessionPickerView: 'compact', sandboxMode: 'read-only' }),
+    );
+    const loaded = readHostSettings(dir, { warn: (m) => warnings.push(m) });
+    expect(loaded.healthy).toBe(true);
+    expect(loaded.settings.sessionPickerView).toBeUndefined();
+    expect(loaded.settings.sandboxMode).toBe('read-only');
+    expect(warnings.some((w) => w.includes('sessionPickerView'))).toBe(true);
+  });
+
+  it('写侧单键合并保留未知键；坏 JSON 拒写返回 rejected', () => {
+    const dir = tmpDir('settings-picker-write-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customUnknown: 42 }));
+    expect(writeHostSettings(dir, { sessionPickerView: 'dense' })).toBe('written');
+    const raw = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(raw.sessionPickerView).toBe('dense');
+    expect(raw.customUnknown).toBe(42);
+
+    const bad = tmpDir('settings-picker-bad-');
+    writeFileSync(join(bad, SETTINGS_BASENAME), '{bad json');
+    expect(writeHostSettings(bad, { sessionPickerView: 'dense' })).toBe('rejected');
+  });
+});

@@ -11,14 +11,26 @@
  * - 并发 refresh 串行化（承诺链——后到刷新在先到落定后重扫，末笔即最新快照；
  *   与 exec 登记簿持久化链同律）。
  */
+import { resolve } from 'node:path';
 import { BaseError } from '../../src/contracts/index.js';
 import { SKILL_SNAPSHOT_CAP } from './types.js';
 import type { Skill, SkillDiagnostic, SkillsProvider, SkillsRefreshReport } from './types.js';
+
+/** 技能根路径规范化单源（R50——settings `skillsDisabled` 键锚与 registry.isDisabled 同源） */
+export function normalizeSkillPath(skillDir: string): string {
+  return resolve(skillDir);
+}
 
 /** 注册表选项 */
 export interface SkillsRegistryOptions {
   /** 快照数帽（缺省 100——06 §11.3 护栏②） */
   readonly cap?: number;
+  /**
+   * 用户侧禁用技能根路径集读面（R50——2026-12-03 规范先行批 3a；04 篇 L354 / 06 篇
+   * §11.5）：由宿主装配注入（插件零 settings 知识——每查现取，`/skills` 开关切换
+   * 即时生效无需重启）。路径以技能 `baseDir` 的 `normalizeSkillPath` 规范化形比对。
+   */
+  readonly disabledPaths?: () => ReadonlySet<string>;
 }
 
 /** 注册表公开面（ctx.skills 的件内真身——装配经 scope.provide 暴露给插件） */
@@ -35,10 +47,14 @@ export interface SkillsRegistry {
   scanRoots(): readonly string[];
   /** 全量重扫（/reload 与写后自动刷新共用；返回计数报告） */
   refresh(): Promise<SkillsRefreshReport>;
-  /** 按名取技能（显式激活面——含 disable-model-invocation 隐藏件） */
+  /** 按名取技能（显式激活面——含 disable-model-invocation 隐藏件与用户禁用件，由消费位按需判 isDisabled） */
   get(name: string): Skill | undefined;
-  /** 快照全量（帽后；含隐藏件——模型清单渲染面自行滤除） */
+  /** 快照全量（帽后；含隐藏件与用户禁用件——`/skills` 开关视图恒全列） */
   list(): readonly Skill[];
+  /** 用户侧禁用态判定（R50——与作者侧 disableModelInvocation 分立；缺席 disabledPaths 恒 false） */
+  isDisabled(skill: Pick<Skill, 'baseDir'>): boolean;
+  /** 未被用户禁用的技能快照（保留作者侧 disableModelInvocation 件——显式调用面消费） */
+  listEnabled(): readonly Skill[];
   /** 最近一次 refresh 的诊断（作者侧反馈面——装载警告/冲突/容量裁尾） */
   diagnostics(): readonly SkillDiagnostic[];
   /**
@@ -55,6 +71,12 @@ export interface SkillsRegistry {
  */
 export function createSkillsRegistry(options: SkillsRegistryOptions = {}): SkillsRegistry {
   const cap = options.cap ?? SKILL_SNAPSHOT_CAP;
+  const disabledPathsOf = options.disabledPaths;
+  const isDisabled = (skill: Pick<Skill, 'baseDir'>): boolean => {
+    const disabled = disabledPathsOf?.();
+    if (disabled === undefined || disabled.size === 0) return false;
+    return disabled.has(normalizeSkillPath(skill.baseDir));
+  };
   const providers: SkillsProvider[] = [];
   const providerById = new Map<string, SkillsProvider>();
   let snapshot: Skill[] = [];
@@ -160,6 +182,10 @@ export function createSkillsRegistry(options: SkillsRegistryOptions = {}): Skill
     },
     list(): readonly Skill[] {
       return snapshot;
+    },
+    isDisabled,
+    listEnabled(): readonly Skill[] {
+      return snapshot.filter((skill) => !isDisabled(skill));
     },
     diagnostics(): readonly SkillDiagnostic[] {
       return lastDiagnostics;

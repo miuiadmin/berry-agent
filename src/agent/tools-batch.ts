@@ -106,7 +106,8 @@ async function executeOne(
     emit({ type: 'tool_execution_end', toolCallId: call.id, result: { content: message.content, isError: true } });
     return { message, terminate: false };
   }
-  // 守门行安装点：block 拒因 → immediate isError 结果（不执行）
+  // 守门行安装点：block 拒因 → immediate isError 结果（不执行）。不携拒绝
+  // 标记——beforeToolCall 是插件钩子策略拒非审批被拒（R114 ③ 简行只认真审批拒绝）
   const decision = (await config.beforeToolCall?.(call, context)) ?? {};
   if (decision.block !== undefined) {
     const message = buildResult(call, decision.block, true);
@@ -131,9 +132,12 @@ async function executeOne(
     // 文本可能携出工具内部秘密（stderr env dump / 含 token 的 URL 报错）——
     // 同过模式消毒（出口治理③ 定形③：与 buildResult 同一出口语义）
     const text = err instanceof BaseError ? `${err.code}: ${err.message}` : String(err);
+    // R114 ③：TOOL_BLOCKED 守门拒绝透传结构化拒绝标记（审批取消腿维持非拒绝）
+    const isBlocked = err instanceof BaseError && err.code === 'TOOL_BLOCKED' && !err.message.includes('审批已取消');
     result = {
       content: [{ type: 'text', text: redactSensitiveText(`工具 ${call.name} 执行异常：${text}`) }],
       isError: true,
+      ...(isBlocked ? { details: { blocked: true } } : {}),
     };
   } finally {
     accepting = false;

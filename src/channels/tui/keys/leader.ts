@@ -49,18 +49,40 @@ export interface LeaderState {
 }
 
 /**
- * 事件分诊所需门控聚合（调用位现算——本件零 backend 触感）：
- * - armGatesOpen：arm 五闸（= `?` 教学键同门——空稿 + 闲态 + overlay 不在
- *   场 + 弹层不在场 + 无 input-ask 应答窗；不满足透传编辑器终局丢弃）；
- * - branchGatesOpen：分支四闸（arm 门减闲态——忙期开 /jobs 正是高频用法：
- *   arm 后忙态起，窗内分支照开）；
- * - busy：忙态 escape 例外判据（忙期 escape 让路层①打断——打断是生命线，
- *   待续态不与之争）。
+ * 和弦分诊五态（R159 ⑤——2026-12-03 TUI 对标 Codex 批 3a，对标 codex
+ * tui/src/keymap/chords.rs:591-596 ChordOutcome 枚举 + app/input.rs:195-223 五值分诊）：
+ * PassThrough（透传原语义）/ Pending（入或续待续态）/ Completed（完成动作）/
+ * Cancelled（取消待续并消费——含忙态 Esc）/ Ignored（透明忽略——release/mouse/未提交 IME）。
+ */
+export type ChordOutcome = 'PassThrough' | 'Pending' | 'Completed' | 'Cancelled' | 'Ignored';
+
+/** LeaderIntent → ChordOutcome 五态映射（R159 ⑤——和弦小层统一观测面） */
+export function leaderIntentToChordOutcome(intent: LeaderIntent): ChordOutcome {
+  switch (intent.kind) {
+    case 'arm':
+      return 'Pending';
+    case 'followup':
+      return 'Completed';
+    case 'cancel':
+      return 'Cancelled';
+    case 'disarm':
+      return 'PassThrough';
+    case 'none':
+      return 'Ignored';
+  }
+}
+
+/**
+ * 事件分诊所需门控聚合（调用位现算——本件零 backend 触感；R159 ③ 翻档）：
+ * - armGatesOpen：上下文门（无 overlay / 弹层 / input-ask / 回搜 / jump 待靶即可
+ *   arm——去空稿闸与忙态闸，保留模态闸，见 registry leaderContextGate 单源）；
+ * - branchGatesOpen：同上下文门；
+ * - busy：保留可选位兼容旧调用方（R159 ④ 翻档后待续中 Esc 一律取消不打断，不再消费 busy）。
  */
 export interface LeaderGates {
   readonly armGatesOpen: boolean;
   readonly branchGatesOpen: boolean;
-  readonly busy: boolean;
+  readonly busy?: boolean;
 }
 
 /**
@@ -168,8 +190,10 @@ export function resolveLeaderIntent(
     return gates.branchGatesOpen ? { kind: 'followup', branch: branch.branch, rest: branch.rest } : { kind: 'disarm' };
   }
 
-  // escape：忙态让路层①打断（解除 + 透传——打断先消费）；闲态取消（消费）
-  if (isBareEscape(ev)) return gates.busy ? { kind: 'disarm' } : { kind: 'cancel' };
+  // escape（R159 ④ 2026-12-03 翻档——codex chords.rs:743-748 Esc → Cancelled）：
+  // 待续中 Esc 一律取消待续并消费、不打断（忙态亦 cancel——打断归取消后的下一击，
+  // 与 R26「草稿非空首击清稿、次击必达中断」同构）
+  if (isBareEscape(ev)) return { kind: 'cancel' };
 
   // 其余任意事件（含层①②③将先消费的键——ctrl+c/ctrl+d/浮层键）：解除 +
   // 透传（吞零键——待续态对既有路由零侵入，只借道头部解除不滞留）

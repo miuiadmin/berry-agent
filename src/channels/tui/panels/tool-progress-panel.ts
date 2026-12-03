@@ -161,6 +161,27 @@ export class ToolProgressPanel implements Renderable {
     this.rows.push({ toolCallId, name, tailLines, lines });
   }
 
+  /**
+   * 宿主形头行文案（R120 face 建议位）：插件声明 `face` 且未接管行集时，头行
+   * 以动词 + 目标参数值替代工具名（` • 打开 <url>`——动作化文案）；按本行
+   * `toolCallId` 直查对应参数快照（并发同工具各显各自目标）；未声明者恒形。
+   */
+  private hostHeadOf(name: string, toolCallId: string): string {
+    const face = lookupToolRenderer(name)?.face;
+    const verb = face !== undefined && typeof face.verb === 'string' ? sanitizeLineText(face.verb.trim()) : '';
+    if (verb === '') return toolFaceZh(name);
+    let target = '';
+    const targetArg = face?.targetArg;
+    if (typeof targetArg === 'string' && targetArg !== '') {
+      const args = this.records.get(toolCallId)?.arguments;
+      if (typeof args === 'object' && args !== null) {
+        const val = (args as Record<string, unknown>)[targetArg];
+        if (typeof val === 'string' && val.trim() !== '') target = sanitizeLineText(val.trim());
+      }
+    }
+    return target === '' ? verb : `${verb} ${target}`;
+  }
+
   /** end 即摘行（建档同摘——迟到 update 无档退 id 名） */
   end(toolCallId: string): void {
     this.rows = this.rows.filter((row) => row.toolCallId !== toolCallId);
@@ -194,8 +215,9 @@ export class ToolProgressPanel implements Renderable {
         row.lines.forEach((line, i) => visual.push({ kind: 'plugin', line, ordinal, first: i === 0 }));
         return;
       }
-      // 名段用户面动词（V-0 注⑤——行呈现位转写，账存原始名）；注⑩：在飞工具行 = 列点位 •
-      const head = row.tailLines === null ? ` • ${toolFaceZh(row.name)} …` : ` • ${toolFaceZh(row.name)}`;
+      // 名段用户面动词（V-0 注⑤——行呈现位转写，账存原始名；R120 face 建议位优先，按本行 toolCallId 取参）；注⑩：在飞工具行 = 列点位 •
+      const headText = this.hostHeadOf(row.name, row.toolCallId);
+      const head = row.tailLines === null ? ` • ${headText} …` : ` • ${headText}`;
       visual.push({ kind: 'host', part: 'head', text: head, ordinal });
       if (row.tailLines === null) return;
       const tail = row.tailLines.slice(-HOST_TAIL_LINES);
@@ -276,7 +298,7 @@ export class ToolProgressPanel implements Renderable {
       // 计宽 1（width 规则⑥）落格 0（cell 零控制字节律）——LF 被吞相邻词
       // 连排、col += stringWidth 超推致下一段起笔位留幽灵空列、ESC 序列的
       // 可打印载荷照写落屏。与 tool-card pluginLineToStyled 同输入面同律
-      // （sanitizeLineText 单源：LF→空格 / tab→2 空格 / CR·ESC 序列剥除）。
+      // （sanitizeLineText 单源：LF→空格 / tab 缺省保留〔R121 行 aware 停靠〕/ CR·ESC 序列剥除）。
       let col = contentCol;
       for (const seg of row.line) {
         const budget = contentCol + contentWidth - col;

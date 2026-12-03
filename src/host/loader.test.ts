@@ -1030,7 +1030,7 @@ describe('loadPlugins server 形装载位（沙箱立题批次 3·R2——03 §1
         serverSpawnFace: (pluginId) => (pluginId === 'srv-demo' ? spawnFace : undefined),
       }),
     );
-    expect(report.activated).toEqual([{ id: 'srv-demo', skillDirs: [], agentDirs: [] }]);
+    expect(report.activated).toEqual([{ id: 'srv-demo', skillDirs: [], agentDirs: [], mcpServers: 1 }]);
     expect(report.failed).toEqual([]);
     // server 位 = manifest 声明 id；配置 = 归一声明块；spawn 面按 row id 铸给
     expect(attached).toEqual([

@@ -57,27 +57,43 @@ describe('三元网格与宽字符续格', () => {
   });
 });
 
-describe('writeText tab 展开（模型账/落格账单源对齐——2026-09-21 TUI 第四役批二）', () => {
-  it('tab 展开两个空格格：推进 2 列、控制字节仍不落 cell', () => {
-    const grid = new CellGrid(10, 3);
-    // 修前 tab 与其余 C0 同跳过——推进 3、落格 'abc'（渲染宽与模型账差 2/tab）
-    expect(grid.writeText(0, 0, 'a\tbc')).toBe(5); // 1 + 2 + 1 + 1
-    expect(grid.getCell(0, 1)?.grapheme).toBe(' '); // 展开空格位 1
-    expect(grid.getCell(0, 2)?.grapheme).toBe(' '); // 展开空格位 2
-    expect(grid.getCell(0, 3)?.grapheme).toBe('b');
+describe('writeText tab 展开（模型账/落格账单源对齐——2026-09-21 TUI 第四役批二；2026-12-03 R121 翻 8 列停靠）', () => {
+  it('tab 8 列停靠展开（行 aware）：a\tbc @0 → a + 7 空格 + bc、推进 10；控制字节仍不落 cell（修前红：展开两空格推进 5）', () => {
+    const grid = new CellGrid(16, 3);
+    expect(grid.writeText(0, 0, 'a\tbc')).toBe(10); // 1 + tabStopAdvance(1)=7 + 2
+    expect(grid.getCell(0, 1)?.grapheme).toBe(' '); // 展开空格位 1（col 1…7）
+    expect(grid.getCell(0, 6)?.grapheme).toBe(' ');
+    expect(grid.getCell(0, 7)?.grapheme).toBe(' '); // 停靠位 col 8 前
+    expect(grid.getCell(0, 8)?.grapheme).toBe('b');
+    expect(grid.getCell(0, 9)?.grapheme).toBe('c');
     // 零控制字节律保持：tab 以空格呈现，控制字节本身不落 cell
-    for (let c = 0; c < 10; c++) {
+    for (let c = 0; c < 16; c++) {
       const g = grid.getCell(0, c)?.grapheme;
       if (g !== undefined) expect(/[\x00-\x1f]/.test(g)).toBe(false);
     }
   });
 
-  it('对拍锁：含 tab 串的模型宽度账（stringWidth）=== 落格推进（writeText 返回列）', () => {
-    // 编辑器粘贴路 tab 原样入模型——模型侧 stringWidth（graphemeWidth 记 2）
-    // 与落格推进在此对任意含 tab 串恒等（修前每 tab 差 1）
+  it('起列承接 gutter：自 col 3 起写 a\tbc → tab 推到 col 8（advance 4）、返回 10；行尾钳制不越网格右缘', () => {
+    const grid = new CellGrid(10, 3);
+    expect(grid.writeText(0, 3, 'a\tbc')).toBe(10); // 'a'@3、tab@4 → 8、bc@8-9
+    expect(grid.getCell(0, 7)?.grapheme).toBe(' ');
+    expect(grid.getCell(0, 8)?.grapheme).toBe('b');
+    // 行尾钳制（codex (8 - col % 8).min(width - col) 同律）：col 9 的 tab 只推 1 列到右缘
+    expect(grid.writeText(1, 9, '\t')).toBe(10);
+    expect(grid.getCell(1, 9)?.grapheme).toBe(' ');
+    expect(grid.writeText(2, 10, '\t')).toBe(10); // 已在右缘：零推进
+  });
+
+  it('对拍锁：含 tab 串的模型宽度账（stringWidth 行 aware）=== 落格推进（writeText 返回列）——含起列形', () => {
+    // 编辑器粘贴路 tab 原样入模型——模型侧 stringWidth（tab 经 tabStopAdvance 行 aware）
+    // 与落格推进在此对任意含 tab 串恒等（四面一致律：graphemeWidth 记 0 / writeText /
+    // sanitizeDisplayText / 发射面统一到 8 列停靠）
     for (const t of ['a\tbc', '\t', 'x\ty\tz', 'ab\t\tcd', '  \t  ', '中\t文']) {
-      const grid = new CellGrid(40, 1);
+      const grid = new CellGrid(80, 1);
       expect(grid.writeText(0, 0, t), `t=${JSON.stringify(t)}`).toBe(stringWidth(t));
+      const off = 2;
+      const grid2 = new CellGrid(80, 1);
+      expect(grid2.writeText(0, off, t), `t=${JSON.stringify(t)} @${off}`).toBe(off + stringWidth(t, off));
     }
   });
 });

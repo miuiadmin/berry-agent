@@ -5,7 +5,8 @@
  * 累计分表、/calls = 调用明细台账（聚合与明细分职不互替）。
  *
  * - **静态行集**（快照档——usage-viewer 同款骨架：ScrollView + panel-chrome
- *   头行 accent + q/Esc/Ctrl+C/Ctrl+D 键面三件套 + fitLine 收口；开屏一次
+ *   头行 accent + q/Esc/Ctrl+C 收屏 / Ctrl+D 半页下键面（R157 只读 viewer 族
+ *   定值）+ fitLine 收口；开屏一次
  *   现读，开屏后新调用不进在场面板，重开重取）；
  * - **行段序**：时刻短形 · 模型短名 · [归因] · 状态词 · [重试注记] ·
  *   [失败短因] · tokens 短形 · 耗时（主对话路耗时诚实缺席「—」——durable
@@ -126,8 +127,6 @@ export interface CallsViewerOptions {
 export class CallsViewer extends ScrollView implements OverlayContent {
   private readonly sessionId: string;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
   /** 头行计数段（截断披露在构造期定形——行集静态） */
@@ -144,8 +143,6 @@ export class CallsViewer extends ScrollView implements OverlayContent {
     });
     this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     const total = options.totalCount ?? options.entries.length;
     // 截断披露：全量超行集才注记（「N 条（仅显示最近 50）」——帽内零注记）
@@ -177,15 +174,11 @@ export class CallsViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断（目标 = 当前交互会话位——不退屏）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收屏再转退出柄）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {

@@ -246,7 +246,7 @@ describe('connectMcpServer 连接编舞', () => {
 });
 
 describe('McpBridge 调用与 crash', () => {
-  it('call 成功映射：text 直映 / image 直映 / 其余形折 JSON 文本', async () => {
+  it('call 成功映射（R119）：text / image / audio / resource / resource_link 与未知结构化块均原样透传不折 JSON 文本', async () => {
     const { spawn, child } = makeFakeSpawn();
     scriptHandshake(child, []);
     const bridge = await connectMcpServer('demo', BASE_CONFIG, { spawn });
@@ -256,7 +256,14 @@ describe('McpBridge 调用与 crash', () => {
         const results: Record<string, unknown> = {
           text: { content: [{ type: 'text', text: 'hello' }] },
           image: { content: [{ type: 'image', data: 'aGk=', mimeType: 'image/png' }] },
-          other: { content: [{ type: 'resource', resource: { uri: 'file:///x' } }] },
+          audio: { content: [{ type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' }] },
+          resource: {
+            content: [
+              { type: 'resource', resource: { uri: 'file:///x.txt', text: 'line1\nline2', mimeType: 'text/plain' } },
+            ],
+          },
+          link: { content: [{ type: 'resource_link', uri: 'https://example.com/doc', name: 'doc' }] },
+          unknown: { content: [{ type: 'custom_widget', value: 42 }] },
         };
         child.emit(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: results[msg.params?.name ?? ''] }));
       }
@@ -266,8 +273,17 @@ describe('McpBridge 调用与 crash', () => {
     expect(r1.isError).toBeUndefined();
     const r2 = await bridge.call('image', {});
     expect(r2.content[0]).toMatchObject({ type: 'image', data: 'aGk=', mimeType: 'image/png' });
-    const r3 = await bridge.call('other', {});
-    expect(r3.content[0]).toMatchObject({ type: 'text' });
+    const r3 = await bridge.call('audio', {});
+    expect(r3.content[0]).toEqual({ type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' });
+    const r4 = await bridge.call('resource', {});
+    expect(r4.content[0]).toEqual({
+      type: 'resource',
+      resource: { uri: 'file:///x.txt', text: 'line1\nline2', mimeType: 'text/plain' },
+    });
+    const r5 = await bridge.call('link', {});
+    expect(r5.content[0]).toEqual({ type: 'resource_link', uri: 'https://example.com/doc', name: 'doc' });
+    const r6 = await bridge.call('unknown', {});
+    expect(r6.content[0]).toEqual({ type: 'custom_widget', value: 42 });
     await bridge.close();
   });
 

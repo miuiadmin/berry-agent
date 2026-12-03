@@ -6,6 +6,14 @@
  *   框线零占位；› 恒 bold 默认前景 / 失焦·禁用档 dim（R-6 翻档——accent/
  *   secondary 两态色退役该位）；空稿占位符 dim（› 后同列，有稿即覆盖——
  *   底铬功能输入行显式 null 退役）；
+ * - **R64 shell 直达态提示符**（07 §4.1 L362 R64 翻档注；codex chat_composer.rs:
+ *   4956-4957 light_red bold）：bashModeOn 时提示符列画 `!`（主题 error 语义键
+ *   粗体——对位 light_red bold），bash 态可见空稿不画占位符（与 R70 占位符门
+ *   同一 if 的两合取——codex `:4988` textarea_is_empty 含 `!is_bash_mode`）；
+ * - **R70 失焦整块降档**（07 §4.1 L211 R70 批注；codex quiet_workspace_style）：
+ *   浮层占焦期底色带／正文／预编辑同 dim（以主题 userMessageBg + dim 位对位，
+ *   不引混色算法与探测），**失焦不画占位符**（占位符门加 focused 位）；R36 受控
+ *   子代理只读态的禁用占位同组（setDisabled——› dim、禁用文案 dim、隐光标）；
  * - 底色染色块（userMessageBg）：探测背景在场时整 region 铺底再覆写前缀/
  *   正文；缺席零背景带诚实回退——› 前缀独挑边界；
  * - 呈现最小高 3 + 上下空行垫各 1（2026-10-08 TUI 对标 Codex 五件批 A+B：
@@ -16,12 +24,15 @@
  * - 滚动指示 ↑N / ↓N overlay 写首/末内容行右端（有溢出才显；按视口宽度
  *   阈值取全形/紧凑形，不再依框形）；
  * - IME 预编辑段以下划线样式呈现于光标处（不并入正文——正文归模型提交路）；
+ * - **R56 回搜呈现两件**（07 §4.1 L276）：match 态正文命中段 inverse + bold
+ *   （codex REVERSED | BOLD——history_search.rs:428-444）、搜索行 query 后缀
+ *   中文键位提示（keyText 单源、超宽右界截断缀先出）；
  * - 聚焦时本帧光标声明（宽字素首列——显示列算术保证不落半字）。
  */
 import type { CellBuffer, Region, Renderable } from '../../engine/index.js';
-import { ellipsize, graphemeWidth, splitGraphemes, stringWidth } from '../../engine/index.js';
-import { prefixDisplayWidth } from './visual-lines.js';
-import type { EditorModel } from './editor-model.js';
+import { ellipsize, graphemeWidth, splitGraphemes, stringWidth, tabStopAdvance } from '../../engine/index.js';
+import { prefixDisplayWidth, segmentDisplayWidth } from './visual-lines.js';
+import { EDITOR_CONTENT_START_COLUMN, type EditorModel } from './editor-model.js';
 import { EDITOR_PAD_ROWS, MIN_PRESENTED_LINES, presentedLineCount } from './height-cap.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import type { CellStyle } from '../../engine/index.js';
@@ -29,7 +40,7 @@ import { DIM_STYLE } from '../../engine/index.js';
 import { CURSOR_MARK, moreHint } from '../panels/panel-chrome.js';
 
 /** 提示符前缀占列宽（`› `——首行前缀与续行缩进同宽 2，折行算术对称） */
-const PREFIX_WIDTH = 2;
+const PREFIX_WIDTH = EDITOR_CONTENT_START_COLUMN; // R121：提示符宽兼 tab 停靠起列（模型 / 视图单源）
 
 /**
  * 右缘恒空列（R-1——Codex 样式复刻批：输入行右缘 1 列不落字——长行近缘呼吸
@@ -108,6 +119,57 @@ export class EditorView implements Renderable {
    * 提示（query 本体正文色）；底色在场时携 bg 合成（与占位符同族）
    */
   private searchPromptStyle: Readonly<CellStyle> = Object.freeze({ dim: true });
+  /**
+   * 提及强调样式（R63——2026-12-03 TUI 对标 Codex 批 3a：插件／技能类提及着
+   * accent、文件提及不着；16 档 accent 缺席 = 空样式零变化；底色在场时携 bg）
+   */
+  private mentionStyle: Readonly<CellStyle> = mentionStyleOf(DEFAULT_THEME);
+  /**
+   * 已应用提及身份集（R63——插件类 `@<label>` 与技能类 `$<name>`；文件提及不入集）
+   */
+  private mentionTokens: ReadonlySet<string> = new Set();
+  /** 失焦帧提及强调样式（R63 × R70 合流：失焦整块降档——提及 accent 叠 dim） */
+  private mentionDimStyle: Readonly<CellStyle> = withDim(mentionStyleOf(DEFAULT_THEME));
+  /**
+   * R56 ② match 态键位提示缀样式（dim 弱提示——与「（未找到）」缀同族；底色在场
+   * 时携 bg 合成）
+   */
+  private searchHintStyle: Readonly<CellStyle> = Object.freeze({ dim: true });
+  /**
+   * R56 ① 命中反显样式（inverse + bold——codex REVERSED | BOLD，chat_composer.rs:
+   * 4996-4997）；底色在场时携 bg 合成
+   */
+  private highlightStyle: Readonly<CellStyle> = Object.freeze({ inverse: true, bold: true });
+  /**
+   * R70 失焦整块降档样式组三枚（quiet_workspace_style 对位——userMessageBg + dim）：
+   * 失焦帧底色带 / 正文 / 预编辑改走本组（setTheme 同步重建）。
+   */
+  private bandDimStyle: Readonly<CellStyle> | null =
+    DEFAULT_THEME.userMessageBg === undefined ? null : Object.freeze({ bg: DEFAULT_THEME.userMessageBg, dim: true });
+  private contentDimStyle: Readonly<CellStyle> | undefined =
+    DEFAULT_THEME.userMessageBg === undefined
+      ? Object.freeze({ dim: true })
+      : Object.freeze({ bg: DEFAULT_THEME.userMessageBg, dim: true });
+  private preeditDimStyle: Readonly<CellStyle> = Object.freeze({ underline: true, dim: true });
+  /**
+   * R64 shell 直达态提示符样式（error 语义键粗体——对位 codex light_red bold；
+   * setTheme 重建随主题 error 键；失焦叠 dim 随 R70 整块降档）
+   */
+  private shellPromptStyle: Readonly<CellStyle> = Object.freeze({ bold: true, fg: DEFAULT_THEME.error });
+  private shellPromptDimStyle: Readonly<CellStyle> = Object.freeze({ bold: true, fg: DEFAULT_THEME.error, dim: true });
+  private highlightDimStyle: Readonly<CellStyle> = Object.freeze({ inverse: true, bold: true, dim: true });
+  /**
+   * R64 bashMode 位（backend syncShellMode 翻转后同拍调用 setShellMode）：true =
+   * 提示符列画 `!`、可见空稿不画占位符
+   */
+  private shellMode = false;
+  /**
+   * R36 受控子代理只读态禁用位（R70 同组）：非 null = 禁用（文案即占位——聚焦空稿
+   * 示 dim 禁用文案、› 降档、隐光标）
+   */
+  private disabledText: string | null = null;
+  /** 键位名显示面（R56 ② 搜索行键位提示 keyText 单源——backend 注入 keymap.keyText） */
+  private readonly keyText: (actionId: string) => string;
 
   constructor(
     private readonly model: EditorModel,
@@ -116,6 +178,7 @@ export class EditorView implements Renderable {
       minPresentedLines?: number;
       padRows?: number;
       placeholder?: string | null;
+      keyText?: (actionId: string) => string;
     } = {},
   ) {
     this.maxVisibleLines = Math.max(1, options.maxVisibleLines ?? DEFAULT_MAX_VISIBLE_LINES);
@@ -127,6 +190,26 @@ export class EditorView implements Renderable {
     this.minPresentedLines = Math.max(1, options.minPresentedLines ?? MIN_PRESENTED_LINES);
     this.padRows = Math.max(0, options.padRows ?? EDITOR_PAD_ROWS);
     this.placeholderText = options.placeholder === undefined ? EMPTY_PLACEHOLDER_TEXT : options.placeholder;
+    // 键位名单源（R56 ②）：缺省空串（裸构零提示——底铬 viewer 行无键位册注入）
+    this.keyText = options.keyText ?? (() => '');
+  }
+
+  /**
+   * R64 shell 直达态提示符切换（backend syncShellMode 翻转缓存后同拍调用）：
+   * on = 提示符列画 `!` error 色 bold + 可见空稿不画占位符；off 复原 `›`。
+   * 回搜态／应答窗期 shell 位恒 off（backend syncShellMode 判据已排除）。
+   */
+  setShellMode(on: boolean): void {
+    this.shellMode = on;
+  }
+
+  /**
+   * R36 受控子代理只读态禁用占位（R70 同组——codex input_disabled_placeholder）：
+   * disabled=true 时聚焦空稿示禁用文案 dim（placeholder 缺省「输入已禁用」）、
+   * › 降档 dim、空稿隐光标；失焦同样不画占位符；false 复原。
+   */
+  setDisabled(disabled: boolean, placeholder?: string): void {
+    this.disabledText = disabled ? (placeholder ?? '输入已禁用') : null;
   }
 
   /**
@@ -164,11 +247,46 @@ export class EditorView implements Renderable {
     this.indicatorStyle = Object.freeze(bg === undefined ? { dim: true } : { dim: true, bg });
     this.preeditStyle = Object.freeze(bg === undefined ? { underline: true } : { underline: true, bg });
     this.searchPromptStyle = Object.freeze(bg === undefined ? { dim: true } : { dim: true, bg });
+    // R70 失焦整块降档组（底色在场携 bg——带连续不凿洞）+ R56 两枚 + R64 提示符
+    this.bandDimStyle = bg === undefined ? null : Object.freeze({ bg, dim: true });
+    this.contentDimStyle = bg === undefined ? Object.freeze({ dim: true }) : Object.freeze({ bg, dim: true });
+    this.preeditDimStyle = Object.freeze(
+      bg === undefined ? { underline: true, dim: true } : { underline: true, bg, dim: true },
+    );
+    this.searchHintStyle = this.searchPromptStyle;
+    this.highlightStyle = Object.freeze(
+      bg === undefined ? { inverse: true, bold: true } : { inverse: true, bold: true, bg },
+    );
+    this.highlightDimStyle = Object.freeze(
+      bg === undefined ? { inverse: true, bold: true, dim: true } : { inverse: true, bold: true, dim: true, bg },
+    );
+    this.shellPromptStyle = Object.freeze(
+      bg === undefined ? { bold: true, fg: theme.error } : { bold: true, fg: theme.error, bg },
+    );
+    this.shellPromptDimStyle = Object.freeze(
+      bg === undefined ? { bold: true, fg: theme.error, dim: true } : { bold: true, fg: theme.error, dim: true, bg },
+    );
+    // R63 提及强调（插件／技能类提及着 accent）及其失焦降档形（R70 合流）
+    this.mentionStyle = mentionStyleOf(theme);
+    this.mentionDimStyle = withDim(this.mentionStyle);
+  }
+
+  /**
+   * 提及身份集换装（R63——backend 在补全应用位登记后注入：插件类 `@<label>` 与
+   * 技能类 `$<name>`；文件提及不入集即不着色）。
+   */
+  setMentionTokens(tokens: ReadonlySet<string>): void {
+    this.mentionTokens = tokens;
   }
 
   /** 聚焦态切换（事件路由裁决后由组件调用） */
   setFocused(focused: boolean): void {
     this.focused = focused;
+  }
+
+  /** 本帧正文样式（R70：失焦走 dim 组） */
+  private get bodyStyle(): Readonly<CellStyle> | undefined {
+    return this.focused ? this.contentStyle : this.contentDimStyle;
   }
 
   /**
@@ -233,30 +351,30 @@ export class EditorView implements Renderable {
     if (search !== null) this.drawSearchRow(buffer, region, search);
     // 内容行位总偏移 = 回搜行 + 上垫（搜索行在垫之上——状态行贴 region 顶）
     const rowOff = searchPad + topPad;
-    this.drawContent(buffer, region, map, innerH, cursorVL, rowOff);
+    this.drawContent(buffer, region, map, innerH, cursorVL, rowOff, search?.highlightRanges ?? []);
     this.drawIndicators(buffer, region, map.length, innerH, rowOff);
     this.drawCursor(buffer, region, map, cursorVL, rowOff);
   }
 
-  /* ---------------- 底色染色块（V-0 注③） ---------------- */
+  /* ---------------- 底色染色块（V-0 注③ + R70 失焦降档） ---------------- */
 
   private drawBand(buffer: CellBuffer, region: Region): void {
-    if (this.bandStyle === null) return; // 探测缺席/降采形——零背景带诚实回退
+    const style = this.focused ? this.bandStyle : this.bandDimStyle;
+    if (style === null) return; // 探测缺席/降采形——零背景带诚实回退
     for (let r = 0; r < region.height; r++) {
       for (let c = 0; c < region.width; c++) {
-        buffer.setCell(region.row + r, region.col + c, ' ', this.bandStyle);
+        buffer.setCell(region.row + r, region.col + c, ' ', style);
       }
     }
   }
 
-  /* ---------------- 回搜行（挖掘 31 轮 [3]——搜索态顶行） ---------------- */
+  /* ---------------- 回搜行（挖掘 31 轮 [3] + R56 ② 键位提示） ---------------- */
 
   /**
    * 搜索行顶行呈现：「回搜：」dim 前缀 + query 本体正文色 + none 态
-   * 「（未找到）」dim 缀，三段各按右界整字截断收口（writeTextClamped——
-   * 组字三段同律；超长 query 把缀挤出视口是诚实截断，codex 同线性形）。
-   * 光标声明维持正文预览位（不挪搜索行——query 无独立光标面，正文预览
-   * 即采编目标）。
+   * 「（未找到）」dim 缀 / match 态「  <enter 键帽> 采编 · esc 取消」dim 缀
+   * （R56 ②——keyText 单源、超宽右界截断律缀先出，三段各按 writeTextClamped
+   * 右界整字截断收口）。光标声明维持正文预览位。
    */
   private drawSearchRow(
     buffer: CellBuffer,
@@ -265,9 +383,19 @@ export class EditorView implements Renderable {
   ): void {
     const rightEdge = region.col + region.width;
     const next = writeTextClamped(buffer, region.row, region.col, '回搜：', rightEdge, this.searchPromptStyle);
-    const afterQuery = writeTextClamped(buffer, region.row, next, search.query, rightEdge, this.contentStyle);
+    const afterQuery = writeTextClamped(buffer, region.row, next, search.query, rightEdge, this.bodyStyle);
     if (search.status === 'none') {
       writeTextClamped(buffer, region.row, afterQuery, '（未找到）', rightEdge, this.searchPromptStyle);
+    } else if (search.status === 'match') {
+      const submitKey = this.keyText('editor.submit') || 'enter';
+      writeTextClamped(
+        buffer,
+        region.row,
+        afterQuery,
+        `  ${submitKey} 采编 · esc 取消`,
+        rightEdge,
+        this.searchHintStyle,
+      );
     }
   }
 
@@ -281,7 +409,8 @@ export class EditorView implements Renderable {
   private maskedText(text: string): string {
     if (!this.sensitive) return text;
     let out = '';
-    for (const g of splitGraphemes(text)) out += '*'.repeat(graphemeWidth(g));
+    // R121：tab 原样透（宽度行 aware——点符替换会抹掉停靠语义；tab 无可读内容）
+    for (const g of splitGraphemes(text)) out += g === '\t' ? g : '*'.repeat(graphemeWidth(g));
     return out;
   }
 
@@ -292,79 +421,114 @@ export class EditorView implements Renderable {
     innerH: number,
     cursorVL: number,
     rowOff: number,
+    highlightRanges: readonly { readonly start: number; readonly end: number }[],
   ): void {
     const lines = this.model.getLines();
     const preedit = this.model.pendingPreedit;
     const cursor = this.model.getCursor(); // 组字三段切片位（prefix/suffix 界）
     const end = Math.min(map.length, this.scrollOffset + innerH);
+    const bodyStyle = this.bodyStyle;
+    const preeditStyle = this.focused ? this.preeditStyle : this.preeditDimStyle;
+    const hlStyle = this.focused ? this.highlightStyle : this.highlightDimStyle;
+    const activeHighlights = !this.sensitive && highlightRanges.length > 0 ? highlightRanges : [];
+    // 行绝对偏移表（仅命中高亮在场时建表——零额外开销）
+    let lineStarts: number[] | null = null;
+    if (activeHighlights.length > 0) {
+      lineStarts = [];
+      let off = 0;
+      for (const l of lines) {
+        lineStarts.push(off);
+        off += l.length + 1; // +1 = '\n'
+      }
+    }
+    const isEmptyDraft = lines.length === 1 && lines[0] === '';
     for (let vi = this.scrollOffset; vi < end; vi++) {
       const seg = map[vi]!;
       // 行位 = region 顶 + 内容行总偏移（回搜行 + 上垫）+ 视口内偏移（五件批
       // A+B——上垫在场时内容整体下移 1；挖掘 31 轮 [3]——回搜行再加 1）
       const row = region.row + rowOff + (vi - this.scrollOffset);
-      // 视口首行缀 › 提示符（两态色）；续行两空格缩进由铺底/透明空格承载。
-      // 前缀符 = panel-chrome CURSOR_MARK 单源（V-3 注⑩ ›——与 transcript
-      // user 块前缀、picker 光标符同字符，codex composer 形）
+      // 视口首行缀提示符：禁用态 › dim / shellMode `!` error bold（失焦叠 dim）/
+      // 常态 › bold（失焦 dim）；续行两空格缩进由铺底/透明空格承载。
+      const isShell = this.shellMode || this.model.isBashMode();
       if (vi === this.scrollOffset) {
-        buffer.setCell(row, region.col, CURSOR_MARK, this.focused ? this.promptFocused : this.promptUnfocused);
-        // 空稿占位符（Codex 复刻 R-6 新增面）：空稿（唯一空行）且未组字时 › 后
-        // 同列弱提示 dim 占位文案——与正文同位（无额外缩进），有稿即被正文覆盖。
-        // 组字在场不显（预编辑已是内容前兆，双写会交叠光标段）；窄区按内容
-        // 宽 … 收口（极窄终端诚实截断——溢写越界格吸收不可取）；null = 底铬
-        // 功能输入行显式退役（composer 占位文不辖该位）
-        if (this.placeholderText !== null && preedit === null && lines.length === 1 && lines[0] === '') {
-          const placeholder = ellipsize(this.placeholderText, region.width - PREFIX_WIDTH);
+        if (this.disabledText !== null) {
+          buffer.setCell(row, region.col, CURSOR_MARK, this.promptUnfocused);
+        } else if (isShell) {
+          buffer.setCell(row, region.col, '!', this.focused ? this.shellPromptStyle : this.shellPromptDimStyle);
+        } else {
+          buffer.setCell(row, region.col, CURSOR_MARK, this.focused ? this.promptFocused : this.promptUnfocused);
+        }
+        // 空稿占位符门（R70 + R64 + R36）：
+        // 聚焦态 ∧ 未组字 ∧ 空稿 ∧ 非 bashMode ∧ 占位文案在场 → 画 dim 占位；
+        // 失焦不画（R70）、bashMode 可见空稿不画（R64）、禁用态优先示禁用文案（R36）
+        const effectivePlaceholder = this.disabledText !== null ? this.disabledText : this.placeholderText;
+        if (this.focused && preedit === null && isEmptyDraft && !isShell && effectivePlaceholder !== null) {
+          const placeholder = ellipsize(effectivePlaceholder, region.width - PREFIX_WIDTH);
           buffer.writeText(row, region.col + PREFIX_WIDTH, placeholder, this.placeholderStyle);
         }
       }
       const line = lines[seg.line] ?? '';
       const plain = line.slice(seg.startCol, seg.startCol + seg.length);
-      // 光标在本段且组字中：前缀 + 预编辑（下划线）+ 后缀三段呈现。
-      // 段归属单源走 findVisualLineAt 定位律（模型 currentVisualLine——渲染
-      // 入口已算就传入）：非行末段的末位（col = 段尾 = 次段首的折点）不收编
-      // 本段、恒归次段——组字呈现恰一行。若在此按 col 区间自算（`<=` 闭端）
-      // 会与定位律分叉：同折点命中相邻两段，预编辑双呈现两行
       if (preedit !== null && vi === cursorVL) {
         const prefix = line.slice(seg.startCol, cursor.col);
         const suffix = line.slice(cursor.col, seg.startCol + seg.length);
-        // 组字三段钳 region 右界：预编辑不计入模型折行宽，三段合成宽（段宽 +
-        // 预编辑宽）可超 region 宽——越界部分按右界整字截断（宽字素放不下
-        // 整字放弃，与引擎 truncateToWidth 同律；框退役后右界即 region 边，
-        // 无右边框列可护）。截断是组字期临时呈现取舍：提交 / 取消后正文并
-        // 入 / 还原，按模型折行自愈全量呈现
-        const rightEdge = region.col + region.width; // 越界位 = region 末格 + 1
-        // 组字三段 sensitive 形同步点符掩码（挖掘 37 轮件 3——等宽法掩段宽
-        // 与 clamp 右界计算协同：掩后宽度=原文宽度，几何判定不漂移）
+        const rightEdge = region.col + region.width;
         const next = writeTextClamped(
           buffer,
           row,
           region.col + PREFIX_WIDTH,
           this.maskedText(prefix),
           rightEdge,
-          this.contentStyle,
+          bodyStyle,
         );
-        const afterPreedit = writeTextClamped(
-          buffer,
-          row,
-          next,
-          this.maskedText(preedit),
-          rightEdge,
-          this.preeditStyle,
-        );
-        writeTextClamped(buffer, row, afterPreedit, this.maskedText(suffix), rightEdge, this.contentStyle);
+        const afterPreedit = writeTextClamped(buffer, row, next, this.maskedText(preedit), rightEdge, preeditStyle);
+        writeTextClamped(buffer, row, afterPreedit, this.maskedText(suffix), rightEdge, bodyStyle);
         continue;
       }
-      // 正文 sensitive 形点符掩码（挖掘 37 轮件 3）——模型文本零动只掩呈现。
-      // 悬挂空白越界裁剪（R30 editor-034）：词折段真宽（含折点悬挂空白）可超
-      // region 余宽——自段尾剥悬挂空白到右界内（剥的是空白：不可见，源文本在
-      // 模型零动；正文可见宽恒 ≤ 内容区宽不受影响）。与组字三段路「越界整字
-      // 截断」同守 region 右界——悬挂空格不得写到邻区格
-      buffer.writeText(
-        row,
-        region.col + PREFIX_WIDTH,
-        trimHangingOverflow(this.maskedText(plain), region.width - PREFIX_WIDTH),
-        this.contentStyle,
-      );
+      // R70：本帧正文样式（聚焦 contentStyle / 失焦 contentDimStyle）
+      const visible = trimHangingOverflow(this.maskedText(plain), region.width - PREFIX_WIDTH);
+      // R56 ① 命中反显（字素边界安全分段写出——仅本视觉段与高亮区间相交时启用；
+      // 反显优先于 R63 提及着色）
+      if (lineStarts !== null) {
+        const segAbsStart = lineStarts[seg.line]! + seg.startCol;
+        const segAbsEnd = segAbsStart + visible.length;
+        if (rangesOverlap(activeHighlights, segAbsStart, segAbsEnd)) {
+          writeHighlightedSegment(
+            buffer,
+            row,
+            region.col + PREFIX_WIDTH,
+            region.col + region.width,
+            visible,
+            segAbsStart,
+            activeHighlights,
+            bodyStyle,
+            hlStyle,
+          );
+          continue;
+        }
+      }
+      // R63 提及着色：sensitive 掩码态不着 accent（点符回显不泄露提及位）；
+      // 常规态按空白分隔 token 现扫命中提及身份集 → 分段 writeText（字素边界
+      // 安全：token 边界恒落空白——字素簇不含空白）；失焦帧随 R70 整块降档
+      const mentionStyle = this.focused ? this.mentionStyle : this.mentionDimStyle;
+      if (this.sensitive || this.mentionTokens.size === 0) {
+        buffer.writeText(row, region.col + PREFIX_WIDTH, visible, bodyStyle);
+        continue;
+      }
+      const pieces = splitByMentionTokens(visible, this.mentionTokens);
+      let cursorCol = region.col + PREFIX_WIDTH;
+      let budget = region.width - PREFIX_WIDTH;
+      for (let p = 0; p < pieces.length; p++) {
+        const piece = pieces[p]!;
+        const masked = this.maskedText(piece.text);
+        // 越界悬挂空白裁剪只作用于末段（整段累计宽超界时的尾部空白剥除）
+        const written = p === pieces.length - 1 ? trimHangingOverflow(masked, budget) : masked;
+        buffer.writeText(row, cursorCol, written, piece.hit ? mentionStyle : bodyStyle);
+        // R63 × R121：行 aware 推进显示列（`\t` 按 8 列停靠位与 CellGrid.writeText 同账，避免列漂移）
+        const used = prefixDisplayWidth(written, written.length, cursorCol);
+        cursorCol += used;
+        budget -= used;
+      }
     }
   }
 
@@ -413,19 +577,21 @@ export class EditorView implements Renderable {
     rowOff: number,
   ): void {
     if (!this.focused) return; // 非聚焦不声明——不抢其他交互件的本帧声明
+    if (this.disabledText !== null && this.model.isEmpty()) return; // R36 禁用空稿隐光标（键入放行命令后现光标）
     // 回搜态光标声明维持正文预览位（挖掘 31 轮 [3]——搜索行无独立光标面，
     // 正文预览即采编目标；偏移随行位族整体下移）
     const seg = map[cursorVL]!;
     const cursor = this.model.getCursor();
     const line = this.model.getLines()[seg.line] ?? '';
-    // 光标段内显示列（前缀宽差——宽字素边界由模型算术保证，落在首列）
-    const displayCol = prefixDisplayWidth(line, cursor.col) - prefixDisplayWidth(line, seg.startCol);
+    // 光标段内显示列（R121：段起列行 aware 计——tab 后前缀宽差与段相对宽分歧；
+    // 宽字素边界由模型算术保证，落在首列）
+    const displayCol = segmentDisplayWidth(line, seg.startCol, cursor.col, PREFIX_WIDTH);
     const preedit = this.model.pendingPreedit;
     let col = region.col + PREFIX_WIDTH + displayCol;
     if (preedit !== null) {
       // 组字期光标在预编辑段尾：预编辑宽计入后可越 region 右界（三段呈现右界
       // 截断的算术镜像）
-      col += prefixDisplayWidth(preedit, preedit.length);
+      col += prefixDisplayWidth(preedit, preedit.length, PREFIX_WIDTH + displayCol);
     }
     // 右界钳制（region 末格——不越网格右界）：①组字期三段合成宽越界（setCursor
     // 不查界，越界列由发射层直写终端——视图层守门；框退役后末格即原末内容格 + 1）；
@@ -452,12 +618,19 @@ function trimHangingOverflow(text: string, maxCols: number): string {
   // 快路：尾码点是非空白 ASCII（字母 / 标点 / 数字）→ 无空白可剥，免测宽
   if (lastCode < 0x80 && lastCode !== 0x20 && lastCode !== 0x09) return text;
   const graphemes = splitGraphemes(text);
-  let width = 0;
-  for (const g of graphemes) width += graphemeWidth(g);
+  // R121：自 `› ` 前缀起列行 aware 计宽（tab 按停靠位）；逐素宽留存供剥除回减
+  const widths: number[] = new Array<number>(graphemes.length);
+  let column = PREFIX_WIDTH;
+  for (let i = 0; i < graphemes.length; i++) {
+    const g = graphemes[i]!;
+    widths[i] = g === '\t' ? tabStopAdvance(column) : graphemeWidth(g);
+    column += widths[i]!;
+  }
+  let width = column - PREFIX_WIDTH;
   if (width <= maxCols) return text;
   let end = graphemes.length;
   while (end > 0 && width > maxCols && SPACE_LIKE.test(graphemes[end - 1]!)) {
-    width -= graphemeWidth(graphemes[end - 1]!);
+    width -= widths[end - 1]!;
     end--;
   }
   return end === graphemes.length ? text : graphemes.slice(0, end).join('');
@@ -468,8 +641,8 @@ function trimHangingOverflow(text: string, maxCols: number): string {
  * rightEdge（绝对列，不含）即整字截断——宽字素放不下整字放弃不产半字
  * （与引擎 truncateToWidth 同律）。控制字素不占格亦不计宽（与
  * CellGrid.writeText 跳过律同步——宽度账与落格账一致，返回值可续写）；
- * tab 例外豁免——cell.writeText 新 tab 律（展开两空格格、宽记 2）随迁，
- * 组字三段路与正文路/模型账同律。
+ * tab 例外豁免——cell.writeText tab 律（R121：8 列停靠行 aware 展开、宽经
+ * tabStopAdvance）随迁，组字三段路与正文路/模型账同律。
  * 返回下一可用列（= 实写末格右邻；全截断时原样返回 col）。
  */
 function writeTextClamped(
@@ -484,12 +657,11 @@ function writeTextClamped(
   let used = 0; // 可写前缀显示宽
   for (const g of splitGraphemes(text)) {
     const code = g.charCodeAt(0);
-    // 控制字素：writeText 同律跳过——宽度账同步不计；tab 豁免（cell.writeText
-    // 新 tab 律展开两空格格、宽记 2）——跳过则组字三段路渲染每丢一 tab 2 列，
-    // 与正文路直写、模型账（graphemeWidth 记 2）两副面孔
+    // 控制字素：writeText 同律跳过——宽度账同步不计；tab 豁免（R121：cell.writeText
+    // 行 aware 停靠展开、宽经 tabStopAdvance——与正文路直写、模型账同一面孔）
     if ((code < 0x20 && code !== 0x09) || code === 0x7f) continue;
-    const w = graphemeWidth(g);
-    if (col + used + w > rightEdge) break; // 右界整字截断（宽字素不劈半）
+    const w = g === '\t' ? tabStopAdvance(col + used) : graphemeWidth(g);
+    if (col + used + w > rightEdge) break; // 右界整字截断（宽字素不劈半；tab 钳不下整素放弃）
     take += g;
     used += w;
   }
@@ -505,6 +677,75 @@ function innerWidth(width: number): number {
   return base > RIGHT_PAD ? base - RIGHT_PAD : base;
 }
 
+/** 提及强调样式（R63）：accent 在场 = fg accent（16 档缺席 = 空样式零变化）；底色在场携 bg 维持带连续 */
+/** 叠加 dim 修饰（R63 × R70 失焦提及降档） */
+function withDim(style: Readonly<CellStyle>): Readonly<CellStyle> {
+  return Object.freeze({ ...style, dim: true });
+}
+
+function mentionStyleOf(theme: ResolvedTheme): Readonly<CellStyle> {
+  const accent = theme.accent;
+  const bg = theme.userMessageBg;
+  if (accent === undefined) return bg === undefined ? Object.freeze({}) : Object.freeze({ bg });
+  return Object.freeze(bg === undefined ? { fg: accent } : { fg: accent, bg });
+}
+
+/** 分段产物（R63——hit = 提及段着 accent） */
+interface MentionPiece {
+  readonly text: string;
+  readonly hit: boolean;
+}
+
+/**
+ * 提及身份集切分（R63）：扫描 `@`/`$` 起头的已登记提及令牌（优先最长匹配），
+ * 仅对命中的插件/技能提及着 accent，未入集的文件提及与正文保持默认样式；边界
+ * 恒落完整令牌首尾，不劈字素簇（支持 CJK / emoji 紧邻提及）。
+ */
+function splitByMentionTokens(text: string, tokens: ReadonlySet<string>): MentionPiece[] {
+  const sorted = [...tokens].filter((t) => t.length > 0).sort((a, b) => b.length - a.length);
+  const pieces: MentionPiece[] = [];
+  let i = 0;
+  let plainStart = 0;
+  const push = (textPiece: string, hit: boolean): void => {
+    if (textPiece === '') return;
+    const last = pieces[pieces.length - 1];
+    if (last !== undefined && last.hit === hit) {
+      pieces[pieces.length - 1] = { text: last.text + textPiece, hit };
+      return;
+    }
+    pieces.push({ text: textPiece, hit });
+  };
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '@' || ch === '$') {
+      const prev = i > 0 ? text[i - 1]! : '';
+      // 前导非 ASCII 名称字符（空白 / 行首 / CJK / emoji / 标点均放行；邮箱 `a@b` 拦截）
+      const validStart = i === 0 || !/[A-Za-z0-9_-]/.test(prev);
+      if (validStart) {
+        let matched: string | null = null;
+        for (const token of sorted) {
+          if (!text.startsWith(token, i)) continue;
+          const next = text[i + token.length];
+          if (next === undefined || !/[A-Za-z0-9_-]/.test(next)) {
+            matched = token;
+            break;
+          }
+        }
+        if (matched !== null) {
+          push(text.slice(plainStart, i), false);
+          push(matched, true);
+          i += matched.length;
+          plainStart = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  push(text.slice(plainStart), false);
+  return pieces;
+}
+
 /** 视口夹取：光标滚出上方提顶、滚出下方沉底；内容短于视口归零 */
 function clampScroll(offset: number, cursorVL: number, innerH: number, total: number): number {
   let next = offset;
@@ -512,4 +753,58 @@ function clampScroll(offset: number, cursorVL: number, innerH: number, total: nu
   if (cursorVL >= next + innerH) next = cursorVL - innerH + 1;
   const maxOffset = Math.max(0, total - innerH);
   return Math.min(Math.max(0, next), maxOffset);
+}
+
+/** 高亮区间集与 `[segStart, segEnd)` 是否相交（R56 ① 快判） */
+function rangesOverlap(
+  ranges: readonly { readonly start: number; readonly end: number }[],
+  segStart: number,
+  segEnd: number,
+): boolean {
+  for (const r of ranges) {
+    if (r.start < segEnd && r.end > segStart) return true;
+  }
+  return false;
+}
+
+/**
+ * 分段写出命中高亮视觉行（R56 ①——字素边界安全）：逐字素判是否与任一高亮区间
+ * 重叠，相邻同样式字素合并为连续游程再经 writeTextClamped 写出，保证绝不劈裂
+ * 代理对 / ZWJ 组合簇且不越 region 右界。
+ */
+function writeHighlightedSegment(
+  buffer: CellBuffer,
+  row: number,
+  startCol: number,
+  rightEdge: number,
+  text: string,
+  segAbsStart: number,
+  ranges: readonly { readonly start: number; readonly end: number }[],
+  normalStyle: Readonly<CellStyle> | undefined,
+  highlightStyle: Readonly<CellStyle>,
+): void {
+  let col = startCol;
+  let offset = segAbsStart;
+  let run = '';
+  let runHighlighted: boolean | null = null;
+  for (const g of splitGraphemes(text)) {
+    const gEnd = offset + g.length;
+    let hit = false;
+    for (const r of ranges) {
+      if (r.start < gEnd && r.end > offset) {
+        hit = true;
+        break;
+      }
+    }
+    if (runHighlighted !== null && hit !== runHighlighted) {
+      col = writeTextClamped(buffer, row, col, run, rightEdge, runHighlighted ? highlightStyle : normalStyle);
+      run = '';
+    }
+    run += g;
+    runHighlighted = hit;
+    offset = gEnd;
+  }
+  if (run !== '' && runHighlighted !== null) {
+    writeTextClamped(buffer, row, col, run, rightEdge, runHighlighted ? highlightStyle : normalStyle);
+  }
 }

@@ -18,8 +18,9 @@
  *   （用户自绑后携候跑标记提交）；undo / redo 键族（alt+z / F7 / ctrl 别名与
  *   shift 形重做——模型线性 undo·redo 栈）；
  * - jump 词向两态（ctrl+] / ctrl+alt+] 进入待靶态、下一可打印字符为靶）；
- * - ↑ 在首视觉行且（空框 / 浏览态 / 行首）触发历史回溯，否则视觉行上移；
- *   ↓ 在末视觉行触发历史回新，否则下移；
+ * - ↑／↓ 翻阅走 R55 导航闸（07 §4.1 L211 翻档注）：草稿空，或光标在全文首／末
+ *   且文本等于上次召回条目才翻历史（召回后光标归末）；否则视觉行移动、首／末
+ *   视觉行再按落文本首／末；ctrl+p / ctrl+n 同两席（model-cycle 让位）；
  * - kill-ring 消费键（R3 批 10j）：ctrl+y yank / alt+y yankPop——模型原语
  *   直调（环账与 undo 编排归模型）；
  * - 模态编辑拦截层（39 池 P4·L——07 §4.1 R5 mode 域）：默认关；开后仅
@@ -28,7 +29,8 @@
  */
 import type { CellBuffer, InputEvent, KeyEvent, Region, Renderable } from '../../engine/index.js';
 import { splitGraphemes } from '../../engine/index.js';
-import { EditorModel } from './editor-model.js';
+import type { ImageRefContent } from '../../../contracts/index.js';
+import { EditorModel, sanitizePastedText } from './editor-model.js';
 import { EditorView } from './editor-view.js';
 import { EditorModal, type ModalMode } from './modal-mode.js';
 import { Keymap } from '../keys/registry.js';
@@ -42,6 +44,11 @@ export interface EditorSubmitOptions {
    * 换行键集）。
    */
   readonly queueFollowUp?: boolean;
+  /**
+   * 候跑斜杠命令件位（R65——04 §4 候跑件两型）：任务中经 Tab 候跑提交的 `/`
+   * 命令稿置本位，交宿主按命令件入队而非立即执行或送模型。
+   */
+  readonly slashCommand?: true;
   /**
    * 敏感形旗（挖掘 37 轮件 3——07 §4.1 两集分立律）：true = 本条提交不入
    * 历史册（内存册 addToHistory 跳过=双跳第一跳）+ 镜像钩携位仍发（第二跳
@@ -145,7 +152,29 @@ export interface EditorOptions {
    * 历史册、镜像钩不发、onSubmit 不触发——反馈行归宿主闭包自发（编辑器只司
    * 键分发，命令面知识零入）。缺席 = 无门（既有提交路零扰动）。
    */
-  blockedSubmission?: (draft: string) => boolean;
+  blockedSubmission?: (draft: string, opts?: EditorSubmitOptions) => boolean;
+  /**
+   * 提交预检钩（R60——2026-12-03 TUI 对标 Codex 批 3a 规范先行，07 §4.1 L253
+   * 批注）：在提交帽与提交前门之后、**清稿与入史之前**调用——返回非空拒因 =
+   * 本条提交被拒：草稿与暂存图原地保留、不入历史册（与 R06「拒即不入史」
+   * 同律——07 §4.1 L276 对端注）、镜像钩不发、onSubmit 不触发；拒因经
+   * onPreflightRejected 回调归宿主呈现（三检——模型不在目录 / 凭证未就绪 /
+   * 模型不支持图——的判据全归宿主闭包，编辑器只司钩位）。入参 = 提交前
+   * 展开原稿（trim 形）+ 当前暂存图快照（stagedImages 供数；缺席 = 空集）。
+   * 缺席 = 无预检（既有提交路零扰动）。命令形提交（退出词 / 本地命令 / `!`
+   * 直达）由宿主闭包自判放行——钩对一切提交触发，判据归闭包。
+   */
+  preflight?: (text: string, images: readonly ImageRefContent[]) => string | null;
+  /**
+   * 预检拒因反馈回调（R60——缺席 = 静默拒：草稿保留但零呈现；生产装配接
+   * notify error 指路）。入参 = preflight 返回的拒因文案。
+   */
+  onPreflightRejected?: (reason: string) => void;
+  /**
+   * 暂存图读面（R60——preflight 第二参供数）：宿主闭包回当前暂存图快照；
+   * 缺席 = 空集（裸构 / 纯文本件）。
+   */
+  stagedImages?: () => readonly ImageRefContent[];
   /**
    * 弹回排队末条回调（挖掘 47 轮件 A——alt+↑ 收回编辑）：返回是否消费
    * （true = 已消费不落后续键路；false = 键落终局）。门序判据（应答窗/
@@ -167,6 +196,11 @@ export interface EditorOptions {
    * DECSCUSR 光标形写出）。态去抖在模态层（同态零发）。
    */
   onModalChange?: () => void;
+  /**
+   * R64 bashMode 吸收开关（缺省 true——主 composer 启用；副屏底铬搜索 / 导出
+   * 编辑器显式传 false 关闭，避免普通 `!` 文本被吸收）
+   */
+  bashModeEnabled?: boolean;
 }
 
 /** 可打印字符键判（jump 待靶态的靶字符判据——无修饰或仅 shift） */
@@ -192,8 +226,14 @@ export class Editor implements Renderable {
   private readonly onSubmit: ((text: string, opts?: EditorSubmitOptions) => void) | undefined;
   /** 提交帽拒绝反馈钩（件 B——挖掘 46 轮；缺席 = 静默拒） */
   private readonly onSubmitRejected: ((info: { cap: number; actual: number }) => void) | undefined;
-  /** 提交前门判别（R06/R27——缺席 = 无门；真 = 阻断本条提交、草稿保留） */
-  private readonly blockedSubmission: ((draft: string) => boolean) | undefined;
+  /** 提交前门判别（R06/R27/R65——缺席 = 无门；真 = 阻断本条提交、草稿保留） */
+  private readonly blockedSubmission: ((draft: string, opts?: EditorSubmitOptions) => boolean) | undefined;
+  /** 提交预检钩（R60——缺席 = 无预检；非空返值 = 拒、草稿保留不入史） */
+  private readonly preflight: ((text: string, images: readonly ImageRefContent[]) => string | null) | undefined;
+  /** 预检拒因反馈钩（R60——缺席 = 静默拒） */
+  private readonly onPreflightRejected: ((reason: string) => void) | undefined;
+  /** 暂存图读面（R60——preflight 第二参供数；缺席 = 空集） */
+  private readonly stagedImages: (() => readonly ImageRefContent[]) | undefined;
   /** 弹回排队末条钩（47 轮件 A；缺席 = 键落终局无害） */
   private readonly onQueueEditLast: (() => boolean) | undefined;
   /** Tab 提交键钩（R25 ①；缺席 = Tab 无绑定归终局——裸构旧形） */
@@ -216,6 +256,9 @@ export class Editor implements Renderable {
     this.onSubmit = options.onSubmit;
     this.onSubmitRejected = options.onSubmitRejected;
     this.blockedSubmission = options.blockedSubmission;
+    this.preflight = options.preflight;
+    this.onPreflightRejected = options.onPreflightRejected;
+    this.stagedImages = options.stagedImages;
     this.onQueueEditLast = options.onQueueEditLast;
     this.onQueueKey = options.onQueueKey;
     this.onModalChange = options.onModalChange;
@@ -225,6 +268,7 @@ export class Editor implements Renderable {
     this.secretSubmission = options.secretSubmission;
     this.historyText = options.historyText;
     this.model = new EditorModel();
+    if (options.bashModeEnabled !== undefined) this.model.setBashModeEnabled(options.bashModeEnabled);
     // 持久化史种子（B1 种子路）：构造期一次满灌——缺席 = 空史旧形
     if (options.historySeed !== undefined) this.model.seedHistory(options.historySeed);
     this.model.onChange = (text) => options.onChange?.(text);
@@ -234,6 +278,8 @@ export class Editor implements Renderable {
       minPresentedLines: options.minPresentedLines,
       padRows: options.padRows,
       placeholder: options.placeholder,
+      // R56 ② 搜索行键位提示 keyText 单源（用户覆盖 editor.submit 后随动）
+      keyText: (actionId) => this.keymap.keyText(actionId),
     });
   }
 
@@ -252,6 +298,16 @@ export class Editor implements Renderable {
   /** 聚焦态切换（事件路由器裁决） */
   setFocused(focused: boolean): void {
     this.view.setFocused(focused);
+  }
+
+  /** R36 受控子代理只读态禁用占位（R70 同组——宿主 renderFixed 随会话来源同步） */
+  setDisabled(disabled: boolean, placeholder?: string): void {
+    this.view.setDisabled(disabled, placeholder);
+  }
+
+  /** R64 shell 直达提示符态同步（宿主 syncShellMode 翻转后同拍调用——与 model.isBashMode 同源） */
+  setShellMode(on: boolean): void {
+    this.view.setShellMode(on);
   }
 
   /**
@@ -276,6 +332,11 @@ export class Editor implements Renderable {
   /** 应答车敏感模式位（setSensitive 换装——提交路注入与 view 回显同源单开关） */
   private sensitiveInput = false;
 
+  /** 提及身份集委托（R63——backend 补全应用位登记后注入 view 着 accent） */
+  setMentionTokens(tokens: ReadonlySet<string>): void {
+    this.view.setMentionTokens(tokens);
+  }
+
   getText(): string {
     return this.model.getText();
   }
@@ -283,6 +344,26 @@ export class Editor implements Renderable {
   /** 展开投影（只读——标记行展开回登记原文；外编播种等程序面出稿用——挖掘 32 轮） */
   getExpandedText(): string {
     return this.model.getExpandedText();
+  }
+
+  /** R64 规范展开全文（bashMode 时前置 `!` + 标记行展开——外部编辑器播种单源） */
+  getEffectiveExpandedText(): string {
+    return this.model.getEffectiveExpandedText();
+  }
+
+  /** R64 规范全文（bashMode 时前置被吸收的 `!`——宿主 shell 态 / 直达判据 / 入史读位用） */
+  getEffectiveText(): string {
+    return this.model.getEffectiveText();
+  }
+
+  /** R64 bashMode 态查询（宿主 footer 模式槽 / 提示符同步位） */
+  isBashMode(): boolean {
+    return this.model.isBashMode();
+  }
+
+  /** R64 bashMode 吸收开关（input-ask 应答窗与副屏底铬编辑器关闭——普通 `!` 文本不吸收） */
+  setBashModeEnabled(on: boolean): void {
+    this.model.setBashModeEnabled(on);
   }
 
   setText(text: string): void {
@@ -455,6 +536,7 @@ export class Editor implements Renderable {
     }
     if (event.kind === 'text') {
       if (modal.mode === 'insert') return false; // insert 态零拦截
+      // R64 vim normal 态空稿 `!` 进 bashMode 分支随 R162（后置）——本批不落
       // 逐字素喂命令面，但**中途进 insert 即断流**：合并 text 事件（快打同
       // chunk / legacy 轨 textRun 合并）首字素是入 insert 命令（i/a/o…）时，
       // 余字素已属插入语义——继续喂模态面会被 insert 短路静默丢字（'ozz'
@@ -526,6 +608,13 @@ export class Editor implements Renderable {
       }
     }
     if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') return false; // ctrl+c 透传上层（R26 三态分诊在路由层①）
+    // R64：bashMode 下空稿（仅 `!` 提示符在场）按 Esc 退出 bashMode 并消费
+    // （codex chat_composer.rs:3664-3671；TuiBackend 路由层①亦有同判——裸构单测同守）
+    if (e.key === 'escape' && !e.ctrl && !e.alt && !e.meta && this.model.isBashMode() && this.model.isBodyEmpty()) {
+      this.jumpPending = null;
+      this.model.exitBashMode();
+      return true;
+    }
     // Tab 提交键（R25 ① Tab 分职——editor.queue）：入队判据与 `!` 直达稿例外
     // 归宿主 onQueueKey 闭包（编辑器只司键分发；提交本体经 submit() 回调）；
     // 闭包缺席 = 键落终局无害（裸构旧形——Tab 无绑定）。与 shift+tab 档位循环
@@ -646,26 +735,21 @@ export class Editor implements Renderable {
     }
     if (hit('editor.history-prev')) {
       this.jumpPending = null;
-      // 首视觉行 +（空框 / 已在浏览态 / 逻辑行首）→ 历史回溯；否则视觉行上移
-      const cursor = this.model.getCursor();
-      if (
-        this.model.isOnFirstVisualLine() &&
-        (this.model.isEmpty() || this.model.isBrowsingHistory() || cursor.col === 0)
-      ) {
-        this.model.navigateHistory(-1);
-      } else {
-        this.model.moveUp();
+      // R55 历史回溯导航闸（07 §4.1 L211 翻档注；codex chat_composer.rs:3751-3769）：
+      // 草稿空，或光标在全文首／末且文本等于上次召回条目 → 翻阅（取到条目即替换，
+      // 史尽未替换则落回 moveUp）；否则普通视觉行上移（首视觉行再按落文本首）
+      if (this.model.canNavigateHistory() && this.model.navigateHistory(-1)) {
+        return true;
       }
+      this.model.moveUp();
       return true;
     }
     if (hit('editor.history-next')) {
       this.jumpPending = null;
-      // 末视觉行 → 历史回新（含回草稿）；否则视觉行下移
-      if (this.model.isOnLastVisualLine()) {
-        this.model.navigateHistory(1);
-      } else {
-        this.model.moveDown();
+      if (this.model.canNavigateHistory() && this.model.navigateHistory(1)) {
+        return true;
       }
+      this.model.moveDown();
       return true;
     }
     // 开搜（挖掘 31 轮 [3]——ctrl+r 双义：非搜索态开搜 / 搜索态向旧步进由
@@ -686,8 +770,8 @@ export class Editor implements Renderable {
    * 提交键均不命中——搜索态内消费丢弃）；escape 收搜还原草稿；退格 / ctrl+u
    * 编辑 query（字素退格不劈组合字素）；ctrl+c 生命线透传（backend 层① 先拦
    * ——R26 ④ 回搜态 ctrl+c = 收搜还原草稿，此处防御位，直调测试面同守）；
-   * paste 消费丢弃（query 是短词输入面——大段粘贴不进 query 不进稿）；mouse
-   * 归上层。
+   * R56 ③ 粘贴追加到 query（换行／制表规范化为空格——翻旧「消费丢弃」锁）；
+   * mouse 归上层。
    */
   private handleSearchEvent(event: InputEvent): boolean {
     if (event.kind === 'mouse') return false;
@@ -738,7 +822,15 @@ export class Editor implements Renderable {
       }
       return true;
     }
-    return true; // paste 消费丢弃（query 短词输入面）
+    // R56 ③ 粘贴入 query（07 §4.1 L276 R56 批注——翻旧「消费丢弃」测试锁；codex
+    // paste_input.rs:226-231 同形）：先经 R57 消毒（CSI / 控制字），换行与制表
+    // 规范化为空格后追加到 query 并重算命中——query 是单行短词输入面
+    if (event.kind === 'paste') {
+      const query = this.model.getHistorySearch()?.query ?? '';
+      this.model.updateSearchQuery(query + sanitizePastedText(event.text).replace(/[\n\t]/g, ' '));
+      return true;
+    }
+    return true; // mouse 归上层
   }
 
   /**
@@ -754,9 +846,10 @@ export class Editor implements Renderable {
    * 发——明文不出编辑器组件；较 sensitive 更严：sensitive 明文仍达宿主
    * 回调由其自判，本类宿主回调零到达）。
    *
-   * 两道前置拒形（皆在 model.submit() 前——清稿后判则复原语义不成立）：
+   * 三道前置拒形（皆在 model.submit() 前——清稿后判则复原语义不成立）：
    * ①提交帽（件 B）；②提交前门 blockedSubmission（R06 未识别命令 / R27
-   * 任务门——拒即草稿全量保留、不入册、onSubmit 不触发）。帽先于门。
+   * 任务门——拒即草稿全量保留、不入册、onSubmit 不触发）；③提交预检
+   * preflight（R60——三检拒形同律不入史）。帽先于门先于预检。
    *
    * 自动注入位（提交选项三枚——编辑器是唯一见得到清稿前原稿的位）：sensitive
    * 模式位 + leadingWhitespace 原稿空白起头位（2026-12-02 R06 裁定：原稿以空白
@@ -769,8 +862,10 @@ export class Editor implements Renderable {
     // 返文一体——判后置则草稿已失，复原语义不成立）。计数对象 = 展开全文
     // （粘贴标记展开单源）trim 后码点数（[...text].length——代理对计 1，
     // 对齐 codex chars().count()）；trim 空串恒不过帽，纯空白稿照旧走
-    // submit+返回值过滤（空稿行为零改动——不新增 submit 前空判直返）
-    const rawExpanded = this.model.getExpandedText(); // 原稿（未 trim——`!` 字面量旗、行首空白位、提交前门的判据面）
+    // submit+返回值过滤（空稿行为零改动——不新增 submit 前空判直返）。
+    // R64：原稿取规范全文（bashMode 稿前置被吸收的 `!`——`!` 字面量旗与
+    // 提交前门判据面同移）
+    const rawExpanded = this.model.getEffectiveExpandedText(); // 原稿（未 trim——`!` 字面量旗、行首空白位、提交前门的判据面）
     const expanded = rawExpanded.trim();
     const actual = [...expanded].length;
     if (actual > MAX_SUBMIT_CHARS) {
@@ -779,24 +874,36 @@ export class Editor implements Renderable {
     }
     // 提交前门（R06/R27）：入参 = 未 trim 展开原稿（行首空白判据的真源——
     // submit 返文已 trim 不可用）；拒 = 终局消费不清稿不入册不回调
-    if (this.blockedSubmission !== undefined && this.blockedSubmission(rawExpanded)) {
+    if (this.blockedSubmission !== undefined && this.blockedSubmission(rawExpanded, opts)) {
       return true; // enter 已消费——草稿全量保留，反馈行归门闭包
     }
-    // `!` 字面量旗（R18 翻档——07 §4.1 L362）：判在原稿——原稿非 `!` 起头而 trim 后
-    // `!` 起头 = 前导空白逃逸；提交文已 trim，后端无法自判，旗随 onSubmit 选项携出
-    const literalBang = !rawExpanded.startsWith('!') && expanded.startsWith('!');
+    // 提交预检（R60——07 §4.1 L253 批注）：门之后、清稿与入史之前——拒形
+    // 不入史（与 R06 同律）、草稿与暂存图原地保留、onSubmit 不触发；拒因
+    // 反馈归宿主回调（三检判据零入编辑器）。入参 = trim 形展开原稿 + 暂存图
+    const preflightImages = this.stagedImages?.() ?? [];
+    if (this.preflight !== undefined && (expanded !== '' || preflightImages.length > 0)) {
+      const preflightReason = this.preflight(expanded, preflightImages);
+      if (preflightReason !== null) {
+        this.onPreflightRejected?.(preflightReason);
+        return true; // enter 已消费——草稿原地保留可改后再交
+      }
+    }
+    // `!` 字面量旗（R18 翻档 + R64 状态机——07 §4.1 L362）：仅非 bashMode 且
+    // trim 后以 `!` 起头（前导空白逃逸或删首字露出字面 `!`——codex chat_composer.rs:28-29）
+    // 携 literalBang 跳过 shell 直达拦截按普通文本送模型；bashMode 稿不携旗走直达
+    const isBash = this.model.isBashMode();
+    const literalBang = !isBash && expanded.startsWith('!');
     const text = this.model.submit();
     if (text !== '') {
       // 自动注入位三枚（编辑器是唯一见得到清稿前原稿的位——位只陈述事实、处置归宿主）：
       // sensitive 模式位（应答车 sensitive 形的携带位）、leadingWhitespace 原稿空白起头位
-      // （R06 裁定——原稿首字符判，非空白起头不携）、literalBang 字面量旗（R18 翻档）
+      // （R06 裁定——原稿首字符判，非空白起头不携）、literalBang 字面量旗（R18 翻档 / R64 非 bashMode）
       let merged: EditorSubmitOptions | undefined = opts;
       if (this.sensitiveInput) merged = { ...merged, sensitive: true };
-      if (/^\s/.test(rawExpanded)) merged = { ...merged, leadingWhitespace: true };
+      if (!isBash && /^\s/.test(rawExpanded)) merged = { ...merged, leadingWhitespace: true };
       if (literalBang) merged = { ...merged, literalBang: true };
-      // 入史单源（R26 ⑤ 抽出——ctrl+c 清稿入史与提交共用；词面变换、载密判别、
-      // sensitive 双跳三闸原样在内）
-      this.recordHistory(text);
+      // 入史单源（R26 ⑤ 抽出——ctrl+c 清稿入史与提交共用；裸 `!` 空命令不污染历史册）
+      if (!(isBash && text === '!')) this.recordHistory(text);
       this.onSubmit?.(text, merged);
     }
     return true;
@@ -843,11 +950,27 @@ export class Editor implements Renderable {
    * 浏览态退出）。不发 onSubmit（非提交）、不另发回执（可见回执归宿主裁量
    * ——规范「清稿不另发可见回执」）。返回是否清稿。
    */
+  /**
+   * 现稿入输入史不清空（R156 终裁 35 ③——非空稿弹回排队末条前先存现稿再替换）：
+   * 展开投影（粘贴标记展开同提交口径）经入史单源入册（↑ 可召回；historyText /
+   * 载密 / sensitive 三闸同判），不调 setText——随后调用方的 setText(popped)
+   * 只压一步 undo 快照，使撤销与 ↑ 召回双向无损。空稿 no-op。
+   */
+  recordCurrentDraftToHistory(): void {
+    if (this.model.isEmpty()) return;
+    // R64：镜像 clearDraftToHistory——bashMode 稿保留前导 `!`，空正文（仅 `!` 提示符）不入史
+    const isBash = this.model.isBashMode();
+    const body = this.model.getExpandedText().trim();
+    if (body !== '') this.recordHistory(isBash ? `!${body}` : body);
+  }
+
   clearDraftToHistory(): boolean {
     if (this.model.isEmpty()) return false;
-    // trim 口径同提交（model.submit 取 trim 全文）——内存册与镜像钩同值
-    const draft = this.model.getExpandedText().trim();
-    this.recordHistory(draft);
+    // trim 口径同提交（model.submit 取 trim 全文）——内存册与镜像钩同值；
+    // R64 规范全文（仅 `!` 空命令清态退出 bashMode、不入历史册）
+    const isBash = this.model.isBashMode();
+    const body = this.model.getExpandedText().trim();
+    if (body !== '') this.recordHistory(isBash ? `!${body}` : body);
     this.setText('');
     return true;
   }

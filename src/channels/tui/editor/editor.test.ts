@@ -172,18 +172,101 @@ describe('Editor 历史触发判据（↑/↓）', () => {
   it('非首视觉行 ↑ 为移动非历史', () => {
     const editor = editorWithHistory();
     editor.handleEvent(text('hello'));
-    editor.handleEvent(key('up')); // 单视觉行——moveUp no-op
+    editor.handleEvent(key('up')); // 单视觉行——R55 越界落位：落文本首 (0,0)（修前 no-op）
     expect(editor.getText()).toBe('hello');
     expect(editor.model.isBrowsingHistory()).toBe(false);
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 0 });
   });
 
-  it('行首光标 ↑ 触发历史（col===0 判据）', () => {
+  it('R55 导航闸：fresh 非空草稿行首 ↑ 不翻历史（修前红：col===0 判据翻到史目）', () => {
     const editor = editorWithHistory();
     editor.handleEvent(text('draft'));
     editor.handleEvent(key('a', { ctrl: true })); // 行首
     expect(editor.model.getCursor().col).toBe(0);
     editor.handleEvent(key('up'));
+    expect(editor.getText()).toBe('draft'); // 修前红：'two'
+    expect(editor.model.isBrowsingHistory()).toBe(false);
+  });
+
+  it('R55 导航闸：空框 ↑ 回溯 + 召回后光标恒归条目末尾（多行条目归末行行尾）', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('l1\nl2\nl3'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(key('up')); // 空框 ↑ → 召回
+    expect(editor.getText()).toBe('l1\nl2\nl3');
+    expect(editor.model.getCursor()).toEqual({ line: 2, col: 2 }); // 归末（修前红：归首 (0,0)）
+  });
+
+  it('R55 导航闸：召回条目后光标移进内部再按 ↓ 只做普通移动（「已在浏览态即翻」退役——修前红：末视觉行即翻回草稿）', () => {
+    const editor = editorWithHistory();
+    editor.handleEvent(key('up')); // 空框 → 'two'（光标归末 (0,3)）
+    editor.handleEvent(key('left')); // 移进内部 (0,2)
+    editor.handleEvent(key('down'));
+    expect(editor.getText()).toBe('two'); // 修前红：''（翻回草稿）
+    expect(editor.model.isBrowsingHistory()).toBe(true);
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 3 }); // 单视觉行 ↓ 越界 → 落文本末 (0,3)
+  });
+
+  it('R55 导航闸：多行召回条目内部 ↑/↓ 是视觉行移动、首/末视觉行再按落文本首/末', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('aa\nbb'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(key('up')); // → 'aa\nbb'，光标归末 (1,2)
+    editor.handleEvent(key('up')); // 已在最旧端（navigateHistory 返 false）→ 落普通 moveUp 到 (0,2)
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 2 });
+    editor.handleEvent(key('up')); // 光标在内部 (0,2) 闸关 → 首视觉行再 ↑ 落文本首 (0,0)
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(editor.getText()).toBe('aa\nbb');
+    editor.handleEvent(key('right')); // 移进内部 (0,1)
+    editor.handleEvent(key('down')); // 视觉行下移 → (1,1)
+    expect(editor.model.getCursor()).toEqual({ line: 1, col: 1 });
+    editor.handleEvent(key('down')); // 末视觉行再 ↓ → 落文本末 (1,2)
+    expect(editor.model.getCursor()).toEqual({ line: 1, col: 2 });
+    editor.handleEvent(key('down')); // 光标在文本末 ∧ 文本 = 上次召回 → 越过最新清为空稿
+    expect(editor.getText()).toBe('');
+    expect(editor.model.isBrowsingHistory()).toBe(false);
+  });
+
+  it('R55 导航闸：还原草稿后再按 ↑ 不翻（文本 ≠ 上次召回条目——draft 恒非空已不可达，此处锁 lastRecalledText 清账律）', () => {
+    const editor = editorWithHistory();
+    editor.handleEvent(key('up')); // → 'two'
+    editor.handleEvent(key('down')); // → 草稿（空）——lastRecalledText 清账
+    editor.handleEvent(text('new draft'));
+    editor.handleEvent(key('a', { ctrl: true })); // 行首（文本首）
+    editor.handleEvent(key('up'));
+    expect(editor.getText()).toBe('new draft'); // 不翻——非空且 ≠ 上次召回
+    editor.handleEvent(key('e', { ctrl: true })); // 行尾（文本末）
+    editor.handleEvent(key('down'));
+    expect(editor.getText()).toBe('new draft'); // 不翻
+  });
+
+  it('R55 导航闸：在召回条目上编辑后 ↑/↓ 拒翻（任何编辑动作清 lastRecalledText——修前红：浏览态即翻）', () => {
+    const editor = editorWithHistory();
+    editor.handleEvent(key('up')); // → 'two'（光标归末）
+    editor.handleEvent(text('!')); // 编辑 → 退出浏览、清 lastRecalledText
+    editor.handleEvent(key('e', { ctrl: true })); // 文本末
+    editor.handleEvent(key('down'));
+    expect(editor.getText()).toBe('two!');
+    expect(editor.model.isBrowsingHistory()).toBe(false);
+    editor.handleEvent(key('a', { ctrl: true })); // 文本首
+    editor.handleEvent(key('up'));
+    expect(editor.getText()).toBe('two!'); // 修前红：被换成史目
+  });
+
+  it('R55 翻阅键 ctrl+p / ctrl+n（model-cycle 让位）：ctrl+p 同 ↑、ctrl+n 同 ↓', () => {
+    const editor = editorWithHistory();
+    expect(editor.handleEvent(key('p', { ctrl: true }))).toBe(true); // 空框翻阅
     expect(editor.getText()).toBe('two');
+    expect(editor.handleEvent(key('p', { ctrl: true }))).toBe(true);
+    expect(editor.getText()).toBe('one');
+    editor.handleEvent(key('left')); // 移进内部 (0,2)——闸关
+    editor.handleEvent(key('n', { ctrl: true })); // ↓ 语义 = 普通移动（单行越界落文本末 (0,3)）
+    expect(editor.getText()).toBe('one');
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 3 });
+    editor.handleEvent(key('n', { ctrl: true })); // 文本末 ∧ = 上次召回 → 'two'
+    expect(editor.getText()).toBe('two');
+    editor.handleEvent(key('n', { ctrl: true })); // 越过最新 → 空稿
+    expect(editor.getText()).toBe('');
   });
 });
 
@@ -339,6 +422,49 @@ describe('Editor IME 与粘贴', () => {
     const editor = new Editor();
     expect(editor.handleEvent({ kind: 'paste', text: 'a\r\nb' })).toBe(true);
     expect(editor.model.getLines()).toEqual(['a', 'b']);
+  });
+
+  it('R57 ① 粘贴专用消毒：剥 CSI 整段与除 LF / TAB 外控制字（OSC 只剥 ESC；TAB 原样入稿不展开）', () => {
+    const editor = new Editor();
+    editor.handleEvent({ kind: 'paste', text: '\x1b[31m红\x1b[0m\x07\x00\x7f\t下\r\n行' });
+    expect(editor.getText()).toBe('红\t下\n行'); // 修前红：带 CSI 与控制字
+    const editor2 = new Editor();
+    editor2.handleEvent({ kind: 'paste', text: '前\x1b]0;title\x07后' });
+    expect(editor2.getText()).toBe('前]0;title后'); // OSC 只剥 ESC（+ BEL 控制字）
+  });
+
+  it('R57 ② 引用块续写：`> ` 行非 `!` 稿多行粘贴逐行续 `> `、尾补两换行（单尾 LF 不续、空行续 `> `）', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('> 引用'));
+    editor.handleEvent({ kind: 'paste', text: 'a\nb\n' });
+    expect(editor.getText()).toBe('> 引用a\n> b\n\n'); // 修前红：'> 引用a\nb\n'
+    const editor2 = new Editor();
+    editor2.handleEvent(text('> '));
+    editor2.handleEvent({ kind: 'paste', text: '第一\n\n第二' });
+    expect(editor2.getText()).toBe('> 第一\n> \n> 第二\n\n');
+    // 单行粘贴不触发续写
+    const editor3 = new Editor();
+    editor3.handleEvent(text('> '));
+    editor3.handleEvent({ kind: 'paste', text: '单行' });
+    expect(editor3.getText()).toBe('> 单行');
+  });
+
+  it('R57 ② 引用块续写边界：`!` 稿不续；超阈大粘贴续写在阈值判定前预处理，登记原文保留引用前缀且尾补两换行', () => {
+    const bang = new Editor();
+    bang.handleEvent(text('!echo'));
+    bang.handleEvent(key('enter', { shift: true }));
+    bang.handleEvent(text('> '));
+    bang.handleEvent({ kind: 'paste', text: 'a\nb' });
+    expect(bang.getText()).toContain('> a\nb');
+    expect(bang.getText()).not.toContain('> b\n\n');
+    // 超阈粘贴（>20 行）：续写在阈值判定前预处理，原行恰为 `> ` 在行尾直接替换免留悬空空引用，登记原文每行含引用前缀且尾补两换行
+    const big = new Editor();
+    big.handleEvent(text('> '));
+    const lines22 = Array.from({ length: 22 }, (_, i) => `L${i + 1}`).join('\n');
+    big.handleEvent({ kind: 'paste', text: lines22 });
+    const expectedQuoted = Array.from({ length: 22 }, (_, i) => `> L${i + 1}`).join('\n');
+    expect(big.getText()).toMatch(/^\[paste #1 \+22 lines\]\n\n$/);
+    expect(big.getExpandedText()).toBe(`${expectedQuoted}\n\n`);
   });
 });
 
@@ -855,12 +981,12 @@ describe('Editor 历史回搜（ctrl+r——挖掘 31 轮 [3]）', () => {
     expect(editor.getText()).toBe('three');
     editor.handleEvent(key('r', { ctrl: true })); // 搜索态 ctrl+r 向旧：three→two
     expect(editor.getText()).toBe('two');
-    expect(editor.model.getCursor().col).toBe(0); // 向旧落位形：光标归行首
+    expect(editor.model.getCursor().col).toBe(3); // R55 召回归末（'two'.length——修前向旧归首 0）
     expect(editor.handleEvent(key('up'))).toBe(true); // ↑ 册位同向旧——最旧端 no-op
     expect(editor.getText()).toBe('two');
     expect(editor.handleEvent(key('s', { ctrl: true }))).toBe(true); // ctrl+s 向新：two→three
     expect(editor.getText()).toBe('three');
-    expect(editor.model.getCursor().col).toBe(5); // 向新落位形：光标归行尾（'three'.length）
+    expect(editor.model.getCursor().col).toBe(5); // 召回归末（'three'.length）
   });
 
   it('enter 采编退场：预览转工作稿 + 搜索态收场', () => {
@@ -939,14 +1065,36 @@ describe('Editor 历史回搜（ctrl+r——挖掘 31 轮 [3]）', () => {
     expect(editor.isSearchingHistory()).toBe(false);
   });
 
-  it('paste 消费丢弃：大段粘贴不进 query 不进稿', () => {
-    const editor = editorWithHistory();
+  it('R56 搜索态 paste 追加到 query（换行／制表规范化为空格并重算命中；翻旧「paste 丢弃」测试锁——07 §4.1 L276 R56 ③）', () => {
+    const editor = new Editor({ historySeed: ['foo bar baz', 'other'] });
     editor.handleEvent(key('r', { ctrl: true }));
-    editor.handleEvent(text('tw'));
-    editor.handleEvent({ kind: 'paste', text: '大段粘贴内容' });
-    expect(editor.getText()).toBe('two'); // 稿面不动（预览保持）
+    editor.handleEvent(text('foo'));
+    expect(editor.getText()).toBe('foo bar baz');
+    // 粘贴含换行与制表符 → 规范化为空格追加到 query（'foo' + ' bar baz'）
+    expect(editor.handleEvent({ kind: 'paste', text: '\tbar\nbaz' })).toBe(true);
+    expect(editor.model.getHistorySearch()?.query).toBe('foo bar baz'); // 修前红：'foo'（paste 丢弃）
+    expect(editor.model.getHistorySearch()?.status).toBe('match');
+    expect(editor.getText()).toBe('foo bar baz');
+    // 粘贴含 CSI / 控制字：先经 R57 消毒再追加
+    editor.handleEvent(key('u', { ctrl: true })); // 清 query
+    editor.handleEvent({ kind: 'paste', text: '\x1b[31moth\x1b[0m\x07er' });
+    expect(editor.model.getHistorySearch()?.query).toBe('other');
+    expect(editor.getText()).toBe('other');
+  });
+
+  it('R56 回搜命中高亮区间（highlightRanges）：match 态返全部大小写不敏感出现位，采编 / 取消 / none 态清空', () => {
+    const editor = new Editor({ historySeed: ['Foo bar FOO baz'] });
+    editor.handleEvent(key('r', { ctrl: true }));
+    editor.handleEvent(text('foo'));
+    const search = editor.model.getHistorySearch();
+    expect(search?.status).toBe('match');
+    expect(search?.highlightRanges).toEqual([
+      { start: 0, end: 3 },
+      { start: 8, end: 11 },
+    ]); // 修前红：undefined
+    // 采编后搜索态收场、高亮清零
     editor.handleEvent(key('enter'));
-    expect(editor.getText()).toBe('two'); // 采编后仍无粘贴痕迹
+    expect(editor.model.getHistorySearch()).toBeNull();
   });
 });
 
@@ -1266,5 +1414,66 @@ describe('Editor 模态编辑拦截层', () => {
     ed.handleEvent(text('d')); // normal→pending
     ed.handleEvent(key('escape')); // pending→normal
     expect(flips).toEqual(['normal', 'insert', 'normal', 'pending', 'normal']);
+  });
+});
+
+describe('Editor R60 提交预检钩（preflight）', () => {
+  it('preflight 返回拒因：不入史、草稿原地保留、不触发 onSubmit、回调 onPreflightRejected', () => {
+    const submitted: string[] = [];
+    const historyAdded: string[] = [];
+    const rejected: string[] = [];
+    const ed = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      onHistoryAdd: (t) => historyAdded.push(t),
+      preflight: (t, imgs) => (t.includes('bad') || (imgs?.length ?? 0) > 0 ? '凭证未就绪，请先运行 /setup' : null),
+      onPreflightRejected: (reason) => rejected.push(reason),
+    });
+    ed.setText('bad prompt');
+    expect(ed.handleEvent(key('enter'))).toBe(true);
+    expect(submitted).toEqual([]);
+    expect(historyAdded).toEqual([]);
+    expect(rejected).toEqual(['凭证未就绪，请先运行 /setup']);
+    expect(ed.getText()).toBe('bad prompt'); // 原稿原地保留
+    // 历史册未入（清空后按 ↑ 无可召回）
+    ed.setText('');
+    ed.handleEvent(key('up'));
+    expect(ed.getText()).toBe('');
+  });
+
+  it('preflight 返回 null 时正常入史并触发 onSubmit', () => {
+    const submitted: string[] = [];
+    const historyAdded: string[] = [];
+    const ed = new Editor({
+      onSubmit: (t) => submitted.push(t),
+      onHistoryAdd: (t) => historyAdded.push(t),
+      preflight: () => null,
+    });
+    ed.setText('ok prompt');
+    expect(ed.handleEvent(key('enter'))).toBe(true);
+    expect(submitted).toEqual(['ok prompt']);
+    expect(historyAdded).toEqual(['ok prompt']);
+    expect(ed.getText()).toBe('');
+  });
+});
+
+describe('Wave 3a 冷读清偿回归锁（Editor：甲 M4 recordCurrentDraftToHistory 保留 bashMode 前缀 !）', () => {
+  it('甲 M4：bashMode 稿 recordCurrentDraftToHistory 入史保留前导 !，空 bashMode 不入史', () => {
+    const historyAdded: string[] = [];
+    const ed = new Editor({ onHistoryAdd: (t) => historyAdded.push(t) });
+    // 空 bashMode（仅 `!` 无正文）：不入史
+    ed.handleEvent(text('!'));
+    expect(ed.isBashMode()).toBe(true);
+    ed.recordCurrentDraftToHistory();
+    expect(historyAdded).toEqual([]);
+
+    // 非空 bashMode（`!ls -la`）：入史保留 `!` 前缀
+    ed.handleEvent(text('ls -la'));
+    ed.recordCurrentDraftToHistory();
+    expect(historyAdded).toEqual(['!ls -la']); // 修前红：['ls -la']
+    // 清稿后按 ↑ 召回仍是 bashMode 命令 `!ls -la`
+    ed.setText('');
+    ed.handleEvent(key('up'));
+    expect(ed.isBashMode()).toBe(true);
+    expect(ed.getEffectiveExpandedText()).toBe('!ls -la');
   });
 });

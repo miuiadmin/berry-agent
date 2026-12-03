@@ -81,14 +81,19 @@ describe('FileMentionSource 列举与过滤', () => {
   it('子目录段：dir 前缀解析 + 相对路径 replacement + 目录尾 /', async () => {
     const { source, cleanup } = makeSource();
     try {
-      // 裸段 'sr' 走全库腿（收集面仅常规文件——src/ 目录不进索引，其下两文件子序列命中）
-      expect((await source.get('sr')).map((i) => i.replacement)).toEqual(['@src/app.ts', '@src/util.ts']);
+      // 裸段 'sr' 走全库腿（R53 目录入全库腿候选——src 目录以 Dir 标签无尾斜杠入池）
+      const srItems = await source.get('sr');
+      expect(srItems.some((i) => i.kind === 'dir' && i.replacement === '@src' && i.label === 'src')).toBe(true);
       expect(syncGet(source, 'src/ap').map((i) => i.replacement)).toEqual(['@src/app.ts']);
+      // R53 段导航 enter 陷阱（终裁 35①）：尾 / 存在时目录自身铸为首候选
+      const srcSlash = syncGet(source, 'src/');
+      expect(srcSlash[0]).toMatchObject({ kind: 'dir', replacement: '@src/' });
       expect(
-        syncGet(source, 'src/')
+        srcSlash
+          .slice(1)
           .map((i) => i.label)
           .sort(),
-      ).toEqual(['app.ts', 'util.ts']); // 尾 / = 列目录
+      ).toEqual(['app.ts', 'util.ts']); // 尾 / = 目录自身首候选 + 子项
     } finally {
       cleanup();
     }
@@ -160,9 +165,9 @@ describe('FileMentionSource 路径形态', () => {
     const { source, root, cleanup } = makeSource();
     try {
       symlinkSync(path.join(root, 'src'), path.join(root, 'link-to-src'));
-      // 段导航腿：符号链指目录归类目录（尾 / 续深——目录经段导航腿可达；
-      // 含 / 段运行时恒同步数组——union 类型侧收窄断言）
+      // 段导航腿：符号链指目录归类目录（尾 / 续深——R53 目录自身铸为首候选）
       expect((source.get('link-to-src/') as readonly AutocompleteItem[]).map((i) => i.replacement)).toEqual([
+        '@link-to-src/',
         '@link-to-src/app.ts',
         '@link-to-src/util.ts',
       ]);
@@ -238,12 +243,13 @@ describe('FileMentionSource 全库异步腿（07 §4.1 @ 文件全库模糊腿�
     return { root, source, cleanup: () => rmSync(root, { recursive: true, force: true }) };
   }
 
-  it('全库腿触发与命中：裸段深查命中深层文件（label = 完整相对路径、replacement = @+相对路径）【修前红：现行段导航根列举无此名返 []】', async () => {
+  it('全库腿触发与命中：裸段深查命中深层文件（R45 拆 basename/dirname 两列、replacement = @+相对路径）', async () => {
     const { source, cleanup } = makeDeepProject();
     try {
       const sub = await source.get('tgfile'); // 子序列命中（t-g-f-i-l-e 按序散布全路径）
       expect(sub).toHaveLength(1);
-      expect(sub[0]!.label).toBe('src/x/y/target-file.ts');
+      expect(sub[0]!.label).toBe('target-file.ts');
+      expect(sub[0]!.secondary).toBe('src/x/y/');
       expect(sub[0]!.replacement).toBe('@src/x/y/target-file.ts');
       expect((await source.get('target-file')).map((i) => i.replacement)).toEqual(['@src/x/y/target-file.ts']);
     } finally {
@@ -273,24 +279,21 @@ describe('FileMentionSource 全库异步腿（07 §4.1 @ 文件全库模糊腿�
     }
   });
 
-  it('排序律与截断披露行：前缀置顶、子序列随后；组内深度浅先、同深字典序；超帽披露行 replacement = 当前 token 自反形', async () => {
+  it('排序律与截断披露行（R47 fileScore basename 加成三档 + 超帽披露行自反形 replacement）', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'berry-agent-file-order-'));
-    writeFileSync(path.join(root, 'ap.ts'), ''); // d1 前缀命中（全路径 startsWith）
-    writeFileSync(path.join(root, 'azp.ts'), ''); // d1 子序列
-    writeFileSync(path.join(root, 'zz-ap.ts'), ''); // d1 子序列
+    writeFileSync(path.join(root, 'ap.ts'), ''); // d0 basename 前缀
+    writeFileSync(path.join(root, 'azp.ts'), ''); // d0 basename 子序列
+    writeFileSync(path.join(root, 'zz-ap.ts'), ''); // d0 basename 子序列（晚起）
     mkdirSync(path.join(root, 'mid'));
-    writeFileSync(path.join(root, 'mid', 'ap.ts'), ''); // d2 子序列（深于 d1 子序列组——组内序末位）
+    writeFileSync(path.join(root, 'mid', 'ap.ts'), ''); // d1 basename 前缀（深于根 ap.ts 但高于 basename 子序列）
     const source = new FileMentionSource({ basePath: root }); // 不设帽——全序四命中可见
     try {
-      // 排序律（无帽形）：前缀组 ['ap.ts'] 置顶；子序列组内 d1 字典序
-      // （azp < zz-ap）先于 d2（mid/）——组内序 = 索引源序不重排
+      // R47 fileScore：basename 前缀（ap.ts < mid/ap.ts）优先于 basename 子序列（azp.ts < zz-ap.ts）
       const items = await source.get('ap');
-      expect(items.map((i) => i.label)).toEqual(['ap.ts', 'azp.ts', 'zz-ap.ts', 'mid/ap.ts']);
-      // 帽 3（独立源）：前 3 条目 + 披露行（label 含「仅示前」计数、
-      // replacement = @+query 自反形——enter 应用即零净代换，enter 全量输入
-      // 穿透律承载）
+      expect(items.map((i) => i.replacement)).toEqual(['@ap.ts', '@mid/ap.ts', '@azp.ts', '@zz-ap.ts']);
+      // 帽 3（独立源）：前 3 条目 + 披露行（replacement = @+query 自反形）
       const capped = await new FileMentionSource({ basePath: root, maxItems: 3 }).get('ap');
-      expect(capped.map((i) => i.label)).toEqual(['ap.ts', 'azp.ts', 'zz-ap.ts', '仅示前 3 条（共 4 命中）']);
+      expect(capped.map((i) => i.replacement)).toEqual(['@ap.ts', '@mid/ap.ts', '@azp.ts', '@ap']);
       expect(capped.length).toBe(4);
       expect(capped[3]!.label).toContain('仅示前 3');
       expect(capped[3]!.label).toContain('共 4');
@@ -324,7 +327,9 @@ describe('FileMentionSource 类别与次级说明位（R38 统一提及弹层—
       expect(pkg?.kind).toBe('file');
       expect(pkg?.secondary).toBe('./');
       const inSrc = syncGet(source, 'src/');
+      // R53 段导航尾 / 目录自身首候选（甲案）+ 子项
       expect(inSrc.map((item) => [item.label, item.kind, item.secondary])).toEqual([
+        ['src/', 'dir', './'],
         ['app.ts', 'file', 'src/'],
         ['util.ts', 'file', 'src/'],
       ]);
@@ -338,12 +343,14 @@ describe('FileMentionSource 类别与次级说明位（R38 统一提及弹层—
     }
   });
 
-  it('全库异步腿：条目 kind=file（索引只收常规文件）、无次级说明（label 已是完整相对路径）；披露行无类别位', async () => {
+  it('全库异步腿（R45 + R53）：拆 basename/dirname 两列（根下 ./）、目录 kind=dir 无尾斜杠；披露行无类别位', async () => {
     const { source, cleanup } = makeSource();
     try {
       const items = await source.get('app');
-      expect(items.every((item) => item.kind === 'file' && item.secondary === undefined)).toBe(true);
-      expect(items[0]?.replacement).toBe('@src/app.ts');
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ label: 'app.ts', kind: 'file', secondary: 'src/', replacement: '@src/app.ts' });
+      const dirHits = await source.get('src');
+      expect(dirHits[0]).toMatchObject({ label: 'src', kind: 'dir', secondary: './', replacement: '@src' });
     } finally {
       cleanup();
     }
@@ -353,6 +360,7 @@ describe('FileMentionSource 类别与次级说明位（R38 统一提及弹层—
     try {
       const capped = await new FileMentionSource({ basePath: root, maxItems: 1 }).get('ap');
       expect(capped[0]?.kind).toBe('file');
+      expect(capped[0]?.secondary).toBe('./');
       expect(capped[1]?.kind).toBeUndefined(); // 超帽披露行——非文件条目无类别位
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -27,7 +27,12 @@ import { createConversationStack } from './conversation-stack.js';
 import { createHostRuntime } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
 import { mountWebuiOnFace } from './webui-bridge.js';
-import { admitPasteImages, rehydrateImageRefsForLlm, AttachmentIntakeRejectionError } from './attachment-intake.js';
+import {
+  admitPasteImages,
+  normalizeToolResultForLlm,
+  rehydrateImageRefsForLlm,
+  AttachmentIntakeRejectionError,
+} from './attachment-intake.js';
 import type { IntakeCapabilityFace, PasteImageInput } from './attachment-intake.js';
 
 /* ---------------- 测试基建 ---------------- */
@@ -428,6 +433,40 @@ describe('attachment-intake 再水化（convertToLlm 消费位）', () => {
       timestamp: 1,
     };
     expect(rehydrateImageRefsForLlm(assistant, store)).toBe(assistant);
+  });
+
+  it('R119 工具结果结构化块线边界归一：非 text/image 块折 JSON 文本送模型、原对象不改、纯 text/image 零分配直返', () => {
+    const plain: Message = {
+      role: 'toolResult',
+      toolCallId: 'c1',
+      toolName: 'srv__t',
+      content: [{ type: 'text', text: 'ok' }],
+      isError: false,
+      timestamp: 1,
+    };
+    expect(normalizeToolResultForLlm(plain)).toBe(plain);
+    const structured: Message = {
+      role: 'toolResult',
+      toolCallId: 'c2',
+      toolName: 'srv__t',
+      content: [
+        { type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' },
+        { type: 'resource_link', uri: 'https://example.com/a' },
+      ],
+      isError: false,
+      timestamp: 1,
+    };
+    const out = normalizeToolResultForLlm(structured);
+    expect(out.role).toBe('toolResult');
+    if (out.role === 'toolResult') {
+      expect(out.content).toEqual([
+        { type: 'text', text: JSON.stringify({ type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' }) },
+        { type: 'text', text: JSON.stringify({ type: 'resource_link', uri: 'https://example.com/a' }) },
+      ]);
+    }
+    // 预算刀对结构化块安全计量不产生 NaN / 不崩溃
+    const truncated = truncateContent(structured.content as unknown as readonly ContentBlock[], 1024);
+    expect(truncated).toBe(structured.content);
   });
 });
 

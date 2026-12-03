@@ -239,6 +239,8 @@ export interface ChannelsOptions<TProjection> {
     rows: readonly UiSessionSummary[];
     nextCursor: string | null;
     repoFilterAvailable?: boolean;
+    /** 当前目录过滤锚（R174 show_cwd 律——透传至 UiSessionPickerInit.filterWorkspaceRoot） */
+    filterWorkspaceRoot?: string;
   }>;
   /**
    * 会话全量总数注入（B2 截断披露——清单注入有默认 100 窗，总数独立单源：

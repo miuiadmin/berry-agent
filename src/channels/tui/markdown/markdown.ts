@@ -14,8 +14,9 @@
  *   字素切 + URL 感知三分支——宽字不产半字、不悬挂）；段落逐源行独立折行（R33
  *   行级稳定的前提）。
  */
-import { graphemeWidth, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
-import { blockEquals, blockGap, parseMarkdown, type MarkdownBlock } from './blocks.js';
+import { graphemeWidth, tabStopAdvance, type CellBuffer, type Region, type Renderable } from '../../engine/index.js';
+import { blockEquals, blockGap, parseMarkdownWithReport, type MarkdownBlock } from './blocks.js';
+import type { LinkDefinitions } from './inline.js';
 import { blockRows } from './block-rows.js';
 import type { StyledGrapheme } from './layout.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
@@ -23,6 +24,12 @@ import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 /** 构造入参（theme 缺省 = DEFAULT_THEME——消费位：thinking 块展开体行 view.theme〔主会话装配 tui-backend theme: this.theme 链〕） */
 interface DocOptions {
   readonly theme?: ResolvedTheme;
+  /**
+   * doc 行集的显示起列（2026-12-03 R121 tab 8 列停靠——gutter 已占列：assistant
+   * 正文 bullet 槽 `• ` 2 列〔transcript 装配位注入〕、thinking 展开体 0）。doc 级
+   * 常量——块级缓存键（width）天然含之；tab 停靠位经 blockRows 逐块透传。
+   */
+  readonly startColumn?: number;
 }
 
 /**
@@ -38,6 +45,11 @@ export interface RowsSource {
   measure(width: number): number;
   /** 装配行集（布局缓存直出——渲染腿；行 = StyledGrapheme 列） */
   rowsFor(width: number): readonly (readonly StyledGrapheme[])[];
+  /**
+   * 行集显示起列（R121——gutter 已占列；tab 停靠位之本）：行集直转位
+   * （docRowToStyledLine 裁格 / 列位）与折行引擎同基消费。
+   */
+  readonly startColumn: number;
 }
 
 /** Markdown 渲染件：构造后静态不可变（文本件纪律——状态归持有方自管） */
@@ -46,6 +58,16 @@ export class MarkdownDoc implements Renderable {
      构造后不再变（类内纪律）。 */
   private parsed: MarkdownBlock[];
   private readonly theme: ResolvedTheme;
+  /**
+   * 引用式链接定义表（2026-12-03 R107——定稿块缓存键含定义集签名：定义集经
+   * 行内解析**物化**进块的 href 位〔spanEquals 第 6 字段〕——同 id 换目标即块结构
+   * 漂移、blockEquals 不承接而重排，未用定义不入任何块故缓存命中即正确；本字段是
+   * 定义集的观测面，供 transcript 定稿时判「流式期字面呈现的引用是否在后到定义中
+   * 命中」——权威重建判据）。
+   */
+  private readonly linkDefinitions: LinkDefinitions;
+  /** doc 行集显示起列（R121——tab 停靠位之本；构造定格） */
+  private readonly _startColumn: number;
   /** 增量缓存基（fromBlocks 传入的上一代——同宽同构块直承；只保一代：
    *  fromBlocks 构造期对 prev 的一次性退役写见其剪链注） */
   private prevDoc: MarkdownDoc | null = null;
@@ -55,21 +77,45 @@ export class MarkdownDoc implements Renderable {
   private cacheAssembled: StyledGrapheme[][] | null = null;
 
   constructor(text: string, options?: DocOptions) {
-    this.parsed = parseMarkdown(text);
+    const report = parseMarkdownWithReport(text);
+    this.parsed = report.blocks;
+    this.linkDefinitions = report.definitions;
     this.theme = options?.theme ?? DEFAULT_THEME;
+    this._startColumn = options?.startColumn ?? 0;
   }
 
-  /** 便捷构造（换装装配点直呼） */
-  static of(text: string, theme?: ResolvedTheme): MarkdownDoc {
-    return new MarkdownDoc(text, theme === undefined ? undefined : { theme });
+  /** 引用式链接定义表（R107 观测面——归一化 label → 目的串；fromBlocks 直入形为空表） */
+  get definitions(): LinkDefinitions {
+    return this.linkDefinitions;
+  }
+
+  /** 行集显示起列（R121——RowsSource 契约位：docRowToStyledLine 裁格 / 列位同基） */
+  get startColumn(): number {
+    return this._startColumn;
+  }
+
+  /** 便捷构造（换装装配点直呼；startColumn——R121 gutter 列，缺省 0） */
+  static of(text: string, theme?: ResolvedTheme, startColumn?: number): MarkdownDoc {
+    return new MarkdownDoc(text, {
+      ...(theme === undefined ? {} : { theme }),
+      ...(startColumn === undefined ? {} : { startColumn }),
+    });
   }
 
   /**
    * 增量装配（流式件消费）：块序列直入（不经文本再解析）+ 旧件为缓存基。
    * 同宽时结构同块（blockEquals）直承旧行——布局算术只跑增量块。
    */
-  static fromBlocks(blocks: readonly MarkdownBlock[], prev?: MarkdownDoc | null, theme?: ResolvedTheme): MarkdownDoc {
-    const doc = new MarkdownDoc('', theme === undefined ? undefined : { theme });
+  static fromBlocks(
+    blocks: readonly MarkdownBlock[],
+    prev?: MarkdownDoc | null,
+    theme?: ResolvedTheme,
+    startColumn?: number,
+  ): MarkdownDoc {
+    const doc = new MarkdownDoc('', {
+      ...(theme === undefined ? {} : { theme }),
+      ...(startColumn === undefined ? {} : { startColumn }),
+    });
     doc.parsed = [...blocks];
     doc.prevDoc = prev ?? null;
     // 剪链保深度 1（内存二次方剪除）：承接只读一代——blockLayout 仅读 prev
@@ -149,7 +195,8 @@ export class MarkdownDoc implements Renderable {
         } else {
           run += cell.grapheme;
         }
-        col += graphemeWidth(cell.grapheme); // 按显示宽推进（宽字素两格）
+        // 按显示宽推进（宽字素两格；R121 tab 行 aware——与 writeText 展开账同律）
+        col += cell.grapheme === '\t' ? tabStopAdvance(col) : graphemeWidth(cell.grapheme);
       }
       flush();
     }
@@ -170,7 +217,7 @@ export class MarkdownDoc implements Renderable {
         return rows;
       }
     }
-    const rows = blockRows(this.parsed[index]!, Math.max(1, width), this.theme);
+    const rows = blockRows(this.parsed[index]!, Math.max(1, width), this.theme, 0, this._startColumn);
     if (this.cacheWidth === width) this.cacheBlockRows[index] = rows;
     return rows;
   }

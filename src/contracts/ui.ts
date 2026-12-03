@@ -323,15 +323,13 @@ export type UiSessionArchiveResult =
 export type UiSessionListView = 'active' | 'archived';
 
 /**
- * `/sessions` 清单排序键（R34 工具栏 Sort 控件值域——2026-12-02 TUI 对标 Codex 批
- * 07 §4.1 L220 批注；codex resume_picker.rs:279-308 ThreadSortKey 两值）：
+ * `/sessions` 清单排序键（工具栏 Sort 控件值域，07 §4.1 L220）：
  * 'updated' = 最近活动（缺省——既有复合序）/ 'created' = 创建时间。
  */
 export type UiSessionSort = 'updated' | 'created';
 
 /**
- * `/sessions` 清单目录过滤档（R185——2026-12-03 TUI 对标 Codex 批 3a 规范先行
- * 07 §4.1 L220 批注；codex SessionFilterMode 严格三态 Cwd / Repo / All）：
+ * `/sessions` 清单目录过滤档（工具栏 Filter 控件严格三态，07 §4.1 L220）：
  * 'cwd' = 聚焦会话工作区根〔装配侧解析锚——呈现件不持路径〕/ 'repo' = 同 git 仓库
  * 全部 linked worktree 根 IN 谓词〔仅本地仓多 worktree 时出现，←／→ 环行不可用
  * 跳过〕/ 'all' = 放开。缺省 'cwd'（UI_SESSION_LIST_DEFAULT_QUERY 单源）。
@@ -339,17 +337,15 @@ export type UiSessionSort = 'updated' | 'created';
 export type UiSessionScope = 'cwd' | 'repo' | 'all';
 
 /**
- * `/sessions` 清单来源过滤档（R185 来源过滤独立位——不并入 Filter 控件值域；
- * 对位 codex `--include-non-interactive` 旗标）：'interactive' = 仅人面来源
- * （origin ∈ conversation / fork / import——trigger / delegation 无头会话不入选）/
- * 'all' = 全部来源（无头会话可见、保留 R36「子代理」dim 标）。缺省 'interactive'。
+ * `/sessions` 清单来源过滤档（来源过滤独立位——不并入 Filter 控件值域）：
+ * 'interactive' = 仅人面来源（origin ∈ conversation / fork / import——trigger /
+ * delegation 无头会话不入选）/ 'all' = 全部来源（无头会话可见、保留「子代理」
+ * dim 标）。缺省 'interactive'。
  */
 export type UiSessionOriginScope = 'interactive' | 'all';
 
 /**
- * `/sessions` 清单查询（R34 工具栏三控件 → 数据面的整表重载参数；codex
- * resume_picker.rs:2397-2431 toggle_sort_key / change_filter_mode /
- * toggle_status 均 start_initial_load 整表重载）：scope = 目录过滤三档
+ * `/sessions` 清单查询（工具栏控件 → 数据面的整表重载参数）：scope = 目录过滤三档
  * （UiSessionScope）/ view = 状态（活跃 / 已归档）/ sort = 排序键 /
  * originScope = 来源过滤独立位（可选——缺省按 UI_SESSION_LIST_DEFAULT_QUERY 取
  * 'interactive'）。四者与游标分页域正交——同查询内续页，改值即整表重载（光标归零）。
@@ -371,17 +367,30 @@ export const UI_SESSION_LIST_DEFAULT_QUERY: Readonly<
 > = Object.freeze({ scope: 'cwd', sort: 'updated', originScope: 'interactive' });
 
 /**
- * `/sessions` 切换器呈现件初始化位（R185——UiBackend.openSessions 末参；装配
- * 透传首拉回执的 Repo 档可用性与首拉查询）：repoFilterAvailable = 同 git 仓库
- * 多 linked worktree 时为 true（Filter 控件渲染 Repo 值、←／→ 环行经 Repo；
- * 缺席 / false = 非 git 目录或单工作树仓——Repo 档跳过不画）；initialQuery =
- * 首拉实际使用的查询位（呈现件控件初值与之对齐——如 /delete 薄壳以不过滤
- * 首拉锚聚焦会话，取消确认回清单后工具栏如实显示；缺省 =
- * UI_SESSION_LIST_DEFAULT_QUERY）。
+ * `/sessions` 切换器视图密度值域（R174——07 §4.1 L220 / 04 篇 L354 批注）：
+ * 'normal' = 两行卡片（缺省）/ 'dense' = 紧凑单行（`› <相对时 pad 12> <标题>`）；
+ * 持久化走宿主设置键 `sessionPickerView`，`ctrl+o` 切换。
+ */
+export const UI_SESSION_PICKER_DENSITY_VALUES = ['normal', 'dense'] as const;
+
+/** `/sessions` 切换器视图密度（值域 = UI_SESSION_PICKER_DENSITY_VALUES） */
+export type UiSessionPickerDensity = (typeof UI_SESSION_PICKER_DENSITY_VALUES)[number];
+
+/**
+ * `/sessions` 切换器呈现件初始化位（R185 / R174——UiBackend.openSessions 末参；装配
+ * 透传首拉回执的 Repo 档可用性、首拉查询、过滤目录锚与视图密度读写位）：
+ * - repoFilterAvailable = 同 git 仓库多 linked worktree 时为 true；
+ * - initialQuery = 首拉实际使用的查询位（呈现件控件初值与之对齐）；
+ * - filterWorkspaceRoot = 当前目录过滤锚（R174 show_cwd 律：单目录过滤时若行目录与
+ *   过滤目录相等且非 linked worktree 则省略目录段）；
+ * - initialDensity / onDensityChange = 宿主 settings `sessionPickerView` 读写位（R174）。
  */
 export interface UiSessionPickerInit {
   readonly repoFilterAvailable?: boolean;
   readonly initialQuery?: Pick<UiSessionListQuery, 'scope' | 'originScope'>;
+  readonly filterWorkspaceRoot?: string;
+  readonly initialDensity?: UiSessionPickerDensity;
+  readonly onDensityChange?: (density: UiSessionPickerDensity) => boolean | Promise<boolean>;
 }
 
 /**
@@ -461,12 +470,22 @@ export interface UiSessionSummary {
    * （title ?? 专列——八装配位一律经此，禁各自手写）。
    */
   readonly title?: string;
-  /** 工作区根（显示用——呈现侧取短名） */
+  /** 工作区根（显示用——R174 全路径 home 相对形；show_cwd 律按需省略） */
   readonly workspaceRoot?: string;
+  /** 创建时间（epoch ms——R174：Sort=created 日期列与展开详情块 Created 行数据源；store 已 SELECT 透传；缺席回落 updatedAt） */
+  readonly createdAt?: number;
   /** 最近活动时间（epoch ms） */
   readonly updatedAt: number;
+  /** 现行 git 分支名（R174：清单拉取时按 workspaceRoot 现读 readGitHead.branch；非 git / detached / 缺席 → undefined，呈现斜体 no branch） */
+  readonly branch?: string;
   /** 活跃位（当前进程内有 driver 在场——行级标记显示用） */
   readonly active: boolean;
+  /**
+   * 损坏降级位（R175 sessions-082——07 §4.1 L306 批注）：读取会话遇 loadSession
+   * 终态错（PERSIST_DATA_CORRUPT）时置位——清单行加 dim「已损坏」标、不从清单移除；
+   * 瞬时错不置位。
+   */
+  readonly corrupted?: boolean;
   /**
    * 会话来源（R36 受控子代理会话只读——2026-12-02 TUI 对标 Codex 批 07 §4.1 L340
    * 批注；装配自 SessionRow.origin 映射，缺席 = 旧装配 / 不披露来源）。呈现消费：
@@ -581,4 +600,50 @@ export interface UiCallLedger {
   readonly entries: readonly UiCallLedgerEntry[];
   /** 全量行数（截断披露位——超帽行「N 条（仅显示最近 50）」） */
   readonly total: number;
+}
+
+/* ---------------- 插件工具渲染器契约（归位 contracts——插件侧可达） ---------------- */
+
+/** 工具渲染段（一行内的着色原子，tone 缺省取中性前景）。 */
+export interface RendererSegment {
+  readonly text: string;
+  readonly tone?: 'text' | 'accent' | 'error' | 'success' | 'secondary';
+}
+
+/** 工具渲染行（段序列，空数组表示空行）。 */
+export type RendererLine = readonly RendererSegment[];
+
+/** 在飞期工具渲染载荷（工具调用名、编号与参数快照）。 */
+export interface ToolRenderCallInput {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly arguments: unknown;
+}
+
+/** 定稿期工具渲染载荷（工具调用参数与结果事实）。 */
+export interface ToolRenderResultInput {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly arguments: unknown;
+  readonly content: unknown;
+  readonly isError: boolean;
+  readonly aborted: boolean;
+}
+
+/** 插件工具卡头建议位（供插件声明动词与目标参数名，由宿主渲染卡头与进度行，终态与中止分档仍归宿主裁决）。 */
+export interface ToolRendererFace {
+  /** 呈现动作动词（如「打开」「检索」；空白串视为未声明回落宿主形） */
+  readonly verb: string;
+  /** 可选目标参数键名（从 toolCall.arguments 中提取字符串值呈现） */
+  readonly targetArg?: string;
+}
+
+/** 插件工具渲染器（支持可选卡头建议位、在飞渲染钩子与定稿渲染钩子）。 */
+export interface ToolRenderer {
+  /** 可选卡头与进度行动词／目标参数建议位（终态与中止分档仍归宿主裁决） */
+  readonly face?: ToolRendererFace;
+  /** 在飞期快照调用（用于工具进度面板行） */
+  renderCall?(call: ToolRenderCallInput): readonly RendererLine[];
+  /** 定稿期调用（用于工具卡卡体；返回 null 表示显式让位由宿主缺省接管） */
+  renderResult?(result: ToolRenderResultInput): readonly RendererLine[] | null;
 }

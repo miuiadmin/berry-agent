@@ -187,8 +187,9 @@ describe('allocateFixedBudget 固定区段优先级截断', () => {
     });
     // 预算 9，初始 13：editor 8→2（内容高）后 7 ≤ 9——popup 原值保全
     expect(keep).toMatchObject({ popup: 4, editor: 2, total: 7 });
-    // 编辑器已在内容高仍超——弹层才隐
-    const drop = allocateFixedBudget({
+    // 编辑器已在内容高仍超：R44 翻档——先按余量收缩弹层（预算 5，editor+status=3，余量 2 → popup 4→2），
+    // 余量 ≤ 0 时才整段隐（viewportRows=4，预算 3，editor+status=3，余量 0 → popup→0）
+    const shrink = allocateFixedBudget({
       viewportRows: 6,
       overlay: 0,
       ask: 0,
@@ -199,7 +200,18 @@ describe('allocateFixedBudget 固定区段优先级截断', () => {
       tool: 0,
       statusWanted: 1,
     });
-    // 预算 5，初始 7：editor 已内容高无可收 → popup→0 后 3 ≤ 5
+    expect(shrink).toMatchObject({ popup: 2, editor: 2, total: 5 });
+    const drop = allocateFixedBudget({
+      viewportRows: 4,
+      overlay: 0,
+      ask: 0,
+      popup: 4,
+      editor: 2,
+      editorContent: 2,
+      todo: 0,
+      tool: 0,
+      statusWanted: 1,
+    });
     expect(drop).toMatchObject({ popup: 0, editor: 2, total: 3 });
   });
 
@@ -249,7 +261,36 @@ describe('allocateFixedBudget 固定区段优先级截断', () => {
       tool: 0,
       statusWanted: 2,
     });
-    // 预算 max(1, 0) = 1：低段隐 + status 2→1 + editor 收 1 → 1+1 = 2 如实（恒保段不截）
+    // 视口 1 行形
     expect(out).toMatchObject({ editor: EDITOR_MIN_HEIGHT, status: 1, total: 2 });
+  });
+
+  it('R44 弹层段内先缩后隐：17 行弹层遇 15 行余量缩至 15 而非归 0（修前红：一刀砍为 0）', () => {
+    // viewportRows=19 → budget=18；editor=2(content=2)+status=1=3 → 余量 15；popup=17 → 应缩至 15
+    const shrunk = allocateFixedBudget({
+      viewportRows: 19,
+      overlay: 0,
+      ask: 0,
+      popup: 17,
+      editor: 2,
+      editorContent: 2,
+      todo: 0,
+      tool: 0,
+      statusWanted: 1,
+    });
+    expect(shrunk).toMatchObject({ popup: 15, editor: 2, status: 1, total: 18 });
+    // 余量 <= 0 才整段隐（viewportRows=4 → budget=3；editor=2+status=1=3 → 余量 0 → popup=0）
+    const hidden = allocateFixedBudget({
+      viewportRows: 4,
+      overlay: 0,
+      ask: 0,
+      popup: 17,
+      editor: 2,
+      editorContent: 2,
+      todo: 0,
+      tool: 0,
+      statusWanted: 1,
+    });
+    expect(hidden).toMatchObject({ popup: 0, editor: 2, status: 1, total: 3 });
   });
 });

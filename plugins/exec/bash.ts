@@ -336,7 +336,8 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
           });
           if (decision.outcome !== 'allowed-once') {
             // 用户拒绝/取消/审批面不可用：拒绝是最终的——不带升权提示（不许
-            // 投机重试；提示标记只随真实策略拒绝走）
+            // 投机重试；提示标记只随真实策略拒绝走）；R114 ③ 用户拒绝携结构化
+            // 拒绝标记供呈现层落独立简行（仍不铸 durationMs——未起进程诚实缺席）
             return {
               content: [
                 {
@@ -345,6 +346,7 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
                 },
               ],
               isError: true,
+              ...(decision.outcome === 'rejected' ? { details: { blocked: true, decision: 'reject' } } : {}),
             };
           }
           // allowed-once：目标档只用于本次 spawn，不写回会话档
@@ -462,7 +464,13 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
           );
         }
         if (result.outcome === 'abort') {
-          return errorWithTail('[EXEC_ABORTED] 命令被打断（协作中止信号）', result, execDurationDetails(result));
+          // R118 ①：协作中止对齐 codex mark_failed——合成 exitCode: 1 + aborted: true
+          //（aborted 保留数据位；呈现层消费 exitCode: 1 落 Exited (status 1)）
+          return errorWithTail('[EXEC_ABORTED] 命令被打断（协作中止信号）', result, {
+            ...execDurationDetails(result),
+            exitCode: 1,
+            aborted: true,
+          });
         }
         // runner 自身失败（runner 没跑起来——区别于策略拒绝生效）：EXEC_SPAWN_FAILED
         // 分类（spawn 阶段失败同族：进程虽 spawn 了但沙箱 runner 未成活）
@@ -472,14 +480,22 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
             rule.fatalSignatures.some((sig) => lower.includes(sig.toLowerCase())),
           );
           if (fatal) {
+            // 二轮乙 #1：runner 自身失败属无码错误族——不上浮 exitCode（与 tool-card 定位一致）
+            const fatalDetails = {
+              durationMs: result.durationMs,
+              ...(result.mergedOutput !== undefined && result.stdout !== '' && result.stderr !== ''
+                ? { combinedOutput: result.mergedOutput }
+                : {}),
+            };
             return errorWithTail(
               `[EXEC_SPAWN_FAILED] 沙箱 runner 未跑起来（后端故障非策略拒绝）——安装对应沙箱后端`,
               result,
-              execDurationDetails(result),
+              fatalDetails,
             );
           }
           // 策略拒绝（denialSignatures 命中）：拒绝标记 + 真实 stderr + 升权提示
-          //（时长同铸——进程真跑过真计时，与自然退出同语义）
+          //（时长同铸——进程真跑过真计时；二轮乙 #1：正文刻意不分节，不带 combinedOutput
+          // 免 stderr 字面分节行触发合并替换吞掉升权提示，且不上浮 exitCode 守无码错误族定位）
           const denied = confined.denialSignatures.some((sig) => lower.includes(sig.toLowerCase()));
           if (denied) {
             return {
@@ -490,7 +506,7 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
                 },
               ],
               isError: true,
-              details: execDurationDetails(result),
+              details: { durationMs: result.durationMs },
             };
           }
         }
@@ -522,10 +538,14 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
 
 /**
  * isError + 输出保尾段（超时/打断/runner 失败三形共用——尾部现场须保留）。
- * 可选 details 透传（挖掘 49 轮件 C）——三形结算均铸时长上浮
- * （execDurationDetails），调用位展开非隐式。
+ * 可选 details 透传（挖掘 49 轮件 C）——各结算位时长照铸，exitCode /
+ * combinedOutput 按错误族在调用位显式给出（非隐式上浮）。
  */
-function errorWithTail(prefix: string, result: ExecResult, details?: { durationMs: number }): AgentToolResult {
+function errorWithTail(
+  prefix: string,
+  result: ExecResult,
+  details?: { durationMs: number; exitCode?: number; aborted?: boolean; combinedOutput?: string },
+): AgentToolResult {
   const sections: string[] = [prefix];
   if (result.stdout !== '') sections.push(`--- stdout ---\n${result.stdout}`);
   if (result.stderr !== '') sections.push(`--- stderr ---\n${result.stderr}`);
@@ -540,11 +560,24 @@ function errorWithTail(prefix: string, result: ExecResult, details?: { durationM
 }
 
 /**
- * 结算时长上浮载荷（挖掘 49 轮件 C）：ExecResult.durationMs（run() 结算
- * 时钟差 = 真执行时长）经 AgentToolResult.details 铸入——transcript 状态行
- * 主位消费（07 §4.1 UX 五问题批③ 翻档）。契约既有宽容键位零扩；升权
- * 拒绝/spawn 抛出等未起进程腿诚实缺席不铸（在调用位不传本参）。
+ * 结算时长、退出码与到达序合流上浮载荷（挖掘 49 轮件 C + R117 + 乙 B2）：
+ * - `durationMs` = ExecResult.durationMs（真执行时长）；
+ * - `exitCode` = 进程自然退出且退出码非空（`outcome === 'exit' && exitCode !== null`）
+ *   时同步上浮（防双流非空携 `combinedOutput` 时渲染面丢失退出码）；
+ * - `combinedOutput` = 当 stdout 与 stderr 均非空且 spawn 管道产出到达序合流
+ *   `mergedOutput` 时随 details 上浮（R117——呈现层 exec 输出窗按到达序单流渲染；
+ *   单流或空输出无需重复携带，模型面分节文本不动）。
  */
-function execDurationDetails(result: ExecResult): { durationMs: number } {
-  return { durationMs: result.durationMs };
+function execDurationDetails(result: ExecResult): {
+  durationMs: number;
+  exitCode?: number;
+  combinedOutput?: string;
+} {
+  return {
+    durationMs: result.durationMs,
+    ...(result.outcome === 'exit' && result.exitCode !== null ? { exitCode: result.exitCode } : {}),
+    ...(result.mergedOutput !== undefined && result.stdout !== '' && result.stderr !== ''
+      ? { combinedOutput: result.mergedOutput }
+      : {}),
+  };
 }

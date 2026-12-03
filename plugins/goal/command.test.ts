@@ -387,6 +387,58 @@ describe('/goal create（U10 生产创建入口——03 §10.5 U10 落码定形�
     expect(text).toContain('预算上限 5');
   });
 
+  it('R68 共享分词器接入：--budget=5 等值形、裸 -- 后保留 -- 词、重复选项拒载', async () => {
+    const seen: ActivateGoalRequest[] = [];
+    const service = fakeService({
+      activateImpl: (req) => {
+        seen.push(req);
+        return row({
+          id: 'g-10',
+          objective: req.objective,
+          schedule: req.schedule,
+          needsWrite: req.needsWrite === true,
+          budgetMessagesCap: req.budgetMessagesCap ?? null,
+        });
+      },
+    });
+    const ok = await runGoalCommand(
+      ['create', 'daily@09:00', '--budget=7', '--', '--keep-literal'],
+      { service, eventsFor: NO_EVENTS },
+      's-2',
+    );
+    expect(ok).toContain('预算上限 7');
+    expect(seen[0]).toMatchObject({ objective: '--keep-literal', budgetMessagesCap: 7 });
+    const dup = await runGoalCommand(
+      ['create', 'daily@09:00', '目标', '--budget=1', '--budget=2'],
+      { service, eventsFor: NO_EVENTS },
+      's-2',
+    );
+    expect(dup).toContain('不止一次');
+    // R68 激活 args.raw（D-4）：未闭合引号命中 unclosed-quote 中文拒载、合法引号原文保留空格
+    const unclosed = await runGoalCommand(
+      ['create', 'daily@09:00', '目标', '--budget', '5'],
+      { service, eventsFor: NO_EVENTS },
+      's-2',
+      'create daily@09:00 "未闭合目标',
+    );
+    expect(unclosed).toContain('引号不闭合');
+    expect(unclosed).toContain(GOAL_USAGE);
+    expect(seen).toHaveLength(1); // 仅前面成功那条入库，未闭合未触发 activate
+    const okRaw = await runGoalCommand(
+      ['create', 'daily@09:00', '早报 汇总'],
+      { service, eventsFor: NO_EVENTS },
+      's-2',
+      '  create  "daily@09:00"  "早报 汇总" --budget=3 --write',
+    );
+    expect(okRaw).toContain('预算上限 3');
+    expect(seen[1]).toMatchObject({
+      schedule: 'daily@09:00',
+      objective: '早报 汇总',
+      budgetMessagesCap: 3,
+      needsWrite: true,
+    });
+  });
+
   it('缺会话锚诚实拒（定形注③——CLI 面/防御位，不猜默认会话源）；activate 零调用', async () => {
     const seen: ActivateGoalRequest[] = [];
     const service = fakeService({

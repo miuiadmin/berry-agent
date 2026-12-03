@@ -10,6 +10,7 @@
  * 可选 args 尾段）；parseSkillInvocation 是包装的镜像解析（TUI 命令面展开
  * 与会话回放侧共用——具名块是往返可逆的）。
  */
+import { resolve } from 'node:path';
 import { SKILL_MANIFEST_BYTE_CAP } from './types.js';
 import type { Skill } from './types.js';
 
@@ -42,12 +43,19 @@ export interface RenderedSkillManifest {
 export interface RenderSkillManifestOptions {
   /** 字节帽（缺省 64KiB——06 §11.3 护栏③；测试注入位） */
   readonly byteCap?: number;
+  /**
+   * 用户侧禁用技能根路径集（R50——与作者侧 `disableModelInvocation` 分立）：
+   * 命中者从 `<available_skills>` 清单滤除。
+   */
+  readonly disabledPaths?: ReadonlySet<string>;
+  /** 用户侧禁用谓词（可选——装配位直接透传 `registry.isDisabled`） */
+  readonly isDisabled?: (skill: Skill) => boolean;
 }
 
 /**
  * 渲染渐进披露清单块（一技能一块：name/description/location）。
  *
- * - disable-model-invocation 件滤除（模型自动路径不见——显式激活面仍可达）；
+ * - disable-model-invocation 件与用户侧禁用集（R50）同滤除；
  * - 字节帽整件裁尾：逐件累加，装得下一件才列一件；装不下即停 + 块内注释
  *   披露未列件数（模型与作者两侧都看得见被裁的事实）；
  * - 描述折行归一空格（frontmatter 折行书写不破清单行结构）。
@@ -57,7 +65,17 @@ export function renderAvailableSkills(
   options: RenderSkillManifestOptions = {},
 ): RenderedSkillManifest {
   const byteCap = options.byteCap ?? SKILL_MANIFEST_BYTE_CAP;
-  const visible = skills.filter((skill) => !skill.disableModelInvocation);
+  const disabledPaths = options.disabledPaths;
+  const normalizedDisabled =
+    disabledPaths !== undefined && disabledPaths.size > 0
+      ? new Set([...disabledPaths].map((p) => resolve(p)))
+      : undefined;
+  const visible = skills.filter((skill) => {
+    if (skill.disableModelInvocation) return false;
+    if (options.isDisabled?.(skill) === true) return false;
+    if (normalizedDisabled !== undefined && normalizedDisabled.has(resolve(skill.baseDir))) return false;
+    return true;
+  });
   if (visible.length === 0) {
     return { text: '', omitted: 0, truncated: false };
   }

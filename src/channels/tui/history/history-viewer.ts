@@ -32,17 +32,17 @@
  *   render 尾自动补满（页帽 HISTORY_AUTO_LOAD_MAX_PAGES）；占位行 = 头行下
  *   固定行位（不进 ScrollView 行集——结构性不污染搜索域/行位账/选区坐标
  *   系）四态词面；注入缺席 = 全量单发静态档（兼容锁——旧装配/测试零扰动）；
- * - **副屏键面补丁**（与主屏同键面——07 §4.3 输入路由拦截链条款）：Ctrl+C
- *   = 打断在飞 run（滤 kitty release）、Ctrl+D = 退出（先收副屏——onExit
+ * - **副屏键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：Ctrl+C
+ *   = 收屏不打断、Ctrl+D = 半页下（不再先收副屏——onExit
  *   先于 onQuit；搜索框有文不退，与主屏空框闸同律）。
  */
 import type { CellBuffer, CellStyle, InputEvent, MouseEvent, Region } from '../../engine/index.js';
-import { graphemeWidth, splitGraphemes, stringWidth } from '../../engine/index.js';
+import { graphemeWidth, splitGraphemes, stringWidth, tabStopAdvance } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
 import { Editor } from '../editor/editor.js';
 import { Keymap } from '../keys/registry.js';
 import { hintLine } from '../keys/hint.js';
-import { prefixDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
+import { prefixDisplayWidth, segmentDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
 import { fitLine } from '../row-segments.js';
 import { LiveTranscript, renderBlockStyledLines, shortIdOf, forkEditAnchorsOf } from '../backend/transcript.js';
 import type {
@@ -99,11 +99,11 @@ export interface HistoryViewerOptions {
   readonly columns: number;
   /** markdown 主题（批 10i——行集构建档与主屏同板；缺席 DEFAULT_THEME 旧形） */
   readonly theme?: ResolvedTheme;
-  /** 退出回看器（q/Esc/Ctrl+D——装配接线：收副屏〔AltScreenHost close〕） */
+  /** 退出回看器（q/Esc/Ctrl+C——装配接线：收副屏〔AltScreenHost close〕） */
   readonly onExit: () => void;
-  /** 打断在飞 run（Ctrl+C 副屏键面补丁——与主屏同键面，装配柄透传） */
+  /** 打断柄（R157 起 ctrl+c 收屏不打断——柄位保留供装配面零改兼容，本件不再消费） */
   readonly onInterrupt?: (sessionId: string) => void;
-  /** 退出进程（Ctrl+D——先收副屏〔onExit 已先调〕再转装配退出柄） */
+  /** 退出进程柄（R157 起 ctrl+d 半页下不退进程——柄位保留供装配面零改兼容，本件不再消费） */
   readonly onQuit?: () => void;
   /** OSC 52 复制写出柄（release 选区触发——onExit/onInterrupt 装配柄同形先例；装配层包 buildOsc52Copy 铸序列） */
   readonly onCopy?: (text: string) => void;
@@ -152,6 +152,11 @@ export interface HistoryViewerOptions {
    * 常态开屏现行行为零变。
    */
   readonly initialForkSelect?: boolean;
+  /**
+   * 信息提示回调（R183——锚空按 e / Esc 进回溯时 info「没有可编辑的早先消息」；
+   * 装配接 backend.notify(msg, { level: 'info' })；缺席由底行 browseNotice 兜底）。
+   */
+  readonly onNotice?: (message: string) => void;
 }
 
 /** 搜索匹配定位（逻辑行 + UTF-16 区间〔start 含 end 不含〕） */
@@ -171,8 +176,12 @@ interface SelPoint {
 const MATCH_STYLE: Readonly<CellStyle> = Object.freeze({ inverse: true });
 /** 提示行样式（dim——存在感弱于正文） */
 const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
-/** 常态底行键面提示（拼装走 hintLine 单源——07 §4.4 律三全局统一形） */
-const HINT_TEXT = hintLine('q/esc 返回', 'ctrl+shift+f 搜索', '↑↓/pgup/pgdn/home/end 滚动', '拖选复制');
+/** 常态底行键面提示（拼装走 hintLine 单源——07 §4.4 律三全局统一形；R183 退出键改 q/ctrl+c/ctrl+t） */
+const HINT_TEXT = hintLine('q/ctrl+c/ctrl+t 返回', 'ctrl+shift+f 搜索', '↑↓/pgup/pgdn/home/end 滚动', '拖选复制');
+/** 无可回溯目标提示（R183——07 §4.1 L283 批注定文） */
+const NO_EDITABLE_PROMPT_NOTICE = '没有可编辑的早先消息';
+/** 选择态键帽加粗样式（R183——codex prompt_navigation.rs key_label_spans 同形） */
+const KEY_HINT_BOLD_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
 /** 选区帽（64 KiB——07 件 8 细则码面缺省参数；计量面 = 选中明文 UTF-8 字节数，与 xterm 100,000 解码后上限同基准）。挂账解挂批①起 /memory 管理面同值单源引用（export——零重抄条款） */
 export const SELECTION_CAP_BYTES = 64 * 1024;
 /** 超帽底行提示（spec 定文——常显至选区清除；/memory 管理面同文单源引用） */
@@ -218,15 +227,12 @@ function lowercaseAligned(text: string): string {
  * （副屏 root——render 直收全屏 region，量高不经布局路）。
  */
 export class HistoryViewer extends ScrollView implements OverlayContent {
-  private readonly sessionId: string;
   private readonly shortId: string;
   /** 带样式行集（分页 prepend 可变——挖掘 52 轮件 A 前为构造后静态；快照档语义维持：回看期新事件不进副屏，prepend 只是同快照更早页） */
   private styledLines: StyledLine[];
   /** 行集明文小写副本（搜索比对预算——构造期铸首窗 + prepend 前插；长度保形见 lowercaseAligned） */
   private plainLowerLines: string[];
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   private readonly onCopy: ((text: string) => void) | undefined;
 
   /* ---- 搜索态（开/跳/关三动作状态机） ---- */
@@ -250,11 +256,23 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   private forkAnchors: UiForkEditAnchor[];
   /** user 块行区间账（styledLines 行下标 [from,to)——与锚同序保 paired；prepend 平移+前插） */
   private forkBlockRows: { from: number; to: number }[];
-  /** 选择态在场旗（e 进入 / Esc·q 退出 / Enter 确认即退场） */
+  /** 选择态在场旗（e / Esc 进入 / Esc·q 退出 / Enter 确认即退场） */
   private forkActive = false;
-  /** 当前选中锚下标（进入 = 首锚 0；步进端点 clamp） */
+  /** 当前选中锚下标（R183：进入 = 最近一条用户消息 forkAnchors.length - 1；步进端点 clamp） */
   private forkIndex = 0;
-  /** 回溯编辑回调（缺席 = e 键无效——缺席注入律） */
+  /** 进入回溯浏览前的滚动位书签（R183——codex remember_browsing_origin：Esc 退浏览恢复） */
+  private browsingOrigin: {
+    readonly offset: number;
+    readonly follow: boolean;
+    line: number;
+    readonly col: number;
+    shifted: boolean;
+  } | null = null;
+  /** 瞬时浏览提示（如「没有可编辑的早先消息」——下一按键清除） */
+  private browseNotice: string | null = null;
+  /** 信息提示回调（R183——锚空进入回溯时呈 info） */
+  private readonly onNotice: ((message: string) => void) | undefined;
+  /** 回溯编辑回调（缺席 = Enter 不触发 fork——缺席注入律） */
   private readonly onForkEdit: ((anchor: UiForkEditAnchor) => void) | undefined;
 
   /* ---- 分页态（挖掘 52 轮件 A——上滚到顶加载更早页 prepend） ---- */
@@ -285,13 +303,11 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
 
   constructor(options: HistoryViewerOptions) {
     super(); // 无 maxHeight——副屏 root 直收 region 全高
-    this.sessionId = options.sessionId;
     this.shortId = shortIdOf(options.sessionId);
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.onCopy = options.onCopy;
     this.onForkEdit = options.onForkEdit;
+    this.onNotice = options.onNotice;
     // 会话键位册自持（守卫判据与子编辑器同实例——缺席自建缺省册，单测语义）
     this.keymap = options.keymap ?? new Keymap();
     this.pageColumns = options.columns;
@@ -329,17 +345,15 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       // 空稿占位符退役（R-6 参数化续位）：搜索框是功能输入框非消息 composer
       //——composer 占位文「输入消息…」不辖该位，空查询提示符独占
       placeholder: null,
+      bashModeEnabled: false, // 副屏搜索框非消息 composer——普通 `!` 文本不吸收（R64）
       onChange: () => this.recomputeMatches(),
       keymap: this.keymap, // 同册注入（缺席 = 缺省册单测语义）
     });
     this.searchEditor.setFocused(false);
-    // R10 esc esc 入口：开屏即选择态、锚落最近提问（尾锚）——onForkEdit 缺席则不进
-    // （无确认路的 选择态是死端——注入缺席律）
+    // R10 esc esc 入口：开屏即选择态、锚落最近提问（尾锚）——记初始书签（follow: true），
+    // onForkEdit 缺席则不进（无确认路的选择态是死端——注入缺席律）
     if (options.initialForkSelect === true && options.onForkEdit !== undefined && this.forkAnchors.length > 0) {
-      this.forkActive = true;
-      this.forkIndex = this.forkAnchors.length - 1;
-      const latest = this.forkBlockRows[this.forkIndex];
-      if (latest !== undefined) this.scrollToLine(latest.from, 0);
+      this.enterForkSelect();
     }
   }
 
@@ -496,7 +510,19 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       ...this.forkBlockRows.map((rows) => ({ from: rows.from + addedLines, to: rows.to + addedLines })),
     ];
     const pageAnchors = forkEditAnchorsOf(page.messages);
-    this.forkAnchors = pageAnchors.length === next.userRows.length ? [...pageAnchors, ...this.forkAnchors] : [];
+    if (pageAnchors.length === next.userRows.length) {
+      this.forkAnchors = [...pageAnchors, ...this.forkAnchors];
+      // R183：浏览态前插更早锚后，forkIndex 同量右移以保持当前选中块不变
+      if (this.forkActive) this.forkIndex += pageAnchors.length;
+    } else {
+      this.forkAnchors = [];
+      this.forkActive = false;
+      this.forkIndex = 0;
+    }
+    if (this.browsingOrigin !== null) {
+      this.browsingOrigin.line += addedLines;
+      this.browsingOrigin.shifted = true;
+    }
     this.plainLowerLines = [...next.lower, ...this.plainLowerLines];
     this.styledLines = [...next.styled, ...this.styledLines];
     // 搜索匹配：搜索在场时重算（新页行进域）+ 当前匹配保持——内容位随平移后
@@ -599,17 +625,15 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
         width: region.width,
         height: chromeBottom,
       });
+    } else if (this.selectionNotice !== null || this.browseNotice !== null) {
+      // 超帽提示 / 瞬时浏览提示优先（常显至清除），不叠滚动百分比
+      renderViewerHintBar(buffer, region, this.selectionNotice ?? this.browseNotice!, null);
+    } else if (this.forkActive) {
+      // R183 选择态页脚：accent 标签「浏览转录」+ 键位分级降级至仅「浏览转录」
+      this.renderForkFooter(buffer, region);
     } else {
-      // 底行：超帽提示优先（常显至选区清除），否则常态键面提示（选择态/回溯
-      // 段随注入在场换装——hintText 单源）+ 滚动位置读数（挖掘 31 轮 [5]——仅
-      // 常态态在场：超帽提示是行动信息不收口让位；回溯选择态准模态同让位；
-      // 搜索在场走 searchEditor 分支〔底铬=输入行〕读数结构性缺席）
-      renderViewerHintBar(
-        buffer,
-        region,
-        this.selectionNotice ?? this.hintText(),
-        this.selectionNotice === null && !this.forkActive ? this.scrollPercent() : null,
-      );
+      // 常态键面提示 + 滚动位置读数（挖掘 31 轮 [5]）
+      renderViewerHintBar(buffer, region, this.hintText(), this.scrollPercent());
     }
     // 不溢出自动续拉（分页挂点三处之三——render 尾）：帧级判据，在飞锁 + 游标
     // + 页帽三闸防重入；回执是微任务落位（Promise.resolve 也异帧）——render 期
@@ -619,22 +643,27 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
 
   /**
    * 事件分发（副屏内容终局消费——未消费键不穿透，模态独占）。
-   * 序：Ctrl+C / Ctrl+D 副屏键面补丁 → 搜索开关键 → 搜索在场模态（让位判据：
+   * 序：Ctrl+C 收屏 → 搜索开关键 → 搜索在场模态（让位判据：
    * q/Esc 不退出）→ 常态退出键（q/Esc）→ 滚动键（ScrollView）。
    */
   handleEvent(event: InputEvent): boolean {
     if (event.kind === 'mouse') return this.handleMouse(event); // mouse 路（终局消费——模态独占）
     const k = asKey(event);
+    if ((k !== null && k.phase !== 'release') || event.kind === 'text') {
+      this.browseNotice = null; // 任意下一按键清除瞬时浏览提示
+    }
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（press/repeat 相动作滤 kitty release——与滚动键/编辑键的相过滤同律）
+      // R183 / R157 只读回看器：Ctrl+C = 收屏回主屏、不打断在飞 run
+      // （有非空选区时 ctrl+c = 复制选区归 R126；onInterrupt 柄保留供装配面零改兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
+        this.exit();
         return true;
       }
-      // Ctrl+D = 退出（先收副屏再转退出柄；搜索框有文不退——主屏空框闸同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd' && this.searchEditor.model.isEmpty()) {
+      // Ctrl+D = 半页下（R157——不再「先收屏再退出」；搜索在场归搜索行
+      // delete-forward，下方 searchOpen 分支的 searchEditor 消费）
+      // R183：Ctrl+T 非浏览态（以及 T02 前期浏览态）关闭回看器（搜索态让位编辑器）
+      if (!this.searchOpen && k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 't') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       // 搜索开键（条款锁能力不锁键位）：kitty 轨 ctrl+shift+f；legacy 轨 0x06
@@ -642,6 +671,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       if (k.ctrl && !k.alt && !k.meta && k.key === 'f' && (k.shift || !this.searchOpen)) {
         if (!this.searchOpen) {
           this.forkActive = false; // 选择态先收（模态互斥——搜索优先，挖掘 36 轮件 8）
+          this.browsingOrigin = null;
           this.openSearch();
         }
         return true; // 已开态的 ctrl+shift+f = no-op（层内终局）
@@ -678,31 +708,63 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       this.searchEditor.handleEvent(event);
       return true;
     }
-    // 回溯选择态（挖掘 36 轮件 8 回溯 fork 批——session-rewind-fork）：模态分路
-    // ——↑/↓ 在用户消息块间步进（端点 clamp）、Enter 确认（先收屏再回调——
-    // exit-then-async）、Esc/q 退选择不退屏（让位判据与搜索模态同律——选择态
-    // 在场时不消费退出义）；其余键（PgUp/PgDn/Home/End 等）仍滚动（选择态与
-    // 滚动共存条款）
+    // 回溯选择态（R183 翻档——07 §4.1 L283 批注）：
+    // - ←/→（h/l 别名）在用户消息块间步进（端点 clamp；首锚滚顶触发 maybeLoadOlder）；
+    // - ↑/↓（j/k 别名）滚动视口不改选中锚（不再步进）；
+    // - Enter 确认回溯（先收屏再回调，onForkEdit 在场时有效）；
+    // - Esc 退选择并恢复进入前滚动位书签；q 退选择不退屏；
+    // - PgUp/PgDn/Home/End 等仍滚动（选择态与滚动共存条款）。
     if (this.forkActive) {
       if (k !== null && k.phase !== 'release' && !k.ctrl && !k.alt && !k.meta) {
-        if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
-          this.forkActive = false;
+        if (isPlainKey(k, 'escape')) {
+          this.exitForkSelect(true);
           return true;
         }
-        if (isPlainKey(k, 'up') || isPlainKey(k, 'left')) {
-          // ← = 向旧一步（R10 esc esc 入口——codex app_backtrack.rs:10-15「← / → 选提问」别名）
+        if (isPlainKey(k, 'q')) {
+          this.exitForkSelect(true);
+          return true;
+        }
+        if (isPlainKey(k, 'left') || isPlainKey(k, 'h')) {
           this.stepFork(-1);
           return true;
         }
-        if (isPlainKey(k, 'down') || isPlainKey(k, 'right')) {
+        if (isPlainKey(k, 'right') || isPlainKey(k, 'l')) {
           this.stepFork(1);
           return true;
         }
+        if (isPlainKey(k, 'up') || isPlainKey(k, 'k')) {
+          this.scrollBy(-1);
+          this.maybeLoadOlder();
+          return true;
+        }
+        if (isPlainKey(k, 'down') || isPlainKey(k, 'j')) {
+          this.scrollBy(1);
+          return true;
+        }
       }
-      // q 文本路（kitty disambiguate 轨纯键打字走 text 事件——key 路镜像同判）
-      if (event.kind === 'text' && event.text === 'q') {
-        this.forkActive = false;
-        return true;
+      // kitty disambiguate 轨纯键打字走 text 事件——q/h/l/j/k 文本路镜像同判
+      if (event.kind === 'text') {
+        if (event.text === 'q') {
+          this.exitForkSelect(true);
+          return true;
+        }
+        if (event.text === 'h') {
+          this.stepFork(-1);
+          return true;
+        }
+        if (event.text === 'l') {
+          this.stepFork(1);
+          return true;
+        }
+        if (event.text === 'k') {
+          this.scrollBy(-1);
+          this.maybeLoadOlder();
+          return true;
+        }
+        if (event.text === 'j') {
+          this.scrollBy(1);
+          return true;
+        }
       }
       // 确认键：字面 Enter 族 + 册驱动提交键（与搜索框确认键同判并集——改键
       // 面习惯提交键在回溯选择态同义确认）
@@ -710,7 +772,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
         const confirmHit =
           this.keymap.actionMatches(k, 'editor.submit') || this.keymap.actionMatches(k, 'editor.queue-followup');
         if (confirmHit || (k.key === 'enter' && !k.ctrl && !k.meta)) {
-          this.confirmFork();
+          if (this.onForkEdit !== undefined) this.confirmFork();
           return true;
         }
       }
@@ -718,10 +780,21 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       this.maybeLoadOlder(); // 分页挂点（选择态与滚动共存条款——到顶同触发）
       return true;
     }
-    // 回溯进入键（册驱动 history.fork-edit——缺省 e）：回调在场 + 锚非空才有
-    // 效（缺席注入律）；key 路 actionMatches + text 路单字符镜像（'?' help 投影
-    // 位同构——可打印字符走 text 事件，两路合围）
-    if (this.onForkEdit !== undefined && this.forkAnchors.length > 0) {
+    // R183 `/history` 内 Esc 二态切换（终裁 29 ②——07 §4.1 L283 翻档注）：
+    // 非浏览态 Esc 进入回溯浏览（有锚→高亮最近用户块并记书签；锚空→info「没有可编辑的早先消息」）；
+    // 退出回看器走 q / ctrl+c / ctrl+t（不再由 Esc 退出）。只读查看路（onForkEdit 缺席
+    // ——'o' 开史快照查看语义，codex is_read_only_view 同形）Esc 维持收屏。
+    if (k !== null && k.phase !== 'release' && isPlainKey(k, 'escape')) {
+      if (this.onForkEdit === undefined) {
+        this.exit();
+        return true;
+      }
+      this.enterForkSelect();
+      return true;
+    }
+    // 回溯进入键（册驱动 history.fork-edit——缺省 e）：回调在场才有行为（锚空呈 info
+    // 「没有可编辑的早先消息」）；key 路 actionMatches + text 路单字符镜像合围
+    if (this.onForkEdit !== undefined) {
       if (k !== null && k.phase !== 'release' && this.keymap.actionMatches(k, 'history.fork-edit')) {
         this.enterForkSelect();
         return true;
@@ -732,13 +805,10 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
         return true;
       }
     }
-    // 常态退出键（搜索不在场——让位判据的另一面）：q（text 路为主——kitty
-    // disambiguate 轨纯键打字走 text 事件；key 路防御同判）与 Esc
-    if (k !== null && k.phase !== 'release') {
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
-        this.exit();
-        return true;
-      }
+    // 常态退出键（R183：Esc 归回溯二态切换，退出走 q / ctrl+c / ctrl+t）
+    if (k !== null && k.phase !== 'release' && isPlainKey(k, 'q')) {
+      this.exit();
+      return true;
     }
     if (event.kind === 'text' && event.text === 'q') {
       this.exit();
@@ -801,7 +871,9 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   /**
    * 屏幕坐标 → 选区定位点（逻辑行 + 行内 UTF-16 下标）：视口外命中（头行/
    * 底铬/滚动条列/界外）返 null 零动作；列反查走字素宽累加（与折叠算术同源
-   * ——CJK 双宽对齐，命中字素含半格命中归该字素首）。
+   * ——CJK 双宽对齐，命中字素含半格命中归该字素首）。R121：tab 按停靠位行 aware
+   * 反查（段起列 0——与 foldLine 段宽 / writeSlice 落格同一投影坐标；tab 展开区
+   * 内命中归 tab 字素首）。
    */
   private screenToLogical(row: number, col: number): SelPoint | null {
     const geo = this.viewportGeometry;
@@ -817,8 +889,9 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     let index = seg.startCol;
     let seen = 0;
     for (const g of splitGraphemes(text.slice(seg.startCol, seg.startCol + seg.length))) {
-      if (seen + graphemeWidth(g) > col) break; // 命中字素（含双宽字素半格）归该字素首
-      seen += graphemeWidth(g);
+      const w = g === '\t' ? tabStopAdvance(seen) : graphemeWidth(g); // R121：tab 停靠位推进
+      if (seen + w > col) break; // 命中字素（含双宽字素半格 / tab 展开区）归该字素首
+      seen += w;
       index += g.length;
     }
     return { line: seg.line, col: index };
@@ -925,21 +998,56 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
 
   /* ---------------- 回溯选择态（挖掘 36 轮件 8 回溯 fork 批） ---------------- */
 
-  /** 进入选择态：首锚起步 + 滚至块首行（进入位键面提示随 hintText 换装） */
+  /**
+   * 进入回溯选择态（R183——07 §4.1 L283 批注）：
+   * - 无可回溯目标（锚空）→ info「没有可编辑的早先消息」（onNotice + 底行 browseNotice）；
+   * - 有锚 → 记进入前滚动位书签（codex remember_browsing_origin）、落最近一条用户消息
+   *   （尾锚 forkAnchors.length - 1）并滚至块首行。
+   */
   private enterForkSelect(): void {
-    if (this.forkAnchors.length === 0) return; // 防御位（常态路已判——双保险零成本）
+    if (this.forkAnchors.length === 0) {
+      this.browseNotice = NO_EDITABLE_PROMPT_NOTICE;
+      this.onNotice?.(NO_EDITABLE_PROMPT_NOTICE);
+      return;
+    }
+    if (this.browsingOrigin === null) {
+      const seg = this.segmentAt(0);
+      this.browsingOrigin = {
+        offset: this.scrollOffset,
+        follow: this.isFollowing,
+        line: seg !== null ? seg.line : 0,
+        col: seg !== null ? seg.startCol : 0,
+        shifted: false,
+      };
+    }
     this.forkActive = true;
-    this.forkIndex = 0;
-    const rows = this.forkBlockRows[0]!;
+    this.forkIndex = this.forkAnchors.length - 1;
+    const rows = this.forkBlockRows[this.forkIndex]!;
     this.scrollToLine(rows.from, 0);
   }
 
-  /** 锚步进（±1——两端 clamp 不循环；随动滚至新选中块首行） */
+  /** 退出回溯选择态（R183——Esc / q 退选择；restoreBookmark=true 时恢复进入前滚动位书签） */
+  private exitForkSelect(restoreBookmark: boolean): void {
+    this.forkActive = false;
+    const origin = this.browsingOrigin;
+    this.browsingOrigin = null;
+    if (restoreBookmark && origin !== null) {
+      if (origin.follow) this.scrollToEnd();
+      else if (origin.shifted) this.scrollToLine(origin.line, origin.col);
+      else this.scrollTo(origin.offset);
+    }
+  }
+
+  /**
+   * 锚步进（±1——两端 clamp 不循环；随动滚至新选中块首行；R183 ⑨ 第三挂点：
+   * 步进落位到首锚且滚到顶 → maybeLoadOlder 续拉更早页）。
+   */
   private stepFork(delta: 1 | -1): void {
     const next = Math.min(this.forkAnchors.length - 1, Math.max(0, this.forkIndex + delta));
     this.forkIndex = next;
     const rows = this.forkBlockRows[next]!;
     this.scrollToLine(rows.from, 0);
+    if (next === 0) this.maybeLoadOlder();
   }
 
   /**
@@ -951,6 +1059,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     const anchor = this.forkAnchors[this.forkIndex];
     if (anchor === undefined) return;
     this.forkActive = false;
+    this.browsingOrigin = null;
     this.exit();
     this.onForkEdit?.(anchor);
   }
@@ -963,18 +1072,101 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   }
 
   /**
-   * 底行提示单源（挖掘 36 轮件 8）：选择态 = 专属提示行（紧凑三段——40 列
-   * 窄窗全可见）；常态 = 既有键面 + 「e 回溯」段（随回调在场 + 锚非空注入
-   * ——缺席零段零行为变）。回溯段排第二位（返回之后、搜索之前）——新键
-   * 可发现性优先于既有键枚举，窄窗省略截断先吃搜索段不吃回溯段；回溯段
-   * 键名走 keyText 单源（改键面提示随动）。
+   * 选择态底行渲染（R183——codex tui/src/app_backtrack/prompt_navigation.rs:22-65 同构）：
+   * accent 标签「浏览转录」+ ` · ` dim + 键位分级降级（8 级直至仅「浏览转录」）；
+   * 键帽 bold、说明 dim。⌃t 段期前标「关闭」（R125 紧凑／详细呈现批落地后翻「详细」
+   * ——07 §4.1 L283 批注「期前 browse 态 ⌃t 让位关闭」；话术如实律）。
+   */
+  private renderForkFooter(buffer: CellBuffer, region: Region): void {
+    const row = region.row + region.height - 1;
+    const width = region.width;
+    if (width <= 0) return;
+    const accentStyle: Readonly<CellStyle> = Object.freeze({ fg: (this.pageTheme ?? DEFAULT_THEME).accent });
+    type HintPart = readonly [string, string]; // [keys, action]
+    const fullHints: readonly HintPart[] = [
+      ['↑↓/jk', '滚动'],
+      ['←→/hl', '提问'],
+      ['⌃t', '关闭'],
+      ['↵', '回溯'],
+      ['esc', '返回'],
+    ];
+    const compactHints: readonly HintPart[] = [
+      ['↑↓/jk ←→/hl', ''],
+      ['⌃t', '关闭'],
+      ['↵', '回溯'],
+      ['esc', '返回'],
+    ];
+    const tiers: ReadonlyArray<readonly [string, readonly HintPart[]]> = [
+      ['浏览转录', fullHints],
+      ['浏览转录', compactHints],
+      [
+        '浏览转录',
+        [
+          ['↑↓/jk ←→/hl', ''],
+          ['↵', '回溯'],
+          ['esc', '返回'],
+        ],
+      ],
+      [
+        '浏览转录',
+        [
+          ['↑↓/jk ←→/hl', ''],
+          ['↵', '回溯'],
+          ['esc', ''],
+        ],
+      ],
+      [
+        '浏览转录',
+        [
+          ['↵', '回溯'],
+          ['esc', '返回'],
+        ],
+      ],
+      ['浏览转录', [['esc', '返回']]],
+      ['浏览转录', [['esc', '']]],
+      ['浏览转录', []],
+    ];
+    const buildSpans = (
+      label: string,
+      hints: readonly HintPart[],
+    ): ReadonlyArray<readonly [string, CellStyle | undefined]> => {
+      const spans: Array<readonly [string, CellStyle | undefined]> = [[label, accentStyle]];
+      for (const [keys, action] of hints) {
+        spans.push([' · ', HINT_STYLE]);
+        spans.push([keys, KEY_HINT_BOLD_STYLE]);
+        if (action !== '') spans.push([` ${action}`, HINT_STYLE]);
+      }
+      return spans;
+    };
+    for (const [label, hints] of tiers) {
+      const spans = buildSpans(label, hints);
+      const totalWidth = spans.reduce((sum, [text]) => sum + stringWidth(text), 0);
+      if (totalWidth <= width) {
+        let col = region.col;
+        for (const [text, style] of spans) {
+          col = buffer.writeText(row, col, text, style);
+        }
+        return;
+      }
+    }
+    buffer.writeText(row, region.col, fitLine('浏览转录', width), accentStyle);
+  }
+
+  /**
+   * 底行提示单源（挖掘 36 轮件 8 + R183 翻档）：常态 = 既有键面（退出 q/ctrl+c/ctrl+t）
+   * + 「e/esc 回溯」段（随回调在场 + 锚非空注入——缺席零段零行为变）。
    */
   private hintText(): string {
-    if (this.forkActive) return hintLine('↑↓/←→ 选择', 'enter 确认回溯', 'q/esc 退选择');
     if (this.onForkEdit !== undefined && this.forkAnchors.length > 0) {
       const forkKey = this.keymap.keyText('history.fork-edit');
       if (forkKey.length === 1) {
-        return hintLine('q/esc 返回', `${forkKey} 回溯`, 'ctrl+shift+f 搜索', '↑↓/pgup/pgdn/home/end 滚动', '拖选复制');
+        return hintLine(
+          'q/ctrl+c/ctrl+t 返回',
+          `${forkKey}/esc 回溯`,
+          'ctrl+shift+f 搜索',
+          '↑↓/pgup/pgdn/home/end 滚动',
+          '拖选复制',
+        );
       }
     }
     return HINT_TEXT;
@@ -984,8 +1176,10 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
 
   /**
    * 视口切片带样式写出：样式段（管线单源产物）按切片边界分段落格 + 当前匹配
-   * 反色高亮叠加。列位经 prefixDisplayWidth 换算（UTF-16 切片下标 → 显示列
-   * ——CJK 双宽对齐与折叠算术同源）。
+   * 反色高亮叠加。列位经 segmentDisplayWidth 换算（UTF-16 切片下标 → 显示列
+   * ——CJK 双宽对齐与折叠算术同源；R121：以段起列为基 tab 行 aware——折行续段
+   * 是自起列 0 的新视觉行，tab 后「行首前缀宽差」与段相对宽分歧，不可用差式；
+   * writeText 落格展开同账）。
    */
   protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
     const styled = this.styledLines[seg.line];
@@ -1017,7 +1211,6 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     if (forkStart > start && forkStart < end) cuts.add(forkStart);
     if (forkEnd > start && forkEnd < end) cuts.add(forkEnd);
     const bounds = [...cuts].sort((a, b) => a - b);
-    const baseCols = prefixDisplayWidth(styled.plain, start);
     for (let i = 0; i + 1 < bounds.length; i++) {
       const from = bounds[i]!;
       const to = bounds[i + 1]!;
@@ -1042,7 +1235,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
       }
       buffer.writeText(
         region.row + displayRow,
-        region.col + prefixDisplayWidth(styled.plain, from) - baseCols,
+        region.col + segmentDisplayWidth(styled.plain, start, from),
         styled.plain.slice(from, to),
         style,
       );
@@ -1051,7 +1244,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     // → 本切片文本末列到 region 右缘逐格补底（' ' + bg）。切片文本恰满宽时
     // 零宽空转；选区/高亮 inverse 只锚文本区——补底区无字素不参与反色。
     if (styled.fillBg !== undefined) {
-      const fillFrom = prefixDisplayWidth(styled.plain, end) - baseCols;
+      const fillFrom = segmentDisplayWidth(styled.plain, start, end);
       const width = region.width - fillFrom;
       if (width > 0) {
         buffer.writeText(region.row + displayRow, region.col + fillFrom, ' '.repeat(width), { bg: styled.fillBg });

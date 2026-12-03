@@ -3,7 +3,15 @@
  * 挖掘 29 轮批 C 件 a 扩：subsequenceMatchRanges 命中游程（弹层 per-char bold 供数）。
  */
 import { describe, expect, it } from 'vitest';
-import { fuzzyFilter, fuzzyMatchKind, isSubsequence, subsequenceMatchRanges } from './fuzzy.js';
+import {
+  fileScore,
+  fuzzyFilter,
+  fuzzyMatchKind,
+  fuzzyMatchScore,
+  isSubsequence,
+  subsequenceMatchRanges,
+  toolScore,
+} from './fuzzy.js';
 
 describe('isSubsequence 子序列判据', () => {
   it('按序出现即命中（大小写不敏感）', () => {
@@ -100,5 +108,43 @@ describe('subsequenceMatchRanges 命中游程（挖掘 29 轮批 C 件 a——�
     ] as const) {
       expect(subsequenceMatchRanges(candidate, needle) !== null).toBe(isSubsequence(candidate, needle));
     }
+  });
+});
+
+describe('R47 命令三档排序（Exact > 前缀 > 子序列）与跨度评分', () => {
+  it('Exact 档置顶（修前红：精确匹配混在前缀组保源序、/exit 排在 /exit-now 后）', () => {
+    const names = ['exit-now', 'exit', 'explain', 'my-exit'];
+    expect(fuzzyMatchKind('exit', 'exit')).toBe('exact');
+    expect(fuzzyMatchKind('EXIT', 'exit')).toBe('exact');
+    expect(fuzzyFilter(names, (s) => s, 'exit')).toEqual(['exit', 'exit-now', 'my-exit']);
+  });
+
+  it('fuzzyMatchScore 跨度分方向与首位 -100 加成（对标 codex fuzzy_match）', () => {
+    const startHit = fuzzyMatchScore('hello', 'hl');
+    expect(startHit).toEqual({ indices: [0, 2], score: -99 }); // window 1 - 100
+    const midHit = fuzzyMatchScore('xhello', 'hl');
+    expect(midHit).toEqual({ indices: [1, 3], score: 1 }); // 非首位不减 100
+    expect(startHit!.score).toBeLessThan(midHit!.score);
+    // 更紧凑跨度分更小（更靠前）
+    expect(fuzzyMatchScore('ab_c', 'ac')!.score).toBeLessThan(fuzzyMatchScore('a____c', 'ac')!.score);
+  });
+
+  it('toolScore 显示名优先 + 次级词取最小', () => {
+    const byName = toolScore('code-review', ['review', 'cr'], 'code');
+    expect(byName?.nameMatched).toBe(true);
+    const byTerm = toolScore('代码评审', ['code-review', 'my-code-review'], 'code');
+    expect(byTerm?.nameMatched).toBe(false);
+    expect(byTerm?.score).toBe(-100); // 'code-review' 首位命中分更优
+    expect(toolScore('代码评审', ['alpha'], 'zzz')).toBeNull();
+  });
+
+  it('fileScore basename 加成三档严格不交叉（精确 < 前缀 < 子序列 < 纯路径）', () => {
+    const exact = fileScore('deep/sub/ap', 'ap')!;
+    const prefix = fileScore('ap.ts', 'ap')!;
+    const subseq = fileScore('azp.ts', 'ap')!;
+    const pathOnly = fileScore('a/p/x.ts', 'ap')!;
+    expect(exact).toBeLessThan(prefix);
+    expect(prefix).toBeLessThan(subseq);
+    expect(subseq).toBeLessThan(pathOnly);
   });
 });

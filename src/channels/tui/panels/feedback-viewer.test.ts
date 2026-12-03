@@ -223,7 +223,7 @@ describe('firstErrorLine 错误首行', () => {
 
   it('转义序列与控制字节消毒（行集零控制字节律）', () => {
     expect(firstErrorLine('\x1b[31m红\x1b[0m文本')).toBe('红文本');
-    expect(firstErrorLine('a\tb')).toBe('a  b'); // tab 语义展开 2 空格
+    expect(firstErrorLine('a\tb')).toBe('a\tb'); // tab 缺省保留（R121 行 aware 停靠——副屏 writeText 展开同账）
   });
 
   it('超宽截断收口（帽 96——省略号结尾不溢出）', () => {
@@ -416,16 +416,16 @@ describe('FeedbackViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id 透传）不退屏', () => {
+  it('Ctrl+C = 收屏不打断（R157 只读 viewer 族定值——onExit 调、onInterrupt 未调）', () => {
     const onExit = vi.fn();
     const onInterrupt = vi.fn();
     const viewer = new FeedbackViewer({ data: DATA, sessionId: 'sess-fb-1', onExit, onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-fb-1');
-    expect(onExit).not.toHaveBeenCalled(); // 打断不退副屏
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {
+  it('Ctrl+D = 半页下不退出（R157 只读 viewer 族定值——onExit/onQuit 均未调）', () => {
     const calls: string[] = [];
     const viewer = new FeedbackViewer({
       data: DATA,
@@ -434,7 +434,7 @@ describe('FeedbackViewer 副屏件', () => {
       onQuit: () => calls.push('quit'),
     });
     viewer.handleEvent(k('d', { ctrl: true }));
-    expect(calls).toEqual(['exit', 'quit']);
+    expect(calls).toEqual([]);
   });
 
   it('e = 导出（key 轨 + text 轨两形）：柄被调、回执落尾段并跳尾立现', () => {

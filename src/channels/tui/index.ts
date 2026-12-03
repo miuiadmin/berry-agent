@@ -42,11 +42,14 @@ export type { FileMentionSourceOptions } from './autocomplete/file-mentions.js';
 export { RepoFileIndex, sharedRepoFileIndex } from './autocomplete/repo-file-index.js';
 export type { RepoFileIndexOptions, RepoFileIndexSnapshot } from './autocomplete/repo-file-index.js';
 export type { AutocompleteSources } from './autocomplete/autocomplete.js';
-export type { AutocompleteItem } from './autocomplete/provider.js';
+export type { AutocompleteItem, AutocompleteItemKind, AutocompleteSource } from './autocomplete/provider.js';
+export { dollarQueryKind, isCommonEnvVar, isMentionNameChar } from './autocomplete/token.js';
+export type { DollarQueryKind } from './autocomplete/token.js';
 // 高度帽公式（R3 批 10j 引入；第六轮批 D2 起 host 装配注入已撤——backend 构造期/resize 现值单源，真源注 height-cap.ts；导出维持 SDK 公开面转发）
 export { editorHeightCap } from './editor/height-cap.js';
-// fuzzy 子序列过滤（R6 批 10j——命令名 / @ 文件段两源装配消费）
-export { fuzzyFilter } from './autocomplete/fuzzy.js';
+// fuzzy 子序列过滤与跨度评分（R6 批 10j + R47 规范先行批 3a——命令源 / @ 源 / $ 源装配消费）
+export { fileScore, fuzzyFilter, fuzzyMatchScore, toolScore } from './autocomplete/fuzzy.js';
+export type { FuzzyScoreMatch, ToolScoreMatch } from './autocomplete/fuzzy.js';
 // token 紧凑值形单源（V-4 注⑪② 真源 usage-viewer；R-10 退出收尾摘要
 // host 消费位——「随真实件外消费扩」先例）
 export { formatTokensCompact } from './panels/usage-viewer.js';

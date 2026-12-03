@@ -46,6 +46,8 @@ export {
   sanitizeDisplayText,
   splitGraphemes,
   stringWidth,
+  TAB_STOP,
+  tabStopAdvance,
   truncateToWidth,
 } from './width.js';
 export {

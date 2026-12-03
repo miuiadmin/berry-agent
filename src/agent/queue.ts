@@ -41,6 +41,12 @@ export interface PendingItem {
    * 候跑取件点种子新起 run。队列只承载不判定（取件过滤归消费侧 drain 判据）。
    */
   queueFollowUp?: boolean;
+  /**
+   * 候跑斜杠命令件标记（R65——04 §4 候跑件两型：消息件 / 命令件）：任务中
+   * Tab 候跑提交的 `/` 命令稿以命令件入队——原文留存不经模型，出队时经装配
+   * 注入闭包 `onQueuedCommand(text)` 交 TUI 提交路由解析分流 `continue` / `stop`。
+   */
+  slashCommand?: true;
 }
 
 /** enqueue 回执：accepted=false 时 dropped 载被拒/被丢项（回执面可见，不静默） */
@@ -114,7 +120,7 @@ export class PendingMessageQueue {
   enqueue(
     message: AgentMessage,
     channel: DeliverChannel,
-    options?: { backgroundWake?: boolean; id?: string; queueFollowUp?: boolean },
+    options?: { backgroundWake?: boolean; id?: string; queueFollowUp?: boolean; slashCommand?: true },
   ): EnqueueReceipt {
     const item: PendingItem = {
       message,
@@ -123,6 +129,7 @@ export class PendingMessageQueue {
       ...(options?.backgroundWake !== undefined ? { backgroundWake: options.backgroundWake } : {}),
       ...(options?.id !== undefined ? { id: options.id } : {}),
       ...(options?.queueFollowUp !== undefined ? { queueFollowUp: options.queueFollowUp } : {}),
+      ...(options?.slashCommand === true ? { slashCommand: true } : {}),
     };
     if (this.items.length < this.capacityValue) {
       this.items.push(item);
@@ -214,5 +221,28 @@ export class PendingMessageQueue {
       if (pred(this.items[i]!)) return this.items.splice(i, 1)[0]!;
     }
     return undefined;
+  }
+
+  /**
+   * 按谓词全取（FIFO 序；R58 steer 重提 / R59 中断回填共用机制原语）：
+   * 弹出全部满足 `pred` 的条目，余件相对次序不变。
+   */
+  takeWhere(pred: (item: PendingItem) => boolean): PendingItem[] {
+    const taken: PendingItem[] = [];
+    const kept: PendingItem[] = [];
+    for (const item of this.items) (pred(item) ? taken : kept).push(item);
+    if (taken.length === 0) return [];
+    this.items.splice(0, this.items.length, ...kept);
+    return taken;
+  }
+
+  /**
+   * 按谓词首出（FIFO 序；R59 失败续发单条 / R65 候跑命令件逐条出队原语）：
+   * 弹出最早一条满足 `pred` 的条目，余件相对次序不变；无命中返 undefined。
+   */
+  shiftWhere(pred: (item: PendingItem) => boolean): PendingItem | undefined {
+    const index = this.items.findIndex(pred);
+    if (index === -1) return undefined;
+    return this.items.splice(index, 1)[0]!;
   }
 }

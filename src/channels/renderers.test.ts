@@ -58,4 +58,13 @@ describe('插件工具渲染器注册表（后写胜出——03 §2.7）', () =>
     dispose(); // 二跑 no-op 不抛
     expect(lookupToolRenderer('acme_probe')).toBeUndefined();
   });
+
+  it('R120 卡头建议位 face：可选 { verb, targetArg? } 随渲染器透传', () => {
+    const renderer = rendererOf({
+      face: { verb: '打开', targetArg: 'url' },
+      renderResult: () => [[{ text: '已打开' }]],
+    });
+    disposers.push(registerToolRenderer('acme_web', renderer));
+    expect(lookupToolRenderer('acme_web')?.face).toEqual({ verb: '打开', targetArg: 'url' });
+  });
 });

@@ -45,19 +45,148 @@
  * - 键串文法扩第四修饰 `meta+`（固序 ctrl+alt+meta+shift+——macOS cmd 键入册
  *   的表达位；kitty 轨 super/cmd 位折叠进 meta——engine input-keys decodeMods）
  *   与 F 键具名（f1–f12；legacy 轨 TILDE_KEYS 同源）。
+ *
+ * 2026-12-03 TUI 对标 Codex 批 3a 键位续批（07 §4.1 L253 翻档批注——Wave 2 键位续批）：
+ * - R161 ①②④：主面保留键表 `RESERVED_KEYS` 导出（ctrl+c / ctrl+d / ctrl+v 与
+ *   ctrl+alt+v / shift+tab / escape——codex MAIN_RESERVED_BINDINGS，keymap.rs:2961-2983；
+ *   供多遍校验第二遍〔主面唯一〕与 leader 校验引用）；`global.mode-cycle` 与
+ *   `editor.paste-image` 自可覆盖位改保留位（paste-image 补 ctrl+alt+v 别名）；
+ *   拒载闭集四形扩五形增 `printable-reserved`（覆盖键串为无 ctrl/alt/meta 修饰的
+ *   单字符〔含 shift+字母〕即拒——keymap.rs:2270-2278；册内缺省投影位豁免）；
+ * - R161 ③：`global.help` 改真绑定可配（键集 '?' / 'shift+/' 两形，overridable
+ *   ——codex composer.toggle_shortcuts；'ctrl+x h' 复合投影串退席）；
+ * - R156：chat 域推理步进两席（alt+, / shift+down 与 alt+. / shift+up）、
+ *   `editor.queue-edit-last` 补 shift+left、`global.mode-cycle-back` 缺省不绑；
+ * - R157：list / pager 两域键面单源入册（投影位——codex keymap.rs:2159-2204；
+ *   R09 作用域机制落地前先以投影位入册，消费面 = keys/list-nav.ts）；
+ *   `global.model-cycle` 缺省 ctrl+p 撤下（终裁 30 ①——ctrl+p 让位 list.move_up
+ *   与 editor.history-prev，动作保留供 keybindings 自绑；同键异义账 r-023）；
+ * - R159：`InputContext` 上下文位集 + `ActionDef.when` 可选可用性门（routeEvent
+ *   头现算一次——散置闸单源收编：教学键门 / ctrl+g / ctrl+v 门 / chat 域门）。
  */
 
-/** 动作域（冲突检测与 /help 分组〔10k〕的判据位） */
-export type ActionScope = 'global' | 'thinking' | 'tools' | 'editor' | 'history' | 'mode';
+/**
+ * 输入上下文位集（R159——2026-12-03 TUI 对标 Codex 批 3a；对标 codex
+ * tui/src/keymap/chords.rs:46-60 KeymapContextSet 的 u64 位集形）：routeEvent 头
+ * 按 backend 现态现算一次，`ActionDef.when` 门与 leader 上下文门按位判。位名 =
+ * 上下文态（非键名）——增位只扩位、不改既有位序。
+ */
+export const INPUT_CTX = Object.freeze({
+  /** 编辑器在场（主屏输入框持焦——副屏 / 外编期不在场） */
+  EDITOR: 1 << 0,
+  /** 历史回搜态（ctrl+r 开搜中——搜索态吃尽一切键） */
+  SEARCHING_HISTORY: 1 << 1,
+  /** input-ask 应答窗在场（编辑器作应答车——稿位属应答车道） */
+  INPUT_ASK: 1 << 2,
+  /** 主屏 overlay 栈非空（ask 三面板模态占焦） */
+  OVERLAY: 1 << 3,
+  /** 补全弹层在场 */
+  POPUP: 1 << 4,
+  /** 后台任务段光标激活态 */
+  JOBS_CURSOR: 1 << 5,
+  /** leader 待续态（ctrl+x 已按、待分支字母） */
+  LEADER_ARMED: 1 << 6,
+  /** vim 模态编辑 normal 态 */
+  MODAL_NORMAL: 1 << 7,
+  /** vim 模态编辑 insert 态 */
+  MODAL_INSERT: 1 << 8,
+  /** vim 模态编辑 operator-pending 态 */
+  MODAL_PENDING: 1 << 9,
+  /** 任务忙态（在飞 run） */
+  BUSY: 1 << 10,
+  /** 草稿为空 */
+  DRAFT_EMPTY: 1 << 11,
+  /** jump 待靶态（ctrl+] 后待收靶字符——下一键是跳靶字符） */
+  JUMP_PENDING: 1 << 12,
+});
 
-/** 动作定义（册条目——id / 域 / 中文标签 / 缺省键位 / 可覆盖性） */
+/** 输入上下文（位集——INPUT_CTX 各位的或） */
+export type InputContext = number;
+
+/** 位判：mask 内各位全在 ctx 中 */
+export function ctxHas(ctx: InputContext, mask: number): boolean {
+  return (ctx & mask) === mask;
+}
+
+/** 位判：mask 内各位全不在 ctx 中（清位判——可用性门的「无 X 态」形） */
+export function ctxClear(ctx: InputContext, ...bits: number[]): boolean {
+  return bits.every((bit) => (ctx & bit) === 0);
+}
+
+/** 动作域（冲突检测与 /help 分组〔10k〕的判据位） */
+export type ActionScope = 'global' | 'chat' | 'thinking' | 'tools' | 'editor' | 'history' | 'mode' | 'list' | 'pager';
+
+/** 动作定义（册条目——id / 域 / 中文标签 / 缺省键位 / 可覆盖性 / 可选可用性门） */
 export interface ActionDef {
   readonly id: string;
   readonly scope: ActionScope;
   readonly label: string;
   readonly keys: readonly string[];
   readonly overridable: boolean;
+  /**
+   * 可用性门（R159——可选；缺席 = 到达即可用）：入参 = routeEvent 头现算的
+   * 上下文位集；键命中且门开才派发。散置闸（教学键门 / ctrl+g / ctrl+v /
+   * chat 域门）在此单源收编——HUD / keymap-picker 据 when 门过滤可用动作
+   * （R158 / R153 消费）。
+   */
+  readonly when?: (ctx: InputContext) => boolean;
 }
+
+/**
+ * 主面保留键表（R161 ①——codex MAIN_RESERVED_BINDINGS，tui/src/keymap.rs:2961-2983
+ * 的 berry 对位六键：fixed.interrupt_or_quit / fixed.quit / fixed.paste_image 两形 /
+ * fixed.cycle_collaboration_mode / fixed.backtrack）。`/` `!` `@` `$` 四前缀是
+ * text 路派生态（保留形不入键册）；alt+← / → 空稿代理导航为派生位（R225）。
+ * 消费方 = 多遍冲突校验第二遍（主面唯一）与 leader 校验「主面保留键拒」引用。
+ */
+export const RESERVED_KEYS: readonly string[] = Object.freeze([
+  'ctrl+c',
+  'ctrl+d',
+  'ctrl+v',
+  'ctrl+alt+v',
+  'shift+tab',
+  'escape',
+]);
+
+/**
+ * 「无模态面」可用性门（R159——chat 域动作与 ctrl+g / ctrl+v 共用）：无弹层 /
+ * 无浮层 / 无 input-ask 应答窗 / 非回搜态。overlay 栈与弹层在层序上先于应用
+ * 动作键消费（结构性已隔），此处入位是门单源的诚实形——when 门直读亦成立。
+ */
+const noModalSurface = (ctx: InputContext): boolean =>
+  ctxClear(ctx, INPUT_CTX.POPUP, INPUT_CTX.OVERLAY, INPUT_CTX.INPUT_ASK, INPUT_CTX.SEARCHING_HISTORY);
+
+/**
+ * `?` 速查教学键可用性门（R159 × R161 ③）：无 overlay / 弹层 / input-ask /
+ * 回搜 / jump 待靶 + 空稿 + 闲态（与 leader 上下文门分门——leader 不看空稿与忙态；
+ * `?` 速查门暂维持现行七闸，去忙态闸归设计稿 B9 ShortcutsOverlay 同批）。
+ */
+const helpShortcutGate = (ctx: InputContext): boolean =>
+  ctxHas(ctx, INPUT_CTX.DRAFT_EMPTY) &&
+  ctxClear(
+    ctx,
+    INPUT_CTX.BUSY,
+    INPUT_CTX.INPUT_ASK,
+    INPUT_CTX.OVERLAY,
+    INPUT_CTX.POPUP,
+    INPUT_CTX.JUMP_PENDING,
+    INPUT_CTX.SEARCHING_HISTORY,
+  );
+
+/**
+ * leader 上下文门（R159 ③——2026-12-03 翻档对齐 codex KeymapContextSet）：
+ * 无 overlay / 弹层 / input-ask / 回搜 / jump 待靶即可 arm 或执行分支，**不看
+ * 草稿空否与任务运行态**（去空稿闸与忙态闸、保留模态闸）。arm 门与分支门同源。
+ */
+export const leaderContextGate = (ctx: InputContext): boolean =>
+  ctxClear(
+    ctx,
+    INPUT_CTX.OVERLAY,
+    INPUT_CTX.POPUP,
+    INPUT_CTX.INPUT_ASK,
+    INPUT_CTX.SEARCHING_HISTORY,
+    INPUT_CTX.JUMP_PENDING,
+  );
 
 /**
  * undo 缺省键集（R25 ⑤——对标 codex tui/src/keymap.rs:1884-1901）：alt+z（全
@@ -111,40 +240,48 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // resumeMain；win32 早退键不生效——SIGTSTP 非 Windows 语义。不可覆盖
   // 安全位族（与 interrupt/quit 同族——挂起是会话生命线交互））
   { id: 'global.suspend', scope: 'global', label: '挂起回 shell（ctrl+z）', keys: ['ctrl+z'], overridable: false },
-  // 模型循环（挂账解挂批 2026-09-15——ctrl+p 轮换会话模型；层③.5 应用动作路）
+  // 模型循环（挂账解挂批 2026-09-15——ctrl+p 轮换会话模型；层③.5 应用动作路）。
+  // R55 让位（终裁 30 ①——07 §4.1 L253 翻档注，2026-12-03 TUI 对标 Codex 批 3a）：
+  // ctrl+p 缺省键撤下让位 editor.history-prev / list.move-up；动作保留、可由用户
+  // 自绑（正门 ctrl+x m 与 /model）。无缺省键形 = keys 空集（keyText 诚实空串、
+  // /help 注记「未绑定」——editor.queue-followup 同律）
   {
     id: 'global.model-cycle',
     scope: 'global',
     label: '切换模型（下一轮对话起生效）',
-    keys: ['ctrl+p'],
+    keys: [],
     overridable: true,
   },
-  // 档位模式循环（2026-10-05 ZCode TUI 对标批增册至 31——shift+tab 轮换沙箱档位
-  // 模式：计划/Auto/YOLO 循环前进；与 ctrl+p model-cycle 同构循环族——模式词/
-  // 模型词两循环分立；数据源与 footer 行1 模式词同源单源（MODE_SHORT 换词表），
-  // 循环即时换词、不写盘（写盘正门仍是 /approval preset 等命令族——07 §4.1 R5
-  // 增册注）；可覆盖位——非「打断永可达」安全位族。2026-12-02 TUI 对标 Codex
-  // 批 R03：循环至 danger 先经确认闸（闸内聚在宿主装配动作体 selectSandbox
-  // ——本册只记键位；对标 codex 循环不含 Full Access，berry 循环含 danger 故设闸）
+  // 档位模式循环（2026-10-05 ZCode TUI 对标批增册；2026-12-03 3a R161 ①：自可覆盖位
+  // 改保留位 overridable: false——codex fixed.cycle_collaboration_mode，keymap.rs:2969-2972；
+  // 标签同步改权限档；循环至 danger 先经 R03 确认闸——闸内聚在宿主装配 selectSandbox）
   {
     id: 'global.mode-cycle',
     scope: 'global',
-    label: '循环切换沙箱模式（下一轮起生效）',
+    label: '循环切换权限档（进 danger 档先确认）',
     keys: ['shift+tab'],
+    overridable: false,
+  },
+  // 档位模式反向循环（2026-12-03 3a R156 ③——codex keymap.rs:1951-1952：缺省不绑供
+  // keybindings 自绑；onModeCycle(-1) 与正向同经 R03 danger 档确认闸）
+  {
+    id: 'global.mode-cycle-back',
+    scope: 'global',
+    label: '反向循环切换权限档（进 danger 档先确认）',
+    keys: [],
     overridable: true,
   },
-  // 闲态教学键（V-3 注⑦④——`?` 开 /help 帮助副屏）：**投影位**——`?` 是可打印
-  // 字符走 text 事件（引擎地面态恒产 text——key 路恒不命中），分诊真源在 backend
-  // 路由层 text 路（空稿闲态门控）；本条目仅供 /help 册与 keyText 可发现性投影，
-  // 绑定永不命中（overridable: false + 空键集防误配）。B4（2026-10-05 ZCode
-  // TUI 对标批）扩双面键集：'?', 'ctrl+x h'——后者是 leader 前缀键系复合投影
-  //（同下两席投影位；'?' 居首 = keyText 首键显示单源不随双面漂移）
+  // 快捷帮助（2026-12-03 3a R161 ③ 翻档：自「? 教学键投影位」改真绑定可配——
+  // codex composer.toggle_shortcuts，keymap.rs:1960-1963 两形 '?' / 'shift+/'；
+  // 'ctrl+x h' 复合投影串退席，leader 分支 h 仍映射同一动作体；backend text 路
+  // 按 keyText('global.help') 首键比对，改绑为 f1 等非单字符键后走 key 路 actionMatches）
   {
     id: 'global.help',
     scope: 'global',
     label: '打开快捷键帮助',
-    keys: ['?', 'ctrl+x h'],
-    overridable: false,
+    keys: ['?', 'shift+/'],
+    overridable: true,
+    when: helpShortcutGate,
   },
   // leader 前缀键分支投影三席（B4——2026-10-05 ZCode TUI 对标批增册至 33；
   // 挖掘 36 轮批 [2] 扩第三席 copy——增册至 37）：键串文法不扩——'ctrl+x b'
@@ -172,6 +309,25 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
     label: '打开模型选择页',
     keys: ['ctrl+x m'],
     overridable: false,
+  },
+  // 对话域（2026-12-03 3a R156 ①——codex ChatKeymap，keymap.rs:1943-1950）：
+  // 推理力度步进两席——仅无弹层/无浮层/无 input-ask/非回搜时生效（noModalSurface
+  // 门单源）；沿 THINKING_LEVELS 序步进、到边界 notify info、会话内级别不写盘
+  {
+    id: 'chat.decrease-reasoning-effort',
+    scope: 'chat',
+    label: '降低推理力度（会话级）',
+    keys: ['alt+,', 'shift+down'],
+    overridable: true,
+    when: noModalSurface,
+  },
+  {
+    id: 'chat.increase-reasoning-effort',
+    scope: 'chat',
+    label: '提高推理力度（会话级）',
+    keys: ['alt+.', 'shift+up'],
+    overridable: true,
+    when: noModalSurface,
   },
   // 思考块开关（批 10i——会话级折叠/展开）
   { id: 'thinking.toggle', scope: 'thinking', label: '思考块折叠/展开', keys: ['ctrl+t'], overridable: true },
@@ -209,26 +365,29 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
     keys: [],
     overridable: true,
   },
-  // 弹回排队末条（挖掘 47 轮件 A——codex edit_queued_message 对标：alt+↑ 收回
-  // 编辑末条在队文本件，操控件/图片件保守跳过；jobs 光标激活态让位面板上移
-  // ——键位裁决注 07 §4.1。增册至 40）
+  // 弹回排队末条（挖掘 47 轮件 A + 2026-12-03 3a R156 ②——codex edit_queued_message
+  // 对标，keymap.rs:1953）：alt+↑ 居首维持主提示，补 shift+left 别名（kitty 轨可达）；
+  // 非空稿弹回前先把现稿入输入史再替换（无损对齐——终裁 35 ③）；jobs 光标激活态
+  // alt+↑ 让位面板上移（键别分诊归 backend 层③.5）。when 门与 backend 弹回闭包
+  // 同判（应答窗 / 回搜态不弹）——分发经编辑器层④，闭包是该门的执法位
   {
     id: 'editor.queue-edit-last',
     scope: 'editor',
     label: '弹回排队末条（收回编辑）',
-    keys: ['alt+up'],
+    keys: ['alt+up', 'shift+left'],
     overridable: true,
+    when: (ctx) => ctxClear(ctx, INPUT_CTX.INPUT_ASK, INPUT_CTX.SEARCHING_HISTORY),
   },
-  // 剪贴板图片直贴（TUI 剪贴板图片直贴批——35 池件 2 + 39 轮 normalize_pasted_path
-  // 变体面）：ctrl+v 读剪贴板图入稿占位（读链/受理链双 DI 缝——缺席键不劫持）；
-  // 文本粘贴走 bracketed paste 通道零争键（cmd+v / ctrl+shift+v 不经本册位）。
-  // 增册至 41（07 §4.1 R5 词条同笔）
+  // 剪贴板图片直贴（TUI 剪贴板图片直贴批 + 2026-12-03 3a R161 ② 翻档：自可覆盖位改
+  // 保留位 overridable: false 并补 ctrl+alt+v 别名——codex fixed.paste_image 两键，
+  // keymap.rs:2967-2968；文本粘贴走 bracketed paste 通道零争键）
   {
     id: 'editor.paste-image',
     scope: 'editor',
     label: '粘贴剪贴板图片',
-    keys: ['ctrl+v'],
-    overridable: true,
+    keys: ['ctrl+v', 'ctrl+alt+v'],
+    overridable: false,
+    when: noModalSurface,
   },
   // 换行键集（R25 ③——codex keymap.rs:1970-1976 insert_newline 全列）：ctrl+j /
   // ctrl+m / shift+enter / alt+enter 另含裸 Enter 与提交键共用（共键放行重叠
@@ -244,7 +403,14 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   },
   // 外部编辑器（挖掘 31 轮 [9]——codex external_editor 对标：ctrl+g 挂起主屏
   // 交出子进程，草稿播种临时 .md、退出读回整替；规范 07 §5 词条）
-  { id: 'editor.external-edit', scope: 'editor', label: '用外部编辑器编辑草稿', keys: ['ctrl+g'], overridable: true },
+  {
+    id: 'editor.external-edit',
+    scope: 'editor',
+    label: '用外部编辑器编辑草稿',
+    keys: ['ctrl+g'],
+    overridable: true,
+    when: noModalSurface,
+  },
   // undo / redo（R25 ⑤——codex keymap.rs:1884-1901 缺省键族；键集按平台档铸
   // ——undoDefaultKeys / redoDefaultKeys 两纯函数单源，测试显式注入平台控矩阵）
   { id: 'editor.undo', scope: 'editor', label: '撤销', keys: undoDefaultKeys(), overridable: true },
@@ -295,8 +461,25 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   // kill-ring 消费键（R3 批 10j——kill 族键位即上方词删/行删既有条目，入环是行为升级非新键）
   { id: 'editor.yank', scope: 'editor', label: '粘贴最近 kill 段', keys: ['ctrl+y'], overridable: true },
   { id: 'editor.yank-pop', scope: 'editor', label: '环游标步进替换', keys: ['alt+y'], overridable: true },
-  { id: 'editor.history-prev', scope: 'editor', label: '上一条历史', keys: ['up'], overridable: true },
-  { id: 'editor.history-next', scope: 'editor', label: '下一条历史', keys: ['down'], overridable: true },
+  // 翻阅两席（R55——07 §4.1 L211 R55 翻档注：↑/↓ 翻阅许可 = 草稿空，或光标在
+  // 全文首／末且文本等于上次召回条目）；ctrl+p / ctrl+n 入两席（codex editor
+  // move_up = Up / ctrl+p、move_down = Down / ctrl+n——keymap.rs:1979-1980；
+  // global.model-cycle 撤下 ctrl+p 缺省让位——终裁 30 ①）。回搜态内 ↑/↓ 兼作步进
+  //（不另立册目——挖掘 31 轮 [3]）
+  {
+    id: 'editor.history-prev',
+    scope: 'editor',
+    label: '上一条历史',
+    keys: ['up', 'ctrl+p'],
+    overridable: true,
+  },
+  {
+    id: 'editor.history-next',
+    scope: 'editor',
+    label: '下一条历史',
+    keys: ['down', 'ctrl+n'],
+    overridable: true,
+  },
   // 历史回搜两席（挖掘 31 轮 [3]——codex history_search 对标）：ctrl+r 开搜
   // 兼向旧步进双义（codex 同形）、ctrl+s 向新步进；↑/↓ 搜索态内经既有
   // history-prev/next 册位兼作步进（不另立册目）
@@ -374,6 +557,58 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   },
   { id: 'mode.paste', scope: 'mode', label: '贴寄存器（p 后 / P 前）', keys: ['p', 'P'], overridable: false },
   { id: 'mode.undo', scope: 'mode', label: '撤销（普通态）', keys: ['u'], overridable: false },
+  // 列表导航域十席（2026-12-03 3a R157——codex ListKeymap，keymap.rs:2182-2204）：
+  // R09 作用域机制落地前以投影位先入册（overridable: false，不参与主面冲突倒排；
+  // 分诊真源 = keys/list-nav.ts，由 SelectPanel / picker 族 / popup 统一消费；
+  // 可搜索面裸字母 j / k 入 query 不作导航）。r-023 同键异义账：list.move-up
+  // ctrl+p vs editor.history-prev（作用域隔离）
+  {
+    id: 'list.move-up',
+    scope: 'list',
+    label: '列表上一项',
+    keys: ['up', 'ctrl+p', 'ctrl+k', 'k'],
+    overridable: false,
+  },
+  {
+    id: 'list.move-down',
+    scope: 'list',
+    label: '列表下一项',
+    keys: ['down', 'ctrl+n', 'ctrl+j', 'j'],
+    overridable: false,
+  },
+  { id: 'list.move-left', scope: 'list', label: '列表向左切换', keys: ['left', 'ctrl+h'], overridable: false },
+  { id: 'list.move-right', scope: 'list', label: '列表向右切换', keys: ['right', 'ctrl+l'], overridable: false },
+  { id: 'list.page-up', scope: 'list', label: '列表上翻页', keys: ['pageup', 'ctrl+b'], overridable: false },
+  { id: 'list.page-down', scope: 'list', label: '列表下翻页', keys: ['pagedown', 'ctrl+f'], overridable: false },
+  { id: 'list.jump-top', scope: 'list', label: '列表跳至首项', keys: ['home'], overridable: false },
+  { id: 'list.jump-bottom', scope: 'list', label: '列表跳至末项', keys: ['end'], overridable: false },
+  { id: 'list.accept', scope: 'list', label: '列表选定当前项', keys: ['enter'], overridable: false },
+  { id: 'list.cancel', scope: 'list', label: '列表取消关闭', keys: ['escape'], overridable: false },
+  // 分页器域九席（2026-12-03 3a R157——codex PagerKeymap，keymap.rs:2159-2181）：
+  // R09 作用域机制落地前以投影位先入册（overridable: false，不参与主面冲突倒排；
+  // 分诊真源 = ScrollView 与只读 viewer 族；esc 收屏维持 berry 既有律、/history 内
+  // esc 例外为进/退浏览见 R183；/jobs 例外维持 ctrl+c 打断）
+  { id: 'pager.scroll-up', scope: 'pager', label: '视口上滚一行', keys: ['up', 'k'], overridable: false },
+  { id: 'pager.scroll-down', scope: 'pager', label: '视口下滚一行', keys: ['down', 'j'], overridable: false },
+  {
+    id: 'pager.page-up',
+    scope: 'pager',
+    label: '视口上翻整页',
+    keys: ['pageup', 'shift+space', 'ctrl+b'],
+    overridable: false,
+  },
+  {
+    id: 'pager.page-down',
+    scope: 'pager',
+    label: '视口下翻整页',
+    keys: ['pagedown', 'space', 'ctrl+f'],
+    overridable: false,
+  },
+  { id: 'pager.half-page-up', scope: 'pager', label: '视口上翻半页', keys: ['ctrl+u'], overridable: false },
+  { id: 'pager.half-page-down', scope: 'pager', label: '视口下翻半页', keys: ['ctrl+d'], overridable: false },
+  { id: 'pager.jump-top', scope: 'pager', label: '视口跳至顶部', keys: ['home'], overridable: false },
+  { id: 'pager.jump-bottom', scope: 'pager', label: '视口跳至底部', keys: ['end'], overridable: false },
+  { id: 'pager.close', scope: 'pager', label: '关闭只读查看页', keys: ['q', 'ctrl+c'], overridable: false },
 ];
 
 /**
@@ -469,9 +704,12 @@ export function keyEventToBinding(ev: KeyInput): string | null {
   return prefix + lower;
 }
 
-/** 拒载形（四形——见件头注；detail 为点名文案） */
+/**
+ * 拒载形（五形——R161 ④ 2026-12-03 翻档自四形扩五形，增 printable-reserved；
+ * detail 为点名文案）。
+ */
 export interface KeybindingRejection {
-  readonly kind: 'unknown-action' | 'not-overridable' | 'malformed-binding' | 'conflict';
+  readonly kind: 'unknown-action' | 'not-overridable' | 'malformed-binding' | 'printable-reserved' | 'conflict';
   readonly actionId?: string;
   readonly binding?: string;
   readonly detail: string;
@@ -487,15 +725,44 @@ export interface ResolvedKeybindings {
 const CATALOG_BY_ID: ReadonlyMap<string, ActionDef> = new Map(ACTION_CATALOG.map((def) => [def.id, def]));
 
 /**
+ * `global.help` 覆盖仍禁止的四枚前缀触发符（07 篇 L253 R161 勘正）：
+ * `global.help` 强制经 `helpShortcutGate` 空稿门控，豁免常规 printable-reserved
+ * 拒载以允许绑定 `?`、`f` 等未冲突单字符走 text 路（撞 `mode` 域等仍由冲突检测把关）；
+ * 但仍拒 `/`、`!`、`@`、`$`，避免抢占斜杠命令、shell 直达与提及补全入口。
+ */
+const HELP_PREFIX_TRIGGER_KEYS: ReadonlySet<string> = new Set(['/', '!', '@', '$']);
+
+/**
+ * 可打印保留键判（R161 ④——codex tui/src/keymap.rs:2270-2278）：无 ctrl / alt /
+ * meta 修饰的单字符键串（含 `shift+单字符`，如 `shift+a` / `shift+/`）即属可打印
+ * 键，保留给文本输入面。具名键（f1 / enter / shift+tab 等）非单字符不受此判。
+ */
+export function isPrintableReservedBinding(binding: string): boolean {
+  return /^(?:shift\+)?\S$/.test(binding);
+}
+
+/** 作用域是否参与主面冲突倒排（list / pager 为副屏与浮层投影域——R09 作用域机制落地前，层序已结构性隔离〔overlay / 副屏先于主面消费〕，不入主面冲突表以免同键异义投影位误拒主面覆盖） */
+function isMainConflictScope(scope: ActionScope): boolean {
+  return scope !== 'list' && scope !== 'pager';
+}
+
+/**
  * 用户覆盖解析 + 校验（纯函数——装配面与测试直锁消费）。
  *
- * 冲突判据：把「缺省册 + 已受理覆盖」全量倒排成 键 → 动作集；某键的动作集
- * 超过一个时，与缺省册该键的动作集整集对拍——**恰等**才放行（缺省册既有
- * 的分层消耦双绑〔ctrl+d〕是既定形），否则该键上所有覆盖条目全数拒载
- * （回退缺省键位，点名冲突对）。
+ * 校验序（R161 ④ 五形拒载闭集）：
+ * 1. 预检四形：未知动作（unknown-action）/ 不可覆盖（not-overridable——含
+ *    RESERVED_KEYS 对应的固定动作）/ 畸形键串（malformed-binding）/ 可打印保留
+ *    （printable-reserved——覆盖为无 ctrl/alt/meta 修饰的单字符或 shift+单字符即拒；
+ *    册内缺省非覆盖位不经此；history 域只读副屏的 text 路镜像键豁免——codex
+ *    keymap.rs:2270-2278 的可打印保留只辖 composer 语境动作，非全册）；
+ * 2. 冲突检测：把主面域「缺省册 + 已受理覆盖」全量倒排成 键 → 动作集；某键的
+ *    动作集超 1 且与缺省册该键既有集不等时，该键上所有覆盖条目全数拒载（回退
+ *    缺省键位，点名冲突对）。RESERVED_KEYS 六键各有不可覆盖缺省持有者，覆盖落
+ *    其上必越集——保留键保护由整集对拍律天然成立（R152 多遍校验第二遍落地后
+ *    改显式引用）。
  */
 export function resolveKeybindings(overrides?: Readonly<Record<string, string>>): ResolvedKeybindings {
-  // 第一步：逐条预检（未知动作 / 不可覆盖 / 畸形键串——此三形只涉单条，直接拒）
+  // 第一步：逐条预检（未知动作 / 不可覆盖 / 畸形键串 / 可打印保留——只涉单条，直接拒）
   const staged = new Map<string, string>(); // 已预检受理的覆盖（动作 → 键串）
   const rejections: KeybindingRejection[] = [];
   if (overrides !== undefined) {
@@ -514,7 +781,31 @@ export function resolveKeybindings(overrides?: Readonly<Record<string, string>>)
           kind: 'malformed-binding',
           actionId,
           binding,
-          detail: `键串 ${binding} 不合文法（ctrl+alt+shift+ 修饰序 + 单字符/具名键）`,
+          detail: `键串 ${binding} 不合文法（ctrl+alt+meta+shift+ 修饰序 + 单字符/具名键）`,
+        });
+        continue;
+      }
+      // 第五形拒载 printable-reserved（R161 ④ + 07 篇 L253 勘正）：覆盖为无
+      // ctrl/alt/meta 修饰的单字符（含 shift+字母）即拒；两处豁免：
+      // ① history 域只读副屏 text 路镜像键；
+      // ② global.help（强制空稿门控不抢正文输入，支持未冲突单字符覆盖如 '?' / 'f'，
+      //   但仍拒 '/' / '!' / '@' / '$' 四前缀触发符免抢命令/shell/提及入口）
+      if (actionId === 'global.help') {
+        if (HELP_PREFIX_TRIGGER_KEYS.has(binding)) {
+          rejections.push({
+            kind: 'printable-reserved',
+            actionId,
+            binding,
+            detail: `键串 ${binding} 不可绑定到 ${actionId}：前缀触发符保留给命令/shell/提及入口`,
+          });
+          continue;
+        }
+      } else if (def.scope !== 'history' && isPrintableReservedBinding(binding)) {
+        rejections.push({
+          kind: 'printable-reserved',
+          actionId,
+          binding,
+          detail: `键串 ${binding} 不可绑定到 ${actionId}：可打印键保留给文本输入`,
         });
         continue;
       }
@@ -522,22 +813,25 @@ export function resolveKeybindings(overrides?: Readonly<Record<string, string>>)
     }
   }
 
-  // 第二步：冲突检测（键 → 动作集整集对拍缺省册）
+  // 第二步：冲突检测（主面域键 → 动作集整集对拍缺省册）
   const keysByAction = new Map<string, readonly string[]>(ACTION_CATALOG.map((def) => [def.id, def.keys]));
   if (staged.size > 0) {
     for (const [actionId, binding] of staged) keysByAction.set(actionId, [binding]);
-    // 倒排：键 → 动作集（受理后的全量形）
+    // 倒排：键 → 动作集（主面域受理后的全量形——list/pager 投影域不入主面冲突表）
     const actionsByBinding = new Map<string, Set<string>>();
     for (const [actionId, keys] of keysByAction) {
+      const def = CATALOG_BY_ID.get(actionId);
+      if (def !== undefined && !isMainConflictScope(def.scope)) continue;
       for (const key of keys) {
         const set = actionsByBinding.get(key) ?? new Set<string>();
         set.add(actionId);
         actionsByBinding.set(key, set);
       }
     }
-    // 缺省册倒排（对拍基准——不随覆盖动）
+    // 缺省册倒排（主面域对拍基准——不随覆盖动）
     const defaultActionsByBinding = new Map<string, Set<string>>();
     for (const def of ACTION_CATALOG) {
+      if (!isMainConflictScope(def.scope)) continue;
       for (const key of def.keys) {
         const set = defaultActionsByBinding.get(key) ?? new Set<string>();
         set.add(def.id);
@@ -600,6 +894,19 @@ export class Keymap {
     return binding !== null && (this.keysByAction.get(actionId)?.includes(binding) ?? false);
   }
 
+  /**
+   * 可用性门判（R159——ActionDef.when）：动作在册且 when 在场按上下文位集判；
+   * when 缺席或未知动作恒可用（门只收编在册声明——未声明门的动作到达即可用）。
+   */
+  actionAvailable(actionId: string, ctx: InputContext): boolean {
+    return CATALOG_BY_ID.get(actionId)?.when?.(ctx) ?? true;
+  }
+
+  /** 键命中 ∧ 可用性门开（routeEvent 层③.5 应用动作键的派发判据——ctx 头部现算一次） */
+  actionMatchesWhen(ev: KeyInput, actionId: string, ctx: InputContext): boolean {
+    return this.actionMatches(ev, actionId) && this.actionAvailable(actionId, ctx);
+  }
+
   /** 动作当前首键名（显示面单源——覆盖后随动；未知动作返空串） */
   keyText(actionId: string): string {
     return this.keysByAction.get(actionId)?.[0] ?? '';
@@ -629,6 +936,7 @@ export class Keymap {
    */
   actionOccupying(binding: string): ActionView | null {
     for (const view of this.actions) {
+      if (!isMainConflictScope(view.scope)) continue; // list/pager 副屏与浮层投影域不占主面键
       if (view.keys.includes(binding)) return view;
     }
     return null;

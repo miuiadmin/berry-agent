@@ -101,7 +101,7 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
 用法：berry [命令] [旗标]
 
 命令：
-  （无参）                TUI 主入口：直进对话
+  ["<prompt>"]            TUI 主入口：直进对话（可选初始提示词；落入当前目录最新会话）
   run "<message>"         单次执行：一轮对话 → stdout 输出结果（"-" = 从 stdin 读全文作消息体：berry run - < file；字面 "-" 用 berry run -- -）
   serve                   常驻宿主（stdio JSONL；serve status / serve stop 管理动词）
   mcp                     MCP server 包装形态（bare）；mcp list/add/remove = MCP 客户端管理族
@@ -164,10 +164,14 @@ export async function dispatchCli(
     return 0;
   }
 
-  // TUI 入口非 TTY 卫兵（07 §5 单源：stdin 或 stdout 非 TTY 即触发）
+  // TUI 入口非 TTY 卫兵（07 §5 单源 + R61 L809 对端：无参及带初始 prompt 形皆退 2 并指引 run/serve）
   if (command.kind === 'tui' && (!env.stdinIsTTY || !env.stdoutIsTTY)) {
+    const runExample =
+      command.flags.initialPrompt !== undefined
+        ? `berry run ${JSON.stringify(command.flags.initialPrompt)}`
+        : 'berry run "<message>"';
     env.writeErr(
-      '非交互环境（stdin/stdout 非 TTY）——无参 TUI 主入口不适用于管道/CI；改用 `berry run "<message>"` 单发或 `berry serve` 常驻。',
+      `非交互环境（stdin/stdout 非 TTY）——TUI 主入口不适用于管道/CI；改用 \`${runExample}\` 单发或 \`berry serve\` 常驻。`,
     );
     return 2;
   }

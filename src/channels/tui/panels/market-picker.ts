@@ -28,6 +28,7 @@ import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/ind
 import { fitLine, fitRowSegments } from '../row-segments.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import {
   activeRowStyleOf,
   activeSecondaryStyleOf,
@@ -317,19 +318,20 @@ export class MarketPicker implements OverlayContent {
         return true;
       }
       if (this.model.rows.length > 0) {
-        if (isPlainKey(k, 'up')) {
+        const nav = listActionOf(k);
+        if (nav === 'move-up') {
           this.moveCursor(-1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
           this.moveCursor(1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
+        if (nav === 'page-up') {
           this.moveCursor(-this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
+        if (nav === 'page-down') {
           this.moveCursor(this.viewportHeight);
           return true;
         }

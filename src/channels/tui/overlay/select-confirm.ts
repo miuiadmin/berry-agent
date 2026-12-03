@@ -36,6 +36,7 @@ import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import type { CellStyle } from '../../engine/index.js';
 import { ellipsize } from '../../engine/index.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import { fitRowSegments } from '../row-segments.js';
 import {
   activeRowStyleOf,
@@ -252,60 +253,66 @@ export class SelectPanel implements Renderable, ViewportCapAware {
     }
   }
 
-  /** 事件分发：完成态静默；↑/↓ 循环移动、pagedown/pageup/home/end 直达翻页、Enter 选定、Esc 取消 */
+  /**
+   * 事件分发：完成态静默；消费 list 键面单源（R157——↑/ctrl+p/ctrl+k/k 循环上移、
+   * ↓/ctrl+n/ctrl+j/j 循环下移、pgup/ctrl+b 与 pgdn/ctrl+f 翻页、home/end 首末、
+   * enter 选定、esc 取消）；ctrl+d 保守收层转 onQuit、ctrl+c 走结算钩。
+   */
   handleEvent(event: InputEvent): boolean {
-    const e = asKey(event);
-    if (e === null) return true; // 面板占焦——非键事件（文本 / IME / 粘贴）层内终局
-    if (e.phase === 'release' || this.done) return true;
-    if (e.ctrl || e.alt || e.shift || e.meta) {
-      // ctrl+d 例外（副屏件族「先收屏再转 onQuit」同路）：与 esc 同路保守收层
-      // （select = ''——撤销面同语义）后转装配退出柄；ctrl+c 走结算钩（R26 ③
-      // ——生产路经路由层① 先交 onInterruptKey，此处是直调面防御位：同路保守
-      // 收层）；其余修饰键维持纯吞（模态独占不穿透主屏键路）
-      if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'd') {
-        this.finish(SELECT_CANCELLED);
-        this.onQuit?.();
-      } else if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') {
-        this.onInterruptKey();
+    if (this.done) return true;
+    // kitty disambiguate 轨裸字母走 text 事件：非可搜索面裸 j / k 同 list 导航
+    if (event.kind === 'text') {
+      if (event.text === 'k') {
+        this.activeIndex = this.activeIndex === 0 ? this.options.length - 1 : this.activeIndex - 1;
+      } else if (event.text === 'j') {
+        this.activeIndex = this.activeIndex === this.options.length - 1 ? 0 : this.activeIndex + 1;
       }
       return true;
     }
-    if (e.key === 'up') {
-      this.activeIndex = this.activeIndex === 0 ? this.options.length - 1 : this.activeIndex - 1;
-      return true;
-    }
-    if (e.key === 'down') {
-      this.activeIndex = this.activeIndex === this.options.length - 1 ? 0 : this.activeIndex + 1;
-      return true;
-    }
-    // 翻页键族（pagedown/pageup/home/end——与 TUI 其余选择器键面对齐）：直达
-    // 键语义，越界钳首末不循环（循环节律保留在 ↑/↓ 单步键——两族分立）。
-    // 页幅 = 取景窗行数（view() 单源）：窗口化 = 窗行（视口一屏恰一翻）；
-    // 未窗口化 = 全集行数（无帽直用形恒满高——全集即一页的视口行数量级）。
-    // 取景跟随零改：view() 居中钳以 activeIndex 为锚——翻页后自动重取景。
-    if (e.key === 'pagedown' || e.key === 'pageup') {
-      const page = Math.max(1, this.view().count); // 空集窗行下限 1 兜底
-      const next = this.activeIndex + (e.key === 'pagedown' ? page : -page);
-      this.activeIndex = Math.min(Math.max(0, next), Math.max(0, this.options.length - 1));
-      return true;
-    }
-    if (e.key === 'home') {
-      this.activeIndex = 0;
-      return true;
-    }
-    if (e.key === 'end') {
-      this.activeIndex = Math.max(0, this.options.length - 1); // 空集防御（-1 → 0 钳位）
-      return true;
-    }
-    if (e.key === 'enter') {
-      this.finish(this.options[this.activeIndex]?.value ?? SELECT_CANCELLED);
-      return true;
-    }
-    if (e.key === 'escape') {
+    const e = asKey(event);
+    if (e === null) return true; // 面板占焦——非键事件（IME / 粘贴）层内终局
+    if (e.phase === 'release') return true;
+    // 保留键优先：ctrl+d 保守收层转 onQuit；ctrl+c 走结算钩（R26 ③ 直调面防御位）
+    if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'd') {
       this.finish(SELECT_CANCELLED);
+      this.onQuit?.();
       return true;
     }
-    return true; // 其余键层内终局（模态独占——不穿透）
+    if (e.ctrl && !e.alt && !e.shift && !e.meta && e.key === 'c') {
+      this.onInterruptKey();
+      return true;
+    }
+    const action = listActionOf(e);
+    switch (action) {
+      case 'move-up':
+        this.activeIndex = this.activeIndex === 0 ? this.options.length - 1 : this.activeIndex - 1;
+        return true;
+      case 'move-down':
+        this.activeIndex = this.activeIndex === this.options.length - 1 ? 0 : this.activeIndex + 1;
+        return true;
+      case 'page-up':
+      case 'page-down': {
+        // 翻页键族（pagedown/pageup/ctrl+f/ctrl+b）：直达键语义，越界钳首末不循环
+        const page = Math.max(1, this.view().count); // 空集窗行下限 1 兜底
+        const next = this.activeIndex + (action === 'page-down' ? page : -page);
+        this.activeIndex = Math.min(Math.max(0, next), Math.max(0, this.options.length - 1));
+        return true;
+      }
+      case 'jump-top':
+        this.activeIndex = 0;
+        return true;
+      case 'jump-bottom':
+        this.activeIndex = Math.max(0, this.options.length - 1); // 空集防御（-1 → 0 钳位）
+        return true;
+      case 'accept':
+        this.finish(this.options[this.activeIndex]?.value ?? SELECT_CANCELLED);
+        return true;
+      case 'cancel':
+        this.finish(SELECT_CANCELLED);
+        return true;
+      default:
+        return true; // 其余键（含横向键与未绑修饰键）层内终局（模态独占——不穿透）
+    }
   }
 
   /** 单次完成路（触发后锁完成态） */

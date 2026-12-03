@@ -115,6 +115,39 @@ describe('动词分派与守卫折文本', () => {
     expect(svc.added).toEqual([{ name: 'k', schedule: 'daily@09:30', prompt: 'p', cwd: '/tmp', enabled: true }]);
   });
 
+  it('R68 共享分词器接入：--cwd=/tmp 等值形与裸 -- 终结符', async () => {
+    const svc = fakeService();
+    const out = await runTickCommand(
+      ['add', 'k2', 'daily@09:30', '--cwd=/tmp', '--enable', '--', '--literal-prompt'],
+      deps(svc, fakeEngine()),
+    );
+    expect(out).toContain('已建任务 k2');
+    expect(svc.added).toEqual([
+      { name: 'k2', schedule: 'daily@09:30', prompt: '--literal-prompt', cwd: '/tmp', enabled: true },
+    ]);
+    // R68 激活 args.raw（D-4）：未闭合引号命中 unclosed-quote 中文拒载、合法引号原文保留空格
+    const unclosed = await runTickCommand(
+      ['add', 'k3', 'daily@09:30', '巡查', '--cwd', '/tmp'],
+      deps(svc, fakeEngine()),
+      'add k3 daily@09:30 --cwd "/tmp',
+    );
+    expect(unclosed).toContain('引号不闭合');
+    expect(svc.added).toHaveLength(1);
+    const okRaw = await runTickCommand(
+      ['add', 'k4', 'daily@09:30', '早报 汇总'],
+      deps(svc, fakeEngine()),
+      '  add\tk4  "daily@09:30" "早报 汇总" --cwd="/var/tmp" --enable',
+    );
+    expect(okRaw).toContain('已建任务 k4');
+    expect(svc.added[1]).toEqual({
+      name: 'k4',
+      schedule: 'daily@09:30',
+      prompt: '早报 汇总',
+      cwd: '/var/tmp',
+      enabled: true,
+    });
+  });
+
   it('add 守卫错折 SCHEDULER_ 文本（不抛）', async () => {
     const svc = fakeService();
     svc.addJob = () => {

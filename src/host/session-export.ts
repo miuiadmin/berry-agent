@@ -223,7 +223,9 @@ export type SessionExportFlagScan =
 
 /**
  * `--format` 值旗标扫描纯函数（05 §5.1 载体射界条款——旗标知识归命令件单源，
- * 与 SESSION_EXPORT_USAGE 同源位；CLI 解析层与 TUI 装配位两解析层共调）。
+ * 与 SESSION_EXPORT_USAGE 同源位；**CLI 解析层专用**——TUI 装配位自 R68 起改走
+ * 共享分词器 parseCommandArgs，CLI 层 `--` 解析与通道命令面分立不合并——双面
+ * 分立随既有 --namespace 先例）。
  *
  * - 只认 `--format` 值旗标：消费下一词为值（不以 `--` 起头且非空串）；重复
  *   出现 last-wins；剥后其余词（含其他 `--` 词与裸 `--`）原样留 rest——本
@@ -405,27 +407,31 @@ function foldNote(mark: string, text: string): string {
 }
 
 /**
- * 图片占位行文案（03 §10.4 剪贴板附件批注⑦——markdown 导出与 TUI transcript
- * joinTextBlocks 两面同律）：image/image-ref 块降本占位行——每块一行、图序
- * 保留、与文本段按 content 块序交织（导出正文 = 可读对话面，图以占位在场非
- * 静默丢失）。
+ * 图片占位行文案构造（03 §10.4 剪贴板附件批注⑦ + 07 §4.1 L194 R67 编号形——
+ * markdown 导出与 TUI transcript joinTextBlocks 两面同律）：image/image-ref 块
+ * 按该消息内图序 1 起降 `[图片 #N]` 占位行——每块一行、图序保留、与文本段按
+ * content 块序交织（导出正文 = 可读对话面，图以占位在场非静默丢失）。
  */
-const IMAGE_PLACEHOLDER_LINE = '[图片]';
+function imagePlaceholderLine(index: number): string {
+  return `[图片 #${index}]`;
+}
 
 /**
  * 内容块数组 → 正文文本（text 块逐段消毒、thinking 不入正文；image/image-ref
- * 块降「[图片]」占位行〔03 §10.4 剪贴板附件批注⑦——markdown 导出占位形与
- * TUI joinTextBlocks 同律〕；消毒保 \n\n 段落拼接形）。
+ * 块降「[图片 #N]」占位行〔03 §10.4 剪贴板附件批注⑦ + R67——markdown 导出占位
+ * 形与 TUI joinTextBlocks 同律〕；消毒保 \n\n 段落拼接形）。
  */
 function textOf(content: string | readonly ContentBlock[]): string {
   if (typeof content === 'string') return sanitizeBodyText(content);
   const parts: string[] = [];
+  let imageSeq = 0; // 该消息内图序（1 起——R67 同律）
   for (const block of content) {
     if (block.type === 'text') parts.push(sanitizeBodyText(block.text));
-    // 图块占位：image 与 image-ref 引用块同降「[图片]」占位行〔03 §10.4
-    // 剪贴板附件批注⑦——markdown 导出占位形与 TUI joinTextBlocks 同律〕
+    // 图块占位：image 与 image-ref 引用块同降「[图片 #N]」占位行〔03 §10.4
+    // 剪贴板附件批注⑦ + R67——markdown 导出占位形与 TUI joinTextBlocks 同律〕
     else if (block.type === 'image' || block.type === 'image-ref') {
-      parts.push(IMAGE_PLACEHOLDER_LINE);
+      imageSeq += 1;
+      parts.push(imagePlaceholderLine(imageSeq));
     }
   }
   return parts.join('\n\n');

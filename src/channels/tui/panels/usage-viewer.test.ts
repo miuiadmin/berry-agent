@@ -123,7 +123,7 @@ describe('UsageViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C 打断收 sessionId、Ctrl+D 先收屏再退出柄', () => {
+  it('Ctrl+C 收屏不打断、Ctrl+D 半页下不退出（R157 只读 viewer 族定值）', () => {
     const onInterrupt = vi.fn();
     const calls: string[] = [];
     const viewer = new UsageViewer({
@@ -133,10 +133,11 @@ describe('UsageViewer 副屏件', () => {
       onInterrupt,
       onQuit: () => calls.push('quit'),
     });
-    viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-9');
     viewer.handleEvent(k('d', { ctrl: true }));
-    expect(calls).toEqual(['exit', 'quit']);
+    expect(calls).toEqual([]);
+    viewer.handleEvent(k('c', { ctrl: true }));
+    expect(onInterrupt).not.toHaveBeenCalled();
+    expect(calls).toEqual(['exit']);
   });
 });
 

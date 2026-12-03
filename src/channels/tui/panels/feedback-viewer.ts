@@ -12,8 +12,9 @@
  *   reason=error 腿（agent_end failed 的持久化形）——同轮去重（同轮已有
  *   错误消息正文则不重复合成收尾条目）；
  * - **静态行集 + 退出键面**：快照档同 HelpViewer/GuideViewer（开屏一次扫描，
- *   面板期不追新）；q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程——副屏键面
- *   三件套同律；另加 **e = 导出诊断包**（回执行落尾段后跳尾立现）。
+ *   面板期不追新）；q/Esc 收屏、Ctrl+C 收屏不打断、Ctrl+D 半页下（R157 只读
+ *   viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）；另加 **e = 导出诊断包**
+ *   （回执行落尾段后跳尾立现）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize, sanitizeDisplayText } from '../../engine/index.js';
@@ -338,11 +339,8 @@ export function renderFeedbackDiagnosticReport(input: {
  * （开屏扫描一次——data 留柄仅为 e 动作后重建行集，无任何外部柄）。
  */
 export class FeedbackViewer extends ScrollView implements OverlayContent {
-  private readonly sessionId: string;
   private readonly onExport: (() => string) | undefined;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 退出闭锁（同批多事件只退一次——q 与 Esc 竞发防御位） */
   private exited = false;
   /** 导出回执（null = 未导出——e 动作后在场，重建行集时并入尾段） */
@@ -358,11 +356,8 @@ export class FeedbackViewer extends ScrollView implements OverlayContent {
     // weakRule 在场整行弱线色、键缺席回退 dim）
     const theme = options.theme ?? DEFAULT_THEME;
     super({ hangingIndent: true, lineStyle: weakLineStyle(theme) });
-    this.sessionId = options.sessionId;
     this.onExport = options.onExport;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.data = options.data;
     this.headStyle = headStyleOf(theme);
     this.setLines(buildFeedbackLines(options.data));
@@ -396,15 +391,11 @@ export class FeedbackViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（滤 kitty release——同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {

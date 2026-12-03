@@ -816,7 +816,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         (lines) =>
           lines.some((line) => line.includes('切换会话')) && // R34 标题行
           lines.some((line) => line.includes('输入以搜索')) && // R34 独立搜索行占位
-          lines.some((line) => line.includes('● e2e历史会话') && line.includes('e2ehist')),
+          lines.some((line) => line.includes('● e2e历史会话')), // R174：短 id 移入 ctrl+e 展开详情块，标题行保活跃位与标题
       );
       sendKey(session.name, 'Escape'); // R10/R183：列表态裸 q 归搜索输入，空查询 Esc 收屏
       await waitForScreen(

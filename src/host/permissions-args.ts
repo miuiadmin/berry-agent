@@ -21,6 +21,7 @@
  * 行 / parse_permission_profile_args「Usage:」行与「Unexpected … argument」行；
  * 失败 retain_input_after_failed_permission_selection）。
  */
+import { parseCommandArgs } from '../contracts/index.js';
 import { SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
@@ -52,37 +53,38 @@ export type PermissionsArgsParse =
 
 /**
  * 内联实参解析 + 校验（纯函数）：位置参数至多一枚 = 档位（SANDBOX_MODES 闭集，
- * 大小写敏感——机器面枚举字面不猜不归一）；旗标恰 `--approval-policy=<值>` 形
- * （缺 = 段 / 空值 / 重复出现 / 未知旗标皆用法错——歧义输入不取后者覆盖）。
+ * 大小写敏感——机器面枚举字面不猜不归一）；旗标恰 `--approval-policy=<值>` 或
+ * `--approval-policy <值>` 形（缺值 / 空值 / 重复出现 / 未知旗标皆用法错——歧义
+ * 输入不取后者覆盖）。支持原始串 `string`（激活 `unclosed-quote` 严格切词）或
+ * 已切词数组 `readonly string[]`（兼容既有单测与调用方）。
  * 失败回执 = 一句事实 + 可用清单 + 用法行（规范「校验失败回执带可用清单」）。
  */
-export function parsePermissionsArgs(argv: readonly string[]): PermissionsArgsParse {
-  let tier: SandboxMode | undefined;
-  let policy: ApprovalPolicyMode | undefined;
-  for (const token of argv) {
-    if (token.startsWith('--')) {
-      // 旗标分派：恰 --approval-policy 一枚；值经 = 段携带
-      const eq = token.indexOf('=');
-      const flag = eq === -1 ? token : token.slice(0, eq);
-      if (flag !== POLICY_FLAG) {
-        return {
-          ok: false,
-          message: `未知参数「${token}」——可用参数：${POLICY_FLAG}=<ask|never>\n${PERMISSIONS_USAGE}`,
-        };
-      }
-      if (policy !== undefined) {
-        return { ok: false, message: `参数重复：「${POLICY_FLAG}」只给一次\n${PERMISSIONS_USAGE}` };
-      }
-      const value = eq === -1 ? '' : token.slice(eq + 1);
-      if (!APPROVAL_POLICY_VALUES.includes(value as ApprovalPolicyMode)) {
-        return {
-          ok: false,
-          message: `未知审批策略「${value}」——可用：${APPROVAL_POLICY_VALUES.join(' | ')}（形：${POLICY_FLAG}=<策略>）\n${PERMISSIONS_USAGE}`,
-        };
-      }
-      policy = value as ApprovalPolicyMode;
-      continue;
+export function parsePermissionsArgs(argv: readonly string[] | string): PermissionsArgsParse {
+  // 共享分词器（R68——03 §2.2 批注）：统一处理原始串引号闭合、`--approval-policy=<值>` /
+  // `--approval-policy <值>`、未知旗标、重复选项与裸 `--` 终结符；保留可用清单与用法行回执
+  const parsed = parseCommandArgs(argv, { value: ['approval-policy'] });
+  if (!parsed.ok) {
+    if (parsed.kind === 'missing-value') {
+      return {
+        ok: false,
+        message: `缺少审批策略值——可用：${APPROVAL_POLICY_VALUES.join(' | ')}（形：${POLICY_FLAG}=<策略>）\n${PERMISSIONS_USAGE}`,
+      };
     }
+    return { ok: false, message: `${parsed.message}\n${PERMISSIONS_USAGE}` };
+  }
+  const rawPolicy = parsed.args.values['approval-policy'];
+  let policy: ApprovalPolicyMode | undefined;
+  if (rawPolicy !== undefined) {
+    if (!APPROVAL_POLICY_VALUES.includes(rawPolicy as ApprovalPolicyMode)) {
+      return {
+        ok: false,
+        message: `未知审批策略「${rawPolicy}」——可用：${APPROVAL_POLICY_VALUES.join(' | ')}（形：${POLICY_FLAG}=<策略>）\n${PERMISSIONS_USAGE}`,
+      };
+    }
+    policy = rawPolicy as ApprovalPolicyMode;
+  }
+  let tier: SandboxMode | undefined;
+  for (const token of parsed.args.positionals) {
     // 位置参数：首枚 = 档位；再多 = 多余（codex「Unexpected permission argument」同义）
     if (tier !== undefined) {
       return { ok: false, message: `多余参数「${token}」——档只给一个\n${PERMISSIONS_USAGE}` };

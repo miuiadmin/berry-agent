@@ -19,11 +19,13 @@ import type {
   ApprovalAskRequest,
   AssistantMessage,
   ErrorBucket,
+  ImageRefContent,
   Message,
   RunStatus,
   StreamFn,
   ThinkingLevel,
   ToolDefinition,
+  UserMessage,
 } from '../contracts/index.js';
 import type { ApprovalRequest, ApprovalOutcome, SandboxMode, SandboxService } from '../safety/index.js';
 
@@ -338,6 +340,36 @@ export interface ConversationDriverOptions {
 
   /** turn 级 auto-retry 策略（缺省 DEFAULT_RETRY_POLICY） */
   readonly retry?: RetryPolicyConfig;
+  /**
+   * 候跑斜杠命令件出队回调（R65——04 §4 候跑件两型：消息件 / 命令件；02 §4.1
+   * 边表律——conversation 零 channels import，经装配闭包交 TUI 提交路由分流）：
+   * 返回 `'continue'` 继续出队后续候跑件；返回 `'stop'` 停止本轮出队。缺席按 `'continue'`。
+   */
+  readonly onQueuedCommand?: (text: string) => 'continue' | 'stop';
+  /**
+   * 失败后续发前预检（R59 终裁 38①——与 R60 提交预检同源）：非配置类 failed
+   * 续发队首候跑件前调用，返非空拒因即判配置类失败并熔断留队。缺席 = 放行。
+   */
+  readonly preflightBeforeFollowUp?: (message: UserMessage) => string | null;
+  /**
+   * 失败续发熔断留队 warn 通知（R59 终裁 38①）：装配接 TUI notify warn；
+   * 缺席回落 driver.warnFace。
+   */
+  readonly onFollowUpWarn?: (message: string) => void;
+}
+
+/** 分组排队预览快照（R58——07 §4.1 L253 排队面板两组形：steer 组 + 候跑组） */
+export interface GroupedQueuePreview {
+  /** 下次工具调用后提交（steer 件，含每条原文多行结构） */
+  readonly steer: readonly string[];
+  /** 排队的后续输入（候跑消息件 + R65 候跑命令件原文） */
+  readonly queued: readonly string[];
+}
+
+/** 中断回填的排队条目（R59——文本 + 可选待回挂图片引用块，操控件不入） */
+export interface RestoredQueueItem {
+  readonly text: string;
+  readonly images: readonly ImageRefContent[];
 }
 
 /**
@@ -368,6 +400,12 @@ export interface SubmitOptions {
    * 同形。纯内存态不落 durable（`backgroundLane` 同形先例）。
    */
   readonly queueFollowUp?: boolean;
+  /**
+   * 候跑斜杠命令件标记（R65——04 §4 候跑件两型）：仅与 `queueFollowUp: true`
+   * 配对，任务中 Tab 候跑提交的 `/` 命令稿以命令件入队，原文留存不经模型，
+   * 出队时交 `onQueuedCommand` 解析分流。
+   */
+  readonly slashCommand?: true;
   /**
    * 幂等 admit 去重键（05 §3.5 第二腿——两词一字段两面）：调用方自选、
    * 随 user/message 落 durable data.dedupeKey。serve/SDK 线面受理时以

@@ -87,4 +87,29 @@ export class OutputTail {
       bytes: this.totalBytes + this.droppedBytes,
     };
   }
+
+  /**
+   * 到达序合流结算（R117——codex `output_lines(only_err: false)` 单流同律）：
+   * 两流按**到达序**交织为单一文本流（每流各自增量解码——多字节序列不跨
+   * 流劈裂；跨块同行不插行界）。消费位 = bash 结果 details.mergedOutput
+   * （呈现层 exec 输出窗数据源——模型面 content 分节文本不动）。
+   */
+  finishMerged(): { merged: string; truncated: boolean; bytes: number } {
+    const decoders = {
+      stdout: new TextDecoder('utf-8'),
+      stderr: new TextDecoder('utf-8'),
+    };
+    let merged = '';
+    for (const chunk of this.chunks) {
+      merged += decoders[chunk.stream].decode(chunk.bytes, { stream: true });
+    }
+    // 终了 flush：两流各补出留存尾部未完序列（罕见——末块恰截在多字节序列中）
+    merged += decoders.stdout.decode();
+    merged += decoders.stderr.decode();
+    return {
+      merged,
+      truncated: this.droppedBytes > 0,
+      bytes: this.totalBytes + this.droppedBytes,
+    };
+  }
 }

@@ -51,6 +51,12 @@ export interface FooterSegments {
    * modeDanger 律）。缺席（goal 件未装载）同 null 零扰动。
    */
   readonly goalState?: () => { readonly word: string; readonly attention: boolean } | null;
+  /**
+   * 流式期「本轮 N」实时读数供数器（R80——07 §4.1 L278 R01 footerItems 增项
+   * `streamingTurnUsage`：任务状态行隐藏期把本轮 token 读数临时挪到行 1 尾注位，
+   * 不新增行；'' = 缺席——尾注回 idleText。非流式忙态读数仍在任务状态行）。
+   */
+  readonly streamingTurnUsage?: () => string;
 }
 
 /** 槽间连接符（' · '——3 显示列；样式随前一槽） */
@@ -91,6 +97,8 @@ export class StatusLine implements Renderable {
   private readonly hintStyle: Readonly<CellStyle> = DIM_STYLE;
   /** footer 段集（null = footer 缺席旧形——闲态文案居左满行） */
   private seg: FooterSegments | null = null;
+  /** 流式期本轮读数独立供数器（R80——footer 缺席旧形亦承接「本轮 N」尾注不丢失） */
+  private streamingTurnUsageFallback: (() => string) | null = null;
 
   /** 主题换装（backend 注入——secondary/error 派生样式重建） */
   setTheme(theme: ResolvedTheme): void {
@@ -109,8 +117,9 @@ export class StatusLine implements Renderable {
   /** 落位：footer 缺席 = 旧形（闲态文案居左）；在场 = 行1 仪表 + 尾注 + 行2 环境 */
   render(buffer: CellBuffer, region: Region): void {
     if (this.seg === null) {
-      // 旧形（footer 缺席——零扰动锚）
-      if (this.idleText !== '') buffer.writeText(region.row, region.col, this.idleText);
+      // 旧形（footer 缺席——零扰动锚；R80 流式隐藏期本轮读数仍承接，显式 setStatus 优先）
+      const text = this.idleText || this.streamTailText(null);
+      if (text !== '') buffer.writeText(region.row, region.col, text);
       return;
     }
     const w = region.width;
@@ -118,7 +127,10 @@ export class StatusLine implements Renderable {
     const seg = this.seg;
     // —— 行1：仪表栈 + 尾注让位（⑨——尾注右对齐右缘垫 1，在场即自右起
     // 挤占仪表预算；双垫 = 间隔 1 + 右缘 1，仪表全空时尾注独享右槽）——
-    const tail = this.idleText !== '' ? ellipsize(this.idleText, Math.max(0, w - 2)) : '';
+    // R80：流式期 idleText 已随 agent_start 清空，「本轮 N」供数落行 1 尾注位；
+    // 显式 setStatus（终态用量 / 中止 / 自定义通知）在场时仍优先不遮蔽
+    const tailText = this.idleText || this.streamTailText(seg);
+    const tail = tailText !== '' ? ellipsize(tailText, Math.max(0, w - 2)) : '';
     const tailW = stringWidth(tail);
     const slots = pullSafe(seg.instruments);
     // 预算下钳（注⑧模式词恒保——alpha.30 二轮扫描处置批 lane-A 修）：尾注
@@ -161,6 +173,23 @@ export class StatusLine implements Renderable {
     } catch {
       return null;
     }
+  }
+
+  /** 流式期本轮读数安全拉取（R80——fail-open 空串：供数器缺席/异常/非串归缺席，尾注回 idleText） */
+  private streamTailText(seg: FooterSegments | null): string {
+    const fn = seg?.streamingTurnUsage ?? this.streamingTurnUsageFallback;
+    if (fn === null || fn === undefined) return '';
+    try {
+      const text = fn();
+      return typeof text === 'string' ? text : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 独立注入流式期本轮读数供数器（R80——footer 缺席旧形亦可见「本轮 N」） */
+  setStreamingTurnUsage(provider: (() => string) | null): void {
+    this.streamingTurnUsageFallback = provider;
   }
 
   /**

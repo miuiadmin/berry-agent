@@ -27,17 +27,19 @@
  * - **组体 add/del 行行级 bg 色带**（挖掘 45 轮件 E——07 §4.1 2026-10-16
  *   接档注）：unified 全行带 / split 半栏带中缝 1 列恒裸、ctx 与组头不施、
  *   16 档降采缺席腿纯前景独行（双通道并行律）；
- * - 键面同副屏件族律（q / esc 返回、Ctrl+C 打断、Ctrl+D 先收屏再退）。
+ * - 键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）：q / esc 返回、
+ *   Ctrl+C 收屏不打断、Ctrl+D 半页下（光标驱动）；list / pager 键面单源 list-nav。
  */
 import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize, stringWidth } from '../../engine/index.js';
 import { fitLine } from '../row-segments.js';
 import type { ResolvedTheme } from '../theme/index.js';
-import { sanitizeLineText } from '../blocks/tool-card.js';
+import { DIFF_TAB_WIDTH, sanitizeLineText } from '../blocks/tool-card.js';
 import { diffWords, parsePatchLines, type DiffSeg, type PatchLine } from '../blocks/word-diff.js';
 import { wrapByGraphemes } from '../blocks/wrap.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf, pagerActionOf } from '../keys/list-nav.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import {
   activeRowStyleOf,
@@ -261,11 +263,13 @@ function bodyRowsOf(sections: readonly DiffFileSection[]): readonly DiffBodyRow[
       // renderWordDiffPair/renderSinglePatchLine 同律单源）：patch 体是模型生成
       // 真源码——CRLF 行尾 \r 计宽 1 落格 0（宽度模型分歧）、ESC 序列的可打印
       // 载荷照写落屏。词元切分与测宽截断都以消毒后文本为基（sanitize 先于
-      // diffWords——段几何与落格账一致）。
+      // diffWords——段几何与落格账一致）。tab 档 = DIFF_TAB_WIDTH 4（2026-12-03
+      // R121：diff 面同一档——与卡体 diff 行同律〔codex TAB_REPLACEMENT 只对 diff
+      // 路成立〕；修前随全域缺省 2）。
       if (line.kind === 'del' && lines[i + 1]?.kind === 'add') {
         // 相邻对：词级 intra-line（R4 单源——两行共享段族，各取本侧变段着色）
-        const delBody = sanitizeLineText(line.text);
-        const addBody = sanitizeLineText(lines[i + 1]!.text);
+        const delBody = sanitizeLineText(line.text, DIFF_TAB_WIDTH);
+        const addBody = sanitizeLineText(lines[i + 1]!.text, DIFF_TAB_WIDTH);
         const segs = diffWords(delBody, addBody);
         oldLine += 1; // 删行旧轨前进
         newLine += 1; // 对行增侧新轨前进（记账与 push 同序——轨号即行位）
@@ -277,13 +281,25 @@ function bodyRowsOf(sections: readonly DiffFileSection[]): readonly DiffBodyRow[
       if (line.kind === 'ctx') {
         oldLine += 1; // 上下文行双轨同进
         newLine += 1;
-        rows.push({ kind: 'ctx', text: sanitizeLineText(line.text), segs: null, oldLine, newLine });
+        rows.push({ kind: 'ctx', text: sanitizeLineText(line.text, DIFF_TAB_WIDTH), segs: null, oldLine, newLine });
       } else if (line.kind === 'del') {
         oldLine += 1; // 孤立删行旧轨前进
-        rows.push({ kind: 'del', text: sanitizeLineText(line.text), segs: null, oldLine, newLine: null });
+        rows.push({
+          kind: 'del',
+          text: sanitizeLineText(line.text, DIFF_TAB_WIDTH),
+          segs: null,
+          oldLine,
+          newLine: null,
+        });
       } else {
         newLine += 1; // 孤立增行新轨前进
-        rows.push({ kind: 'add', text: sanitizeLineText(line.text), segs: null, oldLine: null, newLine });
+        rows.push({
+          kind: 'add',
+          text: sanitizeLineText(line.text, DIFF_TAB_WIDTH),
+          segs: null,
+          oldLine: null,
+          newLine,
+        });
       }
       i += 1;
     }
@@ -461,10 +477,7 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
 export class DiffViewer implements OverlayContent {
   private readonly groups: readonly DiffFileGroup[];
   private readonly theme: ResolvedTheme;
-  private readonly sessionId: string;
   private readonly onExit: () => void;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 展开组集合（路径键——缺省全收起：总览语义） */
   private readonly expanded = new Set<string>();
   /**
@@ -499,10 +512,7 @@ export class DiffViewer implements OverlayContent {
   constructor(options: DiffViewerOptions) {
     this.groups = foldSessionDiff(options.messages);
     this.theme = options.theme;
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
   }
 
   /** split 形在场判定（宽达阈值——ZCode 对标批双件②） */
@@ -954,7 +964,7 @@ export class DiffViewer implements OverlayContent {
     return bg === undefined ? undefined : { bg };
   }
 
-  /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 翻组 → 移动键 → 退出 */
+  /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C 收屏 → list/pager 键面（移动/翻页/半页/展开）→ 退出 */
   handleEvent(event: InputEvent): boolean {
     if (event.kind === 'mouse') {
       // 滚轮只滚视口（mu-2 件族面）：±3 行界夹取（展开组体长清单自由翻阅
@@ -974,46 +984,63 @@ export class DiffViewer implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (this.groups.length > 0) {
-        // 键盘光标动作族（移动/翻组）复位钉随——滚轮自由滚位让位（光标恒可见律）
-        this.freeScroll = false;
+        // 键盘光标动作族（list / pager 键面单源 R157）复位钉随——滚轮自由滚位让位
         const rows = this.flatRows();
-        if (isPlainKey(k, 'up')) {
+        const nav = listActionOf(k);
+        const pager = pagerActionOf(k);
+        if (nav === 'move-up') {
+          this.freeScroll = false;
           this.cursor = Math.max(0, this.cursor - 1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
+          this.freeScroll = false;
           this.cursor = Math.min(rows.length - 1, this.cursor + 1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
+        if (nav === 'page-up' || pager === 'page-up') {
+          this.freeScroll = false;
           this.cursor = Math.max(0, this.cursor - this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
+        if (nav === 'page-down' || pager === 'page-down') {
+          this.freeScroll = false;
           this.cursor = Math.min(rows.length - 1, this.cursor + this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'home')) {
+        if (pager === 'half-page-up') {
+          this.freeScroll = false;
+          const half = Math.max(1, Math.floor((this.viewportHeight + 1) / 2));
+          this.cursor = Math.max(0, this.cursor - half);
+          return true;
+        }
+        // Ctrl+D = 半页下（R157 只读 viewer 族——光标驱动的自由滚位：光标下移
+        // 半页 floor((视口高 + 1) / 2)，与 ScrollView 半页同值；不再退出进程）
+        if (pager === 'half-page-down') {
+          this.freeScroll = false;
+          const half = Math.max(1, Math.floor((this.viewportHeight + 1) / 2));
+          this.cursor = Math.min(rows.length - 1, this.cursor + half);
+          return true;
+        }
+        if (nav === 'jump-top') {
+          this.freeScroll = false;
           this.cursor = 0;
           return true;
         }
-        if (isPlainKey(k, 'end')) {
+        if (nav === 'jump-bottom') {
+          this.freeScroll = false;
           this.cursor = rows.length - 1;
           return true;
         }
-        if (isPlainKey(k, 'enter')) {
+        if (nav === 'accept') {
+          this.freeScroll = false;
           // 展开/收起光标组（光标行所在组——组头/组体同判）
           const row = rows[Math.min(this.cursor, rows.length - 1)]!;
           const group = row.kind === 'head' ? row.group : this.groupAt(this.cursor, rows);
@@ -1029,9 +1056,29 @@ export class DiffViewer implements OverlayContent {
         return true;
       }
     }
-    if (event.kind === 'text' && event.text === 'q') {
-      this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
-      return true;
+    if (event.kind === 'text') {
+      if (event.text === 'q') {
+        this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
+        return true;
+      }
+      if (this.groups.length > 0) {
+        const rows = this.flatRows();
+        if (event.text === 'k') {
+          this.freeScroll = false;
+          this.cursor = Math.max(0, this.cursor - 1);
+          return true;
+        }
+        if (event.text === 'j') {
+          this.freeScroll = false;
+          this.cursor = Math.min(rows.length - 1, this.cursor + 1);
+          return true;
+        }
+        if (event.text === ' ') {
+          this.freeScroll = false;
+          this.cursor = Math.min(rows.length - 1, this.cursor + this.viewportHeight);
+          return true;
+        }
+      }
     }
     return true; // 未消费键终局吞（模态独占）
   }

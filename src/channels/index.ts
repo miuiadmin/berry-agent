@@ -30,7 +30,8 @@ export type {
 } from './types.js';
 // ask 收场总线词（值导出——挖掘 36 轮 [2]：host 订阅腿只走公开面 import）
 export { ASK_SETTLED_EVENT } from './types.js';
-export { CommandRegistry, tokenize } from './commands.js';
+export { CommandRegistry, parseCommandArgs, tokenize } from './commands.js';
+export type { CommandArgSpec, CommandArgsParse, CommandArgsRejectKind, ParsedCommandArgs } from './commands.js';
 export { AskQueue } from './ask-queue.js';
 export type { AskHooks } from './ask-queue.js';
 export { UiCore } from './ui-core.js';
@@ -79,9 +80,22 @@ export type {
   FileMentionSourceOptions,
   AutocompleteSources,
   AutocompleteItem,
+  AutocompleteItemKind,
+  AutocompleteSource,
+  DollarQueryKind,
+  FuzzyScoreMatch,
+  ToolScoreMatch,
   RepoFileIndex,
   RepoFileIndexOptions,
   RepoFileIndexSnapshot,
+} from './tui/index.js';
+export {
+  dollarQueryKind,
+  fileScore,
+  fuzzyMatchScore,
+  isCommonEnvVar,
+  isMentionNameChar,
+  toolScore,
 } from './tui/index.js';
 // git 头部读取（V-3 注⑦②——footer ⎇ 段退役，/status 会话段行承接受位）：
 // tui-entry 装配位 openStatusPanel 现算注入——「本面随真实件外消费扩」先例；
@@ -126,6 +140,7 @@ export type {
   RendererSegment,
   RendererLine,
   ToolRenderer,
+  ToolRendererFace,
   ToolRenderCallInput,
   ToolRenderResultInput,
 } from './renderers.js';

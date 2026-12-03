@@ -5,7 +5,7 @@
  * 纯逻辑直测（零渲染依赖）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { EditorModel } from './editor-model.js';
+import { EditorModel, sanitizePastedText } from './editor-model.js';
 import { buildVisualLineMap, type VisualSegment } from './visual-lines.js';
 
 /* ---------------- 计数缝：visualLines memo 观测（零行为替身） ---------------- */
@@ -232,14 +232,25 @@ describe('EditorModel 移动族', () => {
     expect(m.getCursor()).toEqual({ line: 0, col: 2 });
   });
 
-  it('翻页：逻辑行无折行时按行数跳、越界 no-op', () => {
-    const m = modelWith('a\nb\nc\nd\ne');
+  it('翻页：逻辑行无折行时按行数跳；越界按 R55 落位（上越界 → 文本首、下越界 → 文本末——修前 no-op）', () => {
+    const m = modelWith('a\nb\nc\nd\ne'); // 光标 (4,1)
     m.pageUp(2);
     expect(m.getCursor()).toEqual({ line: 2, col: 1 });
-    m.pageDown(10); // 越界 no-op
-    expect(m.getCursor()).toEqual({ line: 2, col: 1 });
-    m.pageUp(10); // 越界 no-op
-    expect(m.getCursor()).toEqual({ line: 2, col: 1 });
+    m.pageDown(10); // 下越界 → 末行行尾（修前红：停 (2,1)）
+    expect(m.getCursor()).toEqual({ line: 4, col: 1 });
+    m.pageUp(10); // 上越界 → 行首 (0,0)（修前红：停 (4,1)）
+    expect(m.getCursor()).toEqual({ line: 0, col: 0 });
+  });
+
+  it('R55 越界落位：首视觉行再 ↑ 落文本首 (0,0)；末视觉行再 ↓ 落文本末（末行行尾）——sticky 列清零', () => {
+    const m = modelWith('ab\ncd'); // 光标 (1,2)
+    m.moveUp(); // → (0,2)
+    m.moveUp(); // 首视觉行再 ↑ → 文本首
+    expect(m.getCursor()).toEqual({ line: 0, col: 0 });
+    m.moveDown(); // → (1,0)（sticky 已清——非夹尾）
+    expect(m.getCursor()).toEqual({ line: 1, col: 0 });
+    m.moveDown(); // 末视觉行再 ↓ → 文本末
+    expect(m.getCursor()).toEqual({ line: 1, col: 2 });
   });
 
   it('词向移动 wrap 行界', () => {
@@ -410,23 +421,30 @@ describe('EditorModel 输入历史', () => {
     expect(m.isBrowsingHistory()).toBe(true);
   });
 
-  it('翻阅方向光标语义：向旧归首、向新归尾', () => {
+  it('R55 翻阅方向光标语义：召回后光标恒归条目末尾（向旧 / 向新同归末——修前向旧归首）', () => {
     const m = new EditorModel();
     m.addToHistory('one');
     m.navigateHistory(-1);
-    expect(m.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(m.getCursor()).toEqual({ line: 0, col: 3 }); // 归末（R55）
     m.navigateHistory(1);
-    // 回到草稿（空框）——无历史可向新翻则草稿即态
+    // 越过最新——清为空稿并退出浏览态（「↓ 回非空草稿」腿退役，R55）
     expect(m.isBrowsingHistory()).toBe(false);
+    expect(m.getText()).toBe('');
   });
 
-  it('draft 保底：浏览后回新恢复未提交草稿', () => {
+  it('R55 闸下暂存恒空稿：非空草稿 canNavigateHistory 返 false；↓ 越过最新清为空稿（「回非空草稿」腿退役）', () => {
     const m = modelWith('draft');
     m.addToHistory('h1');
-    m.navigateHistory(-1);
-    expect(m.getText()).toBe('h1');
-    m.navigateHistory(1);
-    expect(m.getText()).toBe('draft');
+    expect(m.canNavigateHistory()).toBe(false); // 非空草稿且文本 ≠ 上次召回——闸关
+    // 空稿入浏览后 ↓ 越过最新清为空稿
+    const m2 = new EditorModel();
+    m2.addToHistory('h1');
+    expect(m2.canNavigateHistory()).toBe(true);
+    expect(m2.navigateHistory(-1)).toBe(true);
+    expect(m2.getText()).toBe('h1');
+    expect(m2.navigateHistory(1)).toBe(true);
+    expect(m2.getText()).toBe('');
+    expect(m2.isBrowsingHistory()).toBe(false);
   });
 
   it('历史帽 100：翻到底恰 100 步', () => {
@@ -435,55 +453,61 @@ describe('EditorModel 输入历史', () => {
     m.navigateHistory(-1); // index 0 = e110
     for (let i = 0; i < 99; i++) m.navigateHistory(-1); // index 99 = e11（帽内最旧）
     expect(m.getText()).toBe('e11');
-    m.navigateHistory(-1); // 越帽 no-op
+    expect(m.navigateHistory(-1)).toBe(false); // 越帽 no-op（返 false）
     expect(m.getText()).toBe('e11');
   });
 
-  it('编辑动作退出浏览态（草稿弃）', () => {
-    const m = modelWith('draft');
+  it('编辑动作退出浏览态并清 lastRecalledText（草稿弃——光标归末后行尾插入）', () => {
+    const m = new EditorModel();
     m.addToHistory('h1');
-    m.navigateHistory(-1);
-    m.insertText('!'); // 向旧浏览光标归首——插入在行首
+    m.navigateHistory(-1); // 召回 'h1'，光标归末 (0,2)
+    m.insertText('!'); // 编辑——退出浏览
     expect(m.isBrowsingHistory()).toBe(false);
-    expect(m.getText()).toBe('!h1');
+    expect(m.getText()).toBe('h1!');
+    expect(m.canNavigateHistory()).toBe(false); // 闸关：文本 ≠ 上次召回
   });
 
-  it('多行历史向旧归首行首', () => {
+  it('多行历史召回归末行行尾（R55——修前归首行行首）', () => {
     const m = new EditorModel();
     m.addToHistory('l1\nl2');
     m.navigateHistory(-1);
-    expect(m.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(m.getCursor()).toEqual({ line: 1, col: 2 });
   });
 
-  it('回搜采编清历史浏览账——陈旧浏览会话的 ↓ 恢复腿不再整替已采编稿（挖掘 34 轮；修前红：浏览态开搜不清账，采编后单行条目 ↓ 触发恢复腿以采前空 draft 抹稿且 undo 链不可回）', () => {
-    const m = new EditorModel(); // 空稿开浏览——陈旧 draft = 空稿快照
+  it('回搜采编清回搜与浏览账——采编后 ↓ 不以采前 draft 抹稿（挖掘 34 轮；修前红：浏览态开搜不清账，采编后单行条目 ↓ 触发恢复腿以采前空 draft 抹稿且 undo 链不可回）', () => {
+    const m = new EditorModel(); // 空稿开浏览——R55 闸下底稿恒空
     m.addToHistory('history-entry-old');
     m.addToHistory('search-target-entry');
-    m.navigateHistory(-1); // 开历史浏览（index 0、draft = 空稿）
-    m.beginHistorySearch(); // 浏览态开搜——修前：开搜口是浏览会话唯一漏清位
+    m.navigateHistory(-1); // 开历史浏览（index 0）
+    m.beginHistorySearch(); // 浏览态开搜
     m.updateSearchQuery('search-target'); // 命中预览（单行条目）
     m.acceptHistorySearch(); // 采编：预览转工作稿
     expect(m.getText()).toBe('search-target-entry');
     expect(m.isBrowsingHistory()).toBe(false); // 修前红：true（陈旧浏览会话残留）
-    m.navigateHistory(1); // ↓（同一导航习惯续按）——修后非浏览态 no-op
-    expect(m.getText()).toBe('search-target-entry'); // 修前红：''（陈旧 draft 整替抹稿）
+    expect(m.navigateHistory(1)).toBe(false); // ↓——非浏览态 no-op
+    expect(m.getText()).toBe('search-target-entry');
   });
 
-  it('B3 浏览态开回搜：search.draft 继承浏览前真实草稿（historyDraft），captureDraft 与 cancelHistorySearch 均保真实底稿', () => {
+  it('R55 导航闸 canNavigateHistory：空稿恒真；非空稿须光标在全文首／末 ∧ 文本 === 上次召回条目', () => {
     const m = new EditorModel();
-    m.addToHistory('h-old');
-    m.addToHistory('h-new');
-    m.insertText('真实底稿');
-    m.navigateHistory(-1); // 浏览 index 0（h-new），historyDraft = '真实底稿'
-    expect(m.getText()).toBe('h-new');
-    m.beginHistorySearch(); // 浏览态开回搜：search.draft 继承 '真实底稿'
-    expect(m.captureDraft().lines).toEqual(['真实底稿']);
-    m.updateSearchQuery('old');
-    expect(m.getText()).toBe('h-old');
-    expect(m.captureDraft().lines).toEqual(['真实底稿']);
-    m.cancelHistorySearch(); // esc：还原浏览前真实底稿并退出浏览态
-    expect(m.getText()).toBe('真实底稿');
+    expect(m.canNavigateHistory()).toBe(false); // 无史
+    m.addToHistory('h1');
+    m.addToHistory('h2');
+    expect(m.canNavigateHistory()).toBe(true); // 空稿
+    m.navigateHistory(-1); // → 'h2'（光标归末）
+    expect(m.canNavigateHistory()).toBe(true); // 文本末 ∧ = 上次召回
+    m.moveHome(); // (0,0) 文本首
+    expect(m.canNavigateHistory()).toBe(true);
+    m.moveRight(); // 移进内部
+    expect(m.canNavigateHistory()).toBe(false);
+    m.moveEnd(); // 回末
+    expect(m.canNavigateHistory()).toBe(true);
+    m.navigateHistory(-1); // → 'h1'
+    expect(m.getCursor()).toEqual({ line: 0, col: 2 });
+    m.navigateHistory(1); // → 'h2'
+    m.navigateHistory(1); // 越过最新 → 空稿、退浏览
     expect(m.isBrowsingHistory()).toBe(false);
+    expect(m.getText()).toBe('');
   });
 });
 
@@ -554,13 +578,13 @@ describe('EditorModel 持久化史钩（B1——07 §4.1 呈现面件 2 定形�
     expect(m.getText()).toBe('fresh');
   });
 
-  it('种子入浏览态后回草稿恢复（与运行期史同浏览语义）', () => {
-    const m = modelWith('draft');
+  it('种子入浏览态后越过最新清为空稿（R55——与运行期史同浏览语义）', () => {
+    const m = new EditorModel();
     m.seedHistory(['seeded']);
     m.navigateHistory(-1);
     expect(m.getText()).toBe('seeded');
     m.navigateHistory(1);
-    expect(m.getText()).toBe('draft'); // draft 保底对种子史同适用
+    expect(m.getText()).toBe(''); // R55 闸下暂存恒空稿，越过最新清为空稿
   });
 });
 
@@ -1131,13 +1155,12 @@ describe('EditorModel 粘贴标记化', () => {
     // 「行文本 parse 命中 + 登记表命中」判原子性 → 用户手敲同形文本行伪获
     // 标记原子性（dim 呈现 + 退格删整行——违 paste-marker「用户手敲同形
     // 文本不获原子性」设计意图）。修后翻阅支同步清 markers。
+    // R55 起非空草稿不可入浏览——改经空稿开浏览后编辑弃稿，登记残留面同形
     const m = new EditorModel();
     m.addToHistory('h1');
-    m.insertPaste(bigPaste); // draft 携标记行 + 登记 id 1
-    m.navigateHistory(-1); // 入浏览——行集整体换 ['h1']（修前登记残留）
-    m.insertText('!'); // 浏览态编辑——draft 弃置（exitHistoryBrowsing）
-    m.moveEnd(); // (0,3)——行尾（插入后光标在 '!' 后，先归尾再换行）
-    m.addNewLine(); // lines ['!h1', '']、光标 (1,0)
+    m.navigateHistory(-1); // 入浏览——行集整体换 ['h1']（R55：须空稿开浏览）
+    m.insertText('!'); // 浏览态编辑——draft 弃置（exitHistoryBrowsing）；光标归末后插 → 'h1!'
+    m.addNewLine(); // lines ['h1!', '']、光标 (1,0)
     for (const ch of '[paste #1 +21 lines]') m.insertText(ch); // 手敲同形文本
     expect(m.isPasteMarkerLine(1)).toBe(false); // 修前 true——孤儿登记伪原子
     m.backspace();
@@ -1145,13 +1168,18 @@ describe('EditorModel 粘贴标记化', () => {
     expect(m.getCursor()).toEqual({ line: 1, col: 19 });
   });
 
-  it('历史翻阅清登记不伤恢复路：回 draft 登记随快照恢复（submit 取回原文）', () => {
+  it('历史翻阅清登记不伤恢复路：undo 回浏览前稿登记随快照恢复（submit 取回原文）', () => {
     const m = new EditorModel();
     m.addToHistory('h1');
     m.insertPaste(bigPaste);
-    m.navigateHistory(-1); // 浏览态——行集 ['h1']、登记清空
+    // R55 闸下非空草稿不可入浏览；登记清空的恢复路经 undo 栈兑现：清空草稿
+    //（ctrl+c 清稿 setText 路 pushUndo）→ ↑ 浏览（行集 ['h1']、登记清空）→
+    // undo 回空稿再 undo 回带标记的原稿——markers 随快照恢复
+    m.setText(''); // 清稿（可逆——pushUndo 拍下带标记的稿）
+    m.navigateHistory(-1); // pushUndo 拍下空稿，行集 ['h1']、登记清空
     expect(m.isPasteMarkerLine(0)).toBe(false); // 浏览行不是标记行
-    m.navigateHistory(1); // 回 draft——markers 随 draft 快照（structuredClone 全 state）恢复
+    m.undo(); // 回空稿
+    m.undo(); // 回带标记的原稿
     expect(m.isPasteMarkerLine(0)).toBe(true);
     expect(m.submit()).toBe(bigPaste);
   });
@@ -1501,21 +1529,21 @@ describe('EditorModel 草稿快照与恢复（R37 应答窗草稿快照——修
     expect(m.getText()).toBe('草稿');
   });
 
-  it('Wave 2 二轮冷读 #4（修前红）：历史浏览态下 beginHistorySearch 不把预览史目推入 undo 栈——Esc 取消后 undo 不退回未采编史目，采编后 undo 一步回浏览前真实原稿', () => {
-    // 路一：↑ 浏览 → ctrl+r 开搜 → Esc 取消 → undo 绝不退回未采编的预览史目
-    const m = modelWith('真实原稿');
+  it('Wave 2 二轮冷读 #4（修前红）：历史浏览态下 beginHistorySearch 不把预览史目推入 undo 栈——Esc 取消后 undo 不退回未采编史目，采编后 undo 一步回浏览前空稿（R55 闸下浏览前底稿恒空）', () => {
+    // 路一：空稿 ↑ 浏览 → ctrl+r 开搜 → Esc 取消 → undo 绝不退回未采编的预览史目
+    const m = new EditorModel();
     m.seedHistory(['未采编史目', '较早史目']);
     m.navigateHistory(-1);
     expect(m.getText()).toBe('未采编史目');
     m.beginHistorySearch();
     m.cancelHistorySearch();
-    expect(m.getText()).toBe('真实原稿');
+    expect(m.getText()).toBe('');
     m.undo();
     expect(m.getText()).not.toBe('未采编史目');
-    expect(m.getText()).toBe('真实原稿');
+    expect(m.getText()).toBe('');
 
-    // 路二：↑ 浏览 → ctrl+r 开搜 → 命中并采编 → undo 一步回到浏览前真实原稿
-    const m2 = modelWith('真实原稿');
+    // 路二：空稿 ↑ 浏览 → ctrl+r 开搜 → 命中并采编 → undo 一步回到浏览前空稿
+    const m2 = new EditorModel();
     m2.seedHistory(['未采编史目', '目标史目']);
     m2.navigateHistory(-1);
     m2.beginHistorySearch();
@@ -1523,6 +1551,89 @@ describe('EditorModel 草稿快照与恢复（R37 应答窗草稿快照——修
     expect(m2.getText()).toBe('目标史目');
     m2.acceptHistorySearch();
     m2.undo();
-    expect(m2.getText()).toBe('真实原稿');
+    expect(m2.getText()).toBe('');
+
+    // 路三：非空草稿直接 ctrl+r 开搜（R55 下非空草稿走回搜路）→ 采编 → undo 一步回真实原稿
+    const m3 = modelWith('真实原稿');
+    m3.seedHistory(['未采编史目', '目标史目']);
+    m3.beginHistorySearch();
+    m3.updateSearchQuery('目标');
+    expect(m3.getText()).toBe('目标史目');
+    m3.acceptHistorySearch();
+    m3.undo();
+    expect(m3.getText()).toBe('真实原稿');
+  });
+});
+
+describe('Wave 3a 冷读清偿回归锁（EditorModel：甲 M1 / 甲 M6 / 甲 M8）', () => {
+  it('甲 M1：空 bashMode 按 ↑ 不覆写 shell 态（canNavigateHistory 返回 false），召回 !ls 后仍可续翻', () => {
+    const m = new EditorModel();
+    m.seedHistory(['!ls', '较早普通消息']);
+    // 输入 `!` 进入空 bashMode（正文空，但 bashMode === true）
+    m.insertText('!');
+    expect(m.isBashMode()).toBe(true);
+    expect(m.isBodyEmpty()).toBe(true);
+    expect(m.canNavigateHistory()).toBe(false); // 修前红：isBodyEmpty() 为 true 误放行翻阅
+
+    // 退出 bashMode 后从真正空稿翻阅召回 `!ls` → 光标在文尾且 lastRecalledText === '!ls'，仍可继续续翻
+    m.exitBashMode();
+    expect(m.canNavigateHistory()).toBe(true);
+    expect(m.navigateHistory(-1)).toBe(true);
+    expect(m.isBashMode()).toBe(true);
+    expect(m.getEffectiveText()).toBe('!ls');
+    expect(m.canNavigateHistory()).toBe(true);
+    expect(m.navigateHistory(-1)).toBe(true);
+    expect(m.getEffectiveText()).toBe('较早普通消息');
+  });
+
+  it('甲 M6：超阈引用块粘贴——`> ` 行尾直接替换免留悬空空引用且登记原文首行含 `> `；`> 前文` 劈行后登记原文首行亦含 `> `', () => {
+    const lines22 = Array.from({ length: 22 }, (_, i) => `L${i + 1}`).join('\n');
+    const expectedAllQuoted = Array.from({ length: 22 }, (_, i) => `> L${i + 1}`).join('\n');
+
+    // 场景 1：原行恰为 `> ` 且光标在行尾 → 直接替换该行，不留悬空 `> `，首行带 `> `
+    const m1 = new EditorModel();
+    m1.insertText('> ');
+    m1.insertPaste(lines22);
+    expect(m1.getText()).toBe('[paste #1 +22 lines]\n\n');
+    expect(m1.getExpandedText()).toBe(`${expectedAllQuoted}\n\n`);
+
+    // 场景 2：原行为 `> 前文` 且光标在行尾 → 劈行独占，登记原文首行同样带 `> `
+    const m2 = new EditorModel();
+    m2.insertText('> 前文');
+    m2.insertPaste(lines22);
+    expect(m2.getText()).toBe('> 前文\n[paste #1 +22 lines]\n\n');
+    expect(m2.getExpandedText()).toBe(`> 前文\n${expectedAllQuoted}\n\n`);
+  });
+
+  it('甲 M8：sanitizePastedText 剥除 C1 控制字符（0x80–0x9f）并保留正常文本与 LF/TAB', () => {
+    // 0x80 PAD、0x85 NEL、0x9b 单字节 CSI、0x9f APC 均应剥除；0x7f DEL 亦剥除
+    const raw = 'a\u0080b\u0085c\u009bd\u009fe\x7ff\tg\nh中';
+    expect(sanitizePastedText(raw)).toBe('abcdef\tg\nh中');
+  });
+
+  it('【二轮甲 B1 修前红】R64：程序写回/播种的字面 `!` 草稿在非文首续敲或粘贴不倒吸进 bashMode；文首 `(0,0)` 输入/粘贴 `!` 正常进入', () => {
+    // 模拟 seedDraft / restoreInterruptedQueue 禁用吸收写回 `!ls\nqueued` 再恢复开关
+    const m = new EditorModel();
+    m.setBashModeEnabled(false);
+    m.setText('!ls\nqueued');
+    m.setBashModeEnabled(true);
+    expect(m.isBashMode()).toBe(false);
+    // 在第二行末尾续敲字符或粘贴，绝不倒吸进 bashMode
+    m.insertText(' edited');
+    expect(m.isBashMode()).toBe(false);
+    expect(m.getText()).toBe('!ls\nqueued edited');
+    m.insertPaste(' more');
+    expect(m.isBashMode()).toBe(false);
+    expect(m.getText()).toBe('!ls\nqueued edited more');
+
+    // 对照：空稿在文首 (0, 0) 键入或粘贴 `!ls` 仍正常吸收进 bashMode
+    const m2 = new EditorModel();
+    m2.insertText('!ls');
+    expect(m2.isBashMode()).toBe(true);
+    expect(m2.getText()).toBe('ls');
+    const m3 = new EditorModel();
+    m3.insertPaste('!pwd');
+    expect(m3.isBashMode()).toBe(true);
+    expect(m3.getText()).toBe('pwd');
   });
 });

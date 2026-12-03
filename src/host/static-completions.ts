@@ -136,12 +136,13 @@ export function commandArgumentItems(
       replacement: `${name} `,
     }));
   }
-  // 首参子动词（非首参位不补——活体值不在静态面）
-  const verbs = SUBVERBS_BY_COMMAND[command];
+  // 首参子动词（非首参位不补——活体值不在静态面；Object.hasOwn 防 /toString / /constructor 撞原型链）
+  const verbs = Object.hasOwn(SUBVERBS_BY_COMMAND, command) ? SUBVERBS_BY_COMMAND[command] : undefined;
   if (verbs === undefined || priorArgs.length > 0) return [];
   return fuzzyFilter(verbs, (verb) => verb, query).map((verb) => {
     // 元数据缺席兜底：零说明 + 尾空格（带参安全缺省）
-    const [detail, takesArg] = VERB_META[`${command} ${verb}`] ?? ['', true];
+    const metaKey = `${command} ${verb}`;
+    const [detail, takesArg] = Object.hasOwn(VERB_META, metaKey) ? VERB_META[metaKey]! : ['', true];
     return {
       label: verb,
       ...(detail !== '' ? { detail } : {}),

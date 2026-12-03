@@ -14,6 +14,7 @@
 import type { CellBuffer, CellStyle, InputEvent, Region, Renderable } from '../../engine/index.js';
 import { buildVisualLineMap, findVisualLineAt, type VisualSegment } from '../editor/visual-lines.js';
 import { DIM_STYLE } from '../../engine/index.js';
+import { pagerActionOf } from '../keys/list-nav.js';
 
 /** 滚动条 thumb 样式（dim——存在感弱于正文） */
 const SCROLLBAR_STYLE: Readonly<CellStyle> = DIM_STYLE;
@@ -24,21 +25,6 @@ const THUMB = '┃';
 /** 未渲染过时的防御缺省（render 后由实测回写） */
 const DEFAULT_WIDTH = 80;
 const DEFAULT_PAGE_SIZE = 10;
-
-/** 单步滚动键位表（无修饰——ctrl/meta/shift 组合归上层） */
-const SCROLL_ACTIONS: Readonly<
-  Record<string, 'line-up' | 'line-down' | 'page-up' | 'page-down' | 'to-top' | 'to-bottom'>
-> = Object.freeze({
-  up: 'line-up',
-  down: 'line-down',
-  pageup: 'page-up',
-  pagedown: 'page-down',
-  home: 'to-top',
-  end: 'to-bottom',
-});
-
-/** 滚动动作类型 */
-type ScrollAction = (typeof SCROLL_ACTIONS)[string];
 
 /** 滚轮单步视觉行数（vim mousescroll ver 缺省档三行——tmux copy-mode 五行不取；07 引擎节件 6 条款码面缺省参数） */
 const WHEEL_LINES = 3;
@@ -238,7 +224,15 @@ export class ScrollView implements Renderable {
 
   /* ---------------- 输入事件 ---------------- */
 
-  /** 输入消费：key = 无修饰滚动键位（press/repeat 相）；mouse = 滚轮（其余归上层） */
+  /**
+   * 输入消费（R157——2026-12-03 TUI 对标 Codex 批 3a，codex PagerKeymap
+   * keymap.rs:2159-2181 单源 keys/list-nav.ts）：
+   * - mouse：滚轮 ±3 视觉行（其余归上层）；
+   * - text：kitty 轨裸 j / k 单行、space 翻页下（其余字母不消费归上层）；
+   * - key（press / repeat）：↑↓ / j k 单行、PgUp / shift+space / ctrl+b 上翻页、
+   *   PgDn / space / ctrl+f 下翻页、ctrl+u / ctrl+d 半页（floor((高+1)/2)）、
+   *   Home / End 首尾（close 归各 viewer 自持收屏路）。
+   */
   handleEvent(event: InputEvent): boolean {
     if (event.kind === 'mouse') {
       // 滚轮消费路（mu-2）：wheel 无 release 相（终端不报——press 一相到达）；
@@ -255,16 +249,32 @@ export class ScrollView implements Renderable {
       }
       return false; // 非滚轮鼠标相归上层（子类选区路）
     }
+    if (event.kind === 'text') {
+      // kitty disambiguate 轨纯键打字走 text 事件：j / k 单行、空格下翻页
+      if (event.text === 'k') {
+        this.scrollBy(-1);
+        return true;
+      }
+      if (event.text === 'j') {
+        this.scrollBy(1);
+        return true;
+      }
+      if (event.text === ' ') {
+        this.scrollBy(this.viewportHeight);
+        return true;
+      }
+      return false;
+    }
     if (event.kind !== 'key') return false;
     if (event.phase === 'release') return false;
-    if (event.ctrl || event.alt || event.shift || event.meta) return false;
-    const action: ScrollAction | undefined = SCROLL_ACTIONS[event.key];
-    if (action === undefined) return false;
+    const action = pagerActionOf(event);
+    if (action === null || action === 'close') return false;
+    const halfPage = Math.max(1, Math.floor((this.viewportHeight + 1) / 2));
     switch (action) {
-      case 'line-up':
+      case 'scroll-up':
         this.scrollBy(-1);
         break;
-      case 'line-down':
+      case 'scroll-down':
         this.scrollBy(1);
         break;
       case 'page-up':
@@ -273,10 +283,16 @@ export class ScrollView implements Renderable {
       case 'page-down':
         this.scrollBy(this.viewportHeight);
         break;
-      case 'to-top':
+      case 'half-page-up':
+        this.scrollBy(-halfPage);
+        break;
+      case 'half-page-down':
+        this.scrollBy(halfPage);
+        break;
+      case 'jump-top':
         this.scrollToTop();
         break;
-      case 'to-bottom':
+      case 'jump-bottom':
         this.scrollToEnd();
         break;
     }

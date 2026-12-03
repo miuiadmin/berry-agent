@@ -180,3 +180,16 @@ describe('load_skill 只读档契约', () => {
     expect(tool.effect).toBe('read');
   });
 });
+
+describe('load_skill 用户侧禁用集拒载（R50）', () => {
+  it('命中用户禁用集 → 文本回执拒载「已被用户禁用」并指路 /skills（修前红：正常装载）', async () => {
+    const s = skill({ name: 'demo', baseDir: '/w/.agents/skills/demo' });
+    const registry = createSkillsRegistry({ disabledPaths: () => new Set(['/w/.agents/skills/demo']) });
+    registry.registerProvider(staticProvider([s]));
+    await registry.refresh();
+    const tool = createLoadSkillTool({ registry });
+    const text = await runError(tool, { name: 'demo' });
+    expect(text).toContain('已被用户禁用');
+    expect(text).toContain('/skills');
+  });
+});

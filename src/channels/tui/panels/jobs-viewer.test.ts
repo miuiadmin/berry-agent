@@ -331,3 +331,50 @@ describe('JobsViewer 窄窗宽度收口', () => {
     expect(readRow(grid, 7, width)).toContain('…');
   });
 });
+
+describe('JobsViewer R157 例外与 list 键面（/jobs 任务控制面——终裁 29 ① 有意分歧）', () => {
+  it('Ctrl+C 打断不退屏（只读 viewer 族 ctrl+c 收屏律的 /jobs 例外维持）+ Ctrl+D 先收屏再退柄', () => {
+    const onInterrupt = vi.fn();
+    const onQuit = vi.fn();
+    const onExit = vi.fn();
+    const viewer = new JobsViewer({
+      entries: ENTRIES,
+      now: () => NOW,
+      theme: DEFAULT_THEME,
+      sessionId: 'sess-abcdef1234567890',
+      onExit,
+      onInterrupt,
+      onQuit,
+    });
+    viewer.handleEvent(k('c', { ctrl: true }));
+    expect(onInterrupt).toHaveBeenCalledWith('sess-abcdef1234567890'); // 打断
+    expect(onExit).not.toHaveBeenCalled(); // 不退屏
+    viewer.handleEvent(k('d', { ctrl: true }));
+    expect(onExit).toHaveBeenCalledTimes(1); // 先收屏
+    expect(onQuit).toHaveBeenCalledTimes(1); // 再退柄
+  });
+
+  it('list 键面：ctrl+p / ctrl+k / k(text) 上移、ctrl+n / ctrl+j / j(text) 下移、ctrl+b / ctrl+f 翻页', () => {
+    const { viewer } = makeViewer();
+    /** 读回一行（describe 内局部形——与上方两处同法） */
+    const readRow = (grid: CellGrid, row: number, width: number): string => {
+      let out = '';
+      for (let col = 0; col < width; col++) out += grid.getCell(row, col)?.grapheme ?? ' ';
+      return out.trimEnd();
+    };
+    const row = (): string => {
+      const width = 64;
+      const grid = new CellGrid(width, viewer.measure(width));
+      viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+      return readRow(grid, 2, width); // 首条目行（头行 0 / 分段头 1）
+    };
+    const initial = row();
+    viewer.handleEvent(k('n', { ctrl: true }));
+    expect(row()).not.toBe(initial); // 光标下移——首行不再是选中行
+    viewer.handleEvent(text('k'));
+    expect(row()).toBe(initial); // 回到首条目
+    expect(viewer.handleEvent(k('f', { ctrl: true }))).toBe(true); // 翻页下（钳末）
+    expect(viewer.handleEvent(k('b', { ctrl: true }))).toBe(true); // 翻页上
+    expect(viewer.handleEvent(k('j', { ctrl: true }))).toBe(true);
+  });
+});

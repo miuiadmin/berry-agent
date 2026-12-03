@@ -9,7 +9,7 @@
  * 错误面：用法错与 BaseError（SCHEDULER_* 族）一律折文本返回（命令道不抛
  * ——用户面呈现）；/tick run = manual 道（引擎不走闸不受帽）。
  */
-import { BaseError } from '../../src/contracts/index.js';
+import { BaseError, parseCommandArgs } from '../../src/contracts/index.js';
 import type { RunOutcome, TriggerKind } from './types.js';
 import { formatSchedule } from './schedule.js';
 import type { SchedulerEngine } from './engine.js';
@@ -34,10 +34,13 @@ export const TICK_USAGE = `用法：
 schedule 串形：every:<n>[s|m|h] / once@+<n>[s|m|h] / once@<ISO> / daily@HH:MM / weekly@<days>@HH:MM
 （add 默认建行停用——「存在 ≠ 启用」，enable 显式开跑）`;
 
-/** /tick 处理入口（argv = 引号感知词切分产物；错误折文本不抛） */
-export async function runTickCommand(argv: readonly string[], deps: TickCommandDeps): Promise<string> {
+/**
+ * /tick 处理入口（argv = 引号感知词切分产物；raw 可选——提供非空原始串时 add 优先剥子动词
+ * 后走严格切词以激活 unclosed-quote；错误折文本不抛）。
+ */
+export async function runTickCommand(argv: readonly string[], deps: TickCommandDeps, raw?: string): Promise<string> {
   try {
-    return await dispatchTick(argv, deps);
+    return await dispatchTick(argv, deps, raw);
   } catch (err) {
     if (err instanceof BaseError) return `✗ ${err.code}：${err.message}`;
     return `✗ 意外错误：${err instanceof Error ? err.message : String(err)}`;
@@ -45,11 +48,11 @@ export async function runTickCommand(argv: readonly string[], deps: TickCommandD
 }
 
 /** 分派体（守卫与动词编舞——throw 面由 runTickCommand 统一折文本） */
-async function dispatchTick(argv: readonly string[], deps: TickCommandDeps): Promise<string> {
+async function dispatchTick(argv: readonly string[], deps: TickCommandDeps, raw?: string): Promise<string> {
   const verb = argv[0] ?? '';
   switch (verb) {
     case 'add':
-      return tickAdd(argv.slice(1), deps);
+      return tickAdd(argv.slice(1), deps, raw);
     case 'list':
       return tickList(deps);
     case 'rm': {
@@ -100,24 +103,43 @@ function renderFireAt(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}（本地）`;
 }
 
-/** add 动词：位参 name/schedule/prompt + 可选 --cwd/--enable（选项须位参后） */
-function tickAdd(rest: readonly string[], deps: TickCommandDeps): string {
-  const positional: string[] = [];
-  let cwd: string | undefined;
-  let enable = false;
-  for (let i = 0; i < rest.length; i++) {
-    const tok = rest[i] ?? '';
-    if (tok === '--cwd') {
-      cwd = rest[++i];
-      if (!cwd) throw new BaseError('SCHEDULER_JOB_INVALID', '--cwd 须带绝对路径值');
-    } else if (tok === '--enable') {
-      enable = true;
-    } else if (tok.startsWith('--')) {
-      throw new BaseError('SCHEDULER_JOB_INVALID', `未知选项「${tok}」（见 /tick add 用法）`);
-    } else {
-      positional.push(tok);
+/**
+ * 从原始实参串剥去首个子动词词（R68 D-4）：按前导空白 + 首词（未在引号内的空白
+ * 为止）+ 后续空白安全切片，保留余串中的原始引号形态供 `parseCommandArgs` 严格切词；
+ * 若首词自身携带未闭合引号则原样返还，让 `parseCommandArgs` 命中 `unclosed-quote`。
+ */
+function stripLeadingVerb(raw: string): string {
+  const trimmedStart = raw.replace(/^[ \t]+/, '');
+  let quote: '"' | "'" | null = null;
+  let i = 0;
+  while (i < trimmedStart.length) {
+    const ch = trimmedStart[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ' ' || ch === '\t') {
+      break;
     }
+    i++;
   }
+  if (quote !== null) return trimmedStart;
+  return trimmedStart.slice(i).replace(/^[ \t]+/, '');
+}
+
+/** add 动词：位参 name/schedule/prompt + 可选 --cwd/--enable（R68 共享分词器接入，优先消费 raw） */
+function tickAdd(rest: readonly string[], deps: TickCommandDeps, raw?: string): string {
+  const argsInput = raw !== undefined && raw.trim() !== '' ? stripLeadingVerb(raw) : rest;
+  const parsed = parseCommandArgs(argsInput, { value: ['cwd'], switches: ['enable'] });
+  if (!parsed.ok) {
+    if (parsed.kind === 'missing-value') {
+      throw new BaseError('SCHEDULER_JOB_INVALID', '--cwd 须带绝对路径值');
+    }
+    throw new BaseError('SCHEDULER_JOB_INVALID', parsed.message);
+  }
+  const positional = parsed.args.positionals;
+  const cwd = parsed.args.values.cwd;
+  const enable = parsed.args.switches.has('enable');
   const name = positional[0];
   const schedule = positional[1];
   const promptWords = positional.slice(2);

@@ -9,7 +9,7 @@
  * 第十一轮收官呈拍批定形①）是人面放弃动词——无人值守域停止权恒属用户，
  * 与模型工具 goal update 双通道并存（service 单漏斗不变）。
  */
-import { BaseError, type SessionEvent } from '../../src/contracts/index.js';
+import { BaseError, parseCommandArgs, type SessionEvent } from '../../src/contracts/index.js';
 import { foldGoalTodos, openGoalItems } from './fold.js';
 import type { GoalService } from './service.js';
 
@@ -46,31 +46,61 @@ export interface GoalCommandDeps {
  * register 回执经 activate 折 GOAL_TRANSITION_INVALID + 行回卷（既有律）。
  * 会话锚缺席（CLI 面/防御位）诚实拒——不猜默认会话源（定形注③）。
  */
+/**
+ * 从原始实参串剥去首个子动词词（R68 D-4）：按前导空白 + 首词（未在引号内的空白
+ * 为止）+ 后续空白安全切片，保留余串中的原始引号形态供 `parseCommandArgs` 严格切词；
+ * 若首词自身携带未闭合引号则原样返还，让 `parseCommandArgs` 命中 `unclosed-quote`。
+ */
+function stripLeadingVerb(raw: string): string {
+  const trimmedStart = raw.replace(/^[ \t]+/, '');
+  let quote: '"' | "'" | null = null;
+  let i = 0;
+  while (i < trimmedStart.length) {
+    const ch = trimmedStart[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ' ' || ch === '\t') {
+      break;
+    }
+    i++;
+  }
+  if (quote !== null) return trimmedStart;
+  return trimmedStart.slice(i).replace(/^[ \t]+/, '');
+}
+
 async function goalCreate(
   rest: readonly string[],
   deps: GoalCommandDeps,
   sessionId: string | undefined,
+  raw?: string,
 ): Promise<string> {
   const usageErr = (message: string) => `${message}\n${GOAL_USAGE}`;
-  const positional: string[] = [];
-  let write = false;
-  let budget: number | undefined;
-  for (let i = 0; i < rest.length; i++) {
-    const tok = rest[i] ?? '';
-    if (tok === '--write') {
-      write = true;
-    } else if (tok === '--budget') {
-      const raw = rest[++i];
-      // 正整数必需（0/负数/非数字/缺值均用法错——命令层执法）
-      if (raw === undefined || !/^\d+$/.test(raw) || Number(raw) <= 0) {
-        return usageErr(`--budget 须带正整数值（得「${raw ?? '未填'}」）。`);
-      }
-      budget = Number(raw);
-    } else if (tok.startsWith('--')) {
-      return usageErr(`未知选项「${tok}」（/goal create 只支持 --write 与 --budget）。`);
-    } else {
-      positional.push(tok);
+  // R68 共享分词器接入：优先消费 raw 剥子动词后的余串激活引号不闭合拒载，无 raw 回退 rest；
+  // 统一支持 `--budget=N`、`--budget N`、裸 `--` 终结符与六类中文拒载
+  const argsInput = raw !== undefined && raw.trim() !== '' ? stripLeadingVerb(raw) : rest;
+  const parsed = parseCommandArgs(argsInput, { value: ['budget'], switches: ['write'] });
+  if (!parsed.ok) {
+    if (parsed.kind === 'missing-value') {
+      return usageErr('--budget 须带正整数值（得「未填」）。');
     }
+    if (parsed.kind === 'unknown-option') {
+      const tok = parsed.option ?? parsed.message;
+      return usageErr(`未知选项「${tok}」（/goal create 只支持 --write 与 --budget）。`);
+    }
+    return usageErr(parsed.message);
+  }
+  const positional = parsed.args.positionals;
+  const write = parsed.args.switches.has('write');
+  let budget: number | undefined;
+  const rawBudget = parsed.args.values.budget;
+  if (rawBudget !== undefined) {
+    // 正整数必需（0/负数/非数字均用法错——命令层执法）
+    if (!/^\d+$/.test(rawBudget) || Number(rawBudget) <= 0) {
+      return usageErr(`--budget 须带正整数值（得「${rawBudget}」）。`);
+    }
+    budget = Number(rawBudget);
   }
   const schedule = positional[0];
   // objective 全文 = 余位参 join 复原；仅空白 = 用法错（service 面 length 判
@@ -106,11 +136,15 @@ async function goalCreate(
   return lines.join('\n');
 }
 
-/** /goal 处理器（argv → 人读文本；守卫错折文本；sessionId = 命令发起会话锚——U10 定形注③，缺席仅 create 受影响） */
+/**
+ * /goal 处理器（argv → 人读文本；守卫错折文本；sessionId = 命令发起会话锚——U10 定形注③，
+ * 缺席仅 create 受影响；raw 可选——提供非空原始串时 create 优先走严格切词以激活 unclosed-quote）。
+ */
 export async function runGoalCommand(
   argv: readonly string[],
   deps: GoalCommandDeps,
   sessionId?: string,
+  raw?: string,
 ): Promise<string> {
   const [verb, ...rest] = argv;
   try {
@@ -118,7 +152,7 @@ export async function runGoalCommand(
       case 'create': {
         // return await（非裸 return）——helper 的守卫错拒绝须经本层
         // try/catch 折文本（裸 return 的 promise 拒绝发生在 catch 出口之后）
-        return await goalCreate(rest, deps, sessionId);
+        return await goalCreate(rest, deps, sessionId, raw);
       }
       case 'wake': {
         const goalId = rest[0];

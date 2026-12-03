@@ -9,6 +9,13 @@
  * 挖掘 36 轮〔5〕OSC-8：链接目标以 href 元数据随 span 携带（呈现零变——
  * 渲染管线发射位译 OSC-8 超链）；裸 URL 文本段出口后注（annotateBareUrls——
  * 仅元数据，裸段不增任何观感样式）。
+ *
+ * 2026-12-03 R107（07 篇 L196 ⑨ R31 批注尾——CommonMark 6.6 引用式链接）：
+ * `parseInline` 增引用式链接三形解析——`[text][id]`（全式）/ `[text][]`（折叠
+ * 式）/ `[id]`（快捷式）：命中定义表产 underline + href（同走 webHref 白名单与
+ * OSC-8 消毒律——非 web 目标 underline 无 href，与 `[label](url)` 非 web 同律）；
+ * 未命中按字面回退不丢字（`[` 落 plain、后续照常扫描）；脚注形 `[^1]` 不做
+ * （`^` 起头 id 恒字面）。定义表由 blocks.ts 预扫收集（parseMarkdown 单源注入）。
  */
 
 /** 行内样式段（text 为纯呈现文本，样式位互斥组合） */
@@ -156,7 +163,52 @@ function isWhitespace(ch: string | undefined): boolean {
   return ch !== undefined && /\s/.test(ch);
 }
 
-export function parseInline(text: string): InlineSpan[] {
+/**
+ * 引用式链接定义表（R107——CommonMark 6.6）：归一化 label → 目的串（原始未消毒
+ * ——webHref 白名单在解析位消费）。由 blocks.ts 预扫收集、parseMarkdown 注入。
+ */
+export type LinkDefinitions = ReadonlyMap<string, string>;
+
+/**
+ * label 归一化（CommonMark 6.6：首尾空白剥除 + 内部空白游程折叠单空格 + 大小写
+ * 不敏感——Unicode case fold 以 toLowerCase 近似）：定义 label 与引用 id 同律。
+ */
+export function normalizeLinkLabel(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * 方括号配对（R107）：自 open位（`[`）起找配对 `]` 的下标——嵌套 `[` 计深、
+ * 反斜杠转义跳一位；无配对返 -1。link text 内含平衡嵌套括号的形不误配。
+ */
+function matchBracket(text: string, open: number): number {
+  let depth = 1;
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      i++; // 转义字跳过（不参与配对）
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 引用式链接命中段铸造（三形共用）：目标经 webHref——web scheme 产 href + underline；
+ * 非 web scheme（mailto/file/相对路径）underline 无 href（与 `[label](url)` 非
+ * web 同律——诚实不链）。
+ */
+function referenceLinkSpan(label: string, destination: string): InlineSpan {
+  const href = webHref(destination);
+  return href === undefined ? { text: label, underline: true } : { text: label, underline: true, href };
+}
+
+export function parseInline(text: string, definitions?: LinkDefinitions, unresolved?: Set<string>): InlineSpan[] {
   const spans: InlineSpan[] = [];
   let plain = ''; // 普通文本累积（相邻同形合并——flush 才成段）
   let i = 0;
@@ -217,6 +269,48 @@ export function parseInline(text: string): InlineSpan[] {
           );
           i = urlEnd + 1;
           continue;
+        }
+      }
+      // 引用式链接三形（R107——CommonMark 6.6）：行内链 `[label](url)` 未命中才试
+      //（`[a][b](x)` 类撞形沿既有行内链判定——R104 括号配对批另辖）
+      const ref = matchBracket(text, i);
+      if (ref > i + 1) {
+        const label = text.slice(i + 1, ref);
+        const labelId = normalizeLinkLabel(label);
+        const isFootnote = labelId.startsWith('^'); // 脚注引用不做（[^1] 恒字面）
+        const fullForm = text[ref + 1] === '[' && text[ref + 2] !== ']'; // `[text][id]`（非折叠式）
+        // 全式 [text][id]：label 非空 + 紧随 [id]（id 非空且非脚注 ^ 开头）
+        if (fullForm) {
+          const idClose = matchBracket(text, ref + 1);
+          if (idClose > ref + 2) {
+            const id = normalizeLinkLabel(text.slice(ref + 2, idClose));
+            if (id !== '' && !id.startsWith('^')) {
+              const destination = definitions?.get(id);
+              if (destination !== undefined) {
+                flush();
+                spans.push(referenceLinkSpan(label, destination));
+                i = idClose + 1;
+                continue;
+              }
+              unresolved?.add(id); // 后到定义的权威重建判据（StreamingMarkdown 消费）
+            }
+            // 未命中或非法 id（空白 / 脚注）：按字面回退——`[` 落 plain、自 i+1 继续扫描（字符零丢）
+          }
+        } else {
+          // 折叠式 [text][] 与快捷式 [id]：id = label 归一化（快捷式须定义在场才成链）
+          const collapsed = text[ref + 1] === '[' && text[ref + 2] === ']';
+          const destination = !isFootnote && labelId !== '' ? definitions?.get(labelId) : undefined;
+          if (destination !== undefined && (collapsed || text[ref + 1] !== '[')) {
+            flush();
+            spans.push(referenceLinkSpan(label, destination));
+            i = ref + (collapsed ? 3 : 1);
+            continue;
+          }
+          if (!isFootnote && labelId !== '' && unresolved !== undefined && definitions !== undefined) {
+            // 候选记账（折叠式 / 快捷式未命中）：定义表在场才记（无定义表的独立
+            // 调用无「后到」语义）——后到定义命中即权威重建
+            unresolved.add(labelId);
+          }
         }
       }
     }

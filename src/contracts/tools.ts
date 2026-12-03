@@ -8,12 +8,12 @@
  * loop（AgentLoopConfig.tools）的直接消费面。
  */
 
-import type { ImageContent, TextContent, ToolCallBlock, Usage } from './llm.js';
+import type { ToolCallBlock, ToolResultContentBlock, Usage } from './llm.js';
 
 /** 工具执行结果（终值——错误也走 isError 数据面不走异常面） */
 export interface AgentToolResult {
-  /** 结果内容（与 ToolResultMessage.content 同形；空结果传空数组） */
-  content: (TextContent | ImageContent)[];
+  /** 结果内容（与 ToolResultMessage.content 同形——R119 结构化块联合；空结果传空数组） */
+  content: ToolResultContentBlock[];
   /** 供日志/UI 的结构化明细（不进主上下文计费） */
   details?: unknown;
   /** 错误标记（错误是数据契约之一：isError=true 的结果照常进上下文配对） */

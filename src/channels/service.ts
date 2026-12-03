@@ -414,11 +414,15 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       rememberSessions(sessions);
       const pickerInit: UiSessionPickerInit = {
         ...(first.repoFilterAvailable !== undefined ? { repoFilterAvailable: first.repoFilterAvailable } : {}),
+        ...(first.filterWorkspaceRoot !== undefined ? { filterWorkspaceRoot: first.filterWorkspaceRoot } : {}),
         ...(confirmTargetId !== undefined
           ? { initialQuery: { scope: initialQuery.scope, originScope: initialQuery.originScope } }
           : {}),
       };
-      const hasInit = pickerInit.repoFilterAvailable !== undefined || pickerInit.initialQuery !== undefined;
+      const hasInit =
+        pickerInit.repoFilterAvailable !== undefined ||
+        pickerInit.filterWorkspaceRoot !== undefined ||
+        pickerInit.initialQuery !== undefined;
       // R11 预置位守卫：确认目标不在首拉清单（呈现件确认视图需目标在清单——锚不到
       // 即不开屏，不静默落到清单态）。文案按清单是否截断分诚实形（§4.4 律二：事实句
       // + 出路句——Wave 1a 冷读闸清偿：原句「还没有对话记录」对「超一页且刚续接的旧

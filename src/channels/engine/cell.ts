@@ -8,7 +8,7 @@
  * resize 是唯一重分配点。
  */
 import type { Cell, CellBuffer, CellStyle, CursorState } from './types.js';
-import { graphemeWidth, splitGraphemes } from './width.js';
+import { graphemeWidth, splitGraphemes, tabStopAdvance } from './width.js';
 
 /** 全缺省样式常量（格的缺省样式——比较归一用，冻结防漂） */
 export const EMPTY_STYLE: Readonly<CellStyle> = Object.freeze({});
@@ -89,7 +89,7 @@ export class CellGrid implements CellBuffer {
     // 越界写静默吸收（渲染契约「越界写由缓冲吸收」——组件可信任缓冲兜底）
     if (row < 0 || row >= this.rows || col < 0 || col >= this.columns) return;
     const width = graphemeWidth(grapheme);
-    if (width === 0) return; // 零宽字素不占格（splitGraphemes 已合流，防御位）
+    if (width === 0) return; // 零宽字素不占格（splitGraphemes 已合流，防御位；tab 记 0 同落此——tab 只经 writeText 行 aware 展开）
     // 摘痕：覆写区内既有宽字素整字摘除（见类注——防新旧混叠）
     this.eraseWideGraphemes(row, col, width);
     // 写首格 + 续格（宽字素右界越界时续格截断丢弃——缓冲兜底；渲染层
@@ -109,14 +109,16 @@ export class CellGrid implements CellBuffer {
       // 触滚——tmux e2e /help 副屏真缺陷的物理载体）；跳过不写不占宽。行模型
       // 的多行拆分归面板语义层（buildHelpLines 拆行律），本位只兜底不越权
       const code = g.charCodeAt(0);
-      // tab 例外（2026-09-21 TUI 第四役批二）：语义展开两个空格格——与
-      // width 件 sanitizeDisplayText 的 tab→2 空格、graphemeWidth('\t')=2 的
-      // 模型宽度账三面单源；编辑器粘贴路 tab 原样入模型，落格面在此展开，
-      // 控制字节本身仍不落 cell（零控制字节律保持）
+      // tab 例外（2026-09-21 TUI 第四役批二；2026-12-03 R121 翻档为 8 列停靠）：
+      // 行 aware 展开——自当前光标列推进到下一个 8 列停靠位（tabStopAdvance，
+      // codex text_tabs.rs `(8 - column % 8).min(width - column)` 同律——不越网格
+      // 右缘），逐格写空格；宽度账四面（graphemeWidth 记 0 / writeText 行 aware /
+      // sanitizeDisplayText 缺省保留 / 发射面行 aware 计宽）单源。编辑器粘贴路
+      // tab 原样入模型，落格面在此展开；控制字节本身仍不落 cell（零控制字节律保持）
       if (code === 0x09) {
-        this.setCell(row, cursor, ' ', style);
-        this.setCell(row, cursor + 1, ' ', style);
-        cursor += 2;
+        const advance = Math.min(tabStopAdvance(cursor), this.columns - cursor);
+        for (let k = 0; k < advance; k++) this.setCell(row, cursor + k, ' ', style);
+        cursor += Math.max(0, advance);
         continue;
       }
       if (code < 0x20 || code === 0x7f) continue;

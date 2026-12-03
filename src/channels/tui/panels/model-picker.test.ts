@@ -410,4 +410,18 @@ describe('ModelPicker 过滤宇宙指路（ux-4 翻档件 A——装配位注入
     expect(row.startsWith('仅')).toBe(true); // 行首锚存活（修前红位：行 1 是组头）
     expect(row.endsWith('…')).toBe(true); // 超宽省略号收口
   });
+
+  it('R157 可搜索面 list 键面：ctrl+n/ctrl+j 下移、ctrl+p/ctrl+k 上移，裸 j/k 入过滤词不作导航', () => {
+    const { picker, onSelect } = makePicker();
+    picker.handleEvent(k('n', { ctrl: true })); // 0 → 1
+    picker.handleEvent(k('j', { ctrl: true })); // 1 → 2
+    picker.handleEvent(k('p', { ctrl: true })); // 2 → 1
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('anthropic/claude-opus');
+    // 裸 j / k 入过滤词不作导航
+    const { picker: p2 } = makePicker();
+    p2.handleEvent({ kind: 'text', text: 'k' });
+    const g = paint(p2);
+    expect(readRow(g, g.rows - 1, 72)).toContain('过滤：k');
+  });
 });

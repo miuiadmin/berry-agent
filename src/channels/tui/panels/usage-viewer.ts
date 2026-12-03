@@ -6,8 +6,9 @@
  * - **静态行集**（快照档——HelpViewer 同律：构造后静态，返回主屏全帧补显）；
  * - **计数口径注记**：计 ALL assistant/message 事件（含被遮蔽 retry——遮蔽
  *   是呈现层概念，token 已真实花费；foldSessionUsage 头注在案）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程——副屏键面
- *   补丁三件套与件 8 同律。
+ * - **退出键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：q/Esc 收屏、
+ *   Ctrl+C 收屏不打断（主屏再按 ctrl+c 打断）、Ctrl+D 归 ScrollView 半页下（不再
+ *   退出进程；pager 键面全列见 keys/list-nav.ts）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize, stringWidth } from '../../engine/index.js';
@@ -210,8 +211,6 @@ export function contextRemainingPercent(used: number, max: number): number {
 export class UsageViewer extends ScrollView implements OverlayContent {
   private readonly sessionId: string;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
@@ -222,8 +221,6 @@ export class UsageViewer extends ScrollView implements OverlayContent {
     super({ hangingIndent: true });
     this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
     this.setLines(buildUsageLines(options.summary, options.context ?? null));
     this.scrollToTop(); // 开屏锚顶（ScrollView 缺省贴尾为回看器语义——口径注记是首行）
@@ -256,13 +253,11 @@ export class UsageViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {

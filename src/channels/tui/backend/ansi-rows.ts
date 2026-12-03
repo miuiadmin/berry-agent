@@ -33,6 +33,7 @@ import {
   splitGraphemes,
   stringWidth,
   styleEquals,
+  tabStopAdvance,
   textIsUrlOnly,
   truncateToWidth,
   type CellGrid,
@@ -241,9 +242,11 @@ export function gridRowToStyled(grid: CellGrid, row: number): StyledLine | null 
  * 自 transcript.ts 升格单源导出）：忠实镜像「doc.render 落格 CellGrid +
  * gridRowToStyled 读回」的净效果，免去整面网格分配/落格/读回——逐行语义等价
  * 要点（与 cell.ts / 本件两处的单源语义逐条对齐）：
- * - 落格净效果：tab 展开两空格（携段样式）、其余 C0/DEL 跳过不占宽（行集
- *   在 layout 件已源头消毒——本位防御镜像）、零宽字素 setCell 丢弃、越列
- *   写静默吸收（col ≥ columns 截停；宽字素末列基格仍写——续格越界丢弃）；
+ * - 落格净效果：tab 原样直转（R121 起 8 列停靠行 aware——inline 透传终端，
+ *   上注「展开两空格」不再适用；副屏经 writeText 同账展开）、其余 C0/DEL 跳过
+ *   不占宽（行集在 layout 件已源头消毒——本位防御镜像）、零宽字素 setCell
+ *   丢弃、越列写静默吸收（col ≥ 起列 + columns 截停；宽字素末列基格仍写——
+ *   续格越界丢弃）；
  * - 读回净效果（gridRowToStyled 同律）：行尾缺省空格修剪（写入的缺省空格
  *   与未写格同判——尾部默认空格不入 plain）、缺省样式段不产段（gap 即裸
  *   文本）、相邻同样式且端点连续的段合并、无内容行返空行。
@@ -253,29 +256,48 @@ export function gridRowToStyled(grid: CellGrid, row: number): StyledLine | null 
  * 同件成对：两者互为等价镜像，语义漂移以对方为参照即时暴露；且避免
  * transcript ↔ thinking 互 import 环——本件两消费方皆已既有导入）。
  */
-export function docRowToStyledLine(row: readonly StyledGrapheme[], columns: number): StyledLine {
+export function docRowToStyledLine(row: readonly StyledGrapheme[], columns: number, startColumn = 0): StyledLine {
   // 虚拟落格（dense 形——写入连续无洞：零宽/控制跳过不推进列位）；href 随
   // 字素入格（Cell 无此位——正是行集直转替代 CellGrid 往返的动因）
   // R32「整行仅 URL 不预折」行（markdown 层 unwrap 档产出——越宽交终端软折）：不按
   // columns 裁格；判据 = 行宽 > columns ∧ 整行仅 URL（装饰性标记不计）。其余越宽形
   //（整字独行 / 防御）照旧裁格。副屏不经本函数取超宽行（ScrollView 自折）。
+  // R121：startColumn = 行集显示起列（bullet 槽 `• ` 2 列——与折行引擎同基）：tab 列位
+  // 自起列按停靠位推进、裁格界 = startColumn + columns（行宽按起列相对计——否则 gutter
+  // 下含 tab 行被按起列 0 的停靠位误裁）
   const rowText = row.map((cell) => cell.grapheme).join('');
-  const clip = !(stringWidth(rowText) > columns && textIsUrlOnly(rowText));
+  const bound = startColumn + columns;
+  const clip = !(stringWidth(rowText, startColumn) > columns && textIsUrlOnly(rowText));
   const cells: { grapheme: string; style: Readonly<CellStyle> | undefined; href?: string }[] = [];
-  let col = 0;
+  let col = startColumn;
   for (const cell of row) {
     const code = cell.grapheme.charCodeAt(0);
     if (code === 0x09) {
-      // tab 展开两空格（writeText 同律——两格各自独立越界判定）
-      if (col < columns) cells.push({ grapheme: ' ', style: cell.style, href: cell.href });
-      if (col + 1 < columns) cells.push({ grapheme: ' ', style: cell.style, href: cell.href });
-      col += 2;
+      // R121（2026-12-03 翻档——上注「tab 展开两空格」不再适用）：tab 原样直转——
+      // inline 主屏透传 `\t` 交终端自身停靠（行集已在折行引擎按同一停靠位算好行
+      // 宽，终端展开与账一致）；列位按 8 列停靠推进（裁格判据行 aware）。副屏 /
+      // 回看器取本行后经 CellBuffer writeText 行 aware 展开同律；极窄屏首素 `\t`
+      // 停靠位越界时按剩余宽钳制放行（乙 M6——与 CellGrid.writeText 同律，不产幽灵空行）
+      const advance = tabStopAdvance(col);
+      if (clip && col + advance > bound) {
+        // 乙 M6 + 二轮乙 #2：极窄屏行首或仅含块前缀/缩进空格（如 `> ` / `  ` / `• `）后的被钳制 `\t`
+        // 按剩余宽放行（与 CellGrid.writeText 同律，避免退成幽灵空行）；正文内容后的越界 `\t` 仍裁格丢弃
+        const leadingOnly =
+          cells.length === 0 || /^ *(?:(?:>|•|[-*+]|[0-9]+\.) +)*$/.test(cells.map((c) => c.grapheme).join(''));
+        if (leadingOnly && col < bound) {
+          cells.push({ grapheme: cell.grapheme, style: cell.style, href: cell.href });
+          col = bound;
+        }
+        break; // 越列写静默吸收（整素跨界丢弃；钳制放行后行已满同停）
+      }
+      cells.push({ grapheme: cell.grapheme, style: cell.style, href: cell.href });
+      col += advance;
       continue;
     }
     if (code < 0x20 || code === 0x7f) continue; // 控制字素落格跳过不占宽（防御镜像——行集已消毒）
     const w = graphemeWidth(cell.grapheme);
     if (w === 0) continue; // 零宽字素 setCell 丢弃（防御镜像——splitGraphemes 已合流）
-    if (clip && col >= columns) break; // 越列写静默吸收（整字独行超帽形与网格兜底同律；URL-only 不预折行例外）
+    if (clip && col >= bound) break; // 越列写静默吸收（整字独行超帽形与网格兜底同律；URL-only 不预折行例外）
     cells.push({ grapheme: cell.grapheme, style: cell.style, href: cell.href });
     col += w;
   }
@@ -320,9 +342,10 @@ export function docRowToStyledLine(row: readonly StyledGrapheme[], columns: numb
  * 形与素行字节面零变）。
  *
  * 消毒兜底（2026-09-20 TUI 修复组 1 批 F2）：发射位逐切片经
- * sanitizeDisplayText（tab 展开 2 空格 / CR 与 ESC 残留序列剥除）——游程
- * 下标仍锚原 plain（消毒只在发射时改字节不改下标面，段几何零漂移）；
- * 构造位（wrapText / layoutParts / 各块序列化）已源头消毒，本位实践上
+ * sanitizeDisplayText（CR 与 ESC 残留序列剥除；tab 自 2026-12-03 R121 起缺省
+ * **保留**——inline 主屏透传 `\t` 交终端自身停靠，上注「tab 展开 2 空格」不再
+ * 适用）——游程下标仍锚原 plain（消毒只在发射时改字节不改下标面，段几何零
+ * 漂移）；构造位（wrapText / layoutParts / 各块序列化）已源头消毒，本位实践上
  * 恒空转，是 inline 面控制字节落屏的末道防线。
  */
 export function styledLineToAnsi(line: StyledLine): string {
@@ -450,12 +473,13 @@ export function capStyledLine(line: StyledLine, columns: number, options?: CapSt
 }
 
 /**
- * ANSI 行显示宽（R32——行宽汇总原语）：已序列化整行的显示宽——ESC 序列零宽整段
- * 透传（consumeEscapeSequence 单源）、tab 记 2（graphemeWidth 同律）、其余字素按
- * 显示宽累加。与 capAnsiLine 同扫描口径（不截断只计量）。
+ * ANSI 行显示宽（R32——行宽汇总原语；主屏不预折 URL 行的物理行账源）：已序列化整行的
+ * 显示宽——ESC 序列零宽整段透传（consumeEscapeSequence 单源）、tab 自 R121 起按 8 列
+ * 停靠位推进（tabStopAdvance 行 aware——上注「tab 记 2」不再适用；行自列 0 起算，与
+ * writeLine CR 起笔一致）、其余字素按显示宽累加。与 capAnsiLine 同扫描口径（不截断只计量）。
  */
 export function ansiLineWidth(line: string): number {
-  let width = 0;
+  let col = 0;
   let i = 0;
   while (i < line.length) {
     if (line.charCodeAt(i) === 0x1b) {
@@ -464,10 +488,10 @@ export function ansiLineWidth(line: string): number {
     }
     let j = i;
     while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
-    for (const g of splitGraphemes(line.slice(i, j))) width += graphemeWidth(g);
+    for (const g of splitGraphemes(line.slice(i, j))) col += g === '\t' ? tabStopAdvance(col) : graphemeWidth(g);
     i = j;
   }
-  return width;
+  return col;
 }
 
 /** 终端软折物理行模拟结果（N2——主屏 writeLine 与槽物理高单源） */
@@ -485,18 +509,23 @@ export interface TerminalWrapMetrics {
 /**
  * 终端软折物理行模拟（2026-12-03 Wave 2 第二轮冷读 N2——主屏物理行账单源）：
  * 逐字素按终端 autowrap 规则累宽（ESC 序列零宽整段透传，兼容已序列化 ANSI 串与纯文本）：
- * - 行末剩 1 列遇 2 列宽字（`col + w > cols` 且 `col > 0`）→ 整字下移至下一物理行
- *   （规范 07 篇 L206「第二列不悬挂」），而非按 `ceil(总宽 / cols)` 线性除法估算；
- * - 前一字素恰写满列（`col === cols` pending-wrap 态）后再来非零宽字素 → 进位至下一物理行；
- * - 零宽字素（`w === 0`）不推进列也不触发进位；单字素宽 > cols（如 1 列屏遇双宽字）在行首
- *   直接承载并钳满列（不空推前一行）；
- * - 末态 `col === cols` 即终端处于 pending-wrap 恰满列态（`endsAtColumnEdge = true`）。
+ * - 区分 `pendingWrap: boolean` 与光标列 `col`（`0..limit - 1`，乙 M3 精确模拟 VT100）：
+ *   - 遇 `\t` 若 `!pendingWrap`，推进至 `Math.min(limit - 1, col + tabStopAdvance(col))` 且绝不置
+ *     `pendingWrap`（终端制表符止步末列但不覆写末列字符，后续单列字素仍落末列）；已在 `pendingWrap`
+ *     时留在末列维持 `pendingWrap`，不进位；
+ *   - 行末剩 1 列遇 2 列宽字（`col + w > limit` 且 `col > 0`）→ 整字下移至下一物理行
+ *     （规范 07 篇 L206「第二列不悬挂」），而非按 `ceil(总宽 / cols)` 线性除法估算；
+ *   - 前一可见非零宽字素恰写满末列（`pendingWrap = true`）后再来非零宽字素 → 进位至下一物理行；
+ *   - 零宽字素（`w === 0`）不推进列也不改变 `pendingWrap`；单字素宽 > cols（如 1 列屏遇双宽字）
+ *     在行首直接承载并置 `pendingWrap = true`（不空推前一行）；
+ *   - 末态 `endsAtColumnEdge = pendingWrap`（仅可见非零宽字素填满末列时为真）。
  * O(行宽)，复用 `consumeEscapeSequence` + `splitGraphemes` + `graphemeWidth`。
  */
 export function measureTerminalWrap(line: string, cols: number): TerminalWrapMetrics {
   const limit = Math.max(1, Math.trunc(cols));
   let rows = 1;
-  let col = 0;
+  let col = 0; // 光标所在列（0..limit - 1）
+  let pendingWrap = false; // VT100 pending-wrap 态：仅可见非零宽字素填满末列时置真
   let i = 0;
   while (i < line.length) {
     if (line.charCodeAt(i) === 0x1b) {
@@ -506,24 +535,47 @@ export function measureTerminalWrap(line: string, cols: number): TerminalWrapMet
     let j = i;
     while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
     for (const g of splitGraphemes(line.slice(i, j))) {
+      if (g === '\t') {
+        // R121 × 乙 M3：VT100 制表符在 !pendingWrap 时推进至下一个 8 列停靠位并钳至末列 limit - 1，
+        // 绝不置 pendingWrap；已在 pendingWrap 时留在末列不进位
+        if (!pendingWrap) col = Math.min(limit - 1, col + tabStopAdvance(col));
+        continue;
+      }
       const w = graphemeWidth(g);
       if (w === 0) continue; // 零宽组合/控制字素不推进列也不触发软折
+      if (pendingWrap) {
+        // 已处 pending-wrap 态再遇非零宽字素 → 先换行到下一物理行首列
+        rows++;
+        col = 0;
+        pendingWrap = false;
+      }
       if (col + w > limit) {
         if (col > 0) {
-          // 行末余宽不足（含 pending-wrap 与剩 1 列遇双宽字早折）→ 整字落下一物理行
+          // 行末余宽不足（如剩 1 列遇双宽字早折）→ 整字落下一物理行
           rows++;
-          col = Math.min(w, limit);
+          if (w >= limit) {
+            col = limit - 1;
+            pendingWrap = true;
+          } else {
+            col = w;
+            pendingWrap = false;
+          }
         } else {
-          // 行首单字素自身超列宽（如 1 列终端遇双宽字）→ 承载于当行并钳满列
-          col = limit;
+          // 行首单字素自身超列宽（如 1 列终端遇双宽字）→ 承载于当行并置 pending-wrap
+          col = limit - 1;
+          pendingWrap = true;
         }
+      } else if (col + w === limit) {
+        // 恰写满末列 → 光标停在末列并置 pending-wrap
+        col = limit - 1;
+        pendingWrap = true;
       } else {
         col += w;
       }
     }
     i = j;
   }
-  return { rows, endsAtColumnEdge: col === limit };
+  return { rows, endsAtColumnEdge: pendingWrap };
 }
 
 /**
@@ -570,7 +622,8 @@ export function capAnsiLine(line: string, columns: number): string {
     let j = i;
     while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
     for (const g of splitGraphemes(line.slice(i, j))) {
-      const w = graphemeWidth(g);
+      // R121：tab 行 aware 计宽（8 列停靠——放不下整素丢弃）
+      const w = g === '\t' ? tabStopAdvance(used) : graphemeWidth(g);
       if (used + w > columns) {
         fit = false;
         break;
@@ -616,7 +669,7 @@ function isSgrReset(seq: string): boolean {
 
 /** SGR 解析产物行（挖掘 49 轮件 B——工具输出色彩保真，铸卡位一次解析） */
 export interface ParsedAnsiLine {
-  /** 剥后纯文本（SGR 与非 SGR 序列均除；tab/C0 消毒与 sanitizeDisplayText 同语义） */
+  /** 剥后纯文本（SGR 与非 SGR 序列均除；tab 缺省保留〔R121〕、C0 消毒与 sanitizeDisplayText 同语义） */
   readonly plain: string;
   /** SGR 解析游程（UTF-16 锚 plain——升序不交叠同式相邻已并段） */
   readonly runs: readonly StyleRun[];
@@ -636,8 +689,8 @@ function omitStyleKeys<T extends object, K extends keyof T>(obj: T, keys: readon
  * 38;2;r;g;b truecolor→colorRgbOf hex 串、39/49 归位、40-47/100-107 背景、
  * 1 bold/2 dim/3 italic/4 underline/7 inverse/9 strikethrough 与 22/23/24/27/29
  * 分位归位、0 全复位）；非 SGR 序列（光标定位/OSC/传统式）与其余 C0/DEL
- * 剥除（consumeEscapeSequence 单源 + sanitizeDisplayText 同律消毒——tab
- * 展开两空格、CR 归一），plain 与 sanitizeDisplayText 产物**逐字节一致**
+ * 剥除（consumeEscapeSequence 单源 + sanitizeDisplayText 同律消毒——tab 缺省
+ * 保留〔R121 行 aware 停靠〕、CR 归一），plain 与 sanitizeDisplayText 产物**逐字节一致**
  * （游程锚与渲染位消毒后 plain 恒对齐——锚漂移源根除）。无 SGR 行 runs 恒
  * 空速径。截尾 malformed 序列吞到串尾（消费函数既有语义）。
  */
@@ -665,8 +718,8 @@ export function parseAnsiRuns(line: string): ParsedAnsiLine {
       i = end; // SGR 与非 SGR 序列一律不入 plain（剥除）
       continue;
     }
-    // 裸字节消毒与 sanitizeDisplayText 同律（tab 展开/C0/DEL 剥/LF 保）
-    if (code === 0x09) plain += '  ';
+    // 裸字节消毒与 sanitizeDisplayText 同律（tab 缺省保留〔R121〕/ C0/DEL 剥/LF 保）
+    if (code === 0x09) plain += '\t';
     else if (code === 0x0a) plain += '\n';
     else if (code >= 0x20 && code !== 0x7f) plain += line[i]!;
     i++;

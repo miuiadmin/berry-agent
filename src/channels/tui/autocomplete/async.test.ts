@@ -169,3 +169,43 @@ describe('asyncFromSync 包装器', () => {
     expect(await wrapped('ab', ac.signal)).toEqual([]); // abort 受理即空
   });
 });
+
+describe('AutocompleteCompleter 等待态（R51——源在途先交付 pending: true）', () => {
+  it('异步源在途时先交付 pending 结果，Promise 落定后交付真实结果（修前红：无 pending 交付）', async () => {
+    let resolveQuery!: (r: AutocompleteResult | null) => void;
+    const delivered: Array<AutocompleteResult | null> = [];
+    const pendingPlaceholder: AutocompleteResult = {
+      items: [],
+      query: 'src',
+      replaceStart: 0,
+      replaceEnd: 4,
+      route: 'mention',
+      source: 'mention',
+      pending: true,
+    };
+    const completer = new AutocompleteCompleter({
+      query: () =>
+        new Promise((resolve) => {
+          resolveQuery = resolve;
+        }),
+      pendingResult: () => pendingPlaceholder,
+      onResult: (r) => delivered.push(r),
+    });
+    completer.request();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.pending).toBe(true);
+    expect(delivered[0]?.items).toEqual([]);
+    resolveQuery({
+      items: [{ label: 'app.ts', replacement: '@src/app.ts', kind: 'file', secondary: 'src/' }],
+      query: 'src',
+      replaceStart: 0,
+      replaceEnd: 4,
+      route: 'mention',
+      source: 'mention',
+    });
+    await Promise.resolve();
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1]?.pending).toBeUndefined();
+    expect(delivered[1]?.items).toHaveLength(1);
+  });
+});

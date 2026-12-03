@@ -12,7 +12,8 @@
  * 用例即退化形回归锁。
  */
 import { describe, expect, it } from 'vitest';
-import { wrapText } from '../../engine/index.js';
+import { stringWidth, tabStopAdvance, wrapText } from '../../engine/index.js';
+import { layoutPlain } from '../markdown/layout.js';
 import {
   buildVisualLineMap,
   colAtDisplayColumn,
@@ -20,6 +21,7 @@ import {
   nextGraphemeBoundary,
   prefixDisplayWidth,
   prevGraphemeBoundary,
+  segmentDisplayWidth,
 } from './visual-lines.js';
 
 /** 视觉行文本形读回（段切片——与对标来源金样的 rows 形对拍；不涉段宽账） */
@@ -176,6 +178,87 @@ describe('buildVisualLineMap URL 感知 + 悬挂缩进（R32——L206 三引擎
         expect(editor, `t=${JSON.stringify(t)} w=${w}`).toEqual(wrapText(t, w));
       }
     }
+  });
+});
+
+describe('R121 tab 8 列停靠——foldLine 行 aware（三引擎同律；07 篇 L206 翻档注）', () => {
+  it('三引擎对拍含 tab：foldLine / wrapText / layoutParts 同 startColumn 折点一致、行集携 \\t 原样', () => {
+    const corpus = ['a\tb', 'abcdefg\tX', 'abcdefghij\tk', 'col1\tcol2\tcol3', 'ab\tcd efg\th', '\t\tindent x'];
+    for (const w of [8, 10, 12, 20]) {
+      for (const startColumn of [0, 2]) {
+        for (const t of corpus) {
+          const label = `t=${JSON.stringify(t)} w=${w} sc=${startColumn}`;
+          // 编辑器折点悬挂空白留段文本不计段宽（空格 / tab 同律）——裁后与 wrapText 弹丢形对拍
+          const editor = buildVisualLineMap([t], w, { startColumn }).map((seg) =>
+            t.slice(seg.startCol, seg.startCol + seg.length).replace(/([^\s])[ \t]+$/, '$1'),
+          );
+          expect(editor, label).toEqual(wrapText(t, w, { startColumn, hangingIndent: false }));
+          const layout = layoutPlain(t, w, undefined, { startColumn, hangingIndent: false }).map((row) =>
+            row.map((c) => c.grapheme).join(''),
+          );
+          expect(layout, label).toEqual(editor);
+          // 段宽 = 投影宽（行 aware——与落格展开账一致；中间段尾随悬挂空白〔空格 / tab〕
+          // 不计段宽——按段文本剥尾后比对）
+          const segs = buildVisualLineMap([t], w, { startColumn });
+          segs.forEach((seg, k) => {
+            let end = seg.startCol + seg.length;
+            // 纯空白段（缩进）全计宽——有正文段才剥尾随悬挂空白（middleSegmentWidth 口径）
+            if (k < segs.length - 1 && /[^\s]/.test(t.slice(seg.startCol, end))) {
+              while (end > seg.startCol && /[ \t]/.test(t[end - 1]!)) end--;
+            }
+            expect(seg.width, label).toBe(segmentDisplayWidth(t, seg.startCol, end, startColumn));
+            expect(seg.width, label).toBeLessThanOrEqual(w);
+          });
+        }
+      }
+    }
+  });
+
+  it('整停靠位放不下即另起段、续段按新起列重算（有意分歧于 codex 钳制形）；次停靠宽强制钳', () => {
+    // 'abcdefghi\tX' @10 起 0：tab@9 停靠位 16 越段宽 → tab 前断、新段 tab@0 推 8 → X@8
+    const map = buildVisualLineMap(['abcdefghi\tX'], 10);
+    expect(map.map((s) => 'abcdefghi\tX'.slice(s.startCol, s.startCol + s.length))).toEqual(['abcdefghi', '\tX']);
+    expect(map.map((s) => s.width)).toEqual([9, 9]);
+    // 行满遇 tab 另起段 → tab@0 推 8 → X@8（宽 9）
+    const full = buildVisualLineMap(['abcdefghij\tX'], 10);
+    expect(full.map((s) => 'abcdefghij\tX'.slice(s.startCol, s.startCol + s.length))).toEqual(['abcdefghij', '\tX']);
+    expect(full[1]!.width).toBe(9);
+    // 起 2（编辑器 `› `）：'abcdefghij\tk' @10 → 续段 tab@2 推 6 → k@8（宽 7）
+    const gutter = buildVisualLineMap(['abcdefghij\tk'], 10, { startColumn: 2 });
+    expect(gutter[1]!.width).toBe(7);
+    // 悬挂 tab 留前段文本不计段宽（空格同律）：'ab\tcde' @10 → tab@2 停靠位 8、cde 放不下 → 词前断；
+    // 编辑器段文本含悬挂 tab（渲染越右缘裁掉）、段宽只记正文 2——裁尾后与 wrapText 弹丢形同文
+    const hangTab = buildVisualLineMap(['ab\tcde'], 10);
+    expect(hangTab.map((s) => 'ab\tcde'.slice(s.startCol, s.startCol + s.length).replace(/[ \t]+$/, ''))).toEqual([
+      'ab',
+      'cde',
+    ]);
+    expect(hangTab.map((s) => s.width)).toEqual([2, 3]);
+    // 次停靠宽强制钳（极窄段 @3）：tab 钳 3 满段
+    expect(
+      buildVisualLineMap(['a\tb'], 3).map((s) => ({ ...s, text: 'a\tb'.slice(s.startCol, s.startCol + s.length) })),
+    ).toEqual([
+      { line: 0, startCol: 0, length: 1, width: 1, text: 'a' },
+      { line: 0, startCol: 1, length: 1, width: 3, text: '\t' },
+      { line: 0, startCol: 2, length: 1, width: 1, text: 'b' },
+    ]);
+  });
+
+  it('列反查行 aware：prefixDisplayWidth / colAtDisplayColumn / segmentDisplayWidth 承 startColumn（光标算术与落格同账）', () => {
+    expect(prefixDisplayWidth('a\tb', 3)).toBe(9); // a@0、tab→8、b@8 → 9
+    expect(prefixDisplayWidth('a\tb', 3, 2)).toBe(7); // 起 2：a@2、tab@3→8、b@8 → 7
+    expect(prefixDisplayWidth('a\tb', 1, 2)).toBe(1);
+    // 起 2：a 占相对列 [0,1)、tab 展开区 [1,6)、b [6,7)——目标列落 tab 区内吸到 tab 首（下标 1）
+    expect(colAtDisplayColumn('a\tb', 0, 1, 2)).toBe(1);
+    expect(colAtDisplayColumn('a\tb', 0, 5, 2)).toBe(1);
+    expect(colAtDisplayColumn('a\tb', 0, 6, 2)).toBe(2); // 相对列 6 = b 首
+    expect(colAtDisplayColumn('a\tb', 0, 8, 2)).toBe(3); // 超段宽 → 段尾
+    // 续段起列 0：段内 tab 自段首计（行首前缀宽差在 tab 后分歧——差式不可用）
+    expect(segmentDisplayWidth('abcd\tx', 4, 6)).toBe(tabStopAdvance(0) + 1); // tab@0 → 8、x → 9
+    expect(prefixDisplayWidth('abcd\tx', 6) - prefixDisplayWidth('abcd\tx', 4)).not.toBe(
+      segmentDisplayWidth('abcd\tx', 4, 6),
+    );
+    expect(stringWidth('a\tb')).toBe(prefixDisplayWidth('a\tb', 3)); // stringWidth 与前缀宽同账
   });
 });
 
@@ -470,10 +553,13 @@ describe('buildVisualLineMap 词边界软折（R30 editor-033——07 §4.1 L211
     ]);
   });
 
-  it('tab 是可悬挂空白（宽 2）：abc⇥ a @4 → tab 悬挂前段、词落次行', () => {
+  it('tab 是可断空白（R121 起 8 列停靠行 aware）：abc⇥ a @4 → tab 停靠位 8 越段宽另起段、次停靠宽钳满段', () => {
+    // 修前（tab 宽 2）：tab 悬挂前段 [0,5) 宽 3 + 'a'；R121 后 tab@3 停靠位 8 越宽 → 'abc' / '\t'（钳 3
+    // 满段）/ ' a'——悬挂空白律同前（空格仍悬挂，tab 按停靠位归段）
     expect(buildVisualLineMap(['abc\t a'], 4)).toEqual([
-      { line: 0, startCol: 0, length: 5, width: 3 },
-      { line: 0, startCol: 5, length: 1, width: 1 },
+      { line: 0, startCol: 0, length: 3, width: 3 },
+      { line: 0, startCol: 3, length: 1, width: 4 },
+      { line: 0, startCol: 4, length: 2, width: 2 },
     ]);
   });
 
@@ -581,5 +667,31 @@ describe('buildVisualLineMap 词边界软折（R30 editor-033——07 §4.1 L211
         `parity ${text}@${width}`,
       ).toEqual(wrapText(text, width));
     }
+  });
+
+  it('【乙 B4 修前红】R121 foldLine 在 indent > 0 首段折向续段时，禁则回送含 \\t 按续段起列 startColumn + indent 计量', () => {
+    // 场景一（行首禁则 + 含 \t 回送）：startColumn = 0, indent = 5, width = 13（续段起列 5，可用宽 8）
+    // 首段 '123456a\t' 宽 7+1=8，后词 '…abcdef' 宽 7 越 13 触发词前折行；'…' 在 LINE_START_PROHIBITED 中不可起行 →
+    // 须回送 'a\t' 进续段；续段起列 5 下 'a'(1) + '\t'@6→8(2) + '…'(1) = 4 ≤ 8 允许回送（'…' 不落续段行首）；
+    // 修前误按首段起列 0 计 'a'(1) + '\t'@1→8(7) + '…'(1) = 9 > 8 而放弃回送，把 '…' 留在续段行首！
+    const text1 = '123456a\t…abcdef';
+    const map1 = buildVisualLineMap([text1], 13, { subsequentIndent: 5, startColumn: 0 });
+    const slices1 = map1.map((seg) => text1.slice(seg.startCol, seg.startCol + seg.length));
+    expect(slices1.join('')).toBe(text1);
+    expect(slices1[0]).toBe('123456');
+    expect(slices1[1]!.startsWith('…')).toBe(false); // 修前红：续段行首为行首禁则字 '…'
+    expect(map1[0]!.width).toBeLessThanOrEqual(13);
+    for (let i = 1; i < map1.length; i++) expect(map1[i]!.width).toBeLessThanOrEqual(8);
+
+    // 场景二（行尾禁则 + 续段缩进）：startColumn = 0, indent = 4, width = 12（续段起列 4，可用宽 8）
+    const text2 = '1234「\taaaaa';
+    const map2 = buildVisualLineMap([text2], 12, { subsequentIndent: 4, startColumn: 0 });
+    const slices2 = map2.map((seg) => text2.slice(seg.startCol, seg.startCol + seg.length));
+    expect(slices2.join('')).toBe(text2);
+    expect(slices2[0]!.trimEnd()).toBe('1234');
+    expect(slices2[1]!.trimEnd()).toBe('「\taaaa');
+    expect(slices2[2]).toBe('a');
+    expect(map2[0]!.width).toBeLessThanOrEqual(12);
+    expect(map2[1]!.width).toBeLessThanOrEqual(8);
   });
 });

@@ -93,6 +93,9 @@ function blockBytes(block: ContentBlock): number {
       return escapedBytes(block.thinking);
     case 'image':
       return block.data.length;
+    default:
+      // R119 MCP 结构化块（audio / resource / resource_link / 未知扩展块）：按序列化体积计量，避免 NaN 越界
+      return Buffer.byteLength(JSON.stringify(block), 'utf8');
   }
 }
 
@@ -143,6 +146,18 @@ export function truncateContent(
       // 极端形（剩余预算 < 引用块体积）：整块丢弃同 text/thinking 耗尽律
       // ——尾标记语义由截断事实承载，不造第二占位词
       remaining = 0;
+      continue;
+    }
+    if (block.type !== 'text' && block.type !== 'thinking') {
+      // R119 MCP 结构化块：容得下原样保留，超帽按字节丢弃/占位，避免当 text/thinking 解构崩溃
+      const size = blockBytes(block);
+      if (size <= remaining) {
+        out.push(block);
+        remaining -= size;
+      } else {
+        out.push({ type: 'text', text: '[media-blob-dropped: durable budget]' });
+        remaining = 0;
+      }
       continue;
     }
     // text / thinking：按剩余预算截字节（度量与判定同尺——转义后体积）

@@ -33,6 +33,14 @@
  * - 段映射仍记 UTF-16 起止 + 显示宽，光标算术（findVisualLineAt /
  *   colAtDisplayColumn / moveToVisualLine）零改；折行缓存键含宽（消费方已有）。
  *
+ * 2026-12-03 TUI 对标 Codex 批 3a R121（07 篇 L206 翻档注——正文 tab 8 列停靠，
+ * 三引擎同律）：`\t` 按段处理——推进到「段显示起列（startColumn：编辑器 `› `
+ * 前缀 2 列 / 副屏 ScrollView 0）+ 已占列」的下一个 8 列停靠位、不越段宽（钳到
+ * 段尾），段满时 tab 另起段；段显示宽 / 光标列算术（colAtDisplayColumn /
+ * prefixDisplayWidth / segmentDisplayWidth）同经 tabStopAdvance 行 aware——
+ * 与 CellGrid.writeText 落格展开账一致（否则编辑器 foldLine 与主屏折行漂账）。
+ * 段尾悬挂空白律同前（tab 是可断空白——中间段尾随 tab 不计段宽）。
+ *
  * 2026-12-02 TUI 对标 Codex 批 R32（07 §4.1 L206 整字三原语条翻档——三引擎
  * layoutParts / wrapText / editor foldLine 同律）：
  * - 词界规则（断点字符集 / 可断空白 / 词内断点判）上提 engine wrap-words 件单源，
@@ -61,6 +69,7 @@ import {
   isLineEndProhibited,
   isLineStartProhibited,
   splitGraphemes,
+  tabStopAdvance,
   urlTokenRanges,
 } from '../../engine/index.js';
 
@@ -71,6 +80,11 @@ export interface FoldOptions {
    * （段文本不含缩进——源文本与光标偏移不变）。
    */
   readonly subsequentIndent?: number;
+  /**
+   * 首段显示起列（R121——gutter 已占列：编辑器 `› ` 前缀 2 列；副屏 ScrollView 0）。
+   * tab 停靠位以此为本（续段起列 = startColumn + subsequentIndent）。
+   */
+  readonly startColumn?: number;
 }
 
 /** 视觉行段（一段 = 一条折行后的可视行） */
@@ -104,19 +118,24 @@ const MANDATORY_BREAK = new Set(['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u
  *    不产零长幽灵段——超宽字素随新段承载。
  * R32：URL 样 token 内不设词内断点（整体保留）；indent > 0 时续段可用宽 =
  * width − indent（首段仍 width——弹空未收段时新段即首段）。
+ * R121：tab 行 aware 停靠（见头注）——段满遇 tab 另起段、钳到段尾；段宽与
+ * 光标列算术按 tabStopAdvance 行 aware 计。
  * 返回段的 UTF-16 与显示宽双坐标；空行占一段零宽；分区恒等（切片拼回原行——
  * 光标算术无损）。
  */
-function foldLine(line: string, lineNo: number, width: number, indent = 0): VisualSegment[] {
+function foldLine(line: string, lineNo: number, width: number, indent = 0, startColumn = 0): VisualSegment[] {
   if (width <= 0) return [{ line: lineNo, startCol: 0, length: line.length, width: 0 }];
   if (line === '') return [{ line: lineNo, startCol: 0, length: 0, width: 0 }];
   const graphemes = splitGraphemes(line);
   const n = graphemes.length;
   // 字素账：UTF-16 起点 / 显示宽前缀和 / 可断空白 / 可悬挂空白——逐位预计算，
-  // 折行热路径零重复测宽（超长行线性：词扫描只在词首触发一次、每词一次）
+  // 折行热路径零重复测宽（超长行线性：词扫描只在词首触发一次、每词一次）；
+  // R121：tab 位图——tab 宽行 aware 不入 widths / 前缀和（词内无 tab〔可断空白〕，
+  // 前缀和只在词宽算术消费；段宽 / 回送算术走 projectedWidth）
   const offsets: number[] = new Array<number>(n + 1);
   const prefixWidth: number[] = new Array<number>(n + 1);
   const widths: number[] = new Array<number>(n);
+  const tab: boolean[] = new Array<boolean>(n);
   const breakable: boolean[] = new Array<boolean>(n);
   const hangable: boolean[] = new Array<boolean>(n);
   let offset = 0;
@@ -126,7 +145,8 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
     offsets[i] = offset;
     prefixWidth[i] = acc;
     offset += g.length;
-    widths[i] = graphemeWidth(g);
+    tab[i] = g === '\t';
+    widths[i] = tab[i] ? 0 : graphemeWidth(g);
     acc += widths[i]!;
     breakable[i] = isBreakableSpace(g);
     hangable[i] = breakable[i]! && !MANDATORY_BREAK.has(g);
@@ -181,16 +201,36 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
     return false;
   };
 
+  /** 当前段的显示起列（R121：首段 startColumn / 续段 startColumn + indent——段未收时 segments.length 判首续） */
+  const rowStartColumn = (): number => (segments.length > 0 ? startColumn + indent : startColumn);
+  /**
+   * 区间 [a, b) 的投影显示宽（R121 行 aware——tab 自段起列按停靠位推进、段空且
+   * 停靠位宽于段宽时钳到段宽〔主循环 tab 推进同律〕、其余按显示宽）：段宽 / 回送
+   * 算术单源（前缀和不含 tab 宽，不可用于含 tab 区间）。
+   * asContinuation = 首段折向续段时以续段起列（startColumn + indent）与 restLimit 计量（乙 B4）。
+   */
+  const projectedWidth = (a: number, b: number, asContinuation = false): number => {
+    const useCont = asContinuation || segments.length > 0;
+    const base = useCont ? startColumn + indent : startColumn;
+    const segLimit = useCont ? restLimit : width;
+    let column = base;
+    for (let k = a; k < b; k++) {
+      const stop = tabStopAdvance(column);
+      const w = tab[k] ? (k === a ? Math.max(0, Math.min(stop, segLimit)) : stop) : widths[k]!;
+      column += w;
+    }
+    return column - base;
+  };
   /**
    * 中间段宽口径（悬挂语义）：纯空白段（缩进 / 行尾空白段——段内无正文）全计；
    * 有正文的段只记到末「内容」字素（尾随可悬挂空白悬挂越右缘不计宽——强制
    * 断行位等不可悬挂空白仍是内容、计入）。末段不走此口径（行尾空白不悬挂，全计）
    */
   const middleSegmentWidth = (a: number, b: number, segmentHasText: boolean): number => {
-    if (!segmentHasText) return prefixWidth[b]! - prefixWidth[a]!;
+    if (!segmentHasText) return projectedWidth(a, b);
     let last = b - 1;
     while (last >= a && hangable[last]) last--; // 跳过尾随悬挂空白，停在末内容字素
-    return prefixWidth[last + 1]! - prefixWidth[a]!;
+    return projectedWidth(a, last + 1);
   };
 
   /**
@@ -214,13 +254,19 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
       const endProhibited = hasContent && isLineEndProhibited(contentLast);
       if (!startProhibited && !endProhibited) break;
       // 目标回退位：跳过尾随空白回退一格真实内容字素（无内容仅剩空白时单步退）
+      // 乙 B4：当 segments.length > 0 或 candidate > segStart 时，回送内容将落于续段，
+      // 必须按续段起列 startColumn + indent（而非首段起列）与 restLimit 投影计宽
       const candidate = hasContent ? contentEndIdx - 1 : segEnd - 1;
-      const spanWidth = prefixWidth[i]! - prefixWidth[candidate]!;
-      if (spanWidth + w > restLimit) {
+      const nextIsCont = segments.length > 0 || candidate > segStart;
+      const nextBase = nextIsCont ? startColumn + indent : startColumn;
+      const nextLimit = nextIsCont ? restLimit : width;
+      const spanWidth = projectedWidth(candidate, i, nextIsCont);
+      const nextCharWidth = tab[i] ? tabStopAdvance(nextBase + spanWidth) : w;
+      if (spanWidth + nextCharWidth > nextLimit) {
         // 含尾随悬挂空白的区间连同字素 i 越帽：若仅因尾随空格致超帽且 candidate > segStart
         // （回退后当段仍有剩余内容可收，且回送内容自身在悬挂语义下不超帽），仍退至 candidate，
         // 使当段干净收行、新段由紧随硬折收口为独立承载段（零丢字且不超宽）
-        const strippedWidth = prefixWidth[contentEndIdx]! - prefixWidth[candidate]!;
+        const strippedWidth = projectedWidth(candidate, contentEndIdx, nextIsCont);
         if (!(endProhibited && candidate > segStart && contentEndIdx < segEnd && strippedWidth <= restLimit)) {
           break;
         }
@@ -240,7 +286,7 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
     // restLimit——弹空未收且此前零段时新段即首段，仍按首段宽
     segStart = segEnd;
     segEnd = i;
-    usedCols = prefixWidth[i]! - prefixWidth[segStart]!;
+    usedCols = projectedWidth(segStart, i); // 回送字素非空白（无 tab）——与前缀和差等价
     hasText = rangeHasText(segStart, i);
     limit = segments.length > 0 ? restLimit : width;
   };
@@ -250,6 +296,19 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
     const isWs = breakable[i]!;
     // 前一字素是同段内的空白（段空时恒假——回送后段首即 i）
     const afterWs = i > segStart && breakable[i - 1]!;
+    // R121 tab 按段处理：整停靠位放不下（段内有内容）→ 另起段再取停靠位；段空且
+    // 仍放不下（次停靠宽）→ 钳到段宽强制入段（wrapGraphemes 同律——三引擎一致）；
+    // tab 是可断空白——作悬挂空白入段：中间段尾随 tab 不计段宽
+    if (tab[i]) {
+      if (segEnd > segStart && usedCols + tabStopAdvance(rowStartColumn() + usedCols) > limit) emitBefore(i);
+      const advance =
+        segEnd > segStart
+          ? tabStopAdvance(rowStartColumn() + usedCols)
+          : Math.max(0, Math.min(tabStopAdvance(rowStartColumn() + usedCols), limit - usedCols));
+      segEnd = i + 1;
+      usedCols += advance;
+      continue;
+    }
     // ① 词边界软折：空白后首字素 / 宽字素侧词内断点起的整词放不下 → 词前断。
     //    纯空白段（缩进）无正文不判——吸纳次词后按 ② 逐字素硬折
     if (!isWs && hasText && (afterWs || breakInsideWord(i))) {
@@ -273,11 +332,12 @@ function foldLine(line: string, lineNo: number, width: number, indent = 0): Visu
   return segments;
 }
 
-/** 全文档视觉行映射（逻辑行逐行词折串接；options.subsequentIndent——副屏悬挂档，编辑器缺省不传） */
+/** 全文档视觉行映射（逻辑行逐行词折串接；options.subsequentIndent——副屏悬挂档，编辑器缺省不传；startColumn——R121 gutter 起列） */
 export function buildVisualLineMap(lines: readonly string[], width: number, options?: FoldOptions): VisualSegment[] {
   const out: VisualSegment[] = [];
   const indent = options?.subsequentIndent ?? 0;
-  for (let i = 0; i < lines.length; i++) out.push(...foldLine(lines[i] ?? '', i, width, indent));
+  const startColumn = options?.startColumn ?? 0;
+  for (let i = 0; i < lines.length; i++) out.push(...foldLine(lines[i] ?? '', i, width, indent, startColumn));
   return out;
 }
 
@@ -297,17 +357,40 @@ export function findVisualLineAt(map: VisualSegment[], line: number, col: number
 }
 
 /**
+ * 区间投影显示宽（R121 行 aware 内核）：line[from, to) 自起列 startColumn 的显示宽
+ * ——tab 按停靠位推进（tabStopAdvance）、其余按显示宽。segmentDisplayWidth /
+ * colAtDisplayColumn / prefixDisplayWidth 三面共用（与 foldLine 段宽同账）。
+ */
+function segmentWidthRun(line: string, from: number, to: number, startColumn: number): number {
+  let column = startColumn;
+  for (const g of splitGraphemes(line.slice(from, to)))
+    column += g === '\t' ? tabStopAdvance(column) : graphemeWidth(g);
+  return column - startColumn;
+}
+
+/**
+ * 段区间投影显示宽（R121——回看器 writeSlice 列位 / 编辑器光标段内显示列消费）：
+ * line[from, to) 自起列 startColumn 的显示宽。折行续段是自起列 0 的新视觉行——
+ * 段内 tab 的停靠位以段起列为基（不可用「行首起前缀宽差」：行首相对宽在 tab 后
+ * 与段相对宽分歧）。
+ */
+export function segmentDisplayWidth(line: string, from: number, to: number, startColumn = 0): number {
+  return segmentWidthRun(line, from, to, startColumn);
+}
+
+/**
  * 段内显示列反查 UTF-16 下标：从段起点起累计字素宽，到目标显示列 targetCols
  * 的字素边界（**光标永不落半字**——目标列落在宽字素中间时吸到其首列前，
  * 返回该字素起点的 UTF-16 下标）。targetCols 超段宽返回段尾下标。
+ * R121：tab 行 aware——自段起列 startColumn 按停靠位推进（与 foldLine 段宽同账）。
  */
-export function colAtDisplayColumn(line: string, startCol: number, targetCols: number): number {
-  let used = 0;
+export function colAtDisplayColumn(line: string, startCol: number, targetCols: number, startColumn = 0): number {
+  let column = startColumn;
   let idx = startCol;
   for (const g of splitGraphemes(line.slice(startCol))) {
-    const w = graphemeWidth(g);
-    if (used + w > targetCols) return idx; // 目标列落在本字素内——吸到首列前（半字防线）
-    used += w;
+    const w = g === '\t' ? tabStopAdvance(column) : graphemeWidth(g);
+    if (column - startColumn + w > targetCols) return idx; // 目标列落在本字素内——吸到首列前（半字防线）
+    column += w;
     idx += g.length;
   }
   return idx;
@@ -315,17 +398,11 @@ export function colAtDisplayColumn(line: string, startCol: number, targetCols: n
 
 /**
  * 位置前缀显示宽：line 内 [0, col) 前缀的字素列宽和（光标视觉列算术的
- * 单源——渲染光标定位 / sticky 列共用）。
+ * 单源——渲染光标定位 / sticky 列共用）。R121：tab 行 aware——自 startColumn
+ * 起按停靠位推进（编辑器传 `› ` 前缀宽；无前缀面缺省 0）。
  */
-export function prefixDisplayWidth(line: string, col: number): number {
-  let used = 0;
-  let idx = 0;
-  for (const g of splitGraphemes(line)) {
-    if (idx >= col) break;
-    used += graphemeWidth(g);
-    idx += g.length;
-  }
-  return used;
+export function prefixDisplayWidth(line: string, col: number, startColumn = 0): number {
+  return segmentWidthRun(line, 0, Math.min(col, line.length), startColumn);
 }
 
 /**

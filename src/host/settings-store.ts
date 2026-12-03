@@ -47,6 +47,12 @@
  * （值域外忽略点名——sandboxMode 律同形）；消费位 = tui-entry 装配铸值注入
  * TuiBackendOptions.activityIndicator。非敏感件。
  *
+ * 第十键 `sessionPickerView?`（2026-12-03 TUI 对标 Codex 批 3a 规范先行 R174
+ * ——04 篇 L354 键名清单与校验律）：`/sessions` 切换器视图密度持久位（值域单源 =
+ * contracts UI_SESSION_PICKER_DENSITY_VALUES——normal 缺省 / dense 紧凑）。读侧值域
+ * 外忽略点名走缺省（activityIndicator 律同形）；写盘失败不炸会话、由切换器内联
+ * 错误行呈报（消费位 = tui-entry 装配经 UiSessionPickerInit 读写位注入）。非敏感件。
+ *
  * 读写纪律（与 tool-policy-store 同族——「文件即用户资产」律）：
  * - 读侧缺席 = {}（零负担首启）；文件级坏 JSON = warn 降级 {}（配置层坏形
  *   取缺省 = 现状常量，非 fail-stop 面）；键级坏值 = 忽略该键 + warn 点名
@@ -59,7 +65,7 @@
  *   整键覆写会静默清除手编坏形兄弟条目），原始面零校验零 warn 供原文。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   ACTIVITY_INDICATOR_VALUES,
@@ -69,6 +75,7 @@ import {
   type NotifyTrigger,
   type ThemeSetting,
 } from '../channels/index.js';
+import { UI_SESSION_PICKER_DENSITY_VALUES, type UiSessionPickerDensity } from '../contracts/index.js';
 import {
   CUSTOM_PROVIDER_PROTOCOLS,
   customCompatProblem,
@@ -132,6 +139,19 @@ export interface HostSettings {
    * TuiBackendOptions.activityIndicator）。非敏感件。
    */
   readonly activityIndicator?: ActivityIndicatorStyle;
+  /**
+   * 用户侧禁用技能根路径规范化形数组（R50——2026-12-03 规范先行批 3a，04 篇 L354
+   * 键名清单）：非数组忽略点名、非非空字符串元素丢条点名（keybindings 律同形）；
+   * 好元素经 path.resolve 规范化并去重。由宿主装配注入 skills registry 读面，插件零
+   * settings 知识；与作者侧 disable-model-invocation 分立。非敏感件。
+   */
+  readonly skillsDisabled?: readonly string[];
+  /**
+   * `/sessions` 切换器视图密度（R174——第十键）：normal 两行卡片〔缺省〕/ dense
+   * 紧凑单行；值域单源 = contracts UI_SESSION_PICKER_DENSITY_VALUES。本面只存取
+   * 与值域校验（零行为耦合——呈现语义真源 07 篇 §4.1 L220）。非敏感件。
+   */
+  readonly sessionPickerView?: UiSessionPickerDensity;
 }
 
 /** 读侧选项 */
@@ -309,6 +329,8 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     notifyTriggers,
     defaultModel,
     activityIndicator,
+    skillsDisabled,
+    sessionPickerView,
     ...rest
   } = record;
   const unknownKeys = Object.keys(rest);
@@ -325,6 +347,8 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     notifyTriggers?: readonly NotifyTrigger[];
     defaultModel?: string;
     activityIndicator?: ActivityIndicatorStyle;
+    skillsDisabled?: readonly string[];
+    sessionPickerView?: UiSessionPickerDensity;
   } = {};
   if (sandboxMode !== undefined) {
     if (typeof sandboxMode === 'string' && SANDBOX_MODES.includes(sandboxMode)) {
@@ -460,6 +484,40 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       warn(`配置键 activityIndicator 值域外（${ACTIVITY_INDICATOR_VALUES.join('|')}）——忽略该键`);
     }
   }
+  // skillsDisabled 校验（R50——04 篇 L354 键名清单）：字符串数组，非数组忽略整键，
+  // 坏元素（非字符串或空串）丢条点名同 keybindings 律；好元素规范化去重保序
+  if (skillsDisabled !== undefined) {
+    if (Array.isArray(skillsDisabled)) {
+      const normalized: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of skillsDisabled) {
+        if (typeof raw === 'string' && raw.trim() !== '') {
+          const canonical = resolve(raw.trim());
+          if (!seen.has(canonical)) {
+            seen.add(canonical);
+            normalized.push(canonical);
+          }
+        } else {
+          warn(`配置键 skillsDisabled 元素 ${String(raw)} 须为非空路径字符串——丢该元素`);
+        }
+      }
+      settings.skillsDisabled = normalized;
+    } else {
+      warn('配置键 skillsDisabled 须为字符串数组——忽略该键');
+    }
+  }
+  // sessionPickerView 值域校验（R174 第十键——04 篇 L354 校验律：非 'normal' / 'dense'
+  // 忽略点名走缺省；值域单源 = contracts UI_SESSION_PICKER_DENSITY_VALUES）
+  if (sessionPickerView !== undefined) {
+    if (
+      typeof sessionPickerView === 'string' &&
+      (UI_SESSION_PICKER_DENSITY_VALUES as readonly string[]).includes(sessionPickerView)
+    ) {
+      settings.sessionPickerView = sessionPickerView as UiSessionPickerDensity;
+    } else {
+      warn(`配置键 sessionPickerView 值域外（${UI_SESSION_PICKER_DENSITY_VALUES.join('|')}）——忽略该键`);
+    }
+  }
   return { settings, healthy: true };
 }
 
@@ -533,6 +591,8 @@ export function writeHostSettings(
   // 不携带其余键、不触键清除）
   if (patch.defaultModel !== undefined) next.defaultModel = patch.defaultModel;
   if (patch.activityIndicator !== undefined) next.activityIndicator = patch.activityIndicator; // R21 第九键同律
+  if (patch.skillsDisabled !== undefined) next.skillsDisabled = patch.skillsDisabled; // R50 用户侧禁用技能集
+  if (patch.sessionPickerView !== undefined) next.sessionPickerView = patch.sessionPickerView; // R174 第十键同律
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;
   // 敏感产物落盘 0600 纵深档（05 §6.6——2026-10-18 59 轮 L3 批扩列）：mode 落

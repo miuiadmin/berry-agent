@@ -223,6 +223,21 @@ describe('错误腿出口消毒（错误即结果 ⑤ 与正常结果同一出�
     expect(text.text).toContain('api_key=[REDACTED:secret]');
     expect(text.text).not.toContain('sk-blockme123456');
   });
+
+  it('R114 ③ TOOL_BLOCKED 抛错包装位透传 details.blocked = true（审批被拒命令独立简行判据）', async () => {
+    const { BaseError } = await import('../contracts/index.js');
+    const blocked = {
+      name: 'bash',
+      description: '测试工具',
+      parameters: { type: 'object' },
+      execute: async () => {
+        throw new BaseError('TOOL_BLOCKED', '[TOOL_BLOCKED] 被拒（审批结果：rejected）');
+      },
+    };
+    const { config, context, emit } = rig([blocked]);
+    const outcome = await executeToolBatch(config, context, [callOf('c1', 'bash')], emit);
+    expect(outcome.results[0]).toMatchObject({ isError: true, details: { blocked: true } });
+  });
 });
 
 /* ---------------- 模型侧坏形实参（04 §7 schema 段前腿——pi-ai ≥1.3.0 argumentsError） ---------------- */

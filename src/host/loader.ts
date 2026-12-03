@@ -235,6 +235,13 @@ export interface ActivatedPlugin {
   readonly id: string;
   readonly skillDirs: readonly string[];
   readonly agentDirs: readonly string[];
+  /**
+   * 展示名（R48——manifest `label`；core 行取 name；缺席回落 id）：
+   * `@` 统一提及弹层插件条目显示名供数。
+   */
+  readonly label?: string;
+  /** MCP 服务器声明计数（R48——server 形插件 1、其余 0）：能力摘要「N MCP」供数 */
+  readonly mcpServers?: number;
 }
 
 /**
@@ -436,8 +443,14 @@ async function loadRow<TCtx>(
       // 账（R2 confine 数据源——铸造位在装配根 serverSpawnFace）。
       attach.attachServer(row.manifest.id, row.manifest.entryPlan.server, options.serverSpawnFace?.(row.id));
       // 声明载荷恒空（清单互斥闸已拒 server+skills/agents 混载）——激活行
-      // 仅记账身份；审计词 plugin/server-loaded 由装配根装载收口统一落笔
-      state.activated.push({ id: row.id, skillDirs: [], agentDirs: [] });
+      // 记账身份与 R48 能力摘要（label / mcpServers=1）；审计词由装配根落笔
+      state.activated.push({
+        id: row.id,
+        skillDirs: [],
+        agentDirs: [],
+        ...(row.manifest.label !== row.id ? { label: row.manifest.label } : {}),
+        mcpServers: 1,
+      });
       return;
     }
     // 开门授予集只随磁盘行透传（core: 行无 opens 位——读侧已拒，结构性保证）
@@ -493,10 +506,12 @@ async function loadRow<TCtx>(
     // 纯声明包（entryPlan 三态之一）：零码装载——声明载荷清单随行激活（相对
     // pluginDir 解析 + 包根包含执法；skills/agents 任一缺席 = 该清单空数组）
     if (row.manifest.entryPlan.kind === 'declared-payload') {
+      // 纯声明包（entryPlan 三态之一）：零码装载——声明载荷清单随行激活
       state.activated.push({
         id: row.id,
         skillDirs: resolveDeclaredDirs(row.manifest.skills, row.pluginDir, row.id),
         agentDirs: resolveDeclaredDirs(row.manifest.agents, row.pluginDir, row.id),
+        ...(row.manifest.label !== row.id ? { label: row.manifest.label } : {}),
       });
       return;
     }
@@ -529,6 +544,7 @@ async function loadRow<TCtx>(
       id: row.id,
       skillDirs: resolveDeclaredDirs(row.manifest.skills, row.pluginDir, row.id),
       agentDirs: resolveDeclaredDirs(row.manifest.agents, row.pluginDir, row.id),
+      ...(row.manifest.label !== row.id ? { label: row.manifest.label } : {}),
     });
   } finally {
     // 行收口即关窗（finally 语义——成功/失败/零码行皆达；03 §2.1 装载窗口）

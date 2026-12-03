@@ -35,4 +35,12 @@ describe('wrapTextSegments（engine wrapText 词优先 × 源区间回锚）', (
     expect(segments.map((s) => s.text)).toEqual(['alpha bravo charlie', 'delta echo foxtrot', 'golf hotel']);
     expect(segments[1]!.start).toBe(20); // 'charlie' 后的空格留在源串行界——次段自 'delta' 起
   });
+
+  it('【乙 M2 修前红】R121 wrapTextSegments 与 wrapByGraphemes 承接 startColumn 算 tab 停靠位', () => {
+    // startColumn = 4 时 `\t` 推进 4 列（4→8），+ 6 字符 = 10 列恰不折行；起列 0 时推进 8 列会折成两段
+    const segs = wrapTextSegments('\tabcdef', 10, 4);
+    expect(segs.map((s) => s.text)).toEqual(['\tabcdef']);
+    const hardSegs = wrapByGraphemes('\tabcdef', 10, 4);
+    expect(hardSegs.map((s) => s.text)).toEqual(['\tabcdef']);
+  });
 });

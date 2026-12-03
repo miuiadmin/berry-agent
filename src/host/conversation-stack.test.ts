@@ -4459,3 +4459,204 @@ describe('回溯 fork 机器路真装配（forkBeforeMessage 注入 + 边界含�
     await rt.shutdown();
   });
 });
+
+describe('R174 + R175 宿主会话清单与三件随同小件（页大小 25 / createdAt·branch / sessions-045 / sessions-082 / sessions-076）', () => {
+  class CaptureBackend extends RecordingBackend {
+    readonly notified: Array<{ message: string; level?: string }> = [];
+    readonly sessionsOpens: Array<{
+      sessions: readonly UiSessionSummary[];
+      totalCount?: number;
+      onLoadMore?: (cursor: string) => Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null }>;
+      moreCursor?: string | null;
+      onReload?: (query: UiSessionListQuery) => Promise<{
+        rows: readonly UiSessionSummary[];
+        nextCursor: string | null;
+        total: number;
+      }>;
+      init?: UiSessionPickerInit;
+    }> = [];
+    override notify(message?: string, opts?: { level?: string }): void {
+      this.notified.push({ message: message ?? '', level: opts?.level });
+    }
+    openSessions(
+      sessions: readonly UiSessionSummary[],
+      _onSelect: (sessionId: string) => void,
+      totalCount?: number,
+      _onDelete?: unknown,
+      _onPreview?: unknown,
+      _onOpenHistory?: unknown,
+      _initialCursor?: number,
+      onLoadMore?: (cursor: string) => Promise<{ rows: readonly UiSessionSummary[]; nextCursor: string | null }>,
+      moreCursor?: string | null,
+      _onArchive?: unknown,
+      _onSwitchView?: unknown,
+      _confirmTargetId?: string,
+      onReload?: (query: UiSessionListQuery) => Promise<{
+        rows: readonly UiSessionSummary[];
+        nextCursor: string | null;
+        total: number;
+      }>,
+      init?: UiSessionPickerInit,
+    ): boolean {
+      this.sessionsOpens.push({ sessions, totalCount, onLoadMore, moreCursor, onReload, init });
+      return true;
+    }
+  }
+
+  /** 捕获后端便捷（notify 载荷 + openSessions 实参账） */
+  function captureBackend(): CaptureBackend & { notified: Array<{ message: string; level?: string }> } {
+    return new CaptureBackend();
+  }
+
+  it('R175 页大小 25 + R174 透传 createdAt 与现读 branch（git 仓取现行支名、非 git 缺席）', async () => {
+    const { rt } = rigRuntime();
+    const gitWs = rigWorkspace();
+    const plainWs = rigWorkspace();
+    mkdirSync(join(gitWs, '.git', 'refs', 'heads', 'feat'), { recursive: true });
+    writeFileSync(join(gitWs, '.git', 'HEAD'), 'ref: refs/heads/feat/picker\n');
+    writeFileSync(join(gitWs, '.git', 'refs', 'heads', 'feat', 'picker'), '1234567890abcdef1234567890abcdef12345678\n');
+
+    const { stack } = rigStack(rt, { workspace: () => gitWs });
+    const cap = captureBackend();
+    stack.channels.addBackend(cap);
+
+    // 建 28 条 gitWs 会话 + 1 条 plainWs 会话（写库落行）
+    for (let i = 0; i < 28; i++) {
+      const s = stack.manager.create({ workspaceRoot: gitWs, title: `会话 ${i}` });
+      stack.driverOf(s.sessionId)!.session.append('user/message', { content: `问 ${i}`, source: 'user' });
+      stack.manager.retire(s.sessionId);
+    }
+    const plain = stack.manager.create({ workspaceRoot: plainWs, title: '非仓会话' });
+    stack.driverOf(plain.sessionId)!.session.append('user/message', { content: '无 git', source: 'user' });
+    stack.manager.retire(plain.sessionId);
+    await rt.persistence.flush();
+
+    // 默认按 cwd（gitWs）打开 /sessions：首拉页大小 25（而非旧默认 100）
+    await stack.channels.dispatchCommand('/sessions');
+    expect(cap.sessionsOpens).toHaveLength(1);
+    const open = cap.sessionsOpens[0]!;
+    expect(open.sessions).toHaveLength(25);
+    expect(open.moreCursor).not.toBeNull();
+    // R174：createdAt 透传 + branch 现读
+    expect(typeof open.sessions[0]!.createdAt).toBe('number');
+    expect(open.sessions[0]!.branch).toBe('feat/picker');
+    // 续页拉余下 3 条
+    const page2 = await open.onLoadMore!(open.moreCursor!);
+    expect(page2.rows).toHaveLength(3);
+    expect(page2.nextCursor).toBeNull();
+    // 切 All 查非 git 目录：branch 为 undefined
+    const allPage = await open.onReload!({ scope: 'all', view: 'active', sort: 'updated', originScope: 'interactive' });
+    const plainRow = allPage.rows.find((r) => r.id === plain.sessionId);
+    expect(plainRow).toBeDefined();
+    expect(plainRow!.branch).toBeUndefined();
+    expect(typeof plainRow!.createdAt).toBe('number');
+    await rt.shutdown();
+  });
+
+  it('R175 sessions-045：活体空白会话（未落库）经 /resume <id> 直达 manager.open 幂等复用（修前红：预检报会话不存在）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { stack } = rigStack(rt, { workspace: () => ws });
+    const cap = captureBackend();
+    stack.channels.addBackend(cap);
+
+    // 建一个零消息的活体空白会话（尚未落库，store.getSessionRow 为 undefined）
+    const blank = stack.manager.create({ workspaceRoot: ws });
+    const other = stack.manager.create({ workspaceRoot: ws });
+    stack.driverOf(other.sessionId)!.session.append('user/message', { content: '有内容', source: 'user' });
+    await rt.persistence.flush();
+    await stack.channels.focus(other.sessionId);
+    expect(rt.persistence.store.getSessionRow(blank.sessionId)).toBeUndefined();
+
+    // /resume <blank.sessionId>：活体空白会话直达 manager.open 幂等复用、切焦成功
+    await stack.channels.dispatchCommand(`/resume ${blank.sessionId}`);
+    expect(stack.channels.focusedId).toBe(blank.sessionId);
+    expect(cap.notified.some((n) => n.message.includes('会话不存在'))).toBe(false);
+    await rt.shutdown();
+  });
+
+  it('R175 sessions-082：loadSession 终态错（PERSIST_DATA_CORRUPT）→ /sessions 清单行标 corrupted: true 且不移除；瞬时错不改态', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { stack } = rigStack(rt, { workspace: () => ws });
+    const cap = captureBackend();
+    stack.channels.addBackend(cap);
+
+    const sBad = stack.manager.create({ workspaceRoot: ws, title: '损坏会话' });
+    stack.driverOf(sBad.sessionId)!.session.append('user/message', { content: '坏前正常', source: 'user' });
+    const sTransient = stack.manager.create({ workspaceRoot: ws, title: '瞬时错会话' });
+    stack.driverOf(sTransient.sessionId)!.session.append('user/message', { content: '正常', source: 'user' });
+    await rt.persistence.flush();
+    stack.manager.retire(sBad.sessionId);
+    stack.manager.retire(sTransient.sessionId);
+
+    // 模拟读盘：sBad 抛 PERSIST_DATA_CORRUPT（终态错），sTransient 抛瞬时 IO 错
+    const origLoad = rt.persistence.loadSession.bind(rt.persistence);
+    const { BaseError } = await import('../contracts/index.js');
+    vi.spyOn(rt.persistence, 'loadSession').mockImplementation((id: string) => {
+      if (id === sBad.sessionId) throw new BaseError('PERSIST_DATA_CORRUPT', '坏行');
+      if (id === sTransient.sessionId) throw new Error('SQLITE_BUSY: database is locked');
+      return origLoad(id);
+    });
+
+    // 经 /resume 尝试打开两会话：均失败（不静默），终态错打 corrupted 标、瞬时错不改态
+    await stack.channels.dispatchCommand(`/resume ${sBad.sessionId}`).catch(() => {});
+    await stack.channels.dispatchCommand(`/resume ${sTransient.sessionId}`).catch(() => {});
+
+    await stack.channels.dispatchCommand('/sessions');
+    const rows = cap.sessionsOpens[0]!.sessions;
+    const badRow = rows.find((r) => r.id === sBad.sessionId);
+    const transRow = rows.find((r) => r.id === sTransient.sessionId);
+    expect(badRow).toBeDefined(); // 不从清单移除
+    expect(badRow!.corrupted).toBe(true); // 终态错标已损坏
+    expect(transRow).toBeDefined();
+    expect(transRow!.corrupted).toBeUndefined(); // 瞬时错不改态
+    await rt.shutdown();
+  });
+
+  it('R175 sessions-076：checkModelInCatalog 探测当前生效模型是否在目录（不在目录返标识、在目录返 null）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { stack } = rigStack(rt, { model: 'faux-stack/missing-model-xyz', workspace: () => ws });
+    const session = stack.openStartupSession(ws);
+    expect(stack.checkModelInCatalog(session.sessionId)).toBe('faux-stack/missing-model-xyz');
+
+    stack.setModel('faux-stack/m1');
+    expect(stack.checkModelInCatalog(session.sessionId)).toBeNull();
+    await rt.shutdown();
+  });
+
+  it('[丙 M4] R175 checkModelInCatalog：合法 session/model 覆盖陈旧基线返 null；sessionModelOverrides 优先于 folded', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { stack } = rigStack(rt, { model: 'faux-stack/missing-baseline', workspace: () => ws });
+    const session = stack.openStartupSession(ws);
+    // 会话已有合法 session/model 事件（folded 在目录），而栈基线模型不在目录 → 生效模型合法，返 null 零警告
+    setSessionModel(stack.driverOf(session.sessionId)!.session, 'faux-stack/m1');
+    expect(stack.checkModelInCatalog(session.sessionId)).toBeNull();
+
+    // override 优先于 folded：会话有合法 override，即使 folded 不在目录仍返 null
+    const validOverride = stack.manager.create({
+      workspaceRoot: ws,
+      origin: 'delegation',
+      model: 'faux-stack/m1',
+    });
+    setSessionModel(stack.driverOf(validOverride.sessionId)!.session, 'ghost/missing-folded');
+    expect(stack.checkModelInCatalog(validOverride.sessionId)).toBeNull();
+
+    // override 优先于 folded（反面）：会话有非法 override，即使 folded 在目录仍返该非法 override
+    const missingOverride = stack.manager.create({
+      workspaceRoot: ws,
+      origin: 'delegation',
+      model: 'ghost/missing-override',
+    });
+    setSessionModel(stack.driverOf(missingOverride.sessionId)!.session, 'faux-stack/m1');
+    expect(stack.checkModelInCatalog(missingOverride.sessionId)).toBe('ghost/missing-override');
+
+    // 【二轮甲 #3 修前红】含坏形 session/model 事件的会话日志不抛崩启动面（保守回落）
+    const corrupt = stack.manager.create({ workspaceRoot: ws });
+    stack.driverOf(corrupt.sessionId)!.session.append('session/model', { model: 'bad-no-slash' });
+    expect(() => stack.checkModelInCatalog(corrupt.sessionId)).not.toThrow();
+    await rt.shutdown();
+  });
+});

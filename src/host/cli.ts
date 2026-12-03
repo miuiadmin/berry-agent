@@ -15,8 +15,9 @@
  *
  * 裁量注记（规范未明文、本笔钉位）：取值旗标的值以 `--` 起头视为占位缺失
  * （防 `--output-last-message --foo` 把旗标当文件名静默收下）；run 位置参数
- * 恰一个（多余位置参数不 join——静默拼接是另一种「语义并进正文」）；无参
- * TUI 入口不收位置参数；`--port` 值域 = 正整数 ≤ 65535（端口物理域）。
+ * 恰一个（多余位置参数不 join——静默拼接是另一种「语义并进正文」）；TUI 入口
+ * 位置参数 0..1（R61：`berry ["<prompt>"]`，多词请加引号）；`--port` 值域 =
+ * 正整数 ≤ 65535（端口物理域）。
  */
 import type { CredentialsSub } from '../../plugins/credentials/index.js';
 // 子命令形单源再导出（credentials/commands.ts 立形——CLI 解析与命令语义共用；
@@ -48,6 +49,8 @@ export interface TuiFlags {
   readonly pluginFile?: string;
   /** 插件旗标解析值（B4——03 §1.2：声明集内旗标的值〔受理面 = TUI 入口〕；键全命名空间、缺席未传 = 不含键） */
   readonly pluginFlags?: ReadonlyMap<string, string | boolean>;
+  /** 可选初始提示词（R61——07 §4.1 L807 执法律⑥：`berry ["<prompt>"]` 位置参数 0..1；起屏种草稿并在非受保护态自动提交） */
+  readonly initialPrompt?: string;
 }
 
 /** run 旗标族（07 §5「run 旗标族扩展」全量——批 13 SDK 通道消费） */
@@ -1011,17 +1014,42 @@ function pluginFlagsOf(
   return out.size > 0 ? out : undefined;
 }
 
+/** 具名顶级子命令闭集（R61——非本集首词与无参 / `--` 旗标起头同入 TUI 主入口，位置参数 0..1） */
+const TOP_LEVEL_SUBCOMMANDS = new Set([
+  'run',
+  'serve',
+  'mcp',
+  'acp',
+  'dump-config',
+  'plugins',
+  'marketplace',
+  'sessions',
+  'credentials',
+  'doors',
+  'update',
+  'upgrade',
+]);
+
 export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags): CliParseResult {
   const [head, ...rest] = argv as string[];
-  if (head === undefined || head.startsWith('--')) {
-    const leading: string[] = head === undefined ? [] : [head];
-    // B4：TUI 受理面——声明集并表（未声明照拒——执法律① 不破）
+  if (head === undefined || head.startsWith('--') || !TOP_LEVEL_SUBCOMMANDS.has(head)) {
+    // B4 + R61：TUI 受理面——声明集并表（未声明照拒——执法律① 不破）；位置参数 0..1
+    // （`berry ["<prompt>"]`——多词请加引号，超 1 参用法错退 2 并列全合法子命令）
     const tuiSchemas = [...TUI_SCHEMAS, ...declaredSchemas(declared)];
-    const scan = scanFlags([...leading, ...rest], tuiSchemas);
+    const scan = scanFlags(argv, tuiSchemas);
     const tuiPluginFlags = pluginFlagsOf(scan, declaredSchemas(declared));
     if (scan.error) return usageFail(scan.error);
-    const arity = expectArity(scan.literals, 0, 0, 'berry（无参 = TUI 主入口；脚本化用 run/serve）');
+    const arity = expectArity(
+      scan.literals,
+      0,
+      1,
+      'berry ["<prompt>"]（多词请加引号；合法子命令：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/doors/update/upgrade）',
+    );
     if ('exitCode' in arity) return arity;
+    const initialPrompt = arity[0];
+    if (initialPrompt !== undefined && initialPrompt.trim() === '') {
+      return usageFail('初始提示词不能为空（无参直接进入对话：berry）');
+    }
     const port = scan.values.get('port');
     const command: CliCommand = {
       kind: 'tui',
@@ -1031,6 +1059,7 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         debug: scan.booleans.has('debug'),
         pluginFile: scan.values.get('plugin-file'),
         ...(tuiPluginFlags !== undefined ? { pluginFlags: tuiPluginFlags } : {}),
+        ...(initialPrompt !== undefined ? { initialPrompt } : {}),
       },
     };
     return finish(scan, command);

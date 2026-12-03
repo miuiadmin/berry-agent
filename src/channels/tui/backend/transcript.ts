@@ -70,6 +70,7 @@ import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
 import { renderThinkingStyledLines, type ThinkingView } from '../blocks/thinking.js';
 import {
   cardBodyStyledOf,
+  defaultCardExpanded,
   diffBodyOf,
   humanizeGuardedOutput,
   isBuiltinToolName,
@@ -163,6 +164,12 @@ export type TranscriptBlock =
        */
       readonly bodyRuns?: readonly (readonly StyleRun[] | null)[];
       readonly diff: boolean;
+      /** 补丁应用失败专卡旗标（R113 ②——edit isError 时 diff: false + patchFailed: true） */
+      readonly patchFailed?: boolean;
+      /** 显式退出码（R118 ①——bash 中止合成 exitCode: 1 或 details.exitCode） */
+      readonly exitCode?: number;
+      /** 传输/调用级错误旗标（R117 乙 B3——MCP details.transportError === true 透传） */
+      readonly transportError?: boolean;
       /**
        * diff 段行号源（07 §4.3 ⑥——edit 成功回执注入）：operations[].startLine
        * 按补丁段序对齐（undefined 填充——add/delete/缺席段）；整缺席 = 号槽
@@ -190,7 +197,16 @@ export type TranscriptBlock =
       readonly group?: ToolCardGroupData;
     }
   | { readonly kind: 'tool-call'; readonly name: string; readonly brief: string; readonly toolCallId?: string }
-  | { readonly kind: 'tool-result'; readonly brief: string }
+  | { readonly kind: 'tool-result'; readonly brief: string; readonly toolName?: string }
+  | {
+      /**
+       * 被拒命令简行块（R114 ③——07 §4.1 L196；对标来源 codex Declined 简行）：
+       * 审批被拒的命令不入探索组亦不入三态卡，单独落 `$ cmd` + `已拒绝` dim、无输出。
+       */
+      readonly kind: 'tool-declined';
+      readonly label: string;
+      readonly isCommand: boolean;
+    }
   | {
       /**
        * 错误块（2026-09-19 P0 静默链修复批——07 §4.1）：assistant 失败终态的
@@ -268,6 +284,8 @@ export type TranscriptBlock =
       readonly seq: number;
       /** 快照条目（呈现投影形 TodoItem——装配从 TodoItemData 映射） */
       readonly items: readonly TodoItem[];
+      /** 呈现展开态（R122——缺省 false 折叠态；由 tools.toggle-expand 会话级翻转位纳管，不回改块账） */
+      readonly expanded?: boolean;
       readonly theme: ResolvedTheme;
     }
   | {
@@ -516,39 +534,86 @@ export function todoSignature(items: readonly TodoItem[]): string {
   return items.map((item) => `${item.status}\x00${item.content}`).join('\n');
 }
 
+/** todo 快照折叠态预览步数帽（R122——codex DETAIL_PREVIEW_LINES = 3，plans.rs:264-317） */
+const TODO_SNAPSHOT_PREVIEW_STEPS = 3;
+
+/** 步骤预览排序秩（R122：进行中 > 待办 > 已完成，deferred 排在已完成之后） */
+const TODO_PREVIEW_RANK: Readonly<Record<TodoItem['status'], number>> = {
+  'in-progress': 0,
+  pending: 1,
+  completed: 2,
+  deferred: 3,
+};
+
+/** todo 条目呈现样式（四态单源——快照块与 TodoPanel 同律：DIM_STATUSES + pending 加档 + completed 划线） */
+function todoItemStyle(item: TodoItem, theme: ResolvedTheme): Readonly<CellStyle> {
+  const dimmed = DIM_STATUSES.has(item.status) || item.status === 'pending';
+  if (!dimmed) {
+    // accent 16 档合法缺席（R08）——缺席时只 bold
+    return theme.accent !== undefined ? Object.freeze({ fg: theme.accent, bold: true }) : Object.freeze({ bold: true });
+  }
+  return item.status === 'completed' ? Object.freeze({ dim: true, strikethrough: true }) : DIM_STYLE;
+}
+
+/** todo 条目词面（in-progress 取 activeForm 优先——面板同律） */
+function todoItemText(item: TodoItem): string {
+  return item.status === 'in-progress' && item.activeForm !== undefined ? item.activeForm : item.content;
+}
+
 /**
- * todo 快照块行集（B8 渲染本体）：卡头 `• 任务清单已更新`（• dim 前缀 +
- * 词 bold——codex「• Updated Plan」同构）+ 条目行（两空格缩进 + 四态记号 +
- * 内容——单行制无折行，超宽走出口帽 capStyledLine 整字截断，简行族同律）。
- * 四态样式：in-progress = accent bold（activeForm 优先词面——面板同律）；
- * 暗淡档基底 = TodoPanel DIM_STATUSES 单源（completed/deferred）+ pending
- * 快照加档（历史轨迹非活跃态整体弱化——与面板当面表 pending 不暗分立）；
- * completed 在暗淡档上另加划线（strikethrough——SGR 9 首消费，codex
- * crossed_out 对位）。空表形 = 仅卡头（诚实呈现「已更新为零项」）。
+ * todo 快照块行集（B8 渲染本体 + R122 两形——07 §4.1 L415 翻档批注；对标来源
+ * codex tui/src/history_cell/plans.rs:264-317 compact / :317-372 detailed）：
+ * - **折叠态（缺省，expanded = false）**：卡头 `• 任务清单已更新 · N/M 完成`（• dim
+ *   前缀 + 词 bold + 计数 dim）+ 预览至多 3 步（排序 进行中 > 待办 > 已完成 >
+ *   deferred）+ 首行 `  └ ` dim、续行 4 空格；步骤行单行制超宽整字截断；
+ * - **展开态**：卡头无计数 + 全步骤 + 步骤行按宽 − 4 折行、续行缩进 2（R32 同原语）。
+ * 四态记号保留 berry 单源（☐◐☑⊙）；空表形 = 仅卡头。折叠态归 tools.toggle-expand
+ * 会话态纳管（块账不回改）。
  */
-function renderTodoSnapshotLines(block: Extract<TranscriptBlock, { kind: 'todo-snapshot' }>): StyledLine[] {
+function renderTodoSnapshotLines(
+  block: Extract<TranscriptBlock, { kind: 'todo-snapshot' }>,
+  columns: number,
+): StyledLine[] {
   const header = '任务清单已更新';
-  const lines: StyledLine[] = [
-    {
-      plain: `• ${header}`,
-      runs: [
-        { start: 0, end: 1, style: DIM_STYLE },
-        { start: 2, end: 2 + header.length, style: BOLD_STYLE },
-      ],
-    },
+  const completed = block.items.filter((item) => item.status === 'completed').length;
+  const collapsed = block.expanded !== true;
+  const headerPlain =
+    collapsed && block.items.length > 0 ? `• ${header} · ${completed}/${block.items.length} 完成` : `• ${header}`;
+  const headerRuns: StyleRun[] = [
+    { start: 0, end: 1, style: DIM_STYLE },
+    { start: 2, end: 2 + header.length, style: BOLD_STYLE },
   ];
+  if (headerPlain.length > 2 + header.length) {
+    headerRuns.push({ start: 2 + header.length, end: headerPlain.length, style: DIM_STYLE });
+  }
+  const lines: StyledLine[] = [{ plain: headerPlain, runs: headerRuns }];
+  if (block.items.length === 0) return lines;
+  if (collapsed) {
+    const preview = [...block.items]
+      .sort((a, b) => TODO_PREVIEW_RANK[a.status] - TODO_PREVIEW_RANK[b.status])
+      .slice(0, TODO_SNAPSHOT_PREVIEW_STEPS);
+    preview.forEach((item, i) => {
+      const mark = STATUS_MARKS[item.status];
+      const text = sanitizeLineText(todoItemText(item));
+      const prefix = i === 0 ? '  └ ' : '    ';
+      const budget = Math.max(1, columns - prefix.length);
+      const row = `${prefix}${ellipsize(`${mark} ${text}`, budget)}`;
+      const runs: StyleRun[] = i === 0 ? [{ start: 0, end: prefix.length, style: DIM_STYLE }] : [];
+      runs.push({ start: prefix.length, end: row.length, style: todoItemStyle(item, block.theme) });
+      lines.push({ plain: row, runs });
+    });
+    return lines;
+  }
   for (const item of block.items) {
     const mark = STATUS_MARKS[item.status];
-    const body = item.status === 'in-progress' && item.activeForm !== undefined ? item.activeForm : item.content;
-    const plain = `  ${mark} ${body}`;
-    // 暗淡基底：DIM_STATUSES 单源 + pending 快照加档（非暗淡档仅 in-progress）
-    const dimmed = DIM_STATUSES.has(item.status) || item.status === 'pending';
-    const style: Readonly<CellStyle> = !dimmed
-      ? Object.freeze({ fg: block.theme.accent, bold: true })
-      : item.status === 'completed'
-        ? Object.freeze({ dim: true, strikethrough: true })
-        : DIM_STYLE;
-    lines.push({ plain, runs: [{ start: 2, end: plain.length, style }] });
+    const text = sanitizeLineText(todoItemText(item));
+    const style = todoItemStyle(item, block.theme);
+    // 步骤行按宽 − 4 折行（外缩进 2 + 记号列 2）、续行缩进 2（对齐步骤文本列；R122 乙 M2 传 startColumn: 4 计 tab 停靠位）
+    const rows = wrapText(text, Math.max(1, columns - 4), { startColumn: 4 });
+    rows.forEach((row, i) => {
+      const plain = i === 0 ? `  ${mark} ${row}` : `    ${row}`;
+      lines.push({ plain, runs: [{ start: 2, end: plain.length, style }] });
+    });
   }
   return lines;
 }
@@ -688,7 +753,8 @@ function renderReviewLines(block: Extract<TranscriptBlock, { kind: 'review' }>, 
     for (const source of finding.body.split(/\r?\n/)) {
       const clean = sanitizeDisplayText(source).trim();
       if (clean === '') continue;
-      for (const text of wrapText(clean, Math.max(4, columns - 4))) {
+      // R121：4 列缩进前缀作 startColumn——tab 停靠位承接 gutter
+      for (const text of wrapText(clean, Math.max(4, columns - 4), { startColumn: 4 })) {
         lines.push({ plain: `    ${text}`, runs: [{ start: 4, end: 4 + text.length, style: DIM_STYLE }] });
       }
     }
@@ -741,15 +807,18 @@ const TURN_RECAP_INDENT = 2;
 function turnRecapLines(block: Extract<TranscriptBlock, { kind: 'turn-recap' }>, columns: number): StyledLine[] {
   if (block.label === '') return [];
   const indent = columns > TURN_RECAP_INDENT ? ' '.repeat(TURN_RECAP_INDENT) : '';
-  return wrapText(block.label, Math.max(1, columns - stringWidth(indent))).map((text) => {
-    const plain = indent + text;
-    return { plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] };
-  });
+  // R121：缩进前缀作 startColumn——tab 停靠位承接 gutter
+  return wrapText(block.label, Math.max(1, columns - stringWidth(indent)), { startColumn: indent.length }).map(
+    (text) => {
+      const plain = indent + text;
+      return { plain, runs: [{ start: 0, end: plain.length, style: DIM_STYLE }] };
+    },
+  );
 }
 
 /** dim 样式（简行块的整行样式——SGR 2；注⑩：engine 正典单源） */
 
-/** bullet 槽前缀宽（注⑩——`• ` 首行与 `  ` 续行同宽 2 列） */
+/** bullet 槽前缀宽（注⑩——`• ` 首行与 `  ` 续行同宽 2 列；R121 起兼作正文 doc 显示起列——tab 停靠位之本） */
 const BULLET_PREFIX_WIDTH = 2;
 
 /**
@@ -1097,8 +1166,10 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       const bg = slashEcho ? undefined : block.theme.userMessageBg;
       const prefixStyle: Readonly<CellStyle> =
         bg === undefined ? Object.freeze({ bold: true, dim: true }) : Object.freeze({ bold: true, dim: true, bg });
-      // 折行宽 columns−3（R-1——前缀 2 + 右缘 1 列恒空，与 composer innerWidth 同口径）
-      const lines = wrapText(block.text, columns - 3);
+      // 折行宽 columns−3（R-1——前缀 2 + 右缘 1 列恒空，与 composer innerWidth 同口径）；
+      // R121：`› ` / `  ` 前缀 2 列作 startColumn——tab 停靠位承接 gutter（codex prefix_
+      // hyperlink_lines「› 」gutter 计入停靠位同律）
+      const lines = wrapText(block.text, columns - 3, { startColumn: CURSOR_MARK.length + 1 });
       const styled = lines.map((line, i): StyledLine => {
         // 前缀符 = panel-chrome CURSOR_MARK 单源（V-3 注⑩ ›——与 editor 输入
         // 提示符同字符，codex composer 形）
@@ -1173,6 +1244,9 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
               body: block.body,
               bodyRuns: block.bodyRuns,
               diff: block.diff,
+              ...(block.patchFailed !== undefined ? { patchFailed: block.patchFailed } : {}),
+              ...(block.exitCode !== undefined ? { exitCode: block.exitCode } : {}),
+              ...(block.transportError === true ? { transportError: true } : {}),
               diffStartLines: block.diffStartLines,
               expanded: block.expanded,
               theme: block.theme,
@@ -1191,8 +1265,24 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // 非内建名 `__` → `.` 同律——R17 之二 toolDisplayName 单源）
       // + 块前垫（R-1 制度行）
       return withPad([dimStyledLine(` ${TOOL_RUN_MARK} ${toolDisplayName(block.name)}${block.brief}`)], leadingGap);
-    case 'tool-result':
+    case 'tool-result': {
+      // R118 ②：孤儿结果简行消费 toolName——` ↳ {工具动词} · {首行截 40}` dim 两段
+      // （toolName 缺席 = 旧投影形回落裸简行；bash → 执行命令）
+      if (block.toolName !== undefined && block.toolName !== '') {
+        const verb = block.toolName === 'bash' ? '执行命令' : toolDisplayName(block.toolName);
+        return withPad([dimStyledLine(` ↳ ${verb} · ${block.brief}`)], leadingGap);
+      }
       return withPad([dimStyledLine(` ↳ ${block.brief}`)], leadingGap);
+    }
+    case 'tool-declined':
+      // 被拒命令简行（R114 ③）：`$ cmd`（仅 `$ ` dim，命令原文平前景）+ `已拒绝` dim；
+      // 非命令工具回落 `工具名` + `已拒绝` dim——拒绝是第四形而非失败卡
+      return withPad(
+        block.isCommand
+          ? [{ plain: `$ ${block.label}`, runs: [{ start: 0, end: 2, style: DIM_STYLE }] }, dimStyledLine('已拒绝')]
+          : [{ plain: block.label, runs: [] }, dimStyledLine('已拒绝')],
+        leadingGap,
+      );
     case 'error': {
       // 错误块（P0 静默链修复批——07 §4.1）：行首 ✗ 前缀（注⑩——✗ 形退役）+
       // error 语义键前景整行（与 tool-card.ts 语义色消费同源）；折行续行两空格
@@ -1203,7 +1293,8 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // 全量上屏）——首行摘要语义：保前 ERROR_PREVIEW_LINES-1 行 + 截断标记行
       // 收口（剩余行数明示），error 前景同游程保持错误语义可辨
       // 护栏注记同转写（注④双轨分层——错误块若含超帽产物同律人读化）
-      const lines = wrapText(humanizeGuardedOutput(errorReadableText(block.text)), columns - 2);
+      // R121：`✗ ` / `  ` 前缀 2 列作 startColumn——tab 停靠位承接 gutter
+      const lines = wrapText(humanizeGuardedOutput(errorReadableText(block.text)), columns - 2, { startColumn: 2 });
       const style: Readonly<{ fg: ColorValue }> = Object.freeze({ fg: block.theme.error });
       const renderErrorLine = (line: string, i: number): StyledLine => {
         const plain = (i === 0 ? '✗ ' : '  ') + line;
@@ -1231,9 +1322,10 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // capStyledLine 整字截断）+ 块前垫（R-1 制度行）
       return withPad([approvalDecisionLine(block)], leadingGap);
     case 'todo-snapshot':
-      // todo 快照块（挖掘 35 轮 B8）：多行制（卡头 + 条目行，单行制条目）
+      // todo 快照块（挖掘 35 轮 B8 + R122 两形）：折叠态缺省（卡头 ` · N/M 完成`
+      // 计数 + 至多 3 步排序预览）/ 展开态全步骤折行；会话级翻转位纳管
       // + 块前垫（R-1 制度行）
-      return withPad(renderTodoSnapshotLines(block), leadingGap);
+      return withPad(renderTodoSnapshotLines(block, columns), leadingGap);
     case 'model-change':
       // 模型切线块（挖掘 52 轮件 B）：单行制（无折行族——超宽走出口帽
       // capStyledLine 整字截断）+ 块前垫（R-1 制度行）；durable 归位块
@@ -1274,9 +1366,10 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       if (block.doc !== null)
         lines.push(...renderDocLines(block.doc, bulletDocWidth(columns)).map((line, i) => bulletSlotLine(line, i)));
       else if (block.text !== '')
+        // R121：降档纯文本直推同承 bullet 槽起列（与 doc 档 tab 停靠位同律）
         lines.push(
-          ...wrapText(block.text, bulletDocWidth(columns)).map((text, i): StyledLine =>
-            bulletSlotLine({ plain: text, runs: [] }, i),
+          ...wrapText(block.text, bulletDocWidth(columns), { startColumn: BULLET_PREFIX_WIDTH }).map(
+            (text, i): StyledLine => bulletSlotLine({ plain: text, runs: [] }, i),
           ),
         );
       return lines;
@@ -1369,8 +1462,9 @@ function thinkingRowCount(
 function renderDocLines(doc: RowsSource, columns: number): StyledLine[] {
   const rows = doc.rowsFor(columns);
   const lines: StyledLine[] = [];
+  // R121：行集直转承 doc 起列（bullet 槽 gutter）——tab 列位 / 裁格界与折行引擎同基
   for (let r = 0; r < rows.length; r++) {
-    lines.push(docRowToStyledLine(rows[r]!, columns));
+    lines.push(docRowToStyledLine(rows[r]!, columns, doc.startColumn));
   }
   return lines;
 }
@@ -1455,7 +1549,9 @@ export function renderSlotTailLines(
   // 行集算术与全量渲染同源不变，仅取行前置）
   const docWidth = bulletDocWidth(columns);
   const docRows = slot.doc !== null ? slot.doc.rowsFor(docWidth) : null;
-  const plainRows = slot.doc === null && slot.text !== '' ? wrapText(slot.text, docWidth) : null;
+  // R121：降档纯文本行集承 bullet 槽起列（与上方渲染腿同律——字节等价契约前提）
+  const plainRows =
+    slot.doc === null && slot.text !== '' ? wrapText(slot.text, docWidth, { startColumn: BULLET_PREFIX_WIDTH }) : null;
   const docRowCount = docRows !== null ? docRows.length : plainRows !== null ? plainRows.length : 0;
   const docOffset = gap + thinkingRows + interGap;
   const total = docOffset + docRowCount;
@@ -1475,7 +1571,7 @@ export function renderSlotTailLines(
     if (cached !== undefined) return cached;
     const styled =
       docRows !== null
-        ? capStyledLine(bulletSlotLine(docRowToStyledLine(docRows[r]!, docWidth), r), columns, {
+        ? capStyledLine(bulletSlotLine(docRowToStyledLine(docRows[r]!, docWidth, slot.doc!.startColumn), r), columns, {
             preserveUrlOnly: true,
           })
         : capStyledLine(bulletSlotLine({ plain: plainRows![r]!, runs: [] }, r), columns, { preserveUrlOnly: true });
@@ -1498,15 +1594,15 @@ export function renderSlotTailLines(
     if (r < docTailFrom) {
       if (docRows !== null) {
         const row = docRows[r]!;
-        // 快路：每字素宽 ≤ 2，行长 × 2 + 前缀宽 ≤ 列宽即必不越宽 → 物理高恒 1（零分配）
-        if (row.length === 0 || row.length <= safeFastMaxGraphemes) {
+        // 快路（乙 N4 补 \t 守卫）：不含 \t 且每字素宽 ≤ 2，行长 × 2 + 前缀宽 ≤ 列宽即必不越宽 → 物理高恒 1（零分配）
+        if (row.length === 0 || (row.length <= safeFastMaxGraphemes && !row.some((cell) => cell.grapheme === '\t'))) {
           heights.push(1);
         } else {
           heights.push(physicalRowsOf(styleDocRow(r).plain, columns));
         }
       } else {
         const text = plainRows![r]!;
-        if (text.length === 0 || text.length <= safeFastMaxGraphemes) {
+        if (text.length === 0 || (text.length <= safeFastMaxGraphemes && !text.includes('\t'))) {
           heights.push(1);
         } else {
           heights.push(physicalRowsOf(styleDocRow(r).plain, columns));
@@ -1567,26 +1663,95 @@ function textOf(message: AgentMessage): string {
   // 相等/开关收窄均排不掉，经守卫归一到标准三角色（自定义角色呈现侧宽容跳过）
   if (!isStandardMessage(message)) return '';
   if (typeof message.content === 'string') return message.content; // user 纯文本形
+  if (message.role === 'toolResult') return joinToolResultBlocks(message.content);
   return joinTextBlocks(message.content);
 }
 
+/** R119 未知／畸形 MCP 块 JSON 截断字符帽（护屏——07 §4.1 L194） */
+const UNKNOWN_BLOCK_JSON_MAX_CHARS = 200;
+
+/** 未知／畸形工具结果块 JSON 兜底（截 200 字符护屏） */
+function unknownBlockFallback(block: unknown): string {
+  let raw: string;
+  try {
+    raw = JSON.stringify(block) ?? '';
+  } catch {
+    raw = String(block);
+  }
+  if (raw.length <= UNKNOWN_BLOCK_JSON_MAX_CHARS) return raw;
+  return `${raw.slice(0, UNKNOWN_BLOCK_JSON_MAX_CHARS - 1)}…`;
+}
+
 /**
- * 图片占位行文案（03 §10.4 剪贴板附件批注⑦——TUI 对端呈现）：终端无图呈现
- * 面，user 块 image/image-ref 块降本占位行在场（webui 粘贴的图在 TUI 侧以
- * 占位行可见——同一 durable 事件两通道呈现）；joinTextBlocks 现状静默丢图
- * 升格诚实占位。
+ * 工具结果块呈现摘要拼接（R119——07 §4.1 L194；与 user 侧 joinTextBlocks 分立，
+ * 不触 R67 图片占位词面）：
+ * - text：文本原文（多 text 块按块分行，共享 R117 头部 3 屏行预算）；
+ * - image：有效 image → `[返回图片]`；
+ * - audio：有效 audio → `[音频内容]`；
+ * - resource（embedded resource）：文本型 → `[嵌入资源 {uri}] {首行}（共 N 行）`，
+ *   二进制/空文本型 → `[嵌入资源 {uri}]`；
+ * - resource_link：`[链接 {uri}]`；
+ * - 未知或畸形块：保留 JSON 原文截 200 字符护屏。
  */
-const IMAGE_PLACEHOLDER_LINE = '[图片]';
+function joinToolResultBlocks(blocks: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const raw of blocks) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const block = raw as Record<string, unknown>;
+    if (block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text);
+    } else if (block.type === 'image' && typeof block.data === 'string' && typeof block.mimeType === 'string') {
+      parts.push('[返回图片]');
+    } else if (block.type === 'audio' && typeof block.data === 'string' && typeof block.mimeType === 'string') {
+      parts.push('[音频内容]');
+    } else if (
+      block.type === 'resource' &&
+      typeof block.resource === 'object' &&
+      block.resource !== null &&
+      typeof (block.resource as Record<string, unknown>).uri === 'string' &&
+      (block.resource as Record<string, unknown>).uri !== ''
+    ) {
+      const res = block.resource as Record<string, unknown>;
+      const uri = sanitizeLineText(res.uri as string);
+      if (typeof res.text === 'string' && res.text !== '') {
+        const resLines = res.text.split('\n');
+        const first = ellipsize(sanitizeLineText(resLines[0]!.trim()), 80);
+        const countSuffix = resLines.length > 1 ? `（共 ${resLines.length} 行）` : '';
+        parts.push(first !== '' ? `[嵌入资源 ${uri}] ${first}${countSuffix}` : `[嵌入资源 ${uri}]${countSuffix}`);
+      } else {
+        parts.push(`[嵌入资源 ${uri}]`);
+      }
+    } else if (block.type === 'resource_link' && typeof block.uri === 'string' && block.uri !== '') {
+      parts.push(`[链接 ${sanitizeLineText(block.uri)}]`);
+    } else {
+      parts.push(unknownBlockFallback(block));
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
+ * 图片占位行文案构造（03 §10.4 剪贴板附件批注⑦ + 07 §4.1 L194 R67 S 档：
+ * 占位词面由 `[图片]` 改 `[图片 #N]`，回显侧 N = 该消息图序 1 起连续编号）：
+ * 终端无图呈现面，user 块 image/image-ref 块降本占位行在场（webui 粘贴的图在
+ * TUI 侧以占位行可见——同一 durable 事件两通道呈现）；joinTextBlocks 现状静默
+ * 丢图升格诚实占位。与稿面 clipboard-image.ts 同词面同笔。
+ */
+function imagePlaceholderLine(index: number): string {
+  return `[图片 #${index}]`;
+}
 
 /**
  * 文本块抽取拼接（图文/思考/工具块族里 text 块的串接——无文本块返 ''）。
- * image/image-ref 块降「[图片]」占位行：每块一行、图序保留——与文本行序
- * 交织按 content 块序（03 §10.4 剪贴板附件批注⑦）。文本块相邻仍零分隔直
- * 拼（既有行为不变——占位行只求自身独占一行，行界只在占位两侧按需补齐）。
+ * image/image-ref 块降「[图片 #N]」占位行：每块一行、图序保留（N = 该消息内
+ * 图序 1 起）——与文本行序交织按 content 块序（03 §10.4 剪贴板附件批注⑦ + R67）。
+ * 文本块相邻仍零分隔直拼（既有行为不变——占位行只求自身独占一行，行界只在占位
+ * 两侧按需补齐）。
  */
 function joinTextBlocks(blocks: readonly { type: string; text?: string }[]): string {
   let out = '';
   let lastWasPlaceholder = false; // 上一块是否图占位——其后文本块须另起一行
+  let imageSeq = 0; // 该消息内图序（1 起——R67 回显侧编号）
   for (const block of blocks) {
     if (block.type === 'text' && typeof block.text === 'string') {
       // 占位后首文本块补行界（占位行不被后续文本粘连——每块一行的「块」语义）
@@ -1595,8 +1760,9 @@ function joinTextBlocks(blocks: readonly { type: string; text?: string }[]): str
       lastWasPlaceholder = false;
     } else if (block.type === 'image' || block.type === 'image-ref') {
       // 图块占位（type 字符串直判——image-ref 块形由剪贴板附件批扩，本位不依赖联合收窄）
+      imageSeq += 1;
       if (out !== '' && !out.endsWith('\n')) out += '\n';
-      out += IMAGE_PLACEHOLDER_LINE;
+      out += imagePlaceholderLine(imageSeq);
       lastWasPlaceholder = true;
     }
   }
@@ -1642,6 +1808,48 @@ function thinkingOf(message: AgentMessage): string {
 function thinkingSettledOf(message: AgentMessage): boolean {
   if (!isStandardMessage(message) || message.role !== 'assistant') return false;
   return thinkingSettledBeforeText(message.content);
+}
+
+/**
+ * assistant 消息是否携带任何用户可见内容（R109 探索组切窗锚单源判据——
+ * 07 篇 L196 勘正，乙 B1）：正文、思考或失败终态 errorMessage 三者任一非空为真；
+ * 纯 toolCall（三者皆空）返回 false，不截断多轮串行只读探索的组窗聚合。
+ */
+function hasAssistantVisibleContent(message: AgentMessage): boolean {
+  if (!isStandardMessage(message) || message.role !== 'assistant') return false;
+  return (
+    textOf(message) !== '' ||
+    joinThinkingBlocks(message.content) !== '' ||
+    (message.errorMessage !== undefined && message.errorMessage !== '')
+  );
+}
+
+/** bash 输出分节标记（`--- stdout ---` / `--- stderr ---`）定位正则（乙 B2） */
+const BASH_SECTION_MARKER_RE = /(?:^|\n)--- (?:stdout|stderr) ---\n/;
+/** bash 60KiB 截尾注记行定位正则（与 plugins/exec/bash.ts 同形，乙 B2） */
+const BASH_TRUNCATED_TRAILER_RE = /\n（输出超 60KiB 已截尾：实收 \d+ 字节，保尾部）$/;
+
+/**
+ * bash 到达序合流合并（R117/R118 乙 B2）：使用 `details.combinedOutput` 替换
+ * `rawText` 中的 `--- stdout ---` / `--- stderr ---` 分节主体时，完整保留分节前的
+ * 非分节头信息（`Exit code: ...`、`[EXEC_TIMEOUT] ...`、`[EXEC_ABORTED] ...`、
+ * `[EXEC_SPAWN_FAILED] ...`、信号终止行）以及尾行 60KiB 截尾注记；无分节标记的
+ * 非空文本（如策略拒绝报文）原样保留。
+ */
+function mergeBashCombinedOutput(rawText: string, combinedOutput: string): string {
+  if (rawText === '') return combinedOutput;
+  const sectionMatch = BASH_SECTION_MARKER_RE.exec(rawText);
+  if (sectionMatch === null) return rawText;
+  const header = rawText.slice(0, sectionMatch.index);
+  const afterSection = rawText.slice(sectionMatch.index);
+  const trailerMatch = BASH_TRUNCATED_TRAILER_RE.exec(afterSection);
+  const trailer = trailerMatch !== null ? trailerMatch[0].slice(1) : '';
+  const body = trailer !== '' && combinedOutput.endsWith('\n') ? combinedOutput.slice(0, -1) : combinedOutput;
+  const parts: string[] = [];
+  if (header !== '') parts.push(header);
+  if (body !== '') parts.push(body);
+  if (trailer !== '') parts.push(trailer);
+  return parts.join('\n');
 }
 
 /** details 结构化中止标记判定（tools-batch 中止合成位铸入 {aborted: true}） */
@@ -2022,9 +2230,20 @@ export class LiveTranscript {
   private groupWindow: GroupWindowEntry[] = [];
   /** 历史裁块累计（单调递增——trimmedBlockCount 观测面的真身） */
   private trimmedCount = 0;
+  /**
+   * 权威重建请求位（R107——后到引用定义的定稿收口）：message_end 摘槽时置位
+   * （流式期字面呈现的引用在终态定义表命中），装配层经 consumeAuthoritativeRepaintRequest
+   * 读后即清——纯状态件无 IO，重画归 TuiBackend 既有 authoritativeRepaint 路。
+   */
+  private repaintRequested = false;
   /** 思考块会话级展开态（批 10i——缺省折叠省 scrollback） */
   private thinkingExpanded = false;
-  /** 工具卡会话级展开态（批 10i——缺省折叠尾 5 行预览） */
+  /**
+   * 工具卡会话级展开翻转位（R113 / R122——07 §4.1 L196 & L211）：语义 = 相对各
+   * 卡种缺省展开态翻转（`defaultCardExpanded(block) !== flipped`）：exec 单卡／
+   * 通用卡／补丁失败卡／todo 快照缺省折叠、diff 成功卡缺省展开、探索组卡缺省
+   * 子行全出。false = 各卡种缺省态。
+   */
   private toolCardsExpanded = false;
   /** 头卡定格快照（R-7——null = 无头卡旧形：viewer 复用/确定性测试基线） */
   private readonly headerData: SessionHeaderData | null;
@@ -2062,24 +2281,44 @@ export class LiveTranscript {
     this.rewriteExpandedFlags();
   }
 
-  /** 工具卡会话级开关（批 10i ctrl+o——同律） */
+  /** 工具卡会话级开关（ctrl+o 批 10i——R113 起语义翻为相对各卡种缺省翻转）——同律 */
   toggleToolCards(): void {
     this.toolCardsExpanded = !this.toolCardsExpanded;
     this.rewriteExpandedFlags();
   }
 
-  /** 展开态改写（思考块/工具卡/在飞槽——渲染纯函数化，态改数据随 repaint 重渲） */
+  /**
+   * 会话级展开位求值单源（R113 / R122）：块缺省展开态 XOR 翻转位——tool-card 按
+   * `defaultCardExpanded`（探索组／diff 成功卡缺省展开，余缺省折叠），todo-snapshot
+   * 缺省折叠。
+   */
+  private expandedFor(block: TranscriptBlock): boolean {
+    if (block.kind === 'tool-card') {
+      return (
+        defaultCardExpanded({
+          diff: block.diff,
+          status: block.status,
+          ...(block.group !== undefined ? { group: block.group } : {}),
+        }) !== this.toolCardsExpanded
+      );
+    }
+    return false !== this.toolCardsExpanded; // todo-snapshot：缺省折叠
+  }
+
+  /** 展开态改写（思考块/工具卡/todo 快照/在飞槽——渲染纯函数化，态改数据随 repaint 重渲） */
   private rewriteExpandedFlags(): void {
     this.blocks = this.blocks.map((block) => {
       if (block.kind === 'thinking') return { ...block, expanded: this.thinkingExpanded };
-      if (block.kind === 'tool-card') return { ...block, expanded: this.toolCardsExpanded };
+      if (block.kind === 'tool-card' || block.kind === 'todo-snapshot') {
+        return { ...block, expanded: this.expandedFor(block) };
+      }
       if (block.kind === 'streaming') {
         // D3 收口位：折叠期 thinkingDoc 停在旧快照（message_update 跳过更新）
         // ——翻转进展开档时重建承接最新思考（展开渲染读体 doc，陈旧即失真；
         // 重建一次性成本 = 单次解析，toggle 罕见路径可忍）。折叠向翻转不重建
         // （体 doc 不再被读，留旧账无害）
         if (!this.thinkingExpanded) return { ...block, thinkingExpanded: false };
-        const freshThinkingDoc = new StreamingMarkdown(block.theme);
+        const freshThinkingDoc = new StreamingMarkdown(block.theme); // thinking 展开体行自起列 0（无前缀）
         freshThinkingDoc.update(block.thinking);
         return { ...block, thinkingExpanded: true, thinkingDoc: freshThinkingDoc };
       }
@@ -2105,6 +2344,18 @@ export class LiveTranscript {
    */
   get trimmedBlockCount(): number {
     return this.trimmedCount;
+  }
+
+  /**
+   * 权威重建请求读清（R107——装配层消费位：TuiBackend.onEnvelope 在 applyEvent 后
+   * 读一次，true 即走既有 authoritativeRepaint）：读后即清——挂起态（副屏 / 外编 /
+   * 挂壳）读清后不重画，复起全帧重画自然吸收（与 onRepaint / handleResize 两路
+   * suspendedMain 闸同律——停屏期零写出）。
+   */
+  consumeAuthoritativeRepaintRequest(): boolean {
+    const requested = this.repaintRequested;
+    this.repaintRequested = false;
+    return requested;
   }
 
   /**
@@ -2190,7 +2441,13 @@ export class LiveTranscript {
       if (entry.seq <= last.seq) return; // 已录位（含幂等重放）
       if (todoSignature(last.items) === todoSignature(entry.items)) return; // 同签跳过
     }
-    this.blocks.push({ kind: 'todo-snapshot', seq: entry.seq, items: entry.items, theme: this.theme });
+    this.blocks.push({
+      kind: 'todo-snapshot',
+      seq: entry.seq,
+      items: entry.items,
+      expanded: this.toolCardsExpanded, // R122：缺省折叠，会话级翻转位纳管
+      theme: this.theme,
+    });
     this.trimToCap();
   }
 
@@ -2340,7 +2597,13 @@ export class LiveTranscript {
         if (entry.seq <= last.seq) return; // 已录位（防御——升序队列实践不达）
         if (todoSignature(last.items) === todoSignature(entry.items)) return; // 同签跳过
       }
-      rebuilt.push({ kind: 'todo-snapshot', seq: entry.seq, items: entry.items, theme: this.theme });
+      rebuilt.push({
+        kind: 'todo-snapshot',
+        seq: entry.seq,
+        items: entry.items,
+        expanded: this.toolCardsExpanded, // R122：重建后折叠态随会话态
+        theme: this.theme,
+      });
     };
     const flushTodoSnapshotsBefore = (limit: number): void => {
       while (todoQueue.length > 0 && todoQueue[0]!.seq < limit) {
@@ -2406,6 +2669,12 @@ export class LiveTranscript {
           break;
         }
         case 'assistant':
+          // R109 探索组切窗锚（2026-12-03 乙 B1——07 篇 L196 勘正）：仅当 assistant 消息
+          // 携带可见内容（正文 / 思考 / errorMessage）时收口组窗——纯 toolCall 消息不切窗，
+          // 多轮串行只读探索可跨纯 toolCall 聚合，与直播路首可见字素 / message_end 切窗锚一致
+          if (hasAssistantVisibleContent(message)) {
+            this.flushGroupWindow(rebuilt);
+          }
           this.appendAssistantFinal(rebuilt, message);
           break;
         case 'toolResult':
@@ -2463,33 +2732,77 @@ export class LiveTranscript {
     this.trimToCap();
   }
 
+  /** 槽是否在场（R80 / R134 观测面） */
+  get isSlotOpen(): boolean {
+    return this.slotOpen;
+  }
+
+  /**
+   * 流式槽文本尾行数（R80——07 §4.1 L219 流式尾在场隐藏律观测面，供两驱动消费）：
+   * 槽未开 / 无文本内容（含纯思考期——思考标签行不计）返 0；槽开且文本已产出
+   * 视觉行返正数（按给定列宽取 doc / 降档 plain 行数，列宽 ≤0 兜底按 text 非空判 1）。
+   */
+  streamingTextLineCount(columns: number): number {
+    if (!this.slotOpen) return 0;
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming' || slot.text === '') return 0;
+    if (columns <= 0) return 1;
+    const docWidth = bulletDocWidth(columns);
+    if (slot.doc !== null) return slot.doc.measure(docWidth);
+    return wrapText(slot.text, docWidth, { startColumn: BULLET_PREFIX_WIDTH }).length;
+  }
+
+  /** 开流式槽单源（message_start 与 R134 切回在飞会话首条 assistant message_update 共用） */
+  private openStreamingSlot(): void {
+    // R109 乙 B1（07 篇 L196 勘正）：不在开槽位无条件收口组窗——纯 toolCall 消息亦发
+    // message_start，切窗延至首可见正文/思考写入槽前（message_update）或定稿可见内容（message_end）
+    // 流式单槽守卫：重开先摘旧槽（占位容器不孤儿滞留）
+    if (this.slotOpen) this.blocks.pop();
+    // 直推档随槽重建复位（降档是应急不是裁决——每条消息重试 markdown 档）；
+    // 思考前缀行同槽重建（批 10i——thinking/thinkingDoc 从空起步）
+    this.blocks.push({
+      kind: 'streaming',
+      epoch: ++this.epochCounter,
+      text: '',
+      // R121：正文 doc 承 bullet 槽 `• ` 前缀 2 列作显示起列（tab 8 列停靠位之本）；
+      // thinking 展开体行无前缀起列 0
+      doc: new StreamingMarkdown(this.theme, BULLET_PREFIX_WIDTH),
+      thinking: '',
+      thinkingDoc: new StreamingMarkdown(this.theme),
+      thinkingSettled: false,
+      thinkingExpanded: this.thinkingExpanded,
+      thinkingStartAt: null,
+      thinkingSettledAt: null,
+      theme: this.theme,
+      toggleHint: this.keyText('thinking.toggle'),
+    });
+    this.slotOpen = true;
+  }
+
   /** 聚焦归约：消息事件族分派（唯一渲染源律——tool_execution_* 正文零渲染） */
   private applyFocused(event: AgentEvent): void {
     switch (event.type) {
       case 'message_start':
         if (event.role !== 'assistant') return;
-        // 流式单槽守卫：重开先摘旧槽（占位容器不孤儿滞留）
-        if (this.slotOpen) this.blocks.pop();
-        // 直推档随槽重建复位（降档是应急不是裁决——每条消息重试 markdown 档）；
-        // 思考前缀行同槽重建（批 10i——thinking/thinkingDoc 从空起步）
-        this.blocks.push({
-          kind: 'streaming',
-          epoch: ++this.epochCounter,
-          text: '',
-          doc: new StreamingMarkdown(this.theme),
-          thinking: '',
-          thinkingDoc: new StreamingMarkdown(this.theme),
-          thinkingSettled: false,
-          thinkingExpanded: this.thinkingExpanded,
-          thinkingStartAt: null,
-          thinkingSettledAt: null,
-          theme: this.theme,
-          toggleHint: this.keyText('thinking.toggle'),
-        });
-        this.slotOpen = true;
+        this.openStreamingSlot();
         break;
       case 'message_update': {
-        if (event.role !== 'assistant' || !this.slotOpen) return;
+        // R134（07 §4.1 L195 批注）：只对 assistant 角色开槽（user 角色 update 零效果）；
+        // 切回在飞会话投影落画后首条 assistant message_update（无槽）自动开槽并直换 partial，
+        // 思考钟戳按切回时刻起算，随后 message_end 配对落定稿。
+        if (event.role !== 'assistant') return;
+        if (!this.slotOpen) this.openStreamingSlot();
+        const text = textOf(event.partial);
+        const thinking = thinkingOf(event.partial);
+        // R109 乙 B1（07 篇 L196 勘正；二轮乙说明 #2）：首次检测到非空正文或思考（写入槽前，
+        // 空槽在 MainScreen 下 durableEndRow <= regionBottom 保证零冻结、不触 B 段错位）时，
+        // 若组窗非空且尾块确为 streaming，先暂摘尾槽 → 收口组窗 → 放回尾槽，保「槽恒居尾」不变式
+        if ((text !== '' || thinking !== '') && this.groupWindow.length > 0) {
+          const lastBlock = this.blocks[this.blocks.length - 1];
+          const tail = lastBlock?.kind === 'streaming' ? this.blocks.pop() : undefined;
+          this.flushGroupWindow(this.blocks);
+          if (tail !== undefined) this.blocks.push(tail);
+        }
         const slot = this.blocks[this.blocks.length - 1];
         if (slot === undefined || slot.kind !== 'streaming') return;
         // partial 是完整快照——直换非追加；markdown 档经 StreamingMarkdown
@@ -2499,8 +2812,6 @@ export class LiveTranscript {
         // 的折叠支路都不触体 doc（renderThinkingStyledLines 折叠即返标签行、
         // thinkingRowCount 折叠即 1），逐帧全量换入纯白算——跳过（体 doc 停
         // 在旧快照无害）；翻转进展开档时 rewriteExpandedFlags 重建承接最新。
-        const text = textOf(event.partial);
-        const thinking = thinkingOf(event.partial);
         slot.doc?.update(text);
         if (slot.thinkingExpanded) slot.thinkingDoc?.update(thinking);
         // 思考钟戳位（注④本地钟）：首增量 '' → 非空一次定格；settled 每次
@@ -2525,9 +2836,11 @@ export class LiveTranscript {
           // 摘槽折算思考钟（注④本地钟——直播路槽戳位随摘除传给定稿块；
           // 投影路 appendAssistantFinal 不传 → durationMs 缺席诚实形）
           let thinkingClock: { readonly startAt: number; readonly settledAt: number } | null = null;
+          let poppedSlot: Extract<TranscriptBlock, { kind: 'streaming' }> | undefined;
           if (this.slotOpen) {
             const slot = this.blocks.pop();
             this.slotOpen = false;
+            if (slot !== undefined && slot.kind === 'streaming') poppedSlot = slot;
             if (
               slot !== undefined &&
               slot.kind === 'streaming' &&
@@ -2536,6 +2849,28 @@ export class LiveTranscript {
             ) {
               thinkingClock = { startAt: slot.thinkingStartAt, settledAt: slot.thinkingSettledAt };
             }
+          }
+          // R107（07 篇 L196 R31 批注尾「流式定义晚于引用到达时 message_end 触发既有
+          // authoritativeRepaint 权威重建」）：流式期曾字面呈现（当时定义表未命中）的
+          // 引用 id 若在终态定义表命中，早期字面行已入 scrollback 为陈旧面（append-only
+          // 物理不可回改）→ 置请求位，装配层（TuiBackend.onEnvelope）随即走既有权威
+          // 重建路（r-079；对标来源 codex streaming/controller.rs:698-713
+          // needs_scrollback_reflow 含 has_reference_link_definition）。命中集为空
+          //（引用始终未定义 / 定义与引用同帧到达即解析为链）零请求——不白付重画代价
+          if (poppedSlot !== undefined && poppedSlot.doc !== null && poppedSlot.doc.literalReferenceIds.size > 0) {
+            const finalDefinitions = MarkdownDoc.of(textOf(message), this.theme, BULLET_PREFIX_WIDTH).definitions;
+            for (const id of poppedSlot.doc.literalReferenceIds) {
+              if (finalDefinitions.has(id)) {
+                this.repaintRequested = true;
+                break;
+              }
+            }
+          }
+          // R109 乙 B1（07 篇 L196 勘正）：摘槽后、定稿落块前，若 assistant 消息含可见内容
+          // （正文 / 思考 / errorMessage）则收口组窗——兜底非流式直达 message_end 与 errorMessage
+          // 终态；纯 toolCall 消息不收口，允许多轮串行只读探索聚合
+          if (hasAssistantVisibleContent(message)) {
+            this.flushGroupWindow(this.blocks);
           }
           this.appendAssistantFinal(this.blocks, message, thinkingClock);
         } else if (message.role === 'user') {
@@ -2598,7 +2933,8 @@ export class LiveTranscript {
         doc: MarkdownDoc.of(thinking, this.theme),
       });
     }
-    if (text !== '') target.push({ kind: 'markdown', doc: MarkdownDoc.of(text, this.theme) });
+    // R121：定稿正文 doc 承 bullet 槽起列 2（流式槽 doc 同律——换装冻结跳行前提）
+    if (text !== '') target.push({ kind: 'markdown', doc: MarkdownDoc.of(text, this.theme, BULLET_PREFIX_WIDTH) });
     // 错误块（P0 静默链修复批——07 §4.1）：失败终态 errorMessage 非空时正文落位
     // ——修前形 = errorMessage 在渲染层结构性零落位（transcript 只渲染非空 text，
     // 报错静默链第 4 层）。thinking/text 照常渲染、错误块追加于其后（正文先行
@@ -2626,16 +2962,37 @@ export class LiveTranscript {
   }
 
   /**
+   * 审批被拒判定（R114 ③——07 §4.1 L196）：toolResult 携结构化拒绝标记
+   * `details.blocked === true`（管道 TOOL_BLOCKED 守门拒绝透传 / bash 升权拒绝）。
+   * 被拒命令不入探索组亦不入三态卡，先收口组窗再单独落简行（投影路同判）。
+   */
+  private isDeclinedResult(message: Extract<AgentMessage, { role: 'toolResult' }>): boolean {
+    return (
+      typeof message.details === 'object' &&
+      message.details !== null &&
+      (message.details as { blocked?: unknown }).blocked === true
+    );
+  }
+
+  /** 被拒命令简行标签（命令原文——bash 取 arguments.command；非命令工具取显示名） */
+  private declinedLabelOf(call: PendingToolCall): { label: string; isCommand: boolean } {
+    if (call.name === 'bash' && typeof call.arguments.command === 'string' && call.arguments.command !== '') {
+      return { label: sanitizeLineText(call.arguments.command), isCommand: true };
+    }
+    return { label: toolDisplayName(call.name), isCommand: false };
+  }
+
+  /**
    * 工具结果配对落卡（批 10i R4 + 组窗两族翻档）：账内在飞 → exec/探索族
    * 入窗暂存（到达不落卡——窗收口统一求值）/ 其他族到达即落三态卡（换卡时
    * 撤销投影期同 id 孤儿 ⚙ 行——repaint 后到达的结果两路收敛同形）；账外
-   * 兜底 ↳ 简行（未配对结果不伪装成卡）。
+   * 兜底 ↳ 简行（未配对结果不伪装成卡——R118 ② 携 toolName）。
    */
   private appendToolResult(target: TranscriptBlock[], message: AgentMessage): void {
     if (!isStandardMessage(message) || message.role !== 'toolResult') return;
     const call = this.pendingCalls.get(message.toolCallId);
     if (call === undefined) {
-      target.push({ kind: 'tool-result', brief: resultBrief(message) });
+      target.push({ kind: 'tool-result', brief: resultBrief(message), toolName: message.toolName });
       return;
     }
     this.pendingCalls.delete(message.toolCallId);
@@ -2643,6 +3000,12 @@ export class LiveTranscript {
     // scrollback 物理不可回改，splice 撤账是账屏失同步的假象收敛（屏上 ⚙
     // 残留而块账消失，下次 repaint 前两账错位）。留账留屏 + 卡追加 = 净 +1
     // 块（呈现侧 B 段照常写卡）；再投影自然收敛仅卡（pendingCalls 已出账）
+    // R114 ③：审批被拒的命令不入探索组亦不入三态卡——先收口组窗再单独落简行
+    if (this.isDeclinedResult(message)) {
+      this.flushGroupWindow(target);
+      target.push({ kind: 'tool-declined', ...this.declinedLabelOf(call) });
+      return;
+    }
     // 入窗分诊（07 §4.1 V-3 注⑩ 探索组卡批——单窗；2026-12-02 R43 翻档：exec 折叠组
     // 退役——非探索族〔含 bash〕到达即落 R28 compact 卡，先收口探索窗保呈现序）
     if (!isExploratoryToolCallName(call.name)) {
@@ -2659,8 +3022,10 @@ export class LiveTranscript {
    * 动词子行——组级最差态聚合）、N < 阈值逐条补落 R4 既有卡形（保序）；孤儿在飞
    * 不在窗内（无 toolResult 不入 N——直播路在飞可见性归面板/状态行，投影路走查毕
    * ⚙ 兜底照旧族）。收口后清窗。调用位：直播路 agent_end / user 边界（先收口后落
-   * user 块——窗不跨 user 消息）/ 异族到达（appendToolResult 即落前）；投影路 user
-   * 段切分 + 走查毕（孤儿 ⚙ 扫描前——组卡位与直播路 agent_end 收口位对齐）。
+   * user 块——窗不跨 user 消息）/ assistant 首可见正文或思考（R109 乙 B1——message_update
+   * 写入槽前暂摘尾槽收口再放回，及 message_end 含可见内容兜底——纯 toolCall 多轮串行探索
+   * 可跨轮聚合）/ 异族到达（appendToolResult 即落前）；投影路 user 段切分 + assistant
+   * 含可见内容锚（R109 两路一致）+ 走查毕（孤儿 ⚙ 扫描前——组卡位与直播路 agent_end 收口位对齐）。
    * 窗内失败 / 中止**不切窗**（2026-12-02 R43——07 §4.1 L196 R29/spec-7 翻档；对标
    * 来源 codex tui/src/exec_cell/model.rs:183-186 should_flush 注：探索组在失败
    * read / list / search 之后仍保持开窗——失败由条目行尾 `(exit N)` 标注承载）。
@@ -2732,25 +3097,63 @@ export class LiveTranscript {
       status,
       body: [],
       diff: false,
-      expanded: this.toolCardsExpanded,
+      // R113 / R114：探索组卡缺省子行全出（display 形），会话级翻转位纳管
+      expanded:
+        defaultCardExpanded({ diff: false, status, group: { kind: 'exploring', count: 0, entries: [] } }) !==
+        this.toolCardsExpanded,
       theme: this.theme,
       toggleHint: this.keyText('tools.toggle-expand'),
       group: { kind: 'exploring', count: entries.length, entries: groupEntries },
     };
   }
 
-  /** 卡面铸造：三态判定（aborted 标记 → isError → success）+ 卡体源选择（edit patch / 结果文本） */
+  /**
+   * 卡面铸造：三态判定（aborted 标记 → isError → success）+ 卡体源选择（edit patch / 结果文本）。
+   * R113 ②：`isEditPatch && status === 'error'` 铸专用补丁失败卡（diff: false +
+   * patchFailed: true，body = 回执错误文本）。R118 ①：exec 协作中止（details.aborted
+   * 且 bash 合成 exitCode）按 mark_failed 同律走 error 态。R117：bash 携
+   * details.combinedOutput 时卡体按到达序合流单流渲染。
+   */
   private buildToolCard(
     call: PendingToolCall,
     message: Extract<AgentMessage, { role: 'toolResult' }>,
   ): TranscriptBlock {
-    const status: ToolCardStatus = toolResultStatus(message);
-    // edit 词级 diff 档：patch 参数体作卡体（R4「参数对」语义——呈现的是改了什么）
+    const details =
+      typeof message.details === 'object' && message.details !== null
+        ? (message.details as {
+            exitCode?: unknown;
+            combinedOutput?: unknown;
+            durationMs?: unknown;
+            transportError?: unknown;
+          })
+        : undefined;
+    const aborted = isAbortedDetails(message.details);
+    const transportError = details?.transportError === true;
+    const execExitCode = call.name === 'bash' && typeof details?.exitCode === 'number' ? details.exitCode : undefined;
+    // R118 ①：exec 中断 = codex mark_failed 同律（在飞调用补时长、exit 视为 1）→
+    // 走 error 态；批内未起跑余量合成结果（无合成码）维持 aborted → 通用 Interrupted 形
+    const status: ToolCardStatus =
+      aborted && call.name === 'bash' && execExitCode !== undefined ? 'error' : toolResultStatus(message);
+    // edit 词级 diff 档：patch 参数体作卡体（R4「参数对」语义——呈现的是改了什么）；
+    // 补丁应用失败腿改专用失败卡（R113 ②）：卡体 = 回执错误文本非 patch 参数
     const isEditPatch = call.name === 'edit' && typeof call.arguments.patch === 'string';
-    const bodyText = isEditPatch ? (call.arguments.patch as string) : textOf(message);
+    const patchFailed = isEditPatch && status === 'error';
+    // R117/R118 乙 B2 到达序合流：bash 携 details.combinedOutput 时替换分节主体并保留
+    // 非分节头信息（Exit code / EXEC_TIMEOUT / EXEC_ABORTED / EXEC_SPAWN_FAILED / 信号终止）
+    // 与尾行 60KiB 截尾注记
+    const combinedOutput =
+      call.name === 'bash' && typeof details?.combinedOutput === 'string' ? details.combinedOutput : undefined;
+    const rawMessageText = textOf(message);
+    const bodyText = patchFailed
+      ? rawMessageText
+      : combinedOutput !== undefined
+        ? mergeBashCombinedOutput(rawMessageText, combinedOutput)
+        : isEditPatch
+          ? (call.arguments.patch as string)
+          : rawMessageText;
     // ⑥ diff 行号源：成功回执 operations 段序提取（update 注 startLine；失败/
     // 回执缺席/非法形 → undefined——渲染面行号槽空白整列，诚实缺席非伪号）
-    const diffStartLines = isEditPatch ? extractDiffStartLines(message.details) : undefined;
+    const diffStartLines = isEditPatch && !patchFailed ? extractDiffStartLines(message.details) : undefined;
     // background 委派卡体抑制（07 §4.1 V-0 注①——起跑回执退役入面板行）：
     // 模型面结果文本不动（回执是模型的委派知情位），用户面卡体零行（过程
     // 呈现归 JobPanel 运行行）；one-shot agent / 普通工具卡体照常
@@ -2763,11 +3166,12 @@ export class LiveTranscript {
     // 之一撤除——exec 输出窗消费 bodyRuns（折叠叠 DIM / 展开原色 / 折行平移；
     // 旧「整窗单 DIM 无消费位省解析」理由随窗形翻档失效）；插件腿由渲染结构
     // 自动缺席（pluginBody ?? 路优先——bodyRuns 不进插件体）
-    const styledBody = !isEditPatch && !isBackgroundDelegation ? cardBodyStyledOf(bodyText) : undefined;
+    const isDiff = isEditPatch && !patchFailed;
+    const styledBody = !isDiff && !isBackgroundDelegation ? cardBodyStyledOf(bodyText) : undefined;
     // 时长铸卡（挖掘 49 轮件 C——主位 = bash 真执行时长 ExecResult.durationMs
     // 经 details 上浮；回退档 = 时戳差值近似含调度延迟；守卫窄化：bash 专属键
     // + typeof number 双守卫，他工具 details 异形〔operations 等〕不误读）。
-    // 消费位 = exec 展开态收尾结果行（R28 批注——③ 状态行折叠态退役、展开态回归）
+    // 消费位 = exec 展开态收尾结果行（R28 批注）与动态工具卡头（R117）
     const execDuration =
       call.name === 'bash' &&
       message.details !== undefined &&
@@ -2775,27 +3179,23 @@ export class LiveTranscript {
         ? (message.details as { durationMs: number }).durationMs
         : undefined;
     const durationMs = execDuration ?? Math.max(0, message.timestamp - call.requestedAt);
+    const expanded = defaultCardExpanded({ diff: isDiff, status }) !== this.toolCardsExpanded;
     return {
       kind: 'tool-card',
       name: call.name,
       brief: call.brief,
       status,
-      // 48 轮件 A：diff 档分立帽（diffBodyOf 2000——中段可审阅；非 diff 档
-      // cardBodyStyledOf 与 cardBodyOf 同帽 200——存账律零变）；49 轮件 B：
-      // styledBody 在场 = lines 同源消费（background 腿体空）
-      // styledBody 在场 ⇒ 非 edit 非 background（上方守卫）——lines 同源消费
-      body: styledBody !== undefined ? styledBody.lines : isEditPatch ? diffBodyOf(bodyText) : [],
+      body: styledBody !== undefined ? styledBody.lines : isDiff ? diffBodyOf(bodyText) : [],
       ...(styledBody !== undefined ? { bodyRuns: styledBody.runs } : {}),
-      diff: isEditPatch,
+      diff: isDiff,
+      ...(patchFailed ? { patchFailed: true } : {}),
+      ...(execExitCode !== undefined ? { exitCode: execExitCode } : {}),
+      ...(transportError ? { transportError: true } : {}),
       ...(diffStartLines !== undefined ? { diffStartLines } : {}),
-      expanded: this.toolCardsExpanded,
+      expanded,
       theme: this.theme,
       durationMs,
-      // 展开键提示随册（tools.toggle-expand——预览省略行文案用）
       toggleHint: this.keyText('tools.toggle-expand'),
-      // 插件渲染腿载荷（收官批③）：toolCall 参数 + toolResult 消息面全量事实
-      // （toolName 单源 = 卡名故不含）；孤儿兜底 ↳ 形不携——renderInput 缺席
-      // 即消费位回落宿主缺省卡体
       renderInput: {
         toolCallId: message.toolCallId,
         arguments: call.arguments,
