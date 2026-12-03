@@ -308,6 +308,85 @@ async function settledEarly(entry: Promise<number>): Promise<boolean> {
 }
 
 describe('ACP 入口·多连接复用（撞锁代理形）', () => {
+  it('乙：两真 face（stdio + socket）同会话各有挂起 prompt——逐条回执扇出按 messageId 各归各面，每条连接恰一次应答（落码冷读补钉）', async () => {
+    // 宿主把每条 prompt 的回执扇出给全部活体 face 的监听——各 face 只按自身挂起桶内精确 messageId 命中。
+    // 串台的可见形 = 某连接收到多余或错配的应答帧行（按会话而非 messageId 命中即会如此）
+    const faux = fauxProvider({ provider: 'faux-fanout', models: [{ id: 'm1' }] });
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    faux.setResponses([
+      async () => {
+        firstEntered();
+        await firstGate;
+        return messageOf('终答');
+      },
+      () => messageOf('续答'), // 第二问在同段 followUp 排空消费——同一次 run 的第二次模型调用
+    ]);
+    const input = new PassThrough();
+    const out = new LineRig();
+    const ws = tmpDir('acp-mux-fanout-ws-');
+    const dataDir = tmpDir('acp-mux-fanout-data-');
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-fanout/m1',
+      env: {},
+      version: 'test',
+    });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      // socket face 续接同一会话（load——同进程同栈，会话在册）
+      const loaded = await sockRig.ask('session/load', { sessionId, cwd: ws, mcpServers: [] });
+      expect(loaded.error).toBeUndefined();
+      const answersBefore = (lines: readonly string[]): number =>
+        lines.filter((line) => line.includes('"stopReason"')).length;
+      const stdioBefore = answersBefore(out.lines);
+      const sockBefore = answersBefore(sockRig.lines);
+      // stdio face 首问（在飞、门闸）；socket face 第二问（steer 入队——同会话）
+      const promptStdio = rpcAsk(input, out, 'session/prompt', promptOf(sessionId, 'stdio 问'));
+      await entered;
+      const promptSock = sockRig.ask('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text: 'socket 问' }],
+      });
+      // 受理屏障（事件驱动，非时序）：同一连接的请求按序分派——紧随其后的一问得到应答，即证明 socket
+      // 那条 prompt 已分派、其起跑微任务已排空（第二问确已在驱动队列、在首问门闸释放之前）
+      const barrier = await sockRig.ask('session/list', {});
+      expect(barrier.error).toBeUndefined();
+      releaseFirst();
+      const stdioResp = await within(promptStdio, 8000);
+      const sockResp = await within(promptSock, 8000);
+      expect(stdioResp, 'stdio 问须应答').not.toBeNull();
+      expect(sockResp, 'socket 问须应答').not.toBeNull();
+      expect(stdioResp!.result, JSON.stringify(stdioResp)).toEqual({ stopReason: 'end_turn' });
+      expect(sockResp!.result, JSON.stringify(sockResp)).toEqual({ stopReason: 'end_turn' });
+      // 每条连接恰一次应答——零多余 / 零错配应答帧
+      expect(answersBefore(out.lines) - stdioBefore).toBe(1);
+      expect(answersBefore(sockRig.lines) - sockBefore).toBe(1);
+      input.end();
+      sockRig.end();
+      await expect(entry).resolves.toBe(0);
+    } finally {
+      releaseFirst();
+      input.end();
+      sockRig.end();
+      await entry.catch(() => 1);
+    }
+  });
+
   it('holder 听 acp.sock：socket 第二连接独立 face；信封路由双亲和；全连接退场才收进程', async () => {
     const faux = fauxProvider({ provider: 'faux-mux', models: [{ id: 'm1' }] });
     faux.setResponses([() => messageOf('answer-a'), () => messageOf('answer-b')]);
@@ -466,6 +545,29 @@ function bootAcp(opts: {
   });
   return { input, out, entry };
 }
+
+/**
+ * 带时限的应答等待（到时回 null——悬挂判据）。先结算即清定时器，不留悬挂句柄
+ * （`Promise.race` 形的兜底定时器在应答先到时仍挂到时限——用例多时累积）
+ */
+const within = <T>(promise: Promise<T>, ms: number): Promise<T | null> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    void promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+
+/** 应答的错误对象窄形（error 应答断言面） */
+const errorShapeOf = (resp: Record<string, unknown>): { code?: number; message?: string } =>
+  (resp.error ?? {}) as { code?: number; message?: string };
 
 /** session/prompt 应答的 stopReason（错误应答 / 悬挂后超时皆 undefined） */
 const stopReasonOf = (resp: Record<string, unknown>): string | undefined =>
@@ -1625,6 +1727,42 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     }
   });
 
+  it('丁③：in_progress 先于执行完成到达——放行信号缺席时面上的「终态先于放行则补发」兜底不得掩盖（长时 bash 执行期间 in_progress 已到、completed 未到）', async () => {
+    // 变异自证坐实：面上序列 [pending, in_progress, completed] 在「管道不发 admitted、由终态兜底补
+    // in_progress」时逐字相同——须以「in_progress 到达时执行尚未完成」这一时序事实判别放行信号真发
+    const faux = fauxProvider({ provider: 'faux-admit-timing', models: [{ id: 'm1' }] });
+    faux.setResponses([() => toolCallMessage('call-slow', 'bash', { command: 'sleep 1.2' }), () => messageOf('跑完')]);
+    const ws = tmpDir('acp-admit-timing-ws-');
+    const dataDir = tmpDir('acp-admit-timing-data-');
+    const rig = bootAcp({ faux, model: 'faux-admit-timing/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      const prompt = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '跑慢命令'));
+      // bash 缺省档走审批——放行本次（装配策略若免问则零请求：两条件取先到者）
+      await waitFor(
+        () =>
+          permissionRequestsOf(rig.out.lines).length >= 1 ||
+          toolStatusSeqOf(rig.out.lines, 'call-slow').includes('in_progress'),
+      );
+      const req = permissionRequestsOf(rig.out.lines)[0];
+      if (req !== undefined)
+        rig.input.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } })}\n`,
+        );
+      // in_progress 到达的这一拍：命令还要跑约 1.2s——completed 尚未到达
+      await waitFor(() => toolStatusSeqOf(rig.out.lines, 'call-slow').includes('in_progress'));
+      expect(toolStatusSeqOf(rig.out.lines, 'call-slow')).toEqual(['call:pending', 'in_progress']);
+      expect(stopReasonOf(await prompt)).toBe('end_turn');
+      expect(toolStatusSeqOf(rig.out.lines, 'call-slow')).toEqual(['call:pending', 'in_progress', 'completed']); // 命令真跑完
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
   it('丁③：审批被拒的工具调用全程 pending、直转 failed——零 in_progress（被拒的调用从未执行中）', async () => {
     const faux = fauxProvider({ provider: 'faux-admit-rej', models: [{ id: 'm1' }] });
     faux.setResponses([
@@ -2667,6 +2805,88 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
   });
 
+  it('乙：在飞期叫停后在队未处理的 prompt 答「输入未被处理」且仍留队——随下一条输入合批消费（修前答 cancelled，客户端照「已取消」重发即双处理）', async () => {
+    // 驱动 abort 不清待发队列：第二问（steer）在叫停时未被消费，答 -32603「输入未被处理（…勿自动重发）」；
+    // 第三问到达时驱动把留队的第二问与之合批——模型第二次调用的上下文同时含两条
+    const faux = fauxProvider({ provider: 'faux-abort-strand', models: [{ id: 'm1' }] });
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    type Ctx = { messages: Array<{ role: string; content: unknown }> };
+    const userTextsOf = (context: Ctx): string[] =>
+      context.messages
+        .filter((m) => m.role === 'user')
+        .map((m) =>
+          typeof m.content === 'string'
+            ? m.content
+            : Array.isArray(m.content)
+              ? m.content.map((b) => ((b as { text?: unknown }).text ?? '') as string).join('')
+              : '',
+        )
+        .filter((text) => text !== '');
+    const contexts: string[][] = [];
+    faux.setResponses([
+      async (_context, options) => {
+        // 首个模型调用进入后在飞——不自行返回，只认中止信号（协作式中止：叫停 → 以 aborted 终态收流）
+        firstEntered();
+        await new Promise<void>((resolve) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal === undefined || signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return {
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'aborted',
+          timestamp: 1,
+        } as unknown as PiAssistantMessage;
+      },
+      (context) => {
+        contexts.push(userTextsOf(context as unknown as Ctx));
+        return messageOf('合批答');
+      },
+    ]);
+    const ws = tmpDir('acp-abort-strand-ws-');
+    const dataDir = tmpDir('acp-abort-strand-data-');
+    const rig = bootAcp({ faux, model: 'faux-abort-strand/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      const first = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '第一问'));
+      await entered;
+      const second = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '第二问'));
+      // 让位数拍——第二问入 steer 队（未消费）
+      await new Promise((resolve) => setImmediate(resolve));
+      rig.input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })}\n`);
+      const firstResp = await within(first, 8000);
+      expect(firstResp, '第一问须在叫停后 8s 内应答').not.toBeNull();
+      expect(firstResp!.result).toEqual({ stopReason: 'cancelled' }); // 已消费件：cancelled
+      const secondResp = await within(second, 8000);
+      expect(secondResp, '第二问须随叫停结算').not.toBeNull();
+      expect(secondResp!.result).toBeUndefined();
+      expect(errorShapeOf(secondResp!).code).toBe(-32603);
+      expect(errorShapeOf(secondResp!).message).toContain('输入未被处理'); // 未消费件：仍在队列、勿重发
+      // 第三问：留队的第二问与之合批消费（同一次模型调用）
+      const third = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '第三问'));
+      expect(stopReasonOf((await within(third, 8000))!)).toBe('end_turn');
+      expect(contexts).toHaveLength(1); // 第二问与第三问同一次模型调用消费（合批）
+      const seen = contexts[0]!;
+      const at = (text: string): number => seen.indexOf(text);
+      expect(seen, JSON.stringify(seen)).toEqual(expect.arrayContaining(['第一问', '第二问', '第三问']));
+      expect(at('第二问')).toBeGreaterThan(at('第一问'));
+      expect(at('第三问')).toBeGreaterThan(at('第二问'));
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
   it('乙：并发帽排队期内取消——排队件取位后零 LLM 收场、无 agent_end 发出，挂起 prompt 经逐条回执兜底答 cancelled，不悬挂', async () => {
     // 驱动的排队中止重验（取位后见 abort 记忆位即还位、种子转 inject、回执 aborted）不发任何
     // 活体终态事件——修前面只认事件链，该 prompt 永悬到连接收口。回执兜底②按该条自己的 run
@@ -2730,10 +2950,7 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       ).toBeNull();
       releaseHolder();
       expect(stopReasonOf(await holderPrompt)).toBe('end_turn'); // 还位
-      const queuedResp = await Promise.race([
-        queuedPrompt,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
-      ]);
+      const queuedResp = await within(queuedPrompt, 8000);
       expect(queuedResp, '排队件须在占位 run 还位后 8s 内应答（修前永悬）').not.toBeNull();
       expect(queuedResp!.result).toEqual({ stopReason: 'cancelled' });
       expect(calls).toEqual(['holder']); // 排队件零 LLM 收场
@@ -2790,7 +3007,7 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       const load = await rpcAsk(second.input, second.out, 'session/load', { sessionId });
       expect(load.error).toBeUndefined();
       const prompt = rpcAsk(second.input, second.out, 'session/prompt', promptOf(sessionId, '再问'));
-      const resp = await Promise.race([prompt, new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000))]);
+      const resp = await within(prompt, 8000);
       expect(resp, '挂起 prompt 8s 内须应答（修前悬至连接收口）').not.toBeNull();
       const error = (resp!.error ?? {}) as { code?: number; message?: string };
       expect(error.code).toBe(-32603);

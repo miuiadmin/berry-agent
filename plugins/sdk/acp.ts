@@ -643,10 +643,14 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return { updates };
       }
       case 'tool_execution_end': {
-        // 未放行即终局（工具不在集 / 坏形实参 / 守门与审批拒绝）：直转 completed / failed——
-        // 全程 pending，与官方语义一致（被拒的调用从未「执行中」）
-        awaitingOf(sessionId).delete(event.toolCallId);
+        // 未放行即终局（工具不在集 / 坏形实参 / 守门与审批拒绝）：错误结果直转 failed——全程
+        // pending，与官方语义一致（被拒的调用从未「执行中」）。非错误结果而仍待放行 = 执行其实已发生、
+        // 只是放行信号缺席（嵌入宿主未接上抛位 / toolExecution 替换缝 / session/load 重放在途调用
+        // 后的续播）——先补 in_progress 保状态机单调（pending → in_progress → completed）
+        const stillAwaiting = awaitingOf(sessionId).delete(event.toolCallId);
         const result = event.result as { content?: readonly unknown[]; isError?: boolean };
+        if (stillAwaiting && result.isError !== true)
+          updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, status: 'in_progress' });
         updates.push({
           sessionUpdate: 'tool_call_update',
           toolCallId: event.toolCallId,
@@ -723,6 +727,15 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       ? { stopReason: 'max_tokens' }
       : { error: `run 失败：${held.errorMessage ?? '无错误说明'}` };
   };
+  /**
+   * 「输入未被处理」应答——回执兜底③与叫停 / 失败结算的未消费件共用。恒为错误档：该条从未进入任何
+   * run，不得因同会话持有失败是 length 而折成 max_tokens 成功回执（两分形写进文案——被队列驱逐 /
+   * 仍留队将随下一条输入处理；客户端勿自动重发）。
+   */
+  const NOT_PROCESSED_ANSWER: PromptAnswer = {
+    error:
+      '输入未被处理（本条未进入任何 run：或已被待发队列驱逐，或仍留在会话队列、将随下一条输入一并处理——勿自动重发）',
+  };
   const applyPromptSignal = (sessionId: string, signal: PromptSignal | undefined): void => {
     if (signal === undefined) return;
     if (signal.kind === 'hold') {
@@ -753,9 +766,12 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       for (const entry of consumed) answerPrompt(entry, signal.answer);
       return;
     }
-    // 叫停 / 失败不续跑——全桶齐结算（未消费件一并收口，不悬挂）
+    // 叫停 / 失败结算同按消费分流（03 §10.6 2026-12-03 落码冷读清偿）：已消费件随终态应答；未消费件
+    // 仍在驱动待发队列（abort 不清队、runTurns 收场不清队——随该会话下一条输入合批消费），答
+    // 「输入未被处理」而非 cancelled / run 失败——错答会让客户端按「已取消 / 已失败」重发即双处理，
+    // 持有失败为 length 时更是给从未处理的输入发 max_tokens 成功回执
     pendingPrompts.delete(sessionId);
-    for (const entry of bucket) answerPrompt(entry, signal.answer);
+    for (const entry of bucket) answerPrompt(entry, entry.consumed ? signal.answer : NOT_PROCESSED_ANSWER);
   };
 
   /**
@@ -773,10 +789,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     const wasConsumed = entry!.consumed;
     const sessionId = settled.sessionId;
     if (settled.status === 'error') {
-      // ①（提交前会话已收口 / launch 同步抛 / enterRun 之前的崩溃——若有持有失败按燃尽同式）
+      // ①（提交前会话已收口 / launch 同步抛 / run 链崩溃——回执先于收口信号到达面）。燃尽同式只给
+      // **已消费**件（持有失败是 length → max_tokens 成功回执——截断的是确已处理它的那段 run）；未消费件
+      // 恒答「run 异常终止」错误档（落码冷读二轮：首版对未消费件也取燃尽式——给从未处理的输入发了
+      // max_tokens，与本批自定的「未处理件不得收成功回执」相悖）
       answerPrompt(
         entry!,
-        heldFailure.has(sessionId)
+        heldFailure.has(sessionId) && wasConsumed
           ? exhaustedAnswerOf(sessionId, 'run 异常终止')
           : { error: `run 异常终止：${settled.message ?? '提交失败'}` },
       );
@@ -800,15 +819,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     }
     if (!wasConsumed) {
       // ③（run 链终态而该条仍未消费：待发队列 drop-oldest 驱逐〔无 durable 落账〕/ 留队自愈
-      // 〔随下一条输入带入〕——保守终局答；客户端不得换 messageId 自动重发——留队形下重发 =
-      // 双处理）
-      answerPrompt(
-        entry!,
-        exhaustedAnswerOf(
-          sessionId,
-          '输入未被处理（本条未进入任何 run：或已被待发队列驱逐，或仍留在会话队列、将随下一条输入一并处理——勿自动重发）',
-        ),
-      );
+      // 〔随下一条输入带入〕——恒错误档：不取燃尽式的 max_tokens 成功回执〔该条从未处理，无截断可言〕；
+      // 客户端不得换 messageId 自动重发——留队形下重发 = 双处理）
+      answerPrompt(entry!, NOT_PROCESSED_ANSWER);
       return;
     }
     // 已消费而回执结算时仍留桶（同步事件链下不可达——消费段的终态事件恒先于回执结算）：
@@ -1190,33 +1203,35 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
             textBuf += rawBlock.text;
           } else if (rawBlock?.type === 'image-ref') {
             flushText();
-            let record: { readonly bytes: Uint8Array; readonly mimeType: string } | null = null;
+            // 再水化产物（base64 + mimeType）——undefined = 走占位。读腿抛错与畸形记录（bytes /
+            // mimeType 缺席或类型不合）同档：读与形状校验、字节编码同在 try 内——守卫不得留在
+            // try 之外，否则畸形记录会从重放抛出（该请求兜底 -32603、半截历史且订阅未建立）
+            let image: { data: string; mimeType: string } | undefined;
             if (typeof rawBlock.ref === 'string' && options.readAttachment !== undefined) {
               try {
-                record = options.readAttachment(rawBlock.ref);
+                const record = options.readAttachment(rawBlock.ref);
+                if (
+                  record !== null &&
+                  record.bytes instanceof Uint8Array &&
+                  typeof record.mimeType === 'string' &&
+                  record.mimeType !== ''
+                ) {
+                  image = { data: Buffer.from(record.bytes).toString('base64'), mimeType: record.mimeType };
+                }
               } catch (err) {
                 log(
                   `重放附件读取失败（降级占位）：${rawBlock.ref} ${err instanceof Error ? err.message : String(err)}`,
                 );
               }
             }
-            if (record !== null) {
-              updates.push({
-                sessionUpdate: 'user_message_chunk',
-                messageId,
-                content: {
-                  type: 'image',
-                  data: Buffer.from(record.bytes).toString('base64'),
-                  mimeType: record.mimeType,
-                },
-              });
-            } else {
-              updates.push({
-                sessionUpdate: 'user_message_chunk',
-                messageId,
-                content: { type: 'text', text: '[图片附件不可用]' },
-              });
-            }
+            updates.push({
+              sessionUpdate: 'user_message_chunk',
+              messageId,
+              content:
+                image !== undefined
+                  ? { type: 'image', data: image.data, mimeType: image.mimeType }
+                  : { type: 'text', text: '[图片附件不可用]' },
+            });
           } else if (
             rawBlock?.type === 'image' &&
             typeof rawBlock.data === 'string' &&

@@ -641,7 +641,7 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     await expect(r.face.done).resolves.toBe(0);
   });
 
-  it('乙·他源 user 消息不误认：异键 / 非 user 角色的 message_end 不标记消费；未消费件随 aborted 全桶收口', async () => {
+  it('乙·他源 user 消息不误认：异键 / 非 user 角色的 message_end 不标记消费；未消费件随 aborted 答「输入未被处理」', async () => {
     const r = await bootSession({ autoConsume: false });
     const { messageId, promise } = await askPrompt(r);
     // 同会话他源输入（TUI 等送话——无同键）
@@ -657,9 +657,11 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     } as unknown as AgentEvent);
     r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
     expect(await settledWithin(promise)).toBe(false); // 未被误认消费 → completed 不结算
-    // aborted：叫停不续跑——未消费件一并收口 cancelled
+    // aborted：叫停不续跑——未消费件仍在驱动待发队列，答「输入未被处理」（落码冷读清偿——修前答 cancelled）
     r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
-    expect((await promise).result).toEqual({ stopReason: 'cancelled' });
+    const abortedResp = await promise;
+    expect(abortedResp.error?.code).toBe(-32603);
+    expect(abortedResp.error?.message).toContain('输入未被处理');
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });
@@ -801,21 +803,36 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
       r.end();
       await r.face.done;
     }
-    // ⑧ 持有失败在场时的回执 error（收口信号未能送达的崩溃路径）→ 燃尽同式：
-    //    length → max_tokens 成功回执；其余 → -32603「run 失败：<原因>」
-    for (const [held, expected] of [
-      [{ stopReason: 'length', errorMessage: '截断' }, { result: { stopReason: 'max_tokens' } }],
-      [{ stopReason: 'error', errorMessage: 'boom' }, { error: { code: -32603, message: 'run 失败：boom' } }],
+    // ⑧ 持有失败在场时的回执 error（收口信号未能送达面的崩溃路径）——同按消费分流（落码冷读二轮：
+    //    首版对未消费件也取燃尽式——持有 length 时给从未处理的输入发了 max_tokens，且本锁曾以未消费件
+    //    把该错锁死）。已消费件 → 燃尽同式（length → max_tokens 成功回执；其余 → run 失败：<原因>）；
+    //    未消费件 → 恒「run 异常终止：<原因>」错误档
+    for (const [consumed, held, expected] of [
+      [true, { stopReason: 'length', errorMessage: '截断' }, { result: { stopReason: 'max_tokens' } }],
+      [true, { stopReason: 'error', errorMessage: 'boom' }, { error: { code: -32603, message: 'run 失败：boom' } }],
+      [
+        false,
+        { stopReason: 'length', errorMessage: '截断' },
+        { error: { code: -32603, message: 'run 异常终止：收口信号发射异常' } },
+      ],
+      [
+        false,
+        { stopReason: 'error', errorMessage: 'boom' },
+        { error: { code: -32603, message: 'run 异常终止：收口信号发射异常' } },
+      ],
     ] as const) {
       const { r, settle } = await bootWithSettlement();
       const { messageId, promise } = await askPrompt(r);
+      if (consumed) r.emit(r.sessionId, consumedEventOf(messageId));
       r.emit(r.sessionId, { type: 'agent_end', status: 'failed', ...held });
       expect(await settledWithin(promise)).toBe(false); // failed 只持有
       settle(messageId, 'error', '收口信号发射异常');
       const resp = await promise;
-      expect('result' in expected ? resp.result : resp.error, JSON.stringify(held)).toEqual(
-        'result' in expected ? expected.result : expected.error,
-      );
+      expect({ consumed, held, got: 'result' in expected ? resp.result : resp.error }).toEqual({
+        consumed,
+        held,
+        got: 'result' in expected ? expected.result : expected.error,
+      });
       r.end();
       await r.face.done;
     }
@@ -830,8 +847,95 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     r.emit(r.sessionId, { type: 'agent_end', status: 'completed' }); // settle 清持有
     expect((await first.promise).result).toEqual({ stopReason: 'end_turn' });
     const second = await askPrompt(r);
+    // 第二问须已消费：只有已消费件的回执 error 才取燃尽同式（读到陈旧持有）——未消费件走通用档，锁不住清持有
+    r.emit(r.sessionId, consumedEventOf(second.messageId));
     settle(second.messageId, 'error', 'launch 同步抛');
     expect((await second.promise).error).toEqual({ code: -32603, message: 'run 异常终止：launch 同步抛' });
+    r.end();
+    await r.face.done;
+  });
+
+  it('乙·叫停结算按消费分流（落码冷读清偿——修前未消费件被答成 cancelled）：同桶两问仅第一问已消费 → aborted：第一问 cancelled、第二问 -32603「输入未被处理」', async () => {
+    // 未消费件仍在驱动待发队列（abort 不清队）——随下一条输入合批消费；答 cancelled 会让客户端重发即双处理
+    const r = await bootSession({ autoConsume: false });
+    const first = await askPrompt(r);
+    const second = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(first.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'aborted' });
+    expect((await first.promise).result).toEqual({ stopReason: 'cancelled' });
+    const secondResp = await second.promise;
+    expect(secondResp.error?.code).toBe(-32603);
+    expect(secondResp.error?.message).toContain('输入未被处理');
+    expect(secondResp.error?.message).toContain('勿自动重发');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('乙·退避窗内叫停同分流：retry_wait_end(aborted)——已消费件 cancelled、未消费件「输入未被处理」', async () => {
+    const r = await bootSession({ autoConsume: false });
+    const first = await askPrompt(r);
+    const second = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(first.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: 'boom' });
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'aborted' });
+    expect((await first.promise).result).toEqual({ stopReason: 'cancelled' });
+    expect((await second.promise).error?.message).toContain('输入未被处理');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('乙·持有失败为 length 时未消费件不得收 max_tokens 成功回执（落码冷读清偿）：exhausted 结算——已消费件 max_tokens、未消费件 -32603「输入未被处理」', async () => {
+    const r = await bootSession({ autoConsume: false });
+    const first = await askPrompt(r);
+    const second = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(first.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '截断' });
+    expect(await settledWithin(first.promise)).toBe(false); // failed 只持有
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' });
+    expect((await first.promise).result).toEqual({ stopReason: 'max_tokens' }); // 已消费件：截断不是故障
+    const secondResp = await second.promise; // 未消费件：从未处理、无截断可言
+    expect(secondResp.result).toBeUndefined();
+    expect(secondResp.error?.code).toBe(-32603);
+    expect(secondResp.error?.message).toContain('输入未被处理');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('乙·回执③同理：持有失败为 length + 未消费 + 回执 completed → -32603「输入未被处理」（非 max_tokens）', async () => {
+    const { r, settle } = await bootWithSettlement();
+    const { messageId, promise } = await askPrompt(r);
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'length', errorMessage: '截断' });
+    settle(messageId, 'completed');
+    const resp = await promise;
+    expect(resp.result).toBeUndefined();
+    expect(resp.error?.code).toBe(-32603);
+    expect(resp.error?.message).toContain('输入未被处理');
+    r.end();
+    await r.face.done;
+  });
+
+  it('乙·空桶收口仍清持有（落码冷读漏锁补钉）：持有失败后收口信号到达时桶空——其后的回执 error 不取陈旧失败', async () => {
+    const { r, settle } = await bootWithSettlement();
+    // 预热：先正常结算一问——面的自动订阅随首个 prompt 挂上（订阅前的活体事件被丢弃；不预热则本锁空转）
+    const warm = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(warm.messageId));
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' });
+    expect((await warm.promise).result).toEqual({ stopReason: 'end_turn' });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'failed', stopReason: 'error', errorMessage: '陈旧失败' }); // 桶空——只持有
+    r.emit(r.sessionId, { type: 'retry_wait_end', outcome: 'exhausted' }); // 桶空结算：持有照清
+    const { messageId, promise } = await askPrompt(r);
+    r.emit(r.sessionId, consumedEventOf(messageId)); // 已消费件——其回执 error 才读持有（未消费走通用档，锁不住）
+    settle(messageId, 'error', 'launch 同步抛');
+    expect((await promise).error).toEqual({ code: -32603, message: 'run 异常终止：launch 同步抛' });
+    r.end();
+    await r.face.done;
+  });
+
+  it('乙·回执 error 无诊断文案时兜底词「提交失败」（落码冷读漏锁补钉）', async () => {
+    const { r, settle } = await bootWithSettlement();
+    const { messageId, promise } = await askPrompt(r);
+    settle(messageId, 'error');
+    expect((await promise).error).toEqual({ code: -32603, message: 'run 异常终止：提交失败' });
     r.end();
     await r.face.done;
   });
@@ -981,6 +1085,149 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
       'msg-0:image',
       'msg-1:text=旧形', // 修前同形（连续文本块 join）
       'msg-2:text=纯字符串消息',
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  /** 重放 chunk 形状速记（messageId:类型[=文本]） */
+  const replayShape = (r: Awaited<ReturnType<typeof bootSession>>, before: number): string[] =>
+    r.messages
+      .slice(before)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => {
+        const u = m.params!.update as { messageId: string; content: { type: string; text?: string } };
+        return `${u.messageId}:${u.content.type}${u.content.text !== undefined ? `=${u.content.text}` : ''}`;
+      });
+
+  it('甲·读腿返回畸形记录走占位（落码冷读清偿——守卫须在 try 内：修前畸形记录从重放抛出，该请求兜底 -32603、半截历史）：bytes 缺席 / 非 Uint8Array / mimeType 缺席 / 空串四形', async () => {
+    const malformed: unknown[] = [
+      { mimeType: 'image/png' }, // bytes 缺席
+      { bytes: 'not-bytes', mimeType: 'image/png' }, // bytes 类型不合
+      { bytes: PNG_BYTES }, // mimeType 缺席
+      { bytes: PNG_BYTES, mimeType: '' }, // mimeType 空串
+    ];
+    for (const record of malformed) {
+      const r = await bootSession({ readAttachment: () => record as never });
+      r.sessions.get(r.sessionId)!.push({
+        type: 'user/message',
+        seq: 0,
+        time: 1,
+        data: {
+          content: [
+            { type: 'text', text: '前' },
+            { type: 'image-ref', ref: REF_B, mimeType: 'image/png', bytes: 12 },
+            { type: 'text', text: '后' },
+          ],
+        },
+      });
+      const before = r.messages.length;
+      const resp = await r.ask('session/load', { sessionId: r.sessionId });
+      expect(resp.error, JSON.stringify(record)).toBeUndefined(); // 重放不被中断
+      expect(replayShape(r, before), JSON.stringify(record)).toEqual([
+        'msg-0:text=前',
+        'msg-0:text=[图片附件不可用]',
+        'msg-0:text=后',
+      ]);
+      r.end();
+      await r.face.done;
+    }
+  });
+
+  it('甲·字节编码抛错 → 占位不中断（落码冷读二轮：编码须与形状校验同在 try 内——形状校验过的记录在编码位抛错）', async () => {
+    // Proxy 包着的 Uint8Array：instanceof 判真（原型链经代理），Buffer.from 读属性即抛
+    const hostile = new Proxy(PNG_BYTES, {
+      get() {
+        throw new Error('encode boom');
+      },
+    });
+    expect(hostile instanceof Uint8Array).toBe(true); // 夹具自检：形状校验确能通过
+    const logs: string[] = [];
+    const r = await bootSession({
+      readAttachment: () => ({ bytes: hostile, mimeType: 'image/png' }),
+      log: (line) => logs.push(line),
+    });
+    r.sessions.get(r.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: {
+        content: [
+          { type: 'text', text: '前' },
+          { type: 'image-ref', ref: REF_A, mimeType: 'image/png', bytes: 12 },
+          { type: 'text', text: '后' },
+        ],
+      },
+    });
+    const before = r.messages.length;
+    expect((await r.ask('session/load', { sessionId: r.sessionId })).error).toBeUndefined(); // 重放不被中断
+    expect(replayShape(r, before)).toEqual(['msg-0:text=前', 'msg-0:text=[图片附件不可用]', 'msg-0:text=后']);
+    expect(logs.some((line) => line.includes('重放附件读取失败') && line.includes('encode boom'))).toBe(true);
+    r.end();
+    await r.face.done;
+  });
+
+  it('甲·内联 image 内容块原样透传（落码冷读漏锁补钉——修前该形静默丢失）；字段不全的内联 image 块跳过', async () => {
+    const r = await bootSession();
+    r.sessions.get(r.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: {
+        content: [
+          { type: 'text', text: '内联' },
+          { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+          { type: 'image', data: 42, mimeType: 'image/png' }, // data 非字符串——不透传
+          { type: 'text', text: '尾' },
+        ],
+      },
+    });
+    const before = r.messages.length;
+    await r.ask('session/load', { sessionId: r.sessionId });
+    const chunks = r.messages
+      .slice(before)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => m.params!.update as { messageId: string; content: { type: string; text?: string; data?: string } });
+    expect(chunks.map((c) => `${c.messageId}:${c.content.type}`)).toEqual(['msg-0:text', 'msg-0:image', 'msg-0:text']);
+    expect(chunks[1]!.content).toEqual({ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' });
+    expect(chunks[0]!.content.text).toBe('内联');
+    expect(chunks[2]!.content.text).toBe('尾');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('甲·三图中位读腿抛错：占位不中断、块序保持（文 → 图 → 占位 → 文 → 图）', async () => {
+    const REF_C = `sha256:${'c'.repeat(64)}`;
+    const r = await bootSession({
+      readAttachment: (ref) => {
+        if (ref === REF_B) throw new Error('EIO');
+        return { bytes: PNG_BYTES, mimeType: 'image/png' };
+      },
+    });
+    r.sessions.get(r.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: {
+        content: [
+          { type: 'text', text: '一' },
+          { type: 'image-ref', ref: REF_A, mimeType: 'image/png', bytes: 12 },
+          { type: 'text', text: '二' },
+          { type: 'image-ref', ref: REF_B, mimeType: 'image/png', bytes: 12 },
+          { type: 'text', text: '三' },
+          { type: 'image-ref', ref: REF_C, mimeType: 'image/png', bytes: 12 },
+        ],
+      },
+    });
+    const before = r.messages.length;
+    expect((await r.ask('session/load', { sessionId: r.sessionId })).error).toBeUndefined();
+    expect(replayShape(r, before)).toEqual([
+      'msg-0:text=一',
+      'msg-0:image',
+      'msg-0:text=二',
+      'msg-0:text=[图片附件不可用]',
+      'msg-0:text=三',
+      'msg-0:image',
     ]);
     r.end();
     await expect(r.face.done).resolves.toBe(0);
@@ -2988,6 +3235,54 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
       'c-fb:tool_call_update:in_progress',
       'c-fb:tool_call_update:',
       'c-fb:tool_call_update:completed',
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('丁③·终态先于放行信号而结果非错误 → 先补 in_progress 再 completed（状态机单调——落码冷读清偿；错误结果仍由 pending 直转 failed）', async () => {
+    // 放行信号缺席的三个真实形：嵌入宿主未接上抛位 / toolExecution 替换缝 / session/load 重放在途调用后的续播
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-nosig', name: 'read_file', arguments: {} });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'c-nosig',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+    });
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-err-nosig', name: 'bash', arguments: {} });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'c-err-nosig',
+      result: { content: [{ type: 'text', text: '炸了' }], isError: true },
+    });
+    await r.tick();
+    type U = { sessionUpdate: string; toolCallId: string; status?: string };
+    const seq = updatesSince(r, r.sessionId, before) as U[];
+    const statusesOf = (id: string): string[] =>
+      seq
+        .filter((u) => u.toolCallId === id)
+        .map((u) => (u.sessionUpdate === 'tool_call' ? 'call:' : '') + (u.status ?? 'update'));
+    expect(statusesOf('c-nosig')).toEqual(['call:pending', 'in_progress', 'completed']);
+    expect(statusesOf('c-err-nosig')).toEqual(['call:pending', 'failed']); // 未获放行的失败：从未「执行中」
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('丁③·run 边界清待放行集（防御位——落码冷读漏锁补钉）：agent_end 之后同 call id 的迟到进度不补 in_progress', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-old', name: 'bash', arguments: {} });
+    r.emit(r.sessionId, { type: 'agent_end', status: 'completed' }); // run 边界——待放行集清账
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'c-old', update: '迟到进度' });
+    await r.tick();
+    const seq = updatesSince(r, r.sessionId, before) as Array<{
+      sessionUpdate: string;
+      status?: string;
+    }>;
+    expect(seq.map((u) => (u.sessionUpdate === 'tool_call' ? 'call:' : '') + (u.status ?? 'update'))).toEqual([
+      'call:pending',
+      'update', // 迟到进度原样外推，但其前无 in_progress
     ]);
     r.end();
     await expect(r.face.done).resolves.toBe(0);

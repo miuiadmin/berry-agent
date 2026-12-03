@@ -799,7 +799,12 @@ describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清
 
   const rigStack = () => {
     const rt: HostRuntime = createHostRuntime({
-      dataDir: mkdtempSync(join(realpathSync(tmpdir()), 'serve-settle-data-')),
+      // 数据目录入文件清场账（既有惯例——每跑不留临时目录）
+      dataDir: (() => {
+        const dir = mkdtempSync(join(realpathSync(tmpdir()), 'serve-settle-data-'));
+        dirs.push(dir);
+        return dir;
+      })(),
     });
     const faux = fauxProvider({ provider: 'faux-serve-settle', models: [{ id: 'm1' }] });
     faux.setResponses([() => messageOf(), () => messageOf(), () => messageOf()]);
@@ -812,7 +817,7 @@ describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清
     return { rt, stack };
   };
 
-  it('真栈正常完成：回执携自身 messageId 与驱动 status 原词 completed；在飞期提交的第二条同获回执', async () => {
+  it('真栈正常完成：回执携自身 messageId 与驱动 status 原词 completed；先后提交的两条各获回执（第二条受理时首条已不在飞）', async () => {
     const { rt, stack } = rigStack();
     try {
       const seen: Array<{ sessionId: string; messageId: string; status: string }> = [];
