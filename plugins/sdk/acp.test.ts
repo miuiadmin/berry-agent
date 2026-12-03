@@ -2450,7 +2450,7 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
     return r;
   };
 
-  it('tool_execution_start → tool_call(pending) + tool_call_update(in_progress) 双发同 id；end isError → failed + [工具报错]', async () => {
+  it('tool_execution_start → tool_call(pending)；守门放行 → in_progress；end isError → failed + [工具报错]（官方 ToolCallStatus 时机）', async () => {
     const r = await subscribedSession();
     const before = r.messages.length;
     r.emit(r.sessionId, {
@@ -2459,6 +2459,7 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
       name: 'write_file',
       arguments: { path: 'a.ts', content: 'x' },
     });
+    r.emit(r.sessionId, { type: 'tool_execution_admitted', toolCallId: 'call-1' });
     r.emit(r.sessionId, {
       type: 'tool_execution_end',
       toolCallId: 'call-1',
@@ -2483,6 +2484,127 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
         content: [{ type: 'content', content: { type: 'text', text: '[工具报错]\nEACCES: permission denied' } }],
       },
     ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('tool_call 状态时机四形（03 §10.6 挂账清零批丁③——修前 start 即紧邻双发 in_progress）', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    // 形一：守门与审批拒绝——全程 pending，直转 failed，零 in_progress
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-rej', name: 'bash', arguments: { cmd: 'rm' } });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'c-rej',
+      result: { content: [{ type: 'text', text: '审批已拒绝' }], isError: true },
+    });
+    // 形二：工具不在集 / 坏形实参（未放行即终局的 isError）——同形直转 failed
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-missing', name: 'nope', arguments: {} });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'c-missing',
+      result: { content: [{ type: 'text', text: '工具 nope 不在本 run 工具集' }], isError: true },
+    });
+    // 形三：放行 → 进度 → 正常终局
+    r.emit(r.sessionId, {
+      type: 'tool_execution_start',
+      toolCallId: 'c-ok',
+      name: 'read_file',
+      arguments: { path: 'a' },
+    });
+    r.emit(r.sessionId, { type: 'tool_execution_admitted', toolCallId: 'c-ok' });
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'c-ok', update: { n: 1 } });
+    r.emit(r.sessionId, {
+      type: 'tool_execution_end',
+      toolCallId: 'c-ok',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+    });
+    await r.tick();
+    type U = { sessionUpdate: string; toolCallId: string; status?: string };
+    const seq = updatesSince(r, r.sessionId, before) as U[];
+    const statusesOf = (id: string): string[] =>
+      seq
+        .filter((u) => u.toolCallId === id)
+        .map((u) => (u.sessionUpdate === 'tool_call' ? 'call:' : '') + (u.status ?? 'update'));
+    expect(statusesOf('c-rej')).toEqual(['call:pending', 'failed']);
+    expect(statusesOf('c-missing')).toEqual(['call:pending', 'failed']);
+    expect(statusesOf('c-ok')).toEqual(['call:pending', 'in_progress', 'update', 'completed']);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('放行信号缺席而进度先到 → 补发 in_progress 保状态机单调；未见 start 的迟到放行零外推', async () => {
+    const r = await subscribedSession();
+    const before = r.messages.length;
+    // 兜底：嵌入宿主未上抛 admitted——首枚进度前补 in_progress
+    r.emit(r.sessionId, { type: 'tool_execution_start', toolCallId: 'c-fb', name: 'bash', arguments: {} });
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'c-fb', update: 'x' });
+    r.emit(r.sessionId, { type: 'tool_execution_end', toolCallId: 'c-fb', result: { content: [] } });
+    // 迟到放行（订阅挂接晚于 start）：不凭空外推状态帧
+    r.emit(r.sessionId, { type: 'tool_execution_admitted', toolCallId: 'c-late' });
+    await r.tick();
+    const seq = updatesSince(r, r.sessionId, before) as Array<{
+      sessionUpdate: string;
+      toolCallId: string;
+      status?: string;
+    }>;
+    expect(seq.map((u) => `${u.toolCallId}:${u.sessionUpdate}:${u.status ?? ''}`)).toEqual([
+      'c-fb:tool_call:pending',
+      'c-fb:tool_call_update:in_progress',
+      'c-fb:tool_call_update:',
+      'c-fb:tool_call_update:completed',
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('session/load 重放在途调用入待放行集：续播的放行 / 终局可转状态；已有结果的历史调用不占集', async () => {
+    const r = await bootSession();
+    // 历史调用（有 call 有 result）+ 在途调用（有 call 无 result）
+    r.sessions
+      .get(r.sessionId)!
+      .push(
+        {
+          type: 'tool/call',
+          seq: 0,
+          time: 1,
+          data: { toolCallId: 'h-1', name: 'read_file', arguments: '{"path":"a"}' },
+        },
+        {
+          type: 'tool/result',
+          seq: 1,
+          time: 1,
+          data: { toolCallId: 'h-1', content: [{ type: 'text', text: 'done' }] },
+        },
+        {
+          type: 'tool/call',
+          seq: 2,
+          time: 1,
+          data: { toolCallId: 'live-1', name: 'write_file', arguments: '{"path":"b"}' },
+        },
+      );
+    const loadStart = r.messages.length;
+    const resp = await r.ask('session/load', { sessionId: r.sessionId });
+    expect(resp.error).toBeUndefined();
+    const replayed = r.messages
+      .slice(loadStart)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => m.params!.update as { sessionUpdate: string; toolCallId: string; status?: string });
+    expect(replayed.map((u) => `${u.toolCallId}:${u.sessionUpdate}:${u.status ?? ''}`)).toEqual([
+      'h-1:tool_call:pending',
+      'h-1:tool_call_update:completed',
+      'live-1:tool_call:pending',
+    ]);
+    // 续播：在途调用守门放行 → in_progress；历史调用迟到的放行零外推
+    const liveStart = r.messages.length;
+    r.emit(r.sessionId, { type: 'tool_execution_admitted', toolCallId: 'live-1' });
+    r.emit(r.sessionId, { type: 'tool_execution_admitted', toolCallId: 'h-1' });
+    await r.tick();
+    const live = r.messages
+      .slice(liveStart)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => m.params!.update as { toolCallId: string; status?: string });
+    expect(live).toEqual([{ sessionUpdate: 'tool_call_update', toolCallId: 'live-1', status: 'in_progress' }]);
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });

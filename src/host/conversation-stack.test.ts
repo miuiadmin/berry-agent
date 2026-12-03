@@ -172,6 +172,57 @@ function rigStack(rt: HostRuntime, overrides: Partial<ConversationStackOptions> 
   return { faux, stack };
 }
 
+describe('tool_execution_admitted 两腿同发（04 §2 2026-12-03 ACP 挂账清零批丁③）', () => {
+  it('守门放行词同时到达 channels 信封与 DriverFactory.onEvent 外部汇腿（子代理父面供数桥同蒙）——修前后者收不到', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt);
+    writeFileSync(join(ws, 'note.txt'), 'hello note');
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    // 外部汇腿（in-process 子代理工厂的 per-session onEvent 通道）
+    const external: AgentEvent[] = [];
+    const session = stack.manager.create({ workspaceRoot: ws, onEvent: (event) => void external.push(event) });
+    faux.setResponses([() => toolCallOf('call-admit', 'read', { path: 'note.txt' }), () => messageOf('stop')]);
+    await stack.submitText(session.sessionId, '读文件');
+    const admittedOf = (events: readonly AgentEvent[]): AgentEvent[] =>
+      events.filter((e) => e.type === 'tool_execution_admitted');
+    // channels 腿：信封流（TUI / webui / ACP 后端的供数面）
+    const viaChannels = admittedOf(backend.envelopes.map((env) => env.event as AgentEvent));
+    expect(viaChannels).toEqual([{ type: 'tool_execution_admitted', toolCallId: 'call-admit' }]);
+    // 外部汇腿：同一事件同一帧
+    expect(admittedOf(external)).toEqual(viaChannels);
+    // 与守门放行的因果序：start 之后、end 之前（两腿各自单调）
+    for (const events of [backend.envelopes.map((env) => env.event as AgentEvent), external]) {
+      const types = events.filter((e) => e.type.startsWith('tool_execution')).map((e) => e.type);
+      expect(types).toEqual(['tool_execution_start', 'tool_execution_admitted', 'tool_execution_end']);
+    }
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('守门拒绝（工具策略 deny）不发 admitted——未放行即终局', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    // 策略表经 ConversationStackOptions.toolPolicy 注入（装配根 assembly.ts 读盘后传入；
+    // 栈本身不读 tool-policy.json）：read 对 ws 前缀 deny（守门序 0 硬拒）
+    const { faux, stack } = rigStack(rt, {
+      toolPolicy: [{ tool: 'read', pattern: ws, decision: 'deny', reason: '测试硬拒' }],
+    });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    const session = stack.manager.create({ workspaceRoot: ws });
+    faux.setResponses([() => toolCallOf('call-denied', 'read', { path: 'note.txt' }), () => messageOf('stop')]);
+    await stack.submitText(session.sessionId, '读文件');
+    const events = backend.envelopes.map((env) => env.event as AgentEvent);
+    expect(events.some((e) => e.type === 'tool_execution_admitted')).toBe(false);
+    expect(events.filter((e) => e.type.startsWith('tool_execution')).map((e) => e.type)).toEqual([
+      'tool_execution_start',
+      'tool_execution_end',
+    ]);
+    await rt.shutdown().catch(() => {});
+  });
+});
+
 describe('createConversationStack 装配序', () => {
   it('workspaceAnchor 栈级锚取值器：显式锚优先 / 缺省归一根（03 §10.7 会话锚源回落位——委派子会话父行无锚时消费）', () => {
     const { rt } = rigRuntime(true);

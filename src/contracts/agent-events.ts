@@ -86,6 +86,17 @@ export type AgentEvent =
   | { type: 'message_end'; message: AgentMessage; channel?: DeliverChannel }
   | { type: 'tool_execution_start'; toolCallId: string; name: string; arguments: Record<string, unknown> }
   | { type: 'tool_execution_update'; toolCallId: string; update: unknown }
+  | {
+      /**
+       * 守门放行、即将执行（04 §2 2026-12-03 ACP 挂账清零批丁③——工具族第四型，至多一次、只在
+       * start 与首枚 update / end 之间）。发射位 = tools 三段管道守门段放行后；不发形 = 工具
+       * 不在集 / 模型侧坏形实参 / beforeToolCall 拒 / schema 拒 / 守门异常 / 守门与审批拒绝。
+       * 消费位 = ACP 面 tool_call 状态时机（pending = 等待审批 → in_progress = 执行中）；
+       * TUI / webui 零消费义务（缺省分支吸收）。纯活体：不落 durable。
+       */
+      type: 'tool_execution_admitted';
+      toolCallId: string;
+    }
   | { type: 'tool_execution_end'; toolCallId: string; result: AgentToolResult }
   | {
       /** 重试退避窗开（04 §2 E-1——纯活体型，durable 零新词红线） */

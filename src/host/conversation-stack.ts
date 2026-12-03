@@ -1665,6 +1665,28 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 对账源）。驱动每请求组装时调用（agent_pre_step 瀑布后）——未变返同
     // 引用、有变重取投影（tools 重赋 → backgroundTools 供应商同闭包随活，
     // 后台车道换新同步穿透）
+    // 会话活体汇单源（04 §2 2026-12-03 ACP 挂账清零批丁③）：驱动 onEvent 与守门放行上抛
+    // （tool_execution_admitted）共用同一闭包——channels 腿 + 外部汇腿两腿同发，子代理会话的
+    // 父面供数桥同蒙。此前内联于驱动 onEvent 选项位；admitted 发射位在 tools 管道（驱动
+    // onLiveEvent 之外），不提出来就会绕过外部汇腿
+    const emitLive = (event: AgentEvent): void => {
+      // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
+      // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
+      const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
+      channels.emit({ sessionId, event: guided ?? event });
+      // 外部汇尾调（07 §4.1 V-0 注①供数链——子代理重试计数供数桥）：
+      // channels.emit 之后 + 异常隔离（warn 不反卷驱动事件流；sink 返回
+      // Promise 的异步腿同样兜住——防 unhandledRejection）
+      if (externalEventSink !== undefined) {
+        try {
+          Promise.resolve(externalEventSink(guided ?? event)).catch((err) =>
+            warn(`会话事件外部汇异步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`),
+          );
+        } catch (err) {
+          warn(`会话事件外部汇抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    };
     let refreshToolFace: (() => readonly AgentTool[]) | undefined;
     if (options.runtime.dataDir !== null) {
       // goal 段换装（批 19c-3——03 §10.5）：goal 件在场 + 锚注入在位 →
@@ -1759,6 +1781,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         dispatch,
         session,
         scope,
+        // 守门放行转活体（04 §2 tool_execution_admitted）：纯活体词——不落 durable、
+        // 不经驱动 wiring 腿，直发会话活体汇
+        onToolAdmitted: (toolCallId) => emitLive({ type: 'tool_execution_admitted', toolCallId }),
         // 三面取档单源 per-session 翻换（F2 核心——冷读 IMPL-F1 定谳「一处翻
         // 三面齐动，禁只翻 bash 侧防执法分裂」）：mode 闭包是 assembleOpenTools
         // 的取档真源，守门行 installSafetyGate / fs fence createRootsProvider /
@@ -1943,24 +1968,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       },
       ...(settleApprovals !== undefined ? { settleApprovals } : {}),
       warn,
-      onEvent: (event) => {
-        // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
-        // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
-        const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
-        channels.emit({ sessionId, event: guided ?? event });
-        // 外部汇尾调（07 §4.1 V-0 注①供数链——子代理重试计数供数桥）：
-        // channels.emit 之后 + 异常隔离（warn 不反卷驱动事件流；sink 返回
-        // Promise 的异步腿同样兜住——防 unhandledRejection）
-        if (externalEventSink !== undefined) {
-          try {
-            Promise.resolve(externalEventSink(guided ?? event)).catch((err) =>
-              warn(`会话事件外部汇异步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`),
-            );
-          } catch (err) {
-            warn(`会话事件外部汇抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-      },
+      onEvent: emitLive,
       retry: DEFAULT_RETRY_POLICY,
     });
     return driver;

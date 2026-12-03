@@ -377,6 +377,22 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     | { kind: 'release' };
   /** 在飞 session/request_permission（服务端请求 id → 审批身份） */
   const pendingPermissions = new Map<string, { approvalId: string; sessionId: string }>();
+  /**
+   * 待放行工具调用集（会话 → toolCallId 集——03 §10.6 2026-12-03 挂账清零批丁③）：
+   * tool_execution_start 只外推 tool_call(pending)；守门放行（tool_execution_admitted）才外推
+   * tool_call_update(in_progress)——对齐官方 ToolCallStatus（pending = 等待审批 /
+   * in_progress = 执行中）。session/load 重放的在途调用（有 tool/call 无 tool/result）同入，
+   * 续播时状态可转；run 边界清账（agent_start / agent_end——跨 run 的 call id 不复用）。
+   */
+  const awaitingAdmit = new Map<string, Set<string>>();
+  const awaitingOf = (sessionId: string): Set<string> => {
+    let set = awaitingAdmit.get(sessionId);
+    if (set === undefined) {
+      set = new Set<string>();
+      awaitingAdmit.set(sessionId, set);
+    }
+    return set;
+  };
 
   let doneResolve!: (code: number) => void;
   const done = new Promise<number>((resolve) => {
@@ -457,7 +473,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     const updates: unknown[] = [];
     switch (event.type) {
       case 'agent_start':
-        // 新 run 起跑——清陈持有（防御位：崩溃路径留下的持有不跨 run）
+        // 新 run 起跑——清陈持有（防御位：崩溃路径留下的持有不跨 run）；待放行集同清
+        // （跨 run 的 call id 不复用——旧条目恒死键）
+        awaitingAdmit.delete(sessionId);
         return { updates, signal: { kind: 'release' } };
       case 'message_start':
         // 助手消息锚定新 messageId（user 消息客户端自有——live 不回声）
@@ -499,9 +517,21 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           status: 'pending',
           rawInput: event.arguments,
         });
+        // in_progress 延至守门放行（tool_execution_admitted）——此前紧邻双发，审批等待期
+        // 被呈现为「执行中」，与官方 pending = 等待审批语义相悖（03 §10.6 挂账清零批丁③）
+        awaitingOf(sessionId).add(event.toolCallId);
+        return { updates };
+      case 'tool_execution_admitted':
+        // 守门放行、即将执行（04 §2 工具族第四型）：待放行集在场才转 in_progress（未见 start 的
+        // 迟到放行——如订阅挂接晚于 start——不凭空外推状态帧）
+        if (!awaitingOf(sessionId).delete(event.toolCallId)) return { updates };
         updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, status: 'in_progress' });
         return { updates };
       case 'tool_execution_update': {
+        // 兜底（放行信号缺席而进度先到——嵌入宿主未上抛该词等形）：执行已开始即不再可能处于
+        // 待审批，先补 in_progress 保状态机单调，再外推进度
+        if (awaitingOf(sessionId).delete(event.toolCallId))
+          updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, status: 'in_progress' });
         // 进度内容可读投影（2026-12-03 低级遗漏批丙①——#38）：update 载荷携数组 content
         //（exec 件流式预览真形 onUpdate({ content: [{ type: 'text', text }] })）时仅喂
         // content 字段进 toolResultContentOf 产出可读文本 / 图片块（同受 4096 帽；不隐式
@@ -531,6 +561,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return { updates };
       }
       case 'tool_execution_end': {
+        // 未放行即终局（工具不在集 / 坏形实参 / 守门与审批拒绝）：直转 completed / failed——
+        // 全程 pending，与官方语义一致（被拒的调用从未「执行中」）
+        awaitingOf(sessionId).delete(event.toolCallId);
         const result = event.result as { content?: readonly unknown[]; isError?: boolean };
         updates.push({
           sessionUpdate: 'tool_call_update',
@@ -542,6 +575,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       case 'agent_end':
         assistantAnchor.delete(sessionId); // 兜底清锚（异常路径漏 message_end 时锚不滞留）
+        awaitingAdmit.delete(sessionId); // run 边界清待放行集（异常路径漏 end 的条目不跨 run）
         // 终态判据（2026-12-03 批壬）：completed / aborted 是真终态，即结算；failed
         // 只是持有档——驱动在可重试失败后先外推它，终态揭示信号是其后的
         // retry_wait_end（与 TUI / webui 的「⚠ 持有档」同律）
@@ -946,7 +980,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   };
 
   /** durable entry → 重放 session/update 序列（session/load 腿——user/assistant 消息 + 工具两族） */
-  const replayUpdatesOf = (entry: { type: string; seq: number; data: unknown }): unknown[] => {
+  const replayUpdatesOf = (sessionId: string, entry: { type: string; seq: number; data: unknown }): unknown[] => {
     const updates: unknown[] = [];
     const messageId = `msg-${entry.seq}`;
     if (entry.type === 'user/message') {
@@ -998,12 +1032,17 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           status: 'pending',
           rawInput: rawInputOf(data.arguments),
         });
+        // 入待放行集：调用若在途（无 tool/result），重放后直播来的放行 / 进度 / 终局可转状态；
+        // 已有结果的调用由紧随的 tool/result 投影出终态并出集
+        awaitingOf(sessionId).add(data.toolCallId);
       }
       return updates;
     }
     if (entry.type === 'tool/result') {
       const data = entry.data as { toolCallId?: unknown; content?: unknown; error?: unknown };
       if (typeof data.toolCallId === 'string' && data.content !== undefined) {
+        // 已有结果——出待放行集（历史调用不占集）
+        awaitingAdmit.get(sessionId)?.delete(data.toolCallId);
         updates.push({
           sessionUpdate: 'tool_call_update',
           toolCallId: data.toolCallId,
@@ -1278,7 +1317,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         let lastSeq = -1;
         for (const entry of frame.entries) {
           lastSeq = Math.max(lastSeq, entry.seq);
-          for (const update of replayUpdatesOf(entry)) {
+          for (const update of replayUpdatesOf(sessionId, entry)) {
             writeUpdate(sessionId, update);
             if (closed) return; // 重放写出途中同步坏死收口即早退——不再调 hello 造伪不变式告警
           }

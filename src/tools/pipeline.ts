@@ -47,6 +47,11 @@ import type { EventDispatch } from '../context/index.js';
 export interface ToolPipelineOptions {
   /** gate/decision durable 落点（接线 session.append；缺省不记录——测试/无会话场景） */
   onGateDecision?: GateDecisionSink;
+  /**
+   * 守门放行回调（04 §2 2026-12-03 ACP 挂账清零批丁③）：守门段以 allow / mutate 放行后、执行段之前
+   * 同步调用一次（携 sessionId 供宿主侧按会话路由活体汇）。block / 守门异常各形不调。
+   */
+  onAdmitted?: (toolCallId: string, sessionId?: string) => void;
   /** 缺省执行预算毫秒（缺省 60s；def.timeoutMs 逐工具覆盖——04 §7 执行段） */
   defaultTimeoutMs?: number;
   /** 输出护栏字节帽（缺省 64KiB；测试面可注小值验证截断路径） */
@@ -168,6 +173,8 @@ export function createToolPipeline(dispatch: EventDispatch, opts: ToolPipelineOp
     // 放行/改参：mutated 旗由改参的守门者维护，汇总进 durable 决策；allowReason
     // = 放行来源标注（策略表 allow 免问命中置 policy-allow:<条目序>——04 §9 命中审计）
     recordGate({ toolCallId, decision: gated.mutated ? 'mutate' : 'allow', reason: gated.allowReason ?? 'ok' });
+    // 放行回调（04 §2 tool_execution_admitted 的发射素材——宿主装配位转活体汇；同步、先于执行段）
+    opts.onAdmitted?.(toolCallId, sessionId);
 
     /* ---- 第二段：执行（around-dispatch；链尾缺省实现 = 超时预算 + execute） ---- */
     // 载荷 = 执行闭包：监听者包装闭包经 next 传播（超时预算/重试/指标类包装位）

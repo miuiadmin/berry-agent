@@ -1467,6 +1467,98 @@ async function durableEventsOf(
 }
 
 describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 2026-12-03 批）', () => {
+  /** 出站 session/update 里某 toolCallId 的状态帧序（call:<status> | <status> | progress | terminal） */
+  function toolStatusSeqOf(lines: readonly string[], toolCallId: string): string[] {
+    return lines
+      .map((line) => JSON.parse(line) as { method?: string; params?: { update?: Record<string, unknown> } })
+      .filter((m) => m.method === 'session/update' && m.params?.update?.toolCallId === toolCallId)
+      .map((m) => {
+        const u = m.params!.update!;
+        if (u.sessionUpdate === 'tool_call') return `call:${String(u.status)}`;
+        if (u.status !== undefined) return String(u.status);
+        return u.content !== undefined ? 'result' : 'progress';
+      });
+  }
+
+  it('丁③：faux 工具调用 pending → in_progress → completed（守门放行才转执行中——修前 pending 与 in_progress 紧邻双发）', async () => {
+    const faux = fauxProvider({ provider: 'faux-admit-seq', models: [{ id: 'm1' }] });
+    faux.setResponses([() => toolCallMessage('call-seq', 'read', { path: 'note.txt' }), () => messageOf('读到了')]);
+    const ws = tmpDir('acp-admit-seq-ws-');
+    const dataDir = tmpDir('acp-admit-seq-data-');
+    writeFileSync(join(ws, 'note.txt'), 'hello note'); // read 工具须命中真文件——缺席即 isError（终态 failed）
+    const rig = bootAcp({ faux, model: 'faux-admit-seq/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      expect(stopReasonOf(await rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '读文件')))).toBe(
+        'end_turn',
+      );
+      expect(toolStatusSeqOf(rig.out.lines, 'call-seq')).toEqual(['call:pending', 'in_progress', 'completed']);
+      // 纯活体词不落 durable（04 §2 / 05 §7 分层不变式）
+      expect((await durableEventsOf(dataDir, sessionId)).map((e) => e.type)).not.toContain('tool_execution_admitted');
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('丁③：审批等待期工具调用恒 pending（官方 pending = 等待审批）；客户端批准后才 in_progress → completed', async () => {
+    const faux = fauxProvider({ provider: 'faux-admit-gate', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-gated', 'write', { path: 'gated.txt', content: 'hi' }),
+      () => messageOf('写入完成'),
+    ]);
+    const ws = tmpDir('acp-admit-gate-ws-');
+    const dataDir = tmpDir('acp-admit-gate-data-');
+    const rig = bootAcp({ faux, model: 'faux-admit-gate/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      const prompt = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '写文件'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 1);
+      // 审批挂起中：只有 pending——修前此刻已是 in_progress（审批等待被呈现为执行中）
+      expect(toolStatusSeqOf(rig.out.lines, 'call-gated')).toEqual(['call:pending']);
+      const req = permissionRequestsOf(rig.out.lines)[0]!;
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { outcome: { outcome: 'selected', optionId: 'allow-once' } } })}\n`,
+      );
+      expect(stopReasonOf(await prompt)).toBe('end_turn');
+      expect(toolStatusSeqOf(rig.out.lines, 'call-gated')).toEqual(['call:pending', 'in_progress', 'completed']);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('丁③：审批被拒的工具调用全程 pending、直转 failed——零 in_progress（被拒的调用从未执行中）', async () => {
+    const faux = fauxProvider({ provider: 'faux-admit-rej', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-rejected', 'write', { path: 'rejected.txt', content: 'x' }),
+      () => messageOf('收到拒绝结果'),
+    ]);
+    const ws = tmpDir('acp-admit-rej-ws-');
+    const dataDir = tmpDir('acp-admit-rej-data-');
+    const rig = bootAcp({ faux, model: 'faux-admit-rej/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+      const prompt = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '写文件'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 1);
+      const req = permissionRequestsOf(rig.out.lines)[0]!;
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { outcome: { outcome: { outcome: 'rejected' } } } })}\n`,
+      );
+      expect(stopReasonOf(await prompt)).toBe('end_turn');
+      expect(toolStatusSeqOf(rig.out.lines, 'call-rejected')).toEqual(['call:pending', 'failed']);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
   it('批甲：faux 工具调用 request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；升权 ask 回落 approvalId', async () => {
     const faux = fauxProvider({ provider: 'faux-perm-id', models: [{ id: 'm1' }] });
     faux.setResponses([

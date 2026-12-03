@@ -46,6 +46,7 @@ describe('AgentEvent 活体词汇（E-1 落码批——重试窗口两型）', (
       'tool_execution_start',
       'tool_execution_update',
       'tool_execution_end',
+      'tool_execution_admitted',
       'retry_wait_start',
       'retry_wait_end',
       'context_usage',
@@ -88,5 +89,21 @@ describe('AgentEvent 活体词汇（E-4 落码批——上下文占用单发型�
     expect(bare).toMatchObject({ type: 'context_usage' });
     expect(Object.hasOwn(bare, 'usedTokens')).toBe(false);
     expect(Object.hasOwn(bare, 'maxTokens')).toBe(false);
+  });
+});
+
+describe('AgentEvent 活体词汇（04 §2 2026-12-03 ACP 挂账清零批丁③——守门放行型）', () => {
+  /** 样例构造（编译面即词汇锁——联合外成员名 tsc 红） */
+  const admitted: AgentEvent = { type: 'tool_execution_admitted', toolCallId: 'call-1' };
+
+  it('tool_execution_admitted 在册：携 toolCallId（族序 start → [admitted] → update* → end 的至多一次型）', () => {
+    expect(admitted).toEqual({ type: 'tool_execution_admitted', toolCallId: 'call-1' });
+    expect(Object.keys(admitted).sort()).toEqual(['toolCallId', 'type']);
+  });
+
+  it('durable 零新词红线：守门放行词不入 durable 词汇注册表（纯活体——与 retry_wait_* 同红线）', () => {
+    expect([...CORE_EVENT_TYPE_NAMES], '活体词 tool_execution_admitted 不得泄入 durable 注册表').not.toContain(
+      'tool_execution_admitted',
+    );
   });
 });
