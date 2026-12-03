@@ -115,6 +115,8 @@ interface RigOpts {
    * duplicate 回执即答、不入晚应答桶」这条防御位）
    */
   readonly duplicateFromDurable?: boolean;
+  /** 附件库读腿注入位（session/load 重放带图消息——2026-12-03 挂账清零批甲；缺席 = 读腿缺席降级档） */
+  readonly readAttachment?: AcpFaceOptions['readAttachment'];
 }
 
 /** 测试速记：假桥 + 传输对 + 出站帧账（应答/通知/服务端请求三分账） */
@@ -219,6 +221,7 @@ function rig(opts: RigOpts = {}) {
     ...(opts.modelLegs ?? {}),
     ...(opts.sessionLegs ?? {}),
     ...(opts.log !== undefined ? { log: opts.log } : {}),
+    ...(opts.readAttachment !== undefined ? { readAttachment: opts.readAttachment } : {}),
   });
 
   return {
@@ -549,6 +552,148 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     // 受理事实：durable 落 user/message（假桥宇宙账）
     const userEntry = r.sessions.get(r.sessionId)?.find((e) => e.type === 'user/message');
     expect(userEntry).toBeDefined();
+  });
+
+  // —— 03 §10.6 2026-12-03「ACP 挂账清零批」甲：session/load 重放带图用户消息 ——
+  /** 1×1 PNG（6 字节签名 + IHDR 之外的合法最小头部——受理链只看魔数族，这里只做重放投影夹具） */
+  const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+  const REF_A = `sha256:${'a'.repeat(64)}`;
+  const REF_B = `sha256:${'b'.repeat(64)}`;
+
+  it('甲·再水化：user/message 的 image-ref 经 readAttachment 还原为 image 内容块（base64 + mimeType）——修前整块静默丢失', async () => {
+    const r = await bootSession({
+      readAttachment: (ref) => (ref === REF_A ? { bytes: PNG_BYTES, mimeType: 'image/png' } : null),
+    });
+    r.sessions.get(r.sessionId)!.push({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: {
+        content: [
+          { type: 'text', text: '看图' },
+          { type: 'image-ref', ref: REF_A, mimeType: 'image/png', bytes: 12 },
+        ],
+      },
+    });
+    const before = r.messages.length;
+    expect((await r.ask('session/load', { sessionId: r.sessionId })).error).toBeUndefined();
+    const chunks = r.messages
+      .slice(before)
+      .filter((m) => m.method === 'session/update')
+      .map(
+        (m) =>
+          m.params!.update as {
+            sessionUpdate: string;
+            messageId: string;
+            content: { type: string; text?: string; data?: string; mimeType?: string };
+          },
+      );
+    expect(chunks.map((c) => `${c.messageId}:${c.content.type}`)).toEqual(['msg-0:text', 'msg-0:image']); // 同 messageId、按内容块序
+    expect(chunks[0]!.content.text).toBe('看图');
+    expect(chunks[1]!.content).toEqual({
+      type: 'image',
+      data: Buffer.from(PNG_BYTES).toString('base64'),
+      mimeType: 'image/png',
+    });
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
+
+  it('甲·读不回占位：读腿缺席 / 返回 null / 抛错三形均以文本块「[图片附件不可用]」占位，其余历史照常重放', async () => {
+    const entry = (ref: string): MemEvent => ({
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: {
+        content: [
+          { type: 'text', text: '图呢' },
+          { type: 'image-ref', ref, mimeType: 'image/png', bytes: 12 },
+        ],
+      },
+    });
+    const replayedOf = async (
+      opts: RigOpts,
+    ): Promise<Array<{ sessionUpdate: string; content: { type: string; text?: string } }>> => {
+      const r = await bootSession(opts);
+      r.sessions.get(r.sessionId)!.push(entry(REF_B));
+      const before = r.messages.length;
+      await r.ask('session/load', { sessionId: r.sessionId });
+      const out = r.messages
+        .slice(before)
+        .filter((m) => m.method === 'session/update')
+        .map((m) => m.params!.update as { sessionUpdate: string; content: { type: string; text?: string } });
+      r.end();
+      await r.face.done;
+      return out;
+    };
+    const expected = ['图呢', '[图片附件不可用]'].map((text) => ({
+      sessionUpdate: 'user_message_chunk',
+      messageId: 'msg-0',
+      content: { type: 'text', text },
+    }));
+    const logs: string[] = [];
+    expect(await replayedOf({})).toEqual(expected); // 读腿缺席
+    expect(await replayedOf({ readAttachment: () => null })).toEqual(expected); // 读不回
+    expect(
+      await replayedOf({
+        readAttachment: () => {
+          throw new Error('EIO');
+        },
+        log: (line) => logs.push(line),
+      }),
+    ).toEqual(expected); // 抛错降级——不中断重放
+    expect(logs.some((line) => line.includes('重放附件读取失败'))).toBe(true); // 留诊断日志
+  });
+
+  it('甲·文本图混排保序：连续文本块合并、图片间文本各成一条；纯文本消息投影零漂移', async () => {
+    const r = await bootSession({ readAttachment: () => ({ bytes: PNG_BYTES, mimeType: 'image/png' }) });
+    r.sessions.get(r.sessionId)!.push(
+      {
+        type: 'user/message',
+        seq: 0,
+        time: 1,
+        data: {
+          content: [
+            { type: 'text', text: 'A' },
+            { type: 'text', text: 'B' },
+            { type: 'image-ref', ref: REF_A, mimeType: 'image/png', bytes: 12 },
+            { type: 'text', text: 'C' },
+            { type: 'image-ref', ref: REF_B, mimeType: 'image/png', bytes: 12 },
+          ],
+        },
+      },
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1,
+        data: {
+          content: [
+            { type: 'text', text: '旧' },
+            { type: 'text', text: '形' },
+          ],
+        },
+      },
+      { type: 'user/message', seq: 2, time: 1, data: { content: '纯字符串消息' } },
+    );
+    const before = r.messages.length;
+    await r.ask('session/load', { sessionId: r.sessionId });
+    const shape = r.messages
+      .slice(before)
+      .filter((m) => m.method === 'session/update')
+      .map((m) => {
+        const u = m.params!.update as { messageId: string; content: { type: string; text?: string } };
+        return `${u.messageId}:${u.content.type}${u.content.text !== undefined ? `=${u.content.text}` : ''}`;
+      });
+    expect(shape).toEqual([
+      'msg-0:text=AB',
+      'msg-0:image',
+      'msg-0:text=C',
+      'msg-0:image',
+      'msg-1:text=旧形', // 修前同形（连续文本块 join）
+      'msg-2:text=纯字符串消息',
+    ]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
   });
 
   // —— 03 §10.6 2026-12-02「ACP 续接与直播数据面码面勘正批」甲 / 乙 / 丁 ——
@@ -2561,28 +2706,26 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
   it('session/load 重放在途调用入待放行集：续播的放行 / 终局可转状态；已有结果的历史调用不占集', async () => {
     const r = await bootSession();
     // 历史调用（有 call 有 result）+ 在途调用（有 call 无 result）
-    r.sessions
-      .get(r.sessionId)!
-      .push(
-        {
-          type: 'tool/call',
-          seq: 0,
-          time: 1,
-          data: { toolCallId: 'h-1', name: 'read_file', arguments: '{"path":"a"}' },
-        },
-        {
-          type: 'tool/result',
-          seq: 1,
-          time: 1,
-          data: { toolCallId: 'h-1', content: [{ type: 'text', text: 'done' }] },
-        },
-        {
-          type: 'tool/call',
-          seq: 2,
-          time: 1,
-          data: { toolCallId: 'live-1', name: 'write_file', arguments: '{"path":"b"}' },
-        },
-      );
+    r.sessions.get(r.sessionId)!.push(
+      {
+        type: 'tool/call',
+        seq: 0,
+        time: 1,
+        data: { toolCallId: 'h-1', name: 'read_file', arguments: '{"path":"a"}' },
+      },
+      {
+        type: 'tool/result',
+        seq: 1,
+        time: 1,
+        data: { toolCallId: 'h-1', content: [{ type: 'text', text: 'done' }] },
+      },
+      {
+        type: 'tool/call',
+        seq: 2,
+        time: 1,
+        data: { toolCallId: 'live-1', name: 'write_file', arguments: '{"path":"b"}' },
+      },
+    );
     const loadStart = r.messages.length;
     const resp = await r.ask('session/load', { sessionId: r.sessionId });
     expect(resp.error).toBeUndefined();
@@ -3113,9 +3256,15 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
       },
     });
     const init = await r.ask('initialize', { protocolVersion: 1 });
-    const initRes = init.result as { authMethods: unknown; agentInfo: unknown };
+    const initRes = init.result as {
+      authMethods: unknown;
+      agentInfo: unknown;
+      agentCapabilities: Record<string, unknown>;
+    };
     expect(initRes.authMethods).toEqual([]);
     expect(initRes.agentInfo).toEqual({ name: 'berry-agent', title: 'berry-agent', version: 'test' });
+    // 模型腿在场 → agentCapabilities._meta 公告官方形下划线方法（2026-12-03 挂账清零批丁②）
+    expect(initRes.agentCapabilities._meta).toEqual({ 'berry-agent/set_model': true });
 
     const expectedBlocks = {
       models: { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
@@ -3129,6 +3278,20 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
           options: [{ value: 'p/m1', name: 'M1' }],
         },
       ],
+      // 官方扩展位镜像（2026-12-03 挂账清零批丁①）——三家官方 SDK 读不到根级扩展键，读 _meta
+      _meta: {
+        'berry-agent/models': { availableModels: [{ modelId: 'p/m1', name: 'M1' }], currentModelId: 'p/m1' },
+        'berry-agent/configOptions': [
+          {
+            id: 'model',
+            name: 'Model',
+            type: 'select',
+            category: 'model',
+            currentValue: 'p/m1',
+            options: [{ value: 'p/m1', name: 'M1' }],
+          },
+        ],
+      },
     };
     const created = await r.ask('session/new', { cwd: '/tmp/ws' });
     const sessionId = (created.result as { sessionId: string }).sessionId;
@@ -3157,6 +3320,71 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     expect(
       (await partial.ask('session/set_config_option', { sessionId: pSid, configId: 'model', value: 'p/m1' })).result,
     ).toEqual({ configOptions: [] });
+    partial.end();
+    await expect(partial.face.done).resolves.toBe(0);
+  });
+
+  it('丁②：_berry-agent/set_model 官方形别名与 session/set_model 同器受理、同错误面；模型腿缺席不公告且 -32601', async () => {
+    const calls: Array<[string, string]> = [];
+    const r = rig({ modelLegs: { setModelSpec: (sid, spec) => void calls.push([sid, spec]) } });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const created = await r.ask('session/new', { cwd: '/tmp/ws' });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+    // 官方形
+    expect((await r.ask('_berry-agent/set_model', { sessionId, modelId: 'p/m2' })).result).toEqual({});
+    // 兼容别名
+    expect((await r.ask('session/set_model', { sessionId, modelId: 'p/m3' })).result).toEqual({});
+    expect(calls).toEqual([
+      [sessionId, 'p/m2'],
+      [sessionId, 'p/m3'],
+    ]);
+    // 同错误面：会话不存在 -32002 + data.sessionId；缺参 -32602
+    const missing = await r.ask('_berry-agent/set_model', { sessionId: 's-nope', modelId: 'p/m2' });
+    expect(missing.error).toMatchObject({ code: -32002, data: { sessionId: 's-nope' } });
+    expect((await r.ask('_berry-agent/set_model', { sessionId })).error?.code).toBe(-32602);
+    // 未识别的下划线方法仍 -32601（官方 Extensibility：SHOULD respond with Method not found）
+    const unknown = await r.ask('_berry-agent/no_such', { sessionId });
+    expect(unknown.error?.code).toBe(-32601);
+    expect(unknown.error?.message).toContain('Method not found');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+
+    // 模型腿缺席：不公告、别名与旧名同 -32601
+    const bare = rig({ sessionLegs: { setSandboxMode: () => {} } });
+    const bareInit = (await bare.ask('initialize', { protocolVersion: 1 })).result as {
+      agentCapabilities: Record<string, unknown>;
+    };
+    expect(Object.hasOwn(bareInit.agentCapabilities, '_meta')).toBe(false); // 不虚报
+    const bareSid = ((await bare.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
+    expect((await bare.ask('_berry-agent/set_model', { sessionId: bareSid, modelId: 'x' })).error?.code).toBe(-32601);
+    expect((await bare.ask('session/set_model', { sessionId: bareSid, modelId: 'x' })).error?.code).toBe(-32601);
+    bare.end();
+    await expect(bare.face.done).resolves.toBe(0);
+  });
+
+  it('丁①：_meta 镜像与根级块逐值相等；模型目录缺席时三回执零 _meta（不铸空镜像）', async () => {
+    const r = rig({
+      sessionLegs: { resumeSession: () => {} },
+      modelLegs: { modelCatalog: () => [{ id: 'p/m1', name: 'M1' }], modelOf: () => 'p/m1', setModelSpec: () => {} },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const sessionId = ((await r.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
+    for (const res of [
+      (await r.ask('session/load', { sessionId })).result as Record<string, unknown>,
+      (await r.ask('session/resume', { sessionId })).result as Record<string, unknown>,
+    ]) {
+      const meta = res._meta as Record<string, unknown>;
+      expect(meta['berry-agent/models']).toEqual(res.models);
+      expect(meta['berry-agent/configOptions']).toEqual(res.configOptions);
+    }
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+
+    const partial = rig({ modelLegs: { setModelSpec: () => {} } });
+    await partial.ask('initialize', { protocolVersion: 1 });
+    const pSid = ((await partial.ask('session/new', { cwd: '/tmp/ws' })).result as { sessionId: string }).sessionId;
+    expect((await partial.ask('session/load', { sessionId: pSid })).result).toEqual({});
+    // 模型腿在场仍公告（公告判据 = setModelSpec 在场，与 models 块注入位分立）
     partial.end();
     await expect(partial.face.done).resolves.toBe(0);
   });

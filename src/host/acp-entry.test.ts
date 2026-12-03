@@ -2263,6 +2263,100 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
   });
 
+  it('甲：跨进程带图 prompt → 新入口 session/load 重放含同 base64 的 image 内容块（修前带图消息只重放文本）', async () => {
+    // 1×1 合法 PNG（完整 8 字节签名 + IHDR + IDAT + IEND——过受理链魔数与尺寸校验）
+    const png = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0300050001ff5ac2ae0000000049454e44ae426082',
+      'hex',
+    );
+    const ws = tmpDir('acp-img-replay-ws-');
+    const dataDir = tmpDir('acp-img-replay-data-');
+    const faux = fauxProvider({ provider: 'faux-img-replay', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('看到了')]);
+    // 该用例须凭证就绪（set_model 就绪闸 + models 块非空）——bootAcp 固定空 env，故就地起入口
+    const bootWithCred = () => {
+      const input = new PassThrough();
+      const out = new LineRig();
+      const entry = runAcpEntry({
+        io: { input, output: out.stream },
+        cwd: ws,
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-img-replay/m1',
+        env: { FAUX_IMG_REPLAY_API_KEY: 'k' },
+        version: 'test',
+      });
+      return { input, out, entry };
+    };
+    const first = bootWithCred();
+    let sessionId = '';
+    try {
+      await rpcAsk(first.input, first.out, 'initialize', { protocolVersion: 1 });
+      sessionId = (
+        (await rpcAsk(first.input, first.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+          sessionId: string;
+        }
+      ).sessionId;
+      expect(
+        stopReasonOf(
+          await rpcAsk(first.input, first.out, 'session/prompt', {
+            sessionId,
+            prompt: [
+              { type: 'text', text: '看图' },
+              { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+            ],
+          }),
+        ),
+      ).toBe('end_turn');
+      first.input.end();
+      await expect(first.entry).resolves.toBe(0);
+    } finally {
+      first.input.end();
+      await first.entry.catch(() => 1);
+    }
+    // 新入口（独立装配——同数据目录）：重放须带图
+    const second = bootWithCred();
+    try {
+      const initResult = (await rpcAsk(second.input, second.out, 'initialize', { protocolVersion: 1 })).result as {
+        agentCapabilities: { _meta?: Record<string, unknown> };
+      };
+      const loadStart = second.out.lines.length;
+      const load = await rpcAsk(second.input, second.out, 'session/load', { sessionId });
+      expect(load.error).toBeUndefined();
+      // 丁①：真装配的 load 回执携 _meta 镜像（模型目录两注入位恒注入）
+      const result = load.result as Record<string, unknown>;
+      const meta = result._meta as Record<string, unknown>;
+      // availableModels 只含凭证就绪档——本用例凭证在场，目录非空
+      expect((result.models as { availableModels: unknown[] }).availableModels).toEqual([
+        { modelId: 'faux-img-replay/m1', name: expect.any(String) },
+      ]);
+      expect(meta['berry-agent/models']).toEqual(result.models);
+      expect(meta['berry-agent/configOptions']).toEqual(result.configOptions);
+      const userChunks = second.out.lines
+        .slice(loadStart)
+        .map((line) => JSON.parse(line) as { method?: string; params?: { update?: Record<string, unknown> } })
+        .filter((m) => m.method === 'session/update')
+        .map((m) => m.params!.update!)
+        .filter((u) => u.sessionUpdate === 'user_message_chunk')
+        .map((u) => u.content as { type: string; text?: string; data?: string; mimeType?: string });
+      expect(userChunks).toEqual([
+        { type: 'text', text: '看图' },
+        { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+      ]);
+      // 丁②：官方形别名在真装配受理（落 durable session/model——同旧名）；能力公告取自入口握手的回执
+      expect(initResult.agentCapabilities._meta).toEqual({ 'berry-agent/set_model': true });
+      expect(
+        (await rpcAsk(second.input, second.out, '_berry-agent/set_model', { sessionId, modelId: 'faux-img-replay/m1' }))
+          .result,
+      ).toEqual({});
+      second.input.end();
+      await expect(second.entry).resolves.toBe(0);
+    } finally {
+      second.input.end();
+      await second.entry.catch(() => 1);
+    }
+  });
+
   it('乙与丁④退出序落盘失败折非零（05 §6.3#6）：persistence.flush 抛错 → EOF 收线折退 1（不再零码假绿）', async () => {
     const faux = fauxProvider({ provider: 'faux-flush-fail', models: [{ id: 'm1' }] });
     const ws = tmpDir('acp-flush-ws-');

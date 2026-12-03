@@ -153,6 +153,9 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       createSession: (cwd) => stack.manager.create({ workspaceRoot: canonicalWorkspaceRoot(cwd) }).sessionId,
       serverInfo,
       log,
+      // 附件库只读读腿（03 §10.6 2026-12-03 挂账清零批甲——session/load 重放 image-ref 再水化；
+      // memory 形无附件库诚实缺席，面降级为「[图片附件不可用]」占位）
+      ...(stack.attachments !== undefined ? { readAttachment: (ref: string) => stack.attachments!.read(ref) } : {}),
       // 聚合端契约六注入位(2026-11-10 深度适配批):模型目录(凭证瘦身)/生效模型/
       // 会话级切模型/切沙箱/续接/清单——session/new·load·resume 响应携 models 块 +
       // configOptions、session/set_config_option·set_model 走 durable 事件落账、

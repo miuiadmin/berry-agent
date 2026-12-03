@@ -51,14 +51,15 @@
  * 扩展方法（03 §10.6 2026-12-02 定形注 + 能力位转报批注——宿主注入在场才受理，
  * 缺席 -32601）。分两档（2026-12-03 低级遗漏批戊①）：**官方 ACP v1 方法** =
  * session/resume / session/list（两能力位按注入腿在场如实声明）/ session/set_mode /
- * session/set_config_option；**berry 私有扩展方法** = session/set_model。session/list
+ * session/set_config_option；**berry 私有扩展方法** = `_berry-agent/set_model`（官方下划线形，
+ * 在 initialize 的 agentCapabilities._meta 公告）与兼容别名 `session/set_model`。session/list
  * 取官方契约形——受理 cwd 过滤与 cursor 分页、回执携 nextCursor；面只管形状，
  * 归一与读取在装配腿（面不得 import context）。modelCatalog / modelOf 均注入时，
- * session/new·load·resume 应答携 models 与 configOptions 块（berry acp 恒注入）——
- * 回执根级的 models 是与官方扩展律（不得在规范类型
- * 根级加自定义字段）冲突的**已知偏离**：它是聚合端扩展契约的一部分（2026-11-10
- * 深度适配批所设，服务按该契约调用的客户端），撤除是线面破坏；对 hapi 0.36.5
- * 无运行时消费者（见下「消费位实况」）。session/resume 回执不带根级 sessionId
+ * session/new·load·resume 应答携根级 models、configOptions 与官方扩展位 `_meta` 镜像
+ * （`berry-agent/models` / `berry-agent/configOptions`——berry acp 恒注入）：三家官方 ACP v1
+ * SDK 均忽略/剥离未知根级字段，镜像进 `_meta` 使官方 SDK 客户端可读；根级 models 保留服务既有
+ * 聚合端扩展契约（与官方「根级禁自定义字段」的已知偏离；hapi 0.36.5/0.36.7 无运行时消费者）。
+ * session/resume 回执不带根级 sessionId
  *（官方 ResumeSessionResponse 无此键；2026-12-03 批戊收窄）。
  *
  * 入站帧三分界（2026-12-03 低级遗漏批甲——「通知形不出应答帧」只辖合法通知）：
@@ -71,11 +72,12 @@
  * 有限数字回原值，null 照答 null，缺席或非标量回 id null（与坏行 -32700 同形；修前
  * 静默跳过，null 行还在分派位抛 TypeError）；坏请求对象判定先于「未初始化」闸。
  *
- * 已知偏离登记（与官方扩展律冲突、有意保留——2026-12-03 低级遗漏批戊）：回执根级
- * models（见上）与私有扩展方法 session/set_model 未用官方 `_` 前缀；tool_call 的
- * in_progress 在守门审批前即发（官方语义 in_progress = running、pending = awaiting
- * approval）——tool_execution_start 位于审批之前而活体事件表无「守门放行后起跑」词，
- * 对齐须新增跨端活体事件（另立题）。
+ * 已知偏离登记（2026-12-03 挂账清零批收敛后余一）：回执根级 models（见上）保留服务既有
+ * 聚合端扩展契约——同形镜像于 `_meta` 供官方 SDK 客户端读取；私有扩展方法已增官方下划线形
+ * `_berry-agent/set_model`（session/set_model 为兼容别名）并在 agentCapabilities._meta 公告；
+ * tool_call 状态时机已对齐官方 ToolCallStatus（tool_execution_start 只发 pending、守门放行
+ * tool_execution_admitted 才发 in_progress——04 §2 工具族第四型）。工具执行内部的二次升权审批
+ * （exec 件升权 ask）发生在放行之后，该等待期为 in_progress（官方语义上仍属执行中）。
  *
  * 错误码表（03 §10.6 2026-12-02 对齐官方 v1 Errors 页——全表只用官方表内值）：
  * 坏行 -32700 / 坏请求对象·连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602
@@ -233,6 +235,13 @@ export interface AcpFaceOptions {
   /** 诊断日志位（传输面 warn——宿主注入 stderr logger；缺席静默） */
   readonly log?: (message: string) => void;
   /**
+   * 附件库只读读腿（03 §10.6 2026-12-03 挂账清零批甲——session/load 重放带图用户消息）：
+   * 将 durable `user/message` 的 `image-ref` 引用块再水化为 image 内容块（字节转 base64 +
+   * mimeType）。读腿缺席 / 返回 null / 读取抛错时以文本块 `[图片附件不可用]` 占位，不静默丢图、
+   * 不中断其余历史重放。`berry acp` 装配在附件库在场时注入 `stack.attachments.read`（memory 形缺席）。
+   */
+  readonly readAttachment?: (ref: string) => { readonly bytes: Uint8Array; readonly mimeType: string } | null;
+  /**
    * 聚合端契约六注入位（2026-11-10 深度适配批——模型轴三位 + 会话动词三位）：session/new|load|resume
    * 响应携 models 块 + configOptions、session/set_config_option·set_model 落 durable 事件、
    * session/set_mode 走沙箱档轴。全部可选——缺席时这些扩展面降级隐藏（models 块不发、
@@ -314,21 +323,30 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     if (options.modelCatalog === undefined || options.modelOf === undefined) return {};
     const catalog = options.modelCatalog();
     const current = options.modelOf(sessionId);
-    return {
-      models: {
-        availableModels: catalog.map((model) => ({ modelId: model.id, name: model.name })),
-        currentModelId: current,
+    const models = {
+      availableModels: catalog.map((model) => ({ modelId: model.id, name: model.name })),
+      currentModelId: current,
+    };
+    const configOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select',
+        category: 'model',
+        currentValue: current,
+        options: catalog.map((model) => ({ value: model.id, name: model.name })),
       },
-      configOptions: [
-        {
-          id: 'model',
-          name: 'Model',
-          type: 'select',
-          category: 'model',
-          currentValue: current,
-          options: catalog.map((model) => ({ value: model.id, name: model.name })),
-        },
-      ],
+    ];
+    // 官方扩展位镜像（03 §10.6 2026-12-03 挂账清零批丁①）：三家官方 ACP v1 SDK 均剥离 /
+    // 忽略根级未知字段（不拒收但调用方读不到根级 models）；镜像进 _meta 使官方 SDK 客户端可读，
+    // 根级键保留服务既有聚合端扩展契约
+    return {
+      models,
+      configOptions,
+      _meta: {
+        'berry-agent/models': models,
+        'berry-agent/configOptions': configOptions,
+      },
     };
   };
 
@@ -985,17 +1003,79 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     const messageId = `msg-${entry.seq}`;
     if (entry.type === 'user/message') {
       const data = entry.data as { content?: unknown };
-      const text =
-        typeof data.content === 'string'
-          ? data.content
-          : Array.isArray(data.content)
-            ? (data.content as { type?: string; text?: string }[])
-                .filter((b) => b?.type === 'text')
-                .map((b) => b.text ?? '')
-                .join('')
-            : '';
-      if (text !== '')
-        updates.push({ sessionUpdate: 'user_message_chunk', messageId, content: { type: 'text', text } });
+      if (typeof data.content === 'string') {
+        if (data.content !== '')
+          updates.push({
+            sessionUpdate: 'user_message_chunk',
+            messageId,
+            content: { type: 'text', text: data.content },
+          });
+        return updates;
+      }
+      if (Array.isArray(data.content)) {
+        // 按内容块序投影（03 §10.6 2026-12-03 挂账清零批甲）：连续文本块合并为一条
+        // user_message_chunk 文本；image-ref 经 readAttachment 再水化为 image 内容块
+        // （读腿缺席 / 读不回 / 抛错时以「[图片附件不可用]」文本块占位，不静默丢图、不中断重放）
+        let textBuf = '';
+        const flushText = (): void => {
+          if (textBuf !== '') {
+            updates.push({ sessionUpdate: 'user_message_chunk', messageId, content: { type: 'text', text: textBuf } });
+            textBuf = '';
+          }
+        };
+        for (const rawBlock of data.content as Array<{
+          type?: unknown;
+          text?: unknown;
+          ref?: unknown;
+          data?: unknown;
+          mimeType?: unknown;
+        }>) {
+          if (rawBlock?.type === 'text' && typeof rawBlock.text === 'string') {
+            textBuf += rawBlock.text;
+          } else if (rawBlock?.type === 'image-ref') {
+            flushText();
+            let record: { readonly bytes: Uint8Array; readonly mimeType: string } | null = null;
+            if (typeof rawBlock.ref === 'string' && options.readAttachment !== undefined) {
+              try {
+                record = options.readAttachment(rawBlock.ref);
+              } catch (err) {
+                log(
+                  `重放附件读取失败（降级占位）：${rawBlock.ref} ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            }
+            if (record !== null) {
+              updates.push({
+                sessionUpdate: 'user_message_chunk',
+                messageId,
+                content: {
+                  type: 'image',
+                  data: Buffer.from(record.bytes).toString('base64'),
+                  mimeType: record.mimeType,
+                },
+              });
+            } else {
+              updates.push({
+                sessionUpdate: 'user_message_chunk',
+                messageId,
+                content: { type: 'text', text: '[图片附件不可用]' },
+              });
+            }
+          } else if (
+            rawBlock?.type === 'image' &&
+            typeof rawBlock.data === 'string' &&
+            typeof rawBlock.mimeType === 'string'
+          ) {
+            flushText();
+            updates.push({
+              sessionUpdate: 'user_message_chunk',
+              messageId,
+              content: { type: 'image', data: rawBlock.data, mimeType: rawBlock.mimeType },
+            });
+          }
+        }
+        flushText();
+      }
       return updates;
     }
     if (entry.type === 'assistant/message') {
@@ -1167,6 +1247,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         initialized = true;
         if (hasId) {
           const sessionCapabilities = sessionCapabilitiesOf();
+          // 官方扩展能力公告（03 §10.6 2026-12-03 挂账清零批丁②）：模型切换腿在场时在
+          // agentCapabilities._meta 公告官方形下划线方法 _berry-agent/set_model；缺席不虚报
+          const agentMeta = options.setModelSpec !== undefined ? { 'berry-agent/set_model': true } : undefined;
           writeResult(id, {
             protocolVersion: chosen,
             // 能力位诚实律：只声明实支持位（loadSession ✓ / image ✓；
@@ -1177,6 +1260,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
               loadSession: true,
               promptCapabilities: { image: true },
               ...(sessionCapabilities !== undefined ? { sessionCapabilities } : {}),
+              ...(agentMeta !== undefined ? { _meta: agentMeta } : {}),
             },
             agentInfo: {
               name: options.serverInfo.name,
@@ -1482,7 +1566,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       case 'session/set_config_option':
-      case 'session/set_model': {
+      case 'session/set_model':
+      case '_berry-agent/set_model': {
         // 聚合端扩展腿——模型轴(set_config_option 须 configId='model';set_model
         // 直收)。两形都落 durable 事件 + 回显 configOptions(set_config_option
         // 官方回执形——schema 强制携带)
