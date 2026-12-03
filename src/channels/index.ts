@@ -160,3 +160,7 @@ export { registerToolRenderer, lookupToolRenderer } from './renderers.js';
 // 编解码 + admit/游标纯逻辑四件。后端实装（事件外推/请求受理/出站队列）随批
 // 13b；stdio 传输归宿主 serve、HTTP+SSE/MCP 归 core:sdk 件〔plugins/sdk/ 13e——④批量迁移 D 腿迁位〕）
 export * from './sdk/index.js';
+// 链接呈现族进程级注入位（R105 ①——2026-12-03 07 篇 L274 3c 规范先行；tui/ 面转发——
+// host tui-entry 装配位消费：终端分档探测 + 一次定格；纯转发）
+export { detectHyperlinkCarrier, hyperlinkEnvOf, configureProcessLinkContext } from './tui/index.js';
+export type { HyperlinkEnv, LinkDisplay, LinkRenderContext } from './tui/index.js';

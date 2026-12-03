@@ -51,6 +51,7 @@ import {
   TuiBackend,
 } from '../channels/index.js';
 import type { AskSettledNotice, TerminalIO } from '../channels/index.js';
+import { configureProcessLinkContext, detectHyperlinkCarrier, hyperlinkEnvOf } from '../channels/index.js';
 import {
   ASK_SETTLED_EVENT,
   createClipboardImageReader,
@@ -689,6 +690,21 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
     const desktopNotify =
       notifyEnvRaw === 'osc9' || notifyEnvRaw === 'bel' || notifyEnvRaw === 'off' ? notifyEnvRaw : 'auto';
+    // —— 链接呈现档进程级一次解析（R105 ①——2026-12-03 07 篇 L274 3c 规范先行「终端
+    // 分档是探测非开关——门律维持不增 settings 键」）：detectHyperlinkCarrier 纯函数
+    //（支持终端 LabelOnly / Apple Terminal·Warp·dumb·未知·multiplexer·TERM screen 起头·
+    // tmux 起头·STY·非 tty 取 WithDestination——判据与通知载波探测分表）启动期定格后不翻（span
+    // 文本随档变 → 行集几何变，流式判稳须恒在同一进程级常量下）；cwd 闭包 = 聚焦会话
+    // 工作区根（本地链接目标相对化之本——doc 构造时现读）。流式 / 定稿 / 回看器三路经
+    // doc 构造读本槽同注。tty 位 = 真终端 IO（注入 IO 形〔测试〕按非 tty 论）；同进程
+    // 再起跑沿首次档位（首写定格——拒写即 warn 点名，不绕）。
+    const linkPinned = configureProcessLinkContext(
+      detectHyperlinkCarrier(hyperlinkEnvOf(env, options.io === undefined && process.stdout.isTTY === true)),
+      focusedWorkspaceRoot,
+    );
+    if (!linkPinned) {
+      logger.warn('链接呈现档已按首次起跑定格，本次环境探测结果未采用（同进程不中途翻——R105）');
+    }
     // —— 触发档白名单下装（挖掘 37 轮 settings-notify-key——挂账解挂：settings
     // 第七键 notifyTriggers 直通 TuiBackendOptions.notifyTriggers，backend 构造
     // 期铸集单点消费；缺席 = 四档全集〔缺席注入律——旧装配零扰动〕，空数组 =

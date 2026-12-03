@@ -14,6 +14,7 @@ import { ccrMarkerLine } from '../../../contracts/index.js';
 import { LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
 import { MarkdownDoc } from '../markdown/markdown.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
 import { DIM_STYLE } from '../markdown/layout.js';
 import type { ToolCardGroupData } from '../blocks/tool-card.js';
 import { renderThinkingStyledLines } from '../blocks/thinking.js';
@@ -1585,7 +1586,7 @@ describe('renderDocLines 直转携 href（OSC-8 链元数据贯通主屏管线�
     expect(run?.href).toBe('https://example.com/page');
   });
 
-  it('裸 URL 行 runs 携 href（仅元数据零观感变——无样式段 EMPTY_STYLE 也产段）【修前红】', () => {
+  it('裸 URL 行 runs 携 href + underline link 样式（2026-12-03 R105 ② 翻档——07 篇 L274「裸 URL 子段 underline」；修前仅元数据零观感变）【修前红】', () => {
     const styled = renderBlockStyledLines(
       { kind: 'markdown', doc: MarkdownDoc.of('见 https://example.com/a. 后续') },
       40,
@@ -1596,7 +1597,8 @@ describe('renderDocLines 直转携 href（OSC-8 链元数据贯通主屏管线�
     const run = line!.runs.find((r) => line!.plain.slice(r.start, r.end) === 'https://example.com/a');
     expect(run).toBeDefined();
     expect(run!.href).toBe('https://example.com/a');
-    expect(run!.style).toEqual({}); // 无观感样式（EMPTY_STYLE——序列化零 SGR 字节）
+    // 观感 = link 键（fg 14）+ underline——与显式链接 label 同样式（codex style_bare_web_urls 同构）
+    expect(run!.style).toEqual({ fg: 14, underline: true });
   });
 
   it('bulletSlotLine +2 右移 href 随段走【修前红：位移造形丢 href 位】', () => {
@@ -4594,5 +4596,43 @@ describe('R187 分叉血缘呈现（07 L283 翻档——血缘 notice 块名与 
     expect(renderBlockStyledLines(legacy.snapshot[0]!, 100, false).some((line) => line.plain.includes('分叉自'))).toBe(
       false,
     );
+  });
+});
+
+/* ---------------- R105 链接呈现上下文构造注入（2026-12-03——07 篇 L274 ①② 三路同注） ---------------- */
+
+describe('R105 链接呈现上下文构造注入（流式槽 doc / 定稿 doc / 思考体同注——禁中途翻）', () => {
+  const withDest: LinkRenderContext = { linkDisplay: 'with-destination', cwd: '/w' };
+  const TEXT = '见 [文档](https://e.com/p) 与 [本机](/w/src/x.ts)';
+
+  /** 块 → 带样式行（R-1 豁免位） */
+  const plains = (block: TranscriptBlock): string[] =>
+    renderBlockStyledLines(block, 60, false).map((line) => line.plain);
+
+  it('WithDestination 显式注入：流式槽 doc 行集与 message_end 定稿换装后行集皆显 `label (url)` / 本地目标相对化', () => {
+    const t = new LiveTranscript({ linkContext: withDest });
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg(TEXT) });
+    const slot = t.snapshot[0]!;
+    expect(slot.kind).toBe('streaming');
+    expect(plains(slot)).toEqual(['• 见 文档 (https://e.com/p) 与 本机 (src/x.ts)']);
+    apply(t, { type: 'message_end', message: assistantMsg(TEXT) });
+    const final = t.snapshot[t.snapshot.length - 1]!;
+    expect(final.kind).toBe('markdown');
+    expect(plains(final)).toEqual(plains(slot)); // 换装冻结跳行前提——流式 / 定稿同档同形
+    // href 元数据随 label 与目标段贯通（OSC-8 发射面）
+    const runs = renderBlockStyledLines(final, 60, false)[0]!.runs;
+    expect(runs.filter((run) => run.href === 'https://e.com/p').length).toBe(2); // label + 目标段
+    expect(runs.every((run) => !String(run.href).includes('x.ts'))).toBe(true); // 本地路径不铸链
+  });
+
+  it('缺席注入 = 进程级槽缺省（LabelOnly）：web 链接只出 label；本地路径目标两档皆显（无 cwd 不相对化）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg(TEXT) });
+    // 本地路径「不链但显目标」与终端分档无关（07 篇 L274 ②）——缺省档下 web 链接零目标串
+    expect(plains(t.snapshot[0]!)).toEqual(['• 见 文档 与 本机 (/w/src/x.ts)']);
+    apply(t, { type: 'message_end', message: assistantMsg(TEXT) });
+    expect(plains(t.snapshot[t.snapshot.length - 1]!)).toEqual(['• 见 文档 与 本机 (/w/src/x.ts)']);
   });
 });

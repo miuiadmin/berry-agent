@@ -57,6 +57,7 @@ import {
   type HoldbackScanResult,
 } from './holdback.js';
 import { prefixCells, type StyledGrapheme } from './layout.js';
+import { processLinkContext, type LinkRenderContext } from './link-display.js';
 import { MarkdownDoc } from './markdown.js';
 
 /** 顶层开栏代码围栏追加式快路状态（对标来源 codex streaming/code_fence.rs OpenCodeFence） */
@@ -104,6 +105,13 @@ export class StreamingMarkdown implements Renderable {
   private readonly theme: ResolvedTheme;
   /** 已提交源行集的显示起列（R121——tab 停靠位之本：assistant 正文 bullet 槽 2 列 / thinking 0；构造定格） */
   private readonly _startColumn: number;
+  /**
+   * 链接呈现上下文（R105 ①②——2026-12-03 07 篇 L274 3c 规范先行）：档位 + 会话 cwd，
+   * **构造期一次定格**（显式注入 ?? 进程级槽）——本实例全帧主解析 / 稳定前缀计量 /
+   * 待定尾行预览三处同值（span 文本随档变 → 行集几何变，流式判稳须恒在同一常量下；
+   * 禁中途翻）。定稿换装（MarkdownDoc.of）读同槽 → 流式 / 定稿同档。
+   */
+  private readonly _linkContext: LinkRenderContext;
   /** 最近换入全文（null = 未起步；幂等短路判据） */
   private lastText: string | null = null;
   /** 已提交源（恒空或以 `\n` 结尾——唯一进入主解析与稳定面计量的源） */
@@ -148,9 +156,10 @@ export class StreamingMarkdown implements Renderable {
   private committedDefinitions: LinkDefinitions = new Map();
   private readonly unresolvedReferenceIds = new Set<string>();
 
-  constructor(theme: ResolvedTheme = DEFAULT_THEME, startColumn = 0) {
+  constructor(theme: ResolvedTheme = DEFAULT_THEME, startColumn = 0, linkContext?: LinkRenderContext) {
     this.theme = theme;
     this._startColumn = startColumn;
+    this._linkContext = linkContext ?? processLinkContext(); // R105：构造期一次定格
     this.committedDoc = MarkdownDoc.fromBlocks([], null, theme, startColumn);
   }
 
@@ -162,6 +171,11 @@ export class StreamingMarkdown implements Renderable {
   /** 行集显示起列（R121——RowsSource 契约位：docRowToStyledLine 裁格 / 列位同基） */
   get startColumn(): number {
     return this._startColumn;
+  }
+
+  /** 链接呈现上下文观测面（R105——构造期定格值；计数腿即时构档同档消费） */
+  get linkContext(): LinkRenderContext {
+    return this._linkContext;
   }
 
   /** 全量换入（换行门控切分：仅 committedSource 变化才重算主文档，pendingLine 变化只刷预览） */
@@ -272,7 +286,7 @@ export class StreamingMarkdown implements Renderable {
     }
 
     const prefixBlocks = trimCommittedOpenCodeGhostLine(
-      parseMarkdown(prefixSource, { refs: this.readOnlyLedger() }),
+      parseMarkdown(prefixSource, { refs: this.readOnlyLedger(), linkContext: this._linkContext }),
       prefixSource,
     );
     // 禁止把尚未布局的 this.committedDoc 作为 prev 传入 MarkdownDoc.fromBlocks
@@ -355,7 +369,8 @@ export class StreamingMarkdown implements Renderable {
     // R107：取账形解析——定义表存入 committedDefinitions（定义行到达帧即注入行内
     // 解析，早期引用随之成链、块结构漂移经 blockEquals 不承接自然重排）；未命中
     // 引用 id 并入累计账（流式期字面呈现过的引用——定稿权威重建判据）
-    const report = nextCommitted === '' ? null : parseMarkdownWithReport(nextCommitted);
+    const report =
+      nextCommitted === '' ? null : parseMarkdownWithReport(nextCommitted, { linkContext: this._linkContext });
     const blocks = report === null ? [] : trimCommittedOpenCodeGhostLine(report.blocks, nextCommitted);
     this.committedDefinitions = report?.definitions ?? new Map();
     for (const id of report?.unresolvedReferenceIds ?? []) this.unresolvedReferenceIds.add(id);
@@ -542,7 +557,7 @@ export class StreamingMarkdown implements Renderable {
     const { text, cropped } = boundPendingPreview(this.pendingLine);
     // R107：待定尾行预览注入已提交源定义表（引用在定义到达帧即成链——与换行后
     // 纳入已提交源的解析同律，换行到达零翻转）；未命中账走一次性账不入累计
-    const previewBlocks = parseMarkdown(text, { refs: this.readOnlyLedger() });
+    const previewBlocks = parseMarkdown(text, { refs: this.readOnlyLedger(), linkContext: this._linkContext });
     if (previewBlocks.length === 0) return null;
 
     const clampedWidth = Math.max(1, width);
