@@ -2801,6 +2801,8 @@ describe('ConversationDriver lane 帽 seam（04 §4——m-2）', () => {
     const s4 = r4.driver.submit('二', { dedupeKey: 'k-4b' });
     gate4.flush();
     await vi.waitFor(() => expect(r4.seen).toHaveLength(1));
+    // f4 已取位离开 waitingKicks 进入 launch 在飞——waitingKicks.delete(waitingEntry) 必已执行（B-M2 锁）
+    expect(r4.driver.withdrawByDedupeKey('k-4a')).toBe(false);
     gate4.flush(); // 重验②：s4 转入 PendingMessageQueue 搭车
     await vi.waitFor(() => expect(r4.driver.queuedItems()).toHaveLength(1));
     expect(r4.driver.withdrawByDedupeKey('k-4b')).toBe(true); // 从转列后的队列精确撤出
@@ -2808,6 +2810,7 @@ describe('ConversationDriver lane 帽 seam（04 §4——m-2）', () => {
     releaseFirst4();
     await expect(f4).resolves.toMatchObject({ status: 'completed' });
     await expect(s4).resolves.toMatchObject({ status: 'completed' });
+    expect(r4.driver.withdrawByDedupeKey('k-4a')).toBe(false); // 完成后同样不在 waitingKicks
     expect(r4.seen).toHaveLength(1); // k-4b 已被撤出，绝无第二次模型调用
   });
 });

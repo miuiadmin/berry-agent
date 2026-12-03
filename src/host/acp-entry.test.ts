@@ -8,7 +8,7 @@
  * 复用批补 socket 第二连接独立 face / 信封路由亲和 / 全连接退场才收进程 /
  * busy 撞锁代理整链四锁。
  */
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import net from 'node:net';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -3522,7 +3522,7 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
     }
   });
 
-  it('丙②·多 face 同 chunk idle + 微任务窗叫停：prompt 后同 tick 经 session/cancel 撤回 → 即时答 cancelled、零 LLM、零 durable', async () => {
+  it('丙②·多 face 跨连接 idle + 微任务窗叫停（B-M1 实证锁）：Face 1（stdio）发 prompt 后同 tick 由 Face 2（in-memory socket）发 session/cancel → Face 1 即时答 cancelled、零 LLM、零 durable', async () => {
     const faux = fauxProvider({ provider: 'faux-micro-cancel', models: [{ id: 'm1' }] });
     let llmCalls = 0;
     faux.setResponses([
@@ -3533,31 +3533,67 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
     ]);
     const ws = tmpDir('acp-micro-cancel-ws-');
     const dataDir = tmpDir('acp-micro-cancel-data-');
-    const rig = bootAcp({ faux, model: 'faux-micro-cancel/m1', ws, dataDir });
+    let onConnection: ((socket: net.Socket) => void) | undefined;
+    const input = new PassThrough();
+    const out = new LineRig();
+    const entry = runAcpEntry({
+      io: { input, output: out.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-micro-cancel/m1',
+      env: {},
+      version: 'test',
+      listenShare: async (opts) => {
+        onConnection = opts.onConnection;
+        return { close: () => {} };
+      },
+    });
+    const sockOut = new LineRig();
+    const sockDup = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) {
+        sockOut.stream.write(chunk);
+        cb();
+      },
+    });
     try {
-      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+      await waitFor(() => onConnection !== undefined);
+      onConnection!(sockDup as unknown as net.Socket);
+      // Face 2 握手
+      const initId = 8001;
+      sockDup.push(
+        `${JSON.stringify({ jsonrpc: '2.0', id: initId, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
+      );
+      await waitFor(() => sockOut.lines.some((l) => (JSON.parse(l) as { id?: number }).id === initId));
       const sessionId = (
-        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+        (await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
       ).sessionId;
-      const before = rig.out.lines.length;
-      // 同一 chunk 连续送 prompt + cancel：cancel 在 prompt 的 queueMicrotask 尚未执行前即触发 interruptSession
+      const beforeFace1 = out.lines.length;
+      const beforeFace2 = sockOut.lines.length;
       const pId = 9001;
       const cId = 9002;
-      rig.input.write(
-        `${JSON.stringify({ jsonrpc: '2.0', id: pId, method: 'session/prompt', params: promptOf(sessionId, '微任务问') })}\n` +
-          `${JSON.stringify({ jsonrpc: '2.0', id: cId, method: 'session/cancel', params: { sessionId } })}\n`,
+      // 关键（真跨 face 同 tick）：Face 1 同步提交入 pendingMicrotasks，紧接同一 tick 由 Face 2 发 session/cancel
+      // （Face 2 自身挂起桶空——必须依赖 interruptSession 步骤 (2)/(4) 同步 preSettled:'aborted' 结清 Face 1）
+      input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: pId, method: 'session/prompt', params: promptOf(sessionId, '跨面微任务问') })}\n`,
       );
-      await waitFor(() => {
-        const frames = rig.out.lines.slice(before).map((l) => JSON.parse(l) as { id?: number });
-        return frames.some((f) => f.id === pId) && frames.some((f) => f.id === cId);
-      });
+      sockDup.push(`${JSON.stringify({ jsonrpc: '2.0', id: cId, method: 'session/cancel', params: { sessionId } })}\n`);
+      await waitFor(
+        () =>
+          out.lines.slice(beforeFace1).some((l) => (JSON.parse(l) as { id?: number }).id === pId) &&
+          sockOut.lines.slice(beforeFace2).some((l) => (JSON.parse(l) as { id?: number }).id === cId),
+      );
       await new Promise((resolve) => setImmediate(resolve));
-      const frames = rig.out.lines.slice(before).map((l) => JSON.parse(l) as { id?: number; result?: unknown });
-      expect(frames.find((f) => f.id === pId)?.result).toEqual({ stopReason: 'cancelled' });
-      expect(frames.find((f) => f.id === cId)?.result).toEqual({});
+      const f1Frames = out.lines.slice(beforeFace1).map((l) => JSON.parse(l) as { id?: number; result?: unknown });
+      const f2Frames = sockOut.lines.slice(beforeFace2).map((l) => JSON.parse(l) as { id?: number; result?: unknown });
+      expect(f1Frames.find((f) => f.id === pId)?.result).toEqual({ stopReason: 'cancelled' });
+      expect(f2Frames.find((f) => f.id === cId)?.result).toEqual({});
       expect(llmCalls).toBe(0);
-      rig.input.end();
-      await expect(rig.entry).resolves.toBe(0);
+      sockDup.push(null);
+      input.end();
+      await expect(entry).resolves.toBe(0);
       const probe = Persistence.open({
         dbPath: resolveDatabasePathIn(dataDir),
         dataDir,
@@ -3569,8 +3605,9 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
         await probe.close();
       }
     } finally {
-      rig.input.end();
-      await rig.entry.catch(() => 1);
+      sockDup.push(null);
+      input.end();
+      await entry.catch(() => 1);
     }
   });
 
@@ -3788,47 +3825,319 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
     }
   });
 
-  it('丙②·acp-entry 宿主退订回调生效锁：socket face 收线摘除后，后续会话回执与中断广播零触达死面、零异常告警、进程优雅退 0', async () => {
-    const faux = fauxProvider({ provider: 'faux-unsub-entry', models: [{ id: 'm1' }] });
-    faux.setResponses([() => messageOf('初答'), () => messageOf('退订后答')]);
-    const ws = tmpDir('acp-unsub-entry-ws-');
-    const dataDir = tmpDir('acp-unsub-entry-data-');
-    const stderrChunks: string[] = [];
-    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
-      stderrChunks.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write);
-    const holder = bootAcp({ faux, model: 'faux-unsub-entry/m1', ws, dataDir });
-    const sockRig = await connectRig(acpSocketPath(dataDir));
+  it('丙②·acp-entry 宿主退订回调生效锁（B-Blocker 行为分岔锁）：两路监听各自可判别——死 face 收线后既不借 onSessionInterrupted 误撤队列，也不借 onPromptSettled 误撤或写错误日志', async () => {
+    // 腿 1（判别 sessionInterruptedListeners.delete）：
+    // Face 1 持在飞 M1，Face 2 入队 M2 后断线收口；随后 Face 1 发 session/cancel →
+    // 若 Face 2 已退订，Face 2 不会撤回 M2，M2 留队并随 M3 一并进入模型上下文；
+    // 若删掉 sessionInterruptedListeners.delete，僵尸 Face 2 会误撤 M2，M3 见不到 M2（必红）。
+    {
+      const faux = fauxProvider({ provider: 'faux-unsub-int', models: [{ id: 'm1' }] });
+      let m1In!: () => void;
+      const m1Entered = new Promise<void>((resolve) => {
+        m1In = resolve;
+      });
+      const contexts: string[][] = [];
+      faux.setResponses([
+        async (_ctx, options) => {
+          m1In();
+          await new Promise<void>((resolve) => {
+            const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+            if (signal === undefined || signal.aborted) resolve();
+            else signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return {
+            role: 'assistant',
+            content: [],
+            usage: NO_USAGE,
+            stopReason: 'aborted',
+            timestamp: 1,
+          } as unknown as PiAssistantMessage;
+        },
+        (ctx) => {
+          contexts.push(userTextsOf(ctx as unknown as { messages: Array<{ role: string; content: unknown }> }));
+          return messageOf('续答');
+        },
+      ]);
+      const ws = tmpDir('acp-unsub-int-ws-');
+      const dataDir = tmpDir('acp-unsub-int-data-');
+      let onConnection: ((socket: net.Socket) => void) | undefined;
+      const input = new PassThrough();
+      const out = new LineRig();
+      const entry = runAcpEntry({
+        io: { input, output: out.stream },
+        cwd: ws,
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-unsub-int/m1',
+        env: {},
+        version: 'test',
+        listenShare: async (opts) => {
+          onConnection = opts.onConnection;
+          return { close: () => {} };
+        },
+      });
+      const sockOut = new LineRig();
+      const sockDup = new Duplex({
+        read() {},
+        write(chunk, _enc, cb) {
+          sockOut.stream.write(chunk);
+          cb();
+        },
+      });
+      try {
+        await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+        await waitFor(() => onConnection !== undefined);
+        onConnection!(sockDup as unknown as net.Socket);
+        sockDup.push(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
+        );
+        await waitFor(() => sockOut.lines.length >= 1);
+        const sid = (
+          (await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+        ).sessionId;
+        const m1P = rpcAsk(input, out, 'session/prompt', promptOf(sid, '活面一'));
+        await m1Entered;
+        // Face 2 投递 M2 入 driver.queue 后直接 EOF 断线收口
+        sockDup.push(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: promptOf(sid, '断线面二') })}\n`,
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        sockDup.push(null);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        // Face 1 叫停：若 Face 2 已退订，其不会撤回「断线面二」；若未退订，僵尸 Face 2 会误撤
+        expect((await rpcAsk(input, out, 'session/cancel', { sessionId: sid })).result).toEqual({});
+        expect((await within(m1P, 8000))!.result).toEqual({ stopReason: 'cancelled' });
+        expect(stopReasonOf((await within(rpcAsk(input, out, 'session/prompt', promptOf(sid, '活面三')), 8000))!)).toBe(
+          'end_turn',
+        );
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0]).toContain('断线面二'); // 证明僵尸 Face 2 确已退订、未误撤
+        input.end();
+        await expect(entry).resolves.toBe(0);
+      } finally {
+        sockDup.push(null);
+        input.end();
+        await entry.catch(() => 1);
+      }
+    }
+
+    // 腿 2（判别 promptSettledListeners.delete）：
+    // Face 1 持在飞 M1（将失败收口），Face 2 入队 M2（搭 M1 run promise）后断线收口；
+    // 放行 M1 失败后，若 Face 2 已退订，其 onPromptSettled 绝不被触达（既不误撤 M2，也不在 stderr 打
+    // 「输入未被处理（本条未进入该次 run，已从会话队列撤回——可安全重发）」）；若删掉退订则两项俱红。
+    {
+      const faux = fauxProvider({ provider: 'faux-unsub-settle', models: [{ id: 'm1' }] });
+      let m1In!: () => void;
+      const m1Entered = new Promise<void>((resolve) => {
+        m1In = resolve;
+      });
+      let releaseM1!: () => void;
+      const m1Gate = new Promise<void>((resolve) => {
+        releaseM1 = resolve;
+      });
+      const contexts: string[][] = [];
+      faux.setResponses([
+        async () => {
+          m1In();
+          await m1Gate;
+          return {
+            role: 'assistant',
+            content: [],
+            usage: NO_USAGE,
+            stopReason: 'error',
+            errorMessage: 'non-retryable boom',
+            timestamp: 1,
+          } as unknown as PiAssistantMessage;
+        },
+        (ctx) => {
+          contexts.push(userTextsOf(ctx as unknown as { messages: Array<{ role: string; content: unknown }> }));
+          return messageOf('恢复答');
+        },
+      ]);
+      const ws = tmpDir('acp-unsub-settle-ws-');
+      const dataDir = tmpDir('acp-unsub-settle-data-');
+      const stderrChunks: string[] = [];
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write);
+      let onConnection: ((socket: net.Socket) => void) | undefined;
+      const input = new PassThrough();
+      const out = new LineRig();
+      const entry = runAcpEntry({
+        io: { input, output: out.stream },
+        cwd: ws,
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-unsub-settle/m1',
+        env: {},
+        version: 'test',
+        listenShare: async (opts) => {
+          onConnection = opts.onConnection;
+          return { close: () => {} };
+        },
+      });
+      const sockOut = new LineRig();
+      const sockDup = new Duplex({
+        read() {},
+        write(chunk, _enc, cb) {
+          sockOut.stream.write(chunk);
+          cb();
+        },
+      });
+      try {
+        await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
+        await waitFor(() => onConnection !== undefined);
+        onConnection!(sockDup as unknown as net.Socket);
+        sockDup.push(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
+        );
+        await waitFor(() => sockOut.lines.length >= 1);
+        const sid = (
+          (await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+        ).sessionId;
+        const m1P = rpcAsk(input, out, 'session/prompt', promptOf(sid, '失败一'));
+        await m1Entered;
+        sockDup.push(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: promptOf(sid, '断线回执二') })}\n`,
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        sockDup.push(null);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        releaseM1();
+        expect(errorShapeOf((await within(m1P, 8000))!).code).toBe(-32603);
+        await new Promise((resolve) => setImmediate(resolve));
+        // 若 Face 2 未退订，onPromptSettled 会给「断线回执二」打日志并撤回它
+        expect(stderrChunks.join('')).not.toContain('本条未进入该次 run，已从会话队列撤回');
+        expect(stopReasonOf((await within(rpcAsk(input, out, 'session/prompt', promptOf(sid, '续问三')), 8000))!)).toBe(
+          'end_turn',
+        );
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0]).toContain('断线回执二');
+        input.end();
+        await expect(entry).resolves.toBe(0);
+      } finally {
+        releaseM1();
+        stderrSpy.mockRestore();
+        sockDup.push(null);
+        input.end();
+        await entry.catch(() => 1);
+      }
+    }
+  });
+
+  it('丙②·A-M1 回归锁：Face A 同时有在队 P2 与微任务 P1 且写流同步触发 EPIPE 时，Face B 发 session/cancel 仍先撤净 P2 再发微任务预结算，零幽灵 P2 污染后续问答', async () => {
+    const faux = fauxProvider({ provider: 'faux-epipe-order', models: [{ id: 'm1' }] });
+    let m0In!: () => void;
+    const m0Entered = new Promise<void>((resolve) => {
+      m0In = resolve;
+    });
+    const contexts: string[][] = [];
+    faux.setResponses([
+      async (_ctx, options) => {
+        m0In();
+        await new Promise<void>((resolve) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal === undefined || signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return {
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'aborted',
+          timestamp: 1,
+        } as unknown as PiAssistantMessage;
+      },
+      (ctx) => {
+        contexts.push(userTextsOf(ctx as unknown as { messages: Array<{ role: string; content: unknown }> }));
+        return messageOf('净答');
+      },
+    ]);
+    const ws = tmpDir('acp-epipe-order-ws-');
+    const dataDir = tmpDir('acp-epipe-order-data-');
+    let onConnection: ((socket: net.Socket) => void) | undefined;
+    let armEpipe = false;
+    const faceAIn = new PassThrough();
+    const faceAOut = new LineRig();
+    const origWrite = faceAOut.stream.write.bind(faceAOut.stream);
+    // 武装后，Face A 下一次写出同步发 EPIPE（模拟对端管道已亡、触发 faceA.shutdown(1) 退订）
+    faceAOut.stream.write = ((...args: Parameters<PassThrough['write']>) => {
+      if (armEpipe) {
+        armEpipe = false;
+        faceAOut.stream.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        return false;
+      }
+      return origWrite(...args);
+    }) as PassThrough['write'];
+    const entry = runAcpEntry({
+      io: { input: faceAIn, output: faceAOut.stream },
+      cwd: ws,
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-epipe-order/m1',
+      env: {},
+      version: 'test',
+      listenShare: async (opts) => {
+        onConnection = opts.onConnection;
+        return { close: () => {} };
+      },
+    });
+    const faceBOut = new LineRig();
+    const faceBDup = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) {
+        faceBOut.stream.write(chunk);
+        cb();
+      },
+    });
     try {
-      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
-      await sockRig.ask('initialize', { protocolVersion: 1 });
-      const sSock = ((await sockRig.ask('session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string })
-        .sessionId;
-      expect(stopReasonOf(await sockRig.ask('session/prompt', promptOf(sSock, '初问')))).toBe('end_turn');
-      // 关闭 socket 连接 → 触发 socket face shutdown → unsubscribePromptSettled & unsubscribeSessionInterrupted
-      sockRig.end();
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      // stdio 继续触发 prompt 结算与 session/cancel 广播：死 socket face 已退订，绝不抛错告警
-      const sStdio = (
-        (await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
-          sessionId: string;
-        }
-      ).sessionId;
-      expect((await rpcAsk(holder.input, holder.out, 'session/cancel', { sessionId: sStdio })).result).toEqual({});
-      expect(stopReasonOf(await rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sStdio, '续问')))).toBe(
-        'end_turn',
+      await rpcAsk(faceAIn, faceAOut, 'initialize', { protocolVersion: 1 });
+      await waitFor(() => onConnection !== undefined);
+      onConnection!(faceBDup as unknown as net.Socket);
+      faceBDup.push(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
       );
-      holder.input.end();
-      await expect(holder.entry).resolves.toBe(0);
-      const errText = stderrChunks.join('');
-      expect(errText).not.toContain('逐条提交回执监听异常');
-      expect(errText).not.toContain('会话中断广播监听异常');
+      await waitFor(() => faceBOut.lines.length >= 1);
+      const sid = (
+        (await rpcAsk(faceAIn, faceAOut, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      // M0 在飞
+      faceAIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'session/prompt', params: promptOf(sid, '在飞零') })}\n`,
+      );
+      await m0Entered;
+      // P2 入 driver.queue（微任务先跑完）
+      faceAIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'session/prompt', params: promptOf(sid, '在队幽灵二') })}\n`,
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      // 武装 EPIPE：此时同一 tick 内 Face A 发 P1（进 pendingMicrotasks），Face B 紧接发 session/cancel
+      armEpipe = true;
+      faceAIn.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'session/prompt', params: promptOf(sid, '微任务一') })}\n`,
+      );
+      faceBDup.push(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/cancel', params: { sessionId: sid } })}\n`,
+      );
+      await waitFor(() => faceBOut.lines.some((l) => (JSON.parse(l) as { id?: number }).id === 2));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      // 存活的 Face B 续问：绝不能见到「在队幽灵二」或「微任务一」
+      faceBDup.push(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: promptOf(sid, '活面续三') })}\n`,
+      );
+      await waitFor(() => faceBOut.lines.some((l) => (JSON.parse(l) as { id?: number }).id === 3));
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]).toContain('活面续三');
+      expect(contexts[0]).not.toContain('在队幽灵二');
+      expect(contexts[0]).not.toContain('微任务一');
+      faceBDup.push(null);
+      faceAIn.end();
+      await expect(entry).resolves.toBe(1); // Face A EPIPE 感染退出码 1
     } finally {
-      stderrSpy.mockRestore();
-      sockRig.end();
-      holder.input.end();
-      await holder.entry.catch(() => 1);
+      faceBDup.push(null);
+      faceAIn.end();
+      await entry.catch(() => 1);
     }
   });
 });

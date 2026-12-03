@@ -1138,6 +1138,27 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
       expect(logs.some((l) => l.includes('撤回排队输入异常（已隔离）') && l.includes('withdraw-boom'))).toBe(true);
       rBoom.end();
       await rBoom.face.done;
+
+      // (5) onPromptSettled('aborted') 未消费件防御补撤（A-m1：channels.emit 丢 agent_end(aborted) 兜底）
+      const abortedWithdrawals: string[] = [];
+      let settleAborted!: (settled: PromptSettled) => void;
+      const rAbt = await bootSession({
+        autoConsume: false,
+        withdrawQueuedPrompt: (_sid, mid) => {
+          abortedWithdrawals.push(mid);
+          return true;
+        },
+        subscribePromptSettled: (l) => {
+          settleAborted = l;
+          return () => {};
+        },
+      });
+      const pa = await askPrompt(rAbt);
+      settleAborted({ sessionId: rAbt.sessionId, messageId: pa.messageId, status: 'aborted' });
+      expect((await pa.promise).result).toEqual({ stopReason: 'cancelled' });
+      expect(abortedWithdrawals).toEqual([pa.messageId]);
+      rAbt.end();
+      await rAbt.face.done;
     }
   });
 

@@ -80,16 +80,18 @@ export interface AcpEntryOptions {
 }
 
 /**
- * 逐条提交回执扇出（桥锚载荷 → 面监听集；03 §10.6 2026-12-03 挂账清零批乙的宿主侧折算位）：
- *  - `run` 缺席（提交前会话已收口——stack.submitText 的未开会话位）→ 同步折 `error` 档
- *    「提交前会话已收口」；
- *  - run 拒绝（launch 同步抛转拒绝 / runTurns 内崩溃）→ `error` 档携原异常文案；
- *  - run 结算 → 驱动 SubmitResult 的 status 原词转发（不另造归一词）。
+ * 逐条提交回执扇出（桥锚载荷 → 面监听集；03 §10.6 2026-12-03 挂账清零批乙 + 2026-12-04 彻底收官批
+ * 的宿主侧折算位，四分支）：
+ *  - `preSettled` 在场（`interruptSession` 作废尚在 `queueMicrotask` 的在途提交）→ 同步按该状态字面扇出；
+ *  - `run` 缺席（提交前会话已收口——stack.submitText 的未开会话位）→ 同步折 `error` 档「提交前会话已收口」；
+ *  - `run` 拒绝（launch 同步抛转拒绝 / runTurns 内崩溃）→ `error` 档携原异常文案；
+ *  - `run` 结算 → 驱动 SubmitResult 的 status 原词转发（不另造归一词）。
  *
  * 监听器逐个隔离：单个监听抛错经 `warn` 诊断吞掉——不遮蔽其余监听，也不让 `void` 掉的
- * then 链变成未处理拒绝（面收口后监听已退订；在册监听的本体只做查桶应答）。
+ * then 链变成未处理拒绝。生产实参为活体 `Set`（ECMA-262 保证迭代中因 EPIPE 收口摘除不跳项、
+ * 亦不再调用已退订死面；调用方勿传会在回调内原地 `splice` 的可变数组）。
  *
- * 导出供单测直锁三分支与隔离律：入口组合级对「run 缺席」分支无确定性注入口——该分支只在
+ * 导出供单测直锁四分支与隔离律：入口组合级对「run 缺席」分支无确定性注入口——该分支只在
  * submitPrompt 受理与微任务起跑之间会话被收口的竞窗内可达。
  */
 export function fanOutPromptSettled(
@@ -125,8 +127,9 @@ export function fanOutPromptSettled(
 
 /**
  * 会话中断协同撤回扇出纯函数（03 §10.6 2026-12-04 彻底收官批乙②）：
- * `createServeBridge.interruptSession` 尾步调用，逐监听 `try/catch` 隔离通知全部活体 face，
- * 各 face 仅扫描自身未消费挂起桶调 `withdrawQueuedPrompt` 并即时以 `cancelled` 收口。
+ * `createServeBridge.interruptSession` 步骤 (3) 调用，逐监听 `try/catch` 隔离通知全部活体 face，
+ * 各 face 仅扫描自身未消费挂起桶调 `withdrawQueuedPrompt` 并即时以 `cancelled` 收口（生产实参为
+ * `Set`，迭代中摘除安全且跳过已退订死面）。
  */
 export function fanOutSessionInterrupted(
   listeners: Iterable<(sessionId: string) => void>,
@@ -211,6 +214,7 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       onPromptSettled: (info) => fanOutPromptSettled(promptSettledListeners, info, (message) => logger.warn(message)),
       onSessionInterrupted: (sessionId) =>
         fanOutSessionInterrupted(sessionInterruptedListeners, sessionId, (message) => logger.warn(message)),
+      warn: (message) => logger.warn(message),
     });
     const log = (message: string) => logger.warn(message);
     const serverInfo = { name: 'berry-agent', version: options.version ?? '0.0.0-unknown' }; // 对外声明值位
@@ -241,11 +245,11 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       // 附件库只读读腿（03 §10.6 2026-12-03 挂账清零批甲——session/load 重放 image-ref 再水化；
       // memory 形无附件库诚实缺席，面降级为「[图片附件不可用]」占位）
       ...(stack.attachments !== undefined ? { readAttachment: (ref: string) => stack.attachments!.read(ref) } : {}),
-      // 聚合端契约六注入位(2026-11-10 深度适配批):模型目录(凭证瘦身)/生效模型/
-      // 会话级切模型/切沙箱/续接/清单——session/new·load·resume 响应携 models 块 +
-      // configOptions、session/set_config_option·set_model 走 durable 事件落账、
-      // session/set_mode 走沙箱档轴(与 set_mode 轴同 DSH/Hermes 家族)、
-      // resumeSession/listSessions 两腿见下(装配恒注入)
+      // 聚合端契约六注入位（2026-11-10 深度适配批 + 2026-12-04 彻底收官批甲）：模型目录（凭证瘦身）/
+      // 生效模型 / 会话级切模型 / 切沙箱 / 续接 / 清单——session/new·load·resume 响应只携官方根字段
+      // configOptions 与反域名 _meta 镜像（撤除旧根级 models）、session/set_config_option 与反域名
+      // _io.github.miuiadmin.berry-agent/set_model 走 durable 事件落账、session/set_mode 走沙箱档轴、
+      // resumeSession / listSessions 两腿见下（装配恒注入）
       modelCatalog: () =>
         stack.llm
           .listModels()

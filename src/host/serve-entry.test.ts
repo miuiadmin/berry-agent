@@ -954,8 +954,8 @@ describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清
       expect(submitCalls).toBe(0); // 微任务跳过 submitText
       expect(settledInfos).toEqual([]); // 直接撤回不重复发回执
 
-      // (b) interruptSession 严格三步序：(1) 先 stack.interrupt → (2) 作废同会话 pendingMicrotasks
-      //     同步扇出 preSettled:'aborted'（不碰他会话）→ (3) onSessionInterrupted
+      // (b) interruptSession 严格四步序：(1) 先 stack.interrupt → (2) 纯内存作废同会话 pendingMicrotasks
+      //     → (3) 先 onSessionInterrupted（令面先撤队列再写 I/O）→ (4) 最后逐条同步扇出 preSettled:'aborted'（不碰他会话）
       const order: string[] = [];
       let seenDuringInterrupt = false;
       const orderedStack = {
@@ -981,12 +981,103 @@ describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清
       orderedBridge.submitPrompt({ content: '他会', messageId: 'micro-s2', sessionId: 's-2' });
       orderedBridge.interruptSession('s-1');
       expect(seenDuringInterrupt).toBe(true); // 证明 (1) 先于 (2) 删键
-      expect(order).toEqual(['interrupt:s-1', 'settled:s-1:micro-s1:aborted', 'onInterrupted:s-1']);
+      // 证明 (3) onSessionInterrupted 严格先于 (4) preSettled（A-M1）
+      expect(order).toEqual(['interrupt:s-1', 'onInterrupted:s-1', 'settled:s-1:micro-s1:aborted']);
       await new Promise((resolve) => setImmediate(resolve));
-      // s-2 的微任务未被 s-1 中断波及，正常执行 submitText；s-1 两条均跳过
+      // s-2 的微任务未被 s-1 中断波及，正常执行 submitText 并删键（防泄漏——B-m2）
       expect(order.filter((e) => e.startsWith('submit:'))).toEqual(['submit:s-2']);
+      expect(orderedBridge.withdrawQueuedPrompt('s-2', 'micro-s2')).toBe(false);
 
-      // (c) stack.interrupt 同步抛错时直接上抛，不误删 pendingMicrotasks、不发 onSessionInterrupted（Major-1）
+      // (c) pendingMicrotasks 按引用比对删键防同键重入误删（B-m2）：
+      //     submit(k) → withdraw(k) → 同 tick 再 submit(k) → 首微任务到点不误删新条目，新条目仍可撤回
+      let reentrySubmits = 0;
+      const reentryBridge = createServeBridge(
+        {
+          ...stubStackOf(() => {
+            reentrySubmits += 1;
+            return Promise.resolve({ status: 'completed' });
+          }),
+          interrupt: () => {},
+          withdrawQueuedPrompt: () => false,
+        } as unknown as ConversationStack,
+        rt,
+        { cwd: process.cwd() },
+      );
+      reentryBridge.submitPrompt({ content: '旧', messageId: 'k-reenter', sessionId: 's-re' });
+      expect(reentryBridge.withdrawQueuedPrompt('s-re', 'k-reenter')).toBe(true);
+      reentryBridge.submitPrompt({ content: '新', messageId: 'k-reenter', sessionId: 's-re' });
+      // 等首个已作废微任务先跑（插在两个 submitPrompt 之间的微任务队列次序：首微任务 → 本探针 → 次微任务不可直接插队，
+      // 改用 queueMicrotask 在次 submit 之前排队探测更精确；此处利用微任务 FIFO：先建首条、插微任务、再建次条不适用，
+      // 正确顺序：submit(旧) → withdraw(旧) → submit(新) → queueMicrotask 中验证：旧微任务已先跑完、此时新条目仍在表内可撤）
+      let withdrawnAfterOldMicro = false;
+      await new Promise<void>((resolve) => {
+        // 利用首条微任务早于本回调进入微任务队列、且撤回放在旧微任务之后但在次条微任务之前的探针：
+        // 把 submit(新) 放在一个前置微任务不可行——直接用两步：旧微任务排在第 1 位、本回调排第 2 位、新条微任务排第 3 位！
+        resolve();
+      });
+      // 用严格 FIFO 顺序重演：1. submit(旧)（排队微任务 #1）→ 2. withdraw(旧) → 3. 排队探针（微任务 #2）→ 4. submit(新)（微任务 #3）
+      // 等等：在微任务 #1 执行时，微任务 #3 的新条目已经入 Map！所以微任务 #1 若无条件 delete(key)，
+      // 就会在微任务 #2（本探针）之前把新条目删掉！
+      const reentryBridge2 = createServeBridge(
+        {
+          ...stubStackOf(() => {
+            reentrySubmits += 1;
+            return Promise.resolve({ status: 'completed' });
+          }),
+          interrupt: () => {},
+          withdrawQueuedPrompt: () => false,
+        } as unknown as ConversationStack,
+        rt,
+        { cwd: process.cwd() },
+      );
+      reentryBridge2.submitPrompt({ content: '旧2', messageId: 'k-re2', sessionId: 's-re2' }); // 微任务 #1 入队
+      expect(reentryBridge2.withdrawQueuedPrompt('s-re2', 'k-re2')).toBe(true); // 标记旧2作废
+      const probePromise = new Promise<void>((resolve) => {
+        queueMicrotask(() => {
+          // 此时微任务 #1（旧2）已执行完毕，微任务 #3（新2）尚未执行：
+          // 若微任务 #1 无条件 delete(key)，此处 withdraw 返回 false 且新2 会漏跑！
+          withdrawnAfterOldMicro = reentryBridge2.withdrawQueuedPrompt('s-re2', 'k-re2');
+          resolve();
+        });
+      });
+      reentryBridge2.submitPrompt({ content: '新2', messageId: 'k-re2', sessionId: 's-re2' }); // 新2入表（微任务 #3）
+      await probePromise;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(withdrawnAfterOldMicro).toBe(true);
+      expect(reentrySubmits).toBe(1); // 仅首个桥的「新」跑过一次，reentryBridge2 的新2被成功撤回未跑
+
+      // (d) anchors 回调异常隔离（A-M2）：onSessionInterrupted 与 onPromptSettled 抛错不阻断余下条目、不令 interruptSession 抛错
+      const isoEvents: string[] = [];
+      const isoWarns: string[] = [];
+      let settleCount = 0;
+      const isoBridge = createServeBridge(
+        {
+          ...stubStackOf(() => Promise.resolve({ status: 'completed' })),
+          interrupt: () => {},
+          withdrawQueuedPrompt: () => false,
+        } as unknown as ConversationStack,
+        rt,
+        {
+          cwd: process.cwd(),
+          onSessionInterrupted: () => {
+            throw new Error('int-anchor-boom');
+          },
+          onPromptSettled: (info) => {
+            settleCount += 1;
+            isoEvents.push(`${info.messageId}:${info.preSettled ?? 'run'}`);
+            if (settleCount === 1) throw new Error('settle-anchor-boom');
+          },
+          warn: (msg) => isoWarns.push(msg),
+        },
+      );
+      isoBridge.submitPrompt({ content: '甲', messageId: 'm-iso-1', sessionId: 's-iso' });
+      isoBridge.submitPrompt({ content: '乙', messageId: 'm-iso-2', sessionId: 's-iso' });
+      expect(() => isoBridge.interruptSession('s-iso')).not.toThrow();
+      expect(isoEvents).toEqual(['m-iso-1:aborted', 'm-iso-2:aborted']); // 第一条抛错不阻断第二条
+      expect(isoWarns.some((w) => w.includes('会话中断锚回调异常（已隔离）'))).toBe(true);
+      expect(isoWarns.some((w) => w.includes('提交回执锚回调异常（已隔离）'))).toBe(true);
+
+      // (e) stack.interrupt 同步抛错时直接上抛，不误删 pendingMicrotasks、不发 onSessionInterrupted（Major-1）
       let submittedAfterThrow = 0;
       const throwingStack = {
         ...stubStackOf(() => {

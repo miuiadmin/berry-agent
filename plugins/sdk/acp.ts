@@ -37,11 +37,12 @@
  *    terminate，循环早于 followUp 排空 break）时留队的 prompt 由驱动续跑腿消费后随
  *    该段终态结算；修前第一段终态即全桶齐答 end_turn，后到的 prompt 在内容被处理
  *    前收到成功应答、回复 chunk 晚于应答（入口组合级锁在 dev 5038814 上实证）。
- *    **逐条提交回执兜底**（宿主 subscribePromptSettled 注入在场）：终态事件链没覆盖
- *    到的挂起件按该条自己的 run 回执收口——error → -32603「run 异常终止：…」、未消费
- *    → -32603「输入未被处理（…勿自动重发）」、injected / wake-refused → -32603
- *    「输入未被受理」、aborted → cancelled（run 起跑即抛、收口信号未达等崩溃路径不再
- *    悬挂到连接收口）。
+ *    **逐条提交回执兜底与撤回腿**（宿主 subscribePromptSettled / withdrawQueuedPrompt 注入在场）：
+ *    终态事件链没覆盖到的挂起件按该条自己的 run 回执收口——error → -32603「run 异常终止：…」
+ *    （未消费件先试撤回：成功则提示可安全重发、否则附条件句勿自动重发）、completed / failed 未消费
+ *    → 先试撤回（成功提示可安全重发、未命中维持防御文案「输入未被处理…勿自动重发」）、injected /
+ *    wake-refused → -32603「输入未被受理」、aborted → cancelled（未消费件先防御撤回；run 起跑即抛、
+ *    收口信号未达等崩溃路径不再悬挂到连接收口）。
  *
  * 写出背压（ACP 多连接复用批）：writeMessage 写 output 返 false（对端不收）
  * 即入队等 drain，drain 恢复按序冲刷；恒塞面逾帽（缺省 5s）drain 缺席判
@@ -275,24 +276,20 @@ export interface AcpFaceOptions {
    */
   readonly readAttachment?: (ref: string) => { readonly bytes: Uint8Array; readonly mimeType: string } | null;
   /**
-   * 聚合端契约六注入位（2026-11-10 深度适配批——模型轴三位 + 会话动词三位）：session/new|load|resume
-   * 响应携 models 块 + configOptions、session/set_config_option·set_model 落 durable 事件、
-   * session/set_mode 走沙箱档轴。全部可选——缺席时这些扩展面降级隐藏（models 块不发、
-   * set_* 方法 -32601）。消费位实况（hapi 0.36.5 二进制取证，2026-12-03 三层分记）：
-   * berry 会话包装类对后端的协议请求类调用只有 initialize / loadSession / newSession /
-   * prompt / cancelPrompt / disconnect（权限处理器另调 respondToPermission），对 berry 的
-   * 「应用配置」只更新包装层属性、把权限模式应用到显示层——不调 set_*、不读 models；
-   * 后端是 hapi 的共享 ACP 适配类，会在 new / load 回执后执行元数据采集（读根级
-   * models·configOptions·modes 入表），但 berry 侧无读取位。即 hapi 0.36.5 运行时
-   * 不消费这些扩展面（resume / list 两能力位它也不读——以 session/load 续接）；
-   * 这些扩展面服务的是按聚合端扩展契约调用的客户端。证据档：
-   * 设计文档/.agents/research/2026-12-02-hapi-ACP错误码消费位证据.md 第四、五节。
+   * 聚合端契约六注入位（2026-11-10 深度适配批 + 2026-12-04 彻底收官批甲——模型轴三位 + 会话动词三位）：
+   * session/new|load|resume 响应携官方 `configOptions` 与反域名 `_meta` 镜像（撤除旧根级 `models`）、
+   * `session/set_config_option` 与 `_io.github.miuiadmin.berry-agent/set_model` 落 durable 事件、
+   * `session/set_mode` 走沙箱档轴。全部可选——缺席时这些扩展面降级隐藏（`configOptions`/`_meta` 不发、
+   * `set_*` 方法 -32601）。消费位实况（hapi 0.36.5 / 0.36.7 二进制取证，2026-12-03 三层分记 +
+   * 2026-12-04 补摘）：berry 会话包装类不调 set_*；后端是 hapi 共享 ACP 适配类，其
+   * `extractModelConfigOption` 可直接自官方 `configOptions` 提取模型清单与当前值。证据档：
+   * 设计文档/.agents/research/2026-12-02-hapi-ACP错误码消费位证据.md 第四、五、六节。
    */
   readonly modelCatalog?: () => ReadonlyArray<{ id: string; name: string }>;
   readonly modelOf?: (sessionId: string) => string;
   /**
-   * 模型落账位（session/set_config_option·set_model 两形共脚）。**拒收契约**（03 篇
-   * 2026-12-01 设置位专门律 + 2026-12-02 错误码对齐官方表）：请求侧可修正的拒收以
+   * 模型落账位（`session/set_config_option` 与 `_io.github.miuiadmin.berry-agent/set_model` 两形共脚）。
+   * **拒收契约**（03 篇 2026-12-01 设置位专门律 + 2026-12-02 错误码对齐官方表）：请求侧可修正的拒收以
    * `LLM_MODEL_SPEC_INVALID` / `LLM_CREDENTIAL_UNCONFIGURED` 两码的 BaseError 抛出
    * （07 ux-4 批注②）——面折 -32602、码入消息与 data.code，连接存活续答；其余注册
    * 码折 -32603 + data.code；非注册码异常折 -32603 不带码。会话不存在/不活跃由面
@@ -314,6 +311,7 @@ export interface AcpFaceOptions {
   /**
    * 按幂等键撤回尚未消费的排队 / 并发帽等位 / 微任务在途输入（03 §10.6 2026-12-04 彻底收官批乙①）：
    * 仅当确已撤出（该条从未进入任何 run 且绝不随后续输入带入）返 `true`；缺席或不在队返 `false`。
+   * 注：复用 `createServeBridge` 时须同注 `onPromptSettled` / `subscribePromptSettled` 以覆盖微任务窗。
    */
   readonly withdrawQueuedPrompt?: (sessionId: string, messageId: string) => boolean;
   /**
@@ -373,7 +371,7 @@ export interface AcpFaceHandle {
 export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
   /* —— 聚合端扩展腿回执块（模型目录 / 生效模型两注入位在场才发——缺席两键俱缺席）—— */
 
-  /** models 块 + configOptions 组装 */
+  /** 官方 configOptions 与反域名 _meta 模型镜像组装 */
   const sessionModelBlocks = (sessionId: string): Record<string, unknown> => {
     if (options.modelCatalog === undefined || options.modelOf === undefined) return {};
     const catalog = options.modelCatalog();
@@ -875,7 +873,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       return;
     }
     if (settled.status === 'aborted') {
-      // ②（含并发帽满排队段内停摆 / 中止重验 / 微任务作废预结算——零 LLM 收场、无 agent_end 发出）
+      // ②（含并发帽满排队段内停摆 / 中止重验 / 微任务作废预结算——零 LLM 收场、无 agent_end 发出；
+      // 落码冷读首轮 A-m1：若 channels.emit 抛错致 agent_end(aborted) 漏达，未消费件防御性补撤一次）
+      if (!wasConsumed) tryWithdraw(sessionId, entry!.messageId);
       answerPrompt(entry!, { stopReason: 'cancelled' });
       return;
     }
@@ -1716,9 +1716,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectVerbFailure(id, hasId, '会话续接失败', err);
           return;
         }
-        // 回执 = 官方 ResumeSessionResponse 形之外的聚合端扩展块（models / configOptions），
-        // 不带根级 sessionId（官方类型无此键——2026-12-03 批戊收窄；hapi 取不到即回落
-        // 请求里的会话 id）
+        // 回执只含官方 ResumeSessionResponse 规范根字段（configOptions 与反域名 _meta 镜像——
+        // 不带根级 sessionId 或 models；2026-12-03 批戊 + 2026-12-04 彻底收官批甲①）
         if (hasId) writeResult(id, sessionModelBlocks(sessionId));
         return;
       }

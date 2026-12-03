@@ -15,9 +15,11 @@ import { parseDocument } from 'yaml';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOWS_DIR = join(ROOT, '.github', 'workflows');
 
-/** 非数组普通对象判定 */
+/** 非数组普通对象判定（原型为 Object.prototype 或 null——拒 Uint8Array / Date / Set 等 YAML 标签实例） */
 function isPlainObject(value) {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 /** 非空字符串判定（去首尾空白后非空） */
@@ -75,12 +77,12 @@ export function validateWorkflowYaml(raw, label) {
     const validOn =
       isNonEmptyString(onVal) ||
       isNonEmptyStringArray(onVal) ||
-      (isPlainObject(onVal) && Object.keys(onVal).length > 0);
+      (isPlainObject(onVal) && Object.keys(onVal).length > 0 && Object.keys(onVal).every(isNonEmptyString));
     if (!validOn) {
       errors.push(`${label}: 顶层 on 须为非空字符串、非空字符串数组或非空映射`);
     }
   }
-  // 顶层 jobs：非空普通映射
+  // 顶层 jobs：非空普通映射（每个 jobId 须为非空字符串）
   if (!Object.hasOwn(root, 'jobs') || !isPlainObject(root.jobs) || Object.keys(root.jobs).length === 0) {
     errors.push(`${label}: 顶层缺少非空 jobs 映射`);
     return errors;
@@ -88,6 +90,11 @@ export function validateWorkflowYaml(raw, label) {
 
   const jobs = root.jobs;
   const jobNames = Object.keys(jobs);
+  for (const jobId of jobNames) {
+    if (!isNonEmptyString(jobId)) {
+      errors.push(`${label}: jobs 含空字符串或空白 jobId`);
+    }
+  }
   /** @type {Map<string, string[]>} */
   const depsByJob = new Map();
 
@@ -239,20 +246,33 @@ describe('GitHub Actions 工作流 YAML 门禁（07 §7.5）——纯函数夹�
       validateWorkflowYaml('name: X\njobs:\n  a:\n    runs-on: ubuntu-latest\n', 'no-on.yml').length,
     ).toBeGreaterThan(0);
     expect(validateWorkflowYaml('name: X\non: push\njobs: {}\n', 'empty-jobs.yml').length).toBeGreaterThan(0);
-    for (const badOn of ['null', '""', '[]', '[""]', '{}', 'true', '42', '[123]']) {
+    for (const badOn of ['null', '""', '[]', '[""]', '{}', 'true', '42', '[123]', '!!binary R0lGODlh']) {
       expect(
         validateWorkflowYaml(`name: X\non: ${badOn}\njobs:\n  a:\n    runs-on: ubuntu-latest\n`, `bad-on-${badOn}`)
           .length,
         badOn,
       ).toBeGreaterThan(0);
     }
+    // 拒空键映射（on: { "": null } 与 jobs: { "": ... }）及 YAML 标签实例（!!timestamp / !!set）
+    expect(
+      validateWorkflowYaml('name: X\non:\n  "": null\njobs:\n  a:\n    runs-on: ubuntu-latest\n', 'empty-on-key.yml')
+        .length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateWorkflowYaml('name: X\non: push\njobs:\n  "":\n    runs-on: ubuntu-latest\n', 'empty-job-key.yml').length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateWorkflowYaml('name: X\non: push\njobs:\n  a: !!timestamp 2026-01-01\n', 'ts-job.yml').some((e) =>
+        e.includes('须为 YAML 映射'),
+      ),
+    ).toBe(true);
   });
 
   it('拒缺 runs-on·uses 及坏 runs-on / uses 数组与空值形', () => {
     expect(
       validateWorkflowYaml('name: X\non: push\njobs:\n  a:\n    steps: []\n', 'no-runner.yml').length,
     ).toBeGreaterThan(0);
-    for (const badRunsOn of ['""', '[]', '[""]', '[123]', '{}', 'null']) {
+    for (const badRunsOn of ['""', '[]', '[""]', '[123]', '{}', 'null', '!!binary R0lGODlh']) {
       expect(
         validateWorkflowYaml(`name: X\non: push\njobs:\n  a:\n    runs-on: ${badRunsOn}\n`, `runs-on-${badRunsOn}`)
           .length,

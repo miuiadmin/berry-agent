@@ -5159,6 +5159,8 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
 
     // (b) channels 单后端 onEnvelope 同步抛 + externalEventSink 同步抛 → 兄弟后端仍收齐事件且 run 完成
     const siblingEvents: AgentEvent[] = [];
+    let brokenCalls = 0;
+    const extEvents2: AgentEvent[] = [];
     const brokenBackend: UiBackend<AgentMessage> = {
       id: 'broken-sync',
       capabilities: {
@@ -5173,6 +5175,7 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
       hasAudience: () => true,
       notify: () => {},
       onEnvelope: () => {
+        brokenCalls += 1;
         throw new Error('backend sync boom');
       },
       onRepaint: () => {},
@@ -5182,7 +5185,8 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     stack.channels.addBackend(siblingBackend);
     const s2 = stack.manager.create({
       workspaceRoot: ws,
-      onEvent: () => {
+      onEvent: (event) => {
+        extEvents2.push(event);
         throw new Error('external sink sync boom');
       },
     });
@@ -5191,10 +5195,13 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     for (const env of siblingBackend.envelopes) {
       if (env.sessionId === s2.sessionId) siblingEvents.push(env.event as AgentEvent);
     }
+    expect(brokenCalls).toBeGreaterThan(0);
+    expect(extEvents2.some((e) => e.type === 'agent_end' && e.status === 'completed')).toBe(true);
     expect(siblingEvents.some((e) => e.type === 'agent_end' && e.status === 'completed')).toBe(true);
     expect(warnings.some((w) => w.includes('会话事件外部汇抛错（已隔离）'))).toBe(true);
-    // (c) ConversationStack.withdrawQueuedPrompt 委托验证：未开会话返 false
+    // (c) ConversationStack.withdrawQueuedPrompt 委托验证：未开会话返 false，在册会话委托驱动
     expect(stack.withdrawQueuedPrompt('no-such-session', 'k-x')).toBe(false);
+    expect(stack.withdrawQueuedPrompt(s2.sessionId, 'k-nonexistent')).toBe(false);
     await rt.shutdown().catch(() => {});
   });
 });
