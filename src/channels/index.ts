@@ -64,17 +64,24 @@ export { formatTokensCompact } from './tui/index.js';
 export type { OnboardingDecision, OnboardingPanelOptions } from './tui/index.js';
 export { buildOnboardingLines, normalizeOnboardingKey, runOnboardingPanel } from './tui/index.js';
 // 配置向导提问器契约（onboarding ob-3 /setup 向导交互接口；2026-09-28 模型
-// 渠道批 C-3 v2：desc 位 + multiselect 法 + 录入明文翻裁）：host 流程件
+// 渠道批 C-3 v2：desc 位 + multiselect 法 + 录入明文翻裁；2026-12-03 TUI 对标
+// Codex 批 R193 逐级返回 / R194 录入屏 / R195 八法 form）：host 流程件
 // （runSetupWizard）与 TUI 副屏实装（tui/panels/setup-wizard 相态机）
 // 两消费面同一契约——接口居本面（host → channels 既有边零新边）
 export type {
+  WizardBack,
   WizardSelectItem,
   WizardSelectRequest,
   WizardMultiselectRequest,
   WizardTextRequest,
   WizardConfirmRequest,
+  WizardFormField,
+  WizardFormRequest,
+  WizardOutroTone,
   WizardPrompter,
 } from './wizard-prompter.js';
+// 逐级返回哨兵（R193——值导出：host 流程件按层路由 BACK 与中止分立判别）
+export { WIZARD_BACK } from './wizard-prompter.js';
 export { FileMentionSource } from './tui/index.js';
 export type {
   FileMentionSourceOptions,

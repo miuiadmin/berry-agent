@@ -123,8 +123,8 @@ export function fitIndicatorViewport(
  * 清单肌肉记忆闭环，到头不必回按反向）；大步（翻页 PgUp/PgDn/滚轮 ±3/
  * 端跳）仍**夹取**（codex 原文注释「Page movement intentionally does not
  * wrap」——大步环绕是迷路不是导航）。七件 picker 族 moveCursor 收编换引；
- * viewer 族（memory/skills）与向导/弹层不随迁（阅读模型与表单模型分立，
- * 保留首末停驻夹取形）。
+ * viewer 族（memory / skills）不随迁（阅读模型保留首末停驻夹取形）；向导
+ * select 相（R193 环绕导航）与统一选择列表件 ListSelectionView 同引本件。
  */
 export function stepCursorWrap(cursor: number, delta: number, count: number): number {
   if (count <= 0) return 0; // 空表守卫（调用方另有 length>0 门——内置防御位）

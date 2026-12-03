@@ -10,10 +10,10 @@
  *   标注）在后分立（UX 对标批 2026-09-30——用户令自定义第一；参考集 8/8 官方
  *   在前无先例、官方标注先例 CodePilot/opencode）——v1 裸 id 平铺「选
  *   anthropic 不知官方还是自定义」的混淆源拔除；
- * - **自定义渠道腿**（六步表单）：渠道 id（slug 规约 + 保留字/撞名校验）→
- *   协议二选（wire format 与渠道正交——Anthropic 兼容/OpenAI 兼容）→
- *   Base URL → API key → 模型清单（端点拉取〔C-2 件供数〕/手填兜底）→
- *   可选 headers（鉴权材料禁入——警示语）→ confirm 全值回执；
+ * - **自定义渠道腿**（R195 六步折两屏：五字段 `form` 表单〔渠道 id（slug 规约
+ *   + 保留字/撞名校验）／协议闭集（wire format 与渠道正交——Anthropic 兼容/
+ *   OpenAI 兼容）／Base URL／API key／名称〕+ 模型清单步〔端点拉取〔C-2 件供数〕
+ *   /手填兜底〕→ 可选 headers（鉴权材料禁入——警示语）→ confirm 全值回执）；
  * - **写序定死**（凭证行先、settings 后——04 §9 ⑥ 2026-09-28 裁决）：settings
  *   语义上引用凭证供血；反向则 provider 在册恒 unconfigured 更迷惑。任一侧
  *   失败 outro 诚实呈「半应用」态与补齐路径；
@@ -35,10 +35,29 @@
  *   同门 registrationOk）/ headers 面三修（#4 无当前值不记清除 · #5 坏形重问
  *   + hint 点名 · #27 全角逗号/冒号容忍）/ 自定义桶 ✓ 同锚（#15）/ 删除腿
  *   别名行提醒（#16）/ 半应用指路可达（#24）/ 手填清单换行分隔（#28）/
- *   key 内嵌换行拒（#29）/ Base URL try-parse 真校验（#31）。
+ *   key 内嵌换行拒（#29）/ Base URL try-parse 真校验（#31）；
+ * - **逐级返回**（R193——2026-12-03 TUI 对标 Codex 批 Wave 5）：各法 esc 回
+ *   `WIZARD_BACK` 哨兵，流程侧按层路由——各腿以步序状态机承接「回上一步」
+ *   （已录值 value 带回），腿首步 esc 回分桶选单重问；首问 esc / q / ctrl+c =
+ *   中止出 outro。首问原 intro 两行迁 `description`；子层问句携 `nested`；
+ *   既有自定义渠道子选单增首项「设为当前渠道」（跳过表单——选模型即用）；
+ * - **API key 录入屏与结果态**（R194）：官方腿录入 = 圆角录入盒（placeholder
+ *   位）+ required 空提交留框重问红字「API key 不能为空」（原 outro「未配置」
+ *   路退役）+ env 在场呈「检测到环境变量 <NAME>」（只读名不回显值）；env 遮蔽
+ *   confirm 缺省否；saveBinding 失败回录入相保留 buffer 可重试（不进探针直至
+ *   成功）；成功 outro 携 tone 'success'（首行 ✓ + 两段通用提醒）；「部分完成」
+ *   路维持 outro；confirm 全值回执步保留并登记有意分歧。
  */
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js'; // host → llm 既有边（工厂定义件类型真源）
-import type { WizardPrompter } from '../channels/index.js'; // 公开面三名纪律（index 直达）
+import type {
+  WizardBack,
+  WizardFormField,
+  WizardFormRequest,
+  WizardPrompter,
+  WizardSelectItem,
+} from '../channels/index.js'; // 公开面三名纪律（index 直达）
+// 逐级返回哨兵（R193——值导出：流程侧各步判 BACK 与中止分立；host → channels 既有边）
+import { WIZARD_BACK } from '../channels/index.js';
 import type { ChannelModelsRequest, ChannelModelsResult } from './channel-models-fetch.js';
 // 渠道 id slug 规约单源（R-2 D4 裁决：host 域共享常量——settings 读侧同判据双消费）
 import { CUSTOM_CHANNEL_ID_RE } from './settings-store.js';
@@ -84,6 +103,12 @@ export interface SetupWizardDeps {
   readonly credentialReadyOf?: (providerId: string) => boolean;
   /** env 遮蔽判据（官方腿预警用——自定义腿不问：env 不供血自定义渠道） */
   readonly envShadowed: (providerId: string) => boolean;
+  /**
+   * env 键名取值器（R194 录入屏 env 提示——「检测到环境变量 <NAME>」只呈名）：
+   * 装配位接 providerApiKeyEnvNames 首键；**只读名、值不进本面**（env 值预填
+   * buffer 不采——只读 preview 另呈）。缺席 = 无 env 提示行。
+   */
+  readonly apiKeyEnvNameOf?: (providerId: string) => string | undefined;
   /** 落绑定行（runCredentialsCommand 单源路由——行名 = providerId） */
   readonly saveBinding: (providerId: string, apiKey: string) => SetupWizardSaveResult;
   /** 删绑定行（删除腿——写序第一步；缺席容忍折档由装配位定义） */
@@ -131,7 +156,8 @@ const OFFICIAL_PREFIX = 'official:';
 const CUSTOM_PREFIX = 'custom:';
 /** 「+ 新建自定义渠道」尾项哨兵 id */
 const NEW_CUSTOM_ID = '__new_custom__';
-/** 既有自定义渠道子选单哨兵 */
+/** 既有自定义渠道子选单哨兵（R193——首项「设为当前渠道」+ 既有编辑 / 删除） */
+const ENTRY_USE_CURRENT = '__entry_use_current__';
 const ENTRY_EDIT = '__entry_edit__';
 const ENTRY_DELETE = '__entry_delete__';
 /** 模型清单步二选哨兵 */
@@ -151,6 +177,24 @@ function protocolLabel(protocol: CustomProviderProtocol): string {
 
 /** 中止收场行（Esc/拒确认——保存前零改动的诚实回执） */
 const ABORT_LINES = ['向导已退出——未保存任何改动（可 /setup 重开）'] as const;
+
+/**
+ * 腿收场信号（R193 逐级返回）：`'back'` = 用户按 esc 要回上一级（调用位重问
+ * 上层问句——分桶选单 / 子选单）；`'done'` = 本腿已 outro 收场（成功 / 中止 /
+ * 半应用）。
+ */
+type LegOutcome = 'back' | 'done';
+
+/** 是否为逐级返回哨兵（流程侧各步判别位——与 undefined〔中止〕分立） */
+function isBack(value: unknown): value is WizardBack {
+  return value === WIZARD_BACK;
+}
+
+/** 中止收场共尾（各取消位——返回腿信号 'done'） */
+async function abortLeg(p: WizardPrompter): Promise<LegOutcome> {
+  await abortOut(p);
+  return 'done';
+}
 
 /**
  * 剥整行粘贴前缀（容错单源）：`export VAR=` 前缀 + 包裹引号（shell 配置
@@ -184,28 +228,51 @@ function safeCall(action: () => SetupWizardSaveResult): SetupWizardSaveResult {
   }
 }
 
+/** 渠道就绪判据（✓ 同锚——credentialReadyOf 注入位，缺席回退绑定行近似） */
+function configuredOf(deps: SetupWizardDeps, providerId: string): boolean {
+  return deps.credentialReadyOf !== undefined
+    ? deps.credentialReadyOf(providerId)
+    : deps.currentApiKeyOf?.(providerId) !== undefined;
+}
+
 /**
- * 向导主流程 v2（装配位消费）：intro → 分桶选单（官方/自定义/+ 新建）→
+ * 向导主流程 v2（装配位消费）：分桶选单（顶层——原 intro 两行迁 description）→
  * 官方腿（遮蔽预警 → key 明文录入 → confirm 全值 → 落行 → 可选探针）/
- * 既有自定义渠道（编辑重入 / 删除按写序）/ 新建腿（六步表单 → 写序落库 →
- * 活注册 → 切模型问句）→ outro 回执。
+ * 既有自定义渠道（子选单：设为当前渠道 / 编辑重入 / 删除按写序）/ 新建腿
+ * （表单 → 写序落库 → 活注册 → 切模型问句）→ outro 回执。
+ *
+ * 逐级返回（R193）：各腿回 `'back'` = 回到分桶选单重问（首问 esc = 中止出
+ * outro）；`q`/ctrl+c/外部收屏的 undefined = 中止。
  */
 export async function runSetupWizard(deps: SetupWizardDeps): Promise<void> {
   const p = deps.prompter;
-  p.intro('模型配置向导', [
-    '选渠道 → 录 API key → 立即生效（官方渠道与自定义网关同权）',
-    'esc 任意步退出（保存前零改动）',
-  ]);
+  for (;;) {
+    const selected = await askBucket(deps, p);
+    if (selected === undefined || isBack(selected)) return void (await abortOut(p));
+    if (selected === NEW_CUSTOM_ID) {
+      if ((await customFormLeg(deps, p)) === 'back') continue; // 新建腿返回 → 回分桶选单
+      return;
+    }
+    if (selected.startsWith(CUSTOM_PREFIX)) {
+      if ((await customEntryLeg(deps, p, selected.slice(CUSTOM_PREFIX.length))) === 'back') continue;
+      return;
+    }
+    if (selected.startsWith(OFFICIAL_PREFIX)) {
+      const info = deps.providers.find((candidate) => `${OFFICIAL_PREFIX}${candidate.id}` === selected);
+      if (info === undefined) return void (await abortOut(p)); // 防御位（选单项即目录派生）
+      if ((await officialLeg(deps, p, info)) === 'back') continue;
+      return;
+    }
+    return void (await abortOut(p)); // 防御位（未知前缀零静默）
+  }
+}
 
-  // —— ① 分桶选单（官方桶在前——内置目录装配序；自定义桶既有列表 + 新建尾项）——
+/** 分桶选单（顶层问句——重问锚点：各腿 esc 返回至此） */
+async function askBucket(deps: SetupWizardDeps, p: WizardPrompter): Promise<string | WizardBack | undefined> {
   // ✓ 判据 R-3 同锚：credentialReadyOf 注入位与 /status 同一 modelCredentialStatus
   // 判据（env ∨ 绑定行——含遮蔽语义）；缺席回退 currentApiKeyOf 绑定性近似
-  const configuredOf = (providerId: string): boolean =>
-    deps.credentialReadyOf !== undefined
-      ? deps.credentialReadyOf(providerId)
-      : deps.currentApiKeyOf?.(providerId) !== undefined;
   const officialItems = deps.providers.map((info) => {
-    const configured = configuredOf(info.id);
+    const configured = configuredOf(deps, info.id);
     const isCurrent = deps.currentProvider === info.id; // （当前）标记——重入光标位之外的可视锚
     return {
       id: `${OFFICIAL_PREFIX}${info.id}`,
@@ -219,7 +286,7 @@ export async function runSetupWizard(deps: SetupWizardDeps): Promise<void> {
     id: `${CUSTOM_PREFIX}${id}`,
     // #15：✓ 判据与官方桶同锚（configuredOf 复用——credentialReadyOf 注入或
     // 绑定行回退，修前自定义桶恒无标记与官方桶呈现不一致）
-    label: `${def.name !== undefined ? `${def.name}（${id}）` : id}${configuredOf(id) ? ' ✓' : ''}${
+    label: `${def.name !== undefined ? `${def.name}（${id}）` : id}${configuredOf(deps, id) ? ' ✓' : ''}${
       deps.currentProvider === id ? '（当前）' : ''
     }`,
     desc: `${protocolLabel(def.protocol)} · ${def.baseUrl} · 模型 ${def.models.length} 个`,
@@ -233,7 +300,7 @@ export async function runSetupWizard(deps: SetupWizardDeps): Promise<void> {
           ? `${CUSTOM_PREFIX}${deps.currentProvider}`
           : undefined
       : undefined;
-  const selected = await p.select({
+  return p.select({
     title: '选择模型渠道',
     // 桶序（UX 对标批 2026-09-30）：自定义桶（既有 + 新建尾项）第一、官方桶
     // 在后——用户令；官方桶各行带「官方 ·」标注补辨识
@@ -247,123 +314,228 @@ export async function runSetupWizard(deps: SetupWizardDeps): Promise<void> {
       ...officialItems,
     ],
     note: '自定义渠道 = 中转站/兼容网关（保存在 settings.json）；官方渠道 = 内置',
+    // 首问说明块（R193——原 intro 两行迁此：头行下 dim 呈；顶层无 nested 位）
+    description: [
+      '选渠道 → 录 API key → 立即生效（官方渠道与自定义网关同权）',
+      'esc 返回上一步（首问 esc 退出）；ctrl+c 退出向导——保存前零改动',
+    ],
     ...(preselectId !== undefined ? { preselect: preselectId } : {}),
   });
-  if (selected === undefined) return void (await abortOut(p));
-
-  if (selected === NEW_CUSTOM_ID) return void (await customFormLeg(deps, p));
-  if (selected.startsWith(CUSTOM_PREFIX))
-    return void (await customEntryLeg(deps, p, selected.slice(CUSTOM_PREFIX.length)));
-  if (selected.startsWith(OFFICIAL_PREFIX)) {
-    const info = deps.providers.find((candidate) => `${OFFICIAL_PREFIX}${candidate.id}` === selected);
-    if (info === undefined) return void (await abortOut(p)); // 防御位（选单项即目录派生）
-    return void (await officialLeg(deps, p, info));
-  }
-  return void (await abortOut(p)); // 防御位（未知前缀零静默）
 }
 
-/* ---------------- 官方腿（内置渠道——三步：预警 → key → 落行+探针） ---------------- */
+/* ---------------- 官方腿（内置渠道——预警 → key 录入 → confirm → 落行+探针） ---------------- */
 
-/** 官方渠道配置腿：env 遮蔽预警 → key 全明文录入 → confirm 全值 → saveBinding → 可选探针 */
-async function officialLeg(deps: SetupWizardDeps, p: WizardPrompter, info: SetupWizardProviderInfo): Promise<void> {
+/** 官方腿步序（R193 逐级返回状态机——各步 esc 回上一步；首步 esc 回分桶） */
+type OfficialStep = 'env' | 'key' | 'confirm';
+
+/**
+ * 官方渠道配置腿：env 遮蔽预警 → key 全明文录入 → confirm 全值 → saveBinding
+ * → 可选探针 → outro。逐级返回：预警 / 录入步 esc → 分桶；保存 confirm esc →
+ * 回录入相（已录值带回）。
+ */
+async function officialLeg(
+  deps: SetupWizardDeps,
+  p: WizardPrompter,
+  info: SetupWizardProviderInfo,
+): Promise<LegOutcome> {
   const providerId = info.id;
+  let step: OfficialStep = deps.envShadowed(providerId) ? 'env' : 'key';
+  /** 本次录入原始串（回录入相时 value 带回——保留 buffer） */
+  let typedRaw = '';
+  let apiKey = '';
+  /** 回录入相的红字（required 空提交 / saveBinding 失败——任一新录入清除） */
+  let entryError: string | undefined;
+  // env 提示位（R194）：env 在场时录入屏呈「检测到环境变量 <NAME>」——只呈名不呈值
+  const envName = deps.envShadowed(providerId) ? deps.apiKeyEnvNameOf?.(providerId) : undefined;
 
-  // env 遮蔽预警（host 域行 env 优先——绑定行将被遮蔽的先验告知）
-  if (deps.envShadowed(providerId)) {
-    const goOn = await p.confirm({
-      title: `${providerId} 的 API key 环境变量已设置——环境变量优先，这里保存的 key 不会生效。仍要保存？`,
-      defaultYes: true,
-    });
-    if (goOn !== true) return void (await abortOut(p));
-  }
-
-  // key 全明文录入（当前值完整回显；空录入 = 沿用）
-  const currentApiKey = deps.currentApiKeyOf?.(providerId);
-  const typed = await p.text({
-    title: `${providerId} API key`,
-    hint: '整行粘贴可带 export 前缀（自动剥除）；留空 = 沿用当前值',
-    ...(currentApiKey !== undefined ? { preview: currentApiKey } : {}),
-  });
-  if (typed === undefined) return void (await abortOut(p));
-  const stripped = stripExportPrefix(typed).trim();
-  let apiKey: string;
-  if (stripped === '') {
-    if (currentApiKey === undefined) {
-      await p.outro('未配置', ['未录入 API key——未保存任何改动（可 /setup 重开再试）']);
-      return;
-    }
-    apiKey = currentApiKey;
-  } else {
-    apiKey = stripped;
-  }
-
-  // confirm 全值直呈（全明文翻裁——所见即所存）
-  const yes = await p.confirm({
-    title: `保存 ${providerId} 的 API key？`,
-    lines: [
-      `key：${apiKey}`,
-      `渠道：${info.name}${info.baseUrl !== undefined ? `（${info.baseUrl}）` : ''}`,
-      apiKey === currentApiKey ? '（与已保存的值相同——不改动）' : '（新值——保存后立即生效，无需重启）',
-    ],
-    defaultYes: true,
-  });
-  if (yes !== true) return void (await abortOut(p));
-  const saved = safeCall(() => deps.saveBinding(providerId, apiKey));
-  if (!saved.ok) {
-    await p.outro('保存失败', [saved.text, '未保存任何改动（可 /setup 重开再试）']);
-    return;
-  }
-
-  // 可选步：连通微探针（失败不阻断只建议——横切律 8）
-  const probeModel = deps.probeModelOf?.(providerId);
-  let verifyNote: string;
-  if (deps.probe === undefined || probeModel === undefined) {
-    verifyNote = '连通性未验证——暂无模型可试，发第一条消息即可验证';
-  } else {
-    const wantVerify = await p.confirm({
-      title: `现在验证连通？（向 ${probeModel} 发一条最小测试请求）`,
-      defaultYes: false,
-    });
-    if (wantVerify === true) {
-      // R-3 busy：探针短等步即时反馈（finally 恒清——D6）
-      const clearBusy = showBusy(p, `正在探测 ${providerId}…`);
-      let result: SetupWizardProbeResult;
-      try {
-        result = await deps.probe(providerId, apiKey);
-      } finally {
-        clearBusy();
+  for (;;) {
+    if (step === 'env') {
+      // env 遮蔽预警（host 域行 env 优先——绑定行将被遮蔽的先验告知；R194 缺省否——防误触改配置）
+      const goOn = await p.confirm({
+        title: `${providerId} 的 API key 环境变量已设置——环境变量优先，这里保存的 key 不会生效。仍要保存？`,
+        defaultYes: false,
+        nested: true,
+      });
+      if (isBack(goOn)) return 'back';
+      if (goOn !== true) return abortLeg(p);
+      step = 'key';
+    } else if (step === 'key') {
+      // API key 录入屏（R194 圆角录入盒：placeholder 在场 = 盒形；required 空提交留框
+      // 重问；当前值完整回显 preview、空录入 = 沿用；env 提示只读名）
+      const currentApiKey = deps.currentApiKeyOf?.(providerId);
+      const typed = await p.text({
+        title: `${providerId} API key`,
+        placeholder: '粘贴或输入 API key',
+        required: true,
+        hint: '整行粘贴可带 export 前缀（自动剥除）；留空 = 沿用当前值',
+        nested: true,
+        ...(typedRaw !== '' ? { value: typedRaw } : {}),
+        ...(currentApiKey !== undefined ? { preview: currentApiKey } : {}),
+        ...(envName !== undefined ? { envName } : {}),
+        ...(entryError !== undefined ? { error: entryError } : {}),
+      });
+      entryError = undefined; // 任一新录入清除上次错因
+      if (isBack(typed)) return 'back';
+      if (typed === undefined) return abortLeg(p);
+      const stripped = stripExportPrefix(typed).trim();
+      if (stripped === '') {
+        if (currentApiKey === undefined) {
+          // required 且无 preview 时空提交：红字「API key 不能为空」留框重问（原 outro
+          // 「未配置」路退役——R194）
+          entryError = 'API key 不能为空';
+          typedRaw = '';
+          continue;
+        }
+        apiKey = currentApiKey;
+        typedRaw = '';
+      } else {
+        apiKey = stripped;
+        typedRaw = typed;
       }
-      verifyNote = result.ok
-        ? `连通验证通过（${probeModel} 返回正常）`
-        : `连通性未验证：${result.detail}（配置已保存——可 /setup 重新检测，或发首条消息检验）`;
+      step = 'confirm';
     } else {
-      verifyNote = '连通性未验证（已跳过）';
+      // confirm 全值直呈（全明文翻裁——所见即所存；回执步保留并登记有意分歧——R194）
+      const yes = await p.confirm({
+        title: `保存 ${providerId} 的 API key？`,
+        lines: [
+          `key：${apiKey}`,
+          `渠道：${info.name}${info.baseUrl !== undefined ? `（${info.baseUrl}）` : ''}`,
+          apiKey === deps.currentApiKeyOf?.(providerId)
+            ? '（与已保存的值相同——不改动）'
+            : '（新值——保存后立即生效，无需重启）',
+        ],
+        defaultYes: true,
+        nested: true,
+      });
+      if (isBack(yes)) {
+        step = 'key'; // 返回录入相（已录值带回）
+        continue;
+      }
+      if (yes !== true) return abortLeg(p);
+      const saved = safeCall(() => deps.saveBinding(providerId, apiKey));
+      if (!saved.ok) {
+        // 保存失败回录入相（R194）：保留 buffer + 红字 error 可重试——不进探针直至成功
+        entryError = saved.text;
+        step = 'key';
+        continue;
+      }
+
+      // 可选步：连通微探针（失败不阻断只建议——横切律 8）
+      const probeModel = deps.probeModelOf?.(providerId);
+      let verifyNote: string;
+      if (deps.probe === undefined || probeModel === undefined) {
+        verifyNote = '连通性未验证——暂无模型可试，发第一条消息即可验证';
+      } else {
+        const wantVerify = await p.confirm({
+          title: `现在验证连通？（向 ${probeModel} 发一条最小测试请求）`,
+          defaultYes: false,
+          nested: true,
+        });
+        if (wantVerify === true) {
+          // R-3 busy：探针短等步即时反馈（finally 恒清——D6）
+          const clearBusy = showBusy(p, `正在验证 ${providerId} 连通性——此步不可取消，请稍候`);
+          let result: SetupWizardProbeResult;
+          try {
+            result = await deps.probe(providerId, apiKey);
+          } finally {
+            clearBusy();
+          }
+          verifyNote = result.ok
+            ? `连通验证通过（${probeModel} 返回正常）`
+            : `连通性未验证：${result.detail}（配置已保存——可 /setup 重新检测，或发首条消息检验）`;
+        } else {
+          verifyNote = '连通性未验证（已跳过）';
+        }
+      }
+
+      // 成功态 outro（R194 tone 'success'：首行 ✓ + dim 说明 + 两段通用提醒——审批策略指路）
+      await p.outro(
+        `✓ ${providerId} API key 已配置`,
+        [
+          saved.text,
+          verifyNote,
+          '工具调用前的审批策略可在 `/permissions` 查看与调整。',
+          '随时 `/setup` 重配；`ctrl+x m` 或 `/model` 随时换模型。',
+        ],
+        'success',
+      );
+      return 'done';
     }
   }
-
-  await p.outro('配置完成', [saved.text, verifyNote]);
 }
 
-/* ---------------- 既有自定义渠道腿（子选单：编辑重入 / 删除） ---------------- */
+/* ---------------- 既有自定义渠道腿（子选单：设为当前渠道 / 编辑重入 / 删除） ---------------- */
 
-/** 既有自定义渠道入口：编辑 / 删除 / 返回选单 */
-async function customEntryLeg(deps: SetupWizardDeps, p: WizardPrompter, id: string): Promise<void> {
-  const def = deps.customChannels[id];
-  if (def === undefined) return void (await abortOut(p)); // 防御位（清单派生项）
-  const action = await p.select({
-    title: `自定义渠道 ${def.name !== undefined ? `${def.name}（${id}）` : id}`,
-    items: [
-      { id: ENTRY_EDIT, label: '编辑配置', desc: '带当前值重走表单（改 key / 补模型清单等）' },
-      { id: ENTRY_DELETE, label: '删除渠道', desc: '保存的 API key 与 settings 配置同删——不可恢复' },
-    ],
-  });
-  if (action === undefined) return void (await abortOut(p));
-  if (action === ENTRY_EDIT) return void (await customFormLeg(deps, p, { id, def }));
-  if (action === ENTRY_DELETE) return void (await deleteCustomLeg(deps, p, id));
-  return void (await abortOut(p));
+/**
+ * 既有自定义渠道入口（R193 子选单三段）：首项「设为当前渠道（跳过表单——选
+ * 模型即用）」直进切模型问句；编辑重入；删除。子选单 esc → 回分桶选单；编辑
+ * 腿内 esc → 回子选单重问。
+ */
+async function customEntryLeg(deps: SetupWizardDeps, p: WizardPrompter, id: string): Promise<LegOutcome> {
+  for (;;) {
+    const def = deps.customChannels[id];
+    if (def === undefined) return abortLeg(p); // 防御位（清单派生项）
+    const action = await p.select({
+      title: `自定义渠道 ${def.name !== undefined ? `${def.name}（${id}）` : id}`,
+      nested: true,
+      items: [
+        { id: ENTRY_USE_CURRENT, label: '设为当前渠道', desc: '跳过表单——选模型即用' },
+        { id: ENTRY_EDIT, label: '编辑配置', desc: '带当前值重走表单（改 key / 补模型清单等）' },
+        { id: ENTRY_DELETE, label: '删除渠道', desc: '保存的 API key 与 settings 配置同删——不可恢复' },
+      ],
+    });
+    if (isBack(action)) return 'back';
+    if (action === undefined) return abortLeg(p);
+    if (action === ENTRY_USE_CURRENT) return useCurrentLeg(deps, p, id, def);
+    if (action === ENTRY_EDIT) {
+      if ((await customFormLeg(deps, p, { id, def })) === 'back') continue; // 表单 esc → 回子选单
+      return 'done';
+    }
+    if (action === ENTRY_DELETE) return deleteCustomLeg(deps, p, id);
+    return abortLeg(p);
+  }
 }
 
-/* ---------------- 自定义渠道表单腿（新建 / 编辑重入共用六步） ---------------- */
+/**
+ * 「设为当前渠道」腿（R193——跳过表单直进切模型问句并落 currentProvider：
+ * 切模型即换当前渠道）。渠道未配 key 时问句附诚实提醒；模型清单空 → 指路
+ * 编辑配置；问句 esc → 回子选单；选模型 esc → 回问句。
+ */
+async function useCurrentLeg(
+  deps: SetupWizardDeps,
+  p: WizardPrompter,
+  id: string,
+  def: CustomProviderDef,
+): Promise<LegOutcome> {
+  if (def.models.length === 0) {
+    await p.outro('无法切换', [`渠道 ${id} 还没有模型清单——选「编辑配置」补填后再来切换`]);
+    return 'done';
+  }
+  for (;;) {
+    const lines = [`该渠道有 ${def.models.length} 个模型可选——切换后下一轮对话起生效`];
+    if (!configuredOf(deps, id)) {
+      lines.push('注意：该渠道还没有可用的 API key——切过去后发消息会失败，可先「编辑配置」录入');
+    }
+    const wantSwitch = await p.confirm({ title: `切换到 ${id} 的模型？`, lines, defaultYes: true, nested: true });
+    if (isBack(wantSwitch)) return 'back';
+    if (wantSwitch !== true) {
+      await p.outro('未切换', ['未切换——ctrl+p 随时可换']);
+      return 'done';
+    }
+    const chosen = await p.select({
+      title: `选 ${id} 的模型`,
+      nested: true,
+      items: def.models.map((model) => ({ id: model, label: `${id}/${model}` })),
+    });
+    if (isBack(chosen)) continue; // 选模型 esc → 回切换问句
+    if (chosen === undefined) return abortLeg(p);
+    deps.switchModel(`${id}/${chosen}`);
+    await p.outro('已切换模型', [`已切换模型：${id}/${chosen}（下一轮对话起生效）`, 'ctrl+p 随时可换']);
+    return 'done';
+  }
+}
+
+/* ---------------- 自定义渠道表单腿（新建 / 编辑重入共用） ---------------- */
 
 /** 表单产物（confirm 回执与落库的值集） */
 interface CustomChannelDraft {
@@ -375,216 +547,354 @@ interface CustomChannelDraft {
   readonly headersClearedFrom?: number;
 }
 
+/** 表单腿步序（R195——六步折两屏：form + 模型清单步；headers 可选步与 confirm 全值维持） */
+type CustomStep = 'form' | 'models' | 'headersAsk' | 'headers' | 'saveConfirm';
+
+/** 表单字段 id（回值表键——与 04 §9 ⑥ 条目键面对齐） */
+const FIELD_ID = 'id';
+const FIELD_PROTOCOL = 'protocol';
+const FIELD_BASE_URL = 'baseUrl';
+const FIELD_API_KEY = 'apiKey';
+const FIELD_NAME = 'name';
+
+/** 协议闭集选项（表单闭集字段——枚举真源在 llm 域工厂，此处人面标签） */
+const PROTOCOL_OPTIONS: readonly WizardSelectItem[] = [
+  { id: 'anthropic-messages', label: 'Anthropic 兼容', desc: 'Claude 系端点——x-api-key 头；Base URL 填根地址' },
+  { id: 'openai-completions', label: 'OpenAI 兼容', desc: 'GPT 系端点——Bearer 头；Base URL 通常填到 /v1' },
+];
+
 /**
- * 自定义渠道表单：渠道 id（新建时）→ 协议 → Base URL → API key → 模型清单
- * （拉取/手填）→ 可选 headers → confirm 全值 → 写序落库 → 活注册 → 切模型问句。
- * existing 在场 = 编辑重入（表单各步带当前值；id 固定不可改）。
+ * 表单字段集（R195——五字段三必填：渠道 id*／协议*／Base URL*／API key／名称）：
+ * 编辑重入 id 固定不可改（省略 id 字段，题面点名）；闭集协议字段呈选项切换。
+ */
+function formFieldsOf(existing: { readonly id: string } | undefined): readonly WizardFormField[] {
+  return [
+    ...(existing === undefined ? [{ id: FIELD_ID, label: '渠道 id', required: true, placeholder: 'my-relay' }] : []),
+    { id: FIELD_PROTOCOL, label: '协议', required: true, options: PROTOCOL_OPTIONS },
+    { id: FIELD_BASE_URL, label: 'Base URL', required: true, placeholder: 'https://gw.example.com/v1' },
+    { id: FIELD_API_KEY, label: 'API key', placeholder: 'sk-…（可留空——以后再录）' },
+    { id: FIELD_NAME, label: '名称', placeholder: '可选——展示名' },
+  ];
+}
+
+/** 表单初值（编辑重入 = 当前值回填；新建 = 空） */
+function formValuesOf(
+  deps: SetupWizardDeps,
+  existing: { readonly id: string; readonly def: CustomProviderDef } | undefined,
+): Readonly<Record<string, string>> {
+  if (existing === undefined) return {};
+  return {
+    [FIELD_PROTOCOL]: existing.def.protocol,
+    [FIELD_BASE_URL]: existing.def.baseUrl,
+    [FIELD_API_KEY]: deps.currentApiKeyOf?.(existing.id) ?? '',
+    [FIELD_NAME]: existing.def.name ?? '',
+  };
+}
+
+/**
+ * 表单值语义校验（流程侧——单字段坏形以表单内红字 error 呈现、重问同一表单；
+ * 面板侧只拦必填空）：回字段级错因表；undefined = 全好。id 步判据三腿
+ * （slug 规约 / 内置目录保留字 / 既有 customChannels）与 #31 Base URL 真校验、
+ * #29 key 内嵌换行拒沿旧律。
+ */
+function validateChannelFields(
+  deps: SetupWizardDeps,
+  values: Readonly<Record<string, string>>,
+  existing: { readonly id: string } | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const errors: Record<string, string> = {};
+  if (existing === undefined) {
+    const trimmedId = (values[FIELD_ID] ?? '').trim();
+    if (trimmedId === '') errors[FIELD_ID] = '渠道 id 不能为空';
+    else if (!CUSTOM_CHANNEL_ID_RE.test(trimmedId)) {
+      errors[FIELD_ID] = `「${trimmedId}」格式不对——须以小写字母开头，只含小写字母/数字/连字符`;
+    } else if (deps.builtinProviderIds.includes(trimmedId)) {
+      errors[FIELD_ID] = `「${trimmedId}」与内置渠道重名——换一个`;
+    } else if (Object.hasOwn(deps.customChannels, trimmedId)) {
+      // 只认自有键（收官复审扫尾批冷读清偿）：渠道 id 词法允许 constructor——普通对象下标查出原型链成员
+      // 会把全新 id 误报「已存在」
+      errors[FIELD_ID] = `「${trimmedId}」已存在——选单里可编辑该渠道，或换个 id`;
+    }
+  }
+  const protocol = values[FIELD_PROTOCOL];
+  if (protocol !== 'anthropic-messages' && protocol !== 'openai-completions') {
+    errors[FIELD_PROTOCOL] = '协议取值不合法——选 Anthropic 兼容或 OpenAI 兼容';
+  }
+  const candidate = (values[FIELD_BASE_URL] ?? '').trim();
+  let urlOk = false;
+  try {
+    const parsedUrl = new URL(candidate);
+    urlOk = (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') && parsedUrl.hostname !== '';
+  } catch {
+    urlOk = false;
+  }
+  if (candidate === '') errors[FIELD_BASE_URL] = 'Base URL 不能为空';
+  else if (!urlOk) errors[FIELD_BASE_URL] = '须是完整 http(s) 地址，如 https://gw.example.com/v1';
+  if (/[\r\n]/.test(values[FIELD_API_KEY] ?? '')) {
+    // #29：key 值域拒内嵌换行（落凭证行后运行时炸英文 TypeError）
+    errors[FIELD_API_KEY] = 'key 不能含换行——去掉换行';
+  }
+  return Object.keys(errors).length > 0 ? errors : undefined;
+}
+
+/**
+ * 表单问句消费单源（R195 八法——可选法）：prompter 有 `form` 即同屏一次回值；
+ * 缺席（七法旧实装 / 假 prompter）自降级为逐步 text／select（字段序即步序；
+ * 必填空提交携 error 重问当前字段；任一步 esc = 返回上一级）。
+ */
+async function askForm(
+  p: WizardPrompter,
+  req: WizardFormRequest,
+): Promise<Readonly<Record<string, string>> | WizardBack | undefined> {
+  if (p.form !== undefined) return p.form(req);
+  const out: Record<string, string> = {};
+  let errors = req.errors;
+  for (const field of req.fields) {
+    const initial = req.values?.[field.id] ?? '';
+    if (field.options !== undefined) {
+      const chosen = await p.select({
+        title: field.label,
+        nested: req.nested,
+        items: field.options,
+        ...(initial !== '' ? { preselect: initial } : {}),
+        ...(errors?.[field.id] !== undefined ? { error: errors[field.id] } : {}),
+      });
+      if (isBack(chosen) || chosen === undefined) return chosen;
+      out[field.id] = chosen;
+      continue;
+    }
+    for (;;) {
+      const typed = await p.text({
+        title: field.label,
+        nested: req.nested,
+        ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+        ...(field.required !== undefined ? { required: field.required } : {}),
+        value: initial,
+        ...(errors?.[field.id] !== undefined ? { error: errors[field.id] } : {}),
+      });
+      if (isBack(typed) || typed === undefined) return typed;
+      if (field.required === true && typed.trim() === '') {
+        errors = { [field.id]: `${field.label} 不能为空` }; // 必填空提交重问当前字段
+        continue;
+      }
+      out[field.id] = typed;
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * 自定义渠道表单腿（R195 六步折两屏）：五字段 `form` 表单 → 模型清单步（拉取/
+ * 手填）→ 可选 headers → confirm 全值 → 写序落库 → 活注册 → 切模型问句。
+ * existing 在场 = 编辑重入（表单携当前值；id 固定不可改）。字段集存 API key 值
+ * （宿主凭证表绑定行）区别于 Codex 存 env 变量名——登记有意分歧；draft.def 其余
+ * 键（compat／samplingParams／reasoning／thinkingBudgets）透传律不变（04 §9 ⑥）。
+ * 逐级返回：form esc → 回调用位（新建 = 分桶；编辑 = 子选单）；模型清单步 esc →
+ * 回表单（已录值带回）；headers / confirm esc → 回上一步。
  */
 async function customFormLeg(
   deps: SetupWizardDeps,
   p: WizardPrompter,
   existing?: { readonly id: string; readonly def: CustomProviderDef },
-): Promise<void> {
-  // —— 渠道 id（新建时录——编辑重入固定）——
-  let id: string;
-  if (existing !== undefined) {
-    id = existing.id;
-    // R-1 编辑腿表单前复验（清单陈化窗纵深——开向导后 settings 被外改的防御
-    // 位）：撞内置目录 id 的条目防御性拒入表单（分桶判据已排除撞名条入桶，
-    // 本位零成本兜缝；指路手编清除——撞名条向导全域不可见的清除径唯一）。
-    if (deps.builtinProviderIds.includes(id)) {
-      await p.outro('已退出', [`渠道 id ${id} 与内置渠道重名，这条配置不会生效——在 settings.json 里删掉它即可清除`]);
-      return;
-    }
-  } else {
-    // 渠道 id 步（R-3 体验批——坏形**重问当前步**不退出整向导：坏形/撞名/撞
-    // 既有动态 hint 点名再问；esc（undefined）仍是唯一退出径）
-    let idHint = '小写字母/数字/连字符，如 my-relay——之后用模型时写 my-relay/model-a';
-    id = '';
-    for (;;) {
-      const idTyped = await p.text({ title: '渠道 id', hint: idHint });
-      if (idTyped === undefined) return void (await abortOut(p)); // esc 退出
-      const trimmedId = idTyped.trim();
-      if (trimmedId === '') {
-        idHint = '未录入——输入渠道 id（esc 退出）';
-        continue;
-      }
-      if (!CUSTOM_CHANNEL_ID_RE.test(trimmedId)) {
-        idHint = `「${trimmedId}」格式不对——须以小写字母开头，只含小写字母/数字/连字符；重输或 esc 退出`;
-        continue;
-      }
-      if (deps.builtinProviderIds.includes(trimmedId)) {
-        idHint = `「${trimmedId}」与内置渠道重名——换一个；重输或 esc 退出`;
-        continue;
-      }
-      // 只认自有键（收官复审扫尾批冷读清偿）：渠道 id 词法允许 constructor——普通对象下标查出原型链成员
-      // 会把全新 id 误报「已存在」
-      if (Object.hasOwn(deps.customChannels, trimmedId)) {
-        idHint = `「${trimmedId}」已存在——选单里可编辑该渠道，或换个 id；重输或 esc 退出`;
-        continue;
-      }
-      id = trimmedId;
-      break;
-    }
+): Promise<LegOutcome> {
+  // R-1 编辑腿表单前复验（清单陈化窗纵深——开向导后 settings 被外改的防御
+  // 位）：撞内置目录 id 的条目防御性拒入表单（分桶判据已排除撞名条入桶，
+  // 本位零成本兜缝；指路手编清除——撞名条向导全域不可见的清除径唯一）。
+  if (existing !== undefined && deps.builtinProviderIds.includes(existing.id)) {
+    await rejectBuiltinCollision(p, existing.id);
+    return 'done';
   }
+  let step: CustomStep = 'form';
+  let values: Readonly<Record<string, string>> = formValuesOf(deps, existing);
+  let errors: Readonly<Record<string, string>> | undefined;
+  let models: readonly string[] = existing?.def.models ?? [];
+  let headers: Record<string, string> | undefined =
+    existing?.def.headers !== undefined ? { ...existing.def.headers } : undefined;
+  let headersClearedFrom: number | undefined;
 
-  // —— 协议二选（wire format 与渠道正交——用户批评①兑现）——
-  const currentProtocol = existing?.def.protocol;
-  const proto = await p.select({
-    title: '协议（网关兼容哪家 API——Anthropic 还是 OpenAI）',
-    items: [
-      { id: 'anthropic-messages', label: 'Anthropic 兼容', desc: 'Claude 系端点——x-api-key 头；Base URL 填根地址' },
-      { id: 'openai-completions', label: 'OpenAI 兼容', desc: 'GPT 系端点——Bearer 头；Base URL 通常填到 /v1' },
-    ],
-    note: '不确定？多数中转站/网关是 OpenAI 兼容；Claude 系代理（如官方 API 反代）选 Anthropic 兼容',
-    ...(currentProtocol !== undefined ? { preselect: currentProtocol } : {}),
-  });
-  if (proto !== 'anthropic-messages' && proto !== 'openai-completions') return void (await abortOut(p));
-  const protocol = proto;
-
-  // —— Base URL（R-3 坏形重问；空录入沿用当前值——preview 语义同律）——
-  const currentBaseUrl = existing?.def.baseUrl;
-  let urlHint =
-    protocol === 'anthropic-messages'
-      ? '根地址，如 https://gw.example.com（自动拼 /v1/models 拉清单）'
-      : '填到 /v1，如 https://gw.example.com/v1（自动拼 /models 拉清单）';
-  let baseUrl = '';
   for (;;) {
-    const urlTyped = await p.text({
-      title: 'Base URL',
-      hint: urlHint,
-      ...(currentBaseUrl !== undefined ? { preview: currentBaseUrl } : {}),
-    });
-    if (urlTyped === undefined) return void (await abortOut(p)); // esc 退出
-    const urlTrimmed = urlTyped.trim();
-    const candidate = urlTrimmed === '' && currentBaseUrl !== undefined ? currentBaseUrl : urlTrimmed;
-    if (candidate === '') {
-      urlHint = '未录入——填网关地址（esc 退出）';
-      continue;
-    }
-    // #31：前缀正则 → try-parse 真校验（空宿主「https://」与查询串形
-    // 「https://?q=1」的放行缝拔除：解析成功 + protocol 白名单 + hostname
-    // 非空三条件）
-    let urlOk = false;
-    try {
-      const parsedUrl = new URL(candidate);
-      urlOk = (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') && parsedUrl.hostname !== '';
-    } catch {
-      urlOk = false;
-    }
-    if (!urlOk) {
-      urlHint = `「${candidate}」须是完整 http(s) 地址，如 https://gw.example.com/v1——重填或 esc 退出`;
-      continue;
-    }
-    baseUrl = candidate;
-    break;
-  }
-
-  // —— API key（全明文——空录入沿用当前值；R-3 无当前值空录入重问；#29 内嵌
-  // 换行拒——坏形重问循环兜底：含换行的 key 落凭证行后运行时炸英文 TypeError）——
-  const currentApiKey = deps.currentApiKeyOf?.(id);
-  let apiKey = '';
-  {
-    const hasCurrent = currentApiKey !== undefined;
-    let keyHint = hasCurrent
-      ? '整行粘贴可带 export 前缀（自动剥除）；留空 = 沿用当前值'
-      : '整行粘贴可带 export 前缀（自动剥除）';
-    for (;;) {
-      const keyTyped = await p.text({
-        title: `${id} API key`,
-        hint: keyHint,
-        ...(hasCurrent ? { preview: currentApiKey } : {}),
+    if (step === 'form') {
+      const answer = await askForm(p, {
+        title: existing !== undefined ? `编辑渠道 ${existing.id}` : '自定义渠道',
+        nested: true,
+        fields: formFieldsOf(existing),
+        values,
+        ...(errors !== undefined ? { errors } : {}),
+        note: 'Base URL 填根地址（Anthropic 兼容）或到 /v1（OpenAI 兼容）——保存前会拉取/手填模型清单',
       });
-      if (keyTyped === undefined) return void (await abortOut(p)); // esc 退出
-      const strippedKey = stripExportPrefix(keyTyped).trim();
-      if (strippedKey === '') {
-        if (hasCurrent) {
-          apiKey = currentApiKey; // 空录入沿用当前值（有当前值不重问——原语义）
+      if (isBack(answer)) return 'back';
+      if (answer === undefined) return abortLeg(p);
+      // 流程侧语义校验：坏形以表单内红字呈现、焦点跳首坏字段（面板按 errors 键序）、重问同一表单
+      const found = validateChannelFields(deps, answer, existing);
+      if (found !== undefined) {
+        errors = found;
+        values = answer; // 已录值带回（不弃整场）
+        continue;
+      }
+      values = answer;
+      errors = undefined;
+      step = 'models';
+    } else if (step === 'models') {
+      // —— 模型清单（拉取/手填——拉取失败手填兜底不阻断；空清单可保存——合法
+      // 中间态，confirm 回执与终局 outro 点明补齐路径）——
+      const outcome = await modelsStep(
+        deps,
+        p,
+        {
+          baseUrl: values[FIELD_BASE_URL]!.trim(),
+          protocol: values[FIELD_PROTOCOL] as CustomProviderProtocol,
+          apiKey: (values[FIELD_API_KEY] ?? '').trim(),
+        },
+        existing?.def.models,
+      );
+      if (outcome === 'back') {
+        step = 'form'; // 模型清单步 esc → 回表单（已录值带回）
+        continue;
+      }
+      if (outcome === 'aborted') return 'done';
+      models = outcome.models;
+      step = 'headersAsk';
+    } else if (step === 'headersAsk') {
+      // —— 可选 headers（非标网关兜底——鉴权材料禁入警示；R-3 措辞随在场 +
+      // 空录入 = 清除、confirm 答否 = 不动）——
+      const currentHeaders = existing?.def.headers;
+      const headersPreview = currentHeaders !== undefined ? headersPreviewOf(currentHeaders) : undefined;
+      const wantHeaders = await p.confirm({
+        title: currentHeaders !== undefined ? '编辑/清除自定义请求头？' : '添加自定义请求头？',
+        nested: true,
+        lines: [
+          '一般不需要——上面填的 API key 已负责鉴权。',
+          '这里只填网关要求的额外请求头（如 X-Upstream）——别填 API key；内容会明文存进 settings.json。',
+          ...(currentHeaders !== undefined
+            ? [`当前（${Object.keys(currentHeaders).length} 条）：${headersPreview}`]
+            : []),
+        ],
+        defaultYes: false,
+      });
+      if (isBack(wantHeaders)) {
+        step = 'models';
+        continue;
+      }
+      if (wantHeaders === undefined) return abortLeg(p);
+      step = wantHeaders ? 'headers' : 'saveConfirm'; // confirm 答否 = 不动（保留当前值或缺席——R-3 裁决）
+    } else if (step === 'headers') {
+      const currentHeaders = existing?.def.headers;
+      const headersPreview = currentHeaders !== undefined ? headersPreviewOf(currentHeaders) : undefined;
+      let headersHint =
+        currentHeaders !== undefined
+          ? '如 X-Upstream: beta, X-Region: eu——留空 = 清除全部请求头'
+          : '如 X-Upstream: beta, X-Region: eu';
+      let back = false;
+      for (;;) {
+        const headersTyped = await p.text({
+          title: '请求头（"头名: 值" 逗号分隔）',
+          hint: headersHint,
+          nested: true,
+          ...(headers !== undefined && headers !== currentHeaders ? { value: headersPreviewOf(headers) } : {}),
+          ...(headersPreview !== undefined ? { preview: headersPreview } : {}),
+        });
+        if (isBack(headersTyped)) {
+          back = true;
           break;
         }
-        keyHint = '未录入——填网关的 API key（esc 退出）';
-        continue;
-      }
-      if (/[\r\n]/.test(strippedKey)) {
-        // #29：key 值域拒内嵌换行（trim 只剥首尾——内嵌换行仍在，点名重输）
-        keyHint = 'key 不能含换行——去掉换行重输（esc 退出）';
-        continue;
-      }
-      apiKey = strippedKey;
-      break;
-    }
-  }
-
-  // —— 模型清单（拉取/手填——拉取失败手填兜底不阻断；空清单可保存——合法
-  // 中间态，confirm 回执与终局 outro 点明补齐路径）——
-  const models = await modelsStep(deps, p, { baseUrl, protocol, apiKey }, existing?.def.models);
-  if (models === undefined) return; // modelsStep 内已收场（取消/坏形各自 outro）
-
-  // —— 可选 headers（非标网关兜底——鉴权材料禁入警示；R-3 措辞随在场 +
-  // 空录入 = 清除、confirm 答否 = 不动）——
-  const currentHeaders = existing?.def.headers;
-  const headersPreview =
-    currentHeaders !== undefined
-      ? Object.entries(currentHeaders)
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(', ')
-      : undefined;
-  const wantHeaders = await p.confirm({
-    title: currentHeaders !== undefined ? '编辑/清除自定义请求头？' : '添加自定义请求头？',
-    lines: [
-      '一般不需要——上面填的 API key 已负责鉴权。',
-      '这里只填网关要求的额外请求头（如 X-Upstream）——别填 API key；内容会明文存进 settings.json。',
-      ...(currentHeaders !== undefined ? [`当前（${Object.keys(currentHeaders).length} 条）：${headersPreview}`] : []),
-    ],
-    defaultYes: false,
-  });
-  if (wantHeaders === undefined) return void (await abortOut(p));
-  let headers: Record<string, string> | undefined = currentHeaders !== undefined ? { ...currentHeaders } : undefined;
-  let headersClearedFrom: number | undefined;
-  if (wantHeaders) {
-    let headersHint =
-      currentHeaders !== undefined
-        ? '如 X-Upstream: beta, X-Region: eu——留空 = 清除全部请求头'
-        : '如 X-Upstream: beta, X-Region: eu';
-    for (;;) {
-      const headersTyped = await p.text({
-        title: '请求头（"头名: 值" 逗号分隔）',
-        hint: headersHint,
-        ...(headersPreview !== undefined ? { preview: headersPreview } : {}),
-      });
-      if (headersTyped === undefined) return void (await abortOut(p)); // esc 退出
-      if (headersTyped.trim() === '') {
-        headers = undefined; // 空录入 = 清除（R-3——confirm 回执可核）
-        // #4：无当前值不记「清除」——「清除（原 0 条）」误导行拔除（无从清除）
-        headersClearedFrom = currentHeaders !== undefined ? Object.keys(currentHeaders).length : undefined;
+        if (headersTyped === undefined) return abortLeg(p);
+        if (headersTyped.trim() === '') {
+          headers = undefined; // 空录入 = 清除（R-3——confirm 回执可核）
+          // #4：无当前值不记「清除」——「清除（原 0 条）」误导行拔除（无从清除）
+          headersClearedFrom = currentHeaders !== undefined ? Object.keys(currentHeaders).length : undefined;
+          break;
+        }
+        const parsed = parseHeaders(headersTyped);
+        if (parsed === null) {
+          // #5：坏形重问当前步 + hint 点名格式错因（修前坏形静默折「保持当前
+          // 值」直进 confirm 无错因提示）
+          headersHint = '格式：K: V, K2: V2——每条须含冒号且键值非空（重输）';
+          continue;
+        }
+        headers = parsed;
+        headersClearedFrom = undefined;
         break;
       }
-      const parsed = parseHeaders(headersTyped);
-      if (parsed === null) {
-        // #5：坏形重问当前步 + hint 点名格式错因（修前坏形静默折「保持当前
-        // 值」直进 confirm 无错因提示）
-        headersHint = '格式：K: V, K2: V2——每条须含冒号且键值非空（重输或 esc 退出）';
+      if (back) {
+        step = 'headersAsk';
         continue;
       }
-      headers = parsed;
-      break;
+      step = 'saveConfirm';
+    } else {
+      // —— confirm 全值回执 ——（esc 回 headers 问句）
+      const id = existing?.id ?? values[FIELD_ID]!.trim();
+      const apiKey = (values[FIELD_API_KEY] ?? '').trim();
+      const draft = buildDraft(existing, {
+        id,
+        protocol: values[FIELD_PROTOCOL] as CustomProviderProtocol,
+        baseUrl: values[FIELD_BASE_URL]!.trim(),
+        models,
+        headers,
+        apiKey,
+        headersClearedFrom,
+        name: (values[FIELD_NAME] ?? '').trim(),
+      });
+      const yes = await saveConfirmAsk(p, draft);
+      if (isBack(yes)) {
+        step = 'headersAsk';
+        continue;
+      }
+      if (yes !== true) return abortLeg(p);
+      // 落库尾段：凭证行败 → 回表单（R194——自定义渠道保存失败同回表单：已录值
+      // 带回 + 红字落 API key 字段）；settings 败 = 「部分完成」路维持 outro
+      const outcome = await persistCustom(deps, p, draft);
+      if (typeof outcome === 'object') {
+        errors = { [FIELD_API_KEY]: outcome.retryError };
+        step = 'form';
+        continue;
+      }
+      return outcome;
     }
-  } // confirm 答否 = 不动（保留当前值或缺席——R-3 裁决）
+  }
+}
 
-  const draft: CustomChannelDraft = {
-    id,
+/** headers 对象 → 「K: V, K2: V2」预览串 */
+function headersPreviewOf(headers: Record<string, string>): string {
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(', ');
+}
+
+/** 编辑重入腿撞内置保留字的表单前复验收场（清单陈化窗纵深——R-1；指路手编清除） */
+async function rejectBuiltinCollision(p: WizardPrompter, id: string): Promise<void> {
+  await p.outro('已退出', [`渠道 id ${id} 与内置渠道重名，这条配置不会生效——在 settings.json 里删掉它即可清除`]);
+}
+
+/**
+ * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单只采五字段
+ * （id／协议／Base URL／API key／名称），`draft.def` 其余键（compat／
+ * samplingParams／samplingParamsByThinkingLevel／reasoning／thinkingBudgets）
+ * 编辑重入必透传——「向导编辑保存即静默清除手编键」是 R-3 name 丢键先例 bug
+ * 族的复发面，透传是防丢键义务非 UX 扩展。
+ */
+function buildDraft(
+  existing: { readonly def: CustomProviderDef } | undefined,
+  values: {
+    readonly id: string;
+    readonly protocol: CustomProviderProtocol;
+    readonly baseUrl: string;
+    readonly models: readonly string[];
+    readonly headers: Record<string, string> | undefined;
+    readonly apiKey: string;
+    readonly headersClearedFrom: number | undefined;
+    /** 名称（表单 name 字段——空串不写键；编辑重入回填后清空 = 删名） */
+    readonly name: string;
+  },
+): CustomChannelDraft {
+  return {
+    id: values.id,
     def: {
-      // 编辑重入透传展示名（R-3——修前真缺陷：draft 构造丢 existing.def.name，
-      // 编辑保存后渠道展示名回落 id；手编 settings 的 name 在向导路同样幸存）
-      ...(existing?.def.name !== undefined ? { name: existing.def.name } : {}),
-      protocol,
-      baseUrl,
-      models,
-      ...(headers !== undefined ? { headers } : {}),
-      // pi-8 批向导编辑腿透传律（04 §9 ⑥ pi-8 批注）：v1 向导不开采集步
-      // （compat 白名单/采样参自由形均手编 settings 面），但编辑保存必透传
-      // 新三键——「向导编辑保存即静默清除手编键」是 R-3 name 丢键先例 bug
-      // 族的复发面，透传是防丢键义务非 UX 扩展
+      ...(values.name !== '' ? { name: values.name } : {}),
+      protocol: values.protocol,
+      baseUrl: values.baseUrl,
+      models: values.models,
+      ...(values.headers !== undefined ? { headers: values.headers } : {}),
       ...(existing?.def.compat !== undefined ? { compat: existing.def.compat } : {}),
       ...(existing?.def.samplingParams !== undefined ? { samplingParams: existing.def.samplingParams } : {}),
       ...(existing?.def.samplingParamsByThinkingLevel !== undefined
@@ -595,11 +905,31 @@ async function customFormLeg(
       ...(existing?.def.reasoning !== undefined ? { reasoning: existing.def.reasoning } : {}),
       ...(existing?.def.thinkingBudgets !== undefined ? { thinkingBudgets: existing.def.thinkingBudgets } : {}),
     },
-    apiKey,
+    apiKey: values.apiKey,
     isNew: existing === undefined,
-    ...(headersClearedFrom !== undefined ? { headersClearedFrom } : {}),
+    ...(values.headersClearedFrom !== undefined ? { headersClearedFrom: values.headersClearedFrom } : {}),
   };
-  return void (await confirmAndSaveCustom(deps, p, draft));
+}
+
+/** 保存前 confirm 全值回执问句（新建 / 更新两题；附呈行 = 所录全值） */
+function saveConfirmAsk(p: WizardPrompter, draft: CustomChannelDraft): Promise<boolean | WizardBack | undefined> {
+  const { def, apiKey, isNew, headersClearedFrom } = draft;
+  return p.confirm({
+    title: `${isNew ? '保存' : '更新'}自定义渠道 ${draft.id}？`,
+    nested: true,
+    lines: [
+      ...(def.name !== undefined ? [`名称：${def.name}`] : []),
+      `协议：${protocolLabel(def.protocol)}`,
+      `Base URL：${def.baseUrl}`,
+      `API key：${apiKey}`,
+      `模型（${def.models.length} 个）：${def.models.length > 0 ? def.models.join(', ') : '（空——以后再运行 /setup 可以补填）'}`,
+      ...(def.headers !== undefined ? [`请求头：${headersPreviewOf(def.headers)}`] : []),
+      // 编辑腿清除 headers 的诚实回执行（R-3——清除可核）
+      ...(headersClearedFrom !== undefined ? [`请求头：清除（原 ${headersClearedFrom} 条）`] : []),
+      isNew ? '写入：API key + settings.json（渠道定义）——保存后立即生效' : '',
+    ].filter((line) => line !== ''),
+    defaultYes: true,
+  });
 }
 
 /**
@@ -628,170 +958,163 @@ function parseHeaders(raw: string): Record<string, string> | undefined | null {
   return entries.length > 0 ? Object.fromEntries(entries) : null;
 }
 
+/** 模型清单步结算：{ models } 好形 / 'back' 返回上一级 / 'aborted' 已中止收场 */
+type ModelsStepOutcome = { readonly models: readonly string[] } | 'back' | 'aborted';
+
 /**
  * 模型清单步：拉取/手填二选 → 拉取（C-2 件）成功转 multiselect 勾选、失败
- * 附原因落手填；手填逗号分隔。回 undefined = 上游已收场。
+ * 附原因落手填；手填逗号分隔。逐级返回（R193）：「拉取/手填」二选 esc → 回
+ * 上一级（API key 步）；步内各问 esc → 回二选重问。
  */
 async function modelsStep(
   deps: SetupWizardDeps,
   p: WizardPrompter,
   req: ChannelModelsRequest,
   existingModels?: readonly string[],
-): Promise<readonly string[] | undefined> {
-  const how = await p.select({
-    title: '模型清单',
-    items: [
-      { id: MODELS_FETCH, label: '从网关拉取', desc: `从网关拉取模型列表（只发鉴权头，8s 超时；失败转手填）` },
-      { id: MODELS_MANUAL, label: '手动填写', desc: '逗号分隔模型 id——拉取失败时手填' },
-    ],
-    ...(existingModels !== undefined && existingModels.length > 0
-      ? { note: `当前清单：${existingModels.join(', ')}` }
-      : {}),
-  });
-  if (how === undefined) {
-    await abortOut(p);
-    return undefined;
-  }
-  let fetchNote = '';
-  if (how === MODELS_FETCH) {
-    // R-3 busy：拉取短等步即时反馈（可选法缺席 no-op；finally 恒清——D6）
-    const clearBusy = showBusy(p, '正在拉取模型清单…');
-    let result: ChannelModelsResult;
-    try {
-      result = await deps.fetchModels(req);
-    } finally {
-      clearBusy();
+): Promise<ModelsStepOutcome> {
+  for (;;) {
+    const how = await p.select({
+      title: '模型清单',
+      nested: true,
+      items: [
+        { id: MODELS_FETCH, label: '从网关拉取', desc: `从网关拉取模型列表（只发鉴权头，8s 超时；失败转手填）` },
+        { id: MODELS_MANUAL, label: '手动填写', desc: '逗号分隔模型 id——拉取失败时手填' },
+      ],
+      ...(existingModels !== undefined && existingModels.length > 0
+        ? { note: `当前清单：${existingModels.join(', ')}` }
+        : {}),
+    });
+    if (isBack(how)) return 'back';
+    if (how === undefined) {
+      await abortOut(p);
+      return 'aborted';
     }
-    if (result.kind === 'ok' && result.models.length > 0) {
-      // 过滤闸（2026-11-09 模型清单步过滤闸批——07 §8.4 尾注细则批注）：
-      // 聚合端网关常回全量数千条，直进 multiselect 即呈现洪水（HAPI 接入
-      // 挂账销）。> 闸值先入过滤步（大小写不敏感子串）；**空录入 = 全量直进
-      // multiselect**（原行为）；零匹配不折手填——带因重问过滤步（换词或清
-      // 空看全量）；过滤态全不选 + enter = 回过滤步重筛，未过滤态全不选 +
-      // enter = 手填（手填语义不变）。preselect 判据随过滤视图收窄（既有
-      // 清单 ∩ 当前视图）。
-      let filtered: readonly string[] | undefined; // undefined = 未过滤（全量直进）
-      let lastKeyword = ''; // 零匹配带因重问的提示语载体（空 = 首问提示）
-      for (;;) {
-        if (filtered === undefined && result.models.length > MODELS_FILTER_GATE) {
-          const keyword = await p.text({
-            title: `拉到 ${result.models.length} 个模型——先筛后选`,
-            hint:
-              lastKeyword === ''
-                ? '输入关键字过滤（如 glm）——空录入 = 全量清单'
-                : `「${lastKeyword}」无匹配——换个关键字，或清空看全部`,
-          });
-          if (keyword === undefined) {
-            await abortOut(p);
-            return undefined;
-          }
-          const kw = keyword.trim().toLowerCase();
-          if (kw !== '') {
-            lastKeyword = kw;
-            const matches = result.models.filter((model) => model.toLowerCase().includes(kw));
-            if (matches.length === 0) continue; // 零匹配不折手填——带因重问
-            filtered = matches;
-          }
-        }
-        const view = filtered ?? result.models;
-        const chosen = await p.multiselect({
-          title:
-            filtered !== undefined
-              ? `匹配 ${filtered.length}/${result.models.length} 个——勾选要用的`
-              : `拉到 ${result.models.length} 个模型——勾选要用的`,
-          items: view.map((model) => ({ id: model, label: model })),
-          note:
-            filtered !== undefined
-              ? '关键字已过滤 · 空格勾选 · 全不选 + enter = 重筛'
-              : '空格勾选 · 全不选 + enter = 改手填',
-          // R-3 preselect 接线：重入默认勾当前清单——判据随过滤视图收窄
-          //（在当前视图内的条目）
-          ...(existingModels !== undefined && existingModels.length > 0
-            ? { preselect: existingModels.filter((model) => view.includes(model)) }
-            : {}),
-        });
-        if (chosen === undefined) {
-          await abortOut(p);
-          return undefined;
-        }
-        if (chosen.length > 0) return chosen;
-        if (filtered !== undefined) {
-          filtered = undefined; // 过滤态空选 = 回过滤步
-          lastKeyword = ''; // 重筛是新一次筛——零匹配提示语复位
-          continue;
-        }
-        fetchNote = ''; // 未过滤空选 = 手填（原语义不变）
-        break;
+    let fetchNote = '';
+    if (how === MODELS_FETCH) {
+      // R-3 busy：拉取短等步即时反馈（可选法缺席 no-op；finally 恒清——D6）
+      const clearBusy = showBusy(p, '正在拉取模型清单…');
+      let result: ChannelModelsResult;
+      try {
+        result = await deps.fetchModels(req);
+      } finally {
+        clearBusy();
       }
-    } else if (result.kind === 'failed') {
-      fetchNote = `拉取失败：${result.message}——改手填`;
-    } else {
-      fetchNote = '端点清单为空——改手填';
+      if (result.kind === 'ok' && result.models.length > 0) {
+        // 过滤闸（2026-11-09 模型清单步过滤闸批——07 §8.4 尾注细则批注）：
+        // 聚合端网关常回全量数千条，直进 multiselect 即呈现洪水（HAPI 接入
+        // 挂账销）。> 闸值先入过滤步（大小写不敏感子串）；**空录入 = 全量直进
+        // multiselect**（原行为）；零匹配不折手填——带因重问过滤步（换词或清
+        // 空看全量）；过滤态全不选 + enter = 回过滤步重筛，未过滤态全不选 +
+        // enter = 手填（手填语义不变）。preselect 判据随过滤视图收窄（既有
+        // 清单 ∩ 当前视图）。
+        let filtered: readonly string[] | undefined; // undefined = 未过滤（全量直进）
+        let lastKeyword = ''; // 零匹配带因重问的提示语载体（空 = 首问提示）
+        for (;;) {
+          if (filtered === undefined && result.models.length > MODELS_FILTER_GATE) {
+            const keyword = await p.text({
+              title: `拉到 ${result.models.length} 个模型——先筛后选`,
+              nested: true,
+              hint:
+                lastKeyword === ''
+                  ? '输入关键字过滤（如 glm）——空录入 = 全量清单'
+                  : `「${lastKeyword}」无匹配——换个关键字，或清空看全部`,
+            });
+            if (isBack(keyword)) return 'back'; // 过滤步 esc → 回二选重问
+            if (keyword === undefined) {
+              await abortOut(p);
+              return 'aborted';
+            }
+            const kw = keyword.trim().toLowerCase();
+            if (kw !== '') {
+              lastKeyword = kw;
+              const matches = result.models.filter((model) => model.toLowerCase().includes(kw));
+              if (matches.length === 0) continue; // 零匹配不折手填——带因重问
+              filtered = matches;
+            }
+          }
+          const view = filtered ?? result.models;
+          const chosen = await p.multiselect({
+            nested: true,
+            title:
+              filtered !== undefined
+                ? `匹配 ${filtered.length}/${result.models.length} 个——勾选要用的`
+                : `拉到 ${result.models.length} 个模型——勾选要用的`,
+            items: view.map((model) => ({ id: model, label: model })),
+            note:
+              filtered !== undefined
+                ? '关键字已过滤 · 空格勾选 · 全不选 + enter = 重筛'
+                : '空格勾选 · 全不选 + enter = 改手填',
+            // R-3 preselect 接线：重入默认勾当前清单——判据随过滤视图收窄
+            //（在当前视图内的条目）
+            ...(existingModels !== undefined && existingModels.length > 0
+              ? { preselect: existingModels.filter((model) => view.includes(model)) }
+              : {}),
+          });
+          if (isBack(chosen)) return 'back'; // 勾选步 esc → 回二选重问
+          if (chosen === undefined) {
+            await abortOut(p);
+            return 'aborted';
+          }
+          if (chosen.length > 0) return { models: chosen };
+          if (filtered !== undefined) {
+            filtered = undefined; // 过滤态空选 = 回过滤步
+            lastKeyword = ''; // 重筛是新一次筛——零匹配提示语复位
+            continue;
+          }
+          fetchNote = ''; // 未过滤空选 = 手填（原语义不变）
+          break;
+        }
+      } else if (result.kind === 'failed') {
+        fetchNote = `拉取失败：${result.message}——改手填`;
+      } else {
+        fetchNote = '端点清单为空——改手填';
+      }
     }
+    const typed = await p.text({
+      title: '模型 id（逗号分隔）',
+      nested: true,
+      // 拉取失败落手填时提示语换成失败原因（两提示同位互斥——原因优先）
+      hint: fetchNote !== '' ? fetchNote : '如 model-a, model-b——对话里即 my-channel/model-a 形可选',
+      ...(existingModels !== undefined && existingModels.length > 0 ? { preview: existingModels.join(', ') } : {}),
+    });
+    if (isBack(typed)) return 'back'; // 手填步 esc → 回二选重问
+    if (typed === undefined) {
+      await abortOut(p);
+      return 'aborted';
+    }
+    const trimmed = typed.trim();
+    // 空录入沿用现有清单（preview「在场空录入 = 沿用」语义同律——重入不动清单零负担）
+    if (trimmed === '') return { models: existingModels ?? [] };
+    // R-3：全角逗号容忍（/[,，]/ 中文输入法高频）+ Set 去重保序（重复条目静默收编）
+    // #28：换行也是分隔符（粘贴一行一模型的多行清单——与逗号等价，修前结成
+    // 含内嵌换行的垃圾 id）
+    const seen = new Set<string>();
+    const models: string[] = [];
+    for (const segment of trimmed.split(/[,，\n\r]+/)) {
+      const model = segment.trim();
+      if (model === '' || seen.has(model)) continue;
+      seen.add(model);
+      models.push(model);
+    }
+    return { models };
   }
-  const typed = await p.text({
-    title: '模型 id（逗号分隔）',
-    // 拉取失败落手填时提示语换成失败原因（两提示同位互斥——原因优先）
-    hint: fetchNote !== '' ? fetchNote : '如 model-a, model-b——对话里即 my-channel/model-a 形可选',
-    ...(existingModels !== undefined && existingModels.length > 0 ? { preview: existingModels.join(', ') } : {}),
-  });
-  if (typed === undefined) {
-    await abortOut(p);
-    return undefined;
-  }
-  const trimmed = typed.trim();
-  // 空录入沿用现有清单（preview「在场空录入 = 沿用」语义同律——重入不动清单零负担）
-  if (trimmed === '') return existingModels ?? [];
-  // R-3：全角逗号容忍（/[,，]/ 中文输入法高频）+ Set 去重保序（重复条目静默收编）
-  // #28：换行也是分隔符（粘贴一行一模型的多行清单——与逗号等价，修前结成
-  // 含内嵌换行的垃圾 id）
-  const seen = new Set<string>();
-  const models: string[] = [];
-  for (const segment of trimmed.split(/[,，\n\r]+/)) {
-    const model = segment.trim();
-    if (model === '' || seen.has(model)) continue;
-    seen.add(model);
-    models.push(model);
-  }
-  return models;
 }
 
-/** confirm 全值回执 → 写序落库（凭证行先、settings 后）→ 活注册 → 切模型问句 → outro */
-async function confirmAndSaveCustom(
+/**
+ * 落库尾段（confirm 已允）：写序定死凭证行先、settings 后 → 活注册 → 切模型
+ * 问句 → 可选探针 → outro。凭证行败回 `{ retryError }`（调用位回表单可重试——
+ * R194）；settings 败 = 两写非原子「部分完成」路维持 outro（#24 指路可达）。
+ */
+async function persistCustom(
   deps: SetupWizardDeps,
   p: WizardPrompter,
   draft: CustomChannelDraft,
-): Promise<void> {
-  const { id, def, apiKey, isNew, headersClearedFrom } = draft;
-  const yes = await p.confirm({
-    title: `${isNew ? '保存' : '更新'}自定义渠道 ${id}？`,
-    lines: [
-      ...(def.name !== undefined ? [`名称：${def.name}`] : []),
-      `协议：${protocolLabel(def.protocol)}`,
-      `Base URL：${def.baseUrl}`,
-      `API key：${apiKey}`,
-      `模型（${def.models.length} 个）：${def.models.length > 0 ? def.models.join(', ') : '（空——以后再运行 /setup 可以补填）'}`,
-      ...(def.headers !== undefined
-        ? [
-            `请求头：${Object.entries(def.headers)
-              .map(([k, v]) => `${k}: ${v}`)
-              .join(', ')}`,
-          ]
-        : []),
-      // 编辑腿清除 headers 的诚实回执行（R-3——清除可核）
-      ...(headersClearedFrom !== undefined ? [`请求头：清除（原 ${headersClearedFrom} 条）`] : []),
-      isNew ? '写入：API key + settings.json（渠道定义）——保存后立即生效' : '',
-    ].filter((line) => line !== ''),
-    defaultYes: true,
-  });
-  if (yes !== true) return void (await abortOut(p));
+): Promise<LegOutcome | { readonly retryError: string }> {
+  const { id, def, apiKey, isNew } = draft;
 
   // —— 写序定死：凭证行先（settings 语义上引用凭证供血）——
   const savedKey = safeCall(() => deps.saveBinding(id, apiKey));
-  if (!savedKey.ok) {
-    await p.outro('保存失败', [savedKey.text, 'API key 未保存——本次零改动（可 /setup 重开再试）']);
-    return;
-  }
+  if (!savedKey.ok) return { retryError: savedKey.text };
   const savedChannel = safeCall(() => deps.saveCustomChannel(id, def));
   if (!savedChannel.ok) {
     await p.outro('保存失败（部分完成）', [
@@ -800,7 +1123,7 @@ async function confirmAndSaveCustom(
       // 库、重入清单无此条）；改为重新配置或修复 settings 后重试
       'API key 已保存，但渠道配置写入失败（未进渠道清单）——重启不会生效。可 /setup 重新配置，或修复 settings.json 后重试。',
     ]);
-    return;
+    return 'done';
   }
 
   // —— 活注册（两写皆成——当场进 llmRuntime 目录，向导路立即生效）——
@@ -826,22 +1149,23 @@ async function confirmAndSaveCustom(
     const wantSwitch = await p.confirm({
       title: `立即切换到 ${id} 的模型？`,
       defaultYes: false,
+      nested: true,
     });
-    if (wantSwitch === undefined) {
-      // 收尾确认位取消 = 不切（渠道已保存——诚实完成收场，不按中止处理）
+    if (wantSwitch !== true) {
+      // 收尾确认位取消 / 返回 = 不切（渠道已保存——诚实完成收场，不按中止处理）
       switchNote = '未切换——ctrl+p 随时可换';
-    } else if (wantSwitch) {
+    } else {
       const chosen = await p.select({
         title: `选 ${id} 的模型`,
+        nested: true,
         items: def.models.map((model) => ({ id: model, label: `${id}/${model}` })),
       });
-      if (chosen !== undefined) {
+      if (chosen !== undefined && !isBack(chosen)) {
         deps.switchModel(`${id}/${chosen}`);
         switchNote = `已切换模型：${id}/${chosen}`;
+      } else {
+        switchNote = '未切换——ctrl+p 随时可换';
       }
-    } else {
-      // 答否指路（R-3——不当场切换也要知道怎么切）
-      switchNote = '未切换——ctrl+p 随时可换';
     }
   }
 
@@ -850,13 +1174,14 @@ async function confirmAndSaveCustom(
   if (registrationOk && deps.probe !== undefined && deps.probeModelOf?.(id) !== undefined) {
     const wantProbe = await p.confirm({
       title: `顺手探一下 ${id} 的连通性？`,
+      nested: true,
       lines: ['向该渠道首个模型发一条最小请求——验地址/密钥是否真的可用。'],
       defaultYes: true,
     });
     if (wantProbe === true) {
       const spec = deps.probeModelOf?.(id);
       if (spec !== undefined) {
-        const clearBusy = showBusy(p, `正在探测 ${id}…`);
+        const clearBusy = showBusy(p, `正在验证 ${id} 连通性——此步不可取消，请稍候`);
         let probeResult: SetupWizardProbeResult;
         try {
           probeResult = await deps.probe(id, apiKey);
@@ -875,6 +1200,7 @@ async function confirmAndSaveCustom(
     ...(probeNote !== '' ? [probeNote] : []),
     ...(def.models.length === 0 ? ['（模型清单为空——以后再运行 /setup 可补填）'] : []),
   ]);
+  return 'done';
 }
 
 /* ---------------- 删除腿（三联动：凭证行 → settings → 运行时除名） ---------------- */
@@ -885,10 +1211,11 @@ async function confirmAndSaveCustom(
  * 复位〔当前模型停在被删渠道时复位目录首条〕）→ outro 查各步 ok 位诚实
  * 呈报（任一失败呈半应用态——修前恒「已删除」不诚实）。
  */
-async function deleteCustomLeg(deps: SetupWizardDeps, p: WizardPrompter, id: string): Promise<void> {
+async function deleteCustomLeg(deps: SetupWizardDeps, p: WizardPrompter, id: string): Promise<LegOutcome> {
   const def = deps.customChannels[id];
   const yes = await p.confirm({
     title: `删除自定义渠道 ${id}？`,
+    nested: true,
     lines: [
       `协议：${def !== undefined ? protocolLabel(def.protocol) : '（定义已缺——仍可清理）'}`,
       `Base URL：${def?.baseUrl ?? '（缺）'}`,
@@ -896,7 +1223,8 @@ async function deleteCustomLeg(deps: SetupWizardDeps, p: WizardPrompter, id: str
     ],
     defaultYes: false, // 破坏性操作缺省否——防误触
   });
-  if (yes !== true) return void (await abortOut(p));
+  if (isBack(yes)) return 'back'; // 返回子选单
+  if (yes !== true) return abortLeg(p);
   // 三联动同序（写序：凭证行先、settings 后 + 第三步运行时除名）
   const removedKey = safeCall(() => deps.removeBinding(id));
   const removedChannel = safeCall(() => deps.removeCustomChannel(id));
@@ -929,4 +1257,5 @@ async function deleteCustomLeg(deps: SetupWizardDeps, p: WizardPrompter, id: str
       '——可 /setup 重开重删，或重启后按 settings 剩余配置生效',
     ]);
   }
+  return 'done';
 }

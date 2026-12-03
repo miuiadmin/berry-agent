@@ -2338,7 +2338,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
       // 注入键源 = 面板测试形（产线真身 = io raw 窗一键——注入面先例族）
       onboardingKey: async () => keys.shift() ?? 'q',
     });
-    expect(io.output).toContain('还没配置 API key'); // cooked 窗面板行
+    expect(io.output).toContain('还没有可用的 API key'); // cooked 窗面板行（R192 中性状态行）
     expect(io.output).toContain('--model-provider faux-entry'); // ob-1 录入位指路（provider 点名）
     io.send('\x04'); // ctrl+d 空框退出
     expect(await entry).toBe(0);
@@ -2362,7 +2362,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
     });
     expect(await entry).toBe(0); // 面板 q 直接收口（backend 未起）
     expect(io.output).not.toContain('\x1b[?2004h'); // bracketed paste 进屏字节缺席 = 未起屏证
-    expect(io.output).toContain('还没配置 API key'); // 面板行仍落屏（先写后读）
+    expect(io.output).toContain('还没有可用的 API key'); // 面板行仍落屏（先写后读；R192 状态行）
   });
 
   // 39 池 P4 真装配锁：引导面帧动画段经 tui-entry 铸门注入（动效门缺省开）——
@@ -2389,6 +2389,40 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
     expect(io.output).toContain(`\r${BOOT_FRAME_FAMILIES.orbit[0]} 等待选择…`);
     // 收口闭合：wait 行尾随换行（后续写出起于新行——离开引导面零悬行）
     expect(io.output).toContain(`${BOOT_FRAME_FAMILIES.orbit[0]} 等待选择…\n`);
+  });
+
+  // R192 欢迎头门控真装配锁：几何经 io.size() 注入面板——≥ 41 行 × 64 列呈 logo
+  // 字形三行；小窗（夹具缺省 100×24）省略 logo 只留欢迎句（修前红：无欢迎句）
+  it('R192 欢迎头：大窗（45 行）logo 字形三行 + 欢迎句落屏；小窗（24 行）只留欢迎句；选项块 hintLine 单行', async () => {
+    const run = async (rows: number): Promise<string> => {
+      const dataDir = rigDir(`tui-onboard-logo-${rows}-data-`);
+      const faux = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+      const io = new FakeTerminalIO();
+      io.rows = rows;
+      const entry = runTuiEntry({
+        flags: { noPlugins: false, debug: false },
+        io,
+        cwd: rigDir(`tui-onboard-logo-${rows}-ws-`),
+        version: 'test',
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-entry/m1',
+        env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1' },
+        onboardingKey: async () => 'q',
+      });
+      expect(await entry).toBe(0); // q 干净退 0（不起屏）
+      return io.output;
+    };
+    const roomy = await run(45);
+    expect(roomy).toContain('   _\n  (_)\n berry-agent\n'); // logo 字形三行同源常量
+    expect(roomy).toContain('欢迎使用 berry-agent，命令行编码 Agent');
+    expect(roomy.indexOf(' berry-agent\n')).toBeLessThan(roomy.indexOf('欢迎使用')); // logo 居欢迎句之前
+    expect(roomy).toContain('enter 进入 /setup 配置向导 · s 跳过进主屏 · q 退出'); // 选项块单行
+    expect(roomy).not.toContain('[enter]');
+    const small = await run(24);
+    expect(small).not.toContain('   _\n'); // 小窗 logo 省略
+    expect(small).toContain('欢迎使用 berry-agent，命令行编码 Agent'); // 欢迎句恒在
+    expect(small).toContain('enter 进入 /setup 配置向导 · s 跳过进主屏 · q 退出');
   });
 
   it('ready 态（env 键在场）：面板缺席直进主屏（键源零调用）', async () => {
@@ -2427,7 +2461,7 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
       model: 'my-gw/m1', // 当前模型停自定义渠道（豁免集在场：env 判据不合成 + 绑定行无 → unconfigured）
       onboardingKey: async () => keys.shift() ?? 'q',
     });
-    expect(io.output).toContain('还没配置 API key'); // 面板行（unconfigured 检测腿命中）
+    expect(io.output).toContain('还没有可用的 API key'); // 面板行（unconfigured 检测腿命中；R192 状态行）
     expect(io.output).toContain('渠道 my-gw'); // 供血目标点名
     // 修前红：env 例键行在场（providerApiKeyEnvNames 无条件合成 MY_GW_API_KEY
     // ——该指路对自定义渠道永不生效）
@@ -2733,13 +2767,34 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     });
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
-    // 尾项导航（down 夹取——修前修后条目数异形同到「+ 新建自定义渠道」）
+    // 尾项导航（R193 环绕——单项表 down 绕回自身；修前修后条目数异形同到「+ 新建自定义渠道」）
     io.send('\x1b[B\r');
-    await until(() => io.output.includes('· 渠道 id'));
-    io.send('faux-entry\r'); // 注入 provider id——修前红：判「与内置渠道撞名」重问
-    await until(() => io.output.includes('· 协议（网关兼容哪家 API')); // 放行证：id 步不拦直进协议步
-    io.send('\x1b'); // esc 收场（保存前零改动）
-    await until(() => io.output.includes('向导已退出'));
+    await until(() => io.output.includes('渠道 id')); // R195 五字段表单相
+    // 注入 provider id——修前红：判「与内置渠道撞名」重问。R195 后放行证 = 提交后
+    // 不以表单内 error 拦（id 字段无红字）直进模型清单步
+    io.send('faux-entry\r'); // 渠道 id → 协议
+    io.send('\r'); // 协议（缺省首项 Anthropic 兼容）→ Base URL
+    io.send('https://gw.example.test/v1\r'); // → API key
+    io.send('\r'); // API key（可选留空）→ 名称
+    io.send('\r'); // 名称 → 保存行
+    await until(() => io.output.includes('› 保存'));
+    io.send('\r'); // 提交
+    await until(() => io.output.includes('· 模型清单')); // 放行证：id 不拦直进模型清单步
+    expect(io.output).not.toContain('与内置渠道重名');
+    // 逐级返回链（R193）：清单步 esc → 回表单；表单 esc → 回分桶；首问 esc → 中止。
+    // 重问屏的文本已在输出历史里——按「输出增量切片」等新帧（否则 until 立刻
+    // 为真、后续键落进 lone-ESC 判定窗拼成 alt 键）；R94 守卫：esc 结算后 1s 内
+    // 同键吞——每步以他键解守卫再 esc（不用方向键：其 ESC 前缀与 esc 守卫同键面）
+    const nextFrame = async (needle: string): Promise<void> => {
+      const mark = io.output.length;
+      io.send('\x1b');
+      await until(() => io.output.length > mark && stripAnsi(io.output.slice(mark)).includes(needle));
+    };
+    await nextFrame('渠道 id'); // 清单步 esc → 回表单（新帧含表单首字段）
+    io.send('x'); // 他键解守卫（录进聚焦字段——无害）
+    await nextFrame('选择模型渠道'); // 表单 esc → 回分桶
+    io.send('x'); // 他键解守卫（分桶选单上字母零动作）
+    await nextFrame('向导已退出'); // 首问 esc → 中止（保存前零改动）
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -2764,19 +2819,21 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     });
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
-    // 尾项导航（down×2 夹取——修前 3 项/修后 2 项同到「+ 新建自定义渠道」）
-    io.send('\x1b[B\x1b[B\r');
-    await until(() => io.output.includes('· 渠道 id'));
-    io.send('my-new\r');
-    await until(() => io.output.includes('· 协议（网关兼容哪家 API'));
-    // R94 向导 text 相 Enter 结算后武装 1s 同键守卫——测试 5ms 内连发需他键解除后再 Enter
-    io.send('\x1b[A\r'); // 协议首项（Anthropic 兼容）
-    await until(() => io.output.includes('· Base URL'));
-    io.send('https://gw-save.example.test\r');
-    await until(() => io.output.includes('· my-new API key'));
-    io.send('sk-wizard-key\r');
+    // 尾项导航（R193 环绕后 down×1 到「+ 新建自定义渠道」——桶 [my-gw, + 新建] 两项）
+    io.send('\x1b[B\r');
+    // R195 五字段表单相：enter = 下一字段（字段上结算不武装守卫），保存行 enter 提交
+    await until(() => io.output.includes('渠道 id'));
+    io.send('my-new\r'); // 渠道 id → 协议
+    io.send('\r'); // 协议缺省首项（Anthropic 兼容）→ Base URL
+    await until(() => io.output.includes('Base URL'));
+    io.send('https://gw-save.example.test\r'); // → API key
+    io.send('sk-wizard-key\r'); // → 名称
+    io.send('\r'); // 名称 → 保存行
+    await until(() => io.output.includes('› 保存'));
+    io.send('\r'); // 提交 → 模型清单步
     await until(() => io.output.includes('· 模型清单'));
-    io.send('\x1b[B\r'); // 次项：手动填写（清单端点不可用兜底——零网络律）
+    // R94 守卫：提交 enter 结算后武装 1s 同键守卫——首个 ↓ 兼解守卫；次项：手动填写
+    io.send('\x1b[B\r'); // （清单端点不可用兜底——零网络律）
     await until(() => io.output.includes('· 模型 id（逗号分隔）'));
     io.send('model-a\r');
     await until(() => io.output.includes('添加自定义请求头？'));
@@ -2838,12 +2895,14 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw').length).toBeGreaterThan(0);
     expect(stack.bindingApiKeyOf('my-gw/m1')).toBe('sk-del-key');
     // 向导删除腿走完：桶选（my-gw 首项——#3 后官方桶空，自定义桶 [my-gw]，
-    // 坏形兄弟读侧已丢不入桶）→ 条目子选次项「删除渠道」→ confirm y
+    // 坏形兄弟读侧已丢不入桶）→ 条目子选第三项「删除渠道」→ confirm y
+    //（R193 子选单三段：设为当前渠道 / 编辑配置 / 删除渠道——↓×2 到删除；
+    // 首个 ↓ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
     io.send('\r');
-    await until(() => io.output.includes('自定义渠道 my-gw'));
-    io.send('\x1b[B\r'); // 次项：删除渠道
+    await until(() => io.output.includes('设为当前渠道'));
+    io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
     await until(() => io.output.includes('删除自定义渠道 my-gw？'));
     io.send('y');
     await until(() => io.output.includes('· 已删除'));

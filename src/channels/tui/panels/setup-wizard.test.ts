@@ -16,9 +16,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ImeEvent, KeyEvent, MouseEvent, TextInputEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
-import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { MemoryTerminalIO } from '../../engine/memory-io.js';
 import { AltScreenHost, type AltScreenPrimary } from '../overlay/alt-screen.js';
+import { WIZARD_BACK } from '../../wizard-prompter.js';
 import { SetupWizardPanel } from './setup-wizard.js';
 
 /** key 事件夹具 */
@@ -95,12 +96,12 @@ describe('select 相（provider 选择）', () => {
     note: '清单 = 内置 provider 目录',
   } as const;
 
-  it('渲染条目 + 首项光标 + 尾注', () => {
+  it('渲染条目（编号前缀 `N. `——R193）+ 首项光标 + 尾注', () => {
     const { panel } = makePanel();
     void panel.select(SELECT_REQ); // 悬置渲染帧（不答——相呈现直锁）
     const grid = paint(panel);
-    expect(readRow(grid, 1, 72)).toContain('› anthropic');
-    expect(readRow(grid, 2, 72)).toBe('  openai');
+    expect(readRow(grid, 1, 72)).toContain('› 1. anthropic');
+    expect(readRow(grid, 2, 72)).toBe('  2. openai');
     expect(readRow(grid, 4, 72)).toContain('内置 provider 目录');
   });
 
@@ -126,9 +127,10 @@ describe('select 相（provider 选择）', () => {
     expect(readRow(grid, 2, 72)).toBe('    次行说明');
     expect(grid.getCell(2, 4)?.style?.dim).toBe(true);
     expect(grid.getCell(2, 4)?.style?.bg).toBeUndefined();
-    // 未选行（行 3）：两空格、无 bg
-    expect(readRow(grid, 3, 72)).toBe('  乙');
-    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    // 项后空行（行 3——R193 宽裕版）+ 未选行（行 4）：两空格、无 bg
+    expect(readRow(grid, 3, 72)).toBe('');
+    expect(readRow(grid, 4, 72)).toBe('  2. 乙');
+    expect(grid.getCell(4, 0)?.style?.bg).toBeUndefined();
     // 缺省 16 档：回退 inverse + bold（修前红：fg accent 无 inverse）
     const p16 = makePanel().panel;
     void p16.select(SELECT_REQ);
@@ -155,7 +157,7 @@ describe('select 相（provider 选择）', () => {
     await expect(pending).resolves.toBe('openai');
   });
 
-  it('desc 次行渲染（v2 分桶选单渠道元信息位——baseUrl 次行 dim）', () => {
+  it('desc 次行渲染（v2 分桶选单渠道元信息位——baseUrl 次行 dim）+ desc 项后空一行（R193 宽裕版）', () => {
     const { panel } = makePanel();
     void panel.select({
       title: '选择模型渠道',
@@ -166,17 +168,18 @@ describe('select 相（provider 选择）', () => {
       note: '官方渠道 + 自定义渠道分桶',
     });
     const grid = paint(panel);
-    expect(readRow(grid, 1, 72)).toContain('Anthropic ✓');
+    expect(readRow(grid, 1, 72)).toContain('1. Anthropic ✓');
     expect(readRow(grid, 2, 72)).toContain('已配置 · https://api.anthropic.com'); // desc 次行
-    expect(readRow(grid, 3, 72)).toContain('自定义网关'); // 无 desc 不占次行
-    expect(readRow(grid, 4, 72)).toContain('分桶');
+    expect(readRow(grid, 3, 72)).toBe(''); // desc 项后空一行
+    expect(readRow(grid, 4, 72)).toContain('2. ＋ 自定义网关'); // 无 desc 不占次行
+    expect(readRow(grid, 5, 72)).toContain('分桶');
   });
 
-  it('esc 取消回 undefined；q 双轨同收（key 轨 + kitty text 轨）', async () => {
+  it('esc 回 WIZARD_BACK（R193 逐级返回——翻既有「esc 取消回 undefined」锁）；q 双轨同收回 undefined（key 轨 + kitty text 轨）', async () => {
     const a = makePanel();
     const pa = a.panel.select(SELECT_REQ);
     a.panel.handleEvent(k('escape'));
-    await expect(pa).resolves.toBeUndefined();
+    await expect(pa).resolves.toBe(WIZARD_BACK); // 修前红锚：undefined
 
     const b = makePanel();
     const pb = b.panel.select(SELECT_REQ);
@@ -279,11 +282,11 @@ describe('multiselect 相（v2——模型清单勾选）', () => {
     await expect(pending).resolves.toEqual([]);
   });
 
-  it('esc/q 取消回 undefined（key 轨 + kitty text 轨）', async () => {
+  it('esc 回 WIZARD_BACK（R193）；q 取消回 undefined（key 轨 + kitty text 轨）', async () => {
     const a = makePanel();
     const pa = a.panel.multiselect(MULTI_REQ);
     a.panel.handleEvent(k('escape'));
-    await expect(pa).resolves.toBeUndefined();
+    await expect(pa).resolves.toBe(WIZARD_BACK); // R193 逐级返回（翻既有 undefined 锁）
 
     const b = makePanel();
     const pb = b.panel.multiselect(MULTI_REQ);
@@ -403,11 +406,11 @@ describe('text 相（key 录入——全明文翻裁 2026-09-28）', () => {
     expect(readRow(grid, 2, 72)).toContain('sk-old-value-9999');
   });
 
-  it('esc 取消回 undefined', async () => {
+  it('esc 回 WIZARD_BACK（R193——翻既有 undefined 锁）', async () => {
     const { panel } = makePanel();
     const pending = panel.text(TEXT_REQ);
     panel.handleEvent(k('escape'));
-    await expect(pending).resolves.toBeUndefined();
+    await expect(pending).resolves.toBe(WIZARD_BACK);
   });
 
   it('Ctrl+D 有文不退（主屏空框闸让路同律——修前红：无条件退出）——悬题仍在、缓冲不清', async () => {
@@ -461,11 +464,11 @@ describe('confirm 相', () => {
     await expect(pending).resolves.toBe(false); // 修前红锚：← 切换态被 enter 结算为 true（箭头轨退役后恒取缺省）
   });
 
-  it('esc 取消回 undefined', async () => {
+  it('esc 回 WIZARD_BACK（R193 r-091 翻档——confirm 形 esc = 返回上一级，非 undefined 中止；y/n/enter 维持）', async () => {
     const { panel } = makePanel();
     const pending = panel.confirm({ title: '写?', defaultYes: true });
     panel.handleEvent(k('escape'));
-    await expect(pending).resolves.toBeUndefined();
+    await expect(pending).resolves.toBe(WIZARD_BACK);
   });
 
   it('q 双轨同收取消（#23——kitty text 轨 q 与 key 轨 q/esc 同律；修前红：text 轨 q 被吞悬置）', async () => {
@@ -736,7 +739,7 @@ describe('视口窗口化物理行预算（#21——desc 次行在场条目占 2
     { id: 'gw-d', label: '渠道 D', desc: 'https://d.example.com/v1' },
   ] as const;
 
-  it('select：区域高 5（行预算 3）光标到底——尾条目 label+desc 完整可见（修前红：条目数当行数，尾条目滚出屏不可见）', () => {
+  it('select：区域高 5（行预算 3）光标到底——尾条目 label 可见（修前红：条目数当行数，尾条目滚出屏不可见）；R193 紧凑版：desc 让位', () => {
     const { panel } = makePanel();
     void panel.select({ title: '选择模型渠道', items: [...DESC_ITEMS] });
     panel.handleEvent(k('down'));
@@ -744,11 +747,11 @@ describe('视口窗口化物理行预算（#21——desc 次行在场条目占 2
     panel.handleEvent(k('down')); // 光标到尾条目 gw-d
     const grid = paintFixed(panel, 5); // 头行 + 3 内容行 + 键面行 = 行预算 3
     const frame = [1, 2, 3].map((row) => readRow(grid, row, 72)).join('\n');
-    expect(frame).toContain('› 渠道 D'); // 光标尾条目 label 入帧
-    expect(frame).toContain('https://d.example.com/v1'); // desc 次行同帧完整可见
+    expect(frame).toContain('› 4. 渠道 D'); // 光标尾条目 label 入帧（紧凑版编号前缀）
+    expect(frame).not.toContain('https://d.example.com/v1'); // R193：高不足自动退紧凑版——desc 缺席
   });
 
-  it('select：「＋ 新建」尾条目可达（大量 desc 条目后 end 到底——修前红：尾段条目视觉不可达）', () => {
+  it('select：「＋ 新建」尾条目可达（大量 desc 条目后 end 到底——修前红：尾段条目视觉不可达；R193 紧凑版 desc 让位）', () => {
     const { panel } = makePanel();
     const items = [
       { id: 'ch-1', label: '渠道 1', desc: 'https://1.example.com/v1' },
@@ -763,8 +766,8 @@ describe('视口窗口化物理行预算（#21——desc 次行在场条目占 2
     panel.handleEvent(k('end')); // 直达尾条目
     const grid = paintFixed(panel, 6); // 头行 + 4 内容行 + 键面行 = 行预算 4
     const frame = [1, 2, 3, 4].map((row) => readRow(grid, row, 72)).join('\n');
-    expect(frame).toContain('＋ 新建自定义渠道'); // 尾条目可达（label 入帧）
-    expect(frame).toContain('手录网关与 key'); // 其 desc 次行同帧完整可见
+    expect(frame).toContain('7. ＋ 新建自定义渠道'); // 尾条目可达（label 入帧——紧凑版编号）
+    expect(frame).not.toContain('手录网关与 key'); // R193：预算不足退紧凑版——desc 缺席
   });
 
   it('multiselect：同律（共用 clampOffset——行预算窗口化两相一致；修前红同形）', () => {
@@ -815,11 +818,12 @@ describe('窄宽省略形收口（界面美化役 2026-10-01 ①——截断省�
     expect(head).toContain('⚙ 配置向导'); // 头部前缀保真（截断只咬尾部）
     expect(head.endsWith('…')).toBe(true); // 修前红锚：'选择模型渠道' 硬切无 …
     const label = readRow(grid, 1, width);
-    expect(label.startsWith('› 渠道')).toBe(true); // 光标 + 首词保真
+    expect(label.startsWith('› 1. 渠道')).toBe(true); // 光标 + 编号 + 首词保真
     expect(label.endsWith('…')).toBe(true);
     expect(readRow(grid, 2, width).endsWith('…')).toBe(true); // desc 次行同律
-    expect(readRow(grid, 3, width).endsWith('…')).toBe(true); // 尾注同律
-    expect(readRow(grid, 4, width).endsWith('…')).toBe(true); // 键面底行同律
+    expect(readRow(grid, 3, width)).toBe(''); // 项后空行（R193）
+    expect(readRow(grid, 4, width).endsWith('…')).toBe(true); // 尾注同律
+    expect(readRow(grid, 5, width).endsWith('…')).toBe(true); // 键面底行同律
   });
 
   it('text 相：录入回显超宽保尾截头（尾锚形——… 前缀记号 + 尾随 _ 光标恒可见；修前红：保头截尾把 _ 与尾段全截光，打字零可见反馈）', () => {
@@ -842,7 +846,7 @@ describe('窄宽省略形收口（界面美化役 2026-10-01 ①——截断省�
     });
     const grid = paintNarrow(panel);
     const width = 24;
-    expect(readRow(grid, 1, width)).toBe('› 渠道甲'); // 适装位无 …（无 desc——尾注紧随条目行）
+    expect(readRow(grid, 1, width)).toBe('› 1. 渠道甲'); // 适装位无 …（无 desc——尾注紧随条目行）
     expect(readRow(grid, 2, width)).toBe('短尾注');
   });
 });
@@ -862,18 +866,18 @@ describe('滚动溢出指示（窗上/下方被裁条目计数入键面行——
     desc: `https://${i + 1}.example.com/v1`,
   }));
 
-  it('select：窗下溢出计数入键面行（初始帧「↓18 项」；到底帧「↑18 项」无↓——修前红：键面行恒静态无计数）', () => {
+  it('select：窗下溢出计数入键面行（初始帧「↓16 项」；到底帧「↑16 项」无↓——修前红：键面行恒静态无计数；R193 紧凑版 1 行/条目）', () => {
     const { panel } = makePanel();
     void panel.select({ title: '选择模型渠道', items: LONG_ITEMS });
-    const first = paintFixed(panel, 6); // 头 1 + 内容 4（=2 条目）+ 键面 1
+    const first = paintFixed(panel, 6); // 头 1 + 内容 4（紧凑版 =4 条目）+ 键面 1
     const firstHint = readRow(first, 5, 72);
-    expect(firstHint).toContain('↓18 项'); // 窗下还有 18 条目被裁
+    expect(firstHint).toContain('↓16 项'); // 窗下还有 16 条目被裁
     expect(firstHint).not.toMatch(/↑\d+ 项/); // 窗上无溢出（首帧窗在条目 0）
-    // 连按 down 到底（19 次）——窗口随滚，尾窗=条目 18+19，上方 18 条被裁
+    // 连按 down 到底（19 次）——窗口随滚，尾窗=条目 16..19，上方 16 条被裁
     for (let i = 0; i < 19; i++) panel.handleEvent(k('down'));
     const last = paintFixed(panel, 6);
     const lastHint = readRow(last, 5, 72);
-    expect(lastHint).toContain('↑18 项');
+    expect(lastHint).toContain('↑16 项');
     expect(lastHint).not.toMatch(/↓\d+ 项/); // 到底无窗下溢出
   });
 
@@ -884,7 +888,7 @@ describe('滚动溢出指示（窗上/下方被裁条目计数入键面行——
       panel.handleEvent(k('down'));
       const grid = paintFixed(panel, 6); // 行预算 4
       const frame = [1, 2, 3, 4].map((row) => readRow(grid, row, 72)).join('\n');
-      expect(frame).toContain(`› 渠道 ${step + 1}`); // 每步光标条目 label 恒可见
+      expect(frame).toContain(`› ${step + 1}. 渠道 ${step + 1}`); // 每步光标条目 label 恒可见（R193 编号前缀）
     }
   });
 
@@ -967,13 +971,13 @@ describe('SetupWizardPanel 激活键守卫（3a R94 / OB-03——repeat 相不�
     expect(await settleState(pc3)).toBe('pending');
     // 用 escape 结算 confirm三 → 紧接 confirm四 1s 内连发 escape 被吞
     panel.handleEvent(k('escape'));
-    await expect(pc3).resolves.toBeUndefined();
+    await expect(pc3).resolves.toBe(WIZARD_BACK); // R193：esc 结算 = 返回上一级（守卫同武装）
     const pc4 = panel.confirm({ title: '确认四', defaultYes: true });
     panel.handleEvent(k('escape'));
     expect(await settleState(pc4)).toBe('pending');
     panel.handleEvent(k('escape', { phase: 'release' }));
     panel.handleEvent(k('escape'));
-    await expect(pc4).resolves.toBeUndefined();
+    await expect(pc4).resolves.toBe(WIZARD_BACK);
     // confirm('y') 紧接 text 录入相：1s 内输入 "yes\r" 首字 'y' 不被守卫误吞
     const pc5 = panel.confirm({ title: '确认五', defaultYes: true });
     panel.handleEvent(k('escape', { phase: 'release' }));
@@ -1025,13 +1029,13 @@ describe('SetupWizardPanel 激活键守卫（3a R94 / OB-03——repeat 相不�
     // select 按 escape 取消 → 紧接下一级 select 再收 escape 必须被守卫吞掉不结算
     const p1 = panel.select({ title: '选 1', items: [{ id: 'a', label: 'A' }] });
     panel.handleEvent(k('escape'));
-    await expect(p1).resolves.toBeUndefined();
+    await expect(p1).resolves.toBe(WIZARD_BACK); // R193：esc 逐级返回（守卫同武装）
     const p2 = panel.select({ title: '选 2', items: [{ id: 'b', label: 'B' }] });
     panel.handleEvent(k('escape'));
     expect(await settleState(p2)).toBe('pending');
     panel.handleEvent(k('escape', { phase: 'release' }));
     panel.handleEvent(k('escape'));
-    await expect(p2).resolves.toBeUndefined();
+    await expect(p2).resolves.toBe(WIZARD_BACK);
 
     // multiselect text 轨 'q' 取消 → 紧接下一级 select 再收 'q' 必须被守卫吞掉不结算
     panel.handleEvent(k('escape', { phase: 'release' }));
@@ -1043,6 +1047,551 @@ describe('SetupWizardPanel 激活键守卫（3a R94 / OB-03——repeat 相不�
     expect(await settleState(p3)).toBe('pending');
     panel.handleEvent(k('q', { phase: 'release' }));
     panel.handleEvent(k('escape'));
-    await expect(p3).resolves.toBeUndefined();
+    await expect(p3).resolves.toBe(WIZARD_BACK);
+  });
+});
+
+/* ---------------- R193 导航键面定形（Wave 5 onboarding——07 §4.1 ob-3 v2 定形注） ---------------- */
+
+describe('R193 导航键面定形（select 相——环绕 / j·k / 数字直达 / 激活键守卫 / 编号与 description / 紧凑版 / 底行随层）', () => {
+  /** 定高渲染帧（#21 段同形——区域高约束行预算窗口） */
+  function paintFixed(panel: SetupWizardPanel, height: number, width = 72): CellGrid {
+    const grid = new CellGrid(width, height);
+    panel.render(grid, { row: 0, col: 0, width, height });
+    return grid;
+  }
+
+  /** 末行读回（键面底行——paint() 有 4 行地板，底行 = 网格末行） */
+  function lastRow(panel: SetupWizardPanel, width = 72): string {
+    const grid = paint(panel, width);
+    return readRow(grid, grid.rows - 1, width);
+  }
+
+  const ITEMS = [
+    { id: 'a', label: '甲' },
+    { id: 'b', label: '乙' },
+    { id: 'c', label: '丙' },
+  ];
+
+  it('环绕：末项 ↓ 绕回首项、首项 ↑ 绕到末项（stepCursorWrap 单源——修前红：首末夹取）；大步（end/home/翻页）仍夹取', async () => {
+    const a = makePanel();
+    const pa = a.panel.select({ title: '选', items: ITEMS });
+    a.panel.handleEvent(k('down'));
+    a.panel.handleEvent(k('down'));
+    a.panel.handleEvent(k('down')); // 末项再 ↓ → 绕回首项
+    a.panel.handleEvent(k('enter'));
+    await expect(pa).resolves.toBe('a');
+    const b = makePanel();
+    const pb = b.panel.select({ title: '选', items: ITEMS });
+    b.panel.handleEvent(k('up')); // 首项 ↑ → 绕到末项
+    b.panel.handleEvent(k('enter'));
+    await expect(pb).resolves.toBe('c');
+    // 大步不环绕（夹取维持）：首项 page-up（整页 = 视口高 3）留首项——先 paint 定视口高
+    const c = makePanel();
+    const pc = c.panel.select({ title: '选', items: ITEMS });
+    paint(c.panel);
+    c.panel.handleEvent(k('pageup'));
+    c.panel.handleEvent(k('enter'));
+    await expect(pc).resolves.toBe('a');
+  });
+
+  it('k / j 移动（key 轨 listActionOf + kitty text 轨——R157 既有，基线锁防回退）', async () => {
+    const a = makePanel();
+    const pa = a.panel.select({ title: '选', items: ITEMS });
+    a.panel.handleEvent(k('j')); // → 乙
+    a.panel.handleEvent(k('j')); // → 丙
+    a.panel.handleEvent(k('k')); // → 乙
+    a.panel.handleEvent(k('enter'));
+    await expect(pa).resolves.toBe('b');
+    const b = makePanel();
+    const pb = b.panel.select({ title: '选', items: ITEMS });
+    b.panel.handleEvent(t('j'));
+    b.panel.handleEvent(t('k'));
+    b.panel.handleEvent(t('j'));
+    b.panel.handleEvent(k('enter'));
+    await expect(pb).resolves.toBe('b');
+  });
+
+  it('数字 1–9 即时激活：press 2 结算第二项；仅 Press 相（repeat 不结算）；越界 9 零动作不动光标（修前红：数字被吞）；kitty text 轨同收', async () => {
+    const a = makePanel();
+    const pa = a.panel.select({ title: '选', items: ITEMS });
+    a.panel.handleEvent(k('2'));
+    await expect(pa).resolves.toBe('b');
+    const b = makePanel();
+    const pb = b.panel.select({ title: '选', items: ITEMS });
+    b.panel.handleEvent(k('2', { phase: 'repeat' })); // repeat 相不激活
+    expect(await settleState(pb)).toBe('pending');
+    b.panel.handleEvent(k('9')); // 越界忽略——悬置且光标不动
+    expect(await settleState(pb)).toBe('pending');
+    const grid = paint(b.panel);
+    expect(readRow(grid, 1, 72)).toBe('› 1. 甲');
+    expect(readRow(grid, 2, 72)).toBe('  2. 乙');
+    b.panel.handleEvent(k('3'));
+    await expect(pb).resolves.toBe('c');
+    const c = makePanel();
+    const pc = c.panel.select({ title: '选', items: ITEMS });
+    c.panel.handleEvent(t('2'));
+    await expect(pc).resolves.toBe('b');
+  });
+
+  it('数字 0 / 多位数字串不激活（仅 1–9 单键）', async () => {
+    const a = makePanel();
+    const pa = a.panel.select({ title: '选', items: ITEMS });
+    a.panel.handleEvent(k('0'));
+    a.panel.handleEvent(t('12'));
+    expect(await settleState(pa)).toBe('pending');
+    a.panel.handleEvent(k('1'));
+    await expect(pa).resolves.toBe('a');
+  });
+
+  it('数字结算武装激活键守卫：结算后 1s 内同数字 press 吞、release 清后新 press 结算（修前红：数字结算未武装——穿透下一问误选）', async () => {
+    const { panel } = makePanel();
+    const p1 = panel.select({ title: '一', items: ITEMS });
+    panel.handleEvent(k('2'));
+    await expect(p1).resolves.toBe('b');
+    const p2 = panel.select({ title: '二', items: ITEMS });
+    panel.handleEvent(k('2'));
+    expect(await settleState(p2)).toBe('pending'); // 1s 窗内同数字 press 被吞
+    panel.handleEvent(k('2', { phase: 'release' }));
+    panel.handleEvent(k('2'));
+    await expect(p2).resolves.toBe('b');
+  });
+
+  it('multiselect 不加数字直达（数字零动作——规范「multiselect 不加」）', async () => {
+    const { panel } = makePanel();
+    const pending = panel.multiselect({ title: '多', items: ITEMS });
+    panel.handleEvent(k('2'));
+    panel.handleEvent(t('2'));
+    expect(await settleState(pending)).toBe('pending');
+    panel.handleEvent(k('enter'));
+    await expect(pending).resolves.toEqual([]);
+  });
+
+  it('宽裕版行集：description 行在头行下一行 + 块后空行；条目 `› 1. ` 编号前缀；desc 项后空一行；尾注随后', () => {
+    const { panel } = makePanel();
+    void panel.select({
+      title: '选择模型渠道',
+      description: ['第一行说明', '第二行说明'],
+      items: [
+        { id: 'a', label: '甲', desc: '说明甲' },
+        { id: 'b', label: '乙' },
+      ],
+      note: '尾注',
+    });
+    const grid = paint(panel);
+    expect(readRow(grid, 0, 72)).toContain('⚙ 配置向导 · 选择模型渠道');
+    expect(readRow(grid, 1, 72)).toBe('第一行说明'); // 头行下一行（修前红：description 字段不存在）
+    expect(readRow(grid, 2, 72)).toBe('第二行说明');
+    expect(grid.getCell(1, 0)?.style?.dim).toBe(true); // dim 呈
+    expect(readRow(grid, 3, 72)).toBe(''); // 块后空行
+    expect(readRow(grid, 4, 72)).toBe('› 1. 甲');
+    expect(readRow(grid, 5, 72)).toBe('    说明甲');
+    expect(readRow(grid, 6, 72)).toBe(''); // desc 项后空一行
+    expect(readRow(grid, 7, 72)).toBe('  2. 乙');
+    expect(readRow(grid, 8, 72)).toBe('尾注');
+    expect(readRow(grid, 9, 72)).toContain('enter 选定');
+  });
+
+  it('高不足自动退紧凑版（三档）：预算恰容 label+desc → 保 desc 退空行；再不足 → 只留编号 label；desc 与溢出计数互斥在场', () => {
+    const items = [
+      { id: 'gw-a', label: '渠道 A', desc: 'https://a.example.com/v1' },
+      { id: 'gw-b', label: '渠道 B', desc: 'https://b.example.com/v1' },
+      { id: 'gw-c', label: '渠道 C', desc: 'https://c.example.com/v1' },
+      { id: 'gw-d', label: '渠道 D', desc: 'https://d.example.com/v1' },
+    ];
+    // 中档：预算 8 容 4×(label+desc)——desc 在场、空行退
+    const mid = makePanel();
+    void mid.panel.select({ title: '选择模型渠道', items });
+    const midGrid = paintFixed(mid.panel, 10); // 头 1 + 内容 8 + 键面 1
+    expect(readRow(midGrid, 1, 72)).toBe('› 1. 渠道 A');
+    expect(readRow(midGrid, 2, 72)).toContain('https://a.example.com/v1');
+    expect(readRow(midGrid, 3, 72)).toBe('  2. 渠道 B'); // 空行退（紧随 desc）
+    expect(readRow(midGrid, 8, 72)).toContain('https://d.example.com/v1');
+    // 紧凑版：预算 3（区域高 5）——desc 缺席 + 溢出计数在场
+    const compact = makePanel();
+    void compact.panel.select({ title: '选择模型渠道', items });
+    const grid = paintFixed(compact.panel, 5);
+    const frame = [1, 2, 3].map((row) => readRow(grid, row, 72)).join('\n');
+    expect(frame).not.toContain('https://'); // desc 缺席
+    expect(frame).toContain('› 1. 渠道 A');
+    expect(frame).toContain('  3. 渠道 C');
+    expect(readRow(grid, 4, 72)).toContain('↓1 项'); // 溢出计数在场
+  });
+
+  it('description 块极小窗整块让位（预算容不下全部说明行 + 至少一条目行 → 省略说明保条目，不呈半截）', () => {
+    const { panel } = makePanel();
+    void panel.select({
+      title: '选择模型渠道',
+      description: ['说明一', '说明二'],
+      items: [{ id: 'a', label: '甲' }],
+    });
+    const grid = paintFixed(panel, 4); // 头 1 + 内容 2 + 键面 1——容不下两行说明 + 条目
+    const frame = [1, 2].map((row) => readRow(grid, row, 72)).join('\n');
+    expect(frame).toContain('› 1. 甲'); // 条目恒在
+    expect(frame).not.toContain('说明'); // 说明整块省略（非半截）
+    // 容得下（头 1 + 说明 2 + 空行 1 + 条目 1 + 键面 1 = 高 6）→ 说明在场
+    const roomy = paintFixed(panel, 6);
+    expect(readRow(roomy, 1, 72)).toBe('说明一');
+    expect(readRow(roomy, 2, 72)).toBe('说明二');
+    expect(readRow(roomy, 3, 72)).toBe('');
+    expect(readRow(roomy, 4, 72)).toBe('› 1. 甲');
+  });
+
+  it('底行随层：顶层「esc 退出（保存前零改动）」/ 子层 nested「esc 返回」（select / multiselect / text / confirm 四相同律）', () => {
+    const { panel } = makePanel();
+    void panel.select({ title: '顶层', items: ITEMS });
+    expect(readRow(paint(panel), 4, 72)).toBe('↑↓ 移动 · enter 选定 · esc 退出（保存前零改动）');
+    void panel.select({ title: '子层', items: ITEMS, nested: true });
+    expect(readRow(paint(panel), 4, 72)).toBe('↑↓ 移动 · enter 选定 · esc 返回');
+    void panel.multiselect({ title: '顶层', items: ITEMS });
+    expect(readRow(paint(panel), 4, 72)).toBe('↑↓ 移动 · space 勾选 · enter 确认 · esc 退出（保存前零改动）');
+    void panel.multiselect({ title: '子层', items: ITEMS, nested: true });
+    expect(readRow(paint(panel), 4, 72)).toBe('↑↓ 移动 · space 勾选 · enter 确认 · esc 返回');
+    void panel.text({ title: '顶层' });
+    expect(lastRow(panel)).toContain('esc 退出（保存前零改动）');
+    void panel.text({ title: '子层', nested: true });
+    expect(lastRow(panel)).toContain('esc 返回');
+    void panel.confirm({ title: '顶层', defaultYes: true });
+    expect(lastRow(panel)).toContain('esc 退出（保存前零改动）');
+    void panel.confirm({ title: '子层', defaultYes: true, nested: true });
+    expect(lastRow(panel)).toContain('esc 返回');
+  });
+
+  it('text 相 req.value 初值入缓冲（返回上一级重问保留已录值——修前红：恒空缓冲）；enter 回完整值', async () => {
+    const { panel } = makePanel();
+    const pending = panel.text({ title: '渠道 id', value: 'my-relay', nested: true });
+    const grid = paint(panel);
+    expect(readRow(grid, 1, 72)).toBe('my-relay_'); // 修前红锚：'_'
+    panel.handleEvent(t('-2')); // 续录——初值可编辑
+    panel.handleEvent(k('enter'));
+    await expect(pending).resolves.toBe('my-relay-2');
+  });
+
+  it('req.error 红字在键面行之上一行（select 相重问——R194 error 位同形）；导航一键后清除', () => {
+    const { panel } = makePanel();
+    void panel.select({ title: '选', items: ITEMS, error: '上次错因', nested: true });
+    const grid = paint(panel);
+    expect(readRow(grid, 4, 72)).toBe(''); // 内容后空一行
+    expect(readRow(grid, 5, 72)).toBe('上次错因'); // 红字行
+    expect(readRow(grid, 6, 72)).toBe('↑↓ 移动 · enter 选定 · esc 返回'); // 键面行紧随
+    expect(grid.getCell(5, 0)?.style?.fg).toBe(DEFAULT_THEME.error); // 红字 = theme.error（makePanel 缺省主题）
+    panel.handleEvent(k('down')); // 任一导航清除
+    const after = paint(panel);
+    expect([1, 2, 3, 4].map((row) => readRow(after, row, 72)).join('\n')).not.toContain('上次错因');
+    expect(readRow(after, 4, 72)).toContain('enter 选定'); // 键面行随 error 退位上移
+  });
+});
+
+/* ---------------- R194 API key 录入屏与结果态（Wave 5 onboarding——07 §4.1 ob-3 v2 定形注「录入屏定形」「结果态定形」） ---------------- */
+
+describe('R194 API key 录入屏（圆角录入盒）与结果态（outro success tone）', () => {
+  /** 录入屏请求（placeholder 在场 = 圆角录入盒形——API key 录入屏字段级载体） */
+  const KEY_REQ = {
+    title: 'anthropic API key',
+    placeholder: '粘贴或输入 API key',
+    required: true,
+    nested: true,
+  } as const;
+
+  /** truecolor 主题面板（accent / success 取色断言位） */
+  function makePanelTc() {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const requestRepaint = vi.fn();
+    const panel = new SetupWizardPanel({ sessionId: 's1', requestRepaint, onExit: vi.fn(), theme: tc });
+    return { panel, requestRepaint, tc };
+  }
+
+  it('空 buffer：圆角录入盒（╭╮╰╯ accent 边 + 盒内标题「API key」）+ 占位 dim「粘贴或输入 API key」（修前红：裸 _ 无盒）', () => {
+    const { panel, tc } = makePanelTc();
+    void panel.text(KEY_REQ);
+    const grid = paint(panel);
+    const top = readRow(grid, 1, 72);
+    expect(top.startsWith('╭─ API key')).toBe(true); // 盒顶 + 盒内标题
+    expect(top.endsWith('╮')).toBe(true);
+    expect(readRow(grid, 3, 72).startsWith('╰')).toBe(true); // 盒底
+    expect(readRow(grid, 3, 72).endsWith('╯')).toBe(true);
+    const body = readRow(grid, 2, 72);
+    expect(body.startsWith('│ ')).toBe(true); // 盒体两侧竖边
+    expect(body.endsWith('│')).toBe(true);
+    expect(body).toContain('粘贴或输入 API key');
+    expect(grid.getCell(2, 2)?.style?.dim).toBe(true); // 占位 dim
+    expect([1, 2, 3].map((row) => readRow(grid, row, 72)).join('\n')).not.toContain('_'); // 空值不呈裸光标
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(tc.accent); // 边框 accent
+    expect(grid.getCell(3, 0)?.style?.fg).toBe(tc.accent);
+  });
+
+  it('录入一字符后占位退、明文值 + 尾随 _ 入盒（全明文回显维持）；底行 = hintLine(enter 保存 · esc 返回 · backspace 删尾)', async () => {
+    const { panel } = makePanelTc();
+    const pending = panel.text(KEY_REQ);
+    panel.handleEvent(t('sk-live'));
+    const grid = paint(panel);
+    const body = readRow(grid, 2, 72);
+    expect(body.startsWith('│ sk-live_')).toBe(true);
+    expect(body).not.toContain('粘贴或输入');
+    expect(readRow(grid, 4, 72)).toBe('enter 保存 · esc 返回 · backspace 删尾');
+    panel.handleEvent(k('enter'));
+    await expect(pending).resolves.toBe('sk-live');
+  });
+
+  it('req.error 在键面行之上一行红字（内容与红字间空一行）；录入一字符后清除（修前红：无 error 位）', () => {
+    const { panel, tc } = makePanelTc();
+    void panel.text({ ...KEY_REQ, error: 'API key 不能为空' });
+    const grid = paint(panel);
+    expect(readRow(grid, 4, 72)).toBe(''); // 空一行
+    expect(readRow(grid, 5, 72)).toBe('API key 不能为空'); // 红字
+    expect(grid.getCell(5, 0)?.style?.fg).toBe(tc.error);
+    expect(readRow(grid, 6, 72)).toBe('enter 保存 · esc 返回 · backspace 删尾');
+    panel.handleEvent(t('x')); // 任一录入清除
+    const after = paint(panel);
+    expect([1, 2, 3, 4].map((row) => readRow(after, row, 72)).join('\n')).not.toContain('不能为空');
+    expect(readRow(after, 4, 72)).toBe('enter 保存 · esc 返回 · backspace 删尾'); // 键面行随 error 退位上移
+  });
+
+  it('env 提示：envName 在场 → 盒下 dim「检测到环境变量 <NAME>」+ 只读 preview；env 值不入 buffer（面板不识值）', () => {
+    const { panel } = makePanelTc();
+    void panel.text({ ...KEY_REQ, envName: 'ANTHROPIC_API_KEY', preview: 'sk-old-value' });
+    const grid = paint(panel);
+    const frame = [4, 5].map((row) => readRow(grid, row, 72)).join('\n');
+    expect(frame).toContain('检测到环境变量 `ANTHROPIC_API_KEY`');
+    expect(frame).toContain('当前：sk-old-value'); // 只读 preview（当前值完整显示）
+    expect(readRow(grid, 2, 72)).toContain('粘贴或输入 API key'); // buffer 仍空——env 值不预填
+    expect(grid.getCell(5, 0)?.style?.dim).toBe(true);
+  });
+
+  it('窄窗：录入盒随宽收口（边框完整、值尾锚省略）；极窄退裸单行', () => {
+    const { panel } = makePanelTc();
+    void panel.text(KEY_REQ);
+    panel.handleEvent(t('k-'.repeat(20)));
+    const grid = paint(panel, 24);
+    expect(readRow(grid, 1, 24)).toBe(`╭─ API key ${'─'.repeat(12)}╮`); // 盒标题 10 列 + 填充 12 + 两角 = 24
+    expect(readRow(grid, 2, 24).startsWith('│ …')).toBe(true);
+    expect(readRow(grid, 2, 24).endsWith('_ │')).toBe(true);
+    expect(readRow(grid, 3, 24)).toBe(`╰${'─'.repeat(22)}╯`);
+  });
+
+  it('outro tone success：首行 ✓ 起首着 success 色、说明行 dim；无 tone 维持中性（修前红：无 tone 位）', () => {
+    const { panel, tc } = makePanelTc();
+    void panel.outro('✓ anthropic API key 已配置', ['已录入凭证 host/anthropic', '提醒一'], 'success');
+    const grid = paint(panel);
+    expect(readRow(grid, 0, 72)).toContain('✓ anthropic API key 已配置');
+    expect(grid.getCell(0, 13)?.grapheme).toBe('✓'); // 前缀「⚙ 配置向导 · 」= 13 列（CJK 双宽）
+    expect(grid.getCell(0, 13)?.style?.fg).toBe(tc.success);
+    expect(grid.getCell(1, 0)?.style?.dim).toBe(true); // 说明 dim
+    expect(readRow(grid, 3, 72)).toBe('任意键关闭');
+    void panel.outro('配置完成', ['说明']);
+    const plain = paint(panel);
+    expect(plain.getCell(1, 0)?.style?.dim).toBeUndefined(); // 中性维持
+  });
+});
+
+/* ---------------- R195 自定义渠道表单相（Wave 5 onboarding——07 §4.1 ob-3 v2 定形注「八法 form」） ---------------- */
+
+describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切字段 / 字段内编辑 / 必填与 error / esc 返回）', () => {
+  /** 五字段表单（三必填 + 协议闭集字段）——自定义渠道表单相字段集 */
+  const FORM_REQ = {
+    title: '自定义渠道',
+    nested: true,
+    fields: [
+      { id: 'id', label: '渠道 id', required: true, placeholder: 'my-relay' },
+      {
+        id: 'protocol',
+        label: '协议',
+        required: true,
+        options: [
+          { id: 'anthropic-messages', label: 'Anthropic 兼容' },
+          { id: 'openai-completions', label: 'OpenAI 兼容' },
+        ],
+      },
+      { id: 'baseUrl', label: 'Base URL', required: true, placeholder: 'https://gw.example.com/v1' },
+      { id: 'apiKey', label: 'API key', placeholder: 'sk-…' },
+      { id: 'name', label: '名称' },
+    ],
+  } as const;
+
+  /** 定高渲染帧 */
+  function paintFixed(panel: SetupWizardPanel, height: number, width = 72): CellGrid {
+    const grid = new CellGrid(width, height);
+    panel.render(grid, { row: 0, col: 0, width, height });
+    return grid;
+  }
+
+  it('行集：字段行 `› ` 焦点 + label bold + `*` 必填 + 占位 dim；末字段后「保存」行；底行 tab/enter/esc（修前红：无 form 相）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const panel = new SetupWizardPanel({ sessionId: 's1', requestRepaint: vi.fn(), onExit: vi.fn(), theme: tc });
+    void panel.form(FORM_REQ);
+    const grid = paint(panel);
+    expect(readRow(grid, 0, 72)).toContain('⚙ 配置向导 · 自定义渠道');
+    expect(readRow(grid, 1, 72)).toBe('› 渠道 id*  my-relay'); // 首字段聚焦 + 必填星标 + 占位
+    expect(grid.getCell(1, 2)?.style?.bold).toBe(true); // label bold
+    expect(grid.getCell(1, 13)?.style?.dim).toBe(true); // 占位 dim（值起点第 12 列；首格被光标块叠写，次格 dim）
+    expect(readRow(grid, 2, 72)).toBe('  协议*  Anthropic 兼容'); // 闭集字段呈选项标签
+    expect(readRow(grid, 3, 72)).toBe('  Base URL*  https://gw.example.com/v1');
+    expect(readRow(grid, 4, 72)).toBe('  API key  sk-…');
+    expect(readRow(grid, 5, 72)).toBe('  名称'); // 可选无星标、无占位
+    expect(readRow(grid, 6, 72)).toBe('  保存');
+    expect(readRow(grid, 7, 72)).toBe('tab/↑↓ 切字段 · enter 下一字段/保存 · esc 返回');
+  });
+
+  it('Tab / shift+tab 切字段（末字段 → 保存行 → 环绕回首字段；保存行 ← 末字段）；↑↓ 同律', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form(FORM_REQ);
+    const focusRow = (): string => {
+      const grid = paint(panel);
+      return [1, 2, 3, 4, 5, 6].map((row) => readRow(grid, row, 72)).find((row) => row.startsWith('›')) ?? '';
+    };
+    expect(focusRow()).toContain('渠道 id');
+    panel.handleEvent(k('tab'));
+    expect(focusRow()).toContain('协议');
+    panel.handleEvent(k('down'));
+    expect(focusRow()).toContain('Base URL');
+    panel.handleEvent(k('up'));
+    expect(focusRow()).toContain('协议');
+    panel.handleEvent(k('tab', { shift: true }));
+    expect(focusRow()).toContain('渠道 id');
+    // 跳到保存行：末字段 tab → 保存行；再 tab 环绕回首字段；保存行 shift+tab → 末字段
+    panel.handleEvent(k('tab'));
+    panel.handleEvent(k('tab'));
+    panel.handleEvent(k('tab'));
+    panel.handleEvent(k('tab'));
+    panel.handleEvent(k('tab'));
+    expect(focusRow()).toBe('› 保存');
+    panel.handleEvent(k('tab'));
+    expect(focusRow()).toContain('渠道 id');
+    panel.handleEvent(k('tab', { shift: true }));
+    expect(focusRow()).toBe('› 保存');
+    panel.handleEvent(k('tab', { shift: true }));
+    expect(focusRow()).toContain('名称');
+    expect(await settleState(pending)).toBe('pending');
+  });
+
+  it('字段内完整单行编辑：录入插光标位、←/→ 移光标、home/end 跳首尾、backspace 删前一字、delete 删后一字；enter 下一字段', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form(FORM_REQ);
+    panel.handleEvent(t('abc'));
+    panel.handleEvent(k('left'));
+    panel.handleEvent(t('X')); // 插在 c 前 → abXc
+    panel.handleEvent(k('delete')); // 删后一字 c → abX
+    panel.handleEvent(k('home'));
+    panel.handleEvent(k('delete')); // 删首字 a → bX
+    panel.handleEvent(k('end'));
+    panel.handleEvent(k('backspace')); // 删尾 X → b
+    panel.handleEvent(t('c'));
+    panel.handleEvent(k('enter')); // 下一字段（协议）
+    expect(await settleState(pending)).toBe('pending');
+    const grid = paint(panel);
+    expect(readRow(grid, 1, 72)).toBe('  渠道 id*  bc');
+    expect(readRow(grid, 2, 72).startsWith('› 协议*')).toBe(true);
+  });
+
+  it('闭集字段上 enter 前进到下一字段、esc 返回上一级（←/→ 切换不吞通用键——修前红：闭集分支对任意键早退）', async () => {
+    const a = makePanel();
+    const pa = a.panel.form(FORM_REQ);
+    a.panel.handleEvent(k('enter')); // id → 协议
+    a.panel.handleEvent(k('enter')); // 协议 → Base URL
+    expect(readRow(paint(a.panel), 3, 72)).toBe('› Base URL*  https://gw.example.com/v1');
+    a.panel.handleEvent(k('tab', { shift: true })); // → 协议
+    a.panel.handleEvent(k('escape'));
+    await expect(pa).resolves.toBe(WIZARD_BACK);
+  });
+
+  it('闭集字段：←/→ 与空格切换选项（环绕）；字母录入零动作', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form({ ...FORM_REQ, values: { protocol: 'anthropic-messages' } });
+    panel.handleEvent(k('tab')); // → 协议
+    expect(readRow(paint(panel), 2, 72)).toContain('Anthropic 兼容');
+    panel.handleEvent(k('right'));
+    expect(readRow(paint(panel), 2, 72)).toContain('OpenAI 兼容');
+    panel.handleEvent(t('x')); // 字母零动作
+    expect(readRow(paint(panel), 2, 72)).toContain('OpenAI 兼容');
+    panel.handleEvent(k('right')); // 环绕回 Anthropic
+    expect(readRow(paint(panel), 2, 72)).toContain('Anthropic 兼容');
+    panel.handleEvent(k(' ')); // 空格同切
+    expect(readRow(paint(panel), 2, 72)).toContain('OpenAI 兼容');
+    expect(await settleState(pending)).toBe('pending');
+  });
+
+  it('提交必填空 → error 行 + 玻点跳该字段、不结算（修前红：无 form 相）；补齐后再提交回值表（五字段全键）', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form(FORM_REQ);
+    panel.handleEvent(t('my-relay'));
+    panel.handleEvent(k('tab')); // → 协议
+    panel.handleEvent(k('tab')); // → Base URL（必填、留空）
+    panel.handleEvent(k('tab')); // → API key
+    panel.handleEvent(t('sk-k'));
+    panel.handleEvent(k('tab')); // → 名称
+    panel.handleEvent(k('tab')); // → 保存行
+    panel.handleEvent(k('enter')); // 提交——Base URL 必填空
+    expect(await settleState(pending)).toBe('pending');
+    let grid = paint(panel);
+    expect(readRow(grid, 3, 72)).toBe('› Base URL*  https://gw.example.com/v1'); // 焦点跳首坏字段
+    expect(readRow(grid, 4, 72)).toBe('  Base URL 不能为空'); // 表单内红字（字段行下一行）
+    expect(grid.getCell(4, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
+    // 补齐后提交（焦点在 Base URL：录入 → 三次 tab 经 API key / 名称 到保存行 → enter）
+    panel.handleEvent(t('https://gw.test/v1'));
+    expect(readRow(paint(panel), 4, 72)).not.toContain('不能为空'); // 录入清除该字段红字
+    for (let i = 0; i < 3; i++) panel.handleEvent(k('tab'));
+    grid = paint(panel);
+    expect(readRow(grid, 6, 72)).toBe('› 保存');
+    panel.handleEvent(k('enter'));
+    await expect(pending).resolves.toEqual({
+      id: 'my-relay',
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://gw.test/v1',
+      apiKey: 'sk-k',
+      name: '',
+    });
+  });
+
+  it('values 初值回填（编辑重入 / 返回重问携已录值）；errors 重问 → 焦点跳首坏字段 + 红字', () => {
+    const { panel } = makePanel();
+    void panel.form({
+      ...FORM_REQ,
+      values: { id: 'my-relay', protocol: 'openai-completions', baseUrl: 'bad', apiKey: 'sk-k', name: '中转站' },
+      errors: { baseUrl: '须是完整 http(s) 地址' },
+    });
+    const grid = paint(panel);
+    expect(readRow(grid, 1, 72)).toBe('  渠道 id*  my-relay');
+    expect(readRow(grid, 2, 72)).toBe('  协议*  OpenAI 兼容');
+    expect(readRow(grid, 3, 72)).toBe('› Base URL*  bad'); // 焦点跳首坏字段
+    expect(readRow(grid, 4, 72)).toBe('  须是完整 http(s) 地址');
+    expect(readRow(grid, 5, 72)).toBe('  API key  sk-k');
+    expect(readRow(grid, 6, 72)).toBe('  名称  中转站');
+    expect(readRow(grid, 7, 72)).toBe('  保存');
+  });
+
+  it('esc 回 WIZARD_BACK；ctrl+d 有文不退（任一字段有值——主屏空框闸让路同律）、全空照常退出', async () => {
+    const a = makePanel();
+    const pa = a.panel.form(FORM_REQ);
+    a.panel.handleEvent(t('x'));
+    a.panel.handleEvent(k('d', { ctrl: true }));
+    expect(a.onExit).not.toHaveBeenCalled(); // 有文不退
+    a.panel.handleEvent(k('escape'));
+    await expect(pa).resolves.toBe(WIZARD_BACK);
+    const b = makePanel();
+    const pb = b.panel.form(FORM_REQ);
+    b.panel.handleEvent(k('d', { ctrl: true }));
+    expect(b.onExit).toHaveBeenCalled();
+    await expect(pb).resolves.toBeUndefined();
+  });
+
+  it('粘贴剥换行 + 控制字节消毒（单行字段同律——text 相 #22 / 挖掘 34 轮同律）', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form(FORM_REQ);
+    panel.handleEvent({ kind: 'paste', text: 'sk-1\nsk-2\u001b[31m' });
+    const grid = paint(panel);
+    expect(readRow(grid, 1, 72)).toBe('› 渠道 id*  sk-1sk-2');
+    panel.handleEvent(k('escape')); // 收口：esc 返回上一级
+    await expect(pending).resolves.toBe(WIZARD_BACK);
+  });
+
+  it('窄窗光标可见窗：超宽值以光标为锚取窗（左截省略号），光标恒可见', () => {
+    const { panel } = makePanel();
+    void panel.form(FORM_REQ);
+    panel.handleEvent(t('k-'.repeat(30))); // 60 列值——窄窗 24 列容不下
+    panel.handleEvent(k('home'));
+    const row = readRow(paintFixed(panel, 9, 24), 1, 24);
+    expect(row.startsWith('› 渠道 id*  ')).toBe(true);
+    expect(row).toContain('…'); // 右侧截断省略号
+    expect(row).toContain('k'); // 光标位可见（光标在首字）
   });
 });
