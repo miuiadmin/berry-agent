@@ -14,7 +14,7 @@ import { CellGrid } from '../../engine/index.js';
 import { MemoryTerminalIO } from '../../engine/memory-io.js';
 import type { InputEvent } from '../../engine/types.js';
 import { AltScreenHost, type AltScreenPrimary } from './alt-screen.js';
-import { OverlayStack, type OverlayContent } from './overlay.js';
+import { OverlayStack, ViewStack, type OverlayContent } from './overlay.js';
 import { ConfirmPanel, SELECT_CANCELLED, SelectPanel } from './select-confirm.js';
 
 /* ---------------- 助手 ---------------- */
@@ -173,6 +173,19 @@ describe('OverlayStack', () => {
     stack.armViewTransitionGuard('enter');
     now += 50;
     expect(stack.consumeTransitionGuard(key('enter'), { controlKeysOnly: true })).toBe(true);
+  });
+
+  it('向后兼容桥接（B3）：OverlayStack 与 ViewStack 单源同体且句柄支持 requestRepaint 透传', () => {
+    expect(OverlayStack).toBe(ViewStack);
+    const repaint = vi.fn();
+    const stack = new OverlayStack({ onRequestRepaint: repaint });
+    const handle = stack.open(textLayer('x'));
+    expect(stack instanceof ViewStack).toBe(true);
+    handle.requestRepaint?.();
+    expect(repaint).toHaveBeenCalledTimes(1);
+    handle.close();
+    handle.requestRepaint?.(); // 关层后静默 no-op
+    expect(repaint).toHaveBeenCalledTimes(1);
   });
 });
 

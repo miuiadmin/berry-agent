@@ -211,3 +211,64 @@ describe('本帧光标声明（竞声明以末次为准）', () => {
     expect(grid.cursor).toBeNull();
   });
 });
+
+describe('Cell.href 超链接元数据（R131——双维切游程与缺省归一）', () => {
+  it('cellEquals 比较 href：同字素同样式异 href 判不等，缺省与 undefined 判等', () => {
+    const plain = { grapheme: 'a', style: EMPTY_STYLE, width: 1 as const };
+    const linkedA = { grapheme: 'a', style: EMPTY_STYLE, width: 1 as const, href: 'https://a.example' };
+    const linkedB = { grapheme: 'a', style: EMPTY_STYLE, width: 1 as const, href: 'https://b.example' };
+    const linkedA2 = { grapheme: 'a', style: EMPTY_STYLE, width: 1 as const, href: 'https://a.example' };
+    expect(cellEquals(plain, linkedA)).toBe(false);
+    expect(cellEquals(linkedA, linkedB)).toBe(false);
+    expect(cellEquals(linkedA, linkedA2)).toBe(true);
+    // 带链空格与未写格（null）判不等，确保链段空格不被误吞为缺省空白
+    const linkedSpace = { grapheme: ' ', style: EMPTY_STYLE, width: 1 as const, href: 'https://a.example' };
+    expect(cellEquals(null, linkedSpace)).toBe(false);
+  });
+
+  it('setCell 与 writeText 支持可选 href：普通字素、宽字素续格与 tab 展开均携链，空串归一为 undefined', () => {
+    const grid = new CellGrid(16, 3);
+    grid.setCell(0, 0, 'a', EMPTY_STYLE, 'https://example.com');
+    expect(grid.getCell(0, 0)?.href).toBe('https://example.com');
+
+    // 宽字素首格与续格同携 href（悬停命中宽字素任一列皆可读到链接目标）
+    grid.setCell(0, 1, '中', EMPTY_STYLE, 'https://example.com/zh');
+    expect(grid.getCell(0, 1)?.href).toBe('https://example.com/zh');
+    expect(grid.getCell(0, 2)?.width).toBe(0);
+    expect(grid.getCell(0, 2)?.href).toBe('https://example.com/zh');
+
+    // writeText 逐格传 href（含 tab 展开空格）
+    const endCol = grid.writeText(1, 0, 'a\tb', { underline: true }, 'https://docs.example');
+    expect(endCol).toBe(9);
+    expect(grid.getCell(1, 0)?.href).toBe('https://docs.example');
+    expect(grid.getCell(1, 1)?.href).toBe('https://docs.example');
+    expect(grid.getCell(1, 8)?.href).toBe('https://docs.example');
+
+    // 空串 href 归一为 undefined（不留空链元数据）
+    grid.setCell(2, 0, 'x', EMPTY_STYLE, '');
+    expect(grid.getCell(2, 0)?.href).toBeUndefined();
+
+    // 冷读乙说明 #2：纯控制字符 href 在格写入位即清洗归 undefined——写入的缺省空格
+    // 与未写格判等，不触发无视觉变化的重画；含控制字符的合法目标在写入位剥除
+    grid.setCell(0, 5, ' ', EMPTY_STYLE, '\x1b\x07\x00');
+    expect(grid.getCell(0, 5)?.href).toBeUndefined();
+    expect(cellEquals(grid.getCell(0, 5), null)).toBe(true);
+    grid.setCell(0, 6, 'y', EMPTY_STYLE, 'https://a.example/\x1b[2Jx');
+    expect(grid.getCell(0, 6)?.href).toBe('https://a.example/[2Jx');
+  });
+
+  it('空格覆写 / clear 复原 href 为 undefined（不残留旧链）', () => {
+    const grid = new CellGrid(10, 2);
+    grid.writeText(0, 0, 'link', EMPTY_STYLE, 'https://example.com');
+    expect(grid.getCell(0, 0)?.href).toBe('https://example.com');
+
+    // 无 href 空格覆写：该格 href 归 undefined
+    grid.setCell(0, 1, ' ');
+    expect(grid.getCell(0, 1)?.href).toBeUndefined();
+    expect(cellEquals(grid.getCell(0, 1), null)).toBe(true);
+
+    // clear 整屏复原
+    grid.clear();
+    expect(grid.getCell(0, 0)).toBeNull();
+  });
+});

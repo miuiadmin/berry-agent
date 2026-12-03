@@ -85,18 +85,22 @@ export interface CellStyle {
 }
 
 /**
- * 网格单格三元：码点面 + 样式 + 列宽（07 引擎节件 3 cell 网格模型）。
+ * 网格单格模型：码点面 + 样式 + 列宽 + 可选超链接元数据（07 引擎节件 3 cell 网格
+ * 模型；2026-12-03 R131 翻档增可选 `href`——缺省 `undefined`，无链帧输出逐字节零变）。
  *
  * - grapheme 存**完整字素串**（单码点字素即该码点）——多码点字素（ZWJ 家族 /
  *   旗帜 / 变体选择子）整串入格，同首码点不同字素因串不同在差分按格直比中
  *   自然判不等（字素面参与差分自证——结构自证、无旁路账本）。
  * - width 三值：2 = 宽字素首格、0 = 宽字素续格（grapheme 为空串占位——与主流
  *   终端续格形同构，差分按格直比无需行结构感知）、1 = 常规字素。
+ * - href：可选 OSC-8 超链接目标（缺省 undefined；渲染差分按 `(style, href)` 双维
+ *   切游程发射 ST 终界 OSC-8，发射位负责控制字符清洗防逃逸注入）。
  */
 export interface Cell {
   readonly grapheme: string;
   readonly style: CellStyle;
   readonly width: 0 | 1 | 2;
+  readonly href?: string;
 }
 
 /** 本帧光标声明（帧尾统一落位——显隐态跨帧去重归 diff 件） */
@@ -175,14 +179,16 @@ export interface CellBuffer {
   getCell(row: number, col: number): Cell | null;
   /**
    * 写单字素格（宽字素自动铺续格；覆写区既有宽字素整字摘痕防新旧混叠；
-   * 越界写静默吸收——渲染契约「越界写由缓冲吸收」的执法位）。
+   * 越界写静默吸收——渲染契约「越界写由缓冲吸收」的执法位；可选 href
+   * 附加 OSC-8 链接目标，缺省 / 空串归 undefined）。
    */
-  setCell(row: number, col: number, grapheme: string, style?: CellStyle): void;
+  setCell(row: number, col: number, grapheme: string, style?: CellStyle, href?: string): void;
   /**
-   * 写文本（字素级写入 + 列位推进；返回推进后列位——宽字素占双列）。
+   * 写文本（字素级写入 + 列位推进；返回推进后列位——宽字素占双列；可选
+   * href 随每个写入格透传，含 tab 展开空格）。
    * 空串 / 零宽情形下返回原列位（推进为零）。
    */
-  writeText(row: number, col: number, text: string, style?: CellStyle): number;
+  writeText(row: number, col: number, text: string, style?: CellStyle, href?: string): number;
   /** 本帧光标声明（显式落位） */
   setCursor(row: number, col: number): void;
   /** 本帧光标清除声明（本帧无可见光标） */

@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Engine } from './engine.js';
 import { MemoryTerminalIO } from './memory-io.js';
+import { ProcessTerminalIO } from './process-io.js';
 import type { InputEvent, KeyEvent, Renderable } from './types.js';
 
 /** 假钟：手推时间（now/schedule/cancel 注入引擎——定时器序确定可演） */
@@ -468,5 +469,394 @@ describe('输入接线与协议事件', () => {
     expect(inputs).toEqual([
       { kind: 'key', key: 'escape', ctrl: false, alt: false, shift: false, meta: false, phase: 'press' },
     ]);
+  });
+
+  it('OSC 回调透传 decoder（B2）：EngineOptions.onOsc 上抛 OSC 10/11 应答', () => {
+    const io = new MemoryTerminalIO(40, 6);
+    const oscSeen: string[] = [];
+    const engine = new Engine({ io, onOsc: (osc) => oscSeen.push(osc) });
+    engine.start(makeRoot(['x']));
+    io.emitInput('\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b]10;rgb:ffff/ffff/ffff\x1b\\');
+    expect(oscSeen).toEqual(['11;rgb:1e1e/1e1e/1e1e', '10;rgb:ffff/ffff/ffff']);
+    engine.dispose();
+  });
+});
+
+/** 内存化 ProcessTerminalIO 替身（满足 instanceof ProcessTerminalIO 以测试 armExitRestore 硬退钩，不触真 stdio） */
+class StubProcessIO extends ProcessTerminalIO {
+  public readonly frames: string[] = [];
+  public readonly ops: string[] = [];
+  public raw = false;
+  override write(data: string): void {
+    this.frames.push(data);
+    this.ops.push(`write:${data}`);
+  }
+  override size(): { columns: number; rows: number } {
+    return { columns: 40, rows: 6 };
+  }
+  override setRawMode(enable: boolean): void {
+    this.raw = enable;
+    this.ops.push(`raw:${enable}`);
+  }
+  override isRaw(): boolean {
+    return this.raw;
+  }
+  override pause(): void {}
+  override resume(): void {}
+  override onInput(): () => void {
+    return () => {};
+  }
+  override onResize(): () => void {
+    return () => {};
+  }
+}
+
+/** 捕获本次回调中向 process 'exit' 新挂的监听器（测试硬退复原钩，不触发真实进程退出） */
+function captureExitListener(fn: () => void): (() => void) | undefined {
+  const before = new Set(process.listeners('exit'));
+  fn();
+  const after = process.listeners('exit');
+  return after.find((l) => !before.has(l)) as (() => void) | undefined;
+}
+
+const ENTER_ALT_NO_MOUSE = '\x1b[?1049h' + ENTER_INLINE;
+const LEAVE_ALT_NO_MOUSE = LEAVE_INLINE + '\x1b[?1049l';
+const ENTER_MOUSE = '\x1b[?1002h\x1b[?1006h';
+const LEAVE_MOUSE = '\x1b[?1006l\x1b[?1002l';
+
+describe('鼠标在场标志与动态开关（B2——七处写出位对称合成）', () => {
+  it('alt-screen 缺省 mouseEnabled=true：保持既有副屏进出模式串零变更', () => {
+    const { engine, io } = rig('alt-screen');
+    expect(engine.isMouseEnabled).toBe(true);
+    expect(io.frames[0]).toBe(ENTER_ALT);
+    engine.suspend();
+    expect(io.frames[io.frames.length - 1]).toBe(LEAVE_ALT);
+    engine.resume();
+    expect(io.frames[io.frames.length - 1]).toBe(ENTER_ALT);
+    engine.dispose();
+    expect(io.frames[io.frames.length - 1]).toBe(LEAVE_ALT);
+  });
+
+  it('alt-screen mouseEnabled=false：start/suspend/resume/dispose 四生命点均无鼠标序列', () => {
+    const io = new MemoryTerminalIO(40, 6);
+    const clock = new FakeClock();
+    const engine = new Engine({
+      io,
+      screen: 'alt-screen',
+      mouseEnabled: false,
+      now: clock.now,
+      schedule: clock.schedule,
+      cancelSchedule: clock.cancel,
+    });
+    expect(engine.isMouseEnabled).toBe(false);
+    engine.start(makeRoot(['owned']));
+    expect(io.frames[0]).toBe(ENTER_ALT_NO_MOUSE);
+    expect(io.frames[0]).not.toContain('1002');
+    expect(io.frames[0]).not.toContain('1006');
+
+    engine.suspend();
+    expect(io.frames[io.frames.length - 1]).toBe(LEAVE_ALT_NO_MOUSE);
+
+    engine.resume();
+    expect(io.frames[io.frames.length - 1]).toBe(ENTER_ALT_NO_MOUSE);
+
+    engine.dispose();
+    expect(io.frames[io.frames.length - 1]).toBe(LEAVE_ALT_NO_MOUSE);
+  });
+
+  it('运行期 setMouseEnabled 翻转写出 ENTER_MOUSE/LEAVE_MOUSE（幂等零冗余），并联动 suspend/resume/dispose', () => {
+    const io = new MemoryTerminalIO(40, 6);
+    const clock = new FakeClock();
+    const engine = new Engine({
+      io,
+      screen: 'alt-screen',
+      mouseEnabled: false,
+      now: clock.now,
+      schedule: clock.schedule,
+      cancelSchedule: clock.cancel,
+    });
+    engine.start(makeRoot(['owned']));
+    io.reset();
+
+    // 假→假：幂等零写
+    engine.setMouseEnabled(false);
+    expect(io.frames).toEqual([]);
+
+    // 假→真：即时写 ENTER_MOUSE
+    engine.setMouseEnabled(true);
+    expect(engine.isMouseEnabled).toBe(true);
+    expect(io.frames).toEqual([ENTER_MOUSE]);
+
+    // 真→真：幂等零写
+    io.reset();
+    engine.setMouseEnabled(true);
+    expect(io.frames).toEqual([]);
+
+    // 鼠标在场期间挂起/复起：对称带出/带入鼠标段
+    engine.suspend();
+    expect(io.frames[io.frames.length - 1]).toBe(LEAVE_ALT);
+    io.reset();
+    engine.resume();
+    expect(io.frames[0]).toBe(ENTER_ALT);
+
+    // 真→假：即时写 LEAVE_MOUSE，其后 dispose 不再写 LEAVE_MOUSE
+    io.reset();
+    engine.setMouseEnabled(false);
+    expect(engine.isMouseEnabled).toBe(false);
+    expect(io.frames).toEqual([LEAVE_MOUSE]);
+    io.reset();
+    engine.dispose();
+    expect(io.frames).toEqual([LEAVE_ALT_NO_MOUSE]);
+  });
+
+  it('idle / suspended 态调用 setMouseEnabled 仅更新标志不写字节，待 start / resume 生效', () => {
+    const io = new MemoryTerminalIO(40, 6);
+    const clock = new FakeClock();
+    const engine = new Engine({
+      io,
+      screen: 'alt-screen',
+      mouseEnabled: true,
+      now: clock.now,
+      schedule: clock.schedule,
+      cancelSchedule: clock.cancel,
+    });
+    // idle 态关闭：不写字节，start 时按 false 合成
+    engine.setMouseEnabled(false);
+    expect(io.frames).toEqual([]);
+    expect(engine.isMouseEnabled).toBe(false);
+    engine.start(makeRoot(['owned']));
+    expect(io.frames[0]).toBe(ENTER_ALT_NO_MOUSE);
+
+    // suspended 态开启：不写字节，resume 时按 true 合成
+    engine.suspend();
+    io.reset();
+    engine.setMouseEnabled(true);
+    expect(io.frames).toEqual([]);
+    expect(engine.isMouseEnabled).toBe(true);
+    engine.resume();
+    expect(io.frames[0]).toBe(ENTER_ALT);
+    engine.dispose();
+  });
+
+  it('inline 形态零鼠标位：setMouseEnabled 不写出任何鼠标序列且 isMouseEnabled 恒 false', () => {
+    const { engine, io } = rig('inline');
+    expect(engine.isMouseEnabled).toBe(false);
+    io.reset();
+    engine.setMouseEnabled(true);
+    expect(engine.isMouseEnabled).toBe(false);
+    expect(io.frames).toEqual([]);
+    engine.dispose();
+  });
+
+  it('硬退复原钩（第 5 处生命写点）按当前 mouseActive 动态对称合成 LEAVE_MODES', () => {
+    const io = new StubProcessIO();
+    const engine = new Engine({ io, screen: 'alt-screen', mouseEnabled: false });
+    try {
+      const listener = captureExitListener(() => engine.start(makeRoot(['owned'])));
+      expect(listener).toBeDefined();
+
+      // 鼠标关态硬退：不含 LEAVE_MOUSE
+      io.frames.length = 0;
+      listener?.();
+      expect(io.frames).toEqual([LEAVE_ALT_NO_MOUSE]);
+
+      // 运行期动态开启鼠标后硬退：必须包含 LEAVE_MOUSE（对称反序）
+      engine.setMouseEnabled(true);
+      io.frames.length = 0;
+      listener?.();
+      expect(io.frames).toEqual([LEAVE_ALT]);
+    } finally {
+      engine.dispose();
+    }
+  });
+});
+
+describe('discardPendingInput 窄面挂起输入弃置（B2）', () => {
+  it("scope='escape'：收 lone-ESC 定时器并弃 ESC 挂起，保留在途 IME 预编辑与粘贴体", () => {
+    const { engine, io, clock, inputs } = rig();
+    clock.advance(0); // 首帧落定——timer 账归零
+
+    // 先建立 IME 预编辑在场（跟随窗 100ms 内前缀扩展）
+    io.emitInput('\x1b[0;;20013u'); // '中' committed
+    clock.advance(50);
+    io.emitInput('\x1b[0;;20013:22269u'); // '中国' preedit（未提交）
+    inputs.length = 0;
+
+    // 挂起一枚 lone-ESC（装 30ms 判定窗定时器）
+    io.emitInput('\x1b');
+    expect(clock.pending()).toBe(1);
+
+    engine.discardPendingInput('escape');
+    expect(clock.pending()).toBe(0); // 定时器已收
+    clock.advance(40); // 越过原 30ms 窗：不得冒出延迟 escape
+    expect(inputs).toEqual([]);
+
+    // 后续 '[A' 按地面文本解（而非拼接成上箭头）→ 同时打断并冲刷保留的 IME 预编辑
+    io.emitInput('\r');
+    expect(inputs).toEqual([
+      { kind: 'ime', text: '中国', committed: true },
+      { kind: 'key', key: 'enter', ctrl: false, alt: false, shift: false, meta: false, phase: 'press' },
+    ]);
+
+    // 粘贴体在途调用 'escape'：粘贴态保全
+    inputs.length = 0;
+    io.emitInput('\x1b[200~前半');
+    engine.discardPendingInput('escape');
+    io.emitInput('后半\x1b[201~');
+    expect(inputs).toEqual([{ kind: 'paste', text: '前半后半' }]);
+    engine.dispose();
+  });
+
+  it("scope='escape+preedit'：同弃 lone-ESC 与 IME 预编辑，仍保留在途粘贴体；不改动 suspend 全量弃置", () => {
+    const { engine, io, clock, inputs } = rig();
+    clock.advance(0);
+
+    // 建立 IME 预编辑 + lone-ESC 双挂起
+    io.emitInput('\x1b[0;;20013u');
+    clock.advance(50);
+    io.emitInput('\x1b[0;;20013:22269u');
+    inputs.length = 0;
+    io.emitInput('\x1b');
+    expect(clock.pending()).toBe(1);
+
+    engine.discardPendingInput('escape+preedit');
+    expect(clock.pending()).toBe(0);
+    clock.advance(40);
+    expect(inputs).toEqual([]);
+
+    // 后续 '\r' 仅出 enter，不再冲刷旧预编辑（已被弃置）
+    io.emitInput('\r');
+    expect(inputs).toEqual([
+      { kind: 'key', key: 'enter', ctrl: false, alt: false, shift: false, meta: false, phase: 'press' },
+    ]);
+
+    // 粘贴体在途调用 'escape+preedit'：粘贴态仍保全
+    inputs.length = 0;
+    io.emitInput('\x1b[200~甲');
+    engine.discardPendingInput('escape+preedit');
+    io.emitInput('乙\x1b[201~');
+    expect(inputs).toEqual([{ kind: 'paste', text: '甲乙' }]);
+
+    // 对照：suspend() 既有全量 discardPending 行为不动（在途粘贴转吸收态被吞）
+    inputs.length = 0;
+    io.emitInput('\x1b[200~将被吞');
+    engine.suspend();
+    engine.resume();
+    io.emitInput('残尾\x1b[201~');
+    expect(inputs).toEqual([]);
+    engine.dispose();
+  });
+});
+
+describe('N4 硬退诊断注入位（B2——EngineOptions.exitDiagnostic / writeDiagnostic）', () => {
+  it('exitDiagnostic 返回非空串：先写 LEAVE_MODES + raw:false 复原终端，再写一行折叠诊断', () => {
+    const io = new StubProcessIO();
+    const diagLines: string[] = [];
+    const order: string[] = [];
+    const engine = new Engine({
+      io,
+      screen: 'alt-screen',
+      mouseEnabled: false,
+      exitDiagnostic: () => {
+        order.push('diag-eval');
+        return '[crash] session=s1 phase=running';
+      },
+      writeDiagnostic: (line) => {
+        order.push('diag-write');
+        diagLines.push(line);
+      },
+    });
+    // 观测写出时序：复原必须在诊断前完成
+    const origWrite = io.write.bind(io);
+    io.write = (data: string) => {
+      order.push('io-write');
+      origWrite(data);
+    };
+    const origRaw = io.setRawMode.bind(io);
+    io.setRawMode = (enable: boolean) => {
+      order.push(`io-raw:${enable}`);
+      origRaw(enable);
+    };
+    try {
+      const listener = captureExitListener(() => engine.start(makeRoot(['owned'])));
+      expect(listener).toBeDefined();
+      order.length = 0;
+      listener?.();
+      expect(diagLines).toEqual(['[crash] session=s1 phase=running']);
+      expect(order).toEqual(['io-write', 'io-raw:false', 'diag-eval', 'diag-write']);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('exitDiagnostic 返回 null 或抛错：零诊断写出且不阻塞硬退复原', () => {
+    const io = new StubProcessIO();
+    const diagLines: string[] = [];
+    const engineNull = new Engine({
+      io,
+      screen: 'alt-screen',
+      exitDiagnostic: () => null,
+      writeDiagnostic: (line) => diagLines.push(line),
+    });
+    try {
+      const listener = captureExitListener(() => engineNull.start(makeRoot(['owned'])));
+      listener?.();
+      expect(diagLines).toEqual([]);
+    } finally {
+      engineNull.dispose();
+    }
+
+    const engineThrow = new Engine({
+      io,
+      screen: 'alt-screen',
+      exitDiagnostic: () => {
+        throw new Error('diag boom');
+      },
+      writeDiagnostic: (line) => diagLines.push(line),
+    });
+    try {
+      const listener = captureExitListener(() => engineThrow.start(makeRoot(['owned'])));
+      expect(() => listener?.()).not.toThrow();
+      expect(diagLines).toEqual([]);
+    } finally {
+      engineThrow.dispose();
+    }
+  });
+
+  it('【冷读乙 #1 修前红】exitDiagnostic 多行折叠为单行、纯空白零写出、剥除 ESC/BEL/NUL 控制字符', () => {
+    const io = new StubProcessIO();
+    const diagLines: string[] = [];
+    // 多行 + C0/ESC/C1 控制字符 → 折叠单行并剥控制符
+    const engineMulti = new Engine({
+      io,
+      screen: 'alt-screen',
+      exitDiagnostic: () => '  line1\nline2\r\n\x1b[2J\x07\x00\u009bline3  ',
+      writeDiagnostic: (line) => diagLines.push(line),
+    });
+    try {
+      const listener = captureExitListener(() => engineMulti.start(makeRoot(['owned'])));
+      listener?.();
+      expect(diagLines).toEqual(['line1 line2 [2Jline3']);
+    } finally {
+      engineMulti.dispose();
+    }
+
+    // 纯空白 / 仅换行零写出
+    for (const blank of ['', '   \n\r\t  '] as const) {
+      const blankLines: string[] = [];
+      const engineBlank = new Engine({
+        io,
+        screen: 'alt-screen',
+        exitDiagnostic: () => blank,
+        writeDiagnostic: (line) => blankLines.push(line),
+      });
+      try {
+        const listener = captureExitListener(() => engineBlank.start(makeRoot(['owned'])));
+        listener?.();
+        expect(blankLines).toEqual([]);
+      } finally {
+        engineBlank.dispose();
+      }
+    }
   });
 });

@@ -1645,23 +1645,47 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     return io.frames.slice(clearIdx + 1).join('');
   };
 
-  // confirm 不随件 B 审批迁底栈带（用户仅点名审批——07 §4.3 2026-10-16 批注：
-  // 「问问题」族维持编辑器下方现位）：本 it 即 confirm 应答段现位锁
-  it('confirm 面板呈现于编辑器下方（修前红：屏顶浮层先于编辑器）', async () => {
+  // R29 popups-029 inline 段序回迁（设计稿 §5.2 R-e / §5.3 + 07 篇 L416 翻档注）：
+  // confirm / select 面板与补全弹层迁回编辑器上方；input-ask 提示行维持编辑器下方
+  // （3a R62 inline 例外）；ApprovalPanel 维持底栈带（footer 之后、JobPanel 之前）。
+  it('confirm 面板回迁编辑器上方（R29 修前红：编辑器行先于面板行）', async () => {
     const { io, backend, clock, pump } = makeInteractive();
     io.emitInput('a');
     pump(); // 聚焦 › 在场——首帧全量铺屏
-    const p = backend.confirm('下方确认？');
+    const p = backend.confirm('上方确认？');
     pump();
     const frame = lastFullFrame(io, () => clock.advance(75));
-    const prompt = frame.indexOf('›');
-    const panel = frame.indexOf('下方确认');
-    expect(prompt).toBeGreaterThanOrEqual(0); // 编辑器在屏（全量帧含 ›）
+    // 锚定编辑器提示符行：模态面板占焦期编辑器失焦，› 降档 dim（R70——区别于面板内
+    // 选项行 accent 的 `› ` 沟槽；首个普通 `›` 已不可用作编辑器锚——甲 N-5 精化）
+    const prompt = frame.search(/\x1b\[2m› /);
+    const panel = frame.indexOf('上方确认');
+    expect(prompt).toBeGreaterThanOrEqual(0); // 编辑器在屏（全量帧含失焦 dim ›）
     expect(panel).toBeGreaterThanOrEqual(0); // 面板在场
-    expect(prompt).toBeLessThan(panel); // 修前红：屏顶浮层——面板行先于编辑器行
+    expect(panel).toBeLessThan(prompt); // R29 修前红：旧段序把 confirm 面板画在编辑器下方
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe(true);
+  });
+
+  it('select 面板回迁编辑器上方（R29 修前红：编辑器行先于面板行）', async () => {
+    const { io, backend, clock, pump } = makeInteractive();
+    io.emitInput('a');
+    pump();
+    const p = backend.select('上方单选？', [
+      { value: 'v1', label: '选项一' },
+      { value: 'v2', label: '选项二' },
+    ]);
+    pump();
+    const frame = lastFullFrame(io, () => clock.advance(75));
+    // 编辑器锚 = 失焦 dim `› ` 提示符（面板占焦期——同 confirm 锁注）
+    const prompt = frame.search(/\x1b\[2m› /);
+    const panel = frame.indexOf('上方单选');
+    expect(prompt).toBeGreaterThanOrEqual(0);
+    expect(panel).toBeGreaterThanOrEqual(0);
+    expect(panel).toBeLessThan(prompt); // R29 修前红：旧段序把 select 面板画在编辑器下方
+    io.emitInput('\r');
+    pump();
+    await expect(p).resolves.toBe('v1');
   });
 
   it('askApproval 面板迁底栈带：footer 状态行之后、与 JobPanel 同带（件 B 修前红：编辑器下方应答段）', async () => {
@@ -1712,7 +1736,7 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     await expect(p).resolves.toBe('答');
   });
 
-  it('补全弹层迁编辑器下方弹出位（R-6 修前红：编辑器上方弹出位）', () => {
+  it('补全弹层回迁编辑器上方弹出位（R29 修前红：编辑器行先于弹层行）', () => {
     // 自含 rig（autocompleteRig 系他 describe 块内函数不达——同形自建）
     const { io, clock } = makeInteractive({
       autocomplete: {
@@ -1728,7 +1752,7 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     const editorRow = frame.indexOf('\x1b[1m› \x1b[0m');
     expect(frame.indexOf('帮助')).toBeGreaterThanOrEqual(0);
     expect(editorRow).toBeGreaterThanOrEqual(0);
-    expect(editorRow).toBeLessThan(frame.indexOf('帮助')); // 修前红：弹层行在编辑器行上方
+    expect(frame.indexOf('帮助')).toBeLessThan(editorRow); // R29 修前红：旧段序把弹层画在编辑器下方
   });
 });
 
@@ -3647,6 +3671,42 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     (added[0] as () => void)(); // 模拟硬退
     expect(io.captured).toContain(MAIN_LEAVE); // 出屏复原照常
     expect(io.captured).not.toContain('\x1b[?2031l'); // 显式档从未开订阅——不写关
+    backend.stop();
+  });
+
+  it('B1 N4（R74 + R75）：硬退复原钩按 LEAVE_MAIN → ED 0 → 折叠一行诊断定序写出（TuiBackendOptions 透传锁）', () => {
+    // 共享时序账：write 与诊断行同记一笔——indexOf 比较即写出序比较
+    const log: { kind: 'write' | 'diag'; payload: string }[] = [];
+    class OrderedCapturingProcessIO extends ProcessTerminalIO {
+      override write(data: string): void {
+        log.push({ kind: 'write', payload: data });
+      }
+    }
+    const io = new OrderedCapturingProcessIO();
+    const diagLines: string[] = [];
+    const backend = new TuiBackend(io, {
+      theme: 'auto',
+      exitDiagnostic: () => 'TUI 运行失败：状态损坏\n会话：abc12345（异常详情 crash.log）',
+      writeDiagnostic: (line) => {
+        diagLines.push(line);
+        log.push({ kind: 'diag', payload: line });
+      },
+    });
+    const before = new Set(process.listeners('exit'));
+    backend.start();
+    const added = process.listeners('exit').filter((l) => !before.has(l));
+    expect(added).toHaveLength(1);
+    log.length = 0;
+    (added[0] as () => void)(); // 模拟硬退
+    const leaveIdx = log.findIndex((e) => e.kind === 'write' && e.payload.includes(MAIN_LEAVE));
+    const oscRestoreIdx = log.findIndex((e) => e.kind === 'write' && e.payload.includes(PROGRESS_CLEAR));
+    const ed0Idx = log.findIndex((e) => e.kind === 'write' && e.payload.includes('\x1b[J'));
+    const diagIdx = log.findIndex((e) => e.kind === 'diag');
+    expect(leaveIdx).toBeGreaterThanOrEqual(0);
+    expect(ed0Idx).toBeGreaterThan(leaveIdx); // R74：ED 0 后于 LEAVE_MAIN
+    expect(oscRestoreIdx).toBeGreaterThan(ed0Idx); // 07 L210：osc.restore 在 ED 0 之后
+    expect(diagIdx).toBeGreaterThan(oscRestoreIdx); // R75：诊断行严格末位
+    expect(diagLines).toEqual(['TUI 运行失败：状态损坏 会话：abc12345（异常详情 crash.log）']); // 折叠一行
     backend.stop();
   });
 
@@ -9719,11 +9779,10 @@ describe('TuiBackend 排队常驻面板（2026-10-05 ZCode TUI 对标批 + 2026-
 describe('TuiBackend /rewind 副屏装配（openRewindPicker——装配 seam 锁）', () => {
   it('装配 seam requestRepaint：预览异步落位经 altHost.requestRepaint 请帧（组合根缝——面板件内锁之外）', async () => {
     const { io, backend } = makeBackend({ sessionId: SESSION });
-    // 间谍注入形：altHost 是本件自持构造（非 options 注入面），spy 钉在实例方法
-    // 上——锁的正是装配线 requestRepaint: () => this.altHost.requestRepaint() 这道
-    // 缝。面板件内有锁（rewind-picker.test 注入 count）但装配笔误〔漏传/传错
-    // 柄〕时该锁仍绿——组合根零帧源只有本缝锁可拦
-    const host = (backend as unknown as { altHost: AltScreenHost }).altHost;
+    // 间谍注入形：B1 起 altHost 迁入驱动（InlineDriver 自持），spy 钉在驱动内
+    // altHost.requestRepaint 上——锁的正是 RewindPicker → backend.requestAltRepaint
+    // → altHandle.requestRepaint → altHost.requestRepaint 整条装配缝
+    const host = (backend as unknown as { driver: { altHost: AltScreenHost } }).driver.altHost;
     const requestRepaint = vi.spyOn(host, 'requestRepaint');
     // 受控 promise：onPreview 落位时机由测试侧掌握（enter 触发后才 resolve）
     let resolvePreview!: (value: UiRewindPreview) => void;
@@ -10781,6 +10840,35 @@ describe('TuiBackend ask 邻位三件 + 收场对称（56 轮件 2——粘贴�
     pump();
     escapePump(clock); // lone-ESC 判定窗到点 settle 成键（面板收到 ESC 的唯一路——漏此步则修前修后同悬，红绿失效）
     await expect(p).resolves.toBe('cancel'); // 修前红位：ESC 被陈窗吞 → 面板悬置至超时
+  });
+
+  /* B1 接缝回归锁（设计稿 §10 B1 验收「附 ask 开窗时在途预编辑保留用例」）：input-ask 开窗 / 退役位经
+   * `driver.discardPendingInput('escape')`——只弃 lone-ESC 挂起、保留在途 IME 预编辑（应答车续用主编辑器，续收
+   * 语境须保全）。两条范围语义分立（设计稿 §2.6 / §14）：若误用 `'escape+preedit'` 则在途预编辑被弃、冲刷提交丢失。 */
+  it('B1 ask 开窗时在途预编辑保留：lone-ESC 挂起被弃而 IME 组字态续收（discardPendingInput 范围分立锁）', async () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('\x1b[0;;20013u'); // '中' 单发提交（正文入稿）
+    pump();
+    io.emitInput('\x1b[0;;20013:22269u'); // 组字态（preedit '中国'——在途 IME 预编辑）
+    io.emitInput('\x1b'); // lone-ESC 挂起（判定窗 30ms 在飞——开窗前按下）
+    pump();
+    const p = backend.input('补充说明？');
+    pump(); // 开窗：discardPendingInput('escape')——lone-ESC 定时器收口、预编辑不动
+    io.emitInput('\r'); // enter 打断组字：flushImeOnInterrupt 先冲 '中国' 为提交 → 应答车收 → enter 提交
+    pump();
+    await expect(p).resolves.toBe('中国'); // 预编辑续收入应答——不丢、不悬空（误用 escape+preedit 则为空串）
+  });
+
+  it('B1 ask 开窗时 lone-ESC 挂起隔离：开窗前按下的 ESC 不落新开应答窗键面（discardPendingInput escape 锚）', async () => {
+    const { io, backend, clock, pump } = makeInteractive({ onInterrupt: () => {} });
+    io.emitInput('\x1b'); // lone-ESC 挂起（判定窗在飞）
+    pump();
+    const p = backend.input('补充说明？');
+    pump(); // 开窗即弃在途 ESC
+    escapePump(clock); // 窗到点——修前若未弃则 settle 成键落入应答窗（busy 时直落打断腿）
+    io.emitInput('答\r');
+    pump();
+    await expect(p).resolves.toBe('答'); // 应答窗完好——陈键未改写为取消
   });
 
   it('④收场对称：input 空队退役位同收应答窗期陈 ESC——不落主屏打断（修前红：陈键打断 run）', async () => {

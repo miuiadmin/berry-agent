@@ -14,22 +14,28 @@
  *   **零鼠标位**（鼠标签听即劫持滚轮与原生选区——07 屏模型主屏注）；alt-screen
  *   副屏形态——1049 备屏进出（/history /memory 回看器）+ 鼠标准入（DECSET
  *   1002 按钮事件跟踪 + 1006 SGR 编码——2026-09-11 鼠标解码批；出屏对称反
- *   序先关 1006 再关 1002）。
+ *   序先关 1006 再关 1002）。鼠标准入段不写死在常量整串里——按「鼠标在场」
+ *   标志（`mouseEnabled` 构造选项缺省 true + `setMouseEnabled` 运行期开关）在
+ *   七处写点位对称合成（B2 / R02 期 1 鼠标抑制：owned 主屏态关、full 视图开）。
  * - **挂起 / 复起交出面**：挂起三件套（出屏模式串 → 卸输入监听 → 丢在途
  *   转义 → 停流 → raw 复原先验态）；复起六步（进屏模式串 → raw 重设 →
  *   监听重装 → **显式放流**（已被显式 pause 的流再挂监听不会自动回 flowing，
  *   缺放流则永久失聪）→ 几何核对（挂起期 resize 被闸门整批丢弃，复起重查
  *   真值不信缓存）→ 全量重绘）。drainInput 终退排空（临时吞处理器 + 放流 +
  *   闲窗轮询——总帽 1000ms / 闲窗 50ms；dispose 不自动排空、终退编舞由装配
- *   侧显式调用）。
+ *   侧显式调用）。discardPendingInput(scope) 窄面弃置（B2——按范围只弃
+ *   lone-ESC 挂起 / 兼弃 IME 预编辑，粘贴体不动；suspend 的全量弃置不经本面）。
  * - **终端态复原钩子**：仅真 ProcessTerminalIO 武装（注入 io 零污染）——持屏
  *   窗内 fatal exit 不经 dispose 时 process 'exit' 兜底写 LEAVE_MODES + raw
- *   交还。
+ *   交还；N4 `exitDiagnostic` 注入位在复原之后写一行折叠诊断（R75）。
  * - **输入接线**：decoder.feed → 事件排空上抛；lone-ESC 判定窗定时器由引擎
- *   装 / 卸；kitty 探测应答上抛 keyboardProtocol 事件。
+ *   装 / 卸；kitty 探测应答上抛 keyboardProtocol 事件；OSC 应答（10/11 主题
+ *   探测）经 `onOsc` 透传（B2——owned 模式与主屏同源不丢应答）。
  */
+import { writeSync } from 'node:fs';
 import { CellGrid } from './cell.js';
 import { renderFrameDiff } from './diff.js';
+import { foldExitDiagnostic } from './exit-diagnostic.js';
 import { InputDecoder } from './input.js';
 import { ProcessTerminalIO } from './process-io.js';
 import type { FocusCallback, InputEvent, KeyboardProtocol, Region, Renderable, TerminalIO } from './types.js';
@@ -44,6 +50,9 @@ const DRAIN_IDLE_MS = 50;
 
 /** 屏幕形态两分：inline 主屏（不进 1049）/ alt-screen 副屏（1049 备屏进出） */
 export type ScreenForm = 'inline' | 'alt-screen';
+
+/** 挂起输入窄面弃置范围（B2）：'escape' 仅弃 lone-ESC 挂起；'escape+preedit' 兼弃 IME 预编辑 */
+export type PendingInputScope = 'escape' | 'escape+preedit';
 
 /** 进屏模式串公共尾（两形态共用）：光标藏 + 粘贴开 + 焦点开 + kitty 推送 + 探测 */
 const ENTER_COMMON =
@@ -70,15 +79,15 @@ const ENTER_MOUSE = '\x1b[?1002h\x1b[?1006h';
 /** 副屏鼠标关停串（与准入严格对称反序——先关 1006 再关 1002；两关都写幂等无害） */
 const LEAVE_MOUSE = '\x1b[?1006l\x1b[?1002l';
 
-/** 形态 → 进屏模式串（1049 备屏进出 + 鼠标准入仅在 alt-screen 形态） */
-const ENTER_MODES: Record<ScreenForm, string> = {
+/** 形态 → 进屏基底串（不含鼠标准入段——alt-screen 鼠标准入按 mouseActive 动态合成，B2） */
+const ENTER_MODES_BASE: Record<ScreenForm, string> = {
   inline: ENTER_COMMON,
-  'alt-screen': '\x1b[?1049h' + ENTER_COMMON + ENTER_MOUSE, // 备屏进 + 鼠标准入
+  'alt-screen': '\x1b[?1049h' + ENTER_COMMON,
 };
-/** 形态 → 出屏模式串（与进屏严格对称反序——单源常量） */
-const LEAVE_MODES: Record<ScreenForm, string> = {
+/** 形态 → 出屏基底串（不含鼠标关停段——alt-screen 鼠标关停按 mouseActive 对称前置，B2） */
+const LEAVE_MODES_BASE: Record<ScreenForm, string> = {
   inline: LEAVE_COMMON,
-  'alt-screen': LEAVE_MOUSE + LEAVE_COMMON + '\x1b[?1049l', // 鼠标关停 + 备屏出（回主屏）
+  'alt-screen': LEAVE_COMMON + '\x1b[?1049l',
 };
 
 /** 引擎事件面（零 durable 事件的运行时侧通道） */
@@ -140,6 +149,27 @@ export interface EngineOptions {
    * （桌面通知门控——聚焦则弃发）。
    */
   onFocus?: FocusCallback;
+  /**
+   * OSC 应答回调透传解码器（B2）：使 owned 模式下 OSC 10/11 主题探测与主屏
+   * 同源消费，不丢失终端颜色应答。
+   */
+  readonly onOsc?: (osc: string) => void;
+  /**
+   * 鼠标准入初始标志（B2，仅 alt-screen 形态有效；缺省 true 保持 AltScreenHost
+   * 副屏现状零变更）。owned 期 1 主屏态传 false 抑制鼠标劫持，进入 full 视图时
+   * 经 setMouseEnabled(true/false) 动态开关。
+   */
+  readonly mouseEnabled?: boolean;
+  /**
+   * 硬退复原后诊断注入位（N4，R75——供 OwnedDriver 在崩溃硬退时输出一行折叠诊断）：
+   * 在 armExitRestore() 写出 LEAVE_MODES + raw 交还之后调用；返回非空串则写出
+   * 一行，返回 null（或空串）零写出。
+   */
+  readonly exitDiagnostic?: () => string | null;
+  /**
+   * 硬退诊断写出注入位（N4 测试替身——缺省 `fs.writeSync(2, line + '\n')` 同步落 stderr）。
+   */
+  readonly writeDiagnostic?: (line: string) => void;
 }
 
 /** TUI 引擎（构造后 start 进屏；dispose 终退） */
@@ -170,6 +200,11 @@ export class Engine {
   private state: 'idle' | 'running' | 'suspended' | 'disposed' = 'idle';
   /** start 时的 raw 先验态（suspend/dispose 复原依据） */
   private priorRaw = false;
+  /** 鼠标在场标志（仅 alt-screen 有效——inline 恒 false；七处写出位对称合成单源） */
+  private mouseActive: boolean;
+  /** N4 硬退诊断回调与写出器（armExitRestore 终端复原后调用） */
+  private readonly exitDiagnostic: (() => string | null) | undefined;
+  private readonly writeDiagnostic: (line: string) => void;
 
   /** 输入解码器（kitty/legacy 双轨 + IME 组字态） */
   private readonly decoder: InputDecoder;
@@ -195,6 +230,10 @@ export class Engine {
   constructor(opts: EngineOptions = {}) {
     this.io = opts.io ?? new ProcessTerminalIO();
     this.screen = opts.screen ?? 'inline';
+    // 缺省 true 维持既有 alt-screen 副屏行为；inline 主屏零鼠标位恒 false
+    this.mouseActive = this.screen === 'alt-screen' ? (opts.mouseEnabled ?? true) : false;
+    this.exitDiagnostic = opts.exitDiagnostic;
+    this.writeDiagnostic = opts.writeDiagnostic ?? ((line) => writeSync(2, `${line}\n`));
     this.minFrameMs = 1000 / (opts.fpsCap ?? DEFAULT_FPS_CAP);
     this.now = opts.now ?? Date.now;
     this.scheduleFn = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
@@ -210,6 +249,7 @@ export class Engine {
         this.events.emit('keyboardProtocol', p);
       },
       onMouseLegacy: opts.onMouseLegacy,
+      onOsc: opts.onOsc,
       onFocus: opts.onFocus,
     });
     this.decoderEscapeWindowMs = opts.escapeWindowMs ?? DEFAULT_ESCAPE_WINDOW_MS;
@@ -240,6 +280,42 @@ export class Engine {
     return this.protocol;
   }
 
+  /** 当前鼠标在场标志（仅 alt-screen 可为 true；供 OwnedDriver 查状态与 X10 降级闩联动） */
+  get isMouseEnabled(): boolean {
+    return this.screen === 'alt-screen' && this.mouseActive;
+  }
+
+  /**
+   * 运行期动态开关鼠标准入（B2——七处写出位中的两处运行期写点）：
+   * - 仅 `screen === 'alt-screen'` 且未 `disposed` 时有效（inline 零鼠标位静默短路）；
+   * - 标志未翻转时零写出（幂等）；
+   * - `running` 态即时写出 `ENTER_MOUSE`（`?1002h?1006h`）或 `LEAVE_MOUSE`（`?1006l?1002l`）；
+   * - `idle` / `suspended` 态仅更新标志位，待 `start()` / `resume()` 按新标志对称合成。
+   */
+  setMouseEnabled(enabled: boolean): void {
+    if (this.screen !== 'alt-screen' || this.state === 'disposed') return;
+    if (this.mouseActive === enabled) return;
+    this.mouseActive = enabled;
+    if (this.state === 'running') {
+      this.io.write(enabled ? ENTER_MOUSE : LEAVE_MOUSE);
+    }
+  }
+
+  /**
+   * 窄面弃置挂起输入（B2——owned 模式下供驱动与主屏分诊同源调用）：
+   * 先收 lone-ESC 判定窗定时器，再按范围清 decoder 窄面挂起态：
+   * - `'escape'`：仅弃 lone-ESC 挂起（粘贴体 / 预编辑 / 文本游程不动）；
+   * - `'escape+preedit'`：兼弃 IME 挂起预编辑（粘贴体 / 文本游程不动）。
+   * 不影响 `suspend()` 内既有的全量 `decoder.discardPending()`。
+   */
+  discardPendingInput(scope: PendingInputScope): void {
+    this.cancelEscapeTimer();
+    this.decoder.discardPendingEscape();
+    if (scope === 'escape+preedit') {
+      this.decoder.discardPendingPreedit();
+    }
+  }
+
   /** 事件订阅（返回卸载函数） */
   on<K extends keyof EngineEventMap>(event: K, cb: (payload: EngineEventMap[K]) => void): () => void {
     return this.events.on(event, cb);
@@ -260,7 +336,7 @@ export class Engine {
     this.priorRaw = this.io.isRaw();
     this.root = root;
     this.io.setRawMode(true);
-    this.io.write(ENTER_MODES[this.screen]);
+    this.io.write(this.buildEnterModes());
     this.armExitRestore();
     this.unsubInput = this.io.onInput(this.handleInput);
     this.unsubResize = this.io.onResize(this.handleResize);
@@ -327,7 +403,7 @@ export class Engine {
    */
   suspend(): void {
     if (this.state !== 'running') return;
-    this.io.write(LEAVE_MODES[this.screen]);
+    this.io.write(this.buildLeaveModes());
     this.unsubInput?.();
     this.unsubInput = null;
     this.decoder.discardPending(); // 在途转义 / 粘贴 / 预编辑一窗全丢（粘贴态转吸收）
@@ -349,7 +425,7 @@ export class Engine {
   resume(): void {
     if (this.state !== 'suspended') return;
     this.io.setRawMode(true); // 进屏序律（start 注同源）：raw 先于模式串写出——探测应答不落 ECHO 窗
-    this.io.write(ENTER_MODES[this.screen]);
+    this.io.write(this.buildEnterModes());
     this.armExitRestore(); // 复进屏重武装（arm 幂等——先解除旧钩子再挂）
     this.unsubInput = this.io.onInput(this.handleInput);
     this.io.resume();
@@ -402,7 +478,7 @@ export class Engine {
   dispose(): void {
     if (this.state === 'disposed') return;
     if (this.state === 'running') {
-      this.io.write(LEAVE_MODES[this.screen]);
+      this.io.write(this.buildLeaveModes());
       this.unsubInput?.();
       this.unsubInput = null;
       this.io.pause();
@@ -418,19 +494,33 @@ export class Engine {
 
   /**
    * 武装硬退复原钩子（仅真 ProcessTerminalIO——注入 io 零污染）：进屏模式串
-   * 是写字节开启的设备态（备屏 / 光标 / 粘贴 / kitty 推栈），fatal exit 不经
-   * dispose——钩子在 process 'exit' 兜底写 LEAVE_MODES（与出屏严格对称反序
-   * ——单源常量）+ raw 交还。
+   * 是写字节开启的设备态（备屏 / 光标 / 粘贴 / kitty 推栈 / 鼠标），fatal exit 不经
+   * dispose——钩子在 process 'exit' 兜底按当前 mouseActive 写对称反序的出屏串 +
+   * raw 交还；随后若注入了 N4 `exitDiagnostic` 且返回非空串，同步写出一行折叠诊断。
    */
   private armExitRestore(): void {
     if (!(this.io instanceof ProcessTerminalIO)) return; // 注入 io（测试）零污染
     this.disarmExitRestore?.();
     const restore = (): void => {
+      // 复原逐项尽力而为：出屏串写失败（如 stdout EPIPE）不得跳过 raw 交还——
+      // 终端残留在 raw 态是崩溃退出最伤用户的遗留面
       try {
-        this.io.write(LEAVE_MODES[this.screen]); // 出屏对称反序单源
-        this.io.setRawMode(false); // raw 交还（进程出场钩亦会做——幂等兜底）
+        this.io.write(this.buildLeaveModes()); // 出屏对称反序单源（退出时刻实时按 mouseActive 合成）
       } catch {
         // 复位尽力而为——退出路径不允许二次异常
+      }
+      try {
+        this.io.setRawMode(false); // raw 交还（进程出场钩亦会做——幂等兜底）
+      } catch {
+        // 同上
+      }
+      // N4 硬退诊断（R75）：终端复原完成后独立 try/catch 写出——折叠多行、剥控制字符、
+      // 纯空白零写（与主屏 InlineDriver 同经 foldExitDiagnostic 单源），异常不外泄
+      try {
+        const line = foldExitDiagnostic(this.exitDiagnostic?.());
+        if (line !== undefined) this.writeDiagnostic(line);
+      } catch {
+        // 诊断尽力而为——退出路径不允许二次异常
       }
     };
     process.on('exit', restore);
@@ -438,6 +528,22 @@ export class Engine {
       process.removeListener('exit', restore);
       this.disarmExitRestore = null;
     };
+  }
+
+  /** 按当前屏幕形态与 mouseActive 标志动态合成进屏模式串 */
+  private buildEnterModes(): string {
+    if (this.screen === 'alt-screen' && this.mouseActive) {
+      return ENTER_MODES_BASE['alt-screen'] + ENTER_MOUSE;
+    }
+    return ENTER_MODES_BASE[this.screen];
+  }
+
+  /** 按当前屏幕形态与 mouseActive 标志动态合成出屏模式串（严格对称反序） */
+  private buildLeaveModes(): string {
+    if (this.screen === 'alt-screen' && this.mouseActive) {
+      return LEAVE_MOUSE + LEAVE_MODES_BASE['alt-screen'];
+    }
+    return LEAVE_MODES_BASE[this.screen];
   }
 
   /** 输入处理器（decoder 喂入 + 事件排空上抛 + lone-ESC 判定窗定时器装 / 卸） */
