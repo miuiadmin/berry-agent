@@ -201,9 +201,11 @@ export async function runPluginConfigForm(
 
     // —— 落盘序：行 config 整值替换（未声明键透传）→ secret 入盒 → reload ——
     const undeclared = Object.keys(rowConfig).filter((k) => !face.fields.some((f) => f.key === k));
-    const newRowConfig: Record<string, unknown> = {};
-    for (const key of undeclared) newRowConfig[key] = rowConfig[key]; // 未声明键原样透传
-    for (const [key, value] of Object.entries(next)) newRowConfig[key] = value;
+    // 未声明键原样透传；经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：防未声明键 '__proto__' 改原型 / 丢键
+    const newRowConfig: Record<string, unknown> = Object.fromEntries([
+      ...undeclared.map((key) => [key, rowConfig[key]]),
+      ...Object.entries(next),
+    ]);
     // 行缺席且新 config 为空 = 零覆盖需求（全随缺省）——不造 overlay 空行；
     // 行在场则照写（幂等归一，未声明键清面场景亦达）
     const rowWriteNeeded = row !== undefined || Object.keys(newRowConfig).length > 0;

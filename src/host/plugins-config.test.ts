@@ -509,4 +509,17 @@ describe('生效现值三级（行 config ?? 宿主默认 ?? 字段 default—�
     expect(out.ok).toBe(true);
     expect(rig_.rows()).toEqual([{ id: 'demo', config: {} }]);
   });
+
+  it("未声明键 '__proto__' 透传：保留自有键写回 enabled.yaml（修前：直接赋值改原型/静默丢键）", async () => {
+    const rig_ = rig({
+      fields: [{ key: 'url', type: 'text', default: 'https://d' }],
+      enabledYaml: 'plugins:\n  - id: demo\n    config:\n      __proto__:\n        nested: 1\n',
+      script: { inputs: ['https://d'] },
+    });
+    const out = await runPluginConfigForm('demo', rig_.deps);
+    expect(out.ok).toBe(true);
+    const savedConfig = rig_.rows()[0]!.config as Record<string, unknown>;
+    expect(Object.hasOwn(savedConfig, '__proto__')).toBe(true);
+    expect(savedConfig['__proto__']).toEqual({ nested: 1 });
+  });
 });

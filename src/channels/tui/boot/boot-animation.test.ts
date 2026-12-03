@@ -120,6 +120,15 @@ describe('BootAnimation 启动动画件（三反馈批D——案A cooked 逐行�
     expect(io.writes.join('')).toContain('✓ mystery');
   });
 
+  it('未识阶段撞原型链名（constructor）：直用阶段 id 呈现，不把原型链函数印到终端（修前红）', () => {
+    const io = sink();
+    const anim = new BootAnimation(io.write, {});
+    anim.stage('constructor', 'end');
+    const out = io.writes.join('');
+    expect(out).toContain('✓ constructor');
+    expect(out).not.toContain('native code');
+  });
+
   it('stderr 打点件：门关零写出；门开段计时汇总 + TOTAL；诊断道与呈现道分立', () => {
     // 门关：finish 零 stderr 写出
     const ioOff = sink();

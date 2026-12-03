@@ -436,4 +436,14 @@ describe('原型链形插件 id（收官复审扫尾批①）', () => {
     expect(clearBootFailure(PATH, 'constructor', countingFs)).toEqual({ failures: {} });
     expect(writes).toBe(0);
   });
+
+  it("readBootFailures 遇手编 '__proto__' 条目：保留自有键、不改 failures 原型（修前：触发原型 setter 丢键）", () => {
+    const fs = memFs({
+      [PATH]: '{"failures":{"__proto__":{"version":"1.0.0","count":3}}}',
+    });
+    const doc = readBootFailures(PATH, fs);
+    expect(Object.getPrototypeOf(doc.failures)).toBe(Object.prototype);
+    expect(Object.hasOwn(doc.failures, '__proto__')).toBe(true);
+    expect(doc.failures['__proto__']?.count).toBe(3);
+  });
 });

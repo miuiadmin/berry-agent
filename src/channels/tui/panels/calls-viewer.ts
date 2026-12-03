@@ -214,8 +214,14 @@ export function callEntryLine(entry: CallsViewerEntry): string {
   // 失败短因：首行截宽（多行错误只呈首行——全文在会话回看）
   const cause =
     entry.errorMessage !== undefined ? ellipsize(entry.errorMessage.split(/\r?\n/, 1)[0] ?? '', CAUSE_WIDTH) : '';
+  // 只认自有键（收官复审扫尾批冷读第 3 轮清偿）：attribution 源自 llm/usage 的 callId 前缀（sessions import 放行任意
+  // 字符串）——constructor / __proto__ 等原型链名不得查出原型成员，按「未知前缀原样透传」律回落
   const attribution =
-    entry.attribution !== undefined ? (ATTRIBUTION_LABELS[entry.attribution] ?? entry.attribution) : '';
+    entry.attribution !== undefined
+      ? Object.hasOwn(ATTRIBUTION_LABELS, entry.attribution)
+        ? ATTRIBUTION_LABELS[entry.attribution]!
+        : entry.attribution
+      : '';
   return joinSegments(
     formatCallStamp(entry.time),
     entry.model !== undefined ? ellipsize(modelShortOf(entry.model), MODEL_WIDTH) : '—',

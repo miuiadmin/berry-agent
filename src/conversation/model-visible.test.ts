@@ -241,6 +241,14 @@ describe('model-visible 总拍断言（单元）', () => {
     expect(() => assertModelVisibleTimeline(live, expected)).toThrowError(/内容异/);
   });
 
+  it("内容异红：toolCall arguments 自有键 '__proto__' 值异必检出（修前 canonicalJson 丢 '__proto__' 键致异值假等）", () => {
+    const argsA = JSON.parse('{"__proto__":{"x":1},"a":1}') as Record<string, unknown>;
+    const argsB = JSON.parse('{"__proto__":{"x":2},"a":1}') as Record<string, unknown>;
+    const live: AgentMessage[] = [assistant({ content: [call('c1', 'echo', argsA)] })];
+    const expected: Message[] = [assistant({ content: [call('c1', 'echo', argsB)] })];
+    expect(() => assertModelVisibleTimeline(live, expected)).toThrowError(/内容异/);
+  });
+
   it('自定义角色活侧在场即红（wiring 零 durable 写点位——暗通道候选）', () => {
     const live: AgentMessage[] = [
       { role: 'user', content: '一', timestamp: 1 },

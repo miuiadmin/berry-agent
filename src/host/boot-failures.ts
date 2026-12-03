@@ -136,7 +136,7 @@ export function readBootFailures(path: string, fs: Pick<BootFailuresFs, 'read'> 
     if (doc === null || typeof doc !== 'object' || typeof doc.failures !== 'object' || doc.failures === null) {
       return { failures: {} };
     }
-    const failures: Record<string, BootFailureEntry> = {};
+    const entries: Array<[string, BootFailureEntry]> = [];
     for (const [id, entry] of Object.entries(doc.failures)) {
       if (
         typeof entry === 'object' &&
@@ -146,19 +146,23 @@ export function readBootFailures(path: string, fs: Pick<BootFailuresFs, 'read'> 
       ) {
         // obs-a 扩形字段容错携带：字符串在场即带出，非字符串/缺席静默剥除
         // （旧形条目照常解析——缺席容错读，不迁移）
-        failures[id] = {
-          version: (entry as BootFailureEntry).version,
-          count: (entry as BootFailureEntry).count,
-          ...(typeof (entry as BootFailureEntry).lastError === 'string'
-            ? { lastError: (entry as BootFailureEntry).lastError }
-            : {}),
-          ...(typeof (entry as BootFailureEntry).lastFailedAt === 'string'
-            ? { lastFailedAt: (entry as BootFailureEntry).lastFailedAt }
-            : {}),
-        };
+        entries.push([
+          id,
+          {
+            version: (entry as BootFailureEntry).version,
+            count: (entry as BootFailureEntry).count,
+            ...(typeof (entry as BootFailureEntry).lastError === 'string'
+              ? { lastError: (entry as BootFailureEntry).lastError }
+              : {}),
+            ...(typeof (entry as BootFailureEntry).lastFailedAt === 'string'
+              ? { lastFailedAt: (entry as BootFailureEntry).lastFailedAt }
+              : {}),
+          },
+        ]);
       }
     }
-    return { failures };
+    // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：防手编账本键 '__proto__' 经下标赋值改写原型
+    return { failures: Object.fromEntries(entries) };
   } catch {
     return { failures: {} }; // 坏 JSON——空账本语义
   }

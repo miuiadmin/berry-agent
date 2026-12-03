@@ -64,12 +64,14 @@ function snap(value: unknown, path: string, ancestors: Set<object>): unknown {
       }
       return out;
     }
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      // 每个属性只读一次（snap 内完成校验+拷贝），属性描述符（getter 等）不会二次触发
-      out[key] = snap((value as Record<string, unknown>)[key], `${path}.${key}`, ancestors);
-    }
-    return out;
+    // 每个属性只读一次（snap 内完成校验+拷贝），属性描述符（getter 等）不会二次触发；
+    // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：输入对象含自有键 '__proto__' 时直接赋值会改原型并丢键
+    return Object.fromEntries(
+      Object.keys(value).map((key) => [
+        key,
+        snap((value as Record<string, unknown>)[key], `${path}.${key}`, ancestors),
+      ]),
+    );
   } finally {
     ancestors.delete(value as object);
   }

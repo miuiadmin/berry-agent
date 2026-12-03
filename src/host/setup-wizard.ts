@@ -612,7 +612,7 @@ async function customFormLeg(
 function parseHeaders(raw: string): Record<string, string> | undefined | null {
   const trimmed = raw.trim();
   if (trimmed === '') return undefined; // 空录入 = 不设 headers
-  const out: Record<string, string> = {};
+  const entries: Array<[string, string]> = [];
   for (const segment of trimmed.split(/[,，]/)) {
     // #27：冒号探测双形（半角 ':' / 全角 '：'——取实际命中位切片）
     const colonHalf = segment.indexOf(':');
@@ -622,9 +622,10 @@ function parseHeaders(raw: string): Record<string, string> | undefined | null {
     const key = segment.slice(0, colon).trim();
     const value = segment.slice(colon + 1).trim();
     if (key === '' || value === '') return null;
-    out[key] = value;
+    entries.push([key, value]);
   }
-  return Object.keys(out).length > 0 ? out : null;
+  // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：防用户输入 header 键 '__proto__' 经下标赋值静默丢键
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
 }
 
 /**

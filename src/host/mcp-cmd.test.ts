@@ -161,5 +161,6 @@ describe('berry mcp remove（非幂等有意——指路优先）', () => {
     const r = rig();
     expect(await r.run({ sub: 'remove', name: 'constructor' })).toBe(1);
     expect(r.err[0]).toContain('list');
+    expect(r.fs.map.size).toBe(0);
   });
 });

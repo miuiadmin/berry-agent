@@ -654,4 +654,28 @@ describe('记账/落盘失败 warn 降级（04 §13「记账失败降级律（�
       await chmod(dir, 0o755); // 还权——afterEach rm 可清
     }
   });
+
+  it("consumerId 为 '__proto__'：未签发状态零伪坏形告警；签发后能落盘并读回（修前读命中原型报坏形、写改原型落空对象）", async () => {
+    const warns: string[] = [];
+    const gate = createDangerGate({
+      consumerId: '__proto__',
+      mandate: { actions: ['push'], targets: ['o/r'], maxPerDay: 5 },
+      dataDir: dir,
+      warn: (m) => warns.push(m),
+    });
+    // 先落一个其它 consumer 的 consent 文件——修前读 consumers['__proto__'] 命中 Object.prototype 报「条目坏形」
+    await writeFile(
+      join(dir, DANGER_CONSENT_FILE),
+      JSON.stringify({ consumers: { other: { mandateHash: 'h', approvedAt: 1, expiresAt: 2 } } }),
+      'utf8',
+    );
+    const before = await gate.status();
+    expect(before.consent.state).toBe('absent');
+    expect(warns).toEqual([]);
+    // 签发后须以自有键落盘并可再读回 valid（修前写改原型落盘 {"consumers":{}}）
+    const approved = await gate.approve();
+    expect(approved.ok).toBe(true);
+    const after = await gate.status();
+    expect(after.consent.state).toBe('valid');
+  });
 });

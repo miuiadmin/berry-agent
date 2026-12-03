@@ -420,6 +420,20 @@ describe('runSetupWizard 自定义渠道新建腿', () => {
     expect(log.savedChannels[0]?.def.headers).toEqual({ 'X-Upstream': 'beta', 'X-Region': 'eu' });
   });
 
+  it("headers 键名 '__proto__'：保留为自有键不静默丢键（修前：out['__proto__'] = 'v' 为原型 setter 静默 no-op）", async () => {
+    const { prompter } = makePrompter({
+      ...NEW_SCRIPT,
+      confirm: [true, true, false],
+      text: [...(NEW_SCRIPT.text ?? []), '__proto__: val, X-Keep: ok'],
+    });
+    const { deps, log } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    const headers = log.savedChannels[0]?.def.headers as Record<string, string>;
+    expect(Object.hasOwn(headers, '__proto__')).toBe(true);
+    expect(headers['__proto__']).toBe('val');
+    expect(headers['X-Keep']).toBe('ok');
+  });
+
   it('渠道 id 三坏形 → 重问当前步（R-3 翻裁——坏形不退出整向导；动态 hint 点名错因，二次好形通过）', async () => {
     for (const [badId, expectWord, secondId] of [
       ['My_Relay', '格式不对', 'my-relay'],

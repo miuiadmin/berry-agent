@@ -256,4 +256,19 @@ describe('redactArgsForPresentation（B1 呈现消毒——A-1 装配收口的�
     const scrubbed = redactArgsForPresentation({ content: 'plain' }, []);
     expect(scrubbed['content']).toBe('plain');
   });
+
+  it("参数携自有键 '__proto__'（顶层与嵌套两形）：保留自有键、不改原型且照常脱敏值（修前：触发原型 setter 丢键）", () => {
+    const args = JSON.parse(
+      '{"__proto__":{"token":"sk-secret-1234567890"},"nested":{"__proto__":{"polluted":1},"k":"v"}}',
+    ) as Record<string, unknown>;
+    const scrubbed = redactArgsForPresentation(args, ['sk-secret-1234567890']);
+    expect(Object.getPrototypeOf(scrubbed)).toBe(Object.prototype);
+    expect(Object.hasOwn(scrubbed, '__proto__')).toBe(true);
+    expect((scrubbed as { token?: unknown }).token).toBeUndefined();
+    const nested = scrubbed['nested'] as Record<string, unknown>;
+    expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+    expect(Object.hasOwn(nested, '__proto__')).toBe(true);
+    expect((nested as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(JSON.stringify(scrubbed)).not.toContain('sk-secret-1234567890');
+  });
 });

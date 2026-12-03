@@ -107,11 +107,11 @@ function normalizeServers(raw: unknown): LspConfig {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new BaseError('LSP_CONFIG_INVALID', 'config.servers 须为对象（键 = 服务器名）');
   }
-  const out: Record<string, LspServerConfig> = {};
-  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-    out[name] = normalizeServerEntry(name, value);
-  }
-  return out;
+  // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：服务器名无词法禁下划线，直接 out['__proto__'] =
+  // 会触发 Object.prototype.__proto__ setter 改写原型且静默丢失该服务器条目
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).map(([name, value]) => [name, normalizeServerEntry(name, value)]),
+  );
 }
 
 /** 单服务器条目归一（字段集逐一类型校验——绝对路径/非空路由表/正数域） */

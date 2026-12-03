@@ -139,6 +139,15 @@ describe('CallsViewer 副屏件（收帧断言）', () => {
     expect(readRow(grid, 0, 72)).toBe('◉ 调用台账 · 12345678 · 87 条（仅显示最近 50）');
   });
 
+  it('归因前缀撞原型链名（constructor / __proto__）：按未知前缀原样透传，不渲染函数体或原型对象（修前红）', () => {
+    const lineCtor = callEntryLine(entry({ attribution: 'constructor' }));
+    expect(lineCtor).toContain('· constructor ·');
+    expect(lineCtor).not.toContain('native code');
+    const lineProto = callEntryLine(entry({ attribution: '__proto__' }));
+    expect(lineProto).toContain('· __proto__ ·');
+    expect(lineProto).not.toContain('[object Object]');
+  });
+
   it('q 退出闭锁单次（key 轨 + text 轨）', () => {
     const onExit = vi.fn();
     const viewer = new CallsViewer({ sessionId: 's', entries: [], onExit });

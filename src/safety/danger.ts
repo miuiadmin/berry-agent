@@ -501,7 +501,16 @@ export function createDangerGate(opts: DangerGateOptions): DangerGate {
     }
     try {
       const parsed = JSON.parse(text) as Partial<ConsentFileShape>;
-      const entry = parsed?.consumers?.[consumerId];
+      // 只认自有键（收官复审扫尾批冷读第 3 轮清偿）：consumerId='__proto__' 时下标会命中 Object.prototype（typeof === 'object'），
+      // 绕过非对象判并触发伪「条目坏形」告警
+      const consumers = parsed?.consumers;
+      const entry =
+        consumers !== undefined &&
+        consumers !== null &&
+        typeof consumers === 'object' &&
+        Object.hasOwn(consumers, consumerId)
+          ? consumers[consumerId]
+          : undefined;
       if (entry === null || typeof entry !== 'object') return undefined;
       const { mandateHash: hash, approvedAt, expiresAt } = entry as Record<string, unknown>;
       if (typeof hash !== 'string' || typeof approvedAt !== 'number' || typeof expiresAt !== 'number') {
@@ -685,7 +694,11 @@ export function createDangerGate(opts: DangerGateOptions): DangerGate {
       } catch {
         // 缺席/坏形——重建（consent 是用户资产可手改；签发即覆写本条目）
       }
-      map.consumers[consumerId] = { mandateHash, approvedAt, expiresAt };
+      // 整图重建、计算键落自有键（收官复审扫尾批冷读第 3 轮清偿）：consumerId='__proto__' 直接下标赋值会改原型、落盘空 consumers
+      map = {
+        ...map,
+        consumers: { ...map.consumers, [consumerId]: { mandateHash, approvedAt, expiresAt } },
+      };
       await atomicWriteJson(consentPath, map);
       return { ok: true, mandateHash, approvedAt, expiresAt };
     },
