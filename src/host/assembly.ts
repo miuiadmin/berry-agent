@@ -1170,6 +1170,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             confirm: (sid, message, opts) => stack.channels.confirm(sid, message, opts),
             select: (sid, message, choices, opts) => stack.channels.select(sid, message, choices, opts),
             input: (sid, message, opts) => stack.channels.input(sid, message, opts),
+            questions: (sid, questions, opts) => stack.channels.questions(sid, questions, opts),
             setStatus: (sid, status) => stack.channels.setStatus(sid, status),
             setWidget: (sid, node) => stack.channels.setWidget(sid, node),
             hasAudience: () => stack.channels.hasAudience(),
@@ -1292,6 +1293,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             options.corePlugins ??
             createCorePlugins({
               dataDir: rt.dataDir,
+              // R141 内建模型工具 request_user_input 开关（settings.json 缺省 false）与能力探针
+              requestUserInputEnabled: settingsLoad?.settings.requestUserInput === true,
+              hasQuestionsBackend: () => stack.channels.hasQuestionsBackend(),
               // R50 用户侧禁用技能集读面（宿主装配注入——插件零 settings 知识）
               disabledSkillPaths: () => disabledSkillPaths,
               // :memory: 形态位（75 轮件2——单源 HostRuntime.memory 透传：

@@ -304,9 +304,9 @@ describe('core: 注册表 api 回填锁（ag 批 DP3——同仓同版本恒过�
     JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { apiVersion: string }
   ).apiVersion;
 
-  it('16 件 api 块齐备且对宿主真源 apiVersion 全 admit（官方清单载体 = CorePluginReference.api）', () => {
+  it('17 件 api 块齐备且对宿主真源 apiVersion 全 admit（官方清单载体 = CorePluginReference.api；R141 增席 core:request-user-input）', () => {
     const refs = createCorePlugins({ dataDir: null });
-    expect(refs).toHaveLength(16);
+    expect(refs).toHaveLength(17);
     for (const ref of refs) {
       const verdict = adjudicateApiGate(ref.api, hostApi, `core:${ref.name}`);
       expect(verdict.status).toBe('admit'); // api 块在场 + min ≤ 宿主——legacy/拒载出口结构性不发生

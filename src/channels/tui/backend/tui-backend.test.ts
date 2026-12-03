@@ -157,11 +157,13 @@ describe('TuiBackend 契约面', () => {
   it('id / capabilities / hasAudience（阻塞四件浮层呈现——批 10e-2 交互纵切翻真）', () => {
     const { backend } = makeBackend();
     expect(backend.id).toBe('tui');
+    // R141（07 篇 §4.3 L405 / L409 / L415）：TUI 实装多问题提问面板，capabilities 增 questions: true
     expect(backend.capabilities).toEqual({
       notify: true,
       confirm: true,
       select: true,
       input: true,
+      questions: true,
       approval: true,
       setStatus: true,
       setWidget: false,
@@ -18357,5 +18359,214 @@ describe('PR-B 首轮冷读清偿回归锁（owned 预算越帽 / S6 构造帽 /
     expect(driverOf(backend).presentation).toBe('compact');
     expect(driverOf(backend).transcriptInteraction?.kind).toBe('scrolled');
     expect((backend as unknown as { footerHint: string }).footerHint).toBe('transcript');
+  });
+});
+
+describe('TuiBackend R141 / R143 questions 多问题提问面板与两模式承载', () => {
+  it('inline 模式：questions 在主屏固定区承载（零 1049 往返）、主草稿全程不动、esc 取消收 {} 且不中断 run', async () => {
+    const rig = makeModeRig('inline', {}, 24);
+    const { io, backend, calls } = rig;
+    // 主编辑器预先键入草稿，验证 overlay 全程不动主草稿
+    io.emitInput('主草稿保留');
+    rig.pump();
+    io.reset();
+
+    const p = backend.questions!(
+      [
+        {
+          id: 'q1',
+          header: '风格',
+          question: '选哪个方案',
+          options: [{ label: '方案 A', description: '推荐' }, { label: '方案 B' }],
+          isOther: true,
+        },
+      ],
+      {},
+    );
+    rig.pump();
+    // 零 1049 往返，直接呈现在主屏固定区
+    expect(io.bytes).not.toContain('\x1b[?1049h');
+    expect(io.bytes).toContain('问题 1/1（1 未答）');
+    expect(io.bytes).toContain('选哪个方案');
+
+    // Esc 取消：收 {}、run 不中断、主草稿原样保留
+    io.emitInput('\x1b');
+    rig.clock.advance(80);
+    rig.pump();
+    expect(await p).toEqual({});
+    expect(calls.interrupted).toEqual([]);
+    expect(io.bytes).not.toContain('\x1b[?1049h');
+    // 主草稿回车提交验证原样保留
+    io.emitInput('\r');
+    rig.pump();
+    expect(calls.submitted).toEqual([['s1', '主草稿保留']]);
+  });
+
+  it('owned 模式：questions 以 Inline 视图入底部区替换 composer（零额外 1049 往返）、主草稿不动、数字直选提交', async () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const { io, backend, calls } = rig;
+    io.emitInput('owned主稿');
+    rig.pump();
+    io.reset();
+
+    const p = backend.questions!([
+      {
+        id: 'q1',
+        header: '步骤一',
+        question: '第一问',
+        options: [{ label: '甲' }, { label: '乙' }],
+      },
+      {
+        id: 'q2',
+        header: '步骤二',
+        question: '第二问',
+        options: [{ label: '丙' }, { label: '丁' }],
+      },
+    ]);
+    rig.pump();
+    expect(io.bytes).not.toContain('\x1b[?1049h');
+    expect(io.bytes).toContain('问题 1/2（2 未答）');
+    // 数字 2 直选第一问 → 自动前进到第二问，再数字 1 提交全部
+    io.emitInput('2');
+    rig.pump();
+    expect(io.bytes).toContain('问题 2/2（1 未答）');
+    io.emitInput('1');
+    rig.pump();
+    expect(await p).toEqual({ q1: { answer: '乙' }, q2: { answer: '丙' } });
+    // 关闭后 composer 恢复且主草稿原样在位
+    io.emitInput('\r');
+    rig.pump();
+    expect(calls.submitted).toEqual([['s1', 'owned主稿']]);
+  });
+
+  it('ctrl+c（R26 ②）：备注非空首击只清备注不中断 run，二次 ctrl+c 取消提问收 {} 并发中断', async () => {
+    const rig = makeModeRig('inline', {}, 24);
+    const { io, backend, calls } = rig;
+    emit(backend, { type: 'agent_start' });
+    const p = backend.questions!([
+      {
+        id: 'q1',
+        header: '备注',
+        question: '确认目标',
+        options: [{ label: '继续' }],
+      },
+    ]);
+    rig.pump();
+    io.emitInput('\t'); // Tab 进备注
+    io.emitInput('abc');
+    rig.pump();
+    // 首击 ctrl+c：仅清备注，面板仍在、不中断 run
+    io.emitInput('\x03');
+    rig.pump();
+    expect(calls.interrupted).toEqual([]);
+    // 次击 ctrl+c：取消提问收 {} 并发中断
+    io.emitInput('\x03');
+    rig.pump();
+    expect(await p).toEqual({});
+    expect(calls.interrupted).toEqual(['s1']);
+  });
+
+  it('select() 透传 UiSelectChoice.description 通用描述列（R141）', async () => {
+    const rig = makeModeRig('inline', {}, 24);
+    const { io, backend } = rig;
+    io.reset();
+    const p = backend.select('选择环境', [
+      { value: 'prod', label: '生产', description: '线上正式环境' },
+      { value: 'dev', label: '开发', description: '本地调试' },
+    ]);
+    rig.pump();
+    expect(io.bytes).toContain('线上正式环境');
+    io.emitInput('\r');
+    rig.pump();
+    expect(await p).toBe('prod');
+  });
+
+  it('乙 N4：questions() 入账/撤账第五档 question-waiting 桌面通知（开窗到点发、应答/取消/abort 窗内撤账）', async () => {
+    const osc9 = { desktopNotify: 'osc9' as const, notifyEnv: {}, notifyTriggers: ['question-waiting' as const] };
+    const notifyFrames = (io: MemoryTerminalIO): string[] =>
+      io.frames.filter((f) => f.startsWith('\x1b]9;') && !f.startsWith('\x1b]9;4;'));
+    const blur = (io: MemoryTerminalIO): void => io.emitInput('\x1b[O');
+
+    // 1) 失焦开窗 250ms 到点发出「问题：<首问>」
+    const r1 = makeInteractive(osc9);
+    blur(r1.io);
+    const p1 = r1.backend.questions!([{ id: 'q1', header: 'H', question: '确认部署吗', options: [{ label: '是' }] }]);
+    r1.pump();
+    expect(notifyFrames(r1.io)).toEqual([]);
+    r1.clock.advance(250);
+    expect(notifyFrames(r1.io)).toEqual(['\x1b]9;问题：确认部署吗\x07']);
+    r1.io.emitInput('\r');
+    r1.pump();
+    await expect(p1).resolves.toEqual({ q1: { answer: '是' } });
+    r1.backend.stop();
+
+    // 2) 窗内应答 / Esc 取消 / signal abort 三路均撤账（250ms 到点零帧）
+    const r2 = makeInteractive(osc9);
+    blur(r2.io);
+    const p2 = r2.backend.questions!([{ id: 'q1', header: 'H', question: '窗内答', options: [{ label: '是' }] }]);
+    r2.pump();
+    r2.io.emitInput('\r');
+    r2.pump();
+    await expect(p2).resolves.toEqual({ q1: { answer: '是' } });
+    r2.clock.advance(250);
+    expect(notifyFrames(r2.io)).toEqual([]);
+
+    const ac = new AbortController();
+    const p3 = r2.backend.questions!([{ id: 'q1', header: 'H', question: '窗内撤', options: [{ label: '是' }] }], {
+      signal: ac.signal,
+    });
+    r2.pump();
+    r2.clock.advance(50);
+    ac.abort();
+    await expect(p3).resolves.toEqual({});
+    r2.clock.advance(250);
+    expect(notifyFrames(r2.io)).toEqual([]);
+    r2.backend.stop();
+  });
+
+  it('乙 N4：questions() 全程保留主草稿与 stagedImages 暂存图账', async () => {
+    const rig = makeModeRig('inline', {}, 24);
+    const { io, backend } = rig;
+    (backend as unknown as { stagedImages: unknown[] }).stagedImages = [
+      { type: 'image-ref', ref: 'img-1', mimeType: 'image/png', bytes: 128 },
+    ];
+    io.emitInput('[图片 #1]\n草稿');
+    rig.pump();
+    expect(stagedCountOf(backend)).toBe(1);
+
+    const p = backend.questions!([
+      { id: 'q1', header: 'H', question: '请选', options: [{ label: 'A' }, { label: 'B' }] },
+    ]);
+    rig.pump();
+    io.emitInput('1');
+    rig.pump();
+    await expect(p).resolves.toEqual({ q1: { answer: 'A' } });
+    expect(stagedCountOf(backend)).toBe(1);
+    expect(draftTextOf(backend)).toBe('[图片 #1]\n草稿');
+  });
+
+  it('乙 N5：TuiBackend.questions 透传 terminalColors，亮底终端页脚键名启用 R84 0.85 混色', async () => {
+    const rig = makeModeRig('inline', { theme: 'light', colorEnv: { COLORTERM: 'truecolor' } }, 24);
+    const { io, backend } = rig;
+    // 注入 OSC 10/11 探测前景/背景色（黑字白底 → blend(0, 255, 0.85) = rgb(38, 38, 38)）
+    (backend as unknown as { terminalFg: { r: number; g: number; b: number } | null }).terminalFg = {
+      r: 0,
+      g: 0,
+      b: 0,
+    };
+    (backend as unknown as { terminalBg: { r: number; g: number; b: number } | null }).terminalBg = {
+      r: 255,
+      g: 255,
+      b: 255,
+    };
+    io.reset();
+    const p = backend.questions!([{ id: 'q1', header: 'H', question: '亮底混色测试', options: [{ label: 'A' }] }]);
+    rig.pump();
+    // 亮底 0.85 混色 = 38;38;38 truecolor 前景 SGR（未透传 terminalColors 时退 Reset 无此码）
+    expect(io.bytes).toContain('38;2;38;38;38');
+    io.emitInput('\x1b');
+    rig.clock.advance(80);
+    rig.pump();
+    await expect(p).resolves.toEqual({});
   });
 });

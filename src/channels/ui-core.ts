@@ -26,6 +26,8 @@ import type {
   UiAskOptions,
   UiBackend,
   UiInputOptions,
+  UiQuestion,
+  UiQuestionsResult,
   UiSelectChoice,
 } from './types.js';
 import { AskQueue } from './ask-queue.js';
@@ -39,6 +41,9 @@ const EMPTY_ANSWER_TEXT = '（空）';
 
 /** 敏感答案定长掩形（挖掘 37 轮件 3——04 §7 reason 闭集第五员；不泄长度） */
 const MASKED_SENSITIVE_ANSWER = '[REDACTED:sensitive-input]';
+
+/** questions isSecret 题落史保守占位词（规范未写明文形时取保守形：不存明文、只存已答标记） */
+const SECRET_QUESTION_ANSWERED_MARK = '（已答，已隐藏）';
 
 /**
  * answerOf 产出口掩码（挖掘 37 轮件 3——04 §7 执法位=answerOf 产出口非
@@ -96,15 +101,20 @@ export class UiCore {
   }
 
   /** 能力过滤：声明且实现俱在才 capable（防后端声明能力而缺实现——防御位） */
-  private capable<K extends 'confirm' | 'select' | 'input' | 'approval' | 'setStatus' | 'setWidget'>(
+  private capable<K extends 'confirm' | 'select' | 'input' | 'questions' | 'approval' | 'setStatus' | 'setWidget'>(
     cap: K,
   ): UiBackend<never>[] {
     // 能力键与方法名同名惯例的唯一例外：approval 位的方法面叫 askApproval
-    //（与服务面同名——UiBackend 上 confirm/select/input 三件方法名即能力名）
+    //（与服务面同名——UiBackend 上 confirm/select/input/questions 方法名即能力名）
     const method = cap === 'approval' ? 'askApproval' : cap;
     return this.backends().filter(
       (b) => b.capabilities[cap] === true && typeof (b as unknown as Record<string, unknown>)[method] === 'function',
     );
+  }
+
+  /** 是否存在支持多问题提问面板的在线后端（R141——供 request_user_input 工具 fail-closed 判据消费） */
+  hasQuestionsBackend(): boolean {
+    return this.capable('questions').length > 0;
   }
 
   // ---- 非阻塞三件（纯活体层——07 §4.3 语义纪律：不落日志不入队） ----
@@ -244,6 +254,80 @@ export class UiCore {
   }
 
   /**
+   * 多问题提问原语（R141——07 §4.3 阻塞族第四件）：整组入提问队列一项（与
+   * confirm/select/input/approval 同队同收口律，异会话 FIFO 不变）；有
+   * `questions` 能力后端时并发竞速、胜出后 abort 撤销败腿；零能力后端（webui /
+   * ACP / serve / SDK / headless）走 fail-closed 保守值 `{}` 收场；整组 abort
+   * 或面板 Esc 取消均以 `{}` 收场并落 `outcome: 'cancelled'`。
+   */
+  questions(sessionId: string, questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult> {
+    const firstSummary = questions[0]?.question || questions[0]?.header || '';
+    const ownEntryOf = (result: UiQuestionsResult, id: string) => (Object.hasOwn(result, id) ? result[id] : undefined);
+    const pickTarget = (result: UiQuestionsResult) => {
+      const firstQ = questions[0];
+      const firstEntry = firstQ !== undefined ? ownEntryOf(result, firstQ.id) : undefined;
+      if (
+        firstQ !== undefined &&
+        firstEntry !== undefined &&
+        ((firstEntry.answer !== undefined && firstEntry.answer !== '') ||
+          (firstEntry.note !== undefined && firstEntry.note.trim() !== ''))
+      ) {
+        return { question: firstQ, entry: firstEntry };
+      }
+      for (const q of questions) {
+        const entry = ownEntryOf(result, q.id);
+        if (
+          entry !== undefined &&
+          ((entry.answer !== undefined && entry.answer !== '') ||
+            (entry.note !== undefined && entry.note.trim() !== ''))
+        ) {
+          return { question: q, entry };
+        }
+      }
+      return firstQ !== undefined ? { question: firstQ, entry: ownEntryOf(result, firstQ.id) } : undefined;
+    };
+    return this.ask<UiQuestionsResult>(
+      sessionId,
+      'questions',
+      opts?.signal,
+      () => ({}),
+      (signal) => {
+        const direct = this.capable('questions');
+        if (direct.length > 0) {
+          return Promise.race(direct.map((b) => b.questions!(questions, { signal })));
+        }
+        // 零 questions 能力后端：不声明即不可用（fail-closed 保守值 {}）
+        if (firstSummary !== '') this.notify(firstSummary);
+        return Promise.resolve({});
+      },
+      {
+        question: firstSummary,
+        // 整组取消 / 降级无答案返回空对象 `{}` → 记 cancelled（与已提交哪怕空问对象有键区分）
+        outcomeOf: (value) => (Object.keys(value).length === 0 ? 'cancelled' : 'answered'),
+        answerOf: (value) => {
+          const picked = pickTarget(value);
+          if (picked === undefined) return '';
+          if (picked.question.isSecret === true) {
+            const hasContent =
+              (picked.entry?.answer !== undefined && picked.entry.answer !== '') ||
+              (picked.entry?.note !== undefined && picked.entry.note.trim() !== '');
+            return hasContent ? SECRET_QUESTION_ANSWERED_MARK : '';
+          }
+          return picked.entry?.answer ?? '';
+        },
+        noteOf: (value) => {
+          const picked = pickTarget(value);
+          if (picked === undefined || picked.question.isSecret === true) return undefined;
+          const note = picked.entry?.note?.trim();
+          return note !== undefined && note !== '' ? note : undefined;
+        },
+        // isSecret 题已在 answerOf 折为保守已答标记且 noteOf 置空，不再二次覆写为 [REDACTED:...]
+        sensitiveOf: () => false,
+      },
+    );
+  }
+
+  /**
    * 审批 ask（07 §4.3 提问队列条款——与阻塞三件同队同收口律）：
    * 多后端竞速真裁决先答先得（跨入口单漏斗——decide durable 单漏斗在
    * ApprovalService 不变）；**unavailable 腿不落定竞速**（第八轮 C1 定谳）：
@@ -373,9 +457,17 @@ export class UiCore {
     /**
      * 落史记录（挖掘 36 轮 [2]——缺席〔approval/测试形〕不记录零通知）：问题文
      * + 答案映射（answered 位才消费）。sensitive 位（挖掘 37 轮件 3——input
-     * 形携入）：answerOf 产出口汇点掩码消费（04 §7 执法位=产出口）。
+     * 形携入）：answerOf 产出口汇点掩码消费（04 §7 执法位=产出口）。R141 扩
+     * outcomeOf / noteOf / sensitiveOf 供 questions 整组取消识别与备注段呈现。
      */
-    record?: { question: string; answerOf: (value: T) => string; sensitive?: boolean },
+    record?: {
+      question: string;
+      answerOf: (value: T) => string;
+      noteOf?: (value: T) => string | undefined;
+      outcomeOf?: (value: T) => 'answered' | 'cancelled';
+      sensitive?: boolean;
+      sensitiveOf?: (value: T) => boolean;
+    },
   ): Promise<T> {
     // 入参 signal 已中止先检（abort 事件只发一次，只挂监听则死路——
     // safety/approval.ts bridgeApprovalSignal 同律）。早退**不入队**：入队即
@@ -428,17 +520,26 @@ export class UiCore {
       // 问出，零记录；approval 不产本通知（durable 词对另立挂账）；record
       // 缺席（测试形直调）零通知。
       if (started && kind !== 'approval' && record !== undefined) {
+        const effectiveOutcome =
+          outcome === 'answered' && record.outcomeOf !== undefined ? record.outcomeOf(value) : outcome;
+        const isSensitive = record.sensitiveOf !== undefined ? record.sensitiveOf(value) : record.sensitive === true;
+        const rawNote = effectiveOutcome === 'answered' ? record.noteOf?.(value) : undefined;
+        const maskedNote =
+          rawNote !== undefined && rawNote !== ''
+            ? maskSensitiveAnswer(rawNote, isSensitive, this.sensitiveValues)
+            : undefined;
         this.onAskSettled?.({
           sessionId,
           kind,
           question: record.question,
-          outcome,
+          outcome: effectiveOutcome,
           // answerOf 产出口就地掩码（挖掘 37 轮件 3——04 §7 执法位=产出口）：
           // 词条旗/扫描腿并集制，answered 位才消费（cancelled 形 answer 键
           // 缺席不受辖）
-          ...(outcome === 'answered'
-            ? { answer: maskSensitiveAnswer(record.answerOf(value), record.sensitive === true, this.sensitiveValues) }
+          ...(effectiveOutcome === 'answered'
+            ? { answer: maskSensitiveAnswer(record.answerOf(value), isSensitive, this.sensitiveValues) }
             : {}),
+          ...(maskedNote !== undefined ? { note: maskedNote } : {}),
         });
       }
     };

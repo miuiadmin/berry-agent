@@ -378,6 +378,8 @@ export type TranscriptBlock =
       readonly question: string;
       /** 答案呈现段（answered 在场；cancelled 缺席） */
       readonly answer?: string;
+      /** 备注呈现段（R141 questions 专用，非空才出 ` · 备注：…`） */
+      readonly note?: string;
       readonly theme: ResolvedTheme;
     }
   | {
@@ -556,6 +558,8 @@ export interface AskDecisionLineInput {
   readonly question: string;
   /** 答案呈现段（answered 在场；cancelled 缺席） */
   readonly answer?: string;
+  /** 备注呈现段（R141 questions 专用，非空才出 ` · 备注：…`） */
+  readonly note?: string;
 }
 
 /**
@@ -867,10 +871,11 @@ function askDecisionLine(block: Extract<TranscriptBlock, { kind: 'ask-decision' 
   const head = block.outcome === 'answered' ? '↳ 已回复' : '↳ 已取消';
   // accent 16 档合法缺席（R08）——answered 态退终端缺省前景，cancelled 态 secondary 恒在
   const fg: ColorValue | undefined = block.outcome === 'answered' ? block.theme.accent : block.theme.secondary;
-  const oneLine = (text: string) => sanitizeDisplayText(text).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
+  const oneLine = (text: string) => sanitizeDisplayText(text, 1).replace(/\s*[\n\r]+\s*/g, ''); // 消毒（\t 折单空格）+一行化
   const question = oneLine(block.question);
   const answer = block.outcome === 'answered' && block.answer !== undefined ? oneLine(block.answer) : undefined;
-  if (question === '' && (answer === undefined || answer === '')) {
+  const note = block.outcome === 'answered' && block.note !== undefined ? oneLine(block.note) : undefined;
+  if (question === '' && (answer === undefined || answer === '') && (note === undefined || note === '')) {
     return { plain: head, runs: [{ start: 0, end: head.length, style: Object.freeze({ fg }) }] };
   }
   let plain = head;
@@ -883,6 +888,11 @@ function askDecisionLine(block: Extract<TranscriptBlock, { kind: 'ask-decision' 
     const start = plain.length; // 含前缀 ` · ` 的答案段起点
     plain += ` · ${answer}`;
     runs.push({ start, end: plain.length, style: Object.freeze({ fg: block.theme.accent }) });
+  }
+  if (note !== undefined && note !== '') {
+    const start = plain.length;
+    plain += ` · 备注：${note}`;
+    runs.push({ start, end: plain.length, style: DIM_STYLE });
   }
   return { plain, runs };
 }
@@ -2720,6 +2730,7 @@ export class LiveTranscript {
       outcome: entry.outcome,
       question: entry.question,
       ...(entry.answer !== undefined ? { answer: entry.answer } : {}),
+      ...(entry.note !== undefined ? { note: entry.note } : {}),
       theme: this.theme,
     });
     this.trimToCap();

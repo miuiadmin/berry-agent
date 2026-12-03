@@ -56,6 +56,8 @@ import type {
   UiAskOptions,
   UiBackend,
   UiInputOptions,
+  UiQuestion,
+  UiQuestionsResult,
   UiSelectChoice,
 } from '../contracts/index.js';
 import type { LlmRuntime } from '../llm/index.js';
@@ -256,6 +258,8 @@ export interface ChannelsUiFace {
   confirm(sessionId: string, message: string, opts?: UiAskOptions): Promise<boolean>;
   select(sessionId: string, message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string>;
   input(sessionId: string, message: string, opts?: UiInputOptions): Promise<string>;
+  /** 多问题提问（R141——07 §4.3 第 10 原语位） */
+  questions(sessionId: string, questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult>;
   setStatus(sessionId: string, status: string): void;
   setWidget(sessionId: string, node: unknown | null): void;
   /** 观众探针（进程级——与核层同形） */
@@ -291,6 +295,11 @@ export interface PluginUiFace {
   ): Promise<string>;
   /** 自由文本输入（placeholder 可选） */
   input(message: string, opts?: { signal?: AbortSignal; placeholder?: string; sessionId?: string }): Promise<string>;
+  /** 多问题提问（R141——07 §4.3 第 10 原语位，阻塞族第四件） */
+  questions(
+    questions: readonly UiQuestion[],
+    opts?: { signal?: AbortSignal; sessionId?: string },
+  ): Promise<UiQuestionsResult>;
   /** 状态行更新（无锚语境 = no-op warn 一行——单向原语降档不炸装载） */
   setStatus(status: string, opts?: { sessionId?: string }): void;
   /** 自定义渲染槽呈现（会话级单槽——同 setStatus 降档律） */
@@ -1252,6 +1261,16 @@ export function createPluginContext(options: PluginContextOptions): PluginContex
             ? { ...(signal !== undefined ? { signal } : {}), ...(placeholder !== undefined ? { placeholder } : {}) }
             : undefined;
         return ui.input(sessionId, message, askOpts);
+      },
+      questions(
+        questions: readonly UiQuestion[],
+        opts?: { signal?: AbortSignal; sessionId?: string },
+      ): Promise<UiQuestionsResult> {
+        countAction();
+        assertNotInHookDispatch('questions');
+        const { ui, sessionId } = resolveAskAnchor('questions', opts?.sessionId);
+        const { signal } = opts ?? {};
+        return ui.questions(sessionId, questions, signal !== undefined ? { signal } : undefined);
       },
       // 档位 3：单向原语——无有效锚 no-op warn（不炸装载/不炸派发）
       setStatus(status: string, opts?: { sessionId?: string }): void {

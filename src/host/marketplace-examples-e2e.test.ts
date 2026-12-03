@@ -343,6 +343,7 @@ describe('marketplace local 源装机路径 e2e（examples 真市场目录——
         confirm: () => Promise.resolve(false),
         select: () => Promise.resolve(''),
         input: () => Promise.resolve(''),
+        questions: () => Promise.resolve({}),
         setStatus: () => undefined,
         setWidget: () => undefined,
         hasAudience: () => false,

@@ -131,4 +131,26 @@ describe('AskQueue（per-session FIFO）', () => {
     }
     expect(q.pending('s1')).toEqual(['confirm', 'select', 'input', 'approval']);
   });
+
+  it('R141 questions 队项入队/出队与 confirm 同律、异会话 FIFO 不变', () => {
+    const q = new AskQueue();
+    const log: string[] = [];
+    // 同会话：questions 占队首，confirm 排队，settled 后依次顶上
+    q.enqueue('s1', 'questions', hooks('questions', log));
+    q.enqueue('s1', 'confirm', hooks('confirm', log));
+    expect(q.pending('s1')).toEqual(['questions', 'confirm']);
+    expect(log).toEqual(['start:questions']);
+    // 异会话 FIFO 独立：s2 的 questions 直接晋升队首，与 s1 互不阻塞
+    const log2: string[] = [];
+    q.enqueue('s2', 'questions', hooks('questions', log2));
+    expect(q.pending('s2')).toEqual(['questions']);
+    expect(log).toEqual(['start:questions']);
+    expect(log2).toEqual(['start:questions']);
+    q.settled('s1');
+    expect(log).toEqual(['start:questions', 'start:confirm']);
+    expect(q.pending('s1')).toEqual(['confirm']);
+    q.clearSession('s2');
+    expect(log2).toEqual(['start:questions', 'cancel:questions']);
+    expect(q.pending('s2')).toEqual([]);
+  });
 });

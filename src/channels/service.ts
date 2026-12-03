@@ -25,6 +25,8 @@ import type {
   UiForkEditAnchor,
   UiForkEditReceipt,
   UiInputOptions,
+  UiQuestion,
+  UiQuestionsResult,
   UiSelectChoice,
   UiSessionDeleteResult,
   UiSessionArchiveResult,
@@ -102,11 +104,15 @@ export interface ChannelsService<TProjection> {
   confirm(sessionId: string, message: string, opts?: UiAskOptions): Promise<boolean>;
   select(sessionId: string, message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string>;
   input(sessionId: string, message: string, opts?: UiInputOptions): Promise<string>;
+  /** 多问题提问（R141——07 §4.3 第 10 原语位；与阻塞三件同队同收口律） */
+  questions(sessionId: string, questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult>;
   /** 审批 ask（07 §4.3 提问队列条款——与阻塞三件同队；safety 侧经装配桥接） */
   askApproval(sessionId: string, request: ApprovalAskRequest, opts?: UiAskOptions): Promise<ApprovalAnswer>;
   setStatus(sessionId: string, status: string): void;
   setWidget(sessionId: string, node: unknown | null): void;
   hasAudience(): boolean;
+  /** 是否存在支持多问题提问面板的后端（R141——工具层 fail-closed 判据） */
+  hasQuestionsBackend(): boolean;
   /** 提问队列观察面（诊断/测试） */
   pendingAsks(sessionId: string): readonly AskKind[];
 
@@ -932,6 +938,9 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     input(sessionId, message, askOpts) {
       return uiCore.input(sessionId, message, askOpts);
     },
+    questions(sessionId, questions, askOpts) {
+      return uiCore.questions(sessionId, questions, askOpts);
+    },
     askApproval(sessionId, request, askOpts) {
       return uiCore.askApproval(sessionId, request, askOpts);
     },
@@ -943,6 +952,9 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
     },
     hasAudience() {
       return uiCore.hasAudience();
+    },
+    hasQuestionsBackend() {
+      return uiCore.hasQuestionsBackend();
     },
     pendingAsks(sessionId) {
       return uiCore.pending(sessionId);

@@ -203,6 +203,7 @@ function createUiAccount(): UiAccount {
       confirm: () => unreachable('confirm'),
       select: () => unreachable('select'),
       input: () => unreachable('input'),
+      questions: () => unreachable('questions'),
       setStatus: () => unreachable('setStatus'),
       setWidget: () => unreachable('setWidget'),
     },

@@ -91,10 +91,11 @@ describe('runDumpConfigEntry 同构诊断（07 §5 :memory: 纪律）', () => {
       'core:obs',
       'core:issue',
       'core:credentials',
+      'core:request-user-input',
     ]);
     expect(doc.plugins.failed).toEqual([]);
     expect(doc.plugins.skipped).toEqual([]);
-    expect(doc.counts).toEqual({ total: 16, enabled: 16, failed: 0 });
+    expect(doc.counts).toEqual({ total: 17, enabled: 17, failed: 0 });
     // 同构纪律副作用边界：不占标记 + 无 .db 落盘
     expect(existsSync(join(dir, ACTIVE_MARKER_BASENAME))).toBe(false);
     expect(readdirSync(dir).filter((name) => name.endsWith('.db'))).toEqual([]);
@@ -138,6 +139,7 @@ describe('runDumpConfigEntry 同构诊断（07 §5 :memory: 纪律）', () => {
       'core:obs',
       'core:issue',
       'core:credentials',
+      'core:request-user-input',
     ]);
     expect(doc.counts.failed).toBe(1);
   });
@@ -232,12 +234,12 @@ describe('runDumpConfigEntry 同构诊断（07 §5 :memory: 纪律）', () => {
       // 禁用行读侧真达：单行 skipped + reason 字面量（loader 真源）
       expect(doc.plugins.skipped.map((s) => s.id)).toEqual(['core:credentials']);
       expect(doc.plugins.skipped[0]?.reason).toBe('disabled（启用行禁用位）');
-      // 出厂缺省形打破：activated 无该行、其余 15 件照装
+      // 出厂缺省形打破：activated 无该行、其余 16 件照装（R141 增席 core:request-user-input）
       expect(doc.plugins.activated.map((a) => a.id)).not.toContain('core:credentials');
-      expect(doc.plugins.activated.length).toBe(15);
+      expect(doc.plugins.activated.length).toBe(16);
       expect(doc.plugins.failed).toEqual([]);
       // counts 口径：skipped 行只入 total 不入 enabled/failed（plugin-boot 真源）
-      expect(doc.counts).toEqual({ total: 16, enabled: 15, failed: 0 });
+      expect(doc.counts).toEqual({ total: 17, enabled: 16, failed: 0 });
     } finally {
       if (prev === undefined) delete process.env.BERRY_AGENT_DATA_DIR;
       else process.env.BERRY_AGENT_DATA_DIR = prev;

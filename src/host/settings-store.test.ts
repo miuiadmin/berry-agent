@@ -899,3 +899,28 @@ describe('Wave 8 R152 ① / R160：keybindings 值形放宽（string | string[]�
     expect(third.warnings.some((w) => w.includes('keybindings 须为对象') && w.includes(file))).toBe(true);
   });
 });
+
+describe('Wave 3b R141：settings requestUserInput 布尔开关', () => {
+  it('读侧接受 true/false，缺席为 undefined，非 boolean 忽略点名警告；写侧增量落盘保留未知键', () => {
+    const dir = tmpDir('settings-rui-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ requestUserInput: true, otherKey: 'keep' }));
+    const ok = captureWarn();
+    const loaded = readHostSettings(dir, { warn: ok.warn });
+    expect(loaded.settings.requestUserInput).toBe(true);
+    expect(ok.warnings.some((w) => w.includes('requestUserInput'))).toBe(false);
+
+    // 非 boolean 值忽略点名警告
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ requestUserInput: 'yes' }));
+    const bad = captureWarn();
+    const loadedBad = readHostSettings(dir, { warn: bad.warn });
+    expect(loadedBad.settings.requestUserInput).toBeUndefined();
+    expect(bad.warnings.some((w) => w.includes('requestUserInput'))).toBe(true);
+
+    // 写侧增量落盘保留未知键
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customKey: 99 }));
+    expect(writeHostSettings(dir, { requestUserInput: false })).toBe('written');
+    const disk = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(disk.requestUserInput).toBe(false);
+    expect(disk.customKey).toBe(99);
+  });
+});

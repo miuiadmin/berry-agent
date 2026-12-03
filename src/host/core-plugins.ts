@@ -114,6 +114,7 @@ import {
   createWebFetchService,
   DEFAULT_WEB_LIMITS,
 } from '../../plugins/web/index.js';
+import { createRequestUserInputTool } from '../../plugins/request-user-input/index.js';
 import type { InFlightGate, WebFetchService } from '../../plugins/web/index.js';
 import {
   createLoadSkillTool,
@@ -378,7 +379,8 @@ export interface CorePluginHostDeps
     ObsPluginHostDeps,
     IssuePluginHostDeps,
     McpPluginHostDeps,
-    CredentialsPluginHostDeps {}
+    CredentialsPluginHostDeps,
+    RequestUserInputPluginHostDeps {}
 
 /**
  * 宿主真身注入面——共享位（W7 分片）：两件以上 core 件共同消费的装配期
@@ -828,6 +830,18 @@ interface CredentialsPluginHostDeps {
    * （新链句柄覆写旧代，旧链随件 dispose 停钟）。
    */
   readonly credentialsChainSink?: (handle: RefreshChainHandle) => void;
+}
+
+/**
+ * core:request-user-input 件 deps 专属位（Wave 3b R141——03 §2.2 L120）：
+ * 设置键 `requestUserInput` 缺省关闭（关闭时插件在位但零工具），开启时经
+ * `ctx.tools.register` 注册内建模型工具 `request_user_input`。
+ */
+interface RequestUserInputPluginHostDeps {
+  /** 是否启用内建模型工具 `request_user_input`（settings.json `requestUserInput`，缺省 `false`） */
+  readonly requestUserInputEnabled?: boolean;
+  /** 是否存在支持多问题提问面板的在线后端（缺席 = false，走 fail-closed unavailable 路） */
+  readonly hasQuestionsBackend?: () => boolean;
 }
 
 /**
@@ -3466,6 +3480,32 @@ function makeCredentialsPlugin(deps: CorePluginHostDeps): CorePluginReference {
  * 时本注记销账」兑现；c-3 增席 #16 credentials（件席占位——secrets 面
  * 绑定在 plugin-boot 装配位，与注册表序无依赖关系，居末）。
  */
+/**
+ * core:request-user-input（Wave 3b R141——03 §2.2 L120 / 07 §4.3 L415）：
+ * 多问题提问模型工具件。设置键 `requestUserInput` 缺省关（关闭时插件在位但零工具）；
+ * 开启时经 `ctx.tools.register` 注册 `request_user_input`（owner 归插件 id
+ * `core:request-user-input`，不占 `core:host` 保留位）并经 `ctx.ui.questions` 消费。
+ */
+function makeRequestUserInputPlugin(deps: CorePluginHostDeps): CorePluginReference {
+  return {
+    name: 'request-user-input',
+    api: { minApiVersion: '1.0' },
+    async apply(ctx) {
+      if (deps.requestUserInputEnabled !== true) return;
+      const context = ctx as PluginContext;
+      const disposeTool = context.tools.register(
+        createRequestUserInputTool({
+          hasQuestionsBackend: () => deps.hasQuestionsBackend?.() ?? false,
+          questions: (questions, opts) => context.ui.questions(questions, opts),
+        }),
+      );
+      return () => {
+        disposeTool();
+      };
+    },
+  };
+}
+
 export function createCorePlugins(deps: CorePluginHostDeps): readonly CorePluginReference[] {
   return [
     makeExecPlugin(deps),
@@ -3484,5 +3524,6 @@ export function createCorePlugins(deps: CorePluginHostDeps): readonly CorePlugin
     makeObsPlugin(deps),
     makeIssuePlugin(deps),
     makeCredentialsPlugin(deps),
+    makeRequestUserInputPlugin(deps),
   ];
 }

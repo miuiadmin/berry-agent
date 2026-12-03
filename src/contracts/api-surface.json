@@ -1021,7 +1021,7 @@
       "since": "1.0",
       "desc": "通道后端接口（通道核的呈现消费面）",
       "kind": "interface",
-      "sig": "49db2545cc250046"
+      "sig": "114380c944945008"
     },
     {
       "symbol": "UiCallLedger",
@@ -1057,7 +1057,7 @@
       "since": "1.0",
       "desc": "通道能力声明（07 §4.3 通道降级规则的判定面）：不支持的原语按「notify 化」降级（select→input→notify、setWidget→notify）——插件不感知通道能力差异，降级判定与编舞在核",
       "kind": "interface",
-      "sig": "5d6db677578502ba"
+      "sig": "84b58adf04300bcb"
     },
     {
       "symbol": "UiClipboardResult",
@@ -1105,6 +1105,42 @@
       "sig": "b1462a3ecd276d48"
     },
     {
+      "symbol": "UiQuestion",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "多问题提问单题定义（R141——07 §4.3 签名块 select 行尾注；与 Codex `RequestUserInputQuestion` 同形）",
+      "kind": "interface",
+      "sig": "686343c1be4af22f"
+    },
+    {
+      "symbol": "UiQuestionAnswer",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "多问题提问单题答案（R141——07 §4.3 签名块 select 行尾注）",
+      "kind": "interface",
+      "sig": "1b60aebdb3591b9e"
+    },
+    {
+      "symbol": "UiQuestionOption",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "多问题提问单选项（R141——07 §4.3 签名块 select 行尾注；与 Codex `RequestUserInputQuestionOption` 同形）",
+      "kind": "interface",
+      "sig": "7c6726e91d20136f"
+    },
+    {
+      "symbol": "UiQuestionsResult",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "多问题提问整组答案映射（questionId → { answer?, note? }；整组取消或 abort 以空对象 `{}` 保守收场——07 §4.3 撤销面 R141 注）",
+      "kind": "type",
+      "sig": "3206d22db6074a8f"
+    },
+    {
       "symbol": "UiRewindActions",
       "module": "berry-agent",
       "tier": "stable",
@@ -1136,9 +1172,9 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "select 单选项（07 §4.3 签名定稿形）",
+      "desc": "select 单选项（07 §4.3 签名定稿形；R141 增可选 description 通用描述列）",
       "kind": "interface",
-      "sig": "b0b22829e52dcdd2"
+      "sig": "e336f609a8235cc1"
     },
     {
       "symbol": "UiSessionArchiveResult",

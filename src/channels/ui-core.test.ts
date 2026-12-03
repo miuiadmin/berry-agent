@@ -601,3 +601,280 @@ describe('widget 槽与状态面观察位', () => {
     expect(b.statusCalls).toEqual([]);
   });
 });
+
+describe('questions 多问题提问原语（R141 / R143）', () => {
+  it('能力在场：多后端竞速胜出撤销败腿、落史含首问/首答/备注、取消与 abort 落 cancelled 收 {}', async () => {
+    const qAsksA: Array<{
+      questions: readonly unknown[];
+      signal: AbortSignal | undefined;
+      resolve: (v: Record<string, { answer?: string; note?: string }>) => void;
+    }> = [];
+    const qAsksB: Array<{
+      questions: readonly unknown[];
+      signal: AbortSignal | undefined;
+      resolve: (v: Record<string, { answer?: string; note?: string }>) => void;
+    }> = [];
+    const makeQBackend = (id: string, bucket: typeof qAsksA): UiBackend<never> => ({
+      ...fakeBackend(id).backend,
+      capabilities: {
+        ...fakeBackend(id).backend.capabilities,
+        ...({ questions: true } as Partial<UiCapabilities>),
+      },
+      ...({
+        questions: (questions: readonly unknown[], opts?: { signal?: AbortSignal }) => {
+          const d = deferred<Record<string, { answer?: string; note?: string }>>();
+          bucket.push({ questions, signal: opts?.signal, resolve: d.resolve });
+          return d.promise;
+        },
+      } as Record<string, unknown>),
+    });
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore([makeQBackend('tui', qAsksA), makeQBackend('other', qAsksB)], undefined, (n) =>
+      notices.push(n as unknown as Record<string, unknown>),
+    );
+    const uiAny = ui as unknown as {
+      hasQuestionsBackend: () => boolean;
+      questions: (
+        sid: string,
+        qs: readonly {
+          id: string;
+          header: string;
+          question: string;
+          options?: readonly { label: string; description?: string }[];
+          isOther?: boolean;
+          isSecret?: boolean;
+        }[],
+        opts?: { signal?: AbortSignal },
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+
+    expect(uiAny.hasQuestionsBackend()).toBe(true);
+    const qs = [
+      { id: 'q1', header: '风格', question: '选择构建工具', options: [{ label: 'Vite' }, { label: 'esbuild' }] },
+      { id: 'q2', header: '测试', question: '选择测试框架', options: [{ label: 'Vitest' }] },
+    ];
+    const p1 = uiAny.questions('s1', qs);
+    expect(qAsksA).toHaveLength(1);
+    expect(qAsksB).toHaveLength(1);
+    qAsksA[0]!.resolve({ q1: { answer: 'Vite', note: '偏好冷启快' }, q2: { answer: 'Vitest' } });
+    expect(await p1).toEqual({ q1: { answer: 'Vite', note: '偏好冷启快' }, q2: { answer: 'Vitest' } });
+    expect(qAsksB[0]!.signal?.aborted).toBe(true);
+    expect(notices[0]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'answered',
+      answer: 'Vite',
+      note: '偏好冷启快',
+    });
+
+    // 整组取消（面板返回 {}）→ outcome: 'cancelled'
+    const p2 = uiAny.questions('s1', qs);
+    qAsksA[1]!.resolve({});
+    expect(await p2).toEqual({});
+    expect(notices[1]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'cancelled',
+    });
+
+    // 外部 abort → {} + outcome: 'cancelled'
+    const ac = new AbortController();
+    const p3 = uiAny.questions('s1', qs, { signal: ac.signal });
+    ac.abort();
+    expect(await p3).toEqual({});
+    expect(notices[2]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '选择构建工具',
+      outcome: 'cancelled',
+    });
+  });
+
+  it('isSecret 保守形：落史不存明文答案与备注、只存已答标记，resolve 原值照常返回调用方', async () => {
+    const bucket: Array<{ resolve: (v: Record<string, { answer?: string; note?: string }>) => void }> = [];
+    const b: UiBackend<never> = {
+      ...fakeBackend('tui').backend,
+      capabilities: { ...fakeBackend('tui').backend.capabilities, ...({ questions: true } as Partial<UiCapabilities>) },
+      ...({
+        questions: () => {
+          const d = deferred<Record<string, { answer?: string; note?: string }>>();
+          bucket.push({ resolve: d.resolve });
+          return d.promise;
+        },
+      } as Record<string, unknown>),
+    };
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore([b], undefined, (n) => notices.push(n as unknown as Record<string, unknown>)) as unknown as {
+      questions: (
+        sid: string,
+        qs: readonly { id: string; header: string; question: string; isSecret?: boolean }[],
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+    const p = ui.questions('s1', [{ id: 'tok', header: '密钥', question: '输入访问令牌', isSecret: true }]);
+    bucket[0]!.resolve({ tok: { answer: 'secret-token-xyz', note: 'pin-9988' } });
+    expect(await p).toEqual({ tok: { answer: 'secret-token-xyz', note: 'pin-9988' } });
+    expect(JSON.stringify(notices[0])).not.toContain('secret-token-xyz');
+    expect(JSON.stringify(notices[0])).not.toContain('pin-9988');
+    expect(notices[0]).toMatchObject({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '输入访问令牌',
+      outcome: 'answered',
+    });
+    expect(typeof notices[0]?.answer).toBe('string');
+    expect((notices[0]?.answer as string).length).toBeGreaterThan(0);
+  });
+
+  it('零 questions 能力后端：hasQuestionsBackend 为 false，questions 降级返回 {}', async () => {
+    const b = fakeBackend('webui'); // 未声明 questions 能力位
+    const ui = makeCore([b.backend]) as unknown as {
+      hasQuestionsBackend: () => boolean;
+      questions: (
+        sid: string,
+        qs: readonly { id: string; header: string; question: string }[],
+      ) => Promise<Record<string, { answer?: string; note?: string }>>;
+    };
+    expect(ui.hasQuestionsBackend()).toBe(false);
+    const res = await ui.questions('s1', [{ id: 'q1', header: 'h', question: '问句' }]);
+    expect(res).toEqual({});
+  });
+
+  it('甲 C2 原型键安全：__proto__ 提交不误判取消、缺席 toString / constructor 不穿透原型', async () => {
+    const bucket: Array<{ resolve: (v: Record<string, { answer?: string; note?: string }>) => void }> = [];
+    const b: UiBackend<never> = {
+      ...fakeBackend('tui').backend,
+      capabilities: { ...fakeBackend('tui').backend.capabilities, questions: true },
+      questions: () => {
+        const d = deferred<Record<string, { answer?: string; note?: string }>>();
+        bucket.push({ resolve: d.resolve });
+        return d.promise;
+      },
+    };
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore([b], undefined, (n) => notices.push(n as unknown as Record<string, unknown>));
+
+    // 1) __proto__ 自有键提交：不得误判 cancelled，落史取真实答案
+    const p1 = ui.questions('s1', [{ id: '__proto__', header: 'H', question: '原型键测试' }]);
+    const protoAnswer: Record<string, { answer?: string; note?: string }> = {};
+    Object.defineProperty(protoAnswer, '__proto__', {
+      value: { answer: 'A', note: '说明' },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    bucket[0]!.resolve(protoAnswer);
+    const res1 = await p1;
+    expect(Object.hasOwn(res1, '__proto__')).toBe(true);
+    expect(notices[0]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '原型键测试',
+      outcome: 'answered',
+      answer: 'A',
+      note: '说明',
+    });
+
+    // 2) 首题 id='toString' 仅存在于原型链（非自有键），次题 id='q2' 为真实自有答案：
+    // 不得穿透原型链读到非自有属性，须经 Object.hasOwn 命中次题真实答案
+    const p2 = ui.questions('s1', [
+      { id: 'toString', header: 'H1', question: '问1' },
+      { id: 'q2', header: 'H2', question: '问2' },
+    ]);
+    const withProtoShadow = Object.create({ toString: { answer: 'PROTO_LEAK', note: 'BAD' } }) as Record<
+      string,
+      { answer?: string; note?: string }
+    >;
+    withProtoShadow.q2 = { answer: 'REAL' };
+    bucket[1]!.resolve(withProtoShadow);
+    await p2;
+    expect(notices[1]).toEqual({
+      sessionId: 's1',
+      kind: 'questions',
+      question: '问1',
+      outcome: 'answered',
+      answer: 'REAL',
+    });
+  });
+
+  it('甲 N4 边界：预中止零副作用、排队中止让位、同队 FIFO、后端抛错/拒绝收口、非 isSecret 题 note 敏感值掩码', async () => {
+    const base = fakeBackend('tui');
+    let collapseCount = 0;
+    const qBucket: Array<{
+      signal: AbortSignal | undefined;
+      resolve: (v: Record<string, { answer?: string; note?: string }>) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    let throwSync = false;
+    const b: UiBackend<never> = {
+      ...base.backend,
+      capabilities: { ...base.backend.capabilities, questions: true },
+      collapseAltScreen: () => {
+        collapseCount += 1;
+      },
+      questions: (_qs, opts) => {
+        if (throwSync) throw new Error('boom-sync');
+        const d = deferred<Record<string, { answer?: string; note?: string }>>();
+        qBucket.push({ signal: opts?.signal, resolve: d.resolve, reject: d.reject });
+        return d.promise;
+      },
+    };
+    const notices: Array<Record<string, unknown>> = [];
+    const ui = makeCore(
+      [b],
+      undefined,
+      (n) => notices.push(n as unknown as Record<string, unknown>),
+      () => ['TOP_SECRET_VAL_99'],
+    );
+    const qs = [{ id: 'q1', header: 'H', question: '问句' }];
+
+    // 1) 预中止 signal：零 collapseAltScreen、零 onAskSettled、立收 {}
+    const preAborted = new AbortController();
+    preAborted.abort();
+    expect(await ui.questions('s1', qs, { signal: preAborted.signal })).toEqual({});
+    expect(collapseCount).toBe(0);
+    expect(notices).toHaveLength(0);
+    expect(qBucket).toHaveLength(0);
+
+    // 2) 同队 FIFO + 排队期 abort 让位：confirm 在飞，两道 questions 入队，前一道排队期 abort 不扰 confirm 且零落史，后一道按 FIFO 晋升
+    const c1 = ui.confirm('s1', '先确认');
+    expect(base.confirmAsks).toHaveLength(1);
+    const queuedAbort = new AbortController();
+    const qQueuedAborted = ui.questions('s1', qs, { signal: queuedAbort.signal });
+    const qQueuedNext = ui.questions('s1', qs);
+    expect(qBucket).toHaveLength(0);
+    queuedAbort.abort();
+    expect(await qQueuedAborted).toEqual({});
+    expect(qBucket).toHaveLength(0);
+    base.confirmAsks[0]!.resolve(true);
+    expect(await c1).toBe(true);
+    expect(qBucket).toHaveLength(1); // 后继自动晋升
+    // 非 isSecret 题 note 含敏感值 → 落史 note 掩码，resolve 原文完好归调用方
+    qBucket[0]!.resolve({ q1: { answer: '普通', note: '包含 TOP_SECRET_VAL_99 的备注' } });
+    expect(await qQueuedNext).toEqual({ q1: { answer: '普通', note: '包含 TOP_SECRET_VAL_99 的备注' } });
+    // notices[0] 是 confirm，notices[1] 是 qQueuedNext（qQueuedAborted 从未呈现故零通知）
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toMatchObject({
+      kind: 'questions',
+      outcome: 'answered',
+      answer: '普通',
+      note: '[REDACTED:sensitive-input]',
+    });
+
+    // 3) 后端异步拒出 → 保守收 {} + outcome: 'cancelled'
+    const qReject = ui.questions('s1', qs);
+    qBucket[1]!.reject(new Error('backend-fail'));
+    expect(await qReject).toEqual({});
+    expect(notices[2]).toMatchObject({ kind: 'questions', outcome: 'cancelled' });
+
+    // 4) 后端同步抛错 → 释放队列、抛回调用方且后续问不死排
+    throwSync = true;
+    expect(() => ui.questions('s1', qs)).toThrow('boom-sync');
+    throwSync = false;
+    const qAfterThrow = ui.questions('s1', qs);
+    expect(qBucket).toHaveLength(3);
+    qBucket[2]!.resolve({ q1: { answer: '恢复' } });
+    expect(await qAfterThrow).toEqual({ q1: { answer: '恢复' } });
+  });
+});
