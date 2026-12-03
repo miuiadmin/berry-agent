@@ -3497,6 +3497,53 @@ describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R2
     expect(await entry).toBe(0);
   });
 
+  it('/notify-test 命令面核定（07 篇 L282 落码注 + L288 R27 映射）：本地拦截、任务门缺省 true——在飞 run 期间照可用（不入「写会话 / 触发 run 类」）；带参形用法 fail-loud 不穿透', async () => {
+    const { entry, io, release } = await rigBusy(rigDir('tui-notify-test-data-'), rigDir('tui-notify-test-ws-'));
+    // 注册面（本 rig 装配真身捕获）：localCommands 在册且无 availableDuringTask:false（R27 false 组
+    // 无此词——规范「不入任务门映射表的写会话 / 触发 run 类」）
+    const registered = commandSurfaceCapture.localCommands?.find((cmd) => cmd.name === 'notify-test');
+    expect(registered).toBeDefined();
+    expect(registered?.availableDuringTask).not.toBe(false);
+    let mark = io.output.length;
+    io.send('/notify-test\r');
+    // 回执三形之一必落屏（载波随 rig 终端环境而定——rig 零通知环境即「未能发出」形）；
+    // 门未拦 = 不出任务门错误行
+    await until(() => /测试通知(已排程|未能发出|已发出)/.test(stripAnsi(io.output.slice(mark))));
+    expect(io.output.slice(mark)).not.toContain("'/notify-test' 在任务进行中不可用");
+    // 带参形：用法 fail-loud（error 档——与 /exit 同律）、不执行、不穿透进消息
+    mark = io.output.length;
+    io.send('/notify-test now\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/notify-test 不带参数（'));
+    release();
+    await until(() => io.output.includes(IDLE_HINT));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/notify-test 命令面：静态补全源与 /help 命令册在场（TUI 本地命令族——三源合流）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-notify-test-help-data-'), rigDir('tui-notify-test-help-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 补全源：真装配的 localCommands 表经 commandItems（静态补全源单源）投影——/notify- 前缀含 /notify-test
+    // （弹层本体走 async 防抖——补全源在场性以纯函数面锁，/se 腿已锁弹层到源的同路）
+    const localCommands = commandSurfaceCapture.localCommands ?? [];
+    expect(localCommands.some((cmd) => cmd.name === 'notify-test')).toBe(true);
+    expect(commandItems(localCommands, 'notify-').map((item) => item.label)).toEqual(['/notify-test']);
+    // /help 命令册：整册一屏可见（终端拉高——/delete 腿同形 120 行）——/notify-test 在列
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    const mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('/notify-test');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
   it('R06：未识别命令即时提示 + 草稿还原 + 不入召回史 + 不送模型；带参同处置；行首空白 / 路径起手照常送模型（修前红：现落 onSubmit 兜底进模型）', async () => {
     const { entry, io, faux } = await rigEntry(rigDir('tui-unknown-data-'), rigDir('tui-unknown-ws-'), {
       env: { FAUX_ENTRY_API_KEY: 'ready-key' },

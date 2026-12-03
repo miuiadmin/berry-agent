@@ -37,7 +37,7 @@ import { ellipsize, graphemeWidth, splitGraphemes, stringWidth, tabStopAdvance }
 import { prefixDisplayWidth, segmentDisplayWidth } from './visual-lines.js';
 import { EDITOR_CONTENT_START_COLUMN, type EditorModel } from './editor-model.js';
 import { EDITOR_PAD_ROWS, MIN_PRESENTED_LINES, presentedLineCount } from './height-cap.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import type { CellStyle } from '../../engine/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import { CURSOR_MARK, moreHint } from '../panels/panel-chrome.js';
@@ -162,11 +162,15 @@ export class EditorView implements Renderable {
       : Object.freeze({ bg: DEFAULT_THEME.userMessageBg, dim: true });
   private preeditDimStyle: Readonly<CellStyle> = Object.freeze({ underline: true, dim: true });
   /**
-   * R64 shell 直达态提示符样式（error 语义键粗体——对位 codex light_red bold；
-   * setTheme 重建随主题 error 键；失焦叠 dim 随 R70 整块降档）
+   * R64 shell 直达态提示符样式（status 单源工厂 Failure 档——error 语义键恒 bold，
+   * R82；对位 codex light_red bold；setTheme 重建随主题 error 键；失焦叠 dim 随 R70
+   * 整块降档）
    */
-  private shellPromptStyle: Readonly<CellStyle> = Object.freeze({ bold: true, fg: DEFAULT_THEME.error });
-  private shellPromptDimStyle: Readonly<CellStyle> = Object.freeze({ bold: true, fg: DEFAULT_THEME.error, dim: true });
+  private shellPromptStyle: Readonly<CellStyle> = statusStyle('failure', DEFAULT_THEME);
+  private shellPromptDimStyle: Readonly<CellStyle> = Object.freeze({
+    ...statusStyle('failure', DEFAULT_THEME),
+    dim: true,
+  });
   private highlightDimStyle: Readonly<CellStyle> = Object.freeze({ inverse: true, bold: true, dim: true });
   /**
    * R64 bashMode 位（backend syncShellMode 翻转后同拍调用 setShellMode）：true =
@@ -291,11 +295,14 @@ export class EditorView implements Renderable {
     this.highlightDimStyle = Object.freeze(
       bg === undefined ? { inverse: true, bold: true, dim: true } : { inverse: true, bold: true, dim: true, bg },
     );
-    this.shellPromptStyle = Object.freeze(
-      bg === undefined ? { bold: true, fg: theme.error } : { bold: true, fg: theme.error, bg },
-    );
+    // R64 shell 直达态提示符两形：status 单源工厂 Failure 档（R82「status 消费位恒
+    // bold」——主题 × 状态合流批迁入）+ 失焦整块降档 dim（R70）。bold 与 dim 叠加
+    // 关系按修前帧字节对拍定为**两者并存**（SGR 1;2;31——bold 不被 dim 顶替、dim
+    // 不因工厂产物而丢：现行帧即此形），底色在场携 bg 合成
+    const failure = statusStyle('failure', theme);
+    this.shellPromptStyle = Object.freeze(bg === undefined ? { ...failure } : { ...failure, bg });
     this.shellPromptDimStyle = Object.freeze(
-      bg === undefined ? { bold: true, fg: theme.error, dim: true } : { bold: true, fg: theme.error, dim: true, bg },
+      bg === undefined ? { ...failure, dim: true } : { ...failure, dim: true, bg },
     );
     // R63 提及强调（插件／技能类提及着 accent）及其失焦降档形（R70 合流）
     this.mentionStyle = mentionStyleOf(theme);

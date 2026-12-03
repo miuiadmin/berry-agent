@@ -24,10 +24,13 @@ import { MemoryTerminalIO, ProcessTerminalIO } from '../../engine/index.js';
 import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import {
+  PARENT_OWNED_ALLOWED_COMMANDS,
   TuiBackend,
   appendRecoveredAnswer,
+  layoutFixed,
   recoverableAnswerOf,
   wireForkEdit,
+  type FixedLayoutMeasure,
   type ProcessSignalsSeam,
   type TuiBackendOptions,
   type TuiLocalCommand,
@@ -37,6 +40,7 @@ import { CHORD_WINDOW_MS, LEADER_WINDOW_MS } from '../keys/leader.js';
 import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
+import { CellGrid } from '../../engine/index.js';
 import { buildStatusLines, type StatusPanelData } from '../panels/status-viewer.js';
 import { buildUsageLines, formatTokensCompact } from '../panels/usage-viewer.js';
 import { buildOsc52Copy } from './osc.js';
@@ -533,7 +537,7 @@ describe('TuiBackend 状态面', () => {
 });
 
 describe('TuiBackend notify / repaint / resize', () => {
-  it('notify 三档着色（R72——07 篇 L196 R72 批注翻档）：info/success 头符 dim + 正文默认色（修前红 = 整行 DIM）；warn/error 整行 theme.error（warn 借键）+ 符号维持 ✗／⚠', () => {
+  it('notify 三档着色（R72——07 篇 L196 R72 批注翻档）：info/success 头符 dim + 正文默认色（修前红 = 整行 DIM）；warn 整行 warning 键（16 档回退 error 键——主题 × 状态合流批）/ error 整行 theme.error + 符号维持 ✗／⚠', () => {
     const { io, backend } = makeBackend();
     const errorSgr = buildSgr({ fg: DEFAULT_THEME.error });
     backend.notify('普通', { level: 'info' });
@@ -542,7 +546,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     backend.notify('成了', { level: 'success' });
     expect(io.bytes).toContain('\x1b[2m✓ \x1b[0m成了'); // success 同形
     backend.notify('小心', { level: 'warn' });
-    expect(io.bytes).toContain(`${errorSgr}⚠ 小心${SGR_RESET}`); // 修前红：裸文本无色
+    expect(io.bytes).toContain(`${errorSgr}⚠ 小心${SGR_RESET}`); // 修前红：裸文本无色（16 档 warning 缺席 → 回退 error 键同色）
     expect(io.bytes).not.toContain('\x1b[2m⚠');
     backend.notify('坏了', { level: 'error' });
     expect(io.bytes).toContain(`${errorSgr}✗ 坏了${SGR_RESET}`); // 修前红：裸文本
@@ -627,6 +631,58 @@ describe('TuiBackend notify / repaint / resize', () => {
     expect(okColor).toBeDefined(); // 符号段带 SGR 前缀（语义色非裸文本）
     expect(badColor).toBeDefined();
     expect(okColor).not.toBe(badColor); // 成功/失败分色（theme 具体色值自由）
+  });
+
+  it('【主题 × 状态合流批修前红】exec 收尾行 ✓／✗ 走 status 单源工厂：恒 bold（终端 ANSI 2／1 + SGR 1）；自定义板覆写随行', () => {
+    // 修前：两段 `{ fg }` 无 bold（SGR 32 / 31）——本锁红（07 篇 L196 R72 批注 ②「status
+    // 消费位（…exec 收尾行…）取终端 ANSI 色板位 2／1 且恒 bold」）
+    const { io, backend } = makeBackend();
+    io.bytes = '';
+    backend.appendJobSettledLine(settledEntry('任务A', 'completed'));
+    expect(io.bytes).toContain(`\x1b[1;32m✓${SGR_RESET} 任务A · 完成`);
+    io.bytes = '';
+    backend.appendJobSettledLine(settledEntry('任务B', 'failed', '原因'));
+    expect(io.bytes).toContain(`\x1b[1;31m✗${SGR_RESET} 任务B · 原因`);
+    // 自定义板 success / error 显式 rgb：收尾行符号随覆写（bold 不丢）
+    const custom = makeBackend({
+      theme: 'custom-settled',
+      customThemeOverlay: { success: { r: 1, g: 2, b: 3 }, error: { r: 4, g: 5, b: 6 } },
+      colorEnv: { COLORTERM: 'truecolor' },
+    });
+    custom.io.bytes = '';
+    custom.backend.appendJobSettledLine(settledEntry('任务A', 'completed'));
+    custom.backend.appendJobSettledLine(settledEntry('任务B', 'failed', '原因'));
+    expect(custom.io.bytes).toContain(`\x1b[1;38;2;1;2;3m✓${SGR_RESET} 任务A · 完成`);
+    expect(custom.io.bytes).toContain(`\x1b[1;38;2;4;5;6m✗${SGR_RESET} 任务B · 原因`);
+  });
+
+  it('【主题 × 状态合流批修前红】notify warn 档取 `warning` 键三档色域帧：16 档回退 error 键（ANSI 1）/ 256 档最近邻 / 真彩 exact——error 档仍 error 键', () => {
+    // 修前：warn 档借 error 键同色——256 / 真彩两帧为 ANSI 1，本锁红（07 篇 L282 ⑤
+    // 「notify warn 档在 warning 键落地后取 ⚠ + warning 色且 not dim」）
+    // 16 档（MemoryTerminalIO 缺省）：warning undefined → 回退 error 键 = 终端 ANSI 1
+    const c16 = makeBackend();
+    c16.io.bytes = '';
+    c16.backend.notify('小心', { level: 'warn' });
+    expect(c16.io.bytes).toContain(`\x1b[31m⚠ 小心${SGR_RESET}`);
+    expect(c16.io.bytes).not.toContain('\x1b[2m⚠'); // not dim
+    // 真彩档（显式 dark、探测缺席——首选色按档直出 #c4a767 exact）
+    const tc = makeBackend({ theme: 'dark', colorEnv: { COLORTERM: 'truecolor' } });
+    tc.io.bytes = '';
+    tc.backend.notify('小心', { level: 'warn' });
+    expect(tc.io.bytes).toContain(`\x1b[38;2;196;167;103m⚠ 小心${SGR_RESET}`);
+    expect(tc.io.bytes).not.toContain('\x1b[31m⚠'); // error 借键旧形退场
+    tc.io.bytes = '';
+    tc.backend.notify('坏了', { level: 'error' });
+    expect(tc.io.bytes).toContain(`\x1b[31m✗ 坏了${SGR_RESET}`); // error 档不换键
+    // 256 档（最近邻降采——与主题解析值同源；非色板位）
+    const c256 = makeBackend({ theme: 'dark', colorEnv: { TERM: 'xterm-256color' } });
+    const warning256 = resolveTheme(builtinPalette('dark'), '256').warning;
+    expect(typeof warning256).toBe('number');
+    expect(warning256).toBeGreaterThanOrEqual(16);
+    c256.io.bytes = '';
+    c256.backend.notify('小心', { level: 'warn' });
+    expect(c256.io.bytes).toContain(`${buildSgr({ fg: warning256! })}⚠ 小心${SGR_RESET}`);
+    expect(c256.io.bytes).not.toContain('\x1b[31m⚠');
   });
 
   it('失败原因超长截断单行（一句话帽——不溢出屏宽产漂账物理行）', () => {
@@ -4110,8 +4166,8 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     // 感知最近邻 179 → 180。该形下 accent 显式色板位直通恒定、混合键族门关恒缺席、
     // historyPromptBg 241 / selectionBg 75 落点不变、shimmer 缺席——九比对位唯 warning 腿
     // 承重（罕见形：穷举 30/753 对）。删该比对腿则零换装、theme 陈值。warning 键消费位
-    // 迁移（notify warn 档借键）归主控合流、现无主屏消费位——以 theme 观测面为锚
-    // （OSC 10 测 shimmer 观测同形）。
+    // （notify warn 档）自主题 × 状态合流批起已迁入主屏——帧面锁见「notify warn 档取
+    // warning 键三档色域帧」；本锁仍以 theme 观测面为锚（OSC 10 测 shimmer 观测同形）。
     const tc = makeBackend({
       theme: 'custom-z',
       customThemeOverlay: { accent: ansiColor(3) },
@@ -5774,6 +5830,41 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
     io.emitInput('\r'); // 空稿 enter：不报只读（无提交意图零反馈）
     pump();
     expect(io.bytes).not.toContain(READONLY_TEXT);
+  });
+
+  it('【/notify-test 命令面核定】受控子会话只读态下不入 R36 正向封闭白名单即照拦（结构锁：白名单不加；行为锁：error 行 + 草稿保留 + 命令体不执行）', () => {
+    // 07 篇 L282 落码注：「受控子会话只读态下不入 R36 正向封闭白名单即照拦」——白名单是结构锁
+    // （Wave 2 二轮冷读 #1），本批不加白名单、只锁「被拦」
+    expect(PARENT_OWNED_ALLOWED_COMMANDS.has('notify-test')).toBe(false);
+    let fired = 0;
+    const rig = makeInteractive({
+      localCommands: [{ name: 'notify-test', description: '发一条测试桌面通知', run: () => void (fired += 1) }],
+      sessionOriginOf: (sessionId) => (sessionId === 's1' ? 'delegation' : undefined),
+    });
+    rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true); // 子代理任务在飞
+    rig.io.bytes = '';
+    rig.io.emitInput('/notify-test\r');
+    rig.pump();
+    expect(rig.io.bytes).toContain(`✗ ${READONLY_TEXT}`);
+    expect(fired).toBe(0); // 命令体不执行
+    expect(draftTextOf(rig.backend)).toBe('/notify-test'); // 草稿保留
+    // 对照：同命令在非受控会话（普通对话在飞）照常执行——不入任务门（R27 映射缺省 true）
+    const plain = makeInteractive({
+      localCommands: [{ name: 'notify-test', description: '发一条测试桌面通知', run: () => void (fired += 1) }],
+    });
+    plain.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    plain.io.bytes = '';
+    plain.io.emitInput('/notify-test\r');
+    plain.pump();
+    expect(plain.io.bytes).not.toContain('在任务进行中不可用');
+    expect(fired).toBe(1);
+    // 带参形：用法 fail-loud、不执行、不穿透进消息（与 /exit 同律）
+    plain.io.bytes = '';
+    plain.io.emitInput('/notify-test now\r');
+    plain.pump();
+    expect(fired).toBe(1);
+    expect(plain.io.bytes).toContain('/notify-test 不带参数（');
+    expect(plain.calls.submitted).toEqual([]);
   });
 
   it('非委派来源不受影响（普通对话在飞照常提交）；委派但任务已收场不拦（已完成子会话可作普通对话续写）；trigger 来源只标不拦', () => {
@@ -7970,8 +8061,12 @@ describe('TuiBackend shell 直达（挖掘 47 轮件 B——07 §4.1 shell 直�
     // danger 档断言（16 档降采实出 SGR + 词连缀——覆写漏置 danger 旗必红：
     // 漏旗时模式词走 footerStyle 灰档 \x1b[90m，31 vs 90 一字符差即回归信号；
     // MemoryTerminalIO 无色档参数恒 16 档，truecolor 38;2 形不可达。R82 起 error 取
-    // 终端 ANSI 色板位 1（各色域档同值——原 9 号亮红退役））
-    expect(io.bytes).toContain('\x1b[31mshell');
+    // 终端 ANSI 色板位 1（各色域档同值——原 9 号亮红退役）；主题 × 状态合流批起
+    // footer danger 走 status 单源工厂 Failure 档**恒 bold**——07 篇 L196 R72 批注 ②
+    // 「status 消费位（…footer danger、goal 暂停相）取终端 ANSI 色板位 2／1 且恒 bold」
+    // + L207「status 消费位恒 bold」：旧锚 `\x1b[31mshell` → `\x1b[1;31mshell`）
+    expect(io.bytes).toContain('\x1b[1;31mshell');
+    expect(io.bytes).not.toContain('\x1b[31mshell'); // 无 bold 旧形退场
     io.reset();
     io.emitInput('\x15'); // ctrl+u 删正文 'git'（仍在 bashMode，正文空）
     io.emitInput('\x7f'); // 行首退格退出 bashMode（R64 状态机）
@@ -15377,9 +15472,14 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     });
     const frame = stripAnsi(io.bytes);
     expect(frame).toContain('先看配置文件。'); // 活头 = 首句
-    // 状态行所在行不含后续句（详情行是另一行——固定区现只给 1 行，详情行待布局给行后呈现）
-    const statusRow = frame.split(/\r?\n/).find((l) => l.includes('先看配置文件。'))!;
-    expect(statusRow).not.toContain('然后核对迁移脚本');
+    // 详情行是 header 行之下的另一行：`  └ ` 首行形上屏（R78 × 屏幕 B4 合流起 layoutFixed
+    // 按 taskLine.measure 给行——修前固定区只给 1 行、详情行不可见；差分帧内相邻屏行
+    // 无换行分隔，故以 `  └ ` 转折前缀切分：前缀之前 = header 行、之后 = 详情行）
+    const detailIdx = frame.indexOf('  └ 然后核对迁移脚本与连接串');
+    expect(detailIdx).toBeGreaterThan(0);
+    const headerIdx = frame.indexOf('先看配置文件。');
+    expect(headerIdx).toBeLessThan(detailIdx);
+    expect(frame.slice(headerIdx, detailIdx)).not.toContain('然后核对迁移脚本');
     expect(taskLineOf(backend).measure(80)).toBe(2); // 详情在场：header + 1 行详情
     // 无句读长句：整行当头、无详情
     io.bytes = '';
@@ -15502,6 +15602,209 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     backend.leaveCompacting('vetoed');
     expect(taskLineOf(backend).taskState).toBe('idle');
     expect(stripAnsi(io.bytes)).not.toContain('上下文已压缩');
+  });
+});
+
+/**
+ * R78 × 屏幕 B4 合流——任务行详情行按量高给位与让位律（07 篇 L271 落码注）：
+ * `layoutFixed` 入参 `taskWanted` = 任务行想占行数（taskLine.measure：1 + 内联溢出行 + 详情行）；
+ * header 行沿「最小必保段超截断预算时整段隐」律，详情行是最低优先让位腿——只在 overlay /
+ * ask 行 / 编辑器必保下限 / 排队预览 / 后台任务行 / 状态行占位后的余量内取行；让出的行回归
+ * 编辑器帽内余量；段高 = header + 实得详情行数；R-e「任务运行态」推断沿段高 > 0。
+ */
+describe('R78 × 屏幕 B4 合流：layoutFixed 任务行按量高给位与让位律（07 篇 L271 落码注）', () => {
+  /** 布局输入速构（缺省 = 空闲固定区：仅编辑器 + 状态行；各测试按需覆写） */
+  const measureOf = (over: Partial<FixedLayoutMeasure> = {}): FixedLayoutMeasure => ({
+    columns: 80,
+    rows: 40,
+    editorMeasure: 5,
+    editorContentRows: 1,
+    todo: 0,
+    taskWanted: 0,
+    groupedQueueLines: [],
+    queuePreviews: [],
+    queueLegacyEnabled: false,
+    popup: 0,
+    overlayRegular: [],
+    overlayApproval: [],
+    askRows: 0,
+    tool: 0,
+    statusWanted: 1,
+    jobsWanted: 0,
+    renderSegments: {
+      todo: () => {},
+      task: () => {},
+      popup: () => {},
+      editor: () => {},
+      ask: () => {},
+      tool: () => {},
+      status: () => {},
+      jobs: () => {},
+    },
+    ...over,
+  });
+  /** 段高读回（id → height；未入列 = undefined） */
+  const heightOf = (m: FixedLayoutMeasure, id: string): number | undefined =>
+    layoutFixed(m).layout.segments.find((seg) => seg.id === id)?.height;
+  /** 固定高 overlay 桩（measure 恒返给定行） */
+  const overlayOf = (height: number): OverlayContent => ({
+    measure: () => height,
+    render: () => {},
+    handleEvent: () => true,
+  });
+
+  it('【修前红】详情 3 行 + 充裕屏 → 任务行段高 4（header + 3 详情行）；其余段不受扰', () => {
+    // 修前：layoutFixed 按布尔给 1 行——段高恒 1，本锁红
+    expect(heightOf(measureOf({ taskWanted: 4 }), 'task')).toBe(4);
+    expect(heightOf(measureOf({ taskWanted: 4 }), 'editor')).toBe(5);
+    expect(heightOf(measureOf({ taskWanted: 4 }), 'status')).toBe(1);
+    // 逐级：想占 2 / 3 → 段高 2 / 3
+    expect(heightOf(measureOf({ taskWanted: 2 }), 'task')).toBe(2);
+    expect(heightOf(measureOf({ taskWanted: 3 }), 'task')).toBe(3);
+  });
+
+  it('空详情零占行 / 无详情形与修前逐字节等价：想占 1 → 段高 1、编辑器与状态行分配同修前算术；离场 0 → 零段', () => {
+    expect(heightOf(measureOf({ taskWanted: 1 }), 'task')).toBe(1);
+    const plain = layoutFixed(measureOf({ taskWanted: 1 }));
+    const idle = layoutFixed(measureOf({ taskWanted: 0 }));
+    // 在场仅差任务行 1 行：编辑器 / 状态行段高一致，总高恰差 1
+    expect(heightOf(measureOf({ taskWanted: 1 }), 'editor')).toBe(heightOf(measureOf({ taskWanted: 0 }), 'editor'));
+    expect(plain.layout.total).toBe(idle.layout.total + 1);
+    expect(idle.layout.segments.some((seg) => seg.id === 'task')).toBe(false);
+    // header 恒先保：9 行屏预算 8、overlay 想占 7——视口帽（预算 − header 1 − 编辑器下限 1 − 状态行 1 = 5）
+    // 先钳 overlay 到 5，最小必保段恰等预算 → header 在场（段高 1）、详情全让
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 1, overlayRegular: [overlayOf(7)] }), 'task')).toBe(1);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'task')).toBe(1);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'overlay')).toBe(5);
+  });
+
+  it('24 行屏 + 详情行 + 长稿 → 详情行按余量截且编辑器必保下限不破（让出的行回归编辑器帽内余量）', () => {
+    // 24 行屏：预算 23；长稿帽内内容 7 行（editorMeasure 9 = 内容 7 + 垫 2）→ 必保下限 7。
+    // 充裕形：overlay 缺席 → 余量 23 − (7 + 1 + 1) = 14 → 详情 3 行全得
+    const roomy = measureOf({ rows: 24, taskWanted: 4, editorMeasure: 9, editorContentRows: 7 });
+    expect(heightOf(roomy, 'task')).toBe(4);
+    expect(heightOf(roomy, 'editor')).toBe(9); // 帽内余量充足——编辑器全量（内容 7 + 垫 2）
+    // overlay 12 行占位后余量 23 − (12 + 7 + 1 + 1) = 2 → 详情截 2 行（段高 3）
+    const cut = measureOf({
+      rows: 24,
+      taskWanted: 4,
+      editorMeasure: 9,
+      editorContentRows: 7,
+      overlayRegular: [overlayOf(12)],
+    });
+    expect(heightOf(cut, 'task')).toBe(3);
+    expect(heightOf(cut, 'overlay')).toBe(12);
+    expect(heightOf(cut, 'editor')).toBe(7); // 必保下限不破（收至帽内内容高）
+    expect(layoutFixed(cut).layout.total).toBeLessThanOrEqual(23); // 梯总额 + 外挂腿 ≤ 截断预算
+    // overlay 14 行 → 余量 0 → 详情全让（段高 1，header 恒先保）
+    const squeezed = measureOf({
+      rows: 24,
+      taskWanted: 4,
+      editorMeasure: 9,
+      editorContentRows: 7,
+      overlayRegular: [overlayOf(14)],
+    });
+    expect(heightOf(squeezed, 'task')).toBe(1);
+    expect(heightOf(squeezed, 'editor')).toBe(7);
+    // 让出的行回归编辑器：同屏同稿，详情全让形比详情全得形的编辑器余量不少（viewportRows 随 taskRows 实得减）
+    expect(heightOf(squeezed, 'editor')!).toBeGreaterThanOrEqual(heightOf(cut, 'editor')!);
+  });
+
+  it('让位序：排队预览与后台任务行先于详情行占位（详情行是最低优先让位腿）；overlay 视口帽按 header 同值计（不为详情让位）', () => {
+    // 24 行屏 + 长稿（下限 7）+ 排队 4 行 + 后台任务 5 行：余量 23 − (7 + 1 + 4 + 5 + 1) = 5 → 详情 3 行全得
+    const both = measureOf({
+      rows: 24,
+      taskWanted: 4,
+      editorMeasure: 9,
+      editorContentRows: 7,
+      groupedQueueLines: ['已排队 1：a', '  ↳ b', '  ↳ c', '  ↳ d'],
+      jobsWanted: 5,
+    });
+    expect(heightOf(both, 'task')).toBe(4);
+    expect(heightOf(both, 'queue')).toBe(4);
+    expect(heightOf(both, 'jobs')).toBe(5);
+    // 窄屏 16 行（预算 15）：排队满占 4、后台任务行钳幅 2（15 − 7 − 1 − 1 − 4 = 2）→ 余量 0 → 详情全让（header 恒保）
+    const tight = measureOf({
+      rows: 16,
+      taskWanted: 4,
+      editorMeasure: 9,
+      editorContentRows: 7,
+      groupedQueueLines: ['已排队 1：a', '  ↳ b', '  ↳ c', '  ↳ d'],
+      jobsWanted: 5,
+    });
+    expect(heightOf(tight, 'task')).toBe(1);
+    expect(heightOf(tight, 'queue')).toBe(4);
+    expect(heightOf(tight, 'jobs')).toBe(2);
+    expect(layoutFixed(tight).layout.total).toBeLessThanOrEqual(15);
+  });
+
+  it('任务行 render 回调收到的 region.height = 段高（header + 实得详情行数）——件内只写 region 内行', () => {
+    const seen: number[] = [];
+    const m = measureOf({
+      taskWanted: 4,
+      renderSegments: {
+        todo: () => {},
+        task: (_buffer, region) => {
+          seen.push(region.height);
+        },
+        popup: () => {},
+        editor: () => {},
+        ask: () => {},
+        tool: () => {},
+        status: () => {},
+        jobs: () => {},
+      },
+    });
+    const { layout } = layoutFixed(m);
+    const grid = new CellGrid(80, layout.total);
+    for (const seg of layout.segments) seg.render(grid, { row: 0, col: 0, width: 80, height: seg.height });
+    expect(seen).toEqual([4]);
+  });
+
+  it('【修前红】帧证据：详情 3 行 + 充裕屏 → 任务行段高 4、帧内 `  └ ` 首行与 4 空格续行可见；无详情帧不含 `  └ ` 转折行', () => {
+    // 修前：固定区只给 1 行——详情行不入帧（render 只写 region 内行），本锁红
+    const { io, backend, pump } = makeInteractive({}, 40);
+    type LayoutProbe = { ids: string[]; taskHeight: number };
+    const seen: LayoutProbe[] = [];
+    const probe = backend as unknown as {
+      driver: {
+        setFixedLayout(layout: { segments: readonly { id: string; height: number }[] }, options?: unknown): void;
+      };
+    };
+    const orig = probe.driver.setFixedLayout.bind(probe.driver);
+    probe.driver.setFixedLayout = (layout, options) => {
+      seen.push({
+        ids: layout.segments.map((seg) => seg.id),
+        taskHeight: layout.segments.find((s) => s.id === 'task')?.height ?? 0,
+      });
+      orig(layout, options);
+    };
+    // 无详情形：忙态 header 1 行、帧内无 `  └ `
+    emit(backend, { type: 'agent_start' });
+    pump();
+    expect(seen.at(-1)?.taskHeight).toBe(1);
+    expect(io.bytes).not.toContain('  └ ');
+    // 思考摘要活头 + 后续长句（≥ 3 折行）→ 详情 3 行（帽 3）：段高 4、`  └ ` 首行 + 4 空格续行上屏
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    const tail = '后续句'.repeat(60); // 180 字 → 内容宽 76 → 3 折行
+    emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([`先看配置。${tail}`], []) });
+    pump();
+    expect(taskLineOf(backend).measure(80)).toBe(4);
+    expect(seen.at(-1)?.taskHeight).toBe(4);
+    const frame = stripAnsi(io.bytes);
+    expect(frame).toContain('  └ 后续句'); // `  └ ` 首行（header 行之后另起一行）
+    // 4 空格续行两行（帽 3 行 = 首行 + 2 续行；CJK 按字素硬折——续行首字随折点浮动，以 4 空格前缀 + 尾句字锚定）
+    expect(frame.match(/    [后续句]/g)?.length ?? 0).toBe(2);
+    expect(frame).toMatch(/后续…› 输入消息…/); // 末行 `…` 收口（帽 3 行末行省略号）后接编辑器行
+    // 详情收场（message_end → 态① 清详情）：段高回 1
+    emit(backend, {
+      type: 'message_end',
+      message: mixedSnapshot([`先看配置。${tail}`], ['答']),
+    });
+    pump();
+    expect(seen.at(-1)?.taskHeight).toBe(1);
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    backend.stop();
   });
 });
 

@@ -35,9 +35,10 @@ export {
   xterm256Rgb,
   xterm256Table,
 } from './contrast.js';
-// 状态着色三档单源工厂（R82——status 消费位恒 bold 的样式律单源）
-export type { StatusTheme, StatusTone } from './status-style.js';
-export { statusColor, statusStyle } from './status-style.js';
+// 状态着色三档单源工厂（R82——status 消费位恒 bold 的样式律单源；diffColor =
+// diff 增删前景无 bold 出口，键位 diffAdded / diffRemoved——主题 × 状态合流批加法）
+export type { DiffTheme, DiffTone, StatusTheme, StatusTone } from './status-style.js';
+export { diffColor, statusColor, statusStyle } from './status-style.js';
 export { sessionColor } from './session-color.js';
 // 自定义主题文件面（/themes 批——07 §4.1 R2 挂账解挂批 + 命令面增补批）
 export type { LoadCustomThemeOptions } from './custom.js';

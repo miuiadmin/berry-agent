@@ -169,6 +169,7 @@ import {
   parseOsc10Reply,
   parseOsc11Reply,
   resolveTheme,
+  statusStyle,
   type ColorDepth,
   type ColorEnv,
   type PartialSemanticPalette,
@@ -4127,8 +4128,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *
    * 三档着色（R72——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L196 符号册
    * R72 批注 + L342 回执 dim 化翻档；Codex `history_cell/notices.rs:337-345, :363-369`）：
-   * - error／warn 档**整行 theme.error**（warn 借键——主题 `warning` 键落地后换引，
-   *   R82）；符号位维持 `✗`／`⚠`（九符闭集——不采 Codex `■`，登记有意分歧）；
+   * - error 档**整行 theme.error**；warn 档**整行 `warning` 键**（R82——07 篇 L282 ⑤
+   *   「notify warn 档在 warning 键落地后取 ⚠ + warning 色且 not dim」+ L196 R72 批注
+   *   「R82 warning 键落地后换引 warning 色且 not dim」；主题 × 状态合流批迁入——
+   *   修前借 error 键同色）。16 档 `warning` 为 undefined 时回退 `error` 键（resolve
+   *   件 warning 键注「消费位回退 error 键」——不另造回退链，16 档帧字节不变）。
+   *   符号位维持 `✗`／`⚠`（九符闭集——不采 Codex `■`，登记有意分歧）；
    * - info／success 档**头符 dim + 正文默认色**（V-0 注③ 整行 dim 回执弱化自此翻档
    *   ——斜杠命令回执走本形）；续行 2 空格缩进维持；
    * - `hint?` 位（07 §4.3 notify 契约加法）：同行尾段 dim（`• 消息 hint`——空格串接）；
@@ -4154,16 +4159,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       bodyLines.length === 1 &&
       stringWidth(bodyLines[0]!) + 1 + stringWidth(hintLines[0]!) <= width;
     // 行集：首行 `symbol 消息`、续行 2 空格缩进（user/error 块续行同律）；样式落位：
-    // alert 档整行 error 色；info/success 头符 dim、正文默认色、hint 段 dim
+    // alert 档整行警示色（error → error 键 / warn → warning 键，16 档回退 error 键）；
+    // info/success 头符 dim、正文默认色、hint 段 dim
     const out: string[] = [];
     if (alert) {
-      const errorSgr = buildSgr({ fg: this.theme.error });
+      const alertSgr = buildSgr({ fg: level === 'warn' ? (this.theme.warning ?? this.theme.error) : this.theme.error });
       bodyLines.forEach((line, i) => {
         let body = i === 0 ? `${symbol} ${line}` : `  ${line}`;
         if (i === 0 && inlineHint) body += ` ${hintLines.shift()}`;
-        out.push(`${errorSgr}${body}${SGR_RESET}`);
+        out.push(`${alertSgr}${body}${SGR_RESET}`);
       });
-      for (const line of hintLines) out.push(`${errorSgr}  ${line}${SGR_RESET}`);
+      for (const line of hintLines) out.push(`${alertSgr}  ${line}${SGR_RESET}`);
     } else {
       bodyLines.forEach((line, i) => {
         out.push(i === 0 ? `${DIM_SGR}${symbol} ${SGR_RESET}${line}` : `  ${line}`);
@@ -4222,11 +4228,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * Job 终态收口单行（07 §4.1 V-0 注①聚合律——TUI 视觉重设计批 V-1 笔2）：
-   * 子代理 Job 结算的正文流收口呈现。成功 `✓ 名 · 完成`（success 色 ✓ 段）/
-   * 失败 `✗ 名 · 一句话原因`〔terminal.detail 截断〕（error 色 ✗ 段）/停止
-   * `⏹ 名 · 已停止〔 · detail〕`。瞬时行同 notify 律（追加即定稿、不占帽
-   * 不回收——「让位」= JobPanel 运行行移除，非本行回收）；未终态防御位
-   * 零呈现。调用判据（kind/owner 焦点滤）归 tui-entry 订阅位。
+   * 子代理 Job 结算的正文流收口呈现。成功 `✓ 名 · 完成`（✓ 段 status 单源工厂
+   * Success 档——恒 bold）/ 失败 `✗ 名 · 一句话原因`〔terminal.detail 截断〕
+   * （✗ 段 Failure 档——恒 bold）/停止 `⏹ 名 · 已停止〔 · detail〕`。✓／✗ 段
+   * 取终端 ANSI 色板位 2／1 且恒 bold（07 篇 L196 R72 批注 ②「exec 收尾行」+
+   * L207 R82 批注「status 消费位恒 bold」；主题 × 状态合流批迁入——修前两段
+   * 无 bold）。瞬时行同 notify 律（追加即定稿、不占帽不回收——「让位」= JobPanel
+   * 运行行移除，非本行回收）；未终态防御位零呈现。调用判据（kind/owner 焦点滤）
+   * 归 tui-entry 订阅位。
    */
   appendJobSettledLine(entry: JobEntry): void {
     const terminal = entry.terminal;
@@ -4236,7 +4245,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const nameBudget = Math.max(4, Math.floor((columns - 6) / 2));
     const name = truncateToWidth(sanitizeLineText(entry.name), nameBudget);
     if (terminal.status === 'completed') {
-      this.appendTransientLine(`${buildSgr({ fg: this.theme.success })}✓${SGR_RESET} ${name} · 完成`);
+      this.appendTransientLine(`${buildSgr(statusStyle('success', this.theme))}✓${SGR_RESET} ${name} · 完成`);
       return;
     }
     if (terminal.status === 'failed') {
@@ -4244,7 +4253,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         sanitizeLineText(terminal.detail ?? '未知原因'),
         Math.max(0, columns - stringWidth(name) - 6),
       );
-      this.appendTransientLine(`${buildSgr({ fg: this.theme.error })}✗${SGR_RESET} ${name} · ${reason}`);
+      this.appendTransientLine(`${buildSgr(statusStyle('failure', this.theme))}✗${SGR_RESET} ${name} · ${reason}`);
       return;
     }
     // killed：已停止（detail 在场附归因——收口/打断的归因语）
@@ -8833,10 +8842,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       editorMeasure,
       editorContentRows,
       todo: this.todoPanel.measure(columns),
-      // 任务行在场判据（R78 详情行起 measure 可为 2..4——在场 = 量高 > 0；旧形 `=== 1`
-      // 在详情行在场时会误判缺席致 header 整行消失）。layoutFixed 现按布尔给 1 行——
-      // 详情行渲染须布局按 taskLine.measure 给行（固定区布局归屏幕模型泳道，本批不动）
-      taskPresent: this.taskLine.measure(columns) > 0,
+      // 任务行想占行数（R78 详情行起 measure 可为 2..4 = header + 内联溢出行 / 详情行；
+      // 0 = 离场）。R78 × 屏幕 B4 合流（07 篇 L271 落码注让位律）：layoutFixed 按
+      // 「header 恒先保 + 详情行最低优先让位」给行——详情行只在 overlay / ask 行 /
+      // 编辑器必保下限 / 排队预览 / 后台任务行 / 状态行占位后的余量内取行
+      taskWanted: this.taskLine.measure(columns),
       groupedQueueLines,
       queuePreviews: this.queuePreviews,
       queueLegacyEnabled: this.queueFor !== undefined,
@@ -8906,8 +8916,13 @@ export interface FixedLayoutMeasure {
   readonly editorMeasure: number;
   readonly editorContentRows: number;
   readonly todo: number;
-  /** 任务行在场性（量高恒 1 即在场） */
-  readonly taskPresent: boolean;
+  /**
+   * 任务行想占行数（`TaskStatusLine.measure`——0 = 闲态离场 / 流式尾隐藏；1 = 仅
+   * header；2..4 = header + 内联溢出行 / 详情行〔R78〕）。R78 × 屏幕 B4 合流（07 篇
+   * L271 落码注让位律）：header 行沿「最小必保段超截断预算时整段隐」律，详情行是
+   * 最低优先让位腿——只在余量内取行（原 `taskPresent: boolean` 布尔位退役）。
+   */
+  readonly taskWanted: number;
   /** R58 两组分组排版行集（空 = 非分组形） */
   readonly groupedQueueLines: readonly string[];
   /** 旧单组逐条清单预览（兼容存量形） */
@@ -9024,6 +9039,13 @@ function renderQueueSegment(
  *
  * 量高 / 截断分配算术与修前 `renderFixed` 逐式同源（fixed-budget 梯键集与外挂腿
  * 裁决不变——只动段序与「量高落位分离」）；量高在编排层做一次，驱动只按段列表落位。
+ *
+ * 任务行让位律（R78 × 屏幕 B4 合流——07 篇 L271 落码注）：任务行是让位腿——header 行
+ * 沿「最小必保段超截断预算时整段隐」律；详情行（含内联消息溢出行）是**最低优先让位腿**：
+ * 只在 overlay、ask 行、编辑器必保下限、排队预览、后台任务行与状态行占位后的余量内取行
+ * （余量不足按行数截，header 恒先保），让出的行回归编辑器帽内余量（viewportRows 随之
+ * 减）；段高 = header + 实得详情行数；R-e 横幅门「任务运行态」推断沿段高 > 0。无详情
+ * 形（想占 1）与修前逐字节等价。
  */
 export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const { columns, rows } = m;
@@ -9039,26 +9061,29 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
       ? Math.min(m.queuePreviews.length, QUEUE_PREVIEW_LIMIT) + (m.queuePreviews.length > QUEUE_PREVIEW_LIMIT ? 1 : 0)
       : 0;
   const budgetRows = fixedBudgetRows(rows);
-  // overlay 视口帽（fx2-B）：帽 = 预算 - 任务行 - 排队行 - 状态行 - ask 行 - 编辑器必保下限
+  // 任务行 header 占位（在场 = 想占行数 > 0）：overlay 视口帽与三外挂腿裁决皆按 header
+  // 1 行计——详情行是最低优先让位腿，不参与帽与裁决的「先占」（R78 × 屏幕 B4 让位律：
+  // 07 篇 L271 落码注「详情行只在……占位后的余量内取行」；帽内任务行占位按 header 同值计）
+  const taskHeaderRows = m.taskWanted > 0 ? 1 : 0;
+  // overlay 视口帽（fx2-B）：帽 = 预算 - 任务行 header - 排队行 - 状态行 - ask 行 - 编辑器必保下限
   // （编辑器恒保底对话本体；todo/tool/popup/jobs 属更低优先级段、分配梯先牺牲）
   const overlayCap = Math.max(
     0,
-    budgetRows - (m.taskPresent ? 1 : 0) - queueWantedRows - m.statusWanted - m.askRows - editorFloor,
+    budgetRows - taskHeaderRows - queueWantedRows - m.statusWanted - m.askRows - editorFloor,
   );
   const approvalHeights = measureOverlayStack(m.overlayApproval, columns, overlayCap);
   const approvalSum = approvalHeights.reduce((sum, h) => sum + h, 0);
   const overlayHeights = measureOverlayStack(m.overlayRegular, columns, Math.max(0, overlayCap - approvalSum));
   const overlaySum = approvalSum + overlayHeights.reduce((sum, h) => sum + h, 0);
   // 任务行 / 排队行 / 后台任务行三外挂腿占行裁决（最小必保段超截断预算时整段隐——
-  // 「先缩后隐」梯末位语义；任务行优先于排队行）
-  const taskRows = m.taskPresent && overlaySum + m.askRows + editorFloor + 1 + m.statusWanted <= budgetRows ? 1 : 0;
+  // 「先缩后隐」梯末位语义；任务行优先于排队行）。任务行 header 行沿本律恒先保
+  // （R78 × B4 让位律：header 行沿既有「最小必保段超截断预算时整段隐」律）
+  const taskHeaderKept = taskHeaderRows > 0 && overlaySum + m.askRows + editorFloor + 1 + m.statusWanted <= budgetRows;
+  const taskBase = taskHeaderKept ? 1 : 0;
   const queueRows = queuePresent
     ? Math.max(
         0,
-        Math.min(
-          queueWantedRows,
-          budgetRows - (overlaySum + m.askRows + editorFloor + (taskRows > 0 ? 1 : 0) + m.statusWanted),
-        ),
+        Math.min(queueWantedRows, budgetRows - (overlaySum + m.askRows + editorFloor + taskBase + m.statusWanted)),
       )
     : 0;
   const jobRows =
@@ -9067,10 +9092,24 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
           0,
           Math.min(
             m.jobsWanted,
-            budgetRows - (overlaySum + m.askRows + editorFloor + (taskRows > 0 ? 1 : 0) + queueRows + m.statusWanted),
+            budgetRows - (overlaySum + m.askRows + editorFloor + taskBase + queueRows + m.statusWanted),
           ),
         )
       : 0;
+  // 任务行详情行（R78 × 屏幕 B4 合流——07 篇 L271 落码注让位律）：**最低优先让位腿**——
+  // 只在 overlay、ask 行、编辑器必保下限、排队预览、后台任务行与状态行占位后的余量内
+  // 取行，余量不足按行数截（header 行恒先保——上裁决位）；header 隐则详情全让。让出的
+  // 行回归编辑器帽内余量（下方 viewportRows 按 taskRows 实得减——让出的行不再预扣）
+  const taskDetailRows = taskHeaderKept
+    ? Math.max(
+        0,
+        Math.min(
+          m.taskWanted - 1,
+          budgetRows - (overlaySum + m.askRows + editorFloor + taskBase + queueRows + jobRows + m.statusWanted),
+        ),
+      )
+    : 0;
+  const taskRows = taskBase + taskDetailRows;
   // 量高原值 → 优先级截断分配（预算 = 视口 - 1：正文滚动区至少 1 行；外挂腿从梯预算外扣
   // ——梯总额 + 三外挂腿恒 ≤ 截断预算不变式保持）
   const budget = allocateFixedBudget({
@@ -9088,8 +9127,9 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const segments: FixedSegment[] = [];
   // 段一：todo 面板（件 4——输入框上方紧凑面板；清板即零行；截断隐 = 零高度）
   if (budget.todo > 0) segments.push({ id: 'todo', height: budget.todo, render: r.todo });
-  // 段二：任务状态行（件 12——忙态在场闲态离场）
-  if (taskRows > 0) segments.push({ id: 'task', height: 1, render: r.task });
+  // 段二：任务状态行（件 12——忙态在场闲态离场；段高 = header + 实得详情行数——R78 × B4 让位律；
+  // R-e 横幅门「任务运行态」缺省由本段在场推断——沿段高 > 0）
+  if (taskRows > 0) segments.push({ id: 'task', height: taskRows, render: r.task });
   // 段三：排队常驻面板（R58 两组形 + 旧单组兼容形）
   if (queueRows > 0) {
     const groupedLines = m.groupedQueueLines;

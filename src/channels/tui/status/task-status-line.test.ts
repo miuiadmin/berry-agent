@@ -611,6 +611,34 @@ describe('TaskStatusLine', () => {
     expect(line.isBusy).toBe(false);
   });
 
+  it('【主题 × 状态合流批修前红】态④ 走 status 单源工厂 Failure 档：error 键 + 恒 bold（07 篇 L196 符号册「件 12 态④」✗ 词条 + L207「status 消费位恒 bold」）；自定义板 error 覆写随行', () => {
+    // 修前：errorStyle = `{ fg: error }` 无 bold——本锁红
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterError('超时');
+    const grid = renderLine(line);
+    expect(readRow(grid, 0, 40)).toBe('✗ 失败 · 超时');
+    expect(grid.getCell(0, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    expect(grid.getCell(0, 1)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true }); // 整行同一样式
+    const custom = resolveTheme(DARK_PALETTE, 'truecolor'); // 真彩板 error = ANSI 1、warning 在场
+    expect(custom.warning).toBeDefined();
+    line.setTheme(custom);
+    line.enterError();
+    expect(renderLine(line).getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true });
+  });
+
+  it('态③ ⚠ 与原因段维持 dim 不换 warning 色（07 篇 L271 态③着色句 R82 加注「可按警告语义着位」为许可非律——合流批取舍：规范写 dim 就维持 dim）', () => {
+    // 真彩板 warning 键在场——⚠ 与原因段仍 dim 无 fg（不按「警告语义」自行改色）
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setTheme(resolveTheme(DARK_PALETTE, 'truecolor'));
+    line.enterRetry(2, 3, p.now() + 3_000, 'rate limited');
+    const grid = renderLine(line);
+    expect(readRow(grid, 0, 60)).toBe('• ⚠ rate limited · 重试中 第 2/3 次 · 3s 后');
+    expect(grid.getCell(0, 2)?.style).toEqual({ dim: true }); // ⚠ 格（指示 1 列 + 间隔 1 列起）
+    expect(grid.getCell(0, 4)?.style).toEqual({ dim: true }); // 原因段首字
+  });
+
   it('段缺席缩位：无起点耗时 → 仅提示；本轮缺席 → 无段；双缺席 → 无括号', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);

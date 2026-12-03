@@ -5,11 +5,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
-import { CellGrid } from '../../engine/index.js';
+import { CellGrid, colorRgbOf } from '../../engine/index.js';
 import { JobsViewer, jobEntryLine } from './jobs-viewer.js';
 import type { JobsViewerOptions } from './jobs-viewer.js';
 import type { JobEntry, JobStatus } from '../../../contracts/index.js';
-import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -191,6 +191,21 @@ describe('JobsViewer 副屏件', () => {
     expect(grid.getCell(3, 1)?.style?.fg).toBeUndefined(); // job-2 停止中（运行段）——裸
     expect(grid.getCell(5, 1)?.style?.dim).toBe(true); // job-3 已完成——dim
     expect(grid.getCell(6, 1)?.style?.fg).toBe(DEFAULT_THEME.error); // job-4 失败——error
+  });
+
+  it('【主题 × 状态合流批修前红】失败行走 status 单源工厂 Failure 档：error 键 + 恒 bold（R82「status 消费位恒 bold」——JobPanel 失败行）；自定义板 error 覆写随行；在选行合成仍保 bold', () => {
+    // 修前：失败行 `{ fg: error }` 无 bold——本锁红
+    const { viewer } = makeViewer();
+    const width = 64;
+    const grid = new CellGrid(width, viewer.measure(width));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    expect(grid.getCell(6, 1)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    expect(grid.getCell(5, 1)?.style).toEqual({ dim: true }); // 已完成行 dim 无 bold（律只随失败行）
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
+    const customViewer = makeViewer({ theme: custom }).viewer;
+    const grid2 = new CellGrid(width, customViewer.measure(width));
+    customViewer.render(grid2, { row: 0, col: 0, width, height: grid2.rows });
+    expect(grid2.getCell(6, 1)?.style).toEqual({ fg: colorRgbOf(4, 5, 6), bold: true });
   });
 
   it('initialJobId 定位：光标直落该任务行（JobPanel enter 进屏面）', () => {

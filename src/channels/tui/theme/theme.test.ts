@@ -29,6 +29,7 @@ import {
   DARK_PALETTE,
   DEFAULT_THEME,
   detectColorDepth,
+  diffColor,
   diffGutterStyle,
   ensureContrast,
   ensureContrastCacheSize,
@@ -954,6 +955,31 @@ describe('status-style 三档单源工厂（R82——07 篇 L207 批注「status
     expect(statusColor('attention', theme, LIGHT_BG)).toBeUndefined();
     expect(statusColor('attention', theme)).toBeUndefined();
     expect(statusStyle('attention', theme)).toEqual({ bold: true });
+  });
+
+  it('diffColor（主题 × 状态合流批——diff 增删前景无 bold 出口）：内置板两档 = 终端 ANSI 2 / 1；自定义板 diff 键覆写独立于 success / error（不串键）', () => {
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
+      for (const depth of ['truecolor', '256', '16'] as const) {
+        const theme = resolveTheme(board, depth);
+        expect(diffColor('added', theme)).toEqual(ansiColor(2));
+        expect(diffColor('removed', theme)).toEqual(ansiColor(1));
+      }
+    }
+    // 自定义板只覆写 diff 两键：diffColor 随 diff 键、不随 success / error（四键可分别覆写）
+    const custom = resolveTheme(
+      overlayBoard(DARK_PALETTE, {
+        diffAdded: { r: 10, g: 200, b: 10 },
+        diffRemoved: { r: 200, g: 10, b: 10 },
+      }),
+      'truecolor',
+    );
+    expect(diffColor('added', custom)).toEqual(custom.diffAdded);
+    expect(diffColor('removed', custom)).toEqual(custom.diffRemoved);
+    expect(custom.diffAdded).not.toEqual(custom.success);
+    expect(custom.diffRemoved).not.toEqual(custom.error);
+    // 反向：只覆写 success / error 时 diff 两档不动
+    const statusOnly = resolveTheme(overlayBoard(DARK_PALETTE, { success: { r: 9, g: 9, b: 9 } }), 'truecolor');
+    expect(diffColor('added', statusOnly)).toEqual(ansiColor(2));
   });
 });
 

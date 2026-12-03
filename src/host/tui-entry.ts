@@ -2003,8 +2003,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       },
       { name: 'diff', description: '会话改动总览页（edit 聚合按文件分组）', run: () => openDiffPanel() },
       // 测试通知入口（R73——07 篇 L282 件 7「测试入口」句：「5 秒后发」测试项，临时绕焦点门与
-      // 档白名单、不动失败闩，回执三形经 backend.notifyTest 落屏）。规范点名的 /config 通知组
-      // 挂点归 R201（Wave 7）；本命令是该入口在前批的可达面——命令名随 R201 合流时核定。
+      // 档白名单、不动失败闩，回执三形经 backend.notifyTest 落屏）。命令面已核定（07 篇 L282
+      // 落码注 + L288 R27 映射——主题 × 状态合流批）：R201 `/config` 通知组挂点落地前的过渡期
+      // 命令面 = 本地命令 `/notify-test`（零参——同调 notifyTest；本地拦截、不入任务门映射表的
+      // 「写会话 / 触发 run 类」故 availableDuringTask 取缺省 true；受控子会话只读态下不入 R36
+      // 正向封闭白名单即照拦）；R201 落地后保留为命令面入口、`/config` 挂点同调。
       {
         name: 'notify-test',
         description: '发一条测试桌面通知（5 秒后——请切换到其他窗口等待）',

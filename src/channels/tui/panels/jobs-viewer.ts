@@ -10,7 +10,8 @@
  * - **时长口径**：运行中 = 本地钟现减 startedAt（活时），终态 =
  *   terminal.at - startedAt（冻结）；格式单源 formatElapsedCompact；
  * - **快照档**（diff-viewer 同律——构造期一次现取，开屏后行集静态；
- *   活体跟随挂账）；终态行 dim（历史感）、失败行 error 着色、在选行
+ *   活体跟随挂账）；终态行 dim（历史感）、失败行 error 着色恒 bold（status
+ *   单源工厂——R82），在选行
  *   › 记 + accent；
  * - **光标域 = 条目行**（分段头不可选——移动键跳过分段头，diff-viewer
  *   组头可选中形的差异化：组头无展开语义故不值驻留）；initialJobId
@@ -22,7 +23,7 @@
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize } from '../../engine/index.js';
 import type { JobEntry, JobStatus } from '../../../contracts/index.js';
-import type { ResolvedTheme } from '../theme/index.js';
+import { statusStyle, type ResolvedTheme } from '../theme/index.js';
 import {
   activeRowStyleOf,
   CURSOR_MARK,
@@ -219,10 +220,15 @@ export class JobsViewer implements OverlayContent {
     );
   }
 
-  /** 条目行常态样式：失败 = error 着色、其余终态 = dim（历史感）、运行中 = 裸 */
+  /**
+   * 条目行常态样式：失败 = status 单源工厂 Failure 档（error 前景 + 恒 bold——
+   * R82「status 消费位恒 bold」；主题 × 状态合流批迁入，修前无 bold；失败行是
+   * 清单里的成败判定位，与在选行 selectedSpanStyleOf 合成时由 panel-chrome 去
+   * 属性位）、其余终态 = dim（历史感）、运行中 = 裸
+   */
   private entryStyle(entry: JobEntry): Readonly<CellStyle> | undefined {
     if (entry.terminal === undefined) return undefined;
-    return entry.terminal.status === 'failed' ? Object.freeze({ fg: this.theme.error }) : HINT_STYLE;
+    return entry.terminal.status === 'failed' ? statusStyle('failure', this.theme) : HINT_STYLE;
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D → 移动键（跳分段头）→ 退出 */

@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CellGrid, tabStopAdvance } from '../../engine/index.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { builtinPalette, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { EditorModel } from './editor-model.js';
 import { EditorView } from './editor-view.js';
 
@@ -266,6 +266,33 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     const back = new CellGrid(12, 3);
     empty.view.render(back, { row: 0, col: 0, width: 12, height: 1 });
     expect(readRow(back, 0, 12)).toBe('› 输入消息…');
+  });
+
+  it('shell 提示符走 status 单源工厂 Failure 档（主题 × 状态合流批——字节恒等迁位）：error 键 + bold，失焦叠 dim 不丢（两者并存），自定义板 error 覆写随行', () => {
+    // 本位修前已是 `{ bold, fg: error }` / `{ bold, fg: error, dim }`——迁移字节恒等（上锁不翻）；
+    // 本锁补三面：失焦 dim 与 bold 并存（R70 整块降档不丢 bold）、自定义板覆写随行、底色合成形
+    const custom = resolveTheme(builtinPalette('dark'), 'truecolor'); // error = ANSI 1 全档同值
+    const { view } = viewOf('git status');
+    view.setTheme(custom);
+    view.setShellMode(true);
+    view.setFocused(true);
+    const focused = new CellGrid(20, 3);
+    view.render(focused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(focused.getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true });
+    view.setFocused(false);
+    const unfocused = new CellGrid(20, 3);
+    view.render(unfocused, { row: 0, col: 0, width: 20, height: 1 });
+    expect(unfocused.getCell(0, 0)?.grapheme).toBe('!');
+    expect(unfocused.getCell(0, 0)?.style).toEqual({ fg: custom.error, bold: true, dim: true });
+    // 自定义板 error 显式 rgb：提示符前景随覆写（恒 bold）
+    const overridden = resolveTheme(overlayBoard(builtinPalette('dark'), { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
+    const customView = viewOf('git status').view;
+    customView.setTheme(overridden);
+    customView.setShellMode(true);
+    customView.setFocused(true);
+    const customGrid = new CellGrid(20, 3);
+    customView.render(customGrid, { row: 0, col: 0, width: 20, height: 1 });
+    expect(customGrid.getCell(0, 0)?.style).toEqual({ fg: overridden.error, bold: true });
   });
 
   it('region 平移：起点非零', () => {

@@ -13,7 +13,8 @@
  *   R81 携因形（2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271 批注）：
  *   ⚠ 与原因段 dim、原因缺席兜底现行形；让位律 = 原因段保真、倒计时段先让。
  *   倒计时消费端本地钟渲染（04 §2 绝对时刻律：事件只携 nextAt 绝对时刻）；
- * - ④ error 错误终态：红 ✗（agent_end(failed) 的终态揭示——retry_wait_end
+ * - ④ error 错误终态：红 ✗ 恒 bold（status 单源工厂 Failure 档——R82「status
+ *   消费位恒 bold」；agent_end(failed) 的终态揭示——retry_wait_end
  *   aborted/exhausted 翻档位；在下次 agent_start 前驻留）；
  * - ⑤ compacting 压缩中（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行）：
  *   词面「正在压缩上下文」+ 详情「腾出空间以继续」，独立计时起点、闲态也可入；
@@ -69,7 +70,7 @@
 import type { CellBuffer, CellStyle, Region, Renderable } from '../../engine/index.js';
 import { DIM_STYLE, ellipsize, stringWidth, wrapText } from '../../engine/index.js';
 import { formatElapsedCompact, joinSegments } from '../../../contracts/index.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { HEAD_MARKS } from '../panels/panel-chrome.js';
 import { LOADING_FRAME_MS, LOADING_FRAMES } from './loading-glyph.js';
 import { shimmerIntensity, shimmerStyleAt, writeSummaryShimmer, type ShimmerBlend } from './shimmer.js';
@@ -202,8 +203,13 @@ export class TaskStatusLine implements Renderable {
   private errorReason: string | null = null;
   /** 转轮样式（braille 样式 accent 派生——主题单源，setTheme 重建） */
   private spinnerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
-  /** 错误终态样式（error 语义键） */
-  private errorStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error });
+  /**
+   * 错误终态样式（态④ `✗ 失败 · 原因` 整行）：status 单源工厂 Failure 档（R82——
+   * 07 篇 L196 符号册 ✗ 词条「件 12 态④」+ L207「status 消费位恒 bold」；主题 ×
+   * 状态合流批迁入——修前 error 前景无 bold）。态③ ⚠ 与原因段维持 dim（L271 态③
+   * 着色句 R82 加注「可按警告语义着位」为许可非律——本批不改色，详合流批回执）。
+   */
+  private errorStyle: Readonly<CellStyle> = statusStyle('failure', DEFAULT_THEME);
   /** 通用扫光混色对（theme.shimmer 定值——setTheme 重建；undefined = 非真彩档——
    * header 整段静态 dim、活动指示退 600ms 交替） */
   private shimmerBlend: ShimmerBlend | undefined = DEFAULT_THEME.shimmer;
@@ -224,11 +230,11 @@ export class TaskStatusLine implements Renderable {
     this.providers = providers;
   }
 
-  /** 主题换装（backend injectTheme 单源路——accent/error 派生样式重建 + 扫光
+  /** 主题换装（backend injectTheme 单源路——accent / 态④ 派生样式重建 + 扫光
    * 混色对随行〔色域档/探测面换装即换扫光档〕） */
   setTheme(theme: ResolvedTheme): void {
     this.spinnerStyle = Object.freeze({ fg: theme.accent });
-    this.errorStyle = Object.freeze({ fg: theme.error });
+    this.errorStyle = statusStyle('failure', theme);
     this.shimmerBlend = theme.shimmer;
   }
 

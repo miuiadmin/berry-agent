@@ -45,14 +45,14 @@ import {
   PICKER_HEAD_MARK,
   stepCursorWrap,
 } from './panel-chrome.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
 
 /** 标题（07 §4.1 L322 翻档注钉死句） */
 export const DANGER_CONFIRM_TITLE = '启用无沙箱模式？';
 /** 后果陈述段（不着色——事实陈述；danger 行警示语「任何命令直跑宿主」同义展开） */
 export const DANGER_CONFIRM_CONSEQUENCE = '无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络，不经审批。';
-/** 警示段（红字——主题 error 语义键） */
+/** 警示段（红字恒 bold——status 单源工厂 Failure 档） */
 export const DANGER_CONFIRM_WARNING = '启用无沙箱会显著增加数据丢失、泄露与意外行为的风险，请谨慎操作。';
 /** 否定项（排前 + 缺省光标落点） */
 export const DANGER_CONFIRM_CANCEL = '取消';
@@ -63,9 +63,13 @@ export const DANGER_CONFIRM_ACCEPT = '是，仍要继续';
 /** 肯定项说明 */
 export const DANGER_CONFIRM_ACCEPT_HINT = '切换到无沙箱（danger）';
 
-/** 红字样式键（主题 error 语义键——值位单源在主题色板，本件不写死色值） */
+/**
+ * 警示段样式（主题 error 语义键——值位单源在主题色板，本件不写死色值）：
+ * status 单源工厂 Failure 档（R82——07 篇 L196 R72 批注 ②「status 消费位恒
+ * bold」+ L207；主题 × 状态合流批迁入——修前 error 前景无 bold）。
+ */
 function warningStyleOf(theme: ResolvedTheme): Readonly<CellStyle> {
-  return Object.freeze({ fg: theme.error });
+  return statusStyle('failure', theme);
 }
 
 /** 装配选项 */
