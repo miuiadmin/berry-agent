@@ -474,8 +474,8 @@ export function leadingIndentColumns(line: string): number {
   return col;
 }
 
-/** 剥除行首至多 targetCols 列结构缩进（CommonMark §2.2：Tab 跨界时余量以空格补回——解析侧与 holdback 共用单源） */
-export function stripLeadingIndentColumns(line: string, targetCols: number): string {
+/** 剥除行首至多 targetCols 列结构缩进（CommonMark §2.2：Tab 跨界时余量以空格补回） */
+function stripLeadingIndentColumns(line: string, targetCols: number): string {
   let col = 0;
   let idx = 0;
   while (idx < line.length && col < targetCols) {
@@ -552,14 +552,6 @@ export function matchListItemFence(raw: string): ListItemFenceMatch | null {
     }
     rest = content;
   }
-}
-
-/**
- * 列表项内围栏开栏行判（2026-12-03 首轮独立冷读甲路 S-5a；二轮 N-1 归并至 matchListItemFence 单源）：
- * LIST_RE 命中（含同行嵌套 `- - ``` ` 与任务项 `- [ ] ``` `）且项内容为围栏开栏即真。
- */
-export function opensListItemFence(raw: string): boolean {
-  return matchListItemFence(raw) !== null;
 }
 
 /** 容器项（列表项 / 引用块）体行收集期轻量块态（追踪围栏开闭与末子块是否为段落——O(1)/行） */

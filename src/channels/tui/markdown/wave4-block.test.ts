@@ -467,8 +467,12 @@ describe('R103 表格布局层（列类型优先收缩律 + 键值记录形 + �
  * 逐字符到达的流式帧序探针（R33 行级稳定——已冻行逐帧比对）：每帧取
  * `rowsFor(width)` 前 `stableLineCount(width)` 行与前帧冻结面逐行比对，计改写次数。
  */
-function streamFrames(text: string, width = 40): { rewrites: number; rows: string[]; stableAtCommitted: number[] } {
-  const s = new StreamingMarkdown();
+function streamFrames(
+  text: string,
+  width = 40,
+  startColumn = 0,
+): { rewrites: number; rows: string[]; stableAtCommitted: number[] } {
+  const s = new StreamingMarkdown(DEFAULT_THEME, startColumn);
   let frozen: string[] = [];
   let rewrites = 0;
   const stableAtCommitted: number[] = [];
@@ -696,5 +700,47 @@ describe('二轮窄审甲路清偿——列表项内围栏回持追踪 / 顺手�
     const doubleEscapePipe = scanCommittedHoldback('foo \\\\| bar\n');
     expect(doubleEscapePipe.tableState).toBe('pending-header');
     expect(doubleEscapePipe.holdbackLine).toBe(0);
+  });
+
+  it('R-1 非引用围栏内字面 `> ``` ` 行不提前闭栏：后续表格与空引用回持不失明（Y1 / Y2 / Y3 零改写）', () => {
+    const cases: readonly [string, string][] = [
+      ['Y1 顶层围栏含 > ``` 后接表格', '```\n> ```\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'],
+      ['Y2 顶层围栏含 > ``` 后接空引用', '```\n> ```\n```\n\n>\n> text\n'],
+      ['Y3 列表项围栏含   > ``` 后接表格', '- ```\n  > ```\n  ```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'],
+      ['对照：引用开栏的 > ``` 正常闭栏', '> ```\n> code\n> ```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'],
+    ];
+    for (const [label, text] of cases) {
+      const frames = streamFrames(text);
+      expect(frames.rewrites, label).toBe(0); // 修前红：Y1 / Y3 各 28 次改写、Y2 1 次改写
+      expect(frames.rows, label).toEqual(lines(text));
+    }
+  });
+
+  it('R-3 markerWidth 前导缩进累加项锁：缩进列表项 md 围栏表遇低于标记宽的续行即出项释放回持（击杀 M1）', () => {
+    // `  - ```md`：前导 2 + 标记 1 + 空格 1 = 4 列；`  out` 缩进 2 < 4 → 出项释放（holdbackLine === null）
+    // 突变 M1（去 leadingIndentColumns）使 markerWidth = 2，`  out` 缩进 2 >= 2 误留项内 → holdbackLine = 0 必红
+    const indented = '  - ```md\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |\n    ```\n\n  out\n';
+    expect(scanCommittedHoldback(indented).holdbackLine).toBeNull();
+    expect(streamFrames(indented).rewrites).toBe(0);
+    // 缩进 4 列续行仍在项内（对照）
+    const stillIn = '  - ```md\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |\n    ```\n    stay\n';
+    expect(streamFrames(stillIn).rewrites).toBe(0);
+  });
+
+  it('R-5 对抗三形（tab 缩进 / 4 反引号内嵌 / 二层引用）× 起列 0 与 2 流式帧序零改写', () => {
+    const cases: readonly [string, string][] = [
+      ['tab 缩进列表项 md 围栏表', '-\t```md\n\t| a | b |\n\t| --- | --- |\n\t| 1 | 2 |\n\t```\n'],
+      [
+        '4 反引号内嵌 3 反引号 + md 表',
+        '- ````md\n  ```\n  code\n  ```\n  | a | b |\n  | --- | --- |\n  | 1 | 2 |\n  ````\n',
+      ],
+      ['二层引用内列表项 md 围栏表', '> > - ```md\n> >   | a | b |\n> >   | --- | --- |\n> >   | 1 | 2 |\n> >   ```\n'],
+    ];
+    for (const startCol of [0, 2]) {
+      for (const [label, text] of cases) {
+        const frames = streamFrames(text, 40, startCol);
+        expect(frames.rewrites, `${label} @startCol=${startCol}`).toBe(0);
+      }
+    }
   });
 });

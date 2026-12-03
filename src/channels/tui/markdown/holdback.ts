@@ -17,9 +17,8 @@
  *   同一零行围栏守卫覆盖，无需独立守卫）。
  *   **解析侧与回持侧同一围栏判定的单源位（2026-12-03 N-1 / N-7）**：顶层与引用内开栏 =
  *   `blocks.ts` `FENCE_RE`、列表项内「标记与围栏同行」开栏（含同行嵌套与任务项）=
- *   `blocks.ts` `matchListItemFence`（`opensListItemFence` 同源）、闭栏 = `blocks.ts`
- *   `closesFence`、项体缩进测算与剥除 = `blocks.ts` `leadingIndentColumns` /
- *   `stripLeadingIndentColumns`、md 解包语言键 = `blocks.ts` `MD_FENCE_LANGS`；其余跨侧
+ *   `blocks.ts` `matchListItemFence`、闭栏 = `blocks.ts` `closesFence`、项体缩进测算 =
+ *   `blocks.ts` `leadingIndentColumns`、md 解包语言键 = `blocks.ts` `MD_FENCE_LANGS`；其余跨侧
  *   判据（`hasUnescapedPipe`、`isTableSeparator`、`startsNewBlock`、`matchLinkDefinitionLine`、
  *   任意缩进 `>` 引用判定——2026-12-03 R100 落码注②）亦全量与 `blocks.ts` 同源同律。
  * - 尾行门控与预览抑制：仅在表外、非表头后、围栏外且待定尾行非疑似结构行时，
@@ -37,7 +36,6 @@ import {
   matchListItemFence,
   MD_FENCE_LANGS,
   startsNewBlock,
-  stripLeadingIndentColumns,
   type MarkdownBlock,
 } from './blocks.js';
 
@@ -254,18 +252,15 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
       }
     }
 
-    const quoteStripped = isQuote ? stripBlockquotePrefix(rawLine) : rawLine;
-    // 列表项内围栏体行按 min(缩进, listItemIndent) 剥除项缩进基后再判闭栏与表格扫描（N-1）
-    const stripped =
-      activeFence?.listItemIndent !== undefined
-        ? stripLeadingIndentColumns(quoteStripped, activeFence.listItemIndent)
-        : quoteStripped;
-    const trimmed = stripped.trim();
+    // 仅围栏外或引用开栏的围栏内才剥 `>` 前缀——非引用围栏内字面 `> ``` ` 行不得被剥为闭栏（R-1）
+    const quoteStripped: string =
+      isQuote && (activeFence === null || activeFence.isBlockquoted) ? stripBlockquotePrefix(rawLine) : rawLine;
+    const trimmed = quoteStripped.trim();
 
     // 1. 围栏内闭栏检查
     if (activeFence !== null) {
       const canClose = !activeFence.isBlockquoted || isQuote;
-      if (canClose && closesFence(stripped, activeFence.marker)) {
+      if (canClose && closesFence(quoteStripped, activeFence.marker)) {
         const closed = activeFence;
         activeFence = null;
         // 离开围栏后恢复表外预览状态（对标 codex table_holdback.rs:182-184），并清未确认
