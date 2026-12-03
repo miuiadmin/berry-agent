@@ -1478,6 +1478,69 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
     expect(res).toEqual({});
   });
 
+  it('甲 N4 ctx.ui.questions 门控全量同律：窗禁 / 关闭会话 / 受局面缺席 / 频率护栏 / ALS 继承 / signal 透传', async () => {
+    const qs = [{ id: 'q1', header: 'H', question: '问句' }];
+
+    // 1) 受局面缺席 → CONTEXT_SERVICE_MISSING
+    const { handle: missingHandle } = assemble({});
+    expectCode(() => missingHandle.ctx.ui.questions(qs, { sessionId: 's1' }), 'CONTEXT_SERVICE_MISSING');
+
+    // 2) 钩子窗禁律 → UI_ASK_WINDOW_INVALID（显式 sessionId 亦拒）
+    const guard = createHookDispatchGuard();
+    const channels = createChannels();
+    const { handle } = assemble({
+      channels,
+      channelsUi: adaptChannelsUi(channels),
+      hookDispatchGuard: guard,
+    });
+    channels.registerSession('s1');
+    guard.enter();
+    try {
+      expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
+    } finally {
+      guard.exit();
+    }
+
+    // 3) 关闭会话 / 未开会话 → UI_ASK_SESSION_CLOSED
+    expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 'gone' }), 'UI_ASK_SESSION_CLOSED');
+
+    // 4) ALS 继承 + signal 透传
+    let seenSignal: AbortSignal | undefined;
+    let resolveBackend!: (v: Record<string, { answer?: string }>) => void;
+    const { backend: baseBackend } = makeFullBackend();
+    const qBackend: UiBackend<never> = {
+      ...baseBackend,
+      capabilities: { ...baseBackend.capabilities, questions: true },
+      questions: (_questions, opts) => {
+        seenSignal = opts?.signal;
+        return new Promise((r) => {
+          resolveBackend = r;
+        });
+      },
+    };
+    channels.addBackend(qBackend);
+    const ac = new AbortController();
+    const pending = runWithSessionAnchor('s1', () => handle.ctx.ui.questions(qs, { signal: ac.signal }));
+    expect(channels.pendingAsks('s1')).toEqual(['questions']);
+    expect(seenSignal?.aborted).toBe(false);
+    ac.abort();
+    expect(seenSignal?.aborted).toBe(true);
+    expect(await pending).toEqual({});
+    // 防未用 lint
+    resolveBackend?.({});
+
+    // 5) 滑动窗频率护栏 → PLUGIN_RATE_LIMITED
+    const channels2 = createChannels();
+    channels2.registerSession('s2');
+    const { handle: rateHandle } = assemble({
+      channels: channels2,
+      channelsUi: adaptChannelsUi(channels2),
+      rateLimit: { windowMs: 60_000, max: 1 },
+    });
+    await expect(rateHandle.ctx.ui.questions(qs, { sessionId: 's2' })).resolves.toEqual({});
+    expectCode(() => rateHandle.ctx.ui.questions(qs, { sessionId: 's2' }), 'PLUGIN_RATE_LIMITED');
+  });
+
   it('受局面缺席分档：阻塞三件/notify/hasAudience 响亮 CONTEXT_SERVICE_MISSING，单向原语降档 no-op warn', () => {
     const warns: string[] = [];
     const { handle } = assemble({ uiWarn: (m) => warns.push(m) });

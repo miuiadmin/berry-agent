@@ -35,7 +35,7 @@ export type NotifyLevel = 'info' | 'success' | 'warn' | 'error';
 
 /** 阻塞原语公共选项（07 §4.3 撤销面：abort 按取消收场取保守值） */
 export interface UiAskOptions {
-  /** 可选中止信号——abort 时 confirm→false / select·input→''（保守值收场） */
+  /** 可选中止信号——abort 时 confirm→false / select·input→'' / questions→{}（保守值收场） */
   readonly signal?: AbortSignal;
 }
 

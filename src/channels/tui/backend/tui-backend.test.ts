@@ -18480,4 +18480,93 @@ describe('TuiBackend R141 / R143 questions 多问题提问面板与两模式承�
     rig.pump();
     expect(await p).toBe('prod');
   });
+
+  it('乙 N4：questions() 入账/撤账第五档 question-waiting 桌面通知（开窗到点发、应答/取消/abort 窗内撤账）', async () => {
+    const osc9 = { desktopNotify: 'osc9' as const, notifyEnv: {}, notifyTriggers: ['question-waiting' as const] };
+    const notifyFrames = (io: MemoryTerminalIO): string[] =>
+      io.frames.filter((f) => f.startsWith('\x1b]9;') && !f.startsWith('\x1b]9;4;'));
+    const blur = (io: MemoryTerminalIO): void => io.emitInput('\x1b[O');
+
+    // 1) 失焦开窗 250ms 到点发出「问题：<首问>」
+    const r1 = makeInteractive(osc9);
+    blur(r1.io);
+    const p1 = r1.backend.questions!([{ id: 'q1', header: 'H', question: '确认部署吗', options: [{ label: '是' }] }]);
+    r1.pump();
+    expect(notifyFrames(r1.io)).toEqual([]);
+    r1.clock.advance(250);
+    expect(notifyFrames(r1.io)).toEqual(['\x1b]9;问题：确认部署吗\x07']);
+    r1.io.emitInput('\r');
+    r1.pump();
+    await expect(p1).resolves.toEqual({ q1: { answer: '是' } });
+    r1.backend.stop();
+
+    // 2) 窗内应答 / Esc 取消 / signal abort 三路均撤账（250ms 到点零帧）
+    const r2 = makeInteractive(osc9);
+    blur(r2.io);
+    const p2 = r2.backend.questions!([{ id: 'q1', header: 'H', question: '窗内答', options: [{ label: '是' }] }]);
+    r2.pump();
+    r2.io.emitInput('\r');
+    r2.pump();
+    await expect(p2).resolves.toEqual({ q1: { answer: '是' } });
+    r2.clock.advance(250);
+    expect(notifyFrames(r2.io)).toEqual([]);
+
+    const ac = new AbortController();
+    const p3 = r2.backend.questions!([{ id: 'q1', header: 'H', question: '窗内撤', options: [{ label: '是' }] }], {
+      signal: ac.signal,
+    });
+    r2.pump();
+    r2.clock.advance(50);
+    ac.abort();
+    await expect(p3).resolves.toEqual({});
+    r2.clock.advance(250);
+    expect(notifyFrames(r2.io)).toEqual([]);
+    r2.backend.stop();
+  });
+
+  it('乙 N4：questions() 全程保留主草稿与 stagedImages 暂存图账', async () => {
+    const rig = makeModeRig('inline', {}, 24);
+    const { io, backend } = rig;
+    (backend as unknown as { stagedImages: unknown[] }).stagedImages = [
+      { type: 'image-ref', ref: 'img-1', mimeType: 'image/png', bytes: 128 },
+    ];
+    io.emitInput('[图片 #1]\n草稿');
+    rig.pump();
+    expect(stagedCountOf(backend)).toBe(1);
+
+    const p = backend.questions!([
+      { id: 'q1', header: 'H', question: '请选', options: [{ label: 'A' }, { label: 'B' }] },
+    ]);
+    rig.pump();
+    io.emitInput('1');
+    rig.pump();
+    await expect(p).resolves.toEqual({ q1: { answer: 'A' } });
+    expect(stagedCountOf(backend)).toBe(1);
+    expect(draftTextOf(backend)).toBe('[图片 #1]\n草稿');
+  });
+
+  it('乙 N5：TuiBackend.questions 透传 terminalColors，亮底终端页脚键名启用 R84 0.85 混色', async () => {
+    const rig = makeModeRig('inline', { theme: 'light', colorEnv: { COLORTERM: 'truecolor' } }, 24);
+    const { io, backend } = rig;
+    // 注入 OSC 10/11 探测前景/背景色（黑字白底 → blend(0, 255, 0.85) = rgb(38, 38, 38)）
+    (backend as unknown as { terminalFg: { r: number; g: number; b: number } | null }).terminalFg = {
+      r: 0,
+      g: 0,
+      b: 0,
+    };
+    (backend as unknown as { terminalBg: { r: number; g: number; b: number } | null }).terminalBg = {
+      r: 255,
+      g: 255,
+      b: 255,
+    };
+    io.reset();
+    const p = backend.questions!([{ id: 'q1', header: 'H', question: '亮底混色测试', options: [{ label: 'A' }] }]);
+    rig.pump();
+    // 亮底 0.85 混色 = 38;38;38 truecolor 前景 SGR（未透传 terminalColors 时退 Reset 无此码）
+    expect(io.bytes).toContain('38;2;38;38;38');
+    io.emitInput('\x1b');
+    rig.clock.advance(80);
+    rig.pump();
+    await expect(p).resolves.toEqual({});
+  });
 });

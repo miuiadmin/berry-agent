@@ -36,16 +36,7 @@ import {
 import type { UiQuestion, UiQuestionAnswer, UiQuestionsResult } from '../../../contracts/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { Keymap } from '../keys/registry.js';
-import {
-  displayLabel,
-  displayLabelChord,
-  fitHintSegments,
-  keyHintStyle,
-  labelHintStyle,
-  separatorHintStyle,
-  type HintSegment,
-  type HintStyleEnv,
-} from '../keys/hint.js';
+import { displayLabel, styledHintSpans, type HintSegment, type HintStyleEnv } from '../keys/hint.js';
 import { activeRowStyleOf, activeSecondaryStyleOf, moreHint, paintSelectionRow } from '../panels/panel-chrome.js';
 import { DEFAULT_MAX_VISIBLE_ROWS, ListSelectionView } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
@@ -157,14 +148,21 @@ function optionLabelOf(question: UiQuestion, index: number): string | undefined 
   return undefined;
 }
 
+/** 面板单行文本消毒（\t 折单空格 + 剥控制序列 + 换行折空格——选项/备注/标题口径单源） */
+function sanitizeSingleLineText(raw: string): string {
+  return sanitizeDisplayText(raw, 1).replace(/[\r\n]+/g, ' ');
+}
+
 /** 判选项行是否需要悬挂缩进并折行：完整保留长标签不截断，续行对齐 `prefix` 末列 */
 function wrapOptionRow(row: QuestionOptionRow, descCol: number, width: number): OptionSpan[][] {
   const safeWidth = Math.max(1, width);
-  const prefixText = sanitizeDisplayText(row.prefix);
-  const labelText = sanitizeDisplayText(row.label);
-  const descText = row.description !== undefined ? sanitizeDisplayText(row.description) : undefined;
+  const prefixText = sanitizeSingleLineText(row.prefix);
+  const labelText = sanitizeSingleLineText(row.label);
+  const descText = row.description !== undefined ? sanitizeSingleLineText(row.description) : undefined;
   const prefixWidth = stringWidth(prefixText);
-  const indent = Math.min(Math.max(0, safeWidth - 1), prefixWidth);
+  // 续行至少保留 2 列给双宽 CJK 字素，避免 safeWidth - indent === 1 时双宽字被裁成纯空白行（乙 F1）
+  const maxIndent = safeWidth >= 2 ? safeWidth - 2 : 0;
+  const indent = Math.min(maxIndent, prefixWidth);
 
   const spans: OptionSpan[] = [
     { text: prefixText, kind: 'primary' },
@@ -226,7 +224,8 @@ function computeOptionDescCol(rows: readonly QuestionOptionRow[], contentWidth: 
   for (const row of rows) {
     if (row.description !== undefined && row.description !== '' && row.inlineSeparator === undefined) {
       hasStandardDesc = true;
-      const w = stringWidth(row.prefix) + stringWidth(row.label);
+      // 先经与 wrapOptionRow 同源的单行消毒再测宽，避免 \t / ESC 导致宽度口径漂移（乙 F3）
+      const w = stringWidth(sanitizeSingleLineText(row.prefix)) + stringWidth(sanitizeSingleLineText(row.label));
       if (w > maxLeft) maxLeft = w;
     }
   }
@@ -236,9 +235,9 @@ function computeOptionDescCol(rows: readonly QuestionOptionRow[], contentWidth: 
   return candidate <= Math.floor((contentWidth * 65) / 100) ? candidate : 0;
 }
 
-/** 粘贴文本归一（消毒控制字符并将换行折为空格） */
+/** 粘贴文本归一（消毒控制字符、\t 折单空格并将换行折为空格） */
 function normalizeNotePaste(raw: string): string {
-  return sanitizeDisplayText(raw).replace(/[\r\n]+/g, ' ');
+  return sanitizeSingleLineText(raw);
 }
 
 /**
@@ -270,8 +269,6 @@ export class QuestionsPanel implements SurfaceView {
   private completionValue: ViewCompletion = 'active';
   /** 未答二次确认子视图（R143——复用 `ListSelectionView` 承载两值确认） */
   private confirmUnanswered: ListSelectionView | null = null;
-  /** 最近一次渲染记录的光标位置（备注聚焦态供驱动落真实硬件光标） */
-  private lastCursor: { row: number; col: number } | null = null;
 
   constructor(options: QuestionsPanelOptions) {
     this.questions = options.questions;
@@ -311,11 +308,6 @@ export class QuestionsPanel implements SurfaceView {
     this.confirmUnanswered?.setMaxHeight(this.maxHeight ?? rows);
   }
 
-  cursorPosition(): { row: number; col: number } | null {
-    if (this.confirmUnanswered !== null) return null;
-    return this.focus === 'notes' ? this.lastCursor : null;
-  }
-
   measure(width: number): number {
     if (this.confirmUnanswered !== null) {
       if (this.maxHeight !== null) this.confirmUnanswered.setMaxHeight(this.maxHeight);
@@ -343,7 +335,6 @@ export class QuestionsPanel implements SurfaceView {
     const left = region.col + layout.insetH;
     let cursorRow = region.row + layout.insetV;
     const maxRow = region.row + region.height - layout.insetV;
-    this.lastCursor = null;
 
     // 段一：进度行「问题 i/n（k 未答）」
     if (layout.progressRows > 0 && cursorRow < maxRow) {
@@ -406,8 +397,9 @@ export class QuestionsPanel implements SurfaceView {
     // 模态独占：忽略释放相（R76），但不穿透下层编辑器
     if (event.kind === 'key' && event.phase === 'release') return true;
 
-    // 确认子视图激活时优先消费
+    // 确认子视图激活时优先消费；忽略 repeat 相，防按住 Enter / Esc 穿透误提交（乙 F2）
     if (this.confirmUnanswered !== null) {
+      if (event.kind === 'key' && event.phase === 'repeat') return true;
       if (event.kind === 'key' && event.ctrl && !event.alt && !event.meta && event.key.toLowerCase() === 'd') {
         this.confirmUnanswered = null;
         this.finish({}, 'cancelled');
@@ -436,15 +428,18 @@ export class QuestionsPanel implements SurfaceView {
 
     if (event.kind !== 'key') return true;
 
-    // ctrl+d：保守收层 + 转装配退出
+    // ctrl+d：保守收层 + 转装配退出（忽略 repeat 相防连发）
     if (event.ctrl && !event.alt && !event.meta && event.key.toLowerCase() === 'd') {
+      if (event.phase === 'repeat') return true;
       this.finish({}, 'cancelled');
       this.onQuit?.();
       return true;
     }
 
-    // esc 语义（R141 ⑨ + R143 ①）：备注区在场/非空首击清备注退回选项，二次才整组取消
+    // esc 语义（R141 ⑨ + R143 ①）：备注区在场/非空首击清备注退回选项，二次才整组取消；
+    // 忽略 repeat 相防按住 Esc 瞬间清备注并穿透整组取消（乙 F2）
     if (!event.ctrl && !event.alt && !event.meta && event.key === 'escape') {
+      if (event.phase === 'repeat') return true;
       this.handleEscape();
       return true;
     }
@@ -504,9 +499,15 @@ export class QuestionsPanel implements SurfaceView {
   private handleOptionsKey(event: InputEvent & { kind: 'key' }): void {
     const question = this.currentQuestion();
     const answer = this.currentAnswer();
-    if (question === undefined || answer === undefined) return;
-    const total = optionCountOf(question);
     const plain = !event.ctrl && !event.alt && !event.meta;
+    if (question === undefined || answer === undefined) {
+      // 空题组边界防错（乙 N3）：Enter 直接保守收口 `{}`
+      if (plain && !event.shift && event.key === 'enter' && event.phase !== 'repeat') {
+        this.finish({}, 'accepted');
+      }
+      return;
+    }
+    const total = optionCountOf(question);
 
     // 选项区左右切题（对齐 Codex `:1271-1309`）
     if (plain && !event.shift && (event.key === 'left' || event.key === 'h')) {
@@ -557,8 +558,9 @@ export class QuestionsPanel implements SurfaceView {
       return;
     }
 
-    // Enter：若当前为 `isOther` 末项则进备注行；否则提交当前项并前进 / 提交
+    // Enter：若当前为 `isOther` 末项则进备注行；否则提交当前项并前进 / 提交（忽略 repeat 相——乙 F2）
     if (plain && !event.shift && event.key === 'enter') {
+      if (event.phase === 'repeat') return;
       if (this.isSelectedOther(question, answer)) {
         answer.notesVisible = true;
         this.focus = 'notes';
@@ -569,8 +571,8 @@ export class QuestionsPanel implements SurfaceView {
       return;
     }
 
-    // 数字键 1–9 直选（普通项直选提交并前进；若恰好对应 `isOther` 末项则选中并进备注行）
-    if (plain) {
+    // 数字键 1–9 直选（普通项直选提交并前进；若恰好对应 `isOther` 末项则选中并进备注行；忽略 repeat 相——乙 F2）
+    if (plain && event.phase !== 'repeat') {
       const ch = event.key.length === 1 ? event.key : '';
       if (/^[1-9]$/.test(ch)) {
         const idx = Number(ch) - 1;
@@ -591,9 +593,15 @@ export class QuestionsPanel implements SurfaceView {
   private handleNotesKey(event: InputEvent & { kind: 'key' }): void {
     const question = this.currentQuestion();
     const answer = this.currentAnswer();
-    if (question === undefined || answer === undefined) return;
-    const hasOpts = questionHasOptions(question);
     const plain = !event.ctrl && !event.alt && !event.meta;
+    if (question === undefined || answer === undefined) {
+      // 空题组边界防错（乙 N3）：Enter 直接保守收口 `{}`
+      if (plain && !event.shift && event.key === 'enter' && event.phase !== 'repeat') {
+        this.finish({}, 'accepted');
+      }
+      return;
+    }
+    const hasOpts = questionHasOptions(question);
 
     // Tab：有选项题时退回选项态（备注空时收起备注行）
     if (plain && !event.shift && event.key === 'tab') {
@@ -604,9 +612,12 @@ export class QuestionsPanel implements SurfaceView {
       return;
     }
 
-    // Enter：提交当前题（含所选项与备注）并前进 / 提交全部
+    // Enter：提交当前题（含所选项与备注）并前进 / 提交全部；
+    // 无选项自由文本题仅在备注非空时记为已答，避免空 Enter 绕过 R143 未答二次确认（乙 B3）；
+    // 忽略 repeat 相防穿透（乙 F2）
     if (plain && !event.shift && event.key === 'enter') {
-      answer.answerCommitted = true;
+      if (event.phase === 'repeat') return;
+      answer.answerCommitted = hasOpts ? true : answer.noteText.trim() !== '';
       this.goNextOrSubmit();
       return;
     }
@@ -669,13 +680,12 @@ export class QuestionsPanel implements SurfaceView {
     }
   }
 
-  private handlePaste(raw: string): void {
+  /** 在当前题备注光标位插入消毒后的单行文本 */
+  private insertNoteText(raw: string): void {
     const clean = normalizeNotePaste(raw);
     if (clean === '') return;
     const answer = this.currentAnswer();
     if (answer === undefined) return;
-    answer.notesVisible = true;
-    this.focus = 'notes';
     const graphemes = splitGraphemes(answer.noteText);
     const cur = Math.max(0, Math.min(answer.noteCursor, graphemes.length));
     const added = splitGraphemes(clean);
@@ -685,28 +695,31 @@ export class QuestionsPanel implements SurfaceView {
     answer.answerCommitted = false;
   }
 
+  private handlePaste(raw: string): void {
+    const clean = normalizeNotePaste(raw);
+    if (clean === '') return;
+    const answer = this.currentAnswer();
+    if (answer === undefined) return;
+    answer.notesVisible = true;
+    this.focus = 'notes';
+    this.insertNoteText(clean);
+  }
+
   /**
    * 普通终端字符流（`event.kind === 'text'`）：
    * - notes 焦点态：整段插入当前题备注光标位；
-   * - options 焦点态：逐字按无修饰键语义分诊（`1`–`9` / `j` / `k` / `h` / `l` / 空格）。
+   * - options 焦点态：逐字按无修饰键语义分诊（`1`–`9` / `j` / `k` / `h` / `l` / 空格）；
+   *   若数字直选 `isOther` 切入备注态，将余下字素续送备注输入（乙 N2）。
    */
   private handleTextInput(raw: string): void {
     if (raw === '') return;
     if (this.focus === 'notes') {
-      const clean = normalizeNotePaste(raw);
-      if (clean === '') return;
-      const answer = this.currentAnswer();
-      if (answer === undefined) return;
-      const graphemes = splitGraphemes(answer.noteText);
-      const cur = Math.max(0, Math.min(answer.noteCursor, graphemes.length));
-      const added = splitGraphemes(clean);
-      graphemes.splice(cur, 0, ...added);
-      answer.noteText = graphemes.join('');
-      answer.noteCursor = cur + added.length;
-      answer.answerCommitted = false;
+      this.insertNoteText(raw);
       return;
     }
-    for (const ch of splitGraphemes(raw)) {
+    const graphemes = splitGraphemes(raw);
+    for (let i = 0; i < graphemes.length; i++) {
+      const ch = graphemes[i]!;
       this.handleOptionsKey({
         kind: 'key',
         key: ch === ' ' ? 'space' : ch,
@@ -716,7 +729,12 @@ export class QuestionsPanel implements SurfaceView {
         meta: false,
         phase: 'press',
       });
-      if (this.done || (this.focus as 'options' | 'notes') === 'notes' || this.confirmUnanswered !== null) break;
+      if (this.done || this.confirmUnanswered !== null) break;
+      if ((this.focus as 'options' | 'notes') === 'notes') {
+        const rest = graphemes.slice(i + 1).join('');
+        if (rest !== '') this.insertNoteText(rest);
+        break;
+      }
     }
   }
 
@@ -759,7 +777,7 @@ export class QuestionsPanel implements SurfaceView {
     if (questionHasOptions(q)) {
       return a.answerCommitted && (a.selectedIdx !== null || a.noteText.trim() !== '');
     }
-    return a.answerCommitted;
+    return a.answerCommitted && a.noteText.trim() !== '';
   }
 
   private unansweredCount(): number {
@@ -792,8 +810,12 @@ export class QuestionsPanel implements SurfaceView {
 
   /** 打开 R143 未答二次确认视图（复用 `ListSelectionView` 两值确认） */
   private openUnansweredConfirmation(unanswered: number): void {
-    const enterKey = this.keymap.keyText('list.accept') || 'enter';
-    const escKey = this.keymap.keyText('list.cancel') || 'escape';
+    // 遵循 keymap 单源：显式解绑返回空串时不回退硬编码默认键（乙 F4）
+    const enterKey = this.keymap.keyText('list.accept');
+    const escKey = this.keymap.keyText('list.cancel');
+    const footerHint: HintSegment[] = [];
+    if (enterKey !== '') footerHint.push({ keys: enterKey, label: '确认' });
+    if (escKey !== '') footerHint.push({ keys: escKey, label: '返回' });
     const confirmView = new ListSelectionView({
       title: '有未回答的问题，仍要提交吗？',
       items: [
@@ -804,10 +826,7 @@ export class QuestionsPanel implements SurfaceView {
       surface: 'panel',
       theme: this.theme,
       terminalColors: this.hintEnv.terminalColors,
-      footerHint: [
-        { keys: enterKey, label: '确认' },
-        { keys: escKey, label: '返回' },
-      ],
+      footerHint,
       onQuit: () => {
         this.confirmUnanswered = null;
         this.finish({}, 'cancelled');
@@ -839,16 +858,24 @@ export class QuestionsPanel implements SurfaceView {
     for (let i = 0; i < this.questions.length; i++) {
       const q = this.questions[i]!;
       const a = this.answers[i]!;
+      let entry: UiQuestionAnswer;
       if (!a.answerCommitted) {
-        result[q.id] = {};
-        continue;
+        entry = {};
+      } else {
+        const label = questionHasOptions(q) && a.selectedIdx !== null ? optionLabelOf(q, a.selectedIdx) : undefined;
+        const note = a.noteText.trim();
+        entry = {
+          ...(label !== undefined ? { answer: label } : {}),
+          ...(note !== '' ? { note } : {}),
+        };
       }
-      const label = questionHasOptions(q) && a.selectedIdx !== null ? optionLabelOf(q, a.selectedIdx) : undefined;
-      const note = a.noteText.trim();
-      result[q.id] = {
-        ...(label !== undefined ? { answer: label } : {}),
-        ...(note !== '' ? { note } : {}),
-      };
+      // 使用 defineProperty 写入自有可枚举键，防 `id === '__proto__'` 改写原型或丢键（甲 C2）
+      Object.defineProperty(result, q.id, {
+        value: entry,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     this.finish(result, 'accepted');
   }
@@ -885,18 +912,39 @@ export class QuestionsPanel implements SurfaceView {
   private notesUiVisible(): boolean {
     const q = this.currentQuestion();
     const a = this.currentAnswer();
+    if (q === undefined || a === undefined) return false;
     if (!questionHasOptions(q)) return true;
-    return a !== undefined && (a.notesVisible || a.noteText.trim() !== '' || this.focus === 'notes');
+    return a.notesVisible || a.noteText.trim() !== '' || this.focus === 'notes';
+  }
+
+  /** 构造页脚提示段（keymap.keyText 单源；显式解绑返回空串时跳过该段不虚报死键——乙 F4） */
+  private buildFooterSegments(): HintSegment[] {
+    const enterKey = this.keymap.keyText('list.accept');
+    const escKey = this.keymap.keyText('list.cancel');
+    const switchKeys = `${displayLabel('ctrl+p', this.platform)}／${displayLabel('ctrl+n', this.platform)}`;
+    const segments: HintSegment[] = [];
+    if (enterKey !== '') {
+      segments.push({ keys: enterKey, label: this.questions.length > 1 ? '提交全部' : '提交回答' });
+    }
+    if (this.questions.length > 1) {
+      segments.push({ keys: switchKeys, label: '切换问题' });
+    }
+    if (escKey !== '') {
+      segments.push({ keys: escKey, label: '取消' });
+    }
+    return segments;
   }
 
   /**
    * 统一布局计算（对偶 Codex `layout.rs:19-60`）：
    * 正常 5 段（进度行 → 问句行 → 选项区 → 备注行 → 页脚行）；高度受限时严格按
-   * 「问句先截保 1 行选项 → 选项窗收缩 → 页脚让位 → 非聚焦备注/进度让位」让位。
+   * 「极矮先让位垂直留白 → 问句先截保 1 行选项 / 聚焦备注 → 选项窗收缩 → 页脚让位 →
+   * 非聚焦备注/进度让位」逐级让位，恒满足 `sum <= innerAvail` 且聚焦备注行必可见（乙 B2）。
    */
   private computeLayout(width: number, maxRows: number | null): QuestionsLayout {
     const hasSurface = this.surfaceStyle !== null;
-    const insetV = hasSurface && (maxRows === null || maxRows >= 3) ? SURFACE_INSET_V : 0;
+    // 极矮视口（maxRows < 5）先让位上下表面留白，避免 2 行空垫挤走聚焦备注行（乙 B2）
+    const insetV = hasSurface && (maxRows === null || maxRows >= 5) ? SURFACE_INSET_V : 0;
     const insetH = hasSurface && width >= SURFACE_INSET_H * 2 + 4 ? SURFACE_INSET_H : 0;
     const contentWidth = Math.max(1, width - insetH * 2);
 
@@ -907,7 +955,7 @@ export class QuestionsPanel implements SurfaceView {
 
     const rawQuestionLines =
       question !== undefined
-        ? sanitizeDisplayText(question.question)
+        ? sanitizeDisplayText(question.question, 1)
             .split('\n')
             .flatMap((part) => (part === '' ? [''] : wrapText(part, contentWidth)))
         : [];
@@ -922,21 +970,22 @@ export class QuestionsPanel implements SurfaceView {
     let questionLines = rawQuestionLines;
     let optionsRows = preferredOptionsHeight;
     let notesRows = notesVisible ? 1 : 0;
-    let footerRows = 1;
+    let footerRows = this.buildFooterSegments().length > 0 ? 1 : 0;
 
     if (maxRows !== null) {
       const innerAvail = Math.max(1, maxRows - insetV * 2);
-      const minOptions = hasOpts ? Math.min(innerAvail, 1) : 0;
-      const minNotes = !hasOpts ? Math.min(innerAvail, 1) : 0;
+      const notesFocused = notesVisible && (this.focus === 'notes' || !hasOpts);
+      const minNotes = notesFocused ? Math.min(innerAvail, 1) : 0;
+      const minOptions = hasOpts ? Math.min(Math.max(0, innerAvail - minNotes), 1) : 0;
 
-      // 步 1：问句先截保 1 行选项（或无选项时保 1 行输入）
+      // 步 1：问句先截保 1 行选项（及聚焦备注行）
       const fixedAbove = progressRows + minOptions + minNotes;
       const maxQuestion = Math.max(0, innerAvail - fixedAbove);
       if (questionLines.length > maxQuestion) {
         questionLines = questionLines.slice(0, maxQuestion);
       }
 
-      // 步 2：选项窗收缩（优先于让位页脚，直到保底 1 行）
+      // 步 2：选项窗收缩（优先于让位页脚，直到保底 minOptions）
       let used = progressRows + questionLines.length + optionsRows + notesRows + footerRows;
       if (used > innerAvail && optionsRows > minOptions) {
         const shrink = Math.min(optionsRows - minOptions, used - innerAvail);
@@ -957,13 +1006,20 @@ export class QuestionsPanel implements SurfaceView {
         used -= drop;
       }
 
-      // 步 5：极矮视口让位非聚焦备注行与进度行，死守 ≥ 1 行选项（或输入行）
-      if (used > innerAvail && notesRows > minNotes && this.focus !== 'notes') {
-        notesRows = minNotes;
+      // 步 5：极矮视口依次让位非聚焦备注行与进度行（仅 1 行时让位选项保聚焦备注），保证总高恒 <= innerAvail
+      if (used > innerAvail && notesRows > minNotes) {
+        const drop = Math.min(notesRows - minNotes, used - innerAvail);
+        notesRows -= drop;
+        used -= drop;
+      }
+      if (used > innerAvail && progressRows > 0) {
+        progressRows = 0;
         used -= 1;
       }
-      if (used > innerAvail && progressRows > 0 && innerAvail <= minOptions + minNotes) {
-        progressRows = 0;
+      if (used > innerAvail && optionsRows > minOptions) {
+        const drop = Math.min(optionsRows - minOptions, used - innerAvail);
+        optionsRows -= drop;
+        used -= drop;
       }
     }
 
@@ -993,7 +1049,7 @@ export class QuestionsPanel implements SurfaceView {
     const base = `问题 ${idx}/${total}`;
     const rest = unanswered > 0 ? `（${unanswered} 未答）` : '';
     const header = this.currentQuestion()?.header?.trim() ?? '';
-    const suffix = header !== '' ? ` · ${sanitizeDisplayText(header)}` : '';
+    const suffix = header !== '' ? ` · ${sanitizeSingleLineText(header)}` : '';
     const prefix = `${base}${rest}`;
     const shownPrefix = truncateToWidth(prefix, width);
     buffer.writeText(row, col, shownPrefix, this.withSurface(this.accentStyle));
@@ -1124,20 +1180,34 @@ export class QuestionsPanel implements SurfaceView {
   private renderNotesLine(buffer: CellBuffer, row: number, col: number, width: number): void {
     const question = this.currentQuestion();
     const answer = this.currentAnswer();
-    if (question === undefined || answer === undefined) return;
+    if (question === undefined || answer === undefined || width <= 0) return;
     const hasOpts = questionHasOptions(question);
     const focused = this.focus === 'notes';
     const prefix = focused ? '› ' : '  ';
-    const prefixWidth = stringWidth(prefix);
-    buffer.writeText(row, col, prefix, this.withSurface(focused ? this.accentStyle : DIM_STYLE));
+    const prefixShown = truncateToWidth(prefix, width);
+    const prefixWidth = stringWidth(prefixShown);
+    buffer.writeText(row, col, prefixShown, this.withSurface(focused ? this.accentStyle : DIM_STYLE));
 
-    const innerWidth = Math.max(1, width - prefixWidth);
+    const maxCol = col + width - 1;
+    const innerWidth = width - prefixWidth;
+    if (innerWidth <= 0) {
+      // 极窄宽（width <= 2）：不越界写占位或正文，硬件光标严格钳在 [col, col + width - 1]（乙 B1）
+      if (focused) {
+        const clampedCol = Math.max(col, Math.min(maxCol, col + prefixWidth));
+        buffer.setCursor(row, clampedCol);
+      }
+      return;
+    }
+
     const textCol = col + prefixWidth;
     const rawText = answer.noteText;
     if (rawText === '') {
       const placeholder = hasOpts ? NOTES_PLACEHOLDER : ANSWER_PLACEHOLDER;
       buffer.writeText(row, textCol, truncateToWidth(placeholder, innerWidth), this.withSurface(DIM_STYLE));
-      if (focused) this.lastCursor = { row, col: textCol };
+      if (focused) {
+        const clampedCol = Math.max(col, Math.min(maxCol, textCol));
+        buffer.setCursor(row, clampedCol);
+      }
       return;
     }
 
@@ -1165,64 +1235,23 @@ export class QuestionsPanel implements SurfaceView {
     }
     buffer.writeText(row, textCol, shown, this.surfaceStyle ?? undefined);
     if (focused) {
-      this.lastCursor = { row, col: Math.min(col + width - 1, textCol + widthBeforeCursor) };
+      const clampedCol = Math.max(col, Math.min(maxCol, textCol + widthBeforeCursor));
+      buffer.setCursor(row, clampedCol);
     }
   }
 
-  /** 页脚渲染：`keyText` 单源取键名 + R84 两段着色 + 整段让位 */
+  /** 页脚渲染：`keyText` 单源取键名 + R84 两段着色 + 整段让位（单次投影，零硬编码回退——乙 F4） */
   private renderFooterLine(buffer: CellBuffer, row: number, col: number, width: number): void {
-    const enterKey = this.keymap.keyText('list.accept') || 'enter';
-    const escKey = this.keymap.keyText('list.cancel') || 'escape';
-    const switchKeys = `${displayLabel('ctrl+p', this.platform)}／${displayLabel('ctrl+n', this.platform)}`;
-    const segments: HintSegment[] =
-      this.questions.length > 1
-        ? [
-            { keys: enterKey, label: '提交全部' },
-            { keys: switchKeys, label: '切换问题' },
-            { keys: escKey, label: '取消' },
-          ]
-        : [
-            { keys: enterKey, label: '提交回答' },
-            { keys: escKey, label: '取消' },
-          ];
-    // 使用自定义投影保留 `⌃p／⌃n` 全角斜杠形，同时复用 R84 两段着色与整段让位
-    const keyStyle = this.withSurface(keyHintStyle(this.hintEnv));
-    const labelStyle = this.withSurface(labelHintStyle(this.hintEnv));
-    const sepStyle = this.withSurface(separatorHintStyle(this.hintEnv));
-
-    // 将非原生文法串 `⌃p／⌃n` 先转为可直接展示的段，再走 fitHintSegments 整段让位
-    const displaySegments: HintSegment[] = segments.map((seg) => ({
-      keys: seg.keys === switchKeys ? switchKeys : displayLabelChord(seg.keys, this.platform),
-      label: seg.label,
-    }));
-    const { fitted, overflow } = fitHintSegments(displaySegments, width, this.platform);
+    const segments = this.buildFooterSegments();
+    if (segments.length === 0 || width <= 0) return;
+    const spans = styledHintSpans(segments, width, this.hintEnv, this.platform);
     let x = col;
     const limit = col + width;
-    for (let i = 0; i < fitted.length; i++) {
-      const seg = fitted[i]!;
-      if (i > 0) {
-        const sep = truncateToWidth(' · ', limit - x);
-        buffer.writeText(row, x, sep, sepStyle);
-        x += stringWidth(sep);
-      }
-      if (seg.keys !== '') {
-        const k = truncateToWidth(seg.keys, limit - x);
-        buffer.writeText(row, x, k, keyStyle);
-        x += stringWidth(k);
-        if (x < limit) {
-          buffer.writeText(row, x, ' ', labelStyle);
-          x += 1;
-        }
-      }
-      if (x < limit) {
-        const l = truncateToWidth(seg.label, limit - x);
-        buffer.writeText(row, x, l, labelStyle);
-        x += stringWidth(l);
-      }
-    }
-    if (overflow && x < limit) {
-      const tail = fitted.length > 0 ? ' …' : '…';
-      buffer.writeText(row, x, truncateToWidth(tail, limit - x), sepStyle);
+    for (const span of spans) {
+      if (x >= limit) break;
+      const shown = truncateToWidth(span.text, limit - x);
+      buffer.writeText(row, x, shown, this.withSurface(span.style));
+      x += stringWidth(shown);
     }
   }
 

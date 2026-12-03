@@ -16,18 +16,18 @@
  * - ctrl+c（R26 ②）：备注非空首击只清备注面板仍在、二次（或空备注）整组取消收 `{}`。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, type InputEvent } from '../../engine/index.js';
+import { CellGrid, type InputEvent, type KeyPhase } from '../../engine/index.js';
 import type { UiQuestion, UiQuestionsResult } from '../../../contracts/index.js';
 import { Keymap } from '../keys/registry.js';
-import { DEFAULT_THEME } from '../theme/index.js';
+import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { QuestionsPanel, OTHER_OPTION_LABEL } from './questions-panel.js';
 
 /** 构造按键事件（可打印字符若无修饰可经 text 或单字符 key 发送） */
 function key(
   k: string,
-  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean; text?: string } = {},
+  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean; text?: string; phase?: KeyPhase } = {},
 ): InputEvent {
-  if (mods.text !== undefined && !mods.ctrl && !mods.alt && !mods.shift && !mods.meta) {
+  if (mods.text !== undefined && !mods.ctrl && !mods.alt && !mods.shift && !mods.meta && mods.phase === undefined) {
     return { kind: 'text', text: mods.text };
   }
   return {
@@ -37,7 +37,7 @@ function key(
     alt: mods.alt ?? false,
     shift: mods.shift ?? false,
     meta: mods.meta ?? false,
-    phase: 'press',
+    phase: mods.phase ?? 'press',
   };
 }
 
@@ -51,13 +51,23 @@ function readRow(grid: CellGrid, row: number, width: number): string {
   return out.trimEnd();
 }
 
-/** 按面板量高渲染并返回所有行文本 */
-function renderPanel(panel: QuestionsPanel, width: number, maxHeight?: number): string[] {
+/** 按面板量高渲染并返回行文本与网格（便于同测硬件光标 grid.cursor） */
+function renderPanelWithGrid(
+  panel: QuestionsPanel,
+  width: number,
+  maxHeight?: number,
+): { lines: string[]; grid: CellGrid; height: number } {
   if (maxHeight !== undefined) panel.setMaxHeight(maxHeight);
   const height = panel.measure(width);
   const grid = new CellGrid(width, Math.max(1, height));
   panel.render(grid, { row: 0, col: 0, width, height });
-  return Array.from({ length: height }, (_, r) => readRow(grid, r, width));
+  const lines = Array.from({ length: height }, (_, r) => readRow(grid, r, width));
+  return { lines, grid, height };
+}
+
+/** 按面板量高渲染并返回所有行文本 */
+function renderPanel(panel: QuestionsPanel, width: number, maxHeight?: number): string[] {
+  return renderPanelWithGrid(panel, width, maxHeight).lines;
 }
 
 /** 三问标准夹具 */
@@ -320,5 +330,290 @@ describe('QuestionsPanel 多问题提问面板（R141 / R143）', () => {
     expect(panel.onInterruptKey()).toBe('handled');
     expect(panel.completion()).toBe('cancelled');
     expect(settled).toEqual({});
+  });
+
+  it('甲 C2：问题 id 为 __proto__ / toString 提交时写自有可枚举属性，不丢答案不改原型', () => {
+    let settled: UiQuestionsResult | undefined;
+    const panel = new QuestionsPanel({
+      questions: [
+        { id: '__proto__', header: 'H1', question: 'Q1', options: [{ label: 'A' }] },
+        { id: 'toString', header: 'H2', question: 'Q2', options: [{ label: 'B' }] },
+      ],
+      theme: DEFAULT_THEME,
+    });
+    panel.onFinish = (r) => {
+      settled = r;
+    };
+    panel.handleEvent(key('1', { text: '1' }));
+    panel.handleEvent(key('1', { text: '1' }));
+    expect(settled).toBeDefined();
+    expect(Object.hasOwn(settled!, '__proto__')).toBe(true);
+    expect(Object.hasOwn(settled!, 'toString')).toBe(true);
+    expect(Object.keys(settled!)).toEqual(['__proto__', 'toString']);
+    expect(settled!['__proto__']).toEqual({ answer: 'A' });
+    expect(settled!['toString']).toEqual({ answer: 'B' });
+    expect(Object.getPrototypeOf(settled!)).toBe(Object.prototype);
+  });
+
+  it('乙 B1：备注聚焦态经 buffer.setCursor 声明硬件光标（常规宽 + 极窄 width=2 钳界不越界）', () => {
+    const panel = new QuestionsPanel({
+      questions: [{ id: 'q1', header: 'H', question: '请选择', options: [{ label: 'A' }, { label: 'B' }] }],
+      theme: DEFAULT_THEME,
+    });
+    // options 态不声明硬件光标
+    expect(renderPanelWithGrid(panel, 40).grid.cursor).toBeNull();
+
+    // tab 进 notes 态（空文本）→ 声明硬件光标落在备注行 col = 2
+    panel.handleEvent(key('tab'));
+    const emptyRes = renderPanelWithGrid(panel, 40);
+    const notesRow = emptyRes.lines.findIndex((l) => l.includes('添加备注'));
+    expect(notesRow).toBeGreaterThanOrEqual(0);
+    expect(emptyRes.grid.cursor).toEqual({ row: notesRow, col: 2, visible: true });
+
+    // 键入 'hello' → 光标落在 col = 7
+    for (const ch of 'hello') panel.handleEvent(key(ch, { text: ch }));
+    const typedRes = renderPanelWithGrid(panel, 40);
+    expect(typedRes.grid.cursor).toEqual({ row: notesRow, col: 7, visible: true });
+
+    // 极窄 width = 2：硬件光标严格钳在 [0, 1] 不越界
+    const narrowPanel = new QuestionsPanel({
+      questions: [{ id: 'q1', header: 'H', question: 'Q', options: [{ label: 'A' }] }],
+      theme: DEFAULT_THEME,
+    });
+    narrowPanel.handleEvent(key('tab'));
+    const narrow2 = renderPanelWithGrid(narrowPanel, 2);
+    expect(narrow2.grid.cursor).not.toBeNull();
+    expect(narrow2.grid.cursor!.col).toBeGreaterThanOrEqual(0);
+    expect(narrow2.grid.cursor!.col).toBeLessThanOrEqual(1);
+  });
+
+  it('乙 B2：矮视口下 focus === notes 备注行保底可见（带 userMessageBg maxHeight 4/3/2/1 + DEFAULT_THEME 2/1）', () => {
+    const bgTheme = resolveTheme(DARK_PALETTE, 'truecolor', { r: 20, g: 20, b: 20 });
+    expect(bgTheme.userMessageBg).toBeDefined();
+
+    for (const mh of [4, 3, 2, 1]) {
+      const panel = new QuestionsPanel({
+        questions: [
+          {
+            id: 'q1',
+            header: 'H',
+            question: '这是一个很长的问句用于验证矮视口备注保底',
+            options: [{ label: '选项 A' }, { label: '选项 B' }],
+          },
+        ],
+        theme: bgTheme,
+      });
+      panel.handleEvent(key('tab'));
+      for (const ch of 'TYPING_NOTE') panel.handleEvent(key(ch, { text: ch }));
+      const { lines, grid } = renderPanelWithGrid(panel, 30, mh);
+      expect(lines.length).toBeLessThanOrEqual(mh);
+      expect(lines.some((l) => l.includes('TYPING_NOTE'))).toBe(true);
+      expect(grid.cursor).not.toBeNull();
+    }
+
+    for (const mh of [2, 1]) {
+      const panel = new QuestionsPanel({
+        questions: [
+          {
+            id: 'q1',
+            header: 'H',
+            question: '问句',
+            options: [{ label: '选项 A' }, { label: '选项 B' }],
+          },
+        ],
+        theme: DEFAULT_THEME,
+      });
+      panel.handleEvent(key('tab'));
+      for (const ch of 'TYPING_NOTE') panel.handleEvent(key(ch, { text: ch }));
+      const { lines, grid } = renderPanelWithGrid(panel, 30, mh);
+      expect(lines.length).toBeLessThanOrEqual(mh);
+      expect(lines.some((l) => l.includes('TYPING_NOTE'))).toBe(true);
+      expect(grid.cursor).not.toBeNull();
+    }
+  });
+
+  it('乙 B3：无选项自由文本题空 Enter 不记已答，两道空 Enter 触发 R143 未答二次确认', () => {
+    let settled: UiQuestionsResult | undefined;
+    const panel = new QuestionsPanel({
+      questions: [
+        { id: 'f1', header: '自由1', question: '请输入1' },
+        { id: 'f2', header: '自由2', question: '请输入2' },
+      ],
+      theme: DEFAULT_THEME,
+    });
+    panel.onFinish = (r) => {
+      settled = r;
+    };
+    // 第一题空 Enter → 前进到第 2 题，仍显示 2 未答
+    panel.handleEvent(key('enter'));
+    expect(renderPanel(panel, 80)[0]).toContain('问题 2/2（2 未答）');
+    // 第二题空 Enter → 弹出 R143 未答二次确认而非直接提交
+    panel.handleEvent(key('enter'));
+    expect(settled).toBeUndefined();
+    expect(panel.completion()).toBe('active');
+    const confirmFrame = renderPanel(panel, 80).join('\n');
+    expect(confirmFrame).toContain('有未回答的问题');
+    expect(confirmFrame).toContain('带 2 个未答提交');
+  });
+
+  it('乙 F1：窄宽（含 userMessageBg width=10）CJK 双宽字选项续行正文不消失', () => {
+    const bgTheme = resolveTheme(DARK_PALETTE, 'truecolor', { r: 20, g: 20, b: 20 });
+    const panel = new QuestionsPanel({
+      questions: [
+        {
+          id: 'cjk',
+          header: '窄',
+          question: '选',
+          options: [{ label: '中文长标签一二三四五六', description: '说明' }],
+        },
+      ],
+      theme: bgTheme,
+    });
+    const lines = renderPanel(panel, 10);
+    const joined = lines.map((l) => l.trim()).join('');
+    // 续行不得被裁为空白，至少包含正文双宽汉字
+    expect(joined).toContain('中文长标签');
+    const blankMiddle = lines.slice(2, -2).filter((l) => l.trim() === '');
+    expect(blankMiddle).toEqual([]);
+  });
+
+  it('乙 F2：phase === repeat 不穿透 confirmUnanswered 提交，亦不穿透备注非空 esc 整组取消', () => {
+    // 1) 末题未答：enter(press) 开确认 + enter(repeat) 不误提交
+    let settled1: UiQuestionsResult | undefined;
+    const p1 = new QuestionsPanel({ questions: threeQuestions().slice(0, 2), theme: DEFAULT_THEME });
+    p1.onFinish = (r) => {
+      settled1 = r;
+    };
+    p1.handleEvent(key('n', { ctrl: true })); // 到末题 q2（留 q1 未答）
+    p1.handleEvent(key('enter', { phase: 'press' })); // 打开 confirmUnanswered
+    p1.handleEvent(key('enter', { phase: 'repeat' })); // repeat 不得穿透确认提交
+    expect(settled1).toBeUndefined();
+    expect(p1.completion()).toBe('active');
+    expect(renderPanel(p1, 80).join('\n')).toContain('有未回答的问题');
+
+    // 2) 备注非空：escape(press) 清备注 + escape(repeat) 不穿透整组取消
+    let settled2: UiQuestionsResult | undefined;
+    const p2 = new QuestionsPanel({ questions: threeQuestions().slice(0, 1), theme: DEFAULT_THEME });
+    p2.onFinish = (r) => {
+      settled2 = r;
+    };
+    p2.handleEvent(key('tab'));
+    for (const ch of '草稿') p2.handleEvent(key(ch, { text: ch }));
+    p2.handleEvent(key('escape', { phase: 'press' })); // 清备注回 options
+    p2.handleEvent(key('escape', { phase: 'repeat' })); // repeat 不得穿透取消面板
+    expect(settled2).toBeUndefined();
+    expect(p2.completion()).toBe('active');
+  });
+
+  it('乙 F3：备注粘贴含 \\t 折单空格不丢首字且光标列精准；选项含 \\t 与 ANSI 消毒口径单源', () => {
+    const panel = new QuestionsPanel({
+      questions: [
+        {
+          id: 'tab',
+          header: 'H',
+          question: '问句',
+          options: [{ label: '选\t项\x1b[31mA\x1b[0m', description: '说\t明' }],
+        },
+      ],
+      theme: DEFAULT_THEME,
+    });
+    panel.handleEvent({ kind: 'paste', text: 'a\tb\tc' });
+    const { lines, grid } = renderPanelWithGrid(panel, 20);
+    const notesRow = lines.findIndex((l) => l.startsWith('› a'));
+    expect(notesRow).toBeGreaterThanOrEqual(0);
+    expect(lines[notesRow]).toBe('› a b c');
+    expect(grid.cursor).toEqual({ row: notesRow, col: 7, visible: true });
+    // 选项行无裸 \t 或转义残留
+    const optLine = lines.find((l) => l.includes('1.'));
+    expect(optLine).toBeDefined();
+    expect(optLine).not.toContain('\t');
+    expect(optLine).not.toContain('\x1b');
+  });
+
+  it('乙 F4：keymap.keyText 显式解绑返回空串时不回退硬编码 enter / esc，且无重复投影', () => {
+    const unboundKeymap = {
+      keyText: () => '',
+    } as unknown as Keymap;
+    const multiPanel = new QuestionsPanel({
+      questions: threeQuestions(),
+      theme: DEFAULT_THEME,
+      keymap: unboundKeymap,
+      platform: 'darwin',
+    });
+    const multiLines = renderPanel(multiPanel, 80);
+    const multiFooter = multiLines[multiLines.length - 1]!;
+    expect(multiFooter).not.toContain('enter');
+    expect(multiFooter).not.toContain('esc');
+    expect(multiFooter).toBe('⌃p／⌃n 切换问题');
+
+    const singlePanel = new QuestionsPanel({
+      questions: threeQuestions().slice(0, 1),
+      theme: DEFAULT_THEME,
+      keymap: unboundKeymap,
+      platform: 'darwin',
+    });
+    const singleJoined = renderPanel(singlePanel, 80).join('\n');
+    expect(singleJoined).not.toContain('enter 提交回答');
+    expect(singleJoined).not.toContain('esc 取消');
+
+    // 未答二次确认视图同样不回退硬编码 enter / esc
+    multiPanel.handleEvent(key('p', { ctrl: true })); // 到末题 q3
+    multiPanel.handleEvent(key('enter')); // 打开 confirmUnanswered
+    const confirmJoined = renderPanel(multiPanel, 80).join('\n');
+    expect(confirmJoined).toContain('有未回答的问题');
+    expect(confirmJoined).not.toContain('enter 确认');
+    expect(confirmJoined).not.toContain('esc 返回');
+  });
+
+  it('乙 N2：options 态收到 text="2hello" 选中 isOther 切入 notes 时将余串 "hello" 续送备注', () => {
+    let settled: UiQuestionsResult | undefined;
+    const panel = new QuestionsPanel({
+      questions: [
+        {
+          id: 'q1',
+          header: 'H',
+          question: '选',
+          options: [{ label: 'A' }],
+          isOther: true,
+        },
+      ],
+      theme: DEFAULT_THEME,
+    });
+    panel.onFinish = (r) => {
+      settled = r;
+    };
+    panel.handleEvent({ kind: 'text', text: '2hello' });
+    expect(renderPanel(panel, 80).join('\n')).toContain('hello');
+    panel.handleEvent(key('enter'));
+    expect(settled).toEqual({ q1: { answer: OTHER_OPTION_LABEL, note: 'hello' } });
+  });
+
+  it('乙 N3：questions: [] 空题组不多占备注空行，按 enter 可收口 {}', () => {
+    let settled: UiQuestionsResult | undefined;
+    const panel = new QuestionsPanel({ questions: [], theme: DEFAULT_THEME });
+    panel.onFinish = (r) => {
+      settled = r;
+    };
+    const lines = renderPanel(panel, 40);
+    expect(lines[0]).toContain('暂无问题');
+    expect(lines.some((l) => l.includes('输入回答'))).toBe(false);
+    panel.handleEvent(key('enter'));
+    expect(settled).toEqual({});
+    expect(panel.completion()).not.toBe('active');
+  });
+
+  it('乙 N4：超过 8 项选项滚动窗出现 ↑/↓ 溢出指示并跟随选中项滚动', () => {
+    const options = Array.from({ length: 10 }, (_, i) => ({ label: `选项${i + 1}` }));
+    const panel = new QuestionsPanel({
+      questions: [{ id: 'many', header: '多选', question: '请选择', options }],
+      theme: DEFAULT_THEME,
+    });
+    const initial = renderPanel(panel, 60).join('\n');
+    expect(initial).toContain('↓');
+    // 下移到最后一项
+    for (let i = 0; i < 9; i++) panel.handleEvent(key('down'));
+    const scrolled = renderPanel(panel, 60).join('\n');
+    expect(scrolled).toContain('↑');
+    expect(scrolled).toContain('10. 选项10');
   });
 });

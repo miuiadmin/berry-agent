@@ -17,6 +17,12 @@ export interface RequestUserInputFace {
   ): Promise<UiQuestionsResult>;
 }
 
+/** 构造 `request_user_input` 工具的可选配置（支持测试注入缩短超时验证联动撤面板） */
+export interface RequestUserInputToolOptions {
+  /** 交互超时上限（毫秒；缺省 600_000ms 长动作档） */
+  readonly timeoutMs?: number;
+}
+
 /** 参数归一结果 */
 export type NormalizeRequestUserInputResult =
   { readonly ok: true; readonly questions: readonly UiQuestion[] } | { readonly ok: false; readonly error: string };

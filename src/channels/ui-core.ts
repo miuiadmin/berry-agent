@@ -262,9 +262,10 @@ export class UiCore {
    */
   questions(sessionId: string, questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult> {
     const firstSummary = questions[0]?.question || questions[0]?.header || '';
+    const ownEntryOf = (result: UiQuestionsResult, id: string) => (Object.hasOwn(result, id) ? result[id] : undefined);
     const pickTarget = (result: UiQuestionsResult) => {
       const firstQ = questions[0];
-      const firstEntry = firstQ !== undefined ? result[firstQ.id] : undefined;
+      const firstEntry = firstQ !== undefined ? ownEntryOf(result, firstQ.id) : undefined;
       if (
         firstQ !== undefined &&
         firstEntry !== undefined &&
@@ -274,7 +275,7 @@ export class UiCore {
         return { question: firstQ, entry: firstEntry };
       }
       for (const q of questions) {
-        const entry = result[q.id];
+        const entry = ownEntryOf(result, q.id);
         if (
           entry !== undefined &&
           ((entry.answer !== undefined && entry.answer !== '') ||
@@ -283,7 +284,7 @@ export class UiCore {
           return { question: q, entry };
         }
       }
-      return firstQ !== undefined ? { question: firstQ, entry: result[firstQ.id] } : undefined;
+      return firstQ !== undefined ? { question: firstQ, entry: ownEntryOf(result, firstQ.id) } : undefined;
     };
     return this.ask<UiQuestionsResult>(
       sessionId,

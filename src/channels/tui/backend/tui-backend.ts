@@ -5322,10 +5322,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   questions(questions: readonly UiQuestion[], opts?: UiAskOptions): Promise<UiQuestionsResult> {
     if (opts?.signal?.aborted) return Promise.resolve({});
     return new Promise<UiQuestionsResult>((resolve) => {
+      const terminalColors =
+        this.terminalFg !== null || this.terminalBg !== null
+          ? {
+              ...(this.terminalFg !== null ? { fg: this.terminalFg } : {}),
+              ...(this.terminalBg !== null ? { bg: this.terminalBg } : {}),
+            }
+          : undefined;
       const panel = new QuestionsPanel({
         questions,
         theme: this.theme,
         keymap: this.keymap,
+        ...(terminalColors !== undefined ? { terminalColors } : {}),
         onQuit: this.onQuit,
       });
       const firstTitle = questions[0]?.question || questions[0]?.header || '请回答问题';

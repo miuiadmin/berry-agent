@@ -21,10 +21,13 @@ import type {
   UiQuestionOption,
   UiQuestionsResult,
 } from '../../src/contracts/index.js';
-import type { NormalizeRequestUserInputResult, RequestUserInputFace } from './types.js';
+import type { NormalizeRequestUserInputResult, RequestUserInputFace, RequestUserInputToolOptions } from './types.js';
 
 /** 模型工具名（03 篇 L120 核对：宿主内建工具名册无此词，撞名律安全） */
 export const REQUEST_USER_INPUT_TOOL_NAME = 'request_user_input';
+
+/** 默认交互超时（600s——匹配长动作档，避免人工读题/输入被管道缺省 60s 误杀） */
+export const REQUEST_USER_INPUT_TIMEOUT_MS = 600_000;
 
 /** 工具描述（随 Codex `request_user_input_spec.rs:126` 文案；无模式限定句） */
 export const REQUEST_USER_INPUT_TOOL_DESCRIPTION =
@@ -117,7 +120,8 @@ export function formatAnswersForModel(
 ): { readonly answers: Record<string, string[]> } {
   const answers: Record<string, string[]> = {};
   for (const q of questions) {
-    const entry = result[q.id];
+    // 仅查自有键，防止 `toString` / `constructor` 等原型键穿透读取 Object.prototype
+    const entry = Object.hasOwn(result, q.id) ? result[q.id] : undefined;
     const list: string[] = [];
     if (entry?.answer !== undefined && entry.answer !== '') {
       list.push(entry.answer);
@@ -126,17 +130,38 @@ export function formatAnswersForModel(
     if (note !== undefined && note !== '') {
       list.push(`user_note: ${note}`);
     }
-    answers[q.id] = list;
+    // 用 defineProperty 写自有可枚举键，避免 `id === '__proto__'` 改写原型且在 JSON.stringify 中丢键
+    Object.defineProperty(answers, q.id, {
+      value: list,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { answers };
 }
 
 /** 构造 `request_user_input` 工具定义（owner 由 `ctx.tools.register` 无条件铸造为插件 id） */
-export function createRequestUserInputTool(face: RequestUserInputFace): ToolDefinition {
+export function createRequestUserInputTool(
+  face: RequestUserInputFace,
+  opts?: RequestUserInputToolOptions,
+): ToolDefinition {
+  const rawTimeout = opts?.timeoutMs;
+  const timeoutMs =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.max(1, Math.floor(rawTimeout))
+      : REQUEST_USER_INPUT_TIMEOUT_MS;
+  // 自有交互超时略早于管道硬超时（最多提前 1s，小值留半程余量），确保超时前必先
+  // 主动 abort 传给 face.questions 的 signal 撤销在屏面板并释放 AskQueue，不留僵尸浮层
+  const graceMs = Math.min(1_000, Math.floor(timeoutMs / 2));
+  const interactiveTimeoutMs = Math.max(1, timeoutMs - graceMs);
+
   const optionSchema = Type.Object(
     {
       label: Type.String({ description: 'User-facing label (1-5 words).' }),
-      description: Type.String({ description: 'One short sentence explaining impact/tradeoff if selected.' }),
+      description: Type.Optional(
+        Type.String({ description: 'One short sentence explaining impact/tradeoff if selected.' }),
+      ),
     },
     { additionalProperties: false },
   );
@@ -150,6 +175,11 @@ export function createRequestUserInputTool(face: RequestUserInputFace): ToolDefi
         description:
           'Provide 2-3 mutually exclusive choices. Put the recommended option first and suffix its label with "(Recommended)". Do not include an "Other" option in this list; the client will add a free-form "Other" option automatically.',
       }),
+      isOther: Type.Optional(
+        Type.Boolean({
+          description: 'Whether to append a free-form "Other" option automatically (defaults to true).',
+        }),
+      ),
       isSecret: Type.Optional(
         Type.Boolean({ description: 'Set to true when the answer may contain sensitive information.' }),
       ),
@@ -170,6 +200,10 @@ export function createRequestUserInputTool(face: RequestUserInputFace): ToolDefi
     ),
     // 询问用户不涉及文件写入或命令执行，read 档保证在 read-only / workspace-write / on-request 下均可调用
     effect: 'read',
+    // 人工交互非幂等，显式声明 repeatable: false（03 §2.3）
+    repeatable: false,
+    // 显式声明长超时档，让位于内部联动超时收场而非被管道 60s 缺省超时误杀
+    timeoutMs,
     execute: async (args, toolCtx): Promise<AgentToolResult> => {
       const normalized = normalizeRequestUserInputArgs(args);
       if (!normalized.ok) {
@@ -187,10 +221,59 @@ export function createRequestUserInputTool(face: RequestUserInputFace): ToolDefi
           isError: true,
         };
       }
-      const result = await face.questions(normalized.questions, {
-        signal: toolCtx.signal,
-        ...(toolCtx.sessionId !== undefined ? { sessionId: toolCtx.sessionId } : {}),
-      });
+
+      // 联动内部 AbortController：监听外层 toolCtx.signal 并在自有交互超时到达时
+      // 主动 abort 传给 face.questions 的 signal，确保绝不遗留僵尸面板卡死 AskQueue
+      const linkedController = new AbortController();
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onOuterAbort = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        linkedController.abort();
+      };
+      if (toolCtx.signal?.aborted) {
+        linkedController.abort();
+      } else {
+        toolCtx.signal?.addEventListener('abort', onOuterAbort, { once: true });
+      }
+
+      let result: UiQuestionsResult;
+      try {
+        const questionsPromise = face.questions(normalized.questions, {
+          signal: linkedController.signal,
+          ...(toolCtx.sessionId !== undefined ? { sessionId: toolCtx.sessionId } : {}),
+        });
+        // 超时抢先收口时抑制底层挂起 promise 迟到拒出导致未处理拒绝
+        questionsPromise.catch(() => {});
+
+        const timeoutPromise = new Promise<UiQuestionsResult>((resolve) => {
+          if (linkedController.signal.aborted) return;
+          timer = setTimeout(() => {
+            timedOut = true;
+            linkedController.abort();
+            resolve({});
+          }, interactiveTimeoutMs);
+        });
+        result = await Promise.race([questionsPromise, timeoutPromise]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        toolCtx.signal?.removeEventListener('abort', onOuterAbort);
+      }
+
+      if (timedOut) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${REQUEST_USER_INPUT_TOOL_NAME} timed out waiting for user response`,
+            },
+          ],
+          isError: true,
+        };
+      }
       if (Object.keys(result).length === 0) {
         return {
           content: [

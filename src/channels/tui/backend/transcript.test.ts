@@ -3233,6 +3233,53 @@ describe('LiveTranscript 问答落史行块（挖掘 36 轮 [2]——ask-decisio
     expect(lines).toHaveLength(1);
     expect(lines[0]!.plain).toBe('↳ 已回复 · 选哪个方案 · 方案 A · 备注：第一行第二行');
   });
+
+  it('乙 F3 / N4：ask-decision 折 \\t 为空格、cancelled 忽略 note、仅 note 无 answer 正常呈现且剥 ANSI', () => {
+    // 1) \t 在 question / answer / note 中皆折为单空格
+    const withTab = renderBlockStyledLines(
+      {
+        kind: 'ask-decision',
+        outcome: 'answered',
+        question: '问\t题',
+        answer: '答\t案',
+        note: '备\t注\x1b[31m红\x1b[0m',
+        theme: DEFAULT_THEME,
+      },
+      100,
+      false,
+    );
+    expect(withTab[0]!.plain).not.toContain('\t');
+    expect(withTab[0]!.plain).not.toContain('\x1b');
+    expect(withTab[0]!.plain).toBe('↳ 已回复 · 问 题 · 答 案 · 备注：备 注红');
+
+    // 2) cancelled 忽略 note（不出「备注：」段）
+    const cancelledWithNote = renderBlockStyledLines(
+      {
+        kind: 'ask-decision',
+        outcome: 'cancelled',
+        question: '选哪个方案',
+        note: '不应呈现的备注',
+        theme: DEFAULT_THEME,
+      },
+      100,
+      false,
+    );
+    expect(cancelledWithNote[0]!.plain).toBe('↳ 已取消 · 选哪个方案');
+
+    // 3) 仅 note 无 answer 形
+    const noteOnly = renderBlockStyledLines(
+      {
+        kind: 'ask-decision',
+        outcome: 'answered',
+        question: '自由输入',
+        note: '纯备注回答',
+        theme: DEFAULT_THEME,
+      },
+      100,
+      false,
+    );
+    expect(noteOnly[0]!.plain).toBe('↳ 已回复 · 自由输入 · 备注：纯备注回答');
+  });
 });
 
 /* ---------------- 回合收尾块（挖掘 43 轮件 A——turn-recap live-only 旁支） ---------------- */
