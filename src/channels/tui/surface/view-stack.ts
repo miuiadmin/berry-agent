@@ -363,6 +363,23 @@ export class ViewStack {
   }
 
   /**
+   * 强收栈内全部视图（Wave 3b R91 ② 关闭期反馈单源）：自栈顶至栈底逐项关层。
+   * 每轮先调栈顶的 `onInterruptKey?.()`（允许面板完成自身收尾回调，如 `onFinish(false)`）；
+   * 若该条目未在中断回调内自关层（含不声明 `completion()` 的 `full` 包装器或无
+   * `onInterruptKey` 的静态视图），直接经 `closeEntry(top)` 强制出栈，保证结束后
+   * `this.size === 0` 且每条 `onClosed` 恰触发一次、永不提前 `break` 或死循环。
+   */
+  closeAll(): void {
+    while (this.entries.length > 0) {
+      const top = this.entries[this.entries.length - 1]!;
+      top.content.onInterruptKey?.();
+      if (!top.closed) {
+        this.closeEntry(top);
+      }
+    }
+  }
+
+  /**
    * 条目结算补弹（按身份）：未关闭且 completion 为 accepted / cancelled 时经 `closeEntry` 出栈。
    * @param {ViewEntry} entry 待结算条目
    * @returns {boolean} 是否弹出

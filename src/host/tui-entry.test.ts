@@ -31,7 +31,7 @@ import { DARK_PALETTE, resolveTheme } from '../channels/tui/theme/index.js';
 // 受控子代理只读门白名单单源（Wave 2 二轮冷读 #1 结构锁——深面 import 走测试文件豁免律）
 import { PARENT_OWNED_ALLOWED_COMMANDS } from '../channels/tui/backend/tui-backend.js';
 import { BaseError } from '../contracts/index.js';
-import type { SessionEvent } from '../contracts/index.js';
+import type { JobEntry, JobKind, SessionEvent } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
@@ -42,7 +42,7 @@ import type { HostRuntime } from './runtime.js';
 import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME } from './settings-store.js';
 import { sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
 import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
-import { runTuiEntry, readSingleKeyFromIo, readLogTailLines } from './tui-entry.js';
+import { countRunningTasksForQuit, runTuiEntry, readSingleKeyFromIo, readLogTailLines } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
 
@@ -5201,32 +5201,6 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
       provider: 'faux-b8',
       models: [{ id: 'm1' }, { id: 'm2' }],
     });
-
-describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 + 慢 closer 关闭期反馈）', () => {
-  it('两会话真装配（A 聚焦空稿、B 驱动在飞）→ ctrl+d 弹退出确认且 B 未中断 → Esc 留下 → 再次确认退出 0', async () => {
-    const dataDir = rigDir('entry-r91-confirm-');
-    const cwd = rigDir('entry-ws-r91-confirm-');
-    let releaseRun!: () => void;
-    let runStarted!: () => void;
-    const startedPromise = new Promise<void>((resolve) => {
-      runStarted = resolve;
-    });
-    const hanging = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
-    hanging.setResponses([
-      async (_ctx, opts) => {
-        runStarted();
-        await new Promise<void>((resolve) => {
-          releaseRun = resolve;
-          if (opts?.signal?.aborted) {
-            resolve();
-            return;
-          }
-          opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
-        });
-        return messageOf();
-      },
-    ]);
-    let stackRef: ConversationStack | undefined;
     const io = new FakeTerminalIO();
     const entry = runTuiEntry({
       flags: { noPlugins: false, debug: false },
@@ -5265,7 +5239,39 @@ describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 
     expect(readHostSettings(dataDir).settings.defaultModel).toBe('faux-b8/m1');
 
     io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
 
+describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 + 慢 closer 关闭期反馈）', () => {
+  it('两会话真装配（A 聚焦空稿、B 驱动在飞）→ ctrl+d 弹退出确认且 B 未中断 → Esc 留下 → 再次确认退出 0', async () => {
+    const dataDir = rigDir('entry-r91-confirm-');
+    const cwd = rigDir('entry-ws-r91-confirm-');
+    let releaseRun!: () => void;
+    let runStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      runStarted = resolve;
+    });
+    const hanging = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+    hanging.setResponses([
+      async (_ctx, opts) => {
+        runStarted();
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+          if (opts?.signal?.aborted) {
+            resolve();
+            return;
+          }
+          opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return messageOf();
+      },
+    ]);
+    let stackRef: ConversationStack | undefined;
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
       cwd,
       version: 'test',
       dataDir,
@@ -5359,5 +5365,118 @@ describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 
     expect(io.output).toBe(outputDuringShutdown);
     releaseCloser();
     expect(await entry).toBe(0);
+  });
+
+  it('首轮冷读 CAP_FIX #4：后台 subagent / trigger / issue 双落账去重，不双倍计数且不漏计 one-shot 与纯 Job', () => {
+    const mkJob = (id: string, kind: JobKind | 'exec', status: JobEntry['status'] = 'running'): JobEntry => ({
+      id,
+      name: id,
+      kind: kind as JobKind,
+      owner: 's-focus',
+      status,
+      startedAt: 1000,
+    });
+
+    // 1) 1 个后台 subagent 同时在 listActive()(origin='delegation') 与 jobRows.running()(kind='subagent') → 精准返回 1（修前红 = 2）
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: ['s-sub-1'],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-sub-1', origin: 'delegation' },
+        ],
+        isSessionRunning: (sid) => sid === 's-sub-1',
+        runningJobs: [mkJob('job-sub-1', 'subagent', 'running')],
+      }),
+    ).toBe(1);
+
+    // 2) 1 个 trigger 同时在 listActive()(origin='trigger') 与 jobRows.running()(kind='trigger') → 精准返回 1（修前红 = 2）
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: [],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-trig-1', origin: 'trigger' },
+        ],
+        isSessionRunning: (sid) => sid === 's-trig-1',
+        runningJobs: [mkJob('job-trig-1', 'trigger', 'running')],
+      }),
+    ).toBe(1);
+
+    // 3) 1 个 issue run 同时落 origin='trigger' 会话与 kind='issue' Job（含 stopping 态）→ 精准返回 1（修前红 = 2）
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: [],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-issue-1', origin: 'trigger' },
+        ],
+        isSessionRunning: (sid) => sid === 's-issue-1',
+        runningJobs: [mkJob('job-issue-1', 'issue', 'stopping')],
+      }),
+    ).toBe(1);
+
+    // 4) 无 Job 的同步 one-shot delegation 仍计为 1；无会话的纯 exec Job 仍计为 1
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: [],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-oneshot', origin: 'delegation' },
+        ],
+        isSessionRunning: (sid) => sid === 's-oneshot',
+        runningJobs: [],
+      }),
+    ).toBe(1);
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: [],
+        activeSessions: [{ sessionId: 's-focus', origin: 'conversation' }],
+        isSessionRunning: () => false,
+        runningJobs: [mkJob('job-exec-1', 'exec', 'running')],
+      }),
+    ).toBe(1);
+
+    // 5) 组合精确累加：普通用户会话 + 后台 subagent（双落账）+ 纯 exec Job = 3（修前红 = 4）
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: ['s-user-2'],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-user-2', origin: 'conversation' },
+          { sessionId: 's-sub-bg', origin: 'delegation' },
+        ],
+        isSessionRunning: (sid) => sid === 's-user-2' || sid === 's-sub-bg',
+        runningJobs: [mkJob('job-sub-bg', 'subagent', 'running'), mkJob('job-exec-1', 'exec', 'running')],
+      }),
+    ).toBe(3);
+
+    // 6) 复杂混合：普通用户会话 + 后台 subagent + 同步 one-shot delegation + trigger（双落账）+ 纯 exec Job = 5
+    expect(
+      countRunningTasksForQuit({
+        focusedSessionId: 's-focus',
+        otherRunningSessionIds: ['s-focus', 's-user-2', 's-sub-bg'],
+        activeSessions: [
+          { sessionId: 's-focus', origin: 'conversation' },
+          { sessionId: 's-user-2', origin: 'conversation' },
+          { sessionId: 's-sub-bg', origin: 'delegation' },
+          { sessionId: 's-sub-sync', origin: 'delegation' },
+          { sessionId: 's-trig-1', origin: 'trigger' },
+        ],
+        isSessionRunning: (sid) => sid !== 's-focus',
+        runningJobs: [
+          mkJob('job-sub-bg', 'subagent', 'running'),
+          mkJob('job-trig-1', 'trigger', 'running'),
+          mkJob('job-exec-1', 'exec', 'running'),
+          mkJob('job-done', 'subagent', 'completed'), // 终态不计入
+        ],
+      }),
+    ).toBe(5);
   });
 });

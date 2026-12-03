@@ -212,4 +212,10 @@ export interface ScreenDriver {
    * 在切换时清屏重建（`codex tui.rs:1288-1304` owned 分支）。
    */
   selectSession?(sessionId: string): void;
+  /**
+   * 同步立即刷帧（Wave 3b R91 ② 关闭期反馈单源）：绕过帧合并调度器立即将已提交布局
+   * 写出到终端流，保证 `onQuit` 回调入口前「正在关闭…」帧已同步落盘。`InlineDriver`
+   * 的 `setFixedLayout` 本即同步直写、缺席即无须实现；`OwnedDriver` 委托 `engine.renderNow()`。
+   */
+  flushNow?(): void;
 }

@@ -3109,12 +3109,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     if (!this.running) return;
-    const hadAlt = this.altHandle !== null;
+    const hadAlt = this.altHandle !== null && !this.altHandle.closed;
+    if (this.altHandle !== null && this.altHandle.closed) this.altHandle = null;
+    const ownsScreen = this.driver.geometry.ownsScreen;
     this.suppressRender = true;
     try {
       this.cancelTimer('frame');
       this.cancelTimer('tick');
-      // 1. 退出确认层、排队 / 在身 ask 浮层与栈内残留视图全收（先清队列防关层顶上新层）
+      // 1. 退出确认层、排队 / 在身 ask 浮层全收（先清队列防关层顶上新层）
       if (this.exitConfirmHandle !== null) {
         const handle = this.exitConfirmHandle;
         this.exitConfirmHandle = null;
@@ -3133,17 +3135,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         owner.handle?.close();
         owner.abort();
       }
-      while (this.stack.size > 0) {
-        const top = this.stack.top;
-        top?.onInterruptKey?.();
-        if (!this.stack.settleTop()) break;
+      // 2. owned 下副屏 full 包装器同居视图栈且 closeFull() 不回调 onDriverResumed()，
+      //    先 closeAlt() 换根回 OwnedRoot 并弹出 full 包装器，再经 stack.closeAll() 强收全部残留层；
+      //    inline 下副屏不入栈且 closeAlt() 会触发 onDriverResumed() → renderFixed()，
+      //    故须等栈与编辑器清口完毕后再收副屏，确保复起帧直接呈现干净关闭态。
+      if (hadAlt && ownsScreen) {
+        this.closeAlt();
       }
-      // 2. 自由文本提问（inputAsk）与排队提问收口（先清队列与快照防恢复旧稿遮蔽占位）
+      this.stack.closeAll();
+      // 3. 自由文本提问（inputAsk）与排队提问收口（先清队列与快照防恢复旧稿遮蔽占位）
       const queuedInputs = this.inputQueue.splice(0);
       for (const ask of queuedInputs) ask.resolve('');
       this.askDraftSnapshot = null;
       if (this.inputAsk !== null) this.cancelActiveInputAsk();
-      // 3. 补全弹层 / 回搜 / leader / backtrack / 编辑器残态收口
+      // 4. 补全弹层 / 回搜 / leader / backtrack / 编辑器残态收口
       this.autocompleteCompleter.cancel();
       this.popup.applyResult(null);
       this.disarmLeaderWindow();
@@ -3156,20 +3161,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (!this.editor.model.isEmpty()) this.editor.setText('');
       this.editor.setShellMode(false);
       this.shellModeOn = false;
-      // 4. footer 教学提示清空（shuttingDown → footerHint = 'off'，hint = ''）
+      // 5. footer 教学提示清空（shuttingDown → footerHint = 'off'，hint = ''）
       this.footerHint = 'off';
       if (this.footerEnabled) this.rebuildFooter();
       this.needFixed = false;
     } finally {
       this.suppressRender = false;
     }
-    // 5. 副屏（含现行 `?` 走的 `/help` 查看页）先收口；若无副屏且主屏未挂起，
-    //    直接同步 renderFixed 落唯一一帧关闭反馈（不经 scheduleFn 延迟）
-    if (hadAlt) {
+    // 6. inline 副屏收口（触发 onDriverResumed → renderFixed 同步落帧）；
+    //    owned 模式（无论 hadAlt 与否，closeFull 不回调 onDriverResumed）或无副屏且主屏未挂起时
+    //    同步 renderFixed，并统一调 driver.flushNow() 绕过异步调度器立即落字节（不经 scheduleFn 延迟）
+    if (hadAlt && !ownsScreen) {
       this.closeAlt();
     } else if (!this.suspendedMain) {
       this.renderFixed();
     }
+    this.driver.flushNow?.();
   }
 
   /**
@@ -3326,7 +3333,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           onCloseReopen?.();
         },
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         // R183：锚空按 e / Esc 进回溯时 info「没有可编辑的早先消息」
         onNotice: (message) => this.notify(message, { level: 'info' }),
         // OSC 52 复制写出柄（mu-2）：release 选区行间拼 LF 到达 → 分诊单源
@@ -3391,7 +3398,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色 + 光标行选中形（界面美化役 + Wave 1b 冷读闸甲-4——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: () => this.onInterrupt?.(this.sessionId), // 零参形——装配闭包已知目标会话
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         // OSC 52 复制写出柄（挂账解挂批①）：release 选区行间拼 LF 到达 → 分
         // 诊单源（件 A——与 openHistory 同柄同律，件 8 细则）
         onCopy: (text) => this.copyToClipboard(text),
@@ -3457,7 +3464,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         onSelect,
         onExit: () => this.closeAlt(),
         onInterrupt: () => this.onInterrupt?.(this.sessionId),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         // R35 会话删除同步清账：onDelete 包装——回执 deleted 即删该会话草稿账 +
         // 立墓碑（删除聚焦会话随后的焦点清空切焦不再为其存账）；其余回执透传
         ...(onDelete !== undefined
@@ -3542,7 +3549,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3569,7 +3576,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（rewind-picker 同形——装配位接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3660,7 +3667,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         requestRepaint: () => this.requestAltRepaint(),
         onExit: () => this.closeAlt(),
         onInterrupt: () => this.onInterrupt?.(this.sessionId),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3684,7 +3691,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3711,7 +3718,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线；data.theme 档位串另键不撞）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         // `c` 键复制（R87——/copy 同柄 writeClipboard；回执三态 /copy 同律）
         onCopy: (text) => {
           const result = this.writeClipboard(this.sessionId, text);
@@ -3741,7 +3748,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3775,7 +3782,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3837,7 +3844,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.touchFixed();
         },
         onExit: () => this.closeAlt(),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         theme: this.theme,
       }),
     );
@@ -3865,7 +3872,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           if (msg !== null) this.notify(msg, { level: 'info' });
         },
         onExit: () => this.closeAlt(),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
         theme: this.theme,
       }),
     );
@@ -3887,7 +3894,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -3933,7 +3940,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           ),
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -4028,7 +4035,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           },
           onExit,
           onInterrupt: this.onInterrupt,
-          onQuit: this.onQuit,
+          onQuit: this.quitFromOverlay(),
         }),
     );
   }
@@ -4051,7 +4058,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onInterrupt: this.onInterrupt,
-          onQuit: this.onQuit,
+          onQuit: this.quitFromOverlay(),
         }),
     );
   }
@@ -4079,7 +4086,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onInterrupt: this.onInterrupt,
-          onQuit: this.onQuit,
+          onQuit: this.quitFromOverlay(),
         }),
     );
   }
@@ -4105,7 +4112,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onInterrupt: this.onInterrupt,
-          onQuit: this.onQuit,
+          onQuit: this.quitFromOverlay(),
         }),
     );
   }
@@ -4126,7 +4133,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         sessionId: this.sessionId,
         theme: this.theme, // 头行 accent / 警示段 error 色 / 在选行样式派生
         onExit: () => this.closeAlt(),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -4149,7 +4156,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         sessionId: this.sessionId,
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -4175,7 +4182,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         sessionId: this.sessionId,
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -4235,7 +4242,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       }),
     );
     if (handle === null) return false;
@@ -4257,7 +4264,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       requestRepaint: () => this.requestAltRepaint(),
       onExit: () => this.closeAlt(),
       onInterrupt: this.onInterrupt,
-      onQuit: this.onQuit,
+      onQuit: this.quitFromOverlay(),
       theme: this.theme,
       now: this.now, // R94 激活键守卫 1s 窗接注入钟
     });
@@ -5429,7 +5436,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // onQuit 透传（ctrl+d 浮层期退出——先收层再过退出确认与关闭期反馈）
       const panel = new ConfirmPanel({
         message,
-        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'),
+        onQuit: this.quitFromOverlay(),
       });
       const handle = this.openAskLayer(
         panel,
@@ -5462,7 +5469,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           ...(c.description !== undefined ? { hint: c.description } : {}),
         })),
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
-        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'), // ctrl+d 浮层期退出（先收层再走退出确认与关闭期反馈）
+        onQuit: this.quitFromOverlay(), // ctrl+d 浮层期退出（先收层再走退出确认与关闭期反馈）
       });
       const handle = this.openAskLayer(
         panel,
@@ -5502,7 +5509,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme,
         keymap: this.keymap,
         ...(terminalColors !== undefined ? { terminalColors } : {}),
-        onQuit: this.onQuit,
+        onQuit: this.quitFromOverlay(),
       });
       const firstTitle = questions[0]?.question || questions[0]?.header || '请回答问题';
       const handle = this.openAskLayer(
@@ -5891,7 +5898,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           { value: 'cancel', label: '取消' },
         ],
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
-        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'), // ctrl+d 浮层期退出（confirm/select 三路同接）
+        onQuit: this.quitFromOverlay(), // ctrl+d 浮层期退出（confirm/select 三路同接）
       });
       const handle = this.openAskLayer(panel, () => resolve('cancel'), opts?.signal, '⏹ 已取消审批', 'approval');
       panel.onFinish = (value) => {
@@ -6442,9 +6449,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         return true;
       }
-      // 模态不处理——直通中断或退出判据（不清稿不弹）
+      // 模态不处理——直通中断或统一退出路（不清稿不弹；R91 ①② 过运行中任务确认 + 关闭期反馈）
       if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
-      else this.onQuit?.();
+      else this.requestQuit();
       return true;
     }
     // ④ 回搜态收搜（还原草稿）
@@ -6480,9 +6487,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.touchFixed();
       return true;
     }
-    // ⑥ 稿空：忙态打断 / 闲态直接退出
+    // ⑥ 稿空：忙态打断 / 闲态走统一退出路（R91 ①②：运行中任务退出确认 + 关闭期反馈；
+    //    ctrl+c 永不受 R94 守卫影响，无需传 activationKey）
     if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
-    else this.onQuit?.();
+    else this.requestQuit();
     return true;
   }
 
@@ -7770,7 +7778,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 退出请求统一收口（R91 ①②——ctrl+d 空稿腿、`/exit` / `/quit` 与浮层收层后转退出共用）：
+   * 浮层 / 副屏 ctrl+d 退出柄单源（Wave 3b R91 ①②）：先由面板自身收层 / 收副屏，
+   * 再统一转 `requestQuit('d')` 过运行中任务退出确认与关闭期反馈。
+   */
+  private quitFromOverlay(): (() => void) | undefined {
+    return this.onQuit === undefined ? undefined : () => this.requestQuit('d');
+  }
+
+  /**
+   * 退出请求统一收口（R91 ①②——ctrl+d 空稿腿、ctrl+c 闲态空稿/模态不处理腿、`/exit` / `/quit`、
+   * 浮层与副屏收层后转退出共用）：
    * - `onQuit` 缺席或已进入关闭期 → 静默早退；
    * - 存在非聚焦在飞会话或 running / stopping Job（N ≥ 1）→ 弹两值退出确认面板；
    * - N === 0 → 直接出关闭期反馈帧并调 `onQuit`。
