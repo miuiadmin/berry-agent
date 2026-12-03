@@ -378,21 +378,31 @@ function normalizeHashLocation(fragment: string): string | null {
 }
 
 /**
- * 百分号解码（坏编码保原样）；解码出的控制符 → U+FFFD——与实体解码同律（07 篇 L211
- * R104 落码注：解码出的控制符不进显示链）。显示层 sanitizeDisplayText 只兜 C0 / DEL：
- * C1 原样到 ANSI 出口、ESC 连邻字被当转义序列整段吞、LF 在标题 / 表格格内注入硬换行
- * （二轮窄审 N1——修前 decodeURIComponent 的产物直接拼进显示）。
+ * 百分号解码；控制符 → U+FFFD——与实体解码同律（07 篇 L211 R104 落码注：解码出的控制符
+ * 不进显示链）。显示层 sanitizeDisplayText 只兜 C0 / DEL：C1 原样到 ANSI 出口、ESC 连邻字
+ * 被当转义序列整段吞、LF 在标题 / 表格格内注入硬换行（二轮窄审 N1——修前 decodeURIComponent
+ * 的产物直接拼进显示）。坏编码保原样（半截百分号序列不解出）——回退分支同样过中和：原串里的
+ * 裸控制符与成功分支同处置（三轮窄审 R1——修前回退路把裸 ESC 交显示层吞邻字）。
  */
 function decodePercent(text: string): string {
   let decoded: string;
   try {
     decoded = decodeURIComponent(text);
   } catch {
-    return text;
+    return neutralizeControlCodes(text);
   }
-  return Array.from(decoded).some((ch) => isControlCodePoint(ch.codePointAt(0)!))
-    ? Array.from(decoded, (ch) => (isControlCodePoint(ch.codePointAt(0)!) ? REPLACEMENT : ch)).join('')
-    : decoded;
+  return neutralizeControlCodes(decoded);
+}
+
+/**
+ * 控制码位中和：C0（制表符 0x09 除外）/ DEL / C1 → U+FFFD，其余原样（无控制符时原串直返）。
+ * @param {string} text 文本
+ * @returns {string} 中和后的文本
+ */
+function neutralizeControlCodes(text: string): string {
+  return Array.from(text).some((ch) => isControlCodePoint(ch.codePointAt(0)!))
+    ? Array.from(text, (ch) => (isControlCodePoint(ch.codePointAt(0)!) ? REPLACEMENT : ch)).join('')
+    : text;
 }
 
 /**

@@ -527,6 +527,13 @@ describe('首轮独立冷读清偿——乙路（07 篇 L211 实体解码落码�
     // 引用式定义目的与 file:// 同路
     expect(visible(ansiRows('[l][r]\n\n[r]: ./%c2%9b31m')[0]!)).toBe(`l (${fffd}31m)`);
     expect(hasControl(visible(ansiRows('[l](file:///a%c2%9bb)')[0]!))).toBe(false);
+    // 三轮窄审 R1：坏编码回退分支与成功分支同律——原串里的裸控制符同样中和（修前回退路把
+    // 裸 ESC 交显示层、连邻字被当转义序列整段吞），半截百分号序列保持字面不解出
+    const rawEsc = String.fromCodePoint(27);
+    const badEncoding = visible(ansiRows(`[l](./a%zz${rawEsc}Xb)`)[0]!);
+    expect(badEncoding).toBe(`l (a%zz${fffd}Xb)`);
+    expect(hasControl(badEncoding)).toBe(false);
+    expect(visible(ansiRows('[l](./a%c2%9b%zzb)')[0]!)).toBe('l (a%c2%9b%zzb)'); // 混坏整串不解
   });
 
   it('二轮窄审 N2：windows-1252 C1 重映射表三十二位逐一有锁（守成锁——对调任两位即红）', () => {
