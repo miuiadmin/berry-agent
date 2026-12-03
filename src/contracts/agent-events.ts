@@ -61,7 +61,8 @@ export type RunStatus = 'completed' | 'aborted' | 'failed';
 export type DeliverChannel = 'steer' | 'followUp' | 'inject';
 
 /**
- * AgentEvent 联合（04 §2——开放词汇表，E-1 起 12 型基线、E-4 批 13 型）。message_start/
+ * AgentEvent 联合（04 §2——开放词汇表：E-1 起 12 型基线、E-4 批 13 型、2026-12-03
+ * ACP 挂账清零批丁③ 14 型——增 `tool_execution_admitted` 守门放行型）。message_start/
  * message_end 携带 channel（可观测性：消息经哪条通道入列——04 §4；channel
  * 缺省 = 用户直发种子消息）。
  */

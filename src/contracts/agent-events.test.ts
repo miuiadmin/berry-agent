@@ -10,9 +10,32 @@
  * 3. **agent_end 载荷扩**——durationMs/usage/cost 可选带出形（A-3 唯一
  *    真源语义：在场必用、缺席零迁移——可选字段不强制铸造方携带）。
  */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from './agent-events.js';
 import { CORE_EVENT_TYPE_NAMES } from './events.js';
+
+/**
+ * AgentEvent 联合成员名闭集（词汇清单——与 agent-events.ts 源码联合机械联动，见下方闭集锁：
+ * 新词入册漏登本清单即红）。
+ */
+const KNOWN_AGENT_EVENT_TYPES = [
+  'agent_start',
+  'agent_end',
+  'turn_start',
+  'turn_end',
+  'message_start',
+  'message_update',
+  'message_end',
+  'tool_execution_start',
+  'tool_execution_update',
+  'tool_execution_admitted',
+  'tool_execution_end',
+  'retry_wait_start',
+  'retry_wait_end',
+  'context_usage',
+] as const;
 
 /** 样例构造（编译面即词汇锁——联合外成员名 tsc 红） */
 const retryStart: AgentEvent = { type: 'retry_wait_start', attempt: 2, maxAttempts: 3, nextAt: 1_767_000_000_000 };
@@ -34,23 +57,8 @@ describe('AgentEvent 活体词汇（E-1 落码批——重试窗口两型）', (
   });
 
   it('无 agent_retry 名（E-0 定名消歧锁——两名并存词汇门禁必炸）', () => {
-    // 联合面穷举成员名（样例 type 字段全列——新词入册须同步本清单）
-    const knownTypes = [
-      'agent_start',
-      'agent_end',
-      'turn_start',
-      'turn_end',
-      'message_start',
-      'message_update',
-      'message_end',
-      'tool_execution_start',
-      'tool_execution_update',
-      'tool_execution_end',
-      'tool_execution_admitted',
-      'retry_wait_start',
-      'retry_wait_end',
-      'context_usage',
-    ];
+    // 联合面穷举成员名（模块级清单——与源码联合机械联动，见「联合成员闭集」锁）
+    const knownTypes: readonly string[] = KNOWN_AGENT_EVENT_TYPES;
     expect(knownTypes).not.toContain('agent_retry');
     expect(knownTypes).toContain('retry_wait_start');
     expect(knownTypes).toContain('retry_wait_end');
@@ -93,12 +101,32 @@ describe('AgentEvent 活体词汇（E-4 落码批——上下文占用单发型�
 });
 
 describe('AgentEvent 活体词汇（04 §2 2026-12-03 ACP 挂账清零批丁③——守门放行型）', () => {
-  /** 样例构造（编译面即词汇锁——联合外成员名 tsc 红） */
-  const admitted: AgentEvent = { type: 'tool_execution_admitted', toolCallId: 'call-1' };
+  it('tool_execution_admitted 在册（编译期词汇锁——运行期零断言面）：携 toolCallId；缺字段 / 多余字段 / 未知成员名 tsc 即红', () => {
+    const admitted: AgentEvent = { type: 'tool_execution_admitted', toolCallId: 'call-1' };
+    // @ts-expect-error 缺 toolCallId 不属联合
+    const missingField: AgentEvent = { type: 'tool_execution_admitted' };
+    // @ts-expect-error 多余字段不属联合（判别联合字面量余属性检查）
+    const extraField: AgentEvent = { type: 'tool_execution_admitted', toolCallId: 'c', extra: 1 };
+    // @ts-expect-error 未知事件名不属联合
+    const unknownType: AgentEvent = { type: 'tool_execution_admitted_v2', toolCallId: 'c' };
+    void admitted;
+    void missingField;
+    void extraField;
+    void unknownType;
+  });
 
-  it('tool_execution_admitted 在册：携 toolCallId（族序 start → [admitted] → update* → end 的至多一次型）', () => {
-    expect(admitted).toEqual({ type: 'tool_execution_admitted', toolCallId: 'call-1' });
-    expect(Object.keys(admitted).sort()).toEqual(['toolCallId', 'type']);
+  it('联合成员闭集（机械联动——落码冷读清偿）：agent-events.ts 源码联合的成员名集 == 词汇清单（新词入册漏登清单即红）', () => {
+    const source = readFileSync(fileURLToPath(new URL('./agent-events.ts', import.meta.url)), 'utf8');
+    const unionStart = source.indexOf('export type AgentEvent =');
+    expect(unionStart, '联合声明位缺席（源码结构漂移——本锁须随更）').toBeGreaterThan(-1);
+    // 联合以缩进的 `};` 收尾（不是顶格 `;` 也不是顶格 `};`——首版以 '\n;' 找终点恒 -1、切片到
+    // 文件尾，只因后方无 type 字面才绿；落码冷读二轮坐实）
+    const unionTail = source.slice(unionStart).match(/\n[ \t]*\};/);
+    expect(unionTail, '联合终点缺席（源码结构漂移——本锁须随更）').not.toBeNull();
+    const unionEnd = unionStart + unionTail!.index!;
+    const members = [...source.slice(unionStart, unionEnd).matchAll(/type:\s*'([^']+)'/g)].map((m) => m[1]);
+    expect(members.length).toBeGreaterThan(0); // 解析面自检锚
+    expect([...members].sort()).toEqual([...KNOWN_AGENT_EVENT_TYPES].sort());
   });
 
   it('durable 零新词红线：守门放行词不入 durable 词汇注册表（纯活体——与 retry_wait_* 同红线）', () => {

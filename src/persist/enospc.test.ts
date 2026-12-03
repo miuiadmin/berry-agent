@@ -90,18 +90,20 @@ function createAndMountVolume(workDir: string): string {
   // HFS+（非日志形——WAL 所需共享内存面任何 POSIX 文件系统皆有）
   hdiutil(['create', '-size', '2m', '-fs', 'HFS+', '-volname', 'enospc-test', imagePath]);
   mkdirSync(mountDir, { recursive: true });
-  hdiutil(['attach', imagePath, '-mountpoint', mountDir, '-nobrowse']);
+  // 先登记后挂载：attach 被子进程帽杀而内核已挂载时，挂载点仍在清场账上——afterAll 的 force detach
+  // 幂等兜卸，不留残卷（后登记则该形下 rmSync 会递归进卷上挂载点）
   mountedDirs.push(mountDir);
+  hdiutil(['attach', imagePath, '-mountpoint', mountDir, '-nobrowse']);
   return mountDir;
 }
 
-/** 卸卷 → 重挂（同镜像同挂载点——模拟磁盘满后的重挂恢复场景） */
+/**
+ * 卸卷 → 重挂（同镜像同挂载点——模拟磁盘满后的重挂恢复场景）。清场账登记全程保留：重挂失败 /
+ * 被帽杀时 afterAll 的 force detach 幂等兜卸（对已卸挂载点的 detach 失败被兜卸分支吸收）。
+ */
 function remountVolume(workDir: string, mountDir: string): void {
   hdiutil(['detach', mountDir, '-force']);
-  const index = mountedDirs.indexOf(mountDir);
-  if (index !== -1) mountedDirs.splice(index, 1);
   hdiutil(['attach', join(workDir, 'enospc.dmg'), '-mountpoint', mountDir, '-nobrowse']);
-  mountedDirs.push(mountDir);
 }
 
 /* ---------------- 真注入断言族 ---------------- */
