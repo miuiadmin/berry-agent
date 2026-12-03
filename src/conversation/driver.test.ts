@@ -2639,28 +2639,176 @@ describe('ConversationDriver lane 帽 seam（04 §4——m-2）', () => {
     expect(driver.session.events().some((event) => event.type === 'user/message')).toBe(true);
   });
 
-  it('abort 记忆位单发消费（双排队形）：首位取位即还位收 aborted + 种子转 inject；次位正常起跑不外溢', async () => {
+  it('abort 排队中止纪元化（04 §4 L172 2026-12-04 改裁）：早于 abort() 入等位的双排队均中止；晚于 abort() 的新排队照常起跑', async () => {
     const gate = testRunGate(true);
     const { driver, seen } = makeDriver({
-      scripts: [assistant({ content: [{ type: 'text', text: '次位答' }] })],
+      scripts: [assistant({ content: [{ type: 'text', text: '新问答' }] })],
       acquireRunSlot: gate,
     });
     const first = driver.submit('一');
-    const second = driver.submit('二'); // 双排队（帽满等位——currentRun 均未置形）
+    const second = driver.submit('二'); // 双排队（帽满等位——均捕获 enteredAbortEpoch = 0）
     expect(gate.queued).toBe(2);
-    driver.abort(); // 无在飞 + 有排队 kick → 记忆请求置位（abortRequestedValue）
-    gate.flush(); // 首位取位——消费记忆位：单发清位 + 还位 + 种子转 inject + aborted 回执
+    driver.abort(); // waitingKicks 非空 → queuedAbortEpoch 增至 1
+    const third = driver.submit('三'); // 晚于 abort() 入等位 → 捕获 enteredAbortEpoch = 1
+    expect(gate.queued).toBe(3);
+    gate.flush(); // 首位取位——1 > 0 → 还位 + 种子转 inject + aborted
     await expect(first).resolves.toMatchObject({ status: 'aborted' });
-    expect(seen).toHaveLength(0); // 首位零 LLM 收场
-    expect(
-      driver.session
-        .events()
-        .some((event) => event.type === 'user/message' && (event.data as { content?: unknown }).content === '一'),
-    ).toBe(true); // 首位种子转 inject 落账（durable 真相不丢）
-    gate.flush(); // 次位取位——记忆位已单发清位：正常起跑（记忆不外溢到无关 run）
-    await expect(second).resolves.toMatchObject({ status: 'completed' });
-    expect(seen).toHaveLength(1); // 唯一 LLM 调用属次位 run
-    expect(gate.released).toBe(2); // 首位取位即还 + 次位终态释放——零占位泄漏
+    gate.flush(); // 次位取位——1 > 0 → 同样零 LLM 收场（旧单发清位形会放跑此条）
+    await expect(second).resolves.toMatchObject({ status: 'aborted' });
+    expect(seen).toHaveLength(0);
+    const injectedContents = driver.session
+      .events()
+      .filter((event) => event.type === 'user/message')
+      .map((event) => (event.data as { content?: unknown }).content);
+    expect(injectedContents).toEqual(['一', '二']); // 两条早于 abort 的种子均按原律转 inject 落账
+    gate.flush(); // 三位取位——1 > 1 为假：照常起跑（不被早前的 abort 误杀）
+    await expect(third).resolves.toMatchObject({ status: 'completed' });
+    expect(seen).toHaveLength(1);
+    expect(gate.released).toBe(3); // 零占位泄漏
+  });
+
+  it('在飞 run + 同会话另有排队 kick：abort() 同时打断在飞并递增纪元，次位醒来零 LLM 收场（B1 回归锁）', async () => {
+    const gate = testRunGate(true);
+    let releaseFirst!: () => void;
+    const holdFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'aborted', content: [] }),
+        assistant({ content: [{ type: 'text', text: '不应执行' }] }),
+      ],
+      gates: [holdFirst, undefined],
+      acquireRunSlot: gate,
+    });
+    const first = driver.submit('一');
+    const second = driver.submit('二'); // 均进 waitingKicks（enteredAbortEpoch = 0）
+    expect(gate.queued).toBe(2);
+    gate.flush(); // 放首条进入 launch（在飞，移出 waitingKicks；次条仍在 waitingKicks）
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    // 关键：此时 activeController !== undefined 且 waitingKicks.size === 1
+    // 旧版 abort() 在 activeController 分支早退 return，不递增 queuedAbortEpoch → 次条醒来幽灵起跑
+    driver.abort();
+    releaseFirst();
+    await expect(first).resolves.toMatchObject({ status: 'aborted' });
+    gate.flush(); // 放次条醒来——须命中 queuedAbortEpoch > enteredAbortEpoch，零 LLM 收场
+    await expect(second).resolves.toMatchObject({ status: 'aborted' });
+    expect(seen).toHaveLength(1); // 绝无第二次 LLM 调用
+    expect(gate.released).toBe(2);
+  });
+
+  it('withdrawByDedupeKey（04 §4 L174）：覆盖在队 steer / queueFollowUp / kick②转列与 waitingKicks 全撤空·部分撤回，且与操控件分轴隔离', async () => {
+    // (a) 空串早退 + busy steer + queueFollowUp + 操控件分轴隔离
+    let releaseInFlight!: () => void;
+    const holdInFlight = new Promise<void>((resolve) => {
+      releaseInFlight = resolve;
+    });
+    const r1 = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答' }] }),
+        assistant({ content: [{ type: 'text', text: '续答' }] }),
+      ],
+      gates: [holdInFlight, undefined],
+    });
+    expect(r1.driver.withdrawByDedupeKey('')).toBe(false);
+    const run1 = r1.driver.submit('一', { dedupeKey: 'k-1' });
+    await vi.waitFor(() => expect(r1.seen).toHaveLength(1));
+    const steer2 = r1.driver.submit('二', { dedupeKey: 'k-2' });
+    const follow3 = r1.driver.submit('三', { dedupeKey: 'k-3', queueFollowUp: true });
+    // 操控件（携 PendingItem.id）即便消息也挂同 dedupeKey 也不得被 withdrawByDedupeKey 误撤
+    r1.driver.deliverControl(
+      { role: 'user', content: '操控', timestamp: 1, source: 'session:peer', dedupeKey: 'k-ctrl' },
+      'ctrl-1',
+      1,
+    );
+    expect(r1.driver.withdrawByDedupeKey('k-ctrl')).toBe(false); // item.id !== undefined 分轴隔离
+    expect(r1.driver.withdrawByDedupeKey('k-2')).toBe(true); // busy steer 精确撤回
+    expect(r1.driver.withdrawByDedupeKey('k-2')).toBe(false); // 幂等——二次撤回返 false
+    expect(r1.driver.withdrawByDedupeKey('k-3')).toBe(true); // queueFollowUp 候跑件精确撤回
+    expect(r1.driver.withdrawByDedupeKey('k-no-such')).toBe(false);
+    expect(r1.driver.withdrawQueued('ctrl-1')).toBe(true); // 操控件仍归 withdrawQueued 管
+    releaseInFlight();
+    await expect(run1).resolves.toMatchObject({ status: 'completed' });
+    await expect(steer2).resolves.toMatchObject({ status: 'completed' });
+    await expect(follow3).resolves.toMatchObject({ status: 'completed' });
+    expect(r1.seen).toHaveLength(1); // k-2 / k-3 / ctrl-1 全被撤出，零二次模型调用
+
+    // (b) waitingKicks 等位段全撤空（重验⓪）：零 persistSeedsAsInjected、零 LLM、返 aborted
+    const gate2 = testRunGate(true);
+    const r2 = makeDriver({
+      scripts: [assistant({ content: [{ type: 'text', text: '不应执行' }] })],
+      acquireRunSlot: gate2,
+    });
+    const waitRun = r2.driver.submit('等位问', { dedupeKey: 'k-wait' });
+    expect(gate2.queued).toBe(1);
+    expect(r2.driver.withdrawByDedupeKey('k-wait')).toBe(true);
+    expect(r2.driver.withdrawByDedupeKey('k-wait')).toBe(false);
+    gate2.flush();
+    await expect(waitRun).resolves.toMatchObject({ status: 'aborted' });
+    expect(r2.seen).toHaveLength(0);
+    expect(r2.driver.session.events().filter((e) => e.type === 'user/message')).toHaveLength(0); // 零 durable 残留
+    expect(gate2.released).toBe(1);
+
+    // (c) waitingKicks 部分撤回（含既有搁浅件 + 新 ACP 件）→ 剩余搁浅件照常运行且无 ACP 件
+    const gate3 = testRunGate(true);
+    let releaseFirst3!: () => void;
+    const holdFirst3 = new Promise<void>((resolve) => {
+      releaseFirst3 = resolve;
+    });
+    const r3 = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'aborted', content: [] }),
+        assistant({ content: [{ type: 'text', text: '仅搁浅' }] }),
+      ],
+      gates: [holdFirst3, undefined],
+      acquireRunSlot: gate3,
+    });
+    // 先制造一条搁浅件：段一进在飞、在队放一条无 dedupeKey 的普通件、中止段一让它留队
+    const prep = r3.driver.submit('准备');
+    gate3.flush();
+    await vi.waitFor(() => expect(r3.seen).toHaveLength(1));
+    void r3.driver.submit('搁浅件');
+    r3.driver.abort();
+    releaseFirst3();
+    await expect(prep).resolves.toMatchObject({ status: 'aborted' });
+    // 此时队列有「搁浅件」，再提 ACP 新件（帽满进 waitingKicks，seeds = ['搁浅件', '新ACP件']）
+    const combined = r3.driver.submit('新ACP件', { dedupeKey: 'k-acp-partial' });
+    expect(r3.driver.withdrawByDedupeKey('k-acp-partial')).toBe(true); // 只撤 ACP 件，留搁浅件
+    gate3.flush();
+    await expect(combined).resolves.toMatchObject({ status: 'completed' });
+    expect(r3.seen).toHaveLength(2);
+    const secondUsers = r3.seen[1]!.messages.filter((m) => m.role === 'user').map(
+      (m) => (m as { content: unknown }).content,
+    );
+    expect(secondUsers).toContain('搁浅件');
+    expect(secondUsers).not.toContain('新ACP件');
+
+    // (d) kick 重验②转列（双排队连续放行 → 次条转入 PendingMessageQueue）后由 withdrawByDedupeKey 精确撤回
+    const gate4 = testRunGate(true);
+    let releaseFirst4!: () => void;
+    const holdFirst4 = new Promise<void>((resolve) => {
+      releaseFirst4 = resolve;
+    });
+    const r4 = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答' }] }),
+        assistant({ content: [{ type: 'text', text: '不应执行' }] }),
+      ],
+      gates: [holdFirst4, undefined],
+      acquireRunSlot: gate4,
+    });
+    const f4 = r4.driver.submit('一', { dedupeKey: 'k-4a' });
+    const s4 = r4.driver.submit('二', { dedupeKey: 'k-4b' });
+    gate4.flush();
+    await vi.waitFor(() => expect(r4.seen).toHaveLength(1));
+    gate4.flush(); // 重验②：s4 转入 PendingMessageQueue 搭车
+    await vi.waitFor(() => expect(r4.driver.queuedItems()).toHaveLength(1));
+    expect(r4.driver.withdrawByDedupeKey('k-4b')).toBe(true); // 从转列后的队列精确撤出
+    expect(r4.driver.queuedItems()).toHaveLength(0);
+    releaseFirst4();
+    await expect(f4).resolves.toMatchObject({ status: 'completed' });
+    await expect(s4).resolves.toMatchObject({ status: 'completed' });
+    expect(r4.seen).toHaveLength(1); // k-4b 已被撤出，绝无第二次模型调用
   });
 });
 

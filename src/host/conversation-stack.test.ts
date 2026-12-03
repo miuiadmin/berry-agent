@@ -5125,4 +5125,76 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     ]);
     await rt.shutdown().catch(() => {});
   });
+
+  it('emitLive 双腿同步抛错隔离（03 §10.6 2026-12-04 彻底收官批丙①）：channels.emit 自身抛错不阻断 externalEventSink 与 run-settled；单后端与外部汇抛错同样互不阻断', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const warnings: string[] = [];
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames([SESSION_LIFECYCLE_EVENT]);
+    const lifecycle: string[] = [];
+    dispatch.on(SESSION_LIFECYCLE_EVENT, (event) => {
+      const payload = event as { phase: string; status?: string };
+      lifecycle.push(payload.status === undefined ? payload.phase : `${payload.phase}(${payload.status})`);
+    });
+    const { faux, stack } = rigStack(rt, { dispatch, workspace: () => ws, warn: (msg) => warnings.push(msg) });
+
+    // (a) channels.emit 自身同步抛错 → externalEventSink 仍收齐事件，run-settled 正常广播
+    const extEvents1: AgentEvent[] = [];
+    const s1 = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => {
+        extEvents1.push(event);
+      },
+    });
+    const emitSpy = vi.spyOn(stack.channels, 'emit').mockImplementation(() => {
+      throw new Error('channels.emit sync boom');
+    });
+    faux.setResponses([() => messageOf('stop')]);
+    await expect(stack.submitText(s1.sessionId, '一')).resolves.toMatchObject({ status: 'completed' });
+    emitSpy.mockRestore();
+    expect(extEvents1.some((e) => e.type === 'agent_end' && e.status === 'completed')).toBe(true);
+    expect(lifecycle).toEqual(['run-started', 'run-settled(completed)']);
+    expect(warnings.some((w) => w.includes('会话事件通道推送抛错（已隔离）'))).toBe(true);
+
+    // (b) channels 单后端 onEnvelope 同步抛 + externalEventSink 同步抛 → 兄弟后端仍收齐事件且 run 完成
+    const siblingEvents: AgentEvent[] = [];
+    const brokenBackend: UiBackend<AgentMessage> = {
+      id: 'broken-sync',
+      capabilities: {
+        notify: false,
+        confirm: false,
+        select: false,
+        input: false,
+        approval: false,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      onEnvelope: () => {
+        throw new Error('backend sync boom');
+      },
+      onRepaint: () => {},
+    };
+    const siblingBackend = new RecordingBackend();
+    stack.channels.addBackend(brokenBackend);
+    stack.channels.addBackend(siblingBackend);
+    const s2 = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: () => {
+        throw new Error('external sink sync boom');
+      },
+    });
+    faux.setResponses([() => messageOf('stop')]);
+    await expect(stack.submitText(s2.sessionId, '二')).resolves.toMatchObject({ status: 'completed' });
+    for (const env of siblingBackend.envelopes) {
+      if (env.sessionId === s2.sessionId) siblingEvents.push(env.event as AgentEvent);
+    }
+    expect(siblingEvents.some((e) => e.type === 'agent_end' && e.status === 'completed')).toBe(true);
+    expect(warnings.some((w) => w.includes('会话事件外部汇抛错（已隔离）'))).toBe(true);
+    // (c) ConversationStack.withdrawQueuedPrompt 委托验证：未开会话返 false
+    expect(stack.withdrawQueuedPrompt('no-such-session', 'k-x')).toBe(false);
+    await rt.shutdown().catch(() => {});
+  });
 });

@@ -148,18 +148,21 @@ export class ConversationDriver {
   /** 停摆旗标（02 §2.3 取消模型——会话级标记非 run 状态机成员；置位后一切投递转 inject） */
   private dismantledValue = false;
   /**
-   * 排队 kick 计数（等位中的排队段在飞数——abort() 记忆位的射程判据）：
-   * 大于零 = 本会话仍有等位中的 run，此时无在飞 run 的 abort() 请求有明确
-   * 打断对象（排队段），值得记忆到取位结算后消费。
+   * 并发帽等位台账（04 §4 L172 2026-12-04 ACP 彻底收官批——取代旧 queuedKickCount + 单布尔
+   * abortRequestedValue）：仅覆盖 `await gate.acquire()` 真正等位段（局部 finally 移出，
+   * 不覆盖后续 launch 运行期——消除等位计数虚报）；每条持可变浅拷贝 `seeds` 数组与入队时
+   * 捕获的 `enteredAbortEpoch`，同时承接 `withdrawByDedupeKey` 对并发帽等位件的精确撤回与
+   * `abort()` 的纪元化全量中止。
    */
-  private queuedKickCount = 0;
+  private readonly waitingKicks = new Set<{ readonly seeds: AgentMessage[]; readonly enteredAbortEpoch: number }>();
   /**
-   * 排队期中止请求记忆位（无在飞 run 时 abort() 置、排队段取位后消费）：
-   * issue watchdog 等「排队期请求打断」的调用方意图不因排队窗丢失——修复前
-   * 排队期 abort() 为 no-op（activeController 尚未出生），run 起跑后预算帽
-   * 执法失效可超额跑完（2026-09-10 全面复盘真缺口修复）。
+   * 排队期中止请求单调递增纪元（04 §4 L172 2026-12-04 ACP 彻底收官批）：`abort()` 在
+   * `waitingKicks.size > 0` 时递增（不因 `activeController` 在场早退——既覆「idle + 双排队」
+   * 也覆「M1 已取位在飞 + M2 仍在等位」两形）；早于 `abort()` 入等位的全部 kick 因
+   * `queuedAbortEpoch > enteredAbortEpoch` 一并零 LLM 收场，晚于 `abort()` 的新入队 kick
+   * 因纪元相等照常运行不被误杀。
    */
-  private abortRequestedValue = false;
+  private queuedAbortEpoch = 0;
   /** 连续后台唤醒计数（04 §4 唤醒预算——批消费位记账；前台 kick 复位） */
   private wakeStreak = 0;
   /**
@@ -620,6 +623,39 @@ export class ConversationDriver {
     return this.queue.withdraw(messageId) !== undefined;
   }
 
+  /**
+   * 按幂等键撤回待发队列或并发帽等位段中尚未消费的用户消息（04 §4 L174 / 03 §10.6
+   * 2026-12-04 ACP 彻底收官批）：
+   * ① 空串早退返 false；
+   * ② 先经 `PendingMessageQueue.shiftWhere` 精确移除在队件（`item.id === undefined` 与 e-4
+   *    操控关联键 `withdrawQueued(id)` 分轴零串台，`isStandardMessage` 窄化 `AgentMessage`——
+   *    覆盖 busy steer / queueFollowUp / kick 重验②转列三入列路，不碰他源排队件）；
+   * ③ 未命中再顺扫 `waitingKicks` 并发帽等位台账，将首个匹配 `seed` 从 `entry.seeds` 原地移除
+   *    并返 true（该等位 kick 醒来若 `seeds` 变空走重验⓪直接 release、零 `persistSeedsAsInjected`、
+   *    零 LLM）。两处皆未命中返 false。
+   */
+  withdrawByDedupeKey(dedupeKey: string): boolean {
+    if (dedupeKey === '') return false;
+    const removed = this.queue.shiftWhere(
+      (item) =>
+        item.id === undefined &&
+        isStandardMessage(item.message) &&
+        item.message.role === 'user' &&
+        item.message.dedupeKey === dedupeKey,
+    );
+    if (removed !== undefined) return true;
+    for (const entry of this.waitingKicks) {
+      const idx = entry.seeds.findIndex(
+        (seed) => isStandardMessage(seed) && seed.role === 'user' && seed.dedupeKey === dedupeKey,
+      );
+      if (idx !== -1) {
+        entry.seeds.splice(idx, 1);
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** a2a 链深读面（受理面送话方深度解析——03 §2.2 第十一面回合护栏） */
   get a2aDepth(): number {
     return this.a2aDepthValue;
@@ -833,16 +869,16 @@ export class ConversationDriver {
 
   /**
    * 协作中止：打断在飞 run（signal 透传流与工具）与退避睡眠（phase=aborted
-   * 落账）。无在飞 run 时若本会话仍有排队 kick（等位中）则记忆请求——排队段
-   * 取位后消费（零 LLM 收场），issue watchdog 等「排队期请求打断」的调用方
-   * 意图不因排队窗丢失；无排队时 no-op（idle 会话 abort 无对象——现状语义）。
+   * 落账），并同时对当前在 `waitingKicks` 等位的全部排队 kick 递增中止纪元
+   * （04 §4 L172 2026-12-04 ACP 彻底收官批——不因 activeController 在场早退，
+   * 消除「M1 已取位在飞 + M2 仍在并发帽等位」时漏杀 M2 致幽灵起跑）；无在飞且
+   * 无等位时 no-op（idle 会话 abort 无对象——现状语义）。
    */
   abort(): void {
     if (this.activeController !== undefined) {
       this.activeController.abort();
-      return;
     }
-    if (this.queuedKickCount > 0) this.abortRequestedValue = true;
+    if (this.waitingKicks.size > 0) this.queuedAbortEpoch += 1;
   }
 
   /** 是否有在飞 runTurns（busy 判据的读面） */
@@ -1251,52 +1287,54 @@ export class ConversationDriver {
     // 排队段（不计在飞）：帽满挂起等位（宿主级 FIFO）；取位 promise 结算后
     // 才进起跑段——排队期 currentRun 未置位（冷读闸 M1 裁决执法位）
     return (async () => {
-      this.queuedKickCount += 1;
+      const waitingEntry = { seeds: [...seeds], enteredAbortEpoch: this.queuedAbortEpoch };
+      this.waitingKicks.add(waitingEntry);
+      let release: () => void;
       try {
-        const release = await gate.acquire();
-        // —— 取位后重验三查（2026-09-10 全面复盘真缺口修复）——
-        // 等位期间宿主状态可能已迁移；取位结算不能盲信起跑前快照，重验后再起跑。
-        // ① 停摆/中止重验：排队期 dismantle（finish/dispose/subagent 终态停摆
-        //   同置 dismantledValue）或 abort() 记忆（无在飞时记忆位）则零 LLM
-        //   收场：还位 + 种子转 inject 落账（durable 真相在——「随下次启动
-        //   timeline 重播种带入」与 routeMessage 停摆腿同语义；种子落账序在
-        //   起跑后的 message_end——不起跑则必须转 inject 承载）+ aborted 终态
-        //   回执（run 未起跑的诚实终态）。修复前：dismantle 后已排队 run 取位
-        //   照常起跑烧 LLM——issue 预算帽/日池对排队期 run 完全失效。
-        if (this.dismantledValue || this.abortRequestedValue) {
-          this.abortRequestedValue = false;
-          release();
-          this.persistSeedsAsInjected(seeds);
-          return { status: 'aborted' } satisfies RunResult;
-        }
-        // ② 单 run 不变量重验（04 §4「帽下串行不合批」执法位）：另一排队 run
-        //   已先取位起跑（currentRun 已置——真闸件 FIFO 连续移交两位时后者必
-        //   见前者置位）则本批不起 run：种子转 steer 入列（消费位 = 在飞 run
-        //   取件点/尾声 drained 续跑）+ 搭车在飞 run 回执 + 立即还位（本单元
-        //   不占帽——在飞 run 持自己的位）。修复前：帽≥2 下同会话双 run 并发
-        //   起跑——currentRun 被覆写（abort 只达其一）+ durable turn 边界记账
-        //   腐坏。注：enqueue 与在飞 run 尾声 drained 判定间存在极窄微任务窗
-        //   ——若搭车件错过 drained，作搁浅件自愈（下次 idle 输入 consumeBatch
-        //   带入——与 steer 正常搁浅同形）。
-        if (this.currentRun !== undefined) {
-          for (const seed of seeds) {
-            this.enqueueSteer(
-              seed,
-              wakeTriggered ? { backgroundWake: true } : undefined, // 批次级折叠位统一透传（唤醒预算宁多记不漏记）
-            );
-          }
-          const ride = this.currentRun;
-          release();
-          return ride;
-        }
-        try {
-          return await this.launch(seeds, wakeTriggered, backgroundLane);
-        } finally {
-          // run 终态释放位（幂等保护在闸件——release() 双调安全）
-          release();
-        }
+        release = await gate.acquire();
       } finally {
-        this.queuedKickCount -= 1;
+        // 离开等位段即移出台账（只覆盖真正等位段，不覆盖后续 launch 运行期）
+        this.waitingKicks.delete(waitingEntry);
+      }
+      // —— 取位后重验四查（2026-09-10 三查 + 2026-12-04 第 ⓪ 查与纪元化）——
+      // 等位期间宿主状态可能已迁移；取位结算不能盲信起跑前快照，重验后再起跑。
+      // ⓪ 已撤空快速收口（2026-12-04 ACP 彻底收官批 B2）：等位期全部种子已被
+      //   withdrawByDedupeKey 撤回 → 直接还位、零 persistSeedsAsInjected（不在 durable
+      //   留已取消消息）、零 LLM、返 aborted 回执。
+      if (waitingEntry.seeds.length === 0) {
+        release();
+        return { status: 'aborted' } satisfies RunResult;
+      }
+      // ① 停摆/中止重验：排队期 dismantle（finish/dispose/subagent 终态停摆
+      //   同置 dismantledValue）或早于 abort() 入队（queuedAbortEpoch > enteredAbortEpoch）
+      //   则零 LLM 收场：还位 + 剩余种子转 inject 落账（durable 真相在——保 watchdog /
+      //   dismantle 语义不变）+ aborted 终态回执。
+      if (this.dismantledValue || this.queuedAbortEpoch > waitingEntry.enteredAbortEpoch) {
+        release();
+        this.persistSeedsAsInjected(waitingEntry.seeds);
+        return { status: 'aborted' } satisfies RunResult;
+      }
+      // ② 单 run 不变量重验（04 §4「帽下串行不合批」执法位）：另一排队 run
+      //   已先取位起跑（currentRun 已置——真闸件 FIFO 连续移交两位时后者必
+      //   见前者置位）则本批不起 run：剩余种子转 steer 入列（消费位 = 在飞 run
+      //   取件点/尾声 drained 续跑）+ 搭车在飞 run 回执 + 立即还位（本单元
+      //   不占帽——在飞 run 持自己的位）。
+      if (this.currentRun !== undefined) {
+        for (const seed of waitingEntry.seeds) {
+          this.enqueueSteer(
+            seed,
+            wakeTriggered ? { backgroundWake: true } : undefined, // 批次级折叠位统一透传（唤醒预算宁多记不漏记）
+          );
+        }
+        const ride = this.currentRun;
+        release();
+        return ride;
+      }
+      try {
+        return await this.launch(waitingEntry.seeds, wakeTriggered, backgroundLane);
+      } finally {
+        // run 终态释放位（幂等保护在闸件——release() 双调安全）
+        release();
       }
     })();
   }
