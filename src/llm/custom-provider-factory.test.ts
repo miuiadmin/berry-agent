@@ -482,4 +482,11 @@ describe('compat 原型链键名（收官复审扫尾批①）', () => {
       expect(customCompatProblem('openai-completions', { [key]: 1 }), key).toContain('不被支持');
     }
   });
+
+  it('customCompatDomain 对原型链键名回 undefined（白名单外回 undefined 的读面契约——修前查出原型链函数）', () => {
+    for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(customCompatDomain('anthropic-messages', key), key).toBeUndefined();
+      expect(customCompatDomain('openai-completions', key), key).toBeUndefined();
+    }
+  });
 });

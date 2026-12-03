@@ -344,6 +344,16 @@ describe('装机账本读侧（03 §5.4——warn 降级与 installPath 解析�
     });
   });
 
+  it('原型链形插件 id（constructor）：账本缺席仍报「安装记录无此 id」（修前：ledger 下标查出原型链成员——错报「记录格式异常」）', async () => {
+    const fs = memoryFs({
+      '/data/enabled.yaml': enabledYaml('  - id: constructor\n'),
+    });
+    const { options } = rigBoot('/data', { fs });
+    const boot = await bootPlugins(options);
+    expect(boot.report.failed).toHaveLength(1);
+    expect(boot.report.failed[0]!.message).toContain('安装记录无此 id');
+  });
+
   it('installPath 相对/绝对两式解析（相对 join 数据目录；declared-payload 零码形免真盘）', async () => {
     const fs = memoryFs({
       '/data/enabled.yaml': enabledYaml('  - id: acme-rel\n  - id: acme-abs\n'),

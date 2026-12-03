@@ -672,7 +672,10 @@ export function applyEnvelope(state: AppState, env: ClientEnvelope, now: number 
         if (env.kind !== 'display') return state;
         // 名优先（start 已记账）；映射缺席（乱序/重连丢 start）回退 id 不炸——
         // 两形均过 toolFaceZh（集外名直呈兜底——id 不在映射集原样返回）
-        const name = state.toolNames[payload.toolCallId] ?? payload.toolCallId;
+        // 只认自有键（收官复审扫尾批冷读清偿）：toolCallId 由模型侧生成——撞原型链名时不得查出成员当工具名
+        const name = Object.hasOwn(state.toolNames, payload.toolCallId)
+          ? (state.toolNames[payload.toolCallId] ?? payload.toolCallId)
+          : payload.toolCallId;
         // 尾行账落账（挖掘 37 轮件 2）：载荷经 lastPreviewLineOf 取文（string 档
         // 倒扫末条非空行——与 TUI 直显面语义分立）；null 文本缺席不落账（不清
         // 已有好预览）；落账即 latest-wins 改指（幂等键 = toolCallId 本身，同 id
@@ -695,7 +698,10 @@ export function applyEnvelope(state: AppState, env: ClientEnvelope, now: number 
         if (state.messages.some((m) => m.key === key)) return state; // 幂等（重发防御）
         // 名优先同 update；终结出账（映射有界——同 id 迟到 update 回退 id）；
         // 终结行动词走 toolFaceZh（V-0 注⑤跨通道对端）
-        const name = state.toolNames[payload.toolCallId] ?? payload.toolCallId;
+        // 只认自有键（收官复审扫尾批冷读清偿，与 update 分支同律）
+        const name = Object.hasOwn(state.toolNames, payload.toolCallId)
+          ? (state.toolNames[payload.toolCallId] ?? payload.toolCallId)
+          : payload.toolCallId;
         const { [payload.toolCallId]: _removed, ...toolNames } = state.toolNames;
         // 尾行出账（挖掘 37 轮件 2——与 toolNames 同事件同序）：delete 预览账；
         // 择一单键 ===id → 置 null 撤尾行（不回退其他在飞条目——latest-wins

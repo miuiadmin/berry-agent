@@ -74,7 +74,9 @@ export function buildChildEnv(
       }
       continue;
     }
-    const value = hostEnv[name];
+    // 只认自有键（收官复审扫尾批冷读清偿）：allow 名单项撞原型链名（constructor 等）时不得把宿主原型成员
+    // 拷进子进程 env
+    const value = Object.hasOwn(hostEnv, name) ? hostEnv[name] : undefined;
     if (value !== undefined) env[name] = value;
   }
   // 面二：set 显式注入（deny 同样封死——防内部调用方绕白名单塞凭证）。

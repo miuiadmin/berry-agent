@@ -38,6 +38,11 @@ describe('buildChildEnv env 白名单', () => {
     expect(Object.keys(env)).toEqual(['HOME']);
   });
 
+  it('allow 名单项撞原型链名（constructor / toString）：宿主无此变量即不拷（修前：下标查出原型链成员拷进子进程 env）', () => {
+    const env = buildChildEnv({ allow: ['constructor', 'toString'] }, HOST_ENV);
+    expect(Object.keys(env)).toEqual([]);
+  });
+
   it('set 显式注入', () => {
     const env = buildChildEnv({ set: { BERRY_AGENT_TASK: '42' } }, HOST_ENV);
     expect(env.BERRY_AGENT_TASK).toBe('42');

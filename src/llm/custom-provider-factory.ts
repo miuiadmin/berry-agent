@@ -267,7 +267,9 @@ export function customCompatDomain(
   protocol: CustomProviderProtocol,
   key: string,
 ): 'boolean' | 'number' | readonly string[] | undefined {
-  return (protocol === 'anthropic-messages' ? ANTHROPIC_COMPAT_SCHEMA : OPENAI_COMPAT_SCHEMA)[key];
+  // 只认自有键（收官复审扫尾批冷读清偿）：白名单外回 undefined 是本读面的契约——原型链键名不得查出函数
+  const schema = protocol === 'anthropic-messages' ? ANTHROPIC_COMPAT_SCHEMA : OPENAI_COMPAT_SCHEMA;
+  return Object.hasOwn(schema, key) ? schema[key] : undefined;
 }
 
 /**

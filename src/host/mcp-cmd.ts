@@ -143,7 +143,9 @@ export async function runMcpManageEntry(sub: McpManageSub, options: McpManageEnt
       err(read.message);
       return 1;
     }
-    if (read.servers[sub.name] !== undefined) {
+    // 只认自有键（收官复审扫尾批冷读清偿）：服务器名词法允许 constructor / toString——普通对象下标
+    // 查出原型链成员会把空配置误判「已登记」
+    if (Object.hasOwn(read.servers, sub.name)) {
       err(`服务器名 "${sub.name}" 已登记——先 berry mcp remove ${sub.name} 再改（不静默覆盖）`);
       return 1;
     }
@@ -163,7 +165,8 @@ export async function runMcpManageEntry(sub: McpManageSub, options: McpManageEnt
     err(read.message);
     return 1;
   }
-  if (read.servers[sub.name] === undefined) {
+  // 只认自有键（收官复审扫尾批冷读清偿）：缺席判定同理——原型链成员会骗过「未登记」拦截而误写空配置
+  if (!Object.hasOwn(read.servers, sub.name)) {
     err(`服务器名 "${sub.name}" 未登记——berry mcp list 查看现有清单`);
     return 1;
   }

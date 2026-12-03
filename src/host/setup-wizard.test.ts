@@ -203,6 +203,13 @@ describe('runSetupWizard 分桶选单', () => {
     await runSetupWizard(deps);
     expect(recorded.selects[0]?.preselect).toBe('official:openai');
   });
+
+  it('currentProvider 为原型链形 id（constructor）且自定义桶无此渠道 → 不预选（修前：下标查出原型链成员——伪预选 custom:constructor）', async () => {
+    const { prompter, recorded } = makePrompter({ select: [undefined] });
+    const { deps } = makeDeps(prompter, { currentProvider: 'constructor' });
+    await runSetupWizard(deps);
+    expect(recorded.selects[0]?.preselect).toBeUndefined();
+  });
 });
 
 describe('runSetupWizard 官方腿（明文 + 落行 + 探针）', () => {
@@ -437,6 +444,19 @@ describe('runSetupWizard 自定义渠道新建腿', () => {
       // 好形通过 → 流程继续到保存（零写由 confirm 拒保全——中断在 headers 问）
       expect(log.savedBindings).toEqual([]); // confirm 全拒零写
     }
+  });
+
+  it('渠道 id 为原型链形（constructor）且自定义桶无此渠道 → 一次通过不重问（修前：下标查出原型链成员——误报「已存在」）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', 'openai-completions'],
+      text: ['constructor', 'https://gw.test/v1', 'sk-live', 'g1', ''],
+      confirm: [false, true, true, false, false],
+    });
+    const { deps, log } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    const idTexts = recorded.texts.filter((t) => t.title === '渠道 id');
+    expect(idTexts).toHaveLength(1);
+    expect(log.savedBindings).toEqual([]); // confirm 全拒零写
   });
 
   it('Base URL 坏形（非 http(s) 开头）→ 重问当前步（R-3 翻裁——hint 点名须 http(s)，二次好形通过）', async () => {

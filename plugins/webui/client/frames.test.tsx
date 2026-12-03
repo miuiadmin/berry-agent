@@ -212,6 +212,18 @@ describe('frames 工具族与状态行', () => {
     expect(state.messages[state.messages.length - 1]?.text).toContain('t-x');
   });
 
+  it('乱序帧 toolCallId 撞原型链名（constructor）：update 状态行回退 id 本身，不把原型链成员当工具名（修前红）', () => {
+    let state = initialAppState;
+    state = applyEnvelope(state, display({ type: 'tool_execution_update', toolCallId: 'constructor', update: '早' }));
+    expect(state.status).toBe('⚙ constructor …');
+  });
+
+  it('乱序帧 toolCallId 撞原型链名（constructor）：end 终结行回退 id 本身（修前红）', () => {
+    let state = initialAppState;
+    state = applyEnvelope(state, session({ type: 'tool_execution_end', toolCallId: 'constructor', result: {} }));
+    expect(state.messages[state.messages.length - 1]?.text).toContain('constructor');
+  });
+
   it('多工具并发：各自 id→名映射不串（end 只出账自己）', () => {
     let state = initialAppState;
     state = applyEnvelope(

@@ -229,7 +229,7 @@ export async function runSetupWizard(deps: SetupWizardDeps): Promise<void> {
     deps.currentProvider !== undefined
       ? deps.providers.some((info) => info.id === deps.currentProvider)
         ? `${OFFICIAL_PREFIX}${deps.currentProvider}`
-        : deps.customChannels[deps.currentProvider] !== undefined
+        : Object.hasOwn(deps.customChannels, deps.currentProvider) // 只认自有键（收官复审扫尾批冷读清偿）：渠道 id 词法允许 constructor
           ? `${CUSTOM_PREFIX}${deps.currentProvider}`
           : undefined
       : undefined;
@@ -417,7 +417,9 @@ async function customFormLeg(
         idHint = `「${trimmedId}」与内置渠道重名——换一个；重输或 esc 退出`;
         continue;
       }
-      if (deps.customChannels[trimmedId] !== undefined) {
+      // 只认自有键（收官复审扫尾批冷读清偿）：渠道 id 词法允许 constructor——普通对象下标查出原型链成员
+      // 会把全新 id 误报「已存在」
+      if (Object.hasOwn(deps.customChannels, trimmedId)) {
         idHint = `「${trimmedId}」已存在——选单里可编辑该渠道，或换个 id；重输或 esc 退出`;
         continue;
       }
