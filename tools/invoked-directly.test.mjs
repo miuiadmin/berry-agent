@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process';
 const TOOLS_DIR = dirname(fileURLToPath(import.meta.url));
 const HELPER = join(TOOLS_DIR, 'invoked-directly.mjs');
 
-/** 八个带 CLI 面的工具脚本（闭集——新增带 CLI 面的工具脚本须入此册并改用守卫件） */
+/** 九个带 CLI 面的工具脚本（闭集——新增带 CLI 面的工具脚本须入此册并改用守卫件） */
 const CLI_TOOLS = [
   'mark-bin-executable.mjs',
   'check-mock-targets.mjs',
@@ -28,6 +28,7 @@ const CLI_TOOLS = [
   'gate-ledger-report.mjs',
   'generate-api-decls.mjs',
   'release.mjs',
+  'check-public-docs.mjs',
 ];
 
 /**
@@ -218,7 +219,7 @@ describe('invokedDirectly 行为腿（工具脚本接线形对照——真身路
 });
 
 describe('静态锁：工具脚本入口守卫单源', () => {
-  it('八个带 CLI 面的工具脚本一律用守卫件（闭集点名——防再长出旧式写法）：零相对 import 的四个走真身路径加载形，其余四个走静态 import', () => {
+  it('九个带 CLI 面的工具脚本一律用守卫件（闭集点名——防再长出旧式写法）：零相对 import 的四个走真身路径加载形，其余五个走静态 import', () => {
     for (const name of CLI_TOOLS) {
       const text = readFileSync(join(TOOLS_DIR, name), 'utf8');
       expect(text, name).toMatch(/invokedDirectly\(import\.meta\.url\)/);

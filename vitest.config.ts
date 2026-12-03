@@ -58,6 +58,7 @@ export default defineConfig({
             'tools/check-api.test.mjs',
             'tools/check-hook-coverage.test.mjs',
             'tools/check-mock-targets.test.mjs',
+            'tools/check-public-docs.test.mjs',
             'tools/check-topology.test.mjs',
             'tools/check-vocab.test.mjs',
             'tools/install-scripts.test.mjs',

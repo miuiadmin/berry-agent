@@ -39,7 +39,7 @@ npm install
 ```bash
 npm run typecheck       # 门禁一：tsc --noEmit（root + SDK 包测试配置 + webui 客户端三段）
 npm test                # 门禁二：vitest run
-npm run lint:topology   # 门禁三：模块 DAG 边表 + API 治理面 + 词汇查项 + 钩子覆盖门禁
+npm run lint:topology   # 门禁三：模块 DAG 边表 + API 治理面 + 词汇查项 + 钩子覆盖门禁 + 公开文档结构查项
 npm run format:check    # 门禁四：prettier 检查
 ```
 
@@ -52,6 +52,8 @@ npm run build:sdk       # SDK 包独立构建（packages/berry-agent-sdk）
 注意构建链序制：**禁止单独倒跑 `build:webui`**（vite `emptyOutDir` 会抹掉 tsc 产物——必须整链 `npm run build`）。
 
 链尾的 bin 可执行位一步：构建链恒清 `dist/`，入口脚本每次都是新建，`tsc` 以缺省建文件模式落盘（umask 022 即 0644，与源文件模式无关——不带可执行位）。npm 装机形态由安装期在建 bin 链接时补一次位；`npm link` 形态下重建 `dist/` 后不再有人补——所以构建链自己钉上（`tools/mark-bin-executable.mjs`：bin 目标不在 `dist/` 内、缺席或不是普通文件即构建红）。经 `npm link` 使用时，重建后命令直接可用。
+
+**公开文档结构查项**（门禁三链尾）：`tools/check-public-docs.mjs` 逐篇检查 `docs/*.md`——一级标题恰一个、二级小节不重复、无合并冲突标记、代码围栏成对、表格各行与表头列数一致、`json` 围栏块可解析。来由是一次合并冲突处置错误把一份公开文档截断重写，评审与 CI 都没有查项可拦。只查结构，不查措辞与时态（那是词汇查项的射程）。
 
 **门禁命中台账（可选道——不是第五门禁）**：`npm run gates:ledger` 包装四门禁、只记 error 级红跑至 `.gates-hits.jsonl`（gitignored——绿跑零落账零建文件）；`npm run gates:ledger:report` 复算分布表（窗口 `--since`）。旁路观测道：不动任何既有 script、门禁判定不因它改变。
 

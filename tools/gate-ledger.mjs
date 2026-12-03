@@ -22,7 +22,7 @@
  *     记录」；且级联红（typecheck 红 → test 大概率同因红）一跑多行会灌账，正是
  *     台账要防的噪声。退出码 = 首个失败门禁的退出码——与
  *     `npm run typecheck && npm test && ...` 链语义一致，全绿 0。
- *   - 门禁腿内分全跑：typecheck 三支 tsc、lint:topology 四支 check-* 各自独立
+ *   - 门禁腿内分全跑：typecheck 三支 tsc、lint:topology 五支 check-* 各自独立
  *     跑完（不复制 && 短路）。理由：台账目的是分布统计，短路会系统性漏记后支
  *     的命中（如 check-topology 红时 check-vocab 的命中不该丢）；各支都是只读
  *     检查器、无副作用，全跑安全。腿的退出码仍取腿内**首个**失败支的退出码
@@ -156,7 +156,7 @@ export function parseTestIds(stepResults) {
 }
 
 /**
- * lint:topology 腿解析：四支 check-* 各自跑，失败的支记「脚本名 + 该支输出中
+ * lint:topology 腿解析：五支 check-* 各自跑，失败的支记「脚本名 + 该支输出中
  * 非空行前 5 条」为 ids。为什么这么粗：check-* 输出目前是判据文案不带规则 ID
  * （规则 ID 化是后续增量，立题档明示不做前置）——「脚本 × 输出行」是首版能拿
  * 到的最细粒度；截前 5 行防单支长输出灌爆一行台账。
@@ -231,6 +231,7 @@ export const GATES = [
       { label: 'check-api', cmd: 'node', args: ['tools/check-api.mjs'] },
       { label: 'check-vocab', cmd: 'node', args: ['tools/check-vocab.mjs'] },
       { label: 'check-hook-coverage', cmd: 'node', args: ['tools/check-hook-coverage.mjs'] },
+      { label: 'check-public-docs', cmd: 'node', args: ['tools/check-public-docs.mjs'] },
     ],
     parseIds: parseLintIds,
   },

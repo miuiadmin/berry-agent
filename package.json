@@ -48,7 +48,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p packages/berry-agent-sdk/tsconfig.test.json && tsc -p tsconfig.webui-client.json",
     "test": "vitest run",
-    "lint:topology": "node tools/check-topology.mjs && node tools/check-api.mjs && node tools/check-vocab.mjs && node tools/check-hook-coverage.mjs",
+    "lint:topology": "node tools/check-topology.mjs && node tools/check-api.mjs && node tools/check-vocab.mjs && node tools/check-hook-coverage.mjs && node tools/check-public-docs.mjs",
     "format": "prettier --write \"src/**/*.{ts,tsx,css,html}\" \"plugins/**/*.{ts,tsx,css,html}\" \"packages/berry-agent-sdk/**/*.ts\" \"tools/**/*.mjs\" \"tools/**/*.ts\" \"vite.config.ts\" \"vitest.config.ts\"",
     "gates:ledger": "node tools/gate-ledger.mjs",
     "gates:ledger:report": "node tools/gate-ledger-report.mjs",
