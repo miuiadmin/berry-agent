@@ -112,9 +112,18 @@ describe('parseInline 行内解析', () => {
 /* ---------------- 链接 href 与裸 URL 标注（挖掘 36 轮〔5〕OSC-8） ---------------- */
 
 describe('parseInline 链接 href + 裸 URL 标注（OSC-8 元数据——呈现零变）', () => {
-  it('mailto 等非 web scheme 拒链：href 缺席 underline 保持（诚实不链）', () => {
-    expect(parseInline('[邮件](mailto:a@b.c)')).toEqual([{ text: '邮件', underline: true }]);
-    expect(parseInline('[本机](file:///tmp/x)')).toEqual([{ text: '本机', underline: true }]);
+  it('非 web scheme 不链但显目标（2026-12-03 R105 ② 翻档——07 篇 L274「mailto 等非 web scheme label 不 underline + 后缀 ` (dest)`」）：href 缺席、目标 link 样式', () => {
+    expect(parseInline('[邮件](mailto:a@b.c)')).toEqual([
+      { text: '邮件 (' },
+      { text: 'mailto:a@b.c', underline: true },
+      { text: ')' },
+    ]);
+    // file:// 属本地路径族：label 无样式无 href + ` (` + 目标 code 样式 + `)`（无 cwd 不相对化）
+    expect(parseInline('[本机](file:///tmp/x)')).toEqual([
+      { text: '本机 (' },
+      { text: '/tmp/x', code: true },
+      { text: ')' },
+    ]);
   });
 
   it('链接 URL 控制字节消毒（\\x07/\\x1b 剥除——OSC 载荷注入防御）', () => {
@@ -126,10 +135,10 @@ describe('parseInline 链接 href + 裸 URL 标注（OSC-8 元数据——呈现
     ]);
   });
 
-  it('裸 URL 后注：非链文本段内 https?:// 游程切出（尾随 ASCII 标点留 plain）', () => {
+  it('裸 URL 后注：非链文本段内 https?:// 游程切出（尾随 ASCII 标点留 plain；R105 ② 子段 underline 位真）', () => {
     expect(parseInline('见 https://example.com/a. 后续')).toEqual([
       { text: '见 ' },
-      { text: 'https://example.com/a', href: 'https://example.com/a' },
+      { text: 'https://example.com/a', href: 'https://example.com/a', underline: true },
       { text: '. 后续' },
     ]);
   });
@@ -138,16 +147,19 @@ describe('parseInline 链接 href + 裸 URL 标注（OSC-8 元数据——呈现
     // 'F_(x)' 的 '(' 在 URL 体内有配对 ')'——内层 ')' 属 URL；最外层 ')' 无配对 '(' → 落 plain
     expect(parseInline('(https://a.com/wiki/F_(x))')).toEqual([
       { text: '(' },
-      { text: 'https://a.com/wiki/F_(x)', href: 'https://a.com/wiki/F_(x)' },
+      { text: 'https://a.com/wiki/F_(x)', href: 'https://a.com/wiki/F_(x)', underline: true },
       { text: ')' },
     ]);
   });
 
   it('中文尾随标点剥离（，。等 CJK 尾随集）', () => {
-    expect(parseInline('https://a.com，')).toEqual([{ text: 'https://a.com', href: 'https://a.com' }, { text: '，' }]);
+    expect(parseInline('https://a.com，')).toEqual([
+      { text: 'https://a.com', href: 'https://a.com', underline: true },
+      { text: '，' },
+    ]);
     expect(parseInline('查 https://a.com/b。')).toEqual([
       { text: '查 ' },
-      { text: 'https://a.com/b', href: 'https://a.com/b' },
+      { text: 'https://a.com/b', href: 'https://a.com/b', underline: true },
       { text: '。' },
     ]);
   });
@@ -158,16 +170,16 @@ describe('parseInline 链接 href + 裸 URL 标注（OSC-8 元数据——呈现
     ]);
   });
 
-  it('code 段裸 URL 照注（词法域分立只及代码块——行内 code 保 href 呈现零变）', () => {
-    expect(parseInline('`https://a.com`')).toEqual([{ text: 'https://a.com', code: true, href: 'https://a.com' }]);
+  it('code 段裸 URL 不注（2026-12-03 R105 ② 翻档——07 篇 L274「裸 URL 子段 underline（code 段内不加，翻上句『行内 code 段照注』）」）', () => {
+    expect(parseInline('`https://a.com`')).toEqual([{ text: 'https://a.com', code: true }]);
   });
 
   it('一段多裸 URL：逐个切出保序（游程扫描不重不漏）', () => {
     expect(parseInline('a https://x.com/1 b https://y.com/2 c')).toEqual([
       { text: 'a ' },
-      { text: 'https://x.com/1', href: 'https://x.com/1' },
+      { text: 'https://x.com/1', href: 'https://x.com/1', underline: true },
       { text: ' b ' },
-      { text: 'https://y.com/2', href: 'https://y.com/2' },
+      { text: 'https://y.com/2', href: 'https://y.com/2', underline: true },
       { text: ' c' },
     ]);
   });
@@ -317,12 +329,17 @@ describe('parseMarkdown 块解析', () => {
     expect(parseMarkdown('标题\n----')).toEqual([{ type: 'heading', level: 2, spans: [{ text: '标题' }] }]);
   });
 
-  it('setext 多内容行段落折叠（软换行 join 空格——flushParagraph 同式）', () => {
-    expect(parseMarkdown('首行\n次行\n---')).toEqual([{ type: 'heading', level: 2, spans: [{ text: '首行 次行' }] }]);
+  it('setext 多内容行标题：源行界以硬换行承载、不再 join 空格（2026-12-03 R100 ① 翻档——07 篇 L211 3c 规范先行「解析层段落块携源行数组不再 join」）', () => {
+    // 修前 { spans: [{ text: '首行 次行' }] }（软换行 join 空格）；现 `\n` 承载源行界、layoutParts 遇 LF 开新视觉行
+    expect(parseMarkdown('首行\n次行\n---')).toEqual([{ type: 'heading', level: 2, spans: [{ text: '首行\n次行' }] }]);
   });
 
-  it('setext 单横线短下划线同翻 H2（CommonMark setext 下划线无最短长——语义钉）', () => {
-    expect(parseMarkdown('段落\n-')).toEqual([{ type: 'heading', level: 2, spans: [{ text: '段落' }] }]);
+  it('setext 下划线守卫（2026-12-03 R102 ④ 翻档——07 篇 L196 ⑨ 3c 规范先行「下划线行若为合法空列表标记不翻标题」）：单横线 `-` 是空列表项；`--` 仍翻 H2', () => {
+    // 修前：两形皆 heading level 2（setext 下划线无最短长语义钉）
+    expect(parseMarkdown('段落\n-')).toEqual([
+      { type: 'paragraph', lines: [[{ text: '段落' }]] },
+      { type: 'list-item', ordered: false, marker: '•', indent: 0, loose: true, children: [] },
+    ]);
     expect(parseMarkdown('段落\n--')).toEqual([{ type: 'heading', level: 2, spans: [{ text: '段落' }] }]);
   });
 
@@ -519,17 +536,18 @@ describe('MarkdownDoc 渲染', () => {
     expect(grid.getCell(0, 2)?.style.fg).toBe(colorRgb('#f38ba8'));
     expect(grid.getCell(0, 0)?.style.bold).toBe(true);
     expect(grid.getCell(0, 0)?.style.underline).toBe(true);
-    // 无序标记 '- ' 染 listMarker（修前零样式）；项正文不着色
-    expect(readRow(grid, 2, 30)).toBe('- 无序');
+    // 无序标记 `• ` 染 listMarker（R102 ① 翻档——`- ` 形退役；修前零样式）
+    expect(readRow(grid, 2, 30)).toBe('• 无序');
     expect(grid.getCell(2, 0)?.style.fg).toBe(colorRgb('#94e2d5'));
     expect(grid.getCell(2, 2)?.style.fg).toBeUndefined();
-    // 有序标记：起始号照源（3 非重编号 1）、几何维持右对齐两位（R08 只改色不改形——L196 ⑨ 右对齐句仍现行）
-    expect(readRow(grid, 3, 30)).toBe(' 3. 有序');
-    expect(grid.getCell(3, 1)?.style.fg).toBe(ansiColor(12)); // 数字位 LightBlue 色板位（修前 = link 键 14）
-    expect(grid.getCell(3, 2)?.style.fg).toBe(ansiColor(12)); // 标点位同染
-    expect(grid.getCell(3, 4)?.style.fg).toBeUndefined(); // 项正文不染
-    // 两位数与原标点 ')' 形照常（几何/标点不随 R08 改）
-    expect(readRow(grid, 4, 30)).toBe('10) 括号');
+    // 有序标记：起始号照源（3 非重编号 1）；R102 ② 翻档——`{:width$}. `（depth 1 单数字
+    // 无前导空格；右对齐两位退役），LightBlue 色板位维持
+    expect(readRow(grid, 3, 30)).toBe('3. 有序');
+    expect(grid.getCell(3, 0)?.style.fg).toBe(ansiColor(12)); // 数字位 LightBlue 色板位
+    expect(grid.getCell(3, 1)?.style.fg).toBe(ansiColor(12)); // 句点位同染
+    expect(grid.getCell(3, 3)?.style.fg).toBeUndefined(); // 项正文不染
+    // 两位数照常；原标点 ')' 归一 '. '（R102 ②）
+    expect(readRow(grid, 4, 30)).toBe('10. 括号');
     expect(grid.getCell(4, 0)?.style.fg).toBe(ansiColor(12));
   });
 
@@ -639,8 +657,8 @@ describe('MarkdownDoc 渲染', () => {
     expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.quoteText); // '> ' 前缀仍基色
     // 引用内空行 = 子块分隔（blockGap 空行行同 '> ' 前缀——结构分隔非空 span 行）
     expect(readRow(grid, 1, 30)).toBe('>');
-    // list-item 子块：渲染层 '- ' 前缀重建（解析位剥离）+ 标记 listMarker 键（R08）
-    expect(readRow(grid, 2, 30)).toBe('> - 项一');
+    // list-item 子块：渲染层 `• ` 前缀重建（解析位剥离；R102 ① 翻档）+ 标记 listMarker 键（R08）
+    expect(readRow(grid, 2, 30)).toBe('> • 项一');
     expect(grid.getCell(2, 2)?.style.fg).toBe(DEFAULT_THEME.listMarker);
     expect(grid.getCell(2, 4)?.style.fg).toBe(DEFAULT_THEME.quoteText); // 项正文基色贯通
   });
@@ -673,42 +691,46 @@ describe('MarkdownDoc 渲染', () => {
     const all = [0, 1, 2, 3, 4].map((r) => readRow(grid, r, 20)).join('\n');
     expect(all).not.toContain('```md'); // 栅栏行删（解包重入）
     expect(all).toContain('━'); // 真表格在场
-    expect(readRow(grid, 4, 20)).toBe('> 后文'); // 解包后段落子块
-    // 闭栏即体末行（条件④不过——体 join 无尾随换行）→ 照旧 code 子块
+    // 解包后的后续散文行（2026-12-03 R103 ① 翻档：GFM 表体连续律——单列表的无竖线行
+    // 并入表体为数据行〔Codex 仅 column_count > 1 才剥 spillover 伪行〕；修前为段落子块 '> 后文'）
+    expect(readRow(grid, 4, 20)).toBe('>  后文');
+    // 定稿路径不设条件④（2026-12-03 R100 ③ 翻档——MarkdownDoc.of eofClosed=true）：
+    // 闭栏即体末行（体 join 无尾随换行）的引用内围栏同解包成表格子块（修前照旧 code
+    // 子块——条件④只辖流式增量帧，见 streaming.test「引用 code 尾子块恒不稳」）
     const keep = renderDoc(MarkdownDoc.of('> ```md\n> | a |\n> | --- |\n> ```'), 20);
-    expect([0, 1].map((r) => readRow(keep, r, 20)).join('\n')).not.toContain('━');
+    expect([0, 1].map((r) => readRow(keep, r, 20)).join('\n')).toContain('━');
   });
 
-  it('R-3 列表：每层 4 列缩进 + 无序全深度统一 `- `（BULLET_LADDER 轮换退役）；多行项后补空行（R31 容器化后嵌套项随父项成多行项）', () => {
+  it('R-3 列表：每层 4 列缩进 + 无序全深度统一 `• `（2026-12-03 R102 ① 翻档——`- ` 形退役；BULLET_LADDER 轮换退役）；多行项后补空行（R31 容器化后嵌套项随父项成多行项）', () => {
     const grid = renderDoc(MarkdownDoc.of('- 一层\n    - 嵌套\n- 回层'), 30);
-    expect(readRow(grid, 0, 30)).toBe('- 一层');
-    expect(readRow(grid, 1, 30)).toBe('    - 嵌套'); // 4 列缩进（修前 2 空格源文即一层 + ◦）
+    expect(readRow(grid, 0, 30)).toBe('• 一层');
+    expect(readRow(grid, 1, 30)).toBe('    • 嵌套'); // 4 列缩进（修前 2 空格源文即一层 + ◦）
     expect(readRow(grid, 2, 30)).toBe(''); // 父项 2 视觉行 → 与下一项之间补 1 空行（紧凑列表律）
-    expect(readRow(grid, 3, 30)).toBe('- 回层');
+    expect(readRow(grid, 3, 30)).toBe('• 回层');
   });
 
-  it('R-3 有序列表：marker 数字右对齐两位 + listMarkerOrdered 键色（R08——LightBlue 色板位，修前 link 键）', () => {
+  it('R-3 有序列表：marker `{:width$}. `——depth 1 单数字无前导空格（2026-12-03 R102 ② 翻档：右对齐两位退役）+ listMarkerOrdered 键色（R08——LightBlue 色板位）', () => {
     const grid = renderDoc(MarkdownDoc.of('1. 甲\n10. 丙'), 30);
-    expect(readRow(grid, 0, 30)).toBe(' 1. 甲'); // 单位数字 padStart 右对齐
-    expect(readRow(grid, 1, 30)).toBe('10. 丙'); // 两位数字自然对齐（正文列恒 col 3）
-    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // pad 空格随 marker 整串同染（空格前景不可见——单游程）
-    expect(grid.getCell(0, 1)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // 数字位
+    expect(readRow(grid, 0, 30)).toBe('1. 甲'); // 修前 ' 1. 甲'（单位数字 padStart 右对齐）
+    expect(readRow(grid, 1, 30)).toBe('10. 丙'); // 两位数字自然形（正文列随标记宽）
+    expect(grid.getCell(0, 0)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // 数字位
+    expect(grid.getCell(0, 1)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered); // 句点位
     expect(DEFAULT_THEME.listMarkerOrdered).toEqual(ansiColor(12)); // 全档直通色板位（16 档缺省主题即 12）
     expect(grid.getCell(1, 1)?.style.fg).toBe(DEFAULT_THEME.listMarkerOrdered);
-    expect(grid.getCell(0, 4)?.style.fg).toBeUndefined(); // 正文不着色
+    expect(grid.getCell(0, 3)?.style.fg).toBeUndefined(); // 正文不着色
   });
 
   it('R-3 紧凑列表律收窄：多行项与下一项之间补 1 空行（源文紧凑亦补）、相邻单行项维持紧凑', () => {
     // 源文紧凑（项间无空行）但首项折成 2 视觉行 → 项间补空行（呈现层统一——与 tight/loose 无关）
     const grid = renderDoc(MarkdownDoc.of('- 首项内容很长需要\n- 次项'), 10);
-    expect(readRow(grid, 0, 10)).toBe('- 首项内容'); // 前缀 2 + body 8 = 4 字
+    expect(readRow(grid, 0, 10)).toBe('• 首项内容'); // 前缀 2 + body 8 = 4 字
     expect(readRow(grid, 1, 10)).toBe('  很长需要'); // 续行对齐前缀宽 2
     expect(readRow(grid, 2, 10)).toBe(''); // 多行项后补 1 空行
-    expect(readRow(grid, 3, 10)).toBe('- 次项');
+    expect(readRow(grid, 3, 10)).toBe('• 次项');
     // 相邻单行项维持紧凑零空行（loose 松散位消费退役——源文空行隔项也紧凑）
     const singleLine = renderDoc(MarkdownDoc.of('- 甲\n\n- 乙'), 20);
-    expect(readRow(singleLine, 0, 20)).toBe('- 甲');
-    expect(readRow(singleLine, 1, 20)).toBe('- 乙'); // 源文空行隔开也零空距（收窄）
+    expect(readRow(singleLine, 0, 20)).toBe('• 甲');
+    expect(readRow(singleLine, 1, 20)).toBe('• 乙'); // 源文空行隔开也零空距（收窄）
     expect(singleLine.rows).toBe(2);
   });
 
@@ -783,7 +805,7 @@ describe('R31 列表项容器化（续行悬挂缩进 = 标记宽；项内段落
 
   it('续行归属：缩进 ≥ 标记宽的行归入该项（软换行新视觉行、悬挂缩进 = 标记宽 2）', () => {
     // 修前续行脱项成顶层段落 + 前后各一空行（markdown-016 根因：LIST_RE 单行块）
-    expect(rows('- item one\n  continued here', 30)).toEqual(['- item one', '  continued here']);
+    expect(rows('- item one\n  continued here', 30)).toEqual(['• item one', '  continued here']); // R102 ①：`• `
     const [item] = parseMarkdown('- item one\n  continued here');
     expect(item).toEqual({
       type: 'list-item',
@@ -819,35 +841,35 @@ describe('R31 列表项容器化（续行悬挂缩进 = 标记宽；项内段落
   });
 
   it('项内多段：空行后的缩进续段归属该项，段间 1 空行、续段缩进 = 标记宽（markdown-018）', () => {
-    expect(rows('- a\n\n  b', 30)).toEqual(['- a', '', '  b']);
-    expect(rows('2. Second\n\n   second para', 30)).toEqual([' 2. Second', '', '    second para']);
+    expect(rows('- a\n\n  b', 30)).toEqual(['• a', '', '  b']);
+    expect(rows('2. Second\n\n   second para', 30)).toEqual(['2. Second', '', '   second para']); // R102 ②：标记宽 3
   });
 
   it('项内代码块：围栏按容器缩进（= 标记宽）、代码块前后各 1 空行、兄弟项保空行（金样 list_item_after_code_block_keeps_blank_separator）', () => {
-    // 金样：`1. First:` / 空 / `   fn first() {}` / 空 / `2. Second:`——berry 有序标记宽 4（padStart 两位）
+    // 金样：`1. First:` / 空 / `   fn first() {}` / 空 / `2. Second:`——有序标记宽 3（R102 ② 起无前导对齐位）
     expect(rows('1. First:\n\n   ```\n   fn first() {}\n   ```\n\n2. Second:', 30)).toEqual([
-      ' 1. First:',
+      '1. First:',
       '',
-      '    fn first() {}',
+      '   fn first() {}',
       '',
-      ' 2. Second:',
+      '2. Second:',
     ]);
     // 体行零源缩进（LLM 常见形——围栏行自带缩进、体行顶格）：缩进取自容器标记宽而非源缩进（markdown-021）
-    expect(rows('- a\n\n  ```\n  const x = 1;\n  ```', 30)).toEqual(['- a', '', '  const x = 1;']);
+    expect(rows('- a\n\n  ```\n  const x = 1;\n  ```', 30)).toEqual(['• a', '', '  const x = 1;']);
     // 首块即代码块不垫空行（codex start_codeblock first_item_block）
-    expect(rows('- ```\n  x\n  ```', 30)).toEqual(['- x']);
+    expect(rows('- ```\n  x\n  ```', 30)).toEqual(['• x']);
   });
 
   it('三层嵌套：每层 4 列缩进、续行与子块悬挂 = 本层标记宽', () => {
-    expect(rows('- a\n  - b\n    - c\n- d', 40)).toEqual(['- a', '    - b', '        - c', '', '- d']);
+    expect(rows('- a\n  - b\n    - c\n- d', 40)).toEqual(['• a', '    • b', '        • c', '', '• d']);
     // 2 空格 / 3 空格子项不再压平（CommonMark「子项缩进 ≥ 父标记宽即嵌套」——与源缩进无关）
     expect(parseMarkdown('- a\n  - b\n- c').map((b) => (b as { indent: number }).indent)).toEqual([0, 0]);
     expect(parseMarkdown('1. a\n   - b\n2. c').map((b) => (b as { indent: number }).indent)).toEqual([0, 0]);
   });
 
   it('有序与无序混排：嵌套无序项挂在有序项下、标记列 = 4 列网格', () => {
-    expect(rows('1. a\n   - x\n2. b', 30)).toEqual([' 1. a', '    - x', '', ' 2. b']);
-    expect(rows('- a\n   1. y', 30)).toEqual(['- a', '     1. y']); // 有序子项「 N. 」宽 4：网格 4 − 父悬挂 2 = 2 空格
+    expect(rows('1. a\n   - x\n2. b', 30)).toEqual(['1. a', '    • x', '', '2. b']);
+    expect(rows('- a\n   1. y', 30)).toEqual(['• a', '    1. y']); // 有序子项 depth 2：width 5 = 4 列网格 + `1. `（R102 ②）
   });
 
   it('多行项续段金样（multiline_finding_items_are_separated）：项内续段缩进 = 标记宽、段间与项间空行', () => {
@@ -856,26 +878,27 @@ describe('R31 列表项容器化（续行悬挂缩进 = 标记宽；项内段落
     expect(rows(text, 60)).toEqual([
       'Findings',
       '',
-      ' 1. Correctness issue: the parser misreads the tail.',
+      '1. Correctness issue: the parser misreads the tail.',
       '',
-      '    In next_prompt_suggestion.rs, the match arm is', // 行内 code 不加定界反引号（R08 连带件——并入后与主题泳道合流）
-      '    unreachable.',
+      '   In next_prompt_suggestion.rs, the match arm is', // 行内 code 不加定界反引号（R08 连带件）；续段缩进 = 标记宽 3（R102 ②）
+      '   unreachable.',
       '',
-      '    Minimal correction: drop the guard.',
+      '   Minimal correction: drop the guard.',
       '',
-      ' 2. High-confidence fix ready.',
+      '2. High-confidence fix ready.',
     ]);
   });
 
   it('项内引用与项内表格：子块结构化递归（引用 > 前缀 + 项内缩进）', () => {
-    // 引用可打断段落：codex end_paragraph → needs_newline → start_blockquote 前垫空行
-    expect(rows('- a\n  > q', 30)).toEqual(['- a', '', '  > q']);
-    expect(rows('- a\n\n  | x |\n  | --- |\n  | 1 |', 30)).toEqual(['- a', '', '   x', '  ━━━━━', '   1']);
+    // 引用可打断段落——项内「段落 → 引用」不垫空行（2026-12-03 R100 ② 翻档：07 篇 L211 3c
+    // 规范先行「非首子块引用另起行缩进标记宽 + `> `」；修前多一空行）
+    expect(rows('- a\n  > q', 30)).toEqual(['• a', '  > q']);
+    expect(rows('- a\n\n  | x |\n  | --- |\n  | 1 |', 30)).toEqual(['• a', '', '   x', '  ━━━━━', '   1']);
   });
 
   it('嵌套列表紧跟项内段落不垫空行（codex start_list 嵌套不垫）、代码块前恒垫空行', () => {
-    expect(rows('- a\n  - b', 30)).toEqual(['- a', '    - b']);
-    expect(rows('- a\n  - b\n\n  ```\n  x\n  ```', 30)).toEqual(['- a', '    - b', '', '  x']);
+    expect(rows('- a\n  - b', 30)).toEqual(['• a', '    • b']);
+    expect(rows('- a\n  - b\n\n  ```\n  x\n  ```', 30)).toEqual(['• a', '    • b', '', '  x']);
   });
 
   it('blockEquals：children 递归参与相等（流式增量缓存承接判据）', () => {
@@ -1066,12 +1089,12 @@ describe('Wave 2 冷读乙路清偿：R31 列表项容器化四项缺口（须�
     // 无序列表 0 空格惰性续行
     const ul = parseMarkdown('- first line\nsecond line\n- item2');
     expect(ul.map((b) => b.type)).toEqual(['list-item', 'list-item']);
-    expect(plainLines('- first line\nsecond line\n- item2')).toEqual(['- first line', '  second line', '', '- item2']);
+    expect(plainLines('- first line\nsecond line\n- item2')).toEqual(['• first line', '  second line', '', '• item2']);
 
     // 有序列表 2 空格续行（< 标记宽 3，但未隔空行且非块起手 → 归入首项段落）
     const ol = parseMarkdown('1. first\n  second\n2. next');
     expect(ol.map((b) => b.type)).toEqual(['list-item', 'list-item']);
-    expect(plainLines('1. first\n  second\n2. next')).toEqual([' 1. first', '    second', '', ' 2. next']);
+    expect(plainLines('1. first\n  second\n2. next')).toEqual(['1. first', '   second', '', '2. next']);
 
     // 引用块惰性续行
     const bq = parseMarkdown('> first quote\nsecond quote');
@@ -1086,11 +1109,11 @@ describe('Wave 2 冷读乙路清偿：R31 列表项容器化四项缺口（须�
   it('Tab 缩进按 CommonMark 4 列停靠归属项体（修前按 1 码元计被踢出成独立段落）', () => {
     const blocks = parseMarkdown('- first\n\tsecond\n- next');
     expect(blocks.map((b) => b.type)).toEqual(['list-item', 'list-item']);
-    expect(plainLines('- first\n\tsecond\n- next')).toEqual(['- first', '  second', '', '- next']);
+    expect(plainLines('- first\n\tsecond\n- next')).toEqual(['• first', '  second', '', '• next']);
     // 空行后的 Tab 缩进仍归属该项（项内第二段——验证 Tab ≥ 标记宽而非靠惰性续行蒙混过关）
     const multiPara = parseMarkdown('- first\n\n\tsecond\n- next');
     expect(multiPara.map((b) => b.type)).toEqual(['list-item', 'list-item']);
-    expect(plainLines('- first\n\n\tsecond\n- next')).toEqual(['- first', '', '  second', '', '- next']);
+    expect(plainLines('- first\n\n\tsecond\n- next')).toEqual(['• first', '', '  second', '', '• next']);
   });
 
   it('列表项内围栏遇 0 缩进体行不断块、闭合行不开新围栏吞后续项', () => {
@@ -1185,14 +1208,18 @@ describe('R107 引用式链接定义（07 篇 L196 R31 批注尾 / L211 / L274�
     ]);
   });
 
-  it('非 web 目标诚实不链：mailto / 相对路径 → underline 无 href（webHref 白名单同律）；控制字节消毒', () => {
+  it('非 web 目标不链但显目标（R105 ②——引用式命中形同律）：mailto → ` (dest)` link 样式 / 相对路径 → ` (target)` code 样式；控制字节消毒', () => {
     const defs = new Map([
       ['mail', 'mailto:a@b.c'],
       ['rel', './src/x.ts'],
       ['bad', 'https://e.com/\x07x'],
     ]);
-    expect(parseInline('[m][mail]', defs)).toEqual([{ text: 'm', underline: true }]);
-    expect(parseInline('[r][rel]', defs)).toEqual([{ text: 'r', underline: true }]);
+    expect(parseInline('[m][mail]', defs)).toEqual([
+      { text: 'm (' },
+      { text: 'mailto:a@b.c', underline: true },
+      { text: ')' },
+    ]);
+    expect(parseInline('[r][rel]', defs)).toEqual([{ text: 'r (' }, { text: 'src/x.ts', code: true }, { text: ')' }]);
     expect(parseInline('[b][bad]', defs)).toEqual([{ text: 'b', underline: true, href: 'https://e.com/x' }]);
   });
 

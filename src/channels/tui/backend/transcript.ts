@@ -69,6 +69,7 @@ import {
   type StyledLine,
 } from './ansi-rows.js';
 import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
+import { processLinkContext, type LinkRenderContext } from '../markdown/link-display.js';
 import { renderThinkingStyledLines, type ThinkingView } from '../blocks/thinking.js';
 import {
   cardBodyStyledOf,
@@ -1516,6 +1517,8 @@ export function stableSlotLineCount(
           { text: slot.thinking, expanded: slot.thinkingExpanded, theme: slot.theme },
           columns,
           slot.thinkingDoc,
+          // 思考体 doc 缺席的即时构档（旧形）与正文槽 doc 同档（槽 doc 缺席 = 进程级槽）
+          slot.doc?.linkContext ?? processLinkContext(),
         )
       : 0;
   // R-1 槽组合镜像账（与 renderBlockStyledLinesUncapped streaming case 逐行同形）：
@@ -1540,10 +1543,11 @@ function thinkingRowCount(
   view: { readonly text: string; readonly expanded: boolean; readonly theme: ResolvedTheme },
   columns: number,
   doc?: RowsSource | null,
+  linkContext?: LinkRenderContext,
 ): number {
   if (view.text === '') return 0;
   if (!view.expanded) return 1; // 折叠档 = 单标签行（体 doc 缺席亦然——渲染支路折叠不触 doc）
-  const bodyDoc = doc ?? MarkdownDoc.of(view.text, view.theme);
+  const bodyDoc = doc ?? MarkdownDoc.of(view.text, view.theme, undefined, linkContext);
   return 1 + Math.max(1, bodyDoc.measure(columns));
 }
 
@@ -2176,6 +2180,13 @@ export interface LiveTranscriptOptions {
    * 重建）时调用取值；缺席 / 返 undefined = 无血缘行（旧装配零行为变）。
    */
   readonly lineageOf?: () => SessionLineageData | undefined;
+  /**
+   * 链接呈现上下文（R105 ①②——2026-12-03 07 篇 L274 3c 规范先行）：档位 + 会话 cwd，
+   * 本件新建的每个 doc（流式槽 / 思考体 / 定稿正文）构造期同注；缺席 = 进程级槽现值
+   * （host 启动期 `detectHyperlinkCarrier` 一次解析——三路同注禁中途翻）。显式注入 =
+   * 测试面（单文件内改档而不触进程级槽）。
+   */
+  readonly linkContext?: LinkRenderContext;
 }
 
 /**
@@ -2447,6 +2458,8 @@ function compactionSeparatorBlockOf(message: AgentMessage): TranscriptBlock | nu
 export class LiveTranscript {
   /** 块帽（构造定着——主屏 500 / 回看器全量 Infinity） */
   private readonly blockCap: number;
+  /** 链接呈现上下文显式覆盖位（R105——null = 读进程级槽：每次构造 doc 现读 cwd 闭包） */
+  private readonly explicitLinkContext: LinkRenderContext | null;
   /** markdown 主题（流式/定稿 doc 的构造注入源） */
   private theme: ResolvedTheme;
   /** 动作键名取用面（标签提示单源——装配位注入 Keymap.keyText） */
@@ -2497,6 +2510,7 @@ export class LiveTranscript {
     this.now = options.now ?? (() => Date.now());
     this.headerData = options.header ?? null;
     this.lineageOf = options.lineageOf;
+    this.explicitLinkContext = options.linkContext ?? null;
     // 头卡即构造注入 durable 首块（值一次定格——后续 repaint 投影同源前插；携构造期主题）
     this.blocks = this.headerData === null ? [] : [this.mintHeaderBlock()];
   }
@@ -2505,6 +2519,14 @@ export class LiveTranscript {
   private mintHeaderBlock(): TranscriptBlock {
     if (this.headerData === null) throw new Error('头卡缺席——mintHeaderBlock 只在头卡在场时调用');
     return sessionHeaderBlockOf(this.headerData, this.theme, this.lineageOf?.());
+  }
+
+  /**
+   * 本件 doc 的链接呈现上下文（R105 三路同注的单点）：显式覆盖 ?? 进程级槽现值
+   * （档位 = 进程级常量；cwd = 聚焦会话工作区根闭包现读——doc 构造期定格）。
+   */
+  private docLinkContext(): LinkRenderContext {
+    return this.explicitLinkContext ?? processLinkContext();
   }
 
   /** 主题换装（probe 应答/显式档切换——后续新建 doc 生效，已建 doc 不回改） */
@@ -2567,7 +2589,7 @@ export class LiveTranscript {
         // 重建一次性成本 = 单次解析，toggle 罕见路径可忍）。折叠向翻转不重建
         // （体 doc 不再被读，留旧账无害）
         if (!this.thinkingExpanded) return { ...block, thinkingExpanded: false };
-        const freshThinkingDoc = new StreamingMarkdown(block.theme); // thinking 展开体行自起列 0（无前缀）
+        const freshThinkingDoc = new StreamingMarkdown(block.theme, 0, this.docLinkContext()); // thinking 展开体行自起列 0（无前缀）；R105 同注
         freshThinkingDoc.update(block.thinking);
         return { ...block, thinkingExpanded: true, thinkingDoc: freshThinkingDoc };
       }
@@ -3030,9 +3052,9 @@ export class LiveTranscript {
       text: '',
       // R121：正文 doc 承 bullet 槽 `• ` 前缀 2 列作显示起列（tab 8 列停靠位之本）；
       // thinking 展开体行无前缀起列 0
-      doc: new StreamingMarkdown(this.theme, BULLET_PREFIX_WIDTH),
+      doc: new StreamingMarkdown(this.theme, BULLET_PREFIX_WIDTH, this.docLinkContext()),
       thinking: '',
-      thinkingDoc: new StreamingMarkdown(this.theme),
+      thinkingDoc: new StreamingMarkdown(this.theme, 0, this.docLinkContext()),
       thinkingSettled: false,
       thinkingExpanded: this.thinkingExpanded,
       thinkingStartAt: null,
@@ -3122,7 +3144,12 @@ export class LiveTranscript {
           // needs_scrollback_reflow 含 has_reference_link_definition）。命中集为空
           //（引用始终未定义 / 定义与引用同帧到达即解析为链）零请求——不白付重画代价
           if (poppedSlot !== undefined && poppedSlot.doc !== null && poppedSlot.doc.literalReferenceIds.size > 0) {
-            const finalDefinitions = MarkdownDoc.of(textOf(message), this.theme, BULLET_PREFIX_WIDTH).definitions;
+            const finalDefinitions = MarkdownDoc.of(
+              textOf(message),
+              this.theme,
+              BULLET_PREFIX_WIDTH,
+              this.docLinkContext(),
+            ).definitions;
             for (const id of poppedSlot.doc.literalReferenceIds) {
               if (finalDefinitions.has(id)) {
                 this.repaintRequested = true;
@@ -3194,11 +3221,16 @@ export class LiveTranscript {
         toggleHint: this.keyText('thinking.toggle'),
         // 直播路槽钟随摘除传入（注④本地钟定稿位）；投影路缺席 = 无时长形
         durationMs: thinkingClock ? thinkingClock.settledAt - thinkingClock.startAt : undefined,
-        doc: MarkdownDoc.of(thinking, this.theme),
+        doc: MarkdownDoc.of(thinking, this.theme, undefined, this.docLinkContext()),
       });
     }
     // R121：定稿正文 doc 承 bullet 槽起列 2（流式槽 doc 同律——换装冻结跳行前提）
-    if (text !== '') target.push({ kind: 'markdown', doc: MarkdownDoc.of(text, this.theme, BULLET_PREFIX_WIDTH) });
+    if (text !== '') {
+      target.push({
+        kind: 'markdown',
+        doc: MarkdownDoc.of(text, this.theme, BULLET_PREFIX_WIDTH, this.docLinkContext()),
+      });
+    }
     // 错误块（P0 静默链修复批——07 §4.1）：失败终态 errorMessage 非空时正文落位
     // ——修前形 = errorMessage 在渲染层结构性零落位（transcript 只渲染非空 text，
     // 报错静默链第 4 层）。thinking/text 照常渲染、错误块追加于其后（正文先行

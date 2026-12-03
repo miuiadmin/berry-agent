@@ -19,6 +19,10 @@ import type { TerminalIO } from '../channels/index.js';
 // 前景色 SGR 参数段单源（Wave 7 冷读首轮 F3 M31——血缘块 accent 样式的字节级断言；
 // 深面 import 走测试文件豁免律）
 import { colorSgrFg } from '../channels/engine/index.js';
+// R105 进程级链接呈现槽观测面（首轮独立冷读乙路 F8 补锁）：探测纯函数经 channels 公开面；
+// 槽读函数不在公开面——深面 import 走测试文件豁免律（与 tui-entry 写入位同一模块实例）
+import { detectHyperlinkCarrier, hyperlinkEnvOf } from '../channels/index.js';
+import { processLinkContext } from '../channels/tui/markdown/link-display.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
 // 缺省暗板 accent 色值（同上——accent SGR 期望值由色板单源推导，不手抄色号；
@@ -4967,5 +4971,23 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(surface?.surfaceOp).toBeDefined();
     expect(lineageSeq).toBeGreaterThanOrEqual(surface!.surfaceOp!.start);
     expect(lineageSeq).toBeLessThanOrEqual(surface!.surfaceOp!.end);
+  });
+});
+
+describe('R105 链接呈现档进程级注入位（07 篇 L274 ①「进程级一次探测、三路同注」——首轮独立冷读乙路 F8 补锁）', () => {
+  it('装配后进程级槽已被写入：档位 = detectHyperlinkCarrier(env)（注入 IO 形按非 tty 论 → with-destination，非未配置缺省）+ cwd 闭包在场', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-link-slot-'), rigDir('entry-ws-link-'));
+    // 注入位在 backend 构造前（io.ready 已过 = 装配段跑完）：槽值 = 对同一 env 与 tty 位的探测结果
+    const expected = detectHyperlinkCarrier(
+      hyperlinkEnvOf({ BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_ENTRY_API_KEY: 'test-key' }, false),
+    );
+    expect(expected).toBe('with-destination'); // 非 tty 恒显目标——不可能由「未写入」的 label-only 缺省达成
+    const slot = processLinkContext();
+    expect(slot.linkDisplay).toBe(expected);
+    expect(typeof slot.cwd).toBe('string'); // focusedWorkspaceRoot 闭包已注入（本地链接目标相对化之本）
+    // 装配位不直写档位以外的面：槽只读（processLinkContext 不改值）
+    expect(processLinkContext()).toEqual(slot);
+    io.send('\x04'); // ctrl+d 空框直退——零模型调用
+    expect(await entry).toBe(0);
   });
 });

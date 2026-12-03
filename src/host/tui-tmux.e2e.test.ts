@@ -323,6 +323,62 @@ function seedHistoryRow(dataDir: string, workspaceRoot: string, id: string, titl
 }
 
 /**
+ * 预置含 markdown 链接的 assistant 定稿消息（R105 tmux 目标外显锁 rig——2026-12-03
+ * TUI 对标 Codex 批 Wave 4 渲染泳道）：独立子进程向同 dataDir 库登记会话行 + 直写
+ * 一条 `assistant/message` 持久化事件（载荷 = assistant 文本块，与 session 日志
+ * 定稿事件同形——投影路 derive 冲刷为 assistant 消息）。调用序 = TUI 起跑**前**（seedHistoryRow 同律——避开同库竞窗）。/resume 后
+ * 投影路以定稿 MarkdownDoc 渲染该消息——链接呈现档取进程级槽（tmux 在场 =
+ * WithDestination）。
+ */
+function seedAssistantLinkMessage(
+  dataDir: string,
+  workspaceRoot: string,
+  id: string,
+  title: string,
+  text: string,
+): void {
+  const scriptPath = join(makeTmpDir('tui-tmux-seed-link-'), 'seed-link.mts');
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  // argv 传参（零模板插值零转义面——seedHistoryRow 同律）
+  writeFileSync(
+    scriptPath,
+    [
+      `const root = process.argv[2];`,
+      `const { Persistence } = await import(root + '/src/persist/index.js');`,
+      `const { HOST_MIGRATION_TAIL } = await import(root + '/src/host/runtime.js');`,
+      `const persistence = Persistence.open({ dataDir: process.argv[3], migrations: HOST_MIGRATION_TAIL });`,
+      `const id = process.argv[4];`,
+      `const registration = {`,
+      `  origin: 'conversation', parentId: undefined, seedLength: 0,`,
+      `  workspaceRoot: process.argv[5], title: process.argv[6],`,
+      `};`,
+      `const now = Date.now();`,
+      `try {`,
+      `  persistence.store.registerSessionRow(id, registration);`,
+      `  persistence.store.writeEventSingle({`,
+      `    sessionId: id,`,
+      `    registration,`,
+      `    event: {`,
+      `      type: 'assistant/message', seq: 0, time: now,`,
+      `      data: { content: [{ type: 'text', text: process.argv[7] }],`,
+      `        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, stopReason: 'stop' },`,
+      `    },`,
+      `  });`,
+      `} finally {`,
+      `  await persistence.close();`,
+      `}`,
+    ].join('\n'),
+  );
+  const seeded = spawnSync(process.execPath, [TSX_CLI, scriptPath, repoRoot, dataDir, id, workspaceRoot, title, text], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    // 库路径梯子与 BERRY_AGENT_DB_PATH 空串防御——seedHistoryRow 同形
+    env: { ...process.env, BERRY_AGENT_DATA_DIR: dataDir, BERRY_AGENT_DB_PATH: '' },
+  });
+  expect(seeded.status, `assistant 链接消息预置失败：${seeded.stderr ?? ''}`).toBe(0);
+}
+
+/**
  * 预置回退点 manifest（/rewind 腿 rig——2026-09-30 会话管理命令批批3）：独立
  * 子进程（tsx 转译真源码）经 openCheckpointStore.saveManifest 直写一条零文件
  * manifest。workspaceRoot 在 seed 内经 canonicalWorkspaceRoot 归一——与 TUI
@@ -824,6 +880,26 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
         (lines) => !lines.some((line) => line.includes('输入以搜索')) && lines.some(isFooterLine),
+      );
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'tmux 下链接目标外显（2026-12-03 R105 ①——07 篇 L274 终端分档：multiplexer 在场取 WithDestination）：预置含 markdown 链接的定稿消息 → /resume → 收屏「文档 (https://example.com/x)」',
+    async () => {
+      // 预置先行（目录提前造 → seed → 再起 TUI 复用目录——/resume 腿同律）
+      const dataDir = makeTmpDir('tui-tmux-data-');
+      const wsDir = makeTmpDir('tui-tmux-ws-');
+      seedAssistantLinkMessage(dataDir, wsDir, 'e2elink', 'e2e链接会话', '见 [文档](https://example.com/x) 说明');
+      const session = startTuiSession({ dataDir, wsDir });
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/resume e2elink');
+      sendKey(session.name, 'Enter');
+      // tmux 会话内 TMUX 在场 → 进程级槽 WithDestination → 定稿 doc 链接渲染 `label (url)`
+      //（LabelOnly 档只出 label——目标串在场即分档生效的可见面证据）
+      await waitForScreen('tmux 下链接目标外显（label + (url)）', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('文档 (https://example.com/x)')),
       );
     },
     90_000,

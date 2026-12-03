@@ -12,6 +12,7 @@ import { CellGrid, type CellBuffer, type InputEvent, type MouseEvent } from '../
 import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES } from './history-viewer.js';
 import { Keymap } from '../keys/registry.js';
 import type { AgentMessage } from '../../../contracts/index.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
 import { sessionColor, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
 
 /* ---------------- 工厂与便捷 ---------------- */
@@ -79,7 +80,12 @@ const COLS = 40;
 const ROWS = 10;
 
 /** 装配：事件副作用经 log 串账（exit / interrupt / quit 三柄时序可断言）+ onCopy 捕获（选区复制断言面） */
-function rig(messages: readonly AgentMessage[], rows = ROWS, keybindings?: Readonly<Record<string, string>>) {
+function rig(
+  messages: readonly AgentMessage[],
+  rows = ROWS,
+  keybindings?: Readonly<Record<string, string>>,
+  linkContext?: LinkRenderContext,
+) {
   const log: string[] = [];
   const copies: string[] = [];
   const viewer = new HistoryViewer({
@@ -91,6 +97,7 @@ function rig(messages: readonly AgentMessage[], rows = ROWS, keybindings?: Reado
     onQuit: () => log.push('quit'),
     onCopy: (text) => copies.push(text),
     ...(keybindings !== undefined ? { keymap: new Keymap(keybindings) } : {}),
+    ...(linkContext !== undefined ? { linkContext } : {}),
   });
   const render = (): CellGrid => {
     const grid = new CellGrid(COLS, rows);
@@ -1415,5 +1422,21 @@ describe('HistoryViewer 只读副屏显示消费位（07 篇 L253 落码注⑥�
     expect(body).not.toContain('展开'); // 修前红：思考标签与工具卡省略行均带「（ctrl+x t/o 展开）」
     expect(body).not.toContain('ctrl+x t');
     expect(body).not.toContain('ctrl+x o');
+  });
+});
+
+/* ---------------- R105 链接呈现上下文（回看器路——2026-12-03 07 篇 L274 ①② 三路同注） ---------------- */
+
+describe('回看器链接呈现档（R105——页级 LiveTranscript 构造注入，与主屏流式 / 定稿两路同注）', () => {
+  const LINK_TEXT = '见 [文档](https://e.com/p) 尾';
+
+  it('WithDestination 注入：回看器行集显 `label (url)`；缺席注入沿进程级槽缺省只出 label', () => {
+    const withDest = rig([assistantMsg(LINK_TEXT)], ROWS, undefined, { linkDisplay: 'with-destination' });
+    const lines = Array.from({ length: ROWS }, (_, r) => readBody(withDest.render(), r));
+    expect(lines).toContain('• 见 文档 (https://e.com/p) 尾');
+    const dflt = rig([assistantMsg(LINK_TEXT)]);
+    const plain = Array.from({ length: ROWS }, (_, r) => readBody(dflt.render(), r));
+    expect(plain).toContain('• 见 文档 尾');
+    expect(plain.join('\n')).not.toContain('https://e.com/p');
   });
 });

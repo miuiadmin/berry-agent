@@ -8,9 +8,9 @@
  * layout.test / visual-lines.test）。既有律承前：宽字不产半字、整字独行、CJK 禁则
  * 回送携样式下移、折点空守卫、段文本先消毒（CR 与 ESC 序列剥除；tab 自 2026-12-03
  * R121 起缺省保留——`\t` 字素原样入行集、停靠位经 wrapGraphemes 行 aware 推进
- * 〔startColumn 承接 gutter〕，落格 / 发射位同律）、残余 LF 跳过（行模型拆分归
- * 调用方）。续行悬挂缩进 = 行首空白前缀宽（缺省开；代码块行关——R31 超宽代码行
- * 不加悬挂缩进）。
+ * 〔startColumn 承接 gutter〕，落格 / 发射位同律）、段内 LF = 硬换行开新视觉行
+ * （2026-12-03 R100 ①——多行拆分原归调用方的行模型在此补硬换行形）。续行悬挂
+ * 缩进 = 行首空白前缀宽（缺省开；代码块行关——R31 超宽代码行不加悬挂缩进）。
  */
 // 禁则谓词与消毒经 engine 聚合面（index）消费——TUI 第四役残腿收纳
 // （批内注释例注撤除：聚合面已收录，子目录直达形不复存在）
@@ -58,10 +58,11 @@ export function spanStyle(
   // 可变工作副本（CellStyle readonly——spread 保型不可写，本地可变形中转）
   const style: { -readonly [K in keyof CellStyle]: CellStyle[K] } = base !== undefined ? { ...base } : {};
   if (span.code === true) style.fg = theme.codeInline;
-  else if (span.underline === true) style.fg = theme.link; // underline 位唯一产地 = 行内链接
+  else if (span.underline === true) style.fg = theme.link; // underline 位唯一产地 = 行内链接（R105 起裸 URL 子段同置位）
   if (span.bold === true) style.bold = true;
   if (span.italic === true) style.italic = true;
   if (span.underline === true) style.underline = true;
+  if (span.strike === true) style.strikethrough = true; // R101：删除线 → SGR 9（ansi-rows 发射位既有）
   return Object.keys(style).length > 0 ? Object.freeze(style) : undefined;
 }
 
@@ -90,36 +91,58 @@ export interface LayoutOptions {
  * 超宽词字素切 + URL 感知 + 禁则回送；折点后行首空格跳过、折点行尾空格修掉；
  * 段文本先消毒——控制字剥除 / tab 保留）。样式与 href 随字素下标携带跨折行
  * 保持；续行补无样式悬挂缩进空格（首行前导空白本是内容）。
+ *
+ * 硬换行（2026-12-03 R100 ①——07 篇 L211 3c 规范先行）：段文本内的 LF 是
+ * 硬换行标记（setext 多行标题的源行界等单逻辑块多行形）——**遇 LF 开新视觉
+ * 行**（修前残余 LF 跳过）：各硬换行段独立折行、段首行顶格无悬挂，空段出
+ * 一空行；行尾空白随折点行尾修掉律同剥（硬换行标记不入呈现面）。
  */
 export function layoutParts(parts: readonly StylePart[], width: number, options?: LayoutOptions): StyledGrapheme[][] {
-  // 展平：段文本源头消毒（单源 sanitizeDisplayText）→ 字素 + 样式 + href 三列
-  //（残余 LF 跳过——多行拆分归行模型，布局只在行内折）
-  const graphemes: string[] = [];
-  const styles: (Readonly<CellStyle> | undefined)[] = [];
-  const hrefs: (string | undefined)[] = [];
+  // 展平：段文本源头消毒（单源 sanitizeDisplayText）→ 字素 + 样式 + href 三列；
+  // LF（硬换行）为段界——按 LF 切成若干硬换行段，逐段词优先折行后顺序拼接
+  const segments: {
+    graphemes: string[];
+    styles: (Readonly<CellStyle> | undefined)[];
+    hrefs: (string | undefined)[];
+  }[] = [{ graphemes: [], styles: [], hrefs: [] }];
   for (const part of parts) {
     for (const g of splitGraphemes(sanitizeDisplayText(part.text))) {
-      if (g === '\n') continue;
-      graphemes.push(g);
-      styles.push(part.style);
-      hrefs.push(part.href);
+      if (g === '\n') {
+        segments.push({ graphemes: [], styles: [], hrefs: [] }); // 硬换行开新段（新视觉行）
+        continue;
+      }
+      const current = segments[segments.length - 1]!;
+      current.graphemes.push(g);
+      current.styles.push(part.style);
+      current.hrefs.push(part.href);
     }
   }
   const startColumn = options?.startColumn ?? 0;
-  const indent = options?.hangingIndent === false ? 0 : hangingIndentOf(graphemes, width, startColumn);
-  const rows = wrapGraphemes(graphemes, {
-    width,
-    subsequentIndent: indent,
-    urlOnly: options?.urlOnly,
-    startColumn,
-  });
+  const first = segments[0]!;
+  const indent = options?.hangingIndent === false ? 0 : hangingIndentOf(first.graphemes, width, startColumn);
   const indentCells: StyledGrapheme[] = [];
   for (let k = 0; k < indent; k++) indentCells.push({ grapheme: ' ', style: undefined });
-  return rows.map((row, r) => {
-    const cells: StyledGrapheme[] = r === 0 ? [] : indentCells.map((c) => ({ ...c }));
-    for (const k of row) cells.push({ grapheme: graphemes[k]!, style: styles[k], href: hrefs[k] });
-    return cells;
+  const out: StyledGrapheme[][] = [];
+  segments.forEach((segment, s) => {
+    const rows = wrapGraphemes(segment.graphemes, {
+      width,
+      subsequentIndent: indent,
+      urlOnly: options?.urlOnly,
+      startColumn,
+    });
+    // 空段 = 硬换行相邻或行尾硬换行——出一空行（首段空 = 空文本零行，维持旧律）
+    if (rows.length === 0) {
+      if (s > 0) out.push([]);
+      return;
+    }
+    rows.forEach((row, r) => {
+      const cells: StyledGrapheme[] = r === 0 ? [] : indentCells.map((c) => ({ ...c }));
+      for (const k of row)
+        cells.push({ grapheme: segment.graphemes[k]!, style: segment.styles[k], href: segment.hrefs[k] });
+      out.push(cells);
+    });
   });
+  return out;
 }
 
 /**
