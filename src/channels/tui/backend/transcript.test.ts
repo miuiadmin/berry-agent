@@ -931,7 +931,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     // 位组合镜像另锁——[垫]+think+[腿垫]+doc）
     const lines = renderBlockStyledLines(slot, 60, false);
     expect(lines[0]!.plain).toContain('思考 · 0s');
-    expect(lines[0]!.plain).toContain('（ctrl+t 展开）'); // 缺省折叠档 + 键名提示
+    expect(lines[0]!.plain).toContain('（ctrl+x t 展开）'); // 缺省折叠档 + 键名提示（Wave 8 R154：thinking.toggle 缺省改 leader 和弦 ctrl+x t——键名经册单源）
     expect(lines.some((l) => l.plain.includes('答案正文'))).toBe(true);
   });
 
@@ -996,7 +996,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     ]);
     const replayed = t.snapshot.find((b) => b.kind === 'thinking') as Extract<TranscriptBlock, { kind: 'thinking' }>;
     expect(replayed.durationMs).toBeUndefined();
-    expect(renderBlockStyledLines(replayed, 60, false)[0]!.plain).toBe('思考 · 先想（ctrl+t 展开）'); // R-1 豁免位 + 件 C 内容首行预览（修前红实证——60 列预算 38 预览在场）
+    expect(renderBlockStyledLines(replayed, 60, false)[0]!.plain).toBe('思考 · 先想（ctrl+x t 展开）'); // Wave 8 R154 取证迁移：缺省键名 ctrl+t → ctrl+x t；R-1 豁免位 + 件 C 内容首行预览（修前红实证——60 列预算 38 预览在场）
   });
 
   it('thinkingSettled 判据：纯思考期（无文本块）恒未定；末思考在末文本后翻回 false（保守形）', () => {
@@ -1039,7 +1039,7 @@ describe('LiveTranscript 思考流式前缀与定稿换装（批 10i R1）', () 
     apply(t, { type: 'message_end', message: assistantMsg('正文', [], '想法') });
     expect(t.snapshot.map((b) => b.kind)).toEqual(['thinking', 'markdown']);
     const thinking = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'thinking' }>;
-    expect(thinking).toMatchObject({ kind: 'thinking', text: '想法', expanded: false, toggleHint: 'ctrl+t' });
+    expect(thinking).toMatchObject({ kind: 'thinking', text: '想法', expanded: false, toggleHint: 'ctrl+x t' }); // Wave 8 R154 取证迁移：缺省键名 ctrl+t → ctrl+x t
     expect(thinking.doc).toBeInstanceOf(MarkdownDoc); // 体 doc 换装一构——repaint 免重解析
   });
 

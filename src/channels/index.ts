@@ -116,6 +116,9 @@ export { createClipboardImageReader } from './tui/backend/clipboard-image.js';
 export type { ClipboardImagePayload, ClipboardImageReader } from './tui/backend/clipboard-image.js';
 // 高度帽公式（R3 批 10j 引入；第六轮批 D2 起 host 装配注入已撤——backend 构造期/resize 现值单源；本转发位留 SDK 公开面）
 export { editorHeightCap } from './tui/index.js';
+// 键位覆盖值形判（Wave 8 R152 ①——host/settings-store 读侧与 keys/registry 解析预检共用单源：
+// 两处不得各写一份校验；DAG 查 3 只许 host 走本公开面——`./tui/status/footer.js` 直出先例同形）
+export { keybindingValueProblem } from './tui/keys/registry.js';
 // fuzzy 子序列过滤（R6 批 10j——host 命令名补全源消费）
 export { fuzzyFilter } from './tui/index.js';
 // 主题档类型（批 10g——host settings theme 键值面消费位；/themes 批扩自定义

@@ -182,10 +182,18 @@ import {
   Keymap,
   leaderContextGate,
   type ActionView,
+  type ChordTable,
   type InputContext,
+  type KeybindingOverrides,
   type KeybindingRejection,
 } from '../keys/registry.js';
-import { LEADER_WINDOW_MS, resolveLeaderIntent, type LeaderBranch, type LeaderIntent } from '../keys/leader.js';
+import {
+  chordWindowMs,
+  leaderBranchOfAction,
+  resolveLeaderIntent,
+  type LeaderBranch,
+  type LeaderIntent,
+} from '../keys/leader.js';
 import { Editor, type EditorSubmitOptions } from '../editor/editor.js';
 import type { EditorDraftSnapshot, EditorState } from '../editor/editor-model.js';
 import { parsePasteMarker } from '../editor/paste-marker.js';
@@ -418,11 +426,12 @@ export interface TuiBackendOptions {
    */
   readonly onHelpShortcut?: () => void;
   /**
-   * 装配向接线柄：leader 前缀键分支（B4——2026-10-05 ZCode TUI 对标批：
-   * ctrl+x 待续窗内裸字母 b/m/h 分发）。分支语义 = 装配位命令 dispatch 单源
-   *（jobs/model 查 localCommands 表、help 与 `?` 教学键同一开屏本体——
-   * backend 不自持面板路由）；缺席 = 族不激活（ctrl+x 透传编辑器——无绑定
-   * 归终局丢弃，不劫键不炸）。ctrl+x 硬编码不可配置（键串文法不扩）。
+   * 装配向接线柄：leader 前缀键分支（B4——2026-10-05 ZCode TUI 对标批：leader
+   * 前缀键〔缺省 ctrl+x——R09 ② 可配〕待续窗内 b/m/h 命令分支分发）。分支语义 =
+   * 装配位命令 dispatch 单源（jobs/model 查 localCommands 表、help 与 `?` 教学键
+   * 同一开屏本体——backend 不自持面板路由）；缺席 = leader 族不激活（ctrl+x 透传
+   * 编辑器——无绑定归终局丢弃，不劫键不炸）。Wave 8 R09 ①：t/o 两分支与 c 的
+   * 复制走本件应用动作分发表不经本柄（thinking / tools 开关与 /copy 派发）。
    */
   readonly onLeaderBranch?: (branch: LeaderBranch) => void;
   /** 装配向接线柄：退出（ctrl+d 空框） */
@@ -756,11 +765,13 @@ export interface TuiBackendOptions {
   readonly colorEnv?: ColorEnv;
   /**
    * 键位用户覆盖（R5 批 10k——settings.json `keybindings` 键透传）：形 = 动作
-   * id → 键串；四形拒载经 Keymap fail-loud（unknown-action / not-overridable
-   * / malformed-binding / conflict——拒载弃该键回退缺省），rejections 经
-   * keybindingRejections 观测面呈报（装配位 notify warn 点名）。
+   * id → 键串或键串数组（Wave 8 R152 ① 值形放宽——`[]` 显式解绑、数组首键主
+   * 提示、和弦串 'ctrl+x t' 合法）；五形拒载经 Keymap fail-loud（unknown-action /
+   * not-overridable / malformed-binding / printable-reserved / conflict——拒载弃
+   * 该条回退缺省键集），rejections 经 keybindingRejections 观测面呈报（装配位
+   * notify warn 点名——R160 三段式）。改键即时生效面 = rebindKeybindings。
    */
-  readonly keybindings?: Readonly<Record<string, string>>;
+  readonly keybindings?: KeybindingOverrides;
   /**
    * footer 底栏三行栈供数（V-4 注⑪ 笔3——行1 仪表栈 + 行2 环境栈；今日段
    * 退役迁 /status 副屏〔注⑪⑤〕）：低频值（档位 fold/git 读盘/cwd 查库）
@@ -1060,10 +1071,94 @@ const FOOTER_HINT_BUSY_TEXT =
   '回复中——输入仍可用：Enter 追加 / Tab 排队 / Alt+↑ 弹回';
 /**
  * footer 教学提示待续态文案（B4——2026-10-05 ZCode TUI 对标批 07 §4.1 定形
- * 注）：ctrl+x 入待续态期间示分支菜单（待续提示随窗定时退场——不搬 ZCode
- * 提示滞留 wart）；三键名与册面复合投影串同文（b 任务 / m 模型 / h 帮助）。
+ * 注）：leader 前缀键入待续态期间示分支菜单（待续提示随窗定时退场——不搬 ZCode
+ * 提示滞留 wart）。Wave 8 R09 ①/R154 翻档：前缀键名与分支字母取注册表和弦表单源
+ * （`<前缀显示名> 已按 · <完成键> <短词> …`）——leader 可配、分支增删（t 思考 /
+ * o 工具卡）与用户改键后提示自动随动；短词表是 UI 文案面（动作语义真源在册）。
  */
-const FOOTER_HINT_LEADER = 'Ctrl+X 已按 · b 任务 · c 复制 · m 模型 · h 帮助';
+const LEADER_HINT_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  'global.jobs': '任务',
+  'global.copy-response': '复制',
+  'global.model-picker': '模型',
+  'global.help': '帮助',
+  'thinking.toggle': '思考',
+  'tools.toggle-expand': '工具卡',
+});
+
+/** 教学行分支呈现序（既有 b/c/m/h 四支原序 + R154 增 t/o 居末；其余用户自绑和弦按表序殿后） */
+const LEADER_HINT_ORDER: readonly string[] = Object.freeze(['b', 'c', 'm', 'h', 't', 'o']);
+
+/** 教学行完成键显示名（单字符字母小写原样——既有 b/c/m/h 提示形；带修饰或具名键走 displayKeyName） */
+function hintKeyName(key: string): string {
+  return key.length === 1 ? key : displayKeyName(key);
+}
+
+/** leader 待续提示行（无 leader 前缀或零分支返空串——教学位省行） */
+function leaderFooterHint(table: ChordTable): string {
+  const leader = table.leaderKeys[0];
+  if (leader === undefined) return '';
+  const under = table.completions.get(leader);
+  if (under === undefined || under.size === 0) return '';
+  const ordered = [
+    ...LEADER_HINT_ORDER.filter((completion) => under.has(completion)),
+    ...[...under.keys()].filter((completion) => !LEADER_HINT_ORDER.includes(completion)),
+  ];
+  const segments: string[] = [];
+  for (const completion of ordered) {
+    const word = LEADER_HINT_WORDS[under.get(completion)!];
+    if (word === undefined) continue; // 非菜单类和弦（用户自绑）不入教学行
+    segments.push(`${hintKeyName(completion)} ${word}`);
+  }
+  if (segments.length === 0) return '';
+  return [`${displayKeyName(leader)} 已按`, ...segments].join(' · ');
+}
+
+/**
+ * 和弦表按可派发性过滤（路由 chord 小层的消费形——Wave 8 R09 ①）：只留本件能
+ * 派发的和弦（应用动作分发表有处理器 / 命令分支有装配柄）；leader 前缀键被占
+ * 时 leader 和弦整体剔除（B4 族禁用律——arm 键被占则前缀语义不成立）。零完成键的
+ * 前缀随之剔除（前缀无分支即不武装——「柄缺席不劫键」按各动作自己的柄判）。
+ */
+function filterChordTable(
+  table: ChordTable,
+  dispatchable: (actionId: string) => boolean,
+  leaderBlocked: boolean,
+): ChordTable {
+  const prefixes = new Map<string, boolean>();
+  const completions = new Map<string, ReadonlyMap<string, string>>();
+  for (const [prefix, isLeader] of table.prefixes) {
+    if (isLeader && leaderBlocked) continue;
+    const under = table.completions.get(prefix);
+    if (under === undefined) continue;
+    const kept = new Map<string, string>();
+    for (const [completion, actionId] of under) {
+      if (dispatchable(actionId)) kept.set(completion, actionId);
+    }
+    if (kept.size === 0) continue;
+    prefixes.set(prefix, isLeader);
+    completions.set(prefix, kept);
+  }
+  return { prefixes, completions, leaderKeys: table.leaderKeys };
+}
+
+/**
+ * 应用动作键分发表（层③.5 单键路与层⓪ 和弦完成路共用——Wave 8 R09 ①/R154）：
+ * 本件自持处理器的动作按册序列举（external-edit / paste-image / 教学键 / jobs 段
+ * 键各有在飞位与 seam 判据，留在路由层原位不入本表）。每键至多一个主面动作命中
+ * （冲突校验保）——表序即派发序。未列动作（如 global.open-warnings——处理器归
+ * 警告面泳道）按「无处理器」现行兜底走：主面无匹配归编辑器终局丢弃。
+ */
+const SHORTCUT_ACTION_IDS: readonly string[] = Object.freeze([
+  'thinking.toggle',
+  'tools.toggle-expand',
+  'global.copy-response',
+  'global.open-transcript',
+  'global.model-cycle',
+  'global.mode-cycle',
+  'global.mode-cycle-back',
+  'chat.decrease-reasoning-effort',
+  'chat.increase-reasoning-effort',
+]);
 /** esc esc 回溯 prime 态教学位文案（R10——07 §4.1 L245 翻档注明句） */
 const FOOTER_HINT_BACKTRACK = '再按 esc 编辑上一条消息';
 /**
@@ -1592,11 +1687,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** leader 前缀键分支柄（B4——层⓪ 待续分诊消费；缺席族不激活） */
   private readonly onLeaderBranch: ((branch: LeaderBranch) => void) | undefined;
   /**
-   * ctrl+x 占用者（B4 装配期一次判定）：用户覆盖把某动作挪上 ctrl+x 即
-   * 非 null——leader 族整体禁用（arm 键被占则前缀语义不成立，fail-loud
-   * 呈报归装配位 leaderArmBlockedNotice）。
+   * leader 前缀键占用者（B4 装配期判定——Wave 8 R152 ③ 起 rebindKeybindings 随动
+   * 重算）：用户覆盖把某动作挪上生效 leader 前缀键即非 null——leader 族整体禁用
+   * （arm 键被占则前缀语义不成立，fail-loud 呈报归装配位 leaderArmBlockedNotice）。
    */
-  private readonly leaderArmOccupant: ActionView | null;
+  private leaderArmOccupant!: ActionView | null;
+  /**
+   * 路由 chord 小层消费的和弦表（R09 ①——注册表解析产物；构造期与 rebindKeybindings
+   * 重算）：leader 族激活时取全表，否则剔除 leader 前缀和弦（普通和弦不依赖装配柄）。
+   */
+  private chordTable!: ChordTable;
   private readonly dispatchCommand: ((input: string) => Promise<boolean>) | undefined;
   /** 通道命令同步查册位（R06/R27 提交前门判据源——缺席 = R06 门缺席旧形） */
   private readonly lookupCommand: ((name: string) => CommandSpec | undefined) | undefined;
@@ -1626,6 +1726,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * arm 覆写；解除/stop/挂起随手清——stop/suspend 全收面）。
    */
   private leaderArmedUntilMs: number | null = null;
+  /** 已武装的和弦前缀键（R09 ①——完成键按此前缀查表；null = 未待续；与 leaderArmedUntilMs 同刻置清） */
+  private leaderArmedPrefix: string | null = null;
   /**
    * 待续提示退场定时器柄（B4）：窗到点重建 footer 收提示（armEscapeWindow
    * 自愈形——不搬 ZCode 提示滞留 wart）。同步直出档（schedule 无注入）无
@@ -2339,9 +2441,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 透传——五形拒载 fail-loud（R161 ④ 增 printable-reserved；拒载弃该键回退缺省，
     // rejections 观测面呈报）
     this.keymap = new Keymap(options.keybindings);
-    // leader arm 键占用判定（B4——构造期一次）：册面复合投影串（'ctrl+x b'
-    // 形）与单段 'ctrl+x' 恒不等不误咬；用户覆盖占用即族禁用 + 装配位点名
-    this.leaderArmOccupant = this.keymap.actionOccupying('ctrl+x');
+    // 路由 chord 小层和弦表（B4 + Wave 8 R09 ①）：leader 前缀键占用者与可派发和弦
+    // 过滤形在 refreshChordTable 单源重算（构造期一次；rebindKeybindings 随动）
+    this.refreshChordTable();
     // footer 三行栈供数闭包（批B→V-4 注⑪ 笔3）：注入缺席缩位（老形选项零
     // 扰动——既有测试不传新键常驻段不变）；模型短名自全形取尾段（modelShortOf）
     this.footerTiers = options.footer?.tiers;
@@ -3778,22 +3880,41 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 键位拒载观测面（R5 批 10k）：Keymap 构造期四形拒载清单——装配位逐条
-   * notify warn 呈报（拒载键不生效但点名可见——fail-loud；缺省恒空）。
+   * 键位拒载观测面（R5 批 10k）：Keymap 解析期五形拒载清单——装配位逐条
+   * notify warn 呈报（拒载键不生效但点名可见——fail-loud；缺省恒空；rebind 随动）。
    */
   get keybindingRejections(): readonly KeybindingRejection[] {
     return this.keymap.rejections;
   }
 
   /**
-   * leader arm 键占用观测面（B4——2026-10-05 ZCode TUI 对标批）：ctrl+x 被
-   * 用户覆盖占用某动作时非 null（占用者点名——装配位 warn 呈报「前缀键族
-   * 不可用」；族已整体禁用——占用者保其既有语义）。null = leader 族可用。
-   * 占用不是键位拒载第五形（覆盖本身合法生效）——呈报位独立于此四形闭集。
+   * 改键即时生效（Wave 8 R152 ③——07 §4.1 L253 R152 翻档批注）：`Keymap.rebind`
+   * 原地重算键集 / 拒载清单 / 和弦表，共享本 Keymap 实例的消费面（编辑器 dispatch、
+   * 转录键名提示、/help 投影）随之跟动；本件联动重算 leader 前缀键占用者 + 待续
+   * 位收口（旧前缀下的陈待续不跨改键续）+ 和弦表 + footer 重建 + 教学提示对账 +
+   * 权威重画。拒载清单经 keybindingRejections 观测面呈报归调用位（/keymap 提交
+   * 触发位——R153 本体未落，本面是它的装配接口）。无参 = 回缺省册。
+   */
+  rebindKeybindings(overrides?: KeybindingOverrides): void {
+    this.disarmLeaderWindow(); // 待续位先收（旧前缀陈态不跨改键续）
+    this.keymap.rebind(overrides);
+    this.refreshChordTable();
+    this.rebuildFooter();
+    this.syncFooterHint();
+    this.authoritativeRepaint();
+  }
+
+  /**
+   * leader arm 键占用观测面（B4——2026-10-05 ZCode TUI 对标批）：生效 leader
+   * 前缀键（缺省 ctrl+x——R09 ② 可配）被用户覆盖占用某动作时非 null（占用者点名
+   * ——装配位 warn 呈报「前缀键族不可用」；族已整体禁用——占用者保其既有语义）。
+   * null = leader 族可用。占用不是键位拒载形（覆盖本身合法生效）——呈报位独立
+   * 于五形闭集。
    */
   get leaderArmBlockedNotice(): string | null {
     const occupant = this.leaderArmOccupant;
-    return occupant === null ? null : `ctrl+x 已被 ${occupant.label}（${occupant.id}）占用——前缀键族不可用`;
+    if (occupant === null) return null;
+    return `${displayKeyName(this.keymap.keyText('global.leader'))} 已被 ${occupant.label}（${occupant.id}）占用——前缀键族不可用`;
   }
 
   /**
@@ -4128,7 +4249,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.footerHint === 'ask'
           ? FOOTER_HINT_ASK_TEXT
           : this.footerHint === 'leader'
-            ? FOOTER_HINT_LEADER
+            ? leaderFooterHint(this.keymap.chords) // R09 ①/R154：前缀键名与分支取和弦表单源（可配随动）
             : this.footerHint === 'idle'
               ? `${displayKeyName(this.keymap.keyText('global.help')) || '?'} 快捷键`
               : this.footerHint === 'busy'
@@ -4384,8 +4505,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask';
     // R62：同步单问应答窗（inputAsk）在场期恒示 `<enter> 提交 · <esc> 取消`（敲字中亦保持）；
     // R159 ③：leader 上下文门去空稿闸与忙态闸——非空稿/忙态待续期仍示 leader 提示
+    //（Wave 8 R09 ①：只有 leader 前缀武装示菜单——普通和弦待续不占教学位）
     if (this.inputAsk !== null) next = 'ask';
-    else if (this.leaderArmedUntilMs !== null) next = 'leader';
+    else if (this.leaderPending()) next = 'leader';
     else if (!this.editor.model.isEmpty()) next = 'off';
     else if (this.progressBusy) next = 'busy';
     else if (this.backtrackPrimed)
@@ -5149,13 +5271,36 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /* ---------------- 内部：输入路由 ---------------- */
 
   /**
-   * leader 族激活位（B4——2026-10-05 ZCode TUI 对标批）：分支柄在场 + arm
-   * 键未被占用两条件同时成立。柄缺席 = 族不激活（ctrl+x 透传编辑器——无
-   * 绑定归终局丢弃，`?` 教学键 / ctrl+p 循环族「柄缺席不劫键」同律）；占用
-   * = 族整体禁用（fail-loud 呈报归装配位 leaderArmBlockedNotice）。
+   * 和弦可派发判（Wave 8 R09 ①——「柄缺席不劫键」按各动作自己的柄判）：应用动作
+   * 看本件分发表有无处理器（thinking / tools 开关恒有；copy / open-transcript 看
+   * 通道命令派发柄；model-cycle / mode-cycle / chat 步进看各自装配柄——与
+   * dispatchShortcutAction 的在场条件同源 shortcutActionHandler）；命令分支（jobs / model /
+   * help）看 leader 分支柄。
    */
-  private leaderFamilyActive(): boolean {
-    return this.onLeaderBranch !== undefined && this.leaderArmOccupant === null;
+  private chordDispatchable(actionId: string): boolean {
+    if (this.shortcutActionHandler(actionId) !== null) return true;
+    return this.onLeaderBranch !== undefined && leaderBranchOfAction(actionId) !== null;
+  }
+
+  /**
+   * 路由 chord 小层和弦表重算（构造期 + rebindKeybindings）：leader 前缀键占用者
+   * （生效前缀键列逐键查占用者——global.leader 自身不算，registry 单源；非 null =
+   * 族禁用 + 装配位 fail-loud 呈报 leaderArmBlockedNotice）与可派发过滤形和弦表。
+   * B4 既有律：前缀键被占则 leader 和弦整体不武装（占用者保其单键语义）；普通
+   * 和弦不受占用影响。
+   */
+  private refreshChordTable(): void {
+    this.leaderArmOccupant = this.keymap.leaderArmOccupant();
+    this.chordTable = filterChordTable(
+      this.keymap.chords,
+      (actionId) => this.chordDispatchable(actionId),
+      this.leaderArmOccupant !== null,
+    );
+  }
+
+  /** leader 待续在场判（leader 前缀武装中——教学提示位与占用语义只认 leader 前缀；普通和弦不示菜单） */
+  private leaderPending(): boolean {
+    return this.leaderArmedUntilMs !== null && this.chordTable.prefixes.get(this.leaderArmedPrefix ?? '') === true;
   }
 
   /**
@@ -5184,17 +5329,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * leader 事件分诊单源（B4 + R159 ③ 翻档）：头部（层⓪——armed 分诊）与层③.4
-   * （arm 位）两调用位共用同一纯函数（keys/leader.ts resolveLeaderIntent）。arm 门
-   * 与分支门同为上下文门 leaderContextGate（无 overlay / 弹层 / input-ask / 回搜 /
-   * jump 待靶即可——去空稿闸与忙态闸，保留模态闸；`?` 速查门自此与 leader 分门）。
+   * leader 事件分诊单源（B4 + R159 ③ 翻档；Wave 8 R09 ① 和弦表入参）：头部
+   * （层⓪——armed 分诊）与层③.4（arm 位）两调用位共用同一纯函数（keys/leader.ts
+   * resolveLeaderIntent）。arm 门与分支门同为上下文门 leaderContextGate（无
+   * overlay / 弹层 / input-ask / 回搜 / jump 待靶即可——去空稿闸与忙态闸，保留
+   * 模态闸；`?` 速查门自此与 leader 分门）。
    */
   private leaderIntentFor(ev: import('../../engine/types.js').InputEvent, ctx: InputContext): LeaderIntent {
     const gatesOpen = leaderContextGate(ctx);
-    return resolveLeaderIntent({ armedUntilMs: this.leaderArmedUntilMs }, ev, this.now(), {
-      armGatesOpen: gatesOpen,
-      branchGatesOpen: gatesOpen,
-    });
+    return resolveLeaderIntent(
+      { armedUntilMs: this.leaderArmedUntilMs, armedPrefix: this.leaderArmedPrefix },
+      ev,
+      this.now(),
+      { armGatesOpen: gatesOpen, branchGatesOpen: gatesOpen },
+      this.chordTable,
+    );
   }
 
   /**
@@ -5202,17 +5351,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （armEscapeWindow 自愈形——不搬 ZCode 提示滞留 wart）。重按重排（旧
    * 提示定时器先收再装，无重叠定时器）。同步直出档
    * （schedule 无注入）无定时器——提示位由后续 syncFooterHint 对账收敛。
+   * Wave 8 R09 ①：窗时长按前缀分立（leader 前缀 = LEADER_WINDOW_MS、普通和弦 =
+   * CHORD_WINDOW_MS），已武装前缀随锚记入 leaderArmedPrefix。
    */
-  private armLeaderWindow(): void {
-    this.leaderArmedUntilMs = this.now() + LEADER_WINDOW_MS;
+  private armLeaderWindow(prefix: string): void {
+    const windowMs = chordWindowMs(prefix, this.chordTable);
+    this.leaderArmedPrefix = prefix;
+    this.leaderArmedUntilMs = this.now() + windowMs;
     this.syncFooterHint(); // 提示位升待续态（缓存守——翻转才重建）
     if (this.scheduleFn === null) return;
     if (this.leaderHintHandle !== null) this.cancelFn(this.leaderHintHandle);
     this.leaderHintHandle = this.scheduleFn(() => {
       this.leaderHintHandle = null;
       this.leaderArmedUntilMs = null; // 窗到点收锚（惰性窗判的主动清账半边）
+      this.leaderArmedPrefix = null;
       this.syncFooterHint(); // 提示随窗退场（重建 footer 收分支菜单）
-    }, LEADER_WINDOW_MS);
+    }, windowMs);
   }
 
   /**
@@ -5222,6 +5376,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private disarmLeaderWindow(): void {
     this.leaderArmedUntilMs = null;
+    this.leaderArmedPrefix = null;
     if (this.leaderHintHandle !== null) {
       this.cancelFn(this.leaderHintHandle);
       this.leaderHintHandle = null;
@@ -5251,18 +5406,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 非 Esc 键按下 / 文本 / 鼠标事件即解除——Esc 本键归 escape 三分诊内的
     // handleBacktrackEscape（prime / 二击）；release 相不解除（键松开非新意图）
     if (this.backtrackPrimed && !(ev.kind === 'key' && keyEventToBinding(ev) === 'escape')) this.disarmBacktrack();
-    // 层⓪ leader 待续态分诊（B4）：族激活（柄在场 + ctrl+x 未被占用）才参与。
-    // followup 分发复用装配柄（命令 dispatch 单源——backend 不自持面板路由）；
-    // 合并游程余字素补入稿（jump 待靶态同律——不随分支字母丢字）
-    if (this.leaderFamilyActive()) {
+    // 层⓪ leader 待续态分诊（B4；Wave 8 R09 ① 和弦完成路）：leader 族激活
+    //（柄在场 + leader 前缀键未被占用）或普通和弦在册才参与（chordTable 消费形）。
+    // followup 完成派发走本件分发表（thinking / tools / copy / open-transcript /
+    // model-cycle 等与单键路同一表——dispatchShortcutAction）；命令分支（jobs / model /
+    // help）复用装配柄（命令 dispatch 单源——backend 不自持面板路由）；合并游程
+    // 余字素补入稿（jump 待靶态同律——不随完成键丢字）
+    if (this.chordTable.prefixes.size > 0) {
       const intent = this.leaderIntentFor(ev, ctx);
       if (intent.kind === 'followup') {
-        this.disarmLeaderWindow(); // 分支命中随手收窗
+        this.disarmLeaderWindow(); // 完成键命中随手收窗
         if (intent.rest !== '') {
           this.editor.model.insertText(intent.rest); // 余字素入稿（'bm' 合并形）
           this.touchFixed();
         }
-        this.onLeaderBranch!(intent.branch); // 族激活位已保柄在场（非空断言安全）
+        this.dispatchChordCompletion(intent.actionId, ctx);
         return;
       }
       if (intent.kind === 'cancel') {
@@ -5378,63 +5536,28 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.touchFixed(); // 弹层高亮/隐层——固定区重建
       return;
     }
-    // 层③.4 leader arm 位（B4 + R159 ③ 上下文门翻档）：ctrl+x 经上下文门
-    //（无 overlay / 弹层 / input-ask / 回搜 / 待靶即可 arm——不看草稿空否与任务
-    // 运行态）入待续态。插入位结构性保「模态期间不 arm」：overlay/弹层先消费的
-    // 键到不了此（门判与层序各执一半——双保险）；门不开透传编辑器（ctrl+x 无
-    // 绑定终局丢弃——零打扰）。待续中再按 ctrl+x 已在层⓪ 解除——此处恒为全新
-    // 装窗（重按续窗语义）
-    if (this.leaderFamilyActive() && this.leaderIntentFor(ev, ctx).kind === 'arm') {
-      this.armLeaderWindow();
+    // 层③.4 leader arm 位（B4 + R159 ③ 上下文门翻档；Wave 8 R09 ① 前缀键取和弦表）：
+    // leader 前缀键（缺省 ctrl+x——可配）或普通和弦前缀键经上下文门（无 overlay /
+    // 弹层 / input-ask / 回搜 / 待靶即可 arm——不看草稿空否与任务运行态）入待续态。
+    // 插入位结构性保「模态期间不 arm」：overlay/弹层先消费的键到不了此（门判与
+    // 层序各执一半——双保险）；门不开透传编辑器（无绑定终局丢弃——零打扰）。待续中
+    // 再按前缀键已在层⓪ 解除——此处恒为全新装窗（重按续窗语义）。leader 族未激活
+    //（柄缺席 / 前缀键被占）时 chordTable 已剔除 leader 和弦——leader 前缀不武装
+    const armIntent = this.chordTable.prefixes.size > 0 ? this.leaderIntentFor(ev, ctx) : null;
+    if (armIntent?.kind === 'arm') {
+      this.armLeaderWindow(armIntent.prefix);
       return;
     }
     // 层③.5 应用动作键（批 10i——思考块/工具卡会话级折叠展开；overlay 模态
-    // 已在上层独占、补全弹层未消费才达此，编辑器不绑 ctrl+t/ctrl+o 无争键）。
-    // 模型循环（挂账解挂批 2026-09-15——3a 起无缺省键）与档位模式循环两向
-    // （2026-10-05 ZCode 对标批 + R156 ③）同层入册：柄缺席不劫键不炸（透传编辑器
-    // ——无绑定归终局丢弃）。带 when 门的动作（ctrl+g / ctrl+v / chat 域）经
-    // actionMatchesWhen（键命中 ∧ 门开——R159 单源收编，ctx 头部现算）
+    // 已在上层独占、补全弹层未消费才达此）。Wave 8 R154/R09：单键路与和弦完成路
+    // 共用 dispatchShortcutAction 分发表（键命中 ∧ 门开 ∧ 处理柄在场才消费——返 false =
+    // 柄缺席 / 门闭 → 透传编辑器〔无绑定归终局丢弃〕不劫键不炸）；新席 ctrl+o =
+    // global.copy-response（复制最近一条回复）、ctrl+t = global.open-transcript
+    //（转录回看器——沿 /history 开合入口）。模型循环（3a 起无缺省键）与档位模式循环
+    // 两向同层入册；带 when 门的动作经 actionAvailable（R159 单源收编，ctx 头部现算）
     if (ev.kind === 'key' && ev.phase === 'press') {
-      if (this.keymap.actionMatches(ev, 'thinking.toggle')) {
-        this.toggleThinking();
-        return;
-      }
-      if (this.keymap.actionMatches(ev, 'tools.toggle-expand')) {
-        this.toggleToolCards();
-        return;
-      }
-      if (this.onModelCycle !== undefined && this.keymap.actionMatches(ev, 'global.model-cycle')) {
-        this.onModelCycle();
-        return;
-      }
-      // 档位模式循环两向（shift+tab 前进 / 自绑反向键；R156 ③ direction 参）：动作体
-      // 在装配闭包（单源消费 fold 现值 + 走 selectSandbox 写面——两入口一动作；
-      // 循环至 danger 先经 R03 确认闸——闸内聚在 selectSandbox 对两向同门，路由层
-      // 不持闸）；路由层只判键分发
-      if (this.onModeCycle !== undefined && this.keymap.actionMatches(ev, 'global.mode-cycle')) {
-        this.onModeCycle(1);
-        return;
-      }
-      if (this.onModeCycle !== undefined && this.keymap.actionMatches(ev, 'global.mode-cycle-back')) {
-        this.onModeCycle(-1);
-        return;
-      }
-      // 推理力度步进（R156 ①——chat 域两席 alt+, / shift+down 与 alt+. / shift+up）：
-      // 门 = 册 when（无弹层 / 无浮层 / 无 input-ask / 非回搜——同 ctrl+g）；动作体
-      // 归装配闭包（THINKING_LEVELS 序步进、边界 info 回执、会话内级别不写盘）
-      if (
-        this.onReasoningEffortStep !== undefined &&
-        this.keymap.actionMatchesWhen(ev, 'chat.decrease-reasoning-effort', ctx)
-      ) {
-        this.onReasoningEffortStep(-1);
-        return;
-      }
-      if (
-        this.onReasoningEffortStep !== undefined &&
-        this.keymap.actionMatchesWhen(ev, 'chat.increase-reasoning-effort', ctx)
-      ) {
-        this.onReasoningEffortStep(1);
-        return;
+      for (const actionId of SHORTCUT_ACTION_IDS) {
+        if (this.keymap.actionMatches(ev, actionId) && this.dispatchShortcutAction(actionId, ctx)) return;
       }
       // 外部编辑器（挖掘 31 轮 [9]——ctrl+g 挂起交出形）：应答窗 / 回搜态让位归册
       // when 门（R159 单源——noModalSurface：input-ask 应答车期稿位属应答车道、
@@ -5745,7 +5868,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 思考块会话级开关（ctrl+t 批 10i）：transcript 翻态改写已落账块 +
+   * 思考块会话级开关（批 10i——Wave 8 R154 起缺省键 leader 和弦 ctrl+x t）：transcript
+   * 翻态改写已落账块 +
    * screen.repaint 全量重渲（41 轮件 I 起 repaint 清屏走 REPAINT_PURGE_CLEAR
    * 连 scrollback 一并清——重画 = 权威重建 ⇒ scrollback 镜像最新重建，屏幕
    * 面与模型账立即一致；冻结账随 repaint 重置后按新态重建）。
@@ -5755,10 +5879,97 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.authoritativeRepaint();
   }
 
-  /** 工具卡会话级开关（ctrl+o 批 10i）——同律：改写 + repaint */
+  /** 工具卡会话级开关（批 10i——Wave 8 R154 起缺省键 leader 和弦 ctrl+x o）——同律：改写 + repaint */
   private toggleToolCards(): void {
     this.transcript.toggleToolCards();
     this.authoritativeRepaint();
+  }
+
+  /**
+   * 应用动作处理器查表（dispatchShortcutAction 的执行体——在场条件单源：缺席返 null；
+   * 不判可用性门）。- ctrl+o / ctrl+x c = global.copy-response：dispatch '/copy' 单源
+   * （与手打命令同动作体——R154 ⑥；命令异常落 error 回执不吞）；- ctrl+t =
+   * global.open-transcript：沿现行 /history 回看器开合入口（命令派发单源；全屏转录
+   * 模式分诊归屏幕泳道）。
+   */
+  private shortcutActionHandler(actionId: string): (() => void) | null {
+    switch (actionId) {
+      case 'thinking.toggle':
+        return () => this.toggleThinking();
+      case 'tools.toggle-expand':
+        return () => this.toggleToolCards();
+      case 'global.copy-response':
+        return this.dispatchCommand === undefined ? null : () => void this.dispatchCommandShortcut('/copy', true);
+      case 'global.open-transcript':
+        return this.dispatchCommand === undefined ? null : () => void this.dispatchCommandShortcut('/history', false);
+      case 'global.model-cycle': {
+        const cycle = this.onModelCycle;
+        return cycle === undefined ? null : () => cycle();
+      }
+      case 'global.mode-cycle':
+      case 'global.mode-cycle-back': {
+        // 档位模式循环两向（shift+tab 前进 / 自绑反向键；R156 ③ direction 参）：动作体
+        // 在装配闭包（单源消费 fold 现值 + 走 selectSandbox 写面——两入口一动作；
+        // 循环至 danger 先经 R03 确认闸——闸内聚在 selectSandbox 对两向同门，路由层
+        // 不持闸）；路由层只判键分发
+        const modeCycle = this.onModeCycle;
+        return modeCycle === undefined ? null : () => modeCycle(actionId === 'global.mode-cycle' ? 1 : -1);
+      }
+      case 'chat.decrease-reasoning-effort':
+      case 'chat.increase-reasoning-effort': {
+        // 推理力度步进（R156 ①——chat 域两席）：动作体归装配闭包（THINKING_LEVELS
+        // 序步进、边界 info 回执、会话内级别不写盘）
+        const step = this.onReasoningEffortStep;
+        return step === undefined ? null : () => step(actionId === 'chat.decrease-reasoning-effort' ? -1 : 1);
+      }
+      default:
+        return null; // 本件无处理器（如 open-warnings——归警告面泳道）
+    }
+  }
+
+  /**
+   * 应用动作派发（Wave 8 R09 ①/R154——层③.5 单键路与层⓪ 和弦完成路同一分发表）：
+   * 键命中由调用位判（actionMatches / 和弦表完成键），本面判可用性门（册 when——
+   * R159 单源：弹层 / 浮层 / 应答窗 / 回搜在场让位）与处理柄在场；返 false =
+   * 未消费（透传编辑器——无绑定归终局丢弃，不劫键不炸）。
+   */
+  private dispatchShortcutAction(actionId: string, ctx: InputContext): boolean {
+    const handler = this.shortcutActionHandler(actionId);
+    if (handler === null || !this.keymap.actionAvailable(actionId, ctx)) return false;
+    handler();
+    return true;
+  }
+
+  /**
+   * 和弦完成派发（层⓪ followup——R09 ①）：先走应用动作分发表（thinking / tools /
+   * copy / open-transcript / model-cycle 等与单键路同表）；命令分支（jobs /
+   * model / help——leaderBranchOfAction 单源）复用装配柄（命令 dispatch 单源——
+   * backend 不自持面板路由；柄缺席零动作——和弦已消费诚实关门）。合并游程余字素
+   * 已由调用位补入稿。
+   */
+  private dispatchChordCompletion(actionId: string, ctx: InputContext): void {
+    if (this.dispatchShortcutAction(actionId, ctx)) return;
+    const branch = leaderBranchOfAction(actionId);
+    if (branch !== null) this.onLeaderBranch?.(branch);
+  }
+
+  /**
+   * 键位捷径命令派发（ctrl+o → /copy、ctrl+t → /history）：走通道命令派发柄
+   * （装配位 dispatchAnchored 同柄——与手打 / 命令同动作体）。柄缺席返 false
+   * （透传不劫键）；同步抛 / 异步拒：reportErrors 时落「命令异常：」error 回执
+   * （/copy——承 leader c 分支既有呈报形），否则静默（/history——承 esc esc
+   * 二击派发路既有姿态）。
+   */
+  private dispatchCommandShortcut(input: string, reportErrors: boolean): boolean {
+    if (this.dispatchCommand === undefined) return false;
+    try {
+      void Promise.resolve(this.dispatchCommand(input)).catch((err: unknown) => {
+        if (reportErrors) this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
+      });
+    } catch (err) {
+      if (reportErrors) this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
+    }
+    return true;
   }
 
   /**

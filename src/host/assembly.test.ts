@@ -3525,7 +3525,7 @@ describe('exec 内建渲染器装配锁（TUI 对标 Codex 批 R28/R17——生�
         '  └ h2',
         '    h3',
         '    PASS last',
-        '    +1 行（ctrl+o 展开）', // 隐藏 = 4 输出行 − 3（Exit code / 标记行不计）
+        '    +1 行（ctrl+x o 展开）', // 隐藏 = 4 输出行 − 3（Exit code / 标记行不计；Wave 8 R154 取证迁移：tools.toggle-expand 缺省键 ctrl+o → ctrl+x o）
       ]);
       expect(folded[4]!.runs).toContainEqual({ start: 4, end: 8, style: { fg: ansiColor(2), dim: true } }); // SGR 绿 + DIM 叠加
       expect(folded.map((l) => l.plain).some((p) => /^• \d/.test(p) || /^\(\d+\) · /.test(p))).toBe(false); // ③ 状态行退役

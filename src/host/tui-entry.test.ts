@@ -1386,6 +1386,44 @@ describe('runTuiEntry 装配序', () => {
     expect(await t2.entry).toBe(0);
   });
 
+  // ── Wave 8 R154 ⑥ 真装配锁：ctrl+o 真绑定单键 = global.copy-response → backend
+  // dispatchCommandShortcut('/copy') → dispatchAnchored → lastResponse 注入 →
+  // TuiBackend.writeClipboard 四装配面（c 分支同链异入口——单键路不经 onLeaderBranch）──
+  it('ctrl+o 真装配（R154 ⑥）：一轮完成后 ctrl+o → /copy dispatch → io 收 OSC 52 序列（修前红：ctrl+o 为工具卡展开零复制）', async () => {
+    vi.stubEnv('SSH_TTY', '/dev/pts/9'); // 同上锁：强制终端介导腿形（OSC 52 落 io）
+    try {
+      const t = await rigEntry(rigDir('entry-copy-o-data-'), rigDir('entry-copy-o-ws-'));
+      t.io.send('hi\r');
+      await until(() => stripAnsi(t.io.output).includes('ok'));
+      await tick();
+      t.io.output = '';
+      t.io.send('\x0f'); // ctrl+o——复制最近一条回复
+      await until(() => t.io.output.includes(`\x1b]52;c;${Buffer.from('ok', 'utf8').toString('base64')}\x07`));
+      t.io.send('\x04');
+      expect(await t.entry).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // ── Wave 8 R160 三段式回执真装配锁：settings.json 坏覆盖 → 启动首画后 warn 回执含
+  // 事实句 + 配置路径（真实 settings.json 路径）+ 下一步 /help（修前红：只有 detail）──
+  it('键位拒载回执三段式（R160）：坏覆盖启动 warn 含「settings.json」路径与「/help」指路（修前红：仅 detail 一段）', async () => {
+    const dataDir = rigDir('entry-kbreject-data-');
+    // 可打印保留形坏覆盖（thinking.toggle → 裸 q）：registry 五形拒载 → 装配位呈报
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'thinking.toggle': 'q' } }));
+    const t = await rigEntry(dataDir, rigDir('entry-kbreject-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('键位覆盖未生效'));
+    const receipt = stripAnsi(t.io.output);
+    expect(receipt).toContain('键位覆盖未生效：'); // ① 事实
+    // ② 配置路径（真实 dataDir——长路径按终端宽硬折行，剥空白后逐字比对）
+    expect(receipt.replace(/\s+/g, '')).toContain(join(dataDir, 'settings.json'));
+    expect(receipt).toContain('/help 查看键位册'); // ③ 下一步（/keymap 本体未落——不指路未落地命令）
+    expect(receipt).not.toContain('/keymap');
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
   // ── /copy 整轮回复复制真装配锁（挖掘 36 轮批 [2]——ASM-1 反制：
   // lastResponse 注入 + leader c 分支 + dispatchAnchored + TUI
   // writeClipboard 四装配面任一拆线则本测红——单测假注入绿不可代） ──
@@ -2887,12 +2925,14 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     expect(source.split('hit.eventsRef === events && hit.length === events.length').length - 1).toBe(1);
   });
 
-  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引', () => {
+  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引（R160 起携配置路径第二参）', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     // 句面字面量唯单源位（helper 体内）——修前双站手拼两拷贝，漂移无门
     expect(source.split('键位覆盖未生效：').length - 1).toBe(1);
     // 双消费位（/debug settingsWarnings 列 + 启动首画 notify warn）皆走单源
-    expect(source.split('keybindingRejectionNote(rejection)').length - 1).toBe(2);
+    expect(source.split('keybindingRejectionNote(rejection, ').length - 1).toBe(2);
+    // R160 三段式的后两段（配置路径 + /help 指路）只在 helper 体内拼装（不指路未落地的 /keymap）
+    expect(source.split('的 keybindings 键；/help 查看键位册').length - 1).toBe(1);
   });
 
   // B4（2026-10-05 ZCode TUI 对标批——07 §4.1 定形注「leader 分支复用命令

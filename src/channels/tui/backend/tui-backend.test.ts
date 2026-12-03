@@ -33,7 +33,7 @@ import {
   type TuiLocalCommand,
 } from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
-import { LEADER_WINDOW_MS } from '../keys/leader.js';
+import { CHORD_WINDOW_MS, LEADER_WINDOW_MS } from '../keys/leader.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
 import { buildOsc52Copy } from './osc.js';
@@ -4158,8 +4158,10 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
 });
 
 /* ================= 批 10i：应用动作键（思考块/工具卡会话级开关——R1/R4/R5） ================= */
-
-describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
+// Wave 8 R154 取证迁移：两席缺省键自 ctrl+t / ctrl+o 让位 global.open-transcript /
+// global.copy-response，改 leader 和弦 ctrl+x t / ctrl+x o——下列用例只换触发键序
+//（C0 0x18 = ctrl+x 武装 + 分支字母），被测行为（翻态 → repaint 清屏重渲 / 队列清点）不动
+describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o → Wave 8 R154 和弦 ctrl+x t / ctrl+x o）', () => {
   /** 带思考块的 assistant 消息（本 describe 速构） */
   const thinkingMsg = (thinking: string, text: string): AgentMessage => ({
     role: 'assistant',
@@ -4172,21 +4174,23 @@ describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
     timestamp: 1,
   });
 
-  it('ctrl+t 翻思考块会话级展开：repaint 清屏重渲（折叠标签 → 展开体 + 收起提示）', () => {
+  it('ctrl+x t 翻思考块会话级展开（原 ctrl+t——R154 让位转录回看器）：repaint 清屏重渲（折叠标签 → 展开体 + 收起提示）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'message_end', message: thinkingMsg('先想再答', '正文') });
     io.bytes = '';
-    io.emitInput('\x14'); // ctrl+t
+    io.emitInput('\x18'); // ctrl+x——leader 前缀武装
+    io.emitInput('t'); // 分支 t → thinking.toggle
     expect(io.bytes).toContain('\x1b[2J\x1b[H'); // repaint 全量重渲（冻结账随 repaint 重置）
     expect(io.bytes).toContain('收起'); // 展开档标签动词
     expect(io.bytes).toContain('先想再答'); // 思考体行在场
     io.bytes = '';
-    io.emitInput('\x14');
-    expect(io.bytes).toContain('（ctrl+t 展开）'); // 翻回折叠档
+    io.emitInput('\x18');
+    io.emitInput('t');
+    expect(io.bytes).toContain('（ctrl+x t 展开）'); // 翻回折叠档（键名提示随册新缺省位）
     expect(io.bytes).not.toContain('收起');
   });
 
-  it('ctrl+o 翻工具卡会话级展开：bash 卡折叠 = 尾 3 屏行 DIM + 省略行 → 全量（帽外首行回场；分节标记不入预览）', () => {
+  it('ctrl+x o 翻工具卡会话级展开（原 ctrl+o——R154 让位复制）：bash 卡折叠 = 尾 3 屏行 DIM + 省略行 → 全量（帽外首行回场；分节标记不入预览）', () => {
     // 卡形用例改用 bash 工具（TUI 对标 Codex 批 R28——exec 命令卡 compact 形是主锁面；
     // 修前 read 卡「头 2 + 省略 + 尾 2」形对 bash 生产路径零覆盖——exec-diff-005 P0 漏网位）
     const { io, backend } = makeBackend();
@@ -4227,12 +4231,13 @@ describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
     expect(io.bytes).toContain('行6');
     expect(io.bytes).toContain('行7');
     expect(io.bytes).toContain('行8');
-    expect(io.bytes).toContain('+5 行（ctrl+o 展开）');
+    expect(io.bytes).toContain('+5 行（ctrl+x o 展开）');
     expect(io.bytes).not.toContain('行1'); // 头 5 行不在场（修前 read 卡头 2 + 省略 + 尾 2 形：行1/行2 在场必红）
     expect(io.bytes).not.toContain('行5');
     expect(io.bytes).not.toContain('--- stdout ---'); // 分节标记不入预览
     io.bytes = '';
-    io.emitInput('\x0f'); // ctrl+o
+    io.emitInput('\x18'); // ctrl+x——leader 前缀武装
+    io.emitInput('o'); // 分支 o → tools.toggle-expand
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
     expect(io.bytes).toContain('行1'); // 全量展开——帽外行回场
     expect(io.bytes).toContain('--- stdout ---'); // 展开态：分节标记降 dim 分隔行
@@ -4245,27 +4250,32 @@ describe('TuiBackend 会话级开关键（批 10i ctrl+t / ctrl+o）', () => {
   // 清点前抢救合并窗内瞬时行防裸清永失。复现形 = 在飞流式槽（durable 段被绝对
   // 位对账遮蔽零写、观察面在 C 段旧思考态——verify 实证形）；ctrl+o 定稿卡
   // 全程被绝对位对账遮蔽无观察面（修法同笔对齐——同族权威重建不变式）。
-  it('ctrl+t 后迟到的排队 present 帧不把在飞思考塌回折叠态（队列随 repaint 清点）', () => {
+  it('ctrl+x t 翻转后迟到的排队 present 帧不把在飞思考塌回折叠态（队列随 repaint 清点——原 ctrl+t 取证迁和弦）', () => {
     const { io, backend, pump } = makeInteractive();
     emit(backend, { type: 'message_start', role: 'assistant' });
     // 在飞流式槽带思考（mixedSnapshot——thinking 块累计形）：present op 入队
     // 携折叠态快照，不泵帧留住竞窗
     emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['流式中思考'], []) });
     io.bytes = '';
-    io.emitInput('\x14'); // ctrl+t：repaint 同步重渲展开档（队内旧 op 仍在）
+    io.emitInput('\x18'); // ctrl+x 武装（同步——无帧落地）
+    io.emitInput('t'); // 分支 t：repaint 同步重渲展开档（队内旧 op 仍在）
     expect(io.bytes).toContain('流式中思考'); // 展开思考体在场（repaint 真相）
     pump(); // 迟到的帧回调落地——队已清则零回写
-    expect(io.bytes).not.toContain('（ctrl+t 展开）'); // 旧 op 不得把折叠标签写回
+    expect(io.bytes).not.toContain('（ctrl+x t 展开）'); // 旧 op 不得把折叠标签写回
   });
 
-  it('层② overlay 占焦期吞 ctrl+t（模态独占——层③.5 应用键不越层）', async () => {
+  it('层② overlay 占焦期吞应用键（模态独占——层③.5 应用键与和弦前缀不越层）：ctrl+t / ctrl+x t 均不 repaint', async () => {
     const { io, backend, pump } = makeInteractive();
     emit(backend, { type: 'message_end', message: thinkingMsg('想法', '文') });
     const p = backend.confirm('确认？');
     pump();
     io.bytes = '';
-    io.emitInput('\x14'); // overlay 在场——模态独占
-    expect(io.bytes).not.toContain('\x1b[2J'); // 不 repaint（面板吞键——开关零扰动）
+    io.emitInput('\x14'); // ctrl+t（open-transcript 单键）——overlay 在场模态独占
+    expect(io.bytes).not.toContain('\x1b[2J'); // 不 repaint / 不开回看器（面板吞键——开关零扰动）
+    io.emitInput('\x18'); // ctrl+x 前缀键——模态期不 arm（层② 先吃）
+    io.emitInput('t');
+    expect(io.bytes).not.toContain('\x1b[2J');
+    expect(io.bytes).not.toContain('\x1b[?1049h');
     io.emitInput('\r'); // 面板应答——层关
     pump();
     await expect(p).resolves.toBe(true);
@@ -8159,6 +8169,231 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
     io.emitInput('b');
     io.emitInput('\r');
     expect(submitted).toEqual(['b']); // b 入稿提交
+  });
+});
+
+/* ================= Wave 8 键位契约泳道 1（R09 机制件 + R152 ③ + R154 + R155）——路由层组合锁 ================= */
+
+/** 补全弹层在场读取（draftTextOf 同形结构化穿透——弹层让位锁的直读判据） */
+const popupVisibleOf = (backend: TuiBackend): boolean =>
+  (backend as unknown as { popup: { visible: boolean } }).popup.visible;
+
+/** 历史浏览态读取（draftTextOf 同形结构化穿透——弹层在场不翻史锁的直读判据） */
+const browsingOf = (backend: TuiBackend): boolean =>
+  (backend as unknown as { editor: { model: { isBrowsingHistory(): boolean } } }).editor.model.isBrowsingHistory();
+
+describe('TuiBackend Wave 8 键位契约：ctrl+o 复制 / ctrl+t 开转录 / 和弦派发 / 改键即时生效 / 弹层 ctrl+p·n', () => {
+  /** 复制 rig：通道命令派发柄记录；/copy 到达即调 writeClipboard（核侧命令处理器触达后端面的同形） */
+  function copyRig(options: Partial<TuiBackendOptions> = {}) {
+    const branches: string[] = [];
+    const rig = makeInteractive({
+      dispatchCommand: async (input) => {
+        rig.calls.dispatched.push(input);
+        if (input === '/copy') rig.backend.writeClipboard('s1', '最近回复');
+        return true;
+      },
+      onLeaderBranch: (branch) => branches.push(branch),
+      ...options,
+    });
+    return { ...rig, branches };
+  }
+
+  /** 两项命令弹层 rig（/help、/history——'/h' 起头两项在场） */
+  const TWO_ITEM_AUTOCOMPLETE = {
+    commands: (query: string) =>
+      [
+        { label: '/help', detail: '帮助', replacement: '/help ' },
+        { label: '/history', detail: '回看', replacement: '/history ' },
+      ]
+        .filter((item) => item.label.startsWith(`/${query}`))
+        .map((item) => ({ label: item.label, detail: item.detail, replacement: item.replacement })),
+  };
+
+  it('R154 ⑥：run 在飞 + 空稿 ctrl+o → writeClipboard 调用（OSC 52 载波在场）、onInterrupt 零次（修前红：ctrl+o 为工具卡展开）', () => {
+    const { io, backend, calls, pump } = copyRig();
+    emit(backend, { type: 'agent_start' });
+    pump();
+    io.bytes = '';
+    io.emitInput('\x0f'); // ctrl+o
+    pump();
+    expect(calls.dispatched).toEqual(['/copy']);
+    expect(io.bytes).toContain(`\x1b]52;c;${Buffer.from('最近回复', 'utf8').toString('base64')}\x07`);
+    expect(calls.interrupted).toEqual([]);
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('R154 ⑥：草稿非空 ctrl+o → 复制照发、草稿不变（复制不清稿不提交）', () => {
+    const { io, backend, calls, pump } = copyRig();
+    io.emitInput('draft');
+    pump();
+    io.bytes = '';
+    io.emitInput('\x0f');
+    pump();
+    expect(calls.dispatched).toEqual(['/copy']);
+    expect(draftTextOf(backend)).toBe('draft');
+    expect(calls.submitted).toEqual([]);
+  });
+
+  it('R154 ⑥：overlay 在场 ctrl+o / ctrl+t → 让位浮层（模态独占先吃——零派发）', async () => {
+    const { io, backend, calls, pump, clock } = copyRig();
+    const picked = backend.confirm('确认？');
+    pump();
+    io.bytes = '';
+    io.emitInput('\x0f');
+    io.emitInput('\x14'); // ctrl+t
+    expect(calls.dispatched).toEqual([]);
+    io.emitInput('\r');
+    pump();
+    await expect(picked).resolves.toBe(true);
+    escapePump(clock);
+    expect(calls.dispatched).toEqual([]); // 层关后亦无迟到派发
+  });
+
+  it('R154 ⑥：命令弹层在场 ctrl+o / ctrl+t → 让位弹层（noModalSurface 门——零派发、弹层与草稿原样）', () => {
+    const { io, backend, calls, clock } = copyRig({ autocomplete: TWO_ITEM_AUTOCOMPLETE });
+    io.emitInput('/h');
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——弹层在场
+    expect(io.bytes).toContain('帮助');
+    io.bytes = '';
+    io.emitInput('\x0f');
+    io.emitInput('\x14');
+    clock.advance(1);
+    expect(calls.dispatched).toEqual([]); // 让位——两键均未派发
+    expect(draftTextOf(backend)).toBe('/h'); // 弹层未消费的修饰键穿透回编辑器终局丢弃（稿不变）
+    expect(io.bytes).not.toContain('\x1b[?1049h'); // 未开副屏回看器
+    expect(popupVisibleOf(backend)).toBe(true); // 弹层仍在场（两键均未触达派发）
+  });
+
+  it('R154 ①：ctrl+t → 沿 /history 命令派发开转录回看器（inline 下现行开合入口）；派发柄缺席 = 键透传不劫（稿面零扰动、零打断）', () => {
+    const { io, calls, pump } = copyRig();
+    io.emitInput('\x14'); // ctrl+t
+    pump();
+    expect(calls.dispatched).toEqual(['/history']);
+    expect(calls.interrupted).toEqual([]);
+    // 派发柄缺席：裸构 rig——ctrl+t 无处理器即透传编辑器终局丢弃（不炸不劫）
+    const bare = makeInteractive();
+    bare.io.emitInput('x');
+    bare.pump();
+    bare.io.emitInput('\x14');
+    bare.pump();
+    expect(draftTextOf(bare.backend)).toBe('x');
+    expect(bare.calls.interrupted).toEqual([]);
+  });
+
+  it('R09 ① / R154 ⑥：和弦 ctrl+x c → 经分发表派发 /copy（装配柄在场亦不经分支柄）；派发柄缺席时回落分支柄 copy', () => {
+    // 派发柄在场：走 dispatchCommand('/copy') 单源（分支柄零调用）
+    const withDispatch = copyRig();
+    withDispatch.io.emitInput('\x18');
+    withDispatch.pump();
+    withDispatch.io.emitInput('c');
+    withDispatch.pump();
+    expect(withDispatch.calls.dispatched).toEqual(['/copy']);
+    expect(withDispatch.branches).toEqual([]);
+    // 派发柄缺席：回落装配分支柄（tui-entry 既有 copy 分支处理——dispatchAnchored）
+    const branches: string[] = [];
+    const { io, pump } = makeInteractive({ onLeaderBranch: (branch) => branches.push(branch) });
+    io.emitInput('\x18');
+    pump();
+    io.emitInput('c');
+    pump();
+    expect(branches).toEqual(['copy']);
+  });
+
+  it('R09 ①：普通和弦（非 leader 前缀——用户自绑 ctrl+q t）经同一待续位可达、不依赖装配柄、1 秒过期（CHORD_WINDOW_MS）', () => {
+    const rig = makeInteractive({ keybindings: { 'thinking.toggle': 'ctrl+q t' } });
+    expect(rig.backend.keybindingRejections).toEqual([]);
+    emit(rig.backend, { type: 'message_end', message: assistantMsg('正文') });
+    rig.io.bytes = '';
+    rig.io.emitInput('\x11'); // ctrl+q——普通和弦前缀武装（无 onLeaderBranch 柄亦可达）
+    rig.io.emitInput('t');
+    expect(rig.io.bytes).toContain('\x1b[2J\x1b[H'); // 完成 → toggle → repaint
+    // 窗过期：窗到点定时器收锚后再按 t——非完成键，作普通字符入稿
+    rig.io.emitInput('\x11');
+    rig.clock.advance(CHORD_WINDOW_MS + 1);
+    rig.io.emitInput('t');
+    expect(draftTextOf(rig.backend)).toBe('t');
+  });
+
+  it('R09 ②：leader 可配 + 教学提示随动：global.leader 改 f9 后 f9 武装、ctrl+x 不再武装、提示行前缀名随之（修前：ctrl+x 硬编码）', () => {
+    const rig = makeInteractive({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      onLeaderBranch: () => {},
+      keybindings: { 'global.leader': 'f9' },
+    });
+    rig.io.emitInput('\x18'); // ctrl+x——不再是前缀键
+    rig.pump();
+    expect(rig.io.bytes).not.toContain('已按');
+    rig.io.bytes = '';
+    rig.io.emitInput('\x1b[20~'); // f9（legacy TILDE_KEYS 20~）
+    rig.pump();
+    expect(rig.io.bytes).toContain('F9 已按 · b 任务 · c 复制 · m 模型 · h 帮助 · t 思考 · o 工具卡');
+    expect(rig.io.bytes).not.toContain('Ctrl+X 已按');
+  });
+
+  it('R152 ③ 即时生效：rebindKeybindings 后单键席 / 和弦表 / 前缀键占用者 / 教学提示随之跟动（修前：构造期只读无 rebind 面）', () => {
+    const branches: string[] = [];
+    const { io, backend, calls, pump } = copyRig({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      onLeaderBranch: (branch) => branches.push(branch),
+    });
+    // ① 复制席改 ctrl+q：ctrl+o 不再复制、ctrl+q 复制（键集原地重算）
+    backend.rebindKeybindings({ 'global.copy-response': 'ctrl+q' });
+    io.emitInput('\x0f');
+    pump();
+    expect(calls.dispatched).toEqual([]);
+    io.emitInput('\x11');
+    pump();
+    expect(calls.dispatched).toEqual(['/copy']);
+    expect(backend.keybindingRejections).toEqual([]);
+    // ② 和弦表随动：thinking.toggle 改绑单键 f6 后 ctrl+x t 不再是完成键（t 入稿）
+    backend.rebindKeybindings({ 'global.copy-response': 'ctrl+q', 'thinking.toggle': 'f6' });
+    io.emitInput('\x18');
+    pump();
+    io.emitInput('t');
+    pump();
+    expect(draftTextOf(backend)).toBe('t');
+    // ③ 前缀键占用者随动：editor.move-left 挪上 ctrl+x → 族禁用呈报（B4 既有律：占用者
+    //    保其单键语义——ctrl+x 归 move-left、b 普通入稿）；回缺省册即复位
+    backend.rebindKeybindings({ 'global.copy-response': 'ctrl+q', 'editor.move-left': 'ctrl+x' });
+    expect(backend.leaderArmBlockedNotice).toContain('editor.move-left');
+    io.emitInput('\x18'); // 占用者语义：光标左移（稿 't' 光标自 1 → 0）
+    pump();
+    io.emitInput('b');
+    pump();
+    expect(branches).toEqual([]); // 族禁用——零分支分发
+    expect(draftTextOf(backend)).toBe('bt'); // b 落在光标位 0（move-left 生效 + b 入稿）
+    backend.rebindKeybindings();
+    expect(backend.leaderArmBlockedNotice).toBeNull();
+    expect(backend.keybindingRejections).toEqual([]);
+  });
+
+  it('R155：命令弹层在场 ctrl+p / ctrl+n = 弹层上下移、不翻史（editor.history-prev 不达——修前红锚：修饰组合穿透）', () => {
+    const { io, backend, clock } = makeInteractive({
+      history: { seed: ['史目一', '史目二'], onRecord: () => {} },
+      autocomplete: TWO_ITEM_AUTOCOMPLETE,
+    });
+    io.emitInput('/h');
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1);
+    expect(io.bytes).toContain('帮助'); // 弹层在场（高亮首项 /help）
+    io.bytes = '';
+    io.emitInput('\x0e'); // ctrl+n → list.move-down：高亮落 /history
+    clock.advance(1);
+    expect(stripAnsi(io.bytes)).toContain('› /history');
+    io.bytes = '';
+    io.emitInput('\x10'); // ctrl+p → list.move-up：高亮回 /help
+    clock.advance(1);
+    expect(stripAnsi(io.bytes)).toContain('› /help');
+    expect(draftTextOf(backend)).toBe('/h'); // 稿面不变——未翻史
+    expect(browsingOf(backend)).toBe(false);
+  });
+
+  it('R155：legacy 轨 0x08（^H）→ 退格（editor.delete-backward 增 ctrl+h——修前 ctrl+h 零绑定丢键）', () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('ab');
+    pump();
+    io.emitInput('\x08'); // legacy C0 0x08 → key 'h' + ctrl
+    pump();
+    expect(draftTextOf(backend)).toBe('a');
   });
 });
 

@@ -344,4 +344,25 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
     },
     120_000,
   );
+
+  // —— Wave 8 R155（2026-12-03 TUI 对标 Codex 批键位契约）：legacy 轨 0x08 ^H 退格真字节链 ——
+  // 终端 Backspace 键发 0x08 的形（xterm 缺省 / tmux / screen）经 InputDecoder 落
+  // key 'h' + ctrl——修前 ctrl+h 零绑定即丢键（editor.delete-backward 增 ctrl+h 兼修）。
+  // 判据走退出路：`/exiq` 打错 → 0x08 删 q → 弹层高亮 /exit → Enter 补全并执行 → 干净退 0
+  //（退格丢键则稿留 /exiq → 未识别命令、进程不退 → exitWithTimeout fail-loud）。
+  it.skipIf(!hasPtyRelay())(
+    'R155 legacy 轨 0x08（^H）→ 退格：/exiq + 0x08 → 补全弹层高亮 /exit → Enter 补全执行 → 干净退 0',
+    async () => {
+      const lock = spawnTuiEntry();
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await sleep(300);
+      lock.send('/exiq');
+      await sleep(400); // 防抖窗过——补全弹层在场（/exiq 无匹配）
+      lock.send('\x08'); // legacy C0 0x08 = ^H → ctrl+h → delete-backward（稿回 /exi）
+      await sleep(400); // 弹层刷新：/exi 高亮 /exit
+      lock.send('\r'); // Enter = 补全并执行 /exit
+      await assertCleanExitRestored(lock);
+    },
+    120_000,
+  );
 });

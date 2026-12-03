@@ -1483,6 +1483,31 @@ describe('规范先行批 3a：R44 / R45 / R46 / R48 / R49 / R51 / R52 / R54 回
     expect(popup.currentMentionTab).toBe('all');
   });
 
+  it('Wave 8 R155：命令弹层在场 ctrl+p / ctrl+n = 弹层上下移（不翻史——键被弹层消费，model-cycle 让位）', () => {
+    const model = new EditorModel();
+    model.setText('/h');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult({
+      items: [
+        { label: '/help', replacement: '/help' },
+        { label: '/history', replacement: '/history' },
+      ],
+      query: 'h',
+      replaceStart: 0,
+      replaceEnd: 2,
+      route: 'command',
+      source: 'command',
+    });
+    const ctrl = (ch: string) => ({ ...key(ch), ctrl: true });
+    expect(popup.activeItemIndex).toBe(0);
+    expect(popup.handleEvent(ctrl('n'))).toBe(true); // 下移——消费（不穿透编辑器 history-next）
+    expect(popup.activeItemIndex).toBe(1);
+    expect(popup.handleEvent(ctrl('p'))).toBe(true); // 上移——消费（不穿透编辑器 history-prev）
+    expect(popup.activeItemIndex).toBe(0);
+    expect(popup.visible).toBe(true); // 弹层仍在场
+    expect(model.getText()).toBe('/h'); // 稿面不变
+  });
+
   it('甲 N1：@ 弹层极窄宽（contentWidth <= 2 或 primaryCap === 0）放弃次列并保留文件名省略', () => {
     const model = new EditorModel();
     const popup = new AutocompletePopup(model);

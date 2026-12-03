@@ -111,7 +111,7 @@ import {
 } from './mention-completions.js';
 import { resolveSkillMentionsInText, skillPopupItems } from './skill-mentions.js';
 import { commandArgumentItems, EXIT_DESCRIPTIONS, EXIT_WORDS } from './static-completions.js';
-import { readHostSettings, readRawCustomProviders, writeHostSettings } from './settings-store.js';
+import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
 import {
   builtinProviderIds,
   createCustomChannelProvider,
@@ -351,14 +351,17 @@ function rawCustomMergeBase(dataDir: string): Record<string, unknown> {
 }
 
 /**
- * 键位拒载报文单源（R5 批 10k——双消费位同引，词面漂移即词法锁红）：
- * ① /debug 副屏 settingsWarnings 列（坏值/拒载集中面呈现）；② 启动首画后
- * notify warn 逐条呈报（首画后落屏可见）。参数取结构子集（只消费 detail
+ * 键位拒载报文单源（R5 批 10k——双消费位同引，词面漂移即词法锁红；R160 三段式
+ * ——07 §4.4 律二 / L253 R160 翻档批注）：①事实句（拒载点名 + detail 自带该拒载形
+ * 的出路——registry 单源）；②配置路径（真实 settings.json 路径——
+ * `BERRY_AGENT_DATA_DIR` 覆盖后随动，非写死 `~/.berry-agent`）；③下一步「`/help`
+ * 查看键位册，或改为未占用的键」（`/keymap` 本体 R153 未落——不指路未落地命令，
+ * 落地后改「`/keymap` 查看与改键」）。参数取结构子集（只消费 detail
  * ——KeybindingRejection 类型不在 channels 公开面，本件不深引；同
  * webui/client 结构视界律）。
  */
-function keybindingRejectionNote(rejection: { readonly detail: string }): string {
-  return `键位覆盖未生效：${rejection.detail}`;
+function keybindingRejectionNote(rejection: { readonly detail: string }, settingsPath: string): string {
+  return `键位覆盖未生效：${rejection.detail}——请检查 ${settingsPath} 的 keybindings 键；/help 查看键位册，或改为未占用的键`;
 }
 
 /**
@@ -778,6 +781,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 拒载与键位拒载在此集中面呈现，不搅装配期 logger 流）
       const settingsWarns: string[] = [];
       const settingsLoad = dataDir !== null ? readHostSettings(dataDir, { warn: (m) => settingsWarns.push(m) }) : null;
+      // R160 三段式的配置路径段（dataDir 缺席 = 装配早期降级形——退缺省位写法）
+      const settingsJsonPath = dataDir !== null ? join(dataDir, SETTINGS_BASENAME) : '~/.berry-agent/settings.json';
       if (
         !backend.openDebug({
           daemonLogPath: logPath,
@@ -791,7 +796,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           settingsKeys: settingsLoad !== null ? Object.keys(settingsLoad.settings) : [],
           settingsWarnings: [
             ...settingsWarns,
-            ...backend.keybindingRejections.map((rejection) => keybindingRejectionNote(rejection)),
+            ...backend.keybindingRejections.map((rejection) => keybindingRejectionNote(rejection, settingsJsonPath)),
           ],
           sqlitePath: runtime.persistence.store.dbPath,
           pluginIds: boot.report.activated.map((activated) => activated.id),
@@ -2851,10 +2856,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.submitDraft();
     }
 
-    // —— 键位覆盖拒载呈报（R5 批 10k——Keymap fail-loud 装配位）：settings
-    // 坏覆盖逐条 warn（不炸启动——坏项忽略、好项照常生效；首画后落屏可见）
+    // —— 键位覆盖拒载呈报（R5 批 10k——Keymap fail-loud 装配位；R160 三段式回执：
+    // 事实 + 配置路径 + 下一步 /help）：settings 坏覆盖逐条 warn（不炸启动——坏项
+    // 忽略、好项照常生效；首画后落屏可见）
+    const startupSettingsPath =
+      runtime.dataDir !== null ? join(runtime.dataDir, SETTINGS_BASENAME) : '~/.berry-agent/settings.json';
     for (const rejection of backend.keybindingRejections) {
-      backend.notify(keybindingRejectionNote(rejection), { level: 'warn' });
+      backend.notify(keybindingRejectionNote(rejection, startupSettingsPath), { level: 'warn' });
     }
 
     // —— leader arm 键占用呈报（B4——2026-10-05 ZCode TUI 对标批）：用户

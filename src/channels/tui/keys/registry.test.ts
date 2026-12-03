@@ -14,6 +14,7 @@ import {
   ctxHas,
   keyEventToBinding,
   leaderContextGate,
+  normalizeBinding,
   redoDefaultKeys,
   resolveKeybindings,
   undoDefaultKeys,
@@ -81,18 +82,19 @@ describe('resolveKeybindings 缺省与覆盖校验', () => {
     expect(r.keysByAction.get('global.interrupt')).toEqual(['escape', 'ctrl+c']); // 回退缺省
   });
 
-  it('四形拒载之三：畸形键串（修饰序错/未知具名键）', () => {
-    const r = resolveKeybindings({ 'thinking.toggle': 'shift+ctrl+t', 'tools.toggle-expand': 'notakey' });
+  it('四形拒载之三：畸形键串（修饰在键后/未知具名键；Wave 8 R152 ④ 起修饰序错归一受理不再畸形）', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': 't+ctrl', 'tools.toggle-expand': 'notakey' });
     expect(r.rejections.map((x) => x.kind)).toEqual(['malformed-binding', 'malformed-binding']);
-    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+t']); // 回退缺省
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']); // 回退缺省
   });
 
   it('四形拒载之四：同键冲突整集对拍（非缺省集拒载、缺省双绑放行）', () => {
     // ctrl+d 缺省册双绑 {global.quit, editor.delete-forward}——分层消解既定形：
     // 把 thinking.toggle 挪到 ctrl+d 会造出新集 {quit, delete-forward, toggle} → 拒
+    //（ctrl+d 是主面保留键——主面保留键显式遍先点名 global.quit 持有）
     const r = resolveKeybindings({ 'thinking.toggle': 'ctrl+d' });
     expect(r.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'thinking.toggle', binding: 'ctrl+d' });
-    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+t']);
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']);
     // 缺省册自身 ctrl+d 双绑不属冲突（无覆盖时零拒载——上一用例已锁）
     const plain = resolveKeybindings({});
     expect(plain.rejections).toEqual([]);
@@ -102,8 +104,8 @@ describe('resolveKeybindings 缺省与覆盖校验', () => {
     const r = resolveKeybindings({ 'thinking.toggle': 'ctrl+q', 'tools.toggle-expand': 'ctrl+q' });
     expect(r.rejections).toHaveLength(2);
     expect(r.rejections.every((x) => x.kind === 'conflict')).toBe(true);
-    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+t']);
-    expect(r.keysByAction.get('tools.toggle-expand')).toEqual(['ctrl+o']);
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']);
+    expect(r.keysByAction.get('tools.toggle-expand')).toEqual(['ctrl+x o']);
   });
 
   it('把动作挪离缺省键不构成冲突（原键位让空）', () => {
@@ -125,8 +127,9 @@ describe('Keymap 消费面', () => {
 
   it('keyText 首键名单源（显示面消费；覆盖后随动）', () => {
     const map = new Keymap();
-    expect(map.keyText('thinking.toggle')).toBe('ctrl+t');
-    expect(map.keyText('tools.toggle-expand')).toBe('ctrl+o');
+    // Wave 8 R154：两席缺省改 leader 和弦——keyText 给和弦串（转录键名提示随册）
+    expect(map.keyText('thinking.toggle')).toBe('ctrl+x t');
+    expect(map.keyText('tools.toggle-expand')).toBe('ctrl+x o');
     expect(map.keyText('no.such')).toBe(''); // 未知动作诚实空串
     const remapped = new Keymap({ 'thinking.toggle': 'ctrl+q' });
     expect(remapped.keyText('thinking.toggle')).toBe('ctrl+q');
@@ -204,8 +207,9 @@ describe('jump 族标签对拍锁（2026-09-20 TUI 战役定谳——两态字�
 describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模型循环）', () => {
   it('册数 50：候跑/模型循环/闲态教学键在册（V-3 注⑦④ global.help 投影位随批入册）+ 档位模式循环（2026-10-05 ZCode 对标批）+ leader 分支投影三席（B4 同批；挖掘 36 轮批 [2] c 扩集）+ 外部编辑器（挖掘 31 轮 [9]）+ 历史回搜两席（挖掘 31 轮 [3]）+ 回看器回溯席（挖掘 36 轮末件 [5]——history 域首枚）+ 真挂起（挖掘 41 轮件 III global.suspend）+ 弹回排队末条（挖掘 47 轮件 A）+ 剪贴板图片直贴（TUI 剪贴板图片直贴批）+ 模态编辑域七席（39 池 P4·L 模态编辑批）+ Tab 提交键与重做两席（R25——2026-12-02 TUI 对标 Codex 批）', () => {
     // 修前红锚：册数 50（3a 键位续批：R156 +3〔chat 两席 + mode-cycle-back〕/
-    // R157 list 10 + pager 9 = 72）
-    expect(ACTION_CATALOG).toHaveLength(72);
+    // R157 list 10 + pager 9 = 72；Wave 8 键位契约泳道 1：+global.leader /
+    // global.open-transcript / global.open-warnings 三席 = 75）
+    expect(ACTION_CATALOG).toHaveLength(75);
     // 弹回席（47 轮件 A + 3a R156）：editor 域可覆盖 + alt+up / shift+left 双键（alt+up 居首维持主提示）
     const editLast = ACTION_CATALOG.find((d) => d.id === 'editor.queue-edit-last');
     expect(editLast).toMatchObject({ scope: 'editor', keys: ['alt+up', 'shift+left'], overridable: true });
@@ -234,9 +238,10 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
       keys: ['down', 'ctrl+n'],
       overridable: true,
     });
-    // 教学键真绑定可配（R161 ③）：keys ['?', 'shift+/']、overridable true、去 'ctrl+x h' 复合投影
+    // 教学键真绑定可配（R161 ③）：keys ['?', 'shift+/'] 居前、overridable true；Wave 8
+    // R09 ① 起 'ctrl+x h' 自投影串复归为真和弦（居末——keyText 首键仍是 '?'）
     const help = ACTION_CATALOG.find((d) => d.id === 'global.help');
-    expect(help).toMatchObject({ scope: 'global', keys: ['?', 'shift+/'], overridable: true });
+    expect(help).toMatchObject({ scope: 'global', keys: ['?', 'shift+/', 'ctrl+x h'], overridable: true });
     // 档位模式循环（R161 ①——改保留位 overridable: false；标签同步改权限档）
     const modeCycle = ACTION_CATALOG.find((d) => d.id === 'global.mode-cycle');
     expect(modeCycle).toMatchObject({
@@ -365,11 +370,15 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(ACTION_CATALOG.find((d) => d.id === 'editor.redo')!.keys).toEqual(redoDefaultKeys());
   });
 
-  it('R25 ⑤ 键串文法：F 键具名（f1–f12）与 meta 修饰合法；修饰序错即畸形', () => {
+  it('R25 ⑤ 键串文法：F 键具名（f1–f12）与 meta 修饰合法；修饰序错即畸形（Wave 8 R152 ④ 翻档：修饰任意序归一受理、f13–f24 入册——畸形锚改 f25 与修饰在键后）', () => {
     const ok = resolveKeybindings({ 'editor.undo': 'f7', 'editor.redo': 'meta+shift+z' });
     expect(ok.rejections).toEqual([]);
     expect(ok.keysByAction.get('editor.undo')).toEqual(['f7']);
-    const bad = resolveKeybindings({ 'editor.undo': 'shift+meta+z', 'editor.redo': 'f13' });
+    // R152 ④：shift+meta+z 归一为 meta+shift+z 受理（原「修饰序错即畸形」锚退役）
+    const reordered = resolveKeybindings({ 'editor.redo': 'shift+meta+z' });
+    expect(reordered.rejections).toEqual([]);
+    expect(reordered.keysByAction.get('editor.redo')).toEqual(['meta+shift+z']);
+    const bad = resolveKeybindings({ 'editor.undo': 'z+shift+meta', 'editor.redo': 'f25' });
     expect(bad.rejections.map((x) => x.kind)).toEqual(['malformed-binding', 'malformed-binding']);
   });
 
@@ -417,26 +426,37 @@ describe('档位模式循环增册（2026-10-05 ZCode TUI 对标批——shift+t
   });
 });
 
-describe('leader 前缀键分支投影位（2026-10-05 ZCode TUI 对标批 B4——ctrl+x b/c/m/h 复合串）', () => {
-  it('四投影在册：jobs/copy-response/model-picker 复合串 + help 双面键集（? 居首 = keyText 显示单源）', () => {
+describe('leader 前缀键分支（2026-10-05 ZCode TUI 对标批 B4——ctrl+x b/c/m/h；Wave 8 R09 ① 自投影位翻真和弦）', () => {
+  it('四分支在册：jobs/model-picker 和弦 + copy 席真绑定单键 ctrl+o 与 ctrl+x c 分支别名 + help 三面键集（? 居首 = keyText 显示单源）', () => {
     const jobs = ACTION_CATALOG.find((d) => d.id === 'global.jobs');
     expect(jobs).toMatchObject({ scope: 'global', keys: ['ctrl+x b'], overridable: false });
-    // copy 席（挖掘 36 轮批 [2] 扩集——b/c/m/h 第三分支；复合投影位绑定永不命中）
+    // copy 席（挖掘 36 轮批 [2] 扩集——b/c/m/h 第三分支；Wave 8 R154 ⑥：改真绑定单键
+    // ctrl+o〔可覆盖〕，'ctrl+x c' 留为 leader 分支别名——和弦真源在注册表）
     const copy = ACTION_CATALOG.find((d) => d.id === 'global.copy-response');
-    expect(copy).toMatchObject({ scope: 'global', label: '复制最近一条回复', keys: ['ctrl+x c'], overridable: false });
+    expect(copy).toMatchObject({
+      scope: 'global',
+      label: '复制最近一条回复',
+      keys: ['ctrl+o', 'ctrl+x c'],
+      overridable: true,
+    });
     const picker = ACTION_CATALOG.find((d) => d.id === 'global.model-picker');
     expect(picker).toMatchObject({ scope: 'global', keys: ['ctrl+x m'], overridable: false });
-    // 教学键（R161 ③——改真绑定可配）：'ctrl+x h' 复合投影串退席，键集 = codex 两形
-    // '?' / 'shift+/'；leader 分支 h 仍映射同一动作（态机自持——R09 ④ 保留字母位）
+    // 教学键（R161 ③——改真绑定可配）：'?' / 'shift+/' 两形居前；'ctrl+x h' 自 Wave 8
+    // R09 ① 起为真和弦（R09 ④ 保留字母位——和弦真源在注册表）
     const help = ACTION_CATALOG.find((d) => d.id === 'global.help');
-    expect(help).toMatchObject({ keys: ['?', 'shift+/'], overridable: true });
-    expect(new Keymap().keyText('global.help')).toBe('?'); // 首键显示单源——footer 提示不随双面漂移
+    expect(help).toMatchObject({ keys: ['?', 'shift+/', 'ctrl+x h'], overridable: true });
+    expect(new Keymap().keyText('global.help')).toBe('?'); // 首键显示单源——footer 提示不随和弦漂移
   });
 
-  it('键串文法不扩：用户覆盖表恒拒复合串（malformed-binding 形）——分诊真源在 backend 态机', () => {
-    const r = resolveKeybindings({ 'editor.submit': 'ctrl+x b', 'editor.new-line': 'ctrl+x' });
-    expect(r.rejections.map((x) => x.kind)).toEqual(['malformed-binding']);
-    expect(r.keysByAction.get('editor.submit')).toEqual(['enter']); // 回退缺省
+  it('和弦文法入册（Wave 8 R09 ① 翻档——原「键串文法不扩、恒拒复合串」退役）：复合串过文法、撞册内同和弦或遮蔽同批单键 → conflict 拒载；单段 ctrl+x 占用照收（呈报归装配位）', () => {
+    // 'ctrl+x b' 与册内 global.jobs 同和弦 → conflict（修前 malformed-binding）
+    const rival = resolveKeybindings({ 'editor.submit': 'ctrl+x b' });
+    expect(rival.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'editor.submit', binding: 'ctrl+x b' });
+    expect(rival.keysByAction.get('editor.submit')).toEqual(['enter']); // 回退缺省
+    // 同批另一条把 new-line 挪上 ctrl+x：和弦前缀遮蔽该单键 → 和弦条拒、单键条照收
+    const r = resolveKeybindings({ 'editor.submit': 'ctrl+x j', 'editor.new-line': 'ctrl+x' });
+    expect(r.rejections.map((x) => [x.kind, x.actionId])).toEqual([['conflict', 'editor.submit']]);
+    expect(r.keysByAction.get('editor.submit')).toEqual(['enter']);
     expect(r.keysByAction.get('editor.new-line')).toEqual(['ctrl+x']); // 单段合法照收（占用呈报归装配位）
   });
 
@@ -578,7 +598,7 @@ describe('3a 键位续批：R161 主面保留键表与五形拒载（含 printab
     const r1 = resolveKeybindings({ 'thinking.toggle': 'q' });
     expect(r1.rejections[0]).toMatchObject({ kind: 'printable-reserved', actionId: 'thinking.toggle', binding: 'q' });
     expect(r1.rejections[0]?.detail).toContain('可打印键保留给文本输入');
-    expect(r1.keysByAction.get('thinking.toggle')).toEqual(['ctrl+t']); // 回退缺省
+    expect(r1.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']); // 回退缺省（Wave 8 R154 新缺省位）
     // shift+字母同属可打印保留
     const r2 = resolveKeybindings({ 'thinking.toggle': 'shift+a' });
     expect(r2.rejections[0]).toMatchObject({
@@ -605,7 +625,7 @@ describe('3a 键位续批：R161 主面保留键表与五形拒载（含 printab
     // 单字符豁免不绕过冲突对拍：'h' 与 vim mode.motion 投影位撞键 → conflict 拒载回退缺省
     const rHelpH = resolveKeybindings({ 'global.help': 'h' });
     expect(rHelpH.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'global.help', binding: 'h' });
-    expect(rHelpH.keysByAction.get('global.help')).toEqual(['?', 'shift+/']);
+    expect(rHelpH.keysByAction.get('global.help')).toEqual(['?', 'shift+/', 'ctrl+x h']);
     const r4 = resolveKeybindings({ 'global.help': 'f1' });
     expect(r4.rejections).toEqual([]);
     expect(new Keymap({ 'global.help': 'f1' }).keyText('global.help')).toBe('f1');
@@ -678,5 +698,352 @@ describe('3a 键位续批：R159 InputContext 位集 + ActionDef.when 可用性�
     expect(map.actionMatches(altComma, 'chat.decrease-reasoning-effort')).toBe(true); // 键命中不随门变——门是派发判据
     expect(map.actionAvailable('thinking.toggle', INPUT_CTX.POPUP)).toBe(true); // 无 when——到达即可用
     expect(map.actionAvailable('no.such-action', 0)).toBe(true);
+  });
+});
+
+/* ---------------- Wave 8 键位契约泳道 1（R09 机制件 + R152 + R154 + R155 余项 + R160） ---------------- */
+
+describe('Wave 8 R152：值形（数组 / 空数组解绑）与文法别名、f13–f24', () => {
+  it('数组值形：多键备选受理且首键主提示（修前 settings-store 丢条 / 注册表 malformed）', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': ['f9', 'f8'] });
+    expect(r.rejections).toEqual([]);
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['f9', 'f8']);
+    const map = new Keymap({ 'thinking.toggle': ['f9', 'f8'] });
+    expect(map.keyText('thinking.toggle')).toBe('f9');
+    expect(map.actionMatches(key('f8'), 'thinking.toggle')).toBe(true);
+    expect(map.actionMatches(key('f9'), 'thinking.toggle')).toBe(true);
+    // 别名归一后重复条目去重保序（首见序——首键仍是主提示）
+    const dedup = resolveKeybindings({ 'thinking.toggle': ['Control-Q', 'ctrl+q', 'f9'] });
+    expect(dedup.keysByAction.get('thinking.toggle')).toEqual(['ctrl+q', 'f9']);
+  });
+
+  it('空数组 = 显式解绑：keyText 空串、零命中、缺省键让空（configured 在场即权威）', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': [] });
+    expect(r.rejections).toEqual([]);
+    expect(r.keysByAction.get('thinking.toggle')).toEqual([]);
+    const map = new Keymap({ 'thinking.toggle': [] });
+    expect(map.keyText('thinking.toggle')).toBe('');
+    // 解绑后让出的键可被别的动作占用（缺省键 ctrl+x t 已无持有者——同批另一覆盖取之零冲突）
+    const freed = resolveKeybindings({ 'thinking.toggle': [], 'tools.toggle-expand': 'ctrl+x t' });
+    expect(freed.rejections).toEqual([]);
+    expect(freed.keysByAction.get('tools.toggle-expand')).toEqual(['ctrl+x t']);
+  });
+
+  it('修饰符任意序 + 别名归一受理（修前 malformed）：control / option / super|cmd|command→meta、`-` 分隔符、键名短别名', () => {
+    const superKey = resolveKeybindings({ 'thinking.toggle': 'super+q' });
+    expect(superKey.rejections).toEqual([]);
+    expect(superKey.keysByAction.get('thinking.toggle')).toEqual(['meta+q']);
+    const hyphen = resolveKeybindings({ 'tools.toggle-expand': 'Control-Q' });
+    expect(hyphen.rejections).toEqual([]);
+    expect(hyphen.keysByAction.get('tools.toggle-expand')).toEqual(['ctrl+q']);
+    // 修饰序错不再畸形——归一为固序 ctrl+alt+meta+shift+
+    const ordered = resolveKeybindings({ 'global.mode-cycle-back': 'shift+control+f9' });
+    expect(ordered.rejections).toEqual([]);
+    expect(ordered.keysByAction.get('global.mode-cycle-back')).toEqual(['ctrl+shift+f9']);
+    // 键名短别名（反向短名表）与具名 f13–f24
+    for (const [raw, canonical] of [
+      ['esc', 'escape'],
+      ['return', 'enter'],
+      ['pgup', 'pageup'],
+      ['pgdn', 'pagedown'],
+      ['del', 'delete'],
+      ['spacebar', 'space'],
+      ['f13', 'f13'],
+      ['F24', 'f24'],
+    ] as const) {
+      expect(normalizeBinding(raw), raw).toBe(canonical);
+    }
+    // 越界与残留畸形：f25、三段和弦、修饰在键后、重复修饰
+    expect(normalizeBinding('f25')).toBeNull();
+    expect(normalizeBinding('ctrl+x t y')).toBeNull();
+    expect(normalizeBinding('a+ctrl')).toBeNull();
+    expect(normalizeBinding('ctrl+control+a')).toBeNull();
+    const bad = resolveKeybindings({ 'editor.undo': 'f25', 'editor.redo': 't+ctrl' });
+    expect(bad.rejections.map((x) => x.kind)).toEqual(['malformed-binding', 'malformed-binding']);
+  });
+
+  it('既有 undo 别名 ctrl+- 在 `-` 分隔符文法下不破（键名 `-` 单字符合法）', () => {
+    expect(normalizeBinding('ctrl+-')).toBe('ctrl+-');
+    expect(normalizeBinding('ctrl--')).toBe('ctrl+-');
+    expect(normalizeBinding('ctrl+_')).toBe('ctrl+_');
+    expect(resolveKeybindings().rejections).toEqual([]);
+  });
+});
+
+describe('Wave 8 R152：四遍冲突校验（分域唯一 / 遮蔽 / 主面保留 / 回退复查）', () => {
+  it('回退复查：冲突回退后重跑倒排——回退缺省键撞已受理覆盖时一并拒载（修前零拒载）', () => {
+    // 单键形：line-start 挪 ctrl+y 撞 yank 缺省位被拒 → 回退缺省 ctrl+a → 与已受理的
+    // line-end→ctrl+a 撞车 → line-end 须一并拒载回退 ctrl+e（修前：line-end 受理生效）
+    const single = resolveKeybindings({ 'editor.line-start': 'ctrl+y', 'editor.line-end': 'ctrl+a' });
+    expect(single.rejections.map((x) => [x.kind, x.actionId, x.binding])).toEqual([
+      ['conflict', 'editor.line-start', 'ctrl+y'],
+      ['conflict', 'editor.line-end', 'ctrl+a'],
+    ]);
+    expect(single.keysByAction.get('editor.line-start')).toEqual(['home', 'ctrl+a', 'meta+left']);
+    expect(single.keysByAction.get('editor.line-end')).toEqual(['end', 'ctrl+e', 'meta+right']);
+    // 和弦形（裁决锁原例随缺省键迁新位）：thinking.toggle→ctrl+y 撞 yank 被拒 → 回退缺省
+    // 和弦 ctrl+x t → 与已受理的 tools.toggle-expand→ctrl+x t 同和弦 → 一并拒载回退 ctrl+x o
+    const chord = resolveKeybindings({ 'thinking.toggle': 'ctrl+y', 'tools.toggle-expand': 'ctrl+x t' });
+    expect(chord.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'tools.toggle-expand')).toBe(true);
+    expect(chord.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']);
+    expect(chord.keysByAction.get('tools.toggle-expand')).toEqual(['ctrl+x o']);
+  });
+
+  it('分域唯一：同域两动作覆盖到同键 → 两条全拒（表驱动——editor / chat / global 三域各一例）', () => {
+    const pairs: Array<[string, string]> = [
+      ['editor.line-start', 'editor.line-end'],
+      ['chat.decrease-reasoning-effort', 'chat.increase-reasoning-effort'],
+      ['global.open-transcript', 'global.open-warnings'],
+    ];
+    for (const [a, b] of pairs) {
+      const r = resolveKeybindings({ [a]: 'f9', [b]: 'f9' });
+      expect(r.rejections.map((x) => x.actionId).sort(), `${a}/${b}`).toEqual([a, b].sort());
+      expect(
+        r.rejections.every((x) => x.kind === 'conflict'),
+        `${a}/${b}`,
+      ).toBe(true);
+      // 回退缺省
+      expect(r.keysByAction.get(a)).toEqual(ACTION_CATALOG.find((d) => d.id === a)!.keys);
+      expect(r.keysByAction.get(b)).toEqual(ACTION_CATALOG.find((d) => d.id === b)!.keys);
+    }
+  });
+
+  it('遮蔽：editor.move-left → escape 拒（浮层收屏键不裸让）；editor.new-line → enter 放行（R25 ④ 裸 Enter 唯一放行重叠不动）', () => {
+    const shadow = resolveKeybindings({ 'editor.move-left': 'escape' });
+    expect(shadow.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'editor.move-left', binding: 'escape' });
+    expect(shadow.keysByAction.get('editor.move-left')).toEqual(['left', 'ctrl+b']);
+    const allowed = resolveKeybindings({ 'editor.new-line': 'enter' });
+    expect(allowed.rejections).toEqual([]);
+    expect(allowed.keysByAction.get('editor.new-line')).toEqual(['enter']);
+    // 主面保留键显式遍：覆盖落 RESERVED_KEYS 六键之一 → conflict 点名保留键（非仅整集对拍侧证）
+    for (const reserved of ['ctrl+c', 'ctrl+d', 'ctrl+v', 'ctrl+alt+v', 'shift+tab', 'escape']) {
+      const r = resolveKeybindings({ 'global.open-warnings': reserved });
+      expect(r.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'global.open-warnings', binding: reserved });
+      expect(r.rejections[0]!.detail).toContain('保留键');
+      expect(r.keysByAction.get('global.open-warnings')).toEqual(['f2']);
+    }
+  });
+
+  it('即时生效：Keymap.rebind 原地重算键集与拒载清单（修前无 rebind 面——构造期只读）', () => {
+    const map = new Keymap({ 'thinking.toggle': 'f9' });
+    expect(map.keyText('thinking.toggle')).toBe('f9');
+    map.rebind({ 'thinking.toggle': 'ctrl+y' }); // yank 缺省位——拒载回退
+    expect(map.rejections.map((x) => x.kind)).toEqual(['conflict']);
+    expect(map.keyText('thinking.toggle')).toBe('ctrl+x t');
+    map.rebind({ 'thinking.toggle': ['f6', 'f5'] });
+    expect(map.rejections).toEqual([]);
+    expect(map.keyText('thinking.toggle')).toBe('f6');
+    map.rebind(); // 无覆盖 = 回缺省册
+    expect(map.keyText('thinking.toggle')).toBe('ctrl+x t');
+    expect(map.rejections).toEqual([]);
+  });
+});
+
+describe('Wave 8 R09：和弦文法入注册表 + leader 前缀可配', () => {
+  it('两段和弦可作绑定值（修前 malformed）：ctrl+x t 受理且经和弦表解析命中 thinking.toggle', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': 'ctrl+x t' });
+    expect(r.rejections).toEqual([]);
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']);
+    const map = new Keymap();
+    // 和弦真源在注册表：leader 字母位 b/c/m/h 保留 + R154 增 o/t
+    const underLeader = map.chords.completions.get('ctrl+x')!;
+    expect(underLeader.get('b')).toBe('global.jobs');
+    expect(underLeader.get('c')).toBe('global.copy-response');
+    expect(underLeader.get('m')).toBe('global.model-picker');
+    expect(underLeader.get('h')).toBe('global.help');
+    expect(underLeader.get('t')).toBe('thinking.toggle');
+    expect(underLeader.get('o')).toBe('tools.toggle-expand');
+    expect(map.chords.prefixes.get('ctrl+x')).toBe(true); // leader 前缀位
+    expect(map.leaderKeys()).toEqual(['ctrl+x']);
+    // 单键事件恒不命中和弦（keyText 给和弦串作主提示）
+    expect(map.keyText('thinking.toggle')).toBe('ctrl+x t');
+    expect(map.actionMatches(key('t', { ctrl: true }), 'thinking.toggle')).toBe(false);
+  });
+
+  it('leader 前缀可配：global.leader 在册（缺省 ctrl+x、可覆盖）；改前缀后册内 leader 和弦随之重前缀', () => {
+    const leader = ACTION_CATALOG.find((d) => d.id === 'global.leader')!;
+    expect(leader).toMatchObject({ scope: 'global', keys: ['ctrl+x'], overridable: true });
+    const moved = new Keymap({ 'global.leader': 'f9' });
+    expect(moved.rejections).toEqual([]);
+    expect(moved.leaderKeys()).toEqual(['f9']);
+    expect(moved.keyText('thinking.toggle')).toBe('f9 t');
+    expect(moved.chords.prefixes.get('f9')).toBe(true);
+    expect(moved.chords.prefixes.has('ctrl+x')).toBe(false); // 旧前缀不再武装
+    expect(moved.chords.completions.get('f9')!.get('t')).toBe('thinking.toggle');
+    expect(moved.keyText('global.copy-response')).toBe('ctrl+o'); // 单键主提示不随 leader 动
+  });
+
+  it('leader 校验：单段前缀键 / 禁可打印字符与 AltGr / 主面保留键与既有键位拒（冲突回退缺省 ctrl+x）', () => {
+    expect(resolveKeybindings({ 'global.leader': 'q' }).rejections[0]).toMatchObject({
+      kind: 'printable-reserved',
+      actionId: 'global.leader',
+      binding: 'q',
+    });
+    expect(resolveKeybindings({ 'global.leader': 'ctrl+alt+q' }).rejections[0]).toMatchObject({
+      kind: 'printable-reserved',
+      actionId: 'global.leader',
+    });
+    expect(resolveKeybindings({ 'global.leader': 'ctrl+x t' }).rejections[0]).toMatchObject({
+      kind: 'malformed-binding',
+      actionId: 'global.leader',
+    });
+    for (const occupied of ['ctrl+z', 'ctrl+c', 'ctrl+t', 'f2']) {
+      const r = resolveKeybindings({ 'global.leader': occupied });
+      expect(r.rejections[0], occupied).toMatchObject({ kind: 'conflict', actionId: 'global.leader' });
+      expect(r.keysByAction.get('global.leader'), occupied).toEqual(['ctrl+x']);
+      // 回退缺省 leader 后，册内 leader 和弦仍挂 ctrl+x 前缀
+      expect(new Keymap({ 'global.leader': occupied }).keyText('thinking.toggle'), occupied).toBe('ctrl+x t');
+    }
+  });
+
+  it('arm 键占用既有律不翻：他动作挪上缺省 leader 键零拒载、占用者可点名（fail-loud 归装配位）；leader 显式改键落同键则两条全拒', () => {
+    const occupied = new Keymap({ 'editor.move-left': 'ctrl+x' });
+    expect(occupied.rejections).toEqual([]);
+    expect(occupied.leaderArmOccupant()).toMatchObject({ id: 'editor.move-left' });
+    expect(occupied.actionOccupying('ctrl+x')).toMatchObject({ id: 'editor.move-left' });
+    expect(new Keymap().leaderArmOccupant()).toBeNull();
+    expect(new Keymap().actionOccupying('ctrl+x')).toBeNull(); // global.leader 自身不算占用者
+    // 显式 leader 与他动作同落 f9：两条全拒
+    const both = resolveKeybindings({ 'global.leader': 'f9', 'editor.move-left': 'f9' });
+    expect(both.rejections.map((x) => x.actionId).sort()).toEqual(['editor.move-left', 'global.leader']);
+    expect(both.keysByAction.get('global.leader')).toEqual(['ctrl+x']);
+  });
+
+  it('和弦冲突校验：前缀遮蔽单键 / 完成键撞保留键 / 重复前缀 / 同和弦两动作 → 拒载点名', () => {
+    // 前缀 ctrl+t 遮蔽 global.open-transcript 缺省单键
+    expect(resolveKeybindings({ 'thinking.toggle': 'ctrl+t t' }).rejections[0]).toMatchObject({
+      kind: 'conflict',
+      actionId: 'thinking.toggle',
+      binding: 'ctrl+t t',
+    });
+    // 完成键撞主面保留键（ctrl+c 中断）
+    expect(resolveKeybindings({ 'thinking.toggle': 'ctrl+x ctrl+c' }).rejections[0]).toMatchObject({
+      kind: 'conflict',
+      actionId: 'thinking.toggle',
+    });
+    // 完成键 = 前缀（重按前缀保留给取消 / 续窗）
+    expect(resolveKeybindings({ 'thinking.toggle': 'ctrl+x ctrl+x' }).rejections[0]).toMatchObject({
+      kind: 'malformed-binding',
+      actionId: 'thinking.toggle',
+    });
+    // 同和弦两动作：tools.toggle-expand 挪上 thinking.toggle 缺省和弦
+    expect(resolveKeybindings({ 'tools.toggle-expand': 'ctrl+x t' }).rejections[0]).toMatchObject({
+      kind: 'conflict',
+      actionId: 'tools.toggle-expand',
+    });
+    // 可打印前缀（无修饰单字符）拒
+    expect(resolveKeybindings({ 'thinking.toggle': 'q f9' }).rejections[0]).toMatchObject({
+      kind: 'printable-reserved',
+      actionId: 'thinking.toggle',
+    });
+    // 普通和弦（非 leader 前缀）合法受理：ctrl+y 不在册（yank 是 ctrl+y——换 ctrl+q 前缀例）
+    const ordinary = resolveKeybindings({ 'thinking.toggle': 'ctrl+q t' });
+    expect(ordinary.rejections).toEqual([]);
+    const map = new Keymap({ 'thinking.toggle': 'ctrl+q t' });
+    expect(map.chords.prefixes.get('ctrl+q')).toBe(false); // 普通和弦前缀位
+    expect(map.chords.completions.get('ctrl+q')!.get('t')).toBe('thinking.toggle');
+  });
+});
+
+describe('Wave 8 R154：global 作用域缺省键分流与 ctrl+o 真绑定', () => {
+  it('册数 72 → 75（+global.leader / global.open-transcript / global.open-warnings）', () => {
+    expect(ACTION_CATALOG).toHaveLength(75);
+  });
+
+  it('ctrl+t 命中 global.open-transcript 不命中 thinking.toggle；ctrl+x t 和弦命中 thinking.toggle、ctrl+x o 命中 tools.toggle-expand', () => {
+    const map = new Keymap();
+    expect(map.actionMatches(key('t', { ctrl: true }), 'global.open-transcript')).toBe(true);
+    expect(map.actionMatches(key('t', { ctrl: true }), 'thinking.toggle')).toBe(false);
+    expect(map.chords.completions.get('ctrl+x')!.get('t')).toBe('thinking.toggle');
+    expect(map.chords.completions.get('ctrl+x')!.get('o')).toBe('tools.toggle-expand');
+    expect(ACTION_CATALOG.find((d) => d.id === 'global.open-transcript')).toMatchObject({
+      scope: 'global',
+      keys: ['ctrl+t'],
+      overridable: true,
+    });
+    expect(ACTION_CATALOG.find((d) => d.id === 'thinking.toggle')).toMatchObject({
+      keys: ['ctrl+x t'],
+      overridable: true,
+    });
+    expect(ACTION_CATALOG.find((d) => d.id === 'tools.toggle-expand')).toMatchObject({
+      keys: ['ctrl+x o'],
+      overridable: true,
+    });
+  });
+
+  it('global.copy-response 改真绑定单键 ctrl+o（可覆盖）+ ctrl+x c leader 分支别名；ctrl+o 不再命中工具卡开关', () => {
+    const copy = ACTION_CATALOG.find((d) => d.id === 'global.copy-response')!;
+    expect(copy).toMatchObject({ scope: 'global', keys: ['ctrl+o', 'ctrl+x c'], overridable: true });
+    const map = new Keymap();
+    expect(map.actionMatches(key('o', { ctrl: true }), 'global.copy-response')).toBe(true);
+    expect(map.actionMatches(key('o', { ctrl: true }), 'tools.toggle-expand')).toBe(false);
+    expect(map.keyText('global.copy-response')).toBe('ctrl+o');
+    expect(map.chords.completions.get('ctrl+x')!.get('c')).toBe('global.copy-response');
+    // 可改键：覆盖到空位生效、缺省键位 ctrl+o 让空
+    const remapped = new Keymap({ 'global.copy-response': 'f5' });
+    expect(remapped.rejections).toEqual([]);
+    expect(remapped.keyText('global.copy-response')).toBe('f5');
+    // 复制与转录两席带无模态面门（弹层 / 浮层 / 应答窗 / 回搜在场让位）
+    expect(map.actionAvailable('global.copy-response', INPUT_CTX.EDITOR)).toBe(true);
+    expect(map.actionAvailable('global.copy-response', INPUT_CTX.EDITOR | INPUT_CTX.POPUP)).toBe(false);
+    expect(map.actionAvailable('global.open-transcript', INPUT_CTX.EDITOR | INPUT_CTX.OVERLAY)).toBe(false);
+  });
+
+  it('global.open-warnings 入册：缺省 f2、可覆盖；入册过多遍校验（他动作挪上 f2 拒、改绑空位生效）', () => {
+    const warnings = ACTION_CATALOG.find((d) => d.id === 'global.open-warnings')!;
+    expect(warnings).toMatchObject({ scope: 'global', keys: ['f2'], overridable: true });
+    const map = new Keymap();
+    expect(map.actionMatches(key('f2'), 'global.open-warnings')).toBe(true);
+    // 新默认不让位（新默认让位机制后置）：他动作挪上 f2 → conflict 拒
+    const taken = resolveKeybindings({ 'editor.move-left': 'f2' });
+    expect(taken.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'editor.move-left', binding: 'f2' });
+    expect(taken.keysByAction.get('editor.move-left')).toEqual(['left', 'ctrl+b']);
+    expect(taken.keysByAction.get('global.open-warnings')).toEqual(['f2']);
+    const moved = new Keymap({ 'global.open-warnings': 'f3' });
+    expect(moved.rejections).toEqual([]);
+    expect(moved.keyText('global.open-warnings')).toBe('f3');
+  });
+});
+
+describe('Wave 8 R155 余项：编辑器族键集别名补齐款', () => {
+  it('meta+left / meta+right 命中 line-start / line-end', () => {
+    const map = new Keymap();
+    expect(map.actionMatches(key('left', { meta: true }), 'editor.line-start')).toBe(true);
+    expect(map.actionMatches(key('right', { meta: true }), 'editor.line-end')).toBe(true);
+    expect(map.actionMatches(key('left', { meta: true }), 'editor.move-word-left')).toBe(false); // meta ≠ alt
+  });
+
+  it('ctrl+h / shift+backspace 命中 delete-backward（兼修 legacy 0x08 ^H 退格丢失）', () => {
+    const map = new Keymap();
+    expect(map.actionMatches(key('h', { ctrl: true }), 'editor.delete-backward')).toBe(true);
+    expect(map.actionMatches(key('backspace', { shift: true }), 'editor.delete-backward')).toBe(true);
+  });
+
+  it('ctrl+backspace / ctrl+shift+backspace / ctrl+alt+h 命中 delete-word-backward；ctrl+delete / ctrl+shift+delete 命中 delete-word-forward；shift+delete 命中 delete-forward；meta+backspace 命中 delete-to-line-start', () => {
+    const map = new Keymap();
+    for (const ev of [
+      key('backspace', { ctrl: true }),
+      key('backspace', { ctrl: true, shift: true }),
+      key('h', { ctrl: true, alt: true }),
+    ]) {
+      expect(map.actionMatches(ev, 'editor.delete-word-backward')).toBe(true);
+    }
+    for (const ev of [key('delete', { ctrl: true }), key('delete', { ctrl: true, shift: true })]) {
+      expect(map.actionMatches(ev, 'editor.delete-word-forward')).toBe(true);
+    }
+    expect(map.actionMatches(key('delete', { shift: true }), 'editor.delete-forward')).toBe(true);
+    expect(map.actionMatches(key('backspace', { meta: true }), 'editor.delete-to-line-start')).toBe(true);
+  });
+});
+
+describe('Wave 8 R160：拒载 detail 三段式（事实 + 出路）', () => {
+  it('malformed 附示例；unknown-action / not-overridable / printable-reserved / conflict 各给出路', () => {
+    const malformed = resolveKeybindings({ 'thinking.toggle': 'notakey' }).rejections[0]!;
+    expect(malformed.detail).toContain('ctrl+a');
+    expect(malformed.detail).toContain('page-down');
+    expect(resolveKeybindings({ 'no.such': 'f9' }).rejections[0]!.detail).toContain('/help');
+    expect(resolveKeybindings({ 'global.quit': 'f9' }).rejections[0]!.detail).toContain('不可覆盖');
+    expect(resolveKeybindings({ 'thinking.toggle': 'q' }).rejections[0]!.detail).toContain('文本输入');
+    expect(resolveKeybindings({ 'thinking.toggle': 'ctrl+d' }).rejections[0]!.detail).toContain('global.quit');
   });
 });

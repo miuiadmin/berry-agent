@@ -820,3 +820,53 @@ describe('sessionPickerView 设置键（R174——04 篇 L354 校验律）', () 
     expect(writeHostSettings(bad, { sessionPickerView: 'dense' })).toBe('rejected');
   });
 });
+
+/* ---------------- Wave 8 键位契约泳道 1（R152 ① 值形放宽 / R160 坏值 warn 含路径） ---------------- */
+
+describe('Wave 8 R152 ① / R160：keybindings 值形放宽（string | string[]）与坏值 warn 含配置路径', () => {
+  it('数组值形读入：多键备选与空数组（显式解绑）原样透传 registry（修前：数组条目当非字符串丢条）', () => {
+    const dir = tmpDir('settings-keys-array-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        keybindings: { 'thinking.toggle': 'ctrl+q', 'editor.undo': ['f7', 'f6'], 'editor.redo': [] },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(warnings).toEqual([]); // 好形零 warn
+    expect(load.settings.keybindings).toEqual({
+      'thinking.toggle': 'ctrl+q',
+      'editor.undo': ['f7', 'f6'],
+      'editor.redo': [],
+    });
+    // 写侧同律：数组值形原样落盘（合并写不动他键）
+    expect(writeHostSettings(dir, { keybindings: { 'editor.undo': ['f7', 'f6'], 'editor.redo': [] } })).toBe('written');
+    expect(JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')).keybindings).toEqual({
+      'editor.undo': ['f7', 'f6'],
+      'editor.redo': [],
+    });
+  });
+
+  it('R160：数组元素非字符串丢该条点名 + warn 含配置路径（settings.json）；好条照常不受连坐', () => {
+    const dir = tmpDir('settings-keys-arrbad-');
+    const file = join(dir, SETTINGS_BASENAME);
+    writeFileSync(file, JSON.stringify({ keybindings: { 'thinking.toggle': ['f7', 7], 'editor.undo': 'f6' } }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(load.settings).toEqual({ keybindings: { 'editor.undo': 'f6' } }); // 坏条丢、好条在
+    expect(warnings.some((w) => w.includes('keybindings.thinking.toggle') && w.includes(file))).toBe(true); // 事实 + 路径
+    // 档二旧形（单值非字符串）同补路径
+    writeFileSync(file, JSON.stringify({ keybindings: { 'thinking.toggle': 7, 'editor.undo': 'f6' } }));
+    const second = captureWarn();
+    readHostSettings(dir, { warn: second.warn });
+    expect(second.warnings.some((w) => w.includes('keybindings.thinking.toggle 值非字符串') && w.includes(file))).toBe(
+      true,
+    );
+    // 整键非对象：warn 亦含路径
+    writeFileSync(file, JSON.stringify({ keybindings: ['f7'] }));
+    const third = captureWarn();
+    readHostSettings(dir, { warn: third.warn });
+    expect(third.warnings.some((w) => w.includes('keybindings 须为对象') && w.includes(file))).toBe(true);
+  });
+});
