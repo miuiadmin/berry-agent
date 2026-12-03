@@ -244,9 +244,12 @@ export function closesFence(line: string, marker: string): boolean {
 /**
  * 单元格切分（剥外缘竖线 + 未转义竖线分位 + trim）。2026-12-03 R103 ①（07 篇
  * L211 3c 规范先行）：逐字符扫描——前一字符为反斜线的 `|` 是字面（`\|` 转义
- * 对还原为 `|`，对标来源 codex table_detect.rs split_unescaped_pipe）；其余
- * 反斜杠转义原样留给行内解析（`\*` 等不在此处还原——防还原后的字符被误当
- * 行内定界符）。尾随闭栏竖线切出的空末格剥除（`| a |  |` 的真空末格保留）。
+ * 对还原为 `|`，对标来源 codex table_detect.rs split_unescaped_pipe）；**反斜杠
+ * 转义对 `\\` 跳两字符、其后竖线仍是列界**（2026-12-03 首轮独立冷读甲路 S-1 对齐：
+ * 与同件 hasUnescapedPipe 及 split_unescaped_pipe「`\` 跳过下一字符」同律——两反斜杠
+ * 原样留给行内解析还原为一个字面反斜杠）；其余反斜杠转义原样留给行内解析（`\*` 等
+ * 不在此处还原——防还原后的字符被误当行内定界符）。尾随闭栏竖线切出的空末格剥除
+ * （`| a |  |` 的真空末格保留）。
  */
 function splitCells(line: string): string[] {
   let body = line.trim();
@@ -257,6 +260,11 @@ function splitCells(line: string): string[] {
     const ch = body[k]!;
     if (ch === '\\' && body[k + 1] === '|') {
       current += '|'; // `\|` → 字面竖线
+      k++;
+      continue;
+    }
+    if (ch === '\\' && body[k + 1] === '\\') {
+      current += '\\\\'; // 转义对整体跳过（行内解析还原为一个字面反斜杠）——下一轮的 `|` 自见为列界
       k++;
       continue;
     }
@@ -434,6 +442,22 @@ function parseParagraphLines(
   return lines.map((line) => parseInline(line, refs.definitions, refs.unresolved, linkContext));
 }
 
+/**
+ * 段落收行剥除行尾硬换行标记（2026-12-03 07 篇 L211 落码注①——「硬换行」按 CommonMark 术语读：
+ * 两空格形与反斜杠形同事件）：行尾**未被转义**的反斜杠是硬换行标记、不入呈现面（源行界
+ * 已由逐源行结构承载，标记只是分隔符——Codex `hard_break()` 只推新行不吐字）。
+ * - `\\` 转义对不动：末反斜杠之前连续反斜杠个数为奇数 = 该反斜杠被转义、是字面；
+ * - 反斜杠后随空白再换行 = 非硬换行（CommonMark 律——标记须紧贴行尾）、反斜杠字面留；
+ * - 只在段落收行位调用（段落 / setext 标题 / 表后伪行的源行）——ATX 标题、表格格等
+ *   单行位的末反斜杠无「行尾」语义，按字面论不剥。
+ */
+function stripHardBreakMarker(rawLine: string): string {
+  if (!rawLine.endsWith('\\')) return rawLine; // 紧贴行尾才算标记（后随空白形字面留）
+  let preceding = 0;
+  for (let k = rawLine.length - 2; k >= 0 && rawLine[k] === '\\'; k--) preceding++;
+  return preceding % 2 === 1 ? rawLine : rawLine.slice(0, -1);
+}
+
 /** CommonMark §2.2 结构缩进列宽（空格 +1，Tab 按 4 列停靠） */
 function leadingIndentColumns(line: string): number {
   let col = 0;
@@ -486,6 +510,22 @@ export function startsNewBlock(raw: string, lines: readonly string[], idx: numbe
   if (LIST_RE.test(line)) return true;
   if (trimmed.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!)) return true;
   return false;
+}
+
+/**
+ * 列表项内围栏开栏行判（2026-12-03 首轮独立冷读甲路 S-5a——顶层围栏有零行守卫、列表项内
+ * 围栏没有：`- ``` ` 开栏帧渲染为独占标记行并冻结，首行代码到达后并入标记行即改写已冻行）。
+ * 与主循环同律：LIST_RE 命中且标记后的项内容是围栏开栏（`- ``` ` / `1. ```js `；任务项
+ * `- [ ] ``` ` 先剥任务标记再判——与主循环「首行内容取标记后的余文」同序）。holdback 回持
+ * 扫描消费为防重写守卫③的判据——单一真源。
+ */
+export function opensListItemFence(raw: string): boolean {
+  const list = LIST_RE.exec(raw.trimEnd());
+  if (list === null) return false;
+  let content = list[3] ?? '';
+  const task = TASK_MARKER_RE.exec(content);
+  if (task !== null) content = task[2]!;
+  return FENCE_RE.test(content.trim());
 }
 
 /** 容器项（列表项 / 引用块）体行收集期轻量块态（追踪围栏开闭与末子块是否为段落——O(1)/行） */
@@ -650,7 +690,10 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
     // 引用（连续 > 行归一块——子块化：剥一层前缀整段递归解析，42 轮件 C；
     // 2026-12-03 R31 补笔：支承 CommonMark 引用块惰性续行——非空、非围栏、
     // 末子块为段落且非新块起手的续行并入前段）。R100 ①：引用判定去列首限制
-    //（先 trimStart 再判 `>`——CommonMark ≤3 空格缩进的 `>` 行同归引用块）
+    //（先 trimStart 再判 `>`——任意缩进的 `>` 行同归引用块；去列首限制为有意
+    // 设计：berry 无缩进代码块，不按 CommonMark「≤3 空格引用 / ≥4 空格缩进代码」
+    // 分档——与 CommonMark 在 `para\n    > x` 形上的分歧登记在案）。
+    // 2026-12-03 落码注②：holdback.ts 回持扫描侧同一判据——两处须同律）
     if (line.trimStart().startsWith('>')) {
       flushParagraph();
       const bodies: string[] = [];
@@ -803,8 +846,8 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
         const rowText = rowLine.trim();
         if (rowText === '') break; // 空行终结表体
         if (startsNewBlock(rowLine, lines, i)) break; // 块级结构起手终结表体
-        // 多列表的无竖线单格行 = 伪行（spillover）——剥离为表后文本
-        if (columnCount > 1 && !hasUnescapedPipe(rowLine)) spillover.push(rowText);
+        // 多列表的无竖线单格行 = 伪行（spillover）——剥离为表后文本（段落源行：行尾硬换行标记同剥）
+        if (columnCount > 1 && !hasUnescapedPipe(rowLine)) spillover.push(stripHardBreakMarker(rowLine).trim());
         else
           rows.push(
             normalizeRow(
@@ -820,8 +863,10 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
         blocks.push({ type: 'paragraph', lines: parseParagraphLines(spillover, refs, linkContext) });
       continue;
     }
-    // 其余 → 段落累积（相邻块型出现时由各自 flush 断段）
-    paragraph.push(line.trim());
+    // 其余 → 段落累积（相邻块型出现时由各自 flush 断段）。收行时剥除行尾硬换行
+    // 标记（R100 落码注①：反斜杠形与两空格形同事件——标记不入呈现面；setext 标题
+    // 经同一累积位同剥）
+    paragraph.push(stripHardBreakMarker(lines[i]!).trim());
     i++;
   }
   flushParagraph();

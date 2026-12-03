@@ -11,8 +11,11 @@
  *      markdown_render/streaming.rs:137-144）；
  *   3. 显示数学（本仓 CommonMark 子集无显示数学解析/渲染器，固定为空集）；
  *   4. 裸列表标记行（末已提交行剥前后空白与引用前缀后恰为 `-`/`+`/`*`/`N.`/`N)`）；
- *   外加两处本仓防重写守卫：空引用占位行（`>` 无内容行可被后续引用子块改写）与
- *   刚开栏无代码体行的零行围栏（防提前冻结未落体的块间空行）。
+ *   外加三处本仓防重写守卫：空引用占位行（`>` 无内容行可被后续引用子块改写）、
+ *   刚开栏无代码体行的零行围栏（防提前冻结未落体的块间空行）与列表项内围栏零行帧
+ *   （`- ``` ` 开栏行的独占标记行会被首行代码并入——守卫下沉到列表项内，判据与解析侧单源）。
+ *   引用判定与 blocks.ts 同律（2026-12-03 R100 落码注②：任意缩进的 `>` 行归引用块——
+ *   解析侧与回持扫描侧两处同判，回持侧的列首判会使缩进引用的两处守卫失效、已冻行被改写）。
  * - 尾行门控与预览抑制：仅在表外、非表头后、围栏外且待定尾行非疑似结构行时，
  *   待定尾行单独走有界散文预览（MAX_PREVIEW_CHARS = 8192），绝不推进稳定边界，
  *   绝不与前序已提交段落合并重折。
@@ -25,6 +28,7 @@ import {
   isTableSeparator,
   matchLinkDefinitionLine,
   MD_FENCE_LANGS,
+  opensListItemFence,
   startsNewBlock,
   type MarkdownBlock,
 } from './blocks.js';
@@ -53,7 +57,7 @@ export interface ActiveFenceInfo {
 export interface HoldbackScanResult {
   /**
    * 最终回持起点（0 基源行号；null = 无回持，全量已提交源入稳定面）：
-   * 取四形回持起点（表格、可变围栏、显示数学〔空集〕、裸列表标记行）与两处防重写守卫的最小值。
+   * 取四形回持起点（表格、可变围栏、显示数学〔空集〕、裸列表标记行）与三处防重写守卫的最小值。
    */
   readonly holdbackLine: number | null;
   /** 表格回持诊断态（none / pending-header / confirmed） */
@@ -102,11 +106,15 @@ export function splitCommittedAndPending(text: string): { readonly committed: st
   };
 }
 
-/** 剥去行首引用前缀（可多层 `>`——与 blocks.ts 引用剥离及 codex strip_blockquote_prefix 同律） */
+/**
+ * 剥去行首引用前缀（可多层 `>`——与 blocks.ts 引用剥离及 codex strip_blockquote_prefix 同律）。
+ * 前导缩进不限（2026-12-03 R100 落码注②——回持扫描侧与解析侧同一判据：任意缩进的 `>` 行
+ * 都归引用块；修前 `^[ \t]{0,3}>` 的 ≤3 空格限制使缩进引用的空引用守卫与围栏回持失效）。
+ */
 function stripBlockquotePrefix(line: string): string {
   let rest = line;
   while (true) {
-    const m = /^[ \t]{0,3}>[ \t]?/.exec(rest);
+    const m = /^[ \t]*>[ \t]?/.exec(rest);
     if (m === null) return rest;
     rest = rest.slice(m[0].length);
   }
@@ -204,7 +212,9 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
   for (let i = 0; i < lineCount; i++) {
     const rawLine = lines[i]!;
     const fenceContext: FenceContext = activeFence?.kind ?? 'outside';
-    const isQuote = rawLine.trimEnd().startsWith('>');
+    // 引用判据与 blocks.ts 同律（R100 落码注②——先 trimStart 再判 `>`：任意缩进的 `>` 行归引用块；
+    // 修前 trimEnd().startsWith('>') 的列首判与解析侧不同律）
+    const isQuote = rawLine.trimStart().startsWith('>');
 
     // 顶层引用块起止追踪（仅在围栏外更新）
     if (activeFence === null) {
@@ -372,6 +382,15 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
   // 防重写守卫②：刚开栏无代码体行的零行围栏（等首行代码到达再连同块间空行一并稳定）
   const emptyOpenFenceGuard =
     activeFence !== null && activeFence.openLine === lineCount - 1 ? activeFence.openLine : null;
+  // 防重写守卫③：列表项内围栏零行帧（`- ``` ` 开栏行是末已提交行——独占标记行会被首行代码
+  // 并入；等首行体行到达再连同标记行一并稳定。守卫②只追踪顶层 / 引用内直接开栏的围栏，
+  // 列表项内围栏不在其追踪面——判据 = blocks.ts opensListItemFence 单源；引用内列表项
+  // 同形按剥前缀后的体行判）
+  const lastIsQuote = lastLine.trimStart().startsWith('>');
+  const listItemFenceGuard =
+    activeFence === null && opensListItemFence(lastIsQuote ? stripBlockquotePrefix(lastLine) : lastLine)
+      ? lineCount - 1
+      : null;
 
   const holdbackLine = minLine(
     tableHoldback,
@@ -380,6 +399,7 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
     bareListMarkerHoldback,
     emptyQuoteGuard,
     emptyOpenFenceGuard,
+    listItemFenceGuard,
   );
 
   const tableState: HoldbackScanResult['tableState'] =

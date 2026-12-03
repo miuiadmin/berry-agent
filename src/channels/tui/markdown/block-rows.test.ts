@@ -119,7 +119,9 @@ describe('blockRows 表格渲染（V-3 注⑨④ codex 双线制）', () => {
   it('头格折行：超宽头格同法 cell 级折行，bold 位跨视行保持（Compact 列地板随预算回缩）', () => {
     const rows = blockRows(first('| aaaaaaaa | b |\n| --- |\n| 1 |'), 7, DEFAULT_THEME);
     const lines = texts(rows);
-    // 自然宽 [8,1] > 预算 5：地板回缩到 [5,1] 后列宽 [5,1]——头格 8 字折两行（表头两行折行升格）
+    // 分隔行 `| --- |` 仅一格 → 单列表（R103 ①「列数以分隔行为准」：表头次格 `b` 截除）；
+    // avail = 7 − 2 = 5，头格 token 8 宽 > 5 → Compact 地板超预算回缩到 5、列宽 5——头格 8 字
+    // cell 级折两行（`aaaaa` / `aaa`，表头两行折行升格）
     expect(lines).toEqual([' aaaaa', ' aaa', '━━━━━━━', ' 1']);
     // 折出的第二视行仍是表头——整格 bold 位跨折行保持
     expect(rows[1]!.find((cell) => cell.grapheme === 'a')?.style?.bold).toBe(true);

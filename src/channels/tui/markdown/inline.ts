@@ -7,7 +7,8 @@
  *    字符作 plain、不参与标记识别；具名 amp／lt／gt／quot／apos／nbsp + `&#NN;`／
  *    `&#xHH;`，code span 内不解码）；行内码按反引号跑等长配对（CommonMark 律）；
  *    方括号先配对找 `](`、向前取最近未配对 `[`（`[^1]`／`[1]` 字面留文不劫持同段
- *    真链接——R107 引用式三形维持）；`<scheme:…>` 自动链接；`![alt](url)` 图片；
+ *    真链接——R107 引用式三形维持）；`<scheme:…>` 自动链接（label 按字面呈现——不做行内
+ *    解析、不解实体，CommonMark 自动链接文本字面）；`![alt](url)` 图片；
  * 2. 配对（R101）：`*`／`_`／`~~` 定界符跑按 CommonMark 左右翼判据入栈、遇闭合按
  *    「最近同形可开定界符」出栈叠样式（规则三：开/闭任一可双向时、闭者剩余长非 3 倍
  *    且开闭剩余长之和为 3 倍 → 不配对——micromark resolveAllAttention 同形）——
@@ -24,7 +25,8 @@
  *    - 非 web scheme（mailto 等）：label 不 underline + ` (dest)`；
  * 4. 后注：裸 URL 子段 underline（**code 段内不注**）、尾随标点按 codex
  *    trailing_url_end（`?` 仅前字符为未配对闭界符时剥、`:` 不剥；中文尾随标点剥离
- *    保留为 berry 加法）。
+ *    保留为 berry 加法——其中 CJK 闭界符同按「未配闭合界符平衡判据」剥，URL 体内有
+ *    配对开界符时不剥）。
  *
  * 挖掘 36 轮〔5〕OSC-8：链接目标以 href 元数据随 span 携带——渲染管线发射位译
  * OSC-8 超链；`webHref` 是唯一放行口（http/https 白名单 + 控制字消毒 + R105 起补
@@ -70,20 +72,27 @@ function utf8ByteLength(text: string): number {
 }
 
 /**
- * web 链接目标判据（挖掘 36 轮〔5〕单源 + R105 ③ 安全帽）：http/https 白名单 + C0/C1
- * 控制字节消毒 + host 非空（scheme 后 authority 至首个 `/`·`?`·`#` 须非空——`https://`
- * 空体不铸链）+ 目标字节帽。非 web scheme（mailto/file/相对路径）返回 undefined——
- * 不链但显目标（R105 ②）。发射位（osc8Open）与解析位（链接/裸 URL 后注）双消费——
- * 本函数是唯一放行口。
+ * web 链接目标判据（挖掘 36 轮〔5〕单源 + R105 ③ 安全帽）：http/https 白名单（scheme 大小写
+ * 不敏感——URL scheme 律，`HTTPS://` 同铸链）+ C0/C1 控制字节消毒 + **host 非空**（authority
+ * 剥 userinfo〔末 `@` 前段〕与端口后须非空——`https://` 空体、仅 userinfo `https://@/p`、仅端口
+ * `https://:/p`／`https://user@:80/p` 皆不铸链；IPv6 字面量以 `[…]` 整体为 host；对标来源
+ * codex `Url::parse` 拒空 host）+ 目标字节帽。非 web scheme（mailto/file/相对路径）返回
+ * undefined——不链但显目标（R105 ②）。发射位（osc8Open）与解析位（链接/裸 URL 后注）双消费
+ * ——本函数是唯一放行口。2026-12-03 首轮独立冷读乙路 F5：host 判据自 authority 近似收紧。
  */
 export function webHref(raw: string): string | undefined {
-  if (!/^https?:\/\//.test(raw)) return undefined; // 白名单外拒链
+  if (!/^https?:\/\//i.test(raw)) return undefined; // 白名单外拒链
   // eslint-disable-next-line no-control-regex
   const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, ''); // C0/DEL + C1 剥除（OSC 载荷注入防御）
   const rest = clean.slice(clean.indexOf('://') + 3);
   const authorityEnd = rest.search(/[/?#]/);
   const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
-  if (authority === '') return undefined; // host 非空判据
+  // host = authority 去 userinfo（末 `@` 及其之前）再去端口（IPv6 字面量以 `]` 为界，方括号内冒号不是端口分隔）
+  const at = authority.lastIndexOf('@');
+  const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+  const bound = hostPort.startsWith('[') ? hostPort.indexOf(']') + 1 : hostPort.indexOf(':');
+  const host = bound === 0 ? '' : bound < 0 ? hostPort : hostPort.slice(0, bound);
+  if (host === '') return undefined; // host 非空判据
   if (utf8ByteLength(clean) > MAX_HREF_BYTES) return undefined; // 8 KiB 目标字节帽
   return clean;
 }
@@ -110,6 +119,40 @@ const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
 /** 实体形（`&name;`／`&#NN;`／`&#xHH;`——分号必在） */
 const ENTITY_RE = /^&(#[xX][0-9a-fA-F]{1,7}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/;
 
+/** U+FFFD 替换字符（非法 / 控制码位实体的统一出口——以码位书写） */
+const REPLACEMENT = String.fromCodePoint(0xfffd);
+
+/**
+ * windows-1252 重映射表（CommonMark 2.5——数值实体 0x80–0x9F 不出 C1 控制符，按 windows-1252
+ * 对应可见字符解码；下标 = 码位 − 0x80）。五个未定义位（0x81 / 0x8D / 0x8F / 0x90 / 0x9D）
+ * 取 U+FFFD——不出控制码位。以码位书写（避免行内散落字面字符），构造期一次转串。
+ */
+const WINDOWS_1252_C1: readonly string[] = [
+  // 0x80–0x87：€ 未定义 ‚ ƒ „ … † ‡
+  0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+  // 0x88–0x8F：ˆ ‰ Š ‹ Œ 未定义 Ž 未定义
+  0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd, 0x017d, 0xfffd,
+  // 0x90–0x97：未定义 ‘ ’ “ ” • – —
+  0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+  // 0x98–0x9F：˜ ™ š › œ 未定义 ž Ÿ
+  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178,
+].map((codePoint) => String.fromCodePoint(codePoint));
+
+/**
+ * 数值实体码位 → 呈现字符（2026-12-03 07 篇 L211 R104 落码注——首轮独立冷读乙路 F1：
+ * 修前 C1 原样出码位、穿过显示层 sanitizeDisplayText〔只兜 C0/DEL〕到 ANSI 出口）：
+ * - 非法码位（0 / 代理区 / 超 U+10FFFF）→ U+FFFD（CommonMark 律）；
+ * - C1（0x80–0x9F）经 windows-1252 重映射成对应可见字符（CommonMark 2.5），未定义位 → U+FFFD；
+ * - C0 控制符（0x00–0x1F，制表符 0x09 除外）与 DEL（0x7F）→ U+FFFD（berry 安全加法——解码出的
+ *   控制符不进显示链：既不触发转义序列吞邻字，也不在标题 / 表格格内注入硬换行）。
+ */
+function decodeNumericEntity(value: number): string {
+  if (value === 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return REPLACEMENT;
+  if (value >= 0x80 && value <= 0x9f) return WINDOWS_1252_C1[value - 0x80]!;
+  if (value < 0x20 ? value !== 0x09 : value === 0x7f) return REPLACEMENT;
+  return String.fromCodePoint(value);
+}
+
 /** 单实体解码（命中返回解码串与长度；非白名单具名返回 null = 字面） */
 function decodeEntity(text: string, at: number): { readonly char: string; readonly length: number } | null {
   const m = ENTITY_RE.exec(text.slice(at));
@@ -119,9 +162,8 @@ function decodeEntity(text: string, at: number): { readonly char: string; readon
   if (body.startsWith('#')) {
     const hex = body[1] === 'x' || body[1] === 'X';
     const value = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
-    // 非法码位（0 / 代理区 / 超 U+10FFFF）→ U+FFFD（CommonMark 律）
-    char =
-      value === 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) ? '\ufffd' : String.fromCodePoint(value);
+    // 非法码位（0 / 代理区 / 超 U+10FFFF）→ U+FFFD（CommonMark 律）；C1 / C0 / DEL 见 decodeNumericEntity
+    char = decodeNumericEntity(value);
   } else {
     const named = NAMED_ENTITIES.get(body);
     if (named === undefined) return null;
@@ -531,9 +573,14 @@ function renderLink(
   context: LinkRenderContext,
   definitions: LinkDefinitions | undefined,
   unresolved: Set<string> | undefined,
+  literalLabel = false,
 ): InlineSpan[] {
-  // label 递归行内解析（CommonMark 链接不嵌套——内层链接字面）
-  const labelSpans = parseInline(node.label, definitions, unresolved, context);
+  // label 递归行内解析（CommonMark 链接不嵌套——内层链接字面）。自动链接 label 按字面
+  //（2026-12-03 R104 落码注——首轮独立冷读乙路 F3：CommonMark 6.7 自动链接文本不做行内解析、
+  // 不解实体——`<http://x.com/Foo*bar*>` 不产 em、`\[` 不剥反斜杠；修前经 parseInline 递归）
+  const labelSpans: InlineSpan[] = literalLabel
+    ? [{ text: node.label }]
+    : parseInline(node.label, definitions, unresolved, context);
   if (node.image) return labelSpans; // 图片只出 alt plain（目标不显）
   const hasVisibleLabel = labelSpans.some((span) => span.text.trim() !== '');
   const href = webHref(node.dest);
@@ -628,7 +675,8 @@ function flatten(
         break;
       case 'autolink':
       case 'link': {
-        // 链接铸段承袭外层样式栈（粗/斜/删除线体内的链接——样式随嵌套累积）
+        // 链接铸段承袭外层样式栈（粗/斜/删除线体内的链接——样式随嵌套累积）；自动链接
+        // label 按字面（F3——不经 parseInline 递归）
         const rendered =
           node.kind === 'autolink'
             ? renderLink(
@@ -636,6 +684,7 @@ function flatten(
                 context,
                 definitions,
                 unresolved,
+                true,
               )
             : renderLink(node, context, definitions, unresolved);
         for (const span of rendered) push(inheritStyle(span, style));
@@ -650,34 +699,52 @@ function flatten(
 /** 裸 URL 游程头扫描正则（annotateBareUrls 专用——exec 循环 lastIndex 驱动） */
 const BARE_URL_HEAD = /https?:\/\//g;
 
-/** 闭合界符 → 平衡槽下标（`()`／`[]`／`{}`／`<>`） */
-const CLOSER_SLOT: ReadonlyMap<string, number> = new Map([
-  [')', 0],
-  [']', 1],
-  ['}', 2],
-  ['>', 3],
-]);
+/**
+ * 开界符 → 平衡槽下标（`()`／`[]`／`{}`／`<>` + CJK 六对）。CJK 六对自 2026-12-03 首轮独立
+ * 冷读乙路 F6 入槽——回到 07 篇 L274 ① 既有句「尾随标点剥离〔含中文尾随标点与未配闭合界符
+ * 平衡判据〕」：CJK 闭界符同按平衡律剥（URL 体内有配对开界符时不剥），修前被并成无条件剥。
+ */
 const OPENER_SLOT: ReadonlyMap<string, number> = new Map([
   ['(', 0],
   ['[', 1],
   ['{', 2],
   ['<', 3],
+  ['（', 4],
+  ['【', 5],
+  ['「', 6],
+  ['『', 7],
+  ['〈', 8],
+  ['《', 9],
+]);
+/** 闭界符 → 平衡槽下标（与 OPENER_SLOT 成对——同下标即同一种界符） */
+const CLOSER_SLOT: ReadonlyMap<string, number> = new Map([
+  [')', 0],
+  [']', 1],
+  ['}', 2],
+  ['>', 3],
+  ['）', 4],
+  ['】', 5],
+  ['」', 6],
+  ['』', 7],
+  ['〉', 8],
+  ['》', 9],
 ]);
 
 /** 恒剥的 ASCII 尾随标点（对标来源 trailing_url_end：`, . ; ! ' "`——`:` 不剥） */
 const ASCII_TRAILING = new Set([',', '.', ';', '!', "'", '"']);
 
-/** 中文及全角尾随标点（berry 加法——Codex 以空白分词不识别中文黏连 URL；对标来源无此场景，登记有意分歧） */
-const CJK_TRAILING = new Set(['…', '，', '。', '；', '：', '！', '？', '、', '）', '】', '」', '』', '〉', '》']);
+/** 中文及全角尾随标点（berry 加法——Codex 以空白分词不识别中文黏连 URL；对标来源无此场景，登记有意分歧）；CJK 闭界符不在此集（走平衡判据） */
+const CJK_TRAILING = new Set(['…', '，', '。', '；', '：', '！', '？', '、']);
 
 /**
  * 裸 URL 尾随剥离（对标来源 terminal_hyperlinks.rs trailing_url_end :723-789）：
- * 自游程尾逐字符判——闭合界符仅在其平衡槽为负（体内未配对）时剥；`,`·`.`·`;`·`!`·
- * `'`·`"` 恒剥；`?` 仅当前一字符是平衡槽为负的闭合界符时剥（随之该界符亦剥）；
+ * 自游程尾逐字符判——闭合界符（ASCII 四对 + CJK 六对）仅在其平衡槽为负（体内未配对）时剥；
+ * `,`·`.`·`;`·`!`·`'`·`"` 恒剥；`?` 仅当前一字符是平衡槽为负的闭合界符时剥（随之该界符亦剥）；
  * ASCII `:` 不剥；中文尾随标点剥离保留（berry 加法）。
  */
 function trailingUrlEnd(text: string, start: number, end: number): number {
-  const balances = [0, 0, 0, 0];
+  const balances: number[] = [];
+  for (let slot = 0; slot < OPENER_SLOT.size; slot++) balances.push(0);
   for (let i = start; i < end; i++) {
     const slot = OPENER_SLOT.get(text[i]!);
     if (slot !== undefined) balances[slot]! += 1;

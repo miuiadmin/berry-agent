@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_THEME } from '../theme/index.js';
 import { blockEquals, parseMarkdown, type MarkdownBlock } from './blocks.js';
 import { blockRows } from './block-rows.js';
+import { scanCommittedHoldback } from './holdback.js';
 import { MarkdownDoc } from './markdown.js';
 import { StreamingMarkdown } from './streaming.js';
 
@@ -457,5 +458,113 @@ describe('R103 表格布局层（列类型优先收缩律 + 键值记录形 + �
     expect(rows[2]).toBe(' Notes');
     expect(rows).toContain('─'.repeat(17));
     expect(rows.join('\n')).not.toContain('━');
+  });
+});
+
+/* ---------------- 首轮独立冷读清偿（甲路：F-1 / F-2 / S-1 / S-5a） ---------------- */
+
+/**
+ * 逐字符到达的流式帧序探针（R33 行级稳定——已冻行逐帧比对）：每帧取
+ * `rowsFor(width)` 前 `stableLineCount(width)` 行与前帧冻结面逐行比对，计改写次数。
+ */
+function streamFrames(text: string, width = 40): { rewrites: number; rows: string[]; stableAtCommitted: number[] } {
+  const s = new StreamingMarkdown();
+  let frozen: string[] = [];
+  let rewrites = 0;
+  const stableAtCommitted: number[] = [];
+  for (let k = 1; k <= text.length; k++) {
+    s.update(text.slice(0, k));
+    const rows = plainRows(s, width);
+    const stable = s.stableLineCount(width);
+    for (let r = 0; r < Math.min(stable, frozen.length); r++) if (rows[r] !== frozen[r]) rewrites++;
+    if (text[k - 1] === '\n') stableAtCommitted.push(stable);
+    frozen = rows.slice(0, stable);
+  }
+  return { rewrites, rows: plainRows(s, width), stableAtCommitted };
+}
+
+describe('首轮独立冷读清偿——甲路（07 篇 L211 落码注①②：反斜杠硬换行 / 回持扫描侧引用判据同律）', () => {
+  it('F-1 缩进空引用帧序零改写：`  >` 行按引用判（回持扫描侧与 blocks.ts 同律——1/2/3/4 空格缩进）；终态与定稿同行集', () => {
+    // 守卫在场：缩进空引用占位行的回持起点 = 0（修前 null——列首判致空引用守卫失效）
+    expect(scanCommittedHoldback('  >\n').holdbackLine).toBe(0);
+    // 4 空格缩进同归引用（去列首限制——前缀剥除不限 ≤3 空格，与 blocks.ts 同律）
+    expect(scanCommittedHoldback('    >\n').holdbackLine).toBe(0);
+    for (const indent of [' ', '  ', '   ', '    ']) {
+      const text = `${indent}>\n${indent}> text\n`;
+      const frames = streamFrames(text);
+      expect(frames.rewrites, JSON.stringify(indent)).toBe(0); // 修前红：帧 13 冻行 0 `> ` → `> text`
+      expect(frames.rows).toEqual(lines(text));
+    }
+    // 列首形既有锁不翻
+    expect(streamFrames('>\n> text\n').rewrites).toBe(0);
+    expect(scanCommittedHoldback('>\n').holdbackLine).toBe(0);
+  });
+
+  it('F-1 缩进引用内 md 围栏回持在场：换行帧 stableLineCount 恒 0 且与列首形逐帧同值；含闭栏全序列零改写', () => {
+    const indented = '  > ```md\n  > | a |\n  > | --- |\n';
+    const columnFirst = '> ```md\n> | a |\n> | --- |\n';
+    const a = streamFrames(indented);
+    const b = streamFrames(columnFirst);
+    // 三个已提交帧（开栏 / 表头 / 定界）稳定面恒 0——表格回持自围栏开行起（修前红：表头帧 stable = 1）
+    expect(a.stableAtCommitted).toEqual([0, 0, 0]);
+    expect(a.stableAtCommitted).toEqual(b.stableAtCommitted);
+    // 带闭栏的完整帧序（闭栏行非引用——离开引用块释放旧表格回持、开新顶层围栏）：零改写
+    expect(streamFrames(`${indented}\`\`\`\n`).rewrites).toBe(0); // 修前红：缩进形改写 1 次
+    expect(streamFrames(`${columnFirst}\`\`\`\n`).rewrites).toBe(0);
+  });
+
+  it('F-2 反斜杠硬换行标记不入呈现面：行尾未被转义的反斜杠收行时剥除；`\\\\` 转义对不动；反斜杠后随空白再换行 = 字面留', () => {
+    expect(lines('foo\\\nbar')).toEqual(['foo', 'bar']); // 修前红：`['foo\\', 'bar']`
+    expect(lines('foo\\\\\nbar')).toEqual(['foo\\', 'bar']); // 转义对：行尾是转义后的字面反斜杠
+    expect(lines('foo\\ \nbar')).toEqual(['foo\\', 'bar']); // 反斜杠后随空白再换行：非硬换行（CommonMark）、字面留
+    expect(lines('foo\\\\\\\nbar')).toEqual(['foo\\', 'bar']); // 三反斜杠 = 转义对 + 硬换行标记
+    // setext 标题同在收行位剥除
+    expect(lines('foo\\\nbar\n---')).toEqual(['## foo', '   bar']); // 修前红：`['## foo\\', '   bar']`
+    expect(parseMarkdown('foo\\\nbar\n---')).toEqual([{ type: 'heading', level: 2, spans: [{ text: 'foo\nbar' }] }]);
+    // ATX 标题 / 引用续行外的单行位不是段落收行位：末反斜杠字面
+    expect(lines('# foo\\')).toEqual(['# foo\\']);
+    expect(lines('`x\\`')).toEqual(['x\\']);
+    // 流式帧序同形零改写（标记到达帧不翻已冻行——预览与冻结面同剥）
+    expect(streamFrames('foo\\\nbar\n').rewrites).toBe(0);
+    expect(streamFrames('foo\\\\\nbar\n').rewrites).toBe(0);
+    expect(streamFrames('foo\\\nbar\n').rows).toEqual(['foo', 'bar']);
+    // 引用 / 列表项内段落续行同律（递归子层同一收行位）
+    expect(lines('> foo\\\n> bar')).toEqual(['> foo', '> bar']); // 修前红：`['> foo\\', '> bar']`
+    expect(lines('- foo\\\n  bar')).toEqual(['• foo', '  bar']); // 修前红：`['• foo\\', '  bar']`
+  });
+
+  it('S-1 单元格 `\\\\|`（转义对 + 竖线）：竖线仍是列界——转义对跳两字符，与 hasUnescapedPipe / Codex split_unescaped_pipe 同律', () => {
+    // 修前红：表头格 `[[{ text: 'x | y' }], []]`（转义对被当 `\|` 字面竖线吞列界）
+    const [table] = parseMarkdown('| x \\\\| y |\n| --- | --- |\n| a \\\\| b |') as [TableBlock];
+    expect(table.header).toEqual([[{ text: 'x \\' }], [{ text: 'y' }]]); // 转义对经行内解析还原为字面反斜杠
+    expect(table.rows[0]).toEqual([[{ text: 'a \\' }], [{ text: 'b' }]]);
+    // `\|` 单转义既有律不翻
+    const [escaped] = parseMarkdown('| x \\| y | z |\n| --- | --- |') as [TableBlock];
+    expect(escaped.header).toEqual([[{ text: 'x | y' }], [{ text: 'z' }]]);
+  });
+
+  it('S-5(a) 列表项内围栏零行帧：`- ``` ` 开栏行不冻结（守卫下沉）——首行代码到达后并入标记行不改写已冻行', () => {
+    // 修前红：开栏帧 `• ` 已冻结（stable = 1），首行代码到达后改写为 `• code`（任务项 / 引用内列表项同形）
+    for (const text of [
+      '- ```\n  code\n  ```\n',
+      '- ```js\n  a\n  b\n  ```\n',
+      '1. ```\n   x\n   ```\n',
+      '- [ ] ```\n  code\n  ```\n',
+      '> - ```\n>   code\n>   ```\n',
+    ]) {
+      const frames = streamFrames(text);
+      expect(frames.rewrites, JSON.stringify(text)).toBe(0);
+      expect(frames.rows, JSON.stringify(text)).toEqual(lines(text));
+    }
+    // 开栏帧稳定面为 0、首行代码到达后升格
+    const s = new StreamingMarkdown();
+    s.update('- ```\n');
+    expect(s.stableLineCount(40)).toBe(0); // 修前红：1
+    expect(plainRows(s, 40)).toEqual(['•']); // 行集照常出独占标记行（plainRows 去尾空白）——只是不入稳定面
+    s.update('- ```\n  code\n');
+    expect(s.stableLineCount(40)).toBe(1);
+    expect(plainRows(s, 40)).toEqual(['• code']);
+    // 顶层围栏既有守卫不翻
+    expect(streamFrames('```\ncode\n```\n').rewrites).toBe(0);
   });
 });

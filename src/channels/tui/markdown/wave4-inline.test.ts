@@ -396,3 +396,101 @@ describe('R105 detectHyperlinkCarrier 终端分档探测（07 篇 L274 ①——
     expect(row[0]!.style?.fg).toEqual(ansiColor(14));
   });
 });
+
+/* ---------------- 首轮独立冷读清偿（乙路：F1 / F3 / F6 / F5） ---------------- */
+
+describe('首轮独立冷读清偿——乙路（07 篇 L211 实体解码落码注 + L274 ①「未配闭合界符平衡判据」）', () => {
+  /** doc 行集 → ANSI 出口字节（显示链终点——发射位 styledLineToAnsi 的产出） */
+  const ansiRows = (md: string): string[] =>
+    MarkdownDoc.of(md)
+      .rowsFor(60)
+      .map((row) => styledLineToAnsi(docRowToStyledLine(row, 60)));
+
+  it('F1 实体解码控制码位：C1（U+0080–U+009F）经 windows-1252 重映射——ANSI 出口是对应可见字符、零 C1 零 ESC', () => {
+    // 修前红：`a&#x9b;31mb` 解出 U+009B（C1 CSI）原样到 ANSI 出口——显示层 sanitizeDisplayText 只兜 C0/DEL
+    const hex = ansiRows('a&#x9b;31mb')[0]!;
+    expect(hex).toContain('›'); // windows-1252 0x9B → U+203A
+    expect(hex).not.toMatch(/[\u0080-\u009f]/);
+    expect(hex).not.toContain('\x1b');
+    expect(ansiRows('a&#155;31mb')[0]).toBe(hex); // 十进制同形
+    expect(parseInline('&#x9b;')).toEqual([{ text: '›' }]);
+    // OSC 52 + ST 形：两枚 C1 都不出控制码位（0x9D / 0x9C 为 windows-1252 的 œ 与未定义位）
+    const osc = ansiRows('&#x9d;52;c;ZXZpbA==&#x9c;')[0]!;
+    expect(osc).not.toMatch(/[\u0080-\u009f\u001b]/);
+    expect(osc).toBe('\ufffd52;c;ZXZpbA==œ'); // 0x9D 未定义位 → U+FFFD；0x9C → œ
+    expect(parseInline('&#x80;')).toEqual([{ text: '€' }]); // windows-1252 首位
+    for (const entity of ['&#x81;', '&#x8d;', '&#x8f;', '&#x90;', '&#x9d;']) {
+      expect(parseInline(entity), entity).toEqual([{ text: '\ufffd' }]); // 五个未定义位 → U+FFFD
+    }
+  });
+
+  it('F1 C0 控制符与 DEL 实体（制表符除外）→ U+FFFD：邻字不丢、标题 / 表格格内不出硬换行', () => {
+    // 修前红：`a&#27;b` → 字素 `a`（ESC + `b` 被显示层当传统式序列整段吞——邻字丢显）
+    expect(ansiRows('a&#27;b')[0]).toBe('a\ufffdb');
+    expect(parseInline('a&#13;b')).toEqual([{ text: 'a\ufffdb' }]); // CR 同出 U+FFFD
+    expect(parseInline('a&#127;b')).toEqual([{ text: 'a\ufffdb' }]); // DEL
+    expect(parseInline('a&#0;b')).toEqual([{ text: 'a\ufffdb' }]); // NUL（既有）
+    // `&#10;` 在标题内：修前红——LF 入标题 spans 被 layoutParts 当硬换行开新视觉行
+    expect(lines('# a&#10;b')).toEqual(['# a\ufffdb']);
+    // `&#10;` 在表格格内：修前红——头格折成两视行
+    const table = lines('| a&#10;b |\n| --- |\n| 1 |');
+    expect(table).toHaveLength(3);
+    expect(table[0]).toContain('a\ufffdb');
+    // 制表符仍为制表符（实体位不翻）
+    expect(parseInline('a&#9;b')).toEqual([{ text: 'a\tb' }]);
+    expect(ansiRows('a&#9;b')[0]).toBe('a\tb');
+    // code span 内仍不解码（R104 ② 既有律不翻）
+    expect(parseInline('`a&#27;b`')).toEqual([{ text: 'a&#27;b', code: true }]);
+  });
+
+  it('F3 自动链接 label 按字面呈现：不再当行内 markdown 递归解析、不做实体解码（CommonMark 自动链接文本字面）', () => {
+    // 修前红：label 产 em 段（`Foo*bar*` 被当强调定界符）
+    expect(parseInline('<http://x.com/Foo*bar*>')).toEqual([
+      { text: 'http://x.com/Foo*bar*', underline: true, href: 'http://x.com/Foo*bar*' },
+    ]);
+    // 修前红：label 显 `[`（`\[` 被当转义对剥反斜杠）
+    expect(parseInline('<http://example.com/\\[>')).toEqual([
+      { text: 'http://example.com/\\[', underline: true, href: 'http://example.com/\\[' },
+    ]);
+    expect(parseInline('<http://e.com/?a&amp;b>')[0]!.text).toBe('http://e.com/?a&amp;b'); // 实体不解码
+    // 呈现档位律不翻：目标外显档仍 `url (url)`
+    expect(lines('<https://x.dev/Foo*>', 40, withDest)).toEqual(['https://x.dev/Foo* (https://x.dev/Foo*)']);
+  });
+
+  it('F6 CJK 尾随闭界符平衡判据（回到规范既有句）：URL 内有配对开界符时不剥、无配对才剥；其余中文尾随标点剥离保留', () => {
+    // 修前红：无条件剥——href 截到「注」、`）` 落 plain
+    expect(parseInline('https://e.com/（注）')).toEqual([
+      { text: 'https://e.com/（注）', underline: true, href: 'https://e.com/（注）' },
+    ]);
+    expect(parseInline('见 https://e.com/（注） 后')).toEqual([
+      { text: '见 ' },
+      { text: 'https://e.com/（注）', underline: true, href: 'https://e.com/（注）' },
+      { text: ' 后' },
+    ]);
+    // 无配对才剥（既有加法不变）
+    expect(parseInline('https://e.com/x）')).toEqual([
+      { text: 'https://e.com/x', underline: true, href: 'https://e.com/x' },
+      { text: '）' },
+    ]);
+    expect(parseInline('https://e.com/x】')[1]!.text).toBe('】');
+    expect(parseInline('https://e.com/x。')[1]!.text).toBe('。');
+    // 行内链接目的不走本判据（目的由括号平衡定位——R105 既有锁）
+    expect(parseInline('[t](https://e.com/（注）)')[0]!.href).toBe('https://e.com/（注）');
+  });
+
+  it('F5 webHref host 判据：authority 空体 / 仅 userinfo / 仅端口不铸链；scheme 大小写不敏感', () => {
+    for (const url of ['https://@/p', 'https://:/p', 'https://user@:80/p']) {
+      expect(webHref(url), url).toBeUndefined(); // 修前红：三形皆铸链
+    }
+    // 裸 URL / 行内链两消费位同拒（走非 web 支路显目标、无 href）
+    expect(parseInline('https://@/p')).toEqual([{ text: 'https://@/p' }]);
+    expect(parseInline('[x](https://:/p)').every((span) => span.href === undefined)).toBe(true);
+    expect(plain(parseInline('[x](https://:/p)'))).toBe('x (https://:/p)');
+    expect(webHref('HTTPS://e.com')).toBe('HTTPS://e.com'); // 修前红：大写 scheme 被白名单正则拒
+    expect(parseInline('[x](HTTPS://e.com)')).toEqual([{ text: 'x', underline: true, href: 'HTTPS://e.com' }]);
+    // 既有律不翻：userinfo + host、host + 端口、IPv6 字面量、空端口照铸链
+    expect(webHref('https://user@e.com:80/p')).toBe('https://user@e.com:80/p');
+    expect(webHref('https://e.com:/p')).toBe('https://e.com:/p');
+    expect(webHref('https://[::1]:8080/p')).toBe('https://[::1]:8080/p');
+  });
+});

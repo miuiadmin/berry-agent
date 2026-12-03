@@ -7,9 +7,9 @@
  *   `screen*`·`tmux*`／`STY`／非 tty——label underline + ` (url)` link 样式）。探测归
  *   backend/terminal-detection `detectHyperlinkCarrier` 纯函数（判据分表）；
  * - **进程级一次解析**：装配层启动期 `configureProcessLinkContext` 一次定格，
- *   此后只读（二次配置值不同即抛——禁中途翻：span 文本随档变 → 行集几何变，
- *   流式判稳必须恒在同一进程级常量下）；未配置 = LabelOnly（单测/直接构造 doc 的
- *   确定性缺省）；
+ *   此后只读（二次配置值不同即**返 false 拒写**——禁中途翻：span 文本随档变 → 行集几何变，
+ *   流式判稳必须恒在同一进程级常量下；拒写时档位与 cwd 闭包都不更新，同值调用幂等返 true）；
+ *   未配置 = LabelOnly（单测/直接构造 doc 的确定性缺省）；
  * - **三路同注**：流式（StreamingMarkdown）/ 定稿（MarkdownDoc.of）/ 回看器
  *   （HistoryViewer 页级 LiveTranscript）构造时读本槽（LiveTranscriptOptions.linkContext
  *   可显式覆盖——测试注入面）；会话 cwd（本地链接目标相对化之本）经 `cwd` 闭包
@@ -36,7 +36,7 @@ export const LABEL_ONLY_CONTEXT: LinkRenderContext = Object.freeze({ linkDisplay
 let processDisplay: LinkDisplay = 'label-only';
 /** 进程级 cwd 解析闭包（聚焦会话工作区根——构造 doc 时现读） */
 let processCwd: (() => string | undefined) | null = null;
-/** 进程级槽是否已定格（true 后不同值再配置即抛） */
+/** 进程级槽是否已定格（true 后异值再配置返 false 拒写——非抛） */
 let processConfigured = false;
 
 /**
