@@ -57,3 +57,10 @@ export { formatTokensCompact } from './panels/usage-viewer.js';
 // 编舞 face（marketplace-tui-face）持模型/动作面构造注入；面板件本体仍件内
 // 消费不出面——本面只出类型三名）
 export type { MarketEntryRow, MarketPanelModel, MarketPanelActions } from './panels/market-picker.js';
+// 链接呈现族进程级注入位（R105 ①——2026-12-03 07 篇 L274 3c 规范先行；host tui-entry
+// 装配位消费：detectHyperlinkCarrier 终端分档探测纯函数〔判据与 detectNotifyCarrier
+// 分表〕+ hyperlinkEnvOf 环境投影 + configureProcessLinkContext 一次定格；纯转发）
+export { detectHyperlinkCarrier, hyperlinkEnvOf } from './backend/terminal-detection.js';
+export type { HyperlinkEnv } from './backend/terminal-detection.js';
+export { configureProcessLinkContext } from './markdown/link-display.js';
+export type { LinkDisplay, LinkRenderContext } from './markdown/link-display.js';

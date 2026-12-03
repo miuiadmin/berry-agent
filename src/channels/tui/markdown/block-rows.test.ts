@@ -11,7 +11,7 @@ import { colorRgb } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { parseMarkdown, type MarkdownBlock } from './blocks.js';
 import { blockRows } from './block-rows.js';
-import { DIM_STYLE, type StyledGrapheme } from './layout.js';
+import type { StyledGrapheme } from './layout.js';
 
 /** 行集 → 字符串行（样式另查） */
 function texts(rows: StyledGrapheme[][]): string[] {
@@ -57,44 +57,30 @@ describe('blockRows 表格渲染（V-3 注⑨④ codex 双线制）', () => {
     // 双左对齐定界（--- ---）：数据格 pad 2 + 双空格分隔 → 1 与 2 间 4 空格
     expect(lines).toEqual([' a    b', '━━━━━━━━━━', ' 1    2', '──────────', ' 3    4']);
     for (const cell of rows[3]!) expect(cell.style?.fg).toBe(DEFAULT_THEME.tableRule); // 轻线同线色键
-    // 空表边界形：头 + 重线即收（旧形底线封口随全框退役）
+    // 空表边界形：头 + 重线即收（旧形底线封口随全框退役）；列数以分隔行为准（2026-12-03
+    // R103 ① 翻档——`| --- |` 单段定界 = 单列表，表头第 2 格截断；修前 ' a    b' 双列）
     const empty = blockRows(first('| a | b |\n| --- |'), 20, DEFAULT_THEME);
-    expect(texts(empty)).toEqual([' a    b', '━━━━━━━━━━']);
+    expect(texts(empty)).toEqual([' a', '━━━━━']);
   });
 
-  it('窄屏列收缩 + 截断指路（挖掘 27 轮 [1]——修前红：双地板溢出整列静默裁失）', () => {
-    // 5 列表 @ width 20：每列最窄占位 = 内容 3 + 两侧空 2 = 5——5 列须 25
-    // 列宽。双地板（avail≥cols×3 / cap≥3）保列宽下限使 tableWidth 恒
-    // ≥5×cols 溢出视口——越界列下游 writeText 静默丢（markdown 逐游程无
-    // 钳制 + cell 越界静默吸收）——整列裁失无指路。修：收缩到屏幕可容纳
-    // 列数 floor(width/5)，余列丢弃 + 末行「+ N 列更多」dim 指路（诚实
-    // 边界优于静默裁失；列宽地板是反退化取舍不动）
+  it('零丢列（2026-12-03 R103 ② 翻档——挖掘 27 轮 [1]「收缩 + 截断指路」形退役）：5 列 @20 转键值记录形、全列在场', () => {
     const table = '| a | b | c | d | e |\n| - | - | - | - | - |\n| 1 | 2 | 3 | 4 | 5 |';
     const rows = blockRows(first(table), 20, DEFAULT_THEME);
     const lines = texts(rows);
-    expect(lines[0]).not.toContain('e'); // 可容纳 4 列（floor(20/5)）——第 5 列收缩让位
-    expect(lines[0]).toContain('a');
-    expect(lines[2]).not.toContain('5');
-    expect(lines.at(-1)).toBe('+ 1 列更多'); // 末行截断指路
-    // 指路行 dim 样式（同溢出指示族弱存在感——DIM_STYLE 单源）
-    const mark = rows.at(-1)!.find((c) => c.grapheme === '+');
-    expect(mark?.style).toBe(DIM_STYLE);
-    // 宽屏零收缩零指路（floor(40/5)=8 ≥ 5 列——既有全量形不动）
+    // 可用预算 10 < 3×5 → 列宽算不出 → 记录形（对齐档）：五列 label/值全在场（修前：4 列 + '+ 1 列更多' 指路行）
+    expect(lines).toEqual([' a  1', ' b  2', ' c  3', ' d  4', ' e  5']);
+    expect(lines.at(-1)).not.toMatch(/\+/); // 零指路行
+    // 宽屏零收缩：表形全列在场（自然宽 [3×5] ≤ 预算 30）
     const wide = texts(blockRows(first(table), 40, DEFAULT_THEME));
     expect(wide[0]).toContain('e');
-    expect(wide.at(-1)).not.toBe('+ 1 列更多');
+    expect(wide.at(-1)).not.toMatch(/\+/);
   });
 
-  it('指路行自身窄屏收口（挖掘 28 轮 [12]——修前红：自宽 10 在 width 8 被静默硬裁无省略号）', () => {
-    // 「+ N 列更多」CJK 宽 10 起步——width ≤9 时指路行自身溢出被 cell 越界
-    // 静默吸收（42fc328 要消灭的缺陷类在诚实指路行身上复发；width 8 实测
-    // 只见硬切口）。修：ellipsize 单源收口到 width（省略号在场 = 截断指路
-    // 行对截断几何也诚实）
+  it('极窄三列表（挖掘 28 轮 [12] 旧形「指路行自身收口」——R103 ② 起转堆叠记录形，label/值行零裁', () => {
     const table = '| a | b | c |\n| - | - | - |\n| 1 | 2 | 3 |';
-    const rows = blockRows(first(table), 8, DEFAULT_THEME);
-    expect(texts(rows).at(-1)).toBe('+ 2 列…'); // 修前红锚：'+ 2 列更多'（10 列裸直写）
-    // 极窄形同源：width 4 → '+ 2…'（truncate 3 列整字 + 省略号——尾随空格随截除）
-    expect(texts(blockRows(first(table), 4, DEFAULT_THEME)).at(-1)).toBe('+ 2…');
+    const stacked = [' a', '  1', ' b', '  2', ' c', '  3'];
+    expect(texts(blockRows(first(table), 8, DEFAULT_THEME))).toEqual(stacked);
+    expect(texts(blockRows(first(table), 4, DEFAULT_THEME))).toEqual(stacked); // 值列宽 max(1, 4−2) 仍容单字
   });
 
   it('线色 = 混合现算弱线优先（weakRule 在场整线着弱线色；tableRule 回退位让渡）', () => {
@@ -122,17 +108,18 @@ describe('blockRows 表格渲染（V-3 注⑨④ codex 双线制）', () => {
     expect(lines).toEqual([' aaaa', '━━━━━━━━━━', ' bbbbbbbb']);
   });
 
-  it('等分帽触发：两列总自然宽超预算 → 列宽等分封帽 + 头格折行', () => {
+  it('列类型优先收缩律（2026-12-03 R103 ② 翻档——替等分帽）：两列 Compact 超预算 → 软地板回缩、按余量收缩（修前等分帽 3 两列同折）', () => {
     const rows = blockRows(first('| aaaa | bbbb |\n| --- | --- |\n| 1 | 2 |'), 11, DEFAULT_THEME);
     const lines = texts(rows);
-    // 两列自然宽 4+4 > avail 7 → 帽 3；头格 aaaa/bbbb 各折两行（头区整体两行高）
-    expect(lines).toEqual([' aaa  bbb', ' a    b', '━━━━━━━━━━', ' 1    2']);
+    // 自然宽 [4,4] > 预算 7：地板（各 = 表头 token 4）总和 8 > 7 先回缩 1（首列让 1）→ 列宽 [3,4]
+    //——表头首列折两行、次列保全（修前 [' aaa  bbb', ' a    b', …] 等分帽两列同折）
+    expect(lines).toEqual([' aaa  bbbb', ' a', '━━━━━━━━━━━', ' 1    2']);
   });
 
-  it('头格折两行：超宽头格同法 cell 级折行，bold 位跨视行保持', () => {
-    const rows = blockRows(first('| aaaaaaaa |\n| --- |\n| 1 |'), 7, DEFAULT_THEME);
+  it('头格折行：超宽头格同法 cell 级折行，bold 位跨视行保持（Compact 列地板随预算回缩）', () => {
+    const rows = blockRows(first('| aaaaaaaa | b |\n| --- |\n| 1 |'), 7, DEFAULT_THEME);
     const lines = texts(rows);
-    // avail = 7 - 2 = 5 → 帽 5；头格 8 字折两视行（表头两行折行升格）
+    // 自然宽 [8,1] > 预算 5：地板回缩到 [5,1] 后列宽 [5,1]——头格 8 字折两行（表头两行折行升格）
     expect(lines).toEqual([' aaaaa', ' aaa', '━━━━━━━', ' 1']);
     // 折出的第二视行仍是表头——整格 bold 位跨折行保持
     expect(rows[1]!.find((cell) => cell.grapheme === 'a')?.style?.bold).toBe(true);
@@ -148,8 +135,9 @@ describe('blockRows 表格渲染（V-3 注⑨④ codex 双线制）', () => {
   it('任一头格折行即表头区整体两行高（列头对齐律）：不折头格第二行空补齐', () => {
     const rows = blockRows(first('| aaaaaaaa | b |\n| --- | --- |\n| 1 | 2 |'), 12, DEFAULT_THEME);
     const lines = texts(rows);
-    // 自然宽 [8,3] 总 11 > avail 8 → 帽 4；头格 aaaaaaaa 折两行、b 不折——头区整体两行高
-    expect(lines).toEqual([' aaaa  b', ' aaaa', '━━━━━━━━━━━', ' 1     2']);
+    // 自然宽 [8,3] 总 11 > 预算 8 → 地板 [8,3] 回缩 1 → [7,1]（Compact 同类按余量均摊：宽列先让）
+    // → 列宽 [7,1]；头格 aaaaaaaa 折两行、b 不折——头区整体两行高
+    expect(lines).toEqual([' aaaaaaa  b', ' a', '━━━━━━━━━━━━', ' 1        2']);
   });
 });
 
@@ -167,18 +155,20 @@ describe('blockRows 键值退化（42 轮件 B——窄表格碎片行退化记�
     expect(texts(rows).join('')).not.toContain('━');
   });
 
-  it("对齐档：labelWidth + 2 + 12 ≤ width——label 补齐 + ': ' + 值列折行续行拼前缀", () => {
-    // width 20：帽 8 < 12、'abcdefghij' 10 > 8 触发；labelWidth 1 → 1+2+12 =
-    // 15 ≤ 20 对齐档（值列宽 17）；值折行续行对齐值列左缘（前缀 = labelWidth+2 = 3）
+  it('记录形触发判据翻档（2026-12-03 R103 ②——Codex should_render_records 同构）：Narrative 列不计碎片——单行表散文列挤压不转记录形；对齐记录形见 wave4-block 记录形细则', () => {
+    // 单行表：Compact 值列 10 宽恰好容下、散文列（4 词 = Narrative）被压到 6 宽折四行——
+    // Narrative 列不计碎片且饿死门未到（高 4 < 7 且仅 1 格）→ 表形维持（修前：等分帽 8 →
+    // 'abcdefghij' 碎片触发记录形对齐档 'k: abcdefghij'）
     const rows = blockRows(
       first('| k | v |\n| --- | --- |\n| abcdefghij | running just fine today |'),
       20,
       DEFAULT_THEME,
     );
-    expect(texts(rows)).toEqual(['k: abcdefghij', 'v: running just fine', '   today']);
-    // label bold 补齐；值列 plain（非 bold）
+    expect(texts(rows)[0]).toBe(' k           v');
+    expect(texts(rows)[1]).toContain('━');
+    expect(texts(rows).join('\n')).not.toContain(':'); // 冒号对齐形随 R103 ② 退役
+    // label bold 位在表头行
     expect(rows[0]!.find((cell) => cell.grapheme === 'k')?.style?.bold).toBe(true);
-    expect(rows[1]!.find((cell) => cell.grapheme === 'r')?.style?.bold).toBeUndefined();
   });
 
   it('多记录：记录间 ─ 细线随宽伸展（ruleStyle 单源线色）+ 每记录逐列 label/值行', () => {
@@ -220,9 +210,10 @@ describe('blockRows 键值退化（42 轮件 B——窄表格碎片行退化记�
     expect(nine.join('')).toContain('━'); // 表形保持（少数碎片行是噪音不整表陪葬）
   });
 
-  it('列帽 ≥ 12 宽免：帽 12 列宽够自然折行——token 15 > 12 也不退化', () => {
-    // width 44 三列 natural 15：总 45 > availAll 38 → 帽 12 ≥ 12 → 免（碎片
-    // 病理只在窄帽下成立；12 宽列自然折行可读）
+  it('Compact 列碎片不设宽免（2026-12-03 R103 ② 翻档——旧「列帽 ≥ 12 宽免」律退役）：三列 15 宽 token @44 转对齐记录形', () => {
+    // 自然宽 [15×3] 总 45 > 预算 38 → 地板回缩 → 列宽 [12,13,13]；15 宽 token 在 12/13 列仍碎片
+    //（Compact 列任一碎片即计退化行——codex 同律，无「≥12 免」）→ 单行表 threshold 1 → 记录形
+    // 对齐档（1 + labelWidth 15 + 2 + 12 = 30 ≤ 44）
     const rows = blockRows(
       first(
         '| aaaaaaaaaaaaaaa | aaaaaaaaaaaaaaa | aaaaaaaaaaaaaaa |\n| --- | --- | --- |\n| bbbbbbbbbbbbbbb | ccccccccccccccc | ddddddddddddddd |',
@@ -230,7 +221,22 @@ describe('blockRows 键值退化（42 轮件 B——窄表格碎片行退化记�
       44,
       DEFAULT_THEME,
     );
-    expect(texts(rows).join('')).toContain('━'); // 表形保持
+    expect(texts(rows)).toEqual([
+      ' aaaaaaaaaaaaaaa  bbbbbbbbbbbbbbb',
+      ' aaaaaaaaaaaaaaa  ccccccccccccccc',
+      ' aaaaaaaaaaaaaaa  ddddddddddddddd',
+    ]);
+    expect(texts(rows).join('')).not.toContain('━');
+    // 宽屏零碎片：表形保持
+    expect(
+      texts(
+        blockRows(
+          first('| aaaaaaaaaaaaaaa | bbbbbbbbbbbbbbb |\n| --- | --- |\n| ccccccccccccccc | ddddddddddddddd |'),
+          44,
+          DEFAULT_THEME,
+        ),
+      ).join(''),
+    ).toContain('━');
   });
 
   it('表头断 token 不触发（判据只扫数据行）：头长值短走表形', () => {

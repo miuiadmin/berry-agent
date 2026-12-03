@@ -21,9 +21,11 @@ import {
   blockGap,
   closesFence,
   FENCE_RE,
+  hasUnescapedPipe,
   isTableSeparator,
   matchLinkDefinitionLine,
   MD_FENCE_LANGS,
+  startsNewBlock,
   type MarkdownBlock,
 } from './blocks.js';
 
@@ -310,8 +312,18 @@ export function scanCommittedHoldback(committedSource: string): HoldbackScanResu
     const isSep = isTableSeparator(trimmed);
     const isHeader = !isSep && isTableHeaderCandidate(trimmed);
 
-    // 若表内或闭栏 md 解包表格后遇到顶层非竖线行：GFM 表格被后续顶层块终结 → 释放回持
-    if (activeFence === null && !isQuote && confirmedTableLine !== null && !trimmed.includes('|')) {
+    // 表内 / 闭栏 md 解包表格后的顶层非竖线行（2026-12-03 R103 ① 复核——spillover）：
+    // GFM 表体吃到空行或块级结构起手才终结——普通散文行是宽容解析的伪行（出表为
+    // 表后文本），其后的管道行仍入表 → 表格**维持回持**（防伪行到达即升格、后续
+    // 管道行入表时改写已冻行）；块级结构起手（围栏 / 标题 / 水平线 / 列表 / 新表）
+    // 才释放回持。判据与 blocks.ts 表体终结同源（startsNewBlock）
+    if (
+      activeFence === null &&
+      !isQuote &&
+      confirmedTableLine !== null &&
+      !hasUnescapedPipe(trimmed) &&
+      startsNewBlock(rawLine, lines, i)
+    ) {
       inTable = false;
       confirmedTableLine = null;
       confirmedTableQuoted = false;

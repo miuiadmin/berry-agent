@@ -1,24 +1,40 @@
 /**
- * Markdown 行内解析件（07 §4.1 引擎节件 6 Markdown 件——批 10d-4）。
+ * Markdown 行内解析件（07 §4.1 引擎节件 6 Markdown 件——批 10d-4；2026-12-03 TUI 对标
+ * Codex 批 3c 规范先行 R101／R104／R105 三条重写——07 篇 L211 与 L274）。
  *
- * 手写扫描器四标记（v1 平面——嵌套标记不递归）：
- * `**bold**` / `*italic*` / `` `code` `` / `[label](url)`（呈现取 label +
- * underline——TUI 中性形，URL 不入呈现面）。未闭合标记按普通文本回退（坏输入
- * 不丢字）；空标记体（`****`）不产空 span。
+ * 结构：**项化扫描 → 定界符跑配对 → 样式栈展平 → 裸 URL 后注**四步（零依赖自研）：
+ * 1. 扫描（R104）：反斜杠转义 ASCII 标点与 HTML 实体在扫描位解码为原子字符（被转义
+ *    字符作 plain、不参与标记识别；具名 amp／lt／gt／quot／apos／nbsp + `&#NN;`／
+ *    `&#xHH;`，code span 内不解码）；行内码按反引号跑等长配对（CommonMark 律）；
+ *    方括号先配对找 `](`、向前取最近未配对 `[`（`[^1]`／`[1]` 字面留文不劫持同段
+ *    真链接——R107 引用式三形维持）；`<scheme:…>` 自动链接；`![alt](url)` 图片；
+ * 2. 配对（R101）：`*`／`_`／`~~` 定界符跑按 CommonMark 左右翼判据入栈、遇闭合按
+ *    「最近同形可开定界符」出栈叠样式（规则三：开/闭任一可双向时、闭者剩余长非 3 倍
+ *    且开闭剩余长之和为 3 倍 → 不配对——micromark resolveAllAttention 同形）——
+ *    `***x***` 得 bold+italic 单段、
+ *    `**bold *nested* end**` 内层 italic 嵌套；空标记体不产空 span、未闭合退纯文本；
+ * 3. 展平：样式栈（bold／italic／strike）沿嵌套累积到叶子文本——InlineSpan 平铺
+ *    形不变（strike 位新增，映射 SGR 9）；链接呈现族（R105）在此铸：
+ *    - web 链接（webHref 白名单）：LabelOnly 档 label underline + href；WithDestination
+ *      档再缀 ` (` + 目标（link 样式携 href）+ `)`（对标来源 codex markdown_render.rs
+ *      pop_link :2347-2434）；
+ *    - 本地路径（`file://`、`/`、`~/`、`./`、`../`、`\\`、`X:/`）：label 无样式无 href +
+ *      ` (` + 相对化目标（cwd；`#L12C3`→`:12:3`）+ `)` code 样式（不链但显目标——
+ *      对标来源 local_links.rs）；图片只出 alt；
+ *    - 非 web scheme（mailto 等）：label 不 underline + ` (dest)`；
+ * 4. 后注：裸 URL 子段 underline（**code 段内不注**）、尾随标点按 codex
+ *    trailing_url_end（`?` 仅前字符为未配对闭界符时剥、`:` 不剥；中文尾随标点剥离
+ *    保留为 berry 加法）。
  *
- * 挖掘 36 轮〔5〕OSC-8：链接目标以 href 元数据随 span 携带（呈现零变——
- * 渲染管线发射位译 OSC-8 超链）；裸 URL 文本段出口后注（annotateBareUrls——
- * 仅元数据，裸段不增任何观感样式）。
- *
- * 2026-12-03 R107（07 篇 L196 ⑨ R31 批注尾——CommonMark 6.6 引用式链接）：
- * `parseInline` 增引用式链接三形解析——`[text][id]`（全式）/ `[text][]`（折叠
- * 式）/ `[id]`（快捷式）：命中定义表产 underline + href（同走 webHref 白名单与
- * OSC-8 消毒律——非 web 目标 underline 无 href，与 `[label](url)` 非 web 同律）；
- * 未命中按字面回退不丢字（`[` 落 plain、后续照常扫描）；脚注形 `[^1]` 不做
- * （`^` 起头 id 恒字面）。定义表由 blocks.ts 预扫收集（parseMarkdown 单源注入）。
+ * 挖掘 36 轮〔5〕OSC-8：链接目标以 href 元数据随 span 携带——渲染管线发射位译
+ * OSC-8 超链；`webHref` 是唯一放行口（http/https 白名单 + 控制字消毒 + R105 起补
+ * host 非空判据与 8 KiB 目标字节帽；折行 URL 判定与 OSC-8 白名单两层单源——白名单
+ * 不随尾随判定放宽）。流式判稳：span 文本随链接呈现档变 → 行集几何变——档位由
+ * 进程级一次解析槽（link-display.ts）定格、三路同注禁中途翻。
  */
+import { LABEL_ONLY_CONTEXT, type LinkRenderContext } from './link-display.js';
 
-/** 行内样式段（text 为纯呈现文本，样式位互斥组合） */
+/** 行内样式段（text 为纯呈现文本，样式位可叠） */
 export interface InlineSpan {
   readonly text: string;
   readonly bold?: boolean;
@@ -26,160 +42,122 @@ export interface InlineSpan {
   readonly underline?: boolean;
   /** 行内代码（呈现面着 ANSI 中性色——markdown.ts 渲染位并入） */
   readonly code?: boolean;
+  /** 删除线（R101——`~~x~~`；spanStyle 映射 SGR 9） */
+  readonly strike?: boolean;
   /**
-   * 链接目标（OSC-8 元数据——呈现零变）：仅 http/https 且已剥控制字节
-   * （webHref 单源）；缺席 = 非链段。裸 URL 后注段同携（裸段零观感变——
-   * 无样式位仅 href）。
+   * 链接目标（OSC-8 元数据）：仅 http/https 且 host 非空、已剥控制字节、≤ 8 KiB
+   * （webHref 单源）；缺席 = 非链段。裸 URL 后注段同携（R105 起子段 underline）。
    */
   readonly href?: string;
 }
 
+/** 超链目标字节帽（R105 ③——对标来源 codex terminal_hyperlinks.rs MAX_HYPERLINK_DESTINATION_BYTES：目标随每格重复入链缓冲，超大 URL 照纯文本显） */
+export const MAX_HREF_BYTES = 8 * 1024;
+
+/** UTF-8 字节长（码位扫描——代理对计 4） */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
 /**
- * web 链接目标判据（挖掘 36 轮〔5〕单源）：http/https 白名单 + C0/C1 控制
- * 字节消毒。非 web scheme（mailto/file/相对路径）返回 undefined——诚实不链
- * （codex web_destination/sanitized_destination 同构）。发射位（osc8Open）
- * 与解析位（链接/裸 URL 后注）双消费——本函数是唯一放行口。
+ * web 链接目标判据（挖掘 36 轮〔5〕单源 + R105 ③ 安全帽）：http/https 白名单 + C0/C1
+ * 控制字节消毒 + host 非空（scheme 后 authority 至首个 `/`·`?`·`#` 须非空——`https://`
+ * 空体不铸链）+ 目标字节帽。非 web scheme（mailto/file/相对路径）返回 undefined——
+ * 不链但显目标（R105 ②）。发射位（osc8Open）与解析位（链接/裸 URL 后注）双消费——
+ * 本函数是唯一放行口。
  */
 export function webHref(raw: string): string | undefined {
   if (!/^https?:\/\//.test(raw)) return undefined; // 白名单外拒链
   // eslint-disable-next-line no-control-regex
-  return raw.replace(/[\x00-\x1f\x7f-\x9f]/g, ''); // C0/DEL + C1 剥除（OSC 载荷注入防御）
+  const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, ''); // C0/DEL + C1 剥除（OSC 载荷注入防御）
+  const rest = clean.slice(clean.indexOf('://') + 3);
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
+  if (authority === '') return undefined; // host 非空判据
+  if (utf8ByteLength(clean) > MAX_HREF_BYTES) return undefined; // 8 KiB 目标字节帽
+  return clean;
 }
 
-/** 尾随标点剥离集（裸 URL 后注尾腿）：ASCII 标点 + CJK 尾随标点 */
-const URL_TRAILING = new Set([
-  '.',
-  ',',
-  ';',
-  ':',
-  '!',
-  '?',
-  "'",
-  '"',
-  ')',
-  ']',
-  '}',
-  '>',
-  '…',
-  '，',
-  '。',
-  '；',
-  '：',
-  '！',
-  '？',
-  '、',
-  '）',
-  '】',
-  '」',
-  '』',
-  '〉',
-  '》',
-]);
-/** 闭合界符 → 开界符（平衡判据用——closer 仅在 URL 体内无未配对 opener 时剥离） */
-const URL_CLOSER_OPENER = new Map<string, string>([
-  [')', '('],
-  [']', '['],
-  ['}', '{'],
-  ['>', '<'],
-  ['）', '（'],
-  ['】', '【'],
-  ['」', '「'],
-  ['』', '『'],
-  ['〉', '〈'],
-  ['》', '《'],
+/** ASCII 标点（CommonMark 转义域） */
+const ASCII_PUNCT_RE = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+/** 空白判（翼判据 / 游程界——JS `\s` 含 U+00A0 等 Unicode 空白） */
+const WHITESPACE_RE = /\s/;
+/** Unicode 标点（翼判据——CommonMark 0.31：P* 与 S* 两类） */
+const PUNCT_RE = /[\p{P}\p{S}]/u;
+
+/* ---------------- 实体解码（R104 ②） ---------------- */
+
+/** 具名实体白名单（规范点名六具名——HTML5 全表不采；余者字面） */
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00a0'],
 ]);
 
-/**
- * 裸 URL 尾随剥离：从游程尾起逐字符判——尾随标点集内且（闭合界符形时 URL
- * 体内 opener 计数 ≤ closer 计数——即无未配对 opener）才剥。'(a.com/F_(x))'
- * 形外层 ')' 因体内 '(' 已配对而落 plain（平衡判据）。
- */
-function trimUrlEnd(text: string, start: number, end: number): number {
-  while (end > start && URL_TRAILING.has(text[end - 1]!)) {
-    const ch = text[end - 1]!;
-    const opener = URL_CLOSER_OPENER.get(ch);
-    if (opener !== undefined) {
-      // 平衡判据：URL 体内（不含本候选 closer）opener 多于 closer → 本 closer
-      // 是 opener 的配对闭合——属 URL，停剥
-      let opens = 0;
-      let closes = 0;
-      for (let i = start; i < end - 1; i++) {
-        if (text[i] === opener) opens++;
-        else if (text[i] === ch) closes++;
-      }
-      if (opens > closes) break;
-    }
-    end--;
+/** 实体形（`&name;`／`&#NN;`／`&#xHH;`——分号必在） */
+const ENTITY_RE = /^&(#[xX][0-9a-fA-F]{1,7}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/;
+
+/** 单实体解码（命中返回解码串与长度；非白名单具名返回 null = 字面） */
+function decodeEntity(text: string, at: number): { readonly char: string; readonly length: number } | null {
+  const m = ENTITY_RE.exec(text.slice(at));
+  if (m === null) return null;
+  const body = m[1]!;
+  let char: string;
+  if (body.startsWith('#')) {
+    const hex = body[1] === 'x' || body[1] === 'X';
+    const value = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+    // 非法码位（0 / 代理区 / 超 U+10FFFF）→ U+FFFD（CommonMark 律）
+    char =
+      value === 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) ? '\ufffd' : String.fromCodePoint(value);
+  } else {
+    const named = NAMED_ENTITIES.get(body);
+    if (named === undefined) return null;
+    char = named;
   }
-  return end;
+  return { char, length: m[0].length };
 }
 
-/**
- * 裸 URL 后注（parseInline 出口单点——模块内私有）：段内 `https?://` 游程切出
- * 携 href 的子段（文本保原样——显示层自消毒；href 经 webHref 消毒）。
- * - 游程 = 起自匹配位的非空白极大段；尾随标点剥离（URL_TRAILING + 平衡判据）；
- * - 已携 href 的 span 不复注（链接 label 即 URL 形保语义目标不覆写）；
- * - code 段照注（词法域分立只及代码块——行内 code 是段非块）；
- * - 其余样式位（bold/italic/code）原样随 URL 子段携带（裸 URL 仅加 href
- *   零新增观感）。
- */
-/** 裸 URL 游程头扫描正则（annotateBareUrls 专用——exec 循环 lastIndex 驱动） */
-const BARE_URL_HEAD = /https?:\/\//g;
-
-function annotateBareUrls(spans: readonly InlineSpan[]): InlineSpan[] {
-  const out: InlineSpan[] = [];
-  for (const span of spans) {
-    if (span.href !== undefined || !/https?:\/\//.test(span.text)) {
-      out.push(span); // 已链不复注 / 无游程快路（多数 span 零成本过路）
+/** 反斜杠转义 + 实体解码串（链接目的专用——CommonMark link_dest 同律） */
+function decodeEscapesAndEntities(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\' && ASCII_PUNCT_RE.test(text[i + 1] ?? '')) {
+      out += text[i + 1]!;
+      i++;
       continue;
     }
-    const text = span.text;
-    let cursor = 0; // 已结算位（前一 URL 尾）
-    BARE_URL_HEAD.lastIndex = 0;
-    for (let m = BARE_URL_HEAD.exec(text); m !== null; m = BARE_URL_HEAD.exec(text)) {
-      const start = m.index;
-      let end = start;
-      while (end < text.length && !/\s/.test(text[end]!)) end++; // 非空白极大游程
-      const urlEnd = trimUrlEnd(text, start, end);
-      const href = webHref(text.slice(start, urlEnd));
-      if (href === undefined || urlEnd <= start + 'https://'.length) {
-        BARE_URL_HEAD.lastIndex = end; // 空体防御（纯 scheme 游程）：整游程跳过
+    if (ch === '&') {
+      const entity = decodeEntity(text, i);
+      if (entity !== null) {
+        out += entity.char;
+        i += entity.length - 1;
         continue;
       }
-      if (start > cursor) out.push({ ...span, text: text.slice(cursor, start), href: undefined });
-      out.push({ ...span, text: text.slice(start, urlEnd), href });
-      cursor = urlEnd;
-      BARE_URL_HEAD.lastIndex = urlEnd; // 跳过已切出的 URL 体（体内不再匹配）
     }
-    if (cursor === 0)
-      out.push(span); // 全程无切出——原 span 原样（引用保同）
-    else if (cursor < text.length) out.push({ ...span, text: text.slice(cursor), href: undefined });
+    out += ch;
   }
   return out;
 }
 
-/** 空白判据（翼判据共用——CommonMark 左右翼空白排除） */
-function isWhitespace(ch: string | undefined): boolean {
-  return ch !== undefined && /\s/.test(ch);
-}
+/* ---------------- 括号配对（R104 ③ / R105） ---------------- */
 
 /**
- * 引用式链接定义表（R107——CommonMark 6.6）：归一化 label → 目的串（原始未消毒
- * ——webHref 白名单在解析位消费）。由 blocks.ts 预扫收集、parseMarkdown 注入。
- */
-export type LinkDefinitions = ReadonlyMap<string, string>;
-
-/**
- * label 归一化（CommonMark 6.6：首尾空白剥除 + 内部空白游程折叠单空格 + 大小写
- * 不敏感——Unicode case fold 以 toLowerCase 近似）：定义 label 与引用 id 同律。
- */
-export function normalizeLinkLabel(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-/**
- * 方括号配对（R107）：自 open位（`[`）起找配对 `]` 的下标——嵌套 `[` 计深、
- * 反斜杠转义跳一位；无配对返 -1。link text 内含平衡嵌套括号的形不误配。
+ * 方括号配对：自 open 位（`[`）起找配对 `]` 的下标——嵌套 `[` 计深、反斜杠转义跳一位；
+ * 无配对返 -1。link text 内含平衡嵌套括号的形不误配。
  */
 function matchBracket(text: string, open: number): number {
   let depth = 1;
@@ -199,124 +177,685 @@ function matchBracket(text: string, open: number): number {
 }
 
 /**
- * 引用式链接命中段铸造（三形共用）：目标经 webHref——web scheme 产 href + underline；
- * 非 web scheme（mailto/file/相对路径）underline 无 href（与 `[label](url)` 非
- * web 同律——诚实不链）。
+ * 圆括号平衡定位（R105——修 `)` 首截）：自 open 位（`(`）起找配对 `)`——嵌套 `(` 计深
+ * （`…/Foo_(bar))` 外层 `)` 不被内层 `)` 提前截断）、转义跳一位；无配对返 -1。
  */
-function referenceLinkSpan(label: string, destination: string): InlineSpan {
-  const href = webHref(destination);
-  return href === undefined ? { text: label, underline: true } : { text: label, underline: true, href };
+function matchParen(text: string, open: number): number {
+  let depth = 1;
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
 }
 
-export function parseInline(text: string, definitions?: LinkDefinitions, unresolved?: Set<string>): InlineSpan[] {
-  const spans: InlineSpan[] = [];
-  let plain = ''; // 普通文本累积（相邻同形合并——flush 才成段）
-  let i = 0;
-  const flush = (): void => {
-    if (plain !== '') {
-      spans.push({ text: plain });
-      plain = '';
-    }
-  };
-  while (i < text.length) {
+/** 链接 title 形（`"…"`／`'…'`／`(…)`——须整串恰为一 title） */
+function parseLinkTitle(text: string): string | null {
+  const open = text[0];
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null;
+  if (close === null || text.length < 2) return null;
+  for (let i = 1; i < text.length; i++) {
     const ch = text[i]!;
-    // **bold**（** 先试——命中即吞两字符，* 不会误抢）
-    if (ch === '*' && text[i + 1] === '*') {
-      const end = text.indexOf('**', i + 2);
-      // 翼判据：开标记后（text[i+2]）与闭标记前（text[end-1]）均非空白
-      // ——翼判不过则落入 plain 继续扫描（星号不丢）
-      if (end > i + 2 && !isWhitespace(text[i + 2]) && !isWhitespace(text[end - 1])) {
-        flush();
-        spans.push({ text: text.slice(i + 2, end), bold: true });
-        i = end + 2;
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === close) return i === text.length - 1 ? text.slice(1, i) : null;
+  }
+  return null;
+}
+
+/**
+ * 链接目的 + 可选 title 解析（CommonMark 6.6 inline link：`<dest>` 尖括号形或非空白
+ * 游程，其后可随空白分隔的 title）。余文非合法 title / 目的为空 → null（整体非链接，
+ * 调用位落字面）。目的内反斜杠转义与实体解码（pulldown-cmark 同律）。
+ */
+function parseLinkDestination(inner: string): string | null {
+  let rest = inner.trim();
+  let destination: string;
+  if (rest.startsWith('<')) {
+    let k = 1;
+    for (; k < rest.length; k++) {
+      const ch = rest[k]!;
+      if (ch === '\\' && k + 1 < rest.length) {
+        k++;
         continue;
       }
+      if (ch === '>') break;
+      if (ch === '<' || ch === '\n') return null;
     }
-    // *italic*
-    if (ch === '*') {
-      const end = text.indexOf('*', i + 1);
-      // 翼判据：开标记后（text[i+1]）与闭标记前（text[end-1]）均非空白
-      if (end > i + 1 && !isWhitespace(text[i + 1]) && !isWhitespace(text[end - 1])) {
-        flush();
-        spans.push({ text: text.slice(i + 1, end), italic: true });
-        i = end + 1;
-        continue;
+    if (k >= rest.length) return null;
+    destination = rest.slice(1, k);
+    rest = rest.slice(k + 1).trim();
+  } else {
+    const run = /^[^\s]+/.exec(rest);
+    if (run === null) return null;
+    destination = run[0];
+    rest = rest.slice(destination.length).trim(); // 目的后的空白分隔不入 title 判
+  }
+  if (rest !== '' && parseLinkTitle(rest) === null) return null;
+  return destination === '' ? null : decodeEscapesAndEntities(destination);
+}
+
+/* ---------------- 引用式链接定义表（R107） ---------------- */
+
+/** 引用式链接定义表（CommonMark 6.6）：归一化 label → 目的串（原始未消毒——webHref 白名单在解析位消费）。由 blocks.ts 预扫收集、parseMarkdown 注入。 */
+export type LinkDefinitions = ReadonlyMap<string, string>;
+
+/**
+ * label 归一化（CommonMark 6.6：首尾空白剥除 + 内部空白游程折叠单空格 + 大小写不敏感
+ * ——Unicode case fold 以 toLowerCase 近似）：定义 label 与引用 id 同律。
+ */
+export function normalizeLinkLabel(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** 行内链 / 引用式三形命中产物（label = 原始子串待递归解析） */
+interface ParsedLink {
+  readonly label: string;
+  readonly destination: string;
+  /** 消费终点（exclusive——调用位自此续扫） */
+  readonly end: number;
+}
+
+/**
+ * 自 `[` 位试解析链接：① 行内链 `[label](dest "title"?)`（先配对方括号、再平衡定位
+ * 圆括号——R104 ③／R105）；② R107 引用式三形（全式 / 折叠式 / 快捷式）。全不中返
+ * null（`[` 落字面、后续照常扫描——字符零丢）。未命中引用 id 记入 unresolved（流式
+ * 后到定义的权威重建判据）。
+ */
+function tryParseLink(
+  text: string,
+  open: number,
+  definitions?: LinkDefinitions,
+  unresolved?: Set<string>,
+): ParsedLink | null {
+  const close = matchBracket(text, open);
+  if (close < 0) return null;
+  const label = text.slice(open + 1, close);
+  // ① 行内链：`](` 紧随 → 平衡圆括号定位目的串
+  if (text[close + 1] === '(') {
+    const closeParen = matchParen(text, close + 1);
+    if (closeParen > close + 2) {
+      const destination = parseLinkDestination(text.slice(close + 2, closeParen));
+      if (destination !== null) return { label, destination, end: closeParen + 1 };
+    }
+    // `](` 形而目的不合法 → 整体非链接（CommonMark：不回落引用式——`](` 已消费语义）
+    return null;
+  }
+  // ② 引用式链接三形（R107——CommonMark 6.6）
+  const labelId = normalizeLinkLabel(label);
+  const isFootnote = labelId.startsWith('^'); // 脚注引用不做（[^1] 恒字面）
+  const fullForm = text[close + 1] === '[' && text[close + 2] !== ']'; // `[text][id]`（非折叠式）
+  if (fullForm) {
+    const idClose = matchBracket(text, close + 1);
+    if (idClose > close + 2) {
+      const id = normalizeLinkLabel(text.slice(close + 2, idClose));
+      if (id !== '' && !id.startsWith('^')) {
+        const destination = definitions?.get(id);
+        if (destination !== undefined) return { label, destination, end: idClose + 1 };
+        unresolved?.add(id); // 后到定义的权威重建判据（StreamingMarkdown 消费）
       }
     }
-    // `code`
-    if (ch === '`') {
-      const end = text.indexOf('`', i + 1);
-      if (end > i + 1) {
-        flush();
-        spans.push({ text: text.slice(i + 1, end), code: true });
-        i = end + 1;
-        continue;
-      }
+    return null; // 未命中或非法 id（空白 / 脚注）：按字面回退——`[` 落 plain、自 open+1 续扫
+  }
+  // 折叠式 [text][] 与快捷式 [id]：id = label 归一化（快捷式须定义在场才成链）
+  const collapsed = text[close + 1] === '[' && text[close + 2] === ']';
+  const destination = !isFootnote && labelId !== '' ? definitions?.get(labelId) : undefined;
+  if (destination !== undefined && (collapsed || text[close + 1] !== '[')) {
+    return { label, destination, end: close + (collapsed ? 3 : 1) };
+  }
+  if (!isFootnote && labelId !== '' && unresolved !== undefined && definitions !== undefined) {
+    // 候选记账（折叠式 / 快捷式未命中）：定义表在场才记（无定义表的独立调用无「后到」语义）
+    unresolved.add(labelId);
+  }
+  return null;
+}
+
+/* ---------------- 本地链接目标（R105 ②——对标来源 local_links.rs） ---------------- */
+
+/** 本地路径判（对标来源 is_local_path_like_link：`file://`、`/`、`~/`、`./`、`../`、`\\`、`X:/`·`X:\`） */
+function isLocalPathLike(destination: string): boolean {
+  return /^(?:file:\/\/|\/|~\/|\.\/|\.\.\/|\\\\|[A-Za-z]:[\\/])/.test(destination);
+}
+
+/** `#L12`／`#L12C3`／`#L12C3-L14C9` 位置片段 → `:12`／`:12:3`／`:12:3-14:9`（非位置片段返 null） */
+function normalizeHashLocation(fragment: string): string | null {
+  const m = /^L(\d+)(?:C(\d+))?(?:-L(\d+)(?:C(\d+))?)?$/.exec(fragment);
+  if (m === null) return null;
+  const range = m[3] === undefined ? '' : `-${m[3]}${m[4] === undefined ? '' : `:${m[4]}`}`;
+  return `:${m[1]}${m[2] === undefined ? '' : `:${m[2]}`}${range}`;
+}
+
+/** 百分号解码（坏编码保原样） */
+function decodePercent(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** 分隔符归一（反斜杠 → 正斜杠；UNC `\\server\share` → `//server/share`） */
+function normalizeSlashes(path: string): string {
+  if (path.startsWith('\\\\')) return `//${path.slice(2).replace(/\\/g, '/').replace(/^\/+/, '')}`;
+  return path.replace(/\\/g, '/');
+}
+
+/** 剥尾随分隔符（根 `/`、`//`、`C:/` 保） */
+function trimTrailingSeparator(path: string): string {
+  if (path === '/' || path === '//' || /^[A-Za-z]:\/$/.test(path)) return path;
+  return path.replace(/\/+$/, '');
+}
+
+/** 相对路径（含 `~/`）原样；绝对路径严格位于 cwd 之下才相对化（等于 cwd / 外部保绝对） */
+function relativizeToCwd(path: string, cwd: string): string {
+  if (!/^(?:\/\/|\/|[A-Za-z]:\/)/.test(path)) return path;
+  const base = trimTrailingSeparator(cwd);
+  const target = trimTrailingSeparator(path);
+  if (target === base) return path;
+  if (base === '/' || base === '//') return target.replace(/^\//, '');
+  return target.startsWith(`${base}/`) ? target.slice(base.length + 1) : path;
+}
+
+/**
+ * 本地链接目标显示形：`file://` 剥 scheme → 位置后缀（`#L12C3` 优先、否则 `:12`·`:12:3`
+ * 冒号形）剥出 → 百分号解码 → 分隔符归一 → 绝对路径按 cwd 相对化（Codex
+ * `render_local_link_target` 同序）。词法归一（不触文件系统、不解析符号链接）。
+ */
+function formatLocalTarget(destination: string, cwd: string | undefined): string {
+  let path = destination.startsWith('file://') ? destination.slice('file://'.length) : destination;
+  let location = '';
+  const hash = path.lastIndexOf('#');
+  if (hash >= 0) {
+    const normalized = normalizeHashLocation(path.slice(hash + 1));
+    if (normalized !== null) {
+      location = normalized;
+      path = path.slice(0, hash);
     }
-    // [label](url) → label + underline（url 经 webHref——非 web scheme 拒链
-    // href 缺席，label underline 照常呈现）
-    if (ch === '[') {
-      const close = text.indexOf('](', i + 1);
-      if (close > i) {
-        const urlEnd = text.indexOf(')', close + 2);
-        if (urlEnd > close + 1) {
-          flush();
-          const href = webHref(text.slice(close + 2, urlEnd));
-          spans.push(
-            href === undefined
-              ? { text: text.slice(i + 1, close), underline: true }
-              : { text: text.slice(i + 1, close), underline: true, href },
-          );
-          i = urlEnd + 1;
+  }
+  if (location === '') {
+    const colon = /:\d+(?::\d+)?(?:[-–]\d+(?::\d+)?)?$/.exec(path);
+    if (colon !== null) {
+      location = colon[0];
+      path = path.slice(0, -location.length);
+    }
+  }
+  path = normalizeSlashes(decodePercent(path));
+  if (path.startsWith('./')) path = path.slice(2); // 词法归一：`./src/x` → `src/x`（裁决锁 `[l](./src/lib.rs)` → `l (src/lib.rs)`）
+  if (cwd !== undefined) path = relativizeToCwd(path, normalizeSlashes(cwd));
+  return path + location;
+}
+
+/* ---------------- 项模型（扫描 / 配对 / 展平） ---------------- */
+
+type Node =
+  /** 已解码的普通文本（可含字面定界符——不再参与标记识别） */
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'code'; readonly text: string }
+  | { readonly kind: 'autolink'; readonly dest: string }
+  | { readonly kind: 'link'; readonly label: string; readonly dest: string; readonly image: boolean }
+  /** 配对成的强调节点（strong = 粗体 / strike = 删除线；否则斜体） */
+  | { readonly kind: 'em'; readonly strong: boolean; readonly strike: boolean; readonly children: Node[] }
+  /** 未消费的定界符跑（n = 剩余可配对数——部分消费后递减；规则三按剩余长判） */
+  | {
+      readonly kind: 'delim';
+      readonly ch: string;
+      n: number;
+      readonly canOpen: boolean;
+      readonly canClose: boolean;
+    };
+
+/** 自动链接形（CommonMark 6.7：`<scheme:…>`——scheme 2–32 字符、体不含空白与尖括号） */
+const AUTOLINK_RE = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*)>/;
+
+/** 同字符游程长 */
+function runLength(text: string, at: number, ch: string): number {
+  let n = 0;
+  while (text[at + n] === ch) n++;
+  return n;
+}
+
+/** 自 from 起找恰为 length 的反引号跑（CommonMark code span 闭栏须等长） */
+function findBacktickRun(text: string, from: number, length: number): number {
+  let k = from;
+  while (k < text.length) {
+    if (text[k] === '`') {
+      const n = runLength(text, k, '`');
+      if (n === length) return k;
+      k += n;
+    } else k++;
+  }
+  return -1;
+}
+
+/** code span 体：两端皆空格（且非全空格）时各剥一（CommonMark） */
+function codeSpanBody(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith(' ') && raw.endsWith(' ') && raw.trim() !== '') return raw.slice(1, -1);
+  return raw;
+}
+
+/**
+ * 定界符跑翼判据（CommonMark 6.2）：左翼 = 后非空白 ∧（后非标点 ∨ 前为空白/标点）；
+ * 右翼 = 前非空白 ∧（前非标点 ∨ 后为空白/标点）。`*`·`~`：可开 = 左翼、可闭 = 右翼；
+ * `_` 另加词内限制（可开须非右翼或前为标点；可闭须非左翼或后为标点——
+ * `snake_case_name` 不触发）。行首/行尾按空白论。
+ */
+function delimiterFlanking(
+  text: string,
+  start: number,
+  end: number,
+  ch: string,
+): { canOpen: boolean; canClose: boolean } {
+  const prev = start > 0 ? text[start - 1] : undefined;
+  const next = end < text.length ? text[end] : undefined;
+  const prevWs = prev === undefined || WHITESPACE_RE.test(prev);
+  const nextWs = next === undefined || WHITESPACE_RE.test(next);
+  const prevPunct = prev !== undefined && PUNCT_RE.test(prev);
+  const nextPunct = next !== undefined && PUNCT_RE.test(next);
+  const leftFlanking = !nextWs && (!nextPunct || prevWs || prevPunct);
+  const rightFlanking = !prevWs && (!prevPunct || nextWs || nextPunct);
+  if (ch === '_') {
+    return {
+      canOpen: leftFlanking && (!rightFlanking || prevPunct),
+      canClose: rightFlanking && (!leftFlanking || nextPunct),
+    };
+  }
+  return { canOpen: leftFlanking, canClose: rightFlanking };
+}
+
+/**
+ * 强调配对（对标来源 CommonMark 附录 process emphasis——就地实现）：自左向右，遇可闭
+ * 定界符向前找最近同形可开定界符；规则三 = 开/闭**任一**可双向时、闭者剩余长非 3 的
+ * 倍数且开闭剩余长之和为 3 的倍数 → 跳过该开者续找（剩余长 = 部分消费后的余量，
+ * micromark resolveAllAttention 同形——CommonMark spec 例 `*foo***bar*` →
+ * `<em>foo</em>**bar*`）。命中取 min(2, 开余, 闭余) 为强度铸 em 节点
+ *（其间节点入子——配对间的孤立定界符随之出栈，`**a*b**c*` 的中位 `*` 不再配对）；
+ * 开者耗尽即移除，闭者有余续配更早开者（`***a***` 得 em(strong)）。未配对定界符留
+ * 作后续可开者或字面。
+ */
+function resolveEmphasis(nodes: Node[]): void {
+  for (let k = 0; k < nodes.length; k++) {
+    const closer = nodes[k]!;
+    if (closer.kind !== 'delim' || !closer.canClose) continue;
+    while (closer.n > 0) {
+      let found = -1;
+      for (let j = k - 1; j >= 0; j--) {
+        const candidate = nodes[j]!;
+        if (candidate.kind !== 'delim' || candidate.ch !== closer.ch || !candidate.canOpen || candidate.n === 0)
+          continue;
+        // 规则三（CommonMark spec 例 `*foo***bar*` → `<em>foo</em>**bar*`）：判据取**当前
+        // 剩余游程长**（部分消费后的余量——micromark resolveAllAttention 同形），非原游程长
+        if ((candidate.canClose || closer.canOpen) && closer.n % 3 !== 0 && (candidate.n + closer.n) % 3 === 0) {
           continue;
         }
+        found = j;
+        break;
       }
-      // 引用式链接三形（R107——CommonMark 6.6）：行内链 `[label](url)` 未命中才试
-      //（`[a][b](x)` 类撞形沿既有行内链判定——R104 括号配对批另辖）
-      const ref = matchBracket(text, i);
-      if (ref > i + 1) {
-        const label = text.slice(i + 1, ref);
-        const labelId = normalizeLinkLabel(label);
-        const isFootnote = labelId.startsWith('^'); // 脚注引用不做（[^1] 恒字面）
-        const fullForm = text[ref + 1] === '[' && text[ref + 2] !== ']'; // `[text][id]`（非折叠式）
-        // 全式 [text][id]：label 非空 + 紧随 [id]（id 非空且非脚注 ^ 开头）
-        if (fullForm) {
-          const idClose = matchBracket(text, ref + 1);
-          if (idClose > ref + 2) {
-            const id = normalizeLinkLabel(text.slice(ref + 2, idClose));
-            if (id !== '' && !id.startsWith('^')) {
-              const destination = definitions?.get(id);
-              if (destination !== undefined) {
-                flush();
-                spans.push(referenceLinkSpan(label, destination));
-                i = idClose + 1;
-                continue;
-              }
-              unresolved?.add(id); // 后到定义的权威重建判据（StreamingMarkdown 消费）
-            }
-            // 未命中或非法 id（空白 / 脚注）：按字面回退——`[` 落 plain、自 i+1 继续扫描（字符零丢）
-          }
-        } else {
-          // 折叠式 [text][] 与快捷式 [id]：id = label 归一化（快捷式须定义在场才成链）
-          const collapsed = text[ref + 1] === '[' && text[ref + 2] === ']';
-          const destination = !isFootnote && labelId !== '' ? definitions?.get(labelId) : undefined;
-          if (destination !== undefined && (collapsed || text[ref + 1] !== '[')) {
-            flush();
-            spans.push(referenceLinkSpan(label, destination));
-            i = ref + (collapsed ? 3 : 1);
-            continue;
-          }
-          if (!isFootnote && labelId !== '' && unresolved !== undefined && definitions !== undefined) {
-            // 候选记账（折叠式 / 快捷式未命中）：定义表在场才记（无定义表的独立
-            // 调用无「后到」语义）——后到定义命中即权威重建
-            unresolved.add(labelId);
-          }
-        }
+      if (found < 0) break;
+      const opener = nodes[found]!;
+      if (opener.kind !== 'delim') break;
+      const strength = Math.min(2, opener.n, closer.n);
+      opener.n -= strength;
+      closer.n -= strength;
+      const children = nodes.splice(found + 1, k - found - 1); // 开者与闭者之间的节点入子
+      const em: Node = { kind: 'em', strong: strength === 2, strike: opener.ch === '~', children };
+      nodes.splice(found + 1, 0, em); // em 落开者之后、闭者之前
+      k = found + 2; // 闭者新位
+      if (opener.n === 0) {
+        nodes.splice(found, 1);
+        k = found + 1;
       }
     }
-    plain += ch;
+  }
+}
+
+/** 样式栈（展平累积位——bold／italic／strike） */
+interface StyleStack {
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+  readonly strike?: boolean;
+}
+
+/** 链接呈现铸造（R105 ①②——见件头第 3 步） */
+function renderLink(
+  node: Extract<Node, { kind: 'link' }>,
+  context: LinkRenderContext,
+  definitions: LinkDefinitions | undefined,
+  unresolved: Set<string> | undefined,
+): InlineSpan[] {
+  // label 递归行内解析（CommonMark 链接不嵌套——内层链接字面）
+  const labelSpans = parseInline(node.label, definitions, unresolved, context);
+  if (node.image) return labelSpans; // 图片只出 alt plain（目标不显）
+  const hasVisibleLabel = labelSpans.some((span) => span.text.trim() !== '');
+  const href = webHref(node.dest);
+  if (href !== undefined) {
+    const label = labelSpans.map((span) => ({ ...span, underline: true, href }));
+    // 空 label 携 url（对标来源 pop_link `!has_visible_label && markdown_destination` 律）：
+    // 两档皆显目标；LabelOnly 有可见 label 时只出 label
+    if (context.linkDisplay === 'label-only' && hasVisibleLabel) return label;
+    return [...label, { text: ' (' }, { text: node.dest, underline: true, href }, { text: ')' }];
+  }
+  if (isLocalPathLike(node.dest)) {
+    const target: InlineSpan = { text: formatLocalTarget(node.dest, context.cwd), code: true };
+    return labelSpans.some((span) => span.text.trim() !== '')
+      ? [...labelSpans, { text: ' (' }, target, { text: ')' }]
+      : [target];
+  }
+  // 非 web、非本地（mailto 等）：label 不 underline + ` (dest)`（link 样式、无 href）
+  return [...labelSpans, { text: ' (' }, { text: node.dest, underline: true }, { text: ')' }];
+}
+
+/** 同属性判（相邻文本段合并） */
+function sameAttributes(a: InlineSpan, b: InlineSpan): boolean {
+  return (
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.underline === b.underline &&
+    a.code === b.code &&
+    a.strike === b.strike &&
+    a.href === b.href
+  );
+}
+
+/** 样式栈 → span 位（真值才设位——对象形零扰动） */
+function styled(text: string, style: StyleStack, code: boolean): InlineSpan {
+  const span: { text: string; bold?: boolean; italic?: boolean; strike?: boolean; code?: boolean } = { text };
+  if (style.bold === true) span.bold = true;
+  if (style.italic === true) span.italic = true;
+  if (style.strike === true) span.strike = true;
+  if (code) span.code = true;
+  return span;
+}
+
+/** 链接铸段承袭外层样式栈（链接自带位优先——underline/href/code 原样，粗/斜/删除线并集） */
+function inheritStyle(span: InlineSpan, style: StyleStack): InlineSpan {
+  const merged: { -readonly [K in keyof InlineSpan]: InlineSpan[K] } = { ...span };
+  if (style.bold === true && merged.bold !== true) merged.bold = true;
+  if (style.italic === true && merged.italic !== true) merged.italic = true;
+  if (style.strike === true && merged.strike !== true) merged.strike = true;
+  return merged;
+}
+
+/** 展平（相邻同属性段合并——`a *b* `c`` 的零样式位并段） */
+function flatten(
+  nodes: readonly Node[],
+  style: StyleStack,
+  context: LinkRenderContext,
+  definitions: LinkDefinitions | undefined,
+  unresolved: Set<string> | undefined,
+  out: InlineSpan[],
+): void {
+  const push = (span: InlineSpan): void => {
+    if (span.text === '') return;
+    const last = out.at(-1);
+    if (last !== undefined && sameAttributes(last, span))
+      out[out.length - 1] = { ...last, text: last.text + span.text };
+    else out.push(span);
+  };
+  for (const node of nodes) {
+    switch (node.kind) {
+      case 'text':
+        push(styled(node.text, style, false));
+        break;
+      case 'code':
+        push(styled(node.text, style, true));
+        break;
+      case 'delim':
+        push(styled(node.ch.repeat(node.n), style, false)); // 未配对定界符字面
+        break;
+      case 'em':
+        flatten(
+          node.children,
+          node.strike
+            ? { ...style, strike: true }
+            : node.strong
+              ? { ...style, bold: true }
+              : { ...style, italic: true },
+          context,
+          definitions,
+          unresolved,
+          out,
+        );
+        break;
+      case 'autolink':
+      case 'link': {
+        // 链接铸段承袭外层样式栈（粗/斜/删除线体内的链接——样式随嵌套累积）
+        const rendered =
+          node.kind === 'autolink'
+            ? renderLink(
+                { kind: 'link', label: node.dest, dest: node.dest, image: false },
+                context,
+                definitions,
+                unresolved,
+              )
+            : renderLink(node, context, definitions, unresolved);
+        for (const span of rendered) push(inheritStyle(span, style));
+        break;
+      }
+    }
+  }
+}
+
+/* ---------------- 裸 URL 后注（出口单点） ---------------- */
+
+/** 裸 URL 游程头扫描正则（annotateBareUrls 专用——exec 循环 lastIndex 驱动） */
+const BARE_URL_HEAD = /https?:\/\//g;
+
+/** 闭合界符 → 平衡槽下标（`()`／`[]`／`{}`／`<>`） */
+const CLOSER_SLOT: ReadonlyMap<string, number> = new Map([
+  [')', 0],
+  [']', 1],
+  ['}', 2],
+  ['>', 3],
+]);
+const OPENER_SLOT: ReadonlyMap<string, number> = new Map([
+  ['(', 0],
+  ['[', 1],
+  ['{', 2],
+  ['<', 3],
+]);
+
+/** 恒剥的 ASCII 尾随标点（对标来源 trailing_url_end：`, . ; ! ' "`——`:` 不剥） */
+const ASCII_TRAILING = new Set([',', '.', ';', '!', "'", '"']);
+
+/** 中文及全角尾随标点（berry 加法——Codex 以空白分词不识别中文黏连 URL；对标来源无此场景，登记有意分歧） */
+const CJK_TRAILING = new Set(['…', '，', '。', '；', '：', '！', '？', '、', '）', '】', '」', '』', '〉', '》']);
+
+/**
+ * 裸 URL 尾随剥离（对标来源 terminal_hyperlinks.rs trailing_url_end :723-789）：
+ * 自游程尾逐字符判——闭合界符仅在其平衡槽为负（体内未配对）时剥；`,`·`.`·`;`·`!`·
+ * `'`·`"` 恒剥；`?` 仅当前一字符是平衡槽为负的闭合界符时剥（随之该界符亦剥）；
+ * ASCII `:` 不剥；中文尾随标点剥离保留（berry 加法）。
+ */
+function trailingUrlEnd(text: string, start: number, end: number): number {
+  const balances = [0, 0, 0, 0];
+  for (let i = start; i < end; i++) {
+    const slot = OPENER_SLOT.get(text[i]!);
+    if (slot !== undefined) balances[slot]! += 1;
+    else {
+      const closerSlot = CLOSER_SLOT.get(text[i]!);
+      if (closerSlot !== undefined) balances[closerSlot]! -= 1;
+    }
+  }
+  let cursor = end;
+  while (cursor > start) {
+    const ch = text[cursor - 1]!;
+    const slot = CLOSER_SLOT.get(ch);
+    if (slot !== undefined) {
+      if (balances[slot]! < 0) {
+        balances[slot]! += 1;
+        cursor--;
+        continue;
+      }
+      break;
+    }
+    if (ASCII_TRAILING.has(ch) || CJK_TRAILING.has(ch)) {
+      cursor--;
+      continue;
+    }
+    if (ch === '?') {
+      const before = cursor - 2 >= start ? text[cursor - 2]! : undefined;
+      const beforeSlot = before === undefined ? undefined : CLOSER_SLOT.get(before);
+      if (beforeSlot !== undefined && balances[beforeSlot]! < 0) {
+        cursor--;
+        continue;
+      }
+    }
+    break;
+  }
+  return cursor;
+}
+
+/**
+ * 裸 URL 后注（parseInline 出口单点——模块内私有）：段内 `https?://` 游程切出
+ * 携 href + underline 的子段（R105 ②「裸 URL 子段 underline」；修前仅元数据零观感）。
+ * - 游程 = 起自匹配位的非空白极大段；尾随标点按 trailingUrlEnd 剥；
+ * - 已携 href 的 span 不复注（链接 label 即 URL 形保语义目标不覆写）；
+ * - **code 段不注**（R105 ② 翻旧「行内 code 段照注」——对标来源 code() 不经
+ *   style_bare_web_urls）；代码块本就不经行内解析；
+ * - 其余样式位（bold/italic/strike）原样随 URL 子段携带；webHref 不过（空 host /
+ *   超帽）整游程跳过照文本显。
+ */
+function annotateBareUrls(spans: readonly InlineSpan[]): InlineSpan[] {
+  const out: InlineSpan[] = [];
+  for (const span of spans) {
+    if (span.href !== undefined || span.code === true || !/https?:\/\//.test(span.text)) {
+      out.push(span); // 已链不复注 / code 段不注 / 无游程快路
+      continue;
+    }
+    const text = span.text;
+    let cursor = 0; // 已结算位（前一 URL 尾）
+    BARE_URL_HEAD.lastIndex = 0;
+    for (let m = BARE_URL_HEAD.exec(text); m !== null; m = BARE_URL_HEAD.exec(text)) {
+      const start = m.index;
+      let end = start;
+      while (end < text.length && !WHITESPACE_RE.test(text[end]!)) end++; // 非空白极大游程
+      const urlEnd = trailingUrlEnd(text, start, end);
+      const candidate = text.slice(start, urlEnd);
+      const href = webHref(candidate);
+      if (href === undefined) {
+        BARE_URL_HEAD.lastIndex = end; // 空体/超帽防御：整游程跳过
+        continue;
+      }
+      if (start > cursor) out.push({ ...span, text: text.slice(cursor, start) });
+      out.push({ ...span, text: candidate, href, underline: true });
+      cursor = urlEnd;
+      BARE_URL_HEAD.lastIndex = urlEnd; // 跳过已切出的 URL 体（体内不再匹配）
+    }
+    if (cursor === 0)
+      out.push(span); // 全程无切出——原 span 原样（引用保同）
+    else if (cursor < text.length) out.push({ ...span, text: text.slice(cursor) });
+  }
+  return out;
+}
+
+/**
+ * 行内解析入口：文本 → 样式段序列（件头四步）。参数：引用式链接定义表与未命中账
+ * （R107）、链接呈现上下文（R105——档位 + cwd；缺省 LabelOnly 零 cwd，生产三路经
+ * doc 构造注入进程级槽值）。
+ */
+export function parseInline(
+  text: string,
+  definitions?: LinkDefinitions,
+  unresolved?: Set<string>,
+  context: LinkRenderContext = LABEL_ONLY_CONTEXT,
+): InlineSpan[] {
+  const nodes: Node[] = [];
+  let buffer = ''; // 已解码的普通文本累积（相邻原子合并）
+  const flush = (): void => {
+    if (buffer !== '') nodes.push({ kind: 'text', text: buffer });
+    buffer = '';
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    // 反斜杠转义 ASCII 标点（R104 ①）：被转义字符作原子字符——不参与标记识别
+    if (ch === '\\' && ASCII_PUNCT_RE.test(text[i + 1] ?? '')) {
+      buffer += text[i + 1]!;
+      i += 2;
+      continue;
+    }
+    // HTML 实体（R104 ②）
+    if (ch === '&') {
+      const entity = decodeEntity(text, i);
+      if (entity !== null) {
+        buffer += entity.char;
+        i += entity.length;
+        continue;
+      }
+    }
+    // 行内码：反引号跑等长配对（体内字面——不解码不转义）
+    if (ch === '`') {
+      const open = runLength(text, i, '`');
+      const close = findBacktickRun(text, i + open, open);
+      if (close >= 0) {
+        flush();
+        nodes.push({ kind: 'code', text: codeSpanBody(text.slice(i + open, close)) });
+        i = close + open;
+        continue;
+      }
+      buffer += '`'.repeat(open); // 未闭：字面
+      i += open;
+      continue;
+    }
+    // 定界符跑（R101）：`*`／`_`／`~~`（恰 2 连波浪线；其余波浪线游程字面）
+    if (ch === '*' || ch === '_' || ch === '~') {
+      const run = runLength(text, i, ch);
+      if (ch === '~' && run !== 2) {
+        buffer += text.slice(i, i + run);
+        i += run;
+        continue;
+      }
+      flush();
+      nodes.push({ kind: 'delim', ch, n: run, ...delimiterFlanking(text, i, i + run, ch) });
+      i += run;
+      continue;
+    }
+    // 自动链接 `<scheme:…>`（R105——剥尖括号）
+    if (ch === '<') {
+      const autolink = AUTOLINK_RE.exec(text.slice(i));
+      if (autolink !== null) {
+        flush();
+        nodes.push({ kind: 'autolink', dest: autolink[1]! });
+        i += autolink[0].length;
+        continue;
+      }
+    }
+    // 图片 `![alt](url)`：只出 alt（R105）
+    if (ch === '!' && text[i + 1] === '[') {
+      const image = tryParseLink(text, i + 1, definitions, unresolved);
+      if (image !== null) {
+        flush();
+        nodes.push({ kind: 'link', label: image.label, dest: image.destination, image: true });
+        i = image.end;
+        continue;
+      }
+    }
+    // 链接 / 引用式三形（R104 ③／R105／R107）；不中则 `[` 落字面续扫
+    if (ch === '[') {
+      const link = tryParseLink(text, i, definitions, unresolved);
+      if (link !== null) {
+        flush();
+        nodes.push({ kind: 'link', label: link.label, dest: link.destination, image: false });
+        i = link.end;
+        continue;
+      }
+    }
+    buffer += ch;
     i++;
   }
   flush();
-  return annotateBareUrls(spans); // 出口单点后注（裸 URL 元数据化）
+  resolveEmphasis(nodes);
+  const out: InlineSpan[] = [];
+  flatten(nodes, {}, context, definitions, unresolved, out);
+  return annotateBareUrls(out); // 出口单点后注
 }

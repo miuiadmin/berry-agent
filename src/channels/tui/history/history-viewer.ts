@@ -45,6 +45,7 @@ import { hintLine } from '../keys/hint.js';
 import { prefixDisplayWidth, segmentDisplayWidth, type VisualSegment } from '../editor/visual-lines.js';
 import { fitLine } from '../row-segments.js';
 import { LiveTranscript, renderBlockStyledLines, shortIdOf, forkEditAnchorsOf } from '../backend/transcript.js';
+import type { LinkRenderContext } from '../markdown/link-display.js';
 import type {
   ApprovalDecisionLineInput,
   HistoryPageData,
@@ -99,6 +100,12 @@ export interface HistoryViewerOptions {
   readonly columns: number;
   /** markdown 主题（批 10i——行集构建档与主屏同板；缺席 DEFAULT_THEME 旧形） */
   readonly theme?: ResolvedTheme;
+  /**
+   * 链接呈现上下文（R105 ①②——2026-12-03 07 篇 L274 3c 规范先行「回看器」路）：
+   * 页级 LiveTranscript 构造注入（档位 + 会话 cwd）；缺席 = 进程级槽现值（host
+   * 启动期一次解析——与流式 / 定稿两路同档禁中途翻）。
+   */
+  readonly linkContext?: LinkRenderContext;
   /** 退出回看器（q/Esc/Ctrl+C——装配接线：收副屏〔AltScreenHost close〕） */
   readonly onExit: () => void;
   /** 打断柄（R157 起 ctrl+c 收屏不打断——柄位保留供装配面零改兼容，本件不再消费） */
@@ -300,6 +307,8 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
   /** 页级行集构建锚（构造期定格——折宽/主题快照档，prepend 页同锚同板） */
   private readonly pageColumns: number;
   private readonly pageTheme: ResolvedTheme | undefined;
+  /** 链接呈现上下文（R105——页级 LiveTranscript 构造注入；undefined = 进程级槽缺省） */
+  private readonly linkContext: LinkRenderContext | undefined;
 
   constructor(options: HistoryViewerOptions) {
     super(); // 无 maxHeight——副屏 root 直收 region 全高
@@ -312,6 +321,7 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     this.keymap = options.keymap ?? new Keymap();
     this.pageColumns = options.columns;
     this.pageTheme = options.theme;
+    this.linkContext = options.linkContext;
     // 首窗行集（buildPageRows 单源——页级独立 loadProjection 零承接账，prepend 复用同路）
     const first = this.buildPageRows(options);
     this.styledLines = first.styled;
@@ -371,12 +381,14 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     readonly notices?: readonly NoticeLineInput[];
     readonly reviews?: readonly ReviewLineInput[];
   }): { styled: StyledLine[]; userRows: { from: number; to: number }[]; lower: string[] } {
+    // R105：回看器路同注链接呈现上下文（显式注入在场才入参——缺席走 LiveTranscript 的进程级槽缺省）
     const transcript = new LiveTranscript({
       blockCap: Number.POSITIVE_INFINITY,
       theme: this.pageTheme,
       // 07 篇 L253 落码注⑥勘正（乙 N3）：回看器是只读副屏、无展开/折叠开关处理器，
       // 注入空键名令思考块标签与工具卡省略行的提示段整段不出（不回退册缺省键名虚报）
       keyText: () => '',
+      ...(this.linkContext !== undefined ? { linkContext: this.linkContext } : {}),
     });
     transcript.loadProjection(
       page.messages,
