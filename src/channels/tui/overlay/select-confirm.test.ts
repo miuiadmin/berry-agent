@@ -1150,7 +1150,7 @@ describe('ConfirmPanel 两值选项形（R91 ①——退出确认等安全项�
     legacy.render(grid, { row: 0, col: 0, width: 30, height: 2 });
     expect(readRow(grid, 0, 30)).toBe('删除这条记忆？');
     expect(readRow(grid, 1, 30)).toBe('enter/y 确认 · esc/n 取消');
-});
+  });
 });
 
 describe('Wave 3b R145 ①：40 列帧标题按宽折行（修前红：单行 ellipsize 截断）', () => {

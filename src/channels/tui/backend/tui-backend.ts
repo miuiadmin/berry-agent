@@ -3180,7 +3180,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     try {
       this.cancelTimer('frame');
       this.cancelTimer('tick');
-      // 1. 退出确认层、排队 / 在身 ask 浮层全收（先清队列防关层顶上新层）
+      // 1. 退出确认层、延后审批队列、排队 / 在身 ask 浮层全收（先清队列防关层顶上新层或到点弹层覆写关闭帧）
+      this.clearDelayedApprovals();
+      this.approvalOriginNames.clear();
       if (this.exitConfirmHandle !== null) {
         const handle = this.exitConfirmHandle;
         this.exitConfirmHandle = null;
@@ -6161,7 +6163,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 排程打字空闲延后重检定时器（重排清旧针——挂起或未运行时不排，复起由 onDriverResumed 复醒） */
   private scheduleDelayedApprovalCheck(delayMs: number): void {
-    if (this.scheduleFn === null || !this.running || this.suspendedMain) return;
+    if (this.scheduleFn === null || !this.running || this.suspendedMain || this.shuttingDown) return;
     if (this.delayedApprovalHandle !== null) {
       this.cancelFn(this.delayedApprovalHandle);
       this.delayedApprovalHandle = null;
@@ -6181,7 +6183,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 释放条件 = 主屏运行且未挂起 ∧ 槽空闲 ∧ 流停 ∧ 打字空闲 ≥ 1s；满足即按 FIFO 晋升队首一件开层。
    */
   private maybePromoteDelayedApprovals(): void {
-    if (!this.running || this.suspendedMain) return;
+    if (!this.running || this.suspendedMain || this.shuttingDown) return;
     if (this.delayedApprovals.length === 0) return;
     if (this.askLayerOwner !== null || this.isStreamingActive()) return;
     const remaining = this.approvalPromptDelayRemaining(this.now());
