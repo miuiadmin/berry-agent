@@ -51,6 +51,7 @@ import {
   isLineStartProhibited,
   sanitizeDisplayText,
   splitGraphemes,
+  tabStopAdvance,
 } from './width.js';
 
 /* ---------------- URL 判定启发式（wrapping.rs:474-680） ---------------- */
@@ -335,22 +336,24 @@ export function canBreakInsideWord(prev: string, prevWidth: number, next: string
  * 行首空白前缀宽（悬挂缩进取值源——insert_history.rs leading_whitespace_prefix：
  * 首个非空白字符前的全部空白）。按显示宽累加。
  */
-export function leadingWhitespaceWidth(graphemes: readonly string[]): number {
-  let width = 0;
+export function leadingWhitespaceWidth(graphemes: readonly string[], startColumn = 0): number {
+  // R121 行 aware：行首 tab 按停靠位推进计宽（自 startColumn 起）
+  let column = startColumn;
   for (const g of graphemes) {
     if (!isBreakableSpace(g)) break;
-    width += graphemeWidth(g);
+    column += g === '\t' ? tabStopAdvance(column) : graphemeWidth(g);
   }
-  return width;
+  return column - startColumn;
 }
 
 /**
  * 悬挂缩进取值：续行悬挂缩进 = 行首空白前缀宽（L206 R32），帽 = ⌊宽/2⌋
- * （berry 守卫：深缩进行〔嵌套 JSON / 栈迹〕续行仍留半宽正文）。
+ * （berry 守卫：深缩进行〔嵌套 JSON / 栈迹〕续行仍留半宽正文）。R121：行首 tab
+ * 计停靠位宽（startColumn 承接 gutter）。
  */
-export function hangingIndentOf(graphemes: readonly string[], width: number): number {
+export function hangingIndentOf(graphemes: readonly string[], width: number, startColumn = 0): number {
   const cap = Math.max(0, Math.floor(Math.max(1, width) / 2));
-  return Math.min(leadingWhitespaceWidth(graphemes), cap);
+  return Math.min(leadingWhitespaceWidth(graphemes, startColumn), cap);
 }
 
 /* ---------------- 折行核心 ---------------- */
@@ -367,6 +370,13 @@ export interface WordWrapOptions {
    * 直写面且账物理行的消费位）。
    */
   readonly urlOnly?: 'split' | 'unwrap';
+  /**
+   * 首行显示起列（R121——gutter / 前缀已占列数：bullet 槽 `• `、user 块 `› `、编辑器
+   * 提示符等；续行起列 = startColumn + subsequentIndent〔续行补列〕）。tab 停靠位以
+   * 真实显示列为本（codex text_tabs.rs「including the synthetic gutter」同律）；
+   * 缺省 0 = 行自起列 0。
+   */
+  readonly startColumn?: number;
 }
 
 /**
@@ -379,7 +389,15 @@ export interface WordWrapOptions {
  *   ——不产空白尾行）；行首前导空白是首行内容；
  * - URL 感知：URL token 内不设词内断点（整体保留），仍超宽回退逐字素切；
  *   整行仅 URL 且档 = unwrap → 单行原样返回；
- * - 首行宽 width、续行宽 width − subsequentIndent（续行缩进列由消费位补）。
+ * - 首行宽 width、续行宽 width − subsequentIndent（续行缩进列由消费位补）；
+ * - R121 tab 行 aware 停靠：`\t` 按段处理——推进到「当前显示列（startColumn +
+ *   续行缩进 + 已占列）」的下一个 8 列停靠位；**放不下整停靠位即另起行**（行内
+ *   有内容时 tab 前断——悬挂空白弹出律同其它折点）、新行按新起列重算；仅当行空
+ *   且停靠位仍宽于行宽（次停靠宽 < 8 的极窄终端）才钳到行宽强制入段。与对标
+ *   codex text_tabs.rs 的钳制形（tab 留在行尾填到行宽）有意分歧：berry inline 主屏
+ *   透传 `\t` 交终端展开、发射面宽度账按纯停靠位计——行内每个 tab 的整停靠位
+ *   必须落在行宽内，账面才与终端展开恒一致（钳制 tab 的终端展开会越出行宽——
+ *   非 8 倍数列宽下物理行账漂移）；tab 字素原样入行集（投影归落格 / 发射位）。
  * 空入参出单一空行（调用面保空行语义）。
  */
 export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOptions): number[][] {
@@ -387,12 +405,16 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
   const firstLimit = Math.max(1, Math.trunc(options.width));
   const indent = Math.max(0, Math.min(options.subsequentIndent ?? 0, firstLimit - 1));
   const restLimit = Math.max(1, firstLimit - indent);
+  const startColumn = Math.max(0, Math.trunc(options.startColumn ?? 0));
   if (n === 0) return [[]];
   const widths: number[] = new Array<number>(n);
   const space: boolean[] = new Array<boolean>(n);
+  /** tab 位图（R121——宽度行 aware 不入 widths 前缀和：词内无 tab〔可断空白〕，前缀和只在词宽算术消费） */
+  const tab: boolean[] = new Array<boolean>(n);
   let lineContentEnd = n; // 行内容终点（行尾空白之外——尾推守卫判据）
   for (let i = 0; i < n; i++) {
-    widths[i] = graphemeWidth(graphemes[i]!);
+    tab[i] = graphemes[i] === '\t';
+    widths[i] = tab[i] ? 0 : graphemeWidth(graphemes[i]!);
     space[i] = isBreakableSpace(graphemes[i]!);
   }
   while (lineContentEnd > 0 && space[lineContentEnd - 1]) lineContentEnd--;
@@ -439,8 +461,27 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
   };
 
   /**
+   * 字素下标序在起列 baseCol、行宽帽 rowLimit 下的投影显示宽（R121 乙 B4）：
+   * 含 `\t` 时按 8 列停靠逐素推进（行首 tab 超帽钳满 rowLimit，与 tabAdvance 同律），
+   * 避免禁则回送把 `\t` 当 0 宽计入导致新行越帽。
+   */
+  const projectedIndicesWidth = (indices: readonly number[], baseCol: number, rowLimit: number): number => {
+    let col = baseCol;
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k]!;
+      if (tab[idx]) {
+        const stop = tabStopAdvance(col);
+        col += k === 0 ? Math.max(0, Math.min(stop, rowLimit)) : stop;
+      } else {
+        col += widths[idx]!;
+      }
+    }
+    return col - baseCol;
+  };
+
+  /**
    * 折点收行：在字素 i 前断。禁则回送先行——新行行首候选（首个回送字素，尚无
-   * 回送时为字素 i）不可起行 / 当行真实内容末字素不可收行 → 当行末字素弹出携下移；
+   * 回送时为字素 i 本身）不可起行 / 当行真实内容末字素不可收行 → 当行末字素弹出携下移；
    * 回送后新行 [回送…+i] 越帽即放弃（禁则让位硬断，已回送部分保留）。段无正文
    * 不收（幽灵空行防线；纯空白段——行首缩进越宽——照收占位行）；续行起宽切 restLimit。
    *
@@ -457,12 +498,20 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
    * - 仅命中**行首禁则**（闭合标点不可起行）时，折点空白仍弹丢（不占新行行首、不耗
    *   carry 宽——维持既有禁则回送弹空白律）；
    * - 收行前仅对有正文的行修掉尾随悬挂空白（纯空白段——超宽前导缩进占位行——保留）。
+   * - 乙 B4：回送宽度与新行 `usedCols` 按收行后新行起列（`startColumn + (nextIsContinuation ? indent : 0)`）
+   *   经 `projectedIndicesWidth` 投影计量，含 `\t` 回送不再越帽且与 `foldLine` 一致。
    */
   const emitBefore = (i: number, allowOverflowCarry: boolean): void => {
-    const w = widths[i]!;
     const carry: number[] = [];
-    let carryWidth = 0;
     let overflowCarried = false; // 溢出携带单次守卫（防多次越帽回送破坏下步硬折收口）
+    /** 收行后若当行仍有剩余（remainLen > 0）或已有前序行，新行即续行（起列 startColumn + indent） */
+    const nextRowGeom = (remainLen: number): { baseCol: number; rowLimit: number } => {
+      const nextIsContinuation = rows.length > 0 || remainLen > 0;
+      return {
+        baseCol: startColumn + (nextIsContinuation ? indent : 0),
+        rowLimit: nextIsContinuation ? restLimit : firstLimit,
+      };
+    };
     while (current.length > 0) {
       const nextFirst = carry.length > 0 ? graphemes[carry[0]!]! : graphemes[i]!;
       let contentEnd = current.length;
@@ -474,26 +523,25 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
       if (endProhibited) {
         // 行尾禁则：开括号 + 其后词间空白整块携下移（空白与禁则字同去向）
         const chunkStart = contentEnd - 1;
-        let chunkWidth = 0;
-        for (let j = chunkStart; j < current.length; j++) chunkWidth += widths[current[j]!]!;
-        if (carryWidth + chunkWidth + w > restLimit) {
+        const chunk = current.slice(chunkStart);
+        const { baseCol, rowLimit } = nextRowGeom(chunkStart);
+        const totalWithNext = projectedIndicesWidth([...chunk, ...carry, i], baseCol, rowLimit);
+        if (totalWithNext > rowLimit) {
           if (
             allowOverflowCarry &&
             !overflowCarried &&
             hasNonSpaceIn(current, 0, chunkStart) &&
             contentEnd < current.length &&
-            widths[current[chunkStart]!]! <= restLimit
+            widths[current[chunkStart]!]! <= rowLimit
           ) {
-            const chunk = current.splice(chunkStart);
+            current.splice(chunkStart);
             carry.unshift(...chunk);
-            carryWidth += chunkWidth;
             overflowCarried = true;
           }
           break;
         }
-        const chunk = current.splice(chunkStart);
+        current.splice(chunkStart);
         carry.unshift(...chunk);
-        carryWidth += chunkWidth;
         continue;
       }
       // 仅行首禁则：折点空白弹丢（只出当行不入新行——不占新行行首、不耗 carry 宽）
@@ -501,10 +549,10 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
         current.pop();
         continue;
       }
-      const headWidth = widths[current[current.length - 1]!]!;
-      if (carryWidth + headWidth + w > restLimit) break; // 回送无解——放弃硬断
+      const head = current[current.length - 1]!;
+      const { baseCol, rowLimit } = nextRowGeom(current.length - 1);
+      if (projectedIndicesWidth([head, ...carry, i], baseCol, rowLimit) > rowLimit) break; // 回送无解——放弃硬断
       carry.unshift(current.pop()!);
-      carryWidth += headWidth;
     }
     // 收行前剪掉有正文行尾的悬挂可断空白（纯空白段——行首缩进越宽占位行——保留不弹）
     if (hasNonSpaceIn(current, 0, current.length)) {
@@ -513,13 +561,22 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
     // 收行：弹空不收（幽灵空行防线，兼防超宽前导纯空白段推占位行并被 wrapText 续行叠缩进膨胀）
     if (current.length > 0) rows.push(current.slice());
     current = carry;
-    usedCols = carryWidth;
-    hasText = carry.length > 0;
     // 续行起宽切 restLimit——但弹空未收且此前零行时，新行即首可见行（首行前导
     // 空白已随回送弹丢、不应再作续行）：仍按首行宽
     limit = rows.length > 0 ? restLimit : firstLimit;
+    usedCols = projectedIndicesWidth(carry, startColumn + (rows.length > 0 ? indent : 0), limit);
+    hasText = carry.length > 0;
   };
 
+  /**
+   * tab 列推进（R121 行 aware 停靠）：当前行的 tab 推进列——自「行显示起列
+   * （首行 startColumn / 续行 startColumn + indent）+ 已占列」到下一个 8 列停靠位；
+   * forceClamp = 行空且停靠位仍宽于行宽时钳到行宽（极窄终端强制入段——否则 tab 永远放不下）。
+   */
+  const tabAdvance = (forceClamp: boolean): number => {
+    const stop = tabStopAdvance(startColumn + (rows.length > 0 ? indent : 0) + usedCols);
+    return forceClamp ? Math.max(0, Math.min(stop, limit - usedCols)) : stop;
+  };
   for (let i = 0; i < n; i++) {
     const w = widths[i]!;
     const isWs = space[i]!;
@@ -528,6 +585,18 @@ export function wrapGraphemes(graphemes: readonly string[], options: WordWrapOpt
     // ① 词边界软折：空白后首字素 / 词内断点起的整词放不下 → 词前断
     if (!isWs && hasText && (afterWs || breakBefore[i] === 1)) {
       if (usedCols + (prefixWidth[wordEndAt(i)]! - prefixWidth[i]!) > limit) emitBefore(i, true);
+    }
+    // R121 tab 按段处理：行尾 tab 放不下同普通尾空格丢弃（乙 N2——防幽灵纯空白尾行）；
+    // 否则整停靠位放不下（行内有内容）→ 另起行再取停靠位；行空且仍放不下（次停靠宽）→
+    // 钳到行宽强制入段；tab 原样入段（行尾悬挂空白弹出律同 emitBefore——悬挂空白不随 tab 下移）
+    if (tab[i]) {
+      // 二轮乙说明 #1：仅对已有内容行的行尾越宽 tab 走尾推丢弃，纯 `\t` 空行在极窄屏仍按行首钳制保留
+      if (current.length > 0 && i >= lineContentEnd && usedCols + tabAdvance(false) > limit) continue;
+      if (current.length > 0 && usedCols + tabAdvance(false) > limit) emitBefore(i, false);
+      const advance = tabAdvance(current.length === 0);
+      current.push(i);
+      usedCols += advance;
+      continue;
     }
     // ② 字素硬折：行尾空白是内容、放不下即丢弃（尾推守卫）；词后空白悬挂不触发
     //    折点（随后词放不下判据）；其余字素放不下 → 字素前断
@@ -564,6 +633,8 @@ export interface WrapTextOptions {
    * 的消费位）。
    */
   readonly urlOnly?: 'split' | 'unwrap';
+  /** 首行显示起列（R121——前缀 / gutter 已占列；tab 停靠位以此为本；缺省 0） */
+  readonly startColumn?: number;
 }
 
 /**
@@ -581,15 +652,22 @@ export interface WrapTextOptions {
 export function wrapText(text: string, cols: number, options?: WrapTextOptions): string[] {
   if (cols <= 0) return [sanitizeDisplayText(text)]; // 非法宽防御：不折行整段返回（坏参不丢字；消毒仍做）
   const lines: string[] = [];
+  const startColumn = options?.startColumn ?? 0;
   // 先单源消毒再按显式换行分段（空段保留——空行语义），段内再走词优先原语
+  //（R121：消毒缺省保留 tab——行集携 `\t` 原样，停靠位经 startColumn 行 aware 推进）
   for (const paragraph of sanitizeDisplayText(text).split('\n')) {
     if (paragraph === '') {
       lines.push('');
       continue;
     }
     const graphemes = splitGraphemes(paragraph);
-    let indent = options?.hangingIndent === false ? 0 : hangingIndentOf(graphemes, cols);
-    let rows = wrapGraphemes(graphemes, { width: cols, subsequentIndent: indent, urlOnly: options?.urlOnly });
+    let indent = options?.hangingIndent === false ? 0 : hangingIndentOf(graphemes, cols, startColumn);
+    let rows = wrapGraphemes(graphemes, {
+      width: cols,
+      subsequentIndent: indent,
+      urlOnly: options?.urlOnly,
+      startColumn,
+    });
     // 超宽前导空格不膨胀（2026-12-03 说明级顺修）：首行落成纯空白占位行（前导空白 +
     // 首字素放不进首行）时悬挂缩进归零重折。修前续行仍按 hangingIndentOf 补列
     //（'      hello'@4 → 总空格 14 > 原前导 6）；归零后空白占位行恰承载源前导空格、
@@ -597,7 +675,7 @@ export function wrapText(text: string, cols: number, options?: WrapTextOptions):
     // 首行——不触发、悬挂缩进维持
     if (indent > 0 && rows.length > 1 && rows[0]!.every((k) => isBreakableSpace(graphemes[k]!))) {
       indent = 0;
-      rows = wrapGraphemes(graphemes, { width: cols, subsequentIndent: 0, urlOnly: options?.urlOnly });
+      rows = wrapGraphemes(graphemes, { width: cols, subsequentIndent: 0, urlOnly: options?.urlOnly, startColumn });
     }
     for (let r = 0; r < rows.length; r++) {
       // 行序 0 = 首行（前导空白是其内容；幽灵空行守卫后首个可见行同按首行——其

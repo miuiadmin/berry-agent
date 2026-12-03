@@ -10,7 +10,7 @@
 export type { SemanticKey, SemanticPalette, PartialSemanticPalette, ThemeSetting } from './semantic.js';
 export { SEMANTIC_KEYS } from './semantic.js';
 export type { BuiltinPalette, ThemeBoard } from './palette.js';
-export { builtinPalette, DARK_PALETTE, LIGHT_PALETTE } from './palette.js';
+export { builtinPalette, DARK_PALETTE, diffGutterStyle, LIGHT_PALETTE } from './palette.js';
 export type { ColorDepth, ResolvedTheme } from './resolve.js';
 export { DEFAULT_THEME, resolveTheme, selectionFgOn } from './resolve.js';
 export type { ColorEnv } from './detect.js';

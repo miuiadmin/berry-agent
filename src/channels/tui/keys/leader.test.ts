@@ -203,10 +203,10 @@ describe('leader 解除与透明', () => {
     ).toEqual({ kind: 'none' });
   });
 
-  it('escape 闲态 = 取消消费；忙态 = 解除让路层①打断（打断生命线优先）', () => {
+  it('escape 待续中一律取消消费（R159 ④ 翻档——忙态亦 cancel 不打断，打断归取消后次击；修前红：忙态返 disarm）', () => {
     expect(resolveLeaderIntent(armedAt(1000), k('escape'), 1500, openGates)).toEqual({ kind: 'cancel' });
     const busy: LeaderGates = { ...openGates, busy: true };
-    expect(resolveLeaderIntent(armedAt(1000), k('escape'), 1500, busy)).toEqual({ kind: 'disarm' });
+    expect(resolveLeaderIntent(armedAt(1000), k('escape'), 1500, busy)).toEqual({ kind: 'cancel' });
   });
 
   it('escape 带修饰不认取消（归解除透传）', () => {

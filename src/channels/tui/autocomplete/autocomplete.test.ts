@@ -535,9 +535,9 @@ describe('AutocompletePopup', () => {
     const grid = new CellGrid(22, 5);
     grid.writeText(0, 0, '______________________'); // 下层文字
     popup.render(grid, { row: 0, col: 0, width: 22, height: 3 });
-    // maxLabelW = 7（/memory）→ descCol = 11；descCap = ⌊22×0.7⌋ = 15 →
-    // descAvail = 4——中文 desc 宽 8 越帽 … 收口（'查看帮助' → '查…'）
-    expect(readRow(grid, 0, 22)).toBe('› /help    查…'); // 选中行 › 沟槽
+    // R46 翻档：70% 帽改为压起列（maxAutoDescCol = ⌊22×0.7⌋ = 15），descCol = min(11, 15) = 11，
+    // 描述可用宽 = 22 − 11 = 11，'查看帮助'（宽 8 ≤ 11）完整呈现不越界
+    expect(readRow(grid, 0, 22)).toBe('› /help    查看帮助'); // 选中行 › 沟槽
     // 选中行（item 0）：缺省 16 档主题 → inverse + bold 整行回退（selectionBg 缺席）、
     // 无 fg/bg；desc 段走次级段样式（inverse 不 bold）
     expect(grid.getCell(0, 0)?.grapheme).toBe('›');
@@ -549,7 +549,7 @@ describe('AutocompletePopup', () => {
     expect(grid.getCell(0, 11)?.style?.inverse).toBe(true); // desc 段同底
     expect(grid.getCell(0, 11)?.style?.bold).toBeUndefined(); // 次级段不 bold
     expect(grid.getCell(0, 11)?.style?.dim).toBeUndefined(); // 去 dim
-    expect(readRow(grid, 1, 22)).toBe('  /model   切…');
+    expect(readRow(grid, 1, 22)).toBe('  /model   切换模型');
     expect(grid.getCell(1, 2)?.style?.fg).toBeUndefined(); // 未选中行默认前景
     expect(grid.getCell(1, 11)?.style?.dim).toBe(true); // desc 段 dim（列对齐制 col 11——修前右对齐 col 14 起）
     expect(grid.getCell(0, 9)?.grapheme).toBe(' '); // 铺底空格遮蔽（非内容格已写空格非 null）
@@ -576,5 +576,64 @@ describe('AutocompletePopup', () => {
     expect(readRow(grid, 7, 20)).toBe('› opt11'); // 高亮行入窗末（R29/spec-34：选中行 › 沟槽）
     expect(grid.getCell(7, 2)?.style?.bold).toBe(true); // 选中行（16 档 inverse 回退 + bold）
     expect(grid.getCell(7, 2)?.style?.inverse).toBe(true);
+  });
+});
+
+describe('R49 `$` 技能提及路由与五分支仲裁 + R51 参数位空集关层', () => {
+  it('R51 参数位空集返回 null 关层（修前红：参数源空数组返回 { items: [] } 弹「无匹配」）', () => {
+    const provider = new CombinedAutocompleteProvider({
+      commands: () => [],
+      commandArguments: () => [],
+      mentions: () => [],
+    });
+    // 参数位空集 → null（不显空态层）
+    expect(syncOf(provider.getCompletions({ lines: ['/rename x'], cursorLine: 0, cursorCol: 9 }))).toBeNull();
+    expect(syncOf(provider.getCompletions({ lines: ['/plugins zz'], cursorLine: 0, cursorCol: 11 }))).toBeNull();
+    // 对照：命令名位与 @ 位源在场空集仍透传 { items: [] }
+    expect(syncOf(provider.getCompletions({ lines: ['/zzz'], cursorLine: 0, cursorCol: 4 }))?.items).toEqual([]);
+    expect(syncOf(provider.getCompletions({ lines: ['@zzz'], cursorLine: 0, cursorCol: 4 }))?.items).toEqual([]);
+  });
+
+  it('R49 `$` 路由技能源 + 环境变量/数字/特殊参数/歧义/冒号限定五分支仲裁（修前红：无 `$` 路由恒返 null）', () => {
+    const skillQueries: string[] = [];
+    const provider = new CombinedAutocompleteProvider({
+      skills: (q) => {
+        skillQueries.push(q);
+        if (q === '1a') return [item('1a-skill', '$1a-skill')];
+        if (q === '1b') return [];
+        return [item('review', '$review'), item('home', '$home'), item('plug:sk', '$plug:sk')];
+      },
+      mentions: (q) => [item(`m:${q}`, `@${q}`)],
+    });
+    // 空查询 $ 与普通技能名可补
+    const empty = syncOf(provider.getCompletions({ lines: ['$'], cursorLine: 0, cursorCol: 1 }));
+    expect(empty?.route).toBe('skill');
+    expect(empty?.source).toBe('skill');
+    // 全大写常见 env 名不弹，小写 $home 弹
+    expect(syncOf(provider.getCompletions({ lines: ['$HOME'], cursorLine: 0, cursorCol: 5 }))).toBeNull();
+    expect(syncOf(provider.getCompletions({ lines: ['$PATH'], cursorLine: 0, cursorCol: 5 }))).toBeNull();
+    expect(syncOf(provider.getCompletions({ lines: ['$home'], cursorLine: 0, cursorCol: 5 }))?.route).toBe('skill');
+    // 全数字 / $- / $_ 不弹
+    expect(syncOf(provider.getCompletions({ lines: ['$1'], cursorLine: 0, cursorCol: 2 }))).toBeNull();
+    expect(syncOf(provider.getCompletions({ lines: ['$-'], cursorLine: 0, cursorCol: 2 }))).toBeNull();
+    expect(syncOf(provider.getCompletions({ lines: ['$_'], cursorLine: 0, cursorCol: 2 }))).toBeNull();
+    // 行内数学闭合 $ 不弹（与 R07 防互吃）
+    expect(syncOf(provider.getCompletions({ lines: ['$x$'], cursorLine: 0, cursorCol: 3 }))).toBeNull();
+    // 歧义形 $1a 有候选才弹、$1b 无候选返 null
+    expect(syncOf(provider.getCompletions({ lines: ['$1a'], cursorLine: 0, cursorCol: 3 }))?.items[0]?.label).toBe(
+      '1a-skill',
+    );
+    expect(syncOf(provider.getCompletions({ lines: ['$1b'], cursorLine: 0, cursorCol: 3 }))).toBeNull();
+    // plugin:skill 冒号限定可补
+    expect(syncOf(provider.getCompletions({ lines: ['$plug:sk'], cursorLine: 0, cursorCol: 8 }))?.route).toBe('skill');
+    // @$a 与 $@a 邻接取起点更靠右者
+    const atDollar = syncOf(provider.getCompletions({ lines: ['see @$a'], cursorLine: 0, cursorCol: 7 }));
+    expect(atDollar?.route).toBe('skill');
+    expect(atDollar?.replaceStart).toBe(5);
+    expect(atDollar?.query).toBe('a');
+    const dollarAt = syncOf(provider.getCompletions({ lines: ['see $@a'], cursorLine: 0, cursorCol: 7 }));
+    expect(dollarAt?.route).toBe('mention');
+    expect(dollarAt?.replaceStart).toBe(5);
+    expect(dollarAt?.query).toBe('a');
   });
 });

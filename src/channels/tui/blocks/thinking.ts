@@ -143,6 +143,7 @@ export function renderThinkingStyledLines(view: ThinkingView, columns: number, d
   } else {
     for (let r = 0; r < rows.length; r++) {
       // 无内容行保空行（doc 管线同律——docRowToStyledLine 空行形直出）
+      // thinking 展开体行自起列 0（无前缀）——docRowToStyledLine 缺省起列同基
       body.push(restyleThinking(docRowToStyledLine(rows[r]!, columns), thinkStyle));
     }
   }

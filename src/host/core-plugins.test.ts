@@ -2078,6 +2078,14 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     // 守卫执法透传：坏 schedule 串折文本不抛（runTickCommand 错误面）
     await tick.handler({ raw: '', argv: ['add', 'bad', 'not-a-schedule', 'x'] });
     expect(notified[notified.length - 1]!).toContain('✗');
+
+    // R68 激活 args.raw（D-4 修前红：原只传 args.argv 使 unclosed-quote 生产不可达）
+    await tick.handler({
+      raw: 'add unclosed-job every:120s --cwd "/tmp',
+      argv: ['add', 'unclosed-job', 'every:120s', '--cwd', '/tmp'],
+    });
+    expect(notified[notified.length - 1]!).toContain('引号不闭合');
+    expect(face.service.getJob('unclosed-job')).toBeUndefined();
     await persistence.close();
   });
 
@@ -2126,6 +2134,11 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     expect(notified[notified.length - 1]).toContain('未知子命令');
     await cred.handler({ raw: '', argv: ['rm', 'ghost'] });
     expect(notified[notified.length - 1]).toContain('CREDENTIALS_NOT_FOUND');
+
+    // R68 激活 args.raw（D-4 修前红：原只传 args.argv 使引号不闭合宽容入库）
+    await cred.handler({ raw: 'add broken-key "unclosed-secret', argv: ['add', 'broken-key', 'unclosed-secret'] });
+    expect(notified[notified.length - 1]).toContain('引号不闭合');
+    expect(persistence.store.getCredential('host', 'broken-key')).toBeUndefined();
 
     // 主闸：store seam 缺席 = 零注册（空闲占席——装载计数/禁用位语义不受影响）
     const bare = await bootCore(dataDir, memoryFs());
@@ -2347,6 +2360,14 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     // ——迟到注入先行腿：注册表序 scheduler 先装载即挂即用）
     const goalCmd = commandSpecs.find((spec) => spec.name === 'goal');
     if (goalCmd === undefined) throw new Error('/goal 命令不在捕获面');
+    // R68 激活 args.raw（D-4 修前红：原只传 args.argv 使 /goal create 引号不闭合生产不可达）
+    await goalCmd.handler({
+      raw: 'create every:60s "未闭合目标',
+      argv: ['create', 'every:60s', '未闭合目标'],
+      sessionId: 's-goal-unclosed',
+    });
+    expect(notified[notified.length - 1]!).toContain('引号不闭合');
+    expect(svc!.activeFor('s-goal-unclosed')).toBeUndefined();
     await goalCmd.handler({ raw: '', argv: ['create', 'every:60s', '测试目标——装载全环'], sessionId: 's-goal' });
     const createdText = notified[notified.length - 1]!;
     expect(createdText).toContain('已建 goal「');

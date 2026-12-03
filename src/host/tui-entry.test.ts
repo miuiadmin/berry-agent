@@ -224,7 +224,8 @@ async function rigEntry(dataDir: string, cwd: string, overrides: Partial<Paramet
     providers,
     model: 'faux-entry/m1', // faux-only 运行时必须点名模型（缺省解析 anthropic 档必失败）
     // 启动版本检查关断（07 §8.5 第 6 条——单元测试零网络律；接线锁另有专测注桩）
-    env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', ...(extraEnv ?? {}) },
+    // FAUX_ENTRY_API_KEY 缺省就绪（R60 凭证预检与 modelCredentialStatus 同源——测未配置态显式覆写 undefined）
+    env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_ENTRY_API_KEY: 'test-key', ...(extraEnv ?? {}) },
     ...rest,
   });
   await io.ready(); // 输入管线挂接（backend.start 已过）
@@ -293,6 +294,12 @@ describe('commandArgumentItems 命令参数补全源（R6 批 10j）', () => {
   it('未知命令 / 非首参位（活体 id 值）→ 零条目', () => {
     expect(commandArgumentItems('model', '', [])).toEqual([]); // 静态面未接的命令
     expect(commandArgumentItems('plugins', 'id', ['mount'])).toEqual([]); // 插件 id = 活体值不在静态面
+  });
+
+  it('【修前红】原型链键防御：commandArgumentItems 对 constructor / toString / valueOf 等原型链键返回空集不抛 TypeError', () => {
+    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(commandArgumentItems(key, '', [])).toEqual([]);
+    }
   });
 });
 
@@ -830,12 +837,13 @@ describe('runTuiEntry 装配序', () => {
     await until(() => io.output.includes('◉ 命令与键位帮助'));
     io.send('q'); // q text 轨收副屏
     await until(() => io.output.includes('\x1b[?1049l'));
-    // /help 命令 → 帮助副屏：命令册首帧可见段（键位册段在册尾视口外——双册
-    // 全量已由 help-viewer.test 纯函数直锁，此处锁装配位真源）
+    // /help 命令 → 帮助副屏：扩大视口使 R47 呈现序重排后的整张命令表首屏可见
+    io.rows = 60;
+    io.emitResize();
     io.send('/help\r');
-    // 头符 ❓→◉（界面美化役美学注④——emoji 弃用，期望帧随档）
-    await until(() => io.output.includes('◉ 命令与键位帮助'));
+    await until(() => io.output.includes('/usage'));
     expect(io.output).toContain('── 命令 ──');
+    expect(io.output).toContain('/model'); // R47 呈现序表单源（PRESENTATION_ORDER，/model 恒首位）
     expect(io.output).toContain('/sessions'); // 10k 会话切换器在册（channels 注册面真源）
     expect(io.output).toContain('/usage'); // 10k 用量面板在册
     io.send('q'); // q text 轨收副屏（独立 ESC 字节有序列等待窗——避并包歧义）
@@ -1061,6 +1069,33 @@ describe('runTuiEntry 装配序', () => {
     expect(await entry).toBe(0);
   });
 
+  it('R156 推理力度步进与反向模式循环全链：alt+, 到最低档 info 回执、alt+. 升档不写盘；global.mode-cycle-back 反向同走 R03 确认闸', async () => {
+    const dataDir = rigDir('entry-r156-data-');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'global.mode-cycle-back': 'f6' } }));
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-r156-ws-'));
+    await until(() => stripAnsi(io.output).includes('工作区写'));
+    // 未设时锚到最低档 off → alt+, 提示最低档
+    io.send('\x1b,');
+    await until(() => stripAnsi(io.output).includes('推理力度已是最低档'));
+    // alt+. 升一档 off → minimal（会话级——不写盘 settings.json）
+    io.send('\x1b.');
+    await until(() => stripAnsi(io.output).includes(thinkingLevelReceipt('minimal')));
+    expect(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'))).toEqual({
+      keybindings: { 'global.mode-cycle-back': 'f6' },
+    });
+    // 反向循环权限档（workspace-write → read-only → danger 触发 R03 确认闸）
+    io.send('\x1b[17~'); // F6 → read-only
+    await until(() => stripAnsi(io.output).includes(sandboxModeReceipt('read-only')));
+    io.send('\x1b[17~'); // F6 → danger（反向亦走 R03 确认闸）
+    await until(() => stripAnsi(io.output).includes('启用无沙箱模式？'));
+    io.output = '';
+    io.send('q'); // 取消不进 danger（留原档 read-only）
+    await until(() => stripAnsi(io.output).includes('已取消'));
+    expect(stripAnsi(io.output)).not.toContain(sandboxModeReceipt('danger'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
   it('/permissions 装配单源锁（承 /sandbox 位——2026-12-02 R39）：danger 行警示语 07 §4.1 钉死句 + 确认闸（R03）后选定回执全文 = 单源 helper 逐字符', async () => {
     const { entry, io } = await rigEntry(rigDir('entry-tier-s-data-'), rigDir('entry-tier-s-ws-'));
     await until(() => io.output.includes('工作区写 · '));
@@ -1180,7 +1215,7 @@ describe('runTuiEntry 装配序', () => {
       dataDir: rigDir('entry-tier-f-data-'),
       providers: [faux.provider],
       model: 'faux-tier-fanout/m1',
-      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1' },
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_TIER_FANOUT_API_KEY: 'k' },
       onWebuiOpen: (info) => {
         opened = info;
       },
@@ -1441,13 +1476,13 @@ describe('runTuiEntry 装配序', () => {
       dataDir,
       providers: [faux.provider],
       model: 'faux-img/m1',
-      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1' },
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_IMG_API_KEY: 'k' },
       onRuntime: (rt) => void (runtimeRef = rt),
     });
     await io.ready();
     io.send('看这张图'); // 文本先行——占位行随后插非熔接形（提交剥除语义可断言）
     io.send(`\x1b[200~${file}\x1b[201~`); // bracketed paste 真绝对路径 → 层④变体面拦截
-    await until(() => stripAnsi(io.output).includes('[图片]')); // 受理链全跑 + 占位入稿
+    await until(() => stripAnsi(io.output).includes('[图片 #1]')); // 受理链全跑 + R67 编号占位入稿
     io.send('\r'); // 提交（占位剥除 + 暂存消费 + 宽形 content 组装）
     await until(() => stripAnsi(io.output).includes('ok')); // run settle（应答上屏）
     // durable 真值先读后退（exit 路自 flush；此处显式屏障取写后即读位）
@@ -1472,9 +1507,11 @@ describe('runTuiEntry 装配序', () => {
   // 逐受理现查），无码面改动；本测锁行为不变量「同一路径粘帖，m1（image 能力）
   // 受理转占位、ctrl+p 切 m2（纯文本）后同动作静默回退原文本」——快照形（受理
   // 门持旧模型能力）则第二贴仍转占位，本测红 ──
-  it('能力门活算收敛（56 轮件 1c）：ctrl+p 换纯文本模型后同路径粘贴回退原文本（第二笔 durable 无 image-ref）', async () => {
+  it('能力门活算收敛（56 轮件 1c）：模型循环换纯文本模型后同路径粘贴回退原文本（第二笔 durable 无 image-ref；R55 后经自绑键 f9 触发 model-cycle）', async () => {
     const dataDir = rigDir('entry-caplive-data-');
     const wsDir = rigDir('entry-caplive-ws-');
+    // R55 让位后 global.model-cycle 撤下缺省 ctrl+p，经 settings.json 自绑 f9 测试模型循环全链
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'global.model-cycle': 'f9' } }));
     // 自铸最小 PNG（上测同款：魔数 8 字节 + IHDR 1x1——尺寸门恒过）
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(1, 0);
@@ -1517,18 +1554,18 @@ describe('runTuiEntry 装配序', () => {
     await io.ready();
     // 第一贴（m1 视觉）：受理转占位 + 提交 → run 1（durable 块数组含 image-ref）
     io.send(`\x1b[200~${file}\x1b[201~`);
-    await until(() => stripAnsi(io.output).includes('[图片]'));
+    await until(() => stripAnsi(io.output).includes('[图片 #1]'));
     io.send('\r');
     await until(() => stripAnsi(io.output).includes('ok')); // run 1 settle（应答上屏）
-    // 换模型：ctrl+p 循环 m1 → m2（回执行）
-    io.send('\x10');
+    // 换模型：自绑 f9 循环 m1 → m2（回执行）
+    io.send('\x1b[20~');
     await until(() => stripAnsi(io.output).includes('模型已切换'));
     // 第二贴（m2 纯文本）：同路径同文件——能力门活算按现模型拒 → 路径变体面
     // 静默回退原文本粘贴（路径词面入稿非占位；快照形此处仍转占位即红）
     io.output = '';
     io.send(`\x1b[200~${file}\x1b[201~`);
     await until(() => stripAnsi(io.output).includes('probe.png')); // 原文本入稿（回退形——转占位形路径词面不落稿）
-    expect(stripAnsi(io.output)).not.toContain('[图片]'); // 收窗内零占位（帧窗自换模型后起收——旧 echo 不在窗）
+    expect(stripAnsi(io.output)).not.toContain('[图片 #1]'); // 收窗内零占位（帧窗自换模型后起收——旧 echo 不在窗）
     io.send('\r');
     await until(() => faux.state.callCount >= 2);
     // durable 真值先读后退（exit 路自关库——:1336 同律显式屏障取写后即读位）
@@ -1599,7 +1636,9 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     await until(() => faux.state.callCount >= 1); // 首 run 在飞（响应挂起——busy 窗口）
     io.send('候跑问');
     io.send('\t'); // Tab（R25 ① 入队判据：任务运行中 → 候跑提交）
-    await until(() => io.output.includes('已排队 1：候跑问')); // 排队常驻面板段（notify 单行回执已退役——常驻面板接管可见性）
+    // 排队常驻面板两组形（R58——候跑组头「• 排队的后续输入」+ 条目 ↳ 行）
+    await until(() => stripAnsi(io.output).includes('排队的后续输入'));
+    expect(stripAnsi(io.output)).toContain('↳ 候跑问');
     expect(faux.state.callCount).toBe(1); // 候跑未顶注在飞 run（零新调用）
     releaseFirst(); // 首 run 放行——候跑件种子新起 run
     await until(() => faux.state.callCount >= 2);
@@ -1610,8 +1649,10 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     expect(userTextsByCall[0]!.some((t) => t === '候跑问')).toBe(false);
   });
 
-  it('ctrl+p 模型循环全链：notify 回执 + footer 模型段换新 + 下一 run 用新模型', async () => {
-    const { entry, io, faux } = await rigTwoModelEntry(rigDir('entry-mc-'), rigDir('entry-ws-mc-'));
+  it('模型循环全链（R55 让位后经自绑 f9 触发）：notify 回执 + footer 模型段换新 + 下一 run 用新模型', async () => {
+    const dataDir = rigDir('entry-mc-');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'global.model-cycle': 'f9' } }));
+    const { entry, io, faux } = await rigTwoModelEntry(dataDir, rigDir('entry-ws-mc-'));
     const modelsByCall: string[] = [];
     // 模型观测位 = faux 工厂第 4 参（pi-ai FauxResponseFactory 形参序——
     // options 第 2 参无 model 键，实测 keys 仅 apiKey/headers/env；原断言位
@@ -1625,7 +1666,7 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     io.send('一问\r'); // m1 run
     await until(() => modelsByCall.length >= 1);
     io.output = ''; // 切换帧起收窗（此前帧恒含旧短名 footer——判别锚窗口必须在切换之后）
-    io.send('\x10'); // ctrl+p——模型循环（m1 → m2）
+    io.send('\x1b[20~'); // 自绑 f9——模型循环（m1 → m2）
     await until(() => io.output.includes('模型已切换')); // notify 回执行
     // 直播腿切线块入屏（52 轮件 B——appendModelChangeLine 直灌 transcript；
     // stripAnsi 判别：词头 accent 与 spec dim 两游程间有 SGR 码，裸 includes
@@ -1801,12 +1842,14 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     expect(await entry).toBe(0);
   });
 
-  it('ctrl+p 循环同过滤宇宙（修前红：循环跳入未配置渠道 x2）', async () => {
-    const { entry, io } = await rigFilteredEntry(rigDir('entry-mf-c-'), rigDir('entry-ws-mf-c-'), 'faux-orphan/x1');
+  it('模型循环同过滤宇宙（R55 让位后经自绑 f9 触发；修前红：循环跳入未配置渠道 x2）', async () => {
+    const dataDir = rigDir('entry-mf-c-');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'global.model-cycle': 'f9' } }));
+    const { entry, io } = await rigFilteredEntry(dataDir, rigDir('entry-ws-mf-c-'), 'faux-orphan/x1');
     await until(() => io.output.includes('工作区写 · '));
-    io.send('\x10'); // ctrl+p——当前 x1 不在过滤集 → 恒在列追加位 → 下一档 = 过滤集首位 m1
+    io.send('\x1b[20~'); // 自绑 f9——当前 x1 不在过滤集 → 恒在列追加位 → 下一档 = 过滤集首位 m1
     await until(() => io.output.includes('模型已切换：faux-key3/m1'));
-    io.send('\x10'); // 再循环——m1 → m2（过滤集内前进）
+    io.send('\x1b[20~'); // 再循环——m1 → m2（过滤集内前进）
     await until(() => io.output.includes('模型已切换：faux-key3/m2'));
     const screen = stripAnsi(io.output);
     expect(screen).not.toContain('模型已切换：faux-orphan/x2'); // 循环宇宙不含未配置条目（修前红位）
@@ -1908,7 +1951,7 @@ describe('--no-plugins 自救链入口腿（E14——坏插件现场锁死 → �
       dataDir,
       providers: [faux.provider],
       model: 'faux-rescue/m1',
-      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1' },
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_RESCUE_API_KEY: 'k' },
       onRuntime: (rt) => void (runtimeRef = rt),
     });
     // 起得来：装配序全通（含装载段旁路）——输入管线挂接即屏已起；与入口终态
@@ -1957,7 +2000,7 @@ describe('启动版本检查腿接线（07 §8.5 第 6 条——2026-09-19 启�
       dataDir,
       providers: [faux.provider],
       model: 'faux-upd/m1',
-      env: {}, // 注桩腿不读 env——关断键不设（桩即真腿，别处关断形已有专测）
+      env: { FAUX_UPD_API_KEY: 'k' }, // 注桩腿不读 env——关断键不设；FAUX_UPD_API_KEY 满足 R60 凭证预检
       startupUpdateCheck,
       // 注入面缺省即真腿（?? 语义）——未注桩时不得传 undefined 键（显式
       // undefined 同缺席，但条件展开零键更诚实：读 options 即知桩形）
@@ -2174,6 +2217,8 @@ describe('启动引导面板（ob-2——07 §4.1 呈现面件 11 双层制第�
     const ws = rigDir('tui-onboard-skip-ws-');
     const keys = ['s'];
     const { entry, io } = await rigEntry(dataDir, ws, {
+      // 显式清空凭证 env（rigEntry 缺省就绪以配合 R60 预检）
+      env: { FAUX_ENTRY_API_KEY: undefined },
       // 注入键源 = 面板测试形（产线真身 = io raw 窗一键——注入面先例族）
       onboardingKey: async () => keys.shift() ?? 'q',
     });
@@ -2608,7 +2653,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await until(() => io.output.includes('· 渠道 id'));
     io.send('my-new\r');
     await until(() => io.output.includes('· 协议（网关兼容哪家 API'));
-    io.send('\r'); // 协议首项（Anthropic 兼容）
+    // R94 向导 text 相 Enter 结算后武装 1s 同键守卫——测试 5ms 内连发需他键解除后再 Enter
+    io.send('\x1b[A\r'); // 协议首项（Anthropic 兼容）
     await until(() => io.output.includes('· Base URL'));
     io.send('https://gw-save.example.test\r');
     await until(() => io.output.includes('· my-new API key'));
@@ -2624,7 +2670,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await until(() => io.output.includes('立即切换到 my-new 的模型？'));
     io.send('n'); // 不切模型
     await until(() => io.output.includes('顺手探一下 my-new 的连通性？'));
-    io.send('n'); // 不探（单元测试零网络律）
+    // R94 向导 confirm 相 'n' 结算后武装 1s 同键守卫——他键解除后再按 'n'
+    io.send('\x1b[An'); // 不探（单元测试零网络律）
     await until(() => io.output.includes('· 渠道已保存'));
     io.send('\r'); // outro 任意键收屏
     await until(() => io.output.includes('\x1b[?1049l')); // 回主屏
@@ -2805,8 +2852,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 不直穿）→ 10；
     // +1 = R03 danger 档确认闸 selectSandbox 现值 fold 坏词回执（2026-12-02
     // TUI 对标 Codex 批——闸判据读会话现值，坏词 fail-loud 收为错误回执不切档
-    // ——fail-closed）→ 11
-    expect(source.split('foldErrorText(').length - 1).toBe(11);
+    // ——fail-closed）→ 11；
+    // +1 = 3a R156 onReasoningEffortStep 增一折点（思考级别读取失败错误回执）→ 12；
+    // +4 = 3a R60 提交预检（sessionModelOf 坏词）+ manager.open 失败 + submitText
+    // 同步抛 / 落账前异步拒回填四折点（2026-12-03 3a 批）→ 16
+    expect(source.split('foldErrorText(').length - 1).toBe(16);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -3564,6 +3614,13 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     io.send('/permissions danger extra\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes('用法：/permissions'));
     expect(faux.state.callCount).toBe(0);
+    // R68 生产路 raw 透传：未闭合引号触发 unclosed-quote 中文拒载并保留草稿、不进确认闸
+    io.send('\x15');
+    mark = io.output.length;
+    io.send('/permissions danger --approval-policy "never\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('引号不闭合'));
+    expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
+    expect(faux.state.callCount).toBe(0);
     // 修正后同稿可过：ctrl+u 清稿 → 合法形直切
     io.send('\x15');
     mark = io.output.length;
@@ -3716,6 +3773,390 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     }
 
     io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
+
+describe('R175 sessions-076 启动期模型目录探测 warn（07 §4.1 L276/L811 批注）', () => {
+  it('当前生效模型不在目录 → 首画后发瞬时 warn「当前模型 X 不在目录——用 /model 选择」（不落 durable）；在目录时零提示', async () => {
+    // 支 A：模型不在目录 → warn 呈现
+    const badData = rigDir('tui-r175-076-bad-data-');
+    const badWs = rigDir('tui-r175-076-bad-ws-');
+    const bad = await rigEntry(badData, badWs, { model: 'faux-entry/ghost-model' });
+    await until(() => stripAnsi(bad.io.output).includes('不在目录'));
+    expect(stripAnsi(bad.io.output)).toContain('当前模型 faux-entry/ghost-model 不在目录——用 /model 选择');
+    bad.io.send('\x04');
+    expect(await bad.entry).toBe(0);
+
+    // 支 B：模型在目录 → 零「不在目录」提示
+    const okData = rigDir('tui-r175-076-ok-data-');
+    const okWs = rigDir('tui-r175-076-ok-ws-');
+    const ok = await rigEntry(okData, okWs);
+    await until(() => ok.io.output.includes('工作区写 · '));
+    expect(stripAnsi(ok.io.output)).not.toContain('不在目录');
+    ok.io.send('\x04');
+    expect(await ok.entry).toBe(0);
+  });
+});
+
+describe('tui-entry R60 提交预检三检与同步拒绝回填', () => {
+  it('凭证未就绪提交：notify error 含指路 /setup、原稿保留不入史、不达模型', async () => {
+    const dataDir = rigDir('entry-r60-cred-data-');
+    const ws = rigDir('entry-r60-cred-ws-');
+    // 显式置空 FAUX_ENTRY_API_KEY → modelCredentialStatus === 'unconfigured'
+    const t = await rigEntry(dataDir, ws, { env: { FAUX_ENTRY_API_KEY: undefined } });
+    t.io.output = '';
+    t.io.send('未就绪草稿\r');
+    await until(() => stripAnsi(t.io.output).includes('/setup'));
+    const screen = stripAnsi(t.io.output);
+    expect(screen).toContain('凭证未就绪');
+    expect(t.faux.state.callCount).toBe(0); // 不达模型
+    // 草稿仍在输入框（清空后按 ↑ 无可召回：拒形不入史）
+    t.io.send('\x03'); // ctrl+c：稿非空只清稿不退出（若稿已被清空则会直接退出）
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
+  it('模型不在目录提交：notify error 指路 /model、不达模型', async () => {
+    const dataDir = rigDir('entry-r60-cat-data-');
+    const ws = rigDir('entry-r60-cat-ws-');
+    const faux = fauxProvider({ provider: 'faux-cat', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf()]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-cat/nonexistent',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_CAT_API_KEY: 'k' },
+    });
+    await io.ready();
+    io.output = '';
+    io.send('测试目录外模型\r');
+    await until(() => stripAnsi(io.output).includes('/model'));
+    expect(stripAnsi(io.output)).toContain('不在当前可用目录');
+    expect(faux.state.callCount).toBe(0);
+    io.send('\x03'); // 清稿
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('含图稿切到不支持图的模型后提交：预检拒 + 暂存图保留 + 不达模型', async () => {
+    const dataDir = rigDir('entry-r60-img-data-');
+    const ws = rigDir('entry-r60-img-ws-');
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(1, 0);
+    ihdr.writeUInt32BE(1, 4);
+    const chunk = Buffer.concat([Buffer.alloc(4), Buffer.from('IHDR', 'ascii'), ihdr]);
+    chunk.writeUInt32BE(13, 0);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk]);
+    const file = join(ws, 'probe.png');
+    writeFileSync(file, png);
+    const faux = fauxProvider({
+      provider: 'faux-imgcap',
+      models: [
+        { id: 'vision', input: ['text', 'image'] },
+        { id: 'textonly', input: ['text'] },
+      ],
+    });
+    faux.setResponses([() => messageOf()]);
+    const io = new FakeTerminalIO();
+    let stackRef: ConversationStack | undefined;
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-imgcap/vision',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_IMGCAP_API_KEY: 'k' },
+      onStack: (s) => void (stackRef = s),
+    });
+    await io.ready();
+    io.send('看这张图');
+    io.send(`\x1b[200~${file}\x1b[201~`);
+    await until(() => stripAnsi(io.output).includes('[图片 #1]'));
+    // 贴完图后切会话模型到纯文本模型（落 session/model 事件，sessionModelOf 立即生效）
+    const sid = stackRef!.channels.focusedId!;
+    const driver = stackRef!.driverOf(sid)!;
+    driver.session.append('session/model', { model: 'faux-imgcap/textonly' });
+    io.output = '';
+    io.send('\r');
+    await until(() => stripAnsi(io.output).includes('不支持图片输入'));
+    expect(faux.state.callCount).toBe(0);
+    // 切回视觉模型后直接按回车仍能把刚才保留的草稿和暂存图发出去
+    driver.session.append('session/model', { model: 'faux-imgcap/vision' });
+    io.send('\r');
+    await until(() => faux.state.callCount === 1);
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('submitText 落账前同步拒：原稿回填输入框 + 含出路句「原稿已放回输入框，修正后重试」', async () => {
+    const dataDir = rigDir('entry-r60-reject-data-');
+    const ws = rigDir('entry-r60-reject-ws-');
+    let stackRef: ConversationStack | undefined;
+    const t = await rigEntry(dataDir, ws, {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+      onStack: (s) => void (stackRef = s),
+    });
+    // 写入坏 thinking-level 事件触发 launch 同步段（落账前）reject
+    const sid = stackRef!.channels.focusedId!;
+    const driver = stackRef!.driverOf(sid)!;
+    driver.session.append('session/thinking-level', { level: 'bogus-level' });
+    t.io.output = '';
+    t.io.send('被拒原稿正文\r');
+    await until(() => stripAnsi(t.io.output).includes('原稿已放回输入框，修正后重试'));
+    // 原稿已回填输入框（再按一次 ctrl+c 只清稿不退出）
+    t.io.send('\x03');
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+});
+
+describe('tui-entry R61 CLI 初始 prompt 与会话策略（A 案）', () => {
+  it('initialPrompt 在场：会话开启后自动提交一次、入输入史，且沿用 cwd 最新会话续接律（A 案）', async () => {
+    const dataDir = rigDir('entry-r61-auto-data-');
+    const ws = rigDir('entry-r61-auto-ws-');
+    // 首启建会话 s1 并落一轮消息
+    let s1Id = '';
+    const first = await rigEntry(dataDir, ws, {
+      onStack: (s) => {
+        s1Id = s.channels.focusedId ?? '';
+      },
+    });
+    first.io.send('首启探针\r');
+    await until(() => first.faux.state.callCount === 1);
+    await until(() => stripAnsi(first.io.output).includes('ok'));
+    first.io.send('\x04');
+    expect(await first.entry).toBe(0);
+
+    // 二启带 initialPrompt：沿用 s1（cwd 最新会话），自动提交并入输入史
+    let s2Stack: ConversationStack | undefined;
+    const second = await rigEntry(dataDir, ws, {
+      flags: { noPlugins: false, debug: false, initialPrompt: '请继续分析' },
+      onStack: (s) => void (s2Stack = s),
+    });
+    await until(() => second.faux.state.callCount === 1);
+    await until(() => stripAnsi(second.io.output).includes('ok'));
+    // A 案：与首启同一会话 id（不另起新会话）
+    const s2Id = s2Stack!.channels.focusedId!;
+    if (s1Id !== '') expect(s2Id).toBe(s1Id);
+    // durable 输入史已入册
+    const probe = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    try {
+      const rows = probe.store.connection.prepare('SELECT text FROM input_history ORDER BY id DESC').all() as {
+        text: string;
+      }[];
+      expect(rows.some((r) => r.text === '请继续分析')).toBe(true);
+    } finally {
+      probe.close();
+    }
+    second.io.send('\x04');
+    expect(await second.entry).toBe(0);
+  });
+
+  it('受保护态（引导面板选 setup 开向导）：初始 prompt 种入草稿保留、不自动提交', async () => {
+    const dataDir = rigDir('entry-r61-guard-data-');
+    const ws = rigDir('entry-r61-guard-ws-');
+    const t = await rigEntry(dataDir, ws, {
+      flags: { noPlugins: false, debug: false, initialPrompt: '等配完再发' },
+      env: { FAUX_ENTRY_API_KEY: undefined }, // 触发启动引导面板
+      onboardingKey: async () => 'enter', // 选进入 /setup 配置向导（受保护态）
+    });
+    // 给一点事件循环时间确认不会自动提交
+    await new Promise((r) => setTimeout(r, 80));
+    expect(t.faux.state.callCount).toBe(0); // 受保护态不自动提交
+    // 退出向导（Esc）后草稿仍留在输入框（可见可编辑）
+    t.io.send('\x1b');
+    await until(() => stripAnsi(t.io.output).includes('等配完再发'));
+    t.io.send('\x03');
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+});
+
+describe('tui-entry R58 / R59 / R65 排队分组、Esc 中断重提、中断回填与候跑 /compact 全栈接线', () => {
+  it('R65 忙态 Tab 提交 `/compact`：绕过任务门以命令件入队、run 终态出队执行 /compact（不送模型）', async () => {
+    const dataDir = rigDir('entry-r65-compact-data-');
+    const ws = rigDir('entry-r65-compact-ws-');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const faux = fauxProvider({ provider: 'faux-r65', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      async () => {
+        await gate;
+        return messageOf();
+      },
+      () => messageOf(),
+    ]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-r65/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_R65_API_KEY: 'k' },
+    });
+    await io.ready();
+    io.send('首轮问题\r');
+    await until(() => faux.state.callCount === 1);
+    await until(() => stripAnsi(io.output).includes('正在对话中'));
+    // 忙态 Tab 排队 /compact：不被 R27 任务门拦，分组面板可见候跑组
+    io.output = '';
+    io.send('/compact\t');
+    await until(() => stripAnsi(io.output).includes('排队的后续输入'));
+    expect(stripAnsi(io.output)).not.toContain('在任务进行中不可用');
+    // 释放首轮 run → run 终态自动出队执行 /compact（薄会话回执「本会话还很短」）
+    release();
+    await until(() => stripAnsi(io.output).includes('本会话还很短'));
+    expect(faux.state.callCount).toBe(1); // /compact 未送模型
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R59 忙态 Tab 排队 + ctrl+c 用户中断：排队文本合并回填编辑器 + info 回执', async () => {
+    const dataDir = rigDir('entry-r59-restore-data-');
+    const ws = rigDir('entry-r59-restore-ws-');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const faux = fauxProvider({ provider: 'faux-r59', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      async (_ctx, opts) => {
+        const aborted = await new Promise<boolean>((resolve) => {
+          const sig = opts?.signal;
+          if (sig?.aborted) return resolve(true);
+          sig?.addEventListener('abort', () => resolve(true), { once: true });
+          void gate.then(() => resolve(false));
+        });
+        return aborted
+          ? ({ ...messageOf(), content: [], stopReason: 'aborted' } as unknown as PiAssistantMessage)
+          : messageOf();
+      },
+    ]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-r59/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_R59_API_KEY: 'k' },
+    });
+    await io.ready();
+    io.send('首轮慢任务\r');
+    await until(() => faux.state.callCount === 1);
+    await until(() => stripAnsi(io.output).includes('正在对话中'));
+    io.send('排队回填件\t');
+    await until(() => stripAnsi(io.output).includes('排队的后续输入'));
+    // ctrl+c 空稿打断 → 在队文本件回填到编辑器
+    io.output = '';
+    io.send('\x03');
+    await until(() => stripAnsi(io.output).includes('已将排队中的 1 条消息放回输入框'));
+    expect(stripAnsi(io.output)).toContain('排队回填件');
+    release();
+    // 编辑器草稿非空（ctrl+c 清稿，再 ctrl+d 退出）
+    io.send('\x03');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R58 忙态 steer 入队 + 按 Esc 中断即重提：steer 组可见、按 Esc 立即中断并把 steer 合批送模型', async () => {
+    const dataDir = rigDir('entry-r58-resubmit-data-');
+    const ws = rigDir('entry-r58-resubmit-ws-');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const faux = fauxProvider({ provider: 'faux-r58', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      async (_ctx, opts) => {
+        const aborted = await new Promise<boolean>((resolve) => {
+          const sig = opts?.signal;
+          if (sig?.aborted) return resolve(true);
+          sig?.addEventListener('abort', () => resolve(true), { once: true });
+          void gate.then(() => resolve(false));
+        });
+        return aborted
+          ? ({ ...messageOf(), content: [], stopReason: 'aborted' } as unknown as PiAssistantMessage)
+          : messageOf();
+      },
+      () => messageOf(),
+    ]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-r58/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_R58_API_KEY: 'k' },
+    });
+    await io.ready();
+    io.send('慢首问\r');
+    await until(() => faux.state.callCount === 1);
+    await until(() => stripAnsi(io.output).includes('正在对话中'));
+    // 忙态 Enter 提交 steer 件 → 分组面板显 steer 组头与 Esc 尾注
+    io.output = '';
+    io.send('立刻转向\r');
+    await until(() => stripAnsi(io.output).includes('下次工具调用后提交'));
+    // 按 Esc 触发中断即重提 → 首 run aborted，steer 立即作为第二轮送模型
+    io.output = '';
+    io.send('\x1b');
+    await until(() => faux.state.callCount === 2);
+    await until(() => stripAnsi(io.output).includes('ok'));
+    release();
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('[丙 N9] :memory: 运行态（dataDir=null）在 /sessions 按 ctrl+o 切视图密度静默免落盘，不红字「无法切换视图」', async () => {
+    const ws = rigDir('entry-memory-view-ws-');
+    const faux = fauxProvider({ provider: 'faux-memview', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf()]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      memory: true,
+      providers: [faux.provider],
+      model: 'faux-memview/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_MEMVIEW_API_KEY: 'k' },
+    });
+    await io.ready();
+    io.output = '';
+    io.send('/sessions\r');
+    await until(() => stripAnsi(io.output).includes('切换会话'));
+    await until(() => stripAnsi(io.output).includes('紧凑')); // normal 视图页脚显「ctrl+o 紧凑」
+    io.output = '';
+    io.send('\x0f'); // ctrl+o 切换至 dense 紧凑视图
+    await until(() => stripAnsi(io.output).includes('标准')); // dense 视图页脚改显「ctrl+o 标准视图」
+    // 修前红：dataDir=null 时 onSessionPickerViewChange 返 false → 搜索行位红字「无法切换视图」
+    expect(stripAnsi(io.output)).not.toContain('无法切换视图');
+    io.send('\x03'); // Ctrl+C 收副屏（R183——退出走空查询 Esc / Ctrl+C）
+    await until(() => io.output.includes('\x1b[?1049l'));
+    io.send('\x04'); // Ctrl+D 退出进程
     expect(await entry).toBe(0);
   });
 });

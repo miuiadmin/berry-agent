@@ -47,16 +47,23 @@ export interface AutocompleteCompleterDeps {
   readonly query: CompleterQuery;
   /** 结果回调（错序 / 取消后的交付不达此——backend 接弹层落位 + 重绘） */
   readonly onResult: (result: AutocompleteResult | null) => void;
+  /**
+   * 等待态供数（R51——2026-12-03 规范先行批 3a）：fire 时 outcome 为异步源即调，
+   * 返回非 null 则先交付该 `pending: true` 占位结果（弹层显「加载中…」）；缺席 =
+   * 无等待态（同步源 / 测试 rig 零扰动）。参数位与 `$` 歧义形由供数位自行判 null。
+   */
+  readonly pendingResult?: () => AutocompleteResult | null;
   /** 定时器注入（缺席 = 立即发——同步单测语义） */
   readonly schedule?: (fn: () => void, ms: number) => unknown;
   /** 取消调度（与 schedule 配对） */
   readonly cancelSchedule?: (handle: unknown) => void;
 }
 
-/** 补全防抖调度器：request 防抖尾沿 / cancel 全收 / 错序丢弃 */
+/** 补全防抖调度器：request 防抖尾沿 / cancel 全收 / 错序丢弃 + 等待态先交付 */
 export class AutocompleteCompleter {
   private readonly query: CompleterQuery;
   private readonly onResultCb: (result: AutocompleteResult | null) => void;
+  private readonly pendingOf: (() => AutocompleteResult | null) | undefined;
   private readonly schedule: ((fn: () => void, ms: number) => unknown) | undefined;
   private readonly cancelFn: ((handle: unknown) => void) | undefined;
   private handle: unknown = null;
@@ -67,6 +74,7 @@ export class AutocompleteCompleter {
   constructor(deps: AutocompleteCompleterDeps) {
     this.query = deps.query;
     this.onResultCb = deps.onResult;
+    this.pendingOf = deps.pendingResult;
     this.schedule = deps.schedule;
     this.cancelFn = deps.cancelSchedule;
   }
@@ -113,6 +121,12 @@ export class AutocompleteCompleter {
       return; // 源同步抛错——静默退场（补全失败不呈报不打断输入）
     }
     if (isThenable(outcome)) {
+      // 等待态（R51）：异步源在途——先交付 pending 占位（弹层「加载中…」），
+      // 占位亦受同一 request id 错序对拍保护（下一轮 request 自增即作废本轮续链）
+      if (this.pendingOf !== undefined) {
+        const pending = this.pendingOf();
+        if (pending !== null) this.onResultCb(pending);
+      }
       void outcome.then(
         (result) => {
           if (id === this.reqId && this.controller === controller) {

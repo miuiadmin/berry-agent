@@ -230,7 +230,7 @@ describe('renderSessionMarkdown 拼装单源', () => {
     expect(markdown).toContain('（图像块——不落导出正文）');
   });
 
-  it('user 图块降「[图片]」占位行（03 §10.4 剪贴板附件批注⑦——image/image-ref 每块一行、图序按块序交织；修前红锚 = 现状静默丢图）', () => {
+  it('user 图块降「[图片 #N]」占位行（03 §10.4 剪贴板附件批注⑦ + 07 §4.1 L194 R67 编号形——image/image-ref 每块一行、编号 = 该消息图序、与文本行按块序交织；修前红锚 = 旧词面无号）', () => {
     const markdown = renderSessionMarkdown({
       events: [
         evt(0, 'turn/start'),
@@ -247,13 +247,15 @@ describe('renderSessionMarkdown 拼装单源', () => {
       meta: { sessionId: 's-img' },
       now: NOW,
     });
-    // 三图 = 三行占位（每块一行、图序保留——占位独占一行不与文本粘连）
-    expect(markdown.split('\n').filter((line) => line === '[图片]')).toHaveLength(3);
+    // 三图 = 三行编号占位（每块一行、图序保留——占位独占一行不与文本粘连）
+    expect(
+      markdown.split('\n').filter((line) => line === '[图片 #1]' || line === '[图片 #2]' || line === '[图片 #3]'),
+    ).toHaveLength(3);
     // 图序与文本行序按 content 块序交织（修前红锚：textOf 只取 text 块 → 零占位行）
     const iText1 = markdown.indexOf('帮我看看这几张截图');
-    const iImg1 = markdown.indexOf('[图片]');
+    const iImg1 = markdown.indexOf('[图片 #1]');
     const iText2 = markdown.indexOf('第三张在这段后面');
-    const iImg3 = markdown.lastIndexOf('[图片]');
+    const iImg3 = markdown.lastIndexOf('[图片 #3]');
     expect(iText1).toBeLessThan(iImg1);
     expect(iImg1).toBeLessThan(iText2);
     expect(iText2).toBeLessThan(iImg3);
@@ -546,7 +548,7 @@ describe('lastResponseMarkdownOf 末条 assistant 正文（挖掘 36 轮批 [2]�
     expect(lastResponseMarkdownOf(messages)).toBe('真回复'); // 非标准消息不入账
   });
 
-  it('图块占位：image/image-ref 块降「[图片]」占位行（text 段 \n\n 连接）', () => {
+  it('图块占位：image/image-ref 块降「[图片 #N]」占位行（text 段 \\n\\n 连接）', () => {
     const messages: AgentMessage[] = [
       assistant([
         { type: 'text', text: '看这张图' },
@@ -555,7 +557,7 @@ describe('lastResponseMarkdownOf 末条 assistant 正文（挖掘 36 轮批 [2]�
         { type: 'text', text: '以及上面两张' },
       ]),
     ];
-    expect(lastResponseMarkdownOf(messages)).toBe('看这张图\n\n[图片]\n\n[图片]\n\n以及上面两张');
+    expect(lastResponseMarkdownOf(messages)).toBe('看这张图\n\n[图片 #1]\n\n[图片 #2]\n\n以及上面两张');
   });
 
   it('ANSI 消毒：逃逸序列与控制字节剥除（终端外载体消毒律——剪贴板与导出文件同险面）', () => {

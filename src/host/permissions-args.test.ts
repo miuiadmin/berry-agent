@@ -41,6 +41,17 @@ describe('parsePermissionsArgs——合法形', () => {
       value: { tier: 'workspace-write', policy: 'ask' },
     });
   });
+
+  it('R68 共享分词器接入：--approval-policy <值> 空格形与 = 形等值；支持原始串入参', () => {
+    expect(parsePermissionsArgs(['danger', '--approval-policy', 'never'])).toEqual({
+      ok: true,
+      value: { tier: 'danger', policy: 'never' },
+    });
+    expect(parsePermissionsArgs('danger --approval-policy="never"')).toEqual({
+      ok: true,
+      value: { tier: 'danger', policy: 'never' },
+    });
+  });
 });
 
 describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法行）', () => {
@@ -86,6 +97,15 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
 
   it('大写档位词不匹配（档位词 = 机器面枚举字面，大小写敏感——不猜不归一）', () => {
     expect(parsePermissionsArgs(['Danger']).ok).toBe(false);
+  });
+
+  it('R68 原始串入参引号不闭合命中 unclosed-quote 中文拒载并附用法行（D-4）', () => {
+    const out = parsePermissionsArgs('danger --approval-policy "never');
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.message).toContain('引号不闭合');
+      expect(out.message).toContain(PERMISSIONS_USAGE);
+    }
   });
 });
 

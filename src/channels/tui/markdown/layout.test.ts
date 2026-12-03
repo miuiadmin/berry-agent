@@ -2,9 +2,17 @@
  * layout 件测试（折行布局算术——禁则/消毒与 width 件三引擎同律锁）。
  */
 import { describe, expect, it } from 'vitest';
-import { wrapText } from '../../engine/index.js';
+import { stringWidth, wrapText } from '../../engine/index.js';
 import { DEFAULT_THEME } from '../theme/index.js';
-import { layoutParts, layoutPlain, layoutSpans, rowWidth, spansWidth, type StyledGrapheme } from './layout.js';
+import {
+  layoutParts,
+  layoutPlain,
+  layoutSpans,
+  prefixCells,
+  rowWidth,
+  spansWidth,
+  type StyledGrapheme,
+} from './layout.js';
 import { MarkdownDoc } from './markdown.js';
 
 /** 行集 → 纯串数组（断言辅助——字素行拼接回字符串对拍 wrapText 同律） */
@@ -49,10 +57,41 @@ describe('CJK 折行禁则（kinsoku——与 wrapText 同律）', () => {
 });
 
 describe('控制字符消毒（sanitizeDisplayText 同源）', () => {
-  it('tab 展开 2 空格 / CR 剥除 / ESC 序列剥除', () => {
-    expect(joined(layoutPlain('a\tb', 8))).toEqual(['a  b']);
+  it('tab 缺省保留入行集（R121——8 列停靠行 aware）/ CR 剥除 / ESC 序列剥除', () => {
+    // 修前红：展开两空格 'a  b'——2026-12-03 R121 翻档：`\t` 字素原样入行集，宽度账行 aware
+    expect(joined(layoutPlain('a\tb', 12))).toEqual(['a\tb']);
+    expect(rowWidth(layoutPlain('a\tb', 12)[0]!)).toBe(9); // a@0、tab→8、b@8 → 9
     expect(joined(layoutPlain('a\rb', 8))).toEqual(['ab']);
     expect(joined(layoutPlain('x\x1b[31my\x1b[0m', 8))).toEqual(['xy']);
+  });
+});
+
+describe('R121 tab 8 列停靠——layoutParts 行 aware（startColumn 承接 gutter；三引擎同律）', () => {
+  it('startColumn 承接 gutter：起列 2 下 tab@2 推到 8（advance 6）——行宽账与 wrapText 同律', () => {
+    // bullet 槽 `• ` 前缀下内容 'ab\tc'：ab@2-3、tab@4 → 8、c@8（相对起列宽 7）；
+    // 前缀拼装后整行自列 0 计宽 = 9（rowWidth 行 aware——与终端展开账一致）
+    const rows = layoutPlain('ab\tc', 10, undefined, { startColumn: 2 });
+    expect(joined(rows)).toEqual(['ab\tc']);
+    expect(rowWidth([...prefixCells('  '), ...rows[0]!])).toBe(9);
+    expect(stringWidth(`  ${wrapText('ab\tc', 10, { startColumn: 2, hangingIndent: false })[0]!}`)).toBe(9);
+    expect(wrapText('ab\tc', 10, { startColumn: 2, hangingIndent: false })).toEqual(['ab\tc']);
+    // 行满遇 tab 另起行、续行停靠位按续行起列重算：'abcdefghij\tk' @10 起 2 → ['abcdefghij', '\tk']（k@8）
+    const wrapped = layoutPlain('abcdefghij\tk', 10, undefined, { startColumn: 2, hangingIndent: false });
+    expect(joined(wrapped)).toEqual(['abcdefghij', '\tk']);
+    expect(wrapText('abcdefghij\tk', 10, { startColumn: 2, hangingIndent: false })).toEqual(['abcdefghij', '\tk']);
+    // 整停靠位放不下即另起行：'abcdefg\tX' @10 起 2 → g@8、tab@9 停靠位 16 越宽 → tab 前断、
+    // 续行 tab@2 推 6 → X@8（三引擎同律）
+    expect(joined(layoutPlain('abcdefg\tX', 10, undefined, { startColumn: 2, hangingIndent: false }))).toEqual([
+      'abcdefg',
+      '\tX',
+    ]);
+  });
+
+  it('代码块行（hangingIndent 关）：含 tab 行按停靠位折行、行集携 \\t 原样、rowWidth 行 aware', () => {
+    const rows = layoutParts([{ text: 'a\tb\tc', style: undefined }], 20, { hangingIndent: false });
+    expect(joined(rows)).toEqual(['a\tb\tc']);
+    expect(rowWidth(rows[0]!)).toBe(17); // a@0、tab→8、b@8、tab→16、c@16
+    expect(spansWidth([{ text: 'a\tb' }])).toBe(9);
   });
 });
 

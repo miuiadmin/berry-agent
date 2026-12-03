@@ -53,6 +53,8 @@ export * from './ccr-marker.js';
 // tool-face 同律）；与 TUI decodeUpdateLines 末行同值（webui 取尾行、TUI 携行
 // 序列——R22 分职），零依赖纯件同律零新边
 export * from './tool-preview.js';
+// 通道命令共享参数分词器（R68）：带旗标通道命令一律经本件解析，零新 DAG 边
+export * from './command-args.js';
 export * from './llm.js';
 export * from './messages.js';
 export * from './approval.js';

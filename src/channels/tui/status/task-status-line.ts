@@ -34,9 +34,31 @@
  * （dim/无样式/bold）；受动效门辖（禁用形纯文本——B2 门）。
  * 供数器（elapsed/turnTokens/interruptHint/now）全注入——本件零装配知识，测试
  * 确定性前提（件内零自驱时钟，与 StatusLine 同律）。
+ *
+ * **流式尾在场隐藏律**（R80——2026-12-03 TUI 对标 Codex 批 3a 规范先行，07 §4.1
+ * L219／L271／L278 批注；主控终裁 3 取乙两全）：流式文本尾在场即量高 0（对标
+ * 来源 tui/src/chatwidget/streaming.rs:907-914 tail_lines 非空即
+ * hide_status_indicator），隐藏判据与恢复判据均无时间阈值——纯思考期不走
+ * 流控制器、状态行在场显活头。隐藏位由 backend 分诊写入（隐藏 = 槽开 ∧ 本帧
+ * 文本尾窗写出行数 > 0〔思考标签行不计〕）；恢复 = message_end 摘槽后「回合
+ * 仍运行」（本消息 content 携 tool_call 块 ∨ 排队非空 → endStream(true) 立即
+ * 恢复态①；否则 endStream(false) 挂「待恢复」位——由下一事件分诊：tool_execution
+ *_start〔setTool 非空〕/ 下一 message_start〔enterThinking〕/ retry_wait_start /
+ * agent_end failed〔backend 清隐藏位〕各自恢复）；enterWorking／enterThinking／
+ * enterGenerating／enterRetry／enterError／goIdle 连清隐藏位（retry_wait_start
+ * 与 failed 期强制可见）。隐藏期「本轮 N」实时读数临时挪 footer 行 1 尾注位
+ * （R01 footerItems 增条目 streamingTurnUsage——StatusLine 承载，不新增行）。
  */
 import type { CellBuffer, CellStyle, Region, Renderable, RgbChannels } from '../../engine/index.js';
-import { DIM_STYLE, colorRgbOf, ellipsize, graphemeWidth, splitGraphemes, stringWidth } from '../../engine/index.js';
+import {
+  DIM_STYLE,
+  colorRgbOf,
+  ellipsize,
+  graphemeWidth,
+  splitGraphemes,
+  stringWidth,
+  tabStopAdvance,
+} from '../../engine/index.js';
 import { formatElapsedCompact, joinSegments } from '../../../contracts/index.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { HEAD_MARKS } from '../panels/panel-chrome.js';
@@ -130,6 +152,12 @@ export class TaskStatusLine implements Renderable {
   /** 动效门（挖掘 35 轮 B2+B4——false = 禁用形：转轮退 • dim 静态符 + tick
    * 零推帧零通知〔07 §4.1 呈现面动效门控〕；backend 装配单源注入，缺省 true） */
   private animationsEnabled = true;
+  /**
+   * 流式尾在场隐藏位（R80——07 §4.1 L219 流式尾在场隐藏律）：true = 量高 0 零
+   * 写出（流式文本尾在场期）；态迁移连清（enter* 族见头注），endStream(false)
+   * 挂「待恢复」位保持——由下一事件分诊。
+   */
+  private streamTailHidden = false;
   private readonly providers: TaskStatusProviders;
 
   constructor(providers: TaskStatusProviders) {
@@ -159,9 +187,36 @@ export class TaskStatusLine implements Renderable {
     this.indicatorStyle = style;
   }
 
-  /** 量高：闲态零高度缺席、其余恒 1 行 */
+  /** 量高：闲态零高度缺席、流式尾在场隐藏期零高度（R80）、其余恒 1 行 */
   measure(_width: number): number {
-    return this.state === 'idle' ? 0 : 1;
+    return this.state === 'idle' || this.streamTailHidden ? 0 : 1;
+  }
+
+  /** 流式尾在场隐藏位观测（backend 路由层断言消费——R80） */
+  get isStreamTailHidden(): boolean {
+    return this.streamTailHidden;
+  }
+
+  /**
+   * 流式尾在场隐藏位写入（R80——backend message_start／update／agent_end failed
+   * 分诊位）：同值零通知（流中逐 delta 重提——同词零重绘律）。
+   */
+  setStreamTailHidden(hidden: boolean): void {
+    if (this.streamTailHidden === hidden) return;
+    this.streamTailHidden = hidden;
+    this.onChange?.();
+  }
+
+  /**
+   * 流式窗关（message_end 摘槽——R80 恢复判据）：归态①；visibleNow = 本消息
+   * content 携 tool_call 块 ∨ 排队非空 → 立即恢复可见；false → 挂「待恢复」位
+   * （隐藏位不动——由下一事件分诊恢复）。
+   */
+  endStream(visibleNow: boolean): void {
+    this.state = 'working';
+    this.thinkingHeader = null;
+    if (visibleNow) this.streamTailHidden = false;
+    this.onChange?.();
   }
 
   /** 当前态观测面（backend 路由层与断言消费） */
@@ -181,11 +236,12 @@ export class TaskStatusLine implements Renderable {
     return LOADING_FRAMES[this.frameIndex % LOADING_FRAMES.length]!;
   }
 
-  /** 态① 正在对话中（agent_start / retry_wait_end(resumed) 驱动；工具段让位律同状态行） */
+  /** 态① 正在对话中（agent_start / retry_wait_end(resumed) 驱动；工具段让位律同状态行；R80 连清隐藏位） */
   enterWorking(): void {
     this.state = 'working';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（工具段相位无活头——态迁移连清律）
+    this.streamTailHidden = false;
     // 忙态起点：fresh run 置位（null → now）；retry 续入/resumed 不清（整 run 口径——闪烁段序不跳）
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
@@ -193,28 +249,33 @@ export class TaskStatusLine implements Renderable {
 
   /** 态② 思考中（注⑪⑦ 细分双态之一——message_start 起跑缺省 / thinking 尾块
    * 维持；assistant 流式窗口开，message_end 归态①）。活头重置（新段起步语义
-   * ——块界清头重建的组件半边，backend 下一 delta 重提） */
+   * ——块界清头重建的组件半边，backend 下一 delta 重提）；R80：纯思考期状态行
+   * 在场——enterThinking 连清隐藏位 */
   enterThinking(): void {
     this.state = 'thinking';
     this.thinkingHeader = null;
+    this.streamTailHidden = false;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
-  /** 态② 生成中（注⑪⑦ 细分双态之二——text 尾块词面迁移一次；message_end 归态①） */
-  enterGenerating(): void {
+  /** 态② 生成中（注⑪⑦ 细分双态之二——text 尾块词面迁移一次；message_end 归态①；
+   * R80：可选 streamTailHidden 同原子置位，避免同步直出模式先出一帧「生成中」再隐藏） */
+  enterGenerating(streamTailHidden?: boolean): void {
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
+    if (streamTailHidden !== undefined) this.streamTailHidden = streamTailHidden;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
-  /** 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对时刻） */
+  /** 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对时刻；R80 强制可见） */
   enterRetry(attempt: number, maxAttempts: number, nextAt: number): void {
     this.state = 'retrying';
     this.retryAttempt = attempt;
     this.retryMaxAttempts = maxAttempts;
     this.retryNextAt = nextAt;
+    this.streamTailHidden = false; // 退避窗强制可见（R80）
     // 忙态起点缺席即补（Wave 1b 冷读闸甲-3：切焦往返 onRepaint 经 goIdle → enterRetry
     // 复原态③时，不补起点则 elapsed 恒 0、非真彩指示冻结在 • 不随拍推进）
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
@@ -223,11 +284,12 @@ export class TaskStatusLine implements Renderable {
 
   /** 态④ 错误终态（retry_wait_end aborted/exhausted 揭示——红 ✗ 驻留至下个 agent_start；
    * reason = 失败直呈律（07 §4.1 V-0 注②）同句原因——agent_end failed 的
-   * errorMessage 经持有档揭示位供入，缺席兜底裸形） */
+   * errorMessage 经持有档揭示位供入，缺席兜底裸形；R80 强制可见） */
   enterError(reason?: string): void {
     this.state = 'error';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（终态词面独立——不残留流中活头）
+    this.streamTailHidden = false;
     this.busySinceMs = null; // 忙态起点清（终态——下一 fresh run 重钉）
     this.errorReason = reason !== undefined && reason !== '' ? reason : null;
     this.onChange?.();
@@ -238,13 +300,16 @@ export class TaskStatusLine implements Renderable {
     this.state = 'idle';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（repaint 清账既有律——流中窗内下一 delta 重建）
+    this.streamTailHidden = false;
     this.busySinceMs = null; // 忙态起点清（离场——下一 fresh run 重钉）
     this.onChange?.();
   }
 
-  /** 实时工具名（tool_execution_start → name；null 清——态① 优先段） */
+  /** 实时工具名（tool_execution_start → name；null 清——态① 优先段；R80：非空
+   * 置入即恢复可见——「待恢复」位由工具相位分诊） */
   setTool(name: string | null): void {
     this.toolName = name;
+    if (name !== null) this.streamTailHidden = false;
     this.onChange?.();
   }
 
@@ -268,6 +333,7 @@ export class TaskStatusLine implements Renderable {
     if (!this.animationsEnabled) return;
     if (!this.isBusy) return;
     if (this.indicatorStyle === 'braille') this.frameIndex++;
+    if (this.streamTailHidden) return; // 隐藏期零重绘（R80——量高 0 帧无可见变化；转轮帧位照推）
     this.onChange?.();
   }
 
@@ -298,7 +364,7 @@ export class TaskStatusLine implements Renderable {
 
   /** 落位（左起：活动指示/✗ + 文案段 + dim 括号段；文案段超宽让位截断加省略号） */
   render(buffer: CellBuffer, region: Region): void {
-    if (this.state === 'idle' || region.width <= 0) return;
+    if (this.state === 'idle' || this.streamTailHidden || region.width <= 0) return;
     if (this.state === 'error') {
       // 态④：红 ✗ 终态——无指示无括号（失败腿不写 footer 用量尾注——V-3 注⑧
       // 已退役，用量经行1 累计槽；速度段亦退役 V-4 注⑪⑦）；失败直呈律
@@ -337,12 +403,12 @@ export class TaskStatusLine implements Renderable {
    * 起始列定位——列域扫光与显示几何同构）；相位渲染期现算（纯渲染零态变） */
   private writeShimmered(buffer: CellBuffer, row: number, col: number, text: string): void {
     const nowMs = this.providers.now();
-    const cols = stringWidth(text);
+    const cols = stringWidth(text, col); // R121：行 aware 计宽（自起列 col——与落格展开同账）
     let at = col;
     for (const g of splitGraphemes(text)) {
       const t = shimmerIntensity(at - col, cols, nowMs);
       buffer.writeText(row, at, g, this.shimmerStyle(t));
-      at += graphemeWidth(g);
+      at += g === '\t' ? tabStopAdvance(at) : graphemeWidth(g); // R121：tab 停靠位推进
     }
   }
 

@@ -15,7 +15,8 @@
  * - **光标域 = 条目行**（分段头不可选——移动键跳过分段头，diff-viewer
  *   组头可选中形的差异化：组头无展开语义故不值驻留）；initialJobId
  *   定位（JobPanel enter 进屏定位该任务）；
- * - 键面同副屏件族律（q / esc 返回、Ctrl+C 打断、Ctrl+D 先收屏再退；
+ * - 键面（R157 有意分歧——/jobs 任务控制面维持 ctrl+c 打断、ctrl+d 先收屏再退；终裁 29 ①；
+ *   list 键面单源 list-nav：↑↓/j k、ctrl+p/n 移动、翻页；q / esc 返回；
  *   滚轮 ±3 行自由滚——不挪光标）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
@@ -32,6 +33,7 @@ import {
 } from './panel-chrome.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import { shortIdOf } from '../backend/transcript.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
@@ -241,7 +243,8 @@ export class JobsViewer implements OverlayContent {
     }
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏，件族同律）
+      // Ctrl+C = 打断在飞 run（目标 = 当前交互会话位——不退屏；R157 只读 viewer 族
+      // ctrl+c 收屏律的 /jobs 例外：任务控制面打断是该面主用法——有意分歧登记在案）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
         this.onInterrupt?.(this.sessionId);
         return true;
@@ -255,29 +258,35 @@ export class JobsViewer implements OverlayContent {
       // 键盘光标动作族复位钉随（光标恒可见律）；光标域 = 条目行（分段头跳过
       // ——域即 entryPositions 下标，天然不含分段头）
       if (this.entryPositions.length > 0) {
-        this.freeScroll = false;
         const last = this.entryPositions.length - 1;
-        if (isPlainKey(k, 'up')) {
+        const nav = listActionOf(k);
+        if (nav === 'move-up') {
+          this.freeScroll = false;
           this.cursor = Math.max(0, this.cursor - 1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
+          this.freeScroll = false;
           this.cursor = Math.min(last, this.cursor + 1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
+        if (nav === 'page-up') {
+          this.freeScroll = false;
           this.cursor = Math.max(0, this.cursor - this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
+        if (nav === 'page-down') {
+          this.freeScroll = false;
           this.cursor = Math.min(last, this.cursor + this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'home')) {
+        if (nav === 'jump-top') {
+          this.freeScroll = false;
           this.cursor = 0;
           return true;
         }
-        if (isPlainKey(k, 'end')) {
+        if (nav === 'jump-bottom') {
+          this.freeScroll = false;
           this.cursor = last;
           return true;
         }
@@ -287,9 +296,24 @@ export class JobsViewer implements OverlayContent {
         return true;
       }
     }
-    if (event.kind === 'text' && event.text === 'q') {
-      this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
-      return true;
+    if (event.kind === 'text') {
+      if (event.text === 'q') {
+        this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
+        return true;
+      }
+      if (this.entryPositions.length > 0) {
+        const last = this.entryPositions.length - 1;
+        if (event.text === 'k') {
+          this.freeScroll = false;
+          this.cursor = Math.max(0, this.cursor - 1);
+          return true;
+        }
+        if (event.text === 'j') {
+          this.freeScroll = false;
+          this.cursor = Math.min(last, this.cursor + 1);
+          return true;
+        }
+      }
     }
     return true; // 未消费键终局吞（模态独占）
   }

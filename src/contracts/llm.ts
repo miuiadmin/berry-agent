@@ -38,6 +38,30 @@ export interface ImageContent {
   mimeType: string;
 }
 
+/** 音频内容块（工具结果中的结构化音频载荷）。 */
+export interface AudioContent {
+  type: 'audio';
+  data: string;
+  mimeType: string;
+}
+
+/** 嵌入资源内容块（工具结果中的结构化资源载荷，文本型携 text、二进制型携 blob）。 */
+export interface ResourceContent {
+  type: 'resource';
+  resource: { uri: string; text?: string; blob?: string; mimeType?: string };
+}
+
+/** 资源链接内容块（工具结果中的结构化 URI 链接载荷）。 */
+export interface ResourceLinkContent {
+  type: 'resource_link';
+  uri: string;
+  name?: string;
+  mimeType?: string;
+}
+
+/** 工具结果内容块联合（文本、图片、音频、嵌入资源与资源链接）。 */
+export type ToolResultContentBlock = TextContent | ImageContent | AudioContent | ResourceContent | ResourceLinkContent;
+
 /**
  * 图片引用块（user 剪贴板附件专用——引用形非内联 base64；真源 03 §10.4 剪贴板
  * 附件批注⑤）。受理位铸：webui/SDK submit 受理链落 sha256 内容寻址附件库后铸
@@ -189,7 +213,8 @@ export interface ToolResultMessage {
   role: 'toolResult';
   toolCallId: string;
   toolName: string;
-  content: (TextContent | ImageContent)[];
+  /** 内容块（R119：text/image + MCP 结构化三员——呈现层按块型出占位摘要） */
+  content: ToolResultContentBlock[];
   isError: boolean;
   /** Unix 毫秒时间戳 */
   timestamp: number;

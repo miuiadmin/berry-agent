@@ -31,3 +31,4 @@ export { createSsrfGuardedFetch } from './ssrf-guard.js';
 export { pinnedFetch } from './dns-pin.js';
 export { createWebFetchService, DEFAULT_WEB_LIMITS } from './service.js';
 export { createFetchTool } from './tool.js';
+export { createFetchRenderer } from './renderer.js';

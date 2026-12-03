@@ -539,3 +539,62 @@ describe('TaskStatusLine', () => {
     expect(grid2.getCell(0, 0)?.style.dim).toBeUndefined();
   });
 });
+
+describe('R80 流式尾在场隐藏律（07 §4.1 L219 批注——measure 三态单元锁）', () => {
+  it('流式尾在场 → 量高 0 零写出（纯思考期在场量高 1）；endStream 无 tool_call 挂「待恢复」位仍隐藏', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.enterThinking();
+    expect(line.measure(80)).toBe(1); // 纯思考期——状态行在场显活头
+    line.setStreamTailHidden(true); // 文本尾行落屏
+    expect(line.measure(80)).toBe(0);
+    expect(readRow(renderLine(line), 0, 60)).toBe('');
+    // message_end 摘槽：本消息零 tool_call ∧ 排队空 → 态① 但保持隐藏（待恢复位——由下一事件分诊）
+    line.endStream(false);
+    expect(line.taskState).toBe('working');
+    expect(line.measure(80)).toBe(0);
+    // 下一事件分诊：tool_execution_start（setTool 非空）→ 恢复态①可见
+    line.setTool('搜索');
+    expect(line.measure(80)).toBe(1);
+    expect(readRow(renderLine(line), 0, 60)).toContain('搜索');
+  });
+
+  it('message_end 携 tool_call → 立即恢复态①量高 1；retry_wait_start / enterError 强制可见；tick 隐藏期零通知', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterThinking();
+    line.setStreamTailHidden(true);
+    expect(line.measure(80)).toBe(0);
+    line.endStream(true); // tool_call ∨ 排队非空
+    expect(line.measure(80)).toBe(1);
+    expect(readRow(renderLine(line), 0, 60)).toContain('正在对话中');
+    // 隐藏期 tick 零重绘（量高 0——帧无可见变化）
+    line.enterGenerating();
+    line.setStreamTailHidden(true);
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.tick();
+    expect(changes).toBe(0);
+    // retry_wait_start 强制可见
+    line.enterRetry(1, 3, p.now() + 3_000);
+    expect(line.measure(80)).toBe(1);
+    // 隐藏 → agent_end failed 期强制可见（setStreamTailHidden(false)）
+    line.enterGenerating();
+    line.setStreamTailHidden(true);
+    line.setStreamTailHidden(false);
+    expect(line.measure(80)).toBe(1);
+    // enterError / goIdle / enterThinking 连清隐藏位
+    line.setStreamTailHidden(true);
+    line.enterError('超时');
+    expect(line.measure(80)).toBe(1);
+    line.enterGenerating();
+    line.setStreamTailHidden(true);
+    line.goIdle();
+    expect(line.measure(80)).toBe(0); // idle——非隐藏位所致
+    line.enterThinking();
+    expect(line.measure(80)).toBe(1);
+  });
+});

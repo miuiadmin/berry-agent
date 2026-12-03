@@ -387,4 +387,26 @@ describe('词优先折行（2026-12-02 R32——L206 整字三原语条翻档；
     expect(ranges).toHaveLength(1);
     expect(graphemes.slice(ranges[0]![0], ranges[0]![1]).join('')).toBe('https://example.com');
   });
+
+  it('【乙 B4 修前红】R121 wrapGraphemes 禁则回送含 \\t 按新行起列投影计宽，不越帽且与 foldLine 一致', () => {
+    // '1234「\tabcdef' @12：'「\t' 回送新行后占 2 + 6 = 8 列，仅可再纳 4 字符 'abcd'（满 12 列），'ef' 落第 3 行
+    const lines = wrapText('1234「\tabcdef', 12);
+    expect(lines).toEqual(['1234', '「\tabcd', 'ef']);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(12);
+    // 带续行缩进（subsequentIndent = 4）：'1234「\taaaaa' @12（续行起列 4，可用宽 8）
+    // 续行 '「'@4→6（2）+ '\t'@6→8（2）+ 'aaaa'（4）= 8 ≤ 8，'「' 正确回送且每行不越帽
+    const indented = wrap('1234「\taaaaa', 12, { subsequentIndent: 4 });
+    expect(indented[0]).toBe('1234');
+    expect(indented[1]).toBe('「\taaaa');
+    expect(indented[2]).toBe('a');
+    expect(stringWidth(indented[1]!, 4)).toBeLessThanOrEqual(8);
+  });
+
+  it('【乙 N2 修前红】R121 wrapGraphemes 行尾 \\t 放不下时同普通尾空格丢弃，不产幽灵纯空白尾行；纯 \\t 行在极窄屏仍钳制保留', () => {
+    expect(wrapText('abc\t', 5)).toEqual(['abc']);
+    expect(wrap('abc\t', 5)).toEqual(['abc']);
+    // 【二轮乙说明 #1 修前红】极窄屏纯 \t 行不应被尾随丢弃守卫清空成 [""]
+    expect(wrapText('\t', 5)).toEqual(['\t']);
+    expect(wrap('\t', 5)).toEqual(['\t']);
+  });
 });

@@ -7,7 +7,7 @@
  * （聚焦独占）、IME 预编辑下划线段。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, sanitizeDisplayText } from '../../engine/index.js';
+import { CellGrid, tabStopAdvance } from '../../engine/index.js';
 import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { EditorModel } from './editor-model.js';
 import { EditorView } from './editor-view.js';
@@ -172,18 +172,100 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     expect(plain.getCell(0, 0)?.style.fg).toBeUndefined();
   });
 
-  it('空稿占位符：› 后同列 dim「输入消息…」；有稿即被正文覆盖（R-6 新增面）', () => {
+  it('空稿占位符：› 后同列 dim「输入消息…」；有稿即被正文覆盖（R-6 新增面；R70 起仅聚焦态绘制）', () => {
     // 空稿：占位符与正文同位（列 2 起——无额外缩进）
     const empty = viewOf('');
+    empty.view.setFocused(true);
     const grid = new CellGrid(12, 3);
     empty.view.render(grid, { row: 0, col: 0, width: 12, height: 1 });
     expect(readRow(grid, 0, 12)).toBe('› 输入消息…');
     expect(grid.getCell(0, 2)?.style?.dim).toBe(true); // dim 弱提示（非 accent）
     // 有稿：占位符不显（正文覆盖位）
     const filled = viewOf('ab');
+    filled.view.setFocused(true);
     const grid2 = new CellGrid(10, 3);
     filled.view.render(grid2, { row: 0, col: 0, width: 10, height: 1 });
     expect(readRow(grid2, 0, 10)).toBe('› ab');
+  });
+
+  it('R70 失焦整块 dim：底色带／正文／预编辑同降档，失焦不画占位符；setFocused(true) 复原（修前红：只 › 一格 dim、占位符照画）', () => {
+    const theme = resolveTheme(builtinPalette('dark'), '256', { r: 32, g: 32, b: 32 });
+    const { view, model } = viewOf('ab');
+    view.setTheme(theme);
+    view.setFocused(true);
+    model.setPreedit('zu');
+    const focused = new CellGrid(12, 3);
+    view.render(focused, { row: 0, col: 0, width: 12, height: 3 });
+    expect(focused.getCell(0, 0)?.style.dim).toBeUndefined(); // 聚焦 › 无 dim
+    expect(focused.getCell(0, 2)?.style.dim).toBeUndefined(); // 聚焦正文无 dim
+    expect(focused.getCell(0, 4)?.style.dim).toBeUndefined(); // 聚焦预编辑无 dim
+    view.setFocused(false);
+    const dimmed = new CellGrid(12, 3);
+    view.render(dimmed, { row: 0, col: 0, width: 12, height: 3 });
+    expect(dimmed.getCell(0, 0)?.style.dim).toBe(true); // › dim（既有）
+    expect(dimmed.getCell(0, 2)?.style.dim).toBe(true); // 修前红：正文无 dim
+    expect(dimmed.getCell(0, 4)?.style.dim).toBe(true); // 修前红：预编辑无 dim
+    expect(dimmed.getCell(0, 4)?.style.underline).toBe(true); // 预编辑下划线保留（叠 dim）
+    // 底色带同降档（铺底格携 dim + bg）
+    expect(dimmed.getCell(0, 9)?.style.dim).toBe(true); // 修前红：带格无 dim
+    expect(dimmed.getCell(0, 9)?.style.bg).toEqual(theme.userMessageBg);
+    // 失焦 + 空稿：不画占位符（修前红：照画）
+    const empty = viewOf('');
+    const emptyGrid = new CellGrid(12, 3);
+    empty.view.render(emptyGrid, { row: 0, col: 0, width: 12, height: 1 });
+    expect(readRow(emptyGrid, 0, 12)).toBe('›');
+    expect(emptyGrid.getCell(0, 2)).toBeNull(); // 修前红位：占位符格
+    empty.view.setFocused(true);
+    const refocus = new CellGrid(12, 3);
+    empty.view.render(refocus, { row: 0, col: 0, width: 12, height: 1 });
+    expect(readRow(refocus, 0, 12)).toBe('› 输入消息…'); // 复原
+  });
+
+  it('R70 × R36 禁用占位同组：setDisabled(true, 文案) 聚焦空稿示禁用占位且 › dim、隐光标；失焦不画占位符', () => {
+    const { view } = viewOf('');
+    view.setFocused(true);
+    view.setDisabled(true, '此子代理由父会话控制，直接输入已禁用');
+    const grid = new CellGrid(44, 3);
+    view.render(grid, { row: 0, col: 0, width: 44, height: 1 });
+    expect(readRow(grid, 0, 44)).toBe('› 此子代理由父会话控制，直接输入已禁用');
+    expect(grid.getCell(0, 0)?.style.dim).toBe(true); // › dim
+    expect(grid.getCell(0, 2)?.style.dim).toBe(true); // 禁用占位 dim
+    expect(grid.cursor).toBeNull(); // 禁用空稿隐光标（不声明本帧光标）
+    // 失焦时同样不画占位符（R70 统一占位符门）
+    view.setFocused(false);
+    const unfocused = new CellGrid(44, 3);
+    view.render(unfocused, { row: 0, col: 0, width: 44, height: 1 });
+    expect(readRow(unfocused, 0, 44)).toBe('›');
+  });
+
+  it('R64 bashMode 提示符列画 `!` error 色 bold；bash 态可见空稿不画占位符（07 §4.1 L362 R64 / L211 射程注）', () => {
+    const { view, model } = viewOf('git status');
+    view.setFocused(true);
+    view.setShellMode(true);
+    const grid = new CellGrid(20, 3);
+    view.render(grid, { row: 0, col: 0, width: 20, height: 3 });
+    expect(grid.getCell(0, 0)?.grapheme).toBe('!'); // 修前红：'›'
+    expect(grid.getCell(0, 0)?.style.bold).toBe(true);
+    expect(grid.getCell(0, 0)?.style.fg).toBeDefined(); // error 语义色（主题键）
+    expect(readRow(grid, 0, 20)).toBe('! git status');
+    // 光标声明 = 1 + 显示列（› 宽 2 同位——`!` 后仍是 1 空格 + 正文）
+    model.moveHome();
+    const cursorGrid = new CellGrid(20, 3);
+    view.render(cursorGrid, { row: 0, col: 0, width: 20, height: 1 });
+    expect(cursorGrid.cursor).toEqual({ row: 0, col: 2, visible: true });
+    // bash 态可见空稿：无占位符
+    const empty = viewOf('');
+    empty.view.setFocused(true);
+    empty.view.setShellMode(true);
+    const emptyGrid = new CellGrid(12, 3);
+    empty.view.render(emptyGrid, { row: 0, col: 0, width: 12, height: 1 });
+    expect(readRow(emptyGrid, 0, 12)).toBe('!'); // 修前红：'› 输入消息…'
+    expect(emptyGrid.getCell(0, 2)).toBeNull();
+    // 退出 bash 态复原
+    empty.view.setShellMode(false);
+    const back = new CellGrid(12, 3);
+    empty.view.render(back, { row: 0, col: 0, width: 12, height: 1 });
+    expect(readRow(back, 0, 12)).toBe('› 输入消息…');
   });
 
   it('region 平移：起点非零', () => {
@@ -215,6 +297,7 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
 
   it('底色缺席（探测缺席/降采形）：零背景带诚实回退—— › 前缀独挑边界', () => {
     const { view } = viewOf('ab');
+    view.setFocused(true); // 聚焦态校验正文裸写（失焦态 R70 整块 dim 另锁）
     const grid = new CellGrid(10, 3);
     view.render(grid, { row: 0, col: 0, width: 10, height: 1 });
     expect(grid.getCell(0, 2)?.style).toEqual({}); // 正文裸写（style 空对象——无 fg/bg）
@@ -385,22 +468,26 @@ describe('EditorView IME 预编辑', () => {
     expect(grid.cursor).toEqual({ row: 0, col: 4, visible: true }); // 前缀 2 + 2 显示列
   });
 
-  it('组字三段路含粘贴 tab：tab 展开两空格——与正文路/模型账同律（cell 新 tab 律随迁）', () => {
-    // fx1 后模型账 graphemeWidth('\t')=2 + cell.writeText 把 tab 展开两空格格——
-    // 正文路 drawContent 直走 writeText 已同律；组字三段路 writeTextClamped
-    // 修前仍把 tab 随 C0 跳过（渲染 'abc' 每丢一 tab 2 列，光标声明
-    // prefixDisplayWidth 记 2 漂在渲染文本右侧）——同框两副面孔。修后
-    // tab 豁免吃进 take（宽 2 入账）走 writeText 展开，渲染与账合一
+  it('组字三段路含粘贴 tab：tab 8 列停靠行 aware——与正文路 / 模型账三面同律（R121 翻档；修前红：展开两空格）', () => {
+    // 2026-12-03 R121：`› ` 前缀起列 2——tab@3 推到停靠位 8（tabStopAdvance(3) = 5）；
+    // 正文路 drawContent 直走 writeText 行 aware 展开；组字三段路 writeTextClamped
+    // 同经 tabStopAdvance 入账；模型账（segmentDisplayWidth 承前缀起列）同基——
+    // 三面合一：渲染行 / 光标声明列 / 无组字正文路逐列一致（修前展开两空格 '› a  bcx'）
     const { view, model } = viewOf('a\tbc');
     model.setPreedit('x');
     view.setFocused(true);
-    const grid = new CellGrid(12, 5);
-    view.render(grid, { row: 0, col: 0, width: 10, height: 1 });
-    // 派生锚（tab 四面互证——第五役 S2 建议①）：渲染行不孤立硬编码，tab 展开
-    // 段直锚消毒单源 sanitizeDisplayText——消毒层 tab 语义一动而 writeTextClamped 渲染
-    // 未随（四面漂移），此锁即红
-    expect(readRow(grid, 0, 12)).toBe('› ' + sanitizeDisplayText('a\tbc') + 'x');
-    expect(grid.cursor).toEqual({ row: 0, col: 8, visible: true }); // 模型账前缀 2 + 5 显示列（a=1, tab=2, bc=2）+ 预编辑 1——恰缀组字段尾
+    const grid = new CellGrid(16, 5);
+    view.render(grid, { row: 0, col: 0, width: 14, height: 1 });
+    const tabCols = tabStopAdvance(2 + 1); // 前缀 2 + 'a' 1 = tab 所在显示列 3 → 推 5
+    expect(readRow(grid, 0, 16)).toBe('› ' + 'a' + ' '.repeat(tabCols) + 'bc' + 'x');
+    // 模型账：前缀 2 + a(1) + tab(5) + bc(2) + 预编辑 1——恰缀组字段尾
+    expect(grid.cursor).toEqual({ row: 0, col: 2 + 1 + tabCols + 2 + 1, visible: true });
+    // 正文路（无组字）同渲染列位——三面对拍
+    const plain = viewOf('a\tbc');
+    plain.view.setFocused(false);
+    const grid2 = new CellGrid(16, 5);
+    plain.view.render(grid2, { row: 0, col: 0, width: 14, height: 1 });
+    expect(readRow(grid2, 0, 16)).toBe('› ' + 'a' + ' '.repeat(tabCols) + 'bc');
   });
 });
 
@@ -499,18 +586,19 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     expect(view.measure(20)).toBe(5); // 收场复位
   });
 
-  it('顶行字面：「回搜：」前缀 + query 正文色 + 正文预览整体下移一行', () => {
+  it('顶行字面：「回搜：」前缀 + query 正文色 + R56 match 键位提示 + 正文预览整体下移一行', () => {
     const { view, model } = viewOf('');
+    view.setFocused(true);
     model.addToHistory('beta');
     model.beginHistorySearch();
     model.updateSearchQuery('be');
-    const grid = new CellGrid(12, 8);
-    view.render(grid, { row: 0, col: 0, width: 12, height: 6 });
-    expect(readRow(grid, 0, 12)).toBe('回搜：be'); // 顶行搜索行
+    const grid = new CellGrid(34, 8);
+    view.render(grid, { row: 0, col: 0, width: 34, height: 6 });
+    expect(readRow(grid, 0, 34)).toBe('回搜：be  enter 采编 · esc 取消'); // 顶行搜索行（R56 ② match 态缀键位提示）
     expect(grid.getCell(0, 0)?.style?.dim).toBe(true); // 前缀 dim
     expect(grid.getCell(0, 6)?.style?.dim).toBeUndefined(); // query 正文色（列 6 起——「回搜：」全角三字宽 6）
-    expect(readRow(grid, 1, 12)).toBe(''); // 上垫行（搜索行与正文之间）
-    expect(readRow(grid, 2, 12)).toBe('› beta'); // 正文预览下移（搜索行 + 上垫共 2 行偏移）
+    expect(readRow(grid, 1, 34)).toBe(''); // 上垫行（搜索行与正文之间）
+    expect(readRow(grid, 2, 34)).toBe('› beta'); // 正文预览下移（搜索行 + 上垫共 2 行偏移）
   });
 
   it('none 态缀：query 后「（未找到）」dim 缀；idle/match 态缺席', () => {
@@ -530,5 +618,118 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     view.render(grid, { row: 0, col: 0, width: 10, height: 3 });
     expect(readRow(grid, 0, 10)).toBe('› ab'); // 正文仍在首行
     expect(readRow(grid, 1, 10)).not.toContain('回搜'); // 无搜索行字面
+  });
+
+  it('R56 ① 命中高亮：match 态正文全部出现位 inverse + bold（大小写不敏感、非命中段保持普通样式、采编后清空）', () => {
+    const { view, model } = viewOf('');
+    view.setFocused(true);
+    model.addToHistory('abCD ab');
+    model.beginHistorySearch();
+    model.updateSearchQuery('ab');
+    const grid = new CellGrid(36, 8);
+    view.render(grid, { row: 0, col: 0, width: 36, height: 6 });
+    // 正文在第 2 行（行 0 回搜行 + 行 1 上垫），内容自 col 2 起：'abCD ab'
+    expect(readRow(grid, 2, 36)).toBe('› abCD ab');
+    // 第一处命中 'ab'（col 2..3）：inverse + bold（修前红：均为 undefined）
+    expect(grid.getCell(2, 2)?.style.inverse).toBe(true);
+    expect(grid.getCell(2, 2)?.style.bold).toBe(true);
+    expect(grid.getCell(2, 3)?.style.inverse).toBe(true);
+    // 非命中 'CD '（col 4..6）：不反显
+    expect(grid.getCell(2, 4)?.style.inverse).toBeUndefined();
+    expect(grid.getCell(2, 4)?.style.bold).toBeUndefined();
+    // 第二处命中 'ab'（col 7..8）：inverse + bold
+    expect(grid.getCell(2, 7)?.style.inverse).toBe(true);
+    expect(grid.getCell(2, 7)?.style.bold).toBe(true);
+    // 采编后清空高亮
+    model.acceptHistorySearch();
+    const after = new CellGrid(36, 8);
+    view.render(after, { row: 0, col: 0, width: 36, height: 5 });
+    expect(after.getCell(1, 2)?.style.inverse).toBeUndefined();
+  });
+
+  it('R56 ② match 态搜索行尾缀中文键位提示（keyText 单源、超宽右界截断缀先出；none/idle 态不显）', () => {
+    const model = new EditorModel();
+    const view = new EditorView(model, { keyText: (id) => (id === 'editor.submit' ? 'ctrl+enter' : '') });
+    view.setFocused(true);
+    model.addToHistory('alpha');
+    model.beginHistorySearch();
+    model.updateSearchQuery('al');
+    const grid = new CellGrid(50, 8);
+    view.render(grid, { row: 0, col: 0, width: 50, height: 6 });
+    expect(readRow(grid, 0, 50)).toBe('回搜：al  ctrl+enter 采编 · esc 取消'); // 修前红：'回搜：al'
+    expect(grid.getCell(0, 10)?.style.dim).toBe(true); // 提示缀 dim
+    // 窄宽截断：前缀与 query 优先，提示缀先被右界截断
+    const narrow = new CellGrid(10, 8);
+    view.render(narrow, { row: 0, col: 0, width: 10, height: 6 });
+    expect(readRow(narrow, 0, 10)).toBe('回搜：al');
+  });
+});
+
+describe('EditorView 提及着色（R63——只对插件/技能类提及着 accent，文件提及不着，宽字素邻接不漂移）', () => {
+  it('插件/技能类提及着 accent，文件提及保持正文样式（修前红：无样式区间全同 contentStyle）', () => {
+    const theme = resolveTheme(builtinPalette('dark'), 'truecolor');
+    const { view } = viewOf('use @plug and @src/a.ts and $review');
+    view.setTheme(theme);
+    view.setMentionTokens(new Set(['@plug', '$review']));
+    const grid = new CellGrid(50, 3);
+    view.render(grid, { row: 0, col: 0, width: 50, height: 3 });
+    expect(readRow(grid, 0, 50)).toBe('› use @plug and @src/a.ts and $review');
+    // col 2+4=6 起为 '@plug' → accent 着色
+    expect(grid.getCell(0, 6)?.style?.fg).toBe(theme.accent);
+    expect(grid.getCell(0, 10)?.style?.fg).toBe(theme.accent);
+    // '@src/a.ts'（col 2+14=16）→ 文件提及不着 accent（fg undefined）
+    expect(grid.getCell(0, 16)?.style?.fg).toBeUndefined();
+    expect(grid.getCell(0, 20)?.style?.fg).toBeUndefined();
+    // '$review'（col 2+28=30）→ 技能提及着 accent
+    expect(grid.getCell(0, 30)?.style?.fg).toBe(theme.accent);
+    // 提及后正文回默认样式
+    expect(grid.getCell(0, 3)?.style?.fg).toBeUndefined();
+  });
+
+  it('CJK 与 emoji 宽字素邻接：样式区间按显示列落格、整素不劈半', () => {
+    const theme = resolveTheme(builtinPalette('dark'), 'truecolor');
+    const { view } = viewOf('看🎉@插件 结束');
+    view.setTheme(theme);
+    view.setMentionTokens(new Set(['@插件']));
+    const grid = new CellGrid(30, 3);
+    view.render(grid, { row: 0, col: 0, width: 30, height: 3 });
+    expect(readRow(grid, 0, 30)).toBe('› 看🎉@插件 结束');
+    // 显示列：›(0) ' '(1) 看(2-3) 🎉(4-5) @(6) 插(7-8) 件(9-10)
+    expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined();
+    expect(grid.getCell(0, 4)?.grapheme).toBe('🎉');
+    expect(grid.getCell(0, 4)?.style?.fg).toBeUndefined();
+    expect(grid.getCell(0, 6)?.grapheme).toBe('@');
+    expect(grid.getCell(0, 6)?.style?.fg).toBe(theme.accent);
+    expect(grid.getCell(0, 7)?.grapheme).toBe('插');
+    expect(grid.getCell(0, 7)?.style?.fg).toBe(theme.accent);
+    expect(grid.getCell(0, 9)?.grapheme).toBe('件');
+    expect(grid.getCell(0, 9)?.style?.fg).toBe(theme.accent);
+  });
+
+  it("sensitive 掩码态零扰动：掩码 '*' 不着 accent（点符回显不泄露提及位）", () => {
+    const theme = resolveTheme(builtinPalette('dark'), 'truecolor');
+    const { view } = viewOf('@plug x');
+    view.setTheme(theme);
+    view.setMentionTokens(new Set(['@plug']));
+    view.setSensitive(true);
+    const grid = new CellGrid(20, 3);
+    view.render(grid, { row: 0, col: 0, width: 20, height: 3 });
+    expect(readRow(grid, 0, 20)).toBe('› *******'); // 掩码态整稿点符（空白亦掩码——既有 sensitive 律）
+    expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined(); // 掩码段不着 accent
+  });
+
+  it('甲 M7（R63 × R121）：含 TAB 行内提及着色按 8 列停靠位推进 cursorCol，不列漂移', () => {
+    const theme = resolveTheme(builtinPalette('dark'), 'truecolor');
+    // 前缀 `› ` 占列 0..1，`a` 在列 2，`\t` 自列 3 推进至列 8（+5 格），`$review` 落列 8..14
+    const { view } = viewOf('a\t$review');
+    view.setTheme(theme);
+    view.setMentionTokens(new Set(['$review']));
+    const grid = new CellGrid(30, 3);
+    view.render(grid, { row: 0, col: 0, width: 30, height: 3 });
+    expect(grid.getCell(0, 2)?.grapheme).toBe('a');
+    expect(grid.getCell(0, 8)?.grapheme).toBe('$'); // 修前红：stringWidth('a\t') 偏小导致覆盖在 tab 展开区内
+    expect(grid.getCell(0, 8)?.style?.fg).toBe(theme.accent);
+    expect(grid.getCell(0, 14)?.grapheme).toBe('w');
+    expect(grid.getCell(0, 14)?.style?.fg).toBe(theme.accent);
   });
 });

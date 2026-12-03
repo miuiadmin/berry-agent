@@ -27,12 +27,28 @@ import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 稿面图片占位行词面（受理成功入稿形）：与 transcript 回显占位行（IMAGE_
- * PLACEHOLDER_LINE，backend/transcript.ts 模块私有）同词面——提交前稿面占位、
- * 提交后回显占位两形同词，用户视觉零跳变。此处自立常量非跨模块 import
- * （transcript 常量模块私有——同词面双源注记，改词两处同笔）。
+ * 稿面图片占位行词面前缀（R67 S 档——07 §4.1 L194 R67 批注：占位词面由 `[图片]`
+ * 改 `[图片 #N]`，N = 本稿暂存序 1 起连续编号、删一条后重编）。完整词面经
+ * imagePlaceholderText(n) 构造；解析判据 isImagePlaceholderLine
+ * `/^\[图片 #\d+\]$/`——手敲无号 `[图片]` 维持普通文本（L253「手敲零误伤」延伸）。
+ * 与 transcript 回显占位行（backend/transcript.ts joinTextBlocks）同词面同笔——
+ * 提交前稿面占位、提交后回显占位两形同词，用户视觉零跳变。此处自立常量非跨模块
+ * import（transcript 常量模块私有——同词面双源注记，改词两处同笔）。
  */
-export const COMPOSER_IMAGE_PLACEHOLDER = '[图片]';
+export const COMPOSER_IMAGE_PLACEHOLDER_PREFIX = '[图片 #';
+
+/** 稿面图片占位行完整词面（第 n 张——n 从 1 起） */
+export function imagePlaceholderText(n: number): string {
+  return `${COMPOSER_IMAGE_PLACEHOLDER_PREFIX}${n}]`;
+}
+
+/** 独占占位行解析判据（行 trim 后恰等有号词面；无号 `[图片]` 与畸形形不命中） */
+const IMAGE_PLACEHOLDER_LINE_RE = /^\[图片 #\d+\]$/;
+
+/** 行是否图片占位行（trim 后判——前后空白容忍，与旧词面判据同口径） */
+export function isImagePlaceholderLine(line: string): boolean {
+  return IMAGE_PLACEHOLDER_LINE_RE.test(line.trim());
+}
 
 /** 图片四族扩展名 → 声明 MIME（受理链魔数核验的族域——扩展名只作入域门） */
 const IMAGE_EXT_MIME: ReadonlyMap<string, string> = new Map([
@@ -273,17 +289,17 @@ export interface ImageMarkerSplit {
 }
 
 /**
- * `[图片]` 独占占位行计数与剥除：行 trim 后恰等于占位词面的行计为占位行并
- * 全数剥除（前后缀换行收敛——剥行不留空行残骸）；非独占形（行内有别的字）
- * 不计不剥。**剥除与否由调用方按暂存数定夺**（暂存空调用方不采本函数剥除形
- * ——手敲 `[图片]` 文本零误伤律）。
+ * `[图片 #N]` 独占占位行计数与剥除：行 trim 后恰等有号占位词面（isImagePlaceholderLine
+ * ——R67 解析判据单源）的行计为占位行并全数剥除（前后缀换行收敛——剥行不留空行残骸）；
+ * 非独占形（行内有别的字）与手敲无号 `[图片]` 不计不剥。**剥除与否由调用方按暂存数
+ * 定夺**（暂存空调用方不采本函数剥除形——手敲 `[图片]` 文本零误伤律）。
  */
 export function splitImageMarkerLines(text: string): ImageMarkerSplit {
   const lines = text.split('\n');
   const kept: string[] = [];
   let markerCount = 0;
   for (const line of lines) {
-    if (line.trim() === COMPOSER_IMAGE_PLACEHOLDER) {
+    if (isImagePlaceholderLine(line)) {
       markerCount += 1;
       continue;
     }
@@ -296,17 +312,40 @@ export function splitImageMarkerLines(text: string): ImageMarkerSplit {
 
 /**
  * 占位行剥除（不折叠边界空行——Wave 1b 冷读闸乙-2 首空白逃逸判据单源）：只过滤
- * 独占 `[图片]` 占位行、保留其余行原文与前导空行——首个非占位行为空行或以空白
- * 起手即以空白字符起头（`/^\s/` 为真），令 `[图片]\n\n/vim` 与 `[图片]\n\n!cmd`
+ * 独占 `[图片 #N]` 占位行、保留其余行原文与前导空行——首个非占位行为空行或以空白
+ * 起手即以空白字符起头（`/^\s/` 为真），令 `[图片 #1]\n\n/vim` 与 `[图片 #1]\n\n!cmd`
  * 与无图稿 `\n/vim` 同判逃逸；提交文仍取 `splitImageMarkerLines` 的折叠形。
  */
 export function stripImageMarkerLinesUnfolded(text: string): string {
   const kept: string[] = [];
   for (const line of text.split('\n')) {
-    if (line.trim() === COMPOSER_IMAGE_PLACEHOLDER) continue;
+    if (isImagePlaceholderLine(line)) continue;
     kept.push(line);
   }
   return kept.join('\n');
+}
+
+/**
+ * 占位行按出现序 1 起连续重编（R67——删一条后余占位重标 `[图片 #1]..[#N]`）：
+ * 仅重写命中 isImagePlaceholderLine 的行（保留行首尾空白若存在），普通行与
+ * 手敲无号 `[图片]` 原样不动。若全部占位本就连续 1..N 返 null（零变更短路）。
+ */
+export function renumberImageMarkerLines(lines: readonly string[]): string[] | null {
+  let seq = 0;
+  let changed = false;
+  const out = lines.map((line) => {
+    if (!isImagePlaceholderLine(line)) return line;
+    seq += 1;
+    const expected = imagePlaceholderText(seq);
+    const trimmed = line.trim();
+    if (trimmed === expected) return line;
+    changed = true;
+    // 保留行首尾空白（若存在），仅替换占位本体词面
+    const lead = line.slice(0, line.indexOf(trimmed));
+    const trail = line.slice(lead.length + trimmed.length);
+    return `${lead}${expected}${trail}`;
+  });
+  return changed ? out : null;
 }
 
 /* ---------------- 路径变体面（normalize_pasted_path） ---------------- */

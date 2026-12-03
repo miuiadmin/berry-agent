@@ -140,3 +140,14 @@ describe('image-ref 块窄化守卫（判别联合 exhaustiveness）', () => {
     expect(mixedKinds).toEqual(['image', `image-ref:sha256:${'0f'.repeat(32)}:4096`]);
   });
 });
+
+describe('ToolResultMessage content 结构化块联合（R119——03 §10.1 L937）', () => {
+  it('联合包含 text / image / audio / resource / resource_link 五员（源声明锁）', () => {
+    expect(interfaceBody('AudioContent')).not.toBeNull();
+    expect(interfaceBody('ResourceContent')).not.toBeNull();
+    expect(interfaceBody('ResourceLinkContent')).not.toBeNull();
+    const trBody = interfaceBody('ToolResultMessage');
+    expect(trBody).not.toBeNull();
+    expect(trBody).toMatch(/content:\s*ToolResultContentBlock\[\]/);
+  });
+});

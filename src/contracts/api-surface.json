@@ -54,7 +54,7 @@
       "since": "1.0",
       "desc": "工具执行结果（终值——错误也走 isError 数据面不走异常面）",
       "kind": "interface",
-      "sig": "7603c6264bb7cc8a"
+      "sig": "83453544ac7c3b11"
     },
     {
       "symbol": "ApiBlock",
@@ -147,6 +147,15 @@
       "sig": "d168e4b908f91e2a"
     },
     {
+      "symbol": "AudioContent",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "音频内容块（工具结果中的结构化音频载荷）",
+      "kind": "interface",
+      "sig": "962d97a38b46f83f"
+    },
+    {
       "symbol": "BaseError",
       "module": "berry-agent",
       "tier": "stable",
@@ -199,6 +208,33 @@
       "desc": "时制（完成时刻段消费——系统钟设置探测单源；取消形不涉）",
       "kind": "type",
       "sig": "9e4c7e7294b65c72"
+    },
+    {
+      "symbol": "CommandArgSpec",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "选项声明集（名不带 `--` 前缀——带前缀写法同收；三集互斥由调用方保证）",
+      "kind": "interface",
+      "sig": "ad34c0724c4a351b"
+    },
+    {
+      "symbol": "CommandArgsParse",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "解析结算形：成功携产物，失败携类别人读文案（统一中文）+ 涉事选项名（`--` 起头的原词形——missing-value / unexpected-value / unknown-option / duplicate-option 四类恒携；conflicting-boolean 携正名 `--x`；unclosed-quote 缺席）",
+      "kind": "type",
+      "sig": "f636f5447c95b701"
+    },
+    {
+      "symbol": "CommandArgsRejectKind",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "六类拒载闭集（调用方按类分诊；文案随 message 一并给出）",
+      "kind": "type",
+      "sig": "915decfc61838a08"
     },
     {
       "symbol": "CredentialEnvRef",
@@ -497,6 +533,15 @@
       "sig": "44c03899f663f946"
     },
     {
+      "symbol": "ParsedCommandArgs",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "解析产物：位置参数 + 三类选项账（键 = 不带 `--` 的名）",
+      "kind": "interface",
+      "sig": "10fcc8a7a123dd7b"
+    },
+    {
       "symbol": "ParsedEventSource",
       "module": "berry-agent",
       "tier": "stable",
@@ -522,6 +567,42 @@
       "desc": "程序化 named provider 注册 def（03 §2.2 第十二动词 ctx.agent.registerSubagentProvider 单参——04 §10 程序化注册槽段机制真源）",
       "kind": "interface",
       "sig": "026e057ad79a62a1"
+    },
+    {
+      "symbol": "RendererLine",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "工具渲染行（段序列，空数组表示空行）",
+      "kind": "type",
+      "sig": "fde34992487dcd1e"
+    },
+    {
+      "symbol": "RendererSegment",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "工具渲染段（一行内的着色原子，tone 缺省取中性前景）",
+      "kind": "interface",
+      "sig": "c26b010fcb60444b"
+    },
+    {
+      "symbol": "ResourceContent",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "嵌入资源内容块（工具结果中的结构化资源载荷，文本型携 text、二进制型携 blob）",
+      "kind": "interface",
+      "sig": "32a64e1b4192985e"
+    },
+    {
+      "symbol": "ResourceLinkContent",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "资源链接内容块（工具结果中的结构化 URI 链接载荷）",
+      "kind": "interface",
+      "sig": "8a6dcf26a9b6a22d"
     },
     {
       "symbol": "RetryProbe",
@@ -835,13 +916,58 @@
       "sig": "17426ce31cb7fb6c"
     },
     {
+      "symbol": "ToolRenderCallInput",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "在飞期工具渲染载荷（工具调用名、编号与参数快照）",
+      "kind": "interface",
+      "sig": "b085495a3764ae0a"
+    },
+    {
+      "symbol": "ToolRenderResultInput",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "定稿期工具渲染载荷（工具调用参数与结果事实）",
+      "kind": "interface",
+      "sig": "3071be2df28bb8e7"
+    },
+    {
+      "symbol": "ToolRenderer",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "插件工具渲染器（支持可选卡头建议位、在飞渲染钩子与定稿渲染钩子）",
+      "kind": "interface",
+      "sig": "ea47db99d925d790"
+    },
+    {
+      "symbol": "ToolRendererFace",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "插件工具卡头建议位（供插件声明动词与目标参数名，由宿主渲染卡头与进度行，终态与中止分档仍归宿主裁决）",
+      "kind": "interface",
+      "sig": "5bfd6c8b67c0f276"
+    },
+    {
+      "symbol": "ToolResultContentBlock",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "工具结果内容块联合（文本、图片、音频、嵌入资源与资源链接）",
+      "kind": "type",
+      "sig": "d64415f70114c85c"
+    },
+    {
       "symbol": "ToolResultMessage",
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
       "desc": "工具结果消息（与 assistant 内 toolCall 按 toolCallId 配对）",
       "kind": "interface",
-      "sig": "3b2525c357f955e9"
+      "sig": "bb1bdc01e7e45a00"
     },
     {
       "symbol": "ToolUpdateCallback",
@@ -869,6 +995,15 @@
       "desc": "`/sessions` 清单查询缺省（R185——首拉、通道核 token 包装与 SessionPicker 初始控件态三处同源单源）：目录过滤 'cwd' / 排序 'updated' / 来源 'interactive'",
       "kind": "const",
       "sig": "53f060f5f25e3983"
+    },
+    {
+      "symbol": "UI_SESSION_PICKER_DENSITY_VALUES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 切换器视图密度值域： 'normal' = 两行卡片（缺省）/ 'dense' = 紧凑单行（`› <相对时 pad 12> <标题>`）；持久化走宿主设置键 `sessionPickerView`，`ctrl+o` 切换",
+      "kind": "const",
+      "sig": "8c08e6b8bd3fc32d"
     },
     {
       "symbol": "UiAskOptions",
@@ -1028,7 +1163,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 清单查询（R34 工具栏三控件 → 数据面的整表重载参数；codex resume_picker.rs:2397-2431 toggle_sort_key / change_filter_mode / toggle_status 均 start_initial_load 整表重载）：scope = 目录过滤三档（UiSessionScope）/ view = 状态（活跃 / 已归档）/ sort = 排序键 / originScope = 来源过滤独立位（可选——缺省按 UI_SESSION_LIST_DEFAULT_QUERY 取 'interactive'）",
+      "desc": "`/sessions` 清单查询（工具栏控件 → 数据面的整表重载参数）：scope = 目录过滤三档（UiSessionScope）/ view = 状态（活跃 / 已归档）/ sort = 排序键 / originScope = 来源过滤独立位（可选——缺省按 UI_SESSION_LIST_DEFAULT_QUERY 取 'interactive'）",
       "kind": "interface",
       "sig": "05d211cd1a3277d9"
     },
@@ -1046,18 +1181,27 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 清单来源过滤档（R185 来源过滤独立位——不并入 Filter 控件值域；对位 codex `--include-non-interactive` 旗标）：'interactive' = 仅人面来源（origin ∈ conversation / fork / import——trigger / delegation 无头会话不入选）/ 'all' = 全部来源（无头会话可见、保留 R36「子代理」dim 标）",
+      "desc": "`/sessions` 清单来源过滤档（来源过滤独立位——不并入 Filter 控件值域）： 'interactive' = 仅人面来源（origin ∈ conversation / fork / import——trigger / delegation 无头会话不入选）/ 'all' = 全部来源（无头会话可见、保留「子代理」 dim 标）",
       "kind": "type",
       "sig": "69028dc02168e24f"
+    },
+    {
+      "symbol": "UiSessionPickerDensity",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "`/sessions` 切换器视图密度（值域 = UI_SESSION_PICKER_DENSITY_VALUES）",
+      "kind": "type",
+      "sig": "a48da88c16f304c9"
     },
     {
       "symbol": "UiSessionPickerInit",
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 切换器呈现件初始化位（R185——UiBackend.openSessions 末参；装配透传首拉回执的 Repo 档可用性与首拉查询）：repoFilterAvailable = 同 git 仓库多 linked worktree 时为 true（Filter 控件渲染 Repo 值、←／→ 环行经 Repo；缺席 / false = 非 git 目录或单工作树仓——Repo 档跳过不画）；initialQuery = 首拉实际使用的查询位（呈现件控件初值与之对齐——如 /delete 薄壳以不过滤首拉锚聚焦会话，取消确认回清单后工具栏如实显示；缺省 = UI_SESSION_LIST_DEFAULT_QUERY）",
+      "desc": "`/sessions` 切换器呈现件初始化位（R185 / R174——UiBackend.openSessions 末参；装配透传首拉回执的 Repo 档可用性、首拉查询、过滤目录锚与视图密度读写位）： - repoFilterAvailable = 同 git 仓库多 linked worktree 时为 true； - initialQuery = 首拉实际使用的查询位（呈现件控件初值与之对齐）； - filterWorkspaceRoot = 当前目录过滤锚（R174 show_cwd 律：单目录过滤时若行目录与过滤目录相等且非 linked worktree 则省略目录段）； - initialDensity / onDensityChange = 宿主 settings `sessionPickerView` 读写位（R174）",
       "kind": "interface",
-      "sig": "a255665adaf8ed77"
+      "sig": "0c64ddb9392b8e8f"
     },
     {
       "symbol": "UiSessionPreviewLine",
@@ -1073,7 +1217,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 清单目录过滤档（R185——2026-12-03 TUI 对标 Codex 批 3a 规范先行 07 §4.1 L220 批注；codex SessionFilterMode 严格三态 Cwd / Repo / All）： 'cwd' = 聚焦会话工作区根〔装配侧解析锚——呈现件不持路径〕/ 'repo' = 同 git 仓库全部 linked worktree 根 IN 谓词〔仅本地仓多 worktree 时出现，←／→ 环行不可用跳过〕/ 'all' = 放开",
+      "desc": "`/sessions` 清单目录过滤档（工具栏 Filter 控件严格三态，07 §4.1 L220）： 'cwd' = 聚焦会话工作区根〔装配侧解析锚——呈现件不持路径〕/ 'repo' = 同 git 仓库全部 linked worktree 根 IN 谓词〔仅本地仓多 worktree 时出现，←／→ 环行不可用跳过〕/ 'all' = 放开",
       "kind": "type",
       "sig": "eb56112a622bfcb7"
     },
@@ -1082,7 +1226,7 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "`/sessions` 清单排序键（R34 工具栏 Sort 控件值域——2026-12-02 TUI 对标 Codex 批 07 §4.1 L220 批注；codex resume_picker.rs:279-308 ThreadSortKey 两值）： 'updated' = 最近活动（缺省——既有复合序）/ 'created' = 创建时间",
+      "desc": "`/sessions` 清单排序键（工具栏 Sort 控件值域，07 §4.1 L220）： 'updated' = 最近活动（缺省——既有复合序）/ 'created' = 创建时间",
       "kind": "type",
       "sig": "214c15157a6eb1a8"
     },
@@ -1093,7 +1237,7 @@
       "since": "1.0",
       "desc": "会话清单条目（R7 批 10k `/sessions` 副屏切换器载荷——通道核拉取注入数据源的产物形；装配从 SessionRow 映射）",
       "kind": "interface",
-      "sig": "f7116cfe88287ca1"
+      "sig": "13e1ce349cde6de8"
     },
     {
       "symbol": "UiUsageModelRow",
@@ -1346,6 +1490,15 @@
       "desc": "标记行逆解析（构造函数 ccrMarkerLine 的严格逆——格式知识单源，呈现层解析零复刻格式串）",
       "kind": "function",
       "sig": "4e6d58b918534965"
+    },
+    {
+      "symbol": "parseCommandArgs",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "通道命令参数共享分词器（R68）——契约面见文件头注",
+      "kind": "function",
+      "sig": "95c68acef24147fc"
     },
     {
       "symbol": "parseCredentialEnvRef",

@@ -190,26 +190,37 @@ describe('HelpViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id 透传）不退屏', () => {
+  it('Ctrl+C = 收屏不打断（R157 只读 viewer 族定值——onExit 调、onInterrupt 未调；修前红：打断不退屏）', () => {
     const onExit = vi.fn();
     const onInterrupt = vi.fn();
     const viewer = new HelpViewer({ commands: [], actions: [], sessionId: 'sess-1', onExit, onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-1');
-    expect(onExit).not.toHaveBeenCalled(); // 打断不退副屏
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {
+  it('Ctrl+D = 半页下不退出（R157 只读 viewer 族定值——onExit/onQuit 均未调、scrollOffset 前进；修前红：先收屏再退出）', () => {
     const calls: string[] = [];
+    const many = Array.from({ length: 30 }, (_, i): ActionView => ({
+      id: `a${i}`,
+      scope: 'editor',
+      label: `动作${i}`,
+      keys: [`ctrl+${i}`],
+      overridable: true,
+    }));
     const viewer = new HelpViewer({
       commands: [],
-      actions: [],
+      actions: many,
       sessionId: 's',
       onExit: () => calls.push('exit'),
       onQuit: () => calls.push('quit'),
     });
+    const grid = new CellGrid(60, 12); // 视口 10 行 → 半页 = 5
+    viewer.render(grid, { row: 0, col: 0, width: 60, height: 12 });
+    expect(viewer.scrollOffset).toBe(0);
     viewer.handleEvent(k('d', { ctrl: true }));
-    expect(calls).toEqual(['exit', 'quit']);
+    expect(calls).toEqual([]);
+    expect(viewer.scrollOffset).toBe(5);
   });
 
   it('未消费键终局吞（模态独占）——enter 不逃逸', () => {

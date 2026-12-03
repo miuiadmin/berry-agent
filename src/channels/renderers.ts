@@ -30,46 +30,23 @@
  *   同册两钉）。纯注册表零外部依赖——channels 边表不破。
  */
 import type { Disposer } from '../context/index.js';
+import type {
+  RendererLine,
+  RendererSegment,
+  ToolRenderCallInput,
+  ToolRenderer,
+  ToolRendererFace,
+  ToolRenderResultInput,
+} from '../contracts/index.js';
 
-/**
- * 渲染段（一行内的着色原子——tone 缺省 = 'text' 中性前景档）。
- * tone 值域即 07 §4.1 钉位注五值闭集，消费位按键名对拍 ResolvedTheme 直取。
- */
-export interface RendererSegment {
-  readonly text: string;
-  readonly tone?: 'text' | 'accent' | 'error' | 'success' | 'secondary';
-}
-
-/** 渲染行（段序列——空行 = 无段或单空段） */
-export type RendererLine = readonly RendererSegment[];
-
-/** renderCall 现调载荷（在飞期快照——04 §2 tool_execution_start 面事实） */
-export interface ToolRenderCallInput {
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly arguments: unknown;
-}
-
-/** renderResult 现调载荷（定稿期——04 §2 toolResult 消息面事实） */
-export interface ToolRenderResultInput {
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly arguments: unknown;
-  readonly content: unknown;
-  readonly isError: boolean;
-  readonly aborted: boolean;
-}
-
-/** 工具渲染器（两可选钩子——至少一钩即合法面；消费缝 try/catch 回落兜底） */
-export interface ToolRenderer {
-  /** 在飞期快照调用（消费缝 = 件 5 工具进度面板行建行/原位换行时——07 钉位注） */
-  renderCall?(call: ToolRenderCallInput): readonly RendererLine[];
-  /**
-   * 定稿期调用（消费缝 = 三态卡卡体渲染时——卡头宿主恒形不可覆写）。返回
-   * `null` = 显式让位（宿主缺省卡体接管——见文件头「让位语义」）。
-   */
-  renderResult?(result: ToolRenderResultInput): readonly RendererLine[] | null;
-}
+export type {
+  RendererLine,
+  RendererSegment,
+  ToolRenderCallInput,
+  ToolRenderer,
+  ToolRendererFace,
+  ToolRenderResultInput,
+};
 
 /** 注册表条目（token = 后写胜出的现任判据——disposer 守卫用） */
 interface RegistryEntry {

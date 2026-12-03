@@ -7,7 +7,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_THEME } from '../../theme/index.js';
-import { highlight, languageForPath, tokenize, tokenizeLine, tokenStyle } from './index.js';
+import {
+  exceedsHighlightLimits,
+  highlight,
+  languageForPath,
+  resolveSpec,
+  tokenize,
+  tokenizeLine,
+  tokenStyle,
+} from './index.js';
 import type { CarryState, HighlightToken } from './index.js';
 import { JS_SPEC, PYTHON_SPEC, TS_SPEC, YAML_SPEC } from './languages.js';
 
@@ -297,6 +305,22 @@ describe('highlight 自研高亮器', () => {
       expect(folded, `语言 ${language} 逐行 fold 应与全量 tokenize 同产`).toEqual(whole);
       // 串接恒等原文律双面（fold 腿同守零丢字）
       expect(folded.map((t) => t.text).join('')).toBe(code);
+    }
+  });
+
+  /* R115 ③：高亮上限短路（codex render/highlight.rs:652-667 三阈值前两档） */
+
+  it('R115 exceedsHighlightLimits：总字节 > 512 KiB 或总行数 > 10 000 整段跳过高亮（边界值不触发）', () => {
+    expect(exceedsHighlightLimits(512 * 1024, 10_000)).toBe(false); // 恰等两帽不触发
+    expect(exceedsHighlightLimits(512 * 1024 + 1, 1)).toBe(true);
+    expect(exceedsHighlightLimits(1, 10_001)).toBe(true);
+  });
+
+  it('【修前红】原型链键防御：resolveSpec / highlight / languageForPath 对 constructor / toString / __proto__ 返回空不崩', () => {
+    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(resolveSpec(key)).toBeNull();
+      expect(highlight('const x = 1;', key)).toBeNull();
+      expect(languageForPath(`foo.${key}`)).toBeUndefined();
     }
   });
 });

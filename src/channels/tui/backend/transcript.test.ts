@@ -129,9 +129,23 @@ describe('LiveTranscript 聚焦归约', () => {
     expect(renderBlockLines(slot, 20, false)[0]).toContain('你好，世界'); // R-1 豁免位——内容行即首行
   });
 
-  it('message_update 在无槽时零效果（配对守卫）', () => {
+  it('assistant message_update 无槽自动开槽（R134——切回在飞会话续流，epoch 递增，再 message_end 配对定稿）', () => {
     const t = new LiveTranscript();
-    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg('孤儿') });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg('续流片段') });
+    expect(t.snapshot).toHaveLength(1);
+    expect(t.snapshot[0]).toMatchObject({ kind: 'streaming', epoch: 1, text: '续流片段' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg('续流片段完整') });
+    expect(t.snapshot).toHaveLength(1);
+    expect(t.snapshot[0]).toMatchObject({ kind: 'streaming', epoch: 1, text: '续流片段完整' });
+    apply(t, { type: 'message_end', message: assistantMsg('续流片段完整') });
+    expect(t.snapshot).toHaveLength(1);
+    expect(t.snapshot[0]).toMatchObject({ kind: 'markdown' });
+    expect(renderBlockLines(t.snapshot[0]!, 40, false)[0]).toContain('续流片段完整');
+  });
+
+  it('user 角色 message_update 无槽零效果（R134——配对守卫收窄到 assistant）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_update', role: 'user', partial: userMsg('用户更新') });
     expect(t.snapshot).toHaveLength(0);
   });
 
@@ -260,14 +274,14 @@ describe('LiveTranscript 聚焦归约', () => {
     apply(t, { type: 'message_end', message: toolResultMsg('第 1 行输出\n第 2 行') });
     expect(t.snapshot).toEqual([
       { kind: 'user', text: '帮我看下', theme: DEFAULT_THEME },
-      { kind: 'tool-result', brief: '第 1 行输出' },
+      { kind: 'tool-result', brief: '第 1 行输出', toolName: 'read' },
     ]);
   });
 
   it('toolResult 无文本块 → 占位简述', () => {
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: toolResultMsg('') });
-    expect(t.snapshot).toEqual([{ kind: 'tool-result', brief: '(无文本输出)' }]);
+    expect(t.snapshot).toEqual([{ kind: 'tool-result', brief: '(无文本输出)', toolName: 'read' }]);
   });
 
   it('唯一渲染源律：tool_execution_* 与 turn 族正文零渲染', () => {
@@ -533,12 +547,26 @@ describe('LiveTranscript 投影重建与帽', () => {
     expect(styled[0]!.plain).toBe(' ⚙ srv.find_docs({"query":"x"})');
   });
 
-  it('loadProjection 清流式槽位（投影是 durable 快照）', () => {
-    const t = new LiveTranscript();
+  it('loadProjection 清流式槽位；切回在飞会话后首条 assistant message_update 自动开新槽（R134——epoch 递增、思考钟戳按切回时刻起算）', () => {
+    let now = 1000;
+    const t = new LiveTranscript({ now: () => now });
     apply(t, { type: 'message_start', role: 'assistant' });
     t.loadProjection([userMsg('重建')]);
-    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg('孤儿') });
-    expect(t.snapshot).toEqual([{ kind: 'user', text: '重建', theme: DEFAULT_THEME }]); // slotOpen 已清——update 零效果
+    expect(t.snapshot).toEqual([{ kind: 'user', text: '重建', theme: DEFAULT_THEME }]); // loadProjection 清旧槽
+    now = 5500;
+    apply(t, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistantMsg('你好', [], '思考中'),
+    });
+    expect(t.snapshot).toHaveLength(2);
+    expect(t.snapshot[1]).toMatchObject({
+      kind: 'streaming',
+      epoch: 2,
+      text: '你好',
+      thinking: '思考中',
+      thinkingStartAt: 5500,
+    });
   });
 
   it('帽卸载：超帽从头卸、保留帽内最近段', () => {
@@ -601,7 +629,7 @@ describe('LiveTranscript user 块图片占位行（03 §10.4 剪贴板附件批�
   const userImgMsg = (blocks: unknown[]): AgentMessage =>
     ({ role: 'user', content: blocks, timestamp: 1 }) as unknown as AgentMessage;
 
-  it('投影路：image/image-ref 块各降一行「[图片]」占位——图序与文本行序按 content 块序交织（修前红锚——现状静默丢图）', () => {
+  it('投影路：image/image-ref 块各降一行「[图片 #N]」占位——编号 = 该消息图序、与文本行序按 content 块序交织（R67 S 档——07 §4.1 L194；修前红锚——旧词面无号 `[图片]`）', () => {
     const t = new LiveTranscript();
     t.loadProjection([
       userImgMsg([
@@ -612,11 +640,15 @@ describe('LiveTranscript user 块图片占位行（03 §10.4 剪贴板附件批�
       ]),
     ]);
     // 修前红锚：joinTextBlocks 只取 text 块 → '看这两张图收到吗'（图块静默丢失）；
-    // 升格后每图一行占位、与文本行按块序交织
-    expect(t.snapshot[0]).toEqual({ kind: 'user', text: '看这两张图\n[图片]\n[图片]\n收到吗', theme: DEFAULT_THEME });
+    // 升格后每图一行占位、与文本行按块序交织；R67 起占位带该消息图序编号
+    expect(t.snapshot[0]).toEqual({
+      kind: 'user',
+      text: '看这两张图\n[图片 #1]\n[图片 #2]\n收到吗',
+      theme: DEFAULT_THEME,
+    });
   });
 
-  it('三图 = 三行占位（每块一行、图序保留——首图在前文本居中两图收尾的交织形）', () => {
+  it('三图 = 三行编号占位（每块一行、图序保留——首图在前文本居中两图收尾的交织形）', () => {
     const t = new LiveTranscript();
     t.loadProjection([
       userImgMsg([
@@ -627,7 +659,7 @@ describe('LiveTranscript user 块图片占位行（03 §10.4 剪贴板附件批�
       ]),
     ]);
     const slot = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'user' }>;
-    expect(slot.text).toBe('[图片]\n之间\n[图片]\n[图片]'); // 三图三行、块序交织
+    expect(slot.text).toBe('[图片 #1]\n之间\n[图片 #2]\n[图片 #3]'); // 三图三行、块序交织、编号按消息图序
   });
 
   it('image-only 消息：无文本块时占位行仍在场（图不因无文本而消失）', () => {
@@ -636,7 +668,7 @@ describe('LiveTranscript user 块图片占位行（03 §10.4 剪贴板附件批�
       userImgMsg([{ type: 'image-ref', ref: `sha256:${'d'.repeat(64)}`, mimeType: 'image/png', bytes: 3 }]),
     ]);
     const slot = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'user' }>;
-    expect(slot.text).toBe('[图片]');
+    expect(slot.text).toBe('[图片 #1]');
   });
 
   it('直播路 message_end：user 图块同律占位（两路单源 joinTextBlocks）', () => {
@@ -649,7 +681,17 @@ describe('LiveTranscript user 块图片占位行（03 §10.4 剪贴板附件批�
       ]),
     });
     const slot = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'user' }>;
-    expect(slot.text).toBe('贴张图\n[图片]');
+    expect(slot.text).toBe('贴张图\n[图片 #1]');
+  });
+
+  it('编号按消息独立计数（R67：回显侧编号 = 该消息图序——跨消息不累加）', () => {
+    const t = new LiveTranscript();
+    t.loadProjection([
+      userImgMsg([{ type: 'image-ref', ref: `sha256:${'f'.repeat(64)}`, mimeType: 'image/png', bytes: 5 }]),
+      userImgMsg([{ type: 'image', data: 'aGk=', mimeType: 'image/png' }]),
+    ]);
+    expect(t.snapshot[0]).toMatchObject({ kind: 'user', text: '[图片 #1]' });
+    expect(t.snapshot[1]).toMatchObject({ kind: 'user', text: '[图片 #1]' }); // 第二条消息自 #1 起
   });
 });
 
@@ -800,8 +842,10 @@ describe('renderBlockStyledLines 带样式行（零第二渲染器——与主�
       message: toolResultMsg('x'.repeat(10) + '\t\t\t\t\t' + 'y'.repeat(25), { toolCallId: 'tc-x' }),
     });
     const block = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-result' }>;
-    // 构造位消毒：brief 不残留 tab（修前原样 5 tab——记宽 5 消毒后实宽 10，两帽均误计）
-    expect(block.brief).not.toMatch(/\t/);
+    // 构造位消毒（R121 后 tab 保留行 aware）：brief 宽度账按 8 列停靠计——
+    // 修前红（2026-09-21 批）是 tab 记宽 1 误过帽；R121 后 stringWidth 行 aware 与
+    // 出口帽 truncateToWidth 行 aware 同基（下面行宽 ≤ 帽断言即其锁）
+    expect(stringWidth(block.brief)).toBeLessThanOrEqual(40); // = BRIEF_WIDTH 帽（行 aware 计宽）
     // 发射语义宽（发射位 tab 展开 2 空格）≤ 帽——修前 BRIEF_WIDTH/出口帽均按 tab=1 记宽放行
     for (const line of renderBlockStyledLines(block, 20)) {
       expect(stringWidth(sanitizeDisplayText(line.plain))).toBeLessThanOrEqual(20);
@@ -815,7 +859,8 @@ describe('renderBlockStyledLines 带样式行（零第二渲染器——与主�
     apply(t2, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'tc1' }) });
     apply(t2, { type: 'agent_end', status: 'completed' }); // grep 入探索窗——收口补落单卡（N=1 < 2）
     const card = t2.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
-    expect(card.brief).not.toMatch(/\t/); // 键列简述已消毒（修前 '(pa\th)' 原样携带）
+    // 键列简述经消毒 + 行 aware 帽（R121：tab 保留——'pa\th' 键名简述宽按停靠位计 ≤ 帽）
+    expect(stringWidth(card.brief)).toBeLessThanOrEqual(40); // = BRIEF_WIDTH 帽（行 aware 计宽）
   });
 
   it('markdown 块：样式段提取（R-3 H1 整行单游程——bold 段覆 # 前缀与正文）+ 空行保空行', () => {
@@ -1046,10 +1091,10 @@ describe('LiveTranscript 工具卡配对账（批 10i R4——直播路）', () 
     });
   });
 
-  it('未配对结果兜底 ↳ 简行（不伪装成卡）', () => {
+  it('未配对结果兜底 ↳ 简行（不伪装成卡；R118 ② 携 toolName）', () => {
     const t = new LiveTranscript();
     apply(t, { type: 'message_end', message: toolResultMsg('野结果', { toolCallId: 'tc-x' }) });
-    expect(t.snapshot).toEqual([{ kind: 'tool-result', brief: '野结果' }]);
+    expect(t.snapshot).toEqual([{ kind: 'tool-result', brief: '野结果', toolName: 'read' }]);
   });
 
   it('三态判定：details.aborted 结构化标记 → aborted 优先于 isError（探索族同窗逐条目——R43 失败/中止不切窗）', () => {
@@ -1169,10 +1214,10 @@ describe('LiveTranscript 工具卡配对账（批 10i R4——直播路）', () 
       isError: true,
       aborted: true,
     });
-    // 未配对孤儿兜底 ↳ 简行不携载荷（无卡即无 renderInput 面）
+    // 未配对孤儿兜底 ↳ 简行不携载荷（无卡即无 renderInput 面；R118 ② 携 toolName）
     const t2 = new LiveTranscript();
     apply(t2, { type: 'message_end', message: toolResultMsg('野结果', { toolCallId: 'tc-x' }) });
-    expect(t2.snapshot[0]).toEqual({ kind: 'tool-result', brief: '野结果' });
+    expect(t2.snapshot[0]).toEqual({ kind: 'tool-result', brief: '野结果', toolName: 'read' });
   });
 });
 
@@ -2078,18 +2123,28 @@ describe('LiveTranscript 探索组卡（探索组卡批——单窗泛化直播�
 });
 
 describe('LiveTranscript 探索组卡（探索组卡批——投影路窗聚合）', () => {
-  /** 两对 read 语料（同窗 ≥2 形） */
+  /**
+   * 同窗 ≥2 形语料——2026-12-03 R109 改钉：assistant 开槽前收口组窗（07 篇 L196
+   * R109 批注——探索组窗不跨 assistant 消息边界），组卡只在**同一 assistant 消息**的
+   * 并行调用间成形；两 read 须同载一条 assistant 消息才同窗（修前语料两 read 分载
+   * 两条 assistant 消息、直播路不发 message_start 才并窗——投影路 R109 后按消息段切）。
+   */
   const twoReadPairs = [
     userMsg('问'),
-    assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+    assistantMsg('', [
+      { id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+      { id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+    ]),
     toolResultMsg('ok', { toolCallId: 'r1' }),
-    assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]),
     toolResultMsg('ok', { toolCallId: 'r2' }),
   ];
 
   it('两路一致律：直播收口组卡 ≡ loadProjection 窗聚合组卡（逐字段）', () => {
     const live = new LiveTranscript();
-    for (const message of twoReadPairs) apply(live, { type: 'message_end', message });
+    for (const message of twoReadPairs) {
+      if (message.role === 'assistant') apply(live, { type: 'message_start', role: 'assistant' });
+      apply(live, { type: 'message_end', message });
+    }
     apply(live, { type: 'agent_end', status: 'completed' });
     const proj = new LiveTranscript();
     proj.loadProjection(twoReadPairs);
@@ -2104,9 +2159,11 @@ describe('LiveTranscript 探索组卡（探索组卡批——投影路窗聚合�
     const t = new LiveTranscript();
     t.loadProjection([
       userMsg('一问'),
-      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      assistantMsg('', [
+        { id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+        { id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+      ]),
       toolResultMsg('ok', { toolCallId: 'r1' }),
-      assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]),
       toolResultMsg('ok', { toolCallId: 'r2' }),
       userMsg('二问'),
       assistantMsg('', [{ id: 'r3', name: 'read', arguments: { path: 'c.ts' } }]),
@@ -2122,15 +2179,288 @@ describe('LiveTranscript 探索组卡（探索组卡批——投影路窗聚合�
   it('投影走查毕收口 + 探索孤儿 ⚙ 兜底：组卡在前孤儿在后（收口序与直播路同序）', () => {
     const t = new LiveTranscript();
     t.loadProjection([
-      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      assistantMsg('', [
+        { id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+        { id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+      ]),
       toolResultMsg('ok', { toolCallId: 'r1' }),
-      assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]),
       toolResultMsg('ok', { toolCallId: 'r2' }),
       assistantMsg('', [{ id: 'r3', name: 'ls', arguments: {} }]), // 孤儿：无 toolResult
     ]);
     expect(t.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-call']);
     expect(t.snapshot[0]).toMatchObject({ group: { count: 2 } }); // 孤儿不入 N
     expect((t.snapshot[1] as { name: string }).name).toBe('ls'); // 探索孤儿 ⚙ 简行照旧族
+  });
+});
+
+describe('R109 assistant 开槽前收口探索组窗（07 篇 L196 R109 批注——窗不跨 assistant 消息边界）', () => {
+  /** 一条 assistant 消息全程（message_start → message_end；text 非空时直换 partial 后定稿） */
+  const liveAssistantTurn = (t: LiveTranscript, message: AgentMessage): void => {
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_end', message });
+  };
+  /** 块序签名（kind + 组形 + 卡名） */
+  const signatureOf = (t: LiveTranscript): string[] =>
+    t.snapshot.map((b) => {
+      if (b.kind === 'tool-card')
+        return b.group !== undefined ? `card:${b.name}:group${b.group.count}` : `card:${b.name}`;
+      return b.kind;
+    });
+
+  it('直播路：文字₁ → read → 文字₂ → read → agent_end ⇒ [md₁][read 卡][md₂][read 卡]（修前红：[md₁][md₂][组卡 N=2]）', () => {
+    const t = new LiveTranscript();
+    liveAssistantTurn(t, assistantMsg('文字一'));
+    liveAssistantTurn(t, assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]));
+    apply(t, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'r1' }) });
+    liveAssistantTurn(t, assistantMsg('文字二'));
+    liveAssistantTurn(t, assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]));
+    apply(t, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'r2' }) });
+    apply(t, { type: 'agent_end', status: 'completed' });
+    expect(signatureOf(t)).toEqual(['markdown', 'card:read', 'markdown', 'card:read']);
+    // 两卡各自独立（无组数据）
+    for (const b of t.snapshot) {
+      if (b.kind === 'tool-card') expect(b.group).toBeUndefined();
+    }
+  });
+
+  it('【乙 B1 修前红】纯 toolCall 多轮串行 read/grep 跨轮聚合为探索组卡（直播路含 message_start/空 update 与投影路一致）', () => {
+    const messages: AgentMessage[] = [
+      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r1' }),
+      assistantMsg('', [{ id: 'g1', name: 'grep', arguments: { pattern: 'foo' } }]),
+      toolResultMsg('ok', { toolCallId: 'g1' }),
+    ];
+    const live = new LiveTranscript();
+    for (const message of messages) {
+      if (message.role === 'assistant') {
+        apply(live, { type: 'message_start', role: 'assistant' });
+        // 模拟纯 toolCall 流式 partial（正文与思考皆空）
+        apply(live, { type: 'message_update', role: 'assistant', partial: message });
+      }
+      apply(live, { type: 'message_end', message });
+    }
+    apply(live, { type: 'agent_end', status: 'completed' });
+    expect(signatureOf(live)).toEqual(['card:read:group2']);
+
+    const proj = new LiveTranscript();
+    proj.loadProjection(messages);
+    expect(signatureOf(proj)).toEqual(['card:read:group2']);
+    expect(proj.snapshot).toEqual(live.snapshot);
+  });
+
+  it('【乙 B1 修前红】文字穿插拆两组（直播 + 投影两路）：read×2 → 文字 → grep×2 ⇒ [组卡2, md, 组卡2] 且直播槽恒居尾', () => {
+    const messages: AgentMessage[] = [
+      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r1' }),
+      assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r2' }),
+      assistantMsg('中间分析'),
+      assistantMsg('', [{ id: 'g1', name: 'grep', arguments: { pattern: 'x' } }]),
+      toolResultMsg('ok', { toolCallId: 'g1' }),
+      assistantMsg('', [{ id: 'g2', name: 'grep', arguments: { pattern: 'y' } }]),
+      toolResultMsg('ok', { toolCallId: 'g2' }),
+    ];
+    const live = new LiveTranscript();
+    // 第一组两轮纯 toolCall
+    liveAssistantTurn(live, messages[0]!);
+    apply(live, { type: 'message_end', message: messages[1]! });
+    liveAssistantTurn(live, messages[2]!);
+    apply(live, { type: 'message_end', message: messages[3]! });
+    // message_start 尚未见正文：组窗仍在飞（不提前切窗）
+    apply(live, { type: 'message_start', role: 'assistant' });
+    expect(live.snapshot.map((b) => b.kind)).toEqual(['streaming']);
+    // 首条非空 message_update：先暂摘尾槽 → 收口组窗 → 放回尾槽（槽恒居尾）
+    apply(live, { type: 'message_update', role: 'assistant', partial: messages[4]! });
+    expect(live.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'streaming']);
+    expect((live.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>).group).toMatchObject({ count: 2 });
+    apply(live, { type: 'message_end', message: messages[4]! });
+    // 第二组两轮纯 toolCall
+    liveAssistantTurn(live, messages[5]!);
+    apply(live, { type: 'message_end', message: messages[6]! });
+    liveAssistantTurn(live, messages[7]!);
+    apply(live, { type: 'message_end', message: messages[8]! });
+    apply(live, { type: 'agent_end', status: 'completed' });
+    expect(signatureOf(live)).toEqual(['card:read:group2', 'markdown', 'card:grep:group2']);
+
+    const proj = new LiveTranscript();
+    proj.loadProjection(messages);
+    expect(signatureOf(proj)).toEqual(['card:read:group2', 'markdown', 'card:grep:group2']);
+    expect(proj.snapshot).toEqual(live.snapshot);
+  });
+
+  it('【乙 B1 修前红】非流式直达 message_end、errorMessage 终态、thinking-only 与 R134 切回开槽均在可见内容时切窗', () => {
+    // 1. errorMessage 终态（正文与思考皆空）直达 message_end 切窗
+    const errMsgs: AgentMessage[] = [
+      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r1' }),
+      assistantMsg('', [], '', 'upstream 500'),
+    ];
+    const liveErr = new LiveTranscript();
+    liveAssistantTurn(liveErr, errMsgs[0]!);
+    apply(liveErr, { type: 'message_end', message: errMsgs[1]! });
+    liveAssistantTurn(liveErr, errMsgs[2]!);
+    apply(liveErr, { type: 'agent_end', status: 'failed' });
+    expect(signatureOf(liveErr)).toEqual(['card:read', 'error']);
+    const projErr = new LiveTranscript();
+    projErr.loadProjection(errMsgs);
+    expect(signatureOf(projErr)).toEqual(['card:read', 'error']);
+
+    // 2. R134 无槽直接收非空 message_update 自动开槽并先收口组窗（槽恒居尾）
+    const liveR134 = new LiveTranscript();
+    liveAssistantTurn(liveR134, assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]));
+    apply(liveR134, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'r1' }) });
+    // 不发 message_start，直接发带正文 partial 的 message_update
+    apply(liveR134, { type: 'message_update', role: 'assistant', partial: assistantMsg('续流文本') });
+    expect(liveR134.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'streaming']);
+  });
+
+  it('投影路：assistant 消息段起锚——文字₁ → read → 文字₂ → read 重放块序与直播路一致', () => {
+    const messages: AgentMessage[] = [
+      assistantMsg('文字一'),
+      assistantMsg('', [{ id: 'r1', name: 'read', arguments: { path: 'a.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r1' }),
+      assistantMsg('文字二'),
+      assistantMsg('', [{ id: 'r2', name: 'read', arguments: { path: 'b.ts' } }]),
+      toolResultMsg('ok', { toolCallId: 'r2' }),
+    ];
+    const live = new LiveTranscript();
+    for (const message of messages) {
+      if (message.role === 'assistant') apply(live, { type: 'message_start', role: 'assistant' });
+      apply(live, { type: 'message_end', message });
+    }
+    apply(live, { type: 'agent_end', status: 'completed' });
+    const proj = new LiveTranscript();
+    proj.loadProjection(messages);
+    expect(signatureOf(proj)).toEqual(['markdown', 'card:read', 'markdown', 'card:read']);
+    expect(proj.snapshot).toEqual(live.snapshot);
+  });
+});
+
+describe('R121 tab 8 列停靠——正文 doc 承 bullet 槽起列（07 篇 L206 翻档注 / L219 勘注）', () => {
+  const rowTexts = (lines: readonly { plain: string }[]): string[] => lines.map((l) => l.plain);
+
+  it('代码块含 tab：行集携 \\t 原样、列位 = 停靠投影（`• ` 前缀起列 2：tab@2 推到 8）——修前红：展开两空格', () => {
+    const doc = MarkdownDoc.of('```\n\tfoo\tbar\n```', DEFAULT_THEME, 2);
+    const lines = renderBlockStyledLines({ kind: 'markdown', doc }, 40, false);
+    expect(rowTexts(lines)).toEqual(['• \tfoo\tbar']); // tab 原样入行集（inline 透传终端停靠）
+    expect(stringWidth(lines[0]!.plain)).toBe(19); // • 0 / 空格 1 / tab→8 / foo 8-10 / tab→16 / bar 16-18（末列 19）
+    // 无起列（0）对照：tab@1 → 8 → foo 8-10 → 同停靠位（此例 gutter 2 恰不改变停靠位）；
+    // 起列差异在 col 2 的 tab 可见：'\tfoo' @起 2 → tab@2 推 6 → foo@8；@起 0 → foo@8——
+    // 改用 'ab\tfoo'：起 2 → tab@4 → 8；起 0 → tab@2 → 8；改 'abcd\tfoo'：起 2 tab@6→8；起 0 tab@4→8 —— 取
+    // 'abcdefg\tfoo'：起 2 tab@9 → 16（foo@16）；起 0 tab@7 → 8（foo@8）——起列承接可辨
+    // 起列 2：abcdefg@2-8 → tab@9 停靠位 16 → foo@16-18 → 相对宽 17；起列 0：tab@7 → 8 → foo@8-10 → 宽 11
+    expect(
+      stringWidth(
+        MarkdownDoc.of('```\nabcdefg\tfoo\n```', DEFAULT_THEME, 2)
+          .rowsFor(38)[0]!
+          .map((c) => c.grapheme)
+          .join(''),
+        2,
+      ),
+    ).toBe(17);
+    expect(
+      stringWidth(
+        MarkdownDoc.of('```\nabcdefg\tfoo\n```')
+          .rowsFor(38)[0]!
+          .map((c) => c.grapheme)
+          .join(''),
+      ),
+    ).toBe(11);
+  });
+
+  it('含 tab 代码块折行后列位 = 停靠投影：`\\t` + 30×a @20 → [• \\t + 12a][  + 18a]（各行宽 ≤ 列宽）', () => {
+    const doc = MarkdownDoc.of('```\n\t' + 'a'.repeat(30) + '\n```', DEFAULT_THEME, 2);
+    const lines = renderBlockStyledLines({ kind: 'markdown', doc }, 20, false);
+    expect(rowTexts(lines)).toEqual(['• \t' + 'a'.repeat(12), '  ' + 'a'.repeat(18)]);
+    for (const line of lines) expect(stringWidth(line.plain)).toBeLessThanOrEqual(20);
+    expect(stringWidth(lines[0]!.plain)).toBe(20); // • 0 / 空格 1 / tab→8 / a@8-19（首行恰满 20 列）
+    expect(stringWidth(lines[1]!.plain)).toBe(20); // 续行 2 空格 + 18 a
+  });
+
+  it('流式开栏 / 闭栏承接（R33）在起列 2 下同产：含 tab 行（含折行）开栏帧与闭栏帧行集逐字素全等', () => {
+    const open = new StreamingMarkdown(DEFAULT_THEME, 2);
+    open.update('```\n\tfoo\tbar\n\t' + 'a'.repeat(30) + '\n');
+    const closed = new StreamingMarkdown(DEFAULT_THEME, 2);
+    closed.update('```\n\tfoo\tbar\n\t' + 'a'.repeat(30) + '\n```\n');
+    const openRows = open.rowsFor(18);
+    const closedRows = closed.rowsFor(18);
+    expect(openRows.map((row) => row.map((c) => c.grapheme).join(''))).toEqual([
+      '\tfoo\tbar',
+      '\t' + 'a'.repeat(12),
+      'a'.repeat(18),
+    ]);
+    expect(closedRows).toEqual(openRows);
+    expect(open.stableLineCount(18)).toBe(3);
+    expect(closed.stableLineCount(18)).toBe(3);
+    // 起列 0 对照（thinking 体）：'abcdefg\tfoo' @38 → tab@7 → 8（foo@8）宽 11 vs 起列 2 tab@9 → 16 宽 14
+    const zero = new StreamingMarkdown(DEFAULT_THEME);
+    zero.update('```\nabcdefg\tfoo\n');
+    expect(
+      stringWidth(
+        zero
+          .rowsFor(38)[0]!
+          .map((c) => c.grapheme)
+          .join(''),
+      ),
+    ).toBe(11);
+  });
+
+  it('user 块承 `› ` 起列：`a\\tbc` 续行 tab@3 推到 8；发射字节透传 \\t（inline 交终端停靠）', () => {
+    const lines = renderBlockStyledLines({ kind: 'user', text: 'a\tbc', theme: DEFAULT_THEME }, 40, false);
+    const body = lines.find((l) => l.plain.startsWith('› '));
+    expect(body!.plain).toBe('› a\tbc');
+    expect(stringWidth(body!.plain)).toBe(10); // › 0 / 空格 1 / a 2 / tab→8 / bc 8-9（末列 10）
+    expect(styledLineToAnsi(body!)).not.toContain('\x1b]8;;'); // 非链行零 OSC（对照——透传形不引入序列）
+    expect(styledLineToAnsi(body!)).toContain('\t'); // 透传（inline 交终端停靠）
+  });
+});
+
+describe('R107 后到引用定义的定稿权威重建请求（07 篇 L196 R31 批注尾——message_end 触发既有 authoritativeRepaint）', () => {
+  /** 流式一帧（partial 全量快照直换） */
+  const streamFrame = (t: LiveTranscript, partial: AssistantMessage): void => {
+    apply(t, { type: 'message_update', role: 'assistant', partial });
+  };
+
+  it('引用先到定义后到 → message_end 置请求位（读清一次）；定稿块按终态定义解析为链', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    streamFrame(t, assistantMsg('见 [foo][1] 说明\n'));
+    streamFrame(t, assistantMsg('见 [foo][1] 说明\n\n[1]: https://e.com/one\n'));
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(false); // 流式期不请求（定稿才收口）
+    apply(t, { type: 'message_end', message: assistantMsg('见 [foo][1] 说明\n\n[1]: https://e.com/one\n') });
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(true); // 修前红：无此面（字面行陈旧面滞留 scrollback）
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(false); // 读后即清
+    // 定稿块行集 = 链形（scrollback 权威重建后屏面即此）
+    const md = t.snapshot[t.snapshot.length - 1] as Extract<TranscriptBlock, { kind: 'markdown' }>;
+    const lines = renderBlockStyledLines(md, 40, false);
+    expect(lines[0]!.plain).toContain('见 foo 说明');
+    expect(lines[0]!.plain).not.toContain('[foo][1]');
+    expect(lines[0]!.runs.some((run) => run.href === 'https://e.com/one')).toBe(true);
+  });
+
+  it('定义与引用同帧到达（流式期即解析为链）→ 零请求（不白付重画代价）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    streamFrame(t, assistantMsg('见 [foo][1]\n\n[1]: https://e.com/one\n'));
+    apply(t, { type: 'message_end', message: assistantMsg('见 [foo][1]\n\n[1]: https://e.com/one\n') });
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(false);
+  });
+
+  it('引用始终未定义（终态仍字面——两态一致）→ 零请求', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    streamFrame(t, assistantMsg('见 [x][nope]\n'));
+    apply(t, { type: 'message_end', message: assistantMsg('见 [x][nope]\n\n[1]: https://e.com/one\n') });
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(false);
+  });
+
+  it('降档槽（doc = null 纯文本直推）无账可判 → 零请求', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    streamFrame(t, assistantMsg('见 [foo][1]\n'));
+    t.setStreamingPlain();
+    apply(t, { type: 'message_end', message: assistantMsg('见 [foo][1]\n\n[1]: https://e.com/one\n') });
+    expect(t.consumeAuthoritativeRepaintRequest()).toBe(false);
   });
 });
 
@@ -2752,11 +3082,12 @@ describe('LiveTranscript todo 快照块（挖掘 35 轮 B8——todo-snapshot）
     activeForm?: string,
   ): TodoItem => ({ status, content, ...(activeForm !== undefined ? { activeForm } : {}) });
 
-  /** 快照块速构（渲染面直锁） */
-  const snapshotBlock = (items: readonly TodoItem[]): TranscriptBlock => ({
+  /** 快照块速构（渲染面直锁——R122 起默认折叠，全步骤四态锁显式传 expanded = true） */
+  const snapshotBlock = (items: readonly TodoItem[], expanded = true): TranscriptBlock => ({
     kind: 'todo-snapshot',
     seq: 1,
     items,
+    expanded,
     theme: DEFAULT_THEME,
   });
 
@@ -3527,11 +3858,11 @@ describe('工具卡 ANSI 色彩保真铸卡（挖掘 49 轮件 B——cardBodySt
     expect(block.body).toEqual(['结论 FAIL ok']); // 存账净化（剥后 plain——零 ESC 字节）
     // 铸卡一次解析：runs 按行旁挂（行席数组）——锚 UTF-16 对齐 plain
     expect(block.bodyRuns).toEqual([[{ start: 3, end: 7, style: { fg: ansiColor(1) } }]]);
-    // 渲染链消费（renderBlockStyledLines 出口——展开档 FAIL 段红、尾段裸）
+    // 渲染链消费（renderBlockStyledLines 出口——展开档 FAIL 段红、尾段裸；R117 `  └ ` 槽平移 4 列）
     const lines = renderBlockStyledLines({ ...block, expanded: true }, 40, false);
     const bodyRow = lines.find((l) => l.plain.includes('FAIL'))!;
     expect(bodyRow).toBeDefined();
-    expect(bodyRow.runs).toContainEqual({ start: 3, end: 7, style: { fg: ansiColor(1) } });
+    expect(bodyRow.runs).toContainEqual({ start: 7, end: 11, style: { fg: ansiColor(1) } });
   });
 
   it('铸卡排除位翻锁（R17 之一）：bash 卡走 cardBodyStyledOf 携 bodyRuns（修前 bash 排除位 bodyRuns 缺席必红）；edit diff 与 background 两排除位维持', () => {
@@ -3683,5 +4014,395 @@ describe('整行仅 URL 不预折（R32——insert_history.rs:241-250 PreWrap �
     const band = renderSlotTailLines(slot, 40, 0, true, 2);
     // 帽 2 物理行：尾行「段落二」+ 其前一空行（非越宽行高恒 1——与行数帽 max(0, total−2) 全等）
     expect(band.lines.map(sgrOf)).toEqual(['', '  段落二']);
+  });
+});
+
+describe('R119 工具结果侧 MCP 媒体／资源块占位摘要', () => {
+  it('audio / embedded resource（文本型与二进制型）/ resource_link / image / 未知畸形（截 200 字符）五形摘要', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [{ id: 'mcp1', name: 'srv__media', arguments: {} }]),
+    });
+    const longUnknown = { type: 'future_widget', payload: 'x'.repeat(250) };
+    apply(t, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'mcp1',
+        toolName: 'srv__media',
+        content: [
+          { type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' },
+          { type: 'resource', resource: { uri: 'file:///doc.md', text: '标题行\n正文行\n尾行' } },
+          { type: 'resource', resource: { uri: 'file:///bin.dat', blob: 'AAAA' } },
+          { type: 'resource_link', uri: 'https://example.com/a' },
+          { type: 'image', data: 'aGk=', mimeType: 'image/png' },
+          longUnknown as never,
+        ],
+        isError: false,
+        timestamp: 2,
+      },
+    });
+    const card = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    expect(card.body[0]).toBe('[音频内容]');
+    expect(card.body[1]).toContain('[嵌入资源 file:///doc.md]');
+    expect(card.body[1]).toContain('标题行');
+    expect(card.body[1]).toContain('3 行');
+    expect(card.body[2]).toBe('[嵌入资源 file:///bin.dat]');
+    expect(card.body[3]).toBe('[链接 https://example.com/a]');
+    expect(card.body[4]).toBe('[返回图片]');
+    expect(card.body[5]!.startsWith('{"type":"future_widget"')).toBe(true);
+    expect(card.body[5]!.length).toBeLessThanOrEqual(200);
+    expect(card.body[5]!.endsWith('…')).toBe(true);
+  });
+});
+
+describe('规范先行批 3a 回归锁（R113 / R114 / R117 / R118 / R122）', () => {
+  it('R113 / R122 会话级展开位相对各卡种缺省翻转：diff 成功卡与探索组缺省展开，bash/通用/失败卡/todo 缺省折叠，toggleToolCards 全翻', () => {
+    const t = new LiveTranscript();
+    // 1. diff 成功卡 → 缺省 expanded === true
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [
+        { id: 'e1', name: 'edit', arguments: { patch: '*** Begin Patch\n*** Add File: a.ts\n+1\n*** End Patch' } },
+      ]),
+    });
+    apply(t, { type: 'message_end', message: toolResultMsg('ok', { toolCallId: 'e1' }) });
+    // 2. bash 卡 → 缺省 expanded === false
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [{ id: 'b1', name: 'bash', arguments: { command: 'echo 1' } }]),
+    });
+    apply(t, { type: 'message_end', message: toolResultMsg('Exit code: 0\n1', { toolCallId: 'b1' }) });
+    // 3. 探索组（2 条 read）→ 缺省 expanded === true
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [
+        { id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+        { id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+      ]),
+    });
+    apply(t, { type: 'message_end', message: toolResultMsg('a', { toolCallId: 'r1' }) });
+    apply(t, { type: 'message_end', message: toolResultMsg('b', { toolCallId: 'r2' }) });
+    apply(t, { type: 'agent_end', status: 'completed' });
+    // 4. todo-snapshot → 缺省 expanded === false
+    t.appendTodoSnapshot({ seq: 10, items: [{ status: 'in-progress', content: '步骤一' }] });
+
+    const snap0 = t.snapshot;
+    expect((snap0[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(true); // diff 成功卡
+    expect((snap0[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(false); // bash 卡
+    expect((snap0[2] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(true); // 探索组卡
+    expect((snap0[3] as Extract<TranscriptBlock, { kind: 'todo-snapshot' }>).expanded).toBe(false); // todo 快照
+
+    // 翻转一次：各卡相对自身缺省翻转
+    t.toggleToolCards();
+    const snap1 = t.snapshot;
+    expect((snap1[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(false);
+    expect((snap1[1] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(true);
+    expect((snap1[2] as Extract<TranscriptBlock, { kind: 'tool-card' }>).expanded).toBe(false);
+    expect((snap1[3] as Extract<TranscriptBlock, { kind: 'todo-snapshot' }>).expanded).toBe(true);
+    // 块账零改动（seq 与 items 原样保留）
+    expect((snap1[3] as Extract<TranscriptBlock, { kind: 'todo-snapshot' }>).seq).toBe(10);
+  });
+
+  it('R113 edit isError 铸专用补丁失败卡：diff === false、patchFailed === true、body 为回执错误文本', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [
+        {
+          id: 'e1',
+          name: 'edit',
+          arguments: { patch: '*** Begin Patch\n*** Update File: a.ts\n-old\n+new\n*** End Patch' },
+        },
+      ]),
+    });
+    apply(t, {
+      type: 'message_end',
+      message: toolResultMsg('context mismatch at line 10', { toolCallId: 'e1', isError: true }),
+    });
+    const card = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+    expect(card.diff).toBe(false);
+    expect(card.patchFailed).toBe(true);
+    expect(card.expanded).toBe(false);
+    expect(card.body).toEqual(['context mismatch at line 10']);
+  });
+
+  it('R114 被拒命令不入探索组亦不入三态卡：先收口组窗再落 `$ cmd` + `已拒绝` dim 简行（投影路同判）', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [{ id: 'b1', name: 'bash', arguments: { command: 'rm -rf /tmp/x' } }]),
+    });
+    apply(t, {
+      type: 'message_end',
+      message: toolResultMsg('[TOOL_BLOCKED] 被拒', { toolCallId: 'b1', isError: true, details: { blocked: true } }),
+    });
+    expect(t.snapshot).toHaveLength(1);
+    const rendered = renderBlockStyledLines(t.snapshot[0]!, 80, false);
+    expect(rendered.map((l) => l.plain)).toEqual(['$ rm -rf /tmp/x', '已拒绝']);
+    expect(rendered[0]!.runs).toEqual([{ start: 0, end: 2, style: { dim: true } }]);
+    expect(rendered[1]!.runs).toEqual([{ start: 0, end: 3, style: { dim: true } }]);
+    // 投影路同判 + 组窗先收口不吞被拒命令
+    const t2 = new LiveTranscript();
+    t2.loadProjection([
+      assistantMsg('', [
+        { id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+        { id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+        { id: 'b2', name: 'bash', arguments: { command: 'rm -rf /tmp/y' } },
+      ]),
+      toolResultMsg('a', { toolCallId: 'r1' }),
+      toolResultMsg('b', { toolCallId: 'r2' }),
+      toolResultMsg('[TOOL_BLOCKED] 被拒', { toolCallId: 'b2', isError: true, details: { blocked: true } }),
+    ]);
+    expect(t2.snapshot.map((b) => b.kind)).toEqual(['tool-card', 'tool-declined']);
+    expect(renderBlockStyledLines(t2.snapshot[1]!, 80, false).map((l) => l.plain)).toEqual([
+      '$ rm -rf /tmp/y',
+      '已拒绝',
+    ]);
+  });
+
+  it('R117 bash 携 details.combinedOutput 时卡体按到达序单流渲染', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [{ id: 'b1', name: 'bash', arguments: { command: 'run' } }]),
+    });
+    apply(t, {
+      type: 'message_end',
+      message: toolResultMsg('Exit code: 0\n--- stdout ---\nA\nC\n--- stderr ---\nB', {
+        toolCallId: 'b1',
+        details: { durationMs: 50, combinedOutput: 'A\nB\nC\n' },
+      }),
+    });
+    const rendered = renderBlockStyledLines(t.snapshot[0]!, 80, false);
+    expect(rendered.slice(1).map((l) => l.plain)).toEqual(['  └ A', '    B', '    C']);
+  });
+
+  it('R118 孤儿 toolResult 简行消费 toolName：` ↳ 执行命令 · {首行}` dim 两段', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'orphan-bash',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'hello output' }],
+        isError: false,
+        timestamp: 2,
+      },
+    });
+    const rendered = renderBlockStyledLines(t.snapshot[0]!, 80, false);
+    expect(rendered[0]!.plain).toBe(' ↳ 执行命令 · hello output');
+  });
+
+  it('R122 todo-snapshot 折叠态（` · N/M 完成` + 至多 3 步排序：进行中 > 待办 > 已完成 > deferred）与展开态折行', () => {
+    const items: TodoItem[] = [
+      { status: 'deferred', content: '缓办步骤' },
+      { status: 'completed', content: '已完成步骤' },
+      { status: 'pending', content: '待办步骤一' },
+      { status: 'in-progress', content: '进行中步骤', activeForm: '正在跑进行中步骤' },
+      {
+        status: 'pending',
+        content: '待办步骤二，这是一个需要折行的超长任务描述文本用于验证宽度减四折行与续行缩进两列',
+      },
+    ];
+    const collapsed = renderBlockStyledLines(
+      { kind: 'todo-snapshot', seq: 1, items, expanded: false, theme: DEFAULT_THEME },
+      80,
+      false,
+    );
+    expect(collapsed[0]!.plain).toBe('• 任务清单已更新 · 1/5 完成');
+    expect(collapsed).toHaveLength(4); // 头 + 至多 3 步预览
+    expect(collapsed[1]!.plain).toBe('  └ ◐ 正在跑进行中步骤');
+    expect(collapsed[2]!.plain).toBe('    ☐ 待办步骤一');
+    expect(collapsed[3]!.plain).toContain('    ☐ 待办步骤二');
+    // deferred 在排序末位：4 条（1 completed + 1 deferred + 2 pending）中选前 3 不含 deferred
+    const withDeferred = renderBlockStyledLines(
+      {
+        kind: 'todo-snapshot',
+        seq: 2,
+        items: [
+          { status: 'deferred', content: '缓办项' },
+          { status: 'completed', content: '完成一' },
+          { status: 'pending', content: '待办一' },
+          { status: 'in-progress', content: '进行中一' },
+        ],
+        expanded: false,
+        theme: DEFAULT_THEME,
+      },
+      80,
+      false,
+    );
+    expect(withDeferred.map((l) => l.plain).join('\n')).not.toContain('缓办项');
+    // 展开态：全步骤 + 宽 30 折行（续行缩进 2）
+    const expanded = renderBlockStyledLines(
+      { kind: 'todo-snapshot', seq: 1, items, expanded: true, theme: DEFAULT_THEME },
+      30,
+      false,
+    );
+    expect(expanded[0]!.plain).toBe('• 任务清单已更新');
+    expect(expanded.length).toBeGreaterThan(1 + items.length); // 超长步骤已折行
+    expect(expanded.some((l) => l.plain.includes('缓办步骤'))).toBe(true);
+  });
+
+  it('【乙 B2 修前红】R117/R118 bash 双流 combinedOutput 保留非零退出码、信号终止、超时/中止错误头与 60KiB 截尾注记', () => {
+    const runBash = (text: string, details: Record<string, unknown>, isError = true, expanded = true) => {
+      const t = new LiveTranscript();
+      apply(t, {
+        type: 'message_end',
+        message: assistantMsg('', [{ id: 'b1', name: 'bash', arguments: { command: 'run' } }]),
+      });
+      apply(t, {
+        type: 'message_end',
+        message: toolResultMsg(text, { toolCallId: 'b1', isError, details }),
+      });
+      const blk = t.snapshot[0] as Extract<TranscriptBlock, { kind: 'tool-card' }>;
+      return renderBlockStyledLines({ ...blk, expanded }, 100, false).map((l) => l.plain);
+    };
+
+    // 1. 非零退出双流（未显式传 details.exitCode 也须从保留的 Exit code: 2 还原标题）
+    const exit2 = runBash(
+      'Exit code: 2\n--- stdout ---\nA\nC\n--- stderr ---\nB',
+      { durationMs: 50, combinedOutput: 'A\nB\nC\n' },
+      true,
+      false,
+    );
+    expect(exit2[0]).toContain('Exited (status 2)');
+    expect(exit2.slice(1)).toEqual(['  └ A', '    B', '    C']);
+
+    // 2. 信号终止双流
+    const sig = runBash(
+      'Exit code: null（信号终止）\n--- stdout ---\nA\n--- stderr ---\nB',
+      { durationMs: 50, combinedOutput: 'A\nB\n' },
+      true,
+      false,
+    );
+    expect(sig[0]).toContain('Exited（信号终止）');
+
+    // 3. timeout 双流（保留 [EXEC_TIMEOUT] 错误头 + 到达序输出）
+    const timeout = runBash(
+      '[EXEC_TIMEOUT] 命令超时（预算 300ms）——已进程组树杀；尾部输出保留下方\n--- stdout ---\nA\n--- stderr ---\nB',
+      { durationMs: 300, combinedOutput: 'A\nB\n' },
+    );
+    expect(timeout.some((l) => l.includes('[EXEC_TIMEOUT]'))).toBe(true);
+    expect(timeout.some((l) => l.endsWith('A'))).toBe(true);
+    expect(timeout.some((l) => l.endsWith('B'))).toBe(true);
+
+    // 4. abort 双流（保留中止说明 + 到达序输出 + Exited (status 1)）
+    const aborted = runBash(
+      '[EXEC_ABORTED] 命令被打断（协作中止信号）\n--- stdout ---\nA\n--- stderr ---\nB',
+      { durationMs: 120, exitCode: 1, aborted: true, combinedOutput: 'A\nB\n' },
+      true,
+      false,
+    );
+    expect(aborted[0]).toContain('Exited (status 1)');
+    expect(aborted.slice(1)).toEqual(['  └ 命令被打断（协作中止信号）', '    A', '    B']);
+
+    // 5. 截尾双流（保留 60KiB 截尾注记）
+    const truncated = runBash(
+      'Exit code: 0\n--- stdout ---\nA\n--- stderr ---\nB\n（输出超 60KiB 已截尾：实收 70000 字节，保尾部）',
+      { durationMs: 50, exitCode: 0, combinedOutput: 'A\nB\n' },
+      false,
+      true,
+    );
+    expect(truncated.some((l) => l.includes('（输出超 60KiB 已截尾：实收 70000 字节，保尾部）'))).toBe(true);
+  });
+
+  it('【乙 B3 修前红】R117 MCP transportError 端到端透传：transportError=true 首行带「错误：」dim，工具自身 isError 无前缀', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: assistantMsg('', [
+        { id: 'm1', name: 'srv__ping', arguments: {} },
+        { id: 'm2', name: 'srv__echo', arguments: {} },
+      ]),
+    });
+    apply(t, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'm1',
+        toolName: 'srv__ping',
+        content: [{ type: 'text', text: 'MCP 服务器 srv 已断开' }],
+        isError: true,
+        details: { transportError: true },
+        timestamp: 2,
+      },
+    });
+    apply(t, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'm2',
+        toolName: 'srv__echo',
+        content: [{ type: 'text', text: '参数不合法' }],
+        isError: true,
+        timestamp: 3,
+      },
+    });
+    // 折叠态整窗 dim 并段——「错误：」标签 dim 段由展开态单独锁（toggleToolCards 会话级翻转）
+    const renderedTransport = renderBlockStyledLines(t.snapshot[0]!, 80, false);
+    expect(renderedTransport[1]!.plain).toBe('  └ 错误：MCP 服务器 srv 已断开');
+    t.toggleToolCards();
+    const renderedTransportExpanded = renderBlockStyledLines(t.snapshot[0]!, 80, false);
+    expect(renderedTransportExpanded[1]!.plain).toBe('  └ 错误：MCP 服务器 srv 已断开');
+    expect(renderedTransportExpanded[1]!.runs).toContainEqual({ start: 4, end: 7, style: { dim: true } });
+
+    const renderedToolErr = renderBlockStyledLines(t.snapshot[1]!, 80, false);
+    expect(renderedToolErr[1]!.plain).toBe('  └ 参数不合法');
+  });
+
+  it('【乙 M2 修前红】R122 todo-snapshot 展开态传 startColumn: 4，含 tab 步骤不误折行', () => {
+    // prefix `  ☐ ` 宽 4，`\t` 在 col 4 推进 4 列到 8，+ 10 字符 = 18 列恰满 columns=18；
+    // 修前漏传 startColumn: 4 按 col 0 推进 8 列，8 + 10 = 18 > 14 误折两行
+    const items: TodoItem[] = [{ status: 'pending', content: '\t' + 'a'.repeat(10) }];
+    const expanded = renderBlockStyledLines(
+      { kind: 'todo-snapshot', seq: 1, items, expanded: true, theme: DEFAULT_THEME },
+      18,
+      false,
+    );
+    expect(expanded.map((l) => l.plain)).toEqual(['• 任务清单已更新', '  ☐ \t' + 'a'.repeat(10)]);
+  });
+
+  it('【乙 N4 修前红】renderSlotTailLines 快路守卫 \\t 且 streamingTextLineCount 走 doc.measure 与 plain 降档 startColumn: 2', () => {
+    // 1. streamingTextLineCount markdown 槽走 doc.measure(docWidth) 不物化全量 rowsFor
+    const tDoc = new LiveTranscript();
+    apply(tDoc, { type: 'message_start', role: 'assistant' });
+    apply(tDoc, { type: 'message_update', role: 'assistant', partial: assistantMsg('hello\nworld') });
+    const slotBlock = tDoc.snapshot[0] as Extract<TranscriptBlock, { kind: 'streaming' }>;
+    let measureCalls = 0;
+    let rowsForCalls = 0;
+    const origMeasure = slotBlock.doc!.measure.bind(slotBlock.doc!);
+    const origRowsFor = slotBlock.doc!.rowsFor.bind(slotBlock.doc!);
+    slotBlock.doc!.measure = (w: number) => {
+      measureCalls++;
+      return origMeasure(w);
+    };
+    slotBlock.doc!.rowsFor = (w: number) => {
+      rowsForCalls++;
+      return origRowsFor(w);
+    };
+    expect(tDoc.streamingTextLineCount(40)).toBeGreaterThan(0);
+    expect(measureCalls).toBe(1);
+    expect(rowsForCalls).toBe(0);
+
+    // 2. streamingTextLineCount plain 降档传 startColumn: BULLET_PREFIX_WIDTH(2)
+    //    columns = 15 → docWidth = 13；'abcdefg\tfoo'：
+    //    起列 2 下 'abcdefg' 占 2..8，'\t'@9 推 7 到 16（相对宽 14 > 13）→ 折 2 行；
+    //    修前起列 0 下 '\t'@7 推 1 到 8 + 'foo'(3) = 11 ≤ 13 误返 1 行
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    const blocks = (t as unknown as { blocks: TranscriptBlock[] }).blocks;
+    blocks[blocks.length - 1] = slotOf(1, 'abcdefg\tfoo', null);
+    expect(t.streamingTextLineCount(15)).toBe(2);
+
+    // 3. renderSlotTailLines 含 \t 行不走快路且物理行账一致（行为锁：守卫为防御性，
+    //    真实折行引擎产出的含 \t 短行恒不越宽——此处锁账面正确不回归）
+    const tabDoc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    tabDoc.update('```\n\taaa\nsecond\n```\n');
+    const tabSlot = slotOf(1, '```\n\taaa\nsecond\n```\n', tabDoc) as Extract<TranscriptBlock, { kind: 'streaming' }>;
+    const tail = renderSlotTailLines(tabSlot, 12, 1, false);
+    expect(tail.totalPhysical).toBe(2);
   });
 });

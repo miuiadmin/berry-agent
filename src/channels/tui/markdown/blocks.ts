@@ -14,10 +14,12 @@
  * 水平线（三连 - 或 * 或 _）、GFM 表格（批 10h——表头 + 定界行 + 数据行，单元
  * 格行内解析，转义竖线 `\|` 不支撑）、CommonMark 惰性续行（2026-12-03 R31 补笔：
  * 列表项 / 引用块末子块为段落且未隔空行、非块起手的续行并入前段；结构缩进按
- * CommonMark 4 列 Tab 停靠；列表内围栏体行追踪防 0 缩进断块）。缩进四空格代码
+ * CommonMark 4 列 Tab 停靠；列表内围栏体行追踪防 0 缩进断块）、**引用式链接
+ * 定义**（2026-12-03 R107——CommonMark 6.6：预扫收集 `[label]: <url> "title"?`
+ * 定义行并从块流剔除，`parseInline` 解析三形引用；脚注不支撑）。缩进四空格代码
  * 块与脚注不支撑。
  */
-import { parseInline, type InlineSpan } from './inline.js';
+import { normalizeLinkLabel, parseInline, type InlineSpan, type LinkDefinitions } from './inline.js';
 
 /** Markdown 块（代数和：块型各携自身载荷；spans / lines 已行内解析） */
 export type MarkdownBlock =
@@ -110,6 +112,88 @@ const HR_RE = /^(?:[-*_])(?:\s*[-*_]){2,}$/;
 const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 /** 表格定界行（:---: 形——仅 | : - 与空白、至少一杠一竖线） */
 const TABLE_SEP_RE = /^[\s|:-]+$/;
+
+/**
+ * 引用式链接定义行（CommonMark 6.6——2026-12-03 R107，07 篇 L196 ⑨ R31 批注尾）：
+ * ≤3 空格缩进 + `[label]:` + 目的（`<…>` 尖括号形或非空白游程）+ 可选 title
+ * （`"…"` / `'…'` / `(…)`——须空白前导）+ 行尾空白。label 非空、不含未转义
+ * 方括号；跨行 title 形不做（单行形近似）。
+ */
+const LINK_DEFINITION_RE =
+  /^ {0,3}\[((?:\\.|[^\]\\[\n])+)\]:[ \t]*(?:<((?:\\.|[^<>\n])+)>|(\S+))(?:[ \t]+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^)\\\n])*\)))?[ \t]*$/;
+
+/**
+ * 引用式链接定义行判（预扫收集与流式待定尾行预览抑制共用单源）：命中返
+ * 归一化 label + 目的串（原始未消毒——webHref 白名单在解析位消费）；否则 null。
+ * 空白 label（CommonMark 非法链接标签）与脚注定义（`^` 开头——脚注不做、保持字面正文）返回 null。
+ */
+export function matchLinkDefinitionLine(line: string): { readonly label: string; readonly destination: string } | null {
+  const m = LINK_DEFINITION_RE.exec(line);
+  if (m === null) return null;
+  const label = normalizeLinkLabel(m[1]!);
+  if (label === '' || label.startsWith('^')) return null;
+  return { label, destination: m[2] ?? m[3]! };
+}
+
+/**
+ * 引用式链接定义预扫（R107）：逐行扫，收集定义行并从块流剔除（对标来源
+ * codex tui/src/streaming/render.rs:75-90 recompute——引用定义影响全文渲染态；
+ * berry 在解析入口单点收口，streaming 增量与 MarkdownDoc 构造两路自动同律）：
+ * - 围栏内不收（代码块内定义是字面——与主循环 FENCE_RE / closesFence 同律追踪）；
+ * - 段中不收（定义须起于段落起点——CommonMark「定义行打断段落」不成立）：前
+ *   一行是空行 / 另一定义行 / 叶块收尾行（ATX 标题 / 水平线 / 围栏闭栏 / setext
+ *   下划线）或首行才收；列表项 / 引用 / 普通正文行后的定义行是其段落的惰性
+ *   续行——字面（含竖线正文行与表格行后的定义行同按正文续行判——近似注记）；
+ * - 同 label 多定义首定义优先（CommonMark）。剔除后下一行仍是段落起点（连续
+ *   定义与定义后紧跟正文各自成块）。
+ */
+export function scanLinkDefinitions(lines: readonly string[]): {
+  readonly kept: string[];
+  readonly definitions: Map<string, string>;
+} {
+  const definitions = new Map<string, string>();
+  const kept: string[] = [];
+  let inFence: string | null = null;
+  let paragraphStart = true; // 首行 = 段落起点
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (inFence !== null) {
+      kept.push(line);
+      if (closesFence(line, inFence)) {
+        inFence = null;
+        paragraphStart = true; // 闭栏后是新段落起点
+      }
+      continue;
+    }
+    const fence = FENCE_RE.exec(trimmed);
+    if (fence !== null) {
+      kept.push(line);
+      inFence = fence[1]!;
+      continue;
+    }
+    if (paragraphStart) {
+      const definition = matchLinkDefinitionLine(line);
+      if (definition !== null) {
+        if (!definitions.has(definition.label)) definitions.set(definition.label, definition.destination);
+        continue; // 剔除——paragraphStart 维持（下一行仍可收定义 / 另起段落）
+      }
+    }
+    kept.push(line);
+    paragraphStart = trimmed === '' || HEADING_RE.test(trimmed) || HR_RE.test(trimmed) || SETEXT_RE.test(trimmed);
+  }
+  return { kept, definitions };
+}
+
+/**
+ * 引用式链接账（R107 内部共享态——递归解析文档级单表）：definitions = 预扫收集的
+ * 定义表（嵌套容器的递归预扫并入同一表——顶层定义对其内引用可见）；unresolved =
+ * 引用式三形未命中的归一化 id 账（流式后到定义的权威重建判据——StreamingMarkdown
+ * 消费；定稿 MarkdownDoc 不消费仅透传）。
+ */
+export interface LinkReferenceLedger {
+  readonly definitions: Map<string, string>;
+  readonly unresolved: Set<string>;
+}
 
 /**
  * 行闭栏判据（与主解析同律：同字符、等长以上——封段扫描共用单源）。
@@ -236,15 +320,21 @@ export interface ParseMarkdownOptions {
    * 本值 + 1 + 体行残余缩进 / 4（R-3 每层 4 列算式的层序承载）。
    */
   readonly listDepth?: number;
+  /**
+   * 引用式链接账（R107 内部：递归解析共享文档级定义表 + 未命中引用账——顶层
+   * 调用缺省自建；外部调用方经 parseMarkdownWithReport 取账，不直传）。
+   */
+  readonly refs?: LinkReferenceLedger;
 }
 
 /**
  * 段落逐源行行内解析（R32 / 2026-12-03 L211 落码注）：逐源行独立 `parseInline`，
  * 不跨软换行拼接后按定界符宽度切分（修前 `lines.join(' ')` 剥定界符后按原始
  * `line.length` 切分导致吃字错行、且在 R33 行级稳定下引发已冻首行突变）。
+ * R107：注入引用式链接定义表与未命中账（三形引用解析）。
  */
-function parseParagraphLines(lines: readonly string[]): InlineSpan[][] {
-  return lines.map((line) => parseInline(line));
+function parseParagraphLines(lines: readonly string[], refs: LinkReferenceLedger): InlineSpan[][] {
+  return lines.map((line) => parseInline(line, refs.definitions, refs.unresolved));
 }
 
 /** CommonMark §2.2 结构缩进列宽（空格 +1，Tab 按 4 列停靠） */
@@ -366,18 +456,29 @@ function advanceContainerBodyState(state: ContainerBodyState, stripped: string):
 /**
  * 块解析：全文 → 块序列。CRLF/CR 统一 LF；未闭围栏收至文末（防御——
  * 流式半截文本换装前的定稿才进本件，但防御不依赖调用方）。
+ * R107：主循环前跑引用式链接定义预扫（scanLinkDefinitions——围栏外段落起点
+ * 的定义行剔除并收集为定义表，注入全部行内解析；嵌套容器递归共享同一账）。
  */
 export function parseMarkdown(text: string, options?: ParseMarkdownOptions): MarkdownBlock[] {
   const listDepth = options?.listDepth ?? -1;
+  // 引用式链接账（R107）：递归调用沿用外层账（文档级定义表），顶层自建
+  const refs: LinkReferenceLedger = options?.refs ?? { definitions: new Map(), unresolved: new Set() };
   // md 围栏表格解包预扫（挖掘 40 轮件 C——四条件判据见 unwrapMarkdownTableFences
   // 分句；单点收口本位：streaming 增量与 MarkdownDoc 构造两路自动同律）
-  const lines = unwrapMarkdownTableFences(text.replace(/\r\n?/g, '\n').split('\n'));
+  // → 引用式链接定义预扫（R107——解包后的体行若含定义行同收）
+  const scanned = scanLinkDefinitions(unwrapMarkdownTableFences(text.replace(/\r\n?/g, '\n').split('\n')));
+  const lines = scanned.kept;
+  // 本层预扫所得并入共享账（递归层：文档级定义表——首定义优先）
+  for (const [label, destination] of scanned.definitions) {
+    if (!refs.definitions.has(label)) refs.definitions.set(label, destination);
+  }
+  const inline = (line: string): InlineSpan[] => parseInline(line, refs.definitions, refs.unresolved);
   const blocks: MarkdownBlock[] = [];
   let paragraph: string[] = [];
   const flushParagraph = (): void => {
     if (paragraph.length > 0) {
       // 逐源行结构（R32）——软换行即源行界（修前 join(' ') 折叠后整体重折）
-      blocks.push({ type: 'paragraph', lines: parseParagraphLines(paragraph) });
+      blocks.push({ type: 'paragraph', lines: parseParagraphLines(paragraph, refs) });
       paragraph = [];
     }
   };
@@ -412,7 +513,7 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
     const heading = HEADING_RE.exec(line);
     if (heading !== null) {
       flushParagraph();
-      blocks.push({ type: 'heading', level: heading[1]!.length, spans: parseInline(heading[2]!) });
+      blocks.push({ type: 'heading', level: heading[1]!.length, spans: inline(heading[2]!) });
       i++;
       continue;
     }
@@ -426,7 +527,7 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
       blocks.push({
         type: 'heading',
         level: setext[1]![0] === '=' ? 1 : 2,
-        spans: parseInline(paragraph.join(' ')),
+        spans: inline(paragraph.join(' ')),
       });
       paragraph = [];
       i++;
@@ -468,8 +569,9 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
       }
       // 体行剥前缀 join 喂 parseMarkdown 递归——纯函数递归零共享态；引用内
       // 空行 = 子块分隔、子段落逐源行结构与顶层同律；```md 围栏解包预扫天然重入
-      //（条件④按子文本末行判——流式判稳侧 consequences 见 streaming tailSafe）
-      blocks.push({ type: 'quote', children: parseMarkdown(bodies.join('\n')) });
+      //（条件④按子文本末行判——流式判稳侧 consequences 见 streaming tailSafe）；
+      // R107：引用内定义行由递归预扫收编入同一文档级定义表
+      blocks.push({ type: 'quote', children: parseMarkdown(bodies.join('\n'), { refs }) });
       continue;
     }
     // 列表项（每项一块——容器块 R31：首行内容 + 后续归属行递归解析为子块）
@@ -547,15 +649,16 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
         // R-3 每层 4 列算式的层序：外层层级 + 1 + 体行残余缩进列 / 4（顶层外层 = −1）
         indent: itemIndent,
         loose: tight ? undefined : true,
-        // 递归解析体行（纯函数递归零共享态——引用子块化同法；子列表层级以本项为基）
-        children: parseMarkdown(body.join('\n'), { listDepth: itemIndent }),
+        // 递归解析体行（纯函数递归零共享态——引用子块化同法；子列表层级以本项为基；
+        // R107：项内定义行由递归预扫收编入同一文档级定义表）
+        children: parseMarkdown(body.join('\n'), { listDepth: itemIndent, refs }),
       });
       continue;
     }
     // GFM 表格：当前行含竖线 + 次行定界行 → 表头 + 定界 + 连续数据行
     if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
       flushParagraph();
-      const header = splitCells(line).map((cell) => parseInline(cell));
+      const header = splitCells(line).map((cell) => inline(cell));
       const align = alignsOf(lines[i + 1]!);
       const rows: InlineSpan[][][] = [];
       i += 2;
@@ -563,7 +666,7 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
         const rowLine = lines[i]!.trim();
         // 空行或无竖线行结束表（GFM 行连续律）
         if (rowLine === '' || !rowLine.includes('|')) break;
-        rows.push(splitCells(rowLine).map((cell) => parseInline(cell)));
+        rows.push(splitCells(rowLine).map((cell) => inline(cell)));
         i++;
       }
       blocks.push({ type: 'table', header, rows, align });
@@ -575,6 +678,26 @@ export function parseMarkdown(text: string, options?: ParseMarkdownOptions): Mar
   }
   flushParagraph();
   return blocks;
+}
+
+/** parseMarkdown 取账形（R107）：块序列 + 引用式链接定义表 + 未命中引用 id 账 */
+export interface ParsedMarkdownReport {
+  readonly blocks: MarkdownBlock[];
+  /** 归一化 label → 目的串（文档级——含嵌套容器递归预扫收编） */
+  readonly definitions: LinkDefinitions;
+  /** 引用式三形未命中的归一化 id（解析期未在定义表——去重、首现序） */
+  readonly unresolvedReferenceIds: readonly string[];
+}
+
+/**
+ * 块解析取账形（R107 消费位：StreamingMarkdown 记未命中账 + MarkdownDoc 存定义表
+ * ——message_end 定稿时「曾有字面呈现的引用在后到定义中命中」即权威重建判据）。
+ * 行内三形引用解析在 parseMarkdown 内单点收口，本函数只取账不改块。
+ */
+export function parseMarkdownWithReport(text: string, options?: ParseMarkdownOptions): ParsedMarkdownReport {
+  const refs: LinkReferenceLedger = { definitions: new Map(), unresolved: new Set() };
+  const blocks = parseMarkdown(text, { ...options, refs });
+  return { blocks, definitions: refs.definitions, unresolvedReferenceIds: [...refs.unresolved] };
 }
 
 /**

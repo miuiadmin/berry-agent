@@ -91,6 +91,13 @@ export interface ExecResult {
   readonly bytes: number;
   /** 存续时长 ms（结算时钟差） */
   readonly durationMs: number;
+  /**
+   * 到达序合流输出（R117——两流按到达序交织的单流文本；spawn 管道结算随
+   * finishMerged 同产）。bash 工具面经 details.mergedOutput 上浮供 exec 输出窗
+   * 消费（模型面 content 分节文本不动）；tail/spawn 单测桩可缺席（undefined =
+   * 消费位回落分节文本）。
+   */
+  readonly mergedOutput?: string;
 }
 
 /**

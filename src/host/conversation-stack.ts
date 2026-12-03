@@ -30,7 +30,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { canonicalWorkspaceRoot, createLogger, EventDispatch, LogLevelState, Scope } from '../context/index.js';
 import type { Disposer } from '../context/index.js';
-import { ASK_SETTLED_EVENT, createChannels, foldErrorText } from '../channels/index.js';
+import { ASK_SETTLED_EVENT, createChannels, foldErrorText, readGitHead } from '../channels/index.js';
 import type { ChannelsService } from '../channels/index.js';
 import type {
   AgentMessage,
@@ -41,7 +41,12 @@ import type {
   ToolDefinition,
   Usage,
 } from '../contracts/index.js';
-import { getMessageRoleDefinition, isStandardMessage, UI_SESSION_LIST_DEFAULT_QUERY } from '../contracts/index.js';
+import {
+  BaseError,
+  getMessageRoleDefinition,
+  isStandardMessage,
+  UI_SESSION_LIST_DEFAULT_QUERY,
+} from '../contracts/index.js';
 import {
   createCompactionService,
   createCompactionSlots,
@@ -112,7 +117,7 @@ import type { LlmRuntime, LlmService, LlmUsageEventData, Provider } from '../llm
 import type { QueryEventsFilter, QueryEventsResult } from '../persist/index.js';
 import { clampTitleText, createAttachmentStore, sessionDisplayTitleOf } from '../persist/index.js';
 import type { AttachmentStore } from '../persist/index.js';
-import { rehydrateImageRefsForLlm } from './attachment-intake.js';
+import { normalizeToolResultForLlm, rehydrateImageRefsForLlm } from './attachment-intake.js';
 import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
 import { matchToolPolicy } from '../safety/index.js';
 import { deriveMessages } from '../session/index.js';
@@ -458,6 +463,15 @@ export interface ConversationStack {
    */
   modelCredentialStatus(modelSpec?: string): 'ready' | 'unconfigured';
   /**
+   * 模型目录探测读面（R175 sessions-076——07 篇 L811 批注「启动期模型目录探测
+   * warn」的机制腿）：会话当前生效模型（会话档 ?? 栈基线）不在目录时回该模型
+   * 标识，在目录回 null。生效模型解析序与 sessionModelOf 同源（显式覆盖 →
+   * session/model fold → 栈基线——三级只取一个生效位，不做双段分别探测）。
+   * 纯读零副作用（不落 durable——呈现归装配位 notify warn）。
+   * 消费位 = tui-entry 首画后一次性探测。
+   */
+  checkModelInCatalog(sessionId?: string): string | null;
+  /**
    * 当前模型凭证完整值读面（C-4 全明文翻裁——/status 人面完整值入面）：
    * **值取序与供血判据同序同源**（#26——修前 env 先行，插件域行不受 env
    * 遮蔽的供血真相被 env 值覆盖）：绑定行胜出值优先（liveBindingApiKey 供血
@@ -568,7 +582,14 @@ export interface ConversationStack {
    * 现算净差注入 mid-convo 瞬态通告（净差空不注）；零请求会话不投不耗
    * （世代号随栈存续，无后台投递）。
    */
+  /** 工具面换代代投（pi-3 件 B——03 §2.8 换装时点通告通道） */
   notifyToolFaceChange(): void;
+  /** 注册候跑斜杠命令件出队路由槽（R65——TUI 装配位回填，conversation 零 channels 边） */
+  setQueuedCommandHandler(handler: ((sessionId: string, text: string) => 'continue' | 'stop') | undefined): void;
+  /** 注册失败后续发前预检槽（R59 终裁 38①——复用 R60 三检单源） */
+  setFollowUpPreflight(preflight: ((sessionId: string, message: UserMessage) => string | null) | undefined): void;
+  /** 注册失败续发熔断留队 warn 通知槽（R59 终裁 38①） */
+  setFollowUpWarn(warn: ((sessionId: string, message: string) => void) | undefined): void;
   /** 提交入口（fire-and-forget 形——回执经信封回流；无该会话驱动时 undefined）。
    * content 宽形（03 §10.4 ② 剪贴板附件批）：string 原样（既有流零漂移）；
    * 块数组 = 受理链铸形的 text/image-ref 引用块族（image-only 合法——空文本
@@ -717,6 +738,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // 现算净差注入 mid-convo 瞬态通告。后笔覆盖前笔天然成立（槽只保最新代）
   // ——换代窗内多笔 reload 中间代免逐笔通告。
   let toolFaceGeneration = 0;
+  // R65 / R59 栈级活槽（TUI 装配位回填——conversation 零 channels 边，新旧 driver 均活读）
+  let queuedCommandHandler: ((sessionId: string, text: string) => 'continue' | 'stop') | undefined;
+  let followUpPreflight: ((sessionId: string, message: UserMessage) => string | null) | undefined;
+  let followUpWarn: ((sessionId: string, message: string) => void) | undefined;
   // 附件库单持有（03 §10.4 ③〔2026-10-19 挖掘 77 轮批注〕+ 07 §5 第八写位）：
   // options 显式注入 ?? 自铸判据双条件——数据目录在场且非 memory 形才自铸
   // （判定信号单源 HostRuntime.memory——与 76 轮 checkpoint/browser/obs/exec
@@ -733,6 +758,23 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // 起会镜像最新构造——create 携覆盖则记、open/resume/fork 不携则摘（与
   // 驱动装配「sessionModel ?? 栈基线」同语义的只读投影面）
   const sessionModelOverrides = new Map<string, string>();
+  // R175（07 篇 L220）：/sessions picker 路分页大小 25（codex resume_picker.rs:101
+  // PAGE_SIZE 同值；store 缺省 100 不动）
+  const SESSION_PICKER_PAGE_SIZE = 25;
+  // R175 sessions-082（07 篇 L306）：loadSession 终态数据损坏错（PERSIST_DATA_CORRUPT）
+  // 进程内标册——/sessions 清单该行加 dim「已损坏」标、不移除；瞬时错不入册
+  const corruptedSessions = new Set<string>();
+  const isDataCorruptError = (err: unknown): boolean => err instanceof BaseError && err.code === 'PERSIST_DATA_CORRUPT';
+  const loadSessionTracked = (sessionId: string) => {
+    try {
+      const loaded = options.runtime.persistence.loadSession(sessionId);
+      corruptedSessions.delete(sessionId);
+      return loaded;
+    } catch (err) {
+      if (isDataCorruptError(err)) corruptedSessions.add(sessionId);
+      throw err;
+    }
+  };
   // lane 帽（04 §4 宿主级 run 并发帽——channels 消息语义批 m-2）：全宿主
   // 单例信号量，driver 装配位 seam 注入（acquireRunSlot——kick 同步试位/
   // 排队段两面消费；steer/inject 腿不经闸）。容量解析序：显式覆盖位 > env > 缺省 16。
@@ -1319,26 +1361,49 @@ export function createConversationStack(options: ConversationStackOptions): Conv
             : { workspaceRoot: anchor };
       const origins = originScope === 'all' ? undefined : HUMAN_SESSION_ORIGINS;
       const active = new Set(manager.listActive().map((entry) => entry.sessionId));
+      // R175（07 篇 L220 批注）：picker 路页大小 25（codex resume_picker.rs:101 PAGE_SIZE
+      // 同值）——store 缺省 100 不动（manager.list 旧读面五消费面零动）；首拉与续页同键
       const page = options.runtime.persistence.listSessionsPage({
         ...(cursor !== undefined ? { cursor } : {}),
         view: effectiveView,
         sort,
+        limit: SESSION_PICKER_PAGE_SIZE,
         ...workspaceFilter,
         ...(origins !== undefined ? { origins } : {}),
       });
+      // 分支数据腿（R174——07 篇 L220 批注「清单拉取时按 workspaceRoot 现读」）：语义 =
+      // 现行支名而非会话期快照（主控裁取甲 live read——有意偏离登记）；按 root 一拉一读
+      // （同页同根会话共享一次读盘；非 git / detached / 缺席 → undefined 呈斜体 no branch）
+      const branchByRoot = new Map<string, string | undefined>();
       return Promise.resolve({
-        rows: page.rows.map((row) => ({
-          id: row.id,
-          // 读路合并单源（05 §9 v13 分家③）：显式题优先、首问快照兜底
-          title: sessionDisplayTitleOf(row),
-          workspaceRoot: row.workspaceRoot,
-          updatedAt: row.updatedAt,
-          active: active.has(row.id),
-          // 来源位（R36——07 §4.1 L340 批注：清单行「子代理」标注的数据源，自库行直映）
-          origin: row.origin,
-        })),
+        rows: page.rows.map((row) => {
+          let branch: string | undefined;
+          if (row.workspaceRoot !== undefined) {
+            if (!branchByRoot.has(row.workspaceRoot)) {
+              branchByRoot.set(row.workspaceRoot, readGitHead(row.workspaceRoot).branch ?? undefined);
+            }
+            branch = branchByRoot.get(row.workspaceRoot);
+          }
+          return {
+            id: row.id,
+            // 读路合并单源（05 §9 v13 分家③）：显式题优先、首问快照兜底
+            title: sessionDisplayTitleOf(row),
+            workspaceRoot: row.workspaceRoot,
+            // R174：创建时间透传（Sort=created 日期列与展开详情块 Created 行数据源——store 已 SELECT）
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            branch,
+            active: active.has(row.id),
+            // 来源位（R36——07 §4.1 L340 批注：清单行「子代理」标注的数据源，自库行直映）
+            origin: row.origin,
+            // 损坏降级位（R175 sessions-082——07 篇 L306 批注）：读面 loadSession 终态错
+            // （PERSIST_DATA_CORRUPT）在册的会话标「已损坏」、不从清单移除；瞬时错不入册
+            ...(corruptedSessions.has(row.id) ? { corrupted: true } : {}),
+          };
+        }),
         nextCursor: page.nextCursor,
         repoFilterAvailable,
+        filterWorkspaceRoot: anchor,
       });
     },
     // /sessions 总数注入（B2 截断披露）：manager.list 默认 100 窗，超窗时
@@ -1403,11 +1468,27 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // DATA_CORRUPT（存储层 fail-loud 调用序 bug 语义，非本面词），不吞码折
     // false：真数据腐坏仍上抛呈报、不误报「会话不存在」；预检缺席才诚实拒
     // （零消息新会话行未落库——无可续接内容，拒与 /sessions 清单同口径）
+    // 〔R175 sessions-045（07 篇 L306 批注）：预检增 manager.listActive() 活体腿——
+    // 未动过的活体空白会话（driver 在场、行未落库）直达 manager.open 幂等复用
+    // （codex resume_preparation.rs:48-97 live_blank_session 同义），对「缺席 id
+    // 诚实拒」开活体例外〕
     resumeSession: (sessionId) => {
-      if (options.runtime.persistence.store.getSessionRow(sessionId) === undefined) {
+      if (
+        options.runtime.persistence.store.getSessionRow(sessionId) === undefined &&
+        !manager.listActive().some((entry) => entry.sessionId === sessionId)
+      ) {
         return Promise.resolve(false);
       }
-      manager.open(sessionId);
+      try {
+        manager.open(sessionId);
+      } catch (err) {
+        // 读盘终态错入册（R175 sessions-082——07 篇 L306 批注「loadSession 终态错清单行
+        // 降级标」）：PERSIST_DATA_CORRUPT 家族 → /sessions 清单该行加 dim「已损坏」标、
+        // 不从清单移除；瞬时错（IO 锁等）不入册不改态；错误原样上抛（不吞码）
+        if (isDataCorruptError(err)) corruptedSessions.add(sessionId);
+        throw err;
+      }
+      corruptedSessions.delete(sessionId); // 成功续接即摘陈标（会话已可读）
       return Promise.resolve(true);
     },
     // 会话删除注入（05 §2.5 会话删除编排定形注①②——注入模板 = resumeSession
@@ -1466,9 +1547,16 @@ export function createConversationStack(options: ConversationStackOptions): Conv
             .map((block) => block.text)
             .join(' ');
         } else continue; // toolResult 等角色不进预览
-        const first = text.split('\n')[0]?.trim() ?? '';
-        if (first === '') continue; // 空文跳过（纯 thinking/toolCall 轮）
-        previews.push({ speaker, text: Array.from(first).slice(0, 200).join('') });
+        if (speaker === 'user') {
+          const first = text.split('\n')[0]?.trim() ?? '';
+          if (first === '') continue; // 空文跳过（纯 thinking/toolCall 轮）
+          previews.push({ speaker, text: Array.from(first).slice(0, 200).join('') });
+        } else {
+          // R174：assistant 预览保留多行 markdown 原文供面板 markdown 渲染折行（600 字素载荷帽）
+          const trimmed = text.trim();
+          if (trimmed === '') continue;
+          previews.push({ speaker, text: Array.from(trimmed).slice(0, 600).join('') });
+        }
       }
       return Promise.resolve(previews.slice(-6));
     },
@@ -1764,8 +1852,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         // 一转多）逐枚再水化（非 user 腿恒等快路径，零开销）
         if (converted === null) return null;
         return Array.isArray(converted)
-          ? converted.map((one) => rehydrateImageRefsForLlm(one, attachments))
-          : rehydrateImageRefsForLlm(converted, attachments);
+          ? converted.map((one) => normalizeToolResultForLlm(rehydrateImageRefsForLlm(one, attachments)))
+          : normalizeToolResultForLlm(rehydrateImageRefsForLlm(converted, attachments));
       },
       // 栈基线走取值器形（07 §4.1 R5；挖掘 52 轮件 B durable 化翻档）：每
       // run 起跑现取 resolveSessionModelOrBaseline（session/model fold 现值
@@ -1832,6 +1920,13 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       ...(options.authRefresh !== undefined ? { authRefresh: options.authRefresh } : {}),
       environmentDisclosure: options.runtime.disclosure,
       askApproval: askFace,
+      // R65 候跑命令件出队回调 + R59 失败后续发预检与熔断留队 warn（读栈级活槽）
+      onQueuedCommand: (text) => queuedCommandHandler?.(sessionId, text) ?? 'continue',
+      preflightBeforeFollowUp: (message) => followUpPreflight?.(sessionId, message) ?? null,
+      onFollowUpWarn: (message) => {
+        if (followUpWarn !== undefined) followUpWarn(sessionId, message);
+        else void channels.notify(sessionId, message, { level: 'warn' });
+      },
       ...(settleApprovals !== undefined ? { settleApprovals } : {}),
       warn,
       onEvent: (event) => {
@@ -2021,7 +2116,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
    * Message 契约形零改动（projectionOf 供模型 timeline 种子天然不携 seq）。
    */
   async function projectionWithSeqOf(sessionId: string): Promise<readonly (AgentMessage & { readonly seq: number })[]> {
-    const log = manager.driverOf(sessionId)?.session ?? options.runtime.persistence.loadSession(sessionId).log;
+    const log = manager.driverOf(sessionId)?.session ?? loadSessionTracked(sessionId).log;
     const events = log.events();
     const derived = deriveMessages(events);
     return reseedTimeline(derived, (seq) => events[seq]?.time ?? 0).map((message, i) => ({
@@ -2252,6 +2347,38 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       if (envReady) return 'ready';
       return liveBindingApiKey(spec) !== undefined ? 'ready' : 'unconfigured';
     },
+    // 模型目录探测（R175 sessions-076——07 篇 L811 批注）：按与 sessionModelOf 一致
+    // 的生效模型优先序（sessionModelOverrides → session/model fold → 栈基线 currentModel）
+    // 解析唯一生效模型，再做一次目录解析——合法即返 null（folded 合法不再落空误报
+    // 陈旧基线），不在目录返该模型标识；纯读零 durable 副作用
+    checkModelInCatalog(sessionId) {
+      let spec: string | undefined = sessionId !== undefined ? sessionModelOverrides.get(sessionId) : undefined;
+      if (spec === undefined && sessionId !== undefined) {
+        let log: SessionLog | undefined = manager.driverOf(sessionId)?.session;
+        if (log === undefined) {
+          try {
+            log = options.runtime.persistence.loadSession(sessionId).log;
+          } catch {
+            // 行缺席（新建零 I/O 窗、未知 id）——回落栈基线
+          }
+        }
+        if (log !== undefined) {
+          try {
+            spec = foldSessionModel(log.events());
+          } catch {
+            // 二轮甲 #3：含坏形 session/model 事件的会话日志不得在启动首画抛崩（与 driver
+            // 「fold 坏词不阻止打开，fail-loud 收敛在 run 起钉」同律）——保守回落栈基线
+          }
+        }
+      }
+      const effective = spec ?? currentModel;
+      try {
+        llmRuntime.resolveModel(effective);
+        return null;
+      } catch {
+        return effective;
+      }
+    },
     // 当前绑定行 key 原值（ob-3 向导重入默认值）：liveBindingApiKey 公开薄包
     // ——遮蔽/缺席同判据回 undefined，胜出行原值只进流程「空录入沿用」位
     bindingApiKeyOf(modelSpec: string): string | undefined {
@@ -2327,6 +2454,15 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 工具面换代代投（pi-3 件 B）：世代号自增——各驱动下一请求组装位消费
     notifyToolFaceChange() {
       toolFaceGeneration += 1;
+    },
+    setQueuedCommandHandler(handler) {
+      queuedCommandHandler = handler;
+    },
+    setFollowUpPreflight(preflight) {
+      followUpPreflight = preflight;
+    },
+    setFollowUpWarn(warn) {
+      followUpWarn = warn;
     },
     submitText(sessionId, content, submitOptions) {
       const driver = manager.driverOf(sessionId);

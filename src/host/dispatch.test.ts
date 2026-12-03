@@ -191,3 +191,16 @@ describe('dispatchCli 执行器派发', () => {
     expect(seen).toEqual(['plugins:list', 'plugins:uninstall', 'sessions:reindex']);
   });
 });
+
+describe('dispatchCli 非 TTY 指引覆盖带初始 prompt 的入口（R61——07 §4.1 L809 对端）', () => {
+  it('berry "<prompt>" 在非 TTY 下同退 2 + stderr 指引（含带 prompt 的 run 形出路句）', async () => {
+    const { code, env: e } = await run(['hello'], {}, { stdinIsTTY: false, stdoutIsTTY: false });
+    expect(code).toBe(2);
+    expect(e.err.join('\n')).toContain('非交互环境');
+    expect(e.err.join('\n')).toContain('berry run "hello"');
+  });
+
+  it('HELP_TEXT 用法块列出可选初始 prompt（07 §4.1 L490 行尾注同笔）', () => {
+    expect(HELP_TEXT).toContain('["<prompt>"]');
+  });
+});

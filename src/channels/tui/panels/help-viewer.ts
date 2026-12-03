@@ -11,8 +11,9 @@
  *   （如 /quit 隐藏别名）只从命令册类消费面隐去——本件按位过滤不列；
  * - **静态行集**（快照档——同件 8 回看器快照律：构造后静态，返回主屏
  *   全帧补显；活体跟随挂账同源）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面补丁三件套与件 8 同律。
+ * - **退出键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：q/Esc 收屏、
+ *   Ctrl+C 收屏不打断（主屏再按 ctrl+c 打断）、Ctrl+D 归 ScrollView 半页下（不再
+ *   退出进程；pager 键面全列见 keys/list-nav.ts）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
@@ -57,11 +58,14 @@ export interface HelpViewerOptions {
 /** 域分组呈现名（键位册分组头——ActionScope 中文呈现单源） */
 const SCOPE_LABELS: Readonly<Record<ActionScope, string>> = Object.freeze({
   global: '全局',
+  chat: '对话', // 3a R156——chat 域推理步进两席随册扩
   thinking: '思考块',
   tools: '工具卡',
   editor: '编辑器',
   history: '回看器', // 挖掘 36 轮件 8 回溯 fork 批——'history' 域首枚随册扩
   mode: '模态编辑', // 39 池 P4·L——mode 域七席随册扩（默认关，/vim 开关）
+  list: '列表', // 3a R157——list 域导航投影十席
+  pager: '翻页', // 3a R157——pager 域分页投影九席
 });
 
 /** 底行键面提示 */
@@ -84,8 +88,6 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
 export class HelpViewer extends ScrollView implements OverlayContent {
   private readonly sessionId: string;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
   /** 退出闭锁（同批多事件只退一次——q 与 Esc 竞发防御位） */
@@ -99,8 +101,8 @@ export class HelpViewer extends ScrollView implements OverlayContent {
     super({ hangingIndent: true, lineStyle: weakLineStyle(theme) });
     this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
+    // onInterrupt / onQuit 随 R157 只读 viewer 族定值退役消费（ctrl+c 收屏不打断、
+    // ctrl+d 半页下；options 键位保留供装配面零改兼容）
     this.headStyle = headStyleOf(theme);
     this.setLines(buildHelpLines(options.commands, options.actions));
     this.scrollToTop(); // 开屏锚顶（ScrollView 缺省贴尾为回看器语义——帮助册首段是命令头）
@@ -128,21 +130,16 @@ export class HelpViewer extends ScrollView implements OverlayContent {
   }
 
   /**
-   * 事件分发（副屏内容终局消费）：Ctrl+C/Ctrl+D 副屏键面补丁 → 常态退出键
-   * （q/Esc）→ 滚动键（ScrollView）。
+   * 事件分发（副屏内容终局消费——R157 只读 viewer 族定值，2026-12-03 TUI 对标 Codex 批 3a）：
+   * Ctrl+C = 收屏不打断（主屏再按 ctrl+c 打断——同 R26 选择器族律）、q/Esc 收屏、
+   * Ctrl+D 归 ScrollView 半页下（不再退出进程）、其余滚动键走 ScrollView PagerKeymap。
    */
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（滤 kitty release——件 8 同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族；onInterrupt 柄保留供装配面兼容）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件 8 同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
@@ -154,7 +151,7 @@ export class HelpViewer extends ScrollView implements OverlayContent {
       this.exit(); // kitty disambiguate 轨纯键打字走 text 事件——key 路防御同判
       return true;
     }
-    super.handleEvent(event); // 滚动键（未消费键终局吞——模态独占）
+    super.handleEvent(event); // 滚动键（含 ctrl+d 半页下 / ctrl+u 半页上 / j·k / space·ctrl+f·ctrl+b）
     return true;
   }
 

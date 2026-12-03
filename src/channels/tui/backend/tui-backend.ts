@@ -99,6 +99,7 @@ import type {
   UiSessionListQuery,
   UiSessionPickerInit,
 } from '../../types.js';
+import type { UiSessionPickerDensity } from '../../../contracts/index.js';
 import { foldErrorText } from '../../service.js';
 // 命令名解析（03 §2.2 R06 批注——词法外的命令尝试判定面：行首 / 起手即命令
 // 尝试，首空白前整段为名；行首空白 / 路径起手 / 空名不作命令）
@@ -167,13 +168,24 @@ import {
 import { buildSgr, capAnsiLine, cup, SGR_RESET } from './ansi-rows.js';
 import { sanitizeLineText } from '../blocks/tool-card.js';
 import { toolFaceZh } from '../../../contracts/index.js';
-import { keyEventToBinding, Keymap, type ActionView, type KeybindingRejection } from '../keys/registry.js';
+import {
+  INPUT_CTX,
+  keyEventToBinding,
+  Keymap,
+  leaderContextGate,
+  type ActionView,
+  type InputContext,
+  type KeybindingRejection,
+} from '../keys/registry.js';
 import { LEADER_WINDOW_MS, resolveLeaderIntent, type LeaderBranch, type LeaderIntent } from '../keys/leader.js';
 import { Editor, type EditorSubmitOptions } from '../editor/editor.js';
 import type { EditorDraftSnapshot, EditorState } from '../editor/editor-model.js';
+import { parsePasteMarker } from '../editor/paste-marker.js';
 import { editorHeightCap } from '../editor/height-cap.js';
 import { runExternalEditor, type ExternalEditorOutcome } from '../editor/external-editor.js';
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { extname, isAbsolute, resolve } from 'node:path';
 import { OverlayStack, type OverlayContent, type OverlayHandle } from '../overlay/overlay.js';
 import { AltScreenHost, type AltScreenPrimary } from '../overlay/alt-screen.js';
 import { HistoryViewer, SELECTION_CAP_BYTES } from '../history/history-viewer.js';
@@ -192,10 +204,12 @@ import { computeBranchStats, type GitQuery } from '../status/branch-stats.js';
 import { planNativeClipboard, type NativeClipboardSpawn } from './native-clipboard.js';
 import {
   clipboardImageReadUnsupportedReason,
-  COMPOSER_IMAGE_PLACEHOLDER,
+  imagePlaceholderText,
+  isImagePlaceholderLine,
   PASTE_IMAGE_MAX_STAGED,
   pastedImagePath,
   readImageFilePayload,
+  renumberImageMarkerLines,
   splitImageMarkerLines,
   stripImageMarkerLinesUnfolded,
   type ClipboardImagePayload,
@@ -212,6 +226,14 @@ import {
   type FeedbackScreenSources,
 } from '../panels/feedback-viewer.js';
 import { SkillsViewer, type SkillListEntry } from '../panels/skills-viewer.js';
+import {
+  formatSkillsToggleSummary,
+  SkillsActionMenu,
+  SkillsToggleView,
+  type SkillToggleEntry,
+  type SkillsMenuAction,
+  type SkillsToggleSummary,
+} from '../panels/skills-menu.js';
 import { ThemePicker, type ThemePickEntry } from '../panels/theme-picker.js';
 import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picker.js';
 import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
@@ -229,6 +251,20 @@ import { ApprovalPanel, ConfirmPanel, SelectPanel, type ViewportCapAware } from 
 import { AutocompletePopup } from '../autocomplete/popup.js';
 import { CombinedAutocompleteProvider, type AutocompleteSources } from '../autocomplete/autocomplete.js';
 import { AutocompleteCompleter } from '../autocomplete/async.js';
+import type { AutocompleteResult } from '../autocomplete/provider.js';
+
+/**
+ * `$name` 技能提及提交前解析产物（R49——结构类型桥接，channels 不 import host /
+ * plugins：真身在 host/skill-mentions）。
+ */
+export interface SkillMentionResolution {
+  /** 送模型文本（命中技能已包装为具名块、`$name` 剥除） */
+  readonly text: string;
+  /** 本次解析注入的技能名 */
+  readonly resolved: readonly string[];
+  /** 命中但被用户禁用的技能名（R50——显式激活同拒） */
+  readonly disabled: readonly string[];
+}
 
 /**
  * TUI 本地命令注入件（07 §4.1 命令面增补批——装配根到达 UiBackend 实装层）：
@@ -274,13 +310,13 @@ export interface TuiLocalCommand {
  */
 export interface TuiLocalInlineArgs {
   /**
-   * 校验（纯函数——提交前门调用，入参 = 词干后的空白切分实参）：返 null =
-   * 合法放行；返文案 = 拦截本条提交（草稿全量保留）并把文案作 warn 反馈行
+   * 校验（纯函数——提交前门调用，入参 = 词干后的空白切分实参 + R68 原始参数串）：
+   * 返 null = 合法放行；返文案 = 拦截本条提交（草稿全量保留）并把文案作 warn 反馈行
    * 即时发出（规范「校验失败回执带可用清单并还原草稿」）。
    */
-  readonly validate: (argv: readonly string[]) => string | null;
+  readonly validate: (argv: readonly string[], raw?: string) => string | null;
   /** 执行（清稿后调用——入参与 validate 同源同值；validate 已过） */
-  readonly run: (argv: readonly string[]) => void;
+  readonly run: (argv: readonly string[], raw?: string) => void;
 }
 
 /** 进程信号 seam（挖掘 41 轮件 III——ctrl+z SIGTSTP 真挂起可测注入面） */
@@ -312,6 +348,9 @@ function makeProcessSignals(): ProcessSignalsSeam {
   };
 }
 
+/** 权限档位循环方向（R156 ③——1 前进 global.mode-cycle / -1 反向 global.mode-cycle-back） */
+export type ModeCycleDirection = 1 | -1;
+
 /** 后端构造选项 */
 export interface TuiBackendOptions {
   /** 当前交互会话位（提交/打断柄的 sessionId 机器位——装配焦点联动可改） */
@@ -330,25 +369,44 @@ export interface TuiBackendOptions {
     opts?: EditorSubmitOptions,
     images?: readonly ImageRefContent[],
   ) => void;
-  /** 装配向接线柄：打断当前 run（ctrl+c——run 打断经装配侧折入 ask 链收口） */
+  /**
+   * 装配向接线柄：提交前预检三检（R60——07 §4.1 L253 批注）：在编辑器清稿与
+   * 入史之前调用——返回非空拒因即阻断提交（草稿与暂存图原地保留、不入史、
+   * notify error 指路）；返 null 放行。三检（模型不在目录 / 凭证未就绪 / 模型
+   * 不支持图）归宿主装配位单源实现；缺席 = 无预检。应答车与命令形跳过预检。
+   */
+  readonly preflightSubmit?: (sessionId: string, text: string, images: readonly ImageRefContent[]) => string | null;
+  /** 装配向接线柄：打断当前 run（ctrl+c / Esc——run 打断经装配侧折入 ask 链收口） */
   readonly onInterrupt?: (sessionId: string) => void;
   /**
-   * 装配向接线柄：模型循环（挂账解挂批 2026-09-15——ctrl+p 层③.5 应用动作
-   * 路）。缺席 = 键不劫持不炸（透传编辑器——无绑定归终局丢弃）。
+   * 装配向接线柄：模型循环（挂账解挂批 2026-09-15——层③.5 应用动作路；3a 终裁
+   * 30 ① 起无缺省键，用户 keybindings 自绑后可达）。缺席 = 键不劫持不炸（透传
+   * 编辑器——无绑定归终局丢弃）。
    */
   readonly onModelCycle?: () => void;
   /**
-   * 装配向接线柄：档位模式循环（2026-10-05 ZCode TUI 对标批——shift+tab
-   * 层③.5 应用动作路，ctrl+p onModelCycle 同构接法）。语义 = 沙箱档位模式
-   * 循环前进（数据源与 footer 行1 模式词同源单源——装配闭包现取 fold 现值）；
+   * 装配向接线柄：档位模式循环（2026-10-05 ZCode TUI 对标批——shift+tab 层③.5
+   * 应用动作路；R156 ③ 增 direction 参：1 = 前进〔global.mode-cycle〕、-1 = 反向
+   * 〔global.mode-cycle-back，缺省不绑〕——进 danger 档确认门对两向同门）。语义 =
+   * 沙箱档位模式循环（数据源与 footer 行1 模式词同源单源——装配闭包现取 fold 现值）；
    * 缺席 = 键不劫持不炸（透传编辑器——无绑定归终局丢弃）。
    */
-  readonly onModeCycle?: () => void;
+  readonly onModeCycle?: (direction: ModeCycleDirection) => void;
   /**
-   * 装配向接线柄：闲态教学键（V-3 注⑦④——`?` 开 /help 帮助副屏）。`?` 是
-   * 可打印字符走 text 事件（引擎地面态——key 路恒不命中；键位册条目仅投影
-   * 可发现性）；门控 = 空稿 + 闲态 + overlay/弹层不在场；柄缺席不劫键（'?'
-   * 作普通字符入稿——确定性测试基线零扰动）。
+   * 装配向接线柄：推理力度步进（R156 ①——2026-12-03 TUI 对标 Codex 批 3a，07
+   * §4.1 L253；codex chatwidget/reasoning_shortcuts.rs:33-41）：direction = -1 降 /
+   * +1 升；动作体（THINKING_LEVELS 序步进、到边界 info 回执、会话内级别不写盘）
+   * 归装配闭包——复用 /thinking 选择器同一 selectThinking 数据路。门 = 无弹层 /
+   * 无浮层 / 无 input-ask（册 when 单源）；缺席 = 键不劫持不炸。
+   */
+  readonly onReasoningEffortStep?: (direction: -1 | 1) => void;
+  /**
+   * 装配向接线柄：快捷帮助键（V-3 注⑦④ `?` 教学键；R161 ③——2026-12-03 TUI
+   * 对标 Codex 批 3a——改真绑定可配：键集 '?' / 'shift+/' 两形，text 路按
+   * keyText('global.help') 首键比对〔覆盖后随动〕、key 路 actionMatches〔kitty
+   * 轨 shift+/ 形与非单字符改绑如 f1〕；门 = 册 when（空稿 + 闲态 + overlay/弹层
+   * 不在场 + 非 input-ask / 回搜 / 待靶）；柄缺席不劫键（'?' 作普通字符入稿——
+   * 确定性测试基线零扰动）。leader 分支 h 映射同一动作体（装配位同柄）。
    */
   readonly onHelpShortcut?: () => void;
   /**
@@ -402,14 +460,26 @@ export interface TuiBackendOptions {
     readonly list: () => readonly JobEntry[];
   };
   /**
-   * 排队常驻面板数据源（2026-10-05 ZCode TUI 对标批——07 §4.1 装配向接线
-   * 排队常驻面板翻档注）：聚焦会话在队件预览串 pull 闭包（真源 = driver
-   * 只读队列观察 peekWaiting——数据面全经装配注入，backend 零 conversation
-   * 触感）；帧首拉取（jobs 同路——run 边界与提交帧锚自然收敛即时刷新）。
-   * 注入缺席 = 段缺席零变化（既有装配/测试零扰动）；null / undefined /
-   * 空数组同义 = 面板退场（队列清空即退场条款的供数形）。
+   * 排队常驻面板数据源（2026-10-05 ZCode TUI 对标批 + R58 两组形：steer 组 /
+   * 候跑组；`queueGroupedFor` 缺席时生效）：聚焦会话在队件预览快照 pull 闭包
+   * （真源 = driver 只读队列观察——数据面全经装配注入，backend 零 conversation
+   * 触感）；帧首拉取（jobs 同路——run 边界与提交帧锚自然收敛即时刷新）。分组对象 =
+   * R58 两组形（生产装配真身）；裸字符串数组 = 旧单组逐条清单形（兼容既有注入面）。
+   * 注入缺席 = 段缺席零变化；null / undefined / 空同义 = 面板退场（队列清空即退场
+   * 条款的供数形）。
    */
-  readonly queueFor?: (sessionId: string) => readonly string[] | null | undefined;
+  readonly queueFor?: (sessionId: string) => readonly string[] | QueuePreviewGroups | null | undefined;
+  /**
+   * 分组排队数据源别名位（R58——两组形专用注入键；在场时优先于 queueFor）。
+   */
+  readonly queueGroupedFor?: (sessionId: string) => QueuePreviewGroups | null | undefined;
+  /**
+   * 装配向接线柄：中断即重提 steer（R58——Esc ∧ 队含 steer 件 ∧ 栈空 ∧ 非 vim
+   * insert 态）：打断当前 run 并把在队 steer 件合批立即重提。同步返回 true = 重提
+   * 已发起（转录落 info 行由 backend 承担）；返回 false 回落普通中断。缺席 = Esc
+   * 一律走 onInterrupt 普通中断。
+   */
+  readonly onInterruptAndResubmit?: (sessionId: string) => boolean;
   /**
    * 弹回排队末条数据源（挖掘 47 轮件 A——07 §4.1 装配向接线收回半环）：
    * 聚焦会话弹回末条可弹件全文投影（真源 = driver popWaitingLast——纯
@@ -544,6 +614,17 @@ export interface TuiBackendOptions {
    */
   readonly imageIntake?: (images: readonly ClipboardImagePayload[]) => readonly ImageRefContent[];
   /**
+   * 聚焦会话工作区根取值器（R52——2026-12-03 TUI 对标 Codex 批 3a）：`@a.png`
+   * 选中可读图片时 replacement 去 `@`／引号后按聚焦工作区根解析为绝对路径读图入暂存。
+   * 缺席 = 相对路径图片不直贴（回退文本代换）；绝对路径与 `~/` 形不依赖本根。
+   */
+  readonly workspaceRoot?: () => string | undefined;
+  /**
+   * `$name` 技能提及提交前解析钩（R49——host 注入：把 `$name` 解析为技能具名块）。
+   * 入参 = 提交净稿；返回 null = 无需解析（无 `$` / 无命中）；缺席 = 不解析原样送模型。
+   */
+  readonly resolveSkillMentions?: (text: string) => SkillMentionResolution | null;
+  /**
    * 持久化史透传（B1——07 §4.1 呈现面件 2 定形注⑦种写双路）：seed = 启动
    * 种子（host 装配根构造期一次 recentTexts〔启动锚根〕满灌——编辑器内存
    * 史跨进程存活位）；onRecord = 写路镜像（编辑器真入册位触发、装配闭包
@@ -605,6 +686,17 @@ export interface TuiBackendOptions {
    * ——tui-entry 装配铸单值注入本键）。
    */
   readonly activityIndicator?: ActivityIndicatorStyle;
+  /**
+   * `/sessions` 切换器初始视图密度（R174——04 篇 L354 / 07 篇 L220）：真源 =
+   * settings.json `sessionPickerView` 键（缺省 'normal'；'dense' 紧凑单行）。
+   */
+  readonly sessionPickerView?: UiSessionPickerDensity;
+  /**
+   * `/sessions` 切换器视图密度持久化回调（R174——ctrl+o 切换时写盘 settings.json）：
+   * 返 true 写盘成功 / false 或 reject 写盘失败（切换器在搜索行位呈内联错误行
+   * 「无法切换视图」，不炸会话）。缺席 = 纯会话内切换不写盘。
+   */
+  readonly onSessionPickerViewChange?: (view: UiSessionPickerDensity) => boolean | Promise<boolean>;
   /**
    * 收尾行完成时刻段时制（R29/spec-95「时制随系统钟设置」）：缺席 = contracts
    * detectHourCycle() 系统探测（env LC_ALL/LC_TIME/LANG → Intl hourCycle；未知回
@@ -939,8 +1031,6 @@ export const PARENT_OWNED_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
   'debug',
   'feedback',
 ]);
-/** footer 教学提示闲态文案（V-3 注⑦④——`?` 键投影与 footer 提示同文单源） */
-const FOOTER_HINT_TEXT = '? 快捷键';
 /**
  * 桌面通知同窗合并窗（挖掘 36 轮 notify-osc9 拍板④）：首入起窗、窗内后续
  * 入账只改账不重挂，到点整条裁决（聚焦弃 / 未聚焦发最高优先级）——轮完成
@@ -970,6 +1060,87 @@ const FOOTER_HINT_BUSY_TEXT =
 const FOOTER_HINT_LEADER = 'Ctrl+X 已按 · b 任务 · c 复制 · m 模型 · h 帮助';
 /** esc esc 回溯 prime 态教学位文案（R10——07 §4.1 L245 翻档注明句） */
 const FOOTER_HINT_BACKTRACK = '再按 esc 编辑上一条消息';
+/**
+ * 应答期教学槽文案（R62——07 §4.1 L219 / L252 批注）：律三键帽形，同步单问
+ * `input-ask` 在场期（空稿与键入半截回答期间均在场）替代原先空串。
+ */
+const FOOTER_HINT_ASK_TEXT = '<enter> 提交 · <esc> 取消';
+/**
+ * 分组排队面板每组可见条数帽（R58——07 §4.1 L253 批注：上注「可见预览条数帽 = 3」
+ * 读作每组各帽 3；对标 codex tui/src/bottom_pane/pending_input_preview.rs:38
+ * PREVIEW_LINE_LIMIT = 3）。
+ */
+const QUEUE_GROUP_ITEM_LIMIT = 3;
+/** 分组排队面板每条可见行数帽（R58：每条 ≤ 3 行超出 `…`） */
+const QUEUE_ITEM_LINE_LIMIT = 3;
+/** steer 组头词（R58 定值） */
+const QUEUE_STEER_HEADER = '• 下次工具调用后提交';
+/** 候跑组头词（R58 定值——codex 三组形的 rejected steer 组词不采） */
+const QUEUE_FOLLOW_UP_HEADER = '• 排队的后续输入';
+/**
+ * 候跑命令件出队后继续出队的命令名集（R65——codex slash_dispatch.rs:1327-1356
+ * QueueDrain::Continue 信息类映射；berry 侧同名信息类命令）。不在集内的命令
+ * （改会话 / 开面板 / 触发 run 类）一律 Stop——余件留队待下次输入或下轮终态。
+ */
+const QUEUED_COMMAND_CONTINUE = new Set(['status', 'usage', 'debug', 'copy', 'vim', 'diff', 'rename', 'calls']);
+
+/** 分组排队快照（R58 两组形——channels 侧结构类型，与 conversation 分组预览结构兼容） */
+export interface QueuePreviewGroups {
+  /** steer 组（下次工具调用后提交）预览原文 */
+  readonly steer: readonly string[];
+  /** 候跑组（排队的后续输入——候跑消息件 + R65 命令件原文）预览原文 */
+  readonly queued: readonly string[];
+}
+
+/** 中断回填条目（R59——文本 + 待回挂图引用块；与 conversation 侧 RestoredQueueItem 结构兼容） */
+export interface RestoredQueueItemInput {
+  readonly text: string;
+  readonly images: readonly ImageRefContent[];
+}
+
+/**
+ * 分组排队面板行集（R58——07 §4.1 L253 批注；纯函数：renderFixed 帧首拉取后
+ * 单次排版）：steer 组头 + 条目（`  ↳ ` 首行 / `    ` 续行）→ 候跑组头 + 条目，
+ * 组间空一行；每组帽 QUEUE_GROUP_ITEM_LIMIT 条、超出 `  + N 条更多`；每条帽
+ * QUEUE_ITEM_LINE_LIMIT 行、超出 `  …`；每行 ellipsize 收口。全 dim（待命性质
+ * = 次要信息）。空两组返空数组（面板退场）。
+ */
+export function layoutQueuePreviewGroups(groups: QueuePreviewGroups, columns: number): string[] {
+  const lines: string[] = [];
+  const renderGroup = (header: string, items: readonly string[]): void => {
+    if (items.length === 0) return;
+    if (lines.length > 0) lines.push(''); // 组间空行
+    lines.push(header);
+    const visible = items.slice(0, QUEUE_GROUP_ITEM_LIMIT);
+    for (const item of visible) {
+      const wrapped = wrapQueueItemLines(item, columns);
+      wrapped.lines.forEach((line, index) => lines.push(index === 0 ? `  ↳ ${line}` : `    ${line}`));
+      if (wrapped.overflow) lines.push('    …');
+    }
+    const hidden = items.length - visible.length;
+    if (hidden > 0) lines.push(`  + ${hidden} 条更多`);
+  };
+  const steerHeader = groups.steer.length > 0 ? `${QUEUE_STEER_HEADER}（按 esc 中断并立即发送）` : QUEUE_STEER_HEADER;
+  renderGroup(steerHeader, groups.steer);
+  renderGroup(QUEUE_FOLLOW_UP_HEADER, groups.queued);
+  return lines.map((line) => ellipsize(line, columns));
+}
+
+/** 单条排队件折行（每条 ≤ QUEUE_ITEM_LINE_LIMIT 行；返回 overflow 位标记是否被截） */
+function wrapQueueItemLines(item: string, columns: number): { readonly lines: string[]; readonly overflow: boolean } {
+  const indent = 4; // `  ↳ ` / `    ` 续行缩进
+  const width = Math.max(1, columns - indent);
+  const wrapped: string[] = [];
+  for (const rawLine of item.split('\n')) {
+    for (const wrappedLine of wrapText(rawLine, width, { startColumn: indent })) {
+      if (wrapped.length >= QUEUE_ITEM_LINE_LIMIT + 1) break;
+      wrapped.push(wrappedLine);
+    }
+    if (wrapped.length >= QUEUE_ITEM_LINE_LIMIT + 1) break;
+  }
+  if (wrapped.length <= QUEUE_ITEM_LINE_LIMIT) return { lines: wrapped, overflow: false };
+  return { lines: wrapped.slice(0, QUEUE_ITEM_LINE_LIMIT), overflow: true };
+}
 /**
  * 主屏空态引导行集（07 §4.1 空转写态注 2026-10-05）：零块空稿态转录区引
  * 导——logo 字形随启动动画字形语系（纯文本零 CSI）+ 提示行。与 ob-2 启动
@@ -1209,10 +1380,12 @@ function displayKeyName(binding: string): string {
  * trim 后恰等于占位词面——真源在 clipboard-image.ts，此处同形实现不扩彼
  * 导出面）。只对删除动作弹除；新增占位（贴图/手敲/撤销恢复）零动作。
  *
- * 设计边界（对拍不可区分形）：同形占位行文本互不可分辨——差分只承诺「删
- * 一条占位即弹一张图、序保持」，不承诺具体弹哪张（幸存占位与幸存图按序
- * 对位）；手敲占位与直贴占位混排时 prev 占位全序可长于 staged，超界 splice
- * 落空即天然无害（弹除数恒 ≤ 被删占位数）。
+ * 设计边界（对拍不可分辨形）：R67 编号后占位词面可分辨，但**对账仍按序位**（07 §4.1
+ * L253 R67 翻档注——承诺「删一条占位即弹一张图、序保持」不变、手敲他号占位不误挂）：
+ * 差分只按被删占位在 prev 占位全序中的位次弹除，幸存占位与幸存图按序对位；手敲
+ * 占位与直贴占位混排时 prev 占位全序可长于 staged，超界 splice 落空即天然无害
+ * （弹除数恒 ≤ 被删占位数）。占位判据 = isImagePlaceholderLine 单源（R67 有号形；
+ * 手敲无号 `[图片]` 不是占位）。
  */
 function dropStagedImagesForDeletedMarkers(
   prev: string,
@@ -1236,7 +1409,7 @@ function dropStagedImagesForDeletedMarkers(
     suffix += 1;
   }
   // 中段 = prev 侧删除区 [prefix, len - suffix)；其中的占位行即被删占位
-  const isMarkerLine = (line: string): boolean => line.trim() === COMPOSER_IMAGE_PLACEHOLDER;
+  const isMarkerLine = isImagePlaceholderLine;
   const deletedLineNos = new Set<number>();
   for (let i = prefix; i < prevLines.length - suffix; i += 1) {
     if (isMarkerLine(prevLines[i]!)) deletedLineNos.add(i);
@@ -1267,9 +1440,10 @@ const RECOVERED_QUESTION_BYTE_CAP = 512;
  * 512 字节帽超帽尾加 …）；草稿非空时以两换行分隔追加；命令形判定单源复用
  * `parseSlashCommandName(line) !== null`（裸 `/`、`/ foo`、路径起手如 `/usr/bin/env`、
  * 行首空白稿皆不视为命令，不误加 `\`）或行首直接 `!` 起头。当 `hasStagedImages` 为真时
- * 定位跳过前导独占 `[图片]` 占位行后的首个有效内容行，在**该行首**前置反斜杠（保留前面
- * `[图片]` 占位行，避免 `[图片]\n!ls` 或 `[图片]\n/vim` 回收后提交被误路由进 shell 直达
- * 或命令拦截）。路由层自此认 `\/` 与 `\!` 为字面文本（提交时反斜杠原样保留送模型）。
+ * 定位跳过前导独占 `[图片 #N]` 占位行后的首个有效内容行（isImagePlaceholderLine 单源
+ * ——R67 有号形），在**该行首**前置反斜杠（保留前面占位行，避免 `[图片 #1]\n!ls` 或
+ * `[图片 #1]\n/vim` 回收后提交被误路由进 shell 直达或命令拦截）。路由层自此认 `\/` 与
+ * `\!` 为字面文本（提交时反斜杠原样保留送模型）。
  */
 export function appendRecoveredAnswer(
   draftLines: readonly string[],
@@ -1285,10 +1459,10 @@ export function appendRecoveredAnswer(
   const recoveredLines = `${capped}\n\n${answer}`.split('\n');
   if (draftLines.length === 1 && draftLines[0] === '') return recoveredLines;
   const escapedLines = [...draftLines];
-  // 定位首个有效内容行：带暂存图时跳过前导独占 `[图片]` 占位行（与 unfoldedNetDraft 同源）
+  // 定位首个有效内容行：带暂存图时跳过前导独占 `[图片 #N]` 占位行（与 unfoldedNetDraft 同源）
   let targetIndex = 0;
   if (hasStagedImages) {
-    while (targetIndex < escapedLines.length && escapedLines[targetIndex]!.trim() === COMPOSER_IMAGE_PLACEHOLDER) {
+    while (targetIndex < escapedLines.length && isImagePlaceholderLine(escapedLines[targetIndex]!)) {
       targetIndex += 1;
     }
   }
@@ -1360,15 +1534,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly autocompleteProvider: CombinedAutocompleteProvider;
   /** 补全防抖调度器（R6 批 10j：尾沿 20ms / AbortSignal / 错序丢弃三律） */
   private readonly autocompleteCompleter: AutocompleteCompleter;
-  private readonly stack = new OverlayStack();
+  private readonly stack = new OverlayStack(); // 激活键守卫钟在构造体接 this.now（R94）
   /** 装配柄（07 §4.3 两柄 + 命令柄 + 模型循环柄〔挂账解挂批 2026-09-15〕+ 档位模式循环柄〔2026-10-05 ZCode 对标批〕） */
   private readonly onSubmit:
     | ((sessionId: string, text: string, opts?: EditorSubmitOptions, images?: readonly ImageRefContent[]) => void)
     | undefined;
   private readonly onInterrupt: ((sessionId: string) => void) | undefined;
+  /** 提交预检柄（R60——缺席 = 无预检；返非空即阻断不入史保留原稿与暂存图） */
+  private readonly preflightSubmit:
+    ((sessionId: string, text: string, images: readonly ImageRefContent[]) => string | null) | undefined;
   private readonly onQuit: (() => void) | undefined;
   private readonly onModelCycle: (() => void) | undefined;
-  private readonly onModeCycle: (() => void) | undefined;
+  private readonly onModeCycle: ((direction: ModeCycleDirection) => void) | undefined;
+  /** 推理力度步进柄（R156 ①——层③.5 chat 域动作路） */
+  private readonly onReasoningEffortStep: ((direction: -1 | 1) => void) | undefined;
   /** 外部编辑器执行器（挖掘 31 轮 [9]——构造缺省闭包 runExternalEditor：调时取 process.env 现值） */
   private readonly externalEditor: (seed: string) => Promise<ExternalEditorOutcome>;
   /** tmux 子进程执行器（件 A 分诊 seam——缺省真身 defaultTmuxSpawn） */
@@ -1544,10 +1723,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly jobsSource:
     { readonly running: () => readonly JobEntry[]; readonly list: () => readonly JobEntry[] } | undefined;
   /**
-   * 排队常驻面板数据源（2026-10-05 ZCode TUI 对标批）：注入缺席 = 段缺席
-   * 零变化（与 jobsSource 同判位形）；在场时帧首拉取聚焦会话在队预览串。
+   * 排队常驻面板数据源（2026-10-05 ZCode TUI 对标批 + R58 两组形；`queueGroupedFor`
+   * 缺席时生效）：注入缺席 = 段缺席零变化（与 jobsSource 同判位形）；在场时帧首拉取
+   * 聚焦会话在队分组快照（裸字符串数组 = 旧单组形，全计入 steer 组）。
    */
-  private readonly queueFor: ((sessionId: string) => readonly string[] | null | undefined) | undefined;
+  private readonly queueFor:
+    ((sessionId: string) => readonly string[] | QueuePreviewGroups | null | undefined) | undefined;
+  /** 分组排队数据源别名位（R58——两组形专用注入键，在场时优先于 queueFor） */
+  private readonly queueGroupedFor: ((sessionId: string) => QueuePreviewGroups | null | undefined) | undefined;
+  /** 中断即重提柄（R58——同步返 boolean；缺席 = Esc 一律普通中断） */
+  private readonly onInterruptAndResubmit: ((sessionId: string) => boolean) | undefined;
   /** 弹回排队末条数据源（47 轮件 A；缺席 = 功能关） */
   private readonly queuePopLast: ((sessionId: string) => string | null) | undefined;
   /** shell 直达执行柄（47 轮件 B；缺席 = 诚实拒） */
@@ -1572,9 +1757,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** goal 持续段最新行集（帧首拉取缓存——footer 供数器与 JobPanel 单次读源） */
   private goalRowsCache: readonly GoalPanelRow[] = [];
   /**
-   * 排队面板最新在队预览串（帧首拉取缓存——renderFixed 单次读源）
+   * 排队面板最新分组快照（帧首拉取缓存——renderFixed 单次读源；R58 两组形）
    */
+  private queueGroups: QueuePreviewGroups = { steer: [], queued: [] };
+  /** 兼容旧单数组 queueFor 的最新在队预览串（仅当 queueGroupedFor 缺席且 queueFor 返数组时消费） */
   private queuePreviews: readonly string[] = [];
+  /** R58 Esc 中断即重提进行中提示位（agent_start / agent_end 复位） */
+  private resubmitHintActive = false;
   /** 当前 turn 的 assistant 消息用量暂存（turn_end 累加——件 6 等价性条款） */
   private pendingUsage: Usage | null = null;
   /**
@@ -1737,6 +1926,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private themeSetting: ThemeSetting;
   /** 动效门单值（挖掘 35 轮 B2+B4——false = tick 定时器不摆 + taskLine 禁用形） */
   private readonly animationsEnabled: boolean;
+  /** `/sessions` 切换器视图密度持久态镜像（R174——ctrl+o 切换成功同步更新供同进程重开） */
+  private sessionPickerView: UiSessionPickerDensity;
+  /** `/sessions` 切换器视图密度写盘回调（R174——settings.json sessionPickerView 写盘） */
+  private readonly onSessionPickerViewChange:
+    ((view: UiSessionPickerDensity) => boolean | Promise<boolean>) | undefined;
   /** 收尾行时刻段时制（R29/spec-95——选项注入 ?? 系统探测，构造期定格） */
   private readonly hourCycle: ClockHourCycle;
   /**
@@ -1857,7 +2051,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （「输入仍可用」教学——忙态恰是空稿可输入的教学窗）。syncFooterHint
    * 翻转才重建（缓存短路——编辑器每键消费后/agent 起停锚对账，未翻转零重画）。
    */
-  private footerHint: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' = 'off';
+  private footerHint: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' = 'off';
   /**
    * esc esc 回溯 prime 位（R10——2026-12-02 TUI 对标 Codex 批 07 §4.1 L245 翻档注；
    * codex tui/src/app_backtrack.rs:65 `primed` 布尔同形）：闲态空稿首 Esc 置位 +
@@ -1916,6 +2110,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly clipboardImageUnsupportedReason: () => string | null;
   /** 图片受理缝注入（TUI 剪贴板图片直贴批；undefined = ctrl+v/路径变体面两路整体关） */
   private readonly imageIntake: ((images: readonly ClipboardImagePayload[]) => readonly ImageRefContent[]) | undefined;
+  /** `@` 提及图片直贴根（R52——聚焦工作区根取值器；缺席 = 相对路径图片不直贴） */
+  private readonly mentionImageRoot: (() => string | undefined) | undefined;
+  /** `$name` 技能提及提交前解析钩（R49；缺席 = 原样送模型） */
+  private readonly resolveSkillMentions: ((text: string) => SkillMentionResolution | null) | undefined;
+  /**
+   * 已应用提及身份集（R63——补全应用位登记：插件类 `@<label>` / 技能类 `$<name>`；
+   * 渲染时经 editor.setMentionTokens 注入视图着 accent，文件提及不入集）
+   */
+  private readonly appliedMentions = new Set<string>();
   /**
    * 暂存图清单（读得图受理铸形后、提交消费前的驻留位）：稿面 `[图片]` 占位行
    * 是其可见代理——提交期占位行计数 × 本清单长度取小定附图数（占位行删除/撤销
@@ -2012,10 +2215,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.io = io;
     this.sessionId = options.sessionId ?? 'main';
     this.onSubmit = options.onSubmit;
+    this.preflightSubmit = options.preflightSubmit;
     this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
     this.onModelCycle = options.onModelCycle;
     this.onModeCycle = options.onModeCycle;
+    this.onReasoningEffortStep = options.onReasoningEffortStep;
     // 缺省闭包调时读 process.env（用户中途 export 新编辑器即时生效——import 时绑定会钉死启动快照）
     this.externalEditor = options.externalEditor ?? ((seed) => runExternalEditor(seed, process.env));
     this.tmuxSpawn = options.tmuxSpawn ?? defaultTmuxSpawn;
@@ -2032,6 +2237,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       options.clipboardImageUnsupportedReason ??
       (() => clipboardImageReadUnsupportedReason(process.env, process.platform));
     this.imageIntake = options.imageIntake;
+    this.mentionImageRoot = options.workspaceRoot;
+    this.resolveSkillMentions = options.resolveSkillMentions;
     // 进程信号 seam（41 轮件 III）：缺省真 process 封装（真挂起生产路——
     // 自发 SIGTSTP + SIGCONT 订阅）；测试注入受控桩
     this.processSignals = options.processSignals ?? makeProcessSignals();
@@ -2101,8 +2308,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.customOverlay = options.customThemeOverlay ?? null;
     this.colorDepth = detectColorDepth(options.colorEnv ?? {});
     this.theme = resolveTheme(this.currentBoard(), this.colorDepth);
+    // 浮层栈激活键守卫接注入钟（R94——1s 回退窗测试可控；缺省系统钟）
+    this.stack.now = this.now;
     // 键位注册表（批 10i R5 基座 + 10k 用户覆盖）：settings keybindings 键
-    // 透传——四形拒载 fail-loud（拒载弃该键回退缺省，rejections 观测面呈报）
+    // 透传——五形拒载 fail-loud（R161 ④ 增 printable-reserved；拒载弃该键回退缺省，
+    // rejections 观测面呈报）
     this.keymap = new Keymap(options.keybindings);
     // leader arm 键占用判定（B4——构造期一次）：册面复合投影串（'ctrl+x b'
     // 形）与单段 'ctrl+x' 恒不等不误咬；用户覆盖占用即族禁用 + 装配位点名
@@ -2147,7 +2357,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // 提交前门（2026-12-02 TUI 对标 Codex 批 R06 未识别命令 / R27 任务门）：
       // 入参 = 未 trim 展开原稿；拒 = 草稿全量保留不入册不回调（编辑器帽判
       // 同位同序——清稿后判则复原语义不成立）；判据与反馈行全归本闭包
-      blockedSubmission: (draft) => this.blockUnroutableCommand(draft),
+      blockedSubmission: (draft, opts) => this.blockUnroutableCommand(draft, opts),
+      // 提交预检三检（R60——07 §4.1 L253 批注）：在入史前判模型/凭证/图能力；
+      // 拒形不入史、草稿与暂存图原地保留、notify error 指路（命令形与应答车放行）
+      preflight: (expanded, images) => this.runSubmitPreflight(expanded, images),
+      stagedImages: () => this.peekStagedImagesFor(this.editor.model.getExpandedText()).images,
+      onPreflightRejected: (reason) => this.notify(reason, { level: 'error' }),
       maxVisibleLines: this.fixedEditorCap ?? editorHeightCap(this.io.size().rows),
       // 键位注册表注入（批 10k 遗漏修——此前缺注 = 用户覆盖对编辑器不生效，
       // Editor 自建缺省册与 backend 册两册分叉）；子编辑器（副屏搜索/导出行）
@@ -2203,6 +2418,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     };
     this.popup.onTabDispatch = dispatchCompletedCommand;
     this.popup.onEnterDispatch = dispatchCompletedCommand;
+    // `@` 选中图片文件直贴钩（R52——2026-12-03 规范先行批 3a）：命中可读图片 → 清原
+    // `@token` + 入暂存图 + 插占位行并跳过文本代换；读失败 / 非图片 / 帽满 / 受理缝
+    // 缺席回退文本代换
+    this.popup.onApply = (item, result) => this.tryApplyMentionImage(item.replacement, result);
+    // 已应用提及登记（R63——插件类 `@<label>` 与技能类 `$<name>` 着 accent、文件提及不着）
+    this.popup.onApplied = (item, result) => {
+      const token = item.replacement.replace(/[ \t]+$/, '');
+      if (token === '' || token.startsWith('"')) return;
+      if ((result.route === 'mention' && item.kind === 'plugin') || result.route === 'skill' || item.kind === 'skill') {
+        this.appliedMentions.add(token);
+        this.editor.setMentionTokens(this.appliedMentions);
+      }
+    };
     this.autocompleteCompleter = new AutocompleteCompleter({
       query: (signal) => {
         const cursor = this.editor.model.getCursor();
@@ -2214,6 +2442,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           },
           signal,
         );
+      },
+      // 等待态供数（R51）：异步源在途先交付 pending 占位（应答窗 / 模态浮层 / 回搜态让位）
+      pendingResult: () => {
+        if (this.inputAsk !== null || this.stack.size > 0 || this.editor.isSearchingHistory()) return null;
+        const cursor = this.editor.model.getCursor();
+        return this.autocompleteProvider.describePending({
+          lines: this.editor.model.getLines(),
+          cursorLine: cursor.line,
+          cursorCol: cursor.col,
+        });
       },
       onResult: (result) => {
         if (this.inputAsk !== null) return; // 应答接管窗——迟到在途结果不落层
@@ -2240,26 +2478,33 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         const end = this.runEndedAt ?? this.elapsedPauseAt ?? this.now();
         return end - this.runStartedAt - this.elapsedPausedMs;
       },
-      turnTokensText: () => {
-        const tokens = this.turnEstimator.estimate();
-        return tokens > 0 ? `本轮 ${formatCount(tokens)}` : '';
-      },
+      turnTokensText: () => this.turnTokensText(),
       interruptHint: () => {
+        if (this.resubmitHintActive) return '正在中断并立即发送';
+        if (this.queueGroups.steer.length > 0) return '按 esc 中断并立即发送';
         const key = this.keymap.keyText('global.interrupt');
         return key === '' ? '' : `按 ${displayKeyName(key)} 取消对话`;
       },
       now: () => this.now(),
     });
     this.taskLine.onChange = () => this.touchFixed();
+    // R80（终裁 3 乙案两全）：任务状态行因流式尾在场隐藏期，「本轮 N」实时读数
+    // 临时挪到 footer 行 1 尾注位（streamingTurnUsage——footer 缺席旧形同承接）
+    this.statusLine.setStreamingTurnUsage(() => this.streamingTurnUsageText());
     // 动效门下装（挖掘 35 轮 B2+B4——禁用形转轮退静态符；早于首 render）
     this.taskLine.setAnimations(this.animationsEnabled);
     // 活动指示样式下装（R21——settings activityIndicator 键铸值；缺省 bullet；早于首 render）
     this.taskLine.setActivityIndicatorStyle(options.activityIndicator ?? 'bullet');
+    // `/sessions` 切换器视图密度（R174——settings sessionPickerView 键铸值与写盘回调）
+    this.sessionPickerView = options.sessionPickerView ?? 'normal';
+    this.onSessionPickerViewChange = options.onSessionPickerViewChange;
     // 后台任务面板（界面美化役批6）：jobs 注入缺席 = 段缺席零变化；本地钟
     // 注入（时长基准——测试确定性）；须早于 injectTheme（主题注入位消费）
     this.jobsSource = options.jobs;
     // 排队常驻面板（2026-10-05 ZCode TUI 对标批）：queueFor 注入缺席 = 段缺席零变化
     this.queueFor = options.queueFor;
+    this.queueGroupedFor = options.queueGroupedFor;
+    this.onInterruptAndResubmit = options.onInterruptAndResubmit;
     // 弹回排队末条（47 轮件 A）：注入缺席 = 功能关
     this.queuePopLast = options.queuePopLast;
     // shell 直达（47 轮件 B）：注入缺席 = 诚实拒（/exit onQuit 缺席形同律）
@@ -2598,9 +2843,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private async openExternalEditor(): Promise<void> {
     this.externalEditorInFlight = true;
-    // 种子走展开投影（非 getText）：标记态粘贴原文随种入编——占位串出框
-    // 且读回 setText 清登记后 submit 查不到登记，原文丢失（挖掘 32 轮修）
-    const seed = this.editor.getExpandedText();
+    // 种子走规范展开投影（非 getText）：R64 bashMode 保留前导 `!`（外编读回 setText 同吸收）+
+    // 标记态粘贴原文随种入编——占位串出框且读回 setText 清登记后 submit 查不到登记，原文丢失（挖掘 32 轮修）
+    const seed = this.editor.getEffectiveExpandedText();
     try {
       this.suspendMain();
       // 交终端给子进程：raw 复先验态（挂起交出形——07 交出面换防例外注射程）
@@ -2763,6 +3008,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         },
         onInterrupt: this.onInterrupt,
         onQuit: this.onQuit,
+        // R183：锚空按 e / Esc 进回溯时 info「没有可编辑的早先消息」
+        onNotice: (message) => this.notify(message, { level: 'info' }),
         // OSC 52 复制写出柄（mu-2）：release 选区行间拼 LF 到达 → 分诊单源
         //（件 A——tmux 三层分诊，件 8 细则；与 openMemory 同柄同律）
         onCopy: (text) => this.copyToClipboard(text),
@@ -2910,6 +3157,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         ...(onReload !== undefined ? { onReload } : {}), // R34 工具栏整表重载（注入在场四控件齐现）
         ...(init?.repoFilterAvailable !== undefined ? { repoFilterAvailable: init.repoFilterAvailable } : {}),
         ...(init?.initialQuery !== undefined ? { initialQuery: init.initialQuery } : {}),
+        ...(init?.filterWorkspaceRoot !== undefined ? { filterWorkspaceRoot: init.filterWorkspaceRoot } : {}),
+        // R174 视图密度（丙 N9 勘正）：优先消费 init?.initialDensity / init?.onDensityChange，
+        // 缺省回退构造注入的 sessionPickerView / onSessionPickerViewChange；无写盘回调时
+        // 同步更新内存缓存 this.sessionPickerView，使本次会话重开切换器保态
+        density: init?.initialDensity ?? this.sessionPickerView,
+        onDensityChange: async (next) => {
+          const handler = init?.onDensityChange ?? this.onSessionPickerViewChange;
+          if (handler === undefined) {
+            this.sessionPickerView = next;
+            return true;
+          }
+          const ok = await handler(next);
+          if (ok !== false) this.sessionPickerView = next;
+          return ok !== false;
+        },
         ...(onPreview !== undefined ? { onPreview } : {}),
         ...(onOpenHistory !== undefined
           ? {
@@ -3157,23 +3419,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 开副屏技能清单（07 §4.1 命令面增补批 /skills——TUI 本地拦截族）：enter
-   * = 回填调用形入输入框（不执行——提交与否归用户）；索引位回调经装配闭包
-   * 铸 formatSkillInvocation 文本（skills 域真身在 host 侧，本件收纯数据行；
-   * DAG 边表 channels 不入 skills——回填文本装配位单源）。选定先收副屏再
-   * 回填（SessionPicker 同序律），回填后 touchFixed 固定区脏位随帧落地。
+   * 开副屏技能清单（07 §4.1 L297 /skills 词条；R49 翻档）：enter = 插入 `$name `
+   * （invokeAt 缺席时——R49 默认形；invokeAt 在场时仍兼容既有单测定制回填）。
    * 返 boolean 同 openHelp 律。
    */
-  openSkills(entries: readonly SkillListEntry[], invokeAt: (index: number) => string): boolean {
+  openSkills(entries: readonly SkillListEntry[], invokeAt?: (index: number) => string): boolean {
     if (this.altHandle !== null) return false;
     const handle = this.altHost.open(
       new SkillsViewer({
         entries,
         onSelect: (index) => {
-          const invocation = invokeAt(index);
-          this.editor.setText(invocation); // 回填调用形（不提交——提交路归用户 enter）
-          this.syncEmptyGuide(); // 空态引导对账（setText 旁路——回填非空稿引导即收）
-          this.touchFixed();
+          if (invokeAt !== undefined) {
+            const text = invokeAt(index);
+            this.editor.setText(text);
+            this.syncEmptyGuide();
+            this.touchFixed();
+            return;
+          }
+          const name = entries[index]?.name;
+          if (name === undefined) return;
+          this.insertSkillMention(name); // R49：插 `$name `
         },
         sessionId: this.sessionId,
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
@@ -3185,6 +3450,96 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (handle === null) return false;
     this.altHandle = handle;
     return true;
+  }
+
+  /**
+   * 稿内插入技能提及（R49）：name 非空插 `$name `（`/skills` 完整清单 enter 形）；
+   * name 为空插裸 `$`（`/skills` 菜单「技能清单」项——立即触发 `$` 技能提及弹层）。
+   */
+  private insertSkillMention(name: string): void {
+    const text = name === '' ? '$' : `$${name} `;
+    this.editor.handleEvent({ kind: 'paste', text });
+    if (name !== '') {
+      this.appliedMentions.add(`$${name}`);
+      this.editor.setMentionTokens(this.appliedMentions);
+    }
+    this.syncEmptyGuide();
+    this.touchFixed();
+  }
+
+  /**
+   * 开副屏 `/skills` 三项动作菜单（R50——2026-12-03 规范先行批 3a，07 §4.1 L297
+   * 批注；终裁 34 取甲：菜单三项含完整清单）：
+   * - 「技能清单」→ 收屏后向稿内插入 `$`（打开技能提及弹层——codex open_skills_list 同形）；
+   * - 「启用·禁用技能」→ 无技能 notify info「无可用技能」，有则开开关视图；
+   * - 「完整清单」→ 回调宿主开既有 SkillsViewer（onFull）。
+   * 开关视图 space/enter 切换即回调 onToggle 写盘、关闭对比初始态回调 onClose。
+   * 返 boolean 同 openHelp 律。
+   */
+  openSkillsMenu(
+    options: {
+      /** 开关视图条目（registry.list() 投影——恒全列含作者侧隐藏件） */
+      readonly toggles: readonly SkillToggleEntry[];
+      /** 「完整清单」动作（宿主开 SkillsViewer） */
+      readonly onFull?: () => void;
+      readonly onToggle: (baseDir: string, enabled: boolean) => void;
+      readonly onCloseToggle?: (summary: SkillsToggleSummary) => void;
+    },
+    onAction?: (action: SkillsMenuAction) => void,
+  ): boolean {
+    if (this.altHandle !== null) return false;
+    const openToggle = (): void => {
+      if (options.toggles.length === 0) {
+        this.notify('无可用技能', { level: 'info' });
+        return;
+      }
+      this.openSkillsToggle(options.toggles, options.onToggle, options.onCloseToggle);
+    };
+    const handle = this.altHost.open(
+      new SkillsActionMenu({
+        onAction: (action) => {
+          onAction?.(action);
+          if (action === 'list')
+            this.insertSkillMention(''); // 插裸 `$`——补全重查弹技能弹层
+          else if (action === 'toggle') openToggle();
+          else options.onFull?.();
+          this.touchFixed();
+        },
+        onExit: () => this.closeAlt(),
+        onQuit: this.onQuit,
+        theme: this.theme,
+      }),
+    );
+    if (handle === null) return false;
+    this.altHandle = handle;
+    return true;
+  }
+
+  /**
+   * 开副屏技能级启停开关视图（R50）：`› [x] 名称 + 描述` 行、space/enter 切换即
+   * 回调写盘（settings `skillsDisabled`——宿主持久位）、关闭对比初始态回调摘要。
+   */
+  private openSkillsToggle(
+    entries: readonly SkillToggleEntry[],
+    onToggle: (baseDir: string, enabled: boolean) => void,
+    onClose?: (summary: SkillsToggleSummary) => void,
+  ): void {
+    const handle = this.altHost.open(
+      new SkillsToggleView({
+        entries,
+        onToggle,
+        onClose: (summary) => {
+          onClose?.(summary);
+          const msg = formatSkillsToggleSummary(summary);
+          if (msg !== null) this.notify(msg, { level: 'info' });
+        },
+        onExit: () => this.closeAlt(),
+        onQuit: this.onQuit,
+        theme: this.theme,
+      }),
+    );
+    if (handle === null) return;
+    this.altHandle = handle;
   }
 
   /**
@@ -3536,6 +3891,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       onInterrupt: this.onInterrupt,
       onQuit: this.onQuit,
       theme: this.theme,
+      now: this.now, // R94 激活键守卫 1s 窗接注入钟
     });
     const handle = this.altHost.open(panel);
     if (handle === null) return null;
@@ -3627,7 +3983,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 档位符号、续行两空格缩进（user/error 块续行同律）；notify 面恒纯文本
     // （样式面归 summaryToAnsi），wrapText 直用安全
     const width = Math.max(1, this.io.size().columns - 2);
-    const lines = wrapText(message, width).map((line, i) => {
+    const lines = wrapText(message, width, { startColumn: 2 }).map((line, i) => {
       const body = i === 0 ? `${symbol} ${line}` : `  ${line}`;
       return dim ? `${DIM_SGR}${body}${SGR_RESET}` : body;
     });
@@ -3897,24 +4253,40 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.statusLine.setFooter({
       instruments: () => this.instrumentSlots(),
       env: () => this.envSlots(),
-      // 教学位多态文案（07 §4.1 教学位扩双态注 2026-10-05 + B4 待续态同批）：
-      // 闲态 `? 快捷键` / 忙态「输入仍可用」/ 待续态分支菜单（leader）——off 空串
+      // 教学位多态文案（07 §4.1 教学位扩双态注 2026-10-05 + B4 待续态 + R161 ③
+      // global.help 可配随动）：闲态取 keyText('global.help') 单源（缺省 `? 快捷键`、
+      // 改绑如 f1 后自动随动为 `F1 快捷键`）
       hint:
-        this.footerHint === 'leader'
-          ? FOOTER_HINT_LEADER
-          : this.footerHint === 'idle'
-            ? FOOTER_HINT_TEXT
-            : this.footerHint === 'busy'
-              ? FOOTER_HINT_BUSY_TEXT
-              : this.footerHint === 'backtrack'
-                ? FOOTER_HINT_BACKTRACK
-                : '',
+        this.footerHint === 'ask'
+          ? FOOTER_HINT_ASK_TEXT
+          : this.footerHint === 'leader'
+            ? FOOTER_HINT_LEADER
+            : this.footerHint === 'idle'
+              ? `${displayKeyName(this.keymap.keyText('global.help')) || '?'} 快捷键`
+              : this.footerHint === 'busy'
+                ? FOOTER_HINT_BUSY_TEXT
+                : this.footerHint === 'backtrack'
+                  ? FOOTER_HINT_BACKTRACK
+                  : '',
       modeDanger: this.footerModeDanger,
       // goal 态词供数器（件 G——行2 首槽）：读帧首缓存（goalRowsCache——SQL
       // 不进渲染帧同律），goalStatus 注入缺席 = 恒 null 零占位旧槽序
       goalState: () => this.goalFooterWord(this.goalRowsCache),
+      // R80（终裁 3 乙案两全）：流式尾隐藏期行 1 尾注位承载「本轮 N」实时读数
+      streamingTurnUsage: () => this.streamingTurnUsageText(),
     });
     this.touchFixed();
+  }
+
+  /** 本轮 token 实时读数单源（taskLine 非隐藏忙态与 footer R80 streamingTurnUsage 共用） */
+  private turnTokensText(): string {
+    const tokens = this.turnEstimator.estimate();
+    return tokens > 0 ? `本轮 ${formatCount(tokens)}` : '';
+  }
+
+  /** R80 流式隐藏期 footer 行 1 尾注读数（任务行量高 0 时承载「本轮 N」，其余缺席） */
+  private streamingTurnUsageText(): string {
+    return this.taskLine.isStreamTailHidden ? this.turnTokensText() : '';
   }
 
   /**
@@ -4141,9 +4513,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private syncFooterHint(): void {
     if (!this.footerEnabled) return;
-    let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack';
-    if (!this.editor.model.isEmpty() || this.inputAsk !== null) next = 'off';
+    let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask';
+    // R62：同步单问应答窗（inputAsk）在场期恒示 `<enter> 提交 · <esc> 取消`（敲字中亦保持）；
+    // R159 ③：leader 上下文门去空稿闸与忙态闸——非空稿/忙态待续期仍示 leader 提示
+    if (this.inputAsk !== null) next = 'ask';
     else if (this.leaderArmedUntilMs !== null) next = 'leader';
+    else if (!this.editor.model.isEmpty()) next = 'off';
     else if (this.progressBusy) next = 'busy';
     else if (this.backtrackPrimed)
       next = 'backtrack'; // R10 esc esc prime 态教学位
@@ -4169,14 +4544,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 对标来源 codex chat_composer.rs:28-29（shell 模式只在输入插入前导 `!` 时起、
    * 字面前导 bang 作普通消息）、:3680-3697（空稿键入 `!` 进 bash 模式）。
    */
+  /**
+   * shell 直达态门控对账（R64 输入层状态机——07 §4.1 L362 翻档注）：
+   * 判据取编辑器 `isBashMode()`（输入层 `!` 吸收状态机，替代旧派生态 `startsWith('!')`）；
+   * 暂存图混合稿（`[图片 #1]\n!cmd`）同读未折叠净稿 `netDraftText().startsWith('!')`
+   * 保 footer / Tab / Enter 三位同源；应答窗 / 回搜态排除（应答非编辑、预览稿不闪词）；
+   * 翻转才 rebuildFooter。提示符 `!` 经 `editor.setShellMode(next)` 同源同步。
+   */
   private syncShellMode(): void {
-    if (!this.footerEnabled) return;
-    const draft = this.netDraftText(); // 净稿（暂存图在场时剥占位行）——与提交路的 shell 直达判据同源
     const next =
       this.inputAsk === null &&
       !this.editor.isSearchingHistory() &&
-      !this.editor.model.isEmpty() &&
-      draft.startsWith('!');
+      (this.editor.isBashMode() ||
+        (!this.editor.model.isEmpty() && this.stagedImages.length > 0 && this.netDraftText().startsWith('!')));
+    this.editor.setShellMode(next);
+    if (!this.footerEnabled) return;
     if (next === this.shellModeOn) return;
     this.shellModeOn = next;
     this.rebuildFooter();
@@ -4259,6 +4641,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 活体信封呈现：渲染归约 + 聚焦态状态面消费（非聚焦摘要行瀑布已退役——07 §4.1 V-0 注①） */
   onEnvelope(env: SessionEnvelope, focused: boolean): void {
     this.transcript.applyEvent(env, focused);
+    // R107（07 篇 L196 R31 批注尾）：后到引用定义的定稿权威重建——message_end 摘槽
+    // 时流式期字面呈现的引用在终态定义表命中即请求（scrollback 早期字面行物理不可
+    // 回改），此处走既有 authoritativeRepaint（r-079 既有路；对标 codex
+    // streaming/controller.rs:698-713 needs_scrollback_reflow）。读清在闸前：挂起态
+    //（副屏 / 外编 / 挂壳）不重画、复起全帧重画自然吸收（onRepaint / handleResize
+    // 两路 suspendedMain 闸同律——停屏期零写出）
+    if (this.transcript.consumeAuthoritativeRepaintRequest() && !this.suspendedMain) {
+      this.authoritativeRepaint();
+    }
     this.settleAwaitingEcho(); // 等回声复位（用户块回声落地——空态引导闪现防线解锁）
     this.enqueuePresent();
     this.requestRender();
@@ -4609,6 +5000,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 一次假收态帧（接续窗即刻又开），置后则接续的 activateInputAsk
     // sync 直开真态，零中间帧
     this.syncAttentionTitle();
+    this.syncFooterHint(); // R62：取消应答窗收场后教学槽对账（队列接续时 activateInputAsk 已翻 ask）
   }
 
   /**
@@ -4621,13 +5013,25 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (snapshot === null || ask.sensitive === true) return;
     const answer = this.editor.model.getExpandedText().trim();
     if (answer === '') return;
-    const lines = appendRecoveredAnswer(snapshot.draft.lines, ask.message, answer, snapshot.stagedImages.length > 0);
+    // R64 × R37：若原稿处于 bashMode（前导 `!` 被吸收），先拼回 `!` 再经
+    // appendRecoveredAnswer 转义为 `\!...` 并退 bashMode（codex inline_input.rs:39-40）
+    const canonicalLines =
+      snapshot.draft.bashMode === true
+        ? [`!${snapshot.draft.lines[0] ?? ''}`, ...snapshot.draft.lines.slice(1)]
+        : snapshot.draft.lines;
+    const lines = appendRecoveredAnswer(canonicalLines, ask.message, answer, snapshot.stagedImages.length > 0);
     const last = lines[lines.length - 1] ?? '';
     // 光标落回收文尾（codex append_recovered_drafts move_cursor_to_end 同义）——
     // 用户续打接在半截回答之后（原稿光标位自此作废：稿尾已被追加新段）
     this.askDraftSnapshot = {
       ...snapshot,
-      draft: { ...snapshot.draft, lines, cursorLine: lines.length - 1, cursorCol: last.length },
+      draft: {
+        ...snapshot.draft,
+        lines,
+        cursorLine: lines.length - 1,
+        cursorCol: last.length,
+        bashMode: undefined,
+      },
     };
   }
 
@@ -4679,6 +5083,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的 2s 窗跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
     // 换稿帧（R37）：编辑器清空给应答——守卫位置起，清稿暂存图单槽对账让位
     this.askDraftSwap = true;
+    // R64：应答窗期关闭 bashMode 吸收（应答是普通文本——`!` 开头应答是应答非命令）
+    this.editor.setBashModeEnabled(false);
     try {
       this.editor.setText('');
     } finally {
@@ -4694,6 +5100,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.popup.applyResult(null); // 在层即刻收层
     this.clearJobsCursor(); // jobs 光标让位（挖掘 26 轮 [5]——应答窗 enter 属应答车道，劫持面随激活拆除）
     this.syncAttentionTitle(); // 注意态开（件 C——应答车在场判据位）
+    this.syncFooterHint(); // R62：应答期教学槽切 `<enter> 提交 · <esc> 取消`
     this.touchFixed();
   }
 
@@ -4726,6 +5133,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       // 草稿恢复（R37）：置末——占位文 / 敏感位 / 模态复位先行，恢复帧的
       // onChange 对账（教学提示 / shell 模式 / 补全重查）读到的是终态
+      this.editor.setBashModeEnabled(true); // R64：空队退役回主 composer——恢复吸收
       this.restoreAskDraft();
     }
   }
@@ -4752,8 +5160,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     } else {
       // 异会话归还：快照（含已回收的半截回答）写回归属会话草稿账（墓碑已删会话不存）
       if (!this.deletedSessionIds.has(snapshot.sessionId)) {
+        // 甲 N2：空 bashMode（仅 `!` 提示符在场）视为非空草稿，归还异会话账不丢态
         const empty =
-          snapshot.draft.lines.length === 1 && snapshot.draft.lines[0] === '' && snapshot.stagedImages.length === 0;
+          snapshot.draft.lines.length === 1 &&
+          snapshot.draft.lines[0] === '' &&
+          snapshot.stagedImages.length === 0 &&
+          snapshot.draft.bashMode !== true;
         if (empty) this.sessionDrafts.delete(snapshot.sessionId);
         else {
           // 归还账的是独立深拷贝（账面型 EditorState 与快照只读型仅静态型别——运行时同形，
@@ -4909,51 +5321,41 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 教学窗七闸（`?` 教学键与 leader arm 共用门判——B4「复用门判函数勿复制」）：
-   * 空稿 + 闲态 + overlay 不在场 + 弹层不在场 + 无 input-ask 应答窗 + 非 jump
-   * 待靶期 + 非回搜态（挖掘 31 轮 [3]——搜索期 `?` 应入 query 作搜索词，劫去
-   * 开帮助面板会把搜索态跨开/关残留）。任一不满足 = 键透传编辑器（终局丢弃
-   * ——零打扰；待靶期透传则键作跳靶字符入编辑器消费——挖掘 27 轮 [4]：劫持
-   * 开帮助面板会使待靶态跨开/关残留，关面板后首字素被吞作跳靶）。
+   * 输入上下文位集现算（R159——2026-12-03 TUI 对标 Codex 批 3a，07 §4.1 L253 翻档
+   * 批注；对标 codex tui/src/keymap/chords.rs:46-60 KeymapContextSet）：routeEvent
+   * 头每事件现算一次，供 ActionDef.when 可用性门（keymap.actionMatchesWhen）与
+   * leader 上下文门消费——教学键七闸 / ctrl+g / ctrl+v 门 / leader 五闸自此单源
+   * 收编（位名见 registry INPUT_CTX）。层⓪ 解除 leader 待续在位集现算之后发生
+   * （LEADER_ARMED 位供门判——分支/arm 位本身读 leaderArmedUntilMs 锚）。
    */
-  private teachingGatesOpen(): boolean {
-    return (
-      this.inputAsk === null &&
-      this.editor.model.isEmpty() &&
-      !this.progressBusy &&
-      this.stack.size === 0 &&
-      !this.popup.visible &&
-      !this.editor.hasPendingJump() &&
-      !this.editor.isSearchingHistory()
-    );
+  private inputContext(): InputContext {
+    let ctx = INPUT_CTX.EDITOR | (this.editor.model.isEmpty() ? INPUT_CTX.DRAFT_EMPTY : 0);
+    if (this.editor.isSearchingHistory()) ctx |= INPUT_CTX.SEARCHING_HISTORY;
+    if (this.inputAsk !== null) ctx |= INPUT_CTX.INPUT_ASK;
+    if (this.stack.size > 0) ctx |= INPUT_CTX.OVERLAY;
+    if (this.popup.visible) ctx |= INPUT_CTX.POPUP;
+    if (this.jobPanel.cursorActive) ctx |= INPUT_CTX.JOBS_CURSOR;
+    if (this.leaderArmedUntilMs !== null) ctx |= INPUT_CTX.LEADER_ARMED;
+    const modal = this.editor.modalMode;
+    if (modal === 'normal') ctx |= INPUT_CTX.MODAL_NORMAL;
+    else if (modal === 'insert') ctx |= INPUT_CTX.MODAL_INSERT;
+    else if (modal === 'pending') ctx |= INPUT_CTX.MODAL_PENDING;
+    if (this.progressBusy) ctx |= INPUT_CTX.BUSY;
+    if (this.editor.hasPendingJump()) ctx |= INPUT_CTX.JUMP_PENDING;
+    return ctx;
   }
 
   /**
-   * leader 分支门五闸（B4——arm 门减闲态）：忙期不设闸——arm 后忙态起、窗内
-   * 分支照开（忙期查 /jobs 任务清单正是高频用法）。回搜态闸（挖掘 31 轮 [3]）
-   * ：搜索期 ctrl+x 后续字母应入 query（编辑器搜索态消费丢弃）而非误开分支。
+   * leader 事件分诊单源（B4 + R159 ③ 翻档）：头部（层⓪——armed 分诊）与层③.4
+   * （arm 位）两调用位共用同一纯函数（keys/leader.ts resolveLeaderIntent）。arm 门
+   * 与分支门同为上下文门 leaderContextGate（无 overlay / 弹层 / input-ask / 回搜 /
+   * jump 待靶即可——去空稿闸与忙态闸，保留模态闸；`?` 速查门自此与 leader 分门）。
    */
-  private leaderBranchGatesOpen(): boolean {
-    return (
-      this.inputAsk === null &&
-      this.editor.model.isEmpty() &&
-      this.stack.size === 0 &&
-      !this.popup.visible &&
-      !this.editor.isSearchingHistory()
-    );
-  }
-
-  /**
-   * leader 事件分诊单源（B4）：头部（层⓪——armed 分诊）与层③.4（arm 位）
-   * 两调用位共用同一纯函数（keys/leader.ts resolveLeaderIntent——机制语义
-   * 照搬 ZCode leader 态机）。escape 忙态例外判据 = taskLine.isBusy（与层①
-   * escape 打断判据同源——打断生命线优先）。
-   */
-  private leaderIntentFor(ev: import('../../engine/types.js').InputEvent): LeaderIntent {
+  private leaderIntentFor(ev: import('../../engine/types.js').InputEvent, ctx: InputContext): LeaderIntent {
+    const gatesOpen = leaderContextGate(ctx);
     return resolveLeaderIntent({ armedUntilMs: this.leaderArmedUntilMs }, ev, this.now(), {
-      armGatesOpen: this.teachingGatesOpen(),
-      branchGatesOpen: this.leaderBranchGatesOpen(),
-      busy: this.taskLine.isBusy,
+      armGatesOpen: gatesOpen,
+      branchGatesOpen: gatesOpen,
     });
   }
 
@@ -5010,6 +5412,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 层④ 编辑器（未消费键终局丢弃——escape 等无全局绑定）。
    */
   private routeEvent(ev: import('../../engine/types.js').InputEvent): void {
+    // R159：上下文位集头部现算一次（when 门与 leader 上下文门的输入——层③.5 消费）
+    const ctx = this.inputContext();
     // R10 esc esc prime 解除（codex app/input.rs:779「任何非 Esc 键取消 prime」同律）：
     // 非 Esc 键按下 / 文本 / 鼠标事件即解除——Esc 本键归 escape 三分诊内的
     // handleBacktrackEscape（prime / 二击）；release 相不解除（键松开非新意图）
@@ -5018,7 +5422,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // followup 分发复用装配柄（命令 dispatch 单源——backend 不自持面板路由）；
     // 合并游程余字素补入稿（jump 待靶态同律——不随分支字母丢字）
     if (this.leaderFamilyActive()) {
-      const intent = this.leaderIntentFor(ev);
+      const intent = this.leaderIntentFor(ev, ctx);
       if (intent.kind === 'followup') {
         this.disarmLeaderWindow(); // 分支命中随手收窗
         if (intent.rest !== '') {
@@ -5035,6 +5439,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (intent.kind === 'disarm') this.disarmLeaderWindow(); // 解除 + 透传（吞零键）
       // 'arm' / 'none' 透传——arm 归层③.4（模态期间不 arm 结构位）
     }
+    // R94 空栈期视图过渡激活键守卫（07 §4.1 L252；丙 B1 a/c + 二轮甲 #2 勘正）：提至层①
+    // Esc 分诊之前，确保 select/confirm/input-ask 按 Esc/Enter 结算后 1s 内连发既不误取消紧接
+    // 的 input-ask、也不在忙态误触发 onInterrupt；ctrl+c 永不受守卫影响（ActivationKeyGuard
+    // 内置放行）。空栈期无论主聊天编辑器还是 input-ask 均属文本输入态，恒启 controlKeysOnly
+    // （仅护 enter/escape 控制键），避免 confirm('y') / approval('y') / select('q') 后 1s 内
+    // 主输入框或应答框吞合法可打印首字（连续压入模态面板时 stack.size > 0，仍由层②完整护单字符键）。
+    if (this.stack.size === 0 && this.stack.consumeTransitionGuard(ev, { controlKeysOnly: true })) {
+      this.touchFixed();
+      return;
+    }
     // 层① 全局键经键位注册表解析（批 10i R5——册单源取代硬编码判键；浮层
     // 让路/草稿分诊留在路由层：册只管键匹配、分层消解归层序——不可覆盖动作
     // 无用户改键面）。
@@ -5049,10 +5463,39 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 丢弃（透传编辑器终局丢弃）；忙态 → 打断。退避窗内 escape 同走打断
           if (this.stack.size > 0 || this.popup.visible) {
             // 让路（落层② overlay / 层③ 弹层收屏——不吃中断）
+          } else if (this.inputAsk !== null) {
+            // R62 同步单问 Esc 两全定案（07 §4.1 L219 / L253）：取消应答回保守值 ''
+            // 并触发 R37 半截输入回收（不中断回合、不设开关，与 R143 同律）；
+            // R94（丙 B1 b）：Esc 结算应答窗时武装 1s 过渡守卫，防连发 Esc 误取消紧接
+            // input-ask 或在忙态误触发 onInterrupt
+            this.stack.armViewTransitionGuard('escape');
+            this.cancelActiveInputAsk();
+            this.touchFixed();
+            return;
+          } else if (this.editor.model.isBashMode() && this.editor.model.isBodyEmpty()) {
+            // R64：bash 态空稿 Esc 退出态（07 §4.1 L362——排在 escape 分诊之前，
+            // R26 ctrl+c 序不涉；codex chat_composer.rs:3664-3671）
+            this.editor.model.exitBashMode();
+            this.touchFixed();
+            return;
+          } else if (this.editor.modalMode === 'insert' || this.editor.modalMode === 'pending') {
+            // R58：vim insert / pending 态让路给层④编辑器（Esc 先退回 normal，不触发中断或重提）
           } else if (this.clearJobsCursor()) {
-            // 后台任务段光标态在场——escape 收光标即消费（清后态）
+            // 后台任务段光标态在场——escape 收光标即消费（清后态——丁 N-1 补 return 防止穿透）
+            return;
           } else if (!this.editor.isSearchingHistory() && this.taskLine.isBusy) {
-            this.disarmBacktrack(); // 忙态 Esc = 打断——prime 态解除
+            this.disarmBacktrack(); // 忙态 Esc = 打断（或重提）——prime 态解除
+            const liveGroups = this.readQueueGroups();
+            const hasSteer = liveGroups !== null && liveGroups.steer.length > 0;
+            if (hasSteer && this.onInterruptAndResubmit !== undefined) {
+              const started = this.onInterruptAndResubmit(this.sessionId);
+              if (started !== false) {
+                this.resubmitHintActive = true;
+                this.notify('已中断当前回复，将立即发送在队转向消息', { level: 'info' });
+                this.touchFixed();
+                return;
+              }
+            }
             this.onInterrupt?.(this.sessionId);
             return;
           } else if (this.handleBacktrackEscape()) {
@@ -5102,20 +5545,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.touchFixed(); // 弹层高亮/隐层——固定区重建
       return;
     }
-    // 层③.4 leader arm 位（B4——2026-10-05 ZCode TUI 对标批）：ctrl+x 经五闸
-    //（= `?` 教学键同门——teachingGatesOpen 单源）入待续态。插入位结构性保
-    //「模态期间不 arm」：overlay/弹层先消费的键到不了此（门判与层序各执
-    // 一半——双保险）；门不开透传编辑器（ctrl+x 无绑定终局丢弃——零打扰）。
-    // 待续中再按 ctrl+x 已在层⓪解除——此处恒为全新装窗（重按续窗语义）
-    if (this.leaderFamilyActive() && this.leaderIntentFor(ev).kind === 'arm') {
+    // 层③.4 leader arm 位（B4 + R159 ③ 上下文门翻档）：ctrl+x 经上下文门
+    //（无 overlay / 弹层 / input-ask / 回搜 / 待靶即可 arm——不看草稿空否与任务
+    // 运行态）入待续态。插入位结构性保「模态期间不 arm」：overlay/弹层先消费的
+    // 键到不了此（门判与层序各执一半——双保险）；门不开透传编辑器（ctrl+x 无
+    // 绑定终局丢弃——零打扰）。待续中再按 ctrl+x 已在层⓪ 解除——此处恒为全新
+    // 装窗（重按续窗语义）
+    if (this.leaderFamilyActive() && this.leaderIntentFor(ev, ctx).kind === 'arm') {
       this.armLeaderWindow();
       return;
     }
     // 层③.5 应用动作键（批 10i——思考块/工具卡会话级折叠展开；overlay 模态
     // 已在上层独占、补全弹层未消费才达此，编辑器不绑 ctrl+t/ctrl+o 无争键）。
-    // 模型循环（挂账解挂批 2026-09-15——ctrl+p）与档位模式循环（2026-10-05
-    // ZCode 对标批——shift+tab）同层入册：柄缺席不劫键不炸
-    // （透传编辑器——无绑定归终局丢弃）
+    // 模型循环（挂账解挂批 2026-09-15——3a 起无缺省键）与档位模式循环两向
+    // （2026-10-05 ZCode 对标批 + R156 ③）同层入册：柄缺席不劫键不炸（透传编辑器
+    // ——无绑定归终局丢弃）。带 when 门的动作（ctrl+g / ctrl+v / chat 域）经
+    // actionMatchesWhen（键命中 ∧ 门开——R159 单源收编，ctx 头部现算）
     if (ev.kind === 'key' && ev.phase === 'press') {
       if (this.keymap.actionMatches(ev, 'thinking.toggle')) {
         this.toggleThinking();
@@ -5129,43 +5574,54 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.onModelCycle();
         return;
       }
-      // 档位模式循环（2026-10-05 ZCode TUI 对标批——shift+tab 层③.5 应用动作
-      // 路，ctrl+p 同构接法）：动作体在装配闭包（单源消费 fold 现值 + 走
-      // selectSandbox 写面——两入口一动作；循环至 danger 先经 R03 确认闸
-      // ——闸内聚在 selectSandbox，路由层不持闸）；路由层只判键分发
+      // 档位模式循环两向（shift+tab 前进 / 自绑反向键；R156 ③ direction 参）：动作体
+      // 在装配闭包（单源消费 fold 现值 + 走 selectSandbox 写面——两入口一动作；
+      // 循环至 danger 先经 R03 确认闸——闸内聚在 selectSandbox 对两向同门，路由层
+      // 不持闸）；路由层只判键分发
       if (this.onModeCycle !== undefined && this.keymap.actionMatches(ev, 'global.mode-cycle')) {
-        this.onModeCycle();
+        this.onModeCycle(1);
         return;
       }
-      // 外部编辑器（挖掘 31 轮 [9]——ctrl+g 挂起交出形）：input-ask 应答窗
-      // 不触发（应答期编辑器作应答车——稿位属应答车道，ctrl+g 让位）；回搜
-      // 态让位（挖掘 32 轮修——稿位被预览占据非用户草稿，劫稿会把历史预览
-      // 当种子外流且读回整替静默丢开搜前草稿；[3] 守卫族补位：搜索态事件
-      // 被编辑器吃尽、上层分诊须让位）；在飞位防重入（异步编舞期同键再按
-      // 零响应）；编舞与三态分诊在 openExternalEditor（suspendMain + raw
-      // 复先验交子进程 + resumeMain）
+      if (this.onModeCycle !== undefined && this.keymap.actionMatches(ev, 'global.mode-cycle-back')) {
+        this.onModeCycle(-1);
+        return;
+      }
+      // 推理力度步进（R156 ①——chat 域两席 alt+, / shift+down 与 alt+. / shift+up）：
+      // 门 = 册 when（无弹层 / 无浮层 / 无 input-ask / 非回搜——同 ctrl+g）；动作体
+      // 归装配闭包（THINKING_LEVELS 序步进、边界 info 回执、会话内级别不写盘）
       if (
-        this.inputAsk === null &&
-        !this.externalEditorInFlight &&
-        !this.editor.isSearchingHistory() &&
-        this.keymap.actionMatches(ev, 'editor.external-edit')
+        this.onReasoningEffortStep !== undefined &&
+        this.keymap.actionMatchesWhen(ev, 'chat.decrease-reasoning-effort', ctx)
       ) {
+        this.onReasoningEffortStep(-1);
+        return;
+      }
+      if (
+        this.onReasoningEffortStep !== undefined &&
+        this.keymap.actionMatchesWhen(ev, 'chat.increase-reasoning-effort', ctx)
+      ) {
+        this.onReasoningEffortStep(1);
+        return;
+      }
+      // 外部编辑器（挖掘 31 轮 [9]——ctrl+g 挂起交出形）：应答窗 / 回搜态让位归册
+      // when 门（R159 单源——noModalSurface：input-ask 应答车期稿位属应答车道、
+      // 回搜态稿位被预览占据，挖掘 31 轮 [3] / 32 轮修）；在飞位防重入（异步编舞期
+      // 同键再按零响应）；编舞与三态分诊在 openExternalEditor（suspendMain + raw
+      // 复先验交子进程 + resumeMain）
+      if (!this.externalEditorInFlight && this.keymap.actionMatchesWhen(ev, 'editor.external-edit', ctx)) {
         void this.openExternalEditor();
         return;
       }
-      // 剪贴板图片直贴（TUI 剪贴板图片直贴批——ctrl+v）：读链+受理缝双在场才
-      // 劫键（缺席透传编辑器——无绑定归终局丢弃，seam 关 = 功能关）；input-ask
-      // 应答窗让位（应答车道同 ctrl+g 判）；回搜态让位（稿位被预览占据——搜索
-      // 态守卫族同款）；在飞位防重入（异步读期同键再按零响应）。异步读不阻塞
-      // 编辑器——回执期入稿（四静默形零弹错零入稿）
+      // 剪贴板图片直贴（TUI 剪贴板图片直贴批——ctrl+v / ctrl+alt+v）：读链+受理缝双在
+      // 场才劫键（缺席透传编辑器——无绑定归终局丢弃，seam 关 = 功能关）；应答窗 /
+      // 回搜态让位归册 when 门（R159 单源）；在飞位防重入（异步读期同键再按零响应）。
+      // 异步读不阻塞编辑器——回执期入稿（四静默形零弹错零入稿）
       if (
-        this.inputAsk === null &&
         !this.externalEditorInFlight &&
-        !this.editor.isSearchingHistory() &&
         !this.pasteImageInFlight &&
         this.clipboardImageReader !== undefined &&
         this.imageIntake !== undefined &&
-        this.keymap.actionMatches(ev, 'editor.paste-image')
+        this.keymap.actionMatchesWhen(ev, 'editor.paste-image', ctx)
       ) {
         this.handlePasteImageKey();
         return;
@@ -5204,14 +5660,35 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         }
       }
     }
-    // 层③.7 闲态教学键（V-3 注⑦④——`?` 开 /help 帮助副屏）：`?` 是可打印
-    // 字符走 text 事件（引擎地面态恒产 text——key 路永不命中；键位册条目仅
-    // 投影可发现性）。门控 = 柄在场 + 五闸（teachingGatesOpen——B4 起 leader
-    // arm 同门复用此判：空稿 + 闲态 + overlay/弹层不在场 + 无 input-ask 应答
-    // 窗〔应答期问题行在场、编辑器空、闲态——三闸全开但稿位属应答车道，`?`
-    // 应作普通字符入应答稿而非劫去开 /help〕）——任一不满足透传编辑器
-    //（'?' 作普通字符入稿——确定性测试基线零扰动）。
-    if (ev.kind === 'text' && ev.text === '?' && this.onHelpShortcut !== undefined && this.teachingGatesOpen()) {
+    // 快捷帮助 key 路（R161 ③）：kitty 轨 shift+/ 形（key '/' + shift）走册 when 门；
+    // 覆盖为非单字符键（f1 等）无打字吞字险——无模态面即可触发
+    const helpKey = this.keymap.keyText('global.help');
+    if (
+      ev.kind === 'key' &&
+      ev.phase === 'press' &&
+      this.onHelpShortcut !== undefined &&
+      this.keymap.actionMatches(ev, 'global.help') &&
+      (helpKey.length === 1
+        ? this.keymap.actionAvailable('global.help', ctx)
+        : (ctx & (INPUT_CTX.OVERLAY | INPUT_CTX.POPUP | INPUT_CTX.INPUT_ASK | INPUT_CTX.SEARCHING_HISTORY)) === 0)
+    ) {
+      this.onHelpShortcut();
+      return;
+    }
+    // 层③.7 快捷帮助键（V-3 注⑦④ `?` 教学键；R161 ③ 翻档改真绑定可配——
+    // 2026-12-03 TUI 对标 Codex 批 3a）：可打印键走 text 事件（引擎地面态恒产
+    // text——key 路不命中），text 路按 keyText('global.help') 首键比对（覆盖后随动
+    // ——改绑 f1 等非单字符键后此路不命中，走上方 key 路 actionMatches）。门控 =
+    // 柄在场 + 册 when（helpShortcutGate——空稿 + 闲态 + overlay/弹层不在场 + 非
+    // input-ask / 回搜 / 待靶；R159 起与 leader 上下文门分门）——任一不满足透传
+    // 编辑器（'?' 作普通字符入稿——确定性测试基线零扰动）。
+    if (
+      ev.kind === 'text' &&
+      helpKey.length === 1 &&
+      ev.text === helpKey &&
+      this.onHelpShortcut !== undefined &&
+      this.keymap.actionAvailable('global.help', ctx)
+    ) {
       this.onHelpShortcut();
       return;
     }
@@ -5255,6 +5732,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (!wasSearching && this.editor.isSearchingHistory()) {
         this.autocompleteCompleter.cancel();
         this.popup.applyResult(null);
+      } else if (wasSearching && !this.editor.isSearchingHistory()) {
+        // R64 + 暂存图归属律：回搜采编不发 change 帧——在此同步离场清账与 footer shell 态
+        this.reconcileYieldExitStagedImages();
+        this.syncShellMode();
       }
       this.touchFixed();
     } // 稿件变更对账走 handleEditorChange 单源锚
@@ -5457,8 +5938,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private authoritativeRepaint(): void {
     // 浮层挂起期不可达定谳（56 轮件 ③——本收口无 suspendedMain 闸非疏漏）：
-    // 唯二触发路 = 路由层③.5 的 ctrl+t / ctrl+o 两键（toggleThinking /
-    // toggleToolCards 单源，别无调用方），两键在两类浮层挂起期的命运——
+    // 触发路 = 路由层③.5 的 ctrl+t / ctrl+o 两键（toggleThinking /
+    // toggleToolCards 单源）+ onEnvelope 的 R107 后到引用定义定稿收口（2026-12-03
+    // ——该调用位自持 suspendedMain 闸，读清在闸前：挂起期请求不重画、复起全帧
+    // 重画吸收）。两键在两类浮层挂起期的命运——
     // - suspendedMain 态（副屏 / 外编 / 挂壳）：suspendMain 已解订输入——stdin
     //   事件零到达，键面整体不存在；
     // - ask 浮层态（askApproval / SelectPanel 族）：面板不置 suspendedMain
@@ -5504,6 +5987,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 压到次键）。暂存在场按剥占位净稿首行判（echoGateFirstLine——与
     // historyText 同源 splitImageMarkerLines 变换）；暂存空保持原 line0 直
     // 判（手敲 `[图片]` 文本零误伤）
+    if (this.editor.isBashMode()) return; // R64 shell 直达无用户块回声——不置等回声抑制位
     if (this.echoGateFirstLine().startsWith('/')) return;
     this.awaitingEcho = true;
   }
@@ -5527,9 +6011,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 返回是否消费（终局消费——等回声预置随提交同拍）。
    */
   private handleQueueKey(): boolean {
-    const queued = this.queueFor !== undefined && (this.queueFor(this.sessionId) ?? []).length > 0;
+    const groups = this.readQueueGroups();
+    const legacyCount = this.readLegacyQueuePreviews()?.length ?? 0;
+    const queued = (groups !== null && (groups.steer.length > 0 || groups.queued.length > 0)) || legacyCount > 0;
     const shouldQueue = this.taskLine.isBusy || queued;
-    if (!shouldQueue && this.netDraftText().startsWith('!')) return true; // 无效（稿保留）——净稿裸 `!` 起头才是直达稿（占位行之后起头的 `!` 同算——与 Enter 路同判据）
+    // 无效（稿保留）——R64 bashMode 稿或占位行后裸 `!` 起头稿均为直达稿（与 Enter 路同判据）
+    if (!shouldQueue && (this.editor.isBashMode() || this.netDraftText().startsWith('!'))) return true;
     this.presetAwaitingEcho();
     return this.editor.submit(shouldQueue ? { queueFollowUp: true } : undefined);
   }
@@ -5545,23 +6032,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.inputAsk !== null) return false;
     // ② seam 缺席 = 功能关（键落终局无害——queueFor 同族注入律）
     if (this.queuePopLast === undefined) return false;
-    // ③ 草稿非空保守拒（外编种子「非空稿不 seed」同律——写稿动作对非空稿
-    // 是破坏性面）；终局消费防双弹
-    if (!this.editor.model.isEmpty()) {
-      this.notify('草稿非空——清空后再弹回（防覆稿丢失）', { level: 'warn' });
-      return true;
-    }
-    // ④ 弹回：无可弹件（空队/仅图片或操控件）诚实呈报——专用键静默无反应
-    // 是困惑面；终局消费
+    // ③ 弹回：无可弹件（空队/仅图片或操控件）诚实呈报——专用键静默无反应
+    // 是困惑面；终局消费。先于入史判——空弹不动现稿
     const text = this.queuePopLast(this.sessionId);
     if (text === null) {
       this.notify('没有可弹回的排队文本件（空队或仅图片/操控件）', { level: 'info' });
       return true;
     }
+    // ④ 非空稿无损弹回（R156 终裁 35 ③——2026-12-03 TUI 对标 Codex 批 3a 翻档：
+    // 原「草稿非空保守拒」 berry 自加保护退役）：现稿先经入史单源入册（↑ 可召回）
+    // 再整替——setText 只压一步 undo 快照（撤销图随稿）；codex 非空稿直接
+    // restore 覆盖在敲稿（interaction.rs:303-317 不要求空稿），入史一步是 berry
+    // 的无损增项
+    this.editor.recordCurrentDraftToHistory();
     // ⑤ 成功：整替编辑稿（setText 旁路对账——ctrl+c 清稿双对账同形：syncFooterHint
     // + syncEmptyGuide）；成功不 notify（草稿可见填充即反馈）；touchFixed 帧首
     // 重拉 queueFor 面板自然缩容（renderFixed 帧首锚——手动重拉冗余）
     this.editor.setText(text);
+    this.stagedImages = []; // 镜像防御位：弹回的纯文本稿不继承原稿暂存图（ctrl+c 清稿同律）
     this.syncFooterHint(); // 教学提示门控对账（setText 绕 handleEvent 单源锚）
     this.syncEmptyGuide(); // 空态引导对账（零块态弹回填稿即退引导）
     this.touchFixed();
@@ -5582,6 +6070,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const ask = this.inputAsk;
     if (ask !== null) {
       this.inputAsk = null;
+      // R94（丙 B1 b）：input-ask 按 Enter 结算时武装 1s 过渡守卫，防连发 Enter
+      // 误结算紧接的第二个 input-ask 或 confirm 面板
+      this.stack.armViewTransitionGuard('enter');
       this.resumeElapsedClock(); // 应答窗关——耗时恢复走表（挖掘 31 轮 [8]；同拍 FIFO 接续若开新窗则同拍再暂停，零段折叠无害）
       ask.resolve(text);
       this.autocompleteCompleter.cancel(); // 应答收场：撤窗 + 在途作废（下轮 ask 重开）
@@ -5625,6 +6116,25 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const literalBang = opts?.literalBang === true || netLeadingWhitespace; // 逃逸稿：`!` 作字面文本送模型
     // 净稿逃逸形与原稿逃逸形同归——提交文本去首空白（原稿形经 model.submit 已 trim）
     if (netLeadingWhitespace) submitText = submitText.trimStart();
+    // R65 排队的斜杠命令件（07 §4.1 L253 / 04 §4）：任务中 Tab（候跑提交）的
+    // `/词` 稿不立即执行，以命令件入队（原文留存不经模型），出队时经
+    // dispatchQueuedCommand 路由解析分流 continue / stop（R27/R06 不在此拦）。
+    if (
+      opts?.queueFollowUp === true &&
+      this.focusedTaskRunning() &&
+      commandForm &&
+      parseSlashCommandName(submitText) !== null
+    ) {
+      if (this.running) {
+        this.onSubmit?.(
+          this.sessionId,
+          submitText,
+          { ...opts, queueFollowUp: true, slashCommand: true },
+          staged.images,
+        );
+      }
+      return;
+    }
     // 退出词先于通道命令分发（前端生命周期词不进通道核命令表——07 §4.1
     // 2026-09-15 /exit 批定形注：本地终局消费，永不兜底进模型消息）
     if (commandForm && this.maybeHandleExitWord(submitText)) {
@@ -5661,7 +6171,28 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return;
     }
     // lifecycle 闸（同上——同步停机形防：onQuit 直停装配下第二命直落位同闸）
-    if (this.running) this.onSubmit?.(this.sessionId, submitText, opts, staged.images);
+    if (this.running) {
+      // R49 `$name` 技能提及提交前解析（仅用户普通消息路，命令与 ask 不涉）：
+      // 命中用户禁用件（R50）notify 拒载指路 /skills 且不送模型；启用技能包装为具名块
+      if (this.resolveSkillMentions !== undefined && submitText.includes('$')) {
+        const resolved = this.resolveSkillMentions(submitText);
+        if (resolved !== null) {
+          if (resolved.disabled.length > 0 && resolved.resolved.length === 0) {
+            this.notify(`技能「${resolved.disabled.join('、')}」已被用户禁用——可在 /skills 菜单重新启用`, {
+              level: 'warn',
+            });
+            return;
+          }
+          if (resolved.disabled.length > 0) {
+            this.notify(`技能「${resolved.disabled.join('、')}」已被用户禁用（已跳过）——可在 /skills 菜单重新启用`, {
+              level: 'warn',
+            });
+          }
+          submitText = resolved.text;
+        }
+      }
+      this.onSubmit?.(this.sessionId, submitText, opts, staged.images);
+    }
   }
 
   /* ---------------- 剪贴板图片直贴（ctrl+v 读链 + 路径变体面 + 提交消费） ---------------- */
@@ -5742,21 +6273,52 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 稿面插 `[图片]` 独占占位行：insertPaste 标记支路同款省侧劈行形（行首免
-   * 前导/行尾免尾随换行——不留空行残骸），经 paste 事件单源路入模——undo
-   * 单步可撤 + onChange 记账 + 标记行守卫族全量复用（不用 setText：其清粘贴
-   * 标记登记不可追加形）。
+   * 稿面插 `[图片 #N]` 独占占位行（R67 S 档——N = 本稿暂存序 1 起连续编号，
+   * 中位插入同帧重编）：insertPaste 标记支路同款省侧劈行形（行首免前导 /
+   * 行尾免尾随换行——不留空行残骸），经模型原子入稿路 insertImagePlaceholderLine
+   * 入模——undo 单步可撤 + onChange 记账 + 标记行守卫族全量复用，且不经 R57
+   * 引用块续写（防 `> ` 行贴图把占位行染成 `> [图片 #N]` 破独占形）。
    */
   private insertImagePlaceholder(): void {
     const cursor = this.editor.model.getCursor();
     const line = this.editor.model.getLines()[cursor.line] ?? '';
     const atStart = cursor.col === 0;
     const atEnd = cursor.col >= line.length;
-    this.editor.handleEvent({
-      kind: 'paste',
-      text: `${atStart ? '' : '\n'}${COMPOSER_IMAGE_PLACEHOLDER}${atEnd ? '' : '\n'}`,
-    });
+    const placeholder = imagePlaceholderText(this.stagedImages.length);
+    this.editor.cancelPendingJump(); // 与 paste 事件路同清待靶态
+    this.editor.model.insertImagePlaceholderLine(
+      `${atStart ? '' : '\n'}${placeholder}${atEnd ? '' : '\n'}`,
+      renumberImageMarkerLines,
+    );
     this.touchFixed();
+  }
+
+  /**
+   * `@` 提及图片文件直贴（R52——2026-12-03 规范先行批 3a；对标 codex
+   * chat_composer.rs:2652-2668 is_image_path → attach_image）：弹层应用前钩
+   * 调用。replacement 去 `@` 与引号后按聚焦工作区根（workspaceRoot）解析为
+   * 绝对路径；命中图片扩展名且可读 → 走 stageImageFilePath 同链（先清原
+   * `@token`、入暂存图、经既有 insertImagePlaceholder 原语插占位行）返 true；
+   * 任一门不过返 false 回退文本代换。
+   */
+  private tryApplyMentionImage(replacement: string, result: AutocompleteResult): boolean {
+    if (result.route !== 'mention' || this.imageIntake === undefined) return false;
+    let rel = replacement.startsWith('@') ? replacement.slice(1) : replacement;
+    if (rel.length >= 2 && (rel[0] === '"' || rel[0] === "'") && rel[rel.length - 1] === rel[0]) {
+      rel = rel.slice(1, -1); // 引号形剥壳
+    }
+    if (rel === '' || /\n/.test(rel)) return false;
+    const ext = extname(rel).toLowerCase();
+    if (ext !== '.png' && ext !== '.jpg' && ext !== '.jpeg' && ext !== '.gif' && ext !== '.webp') return false;
+    let absolute: string;
+    if (isAbsolute(rel)) absolute = rel;
+    else if (rel === '~' || rel.startsWith('~/')) absolute = resolve(homedir(), rel.slice(2));
+    else {
+      const root = this.mentionImageRoot?.();
+      if (root === undefined) return false; // 相对路径无根——回退文本代换
+      absolute = resolve(root, rel);
+    }
+    return this.stageImageFilePath(absolute, { start: result.replaceStart, end: result.replaceEnd });
   }
 
   /**
@@ -5766,11 +6328,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 路分职）。
    */
   private tryPasteImagePath(text: string): boolean {
-    const intake = this.imageIntake;
-    if (intake === undefined) return false;
+    if (this.imageIntake === undefined) return false;
     const path = pastedImagePath(text);
     if (path === null) return false;
-    const payload = readImageFilePayload(path);
+    return this.stageImageFilePath(path);
+  }
+
+  /**
+   * 图片文件路径受理入稿单源（路径变体面与 R52 `@` 提及直贴共用）：
+   * 读载荷 → 对账与帽检 → 受理铸引用块 → （可选清原 `@token`）→ 入暂存 + 经
+   * 既有 `insertImagePlaceholder()` 插占位行。任一门不过零副作用返 false。
+   */
+  private stageImageFilePath(
+    absolutePath: string,
+    clearToken?: { readonly start: number; readonly end: number },
+  ): boolean {
+    const intake = this.imageIntake;
+    if (intake === undefined) return false;
+    const payload = readImageFilePayload(absolutePath);
     if (payload === null) return false;
     // 贴图前对齐账面（与 ctrl+v 路同律——见 stageClipboardImage）
     this.reconcileYieldExitStagedImages();
@@ -5779,16 +6354,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const stagedCountForCap = pastingInYield
       ? this.stagedImages.filter((ref) => !this.yieldOwnedImages.includes(ref)).length
       : this.stagedImages.length;
-    // 每消息累积帽（冷读闸 P3②）：变体面保守姿态——超帽静默回退原文本粘贴
+    // 每消息累积帽（冷读闸 P3②）：变体面保守姿态——超帽静默回退原文本
     if (stagedCountForCap >= PASTE_IMAGE_MAX_STAGED) return false;
     let refs: readonly ImageRefContent[];
     try {
       refs = intake([payload]);
     } catch {
-      return false; // 受理拒静默回退原文本粘贴
+      return false; // 受理拒静默回退原文本
     }
     if (refs.length === 0) return false;
     if (pastingInYield) this.abandonYieldOwnedImages(); // 受理成功即弃原稿旧图（Wave 1 三轮阻断 #1）
+    if (clearToken !== undefined) {
+      // R52：受理成功后才清原 `@...` token（失败路保留原 token 供文本代换）
+      const cursor = this.editor.model.getCursor();
+      this.editor.model.replaceToken(cursor.line, clearToken.start, clearToken.end, '');
+    }
     this.stagedImages.push(...refs);
     this.insertImagePlaceholder();
     return true;
@@ -5886,8 +6466,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (leaveFrame) return; // ④ 离场帧：只滚帧（前帧是史目稿——差分无意义且有害）
     if (this.stagedImages.length === 0 || prev === next) return;
     if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory() || next === '') return;
+    const beforeLen = this.stagedImages.length;
     this.stagedImages = dropStagedImagesForDeletedMarkers(prev, next, this.stagedImages);
     this.trimStaleStagedImages(next); // 陈账修裁（让位帧期间占位「消失」不经差分——见该位头注）
+    // R67 删一条后重编：确有暂存图被弹除且仍有暂存图在场时，就地重标余下占位行 1..N，
+    // 同步帧缓冲与让位留底（无暂存或无删除不触碰用户手敲文本）
+    if (
+      this.stagedImages.length > 0 &&
+      this.stagedImages.length < beforeLen &&
+      this.editor.model.renumberImagePlaceholderLines(renumberImageMarkerLines)
+    ) {
+      const renumbered = this.editor.model.getText();
+      this.imageMarkerFrameText = renumbered;
+      this.draftTextBeforeYield = renumbered;
+    }
   }
 
   /**
@@ -6017,6 +6609,304 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 空账——提交清稿帧已是让位离场帧，归属律先清（reconcileYieldExitStagedImages），
    * 史目里的字面 `[图片]` 不被剥、原稿的图不挂。
    */
+  /**
+   * 暂存图只读预览（R60 预检消费位——与 consumeStagedImages 同判据但不清账）：
+   * 浏览态 / 回搜态不把原稿暂存图挂到史目上（暂存图归属律），非让位态按占位行数
+   * 取待附图切片与剥占位后的净稿。
+   */
+  private peekStagedImagesFor(draft: string): { text: string; images: readonly ImageRefContent[] } {
+    if (this.stagedImages.length === 0) return { text: draft, images: [] };
+    this.reconcileYieldExitStagedImages();
+    if (this.stagedImages.length === 0) return { text: draft, images: [] };
+    if (this.editor.isSearchingHistory() || this.editor.model.isBrowsingHistory()) {
+      return { text: draft, images: [] };
+    }
+    const split = splitImageMarkerLines(draft);
+    const attachCount = Math.min(split.markerCount, this.stagedImages.length);
+    if (attachCount === 0) return { text: draft, images: [] };
+    return { text: split.text, images: this.stagedImages.slice(0, attachCount) };
+  }
+
+  /**
+   * 提交预检宿主路由（R60——07 §4.1 L253 批注）：应答车与命令形（退出词 /
+   * 本地命令 / `!` 直达 / 通道命令）不走模型故跳过预检，其余普通消息走装配注入
+   * `preflightSubmit` 三检（模型不在目录 / 凭证未就绪 / 模型不支持图）。
+   */
+  private runSubmitPreflight(_expanded: string, images: readonly ImageRefContent[]): string | null {
+    if (this.inputAsk !== null || this.preflightSubmit === undefined) return null;
+    // R64：bash 态稿面正文不含 `!` 前缀，直达本地 shell 不走模型——跳过模型预检
+    if (this.editor.model.isBashMode()) return null;
+    const rawExpanded = this.editor.model.getExpandedText();
+    const netLeadingWhitespace = /^\s/.test(this.unfoldedNetDraft(rawExpanded));
+    const peeked = this.peekStagedImagesFor(rawExpanded);
+    const submitText = peeked.text.trim();
+    const commandForm = !/^\s/.test(rawExpanded) && !netLeadingWhitespace;
+    if (commandForm) {
+      const stem = submitText.split(/\s+/)[0] ?? '';
+      // 退出词 / 本地命令 / `!` 直达 / `/` 命令尝试不走模型（已注册命令直达处理器；
+      // Enter 路未知命令归 R06 拦；忙态 Tab 候跑命令归 R65 命令件入队），一律跳过模型预检。
+      // 甲 M2：纯文本 bashMode 已在上方 isBashMode() 跳过，此处仅当暂存图占位剥除后露出 `!`
+      // 才跳过模型预检——字面 `!`（如 seedDraft('!hello') 非 bashMode）须正常过模型预检
+      if (stem === `/${EXIT_WORD}` || EXIT_WORD_ALIASES.some((alias) => stem === `/${alias}`)) return null;
+      if (stem.startsWith('/') && this.findLocalCommand(stem.slice(1)) !== undefined) return null;
+      if (this.stagedImages.length > 0 && peeked.images.length > 0 && submitText.startsWith('!')) return null;
+      if (parseSlashCommandName(submitText) !== null) return null;
+    }
+    if (submitText === '' && images.length === 0) return null;
+    return this.preflightSubmit(this.sessionId, submitText, images);
+  }
+
+  /**
+   * 提交后落账前同步拒绝的原稿回填（R60——07 §4.1 L253 批注）：
+   * - 被拒原稿置前、与当前现稿按换行合并（含图则放前重建占位行并回挂 `stagedImages`）；
+   * - 不重入输入史；一次 `setText` 推入 undo 栈一步可撤；
+   * - R37 应答窗开窗期被拒回填进 `askDraftSnapshot`（不扰当前应答框，收窗后自然带出）。
+   */
+  restoreRejectedSubmission(text: string, images?: readonly ImageRefContent[]): void {
+    const imgs = images ?? [];
+    const markerLines = imgs.map((_, i) => imagePlaceholderText(i + 1));
+    const restoredParts = [...markerLines, ...(text !== '' ? [text] : [])];
+    const restoredText = restoredParts.join('\n');
+    if (restoredText === '' && imgs.length === 0) return;
+
+    // R37 应答窗开窗期：合入快照稿（被拒在前、原快照稿在后），不扰当前应答输入；
+    // R67：两段合并后占位统一按 1..N 重编号；
+    // 甲 B1（R64 × R60 × R37）：原快照处于 bashMode 时先展开粘贴标记并还原前导 `!`，
+    // 合入普通被拒消息后显式退出 bashMode 并清理失效 markers，绝不误走 runDirectShell
+    if (this.inputAsk !== null && this.askDraftSnapshot !== null) {
+      const snap = this.askDraftSnapshot;
+      const wasBash = snap.draft.bashMode === true;
+      const keepBashMode = wasBash && restoredText === '';
+      let existing: string;
+      if (wasBash) {
+        const expanded = snap.draft.lines
+          .map((line) => {
+            const parsed = parsePasteMarker(line);
+            return parsed === null ? line : (snap.draft.markers.get(parsed.id) ?? line);
+          })
+          .join('\n');
+        existing = keepBashMode ? expanded : `!${expanded}`;
+      } else {
+        existing = snap.draft.lines.join('\n');
+      }
+      const combined = existing === '' ? restoredText : `${restoredText}\n${existing}`;
+      const rawLines = combined.split('\n');
+      const lines = renumberImageMarkerLines(rawLines) ?? rawLines;
+      const last = lines[lines.length - 1] ?? '';
+      this.askDraftSnapshot = {
+        ...snap,
+        draft: {
+          ...snap.draft,
+          lines,
+          cursorLine: lines.length - 1,
+          cursorCol: last.length,
+          bashMode: keepBashMode ? true : undefined,
+          markers: wasBash && !keepBashMode ? new Map() : snap.draft.markers,
+        },
+        stagedImages: [...imgs, ...snap.stagedImages],
+      };
+      return;
+    }
+
+    // 浏览态 / 回搜态先收场回到真实草稿再合并
+    if (this.editor.isSearchingHistory()) this.editor.model.cancelHistorySearch();
+    if (this.editor.model.isBrowsingHistory()) {
+      while (this.editor.model.isBrowsingHistory()) {
+        this.editor.model.navigateHistory(1);
+      }
+    }
+    this.reconcileYieldExitStagedImages();
+    // 甲 M3：合并前取规范展开全文（保留 bashMode 前导 `!` 与粘贴标记原文），写回时临时
+    // 关闭 bashMode 吸收避免普通被拒消息被误吸为 shell 命令
+    const current = this.editor.model.getEffectiveExpandedText();
+    const mergedRaw = current === '' ? restoredText : `${restoredText}\n${current}`;
+    const mergedRawLines = mergedRaw.split('\n');
+    const merged = (renumberImageMarkerLines(mergedRawLines) ?? mergedRawLines).join('\n');
+    this.stagedImages = [...imgs, ...this.stagedImages];
+    this.askDraftSwap = true;
+    const prevBashEnabled = this.editor.model.isBashModeEnabled();
+    this.editor.setBashModeEnabled(false);
+    try {
+      this.editor.setText(merged);
+      this.imageMarkerFrameText = this.editor.model.getText();
+      this.draftTextBeforeYield = this.imageMarkerFrameText;
+    } finally {
+      this.editor.setBashModeEnabled(prevBashEnabled);
+      this.askDraftSwap = false;
+    }
+    this.syncFooterHint();
+    this.syncEmptyGuide();
+    this.touchFixed();
+  }
+
+  /**
+   * 编程种草稿（R61 CLI 初始 prompt——07 §4.1 L807 执法律⑥）：起屏时先将
+   * 初始 prompt 种入 composer 草稿（可见可编辑——与 R05 首帧草稿态同构），
+   * 同步教学提示与空态引导。丁 D-2：写稿期间临时关闭 bashMode 吸收，确保
+   * `berry "!hello"` 初始 prompt 按普通消息提交、绝不误吸为本地 shell 执行。
+   */
+  seedDraft(text: string): void {
+    const prevBashEnabled = this.editor.model.isBashModeEnabled();
+    this.editor.setBashModeEnabled(false);
+    try {
+      this.editor.setText(text);
+    } finally {
+      this.editor.setBashModeEnabled(prevBashEnabled);
+    }
+    this.syncFooterHint();
+    this.syncEmptyGuide();
+    this.touchFixed();
+  }
+
+  /**
+   * 受保护态判据（R61 CLI 初始 prompt 自动提交门）：副屏（如 `/setup` 向导）、
+   * 浮层面板（如审批/选择）或应答窗任一在场即视为受保护态——初始 prompt 仅保留
+   * 草稿不自动提交。
+   */
+  hasProtectedUiState(): boolean {
+    return this.stack.size > 0 || this.inputAsk !== null || this.altHost.isOpen;
+  }
+
+  /**
+   * 编程触发提交当前编辑器草稿（R61 自动提交消费位）：走 `editor.submit()` 单源
+   * （帽判 / 提交前门 / R60 预检 / 入史双跳 / onSubmit 全链路照走）。
+   */
+  submitDraft(): boolean {
+    this.presetAwaitingEcho();
+    return this.editor.submit();
+  }
+
+  /**
+   * 中断后排队件合并回填编辑器（R59——07 §4.1 L253 / 04 §4 L172 用户中断例外）：
+   * - 浏览态 / 回搜态先收场（与 R37 同律），避免写到史目上或误清原稿图；
+   * - 与当前草稿换行连接（当前草稿在前，回填件按原序跟后），含图件回挂 `stagedImages`
+   *   并经 `imagePlaceholderText` + `renumberImageMarkerLines`（R67）单源重建编号占位行；
+   * - `editor.setText` 推入 undo 栈一步可撤 + info 通知行。
+   */
+  restoreInterruptedQueue(items: readonly RestoredQueueItemInput[]): void {
+    if (items.length === 0) return;
+    if (this.editor.isSearchingHistory()) this.editor.model.cancelHistorySearch();
+    if (this.editor.model.isBrowsingHistory()) {
+      // 退出历史浏览态回到用户原草稿
+      while (this.editor.model.isBrowsingHistory()) {
+        this.editor.model.navigateHistory(1);
+      }
+    }
+    this.reconcileYieldExitStagedImages();
+    // 甲 M3：合并前取规范展开全文（保留 bashMode 前导 `!` 与粘贴标记原文）；
+    // 若现稿原在 bashMode 且后续拼入排队普通消息，写回时临时关闭 bashMode 吸收，
+    // 保留 `!` 字符不丢用户输入同时避免把排队消息误当本地 shell 执行
+    const current = this.editor.model.getEffectiveExpandedText();
+    const parts: string[] = [];
+    if (current !== '') parts.push(current);
+    const restoredImages: ImageRefContent[] = [];
+    let nextImgIdx = this.stagedImages.length + 1;
+    for (const item of items) {
+      for (const img of item.images) {
+        parts.push(imagePlaceholderText(nextImgIdx));
+        nextImgIdx += 1;
+        restoredImages.push(img);
+      }
+      if (item.text !== '') parts.push(item.text);
+    }
+    const mergedRawLines = parts.join('\n').split('\n');
+    const merged = (renumberImageMarkerLines(mergedRawLines) ?? mergedRawLines).join('\n');
+    this.stagedImages = [...this.stagedImages, ...restoredImages];
+    this.askDraftSwap = true;
+    const prevBashEnabled = this.editor.model.isBashModeEnabled();
+    this.editor.setBashModeEnabled(false);
+    try {
+      this.editor.setText(merged);
+      this.imageMarkerFrameText = this.editor.model.getText();
+      this.draftTextBeforeYield = this.imageMarkerFrameText;
+    } finally {
+      this.editor.setBashModeEnabled(prevBashEnabled);
+      this.askDraftSwap = false;
+    }
+    this.syncFooterHint();
+    this.syncEmptyGuide();
+    this.touchFixed();
+    this.notify(`已将排队中的 ${items.length} 条消息放回输入框`, { level: 'info' });
+  }
+
+  /**
+   * 候跑斜杠命令件出队路由（R65——07 §4.1 L253 / 04 §4 候跑件两型）：
+   * 供驱动出队回调 `onQueuedCommand` 经宿主装配注入调用（conversation 零 channels 边）：
+   * - 路径起手或非法命令形 → 转普通消息提交并返 `'stop'`；
+   * - 未注册命令 → info 行「未识别命令」并返 `'continue'`（不挡后续候跑件）；
+   * - 退出词 → 零参执行退出返 `'stop'`，带参转消息返 `'stop'`；
+   * - 本地命令 → 非内联带参转消息返 `'stop'`，否则执行并按信息类/模态类分流；
+   * - 通道命令 → 执行（异常经 notify 兜底）并按 `QUEUED_COMMAND_CONTINUE` 与副屏/浮层
+   *   在场态分流 `'continue'` / `'stop'`。
+   */
+  dispatchQueuedCommand(text: string): 'continue' | 'stop' {
+    const trimmed = text.trim();
+    const parsed = parseSlashCommandName(trimmed);
+    if (parsed === null) {
+      if (this.running) this.onSubmit?.(this.sessionId, trimmed);
+      return 'stop';
+    }
+    const { name } = parsed;
+    if (!this.isCommandRegistered(name)) {
+      this.notify(UNKNOWN_COMMAND_TEXT(name), { level: 'info' });
+      return 'continue';
+    }
+    const rest = trimmed.slice(1 + name.length).trim();
+    // 退出词
+    if (name === EXIT_WORD || EXIT_WORD_ALIASES.includes(name)) {
+      if (rest !== '') {
+        if (this.running) this.onSubmit?.(this.sessionId, trimmed);
+        return 'stop';
+      }
+      this.maybeHandleExitWord(trimmed);
+      return 'stop';
+    }
+    // 本地命令族
+    const local = this.findLocalCommand(name);
+    if (local !== undefined) {
+      if (rest !== '' && local.inlineArgs === undefined) {
+        if (this.running) this.onSubmit?.(this.sessionId, trimmed);
+        return 'stop';
+      }
+      this.maybeHandleLocalCommand(trimmed);
+      if (this.altHost.isOpen || this.stack.size > 0 || this.inputAsk !== null) return 'stop';
+      return QUEUED_COMMAND_CONTINUE.has(local.name) ? 'continue' : 'stop';
+    }
+    // 通道命令
+    if (this.dispatchCommand !== undefined) {
+      void this.dispatchCommand(trimmed).catch((err: unknown) => {
+        this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
+      });
+      if (this.altHost.isOpen || this.stack.size > 0 || this.inputAsk !== null) return 'stop';
+      const canonical = this.lookupCommand?.(name)?.name ?? name;
+      return QUEUED_COMMAND_CONTINUE.has(canonical) ? 'continue' : 'stop';
+    }
+    return 'continue';
+  }
+
+  /** 读取当前聚焦会话的分组排队快照（R58：queueGroupedFor 优先，其次 queueFor 返分组对象） */
+  private readQueueGroups(): QueuePreviewGroups | null {
+    if (this.queueGroupedFor !== undefined) {
+      const grouped = this.queueGroupedFor(this.sessionId);
+      return grouped ?? null;
+    }
+    if (this.queueFor !== undefined) {
+      const raw = this.queueFor(this.sessionId);
+      if (raw !== null && raw !== undefined && !Array.isArray(raw)) {
+        return raw as QueuePreviewGroups;
+      }
+    }
+    return null;
+  }
+
+  /** 读取旧单数组形 queueFor 快照（仅当未启用分组形时消费——兼容既有单测） */
+  private readLegacyQueuePreviews(): readonly string[] | null {
+    if (this.queueGroupedFor !== undefined || this.queueFor === undefined) return null;
+    const raw = this.queueFor(this.sessionId);
+    if (Array.isArray(raw)) return raw;
+    return null;
+  }
+
   private consumeStagedImages(text: string): { text: string; images: readonly ImageRefContent[] } {
     const staged = this.stagedImages;
     if (staged.length === 0) return { text, images: [] };
@@ -6097,7 +6987,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       const inline = spec.inlineArgs;
       if (inline !== undefined) {
         const argv = trimmed.split(/\s+/).slice(1);
-        const problem = inline.validate(argv);
+        const raw = trimmed.slice(stem.length + 1).trim();
+        const problem = inline.validate(argv, raw);
         if (problem !== null) {
           // 防御位（前门已拦——仅 blockedSubmission 缺席 / 混合稿判据面错位可达）：
           // 还原草稿 + 提示（整替单源路旁路必随 syncEmptyGuide——斜杠回填对账律位同形）
@@ -6107,7 +6998,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           return true;
         }
         try {
-          inline.run(argv);
+          inline.run(argv, raw);
         } catch (err: unknown) {
           // 执行体异常不静默不崩进程——零参 run() 同句单源（dispatchCommand 路同形）
           this.notify(`命令异常：${foldErrorText(err)}`, { level: 'error' });
@@ -6202,7 +7093,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *    后执行位 maybeHandleLocalCommand 同源同值；门序在任务门之后（受控命令
    *    忙态先报任务门）。
    */
-  private blockUnroutableCommand(draft: string): boolean {
+  private blockUnroutableCommand(draft: string, opts?: EditorSubmitOptions): boolean {
     if (this.inputAsk !== null) return false; // 应答车：应答非命令
     // 未折叠净稿（乙-2 单源）：`[图片]\n\n/cmd` 首行为空串 → parseSlashCommandName
     // 返 null 放行送模型，与提交路逃逸判据一致；暂存空恒原稿
@@ -6219,6 +7110,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
     }
     if (attempt === null) return false; // 不作命令的形——照常送模型
+    // R65 排队的斜杠命令件（07 §4.1 L253）：任务中 Tab（候跑提交）的 `/` 命令稿
+    // 延迟到出队时再判未识别与执行——R06 即时提示与 R27 任务门只辖即时 Enter 路
+    if (opts?.queueFollowUp === true && this.focusedTaskRunning()) return false;
     const { name } = attempt;
     if (!this.isCommandRegistered(name)) {
       this.notify(UNKNOWN_COMMAND_TEXT(name), { level: 'info' });
@@ -6231,9 +7125,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // ⑤ 内联实参校验（R39）：缺省缺席 = 零动作（带参形维持清稿后 fail-loud 律）
     const local = this.findLocalCommand(name);
     if (local?.inlineArgs !== undefined) {
-      const argv = net.trim().split(/\s+/).slice(1);
+      const trimmedNet = net.trim();
+      const argv = trimmedNet.split(/\s+/).slice(1);
       if (argv.length > 0) {
-        const problem = local.inlineArgs.validate(argv);
+        const raw = trimmedNet.slice(name.length + 1).trim();
+        const problem = local.inlineArgs.validate(argv, raw);
         if (problem !== null) {
           this.notify(problem, { level: 'warn' });
           return true; // 阻断——草稿全量保留（清稿前判）
@@ -6335,7 +7231,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (!this.deletedSessionIds.has(previousId)) {
       const draft = this.editor.model.captureDraft();
       const staged = this.stagedImages;
-      const empty = draft.lines.length === 1 && draft.lines[0] === '' && staged.length === 0;
+      const empty = draft.lines.length === 1 && draft.lines[0] === '' && draft.bashMode !== true && staged.length === 0;
       if (empty) this.sessionDrafts.delete(previousId);
       else this.sessionDrafts.set(previousId, { draft, stagedImages: [...staged] });
     }
@@ -6376,7 +7272,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // R35 换稿帧同门（切焦还原的 `/` 起头稿不自动弹命令层——续敲再发）
     if (!this.draftSwitching && this.inputAsk === null && !this.editor.isSearchingHistory())
       this.autocompleteCompleter.request();
-    if (!this.editor.model.isEmpty()) this.disarmBacktrack(); // R10：稿件变更（非空）解除 prime——首字素入稿即新意图
+    if (!this.editor.model.isEmpty())
+      this.disarmBacktrack(); // R10：稿件变更（非空）解除 prime——首字素入稿即新意图
+    else if (this.appliedMentions.size > 0) {
+      // R63：草稿清空时清空已登记提及集合（不跨稿残留）
+      this.appliedMentions.clear();
+      this.editor.setMentionTokens(this.appliedMentions);
+    }
     // 门控对账先于触脏（2026-10-04 B2 序修正）：翻转自带 rebuildFooter+touchFixed
     // ——若 touchFixed 在前，同步直出档会先落一帧旧 hint 态再落新态（应答窗
     // 开窗帧混入假键位残影）；注入调度档两请求虽合并无害，序仍以对账先行定形
@@ -6838,6 +7740,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     switch (event.type) {
       case 'agent_start':
         this.disarmBacktrack(); // R10：聚焦会话入忙态解除 prime（防 run 结束后单按 Esc 误跳 /history）
+        this.resubmitHintActive = false; // R58：新 run（含重提新 run）已起跑，复位重提括号提示位
         if (this.retryContinuation) {
           // 重试续入（界面美化役批 4——整 run 口径律）：同一 run 的断点续跑
           // 非新 run——run 级账（用量/起止时戳/工具计数/种子时戳）零清零，
@@ -6862,6 +7765,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         break;
       case 'agent_end':
+        this.resubmitHintActive = false; // R58：run 收口复位重提括号提示位
         if (event.status === 'failed') {
           // ⚠ 持有档（界面美化役批 4）：failed 终态揭示延后——驱动侧保证
           // failed 后必随发 retry_wait_start（退避窗开）、retry_wait_end
@@ -6871,6 +7775,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 退避窗计时计入 run 时长）、任务行保持忙态转轮不停（不闪「✗」）、
           // footer 尾注不落（防翻档前一帧伪终态）
           this.pendingFailReason = event.errorMessage ?? null; // 失败直呈律（V-0 注②）：原因存账随揭示同句供位
+          this.taskLine.setStreamTailHidden(false); // R80：failed 持有档期强制可见（不因流式尾隐藏静默黑屏）
           this.toolPanel.clear();
           this.refreshTodo(); // 件 4：刷新（失败收场 todo 状态可能推进）
           this.refreshFooter(); // 低频锚：累计段随 run 落账拉现值（⑥a 刷新锚）
@@ -6959,8 +7864,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // （本轮 N 差分累计——⑥c）。touchFixed 随帧收口本轮读数（渲染合并路
         // fps 帽合帧——非逐 delta 全帧）。正文流式归直播路——固定区其余零扰动
         if (event.role === 'assistant') {
+          // R134 切回在飞会话首条 update（未见 message_start）：同步开流中相位窗
+          if (!this.contextStreamLive) {
+            this.contextStreamLive = true;
+            if (this.turnStreamStartedAt === null) this.turnStreamStartedAt = this.now();
+          }
           this.turnEstimator.onUpdate(event.partial);
+          const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
           const tail = tailBlockKind(event.partial);
+          // R80 流式尾在场隐藏律（07 §4.1 L219）：槽开 ∧ 本帧文本尾窗写出行数 > 0
+          // （思考标签行不计；interleaved 重入思考段时恢复显活头）→ 状态行量高 0，
+          // 本轮读数临时挪至 footer 行 1 尾注；纯思考期仍在场显活头，无时间阈值
+          const hideForStreamTail = tail !== 'thinking' && hasTextTail;
           if (tail === 'thinking') {
             if (this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
             // 活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行
@@ -6976,8 +7891,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             const header = thinkingTailHeader(event.partial);
             if (header !== null) this.taskLine.setThinkingHeader(singleLineHeader(header));
           } else if (tail === 'text') {
-            if (this.taskLine.taskState !== 'generating') this.taskLine.enterGenerating();
+            if (this.taskLine.taskState !== 'generating') this.taskLine.enterGenerating(hideForStreamTail);
           }
+          this.taskLine.setStreamTailHidden(hideForStreamTail);
           this.touchFixed();
         }
         break;
@@ -7006,7 +7922,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.pendingUsage = event.message.usage;
           this.turnEstimator.onSettled(event.message.usage); // 真值收口（⑥c——本轮 N 收口读真值，误差吸收不回跳）
           this.contextStreamLive = false; // 平滑窗关（注⑪②——context_usage 即将落账 settled，防估值器残值双计）
-          this.taskLine.enterWorking(); // 流式窗关——归态①（下一 message_start 再入态②）
+          // R80 恢复判据（07 §4.1 L219）：message_end 摘槽后「回合仍运行」（本消息
+          // content 携 toolCall 块 ∨ 排队非空）→ 立即恢复态①量高 1；否则保持隐藏
+          // 挂「待恢复」位由下一事件分诊（紧随 agent_end 时零态①中间帧）
+          const hasToolCall = event.message.content.some((block) => block.type === 'toolCall');
+          const liveGroups = this.readQueueGroups();
+          const hasQueued =
+            liveGroups !== null
+              ? liveGroups.steer.length > 0 || liveGroups.queued.length > 0
+              : (this.readLegacyQueuePreviews()?.length ?? 0) > 0;
+          this.taskLine.endStream(hasToolCall || hasQueued);
         } else if (isStandardMessage(event.message) && event.message.role === 'user' && event.channel === undefined) {
           // run 种子用户消息时戳入**暂存位**（收尾行时刻源）：channel 缺席 =
           // 用户直发种子（steer/followUp/inject 通道投递不覆盖）；暂存位由
@@ -7045,6 +7970,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.elapsedPausedMs = 0; // 累计暂停墙钟连清（挖掘 31 轮 [8]）——开窗深度与锚
     // 保留：窗在场跨切焦存活（切焦不清他人窗），fresh agent_start 侧重锚
     this.turnStreamStartedAt = null; // 流中相位分母连清（注⑪⑥c——中途附着本轮无起点，与估值器 reset 同刻）
+    this.contextStreamLive = false; // 丙 M6（R134）：流中相位窗连清——切离再切回流式会话时首条 update 正常重锚 turnStreamStartedAt
     this.runToolCount = 0;
     this.runRetryCount = 0;
     this.runCountsPartial = false; // 部分观察旗连清（fresh agent_start / repaint 切焦——新观察窗完整口径）
@@ -7430,12 +8356,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       this.jobPanel.updateGoals(this.goalRowsCache);
     }
-    // 排队面板帧首拉取（2026-10-05 ZCode TUI 对标批——07 §4.1 装配向接线排队
-    // 常驻面板翻档注）：queueFor 注入在场才拉、聚焦会话（todoFor 同形——
-    // this.sessionId 由 onRepaint 维护聚焦位）；入列/消费增删即时刷新锚 =
-    // 既有 touchFixed 帧源（提交清稿 onChange / run 边界 applyFocusedEvent），
-    // 帧首重拉自然收敛，无需新推送锚。null / undefined / 空数组同义 = 退场。
-    this.queuePreviews = this.queueFor !== undefined ? (this.queueFor(this.sessionId) ?? []) : [];
+    // 排队面板帧首拉取（2026-10-05 ZCode TUI 对标批 + R58 两组形）：
+    // queueGroupedFor（或 queueFor 返回分组对象）走 R58 两组分组面板；
+    // 旧 queueFor 返回裸数组时维持既有单组逐条清单形兼容存量单测。
+    const fetchedGroups = this.readQueueGroups();
+    this.queueGroups = fetchedGroups ?? { steer: [], queued: [] };
+    this.queuePreviews = this.readLegacyQueuePreviews() ?? [];
+    const groupedQueueLines =
+      fetchedGroups !== null && (fetchedGroups.steer.length > 0 || fetchedGroups.queued.length > 0)
+        ? layoutQueuePreviewGroups(fetchedGroups, columns)
+        : [];
+    const usingGroupedQueue = groupedQueueLines.length > 0;
     const contents = this.stack.contents;
     // 编辑器量高单次（fx2-B——帽计算与分配梯共用；measure 幂等无帧账副作用）；
     // 量高含帽钳呈现高 + 上下空行垫 2（五件批 A+B），帽内内容行数另取
@@ -7456,15 +8387,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 行，最小必保段（overlay 实高 + ask 行 + 编辑器下限 + 任务行 + 状态行）
     // 超截断预算时任务行整段隐（极小终端让位——「先缩后隐」梯末位语义）。
     const taskPresent = this.taskLine.measure(columns) === 1;
-    // 排队段在场性（2026-10-05 ZCode TUI 对标批）：数据源注入在场且队列非空
-    // 才占行（队列清空即退场 = 零高度零文案——段缺席不虚报）
-    const queuePresent = this.queueFor !== undefined && this.queuePreviews.length > 0;
-    // 排队清单想占行数（挖掘 31 轮 [7]——逐条清单形）：帽内条数 + 超帽折行
-    // 1（上限 = 帽 3 + 1 = 4）；预留与实高同步——overlay 视口帽扣减同用此值
-    const queueWantedRows = queuePresent
-      ? Math.min(this.queuePreviews.length, QUEUE_PREVIEW_LIMIT) +
-        (this.queuePreviews.length > QUEUE_PREVIEW_LIMIT ? 1 : 0)
-      : 0;
+    // 排队段在场性（2026-10-05 ZCode TUI 对标批 + R58 两组形）：队列非空才占行
+    const queuePresent = usingGroupedQueue || (this.queueFor !== undefined && this.queuePreviews.length > 0);
+    // 排队清单想占行数：分组形取分组排版总行数，旧单组形取帽内条数 + 超帽折行 1
+    const queueWantedRows = usingGroupedQueue
+      ? groupedQueueLines.length
+      : queuePresent
+        ? Math.min(this.queuePreviews.length, QUEUE_PREVIEW_LIMIT) +
+          (this.queuePreviews.length > QUEUE_PREVIEW_LIMIT ? 1 : 0)
+        : 0;
     // overlay 视口帽（fx2-B）：一次性问答面板选项数超可用预算时开滚动窗——
     // 固定区总高恒 ≤ 截断预算（绝不让固定区超高触发 MainScreen 陈货守卫
     // 整段不写——修前 24 行屏 21 选项 = 面板 22 + 编辑器 3 + 状态 1 = 26 >
@@ -7582,29 +8513,40 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // ` +M`（恰 1 行时与旧单行形逐字同）；入列/消费增删即时刷新、队列清空
     // 即退场（帧首拉取 + 占行裁决见上）；极小终端整段隐（先缩后隐梯末位）。
     if (queueRows > 0) {
-      const n = this.queuePreviews.length;
-      const full = queueRows === queueWantedRows; // 满高判定（钳幅形 = 部分呈现）
-      // 可见次条数：满高取帽内余额、部分呈现按实得行数收窄
-      const itemRows = full ? Math.min(n - 1, QUEUE_PREVIEW_LIMIT - 1) : Math.min(n - 1, queueRows - 1);
-      const hidden = n - 1 - itemRows; // 首条外不可见数（部分形回缀首行、满高形折行尾注）
-      const headFold = !full && hidden > 0 ? ` +${hidden}` : ''; // 退化单行形折叠尾巴（回缀首行）
-      grid.writeText(row, 0, ellipsize(`已排队 ${n}：${this.queuePreviews[0] ?? ''}${headFold}`, columns), {
-        dim: true,
-      });
-      for (let i = 1; i <= itemRows; i++) {
-        grid.writeText(row + i, 0, ellipsize(`  ↳ ${this.queuePreviews[i]}`, columns), { dim: true });
-      }
-      if (full && hidden > 0) {
-        grid.writeText(row + 1 + itemRows, 0, `  + ${hidden} 条更多`, { dim: true }); // 超帽折叠尾行
+      if (usingGroupedQueue) {
+        // R58 分组排队面板：按预算钳幅逐行写出（余量不足部分呈现，末行省略）
+        const truncated = queueRows < groupedQueueLines.length;
+        for (let i = 0; i < queueRows; i++) {
+          const isLastTruncated = truncated && i === queueRows - 1;
+          const text = isLastTruncated
+            ? ellipsize(`${groupedQueueLines[i] ?? ''} …`, columns)
+            : (groupedQueueLines[i] ?? '');
+          if (text !== '') grid.writeText(row + i, 0, text, { dim: true });
+        }
+      } else {
+        const n = this.queuePreviews.length;
+        const full = queueRows === queueWantedRows; // 满高判定（钳幅形 = 部分呈现）
+        // 可见次条数：满高取帽内余额、部分呈现按实得行数收窄
+        const itemRows = full ? Math.min(n - 1, QUEUE_PREVIEW_LIMIT - 1) : Math.min(n - 1, queueRows - 1);
+        const hidden = n - 1 - itemRows; // 首条外不可见数（部分形回缀首行、满高形折行尾注）
+        const headFold = !full && hidden > 0 ? ` +${hidden}` : ''; // 退化单行形折叠尾巴（回缀首行）
+        grid.writeText(row, 0, ellipsize(`已排队 ${n}：${this.queuePreviews[0] ?? ''}${headFold}`, columns), {
+          dim: true,
+        });
+        for (let i = 1; i <= itemRows; i++) {
+          grid.writeText(row + i, 0, ellipsize(`  ↳ ${this.queuePreviews[i]}`, columns), { dim: true });
+        }
+        if (full && hidden > 0) {
+          grid.writeText(row + 1 + itemRows, 0, `  + ${hidden} 条更多`, { dim: true }); // 超帽折叠尾行
+        }
       }
       row += queueRows;
     }
 
-    // 段五：编辑器（overlay 占焦期非聚焦——› 提示符降档 secondary 态 +
-    // 不抢光标声明；截断收缩至内容高〔五件批 A+B〕——EditorView render 垫
-    // 分档让路：高足上垫+内容+下垫、高不足垫先行退、深截断内容区收窄至
-    // 下限 1；V-0 注③ 框退役后 innerH ≤ 0 防御在位）
+    // 段五：编辑器（R70 失焦整块降档 + 失焦不画占位符；R36 受控子代理只读态
+    // 禁用占位同组——空稿示禁用文案、› dim、隐光标，键入放行命令后照常显示与编辑）
     this.editor.setFocused(this.stack.size === 0);
+    this.editor.setDisabled(this.inputAsk === null && this.focusedSessionParentOwned(), PARENT_OWNED_INPUT_TEXT);
     this.editor.render(grid, { row, col: 0, width: columns, height: budget.editor });
     row += budget.editor;
 
@@ -7629,9 +8571,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.inputAsk !== null) {
       const waiting = this.stack.size > 0 ? '（等面板关闭后作答）' : '';
       const queued = this.inputQueue.length > 0 ? `（后面还有 ${this.inputQueue.length} 个提问在排队）` : '';
-      // ellipsize … 收口（wf_3c8b00b8 组δ X-3）——长问句 + 排队缀标超列时 raw
-      // writeText 越界静默吸收硬截断无提示；收口只动呈现不动键路
-      grid.writeText(row, 0, ellipsize(`? ${this.inputAsk.message}${waiting}${queued}`, columns), { dim: true });
+      // R62 应答车形制（07 §4.1 L219）：`? ` 前缀维持 dim，问句正文加粗；
+      // inline 模式维持编辑器下方（终裁 5 取乙）；ellipsize … 收口防越列截断
+      if (columns <= 2) {
+        grid.writeText(row, 0, ellipsize('? ', columns), { dim: true });
+      } else {
+        grid.writeText(row, 0, '? ', { dim: true });
+        grid.writeText(row, 2, ellipsize(`${this.inputAsk.message}${waiting}${queued}`, columns - 2), { bold: true });
+      }
       row += 1;
     }
 

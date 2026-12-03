@@ -486,3 +486,63 @@ describe('ScrollView 滚动位置读数（挖掘 31 轮 [5]——viewer 底行 N
     expect(rendered).toBe('abcdef');
   });
 });
+
+/* ---------------- 3a R157：副屏 ScrollView 键面扩 codex PagerKeymap 全列 ---------------- */
+
+describe('ScrollView pager 键面（3a R157——2026-12-03 TUI 对标 Codex 批；codex tui/src/keymap.rs:2159-2181）', () => {
+  /** 30 行行集 + 10 行视口（maxOffset 20）——render 回写几何后按键 */
+  function rigged(): ScrollView {
+    const view = new ScrollView();
+    view.setLines(linesOf(30));
+    const grid = new CellGrid(10, 10);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 10 });
+    view.scrollTo(10); // 中位（破随）
+    return view;
+  }
+
+  it('j / k 单行滚动（key 轨 + text 轨双判——修前：六键表外终局不消费）', () => {
+    const view = rigged();
+    expect(view.handleEvent(key('j'))).toBe(true);
+    expect(view.scrollOffset).toBe(11);
+    expect(view.handleEvent(key('k'))).toBe(true);
+    expect(view.scrollOffset).toBe(10);
+    // kitty disambiguate 轨纯键打字走 text 事件——同义消费
+    expect(view.handleEvent({ kind: 'text', text: 'j' } as InputEvent)).toBe(true);
+    expect(view.scrollOffset).toBe(11);
+    expect(view.handleEvent({ kind: 'text', text: 'k' } as InputEvent)).toBe(true);
+    expect(view.scrollOffset).toBe(10);
+    // 非滚动字母 text 不消费（归上层——可搜索面入 query）
+    expect(view.handleEvent({ kind: 'text', text: 'z' } as InputEvent)).toBe(false);
+  });
+
+  it('space / shift+space 翻页、ctrl+b / ctrl+f 翻页（修前：修饰组合一律 false）', () => {
+    const view = rigged();
+    expect(view.handleEvent(key(' '))).toBe(true); // space 翻页下（page = 视口高 10）
+    expect(view.scrollOffset).toBe(20);
+    expect(view.handleEvent(key(' ', { shift: true }))).toBe(true); // shift+space 翻页上
+    expect(view.scrollOffset).toBe(10);
+    expect(view.handleEvent(key('f', { ctrl: true }))).toBe(true); // ctrl+f 整页下
+    expect(view.scrollOffset).toBe(20);
+    expect(view.handleEvent(key('b', { ctrl: true }))).toBe(true); // ctrl+b 整页上
+    expect(view.scrollOffset).toBe(10);
+  });
+
+  it('ctrl+u / ctrl+d 半页（半页 = floor((高 + 1) / 2)——10 行视口 = 5）', () => {
+    const view = rigged();
+    expect(view.handleEvent(key('d', { ctrl: true }))).toBe(true);
+    expect(view.scrollOffset).toBe(15);
+    expect(view.handleEvent(key('u', { ctrl: true }))).toBe(true);
+    expect(view.scrollOffset).toBe(10);
+  });
+
+  it('home / end 直达首尾；release 相与其余修饰组合不消费（归上层）', () => {
+    const view = rigged();
+    expect(view.handleEvent(key('end'))).toBe(true);
+    expect(view.scrollOffset).toBe(20);
+    expect(view.handleEvent(key('home'))).toBe(true);
+    expect(view.scrollOffset).toBe(0);
+    expect(view.handleEvent(key('d', { ctrl: true, phase: 'release' }))).toBe(false);
+    expect(view.handleEvent(key('x', { ctrl: true }))).toBe(false);
+    expect(view.handleEvent(key('j', { alt: true }))).toBe(false);
+  });
+});

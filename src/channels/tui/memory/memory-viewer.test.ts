@@ -569,15 +569,14 @@ describe('e 导出输入行（/memory-export 真身同一函数——argv 切分
     expect(readRow(render(), ROWS - 1)).toContain('x'); // 文本保留（› 行内）
   });
 
-  it('输入行有文 Ctrl+D 不退（主屏空框闸同律）；清框后可退', () => {
+  it('输入行在场 Ctrl+D 归导出行编辑不退屏不退进程（R157 只读 viewer 族定值）', () => {
     const { viewer, log } = rig();
     viewer.handleEvent(text('e'));
     type(viewer, 'x');
     viewer.handleEvent(key('d', { ctrl: true }));
-    expect(log).toEqual([]); // 有文不退
-    viewer.handleEvent(key('backspace')); // 清框
+    viewer.handleEvent(key('backspace'));
     viewer.handleEvent(key('d', { ctrl: true }));
-    expect(log).toEqual(['exit', 'quit']); // 先收副屏再转退出柄
+    expect(log).toEqual([]);
   });
 
   it('Tab 输入态仍可达：收输入行 + 切筛选（文本保留续打）', () => {
@@ -786,19 +785,21 @@ describe('退出键面（与主屏同键面）', () => {
     expect(r2.log).toEqual(['exit']);
   });
 
-  it('Ctrl+C 打断在飞 run（零参形）+ 滤 kitty release', () => {
+  it('Ctrl+C 收屏不打断（R157 只读 viewer 族定值）+ 滤 kitty release', () => {
     const { viewer, log } = rig();
-    viewer.handleEvent(key('c', { ctrl: true }));
     viewer.handleEvent(key('c', { ctrl: true, phase: 'release' })); // release 滤
-    viewer.handleEvent(key('c', { ctrl: true, phase: 'repeat' })); // repeat 相动作
-    expect(log).toEqual(['interrupt', 'interrupt']);
-    expect(log).not.toContain('exit'); // 打断不退副屏
+    expect(log).toEqual([]);
+    viewer.handleEvent(key('c', { ctrl: true }));
+    viewer.handleEvent(key('c', { ctrl: true, phase: 'repeat' })); // 闭锁单次
+    expect(log).toEqual(['exit']);
+    expect(log).not.toContain('interrupt');
   });
 
-  it('Ctrl+D 空框：先收副屏（exit）再转退出柄（quit）', () => {
-    const { viewer, log } = rig();
+  it('Ctrl+D 半页下不退出（R157 只读 viewer 族定值——onExit/onQuit 均未调）', () => {
+    const { viewer, log, render } = rig();
+    render();
     viewer.handleEvent(key('d', { ctrl: true }));
-    expect(log).toEqual(['exit', 'quit']); // 顺序锁
+    expect(log).toEqual([]);
   });
 });
 

@@ -1,41 +1,44 @@
 /**
- * 三源合一补全器（07 §4.1 引擎节件 6（组件与呈现装配件））：token 判据单源 + 前缀路由。
+ * 四源合一补全器（07 §4.1 引擎节件 6 + R44 / R49 / R51 规范先行批 3a）：
+ * token 判据单源 + 前缀路由（`@`/`$` 优先且邻接取靠右者 → 命令名 → 参数段）。
  *
- * 路由序（@ 优先 → 命令名 → 参数段）：
- * - @ 前缀 token → mention 源（任意位置——命令参数段内也可 mention 文件）；
- * - 首逻辑行行首（列 0 起手——前导空白后的 `/` 不算）/ 前缀 token（光标在首
- *   token 内）→ 命令名源；
- * - 首行 /xxx 命令名已终结后的 token → 命令参数源（带命令名上下文）；
+ * 路由序：
+ * - `@` / `$` 前缀 token（任意位置——邻接 `@$`/`$@` 取起点更靠右者）：
+ *   - `@` → mention 源（source: 'mention'）；
+ *   - `$` → 经 `dollarQueryKind` 五分支仲裁后走 skills 源（source: 'skill'；
+ *     环境变量 / 全数字 / `$-` / `$_` / 非法形不弹；歧义形仅在有候选时弹）；
+ * - 首逻辑行列 0 起手 `/` 前缀 token（光标在首 token 内）→ 命令名源（source: 'command'）；
+ * - 首行 `/xxx` 命令名已终结后的 token → 命令参数源（source: 'command'）；
  * - 其余 null（普通对话文本不补——弹层不显）。
  *
- * 空态两语义（2026-10-04 空态反馈批）：源缺席 / 词位无补全语义 → null
- * （弹层不显）；源在场而条目空 → { items: [], … } 透传（弹「无匹配」
- * 空态行——打错前缀的诚实反馈）。
+ * 空态三语义（R51——2026-12-03 规范先行批 3a）：
+ * - 源缺席 / 词位无补全语义 → null（弹层不显）；
+ * - 命令名位 / `@` 位 / `$` 可补位源在场而条目空 → { items: [], … } 透传（显「无匹配」）；
+ * - 参数位空集（以及 `$` 歧义形空集）→ null（关层不显假空态）。
  *
- * 源注入面（缺省无源——装配按需接）：命令名源注入查询函数（装配接
- * CommandRegistry.list()）、命令参数源注入条目（不发明注册面——03 §2.2
- * registerCommand 签名三参数无 schema）、@ 文件段源实机行走归装配批。
+ * 等待态（R51）：`describePending` 仅解析上下文不触源——供调度器在异步源在途时
+ * 先交付 `pending: true` 占位结果（弹层显「加载中…」）；参数位与 `$` 歧义形不先弹。
  */
 import { isThenable } from './async.js';
-import type { AutocompleteContext, AutocompleteItems, AutocompleteOutcome, AutocompleteRoute } from './provider.js';
-import { firstTokenRange, tokenAtCursor } from './token.js';
+import type {
+  AutocompleteContext,
+  AutocompleteItems,
+  AutocompleteOutcome,
+  AutocompleteResult,
+  AutocompleteRoute,
+  AutocompleteSource,
+} from './provider.js';
+import { dollarQueryKind, firstTokenRange, resolveLeadingSigil, tokenAtCursor } from './token.js';
 
 /**
- * 三源注入面（R6 批 10j——异步形协议：源可返同步数组〔快路〕或 Promise；
- * signal 取消在途。缺省无源——装配按需接）。
- *
- * R38（2026-12-02 TUI 对标 Codex 批——07 §4.1 L211 补全弹层条批注「统一提及
- * 弹层」）：`mentions` 是**装配位并流面**——文件 / 目录（FileMentionSource 现件）
- * 、技能（`$名`）、插件（`@名`）三类来源在装配根合并后经本位注入（并流与
- * 去重律归 host 装配件，本件只路由）；三源路由序 @ 优先 → 命令名 → 参数段不变。
+ * 四源注入面（R6 异步协议 + R38 并流面 + R49 第四源 skills）。
  */
 export interface AutocompleteSources {
   /** 命令名源（query = 去斜杠前缀） */
   readonly commands?: (query: string, signal: AbortSignal) => AutocompleteItems;
   /**
    * 命令参数源（command = 已终结命令名去斜杠；query = 当前参数 token 原文；
-   * priorArgs = 命令名与光标 token 之间的已定参数序——深位枚举补全判据，
-   * R6 批 10j 装配接线随子动词补全引入）
+   * priorArgs = 命令名与光标 token 之间的已定参数序）
    */
   readonly commandArguments?: (
     command: string,
@@ -43,11 +46,34 @@ export interface AutocompleteSources {
     priorArgs: readonly string[],
     signal: AbortSignal,
   ) => AutocompleteItems;
-  /** @-mention 源（query = 去 @ 前缀；文件段实机行走归装配批） */
+  /** @-mention 源（query = 去 @ 前缀；文件/目录 + 技能 + 插件统一并流面） */
   readonly mentions?: (query: string, signal: AbortSignal) => AutocompleteItems;
+  /** `$` 技能提及源（R49 第四源——query = 去 $ 前缀） */
+  readonly skills?: (query: string, signal: AbortSignal) => AutocompleteItems;
 }
 
-/** 三源合一补全器 */
+/** 路由解析产物（getCompletions 与 describePending 共用单源——路由判据零漂移） */
+interface ResolvedRoute {
+  readonly route: AutocompleteRoute;
+  readonly query: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+  /** 条目空即关层（参数段 / `$` 歧义形——R51 空态三语义） */
+  readonly closeWhenEmpty: boolean;
+  /** 等待态是否可弹（参数段与 `$` 歧义形在途不先弹加载行） */
+  readonly pendingAllowed: boolean;
+  /** 源调用（缺席 = 词位无补全语义 → null） */
+  readonly fetch: ((signal: AbortSignal) => AutocompleteItems) | undefined;
+}
+
+/** 路由 → 呈现源映射（R44 三形分立单源） */
+function sourceForRoute(route: AutocompleteRoute): AutocompleteSource {
+  if (route === 'mention') return 'mention';
+  if (route === 'skill') return 'skill';
+  return 'command';
+}
+
+/** 四源合一补全器 */
 export class CombinedAutocompleteProvider {
   private readonly sources: AutocompleteSources;
 
@@ -55,25 +81,41 @@ export class CombinedAutocompleteProvider {
     this.sources = sources;
   }
 
-  /**
-   * 取补全。空态两语义（2026-10-04 空态反馈批翻档——前形「源空 → null」）：
-   * - 无 token / 无对应源 / 非补全语义词位 → null（弹层不显）；
-   * - 源在场而条目空 → { items: [], … } 透传（弹「无匹配」空态行——打错
-   *   前缀不再静默无反馈，popup measure 空条目返 1 + render 空分支即本形
-   *   消费面；空态键面 enter 穿透归编辑器提交）。
-   * R6 批 10j：union 形——同步源同步交付（快路）、异步源经 then 微task
-   * 交付，signal 线传源侧取消在途。
-   */
-  getCompletions(context: AutocompleteContext, signal?: AbortSignal): AutocompleteOutcome {
-    const effectiveSignal = signal ?? new AbortController().signal;
+  /** 路由解析单源（token 判据 + sigil 仲裁 + 命令段判据——不触源） */
+  private resolve(context: AutocompleteContext): ResolvedRoute | null {
     const line = context.lines[context.cursorLine] ?? '';
     const token = tokenAtCursor(line, context.cursorCol);
     if (token === null || token.text === '') return null; // 无 token 段——不补
 
-    // 路由一：@ 前缀（任意位置——命令参数段内也可 mention 文件）
-    if (token.text.startsWith('@')) {
-      const query = token.text.slice(1);
-      return this.collect(this.sources.mentions?.(query, effectiveSignal), query, token.start, token.end, 'mention');
+    // 路由一：`@` / `$` 前缀（任意位置——邻接 `@$`/`$@` 取起点更靠右者）
+    const leading = resolveLeadingSigil(token);
+    if (leading !== null) {
+      if (leading.sigil === '@') {
+        const source = this.sources.mentions;
+        return {
+          route: 'mention',
+          query: leading.query,
+          replaceStart: leading.start,
+          replaceEnd: token.end,
+          closeWhenEmpty: false,
+          pendingAllowed: source !== undefined,
+          fetch: source === undefined ? undefined : (signal) => source(leading.query, signal),
+        };
+      }
+      // `$` 技能提及源（R49 五分支仲裁）：环境变量 / 全数字 / 特殊参数 / 非法形不弹
+      const kind = dollarQueryKind(leading.query);
+      if (kind === 'shell-variable' || kind === 'definite-shell-parameter' || kind === 'invalid') return null;
+      const source = this.sources.skills;
+      const ambiguous = kind === 'ambiguous-shell-parameter';
+      return {
+        route: 'skill',
+        query: leading.query,
+        replaceStart: leading.start,
+        replaceEnd: token.end,
+        closeWhenEmpty: ambiguous, // 歧义形仅有候选时弹
+        pendingAllowed: source !== undefined && !ambiguous,
+        fetch: source === undefined ? undefined : (signal) => source(leading.query, signal),
+      };
     }
 
     // 命令段判据只在首逻辑行（多行输入的斜杠命令 = 首行起手式）
@@ -88,7 +130,16 @@ export class CombinedAutocompleteProvider {
       // 路由二：光标就在首 token 内且 / 前缀——命令名段
       if (!token.text.startsWith('/')) return null; // 首 token 非命令——普通文本不补
       const query = token.text.slice(1);
-      return this.collect(this.sources.commands?.(query, effectiveSignal), query, token.start, token.end, 'command');
+      const source = this.sources.commands;
+      return {
+        route: 'command',
+        query,
+        replaceStart: token.start,
+        replaceEnd: token.end,
+        closeWhenEmpty: false,
+        pendingAllowed: source !== undefined,
+        fetch: source === undefined ? undefined : (signal) => source(query, signal),
+      };
     }
     // 路由三：首 token 是已终结命令（/xxx）——光标 token 属参数段
     const firstText = line.slice(first.start, first.end);
@@ -98,38 +149,55 @@ export class CombinedAutocompleteProvider {
       .slice(first.end, token.start)
       .split(/\s+/)
       .filter((part) => part !== '');
-    return this.collect(
-      this.sources.commandArguments?.(firstText.slice(1), token.text, priorArgs, effectiveSignal),
-      token.text,
-      token.start,
-      token.end,
-      'argument',
-    );
+    const command = firstText.slice(1);
+    const source = this.sources.commandArguments;
+    return {
+      route: 'argument',
+      query: token.text,
+      replaceStart: token.start,
+      replaceEnd: token.end,
+      closeWhenEmpty: true, // R51：参数位空集关层
+      pendingAllowed: false, // 参数位空集本就关层——在途不先弹加载行
+      fetch: source === undefined ? undefined : (signal) => source(command, token.text, priorArgs, signal),
+    };
   }
 
   /**
-   * 源结果收口（union 形透传——异步源 then 收口同形）。空态两语义
-   * （2026-10-04 空态反馈批翻档——前形「空源 / 空条目统一 null」）：
-   * - 源缺席（undefined）→ null：词位无补全语义（装配未接源）——弹层不显；
-   * - 源在场而条目空 → { items: [], … } 透传：有词位而无匹配——弹层弹
-   *   「无匹配」空态行（f9995d9 measure/render 空态分支的生产供血位——
-   *   修前此处归一 null 使该分支结构性不可达）。
-   * query 收口注入（批 C 件 a）：三路由各自的去前缀 query 随 result 单源
-   * 透出（弹层命中 bold 供数——(label, query) 现算）。
-   * route 收口注入（R38）：三路由各自的命名言随 result 透出——弹层键面分职
-   * 判据（command 路 Enter 补全并执行 / mention 路插入尾补分隔符）。
+   * 等待态占位（R51）：仅解析上下文不触源——异步源在途时调度器先交付
+   * `pending: true` 结果。词位无补全语义 / 源缺席 / 参数位 / `$` 歧义形 → null。
    */
-  private collect(
-    items: AutocompleteItems | undefined,
-    query: string,
-    replaceStart: number,
-    replaceEnd: number,
-    route: AutocompleteRoute,
-  ): AutocompleteOutcome {
-    if (items === undefined) return null;
+  describePending(context: AutocompleteContext): AutocompleteResult | null {
+    const resolved = this.resolve(context);
+    if (resolved === null || !resolved.pendingAllowed) return null;
+    return {
+      items: [],
+      query: resolved.query,
+      replaceStart: resolved.replaceStart,
+      replaceEnd: resolved.replaceEnd,
+      route: resolved.route,
+      source: sourceForRoute(resolved.route),
+      pending: true,
+    };
+  }
+
+  /**
+   * 取补全（R6 union 异步协议 + R44 source 注入 + R49 `$` 源 + R51 空态三语义）：
+   * 同步源同步交付（快路）、异步源经 then 微task 交付，signal 线传源侧取消在途。
+   */
+  getCompletions(context: AutocompleteContext, signal?: AbortSignal): AutocompleteOutcome {
+    const effectiveSignal = signal ?? new AbortController().signal;
+    const resolved = this.resolve(context);
+    if (resolved === null || resolved.fetch === undefined) return null;
+    const items = resolved.fetch(effectiveSignal);
+    const { route, query, replaceStart, replaceEnd, closeWhenEmpty } = resolved;
+    const source = sourceForRoute(route);
+    // 源结果收口（union 形透传——异步源 then 收口同形）
     if (isThenable(items)) {
-      return items.then((list) => ({ items: list, query, replaceStart, replaceEnd, route }));
+      return items.then((list) =>
+        closeWhenEmpty && list.length === 0 ? null : { items: list, query, replaceStart, replaceEnd, route, source },
+      );
     }
-    return { items, query, replaceStart, replaceEnd, route };
+    if (closeWhenEmpty && items.length === 0) return null;
+    return { items, query, replaceStart, replaceEnd, route, source };
   }
 }

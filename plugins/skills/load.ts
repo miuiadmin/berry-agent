@@ -105,6 +105,10 @@ export function createLoadSkillTool(deps: LoadSkillDeps): ToolDefinition {
           `技能「${name}」未注册——核对 <available_skills> 清单的 name 位（同名以高优先层为准）`,
         );
       }
+      // R50 用户侧禁用集执法（与作者侧 disable-model-invocation 分立）：禁用件拒载并指路 /skills
+      if (deps.registry.isDisabled(skill)) {
+        return toolGuidance(`技能「${skill.name}」已被用户禁用——可在 /skills 菜单重新启用`);
+      }
       // 清单滤除律配套执法：隐藏件不在模型装载面，指路用户显式通道
       if (skill.disableModelInvocation) {
         return toolGuidance(

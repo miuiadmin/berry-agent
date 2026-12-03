@@ -6,8 +6,9 @@
  * - **本地拦截族**（/exit 批先例）：不进通道核命令表（webui 零污染），词干
  *   恰零参命中即开屏——内容行装配位（tui-entry）单源注入，本件收纯数据行；
  * - **静态行集**（快照档——StatusViewer 同律：构造后静态，返回主屏全帧补显）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面三件套同律。
+ * - **退出键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：q/Esc 收屏、
+ *   Ctrl+C 收屏不打断（主屏再按 ctrl+c 打断）、Ctrl+D 归 ScrollView 半页下（不再
+ *   退出进程；pager 键面全列见 keys/list-nav.ts）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
@@ -64,10 +65,7 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
  * 构造后静态（快照档——StatusViewer 同律）。
  */
 export class GuideViewer extends ScrollView implements OverlayContent {
-  private readonly sessionId: string;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 退出闭锁（同批多事件只退一次——q 与 Esc 竞发防御位） */
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
@@ -79,10 +77,7 @@ export class GuideViewer extends ScrollView implements OverlayContent {
     // weakRule 在场整行弱线色、键缺席回退 dim）
     const theme = options.theme ?? DEFAULT_THEME;
     super({ hangingIndent: true, lineStyle: weakLineStyle(theme) });
-    this.sessionId = options.sessionId;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(theme);
     this.setLines(buildGuideLines(options.data));
     this.scrollToTop(); // 开屏锚顶（首段是上手指引——回看器贴尾语义反）
@@ -115,15 +110,11 @@ export class GuideViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（滤 kitty release——同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {

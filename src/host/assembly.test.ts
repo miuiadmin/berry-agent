@@ -1557,6 +1557,22 @@ describe('/export TUI 命令面 e2e（宿主级直注册 + 活体事件源 + 落
       const rejected = notified.find((t) => t.includes('值域外'))!;
       expect(rejected).toContain('--format 值域外：yaml（合法值：markdown|jsonl）');
       expect(rejected).toContain('用法：/export');
+      // R68 共享分词器接入（修前红：`--format=jsonl` 被当未知旗标→位置参数→
+      // 「参数过多」）：`=` 等值形落盘 .jsonl；重复/未知选项走统一中文拒载
+      notified.length = 0;
+      expect(await assembly.stack.channels.dispatchCommand('/export --format=jsonl')).toBe(true);
+      const eqReceipt = notified.find((t) => t.includes('已导出'))!;
+      expect(eqReceipt.split(' → ')[1]!.endsWith('.jsonl')).toBe(true);
+      expect(await assembly.stack.channels.dispatchCommand('/export --format markdown --format jsonl')).toBe(true);
+      expect(notified.some((t) => t.includes('不止一次') && t.includes('用法：/export'))).toBe(true);
+      expect(await assembly.stack.channels.dispatchCommand('/export --bogus')).toBe(true);
+      expect(notified.some((t) => t.includes('未知选项 --bogus'))).toBe(true);
+      // R68 激活 args.raw（D-4 修前红：生产消费位原传 args.argv，channels tokenize 宽容收口吞掉
+      // 引号不闭合导致仍导出成功；改传 args.raw 后命中 unclosed-quote 中文拒载且不落盘）
+      notified.length = 0;
+      expect(await assembly.stack.channels.dispatchCommand('/export --format "jsonl')).toBe(true);
+      expect(notified.some((t) => t.includes('引号不闭合') && t.includes('用法：/export'))).toBe(true);
+      expect(notified.some((t) => t.includes('已导出'))).toBe(false);
     } finally {
       await assembly.runtime.shutdown();
     }
@@ -3376,6 +3392,28 @@ describe('exec 内建渲染器装配锁（TUI 对标 Codex 批 R28/R17——生�
     } finally {
       await assembly.runtime.shutdown();
     }
+  });
+
+  it('R120 装配位挂载 web（fetch）与 browser（navigate/click/type/press）渲染器，关停时统一注销', async () => {
+    const dir = tmpDir('host-asm-web-renderers-');
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+    });
+    expect(assembly.ok).toBe(true);
+    if (!assembly.ok) return;
+    try {
+      expect(lookupToolRenderer('fetch')?.renderResult).toBeDefined();
+      expect(lookupToolRenderer('fetch')?.face).toBeUndefined(); // V-0 注⑤ 英文直呈兜底维持
+      expect(lookupToolRenderer('navigate')?.face).toEqual({ verb: '打开', targetArg: 'url' });
+      expect(lookupToolRenderer('click')?.renderCall).toBeDefined();
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+    expect(lookupToolRenderer('fetch')).toBeUndefined();
+    expect(lookupToolRenderer('navigate')).toBeUndefined();
   });
 });
 

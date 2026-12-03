@@ -19,6 +19,7 @@ import {
   DARK_PALETTE,
   DEFAULT_THEME,
   detectColorDepth,
+  diffGutterStyle,
   isDarkBackground,
   LIGHT_PALETTE,
   overlayBoard,
@@ -206,12 +207,39 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
     expect(lTc.diffAddedBg).toEqual(colorRgb('#dafbe1'));
     expect(lTc.diffRemovedBg).toEqual(colorRgb('#ffebe9'));
     for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
-      const v256 = resolveTheme(board, '256');
-      expect(v256.diffAddedBg).toEqual(color256(22)); // Color256 直通（覆写位非最近邻）
-      expect(v256.diffRemovedBg).toEqual(color256(52));
       const v16 = resolveTheme(board, '16');
       expect(v16.diffAddedBg).toBeUndefined();
       expect(v16.diffRemovedBg).toBeUndefined();
+    }
+    // R115 ①：256 档分板——暗板 22/52 维持、亮板 194/224（codex
+    // tui/src/diff_render.rs:73-76；原「256 档 22/52」只对 dark 板成立）
+    expect(resolveTheme(DARK_PALETTE, '256').diffAddedBg).toEqual(color256(22));
+    expect(resolveTheme(DARK_PALETTE, '256').diffRemovedBg).toEqual(color256(52));
+    expect(resolveTheme(LIGHT_PALETTE, '256').diffAddedBg).toEqual(color256(194));
+    expect(resolveTheme(LIGHT_PALETTE, '256').diffRemovedBg).toEqual(color256(224));
+  });
+
+  it('R115 ② 行号槽派生定值：亮板槽 bg #aceebb/#ffcecb + 槽前景 #1f2328（256 档 157/217/236、16 档前景 ANSI 黑无 bg）；暗板槽 DIM；行 bg 缺席槽 bg 同缺', () => {
+    const lightTc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    expect(diffGutterStyle('add', lightTc, lightTc.diffAddedBg)).toEqual({
+      fg: colorRgb('#1f2328'),
+      bg: colorRgb('#aceebb'),
+    });
+    expect(diffGutterStyle('del', lightTc, lightTc.diffRemovedBg)).toEqual({
+      fg: colorRgb('#1f2328'),
+      bg: colorRgb('#ffcecb'),
+    });
+    const light256 = resolveTheme(LIGHT_PALETTE, '256');
+    expect(diffGutterStyle('add', light256, light256.diffAddedBg)).toEqual({ fg: color256(236), bg: color256(157) });
+    expect(diffGutterStyle('del', light256, light256.diffRemovedBg)).toEqual({ fg: color256(236), bg: color256(217) });
+    const light16 = resolveTheme(LIGHT_PALETTE, '16');
+    expect(diffGutterStyle('add', light16, undefined)).toEqual({ fg: ansiColor(0) });
+    // ctx 行（无行 bg）：亮板前景仍在、槽 bg 缺席（codex `if line_style.bg.is_none() { gutter_style.bg = None }`）
+    expect(diffGutterStyle('ctx', lightTc, undefined)).toEqual({ fg: colorRgb('#1f2328') });
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE].slice(0, 1)) {
+      const dark = resolveTheme(board, 'truecolor');
+      expect(diffGutterStyle('add', dark, dark.diffAddedBg)).toEqual({ dim: true, bg: dark.diffAddedBg });
+      expect(diffGutterStyle('ctx', dark, undefined)).toEqual({ dim: true });
     }
   });
 

@@ -102,24 +102,51 @@ function makeStream(final: AssistantMessage): AssistantStream {
  */
 function scriptedStreamFn(
   scripts: AssistantMessage[],
-  options?: { gates?: Array<Promise<void> | undefined>; seen?: LlmContext[] },
+  options?: { gates?: Array<Promise<void> | undefined>; seen?: LlmContext[]; abortableGate?: boolean },
 ): StreamFn {
   const gates = options?.gates ?? [];
   const seen = options?.seen ?? [];
+  const abortableGate = options?.abortableGate === true;
   let i = 0;
-  return (context: LlmContext, _options: StreamFnOptions): AssistantStream => {
+  return (context: LlmContext, _callOptions: StreamFnOptions, signal?: AbortSignal): AssistantStream => {
     seen.push(context);
     const final = scripts[i];
     const gate = gates[i];
     i += 1;
     if (!final) throw new Error(`脚本耗尽（第 ${i} 次调用无终值）`);
     if (!gate) return makeStream(final);
+    if (!abortableGate) {
+      return {
+        async *[Symbol.asyncIterator](): AsyncIterator<AssistantStreamEvent> {
+          await gate;
+          yield* makeStream(final);
+        },
+        result: async () => final,
+      };
+    }
+    let resolvedFinal = final;
     return {
       async *[Symbol.asyncIterator](): AsyncIterator<AssistantStreamEvent> {
-        await gate;
+        const outcome = await new Promise<'gate' | 'aborted'>((resolve) => {
+          if (signal?.aborted) {
+            resolve('aborted');
+            return;
+          }
+          const onAbort = () => resolve('aborted');
+          signal?.addEventListener('abort', onAbort, { once: true });
+          void gate.then(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve('gate');
+          });
+        });
+        if (outcome === 'aborted') {
+          resolvedFinal = assistant({ stopReason: 'aborted', content: [] });
+          yield { type: 'error', reason: 'aborted', error: resolvedFinal };
+          return;
+        }
         yield* makeStream(final);
       },
-      result: async () => final,
+      result: async () => resolvedFinal,
     };
   };
 }
@@ -134,16 +161,17 @@ function makeDriver(
     scripts?: AssistantMessage[];
     gates?: Array<Promise<void> | undefined>;
     seen?: LlmContext[];
+    abortableGate?: boolean;
   },
 ): { driver: ConversationDriver; live: AgentEvent[]; seen: LlmContext[] } {
   const seen: LlmContext[] = [];
   const live: AgentEvent[] = [];
-  const { scripts, gates, ...rest } = overrides ?? {};
+  const { scripts, gates, abortableGate, ...rest } = overrides ?? {};
   const driver = new ConversationDriver({
     session: new SessionLog({ sessionId: 's-driver' }),
     scope: Scope.createRoot(),
     dispatch: new EventDispatch(),
-    streamFn: scriptedStreamFn(scripts ?? [], { gates, seen }),
+    streamFn: scriptedStreamFn(scripts ?? [], { gates, seen, abortableGate }),
     convertToLlm: passthrough,
     model: 'test/model',
     systemPrompt: 'sys',
@@ -826,8 +854,9 @@ describe('ConversationDriver 待发队列通道', () => {
     driver.submit([
       { type: 'text', text: '首行\n  次行' },
       { type: 'image', data: 'aGk=', mimeType: 'image/png' },
+      { type: 'image', data: 'aGk=', mimeType: 'image/png' },
     ]);
-    expect(driver.peekWaiting()).toEqual(['首行 次行 [图片]']);
+    expect(driver.peekWaiting()).toEqual(['首行 次行 [图片 #1] [图片 #2]']);
     release();
     await first;
   });
@@ -864,7 +893,7 @@ describe('ConversationDriver 待发队列通道', () => {
     expect(driver.popWaitingLast()).toBe('排队早件');
     // 全不可弹（只剩图片件 + 操控件）→ null 诚实缺席
     expect(driver.popWaitingLast()).toBeNull();
-    expect(driver.peekWaiting()).toEqual(['图文件 [图片]', '跨会话指令']); // 跳过件仍在队（预览面不动）
+    expect(driver.peekWaiting()).toEqual(['图文件 [图片 #1]', '跨会话指令']); // 跳过件仍在队（预览面不动）
     release();
     await first;
   });
@@ -2312,14 +2341,14 @@ describe('ConversationDriver 候跑通道（queueFollowUp——07 §4.1 R5 增�
     expect(types(driver).filter((t) => t === 'turn/start')).toHaveLength(1);
   });
 
-  it('失败收场候跑搁浅：候跑回执搭失败 run + 候跑件留队由下次 idle 消费带入', async () => {
+  it('配置类失败收场候跑搁浅（R59 翻档：配置类 failed 熔断留队，由下次 idle 消费带入）', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const { driver, seen } = makeDriver({
       scripts: [
-        assistant({ stopReason: 'error', errorMessage: 'hard fail' }), // 不可重试 → failed 收场
+        assistant({ stopReason: 'error', errorMessage: 'auth fail', errorCode: 'LLM_AUTH_INVALID' }), // 配置类失败 → 熔断留队
         assistant({ content: [{ type: 'text', text: '续答' }] }),
       ],
       gates: [gate],
@@ -3162,5 +3191,507 @@ describe('达帽燃尽归因分档（挖掘 33 轮 [P3]——最后生效续入�
     const exhausted = dataOf(driver, 'llm/retry').find((d) => (d as { phase: string }).phase === 'exhausted');
     // 归因分档〔e〕：有重试账面必有 exhausted 落账——overflow 分账兜底
     expect(exhausted).toMatchObject({ attempt: 1, phase: 'exhausted', reason: 'overflow' });
+  });
+});
+
+describe('ConversationDriver R58 / R59 / R65 排队分组、中断重提、中断回填、失败续发熔断与候跑命令件', () => {
+  it('R58 peekWaitingGrouped：按 steer / 候跑分组且保留多行原文、余件序保持', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答' }] }),
+        assistant({ content: [{ type: 'text', text: '二答' }] }),
+        assistant({ content: [{ type: 'text', text: '三答' }] }),
+      ],
+      gates: [gate],
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向一\n第二行');
+    const q1 = driver.submit('候跑一', { queueFollowUp: true });
+    driver.submit('转向二');
+    const q2 = driver.submit('/status', { queueFollowUp: true, slashCommand: true });
+    expect(driver.peekWaitingGrouped()).toEqual({
+      steer: ['转向一\n第二行', '转向二'],
+      queued: ['候跑一', '/status'],
+    });
+    release();
+    await first;
+    await Promise.all([q1, q2]);
+  });
+
+  it('R58 interruptAndResubmit：busy 期入 2 条 steer → 旧 run aborted、新 run 种子 = 两条合批、队空、候跑件留队待新 run 终态', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '被中断' }] }),
+        assistant({ content: [{ type: 'text', text: '重提答' }] }),
+        assistant({ content: [{ type: 'text', text: '候跑答' }] }),
+      ],
+      gates: [gate],
+      abortableGate: true,
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向甲');
+    driver.submit('转向乙');
+    const q = driver.submit('候跑丙', { queueFollowUp: true });
+    const resubmitted = driver.interruptAndResubmit();
+    expect(resubmitted).not.toBeNull();
+    expect((await first).status).toBe('aborted');
+    expect((await resubmitted!).status).toBe('completed');
+    await q;
+    // 第 2 次 LLM 请求含两条 steer 合批（不含候跑丙），第 3 次 LLM 请求才含候跑丙
+    expect(seen).toHaveLength(3);
+    const secondUserTexts = (seen[1]!.messages as Array<{ role: string; content: unknown }>)
+      .filter((m) => m.role === 'user')
+      .map((m) => m.content);
+    expect(secondUserTexts).toContain('转向甲');
+    expect(secondUserTexts).toContain('转向乙');
+    expect(secondUserTexts).not.toContain('候跑丙');
+    expect(driver.peekWaiting()).toEqual([]);
+    release();
+  });
+
+  it('R59 interruptForRestore / popWaitingAllText：用户中断取出全部文本与含图件、操控件留队；普通 abort 维持搁浅留队', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver } = makeDriver({
+      scripts: [assistant({ content: [{ type: 'text', text: '被中断' }] })],
+      gates: [gate],
+      abortableGate: true,
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向文本');
+    driver.submit(
+      [
+        { type: 'text', text: '带图件' },
+        { type: 'image-ref', ref: 'sha256:' + 'b'.repeat(64), mimeType: 'image/png', bytes: 12 },
+      ],
+      { queueFollowUp: true },
+    );
+    driver.deliverControl(
+      { role: 'user', content: '跨会话操控件', timestamp: 0, source: 'session:s-other' },
+      'ctl-keep',
+      1,
+    );
+    const restored = await driver.interruptForRestore();
+    expect((await first).status).toBe('aborted');
+    expect(restored).toEqual([
+      { text: '转向文本', images: [] },
+      {
+        text: '带图件',
+        images: [{ type: 'image-ref', ref: 'sha256:' + 'b'.repeat(64), mimeType: 'image/png', bytes: 12 }],
+      },
+    ]);
+    // 操控件留队、用户文本与含图件已清空
+    expect(driver.peekWaiting()).toEqual(['跨会话操控件']);
+    release();
+  });
+
+  it('R59 失败续发与熔断 1 次：非配置类 failed 续发队首一条；链内第二次 failed 熔断留队并 warn；配置类失败直接熔断', async () => {
+    const warns: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'server hiccup' }), // run 1 非配置类失败
+        assistant({ stopReason: 'error', errorMessage: 'server hiccup 2' }), // run 2（续发队首）再次失败 → 熔断
+      ],
+      gates: [gate],
+      onFollowUpWarn: (msg) => warns.push(msg),
+    });
+    const first = driver.submit('首问');
+    const q1 = driver.submit('候跑一', { queueFollowUp: true });
+    const q2 = driver.submit('候跑二', { queueFollowUp: true });
+    release();
+    expect((await first).status).toBe('failed');
+    await Promise.all([q1, q2]);
+    // 非配置类首次 failed 续发队首一条（seen === 2）；第二次 failed 熔断留队「候跑二」并 warn
+    expect(seen).toHaveLength(2);
+    expect(driver.peekWaiting()).toEqual(['候跑二']);
+    expect(warns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+
+    // 配置类失败（预检返非空）直接熔断不续发
+    const configWarns: string[] = [];
+    let rel2!: () => void;
+    const gate2 = new Promise<void>((resolve) => {
+      rel2 = resolve;
+    });
+    const cfg = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'bad cred', errorCode: 'LLM_AUTH_INVALID' })],
+      gates: [gate2],
+      preflightBeforeFollowUp: () => '凭证未就绪',
+      onFollowUpWarn: (msg) => configWarns.push(msg),
+    });
+    const r1 = cfg.driver.submit('首问');
+    const rq = cfg.driver.submit('待发一', { queueFollowUp: true });
+    rel2();
+    await r1;
+    await rq;
+    expect(cfg.seen).toHaveLength(1); // 未续发
+    expect(cfg.driver.peekWaiting()).toEqual(['待发一']);
+    expect(configWarns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+  });
+
+  it('R65 候跑命令件：入队不送模型、出队回调 onQueuedCommand 按 continue / stop 分流', async () => {
+    const dispatched: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答' }] }),
+        assistant({ content: [{ type: 'text', text: '后继答' }] }),
+      ],
+      gates: [gate],
+      onQueuedCommand: (text) => {
+        dispatched.push(text);
+        return text === '/status' ? 'continue' : 'stop';
+      },
+    });
+    const first = driver.submit('一问');
+    const c1 = driver.submit('/status', { queueFollowUp: true, slashCommand: true });
+    const m1 = driver.submit('紧随消息', { queueFollowUp: true });
+    const c2 = driver.submit('/compact', { queueFollowUp: true, slashCommand: true });
+    const m2 = driver.submit('被stop挡住的消息', { queueFollowUp: true });
+    release();
+    await first;
+    await Promise.all([c1, m1, c2, m2]);
+    // /status (continue) → 紧随消息起 run 2 → run 2 终态后 /compact (stop) → 停在 m2 前
+    expect(dispatched).toEqual(['/status', '/compact']);
+    expect(seen).toHaveLength(2); // 命令原文未送模型
+    const allUserTexts = seen.flatMap((req) =>
+      (req.messages as Array<{ role: string; content: unknown }>)
+        .filter((m) => m.role === 'user')
+        .map((m) => m.content),
+    );
+    expect(allUserTexts).not.toContain('/status');
+    expect(allUserTexts).not.toContain('/compact');
+    expect(driver.peekWaiting()).toEqual(['被stop挡住的消息']);
+  });
+
+  it('R58 × R65 interruptAndResubmit：重提后队列含 stop 命令件 + 后续消息时不再越过 stop 偷跑（D-1 场景 1A）', async () => {
+    const dispatched: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答被中断' }] }),
+        assistant({ content: [{ type: 'text', text: '重提答' }] }),
+        assistant({ content: [{ type: 'text', text: '绝不应偷跑的第三答' }] }),
+      ],
+      gates: [gate],
+      abortableGate: true,
+      onQueuedCommand: (text) => {
+        dispatched.push(text);
+        return text === '/compact' ? 'stop' : 'continue';
+      },
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向甲');
+    const c1 = driver.submit('/compact', { queueFollowUp: true, slashCommand: true });
+    const m1 = driver.submit('should-stay-queued', { queueFollowUp: true });
+    const resubmitted = driver.interruptAndResubmit();
+    expect(resubmitted).not.toBeNull();
+    expect((await first).status).toBe('aborted');
+    expect((await resubmitted!).status).toBe('completed');
+    await Promise.all([c1, m1]);
+    // 仅起跑 run 1（被中断）与 run 2（重提 steer），/compact 返 stop 后绝不偷跑 should-stay-queued
+    expect(dispatched).toEqual(['/compact']);
+    expect(seen).toHaveLength(2);
+    expect(driver.peekWaiting()).toEqual(['should-stay-queued']);
+    release();
+  });
+
+  it('R58 × R59 interruptAndResubmit：重提新 run 以配置类错误失败时仅发 1 次熔断 warn（D-1 场景 1B）', async () => {
+    const warns: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答被中断' }] }),
+        assistant({ stopReason: 'error', errorMessage: 'bad cred', errorCode: 'LLM_AUTH_INVALID' }),
+      ],
+      gates: [gate],
+      abortableGate: true,
+      onFollowUpWarn: (msg) => warns.push(msg),
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向甲');
+    const q1 = driver.submit('候跑一', { queueFollowUp: true });
+    const resubmitted = driver.interruptAndResubmit();
+    expect(resubmitted).not.toBeNull();
+    expect((await first).status).toBe('aborted');
+    expect((await resubmitted!).status).toBe('failed');
+    await q1;
+    // 只发一次熔断 warn，不因多余外层 .then 重入 seedQueuedFollowUps 重复报两次
+    expect(seen).toHaveLength(2);
+    expect(driver.peekWaiting()).toEqual(['候跑一']);
+    expect(warns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+    release();
+  });
+
+  it('R59 失败续发熔断：LLM_QUOTA_EXCEEDED 码与 classifyError quota 桶直接熔断留队（D-3 场景 4A）', async () => {
+    // 场景 4A-1：errorCode === 'LLM_QUOTA_EXCEEDED'（无 preflightBeforeFollowUp）直接熔断
+    const quotaCodeWarns: string[] = [];
+    let rel1!: () => void;
+    const gate1 = new Promise<void>((resolve) => {
+      rel1 = resolve;
+    });
+    const byCode = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'quota exceeded', errorCode: 'LLM_QUOTA_EXCEEDED' }),
+        assistant({ content: [{ type: 'text', text: '不应续发' }] }),
+      ],
+      gates: [gate1],
+      onFollowUpWarn: (msg) => quotaCodeWarns.push(msg),
+    });
+    const r1 = byCode.driver.submit('首问');
+    const q1 = byCode.driver.submit('候跑一', { queueFollowUp: true });
+    rel1();
+    expect((await r1).status).toBe('failed');
+    await q1;
+    expect(byCode.seen).toHaveLength(1);
+    expect(byCode.driver.peekWaiting()).toEqual(['候跑一']);
+    expect(quotaCodeWarns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+
+    // 场景 4A-2：无 errorCode，由 classifyError 判入 'quota' 桶直接熔断
+    const quotaBucketWarns: string[] = [];
+    let rel2!: () => void;
+    const gate2 = new Promise<void>((resolve) => {
+      rel2 = resolve;
+    });
+    const byBucket = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'insufficient balance' }),
+        assistant({ content: [{ type: 'text', text: '不应续发' }] }),
+      ],
+      gates: [gate2],
+      classifyError: () => 'quota',
+      onFollowUpWarn: (msg) => quotaBucketWarns.push(msg),
+    });
+    const r2 = byBucket.driver.submit('首问');
+    const q2 = byBucket.driver.submit('候跑二', { queueFollowUp: true });
+    rel2();
+    expect((await r2).status).toBe('failed');
+    await q2;
+    expect(byBucket.seen).toHaveLength(1);
+    expect(byBucket.driver.peekWaiting()).toEqual(['候跑二']);
+    expect(quotaBucketWarns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+  });
+
+  it('R59 失败续发熔断：上游无 errorCode 的 401 Unauthorized 经 authRefresh.authFamily 命中直接熔断（D-3 场景 4B）', async () => {
+    const warns: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const authRefresh: AuthRefreshSeam = {
+      authFamily: (message) => /401|unauthorized/i.test(message),
+      refreshNow: async () => ({ status: 'unavailable', reason: 'binding-absent' }),
+      notify: () => undefined,
+    };
+    const { driver, seen } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'Request failed with status 401 Unauthorized' }),
+        assistant({ content: [{ type: 'text', text: '不应续发' }] }),
+      ],
+      gates: [gate],
+      authRefresh,
+      retry: { enabled: false, maxRetries: 0, baseDelayMs: 1 },
+      onFollowUpWarn: (msg) => warns.push(msg),
+    });
+    const r1 = driver.submit('首问');
+    const q1 = driver.submit('候跑一', { queueFollowUp: true });
+    release();
+    expect((await r1).status).toBe('failed');
+    await q1;
+    expect(seen).toHaveLength(1);
+    expect(driver.peekWaiting()).toEqual(['候跑一']);
+    expect(warns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+  });
+
+  it('R59 × R65 popWaitingAllText：普通消息与候跑命令件混排时用户中断只弹出普通消息、命令件留队由下次提交兑现（D-5）', async () => {
+    const dispatched: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答被中断' }] }),
+        assistant({ content: [{ type: 'text', text: '新提交答' }] }),
+      ],
+      gates: [gate],
+      abortableGate: true,
+      onQueuedCommand: (text) => {
+        dispatched.push(text);
+        return 'continue';
+      },
+    });
+    const first = driver.submit('一问');
+    driver.submit('转向正文');
+    driver.submit('/compact', { queueFollowUp: true, slashCommand: true });
+    driver.submit('候跑正文', { queueFollowUp: true });
+    const restored = await driver.interruptForRestore();
+    expect((await first).status).toBe('aborted');
+    // 仅普通消息弹出回填，候跑命令件不拼入正文、留在队中
+    expect(restored).toEqual([
+      { text: '转向正文', images: [] },
+      { text: '候跑正文', images: [] },
+    ]);
+    expect(driver.peekWaiting()).toEqual(['/compact']);
+    // 下次提交经 flushStrandedCommands 兑现留队命令件
+    await driver.submit('再次提问');
+    expect(dispatched).toEqual(['/compact']);
+    expect(driver.peekWaiting()).toEqual([]);
+    release();
+  });
+
+  it('R65 seedQueuedFollowUps completed 分支 onQueuedCommand 抛错经 warnFace 隔离并续出后续消息（N-2 支 1）', async () => {
+    const completedWarns: string[] = [];
+    let relComp!: () => void;
+    const gateComp = new Promise<void>((resolve) => {
+      relComp = resolve;
+    });
+    const comp = makeDriver({
+      scripts: [
+        assistant({ content: [{ type: 'text', text: '一答' }] }),
+        assistant({ content: [{ type: 'text', text: '二答' }] }),
+      ],
+      gates: [gateComp],
+      warn: (msg) => completedWarns.push(msg),
+      onQueuedCommand: () => {
+        throw new Error('命令炸了');
+      },
+    });
+    const cr1 = comp.driver.submit('一问');
+    const cc1 = comp.driver.submit('/boom', { queueFollowUp: true, slashCommand: true });
+    const cm1 = comp.driver.submit('继续消息', { queueFollowUp: true });
+    relComp();
+    await cr1;
+    await Promise.all([cc1, cm1]);
+    expect(completedWarns.some((w) => w.includes('候跑命令件执行异常') && w.includes('命令炸了'))).toBe(true);
+    expect(comp.seen).toHaveLength(2);
+  });
+
+  it('R59 × R65 seedQueuedFollowUps failed 分支队首命令件返 continue 或抛错：隔离异常、不虚增连击并续发下一条消息（N-2 支 2/4）', async () => {
+    // 支 2：failed 分支队首命令件返 'continue' → 不递增 failedFollowUpStreak，续发下一条消息；
+    // 该续发消息若再失败才计为第 1→熔断，挡住其后消息
+    const contDispatched: string[] = [];
+    const contWarns: string[] = [];
+    let relCont!: () => void;
+    const gateCont = new Promise<void>((resolve) => {
+      relCont = resolve;
+    });
+    const cont = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'transient 1' }),
+        assistant({ stopReason: 'error', errorMessage: 'transient 2' }),
+        assistant({ content: [{ type: 'text', text: '不应运行' }] }),
+      ],
+      gates: [gateCont],
+      onFollowUpWarn: (msg) => contWarns.push(msg),
+      onQueuedCommand: (text) => {
+        contDispatched.push(text);
+        return 'continue';
+      },
+    });
+    const f1 = cont.driver.submit('首问');
+    const fc1 = cont.driver.submit('/status', { queueFollowUp: true, slashCommand: true });
+    const fm1 = cont.driver.submit('续发消息一', { queueFollowUp: true });
+    const fm2 = cont.driver.submit('留队消息二', { queueFollowUp: true });
+    relCont();
+    await f1;
+    await Promise.all([fc1, fm1, fm2]);
+    expect(contDispatched).toEqual(['/status']);
+    expect(cont.seen).toHaveLength(2); // 首问 + 续发消息一（命令件 continue 后真续发）
+    expect(cont.driver.peekWaiting()).toEqual(['留队消息二']);
+    expect(contWarns).toEqual(['本轮失败——队列尚有 1 条：alt+↑ 编辑末条 / 下次输入时一并发出']);
+
+    // 支 4：failed 分支队首命令件抛错 → warnFace 隔离、不虚增连击、续出下一条消息
+    const throwWarns: string[] = [];
+    let relThrow!: () => void;
+    const gateThrow = new Promise<void>((resolve) => {
+      relThrow = resolve;
+    });
+    const thr = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'hiccup' }),
+        assistant({ content: [{ type: 'text', text: '续发成功' }] }),
+      ],
+      gates: [gateThrow],
+      warn: (msg) => throwWarns.push(msg),
+      onQueuedCommand: () => {
+        throw new Error('失败链命令异常');
+      },
+    });
+    const tr1 = thr.driver.submit('首问');
+    const tc1 = thr.driver.submit('/err', { queueFollowUp: true, slashCommand: true });
+    const tm1 = thr.driver.submit('异常后继续续发', { queueFollowUp: true });
+    relThrow();
+    await tr1;
+    await Promise.all([tc1, tm1]);
+    expect(throwWarns.some((w) => w.includes('候跑命令件执行异常') && w.includes('失败链命令异常'))).toBe(true);
+    expect(thr.seen).toHaveLength(2);
+  });
+
+  it('R59 × R65 seedQueuedFollowUps failed 分支队首命令件返 stop：止步留队且不虚增 failedFollowUpStreak（N-2 支 3）', async () => {
+    const stopDispatched: string[] = [];
+    const stopWarns: string[] = [];
+    let relStop1!: () => void;
+    const gateStop1 = new Promise<void>((resolve) => {
+      relStop1 = resolve;
+    });
+    let relStop2!: () => void;
+    const gateStop2 = new Promise<void>((resolve) => {
+      relStop2 = resolve;
+    });
+    const stp = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'hiccup 1' }), // run 1 failed → /compact stop
+        assistant({ stopReason: 'error', errorMessage: 'hiccup 2' }), // run 2 (bgWake) failed → 仍可续发 1 条
+        assistant({ content: [{ type: 'text', text: '续发成功' }] }), // run 3 证明 streak 未被 stop 虚增
+      ],
+      gates: [gateStop1, gateStop2],
+      onFollowUpWarn: (msg) => stopWarns.push(msg),
+      onQueuedCommand: (text) => {
+        stopDispatched.push(text);
+        return 'stop';
+      },
+    });
+    const sr1 = stp.driver.submit('首问');
+    const sc1 = stp.driver.submit('/compact', { queueFollowUp: true, slashCommand: true });
+    const sm1 = stp.driver.submit('留队消息', { queueFollowUp: true });
+    relStop1();
+    await sr1;
+    await Promise.all([sc1, sm1]);
+    expect(stopDispatched).toEqual(['/compact']);
+    expect(stp.seen).toHaveLength(1);
+    expect(stp.driver.peekWaiting()).toEqual(['留队消息']);
+    expect(stopWarns).toEqual([]);
+    // 以 backgroundWake: true 起跑（不复位 failedFollowUpStreak），消费搁浅的「留队消息」合批起 run 2；
+    // run 2 失败后若 streak 未被 /compact stop 虚增，则「续发探针」会获得 1 次自动续发
+    const sr2 = stp.driver.submit('后台唤醒', { backgroundWake: true });
+    const sq2 = stp.driver.submit('续发探针', { queueFollowUp: true });
+    relStop2();
+    await sr2;
+    await sq2;
+    expect(stp.seen).toHaveLength(3); // run 3 真跑起来 → 证明 /compact stop 未虚增 failedFollowUpStreak
+    expect(stopWarns).toEqual([]);
   });
 });

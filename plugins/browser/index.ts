@@ -50,6 +50,7 @@ export { createBrowserPage } from './page.js';
 export type { BrowserPage, BrowserPageDeps, BrowserConsoleEntry } from './page.js';
 export { buildBrowserTools } from './tools.js';
 export type { BrowserToolPageSource } from './tools.js';
+export { createBrowserRenderers } from './renderer.js';
 export { createBrowserService } from './service.js';
 export type { BrowserService, BrowserServiceDeps } from './service.js';
 export {

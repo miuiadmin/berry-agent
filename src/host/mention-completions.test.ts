@@ -45,8 +45,8 @@ function report(
 
 const labels = (items: readonly AutocompleteItem[]): string[] => items.map((item) => item.label);
 
-describe('mentionCatalogItems 统一提及目录（R38）', () => {
-  it('三类来源并流：插件（已启用 → 已跳过）→ 技能，技能归属插件者去重；replacement 技能 `$名` / 插件 `@名`；类别位与次级说明位', () => {
+describe('mentionCatalogItems 统一提及目录（R38 + R47 / R48 翻档）', () => {
+  it('三类来源并流：插件（只含 activated，能力摘要）→ 技能（不过滤 disableModelInvocation，归属插件者去重）；replacement 技能 `$名` / 插件 `@<label>`', () => {
     const items = mentionCatalogItems('', {
       skills: () => [
         skill('review', '代码\n评审 指南', { providerId: 'project' }),
@@ -55,27 +55,28 @@ describe('mentionCatalogItems 统一提及目录（R38）', () => {
       ],
       pluginReport: () => report(['core-skills', 'web'], [['legacy', '已禁用']]),
     });
-    expect(labels(items)).toEqual(['core-skills', 'web', 'legacy', 'review']); // deploy 归属 core-skills——去重；secret 隐藏件不入
-    expect(items[0]).toEqual({
+    // R48 翻档：skipped（legacy）不入；deploy 归属 core-skills 去重；secret 作者侧隐藏件照列
+    expect(labels(items)).toEqual(['core-skills', 'web', 'review', 'secret']);
+    expect(items[0]).toMatchObject({
       label: 'core-skills',
       kind: 'plugin',
-      secondary: '已启用',
+      secondary: '插件 · 1 技能 · 0 MCP',
       replacement: '@core-skills',
     });
-    expect(items[2]).toEqual({
-      label: 'legacy',
-      kind: 'plugin',
-      secondary: '已跳过（已禁用）',
-      replacement: '@legacy',
+    expect(items[2]).toMatchObject({
+      label: 'review',
+      kind: 'skill',
+      secondary: '代码 评审 指南',
+      replacement: '$review',
     });
-    expect(items[3]).toEqual({ label: 'review', kind: 'skill', secondary: '代码 评审 指南', replacement: '$review' }); // 描述折行归一
+    expect(items[3]).toMatchObject({ label: 'secret', kind: 'skill', secondary: '隐藏件', replacement: '$secret' });
   });
 
-  it('空描述技能不设次级说明位（缺席非空串）；插件报告缺席时技能按无归属全列', () => {
+  it('空描述技能不设次级说明位（缺席非空串）；插件报告缺席时归属技能以 `name (<plugin>)` 呈现', () => {
     const items = mentionCatalogItems('', {
       skills: () => [skill('bare', ''), skill('owned', 'x', { providerId: 'plugin:whatever' })],
     });
-    expect(labels(items)).toEqual(['bare', 'owned']); // 报告缺席——归属技能按无归属全列（源序）
+    expect(labels(items)).toEqual(['bare', 'owned (whatever)']); // R48：未去重的插件技能显示名 = name (plugin)
     expect(items[0]?.secondary).toBeUndefined();
     expect(items[1]?.secondary).toBe('x');
   });
@@ -123,5 +124,35 @@ describe('mergeMentionItems 文件源与目录合流（union 协议两腿）', (
     expect(Array.isArray(sync)).toBe(true);
     const async = mergeMentionItems(Promise.resolve([]), []);
     expect(await async).toEqual([]);
+  });
+});
+
+describe('R48 / R47 `@` 并流技能与插件细则 + 评分排序 + 空查询只列目录', () => {
+  it('R48：技能不过滤 disableModelInvocation、滤用户禁用集；插件只含 activated 且带 manifest label 与能力摘要；空 @ 只列目录无文件行', () => {
+    const items = mentionCatalogItems('', {
+      skills: () => [
+        skill('secret', '作者隐藏件', { disableModelInvocation: true, providerId: 'project' }),
+        skill('disabled-by-user', '用户禁用件', { providerId: 'project' }),
+        skill('owned-sk', '插件技能', { providerId: `${PLUGIN_SKILL_PROVIDER_PREFIX}plug-a` }),
+      ],
+      isSkillDisabled: (s) => s.name === 'disabled-by-user',
+      pluginReport: () => ({
+        activated: [{ id: 'plug-a', label: '插件甲', mcpServers: 1 }],
+        skipped: [{ id: 'plug-skip', reason: '已禁用' }],
+      }),
+    });
+    // 修前红：① secret 被过滤；② plug-skip 被列入；③ plug-a 无能力摘要
+    expect(labels(items)).toEqual(['插件甲', 'secret']);
+    expect(items[0]).toMatchObject({
+      label: '插件甲',
+      kind: 'plugin',
+      secondary: '插件 · 1 技能 · 1 MCP',
+      replacement: '@插件甲',
+    });
+    expect(items[1]).toMatchObject({ label: 'secret', kind: 'skill', replacement: '$secret' });
+
+    // 空查询 @ 只列目录（文件腿不混入）
+    const emptyMerged = mergeMentionItems([{ label: 'README.md', replacement: '@README.md', kind: 'file' }], items, '');
+    expect(labels(emptyMerged as AutocompleteItem[])).toEqual(['插件甲', 'secret']);
   });
 });

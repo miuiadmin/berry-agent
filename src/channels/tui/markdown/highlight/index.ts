@@ -131,7 +131,9 @@ const ALIASES: Readonly<Record<string, LanguageSpec>> = {
  */
 export function resolveSpec(language: string | undefined): LanguageSpec | null {
   if (language === undefined) return null;
-  return ALIASES[language.trim().toLowerCase()] ?? null;
+  const key = language.trim().toLowerCase();
+  // 原型链键防御：避免 ```constructor / ```toString 等命中 Object.prototype 导致渲染崩退
+  return Object.hasOwn(ALIASES, key) ? ALIASES[key]! : null;
 }
 
 /**
@@ -154,5 +156,22 @@ export function languageForPath(path: string): string | undefined {
   const dot = base.lastIndexOf('.');
   if (dot <= 0) return undefined; // 无扩展名 / 首点形（.gitignore 族）缺席
   const ext = base.slice(dot + 1).toLowerCase();
-  return ALIASES[ext] === undefined ? undefined : ext;
+  return Object.hasOwn(ALIASES, ext) ? ext : undefined;
+}
+
+/* ---------------- R115 ③：高亮上限短路（codex render/highlight.rs:652-667） ---------------- */
+
+/** 跳过高亮的总字节帽（512 KiB——避免超大输入的内存与 CPU 开销） */
+export const MAX_HIGHLIGHT_BYTES = 512 * 1024;
+
+/** 跳过高亮的总行数帽（10 000 行） */
+export const MAX_HIGHLIGHT_LINES = 10_000;
+
+/**
+ * 高亮上限判定（R115 ③）：总字节 > 512 KiB 或总行数 > 10 000 → 消费方整段
+ * 跳过高亮退单色（对标来源 codex exceeds_highlight_limits——循环逐行高亮的
+ * 调用方先按聚合量预判）。消费位 = 工具卡 diff 段体语法着色。
+ */
+export function exceedsHighlightLimits(totalBytes: number, totalLines: number): boolean {
+  return totalBytes > MAX_HIGHLIGHT_BYTES || totalLines > MAX_HIGHLIGHT_LINES;
 }

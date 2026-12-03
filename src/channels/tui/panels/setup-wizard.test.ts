@@ -371,7 +371,7 @@ describe('text 相（key 录入——全明文翻裁 2026-09-28）', () => {
     a.panel.handleEvent(k('enter'));
     await expect(pa).resolves.toBe('sk-keytail'); // 修前红：'sk-\u001b[31mkey\u0007tail'（原始控制字节入值）
 
-    // tab 语义展开（sanitizeDisplayText 全域档——2 空格，不可见制表变可见空格）
+    // tab 展开两空格——值域消毒（R121 后显示面缺省保留 tab，输入值归一仍显式 2：落库值不含制表符）
     const b = makePanel();
     const pb = b.panel.text(TEXT_REQ);
     b.panel.handleEvent({ kind: 'paste', text: 'sk-a\tb' });
@@ -908,5 +908,141 @@ describe('滚动溢出指示（窗上/下方被裁条目计数入键面行——
     const hint = readRow(grid, 5, 72);
     expect(hint).not.toContain('项');
     expect(hint).toContain('↑↓ 移动');
+  });
+});
+
+/* ---------------- 3a R94：向导激活键守卫（onboarding OB-03 同件） ---------------- */
+
+describe('SetupWizardPanel 激活键守卫（3a R94 / OB-03——repeat 相不结算 + 1s 回退窗）', () => {
+  it('repeat 相 enter 不结算；press enter → repeat enter 序列只结算一次（修前红）', async () => {
+    const { panel } = makePanel();
+    const p1 = panel.select({
+      title: '第一问',
+      items: [
+        { id: 'a', label: 'A' },
+        { id: 'b', label: 'B' },
+      ],
+    });
+    // 独立 repeat 相 enter 不结算
+    panel.handleEvent(k('enter', { phase: 'repeat' }));
+    expect(await settleState(p1)).toBe('pending');
+    // press enter 正常结算第一问
+    panel.handleEvent(k('enter', { phase: 'press' }));
+    await expect(p1).resolves.toBe('a');
+    // 紧接第二问 confirm：立即 repeat enter 与 1s 内 press enter 均被守卫吞
+    const p2 = panel.confirm({ title: '第二问确认', defaultYes: true });
+    panel.handleEvent(k('enter', { phase: 'repeat' }));
+    expect(await settleState(p2)).toBe('pending');
+    panel.handleEvent(k('enter', { phase: 'press' }));
+    expect(await settleState(p2)).toBe('pending');
+    // release 清守卫后，新 press enter 正常结算
+    panel.handleEvent(k('enter', { phase: 'release' }));
+    panel.handleEvent(k('enter', { phase: 'press' }));
+    await expect(p2).resolves.toBe(true);
+  });
+
+  it('丙 B1（d）：text 相 enter 结算与 confirm 相 y/n/escape（key + text 轨）结算均武装 1s 守卫', async () => {
+    const { panel } = makePanel();
+    // 1. text 相 enter 结算 → 紧接 confirm 1s 内连发 enter 被守卫吞
+    const pt = panel.text({ title: '输入' });
+    panel.handleEvent(t('ok'));
+    panel.handleEvent(k('enter'));
+    await expect(pt).resolves.toBe('ok');
+    const pc1 = panel.confirm({ title: '确认一', defaultYes: true });
+    panel.handleEvent(k('enter'));
+    expect(await settleState(pc1)).toBe('pending'); // 修前红：text 相未武装，confirm 立即结算
+    // 用 key 轨 'y' 结算 confirm一（他键即解守卫）→ 紧接 confirm二 1s 内连发 'y'（含 text 轨）被吞
+    panel.handleEvent(k('y'));
+    await expect(pc1).resolves.toBe(true);
+    const pc2 = panel.confirm({ title: '确认二', defaultYes: false });
+    panel.handleEvent(k('y'));
+    expect(await settleState(pc2)).toBe('pending');
+    panel.handleEvent(t('y'));
+    expect(await settleState(pc2)).toBe('pending');
+    // 用 text 轨 'n' 结算 confirm二 → 紧接 confirm三 1s 内连发 text 'n' 被吞
+    panel.handleEvent(t('n'));
+    await expect(pc2).resolves.toBe(false);
+    const pc3 = panel.confirm({ title: '确认三', defaultYes: true });
+    panel.handleEvent(t('n'));
+    expect(await settleState(pc3)).toBe('pending');
+    // 用 escape 结算 confirm三 → 紧接 confirm四 1s 内连发 escape 被吞
+    panel.handleEvent(k('escape'));
+    await expect(pc3).resolves.toBeUndefined();
+    const pc4 = panel.confirm({ title: '确认四', defaultYes: true });
+    panel.handleEvent(k('escape'));
+    expect(await settleState(pc4)).toBe('pending');
+    panel.handleEvent(k('escape', { phase: 'release' }));
+    panel.handleEvent(k('escape'));
+    await expect(pc4).resolves.toBeUndefined();
+    // confirm('y') 紧接 text 录入相：1s 内输入 "yes\r" 首字 'y' 不被守卫误吞
+    const pc5 = panel.confirm({ title: '确认五', defaultYes: true });
+    panel.handleEvent(k('escape', { phase: 'release' }));
+    panel.handleEvent(t('y'));
+    await expect(pc5).resolves.toBe(true);
+    const pt2 = panel.text({ title: '录入' });
+    panel.handleEvent(t('y'));
+    panel.handleEvent(t('e'));
+    panel.handleEvent(t('s'));
+    panel.handleEvent(k('enter'));
+    await expect(pt2).resolves.toBe('yes');
+  });
+
+  it('丙 M3（R157）：select 与 multiselect 相消费 listActionOf（ctrl+n/ctrl+p/ctrl+j/ctrl+k/j/k）', async () => {
+    const { panel } = makePanel();
+    const ps = panel.select({
+      title: '单选',
+      items: [
+        { id: 'a', label: 'A' },
+        { id: 'b', label: 'B' },
+        { id: 'c', label: 'C' },
+      ],
+    });
+    panel.handleEvent(k('n', { ctrl: true })); // → b
+    panel.handleEvent(k('j')); // → c
+    panel.handleEvent(k('p', { ctrl: true })); // → b
+    panel.handleEvent(k('enter'));
+    await expect(ps).resolves.toBe('b');
+
+    const pm = panel.multiselect({
+      title: '多选',
+      items: [
+        { id: 'x', label: 'X' },
+        { id: 'y', label: 'Y' },
+        { id: 'z', label: 'Z' },
+      ],
+    });
+    panel.handleEvent(k('enter', { phase: 'release' }));
+    panel.handleEvent(k('j', { ctrl: true })); // → y
+    panel.handleEvent(k('n', { ctrl: true })); // → z
+    panel.handleEvent(k('k', { ctrl: true })); // → y
+    panel.handleEvent(k('space')); // 勾选 y
+    panel.handleEvent(k('enter'));
+    await expect(pm).resolves.toEqual(['y']);
+  });
+
+  it('【二轮甲 #4 修前红】R94/OB-03：select / multiselect 相经 escape / q 取消结算同样武装 1s 守卫，防穿透下一级菜单', async () => {
+    const { panel } = makePanel();
+    // select 按 escape 取消 → 紧接下一级 select 再收 escape 必须被守卫吞掉不结算
+    const p1 = panel.select({ title: '选 1', items: [{ id: 'a', label: 'A' }] });
+    panel.handleEvent(k('escape'));
+    await expect(p1).resolves.toBeUndefined();
+    const p2 = panel.select({ title: '选 2', items: [{ id: 'b', label: 'B' }] });
+    panel.handleEvent(k('escape'));
+    expect(await settleState(p2)).toBe('pending');
+    panel.handleEvent(k('escape', { phase: 'release' }));
+    panel.handleEvent(k('escape'));
+    await expect(p2).resolves.toBeUndefined();
+
+    // multiselect text 轨 'q' 取消 → 紧接下一级 select 再收 'q' 必须被守卫吞掉不结算
+    panel.handleEvent(k('escape', { phase: 'release' }));
+    const pm1 = panel.multiselect({ title: '多选 1', items: [{ id: 'x', label: 'X' }] });
+    panel.handleEvent(t('q'));
+    await expect(pm1).resolves.toBeUndefined();
+    const p3 = panel.select({ title: '选 3', items: [{ id: 'c', label: 'C' }] });
+    panel.handleEvent(t('q'));
+    expect(await settleState(p3)).toBe('pending');
+    panel.handleEvent(k('q', { phase: 'release' }));
+    panel.handleEvent(k('escape'));
+    await expect(p3).resolves.toBeUndefined();
   });
 });

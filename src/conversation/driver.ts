@@ -56,6 +56,7 @@ import type {
   AgentTool,
   AssistantMessage,
   ErrorBucket,
+  ImageRefContent,
   LlmContext,
   Message,
   RetryProbe,
@@ -71,8 +72,10 @@ import type {
   AgentRequestErrorInput,
   ContextTransformInput,
   ConversationDriverOptions,
+  GroupedQueuePreview,
   InjectedReceipt,
   PreStepInput,
+  RestoredQueueItem,
   RunSettledReceipt,
   SessionLifecycleEvent,
   SubmitOptions,
@@ -203,6 +206,22 @@ export class ConversationDriver {
    * agent_end 补 durationMs（run 累计口径——重试续入不清零）。
    */
   private runTurnsStartedAt: number | null = null;
+  /**
+   * 连续 failed 续发计数（R59 终裁 38① 熔断 1 次）：
+   * 首次非配置类 failed 续发队首候跑件时 +1；同批链第二次连续 failed 即熔断留队并 warn；
+   * 任意 run completed 或新前台 idle 提交时归零。
+   */
+  private failedFollowUpStreak = 0;
+  /**
+   * 候跑出队链单飞锚（按 settledRun 引用去重）：同一次在飞 run 期间多次 Tab 候跑入队
+   * 共挂同一 drain Promise，避免重复触发 seedQueuedFollowUps 或重复发熔断 warn。
+   */
+  private followUpDrainAnchor: { readonly run: Promise<RunResult>; readonly chain: Promise<RunResult> } | undefined;
+  /**
+   * R58 中断即重提在飞标记：置位期的 run 终态走 steer 合批重提、不走 R59 中断回填
+   * （两路互斥——重提旗在即「用户中断而非重提」判据的反面）。
+   */
+  private resubmitPending = false;
 
   constructor(options: ConversationDriverOptions) {
     this.options = options;
@@ -299,12 +318,14 @@ export class ConversationDriver {
     };
     // 后台道声明位随起跑透传（04 §5 run 级后台性——busy steer 搭在飞 run
     // 时本位被忽略：车道随起跑 submit，不随搭车件）；候跑位同透传（busy 期
-    // 分叉候跑腿——见 routeMessage）
+    // 分叉候跑腿——见 routeMessage）；R65 命令件位同透传（仅 busy 候跑腿入列
+    // ——idle 期命令件与普通候跑同形直接起跑，TUI 侧 idle 期不经命令件形）
     return this.routeMessage(
       message,
       options?.backgroundWake,
       options?.backgroundLane === true,
       options?.queueFollowUp === true,
+      options?.slashCommand === true,
     );
   }
 
@@ -317,7 +338,10 @@ export class ConversationDriver {
    * 兑现——修前三入列腿〔候跑/busy/kick② 转列〕弃置 EnqueueReceipt，驱逐
    * 零痕迹）。
    */
-  private enqueueSteer(message: AgentMessage, options?: { backgroundWake?: boolean; queueFollowUp?: boolean }): void {
+  private enqueueSteer(
+    message: AgentMessage,
+    options?: { backgroundWake?: boolean; queueFollowUp?: boolean; slashCommand?: true },
+  ): void {
     const receipt = this.queue.enqueue(message, 'steer', options);
     if (receipt.dropped !== undefined) {
       this.warnFace(
@@ -344,6 +368,7 @@ export class ConversationDriver {
     backgroundWake: boolean | undefined,
     backgroundLane: boolean,
     queueFollowUp = false,
+    slashCommand = false,
   ): Promise<SubmitResult> {
     // a2a 链深更新律（03 §2.2 第十一面回合护栏——e-4）：人面输入归 0（用户
     // 在场即重置链深）、plugin: 源归 1（插件直唤即第一跳）；session: 源到不了
@@ -364,14 +389,20 @@ export class ConversationDriver {
         this.enqueueSteer(message, {
           ...(backgroundWake !== undefined ? { backgroundWake } : {}),
           queueFollowUp: true,
+          ...(slashCommand ? { slashCommand: true } : {}),
         });
         const settledRun = this.currentRun;
-        return settledRun.then((result) => this.seedQueuedFollowUps(result));
+        return this.armFollowUpDrain(settledRun);
       }
       // busy：入列（steer 顶注——唤醒位随条目透传，消费位合批/预算执法）+ 搭车
       this.enqueueSteer(message, backgroundWake !== undefined ? { backgroundWake } : undefined);
       return this.currentRun;
     }
+    // idle：前台新输入复位失败续发熔断计数
+    if (backgroundWake !== true) this.failedFollowUpStreak = 0;
+    // idle：搁浅的候跑命令件先行出队（R65——上一轮出队遇 stop 留队的命令件在
+    // 下次输入时兑现；命令件永不进模型取件集，故不随 consumeBatch 带入）
+    this.flushStrandedCommands();
     // idle：搁浅件消费（超帽唤醒件在 consumeBatch 内拒收过滤）+ 新输入
     const consumed = this.consumeBatch();
     const newWake = backgroundWake === true;
@@ -391,26 +422,153 @@ export class ConversationDriver {
   }
 
   /**
-   * 候跑种子批（04 §4 queueFollowUp 消费位——挂账解挂批 2026-09-15）：挂接
-   * 在候跑 submit 所搭的 run 终态（routeMessage 候跑腿 .then 链——结算清位
-   * 后本链才走，此处 currentRun 已空窗）。语义：
-   *  - 已有新 run 在飞（首条候跑链已起跑）——本链回执搭新 run（同批候跑件
-   *    已被首链一并种入）；
-   *  - 非 completed 收场（aborted/failed）——候跑件搁浅留队（用户叫停/失败
-   *    不续的既有律），回执搭已结算 run（不虚报候跑已跑）；
-   *  - completed——候跑批全取（takeWaiting 跨模式全取：同批候跑件一并作
-   *    种子）种子新起 run；空批（被 dismantle 清队等）诚实搭已结算 run。
+   * 搁浅候跑命令件先行出队（R65）：队首候跑件为命令件时逐条经 `onQueuedCommand`
+   * 执行（返 `'stop'` 即停、余件留队）；遇消息件即停（消息件走 consumeBatch 合批
+   * 带入——FIFO 序不乱）。回调异常经 warnFace 报备不中断提交链。
    */
-  private seedQueuedFollowUps(settled: RunResult): Promise<RunResult> {
+  private flushStrandedCommands(): void {
+    for (;;) {
+      const head = this.queue.snapshot().find((item) => item.queueFollowUp === true);
+      if (head === undefined || head.slashCommand !== true) return;
+      const popped = this.queue.shiftWhere((item) => item.queueFollowUp === true);
+      if (popped === undefined) return;
+      let decision: 'continue' | 'stop';
+      try {
+        decision = this.options.onQueuedCommand?.(fullTextOf(popped.message)) ?? 'continue';
+      } catch (err) {
+        this.warnFace(`候跑命令件执行异常（已跳过）：${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      if (decision === 'stop') return;
+    }
+  }
+
+  /**
+   * 候跑出队链单飞武装（按在飞 run 引用去重）：同一次 run 期间无论入队几条候跑件，
+   * run 终态后仅触发一次 `seedQueuedFollowUps`，返回同一链 Promise。
+   */
+  private armFollowUpDrain(settledRun: Promise<RunResult>): Promise<RunResult> {
+    if (this.followUpDrainAnchor?.run === settledRun) {
+      return this.followUpDrainAnchor.chain;
+    }
+    const chain = settledRun.then((result) => this.seedQueuedFollowUps(result));
+    this.followUpDrainAnchor = { run: settledRun, chain };
+    return chain;
+  }
+
+  /**
+   * 候跑种子批与命令件出队（04 §4 queueFollowUp + R59 失败续发熔断 1 次 + R65 候跑命令件）：
+   *  - `aborted` / 停摆 / 已有新 run 在飞 → 不续；
+   *  - `completed` → 熔断计数归零；按 FIFO 序出队：
+   *    - 队首为命令件（`slashCommand: true`）→ 调 `onQueuedCommand(text)`，返 `'stop'` 停、
+   *      返 `'continue'` 续处理下一条候跑件（回调异常经 warnFace 隔离后视同 `'continue'`）；
+   *    - 队首为消息件 → 收集连续的消息件（遇下一条命令件即止，保 FIFO 序）合批作种子起跑，
+   *      若队内仍有候跑余件则把出队链挂到新 run 终态上；
+   *  - `failed`（R59 终裁 38①）：
+   *    - 配置类失败（错误码闭集 / quota 桶 / authFamily 命中，或 R60 `preflightBeforeFollowUp`
+   *      拒）或链内第二次连续 failed（`failedFollowUpStreak >= 1`）→ 熔断留队并发 warn；
+   *    - 否则逐条出队：命令件经 `onQueuedCommand` 执行并按返回值停/续（不出模型——不递增
+   *      失败连击）；消息件**真发 LLM** 续发单条并续挂链，此时才 `failedFollowUpStreak += 1`。
+   */
+  private async seedQueuedFollowUps(settled: RunResult): Promise<RunResult> {
     if (this.currentRun !== undefined) return this.currentRun; // 首链已起跑——搭新车
-    if (settled.status !== 'completed') return Promise.resolve(settled); // 候跑不续败局
-    const waiting = this.queue.takeWaiting();
-    if (waiting.length === 0) return Promise.resolve(settled);
-    return this.kick(
-      waiting.map((item) => item.message),
-      waiting.some((item) => item.backgroundWake === true),
-      false, // 候跑批承前台提交语义——不设后台道
-    );
+    if (this.dismantledValue || settled.status === 'aborted') return settled;
+
+    if (settled.status === 'completed') {
+      this.failedFollowUpStreak = 0;
+      for (;;) {
+        if (this.dismantledValue || this.currentRun !== undefined) return this.currentRun ?? settled;
+        const nextWaiting = this.queue.snapshot().find((item) => item.queueFollowUp === true);
+        if (nextWaiting === undefined) return settled;
+        if (nextWaiting.slashCommand === true) {
+          const popped = this.queue.shiftWhere((item) => item.queueFollowUp === true);
+          if (popped === undefined) return settled;
+          // 回调异常经 warnFace 隔离（与 flushStrandedCommands 对称——不炸 drain 链）
+          let decision: 'continue' | 'stop';
+          try {
+            decision = (await this.options.onQueuedCommand?.(fullTextOf(popped.message))) ?? 'continue';
+          } catch (err) {
+            this.warnFace(`候跑命令件执行异常（已跳过）：${err instanceof Error ? err.message : String(err)}`);
+            continue;
+          }
+          if (decision === 'stop') return this.currentRun ?? settled;
+          continue;
+        }
+        // 收集从队首起连续的候跑消息件（遇命令件即停，保 FIFO 顺序）
+        const batch: PendingItem[] = [];
+        while (true) {
+          const head = this.queue.snapshot().find((item) => item.queueFollowUp === true);
+          if (head === undefined || head.slashCommand === true) break;
+          const popped = this.queue.shiftWhere((item) => item.queueFollowUp === true);
+          if (popped === undefined) break;
+          batch.push(popped);
+        }
+        if (batch.length === 0) return settled;
+        const nextRun = this.kick(
+          batch.map((item) => item.message),
+          batch.some((item) => item.backgroundWake === true),
+          false,
+        );
+        // 队内若尚有候跑余件（例如刚才停在命令件前），把出队链挂到新 run 终态上
+        if (this.queue.snapshot().some((item) => item.queueFollowUp === true)) {
+          return this.armFollowUpDrain(nextRun);
+        }
+        return nextRun;
+      }
+    }
+
+    // settled.status === 'failed'（R59 终裁 38①：自动续发加预检、熔断 1 次）
+    const errorAssistant = lastErrorAssistant(this.context.messages);
+    // 配置类失败判据三源并（07 §4.1 L253 冷读勘正）：错误码闭集 ∨ classifyError 判 quota 桶
+    // ∨ authRefresh.authFamily 文案位命中（上游无 errorCode 的 401 等鉴权失败）——任一命中
+    // 即续发必再败，熔断留队；seam 缺席保守不放大（undefined 助手恒 false）
+    const configFailed =
+      errorAssistant !== undefined &&
+      (CONFIG_CLASS_ERROR_CODES.has(errorAssistant.errorCode ?? '') ||
+        this.options.classifyError?.(errorAssistant) === 'quota' ||
+        this.options.authRefresh?.authFamily(errorTextOf(errorAssistant), errorAssistant.errorCode) === true);
+    for (;;) {
+      if (this.dismantledValue || this.currentRun !== undefined) return this.currentRun ?? settled;
+      const waitingAll = this.queue.snapshot().filter((item) => item.queueFollowUp === true);
+      if (waitingAll.length === 0) return settled;
+
+      const first = waitingAll[0]!;
+      // R60 预检只对消息件（命令件不出模型不经预检）
+      const preflightRejected =
+        first.slashCommand !== true &&
+        isStandardMessage(first.message) &&
+        first.message.role === 'user' &&
+        (this.options.preflightBeforeFollowUp?.(first.message) ?? null) !== null;
+
+      if (configFailed || preflightRejected || this.failedFollowUpStreak >= 1) {
+        const warn = this.options.onFollowUpWarn ?? this.warnFace;
+        warn(`本轮失败——队列尚有 ${waitingAll.length} 条：alt+↑ 编辑末条 / 下次输入时一并发出`);
+        return settled;
+      }
+
+      // 非配置类首次 failed 且预检通过：逐条出队（熔断计数只对真发 LLM 的消息件续发递增）
+      const popped = this.queue.shiftWhere((item) => item.queueFollowUp === true);
+      if (popped === undefined) return settled;
+      if (popped.slashCommand === true) {
+        // 命令件经 onQueuedCommand 执行不出模型——'continue' 续出下一条、'stop' 止步，两支均不虚增失败连击
+        let decision: 'continue' | 'stop';
+        try {
+          decision = (await this.options.onQueuedCommand?.(fullTextOf(popped.message))) ?? 'continue';
+        } catch (err) {
+          this.warnFace(`候跑命令件执行异常（已跳过）：${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
+        if (decision === 'stop') return this.currentRun ?? settled;
+        continue;
+      }
+      // 消息件续发 = 真发 LLM：失败连击 +1（链内下一次 failed 即熔断）
+      this.failedFollowUpStreak += 1;
+      const nextRun = this.kick([popped.message], popped.backgroundWake === true, false);
+      if (this.queue.snapshot().some((item) => item.queueFollowUp === true)) {
+        return this.armFollowUpDrain(nextRun);
+      }
+      return nextRun;
+    }
   }
 
   /**
@@ -485,6 +643,109 @@ export class ConversationDriver {
    */
   peekWaiting(): readonly string[] {
     return this.queue.snapshot().map((item) => queuedPreviewOf(item.message));
+  }
+
+  /**
+   * 分组队列只读观察（R58——07 §4.1 L253 排队面板两组形）：
+   * 按 `queueFollowUp` 拆为 `steer`（下次工具调用后提交）与 `queued`（排队的后续输入，
+   * 含 R65 候跑命令件原文）两组；保留文本内部换行供面板按每条 ≤3 行折行截断，
+   * 图块占位 `[图片 #N]`。只读零副作用。
+   */
+  peekWaitingGrouped(): GroupedQueuePreview {
+    const steer: string[] = [];
+    const queued: string[] = [];
+    for (const item of this.queue.snapshot()) {
+      const preview = groupedPreviewOf(item.message);
+      if (item.queueFollowUp === true) queued.push(preview);
+      else steer.push(preview);
+    }
+    return { steer, queued };
+  }
+
+  /**
+   * 取出全部在队用户文本与含图件（R59——04 §4 L174 中断回填消费面）：
+   * 按 FIFO 序弹出全部非操控件（`id === undefined`）的标准 user 条目（含 steer 件与
+   * 候跑消息件），拆出正文与 `image-ref` 引用块供编辑器重建占位行；
+   * 操控件（`id !== undefined`）与 R65 候跑命令件（`slashCommand: true`）留队不受累——
+   * 命令件由下次提交 `flushStrandedCommands` 兑现，不与普通消息按换行拼合写回编辑器
+   * （04 §4 L172 / 07 §4.1 L253 冷读勘正：避免破坏命令与正文边界）。
+   */
+  popWaitingAllText(): readonly RestoredQueueItem[] {
+    const popped = this.queue.takeWhere(
+      (item) =>
+        item.id === undefined &&
+        item.slashCommand !== true &&
+        isStandardMessage(item.message) &&
+        item.message.role === 'user',
+    );
+    return popped.map((item) => extractRestoredItem(item.message));
+  }
+
+  /**
+   * 中断当前 run 并将全部在队 steer 件合批立即重提（R58——04 §4 L158 / L174）：
+   * 仅在忙态且队内存在 steer 件（`queueFollowUp !== true`）时生效；否则返 `null`。
+   * 置 `resubmitPending`（与 R59 中断回填互斥）后调用 `abort()`，待旧 run 终态后
+   * 弹出全部 steer 件合批起跑新 run；候跑件留队待新 run 终态由既有出队链续跑。
+   *
+   * 出队链单飞（D-1 勘正）：**不在此处外挂第二道出队**——重提新 run 起跑时
+   * `finishInterruptResubmit` 已按队内候跑余件挂 `armFollowUpDrain`，新 run 期间新入队
+   * 的候跑件由 `routeMessage` 自挂同一锚；若再 `.then` 二次调 `seedQueuedFollowUps`，
+   * 会越过命令件 `'stop'` 决定偷跑其后候跑消息、或对配置类失败重复发熔断 warn。
+   */
+  interruptAndResubmit(): Promise<RunResult> | null {
+    const activeRun = this.currentRun;
+    if (activeRun === undefined) return null;
+    if (!this.queue.snapshot().some((item) => item.queueFollowUp !== true)) return null;
+    this.resubmitPending = true;
+    this.abort();
+    return activeRun.then(
+      (settled) => this.finishInterruptResubmit(settled),
+      () => this.finishInterruptResubmit({ status: 'aborted' }),
+    );
+  }
+
+  /** R58 重提终态收口：弹出全部 steer 件合批起跑（候跑件留队） */
+  private finishInterruptResubmit(settled: RunResult): Promise<RunResult> {
+    this.resubmitPending = false;
+    if (this.dismantledValue || this.currentRun !== undefined) {
+      return this.currentRun ?? Promise.resolve(settled);
+    }
+    const steers = this.queue.takeWhere((item) => item.queueFollowUp !== true);
+    if (steers.length === 0) return Promise.resolve(settled);
+    const nextRun = this.kick(
+      steers.map((item) => item.message),
+      steers.some((item) => item.backgroundWake === true),
+      false,
+    );
+    if (this.queue.snapshot().some((item) => item.queueFollowUp === true)) {
+      return this.armFollowUpDrain(nextRun);
+    }
+    return nextRun;
+  }
+
+  /**
+   * 用户中断并回填排队件（R59——04 §4 L172 用户中断例外）：
+   * TUI 发起的非重提中断（ctrl+c / 无 steer 件的 Esc）调用本方法：先协作中止在飞 run，
+   * 待 run 结算为 `aborted` 且未置重提旗且未停摆时弹出全部用户文本与含图件返给调用方
+   * 合并回编辑器（操控件留队）；非用户中断（watchdog / shutdown）仍走裸 `abort()`
+   * 维持搁浅自愈律。
+   */
+  async interruptForRestore(): Promise<readonly RestoredQueueItem[]> {
+    const activeRun = this.currentRun;
+    this.abort();
+    if (activeRun !== undefined) {
+      let result: RunResult | undefined;
+      try {
+        result = await activeRun;
+      } catch {
+        result = { status: 'aborted' };
+      }
+      if (this.dismantledValue || this.resubmitPending || result.status !== 'aborted') {
+        return [];
+      }
+    }
+    if (this.dismantledValue || this.resubmitPending) return [];
+    return this.popWaitingAllText();
   }
 
   /**
@@ -1445,9 +1706,11 @@ export class ConversationDriver {
    */
   private consumeBatch(options?: { skipWaiting?: boolean }): { items: PendingItem[]; wakeTriggered: boolean } {
     if (!this.queue.hasItems()) return { items: [], wakeTriggered: false };
-    // 候跑滤除判据（在飞 run 取件集专用）：skip 形透传 drain——候跑件不挡道
+    // 候跑滤除判据（在飞 run 取件集专用）+ R65 候跑命令件永不进模型取件集（防搁浅命令误送模型）
     const skipOpts =
-      options?.skipWaiting === true ? { skip: (item: PendingItem) => item.queueFollowUp === true } : undefined;
+      options?.skipWaiting === true
+        ? { skip: (item: PendingItem) => item.queueFollowUp === true || item.slashCommand === true }
+        : { skip: (item: PendingItem) => item.slashCommand === true };
     const items = this.queue.drain(skipOpts);
     // 滤除后无可取件（队内只剩候跑件）：空批收——醒帽判据读 items[0] 前必须
     // 先判空（skip 形下 drain 空返是合法态，非空队列恒返一件的旧不变量已破）
@@ -1623,16 +1886,66 @@ function errorTextOf(assistant: AssistantMessage): string {
 }
 
 /**
- * 在队消息单行预览串（peekWaiting 供数形——07 §4.1 排队常驻面板）：
- * user 纯文本直取；图文块数组取文本块拼接、图块占位「[图片]」；空白序列
- * 折单空格（多行稿单行化——面板行不携换行）。队列件恒 UserMessage
+ * 配置类失败错误码闭集（R59 终裁 38① / 07 §4.1 L253 冷读勘正——失败后队列续发熔断判据）：
+ * 命中本集合代表模型目录 / 凭证 / 配额 / 档位配置损坏或耗尽，续发下一条必然再败，直接熔断留队并 warn。
+ */
+const CONFIG_CLASS_ERROR_CODES = new Set<string>([
+  'LLM_MODEL_SPEC_INVALID',
+  'LLM_MODEL_NOT_FOUND',
+  'LLM_AUTH_INVALID',
+  'LLM_CREDENTIAL_UNCONFIGURED',
+  'LLM_QUOTA_EXCEEDED',
+  'THINKING_LEVEL_INVALID',
+]);
+
+/** 在队消息多行预览串（R58 peekWaitingGrouped 供数形：保留逻辑换行供面板按 ≤3 行截断；R67 占位编号同源） */
+function groupedPreviewOf(message: AgentMessage): string {
+  if (!isStandardMessage(message) || message.role !== 'user') return '（非用户消息）';
+  if (typeof message.content === 'string') return message.content.trim();
+  let imageSeq = 0;
+  return message.content
+    .map((block) => (block.type === 'text' ? block.text : `[图片 #${(imageSeq += 1)}]`))
+    .join('\n')
+    .trim();
+}
+
+/** 候跑命令件原文提取（R65 出队回调 onQueuedCommand 供数） */
+function fullTextOf(message: AgentMessage): string {
+  if (!isStandardMessage(message) || message.role !== 'user') return '';
+  if (typeof message.content === 'string') return message.content;
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+/** 中断回填条目抽取（R59 popWaitingAllText：拆出文本与 image-ref 块） */
+function extractRestoredItem(message: AgentMessage): RestoredQueueItem {
+  if (!isStandardMessage(message) || message.role !== 'user') return { text: '', images: [] };
+  if (typeof message.content === 'string') return { text: message.content, images: [] };
+  const textParts: string[] = [];
+  const images: ImageRefContent[] = [];
+  for (const block of message.content) {
+    if (block.type === 'text') textParts.push(block.text);
+    else if (block.type === 'image-ref') images.push(block);
+  }
+  return { text: textParts.join('\n'), images };
+}
+
+/**
+ * 在队消息单行预览串（peekWaiting 供数形——07 §4.1 排队常驻面板；R67 占位编号）：
+ * user 纯文本直取；图文块数组取文本块拼接、图块按消息内图序 1 起编号占位「[图片 #N]」；
+ * 空白序列折单空格（多行稿单行化——面板行不携换行）。队列件恒 UserMessage
  * （routeMessage / deliverControl 两入列位单源），非用户形防御占位不炸。
  */
 function queuedPreviewOf(message: AgentMessage): string {
   if (!isStandardMessage(message) || message.role !== 'user') return '（非用户消息）';
-  const raw =
-    typeof message.content === 'string'
-      ? message.content
-      : message.content.map((block) => (block.type === 'text' ? block.text : '[图片]')).join(' ');
+  let raw: string;
+  if (typeof message.content === 'string') {
+    raw = message.content;
+  } else {
+    let imageSeq = 0;
+    raw = message.content.map((block) => (block.type === 'text' ? block.text : `[图片 #${(imageSeq += 1)}]`)).join(' ');
+  }
   return raw.replace(/\s+/g, ' ').trim();
 }

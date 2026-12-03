@@ -46,12 +46,10 @@ describe('执法① 未识别 -- 词全入口用法错退 2', () => {
     expectUsage(['mcp', '--no-plugins'], '未识别旗标');
   });
 
-  it('未知子命令退 2（非旗标首词不入 TUI）', () => {
-    expectUsage(['frobnicate'], '未知子命令');
-    // 回归锁：指路「合法集」词面必须与 parseCli 分派 switch 全覆盖同步（c-5 加
-    // credentials 分派时漏改本提示词面——用户敲错命令会被指去一个不含该命令的
-    // 合法集；断言修复前必红）
-    const r = parseCli(['frobnicate']);
+  it('多位置参数退 2（R61 翻档：单位置参数入 TUI 初始 prompt，多词须加引号；合法集仍列全子命令）', () => {
+    expectUsage(['frobnicate', 'extra'], '位置参数数目不符');
+    // 回归锁：指路「合法子命令」词面必须与 parseCli 分派 switch 全覆盖同步
+    const r = parseCli(['frobnicate', 'extra']);
     expect(!r.ok && r.message).toContain('credentials');
   });
 });
@@ -207,10 +205,10 @@ describe('TUI 入口（无参主入口）', () => {
     }
   });
 
-  it('TUI 不收位置参数（裸终结符送达——防误打 run 语义静默入 TUI）', () => {
-    expectUsage(['--', 'hello'], '位置参数数目不符');
-    // 非旗标首词不入 TUI 路——未知子命令指路（比位置参数错更指向根因）
-    expectUsage(['hello'], '未知子命令');
+  it('TUI 位置参数 0..1（R61 翻档：单参作初始 prompt，多参退 2）', () => {
+    const r = parseCli(['--', 'hello']);
+    expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBe('hello');
+    expectUsage(['--', 'hello', 'world'], '位置参数数目不符');
   });
 });
 
@@ -887,5 +885,42 @@ describe('插件旗标受理（B4——03 §1.2：注入形声明集 + 执法律
   it('B-9 收口锁：HOST_FLAG_WORDS 全表含同批新词 --answers（防后批手并 SCHEMAS 漏词）', () => {
     expect(HOST_FLAG_WORDS).toContain('answers');
     expect(HOST_FLAG_WORDS).toContain('output-format'); // 既有词对照
+  });
+});
+
+describe('TUI 入口可选初始 prompt（R61——07 §4.1 L807 执法律⑥ / L490 / L809 / L811）', () => {
+  it('单位置参数 = kind tui + flags.initialPrompt（修前红：非旗标首词落未知子命令退 2）', () => {
+    const r = parseCli(['hello']);
+    expect(r.ok).toBe(true);
+    if (r.ok && r.command.kind === 'tui') {
+      expect(r.command.flags.initialPrompt).toBe('hello');
+    } else {
+      expect.unreachable('berry <prompt> 应为 tui');
+    }
+    // 旗标与位置参数并存
+    const withFlag = parseCli(['--debug', '--port', '8080', '你好']);
+    expect(withFlag.ok && withFlag.command.kind === 'tui' && withFlag.command.flags.initialPrompt).toBe('你好');
+  });
+
+  it('多位置参数 = 用法错退 2（多词 prompt 须加引号）；合法集词面仍列全子命令', () => {
+    expectUsage(['hello', 'world'], '加引号');
+    const r = parseCli(['frobnicate', 'x']);
+    expect(!r.ok && r.message).toContain('credentials');
+  });
+
+  it('裸 -- 终结符后的词按位置参数收（以 -- 起头的 prompt 保真）；终结符后多词仍退 2', () => {
+    const r = parseCli(['--', '--not-a-flag']);
+    expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBe('--not-a-flag');
+    expectUsage(['--', 'a', 'b'], '加引号');
+  });
+
+  it('位置参数不进旗标扫描：未识别 -- 词仍退 2（执法律① 不破）；取值旗标缺值仍退 2', () => {
+    expectUsage(['hello', '--verbos'], '未识别旗标');
+    expectUsage(['--port'], '须带值');
+  });
+
+  it('无参 = TUI 且 initialPrompt 缺席（既有形零变）', () => {
+    const r = parseCli([]);
+    expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBeUndefined();
   });
 });

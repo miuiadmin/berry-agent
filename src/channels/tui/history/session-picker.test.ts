@@ -102,6 +102,10 @@ function makePicker(
     now?: () => number;
     animationsEnabled?: boolean;
     scheduleFrame?: (delayMs: number) => void;
+    density?: 'normal' | 'dense';
+    filterWorkspaceRoot?: string;
+    onDensityChange?: (density: 'normal' | 'dense') => boolean | Promise<boolean>;
+    homeDir?: string;
   } = {},
 ) {
   const onSelect = vi.fn();
@@ -138,21 +142,21 @@ describe('SessionPicker 光标与选择模型', () => {
 
   it('home/end/pagedown 快捷移动', () => {
     const many = Array.from({ length: 12 }, (_, i) => row({ id: `id-${i}-00000000` }));
-    const { picker, onSelect } = makePicker(many);
+    const { picker, onSelect } = makePicker(many, { density: 'dense' });
     picker.handleEvent(k('end'));
     picker.handleEvent(k('enter'));
     expect(onSelect).toHaveBeenCalledWith('id-11-00000000');
     picker.handleEvent(k('home'));
     picker.handleEvent(k('enter'));
     expect(onSelect).toHaveBeenCalledWith('id-0-00000000');
-    // 翻选幅 = 视口高（render 回写后生效）——先画一次定视口 6（R34 五段：高 16 = 铬 7
-    // + 装饰空行 3 + 列表 6）
+    // 翻选幅 = 视口实际容纳会话条目数（render 回写 lastVisibleCount 后生效）——高 16 列表区 6 行，
+    // 12 条有下溢出边行占 1 行 → 首屏实际可见 5 条（0..4），PgDn 精确步进 5 落到索引 5（不跳过第 5 条）
     const grid = new CellGrid(60, 16);
     picker.render(grid, { row: 0, col: 0, width: 60, height: 16 });
     picker.handleEvent(k('home'));
     picker.handleEvent(k('pagedown'));
     picker.handleEvent(k('enter'));
-    expect(onSelect).toHaveBeenCalledWith('id-6-00000000'); // 0 + 6 视口幅
+    expect(onSelect).toHaveBeenCalledWith('id-5-00000000'); // 0 + 5 实际可见条目幅
   });
 
   it('首渲染前击键的过深视口在 render 回写真实窗高后回拉（maxOffset 上界）', () => {
@@ -162,7 +166,7 @@ describe('SessionPicker 光标与选择模型', () => {
     // 分支：cursor=3 仍在 [3, 3+2) 窗内，offset=3 原样保持——首行尾条目、
     // 第二行空窗。
     const four = Array.from({ length: 4 }, (_, i) => row({ id: `id-${i}-00000000`, title: `回拉${i}` }));
-    const { picker } = makePicker(four);
+    const { picker } = makePicker(four, { density: 'dense' });
     picker.handleEvent(k('end')); // 首渲染前击键（陈窗高夹深位）
     const grid = new CellGrid(60, 4); // 极矮终端（< 7）：标题 + 2 行视口 + 单行键面
     picker.render(grid, { row: 0, col: 0, width: 60, height: 4 });
@@ -198,23 +202,30 @@ describe('SessionPicker 行呈现', () => {
   /** 相对钟基准：fixture 时点 + 8d（≥7d 档——既有绝对断言零变，确定性明示） */
   const ABS_BASE = new Date(2026, 8, 23, 10, 30).getTime();
 
-  it('光标标记 + 活跃位 + 标题 + 右段时间短 id', () => {
+  it('光标标记 + 活跃位 + 标题 + 元数据行（R174 两行卡片翻档：日期/目录/分支入元数据行）', () => {
     const sessions = [
-      row({ id: 'aaa111111111', title: '调 TUI' }),
+      row({ id: 'aaa111111111', title: '调 TUI', workspaceRoot: '/tmp/proj', branch: 'dev' }),
       row({ id: 'bbb222222222', title: '旧会话', active: true, updatedAt: stamp(9, 5) }),
     ];
-    const { picker } = makePicker(sessions, { nowMs: ABS_BASE });
+    const { picker } = makePicker(sessions, {
+      nowMs: ABS_BASE,
+      initialQuery: { scope: 'all', originScope: 'interactive' },
+    });
     const grid = new CellGrid(60, 20);
     picker.render(grid, { row: 0, col: 0, width: 60, height: 20 });
-    expect(readRow(grid, 0, 60)).toBe('切换会话'); // R34 标题行（粗体动作题；总数未披露无尾段）
-    // 列表起行 = 铬 7 前三段 + 装饰空行 3 = 行 6；左段 10 列 · 右段 20 列右对齐（col 40）→ 中间 30 空格
-    expect(readRow(grid, 6, 60)).toBe('›   调 TUI' + ' '.repeat(30) + '09-15 10:30 aaa11111');
-    expect(readRow(grid, 7, 60)).toBe('  ● 旧会话' + ' '.repeat(30) + '09-15 09:05 bbb22222');
-    // 页脚（R34）：分隔线 + 右缘位置读数 ` 1/2 `（39 池 P4 件——离散行序直读）+ 两行键位
-    expect(readRow(grid, 16, 60)).toBe('─'.repeat(55) + ' 1/2'); // 读数 ` 1/2 ` 右对齐（readRow trimEnd）
+    expect(readRow(grid, 0, 60)).toBe('切换会话');
+    expect(readRow(grid, 6, 60)).toBe('›   调 TUI');
+    expect(readRow(grid, 7, 60)).toContain('09-15 10:30');
+    expect(readRow(grid, 7, 60)).toContain('⌁ /tmp/proj');
+    expect(readRow(grid, 7, 60)).toContain('⎇ dev');
+    expect(readRow(grid, 8, 60)).toBe('  ● 旧会话');
+    expect(readRow(grid, 9, 60)).toContain('09-15 09:05');
+    expect(readRow(grid, 16, 60)).toBe('─'.repeat(55) + ' 1/2');
     expect(readRow(grid, 17, 60)).toBe('enter 切换 · esc 返回 · ctrl+c 返回');
-    expect(readRow(grid, 18, 60)).toBe('↑↓ 移动');
-    expect(readRow(grid, 19, 60)).toBe(''); // 页脚第 4 行空（codex footer Length(4) 同形）
+    expect(readRow(grid, 18, 60)).toContain('↑↓ 移动');
+    expect(readRow(grid, 18, 60)).toContain('ctrl+e 展开');
+    expect(readRow(grid, 18, 60)).toContain('ctrl+o 紧凑');
+    expect(readRow(grid, 19, 60)).toBe('');
   });
 
   it('在选行填充形（R29/spec-14 翻档）：`› ` 保符 + 整行 bg 到右缘 + fg 可读色 + bold；右段次级段不 bold；16 档回退 inverse', () => {
@@ -237,27 +248,24 @@ describe('SessionPicker 行呈现', () => {
       return grid;
     };
     const grid = mk(tc);
-    // 在选行（行 1）：首格 `›`、整行每格 bg = 填充到右缘、左段 fg 可读色 + bold、无 inverse
+    // R174 两行卡片：行 1 选中标题行（整行 bg + bold），行 2 选中元数据行（整行 bg + 次级段不 bold），行 3/4 未选卡片
     expect(grid.getCell(1, 0)?.grapheme).toBe('›');
     for (let c = 0; c < 60; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
     expect(grid.getCell(1, 4)?.style?.fg).toBe('#00002e');
     expect(grid.getCell(1, 4)?.style?.bold).toBe(true);
     expect(grid.getCell(1, 4)?.style?.inverse).toBeUndefined();
-    // 右段（时间 + 短 id，col 40 起）：同底、去 dim、不 bold（次级段维持字重）
-    expect(grid.getCell(1, 40)?.style?.bg).toBe(tc.selectionBg);
-    expect(grid.getCell(1, 40)?.style?.dim).toBeUndefined();
-    expect(grid.getCell(1, 40)?.style?.bold).toBeUndefined();
-    // 未选行（行 2）：无 bg、右段 dim
-    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
-    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
-    expect(grid.getCell(2, 40)?.style?.dim).toBe(true);
-    // 缺省 16 档：回退 inverse + bold（修前红：fg accent 无 inverse）；右段 inverse 不 bold
+    expect(grid.getCell(2, 2)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(2, 2)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(2, 2)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(3, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(3, 0)?.style?.bg).toBeUndefined();
+    expect(grid.getCell(4, 2)?.style?.dim).toBe(true);
     const grid16 = mk(resolveTheme(DARK_PALETTE, '16'));
     expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
     expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
     expect(grid16.getCell(1, 59)?.style?.inverse).toBe(true);
-    expect(grid16.getCell(1, 40)?.style?.inverse).toBe(true);
-    expect(grid16.getCell(1, 40)?.style?.bold).toBeUndefined();
+    expect(grid16.getCell(2, 2)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(2, 2)?.style?.bold).toBeUndefined();
   });
 
   it('来源位标注（R36 受控子代理会话只读——07 §4.1 L340 批注）：委派来源与 trigger 无头会话行右段加「子代理」dim 标；普通对话 / import / 缺席不标（修前红：行无来源标）', () => {
@@ -269,18 +277,16 @@ describe('SessionPicker 行呈现', () => {
       row({ id: 'eee555555555', title: '旧装配行' }),
     ];
     const { picker } = makePicker(sessions, { nowMs: ABS_BASE });
-    const grid = new CellGrid(70, 20);
-    picker.render(grid, { row: 0, col: 0, width: 70, height: 20 });
-    // R34 五段：列表起行 6（铬 7 前三段 + 装饰空行 3）
+    const grid = new CellGrid(70, 24);
+    picker.render(grid, { row: 0, col: 0, width: 70, height: 24 });
+    // R174 两行卡片：5 条占行 6,8,10,12,14（标题行右段仅来源标）
     expect(readRow(grid, 6, 70)).not.toContain('子代理');
-    expect(readRow(grid, 7, 70)).toMatch(/子会话\s+子代理 09-15 10:30 bbb22222$/);
-    expect(readRow(grid, 8, 70)).toMatch(/issue（headless）\s+子代理 09-15 10:30 ccc33333$/);
-    expect(readRow(grid, 9, 70)).not.toContain('子代理'); // import 闭集外不标
-    expect(readRow(grid, 10, 70)).not.toContain('子代理'); // 旧装配缺席不虚报
-    // 标走右段 dim 辅助族样式（未选行 dim；在选行 = 次级段样式——下一用例专锁）；
-    // 列号按显示宽换算（CJK 双宽——indexOf 得码位非列）
-    const tagCol = stringWidth(readRow(grid, 7, 70).slice(0, readRow(grid, 7, 70).indexOf('子代理')));
-    expect(grid.getCell(7, tagCol)?.style?.dim).toBe(true);
+    expect(readRow(grid, 8, 70)).toMatch(/子会话\s+子代理$/);
+    expect(readRow(grid, 10, 70)).toMatch(/issue（headless）\s+子代理$/);
+    expect(readRow(grid, 12, 70)).not.toContain('子代理');
+    expect(readRow(grid, 14, 70)).not.toContain('子代理');
+    const tagCol = stringWidth(readRow(grid, 8, 70).slice(0, readRow(grid, 8, 70).indexOf('子代理')));
+    expect(grid.getCell(8, tagCol)?.style?.dim).toBe(true);
   });
 
   it('来源标在选行 = 次级段样式（同底去 dim 不 bold）', () => {
@@ -327,16 +333,15 @@ describe('SessionPicker 行呈现', () => {
     const base = new Date(2026, 9, 14, 12, 0).getTime();
     const sessions = [row({ id: 'aaa111111111', title: '刚聊的', updatedAt: base - 5 * 60_000 })];
     const { picker } = makePicker(sessions, { nowMs: base });
-    const grid = new CellGrid(60, 4);
-    picker.render(grid, { row: 0, col: 0, width: 60, height: 4 });
-    expect(readRow(grid, 1, 60)).toContain('5 分钟前');
-    // 同实例再渲染——基准定格（不 new Date() 现取），行形字节级不变
-    const grid2 = new CellGrid(60, 4);
-    picker.render(grid2, { row: 0, col: 0, width: 60, height: 4 });
-    expect(readRow(grid2, 1, 60)).toBe(readRow(grid, 1, 60));
+    const grid = new CellGrid(60, 5);
+    picker.render(grid, { row: 0, col: 0, width: 60, height: 5 });
+    expect(readRow(grid, 2, 60)).toContain('5 分钟前'); // R174：相对时落元数据行（行 2）
+    const grid2 = new CellGrid(60, 5);
+    picker.render(grid2, { row: 0, col: 0, width: 60, height: 5 });
+    expect(readRow(grid2, 2, 60)).toBe(readRow(grid, 2, 60));
   });
 
-  it('工作区短名段（挖掘 35 轮 B9——右段首位；缺席缩位不虚报）', () => {
+  it('工作区目录段（R174 翻档：取代 basename 短名——全路径 home 相对形 + 缺席斜体 no cwd）', () => {
     const base = new Date(2026, 9, 14, 12, 0).getTime();
     const sessions = [
       row({
@@ -347,15 +352,15 @@ describe('SessionPicker 行呈现', () => {
       }),
       row({ id: 'bbb222222222', title: '别仓', workspaceRoot: undefined, updatedAt: base - 5 * 60_000 }),
     ];
-    const { picker } = makePicker(sessions, { nowMs: base });
-    const grid = new CellGrid(72, 5);
-    picker.render(grid, { row: 0, col: 0, width: 72, height: 5 });
-    // 在场：右段首位 basename 短名 + 相对时 + 短 id（跨仓清单仓别可辨）
-    expect(readRow(grid, 1, 72)).toContain('berry-agent 5 分钟前 aaa11111');
-    // 缺席（undefined）：缩位零虚报——右段无短名段直起相对时
-    const second = readRow(grid, 2, 72);
-    expect(second).toContain('5 分钟前 bbb22222');
-    expect(second).not.toContain('undefined');
+    const { picker } = makePicker(sessions, { nowMs: base, homeDir: '/Users/x' });
+    const grid = new CellGrid(72, 6);
+    picker.render(grid, { row: 0, col: 0, width: 72, height: 6 });
+    expect(readRow(grid, 2, 72)).toContain('5 分钟前');
+    expect(readRow(grid, 2, 72)).toContain('⌁ ~/code/berry-agent');
+    const secondMeta = readRow(grid, 4, 72);
+    expect(secondMeta).toContain('5 分钟前');
+    expect(secondMeta).toContain('no cwd');
+    expect(secondMeta).not.toContain('undefined');
   });
 
   it('截断披露：totalCount 超清单长 → 头行 N/M 注记（B2——100 窗静默截断不可见）', () => {
@@ -383,33 +388,32 @@ describe('SessionPicker 行呈现', () => {
     expect(readRow(grid, 1, 60)).toContain('（无题）');
   });
 
-  it('超宽左段整字截断加省略号（CJK 不产半字）+ 右段超预算同样 … 收口后右对齐（随真态翻档）', () => {
-    const longTitle = '很长'.repeat(20); // 80 列 >> 剩余宽
-    const { picker } = makePicker([row({ id: 'ddd444444444', title: longTitle })], { nowMs: ABS_BASE });
+  it('超宽左段整字截断不撕宽字符 + 右段来源/损坏标按预算 … 收口右对齐', () => {
+    const longTitle = '很长'.repeat(20);
+    const { picker } = makePicker(
+      [row({ id: 'ddd444444444', title: longTitle, origin: 'delegation', corrupted: true })],
+      { nowMs: ABS_BASE },
+    );
     const grid = new CellGrid(40, 4);
     picker.render(grid, { row: 0, col: 0, width: 40, height: 4 });
     const line = readRow(grid, 1, 40);
-    // 右段预算律（fx3 推全）：预算 = 40 - 1 - 左段保留位 20 = 19 < 右段宽 20——
-    // 右段同样 … 收口后右对齐在行尾（旧断言「右段不被截」是未修现状在 40 列
-    // 窗的锁面；宽 60 窗右段在预算内不截由上行测试锁）
-    expect(line.endsWith('09-15 10:30 ddd444…')).toBe(true);
-    const left = line.slice(0, line.indexOf('09-15')).trimEnd(); // 剥截断段与右段间填充空格
-    expect(left.endsWith('…')).toBe(true); // 左段省略号收尾（整字截断不撕宽字符）
-    expect(stringWidth(line)).toBeLessThanOrEqual(40); // 总宽不越界
+    expect(line.startsWith('›')).toBe(true);
+    expect(line).toContain('子代理');
+    expect(stringWidth(line)).toBeLessThanOrEqual(40);
   });
 
-  it('窄窗右段预算律：时间/短 id 右段先按预算 … 截断再右对齐——负起列劈毁标题坏形封堵（修前红）', () => {
-    // 窗 18 < 右段宽 20（时间 12 + 短 id 8）——修前 rightCol = -2：CellGrid 吸收
-    // 负列首两字后余段从行首覆写，光标标记与标题全毁（finding 实证坏形）
-    const { picker } = makePicker([row({ id: 'aaa111111111', title: '调 TUI' })], { nowMs: ABS_BASE });
-    const width = 18;
+  it('窄窗右段预算律：极窄宽下右段按预算 … 收口右对齐、不负起列劈毁光标与标题', () => {
+    const { picker } = makePicker(
+      [row({ id: 'aaa111111111', title: '调 TUI', origin: 'delegation', corrupted: true })],
+      { nowMs: ABS_BASE },
+    );
+    const width = 14;
     const grid = new CellGrid(width, 4);
     picker.render(grid, { row: 0, col: 0, width, height: 4 });
     const line = readRow(grid, 1, width);
-    expect(line.startsWith('›')).toBe(true); // 行首光标标记不被右段尾覆写
-    expect(line).toContain('调'); // 标题前字存活（左段保留位 ≥ 半窗下限）
-    expect(line).toContain('…'); // 右段按预算 … 收口
-    expect(stringWidth(line)).toBeLessThanOrEqual(width); // 行宽不越窗
+    expect(line.startsWith('›')).toBe(true);
+    expect(line).toContain('调');
+    expect(stringWidth(line)).toBeLessThanOrEqual(width);
   });
 
   it('窄窗非条目行 … 收口（wf_3c8b00b8 组δ X-5）：头行/空态行/底行 raw writeText 硬截断封堵（修前红）', () => {
@@ -436,7 +440,7 @@ describe('SessionPicker 行呈现', () => {
 
   it('视口跟随：光标移出窗下沿 → 窗口下移（光标恒可见——39 池 P4 件溢出边行随动）', () => {
     const many = Array.from({ length: 10 }, (_, i) => row({ id: `id-${i}-00000000`, title: `行${i}` }));
-    const { picker, onSelect } = makePicker(many);
+    const { picker, onSelect } = makePicker(many, { density: 'dense' });
     // 逐渲染新格（边行短于条目行——复用格留旧尾段，theme-picker paint 同形）
     const paint = (): CellGrid => {
       const grid = new CellGrid(40, 5); // 视口 3 行
@@ -854,7 +858,7 @@ describe('SessionPicker 尾段预览（挖掘 35 轮 B5——「（无题）」�
     expect(onSelect).toHaveBeenCalledWith('aaa111111111');
   });
 
-  it('回执落位：requestRepaint 请帧 + user `› ` 前缀行 / assistant 缩进行（升序旧→新）', async () => {
+  it('回执落位：requestRepaint 请帧 + 行内展开详情块树形前缀与 user/assistant 预览行', async () => {
     const rig = deferredPreview();
     const repaint = vi.fn();
     const { picker } = makePicker(sessions, { onPreview: rig.onPreview, requestRepaint: repaint });
@@ -865,20 +869,24 @@ describe('SessionPicker 尾段预览（挖掘 35 轮 B5——「（无题）」�
     ]);
     await Promise.resolve();
     await Promise.resolve();
-    expect(repaint).toHaveBeenCalled(); // 异步回执请帧（面板不自驱重画）
-    const text = paintAll(picker, 70, 20);
-    expect(text).toContain('› 第一问'); // user 前缀与主屏 user 块同词汇
-    expect(text).toContain('  第一答'); // assistant 两空格缩进对齐
+    expect(repaint).toHaveBeenCalled();
+    const text = paintAll(picker, 70, 24);
+    expect(text).toContain('│ Session:');
+    expect(text).toContain('› 第一问');
+    expect(text).toContain('第一答');
+    expect(text).toContain('└ ');
   });
 
-  it('光标行联动懒加载 + 缓存免重复拉（回访零二拉——codex transcript_previews 同构）', async () => {
+  it('单行展开懒加载 + 缓存免重复拉（R174——再按 ctrl+e 展开另一行才拉、回访零二拉）', async () => {
     const rig = deferredPreview();
     const { picker } = makePicker(sessions, { onPreview: rig.onPreview });
     picker.handleEvent(k('e', { ctrl: true }));
-    picker.handleEvent(k('down')); // 联动第二行
+    picker.handleEvent(k('down'));
+    picker.handleEvent(k('e', { ctrl: true }));
     expect(rig.calls).toEqual(['aaa111111111', 'bbb222222222']);
-    picker.handleEvent(k('up')); // 回访首行——缓存命中
-    expect(rig.calls).toEqual(['aaa111111111', 'bbb222222222']); // 零二拉
+    picker.handleEvent(k('up'));
+    picker.handleEvent(k('e', { ctrl: true }));
+    expect(rig.calls).toEqual(['aaa111111111', 'bbb222222222']);
   });
 
   it('占位三态诚实：空组归 empty「（无转录）」/ 失败折面「预览加载失败：…」', async () => {
@@ -916,27 +924,27 @@ describe('SessionPicker 尾段预览（挖掘 35 轮 B5——「（无题）」�
     picker.handleEvent(k('e', { ctrl: true }));
     await Promise.resolve();
     await Promise.resolve();
-    const text = paintAll(picker, 70, 20);
-    expect(text).not.toContain('第1条'); // 帽外最旧让位
+    const text = paintAll(picker, 70, 28);
+    expect(text).not.toContain('第1条');
     expect(text).not.toContain('第2条');
     expect(text).toContain('第3条');
     expect(text).toContain('第8条');
   });
 
-  it('页脚键位行注入在场加 ctrl+e 段（收起「ctrl+e 预览」/ 展开「ctrl+e 收预览」）', () => {
+  it('页脚键位行 ctrl+e 段（R174——收起「ctrl+e 展开」/ 展开「ctrl+e 收起」）', () => {
     const rig = deferredPreview();
     const { picker } = makePicker(sessions, { onPreview: rig.onPreview });
-    expect(paintAll(picker, 70, 20)).toContain('ctrl+e 预览');
+    expect(paintAll(picker, 70, 20)).toContain('ctrl+e 展开');
     picker.handleEvent(k('e', { ctrl: true }));
-    expect(paintAll(picker, 70, 20)).toContain('ctrl+e 收预览');
+    expect(paintAll(picker, 70, 20)).toContain('ctrl+e 收起');
   });
 
-  it('measure 一致：展开态量高加预览区（空行 + 内容行——布局面与渲染面同账）', async () => {
+  it('measure 一致：展开态量高随行内详情块增长（替换元数据行 1 → 5 详情 + 2 头部 + 预览行数）', async () => {
     const rig = deferredPreview();
     const { picker } = makePicker(sessions, { onPreview: rig.onPreview });
-    const closed = picker.measure(70); // R34：铬 7 + 清单 2 = 9
+    const closed = picker.measure(70); // 铬 7 + 2 张两行卡片 = 11
     picker.handleEvent(k('e', { ctrl: true }));
-    const loading = picker.measure(70); // + 空行 1 + 占位 1
+    const loading = picker.measure(70); // 元数据 1 换 8 行 → +7
     rig.settle([
       { speaker: 'user', text: '问' },
       { speaker: 'assistant', text: '答' },
@@ -944,9 +952,9 @@ describe('SessionPicker 尾段预览（挖掘 35 轮 B5——「（无题）」�
     ]);
     await Promise.resolve();
     await Promise.resolve();
-    const ok = picker.measure(70); // + 空行 1 + 3 行
-    expect(loading).toBe(closed + 2);
-    expect(ok).toBe(closed + 4);
+    const ok = picker.measure(70);
+    expect(loading).toBe(closed + 7);
+    expect(ok).toBe(loading + 2);
   });
 });
 
@@ -1035,7 +1043,7 @@ describe('SessionPicker always-searchable（R10——07 §4.1 L237 翻档注；c
     picker.handleEvent({ kind: 'text', text: 'Users/x' });
     text = paintAll(picker, 70, 20);
     expect(text).toContain('搜索: Users/x'); // 路径前缀零命中——basename 维边界
-    expect(text).toContain('（无匹配会话）');
+    expect(text).toContain('无匹配会话');
   });
 
   it('③ 搜索态下 q/d 归输入不抢键面（text 轨 q / key 轨 d 进 query——不退出不进确认）；裸 q 非搜索态亦归 query（B5 R10/R183 勘正：裸 q 退出键退役）', () => {
@@ -1081,15 +1089,16 @@ describe('SessionPicker always-searchable（R10——07 §4.1 L237 翻档注；c
     expect(onExit).not.toHaveBeenCalled();
   });
 
-  it('⑥ query 变更 cursor 归 0 + 预览联动拉过滤表光标行（行源 visible 单源）', () => {
+  it('⑥ query 变更 cursor 归 0 + ctrl+e 展开过滤表光标行（行源 visible 单源）', () => {
     const rig = deferredPreview();
     const { picker, onSelect } = makePicker(sessions, { onPreview: rig.onPreview });
-    picker.handleEvent(k('e', { ctrl: true })); // 展开拉光标行 sea（第 1 笔——loading 在飞不双发）
+    picker.handleEvent(k('e', { ctrl: true }));
     expect(rig.calls).toEqual(['sea111111111']);
-    picker.handleEvent({ kind: 'text', text: '写' }); // 过滤 [docs]——afterQueryChanged 联动拉新光标行
-    expect(rig.calls).toEqual(['sea111111111', 'docs22222222']); // 缺联动则 1 笔红；行源漏换 sessions 则重拉 sea 红
+    picker.handleEvent({ kind: 'text', text: '写' });
+    picker.handleEvent(k('e', { ctrl: true }));
+    expect(rig.calls).toEqual(['sea111111111', 'docs22222222']);
     picker.handleEvent(k('enter'));
-    expect(onSelect).toHaveBeenCalledWith('docs22222222'); // 收缩后光标行合法可达（归 0/夹取路径）
+    expect(onSelect).toHaveBeenCalledWith('docs22222222');
   });
 
   it('⑦ 空结果：「（无匹配会话）」行 + 导航/enter 零动作 + esc 仍可清搜索；键位行不注 enter 段', () => {
@@ -1097,7 +1106,7 @@ describe('SessionPicker always-searchable（R10——07 §4.1 L237 翻档注；c
     picker.handleEvent({ kind: 'text', text: 'nomatch' });
     let text = paintAll(picker, 70, 20);
     expect(text).toContain('搜索: nomatch');
-    expect(text).toContain('（无匹配会话）');
+    expect(text).toContain('无匹配会话');
     expect(text).toContain('esc 清搜索'); // esc 段换「清搜索」
     expect(text).not.toContain('enter 切换'); // 无可选项——切换段退场
     expect(picker.handleEvent(k('down'))).toBe(true); // 吞而不炸
@@ -1125,12 +1134,13 @@ describe('SessionPicker always-searchable（R10——07 §4.1 L237 翻档注；c
     picker.handleEvent(k('down')); // 过滤表 cursor 0→1（docs）
     picker.handleEvent(k('e', { ctrl: true })); // 展开拉过滤表光标行
     expect(rig.calls).toEqual(['docs22222222']); // 走过滤表非全表（全表 cursor 1 也是 docs——down 两次更证）
-    picker.handleEvent(k('down')); // 过滤表两行——down 环绕回 sea
-    expect(rig.calls).toEqual(['docs22222222', 'sea111111111']); // 联动拉 sea（全表则 cursor 2 = zzz 无 e 命中态矛盾）
-    text = paintAll(picker, 70, 20);
-    expect(text).toContain('加载中…'); // toggle 展开仍效
-    picker.handleEvent(k('e', { ctrl: true })); // 再按收起
-    expect(paintAll(picker, 70, 20)).not.toContain('加载中');
+    picker.handleEvent(k('down'));
+    picker.handleEvent(k('e', { ctrl: true }));
+    expect(rig.calls).toEqual(['docs22222222', 'sea111111111']);
+    text = paintAll(picker, 70, 22);
+    expect(text).toContain('加载中…');
+    picker.handleEvent(k('e', { ctrl: true }));
+    expect(paintAll(picker, 70, 22)).not.toContain('加载中');
   });
 
   it('⑩ 双轨输入：key 轨单字符与 text 轨续接各达 query；粘贴（paste 事件）空白规整', () => {
@@ -1266,7 +1276,7 @@ describe('SessionPicker ' + "'o'" + ' 开史（挖掘 50 轮件 C；R10 键迁 c
     expect(calls).toEqual([]); // 非触发
     const text = paintAll(picker, 70, 20);
     expect(text).toContain('搜索: oo'); // 'o' 入 query（语料无 o 命中）
-    expect(text).toContain('（无匹配会话）');
+    expect(text).toContain('无匹配会话');
     picker.handleEvent(k('escape')); // 清 query 回全表
     picker.handleEvent(k('t', { ctrl: true })); // ctrl+t 搜索态外照常
     expect(calls).toEqual([['aaa111111111', 0]]);
@@ -1291,7 +1301,7 @@ describe('SessionPicker ' + "'o'" + ' 开史（挖掘 50 轮件 C；R10 键迁 c
 
 // ── 分页加载面（挖掘 51 轮件 A——近底续页拉 + 占位行三态；注入缺席零分页零占位）──
 describe('SessionPicker 分页加载（续页拉）', () => {
-  /** 12 行集（R34 五段下视口 7 于 60×18：铬 7 + 装饰空行 3 + 占位 1 + 列表 7；距底 12-7=5 恰达阈值、13-7=6 越阈值） */
+  /** 12 行集（R34 五段下高 19 列表区 8 行，扣除下溢出边行 1 行后首屏实际可见 7 条：距底 12-7=5 恰达阈值、13-7=6 越阈值） */
   const many = Array.from({ length: 12 }, (_, i) => row({ id: `pg-${i}-00000000`, title: `会话${i}` }));
 
   /** 手控续页回执 rig（deferred——rows/nextCursor 由测试注入落位） */
@@ -1311,12 +1321,12 @@ describe('SessionPicker 分页加载（续页拉）', () => {
     };
   }
 
-  /** 定视口渲染（R34 60×18——viewportHeight 回写 7：铬 7 + 空行 3 + 列表 7 + 占位 1） */
+  /** 定视口渲染（R34 60×19——铬 7 + 空行 3 + 列表 8 + 占位 1；溢出边行占 1 行 → 首屏可见 7 条，lastWindowEnd=7） */
   const paintViewport = (picker: SessionPicker): string => {
-    const grid = new CellGrid(60, 18);
-    picker.render(grid, { row: 0, col: 0, width: 60, height: 18 });
+    const grid = new CellGrid(60, 19);
+    picker.render(grid, { row: 0, col: 0, width: 60, height: 19 });
     const lines: string[] = [];
-    for (let r = 0; r < 18; r++) {
+    for (let r = 0; r < 19; r++) {
       let out = '';
       for (let c = 0; c < 60; c++) out += grid.getCell(r, c)?.grapheme ?? ' ';
       lines.push(out.trimEnd());
@@ -1326,7 +1336,7 @@ describe('SessionPicker 分页加载（续页拉）', () => {
 
   it('近底触发：视口距底 ≤5 任一导航键发 onLoadMore（cursor 实参 = 首拉续页位）+ 量高恒 +1', () => {
     const rig = deferredPage();
-    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c-first' });
+    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c-first', density: 'dense' });
     expect(picker.measure(60)).toBe(7 + 12 + 1); // 铬 7 + 全量清单 + 占位（分页在场恒 1 行——R34 量高）
     paintViewport(picker); // viewportHeight 回写（首键判据的窗口账）
     picker.handleEvent(k('down'));
@@ -1336,7 +1346,12 @@ describe('SessionPicker 分页加载（续页拉）', () => {
   it('占位三态：有续页「↓ 加载更早…」→ 在飞「加载中…」→ 终态「已到最早」', async () => {
     const rig = deferredPage();
     const repaint = vi.fn();
-    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1', requestRepaint: repaint });
+    const { picker } = makePicker(many, {
+      onLoadMore: rig.onLoadMore,
+      moreCursor: 'c1',
+      requestRepaint: repaint,
+      density: 'dense',
+    });
     expect(paintViewport(picker)).toContain('↓ 加载更早…');
     picker.handleEvent(k('down')); // 触发（在飞）
     expect(rig.calls).toEqual(['c1']);
@@ -1352,7 +1367,7 @@ describe('SessionPicker 分页加载（续页拉）', () => {
 
   it('回执 append 去重（既有 id 不双入）+ moreCursor 更新后二次触发走新位', async () => {
     const rig = deferredPage();
-    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1' });
+    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1', density: 'dense' });
     paintViewport(picker);
     picker.handleEvent(k('down'));
     rig.settle({
@@ -1372,7 +1387,7 @@ describe('SessionPicker 分页加载（续页拉）', () => {
 
   it('在飞单飞锁：回执落位前再按键不双发', () => {
     const rig = deferredPage();
-    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1' });
+    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1', density: 'dense' });
     paintViewport(picker);
     picker.handleEvent(k('down'));
     picker.handleEvent(k('down')); // 在飞再按键
@@ -1380,18 +1395,18 @@ describe('SessionPicker 分页加载（续页拉）', () => {
     expect(rig.calls).toEqual(['c1']);
   });
 
-  it('搜索态不触发（过滤表是窗内子集——全表分页与过滤正交）', () => {
+  it('R175 翻档：搜索态有命中时不盲目触发续页；搜索零命中自动触发续页（查询 token 制）', () => {
     const rig = deferredPage();
-    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1' });
+    const { picker } = makePicker(many, { onLoadMore: rig.onLoadMore, moreCursor: 'c1', density: 'dense' });
     paintViewport(picker);
-    picker.handleEvent(k('/')); // R10：'/' 归 query——进搜索态（'/' 零命中）
-    picker.handleEvent(k('down')); // 导航经 moveCursor 但搜索态门挡
-    picker.handleEvent(k('end'));
+    picker.handleEvent(k('0')); // '会话0' 命中（非零命中）→ 不触发搜索续页
     expect(rig.calls).toEqual([]);
+    picker.handleEvent(k('/')); // '0/' 零命中 → 自动触发续页
+    expect(rig.calls).toEqual(['c1']);
   });
 
   it('注入缺席零占位零触发（现状锁）+ 标题行截断尾注保留', () => {
-    const { picker } = makePicker(many, { totalCount: 20 });
+    const { picker } = makePicker(many, { totalCount: 20, density: 'dense' });
     expect(picker.measure(60)).toBe(7 + 12); // 无占位行（现状原高）
     const text = paintViewport(picker);
     expect(text).not.toContain('加载更早');
@@ -1425,7 +1440,7 @@ describe('SessionPicker 归档与视图切换（53 轮件 B——位翻非删行
   const archivedRows = [row({ id: 'ar-x-00000000', title: '旧档' }), row({ id: 'ar-y-00000000', title: '老档' })];
 
   /** 全屏读（本 describe 内单源） */
-  function paint(picker: SessionPicker, width = 70, height = 10): string {
+  function paint(picker: SessionPicker, width = 70, height = 14): string {
     const grid = new CellGrid(width, height);
     picker.render(grid, { row: 0, col: 0, width, height });
     const lines: string[] = [];
@@ -1727,7 +1742,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
   };
 
   it('锚顶：无上边行、下边行「↓ N 更多」dim——条目+边行实占恰满视口', () => {
-    const { picker } = makePicker(many);
+    const { picker } = makePicker(many, { density: 'dense' });
     const lines = paintLines(picker); // 视口 4：3 条目 + 下边行
     expect(lines[LIST]).toContain('行0'); // 首条目贴视口顶
     expect(lines[LIST + 1]).toContain('行1');
@@ -1741,7 +1756,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
   });
 
   it('中部：上/下双边行 + 光标行夹在中间恒可见（指示行不遮在选行）', () => {
-    const { picker } = makePicker(many);
+    const { picker } = makePicker(many, { density: 'dense' });
     paintLines(picker); // 先渲染定窗（首渲染前击键以陈窗高 1 夹取——theme-picker 中部档同序律）
     picker.handleEvent(k('down'));
     picker.handleEvent(k('down'));
@@ -1756,20 +1771,20 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
     expect(lines[LIST + 3]).toBe('↓ 6 更多');
   });
 
-  it('到底：上边行「↑ N 更多」、下边行撤（窗贴尾——尾行后零残行）', () => {
-    const { picker } = makePicker(many);
+  it('到底：上边行「↑ N 更多」、下边行撤（窗贴尾——R174 变高窗回填：尾行贴窗底零空窗残行）', () => {
+    const { picker } = makePicker(many, { density: 'dense' });
     picker.handleEvent(k('end')); // 光标 11
     const lines = paintLines(picker);
-    expect(lines[LIST]).toBe('↑ 10 更多');
-    expect(lines[LIST + 1]).toContain('行10');
-    expect(lines[LIST + 2]).toContain('›');
-    expect(lines[LIST + 2]).toContain('行11');
-    expect(lines[LIST + 3]).toBe(''); // 贴尾无下边行（offset 10 + cap 3 已越尾——空行如实）
+    expect(lines[LIST]).toBe('↑ 9 更多'); // 回填：视口 4 = 上边行 + 行9/10/11 恰满
+    expect(lines[LIST + 1]).toContain('行9');
+    expect(lines[LIST + 2]).toContain('行10');
+    expect(lines[LIST + 3]).toContain('›');
+    expect(lines[LIST + 3]).toContain('行11');
   });
 
   it('不足视口：清单全显零边行（原形——「更多」词零出现）', () => {
     const three = [row({ id: 'fit-a-00000000', title: '甲' }), row({ id: 'fit-b-00000000', title: '乙' })];
-    const { picker } = makePicker(three);
+    const { picker } = makePicker(three, { density: 'dense' });
     const lines = paintLines(picker); // 视口 4 > 2 行——全显
     expect(lines[LIST]).toContain('甲');
     expect(lines[LIST + 1]).toContain('乙');
@@ -1777,7 +1792,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
   });
 
   it('矮窗：视口 <3 行零边行（12 行集溢出但不立——既有矮窗形零漂；极矮终端 <7 收缩形）', () => {
-    const { picker } = makePicker(many);
+    const { picker } = makePicker(many, { density: 'dense' });
     const lines = paintLines(picker, 60, 4); // 视口 2（标题 + 2 行 + 单行键面）
     expect(lines[1]).toContain('行0');
     expect(lines[2]).toContain('行1');
@@ -1812,7 +1827,7 @@ describe('SessionPicker 视口溢出指示与位置读数（39 池 P4 件）', (
     ]);
     searching.handleEvent({ kind: 'text', text: 'zzz' }); // 零命中
     const lines = paintLines(searching, 60, 11);
-    expect(lines[LIST]).toContain('（无匹配会话）');
+    expect(lines[LIST]).toContain('无匹配会话');
     expect(lines[SEP]).not.toMatch(/\d\/\d+$/); // 零命中零读数（整宽分隔线）
   });
 
@@ -1862,25 +1877,25 @@ describe('SessionPicker 五段纵向布局与工具栏（R34——07 §4.1 L220 
     '过滤: 当前目录  仓库  全部    状态: 活跃  已归档    排序: 最近活动  创建时间    来源: 人面  全部来源';
 
   it('高 30：标题 / 空 / 工具栏 / 空 / 搜索 / 空 / 列表 / 分隔线 + 两行键位 + 末空行——固定 chrome 7 行（修前红：旧版「头行 + 清单 + 单行底行」三段形）', () => {
-    const { picker } = makePicker(rows8, { onReload: async () => reloadPage });
+    const { picker } = makePicker(rows8, { onReload: async () => reloadPage, density: 'dense' });
     const lines = paintAll(picker, 100, 30);
-    expect(lines[0]).toBe('切换会话'); // ① 标题行（粗体动作题）
-    expect(lines[1]).toBe(''); // 装饰空行（gaps=3）
-    expect(lines[2]).toBe(TOOLBAR_FULL_NO_REPO); // ② 工具栏行（控件间 4 空格、值间 2 空格——codex 同形）
+    expect(lines[0]).toBe('切换会话');
+    expect(lines[1]).toBe('');
+    expect(lines[2]).toBe(TOOLBAR_FULL_NO_REPO);
     expect(lines[3]).toBe('');
-    expect(lines[4]).toBe('输入以搜索'); // ③ 搜索行
+    expect(lines[4]).toBe('输入以搜索');
     expect(lines[5]).toBe('');
-    expect(lines[6]).toContain('›'); // ④ 列表首行（光标）
+    expect(lines[6]).toContain('›');
     for (let i = 0; i < 8; i++) expect(lines[6 + i]).toContain(`条${i}`);
-    expect(lines[26]).toMatch(/^─+ 1\/8$/); // ⑤ 分隔线 + 右缘读数
-    expect(lines[27]).toContain('enter 切换'); // < 120 → 紧凑档
-    expect(lines[28]).toBe('↑↓ 移动');
-    expect(lines[29]).toBe(''); // 页脚第 4 行空（codex footer Length(4) 同形）
+    expect(lines[26]).toMatch(/^─+ 1\/8$/);
+    expect(lines[27]).toContain('enter 切换');
+    expect(lines[28]).toContain('↑↓ 移动');
+    expect(lines[29]).toBe('');
   });
 
   it('装饰空行随高度让位（让位律——空行先于列表收缩）：高 16 空行 3 / 15 → 2 / 14 → 1 / 13 → 0，列表恒 6', () => {
     const rows6 = rows8.slice(0, 6);
-    const { picker } = makePicker(rows6);
+    const { picker } = makePicker(rows6, { density: 'dense' });
     const at = (h: number): string[] => paintAll(picker, 60, h);
     // gaps=3：标题 | 空 | 工具栏 | 空 | 搜索 | 空 | 列表 6（6..11）| 分隔线 12
     expect(at(16).slice(0, 6)).toEqual(['切换会话', '', '', '', '输入以搜索', '']);
@@ -1905,7 +1920,7 @@ describe('SessionPicker 五段纵向布局与工具栏（R34——07 §4.1 L220 
   });
 
   it('矮终端（≤7）：标题 + 列表 + 单行键面收缩形；高 2 零键面', () => {
-    const { picker } = makePicker(rows8.slice(0, 3));
+    const { picker } = makePicker(rows8.slice(0, 3), { density: 'dense' });
     const five = paintAll(picker, 60, 5);
     expect(five[0]).toBe('切换会话');
     expect(five[1]).toContain('条0');
@@ -1917,7 +1932,7 @@ describe('SessionPicker 五段纵向布局与工具栏（R34——07 §4.1 L220 
   });
 
   it('M5 高 7 不盲屏：height ≤ 固定 chrome 行数进紧凑让位分支——列表 ≥ 1 行（修前红：高 7 列表 0 行）', () => {
-    const { picker } = makePicker(rows8.slice(0, 3));
+    const { picker } = makePicker(rows8.slice(0, 3), { density: 'dense' });
     const seven = paintAll(picker, 60, 7);
     expect(seven[0]).toBe('切换会话');
     expect(seven[1]).toContain('条0'); // 列表起行随紧凑分支上移（修前：行 1 为工具栏、列表 0 行）
@@ -1931,40 +1946,31 @@ describe('SessionPicker 五段纵向布局与工具栏（R34——07 §4.1 L220 
     expect(eight[4]).toMatch(/^─+/);
   });
 
-  it('预览区 / 占位行让位律：装饰空行先让 → 预览区按余量截 → 占位行后让 → 列表保底 6', async () => {
+  it('占位行与行内展开让位律（R174 翻档：装饰空行先让 → 占位行保底 6 之外 → 高 13 占位让位）', async () => {
     const lines6 = Array.from({ length: 6 }, (_, i) => ({ speaker: 'user' as const, text: `预${i}` }));
     const { picker } = makePicker(rows8.slice(0, 6), {
       onPreview: () => Promise.resolve(lines6),
       onLoadMore: () => Promise.resolve({ rows: [], nextCursor: null }),
       moreCursor: 'c1',
+      density: 'dense',
     });
-    picker.handleEvent(k('e', { ctrl: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-    // 高 20：base 13 → 占位 1 + 预览 6（1 空 + 5 行，按余量截）→ 空行 0 → 列表 6
-    const tall = paintAll(picker, 60, 20);
-    expect(tall[1]).toBe(''); // 无控件工具栏位
-    expect(tall[2]).toBe('输入以搜索');
-    expect(tall[3]).toContain('条0'); // 列表 3..8 保底 6
-    expect(tall[8]).toContain('条5');
-    expect(tall[9]).toBe('↓ 加载更早…'); // 占位行
-    expect(tall[10]).toBe(''); // 预览空行分隔
-    expect(tall[11]).toBe('› 预0');
-    expect(tall[15]).toBe('› 预4'); // 预览截 5 行
-    expect(tall[16]).toMatch(/^─+ 1\/6$/);
-    // 高 14：base 7 → 占位 1 → 预览余 0 整体让位 → 空行 0 → 列表 6
     const short = paintAll(picker, 60, 14);
     expect(short[3]).toContain('条0');
     expect(short[8]).toContain('条5');
-    expect(short[9]).toBe('↓ 加载更早…'); // 占位行保留（预览先让）
+    expect(short[9]).toBe('↓ 加载更早…');
     expect(short[10]).toMatch(/^─+ 1\/6$/);
-    expect(short.join('\n')).not.toContain('预0');
-    // 高 13：base 6 → 占位亦让位 → 列表 6 贴分隔线
     const min = paintAll(picker, 60, 13);
     expect(min[3]).toContain('条0');
     expect(min[8]).toContain('条5');
     expect(min[9]).toMatch(/^─+ 1\/6$/);
     expect(min.join('\n')).not.toContain('加载更早');
+    picker.handleEvent(k('e', { ctrl: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const tall = paintAll(picker, 60, 26).join('\n');
+    expect(tall).toContain('│ Session:');
+    expect(tall).toContain('› 预0');
+    expect(tall).toContain('↓ 加载更早…');
   });
 
   it('工具栏控件在场律：onReload 在场四控件齐现（R185 起缺省 Cwd + 来源居末）、聚焦控件 accent bold；Repo 可用时渲染「仓库」值；onReload 缺席只剩 Status（onSwitchView 在场）；两注入缺席空行不虚报', () => {
@@ -2250,8 +2256,9 @@ describe('SessionPicker 五段纵向布局与工具栏（R34——07 §4.1 L220 
         }),
       moreCursor: 'c-old',
       onReload: async () => ({ rows: freshRows, nextCursor: 'c-new', total: 20 }),
+      density: 'dense',
     });
-    paintAll(picker, 60, 18); // 写 viewportHeight=7（距底 5 ≤ 阈值）
+    paintAll(picker, 60, 19); // 高 19 列表区 8 行，扣除下溢出边行后可见 7 条（距底 12-7=5 ≤ 阈值）
     picker.handleEvent(k('down')); // 发起 maybeLoadMore（epoch 0 在飞）
     picker.handleEvent(k('right')); // 切 Filter → 触发 onReload（epoch 递增并落位 freshRows）
     await Promise.resolve();
@@ -2324,6 +2331,7 @@ describe('加载位转轮（R21——续页拉 / 预览拉在飞占位前缀 bra
       moreCursor: 'c1',
       now: clock.now,
       scheduleFrame: schedule,
+      density: 'dense',
     });
     paint(picker); // viewportHeight 回写
     picker.handleEvent(k('down')); // 触发续页拉（在飞）
@@ -2382,6 +2390,7 @@ describe('加载位转轮（R21——续页拉 / 预览拉在飞占位前缀 bra
       now: clock.now,
       animationsEnabled: false,
       scheduleFrame: schedule,
+      density: 'dense',
     });
     paint(picker);
     picker.handleEvent(k('down'));
@@ -2392,10 +2401,476 @@ describe('加载位转轮（R21——续页拉 / 预览拉在飞占位前缀 bra
   });
 
   it('帧请求柄缺席（未接线装配 / 测试缺省）：字形照常首帧、零调度零抛', () => {
-    const { picker } = makePicker(many, { onLoadMore: () => new Promise(() => {}), moreCursor: 'c1' });
+    const { picker } = makePicker(many, {
+      onLoadMore: () => new Promise(() => {}),
+      moreCursor: 'c1',
+      density: 'dense',
+    });
     paint(picker);
     picker.handleEvent(k('down'));
     expect(() => paint(picker)).not.toThrow();
     expect(paint(picker).text).toContain('⠋ 加载中…');
+  });
+});
+
+describe('R174 会话卡片元数据行、ctrl+e 展开详情块、dense 紧凑视图与 show_cwd（07 §4.1 L220/L222/L230 翻档）', () => {
+  const renderAll = (picker: SessionPicker, width = 90, height = 22) => {
+    const grid = new CellGrid(width, height);
+    picker.render(grid, { row: 0, col: 0, width, height });
+    const rows: string[] = [];
+    for (let r = 0; r < height; r++) rows.push(readRow(grid, r, width));
+    return { grid, rows, text: rows.join('\n') };
+  };
+
+  it('normal 两行卡片：元数据行 = 12 宽相对时 + ⌁ 全路径 home 相对形 + ⎇ 分支；非 git 目录斜体 no branch；窄宽折多行', () => {
+    const now = stamp(10, 35);
+    const picker = new SessionPicker({
+      sessions: [
+        row({
+          id: 'aaa111111111',
+          title: '修补架构',
+          workspaceRoot: '/Users/demo/code/berry-agent',
+          branch: 'feat/r174',
+          updatedAt: stamp(10, 30),
+          createdAt: stamp(9, 0),
+        }),
+        row({
+          id: 'bbb222222222',
+          title: '非仓目录',
+          workspaceRoot: '/tmp/plain',
+          updatedAt: stamp(10, 20),
+        }),
+      ],
+      onSelect: () => {},
+      onExit: () => {},
+      nowMs: now,
+      homeDir: '/Users/demo',
+      initialQuery: { scope: 'all', originScope: 'interactive' },
+    });
+    const wide = renderAll(picker, 90, 22);
+    expect(wide.text).toContain('修补架构');
+    expect(wide.text).toContain('⌁ ~/code/berry-agent');
+    expect(wide.text).toContain('⎇ feat/r174');
+    expect(wide.text).toContain('⎇ no branch');
+    // no branch 段带 italic 样式
+    const nbRowIdx = wide.rows.findIndex((l) => l.includes('no branch'));
+    expect(nbRowIdx).toBeGreaterThanOrEqual(0);
+    const nbCol = stringWidth(wide.rows[nbRowIdx]!.slice(0, wide.rows[nbRowIdx]!.indexOf('no branch')));
+    expect(wide.grid.getCell(nbRowIdx, nbCol)?.style.italic).toBe(true);
+    // 窄宽（36 列）：三者放不下按段序折成多行，仍含日期与分支
+    const narrow = renderAll(picker, 36, 22);
+    expect(narrow.text).toContain('5 分钟前');
+    expect(narrow.text).toContain('⎇ feat/r174');
+  });
+
+  it('show_cwd 律：Filter=cwd 时目录 = 过滤目录省略目录段；linked worktree 目录（≠ 过滤目录）与 Filter=all 保留目录段', () => {
+    const now = stamp(10, 35);
+    const picker = new SessionPicker({
+      sessions: [
+        row({ id: 'same11111111', title: '同目录', workspaceRoot: '/Users/demo/repo', branch: 'main', updatedAt: now }),
+        row({
+          id: 'wt2222222222',
+          title: 'worktree',
+          workspaceRoot: '/Users/demo/repo-wt',
+          branch: 'wt-1',
+          updatedAt: now,
+        }),
+      ],
+      onSelect: () => {},
+      onExit: () => {},
+      nowMs: now,
+      homeDir: '/Users/demo',
+      filterWorkspaceRoot: '/Users/demo/repo',
+      initialQuery: { scope: 'cwd', originScope: 'interactive' },
+    });
+    const frame = renderAll(picker, 90, 22);
+    expect(frame.text).not.toContain('⌁ ~/repo  ');
+    expect(frame.text).toContain('⌁ ~/repo-wt');
+  });
+
+  it('ctrl+e 行内展开详情块（替换元数据行）：Session/Created/Updated/Directory/Branch 五行 + Conversation 树形预览 + assistant markdown 多行折行；再按收起', async () => {
+    const now = stamp(10, 35);
+    const onPreview = vi.fn(async () => [
+      { speaker: 'user' as const, text: '列一下方案' },
+      { speaker: 'assistant' as const, text: '- **要点一**\n- 要点二' },
+    ]);
+    const picker = new SessionPicker({
+      sessions: [
+        row({
+          id: 'exp111111111',
+          title: '展开测试',
+          workspaceRoot: '/Users/demo/proj',
+          branch: 'dev',
+          createdAt: stamp(9, 0),
+          updatedAt: stamp(10, 30),
+        }),
+      ],
+      onSelect: () => {},
+      onExit: () => {},
+      onPreview,
+      nowMs: now,
+      homeDir: '/Users/demo',
+    });
+    picker.handleEvent(k('e', { ctrl: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const expanded = renderAll(picker, 90, 24);
+    expect(expanded.text).toContain('⌄'); // 选中且展开标记
+    expect(expanded.text).toContain('│ Session:');
+    expect(expanded.text).toContain('展开测试 (exp111111111)');
+    expect(expanded.text).toContain('│ Created:');
+    expect(expanded.text).toContain('│ Updated:');
+    expect(expanded.text).toContain('│ Directory:');
+    expect(expanded.text).toContain('│ Branch:');
+    expect(expanded.text).toContain('│ Conversation:');
+    expect(expanded.text).toContain('列一下方案');
+    expect(expanded.text).toContain('要点一');
+    expect(expanded.text).toContain('要点二');
+    expect(expanded.text).toContain('└ ');
+    // 再按 ctrl+e 收起
+    picker.handleEvent(k('e', { ctrl: true }));
+    const collapsed = renderAll(picker, 90, 24);
+    expect(collapsed.text).not.toContain('│ Session:');
+  });
+
+  it('dense 紧凑视图（ctrl+o 切换）：行形 `› <相对时 pad 12> <标题>` 无目录/分支；持久化回调失败 → 搜索行位内联错误「无法切换视图」', async () => {
+    const now = stamp(10, 35);
+    const onDensityChange = vi.fn(async () => false);
+    const picker = new SessionPicker({
+      sessions: [
+        row({
+          id: 'den111111111',
+          title: '紧凑项',
+          workspaceRoot: '/Users/demo/proj',
+          branch: 'dev',
+          updatedAt: stamp(10, 30),
+        }),
+      ],
+      onSelect: () => {},
+      onExit: () => {},
+      nowMs: now,
+      homeDir: '/Users/demo',
+      density: 'normal',
+      onDensityChange,
+    });
+    // 按 ctrl+o 切换为 dense
+    picker.handleEvent(k('o', { ctrl: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDensityChange).toHaveBeenCalledWith('dense');
+    const denseFrame = renderAll(picker, 80, 18);
+    expect(denseFrame.text).toMatch(/› 5 分钟前\s+紧凑项/);
+    expect(denseFrame.text).not.toContain('⌁');
+    expect(denseFrame.text).not.toContain('⎇ dev');
+    expect(denseFrame.text).toContain('无法切换视图'); // 写盘失败内联错误行
+    // 任意下一按键清除内联错误行
+    picker.handleEvent(k('down'));
+    expect(renderAll(picker, 80, 18).text).not.toContain('无法切换视图');
+  });
+});
+
+describe('R175 搜索零命中续页、PgDn 挂目标、视口自动补页、内联错误行与损坏标（07 §4.1 L220/L244/L306）', () => {
+  const renderAll = (picker: SessionPicker, width = 80, height = 22) => {
+    const grid = new CellGrid(width, height);
+    picker.render(grid, { row: 0, col: 0, width, height });
+    const rows: string[] = [];
+    for (let r = 0; r < height; r++) rows.push(readRow(grid, r, width));
+    return { grid, rows, text: rows.join('\n') };
+  };
+
+  it('搜索零命中带 query token 续页：翻到命中即停；旧 token 迟到回包丢弃；全翻完零命中显三态空态', async () => {
+    let resolveFirst!: (v: { rows: UiSessionSummary[]; nextCursor: string | null }) => void;
+    const onLoadMore = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ rows: UiSessionSummary[]; nextCursor: string | null }>((r) => {
+            resolveFirst = r;
+          }),
+      )
+      .mockResolvedValueOnce({
+        rows: [row({ id: 'hit222222222', title: 'needle-target' })],
+        nextCursor: null,
+      });
+    const picker = new SessionPicker({
+      sessions: [row({ id: 'old111111111', title: '无关会话' })],
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore,
+      moreCursor: 'c1',
+    });
+    // 输入 'z' → 零命中触发搜索续页，渲染空态为「搜索中…」
+    picker.handleEvent(k('z'));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(renderAll(picker).text).toContain('搜索中…');
+    // 在第一发未回包前改成搜 'needle' → token 递增，触发新一轮续页
+    picker.handleEvent(k('backspace'));
+    for (const ch of 'needle') picker.handleEvent(k(ch));
+    // 第一发旧 token 迟到回包：被丢弃不污染结果
+    resolveFirst({ rows: [row({ id: 'stale0000000', title: 'stale-row' })], nextCursor: 'c2' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const afterHit = renderAll(picker);
+    expect(afterHit.text).toContain('needle-target');
+    // 再输不存在词：翻完后显「无匹配会话——已搜完全部」
+    picker.handleEvent(k('x'));
+    expect(renderAll(picker).text).toContain('无匹配会话——已搜完全部');
+  });
+
+  it('PgDn 越界挂目标：落位超已载末行触发续页，回包后自动补步到目标', async () => {
+    const page1 = Array.from({ length: 6 }, (_, i) => row({ id: `p1-${i}-000000`, title: `会话${i}` }));
+    const page2 = Array.from({ length: 6 }, (_, i) => row({ id: `p2-${i}-000000`, title: `会话${i + 6}` }));
+    const onLoadMore = vi.fn(async () => ({ rows: page2, nextCursor: null }));
+    const onSelect = vi.fn();
+    const picker = new SessionPicker({
+      sessions: page1,
+      onSelect,
+      onExit: () => {},
+      onLoadMore,
+      moreCursor: 'c1',
+      density: 'dense',
+    });
+    // height=13 → 固定铬 7 → listRows=6（6 条 dense 恰满窗、无溢出边行，visibleCardCapacity=6）
+    // cursor=3，PgDn 步进 6 → target=9 >= 6 → 停末行并挂目标触发续页，回包后落 index 9 (page2[3])
+    renderAll(picker, 80, 13);
+    picker.handleEvent(k('down'));
+    picker.handleEvent(k('down'));
+    picker.handleEvent(k('down'));
+    picker.handleEvent(k('pagedown'));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('p2-3-000000'); // index 9 = page2[3]
+  });
+
+  it('视口未填满自动补页（帽 3 页）+ 续页失败内联错误「无法加载更多会话」且清 moreCursor 不再重试', async () => {
+    let calls = 0;
+    const onLoadMore = vi.fn(async () => {
+      calls += 1;
+      return { rows: [row({ id: `auto-${calls}-0000`, title: `自动${calls}` })], nextCursor: `c${calls + 1}` };
+    });
+    const picker = new SessionPicker({
+      sessions: [row({ id: 'init-0000000', title: '初始' })],
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore,
+      moreCursor: 'c1',
+      density: 'dense',
+    });
+    for (let i = 0; i < 6; i++) {
+      renderAll(picker, 80, 26); // 列表区充裕，一直未填满
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(calls).toBe(3); // 帽 3 页停
+
+    // 续页 reject → 内联错误「无法加载更多会话」+ 下一按键清除
+    const failPicker = new SessionPicker({
+      sessions: [row({ id: 'f1-00000000', title: '甲' })],
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore: async () => {
+        throw new Error('磁盘只读');
+      },
+      moreCursor: 'c1',
+      density: 'dense',
+    });
+    renderAll(failPicker, 80, 20);
+    await Promise.resolve();
+    await Promise.resolve();
+    const errFrame = renderAll(failPicker, 80, 20);
+    expect(errFrame.text).toContain('无法加载更多会话');
+    failPicker.handleEvent(k('down'));
+    expect(renderAll(failPicker, 80, 20).text).not.toContain('无法加载更多会话');
+  });
+
+  it('R175 sessions-082 损坏标：corrupted=true 行显 dim「已损坏」标不移除；R183 裸 d/a/s 归搜索输入不触发删除/归档/切视图', () => {
+    const onDelete = vi.fn(async () => ({ status: 'deleted' as const }));
+    const onArchive = vi.fn(async () => ({ status: 'archived' as const }));
+    const onSwitchView = vi.fn(async () => ({ rows: [], nextCursor: null, total: 0 }));
+    const picker = new SessionPicker({
+      sessions: [row({ id: 'bad111111111', title: '坏会话', corrupted: true })],
+      onSelect: () => {},
+      onExit: () => {},
+      onDelete,
+      onArchive,
+      onSwitchView,
+    });
+    const frame = renderAll(picker, 80, 18);
+    expect(frame.text).toContain('坏会话');
+    expect(frame.text).toContain('已损坏');
+    // R183：列表态裸 d / a / s 全部归搜索输入，不触发删除/归档/视图切换
+    picker.handleEvent(k('d'));
+    picker.handleEvent(k('a'));
+    picker.handleEvent(k('s'));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onArchive).not.toHaveBeenCalled();
+    expect(onSwitchView).not.toHaveBeenCalled();
+    expect(renderAll(picker, 80, 18).text).toContain('搜索: das');
+  });
+
+  it('[丙 M2] R175 搜索扫描帽 1000 双分支：有 moreCursor 返「已搜前 1000 条，可能还有」；无 moreCursor 返「已搜完全部 1000 条」', () => {
+    const thousand = Array.from({ length: 1000 }, (_, i) => row({ id: `cap-${i}-000000`, title: `记录${i}` }));
+    // 分支 1：已满 1000 条且 moreCursor !== null（非加载中）→ 停在扫描帽，不得永显「搜索中…」
+    const capped = new SessionPicker({
+      sessions: thousand,
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      moreCursor: 'c-more',
+      density: 'dense',
+    });
+    capped.handleEvent(k('z')); // 零命中，已达 SEARCH_SCAN_CAP，不再拉页
+    const cappedText = renderAll(capped, 80, 18).text;
+    expect(cappedText).toContain('无匹配会话——已搜前 1000 条，可能还有');
+    expect(cappedText).not.toContain('搜索中…');
+
+    // 分支 2：恰 1000 条但 moreCursor === null（已全库扫完）→ 返「已搜完全部 1000 条」，不误报「可能还有」
+    const exhausted = new SessionPicker({
+      sessions: thousand,
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      moreCursor: null,
+      density: 'dense',
+    });
+    exhausted.handleEvent(k('z'));
+    const exhaustedText = renderAll(exhausted, 80, 18).text;
+    expect(exhaustedText).toContain('无匹配会话——已搜完全部 1000 条');
+    expect(exhaustedText).not.toContain('可能还有');
+  });
+
+  it('[丙 M3] R157 listActionOf 接入：ctrl+n/ctrl+p 移焦（裸 j/k 留搜索 query）+ ctrl+h/ctrl+l 切换工具栏控件值', async () => {
+    const items = [
+      row({ id: 'nav-0-000000', title: '甲' }),
+      row({ id: 'nav-1-000000', title: '乙' }),
+      row({ id: 'nav-2-000000', title: '丙' }),
+    ];
+    const reloads: UiSessionListQuery[] = [];
+    const onSelect = vi.fn();
+    const picker = new SessionPicker({
+      sessions: items,
+      onSelect,
+      onExit: () => {},
+      onReload: async (q) => {
+        reloads.push(q);
+        return { rows: items, nextCursor: null, total: items.length };
+      },
+      density: 'dense',
+    });
+    renderAll(picker, 100, 20);
+    // ctrl+n 下移两步 → 丙；ctrl+p 上移一步 → 乙
+    picker.handleEvent(k('n', { ctrl: true }));
+    picker.handleEvent(k('n', { ctrl: true }));
+    picker.handleEvent(k('p', { ctrl: true }));
+    // ctrl+l / ctrl+h 切换工具栏聚焦控件（缺省 Filter: cwd ↔ all）
+    picker.handleEvent(k('l', { ctrl: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reloads[0]?.scope).toBe('all');
+    picker.handleEvent(k('h', { ctrl: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reloads[1]?.scope).toBe('cwd');
+    // 裸 j / k 仍进搜索 query，不挪动光标
+    picker.handleEvent(k('j'));
+    picker.handleEvent(k('k'));
+    expect(renderAll(picker, 100, 20).text).toContain('搜索: jk');
+    // 清空搜索后用 ctrl+n 下移到乙并回车确认选定
+    picker.handleEvent(k('escape'));
+    picker.handleEvent(k('n', { ctrl: true }));
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('nav-1-000000');
+  });
+
+  it('[丙 M7] R174/R175 变高卡片 PgDn/PgUp 按实际可见卡片数步进：80×24 normal 首屏 6 张按 PgDn 精确落第 6 张（不跳 6..13）', () => {
+    const twenty = Array.from({ length: 20 }, (_, i) =>
+      row({ id: `card-${String(i).padStart(2, '0')}-0000`, title: `卡片${i}` }),
+    );
+    const onSelect = vi.fn();
+    const picker = new SessionPicker({
+      sessions: twenty,
+      onSelect,
+      onExit: () => {},
+      density: 'normal',
+    });
+    // 80×24：chrome 7 + gaps 3 = 10 → listRows = 14；有下溢出边行留 1 行 → 可用 13 行 → 两行卡片首屏 6 张（0..5）
+    const firstFrame = renderAll(picker, 80, 24);
+    expect(firstFrame.text).toContain('卡片0');
+    expect(firstFrame.text).toContain('卡片5');
+    expect(firstFrame.text).not.toContain('卡片6');
+    // PgDn 精确落到索引 6（不按 viewportHeight=14 跳到 14 越过 6..13）
+    picker.handleEvent(k('pagedown'));
+    const afterPgDn = renderAll(picker, 80, 24);
+    expect(afterPgDn.text).toContain('7/20');
+    // PgUp 精确回退到索引 0
+    picker.handleEvent(k('pageup'));
+    expect(renderAll(picker, 80, 24).text).toContain('1/20');
+    // 再按一次 PgDn 并回车确认选定 card-06-0000
+    picker.handleEvent(k('pagedown'));
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('card-06-0000');
+  });
+
+  it('[丙 M7] R175 变高卡片近底预取按窗口尾下标 lastWindowEnd 判定（12 张 normal 卡片首屏仅 3 张时不误触发预取）', () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => row({ id: `nv-${i}-000000`, title: `卡片${i}` }));
+    const onLoadMore = vi.fn(async () => ({ rows: [], nextCursor: null }));
+    const picker = new SessionPicker({
+      sessions: twelve,
+      onSelect: () => {},
+      onExit: () => {},
+      onLoadMore,
+      moreCursor: 'c1',
+      density: 'normal',
+    });
+    // 60×18：listRows=7，下溢出边行占 1 行 → 可用 6 行 → 仅显 3 张两行卡片（win.end=3，距底 12-3=9 > 5）
+    renderAll(picker, 60, 18);
+    picker.handleEvent(k('down'));
+    expect(onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('[丙 M8] R157/S04 粘贴追加到非空查询补空格（foo + paste "bar" → "foo bar"；尾已有空格不双补）', () => {
+    const picker = new SessionPicker({
+      sessions: [row({ id: 'ps1-00000000', title: 'foo bar baz' })],
+      onSelect: () => {},
+      onExit: () => {},
+    });
+    for (const ch of 'foo') picker.handleEvent(k(ch));
+    picker.handleEvent({ kind: 'paste', text: '  bar\n' });
+    expect(renderAll(picker, 80, 18).text).toContain('搜索: foo bar');
+    // 末尾已有空格时不再双补
+    picker.handleEvent(k('space'));
+    picker.handleEvent({ kind: 'paste', text: 'baz' });
+    expect(renderAll(picker, 80, 18).text).toContain('搜索: foo bar baz');
+    // 纯空白粘贴不补尾空格
+    picker.handleEvent({ kind: 'paste', text: '   \n\t ' });
+    expect(renderAll(picker, 80, 18).text).toContain('搜索: foo bar baz');
+    expect(renderAll(picker, 80, 18).text).not.toContain('搜索: foo bar baz ');
+  });
+
+  it('[丙 N9] detailLines 纯量高不触发 scheduleFrame；仅 renderSession 实际写出加载行时调度帧', () => {
+    const scheduleFrame = vi.fn();
+    const picker = new SessionPicker({
+      sessions: [row({ id: 'ld1-00000000', title: '加载中会话' })],
+      onSelect: () => {},
+      onExit: () => {},
+      onPreview: () => new Promise(() => {}), // 保持 loading 态
+      now: () => 1000,
+      animationsEnabled: true,
+      scheduleFrame,
+    });
+    // 展开首行进入 loading 态
+    picker.handleEvent(k('e', { ctrl: true }));
+    scheduleFrame.mockClear();
+    // 纯量高 measure() 不得有 scheduleFrame 副作用
+    picker.measure(80);
+    expect(scheduleFrame).not.toHaveBeenCalled();
+    // 极矮视口（加载行被截断未写出）亦不得触发 scheduleFrame
+    renderAll(picker, 80, 5);
+    expect(scheduleFrame).not.toHaveBeenCalled();
+    // 足够高的视口实际写出加载行 → 触发一次 scheduleFrame
+    renderAll(picker, 80, 24);
+    expect(scheduleFrame).toHaveBeenCalledTimes(1);
   });
 });

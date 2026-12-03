@@ -376,3 +376,19 @@ export function rehydrateImageRefsForLlm(message: Message, store: AttachmentStor
   }
   return { ...message, content: out } as Message;
 }
+
+/**
+ * 工具结果结构化块线边界归一（R119——03 §10.1 L937 配套）：上游 pi-ai 只接受
+ * `text` / `image` 两形 toolResult 块，MCP 桥透传的 `audio` / `resource` /
+ * `resource_link` 与未知结构化块在 convertToLlm 单点折为 JSON 文本送模型
+ * （不改 durable 与 TUI 呈现层原块，模型拿到完整原文而非 TUI 占位摘要）。
+ * 仅含 text / image 的消息零分配直返。
+ */
+export function normalizeToolResultForLlm(message: Message): Message {
+  if (message.role !== 'toolResult') return message;
+  if (message.content.every((block) => block.type === 'text' || block.type === 'image')) return message;
+  const out: (TextContent | ImageContent)[] = message.content.map((block) =>
+    block.type === 'text' || block.type === 'image' ? block : { type: 'text', text: JSON.stringify(block) },
+  );
+  return { ...message, content: out } as Message;
+}

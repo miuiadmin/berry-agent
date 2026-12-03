@@ -23,7 +23,7 @@
  * 窄面注入律（词面独立律——结构兼容 persist Store 凭证方法子集四法，
  * compat 互证归本件测试）：本件 DAG 无 host 边，宿主装配位传真身。
  */
-import { BaseError } from '../../src/contracts/index.js';
+import { BaseError, parseCommandArgs } from '../../src/contracts/index.js';
 import { HOST_NAMESPACE, isPluginNamespace, type CredentialMeta } from './types.js';
 import type { CredentialChangedPayload } from './secrets.js';
 
@@ -90,42 +90,52 @@ export interface CredentialsCommandResult {
 }
 
 /**
+ * 从原始实参串剥去首个子动词词（R68 D-4）：按前导空白 + 首词（未在引号内的空白
+ * 为止）+ 后续空白安全切片，保留余串中的原始引号形态供 `parseCommandArgs` 严格切词；
+ * 若首词自身携带未闭合引号则原样返还，让 `parseCommandArgs` 命中 `unclosed-quote`。
+ */
+function stripLeadingVerb(raw: string): string {
+  const trimmedStart = raw.replace(/^[ \t]+/, '');
+  let quote: '"' | "'" | null = null;
+  let i = 0;
+  while (i < trimmedStart.length) {
+    const ch = trimmedStart[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ' ' || ch === '\t') {
+      break;
+    }
+    i++;
+  }
+  if (quote !== null) return trimmedStart;
+  return trimmedStart.slice(i).replace(/^[ \t]+/, '');
+}
+
+/**
  * TUI 面 argv 解析（CLI 面由 cli.ts 解析律执法——未知旗标退 2 等；本函数
- * 只服务 TUI 通道的裸 argv：动词识别 + 位置参数 + --namespace 旗标）。
+ * 只服务 TUI 通道的裸 argv / 原始实参串：动词识别 + 位置参数 + --namespace /
+ * --model-provider 旗标）。提供非空 `raw` 时优先剥子动词后走严格切词以激活
+ * `unclosed-quote` 拒载；缺省或空串回退 `argv.slice(1)` 兼容旧调用与单测。
  */
 export function parseCredentialsArgv(
   argv: readonly string[],
+  raw?: string,
 ): { ok: true; sub: CredentialsSub } | { ok: false; message: string } {
   const [verb, ...rest] = argv as string[];
   if (verb === undefined || verb.startsWith('--')) {
     return { ok: false, message: `缺子命令。\n${CREDENTIALS_USAGE}` };
   }
-  // 旗标扫描（--namespace/--model-provider 两旗标——宽容形：位置参数与旗标可交错）
-  const literals: string[] = [];
-  let namespace: string | undefined;
-  let modelProvider: string | undefined;
-  for (let i = 0; i < rest.length; i++) {
-    const tok = rest[i] as string;
-    if (tok === '--namespace') {
-      const next = rest[i + 1];
-      if (next === undefined || next === '') {
-        return { ok: false, message: `--namespace 须带值。\n${CREDENTIALS_USAGE}` };
-      }
-      namespace = next;
-      i++;
-      continue;
-    }
-    if (tok === '--model-provider') {
-      const next = rest[i + 1];
-      if (next === undefined || next === '') {
-        return { ok: false, message: `--model-provider 须带值。\n${CREDENTIALS_USAGE}` };
-      }
-      modelProvider = next;
-      i++;
-      continue;
-    }
-    literals.push(tok);
+  // R68 共享分词器接入（优先消费 raw 剥子动词后的余串以激活引号不闭合拒载；无 raw 回退 argv.slice(1)）
+  const argsInput = raw !== undefined && raw.trim() !== '' ? stripLeadingVerb(raw) : rest;
+  const parsed = parseCommandArgs(argsInput, { value: ['namespace', 'model-provider'] });
+  if (!parsed.ok) {
+    return { ok: false, message: `${parsed.message}\n${CREDENTIALS_USAGE}` };
   }
+  const literals = parsed.args.positionals;
+  const namespace = parsed.args.values.namespace;
+  const modelProvider = parsed.args.values['model-provider'];
   if (verb === 'list') {
     if (modelProvider !== undefined) {
       // 绑定列只读随行呈现——list 不收写位旗标（与 CLI 面白名单制天然拒同律）

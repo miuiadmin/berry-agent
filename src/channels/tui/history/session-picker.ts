@@ -35,10 +35,17 @@
  * - **光标行选择**（与回看器滚动模型分立的选择模型）：↑/↓ 移动光标
  *   （PgUp/PgDn 翻选、Home/End 到首尾），Enter 选定 → 先收副屏再 onSelect
  *   （切焦异步 repaint 与收屏两序皆收敛——挂起闸/复起全帧重画各担一形）。
- * - **行呈现**：光标标记 › + 活跃位 ●（进程内 driver 在场）+ 标题（缺席
- *   如实「（无题）」）+ 右侧来源标（R36——委派来源 / trigger 无头会话「子代理」
- *   dim）/ 工作区短名（挖掘 35 轮 B9）/ 相对时（挖掘 35 轮 B10）/ 会话短 id；
- *   超宽整字截断（左段适配剩余宽——CJK 双宽不产半字）。
+ * - **行呈现**（R174 翻档——07 §4.1 L220 批注；codex tui/src/resume_picker.rs:
+ *   3689-3774 render_footer_lines）：两行卡片——行 1 = 光标标记 › + 活跃位 ●
+ *   （进程内 driver 在场）+ 标题（缺席如实「（无题）」）+ 右侧来源标（R36——委派
+ *   来源 / trigger 无头会话「子代理」dim）与损坏标（R175 sessions-082——loadSession
+ *   终态错「已损坏」dim 不移除）；行 2 = 元数据 `[相对时 padEnd 12] ⌁ <目录>
+ *   <⎇ 分支>`（日期列随排序键取 updated／created、目录 = 全路径 home 相对形、
+ *   三者放不下按段序折成多行、`no branch`／`no cwd` 斜体；show_cwd 律——Filter=All
+ *   恒显，单目录过滤时行目录 = 过滤目录则省略目录段）；basename 与短 id 段移入
+ *   展开详情块。`dense` 紧凑视图（ctrl+o 切换、持久化 settings sessionPickerView
+ *   ——04 篇 L354）行形 = `› <相对时 pad 12> <标题>`（日期随排序键在前、无目录／
+ *   分支——codex :3516-3560）。超宽整字截断（左段适配剩余宽——CJK 双宽不产半字）。
  * - **滚动**：光标驱动的窗口滚动（光标恒可见——offset 跟随夹取），非
  *   ScrollView 的自由滚动（选择模型下两者合一更直）。
  * - **删除键与确认位**（05 §2.5 会话删除编排定形注①）：onDelete 注入在场
@@ -51,10 +58,21 @@
  *   cursor clamp；Status 控件 ←/→ 两视图互切（行集整页替换 + total + cursor
  *   归零）；归档视图 enter=恢复（不切焦不收屏；onArchive 缺席回落切焦）；
  *   归档视图开史不效（M1 裁——reopen 只携带活跃快照）。
- * - **尾段预览**（挖掘 35 轮 B5）：onPreview 注入在场时 ctrl+e 展开键（toggle
- *   ——按键才拉非自动加载）；展开态清单下方预览区（空行分隔 + 尾段 6 条帽）；
- *   光标行联动懒加载（会话内 Map 缓存）；诚实占位三态；异步回执经
- *   requestRepaint 请帧。
+ * - **行内展开详情块**（R174——codex :2480-2504 toggle_selected_expansion /
+ *   :3915-4010 render_expanded_session_details）：onPreview 注入在场时 ctrl+e 展开
+ *   键（toggle——按键才拉非自动加载；同一时刻只展开一行、会话内 Map 缓存）；展开
+ *   体替换该行元数据行 = Session／Created／Updated／Directory／Branch 五行（标签宽
+ *   10——:4081-4103）+ 空竖线 + Conversation 预览行（树形前缀 ` │ `／` └ `、user 行
+ *   正文色、assistant 行 secondary、markdown 渲染后多行折行——预览帽维持 berry 6 条）。
+ * - **分页续页（R175——07 §4.1 L220 批注）**：页大小归装配位（25）；近底预取（视口
+ *   距底 ≤5 行）+ **搜索态零命中续页**（查询 token 制：过滤表空 ∧ nextCursor 在场 ∧
+ *   未到扫描帽 → 续页，回包 token 不符丢弃，直到命中或翻完——codex :2223-2245）+
+ *   PgDn 越界挂目标（落位超已载末行且 nextCursor 在场即记目标并续页，回包后补步
+ *   ——:1790-1804）+ 视口未填满自动补页（帽 3 页——:2311-2330）；内联错误行占搜索
+ *   行位、错误色、任意下一按键清除（续页失败「无法加载更多会话」/ 视图切换失败
+ *   「无法切换视图」/ 归档失败「归档会话失败：<原因>」——:1657-1658、:2710-2713）；
+ *   空态行三态「搜索中…」／「无匹配会话——已搜完全部 N 条」（到帽「已搜前 N 条，
+ *   可能还有」）／「暂无会话」（:4181-4201）。
  * - **视口溢出指示与位置读数**（39 池 P4 件）：视口 ≥3 行且清单溢出时上/下 dim
  *   边行「↑/↓ N 更多」；页脚分隔线右缘 dim 位置读数 `(cursor+1)/n`（picker 是
  *   光标窗口非 ScrollView——离散行序直读免 percent 算术；行源 visibleSessions
@@ -70,35 +88,42 @@
 import {
   splitGraphemes,
   stringWidth,
+  truncateToWidth,
   type CellBuffer,
   type CellStyle,
   type InputEvent,
   type Region,
 } from '../../engine/index.js';
-import { basename } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, resolve as resolvePath } from 'node:path';
 import { fitLine, fitRowSegments } from '../row-segments.js';
 import { shortIdOf } from '../backend/transcript.js';
+import { docRowToStyledLine } from '../backend/ansi-rows.js';
+import { MarkdownDoc } from '../markdown/markdown.js';
+import { homeRelativePath } from '../panels/status-viewer.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import {
   UI_SESSION_LIST_DEFAULT_QUERY,
+  UI_SESSION_PICKER_DENSITY_VALUES,
   type UiSessionArchiveResult,
   type UiSessionDeleteResult,
   type UiSessionListQuery,
   type UiSessionListView,
   type UiSessionOriginScope,
+  type UiSessionPickerDensity,
   type UiSessionPreviewLine,
   type UiSessionScope,
   type UiSessionSort,
   type UiSessionSummary,
 } from '../../../contracts/index.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import { foldErrorText } from '../../service.js';
 import { DIM_STYLE } from '../../engine/index.js';
 import {
   CURSOR_MARK,
   activeRowStyleOf,
   activeSecondaryStyleOf,
-  fitIndicatorViewport,
   moreHint,
   paintSelectionRow,
   stepCursorWrap,
@@ -208,6 +233,24 @@ export interface SessionPickerOptions {
    */
   readonly initialQuery?: Pick<UiSessionListQuery, 'scope' | 'originScope'>;
   /**
+   * 当前目录过滤锚（R174 show_cwd 律——装配侧解析锚：Filter 单目录〔cwd / repo〕
+   * 过滤时行目录与过滤目录相等则省略目录段；Filter=All 恒显；缺省 = 恒显）。
+   */
+  readonly filterWorkspaceRoot?: string;
+  /**
+   * 视图密度初值（R174——settings `sessionPickerView` 铸值；缺省 'normal'；
+   * 非法值回落 'normal'——值域单源 UI_SESSION_PICKER_DENSITY_VALUES）。
+   */
+  readonly density?: UiSessionPickerDensity;
+  /**
+   * 视图密度持久化回调（R174——ctrl+o 切换后写盘 settings `sessionPickerView`）：
+   * 返 true = 已落盘；false / reject = 写失败 → 搜索行位呈内联错误行「无法切换视图」
+   * （密度仍已切换——codex toggle_density 同序，不炸会话）。缺席 = 纯会话内切换不写盘。
+   */
+  readonly onDensityChange?: (density: UiSessionPickerDensity) => boolean | Promise<boolean>;
+  /** home 目录（R174 元数据行目录 home 相对形；缺省 os.homedir()——测试注入固定值） */
+  readonly homeDir?: string;
+  /**
    * 标题行动作题（R34——随入口语境：缺省「切换会话」；/resume 续接同题）。
    * 粗体呈现；截断披露 dim 尾段随行。
    */
@@ -249,6 +292,28 @@ export interface SessionPickerOptions {
 
 /** 提示行样式（dim——注⑩：engine DIM_STYLE 单源） */
 const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
+/** 斜体弱提示样式（R174——no branch / no cwd / 空预览占位） */
+const ITALIC_DIM_STYLE: Readonly<CellStyle> = Object.freeze({ dim: true, italic: true });
+/** 损坏标样式（R175 sessions-082——dim「已损坏」标，不移除行） */
+const CORRUPTED_STYLE: Readonly<CellStyle> = DIM_STYLE;
+
+/** 元数据行单段（R174——文本 + 可选固定列宽 + 是否斜体） */
+interface MetaPart {
+  readonly text: string;
+  readonly prefix?: string;
+  readonly pad?: number;
+  readonly italic?: boolean;
+}
+
+/** 渲染行描述符（R174——卡片/元数据/展开详情块共用统一写出管线） */
+interface StyledRow {
+  readonly selected: boolean;
+  readonly segments: ReadonlyArray<readonly [string, CellStyle | undefined]>;
+  readonly right?: string;
+  readonly corruptRight?: boolean;
+  /** 加载行下一帧延迟（毫秒——仅在 renderSession 实际写入画布时触发 scheduleFrame，避免量高期产生副作用） */
+  readonly nextFrameDelayMs?: number;
+}
 /** 活跃位标记（进程内 driver 在场） */
 const ACTIVE_MARK = '●';
 /** 来源标（R36——委派来源 / trigger 无头会话行右段 dim 标；后随空格与短名分段） */
@@ -261,6 +326,35 @@ const WARN_MARK = '⚠';
 const PREVIEW_CAP = 6;
 /** 近底预取阈值（挖掘 51 轮件 A——视口距底 ≤N 行触发续页拉；codex LOAD_NEAR_THRESHOLD 同值，改裁为视口距底形〔更早预取〕） */
 const LOAD_NEAR_THRESHOLD = 5;
+/** 搜索续页扫描帽（R175——已拉行数达帽即停：空态行显「已搜前 N 条，可能还有」；SQLite 单表扫完廉价，帽防长拉） */
+const SEARCH_SCAN_CAP = 1000;
+/** 视口未填满自动补页帽（R175——防长拉：首帧起最多连补 3 页） */
+const AUTO_FILL_PAGE_CAP = 3;
+/** 元数据行日期列宽（R174——codex SESSION_META_DATE_WIDTH） */
+const META_DATE_WIDTH = 12;
+/** 元数据行段间距（R174——codex SESSION_META_FIELD_GAP_WIDTH） */
+const META_FIELD_GAP = 2;
+/** 展开详情块标签宽（R174——codex expanded_detail_line LABEL_WIDTH） */
+const DETAIL_LABEL_WIDTH = 10;
+/** 目录符（R174——codex SESSION_META_CWD_ICON） */
+const META_CWD_ICON = '⌁';
+/** 分支符（R174——berry 登记符号 ⎇，codex 分支符为私区字符） */
+const META_BRANCH_ICON = '⎇';
+/** 无分支占位（R174——斜体） */
+const NO_BRANCH_TEXT = 'no branch';
+/** 无目录占位（R174——斜体） */
+const NO_CWD_TEXT = 'no cwd';
+/** 损坏标（R175 sessions-082——loadSession 终态错行 dim 标，不移除） */
+const CORRUPTED_TAG = '已损坏';
+/** 内联错误行词族（R175——codex :1657-1658/:2710-2713 inline_error 槽） */
+const INLINE_ERROR_LOAD_MORE = '无法加载更多会话';
+const INLINE_ERROR_SWITCH_VIEW = '无法切换视图';
+const INLINE_ERROR_ARCHIVE = '归档会话失败：';
+/** 空态行三态词面（R175——codex :4181-4201 render_empty_state_line） */
+const EMPTY_SEARCHING = '搜索中…';
+const EMPTY_NO_MATCH_ALL = (scanned: number): string => `无匹配会话——已搜完全部 ${scanned} 条`;
+const EMPTY_NO_MATCH_CAPPED = (scanned: number): string => `无匹配会话——已搜前 ${scanned} 条，可能还有`;
+const EMPTY_NO_SESSIONS = '暂无会话';
 /**
  * 底行读数让位地板（39 池 P4 件——panel-chrome renderViewerHintBar 的
  * SCROLL_PERCENT_FLOOR_WIDTH 同值同律：行宽低于此值读数让位、键面提示独占
@@ -385,8 +479,6 @@ interface LayoutAreas {
   readonly listRows: number;
   /** 分页占位行数（0 / 1） */
   readonly placeholderRows: number;
-  /** 预览区行数（0 或 1 + 内容行——含空行分隔） */
-  readonly previewRows: number;
   /** 页脚分隔线行 */
   readonly separatorRow: number;
   /** 页脚键位行数（正常 2；极矮终端让位为 1 / 0） */
@@ -453,8 +545,12 @@ export class SessionPicker implements OverlayContent {
   private cursor = 0;
   /** 视口首行（光标驱动夹取） */
   private offset = 0;
-  /** 视口高实测（render 回写——翻选的页幅依据） */
+  /** 视口高实测（render 回写——fitWindow 行预算真源） */
   private viewportHeight = 1;
+  /** 最近一次渲染/夹取视口实际容纳会话条目数（R174/R175——变高卡片下 PgUp/PgDn 步幅真源） */
+  private lastVisibleCount = 1;
+  /** 最近一次渲染/夹取视口窗口尾下标（不含——R175 近底续页判据真源） */
+  private lastWindowEnd = 0;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
   /**
@@ -466,6 +562,14 @@ export class SessionPicker implements OverlayContent {
   private readonly activeSecondaryStyle: Readonly<CellStyle>;
   /** 加载位转轮字形样式（R21——accent；主题单源） */
   private readonly loadingGlyphStyle: Readonly<CellStyle>;
+  /** 错误行样式（R175 内联错误行——主题 error 语义色） */
+  private readonly errorStyle: Readonly<CellStyle>;
+  /** 在选行斜体辅助样式（R174——no branch / no cwd 在选行同底斜体） */
+  private readonly activeItalicSecondaryStyle: Readonly<CellStyle>;
+  /** secondary 前景色（R174——assistant markdown 预览行主色） */
+  private readonly secondaryFg: CellStyle['fg'];
+  /** 搜索续页查询代际令牌（R175——query 每次变更递增，回包 token 不符丢弃） */
+  private searchToken = 0;
   /** 加载位注入钟（R21——转轮 elapsed 活钟；缺省 Date.now） */
   private readonly clock: () => number;
   /** 动效门（R21——false = 加载位静态 `◌` 零帧调度） */
@@ -476,10 +580,30 @@ export class SessionPicker implements OverlayContent {
   private loadingMoreSinceMs: number | null = null;
   /** 相对时基准（构造期定格——挖掘 35 轮 B10） */
   private readonly nowMs: number;
-  /** 预览区展开态（挖掘 35 轮 B5——ctrl+e toggle；展开才拉才画） */
-  private previewOpen = false;
-  /** 预览缓存（会话 id → 呈现态——光标回访免重复拉；迟到回执落缓存无害） */
+  /**
+   * 行内展开的会话 id（R174——ctrl+e toggle；同一时刻只展开一行；null = 无展开）。
+   * 按会话 id 记位而非光标下标——展开不随光标移动（codex toggle_selected_expansion
+   * 同义），整表重载 / 行离场时清。
+   */
+  private expandedId: string | null = null;
+  /** 预览缓存（会话 id → 呈现态——回访免重复拉；迟到回执落缓存无害） */
   private readonly previewCache = new Map<string, PreviewState>();
+  /** 内联错误行（R175——占搜索行位、错误色；任意下一按键清除；null = 无错） */
+  private inlineError: string | null = null;
+  /** PgDn 越界挂目标（R175——落位超已载末行时记目标，续页回包后补步到目标；null = 无挂目标） */
+  private pendingPageDownTarget: number | null = null;
+  /** 视口未填满自动补页计数（R175——帽 AUTO_FILL_PAGE_CAP；整表重载复位） */
+  private autoFillPages = 0;
+  /** 视图密度（R174——normal 两行卡片 / dense 紧凑单行） */
+  private density: UiSessionPickerDensity;
+  /** 视图密度持久化回调（R174——缺席 = 纯会话内切换不写盘） */
+  private readonly onDensityChange: ((density: UiSessionPickerDensity) => boolean | Promise<boolean>) | undefined;
+  /** 目录过滤锚（R174 show_cwd 律；undefined = 恒显目录段） */
+  private readonly filterWorkspaceRoot: string | undefined;
+  /** home 目录（R174 目录 home 相对形；缺省 os.homedir()） */
+  private readonly homeDir: string;
+  /** 最近一次渲染行宽（行高算术的宽度锚——measure 与 render 同宽同账） */
+  private lastWidth = 80;
   /**
    * 搜索词（R10 always-searchable——空串 = 未过滤；裸字符即归 query）。渲染 /
    * 导航 / 选定 / 删除目标 / 预览五面全经 visibleSessions 单源换源，不裂第二账
@@ -573,7 +697,11 @@ export class SessionPicker implements OverlayContent {
     this.repoFilterAvailable = options.repoFilterAvailable === true;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
     this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
-    this.loadingGlyphStyle = Object.freeze({ fg: (options.theme ?? DEFAULT_THEME).accent });
+    const resolvedTheme = options.theme ?? DEFAULT_THEME;
+    this.loadingGlyphStyle = Object.freeze({ fg: resolvedTheme.accent });
+    this.errorStyle = Object.freeze({ fg: resolvedTheme.error });
+    this.activeItalicSecondaryStyle = Object.freeze({ ...this.activeSecondaryStyle, italic: true });
+    this.secondaryFg = resolvedTheme.secondary;
     // 加载位转轮三注入（R21）：活钟 / 动效门 / 帧请求柄——缺省形 = 真钟 + 动效开
     // + 零调度（静态首帧：测试与未接线装配零自驱）
     this.clock = options.now ?? Date.now;
@@ -582,6 +710,15 @@ export class SessionPicker implements OverlayContent {
     this.nowMs = options.nowMs ?? Date.now();
     this.title = options.title ?? '切换会话';
     this.theme = options.theme;
+    // R174：视图密度初值（非法值回落 'normal'——值域单源 contracts）+ 写盘回调 +
+    // show_cwd 过滤锚 + home 目录（元数据行 home 相对形）
+    this.density =
+      options.density !== undefined && (UI_SESSION_PICKER_DENSITY_VALUES as readonly string[]).includes(options.density)
+        ? options.density
+        : 'normal';
+    this.onDensityChange = options.onDensityChange;
+    this.filterWorkspaceRoot = options.filterWorkspaceRoot;
+    this.homeDir = options.homeDir ?? homedir();
     // 删除确认预置位（R11——/delete 薄壳）：目标在清单且 onDelete 在场才进确认
     // 视图（无回调的确认是死端——enter 无从删除）；光标落预置行（取消回清单
     // 后续浏览的位）。目标不在清单 / onDelete 缺席零动作 = 清单态现行行为
@@ -597,14 +734,33 @@ export class SessionPicker implements OverlayContent {
     }
   }
 
-  /** 量高：五段纵向（R34）——固定 chrome 7 + 清单全量（空表 / 零匹配 1 行占位）+ 占位 / 预览让位区；确认视图定高 */
+  /**
+   * 量高：五段纵向（R34）——固定 chrome 7 + 清单全量行高和（R174 两行卡片 /
+   * 展开详情块 / dense 单行逐行计高；空表 / 零匹配 1 行占位）+ 占位行；确认视图定高。
+   */
   measure(width: number): number {
-    void width;
+    this.lastWidth = Math.max(1, width);
     if (this.view === 'confirm') return 5;
-    let height = FIXED_CHROME_ROWS + Math.max(1, this.visibleSessions().length);
-    if (this.placeholderInUse()) height += 1;
-    if (this.previewAreaInUse()) height += 1 + this.previewContentHeight();
-    return height;
+    const visible = this.visibleSessions();
+    const height = FIXED_CHROME_ROWS + (visible.length === 0 ? 1 : this.visibleLines(visible, width));
+    return height + (this.placeholderInUse() ? 1 : 0);
+  }
+
+  /** 清单视口内全部可见行高和（measure 用——逐会话 sessionLineCount 累加） */
+  private visibleLines(visible: readonly UiSessionSummary[], width: number): number {
+    let total = 0;
+    for (let index = 0; index < visible.length; index++) total += this.sessionLineCount(visible[index]!, index, width);
+    return total;
+  }
+
+  /**
+   * 单会话行高（R174 行形单源——measure 与 render 同账）：dense 恒 1；normal =
+   * 标题行 1 + 元数据折行数；展开行 = 标题行 1 + 详情块行数（替换元数据行）。
+   */
+  private sessionLineCount(session: UiSessionSummary, _index: number, width: number): number {
+    if (this.expandedId !== null && session.id === this.expandedId) return 1 + this.detailLines(session, width).length;
+    if (this.density === 'dense') return 1;
+    return 1 + this.metaLines(session, width, false).length;
   }
 
   /**
@@ -641,20 +797,57 @@ export class SessionPicker implements OverlayContent {
    * 挂点：moveCursor/home/end 尾（滚轮/↑↓/PgUp/PgDn 全经 moveCursor）。
    */
   private maybeLoadMore(): void {
-    if (this.onLoadMore === undefined || this.moreCursor === null || this.loadingMore) return;
-    if (this.searching()) return; // 搜索态不触发（过滤表是窗内子集）
-    if (this.reloading) return; // 整表重载在飞——续页拉让位（M8）
+    if (this.onLoadMore === undefined || this.moreCursor === null || this.loadingMore || this.reloading) return;
+    if (this.searching()) {
+      this.maybeSearchLoadMore();
+      return;
+    }
     const visible = this.visibleSessions();
     if (visible.length === 0) return;
-    if (visible.length - (this.offset + this.viewportHeight) > LOAD_NEAR_THRESHOLD) return;
+    if (visible.length - this.lastWindowEnd > LOAD_NEAR_THRESHOLD) return;
+    this.triggerLoadMore('scroll');
+  }
+
+  /**
+   * 搜索态零命中续页（R175——07 §4.1 L220 翻档注；codex :2223-2245）：
+   * 过滤表空 ∧ nextCursor 在场 ∧ 已拉行数未到扫描帽 → 发查询 token 续页；回包若
+   * query token 已变则丢弃，否则落表直到命中或翻完 / 到帽。
+   */
+  private maybeSearchLoadMore(): void {
+    if (this.onLoadMore === undefined || this.moreCursor === null || this.loadingMore || this.reloading) return;
+    if (!this.searching()) return;
+    if (this.visibleSessions().length > 0) return;
+    if (this.sessions.length >= SEARCH_SCAN_CAP) return;
+    this.triggerLoadMore('search');
+  }
+
+  /**
+   * 视口未填满自动补页（R175——codex ensure_minimum_rows_for_view，帽 3 页防长拉）：
+   * 首帧起 render 尾判已载行高和不足视口高 ∧ 续页位在场 → 补页；搜索零命中同走搜索续页。
+   */
+  private maybeAutoFill(visible: readonly UiSessionSummary[], listRows: number, width: number): void {
+    if (this.onLoadMore === undefined || this.moreCursor === null || this.loadingMore || this.reloading) return;
+    if (this.searching()) {
+      if (visible.length === 0) this.maybeSearchLoadMore();
+      return;
+    }
+    if (listRows <= 0 || this.autoFillPages >= AUTO_FILL_PAGE_CAP) return;
+    if (this.visibleLines(visible, width) >= listRows) return;
+    this.autoFillPages += 1;
+    this.triggerLoadMore('autofill');
+  }
+
+  /** 续页拉统一执行器（四触发源：scroll / search / pagedown / autofill） */
+  private triggerLoadMore(trigger: 'scroll' | 'search' | 'pagedown' | 'autofill'): void {
+    if (this.onLoadMore === undefined || this.moreCursor === null || this.loadingMore || this.reloading) return;
     this.loadingMore = true;
     this.loadingMoreSinceMs = this.clock(); // 转轮起点（R21）
     const token = new Object();
     this.loadingMoreToken = token;
     const epoch = this.listEpoch;
+    const queryToken = this.searchToken;
     const cursor = this.moreCursor;
     const releaseInFlight = (): boolean => {
-      // 令牌核对：仅当自己仍是当前在飞的那一发才清位（陈回包被丢弃时后发在飞不动）
       if (this.loadingMoreToken !== token) return false;
       this.loadingMore = false;
       this.loadingMoreSinceMs = null;
@@ -665,17 +858,43 @@ export class SessionPicker implements OverlayContent {
       (page) => {
         const released = releaseInFlight();
         if (epoch !== this.listEpoch) {
-          // 陈代际回包——期间整表已被替换，续页行属旧查询：丢弃（修前 append 串页）
+          if (released) this.requestRepaint?.();
+          return;
+        }
+        // R175 查询 token 制：搜索续页回包时 query 已变化 → 丢弃陈包不污染结果；
+        // 若新 query 仍零命中且仍有续页位，立即按新 token 发起续页
+        if (trigger === 'search' && queryToken !== this.searchToken) {
+          if (this.searching() && this.visibleSessions().length === 0) this.maybeSearchLoadMore();
           if (released) this.requestRepaint?.();
           return;
         }
         this.loadAttempted = true;
-        // append 去重按 id（双保险——游标序两页同序防重为主，构造/删除竞窗兜底）
         const known = new Set(this.sessions.map((s) => s.id));
         for (const row of page.rows) if (!known.has(row.id)) this.sessions.push(row);
         this.moreCursor = page.nextCursor;
-        // 行集变长 maxOffset 变大——offset 恒仍在界（夹取幂等）；光标不动
+        // R175 PgDn 越界挂目标落位（codex :2152-2170 complete_pending_page_down）：
+        // 已载长度覆盖目标即补步到位；仍越界且有续页则连拉；已到末页则停末行清挂目标
+        if (this.pendingPageDownTarget !== null && !this.searching()) {
+          const vis = this.visibleSessions();
+          if (vis.length > this.pendingPageDownTarget) {
+            this.cursor = this.pendingPageDownTarget;
+            this.pendingPageDownTarget = null;
+          } else if (this.moreCursor !== null) {
+            this.cursor = Math.max(0, vis.length - 1);
+            this.clampOffset();
+            this.triggerLoadMore('pagedown');
+            this.requestRepaint?.();
+            return;
+          } else {
+            this.cursor = Math.max(0, vis.length - 1);
+            this.pendingPageDownTarget = null;
+          }
+        }
         this.clampOffset();
+        // R175 搜索续页续推：回包后仍零命中 ∧ 未到帽 ∧ 有下一页 → 继续翻页
+        if (this.searching() && this.visibleSessions().length === 0) {
+          this.maybeSearchLoadMore();
+        }
         this.requestRepaint?.();
       },
       () => {
@@ -684,30 +903,20 @@ export class SessionPicker implements OverlayContent {
           if (released) this.requestRepaint?.();
           return;
         }
+        if (trigger === 'search' && queryToken !== this.searchToken) {
+          if (this.searching() && this.visibleSessions().length === 0) this.maybeSearchLoadMore();
+          if (released) this.requestRepaint?.();
+          return;
+        }
         this.loadAttempted = true;
-        // 续页位不动（可重试）——占位回「↓ 加载更早…」形
+        // R175（codex :1984-1992）：续页失败 → 内联错误「无法加载更多会话」+ 置空
+        // moreCursor 不再重试 + 清挂目标
+        this.inlineError = INLINE_ERROR_LOAD_MORE;
+        this.moreCursor = null;
+        this.pendingPageDownTarget = null;
         this.requestRepaint?.();
       },
     );
-  }
-
-  /** 预览区在用判据（展开态 + 注入在场 + 非空过滤表——三键守卫单源〔挖掘 43 轮件 C：visible 换源〕） */
-  private previewAreaInUse(): boolean {
-    return this.previewOpen && this.onPreview !== undefined && this.visibleSessions().length > 0;
-  }
-
-  /** 预览内容行数（缓存态单源——占位三态 1 行 / 成功态 min(帽, N) 行〔空数组归 empty 形〕） */
-  private previewContentHeight(): number {
-    const state = this.previewStateOfCursor();
-    if (state === undefined || state.status !== 'ok') return 1;
-    return Math.min(PREVIEW_CAP, state.lines.length);
-  }
-
-  /** 光标行预览缓存态（缺席 undefined = 未拉——渲染归 loading 位占位；行源 = visible 单源） */
-  private previewStateOfCursor(): PreviewState | undefined {
-    const visible = this.visibleSessions();
-    if (visible.length === 0) return undefined;
-    return this.previewCache.get(visible[this.cursor]!.id);
   }
 
   /** 在场工具栏控件序（R34 / R185——Filter / Sort / 来源仅 onReload 在场；Status 在 onReload 或 onSwitchView 在场；序 = codex 环行序 + 来源居末） */
@@ -750,7 +959,6 @@ export class SessionPicker implements OverlayContent {
         listRow: 1,
         listRows,
         placeholderRows: 0,
-        previewRows: 0,
         separatorRow: -1,
         hintRows,
       };
@@ -759,10 +967,8 @@ export class SessionPicker implements OverlayContent {
     let spare = Math.max(0, base - MIN_LIST_ROWS);
     const placeholderRows = this.placeholderInUse() && spare >= 1 ? 1 : 0;
     spare -= placeholderRows;
-    const previewRows = this.previewAreaInUse() ? Math.min(1 + this.previewContentHeight(), spare) : 0;
-    spare -= previewRows;
     const gaps = Math.min(MAX_GAP_ROWS, spare);
-    const listRows = Math.max(0, base - gaps - placeholderRows - previewRows);
+    const listRows = Math.max(0, base - gaps - placeholderRows);
     let row = 0;
     const titleRow = row;
     row += 1;
@@ -774,7 +980,7 @@ export class SessionPicker implements OverlayContent {
     row += 1;
     if (gaps >= 1) row += 1;
     const listRow = row;
-    row += listRows + placeholderRows + previewRows;
+    row += listRows + placeholderRows;
     const separatorRow = row;
     return {
       titleRow,
@@ -783,7 +989,6 @@ export class SessionPicker implements OverlayContent {
       listRow,
       listRows,
       placeholderRows,
-      previewRows,
       separatorRow,
       hintRows: 2,
     };
@@ -803,39 +1008,54 @@ export class SessionPicker implements OverlayContent {
     this.renderTitle(buffer, areas.titleRow + row, col, width, n);
     if (areas.toolbarRow >= 0) this.renderToolbar(buffer, areas.toolbarRow + row, col, width);
     if (areas.searchRow >= 0) this.renderSearch(buffer, areas.searchRow + row, col, width);
-    // 列表视口：视口高回写（翻选幅依据）→ 夹取 → 溢出指示收窄窗（39 池 P4 件——
-    // 共享段单源：视口 ≥3 行且溢出才立边行；预留行挤压后光标跟随；条目+边行实占
-    // 恰满视口——下方占位行 / 预览区起位零迁移；行源 visible 单源〔搜索过滤随动〕）
+    // 列表视口（R174 行高模型）：视口行预算回写（翻选幅依据）→ 行高窗夹取
+    // （光标行恒可见）→ 溢出指示边行（39 池 P4 件——视口 ≥3 行且溢出才立边行，
+    // 边行各占 1 行预算）→ 逐会话按行高落位（两行卡片 / 展开详情块 / dense 单行）；
+    // 行源 visible 单源〔搜索过滤随动〕
+    this.lastWidth = Math.max(1, width);
     this.viewportHeight = areas.listRows;
-    this.clampOffset();
     let listTop = areas.listRow + row;
     if (areas.listRows > 0) {
       if (this.sessions.length === 0) {
-        buffer.writeText(listTop, col, fitLine('（暂无会话——esc 返回，输入 /new 新建）', width), HINT_STYLE);
+        this.offset = 0;
+        this.lastVisibleCount = 0;
+        this.lastWindowEnd = 0;
+        buffer.writeText(
+          listTop,
+          col,
+          fitLine(`（${EMPTY_NO_SESSIONS}——esc 返回，输入 /new 新建）`, width),
+          HINT_STYLE,
+        );
       } else if (n === 0) {
-        // 空结果诚实行（挖掘 43 轮件 C——空态行同位同形先例 dim）
-        buffer.writeText(listTop, col, fitLine('（无匹配会话）', width), HINT_STYLE);
+        this.offset = 0;
+        this.lastVisibleCount = 0;
+        this.lastWindowEnd = 0;
+        // 空态行三态（R175——搜索中 / 无匹配已搜完 / 到帽形）
+        buffer.writeText(listTop, col, fitLine(`（${this.emptyStateText()}）`, width), HINT_STYLE);
       } else {
-        const fit = fitIndicatorViewport(areas.listRows, this.offset, this.cursor, n);
-        this.offset = fit.offset;
+        const win = this.fitWindow(areas.listRows, visible, width);
+        this.offset = win.top;
+        this.lastVisibleCount = win.end - win.top;
+        this.lastWindowEnd = win.end;
         let displayRow = listTop;
-        if (fit.on && fit.offset > 0) {
-          buffer.writeText(displayRow, col, fitLine(moreHint('↑', fit.offset), width), HINT_STYLE);
+        if (win.above > 0) {
+          buffer.writeText(displayRow, col, fitLine(moreHint('↑', win.above), width), HINT_STYLE);
           displayRow++;
         }
-        for (let i = 0; i < fit.cap; i++) {
-          const index = fit.offset + i;
-          if (index >= n) break;
-          this.renderRow(buffer, displayRow, col, width, index, visible);
-          displayRow++;
+        for (let index = win.top; index < win.end && displayRow < listTop + areas.listRows; index++) {
+          const bottomReserve = win.below > 0 ? 1 : 0;
+          const room = Math.max(0, listTop + areas.listRows - bottomReserve - displayRow);
+          if (room <= 0) break;
+          displayRow += this.renderSession(buffer, displayRow, col, width, room, index, visible);
         }
-        if (fit.on) {
-          const below = n - (fit.offset + fit.cap);
-          if (below > 0) {
-            buffer.writeText(displayRow, col, fitLine(moreHint('↓', below), width), HINT_STYLE);
-          }
+        if (win.below > 0 && displayRow < listTop + areas.listRows) {
+          buffer.writeText(listTop + areas.listRows - 1, col, fitLine(moreHint('↓', win.below), width), HINT_STYLE);
         }
       }
+    } else {
+      this.offset = 0;
+      this.lastVisibleCount = 0;
+      this.lastWindowEnd = 0;
     }
     listTop += areas.listRows;
     // 占位行（挖掘 51 轮件 A——清单视口正下方固定行，不随滚动；三态词面：在飞
@@ -849,9 +1069,9 @@ export class SessionPicker implements OverlayContent {
         buffer.writeText(listTop, col, fitLine(placeholder, width), HINT_STYLE);
       }
     }
-    if (areas.previewRows > 0) {
-      this.renderPreview(buffer, listTop + areas.placeholderRows, col, width, areas.previewRows);
-    }
+    // 视口未填满自动补页（R175——首帧即判：已载行高和不足视口高 ∧ 续页位在场 → 续页，
+    // 帽 AUTO_FILL_PAGE_CAP 页防长拉；在飞锁 / 整表重载在飞让位）
+    this.maybeAutoFill(visible, areas.listRows, width);
     // 页脚：分隔线 + 右缘位置读数 + 两行键位（R34）
     const hintRow1 = areas.separatorRow + row + 1;
     if (areas.separatorRow >= 0) {
@@ -971,10 +1191,41 @@ export class SessionPicker implements OverlayContent {
     }
   }
 
-  /** 搜索行（R34③ / R10）：空查询占位「输入以搜索」dim；有查询「搜索: 词」 */
+  /**
+   * 搜索行（R34③ / R10 + R175 内联错误行）：内联错误在场 = 占本行位、错误色
+   * （codex :2710-2713 search_line 与 inline_error 同槽）；否则空查询占位「输入以
+   * 搜索」dim、有查询「搜索: 词」。
+   */
   private renderSearch(buffer: CellBuffer, row: number, col: number, width: number): void {
+    if (this.inlineError !== null) {
+      buffer.writeText(row, col, fitLine(this.inlineError, width), this.errorStyle);
+      return;
+    }
     if (this.searching()) buffer.writeText(row, col, fitLine(`搜索: ${this.query}`, width));
     else buffer.writeText(row, col, fitLine('输入以搜索', width), HINT_STYLE);
+  }
+
+  /**
+   * 空态行词面（R175 三态：搜索中 / 无匹配已搜完〔或到帽形〕/ 暂无会话）。
+   * 搜索态判据：仍在翻页（在飞或续页位在场）且未到扫描帽 → 「搜索中…」；翻完
+   * （moreCursor 为 null）或已到帽 → 「无匹配」形，续页位在场即到帽形「可能还有」，
+   * 否则「已搜完全部」。修前判据把「≥ 帽」当搜索中的充要条件倒置——满 1000 条
+   * 且仍续页位在场时永显「搜索中…」（实际已停在帽不再翻）、恰 1000 条翻完时又
+   * 误报「可能还有」。
+   */
+  private emptyStateText(): string {
+    if (this.searching()) {
+      if (
+        this.loadingMore ||
+        (this.onLoadMore !== undefined && this.moreCursor !== null && this.sessions.length < SEARCH_SCAN_CAP)
+      ) {
+        return EMPTY_SEARCHING;
+      }
+      return this.moreCursor !== null
+        ? EMPTY_NO_MATCH_CAPPED(this.sessions.length)
+        : EMPTY_NO_MATCH_ALL(this.sessions.length);
+    }
+    return EMPTY_NO_SESSIONS;
   }
 
   /** 页脚分隔线（R34⑤）：整宽 dim ─ + 右缘位置读数 `(cursor+1)/n`（39 池 P4 件——离散行序直读；空清单 / 零命中不现；窄于地板退场） */
@@ -1025,14 +1276,22 @@ export class SessionPicker implements OverlayContent {
     if (hasRows && this.onOpenHistory !== undefined && this.sessionView === 'active') {
       hints.push({ key: 'ctrl+t', wide: '开史', compact: '开史', priority: 4 });
     }
-    if (hasRows && this.onPreview !== undefined) {
+    if (hasRows) {
+      const visible = this.visibleSessions();
+      const isExpanded = visible[this.cursor]?.id === this.expandedId;
       hints.push({
         key: 'ctrl+e',
-        wide: this.previewOpen ? '收预览' : '预览',
-        compact: this.previewOpen ? '收预览' : '预览',
+        wide: isExpanded ? '收起' : '展开',
+        compact: isExpanded ? '收起' : '展开',
         priority: 6,
       });
     }
+    hints.push({
+      key: 'ctrl+o',
+      wide: this.density === 'dense' ? '标准视图' : '紧凑视图',
+      compact: this.density === 'dense' ? '标准' : '紧凑',
+      priority: 7,
+    });
     hints.push({ key: '↑↓', wide: '移动', compact: '移动', priority: 5 });
     return hints;
   }
@@ -1074,52 +1333,6 @@ export class SessionPicker implements OverlayContent {
     if (delay !== null) this.scheduleFrame?.(delay);
   }
 
-  /**
-   * 预览区落位（挖掘 35 轮 B5——清单视口下方：空行分隔 + 内容行）。占位
-   * 三态诚实（加载中 / 无转录 / 失败折面）；成功态尾段帽内升序行（user `› `
-   * 前缀与主屏 user 块同词汇、assistant 两空格缩进对齐，正文 dim 单行整字
-   * 截断）。budget = 含空行的总行预算（矮窗清单视口已 clamp 0 时预算小于
-   * 预期——先画先得，连首内容行都放不下则整体零画）。
-   */
-  private renderPreview(buffer: CellBuffer, startRow: number, col: number, width: number, budget: number): void {
-    if (budget < 2) return; // 空行 + 至少 1 内容行
-    // startRow 位 = 空行分隔（零写——清屏底自然空）
-    const state = this.previewStateOfCursor();
-    let row = startRow + 1;
-    let lines = budget - 1;
-    const write = (text: string): void => {
-      if (lines <= 0) return;
-      buffer.writeText(row, col, fitLine(text, width), HINT_STYLE);
-      row += 1;
-      lines -= 1;
-    };
-    if (state === undefined || state.status === 'loading') {
-      // 预览加载位（R21 转轮）：缓存缺席（尚未起拉）按 elapsed 0 首帧形
-      this.writeLoadingLine(
-        buffer,
-        row,
-        col,
-        width,
-        '加载中…',
-        state !== undefined && state.status === 'loading' ? state.since : null,
-      );
-      return;
-    }
-    if (state.status === 'empty') {
-      write('（无转录）');
-      return;
-    }
-    if (state.status === 'error') {
-      write(`预览加载失败：${state.message}`);
-      return;
-    }
-    // 尾段方向取帽（规范③「尾段 6 条帽」——超帽让位最旧；装配侧已取尾 6，
-    // 本帽是呈现侧同向保险：载荷异常超长时仍呈最新段非最旧段）
-    for (const line of state.lines.slice(-PREVIEW_CAP)) {
-      write(line.speaker === 'user' ? `› ${line.text}` : `  ${line.text}`);
-    }
-  }
-
   /** 确认视图落位：删除对象明示（标题 + 短 id）+ 不可恢复警示（规范明文案）+ 就地状态行 + 底行键面 */
   private renderConfirm(buffer: CellBuffer, region: Region): void {
     const target = this.confirmTarget;
@@ -1151,41 +1364,333 @@ export class SessionPicker implements OverlayContent {
     }
   }
 
-  /** 单行落位：左段（光标 + 活跃位 + 标题——适配剩余宽截断）+ 右段（来源标·工作区短名 · 时间 · 短id）右对齐；行源 = visible 单源〔挖掘 43 轮件 C〕 */
-  private renderRow(
+  /**
+   * 行高窗口夹取（R174——变高行模型下的「光标行恒可见」）：自 top 起按行高累加
+   * 到视口预算；有上/下溢出时各预留 1 行边行；光标不在窗内即以光标行起窗
+   * （fitIndicatorViewport 同义，改按行高累加；首行恒入窗——超高行由渲染截断）。
+   */
+  private fitWindow(
+    listRows: number,
+    visible: readonly UiSessionSummary[],
+    width: number,
+  ): { top: number; end: number; above: number; below: number } {
+    const n = visible.length;
+    const allowIndicators = listRows >= 3;
+    const fitFrom = (start: number): { top: number; end: number; above: number; below: number } => {
+      const topReserve = allowIndicators && start > 0 ? 1 : 0;
+      // 先按不预留底边行试填；确有下溢出且视口 ≥3 行才让出 1 行给「↓ N 更多」边行（fitIndicatorViewport 同序）
+      let end = this.fillFrom(start, Math.max(1, listRows - topReserve), visible, width);
+      if (allowIndicators && n - end > 0) {
+        end = this.fillFrom(start, Math.max(1, listRows - topReserve - 1), visible, width);
+      }
+      return {
+        top: start,
+        end,
+        above: allowIndicators ? start : 0,
+        below: allowIndicators ? n - end : 0,
+      };
+    };
+    let top = Math.max(0, Math.min(this.offset, Math.max(0, n - 1)));
+    let win = fitFrom(top);
+    if (this.cursor < win.top) {
+      top = this.cursor;
+      win = fitFrom(top);
+    } else {
+      // 光标越下沿：逐条递增 top 直到 cursor 落入 [top, end)（不跳到顶留大块空白）
+      while (this.cursor >= win.end && top < this.cursor) {
+        top += 1;
+        win = fitFrom(top);
+      }
+    }
+    // 回填（贴尾形）：自 cursor 起窗若未填满，逐步上移 top 直到窗口仍含 cursor 且不能再上移
+    // ——尾行贴窗底无空窗残行（两行卡片 / dense 同律）
+    while (top > 0) {
+      const prev = fitFrom(top - 1);
+      if (prev.end > this.cursor) {
+        top -= 1;
+        win = prev;
+      } else break;
+    }
+    return win;
+  }
+
+  /** 自 top 起按行高累加到预算为止的会话下标（不含）——首行恒入窗 */
+  private fillFrom(top: number, budget: number, visible: readonly UiSessionSummary[], width: number): number {
+    let used = 0;
+    let index = top;
+    while (index < visible.length) {
+      const h = this.sessionLineCount(visible[index]!, index, width);
+      if (index > top && used + h > budget) break;
+      used += h;
+      index++;
+      if (used >= budget) break;
+    }
+    return index;
+  }
+
+  /**
+   * 元数据行集（R174——codex render_footer_lines / pack_footer_parts 同构）：
+   * `[相对时 padEnd 12] ⌁ <目录> <⎇ 分支>`；三者放不下按段序折成多行（日期独行 →
+   * 加目录 → 加分支，超宽即另起一行）。日期随排序键取 updated／created；目录 =
+   * 全路径 home 相对形；show_cwd 律（Filter=All 恒显，单目录过滤下行目录 = 过滤目录
+   * 则省略）；no branch / no cwd 斜体（斜体位由 metaItalicAt 供——行文本单源）。
+   */
+  private metaLines(session: UiSessionSummary, width: number, selected: boolean): StyledRow[] {
+    const stampMs = this.sortKey === 'created' ? (session.createdAt ?? session.updatedAt) : session.updatedAt;
+    const hasCwd = session.workspaceRoot !== undefined && session.workspaceRoot !== '';
+    const parts: MetaPart[] = [{ text: formatRelativeStamp(stampMs, this.nowMs), pad: META_DATE_WIDTH }];
+    if (this.showCwd(session)) {
+      parts.push({
+        prefix: META_CWD_ICON,
+        text: hasCwd ? homeRelativePath(session.workspaceRoot!, this.homeDir) : NO_CWD_TEXT,
+        italic: !hasCwd,
+      });
+    }
+    parts.push({
+      prefix: META_BRANCH_ICON,
+      text: session.branch ?? NO_BRANCH_TEXT,
+      italic: session.branch === undefined,
+    });
+    const baseStyle = selected ? this.activeSecondaryStyle : HINT_STYLE;
+    const italicStyle = selected ? this.activeItalicSecondaryStyle : ITALIC_DIM_STYLE;
+    return packMetaParts(parts, width, baseStyle, italicStyle, selected);
+  }
+
+  /** show_cwd 律（R174——codex :3458-3466）：Filter=All 恒显；单目录过滤下行目录 = 过滤目录则省略 */
+  private showCwd(session: UiSessionSummary): boolean {
+    if (this.filterScope === 'all' || this.filterWorkspaceRoot === undefined) return true;
+    return (
+      session.workspaceRoot === undefined ||
+      resolvePath(session.workspaceRoot) !== resolvePath(this.filterWorkspaceRoot)
+    );
+  }
+
+  /**
+   * 展开详情块行集（R174——codex render_expanded_session_details :3915-3970 +
+   * render_conversation_preview_lines :3972-4010）：Session／Created／Updated／
+   * Directory／Branch 五行（标签宽 10）+ 空竖线 + `│ Conversation:` + 预览行（树形前缀
+   * ` │ `／末行 ` └ `；user 行正文色、assistant 行 secondary、markdown 渲染折行；
+   * 预览帽 PREVIEW_CAP 条）。返回带样式段行（selected 行的底色由调用侧铺）。
+   */
+  private detailLines(session: UiSessionSummary, width: number): StyledRow[] {
+    const label = (text: string): string => `${text}:`.padEnd(DETAIL_LABEL_WIDTH);
+    const title = session.title !== undefined && session.title !== '' ? session.title : '（无题）';
+    const created = session.createdAt ?? session.updatedAt;
+    const dir =
+      session.workspaceRoot !== undefined && session.workspaceRoot !== ''
+        ? homeRelativePath(session.workspaceRoot, this.homeDir)
+        : '-';
+    const lines: StyledRow[] = [
+      this.detailRow(label('Session'), [[`${title} (${session.id})`, undefined]]),
+      this.detailRow(label('Created'), [
+        [`${formatRelativeStamp(created, this.nowMs)} · ${formatStamp(created)}`, undefined],
+      ]),
+      this.detailRow(label('Updated'), [
+        [`${formatRelativeStamp(session.updatedAt, this.nowMs)} · ${formatStamp(session.updatedAt)}`, undefined],
+      ]),
+      this.detailRow(label('Directory'), [[dir, undefined]]),
+      this.detailRow(label('Branch'), [[`${META_BRANCH_ICON} ${session.branch ?? NO_BRANCH_TEXT}`, undefined]]),
+    ];
+    if (this.onPreview === undefined) return lines;
+    lines.push({ selected: false, segments: [['  │', HINT_STYLE]] });
+    lines.push({
+      selected: false,
+      segments: [
+        ['  │ ', HINT_STYLE],
+        ['Conversation:', HINT_STYLE],
+      ],
+    });
+    const state = this.previewCache.get(session.id);
+    if (state === undefined || state.status === 'loading') {
+      const since = state !== undefined && state.status === 'loading' ? state.since : this.clock();
+      const elapsed = Math.max(0, this.clock() - since);
+      const glyph = loadingGlyph(elapsed, this.animationsEnabled);
+      const delay = loadingNextFrameDelay(elapsed, this.animationsEnabled);
+      lines.push({
+        selected: false,
+        segments: [
+          ['  │ ', HINT_STYLE],
+          [glyph !== '' ? `${glyph} ` : '', this.loadingGlyphStyle],
+          ['加载中…', HINT_STYLE],
+        ],
+        ...(delay !== null ? { nextFrameDelayMs: delay } : {}),
+      });
+      return lines;
+    }
+    if (state.status === 'empty' || (state.status === 'ok' && state.lines.length === 0)) {
+      lines.push({
+        selected: false,
+        segments: [
+          ['  └ ', HINT_STYLE],
+          ['（无转录）', ITALIC_DIM_STYLE],
+        ],
+      });
+      return lines;
+    }
+    if (state.status === 'error') {
+      lines.push({
+        selected: false,
+        segments: [
+          ['  └ ', HINT_STYLE],
+          [`预览加载失败：${state.message}`, HINT_STYLE],
+        ],
+      });
+      return lines;
+    }
+    const contentWidth = Math.max(1, width - 6);
+    const preview = state.lines.slice(-PREVIEW_CAP);
+    const rendered: Array<{ segments: ReadonlyArray<readonly [string, CellStyle | undefined]>; user: boolean }> = [];
+    for (const line of preview) {
+      if (line.speaker === 'user') {
+        rendered.push({ segments: [[`› ${line.text}`, undefined]], user: true });
+        continue;
+      }
+      // assistant：markdown 渲染后多行折行（secondary 整段——codex conversation_assistant_style；
+      // 按 styled.runs 与未着色 gap 交替切片，不丢纯文本段）
+      const doc = MarkdownDoc.of(line.text, this.theme);
+      for (const row of doc.rowsFor(contentWidth)) {
+        const styled = docRowToStyledLine(row, contentWidth);
+        const segments: Array<readonly [string, CellStyle | undefined]> = [];
+        const baseStyle: Readonly<CellStyle> = { fg: this.secondaryFg };
+        let pos = 0;
+        for (const run of styled.runs) {
+          if (run.start > pos) segments.push([styled.plain.slice(pos, run.start), baseStyle]);
+          if (run.end > run.start) {
+            segments.push([styled.plain.slice(run.start, run.end), { ...run.style, fg: this.secondaryFg }]);
+          }
+          pos = Math.max(pos, run.end);
+        }
+        if (pos < styled.plain.length) segments.push([styled.plain.slice(pos), baseStyle]);
+        if (segments.length === 0) segments.push([styled.plain, baseStyle]);
+        rendered.push({ segments, user: false });
+      }
+    }
+    if (rendered.length === 0) {
+      lines.push({
+        selected: false,
+        segments: [
+          ['  └ ', HINT_STYLE],
+          ['（无转录）', ITALIC_DIM_STYLE],
+        ],
+      });
+      return lines;
+    }
+    rendered.forEach((item, idx) => {
+      const prefix = idx + 1 === rendered.length ? '  └ ' : '  │ ';
+      const segments: Array<readonly [string, CellStyle | undefined]> = [[prefix, HINT_STYLE]];
+      if (!item.user) segments.push(['  ', HINT_STYLE]);
+      segments.push(...item.segments);
+      lines.push({ selected: false, segments });
+    });
+    return lines;
+  }
+
+  /** 详情块单行（`  │ ` 前缀 + 标签 dim + 两空格 + 值） */
+  private detailRow(label: string, value: ReadonlyArray<readonly [string, CellStyle | undefined]>): StyledRow {
+    return { selected: false, segments: [['  │ ', HINT_STYLE], [label, HINT_STYLE], ['  ', HINT_STYLE], ...value] };
+  }
+
+  /**
+   * 单会话行落位（R174）：按密度 / 展开态逐行写出，返回实占行数。行 1 = 光标标记
+   * （`⌄ ` 选中且展开 / `› ` 选中 / 两空格）+ 活跃位 ● + 标题 + 右侧来源标 / 损坏标；
+   * dense 单行 = 标记 + 日期 pad 12 + 标题；normal 第二行起 = 元数据折行或展开详情块。
+   * 在选行逐行铺选中底（R29/spec-14），行内段样式随选态（辅助段 activeSecondaryStyle）。
+   */
+  private renderSession(
     buffer: CellBuffer,
     row: number,
     col: number,
     width: number,
+    maxRows: number,
     index: number,
     visible: readonly UiSessionSummary[],
-  ): void {
+  ): number {
     const session = visible[index]!;
-    // 右段 = 来源标（R36——07 §4.1 L340 批注：委派来源与 trigger 无头会话「子代理」
-    // dim 标居首〔右段预算律下最晚被截〕）+ 工作区短名（挖掘 35 轮 B9——右段首位形：
-    // dim 辅助族样式与 R-9 光标行覆写律天然继承、窄宽走右段预算律单源收口、缺席缩位
-    // 不虚报）+ 相对时（挖掘 35 轮 B10——构造期定格基准）+ 短 id
-    const ws =
-      session.workspaceRoot !== undefined && session.workspaceRoot !== '' ? basename(session.workspaceRoot) : '';
-    const originTag = session.origin === 'delegation' || session.origin === 'trigger' ? SUBAGENT_TAG : '';
-    const right = `${originTag}${ws !== '' ? `${ws} ` : ''}${formatRelativeStamp(session.updatedAt, this.nowMs)} ${shortIdOf(session.id)}`;
-    // 左段 = 光标标记 + 活跃位 + 标题
-    const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-    const title = session.title !== undefined && session.title !== '' ? session.title : '（无题）';
-    const left = `${prefix}${session.active ? ACTIVE_MARK : ' '} ${title}`;
-    // 右段预算律单源：各段先按预算 … 截断再右对齐（窄窗不再负起列
-    // 劈毁标题——两段各自整字截断不撕宽字符）
-    const fit = fitRowSegments(left, right, width);
-    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
-    // 底到右缘，再写段——左段主样式、右段辅助段次级段样式（同底、去 dim、不 bold）；
-    // 「全 spans 覆写为 accent」自 R-9 形退役；› 光标符保留
     const selected = index === this.cursor;
-    const active = selected ? this.activeRowStyle : undefined;
-    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
-    buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) {
-      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
+    const expanded = this.expandedId !== null && session.id === this.expandedId;
+    const originTag = session.origin === 'delegation' || session.origin === 'trigger' ? SUBAGENT_TAG : '';
+    const corruptTag = session.corrupted === true ? CORRUPTED_TAG : '';
+    const title = session.title !== undefined && session.title !== '' ? session.title : '（无题）';
+    const rows: StyledRow[] = [];
+    const right = `${originTag}${corruptTag !== '' ? `${corruptTag} ` : ''}`.trimEnd();
+    if (this.density === 'dense') {
+      const date = formatRelativeStamp(
+        this.sortKey === 'created' ? (session.createdAt ?? session.updatedAt) : session.updatedAt,
+        this.nowMs,
+      );
+      const marker = selected ? (expanded ? '⌄ ' : `${CURSOR_MARK} `) : '  ';
+      const activePrefix = session.active ? `${ACTIVE_MARK} ` : '';
+      rows.push({
+        selected,
+        segments: [
+          [marker, selected ? this.activeRowStyle : undefined],
+          [`${padEndDisplay(date, META_DATE_WIDTH)} `, selected ? this.activeSecondaryStyle : HINT_STYLE],
+          [`${activePrefix}${title}`, selected ? this.activeRowStyle : undefined],
+        ],
+        right,
+        corruptRight: corruptTag !== '',
+      });
+      if (expanded) rows.push(...this.detailLines(session, width));
+    } else {
+      const marker = selected ? (expanded ? '⌄ ' : `${CURSOR_MARK} `) : '  ';
+      rows.push({
+        selected,
+        segments: [
+          [marker, selected ? this.activeRowStyle : undefined],
+          [session.active ? ACTIVE_MARK : ' ', selected ? this.activeRowStyle : undefined],
+          [' ', selected ? this.activeRowStyle : undefined],
+          [title, selected ? this.activeRowStyle : undefined],
+        ],
+        right,
+        corruptRight: corruptTag !== '',
+      });
+      if (expanded) rows.push(...this.detailLines(session, width));
+      else rows.push(...this.metaLines(session, width, selected));
     }
+    let at = row;
+    const limit = row + maxRows;
+    for (const line of rows) {
+      if (at >= limit) break;
+      if (line.selected) paintSelectionRow(buffer, at, col, width, this.activeRowStyle);
+      if (line.right !== undefined && line.right !== '') {
+        // 标题行右段（来源标 / 损坏标）右对齐——左段按剩余宽整字截断
+        const leftText = line.segments.map(([text]) => text).join('');
+        const fit = fitRowSegments(leftText, line.right, width);
+        let c = col;
+        const leftLimit = col + stringWidth(fit.left);
+        for (const [text, style] of line.segments) {
+          if (c >= leftLimit) break;
+          const room = leftLimit - c;
+          if (stringWidth(text) > room) {
+            buffer.writeText(at, c, truncateToWidth(text, room), style);
+            break;
+          }
+          c = buffer.writeText(at, c, text, style);
+        }
+        if (fit.rightWidth > 0) {
+          buffer.writeText(
+            at,
+            col + width - fit.rightWidth,
+            fit.right,
+            selected ? this.activeSecondaryStyle : line.corruptRight ? CORRUPTED_STYLE : HINT_STYLE,
+          );
+        }
+      } else {
+        let c = col;
+        for (const [text, style] of line.segments) {
+          if (c >= col + width) break;
+          const room = col + width - c;
+          if (stringWidth(text) > room) {
+            buffer.writeText(at, c, truncateToWidth(text, room), style);
+            break;
+          }
+          c = buffer.writeText(at, c, text, style);
+        }
+      }
+      if (line.nextFrameDelayMs !== undefined) this.scheduleFrame?.(line.nextFrameDelayMs);
+      at++;
+    }
+    return at - row;
   }
 
   /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 确认视图（enter 确认 / esc·q 取消）→ 工具栏键（Tab / BackTab 聚焦、←/→ 改值）→ ctrl 系动作键（e 预览 / t 开史 / a 归档 / x 删除）→ 导航 / enter → 搜索键面（esc 清搜索 / backspace 删尾 / 打印键归输入） */
@@ -1206,6 +1711,15 @@ export class SessionPicker implements OverlayContent {
       return true;
     }
     const k = asKey(event);
+    // R175（codex :1657-1658）：任意下一按键清除内联错误行
+    if (
+      (k !== null && k.phase !== 'release') ||
+      event.kind === 'text' ||
+      (event.kind === 'ime' && event.committed) ||
+      event.kind === 'paste'
+    ) {
+      this.inlineError = null;
+    }
     if (k !== null && k.phase !== 'release') {
       // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
       // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
@@ -1233,7 +1747,9 @@ export class SessionPicker implements OverlayContent {
         }
         return true;
       }
-      // —— 工具栏键面（R34——Tab / BackTab 环焦、←/→ 改值；无控件时 Tab 无动作）——
+      // —— 列表与工具栏单源键面（R157）：可搜索面保留裸 j/k 进搜索 query，仅具名键与 ctrl 组合走 listActionOf ——
+      const nav = k.ctrl || k.key.length > 1 ? listActionOf(k) : null;
+      // —— 工具栏键面（R34 / R157——Tab / BackTab 环焦、←/ctrl+h 与 →/ctrl+l 改值；无控件时无动作）——
       const controls = this.toolbarControls();
       if (isPlainKey(k, 'tab') && controls.length > 0) {
         this.focusToolbar(1);
@@ -1243,16 +1759,17 @@ export class SessionPicker implements OverlayContent {
         this.focusToolbar(-1);
         return true;
       }
-      if ((isPlainKey(k, 'left') || isPlainKey(k, 'right')) && controls.length > 0) {
-        this.changeToolbarValue(isPlainKey(k, 'right') ? 1 : -1);
+      if ((nav === 'move-left' || nav === 'move-right') && controls.length > 0) {
+        this.changeToolbarValue(nav === 'move-right' ? 1 : -1);
         return true;
       }
-      // —— ctrl 系动作键（R10——展开 / 开史 / 归档 / 删除自裸字符迁 ctrl 系；注入缺席键无效）——
+      // —— ctrl 系动作键（R10 / R174——展开 / 密度 / 开史 / 归档 / 删除）——
       if (isCtrlKey(k, 'e')) {
-        if (this.onPreview !== undefined && this.visibleSessions().length > 0) {
-          this.previewOpen = !this.previewOpen;
-          if (this.previewOpen) this.ensurePreviewOfCursor();
-        }
+        this.toggleExpandedAtCursor();
+        return true;
+      }
+      if (isCtrlKey(k, 'o')) {
+        this.toggleDensity();
         return true;
       }
       if (isCtrlKey(k, 't')) {
@@ -1269,37 +1786,38 @@ export class SessionPicker implements OverlayContent {
       }
       const visible = this.visibleSessions();
       if (visible.length > 0) {
-        if (isPlainKey(k, 'up')) {
+        if (nav === 'move-up') {
           this.moveCursor(-1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
           this.moveCursor(1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
-          this.moveCursor(-this.viewportHeight);
+        if (nav === 'page-up') {
+          this.pendingPageDownTarget = null;
+          this.moveCursor(-Math.max(1, this.lastVisibleCount));
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
-          this.moveCursor(this.viewportHeight);
+        if (nav === 'page-down') {
+          this.pageDown();
           return true;
         }
-        if (isPlainKey(k, 'home')) {
+        if (nav === 'jump-top') {
+          this.pendingPageDownTarget = null;
           this.cursor = 0;
           this.clampOffset();
-          if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
           this.maybeLoadMore();
           return true;
         }
-        if (isPlainKey(k, 'end')) {
+        if (nav === 'jump-bottom') {
+          this.pendingPageDownTarget = null;
           this.cursor = visible.length - 1;
           this.clampOffset();
-          if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
           this.maybeLoadMore();
           return true;
         }
-        if (isPlainKey(k, 'enter')) {
+        if (nav === 'accept') {
           // 归档视图 enter = 恢复向（53 轮件 B——onArchive 在场时位翻恢复〔同
           // ctrl+a 滤行路〕，不 onSelect 不收屏〔恢复后行离归档视图，切焦归用户
           // 回活跃视图再选〕；缺席回落既有切焦路〔M1 裁：reopen 只携带活跃快
@@ -1359,9 +1877,14 @@ export class SessionPicker implements OverlayContent {
       return true;
     }
     if (event.kind === 'paste') {
-      // M2：粘贴事件接入搜索（折叠换行与多空白并 trim；确认视图吞）
+      // M2 / R157 / S04：粘贴事件接入搜索（折叠换行与多空白并 trim；非空查询末尾无空白时
+      // 先补空格再追加，防止与前词粘连；确认视图吞）
       if (this.view === 'list') {
-        this.appendQuery(normalizePastedQuery(event.text));
+        const pasted = normalizePastedQuery(event.text);
+        if (pasted !== '') {
+          const prefix = this.query.length > 0 && !/\s$/.test(this.query) ? ' ' : '';
+          this.appendQuery(`${prefix}${pasted}`);
+        }
       }
       return true;
     }
@@ -1494,6 +2017,9 @@ export class SessionPicker implements OverlayContent {
     this.totalCount = total;
     this.moreCursor = nextCursor;
     this.loadAttempted = false;
+    this.expandedId = null;
+    this.pendingPageDownTarget = null;
+    this.autoFillPages = 0;
     this.cursor = 0;
     this.offset = 0;
     this.previewCache.clear();
@@ -1532,13 +2058,15 @@ export class SessionPicker implements OverlayContent {
         // 光标夹取（滤行后表变短；空表归 0——home 同族）
         this.cursor = Math.min(this.cursor, Math.max(this.visibleSessions().length - 1, 0));
         this.clampOffset();
+        if (this.expandedId === target.id) this.expandedId = null;
         this.previewCache.delete(target.id);
         this.maybeLoadMore();
         this.requestRepaint?.();
       },
-      () => {
-        // 异常吞行不动（错误折面已由通道核 wrapper 折 notify 呈现——面板不重复）
+      (err: unknown) => {
+        // R175：归档失败走内联错误行「归档会话失败：<原因>」
         this.archiveInFlight = false;
+        this.inlineError = `${INLINE_ERROR_ARCHIVE}${foldErrorText(err)}`;
         this.requestRepaint?.();
       },
     );
@@ -1566,8 +2094,9 @@ export class SessionPicker implements OverlayContent {
       },
       () => {
         if (epoch !== this.listEpoch) return;
-        // 异常吞回原视图（视图位不动——用户重按可重试）
+        // R175：视图切换失败回原视图 + 内联错误「无法切换视图」
         this.sessionView = previous;
+        this.inlineError = INLINE_ERROR_SWITCH_VIEW;
         this.requestRepaint?.();
       },
     );
@@ -1579,9 +2108,11 @@ export class SessionPicker implements OverlayContent {
    * 夹取 + 展开态预览区联动新行
    */
   private afterQueryChanged(): void {
+    this.searchToken += 1;
+    this.pendingPageDownTarget = null;
     this.cursor = 0;
     this.clampOffset();
-    if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
+    if (this.searching() && this.visibleSessions().length === 0) this.maybeSearchLoadMore();
   }
 
   /**
@@ -1601,8 +2132,9 @@ export class SessionPicker implements OverlayContent {
     } else {
       this.cursor = 0;
     }
+    this.searchToken += 1;
+    this.pendingPageDownTarget = null;
     this.clampOffset();
-    if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
   }
 
   /** query 追加（挖掘 43 轮件 C——key 轨单字符 / text 轨粘贴规整串共用） */
@@ -1620,20 +2152,92 @@ export class SessionPicker implements OverlayContent {
    * 行源 = visible 单源（挖掘 43 轮件 C——漏换此位则 query 归 0 后预览区拉
    * 全表首行会话的尾段）。
    */
-  private ensurePreviewOfCursor(): void {
-    if (this.onPreview === undefined) return;
+  /**
+   * 展开/收起光标行详情块（R174——ctrl+e；同一时刻只展开一行、懒加载预览、面板内缓存）。
+   * onPreview 缺席时仍可展开查看 Session/Created/Updated/Directory/Branch 五行详情。
+   */
+  private toggleExpandedAtCursor(): void {
     const visible = this.visibleSessions();
     if (visible.length === 0) return;
     const id = visible[this.cursor]!.id;
-    if (this.previewCache.has(id)) return; // 缓存命中（含 loading 在飞——不双发）
-    this.previewCache.set(id, { status: 'loading', since: this.clock() }); // 转轮起点（R21）
+    if (this.expandedId === id) {
+      this.expandedId = null;
+      return;
+    }
+    this.expandedId = id;
+    if (this.onPreview !== undefined) this.ensurePreviewOf(id);
+  }
+
+  /**
+   * 切换视图密度（R174——ctrl+o：normal ↔ dense）并调用持久化回调写 settings.json
+   * `sessionPickerView` 键；写盘返 false 或 reject 时在搜索行位呈内联错误「无法切换视图」。
+   */
+  private toggleDensity(): void {
+    const next: UiSessionPickerDensity = this.density === 'dense' ? 'normal' : 'dense';
+    this.density = next;
+    this.clampOffset();
+    if (this.onDensityChange === undefined) return;
+    try {
+      const outcome = this.onDensityChange(next);
+      if (outcome === false) {
+        this.inlineError = INLINE_ERROR_SWITCH_VIEW;
+        this.requestRepaint?.();
+      } else if (outcome instanceof Promise) {
+        void outcome.then(
+          (ok) => {
+            if (!ok) {
+              this.inlineError = INLINE_ERROR_SWITCH_VIEW;
+              this.requestRepaint?.();
+            }
+          },
+          () => {
+            this.inlineError = INLINE_ERROR_SWITCH_VIEW;
+            this.requestRepaint?.();
+          },
+        );
+      }
+    } catch {
+      this.inlineError = INLINE_ERROR_SWITCH_VIEW;
+      this.requestRepaint?.();
+    }
+  }
+
+  /**
+   * PgDn 翻页（R175——codex :1790-1804 pending_page_down_target）：落位超已载末行且
+   * 续页位在场 → 光标停末行并挂目标触发续页，回包后自动补步到目标；否则常规翻页。
+   */
+  private pageDown(): void {
+    const visible = this.visibleSessions();
+    if (visible.length === 0) return;
+    const step = Math.max(1, this.lastVisibleCount);
+    const target = this.cursor + step;
+    if (target >= visible.length && this.moreCursor !== null && this.onLoadMore !== undefined && !this.searching()) {
+      this.cursor = visible.length - 1;
+      this.pendingPageDownTarget = target;
+      this.clampOffset();
+      this.triggerLoadMore('pagedown');
+      return;
+    }
+    this.pendingPageDownTarget = null;
+    this.moveCursor(step);
+  }
+
+  /** 指定会话预览懒加载（缓存命中零重发；终态错 PERSIST_DATA_CORRUPT 即时标行 corrupted） */
+  private ensurePreviewOf(id: string): void {
+    if (this.onPreview === undefined) return;
+    if (this.previewCache.has(id)) return;
+    this.previewCache.set(id, { status: 'loading', since: this.clock() });
     this.onPreview(id).then(
       (lines) => {
         this.previewCache.set(id, lines.length === 0 ? { status: 'empty' } : { status: 'ok', lines });
         this.requestRepaint?.();
       },
       (err: unknown) => {
-        // 错误折面单源 foldErrorText（用户面折面禁裸 String——acceptDelete 同律）
+        // R175 sessions-082：loadSession 终态错即时标行 corrupted（不从清单移除）
+        if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'PERSIST_DATA_CORRUPT') {
+          const at = this.sessions.findIndex((s) => s.id === id);
+          if (at >= 0) this.sessions[at] = { ...this.sessions[at]!, corrupted: true };
+        }
         this.previewCache.set(id, { status: 'error', message: foldErrorText(err) });
         this.requestRepaint?.();
       },
@@ -1674,8 +2278,7 @@ export class SessionPicker implements OverlayContent {
           // 光标夹取随 visible 重算（删除后 query 不变过滤自然跟随——挖掘 43 轮件 C）
           this.cursor = Math.max(0, Math.min(this.visibleSessions().length - 1, this.cursor));
           this.clampOffset();
-          // 滤行后光标行已变——展开态预览区联动新行（缓存命中同步落帧）
-          if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
+          if (this.expandedId === target.id) this.expandedId = null;
           this.view = 'list';
           this.confirmTarget = undefined;
           this.confirmStatus = undefined;
@@ -1698,22 +2301,26 @@ export class SessionPicker implements OverlayContent {
 
   /** 光标移动（单步环绕/大步夹取——挖掘 35 轮 B6 分立律；移动后光标恒可见；展开态预览区光标行联动；表长随 visible 单源〔挖掘 43 轮件 C〕；近底续页拉挂点〔挖掘 51 轮件 A——滚轮/PgUp/PgDn 同经此路〕） */
   private moveCursor(delta: number): void {
+    this.pendingPageDownTarget = null;
     this.cursor = stepCursorWrap(this.cursor, delta, this.visibleSessions().length);
     this.clampOffset();
-    if (this.previewAreaInUse()) this.ensurePreviewOfCursor();
     this.maybeLoadMore();
   }
 
-  /** 视口夹取：光标行恒在窗内（下溢提窗 / 上溢压窗） */
+  /** 视口夹取（R174 变高行模型）：复用 fitWindow 单源计算，保证光标行恒在窗内并同步实际可见条目数与窗口尾下标 */
   private clampOffset(): void {
-    // 窗高上界：视口长高时 offset 不得深于「尾行恰贴窗底」位（首渲染前击键
-    // 会以陈 viewportHeight=1 夹出过深 offset——render 回写真实窗高后回拉）
-    const maxOffset = Math.max(0, this.visibleSessions().length - this.viewportHeight);
-    if (this.offset > maxOffset) this.offset = maxOffset;
-    if (this.cursor < this.offset) this.offset = this.cursor;
-    else if (this.cursor >= this.offset + this.viewportHeight) {
-      this.offset = this.cursor - this.viewportHeight + 1;
+    const visible = this.visibleSessions();
+    const n = visible.length;
+    if (n === 0) {
+      this.offset = 0;
+      this.lastVisibleCount = 0;
+      this.lastWindowEnd = 0;
+      return;
     }
+    const win = this.fitWindow(Math.max(1, this.viewportHeight), visible, this.lastWidth);
+    this.offset = win.top;
+    this.lastVisibleCount = win.end - win.top;
+    this.lastWindowEnd = win.end;
   }
 
   /** 退出（闭锁——选定与取消单次收口） */
@@ -1780,4 +2387,112 @@ export function fitFooterLine(hints: readonly FooterHint[], width: number): stri
     }
   }
   return '';
+}
+
+/* ---------------- R174 元数据行排版（codex pack_footer_parts 同构） ---------------- */
+
+/** 按显示宽右补空格至目标列（CJK 宽字不失准） */
+function padEndDisplay(text: string, targetWidth: number): string {
+  const gap = targetWidth - stringWidth(text);
+  return gap > 0 ? `${text}${' '.repeat(gap)}` : text;
+}
+
+/** 计算单个元数据段在行内占宽（含前缀图标与空格；padded 时套用最小列宽） */
+function metaPartWidth(part: MetaPart, padded: boolean, cwdWidth: number): number {
+  const prefixW = part.prefix !== undefined ? stringWidth(part.prefix) + (part.text !== '' ? 1 : 0) : 0;
+  const actual = prefixW + stringWidth(part.text);
+  if (part.pad !== undefined && padded) return Math.max(part.pad, actual);
+  if (part.prefix === META_CWD_ICON && padded) return cwdWidth;
+  return actual;
+}
+
+/** 构造单行元数据段集（行首缩进 2 格 + 段间 META_FIELD_GAP 空格 + 斜体按段保真） */
+function buildMetaRow(
+  parts: readonly MetaPart[],
+  width: number,
+  cwdWidth: number,
+  baseStyle: Readonly<CellStyle>,
+  italicStyle: Readonly<CellStyle>,
+  selected: boolean,
+): StyledRow {
+  const segments: Array<readonly [string, CellStyle | undefined]> = [['  ', baseStyle]];
+  let remaining = Math.max(0, width - 2);
+  parts.forEach((part, idx) => {
+    if (idx > 0 && remaining > 0) {
+      const gap = Math.min(META_FIELD_GAP, remaining);
+      segments.push([' '.repeat(gap), baseStyle]);
+      remaining -= gap;
+    }
+    if (remaining <= 0) return;
+    const padded = idx + 1 < parts.length;
+    const target =
+      part.pad !== undefined && padded ? part.pad : part.prefix === META_CWD_ICON && padded ? cwdWidth : undefined;
+    let used = 0;
+    if (part.prefix !== undefined) {
+      const pw = stringWidth(part.prefix);
+      if (remaining <= pw) {
+        const t = truncateToWidth(part.prefix, remaining);
+        segments.push([t, baseStyle]);
+        remaining -= stringWidth(t);
+        return;
+      }
+      segments.push([part.prefix, baseStyle]);
+      used += pw;
+      if (part.text !== '' && used < remaining) {
+        segments.push([' ', baseStyle]);
+        used += 1;
+      }
+    }
+    const textBudget = Math.max(0, Math.min(remaining - used, (target ?? remaining) - used));
+    const fitted = stringWidth(part.text) <= textBudget ? part.text : fitLine(part.text, textBudget);
+    const fw = stringWidth(fitted);
+    segments.push([fitted, part.italic ? italicStyle : baseStyle]);
+    used += fw;
+    remaining = Math.max(0, remaining - used);
+    if (target !== undefined && target > used && remaining > 0) {
+      const pad = Math.min(target - used, remaining);
+      segments.push([' '.repeat(pad), baseStyle]);
+      remaining -= pad;
+    }
+  });
+  return { selected, segments };
+}
+
+/**
+ * 元数据行折行打包（R174——codex pack_footer_parts :3737-3774 同构）：
+ * 三段全放得下即同行；放不下按段序（Date → Cwd → Branch）折成多行；目录列宽夹
+ * 30..72（按剩余宽折半夹取）。
+ */
+function packMetaParts(
+  parts: readonly MetaPart[],
+  width: number,
+  baseStyle: Readonly<CellStyle>,
+  italicStyle: Readonly<CellStyle>,
+  selected: boolean,
+): StyledRow[] {
+  if (width <= 2) return [];
+  const cwdAvail = Math.max(0, width - 2 - META_DATE_WIDTH - 2 * META_FIELD_GAP);
+  const cwdWidth = Math.max(30, Math.min(72, Math.floor(cwdAvail / 2)));
+  const rowWidth = (group: readonly MetaPart[]): number =>
+    2 +
+    group.reduce(
+      (sum, p, i) => sum + (i > 0 ? META_FIELD_GAP : 0) + metaPartWidth(p, i + 1 < group.length, cwdWidth),
+      0,
+    );
+  if (rowWidth(parts) <= width) {
+    return [buildMetaRow(parts, width, cwdWidth, baseStyle, italicStyle, selected)];
+  }
+  const rows: StyledRow[] = [];
+  let current: MetaPart[] = [];
+  for (const part of parts) {
+    const candidate = [...current, part];
+    if (candidate.length > 1 && rowWidth(candidate) > width) {
+      rows.push(buildMetaRow(current, width, cwdWidth, baseStyle, italicStyle, selected));
+      current = [part];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length > 0) rows.push(buildMetaRow(current, width, cwdWidth, baseStyle, italicStyle, selected));
+  return rows;
 }

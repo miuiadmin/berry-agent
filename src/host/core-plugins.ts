@@ -38,6 +38,7 @@ import type { McpConfig } from '../../plugins/mcp/index.js';
 import { createLspService, normalizeLspSettings } from '../../plugins/lsp/index.js';
 import type { LspService } from '../../plugins/lsp/index.js';
 import {
+  createBrowserRenderers,
   createBrowserService,
   defaultDownloadFace,
   defaultWsFace,
@@ -107,6 +108,7 @@ import type {
 } from '../../plugins/scheduler/index.js';
 import { createSchedulerTickRunner, type IssuePollFace } from './scheduler-tick.js';
 import {
+  createFetchRenderer,
   createFetchTool,
   createInFlightGate,
   createWebFetchService,
@@ -118,6 +120,7 @@ import {
   createSkillManageTool,
   createSkillsRegistry,
   createStandardLayers,
+  formatSkillInvocation,
   renderAvailableSkills,
 } from '../../plugins/skills/index.js';
 import {
@@ -305,6 +308,23 @@ function makeExecPlugin(deps: CorePluginHostDeps): CorePluginReference {
  * 词面落形：服务名带域防裸名撞位）。v1 归因面诚实缺席（sink 缺省
  * no-op——观测面无消费位，随真实需求再启窗）。
  */
+/**
+ * 可选渲染器注册（R120——生产装配必注入 renderers 受局面；无界面直测 rig
+ * 缺席时捕获 CONTEXT_SERVICE_MISSING 诚实跳过，不炸插件装载）。
+ */
+function tryRegisterRenderer(
+  context: PluginContext,
+  toolName: string,
+  renderer: Parameters<PluginContext['ui']['registerRenderer']>[1],
+): (() => void) | undefined {
+  try {
+    return context.ui.registerRenderer(toolName, renderer);
+  } catch (err) {
+    if (err instanceof BaseError && err.code === 'CONTEXT_SERVICE_MISSING') return undefined;
+    throw err;
+  }
+}
+
 const webPlugin: CorePluginReference = {
   name: 'web',
   // 官方清单 api 块（ag 批 DP3——03 §8.4：装载门同律自证「官方也声明」，
@@ -318,8 +338,13 @@ const webPlugin: CorePluginReference = {
     const gate: InFlightGate = createInFlightGate(DEFAULT_WEB_LIMITS.maxConcurrent);
     const service = createWebFetchService({ gate });
     context.provide('web-fetch', service);
-    // 工具注册（boot 全局层——openTools 会话装配重放走真三段管道）
-    return context.tools.register(createFetchTool(service));
+    // 工具注册（boot 全局层——openTools 会话装配重放走真三段管道）+ R120 fetch 渲染器
+    const disposeTool = context.tools.register(createFetchTool(service));
+    const disposeRenderer = tryRegisterRenderer(context, 'fetch', createFetchRenderer());
+    return () => {
+      disposeRenderer?.();
+      disposeTool();
+    };
   },
 };
 
@@ -342,6 +367,7 @@ const webPlugin: CorePluginReference = {
 export interface CorePluginHostDeps
   extends
     SharedPluginHostDeps,
+    SkillsPluginHostDeps,
     MemoryPluginHostDeps,
     SubagentPluginHostDeps,
     SchedulerPluginHostDeps,
@@ -430,6 +456,16 @@ interface SharedPluginHostDeps {
    * 替身形）= workspace-write（与 assembly 缺省折叠同值）。
    */
   readonly bootSandboxMode?: SandboxMode;
+}
+
+/**
+ * core:skills 件 deps 专属位（R50——2026-12-03 规范先行批 3a）：
+ * 用户侧禁用技能根路径集读面（settings `skillsDisabled` 经宿主装配注入，插件零
+ * settings 知识——每查现取）。另消费共享位：dataDir / cwd / homeDir / notify /
+ * conversationStack（`/skill:<name>` 显式激活提交腿）。
+ */
+interface SkillsPluginHostDeps {
+  readonly disabledSkillPaths?: () => ReadonlySet<string>;
 }
 
 /**
@@ -822,7 +858,10 @@ function makeSkillsPlugin(deps: CorePluginHostDeps): CorePluginReference {
       const context = ctx as PluginContext;
       // 标准六位层（project/user/跨库/出厂——插件层装载收口后于 assembly 补
       // 注册见上注；dataDir null 跳过 user 层；cwd/homeDir 缺省真跑形）
-      const registry = createSkillsRegistry();
+      // R50 用户侧禁用集读面经宿主装配注入（插件零 settings 知识）
+      const registry = createSkillsRegistry({
+        ...(deps.disabledSkillPaths !== undefined ? { disabledPaths: deps.disabledSkillPaths } : {}),
+      });
       const layers = createStandardLayers({
         ...(deps.cwd !== undefined ? { cwd: deps.cwd } : {}),
         ...(deps.dataDir !== null ? { dataDir: deps.dataDir } : {}),
@@ -844,13 +883,45 @@ function makeSkillsPlugin(deps: CorePluginHostDeps): CorePluginReference {
       );
       // load_skill：按需拉取模装载工具（06 §11.5(a) 具名通道——只读无审批对）
       const disposeLoadTool = context.tools.register(createLoadSkillTool({ registry }));
-      // 披露清单段：builder 每请求物化时重取快照（PromptSectionBuilder
-      // 求值即取——refresh 后变化自然生效）
+      // 披露清单段：builder 每请求物化时重取快照（R50 同滤用户侧禁用集）
       const disposeSection = context.prompts.registerSection(
         'skills/manifest',
-        () => renderAvailableSkills(registry.list()).text,
+        () => renderAvailableSkills(registry.list(), { isDisabled: (s) => registry.isDisabled(s) }).text,
       );
+      // R49 `/skill:<name>` 命令注册（06 §11.5(b) 兑现位——mount 时按在册技能注册
+      // `skill:<name>`，`hidden: true`，disable-model-invocation 件同样注册；
+      // R50 用户禁用件同拒并指路 /skills）
+      const skillCmdDisposers: Array<() => void> = [];
+      const skillCmdSegRe = /^[a-z0-9-]+$/;
+      for (const skill of registry.list()) {
+        if (!skillCmdSegRe.test(skill.name)) continue;
+        const skillName = skill.name;
+        skillCmdDisposers.push(
+          context.channels.registerCommand(
+            `skill:${skillName}`,
+            (args) => {
+              const current = registry.get(skillName);
+              if (current === undefined) {
+                deps.notify?.('skills', `技能「${skillName}」未注册——核对 /skills 清单`);
+                return;
+              }
+              if (registry.isDisabled(current)) {
+                deps.notify?.('skills', `技能「${current.name}」已被用户禁用——可在 /skills 菜单重新启用`);
+                return;
+              }
+              const invocation = formatSkillInvocation(current, args.raw.trim() !== '' ? args.raw : undefined);
+              const target = args.sessionId ?? deps.conversationStack?.channels.focusedId ?? null;
+              if (target !== null && deps.conversationStack !== undefined) {
+                void deps.conversationStack.submitText(target, invocation);
+              }
+            },
+            skill.description,
+            { hidden: true },
+          ),
+        );
+      }
       return () => {
+        for (const disposeCmd of skillCmdDisposers) disposeCmd();
         disposeSection();
         disposeLoadTool();
         disposeManageTool();
@@ -1508,7 +1579,7 @@ function makeSchedulerPlugin(deps: CorePluginHostDeps): CorePluginReference {
       const disposeTick = context.channels.registerCommand(
         'tick',
         async (args) => {
-          const text = await runTickCommand(args.argv, { service, engine });
+          const text = await runTickCommand(args.argv, { service, engine }, args.raw);
           deps.notify?.('tick', text);
         },
         TICK_USAGE,
@@ -1796,6 +1867,7 @@ function makeGoalPlugin(deps: CorePluginHostDeps): CorePluginReference {
             args.argv,
             { service, eventsFor: (sid) => sessionFace.events(sid) },
             args.sessionId,
+            args.raw,
           );
           deps.notify?.('goal', text);
         },
@@ -3173,11 +3245,17 @@ function makeBrowserPlugin(deps: CorePluginHostDeps): CorePluginReference {
       );
 
       context.provide('browser', service);
+      // R120：注册 browser 工具动作化渲染器（含 navigate face 位），随插件卸载/重载统一注销
+      const rendererDisposers: Array<() => void> = [];
+      for (const [toolName, renderer] of createBrowserRenderers()) {
+        const dispose = tryRegisterRenderer(context, toolName, renderer);
+        if (dispose !== undefined) rendererDisposers.push(dispose);
+      }
 
       // 63 轮件 B：插件级回卷腿（apply 返回函数 = 本插件 disposer——03 §1.3）
-      // ——卸载或 /reload 换代时注销 /browser 命令（同 memory 件 apply 尾
-      // return 块先例形：context.provide 之后收尾）
+      // ——卸载或 /reload 换代时注销 /browser 命令与渲染器
       return () => {
+        for (const dispose of rendererDisposers) dispose();
         disposeBrowserCmd();
       };
     },
@@ -3314,7 +3392,7 @@ function makeCredentialsPlugin(deps: CorePluginHostDeps): CorePluginReference {
       const dispose = context.channels.registerCommand(
         'credentials',
         async (args) => {
-          const parsed = parseCredentialsArgv(args.argv);
+          const parsed = parseCredentialsArgv(args.argv, args.raw);
           if (!parsed.ok) {
             deps.notify?.('credentials', parsed.message);
             return;

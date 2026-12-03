@@ -120,7 +120,7 @@ describe('回看器行集构建（同一渲染管线——零第二渲染器）'
     expect(readRow(grid, 4, COLS)).toBe(''); // 三明治尾空行
     expect(readRow(grid, 5, COLS)).toBe(''); // R-1 markdown 块前垫
     expect(readRow(grid, 6, COLS)).toContain('标题'); // markdown 定稿块
-    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/esc 返回'); // 底行键面提示
+    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/ctrl+c/ctrl+t 返回'); // 底行键面提示
   });
 
   it('⚙ 工具行 dim 样式段进副屏（带样式写出的 cell 级证据）', () => {
@@ -337,7 +337,7 @@ describe('回看器搜索（开 / 跳匹配 / 关——件 8 条款锁能力不�
     viewer.handleEvent(key('escape')); // 关搜索——让位判据的 Esc 面
     expect(log).toEqual([]); // 不退出
     const grid = render();
-    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/esc 返回'); // 底铬回提示行
+    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/ctrl+c/ctrl+t 返回'); // 底铬回提示行（R183：Esc 归回溯二态，退出走 q/ctrl+c/ctrl+t）
     expect(readRow(grid, 0, COLS)).not.toContain('/11'); // 计数退场
     // 重开：查询保留（续搜）——立即 1/11 不必重打
     viewer.handleEvent(key('f', { ctrl: true, shift: true }));
@@ -423,29 +423,45 @@ describe('回看器退出（让位判据——搜索在场时不消费 q/Esc 退
 /* ---------------- 副屏键面补丁（与主屏同键面） ---------------- */
 
 describe('回看器副屏键面补丁', () => {
-  it('Ctrl+C 打断在飞 run（携带会话位；滤 kitty release——press/repeat 相动作）', () => {
+  it('Ctrl+C 收屏回主屏、不打断在飞 run（R183 / R157 只读 viewer 族——修前红锚：改前 onInterrupt 打断且留屏；release 相滤）', () => {
     const { viewer, log } = rig(manyUsers(5));
+    viewer.handleEvent(key('c', { ctrl: true, phase: 'release' })); // release 滤——未收屏
+    expect(log).toEqual([]);
     viewer.handleEvent(key('c', { ctrl: true }));
-    viewer.handleEvent(key('c', { ctrl: true, phase: 'release' })); // release 滤
-    viewer.handleEvent(key('c', { ctrl: true, phase: 'repeat' })); // repeat 相动作
-    expect(log).toEqual([`interrupt:${SESSION}`, `interrupt:${SESSION}`]);
+    expect(log).toEqual(['exit']); // 收屏（闭锁单次）——零 interrupt
+    viewer.handleEvent(key('c', { ctrl: true, phase: 'repeat' }));
+    expect(log).toEqual(['exit']);
   });
 
-  it('Ctrl+D 退出：先收副屏（onExit）再转退出柄（onQuit）', () => {
+  it('Ctrl+T 关闭回看器（R183——退出键之一；浏览态同关闭〔R125 落地前期前让位〕）', () => {
     const { viewer, log } = rig(manyUsers(5));
-    viewer.handleEvent(key('d', { ctrl: true }));
-    expect(log).toEqual(['exit', 'quit']); // 顺序锁——先收副屏
+    viewer.handleEvent(key('t', { ctrl: true }));
+    expect(log).toEqual(['exit']);
+    // 搜索在场：ctrl+t 让位编辑器（不收屏）
+    const r2 = rig(manyUsers(5));
+    r2.viewer.handleEvent(key('f', { ctrl: true, shift: true }));
+    r2.viewer.handleEvent(key('t', { ctrl: true }));
+    expect(r2.log).toEqual([]);
   });
 
-  it('Ctrl+D 空框闸：搜索框有文不退（与主屏同律）', () => {
-    const { viewer, log } = rig(manyUsers(5));
-    viewer.handleEvent(key('f', { ctrl: true, shift: true }));
-    viewer.handleEvent(text('x')); // 搜索框有文
+  it('Ctrl+D 半页下不退出（R157——onExit/onQuit 均未调，视口推进半页）', () => {
+    const { viewer, log, render } = rig(manyUsers(20));
+    render();
+    viewer.scrollToTop();
+    expect(viewer.scrollOffset).toBe(0);
     viewer.handleEvent(key('d', { ctrl: true }));
     expect(log).toEqual([]);
+    expect(viewer.scrollOffset).toBeGreaterThan(0);
+  });
+
+  it('搜索框在场 Ctrl+D 归搜索框编辑（不退屏、不退进程）', () => {
+    const { viewer, log } = rig(manyUsers(5));
+    viewer.handleEvent(key('f', { ctrl: true, shift: true }));
+    viewer.handleEvent(text('x'));
+    viewer.handleEvent(key('d', { ctrl: true }));
     viewer.handleEvent(key('backspace'));
-    viewer.handleEvent(key('d', { ctrl: true })); // 清框后可退
-    expect(log).toEqual(['exit', 'quit']);
+    viewer.handleEvent(key('d', { ctrl: true }));
+    expect(log).toEqual([]);
   });
 });
 
@@ -492,6 +508,35 @@ describe('回看器鼠标选区（press 锚定 → motion 扩展 → release 复
     render();
     drag(viewer, { row: 7, col: 4 }, { row: 3, col: 2 });
     expect(copies).toEqual(['m8\n\n\n\n› m9']);
+  });
+
+  it('R121 tab 行 aware 列反查：user 行 `› a\\tbc` tab@3 推到 8——列位 / 选区以投影后坐标为准（修前红：tab 展开两空格 b@5）', () => {
+    // 行 3 = '› a\tbc'：› 0 / 空格 1 / a 2 / tab 展开区 3-7 / b 8 / c 9（user 块 wrapText 承 `› ` 起列 2）
+    const { viewer, copies, render } = rig([userMsg('a\tbc')]);
+    const grid = render();
+    expect(readRow(grid, 3, COLS)).toBe('› a     bc'); // 落格展开（CellGrid writeText 行 aware）：b 落 col 8
+    expect(grid.getCell(3, 8)?.grapheme).toBe('b');
+    // hit-test：col 8 = b 首 → 自 b 拖到行尾复制 'bc'
+    drag(viewer, { row: 3, col: 8 }, { row: 3, col: 10 });
+    expect(copies).toEqual(['bc']);
+    // tab 展开区内命中（col 5）归 tab 字素首（下标 3）——复制含原 tab（源文坐标）
+    copies.length = 0;
+    drag(viewer, { row: 3, col: 5 }, { row: 3, col: 10 });
+    expect(copies).toEqual(['\tbc']);
+  });
+
+  it('R121 折行续段 tab 停靠位按新行起列重算：user 续行 `  \\taaaaa` tab@2 推到 8（修前红：展开两空格 a@4）', () => {
+    // 36 个 x 填满首行（› @0-1 + x@2-37）、tab@37 停靠位 40 越宽 → tab 前断落续行；
+    // 续行前缀 `  ` 后 tab@2 → 停靠位 8（起列承接 gutter）→ aaaaa@8-12
+    const { viewer, copies, render } = rig([userMsg('x'.repeat(36) + '\taaaaa')]);
+    const grid = render();
+    expect(readRow(grid, 3, COLS)).toBe('› ' + 'x'.repeat(36));
+    expect(readRow(grid, 4, COLS)).toBe('        aaaaa'); // 8 列空白后 aaaaa（tab 推到停靠位 8）
+    expect(grid.getCell(4, 7)?.grapheme).toBe(' ');
+    expect(grid.getCell(4, 8)?.grapheme).toBe('a');
+    // 续行 hit-test：col 8 = a 首 → 拖到行尾复制 'aaaaa'
+    drag(viewer, { row: 4, col: 8 }, { row: 4, col: 13 });
+    expect(copies).toEqual(['aaaaa']);
   });
 
   it('CJK 双宽列反查：半格命中归字素首（与折叠算术同源）', () => {
@@ -547,7 +592,7 @@ describe('回看器鼠标选区（press 锚定 → motion 扩展 → release 复
     expect(copies).toEqual([]); // 超帽拒复制
     expect(readRow(render(), ROWS - 1, COLS)).toContain('选区过大未复制'); // 底行提示
     viewer.handleEvent(mouse('left', { row: 1, col: 2 }, 'press')); // 下次 press = 清除位
-    expect(readRow(render(), ROWS - 1, COLS)).toContain('q/esc 返回'); // 回常态键面提示
+    expect(readRow(render(), ROWS - 1, COLS)).toContain('q/ctrl+c/ctrl+t 返回'); // 回常态键面提示
     expect(copies).toEqual([]); // 全程零复制
   });
 
@@ -688,7 +733,7 @@ describe('底行滚动位置读数（挖掘 31 轮 [5]——NN% 右缘 + 窄窗�
     const { viewer, render } = rig(manyUsers(30));
     const grid = render(); // 贴尾（尾随）
     expect(readRow(grid, ROWS - 1, COLS)).toMatch(/100%$/);
-    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/esc 返回');
+    expect(readRow(grid, ROWS - 1, COLS)).toContain('q/ctrl+c/ctrl+t 返回');
     viewer.handleEvent(key('home'));
     expect(readRow(render(), ROWS - 1, COLS)).toMatch(/0%$/);
   });
@@ -773,8 +818,9 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
     const { viewer, render, forks } = forkRig(THREE, undefined, { initialForkSelect: true });
     const g0 = render(); // 贴尾——最近用户消息 m2 在屏
     expect(g0.getCell(rowOf(g0, '› m2'), 0)?.style.inverse).toBe(true); // 开屏即高亮尾锚（最近提问）
-    expect(readRow(g0, ROWS - 1, COLS)).toContain('enter 确认回溯'); // 选择态提示换装（无需按 e）
-    expect(readRow(g0, ROWS - 1, COLS)).toContain('←→'); // ←/→ 别名入提示
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('↵ 回溯'); // 选择态提示换装（无需按 e——R183 页脚键位行）
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('浏览转录'); // accent 标签在场
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('←→/hl'); // ←/→ 别名入提示
     // ← = 向旧一步（↑ 同义）：m2 → m1
     viewer.handleEvent(key('left'));
     const g1 = render();
@@ -788,37 +834,42 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
     expect(forks).toEqual([{ seq: 11, text: 'm2' }]);
   });
 
-  it('进入/步进/整块反位：e 进入滚至首锚 + ↑↓ 步进反色迁移 + 端点 clamp + 滚动共存（修前红）', () => {
+  it('进入/步进/整块反位（R183 翻档）：e 进入落最近一条（尾锚）+ ←/→ 步进反色迁移 + 端点 clamp + ↑↓ 滚动不改选中（修前红：进入落首锚、↑↓ 步进）', () => {
     const { viewer, render } = forkRig(THREE);
     const g0 = render(); // 贴尾 offset 4——m0 在屏外
     expect(rowOf(g0, '› m0')).toBe(-1);
-    expect(readRow(g0, ROWS - 1, COLS)).toContain('e 回溯'); // 常态键面 + 回溯段（回调在场注入）
-    // 修前红锚：改前 e 落滚动路零选择态——m0 行无 inverse
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('e/esc 回溯'); // 常态键面 + 回溯段（回调在场注入——Esc 同为进入键）
+    // 修前红锚：改前 e 落滚动路零选择态
     expect(viewer.handleEvent(text('e'))).toBe(true);
-    const g1 = render(); // 进入即滚至首锚块首（offset 0）
-    expect(rowOf(g1, '› m0')).toBe(3); // body 2 - offset 0 + 1 = grid 3
-    expect(g1.getCell(3, 0)?.style.inverse).toBe(true); // 选中块整行反位（'› m0' 全段 0..3 列）
-    expect(g1.getCell(3, 3)?.style.inverse).toBe(true);
-    expect(readRow(g1, ROWS - 1, COLS)).toContain('enter 确认回溯'); // 选择态专属提示换装
-    // ↑ 端点 clamp：仍在锚 0（不循环）
-    viewer.handleEvent(key('up'));
+    const g1 = render(); // 进入落尾锚 m2（最近一条用户消息——R183 进入位）
+    expect(rowOf(g1, '› m2')).toBe(7); // body 10 - offset 4 + 1 = grid 7
+    expect(g1.getCell(7, 0)?.style.inverse).toBe(true); // 选中块整行反位
+    expect(g1.getCell(7, 3)?.style.inverse).toBe(true);
+    expect(readRow(g1, ROWS - 1, COLS)).toContain('浏览转录'); // 选择态页脚换装
+    // → 端点 clamp：仍在尾锚（不循环）
+    viewer.handleEvent(key('right'));
     const g2 = render();
-    expect(g2.getCell(rowOf(g2, '› m0'), 0)?.style.inverse).toBe(true);
-    // ↓ 步进锚 1：反色迁移到 m1 + 滚至块首（offset 4 → grid 3）
-    viewer.handleEvent(key('down'));
+    expect(g2.getCell(rowOf(g2, '› m2'), 0)?.style.inverse).toBe(true);
+    // ↑ 滚动一步：不改选中锚（R183——↑↓ 滚动）、反位随渲染保持
+    viewer.handleEvent(key('up'));
+    const gUp = render();
+    expect(gUp.getCell(rowOf(gUp, '› m2'), 0)?.style.inverse).toBe(true);
+    // ← 步进锚 1：反色迁移到 m1 + 滚至块首（offset 4 → grid 3）
+    viewer.handleEvent(key('left'));
     const g3 = render();
     expect(rowOf(g3, '› m1')).toBe(3); // body 6 - offset 4 + 1
     expect(g3.getCell(3, 3)?.style.inverse).toBe(true);
     expect(g3.getCell(3, 0)?.grapheme).toBe('›'); // 反位行确系 m1 文行（'› m1' 占 0..3 列）
-    // ↓↓ 至锚 2（尾块贴尾夹回 maxOffset 4）+ 再 ↓ clamp
-    viewer.handleEvent(key('down'));
-    viewer.handleEvent(key('down'));
-    viewer.handleEvent(key('down'));
+    // ←← 至首锚 m0（滚至块首 offset 0）+ 再 ← clamp
+    viewer.handleEvent(key('left'));
+    viewer.handleEvent(key('left'));
+    viewer.handleEvent(key('left'));
     const g4 = render();
-    expect(g4.getCell(rowOf(g4, '› m2'), 0)?.style.inverse).toBe(true); // body 10 - 4 + 1 = grid 7
+    expect(rowOf(g4, '› m0')).toBe(3); // body 2 - offset 0 + 1 = grid 3
+    expect(g4.getCell(3, 0)?.style.inverse).toBe(true);
     expect(g4.getCell(rowOf(g4, '› m1'), 0)?.style.inverse).toBeUndefined();
-    // ↑ 回锚 1 + pagedown 滚动共存：选择态不退、反位随渲染保持
-    viewer.handleEvent(key('up'));
+    // → 回锚 1 + pagedown 滚动共存：选择态不退、反位随渲染保持
+    viewer.handleEvent(key('right'));
     viewer.handleEvent(key('pagedown'));
     const g5 = render();
     const r1 = rowOf(g5, '› m1');
@@ -827,16 +878,16 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
   });
 
   it('Enter 确认 = 先收屏再回调（exit 恰一次 + 当前锚投递）；Esc/q 退选择不退屏（修前红）', () => {
-    // 确认首锚（e 进入即锚 0）
+    // 确认尾锚（R183：e 进入即最近一条用户消息）
     const r1 = forkRig(THREE);
     r1.viewer.handleEvent(text('e'));
     expect(r1.viewer.handleEvent(key('enter'))).toBe(true);
     expect(r1.log).toEqual(['exit']); // 先收屏——恰一次
-    expect(r1.forks).toEqual([{ seq: 3, text: 'm0' }]); // 后回调——当前锚投递
+    expect(r1.forks).toEqual([{ seq: 11, text: 'm2' }]); // 后回调——当前锚投递
     // 步进后确认：投递步进位锚
     const r2 = forkRig(THREE);
     r2.viewer.handleEvent(text('e'));
-    r2.viewer.handleEvent(key('down'));
+    r2.viewer.handleEvent(key('left'));
     r2.viewer.handleEvent(key('enter'));
     expect(r2.forks).toEqual([{ seq: 7, text: 'm1' }]);
     expect(r2.log).toEqual(['exit']);
@@ -847,7 +898,7 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
     expect(r3.log).toEqual([]);
     expect(r3.forks).toEqual([]);
     const g3 = r3.render();
-    expect(g3.getCell(rowOf(g3, '› m0'), 0)?.style.inverse).toBeUndefined(); // 反位随选择态退场
+    expect(g3.getCell(rowOf(g3, '› m2'), 0)?.style.inverse).toBeUndefined(); // 反位随选择态退场
     r3.viewer.handleEvent(text('q')); // 退选择后 q 恢复退出义
     expect(r3.log).toEqual(['exit']);
     // q 文本路（kitty 轨纯键打字）同律：首 q 退选择、次 q 退屏
@@ -888,36 +939,40 @@ describe('回溯选择态（挖掘 36 轮件 8——session-rewind-fork）', () 
     r4.viewer.handleEvent(key('f', { ctrl: true, shift: true })); // 开搜索（选择态收口）
     const g4 = r4.render();
     expect(readRow(g4, ROWS - 1, COLS)).toContain('›'); // 底行 = 搜索框（非选择态提示）
-    expect(readRow(g4, ROWS - 1, COLS)).not.toContain('enter 确认回溯');
-    // Esc 关搜索 → 再 Esc 直退屏（若选择态未收口，此键只退选择、log 仍空）
+    expect(readRow(g4, ROWS - 1, COLS)).not.toContain('浏览转录');
+    // Esc 关搜索 → 底行回常态提示（选择态已被 ctrl+f 收口——否则 R183 下底行仍为「浏览转录」页脚）
     r4.viewer.handleEvent(key('escape'));
-    r4.viewer.handleEvent(key('escape'));
-    expect(r4.log).toEqual(['exit']); // 两键退屏 = 选择态已被 ctrl+f 收口的实证
+    expect(readRow(r4.render(), ROWS - 1, COLS)).not.toContain('浏览转录');
+    expect(r4.log).toEqual([]);
+    r4.viewer.handleEvent(text('q'));
+    expect(r4.log).toEqual(['exit']);
   });
 
   it('同 inverse 载体叠加幂等（选中块 ∩ 拖选区）+ 册驱动改键（f 进入 / e 让位）+ 提示随动', () => {
     // 册驱动改键：history.fork-edit → 'f'——text('f') 进入、text('e') 无效
     const r1 = forkRig(THREE, { 'history.fork-edit': 'f' });
     const g0 = r1.render();
-    expect(readRow(g0, ROWS - 1, COLS)).toContain('f 回溯'); // 提示随动（keyText 单源）
-    expect(readRow(g0, ROWS - 1, COLS)).not.toContain('e 回溯');
+    expect(readRow(g0, ROWS - 1, COLS)).toContain('f/esc 回溯'); // 提示随动（keyText 单源）
+    expect(readRow(g0, ROWS - 1, COLS)).not.toContain('e/esc 回溯');
     r1.viewer.handleEvent(text('e')); // 旧键无效
     r1.viewer.handleEvent(text('q')); // e 未进选择态 → q 直退屏
     expect(r1.log).toEqual(['exit']);
     const r2 = forkRig(THREE, { 'history.fork-edit': 'f' });
     expect(r2.viewer.handleEvent(text('f'))).toBe(true);
     const g2 = r2.render();
-    expect(g2.getCell(rowOf(g2, '› m0'), 0)?.style.inverse).toBe(true); // f 进入同形
+    expect(g2.getCell(rowOf(g2, '› m2'), 0)?.style.inverse).toBe(true); // f 进入同形（R183：落尾锚）
     // 叠加幂等：选中块反位 + 拖选高亮同行重叠——inverse 布尔载体不双反
     const r3 = forkRig(THREE);
-    r3.viewer.handleEvent(text('e')); // m0 块选中（grid 1-4 = body 0-3，文行 grid 3）
-    r3.viewer.handleEvent(mouse('left', { row: 3, col: 0 }, 'press'));
-    r3.viewer.handleEvent(mouse('left', { row: 3, col: 2 }, 'motion'));
+    r3.viewer.handleEvent(text('e')); // m2 块选中
+    const gPre = r3.render(); // 先渲染回写 viewportGeometry，再定位 m2 行
+    const m2Row = rowOf(gPre, '› m2');
+    r3.viewer.handleEvent(mouse('left', { row: m2Row, col: 0 }, 'press'));
+    r3.viewer.handleEvent(mouse('left', { row: m2Row, col: 2 }, 'motion'));
     const g3 = r3.render();
-    expect(g3.getCell(3, 0)?.style.inverse).toBe(true); // 重叠区（选区∩选中块）仍单反
-    expect(g3.getCell(3, 1)?.style.inverse).toBe(true);
-    expect(g3.getCell(3, 3)?.style.inverse).toBe(true); // 选区外·块内段保持反位
-    r3.viewer.handleEvent(mouse('left', { row: 3, col: 2 }, 'release'));
+    expect(g3.getCell(m2Row, 0)?.style.inverse).toBe(true); // 重叠区（选区∩选中块）仍单反
+    expect(g3.getCell(m2Row, 1)?.style.inverse).toBe(true);
+    expect(g3.getCell(m2Row, 3)?.style.inverse).toBe(true); // 选区外·块内段保持反位
+    r3.viewer.handleEvent(mouse('left', { row: m2Row, col: 2 }, 'release'));
     expect(r3.copies).toEqual(['› ']); // 拖选复制照常（选中块内拖选不受选择态干扰——press col0→motion col2 段）
   });
 });
@@ -1138,13 +1193,14 @@ describe('回看器分页加载（onLoadOlder 注入——占位四态 / 到顶�
     await flush();
     r.viewer.handleEvent(key('home')); // 回顶（prepend 后锚定在旧内容区）
     r.render();
-    r.viewer.handleEvent(text('e')); // 进入选择态——首锚滚至块首
+    r.viewer.handleEvent(text('e')); // 进入选择态（R183 落尾锚 new2）
+    for (let i = 0; i < 4; i++) r.viewer.handleEvent(key('left')); // 步到首锚——滚至块首
     const grid = r.render();
     const head = [readRow(grid, 2, COLS), readRow(grid, 3, COLS), readRow(grid, 4, COLS), readRow(grid, 5, COLS)].join(
       '\n',
     );
     expect(head).toContain('old0'); // 首锚 = 更早页最早块（前插保序；修前首锚 = new0）
-    expect(readRow(grid, r.rows - 1, COLS)).toContain('选择'); // 选择态底行提示在场
+    expect(readRow(grid, r.rows - 1, COLS)).toContain('浏览转录'); // 选择态底行提示在场
   });
 
   it('搜索域随 prepend 增长 + 当前匹配保持（header 计数当前位随平移再定位）', async () => {
@@ -1160,5 +1216,157 @@ describe('回看器分页加载（onLoadOlder 注入——占位四态 / 到顶�
     await flush();
     const grid = r.render();
     expect(readRow(grid, 0, COLS)).toContain('3/14'); // 域增 14；当前 n0 随平移再定位到 3（o0/o1 插队在前）
+  });
+});
+
+describe('R183 回看器 Esc 二态、选择态键位、书签恢复、页脚分级降级与首锚续拉（07 §4.1 L283 翻档）', () => {
+  const seqUser = (content: string, seq: number): AgentMessage & { readonly seq: number } =>
+    ({ role: 'user', content, timestamp: 1, seq }) as unknown as AgentMessage & { readonly seq: number };
+
+  it('Esc 二态切换（非浏览→进回溯浏览高亮最近用户块、浏览中→退浏览并恢复进入前滚动位书签）；退出走 q / ctrl+c / ctrl+t', () => {
+    const msgs = Array.from({ length: 12 }, (_, i) => seqUser(`第${i}问`, i * 2 + 1));
+    const log: string[] = [];
+    const viewer = new HistoryViewer({
+      sessionId: 'sess-r183',
+      messages: msgs,
+      columns: COLS,
+      onExit: () => log.push('exit'),
+      onInterrupt: () => log.push('interrupt'),
+      onForkEdit: () => {},
+    });
+    const renderAt = (w = COLS, h = 10) => {
+      const g = new CellGrid(w, h);
+      viewer.render(g, { row: 0, col: 0, width: w, height: h });
+      return g;
+    };
+    renderAt();
+    // 滚到中间位置并记录书签前 offset
+    viewer.handleEvent(key('home'));
+    viewer.handleEvent(key('down'));
+    viewer.handleEvent(key('down'));
+    const beforeOffset = viewer.scrollOffset;
+    expect(beforeOffset).toBe(2);
+    // 非浏览态按 Esc → 进入回溯浏览（不退屏）并高亮最近一条用户消息（第11问）
+    viewer.handleEvent(key('escape'));
+    expect(log).toEqual([]);
+    const browseGrid = renderAt();
+    expect(readRow(browseGrid, 9, COLS)).toContain('浏览转录');
+    expect(viewer.scrollOffset).not.toBe(beforeOffset);
+    // 浏览态按 Esc → 退出浏览并恢复进入前滚动位书签（offset 归 2），不退屏
+    viewer.handleEvent(key('escape'));
+    expect(log).toEqual([]);
+    expect(viewer.scrollOffset).toBe(beforeOffset);
+    // 退出走 ctrl+c（收屏不打断）
+    viewer.handleEvent(key('c', { ctrl: true }));
+    expect(log).toEqual(['exit']);
+    // 退出走 ctrl+t（非浏览态关闭）
+    const log2: string[] = [];
+    const v2 = new HistoryViewer({
+      sessionId: 'sess-r183-2',
+      messages: msgs,
+      columns: COLS,
+      onExit: () => log2.push('exit'),
+    });
+    v2.handleEvent(key('t', { ctrl: true }));
+    expect(log2).toEqual(['exit']);
+  });
+
+  it('选择态键位：←/→（h/l 别名）在用户消息块间步进，↑/↓（j/k 别名）滚动不改变选中锚', () => {
+    const msgs = Array.from({ length: 6 }, (_, i) => seqUser(`问${i}`, i * 2 + 1));
+    const forks: Array<{ seq: number; text: string }> = [];
+    const viewer = new HistoryViewer({
+      sessionId: 'sess-r183-nav',
+      messages: msgs,
+      columns: COLS,
+      onExit: () => {},
+      onForkEdit: (a) => forks.push({ seq: a.seq, text: a.text }),
+    });
+    const renderAt = () => {
+      const g = new CellGrid(COLS, 8);
+      viewer.render(g, { row: 0, col: 0, width: COLS, height: 8 });
+      return g;
+    };
+    renderAt();
+    // 进入选择态 → 落最近一条（问5, seq=11）
+    viewer.handleEvent(text('e'));
+    // ↑/k 向上滚动，不改变选中锚
+    const offAfterEnter = viewer.scrollOffset;
+    viewer.handleEvent(key('up'));
+    expect(viewer.scrollOffset).toBe(Math.max(0, offAfterEnter - 1));
+    viewer.handleEvent(text('k'));
+    // ← 与 h 各向旧步进一步（问5 → 问4 → 问3, seq=7）；→ / l 向新一步（问3 → 问4, seq=9）
+    viewer.handleEvent(key('left'));
+    viewer.handleEvent(text('h'));
+    viewer.handleEvent(text('l'));
+    viewer.handleEvent(key('enter'));
+    expect(forks).toEqual([{ seq: 9, text: '问4' }]);
+  });
+
+  it('选择态页脚：accent 标签「浏览转录」+ 键位分级降级（宽屏全项 → 40 列紧缩 → 10 列仅「浏览转录」）', () => {
+    const msgs = [seqUser('问0', 1), seqUser('问1', 3)];
+    const viewer = new HistoryViewer({
+      sessionId: 'sess-r183-footer',
+      messages: msgs,
+      columns: COLS,
+      theme: DEFAULT_THEME,
+      onExit: () => {},
+      onForkEdit: () => {},
+    });
+    viewer.handleEvent(text('e'));
+    const renderFooter = (w: number) => {
+      const g = new CellGrid(w, 8);
+      viewer.render(g, { row: 0, col: 0, width: w, height: 8 });
+      return { text: readRow(g, 7, w), firstCell: g.getCell(7, 0) };
+    };
+    const wide = renderFooter(100);
+    expect(wide.text).toContain('浏览转录');
+    expect(wide.text).toContain('↑↓/jk');
+    expect(wide.text).toContain('←→/hl');
+    expect(wide.text).toContain('回溯');
+    expect(wide.text).toContain('esc');
+    expect(wide.firstCell?.style.fg).toBe(DEFAULT_THEME.accent);
+    const narrow = renderFooter(10);
+    expect(narrow.text).toBe('浏览转录');
+    expect(narrow.firstCell?.style.fg).toBe(DEFAULT_THEME.accent);
+  });
+
+  it('步进落位到首锚且滚到顶 → 触发 maybeLoadOlder 续拉（⑨ 第三挂点）；锚空按 e → info「没有可编辑的早先消息」', async () => {
+    const older = [seqUser('早问0', 0)];
+    const first = [seqUser('近问1', 2), seqUser('近问2', 4)];
+    const loadOlder = vi.fn(() => Promise.resolve({ messages: older, nextBeforeSeq: null }));
+    const viewer = new HistoryViewer({
+      sessionId: 'sess-r183-page',
+      messages: first,
+      columns: COLS,
+      onExit: () => {},
+      onForkEdit: () => {},
+      onLoadOlder: loadOlder,
+      nextBeforeSeq: 2,
+    });
+    const renderAt = () => {
+      const g = new CellGrid(COLS, 6);
+      viewer.render(g, { row: 0, col: 0, width: COLS, height: 6 });
+      return g;
+    };
+    renderAt(); // 溢出态：不触发 auto-fill
+    expect(loadOlder).toHaveBeenCalledTimes(0);
+    viewer.handleEvent(text('e')); // 进入落尾锚（近问2）
+    viewer.handleEvent(key('left')); // 步进到首锚（近问1）且滚到顶 → 触发续拉
+    expect(loadOlder).toHaveBeenCalledWith(2);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 锚空按 e → info「没有可编辑的早先消息」
+    const notices: string[] = [];
+    const emptyViewer = new HistoryViewer({
+      sessionId: 'sess-r183-empty',
+      messages: [],
+      columns: COLS,
+      onExit: () => {},
+      onForkEdit: () => {},
+      onNotice: (msg) => notices.push(msg),
+    });
+    emptyViewer.handleEvent(text('e'));
+    expect(notices).toEqual(['没有可编辑的早先消息']);
   });
 });

@@ -137,3 +137,17 @@ describe('formatSkillBlock 具名块单源（06 §11.5 三消费面共用）', (
     expect(block.endsWith('\n</skill>')).toBe(true);
   });
 });
+
+describe('renderAvailableSkills 用户侧禁用集（R50——与 disableModelInvocation 分立）', () => {
+  it('命中用户禁用集者从 <available_skills> 滤除，未禁用者保留（修前红：无 isDisabled/disabledPaths 选项）', () => {
+    const a = skill({
+      name: 'alpha',
+      baseDir: '/w/.agents/skills/alpha',
+      filePath: '/w/.agents/skills/alpha/SKILL.md',
+    });
+    const b = skill({ name: 'beta', baseDir: '/w/.agents/skills/beta', filePath: '/w/.agents/skills/beta/SKILL.md' });
+    const out = renderAvailableSkills([a, b], { disabledPaths: new Set(['/w/.agents/skills/alpha']) });
+    expect(out.text).not.toContain('<name>alpha</name>');
+    expect(out.text).toContain('<name>beta</name>');
+  });
+});

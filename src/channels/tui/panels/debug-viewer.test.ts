@@ -125,16 +125,16 @@ describe('DebugViewer 副屏件', () => {
     expect(onExit).toHaveBeenCalledTimes(1); // 闭锁——竞发防御
   });
 
-  it('Ctrl+C = 打断在飞（收会话 id 透传）不退屏', () => {
+  it('Ctrl+C = 收屏不打断（R157 只读 viewer 族定值——onExit 调、onInterrupt 未调）', () => {
     const onExit = vi.fn();
     const onInterrupt = vi.fn();
     const viewer = new DebugViewer({ data: DATA, sessionId: 'sess-1', onExit, onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-1');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+D = 先收副屏再转退出柄（两柄都到、序 = exit 先）', () => {
+  it('Ctrl+D = 半页下不退出（R157 只读 viewer 族定值——onExit/onQuit 均未调）', () => {
     const calls: string[] = [];
     const viewer = new DebugViewer({
       data: DATA,
@@ -143,7 +143,7 @@ describe('DebugViewer 副屏件', () => {
       onQuit: () => calls.push('quit'),
     });
     viewer.handleEvent(k('d', { ctrl: true }));
-    expect(calls).toEqual(['exit', 'quit']);
+    expect(calls).toEqual([]);
   });
 });
 

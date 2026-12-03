@@ -134,6 +134,46 @@ describe('OverlayStack', () => {
     handle.close();
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  it('丙 B1（R94）：consumeTransitionGuard 消费空栈期守卫，controlKeysOnly 放行合法首字且不拦 ctrl+c', () => {
+    let now = 1000;
+    const stack = new OverlayStack({ now: () => now });
+    // select 按 Esc 结算后栈空，守卫武装 'escape'
+    const panel = new SelectPanel({ options: [{ value: 'a', label: '甲' }] });
+    const handle = stack.open(panel);
+    panel.onFinish = () => handle.close();
+    stack.routeEvent(key('escape'));
+    expect(stack.size).toBe(0);
+    // 1s 内连发 Esc 经 consumeTransitionGuard 消费
+    now += 100;
+    expect(stack.consumeTransitionGuard(key('escape'))).toBe(true);
+    // ctrl+c 永不被吞且解守卫
+    expect(
+      stack.consumeTransitionGuard({
+        kind: 'key',
+        key: 'c',
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'press',
+      }),
+    ).toBe(false);
+
+    // confirm('y') 结算后栈空，controlKeysOnly 仅护 enter/escape，不吞合法首字 text('y')
+    const confirm = new ConfirmPanel({ message: '确认？' });
+    const h2 = stack.open(confirm);
+    confirm.onFinish = () => h2.close();
+    stack.routeEvent({ kind: 'text', text: 'y' });
+    expect(stack.size).toBe(0);
+    now += 50;
+    expect(stack.consumeTransitionGuard({ kind: 'text', text: 'y' }, { controlKeysOnly: true })).toBe(false);
+
+    // enter 结算后栈空，controlKeysOnly 仍吞 1s 内连发 enter
+    stack.armViewTransitionGuard('enter');
+    now += 50;
+    expect(stack.consumeTransitionGuard(key('enter'), { controlKeysOnly: true })).toBe(true);
+  });
 });
 
 /* ---------------- SelectPanel / ConfirmPanel ---------------- */

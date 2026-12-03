@@ -394,6 +394,26 @@ describe('renderCall 消费（插件面板行——回落恒在律）', () => {
     panel.applyUpdate('t1', 'x');
     expect(readRow(renderPanel(panel), 0)).toBe('0 AB'); // 修前 'A[31mB'
   });
+
+  it('R120 face 建议位：无 renderCall 时面板头行消费 face.verb 与 targetArg 渲染动作化文案', () => {
+    disposers.push(registerToolRenderer('plug_face', { face: { verb: '打开', targetArg: 'url' } }));
+    const panel = new ToolProgressPanel();
+    panel.begin('t1', 'plug_face', { url: 'https://example.com' });
+    panel.applyUpdate('t1', '读取中');
+    expect(readRow(renderPanel(panel), 0)).toBe('0  • 打开 https://example.com');
+  });
+
+  it('【乙 M5 修前红】R120 并发同工具 face.targetArg 按各自 toolCallId 取值，不错取首个调用参数', () => {
+    disposers.push(registerToolRenderer('plug_face_concurrent', { face: { verb: '打开', targetArg: 'url' } }));
+    const panel = new ToolProgressPanel();
+    panel.begin('t1', 'plug_face_concurrent', { url: 'https://a.example' });
+    panel.begin('t2', 'plug_face_concurrent', { url: 'https://b.example' });
+    panel.applyUpdate('t1', '读取 A');
+    panel.applyUpdate('t2', '读取 B');
+    const grid = renderPanel(panel);
+    expect(readRow(grid, 0)).toBe('0  • 打开 https://a.example');
+    expect(readRow(grid, 2)).toBe('1  • 打开 https://b.example');
+  });
 });
 
 /* ---------------- 窄窗宽度收口（panel 固定区族单源——ellipsize） ---------------- */

@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ephemeralSecretKey, openStore, type Store } from '../../src/persist/index.js';
 import { CREDENTIALS_MIGRATION } from './migration.js';
 import {
+  CREDENTIALS_USAGE,
   isSecretArgvSubmission,
   parseCredentialsArgv,
   runCredentialsCommand,
@@ -295,6 +296,13 @@ describe('parseCredentialsArgv（TUI 面解析律）', () => {
       ok: true,
       sub: { sub: 'add', name: 'n', value: 'v', namespace: 'plugin:demo', modelProvider: 'acme' },
     });
+    // R68 共享分词器接入：= 形与裸 -- 终结符（支持 -- 开头的凭据值）
+    expect(
+      parseCredentialsArgv(['add', '--namespace=plugin:demo', '--model-provider=acme', '--', 'n', '--secret']),
+    ).toEqual({
+      ok: true,
+      sub: { sub: 'add', name: 'n', value: '--secret', namespace: 'plugin:demo', modelProvider: 'acme' },
+    });
     const cases: readonly [readonly string[], string][] = [
       [['add', 'n', 'v', '--model-provider'], '--model-provider 须带值'],
       [['list', '--model-provider', 'anthropic'], 'list 不收 --model-provider'],
@@ -325,6 +333,28 @@ describe('parseCredentialsArgv（TUI 面解析律）', () => {
       expect(parsed.ok).toBe(false);
       if (!parsed.ok) expect(parsed.message).toContain(keyword);
     }
+  });
+
+  it('R68 优先消费 args.raw：剥子动词保留原始引号，未闭合引号命中 unclosed-quote 中文拒载（D-4）', () => {
+    // 合法含空格引号原文：剥首词 add 后保留余串引号结构
+    expect(
+      parseCredentialsArgv(['add', 'my-key', 'val with space'], 'add my-key "val with space" --namespace="plugin:a"'),
+    ).toEqual({
+      ok: true,
+      sub: { sub: 'add', name: 'my-key', value: 'val with space', namespace: 'plugin:a' },
+    });
+    // 引号不闭合：raw 优先时命中严格切词 unclosed-quote
+    const unclosed = parseCredentialsArgv(['add', 'my-key', 'val'], 'add my-key "val');
+    expect(unclosed.ok).toBe(false);
+    if (!unclosed.ok) {
+      expect(unclosed.message).toContain('引号不闭合');
+      expect(unclosed.message).toContain(CREDENTIALS_USAGE);
+    }
+    // raw 为空串时回退 argv.slice(1) 兼容旧调用方
+    expect(parseCredentialsArgv(['add', 'k', 'v'], '')).toEqual({
+      ok: true,
+      sub: { sub: 'add', name: 'k', value: 'v' },
+    });
   });
 });
 

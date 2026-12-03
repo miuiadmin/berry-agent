@@ -23,6 +23,7 @@ import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/ind
 import type { OverlayContent } from '../overlay/overlay.js';
 import type { UiRewindActions, UiRewindEntry, UiRewindPreview } from '../../../contracts/index.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import { fitLine } from '../row-segments.js';
 import {
   activeRowStyleOf,
@@ -343,19 +344,21 @@ export class RewindPicker implements OverlayContent {
       }
       const items = this.filtered();
       if (items.length > 0) {
-        if (isPlainKey(k, 'up')) {
+        // 可搜索面：裸 j/k 留给下方打字过滤，仅方向/翻页与 ctrl 导航键走 listActionOf（R157）
+        const nav = k.ctrl || k.key.length > 1 ? listActionOf(k) : null;
+        if (nav === 'move-up') {
           this.moveCursor(-1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
           this.moveCursor(1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
+        if (nav === 'page-up') {
           this.moveCursor(-this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
+        if (nav === 'page-down') {
           this.moveCursor(this.viewportHeight);
           return true;
         }

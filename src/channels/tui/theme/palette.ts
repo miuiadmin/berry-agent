@@ -7,8 +7,9 @@
  * 为精确色形且 16 档回退终端缺省前景——见 semantic 件注；listMarkerOrdered
  * 为 LightBlue 色板位直通）。
  */
-import { ansiColor, color256, colorRgb, rgbChannels } from '../../engine/index.js';
+import { ansiColor, color256, colorRgb, rgbChannels, type CellStyle, type ColorValue } from '../../engine/index.js';
 import type { ExactBgColor, ExactColor, SemanticPalette } from './semantic.js';
+import type { ColorDepth, ResolvedTheme } from './resolve.js';
 
 /**
  * 解析输入板形（resolveTheme / applyPalette 换装消费——/themes 批泛化）：
@@ -154,10 +155,12 @@ export const LIGHT_PALETTE: BuiltinPalette = {
     diffRemoved: rgb('#cf222e'),
     // 引用块行级基础色（R-3 批）：green 档与 success 同源值、16 档覆写 2 暗绿
     quoteText: exact('#1a7f37', 2),
-    // diff 行级全宽 bg 色带（R-3 批）：亮板 codex 定值——256 档覆写与 dark 板
-    // 同 22·52（色带档位语义一致，明暗差由 truecolor 主值承载）
-    diffAddedBg: bgExact('#dafbe1', 22),
-    diffRemovedBg: bgExact('#ffebe9', 52),
+    // diff 行级全宽 bg 色带（R-3 批）：亮板 codex 定值——256 档**分板**覆写
+    // 194·224（R115 ① 勘正：原「与 dark 板同 22·52」只对 dark 板成立——
+    // codex tui/src/diff_render.rs:73-76 LIGHT_256_*_LINE_BG_IDX；明暗差由
+    // truecolor 主值承载的旧注随批退役）
+    diffAddedBg: bgExact('#dafbe1', 194),
+    diffRemovedBg: bgExact('#ffebe9', 224),
     // 非高亮塌缩键对位（七役扫描批 A1 + R-3 翻档）：link/codeInline 迁 cyan 系
     //（真彩源 #1b7c83 深青——亮底可见、16 档覆写 6）；tableRule 最近邻恰落 7
     // 亮灰（亮底表格线弱存在感正合真彩源 #d0d7de 意图）保留最近邻
@@ -192,4 +195,51 @@ export const LIGHT_PALETTE: BuiltinPalette = {
 /** 显式档 → 内置板（auto 档的裁定归探测件，不经本函数） */
 export function builtinPalette(setting: 'dark' | 'light'): BuiltinPalette {
   return setting === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
+}
+
+/* ---------------- R115 ②：diff 行号槽派生定值（主题键面不扩键） ---------------- */
+
+/** 亮板行号槽前景（codex LIGHT_TC_GUTTER_FG_RGB——diff_render.rs:70；16 档 ANSI 黑） */
+const LIGHT_GUTTER_FG_TRUECOLOR = '#1f2328';
+const LIGHT_GUTTER_FG_256 = 236;
+/** 亮板行号槽 bg（增行 LIGHT_TC_ADD_NUM_BG_RGB #aceebb / 256 档 157；删行 #ffcecb / 217） */
+const LIGHT_GUTTER_ADD_BG_TRUECOLOR = '#aceebb';
+const LIGHT_GUTTER_DEL_BG_TRUECOLOR = '#ffcecb';
+const LIGHT_GUTTER_ADD_BG_256 = 157;
+const LIGHT_GUTTER_DEL_BG_256 = 217;
+
+/**
+ * diff 行号槽样式（R115 ② 落码句——07 篇 L207；对标来源 codex tui/src/
+ * diff_render.rs:68-70、:77-79、:1255-1276 style_gutter_for）：
+ * - **暗板**：行号槽 DIM（`style_gutter_dim`——任一 DiffLineType 同律；行 bg 在场
+ *   并入槽 bg）；
+ * - **亮板**：槽前景 `#1f2328`（256 档 236 / 16 档 ANSI 黑）+ 增删行槽 bg
+ *   `#aceebb`／`#ffcecb`（256 档 157／217）；ctx 行无行 bg → 槽 bg 缺席；16 档
+ *   行 bg 缺席腿槽 bg 同缺（`if line_style.bg.is_none() { gutter_style.bg = None }`）。
+ * 主题键面不扩键——行号槽作 diffAddedBg／diffRemovedBg 派生定值随 bg 同降采链
+ * （rowBg = 该行 bg 键解析值；undefined = 行 bg 缺席）。消费位 = 工具卡 diff 档
+ * 行号槽（/diff 副屏不辖——L245 r-030 射界句）。
+ */
+export function diffGutterStyle(
+  kind: 'add' | 'del' | 'ctx',
+  theme: Pick<ResolvedTheme, 'dark' | 'depth'>,
+  rowBg: ColorValue | undefined,
+): CellStyle {
+  if (theme.dark) {
+    return rowBg === undefined ? { dim: true } : { dim: true, bg: rowBg };
+  }
+  const depth: ColorDepth = theme.depth;
+  const fg: ColorValue =
+    depth === 'truecolor'
+      ? colorRgb(LIGHT_GUTTER_FG_TRUECOLOR)
+      : depth === '256'
+        ? color256(LIGHT_GUTTER_FG_256)
+        : ansiColor(0);
+  // 行 bg 缺席（16 档降采 / 板缺键）→ 槽 bg 同缺；ctx 行恒无槽 bg
+  if (rowBg === undefined || kind === 'ctx') return { fg };
+  const bg: ColorValue =
+    depth === 'truecolor'
+      ? colorRgb(kind === 'add' ? LIGHT_GUTTER_ADD_BG_TRUECOLOR : LIGHT_GUTTER_DEL_BG_TRUECOLOR)
+      : color256(kind === 'add' ? LIGHT_GUTTER_ADD_BG_256 : LIGHT_GUTTER_DEL_BG_256);
+  return { fg, bg };
 }

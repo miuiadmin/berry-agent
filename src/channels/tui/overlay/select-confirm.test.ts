@@ -19,8 +19,9 @@
  * 前缀符与 inverse 反色退役）+ menu surface 底色块（userMessageBg 在场铺底
  * + inset 上1/下1/左2/右2；缺席诚实回退——16 档缺省主题天然缺席腿）。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CellGrid, truncateToWidth } from '../../engine/index.js';
+import { OverlayStack } from './overlay.js';
 import { ConfirmPanel, SELECT_CANCELLED, SelectPanel } from './select-confirm.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 
@@ -616,5 +617,163 @@ describe('ctrl+c 结算钩 onInterruptKey（R26 ③——视图栈顶模态先�
     expect(values).toEqual([false]);
     expect(panel.onInterruptKey()).toBe('handled');
     expect(values).toEqual([false]);
+  });
+});
+
+/* ---------------- 3a R157：SelectPanel 消费 list 键面单源（keys/list-nav.ts） ---------------- */
+
+describe('SelectPanel list 键面（3a R157——codex tui/src/keymap.rs:2182-2204 ListKeymap 对位）', () => {
+  const options = [
+    { value: 'v0', label: 'opt-0' },
+    { value: 'v1', label: 'opt-1' },
+    { value: 'v2', label: 'opt-2' },
+    { value: 'v3', label: 'opt-3' },
+  ];
+
+  /** 修饰键事件构造 */
+  const mod = (k: string, mods: { ctrl?: boolean; shift?: boolean; alt?: boolean }): ReturnType<typeof key> => ({
+    ...key(k),
+    ...mods,
+  });
+
+  it('ctrl+p / ctrl+k 上移、ctrl+n / ctrl+j 下移（修前红：带修饰键全吞不动光标）', () => {
+    const panel = new SelectPanel({ options });
+    const got: string[] = [];
+    panel.onFinish = (v) => got.push(v);
+    panel.handleEvent(mod('n', { ctrl: true })); // 0 → 1
+    panel.handleEvent(mod('j', { ctrl: true })); // 1 → 2
+    panel.handleEvent(mod('p', { ctrl: true })); // 2 → 1
+    panel.handleEvent(mod('k', { ctrl: true })); // 1 → 0
+    panel.handleEvent(mod('n', { ctrl: true })); // 0 → 1（非初位——修前红锚：不动停在 v0）
+    panel.handleEvent(key('enter'));
+    expect(got).toEqual(['v1']);
+  });
+
+  it('裸 j / k（key 轨与 text 轨双判）同上下移；ctrl+b / ctrl+f 翻页钳首末', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ value: `v${i}`, label: `opt-${i}` }));
+    const panel = new SelectPanel({ options: many });
+    const got: string[] = [];
+    panel.onFinish = (v) => got.push(v);
+    panel.handleEvent({ kind: 'text', text: 'j' }); // kitty text 轨——0 → 1
+    panel.handleEvent(key('k')); // key 轨——1 → 0
+    expect(panel.measure(80)).toBe(12); // 纯导航零结构变化（量高不变）
+    panel.handleEvent(mod('f', { ctrl: true })); // 翻页下（未窗口化：页 = 全集 12 → 钳末）
+    panel.handleEvent(key('enter'));
+    expect(got).toEqual(['v11']);
+    const panel2 = new SelectPanel({ options: many });
+    const got2: string[] = [];
+    panel2.onFinish = (v) => got2.push(v);
+    panel2.handleEvent(key('end'));
+    panel2.handleEvent(mod('b', { ctrl: true })); // 翻页上（钳首）
+    panel2.handleEvent(key('enter'));
+    expect(got2).toEqual(['v0']);
+  });
+
+  it('ctrl+d 仍转装配 onQuit、ctrl+c 仍走结算钩（list 键面接入零扰动两保留键）', () => {
+    const quit = vi.fn();
+    const panel = new SelectPanel({ options, onQuit: quit });
+    const got: string[] = [];
+    panel.onFinish = (v) => got.push(v);
+    panel.handleEvent(mod('d', { ctrl: true }));
+    expect(quit).toHaveBeenCalledTimes(1);
+    expect(got).toEqual([SELECT_CANCELLED]);
+  });
+});
+
+/* ---------------- 3a R94：视图过渡激活键守卫（OverlayStack 1s 回退窗） ---------------- */
+
+describe('OverlayStack 视图过渡激活键守卫（3a R94——codex activation_key_guard.rs:10-72）', () => {
+  const options = [
+    { value: 'a', label: '选项甲' },
+    { value: 'b', label: '选项乙' },
+  ];
+
+  it('面板 A 以 Enter 结算 → 1s 内再按 Enter 面板 B 被吞不结算；超 1s 后 Enter 正常结算（修前红）', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const stack = new OverlayStack();
+      const gotA: string[] = [];
+      const gotB: string[] = [];
+      const panelA = new SelectPanel({ options });
+      const panelB = new SelectPanel({ options });
+      const handleA = stack.open(panelA);
+      panelA.onFinish = (v) => {
+        gotA.push(v);
+        handleA.close();
+        const handleB = stack.open(panelB);
+        panelB.onFinish = (vb) => {
+          gotB.push(vb);
+          handleB.close();
+        };
+      };
+      // 面板 A 以 Enter 结算 → 面板 B 入栈
+      expect(stack.routeEvent(key('enter'))).toBe(true);
+      expect(gotA).toEqual(['a']);
+      expect(stack.size).toBe(1);
+      // 500ms 内再按 Enter → 守卫吞（consume 返 true，面板 B 不结算）
+      vi.advanceTimersByTime(500);
+      expect(stack.routeEvent(key('enter'))).toBe(true);
+      expect(gotB).toEqual([]);
+      // 窗内同键再击续窗 1s：再过 700ms（距首击 1200ms，但距续窗仅 700ms ≤ 1000ms）仍吞
+      vi.advanceTimersByTime(700);
+      expect(stack.routeEvent(key('enter'))).toBe(true);
+      expect(gotB).toEqual([]);
+      // 超过续窗 1.1s 后 Enter 正常到达面板 B 结算
+      vi.advanceTimersByTime(1100);
+      expect(stack.routeEvent(key('enter'))).toBe(true);
+      expect(gotB).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('窗内按他键（↓）即解守卫，随后 Enter 正常结算；release 清守卫；ctrl+c 不受守卫影响', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(20_000);
+      const stack = new OverlayStack();
+      const gotB: string[] = [];
+      const panelA = new SelectPanel({ options });
+      const panelB = new SelectPanel({ options });
+      const handleA = stack.open(panelA);
+      panelA.onFinish = () => {
+        handleA.close();
+        const handleB = stack.open(panelB);
+        panelB.onFinish = (vb) => {
+          gotB.push(vb);
+          handleB.close();
+        };
+      };
+      stack.routeEvent(key('enter'));
+      vi.advanceTimersByTime(100);
+      // 窗内按他键 ↓ → 解守卫且下移到选项乙
+      stack.routeEvent(key('down'));
+      vi.advanceTimersByTime(100);
+      // 随后 Enter 正常结算为 'b'
+      stack.routeEvent(key('enter'));
+      expect(gotB).toEqual(['b']);
+
+      // ctrl+c 不受守卫影响（独立栈，避免复用上方 panelB 刚结算的守卫窗）
+      const stack2 = new OverlayStack();
+      const gotC: string[] = [];
+      const panelC1 = new SelectPanel({ options });
+      const panelC2 = new SelectPanel({ options });
+      const hC1 = stack2.open(panelC1);
+      panelC1.onFinish = () => {
+        hC1.close();
+        const hC2 = stack2.open(panelC2);
+        panelC2.onFinish = (v) => {
+          gotC.push(v);
+          hC2.close();
+        };
+      };
+      stack2.routeEvent(key('enter'));
+      vi.advanceTimersByTime(50);
+      stack2.routeEvent({ ...key('c'), ctrl: true });
+      expect(gotC).toEqual([SELECT_CANCELLED]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

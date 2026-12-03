@@ -422,19 +422,19 @@ describe('DiffViewer 副屏件', () => {
     expect(exit2).toHaveBeenCalledTimes(1);
   });
 
-  it('Ctrl+C = 打断在飞不退屏；Ctrl+D = 先收屏再退柄（序 = exit 先）', () => {
+  it('Ctrl+C = 收屏不打断；Ctrl+D = 半页下不退出（R157 只读 viewer 族定值）', () => {
     const onInterrupt = vi.fn();
     const { viewer, onExit } = makeViewer({ sessionId: 'sess-xyz', onInterrupt });
     viewer.handleEvent(k('c', { ctrl: true }));
-    expect(onInterrupt).toHaveBeenCalledWith('sess-xyz');
-    expect(onExit).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
     const calls: string[] = [];
     const { viewer: v2 } = makeViewer({
       onExit: () => calls.push('exit'),
       onQuit: () => calls.push('quit'),
     });
     v2.handleEvent(k('d', { ctrl: true }));
-    expect(calls).toEqual(['exit', 'quit']);
+    expect(calls).toEqual([]);
   });
 
   it('未消费键终局吞（模态独占）', () => {
@@ -531,6 +531,15 @@ describe('DiffViewer 副屏件', () => {
     expect(rows[2]).not.toContain('[31m');
     expect(rows[2]).toBe(' 1  -old line');
     expect(rows[3]).toBe('   1+new line');
+  });
+
+  it('R121 diff 面 tab 4 档维持（DIFF_TAB_WIDTH——codex TAB_REPLACEMENT 只对 diff 路成立；修前红：随全域缺省 2）', () => {
+    const patch = '*** Begin Patch\n*** Update File: src/x.ts\n-a\tb\n+c\td\n*** End Patch';
+    const rows = renderExpandedRows([assistant([editCall('t1', patch)]), result('t1')]);
+    // 词级对行：tab 展开 4 空格（与卡体 diff 行同档——DIFF_TAB_WIDTH 单源），非 8 列停靠
+    expect(rows[2]).toBe(' 1  -a    b');
+    expect(rows[3]).toBe('   1+c    d');
+    expect(rows.join('\n')).not.toContain('\t');
   });
 
   it('CRLF 补丁与 LF 补丁渲染逐行一致（行尾 \\r 构造位剥除——弱载体一致锁，修前修后同绿的回归锁）', () => {

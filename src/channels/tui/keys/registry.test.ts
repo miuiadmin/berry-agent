@@ -8,8 +8,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACTION_CATALOG,
+  INPUT_CTX,
   Keymap,
+  ctxClear,
+  ctxHas,
   keyEventToBinding,
+  leaderContextGate,
   redoDefaultKeys,
   resolveKeybindings,
   undoDefaultKeys,
@@ -186,23 +190,25 @@ describe('jump 族标签对拍锁（2026-09-20 TUI 战役定谳——两态字�
   });
 
   // 2026-10-03 三轮深扫批：投影透传可覆盖性（/help 注记判据真源）——ctrl+p
-  // 可覆盖（误标「不可覆盖」即回退红）、中断/退出/教学键不可覆盖
-  it('/help 投影透传 overridable 位——ctrl+p true / interrupt·quit·help false', () => {
+  // 可覆盖（误标「不可覆盖」即回退红）、中断/退出不可覆盖。教学键自 R161 ③
+  //（2026-12-03 TUI 对标 Codex 批 3a）改真绑定可配——overridable 翻 true
+  it('/help 投影透传 overridable 位——model-cycle / help true、interrupt·quit false', () => {
     const views = new Keymap().actions;
     expect(views.find((v) => v.id === 'global.model-cycle')!.overridable).toBe(true);
     expect(views.find((v) => v.id === 'global.interrupt')!.overridable).toBe(false);
     expect(views.find((v) => v.id === 'global.quit')!.overridable).toBe(false);
-    expect(views.find((v) => v.id === 'global.help')!.overridable).toBe(false);
+    expect(views.find((v) => v.id === 'global.help')!.overridable).toBe(true);
   });
 });
 
 describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模型循环）', () => {
   it('册数 50：候跑/模型循环/闲态教学键在册（V-3 注⑦④ global.help 投影位随批入册）+ 档位模式循环（2026-10-05 ZCode 对标批）+ leader 分支投影三席（B4 同批；挖掘 36 轮批 [2] c 扩集）+ 外部编辑器（挖掘 31 轮 [9]）+ 历史回搜两席（挖掘 31 轮 [3]）+ 回看器回溯席（挖掘 36 轮末件 [5]——history 域首枚）+ 真挂起（挖掘 41 轮件 III global.suspend）+ 弹回排队末条（挖掘 47 轮件 A）+ 剪贴板图片直贴（TUI 剪贴板图片直贴批）+ 模态编辑域七席（39 池 P4·L 模态编辑批）+ Tab 提交键与重做两席（R25——2026-12-02 TUI 对标 Codex 批）', () => {
-    // 修前红锚：册数 48（R25 增册前）
-    expect(ACTION_CATALOG).toHaveLength(50);
-    // 弹回席（47 轮件 A）：editor 域可覆盖 + alt+up 单键
+    // 修前红锚：册数 50（3a 键位续批：R156 +3〔chat 两席 + mode-cycle-back〕/
+    // R157 list 10 + pager 9 = 72）
+    expect(ACTION_CATALOG).toHaveLength(72);
+    // 弹回席（47 轮件 A + 3a R156）：editor 域可覆盖 + alt+up / shift+left 双键（alt+up 居首维持主提示）
     const editLast = ACTION_CATALOG.find((d) => d.id === 'editor.queue-edit-last');
-    expect(editLast).toMatchObject({ scope: 'editor', keys: ['alt+up'], overridable: true });
+    expect(editLast).toMatchObject({ scope: 'editor', keys: ['alt+up', 'shift+left'], overridable: true });
     // 真挂起席（41 轮件 III）：安全位族不可覆盖 + ctrl+z 单键
     const suspend = ACTION_CATALOG.find((d) => d.id === 'global.suspend');
     expect(suspend).toMatchObject({ scope: 'global', keys: ['ctrl+z'], overridable: false });
@@ -213,16 +219,32 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     // Tab 提交键（R25 ①——editor.queue 新席）
     const queue = ACTION_CATALOG.find((d) => d.id === 'editor.queue');
     expect(queue).toMatchObject({ scope: 'editor', keys: ['tab'], overridable: true });
+    // 模型循环（终裁 30 ①——ctrl+p 让位后撤下缺省键，动作保留供 keybindings 自绑）
     const modelCycle = ACTION_CATALOG.find((d) => d.id === 'global.model-cycle');
-    expect(modelCycle).toMatchObject({ scope: 'global', keys: ['ctrl+p'], overridable: true });
-    // 教学键投影位：不可覆盖（text 路分诊真源在 backend——绑定永不命中）；
-    // B4 扩 leader 复合面（精确形另锁于下 leader 投影 describe）
+    // R55 让位（终裁 30 ①——07 §4.1 L253 翻档注）：ctrl+p 缺省键撤下让位
+    // editor.history-prev / list.move-up；动作保留、可由用户自绑（正门 ctrl+x m 与 /model）
+    expect(modelCycle).toMatchObject({ scope: 'global', keys: [], overridable: true });
+    // R55 翻阅键 ctrl+p / ctrl+n 入 history-prev / next（codex editor move_up =
+    // Up / ctrl+p、move_down = Down / ctrl+n——keymap.rs:1979-1980）
+    expect(ACTION_CATALOG.find((d) => d.id === 'editor.history-prev')).toMatchObject({
+      keys: ['up', 'ctrl+p'],
+      overridable: true,
+    });
+    expect(ACTION_CATALOG.find((d) => d.id === 'editor.history-next')).toMatchObject({
+      keys: ['down', 'ctrl+n'],
+      overridable: true,
+    });
+    // 教学键真绑定可配（R161 ③）：keys ['?', 'shift+/']、overridable true、去 'ctrl+x h' 复合投影
     const help = ACTION_CATALOG.find((d) => d.id === 'global.help');
-    expect(help).toMatchObject({ scope: 'global', keys: ['?', 'ctrl+x h'], overridable: false });
-    // 档位模式循环（2026-10-05 ZCode TUI 对标批——shift+tab；可覆盖位——
-    // 非「打断永可达」安全位族，ctrl+p 同构循环族）
+    expect(help).toMatchObject({ scope: 'global', keys: ['?', 'shift+/'], overridable: true });
+    // 档位模式循环（R161 ①——改保留位 overridable: false；标签同步改权限档）
     const modeCycle = ACTION_CATALOG.find((d) => d.id === 'global.mode-cycle');
-    expect(modeCycle).toMatchObject({ scope: 'global', keys: ['shift+tab'], overridable: true });
+    expect(modeCycle).toMatchObject({
+      scope: 'global',
+      label: '循环切换权限档（进 danger 档先确认）',
+      keys: ['shift+tab'],
+      overridable: false,
+    });
     // 外部编辑器（挖掘 31 轮 [9]——codex ctrl+g 对标位；可覆盖位）
     const externalEdit = ACTION_CATALOG.find((d) => d.id === 'editor.external-edit');
     expect(externalEdit).toMatchObject({ scope: 'editor', keys: ['ctrl+g'], overridable: true });
@@ -233,13 +255,16 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(searchNext).toMatchObject({ scope: 'editor', keys: ['ctrl+s'], overridable: true });
     // 回看器回溯席（挖掘 36 轮末件 [5]——session-rewind-fork）：history 域
     // 首枚、可覆盖；'e' 是可打印字符——绑定仅供 keyText/冲突面投影，分诊
-    // 真源 = history-viewer text 路单字符镜像（'?' help 投影位同构）
+    // 真源 = history-viewer text 路单字符镜像
     const forkEdit = ACTION_CATALOG.find((d) => d.id === 'history.fork-edit');
     expect(forkEdit).toMatchObject({ scope: 'history', keys: ['e'], overridable: true });
-    // 剪贴板图片直贴席（TUI 剪贴板图片直贴批——ctrl+v；可覆盖位，文本粘贴走
-    // bracketed paste 通道零争键）
+    // 剪贴板图片直贴席（R161 ②——改保留位 overridable: false 并补 ctrl+alt+v 别名）
     const pasteImage = ACTION_CATALOG.find((d) => d.id === 'editor.paste-image');
-    expect(pasteImage).toMatchObject({ scope: 'editor', keys: ['ctrl+v'], overridable: true });
+    expect(pasteImage).toMatchObject({
+      scope: 'editor',
+      keys: ['ctrl+v', 'ctrl+alt+v'],
+      overridable: false,
+    });
     // 模态编辑域七席（39 池 P4·L 模态编辑批）：mode 域全投影位（可打印字符
     // 走 text 事件、复合串单段文法不产——键路恒不命中，分诊真源 = editor
     // 模态拦截层）；全不可覆盖（dispatch 硬编在模态层——覆盖不生效即诚实关门）
@@ -261,10 +286,9 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(modalPaste).toMatchObject({ scope: 'mode', keys: ['p', 'P'], overridable: false });
     const modalUndo = ACTION_CATALOG.find((d) => d.id === 'mode.undo');
     expect(modalUndo).toMatchObject({ scope: 'mode', keys: ['u'], overridable: false });
-    // escape 与 global.interrupt 同键分层消解：缺省册两集恒等——覆盖冲突面
-    // 放行（ctrl+d 双绑同构先例；resolveKeybindings 整集对拍律）
+    // escape 缺省多域共存：global.interrupt + mode.exit-insert + list.cancel（R157）
     const escapeActions = ACTION_CATALOG.filter((d) => d.keys.includes('escape')).map((d) => d.id);
-    expect(escapeActions).toEqual(['global.interrupt', 'mode.exit-insert']);
+    expect(escapeActions).toEqual(['global.interrupt', 'mode.exit-insert', 'list.cancel']);
   });
 
   it('R25 ③ alt+enter 归换行键集（候跑缺省键让位 Tab）：alt+enter 命中 new-line 不命中候跑；Tab 命中 editor.queue', () => {
@@ -349,13 +373,19 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(bad.rejections.map((x) => x.kind)).toEqual(['malformed-binding', 'malformed-binding']);
   });
 
-  it('ctrl+p 命中模型循环动作（可覆盖——不与全局两键同拒载面）', () => {
+  it('ctrl+p 缺省不再命中模型循环（终裁 30 ① / R55 让位）；用户自绑后命中且不与 history-next 缺省撞车', () => {
     const map = new Keymap();
-    expect(map.actionMatches(key('p', { ctrl: true }), 'global.model-cycle')).toBe(true);
-    // 用户覆盖合法：迁走不冲突
-    const remapped = new Keymap({ 'global.model-cycle': 'ctrl+n' });
+    expect(map.actionMatches(key('p', { ctrl: true }), 'global.model-cycle')).toBe(false); // 修前红：true
+    expect(map.keyText('global.model-cycle')).toBe(''); // 无缺省键——/help 注记「未绑定」
+    expect(map.actionMatches(key('p', { ctrl: true }), 'editor.history-prev')).toBe(true); // 让位后归翻阅
+    expect(map.actionMatches(key('n', { ctrl: true }), 'editor.history-next')).toBe(true);
+    // 用户覆盖合法：自绑 ctrl+n 到模型循环与 history-next 缺省撞车 → conflict 拒载（回退缺省）
+    const clashing = new Keymap({ 'global.model-cycle': 'ctrl+n' });
+    expect(clashing.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'global.model-cycle')).toBe(true);
+    // 自绑到未占用键合法生效
+    const remapped = new Keymap({ 'global.model-cycle': 'f8' });
     expect(remapped.rejections).toEqual([]);
-    expect(remapped.actionMatches(key('n', { ctrl: true }), 'global.model-cycle')).toBe(true);
+    expect(remapped.actionMatches(key('f8'), 'global.model-cycle')).toBe(true);
   });
 
   it('ctrl+v 命中剪贴板图片直贴（裸 v 不误触——编辑器打字零扰动；文本粘贴走 bracketed paste 通道不争键）', () => {
@@ -378,11 +408,12 @@ describe('档位模式循环增册（2026-10-05 ZCode TUI 对标批——shift+t
     expect(map.actionMatches(key('tab'), 'global.mode-cycle')).toBe(false); // 裸 tab 不属循环
   });
 
-  it('用户覆盖合法：迁走不冲突（可覆盖位——ctrl+p 同形，不与不可覆盖键同拒载面）', () => {
-    const remapped = new Keymap({ 'global.mode-cycle': 'ctrl+n' });
-    expect(remapped.rejections).toEqual([]);
-    expect(remapped.actionMatches(key('n', { ctrl: true }), 'global.mode-cycle')).toBe(true);
-    expect(remapped.actionMatches(key('tab', { shift: true }), 'global.mode-cycle')).toBe(false); // 迁离缺省位
+  it('shift+tab 改保留位（R161 ①②——2026-12-03 TUI 对标 Codex 批 3a）：覆盖 mode-cycle → not-overridable 拒载回退缺省', () => {
+    // 修前红锚：可覆盖位受理（remapped.rejections 为空且迁离缺省位）
+    const remapped = new Keymap({ 'global.mode-cycle': 'f9' });
+    expect(remapped.rejections.map((x) => x.kind)).toEqual(['not-overridable']);
+    expect(remapped.actionMatches(key('tab', { shift: true }), 'global.mode-cycle')).toBe(true); // 回退缺省
+    expect(remapped.actionMatches(key('f9'), 'global.mode-cycle')).toBe(false);
   });
 });
 
@@ -395,8 +426,10 @@ describe('leader 前缀键分支投影位（2026-10-05 ZCode TUI 对标批 B4—
     expect(copy).toMatchObject({ scope: 'global', label: '复制最近一条回复', keys: ['ctrl+x c'], overridable: false });
     const picker = ACTION_CATALOG.find((d) => d.id === 'global.model-picker');
     expect(picker).toMatchObject({ scope: 'global', keys: ['ctrl+x m'], overridable: false });
+    // 教学键（R161 ③——改真绑定可配）：'ctrl+x h' 复合投影串退席，键集 = codex 两形
+    // '?' / 'shift+/'；leader 分支 h 仍映射同一动作（态机自持——R09 ④ 保留字母位）
     const help = ACTION_CATALOG.find((d) => d.id === 'global.help');
-    expect(help).toMatchObject({ keys: ['?', 'ctrl+x h'], overridable: false });
+    expect(help).toMatchObject({ keys: ['?', 'shift+/'], overridable: true });
     expect(new Keymap().keyText('global.help')).toBe('?'); // 首键显示单源——footer 提示不随双面漂移
   });
 
@@ -439,12 +472,211 @@ describe('回溯席增册（挖掘 36 轮末件——history 域首枚）', () =
     expect(remapped.actionMatches(key('f'), 'history.fork-edit')).toBe(true);
   });
 
-  it('冲突对拍拒载：与他动作撞键整集对拍拒（回溯席可覆盖位同四形拒载面）', () => {
+  it('冲突对拍拒载：与他动作撞键整集对拍拒（回溯席可覆盖位同五形拒载面）', () => {
     // 'e' 与 editor.delete-char 等缺省键无撞；改绑到占用键（enter）→ 缺省集
     // 对拍拒载、回退 'e'
     const r = resolveKeybindings({ 'history.fork-edit': 'enter' });
     expect(r.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'history.fork-edit' });
     expect(r.keysByAction.get('history.fork-edit')).toEqual(['e']); // 拒载回退缺省键
     expect(r.keysByAction.get('editor.submit')).toEqual(['enter']); // 对家缺省形无损
+  });
+});
+
+/* ---------------- 3a 键位续批（R156 / R157 / R161） ---------------- */
+
+describe('3a 键位续批：R156 chat 推理步进 / shift+left 弹回 / mode-cycle-back', () => {
+  it('R156 ① chat.decrease-reasoning-effort 与 increase 命中 alt+, / shift+down 与 alt+. / shift+up', () => {
+    const map = new Keymap();
+    expect(map.actionMatches(key(',', { alt: true }), 'chat.decrease-reasoning-effort')).toBe(true);
+    expect(map.actionMatches(key('down', { shift: true }), 'chat.decrease-reasoning-effort')).toBe(true);
+    expect(map.actionMatches(key('.', { alt: true }), 'chat.increase-reasoning-effort')).toBe(true);
+    expect(map.actionMatches(key('up', { shift: true }), 'chat.increase-reasoning-effort')).toBe(true);
+    // 域 = 'chat' 且不误命中其他动作
+    expect(ACTION_CATALOG.find((d) => d.id === 'chat.decrease-reasoning-effort')?.scope).toBe('chat');
+    expect(ACTION_CATALOG.find((d) => d.id === 'chat.increase-reasoning-effort')?.scope).toBe('chat');
+    expect(map.actionMatches(key(',', { alt: true }), 'chat.increase-reasoning-effort')).toBe(false);
+    expect(map.actionMatches(key('down', { shift: true }), 'editor.history-next')).toBe(false);
+  });
+
+  it('R156 ② editor.queue-edit-last 补 shift+left 别名（alt+up 居首维持主提示）', () => {
+    const map = new Keymap();
+    expect(map.keyText('editor.queue-edit-last')).toBe('alt+up');
+    expect(map.actionMatches(key('up', { alt: true }), 'editor.queue-edit-last')).toBe(true);
+    expect(map.actionMatches(key('left', { shift: true }), 'editor.queue-edit-last')).toBe(true);
+  });
+
+  it('R156 ③ global.mode-cycle-back 缺省不绑（keyText 空串）、可覆盖自绑', () => {
+    const map = new Keymap();
+    expect(ACTION_CATALOG.find((d) => d.id === 'global.mode-cycle-back')).toMatchObject({
+      scope: 'global',
+      keys: [],
+      overridable: true,
+    });
+    expect(map.keyText('global.mode-cycle-back')).toBe('');
+    const custom = new Keymap({ 'global.mode-cycle-back': 'f6' });
+    expect(custom.rejections).toEqual([]);
+    expect(custom.actionMatches(key('f6'), 'global.mode-cycle-back')).toBe(true);
+  });
+});
+
+describe('3a 键位续批：R157 list / pager 域单源入册', () => {
+  it('list 域 10 席 + pager 域 9 席全列在册（投影位不可覆盖、不污染主面冲突倒排）', () => {
+    const listIds = ACTION_CATALOG.filter((d) => d.scope === 'list').map((d) => d.id);
+    expect(listIds).toEqual([
+      'list.move-up',
+      'list.move-down',
+      'list.move-left',
+      'list.move-right',
+      'list.page-up',
+      'list.page-down',
+      'list.jump-top',
+      'list.jump-bottom',
+      'list.accept',
+      'list.cancel',
+    ]);
+    const pagerIds = ACTION_CATALOG.filter((d) => d.scope === 'pager').map((d) => d.id);
+    expect(pagerIds).toEqual([
+      'pager.scroll-up',
+      'pager.scroll-down',
+      'pager.page-up',
+      'pager.page-down',
+      'pager.half-page-up',
+      'pager.half-page-down',
+      'pager.jump-top',
+      'pager.jump-bottom',
+      'pager.close',
+    ]);
+    // 作用域隔离：主面覆盖到 list / pager 投影域的键不误判冲突——取 ctrl+l（仅
+    // list.move-right 占用；主面 ctrl+n 自 R55 起已归 editor.history-next 缺省位，
+    // 自绑 thinking.toggle 到 ctrl+n 属真撞车，另见 editor 域 conflict 锁）
+    const ok = resolveKeybindings({ 'thinking.toggle': 'ctrl+l' });
+    expect(ok.rejections).toEqual([]);
+    // 对照：主面真撞车（ctrl+n 已是 editor.history-next 缺省键）照拒
+    const clash = resolveKeybindings({ 'thinking.toggle': 'ctrl+n' });
+    expect(clash.rejections.some((x) => x.kind === 'conflict' && x.actionId === 'thinking.toggle')).toBe(true);
+  });
+});
+
+describe('3a 键位续批：R161 主面保留键表与五形拒载（含 printable-reserved）', () => {
+  it('mode-cycle（shift+tab）与 paste-image（ctrl+v / ctrl+alt+v）改保留位：覆盖拒载 not-overridable；ctrl+alt+v 命中 paste-image', () => {
+    const map = new Keymap();
+    expect(map.actionMatches(key('v', { ctrl: true, alt: true }), 'editor.paste-image')).toBe(true);
+    const r1 = resolveKeybindings({ 'global.mode-cycle': 'f8' });
+    expect(r1.rejections[0]).toMatchObject({ kind: 'not-overridable', actionId: 'global.mode-cycle' });
+    const r2 = resolveKeybindings({ 'editor.paste-image': 'f8' });
+    expect(r2.rejections[0]).toMatchObject({ kind: 'not-overridable', actionId: 'editor.paste-image' });
+    // 覆盖他动作到保留键 shift+tab / ctrl+v / ctrl+alt+v → conflict 拒载
+    const r3 = resolveKeybindings({ 'thinking.toggle': 'shift+tab' });
+    expect(r3.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'thinking.toggle' });
+    const r4 = resolveKeybindings({ 'thinking.toggle': 'ctrl+v' });
+    expect(r4.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'thinking.toggle' });
+    const r5 = resolveKeybindings({ 'thinking.toggle': 'ctrl+alt+v' });
+    expect(r5.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'thinking.toggle' });
+  });
+
+  it('第五形拒载 printable-reserved：主面覆盖单字符（含 shift+字母）拒载并点名「可打印键保留给文本输入」', () => {
+    const r1 = resolveKeybindings({ 'thinking.toggle': 'q' });
+    expect(r1.rejections[0]).toMatchObject({ kind: 'printable-reserved', actionId: 'thinking.toggle', binding: 'q' });
+    expect(r1.rejections[0]?.detail).toContain('可打印键保留给文本输入');
+    expect(r1.keysByAction.get('thinking.toggle')).toEqual(['ctrl+t']); // 回退缺省
+    // shift+字母同属可打印保留
+    const r2 = resolveKeybindings({ 'thinking.toggle': 'shift+a' });
+    expect(r2.rejections[0]).toMatchObject({
+      kind: 'printable-reserved',
+      actionId: 'thinking.toggle',
+      binding: 'shift+a',
+    });
+    // global.help 覆盖 '/' / '!' / '@' / '$' 四前缀触发符 → printable-reserved 拒；
+    // 覆盖非前缀单字符 '?' / 'f' 与非单字符 'f1' → 受理且 keyText 随动（07 篇 L253 R161 勘正）
+    for (const forbidden of ['/', '!', '@', '$']) {
+      const rf = resolveKeybindings({ 'global.help': forbidden });
+      expect(rf.rejections[0]).toMatchObject({
+        kind: 'printable-reserved',
+        actionId: 'global.help',
+        binding: forbidden,
+      });
+    }
+    const rHelpQ = resolveKeybindings({ 'global.help': '?' });
+    expect(rHelpQ.rejections).toEqual([]);
+    expect(new Keymap({ 'global.help': '?' }).keyText('global.help')).toBe('?');
+    const rHelpF = resolveKeybindings({ 'global.help': 'f' });
+    expect(rHelpF.rejections).toEqual([]);
+    expect(new Keymap({ 'global.help': 'f' }).keyText('global.help')).toBe('f');
+    // 单字符豁免不绕过冲突对拍：'h' 与 vim mode.motion 投影位撞键 → conflict 拒载回退缺省
+    const rHelpH = resolveKeybindings({ 'global.help': 'h' });
+    expect(rHelpH.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'global.help', binding: 'h' });
+    expect(rHelpH.keysByAction.get('global.help')).toEqual(['?', 'shift+/']);
+    const r4 = resolveKeybindings({ 'global.help': 'f1' });
+    expect(r4.rejections).toEqual([]);
+    expect(new Keymap({ 'global.help': 'f1' }).keyText('global.help')).toBe('f1');
+  });
+});
+
+describe('3a 键位续批：R159 InputContext 位集 + ActionDef.when 可用性门', () => {
+  // 基线上下文：编辑器在场 + 空稿 + 闲态 + 无任何模态面
+  const BASE = INPUT_CTX.EDITOR | INPUT_CTX.DRAFT_EMPTY;
+
+  it('位集判位：ctxHas 全位在 / ctxClear 全位不在', () => {
+    expect(ctxHas(BASE, INPUT_CTX.EDITOR)).toBe(true);
+    expect(ctxHas(BASE, INPUT_CTX.EDITOR | INPUT_CTX.BUSY)).toBe(false);
+    expect(ctxClear(BASE, INPUT_CTX.BUSY, INPUT_CTX.OVERLAY)).toBe(true);
+    expect(ctxClear(BASE | INPUT_CTX.POPUP, INPUT_CTX.POPUP)).toBe(false);
+  });
+
+  it('global.help when 门：空稿闲态无模态面才开（忙态 / 非空稿 / overlay / 弹层 / input-ask / 回搜 / 待靶各闭一腿）', () => {
+    const map = new Keymap();
+    expect(map.actionAvailable('global.help', BASE)).toBe(true);
+    for (const bit of [
+      INPUT_CTX.BUSY,
+      INPUT_CTX.INPUT_ASK,
+      INPUT_CTX.OVERLAY,
+      INPUT_CTX.POPUP,
+      INPUT_CTX.JUMP_PENDING,
+      INPUT_CTX.SEARCHING_HISTORY,
+    ]) {
+      expect(map.actionAvailable('global.help', BASE | bit), String(bit)).toBe(false);
+    }
+    // 非空稿（去 DRAFT_EMPTY 位）闭
+    expect(map.actionAvailable('global.help', INPUT_CTX.EDITOR)).toBe(false);
+  });
+
+  it('chat 域与 ctrl+g / ctrl+v 同门 noModalSurface：弹层 / 浮层 / input-ask / 回搜闭，忙态与非空稿不闭', () => {
+    const map = new Keymap();
+    for (const id of [
+      'chat.decrease-reasoning-effort',
+      'chat.increase-reasoning-effort',
+      'editor.external-edit',
+      'editor.paste-image',
+    ]) {
+      expect(map.actionAvailable(id, BASE), id).toBe(true);
+      expect(map.actionAvailable(id, INPUT_CTX.EDITOR | INPUT_CTX.BUSY), id).toBe(true); // 忙态非空稿照开
+      for (const bit of [INPUT_CTX.POPUP, INPUT_CTX.OVERLAY, INPUT_CTX.INPUT_ASK, INPUT_CTX.SEARCHING_HISTORY]) {
+        expect(map.actionAvailable(id, BASE | bit), `${id}:${bit}`).toBe(false);
+      }
+    }
+  });
+
+  it('leader 上下文门：去空稿闸与忙态闸、保留模态闸（忙态 + 非空稿可 arm；overlay / 弹层 / input-ask / 回搜 / 待靶不 arm）', () => {
+    expect(leaderContextGate(BASE)).toBe(true);
+    expect(leaderContextGate(INPUT_CTX.EDITOR | INPUT_CTX.BUSY)).toBe(true); // 忙态 + 非空稿——开
+    for (const bit of [
+      INPUT_CTX.OVERLAY,
+      INPUT_CTX.POPUP,
+      INPUT_CTX.INPUT_ASK,
+      INPUT_CTX.SEARCHING_HISTORY,
+      INPUT_CTX.JUMP_PENDING,
+    ]) {
+      expect(leaderContextGate(BASE | bit), String(bit)).toBe(false);
+    }
+  });
+
+  it('actionMatchesWhen：键命中 ∧ 门开才真；when 缺席动作（thinking.toggle）恒可用', () => {
+    const map = new Keymap();
+    const altComma = key(',', { alt: true });
+    expect(map.actionMatchesWhen(altComma, 'chat.decrease-reasoning-effort', BASE)).toBe(true);
+    expect(map.actionMatchesWhen(altComma, 'chat.decrease-reasoning-effort', BASE | INPUT_CTX.POPUP)).toBe(false); // 弹层在场不生效
+    expect(map.actionMatches(altComma, 'chat.decrease-reasoning-effort')).toBe(true); // 键命中不随门变——门是派发判据
+    expect(map.actionAvailable('thinking.toggle', INPUT_CTX.POPUP)).toBe(true); // 无 when——到达即可用
+    expect(map.actionAvailable('no.such-action', 0)).toBe(true);
   });
 });

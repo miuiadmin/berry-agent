@@ -35,6 +35,7 @@ import { stringWidth, wrapText } from '../../engine/index.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { fitLine, fitRowSegments } from '../row-segments.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import {
   activeRowStyleOf,
   activeSecondaryStyleOf,
@@ -236,11 +237,12 @@ export class DangerTierConfirm implements OverlayContent {
         this.cancel();
         return true;
       }
-      if (k.ctrl || k.alt || k.shift || k.meta) return true; // 其余修饰键纯吞（模态独占）
-      if (isPlainKey(k, 'up') || isPlainKey(k, 'down')) {
-        this.cursor = stepCursorWrap(this.cursor, isPlainKey(k, 'down') ? 1 : -1, CHOICES.length);
+      const nav = listActionOf(k);
+      if (nav === 'move-up' || nav === 'move-down') {
+        this.cursor = stepCursorWrap(this.cursor, nav === 'move-down' ? 1 : -1, CHOICES.length);
         return true;
       }
+      if (k.ctrl || k.alt || k.shift || k.meta) return true; // 其余修饰键纯吞（模态独占）
       if (isPlainKey(k, 'home')) {
         this.cursor = 0;
         return true;
@@ -260,9 +262,15 @@ export class DangerTierConfirm implements OverlayContent {
         return true;
       }
     }
-    if (event.kind === 'text' && event.text === 'q') {
-      this.cancel(); // kitty disambiguate 轨纯键打字走 text 事件
-      return true;
+    if (event.kind === 'text') {
+      if (event.text === 'q') {
+        this.cancel(); // kitty disambiguate 轨纯键打字走 text 事件
+        return true;
+      }
+      if (event.text === 'k' || event.text === 'j') {
+        this.cursor = stepCursorWrap(this.cursor, event.text === 'j' ? 1 : -1, CHOICES.length);
+        return true;
+      }
     }
     return true; // 未消费键终局吞（模态独占）
   }

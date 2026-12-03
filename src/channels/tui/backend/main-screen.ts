@@ -624,20 +624,21 @@ export class MainScreen {
     const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
     const cols = Math.max(1, this.columns);
     for (const line of text.split('\n')) {
-      // 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2；第五役 G7 扩 tab）：
-      // 残余 C0/DEL 剥除——CR 落屏即回列覆写正文、其余 C0 终端误解执行；LF
-      // 已按段拆分入账、ESC 保留（appendTransient 调用方可携合法 SGR 配色
-      // 序列——inline 面落屏末道防线，构造位消毒后实践上恒空转）。tab 展开
-      // 两空格（对齐 tab 宽度单源模型第四面〔发射面〕：graphemeWidth 记 2 /
-      // CellGrid writeText 展开 / sanitizeDisplayText 消毒层同形）：裸 tab
-      // 交终端按制表位展开最宽 8 列，未记账物理宽与 autowrap 漂账同族
-      //（capAnsiLine tab 零宽透传的潜伏分歧在此收口）
-      const clean = line.replace(/\t/g, '  ').replace(/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g, '');
+      // 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2；第五役 G7 扩 tab；2026-12-03
+      // R121 翻档——07 篇 L219 writeLine 消毒律勘注：上注「tab 先展两空格」不再适用）：
+      // 残余 C0/DEL 剥除——CR 落屏即回列覆写正文、其余 C0 终端误解执行；LF 已按段
+      // 拆分入账、ESC 保留（appendTransient 调用方可携合法 SGR 配色序列——inline
+      // 面落屏末道防线，构造位消毒后实践上恒空转）。tab **透传**交终端自身停靠
+      //（codex history_cell/messages.rs:49 把 '\t' 视为允许的非控制字符原样写出
+      // 同律）——宽度账四面统一到 8 列停靠：行宽经 ansiLineWidth 行 aware 计量，
+      // 构造位折行引擎已按同一停靠位（startColumn 承接 gutter）预算行宽，终端展开
+      // 与账一致、零 autowrap 漂账
+      const clean = line.replace(/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g, '');
       // 物理行数与恰满列判据（2026-12-03 Wave 2 第二轮冷读 N2——终端折行模拟单源）：
       // 逐字素按 autowrap 模拟（「行末剩 1 列 + 2 列宽字」整字下移，规范 L206「第二列
-      // 不悬挂」），取代线性除法 ceil(总宽/cols)——修前宽字 URL 在列缘早折时少计物理行、
-      // 误判 lineWidth % cols === 0 跳过 EL 且续行预清少清一行，致第 3 行残影与 cursorRow 漂移；
-      // 非越宽行与纯 ASCII 恰满列行均精确一致
+      // 不悬挂」；tab 按停靠位推进且不越右缘、不置 pending-wrap），取代线性除法 ceil(总宽/cols)——修前
+      // 宽字 URL 在列缘早折时少计物理行、误判 lineWidth % cols === 0 跳过 EL 且续行
+      // 预清少清一行，致第 3 行残影与 cursorRow 漂移；非越宽行与纯 ASCII 恰满列行均精确一致
       const { rows: physical, endsAtColumnEdge } = measureTerminalWrap(clean, cols);
       // 续行预清（2026-12-03 L206 落码注 / visual-r1-019，对标 codex insert_history.rs:301-308）：
       // 物理行数 > 1 的不预折（URL-only）行写入前，先对滚动区内将被终端软折覆盖的后续物理行

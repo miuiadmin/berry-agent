@@ -17,13 +17,16 @@ import { EventEmitter } from 'node:events';
 import {
   clipboardImageReadUnsupportedReason,
   CLIPBOARD_IMAGE_UNSUPPORTED_TEXT,
-  COMPOSER_IMAGE_PLACEHOLDER,
+  COMPOSER_IMAGE_PLACEHOLDER_PREFIX,
   createClipboardImageReader,
   createDefaultClipboardCommandRunner,
+  imagePlaceholderText,
+  isImagePlaceholderLine,
   pastedImagePath,
   planClipboardImageReads,
   readImageFilePayload,
   splitImageMarkerLines,
+  stripImageMarkerLinesUnfolded,
   type ClipboardCommandRunner,
 } from './clipboard-image.js';
 
@@ -272,34 +275,63 @@ describe('darwin 读链 spawn 注入桩（56 轮件 1f·gateD 两枚——argv/�
 });
 
 describe('占位行分拆（提交期附图数判定真源）', () => {
+  const P1 = imagePlaceholderText(1); // `[图片 #1]`
+  const P2 = imagePlaceholderText(2); // `[图片 #2]`
   it('独占占位行计 + 全数剥除；非独占形（行内有字）不计不剥', () => {
-    expect(splitImageMarkerLines(COMPOSER_IMAGE_PLACEHOLDER)).toEqual({ text: '', markerCount: 1 });
-    expect(splitImageMarkerLines(`hello\n${COMPOSER_IMAGE_PLACEHOLDER}\nworld`)).toEqual({
+    expect(splitImageMarkerLines(P1)).toEqual({ text: '', markerCount: 1 });
+    expect(splitImageMarkerLines(`hello\n${P2}\nworld`)).toEqual({
       text: 'hello\nworld',
       markerCount: 1,
     });
-    expect(splitImageMarkerLines(`看 ${COMPOSER_IMAGE_PLACEHOLDER} 图`)).toEqual({
-      text: `看 ${COMPOSER_IMAGE_PLACEHOLDER} 图`,
+    expect(splitImageMarkerLines(`看 ${P1} 图`)).toEqual({
+      text: `看 ${P1} 图`,
       markerCount: 0,
     });
   });
 
   it('边界换行收敛：剥行后首尾空行归零、内部空行保留', () => {
-    expect(splitImageMarkerLines(`${COMPOSER_IMAGE_PLACEHOLDER}\nhello`)).toEqual({ text: 'hello', markerCount: 1 });
-    expect(splitImageMarkerLines(`hello\n${COMPOSER_IMAGE_PLACEHOLDER}`)).toEqual({ text: 'hello', markerCount: 1 });
-    expect(splitImageMarkerLines(`${COMPOSER_IMAGE_PLACEHOLDER}\n${COMPOSER_IMAGE_PLACEHOLDER}`)).toEqual({
+    expect(splitImageMarkerLines(`${P1}\nhello`)).toEqual({ text: 'hello', markerCount: 1 });
+    expect(splitImageMarkerLines(`hello\n${P1}`)).toEqual({ text: 'hello', markerCount: 1 });
+    expect(splitImageMarkerLines(`${P1}\n${P2}`)).toEqual({
       text: '',
       markerCount: 2,
     });
-    expect(splitImageMarkerLines(`a\n\n${COMPOSER_IMAGE_PLACEHOLDER}\n\nb`)).toEqual({
+    expect(splitImageMarkerLines(`a\n\n${P1}\n\nb`)).toEqual({
       text: 'a\n\n\nb',
       markerCount: 1,
     });
   });
 
   it('行 trim 后恰等词面即独占（前后空白容忍）；无占位原文直通', () => {
-    expect(splitImageMarkerLines(`  ${COMPOSER_IMAGE_PLACEHOLDER}  `)).toEqual({ text: '', markerCount: 1 });
+    expect(splitImageMarkerLines(`  ${P1}  `)).toEqual({ text: '', markerCount: 1 });
     expect(splitImageMarkerLines('普通稿件')).toEqual({ text: '普通稿件', markerCount: 0 });
+  });
+});
+
+describe('图片占位编号词面（R67 S 档——07 §4.1 L194 R67 批注：`[图片 #N]` 1 起连续编号）', () => {
+  it('词面构造：第 N 张占位 = `[图片 #N]`（修前红：常量单形 `[图片]` 无编号面）', () => {
+    expect(imagePlaceholderText(1)).toBe('[图片 #1]');
+    expect(imagePlaceholderText(2)).toBe('[图片 #2]');
+    expect(COMPOSER_IMAGE_PLACEHOLDER_PREFIX).toBe('[图片 #');
+  });
+
+  it('解析判据 `/^\\[图片 #\\d+\\]$/`：有号占位命中（前后空白容忍）、无号 `[图片]` 与畸形形不命中', () => {
+    expect(isImagePlaceholderLine('[图片 #1]')).toBe(true);
+    expect(isImagePlaceholderLine('  [图片 #12]  ')).toBe(true);
+    // 手敲无号 `[图片]` 维持普通文本——「手敲零误伤」延伸
+    expect(isImagePlaceholderLine('[图片]')).toBe(false);
+    expect(isImagePlaceholderLine('[图片 #]')).toBe(false);
+    expect(isImagePlaceholderLine('[图片 #a]')).toBe(false);
+    expect(isImagePlaceholderLine('[图片 #1][图片 #2]')).toBe(false);
+    expect(isImagePlaceholderLine('x[图片 #1]')).toBe(false);
+  });
+
+  it('分拆与未折叠剥除只认有号占位：无号 `[图片]` 独立行不计不剥（修前红：旧词面被当占位剥除）', () => {
+    // 手敲无号 `[图片]` 独立行 + 真占位：只计/剥真占位
+    expect(splitImageMarkerLines('[图片]\n[图片 #1]')).toEqual({ text: '[图片]', markerCount: 1 });
+    expect(stripImageMarkerLinesUnfolded('[图片]\n[图片 #1]\ncmd')).toBe('[图片]\ncmd');
+    // 全手敲无号：零计数、零剥除
+    expect(splitImageMarkerLines('[图片]\n[图片]')).toEqual({ text: '[图片]\n[图片]', markerCount: 0 });
   });
 });
 

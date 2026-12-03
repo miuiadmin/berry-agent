@@ -26,6 +26,7 @@ import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../.
 import { fitLine, fitRowSegments } from '../row-segments.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
+import { listActionOf } from '../keys/list-nav.js';
 import {
   activeRowStyleOf,
   activeSecondaryStyleOf,
@@ -402,19 +403,20 @@ export class ThemePicker implements OverlayContent {
         return true;
       }
       if (this.entries.length > 0) {
-        if (isPlainKey(k, 'up')) {
+        const nav = listActionOf(k);
+        if (nav === 'move-up') {
           this.moveCursor(-1);
           return true;
         }
-        if (isPlainKey(k, 'down')) {
+        if (nav === 'move-down') {
           this.moveCursor(1);
           return true;
         }
-        if (isPlainKey(k, 'pageup')) {
+        if (nav === 'page-up') {
           this.moveCursor(-this.viewportHeight);
           return true;
         }
-        if (isPlainKey(k, 'pagedown')) {
+        if (nav === 'page-down') {
           this.moveCursor(this.viewportHeight);
           return true;
         }
@@ -446,9 +448,21 @@ export class ThemePicker implements OverlayContent {
         return true;
       }
     }
-    if (event.kind === 'text' && event.text === 'q') {
-      this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
-      return true;
+    if (event.kind === 'text') {
+      if (event.text === 'q') {
+        this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
+        return true;
+      }
+      if (this.entries.length > 0) {
+        if (event.text === 'k') {
+          this.moveCursor(-1);
+          return true;
+        }
+        if (event.text === 'j') {
+          this.moveCursor(1);
+          return true;
+        }
+      }
     }
     if (event.kind === 'text' && event.text === 'c') {
       // kitty disambiguate 轨复制腿（'q' 同形坑——纯键打字走 text 事件）；空表/

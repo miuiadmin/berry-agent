@@ -261,6 +261,8 @@ async function runSpawn(request: SpawnRequest, deps: RunDeps): Promise<ExecResul
             outcome,
             exitCode: null,
             ...finished,
+            // 到达序合流单流（R117——与 finish 同一账本两投影）
+            mergedOutput: tail.finishMerged().merged,
             durationMs: deps.now() - start,
           });
         }, deps.closeGraceMs);
@@ -320,6 +322,8 @@ async function runSpawn(request: SpawnRequest, deps: RunDeps): Promise<ExecResul
         outcome,
         exitCode: outcome === 'exit' ? (code ?? child.exitCode ?? null) : null,
         ...finished,
+        // 到达序合流单流（R117——与 finish 同一账本两投影）
+        mergedOutput: tail.finishMerged().merged,
         durationMs: deps.now() - start,
       });
     });

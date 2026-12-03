@@ -9,7 +9,7 @@
  * （wrapTextSegments——TUI 对标 Codex 批 R28）消费面 = exec 输出窗展开档
  * 超宽行（词边界折行 + 游程平移）。
  */
-import { graphemeWidth, splitGraphemes, wrapText } from '../../engine/index.js';
+import { graphemeWidth, splitGraphemes, tabStopAdvance, wrapText } from '../../engine/index.js';
 import type { StyleRun } from '../backend/ansi-rows.js';
 
 /** 硬折行段（text = 段文本；start/end = 源串 UTF-16 闭开区间） */
@@ -39,9 +39,10 @@ export interface WrapSegment {
  * parseAnsiRuns 剥后 plain 与 sanitizeDisplayText 逐字节一致，wrapText 内消毒
  * 幂等）。avail ≤ 0 不折行（单段全文——调用位 Math.max(1,·) 自守）。
  */
-export function wrapTextSegments(text: string, avail: number): WrapSegment[] {
+export function wrapTextSegments(text: string, avail: number, startColumn = 0): WrapSegment[] {
   if (avail <= 0 || text === '') return [{ text, start: 0, end: text.length }];
-  const rows = wrapText(text, avail, { hangingIndent: false }); // 行集须 verbatim——关悬挂缩进档
+  // 行集须 verbatim——关悬挂缩进档；R121 透传 startColumn 承接前缀槽位计 tab 停靠位
+  const rows = wrapText(text, avail, { hangingIndent: false, startColumn });
   const segments: WrapSegment[] = [];
   let cursor = 0;
   for (const row of rows) {
@@ -51,7 +52,7 @@ export function wrapTextSegments(text: string, avail: number): WrapSegment[] {
       continue;
     }
     const start = text.indexOf(row, cursor);
-    if (start < 0) return wrapByGraphemes(text, avail); // 回锚失守 → 硬折段降级
+    if (start < 0) return wrapByGraphemes(text, avail, startColumn); // 回锚失守 → 硬折段降级（同传 startColumn）
     segments.push({ text: row, start, end: start + row.length });
     cursor = start + row.length;
   }
@@ -64,20 +65,23 @@ export function wrapTextSegments(text: string, avail: number): WrapSegment[] {
  * 位自守（tool-card 位 Math.max(1,·) 既有；diff-viewer 位 49 轮件 A 极窄窗
  * 守卫「预算 ≤0 视觉行恒 1」——avail≤0 时逐字素成段致行数虚胀）。
  */
-export function wrapByGraphemes(text: string, avail: number): WrapSegment[] {
+export function wrapByGraphemes(text: string, avail: number, startColumn = 0): WrapSegment[] {
   if (text === '') return [{ text: '', start: 0, end: 0 }];
   const segments: WrapSegment[] = [];
   let current = '';
   let start = 0;
-  let width = 0;
+  let width = 0; // 自段首起累计显示宽（R121：tab 行 aware——按 startColumn + width 停靠位推进）
   for (const grapheme of splitGraphemes(text)) {
-    const w = graphemeWidth(grapheme);
+    // R121：tab 行 aware 计宽（diff 路已前置 4 空格展开不遇 tab；其余调用位承接 gutter 起列）
+    let w = grapheme === '\t' ? tabStopAdvance(startColumn + width) : graphemeWidth(grapheme);
     // 硬切：累计宽超内容列即断段（当前段非空——单字素超列直接入段由整行帽兜底）
     if (current !== '' && width + w > avail) {
       segments.push({ text: current, start, end: start + current.length });
       start += current.length;
       current = '';
       width = 0;
+      // 折段后新段起列归 startColumn，tab 停靠推进按新起列重算
+      if (grapheme === '\t') w = tabStopAdvance(startColumn);
     }
     current += grapheme;
     width += w;

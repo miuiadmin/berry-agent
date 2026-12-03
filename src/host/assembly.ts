@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
-import { BaseError, parseEventSource } from '../contracts/index.js';
+import { BaseError, parseCommandArgs, parseEventSource } from '../contracts/index.js';
 import type { JobEntry, SessionEvent } from '../contracts/index.js';
 import type { UiRewindActions, UiRewindEntry } from '../contracts/index.js';
 import { EventDispatch, LogLevelState, Scope, canonicalWorkspaceRoot, createLogger } from '../context/index.js';
@@ -44,7 +44,7 @@ import {
   createSubagentService,
   provideJobsService,
 } from '../../plugins/subagent/index.js';
-import { createDirProvider } from '../../plugins/skills/index.js';
+import { createDirProvider, formatSkillInvocation, normalizeSkillPath } from '../../plugins/skills/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import { createSsrfGuardedFetch, pinnedFetch } from '../../plugins/web/index.js';
 
@@ -80,12 +80,7 @@ import { bootPlugins, defaultFs, readEnabledRows } from './plugin-boot.js';
 import { createPluginReloader, emptyRollbackReceipt, rollbackFromReport } from './plugin-reload.js';
 import type { PluginReloader } from './plugin-reload.js';
 import { PLUGINS_CMD_USAGE, runPluginsCommand } from './plugins-command.js';
-import {
-  lastResponseMarkdownOf,
-  runSessionExportCommand,
-  scanSessionExportFlags,
-  SESSION_EXPORT_USAGE,
-} from './session-export.js';
+import { lastResponseMarkdownOf, runSessionExportCommand, SESSION_EXPORT_USAGE } from './session-export.js';
 import { COMPACT_USAGE, runCompactCommand } from './compact-cmd.js';
 import { runPluginConfigForm } from './plugins-config.js';
 import { DOORS_USAGE, parseDoorsArgv, runDoorsCommand } from './doors-cmd.js';
@@ -441,6 +436,11 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     const settingsLoad = dataDir !== null ? readHostSettings(dataDir, { warn: (m) => logger.warn(m) }) : null;
     const settingsMode = settingsLoad?.settings.sandboxMode;
     const settingsPolicy = settingsLoad?.settings.approvalPolicy;
+    // R50 用户侧禁用技能根路径集（内存活体集合——经宿主注入 core:skills 读面，
+    // `/skills` 开关视图切换即同步写盘并更新此集，三消费位零重启即生效）
+    const disabledSkillPaths = new Set<string>(
+      (settingsLoad?.settings.skillsDisabled ?? []).map((p) => normalizeSkillPath(p)),
+    );
 
     // —— 进程级 durable 审计流载体（05 §9 audit_events——U3 批 U3-5 真接线）：
     // 单写者 = 本装配根（boot plugin/opens 幂等 diff + 触发器/凭证/人面三
@@ -1272,6 +1272,8 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             options.corePlugins ??
             createCorePlugins({
               dataDir: rt.dataDir,
+              // R50 用户侧禁用技能集读面（宿主装配注入——插件零 settings 知识）
+              disabledSkillPaths: () => disabledSkillPaths,
               // :memory: 形态位（75 轮件2——单源 HostRuntime.memory 透传：
               // exec 件 children.json 写位门控，同构诊断形零落盘承诺）
               memory: rt.memory,
@@ -1593,6 +1595,21 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     // `report: () => boot?.report` 同一闭包形），boot 槽空窗（结构上此刻
     // 已 boot 完毕，防御位）返回 undefined = 诚实缺席。
     scope.provide('plugin-load-report', { report: () => boot?.report }, 'host:assembly');
+    // R50 用户侧禁用技能集控制面（供 tui-entry /skills 开关视图读改同步）
+    scope.provide(
+      'skills-disabled',
+      {
+        list: (): readonly string[] => [...disabledSkillPaths],
+        has: (skillDir: string): boolean => disabledSkillPaths.has(normalizeSkillPath(skillDir)),
+        setEnabled: (skillDir: string, enabled: boolean): readonly string[] => {
+          const key = normalizeSkillPath(skillDir);
+          if (enabled) disabledSkillPaths.delete(key);
+          else disabledSkillPaths.add(key);
+          return [...disabledSkillPaths];
+        },
+      },
+      'host:assembly',
+    );
 
     // —— skills 桥 + 插件技能层重同步编舞（批 19 skills 销账 + /reload 批抽
     // 可重跑）：首次 boot 后与每轮 /reload 换入后同函数调用——桥挂接（ WeakSet
@@ -1618,7 +1635,11 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     // 同名异文件才落 first-wins + collision 诊断（与 registry.ts/discovery.ts
     // 同源表述——2026-09-14 扫描三役 F19 勘正，修前注记系 b288974 前旧形态）。
     const wiredSkillRegistries = new WeakSet<object>();
+    // R49 插件层技能命令 disposer 槽（/reload 换代与卸载时对称清理）
+    const pluginSkillCmdDisposers: Array<() => void> = [];
+    const skillCmdSegRe = /^[a-z0-9-]+$/;
     const resyncPluginSkillLayers = async (handle: PluginBootHandle): Promise<void> => {
+      for (const disposeCmd of pluginSkillCmdDisposers.splice(0)) disposeCmd();
       const registry = scope.tryGet('skills') as SkillsRegistry | undefined;
       if (registry === undefined) return;
       if (!wiredSkillRegistries.has(registry)) {
@@ -1643,12 +1664,39 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         if (factory !== undefined) registry.registerProvider(factory); // 出厂层重挂末位（序保真）
       }
       await registry.refresh();
+      // R49 补注插件层技能的 `skill:<name>` 隐藏命令（与 core:skills mount 注册同形）
+      for (const skill of registry.list()) {
+        if (!skill.providerId.startsWith('plugin:') || !skillCmdSegRe.test(skill.name)) continue;
+        const skillName = skill.name;
+        pluginSkillCmdDisposers.push(
+          stack.channels.registerCommand(
+            `skill:${skillName}`,
+            (args) => {
+              const current = registry.get(skillName);
+              if (current === undefined) {
+                stack.channels.notify('skills', `技能「${skillName}」未注册——核对 /skills 清单`);
+                return;
+              }
+              if (registry.isDisabled(current)) {
+                stack.channels.notify('skills', `技能「${current.name}」已被用户禁用——可在 /skills 菜单重新启用`);
+                return;
+              }
+              const invocation = formatSkillInvocation(current, args.raw.trim() !== '' ? args.raw : undefined);
+              const target = args.sessionId ?? stack.channels.focusedId ?? null;
+              if (target !== null) void stack.submitText(target, invocation);
+            },
+            skill.description,
+            { hidden: true },
+          ),
+        );
+      }
     };
     // 卸载对称 closer（一次性注册晚绑 tryGet——换代自适；序在 plugin-unload
     // 后 = 插件 disposer 先回卷；core:skills 禁用档 fn 内缺席零操作）
     runtime.registerCloser({
       label: 'skills-plugin-layers',
       fn: async () => {
+        for (const disposeCmd of pluginSkillCmdDisposers.splice(0)) disposeCmd();
         const registry = scope.tryGet('skills') as SkillsRegistry | undefined;
         if (registry === undefined) return;
         for (const id of registry.providerIds()) {
@@ -1971,16 +2019,23 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     stack.channels.commands.register(
       'export',
       async (args) => {
-        // 装配位解析层（05 §5.1 载体射界条款——旗标扫描单源
-        // scanSessionExportFlags 与 CLI 解析层共调；命令腿零旗标知识不变：
-        // 剥后 argv 至多一位会话 id、deps.format 既有透传位）。解析失败 =
-        // notify 诚实拒附用法句（归因 'export' 同族——错误句与用法句同源位）。
-        const prescan = scanSessionExportFlags(args.argv);
-        if (!prescan.ok) {
-          void stack.channels.notify('export', `${prescan.errorText}\n${SESSION_EXPORT_USAGE}`);
+        // R68 共享分词器接入（TUI `/export` 优先消费 args.raw 以在运行态激活 unclosed-quote
+        // 中文拒载，支持 `--format markdown|jsonl`、`--format=jsonl`、裸 `--` 终结符与六类拒载；
+        // args.raw 为空时回退 args.argv 兼容合成调用；CLI `sessions export` 仍走分立面）
+        const parsed = parseCommandArgs(args.raw.trim() !== '' ? args.raw : args.argv, { value: ['format'] });
+        if (!parsed.ok) {
+          void stack.channels.notify('export', `${parsed.message}\n${SESSION_EXPORT_USAGE}`);
           return;
         }
-        const outcome = await runSessionExportCommand(prescan.rest, args.sessionId, {
+        const rawFormat = parsed.args.values.format;
+        if (rawFormat !== undefined && rawFormat !== 'markdown' && rawFormat !== 'jsonl') {
+          void stack.channels.notify(
+            'export',
+            `--format 值域外：${rawFormat}（合法值：markdown|jsonl）\n${SESSION_EXPORT_USAGE}`,
+          );
+          return;
+        }
+        const outcome = await runSessionExportCommand(parsed.args.positionals, args.sessionId, {
           dataDir,
           rowOf: (sessionId) => runtimeNow.persistence.store.getSessionRow(sessionId),
           eventsOf: (sessionId) => {
@@ -1993,7 +2048,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             }
           },
           focusedId: () => stack.channels.focusedId,
-          format: prescan.format, // 无旗标 = undefined——命令腿缺省 markdown 零漂移
+          format: rawFormat, // 无旗标 = undefined——命令腿缺省 markdown 零漂移
         });
         void stack.channels.notify('export', outcome.text);
       },

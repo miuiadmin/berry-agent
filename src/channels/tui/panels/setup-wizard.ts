@@ -37,7 +37,8 @@
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { ellipsize, graphemeWidth, sanitizeDisplayText, splitGraphemes, stringWidth } from '../../engine/index.js';
-import type { OverlayContent } from '../overlay/overlay.js';
+import { ActivationKeyGuard, type OverlayContent } from '../overlay/overlay.js';
+import { listActionOf } from '../keys/list-nav.js';
 import { hintLine } from '../keys/hint.js';
 import type {
   WizardConfirmRequest,
@@ -112,6 +113,8 @@ export interface SetupWizardPanelOptions {
    * 缺省 DEFAULT_THEME；主会话装配位已接线（tui-backend theme: this.theme）。
    */
   readonly theme?: ResolvedTheme;
+  /** 注入钟（R94 激活键守卫 1s 窗可控——缺省 Date.now；装配位接 backend.now） */
+  readonly now?: () => number;
 }
 
 /** key 事件窄化 */
@@ -181,12 +184,16 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
   private exited = false;
   /** 在选行整行样式（R-9——accent bold；select/multiselect 相条目行） */
   private readonly activeRowStyle: Readonly<CellStyle>;
+  /** 注入钟 + 激活键守卫（R94 / onboarding OB-03：select/confirm 等结算后 1s 窗吞同物理键 press/repeat、他键即解、release 清） */
+  private readonly now: () => number;
+  private readonly activationGuard = new ActivationKeyGuard();
 
   constructor(options: SetupWizardPanelOptions) {
     this.requestRepaint = options.requestRepaint;
     this.onExit = options.onExit;
     this.onQuit = options.onQuit;
     this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
+    this.now = options.now ?? (() => Date.now());
   }
 
   /* ---------------- WizardPrompter 面（流程件消费） ---------------- */
@@ -451,8 +458,9 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       // Ctrl+C = 退出向导回原会话（R26 选择器族——2026-12-02 TUI 对标 Codex 批
       // 07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit）：
       // 撤悬题（undefined 形——流程侧按取消收场）+ 闭锁收屏；不打断在飞 run、
-      // 不转退出柄（ctrl+d 专责）。onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
+      // 不转退出柄（ctrl+d 专责）。ctrl+c 永不受激活键守卫影响（R94——生命线键）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
+        this.activationGuard.clear();
         this.cancelPending();
         this.exit();
         return true;
@@ -469,11 +477,34 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
         k.key === 'd' &&
         (this.phase.kind !== 'text' || this.phase.buffer === '')
       ) {
+        this.activationGuard.clear();
         this.cancelPending();
         this.exit();
         this.onQuit?.();
         return true;
       }
+    }
+    // R94 / onboarding OB-03 激活键守卫：select / confirm / text 等结算后 1s 窗内
+    // 同物理键 press / repeat 吞并续窗，release 清，他键即解（防按住 Enter /
+    // y / n / q 跨问误结算下一问——产线 press-only 轨按住连发即普通 press）。
+    // text 录入相下仅护控制键（enter / escape），避免 confirm('y') 紧接 text
+    // 录入时误吞合法首字（与 OverlayStack 2c 同律）。
+    if (this.phase.kind === 'text') {
+      const isCtrlKey =
+        k !== null &&
+        !k.ctrl &&
+        !k.alt &&
+        !k.meta &&
+        (k.key.toLowerCase() === 'enter' || k.key.toLowerCase() === 'escape');
+      if (isCtrlKey || (k !== null && k.phase === 'release')) {
+        if (this.activationGuard.consume(event, this.now())) return true;
+      } else if (event.kind === 'text' || k !== null) {
+        this.activationGuard.clear();
+      }
+    } else if (this.activationGuard.consume(event, this.now())) {
+      return true;
+    }
+    if (k !== null && k.phase !== 'release') {
       this.handleKeyEvent(k);
       return true;
     }
@@ -484,12 +515,14 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       // 提交相双写（组字期所见≠所录，修前整轨缺席即组字期输入被吞）
       if (event.kind === 'ime' && !event.committed) return true;
       // paste 消毒（#22 换行族 + 挖掘 34 轮控制字节族）：单行字段无控制字节
-      // 语义——先经 sanitizeDisplayText 单源剥 ESC 序列/C0/DEL（tab 语义展开
-      // 空格），再剥换行（单行字段内嵌换行不进 buffer）。修前只剥 \r\n：
+      // 语义——先经 sanitizeDisplayText 单源剥 ESC 序列/C0/DEL，再剥换行（单行
+      // 字段内嵌换行不进 buffer）。tab 显式 2 空格展开：**值域**消毒（落库值不含
+      // 不可见制表符——与 R121 显示面「缺省保留 tab」分立：显示面的行 aware 停靠
+      // 不适用于输入值归一，此处沿 2026-09-21 批原语义）。修前只剥 \r\n：
       // 剪贴残留控制字节原样入 buffer——cell 零控制字节律跳 ESC 而可打印
       // 载荷照落屏（回显所见≠所录），且原始字节随 buffer 落库污染配置值
       // （API key 鉴权失败难排查）。text/ime 轨为引擎解码后干净键文不须此道
-      const text = event.kind === 'paste' ? sanitizeDisplayText(event.text).replace(/\n/g, '') : event.text;
+      const text = event.kind === 'paste' ? sanitizeDisplayText(event.text, 2).replace(/\n/g, '') : event.text;
       if (text !== '') this.handleTextRun(text);
       return true;
     }
@@ -514,38 +547,47 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
   private handleKeyEvent(k: InputEvent & { kind: 'key' }): void {
     const phase = this.phase;
     if (phase.kind === 'select') {
-      if (isPlainKey(k, 'up')) return this.moveCursor(phase, -1);
-      if (isPlainKey(k, 'down')) return this.moveCursor(phase, 1);
-      if (isPlainKey(k, 'pageup')) return this.moveCursor(phase, -this.viewportHeight);
-      if (isPlainKey(k, 'pagedown')) return this.moveCursor(phase, this.viewportHeight);
-      if (isPlainKey(k, 'home')) {
+      // R157：list 域键面单源消费（↑/ctrl+p/ctrl+k/k 上、↓/ctrl+n/ctrl+j/j 下、翻页）
+      const nav = listActionOf(k);
+      if (nav === 'move-up') return this.moveCursor(phase, -1);
+      if (nav === 'move-down') return this.moveCursor(phase, 1);
+      if (nav === 'page-up') return this.moveCursor(phase, -this.viewportHeight);
+      if (nav === 'page-down') return this.moveCursor(phase, this.viewportHeight);
+      if (nav === 'jump-top') {
         phase.cursor = 0;
         this.requestRepaint();
         return;
       }
-      if (isPlainKey(k, 'end')) {
+      if (nav === 'jump-bottom') {
         phase.cursor = Math.max(0, phase.req.items.length - 1);
         this.requestRepaint();
         return;
       }
       if (isPlainKey(k, 'enter')) {
+        if (k.phase === 'repeat') return; // R94 / OB-03：repeat 相不结算（防按住连发误选）
         const chosen = phase.req.items[phase.cursor]?.id;
+        this.activationGuard.arm('enter', this.now());
         return this.settleSelect(phase, chosen);
       }
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) return this.settleSelect(phase, undefined);
+      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
+        if (k.phase === 'repeat') return;
+        this.activationGuard.arm(k.key.toLowerCase(), this.now()); // R94 / OB-03（二轮甲 #4）
+        return this.settleSelect(phase, undefined);
+      }
       return;
     }
     if (phase.kind === 'multiselect') {
-      if (isPlainKey(k, 'up')) return this.moveCursor(phase, -1);
-      if (isPlainKey(k, 'down')) return this.moveCursor(phase, 1);
-      if (isPlainKey(k, 'pageup')) return this.moveCursor(phase, -this.viewportHeight);
-      if (isPlainKey(k, 'pagedown')) return this.moveCursor(phase, this.viewportHeight);
-      if (isPlainKey(k, 'home')) {
+      const nav = listActionOf(k);
+      if (nav === 'move-up') return this.moveCursor(phase, -1);
+      if (nav === 'move-down') return this.moveCursor(phase, 1);
+      if (nav === 'page-up') return this.moveCursor(phase, -this.viewportHeight);
+      if (nav === 'page-down') return this.moveCursor(phase, this.viewportHeight);
+      if (nav === 'jump-top') {
         phase.cursor = 0;
         this.requestRepaint();
         return;
       }
-      if (isPlainKey(k, 'end')) {
+      if (nav === 'jump-bottom') {
         phase.cursor = Math.max(0, phase.req.items.length - 1);
         this.requestRepaint();
         return;
@@ -554,16 +596,26 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       // text 轨 ' ' 在 handleTextRun 同判（打字走 text 事件）
       if (isPlainKey(k, 'space') || isPlainKey(k, ' ')) return this.toggleChecked(phase);
       if (isPlainKey(k, 'enter')) {
+        if (k.phase === 'repeat') return;
         // 勾选清单按 items 序保序（Set 无序——呈现序即回值序）
         const chosen = phase.req.items.filter((item) => phase.checked.has(item.id)).map((item) => item.id);
+        this.activationGuard.arm('enter', this.now());
         return this.settleMultiselect(phase, chosen);
       }
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) return this.settleMultiselect(phase, undefined);
+      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
+        if (k.phase === 'repeat') return;
+        this.activationGuard.arm(k.key.toLowerCase(), this.now()); // R94 / OB-03（二轮甲 #4）
+        return this.settleMultiselect(phase, undefined);
+      }
       return;
     }
     if (phase.kind === 'text') {
       if (isPlainKey(k, 'enter')) {
+        if (k.phase === 'repeat') return;
         const value = phase.buffer;
+        // R94 / OB-03（丙 B1 d）：录入相 enter 结算同样武装 1s 守卫——紧接的
+        // confirm 等下一问 1s 内连发 enter 被吞不误结算
+        this.activationGuard.arm('enter', this.now());
         this.settleText(phase, value);
         return;
       }
@@ -572,7 +624,11 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
         this.requestRepaint();
         return;
       }
-      if (isPlainKey(k, 'escape')) return this.settleText(phase, undefined); // 录入相无 q 捷键——字母 q 是内容
+      if (isPlainKey(k, 'escape')) {
+        if (k.phase === 'repeat') return;
+        this.activationGuard.arm('escape', this.now()); // R94 / OB-03：取消结算同样武装
+        return this.settleText(phase, undefined); // 录入相无 q 捷键——字母 q 是内容
+      }
       // legacy 轨打字（kitty 轨走 text 事件——双轨同收）
       const ch = plainChar(k);
       if (ch !== null) {
@@ -583,14 +639,30 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     }
     if (phase.kind === 'confirm') {
       // y/n 单键即时结算（clack/codex/Claude Code/hermes 广泛先例）；enter 恒
-      // 取缺省（req.defaultYes——箭头切换轨退役后屏示与结算同源无失真位）
-      if (isPlainKey(k, 'y')) return this.settleConfirm(phase, true);
-      if (isPlainKey(k, 'n')) return this.settleConfirm(phase, false);
-      if (isPlainKey(k, 'enter')) return this.settleConfirm(phase, phase.req.defaultYes);
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) return this.settleConfirm(phase, undefined);
+      // 取缺省（req.defaultYes——箭头切换轨退役后屏示与结算同源无失真位）；
+      // R94 / OB-03（丙 B1 d）：repeat 相不结算，confirm 经 y/n/enter/escape/q
+      // 结算均武装 1s 激活键守卫窗
+      if (k.phase === 'repeat') return;
+      if (isPlainKey(k, 'y')) {
+        this.activationGuard.arm('y', this.now());
+        return this.settleConfirm(phase, true);
+      }
+      if (isPlainKey(k, 'n')) {
+        this.activationGuard.arm('n', this.now());
+        return this.settleConfirm(phase, false);
+      }
+      if (isPlainKey(k, 'enter')) {
+        this.activationGuard.arm('enter', this.now());
+        return this.settleConfirm(phase, phase.req.defaultYes);
+      }
+      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
+        this.activationGuard.arm(k.key.toLowerCase(), this.now());
+        return this.settleConfirm(phase, undefined);
+      }
       return;
     }
     if (phase.kind === 'outro') {
+      if (k.phase === 'repeat') return;
       // 任意键收尾（enter/esc/q/space…——收屏终局）
       this.exit();
       phase.resolve();
@@ -608,22 +680,37 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       return;
     }
     if (phase.kind === 'select') {
-      // kitty disambiguate 轨裸字母（q 取消——market-picker 同形坑）
-      if (text === 'q') this.settleSelect(phase, undefined);
+      // kitty disambiguate 轨裸字母（q 取消 + j/k 列表导航 R157；二轮甲 #4：取消同武装守卫）
+      if (text === 'q') {
+        this.activationGuard.arm('q', this.now());
+        this.settleSelect(phase, undefined);
+      } else if (text === 'j') this.moveCursor(phase, 1);
+      else if (text === 'k') this.moveCursor(phase, -1);
       return;
     }
     if (phase.kind === 'multiselect') {
-      // kitty 轨空格（打字走 text 事件——与 key 轨双形同判）；q 取消
+      // kitty 轨空格（打字走 text 事件——与 key 轨双形同判）；q 取消 + j/k 导航 R157
       if (text === ' ') this.toggleChecked(phase);
-      else if (text === 'q') this.settleMultiselect(phase, undefined);
+      else if (text === 'q') {
+        this.activationGuard.arm('q', this.now());
+        this.settleMultiselect(phase, undefined);
+      } else if (text === 'j') this.moveCursor(phase, 1);
+      else if (text === 'k') this.moveCursor(phase, -1);
       return;
     }
     if (phase.kind === 'confirm') {
       // y/n 直答；q 取消（#23——kitty text 轨与 key 轨 q/esc 双轨同收，
-      // select/multiselect 两键轨同律对齐——修前 text 轨 q 被吞不取消）
-      if (text === 'y') this.settleConfirm(phase, true);
-      else if (text === 'n') this.settleConfirm(phase, false);
-      else if (text === 'q') this.settleConfirm(phase, undefined);
+      // R94 / OB-03 丙 B1 d：text 轨结算同样武装 1s 守卫）
+      if (text === 'y') {
+        this.activationGuard.arm('y', this.now());
+        this.settleConfirm(phase, true);
+      } else if (text === 'n') {
+        this.activationGuard.arm('n', this.now());
+        this.settleConfirm(phase, false);
+      } else if (text === 'q') {
+        this.activationGuard.arm('q', this.now());
+        this.settleConfirm(phase, undefined);
+      }
       return;
     }
     if (phase.kind === 'outro') {

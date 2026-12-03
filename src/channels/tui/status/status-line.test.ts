@@ -335,3 +335,32 @@ describe('StatusLine goal 态词（件 G）', () => {
     expect(line.measure(80)).toBe(2);
   });
 });
+
+describe('R80 streamingTurnUsage 尾注（07 §4.1 L278 增项——流式期「本轮 N」临时挪行 1 尾注位）', () => {
+  it('idleText 为空时行 1 尾注显本轮读数；显式 setStatus 优先；供数空退让；缺席零行为变', () => {
+    const line = new StatusLine();
+    line.setFooter(seg({ streamingTurnUsage: () => '本轮 56' }));
+    const grid = renderStack(line, 80);
+    // 仪表 26 显示列左起；尾注「本轮 56」显示宽 7（CJK 4 + ' 56' 3）——col 72-78，col 79 右缘垫 1
+    expect(readRow(grid, 0, 80)).toContain('YOLO · 思考高 · glm-4.7');
+    expect(readRow(grid, 0, 80).endsWith('本轮 56')).toBe(true);
+    expect(grid.getCell(0, 72)?.grapheme).toBe('本');
+    expect(grid.getCell(0, 79) ?? null).toBeNull(); // 右缘垫 1 列零写
+    // 显式 setStatus 优先（终态用量 / 自定义通知不被流式尾注遮蔽）
+    line.setStatus('✓ 用量 1,234');
+    expect(readRow(renderStack(line, 80), 0, 80)).toContain('✓ 用量 1,234');
+    expect(readRow(renderStack(line, 80), 0, 80)).not.toContain('本轮 56');
+    // 清 idleText（新 run 起跑）→ streamingTurnUsage 复显；供数空 → 无尾注
+    line.setStatus('');
+    let live = '本轮 9';
+    line.setFooter(seg({ streamingTurnUsage: () => live }));
+    expect(readRow(renderStack(line, 80), 0, 80)).toContain('本轮 9');
+    live = '';
+    expect(readRow(renderStack(line, 80), 0, 80)).not.toContain('本轮');
+    // 缺席（旧装配）零行为变
+    const bare = new StatusLine();
+    bare.setStatus('✓ 完成');
+    bare.setFooter(seg());
+    expect(readRow(renderStack(bare, 80), 0, 80)).toContain('✓ 完成');
+  });
+});

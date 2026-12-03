@@ -126,4 +126,22 @@ describe('OutputTail 输出保尾', () => {
     expect(out.bytes).toBe(22);
     expect(out.truncated).toBe(true);
   });
+
+  it('R117 到达序合流 finishMerged：两流按到达序交织为单流（分节块拼装退役——交错到达序保序）', () => {
+    const tail = new OutputTail(1000);
+    tail.append('stdout', b('out-1\n'));
+    tail.append('stderr', b('err-1\n'));
+    tail.append('stdout', b('out-2\n'));
+    tail.append('stderr', b('err-2\n'));
+    const out = tail.finishMerged();
+    // 到达序交织：stdout 行与 stderr 行按实际到达顺序排列
+    expect(out.merged).toBe('out-1\nerr-1\nout-2\nerr-2\n');
+    expect(out.bytes).toBe(24); // 4 块 × 6 字节
+    expect(out.truncated).toBe(false);
+    // 同块尾无换行续接：跨块同行不插行界
+    const tail2 = new OutputTail(1000);
+    tail2.append('stdout', b('partial'));
+    tail2.append('stderr', b('-tail\n'));
+    expect(tail2.finishMerged().merged).toBe('partial-tail\n');
+  });
 });

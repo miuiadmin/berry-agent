@@ -242,6 +242,7 @@ function callTool(
     return Promise.resolve({
       content: [{ type: 'text', text: `MCP 服务器 ${server} 已断开（${down ?? '未知原因'}）——/reload 复位` }],
       isError: true,
+      details: { transportError: true },
     });
   }
   return connection
@@ -250,23 +251,54 @@ function callTool(
     .catch((err: unknown) => ({
       content: [{ type: 'text', text: `MCP 工具调用失败（${server}__${tool}）：${errText(err)}` }],
       isError: true,
+      details: { transportError: true },
     }));
 }
 
-/** tools/call 响应映射（text/image 直映射；其余形折 JSON 文本——不丢内容） */
+/**
+ * tools/call 响应映射（R119——03 §10.1 L937）：text / image / audio / resource /
+ * resource_link 及未知或畸形结构化块均原样透传（不以 JSON.stringify 折文本替代，
+ * 避免污染模型面内容）；呈现层按块型产出占位摘要，convertToLlm 线边界兜底转写。
+ */
 function mapToolResult(result: unknown): AgentToolResult {
   const r = (result ?? {}) as { content?: unknown; isError?: unknown };
   const content: AgentToolResult['content'] = [];
   if (Array.isArray(r.content)) {
     for (const item of r.content) {
       if (typeof item !== 'object' || item === null) continue;
-      const c = item as { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown };
+      const c = item as Record<string, unknown>;
       if (c.type === 'text' && typeof c.text === 'string') {
         content.push({ type: 'text', text: c.text });
       } else if (c.type === 'image' && typeof c.data === 'string' && typeof c.mimeType === 'string') {
         content.push({ type: 'image', data: c.data, mimeType: c.mimeType });
+      } else if (c.type === 'audio' && typeof c.data === 'string' && typeof c.mimeType === 'string') {
+        content.push({ type: 'audio', data: c.data, mimeType: c.mimeType });
+      } else if (
+        c.type === 'resource' &&
+        typeof c.resource === 'object' &&
+        c.resource !== null &&
+        typeof (c.resource as Record<string, unknown>).uri === 'string'
+      ) {
+        const res = c.resource as Record<string, unknown>;
+        content.push({
+          type: 'resource',
+          resource: {
+            uri: res.uri as string,
+            ...(typeof res.text === 'string' ? { text: res.text } : {}),
+            ...(typeof res.blob === 'string' ? { blob: res.blob } : {}),
+            ...(typeof res.mimeType === 'string' ? { mimeType: res.mimeType } : {}),
+          },
+        });
+      } else if (c.type === 'resource_link' && typeof c.uri === 'string') {
+        content.push({
+          type: 'resource_link',
+          uri: c.uri,
+          ...(typeof c.name === 'string' ? { name: c.name } : {}),
+          ...(typeof c.mimeType === 'string' ? { mimeType: c.mimeType } : {}),
+        });
       } else {
-        content.push({ type: 'text', text: JSON.stringify(item) });
+        // 未知或畸形结构化块：保留原始结构透传，不以 JSON 折文本
+        content.push(item as AgentToolResult['content'][number]);
       }
     }
   }

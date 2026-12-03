@@ -80,6 +80,8 @@ describe('RepoFileIndex 内建腿行走语义', () => {
     expect(snap.truncated).toBe(false);
     const again = await index.snapshot(root);
     expect(again.files).toEqual(snap.files); // 确定性序——两走同序
+    // R53 目录入全库腿候选（修前红：仅收集常规文件，无 dirs）
+    expect(snap.dirs).toEqual(['sub', 'sub/deep']);
   });
 });
 
@@ -166,6 +168,25 @@ describe('RepoFileIndex fd 腿优先与降级', () => {
       fdWalkTimeoutMs: 150,
     }).snapshot(root);
     expect(snap.files).toEqual(['real.ts']); // 内建行走降级（真树上真文件）——非 fd 哨兵直透
+  });
+
+  it('R53 fd 腿旗标含 --type d 且按尾 / 分拣目录与文件', async () => {
+    const root = makeTmpDir();
+    const stub = path.join(makeTmpDir(), 'fd-dirs.cjs');
+    writeFileSync(
+      stub,
+      '#!/usr/bin/env node\n' +
+        'const args = process.argv.slice(2);\n' +
+        "if (args.includes('d') && args.includes('f')) {\n" +
+        "  process.stdout.write('src/\\0src/app.ts\\0docs/\\0');\n" +
+        '} else {\n' +
+        '  process.exit(2);\n' +
+        '}\n',
+    );
+    chmodSync(stub, 0o755);
+    const snap = await new RepoFileIndex({ fdPath: stub, ttlMs: 0 }).snapshot(root);
+    expect(snap.dirs).toEqual(['docs', 'src']);
+    expect(snap.files).toEqual(['src/app.ts']);
   });
 });
 

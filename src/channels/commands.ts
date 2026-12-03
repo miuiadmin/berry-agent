@@ -18,6 +18,8 @@
  */
 
 import { BaseError } from '../contracts/index.js';
+export { parseCommandArgs } from '../contracts/index.js';
+export type { CommandArgSpec, CommandArgsParse, CommandArgsRejectKind, ParsedCommandArgs } from '../contracts/index.js';
 import type { Disposer } from '../context/index.js';
 import type { CommandArgs, CommandHandler, CommandRegisterOptions, CommandSpec } from './types.js';
 

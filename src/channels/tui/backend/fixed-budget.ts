@@ -15,7 +15,7 @@
  * - 低段牺牲梯（制度位后依序逐级让位）：工具进度缩→隐 → todo 缩→隐（低段
  *   「先缩后隐」——缩 = 帽内行数再降、隐 = 整段缺席零高度）→ 状态行行2 隐
  *   （V-4 注⑪⑧ 垂直牺牲梯：环境栈先于对话本体让位，行1 仪表恒保底）
- *   → 补全弹层隐（梯末位）；
+ *   → 补全弹层先缩后隐（梯末位——R44 段内子步：按余量收缩、余量不足 1 行才隐）；
  * - 段隐即零高度不虚报；overlay / input-ask 恒满高不截（模态栈与应答行
  *   是交互承诺面——残余溢出归 MainScreen baseRow 钳 0 兜底）。
  *
@@ -114,8 +114,14 @@ export function allocateFixedBudget(input: FixedBudgetInput): FixedBudget {
     // 状态行行2 隐（V-4 注⑪⑧ 垂直牺牲梯档位——todo 隐后：环境栈属辅助信息，
     // 先于对话本体让位；行1 仪表栈 + 尾注恒保底不截）
     if (sum() > budget) status = Math.min(status, 1);
-    // 补全弹层（档序落码定值——编辑器已收至内容高仍超预算才隐）
-    if (sum() > budget) popup = 0;
+    // 补全弹层段内「先缩后隐」子步（R44——2026-12-03 TUI 对标 Codex 批 3a，07 篇
+    // L416 R29 批注对端）：梯位不动，隐之前先按余量收缩（弹层各形自带紧凑降级——
+    // @ 定高全件按 picker_areas 让铬饰、$ 形收条目行、/ 形按条目行量高），余量
+    // 不足 1 行才整段隐（原一刀归 0 形自此只在余量 ≤ 0 时发生）
+    if (sum() > budget && popup > 0) {
+      const room = budget - (sum() - popup); // 其余段让位后的弹层余量
+      popup = room >= 1 ? Math.min(popup, room) : 0;
+    }
     // overlay / ask / status 行1 恒满高：残余溢出如实返回（兜底归 baseRow 钳 0）
   }
   return { overlay, ask, popup, editor, todo, tool, status, total: sum() };

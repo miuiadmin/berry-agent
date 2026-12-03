@@ -45,9 +45,10 @@ const PRUNE_DIRS = new Set(['node_modules', '.git']);
 /** 常量剪枝文件（忽略机元数据——不入 @ 条目池；fd 腿 --exclude .gitignore 同构） */
 const PRUNE_FILES = new Set(['.gitignore']);
 
-/** 索引快照（行走产物——files = posix 相对路径确定性序；truncated = 行走帽截断位） */
+/** 索引快照（行走产物——files/dirs = posix 相对路径确定性序；truncated = 行走帽截断位；R53 目录入全库腿候选） */
 export interface RepoFileIndexSnapshot {
   readonly files: readonly string[];
+  readonly dirs: readonly string[];
   readonly truncated: boolean;
 }
 
@@ -158,16 +159,17 @@ async function addIgnoreRules(matcher: ReturnType<typeof ignore>, dir: string, r
 }
 
 /**
- * 内建行走（BFS 层序）：枚举 root 子树全部常规文件的 posix 相对路径（序 =
- * 深度浅先 + 同深字典序，确定性）。帽 = cap+1 探针（多收一枚作截断侦测——恰
- * 满帽不置 truncated）；根不可读 → 空集（源在场条目空透传，非失败）。
+ * 内建行走（BFS 层序）：枚举 root 子树全部常规文件与目录（R53 目录入全库腿候选）的
+ * posix 相对路径（序 = 深度浅先 + 同深字典序，确定性）。帽 = cap+1 探针（多收一枚
+ * 作截断侦测——恰满帽不置 truncated）；根不可读 → 空集（源在场条目空透传，非失败）。
  */
 async function walkBuiltin(root: string, cap: number): Promise<RepoFileIndexSnapshot> {
   const matcher = ignore();
   const files: string[] = [];
+  const dirs: string[] = [];
   let truncated = false;
   // BFS 层序队列（头指针消费免 shift O(n²)）：浅层目录先出——同层目录按父路径
-  // 字典序入队，文件产出序天然即统一序；超帽即停时帽内恰为全序前缀
+  // 字典序入队，产出序天然即统一序；超帽即停时帽内恰为全序前缀
   const queue: string[] = [root];
   let head = 0;
   while (head < queue.length) {
@@ -188,6 +190,12 @@ async function walkBuiltin(root: string, cap: number): Promise<RepoFileIndexSnap
         const rel = dirPrefix ? `${dirPrefix}/${entry.name}` : entry.name;
         // 目录双测（带/不带尾斜杠）：兼容 `dir/` 与 `dir` 两种规则写法
         if (matcher.ignores(rel) || matcher.ignores(`${rel}/`)) continue;
+        // R53 目录入全库腿候选（符号链 Dirent.isDirectory 为 false——不跟随防环）
+        if (files.length + dirs.length >= cap) {
+          truncated = true; // 超 cap+1 探针——帽外还有条目
+          break;
+        }
+        dirs.push(rel);
         queue.push(join(dir, entry.name));
       } else if (entry.isFile()) {
         // 仅常规文件（Dirent.isFile 对符号链返回 false——不跟随不入索引）；
@@ -195,32 +203,46 @@ async function walkBuiltin(root: string, cap: number): Promise<RepoFileIndexSnap
         if (PRUNE_FILES.has(entry.name)) continue;
         const rel = toPosix(relative(root, join(dir, entry.name)));
         if (matcher.ignores(rel)) continue;
-        files.push(rel);
-        if (files.length > cap) {
-          truncated = true; // 超 cap+1 探针——帽外还有文件
+        if (files.length + dirs.length >= cap) {
+          truncated = true; // 超 cap+1 探针——帽外还有条目
           break;
         }
+        files.push(rel);
       }
     }
     if (truncated) break;
   }
-  return { files: files.slice(0, cap).sort(compareRepoPaths), truncated };
+  return {
+    files: files.sort(compareRepoPaths),
+    dirs: dirs.sort(compareRepoPaths),
+    truncated,
+  };
 }
 
 /**
- * fd 输出归一化：去 `./` 前缀、绝对位转 root 相对、去空段与越根外条目（`..`
- * 起）、去重；统一序排序（与内建腿同比较器——两腿确定性同构）。
+ * fd 输出归一化（R53 目录入全库腿候选）：fd 对 `--type d` 恒输出尾 `/`，据此分拣
+ * files 与 dirs（尾 `/` 剥除入 dirs，无尾 `/` 入 files）；去 `./` 前缀、绝对位转 root
+ * 相对、去空段与越根外条目（`..` 起）、去重；统一序排序（与内建腿同构）。
  */
-function normalizeFdLines(lines: readonly string[], root: string): string[] {
-  const seen = new Set<string>();
+function normalizeFdLines(
+  lines: readonly string[],
+  root: string,
+): { readonly files: string[]; readonly dirs: string[] } {
+  const seenFiles = new Set<string>();
+  const seenDirs = new Set<string>();
   for (const line of lines) {
-    let rel = line;
+    const isDir = line.endsWith('/');
+    let rel = isDir ? line.slice(0, -1) : line;
     if (rel.startsWith('./')) rel = rel.slice(2);
     if (isAbsolute(rel)) rel = toPosix(relative(root, rel));
     if (rel === '' || rel.startsWith('..')) continue;
-    seen.add(rel);
+    if (isDir) seenDirs.add(rel);
+    else seenFiles.add(rel);
   }
-  return [...seen].sort(compareRepoPaths);
+  return {
+    files: [...seenFiles].sort(compareRepoPaths),
+    dirs: [...seenDirs].sort(compareRepoPaths),
+  };
 }
 
 /**
@@ -283,8 +305,24 @@ export class RepoFileIndex {
     if (fdPath !== undefined) {
       const lines = await this.fdWalk(fdPath, root);
       if (lines !== null) {
-        const files = normalizeFdLines(lines, root);
-        return { files: files.slice(0, this.fileCap), truncated: files.length > this.fileCap };
+        const normalized = normalizeFdLines(lines, root);
+        const total = normalized.files.length + normalized.dirs.length;
+        const truncated = total > this.fileCap;
+        if (!truncated) {
+          return { files: normalized.files, dirs: normalized.dirs, truncated: false };
+        }
+        // 超帽裁剪：合集按统一序保前缀（两腿确定性同构）
+        const combined = [
+          ...normalized.files.map((p) => ({ p, dir: false })),
+          ...normalized.dirs.map((p) => ({ p, dir: true })),
+        ]
+          .sort((a, b) => compareRepoPaths(a.p, b.p))
+          .slice(0, this.fileCap);
+        return {
+          files: combined.filter((e) => !e.dir).map((e) => e.p),
+          dirs: combined.filter((e) => e.dir).map((e) => e.p),
+          truncated: true,
+        };
       }
       // fd 失败（spawn 失败 / 非零退出）——降级内建行走
     }
@@ -292,14 +330,16 @@ export class RepoFileIndex {
   }
 
   /**
-   * fd 子进程收割：`--max-results cap+1` 探针同截断侦测语义。null = 失败
-   * （spawn 失败 / 非零退出 / 行走悬挂触帽）——调用方降级内建。
+   * fd 子进程收割（R53 旗标面对齐：`--type f --type d` 同收常规文件与目录）：
+   * `--max-results cap+1` 探针同截断侦测语义。null = 失败（降级内建）。
    */
   private fdWalk(fdPath: string, root: string): Promise<readonly string[] | null> {
     return new Promise((settle) => {
       const child = spawn(fdPath, [
         '--type',
         'f',
+        '--type',
+        'd',
         '--hidden',
         '--exclude',
         'node_modules',

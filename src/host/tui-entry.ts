@@ -40,7 +40,6 @@ import {
   FileMentionSource,
   foldErrorText,
   formatTokensCompact,
-  fuzzyFilter,
   GuideFrameAnimation,
   listCustomThemeNames,
   loadCustomThemeColors,
@@ -49,7 +48,7 @@ import {
   runOnboardingPanel,
   TuiBackend,
 } from '../channels/index.js';
-import type { AskSettledNotice, AutocompleteItem, TerminalIO } from '../channels/index.js';
+import type { AskSettledNotice, TerminalIO } from '../channels/index.js';
 import {
   ASK_SETTLED_EVENT,
   createClipboardImageReader,
@@ -60,7 +59,7 @@ import {
   readGitHead,
 } from '../channels/index.js';
 import { admitPasteImages } from './attachment-intake.js';
-import type { TextContent, UserMessage } from '../contracts/index.js';
+import type { ImageRefContent, TextContent, UserMessage } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import {
   APPROVAL_SETTLED_EVENT,
@@ -77,7 +76,7 @@ import {
 } from '../conversation/index.js';
 import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
-import { formatSkillInvocation, type SkillsRegistry } from '../../plugins/skills/index.js';
+import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import type { Provider } from '../llm/index.js';
 import { APPROVAL_PRESETS, SANDBOX_MODES, type ApprovalPolicyMode, type SandboxMode } from '../safety/index.js';
 import type { CheckpointStore } from '../../plugins/checkpoint/index.js';
@@ -92,15 +91,16 @@ import { startSchedulerClock } from './core-plugins.js';
 import type { GoalFace } from './core-plugins.js';
 import type { CorePluginReference } from './loader.js';
 import { runWithSessionAnchor } from './session-anchor.js';
+import { mergeCommandItems, sortCommandsByPresentationOrder, type CommandPresentationEntry } from './command-order.js';
 import { liveCommandArgumentItems, type LiveCompletionDeps } from './live-completions.js';
-import { mentionCatalogItems, mergeMentionItems, type MentionCatalogDeps } from './mention-completions.js';
 import {
-  commandArgumentItems,
-  commandItems,
-  EXIT_DESCRIPTIONS,
-  EXIT_WORDS,
-  exitCommandItems,
-} from './static-completions.js';
+  mentionCatalogItems,
+  mergeMentionItems,
+  skillDisplayName,
+  type MentionCatalogDeps,
+} from './mention-completions.js';
+import { resolveSkillMentionsInText, skillPopupItems } from './skill-mentions.js';
+import { commandArgumentItems, EXIT_DESCRIPTIONS, EXIT_WORDS } from './static-completions.js';
 import { readHostSettings, readRawCustomProviders, writeHostSettings } from './settings-store.js';
 import {
   builtinProviderIds,
@@ -352,6 +352,19 @@ function keybindingRejectionNote(rejection: { readonly detail: string }): string
 }
 
 /**
+ * 推理力度步进（R156 ①——纯函数）：沿 THINKING_LEVELS 序向低（-1）或向高（+1）
+ * 移动一档；已在端点返 null（由调用位呈报 info 边界文案，不环绕——对标 codex
+ * tui/src/chatwidget/reasoning_shortcuts.rs:175-192 next_reasoning_effort）。
+ */
+function stepThinkingLevel(current: string, direction: -1 | 1): (typeof THINKING_LEVELS)[number] | null {
+  const index = (THINKING_LEVELS as readonly string[]).indexOf(current);
+  if (index < 0) return null;
+  const next = index + direction;
+  if (next < 0 || next >= THINKING_LEVELS.length) return null;
+  return THINKING_LEVELS[next] ?? null;
+}
+
+/**
  * 上次会话未收尾检出（07 §4.1 可续提示注 2026-10-05——boot 完成后一次性）：
  * 候选 = rows 按 updated_at 序（manager.list 同序）首个**人面**会话（origin ∈
  * conversation/fork/import——delegation 子会话与 trigger 无头会话不入「上次
@@ -568,20 +581,20 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const pluginLoadReport = scope.tryGet<{
       readonly report: () =>
         | {
-            readonly activated: readonly { readonly id: string }[];
-            readonly skipped: readonly { readonly id: string }[];
+            readonly activated: readonly {
+              readonly id: string;
+              readonly label?: string;
+              readonly mcpServers?: number;
+            }[];
+            readonly skipped: readonly { readonly id: string; reason?: string }[];
           }
         | undefined;
     }>('plugin-load-report');
-    // 统一提及弹层目录源依赖（R38——2026-12-02 TUI 对标 Codex 批，07 §4.1 L211 补全
-    // 弹层条批注：`@` 弹层并流文件 / 目录、技能、插件三类来源）：技能清单取 'skills'
-    // 服务面（core:skills provide——件缺席 = 技能类诚实缺席）、插件集取上方的
-    // 'plugin-load-report' 服务面（已启用 ∪ 已跳过——与 /plugins 尾参位同集）；两取
-    // 器每查询现取（与 live-completions per-query 律一致——不缓存）。目录铸造与去重
-    // 律归 mention-completions 件；与文件源合流在下方 autocomplete.mentions 装配位
-    // （mergeMentionItems——目录在前文件在后，union 两腿透传）
+    // 统一提及弹层目录源依赖（R38 + R48 + R50）：技能清单取 registry.listEnabled()
+    // （滤除用户侧 skillsDisabled 禁用件、保留作者侧 disableModelInvocation 件）；
+    // 插件集取 'plugin-load-report'（R48 只消费 activated）
     const mentionCatalogDeps: MentionCatalogDeps = {
-      skills: () => scope.tryGet<SkillsRegistry>('skills')?.list(),
+      skills: () => scope.tryGet<SkillsRegistry>('skills')?.listEnabled(),
       ...(pluginLoadReport !== undefined ? { pluginReport: () => pluginLoadReport.report() } : {}),
     };
     // goal 服务面（'goal' 窄面 GoalFace——core 件注册；件缺席 = 诚实缺席）
@@ -639,6 +652,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // —— 活动指示样式铸值（R21——settings.json `activityIndicator` 键，缺省
     // bullet；读侧值域校验已拦坏值——装配缺席注入律同 animations；无 env 覆盖位）
     const activityIndicator = themeLoad?.settings.activityIndicator ?? 'bullet';
+    // —— `/sessions` 切换器视图密度铸值（R174——04 篇 L354 settings `sessionPickerView` 键，缺省 normal）
+    const sessionPickerView = themeLoad?.settings.sessionPickerView ?? 'normal';
     // —— 桌面通知门铸值（挖掘 36 轮 notify-osc9——07 §4.1 件 7 第三写点）：
     // env BERRY_AGENT_TUI_NOTIFY = auto|osc9|bel|off（缺省 auto；坏值 warn 点名
     // 忽略走缺省——animations 律同构）。载波探测材料 = env **引用**直传
@@ -783,21 +798,50 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         backend.notify('skills 插件未安装——暂无技能清单', { level: 'warn' });
         return;
       }
-      const skills = registry.list(); // 快照原样（含隐藏件——面板标记呈现；first-wins 胜者序）
-      if (
-        !backend.openSkills(
-          skills.map((skill) => ({
-            name: skill.name,
-            description: skill.description,
-            layer: skill.providerId,
-            hidden: skill.disableModelInvocation,
-          })),
-          // 回填调用形单源（formatSkillInvocation——本批首个生产消费位）；回填
-          // 不执行——文本入输入框，提交与否归用户
-          (index) => formatSkillInvocation(skills[index]!),
-        )
-      ) {
-        backend.notify(panelBusyNotice('技能清单'), { level: 'warn' });
+      const skillsDisabledCtl = scope.tryGet<{
+        readonly list: () => readonly string[];
+        readonly setEnabled: (skillDir: string, enabled: boolean) => readonly string[];
+      }>('skills-disabled');
+      // R50 `/skills` 三项动作菜单（技能清单 / 启用·禁用技能 / 完整清单）：
+      // 开关视图恒全列（含作者侧 disableModelInvocation 件）；完整清单滤除用户禁用件，
+      // enter 翻档插入 `$name `（R49）
+      const allSkills = registry.list();
+      const opened = backend.openSkillsMenu({
+        toggles: allSkills.map((skill) => ({
+          name: skill.name,
+          displayName: skillDisplayName(skill),
+          description: skill.description,
+          baseDir: skill.baseDir,
+          enabled: !registry.isDisabled(skill),
+          authorHidden: skill.disableModelInvocation,
+        })),
+        onToggle: (baseDir, enabled) => {
+          const nextDisabled = skillsDisabledCtl?.setEnabled(baseDir, enabled);
+          if (nextDisabled !== undefined && runtime.dataDir !== null) {
+            const write = writeHostSettings(runtime.dataDir, { skillsDisabled: nextDisabled });
+            if (write === 'rejected') {
+              backend.notify('settings.json 坏形，技能开关仅本次生效未落盘', { level: 'warn' });
+            }
+          }
+        },
+        onFull: () => {
+          const enabledSkills = registry.listEnabled();
+          if (
+            !backend.openSkills(
+              enabledSkills.map((skill) => ({
+                name: skill.name,
+                description: skill.description,
+                layer: skill.providerId,
+                hidden: skill.disableModelInvocation,
+              })),
+            )
+          ) {
+            backend.notify(panelBusyNotice('技能清单'), { level: 'warn' });
+          }
+        },
+      });
+      if (!opened) {
+        backend.notify(panelBusyNotice('技能菜单'), { level: 'warn' });
       }
     };
 
@@ -1119,12 +1163,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       );
     };
     const permissionsInline = {
-      validate: (argv: readonly string[]): string | null => {
-        const parsed = parsePermissionsArgs(argv);
+      validate: (argv: readonly string[], raw?: string): string | null => {
+        const parsed = parsePermissionsArgs(raw !== undefined && raw.trim() !== '' ? raw : argv);
         return parsed.ok ? null : parsed.message;
       },
-      run: (argv: readonly string[]): void => {
-        const parsed = parsePermissionsArgs(argv);
+      run: (argv: readonly string[], raw?: string): void => {
+        const parsed = parsePermissionsArgs(raw !== undefined && raw.trim() !== '' ? raw : argv);
         if (!parsed.ok) return; // 前门已拦——防御位静默（清稿后位不可达）
         if (parsed.value.policy !== undefined) applyApprovalPolicyDurable(parsed.value.policy);
         if (parsed.value.tier !== undefined) selectSandbox(parsed.value.tier);
@@ -1765,49 +1809,28 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         availableDuringTask: false,
       },
     ] as const;
-    /**
-     * 本地命令族 → 补全条目（query 已去斜杠——与 exitCommandItems 同契约；hidden 位按位过滤——R27 批注 ④）。
-     * Tab 即派发位（R25 ① Tab 分职例外——2026-12-02 TUI 对标 Codex 批 07 §4.1
-     * L253 翻档注；codex slash_input.rs:539-541 selected_command_dispatches_
-     * immediately_on_tab：命令弹层选中项为 /skills 时 Tab 不补全、直接派发
-     * ——berry 同采）：按命令名单源表 DISPATCH_ON_TAB_COMMANDS 铸位。replacement
-     * 尾空格与通道命令条目 / 退出词同律（R25 ①「斜杠弹层补 `/name `」）。
-     */
-    const localCommandItems = (query: string): readonly AutocompleteItem[] =>
-      fuzzyFilter(
-        localCommands.filter((command) => !('hidden' in command && command.hidden === true)),
-        (command) => command.name,
-        query,
-      ).map((command) => ({
-        label: `/${command.name}`,
-        detail: command.description,
-        replacement: `/${command.name} `,
+    // 三源合流命令清单（R47 单源：命令弹层与 `/help` 命令册同取 PRESENTATION_ORDER，`/model` 恒首位）
+    const allCommandPresentationEntries = (): CommandPresentationEntry[] => [
+      ...stack.channels.listCommands().map((spec) => ({
+        name: spec.name,
+        ...(spec.description !== undefined ? { description: spec.description } : {}),
+        ...(spec.hidden === true ? { hidden: true } : {}),
+      })),
+      ...localCommands.map((command) => ({
+        name: command.name,
+        description: command.description,
+        ...('hidden' in command && command.hidden === true ? { hidden: true } : {}),
         ...(DISPATCH_ON_TAB_COMMANDS.has(command.name) ? { dispatchOnTab: true } : {}),
-      }));
+      })),
+      ...EXIT_WORDS.map((name) => ({ name, description: EXIT_DESCRIPTIONS[name] })),
+    ];
 
-    // —— /help 帮助副屏开屏体（R7 批 10k host 装配侧直挂；V-3 注⑦④ `?`
-    // 闲态教学键与 /help 命令同一开屏本体）：命令册三源合流 = 通道核命令表 +
-    // TUI 本地命令族 + TUI 本地退出词（三源与补全源同面，本地族文案单源
-    // localCommands、退出词文案单源 EXIT_DESCRIPTIONS）；键位册 = backend
-    // Keymap 投影（openHelp 内取）。hidden 位透传（2026-12-02 TUI 对标 Codex 批
-    // R27 批注 ④——命令册类消费面按位过滤，/quit 隐藏别名不列；help-viewer
-    // 消费侧再滤一道）。副屏占用时 openHelp false → notify 诚实降级（服务端
-    // handler 同律）。闭包捕获构造后 backend 柄——仅输入期触发无 TDZ（onSubmit
-    // 同先例）
+    // —— /help 帮助副屏开屏体（R7 批 10k + R47 呈现序表单源）：命令册序与命令弹层
+    // 空查询序逐项相等（PRESENTATION_ORDER，`/model` 首位），hidden 位按位过滤。
     const openHelpPanel = (): void => {
-      const entries = [
-        ...stack.channels.listCommands().map((spec) => ({
-          name: spec.name,
-          ...(spec.description !== undefined ? { description: spec.description } : {}),
-          ...(spec.hidden === true ? { hidden: true } : {}),
-        })),
-        ...localCommands.map((command) => ({
-          name: command.name,
-          description: command.description,
-          ...('hidden' in command && command.hidden === true ? { hidden: true } : {}),
-        })),
-        ...EXIT_WORDS.map((name) => ({ name, description: EXIT_DESCRIPTIONS[name] })),
-      ];
+      const entries = sortCommandsByPresentationOrder(
+        allCommandPresentationEntries().filter((entry) => entry.hidden !== true),
+      );
       if (!backend.openHelp(entries)) {
         backend.notify(panelBusyNotice('帮助页'), { level: 'warn' });
       }
@@ -1847,52 +1870,120 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         return stack.sandboxMode;
       }
     })();
+    // 提交前预检三检单源（R60——07 §4.1 L253 批注）：
+    // ① 模型在当前目录（llm.getModel 同源）；
+    // ② 凭证就绪（modelCredentialStatus 与 /model 面板同源，不新增第二真相）；
+    // ③ 含图提交时模型声明视觉能力（attachment-intake 能力门同判据）。
+    // 三检拒形皆走三段式（事实 + 原因 + 出路命令），不落错误块、不入史、草稿与暂存图原地保留。
+    const preflightSubmit = (sessionId: string, _text: string, images: readonly ImageRefContent[]): string | null => {
+      let modelSpec: string;
+      try {
+        modelSpec = stack.sessionModelOf(sessionId);
+      } catch (err) {
+        return `模型配置无效：${foldErrorText(err)}。请运行 /model 选择可用模型或 /setup 配置渠道。`;
+      }
+      const modelInfo = stack.llm.getModel(modelSpec);
+      if (modelInfo === undefined) {
+        return `模型 ${modelSpec} 不在当前可用目录中。可能该渠道未注册或模型名已变更。请运行 /model 选择可用模型，或用 /setup 配置渠道。`;
+      }
+      if (stack.modelCredentialStatus(modelSpec) !== 'ready') {
+        return `模型 ${modelSpec} 凭证未就绪。当前未配置该渠道的 API 密钥或绑定凭证。请运行 /setup 配置渠道凭证，或用 /model 切换到已就绪模型。`;
+      }
+      if (images.length > 0 && !modelInfo.input.includes('image')) {
+        return `模型 ${modelSpec} 不支持图片输入。所选模型未声明视觉能力。请用 /model 切换到支持图片的模型，或删除图片占位后再发。`;
+      }
+      return null;
+    };
     const backend = new TuiBackend(io, {
       sessionId: session.sessionId,
+      preflightSubmit,
       onSubmit: (sessionId, text, opts, images) => {
         // 焦点纯投影面补开（R7 批 10k 陈化翻档 2026-10-04）：focus 只投影
-        // 不开驱动（/sessions 选定现走 resumeSession 恒开——切焦即续接；
-        // 插件/嵌装 registerSession+focus 投影路不开），投影面选定旧会话
-        // 直接提交前补开（manager.open 幂等——existing 返既有 driver；
-        // open 失败 = 行面已失理论不达防御位，弃单与 submitText 未开形同律）
+        // 不开驱动，投影面选定旧会话直接提交前补开；R60：open 失败不再静默
+        // 吞错——回填原稿并 notify 三段式错误行
         if (stack.driverOf(sessionId) === undefined) {
           try {
             stack.manager.open(sessionId);
-          } catch {
+          } catch (err) {
+            backend.restoreRejectedSubmission(text, images);
+            backend.notify(`无法打开会话：${foldErrorText(err)}。原稿已放回输入框，修正后重试`, { level: 'error' });
             return;
           }
         }
-        // 候跑排队回执已退役（2026-10-05 ZCode TUI 对标批——07 §4.1 装配向
-        // 接线排队常驻面板翻档注）：busy 期排队的可见性由固定区排队常驻面板
-        // 接管（queueFor 数据源在下——帧首拉取即时刷新、清空即退场），notify
-        // 单行回执撤除；「busy 判据先于 submitText 读」知识点随回执一并退
-        // 役（面板数据真源 = 驱动在队快照逐帧观察，非提交期采样）。
-        // 候跑标记透传（SubmitOptions.queueFollowUp——04 §4）：普通形不带 opts
-        // 保持旧调用形（undefined 与 {} 对驱动同义，零扰动）。
-        // 剪贴板图提交组装（TUI 剪贴板图片直贴批——webui-bridge submitPrompt
-        // 同构）：无图 = 原样 string 旧形零漂移；有图 = 文本块先行（空文本不铸
-        // 空块——image-only 合法形 03 §10.4 ②）+ 引用块随后（受理链在入稿位
-        // 已铸形——此处只组装，二次受理不存在）
+        const driverBefore = stack.driverOf(sessionId);
+        const eventsBefore = driverBefore?.session.events();
+        const seqBefore =
+          eventsBefore !== undefined && eventsBefore.length > 0 ? eventsBefore[eventsBefore.length - 1]!.seq : 0;
         const content: UserMessage['content'] =
           images !== undefined && images.length > 0
             ? [...(text.length > 0 ? [{ type: 'text', text } as TextContent] : []), ...images]
             : text;
-        const run =
-          opts?.queueFollowUp === true
-            ? stack.submitText(sessionId, content, { queueFollowUp: true })
-            : stack.submitText(sessionId, content); // fire-and-forget——回执经信封回流
-        // 全域清扫 G1-#1 提交 run 结算锚：settled promise 在桥接落账
-        // （noteRunSettled → bridgeUsageLedger 推进会话累计缓存）之后 resolve——
-        // promise 回调序结构性保证本刷新读到含本 run 的累计值（agent_end 信封
-        // 同步扇出早于落账微任务——该锚滞后一 run，07 件 3 G1 勘正注）；failed
-        // 路同刷（结算链两分支均走桥接）。候跑形回执搭候跑种子批的新 run 结算
-        // （seedQueuedFollowUps 返回新 run 的 settled promise）——同锚覆盖。
-        void run?.then(
+        let run: ReturnType<typeof stack.submitText>;
+        try {
+          run =
+            opts?.queueFollowUp === true
+              ? stack.submitText(sessionId, content, {
+                  queueFollowUp: true,
+                  ...(opts.slashCommand === true ? { slashCommand: true as const } : {}),
+                })
+              : stack.submitText(sessionId, content); // fire-and-forget——回执经信封回流
+        } catch (err) {
+          // 同步抛出：必在落账前被拒 → 回填原稿 + 三段式出路
+          backend.restoreRejectedSubmission(text, images);
+          backend.notify(`提交被拒绝：${foldErrorText(err)}。原稿已放回输入框，修正后重试`, { level: 'error' });
+          return;
+        }
+        if (run === undefined) {
+          backend.restoreRejectedSubmission(text, images);
+          backend.notify('提交被拒绝：会话驱动未就绪。原稿已放回输入框，修正后重试', { level: 'error' });
+          return;
+        }
+        // R60 落账前同步拒回填：reject 且该会话日志尾 seq 未增 → 原稿回填编辑器
+        // （被拒在前合入现稿、不重入史）+ 三段式出路；落账后失败维持错误块不回填。
+        void run.then(
+          () => backend.refreshFooter(),
+          (err: unknown) => {
+            const eventsAfter = stack.driverOf(sessionId)?.session.events();
+            const seqAfter =
+              eventsAfter !== undefined && eventsAfter.length > 0 ? eventsAfter[eventsAfter.length - 1]!.seq : 0;
+            if (seqAfter === seqBefore) {
+              backend.restoreRejectedSubmission(text, images);
+              backend.notify(`提交被拒绝：${foldErrorText(err)}。原稿已放回输入框，修正后重试`, { level: 'error' });
+            }
+            backend.refreshFooter();
+          },
+        );
+      },
+      // 中断柄（ctrl+c / 无 steer 件的 Esc）：R59 用户中断例外——在飞 run 经
+      // interruptForRestore 协作中止，终态 aborted 后在队文本件（含图）弹出并
+      // 合并回填编辑器（操控件留队、非用户中断不走此路）；无在飞 run 时走既有 abort。
+      onInterrupt: (sessionId) => {
+        const driver = stack.driverOf(sessionId);
+        if (driver === undefined || !driver.running) {
+          stack.interrupt(sessionId);
+          return;
+        }
+        void driver
+          .interruptForRestore()
+          .then((items) => {
+            if (items.length > 0) backend.restoreInterruptedQueue(items);
+          })
+          .catch(() => stack.interrupt(sessionId));
+      },
+      // 中断即重提柄（R58——Esc ∧ 队含 steer 件 ∧ 栈空 ∧ 非 vim insert 态）：
+      // 打断当前 run 并把在队 steer 件合批立即重提（转录 info 行与状态行括号段
+      // 提示由 backend 承担）；无在飞 run 或无 steer 件返 false（回落普通中断）
+      onInterruptAndResubmit: (sessionId) => {
+        const driver = stack.driverOf(sessionId);
+        if (driver === undefined) return false;
+        const resubmitted = driver.interruptAndResubmit();
+        if (resubmitted === null) return false;
+        void resubmitted.then(
           () => backend.refreshFooter(),
           () => backend.refreshFooter(),
         );
+        return true;
       },
-      onInterrupt: (sessionId) => stack.interrupt(sessionId),
       // 模型循环柄（挂账解挂批 2026-09-15——ctrl+p 层③.5 应用动作路）：循环
       // 宇宙 = 凭证就绪过滤集 + 当前模型恒在列（2026-10-16 ux-4 翻档——
       // configuredModelEntries 单源，/model 面板//status 计数三处一句闭环）；
@@ -1928,7 +2019,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 至 danger 先经 R03 确认闸（2026-12-02 TUI 对标 Codex 批——闸内聚在
       // selectSandbox，本闭包零闸逻辑；对标 codex 循环不含 Full Access，berry
       // 循环含 danger 故设闸——强于对标）
-      onModeCycle: () => {
+      // R156 ③（2026-12-03 TUI 对标 Codex 批 3a）：direction 参——1 前进（shift+tab
+      // global.mode-cycle）/ -1 反向（global.mode-cycle-back 缺省不绑、供覆盖；codex
+      // keymap.rs:1951-1952 previous / next_permission_mode）——进 danger 档 R03 确认闸
+      // 对两向同门（闸内聚在 selectSandbox，本闭包零闸逻辑）
+      onModeCycle: (direction = 1) => {
         const sid = stack.channels.focusedId ?? session.sessionId;
         const driver = stack.driverOf(sid);
         let current: SandboxMode;
@@ -1946,9 +2041,43 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           selectSandbox(stack.sandboxMode);
           return;
         }
+        const len = SANDBOX_MODES.length;
         const index = SANDBOX_MODES.indexOf(current);
-        const next = SANDBOX_MODES[(index + 1) % SANDBOX_MODES.length]!; // 不在册（-1+1=0）→ 首位
+        // 不在册（-1）：前进归首位（既有律）；反向归末位——取模落在 [0, len)
+        const next = SANDBOX_MODES[(((index + direction) % len) + len) % len]!;
         selectSandbox(next);
+      },
+      // 推理力度步进（R156 ①——2026-12-03 TUI 对标 Codex 批 3a，07 §4.1 L253；对标
+      // codex tui/src/chatwidget/reasoning_shortcuts.rs:33-41 边界文案、:57-70 仅无
+      // modal / popup 时处理、:74-76 不持久化）：只走 THINKING_LEVELS 序（/thinking
+      // 选择器同源词表），未设时锚到栈基线（当前模型预设缺省位——berry 档位是
+      // 会话级词非模型宣告序，取 ?? stack.thinkingLevel）；到边界 notify info；
+      // 切档经 selectThinking 同一动作体（append + 回执 + footer 刷新——会话内级别
+      // 不写盘，与 /thinking 选择器同数据路）
+      onReasoningEffortStep: (direction) => {
+        const sid = stack.channels.focusedId ?? session.sessionId;
+        const driver = stack.driverOf(sid);
+        if (driver === undefined) {
+          backend.notify('先进入一个会话，再调整思考级别', { level: 'warn' });
+          return;
+        }
+        let current: (typeof THINKING_LEVELS)[number];
+        try {
+          current = foldSessionThinkingLevel(driver.session.events()) ?? stack.thinkingLevel ?? THINKING_LEVELS[0]!;
+        } catch (err) {
+          // fold 坏词 fail-loud 收为错误回执——步进不裸炸（openThinkingPanel 同律）
+          backend.notify(`思考级别读取失败：${foldErrorText(err)}`, { level: 'error' });
+          return;
+        }
+        const label = THINKING_LEVEL_DETAILS[current];
+        const next = stepThinkingLevel(current, direction);
+        if (next === null) {
+          backend.notify(direction < 0 ? `推理力度已是最低档（${label}）` : `推理力度已是最高档（${label}）`, {
+            level: 'info',
+          });
+          return;
+        }
+        selectThinking(next);
       },
       onQuit: () => quitResolve(),
       // 命令执行窗自动锚（ix-2——07 §4.3 档位 2）：发起会话 = 聚焦会话
@@ -1990,7 +2119,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 串折叠在驱动侧单源——本层零折叠知识）；会话未开 = null（面板退场，
       // 与注入缺席同义）。busy 判据不在接线层——面板帧首拉取在队快照即真源
       //（steer 顶注件与候跑件同池全量呈现）。
-      queueFor: (sessionId) => stack.driverOf(sessionId)?.peekWaiting() ?? null,
+      // R58 两组形：driver 分组只读观察直投（steer 组 / 候跑组——预览原文折叠在
+      // 驱动侧单源，本层零折叠知识）；会话未开 = null（面板退场，与注入缺席同义）。
+      queueFor: (sessionId) => stack.driverOf(sessionId)?.peekWaitingGrouped() ?? null,
       // 弹回排队末条数据源（挖掘 47 轮件 A——收回半环）：driver 尾出谓词原语
       // 直投（纯文本 user 件尾出全文投影——操控件/图片件跳过在驱动侧单源）；
       // 会话未开 = null（空弹诚实呈报同义）
@@ -2073,35 +2204,35 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         secretSubmission: isSecretArgvSubmission,
       },
       autocomplete: {
-        // 通道核命令表 + TUI 本地命令族 + TUI 本地退出词三源并流（07 §4.1
-        // 2026-09-15 /exit 批定形注 + 命令面增补批扩编——本地族与退出词均不
-        // 进通道命令表，补全源在此并入）。hidden 位按位过滤（2026-12-02 TUI
-        // 对标 Codex 批 R27 批注 ④——补全源是命令册类消费面；任务门禁用项
-        // 照常呈现不滤不降暗：门只在提交路由执法，codex 弹层同形）
-        commands: (query) => [
-          ...commandItems(
-            stack.channels.listCommands().filter((spec) => spec.hidden !== true),
-            query,
-          ),
-          ...localCommandItems(query),
-          ...exitCommandItems(query),
-        ],
-        // 参数段源（R6 批 10j 装配接线）：活体位先行（挂账解挂批 2026-09-15
-        // ——plugins id / rewind id 两尾参位），null = 位外/依赖缺席归静态面
-        // （五命令子动词首参 + 深位枚举——原行为零扰动）
+        // R47 呈现序表单源（PRESENTATION_ORDER，`/model` 首位）+ Exact > 前缀 > 子序列三档排序；
+        // hidden 位（含 R49 `skill:*` 与隐藏别名）按位过滤；`/help` 同表同序
+        commands: (query) => mergeCommandItems(allCommandPresentationEntries(), query),
+        // 参数段源（R6 批 10j 装配接线）：活体位先行、null 回退静态面
         commandArguments: (command, query, priorArgs) => {
-          // 活体值源三位合流（plugins id / rewind id / 会话 id——07 §4.1 R6 +
-          // 命令面增补批 C2 + 2026-09-30 会话管理命令批批2 /resume 扩词）：位裁
-          // 与条目铸造全在 live-completions 件，null = 位外/依赖缺席归静态面
-          // （五命令子动词首参 + 深位枚举——原行为零扰动）
           const live = liveCommandArgumentItems(command, query, priorArgs, liveCompletionDeps);
           if (live !== null) return live;
           return commandArgumentItems(command, query, priorArgs);
         },
-        // 统一提及弹层（R38）：目录（技能 `$名` / 插件 `@名`——mentionCatalogItems 每查询
-        // 现取）在前、文件 / 目录源在后合流；文件源腿 signal 线传（全库腿交付位受理）
+        // 统一提及弹层（R38 + R47 + R48）：目录与文件源经 mergeMentionItems 合流排序；
+        // 空查询仅列技能与插件目录；文件源腿透传 signal
         mentions: (query, signal) =>
-          mergeMentionItems(mentionSourceFor().get(query, signal), mentionCatalogItems(query, mentionCatalogDeps)),
+          mergeMentionItems(
+            mentionSourceFor().get(query, signal),
+            mentionCatalogItems(query, mentionCatalogDeps),
+            query,
+          ),
+        // `$` 技能提及第四源（R49 + R50 滤除用户禁用集、保留作者侧隐藏件）
+        skills: (query) => {
+          const registry = scope.tryGet<SkillsRegistry>('skills');
+          return registry === undefined ? [] : skillPopupItems(registry.listEnabled(), query);
+        },
+      },
+      // R52 `@` 选中图片文件直贴的相对路径锚（聚焦会话工作区根）
+      workspaceRoot: focusedWorkspaceRoot,
+      // R49 `$name` 技能提及提交前解析钩（R50 禁用件同拒）
+      resolveSkillMentions: (text) => {
+        const registry = scope.tryGet<SkillsRegistry>('skills');
+        return registry === undefined ? null : resolveSkillMentionsInText(text, registry);
       },
       // 高度帽生产路零注入（07 §4.1 R3 批 10j 帽公式单源在 backend）：显式帽
       // 键省略 = backend 构造期按当值几何解析初帽、resize/复起两路随新几何
@@ -2116,6 +2247,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       animations: animationsEnabled,
       // 活动指示样式（R21——settings activityIndicator 键铸值；读侧值域校验已拦坏值）
       activityIndicator,
+      // `/sessions` 切换器视图密度（R174——settings sessionPickerView 键铸值 + 持久化写盘位）
+      sessionPickerView,
+      onSessionPickerViewChange: (next) => {
+        // :memory: 运行态（dataDir 缺席）= 无持久位可落，静默返 true 免落盘——与同文件
+        // theme / defaultModel / skillsDisabled 的「无数据目录零写」口径一致；修前返
+        // false 会让切换器红字「无法切换视图」（并非失败，只是没有盘可写）
+        if (runtime.dataDir === null) return true;
+        try {
+          return writeHostSettings(runtime.dataDir, { sessionPickerView: next }) === 'written';
+        } catch {
+          return false;
+        }
+      },
       // 桌面通知门（挖掘 36 轮 notify-osc9）：生产恒传（对位——缺席注入律的
       // 生产半边）；载波探测 env **引用**直传（R13——每次发送现读，非启动期快照；
       // 探针册键集归 NotifyEnv 类型单源约束）
@@ -2452,14 +2596,37 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 空窗期 notify 降级「暂不可用」形自此退场）
     feedbackScreenOpenerRef.current = (sources) => backend.openFeedback(sources);
 
+    // R65 候跑命令件出队路由槽回填（driver onQueuedCommand → backend.dispatchQueuedCommand：
+    // 未识别 → info 行 continue；零参即执行按 continue/stop 分流；非内联带参当消息 stop）
+    stack.setQueuedCommandHandler((_sessionId, text) => backend.dispatchQueuedCommand(text));
+    // R59 失败续发前预检槽回填：复用 R60 三检单源（模型在目录 / 凭证就绪 / 图能力）
+    stack.setFollowUpPreflight((sid, message) => {
+      const images = Array.isArray(message.content)
+        ? message.content.filter((block): block is ImageRefContent => block.type === 'image-ref')
+        : [];
+      return preflightSubmit(sid, typeof message.content === 'string' ? message.content : '', images);
+    });
+    // R59 熔断留队 warn 槽回填：TUI notify warn（队列余量呈报句由 driver 单源铸造）
+    stack.setFollowUpWarn((_sid, message) => backend.notify(message, { level: 'warn' }));
+
     stack.channels.addBackend(backend);
     backend.start();
     stack.channels.registerSession(session.sessionId);
+    // R61 CLI 初始 prompt（07 §4.1 L807 执法律⑥）：先种入 composer 草稿（首帧可见可编辑）
+    const initialPrompt = options.flags.initialPrompt;
+    if (initialPrompt !== undefined) {
+      backend.seedDraft(initialPrompt);
+    }
     await stack.channels.focus(session.sessionId); // 启动投影首画（含 resume 历史回读）
     // setup 决策兑现（onboarding ob-2 → ob-3）：起屏首画后即开 /setup 向导
     //（与命令行 /setup 同一 openSetupWizard——重入非二形）
     if (onboardingSetupPending) {
       localCommands.find((command) => command.name === 'setup')?.run();
+    }
+    // R61 自动提交：会话开启后若未处于受保护态（引导向导 / 审批 / 浮层），经
+    // editor.submit() 自动提交一次（入史双跳与 R60 预检照走）；受保护态保持草稿不提交
+    if (initialPrompt !== undefined && !onboardingSetupPending && !backend.hasProtectedUiState()) {
+      backend.submitDraft();
     }
 
     // —— 键位覆盖拒载呈报（R5 批 10k——Keymap fail-loud 装配位）：settings
@@ -2487,6 +2654,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       loadEvents: (id) => runtime.persistence.store.loadEvents(id),
     });
     if (unclosedNotice !== null) backend.notify(unclosedNotice, { level: 'warn' });
+
+    // —— 启动期模型目录探测 warn（R175 sessions-076——07 §4.1 L276/L811 批注）：
+    // 首画后探测当前生效模型（会话档 ?? 缺省档）是否在目录——不在目录发瞬时 warn
+    // 告知（不落 durable——codex session_lifecycle.rs:1294-1307 同形，去掉账号门）
+    const missingModel = stack.checkModelInCatalog(session.sessionId);
+    if (missingModel !== null) {
+      backend.notify(`当前模型 ${missingModel} 不在目录——用 /model 选择`, { level: 'warn' });
+    }
 
     // —— /help 命令注册（R7 批 10k——host 装配侧直挂）：开屏体 = 上
     // openHelpPanel 闭包（V-3 注⑦④——与 `?` 闲态教学键同一本体）

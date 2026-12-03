@@ -6,18 +6,20 @@
  * + URL 感知三分支 + 禁则回送）——本件是其带样式薄壳：段序列展平为字素 + 样式
  * + href 三列、按下标行集重装。与 wrapText / 编辑器 foldLine 三引擎同律（对拍锁
  * layout.test / visual-lines.test）。既有律承前：宽字不产半字、整字独行、CJK 禁则
- * 回送携样式下移、折点空守卫、段文本先消毒（tab 展开 2 空格 / CR 与 ESC 序列
- * 剥除）、残余 LF 跳过（行模型拆分归调用方）。续行悬挂缩进 = 行首空白前缀宽
- * （缺省开；代码块行关——R31 超宽代码行不加悬挂缩进）。
+ * 回送携样式下移、折点空守卫、段文本先消毒（CR 与 ESC 序列剥除；tab 自 2026-12-03
+ * R121 起缺省保留——`\t` 字素原样入行集、停靠位经 wrapGraphemes 行 aware 推进
+ * 〔startColumn 承接 gutter〕，落格 / 发射位同律）、残余 LF 跳过（行模型拆分归
+ * 调用方）。续行悬挂缩进 = 行首空白前缀宽（缺省开；代码块行关——R31 超宽代码行
+ * 不加悬挂缩进）。
  */
 // 禁则谓词与消毒经 engine 聚合面（index）消费——TUI 第四役残腿收纳
 // （批内注释例注撤除：聚合面已收录，子目录直达形不复存在）
 import {
   DIM_STYLE as CANONICAL_DIM_STYLE,
-  graphemeWidth,
   hangingIndentOf,
   sanitizeDisplayText,
   splitGraphemes,
+  stringWidth,
   wrapGraphemes,
 } from '../../engine/index.js';
 import type { CellStyle } from '../../engine/index.js';
@@ -76,12 +78,17 @@ export interface LayoutOptions {
    * 写出位不可用——越区格丢弃即内容丢失）。
    */
   readonly urlOnly?: 'split' | 'unwrap';
+  /**
+   * 首行显示起列（R121——gutter 已占列：bullet 槽 `• ` 2 列 / 标题 `# ` 前缀 / 列表
+   * 标记 / 引用 `> ` 等；tab 停靠位以真实显示列为本——blockRows 逐块透传）。
+   */
+  readonly startColumn?: number;
 }
 
 /**
  * 样式段序列按显示宽词优先折行（engine wrap-words 原语——FirstFit 词界折 +
  * 超宽词字素切 + URL 感知 + 禁则回送；折点后行首空格跳过、折点行尾空格修掉；
- * 段文本先消毒——tab 展开 / 控制字剥除）。样式与 href 随字素下标携带跨折行
+ * 段文本先消毒——控制字剥除 / tab 保留）。样式与 href 随字素下标携带跨折行
  * 保持；续行补无样式悬挂缩进空格（首行前导空白本是内容）。
  */
 export function layoutParts(parts: readonly StylePart[], width: number, options?: LayoutOptions): StyledGrapheme[][] {
@@ -98,8 +105,14 @@ export function layoutParts(parts: readonly StylePart[], width: number, options?
       hrefs.push(part.href);
     }
   }
-  const indent = options?.hangingIndent === false ? 0 : hangingIndentOf(graphemes, width);
-  const rows = wrapGraphemes(graphemes, { width, subsequentIndent: indent, urlOnly: options?.urlOnly });
+  const startColumn = options?.startColumn ?? 0;
+  const indent = options?.hangingIndent === false ? 0 : hangingIndentOf(graphemes, width, startColumn);
+  const rows = wrapGraphemes(graphemes, {
+    width,
+    subsequentIndent: indent,
+    urlOnly: options?.urlOnly,
+    startColumn,
+  });
   const indentCells: StyledGrapheme[] = [];
   for (let k = 0; k < indent; k++) indentCells.push({ grapheme: ' ', style: undefined });
   return rows.map((row, r) => {
@@ -148,16 +161,19 @@ export function prefixCells(prefix: string, style?: Readonly<CellStyle>): Styled
   return splitGraphemes(prefix).map((grapheme) => ({ grapheme, style }));
 }
 
-/** 行显示宽（折行算术复用——字素宽求和） */
+/**
+ * 行显示宽（折行算术复用——R121 行 aware：tab 按停靠位推进计宽，stringWidth 单源；
+ * 表格列对齐 / 记录卡 padding 算术消费）
+ */
 export function rowWidth(row: readonly StyledGrapheme[]): number {
-  return row.reduce((sum, cell) => sum + graphemeWidth(cell.grapheme), 0);
+  let text = '';
+  for (const cell of row) text += cell.grapheme;
+  return stringWidth(text);
 }
 
-/** span 序列自然宽（表格列宽测量——不折行前提下的整格宽；R08 去定界后 code 段宽 = 原文宽——与 layoutSpans 渲染同律） */
+/** span 序列自然宽（表格列宽测量——不折行前提下的整格宽；R08 去定界后 code 段宽 = 原文宽——与 layoutSpans 渲染同律；R121 行 aware） */
 export function spansWidth(spans: readonly InlineSpan[]): number {
-  let sum = 0;
-  for (const span of spans) {
-    for (const g of splitGraphemes(span.text)) sum += graphemeWidth(g);
-  }
-  return sum;
+  let text = '';
+  for (const span of spans) text += span.text;
+  return stringWidth(text);
 }

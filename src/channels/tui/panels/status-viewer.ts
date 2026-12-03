@@ -13,8 +13,9 @@
  *   token 形）不在本面行集内；模型凭证行翻裁后态+完整值同入（值源 =
  *   modelCredentialKeyOf 现算——env 供血值/绑定行胜出原值，检测函数
  *   modelCredentialStatus 派生态零哨兵）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 打断、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面补丁三件套与件 8 同律。
+ * - **退出键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：q/Esc 收屏、
+ *   Ctrl+C 收屏不打断（主屏再按 ctrl+c 打断）、Ctrl+D 归 ScrollView 半页下（不再
+ *   退出进程；pager 键面全列见 keys/list-nav.ts）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { splitGraphemes, graphemeWidth, stringWidth, truncateToWidth } from '../../engine/index.js';
@@ -127,8 +128,6 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
 export class StatusViewer extends ScrollView implements OverlayContent {
   private readonly data: StatusPanelData;
   private readonly onExit: (() => void) | undefined;
-  private readonly onInterrupt: ((sessionId: string) => void) | undefined;
-  private readonly onQuit: (() => void) | undefined;
   /** 退出闭锁（同批多事件只退一次——q 与 Esc 竞发防御位） */
   private exited = false;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
@@ -142,8 +141,6 @@ export class StatusViewer extends ScrollView implements OverlayContent {
     super({ hangingIndent: true, lineStyle: weakLineStyle(theme) });
     this.data = options.data;
     this.onExit = options.onExit;
-    this.onInterrupt = options.onInterrupt;
-    this.onQuit = options.onQuit;
     this.headStyle = headStyleOf(theme);
     // 行集截宽锚（挖掘 44 轮件 C——columns 可选注入）：开屏时终端列宽一次定格
     this.setLines(buildStatusLines(options.data, options.columns));
@@ -177,15 +174,11 @@ export class StatusViewer extends ScrollView implements OverlayContent {
   handleEvent(event: InputEvent): boolean {
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 打断在飞 run（滤 kitty release——件 8 同律）
+      // Ctrl+C = 收屏回主屏、不打断在飞 run（R157 只读 viewer 族定值——2026-12-03
+      // TUI 对标 Codex 批 3a；onInterrupt / onQuit 柄保留供装配面零改兼容）；
+      // Ctrl+D 归 ScrollView 半页下（不再退出进程）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.onInterrupt?.(this.data.sessionId);
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件 8 同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.exit();
-        this.onQuit?.();
         return true;
       }
       if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
