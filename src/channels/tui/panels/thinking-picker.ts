@@ -1,40 +1,29 @@
 /**
- * /thinking 思考档位切换副屏件（2026-09-17 会话档位切换面批 F1——TUI 本地
- * 拦截族）：theme-picker 形选择器——› 光标 + enter 选定 + 当前档 ● 标记。
+ * /thinking 思考档位选择器（B8 迁建 `ListSelectionView`——设计稿 §5.4 / §10 B8；
+ * 契约真源 = 07 篇 L211 R165/R168 + L322 R167）：
  *
- * - **行集七档**：词表单源 conversation THINKING_LEVELS（off..max——装配位
- *   注入条目，本件只收纯数据行原样呈现）；
- * - **当前档锚**：● 标记判据 = 装配位注入的 current（会话 fold 现值 ?? 栈
- *   基线——boot 未设且无切档事件时 undefined = 诚实无锚）；光标 › 与当前 ●
- *   两记分立（光标独立游走）；
- * - **选定先收副屏再回调**（SessionPicker/ThemePicker 同序律）：onSelect 收
- *   档位词——append durable 事件 + setStatus 回执全归装配闭包，本件零边外面；
- * - **退出键面**：q/Esc 退出（kitty text 'q' 双轨）、Ctrl+C 退出选择器回原
- *   会话（R26 选择器族——不打断在飞 run）、Ctrl+D 退出进程（先收副屏再转
- *   退出柄）——副屏键面件族律。
+ * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上——`› ` 沟槽 + 整行底色选中形、
+ *   自动编号 `1`–`7` 与数字直达、名称列 ` (current)` 当前项后缀 + 初始预选当前项、描述列
+ *   `SelectedBelowWhenNarrow{24}`（窄屏将选中项说明落到页脚 note 位）、8 行帽与底行提示；
+ * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
+ *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）；
+ * - **行集来源单源**：导出 `buildThinkingSelectionItems`，同时供本选择器与未来 `/model`
+ *   模型→档位二级子层复用（期 1 落行集来源件，子层待 llm 契约扩位接入）；
+ * - **行为面零回退**：选定先收层再回调（`onExit` → `onSelect`）、`q`/Esc/`ctrl+c` 保守取消
+ *   不打断在飞 run、`ctrl+d` 先收层再转 `onQuit`、闭锁单次。
  */
-import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
-import { fitLine, fitRowSegments } from '../row-segments.js';
-import type { OverlayContent } from '../overlay/overlay.js';
-import { hintLine } from '../keys/hint.js';
-import { listActionOf } from '../keys/list-nav.js';
-import {
-  activeRowStyleOf,
-  activeSecondaryStyleOf,
-  CURSOR_MARK,
-  headStyleOf,
-  paintSelectionRow,
-  PICKER_HEAD_MARK,
-  stepCursorWrap,
-} from './panel-chrome.js';
+import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
+import type { HintSegment } from '../keys/hint.js';
+import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
+import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { DIM_STYLE } from '../../engine/index.js';
+import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
 
 /** 档位条目（装配位从 THINKING_LEVELS 单源合成——本件不 import conversation） */
 export interface ThinkingPickEntry {
   /** 档位词（七档之一——onSelect 原样回传） */
   readonly level: string;
-  /** 行说明（右段——档位语义短注） */
+  /** 行说明（描述列——档位语义短注） */
   readonly detail: string;
 }
 
@@ -42,266 +31,141 @@ export interface ThinkingPickEntry {
 export interface ThinkingPickerOptions {
   /** 条目快照（七档序由装配保证——本件原样呈现） */
   readonly entries: readonly ThinkingPickEntry[];
-  /** 当前档（● 标记判据——fold 现值 ?? 栈基线；undefined = 诚实无锚） */
+  /** 当前档（` (current)` 标记与初始预选判据——fold 现值 ?? 栈基线；undefined = 诚实无锚） */
   readonly current: string | undefined;
-  /** 选定回调（档位词——先收副屏再回调；append + 回执归装配闭包） */
+  /** 选定回调（档位词——先收层再回调；append + 回执归装配闭包） */
   readonly onSelect: (level: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
   /**
-   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
-   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器后本键面不再消费（保留供装配面零改接线）。
    */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
-  /**
-   * 主题（界面美化役 2026-10-01 美学批——头行 accent 着色注入位）：测试装配
-   * 缺省 DEFAULT_THEME；主会话装配位已接线（tui-backend theme: this.theme）。
-   */
+  /** 主题（缺省 DEFAULT_THEME；主会话装配位注入 `this.theme`） */
   readonly theme?: ResolvedTheme;
 }
 
-/** 提示行样式（dim） */
-const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
-/** 当前档标记 */
-const CURRENT_MARK = '●';
-/** 滚轮单步行数（ScrollView WHEEL_LINES 同值——vim mousescroll ver 缺省档三行；mu-2 件族面） */
-const WHEEL_LINES = 3;
+/** 页脚键位提示（非空表） */
+const THINKING_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
+  { keys: '↑↓', label: '移动' },
+  { keys: 'enter', label: '选定' },
+  { keys: 'q/esc', label: '返回' },
+]);
 
-/** key 事件窄化 */
-function asKey(event: InputEvent): (InputEvent & { kind: 'key' }) | null {
-  return event.kind === 'key' ? (event as InputEvent & { kind: 'key' }) : null;
-}
+/** 页脚键位提示（空表） */
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'q/esc', label: '返回' }]);
 
-/** 无修饰命名键判 */
-function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
-  return !e.ctrl && !e.alt && !e.shift && !e.meta && e.key === key;
+/** 页脚语义说明（宽屏常态呈现；窄屏由 `SelectedBelowWhenNarrow` 让位给选中项描述） */
+const THINKING_FOOTER_NOTE = '下一轮对话起生效；部分模型不支持调思考级别';
+
+/**
+ * 思考档位行集构造器（R167 / 07 篇 L322 单源）：
+ * 供 `/thinking` 独立选择器与未来 `/model` 模型 → 档位二级子层共同消费。
+ */
+export function buildThinkingSelectionItems(
+  entries: readonly ThinkingPickEntry[],
+  current: string | undefined,
+): { readonly items: readonly SelectionItem[]; readonly initialSelectedIndex: number } {
+  const items: SelectionItem[] = entries.map((entry) => ({
+    name: entry.level,
+    description: entry.detail,
+    isCurrent: current !== undefined && entry.level === current,
+  }));
+  const currentIdx = current !== undefined ? entries.findIndex((entry) => entry.level === current) : -1;
+  return {
+    items,
+    initialSelectedIndex: currentIdx >= 0 ? currentIdx : 0,
+  };
 }
 
 /**
- * 思考档位选择器内容件（OverlayContent——副屏 root 直收全屏 region；自持
- * 光标与视口窗口，ThemePicker 同基建）。快照档——构造后静态，返回主屏全帧
- * 补显。
+ * 思考档位选择器（建在 `ListSelectionView` Panel 面之上；实现 `SurfaceView`）。
  */
-export class ThinkingPicker implements OverlayContent {
+export class ThinkingPicker implements SurfaceView {
   private readonly entries: readonly ThinkingPickEntry[];
-  private readonly current: string | undefined;
   private readonly onSelect: (level: string) => void;
   private readonly onExit: () => void;
-  private readonly onQuit: (() => void) | undefined;
-  /** 光标行（条目下标） */
-  private cursor = 0;
-  /** 视口首行（光标驱动夹取——七档通常一屏，防御极小终端） */
-  private offset = 0;
-  /** 视口高实测（render 回写——翻选的页幅依据） */
-  private viewportHeight = 1;
+  private readonly list: ListSelectionView;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
-  /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
-  private readonly headStyle: Readonly<CellStyle>;
-  /**
-   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
-   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
-   */
-  private readonly activeRowStyle: Readonly<CellStyle>;
-  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
-  private readonly activeSecondaryStyle: Readonly<CellStyle>;
+  /** `q` 退出键覆写完成态（同步 `ViewStack` 自动弹栈状态） */
+  private completionOverride: ViewCompletion | null = null;
+  onClosed?: () => void;
 
   constructor(options: ThinkingPickerOptions) {
     this.entries = options.entries;
-    this.current = options.current;
     this.onSelect = options.onSelect;
     this.onExit = options.onExit;
-    this.onQuit = options.onQuit;
-    this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
-    this.activeRowStyle = activeRowStyleOf(options.theme ?? DEFAULT_THEME);
-    this.activeSecondaryStyle = activeSecondaryStyleOf(options.theme ?? DEFAULT_THEME);
+    const { items, initialSelectedIndex } = buildThinkingSelectionItems(options.entries, options.current);
+    this.list = new ListSelectionView({
+      title: '深度思考',
+      subtitle: options.entries.length === 0 ? '无条目' : `${options.entries.length} 级`,
+      items,
+      initialSelectedIndex,
+      theme: options.theme ?? DEFAULT_THEME,
+      surface: 'panel',
+      searchMode: 'none',
+      autoNumberShortcuts: true,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+      footerNote: options.entries.length > 0 ? THINKING_FOOTER_NOTE : undefined,
+      footerHint: options.entries.length > 0 ? THINKING_FOOTER_HINT : EMPTY_FOOTER_HINT,
+      emptyMessage: '（无条目）',
+      onSelect: (_item, index) => {
+        if (this.exited) return;
+        const chosen = this.entries[index]?.level;
+        this.exit(); // 先收层再回调（件族同序律）
+        if (chosen !== undefined) this.onSelect(chosen);
+      },
+      onCancel: () => {
+        this.exit();
+      },
+      onQuit: options.onQuit,
+    });
   }
 
-  /** 量高：头行 + 条目全量 + 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化） */
+  presentation(): ViewPresentation {
+    return 'inline';
+  }
+
+  completion(): ViewCompletion {
+    return this.completionOverride ?? this.list.completion();
+  }
+
+  setMaxHeight(maxHeight: number): void {
+    this.list.setMaxHeight(maxHeight);
+  }
+
   measure(width: number): number {
-    void width;
-    return 1 + Math.max(1, this.entries.length) + 1;
+    return this.list.measure(width);
   }
 
-  /** 落位：头行（accent + fitLine 收口）→ 条目视口（光标 › + 当前 ● + 档名 / 说明右段）→ 底行提示（fitLine 收口） */
   render(buffer: CellBuffer, region: Region): void {
-    if (region.height < 2) return; // 防御位（极小终端）
-    // 界面美化役美学注④/⑤：头符 ◆（选择器族词汇单源化）accent 着色 + 非条目行 fitLine 收口
-    const head =
-      this.entries.length === 0
-        ? `${PICKER_HEAD_MARK} 深度思考 · 无条目`
-        : `${PICKER_HEAD_MARK} 深度思考 · ${this.entries.length} 级`;
-    buffer.writeText(region.row, region.col, fitLine(head, region.width), this.headStyle);
-    // 守卫族语义（height=2 → 零内容行只头行+底行）：下限 0——旧 Math.max(1,·)
-    // 在 height=2 强立 1 行内容，首内容行先写后又被底行覆写留残段
-    const viewHeight = Math.max(0, region.height - 2);
-    this.viewportHeight = viewHeight;
-    this.clampOffset();
-    if (viewHeight > 0) {
-      if (this.entries.length === 0) {
-        buffer.writeText(region.row + 1, region.col, fitLine('（无条目）', region.width), HINT_STYLE);
-      } else {
-        for (let i = 0; i < viewHeight; i++) {
-          const index = this.offset + i;
-          if (index >= this.entries.length) break;
-          this.renderRow(buffer, region.row + 1 + i, region.col, region.width, index);
-        }
-      }
-    }
-    // 界面美化役美学注⑤：底行提示 fitLine 收口补漏（窄屏不溢出）
-    buffer.writeText(
-      region.row + region.height - 1,
-      region.col,
-      fitLine(
-        this.entries.length === 0
-          ? hintLine('q/esc 返回', 'ctrl+c 返回')
-          : hintLine(
-              '↑↓ 移动',
-              'enter 选定（下一轮对话起生效；部分模型不支持调思考级别）',
-              'q/esc 返回',
-              'ctrl+c 返回',
-            ),
-        region.width,
-      ),
-      HINT_STYLE,
-    );
+    this.list.render(buffer, region);
   }
 
-  /** 单行落位：左段（光标 + 当前档标记 + 档名）+ 右段（说明）右对齐 */
-  private renderRow(buffer: CellBuffer, row: number, col: number, width: number, index: number): void {
-    const entry = this.entries[index]!;
-    const right = entry.detail;
-    // 左段 = 光标标记 + 当前档标记 + 档名
-    const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-    const mark = this.current !== undefined && entry.level === this.current ? `${CURRENT_MARK} ` : '  ';
-    const left = `${prefix}${mark}${entry.level}`;
-    // 右段预算律单源：说明先按预算 … 截断再右对齐（窄窗不再负起列劈毁档名）
-    const fit = fitRowSegments(left, right, width);
-    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
-    // 底（到右缘——截断行尾段亦补齐），再写段——左段主样式、右段辅助段次级段样式
-    //（同底、去 dim、不 bold；「全 spans 覆写为 accent」自 R-9 形退役）；› 光标符保留
-    const selected = index === this.cursor;
-    const active = selected ? this.activeRowStyle : undefined;
-    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
-    buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) {
-      buffer.writeText(row, col + width - fit.rightWidth, fit.right, selected ? this.activeSecondaryStyle : HINT_STYLE);
-    }
+  onInterruptKey(): 'handled' | 'not-handled' {
+    if (this.exited) return 'handled';
+    return this.list.onInterruptKey();
   }
 
-  /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 选定/取消 → 移动键 */
   handleEvent(event: InputEvent): boolean {
-    if (this.exited) return true; // 闭锁后终局吞——选定/取消后残键零二次回调（生产位副屏已收、本位纯防御）
+    if (this.exited || this.completion() !== 'active') return true;
     if (event.kind === 'mouse') {
-      // 滚轮 = 光标 ±3 行（mu-2 件族面——经 moveCursor 既有夹取与视口跟随，
-      // ↑↓ 同路）；wheel 无 release 相（终端不报——press 一相到达）；非滚轮
-      // 鼠标相零动作吞（v1 无选区/点击面，模态独占）
-      if (event.phase === 'press' && (event.button === 'wheel-up' || event.button === 'wheel-down')) {
-        if (this.entries.length > 0) {
-          this.moveCursor(event.button === 'wheel-up' ? -WHEEL_LINES : WHEEL_LINES);
-        }
-        return true;
-      }
+      return handlePickerWheel(this.list, event);
+    }
+    if (isPlainSingleCharEvent(event, 'q')) {
+      this.completionOverride = 'cancelled';
+      this.exit();
       return true;
     }
-    const k = asKey(event);
-    if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
-      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
-      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
-      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
-        this.exit();
-        return true;
-      }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
-        this.exit();
-        this.onQuit?.();
-        return true;
-      }
-      if (this.entries.length > 0) {
-        const nav = listActionOf(k);
-        if (nav === 'move-up') {
-          this.moveCursor(-1);
-          return true;
-        }
-        if (nav === 'move-down') {
-          this.moveCursor(1);
-          return true;
-        }
-        if (nav === 'page-up') {
-          this.moveCursor(-this.viewportHeight);
-          return true;
-        }
-        if (nav === 'page-down') {
-          this.moveCursor(this.viewportHeight);
-          return true;
-        }
-        if (isPlainKey(k, 'home')) {
-          this.cursor = 0;
-          this.clampOffset();
-          return true;
-        }
-        if (isPlainKey(k, 'end')) {
-          this.cursor = this.entries.length - 1;
-          this.clampOffset();
-          return true;
-        }
-        if (isPlainKey(k, 'enter')) {
-          const chosen = this.entries[this.cursor]!.level;
-          this.exit(); // 先收副屏再选定（append + 回执归装配闭包）
-          this.onSelect(chosen);
-          return true;
-        }
-      }
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
-        this.exit();
-        return true;
-      }
-    }
-    if (event.kind === 'text') {
-      if (event.text === 'q') {
-        this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
-        return true;
-      }
-      if (this.entries.length > 0) {
-        if (event.text === 'k') {
-          this.moveCursor(-1);
-          return true;
-        }
-        if (event.text === 'j') {
-          this.moveCursor(1);
-          return true;
-        }
-      }
-    }
-    return true; // 未消费键终局吞（模态独占）
-  }
-
-  /** 光标移动（单步环绕/大步夹取——挖掘 35 轮 B6 分立律；移动后光标恒可见） */
-  private moveCursor(delta: number): void {
-    this.cursor = stepCursorWrap(this.cursor, delta, this.entries.length);
-    this.clampOffset();
-  }
-
-  /** 视口夹取：光标行恒在窗内（下溢提窗 / 上溢压窗）+ 窗高长高回拉（防首渲染前击键的陈窗深 offset） */
-  private clampOffset(): void {
-    // 窗高上界：视口长高时 offset 不得深于「尾行恰贴窗底」位（首渲染前击键
-    // 会以陈 viewportHeight=1 夹出过深 offset——render 回写真实窗高后回拉）
-    const maxOffset = Math.max(0, this.entries.length - this.viewportHeight);
-    if (this.offset > maxOffset) this.offset = maxOffset;
-    if (this.cursor < this.offset) this.offset = this.cursor;
-    else if (this.cursor >= this.offset + this.viewportHeight) {
-      this.offset = this.cursor - this.viewportHeight + 1;
-    }
+    return this.list.handleEvent(event);
   }
 
   /** 退出（闭锁——选定与取消单次收口） */
   private exit(): void {
     if (this.exited) return;
     this.exited = true;
-    this.onExit?.();
+    this.onExit();
   }
 }

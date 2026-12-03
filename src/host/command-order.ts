@@ -45,7 +45,7 @@ export const PRESENTATION_ORDER: readonly string[] = Object.freeze([
   'status',
   'usage',
   'debug',
-  'themes',
+  'theme',
   'plugins',
   'marketplace',
   'credentials',

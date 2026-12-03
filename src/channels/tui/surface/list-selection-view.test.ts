@@ -1172,6 +1172,90 @@ describe('sideContent 并排 / 堆叠（R171）', () => {
     const { lines } = renderView(v, 60);
     expect(lines).toEqual(['› 1. n', '', 'SIDE', 'SIDE']);
   });
+
+  it('宽屏并排含页脚且区域高于列表自然高：页脚落于 contentHeight 之下，不覆写侧栏中段（B8 最小修复锁）', () => {
+    const v = new ListSelectionView({
+      title: 'T',
+      items: [{ name: 'a' }, { name: 'b' }],
+      footerHint: FOOTER,
+      sideContent: side(8),
+      sideContentWidth: 'half',
+      sideContentMinWidth: 44,
+    });
+    // 宽 100、高 10：contentHeight = 9（行 0..8 给侧栏），页脚落行 9——修前 noteRow = rowsBottom = 4 覆写侧栏行 4
+    const { grid } = renderView(v, 100, 10);
+    expect(readRow(grid, 4, 51, 49)).toBe('SIDE');
+    expect(readRow(grid, 7, 51, 49)).toBe('SIDE');
+    expect(readRow(grid, 9, 0, 100)).toContain('enter 选定');
+  });
+
+  it('panel 表面极矮视口（footerRows === 0）：页脚零绘制，不写穿底部 panel inset 留白行（甲 F4）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    expect(tc.userMessageBg).toBeDefined();
+    // 并排态：高 4（inset 2 + minimumContent 2 → footerRows = 0）
+    const wide = new ListSelectionView({
+      title: 'T',
+      items: [{ name: 'a' }, { name: 'b' }],
+      theme: tc,
+      surface: 'panel',
+      footerHint: FOOTER,
+      sideContent: side(8),
+      sideContentWidth: 'half',
+      sideContentMinWidth: 44,
+    });
+    const { grid: wideGrid } = renderView(wide, 100, 4);
+    expect(readRow(wideGrid, 3, 0, 100)).toBe('');
+    for (let c = 0; c < 100; c++) {
+      expect(wideGrid.getCell(3, c)?.style?.bg).toBe(tc.userMessageBg);
+    }
+
+    // 非并排态：高 4（inset 2 + minimumContent 2 → footerRows = 0）同样不写穿底 inset
+    const plain = new ListSelectionView({
+      title: 'T',
+      items: [{ name: 'a' }, { name: 'b' }],
+      theme: tc,
+      surface: 'panel',
+      footerHint: FOOTER,
+      footerNote: '附加说明',
+    });
+    const { grid: plainGrid } = renderView(plain, 60, 4);
+    expect(readRow(plainGrid, 3, 0, 60)).toBe('');
+    for (let c = 0; c < 60; c++) {
+      expect(plainGrid.getCell(3, c)?.style?.bg).toBe(tc.userMessageBg);
+    }
+  });
+});
+
+describe('ListSelectionView.stepSelectionClamped 过滤态与禁用行夹取步进（甲 F3）', () => {
+  it('按过滤后可见启用项夹取步进：首项上步 / 末项下步不环绕，跳过节头与禁用项', () => {
+    const changed: number[] = [];
+    const v = new ListSelectionView({
+      items: [
+        { name: 'zero', searchValue: 'zero' },
+        { name: 'section', sectionHeader: true, searchValue: 'match-hdr' },
+        { name: 'match-a', searchValue: 'match-a' },
+        { name: 'match-disabled', disabled: true, searchValue: 'match-disabled' },
+        { name: 'match-b', searchValue: 'match-b' },
+        { name: 'tail', searchValue: 'tail' },
+      ],
+      searchMode: 'immediate',
+      onSelectionChanged: (idx) => changed.push(idx),
+    });
+    v.setSearchQuery('match');
+    expect(v.selectedIndex).toBe(2); // match-a
+    changed.length = 0;
+    // 首可见启用项向上夹止（上方的 sectionHeader 不可停、且不环绕到 match-b）
+    expect(v.stepSelectionClamped(-3)).toBe(false);
+    expect(v.selectedIndex).toBe(2);
+    expect(changed).toEqual([]);
+    // 向下步进跳过禁用项落 match-b
+    expect(v.stepSelectionClamped(3)).toBe(true);
+    expect(v.selectedIndex).toBe(4);
+    expect(changed).toEqual([4]);
+    // 末可见启用项向下夹止不环绕
+    expect(v.stepSelectionClamped(1)).toBe(false);
+    expect(v.selectedIndex).toBe(4);
+  });
 });
 
 describe('presentation() / completion() 与 ViewStack 协同（R-b）', () => {

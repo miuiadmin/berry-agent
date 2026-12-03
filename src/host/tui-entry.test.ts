@@ -1074,7 +1074,7 @@ describe('runTuiEntry 装配序', () => {
     const { entry, io } = await rigEntry(rigDir('entry-tier-t-data-'), rigDir('entry-tier-t-ws-'));
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
     io.send('/thinking\r');
-    await until(() => io.output.includes('深度思考 · 7 级')); // 副屏开屏（头行锚）
+    await until(() => stripAnsi(io.output).includes('深度思考') && stripAnsi(io.output).includes('7 级')); // 副屏开屏（B8 overlay 头行锚）
     // detail 列 = session-tier-copy 单源表直出（off 行独有词「关闭思考」——
     // 装配闭包传垃圾列 / 两表错配时此词缺席即红）
     expect(io.output).toContain('关闭思考');
@@ -1272,7 +1272,7 @@ describe('runTuiEntry 装配序', () => {
     // TUI 侧切档（真装配闭包全链：/thinking 开副屏 → End 跳尾档 max →
     // Enter 选定 → selectThinking → setStatus 扇出）
     io.send('/thinking\r');
-    await until(() => io.output.includes('深度思考 · 7 级'));
+    await until(() => stripAnsi(io.output).includes('深度思考') && stripAnsi(io.output).includes('7 级'));
     io.send('\x1b[4~');
     io.send('\r');
     const reader = sseRes.body!.getReader();
@@ -1843,13 +1843,13 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     const { entry, io } = await rigTwoModelEntry(rigDir('entry-mp-'), rigDir('entry-ws-mp-'));
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门（当前模型 m1）
     io.send('/model\r');
-    await until(() => io.output.includes('切换模型 · 2 个')); // 副屏开屏（头行锚——两模型全列）
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('2 个模型')); // 副屏开屏（B8 overlay 头行锚——两模型全列）
     // provider 分组头 + 条目全列（面板呈现两件——ctrl+p 循环宇宙同清单单源）
     expect(io.output).toContain('── faux-key3 ──');
     expect(io.output).toContain('faux-key3/m1');
     expect(io.output).toContain('faux-key3/m2');
-    io.send('\x1b[B'); // ↓ 光标至 m2（移帧落定门——条目行左段单 writeText，'›   全形' 连续可锚）
-    await until(() => stripAnsi(io.output).includes('›   faux-key3/m2'));
+    io.send('\x1b[B'); // ↓ 光标至 m2（B8 编号沟槽：'› 2. faux-key3/m2'）
+    await until(() => stripAnsi(io.output).includes('› 2. faux-key3/m2'));
     io.send('\r'); // enter 选定——先收副屏再回调（closeAlt 复屏重画帧持旧短名，属回执位之前）
     await until(() => io.output.includes('模型已切换：faux-key3/m2'));
     // 直播腿切线块入屏（52 轮件 B——selectModel 落 durable 事件后直灌块账；
@@ -1873,7 +1873,9 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     const first = await rigTwoModelEntry(dataDir, rigDir('entry-ws-dmodel-'));
     await until(() => first.io.output.includes('工作区写 · '));
     first.io.send('/model\r');
-    await until(() => first.io.output.includes('切换模型 · 2 个'));
+    await until(
+      () => stripAnsi(first.io.output).includes('切换模型') && stripAnsi(first.io.output).includes('2 个模型'),
+    );
     first.io.send('\x1b[B\r'); // ↓ enter 选定 m2
     await until(() => first.io.output.includes('模型已切换：faux-key3/m2'));
     // 回执附落键回执（persist='written' 三态单句——已记点名；词面遵 07 §4.4
@@ -1938,7 +1940,7 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     const { entry, io } = await rigFilteredEntry(rigDir('entry-mf-a-'), rigDir('entry-ws-mf-a-'), 'faux-key3/m1');
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
     io.send('/model\r');
-    await until(() => io.output.includes('切换模型 · 2 个')); // 头行计数 = 过滤后（修前红位：4 个）
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('2 个模型')); // 副标题计数 = 过滤后（修前红位：4 个）
     const screen = stripAnsi(io.output);
     expect(screen).toContain('── faux-key3 ──'); // 就绪组头在场
     expect(screen).toContain('faux-key3/m2');
@@ -1952,7 +1954,7 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     const { entry, io } = await rigFilteredEntry(rigDir('entry-mf-b-'), rigDir('entry-ws-mf-b-'), 'faux-orphan/x1');
     await until(() => io.output.includes('工作区写 · '));
     io.send('/model\r');
-    await until(() => io.output.includes('切换模型 · 3 个')); // m1+m2+恒在列 x1（修前红位：4 个）
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('3 个模型')); // m1+m2+恒在列 x1（修前红位：4 个）
     const screen = stripAnsi(io.output);
     expect(screen).toContain('faux-orphan/x1'); // 当前条目在场（误切可回）
     expect(screen).not.toContain('faux-orphan/x2'); // 同渠道其余条目仍缺席
@@ -1986,7 +1988,7 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     );
     await until(() => io.output.includes('工作区写 · '));
     io.send('/model\r');
-    await until(() => io.output.includes('切换模型 · 1 个')); // 仅当前模型（修前红位：4 个）
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('1 个模型')); // 仅当前模型（修前红位：4 个）
     const screen = stripAnsi(io.output);
     expect(screen).toContain('仅显示已配置渠道的模型——/setup 添加渠道'); // 头部指路（ux-4 钦定词面）
     expect(screen).toContain('faux-key3/m1');
@@ -3833,7 +3835,7 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     io.send('/permissions\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE));
     const frame = stripAnsi(io.output.slice(mark));
-    expect(frame).toContain('workspace-write（当前）'); // 当前项文本标记（boot 档 workspace-write）
+    expect(frame).toContain('workspace-write (current)'); // 当前项 (current) 后缀（B8 / R165）
     expect(frame).toContain('read-only');
     expect(frame).toContain('danger');
     expect(frame).toContain('无沙箱——任何命令直跑宿主'); // danger 行警示语（07 L322 钉死句）
@@ -4096,8 +4098,8 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(missing).toEqual([]);
     // 零任务门 false 词（修前红：themes / memory 均 availableDuringTask: false）
     expect(taskGated).toEqual([]);
-    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列）
-    for (const writeCmd of ['plugins', 'skills', 'memory', 'themes', 'doors', 'approval', 'rename', 'model']) {
+    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列；乙 S3 并列 theme）
+    for (const writeCmd of ['plugins', 'skills', 'memory', 'theme', 'themes', 'doors', 'approval', 'rename', 'model']) {
       expect(PARENT_OWNED_ALLOWED_COMMANDS.has(writeCmd), `禁止写/开关命令入只读白名单：${writeCmd}`).toBe(false);
     }
 
@@ -5140,6 +5142,103 @@ describe('R105 链接呈现档进程级注入位（07 篇 L274 ①「进程级�
     // 装配位不直写档位以外的面：槽只读（processLinkContext 不改值）
     expect(processLinkContext()).toEqual(slot);
     io.send('\x04'); // ctrl+d 空框直退——零模型调用
+    expect(await entry).toBe(0);
+  });
+});
+
+describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅本会话 + /permissions 两行审批策略', () => {
+  it('R172：/theme 进补全与 /help，/themes 为隐藏别名（不进补全与 /help，但键入仍开主题选择器）', async () => {
+    const dataDir = rigDir('entry-b8-theme-data-');
+    const ws = rigDir('entry-b8-theme-ws-');
+    const { entry, io } = await rigEntry(dataDir, ws);
+
+    // ① /help 含 /theme、不含 /themes（翻页扫完整命令册）
+    io.output = '';
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output).includes('帮助'));
+    io.send('\x1b[6~'); // pgdn 翻到 /theme 所在页
+    await until(() => stripAnsi(io.output).includes('/theme'));
+    const helpText = stripAnsi(io.output);
+    expect(helpText).toContain('/theme');
+    expect(helpText).not.toContain('/themes');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+
+    // ② 命令补全源输入 /them：含 /theme、不含 /themes
+    io.output = '';
+    io.send('/them');
+    await until(() => stripAnsi(io.output).includes('/theme'));
+    const popupText = stripAnsi(io.output);
+    expect(popupText).toContain('/theme');
+    expect(popupText).not.toContain('/themes');
+    // 清稿
+    io.send('\x03');
+    await until(() => !stripAnsi(io.output.slice(-60)).includes('/them'));
+
+    // ③ 键入 /theme 打开选择器（标题「选择主题」）
+    io.output = '';
+    io.send('/theme\r');
+    await until(() => stripAnsi(io.output).includes('选择主题'));
+    expect(stripAnsi(io.output)).toContain('输入以筛选主题');
+    io.send('\x1b');
+    await until(() => io.output.includes('\x1b[?1049l'));
+
+    // ④ 键入隐藏别名 /themes 同样打开选择器
+    io.output = '';
+    io.send('/themes\r');
+    await until(() => stripAnsi(io.output).includes('选择主题'));
+    io.send('\x1b');
+    await until(() => io.output.includes('\x1b[?1049l'));
+
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R167：/model 按 s 仅本会话切换（写 session/model 事件、不写 settings.json defaultModel、回执含「仅本会话」）；Enter 仍写 defaultModel', async () => {
+    const dataDir = rigDir('entry-b8-model-data-');
+    const ws = rigDir('entry-b8-model-ws-');
+    const faux = fauxProvider({
+      provider: 'faux-b8',
+      models: [{ id: 'm1' }, { id: 'm2' }],
+    });
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      dataDir,
+      version: 'test',
+      providers: [faux.provider],
+      model: 'faux-b8/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_B8_API_KEY: 'k' },
+    });
+    await io.ready();
+
+    // ① 开 /model，下移到 m2，按 s（仅本会话）
+    io.output = '';
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    expect(stripAnsi(io.output)).toContain('faux-b8/m1 (current)');
+    expect(stripAnsi(io.output)).toContain('s 仅本会话');
+    io.output = '';
+    io.send('\x1b[B'); // ↓ → faux-b8/m2
+    io.send('s'); // s 仅本会话
+    await until(() => stripAnsi(io.output).includes('仅本会话'));
+    expect(stripAnsi(io.output)).toContain('模型已切换：faux-b8/m2（仅本会话，下一轮起生效）');
+    // settings.json 不写入 defaultModel
+    const afterSessionOnly = readHostSettings(dataDir);
+    expect(afterSessionOnly.settings.defaultModel).toBeUndefined();
+
+    // ② 再开 /model，按 1（数字直达 faux-b8/m1，主动作记默认）→ settings.json defaultModel 写入
+    io.output = '';
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('1');
+    await until(() => stripAnsi(io.output).includes('已记为默认'));
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe('faux-b8/m1');
+
+    io.send('\x04');
     expect(await entry).toBe(0);
   });
 });

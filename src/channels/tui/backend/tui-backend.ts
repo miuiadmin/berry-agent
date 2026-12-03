@@ -265,6 +265,7 @@ import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picke
 import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
 import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
+import { PickerOverlayHost } from '../panels/picker-surface.js';
 import { DangerTierConfirm } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
 import { MarketPicker, type MarketPanelActions, type MarketPanelModel } from '../panels/market-picker.js';
@@ -1867,6 +1868,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 取得（句柄带 `requestRepaint` 重画位）；副屏宿主本体归驱动持有。
    */
   private altHandle: FullOverlayHandle | null = null;
+  /** owned 模式下底部区在场 picker 句柄（B8：四枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
+  private pickerHandle: OverlayHandle | null = null;
+  /** owned 模式下当前用户主动打开的底部区 picker 视图身份（乙 F1：`stack.open` 前置位，供 `syncAttentionTitle` 排除注意态） */
+  private pickerView: SurfaceView | null = null;
   /** 副屏加载位帧请求待发柄（R21——单待发合并；closeAlt 收口） */
   private altFrameHandle: unknown = null;
   /**
@@ -2901,6 +2906,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       onBeforeHardExit: () => {
         this.running = false;
         this.altHandle = null;
+        this.pickerHandle = null;
+        this.pickerView = null;
       },
       onFullSuspend: () => this.onDriverSuspended(),
       onFullResume: () => this.onDriverResumed(),
@@ -2956,6 +2963,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 先置停再收副屏（挖掘 27 轮 [8]）：驱动 closeFull → resume 守卫即 skip，避免终退发出探测
     this.running = false;
     this.altHandle = null;
+    this.closePicker();
     if (this.resizeDebounceHandle !== null) {
       // resize 防抖柄收口（41 轮件 I）：终退后 timer 到点不再触发 handleResize
       this.cancelFn(this.resizeDebounceHandle);
@@ -3141,7 +3149,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     onForkEdit?: (anchor: UiForkEditAnchor) => Promise<UiForkEditReceipt>,
     onCloseReopen?: () => void,
   ): void {
-    if (this.altHandle !== null) return;
+    if (this.hasOpenPanel()) return;
     // 回看器分页（挖掘 52 轮件 A——backend 内装合成，零新增注入位：三族源已
     // 在本件、切窗函数与页帽在 transcript 同域，合成闭包不需 host 材料）：
     // 投影恒带 seq（createChannels 泛型钉形——契约面 AgentMessage 上界宽形，
@@ -3258,7 +3266,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 提示）；退出三柄本件自持（打断 = 当前交互会话位——与提交柄同锚）。
    */
   openMemory(): boolean {
-    if (this.memoryScreen === null || this.altHandle !== null) return false;
+    if (this.memoryScreen === null || this.hasOpenPanel()) return false;
     const deps = this.memoryScreen;
     const handle = this.driver.openFull(
       new MemoryViewer({
@@ -3324,7 +3332,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }>,
     init?: UiSessionPickerInit,
   ): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new SessionPicker({
         sessions,
@@ -3404,7 +3412,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * run 累计分表（装配独立聚合——非件 6 清账态）。返 boolean 同 openSessions 律。
    */
   openUsage(sessionId: string, summary: UiUsageSummary): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     // 上下文余量快照（挖掘 31 轮 [6]）：开屏单源现算——contextUsedNow 与 footer
     // 三件套同链（settled + 流中估值）；未落账 null = 行集维持既有 10 行。
     // 快照档静态律（HelpViewer 同族）——面板开屏后不活跟新值
@@ -3435,7 +3443,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 台账会话位（onInterrupt 面板自携 sessionId——聚焦会话即目标）。
    */
   openCalls(sessionId: string, entries: readonly UiCallLedgerEntry[], totalCount?: number): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new CallsViewer({
         sessionId,
@@ -3523,7 +3531,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * running 返 false（核侧 usage 文本兜底）。打断柄锚当前交互会话位。
    */
   openRewindPicker(entries: readonly UiRewindEntry[], actions: UiRewindActions): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new RewindPicker({
         entries,
@@ -3550,7 +3558,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * false（装配位 notify 降级）。
    */
   openHelp(commands: readonly HelpCommandEntry[]): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new HelpViewer({
         commands,
@@ -3573,7 +3581,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * openHelp 律（副屏占用 false——装配位 notify 降级）。
    */
   openStatus(data: StatusPanelData): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     // 上下文占用（R87「上下文」行供数——backend 自持的 context_usage 落账现值；装配位
     // 显式注入优先）：max 缺席由面板省行
     const context =
@@ -3608,7 +3616,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 同 openHelp 律。
    */
   openDebug(data: DebugPanelData): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new DebugViewer({
         data,
@@ -3630,7 +3638,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 返 boolean 同 openHelp 律。
    */
   openSkills(entries: readonly SkillListEntry[], invokeAt?: (index: number) => string): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new SkillsViewer({
         entries,
@@ -3693,7 +3701,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     },
     onAction?: (action: SkillsMenuAction) => void,
   ): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const openToggle = (): void => {
       if (options.toggles.length === 0) {
         this.notify('无可用技能', { level: 'info' });
@@ -3754,7 +3762,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 集装配位单源注入（本件收纯数据行，静态快照档）。返 boolean 同 openHelp 律。
    */
   openGuide(data: GuidePanelData): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new GuideViewer({
         data,
@@ -3777,7 +3785,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 同 openHelp 律（副屏占用 false——装配位 notify 降级）。
    */
   openFeedback(sources: FeedbackScreenSources): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     // 开屏单次扫描（快照档律——副屏静态行集，重开重扫）
     const { errors, truncated } = scanFeedbackErrors(sources);
     const data = {
@@ -3816,112 +3824,152 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return true;
   }
 
+  /** 是否已有在场全屏面板或 owned 底部区 picker（双向互斥单源——乙 F2） */
+  private hasOpenPanel(): boolean {
+    return this.altHandle !== null || this.pickerHandle !== null;
+  }
+
   /**
-   * 开副屏主题切换（07 §4.1 命令面增补批 /themes——TUI 本地拦截族）：条目与
-   * 当前档装配位现取注入（本件不触文件面——坏文件 ⚠ 标注在装配位合成）；
-   * 选定先收副屏再回调（SessionPicker 同序律），换装/持久化归装配闭包
-   * （setThemeChoice 单入口）。返 boolean 同 openHelp 律。
+   * 四枚 picker 双模式统一开层（B8——设计稿 §5.4 / §6.1 / §10 B8）：
+   * - owned 模式：推入底部区 `ViewStack`（`presentation(): 'inline'` 替换 composer、草稿保留、零 1049）；
+   * - inline 模式：维持 `driver.openFull` 1049 往返恰一次，经 `PickerOverlayHost` 呈现 Panel overlay 形。
    */
-  openThemes(entries: readonly ThemePickEntry[], current: string, onSelect: (name: string) => void): boolean {
-    if (this.altHandle !== null) return false;
-    const handle = this.driver.openFull(
-      new ThemePicker({
-        entries,
-        current,
-        onSelect,
-        sessionId: this.sessionId,
-        theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
-        // 'c' 复制主题名（56 轮件 3 复制回执）：剪贴板写链 copyToClipboard 单源
-        // （第⓪~③层同链——消费位计数随批增删不写死，56 轮闸 P3 勘正旧「三消费位」）+ notify 回执（「已复制最近一条回复」/copy
-        // 回执同族词面·info 档）；副屏期 notify 走 suspendedTransients 缓冲、
-        // 收屏 resumeMain 时落主屏（market-picker notifyWarn 同路径——件族律）
-        onCopy: (name) => {
-          this.copyToClipboard(name);
-          this.notify(`已复制主题名：${name}`);
-        },
-        onExit: () => this.closeAlt(),
-        onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
-      }),
-    );
+  private openPicker(createView: (onExit: () => void) => SurfaceView): boolean {
+    if (this.hasOpenPanel()) return false;
+    if (this.driver.geometry.ownsScreen) {
+      if (this.driver.lifecycle !== 'running' || this.stack.size > 0) return false;
+      this.driver.discardPendingInput('escape+preedit');
+      this.disarmBacktrack();
+      this.disarmLeaderWindow();
+      this.editor.cancelPendingJump();
+      this.editor.clearPendingPreedit();
+      this.autocompleteCompleter.cancel();
+      this.popup.applyResult(null);
+      const view = createView(() => this.closePicker());
+      const prevOnClosed = view.onClosed?.bind(view);
+      let handle: OverlayHandle | null = null;
+      // 在 stack.open(view) 之前包好 onClosed 并记录 pickerView（乙 F1 / S1）：
+      // 1) stack.onChange 同步回调 syncAttentionTitle 时即可排除用户主动 picker、不误触 `[ ! ] 待处置` 标题与闪烁；
+      // 2) stack.open 内部 onChange 已同步触发 touchFixed，此处免冗余二次调用；
+      // 3) 若 onChange 同步关层，!handle.closed 守卫不将已闭句柄赋回 pickerHandle
+      view.onClosed = () => {
+        if (this.pickerView === view) this.pickerView = null;
+        if (handle !== null && this.pickerHandle === handle) {
+          this.pickerHandle = null;
+          this.touchFixed();
+        }
+        prevOnClosed?.();
+      };
+      this.pickerView = view;
+      handle = this.stack.open(view);
+      if (!handle.closed) {
+        this.pickerHandle = handle;
+      } else if (this.pickerView === view) {
+        this.pickerView = null;
+      }
+      return true;
+    }
+    const view = createView(() => this.closeAlt());
+    const handle = this.driver.openFull(new PickerOverlayHost(view));
     if (handle === null) return false;
     this.altHandle = handle;
     return true;
   }
 
+  /** 关闭 owned 模式底部区在场 picker（幂等——onExit / collapseAltScreen / stop 共用） */
+  private closePicker(): void {
+    const handle = this.pickerHandle;
+    if (handle === null) return;
+    this.pickerHandle = null;
+    this.pickerView = null;
+    handle.close();
+    this.touchFixed();
+  }
+
   /**
-   * 开副屏思考档位切换（2026-09-17 会话档位切换面批 F1 /thinking——TUI 本地
-   * 拦截族）：七档条目与当前档装配位现取注入（词表单源在 conversation——
-   * 本件收纯数据行，DAG 边表 channels 不入 conversation）；选定先收副屏再
-   * 回调（SessionPicker 同序律），append durable 事件 + setStatus 回执归装配
-   * 闭包。返 boolean 同 openThemes 律。
+   * 开主题切换选择器（B8 迁建 `ListSelectionView` + `sideContent` diff 预览；主名 `/theme`、
+   * 隐藏别名 `/themes`——owned 入底部区 / inline 1049 overlay 形）。
+   */
+  openThemes(
+    entries: readonly ThemePickEntry[],
+    current: string,
+    onSelect: (name: string) => void,
+    themesDir?: string,
+  ): boolean {
+    return this.openPicker(
+      (onExit) =>
+        new ThemePicker({
+          entries,
+          current,
+          onSelect,
+          themesDir,
+          sessionId: this.sessionId,
+          theme: this.theme,
+          onCopy: (name) => {
+            this.copyToClipboard(name);
+            this.notify(`已复制主题名：${name}`);
+          },
+          onExit,
+          onInterrupt: this.onInterrupt,
+          onQuit: this.onQuit,
+        }),
+    );
+  }
+
+  /**
+   * 开思考档位选择器（B8 迁建 `ListSelectionView`——owned 入底部区 / inline 1049 overlay 形）。
    */
   openThinking(
     entries: readonly ThinkingPickEntry[],
     current: string | undefined,
     onSelect: (level: string) => void,
   ): boolean {
-    if (this.altHandle !== null) return false;
-    const handle = this.driver.openFull(
-      new ThinkingPicker({
-        entries,
-        current,
-        onSelect,
-        sessionId: this.sessionId,
-        theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
-        onExit: () => this.closeAlt(),
-        onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
-      }),
+    return this.openPicker(
+      (onExit) =>
+        new ThinkingPicker({
+          entries,
+          current,
+          onSelect,
+          sessionId: this.sessionId,
+          theme: this.theme,
+          onExit,
+          onInterrupt: this.onInterrupt,
+          onQuit: this.onQuit,
+        }),
     );
-    if (handle === null) return false;
-    this.altHandle = handle;
-    return true;
   }
 
   /**
-   * 开副屏模型选择器（2026-09-30 UX 对标批 ux-4 /model——TUI 本地拦截族）：
-   * 条目 = 装配位过滤后快照注入（2026-10-16 ux-4 翻档——凭证就绪过滤宇宙；
-   * 清单单源 = ctrl+p 循环同一读面——本件收纯数据行，DAG 边表 channels 不入
-   * llm）；打字过滤 + provider 分组头件内自持；选定先收副屏再回调（件族同序
-   * 律），setModel/回执/footer 活写归装配闭包。notice（可选）= 过滤宇宙指路
-   * 文案透传（头部 dim 指路行 + 底行逃生口段——件内零边外面）。返 boolean
-   * 同 openThemes 律。
+   * 开模型选择器（B8 迁建 `ListSelectionView` + `OnDemand('/')` + `s` 仅本会话次要动作——
+   * owned 入底部区 / inline 1049 overlay 形）。
    */
   openModelPicker(
     entries: readonly ModelPickEntry[],
     current: string | undefined,
     onSelect: (spec: string) => void,
     notice?: string,
+    onSelectSession?: (spec: string) => void,
   ): boolean {
-    if (this.altHandle !== null) return false;
-    const handle = this.driver.openFull(
-      new ModelPicker({
-        entries,
-        current,
-        onSelect,
-        notice,
-        sessionId: this.sessionId,
-        theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
-        onExit: () => this.closeAlt(),
-        onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
-      }),
+    return this.openPicker(
+      (onExit) =>
+        new ModelPicker({
+          entries,
+          current,
+          onSelect,
+          onSelectSession,
+          notice,
+          sessionId: this.sessionId,
+          theme: this.theme,
+          onExit,
+          onInterrupt: this.onInterrupt,
+          onQuit: this.onQuit,
+        }),
     );
-    if (handle === null) return false;
-    this.altHandle = handle;
-    return true;
   }
 
   /**
-   * 开副屏统一权限弹层（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1 L288 R39 批注；
-   * 承 2026-09-17 会话档位切换面批 F2 /sandbox 位，/sandbox 自此降为 /permissions
-   * 隐藏别名）：三档条目、当前档与审批策略行文案装配位现取注入（词表单源在
-   * safety SANDBOX_MODES / 预设词表在 safety APPROVAL_PRESETS——本件收纯数据行，
-   * DAG 边表 channels 不入 safety；文案 host 侧单源合成）；选定先收副屏再回调
-   * （SessionPicker 同序律），append durable 事件 + setStatus 回执 + danger 档
-   * 确认闸（R03——两入口一闸，内聚在装配闭包 selectSandbox）归装配闭包。返
-   * boolean 同 openThemes 律。
+   * 开统一权限选择器（B8 迁建 `ListSelectionView` + 审批策略/来源预设拆两行——
+   * owned 入底部区 / inline 1049 overlay 形）。
    */
   openPermissions(
     entries: readonly PermissionTierEntry[],
@@ -3929,23 +3977,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     approvalLine: string,
     onSelect: (mode: string) => void,
   ): boolean {
-    if (this.altHandle !== null) return false;
-    const handle = this.driver.openFull(
-      new PermissionsPicker({
-        entries,
-        current,
-        approvalLine,
-        onSelect,
-        sessionId: this.sessionId,
-        theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
-        onExit: () => this.closeAlt(),
-        onInterrupt: this.onInterrupt,
-        onQuit: this.onQuit,
-      }),
+    return this.openPicker(
+      (onExit) =>
+        new PermissionsPicker({
+          entries,
+          current,
+          approvalLine,
+          onSelect,
+          sessionId: this.sessionId,
+          theme: this.theme,
+          onExit,
+          onInterrupt: this.onInterrupt,
+          onQuit: this.onQuit,
+        }),
     );
-    if (handle === null) return false;
-    this.altHandle = handle;
-    return true;
   }
 
   /**
@@ -3956,7 +4001,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 档，无任何绕过路）。返 boolean 同 openPermissions 律。
    */
   openDangerTierConfirm(onConfirm: () => void, onCancel: () => void): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new DangerTierConfirm({
         onConfirm,
@@ -3979,7 +4024,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 返 boolean 同 openHelp 律。
    */
   openDiff(messages: readonly DiffProjectionMessage[]): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new DiffViewer({
         messages,
@@ -4003,7 +4048,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openJobs(initialJobId?: string): boolean {
     if (this.jobsSource === undefined) return false; // 段缺席 = 命令面缺席（装配未接即无此屏）
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new JobsViewer({
         entries: this.jobsSource.list(),
@@ -4062,7 +4107,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * boolean 同 openThemes 律（副屏已占/主屏非 running 如实 false）。
    */
   openMarketplace(model: MarketPanelModel, actions: MarketPanelActions): boolean {
-    if (this.altHandle !== null) return false;
+    if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new MarketPicker({
         model,
@@ -4089,7 +4134,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * open* 族同律）。
    */
   openSetupWizard(): WizardPrompter | null {
-    if (this.altHandle !== null) return null;
+    if (this.hasOpenPanel()) return null;
     const panel = new SetupWizardPanel({
       sessionId: this.sessionId,
       requestRepaint: () => this.requestAltRepaint(),
@@ -4194,6 +4239,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   collapseAltScreen(): void {
     this.closeAlt();
+    this.closePicker();
   }
 
   /** 副屏统一收口：句柄 close（驱动编舞：出副屏 + 主屏复起全帧重画） */
@@ -8879,12 +8925,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * stack.onChange〔浮层开/关两触点〕。首行停机闸：stop 后迟到 abort/接续
    * 事件不得重启注意针（终退后零写出——trackProgress 同闸）。
    */
+  /** 栈内是否存在非 full 且非用户主动 picker 的待处置视图（乙 F1） */
+  private hasPendingBottomView(): boolean {
+    for (const view of this.stack.contents) {
+      const pres = view.presentation?.() ?? 'inline';
+      if (pres !== 'full' && view !== this.pickerView) return true;
+    }
+    return false;
+  }
+
   private syncAttentionTitle(): void {
     if (!this.running) return; // 停机闸——迟到事件不重启针不写字节
-    // B6 首轮冷读甲路 F-1：注意态只按**非 full 视图**计（R-d「full 视图入栈只供路由与门控」——
-    // 注意态标题既非路由也非门控；owned 下 /help 等 full 视图开层不得触发 `[ ! ] 待处置` 与 1s 闪烁）。
-    // inline 下 full 视图不入栈，`topBottomView() !== null` 与 `stack.size > 0` 逐值等价
-    this.osc.setAttention(this.inputAsk !== null || this.stack.topBottomView() !== null);
+    // B6 首轮冷读甲路 F-1 + B8 首轮冷读乙路 F1：注意态只按**非 full 且非用户主动 picker** 的待处置视图计
+    // （owned 下 /help 等 full 视图与 /model /thinking /permissions /theme 四枚用户主动 picker 开层均不得触发
+    // `[ ! ] 待处置` 与 1s 闪烁；审批 / 提问等真正待处置浮层与 inputAsk 照常开启注意态）。
+    this.osc.setAttention(this.inputAsk !== null || this.hasPendingBottomView());
   }
 
   /**
@@ -9187,6 +9242,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const editorContentRows = this.editor.contentRows();
     const editorSearchRows = this.editor.searchRows();
     this.editor.setFocused(this.stack.size === 0);
+    // 设计稿 v0.1.4 §5.2 R-c ③ / §10 B8：编排层每帧直调 EditorView.setDialogBackdrop（期 1 warningsActive 恒 false）
+    this.editor.view.setDialogBackdrop(this.stack.topPresentation() === 'centered');
     this.editor.setDisabled(this.inputAsk === null && this.focusedSessionParentOwned(), PARENT_OWNED_INPUT_TEXT);
     // 稿整替即清夹高账（R69 七勘②——整替世代变即清）：草稿被整体替换（排队弹回 / 命令回填 /
     // 外编回写 / seedDraft / 清稿入史……经 setText；undo／redo 快照恢复与草稿快照恢复
@@ -9247,16 +9304,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.popupFrameRows = popupFrameRows;
     // 夹高迟滞跨帧态回存（R69）：本帧夹态 → 存实得高为下帧输入；非夹态 → 清
     this.editorClampHeight = editorClampHeight;
-    // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由
-    // 驱动补全；`isDialogBackdrop` 按栈顶呈现声明（R-c——Centered 对话框在场时背景面降档标记）
+    // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由驱动补全
     if (ownsScreen) {
       // owned 声明值（设计稿 §6.1）：弹层 overlay 缺省（交互态 / 失焦 / 栈非空的强制 hidden 与
-      // R-f 降级映射由 BottomArea 折算）、帽同值、失焦位（R70）、对话框背景标记（R-c）
+      // R-f 降级映射由 BottomArea 折算）、帽同值、失焦位（R70）
       this.driver.setFixedLayout(layout, {
         popupPlacement: 'overlay',
         separateStatusLine: false,
         maxHeight: ownedCap,
-        isDialogBackdrop: this.stack.topPresentation() === 'centered',
         unfocused: !this.terminalFocused,
       });
       return;
@@ -9264,7 +9319,6 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.driver.setFixedLayout(layout, {
       popupPlacement: 'above-composer',
       separateStatusLine: false,
-      isDialogBackdrop: this.stack.topPresentation() === 'centered',
     });
   }
 

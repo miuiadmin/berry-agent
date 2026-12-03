@@ -1030,3 +1030,65 @@ describe('EditorView 提及着色（R63——只对插件/技能类提及着 acc
     expect(grid.getCell(0, 14)?.style?.fg).toBe(theme.accent);
   });
 });
+
+describe('EditorView.setDialogBackdrop（B8——设计稿 §5.2 R-c ③ 独立态五分支）', () => {
+  it('focused=true && dialogBackdrop=true：› 与 ! 走 dim、空稿占位符与 disabledText 隐藏、零光标声明、底色带与正文保原', () => {
+    const theme = resolveTheme(builtinPalette('dark'), 'truecolor', { r: 24, g: 24, b: 24 });
+    // ① 有正文 + 探测底色带：› dim、无光标声明、底色带与正文保原（无 dim）
+    const { view } = viewOf('hello');
+    view.setTheme(theme);
+    view.setFocused(true);
+    view.setDialogBackdrop(true);
+    const grid = new CellGrid(30, 5);
+    view.render(grid, { row: 0, col: 0, width: 30, height: 5 });
+    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
+    expect(grid.getCell(1, 0)?.style?.dim).toBe(true);
+    expect(grid.getCell(1, 0)?.style?.bold).toBeUndefined();
+    expect(grid.getCell(1, 0)?.style?.bg).toBe(theme.userMessageBg);
+    // 底色带与正文保持聚焦原样（不叠 R70 整块 dim）
+    expect(grid.getCell(0, 0)?.style?.bg).toBe(theme.userMessageBg);
+    expect(grid.getCell(0, 0)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(1, 2)?.grapheme).toBe('h');
+    expect(grid.getCell(1, 2)?.style?.bg).toBe(theme.userMessageBg);
+    expect(grid.getCell(1, 2)?.style?.dim).toBeUndefined();
+    // 跳过 drawCursor() 光标声明
+    expect(grid.cursor).toBeNull();
+
+    // ② 复原 dialogBackdrop=false：› 恢复 bold、光标声明恢复
+    view.setDialogBackdrop(false);
+    const restored = new CellGrid(30, 5);
+    view.render(restored, { row: 0, col: 0, width: 30, height: 5 });
+    expect(restored.getCell(1, 0)?.style?.bold).toBe(true);
+    expect(restored.getCell(1, 0)?.style?.dim).toBeUndefined();
+    expect(restored.cursor).not.toBeNull();
+
+    // ③ shell 直达态 `!`：focused=true && dialogBackdrop=true 时 `!` 走 dim 提示符样式且零光标
+    const shell = viewOf('ls');
+    shell.view.setTheme(theme);
+    shell.view.setFocused(true);
+    shell.view.setShellMode(true);
+    shell.view.setDialogBackdrop(true);
+    const shellGrid = new CellGrid(30, 5);
+    shell.view.render(shellGrid, { row: 0, col: 0, width: 30, height: 5 });
+    expect(shellGrid.getCell(1, 0)?.grapheme).toBe('!');
+    expect(shellGrid.getCell(1, 0)?.style?.dim).toBe(true);
+    expect(shellGrid.getCell(1, 2)?.style?.dim).toBeUndefined();
+    expect(shellGrid.cursor).toBeNull();
+
+    // ④ 空稿占位符与 disabledText 均隐藏
+    const empty = viewOf('');
+    empty.view.setTheme(theme);
+    empty.view.setFocused(true);
+    empty.view.setDialogBackdrop(true);
+    const emptyGrid = new CellGrid(30, 5);
+    empty.view.render(emptyGrid, { row: 0, col: 0, width: 30, height: 5 });
+    expect(readRow(emptyGrid, 1, 30)).toBe('›');
+    expect(emptyGrid.cursor).toBeNull();
+
+    empty.view.setDisabled(true, '此子代理由父会话控制，直接输入已禁用');
+    const disabledGrid = new CellGrid(40, 5);
+    empty.view.render(disabledGrid, { row: 0, col: 0, width: 40, height: 5 });
+    expect(readRow(disabledGrid, 1, 40)).toBe('›');
+    expect(disabledGrid.cursor).toBeNull();
+  });
+});

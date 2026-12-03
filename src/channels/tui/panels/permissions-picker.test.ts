@@ -1,18 +1,20 @@
 /**
- * /permissions 统一权限弹层件测试（2026-12-02 TUI 对标 Codex 批 R39——07 §4.1
- * L288 R39 批注；承 2026-09-17 会话档位切换面批 F2 sandbox-picker 测试面）：
- * 标题式头行 / 行集三档 / 当前项「（当前）」文本标记（● 并存）/ danger 行警示语
- * / 审批策略行 / 页脚 enter 选定 · esc 返回 / 选中回调 / 「先收副屏再回调」序
- * （SessionPicker 同序律）/ 退出族（q 双轨 / Esc / Ctrl+C 退出选择器 / Ctrl+D
- * 先收屏再退柄）/ 闭锁单次；窄窗右段预算律。
+ * /permissions 统一权限弹层测试（B8 迁建 `ListSelectionView` + 审批策略/来源预设拆两行——
+ * 设计稿 §5.4 / §10 B8；07 篇 L211 R165/R168 + L288 R39 + L322 R190/R149）：
+ * - 无 `◆` 头符、标题「更新模型权限」、headerGap 1、编号沟槽 `{›|空格} {n}. ` + 数字直达；
+ * - ` (current)` 后缀 + 初始预选当前项 + `SelectedBelowWhenNarrow{24}`；
+ * - 审批策略行与来源/预设行拆两行（100 列下三值、来源与全部预设名完整不截断）；
+ * - R149 结构锁（无「替我批准」行、审批策略两行不可停光标）；
+ * - 选定先收层再回调、退出族（q 双轨 / Esc / Ctrl+C / Ctrl+D）、闭锁单次。
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import {
-  PermissionsPicker,
-  PERMISSIONS_PICKER_TITLE,
   CURRENT_TIER_MARK,
+  PERMISSIONS_PICKER_TITLE,
+  PermissionsPicker,
+  splitApprovalLines,
   type PermissionsPickerOptions,
 } from './permissions-picker.js';
 
@@ -35,6 +37,13 @@ function readRow(grid: CellGrid, row: number, width: number): string {
   return out.trimEnd();
 }
 
+function dumpLines(picker: PermissionsPicker, width = 100, height?: number): { grid: CellGrid; lines: string[] } {
+  const h = height ?? picker.measure(width);
+  const grid = new CellGrid(width, h);
+  picker.render(grid, { row: 0, col: 0, width, height: h });
+  return { grid, lines: Array.from({ length: h }, (_, r) => readRow(grid, r, width)) };
+}
+
 /** 测试用三档条目（与 tui-entry 装配位同构——词序单源 SANDBOX_MODES 三档） */
 const TEST_ENTRIES: readonly { mode: string; detail: string }[] = [
   { mode: 'read-only', detail: '只读——写与执行全拒' },
@@ -42,14 +51,10 @@ const TEST_ENTRIES: readonly { mode: string; detail: string }[] = [
   { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
 ];
 
-/** 审批策略行探针（host 侧单源合成——本件只呈现） */
+/** 审批策略行探针（无来源形） */
 const APPROVAL_LINE = '审批策略：ask · 预设 conservative / balanced / open';
 
-/**
- * R190 形探针（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
- * 「审批策略行列三值」+ 04 §9 审批档位值集条「列三值与来源」；与 host
- * session-tier-copy permissionsApprovalLine 产物同形——tui-entry 装配测试锁两端一致）
- */
+/** R190 形探针（三值 + 来源 + 预设——约 105–118 列，拆两行后在 100 列内无截断） */
 const APPROVAL_LINE_R190 =
   '审批策略：ask（当前） | on-request | never · 来源：默认（代码内置） · 预设 conservative / balanced / open';
 
@@ -72,141 +77,139 @@ function makePicker(overrides: Partial<PermissionsPickerOptions> = {}) {
   return { picker, onSelect, onExit, onInterrupt, onQuit };
 }
 
-describe('PermissionsPicker 呈现', () => {
-  it('标题式头行「更新模型权限」（07 L288 R39 批注）+ 三档行集 + 页脚 enter 选定 / esc 返回', () => {
+describe('splitApprovalLines（B8 承接 on-request 自报 ⑨——审批策略与来源/预设拆两行）', () => {
+  it('按「 · 来源：」或「 · 预设 」拆为两行；单段原样；空串返回空集', () => {
+    expect(splitApprovalLines(APPROVAL_LINE_R190)).toEqual([
+      '审批策略：ask（当前） | on-request | never',
+      '来源：默认（代码内置） · 预设 conservative / balanced / open',
+    ]);
+    expect(splitApprovalLines(APPROVAL_LINE)).toEqual(['审批策略：ask', '预设 conservative / balanced / open']);
+    expect(splitApprovalLines('审批策略：ask（当前） | on-request | never')).toEqual([
+      '审批策略：ask（当前） | on-request | never',
+    ]);
+    expect(splitApprovalLines('')).toEqual([]);
+  });
+});
+
+describe('PermissionsPicker 呈现（B8 迁建 ListSelectionView）', () => {
+  it('标题「更新模型权限」（无 ◆）+ 三档编号行 + 页脚语义与提示', () => {
     const { picker } = makePicker();
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(PERMISSIONS_PICKER_TITLE).toBe('更新模型权限'); // 标题常量 = 规范钉死句
-    expect(readRow(grid, 0, width)).toBe('◆ 更新模型权限'); // 标题式（旧「沙箱 · N 级」计数头退役）
-    const modes = ['read-only', 'workspace-write', 'danger'];
-    modes.forEach((mode, index) => {
-      expect(readRow(grid, 1 + index, width)).toContain(mode);
-    });
-    const footer = readRow(grid, grid.rows - 1, width);
-    expect(footer).toContain('enter 选定');
-    expect(footer).toContain('esc 返回');
-    expect(footer).toContain('即刻生效于后续工具调用'); // A4 分拆形语义提示保留
-  });
-
-  it('当前项「（当前）」文本标记只在 current 行（● 锚并存——approvals-049「● 可并存」）；光标 › 首行独立游走', () => {
-    const { picker } = makePicker({ current: 'danger' });
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const { lines } = dumpLines(picker, 80);
+    expect(PERMISSIONS_PICKER_TITLE).toBe('更新模型权限');
     expect(CURRENT_TIER_MARK).toBe('（当前）');
-    const dangerRow = readRow(grid, 3, width);
-    expect(dangerRow).toContain('danger（当前）'); // 文本标记
-    expect(dangerRow).toContain('●'); // ● 并存
-    expect(dangerRow.startsWith('›')).toBe(false); // 光标不在 danger 行
-    expect(readRow(grid, 1, width).startsWith('›')).toBe(true); // 光标 › 在首行
-    for (const row of [1, 2]) expect(readRow(grid, row, width)).not.toContain('（当前）');
+    expect(lines[0]).toBe('更新模型权限');
+    expect(lines[0]).not.toContain('◆');
+    expect(lines[1]).toBe(''); // headerGap = 1
+    expect(lines.some((l) => l.startsWith('  1. read-only'))).toBe(true);
+    expect(lines.some((l) => l.startsWith('› 2. workspace-write (current)'))).toBe(true);
+    expect(lines.some((l) => l.startsWith('  3. danger'))).toBe(true);
+    expect(lines.some((l) => l.includes('即刻生效于后续工具调用'))).toBe(true);
+    expect(lines[lines.length - 1]).toContain('enter 选定');
+    expect(lines[lines.length - 1]).toContain('esc 返回');
   });
 
-  it('current 缺席（boot 缺省未设）= 诚实无 ● 亦无「（当前）」锚', () => {
+  it('当前项 ` (current)` 后缀 + 初始预选 current 行（● 退役，R165）', () => {
+    const { picker } = makePicker({ current: 'danger' });
+    const { lines } = dumpLines(picker, 80);
+    expect(lines.some((l) => l.includes('●'))).toBe(false);
+    expect(lines.some((l) => l.startsWith('› 3. danger (current)'))).toBe(true);
+    expect(lines.some((l) => l.startsWith('  1. read-only'))).toBe(true);
+  });
+
+  it('current 缺席（boot 缺省未设）= 诚实无 (current) 锚，光标落首项', () => {
     const { picker } = makePicker({ current: undefined });
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    for (let row = 1; row <= 3; row++) {
-      expect(readRow(grid, row, width)).not.toContain('●');
-      expect(readRow(grid, row, width)).not.toContain('（当前）');
-    }
+    const { lines } = dumpLines(picker, 80);
+    expect(lines.some((l) => l.includes('(current)'))).toBe(false);
+    expect(lines.some((l) => l.startsWith('› 1. read-only'))).toBe(true);
   });
 
   it('danger 行警示语在位（无沙箱——任何命令直跑宿主——07 L322 钉死句）', () => {
     const { picker } = makePicker();
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(readRow(grid, 3, width)).toContain('直跑宿主');
+    const { lines } = dumpLines(picker, 80);
+    expect(lines.some((l) => l.includes('danger') && l.includes('直跑宿主'))).toBe(true);
   });
 
-  it('审批策略行与预设：条目行之后、页脚之前独立一行原样呈现（host 文案单源——本件零拼装）', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 量高 = 头 1 + 条目 3 + 审批策略行 1 + 页脚 1 = 6
-    expect(grid.rows).toBe(6);
-    expect(readRow(grid, 4, width)).toBe(APPROVAL_LINE);
+  it('审批策略行与来源/预设行拆两行：100 列下三值、来源与全部预设名完整不截断', () => {
+    const { picker } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
+    const { lines } = dumpLines(picker, 100);
+    const policyIdx = lines.findIndex((l) => l.includes('审批策略：ask（当前） | on-request | never'));
+    const sourceIdx = lines.findIndex(
+      (l) => l.includes('来源：默认（代码内置）') && l.includes('conservative / balanced / open'),
+    );
+    expect(policyIdx).toBeGreaterThan(0);
+    expect(sourceIdx).toBe(policyIdx + 1);
+    expect(lines[sourceIdx]).not.toContain('…');
+    // 位于条目之后、页脚之前
+    const dangerIdx = lines.findIndex((l) => l.includes('3. danger'));
+    expect(policyIdx).toBeGreaterThan(dangerIdx);
+    expect(sourceIdx).toBeLessThan(lines.length - 1);
   });
 
-  it('空条目形：头行「无条目」+ 诚实空态行 + 审批策略行照在', () => {
+  it('空条目形：副标题「无条目」+ 诚实空态行 + 审批策略两行照在', () => {
     const { picker } = makePicker({ entries: [] });
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(readRow(grid, 0, width)).toContain('更新模型权限');
-    expect(readRow(grid, 1, width)).toContain('（无条目）');
-    expect(readRow(grid, 2, width)).toBe(APPROVAL_LINE);
+    const { lines } = dumpLines(picker, 80);
+    expect(lines[0]).toBe('更新模型权限');
+    expect(lines[1]).toBe('无条目');
+    expect(lines.some((l) => l.includes('（无条目）'))).toBe(true);
+    expect(lines.some((l) => l.includes('审批策略：ask'))).toBe(true);
+    expect(lines.some((l) => l.includes('预设 conservative / balanced / open'))).toBe(true);
   });
 
-  it('R190：审批策略行三值与来源原样呈现（host 单源合成——本件零拼装）；行仍恒一条非条目（量高不变）', () => {
+  it('窄窗（宽 60）：审批策略三值完整保全，超宽行整字 … 收口不越窗', () => {
     const { picker } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
-    const width = 120;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(grid.rows).toBe(6); // 头 1 + 条目 3 + 审批策略行 1 + 页脚 1——三值扩形不增行
-    const row = readRow(grid, 4, width);
-    expect(row).toBe(APPROVAL_LINE_R190);
-    for (const value of ['ask（当前）', 'on-request', 'never', '来源：默认（代码内置）']) {
-      expect(row).toContain(value); // 列三值 + 来源（07 §4.1 L322 R190 注）
-    }
+    const { lines } = dumpLines(picker, 60);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(60);
+    expect(lines.some((l) => l.includes('审批策略：ask（当前） | on-request | never'))).toBe(true);
   });
 
-  it('窄窗：三值行超宽经 fitLine 整字收口不溢出——必列项（值域与来源）排前保全', () => {
-    const { picker } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
-    const width = 60;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    const row = readRow(grid, 4, width);
-    expect(stringWidth(row)).toBeLessThanOrEqual(width);
-    expect(row).toContain('审批策略：ask（当前） | on-request | never'); // 值域段保全
-  });
-
-  it('R149 结构锁：弹层无「替我批准」行——条目集恒三档、光标只在条目行游走（审批策略行不可达）、enter 只回传档位词、帧内无自动审核文案（守 04 §9「无静默审批」红线）', () => {
-    const { picker, onSelect } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
-    const width = 120;
-    const cursorRow = (): number => {
-      const grid = new CellGrid(width, picker.measure(width));
-      picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-      for (let row = 0; row < grid.rows; row++) {
-        const text = readRow(grid, row, width);
-        expect(text).not.toContain('替我批准');
-        expect(text.toLowerCase()).not.toContain('approve for me');
-        if (text.startsWith('›')) return row;
+  it('R149 结构锁：无「替我批准」行、光标仅在三档游走（审批策略两行不可达）、enter 只回传档位词', () => {
+    const { picker, onSelect } = makePicker({ current: 'read-only', approvalLine: APPROVAL_LINE_R190 });
+    const selectedText = (): string => {
+      const { lines } = dumpLines(picker, 100);
+      for (const line of lines) {
+        expect(line).not.toContain('替我批准');
+        expect(line.toLowerCase()).not.toContain('approve for me');
       }
-      return -1;
+      return lines.find((l) => l.startsWith('›')) ?? '';
     };
-    expect([1, 2, 3]).toContain(cursorRow());
     for (let step = 0; step < 7; step++) {
       picker.handleEvent(k('down'));
-      expect([1, 2, 3]).toContain(cursorRow()); // 审批策略行（row 4）永不可达——非条目
+      const cur = selectedText();
+      expect(['read-only', 'workspace-write', 'danger'].some((m) => cur.includes(m))).toBe(true);
+      expect(cur).not.toContain('审批策略');
     }
     picker.handleEvent(k('end'));
-    expect(cursorRow()).toBe(3);
+    expect(selectedText()).toContain('danger');
     picker.handleEvent(k('enter'));
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith('danger'); // 选定只回传档位词——无审批策略/自动审核条目可选
+    expect(onSelect).toHaveBeenCalledWith('danger');
   });
 
-  it('窄窗右段预算律：警示语右段先按预算 … 截断再右对齐——负起列劈毁档名坏形封堵', () => {
-    const { picker } = makePicker();
-    const width = 20;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    const line = readRow(grid, 3, width);
-    expect(line.startsWith('  ')).toBe(true);
-    expect(line).toContain('danger');
-    expect(line).toContain('…');
-    expect(stringWidth(line)).toBeLessThanOrEqual(width);
+  it('极窄窗 SelectedBelowWhenNarrow{24}：档名完整保留、选中项警示语落页脚 note 位且不越窗', () => {
+    const { picker } = makePicker({ current: 'danger' });
+    const width = 26;
+    const { lines } = dumpLines(picker, width);
+    expect(lines.some((l) => l.startsWith('› 3. danger (current)'))).toBe(true);
+    expect(lines.some((l) => l.includes('直跑宿主'))).toBe(true);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
   });
 });
 
-describe('PermissionsPicker 键面', () => {
-  it('enter 选定：先收副屏（onExit）再回调（onSelect）——序律；档位词原样回传', () => {
+describe('PermissionsPicker 键面与双模式声明', () => {
+  it('presentation() 声明 inline、数字直达 1–3 先收层再回调', () => {
+    const { picker, onSelect, onExit } = makePicker({ current: 'workspace-write' });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.completion()).toBe('active');
+    const order: string[] = [];
+    onExit.mockImplementation(() => order.push('exit'));
+    onSelect.mockImplementation(() => order.push('select'));
+    picker.handleEvent(k('1'));
+    expect(order).toEqual(['exit', 'select']);
+    expect(onSelect).toHaveBeenCalledWith('read-only');
+    expect(picker.completion()).toBe('accepted');
+  });
+
+  it('enter 选定：先收层（onExit）再回调（onSelect）——序律；档位词原样回传', () => {
     const { picker, onSelect, onExit } = makePicker({ current: 'read-only' });
     picker.handleEvent(k('down')); // read-only → workspace-write
     const order: string[] = [];
@@ -218,38 +221,34 @@ describe('PermissionsPicker 键面', () => {
   });
 
   it('光标移动：down/up + home/end（渲染面 › 位随行）', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const paint = (): CellGrid => {
-      const grid = new CellGrid(width, picker.measure(width));
-      picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-      return grid;
-    };
+    const { picker } = makePicker({ current: 'read-only' });
+    const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
     picker.handleEvent(k('end'));
-    expect(readRow(paint(), 3, width).startsWith('›')).toBe(true);
+    expect(selected()).toContain('danger');
     picker.handleEvent(k('home'));
-    expect(readRow(paint(), 1, width).startsWith('›')).toBe(true);
+    expect(selected()).toContain('read-only');
     picker.handleEvent(k('down'));
     picker.handleEvent(k('down'));
-    expect(readRow(paint(), 3, width).startsWith('›')).toBe(true);
+    expect(selected()).toContain('danger');
     picker.handleEvent(k('up'));
-    expect(readRow(paint(), 2, width).startsWith('›')).toBe(true);
+    expect(selected()).toContain('workspace-write');
   });
 
-  it('q / Esc 收屏零选定回调（q 双轨——kitty text 事件同收）', () => {
+  it('q / Esc 收层零选定回调（q 双轨——kitty text 事件同收）', () => {
     const a = makePicker();
     expect(a.picker.handleEvent(k('escape'))).toBe(true);
     expect(a.onExit).toHaveBeenCalledTimes(1);
     expect(a.onSelect).not.toHaveBeenCalled();
     const b = makePicker();
     expect(b.picker.handleEvent(k('q'))).toBe(true);
+    expect(b.onExit).toHaveBeenCalledTimes(1);
     const c = makePicker();
     expect(c.picker.handleEvent({ kind: 'text', text: 'q' } as InputEvent)).toBe(true);
     expect(c.onExit).toHaveBeenCalledTimes(1);
     expect(c.onSelect).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+C = 退出选择器不打断（R26 选择器族）；Ctrl+D = 先收屏再转退柄', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族）；Ctrl+D = 先收层再转退柄', () => {
     const { picker, onExit, onInterrupt, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
     expect(onExit).toHaveBeenCalledTimes(1);
