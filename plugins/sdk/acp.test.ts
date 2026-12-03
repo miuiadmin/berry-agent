@@ -666,6 +666,8 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     await expect(r.face.done).resolves.toBe(0);
   });
 
+  /** 回执 error 档未消费件的提示句（被测面的用户面文案——夹具侧字面） */
+  const UNPROCESSED_HINT = '（本条未被处理——若仍留在会话队列，将随下一条输入一并处理；勿自动重发）';
   /** 起带回执注入位的会话（initialize + session/new 起手）；settle() 手工发回执 */
   async function bootWithSettlement(opts: Omit<RigOpts, 'autoConsume' | 'subscribePromptSettled'> = {}) {
     let listener: ((settled: PromptSettled) => void) | undefined;
@@ -754,7 +756,7 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
       settle(messageId, 'error', 'disk full');
       const resp = await promise;
       expect(resp.error?.code).toBe(-32603);
-      expect(resp.error?.message).toBe('run 异常终止：disk full');
+      expect(resp.error?.message).toBe(`run 异常终止：disk full${UNPROCESSED_HINT}`); // 未消费件——附提示句
       r.end();
       await r.face.done;
     }
@@ -806,19 +808,19 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     // ⑧ 持有失败在场时的回执 error（收口信号未能送达面的崩溃路径）——同按消费分流（落码冷读二轮：
     //    首版对未消费件也取燃尽式——持有 length 时给从未处理的输入发了 max_tokens，且本锁曾以未消费件
     //    把该错锁死）。已消费件 → 燃尽同式（length → max_tokens 成功回执；其余 → run 失败：<原因>）；
-    //    未消费件 → 恒「run 异常终止：<原因>」错误档
+    //    未消费件 → 恒「run 异常终止：<原因>」错误档（附「本条未被处理…勿自动重发」提示句——留队 / 未入队两形并写）
     for (const [consumed, held, expected] of [
       [true, { stopReason: 'length', errorMessage: '截断' }, { result: { stopReason: 'max_tokens' } }],
       [true, { stopReason: 'error', errorMessage: 'boom' }, { error: { code: -32603, message: 'run 失败：boom' } }],
       [
         false,
         { stopReason: 'length', errorMessage: '截断' },
-        { error: { code: -32603, message: 'run 异常终止：收口信号发射异常' } },
+        { error: { code: -32603, message: `run 异常终止：收口信号发射异常${UNPROCESSED_HINT}` } },
       ],
       [
         false,
         { stopReason: 'error', errorMessage: 'boom' },
-        { error: { code: -32603, message: 'run 异常终止：收口信号发射异常' } },
+        { error: { code: -32603, message: `run 异常终止：收口信号发射异常${UNPROCESSED_HINT}` } },
       ],
     ] as const) {
       const { r, settle } = await bootWithSettlement();
@@ -935,7 +937,7 @@ describe('ACP 面：session/prompt（晚应答 + 直播映射）', () => {
     const { r, settle } = await bootWithSettlement();
     const { messageId, promise } = await askPrompt(r);
     settle(messageId, 'error');
-    expect((await promise).error).toEqual({ code: -32603, message: 'run 异常终止：提交失败' });
+    expect((await promise).error).toEqual({ code: -32603, message: `run 异常终止：提交失败${UNPROCESSED_HINT}` });
     r.end();
     await r.face.done;
   });

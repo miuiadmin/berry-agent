@@ -134,7 +134,8 @@ function stripComments(source) {
 }
 
 /**
- * vitest 配置字面解析（纯函数——两 projects 的 include 块取并集；exclude 块与 setupFiles 块同法按块取
+ * vitest 配置字面解析（纯函数——两 projects 的 include 块取并集；stripComments 不识别正则字面量〔含 `//`
+ * 或引号的 `/…/` 会错位剥离——现配置无此形，与 check-mock-targets.mjs 已登记的同类近似〕；exclude 块与 setupFiles 块同法按块取
  * 其内单引号字面）。先剥注释、不扫配置全文：注释里的引号样例不入册、`exclude:` 条目不被当成命中面（落码冷读
  * 二轮：按全文取字面时，exclude 掉的测试件照样算「已入轨」——正是本锁要防的假绿路径）。条目内含 `]`
  * 的形不在支持面（现配置无此形）。
@@ -251,6 +252,20 @@ describe('测试件入轨闭集（07 §7.5）——律①入轨', () => {
     expect(hit('src/comment-ghost.test.ts')).toBe(true); // 注释里的 exclude 样例不生效
   });
 
+  it('注释剥离四态逐形（落码冷读三轮锁缺口）：行注释 / 块注释 / 串内 `//` 与 `/*` / 模板串 / 转义引号——字符串内容原样保留、注释内容移除', () => {
+    // 形 1
+    expect(stripComments('a // 行注释\nb /* 块\n注释 */ c\n')).toBe('a \nb \n c\n');
+    // 形 2
+    expect(stripComments("x = 'http://h/x'; // 尾注\ny;\n")).toBe("x = 'http://h/x'; \ny;\n");
+    // 形 3
+    expect(stripComments('x = "a /* b"; /* 尾注 */\ny;\n')).toBe('x = "a /* b"; \ny;\n');
+    // 形 4
+    expect(stripComments('t = `a//b/*c*/d`; // 尾注\nu;\n')).toBe('t = `a//b/*c*/d`; \nu;\n');
+    // 形 5：转义引号（不提前闭合——其后 // 仍属串内）与转义反斜杠（不吞掉真正的闭合引号——其后 // 须剥离）
+    expect(stripComments("s = 'it\\'s//keep'; // 尾注\nt = 'end\\\\'; // 尾注2\nz;\n")).toBe(
+      "s = 'it\\'s//keep'; \nt = 'end\\\\'; \nz;\n",
+    );
+  });
   it('盘上集采集面自检（临时 git 仓——落码冷读二轮）：跟踪件 + 未被忽略的未跟踪件在列；gitignore 忽略件、点前缀顶层路径、已从盘上删除的跟踪件不在列', () => {
     const repo = mkdtempSync(join(tmpdir(), 'test-roster-git-'));
     try {

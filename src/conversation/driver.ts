@@ -1750,7 +1750,7 @@ export class ConversationDriver {
         this.emitCompensation({
           type: 'agent_end',
           status: 'failed',
-          errorMessage: `run 崩溃：${crashError instanceof Error ? crashError.message : String(crashError)}`,
+          errorMessage: `对话意外中断：${crashError instanceof Error ? crashError.message : String(crashError)}`,
         });
         failureHeld = true;
       }

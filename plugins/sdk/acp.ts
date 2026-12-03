@@ -719,6 +719,8 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       writeError(entry.id, JSONRPC_INTERNAL_ERROR, answer.error);
     } else writeResult(entry.id, { stopReason: answer.stopReason });
   };
+  /** 「本条未被处理」提示句（回执 error 档的未消费件——条件句并写留队 / 未入队两形） */
+  const UNPROCESSED_HINT = '（本条未被处理——若仍留在会话队列，将随下一条输入一并处理；勿自动重发）';
   /** 燃尽同式应答（持有失败在场取其 stopReason / errorMessage；length → max_tokens 成功回执） */
   const exhaustedAnswerOf = (sessionId: string, fallbackError: string): PromptAnswer => {
     const held = heldFailure.get(sessionId);
@@ -793,11 +795,15 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       // **已消费**件（持有失败是 length → max_tokens 成功回执——截断的是确已处理它的那段 run）；未消费件
       // 恒答「run 异常终止」错误档（落码冷读二轮：首版对未消费件也取燃尽式——给从未处理的输入发了
       // max_tokens，与本批自定的「未处理件不得收成功回执」相悖）
+      const reason = settled.message ?? '提交失败';
       answerPrompt(
         entry!,
         heldFailure.has(sessionId) && wasConsumed
           ? exhaustedAnswerOf(sessionId, 'run 异常终止')
-          : { error: `run 异常终止：${settled.message ?? '提交失败'}` },
+          : {
+              // 未消费件附条件句：面无从区分「起跑即抛、未入队」与「run 中途崩溃、件仍留队」（落码冷读三轮）
+              error: wasConsumed ? `run 异常终止：${reason}` : `run 异常终止：${reason}${UNPROCESSED_HINT}`,
+            },
       );
       return;
     }

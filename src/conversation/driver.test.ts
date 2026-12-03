@@ -891,7 +891,7 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
     const seq = liveTypes(live);
     expect(seq.slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
     expect(live.filter((e) => e.type === 'agent_end')).toEqual([
-      { type: 'agent_end', status: 'failed', errorMessage: 'run 崩溃：崩溃注入', durationMs: expect.any(Number) },
+      { type: 'agent_end', status: 'failed', errorMessage: '对话意外中断：崩溃注入', durationMs: expect.any(Number) },
     ]);
     expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
     // durable turn 安全网同蒙：崩溃时悬开的 turn 由合成 agent_end 当场闭合（不等下次装载的 closer 合成）
@@ -911,13 +911,13 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
       expect.objectContaining({
         type: 'agent_end',
         status: 'failed',
-        errorMessage: 'run 崩溃：脚本耗尽（第 2 次调用无终值）',
+        errorMessage: '对话意外中断：脚本耗尽（第 2 次调用无终值）',
       }),
     ]);
     expect(live.filter((e) => e.type === 'retry_wait_end').map((e) => e.outcome)).toEqual(['resumed', 'exhausted']);
   });
 
-  it('崩溃逃逸通则·零误发：completed / aborted / 不可重试首败三路径零合成 agent_end（「run 崩溃：」前缀零命中、agent_end 恰一枚）', async () => {
+  it('崩溃逃逸通则·零误发：completed / aborted / 不可重试首败三路径零合成 agent_end（「对话意外中断：」前缀零命中、agent_end 恰一枚）', async () => {
     const completed = makeDriver({ scripts: [assistant({ content: [{ type: 'text', text: '好' }] })] });
     await expect(completed.driver.submit('q')).resolves.toMatchObject({ status: 'completed' });
     const aborted = makeDriver({ scripts: [assistant({ stopReason: 'aborted', content: [] })] });
@@ -930,7 +930,7 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
         'agent_end 恰一枚',
       ).toHaveLength(1);
       expect(
-        rig.live.some((e) => e.type === 'agent_end' && (e.errorMessage ?? '').startsWith('run 崩溃：')),
+        rig.live.some((e) => e.type === 'agent_end' && (e.errorMessage ?? '').startsWith('对话意外中断：')),
         '零合成补发',
       ).toBe(false);
     }
@@ -985,7 +985,7 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
     expect(liveTypes(live).slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
     const ends = live.filter((e) => e.type === 'agent_end');
     expect(ends).toHaveLength(1);
-    expect(ends[0]).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('run 崩溃：') });
+    expect(ends[0]).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('对话意外中断：') });
     expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
     // 写链已断：悬开的 turn 无 turn/end 可落（诚实——不伪造 durable 终态）；隔离告警留痕
     expect(types(driver)).not.toContain('turn/end');
@@ -1005,13 +1005,15 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
       expect.objectContaining({
         type: 'agent_end',
         status: 'failed',
-        errorMessage: expect.stringContaining('run 崩溃：'),
+        errorMessage: expect.stringContaining('对话意外中断：'),
       }),
     ]);
     expect(done.live.filter((e) => e.type === 'retry_wait_end')).toEqual([
       { type: 'retry_wait_end', outcome: 'exhausted' },
     ]);
     // 形二：length 收场（turn_end 不闭 turn——闭 turn 延到 agent_end）、agent_end(failed) 的 durable 腿
+    //   注：此形悬开的 turn 不再试落 turn/end（写链已断）——由下次装载的 closer 合成为 interrupted 而非
+    //   error（durable 诚实：崩溃后的闭合时点确属中断）；落码冷读三轮登记。
     //   抛错——活体腿收齐 agent_end(failed)，并补发 exhausted（⚠ 持有档翻终态）
     const held = makeDriver({
       session: circuitBrokenSession('turn/end'),
@@ -1057,7 +1059,7 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
       expect.objectContaining({
         type: 'agent_end',
         status: 'failed',
-        errorMessage: 'run 崩溃：脚本耗尽（第 2 次调用无终值）',
+        errorMessage: '对话意外中断：脚本耗尽（第 2 次调用无终值）',
       }),
     ]);
     expect(live.filter((e) => e.type === 'retry_wait_end')).toEqual([{ type: 'retry_wait_end', outcome: 'exhausted' }]);
@@ -1081,6 +1083,57 @@ describe('ConversationDriver 重试窗口活体事件（E-1 落码批）', () =>
     expect(enterRunBody).toMatch(
       /onEvent: \(event: AgentEvent\): void => \{\s*observer\(event\);\s*this\.onLiveEvent\(event\);\s*\},/,
     );
+  });
+
+  it('非 failed 终态的 durable 腿抛错 → 活体腿仍收到该 agent_end（落码冷读三轮锁缺口：补发条件收窄到 failed 即饿死 completed 形）', async () => {
+    // 零元素 toolUse 批终止（批内一致 terminate 空真）→ loop 在 turn_end 之前 break → agent_end(completed)
+    // 时 turn 仍悬开 → durable 腿落 turn/end 撞熔断；活体腿须照收 completed，零收口信号（非失败）
+    const { driver, live } = makeDriver({
+      session: circuitBrokenSession('turn/end'),
+      scripts: [assistant({ stopReason: 'toolUse', content: [] })],
+    });
+    await expect(driver.submit('q')).rejects.toThrow('写链熔断');
+    expect(live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'completed' }),
+    ]);
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toHaveLength(0);
+  });
+
+  it('aborted 终态之后零叠发 exhausted（落码冷读三轮锁缺口：持有旗按「非 completed」置位即误发）', async () => {
+    const { driver, live } = makeDriver({ scripts: [assistant({ stopReason: 'aborted', content: [] })] });
+    await expect(driver.submit('q')).resolves.toMatchObject({ status: 'aborted' });
+    expect(live.filter((e) => e.type === 'agent_end')).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'aborted' }),
+    ]);
+    expect(live.filter((e) => e.type === 'retry_wait_end')).toHaveLength(0);
+  });
+
+  it('隔离活体腿兜住异步拒绝（落码冷读三轮锁缺口：去 .catch 即 unhandledRejection——宿主崩溃编舞 exit(1) 连坐面）', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const warns: string[] = [];
+    try {
+      // 首段崩溃（StreamFn 违约同步抛）→ 两枚补偿事件（合成 agent_end + exhausted）各发一次隔离活体腿；
+      // 外部汇恒返拒绝的 promise（异步腿）
+      const { driver } = makeDriver({
+        streamFn: () => {
+          throw new Error('崩溃注入');
+        },
+        onEvent: () => Promise.reject(new Error('async sink boom')),
+        warn: (message) => void warns.push(message),
+      });
+      await expect(driver.submit('q')).rejects.toThrow('崩溃注入'); // 原异常不被遮蔽
+      await new Promise((resolve) => setImmediate(resolve)); // 拒绝的回调排队一拍
+      expect(unhandled).toEqual([]); // 异步拒绝全被兜住
+      expect(
+        warns.filter((line) => line.includes('异步腿异常（已隔离）') && line.includes('async sink boom')),
+      ).toHaveLength(2);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 

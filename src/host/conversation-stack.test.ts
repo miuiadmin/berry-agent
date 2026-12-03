@@ -5065,7 +5065,7 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     expect(types.slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
     const ends = events.filter((e) => e.type === 'agent_end');
     expect(ends).toEqual([
-      expect.objectContaining({ type: 'agent_end', status: 'failed', errorMessage: 'run 崩溃：pre-step boom' }),
+      expect.objectContaining({ type: 'agent_end', status: 'failed', errorMessage: '对话意外中断：pre-step boom' }),
     ]);
     expect(events.filter((e) => e.type === 'retry_wait_end')).toEqual([
       { type: 'retry_wait_end', outcome: 'exhausted' },
@@ -5108,7 +5108,7 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     const events = backend.envelopes.map((env) => env.event as AgentEvent);
     const ends = events.filter((e) => e.type === 'agent_end') as Array<{ status: string; errorMessage?: string }>;
     expect(ends.map((e) => e.status)).toEqual(['failed', 'failed']);
-    expect(ends.some((e) => (e.errorMessage ?? '').startsWith('run 崩溃：'))).toBe(false); // 零合成补发
+    expect(ends.some((e) => (e.errorMessage ?? '').startsWith('对话意外中断：'))).toBe(false); // 零合成补发
     expect(ends[1]!.errorMessage ?? '').toContain('LLM_MODEL_NOT_FOUND');
     expect(events.filter((e) => e.type === 'retry_wait_end').map((e) => (e as { outcome: string }).outcome)).toEqual([
       'resumed',
