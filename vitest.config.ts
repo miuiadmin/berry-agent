@@ -61,6 +61,8 @@ export default defineConfig({
             'tools/check-topology.test.mjs',
             'tools/check-vocab.test.mjs',
             'tools/install-scripts.test.mjs',
+            // CLI 入口守卫单源件行为腿 + 静态锁（2026-12-03 工具脚本入口守卫单源化批）
+            'tools/invoked-directly.test.mjs',
             'tools/release.test.mjs',
             'tools/soak-verdict.test.mjs',
           ],

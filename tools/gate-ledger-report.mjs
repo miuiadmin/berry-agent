@@ -39,12 +39,13 @@
  * 参数错 exit 2（usage 码，与门禁语义无关）、台账读失败 exit 1、正常复算
  * （含「从零起计、尚无数据」态）exit 0。零依赖（Node 内置）、不联网、Node≥18。
  */
+import { invokedDirectly } from './invoked-directly.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // 门禁名单单一真源：直接 import 采集端 GATES 派生（对抗审查 2026-11-10 修复——
 // 原先本件自持一份 GATE_NAMES 常量、靠人工同步，属无校验的双写漂移面）。
-// import 不触发采集端主流程（其入口守卫按 argv[1] 判主模块）。
+// import 不触发采集端主流程（其入口守卫 invokedDirectly 判主模块）。
 import { GATES } from './gate-ledger.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -327,6 +328,6 @@ function main() {
 }
 
 // 主模块才跑主流程；纯函数 export 供自测/后续复盘脚本 import（import 时不产出报告）
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (invokedDirectly(import.meta.url)) {
   main();
 }

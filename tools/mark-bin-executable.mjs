@@ -23,8 +23,8 @@
  * 变化（shasum 变、文件内容不变——发布契约 4 的树对照只比内容，不受影响）。
  */
 import { chmodSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** 仓根（脚本位置上一级；自举测试经 env 指到夹具根——check-mock-targets 同式） */
 const REPO_ROOT = process.env.MARK_BIN_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
@@ -91,30 +91,18 @@ export function markBinExecutable(root = REPO_ROOT) {
   return marked;
 }
 
-/**
- * 是否被直接执行（argv[1] 是本文件）。两侧各取 realpath 再比：
- * - argv[1] 只被 Node 绝对化、不解析符号链接，而 import.meta.url 通常（缺省）
- *   是 realpath——按字面比时，经符号链接路径（macOS 的 /tmp、链接目录、链接
- *   脚本）调用会静默跳过：退出码 0、不加位、无任何信号；
- * - 反过来 `--preserve-symlinks-main` 下 import.meta.url 不取 realpath——所以
- *   本模块一侧也显式取 realpath，两种模式下两侧都落到同一真身。
- * 本模块文件必在——它的 realpath 取不到即抛（响亮）；argv[1] 取不到 realpath
- * （如入口脚本已不存在）则不是直接执行本模块。Windows 盘符大小写不敏感。
- */
-function invokedDirectly() {
-  if (process.argv[1] === undefined) return false;
-  const self = realpathSync(fileURLToPath(import.meta.url));
-  try {
-    const invoked = realpathSync(process.argv[1]);
-    return process.platform === 'win32' ? invoked.toLowerCase() === self.toLowerCase() : invoked === self;
-  } catch {
-    return false;
-  }
-}
-
 /* ---------------- CLI 面（build 链尾步消费——自举测试走纯函数导入 / env 指根 spawn） ---------------- */
 
-if (invokedDirectly()) {
+// CLI 入口守卫单源（2026-12-03 工具脚本入口守卫单源化批）——守卫形不变（两侧各取 realpath），
+// 实现迁 tools/invoked-directly.mjs 与其余带 CLI 面的工具脚本共用
+// CLI 入口守卫单源件：按本件**真身**路径动态引入（2026-12-03 工具脚本入口守卫单源化批）——
+// `--preserve-symlinks-main` 下经符号链接路径调用时 import.meta.url 是链接路径，静态相对 import
+// 会按链接所在目录解析而找不到守卫件；本件此前零相对 import、两种模式下都能执行，单源化不引入
+// 新的加载失败形（已有相对 import 的工具脚本用静态 import——该调用形对它们本就不可加载）
+const { invokedDirectly } = await import(
+  pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), 'invoked-directly.mjs')).href
+);
+if (invokedDirectly(import.meta.url)) {
   const marked = markBinExecutable();
   console.log(`[bin-exec] ${marked.length > 0 ? marked.map((target) => `${target} → 0755`).join('，') : '本包无 bin'}`);
 }

@@ -47,10 +47,10 @@
  * 不是门禁语义的红。
  * 零依赖（Node 内置）、不联网、Node≥18。台账文件 .gates-hits.jsonl 需 gitignore。
  */
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** 台账落点：仓根 .gates-hits.jsonl（与 coverage 同位的本地审计数据，不入公开史）。 */
@@ -369,6 +369,13 @@ async function main() {
 }
 
 // 主模块才跑主流程；解析函数 export 供自测/复算脚本 import（import 时不跑门禁）
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// CLI 入口守卫单源件：按本件**真身**路径动态引入（2026-12-03 工具脚本入口守卫单源化批）——
+// `--preserve-symlinks-main` 下经符号链接路径调用时 import.meta.url 是链接路径，静态相对 import
+// 会按链接所在目录解析而找不到守卫件；本件此前零相对 import、两种模式下都能执行，单源化不引入
+// 新的加载失败形（已有相对 import 的工具脚本用静态 import——该调用形对它们本就不可加载）
+const { invokedDirectly } = await import(
+  pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), 'invoked-directly.mjs')).href
+);
+if (invokedDirectly(import.meta.url)) {
   await main();
 }
