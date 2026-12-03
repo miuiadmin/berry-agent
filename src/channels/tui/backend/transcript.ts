@@ -6,11 +6,13 @@
  *   形 2026-09-06 冷读注记对齐）；`tool_execution_*` 是执行层锚点正文零渲染
  *   （状态面消费归 TuiBackend）；
  * - **思考前缀行**（批 10i R1）：流式槽渲染 = 思考行前缀 + doc 行——折叠单行
- *   标签（缺省，省 scrollback）/ 展开体两档，ctrl+t 会话级开关；定稿换装时
+ *   标签（缺省，省 scrollback）/ 展开体两档，`thinking.toggle`（Wave 8 R154 起缺省
+ *   leader 和弦 ctrl+x t）会话级开关；定稿换装时
  *   思考行升位独立 thinking 块（同函数两渲染——冻结跳行不漂移）；
  * - **工具卡定稿形**（批 10i R4）：toolCall 入在飞账不落行（直播路在飞期零
  *   正文行），toolResult 按 toolCallId 配对落三态卡（✓/✗/⏹——中止走
- *   details 结构化标记）；折叠 = 卡头 + 尾 5 行预览（ctrl+o 会话级展开）；
+ *   details 结构化标记）；折叠 = 卡头 + 尾 5 行预览（`tools.toggle-expand` 会话级
+ *   展开——Wave 8 R154 起缺省 leader 和弦 ctrl+x o）；
  *   投影走查毕的在飞孤儿兜底 ⚙ 简行、配对到达撤销——两路收敛同形；
  * - **组窗两族**（07 §4.1 V-3 注⑩ 符号册 exec 折叠组词条 + 探索组卡批
  *   词条——R4 到达即落在 exec/探索两族翻档）：exec（bash）与探索（read/
@@ -1603,7 +1605,7 @@ function physicalRowsOf(plain: string, columns: number): number {
  * 多 tailCap）。R32 起尾窗帽按**物理行**选带（自尾累高至越帽止——非越宽行高恒 1，
  * 与行数帽全等、契约维持）；越宽行（整行仅 URL 不预折）整行入带不可再切。legs：
  * - thinking 腿：行数走 thinkingRowCount 算术；startRow 落思考区内才渲染
- *   （折叠档 = 标签单行便宜；展开档 opt-in 走原渲染函数——ctrl+t 罕见路径，
+ *   （折叠档 = 标签单行便宜；展开档 opt-in 走原渲染函数——ctrl+x t 罕见路径，
  *   仍经 renderThinkingStyledLines 保字节同源）；
  * - doc 腿：doc.rowsFor 装配行集（块级缓存承接 + D4 尾块增量折叠）自
  *   docStart = startRow − thinkingRows 起逐行 docRowToStyledLine 直转
@@ -2522,13 +2524,13 @@ export class LiveTranscript {
     }
   }
 
-  /** 思考块会话级开关（批 10i ctrl+t——翻转 + 已落账块改写，呈现侧 repaint 收口） */
+  /** 思考块会话级开关（批 10i ctrl+t → Wave 8 R154 起缺省 leader 和弦 ctrl+x t——翻转 + 已落账块改写，呈现侧 repaint 收口） */
   toggleThinking(): void {
     this.thinkingExpanded = !this.thinkingExpanded;
     this.rewriteExpandedFlags();
   }
 
-  /** 工具卡会话级开关（ctrl+o 批 10i——R113 起语义翻为相对各卡种缺省翻转）——同律 */
+  /** 工具卡会话级开关（批 10i ctrl+o → Wave 8 R154 起缺省 leader 和弦 ctrl+x o——R113 起语义翻为相对各卡种缺省翻转）——同律 */
   toggleToolCards(): void {
     this.toolCardsExpanded = !this.toolCardsExpanded;
     this.rewriteExpandedFlags();

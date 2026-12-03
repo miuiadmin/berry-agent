@@ -1386,6 +1386,105 @@ describe('runTuiEntry 装配序', () => {
     expect(await t2.entry).toBe(0);
   });
 
+  // ── Wave 8 R154 ⑥ 真装配锁：ctrl+o 真绑定单键 = global.copy-response → backend
+  // dispatchCommandShortcut('/copy') → dispatchAnchored → lastResponse 注入 →
+  // TuiBackend.writeClipboard 四装配面（c 分支同链异入口——单键路不经 onLeaderBranch）──
+  it('ctrl+o 真装配（R154 ⑥）：一轮完成后 ctrl+o → /copy dispatch → io 收 OSC 52 序列（修前红：ctrl+o 为工具卡展开零复制）', async () => {
+    vi.stubEnv('SSH_TTY', '/dev/pts/9'); // 同上锁：强制终端介导腿形（OSC 52 落 io）
+    try {
+      const t = await rigEntry(rigDir('entry-copy-o-data-'), rigDir('entry-copy-o-ws-'));
+      t.io.send('hi\r');
+      await until(() => stripAnsi(t.io.output).includes('ok'));
+      await tick();
+      t.io.output = '';
+      t.io.send('\x0f'); // ctrl+o——复制最近一条回复
+      await until(() => t.io.output.includes(`\x1b]52;c;${Buffer.from('ok', 'utf8').toString('base64')}\x07`));
+      t.io.send('\x04');
+      expect(await t.entry).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // ── Wave 8 R160 三段式回执真装配锁：settings.json 坏覆盖 → 启动首画后 warn 回执含
+  // 事实句 + 配置路径（真实 settings.json 路径）+ 下一步 /help（修前红：只有 detail）──
+  it('键位拒载回执三段式（R160）：坏覆盖启动 warn 含「settings.json」路径与「/help」指路（修前红：仅 detail 一段）', async () => {
+    const dataDir = rigDir('entry-kbreject-data-');
+    // 可打印保留形坏覆盖（thinking.toggle → 裸 q）：registry 五形拒载 → 装配位呈报
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ keybindings: { 'thinking.toggle': 'q' } }));
+    const t = await rigEntry(dataDir, rigDir('entry-kbreject-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('键位覆盖未生效'));
+    const receipt = stripAnsi(t.io.output);
+    const compact = receipt.replace(/\s+/g, '');
+    expect(receipt).toContain('键位覆盖未生效：'); // ① 事实
+    // ② 配置路径与 ③ 下一步（按终端 80 列硬折行——Linux `/tmp/...` 短路径会把 `/help 查看键位册` 折断跨行，剥空白比对）
+    expect(compact).toContain(join(dataDir, 'settings.json'));
+    expect(compact).toContain('/help查看键位册'); // ③ 下一步（/keymap 本体未落——不指路未落地命令）
+    expect(compact).not.toContain('/keymap');
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
+  // ── 乙 N5 真装配锁：和弦域外拒载 detail 已自带「请改为单键（如 ctrl+q）」出路句，
+  // 外层 keybindingRejectionNote 只缀「/help 查看键位册」半句（不叠「或改为未占用的键」）；
+  // 其余四形拒载（unknown-action / not-overridable / printable-reserved / conflict）维持原尾零变 ──
+  it('乙 N5 和弦域外拒载回执省通用尾、其余四形零变（修前红：域外和弦叠出「请改为单键…或改为未占用的键」双出路）', async () => {
+    // ① 和弦域外形（editor.undo → ctrl+x u）：detail 带「请改为单键」→ 只缀「/help 查看键位册」
+    const outDir = rigDir('entry-n5-out-data-');
+    writeFileSync(join(outDir, 'settings.json'), JSON.stringify({ keybindings: { 'editor.undo': 'ctrl+x u' } }));
+    const outRig = await rigEntry(outDir, rigDir('entry-n5-out-ws-'));
+    await until(() => stripAnsi(outRig.io.output).includes('键位覆盖未生效'));
+    const outCompact = stripAnsi(outRig.io.output).replace(/\s+/g, '');
+    expect(outCompact).toContain('键位覆盖未生效：'); // ① 事实
+    expect(outCompact).toContain('请改为单键'); // detail 自带出路
+    expect(outCompact).toContain(join(outDir, 'settings.json')); // ② 位置
+    expect(outCompact).toContain('/help查看键位册'); // ③ 下一步半句仍在
+    expect(outCompact).not.toContain('或改为未占用的键'); // 修前红：通用尾不成立却照拼
+    outRig.io.send('\x04');
+    expect(await outRig.entry).toBe(0);
+
+    // ② 其余四形（unknown-action / not-overridable / printable-reserved / conflict）：通用尾零变
+    const fourDir = rigDir('entry-n5-four-data-');
+    writeFileSync(
+      join(fourDir, 'settings.json'),
+      JSON.stringify({
+        keybindings: {
+          'no.such': 'f9',
+          'global.quit': 'f9',
+          'thinking.toggle': 'q',
+          'global.open-warnings': 'ctrl+c',
+        },
+      }),
+    );
+    const fourRig = await rigEntry(fourDir, rigDir('entry-n5-four-ws-'));
+    await until(() => stripAnsi(fourRig.io.output).split('键位覆盖未生效：').length - 1 >= 4);
+    const fourCompact = stripAnsi(fourRig.io.output).replace(/\s+/g, '');
+    expect(fourCompact.split('键位覆盖未生效：').length - 1).toBe(4);
+    expect(fourCompact.split('或改为未占用的键').length - 1).toBe(4); // 四形每条仍保原通用尾
+    fourRig.io.send('\x04');
+    expect(await fourRig.entry).toBe(0);
+  });
+
+  // ── Wave 8 泳道 1 首轮冷读清偿（07 篇 L253 落码注①「受理面 = 派发面」）真装配锁：
+  // 用户把和弦绑到本装配无处理器的在域动作（global.open-warnings——处理器随警告面批
+  // 次落地）：注册表按域受理（非五形拒载）、路由按「柄缺席不劫键」剔除——剔除不得
+  // 静默：启动首画后 warn 点名「待派发柄缺席、未生效」（修前：静默剔除零呈报）──
+  it('和弦待派发柄缺席呈报（L253 落码注①）：settings.json 给 open-warnings 绑和弦 → 启动 warn 点名「待派发柄缺席、未生效」（修前：受理后静默剔除）', async () => {
+    const dataDir = rigDir('entry-chordabsent-data-');
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({ keybindings: { 'global.open-warnings': 'ctrl+x w' } }),
+    );
+    const t = await rigEntry(dataDir, rigDir('entry-chordabsent-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('待派发柄缺席'));
+    const receipt = stripAnsi(t.io.output);
+    expect(receipt).toContain('ctrl+x w'); // 和弦名在场
+    expect(receipt).toContain('未生效');
+    expect(receipt).not.toContain('键位覆盖未生效'); // 非五形拒载——不混入拒载回执句族
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
   // ── /copy 整轮回复复制真装配锁（挖掘 36 轮批 [2]——ASM-1 反制：
   // lastResponse 注入 + leader c 分支 + dispatchAnchored + TUI
   // writeClipboard 四装配面任一拆线则本测红——单测假注入绿不可代） ──
@@ -2887,12 +2986,14 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     expect(source.split('hit.eventsRef === events && hit.length === events.length').length - 1).toBe(1);
   });
 
-  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引', () => {
+  it('词法锁（D3——sourcesRejectedNote 句族收编同形）：键位拒载报文单源 keybindingRejectionNote 双消费位同引（R160 起携配置路径第二参）', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     // 句面字面量唯单源位（helper 体内）——修前双站手拼两拷贝，漂移无门
     expect(source.split('键位覆盖未生效：').length - 1).toBe(1);
     // 双消费位（/debug settingsWarnings 列 + 启动首画 notify warn）皆走单源
-    expect(source.split('keybindingRejectionNote(rejection)').length - 1).toBe(2);
+    expect(source.split('keybindingRejectionNote(rejection, ').length - 1).toBe(2);
+    // R160 三段式的后两段（配置路径 + /help 指路）只在 helper 体内拼装（不指路未落地的 /keymap）
+    expect(source.split('的 keybindings 键；/help 查看键位册').length - 1).toBe(1);
   });
 
   // B4（2026-10-05 ZCode TUI 对标批——07 §4.1 定形注「leader 分支复用命令
@@ -2909,6 +3010,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 占用呈报接线：leaderArmBlockedNotice 消费恰一处（零占用零呈现——
     // 非拒载四形闭集内成员，独立 warn 位）
     expect(source.split('backend.leaderArmBlockedNotice').length - 1).toBe(1);
+  });
+
+  it('词法锁（L253 落码注①——和弦待派发柄缺席呈报接线）：chordHandleAbsentNotices 消费恰一处（零缺席零呈现——非五形拒载闭集成员，独立 warn 位）', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('backend.chordHandleAbsentNotices').length - 1).toBe(1);
   });
 
   it('todoFor 折叠 memo 双因子行为锁（词法锁外的行为半边）：命中路同引用不重折 + 尾追加长度增长即失效重折', async () => {

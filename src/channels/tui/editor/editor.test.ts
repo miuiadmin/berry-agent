@@ -11,7 +11,7 @@ import { Editor, type EditorSubmitOptions } from './editor.js';
 /** 键事件便捷构造 */
 function key(
   k: string,
-  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; phase?: 'press' | 'repeat' | 'release' } = {},
+  mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean; phase?: 'press' | 'repeat' | 'release' } = {},
 ): {
   kind: 'key';
   key: string;
@@ -27,7 +27,7 @@ function key(
     ctrl: mods.ctrl ?? false,
     alt: mods.alt ?? false,
     shift: mods.shift ?? false,
-    meta: false,
+    meta: mods.meta ?? false,
     phase: mods.phase ?? 'press',
   };
 }
@@ -1475,5 +1475,110 @@ describe('Wave 3a 冷读清偿回归锁（Editor：甲 M4 recordCurrentDraftToHi
     ed.handleEvent(key('up'));
     expect(ed.isBashMode()).toBe(true);
     expect(ed.getEffectiveExpandedText()).toBe('!ls -la');
+  });
+});
+
+/* ---------------- Wave 8 键位契约泳道 1：R155 编辑器族别名补齐款（07 §4.1 L253 R155 翻档批注） ---------------- */
+
+describe('Wave 8 R155：ctrl+p 多行稿翻史 / 视觉行上移 + 编辑器族键集别名补齐款', () => {
+  /** 多行召回条目在稿（两条史目：新 = 多行、旧 = 单行），光标归末 */
+  function multiLineRecalled(): Editor {
+    const editor = new Editor();
+    editor.handleEvent(text('旧条目'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(text('第一行\n第二行\n第三行'));
+    editor.handleEvent(key('enter'));
+    editor.handleEvent(key('up')); // 空稿 ↑ → 召回多行条目（光标归末行行尾）
+    expect(editor.getText()).toBe('第一行\n第二行\n第三行');
+    return editor;
+  }
+
+  it('多行稿：文本末 / 逻辑行首（∧ 文本 = 上次召回条目）ctrl+p 翻史（R55 导航闸）；非首行内部 ctrl+p → 视觉行上移', () => {
+    const multi = '第一行\n第二行\n第三行';
+    const editor = multiLineRecalled(); // 稿 = multi、光标 (2,3)、lastRecalledText = multi
+    // 文本末 ∧ = 上次召回 → ctrl+p 翻史到旧条目
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.getText()).toBe('旧条目');
+    editor.handleEvent(key('n', { ctrl: true })); // ctrl+n 翻回多行条目（光标归末）
+    expect(editor.getText()).toBe(multi);
+    expect(editor.model.getCursor()).toEqual({ line: 2, col: 3 });
+    // 移进内部（非文本首末）→ 闸关：ctrl+p 是视觉行上移
+    editor.handleEvent(key('left')); // (2,2)
+    editor.handleEvent(key('p', { ctrl: true })); // 第三行 → 第二行（同列）
+    expect(editor.model.getCursor()).toEqual({ line: 1, col: 2 });
+    editor.handleEvent(key('p', { ctrl: true })); // 第二行 → 第一行
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 2 });
+    expect(editor.getText()).toBe(multi); // 两步都是移动非翻史
+    // 首行内部（非逻辑行首）ctrl+p：R55 首视觉行再按落文本首（非翻史——光标不在 (0,0)）
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.model.getCursor()).toEqual({ line: 0, col: 0 });
+    expect(editor.getText()).toBe(multi);
+    // 逻辑行首 (0,0) ∧ 文本 = 上次召回 → ctrl+p 翻史到旧条目
+    editor.handleEvent(key('p', { ctrl: true }));
+    expect(editor.getText()).toBe('旧条目');
+  });
+
+  it('别名补齐款：meta+left / meta+right 行首尾；ctrl+h / shift+backspace 删字符（含 legacy 0x08 ^H 真字节链）', () => {
+    const editor = new Editor();
+    editor.handleEvent(text('abc def'));
+    editor.handleEvent(key('left', { meta: true })); // 行首
+    expect(editor.model.getCursor().col).toBe(0);
+    editor.handleEvent(key('right', { meta: true })); // 行尾
+    expect(editor.model.getCursor().col).toBe(7);
+    editor.handleEvent(key('backspace', { shift: true })); // shift+backspace → 删 'f'
+    expect(editor.getText()).toBe('abc de');
+    editor.handleEvent(key('h', { ctrl: true })); // ctrl+h → 删 'e'
+    expect(editor.getText()).toBe('abc d');
+    // legacy 轨 0x08（^H）真字节链：InputDecoder → key 'h' + ctrl → 退格（修前零绑定丢键）
+    const wired = new Editor();
+    const decoder = new InputDecoder();
+    const feed = (bytes: string): void => {
+      decoder.feed(bytes);
+      for (const ev of decoder.take()) wired.handleEvent(ev);
+    };
+    feed('xy');
+    feed('\x08');
+    expect(wired.getText()).toBe('x');
+  });
+
+  it('别名补齐款：ctrl+backspace / ctrl+shift+backspace / ctrl+alt+h 删前词；ctrl+delete / ctrl+shift+delete 删后词；shift+delete 删后字；meta+backspace 删至行首', () => {
+    const cases: Array<[Parameters<typeof key>[1], string]> = [
+      [{ ctrl: true }, 'ctrl+backspace'],
+      [{ ctrl: true, shift: true }, 'ctrl+shift+backspace'],
+    ];
+    for (const [mods, label] of cases) {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      editor.handleEvent(key('backspace', mods));
+      expect(editor.getText(), label).toBe('one ');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      editor.handleEvent(key('h', { ctrl: true, alt: true }));
+      expect(editor.getText()).toBe('one ');
+    }
+    for (const mods of [{ ctrl: true }, { ctrl: true, shift: true }]) {
+      const editor = new Editor();
+      editor.handleEvent(text('one two'));
+      for (let i = 0; i < 4; i += 1) editor.handleEvent(key('left')); // 光标落 'one ' 之后（词首前）
+      expect(editor.model.getCursor().col).toBe(3);
+      editor.handleEvent(key('delete', mods)); // 删后词 → 间隔空白随 'two' 整词删（模型 deleteWordForward 既有语义）
+      expect(editor.getText()).toBe('one');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('ab'));
+      editor.handleEvent(key('home'));
+      editor.handleEvent(key('delete', { shift: true })); // 删后字 'a'
+      expect(editor.getText()).toBe('b');
+    }
+    {
+      const editor = new Editor();
+      editor.handleEvent(text('abc def'));
+      for (let i = 0; i < 3; i += 1) editor.handleEvent(key('left')); // 光标落 'def' 前
+      editor.handleEvent(key('backspace', { meta: true })); // 删至行首 → 'abc ' 整段
+      expect(editor.getText()).toBe('def');
+    }
   });
 });

@@ -24,14 +24,15 @@
  *   （codex tui/src/exec_cell/compact.rs:109-111）；**展开态 = codex detailed
  *   单元格形**（R28 批注——transcript.rs:27-35）：不画 `•` 卡头，命令行 `$ `
  *   accent 起头（提示符位——输入件提示符同键）、续行 4 空格缩进、逻辑行全量
- *   （展开 = 全量律——被帽的命令详情 ctrl+o 可见，Generic 折叠控件由此诚实）。
+ *   （展开 = 全量律——被帽的命令详情 ctrl+x o 可见，Generic 折叠控件由此诚实）。
  * - **通用工具卡头**（UX 五问题批①）：终态符号 + 工具名（平前景——界面美化
  *   役批② 名不被 dim 淹没）+ 参数简述（dim）。**非内建工具**（名含 `__` 或插件
  *   注册名——R17 之二 / exec-diff-026）：参数简述 = 紧凑 JSON 值（dim）、呈现位
  *   `__` 转写 `.`（数据面不动）、放不下时调用行独立折到 `  └ ` 续行槽（codex
  *   tui/src/history_cell/mcp.rs:181-231 同构）。
  *
- * 卡体两档：缺省**折叠**，ctrl+o 会话级展开（全量行、正常亮度）。exec 族卡体
+ * 卡体两档：缺省**折叠**，`tools.toggle-expand`（Wave 8 R154 起缺省 leader 和弦
+ * ctrl+x o）会话级展开（全量行、正常亮度）。exec 族卡体
  * = **exec 输出窗**（R28 折叠形 / R17 之一——exec-diff-005 P0 / exec-diff-050）：
  * 折叠态 = 输出**尾 3 屏行** DIM（首行槽 `  └ `、续行槽 4 空格、逐行叠 DIM 且
  * 保留 SGR 原色——游程源 = 铸卡位 cardBodyStyledOf 的 bodyRuns 单源）、超宽行
@@ -285,8 +286,15 @@ export interface ToolCardView {
    * ——③ 卡体首行状态行在折叠态退役、在展开态以结果行回归）；折叠态零消费。
    */
   readonly durationMs?: number;
-  /** 展开键提示（tools.toggle-expand 键名——预览省略行文案随册） */
-  readonly toggleHint: string;
+  /**
+   * 展开键提示（`tools.toggle-expand` 键名——预览省略行文案随册；keyText(动作id) 动态取）。
+   * 三态可区分（07 篇 L253 落码注⑥——Wave 8 R152 ① 显式解绑后的显示消费位）：
+   * 非空 = 键名；**空串 = 已解绑**（`[]` 后 keyText 返空串——提示段整段不出，不得
+   * 回退册缺省键名：键已不工作）；**缺席 = 未注入**（直调面 / 回看器复用零注入——
+   * 回退册缺省首键，ACTION_CATALOG 单源）。修前空串即回退册缺省（显式解绑后仍示
+   * 「ctrl+x o 展开」）、缺席则出「undefined 展开」。
+   */
+  readonly toggleHint?: string;
   /** 插件渲染腿载荷（07 §4.1 钉位注——缺席 = 宿主缺省卡体） */
   readonly renderInput?: ToolCardRenderInput;
   /**
@@ -362,9 +370,13 @@ export function toolDisplayName(name: string): string {
   return toolFaceZh(name).replaceAll('__', '.');
 }
 
-/** 展开键提示（键位册 tools.toggle-expand——注入值随册；空回退取册缺省键，ACTION_CATALOG 单源不写死） */
-function expandHintOf(toggleHint: string): string {
-  if (toggleHint !== '') return toggleHint;
+/**
+ * 展开键提示（键位册 `tools.toggle-expand`——三态单源，ToolCardView.toggleHint 注）：
+ * 非空 = 注入键名原样；空串 = 已解绑 → 返空（调用位提示段整段不出）；缺席 = 未注入
+ * → 回退取册缺省首键（ACTION_CATALOG 单源不写死——直调面零回归）。
+ */
+function expandHintOf(toggleHint: string | undefined): string {
+  if (toggleHint !== undefined) return toggleHint;
   return ACTION_CATALOG.find((action) => action.id === 'tools.toggle-expand')?.keys[0] ?? '';
 }
 
@@ -476,7 +488,7 @@ export function cardBodyStyledOf(text: string): StyledCardBody {
 /**
  * diff 档卡体存账行帽（挖掘 48 轮件 A——07 §4.1 翻档）：edit patch 体行帽
  * 2000 分立（头 1000 + 省略标记 + 尾 1000），cardBodyOf 主位与三同律位维持
- * 帽 200。动因 = 超帽 patch 中段在存账层永久不可见（ctrl+o 展开只渲染帽内
+ * 帽 200。动因 = 超帽 patch 中段在存账层永久不可见（ctrl+x o 展开只渲染帽内
  * 存账行——/diff 副屏虽全量，主屏滚动回看审不到中段）；2000 档宽松 10 倍
  * （审阅价值面）同时保住行集内存与帧面有界（诚实降级维持标记措辞单源）。
  */
@@ -871,7 +883,7 @@ function renderExecHeader(card: ToolCardView, columns: number, statusColor: Colo
   if (card.expanded) {
     // 展开态 = codex detailed 单元格形（R28 批注——transcript.rs:27-35）：不画 `•` 卡头，
     // 命令行 `$ ` accent 起头（首行预算让位 2 列）、续行 4 空格缩进、逻辑行全量
-    // （展开 = 全量律——被帽的命令详情 ctrl+o 可见）；命令词法高亮保留
+    // （展开 = 全量律——被帽的命令详情 ctrl+x o 可见）；命令词法高亮保留
     const headCommand = truncateToWidth(logical[0]!, Math.max(1, columns - EXEC_PROMPT_PREFIX.length));
     const headPlain = `${EXEC_PROMPT_PREFIX}${headCommand}`;
     const headRuns: StyleRun[] = [
@@ -1267,8 +1279,8 @@ function slotWindowRow(text: string, runs: readonly StyleRun[] | null, initial: 
  *   4 空格、dimWholeRow 整行叠 DIM 保 SGR 原色）；超宽行尾省略号裁切
  *   （capStyledLine——不得无省略号硬截），被裁切行计入隐藏数（compact.rs:20-38
  *   ——隐藏 = 输出行数 − 尾行数 + 尾行中被裁切数）；隐藏数 > 0 → 省略行
- *   `+N 行（<键> 展开）`（4 空格槽 dim；键 = toggleHint 随键位册注入、空回退册
- *   缺省 expandHintOf）；否则命令详情被帽（commandHidden）→ Generic 折叠控件
+ *   `+N 行（<键> 展开）`（4 空格槽 dim；键 = toggleHint 三态经 expandHintOf——
+ *   缺席回退册缺省、已解绑只出 `+N 行`）；否则命令详情被帽（commandHidden）→ Generic 折叠控件
  *   `+ Show details`（codex command_disclosure：OutputLines 标签优先于 Generic）。
  *   空输出（零输出行）→ `  └ (no output)` dim。
  * - **展开态** = 全量窗行正常亮度：超宽行词边界折行（wrapTextSegments——
@@ -1280,7 +1292,7 @@ function renderExecWindow(
   bodyRuns: readonly (readonly StyleRun[] | null)[] | undefined,
   columns: number,
   expanded: boolean,
-  toggleHint: string,
+  toggleHint: string | undefined,
   commandHidden: boolean,
 ): StyledLine[] {
   // 行分诊（索引对齐 body / bodyRuns）；尾换行伪空行剥除（恰一个——正文空行保留）；
@@ -1348,14 +1360,22 @@ function renderExecWindow(
 /**
  * 折叠预览中段截断窗（UX 五问题批⑤）：超总帽行集 → 头 2 + 省略行 + 尾 2
  * （总帽 CARD_PREVIEW_LINES = 5——修前尾滑窗只见尾）。省略行提示展开真键位
- * （toggleHint 随册——空回退册首缺省 ctrl+o），dim 收口；行宽帽自持（体行已
+ * （toggleHint 三态——缺席回退册首缺省、空串已解绑只出计数），dim 收口；行宽帽自持（体行已
  * 折行/截断入窗、省略行按 columns 截——直调面〔窄宽测试〕无外层 choke 亦不越帽）。
  */
-function previewWindow(lines: readonly StyledLine[], toggleHint: string, columns: number): readonly StyledLine[] {
+function previewWindow(
+  lines: readonly StyledLine[],
+  toggleHint: string | undefined,
+  columns: number,
+): readonly StyledLine[] {
   if (lines.length <= CARD_PREVIEW_LINES) return lines;
   const dropped = lines.length - (CARD_PREVIEW_LINES - 1); // 头 2 + 尾 2 之外的省略行数
   const hint = expandHintOf(toggleHint);
-  const marker = truncateToWidth(`  ⋯（已省 ${dropped} 行——${hint} 展开）`, Math.max(0, columns));
+  // L253 落码注⑥：已解绑（空串）只出计数——不嵌空键名段「—— 展开」（修前恒插值）
+  const marker = truncateToWidth(
+    hint === '' ? `  ⋯（已省 ${dropped} 行）` : `  ⋯（已省 ${dropped} 行——${hint} 展开）`,
+    Math.max(0, columns),
+  );
   return [
     ...lines.slice(0, 2),
     ...(marker === '' ? [] : [{ plain: marker, runs: [{ start: 0, end: marker.length, style: DIM_STYLE }] }]),
@@ -1444,7 +1464,7 @@ const DIFF_SHOW_DETAILS_TEXT = '+ 显示详情';
 function previewGenericPluginLines(
   lines: readonly StyledLine[],
   isMcp: boolean,
-  toggleHint: string,
+  toggleHint: string | undefined,
   columns: number,
 ): StyledLine[] {
   if (lines.length <= DETAIL_PREVIEW_LINES) return lines.map(dimWholeRow);

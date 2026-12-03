@@ -779,6 +779,21 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     view.render(narrow, { row: 0, col: 0, width: 10, height: 6 });
     expect(readRow(narrow, 0, 10)).toBe('回搜：al');
   });
+
+  it('乙 N4（07 篇 L253 落码注⑥勘正）：注入 keyText 返回空串（editor.submit: []）→ 省键名段只出「esc 取消」、不回退「enter 采编」（修前红）', () => {
+    const model = new EditorModel();
+    const view = new EditorView(model, { keyText: () => '' });
+    view.setFocused(true);
+    model.addToHistory('alpha');
+    model.beginHistorySearch();
+    model.updateSearchQuery('al');
+    const grid = new CellGrid(50, 8);
+    view.render(grid, { row: 0, col: 0, width: 50, height: 6 });
+    const row0 = readRow(grid, 0, 50);
+    expect(row0).toBe('回搜：al  esc 取消'); // 修前红：'回搜：al  enter 采编 · esc 取消'
+    expect(row0).not.toContain('enter 采编');
+    expect(row0).not.toContain('采编');
+  });
 });
 
 describe('EditorView 提及着色（R63——只对插件/技能类提及着 accent，文件提及不着，宽字素邻接不漂移）', () => {

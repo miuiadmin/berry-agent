@@ -178,8 +178,11 @@ export class EditorView implements Renderable {
    * 示 dim 禁用文案、› 降档、隐光标）
    */
   private disabledText: string | null = null;
-  /** 键位名显示面（R56 ② 搜索行键位提示 keyText 单源——backend 注入 keymap.keyText） */
-  private readonly keyText: (actionId: string) => string;
+  /**
+   * 键位名显示面（R56 ② 搜索行键位提示 keyText 单源——Editor 装配恒注入 keymap.keyText；
+   * 缺席 = 裸构直调面零回归兜底 `'enter'`；注入后直认返回值，空串 = 已解绑不回退）
+   */
+  private readonly keyText: ((actionId: string) => string) | undefined;
 
   constructor(
     private readonly model: EditorModel,
@@ -200,8 +203,8 @@ export class EditorView implements Renderable {
     this.minPresentedLines = Math.max(1, options.minPresentedLines ?? MIN_PRESENTED_LINES);
     this.padRows = Math.max(0, options.padRows ?? EDITOR_PAD_ROWS);
     this.placeholderText = options.placeholder === undefined ? EMPTY_PLACEHOLDER_TEXT : options.placeholder;
-    // 键位名单源（R56 ②）：缺省空串（裸构零提示——底铬 viewer 行无键位册注入）
-    this.keyText = options.keyText ?? (() => '');
+    // 键位名单源（R56 ② + L253 落码注⑥勘正）：保留注入在场性区分裸构与显式解绑空串
+    this.keyText = options.keyText;
   }
 
   /**
@@ -415,15 +418,12 @@ export class EditorView implements Renderable {
     if (search.status === 'none') {
       writeTextClamped(buffer, region.row, afterQuery, '（未找到）', rightEdge, this.searchPromptStyle);
     } else if (search.status === 'match') {
-      const submitKey = this.keyText('editor.submit') || 'enter';
-      writeTextClamped(
-        buffer,
-        region.row,
-        afterQuery,
-        `  ${submitKey} 采编 · esc 取消`,
-        rightEdge,
-        this.searchHintStyle,
-      );
+      // 07 篇 L253 落码注⑥勘正（乙 N4）：注入 keyText 返回空串（editor.submit: []）时
+      // 不回退硬编码 'enter'——省去「<键> 采编 · 」段，只保留「esc 取消」；未注入裸构仍
+      // 沿用 'enter' 保持直调面零回归
+      const submitKey = this.keyText !== undefined ? this.keyText('editor.submit') : 'enter';
+      const hintText = submitKey !== '' ? `  ${submitKey} 采编 · esc 取消` : '  esc 取消';
+      writeTextClamped(buffer, region.row, afterQuery, hintText, rightEdge, this.searchHintStyle);
     }
   }
 

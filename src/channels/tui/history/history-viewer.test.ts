@@ -1370,3 +1370,50 @@ describe('R183 回看器 Esc 二态、选择态键位、书签恢复、页脚分
     expect(notices).toEqual(['没有可编辑的早先消息']);
   });
 });
+
+describe('HistoryViewer 只读副屏显示消费位（07 篇 L253 落码注⑥勘正——乙 N3）', () => {
+  it('乙 N3：回看器帧内思考标签与工具卡省略行均不含「展开」提示段及册缺省键名（修前红：未注入 keyText 回退册缺省 ctrl+x t / ctrl+x o）', () => {
+    const messages: AgentMessage[] = [
+      userMsg('问一下'),
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '先想一下' },
+          { type: 'toolCall', id: 'tc-n3', name: 'bash', arguments: { command: 'ls' } },
+        ],
+        usage,
+        stopReason: 'toolUse',
+        timestamp: 2,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'tc-n3',
+        toolName: 'bash',
+        content: [
+          {
+            type: 'text',
+            text: 'Exit code: 0\n--- stdout ---\n' + Array.from({ length: 8 }, (_, i) => `输出${i + 1}`).join('\n'),
+          },
+        ],
+        isError: false,
+        timestamp: 3,
+      },
+      assistantMsg('答复正文'),
+    ];
+    const viewer = new HistoryViewer({
+      sessionId: SESSION,
+      messages,
+      columns: 80,
+      onExit: () => {},
+    });
+    const grid = new CellGrid(80, 24);
+    viewer.render(grid, { row: 0, col: 0, width: 80, height: 24 });
+    const body = Array.from({ length: 22 }, (_, i) => readRow(grid, i + 1, 79)).join('\n');
+    expect(body).toContain('思考'); // 思考标签在场
+    expect(body).toContain('先想一下'); // 思考内容预览照出
+    expect(body).toContain('+5 行'); // 工具卡省略行在场（8 − 3 = 5）
+    expect(body).not.toContain('展开'); // 修前红：思考标签与工具卡省略行均带「（ctrl+x t/o 展开）」
+    expect(body).not.toContain('ctrl+x t');
+    expect(body).not.toContain('ctrl+x o');
+  });
+});

@@ -19,9 +19,10 @@
  * ThemeName），TUI 主入口装配消费（缺席 = auto 由 tui-entry 定缺省——本件
  * 零行为耦合，只存取与值域校验）。
  *
- * 第四键 `keybindings?`（批 10k——07 §4.1 R5）：TUI 键位用户覆盖（动作
- * id → 键串）。本面只做形校验（对象 + string→string），语义校验（未知
- * 动作/不可覆盖/冲突）归 Keymap fail-loud 呈报——见 HostSettings 头注。
+ * 第四键 `keybindings?`（批 10k——07 §4.1 R5；Wave 8 R152 ① 值形放宽）：TUI 键位
+ * 用户覆盖（动作 id → 键串或键串数组）。本面只做形校验（对象 + 条目值形经
+ * channels 公开面 keybindingValueProblem 单源判），语义校验（未知动作/不可覆盖/
+ * 畸形键串/冲突）归 Keymap fail-loud 呈报——见 HostSettings 头注。
  *
  * 第五键 `customProviders?`（2026-09-28 模型渠道批 C-1——04 §9 ⑥ 键面扩容
  * ）：自定义模型渠道定义件（id → {name?, protocol, baseUrl, models,
@@ -73,6 +74,7 @@ import {
   ACTIVITY_INDICATOR_VALUES,
   NOTIFY_TRIGGER_VALUES,
   isValidCustomThemeName,
+  keybindingValueProblem,
   type ActivityIndicatorStyle,
   type NotifyTrigger,
   type ThemeSetting,
@@ -103,12 +105,14 @@ export interface HostSettings {
   /** TUI 主题档（批 10g——dark/light/auto；消费位 = tui-entry 装配） */
   readonly theme?: ThemeSetting;
   /**
-   * 键位用户覆盖（R5 批 10k——动作 id → 键串）：值域校验两分——本面只做
-   * **形校验**（对象 + string→string 条目，坏形忽略点名），语义校验（未知
-   * 动作/不可覆盖/畸形键串/冲突）归 Keymap resolveKeybindings fail-loud
-   * （tui-entry 装配位呈报拒载清单）。非敏感件（键位无秘密）。
+   * 键位用户覆盖（R5 批 10k——动作 id → 键串；Wave 8 R152 ① 值形放宽 string |
+   * string[]：数组 = 多键备选〔首键主提示〕、`[]` = 显式解绑）：值域校验两分——
+   * 本面只做**形校验**（对象形 + 条目值形经 channels 公开面 `keybindingValueProblem`
+   * 单源判——与 registry 解析预检同一函数、不双写；坏形丢条点名含配置路径——R160），
+   * 语义校验（未知动作 / 不可覆盖 / 畸形键串 / 可打印保留 / 冲突）归 Keymap
+   * resolveKeybindings fail-loud（tui-entry 装配位呈报拒载清单）。非敏感件（键位无秘密）。
    */
-  readonly keybindings?: Readonly<Record<string, string>>;
+  readonly keybindings?: Readonly<Record<string, string | readonly string[]>>;
   /**
    * 自定义模型渠道定义件（2026-09-28 模型渠道批 C-1——id → 渠道定义）：
    * 非敏感（key 走凭证表绑定行单源）；本面只做条目形校验（坏条目丢该条
@@ -354,7 +358,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     sandboxMode?: SandboxMode;
     approvalPolicy?: ApprovalPolicyMode;
     theme?: ThemeSetting;
-    keybindings?: Readonly<Record<string, string>>;
+    keybindings?: Readonly<Record<string, string | readonly string[]>>;
     customProviders?: Readonly<Record<string, CustomProviderDef>>;
     animations?: boolean;
     notifyTriggers?: readonly NotifyTrigger[];
@@ -390,21 +394,25 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     }
   }
   // keybindings 形校验（本面只做形——语义归 Keymap fail-loud）：非对象忽略整键；
-  // 条目值非字符串丢该条点名（好条目照常生效）
+  // 条目值形放宽 string | string[]（Wave 8 R152 ①——数组 = 多键备选、[] = 显式解绑），
+  // 坏值形丢该条点名；坏值 warn 一律携配置路径（R160 三段式的「配置路径」段——
+  // 事实句在此、下一步指路在装配位 keybindingRejectionNote）。值形判单源 =
+  // channels 公开面 keybindingValueProblem（与 registry 解析预检同一函数——不双写）
   if (keybindings !== undefined) {
     if (typeof keybindings === 'object' && keybindings !== null && !Array.isArray(keybindings)) {
-      const pairs: Array<[string, string]> = [];
+      const pairs: Array<[string, string | readonly string[]]> = [];
       for (const [action, keys] of Object.entries(keybindings)) {
-        if (typeof keys === 'string') {
-          pairs.push([action, keys]);
+        const problem = keybindingValueProblem(keys);
+        if (problem === undefined) {
+          pairs.push([action, keys as string | readonly string[]]);
         } else {
-          warn(`配置键 keybindings.${action} 值非字符串——丢该条`);
+          warn(`配置键 keybindings.${action} 值非字符串或键串数组（${problem}）——丢该条（${path}）`);
         }
       }
       // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 4 轮清偿）：保留自有键 '__proto__' 交给 Keymap 统一 fail-loud
       settings.keybindings = Object.fromEntries(pairs);
     } else {
-      warn('配置键 keybindings 须为对象（动作 id → 键串）——忽略该键');
+      warn(`配置键 keybindings 须为对象（动作 id → 键串或键串数组）——忽略该键（${path}）`);
     }
   }
   // customProviders 条目级校验（keybindings 先例同形——丢条点名不殃及全键）：
