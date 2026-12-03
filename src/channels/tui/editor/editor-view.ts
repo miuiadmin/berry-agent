@@ -21,11 +21,15 @@
  * - 长行折行（词边界软折 + 超宽词字素硬折——2026-12-02 R30 翻档）的视觉行视口
  *   ——光标恒可视（渲染时滚动夹取）；折点悬挂空白只落 region 内（越右界裁剪）
  *   、悬挂位光标列钳 region 末格；
- * - 滚动指示按 `maxHeight` 在场与否分档（R69——07 篇 L211 翻档注 / 设计稿 §5.2 R-g）：
- *   `setMaxHeight` 注入声明帽后取**右内衬列单列 dim `↑`／`↓` 无计数**形（对位 codex
- *   chat_composer.rs:5038-5056：写在正文区右侧恒空的内衬列，不遮挡正文列、底色带
- *   连续）；声明帽缺席（inline 主屏现状）维持既有 ` ↑ N 更多 ` 全形 / `↑N` 紧凑
- *   overlay（R-1 右缘 1 列在内容不足时让位，故内衬列非恒在——窄宽无内衬列即不写）；
+ * - 滚动指示 = 右内衬列单列 dim `↑`／`↓` 无计数（R69——07 篇 L211 翻档注 / 设计稿
+ *   §5.2 R-g；对位 codex chat_composer.rs:5038-5056：写在正文区右侧恒空的内衬列，
+ *   不遮挡正文列、底色带连续）：**门 = 上方 / 下方有隐藏行时画**（ berry 口径
+ *   ——owned 声明帽下与 inline 夹态同律，不系于「声明帽是否在场」；五勘②显式闭合）；
+ *   ` ↑ N 更多 ` 全形与 `↑N` 紧凑 overlay 形自 R69 落码批退役。内衬列 = R-1
+ *   右缘恒空 1 列（内容不足时让位，故非恒在——宽 ≤ 3 无内衬列即不写）；内衬格
+ *   已被可见字符占用时该行不画（内容胜出）；
+ * - 夹态边界（R69 勘正③）：只吃垫行（region 高落在内容行数与自然高之间）时不
+ *   滚动不画指示——垫让路承五件批分档；仅 region 高 < 内容行数才进内部滚动；
  * - IME 预编辑段以下划线样式呈现于光标处（不并入正文——正文归模型提交路）；
  * - **R56 回搜呈现两件**（07 §4.1 L276）：match 态正文命中段 inverse + bold
  *   （codex REVERSED | BOLD——history_search.rs:428-444）、搜索行 query 后缀
@@ -33,21 +37,21 @@
  * - 聚焦时本帧光标声明（宽字素首列——显示列算术保证不落半字）。
  */
 import type { CellBuffer, Region, Renderable } from '../../engine/index.js';
-import { ellipsize, graphemeWidth, splitGraphemes, stringWidth, tabStopAdvance } from '../../engine/index.js';
+import { ellipsize, graphemeWidth, splitGraphemes, tabStopAdvance } from '../../engine/index.js';
 import { prefixDisplayWidth, segmentDisplayWidth } from './visual-lines.js';
 import { EDITOR_CONTENT_START_COLUMN, type EditorModel } from './editor-model.js';
 import { EDITOR_PAD_ROWS, MIN_PRESENTED_LINES, presentedLineCount } from './height-cap.js';
 import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import type { CellStyle } from '../../engine/index.js';
 import { DIM_STYLE } from '../../engine/index.js';
-import { CURSOR_MARK, moreHint } from '../panels/panel-chrome.js';
+import { CURSOR_MARK } from '../panels/panel-chrome.js';
 
 /** 提示符前缀占列宽（`› `——首行前缀与续行缩进同宽 2，折行算术对称） */
 const PREFIX_WIDTH = EDITOR_CONTENT_START_COLUMN; // R121：提示符宽兼 tab 停靠起列（模型 / 视图单源）
 
 /**
  * 右缘恒空列（R-1——Codex 样式复刻批：输入行右缘 1 列不落字——长行近缘呼吸
- * 位；与 user 块折行宽 −3 同口径〔前缀 2 + 右缘 1〕）
+ * 位；与 user 块折行宽 −3 同口径〔前缀 2 + 右缘 1〕；R69 起兼作滚动指示内衬列）
  */
 const RIGHT_PAD = 1;
 
@@ -57,7 +61,7 @@ const RIGHT_PAD = 1;
  */
 const EMPTY_PLACEHOLDER_TEXT = '输入消息…';
 
-/** 最大可视行数缺省（backend 构造期注入帽公式同值 max(5, rows*0.3)——pi 同形；装配层启动快照注入已撤〔第六轮批〕） */
+/** 最大可视行数缺省（pi 同形；生产装配 inline 取 `editorHeightCapForMode(rows, 'inline')` = Infinity——无显式帽；有限值留测试固定帽与 owned 声明帽） */
 const DEFAULT_MAX_VISIBLE_LINES = 8;
 
 /**
@@ -67,15 +71,18 @@ export class EditorView implements Renderable {
   private focused = false;
   /** 视口首行（视觉行下标——render 时对光标夹取自愈） */
   private scrollOffset = 0;
-  /** 最大可视行数（resize 随动可变——批 10k 遗漏修：装配层按新几何 setMaxVisibleLines） */
+  /**
+   * 最大可视行数（resize 随动可变——批 10k 遗漏修：装配层按新几何 setMaxVisibleLines）。
+   * inline 主屏自 R69 落码批喂 `Infinity`（`editorHeightCapForMode(rows, 'inline')`——
+   * 无显式帽）：量高 / `contentRows()` / render 决议高三处同式 `min(·, cap)` 对
+   * `Infinity` 退化直通无 NaN；实得高由固定区牺牲梯末位硬夹决定（fixed-budget.ts）。
+   */
   private maxVisibleLines: number;
   /**
-   * 声明高帽在场位（R69）：null = 无显式帽（inline 主屏现状——滚动指示维持既有 overlay
-   * 计数形）；非 null = `SurfaceOptions.maxHeight` 在场（owned——呈现帽同步夹至该值、
-   * 滚动指示改右内衬列单列 dim `↑`／`↓` 无计数）。帽随几何重算仍归 `setMaxVisibleLines`
-   * 单源——置 null 只回「声明帽缺席」，不改呈现帽现值。
+   * 上次渲染的内容视口高（R69——翻页步幅供数：`Editor.pageSize` 取本值，帽非有限
+   * 时步幅仍有限且 = 实得可见行；未渲染过为 0 由调用方退有限缺省）。
    */
-  private declaredMaxHeight: number | null = null;
+  private lastVisibleRows = 0;
   /** 上次呈现行数（迟滞带决策输入——R3 批 10j） */
   private lastShownLines = 0;
   /** 呈现最小高（缺省规范值 3——五件批 A+B；底铬瞬时输入行显式 1 回归旧几何） */
@@ -84,6 +91,11 @@ export class EditorView implements Renderable {
   private padRows: number;
   /** 上次量高的裸内容视觉行数（contentRows() 夹帽导出的底数——分配梯经 contentRows() 间接取帽内值、renderFixed 从不直读本字段〔sweep23-件1 口径，挖 24 勘正原「梯输入」断言〕） */
   private lastContentRows = 0;
+  /**
+   * 上次量高的回搜行数（0 / 1——R69 九勘①②：contentRows() 计入回搜行的加数，兼作
+   * 末位硬夹下界取 2 的判据位；measure 回写、searchRows() 透出）
+   */
+  private lastSearchRows = 0;
   /**
    * › 提示符聚焦态样式（恒 bold 默认前景——2026-10-10 Codex 样式复刻批 R-6：
    * accent 着色退役该位，bold 即边界感；底色在场时携 bg 合成形 setTheme 重建）
@@ -120,7 +132,7 @@ export class EditorView implements Renderable {
    */
   private sensitive = false;
 
-  /** 滚动指示 overlay 样式（dim；底色在场时携 bg 维持带连续——覆盖写不凿洞） */
+  /** 右内衬列滚动指示样式（dim；底色在场时携 bg 维持带连续——覆盖写不凿洞） */
   private indicatorStyle: Readonly<CellStyle> = DIM_STYLE;
   /** 预编辑段样式（下划线——组字挂起提示；底色在场时携 bg 合成） */
   private preeditStyle: Readonly<CellStyle> = Object.freeze({ underline: true });
@@ -237,7 +249,7 @@ export class EditorView implements Renderable {
     this.sensitive = on;
   }
 
-  /** 帽随几何重设（批 10k 遗漏修——同值早退不重置迟滞带账） */
+  /** 帽随几何重设（批 10k 遗漏修——同值早退不重置迟滞带账；`Infinity === Infinity` 同值早退照常成立） */
   setMaxVisibleLines(cap: number): void {
     const next = Math.max(1, cap);
     if (next === this.maxVisibleLines) return;
@@ -245,21 +257,24 @@ export class EditorView implements Renderable {
   }
 
   /**
-   * 声明高帽注入（R69——对位 `SurfaceView.setMaxHeight` 契约的编辑器侧消费位）：
-   * - 非 null：`maxHeight` 在场（owned——`editorHeightCapForMode(rows, 'owned')` 值）→
-   *   呈现帽同步夹至该值（与 `setMaxVisibleLines` 同源同效果）且内部滚动指示切换为
-   *   右内衬列单列 dim `↑`／`↓` 无计数（codex chat_composer.rs:5038-5056）；
-   * - null：声明帽缺席（inline）→ 呈现帽维持现值（帽随几何归 `setMaxVisibleLines`
-   *   单源）、指示维持既有 overlay 计数形——inline 主屏逐字节等价的构造位。
-   * 非有限正数按 `Math.max(1, floor)` 钳制；`Infinity` 视同缺席（无显式帽）。
+   * 声明高帽注入（R69——对位 `SurfaceView.setMaxHeight` 契约的编辑器侧消费位；
+   * owned 接线位）：非 null 且有限 → 呈现帽同步夹至该值（与 `setMaxVisibleLines`
+   * 同源同效果）；null 或非有限（`Infinity` 视同缺席——inline 无显式帽）→ 置回
+   * 「声明帽缺席」、呈现帽维持现值（帽随几何归 `setMaxVisibleLines` 单源）。
+   * 滚动指示形**不**系于本位（R69 落码批）：一律右内衬列单列 dim `↑`／`↓`，门 =
+   * 上方 / 下方有隐藏行。
    */
   setMaxHeight(maxHeight: number | null): void {
-    if (maxHeight === null || !Number.isFinite(maxHeight)) {
-      this.declaredMaxHeight = null;
-      return;
-    }
-    this.declaredMaxHeight = Math.max(1, Math.floor(maxHeight));
-    this.setMaxVisibleLines(this.declaredMaxHeight);
+    if (maxHeight === null || !Number.isFinite(maxHeight)) return;
+    this.setMaxVisibleLines(Math.max(1, Math.floor(maxHeight)));
+  }
+
+  /**
+   * 上次渲染的内容视口高（R69——翻页步幅供数；未渲染过 0）。render 每帧回写
+   * `innerH`（region 高扣回搜行与上下垫后的内容区行数——夹态即实得可见行）。
+   */
+  visibleRows(): number {
+    return this.lastVisibleRows;
   }
 
   /**
@@ -333,8 +348,9 @@ export class EditorView implements Renderable {
    * 五件批 A+B——呈现行数最小高 3 钳底〔内容不足 3 铺空行至 3〕、上下空行
    * 垫各 1 共 +2〔帽外叠加——与上方任务状态行/下方面板族的视觉呼吸垫〕；
    * 量高即分配承诺——不超卖）。
-   * 回搜态 +1（挖掘 31 轮 [3]）：搜索行另起 contentRows 口径之外（分配梯
-   * 只辖正文——contentRows 不含搜索行，量高承诺由本处 +1 兑现）。
+   * 回搜态 +1（挖掘 31 轮 [3]）：搜索行在呈现最小高铺垫之外另起一行；自 R69 九勘①
+   * 起 contentRows 同计回搜行（分配梯「内容行数」= 帽内视觉行数 + 回搜行——量高含
+   * 而内容行数不含曾令 8 行稿加回搜行入 12 行屏分配 8 行不判夹态、视图却隐首行画 ↑）。
    */
   measure(width: number): number {
     this.model.setLayoutWidth(innerWidth(width));
@@ -343,25 +359,41 @@ export class EditorView implements Renderable {
     const shown = presentedLineCount(count, this.maxVisibleLines, this.lastShownLines, this.minPresentedLines);
     this.lastShownLines = shown;
     const searchRows = this.model.getHistorySearch() !== null ? 1 : 0;
+    this.lastSearchRows = searchRows;
     return shown + this.padRows + searchRows;
   }
 
   /**
-   * 上次量高的帽内内容行数（裸视觉行数夹呈现帽——无垫；fixed-budget 梯
-   * 「收缩至内容高」目标位与最小必保段预留共用单源）。sweep23-件1：超帽
-   * 部分本就不可呈现（编辑器内部滚动）——裸值会令垫行借「内容行硬地板」
-   * 地位永不退让（极小视口长稿形量高钳位不咬合、固定区超屏触发 MainScreen
-   * 陈货守卫整段不写），故此处夹帽后供数。
+   * 上次量高的帽内内容行数（**帽内视觉行数 + 回搜行**——R69 九勘①单源供数：无垫；
+   * fixed-budget 梯「收缩至内容高」制度位下界、末位硬夹夹态判据、编辑器保底槽
+   * 〔恒满高族帽式与弹层余量式〕三处同取——禁只补前两处：短稿 + 回搜 + 弹层形下
+   * 保底槽若不含回搜行，弹层多占一行、编辑器实得行全被回搜行吃掉、内容视口 0 行）。
+   * sweep23-件1：超帽部分本就不可呈现（编辑器内部滚动）——裸值会令垫行借「内容行
+   * 硬地板」地位永不退让（极小视口长稿形量高钳位不咬合、固定区超屏触发 MainScreen
+   * 陈货守卫整段不写），故视觉行数夹帽后供数（回搜行在帽外——帽只辖正文）。inline
+   * 无显式帽（R69）下帽 = Infinity——本值即裸视觉行数 + 回搜行。
    */
   contentRows(): number {
-    return Math.min(this.lastContentRows, this.maxVisibleLines);
+    return Math.min(this.lastContentRows, this.maxVisibleLines) + this.lastSearchRows;
   }
 
-  /** 落位渲染：铺底染色块 → 回搜行（搜索态） → 空行垫分档 → 提示符/视口行 → 滚动指示 overlay → 光标声明 */
+  /**
+   * 上次量高的回搜行数（0 / 1——R69 九勘②：回搜行在场时末位硬夹下界取 2 的判据位，
+   * 编排层 layoutFixed 透传 `allocateFixedBudget.editorSearchRows`；内容行数本身已经
+   * contentRows 单源，本读面不参与余量与保底槽算术）。未量高过为 0。
+   */
+  searchRows(): number {
+    return this.lastSearchRows;
+  }
+
+  /** 落位渲染：铺底染色块 → 回搜行（搜索态） → 空行垫分档 → 提示符/视口行 → 右内衬滚动指示 → 光标声明 */
   render(buffer: CellBuffer, region: Region): void {
     const innerW = innerWidth(region.width);
     this.model.setLayoutWidth(innerW);
-    if (region.height <= 0 || innerW <= 0) return; // 内容格都容不下——防御位（w ≤ 2）
+    if (region.height <= 0 || innerW <= 0) {
+      this.lastVisibleRows = 0; // 防御早退——无内容区
+      return; // 内容格都容不下——防御位（w ≤ 2）
+    }
 
     // 回搜行占位（挖掘 31 轮 [3]）：搜索态顶行另起一行，正文整体下移
     const search = this.model.getHistorySearch();
@@ -382,6 +414,8 @@ export class EditorView implements Renderable {
     const topPad = pads >= 1 ? 1 : 0;
     const bottomPad = pads >= 2 ? 1 : 0;
     const innerH = region.height - searchPad - topPad - bottomPad; // 内容区视口高
+    // 翻页步幅供数（R69）：内容视口高回写——Editor.pageSize 取本值（帽非有限时步幅仍有限）
+    this.lastVisibleRows = innerH;
     // 视口夹取自愈：光标恒可视（滚出上方提顶 / 滚出下方沉底）
     this.scrollOffset = clampScroll(this.scrollOffset, cursorVL, innerH, map.length);
 
@@ -567,38 +601,17 @@ export class EditorView implements Renderable {
     }
   }
 
-  /* ---------------- 滚动指示 overlay（框退役——写首/末内容行右端；声明帽缺席形） ---------------- */
+  /* ---------------- 滚动指示（右内衬列——R69：单列 dim ↑/↓ 无计数） ---------------- */
 
+  /**
+   * 滚动指示入口：上方 / 下方有隐藏行时在首 / 末**内容行**右内衬列画 `↑`／`↓`。
+   * 门 = 隐藏行在场（不系于声明帽——owned 声明帽下与 inline 夹态同律）；
+   * 只吃垫档（region 高 ≥ 内容行数）`above` / `below` 恒 0 即不画——夹态边界的
+   * 渲染侧对偶。
+   */
   private drawIndicators(buffer: CellBuffer, region: Region, totalLines: number, innerH: number, rowOff: number): void {
     const above = this.scrollOffset;
     const below = totalLines - this.scrollOffset - innerH;
-    // 声明帽在场（R69 owned）：右内衬列单列 dim ↑/↓ 无计数——不占正文列
-    if (this.declaredMaxHeight !== null) {
-      this.drawInsetIndicators(buffer, region, above, below, innerH, rowOff);
-      return;
-    }
-    // 首/末**内容行**右端（偏移含回搜行——垫行/搜索行不写指示）
-    if (above > 0) this.writeIndicator(buffer, region.row + rowOff, region, above, '↑');
-    if (below > 0) this.writeIndicator(buffer, region.row + rowOff + innerH - 1, region, below, '↓');
-  }
-
-  /**
-   * 右内衬列滚动指示（R69——codex chat_composer.rs:5038-5056 对位）：顶部有隐藏行 →
-   * 首**内容行**右内衬列 `↑`；底部有隐藏行 → 末内容行右内衬列 `↓`；单列、dim、无计数。
-   * - 内衬列 = region 末列（R-1 右缘恒空 1 列）；宽 ≤ 3 时内容区仅 1 列、右缘让位
-   *   守卫已 waiver 该列（`innerWidth`）——无内衬列即不写，不覆盖单列正文；
-   * - 不遮挡正文列：内衬列已被可见字符占用（组字三段 / 回搜高亮的右界整字截断可达
-   *   末列）时该行不画——内容胜出；空白格（含底色带铺底的空格）可写，带连续不凿洞；
-   * - 视口高 1 且上下皆溢出时两指示同行同列——↓ 后写胜出（codex 同形）。
-   */
-  private drawInsetIndicators(
-    buffer: CellBuffer,
-    region: Region,
-    above: number,
-    below: number,
-    innerH: number,
-    rowOff: number,
-  ): void {
     if (innerH <= 0 || region.width <= PREFIX_WIDTH + RIGHT_PAD) return; // 无内衬列（宽 ≤ 3）
     const col = region.col + region.width - 1;
     const style = this.indicatorStyle;
@@ -606,7 +619,10 @@ export class EditorView implements Renderable {
     if (below > 0) this.writeInsetIndicator(buffer, region.row + rowOff + innerH - 1, col, '↓', style);
   }
 
-  /** 右内衬单格写入（可见字符占用时不覆盖——不遮挡正文列） */
+  /**
+   * 右内衬单格写入（可见字符占用时不覆盖——不遮挡正文列；空白格〔含底色带铺底
+   * 的空格〕可写，带连续不凿洞；视口高 1 且上下皆溢出时两指示同行同列——↓ 后写胜出）。
+   */
   private writeInsetIndicator(
     buffer: CellBuffer,
     row: number,
@@ -617,31 +633,6 @@ export class EditorView implements Renderable {
     const cell = buffer.getCell(row, col);
     if (cell !== null && cell.grapheme !== ' ') return;
     buffer.setCell(row, col, arrow, style);
-  }
-
-  /**
-   * 滚动指示写入（R3 批 10j 起，V-0 注③ 去框化）：` ↑ N 更多 ` 全形右对齐
-   * overlay 首末内容行；指示文本宽超 region = 窄区回退紧凑 ` ↑N` 右端——
-   * 按视口宽度阈值取形不再依框形。词面走 panel-chrome moreHint 单源（界面
-   * 美化役美学注②：溢出指示中文单形「N 更多」全域统一——与副屏/overlay
-   * 同词汇；首尾空格是 editor 右对齐 overlay 的贴缘让位排版位，非词汇面）；
-   * 两形宽度账一律 stringWidth 显示宽重算——「更多」宽 4 ≠ 码位 2。
-   */
-  private writeIndicator(buffer: CellBuffer, row: number, region: Region, count: number, arrow: '↑' | '↓'): void {
-    const full = ` ${moreHint(arrow, count)} `;
-    const fullW = stringWidth(full);
-    if (fullW <= region.width) {
-      buffer.writeText(row, region.col + region.width - fullW, full, this.indicatorStyle);
-      return;
-    }
-    const compact = ` ${arrow}${count}`;
-    const compactW = stringWidth(compact);
-    // 窄窗守卫：紧凑形也放不下（宽 > region 宽）时右对齐起列将为负——
-    // CellGrid 越界写静默吸收前导字符，指示被左移截断贴 region 左缘整行
-    // 盖内容行。放不下不写（与全形路 fullW ≤ region.width 同判式对称）：
-    // 极窄窗内容面本已残缺，溢出提示诚实缺席优于左移残件
-    if (compactW > region.width) return;
-    buffer.writeText(row, region.col + region.width - compactW, compact, this.indicatorStyle);
   }
 
   /* ---------------- 光标声明（聚焦态独占） ---------------- */

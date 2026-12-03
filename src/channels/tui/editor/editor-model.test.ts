@@ -608,6 +608,104 @@ describe('EditorModel 提交与设值', () => {
   });
 });
 
+describe('EditorModel 整替世代（R69 七勘②／八勘③／九勘③／十勘——稿整替即清夹高账的清账信号：计 setText 与快照恢复类〔undo／redo、restoreDraft〕、增量路不计）', () => {
+  it('初值 0；setText 递增（同稿重设亦计——整体设值语义）、undo／redo 快照恢复各递增一次、空栈 no-op 不计', () => {
+    const m = new EditorModel();
+    expect(m.getReplaceGeneration()).toBe(0);
+    m.undo(); // 空栈 no-op——不计
+    m.redo();
+    expect(m.getReplaceGeneration()).toBe(0);
+    m.setText('a\nb\nc');
+    expect(m.getReplaceGeneration()).toBe(1);
+    m.setText('a\nb\nc'); // 同稿重设——仍计
+    expect(m.getReplaceGeneration()).toBe(2);
+    m.insertText('x'); // 增量路——不计（下条快照入 undo 栈供撤销）
+    expect(m.getReplaceGeneration()).toBe(2);
+    m.undo(); // 快照恢复——计
+    expect(m.getReplaceGeneration()).toBe(3);
+    m.redo(); // 快照恢复——计
+    expect(m.getReplaceGeneration()).toBe(4);
+    // 单调不回卷：连续撤销逐次递增（回 'a\nb\nc' → 回空稿快照），空栈后不再计
+    m.undo();
+    expect(m.getReplaceGeneration()).toBe(5);
+    expect(m.getText()).toBe('a\nb\nc');
+    m.undo();
+    expect(m.getReplaceGeneration()).toBe(6);
+    expect(m.getText()).toBe('');
+    m.undo();
+    m.undo();
+    expect(m.getReplaceGeneration()).toBe(6);
+  });
+
+  it('增量路不计数：逐字插入 / 粘贴（含标记化）/ 删改键 / 换行 / 移动 / 词删全不动世代', () => {
+    const m = new EditorModel();
+    m.setText('ab\ncd');
+    const base = m.getReplaceGeneration();
+    m.insertText('Z');
+    m.backspace();
+    m.addNewLine();
+    m.deleteToLineStart();
+    m.insertPaste('pq\nrs');
+    m.moveLeft();
+    m.moveHome();
+    m.deleteWordBackward();
+    m.deleteForward();
+    // 大粘贴走标记化分支——仍是增量路
+    m.insertPaste(Array.from({ length: 30 }, (_, i) => `line-${i}`).join('\n'));
+    expect(m.getReplaceGeneration()).toBe(base);
+  });
+
+  it('【十勘修前红→回归锁】草稿快照恢复 restoreDraft 属整替（切焦与应答窗关闭两路）：有稿恢复与无账清稿（undefined）各递增一次——与 undo／redo 同律', () => {
+    const m = new EditorModel();
+    m.setText('主稿');
+    m.insertText('行'); // 增量路——不动
+    const base = m.getReplaceGeneration();
+    const snapshot = m.snapshotDraft(); // 只读快照——零副作用不计
+    expect(m.getReplaceGeneration()).toBe(base);
+    m.setText('答稿'); // 整替
+    const afterReplace = m.getReplaceGeneration();
+    m.restoreDraft(snapshot); // 应答窗关闭 / 切焦还原——整替（修前红：不计 → 与 afterReplace 同值）
+    expect(m.getReplaceGeneration()).toBe(afterReplace + 1);
+    expect(m.getText()).toBe('主稿行');
+    m.restoreDraft(undefined); // 切焦到无账会话——清稿亦走 restoreDraft（整体换态）
+    expect(m.getReplaceGeneration()).toBe(afterReplace + 2);
+    expect(m.getText()).toBe('');
+  });
+
+  it('【十勘反例锁】不计三类：提交清稿（清空非换稿）/ 历史翻阅召回 / 回搜预览与取消还原（另有键路、稿面可逆）——世代不动', () => {
+    const m = new EditorModel();
+    m.seedHistory(['three', 'two', 'one']);
+    m.setText(''); // 空稿起手（翻阅闸：空稿恒可翻）
+    const base = m.getReplaceGeneration();
+    // 历史翻阅召回（↑ 取史目整体换行集、↓ 越过最新回空）——不计
+    expect(m.navigateHistory(-1)).toBe(true);
+    expect(m.getText()).toBe('three');
+    expect(m.navigateHistory(-1)).toBe(true);
+    expect(m.navigateHistory(1)).toBe(true);
+    expect(m.navigateHistory(1)).toBe(true);
+    expect(m.getText()).toBe('');
+    expect(m.getReplaceGeneration()).toBe(base);
+    // 回搜：开搜 → query 预览史目（整体换行集）→ 步进 → 无命中还原 → 取消还原——全程不计
+    m.beginHistorySearch();
+    m.updateSearchQuery('t'); // 命中预览 three
+    expect(m.getText()).toBe('three');
+    m.searchStep(-1); // → two
+    expect(m.getText()).toBe('two');
+    m.updateSearchQuery('zz'); // 无命中——还原草稿
+    expect(m.getText()).toBe('');
+    m.updateSearchQuery('o'); // 命中 two
+    m.cancelHistorySearch(); // 取消——还原搜索前草稿
+    expect(m.isSearchingHistory()).toBe(false);
+    expect(m.getReplaceGeneration()).toBe(base);
+    // 提交清稿（submit 全清——清空非换稿）——不计
+    m.setText('待提交');
+    const afterSet = m.getReplaceGeneration();
+    expect(m.submit()).toBe('待提交');
+    expect(m.getText()).toBe('');
+    expect(m.getReplaceGeneration()).toBe(afterSet);
+  });
+});
+
 describe('EditorModel IME 预编辑', () => {
   it('挂起段不并入正文、空串清除', () => {
     const m = modelWith('ab');

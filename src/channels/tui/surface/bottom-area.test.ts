@@ -1105,3 +1105,63 @@ describe('BottomArea 首轮冷读甲路清偿回归锁', () => {
     }
   });
 });
+
+/* ============================================================================
+ * 10. PR-B 首轮冷读乙路 F2 回归锁（owned 上方 ask 不误扣下方状态行保留额）
+ * ============================================================================ */
+
+describe('BottomArea PR-B 首轮冷读乙路 F2：owned 上方 ask 的 pendingReserved 门控与槽位归属', () => {
+  const W = 40;
+
+  it('Case 2A：[ask:1, editor:1, status:1] 入 area.height = 1 → 状态行恒保底不消失', () => {
+    const fixed = createFixedLayout(W, [
+      textSeg('ask', 1, 'ask'),
+      textSeg('editor', 1, 'ed'),
+      textSeg('status', 1, 'st'),
+    ]);
+    const plan = new BottomArea({ layout: fixed, options: ownedOptions(2) }).layout({
+      row: 1,
+      col: 0,
+      width: W,
+      height: 1,
+    });
+    expect(plan.status).toEqual({ row: 1, col: 0, width: W, height: 1 }); // 修前红：null（上方 ask 误扣 pendingReserved 吃掉唯一行）
+    expect(plan.placements.map((p) => `${p.segment.id}:${p.region.height}@${p.region.row}`)).toEqual(['status:1@1']);
+  });
+
+  it('Case 2B：[ask:1, v0:3, v1:3, status:1]（v1 替换 composer）入 area.height = 4 → 状态行恒保底', () => {
+    const stack = new ViewStack();
+    const v0 = makeView('inline', 'v0');
+    const v1 = makeView('inline', 'v1');
+    stack.push(v0);
+    stack.push(v1);
+    const fixed = createFixedLayout(W, [
+      textSeg('ask', 1, 'ask'),
+      { id: 'overlay', height: 3, render: (b, r) => v0.render(b, r) },
+      { id: 'overlay', height: 3, render: (b, r) => v1.render(b, r) },
+      textSeg('status', 1, 'st'),
+    ]);
+    const plan = new BottomArea({ layout: fixed, options: ownedOptions(6), stack }).layout({
+      row: 1,
+      col: 0,
+      width: W,
+      height: 4,
+    });
+    expect(plan.status).toEqual({ row: 4, col: 0, width: W, height: 1 }); // 修前红：null（v0 拿满 3 行挤出 status）
+    expect(plan.above).toEqual({ row: 1, col: 0, width: W, height: 3 }); // ask(1) + v0 夹至 2
+    expect(plan.footer).toEqual({ row: 4, col: 0, width: W, height: 1 });
+  });
+
+  it('Case 2C：[ask:1, editor:3] 无 status → 上方 ask 归入 above 槽、不误落入 footer 槽', () => {
+    const fixed = createFixedLayout(W, [textSeg('ask', 1, 'ask'), textSeg('editor', 3, 'ed')]);
+    const plan = new BottomArea({ layout: fixed, options: ownedOptions(10) }).layout({
+      row: 5,
+      col: 0,
+      width: W,
+      height: 4,
+    });
+    expect(plan.above).toEqual({ row: 5, col: 0, width: W, height: 1 }); // 修前红：null（ask 被落进 else → footer）
+    expect(plan.composer).toEqual({ row: 6, col: 0, width: W, height: 3 });
+    expect(plan.footer).toBeNull(); // 修前红：{ row: 5, col: 0, width: 40, height: 1 }
+  });
+});

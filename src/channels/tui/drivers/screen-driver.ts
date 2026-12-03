@@ -3,9 +3,10 @@
  *
  * 四层依赖方向铁律：编排层（`backend/tui-backend.ts`）只认本接口一个面；
  * 组件层（`surface/`）不知道驱动存在；驱动层对转录与底部区一无所知，只消费
- * `FixedLayout` 段列表与 `OverlayContent`。期 1 只有 `InlineDriver` 一个实装
- * （包裹现 `MainScreen` + 自持输入管线 + 两档硬退复原钩 + `AltScreenHost`）；
- * owned 驱动随 B6 落码时共用本面。
+ * `FixedLayout` 段列表与 `OverlayContent`。期 1 两实装：`InlineDriver`（缺省——包裹现
+ * `MainScreen` + 自持输入管线 + 两档硬退复原钩 + `AltScreenHost`）与 `OwnedDriver`
+ * （B6——常驻 `Engine({ screen: 'alt-screen' })` 编舞 + `OwnedRoot` 全屏帧根同屏换根）；
+ * 两驱动共用本面，owned 专属能力以可选成员表达（接口尾段——inline 缺席即零行为）。
  *
  * 接口成员按 TuiBackend 已消费面归纳（设计稿 §14 六族触点）：
  * - 屏幕触点族（`this.screen.*` 14 处）→ `start` / `present` / `appendTransient` /
@@ -53,7 +54,7 @@ export interface ScreenGeometry {
   readonly rows: number;
   /** 是否独占备屏（inline 恒 false；owned 恒 true） */
   readonly ownsScreen: boolean;
-  /** 主屏区鼠标事件是否可达（期 1 两模式恒 false） */
+  /** 主屏区鼠标事件是否可达（inline 恒 false；owned 期 1 主屏态 false、full 视图在场 true——§2.6） */
   readonly mouseReachable: boolean;
 }
 
@@ -128,7 +129,7 @@ export interface InlineDriverOptions {
 }
 
 /**
- * 屏幕驱动统一面（设计稿 §2.3）——编排层唯一消费面。期 1 实装 = `InlineDriver`。
+ * 屏幕驱动统一面（设计稿 §2.3）——编排层唯一消费面。期 1 实装 = `InlineDriver` / `OwnedDriver`。
  */
 export interface ScreenDriver {
   /** 启动：设 raw + 主屏进屏模式串 + 硬退钩武装 + 输入订阅 + 放流 + 主屏清屏 */
@@ -182,7 +183,7 @@ export interface ScreenDriver {
   readonly lifecycle: DriverLifecycle;
   /** 几何与能力快照 */
   readonly geometry: ScreenGeometry;
-  /** 转录交互态（inline 恒 `null`；owned 期 1 离底态非空） */
+  /** 转录交互态（inline 恒 `null`；owned 期 1 离底态非空——全量可见的离底态不带 `footerText`，冷读补充项 l） */
   readonly transcriptInteraction: TranscriptInteraction | null;
   /** 上帧槽写出字节数（inline = `MainScreen.lastSlotFrameBytes`） */
   readonly lastFrameBytes: number;
@@ -190,4 +191,25 @@ export interface ScreenDriver {
   readonly releaseBacklogActive: boolean;
   /** 释放资源（停机清扫——同 `stop()` 幂等） */
   dispose(): void;
+
+  /* ---------------- owned 专属可选成员（B6——inline 实装缺席即零行为，编排层以 `?.` 消费） ---------------- */
+
+  /**
+   * 转录交互层键路由（设计稿 §5.1——owned 全屏独有）：编排层在横幅层之后、层②之前判
+   * `geometry.ownsScreen && stack.size === 0 && transcriptInteraction !== null` 后转交；
+   * 返回 true = 本键归转录（已消费）。接线层先判离底态再转——`TranscriptView.handleScrollKey`
+   * 自身不判态（冷读接线对端 i）。inline 不实现（`transcriptInteraction` 恒 null 恒短路）。
+   */
+  handleTranscriptKey?(ev: InputEvent): boolean;
+  /**
+   * 转录呈现切换（§5.1 ctrl+t 在层③.5 按 `ownsScreen` 分诊——owned = `set_presentation`
+   * `compact ↔ detailed` 各存阅读位并标脏请帧；inline 维持现行 `thinking.toggle` 绑定）。
+   */
+  toggleTranscriptPresentation?(): boolean;
+  /**
+   * 当前会话切换通知（§2.4 多会话——每会话一份 `TranscriptView` 状态与缓存）：编排层
+   * `onRepaint(sessionId, …)` 切焦时先于 `repaint` 调用；owned 据此取用该会话视图并
+   * 在切换时清屏重建（`codex tui.rs:1288-1304` owned 分支）。
+   */
+  selectSession?(sessionId: string): void;
 }

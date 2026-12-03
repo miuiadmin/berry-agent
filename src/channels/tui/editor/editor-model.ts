@@ -239,7 +239,28 @@ export class EditorModel {
   /** 变更通知（订阅面——由持有方装配） */
   onChange: ((text: string) => void) | null = null;
 
+  /**
+   * 整替世代（07 篇 L211 R69 七勘②／八勘③／九勘③／十勘——稿整替即清夹高账的清账信号）：
+   * 草稿被整体替换的离散事件计数——计 `setText` 与**快照恢复类**（undo／redo 快照
+   * 恢复、草稿快照恢复 `restoreDraft`——切焦与应答窗关闭两路；码面三处直接还原状态
+   * 快照、不经 setText，故须各自递增）；增量路（逐字插入、粘贴、删改键）不计数，
+   * 提交清稿（清空非换稿）/ 历史翻阅召回 / 回搜预览与取消还原（另有键路、稿面可逆）
+   * 亦不计（十勘）。编排层（TuiBackend.renderFixed）见世代变即清夹高迟滞账、按新稿
+   * 与新余量重算——迟滞只在预算的连续帧间生效，稿变换不是预算抖动（否则 20 行稿
+   * 夹 9、余量回 10 后整替 15 行稿仍显 9；应答窗内长答稿夹态、关窗恢复长主稿后
+   * 迟滞按答稿夹高少显 1 行同形）。
+   */
+  private replaceGeneration = 0;
+
   /* ---------------- 查询面 ---------------- */
+
+  /**
+   * 整替世代读面（R69 七勘②——编排层 renderFixed 每帧比对：变即清夹高账）。
+   * 单调递增、初值 0；不随 undo／redo 回卷（世代只问「是否发生过整替」）。
+   */
+  getReplaceGeneration(): number {
+    return this.replaceGeneration;
+  }
 
   getText(): string {
     return this.state.lines.join('\n');
@@ -406,6 +427,8 @@ export class EditorModel {
     this.state.cursorLine = this.state.lines.length - 1;
     this.state.cursorCol = last.length;
     this.lastAction = null;
+    // 整替世代递增（R69 七勘②——整替即清夹高账；同稿重设亦计：setText 语义即「整体设值」）
+    this.replaceGeneration += 1;
     this.notify();
   }
 
@@ -461,6 +484,8 @@ export class EditorModel {
    * 换稿期置守卫位让帧式对账让位）。入参型取只读快照形（R37 的
    * EditorDraftSnapshot）——R35 的 captureDraft 产物（EditorState）与 R37 的
    * snapshotDraft 产物皆可回填。
+   * 整替世代递增（R69 十勘——草稿快照恢复属整替：切焦与应答窗关闭两路同样整体
+   * 换稿，与 undo／redo 快照恢复同律；有稿恢复与 undefined 清稿同计——同为整体换态）。
    */
   restoreDraft(snapshot: EditorDraftSnapshot | undefined): void {
     this.exitHistoryBrowsing();
@@ -473,6 +498,7 @@ export class EditorModel {
     this.lastAction = null;
     this.preedit = null; // IME 预编辑不跨会话携带
     this.preferredVisualCol = null;
+    this.replaceGeneration += 1;
     this.notify();
   }
 
@@ -1269,7 +1295,7 @@ export class EditorModel {
 
   /* ---------------- undo / redo ---------------- */
 
-  /** 撤销一步：现态入 redo 栈、恢复最近快照（线性 undo——R25 ⑤） */
+  /** 撤销一步：现态入 redo 栈、恢复最近快照（线性 undo——R25 ⑤）；整替世代递增（R69 七勘②／八勘③——快照恢复与 setText 同计） */
   undo(): void {
     this.exitHistoryBrowsing();
     const snapshot = this.undoStack.undo(this.state);
@@ -1278,6 +1304,7 @@ export class EditorModel {
     this.lastAction = null;
     this.preedit = null;
     this.preferredVisualCol = null;
+    this.replaceGeneration += 1;
     this.notify();
   }
 
@@ -1289,6 +1316,7 @@ export class EditorModel {
    * 重做一步（R25 ⑤——editor.redo 键族的模型原语）：恢复 redo 栈顶快照、
    * 现态回 undo 栈（不清 redo——链上后续重做仍可达）。恢复的占位行**不复挂**
    * 暂存图（57 轮件 3「撤销即解除挂附」律同适用于重做——新增占位零动作）。
+   * 整替世代递增（R69 七勘②／八勘③——快照恢复与 setText 同计）。
    */
   redo(): void {
     this.exitHistoryBrowsing();
@@ -1298,6 +1326,7 @@ export class EditorModel {
     this.lastAction = null;
     this.preedit = null;
     this.preferredVisualCol = null;
+    this.replaceGeneration += 1;
     this.notify();
   }
 

@@ -195,6 +195,12 @@ export class Engine {
   private frameHandle: unknown = null;
   /** 上帧时刻（FPS 帽锚——调度时刻滚；-Infinity = 首帧立即出） */
   private lastFrameAt = Number.NEGATIVE_INFINITY;
+  /**
+   * 上帧写出的差分内容字节数（B6——`ScreenDriver.lastFrameBytes` 的 owned 对偶：
+   * inline = `MainScreen.lastSlotFrameBytes`，owned = 上帧 diff 字节；零写出帧记 0）。
+   * 编排层流式帧字节帽（`streamFrameByteCap`）的判据位——owned 下超帽同样降档纯文本。
+   */
+  private lastFrameBytesWritten = 0;
 
   /** 生命周期态：idle 未启 / running 持屏 / suspended 挂起 / disposed 终退 */
   private state: 'idle' | 'running' | 'suspended' | 'disposed' = 'idle';
@@ -283,6 +289,11 @@ export class Engine {
   /** 当前鼠标在场标志（仅 alt-screen 可为 true；供 OwnedDriver 查状态与 X10 降级闩联动） */
   get isMouseEnabled(): boolean {
     return this.screen === 'alt-screen' && this.mouseActive;
+  }
+
+  /** 上帧写出的差分内容字节数（B6 加法——零写出帧为 0；不含 DECSET 2026 包裹） */
+  get lastFrameBytes(): number {
+    return this.lastFrameBytesWritten;
   }
 
   /**
@@ -385,6 +396,7 @@ export class Engine {
     const region: Region = { row: 0, col: 0, width: this.back.columns, height: this.back.rows };
     this.root.render(this.back, region);
     const content = renderFrameDiff(this.front, this.back);
+    this.lastFrameBytesWritten = content.length; // B6 观测位：零写出帧记 0
     if (content.length === 0) return; // 内容与光标双零才整帧零写出
     // DECSET 2026 同步输出包裹：内容 + 光标同帧原子呈现（不支持的主流外终端
     // 撕裂自担——赌主流不探测）
