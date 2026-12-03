@@ -322,7 +322,9 @@ export interface SdkHelloRequest {
    * 形（一核多观众——daemon 扇出/重订阅）并集保守归并：任一在订流要
    * delta 即推 delta；本位系「本连接」请求位非会话覆写位（03 §10.6 ①
    * 2026-10-04 定形注——重订阅既有 live 账保账不覆写，wire-core 保账位
-   * 执法）；Ended 帧/重放面照常。
+   * 执法）；Ended 帧/重放面照常。HTTP 面一核多流另作逐流实效 noDelta
+   *（2026-12-03 续接与直播数据面勘正批乙：扇出位逐流投影、要增量的流全撤
+   * 后经 setSubscriptionNoDelta 同步核内订阅态——见 plugins/sdk/http.ts）。
    */
   noDelta?: boolean;
 }

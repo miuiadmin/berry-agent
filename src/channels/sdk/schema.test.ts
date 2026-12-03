@@ -172,4 +172,12 @@ describe('B1 decide schema 伴行袋（S-3：schema 层拒三消费位同判）'
     const bad = validateSdkRequest({ verb: 'decide', approvalId: 'a', answer: 'always', suggestionIndex: -1 });
     expect(bad.ok).toBe(false);
   });
+
+  it('原型链键作为 verb 拒收（防普通对象下标绕过 schema 校验——收官复审扫尾批①）', () => {
+    // 修前 SCHEMAS_BY_VERB[verb] 对原型链名查出函数对象，TypeBox Value.Check 直返 true
+    for (const verb of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      const res = validateSdkRequest({ verb, protocolVersion: 1 });
+      expect(res.ok, `verb=${verb}`).toBe(false);
+    }
+  });
 });

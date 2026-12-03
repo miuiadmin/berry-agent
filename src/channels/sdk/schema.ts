@@ -118,7 +118,10 @@ export function validateSdkRequest(value: unknown): { ok: true; value: SdkReques
     return { ok: false, reason: '请求须为 JSON 对象' };
   }
   const verb = (value as { verb?: unknown }).verb;
-  const schema = typeof verb === 'string' ? SCHEMAS_BY_VERB[verb] : undefined;
+  // 查表只认自有键（2026-12-03 收官复审扫尾批①）：普通对象下标会把原型链键
+  //（toString / constructor / __proto__ 等）查成函数——TypeBox Value.Check 遇函数
+  // 形「schema」直返 true，闭集外 verb 即穿透深校验（修前 {verb:'toString'} 得 ok:true）
+  const schema = typeof verb === 'string' && Object.hasOwn(SCHEMAS_BY_VERB, verb) ? SCHEMAS_BY_VERB[verb] : undefined;
   if (schema === undefined) {
     return { ok: false, reason: `请求动词不识别（verb=${String(verb)}——闭集外或缺席）` };
   }

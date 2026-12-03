@@ -125,14 +125,17 @@ function rig(bridgePatch?: Partial<SdkMcpBridge>) {
     ...(bridgePatch ?? {}),
   };
 
+  const logs: string[] = [];
   const face: McpFaceHandle = runMcpFace({
     io: { input, output },
     bridge,
     serverInfo: { name: 'berry-agent', version: 'test' },
+    log: (message) => logs.push(message),
   });
 
   return {
     responses,
+    logs,
     face,
     sessions,
     /** 传输对流（传输面坏死 / 迟到 error 注入的断言面——2026-12-03 存量同类位清偿锁） */
@@ -496,13 +499,16 @@ describe('未知工具与收口', () => {
 });
 
 describe('传输面收口守卫（2026-12-03 存量同类位清偿——03 §10.6 MCP 条同日补注）', () => {
-  it('收口后迟到的 stdin / stdout error 零逃逸（监听保留作 no-op——修前摘光监听即未捕获异常）', async () => {
+  it('收口后迟到的 stdin / stdout error 零逃逸且零重复留痕（监听保留作 no-op——删 if(settled) 守卫即红）', async () => {
     const r = rig();
     await r.ask('ping');
     r.end();
     await expect(r.face.done).resolves.toBe(0);
+    const beforeLogs = r.logs.length;
     expect(() => r.input.emit('error', new Error('late stdin error'))).not.toThrow();
     expect(() => r.output.emit('error', Object.assign(new Error('late write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
+    // 删 onInputError / onOutputError 首行 if (settled) return 守卫时，两路都会再写 log
+    expect(r.logs).toHaveLength(beforeLogs);
   });
 
   it('同 chunk 首行应答写出即同步坏死 → face 退 1，余行不再分派（协议核 handleRequest 与桥 submitPrompt 零触达、死面零再写）', async () => {

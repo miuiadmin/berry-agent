@@ -469,6 +469,7 @@ export async function runServeEntry(options: ServeEntryOptions): Promise<number>
     io.input.on('end', () => shutdown(0));
     io.input.on('close', () => shutdown(0));
     io.input.on('error', (err: Error) => {
+      if (settled) return; // 收口后迟到的 stdin error 不再留痕（shutdown 幂等——本守卫只防重复日志）
       logger.warn(`stdin 异常：${err.message}`);
       shutdown(1);
     });

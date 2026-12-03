@@ -3061,4 +3061,29 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });
+
+  it('收官复审扫尾（set_mode 原型链键防护）：toString / constructor / __proto__ / hasOwnProperty / valueOf 在不存在会话与活跃会话上均回 -32602 不带 data', async () => {
+    const modes: Array<[string, string]> = [];
+    const r = rig({
+      sessionLegs: {
+        setSandboxMode: (sid, mode) => modes.push([sid, mode]),
+      },
+    });
+    await r.ask('initialize', { protocolVersion: 1 });
+    const created = await r.ask('session/new', { cwd: '/tmp/ws' });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+
+    // 修前 SANDBOX_BY_ACP_MODE[modeId] 查出 Object.prototype 函数/对象，绕过 -32602 形状校验：
+    // 不存在会话错回 -32002 SESSION_NOT_FOUND，活跃会话穿透到 setSandboxMode
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      for (const sid of ['s-missing', sessionId]) {
+        const resp = await r.ask('session/set_mode', { sessionId: sid, modeId: protoKey });
+        expect(resp.error?.code, `sid=${sid} modeId=${protoKey}`).toBe(-32602);
+        expect(resp.error?.data, `sid=${sid} modeId=${protoKey}`).toBeUndefined();
+      }
+    }
+    expect(modes).toEqual([]);
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+  });
 });

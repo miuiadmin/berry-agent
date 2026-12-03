@@ -1841,12 +1841,18 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     const holder = bootAcp({ faux, model: 'faux-epipe-proxy/m1', ws, dataDir });
     const input2 = new PassThrough();
     const out2 = new LineRig();
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write);
     const proxyEntry = runAcpEntry({ io: { input: input2, output: out2.stream }, dataDir, version: 'test' });
     try {
       await rpcAsk(input2, out2, 'initialize', { protocolVersion: 1 });
-      // 代理输出流写向 EPIPE → 代理收场退 1，不未捕获崩溃也不写 crash.log
+      // 代理输出流写向 EPIPE → 代理收场退 1（直返 proxied，不掉穿到 HOST_DATA_DIR_BUSY fail-loud 分支）
       out2.stream.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
       await expect(proxyEntry).resolves.toBe(1);
+      expect(stderrChunks.join('')).not.toContain('数据目录已有活跃进程');
 
       // holder 完好无损，正常应答
       await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
@@ -1860,6 +1866,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       await expect(holder.entry).resolves.toBe(0);
       expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
     } finally {
+      stderrSpy.mockRestore();
       input2.end();
       holder.input.end();
       await Promise.allSettled([holder.entry, proxyEntry]);

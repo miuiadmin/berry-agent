@@ -48,29 +48,30 @@
  * 携非 null 的 systemPrompt、或非空数组 / 非 null 非数组形的 additionalDirectories
  * 即 -32602（缺席与 null 等义；load 的拒收先于重放）——修前静默吞掉并照常建会话。
  *
- * 聚合端扩展腿（03 §10.6 2026-12-02 定形注 + 能力位转报批注——宿主注入在场才受理，
- * 缺席 -32601；resume·list 两能力位按注入腿在场如实声明，其余扩展方法官方面无对应
- * 能力位）：session/resume / session/list / session/set_mode /
- * session/set_config_option·set_model；session/new·load·resume 应答携 models 与
- * configOptions 块。session/list 取官方契约形——受理 cwd 过滤与 cursor 分页、回执
- * 携 nextCursor；面只管形状，归一与读取在装配腿（面不得 import context）。
- * 回执根级的 models 是与官方扩展律（不得在规范类型根级加自定义字段）冲突的
- * **已知偏离**——它是聚合端扩展契约的一部分（2026-11-10 深度适配批所设，服务按
- * 该契约调用的客户端），撤除是线面破坏；对 hapi 0.36.5 无运行时消费者（见下
- * 「消费位实况」）。session/resume 回执不带根级 sessionId（官方
- * ResumeSessionResponse 无此键；2026-12-03 批戊收窄）。
+ * 扩展方法（03 §10.6 2026-12-02 定形注 + 能力位转报批注——宿主注入在场才受理，
+ * 缺席 -32601）。分两档（2026-12-03 低级遗漏批戊①）：**官方 ACP v1 方法** =
+ * session/resume / session/list（两能力位按注入腿在场如实声明）/ session/set_mode /
+ * session/set_config_option；**berry 私有扩展方法** = session/set_model。session/list
+ * 取官方契约形——受理 cwd 过滤与 cursor 分页、回执携 nextCursor；面只管形状，
+ * 归一与读取在装配腿（面不得 import context）。session/new·load·resume 应答恒携
+ * models 与 configOptions 块——回执根级的 models 是与官方扩展律（不得在规范类型
+ * 根级加自定义字段）冲突的**已知偏离**：它是聚合端扩展契约的一部分（2026-11-10
+ * 深度适配批所设，服务按该契约调用的客户端），撤除是线面破坏；对 hapi 0.36.5
+ * 无运行时消费者（见下「消费位实况」）。session/resume 回执不带根级 sessionId
+ *（官方 ResumeSessionResponse 无此键；2026-12-03 批戊收窄）。
  *
  * 入站帧三分界（2026-12-03 低级遗漏批甲——「通知形不出应答帧」只辖合法通知）：
- * 合法请求 / 通知（对象 + 非空字符串 method）走既有律；无 method 有 id 的帧——id 命中
- * 在飞 session/request_permission 的一律按该请求的应答处置（残缺应答 = 未识回复保守拒，
- * 即时 fail-closed 不悬置），不命中而携 result / error 键的是迟到 / 未知 Response 静默
- * 忽略（绝不对 Response 回 Error）；其余一切（非对象、method 非字符串或空串、无 method
- * 有 id 却既不命中在飞请求也不携 result / error 键）属坏请求对象，按 JSON-RPC 2.0 §4.2
- * 回 -32600——id 为字符串 / 有限数字回原值，null 照答 null，缺席或非标量回 id null
- * （与坏行 -32700 同形；修前静默跳过，null 行还在分派位抛 TypeError）。
+ * 合法请求 / 通知（对象 + 非空字符串 method）走既有律；无 method 有 id 的帧——字符串
+ * id 命中在飞 session/request_permission 的一律按该请求的应答处置（残缺应答 = 未识
+ * 回复保守拒，即时 fail-closed 不悬置），不命中而携 result / error 键的是迟到 / 未知
+ * Response 静默忽略（绝不对 Response 回 Error）；其余一切（非对象、method 非字符串
+ * 或空串、非标量 id、params 在场且非对象、无 method 有 id 却既不命中在飞请求也不携
+ * result / error 键）属坏请求对象，按 JSON-RPC 2.0 §4.2 回 -32600——id 为字符串 /
+ * 有限数字回原值，null 照答 null，缺席或非标量回 id null（与坏行 -32700 同形；修前
+ * 静默跳过，null 行还在分派位抛 TypeError）；坏请求对象判定先于「未初始化」闸。
  *
  * 已知偏离登记（与官方扩展律冲突、有意保留——2026-12-03 低级遗漏批戊）：回执根级
- * models（见下）与私有扩展方法 session/set_model 未用官方 `_` 前缀；tool_call 的
+ * models（见上）与私有扩展方法 session/set_model 未用官方 `_` 前缀；tool_call 的
  * in_progress 在守门审批前即发（官方语义 in_progress = running、pending = awaiting
  * approval）——tool_execution_start 位于审批之前而活体事件表无「守门放行后起跑」词，
  * 对齐须新增跨端活体事件（另立题）。
@@ -1413,13 +1414,17 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'sessionId 与 modeId 必填');
           return;
         }
+        // modeId 四词 → 沙箱档位。查表只认自有键（2026-12-03 收官复审扫尾批①）：普通对象
+        // 下标会把原型链键（toString / constructor / __proto__ / valueOf 等）查成函数或
+        // 对象——修前绕过「词表外 -32602」形状校验，落成 -32002（不存在会话）或 -32603
+        //（活跃会话——SANDBOX_MODE_INVALID），错误码位错档
         const SANDBOX_BY_ACP_MODE: Record<string, string> = {
           default: 'workspace-write',
           read_only: 'read-only',
           accept_edits: 'workspace-write',
           dont_ask: 'danger',
         };
-        const sandbox = SANDBOX_BY_ACP_MODE[modeId];
+        const sandbox = Object.hasOwn(SANDBOX_BY_ACP_MODE, modeId) ? SANDBOX_BY_ACP_MODE[modeId] : undefined;
         if (sandbox === undefined) {
           rejectParams(id, hasId, `modeId 须为 ${Object.keys(SANDBOX_BY_ACP_MODE).join('/')} 之一`);
           return;
