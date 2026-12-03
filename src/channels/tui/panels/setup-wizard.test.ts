@@ -1429,7 +1429,9 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     expect(readRow(grid, 4, 72)).toBe('  API key  sk-…');
     expect(readRow(grid, 5, 72)).toBe('  名称'); // 可选无星标、无占位
     expect(readRow(grid, 6, 72)).toBe('  保存');
-    expect(readRow(grid, 7, 72)).toBe('tab/↑↓ 切字段 · enter 下一字段/保存 · esc 返回');
+    expect(readRow(grid, 7, 72)).toBe('* 必填'); // N1：存在必填字段时出 dim 图例行
+    expect(grid.getCell(7, 0)?.style?.dim).toBe(true);
+    expect(readRow(grid, 8, 72)).toBe('tab/↑↓ 切字段 · enter 下一字段/保存 · esc 返回');
   });
 
   it('Tab / shift+tab 切字段（末字段 → 保存行 → 环绕回首字段；保存行 ← 末字段）；↑↓ 同律', async () => {
@@ -1510,7 +1512,7 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     expect(await settleState(pending)).toBe('pending');
   });
 
-  it('提交必填空 → error 行 + 玻点跳该字段、不结算（修前红：无 form 相）；补齐后再提交回值表（五字段全键）', async () => {
+  it('提交必填空 → error 行 + 焦点跳该字段、不结算（修前红：无 form 相）；补齐后再提交回值表（五字段全键）', async () => {
     const { panel } = makePanel();
     const pending = panel.form(FORM_REQ);
     panel.handleEvent(t('my-relay'));
@@ -1584,14 +1586,165 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     await expect(pending).resolves.toBe(WIZARD_BACK);
   });
 
-  it('窄窗光标可见窗：超宽值以光标为锚取窗（左截省略号），光标恒可见', () => {
+  it('窄窗光标可见窗：超宽值以光标为锚取窗（首 / 中 / 尾三光标位文本 + 反显光标格坐标精确落界，M8 突变必红）', () => {
     const { panel } = makePanel();
     void panel.form(FORM_REQ);
-    panel.handleEvent(t('k-'.repeat(30))); // 60 列值——窄窗 24 列容不下
+    // 24 列窗口下「› 渠道 id*」占 10 列 + 2 空格 → valueCol = 12，avail = 12 列（格 12..23）
+    const text = '0123456789abcdefghijABCDEFGHIJ'; // 30 字符
+    panel.handleEvent(t(text));
+
+    const inverseColsOf = (grid: CellGrid): number[] => {
+      const cols: number[] = [];
+      for (let col = 0; col < 24; col++) {
+        if (grid.getCell(1, col)?.style?.inverse === true) cols.push(col);
+      }
+      return cols;
+    };
+
+    // 1. 尾光标（at = 30）：左截 '…' + 末 10 字 + 尾反显空格格在 col 23（严格入界，修前 col 24 越界导致零反显格）
+    const endGrid = paintFixed(panel, 10, 24);
+    expect(readRow(endGrid, 1, 24)).toBe('› 渠道 id*  …ABCDEFGHIJ'); // 行尾反显空格由 readRow 裁尾部空格，格坐标另锁
+    expect(endGrid.getCell(1, 12)?.grapheme).toBe('…');
+    expect(endGrid.getCell(1, 22)?.grapheme).toBe('J');
+    expect(endGrid.getCell(1, 23)?.grapheme).toBe(' ');
+    expect(inverseColsOf(endGrid)).toEqual([23]); // 尾光标严格可见
+
+    // 2. 首光标（at = 0）：右截 '…' 在 col 23、首字 '0' 在 col 12 反显
     panel.handleEvent(k('home'));
-    const row = readRow(paintFixed(panel, 9, 24), 1, 24);
-    expect(row.startsWith('› 渠道 id*  ')).toBe(true);
-    expect(row).toContain('…'); // 右侧截断省略号
-    expect(row).toContain('k'); // 光标位可见（光标在首字）
+    const startGrid = paintFixed(panel, 10, 24);
+    expect(readRow(startGrid, 1, 24)).toBe('› 渠道 id*  0123456789a…');
+    expect(startGrid.getCell(1, 12)?.grapheme).toBe('0');
+    expect(startGrid.getCell(1, 23)?.grapheme).toBe('…');
+    expect(inverseColsOf(startGrid)).toEqual([12]);
+
+    // 3. 中光标（at = 15，落在 'f'）：双端截断——左 '…' 在 col 12、右 '…' 在 col 23（修前宽达 avail+1 裁掉右 '…'），'f' 处反显
+    for (let i = 0; i < 15; i++) panel.handleEvent(k('right'));
+    const midGrid = paintFixed(panel, 10, 24);
+    const midRow = readRow(midGrid, 1, 24);
+    expect(midGrid.getCell(1, 12)?.grapheme).toBe('…');
+    expect(midGrid.getCell(1, 23)?.grapheme).toBe('…'); // 双端截断右省略号不越界
+    expect(midRow.endsWith('…')).toBe(true);
+    const midInv = inverseColsOf(midGrid);
+    expect(midInv).toHaveLength(1);
+    expect(midGrid.getCell(1, midInv[0]!)?.grapheme).toBe('f');
+  });
+
+  it('S1 保存行上 ↑ / ↓ 方向键照常环绕（不因 !onSaveRow 锁死）', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form(FORM_REQ);
+    const focusRow = (): string => {
+      const grid = paint(panel);
+      return [1, 2, 3, 4, 5, 6].map((row) => readRow(grid, row, 72)).find((row) => row.startsWith('›')) ?? '';
+    };
+    // 首字段按 ↑ 绕到「保存」行
+    panel.handleEvent(k('up'));
+    expect(focusRow()).toBe('› 保存');
+    // 保存行按 ↓ 环绕回首字段
+    panel.handleEvent(k('down'));
+    expect(focusRow()).toContain('渠道 id');
+    // 回到保存行后再按 ↑ 退到末字段「名称」
+    panel.handleEvent(k('up'));
+    expect(focusRow()).toBe('› 保存');
+    panel.handleEvent(k('up'));
+    expect(focusRow()).toContain('名称');
+    expect(await settleState(pending)).toBe('pending');
+  });
+
+  it('S5 闭集字段：切换选项清除该字段红字；kitty text 轨空格 t(" ") 同切选项', async () => {
+    const { panel } = makePanel();
+    const pending = panel.form({
+      ...FORM_REQ,
+      values: { protocol: 'anthropic-messages' },
+      errors: { protocol: '协议不合法' },
+    });
+    // 初始焦点在首坏字段「协议」，红字在场
+    let grid = paint(panel);
+    expect(readRow(grid, 2, 72)).toBe('› 协议*  Anthropic 兼容');
+    expect(readRow(grid, 3, 72)).toBe('  协议不合法');
+    // key 轨 right 切换选项 → 切到 OpenAI 兼容且红字清除
+    panel.handleEvent(k('right'));
+    grid = paint(panel);
+    expect(readRow(grid, 2, 72)).toBe('› 协议*  OpenAI 兼容');
+    expect([1, 2, 3, 4, 5, 6].map((r) => readRow(grid, r, 72)).join('\n')).not.toContain('协议不合法');
+    // kitty text 轨空格 t(' ') 切换选项（环绕回 Anthropic 兼容）
+    panel.handleEvent(t(' '));
+    grid = paint(panel);
+    expect(readRow(grid, 2, 72)).toBe('› 协议*  Anthropic 兼容');
+    expect(await settleState(pending)).toBe('pending');
+  });
+
+  it('N1 存在必填字段时在 note 之上出一行 dim `* 必填` 图例；全可选表单不出该行', () => {
+    const { panel } = makePanel();
+    void panel.form({ ...FORM_REQ, note: '补充说明' });
+    const grid = paint(panel);
+    expect(readRow(grid, 6, 72)).toBe('  保存');
+    expect(readRow(grid, 7, 72)).toBe('* 必填');
+    expect(grid.getCell(7, 0)?.style?.dim).toBe(true);
+    expect(readRow(grid, 8, 72)).toBe('补充说明');
+    expect(readRow(grid, 9, 72)).toContain('tab/↑↓ 切字段');
+
+    // 无必填字段：不呈 `* 必填`
+    const opt = makePanel();
+    void opt.panel.form({
+      title: '全可选',
+      nested: true,
+      fields: [{ id: 'name', label: '名称' }],
+      note: '补充说明',
+    });
+    const optGrid = paint(opt.panel);
+    expect(readRow(optGrid, 2, 72)).toBe('  保存');
+    expect(readRow(optGrid, 3, 72)).toBe('补充说明');
+    expect([0, 1, 2, 3, 4].map((r) => readRow(optGrid, r, 72)).join('\n')).not.toContain('* 必填');
+  });
+
+  it('须修-3 kitty text 轨数字直达武装激活键守卫：t("2") 结算后 1s 内同数字 t("2") 保持 pending，release 或超窗后才结算（M9 突变必红）', async () => {
+    let clock = 1000;
+    const panel = new SetupWizardPanel({
+      sessionId: 's1',
+      requestRepaint: vi.fn(),
+      onExit: vi.fn(),
+      now: () => clock,
+    });
+    const items = [
+      { id: 'a', label: '甲' },
+      { id: 'b', label: '乙' },
+      { id: 'c', label: '丙' },
+    ];
+    const p1 = panel.select({ title: '一', items });
+    panel.handleEvent(t('2'));
+    await expect(p1).resolves.toBe('b');
+
+    const p2 = panel.select({ title: '二', items });
+    clock += 200; // 1s 窗内
+    panel.handleEvent(t('2'));
+    expect(await settleState(p2)).toBe('pending'); // 窗内同数字被守卫吞
+
+    // 超出 1s 窗（含续窗后）放行
+    clock += 1500;
+    panel.handleEvent(t('2'));
+    await expect(p2).resolves.toBe('b');
+  });
+
+  it('说明-3 select 相 description 为空数组 [] 时不占空行，measure 与无 description 一致', () => {
+    const empty = makePanel();
+    void empty.panel.select({
+      title: '选',
+      description: [],
+      items: [
+        { id: 'a', label: '甲' },
+        { id: 'b', label: '乙' },
+      ],
+    });
+    const plain = makePanel();
+    void plain.panel.select({
+      title: '选',
+      items: [
+        { id: 'a', label: '甲' },
+        { id: 'b', label: '乙' },
+      ],
+    });
+    expect(empty.panel.measure(72)).toBe(plain.panel.measure(72));
+    const grid = paint(empty.panel);
+    expect(readRow(grid, 1, 72)).toBe('› 1. 甲'); // 无多余空行
   });
 });

@@ -11,6 +11,7 @@
  * 已退役）。禁断言 AI 生成文本——本面全为静态文案，锁结构不锁逐字。
  */
 import { describe, expect, it } from 'vitest';
+import { runCredentialsCommand, type CredentialsCommandStore } from '../../plugins/credentials/index.js';
 import {
   WIZARD_BACK,
   type WizardBack,
@@ -142,6 +143,8 @@ function makeDeps(
     builtinProviderIds: ['anthropic', 'openai'],
     envShadowed: () => false,
     saveBinding: (providerId, apiKey) => {
+      // 契约对齐真装配 runCredentialsCommand：空值必拒（防假桩恒返 ok 掩盖空 key 调 saveBinding 的契约断裂）
+      if (apiKey === '') return { ok: false, text: '值不得为空。' } satisfies SetupWizardSaveResult;
       log.savedBindings.push({ providerId, apiKey });
       return { ok: true, text: `已录入凭证 host/${providerId}` } satisfies SetupWizardSaveResult;
     },
@@ -1006,7 +1009,7 @@ describe('R-3 体验批（busy 可选法 + 坏形重问 + ✓ 判据同锚 + 可
     expect(probed.recorded.outros.at(-1)?.lines.join('\n')).toContain('连通验证：通过'); // 回执行（U4 话术：探针→验证，随真态翻档）
   });
 
-  it('切模型答否指路 ctrl+p（R-3——不当场切也要知道怎么切）', async () => {
+  it('切模型答否指路 ctrl+x m（R-3——不当场切也要知道怎么切；N4：ctrl+p 已让位列表导航，指路改新键）', async () => {
     const { prompter, recorded } = makePrompter({
       select: ['__new_custom__', '__models_fetch__', 'gw-a'],
       form: [formAnswer()],
@@ -1016,7 +1019,8 @@ describe('R-3 体验批（busy 可选法 + 坏形重问 + ✓ 判据同锚 + 可
     const { deps, log } = makeDeps(prompter);
     await runSetupWizard(deps);
     expect(log.switched).toEqual([]); // 答否未切
-    expect(recorded.outros.at(-1)?.lines.join('\n')).toContain('ctrl+p'); // 指路行在场（修前：静默）
+    expect(recorded.outros.at(-1)?.lines.join('\n')).toContain('ctrl+x m'); // 指路行在场（修前：静默）
+    expect(recorded.outros.at(-1)?.lines.join('\n')).not.toContain('ctrl+p'); // 旧键退役
   });
 });
 
@@ -1889,5 +1893,246 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
   it('契约可选性：七法旧实装类型零破坏（无 form 的对象仍满足 WizardPrompter——编译期锁，运行期只验缺席判别）', () => {
     const { prompter } = makePrompterWithoutForm({ select: [undefined] });
     expect((prompter as { form?: unknown }).form).toBeUndefined(); // 可选法缺席可判别（流程件 askForm 消费位）
+  });
+});
+
+/* ---------------- Wave 5 首轮冷读清偿回归锁（B1 / S3 / N2 / N3 / 须修-1 / 须修-2 / 说明-2） ---------------- */
+
+describe('Wave 5 首轮冷读清偿（B1 空 key 保存 / S3 stripExportPrefix / N2-N3 / 须修-1·2 逐级返回 / 说明-2 headers 清除）', () => {
+  const EXISTING: CustomProviderDef = {
+    protocol: 'openai-completions',
+    baseUrl: 'https://gw.test/v1',
+    models: ['old-a', 'old-b'],
+  };
+
+  it('B1 新建自定义渠道留空 API key：跳过 saveBinding 直写 settings，confirm 与 outro 如实标注「未配置 API key」且 outro tone 为 success', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer({ apiKey: '' })],
+      text: ['g1'],
+      confirm: [false /** headers 拒 */, true /** 保存允 */, false /** 切模型拒 */],
+    });
+    const { deps, log } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    expect(recorded.forms).toHaveLength(1); // 不踢回表单
+    expect(log.savedBindings).toEqual([]); // 零 saveBinding 调用
+    expect(log.savedChannels).toHaveLength(1);
+    const saveConfirm = recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
+    expect(saveConfirm.lines?.join('\n')).toContain('未配置');
+    const outro = recorded.outros.at(-1)!;
+    expect(outro.title).toBe('渠道已保存');
+    expect(outro.tone).toBe('success'); // N3：两腿成功 outro 同取 tone 'success'
+    expect(outro.lines.join('\n')).toContain('未配置 API key');
+  });
+
+  it('B1 编辑重入清空原 API key：不调 saveBinding（不改不删原凭证行），confirm 与 outro 如实标注「沿用原凭证」且 tone 为 success', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+      form: [editAnswer({ apiKey: '' })],
+      text: [''],
+      confirm: [false /** headers 拒 */, true /** 更新允 */, false /** 切模型拒 */],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      customChannels: { 'my-gw': EXISTING },
+      currentApiKeyOf: (providerId) => (providerId === 'my-gw' ? 'sk-existing-secret' : undefined),
+    });
+    await runSetupWizard(deps);
+    expect(recorded.forms).toHaveLength(1); // 不踢回表单
+    expect(log.savedBindings).toEqual([]); // 零 saveBinding 调用——不改原凭证行
+    expect(log.removedBindings).toEqual([]); // 不删除原凭证行
+    expect(log.savedChannels).toHaveLength(1);
+    const saveConfirm = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
+    expect(saveConfirm.lines?.join('\n')).toContain('沿用原凭证');
+    const outro = recorded.outros.at(-1)!;
+    expect(outro.title).toBe('渠道已更新');
+    expect(outro.tone).toBe('success');
+    expect(outro.lines.join('\n')).toContain('沿用原凭证');
+  });
+
+  it('B1 真装配回归锁（真 runCredentialsCommand + 假 store 桩）：留空 key 走完两屏 → 保存成功、零 setCredential 调用、无 CLI 用法回灌红字', async () => {
+    const writtenCreds: { ns: string; provider: string; apiKey: string }[] = [];
+    const store: CredentialsCommandStore = {
+      getCredential: () => undefined,
+      setCredential: (ns, provider, entry) => {
+        writtenCreds.push({ ns, provider, apiKey: entry.apiKey });
+      },
+      deleteCredential: () => false,
+      listCredentialProviders: () => [],
+    };
+    let saveBindingCalls = 0;
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer({ apiKey: '' })],
+      text: ['g1'],
+      confirm: [false, true, false],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      saveBinding: (providerId, apiKey) => {
+        saveBindingCalls++;
+        return runCredentialsCommand(
+          { sub: 'add', name: providerId, value: apiKey, modelProvider: providerId },
+          { store },
+        );
+      },
+    });
+    await runSetupWizard(deps);
+    expect(saveBindingCalls).toBe(0); // 留空不调凭证命令
+    expect(writtenCreds).toEqual([]); // 零凭证写入
+    expect(recorded.forms).toHaveLength(1); // 不踢回表单
+    expect(recorded.forms.every((f) => !(f.errors?.apiKey ?? '').includes('用法：/credentials'))).toBe(true);
+    expect(log.savedChannels).toHaveLength(1);
+    expect(recorded.outros.at(-1)?.title).toBe('渠道已保存');
+    expect(recorded.outros.at(-1)?.tone).toBe('success');
+    expect(recorded.outros.at(-1)?.lines.join('\n')).toContain('未配置 API key');
+  });
+
+  it('S3 自定义渠道表单腿保留 stripExportPrefix 容错：export VAR="sk-..." 在校验 / 拉模型 / confirm / 落库前剥除前缀与引号', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_fetch__'],
+      form: [formAnswer({ apiKey: 'export MY_KEY="sk-real-123"' })],
+      multiselect: [['gw-a'] as readonly string[]],
+      confirm: [false, true, false],
+    });
+    const { deps, log } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    expect(log.fetched[0]?.apiKey).toBe('sk-real-123'); // 拉模型收到剥除后真值
+    const saveConfirm = recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
+    expect(saveConfirm.lines?.join('\n')).toContain('API key：sk-real-123');
+    expect(saveConfirm.lines?.join('\n')).not.toContain('export MY_KEY=');
+    expect(log.savedBindings).toEqual([{ providerId: 'my-relay', apiKey: 'sk-real-123' }]);
+  });
+
+  it('N2+N3：saveBinding 失败红字带「保存失败：」前缀（官方腿 + 自定义腿同律）；自定义渠道有 key 保存成功 outro 同取 tone success', async () => {
+    // 官方腿失败前缀
+    const official = makePrompter({
+      select: ['official:anthropic', undefined],
+      text: ['sk-v', WIZARD_BACK],
+      confirm: [true],
+    });
+    const depsO = makeDeps(official.prompter, {
+      saveBinding: () => ({ ok: false, text: 'PERSIST_SECRET_UNREADABLE：密钥腐坏' }),
+    });
+    await runSetupWizard(depsO.deps);
+    expect(official.recorded.texts[1]?.error).toBe('保存失败：PERSIST_SECRET_UNREADABLE：密钥腐坏');
+
+    // 自定义腿失败前缀 + 重试成功后 outro tone success
+    let calls = 0;
+    const custom = makePrompter({
+      select: ['__new_custom__', '__models_manual__', '__models_manual__'],
+      form: [formAnswer(), formAnswer({ apiKey: 'sk-retry' })],
+      text: ['g1', 'g1'],
+      confirm: [false, true, false, true, false],
+    });
+    const depsC = makeDeps(custom.prompter, {
+      saveBinding: (providerId, apiKey) => {
+        if (calls++ === 0) return { ok: false, text: 'PERSIST_SECRET_UNREADABLE：密钥腐坏' };
+        return { ok: true, text: `已录入凭证 host/${providerId} (${apiKey.length})` };
+      },
+    });
+    await runSetupWizard(depsC.deps);
+    expect(custom.recorded.forms[1]?.errors?.apiKey).toBe('保存失败：PERSIST_SECRET_UNREADABLE：密钥腐坏');
+    expect(custom.recorded.outros.at(-1)?.title).toBe('渠道已保存');
+    expect(custom.recorded.outros.at(-1)?.tone).toBe('success');
+  });
+
+  it('须修-1a customEntryLeg：useCurrentLeg confirm 按 esc（WIZARD_BACK）→ 重问子选单（不越级跳回分桶）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_use_current__', undefined], // 切模型 confirm esc → 预期重问子选单 → q 中止
+      confirm: [WIZARD_BACK],
+    });
+    const { deps } = makeDeps(prompter, { customChannels: { 'my-gw': EXISTING } });
+    await runSetupWizard(deps);
+    expect(recorded.selects.map((s) => s.title)).toEqual(['选择模型渠道', '自定义渠道 my-gw', '自定义渠道 my-gw']);
+  });
+
+  it('须修-1b customEntryLeg：deleteCustomLeg confirm 按 esc（WIZARD_BACK）→ 重问子选单（不越级跳回分桶）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_delete__', undefined], // 删除 confirm esc → 预期重问子选单 → q 中止
+      confirm: [WIZARD_BACK],
+    });
+    const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': EXISTING } });
+    await runSetupWizard(deps);
+    expect(recorded.selects.map((s) => s.title)).toEqual(['选择模型渠道', '自定义渠道 my-gw', '自定义渠道 my-gw']);
+    expect(log.removedBindings).toEqual([]);
+    expect(log.removedChannels).toEqual([]);
+  });
+
+  it('须修-2a modelsStep：过滤步（> 30 条）esc（WIZARD_BACK）→ 回「模型清单」二选重问（不越级跳回表单）', async () => {
+    const flood = Array.from({ length: 35 }, (_, i) => `m-${i + 1}`);
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_fetch__', undefined], // 过滤步 esc → 预期重问「模型清单」→ q 中止
+      form: [formAnswer()],
+      text: [WIZARD_BACK],
+    });
+    const { deps } = makeDeps(prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: flood } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(deps);
+    expect(recorded.forms).toHaveLength(1); // 未越级退回表单
+    expect(recorded.selects.map((s) => s.title)).toEqual(['选择模型渠道', '模型清单', '模型清单']);
+  });
+
+  it('须修-2b modelsStep：勾选步（multiselect）esc（WIZARD_BACK）→ 回「模型清单」二选重问（不越级跳回表单）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_fetch__', undefined],
+      form: [formAnswer()],
+      multiselect: [WIZARD_BACK],
+    });
+    const { deps } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    expect(recorded.forms).toHaveLength(1); // 未越级退回表单
+    expect(recorded.selects.map((s) => s.title)).toEqual(['选择模型渠道', '模型清单', '模型清单']);
+  });
+
+  it('须修-2c modelsStep：手填步（text）esc（WIZARD_BACK）→ 回「模型清单」二选重问（不越级跳回表单）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__', undefined],
+      form: [formAnswer()],
+      text: [WIZARD_BACK],
+    });
+    const { deps } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    expect(recorded.forms).toHaveLength(1); // 未越级退回表单
+    expect(recorded.selects.map((s) => s.title)).toEqual(['选择模型渠道', '模型清单', '模型清单']);
+  });
+
+  it('说明-2 编辑重入含既有 headers：首次进 headers 步不预填 value（直接回车即清除全部请求头）；本轮改过再返回重进才带回 value', async () => {
+    const withHeaders: CustomProviderDef = {
+      ...EXISTING,
+      headers: { 'X-Upstream': 'beta' },
+    };
+    // 场景 1：首次进 headers 步直接回车清除
+    const clearCase = makePrompter({
+      select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+      form: [editAnswer()],
+      text: ['', ''], // 模型清单空沿用；headers 空回车清除
+      confirm: [true /** 编辑/清除 headers 允 */, true /** 更新允 */, false /** 切模型拒 */],
+    });
+    const depsClear = makeDeps(clearCase.prompter, {
+      customChannels: { 'my-gw': withHeaders },
+      currentApiKeyOf: () => 'sk-gw-current',
+    });
+    await runSetupWizard(depsClear.deps);
+    const headersReq = clearCase.recorded.texts.find((t) => t.title.includes('请求头'))!;
+    expect(headersReq.value).toBeUndefined(); // 首次进步不预填旧串，空回车即可清除
+    expect(headersReq.preview).toBe('X-Upstream: beta'); // 只读 preview 在场
+    expect(depsClear.log.savedChannels[0]?.def.headers).toBeUndefined();
+
+    // 场景 2：本轮改过 headers 后在保存 confirm 按 esc 返回重进 headers 步 → 带回本轮新值
+    const reenterCase = makePrompter({
+      select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+      form: [editAnswer()],
+      text: ['', 'X-New: 1', 'X-New: 2'],
+      confirm: [true, WIZARD_BACK /** 保存 confirm esc → headersAsk */, true, true, false],
+    });
+    const depsReenter = makeDeps(reenterCase.prompter, {
+      customChannels: { 'my-gw': withHeaders },
+      currentApiKeyOf: () => 'sk-gw-current',
+    });
+    await runSetupWizard(depsReenter.deps);
+    const headersReqs = reenterCase.recorded.texts.filter((t) => t.title.includes('请求头'));
+    expect(headersReqs[0]?.value).toBeUndefined();
+    expect(headersReqs[1]?.value).toBe('X-New: 1'); // 本轮改过后返回重进带回
+    expect(depsReenter.log.savedChannels[0]?.def.headers).toEqual({ 'X-New': '2' });
   });
 });

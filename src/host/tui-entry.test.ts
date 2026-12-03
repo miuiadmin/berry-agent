@@ -2845,7 +2845,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await until(() => io.output.includes('顺手探一下 my-new 的连通性？'));
     // R94 向导 confirm 相 'n' 结算后武装 1s 同键守卫——他键解除后再按 'n'
     io.send('\x1b[An'); // 不探（单元测试零网络律）
-    await until(() => io.output.includes('· 渠道已保存'));
+    // N3 后自定义渠道保存成功 outro 携 tone 'success'：标题段带 success SGR 前景色，按 stripAnsi 匹配
+    await until(() => stripAnsi(io.output).includes('· 渠道已保存'));
     io.send('\r'); // outro 任意键收屏
     await until(() => io.output.includes('\x1b[?1049l')); // 回主屏
     io.send('\x04');
@@ -2920,6 +2921,39 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw')).toEqual([]);
     // ④ 当前模型已复位（目录首条——faux-only rig 下 faux-entry/m1）
     expect(stack.model).toBe('faux-entry/m1');
+  });
+
+  // S2 真装配回归锁：多键 provider（anthropic 键序 = ANTHROPIC_AUTH_TOKEN / ANTHROPIC_OAUTH_TOKEN / ANTHROPIC_API_KEY）
+  // 仅设次键 ANTHROPIC_API_KEY 时，API key 录入屏 env 提示必须呈实际在场的次键名，不谎报未设置的首键；且 env 值零回显
+  it('S2 apiKeyEnvNameOf 真装配：多键 provider（anthropic）只设次键 ANTHROPIC_API_KEY → 录入屏提示该次键名而非首键且值不入屏', async () => {
+    const dataDir = rigDir('tui-setup-envname-data-');
+    const ws = rigDir('tui-setup-envname-ws-');
+    const fauxMain = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+    const fauxAnthropic = fauxProvider({ provider: 'anthropic', models: [{ id: 'claude-test' }] });
+    const { entry, io } = await rigEntry(dataDir, ws, {
+      providers: [fauxMain.provider, fauxAnthropic.provider],
+      env: {
+        FAUX_ENTRY_API_KEY: 'ready-key',
+        ANTHROPIC_API_KEY: 'sk-fake-secondary-env-secret',
+      },
+    });
+    io.send('/setup\r');
+    await until(() => stripAnsi(io.output).includes('官方 ·'));
+    // 桶序：[+ 新建自定义渠道, 官方 · anthropic] → ↓ 选官方 anthropic → enter
+    io.send('\x1b[B\r');
+    await until(() => stripAnsi(io.output).includes('环境变量已设置'));
+    // envShadowed confirm（缺省否）→ 按 y 进 API key 录入屏
+    io.send('y');
+    await until(() => stripAnsi(io.output).includes('检测到环境变量'));
+    const screen = stripAnsi(io.output);
+    expect(screen).toContain('检测到环境变量 `ANTHROPIC_API_KEY`'); // 实际在场的次键名
+    expect(screen).not.toContain('ANTHROPIC_AUTH_TOKEN'); // 不谎报未设置的首键
+    expect(screen).not.toContain('sk-fake-secondary-env-secret'); // 安全纪律：env 值零回显
+    // 退出向导与主屏
+    io.send('\x03');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
   });
 });
 

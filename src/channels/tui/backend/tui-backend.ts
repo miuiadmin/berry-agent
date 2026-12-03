@@ -3853,7 +3853,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 开副屏配置向导（onboarding ob-3 /setup——TUI 本地拦截族第十件）：面板
-   * 本体实现 WizardPrompter（host 侧 runSetupWizard 流程件持本回值驱动七法
+   * 本体实现 WizardPrompter（host 侧 runSetupWizard 流程件持本回值驱动八法
    * 相态机——multiselect/busy 两法后续增补已实装；交互契约居 channels 公开
    * 面）。返回 prompter 面；副屏占用返 null（调用位 notify 诚实降级——
    * open* 族同律）。

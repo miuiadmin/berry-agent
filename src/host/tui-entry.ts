@@ -1726,9 +1726,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           customIds.has(providerId)
             ? false
             : providerApiKeyEnvNames(providerId).some((name) => (env[name] ?? '') !== ''),
-        // R194 录入屏 env 提示：只呈 env 名（首键），值不经本面（面板只读名不回显值）
+        // R194 录入屏 env 提示：只呈**实际在场**的 env 名（多候选键 provider 不硬取首键——
+        // anthropic 首键 ANTHROPIC_AUTH_TOKEN 未设而次键 ANTHROPIC_API_KEY 在场时呈次键）；
+        // 值不经本面（面板只读名不回显值）
         apiKeyEnvNameOf: (providerId) =>
-          customIds.has(providerId) ? undefined : providerApiKeyEnvNames(providerId)[0],
+          customIds.has(providerId)
+            ? undefined
+            : providerApiKeyEnvNames(providerId).find((name) => (env[name] ?? '') !== ''),
         saveBinding: (providerId, apiKey) =>
           runCredentialsCommand(
             { sub: 'add', name: providerId, value: apiKey, modelProvider: providerId },

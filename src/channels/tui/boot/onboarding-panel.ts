@@ -36,7 +36,8 @@ export type OnboardingDecision = 'setup' | 'skip' | 'quit';
 /**
  * boot 共享 logo 字形（R192 欢迎头——三行 ASCII 字形常量）：cooked 零 CSI 锁下
  * 保留，与 R98 主屏点阵标志解耦（本常量只服务 boot 窗〔引导面板〕；字形值与
- * 主屏空态引导现行三行同源）。独立常量位——面板件零渲染树件依赖。
+ * 现行主屏空态三行一致、结构解耦——独立常量，非同一引用）。独立常量位——
+ * 面板件零渲染树件依赖。
  */
 export const BOOT_LOGO_LINES: readonly string[] = ['   _', '  (_)', ' berry-agent'];
 

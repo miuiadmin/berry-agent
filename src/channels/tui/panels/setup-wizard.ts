@@ -59,6 +59,7 @@ import type {
   WizardMultiselectRequest,
   WizardOutroTone,
   WizardPrompter,
+  WizardSelectItem,
   WizardSelectRequest,
   WizardTextRequest,
 } from '../../wizard-prompter.js';
@@ -112,8 +113,10 @@ interface FormFieldValue {
 
 /**
  * 光标可见窗（R195 form 相——字段值超宽时以光标为锚取窗）：窗口优先保光标
- * 右侧、再向左扩到预算；头/尾任一被截即以 '…' 记号。返回窗口文本与光标列
- * （相对本段起点）。cols ≤ 2 退空窗（防御位）。
+ * 右侧、再向左扩到预算；头/尾任一被截即以 '…' 记号。预算按「是否左截 / 右截
+ * （省略号各占 1 列）」与「光标在尾需占 1 列反显空格」精确扣减——尾光标恒在
+ * 界内、双端截断时右省略号不越界。返回窗口文本与光标列（相对本段起点）。
+ * cols ≤ 2 退空窗（防御位）。
  */
 function caretWindow(text: string, caret: number, cols: number): { readonly view: string; readonly caretCol: number } {
   const graphemes = splitGraphemes(text);
@@ -122,11 +125,18 @@ function caretWindow(text: string, caret: number, cols: number): { readonly view
   const widthBefore = (): number => widths.slice(0, at).reduce((sum: number, w: number) => sum + w, 0);
   const total = widths.reduce((sum: number, w: number) => sum + w, 0);
   if (cols <= 2) return { view: '', caretCol: 0 };
-  if (total + 1 <= cols) return { view: text, caretCol: widthBefore() }; // 全值入窗（光标块占 1 列）
-  const budget = cols - 1; // 省略号位
+  // 预算扣减：光标在值尾（反显空格块占 1 列）扣 1；左/右截断时对应省略号各占 1 列
+  const reserveForTailCaret = at === graphemes.length ? 1 : 0;
+  if (total + reserveForTailCaret <= cols) return { view: text, caretCol: widthBefore() }; // 全值入窗（尾光标块占 1 列）
+  const budget = cols - 1 - reserveForTailCaret; // 至少一端省略号占 1 列
   let start = at;
   let end = at;
   let used = 0;
+  const fits = (): boolean => {
+    const leftCut = start > 0; // 左截（前导 '…'）
+    const rightCut = end < graphemes.length; // 右截（尾 '…'）
+    return used + (leftCut ? 1 : 0) + (rightCut ? 1 : 0) + reserveForTailCaret <= cols;
+  };
   while (end < graphemes.length && used + widths[end]! <= budget) {
     used += widths[end]!;
     end++;
@@ -134,6 +144,15 @@ function caretWindow(text: string, caret: number, cols: number): { readonly view
   while (start > 0 && used + widths[start - 1]! <= budget) {
     start--;
     used += widths[start]!;
+  }
+  // 越界收尾：两端省略号与尾光标块在列预算之外时逐字素回退（优先保光标可见）
+  while (start < at && !fits()) {
+    start++; // 先让左端（光标左侧最远字素出窗）
+    used -= widths[start - 1]!;
+  }
+  while (end > at + 1 && !fits()) {
+    end--; // 再让右端（光标右侧最远字素出窗，保留光标位字素）
+    used -= widths[end]!;
   }
   const caretCol = widths.slice(start, at).reduce((sum: number, w: number) => sum + w, 0);
   if (start === 0) return { view: `${graphemes.slice(0, end).join('')}…`, caretCol }; // 只截尾
@@ -452,7 +471,9 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       body = Math.max(1, phase.req.items.length);
       for (const item of phase.req.items) if (item.desc !== undefined) body += 2;
       if (phase.req.note !== undefined) body += 1;
-      if (phase.req.description !== undefined) body += phase.req.description.length + 1;
+      // 空数组说明块不占行（渲染侧同判——description?.length > 0）
+      if (phase.req.description !== undefined && phase.req.description.length > 0)
+        body += phase.req.description.length + 1;
       if (phase.error !== undefined) body += 2;
     } else if (phase.kind === 'multiselect') {
       body = Math.max(1, phase.req.items.length);
@@ -469,9 +490,10 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
         (phase.error !== undefined ? 2 : 0);
     } else if (phase.kind === 'confirm') body = 2 + (phase.req.lines !== undefined ? phase.req.lines.length : 0);
     else if (phase.kind === 'form') {
-      // 字段行 + 各自红字行 + 保存行 + 尾注
+      // 字段行 + 各自红字行 + 保存行 + `* 必填` 图例（存在必填字段时）+ 尾注
       body = phase.req.fields.length + 1;
       for (const field of phase.req.fields) if (phase.errors.has(field.id)) body += 1;
+      if (phase.req.fields.some((field) => field.required === true)) body += 1;
       if (phase.req.note !== undefined) body += 1;
     } else body = Math.max(1, phase.lines.length);
     return 1 + body + 1;
@@ -510,9 +532,13 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     const contentEnd = phaseError !== undefined ? end - 1 : end;
     let hint = '';
     if (phase.kind === 'select') {
-      // 说明块（R193——头行下一行起 dim 逐行；整块让位律：容不下全部说明行 + 至少
-      // 一条目行即省略，不呈半截）
-      if (phase.req.description !== undefined && line + phase.req.description.length < contentEnd) {
+      // 说明块（R193——头行下一行起 dim 逐行；空数组不占行；整块让位律：容不下全部
+      // 说明行 + 至少一条目行即省略，不呈半截）
+      if (
+        phase.req.description !== undefined &&
+        phase.req.description.length > 0 &&
+        line + phase.req.description.length < contentEnd
+      ) {
         for (const text of phase.req.description) {
           if (line >= contentEnd) break;
           buffer.writeText(line, region.col, ellipsize(text, region.width), HINT_STYLE);
@@ -693,6 +719,11 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
           ellipsize(`${focused ? `${CURSOR_MARK} ` : '  '}保存`, region.width),
           focused ? this.activeRowStyle : undefined,
         );
+        line++;
+      }
+      // `* 必填` dim 图例（存在必填字段时——codex provider/editor.rs 同形；居 note 之上）
+      if (fields.some((field) => field.required === true) && line < contentEnd) {
+        buffer.writeText(line, region.col, ellipsize('* 必填', region.width), HINT_STYLE);
         line++;
       }
       if (phase.req.note !== undefined && line < contentEnd) {
@@ -996,7 +1027,7 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       return;
     }
     if (phase.kind === 'form') {
-      // form 相 text 轨（kitty 打字）：焦点字段为自由文本时插光标位；闭集字段零动作
+      // form 相 text 轨（kitty 打字）：焦点字段为自由文本时插光标位；闭集字段空格切换选项
       this.insertFormText(phase, text);
       return;
     }
@@ -1210,10 +1241,15 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     if (slot !== undefined) slot.caret = splitGraphemes(slot.value).length;
   }
 
-  /** text 轨录入（焦点字段自由文本：插光标位；闭集字段零动作） */
+  /** text 轨录入（焦点字段自由文本：插光标位；闭集字段空格切换选项——与 multiselect 同收） */
   private insertFormText(phase: Extract<Phase, { kind: 'form' }>, text: string): void {
     const field = phase.req.fields[phase.focus];
-    if (field === undefined || field.options !== undefined) return;
+    if (field === undefined) return;
+    // kitty disambiguate 轨空格 = 闭集字段切换（key 轨 'space' 命名形同律）；其余 text 零动作
+    if (field.options !== undefined) {
+      if (text === ' ') this.cycleFormFieldOption(phase, { ...field, options: field.options }, 1);
+      return;
+    }
     const slot = phase.values.get(field.id)!;
     const graphemes = splitGraphemes(slot.value);
     const inserted = splitGraphemes(text);
@@ -1224,32 +1260,44 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     this.requestRepaint();
   }
 
+  /** 闭集字段切换选项（key 轨 ←/→/空格 与 kitty text 轨空格同收；环绕；切换即清该字段红字） */
+  private cycleFormFieldOption(
+    phase: Extract<Phase, { kind: 'form' }>,
+    field: WizardFormField & { readonly options: readonly WizardSelectItem[] },
+    delta: 1 | -1,
+  ): void {
+    const slot = phase.values.get(field.id)!;
+    const count = field.options.length;
+    if (count === 0) return; // 空选项防御
+    const current = Math.max(
+      0,
+      field.options.findIndex((option) => option.id === slot.value),
+    );
+    slot.value = field.options[stepCursorWrap(current, delta, count)]!.id;
+    phase.errors.delete(field.id); // 切换即清该字段红字（与自由文本录入同律）
+    this.requestRepaint();
+  }
+
   /** key 轨相分发 */
   private handleFormKey(phase: Extract<Phase, { kind: 'form' }>, k: InputEvent & { kind: 'key' }): void {
     const fields = phase.req.fields;
     const onSaveRow = phase.focus === fields.length;
     const field = fields[phase.focus];
-    // 切字段：Tab / ↓ 下一、shift+tab / ↑ 上一（环绕含保存行）——shift+tab 带修饰位，
-    // 不走 isPlainKey（其要求无 shift）
+    // 切字段：Tab / ↓ 下一、shift+tab / ↑ 上一（环绕含保存行——保存行上 ↑/↓ 照常环绕）；
+    // shift+tab 带修饰位，不走 isPlainKey（其要求无 shift）
     if (isBareKey(k, 'tab')) return this.moveFormFocus(phase, k.shift ? -1 : 1);
-    if (isPlainKey(k, 'down') && !onSaveRow) return this.moveFormFocus(phase, 1);
-    if (isPlainKey(k, 'up') && !onSaveRow) return this.moveFormFocus(phase, -1);
+    if (isPlainKey(k, 'down')) return this.moveFormFocus(phase, 1);
+    if (isPlainKey(k, 'up')) return this.moveFormFocus(phase, -1);
     // 闭集字段：←/→ 与空格切换选项（环绕）——其余键（enter / esc）落穿到下方通用处理
     if (
       field?.options !== undefined &&
       (isPlainKey(k, 'left') || isPlainKey(k, 'right') || isPlainKey(k, 'space') || isPlainKey(k, ' '))
     ) {
-      const slot = phase.values.get(field.id)!;
-      const count = field.options.length;
-      const current = Math.max(
-        0,
-        field.options.findIndex((option) => option.id === slot.value),
+      this.cycleFormFieldOption(
+        phase,
+        field as WizardFormField & { readonly options: readonly WizardSelectItem[] },
+        isPlainKey(k, 'left') ? -1 : 1,
       );
-      if (count > 0) {
-        const next = stepCursorWrap(current, isPlainKey(k, 'left') ? -1 : 1, count);
-        slot.value = field.options[next]!.id;
-      }
-      this.requestRepaint();
       return;
     }
     if (k.phase === 'repeat' && isPlainKey(k, 'enter')) return;
