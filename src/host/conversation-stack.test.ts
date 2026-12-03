@@ -876,6 +876,90 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     await rt.shutdown();
   });
 
+  it('Wave 3b 清偿二批（修前红）：read-only 档下宿主侧工具无审批面 → fail-closed（让棒不再免审——真问了、decided 落 unavailable、守门 block 不执行、不落 policy-on-request）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'on-request',
+    });
+    // 不挂审批后端 = headless／serve 无应答者形（RecordingBackend 声明能力而无
+    // askApproval 方法——capable 位「声明且实现俱在」律下不算审批面）
+    stack.channels.addBackend(new RecordingBackend());
+    const session = stack.openStartupSession(ws);
+    // 切 read-only（conversation 单写者 append 面——TUI /sandbox 选定闭包同源调用
+    // 的就是这个公开面）；修前守门行在 read-only 档一切判定之前交棒——宿主侧
+    // 写类工具不问不拦照达（让棒即无审放行）
+    setSessionMode(session.driver.session, 'read-only');
+
+    faux.setResponses([
+      () => toolCallOf('t-ro-host-1', 'session_interrupt', { sessionId: 'no-such-session' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '只读档下打断别的会话');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 工具被拒是结果非 run 失败
+
+    // 修前红：让棒在前 → 零审批对、工具照达。修后宿主侧工具照走评估序入 (6)：
+    // 无应答者 fail-closed——审批对两腿在（asked + decided unavailable）、守门 block
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
+    expect(dataOf(session.driver.session, 'approval/decided')).toMatchObject([
+      { decision: 'unavailable', source: 'timeout' },
+    ]);
+    const decisions = dataOf(session.driver.session, 'gate/decision') as Array<{
+      toolCallId: string;
+      decision: string;
+      reason: string;
+    }>;
+    const blocked = decisions.find((d) => d.toolCallId === 't-ro-host-1');
+    expect(blocked?.decision).toBe('block');
+    expect(blocked?.reason).toContain('无人应答');
+    expect(blocked?.reason).toContain('under read-only'); // denial marker 携档位如实
+    expect(decisions.some((d) => d.reason === 'policy-on-request')).toBe(false); // 免问位不辖围禁面之外
+    await rt.shutdown();
+  });
+
+  it('Wave 3b 清偿二批：read-only 档下围禁面仍让棒——fs 写零审批交互交 fence 拒（空根 FS_OUTSIDE_WRITABLE_ROOTS，不进 fail-closed 问询）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'on-request',
+    });
+    // 不挂审批后端：围禁面在 (1′) 让棒——若误入 (6) 则此测「零审批对」断言即红
+    stack.channels.addBackend(new RecordingBackend());
+    const session = stack.openStartupSession(ws);
+    setSessionMode(session.driver.session, 'read-only');
+
+    faux.setResponses([
+      () => toolCallOf('t-ro-fs-1', 'write', { path: 'ro-a.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '只读档下写文件');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 让棒零审批交互（与 A3 锁同形）：拒在 fence 位、非守门 fail-closed 问询
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(existsSync(join(ws, 'ro-a.txt'))).toBe(false);
+    const results = session.driver.session
+      .events()
+      .filter((event) => event.type === 'tool/result')
+      .map((event) => event.data as { content: unknown; error?: true });
+    expect(results).toHaveLength(1);
+    expect(results[0]!.error).toBe(true);
+    expect(JSON.stringify(results[0]!.content)).toContain('FS_OUTSIDE_WRITABLE_ROOTS');
+    await rt.shutdown();
+  });
+
   it('edit Add File 真执行：fs 前缀免问 → apply_patch 补丁真落盘', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();

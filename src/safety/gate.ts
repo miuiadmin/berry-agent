@@ -2,13 +2,21 @@
  * L3 safety — 守门固定行（04 §7 守门段 + §8 carve-out 条 + §9 审批对）。
  *
  * 本行装在 tools_pre_execute 守门段首位，评估序七步（04 §9 定形块④——
- * 2026-09-11 审批分档批重排定形，read-only 档让棒沿旧保持一切判定之前；
- * 2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：policy `on-request` 档下在
- * (5) 与 (6) 之间增「沙箱内免问」位——下称 (5′)）：
+ * 2026-09-11 审批分档批重排定形；read-only 档让棒位 2026-12-03 清偿二批下移到
+ * (1) deny 之后、只辖围禁面〔04 L350 四／五／六追注〕——修前「让棒沿旧保持一切
+ * 判定之前」自此作废；2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：policy
+ * `on-request` 档下在 (5) 与 (6) 之间增「沙箱内免问」位——下称 (5′)）：
  * 1. **(1) 工具策略表 deny 面**——命中即 block **硬拒**最先短路（reason
  *    `policy-deny:<条目序>`，**不可被任何后续面翻转**：sticky always /
  *    allow 命中 / policy never / policy on-request 免问 / sandbox danger 全
- *    不豁免——deny 是用户主权裁决；deny 可拦 read 档工具，(1) 先于 (3)）；
+ *    不豁免——deny 是用户主权裁决；deny 可拦 read 档工具，(1) 先于 (3)；
+ *    read-only 档下同样执法——让棒位在本步之后，围禁面与宿主侧工具的 deny
+ *    条目在 read-only 下皆硬拒、不产生审批交互）；
+ *    ——**(1′) read-only 档让棒**（让棒位在 (1) 之后、只辖围禁面：fs 写族与
+ *    沙箱 exec 腿 `bash`——名册单源 isSandboxConfinedTool；fence 以空根拒全量
+ *    写、bash 受只读围禁、升权申请经工具腿审批照问。围禁面之外的宿主侧
+ *    write／exec 档工具**不让棒**、照走下序——(3) read 放行／(4) allow 免问／
+ *    其余入 (6)）；
  * 2. **(2) carve-out 判定**（04 §8 2026-09-06 定形）：fs 写路径在根内但命中
  *    carve-out 例外（.git / .env 族 + 数据目录族）→ block **硬拒**——denial
  *    marker 回执、无升权出路（不存在「升到哪档能写 .git」，任何档含 danger
@@ -34,8 +42,9 @@
  *
  * 分工（防重复拦截）：粗粒度根 containment 在 tools/fs 的 fence——路径在可
  * 写根外（outside-roots）是 fence 的拒绝面，本行不拦不问（问了 fence 也会
- * 拒——审批对为可执行动作而设）；read-only 档 fence 拒全量写（空根），本行
- * 跳过不产生审批交互。
+ * 拒——审批对为可执行动作而设）；read-only 档 fence 拒全量写（空根），围禁面
+ * 在 (1′) 让棒、本行不产生审批交互；宿主侧工具不在围禁模型内，read-only 下
+ * 不让棒、照走评估序（deny 执法、allow 免问、ask／on-request 照问、never 拒）。
  *
  * on-request 免问的边界（04 §9 ④ 评估序定形块 R190 对端注 + 追注「免问射界
  * 口径」——免问的受托方是沙箱围禁，确定性机制；射界 = 围禁面名册：fs 写族
@@ -45,10 +54,11 @@
  * 两硬拒面在本位之前、恒不受免问影响；04 §8 腿三 `git push` 等预检硬拒在
  * bash 工具腿——晚于守门行，不产生审批交互但入评估序：本位放行的调用先落
  * 放行章再被工具腿硬拒（`EXEC_GIT_PUSH_DENIED`；读审计账以工具腿回执为准）；
- * read-only 档本行让棒在前（fence 拒全量写、升权申请经 bash 工具审批腿照问
- * ——「沙箱内只读放行、写申请照问」）；危险命令识别（终裁 1 判据 (b)）就位
- * 后在免问判据纯函数增子条件、命中即照入 (6)。「无静默审批」律不破：决策
- * 理由来源仍是用户配置的策略档（非机器审核源）。
+ * read-only 档围禁面在 (1′) 让棒（fence 拒全量写、升权申请经 bash 工具审批腿
+ * 照问——「沙箱内只读放行、写申请照问」），宿主侧工具在 read-only 下照入本位
+ * 之后 (6)、与 ask 档同形（免问位不辖围禁面之外）；危险命令识别（终裁 1
+ * 判据 (b)）就位后在免问判据纯函数增子条件、命中即照入 (6)。「无静默审批」
+ * 律不破：决策理由来源仍是用户配置的策略档（非机器审核源）。
  *
  * 链续约定：放行必须 return next(input)（waterfall 委托——不调 next 即短路
  * 会吞掉链上后续守门者）；block 置 input.outcome 后返回（不调 next）。
@@ -322,10 +332,6 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // fold(input.sessionId) 现值；缺席 = boot 解析值（M2 fallback 闭包内自处）
     const mode = opts.mode(input.sessionId);
     const tool: ToolDefinition = input.tool;
-    // read-only 档让棒沿旧（04 §9 定形块④：skip 位保持一切判定之前——fence
-    // 拒全量写（空根），本行跳过不产生审批交互；策略表在 read-only 会话无
-    // 执法位〔冷读闸 m1 定位〕，deny 亦不因 read-only 档而前置执法）
-    if (mode === 'read-only') return next(input);
 
     // fs 写族判定与沙箱 exec 腿判定同取围禁面名册单源（SANDBOX_CONFINED_SURFACE
     // ——fs 写族面即策略引擎 FS_WRITE_TOOLS 同一对象；`bash` 名唯一处在名册
@@ -387,6 +393,17 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       };
       return input; // 不调 next：短路整链（deny 优先律——硬拒）
     }
+
+    /* ---- read-only 档让棒（04 §9 ④ 评估序定形块 L350 四／五／六追注——2026-12-03 清偿二批） ---- */
+    // 让棒位**下移到 (1) deny 之后**、且**只辖围禁面**（fs 写族 ∪ 沙箱 exec 腿——名册
+    // 单源 isSandboxConfinedTool）。修前位在一切判定之前、不辨工具：read-only 下
+    // 宿主侧 write／exec 档工具（插件安装、会话控制等）即便命中策略表 deny 条目
+    // 也不拦、不问、照达——让棒即无审放行。让棒的正当性来自「fence 替用户拦着」，
+    // 宿主侧工具不在围禁模型内，不在受让范围。
+    // 让棒后：fence 以空根拒全量写、bash 受只读围禁；携升权申请的 bash 交工具腿
+    // 审批照问。(2) carve-out / (5) fence 前核对围禁面在 read-only 下不在本序内
+    // 跑（交棒后由工具腿与 fence 自己拒）——保持零审批交互。
+    if (mode === 'read-only' && isSandboxConfinedTool(tool.name)) return next(input);
 
     /* ---- (2) carve-out 判定（fs 族写路径；任何档含 danger 照走——硬拒） ---- */
     // 授予根 .git 动态 carve-out 节点（wt 挂账批——授予根 .git 同律遮蔽）：
