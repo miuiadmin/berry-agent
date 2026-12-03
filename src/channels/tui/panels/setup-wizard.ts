@@ -115,20 +115,25 @@ interface FormFieldValue {
  * 光标可见窗（R195 form 相——字段值超宽时以光标为锚取窗）：窗口优先保光标
  * 右侧、再向左扩到预算；头/尾任一被截即以 '…' 记号。预算按「是否左截 / 右截
  * （省略号各占 1 列）」与「光标在尾需占 1 列反显空格」精确扣减——尾光标恒在
- * 界内、双端截断时右省略号不越界。返回窗口文本与光标列（相对本段起点）。
- * cols ≤ 2 退空窗（防御位）。
+ * 界内、双端截断与极窄列双宽字均不越界（`stringWidth(view) <= cols` 恒成立）。
+ * 返回窗口文本与光标列（相对本段起点）。`@internal` 仅同件及单测消费。
  */
-function caretWindow(text: string, caret: number, cols: number): { readonly view: string; readonly caretCol: number } {
+export function caretWindow(
+  text: string,
+  caret: number,
+  cols: number,
+): { readonly view: string; readonly caretCol: number } {
   const graphemes = splitGraphemes(text);
   const at = Math.max(0, Math.min(graphemes.length, caret));
   const widths: number[] = graphemes.map((grapheme) => graphemeWidth(grapheme));
   const widthBefore = (): number => widths.slice(0, at).reduce((sum: number, w: number) => sum + w, 0);
   const total = widths.reduce((sum: number, w: number) => sum + w, 0);
-  if (cols <= 2) return { view: '', caretCol: 0 };
+  if (cols <= 0) return { view: '', caretCol: 0 };
   // 预算扣减：光标在值尾（反显空格块占 1 列）扣 1；左/右截断时对应省略号各占 1 列
   const reserveForTailCaret = at === graphemes.length ? 1 : 0;
   if (total + reserveForTailCaret <= cols) return { view: text, caretCol: widthBefore() }; // 全值入窗（尾光标块占 1 列）
-  const budget = cols - 1 - reserveForTailCaret; // 至少一端省略号占 1 列
+  if (cols <= 1) return { view: reserveForTailCaret === 1 ? '' : '…', caretCol: 0 };
+  const budget = Math.max(0, cols - 1 - reserveForTailCaret); // 至少一端省略号占 1 列
   let start = at;
   let end = at;
   let used = 0;
@@ -145,6 +150,12 @@ function caretWindow(text: string, caret: number, cols: number): { readonly view
     start--;
     used += widths[start]!;
   }
+  // 极窄列保光标位字素（如 cols = 2 配双宽光标字）：若预算装不下省略号+字素，重置窗口仅含光标字素本身
+  if (at < graphemes.length && end === at && widths[at]! <= cols) {
+    start = at;
+    used = widths[at]!;
+    end = at + 1;
+  }
   // 越界收尾：两端省略号与尾光标块在列预算之外时逐字素回退（优先保光标可见）
   while (start < at && !fits()) {
     start++; // 先让左端（光标左侧最远字素出窗）
@@ -154,12 +165,26 @@ function caretWindow(text: string, caret: number, cols: number): { readonly view
     end--; // 再让右端（光标右侧最远字素出窗，保留光标位字素）
     used -= widths[end]!;
   }
+  const body = graphemes.slice(start, end).join('');
   const caretCol = widths.slice(start, at).reduce((sum: number, w: number) => sum + w, 0);
-  if (start === 0) return { view: `${graphemes.slice(0, end).join('')}…`, caretCol }; // 只截尾
-  if (end === graphemes.length) {
-    return { view: `…${graphemes.slice(start).join('')}`, caretCol: 1 + caretCol }; // 只截头
+  const leftCut = start > 0;
+  const rightCut = end < graphemes.length;
+  if (!leftCut && rightCut) {
+    if (used + 1 <= cols) return { view: `${body}…`, caretCol }; // 只截尾
+    return used <= cols ? { view: body, caretCol } : { view: '…', caretCol: 0 };
   }
-  return { view: `…${graphemes.slice(start, end).join('')}…`, caretCol: 1 + caretCol }; // 两头截
+  if (leftCut && !rightCut) {
+    if (used + 1 + reserveForTailCaret <= cols) return { view: `…${body}`, caretCol: 1 + caretCol }; // 只截头
+    return used + reserveForTailCaret <= cols ? { view: body, caretCol } : { view: '', caretCol: 0 };
+  }
+  if (leftCut && rightCut) {
+    if (used + 2 <= cols) return { view: `…${body}…`, caretCol: 1 + caretCol }; // 两头截
+    // 极窄列（如 cols === 3 配双宽光标字）：先让右省略号保左截与光标字完整落界；仍超则双省
+    if (used + 1 <= cols) return { view: `…${body}`, caretCol: 1 + caretCol };
+    if (used <= cols) return { view: body, caretCol };
+    return { view: '…', caretCol: 0 };
+  }
+  return { view: body, caretCol };
 }
 
 /** 单字符数字判（1–9——R193 数字直达；其余返 null） */
@@ -1233,10 +1258,10 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
     this.requestRepaint();
   }
 
-  /** 焦点字段光标归值尾 */
+  /** 焦点字段光标归值尾（闭集字段恒维持 0，不置尾标） */
   private resetFormCaret(phase: Extract<Phase, { kind: 'form' }>): void {
     const field = phase.req.fields[phase.focus];
-    if (field === undefined) return;
+    if (field === undefined || field.options !== undefined) return;
     const slot = phase.values.get(field.id);
     if (slot !== undefined) slot.caret = splitGraphemes(slot.value).length;
   }
@@ -1311,7 +1336,7 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
       this.activationGuard.arm('escape', this.now());
       return this.settleForm(phase, WIZARD_BACK);
     }
-    if (onSaveRow || field === undefined) return; // 保存行：仅 enter / 切字段
+    if (onSaveRow || field === undefined || field.options !== undefined) return; // 保存行与闭集字段不进自由文本编辑
     const slot = phase.values.get(field.id)!;
     const graphemes = splitGraphemes(slot.value);
     let changed = false;

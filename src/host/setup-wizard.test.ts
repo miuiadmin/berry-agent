@@ -1923,6 +1923,9 @@ describe('Wave 5 首轮冷读清偿（B1 空 key 保存 / S3 stripExportPrefix /
     expect(outro.title).toBe('渠道已保存');
     expect(outro.tone).toBe('success'); // N3：两腿成功 outro 同取 tone 'success'
     expect(outro.lines.join('\n')).toContain('未配置 API key');
+    // 二轮须修-3：无可用 key 不问连通探针（防 confirm 队列耗尽掩盖 probeApiKey 门控突变）
+    expect(recorded.confirms.every((c) => !c.title.includes('连通'))).toBe(true);
+    expect(log.probeCalls).toEqual([]);
   });
 
   it('B1 编辑重入清空原 API key：不调 saveBinding（不改不删原凭证行），confirm 与 outro 如实标注「沿用原凭证」且 tone 为 success', async () => {
@@ -1947,6 +1950,44 @@ describe('Wave 5 首轮冷读清偿（B1 空 key 保存 / S3 stripExportPrefix /
     expect(outro.title).toBe('渠道已更新');
     expect(outro.tone).toBe('success');
     expect(outro.lines.join('\n')).toContain('沿用原凭证');
+  });
+
+  it('B1 补锁（二轮须修-3）：编辑重入清空 API key 时拉模型与连通探针均沿用既有原凭证', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_edit__', '__models_fetch__'],
+      form: [editAnswer({ apiKey: '' })],
+      multiselect: [['gw-a']],
+      confirm: [false /** headers 拒 */, true /** 更新允 */, false /** 切模型拒 */, true /** 探针允 */],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      customChannels: { 'my-gw': EXISTING },
+      currentApiKeyOf: (providerId) => (providerId === 'my-gw' ? 'sk-existing-secret' : undefined),
+    });
+    await runSetupWizard(deps);
+    expect(log.savedBindings).toEqual([]);
+    expect(log.fetched).toHaveLength(1);
+    expect(log.fetched[0]?.apiKey).toBe('sk-existing-secret'); // 拉模型沿用原凭证
+    expect(recorded.confirms.some((c) => c.title.includes('连通'))).toBe(true);
+    expect(log.probeCalls).toEqual([['my-gw', 'sk-existing-secret']]); // 探针沿用原凭证
+  });
+
+  it('B1 补锁（二轮须修-3）：留空 API key 写 settings.json 失败时 outro 标题为「保存失败」，不谎报「部分完成」或「API key 已保存」', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer({ apiKey: '' })],
+      text: ['g1'],
+      confirm: [false /** headers 拒 */, true /** 保存允 */],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      saveCustomChannel: () => ({ ok: false, text: '写入 settings.json 失败（EACCES）' }),
+    });
+    await runSetupWizard(deps);
+    expect(log.savedBindings).toEqual([]);
+    const outro = recorded.outros.at(-1)!;
+    expect(outro.title).toBe('保存失败');
+    expect(outro.title).not.toContain('部分完成');
+    expect(outro.lines.join('\n')).not.toContain('API key 已保存');
+    expect(outro.lines.join('\n')).toContain('EACCES');
   });
 
   it('B1 真装配回归锁（真 runCredentialsCommand + 假 store 桩）：留空 key 走完两屏 → 保存成功、零 setCredential 调用、无 CLI 用法回灌红字', async () => {

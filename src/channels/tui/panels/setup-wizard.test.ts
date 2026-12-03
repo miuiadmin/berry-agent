@@ -15,12 +15,12 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { ImeEvent, KeyEvent, MouseEvent, TextInputEvent } from '../../engine/index.js';
-import { CellGrid } from '../../engine/index.js';
+import { CellGrid, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { MemoryTerminalIO } from '../../engine/memory-io.js';
 import { AltScreenHost, type AltScreenPrimary } from '../overlay/alt-screen.js';
 import { WIZARD_BACK } from '../../wizard-prompter.js';
-import { SetupWizardPanel } from './setup-wizard.js';
+import { SetupWizardPanel, caretWindow } from './setup-wizard.js';
 
 /** key 事件夹具 */
 const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
@@ -1746,5 +1746,138 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     expect(empty.panel.measure(72)).toBe(plain.panel.measure(72));
     const grid = paint(empty.panel);
     expect(readRow(grid, 1, 72)).toBe('› 1. 甲'); // 无多余空行
+  });
+
+  it('二轮阻断：闭集字段（协议*）阻断 key 轨 backspace / delete / legacy 字符键，不腐坏选项 id', async () => {
+    // 路径 A：Tab 切入闭集字段（openai-completions）后按 backspace / delete / legacy 字符键
+    const { panel } = makePanel();
+    const pending = panel.form({
+      ...FORM_REQ,
+      values: {
+        id: 'my-relay',
+        protocol: 'openai-completions',
+        baseUrl: 'https://relay.example.com',
+        apiKey: 'sk-relay',
+        name: 'Relay',
+      },
+    });
+    panel.handleEvent(k('tab')); // 焦点落「协议*」
+    panel.handleEvent(k('backspace'));
+    panel.handleEvent(k('delete'));
+    panel.handleEvent(k('x'));
+    // 跳至保存行提交
+    for (let i = 0; i < 4; i++) panel.handleEvent(k('tab'));
+    panel.handleEvent(k('enter'));
+    // 修前红：backspace / x 直接改坏 slot.value → 'openai-completionx'
+    expect(await pending).toEqual({
+      id: 'my-relay',
+      protocol: 'openai-completions',
+      baseUrl: 'https://relay.example.com',
+      apiKey: 'sk-relay',
+      name: 'Relay',
+    });
+
+    // 路径 B：编辑表单首焦点直接落闭集字段（caret = 0）→ delete / legacy 字符键不改值
+    const edit = makePanel();
+    const editPending = edit.panel.form({
+      title: '编辑',
+      values: { protocol: 'openai-completions' },
+      fields: [
+        {
+          id: 'protocol',
+          label: '协议',
+          required: true,
+          options: [
+            { id: 'anthropic-messages', label: 'Anthropic 兼容' },
+            { id: 'openai-completions', label: 'OpenAI 兼容' },
+          ],
+        },
+      ],
+    });
+    edit.panel.handleEvent(k('delete'));
+    edit.panel.handleEvent(k('a'));
+    edit.panel.handleEvent(k('tab')); // 保存行
+    edit.panel.handleEvent(k('enter'));
+    expect(await editPending).toEqual({ protocol: 'openai-completions' });
+  });
+
+  it('二轮须修-2：caretWindow 在 CJK 双宽字与极窄列（cols = 2 / 3 / 奇偶宽）下首 / 中 / 尾光标均不越界', () => {
+    const narrowForm = {
+      title: '窄',
+      fields: [{ id: 'name', label: '名称', value: '' }],
+    };
+    const assertInverseInBounds = (grid: CellGrid, width: number, valueCol: number): number => {
+      const inv: number[] = [];
+      for (let col = 0; col < width; col++) {
+        if (grid.getCell(1, col)?.style?.inverse === true) inv.push(col);
+      }
+      expect(inv.length, `width=${width}`).toBeGreaterThanOrEqual(1);
+      expect(inv[0]!, `width=${width}`).toBeGreaterThanOrEqual(valueCol);
+      expect(inv.at(-1)!, `width=${width}`).toBeLessThan(width);
+      return inv[0]!;
+    };
+
+    // 1. cols === 3（名称行「› 名称」占 6 列 + 2 空格 → valueCol = 8，width = 11 ⇒ avail = 3）配双宽中光标 'a一b'
+    const p3 = makePanel();
+    void p3.panel.form(narrowForm);
+    p3.panel.handleEvent(t('a一b'));
+    p3.panel.handleEvent(k('left')); // 光标在 'b'
+    p3.panel.handleEvent(k('left')); // 光标在双宽字 '一'（at = 1）
+    const g3 = paintFixed(p3.panel, 6, 11);
+    const inv3 = assertInverseInBounds(g3, 11, 8);
+    expect(g3.getCell(1, inv3)?.grapheme).toBe('一');
+    // 修前红：返回 '…一…'（宽 4 > cols 3），尾省略号写出右缘或截坏光标格
+    expect(readRow(g3, 1, 11)).toBe('› 名称  …一');
+
+    // 2. cols === 2（width = 10 ⇒ avail = 2）短值 'a' 正常呈现不退空
+    const p2 = makePanel();
+    void p2.panel.form(narrowForm);
+    p2.panel.handleEvent(t('a'));
+    const g2 = paintFixed(p2.panel, 6, 10);
+    expect(readRow(g2, 1, 10)).toBe('› 名称  a');
+    expect(assertInverseInBounds(g2, 10, 8)).toBe(9);
+
+    // 3. CJK 长串在奇列宽（width = 19 ⇒ avail = 11）首 / 中 / 尾三光标位全入界
+    const pcjk = makePanel();
+    void pcjk.panel.form(narrowForm);
+    pcjk.panel.handleEvent(t('一二三四五六七八九十'));
+    // 尾光标
+    const gTail = paintFixed(pcjk.panel, 6, 19);
+    const invTail = assertInverseInBounds(gTail, 19, 8);
+    expect(gTail.getCell(1, invTail)?.grapheme).toBe(' ');
+    expect(gTail.getCell(1, 8)?.grapheme).toBe('…');
+    // 首光标
+    pcjk.panel.handleEvent(k('home'));
+    const gHead = paintFixed(pcjk.panel, 6, 19);
+    expect(assertInverseInBounds(gHead, 19, 8)).toBe(8);
+    expect(gHead.getCell(1, 8)?.grapheme).toBe('一');
+    expect(readRow(gHead, 1, 19).endsWith('…')).toBe(true);
+    // 中光标（at = 3 → '四'）
+    for (let i = 0; i < 3; i++) pcjk.panel.handleEvent(k('right'));
+    const gMid = paintFixed(pcjk.panel, 6, 19);
+    const invMid = assertInverseInBounds(gMid, 19, 8);
+    expect(gMid.getCell(1, invMid)?.grapheme).toBe('四');
+    expect(gMid.getCell(1, 8)?.grapheme).toBe('…');
+    expect(readRow(gMid, 1, 19).endsWith('…')).toBe(true);
+
+    // 4. 函数级不变式扫查（绕过 CellBuffer 裁切）：cols=1..12 × 混合/纯宽/纯窄 × 全部光标位，零越界
+    expect(caretWindow('a一b', 1, 3)).toEqual({ view: '…一', caretCol: 1 }); // 修前红：view='…一…'（宽 4 > 3）
+    expect(caretWindow('a一b', 1, 2)).toEqual({ view: '一', caretCol: 0 });
+    for (const sample of ['a', '一', 'a一b', '一二三四五', '0123456789']) {
+      const len = [...sample].length;
+      for (let cols = 1; cols <= 12; cols++) {
+        for (let caret = 0; caret <= len; caret++) {
+          const res = caretWindow(sample, caret, cols);
+          const w = stringWidth(res.view);
+          expect(w, `${sample} caret=${caret} cols=${cols}`).toBeLessThanOrEqual(cols);
+          expect(res.caretCol, `${sample} caret=${caret} cols=${cols}`).toBeGreaterThanOrEqual(0);
+          if (caret === len) {
+            expect(res.caretCol + 1, `${sample} tail cols=${cols}`).toBeLessThanOrEqual(cols);
+          } else {
+            expect(res.caretCol, `${sample} mid cols=${cols}`).toBeLessThan(cols);
+          }
+        }
+      }
+    }
   });
 });
