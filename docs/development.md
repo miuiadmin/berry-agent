@@ -163,6 +163,7 @@ docs/                   公开文档面（本六册，含 aggregators）
 - 禁止 mock 中间层后断言高层模块（假信心）；
 - 禁止断言 AI 生成的具体文本内容；
 - **修 bug 必带回归锁**（修复前必红）；
+- **测试件入轨闭集**：仓内每个测试件都要在 vitest 的 include 命中面内（通配没覆盖的 `tools/`、`examples/` 逐件点名），有意走 node 直跑的自持形测试进 `tools/test-roster.test.mjs` 的闭集、由它代跑；`tools/test-roster.test.mjs` 执法——盘上测试件集（git 跟踪面）与「命中面 ∪ 自持形闭集」两向相等、非测试件不得静态 import 裸包名 `vitest` / `node:test`（setupFiles 例外）、自持形件逐件直跑退出码 0、`tools/` 与 `examples/` 的脚本件逐件 `node --check`；
 - 测试零真网络——网络面用注入 fetchImpl/假面；
 - **失真源登记**：环境与 mock 面的已知非误报源/失真源登记在案（本节下册 + 件级条目记相关测试文件头注）——「这个红是环境的不是代码的」「这个绿是 mock 造的」两类知识须可查，新增失真源随发现随登记。
 
@@ -173,6 +174,9 @@ docs/                   公开文档面（本六册，含 aggregators）
 - vitest 吞 console——调试走 `appendFileSync` 到 `/tmp`（判别法：测试内 console.log 静默 ≠ 未执行）；
 - faux provider **恒实算 usage** 覆写脚本值——usage 断言按实算结果写，不按脚本注入值写；
 - exec spawn 截尾测试满载偶发 flake（单跑恒绿）——观察项：全量跑红时先单跑复核再定位；
+- **vitest 下绿 ≠ 原生 Node 可解析**——vitest node 轨经 vite 的 SSR 模块改写加载 ESM（具名 import 被改写为命名空间属性访问、不再声明本地绑定，原生 ESM 的重复绑定约束因此不可见），`tools/` 下的 `.mjs` 与 `examples/` 又不在任何 tsconfig 覆盖面（实证：一件带重复 import 的 `tools/` 测试文件四门禁全绿，`node --check` 直接报语法错）——判别法：对不在 tsc 面的脚本件跑 `node --check <件>`；已由 `tools/test-roster.test.mjs` 的原生语法锁接管；
+- **显式可选腿在门禁下恒跳过**——`src/host/plugin-market/fetch.test.ts` 的网络真测腿要 `BERRY_AGENT_MP_REMOTE_E2E` 在场才跑（CI 与 vitest setup 均不设），门禁里的绿不含它；pty / tmux e2e 腿按本机工具链可用性跳过——判别法：看 `Tests` 行的 `skipped` 计数，想真跑时自设对应 env / 工具链；
+- ENOSPC 真注入测试（`src/persist/enospc.test.ts`，`hdiutil` 造 2MB 卷）的卸卷 `afterAll` 在全量并行满载下偶发 `HookTimeoutError`（用例全过、单跑恒绿）——根因 = `hdiutil detach` 同步子进程可慢于 10s 缺省钩子上限，而同步阻塞期 vitest 定时器不点火；已修（钩子 120s 帽 + `hdiutil` 调用 60s 子进程帽）——判别法：红的只有该文件的 `afterAll`、`Tests` 行零失败，即按抖动处置；
 - tmux e2e `/themes` esc 收屏腿 CI 偶发 25s 上限红——**归因未闭合**（tmux flake 根因役勘正：早版「失败 dump 尾恒见 DA1 应答残段 `^[[?1;2;4c`」判别法已被四份干净 dump 证伪；25s 窗内 capture 持续回健康面板 = TUI 进程侧输入链路事件、与 server 换代〔下行〕不同根。迟答防御律 ca7027c 修掉的是引擎级真窗〔修前红在库〕，但本腿 CI 级停发与「修复生效/环境窗关闭」双解并存不可归因）——判别法：rerun `--failed` 绿即按抖动处置；再红时超时消息自带仪表化三证（TUI 进程 CPU 对拍 / capture 退出码 / 2s 屏动复采），按「CPU≈0=环境停摆说 / CPU 前进屏冻=代码角 / 屏动=慢跃迁」一锤定音；
 - tmux e2e「server exited unexpectedly」new-session 9ms 瞬死——根因已定谳并已修（84a447c keeper 保活会话结构修 + pid 单代锁 + 在场锁，修前红 9/9 实证；根因 = 套件曾把服务端生命周期悬空给 exit-empty 自灭，CI 重载把停机窗拉宽到测间 gap、下一测 new-session connect 进垂死服务端收 EOF）——判别法：错误串 + new-session 瞬死（9ms 量级非 15s 上限挂起形）+ rerun 绿；再红即 keeper 失效回潮（afterAll pid 锁应同步红——对表即定）；
 - nightly flaky-probe 双跑腿（CI `flaky-probe` job，label `flaky-nightly` issue 告警）：同 commit 推送 CI 绿而夜间双跑任一红 = 抖动信号（非回归定论）——处置序：先本地 `npm test` 单跑复核（登记册各行逐源判别）再定位；两次全绿的 commit 即 close 告警 issue；

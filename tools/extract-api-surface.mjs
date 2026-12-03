@@ -76,6 +76,7 @@
  * version>.json（查 9「面动号不动」的归档族——release 时点面快照存证）；缺省
  * 打印真值（check-api 经模块导入消费 extractSurface()，不走 CLI）。
  */
+import { invokedDirectly } from './invoked-directly.mjs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -1844,7 +1845,7 @@ export function loadArchivedSnapshots(dirOverride) {
 }
 
 /* ---------------- CLI 入口（--write 落快照；--archive 落版本归档；缺省打印） ---------------- */
-const isCli = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isCli = invokedDirectly(import.meta.url);
 if (isCli) {
   const surface = await extractSurface();
   if (process.argv.includes('--write')) {

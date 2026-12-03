@@ -434,3 +434,98 @@ describe('onUpdate 出口消毒（出口治理③射界扩——流式活预览�
     expect(frames2[0]).toBe('GITHUB_TOKEN=[REDACTED:secret]');
   });
 });
+
+/* ---------------- 守门放行回调 onAdmitted（04 §2 tool_execution_admitted 的发射素材） ---------------- */
+
+describe('守门放行回调 onAdmitted（04 §2 2026-12-03 tool_execution_admitted——管道级锁）', () => {
+  /** 带放行回调的 rig：记录 [toolCallId, sessionId, 回调时执行体是否已进入]（时序断言面） */
+  function makeAdmittedRig() {
+    const admitted: Array<[string, string | undefined, boolean]> = [];
+    let executing = false;
+    const rig = makeRig({
+      onAdmitted: (toolCallId, sessionId) => void admitted.push([toolCallId, sessionId, executing]),
+    });
+    return { ...rig, admitted, enterExecute: () => void (executing = true) };
+  }
+
+  it('普通放行（allow）：恰发一次、携 toolCallId 与 sessionId、先于执行体', async () => {
+    const { executor, admitted, enterExecute } = makeAdmittedRig();
+    await executor(
+      makeTool({
+        execute: async () => {
+          enterExecute();
+          return { content: [] };
+        },
+      }),
+      'call-1',
+      { n: 1 },
+      undefined,
+      undefined,
+      'sess-1',
+    );
+    expect(admitted).toEqual([['call-1', 'sess-1', false]]);
+  });
+
+  it('改参放行（mutate）同发恰一次（落码冷读漏锁补钉——生产守门腿的改参放行形：只认 allow 的实现会让此类工具恒缺 in_progress）', async () => {
+    const { dispatch, executor, decisions, admitted } = makeAdmittedRig();
+    dispatch.onWaterfall<GateInput>('tools_pre_execute', (input, next) => {
+      input.args = { ...input.args, n: 42 };
+      input.mutated = true;
+      return next(input);
+    });
+    await executor(makeTool(), 'call-1', { n: 1 });
+    expect(decisions).toEqual([{ toolCallId: 'call-1', decision: 'mutate', reason: 'ok' }]);
+    expect(admitted).toEqual([['call-1', undefined, false]]); // 无会话调用不带 sessionId
+  });
+
+  it('拒绝三形零发：schema 拒 / 守门 block / 守门监听器抛错（fail-closed）', async () => {
+    const bad = makeAdmittedRig();
+    await expectCode(bad.executor(makeTool(), 'c-schema', { n: '不是整数' }), 'TOOL_INVALID_ARGS');
+    const blocked = makeAdmittedRig();
+    blocked.dispatch.onWaterfall<GateInput>('tools_pre_execute', (input) => {
+      input.outcome = { action: 'block', reason: '守门测试拒绝' };
+      return Promise.resolve(input);
+    });
+    await expectCode(blocked.executor(makeTool(), 'c-block', { n: 1 }), 'TOOL_BLOCKED');
+    const boomed = makeAdmittedRig();
+    boomed.dispatch.onWaterfall<GateInput>('tools_pre_execute', () => {
+      throw new Error('gate boom');
+    });
+    await expectCode(boomed.executor(makeTool(), 'c-boom', { n: 1 }), 'TOOL_GATE_FAILED');
+    for (const rig of [bad, blocked, boomed]) expect(rig.admitted).toEqual([]);
+  });
+
+  it('并发调用下放行回调按守门结算序到达（与调用序无关——消费端必须按 toolCallId 归位，不得按到达序配对）', async () => {
+    const { dispatch, executor, admitted } = makeAdmittedRig();
+    // 先到的 call-1 守门慢、后到的 call-2 守门快
+    dispatch.onWaterfall<GateInput>('tools_pre_execute', async (input, next) => {
+      const settled = next(input);
+      if (input.toolCallId === 'call-1') await new Promise((resolve) => setTimeout(resolve, 30));
+      return settled;
+    });
+    await Promise.all([executor(makeTool(), 'call-1', { n: 1 }), executor(makeTool(), 'call-2', { n: 2 })]);
+    expect(admitted.map(([toolCallId]) => toolCallId)).toEqual(['call-2', 'call-1']);
+  });
+
+  it('放行回调自身抛错：不被吞——异常上抛、执行体不跑（与 onGateDecision 落账位同律：观测回调异常不静默）', async () => {
+    let executed = false;
+    const { executor } = makeRig({
+      onAdmitted: () => {
+        throw new Error('admit boom');
+      },
+    });
+    await expect(
+      executor(
+        makeTool({
+          execute: async () => {
+            executed = true;
+            return { content: [] };
+          },
+        }),
+        'call-1',
+        { n: 1 },
+      ),
+    ).rejects.toThrow('admit boom');
+    expect(executed).toBe(false);
+  });
+});

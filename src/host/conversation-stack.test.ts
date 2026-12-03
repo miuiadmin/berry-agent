@@ -33,6 +33,7 @@ import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.j
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
 import { setSessionMode } from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
+import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import { fauxProvider } from '../llm/index.js';
@@ -171,6 +172,123 @@ function rigStack(rt: HostRuntime, overrides: Partial<ConversationStackOptions> 
   });
   return { faux, stack };
 }
+
+/**
+ * 审批应答后端（结构形应答——批准并伴改写入参：B1 决策袋 updatedInput → 守门 mutate 放行；
+ * 生产守门腿改参放行的唯一入口形）。
+ */
+class ApproveWithRewriteBackend implements UiBackend<AgentMessage> {
+  readonly id = 'approver-rewrite';
+  readonly capabilities = {
+    notify: true,
+    confirm: false,
+    select: false,
+    input: false,
+    approval: true,
+    setStatus: true,
+    setWidget: false,
+  };
+  readonly requests: ApprovalAskRequest[] = [];
+  constructor(private readonly updatedInput: Record<string, unknown>) {}
+  hasAudience(): boolean {
+    return true;
+  }
+  notify(): void {}
+  onEnvelope(): void {}
+  onRepaint(): void {}
+  async askApproval(_sessionId: string, request: ApprovalAskRequest) {
+    this.requests.push(request);
+    return { answer: 'approve' as const, decision: { updatedInput: this.updatedInput } };
+  }
+}
+
+describe('tool_execution_admitted 两腿同发（04 §2 2026-12-03 ACP 挂账清零批丁③）', () => {
+  it('守门放行词同时到达 channels 信封与 DriverFactory.onEvent 外部汇腿（子代理父面供数桥同蒙）——修前后者收不到', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt);
+    writeFileSync(join(ws, 'note.txt'), 'hello note');
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    // 外部汇腿（in-process 子代理工厂的 per-session onEvent 通道）
+    const external: AgentEvent[] = [];
+    const session = stack.manager.create({ workspaceRoot: ws, onEvent: (event) => void external.push(event) });
+    faux.setResponses([() => toolCallOf('call-admit', 'read', { path: 'note.txt' }), () => messageOf('stop')]);
+    await stack.submitText(session.sessionId, '读文件');
+    const admittedOf = (events: readonly AgentEvent[]): AgentEvent[] =>
+      events.filter((e) => e.type === 'tool_execution_admitted');
+    // channels 腿：信封流（TUI / webui / ACP 后端的供数面）
+    const viaChannels = admittedOf(backend.envelopes.map((env) => env.event as AgentEvent));
+    expect(viaChannels).toEqual([{ type: 'tool_execution_admitted', toolCallId: 'call-admit' }]);
+    // 外部汇腿：同一事件同一帧
+    expect(admittedOf(external)).toEqual(viaChannels);
+    // 与守门放行的因果序：start 之后、end 之前（两腿各自单调）
+    for (const events of [backend.envelopes.map((env) => env.event as AgentEvent), external]) {
+      const types = events.filter((e) => e.type.startsWith('tool_execution')).map((e) => e.type);
+      expect(types).toEqual(['tool_execution_start', 'tool_execution_admitted', 'tool_execution_end']);
+    }
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('审批批准伴改写入参（B1 决策袋 updatedInput → 守门 mutate 放行）同发 admitted、工具以改写后参数执行；两腿序 = channels 腿先于外部汇腿（落码冷读漏锁补钉）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, { workspace: () => ws });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    stack.channels.addBackend(new ApproveWithRewriteBackend({ path: 'n1.txt', content: '改写后' }));
+    // 外部汇腿到达时记录 channels 腿是否已投递同一事件（两腿相对序断言面）
+    const externalAdmitAfterChannels: boolean[] = [];
+    const session = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => {
+        if (event.type === 'tool_execution_admitted')
+          externalAdmitAfterChannels.push(
+            backend.envelopes.some((env) => env.event.type === 'tool_execution_admitted'),
+          );
+      },
+    });
+    faux.setResponses([
+      () => toolCallOf('call-mutate', 'write', { path: 'n1.txt', content: '原文' }),
+      () => messageOf('stop'),
+    ]);
+    await stack.submitText(session.sessionId, '写文件');
+    expect(externalAdmitAfterChannels).toEqual([true]); // channels 腿先于外部汇腿
+    const events = backend.envelopes.map((env) => env.event as AgentEvent);
+    expect(events.filter((e) => e.type === 'tool_execution_admitted')).toEqual([
+      { type: 'tool_execution_admitted', toolCallId: 'call-mutate' },
+    ]);
+    // 守门确为改参放行：gate/decision 落 mutate、执行面用改写后参数
+    const log = stack.manager.open(session.sessionId).driver.session;
+    expect(dataOf(log, 'gate/decision')).toEqual([
+      { toolCallId: 'call-mutate', decision: 'mutate', reason: expect.any(String) },
+    ]);
+    expect(readFileSync(join(ws, 'n1.txt'), 'utf8')).toBe('改写后');
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('守门拒绝（工具策略 deny）不发 admitted——未放行即终局', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    // 策略表经 ConversationStackOptions.toolPolicy 注入（装配根 assembly.ts 读盘后传入；
+    // 栈本身不读 tool-policy.json）：read 对 ws 前缀 deny（守门序 0 硬拒）
+    const { faux, stack } = rigStack(rt, {
+      toolPolicy: [{ tool: 'read', pattern: ws, decision: 'deny', reason: '测试硬拒' }],
+    });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    const session = stack.manager.create({ workspaceRoot: ws });
+    faux.setResponses([() => toolCallOf('call-denied', 'read', { path: 'note.txt' }), () => messageOf('stop')]);
+    await stack.submitText(session.sessionId, '读文件');
+    const events = backend.envelopes.map((env) => env.event as AgentEvent);
+    expect(events.some((e) => e.type === 'tool_execution_admitted')).toBe(false);
+    expect(events.filter((e) => e.type.startsWith('tool_execution')).map((e) => e.type)).toEqual([
+      'tool_execution_start',
+      'tool_execution_end',
+    ]);
+    await rt.shutdown().catch(() => {});
+  });
+});
 
 describe('createConversationStack 装配序', () => {
   it('workspaceAnchor 栈级锚取值器：显式锚优先 / 缺省归一根（03 §10.7 会话锚源回落位——委派子会话父行无锚时消费）', () => {
@@ -4920,5 +5038,91 @@ describe('R174 + R175 宿主会话清单与三件随同小件（页大小 25 / c
     stack.driverOf(corrupt.sessionId)!.session.append('session/model', { model: 'bad-no-slash' });
     expect(() => stack.checkModelInCatalog(corrupt.sessionId)).not.toThrow();
     await rt.shutdown();
+  });
+});
+
+/* ---------------- 崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注——真栈消费面） ---------------- */
+
+describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注——真栈：消费端信封流必见终态揭示）', () => {
+  /**
+   * 真实触发形：循环内插件钩子（请求前瀑布 agent_pre_step）抛错沿链传播（fail-closed）——run 已
+   * agent_start 而无 agent_end。修前消费端信封流止于 agent_start / turn_*（TUI / webui 忙态永悬）。
+   */
+  it('请求前钩子抛错 → channels 信封流尾部 = agent_end(failed) 携崩溃原因 → retry_wait_end(exhausted)；回执以原异常拒绝；lifecycle run-settled 无 status', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames([AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT]);
+    dispatch.onWaterfall<Record<string, unknown>>(AGENT_PRE_STEP_EVENT, () => {
+      throw new Error('pre-step boom');
+    });
+    const lifecycle: string[] = [];
+    dispatch.on(SESSION_LIFECYCLE_EVENT, (event) => {
+      const payload = event as { phase: string; status?: string };
+      lifecycle.push(payload.status === undefined ? payload.phase : `${payload.phase}(${payload.status})`);
+    });
+    const { faux, stack } = rigStack(rt, { dispatch, workspace: () => ws });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    const session = stack.manager.create({ workspaceRoot: ws });
+    faux.setResponses([() => messageOf('stop')]); // 模型永不被调用——钩子先炸
+    // 回执以原异常拒绝（崩溃投递形不变——补发只补活体信号）
+    await expect(stack.submitText(session.sessionId, '问')).rejects.toThrow('pre-step boom');
+    const events = backend.envelopes.map((env) => env.event as AgentEvent);
+    const types = events.map((e) => e.type);
+    expect(types[0]).toBe('message_start'); // 种子消息先行（message_start / message_end）
+    expect(types.slice(-2)).toEqual(['agent_end', 'retry_wait_end']);
+    const ends = events.filter((e) => e.type === 'agent_end');
+    expect(ends).toEqual([
+      expect.objectContaining({ type: 'agent_end', status: 'failed', errorMessage: '对话意外中断：pre-step boom' }),
+    ]);
+    expect(events.filter((e) => e.type === 'retry_wait_end')).toEqual([
+      { type: 'retry_wait_end', outcome: 'exhausted' },
+    ]);
+    // lifecycle：起拍 + 收口拍恒发；崩溃路径不虚构终值（run-settled 无 status）
+    expect(lifecycle).toEqual(['run-started', 'run-settled']);
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('对照·续入段的模型解析失败不是崩溃逃逸：钩子 retry 换非法模型名 → 真实 agent_end(failed) → exhausted（回执正常结算 failed，零合成补发）', async () => {
+    // 落码冷读曾把此形列为「零收口信号」的既有缺口——真栈实测证伪：llm 层把模型解析失败转成错误
+    // 应答，走常规失败路径。本锁钉住该事实（防把已Handled 的失败误当崩溃、叠发合成信号）。
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames(['agent_request_error']);
+    let hookCalls = 0;
+    dispatch.onWaterfall<Record<string, unknown>>('agent_request_error', () => {
+      hookCalls += 1;
+      return hookCalls === 1
+        ? { decision: 'retry' as const, model: 'no-such-provider/no-such-model' }
+        : { decision: 'stop' as const };
+    });
+    const { faux, stack } = rigStack(rt, { dispatch, workspace: () => ws });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    const session = stack.manager.create({ workspaceRoot: ws });
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: 'boom',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+    ]);
+    await expect(stack.submitText(session.sessionId, '问')).resolves.toMatchObject({ status: 'failed' });
+    const events = backend.envelopes.map((env) => env.event as AgentEvent);
+    const ends = events.filter((e) => e.type === 'agent_end') as Array<{ status: string; errorMessage?: string }>;
+    expect(ends.map((e) => e.status)).toEqual(['failed', 'failed']);
+    expect(ends.some((e) => (e.errorMessage ?? '').startsWith('对话意外中断：'))).toBe(false); // 零合成补发
+    expect(ends[1]!.errorMessage ?? '').toContain('LLM_MODEL_NOT_FOUND');
+    expect(events.filter((e) => e.type === 'retry_wait_end').map((e) => (e as { outcome: string }).outcome)).toEqual([
+      'resumed',
+      'exhausted',
+    ]);
+    await rt.shutdown().catch(() => {});
   });
 });

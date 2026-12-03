@@ -53,6 +53,7 @@ import type {
   SdkWireFrame,
 } from '../channels/index.js';
 import { BaseError, type SessionEvent } from '../contracts/index.js';
+import type { SubmitResult } from '../conversation/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { sanitizeTitleText, sessionDisplayTitleOf } from '../persist/index.js';
 
@@ -100,6 +101,25 @@ export interface ServeEntryOptions {
   readonly heartbeatIntervalMs?: number;
   /** webui 开面回执（`--port` 在场时开面后回调——测试拿实配端口与 token） */
   readonly onWebuiOpen?: (info: WebuiOpenInfo) => void;
+  /**
+   * 逐条提交回执锚（03 §10.6 2026-12-03 挂账清零批乙——ACP 面消费；其余桥消费者缺省缺席零行为变）：
+   * submitPrompt 发起 stack.submitText 时回调（携该条 messageId 与它的 run promise——种子件
+   * 搭自己起的 run〔含并发帽排队等待〕、busy steer 件搭在飞 run、候跑件搭续跑链；`undefined` =
+   * 提交前会话已收口）。宿主原样转发 SubmitResult 的 status——不另造归一词。
+   */
+  readonly onPromptSettled?: (info: PromptSettledInfo) => void;
+}
+
+/**
+ * 逐条提交回执锚载荷（{@link ServeEntryOptions.onPromptSettled} / createServeBridge anchors 的
+ * 共用形——acp-entry 的扇出位 fanOutPromptSettled 同型消费）：`run` = 该条 prompt 自己的 run
+ * promise（driver.submit 原引用——装配层只另挂 .catch 走 notify 面、不换引用）；`undefined` =
+ * 提交前会话已收口（stack.submitText 的未开会话位）。
+ */
+export interface PromptSettledInfo {
+  readonly sessionId: string;
+  readonly messageId: string;
+  readonly run: Promise<SubmitResult> | undefined;
 }
 
 /**
@@ -136,7 +156,12 @@ export type ServeBridgeDeps = Omit<SdkWireDeps, 'decideApproval' | 'onSubscribed
 export function createServeBridge(
   stack: ConversationStack,
   runtime: HostRuntime,
-  anchors: { cwd: string; toolsOf?: () => readonly string[]; webuiFace?: boolean },
+  anchors: {
+    cwd: string;
+    toolsOf?: () => readonly string[];
+    webuiFace?: boolean;
+    onPromptSettled?: (info: PromptSettledInfo) => void;
+  },
 ): ServeBridgeDeps {
   /** 会话日志权威读（在册走内存——含 write-behind 在飞；未开走库面纯读） */
   const logOf = (sessionId: string): readonly SessionEvent[] => {
@@ -200,10 +225,13 @@ export function createServeBridge(
       // 一拍保证订阅点先落、直播自 agent_start 起。回执经信封回流；回执面
       // 错误经 submitText 内部 notify 收口（无未处理拒绝）
       queueMicrotask(() => {
-        stack.submitText(sessionId, submitContent, {
+        const run = stack.submitText(sessionId, submitContent, {
           source: 'channel:sdk',
           dedupeKey: input.messageId,
         });
+        // 逐条提交回执锚（2026-12-03 挂账清零批乙）：run 即 driver.submit 的原 promise（装配层只另挂
+        // .catch 走 notify 面、不换引用）——宿主在其上再挂处置零副作用
+        anchors.onPromptSettled?.({ sessionId, messageId: input.messageId, run });
       });
       return { sessionId, routedChannel };
     },

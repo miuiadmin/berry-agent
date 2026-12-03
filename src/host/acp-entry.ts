@@ -29,7 +29,7 @@ import type { Readable, Writable } from 'node:stream';
 import type { Socket } from 'node:net';
 import { stdin, stdout, stderr } from 'node:process';
 
-import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions } from '../../plugins/sdk/index.js';
+import { runAcpFace, type AcpFaceHandle, type AcpFaceOptions, type PromptSettled } from '../../plugins/sdk/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { setSessionMode, setSessionModel } from '../conversation/index.js';
 import type { SandboxMode } from '../safety/index.js';
@@ -40,6 +40,7 @@ import { resolveDataDir, sanitizeTitleText, sessionDisplayTitleOf } from '../per
 import { assembleHostStack } from './assembly.js';
 import type { AssemblySuccess } from './assembly.js';
 import { createServeBridge } from './serve-entry.js';
+import type { PromptSettledInfo } from './serve-entry.js';
 import type { HostRuntime } from './runtime.js';
 import { listenAcpShare, proxyAcpShare, type AcpShareServer } from './acp-share.js';
 
@@ -69,6 +70,51 @@ export interface AcpEntryOptions {
   readonly onRuntime?: (runtime: HostRuntime) => void;
   /** agentInfo 版本真值（缺省 0.0.0-unknown——main 接线传 readVersion()） */
   readonly version?: string;
+  /**
+   * 复用 socket 监听器工厂（测试注入位——缺省 = listenAcpShare；03 §10.6 2026-12-03 挂账清零批丙）。
+   * 持有者收尾竞窗的两分支——集空置 draining 后迟到连接被显式销毁、stdio face 在 listen 途中
+   * 退场时 listen 就绪即关监听——此前面级不可确定性注入、只由代码审读覆盖；伪听者捕获
+   * onConnection 与就绪时点后两分支皆可确定性上锁。
+   */
+  readonly listenShare?: typeof listenAcpShare;
+}
+
+/**
+ * 逐条提交回执扇出（桥锚载荷 → 面监听集；03 §10.6 2026-12-03 挂账清零批乙的宿主侧折算位）：
+ *  - `run` 缺席（提交前会话已收口——stack.submitText 的未开会话位）→ 同步折 `error` 档
+ *    「提交前会话已收口」；
+ *  - run 拒绝（launch 同步抛转拒绝 / runTurns 内崩溃）→ `error` 档携原异常文案；
+ *  - run 结算 → 驱动 SubmitResult 的 status 原词转发（不另造归一词）。
+ *
+ * 监听器逐个隔离：单个监听抛错经 `warn` 诊断吞掉——不遮蔽其余监听，也不让 `void` 掉的
+ * then 链变成未处理拒绝（面收口后监听已退订；在册监听的本体只做查桶应答）。
+ *
+ * 导出供单测直锁三分支与隔离律：入口组合级对「run 缺席」分支无确定性注入口——该分支只在
+ * submitPrompt 受理与微任务起跑之间会话被收口的竞窗内可达。
+ */
+export function fanOutPromptSettled(
+  listeners: Iterable<(settled: PromptSettled) => void>,
+  info: PromptSettledInfo,
+  warn: (message: string) => void,
+): void {
+  const notify = (settled: Omit<PromptSettled, 'sessionId' | 'messageId'>): void => {
+    for (const listener of listeners) {
+      try {
+        listener({ sessionId: info.sessionId, messageId: info.messageId, ...settled });
+      } catch (err) {
+        warn(`逐条提交回执监听异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+  const run = info.run;
+  if (run === undefined) {
+    notify({ status: 'error', message: '提交前会话已收口' });
+    return;
+  }
+  void run.then(
+    (result) => notify({ status: result.status }),
+    (err: unknown) => notify({ status: 'error', message: err instanceof Error ? err.message : String(err) }),
+  );
 }
 
 /**
@@ -130,7 +176,14 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     // session/new 的会话铸造位（cwd 受理律——manager.create + canonical 归一，
     // run/tick cwdAnchor 同族；A4 宿主项目上下文段的发现锚由此而来）
     const fallbackCwd = options.cwd ?? process.cwd();
-    const bridge = createServeBridge(stack, runtime, { cwd: fallbackCwd });
+    // 逐条提交回执扇出（03 §10.6 2026-12-03 挂账清零批乙）：桥锚 → 全部活体 face 的
+    // subscribePromptSettled 监听（各 face 只按自身挂起桶内精确 messageId 命中——铸它的 face
+    // 才有同键条目，扇出全 face 不串台）。折算三分支与监听隔离见 fanOutPromptSettled
+    const promptSettledListeners = new Set<(settled: PromptSettled) => void>();
+    const bridge = createServeBridge(stack, runtime, {
+      cwd: fallbackCwd,
+      onPromptSettled: (info) => fanOutPromptSettled(promptSettledListeners, info, (message) => logger.warn(message)),
+    });
     const log = (message: string) => logger.warn(message);
     const serverInfo = { name: 'berry-agent', version: options.version ?? '0.0.0-unknown' }; // 对外声明值位
 
@@ -146,6 +199,14 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       createSession: (cwd) => stack.manager.create({ workspaceRoot: canonicalWorkspaceRoot(cwd) }).sessionId,
       serverInfo,
       log,
+      // 逐条提交回执订阅位（乙）——退订即离集
+      subscribePromptSettled: (listener) => {
+        promptSettledListeners.add(listener);
+        return () => promptSettledListeners.delete(listener);
+      },
+      // 附件库只读读腿（03 §10.6 2026-12-03 挂账清零批甲——session/load 重放 image-ref 再水化；
+      // memory 形无附件库诚实缺席，面降级为「[图片附件不可用]」占位）
+      ...(stack.attachments !== undefined ? { readAttachment: (ref: string) => stack.attachments!.read(ref) } : {}),
       // 聚合端契约六注入位(2026-11-10 深度适配批):模型目录(凭证瘦身)/生效模型/
       // 会话级切模型/切沙箱/续接/清单——session/new·load·resume 响应携 models 块 +
       // configOptions、session/set_config_option·set_model 走 durable 事件落账、
@@ -298,7 +359,7 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
 
     // holder 听域内 socket（memory 形无真数据目录不挂；listen 失败降级单连接）
     if (options.memory !== true) {
-      shareServer = await listenAcpShare({
+      shareServer = await (options.listenShare ?? listenAcpShare)({
         dataDir: options.dataDir ?? resolveDataDir(),
         onConnection: (socket) => {
           if (draining) {

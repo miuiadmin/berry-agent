@@ -61,6 +61,11 @@ export default defineConfig({
             'tools/check-topology.test.mjs',
             'tools/check-vocab.test.mjs',
             'tools/install-scripts.test.mjs',
+            // CLI 入口守卫单源件行为腿 + 静态锁（2026-12-03 工具脚本入口守卫单源化批）
+            'tools/invoked-directly.test.mjs',
+            // 测试件入轨闭集锁（07 §7.5 2026-12-03 测试件入轨闭集律——名册闭集 / 自持形直跑 /
+            // tools·examples 原生语法；本件对名册自身执法：tools/ 与 examples/ 的测试件逐件点名即由此律要求）
+            'tools/test-roster.test.mjs',
             'tools/release.test.mjs',
             'tools/soak-verdict.test.mjs',
           ],

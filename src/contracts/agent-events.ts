@@ -61,7 +61,8 @@ export type RunStatus = 'completed' | 'aborted' | 'failed';
 export type DeliverChannel = 'steer' | 'followUp' | 'inject';
 
 /**
- * AgentEvent 联合（04 §2——开放词汇表，E-1 起 12 型基线、E-4 批 13 型）。message_start/
+ * AgentEvent 联合（04 §2——开放词汇表：E-1 起 12 型基线、E-4 批 13 型、2026-12-03
+ * ACP 挂账清零批丁③ 14 型——增 `tool_execution_admitted` 守门放行型）。message_start/
  * message_end 携带 channel（可观测性：消息经哪条通道入列——04 §4；channel
  * 缺省 = 用户直发种子消息）。
  */
@@ -86,6 +87,18 @@ export type AgentEvent =
   | { type: 'message_end'; message: AgentMessage; channel?: DeliverChannel }
   | { type: 'tool_execution_start'; toolCallId: string; name: string; arguments: Record<string, unknown> }
   | { type: 'tool_execution_update'; toolCallId: string; update: unknown }
+  | {
+      /**
+       * 守门放行、即将执行（04 §2 2026-12-03 ACP 挂账清零批丁③——工具族第四型，至多一次、只在
+       * start 与首枚 update / end 之间）。发射位 = tools 三段管道守门段放行后；不发形 = 工具
+       * 不在集 / 模型侧坏形实参 / beforeToolCall 拒 / schema 拒 / 守门异常 / 守门与审批拒绝。
+       * 消费位 = ACP 面 tool_call 状态时机（pending = 等待守门级审批 → in_progress = 执行中——围禁面
+       * fence 拒与工具内升权审批在放行之后的工具腿，不属 pending）；
+       * TUI / webui 零消费义务（缺省分支吸收）。纯活体：不落 durable。
+       */
+      type: 'tool_execution_admitted';
+      toolCallId: string;
+    }
   | { type: 'tool_execution_end'; toolCallId: string; result: AgentToolResult }
   | {
       /** 重试退避窗开（04 §2 E-1——纯活体型，durable 零新词红线） */

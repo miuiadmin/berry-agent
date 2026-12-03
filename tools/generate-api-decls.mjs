@@ -21,9 +21,9 @@
  *
  * env 缝：CHECK_API_SNAPSHOT 与 check-api 同名同语义（回归锁换片位，不动真身）。
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** 仓库根（脚本位置上一级） */
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -98,9 +98,15 @@ export function declareKeysOf(dtsText) {
 
 /* ---------------- CLI 薄壳（--write 落盘；缺省逐件打印键数摘要） ---------------- */
 
-// CLI 直跑判定（健壮形）：resolve 对照 argv[1] 绝对化后与自身 fileURLToPath
-// 逐字节比（URL 手拼对照在路径含 #/? 等保留字符时必错）
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// CLI 直跑判定：tools/invoked-directly.mjs 单源（两侧各取 realpath——经符号链接路径调用不静默跳过）
+// CLI 入口守卫单源件：按本件**真身**路径动态引入（2026-12-03 工具脚本入口守卫单源化批）——
+// `--preserve-symlinks-main` 下经符号链接路径调用时 import.meta.url 是链接路径，静态相对 import
+// 会按链接所在目录解析而找不到守卫件；本件此前零相对 import、两种模式下都能执行，单源化不引入
+// 新的加载失败形（已有相对 import 的工具脚本用静态 import——该调用形对它们本就不可加载）
+const { invokedDirectly } = await import(
+  pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), 'invoked-directly.mjs')).href
+);
+if (invokedDirectly(import.meta.url)) {
   const snapshotPath =
     process.env.CHECK_API_SNAPSHOT !== undefined
       ? resolve(REPO_ROOT, process.env.CHECK_API_SNAPSHOT)

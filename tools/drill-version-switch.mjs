@@ -19,8 +19,8 @@
 // 版本号不属词法锁面不动——与判据门「无 token 形不判违」语义对齐）
 // ---------------------------------------------------------------------------
 
+import { invokedDirectly } from './invoked-directly.mjs';
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { README_BACKTICK_SEMVER_RE } from './release.mjs';
 
 /**
@@ -48,7 +48,7 @@ export function drillReadmeFiles(cwd) {
 
 // CLI 腿只在直接执行时走（测试经 import 只吃纯函数面——模块顶层零副作用，
 // 无守卫则 vitest 装载即 process.exit 杀运行器）
-const invokedAsMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const invokedAsMain = invokedDirectly(import.meta.url);
 if (invokedAsMain) {
   const version = process.argv[2];
   if (version === undefined) {

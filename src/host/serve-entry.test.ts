@@ -27,6 +27,7 @@ import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 
 import { createConversationStack } from './conversation-stack.js';
+import type { ConversationStack } from './conversation-stack.js';
 import { AttachmentIntakeRejectionError } from './attachment-intake.js';
 import { runServeEntry, createServeBridge } from './serve-entry.js';
 import { createHostRuntime } from './runtime.js';
@@ -782,6 +783,141 @@ describe('serve 四桥会话键 canonical 统一（CL-A2）', () => {
       expect(hit, `canonical=${canonical} 键下未见会话 ${sessionId}`).toBeDefined();
     } finally {
       await rt.shutdown();
+    }
+  });
+});
+
+describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清零批乙——桥真链）', () => {
+  /** 桩栈（只钉桥锚对 submitText 返回值的透传契约——不依赖桩外形状） */
+  const stubStackOf = (submitText: (sessionId: string) => unknown): ConversationStack =>
+    ({
+      submitText,
+      driverOf: () => undefined,
+      manager: { create: () => ({ sessionId: 's-stub' }), open: () => ({ driver: { running: false } }) },
+      channels: { notify: () => undefined },
+    }) as unknown as ConversationStack;
+
+  const rigStack = () => {
+    const rt: HostRuntime = createHostRuntime({
+      // 数据目录入文件清场账（既有惯例——每跑不留临时目录）
+      dataDir: (() => {
+        const dir = mkdtempSync(join(realpathSync(tmpdir()), 'serve-settle-data-'));
+        dirs.push(dir);
+        return dir;
+      })(),
+    });
+    const faux = fauxProvider({ provider: 'faux-serve-settle', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf(), () => messageOf(), () => messageOf()]);
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider] as readonly Provider[],
+      model: 'faux-serve-settle/m1',
+      env: {},
+    });
+    return { rt, stack };
+  };
+
+  it('真栈正常完成：回执携自身 messageId 与驱动 status 原词 completed；先后提交的两条各获回执（第二条受理时首条已不在飞）', async () => {
+    const { rt, stack } = rigStack();
+    try {
+      const seen: Array<{ sessionId: string; messageId: string; status: string }> = [];
+      const bridge = createServeBridge(stack, rt, {
+        cwd: process.cwd(),
+        onPromptSettled: ({ sessionId, messageId, run }) => {
+          expect(run).toBeInstanceOf(Promise);
+          void run!.then((result) => seen.push({ sessionId, messageId, status: result.status }));
+        },
+      });
+      const first = bridge.submitPrompt({ content: '一', messageId: 'settle-1' });
+      // 提交在 queueMicrotask 内起跑——等回执锚报首条提交后再发第二条即已不在飞（受理时刻
+      // driver.running 的投影是 followUp）；两条各自搭自己起的 run，回执各自结算
+      await pollUntil(() => seen.length >= 1);
+      const second = bridge.submitPrompt({ content: '二', messageId: 'settle-2', sessionId: first.sessionId });
+      expect(second.routedChannel).toBe('followUp'); // 驱动侧单源路由的受理时刻投影
+      await pollUntil(() => seen.length >= 2);
+      expect(seen.map((e) => `${e.messageId}:${e.status}`)).toEqual(['settle-1:completed', 'settle-2:completed']);
+      expect([...new Set(seen.map((e) => e.sessionId))]).toEqual([first.sessionId]);
+      // 锚缺席（serve stdio / HTTP / MCP / webui 四桥的既有形）：submitPrompt 行为零变
+      const bare = createServeBridge(stack, rt, { cwd: process.cwd() });
+      const third = bare.submitPrompt({ content: '三', messageId: 'settle-3', sessionId: first.sessionId });
+      expect(third.sessionId).toBe(first.sessionId);
+    } finally {
+      await rt.shutdown().catch(() => {});
+    }
+  });
+
+  it('submitText 返回 undefined（提交前会话已收口）→ 锚原样收 run: undefined', async () => {
+    const rt: HostRuntime = createHostRuntime({ memory: true });
+    try {
+      const stubSeen: unknown[] = [];
+      const bridge = createServeBridge(
+        stubStackOf(() => undefined),
+        rt,
+        {
+          cwd: process.cwd(),
+          onPromptSettled: (info) => stubSeen.push({ messageId: info.messageId, run: info.run }),
+        },
+      );
+      bridge.submitPrompt({ content: 'x', messageId: 'settle-undefined', sessionId: 's-stub' });
+      await new Promise((resolve) => setImmediate(resolve)); // 提交在 queueMicrotask 内
+      expect(stubSeen).toEqual([{ messageId: 'settle-undefined', run: undefined }]);
+    } finally {
+      await rt.shutdown().catch(() => {});
+    }
+  });
+
+  it('submitText 返回已拒绝的 promise → 锚收到的同一 promise 以原异常拒绝（宿主折 error 档的素材）', async () => {
+    const rt: HostRuntime = createHostRuntime({ memory: true });
+    try {
+      const stubSeen: Array<{ messageId: string; rejected: string }> = [];
+      const bridge = createServeBridge(
+        stubStackOf(() => Promise.reject(new Error('run pipeline crashed'))),
+        rt,
+        {
+          cwd: process.cwd(),
+          onPromptSettled: ({ messageId, run }) => {
+            void run!.then(
+              () => stubSeen.push({ messageId, rejected: '' }),
+              (err: unknown) =>
+                stubSeen.push({ messageId, rejected: err instanceof Error ? err.message : String(err) }),
+            );
+          },
+        },
+      );
+      bridge.submitPrompt({ content: 'x', messageId: 'settle-reject', sessionId: 's-stub' });
+      await pollUntil(() => stubSeen.length >= 1);
+      expect(stubSeen).toEqual([{ messageId: 'settle-reject', rejected: 'run pipeline crashed' }]);
+    } finally {
+      await rt.shutdown().catch(() => {});
+    }
+  });
+
+  it('真栈拒绝形：run 起档位取值器坏词（durable 思考档位坏值）→ 回执以原异常拒绝、status 折 error', async () => {
+    const { rt, stack } = rigStack();
+    try {
+      const seen: Array<{ messageId: string; status: string; message: string }> = [];
+      const bridge = createServeBridge(stack, rt, {
+        cwd: process.cwd(),
+        onPromptSettled: ({ messageId, run }) => {
+          // 宿主 acp-entry 的折算形同款（原样转发——不另造归一词）
+          void run!.then(
+            (result) => seen.push({ messageId, status: result.status, message: '' }),
+            (err: unknown) =>
+              seen.push({ messageId, status: 'error', message: err instanceof Error ? err.message : String(err) }),
+          );
+        },
+      });
+      const { sessionId } = bridge.submitPrompt({ content: '起', messageId: 'settle-ok' });
+      await pollUntil(() => seen.length >= 1);
+      expect(seen[0]).toMatchObject({ messageId: 'settle-ok', status: 'completed' });
+      // 落一条坏词思考档位事件——下一次 run 起跑的取值位 fold 抛（launch 同步抛 → kick 转拒绝）
+      stack.manager.open(sessionId).driver.session.append('session/thinking-level', { level: '__bad__' });
+      bridge.submitPrompt({ content: '再问', messageId: 'settle-reject', sessionId });
+      await pollUntil(() => seen.length >= 2);
+      expect(seen[1]).toMatchObject({ messageId: 'settle-reject', status: 'error' });
+      expect(seen[1]!.message).toContain('思考级别无效');
+    } finally {
+      await rt.shutdown().catch(() => {});
     }
   });
 });

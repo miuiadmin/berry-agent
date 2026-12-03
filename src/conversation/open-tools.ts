@@ -94,6 +94,12 @@ export interface OpenToolsOptions {
    */
   readonly sensitiveValues?: () => readonly string[];
   /**
+   * 守门放行上抛（04 §2 2026-12-03 ACP 挂账清零批丁③——`tool_execution_admitted` 的发射素材）：
+   * 会话内任一工具调用经三段管道守门段放行后同步回调（携 toolCallId；per-session 装配故会话
+   * 已定）。缺席 = 不上抛（独立装配 / 单测形——该纯活体词零消费面时诚实缺席）。
+   */
+  readonly onToolAdmitted?: (toolCallId: string) => void;
+  /**
    * worktree 服务面（04 §7 补钉①——三动词工具挂载）：在场则本域挂载
    * worktree_create/list/clean 三工具（经真三段管道执法）；缺席 = 三工具
    * 诚实缺席（exec 服务面同律——不虚构能力）。词面独立律：本域零 git
@@ -213,6 +219,10 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
   // sensitiveValues 透传 = 出口治理③ 值基腿接线，管道链尾消毒步消费）
   const pipeline = createToolPipeline(opts.dispatch, {
     onGateDecision: (record) => opts.session.append('gate/decision', record),
+    // 守门放行上抛（04 §2 tool_execution_admitted——宿主装配位转活体汇；per-session 装配故会话已定）
+    ...(opts.onToolAdmitted !== undefined
+      ? { onAdmitted: (toolCallId: string) => opts.onToolAdmitted!(toolCallId) }
+      : {}),
     ...(opts.sensitiveValues !== undefined ? { sensitiveValues: opts.sensitiveValues } : {}),
   });
   const registry = createToolRegistry(opts.dispatch, { pipeline });

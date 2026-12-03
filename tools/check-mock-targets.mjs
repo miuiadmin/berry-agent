@@ -23,9 +23,9 @@
  * 已知保守近似（承 check-vocab 同向律）：注释剥离器不识别正则字面量——正则
  * 文本内含 // 形会使该行尾进入假注释态（漏报方向，宁漏不误咬）。
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** 仓库根（脚本自身位推根；env 根缝留给自举测试注入夹具根） */
 const REPO_ROOT = process.env.CHECK_MOCKS_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
@@ -316,7 +316,14 @@ export function checkTree(root = REPO_ROOT) {
 
 /* ---------------- CLI 面（独立 script 消费——自举测试走纯函数导入） ---------------- */
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// CLI 入口守卫单源件：按本件**真身**路径动态引入（2026-12-03 工具脚本入口守卫单源化批）——
+// `--preserve-symlinks-main` 下经符号链接路径调用时 import.meta.url 是链接路径，静态相对 import
+// 会按链接所在目录解析而找不到守卫件；本件此前零相对 import、两种模式下都能执行，单源化不引入
+// 新的加载失败形（已有相对 import 的工具脚本用静态 import——该调用形对它们本就不可加载）
+const { invokedDirectly } = await import(
+  pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), 'invoked-directly.mjs')).href
+);
+if (invokedDirectly(import.meta.url)) {
   const violations = checkTree();
   if (violations.length > 0) {
     console.error(

@@ -61,13 +61,13 @@
  * 可测结构：runRelease(seams, opts) 消费缝面（seam table）——CLI 用 realSeams
  * 实装缝，测试用假缝逐契约注入谱场景；判定器（judge*）全纯函数导出。
  */
+import { invokedDirectly } from './invoked-directly.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { realpathSync } from 'node:fs';
 import { createJiti } from 'jiti';
 
 // API 面治理判差语义单源（W8 纪元彩排批引入）：classifyFaceDiff = 面 diff 分桶
@@ -1405,7 +1405,7 @@ export function realSeams(pkgKey = 'main') {
 // CLI 装配（仅直跑时执行；被 import〔release.test.mjs〕零副作用）
 // ---------------------------------------------------------------------------
 
-const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+const isMain = invokedDirectly(import.meta.url);
 
 if (isMain) {
   const parsed = parseReleaseArgs(process.argv.slice(2));

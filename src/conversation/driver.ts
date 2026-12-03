@@ -877,12 +877,49 @@ export class ConversationDriver {
    * 的中间态 end 也携带「至此刻」累计值，消费端只认终态 end 的值；上游已
    * 携带〔测试注入形〕不覆写）。
    */
+  /** agent_end 的 durationMs 补全（常规发射位与崩溃路径补偿发射位共用——上注的供源逻辑） */
+  private enrichLiveEvent(event: AgentEvent): AgentEvent {
+    return event.type === 'agent_end' && event.durationMs === undefined && this.runTurnsStartedAt !== null
+      ? { ...event, durationMs: Math.max(0, Date.now() - this.runTurnsStartedAt) }
+      : event;
+  }
+
+  /**
+   * 活体腿（外部事件汇）的隔离形：同步抛与异步拒绝皆只告警。崩溃路径的补偿发射、以及「终态事件
+   * durable 腿失败后的活体腿补发」专用——常规路径的同步抛沿链传播（见 onLiveEvent）。
+   */
+  private readonly emitExternalLegIsolated = (event: AgentEvent, label: string): void => {
+    if (this.options.onEvent === undefined) return;
+    try {
+      void Promise.resolve(this.options.onEvent(event)).catch((err: unknown) => {
+        this.warnFace(`${label}：异步腿异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+      });
+    } catch (err) {
+      this.warnFace(`${label}：同步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  /**
+   * 当前 runTurns 的段边界观测位（runTurns 起点安装、finally 摘除——一个驱动同一时刻只有一个
+   * runTurns 在飞）。enterRun 把 loop 的全部活体事件先送此位、再进常规发射位：在途段旗与 failed
+   * 持有旗的置位 / 清位单源（04 §3.3 2026-12-03 落码冷读二轮勘正——观测式；装在 enterRun 内部，
+   * 续入段的五个调用点无一能绕过）。
+   */
+  private segmentObserver: ((event: AgentEvent) => void) | undefined;
+
   private readonly onLiveEvent = (event: AgentEvent): void => {
-    const enriched: AgentEvent =
-      event.type === 'agent_end' && event.durationMs === undefined && this.runTurnsStartedAt !== null
-        ? { ...event, durationMs: Math.max(0, Date.now() - this.runTurnsStartedAt) }
-        : event;
-    this.wiring.onEvent(enriched);
+    const enriched = this.enrichLiveEvent(event);
+    try {
+      this.wiring.onEvent(enriched);
+    } catch (err) {
+      // 终态事件（agent_end / retry_wait_end）的活体腿不因 durable 腿失败而饿死（04 §3.3 2026-12-03
+      // 落码冷读二轮批注）：崩溃因 = 写链熔断时 turn 安全网落 turn/end 再抛——消费端（TUI 在飞计数 /
+      // 忙态、⚠ 持有档、ACP 挂起桶）只认终态离场，活体腿不发即永悬。先把终态事件发往活体腿
+      // （隔离形），再沿 durable 腿语义原样重抛（fail-loud 不变）
+      if (enriched.type === 'agent_end' || enriched.type === 'retry_wait_end')
+        this.emitExternalLegIsolated(enriched, '终态事件落账失败后仍推送事件订阅者');
+      throw err;
+    }
     // 外部汇异步腿兜底（59 轮件 A-2——浮动 promise 收口）：AgentEventSink
     // 契约容 Promise 返值，裸 void 弃置 = 异步拒面无人接 → unhandledRejection
     // → 崩溃编舞 exit(1) 连坐 daemon 在飞会话。只兜异步腿——调用求值在
@@ -894,6 +931,23 @@ export class ConversationDriver {
         this.warnFace(`外部事件汇异步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
       });
     }
+  };
+
+  /**
+   * 补偿发射位（runTurns 的 finally 专用——04 §3.3 2026-12-03 崩溃逃逸通则化批注）：durable 腿与
+   * 活体腿解耦。durable 腿（turn 安全网等）尽力而为、抛错只告警——崩溃原因本身就是写链熔断时它必
+   * 再抛；活体腿无条件发出（隔离形）——消费端的终态揭示不依赖落盘成功。
+   */
+  private readonly emitCompensation = (event: AgentEvent): void => {
+    const enriched = this.enrichLiveEvent(event);
+    try {
+      this.wiring.onEvent(enriched);
+    } catch (err) {
+      this.warnFace(
+        `崩溃路径补发的 durable 转译异常（已隔离——活体腿照发）：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    this.emitExternalLegIsolated(enriched, '崩溃路径补发的事件推送');
   };
 
   /**
@@ -1389,6 +1443,40 @@ export class ConversationDriver {
     let lastContinuation: 'transient-host' | 'transient-hook' | 'overflow' | 'auth-refresh' | undefined;
     /** 终态结算值（finally 面的消费位——onRunSettled 订阅回调载荷） */
     let settled: RunResult | undefined;
+    /**
+     * failed 持有旗（04 §3.3 条 3 批注 + 2026-12-03 落码冷读二轮勘正——观测式）：见 `agent_end(failed)`
+     * 经发射位即置位，本调用内每经统一发射位发出任一 `retry_wait_end` 即清位。finally 内仅当旗仍置位
+     * 才补发 `retry_wait_end {exhausted}`——重试编排段抛错、或 `agent_end(failed)` 自身的 durable 腿
+     * 抛错（enterRun 不返回）跳进 finally 时，「failed 后必随发收口信号」同样恒成立（TUI / webui
+     * ⚠ 持有档与 ACP 挂起桶不再永悬）。completed / aborted / 已发任一收口信号各路径旗为 false，
+     * 零动作、绝不重复发射。
+     */
+    let failureHeld = false;
+    /**
+     * 在途段旗（04 §3.3 2026-12-03 崩溃逃逸通则化批注 + 落码冷读二轮勘正——观测式）：见 `agent_start`
+     * 经发射位置位、见 `agent_end` 清位——不以 enterRun 进入 / 返回位（种子落账先于 `agent_start`
+     * 抛错的形不产孤儿终态）。finally 内仍置位 = `agent_start` 已外推而 `agent_end` 缺位——enterRun
+     * 抛错逃逸（首段、或 `retry_wait_end {resumed}` 之后续入段：钩子瀑布抛错 / StreamFn 违约同步抛 /
+     * 写链熔断后的落账即抛等）。此时消费端（TUI / webui 忙态、ACP 挂起桶）收不到任何终态——finally
+     * 补发 `agent_end(failed)` 再补收口信号，使「agent_start 之后必有终态揭示」在崩溃路径上恒成立。
+     */
+    let segmentOpen = false;
+    /** 崩溃原因捕获位（catch 记录后原样重抛——finally 补发 agent_end(failed) 的 errorMessage 供源） */
+    let crashError: unknown;
+    /** 段边界观测（两旗的置位 / 清位单源——经 enterRun 内置观测位到达） */
+    const observeSegmentEvent = (event: AgentEvent): void => {
+      if (event.type === 'agent_start') segmentOpen = true;
+      else if (event.type === 'agent_end') {
+        segmentOpen = false;
+        failureHeld = event.status === 'failed';
+      }
+    };
+    this.segmentObserver = observeSegmentEvent;
+    /** 重试收口信号统一发射位（runTurns 内全部 retry_wait_end 发射经此——清持有旗单源） */
+    const closeRetry = (outcome: 'resumed' | 'aborted' | 'exhausted'): void => {
+      failureHeld = false;
+      this.onLiveEvent({ type: 'retry_wait_end', outcome });
+    };
     // runTurns 起点墙钟（agent_end durationMs 供源——重试续入不重置，run 累计口径）
     this.runTurnsStartedAt = Date.now();
     try {
@@ -1397,6 +1485,8 @@ export class ConversationDriver {
       let result = await this.enterRun(initialSeeds, controller.signal);
       while (true) {
         if (result.status === 'failed') {
+          // 持有旗已由 agent_end(failed) 的观测置位（本分支各退出路径必经 closeRetry 清位；
+          // 中途抛错则由 finally 补发）
           const assistant = lastErrorAssistant(this.context.messages);
           if (assistant !== undefined) {
             const bucket = this.options.classifyError?.(assistant) ?? 'non-retryable';
@@ -1417,7 +1507,7 @@ export class ConversationDriver {
               );
               // 终态揭示信号（E-1——可无配对 start）：消费端把 agent_end(failed)
               // 的 ⚠ 持有档翻终态红 ✗
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+              closeRetry('exhausted');
               break;
             }
             const hookRetry = effective?.action === 'retry';
@@ -1464,14 +1554,14 @@ export class ConversationDriver {
                   phase: 'aborted',
                 });
                 // 退避窗内被打断（E-1）——aborted 收口信号（消费端把 ⚠ 持有档翻终态）
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'aborted' });
+                closeRetry('aborted');
                 break;
               }
               // 窗关：续入即新流（探针蒸发；E-1 活体窗关事件随后发射）
               this.retryProbeValue = undefined;
               // 退避窗关活体事件（E-1——resumed：续入即新 agent_start，消费端清
               // 重试态恢复常规忙态呈现）
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+              closeRetry('resumed');
               result = await this.enterRun([], controller.signal);
               continue;
             }
@@ -1493,14 +1583,14 @@ export class ConversationDriver {
                 // 发射位（缺省不带 attempt/maxAttempts——孤儿形信息更少是诚实形）；
                 // durable 面已为本续入落 request/header reason='resume'——live 面
                 // 补发系两面同步非新语义；孤儿形先例 = 本腿终态 end{exhausted}
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+                closeRetry('resumed');
                 result = await this.enterRun([], controller.signal);
                 continue;
               }
               // nothing（区间不足压无可压）/ failed（摘要通道失败）——续入必再溢出，诚实报败
               this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, outcome);
               // 终态揭示信号（E-1——overflow 腿无退避窗零 start 配对）
-              this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+              closeRetry('exhausted');
               break;
             }
             // —— 宿主凭证刷新联动腿（04 §3.3 条 8——B3 批裁决一/五/七）：插
@@ -1560,13 +1650,13 @@ export class ConversationDriver {
                     decidedBy: 'host',
                   });
                   // 退避窗内被打断（E-1）——aborted 收口信号
-                  this.onLiveEvent({ type: 'retry_wait_end', outcome: 'aborted' });
+                  closeRetry('aborted');
                   break;
                 }
                 // 窗关：续入即新流（供血面逐请求现取——刷新后新值结构性到位）
                 this.retryProbeValue = undefined;
                 // 退避窗关活体事件（E-1——resumed：续入即新 agent_start）
-                this.onLiveEvent({ type: 'retry_wait_end', outcome: 'resumed' });
+                closeRetry('resumed');
                 result = await this.enterRun([], controller.signal);
                 continue;
               }
@@ -1629,7 +1719,7 @@ export class ConversationDriver {
           // 共用此 break；可无配对 start：非重试首败全程零退避窗）。消费端据
           // 此把 agent_end(failed) 的 ⚠ 持有档翻终态红 ✗——驱动侧保证 failed
           // 终态后必随发一个收口信号（本处或 aborted/exhausted 各专属位）。
-          this.onLiveEvent({ type: 'retry_wait_end', outcome: 'exhausted' });
+          closeRetry('exhausted');
           break;
         }
         // 非 failed 收场：completed 且队列有搁浅件（break 时未消费）→ 作种子续跑；
@@ -1642,10 +1732,34 @@ export class ConversationDriver {
       }
       settled = result;
       return result;
+    } catch (err) {
+      crashError = err; // 原样重抛——只留崩溃原因供 finally 补发位取用
+      throw err;
     } finally {
+      this.segmentObserver = undefined; // 段边界观测位摘除（runTurns 收口）
       if (this.activeController === controller) this.activeController = undefined;
       // 探针随 run 收口蒸发（防御位——aborted/exhausted 各 break 路不悬空）
       this.retryProbeValue = undefined;
+      // 崩溃逃逸通则化（04 §3.3 2026-12-03 批注）：agent_start 已外推而 agent_end 缺位（enterRun
+      // 抛错逃逸）——补偿发射位补发 agent_end(failed) 携崩溃原因（durable 腿的 turn 安全网尽力而为：
+      // 崩溃时悬开的 turn 当场闭合，写链熔断形下抛错只告警；活体腿无条件发出），再置持有旗交下方
+      // 补发位发终态揭示信号。置位于起点墙钟清空与审批收口之前：durationMs 供源仍在、补发不依赖
+      // 后续清理不抛
+      if (segmentOpen) {
+        segmentOpen = false;
+        this.emitCompensation({
+          type: 'agent_end',
+          status: 'failed',
+          errorMessage: `对话意外中断：${crashError instanceof Error ? crashError.message : String(crashError)}`,
+        });
+        failureHeld = true;
+      }
+      // 崩溃路径兜底收口（04 §3.3 条 3 2026-12-03 批注）：failed 之后、收口信号之前的重试编排段
+      // 抛错进 finally——持有旗仍置位即补发终态揭示信号（消费端把 ⚠ 持有档翻终态）
+      if (failureHeld) {
+        failureHeld = false;
+        this.emitCompensation({ type: 'retry_wait_end', outcome: 'exhausted' });
+      }
       // 起点墙钟随 run 收口清空（后续散点 agent_end 不再补 durationMs）
       this.runTurnsStartedAt = null;
       // run 终态 = 结算边界（04 §3）：审批对收口（04 §9 turn 界闭合——未决
@@ -1671,10 +1785,24 @@ export class ConversationDriver {
   }
 
   /** 单次入口 startRun（seeds 空数组 = 纯续入——04 §2 入口两式） */
+  /**
+   * 单次入口 startRun（seeds 空数组 = 纯续入——04 §2 入口两式）。loop 的全部活体事件先过段边界
+   * 观测位、再进常规发射位（观测先于发射：发射位 durable 腿抛错时「该事件已由 loop 外推」的事实
+   * 不丢）——runTurns 的全部续入段调用点共用此入口，段旗的置清因此是结构性的。
+   */
   private async enterRun(seeds: readonly AgentMessage[], signal: AbortSignal): Promise<RunResult> {
+    const observer = this.segmentObserver;
     const config: AgentLoopConfig = {
       ...this.baseConfig,
       signal,
+      ...(observer !== undefined
+        ? {
+            onEvent: (event: AgentEvent): void => {
+              observer(event);
+              this.onLiveEvent(event);
+            },
+          }
+        : {}),
       // 模型钉定覆盖（07 §4.1 R5 模型循环数据路）：launch 已按 run 起跑现取
       // 钉入 runModelValue——本 run 全程（含重试续入/搁浅续跑的再入）用同一
       // 钉定值（在飞 run 不中途换模型）；run 间换档由下一次 launch 现取生效。
