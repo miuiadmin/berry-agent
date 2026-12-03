@@ -173,6 +173,7 @@ docs/                   公开文档面（本六册，含 aggregators）
 - vitest 吞 console——调试走 `appendFileSync` 到 `/tmp`（判别法：测试内 console.log 静默 ≠ 未执行）；
 - faux provider **恒实算 usage** 覆写脚本值——usage 断言按实算结果写，不按脚本注入值写；
 - exec spawn 截尾测试满载偶发 flake（单跑恒绿）——观察项：全量跑红时先单跑复核再定位；
+- ENOSPC 真注入测试（`src/persist/enospc.test.ts`，`hdiutil` 造 2MB 卷）的卸卷 `afterAll` 在全量并行满载下偶发 `HookTimeoutError`（用例全过、单跑恒绿）——根因 = `hdiutil detach` 同步子进程可慢于 10s 缺省钩子上限，而同步阻塞期 vitest 定时器不点火；已修（钩子 120s 帽 + `hdiutil` 调用 60s 子进程帽）——判别法：红的只有该文件的 `afterAll`、`Tests` 行零失败，即按抖动处置；
 - tmux e2e `/themes` esc 收屏腿 CI 偶发 25s 上限红——**归因未闭合**（tmux flake 根因役勘正：早版「失败 dump 尾恒见 DA1 应答残段 `^[[?1;2;4c`」判别法已被四份干净 dump 证伪；25s 窗内 capture 持续回健康面板 = TUI 进程侧输入链路事件、与 server 换代〔下行〕不同根。迟答防御律 ca7027c 修掉的是引擎级真窗〔修前红在库〕，但本腿 CI 级停发与「修复生效/环境窗关闭」双解并存不可归因）——判别法：rerun `--failed` 绿即按抖动处置；再红时超时消息自带仪表化三证（TUI 进程 CPU 对拍 / capture 退出码 / 2s 屏动复采），按「CPU≈0=环境停摆说 / CPU 前进屏冻=代码角 / 屏动=慢跃迁」一锤定音；
 - tmux e2e「server exited unexpectedly」new-session 9ms 瞬死——根因已定谳并已修（84a447c keeper 保活会话结构修 + pid 单代锁 + 在场锁，修前红 9/9 实证；根因 = 套件曾把服务端生命周期悬空给 exit-empty 自灭，CI 重载把停机窗拉宽到测间 gap、下一测 new-session connect 进垂死服务端收 EOF）——判别法：错误串 + new-session 瞬死（9ms 量级非 15s 上限挂起形）+ rerun 绿；再红即 keeper 失效回潮（afterAll pid 锁应同步红——对表即定）；
 - nightly flaky-probe 双跑腿（CI `flaky-probe` job，label `flaky-nightly` issue 告警）：同 commit 推送 CI 绿而夜间双跑任一红 = 抖动信号（非回归定论）——处置序：先本地 `npm test` 单跑复核（登记册各行逐源判别）再定位；两次全绿的 commit 即 close 告警 issue；

@@ -46,22 +46,38 @@ const maybeDescribe = hdiutilAvailable ? describe : describe.skip;
 
 /* ---------------- 卷生命周期（hdiutil 免 sudo 面） ---------------- */
 
+/**
+ * hdiutil 同步子进程帽（2026-12-03 实证补）：`execFileSync` 同步阻塞 worker 事件循环——
+ * vitest 的 testTimeout / hookTimeout 定时器在阻塞期永不点火，子进程不退即测试永不回报
+ * （与 tools 闸测试族 SPAWN_SYNC_CAP 同一病理）。全量套件并行满载下 `hdiutil detach`
+ * 单次可逾 10s 缺省钩子上限（实证：全量跑 afterAll HookTimeoutError 而用例全过、单跑恒绿
+ * 20s）。帽 = 子进程原生 timeout（原生层点火——JS 线程阻塞不影响其计时）60s：慢≠错照旧绿，
+ * 真挂死有界可见。
+ */
+const HDIUTIL_TIMEOUT_MS = 60_000;
+
+/** hdiutil 调用单源（同步 + 帽——五处调用同律） */
+function hdiutil(args: string[]): void {
+  execFileSync('hdiutil', args, { stdio: 'ignore', timeout: HDIUTIL_TIMEOUT_MS });
+}
+
 /** 已挂载点登记 + 临时目录登记（单一 afterAll 定序清场：先卸卷再删目录——
  *  vitest afterAll 属 LIFO 序，分两个钩子会把 rmSync 排到卸卷前撞挂载点） */
 const mountedDirs: string[] = [];
 const dirs: string[] = [];
+// 钩子帽与用例同值（120s）：卸卷在满载下可慢于 10s 缺省钩子上限（见 HDIUTIL_TIMEOUT_MS 注）
 afterAll(() => {
   // 先卸卷（-force 兜底——失败路径不留挂载残卷）
   for (const dir of mountedDirs.splice(0)) {
     try {
-      execFileSync('hdiutil', ['detach', dir, '-force'], { stdio: 'ignore' });
+      hdiutil(['detach', dir, '-force']);
     } catch {
       // 已卸/异常——兜卸幂等
     }
   }
   // 再删目录（镜像文件随目录清——零残留）
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+}, 120_000);
 
 /**
  * 造卷并挂载：2MB HFS+ 镜像（固定尺寸——保证必然写满）+ 显式 mountpoint
@@ -72,23 +88,19 @@ function createAndMountVolume(workDir: string): string {
   const imagePath = join(workDir, 'enospc.dmg');
   const mountDir = join(workDir, 'mnt');
   // HFS+（非日志形——WAL 所需共享内存面任何 POSIX 文件系统皆有）
-  execFileSync('hdiutil', ['create', '-size', '2m', '-fs', 'HFS+', '-volname', 'enospc-test', imagePath], {
-    stdio: 'ignore',
-  });
+  hdiutil(['create', '-size', '2m', '-fs', 'HFS+', '-volname', 'enospc-test', imagePath]);
   mkdirSync(mountDir, { recursive: true });
-  execFileSync('hdiutil', ['attach', imagePath, '-mountpoint', mountDir, '-nobrowse'], { stdio: 'ignore' });
+  hdiutil(['attach', imagePath, '-mountpoint', mountDir, '-nobrowse']);
   mountedDirs.push(mountDir);
   return mountDir;
 }
 
 /** 卸卷 → 重挂（同镜像同挂载点——模拟磁盘满后的重挂恢复场景） */
 function remountVolume(workDir: string, mountDir: string): void {
-  execFileSync('hdiutil', ['detach', mountDir, '-force'], { stdio: 'ignore' });
+  hdiutil(['detach', mountDir, '-force']);
   const index = mountedDirs.indexOf(mountDir);
   if (index !== -1) mountedDirs.splice(index, 1);
-  execFileSync('hdiutil', ['attach', join(workDir, 'enospc.dmg'), '-mountpoint', mountDir, '-nobrowse'], {
-    stdio: 'ignore',
-  });
+  hdiutil(['attach', join(workDir, 'enospc.dmg'), '-mountpoint', mountDir, '-nobrowse']);
   mountedDirs.push(mountDir);
 }
 
