@@ -21,7 +21,14 @@ import { MainScreen } from '../backend/main-screen.js';
 import { LiveTranscript } from '../backend/transcript.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { builtinPalette, resolveTheme } from '../theme/index.js';
-import { ENTER_MAIN, ERASE_BELOW, InlineDriver, LEAVE_MAIN, SCROLL_REGION_RESET } from './inline-driver.js';
+import {
+  ENTER_MAIN,
+  ERASE_BELOW,
+  InlineDriver,
+  LEAVE_MAIN,
+  SCROLL_REGION_RESET,
+  inlineSurfaceOptions,
+} from './inline-driver.js';
 import type { FixedLayout } from './screen-driver.js';
 
 /** 确定性假钟（与 tui-backend.test ManualClock 同构——lone-ESC 30ms 窗精确可控） */
@@ -487,5 +494,30 @@ describe('InlineDriver R176 Startup 语境：首帧未画前直开 openFull', ()
     expect(mainEvents.some((e) => e.kind === 'text' && e.text === 'a')).toBe(true);
 
     driver.stop();
+  });
+});
+
+describe('InlineDriver.inlineSurfaceOptions（设计稿 §6.2 inline 降级表单源——B4 冷读甲 ⑫）', () => {
+  it('inline 折算常量恒定：ownsScreen false / above-composer / mouseReachable false / maxHeight null / separateStatusLine false；可选声明位透传', () => {
+    expect(inlineSurfaceOptions()).toEqual({
+      ownsScreen: false,
+      popupPlacement: 'above-composer',
+      mouseReachable: false,
+      maxHeight: null,
+      separateStatusLine: false,
+      isDialogBackdrop: undefined,
+      overlayTop: undefined,
+      unfocused: undefined,
+      composerGap: undefined,
+    });
+    expect(
+      inlineSurfaceOptions({ isDialogBackdrop: true, overlayTop: 3, unfocused: true, composerGap: true }),
+    ).toMatchObject({ isDialogBackdrop: true, overlayTop: 3, unfocused: true, composerGap: true });
+    // 必选位不被编排层入参改写（inline 折算恒定——逐字节等价的构造保证）
+    expect(inlineSurfaceOptions({ ownsScreen: true, popupPlacement: 'overlay', maxHeight: 8 })).toMatchObject({
+      ownsScreen: false,
+      popupPlacement: 'above-composer',
+      maxHeight: null,
+    });
   });
 });

@@ -26,7 +26,7 @@ import { cup } from '../backend/ansi-rows.js';
 import { MainScreen } from '../backend/main-screen.js';
 import { AltScreenHost, type AltScreenPrimary } from '../overlay/alt-screen.js';
 import type { OverlayContent } from '../overlay/overlay.js';
-import type { SurfaceOptions } from '../surface/index.js';
+import { BottomArea, EMPTY_BOTTOM_STACK, type BottomAreaStackFace, type SurfaceOptions } from '../surface/index.js';
 import type {
   DriverLifecycle,
   FixedLayout,
@@ -37,6 +37,16 @@ import type {
   SuspendReason,
   TranscriptRowSource,
 } from './screen-driver.js';
+
+/**
+ * `InlineDriver` 底部区接缝选项（B4——`InlineDriver` 自 `tui-backend.ts` 迁出后编排层持
+ * 视图栈，驱动经本选项只读取 `BottomAreaStackFace` 读面供 `BottomArea` 做 R-b / R-c / R-d
+ * 三态分诊；缺席视为空栈）。结构上叠加于 `InlineDriverOptions` 之上（接缝契约件不扩位）。
+ */
+export interface InlineDriverBottomAreaOptions {
+  /** 视图栈读面（编排层注入 `this.stack`；缺省空栈——无视图态） */
+  readonly viewStack?: BottomAreaStackFace;
+}
 
 /** 主屏形进屏模式串：粘贴开 + 焦点开（1004）+ kitty 推栈（>5u）+ 探测哨兵（无光标藏无 1049） */
 export const ENTER_MAIN = '\x1b[?2004h' + '\x1b[?1004h' + '\x1b[>5u' + '\x1b[?u' + '\x1b[c';
@@ -53,6 +63,27 @@ const DEFAULT_ESCAPE_WINDOW_MS = 30;
 const DRAIN_MAX_MS = 1000;
 const DRAIN_IDLE_MS = 50;
 
+/**
+ * inline 驱动的 `SurfaceOptions` 折算（设计稿 §6.2 降级表——inline 把全屏才有的旋钮折算为
+ * 常量）：`ownsScreen` false、`popupPlacement` 恒 `'above-composer'`、`mouseReachable` false、
+ * `maxHeight` 恒 `null`（无显式帽，仅受固定区牺牲梯钳制）、`separateStatusLine` false；
+ * 转录交互态恒 `null`（驱动自带 `transcriptInteraction`）。可选声明位（`isDialogBackdrop` /
+ * `overlayTop` / `composerGap` / `unfocused`）按编排层传入直通。
+ */
+export function inlineSurfaceOptions(partial?: Partial<SurfaceOptions>): SurfaceOptions {
+  return {
+    ownsScreen: false,
+    popupPlacement: 'above-composer',
+    mouseReachable: false,
+    maxHeight: null,
+    separateStatusLine: false,
+    isDialogBackdrop: partial?.isDialogBackdrop,
+    overlayTop: partial?.overlayTop,
+    unfocused: partial?.unfocused,
+    composerGap: partial?.composerGap,
+  };
+}
+
 /** 缺省崩溃诊断写出实现：绕 stderr 抑制桩直写 fd 2 */
 function defaultWriteDiagnostic(line: string): void {
   writeSync(2, `${line}\n`);
@@ -68,6 +99,8 @@ export class InlineDriver implements ScreenDriver {
   private readonly screen: MainScreen;
   private readonly decoder: InputDecoder;
   private readonly altHost: AltScreenHost;
+  /** 视图栈读面（B4——`BottomArea` 三态分诊输入；缺席空栈） */
+  private readonly viewStack: BottomAreaStackFace;
   private readonly scheduleFn: ((fn: () => void, ms: number) => unknown) | null;
   private readonly cancelFn: (handle: unknown) => void;
   private readonly now: () => number;
@@ -98,8 +131,9 @@ export class InlineDriver implements ScreenDriver {
   private disarmExitRestore: (() => void) | null = null;
   private activeFullHandle: FullOverlayHandle | null = null;
 
-  constructor(io: TerminalIO, options: InlineDriverOptions = {}) {
+  constructor(io: TerminalIO, options: InlineDriverOptions & InlineDriverBottomAreaOptions = {}) {
     this.io = io;
+    this.viewStack = options.viewStack ?? EMPTY_BOTTOM_STACK;
     this.scheduleFn = options.schedule ?? null;
     this.cancelFn = options.cancelSchedule ?? ((h) => clearTimeout(h as NodeJS.Timeout));
     this.now = options.now ?? Date.now;
@@ -322,17 +356,23 @@ export class InlineDriver implements ScreenDriver {
   }
 
   /**
-   * 固定区落位（inline blitter）：按编排层 `layoutFixed()` 产出的段列表构建
-   * `CellGrid` 并交给 `MainScreen.setFixed` 执行行级差分。
+   * 固定区落位（inline blitter——B4 起经 `BottomArea` 底部区几何单源渲染）：按编排层
+   * `layoutFixed()` 产出的段列表构建 `CellGrid`（`columns × layout.total`——区域高恰等段总高，
+   * 零截断、零余量注入）并交给 `MainScreen.setFixed` 执行行级差分。
+   *
+   * 逐字节等价的构造保证：inline 折算下弹层恒 `above-composer`（占位不覆画）、`maxHeight`
+   * 恒 `null`（editor 段不夹）、视图走段且矩形恰等量高（`setMaxHeight` 不覆写）、顺序流即
+   * 段序原样——与 B4 前直写 `CellGrid` 的 blitter 逐格同值（R29 段序与 R62 ask 提示行
+   * inline 例外位置不变）。
    */
-  setFixedLayout(layout: FixedLayout, _options?: Partial<SurfaceOptions>): void {
+  setFixedLayout(layout: FixedLayout, options?: Partial<SurfaceOptions>): void {
     const grid = new CellGrid(layout.columns, layout.total);
-    let row = 0;
-    for (const seg of layout.segments) {
-      if (seg.height <= 0) continue;
-      seg.render(grid, { row, col: 0, width: layout.columns, height: seg.height });
-      row += seg.height;
-    }
+    new BottomArea({
+      layout,
+      options: inlineSurfaceOptions(options),
+      stack: this.viewStack,
+      transcriptInteraction: this.transcriptInteraction,
+    }).render(grid, { row: 0, col: 0, width: layout.columns, height: layout.total });
     this.lastFixedHeight = layout.total;
     this.screen.setFixed(grid);
   }

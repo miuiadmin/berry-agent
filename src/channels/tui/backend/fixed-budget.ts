@@ -33,15 +33,27 @@ export const EDITOR_MIN_HEIGHT = 1;
  * 截断预算（视口 - 1——正文滚动区至少 1 行；视口 1 行形下限兜 1）单源。
  * 装配层 overlay 视口帽（fx2-B）与本件分配梯共用同一预算算术——两处
  * 各自内联会漂（帽按旧预算放宽 = 固定区又可超高）。
+ *
+ * B4 扩展可选 `maxTotalRows`（owned 底部区上限夹紧——设计稿 §2.5-1）：
+ * 缺席或非有限值维持 `Math.max(1, viewportRows - 1)` 零变；在场时将总预算
+ * 进一步夹至 `Math.max(1, Math.min(base, Math.floor(maxTotalRows)))`。
  */
-export function fixedBudgetRows(viewportRows: number): number {
-  return Math.max(1, viewportRows - 1);
+export function fixedBudgetRows(viewportRows: number, maxTotalRows?: number): number {
+  const base = Math.max(1, viewportRows - 1);
+  if (maxTotalRows === undefined || !Number.isFinite(maxTotalRows)) return base;
+  return Math.max(1, Math.min(base, Math.floor(maxTotalRows)));
 }
 
 /** 截断预算内的段量高输入（各段 measure 原值——分配前无预收窄） */
 export interface FixedBudgetInput {
   /** 视口总行数（截断预算 = 视口 - 1） */
   readonly viewportRows: number;
+  /**
+   * 可选总预算上限（owned 底部区上限夹紧——设计稿 §2.5-1 / B4）：
+   * 缺席维持 `viewportRows - 1` 现状零变；与 `allocateFixedBudget` 第二参同义，
+   * 两者同传时取较紧者。
+   */
+  readonly maxTotalRows?: number;
   /** overlay 段合计量高（模态栈各层量高之和——恒满高不截） */
   readonly overlay: number;
   /** input-ask 提示行量高（在场恒 1——恒保不截） */
@@ -90,9 +102,13 @@ export interface FixedBudget {
  * 缩 1 → todo 隐 → 状态行行2 隐（V-4 注⑪⑧ 垂直牺牲梯——仪表行恒保底）
  * → 补全弹层隐。
  */
-export function allocateFixedBudget(input: FixedBudgetInput): FixedBudget {
-  // 截断目标：总高 ≤ 视口 - 1（正文滚动区至少 1 行；视口 1 行形下限兜 1）
-  const budget = fixedBudgetRows(input.viewportRows);
+export function allocateFixedBudget(input: FixedBudgetInput, maxTotalRows?: number): FixedBudget {
+  // 截断目标：总高 ≤ 视口 - 1（正文滚动区至少 1 行；owned 传入 maxTotalRows 时再夹紧）
+  const effectiveMax =
+    maxTotalRows !== undefined && input.maxTotalRows !== undefined
+      ? Math.min(maxTotalRows, input.maxTotalRows)
+      : (maxTotalRows ?? input.maxTotalRows);
+  const budget = fixedBudgetRows(input.viewportRows, effectiveMax);
   let { overlay, ask, popup, editor, todo, tool } = input;
   // 状态行 1-2（想占行数钳制：仪表行恒保底 1、环境行至多 1）
   let status = Math.max(1, Math.min(input.statusWanted, 2));
@@ -122,7 +138,10 @@ export function allocateFixedBudget(input: FixedBudgetInput): FixedBudget {
       const room = budget - (sum() - popup); // 其余段让位后的弹层余量
       popup = room >= 1 ? Math.min(popup, room) : 0;
     }
-    // overlay / ask / status 行1 恒满高：残余溢出如实返回（兜底归 baseRow 钳 0）
+    // overlay / ask / status 行1 恒满高：残余溢出如实返回（兜底归 baseRow 钳 0）。
+    // 注：编辑器内容行同属硬地板——低段与弹层全让后仍超预算时编辑器不再下压；梯不夹
+    // 编辑器是「inline 无显式帽仅受牺牲梯钳制」（R69）尚不成立的前置缺口（B4 报告立项），
+    // 加末位硬夹须规范先行，不随 `maxTotalRows` 参数夹带
   }
   return { overlay, ask, popup, editor, todo, tool, status, total: sum() };
 }

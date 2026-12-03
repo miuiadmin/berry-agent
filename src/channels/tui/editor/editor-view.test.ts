@@ -338,7 +338,7 @@ describe('EditorView 长行折行', () => {
   });
 });
 
-describe('EditorView 滚动指示 overlay（框退役——指示写内容行右端）', () => {
+describe('EditorView 滚动指示 overlay（框退役——指示写内容行右端；maxHeight 缺席的既有计数形）', () => {
   it('下方溢出：底行右端 ↓N（宽区全形——覆盖内容行非边框行）', () => {
     const { view, model } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 2 });
     model.moveHome(); // 归列
@@ -391,6 +391,122 @@ describe('EditorView 滚动指示 overlay（框退役——指示写内容行右
     const grid = new CellGrid(6, 2);
     view.render(grid, { row: 0, col: 0, width: 4, height: 2 });
     expect(readRow(grid, 0, 4)).toBe(' ↑10'); // 起列 0——恰满右贴（守卫用 > 不含等值）
+  });
+});
+
+describe('EditorView R69 内部滚动指示（maxHeight 在场——右内衬列单列 dim ↑/↓ 无计数）', () => {
+  /** 长稿 + maxHeight 在场的便捷构造（owned 形：声明帽即呈现帽） */
+  function cappedView(text: string, maxHeight: number): { view: EditorView; model: EditorModel } {
+    const { view, model } = viewOf(text, { maxVisibleLines: maxHeight });
+    view.setMaxHeight(maxHeight);
+    return { view, model };
+  }
+
+  it('setMaxHeight 注入即夹呈现帽：量高 = 帽 + 垫、contentRows 夹帽；置 null 回声明帽缺席（呈现帽维持现值）', () => {
+    const { view } = viewOf('a\nb\nc\nd\ne\nf', { maxVisibleLines: 8 });
+    view.setMaxHeight(3);
+    expect(view.measure(20)).toBe(5); // 帽 3 + 垫 2
+    expect(view.contentRows()).toBe(3);
+    view.setMaxHeight(null);
+    expect(view.measure(20)).toBe(5); // 呈现帽维持 3（帽随几何归 setMaxVisibleLines 单源——不回 8）
+  });
+
+  it('下方溢出：末内容行右内衬列单列 dim ↓ 无计数，正文列零遮挡（修前红：旧形 ` ↓ 3 更多 ` 覆盖正文）', () => {
+    const { view, model } = cappedView('abcdefg\nb\nc\nd\ne', 2);
+    model.moveHome();
+    for (let i = 0; i < 4; i++) model.moveUp(); // 光标归首行行首
+    const grid = new CellGrid(10, 2);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 }); // 前缀 2 + 内容 7 + 右内衬 1 = 10
+    expect(readRow(grid, 0, 10)).toBe('› abcdefg'); // 正文满 7 列零遮挡
+    expect(readRow(grid, 1, 10)).toBe('  b      ↓'); // 右内衬列 col 9 单列 ↓，无计数无「更多」
+    expect(grid.getCell(1, 9)?.grapheme).toBe('↓');
+    expect(grid.getCell(1, 9)?.style.dim).toBe(true);
+    expect(grid.getCell(0, 9)).toBeNull(); // 顶部无隐藏行——无 ↑
+  });
+
+  it('上方溢出：顶行右内衬列 dim ↑；底行无隐藏不画 ↓', () => {
+    const { view } = cappedView('a\nb\nc\nd\ne', 2);
+    const grid = new CellGrid(10, 2);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 }); // 光标归尾：显示 d / e
+    expect(readRow(grid, 0, 10)).toBe('› d      ↑');
+    expect(grid.getCell(0, 9)?.style.dim).toBe(true);
+    expect(readRow(grid, 1, 10)).toBe('  e');
+    expect(grid.getCell(1, 9)).toBeNull();
+  });
+
+  it('双向溢出：顶行 ↑、底行 ↓、中间行右内衬列空白', () => {
+    const { view, model } = cappedView('a\nb\nc\nd\ne', 3);
+    model.moveHome();
+    for (let i = 0; i < 4; i++) model.moveUp(); // a
+    model.moveDown();
+    model.moveDown(); // c → 视口 [a..c]，下方溢出
+    model.moveDown(); // d → 滚到 [b..d]，上下同时溢出
+    const grid = new CellGrid(10, 3);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 3 });
+    expect(readRow(grid, 0, 10)).toBe('› b      ↑');
+    expect(readRow(grid, 1, 10)).toBe('  c');
+    expect(readRow(grid, 2, 10)).toBe('  d      ↓');
+    expect(grid.getCell(1, 9)).toBeNull();
+  });
+
+  it('底色带连续性：userMessageBg 在场时右内衬列 ↑/↓ 携 dim 与 bg，带不凿洞', () => {
+    const theme = resolveTheme(builtinPalette('dark'), '256', { r: 32, g: 32, b: 32 });
+    expect(theme.userMessageBg).toBeDefined();
+    const { view } = cappedView('a\nb\nc\nd\ne', 2);
+    view.setTheme(theme);
+    const grid = new CellGrid(10, 4); // 高 4 = 内容 2 + 上下垫 2
+    view.render(grid, { row: 0, col: 0, width: 10, height: 4 });
+    // 行 0 上垫行（不画指示）、行 1 首内容行（↑）、行 2 末内容行、行 3 下垫行
+    expect(grid.getCell(0, 9)?.grapheme).toBe(' ');
+    expect(grid.getCell(1, 9)?.grapheme).toBe('↑');
+    expect(grid.getCell(1, 9)?.style.dim).toBe(true);
+    expect(grid.getCell(1, 9)?.style.bg).toEqual(theme.userMessageBg);
+    expect(grid.getCell(2, 9)?.grapheme).toBe(' ');
+    expect(grid.getCell(2, 9)?.style.bg).toEqual(theme.userMessageBg);
+    expect(grid.getCell(3, 9)?.grapheme).toBe(' ');
+  });
+
+  it('不遮挡正文列：右内衬列已被可见字符占用时该行不画指示（内容胜出）', () => {
+    const { view, model } = cappedView('a\nb\nc\nd\ne', 2);
+    model.moveHome();
+    for (let i = 0; i < 4; i++) model.moveUp(); // 顶对齐：底行有 ↓
+    const grid = new CellGrid(10, 2);
+    grid.setCell(1, 9, 'X'); // 哨兵：右内衬列被可见字符占用
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
+    expect(grid.getCell(1, 9)?.grapheme).toBe('X'); // 指示不覆盖可见内容
+  });
+
+  it('maxHeight 缺席（null）即便矮区域内部滚动也维持既有计数形（inline 现状锁——逐字节等价）', () => {
+    const { view } = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: Infinity });
+    view.setMaxHeight(null);
+    const grid = new CellGrid(10, 2);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
+    expect(readRow(grid, 0, 10)).toBe(' ↑ 3 更多'); // 既有 overlay 计数形
+    expect(readRow(grid, 1, 10)).toBe('  e');
+    expect(grid.getCell(1, 9)).toBeNull();
+  });
+
+  it('极窄宽：width 3 无右内衬列不写（单列正文不被覆盖）；width 4 恰有右内衬列写 ↑', () => {
+    const overflowText = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl';
+    const w3 = cappedView(overflowText, 2);
+    const g3 = new CellGrid(6, 2);
+    w3.view.render(g3, { row: 0, col: 0, width: 3, height: 2 });
+    expect(readRow(g3, 0, 6)).toBe('› k');
+    expect(readRow(g3, 1, 6)).toBe('  l');
+
+    const w4 = cappedView(overflowText, 2);
+    const g4 = new CellGrid(6, 2);
+    w4.view.render(g4, { row: 0, col: 0, width: 4, height: 2 });
+    expect(readRow(g4, 0, 4)).toBe('› k↑'); // col 3 = 右内衬列——不覆盖正文列 col 2
+    expect(g4.getCell(0, 3)?.style.dim).toBe(true);
+  });
+
+  it('无溢出不画：内容恰等于视口高时右内衬列空白', () => {
+    const { view } = cappedView('a\nb', 2);
+    const grid = new CellGrid(10, 2);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 2 });
+    expect(grid.getCell(0, 9)).toBeNull();
+    expect(grid.getCell(1, 9)).toBeNull();
   });
 });
 

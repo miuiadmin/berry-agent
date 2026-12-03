@@ -1,10 +1,10 @@
 /**
- * 高度帽单测（07 §4.1 R3 批 10j）：帽公式 + 迟滞带决策纯函数直锁。
+ * 高度帽单测（07 §4.1 R3 批 10j + R69 双模式算式）：双模式帽公式 + 极小终端边界 + 迟滞带决策纯函数直锁。
  */
 import { describe, expect, it } from 'vitest';
-import { editorHeightCap, presentedLineCount } from './height-cap.js';
+import { editorHeightCap, editorHeightCapForMode, presentedLineCount } from './height-cap.js';
 
-describe('editorHeightCap 帽公式', () => {
+describe('editorHeightCap 帽公式（inline 主屏现行呈现帽——固定区牺牲梯有限界，sweep23-件1 咬合锚）', () => {
   it('max(5, rows×0.3)——小视口托底 5、大视口 30% 取整', () => {
     expect(editorHeightCap(10)).toBe(5); // 3 → 托底 5
     expect(editorHeightCap(16)).toBe(5); // 4.8 → 托底 5
@@ -15,7 +15,43 @@ describe('editorHeightCap 帽公式', () => {
   });
 });
 
-describe('presentedLineCount 迟滞带', () => {
+describe('editorHeightCapForMode 双模式帽公式（R69——07 篇 L211 翻档注 / 设计稿 §5.2 R-g）', () => {
+  it('inline 模式无显式帽：恒返 Infinity（规范目标态——仅受固定区牺牲梯钳制）', () => {
+    expect(editorHeightCapForMode(1, 'inline')).toBe(Infinity);
+    expect(editorHeightCapForMode(10, 'inline')).toBe(Infinity);
+    expect(editorHeightCapForMode(24, 'inline')).toBe(Infinity);
+    expect(editorHeightCapForMode(100, 'inline')).toBe(Infinity);
+  });
+
+  it('owned 模式对齐 Codex composer_height_limit：min(rows, max(8, floor(rows * 2 / 3)))', () => {
+    // 极小终端（rows < 8）：受 min(rows, ...) 钳制不超过视口高；非正行数钳 0
+    expect(editorHeightCapForMode(0, 'owned')).toBe(0);
+    expect(editorHeightCapForMode(-4, 'owned')).toBe(0);
+    expect(editorHeightCapForMode(1, 'owned')).toBe(1);
+    expect(editorHeightCapForMode(4, 'owned')).toBe(4);
+    expect(editorHeightCapForMode(7, 'owned')).toBe(7);
+    // 短屏托底 8（rows 8..12：floor(rows*2/3) < 8 → 8；rows 12 恰 8）
+    expect(editorHeightCapForMode(8, 'owned')).toBe(8);
+    expect(editorHeightCapForMode(10, 'owned')).toBe(8);
+    expect(editorHeightCapForMode(12, 'owned')).toBe(8);
+    // 常规与大屏：取 floor(rows * 2 / 3)
+    expect(editorHeightCapForMode(13, 'owned')).toBe(8); // floor(8.67) = 8
+    expect(editorHeightCapForMode(14, 'owned')).toBe(9);
+    expect(editorHeightCapForMode(15, 'owned')).toBe(10);
+    expect(editorHeightCapForMode(24, 'owned')).toBe(16);
+    expect(editorHeightCapForMode(40, 'owned')).toBe(26);
+    expect(editorHeightCapForMode(100, 'owned')).toBe(66);
+  });
+});
+
+describe('presentedLineCount 迟滞带（含 Infinity 无显式帽形）', () => {
+  it('Infinity 无显式帽时内容行直接跟手且仍保留 ±1 迟滞与最小高 3 钳底', () => {
+    expect(presentedLineCount(1, Infinity, 0)).toBe(3);
+    expect(presentedLineCount(20, Infinity, 0)).toBe(20);
+    expect(presentedLineCount(19, Infinity, 20)).toBe(20); // 恰降 1 行迟滞保持
+    expect(presentedLineCount(18, Infinity, 20)).toBe(18); // 降 2 行跟随缩
+  });
+
   it('增长即时跟手（夹帽）', () => {
     expect(presentedLineCount(1, 8, 0)).toBe(3); // 呈现最小高 3 钳底（五件批 A+B——内容不足 3 铺空行至 3）
     expect(presentedLineCount(4, 8, 2)).toBe(4);

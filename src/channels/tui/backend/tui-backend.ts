@@ -2521,7 +2521,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // MainScreen + 自持输入管线 + 进出场模式串 + 两档硬退钩（含 R74 ED 0 +
     // N4 R75 exitDiagnostic）+ AltScreenHost 统一由 InlineDriver 持有。
     // 节律门 = 注入调度在场 && 动画开（43 轮件 B——同步直出 / 关动画档零节拍）。
+    // B4：注入视图栈读面——驱动内 `BottomArea` blitter 据 R-b / R-c / R-d 三态分诊落位
+    // （inline 折算下视图仍走编排层承载段，弹层在栈非空时按 R-f 强制 hidden）。
     this.driver = new InlineDriver(io, {
+      viewStack: this.stack,
       schedule: this.scheduleFn,
       cancelSchedule: this.cancelFn,
       now: this.now,
@@ -8154,7 +8157,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       groupedQueueLines,
       queuePreviews: this.queuePreviews,
       queueLegacyEnabled: this.queueFor !== undefined,
-      popup: this.popup.visible ? this.popup.measure(columns) : 0,
+      // 弹层量高门按「栈空」判（B4 冷读甲 ③——R-e 视图栈非空时弹层强制 hidden；现行
+      // activateAskLayer 开层即收弹层，本门把该不变量下沉到布局层：栈非空时弹层段
+      // 恒零高，BottomArea 无「残留弹层段出流致后续段上移、grid 高仍含弹层行」的留白退化形）
+      popup: this.popup.visible && this.stack.size === 0 ? this.popup.measure(columns) : 0,
       overlayRegular: regularContents,
       overlayApproval: approvalContents,
       askRows: this.inputAsk !== null ? 1 : 0,
@@ -8174,7 +8180,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     });
     // 占位账同步键路门缓存（挖掘 29 轮件 5——两门单源：牺牲位键不吃）
     this.popupFrameRows = popupFrameRows;
-    this.driver.setFixedLayout(layout, { popupPlacement: 'above-composer', separateStatusLine: false });
+    // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由
+    // 驱动补全；`isDialogBackdrop` 按栈顶呈现声明（R-c——Centered 对话框在场时背景面降档标记）
+    this.driver.setFixedLayout(layout, {
+      popupPlacement: 'above-composer',
+      separateStatusLine: false,
+      isDialogBackdrop: this.stack.topPresentation() === 'centered',
+    });
   }
 
   /**

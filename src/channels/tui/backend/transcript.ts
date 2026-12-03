@@ -1643,6 +1643,141 @@ export function renderSlotTailLines(
   return { total, totalPhysical, lines, heights: heights.slice(effectiveStart) };
 }
 
+/**
+ * 流式槽尾窗渲染的不序列化出口（B5——tui-screen §2.4「活槽走 styled 出口变体」）：
+ * 返回 `readonly StyledLine[]`，与 `renderSlotTailLines` 逐行同源，仅省去 ANSI
+ * 序列化与反解析——owned `TranscriptView` 将 plain + runs（含 `StyleRun.href`）
+ * 直写 `CellBuffer`。字节等价契约：
+ * `renderSlotTailStyledLines(...).map(styledLineToAnsi) ≡ renderSlotTailLines(...).lines`
+ * （锁在 transcript.test.ts）。
+ *
+ * 热路径收窄（3600 行槽毫秒级帧耗时保证）：
+ * - 不需要为 [0, startRow) 计算 `totalPhysical`，仅按需转换与视口相交的行；
+ * - `tailCap === Infinity` 时直接定位 `[startRow, min(total, startRow + maxRows))`；
+ * - `tailCap < Infinity` 时自槽尾逆向累加物理高至越帽即停（最多访问 `tailCap + 1` 行），
+ *   与 `renderSlotTailLines` 得到完全一致的 `effectiveStart`，却绝不触碰窗外前史行；
+ * - `maxRows`（缺省无穷）供 owned 视图离底浏览活槽中段时截断窗口上界，避免自中段物化至槽尾。
+ */
+export function renderSlotTailStyledLines(
+  slot: Extract<TranscriptBlock, { kind: 'streaming' }>,
+  columns: number,
+  startRow: number,
+  leadingGap = true,
+  tailCap = Number.POSITIVE_INFINITY,
+  maxRows = Number.POSITIVE_INFINITY,
+): readonly StyledLine[] {
+  const gap = leadingGap ? 1 : 0;
+  const interGap = slot.thinking !== '' && (slot.doc !== null || slot.text !== '') ? 1 : 0;
+  const thinkingRows =
+    slot.thinking !== ''
+      ? thinkingRowCount(
+          { text: slot.thinking, expanded: slot.thinkingExpanded, theme: slot.theme },
+          columns,
+          slot.thinkingDoc,
+        )
+      : 0;
+  const docWidth = bulletDocWidth(columns);
+  const docRows = slot.doc !== null ? slot.doc.rowsFor(docWidth) : null;
+  const plainRows =
+    slot.doc === null && slot.text !== '' ? wrapText(slot.text, docWidth, { startColumn: BULLET_PREFIX_WIDTH }) : null;
+  const docRowCount = docRows !== null ? docRows.length : plainRows !== null ? plainRows.length : 0;
+  const docOffset = gap + thinkingRows + interGap;
+  const total = docOffset + docRowCount;
+  const clampedStart = Math.max(0, Math.floor(startRow));
+  if (clampedStart >= total) return [];
+
+  // 惰性单行样式化 + 局部去重表：仅对实际触及的行做 StyledLine 构造（窗外行零分配）
+  let thinkingStyled: StyledLine[] | null = null;
+  const rowCache = new Map<number, StyledLine>();
+  const styleRowAt = (idx: number): StyledLine => {
+    const cached = rowCache.get(idx);
+    if (cached !== undefined) return cached;
+    let styled: StyledLine;
+    if (idx < gap || (interGap === 1 && idx === gap + thinkingRows)) {
+      styled = BLANK_LINE;
+    } else if (idx < gap + thinkingRows) {
+      if (thinkingStyled === null) {
+        thinkingStyled = renderThinkingStyledLines(slotThinkingView(slot), columns, slot.thinkingDoc);
+      }
+      styled = capStyledLine(thinkingStyled[idx - gap]!, columns, { preserveUrlOnly: true });
+    } else {
+      const r = idx - docOffset;
+      styled =
+        docRows !== null
+          ? capStyledLine(
+              bulletSlotLine(docRowToStyledLine(docRows[r]!, docWidth, slot.doc!.startColumn), r),
+              columns,
+              {
+                preserveUrlOnly: true,
+              },
+            )
+          : capStyledLine(bulletSlotLine({ plain: plainRows![r]!, runs: [] }, r), columns, { preserveUrlOnly: true });
+    }
+    rowCache.set(idx, styled);
+    return styled;
+  };
+
+  let effectiveStart: number;
+  if (tailCap === Number.POSITIVE_INFINITY) {
+    effectiveStart = clampedStart;
+  } else {
+    // 逆向累物理高：因每行物理高 ≥ 1，最多回扫 tailCap + 1 行即定 effectiveStart，
+    // 与 renderSlotTailLines 逐行同值且在 3600 行槽下维持 O(tailCap)
+    effectiveStart = total;
+    let acc = 0;
+    while (effectiveStart > clampedStart) {
+      const idx = effectiveStart - 1;
+      const h =
+        idx < gap || (interGap === 1 && idx === gap + thinkingRows)
+          ? 1
+          : physicalRowsOf(styleRowAt(idx).plain, columns);
+      if (acc + h > tailCap) break;
+      effectiveStart = idx;
+      acc += h;
+    }
+    if (effectiveStart === total && total > clampedStart) effectiveStart = total - 1;
+  }
+
+  const limit = Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows)) : total;
+  const windowEnd = Math.min(total, effectiveStart + limit);
+  const out: StyledLine[] = [];
+  for (let idx = effectiveStart; idx < windowEnd; idx++) {
+    out.push(styleRowAt(idx));
+  }
+  return out;
+}
+
+/**
+ * 槽总行数只读观察面（B5——owned 布局算术的计数腿）：与 `renderSlotTailLines.total`
+ * 同一算式（R-1 槽组合镜像账 [头垫]+think+[腿间垫]+doc），**零渲染**（思考行走
+ * thinkingRowCount 算术、doc 腿走 measure 计量腿）。owned `TranscriptView` 每帧
+ * 布局先知槽高再按视口相交窗调用 `renderSlotTailStyledLines`。
+ */
+export function slotLineCount(
+  slot: Extract<TranscriptBlock, { kind: 'streaming' }>,
+  columns: number,
+  leadingGap = true,
+): number {
+  const gap = leadingGap ? 1 : 0;
+  const interGap = slot.thinking !== '' && (slot.doc !== null || slot.text !== '') ? 1 : 0;
+  const thinkingRows =
+    slot.thinking !== ''
+      ? thinkingRowCount(
+          { text: slot.thinking, expanded: slot.thinkingExpanded, theme: slot.theme },
+          columns,
+          slot.thinkingDoc,
+        )
+      : 0;
+  const docWidth = bulletDocWidth(columns);
+  const docRowCount =
+    slot.doc !== null
+      ? slot.doc.measure(docWidth)
+      : slot.text !== ''
+        ? wrapText(slot.text, docWidth, { startColumn: BULLET_PREFIX_WIDTH }).length
+        : 0;
+  return gap + thinkingRows + interGap + docRowCount;
+}
+
 /** 简行块的带样式形（整行 dim——与 ANSI 形 dim() 字节同源） */
 function dimStyledLine(text: string): StyledLine {
   return { plain: text, runs: [{ start: 0, end: text.length, style: DIM_STYLE }] };

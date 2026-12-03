@@ -1612,7 +1612,6 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     expect(io.bytes).toContain('\x1b[1m›'); // 层关复聚焦——bold › 回归（R-6 翻档锚）
   });
 });
-
 // —— 应答段底部迁移（2026-10-08 TUI 对标 Codex 五件批 D 件——07 §4.3 呈现位
 // 翻档 + V-3 注⑦ ⑤ 底栈扩段对端注）：审批/confirm/select 面板与 input-ask
 // 提示行自固定区顶部段迁编辑器下方**应答段**（编辑器 → ask 行 → 面板栈 →
@@ -1644,6 +1643,77 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     }
     return io.frames.slice(clearIdx + 1).join('');
   };
+
+  // B4 冷读甲 ③（设计稿 §5.2 R-e / §5.3 + 07 篇 L416 翻档注）：「视图栈非空时弹层
+  // 强制 hidden」不变量下沉到布局层——layoutFixed 弹层量高门按「栈空」判。取证形 =
+  // 弹层在场时直压视图栈（违规形：现行开层入口 activateAskLayer 先收弹层，本锁防
+  // 后续新增入口漏收）：修前弹层段仍入固定区预算——BottomArea 判栈非空让位不画，
+  // grid 高却仍含弹层行（尾部留白）；修后布局零弹层段、grid 高恒等顺序流实占高。
+  it('弹层在场时视图栈被直压 → 布局零弹层段、grid 高等顺序流实占高（修前红：弹层行入预算致尾部留白）', () => {
+    const { io, backend, clock } = makeInteractive({
+      autocomplete: {
+        commands: (query) => (query === 'he' ? [{ label: '/help', detail: '帮助', replacement: '/help ' }] : []),
+      },
+    });
+    type LayoutProbe = { total: number; ids: string[]; flow: number };
+    const seen: LayoutProbe[] = [];
+    const probe = backend as unknown as {
+      popupFrameRows: number;
+      stack: {
+        size: number;
+        push(view: {
+          measure(): number;
+          render(
+            buffer: { writeText(row: number, col: number, text: string): void },
+            region: { row: number; col: number },
+          ): void;
+          handleEvent(): boolean;
+        }): void;
+      };
+      driver: {
+        setFixedLayout(
+          layout: { total: number; segments: readonly { id: string; height: number }[] },
+          options?: unknown,
+        ): void;
+      };
+    };
+    const orig = probe.driver.setFixedLayout.bind(probe.driver);
+    probe.driver.setFixedLayout = (layout, options) => {
+      seen.push({
+        total: layout.total,
+        ids: layout.segments.map((seg) => seg.id),
+        flow: layout.segments.filter((seg) => seg.id !== 'popup').reduce((sum, seg) => sum + seg.height, 0),
+      });
+      orig(layout, options);
+    };
+    io.emitInput('/he');
+    clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——查询落层弹层在场
+    expect(io.bytes).toContain('/help');
+    // 基线（栈空）：弹层段入布局、入预算——grid 高含弹层行
+    const base = seen.at(-1)!;
+    expect(base.ids).toContain('popup');
+    expect(base.total).toBeGreaterThan(base.flow);
+    expect(probe.popupFrameRows).toBeGreaterThan(0);
+
+    // 违规形：弹层未收即直压一层 3 行面板
+    probe.stack.push({
+      measure: () => 3,
+      render: (buffer, region) => {
+        buffer.writeText(region.row, region.col, '直压面板');
+      },
+      handleEvent: () => true,
+    });
+    expect(probe.stack.size).toBe(1);
+    const frame = lastFullFrame(io, () => clock.advance(75));
+    expect(frame).toContain('直压面板'); // 栈内面板在屏
+    expect(frame).not.toContain('/help'); // 弹层不画（R-e 栈非空强制 hidden）
+    // 布局层不变量：零弹层段 + grid 高恒等顺序流实占高（修前红：total 多出弹层行——
+    // BottomArea 让位不画而 grid 高仍含弹层行，尾部留白）
+    const stacked = seen.at(-1)!;
+    expect(stacked.ids).not.toContain('popup');
+    expect(stacked.total).toBe(stacked.flow);
+    expect(probe.popupFrameRows).toBe(0);
+  });
 
   // R29 popups-029 inline 段序回迁（设计稿 §5.2 R-e / §5.3 + 07 篇 L416 翻档注）：
   // confirm / select 面板与补全弹层迁回编辑器上方；input-ask 提示行维持编辑器下方
