@@ -45,6 +45,14 @@ const TEST_ENTRIES: readonly { mode: string; detail: string }[] = [
 /** 审批策略行探针（host 侧单源合成——本件只呈现） */
 const APPROVAL_LINE = '审批策略：ask · 预设 conservative / balanced / open';
 
+/**
+ * R190 形探针（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
+ * 「审批策略行列三值」+ 04 §9 审批档位值集条「列三值与来源」；与 host
+ * session-tier-copy permissionsApprovalLine 产物同形——tui-entry 装配测试锁两端一致）
+ */
+const APPROVAL_LINE_R190 =
+  '审批策略：ask（当前） | on-request | never · 来源：默认（代码内置） · 预设 conservative / balanced / open';
+
 function makePicker(overrides: Partial<PermissionsPickerOptions> = {}) {
   const onSelect = vi.fn();
   const onExit = vi.fn();
@@ -133,6 +141,55 @@ describe('PermissionsPicker 呈现', () => {
     expect(readRow(grid, 0, width)).toContain('更新模型权限');
     expect(readRow(grid, 1, width)).toContain('（无条目）');
     expect(readRow(grid, 2, width)).toBe(APPROVAL_LINE);
+  });
+
+  it('R190：审批策略行三值与来源原样呈现（host 单源合成——本件零拼装）；行仍恒一条非条目（量高不变）', () => {
+    const { picker } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
+    const width = 120;
+    const grid = new CellGrid(width, picker.measure(width));
+    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    expect(grid.rows).toBe(6); // 头 1 + 条目 3 + 审批策略行 1 + 页脚 1——三值扩形不增行
+    const row = readRow(grid, 4, width);
+    expect(row).toBe(APPROVAL_LINE_R190);
+    for (const value of ['ask（当前）', 'on-request', 'never', '来源：默认（代码内置）']) {
+      expect(row).toContain(value); // 列三值 + 来源（07 §4.1 L322 R190 注）
+    }
+  });
+
+  it('窄窗：三值行超宽经 fitLine 整字收口不溢出——必列项（值域与来源）排前保全', () => {
+    const { picker } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
+    const width = 60;
+    const grid = new CellGrid(width, picker.measure(width));
+    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const row = readRow(grid, 4, width);
+    expect(stringWidth(row)).toBeLessThanOrEqual(width);
+    expect(row).toContain('审批策略：ask（当前） | on-request | never'); // 值域段保全
+  });
+
+  it('R149 结构锁：弹层无「替我批准」行——条目集恒三档、光标只在条目行游走（审批策略行不可达）、enter 只回传档位词、帧内无自动审核文案（守 04 §9「无静默审批」红线）', () => {
+    const { picker, onSelect } = makePicker({ approvalLine: APPROVAL_LINE_R190 });
+    const width = 120;
+    const cursorRow = (): number => {
+      const grid = new CellGrid(width, picker.measure(width));
+      picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
+      for (let row = 0; row < grid.rows; row++) {
+        const text = readRow(grid, row, width);
+        expect(text).not.toContain('替我批准');
+        expect(text.toLowerCase()).not.toContain('approve for me');
+        if (text.startsWith('›')) return row;
+      }
+      return -1;
+    };
+    expect([1, 2, 3]).toContain(cursorRow());
+    for (let step = 0; step < 7; step++) {
+      picker.handleEvent(k('down'));
+      expect([1, 2, 3]).toContain(cursorRow()); // 审批策略行（row 4）永不可达——非条目
+    }
+    picker.handleEvent(k('end'));
+    expect(cursorRow()).toBe(3);
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith('danger'); // 选定只回传档位词——无审批策略/自动审核条目可选
   });
 
   it('窄窗右段预算律：警示语右段先按预算 … 截断再右对齐——负起列劈毁档名坏形封堵', () => {

@@ -6,7 +6,8 @@
  *  ① 词汇接线——工具族事件词注册（contracts TOOL_EVENT_NAMES 的装配消费面）；
  *  ② 审批三件前两件（wireSessionApproval：服务 + answerer + settlePending）；
  *  ③ 守门安装（installSafetyGate **先装本行**——waterfall 注册序即执行序，
- *     carve-out 硬拒 / 策略表 allow 免问 / write-effect 审批对最先执法；后续
+ *     carve-out 硬拒 / 策略表 allow 免问 / on-request 沙箱内免问〔R190〕/
+ *     write-effect 审批对最先执法；后续
  *     守门者（插件拦截族）装在其后）；
  *  ④ 管道 + 注册表（gate/decision durable 落账接线——守门不可绕不变式的
  *     断言对象）；
@@ -64,7 +65,11 @@ export interface OpenToolsOptions {
   readonly workspace?: () => string;
   /** 审批 ask 呈现面（透传审批装配；缺席 = 无应答者 fail-closed） */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
-  /** 审批策略档（缺省 'ask'） */
+  /**
+   * 审批策略档（缺省 'ask'——04 §9 三值闭集 ask／on-request／never，R190）。
+   * 两消费位：审批服务 policyMode（never 拒／其余照问）与守门行 (5′) 免问位
+   * （on-request → 沙箱内 write／exec 免问、携升权申请照问）。
+   */
   readonly policy?: ApprovalPolicyMode;
   /** 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭） */
   readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
@@ -159,7 +164,8 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
   // 同源可写根 provider（六役 A1 复核 blocker——守门行与 fence 同根集单源）：
   // 同一闭包产物双消费——③ 守门行 (2)/(5) 判定与 ⑤ fs fence 数据源完全同源
   // （grantedRoots live 并入在 provider 内，见 04 §7 补钉① 六役定形注：
-  // 授予域写仍过审批对——防「守门判 outside 交棒、fence 却放行」的旁路）
+  // 授予域写仍过审批对——防「守门判 outside 交棒、fence 却放行」的旁路；限 ask／never
+  // 两档读：on-request 档下授予域属可写根、其 fs 写入免问位（04 L350 追注））
   const writableRoots = createRootsProvider({
     workspace: workspaceRoot,
     mode: opts.mode,

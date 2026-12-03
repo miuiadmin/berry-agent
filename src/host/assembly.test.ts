@@ -1969,6 +1969,69 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     }
   });
 
+  it('R190：settings.json approvalPolicy=on-request 经装配根四层解析胜者注入——/approval status 列值、来源与三值域；栈来源读面同源（/permissions 审批策略行取数位）', async () => {
+    const dir = tmpDir('host-asm-r190-onrequest-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      corePlugins: [],
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const notified: string[] = [];
+      assembly.stack.channels.addBackend(captureBackend(notified));
+      expect(await assembly.stack.channels.dispatchCommand('/approval')).toBe(true);
+      expect(
+        notified.some((t) => t.includes('审批 policy = on-request') && t.includes('settings.json（保存的默认值）')),
+      ).toBe(true);
+      expect(notified.some((t) => t.includes('值域 ask | on-request | never'))).toBe(true);
+      // 栈读面（R190）：值 = 胜者、来源 = 与 /approval status 同一标注
+      // （修前红：读面 approvalPolicySource 此前不存在——/permissions 行无从列来源）
+      expect(assembly.stack.approvalPolicy).toBe('on-request');
+      expect(assembly.stack.approvalPolicySource).toBe('settings.json（保存的默认值）');
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+
+  it('R190：栈来源读面三值对称——CLI 位胜者带入口注入标注；缺省层 = 代码常量标注（缺省档仍 ask）', async () => {
+    const dirCli = tmpDir('host-asm-r190-cli-');
+    const cli = await assembleHostStack({
+      runtime: { dataDir: dirCli },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      corePlugins: [],
+      approvalPolicy: 'ask',
+      approvalPolicySource: 'CLI --preset balanced',
+    });
+    if (!cli.ok) throw new Error(`装配意外失败：${cli.message}`);
+    try {
+      expect(cli.stack.approvalPolicy).toBe('ask'); // 显式 CLI 位在场即胜
+      expect(cli.stack.approvalPolicySource).toBe('CLI --preset balanced');
+    } finally {
+      await cli.runtime.shutdown();
+    }
+    const dirDefault = tmpDir('host-asm-r190-default-');
+    const defaults = await assembleHostStack({
+      runtime: { dataDir: dirDefault },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      corePlugins: [],
+    });
+    if (!defaults.ok) throw new Error(`装配意外失败：${defaults.message}`);
+    try {
+      expect(defaults.stack.approvalPolicy).toBe('ask'); // 缺省档不翻（R190 加法先行）
+      expect(defaults.stack.approvalPolicySource).toBe('默认（代码内置）');
+    } finally {
+      await defaults.runtime.shutdown();
+    }
+  });
+
   it('/approval preset open 全链：两键写盘 + 七条建议集 + 审计恰一笔 + 当前进程快照不变', async () => {
     const dir = tmpDir('host-asm-ap4-preset-');
     const assembly = await assembleHostStack({

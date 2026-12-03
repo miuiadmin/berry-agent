@@ -7,7 +7,9 @@
  * 持久位不覆盖逐次显式位（装配根做 gaps 填充，run-entry 只传显式胜者）。
  *
  * 键面（六键）：`sandboxMode?` / `approvalPolicy?`——预设展开的持久
- * 缺省位；**非敏感件**（两旋钮无秘密，不入 SENSITIVE_READ_DATA_PATHS——
+ * 缺省位（`approvalPolicy` 值域三值 ask／on-request／never——2026-12-03 TUI
+ * 对标 Codex 批 3b 规范先行 R190：既有键加法扩值，缺省 `ask` 不动；读侧值域外
+ * 忽略点名走缺省、写侧合并承既有律——04 篇 L354 键面清单与校验律）；**非敏感件**（两旋钮无秘密，不入 SENSITIVE_READ_DATA_PATHS——
  * 模型可读面不设防，恰四件敏感清单测试锁不动；2026-09-14 五役 CL-1 集员
  * 扩容 + 数组名自 BASENAMES 勘正后注笔随勘）。
  *
@@ -86,7 +88,10 @@ import {
   parseModelSpec,
 } from '../llm/index.js';
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js';
-import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
+// 审批策略值域表（值导入——R190 三值闭集的运行期词法面单源；读侧值域校验与
+// 坏值点名文案同取此表：Wave 3b 泳道 1 冷读 S4——文案原为硬编码字面量，表扩
+// 值即漂移）。host → safety 属 DAG 合法边，本件消费位均在 host 装配链上。
+import { APPROVAL_POLICY_MODES, type ApprovalPolicyMode, type SandboxMode } from '../safety/index.js';
 
 /** 配置文件名（数据目录单段——04 §9 ⑥「本批定名」） */
 export const SETTINGS_BASENAME = 'settings.json';
@@ -168,7 +173,15 @@ export interface HostSettingsLoad {
 }
 
 const SANDBOX_MODES: readonly string[] = ['read-only', 'workspace-write', 'danger'];
-const APPROVAL_POLICIES: readonly string[] = ['ask', 'never'];
+/**
+ * 审批策略键集表（R190 三值：ask／on-request／never）——**不在本面另立**：
+ * 值域与读侧校验、坏值点名文案三处同取 safety APPROVAL_POLICY_MODES（其
+ * Record 形编译期双向锁在 approval.ts——类型增值而表缺键即红、表多未知键亦
+ * 红；session-tier-copy 文案表同律）。原「配置件不拖入 safety 运行期模块图」
+ * 的本地表自此作废：本面两消费位（值域校验／点名文案）若各持一份字面量，
+ * 表扩值即漂移（Wave 3b 泳道 1 冷读 S4）；SANDBOX_MODES 本地表同姿问题留待
+ * 后批（本批只动 approvalPolicy 一处）。
+ */
 const THEME_SETTINGS: readonly string[] = ['dark', 'light', 'auto'];
 
 /**
@@ -358,10 +371,13 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     }
   }
   if (approvalPolicy !== undefined) {
-    if (typeof approvalPolicy === 'string' && APPROVAL_POLICIES.includes(approvalPolicy)) {
+    // 值域三值（R190）：读侧值域外忽略点名走缺省（缺省 ask 由装配根代码常量
+    // 承载）。值域校验与点名文案同取 safety APPROVAL_POLICY_MODES——表驱动，
+    // 下次扩值文案随表走（冷读 S4：原文案为硬编码字面量）
+    if (typeof approvalPolicy === 'string' && APPROVAL_POLICY_MODES.includes(approvalPolicy as ApprovalPolicyMode)) {
       settings.approvalPolicy = approvalPolicy as ApprovalPolicyMode;
     } else {
-      warn(`配置键 approvalPolicy 值域外（ask|never）——忽略该键`);
+      warn(`配置键 approvalPolicy 值域外（${APPROVAL_POLICY_MODES.join('|')}）——忽略该键`);
     }
   }
   if (theme !== undefined) {

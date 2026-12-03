@@ -39,6 +39,7 @@ import type { GoalFace, SchedulerFace } from './core-plugins.js';
 import type { GoalService } from '../../plugins/goal/index.js';
 import { runRunEntry } from './run-entry.js';
 import { HOST_MIGRATION_TAIL } from './runtime.js';
+import { SETTINGS_BASENAME } from './settings-store.js';
 
 /* ---------------- 测试基建 ---------------- */
 
@@ -1704,5 +1705,60 @@ describe('runRunEntry --answers 审批预填（07 §5 B3——CLI/SDK 进化批�
     const { existsSync } = await import('node:fs');
     expect(existsSync(join(run.cwd, 'pf-r.txt'))).toBe(false);
     expect(run.err.text).toContain('reject'); // 预填行可见（审计对另经 approval/asked+decided 落库——durable 面）
+  });
+});
+
+describe('runRunEntry × on-request 审批档（R190——headless 等价「沙箱内放行、升权直接拒」）', () => {
+  /** 造一次 write 工具回合的响应脚本 */
+  const writeScript = (target: string, content: string): readonly PiAssistantMessage[] => [
+    toolCallOf('t-r190', 'write', { path: target, content }),
+    messageOf(),
+  ];
+  /** 未命中预填表（预填面在场、全不命中——无应答即落显式 fail-closed 行，与 --answers 既有测试同形） */
+  const unanswered = { answers: [{ tool: 'no-such-tool', answer: 'reject' as const }] };
+
+  it('基线锁：缺省 ask 档 headless 无审批面——write 被 fail-closed 拒（无产物 + stderr 可见）', async () => {
+    const run = await rigRun({ responses: writeScript('ask-deny.txt', 'x'), flags: unanswered });
+    await expect(run.entry).resolves.toBe(0); // 工具被拒是结果非 run 失败
+    expect(existsSync(join(run.cwd, 'ask-deny.txt'))).toBe(false);
+    expect(run.err.text).toContain('[审批]');
+    expect(run.err.text).toContain('fail-closed');
+  });
+
+  it('settings.json approvalPolicy=on-request：沙箱内 write 免问真执行（零审批交互——stderr 无审批摘要）', async () => {
+    const dataDir = tmpDir('run-data-r190-');
+    const cwd = tmpDir('run-ws-r190-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+    // 预填面在场（全不命中）：若守门行仍问即落显式 fail-closed 行——免问则零审批交互
+    const run = await rigRun({ dataDir, cwd, responses: writeScript('or-free.txt', 'free'), flags: unanswered });
+    await expect(run.entry).resolves.toBe(0);
+    // 修前红：修前 on-request 属值域外坏值被丢 → 回落 ask → 无审批面照拒（无产物 + fail-closed 行）
+    expect(readFileSync(join(cwd, 'or-free.txt'), 'utf8')).toBe('free');
+    expect(run.err.text).not.toContain('[审批]');
+    expect(run.err.text).not.toContain('fail-closed');
+  });
+
+  it('on-request 下升权申请无审批面 → 直接拒：携升权申请的 bash 不入免问位——命令不执行、stderr fail-closed 可见', async () => {
+    const dataDir = tmpDir('run-data-r190-esc-');
+    const cwd = tmpDir('run-ws-r190-esc-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+    const run = await rigRun({
+      dataDir,
+      cwd,
+      flags: unanswered,
+      responses: [
+        toolCallOf('t-r190-esc', 'bash', {
+          command: 'printf esc > or-esc.txt',
+          sandbox_permissions: 'danger',
+          justification: '要出沙箱',
+        }),
+        messageOf(),
+      ],
+    });
+    await expect(run.entry).resolves.toBe(0);
+    expect(existsSync(join(cwd, 'or-esc.txt'))).toBe(false); // 不得静默放行升权
+    expect(run.err.text).toContain('[审批]');
+    expect(run.err.text).toContain('fail-closed');
+    expect(run.err.text).toContain('printf esc'); // 问的正是这条升权命令（非他处）
   });
 });

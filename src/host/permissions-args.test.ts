@@ -20,7 +20,7 @@ describe('parsePermissionsArgs——合法形', () => {
     }
   });
 
-  it('档位 + 审批策略（策略闭集 ask|never 逐名；--approval-policy=<值> 形）', () => {
+  it('档位 + 审批策略（策略闭集三值 ask|on-request|never 逐名；--approval-policy=<值> 形）', () => {
     expect(parsePermissionsArgs(['danger', '--approval-policy=never'])).toEqual({
       ok: true,
       value: { tier: 'danger', policy: 'never' },
@@ -29,10 +29,20 @@ describe('parsePermissionsArgs——合法形', () => {
       ok: true,
       value: { tier: 'read-only', policy: 'ask' },
     });
+    // R190（07 §4.1 L322 R190 注：内联形 /permissions <档> --approval-policy=on-request
+    // 同批受理）——修前红：旧值域两值，on-request 落「未知审批策略」用法错
+    expect(parsePermissionsArgs(['workspace-write', '--approval-policy=on-request'])).toEqual({
+      ok: true,
+      value: { tier: 'workspace-write', policy: 'on-request' },
+    });
   });
 
-  it('只给审批策略不给档位 = 合法（只写策略键，档位不动）', () => {
+  it('只给审批策略不给档位 = 合法（只写策略键，档位不动）——三值对称', () => {
     expect(parsePermissionsArgs(['--approval-policy=never'])).toEqual({ ok: true, value: { policy: 'never' } });
+    expect(parsePermissionsArgs(['--approval-policy=on-request'])).toEqual({
+      ok: true,
+      value: { policy: 'on-request' },
+    });
   });
 
   it('参数序无关：策略参在前档位在后同解', () => {
@@ -64,13 +74,18 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
     expect(out.message).toContain(PERMISSIONS_USAGE); // 用法行
   });
 
-  it('未知审批策略：回执带策略闭集清单 + 用法行', () => {
+  it('未知审批策略：回执带策略闭集清单（三值）+ 用法行', () => {
     const out = parsePermissionsArgs(['danger', '--approval-policy=yolo']);
     expect(out.ok).toBe(false);
     if (out.ok) throw new Error('unreachable');
     expect(out.message).toContain('未知审批策略「yolo」');
-    expect(out.message).toContain('ask | never');
+    expect(out.message).toContain('ask | on-request | never'); // 可用清单三值（值域单源 APPROVAL_POLICY_MODES）
     expect(out.message).toContain(PERMISSIONS_USAGE);
+  });
+
+  it('用法行策略闭集三值 + 生效时点诚实句在场（R190／终裁 37 ④）', () => {
+    expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|never>');
+    expect(PERMISSIONS_USAGE).toContain('下次启动/新装配生效');
   });
 
   it('--approval-policy 缺值（无 = 段 / 空值）= 用法错', () => {
@@ -110,13 +125,34 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
 });
 
 describe('permissionsApprovalLine——审批策略行文案（host 单源）', () => {
-  it('形 = 审批策略：<值> · 预设 <名 / 名 / 名>（预设名单源 APPROVAL_PRESETS 序）', () => {
-    expect(permissionsApprovalLine('ask', ['conservative', 'balanced', 'open'])).toBe(
-      '审批策略：ask · 预设 conservative / balanced / open',
+  const VALUES = ['ask', 'on-request', 'never'];
+  const PRESETS = ['conservative', 'balanced', 'open'];
+
+  it('R190 形 = 审批策略：<当前值>（当前） | <其余值域> · 来源：<来源> · 预设 <名 / 名 / 名>（三值与来源同列；预设名单源 APPROVAL_PRESETS 序）', () => {
+    expect(permissionsApprovalLine('ask', PRESETS, { values: VALUES, source: '默认（代码内置）' })).toBe(
+      '审批策略：ask（当前） | on-request | never · 来源：默认（代码内置） · 预设 conservative / balanced / open',
+    );
+    // 当前值标记随值走（三值对称——07 §4.1 L322 R190 注「审批策略行列三值」）
+    expect(
+      permissionsApprovalLine('on-request', PRESETS, { values: VALUES, source: 'settings.json（保存的默认值）' }),
+    ).toBe(
+      '审批策略：ask | on-request（当前） | never · 来源：settings.json（保存的默认值） · 预设 conservative / balanced / open',
     );
   });
 
-  it('预设清单空 = 省预设段（不写空「预设 」）', () => {
-    expect(permissionsApprovalLine('never', [])).toBe('审批策略：never');
+  it('来源缺席 = 省来源段（诚实缺席不臆造）；预设清单空 = 省预设段（不写空「预设 」）', () => {
+    expect(permissionsApprovalLine('never', [], { values: VALUES })).toBe('审批策略：ask | on-request | never（当前）');
+    expect(permissionsApprovalLine('never', [], { values: VALUES, source: 'CLI --preset open' })).toBe(
+      '审批策略：ask | on-request | never（当前） · 来源：CLI --preset open',
+    );
+  });
+
+  it('值域表缺席回落旧单值形；当前值不在值域表内 = 当前值照呈、值域降「可选」（不冒充当前在列）', () => {
+    expect(permissionsApprovalLine('ask', PRESETS, { values: [] })).toBe(
+      '审批策略：ask · 预设 conservative / balanced / open',
+    );
+    expect(permissionsApprovalLine('yolo', [], { values: VALUES })).toBe(
+      '审批策略：yolo · 可选 ask | on-request | never',
+    );
   });
 });

@@ -187,7 +187,10 @@ export interface GateInput {
    * 守门者置 `policy-allow:<条目序>`（2026-09-11 审批分档批更词——原
    * `allowlist:<条目序>` 词面作废，04 §9 定形块④；值域归 04 §9 单源），
    * 管道落 gate/decision 时承接进 reason 位（放行仍可审计——「谁放的行」
-   * 指哪条既有授权放的行）；缺省 undefined = 普通放行，落账 reason 'ok'
+   * 指哪条既有授权放的行）；审批策略档 `on-request` 的沙箱内免问位置
+   * `policy-on-request`（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——04
+   * §9 ④ 评估序 R190 对端注：gate reason 值域增此值，不产审批对、来源在此
+   * 标注）；缺省 undefined = 普通放行，落账 reason 'ok'
    */
   allowReason?: string;
   /** 拦截决策（block 者置；缺省 undefined = 放行沿链） */

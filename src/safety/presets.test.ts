@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { APPROVAL_PRESETS, APPROVAL_PRESET_NAMES, approvalPresetOf, presetSuggestedEntries } from './presets.js';
+import { APPROVAL_POLICY_MODES } from './approval.js';
 
 describe('三档打包对拍（04 §9 ⑥定名——两旋钮静态单源）', () => {
   it('三档名册恰 conservative|balanced|open', () => {
@@ -37,6 +38,15 @@ describe('三档打包对拍（04 §9 ⑥定名——两旋钮静态单源）', 
   });
   it('三档 description 均非空（人面呈现面）', () => {
     for (const preset of APPROVAL_PRESETS) expect(preset.description.length).toBeGreaterThan(0);
+  });
+  it('R190：三预设 policy 打包维持 ask（缺省翻档后置——balanced 不翻 on-request），且每值在三值闭集内', () => {
+    // 04 §9 ⑥ 预设段 R190 对端注：policy 闭集增 on-request 后「三预设的 policy
+    // 打包维持 ask」——加法先行、缺省不翻；预设值域随 ApprovalPolicyMode 类型扩
+    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'never']);
+    for (const preset of APPROVAL_PRESETS) {
+      expect(preset.approvalPolicy).toBe('ask');
+      expect(APPROVAL_POLICY_MODES).toContain(preset.approvalPolicy);
+    }
   });
 });
 

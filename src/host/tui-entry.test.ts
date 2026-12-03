@@ -28,7 +28,7 @@ import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
 import { createHostRuntime, HOST_MIGRATION_TAIL } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
-import { readHostSettings, readRawCustomProviders } from './settings-store.js';
+import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME } from './settings-store.js';
 import { sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
 import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
 import { runTuiEntry, readSingleKeyFromIo, readLogTailLines } from './tui-entry.js';
@@ -3542,6 +3542,11 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
   it('R39 弹层：标题「更新模型权限」+ 三档行 + 当前项「（当前）」+ danger 警示语 + 审批策略行与预设；q 收屏', async () => {
     const { entry, io } = await rigEntry(rigDir('tui-r39-p-Data-'), rigDir('tui-r39-p-ws-'));
     await until(() => io.output.includes(FOOTER_READY));
+    // R190 起审批策略行列三值与来源（整行约 103 列）——预设尾段在缺省 100 列下被
+    // fitLine 收口；本测锁「预设名全列」，扩到 120 列（窄窗收口形由
+    // permissions-picker 测试锁——必列项排前保全）
+    io.columns = 120;
+    io.emitResize();
     const mark = io.output.length;
     io.send('/permissions\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE));
@@ -3604,7 +3609,7 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     mark = io.output.length;
     io.send('/permissions danger --approval-policy=nope\r');
     await until(() => io.output.slice(mark).includes('未知审批策略「nope」'));
-    expect(io.output.slice(mark)).toContain('ask | never');
+    expect(io.output.slice(mark)).toContain('ask | on-request | never'); // 可用清单三值（R190）
     expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // 校验失败整笔不执行——档位亦不进确认闸
     mark = io.output.length;
     io.send('y');
@@ -3646,6 +3651,48 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     mark = io.output.length;
     io.send('/permissions\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes('审批策略：ask'));
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R190 内联 --approval-policy=on-request 写 settings.json + 回执明示下次启动生效（三值对称）；当前进程行仍报 boot 值且列全三值与来源；弹层无「替我批准」行（R149）', async () => {
+    const dataDir = rigDir('tui-r190-pol-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r190-pol-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    let mark = io.output.length;
+    io.send('/permissions --approval-policy=on-request\r');
+    await until(() => io.output.slice(mark).includes('审批策略'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('approvalPolicy=on-request');
+    expect(stripAnsi(io.output.slice(mark))).toContain('下次启动/新装配生效'); // 生效时点诚实（终裁 37 ④）——三值同句
+    expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('on-request'); // 落盘
+    // 当前进程：boot 解析值仍 ask（写盘不翻当前进程）；行内列全三值、当前值带标记、
+    // 来源 = 代码常量（装配根四层解析胜者标注——与 /approval status 同源）
+    mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('审批策略：ask（当前） | on-request | never'));
+    const frame = stripAnsi(io.output.slice(mark));
+    expect(frame).toContain('来源：默认（代码内置）');
+    // R149：弹层维持三行结构——无「替我批准」自动审核行
+    expect(frame).not.toContain('替我批准');
+    expect(frame.toLowerCase()).not.toContain('approve for me');
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('R190：settings.json approvalPolicy=on-request 为 boot 胜者——弹层审批策略行当前标记落在 on-request、来源 = settings.json', async () => {
+    const dataDir = rigDir('tui-r190-boot-data-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r190-boot-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    const mark = io.output.length;
+    io.send('/permissions\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('审批策略：ask | on-request（当前） | never'));
+    const frame = stripAnsi(io.output.slice(mark));
+    expect(frame).toContain('来源：settings.json（保存的默认值）');
     io.send('q');
     await until(() => io.output.slice(mark).includes(ALT_LEAVE));
     io.send('\x04');

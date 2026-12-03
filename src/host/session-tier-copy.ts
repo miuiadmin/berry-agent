@@ -108,15 +108,45 @@ export function sandboxModeReceipt(mode: string): string {
 }
 
 /**
+ * 审批策略行当前值标记（词面与 channels picker 条目行的 CURRENT_TIER_MARK 同为
+ * 「（当前）」——host 不跨目录取 channels 面板件常量〔边表律〕，词面一致由
+ * tui-entry 装配测试对 picker 渲染同锁）。
+ */
+const CURRENT_POLICY_MARK = '（当前）';
+
+/**
  * 统一权限弹层「审批策略行与预设」文案拼装（2026-12-02 TUI 对标 Codex 批 R39
  * ——07 §4.1 L288 R39 批注「审批策略行与预设」；TUI 弹层专用——webui 档位浮层
  * 不随增）：策略值 = stack boot 解析值（ConversationStack.approvalPolicy——装配
  * 根四层解析胜者，与 approval 服务构造期定值同一入参）；预设名清单 = 调用位
  * 自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼文案）。预设清单
  * 空时省预设段（不写空「预设 」）。
+ *
+ * R190 扩形（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
+ * 「/permissions 审批策略行列三值 ask／on-request／never」+ 04 §9 审批档位值集
+ * 条「/permissions 与 /approval status 列三值与来源」）：行内列全值域、当前值
+ * 带「（当前）」标记（picker 条目行同词），来源段 =
+ * 装配根注入的来源词（与 /approval status 的 policySource 同一标注；缺席诚实
+ * 省段不臆造）。段序 = 值域 → 来源 → 预设：规范点名的必列项排前，窄窗（< 约
+ * 110 列）尾段预设名被 picker fitLine 收口——预设全清单另有 /approval status
+ * 可见。值域表缺席（零长度）回落旧单值形。
  */
-export function permissionsApprovalLine(policy: string, presetNames: readonly string[]): string {
-  return presetNames.length > 0 ? `审批策略：${policy} · 预设 ${presetNames.join(' / ')}` : `审批策略：${policy}`;
+export function permissionsApprovalLine(
+  policy: string,
+  presetNames: readonly string[],
+  detail: { readonly values: readonly string[]; readonly source?: string },
+): string {
+  const values = detail.values;
+  const head =
+    values.length > 0 && values.includes(policy)
+      ? `审批策略：${values.map((value) => (value === policy ? `${value}${CURRENT_POLICY_MARK}` : value)).join(' | ')}`
+      : // 当前值不在值域表内（装配根与值域表漂移——防御位）：当前值照呈、值域
+        // 降为「可选」列举，不冒充「当前在列」
+        `审批策略：${policy}${values.length > 0 ? ` · 可选 ${values.join(' | ')}` : ''}`;
+  const segments = [head];
+  if (detail.source !== undefined) segments.push(`来源：${detail.source}`);
+  if (presetNames.length > 0) segments.push(`预设 ${presetNames.join(' / ')}`);
+  return segments.join(' · ');
 }
 
 /**

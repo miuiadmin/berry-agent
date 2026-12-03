@@ -14,7 +14,14 @@
  *   防御位——两标记同判据同生同灭）；光标 › 与当前锚两记分立（光标独立游走）；
  * - **审批策略行与预设**：条目行之后、页脚之前独立一行（非条目——光标不停
  *   留、enter 不选定），文案由 host 侧单源合成后注入（session-tier-copy
- *   permissionsApprovalLine——本件零拼装，channels 不持预设词表）；
+ *   permissionsApprovalLine——本件零拼装，channels 不持预设词表）；行内列
+ *   审批策略三值 ask／on-request／never（当前值「（当前）」标记）与来源
+ *   （2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——07 §4.1 L322 R190 注
+ *   「审批策略行列三值」+ 04 §9 审批档位值集条「列三值与来源」；超宽尾段经
+ *   fitLine 收口）。**R149**（主控终裁 2 取甲——有意分歧）：弹层维持三行
+ *   结构（权限档三档 + 审批策略行 + 预设），**不设**「替我批准 / Approve for
+ *   me」行——守 04 篇 §9「无静默审批」红线（不存在任何自动批准路径）；本件
+ *   条目集恒 = 装配位注入的档位行，无自动审核行接口位；
  * - **danger 行警示语**：说明位「无沙箱——任何命令直跑宿主」——规范 07
  *   §4.1 L322 钉死措辞（第三档语义不粉饰）；选定 danger 行的确认闸不在本件
  *   ——「选定先收副屏再回调」后由装配闭包 selectSandbox 内聚（R03：两入口
@@ -61,7 +68,10 @@ export interface PermissionsPickerOptions {
   readonly entries: readonly PermissionTierEntry[];
   /** 当前档（「（当前）」与 ● 标记判据——会话 fold 现值；undefined = 诚实无锚） */
   readonly current: string | undefined;
-  /** 审批策略行与预设文案（host 侧单源合成——本件只呈现；空串 = 省行） */
+  /**
+   * 审批策略行与预设文案（host 侧单源合成——本件只呈现；空串 = 省行）。R190
+   * 起行内含审批策略三值与来源，仍恒一行（非条目）
+   */
   readonly approvalLine: string;
   /** 选定回调（档位词——先收副屏再回调；append + 回执 + danger 确认闸归装配闭包） */
   readonly onSelect: (mode: string) => void;

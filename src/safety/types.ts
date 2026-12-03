@@ -2,8 +2,9 @@
  * L3 safety — 公共类型词汇（04 §8 沙箱栈 / §9 审批与动作安全）。
  *
  * 两个正交旋钮（04 §9）：sandbox 档（三档文件效果）× 审批策略档（ask /
- * never）——两闸独立，不合成一个「安全级别」糊面。预设只是用户面打包，
- * 组合逻辑不进执行路径。
+ * on-request / never——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：闭集
+ * 2 → 3，加法先行、缺省维持 `ask`）——两闸独立，不合成一个「安全级别」
+ * 糊面。预设只是用户面打包，组合逻辑不进执行路径。
  *
  * 与 berry 分叉注记：三档第三席本仓定名 `danger`（04 §8 拍板句「机器面
  * 枚举字面以短名为准」——berry 的 `danger-full-access` 不承，两名并存已
@@ -16,8 +17,28 @@ import type { RunnerFailureRule, SandboxEnforcement, SandboxPolicy } from './san
 /** 三档文件效果词汇（04 §8）：只管文件效果——网络与进程可见性显式排除在词汇外 */
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
 
-/** 审批策略档位闭集恰两值（04 §9）：ask 悬置问询（无人应答 fail-closed）/ never 确定性拒绝回执 */
-export type ApprovalPolicyMode = 'ask' | 'never';
+/**
+ * 审批策略档位闭集三值（04 §9 审批档位值集条——2026-12-03 TUI 对标 Codex
+ * 批 3b 规范先行 R190：原「闭集恰两值」自此翻档，增 `on-request`；加法先行、
+ * **缺省维持 `ask`**——balanced 预设的 policy 翻档后置，三判据齐备后由用户
+ * 一句话翻）：
+ * - `ask` = write／exec 一律走审批对发起用户问询（悬置待决；无人应答
+ *   fail-closed）；
+ * - `on-request` = **沙箱围禁面免问**（04 L350 追注——围禁面 = fs 写族与沙箱
+ *   exec 腿，名册单源 `sandbox.ts`；宿主侧 write／exec 档工具不在受托范围、照问
+ *   与 ask 档同形）——守门评估序 (5) fence 前核与 (6) ask 之间增「沙箱内免问」位：
+ *   落在围禁面的工具调用无升权申请、非危险命令识别命中
+ *   （判据未就位——见 gate.ts 该位注释）→ 放行 reason `policy-on-request`
+ *   （落 gate/decision，审计面可分辨「谁放的行」），**不产审批对**。免问的
+ *   受托方是沙箱围禁（确定性机制），边界恒在：升权请求（04 §8 严格变宽）
+ *   照常弹审批、04 §8 腿三 `git push` 等预检硬拒恒硬拒、read-only 档下 =
+ *   沙箱内只读放行而写申请（升权）照问、headless／serve 无审批面时升权
+ *   fail-closed 拒。对标来源（只作注释引证）：codex AskForApproval::OnRequest
+ *   （protocol/src/protocol.rs:1205-1228）；
+ * - `never` = 确定性拒绝回执（不发起问询——策略面定死「问都不问」）。
+ * 「无第三档」原句的 always 语义维持：粘性放行是答案侧效果，非策略档位。
+ */
+export type ApprovalPolicyMode = 'ask' | 'on-request' | 'never';
 
 /** 审批结局闭集恰四值（04 §9 审批对条款；allowed-once 只授予当次调用） */
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable';
@@ -26,6 +47,11 @@ export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unava
  * 审批决策理由来源闭集恰五值（04 §9 粘性段 2026-09-06 定形②）：审计面可
  * 分辨「谁放的行」——无第六值；粘性/子集命中短路在 ask 之前（无审批对），
  * 本字段出现在 ask 返回元数据与 approval/decided 落账载荷两处。
+ * 边界注（2026-12-03 TUI 对标 Codex 批 3b R190）：`on-request` 档的沙箱内
+ * 免问**不产审批对**（04 §9 ① 工具档三值条 R190 对端注），本闭集不增值——
+ * 其放行来源经 gate/decision 的 reason 位（`policy-on-request`）承载，与
+ * `policy-allow:<条目序>` 同一审计面；「决策理由来源闭集不增机器审核源」
+ * （04 §9 ⑥ 预设段 R190 对端注——R149 同判）不变。
  */
 export type DecisionSource =
   | 'user' // 用户按键裁决（approve / reject / cancel / always 四值答案）

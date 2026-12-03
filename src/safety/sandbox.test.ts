@@ -13,12 +13,16 @@ import { BaseError } from '../contracts/index.js';
 import type { SandboxBackend } from './types.js';
 import {
   ESCALATION_TARGETS,
+  SANDBOX_CONFINED_SURFACE,
   WIDER_MODES,
   bwrapArgs,
+  carriesEscalationRequest,
   createDefaultBackends,
   createSandboxService,
   createSeatbeltBackend,
   escalationHintMarker,
+  isSandboxConfinedTool,
+  isSandboxExecLeg,
   isSandboxMode,
   resolveEffectiveMode,
   resolvePolicyRoots,
@@ -31,6 +35,7 @@ import {
 import { createBwrapBackend } from './bwrap.js';
 import { canonicalPath } from './roots.js';
 import { sensitiveReadFiles, type SandboxPolicy } from './index.js';
+import { FS_WRITE_TOOLS } from './tool-policy.js';
 
 /** bwrap 基座参数字面量（测试侧期望形——ro-bind / / 恒前、tmpfs /tmp 紧随：tmpfs 后位真身〔B4 勘正〕） */
 const BWRAP_BASE = [
@@ -285,6 +290,44 @@ describe('validateEscalationArgs / WIDER_MODES', () => {
     expect(req['toolName']).toBe('bash');
     expect(req['signal']).toBe(signal);
     expect(req['suggestedEntry']).toEqual({ tool: 'bash', pattern: 'npm install' });
+  });
+});
+
+/* ---------------- 围禁面名册（04 §9 ④ 评估序定形块追注——on-request 免问射界单源） ---------------- */
+
+describe('围禁面名册 SANDBOX_CONFINED_SURFACE（on-request 免问位只辖本名册——fs 写族 ∪ 沙箱 exec 腿）', () => {
+  it('fs 写族面即策略引擎 FS_WRITE_TOOLS 同一对象（fs 写族定义唯一处——名册与引擎不双写）', () => {
+    expect(SANDBOX_CONFINED_SURFACE.fsFamily).toBe(FS_WRITE_TOOLS);
+  });
+
+  it('成员判定：fs 写族逐成员与 exec 腿在册；宿主侧工具名与 read 档工具不在册（缺省不在围禁面）', () => {
+    for (const name of FS_WRITE_TOOLS) expect(isSandboxConfinedTool(name)).toBe(true);
+    expect(isSandboxConfinedTool('bash')).toBe(true);
+    expect(isSandboxExecLeg('bash')).toBe(true);
+    for (const name of [
+      'deploy',
+      'shell',
+      'plugin_install',
+      'session_interrupt',
+      'worktree_create',
+      'memory_store',
+      'read',
+      'ls',
+      'todo',
+    ]) {
+      expect(isSandboxConfinedTool(name)).toBe(false);
+      expect(isSandboxExecLeg(name)).toBe(false);
+    }
+    // 两面不相交（fs 写族面 ∪ exec 腿面——同日增腿撞名即红）
+    for (const name of SANDBOX_CONFINED_SURFACE.execLegs) expect(FS_WRITE_TOOLS.has(name)).toBe(false);
+  });
+
+  it('升权申请携带判定（免问判据三的取值位）：sandbox_permissions／justification 任一键在场即携申请；缺席 = 无申请', () => {
+    expect(carriesEscalationRequest(undefined)).toBe(false);
+    expect(carriesEscalationRequest({})).toBe(false);
+    expect(carriesEscalationRequest({ command: 'ls' })).toBe(false);
+    expect(carriesEscalationRequest({ sandbox_permissions: 'danger' })).toBe(true);
+    expect(carriesEscalationRequest({ justification: 'x' })).toBe(true);
   });
 });
 

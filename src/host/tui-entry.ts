@@ -78,7 +78,13 @@ import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import type { Provider } from '../llm/index.js';
-import { APPROVAL_PRESETS, SANDBOX_MODES, type ApprovalPolicyMode, type SandboxMode } from '../safety/index.js';
+import {
+  APPROVAL_POLICY_MODES,
+  APPROVAL_PRESETS,
+  SANDBOX_MODES,
+  type ApprovalPolicyMode,
+  type SandboxMode,
+} from '../safety/index.js';
 import type { CheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { JobEntry } from '../contracts/index.js';
 import type { SessionEvent } from '../contracts/index.js';
@@ -1129,9 +1135,16 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         current = stack.sandboxMode;
       }
       const entries = SANDBOX_MODES.map((mode) => ({ mode, detail: SANDBOX_MODE_DETAILS[mode] }));
+      // 审批策略行（R190——07 §4.1 L322 R190 注「审批策略行列三值 ask／on-request／
+      // never」+ 04 §9 审批档位值集条「列三值与来源」）：值域表单源 safety
+      // APPROVAL_POLICY_MODES、当前值 = stack boot 解析读面、来源 = 装配根四层
+      // 解析胜者标注（stack.approvalPolicySource——与 /approval status 同源）。
+      // 本行维持「非条目」形（光标不停留、enter 不选定）——R149：不设「替我批准」
+      // 行（守 04 §9「无静默审批」红线，主控终裁 2 取甲）
       const approvalLine = permissionsApprovalLine(
         stack.approvalPolicy,
         APPROVAL_PRESETS.map((preset) => preset.name),
+        { values: APPROVAL_POLICY_MODES, source: stack.approvalPolicySource },
       );
       if (!backend.openPermissions(entries, current, approvalLine, selectSandbox)) {
         backend.notify(panelBusyNotice('权限设置页'), { level: 'warn' });
@@ -1144,6 +1157,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 档位 → selectSandbox（即刻生效于后续工具调用，danger 经 R03 闸）；策略 →
     // settings.json 持久写（writeHostSettings——/approval preset 的 policy 键同一
     // 正门；进程内无会话级策略切换面，下次启动/新装配生效，回执诚实句）。
+    // 策略闭集三值（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——07 §4.1
+    // L322 R190 注：内联形 `/permissions <档> --approval-policy=on-request` 同批
+    // 受理）；**生效时点诚实**（终裁 37 ④）：审批策略轴维持「写盘、下次装配
+    // 生效」——下方回执句三值对称（不因 on-request 另作即时生效承诺）。
     // 执行序 = 先策略写盘（同步即落）后档位（可能开模态确认闸）——两旋钮互不
     // 回滚：档位经闸取消不影响已写的策略键、策略写拒不挡档位切换。
     const applyApprovalPolicyDurable = (policy: string): void => {
@@ -1732,7 +1749,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 与描述同文——提即泄露隐藏别名）。/approval 既有子动词不动（另一命令）。
         name: 'permissions',
         description:
-          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|never>] 内联切换，进无沙箱须确认）',
+          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|never>] 内联切换，进无沙箱须确认）',
         aliases: ['sandbox'],
         run: () => openPermissionsPanel(),
         inlineArgs: permissionsInline,

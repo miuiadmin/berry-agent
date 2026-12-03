@@ -69,7 +69,11 @@ export interface SessionApprovalOptions {
    * 无应答者 fail-closed——headless 无人挂同归 unavailable）。
    */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
-  /** 策略档（缺省 'ask'；never = 无人值守确定性拒绝） */
+  /**
+   * 策略档（缺省 'ask'；never = 无人值守确定性拒绝；on-request = 沙箱内免问
+   * 〔R190——免问执法位在守门行，经本服务 askApproval 的升权等请求在该档下
+   * 照问；headless／serve 无呈现面时升权 fail-closed 拒——unavailable／timeout〕）
+   */
   readonly policy?: ApprovalPolicyMode;
   /** 「始终允许」条目写入回调（04 §9 粘性段定形③织入位；缺省 always 面关闭） */
   readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;

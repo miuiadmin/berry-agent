@@ -5,12 +5,19 @@
  *
  * 四动词（无参 = status 缺省）：
  *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（四层解析
- *    胜者的标注面——装配根注入）+ 三档预设一览；
+ *    胜者的标注面——装配根注入；policy 行并列值域三值 ask／on-request／never
+ *    ——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：07 §4.1 L322 R190注
+ *    「/approval status 列三值与来源」）+ 三档预设一览；
  *  - `entries`——策略表全列（**活体现读** tool-policy.json——与装配期快照
  *    分立；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
  *  - `explain <tool> [pattern]`——真 adjudication 干跑：与守门行同一
  *    matchToolPolicy 纯函数（04 §9 ⑤定形），条目=活体现读、pattern=用户
- *    给定实参模拟；只读零副作用；
+ *    给定实参模拟；只读零副作用。**档位感知**（04 §9 ⑤ 追注）：无命中时的
+ *    结论携当前审批档、按无升权申请判——免问判据与守门行 (5′) 位同一纯函数
+ *    （safety adjudicateOnRequestExemption，非第二实现）：`ask` 照问照审、
+ *    `on-request` × 围禁面内免问放行（policy-on-request）+ 升权尾注、围禁面
+ *    之外照问照审、`never` 直接拒（policy-never——不发起问询）；策略表 allow／
+ *    deny 命中仍先于档位分支呈现（评估序 (1)／(4) 在前）；
  *  - `preset <名>`——预设写盘（settings.json 两键 + tool-policy.json 建议
  *    集 append；半应用防护=坏形全拒；切换不清不删既有条目）；成功尾经
  *    onPresetApplied 落 preset/applied 审计（恰一笔——包装方 warn 不阻塞）。
@@ -20,7 +27,15 @@
  */
 import { join, resolve as resolvePath } from 'node:path';
 
-import { canonicalPath, FS_WRITE_TOOLS, matchToolPolicy, policyHitNote } from '../safety/index.js';
+import {
+  APPROVAL_POLICY_MODES,
+  adjudicateOnRequestExemption,
+  canonicalPath,
+  FS_WRITE_TOOLS,
+  isSandboxExecLeg,
+  matchToolPolicy,
+  policyHitNote,
+} from '../safety/index.js';
 import type { ToolPolicyEntry } from '../safety/index.js';
 import { approvalPresetOf, APPROVAL_PRESETS, presetSuggestedEntries } from '../safety/index.js';
 import type { ApprovalPresetName } from '../safety/index.js';
@@ -76,7 +91,8 @@ export interface ApprovalCommandDeps {
   readonly workspace: () => string;
   /**
    * preset/applied 落账 seam（写盘成功尾恰一次——载荷 {preset, sandboxMode,
-   * approvalPolicy, appended}；落账失败由包装方 warn 不阻塞——写盘已生效）。
+   * approvalPolicy, appended}；approvalPolicy 值域随 ApprovalPolicyMode 三值
+   * 扩——R190，现三预设打包恒 `ask`；落账失败由包装方 warn 不阻塞——写盘已生效）。
    */
   readonly onPresetApplied?: (
     preset: ApprovalPresetName,
@@ -144,7 +160,12 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   const lines: string[] = [];
   lines.push('当前态（四层解析胜者——工具参数 > 会话策略 > CLI 旗标 > settings.json > 代码常量）：');
   lines.push(`  sandbox 模式 = ${deps.status.mode}（来源：${deps.status.modeSource}）`);
-  lines.push(`  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}）`);
+  // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列三值与来源」）：
+  // 当前值 + 四层来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——
+  // 用户在本面即可见 on-request 为合法可选档，缺省仍 ask）
+  lines.push(
+    `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,
+  );
   lines.push(`  （本面为启动时加载的副本——/approval entries 与 explain 立即读取策略表文件）`);
   lines.push('预设三种（preset <名> 写盘——下次启动/新装配生效，当前进程不变）：');
   for (const preset of APPROVAL_PRESETS) {
@@ -178,13 +199,45 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
 }
 
 /**
+ * 无命中的档位分支结论行尾（04 §9 ⑤ explain 追注「档位感知」——免问判据与守门
+ * 行共用纯函数 adjudicateOnRequestExemption，非第二实现）：干跑携当前档、按
+ * **无升权申请**判（实参缺席）。围禁面按名册判、名级——fs 写族的 carve-out／
+ * fence／可写根三位与沙箱 read-only 让棒不在干跑面（`carryNote` 沿各族 allow
+ * 行既有「……照走」形如实尾注）。cause → 结论：
+ * - 免问（on-request × 围禁面内）→「免问放行（policy-on-request——沙箱内免
+ *   问）」+「携升权申请时照入审批」尾注；
+ * - policy-never →「直接拒（policy-never——不发起问询）」（「无审批面」专指
+ *   headless 无应答者，不在此用）；
+ * - policy-ask／围禁面外／携申请 →「照问照审」（沿旧；围禁面外注明与 ask 档
+ *   同形）。
+ */
+function renderPolicyVerdict(policy: ApprovalPolicyMode, toolName: string, carryNote?: string): string {
+  const verdict = adjudicateOnRequestExemption({ policyMode: policy, toolName, args: undefined });
+  if (verdict.exempt) {
+    return `免问放行（${verdict.reason}——沙箱内免问${carryNote !== undefined ? `；${carryNote}` : ''}）——携升权申请时照入审批`;
+  }
+  switch (verdict.cause) {
+    case 'policy-never':
+      return '直接拒（policy-never——不发起问询）';
+    case 'outside-confinement-surface':
+      return '照问照审（回落审批——不在沙箱围禁面，on-request 档下与 ask 档同形）';
+    default:
+      return '照问照审（回落审批）';
+  }
+}
+
+/**
  * explain 干跑（04 §9 ⑤——真 adjudication 纯函数，与守门行同一
- * matchToolPolicy + policyHitNote 三面同源）：
+ * matchToolPolicy + policyHitNote 三面同源；无命中结论走 renderPolicyVerdict
+ * ——档位分支与守门行同判同源）：
  *  - fs 族（write/edit）：只试 write 档 + pattern 参数必填（作为写目标
  *    canonical 路径模拟——相对则锚 workspace）；
- *  - bash：只试 exec 档 + pattern 参数必填（作为命令原文——剥壳词干判定）；
- *  - 其余整名族：read/write/exec 三档并列（无实参依赖，三档各自成行）。
- * 条目 = 活体现读；只读零副作用。
+ *  - 沙箱 exec 腿（bash）：只试 exec 档 + pattern 参数必填（作为命令原文——
+ *    剥壳词干判定）；
+ *  - 其余整名族：read/write/exec 三档并列（无实参依赖，三档各自成行）——
+ *    read 档行任何审批档都走 (3) 放行、不进档位分支。
+ * 策略表 allow／deny 命中先于档位分支呈现（评估序 (1)／(4) 在前——命中行沿旧，
+ * 不叠档位结论）。条目 = 活体现读；只读零副作用。
  */
 function renderExplain(
   sub: { readonly tool: string; readonly pattern?: string },
@@ -201,9 +254,10 @@ function renderExplain(
   }
   const now = Date.now();
   const workspaceRoot = deps.workspace();
+  const policy = deps.status.policy;
   const lines: string[] = [];
   lines.push(
-    `explain ${sub.tool}${sub.pattern !== undefined ? ` ${sub.pattern}` : ''}（干跑——条目立即读取 ${join(deps.dataDir, TOOL_POLICY_BASENAME)}）：`,
+    `explain ${sub.tool}${sub.pattern !== undefined ? ` ${sub.pattern}` : ''}（干跑——条目立即读取 ${join(deps.dataDir, TOOL_POLICY_BASENAME)}；无命中的结论按当前审批档 ${policy} 判）：`,
   );
 
   // fs 族：pattern 必填（写目标路径模拟——canonical 化同守门行语义）
@@ -225,29 +279,30 @@ function renderExplain(
     );
     lines.push(
       hit === undefined
-        ? `  write 级别（写目标 ${target}）：无命中——照问照审（回落审批）`
+        ? `  write 级别（写目标 ${target}）：无命中——${renderPolicyVerdict(policy, sub.tool, 'fence/可写根照走')}`
         : `  write 级别（写目标 ${target}）：命中 ${policyHitNote(hit)} → ${hit.entry.decision === 'deny' ? '硬拒（用户主权，任何面不可翻转）' : '免问放行（advisory——fence/可写根照走）'}`,
     );
     if (hit !== undefined) lines.push(renderEntry(hit.entry, hit.index));
     return { ok: true, text: lines.join('\n') };
   }
 
-  // bash 族：pattern 必填（命令原文——剥壳词干判定）
-  if (sub.tool === 'bash') {
+  // 沙箱 exec 腿：pattern 必填（命令原文——剥壳词干判定；exec 腿名取围禁面
+  // 名册单源——`bash` 名不在此另写）
+  if (isSandboxExecLeg(sub.tool)) {
     if (sub.pattern === undefined) {
       return {
         ok: false,
-        text: `bash explain 须带命令原文第二参（/approval explain bash <命令>）。\n${APPROVAL_USAGE}`,
+        text: `${sub.tool} explain 须带命令原文第二参（/approval explain ${sub.tool} <命令>）。\n${APPROVAL_USAGE}`,
       };
     }
     const hit = matchToolPolicy(
       load.entries,
-      { tool: 'bash', effect: 'exec', bashCommand: sub.pattern, workspace: workspaceRoot },
+      { tool: sub.tool, effect: 'exec', bashCommand: sub.pattern, workspace: workspaceRoot },
       now,
     );
     lines.push(
       hit === undefined
-        ? `  exec 级别（命令「${sub.pattern}」）：无命中——照问照审（回落审批）`
+        ? `  exec 级别（命令「${sub.pattern}」）：无命中——${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走')}`
         : `  exec 级别（命令「${sub.pattern}」）：命中 ${policyHitNote(hit)} → ${hit.entry.decision === 'deny' ? '硬拒（用户主权，任何面不可翻转）' : '免问放行（advisory——confine/沙箱面照走）'}`,
     );
     if (hit !== undefined) lines.push(renderEntry(hit.entry, hit.index));
@@ -262,7 +317,11 @@ function renderExplain(
   for (const effect of ['read', 'write', 'exec'] as const) {
     const hit = matchToolPolicy(load.entries, { tool: sub.tool, effect, workspace: workspaceRoot }, now);
     if (hit === undefined) {
-      lines.push(`  ${effect} 级别：无命中`);
+      // read 档行：任何审批档都走 (3) 放行，不进档位分支（ deny 可拦 read 档
+      // 工具——那是命中行，已在上方呈现）；write／exec 档行进档位分支
+      lines.push(
+        `  ${effect} 级别：无命中——${effect === 'read' ? 'read 档放行（只读不经审批对，任何审批档同形）' : renderPolicyVerdict(policy, sub.tool)}`,
+      );
       continue;
     }
     any = true;
@@ -271,7 +330,16 @@ function renderExplain(
     );
     lines.push(renderEntry(hit.entry, hit.index));
   }
-  if (!any) lines.push('  （无任何命中——该工具照问照审）');
+  if (!any) {
+    // 汇总行同档位感知（write／exec 档结论与各档位行同源同判——不再以「照问
+    // 照审」一语概括 never／on-request 两档）
+    const verdict = adjudicateOnRequestExemption({ policyMode: policy, toolName: sub.tool, args: undefined });
+    const tail =
+      !verdict.exempt && verdict.cause === 'policy-never'
+        ? 'write／exec 档直接拒（policy-never——不发起问询）'
+        : '该工具照问照审';
+    lines.push(`  （无任何命中——${tail}）`);
+  }
   return { ok: true, text: lines.join('\n') };
 }
 

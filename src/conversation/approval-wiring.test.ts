@@ -116,6 +116,33 @@ describe('wireSessionApproval 审批对', () => {
     ]);
   });
 
+  it('on-request 档（R190）：经本装配的 ask 照常问呈现面——升权请求恒触发审批（免问执法位在守门行，装配层零豁免）', async () => {
+    const asked: string[] = [];
+    const { session, wiring } = makeWiring({
+      policy: 'on-request',
+      askApproval: (request) => {
+        asked.push(request.summary);
+        return Promise.resolve('approve');
+      },
+    });
+    const result = await wiring.approval.ask({ summary: '沙箱升权 workspace-write → danger' });
+    expect(result).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(asked).toEqual(['沙箱升权 workspace-write → danger']);
+    expect(dataOf(session, 'approval/asked')).toHaveLength(1);
+    expect(dataOf(session, 'approval/decided')).toHaveLength(1);
+  });
+
+  it('on-request 档 + 呈现面缺席（headless／serve 无审批面）：升权 ask → unavailable／timeout——直接拒、不静默放行', async () => {
+    const { session, wiring } = makeWiring({ policy: 'on-request' });
+    expect(wiring.approval.policyMode).toBe('on-request'); // 守门行免问位的档位判据同读此面
+    const result = await wiring.approval.ask({ summary: '沙箱升权 read-only → danger' });
+    expect(result).toEqual({ outcome: 'unavailable', source: 'timeout' });
+    expect(dataOf(session, 'approval/decided')[0]).toMatchObject({
+      decision: 'unavailable',
+      source: 'timeout',
+    });
+  });
+
   it('always + 草案：persistAllowlist 收结构形草案，decided 落 always + 粘性入账', async () => {
     const drafts: unknown[] = [];
     const { session, wiring } = makeWiring({
