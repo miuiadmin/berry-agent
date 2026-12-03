@@ -10,7 +10,7 @@
  */
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
@@ -778,7 +778,7 @@ describe('runTuiEntry 装配序', () => {
     // faux 走 withUsageEstimate 覆写（按真实 prompt 估算——脚本消息 usage 字段
     // 被替换），断言「行在场 + 值列数字」即锁接线腿（allLanesSpentToday 现读
     // 注入——改注入腿返 0/垃圾即红，见判别性实证）
-    expect(stripAnsi(first.io.output)).toMatch(/今日\s+[\d,]+/);
+    expect(stripAnsi(first.io.output)).toMatch(/今日:\s+[\d,]+/); // R87 排版 `今日:   值`
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -789,7 +789,7 @@ describe('runTuiEntry 装配序', () => {
     await until(() => second.io.output.includes('工作区写 · '));
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
-    expect(stripAnsi(second.io.output)).not.toMatch(/今日\s+\d/); // 零耗 = 今日行缺席
+    expect(stripAnsi(second.io.output)).not.toMatch(/今日:\s+\d/); // 零耗 = 今日行缺席
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -811,7 +811,7 @@ describe('runTuiEntry 装配序', () => {
     const s1 = stacks1[0]!.channels.focusedId!; // 一腿退出前取（栈拆后勿再读）
     first.io.send('/status\r');
     await until(() => first.io.output.includes('◉ 状态汇总')); // 副屏开屏
-    expect(stripAnsi(first.io.output)).toMatch(/轮次\s+[1-9]/); // 真值 ≥1（一轮对话）
+    expect(stripAnsi(first.io.output)).toMatch(/轮次:\s+[1-9]/); // 真值 ≥1（一轮对话）——R87 排版形
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -833,7 +833,7 @@ describe('runTuiEntry 装配序', () => {
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
     // 修前红：`轮次     0`（假零）；修后：轮次行整行缺席（不虚报不可知值）
-    expect(stripAnsi(second.io.output)).not.toMatch(/轮次\s+\d/);
+    expect(stripAnsi(second.io.output)).not.toMatch(/轮次:\s+\d/);
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -2566,24 +2566,28 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     io.send('/status\r');
     await until(() => io.output.slice(before).includes('◉ 状态汇总')); // 副屏开屏
     const panel = stripAnsi(io.output.slice(before)); // 切片 = 副屏帧（footer 主屏帧不混入）
-    expect(panel).toMatch(/工作区\s+\S+/); // 行在场（值列非空）
-    expect(panel).toContain(basename(wsB)); // 活体根 B——修前红：此位呈 A 短名
-    expect(panel).not.toContain(basename(wsA)); // 修前双证：回退根 A 亦在场
+    expect(panel).toMatch(/工作区:\s+\S+/); // 行在场（值列非空）——R87 排版 `工作区:   值`
+    // R87 起工作区行呈全路径且不截断（长路径按词折多视觉行——pty 帧内行间无分隔符，
+    // 故按目录名前缀匹配：tmpdir 家外路径不 ~ 相对化）
+    expect(panel).toMatch(new RegExp(`entry-status-anchor-wsB-`)); // 活体根 B——修前红：此位呈 A 短名
+    expect(panel).not.toMatch(new RegExp(`entry-status-anchor-wsA-`)); // 修前双证：回退根 A 亦在场
     io.send('q'); // q text 轨收副屏
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });
 
-  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow 零残留——防
-  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）
-  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零残留 + focusedWorkspaceRoot 单点收编', () => {
+  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow **不得供工作区根**——防
+  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）。R87 起会话题／派生自
+  // 两行合法读 sessions 行（title/origin/parentId——与工作区根无关），锁面收窄为
+  // 「零 workspaceRoot 读」
+  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零供工作区根 + focusedWorkspaceRoot 单点收编', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     const start = source.indexOf('const openStatusPanel');
     const end = source.indexOf('const openDebugPanel');
     expect(start).toBeGreaterThan(-1); // 切片锚在位（函数改名/搬位即红——锁面自检）
     const body = source.slice(start, end);
-    expect(body.split('getSessionRow').length - 1).toBe(0); // 库读腿零残留
+    expect(body.split('workspaceRoot').length - 1).toBeLessThanOrEqual(body.split('focusedWorkspaceRoot').length - 1); // 库读腿零供工作区根（workspaceRoot 字样只出现在 focusedWorkspaceRoot）
     expect(body.split('focusedWorkspaceRoot()').length - 1).toBe(1); // 单源收编恰一点
   });
 });

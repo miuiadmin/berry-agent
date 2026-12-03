@@ -21,7 +21,7 @@
  * 信号路径独立：SIGINT①/SIGTERM → onGraceful → runtime.shutdown → exit(0)
  * （main.ts 编舞；本件 closer 注册保证出屏复原在该路径同样执行）。
  */
-import { basename, join, resolve as resolvePath } from 'node:path';
+import { basename, join, relative, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
 import { constants, accessSync } from 'node:fs';
 import { clampTitleText } from '../persist/index.js';
@@ -59,8 +59,11 @@ import {
   createDefaultNativeClipboardSpawn,
   gitHeadCompactLabel,
   homeRelativePath,
+  permissionsValue,
   readGitHead,
 } from '../channels/index.js';
+import { discoverProjectInstructions } from './project-instructions.js';
+import { sessionDisplayTitleOf } from '../persist/index.js';
 import { admitPasteImages } from './attachment-intake.js';
 import type { ImageRefContent, TextContent, UserMessage } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
@@ -712,6 +715,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 本键定「哪些事值得发」，载波关先于档位短路。无 env 逐次覆盖位（档集合
     // 无单值 env 语义形——animations 单值键先例不随迁）。
     const notifyTriggers = themeLoad?.settings.notifyTriggers;
+    // 通知时机条件（R73——settings notifyCondition 键：unfocused 缺省 / always 聚焦也发；
+    // 值域校验在读侧——此处透传合法值，缺席 = backend 缺省 unfocused）
+    const notifyCondition = themeLoad?.settings.notifyCondition;
     const isCustomTheme = themeSetting !== 'dark' && themeSetting !== 'light' && themeSetting !== 'auto';
     const customThemeOverlay =
       isCustomTheme && runtime.dataDir !== null
@@ -756,16 +762,44 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 形——双实现散拷贝已随 2026-10-04 单源化批收敛，翻档义务解除）
       const git = readGitHead(root);
       const gitHead = gitHeadCompactLabel(git);
+      // R87 行集增六行供数（07 篇 L293 批注——开屏一次现取快照档）：
+      // ① 思考档位裸词（THINKING_LEVEL_SHORT 单源去「思考」前缀——模型行括号段「思考 高」）；
+      // ② 凭证来源位（供血胜者：绑定行胜出 → 「绑定行」，否则 env 供血 → 「环境变量」）；
+      // ③ 权限行（SANDBOX_MODE_SHORT + 审批策略原值；danger + never 整词「完全访问」——
+      //    审批策略词与 R01 单源合流后改引）；
+      // ④ 指令文件（project-instructions 发现器同源——只取路径不读文；相对 cwd；缺席 <无>）；
+      // ⑤ 会话题 / 派生自（sessions 行——零事件会话无行即缺席）；⑥ Token 用量（fold 同源）。
+      const thinking = stack.thinkingLevel;
+      const credentialSource =
+        stack.modelCredentialStatus() === 'ready'
+          ? stack.bindingApiKeyOf(stack.model) !== undefined
+            ? '绑定行'
+            : '环境变量'
+          : undefined;
+      const instructionsPath = discoverProjectInstructions(root, { readBytes: () => Buffer.alloc(0) }).found?.path;
+      const sessionRow = runtime.persistence.store.getSessionRow(sid);
+      const usage = driver === undefined ? null : foldSessionUsage(driver.session.events());
       if (
         !backend.openStatus({
           version: options.version ?? '0.0.0',
           model: stack.model,
           modelCount,
+          thinkingLevel:
+            thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? thinking).replace(/^思考/, '') : undefined,
           // 模型凭证态 + 完整值（ob-2 态 + C-4 全明文翻裁值）：开屏现算注入
           // ——人面所见即供血（env 供血值/绑定行胜出原值）；env 三键白名单
           // 行集维持（04 §7——值只进凭证行不扩 env 键面）
           modelCredential: stack.modelCredentialStatus(),
           modelCredentialKey: stack.modelCredentialKeyOf() ?? null,
+          modelCredentialSource: credentialSource,
+          permissions: permissionsValue(
+            SANDBOX_MODE_SHORT[stack.sandboxMode] ?? stack.sandboxMode,
+            stack.approvalPolicy,
+          ),
+          instructionsFile: instructionsPath !== undefined ? relative(root, instructionsPath) : null,
+          sessionTitle: sessionRow !== undefined ? (sessionDisplayTitleOf(sessionRow) ?? null) : null,
+          forkedFrom: sessionRow?.origin === 'fork' ? (sessionRow.parentId ?? null) : null,
+          tokenUsage: usage === null ? null : { input: usage.input, output: usage.output },
           sessionId: sid,
           cwdLabel: basename(root),
           // 工作区全路径（挖掘 44 轮件 C——codex /status Directory 行同形）：
@@ -1968,6 +2002,16 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         inlineArgs: permissionsInline,
       },
       { name: 'diff', description: '会话改动总览页（edit 聚合按文件分组）', run: () => openDiffPanel() },
+      // 测试通知入口（R73——07 篇 L282 件 7「测试入口」句：「5 秒后发」测试项，临时绕焦点门与
+      // 档白名单、不动失败闩，回执三形经 backend.notifyTest 落屏）。规范点名的 /config 通知组
+      // 挂点归 R201（Wave 7）；本命令是该入口在前批的可达面——命令名随 R201 合流时核定。
+      {
+        name: 'notify-test',
+        description: '发一条测试桌面通知（5 秒后——请切换到其他窗口等待）',
+        run: () => {
+          backend.notifyTest();
+        },
+      },
       {
         name: 'marketplace',
         description: '插件市场（enter 安装/卸载 · u 更新 · r 刷新）',
@@ -2505,6 +2549,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 触发档白名单（挖掘 37 轮 settings-notify-key）：缺席不传 = backend 四档
       // 全集不滤（缺席注入律）；在场〔含空数组〕铸集档位过滤
       ...(notifyTriggers !== undefined ? { notifyTriggers } : {}),
+      ...(notifyCondition !== undefined ? { notifyCondition } : {}), // R73 通知时机条件下装
       ...(customThemeOverlay !== null ? { customThemeOverlay } : {}),
       colorEnv: { COLORTERM: env.COLORTERM, TERM: env.TERM },
       // 键位用户覆盖（R5 批 10k）：settings.json keybindings 键——形校验在读
@@ -2772,6 +2817,35 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         const notice = data as AskSettledNotice;
         if (notice.sessionId !== stack.channels.focusedId) return; // 聚焦限定
         backend.appendAskDecisionLine({ outcome: notice.outcome, question: notice.question, answer: notice.answer });
+      });
+    }
+
+    // —— 态⑤ 压缩中驱动（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271
+    // 态⑤ 批注；终裁 13 取甲：复用既有 durable 词 compaction/start／compaction/end 经
+    // session/event 活体镜像桥消费——零新事件词）：聚焦会话过滤（他会话压缩零本屏
+    // 呈现——切焦回看路自投影重建）；start → 任务行入态⑤（事件时刻 = 独立计时起点、
+    // 闲态也可入）；end completed → 归 idle + info「上下文已压缩 · {耗时}」（live 路
+    // 附时长——start 经本屏亲见才有）、failed → 态④携因（end 载荷 error）、vetoed／
+    // aborted → 归 idle 零通知。词汇在 bootPlugins 预注册（noPlugins 纯诊断形不注册
+    // ——isRegistered 守卫前置同 session/event 桥律）。
+    if (dispatch.isRegistered('session/event')) {
+      dispatch.on('session/event', (payload) => {
+        const { sessionId, event } = payload as { sessionId: string; event: SessionEvent };
+        if (sessionId !== stack.channels.focusedId) return; // 聚焦限定
+        if (event.type === 'compaction/start') {
+          // 手动路（reason=manual）成功回执由 /compact 命令腿携耗时——收尾 info 不双出（L302 B2 定形注）
+          const manual = (event.data as { reason?: unknown } | undefined)?.reason === 'manual';
+          backend.enterCompacting(event.time, { manual });
+          return;
+        }
+        if (event.type === 'compaction/end') {
+          const data = event.data as { reason?: unknown; error?: unknown };
+          const reason = data.reason;
+          backend.leaveCompacting(
+            reason === 'completed' || reason === 'failed' || reason === 'aborted' ? reason : 'vetoed',
+            typeof data.error === 'string' ? data.error : undefined,
+          );
+        }
       });
     }
 

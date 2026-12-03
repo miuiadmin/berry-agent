@@ -11,14 +11,16 @@
  *   退出进程；pager 键面全列见 keys/list-nav.ts）。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
-import { ellipsize, stringWidth } from '../../engine/index.js';
+import { DIM_STYLE, ellipsize, stringWidth } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
+import type { VisualSegment } from '../editor/visual-lines.js';
 import { shortIdOf } from '../backend/transcript.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import type { UiUsageSummary } from '../../../contracts/index.js';
 import { fitLine } from '../row-segments.js';
 import { VIEWER_HEAD_MARK, headStyleOf, renderViewerHintBar } from './panel-chrome.js';
+import { formatFields, type FormattedFields } from './format-fields.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 
 /**
@@ -215,15 +217,54 @@ export class UsageViewer extends ScrollView implements OverlayContent {
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
 
+  /** 字段行几何（R87——writeSlice 分段写消费：标签与续行前缀 dim） */
+  private readonly fields: FormattedFields;
+  /** dim 样式（标签与续行前缀） */
+  private readonly dimStyle: Readonly<CellStyle> = DIM_STYLE;
+
   constructor(options: UsageViewerOptions) {
-    // 界面美化役 2026-10-01 美学批：折行续行 2 空格悬挂（用量行集无分段线族
-    // ——dim 档不选开，predicate 空转不立）
-    super({ hangingIndent: true });
+    // R87 排版（07 篇 L245 `/usage` 词条同款一句）：formatFields 单源——标签列随本卡
+    // 最长标签现算（原固定 8 列退役）、`label:` 冒号 + 补齐、续行经 per-line 偏移对齐
+    // 值列（悬挂 2 空格档退役——per-line 档取代）
+    const fields = buildUsageFields(options.summary, options.context ?? null);
+    super({ continuationIndent: fields.continuationIndent });
+    this.fields = fields;
     this.sessionId = options.sessionId;
     this.onExit = options.onExit;
     this.headStyle = headStyleOf(options.theme ?? DEFAULT_THEME);
-    this.setLines(buildUsageLines(options.summary, options.context ?? null));
+    this.setLines(fields.lines);
     this.scrollToTop(); // 开屏锚顶（ScrollView 缺省贴尾为回看器语义——口径注记是首行）
+  }
+
+  /**
+   * 视口切片写出覆写（R87 排版）：字段行首段 = 标签 span dim + 值默认色；续段 =
+   * 缩进前缀 dim + 正文默认色；非字段行（口径注记 / 按模型表）裸文本。
+   */
+  protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
+    const line = this.fields.lines[seg.line] ?? '';
+    const geometry = this.fields.fieldAt(seg.line);
+    if (geometry === undefined) {
+      buffer.writeText(region.row + displayRow, region.col, line.slice(seg.startCol, seg.startCol + seg.length));
+      return;
+    }
+    const indentCols = seg.startCol > 0 ? this.continuationColsOfLine(seg.line) : 0;
+    const at = region.col + indentCols;
+    if (indentCols > 0) buffer.writeText(region.row + displayRow, region.col, ' '.repeat(indentCols), this.dimStyle);
+    const segEnd = seg.startCol + seg.length;
+    if (seg.startCol === 0) {
+      const labelEnd = Math.min(geometry.labelEnd, segEnd);
+      if (labelEnd > seg.startCol)
+        buffer.writeText(region.row + displayRow, at, line.slice(seg.startCol, labelEnd), this.dimStyle);
+      if (segEnd > labelEnd) {
+        buffer.writeText(
+          region.row + displayRow,
+          at + stringWidth(line.slice(seg.startCol, labelEnd)),
+          line.slice(labelEnd, segEnd),
+        );
+      }
+      return;
+    }
+    buffer.writeText(region.row + displayRow, at, line.slice(seg.startCol, segEnd));
   }
 
   /** 量高：头行 + 视口全量 + 底行提示 */
@@ -282,66 +323,55 @@ export class UsageViewer extends ScrollView implements OverlayContent {
 }
 
 /**
- * 用量行集构造（纯函数——测试直锁消费）：口径注记 → 轮次 → token 四分表
- * + 合计 → 货币行（无 cost 上报如实呈现）→ 上下文余量条形行（挖掘 31 轮
- * [6]——context 在场时追加式殿后：既有 0..9 行零迁移）→ 按模型分段（挖掘
- * 44 轮件 A——绝对尾追加：byModel ≥2 行才出段，缺席律冷启动零噪声）。
- * max>0 形 = `[bar] 剩 N% · used / max`（紧凑值单源 formatTokensCompact
- * ——与 footer 三件套同词汇；百分比单源 contextRemainingPercent——挖掘 44
- * 轮件 B 起双面同式同值）；缺席双态（context null / max 缺报）裸呈紧凑值
- * 不画条形。
+ * 用量行集构造（纯函数——测试直锁消费；R87 formatFields 排版）：口径注记（前言）→
+ * 字段卡（轮次 → token 四分表 → 「合计（含缓存）」→「非缓存合计」〔R87：与 /status
+ * Token 用量 blended_total 口径对齐——input + output 不含缓存〕→ 费用 → 上下文余量行
+ * 〔挖掘 31 轮 [6]——context 在场时出〕）→ 按模型分段（尾注——挖掘 44 轮件 A：
+ * byModel ≥2 行才出段，缺席律冷启动零噪声）。
+ * max>0 形 = `[bar] 剩 N% · used / max`（紧凑值单源 formatTokensCompact；百分比单源
+ * contextRemainingPercent）；缺席双态（context null / max 缺报）裸呈紧凑值不画条形。
  */
-export function buildUsageLines(summary: UiUsageSummary, context: UsageContextSnapshot | null = null): string[] {
-  const labelCol = 8; // 标签列宽（最长标签「缓存读/缓存写」宽 6 + 2）
-  // 标签补齐按显示宽（批 10k 遗漏修——padEnd 码元计量下 CJK 双宽标签错位
-  // 1 格：缓存读/写行值列比轮次行右凸 1 列）；值列恒右起同列
-  const row = (label: string, value: string): string =>
-    label + ' '.repeat(Math.max(0, labelCol - stringWidth(label))) + value;
-  const lines = [
-    '本会话累计（含未显示的重试——重试同样消耗 token）',
-    '',
-    row('轮次', `${summary.turns}`),
-    row('输入', formatCount(summary.input)),
-    row('输出', formatCount(summary.output)),
-    row('缓存读', formatCount(summary.cacheRead)),
-    row('缓存写', formatCount(summary.cacheWrite)),
-    row('合计', formatCount(summary.totalTokens)),
-    '',
-    summary.currency === null && summary.cost === 0
-      ? row('费用', '无上报')
-      : row('费用', `${summary.cost.toFixed(4)} ${summary.currency ?? ''}`.trimEnd()),
+export function buildUsageFields(
+  summary: UiUsageSummary,
+  context: UsageContextSnapshot | null = null,
+): FormattedFields {
+  const rows: { label: string; value: string }[] = [
+    { label: '轮次', value: `${summary.turns}` },
+    { label: '输入', value: formatCount(summary.input) },
+    { label: '输出', value: formatCount(summary.output) },
+    { label: '缓存读', value: formatCount(summary.cacheRead) },
+    { label: '缓存写', value: formatCount(summary.cacheWrite) },
+    // R87：「合计」标签改「合计（含缓存）」并补「非缓存合计」行（/status Token 用量同口径）
+    { label: '合计（含缓存）', value: formatCount(summary.totalTokens) },
+    { label: '非缓存合计', value: formatCount(summary.input + summary.output) },
+    {
+      label: '费用',
+      value:
+        summary.currency === null && summary.cost === 0
+          ? '无上报'
+          : `${summary.cost.toFixed(4)} ${summary.currency ?? ''}`.trimEnd(),
+    },
   ];
   if (context !== null) {
-    lines.push(
-      '',
-      row(
-        '上下文',
+    rows.push({
+      label: '上下文',
+      value:
         context.max !== null && context.max > 0
-          ? `${renderRemainingBar(context.used, context.max)} 剩 ${contextRemainingPercent(
-              context.used,
-              context.max,
-            )}% · ${formatTokensCompact(context.used)} / ${formatTokensCompact(context.max)}`
+          ? `${renderRemainingBar(context.used, context.max)} 剩 ${contextRemainingPercent(context.used, context.max)}% · ${formatTokensCompact(context.used)} / ${formatTokensCompact(context.max)}`
           : formatTokensCompact(context.used),
-      ),
-    );
+    });
   }
-  // 按模型分段（挖掘 44 轮件 A——追加位 = 绝对尾，31 轮 [6] 上下文行之后）：
-  // 缺席律 = 分组键 <2 整段缺席（连空行带头行都不出——单模型会话主表已是该
-  // 模型的账，重复即噪声；面板与现状逐字节相同）
+  // 按模型分段（挖掘 44 轮件 A——尾注位）：缺席律 = 分组键 <2 整段缺席
+  const epilogue: string[] = [];
   const modelRows = summary.byModel;
   if (modelRows !== undefined && modelRows.length >= 2) {
-    // 撞尾回落：块内 ≥2 个互异键短名相同（如 zai/glm-4.7 与 fit/glm-4.7）→
-    // 该撞名组全部回落全形呈现（防两行同名误读同模型——呈现层规则，数据键不动）
     const shortCounts = new Map<string, number>();
     for (const r of modelRows) {
       const short = modelShortOf(r.model);
       shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1);
     }
-    // 呈现名三档：残键「未标识」/ 撞名组全形 / 短名
     const presentName = (r: (typeof modelRows)[number]): string =>
       r.model === '' ? '未标识' : (shortCounts.get(modelShortOf(r.model)) ?? 0) >= 2 ? r.model : modelShortOf(r.model);
-    // 块内动态列宽：max(8, 块内最宽呈现名) 帽 24（ellipsize 收口——超帽键有损
-    // 呈现，/calls 面板 MODEL_WIDTH 同帽可查全形）；数值三段 + 百分数块内右对齐
     const nameWidth = Math.min(MODEL_COLUMN_CAP, Math.max(8, ...modelRows.map((r) => stringWidth(presentName(r)))));
     const count = (n: number): string => formatCount(n);
     const widthOf = (vals: string[]): number => Math.max(...vals.map((v) => v.length));
@@ -349,18 +379,26 @@ export function buildUsageLines(summary: UiUsageSummary, context: UsageContextSn
     const wOut = widthOf(modelRows.map((r) => count(r.output)));
     const wTotal = widthOf(modelRows.map((r) => count(r.totalTokens)));
     const pctOf = (r: (typeof modelRows)[number]): number =>
-      summary.totalTokens > 0 ? Math.round((r.totalTokens / summary.totalTokens) * 100) : 0; // 分母 ≤0 防御归 0%（codex 同守卫）
+      summary.totalTokens > 0 ? Math.round((r.totalTokens / summary.totalTokens) * 100) : 0;
     const wPct = widthOf(modelRows.map((r) => String(pctOf(r))));
     const pad = (v: string, w: number): string => ' '.repeat(Math.max(0, w - v.length)) + v;
-    lines.push('', '按模型');
+    epilogue.push('', '按模型');
     for (const r of modelRows) {
-      // 名列左对齐补齐（显示宽计量）+ 数值三段/百分数块内右对齐
       const name = ellipsize(presentName(r), nameWidth);
       const namePad = ' '.repeat(Math.max(0, nameWidth - stringWidth(name)));
-      lines.push(
+      epilogue.push(
         `${name}${namePad}输入 ${pad(count(r.input), wIn)} · 输出 ${pad(count(r.output), wOut)} · 合计 ${pad(count(r.totalTokens), wTotal)} · ${pad(String(pctOf(r)), wPct)}%`,
       );
     }
   }
-  return lines;
+  return formatFields({
+    sections: [{ rows }],
+    preamble: ['本会话累计（含未显示的重试——重试同样消耗 token）', ''],
+    epilogue,
+  });
+}
+
+/** 用量行集（纯文本行——R87 排版产物的 lines 视图；旧签名保留） */
+export function buildUsageLines(summary: UiUsageSummary, context: UsageContextSnapshot | null = null): string[] {
+  return buildUsageFields(summary, context).lines;
 }

@@ -109,8 +109,11 @@ export class UiCore {
 
   // ---- 非阻塞三件（纯活体层——07 §4.3 语义纪律：不落日志不入队） ----
 
-  /** 一次性通知：扇出全部后端（level 档识别与 info 归一归后端呈现侧） */
-  notify(message: string, opts?: { level?: NotifyLevel }): void {
+  /**
+   * 一次性通知：扇出全部后端（level 档识别与 info 归一归后端呈现侧）。opts 透传
+   * 契约面 UiBackend.notify 全形（R72 `hint?` 加法随契约——不消费的后端零变）
+   */
+  notify(message: string, opts?: { level?: NotifyLevel; hint?: string }): void {
     for (const b of this.backends()) {
       if (b.capabilities.notify) b.notify(message, opts);
     }

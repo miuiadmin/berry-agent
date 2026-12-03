@@ -88,6 +88,25 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
     expect(readHostSettings(dir).settings.notifyTriggers).toBeUndefined(); // 缺席 undefined
   });
+  it('【R73 修前红】通知时机条件 notifyCondition：好值 unfocused/always 读入 + 第五档 question-waiting 入 notifyTriggers 值域 + 值域外忽略点名 + 缺席 undefined', () => {
+    const dir = tmpDir('settings-ncond-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({ notifyCondition: 'always', notifyTriggers: ['question-waiting'] }),
+    );
+    const load = readHostSettings(dir);
+    expect(load.settings.notifyCondition).toBe('always'); // 修前红：旧形读侧不识该键（落未知键 warn）
+    expect(load.settings.notifyTriggers).toEqual(['question-waiting']); // 修前红：第五档原落值域外丢元素
+    const { warnings, warn } = captureWarn();
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ notifyCondition: 'sometimes' }));
+    const bad = readHostSettings(dir, { warn });
+    expect(bad.settings.notifyCondition).toBeUndefined(); // 坏值忽略
+    expect(warnings.some((w) => w.includes('notifyCondition') && w.includes('unfocused|always'))).toBe(true); // 点名
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ notifyCondition: 1 }));
+    expect(readHostSettings(dir, { warn }).settings.notifyCondition).toBeUndefined(); // 非字符串忽略
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
+    expect(readHostSettings(dir).settings.notifyCondition).toBeUndefined(); // 缺席 undefined
+  });
   it('第八键 defaultModel（2026-11-09 持久化批）：好形读入 + 语法坏值忽略点名（keybindings 律同形）+ 非字符串忽略 + 缺席 undefined', () => {
     const dir = tmpDir('settings-dmodel-');
     writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ defaultModel: 'glm/glm-4.7', theme: 'dark' }));
@@ -306,6 +325,16 @@ describe('writeHostSettings（写侧——合并保留 + 原子 + 坏形拒）',
     writeHostSettings(dir, { sandboxMode: 'read-only' });
     doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
     expect(doc).toEqual({ theme: 'dark', notifyTriggers: ['turn-failed'], sandboxMode: 'read-only' });
+  });
+  it('notifyCondition 写侧合并（R73）：patch 落盘 + 缺席键不动现状', () => {
+    const dir = tmpDir('settings-ncond-write-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark' }));
+    expect(writeHostSettings(dir, { notifyCondition: 'always' })).toBe('written');
+    let doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(doc).toEqual({ theme: 'dark', notifyCondition: 'always' });
+    writeHostSettings(dir, { sandboxMode: 'read-only' });
+    doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(doc).toEqual({ theme: 'dark', notifyCondition: 'always', sandboxMode: 'read-only' });
   });
   it('activityIndicator 写侧合并（R21）：patch 落盘 + 缺席键不动现状', () => {
     const dir = tmpDir('settings-aind-write-');

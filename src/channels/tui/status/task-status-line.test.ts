@@ -16,12 +16,26 @@
  * `bullet` 样式——truecolor 档微光 `•`（复用 shimmer 混色）、非 truecolor 档
  * 600ms `•` / `◦` dim 交替、动效关 dim `•` 静态；braille 转轮降为可选样式
  * （setActivityIndicatorStyle('braille')——settings 键装配位注入）。
+ *
+ * 2026-12-03 R77 / R81 / R78 / R79（07 篇 L271 批 3c 规范先行——Wave 1b 状态）：
+ * 忙态 header 词扫光翻 summary_shimmer 节拍（600ms 起扫、4s 周期、无 bold；括号段
+ * 与本轮段恒 dim；RTL／非真彩整段 dim；动效关纯文本）、转轮帧按墙钟推导（tick
+ * 不推帧）、态③携因（`⚠ 原因 · 重试中 …`——⚠ 与原因段 dim、倒计时段先让）、
+ * 状态详情行（`  └ ` 首行 + 4 空格续行、按词折、帽 3 行末行 …）与内联消息位、
+ * 第五态「压缩中」与守恒律。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, colorRgbOf } from '../../engine/index.js';
+import { CellGrid, colorRgbOf, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
-import { TaskStatusLine, shimmerIntensity, type TaskStatusProviders } from './task-status-line.js';
+import {
+  TaskStatusLine,
+  splitThinkingSummary,
+  STATUS_DETAILS_MAX_LINES,
+  STATUS_DETAILS_PREFIX_FIRST,
+  STATUS_DETAILS_PREFIX_REST,
+  type TaskStatusProviders,
+} from './task-status-line.js';
 
 /** 可变供数器（测试注入面——渲染期现拉语义同生产闭包） */
 function makeProviders(overrides: Partial<TaskStatusProviders> = {}): TaskStatusProviders & {
@@ -87,78 +101,145 @@ describe('formatElapsedCompact（任务行与收尾行共单源）', () => {
   });
 });
 
-describe('shimmerIntensity（扫光带纯函数——挖掘 35 轮 B0+B3 单源锁形）', () => {
-  it('余弦带形：带心 1 / 带中点 0.5 / 带缘 0（含界）/ 带外 0', () => {
-    // textCols=10 → span=30；nowMs=1000 → phase 0.5 → pos=15（带心落列位 5）
-    expect(shimmerIntensity(5, 10, 1000)).toBe(1); // dist 0
-    expect(shimmerIntensity(7.5, 10, 1000)).toBe(0.5); // dist 2.5 → cos(π/2)=0
-    expect(shimmerIntensity(10, 10, 1000)).toBe(0); // dist 5（带缘含界归 0）
-    expect(shimmerIntensity(0, 10, 0)).toBe(0); // pos 0 → dist 10 带外
-  });
-
-  it('周期环绕：相隔整周期同相位同强度（2s 周期 mod 复现）', () => {
-    expect(shimmerIntensity(4, 10, 2000)).toBe(shimmerIntensity(4, 10, 0));
-  });
-});
-
-describe('TaskStatusLine 忙态文案段扫光（挖掘 35 轮 B0+B3）', () => {
-  it('非真彩三档阶梯：带外 dim / 带中无样式 / 带心 bold——相位随注入钟推进', () => {
-    const p = makeProviders(); // now=1_000_000（mod 2000 = 0 → 带全外）
-    const line = new TaskStatusLine(p);
-    line.enterWorking();
-    // 相位 0：整段 t=0 → 阶梯 dim 档（codex color_for_level 同形——带外也恒样式）
-    let grid = renderLine(line);
-    expect(grid.getCell(0, 2)?.style.dim).toBe(true);
-    // advance 1000 → phase 0.5 → pos 15：文案「正在对话中」10 列（列位 0/2/4/6/8）
-    // 正(dist5)→t=0 dim / 在(dist3)→t≈0.345 无样式 / 对(dist1)→t≈0.905 bold
-    p.advance(1000);
-    grid = renderLine(line);
-    expect(grid.getCell(0, 2)?.style.dim).toBe(true); // 正
-    expect(grid.getCell(0, 4)?.style.dim).toBeUndefined(); // 在——中档无样式
-    expect(grid.getCell(0, 4)?.style.bold).toBeUndefined();
-    expect(grid.getCell(0, 6)?.style.bold).toBe(true); // 对——带心升 bold
-  });
-
-  it('真彩档混色：base=主题 fg 向探测 bg 混 t×0.9 恒 bold（theme.shimmer 供血）', () => {
-    const p = makeProviders();
-    const line = new TaskStatusLine(p);
-    const theme = resolveTheme(
+describe('TaskStatusLine 忙态 header 扫光（R77——summary_shimmer 节拍翻档，三档阶梯退役）', () => {
+  /** 真彩档主题（主题 text 可展 + 探测 bg 在场 → theme.shimmer 混色对） */
+  const truecolorTheme = (): ReturnType<typeof resolveTheme> =>
+    resolveTheme(
       { ...DARK_PALETTE, colors: { ...DARK_PALETTE.colors, text: { r: 216, g: 222, b: 233 } } },
       'truecolor',
       { r: 30, g: 30, b: 30 },
     );
-    expect(theme.shimmer).toEqual({ base: { r: 216, g: 222, b: 233 }, highlight: { r: 30, g: 30, b: 30 } });
-    line.setTheme(theme);
+  const BASE = colorRgbOf(216, 222, 233);
+  const HALF = colorRgbOf(123, 126, 132); // 带外：基色向探测底半混（逐通道 round(基色×.5+底×.5)：216→123 / 222→126 / 233→132）
+
+  /** 忙态行 + 真彩主题（header 起点 = 首帧渲染时刻 = now） */
+  const shimmerLine = (p: ReturnType<typeof makeProviders>): TaskStatusLine => {
+    const line = new TaskStatusLine(p);
+    line.setTheme(truecolorTheme());
     line.enterWorking();
-    // 相位 0（t=0 → a=0）：全段 fg=base 恒 bold（codex 真彩档带外恒样式——无 dim 阶梯）
+    return line;
+  };
+  /** header「正在对话中」四字素起列（屏上 col 2 起——指示位 1 列 + 间隔 1 列） */
+  const HEADER_COLS = [2, 4, 6, 8];
+
+  it('header 起扫前 600ms 无带、600ms 后带出现、每 4s 周期复现（修前红：旧形 2s 周期 0ms 起扫）', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
     let grid = renderLine(line);
-    expect(grid.getCell(0, 2)?.style.bold).toBe(true);
-    expect(grid.getCell(0, 2)?.style.fg).toEqual(colorRgbOf(216, 222, 233));
-    // advance 1200 → phase 0.6 → pos 18：'中'（列位 8，dist 0）t=1 → a=0.9
-    // fg = round(highlight×0.9 + base×0.1)——裁决强度 0.9 的手工算术锁
-    p.advance(1200);
+    expect(readRow(grid, 0, 60)).toBe('• 正在对话中');
+    // 首帧（elapsed 0）与 +599：带未起——header 全半混（alpha 0.5）
+    expect(HEADER_COLS.every((col) => grid.getCell(0, col)?.style?.fg === HALF)).toBe(true);
+    p.advance(599);
     grid = renderLine(line);
-    expect(grid.getCell(0, 10)?.style.fg).toEqual(colorRgbOf(49, 49, 50));
-    expect(grid.getCell(0, 10)?.style.bold).toBe(true);
-    // 带外 '正'（列位 0，dist 8）维持 base——真彩档不落 dim 档
-    expect(grid.getCell(0, 2)?.style.fg).toEqual(colorRgbOf(216, 222, 233));
-    expect(grid.getCell(0, 2)?.style.dim).toBeUndefined();
+    expect(HEADER_COLS.every((col) => grid.getCell(0, col)?.style?.fg === HALF)).toBe(true);
+    // +1100（since 500 → sweep 0.5 → 带心落列 5 =「话」中心）：带心回到全前景基色
+    p.advance(501);
+    grid = renderLine(line);
+    expect(grid.getCell(0, 6)?.style?.fg).toBe(BASE);
+    expect(grid.getCell(0, 2)?.style?.fg).toBe(HALF); // 带外仍半混
+    // 4s 周期：+5100 与 +1100 同相位
+    p.advance(4000);
+    grid = renderLine(line);
+    expect(grid.getCell(0, 6)?.style?.fg).toBe(BASE);
+    expect(grid.getCell(0, 2)?.style?.fg).toBe(HALF);
+  });
+
+  it('带心 fg 无 bold（alpha 只变亮度——修前红：旧形恒 bold）', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
+    p.advance(1100);
+    const grid = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(grid.getCell(0, col)?.style?.bold).toBeUndefined();
+      expect(grid.getCell(0, col)?.style?.dim).toBeUndefined();
+    }
+  });
+
+  it('同文本两帧相位连续不重置：带随注入钟推进、重渲同一时刻同帧', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
+    renderLine(line);
+    p.advance(1100);
+    const at1100 = renderLine(line).getCell(0, 6)?.style?.fg;
+    expect(at1100).toBe(BASE); // 带心在「话」
+    p.advance(250); // +1350：sweep 0.75 → 带心落列 9（「中」右侧）——「话」退亮、「中」升亮
+    const grid = renderLine(line);
+    expect(grid.getCell(0, 6)?.style?.fg).not.toBe(BASE);
+    expect(grid.getCell(0, 8)?.style?.fg).not.toBe(HALF);
+    // 回拨到 +1100 重渲：相位是「自 header 出现起」的函数、不因渲染次数重置
+    p.advance(-250);
+    expect(renderLine(line).getCell(0, 6)?.style?.fg).toBe(at1100);
+  });
+
+  it('括号段与本轮段格样式恒 dim 不随 now 变（修前红：本轮段随文案段逐格扫光）', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
+    p.setElapsed(62_000);
+    p.setTurnTokens('本轮 350');
+    p.setHint('按 ESC 取消对话');
+    // 行形 `• 正在对话中 · 本轮 350 (1m 02s · 按 ESC 取消对话)`：本轮段起 col 12（header 10 列 + ` · ` 3 列）
+    const dimsAt = (): (boolean | undefined)[] => {
+      const grid = renderLine(line);
+      const cols = [];
+      for (let col = 12; col < 40; col++) cols.push(grid.getCell(0, col)?.style?.dim);
+      return cols;
+    };
+    const a = dimsAt();
+    expect(a.length).toBe(28);
+    expect(a.every((dim) => dim === true)).toBe(true); // 本轮段 + 括号段全 dim
+    p.advance(1100);
+    expect(dimsAt()).toEqual(a);
+    p.advance(250);
+    expect(dimsAt()).toEqual(a);
+  });
+
+  it('RTL header 整段 dim（活头含希伯来／阿拉伯数字——逐格着色退单一稳定 span）', () => {
+    const p = makeProviders();
+    const line = shimmerLine(p);
+    line.enterThinking();
+    p.advance(1100);
+    line.setThinkingHeader('שלום עולם');
+    const grid = renderLine(line);
+    expect(readRow(grid, 0, 60)).toContain('שלום עולם');
+    for (let col = 2; col < 11; col++) {
+      // 九格（五字母 + 空格 + ... 共 9 列）整段 dim、零 fg——单一稳定 span
+      expect(grid.getCell(0, col)?.style?.dim).toBe(true);
+      expect(grid.getCell(0, col)?.style?.fg).toBeUndefined();
+    }
+    line.setThinkingHeader('查看 ١٢-٣٤ 行');
+    const grid2 = renderLine(line);
+    expect(grid2.getCell(0, 2)?.style?.dim).toBe(true);
+  });
+
+  it('非 truecolor 整段静态 dim（三档阶梯退役——修前红：旧形 dim／无样式／bold 随相位升档）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p); // DEFAULT_THEME = 16 档——shimmer 缺席
+    line.enterWorking();
+    p.advance(1000); // 旧形相位 0.5 → 带心 bold
+    const grid = renderLine(line);
+    for (const col of HEADER_COLS) {
+      expect(grid.getCell(0, col)?.style?.dim).toBe(true);
+      expect(grid.getCell(0, col)?.style?.bold).toBeUndefined();
+      expect(grid.getCell(0, col)?.style?.fg).toBeUndefined();
+    }
   });
 
   it('动效门辖扫光：禁用形文案纯文本（零 dim/bold/fg）；态③ 例外保整段 dim（注⑩ 静态语义）', () => {
     const p = makeProviders();
-    const line = new TaskStatusLine(p);
-    line.enterWorking();
+    const line = shimmerLine(p);
     line.setAnimations(false);
+    p.advance(1100);
     const grid = renderLine(line);
-    expect(grid.getCell(0, 2)?.style.dim).toBeUndefined();
-    expect(grid.getCell(0, 2)?.style.bold).toBeUndefined();
-    expect(grid.getCell(0, 2)?.style.fg).toBeUndefined();
+    for (const col of HEADER_COLS) {
+      expect(grid.getCell(0, col)?.style?.dim).toBeUndefined();
+      expect(grid.getCell(0, col)?.style?.bold).toBeUndefined();
+      expect(grid.getCell(0, col)?.style?.fg).toBeUndefined();
+    }
     // 态③ 整段 dim 是降存在感静态语义非动效——门辖外保留
     line.enterRetry(1, 3, p.now() + 3_000);
     const grid2 = renderLine(line);
     expect(readRow(grid2, 0, 60)).toContain('重试中');
-    expect(grid2.getCell(0, 2)?.style.dim).toBe(true);
+    for (const col of HEADER_COLS) expect(grid2.getCell(0, col)?.style?.dim).toBe(true);
   });
 });
 
@@ -266,18 +347,32 @@ describe('TaskStatusLine 活动指示位三形（R21——Codex activity indicat
     expect(changes).toBe(0);
   });
 
-  it('braille 可选样式（setActivityIndicatorStyle——settings 键装配位）：accent 转轮帧 + tick 推帧', () => {
+  it('braille 可选样式（setActivityIndicatorStyle——settings 键装配位）：accent 转轮帧按墙钟推导——tick 不推帧、32ms 节拍下 100ms 帧距不变（R77）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
     line.setActivityIndicatorStyle('braille');
-    line.enterWorking();
+    line.enterWorking(); // 忙态起点 = now
     let grid = renderLine(line);
     expect(readRow(grid, 0, 40)).toBe('⠋ 正在对话中');
     expect(grid.getCell(0, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    // tick 只通知重绘、不推帧（修前红：旧形 tick 自增帧位——32ms 节拍下转轮快 2.5 倍）
     line.tick();
+    grid = renderLine(line);
+    expect(line.frame).toBe('⠋');
+    expect(readRow(grid, 0, 40)).toBe('⠋ 正在对话中');
+    // 墙钟推进 100ms → 第 2 帧；再过 3 个 32ms 节拍（96ms）仍在第 2 帧——帧距恒 100ms
+    p.advance(100);
     grid = renderLine(line);
     expect(line.frame).toBe('⠙');
     expect(readRow(grid, 0, 40)).toBe('⠙ 正在对话中');
+    for (let i = 0; i < 3; i++) {
+      line.tick();
+      p.advance(32);
+    }
+    expect(line.frame).toBe('⠙');
+    p.advance(4); // 200ms 整 → 第 3 帧
+    line.tick();
+    expect(line.frame).toBe('⠹');
     // 换回缺省 bullet 样式：转轮退场
     line.setActivityIndicatorStyle('bullet');
     expect(renderLine(line).getCell(0, 0)?.grapheme).toBe('•');
@@ -440,6 +535,61 @@ describe('TaskStatusLine', () => {
     expect(changes).toBe(1);
   });
 
+  it('【R81 修前红】态③携因：enterRetry(2, 3, nextAt, reason) → `⚠ 原因 · 重试中 第 n/N 次 · Ns 后`——⚠ 与原因段 dim、原因缺席兜底现行形', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.enterRetry(2, 3, 1_000_000 + 3_000, 'rate limited');
+    p.setElapsed(8_000);
+    p.setHint('按 ESC 取消对话');
+    const grid = renderLine(line, 70);
+    expect(readRow(grid, 0, 70)).toBe('• ⚠ rate limited · 重试中 第 2/3 次 · 3s 后 (8s · 按 ESC 取消对话)');
+    // ⚠ 与原因段 dim（非真彩档 header 亦整段 dim——R77）；无 ✗
+    for (let col = 2; col < 18; col++) expect(grid.getCell(0, col)?.style?.dim).toBe(true);
+    expect(readRow(grid, 0, 70)).not.toContain('✗');
+    // 空白原因 = 缺席兜底现行形
+    line.enterRetry(2, 3, 1_000_000 + 3_000, '   ');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 重试中 第 2/3 次 · 3s 后 (8s · 按 ESC 取消对话)');
+  });
+
+  it('【R81】让位律：窄宽下倒计时段先让、原因段保真；再窄原因段帽截断、header 核心词保整', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterRetry(2, 3, 1_000_000 + 3_000, 'rate limited');
+    p.setElapsed(8_000);
+    p.setHint('按 ESC 取消对话');
+    const paren = ' (8s · 按 ESC 取消对话)';
+    const header = '重试中 第 2/3 次';
+    // 宽 = 指示 2 + 原因段 + header + 括号段：倒计时 ` · 3s 后` 让位、括号段与原因段保真
+    const keepParen = 2 + stringWidth('⚠ rate limited · ') + stringWidth(header) + stringWidth(paren);
+    const g1 = renderLine(line, keepParen);
+    expect(readRow(g1, 0, keepParen)).toBe(`• ⚠ rate limited · ${header}${paren}`);
+    expect(readRow(g1, 0, keepParen)).not.toContain('s 后');
+    // 宽 = 指示 2 + 原因段 + header：括号段整段退场、原因与 header 仍完整
+    const bare = 2 + stringWidth('⚠ rate limited · ') + stringWidth(header);
+    expect(readRow(renderLine(line, bare), 0, bare)).toBe(`• ⚠ rate limited · ${header}`);
+    // 再窄 3 列：header 核心词保整、原因段经 ellipsize 帽截断（`ra…`）
+    const tight = bare - stringWidth('rate limited') + 3;
+    expect(readRow(renderLine(line, tight), 0, tight)).toBe(`• ⚠ ra… · ${header}`);
+    // 宽到连 ⚠ · header 都装不下 → 整段 ellipsize（含 …）
+    const tiny = 2 + stringWidth(header) + 1;
+    const tinyRow = readRow(renderLine(line, tiny), 0, tiny);
+    expect(tinyRow).toContain('…');
+    expect(stringWidth(tinyRow)).toBeLessThanOrEqual(tiny);
+  });
+
+  it('【R81】resumed 续入清原因（enterWorking 连清）——再次 enterRetry 无因不残留陈因', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.enterRetry(1, 3, p.now() + 3_000, '第一次的原因');
+    expect(readRow(renderLine(line), 0, 60)).toContain('第一次的原因');
+    line.enterWorking(); // retry_wait_end resumed
+    line.enterRetry(2, 3, p.now() + 3_000);
+    expect(readRow(renderLine(line), 0, 60)).not.toContain('第一次的原因');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 重试中 第 2/3 次 · 3s 后');
+  });
+
   it('态④ 错误终态：红 ✗ 无活动指示无括号（用量归 footer 尾注——速度段已退役）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
@@ -596,5 +746,217 @@ describe('R80 流式尾在场隐藏律（07 §4.1 L219 批注——measure 三�
     expect(line.measure(80)).toBe(0); // idle——非隐藏位所致
     line.enterThinking();
     expect(line.measure(80)).toBe(1);
+  });
+});
+
+/** 多行渲染（详情行断言面——高度随 measure 取；未写格按空格） */
+function renderRows(line: TaskStatusLine, width: number, height?: number): CellGrid {
+  const rows = height ?? Math.max(1, line.measure(width));
+  const grid = new CellGrid(width, rows);
+  line.render(grid, { row: 0, col: 0, width, height: rows });
+  return grid;
+}
+
+describe('R78 状态详情行（07 篇 L271 批注——`  └ ` 首行 + 4 空格续行、按词折、帽 3 行末行 …）', () => {
+  it('【修前红】detailsText 非空时 measure = 1 + min(行数, 3)；null 零占行', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    expect(line.measure(40)).toBe(1); // null 零占行
+    line.setDetailsText('短句');
+    expect(line.measure(40)).toBe(2);
+    // 40 列（内容宽 36）：30 字（60 列）折 2 行 → 3；超长句折 ≥3 行 → 钳 4
+    line.setDetailsText('先读取配置文件再核对迁移脚本与数据库连接串的取值是否一致然后');
+    expect(line.measure(40)).toBe(3);
+    line.setDetailsText(
+      Array.from({ length: 12 }, (_, i) => `第${i + 1}个步骤需要仔细核对每一个细节才可以继续推进`).join(' '),
+    );
+    expect(line.measure(40)).toBe(1 + STATUS_DETAILS_MAX_LINES);
+    line.setDetailsText(null);
+    expect(line.measure(40)).toBe(1);
+  });
+
+  it('首行前缀 `  └ ` dim、续行 4 空格 dim、正文 dim；行数随 measure', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.setDetailsText('先读取配置文件再核对迁移脚本与数据库连接串的取值是否一致然后');
+    const grid = renderRows(line, 40);
+    expect(grid.rows).toBe(3);
+    const row1 = readRow(grid, 1, 40);
+    const row2 = readRow(grid, 2, 40);
+    expect(row1.startsWith(`${STATUS_DETAILS_PREFIX_FIRST}先读取配置文件`)).toBe(true);
+    expect(row2.startsWith(STATUS_DETAILS_PREFIX_REST)).toBe(true);
+    for (let col = 0; col < 4; col++) {
+      expect(grid.getCell(1, col)?.style?.dim).toBe(true);
+      expect(grid.getCell(2, col)?.style?.dim).toBe(true);
+    }
+    expect(grid.getCell(1, 4)?.style?.dim).toBe(true); // 正文 dim
+    expect(grid.getCell(2, 4)?.style?.dim).toBe(true);
+    // 续行内容 = 拘留在值列（4 列）起——不悬挂
+    expect(row2.slice(4).trim()).not.toBe('');
+  });
+
+  it('40 列长句折多行且 ≤ 3 行、末行 `…`（帽 = STATUS_DETAILS_MAX_LINES）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.setDetailsText(
+      Array.from({ length: 12 }, (_, i) => `第${i + 1}个步骤需要仔细核对每一个细节才可以继续推进`).join(' '),
+    );
+    const grid = renderRows(line, 40);
+    expect(grid.rows).toBe(1 + STATUS_DETAILS_MAX_LINES);
+    const last = readRow(grid, STATUS_DETAILS_MAX_LINES, 40);
+    expect(last.startsWith(STATUS_DETAILS_PREFIX_REST)).toBe(true);
+    expect(last.endsWith('…')).toBe(true);
+    expect(stringWidth(last)).toBeLessThanOrEqual(40);
+    // 不越帽：第 4 详情行不存在
+    expect(line.measure(40)).toBe(1 + STATUS_DETAILS_MAX_LINES);
+  });
+
+  it('同值零通知 + 态迁移连清（enterWorking／enterThinking／enterGenerating／enterRetry／endStream／goIdle）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    let notified = 0;
+    line.onChange = () => {
+      notified += 1;
+    };
+    line.enterWorking();
+    const before = notified;
+    line.setDetailsText('详情');
+    expect(notified).toBe(before + 1);
+    line.setDetailsText('详情');
+    expect(notified).toBe(before + 1); // 同值零通知
+    line.setDetailsText('   ');
+    expect(line.measure(40)).toBe(1); // 空白归一缺席
+    line.setDetailsText('详情');
+    line.enterGenerating();
+    expect(line.measure(40)).toBe(1);
+    line.setDetailsText('详情');
+    line.enterRetry(1, 3, p.now() + 3_000);
+    expect(line.measure(40)).toBe(1);
+    line.setDetailsText('详情');
+    line.endStream(false);
+    line.setStreamTailHidden(false);
+    expect(line.measure(40)).toBe(1);
+  });
+
+  it('splitThinkingSummary：首句为活头、后续句入详情；无句读 details null；缩写／序号形不切', () => {
+    expect(splitThinkingSummary('先看配置。然后核对迁移脚本。最后决定下一步')).toEqual({
+      header: '先看配置。',
+      details: '然后核对迁移脚本。最后决定下一步',
+    });
+    expect(splitThinkingSummary('Check the config, then verify the migration script. Decide next.')).toEqual({
+      header: 'Check the config, then verify the migration script.',
+      details: 'Decide next.',
+    });
+    expect(splitThinkingSummary('没有任何句读的长句')).toEqual({ header: '没有任何句读的长句', details: null });
+    expect(splitThinkingSummary('**核对**配置文件. Then run tests')).toEqual({
+      header: '**核对**配置文件.',
+      details: 'Then run tests',
+    });
+    // 缩写（e.g.）与序号（1.）不切
+    expect(splitThinkingSummary('e.g. this is one sentence. Second one').header).toBe('e.g. this is one sentence.');
+    expect(splitThinkingSummary('1. Do the thing. 2. Do another').header).toBe('1. Do the thing.');
+    expect(splitThinkingSummary('版本 v2.0 不切')).toEqual({ header: '版本 v2.0 不切', details: null });
+    expect(splitThinkingSummary('')).toEqual({ header: '', details: null });
+  });
+
+  it('行尾内联消息位 `(…) · msg` dim；装不下同行时转 `  └ ` 另起一行（measure +1）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    p.setElapsed(62_000);
+    p.setHint('按 ESC 取消对话');
+    line.setInlineMessage('正在等待后台任务');
+    // 宽 60：同行可容 → `• 正在对话中 (1m 02s · 按 ESC 取消对话) · 正在等待后台任务`（39 + 19 = 58 ≤ 60）
+    expect(line.measure(60)).toBe(1);
+    const grid = renderLine(line, 60);
+    expect(readRow(grid, 0, 60)).toBe('• 正在对话中 (1m 02s · 按 ESC 取消对话) · 正在等待后台任务');
+    expect(grid.getCell(0, 39)?.style?.dim).toBe(true); // ` · ` 起位 dim（header 10 + 括号 27 + 起列 2）
+    expect(grid.getCell(0, 45)?.style?.dim).toBe(true);
+    // 宽 44：header + 括号 39 列装得下、消息同行装不下 → 另起 `  └ ` 行、同行无消息
+    expect(line.measure(44)).toBe(2);
+    const grid2 = renderRows(line, 44);
+    expect(readRow(grid2, 0, 44)).toBe('• 正在对话中 (1m 02s · 按 ESC 取消对话)');
+    expect(readRow(grid2, 1, 44)).toBe('  └ 正在等待后台任务');
+    expect(grid2.getCell(1, 0)?.style?.dim).toBe(true);
+    // 窄到连 `  └ ` 前缀都放不下（宽 ≤ 前缀 4 列）→ 消息整段退场不溢出
+    expect(line.measure(4)).toBe(1);
+    line.setInlineMessage(null);
+    expect(line.measure(44)).toBe(1);
+  });
+
+  it('region 高度不足时详情行不越界（只给 1 行——固定区布局按 measure 给行前的不越界形）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    line.setDetailsText('详情一行');
+    const grid = new CellGrid(40, 1);
+    line.render(grid, { row: 0, col: 0, width: 40, height: 1 });
+    expect(readRow(grid, 0, 40)).toBe('• 正在对话中');
+    expect(line.measure(40)).toBe(2); // 量高诚实——布局须按此给行
+  });
+});
+
+describe('R79 第五态「压缩中」与守恒律（07 篇 L271 批注——Codex compaction.rs 同位）', () => {
+  it('【修前红】enterCompacting 后 measure ≥ 1 且文案含「正在压缩上下文」、计时起点 = 注入时刻、闲态也可入', () => {
+    const p = makeProviders(); // now = 1_000_000
+    const line = new TaskStatusLine(p);
+    p.setHint('按 ESC 取消对话');
+    line.enterCompacting(1_000_000 - 5_000); // 压缩起点 = 5s 前（事件时刻）
+    expect(line.taskState).toBe('compacting');
+    expect(line.isBusy).toBe(true);
+    expect(line.measure(60)).toBe(2); // header + 详情「腾出空间以继续」
+    const grid = renderRows(line, 60);
+    // 括号段耗时自压缩起点独立计时（5s），不读 run 耗时供数器
+    expect(readRow(grid, 0, 60)).toBe('• 正在压缩上下文 (5s · 按 ESC 取消对话)');
+    expect(readRow(grid, 1, 60)).toBe('  └ 腾出空间以继续');
+    p.advance(3_000);
+    expect(readRow(renderRows(line, 60), 0, 60)).toContain('(8s ·');
+  });
+
+  it('守恒律：压缩在场时 enterWorking／enterThinking／enterGenerating／enterRetry／setTool／流式隐藏位 不改头，enterError 覆盖', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterCompacting();
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.enterWorking();
+    line.enterThinking();
+    line.enterGenerating();
+    line.enterRetry(1, 3, p.now() + 3_000, 'x');
+    line.setTool('grep');
+    line.setThinkingHeader('活头');
+    line.setDetailsText('外部详情');
+    line.setStreamTailHidden(true);
+    expect(line.taskState).toBe('compacting');
+    expect(changes).toBe(0); // 守恒——零改写零通知
+    expect(line.measure(60)).toBe(2);
+    const grid = renderRows(line, 60);
+    expect(readRow(grid, 0, 60)).toContain('正在压缩上下文');
+    expect(readRow(grid, 1, 60)).toBe('  └ 腾出空间以继续');
+    // 终态④不被压缩头覆盖——enterError 覆盖
+    line.enterError('压缩失败');
+    expect(line.taskState).toBe('error');
+    expect(readRow(renderLine(line), 0, 60)).toBe('✗ 失败 · 压缩失败');
+  });
+
+  it('结束 goIdle + onChange 恰一次；结束后态①②③ 恢复可写', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterCompacting();
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.goIdle();
+    expect(changes).toBe(1);
+    expect(line.measure(60)).toBe(0);
+    line.enterWorking();
+    expect(line.taskState).toBe('working');
+    expect(readRow(renderLine(line), 0, 60)).toBe('• 正在对话中');
   });
 });

@@ -5,7 +5,7 @@
  * 2026-10-01 美学批——contract-first：选项契约先于消费位落码）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CellGrid, colorRgb, type InputEvent, type MouseEvent } from '../../engine/index.js';
+import { CellGrid, colorRgb, stringWidth, type InputEvent, type MouseEvent } from '../../engine/index.js';
 import { ScrollView } from './scroll-view.js';
 
 /** 键事件便捷构造 */
@@ -544,5 +544,60 @@ describe('ScrollView pager 键面（3a R157——2026-12-03 TUI 对标 Codex 批
     expect(view.handleEvent(key('d', { ctrl: true, phase: 'release' }))).toBe(false);
     expect(view.handleEvent(key('x', { ctrl: true }))).toBe(false);
     expect(view.handleEvent(key('j', { alt: true }))).toBe(false);
+  });
+});
+
+describe('ScrollView per-line 续行偏移（R87——字段卡按值列对齐续行）', () => {
+  it('【修前红】continuationIndent：逐逻辑行取续段缩进（值列对齐）；measure/render 同账、不越宽', () => {
+    const view = new ScrollView({ continuationIndent: (line) => (line === 0 ? 4 : 0) });
+    view.setLines(['版本:      0.2.0-alpha.10 很长的版本号继续写', '短行']);
+    const width = 20;
+    const total = view.measure(width);
+    expect(total).toBeGreaterThan(2); // 行 0 折多视觉行 + 行 1
+    const grid = new CellGrid(width, total);
+    view.render(grid, { row: 0, col: 0, width, height: total });
+    const rows = Array.from({ length: total }, (_, r) => readRow(grid, r, width));
+    expect(rows[0]!.startsWith('版本:')).toBe(true);
+    // 行 0 的每个续行自值列（第 4 列）起——前缀 4 空格、有正文
+    for (let r = 1; r < total - 1; r++) {
+      expect(rows[r]!.startsWith('    ')).toBe(true);
+      expect(rows[r]!.trimStart()).not.toBe('');
+    }
+    for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width);
+    expect(rows[total - 1]).toBe('短行'); // 行 1 零缩进不折
+  });
+
+  it('值列宽 ≤ 阈值时续行退回 2 空格外缩进（provider 自持判据——foldWidth 入参）；宽屏回值列', () => {
+    const view = new ScrollView({ continuationIndent: (_line, foldWidth) => (foldWidth - 12 < 4 ? 2 : 12) });
+    view.setLines(['权限:      只读（ask）——工作区外写入须审批的说明文字继续写下去']);
+    const narrow = 14;
+    expect(view.measure(narrow)).toBeGreaterThan(1);
+    let grid = new CellGrid(narrow, view.measure(narrow));
+    view.render(grid, { row: 0, col: 0, width: narrow, height: grid.rows });
+    const narrowRows = Array.from({ length: grid.rows }, (_, r) => readRow(grid, r, narrow));
+    expect(narrowRows[1]!.startsWith('  ')).toBe(true); // 退回 2 空格外缩进
+    expect(narrowRows[1]!.startsWith('   ')).toBe(false);
+    for (const row of narrowRows) expect(stringWidth(row)).toBeLessThanOrEqual(narrow); // 不溢出
+    const wide = 30;
+    grid = new CellGrid(wide, view.measure(wide));
+    view.render(grid, { row: 0, col: 0, width: wide, height: grid.rows });
+    const wideRows = Array.from({ length: grid.rows }, (_, r) => readRow(grid, r, wide));
+    expect(wideRows[1]!.startsWith(' '.repeat(12))).toBe(true); // 值列 12 对齐续行
+    for (const row of wideRows) expect(stringWidth(row)).toBeLessThanOrEqual(wide);
+  });
+
+  it('per-line 档在场时取代 hangingIndent 档（两档分立）；宽字素装不下回退无续行重排（任一行不越宽）', () => {
+    const view = new ScrollView({
+      hangingIndent: true,
+      continuationIndent: (line, foldWidth) => (line === 0 ? Math.max(0, foldWidth - 1) : 0),
+    });
+    // 行 0 续段缩进钳到 foldWidth − 1：仅剩 1 列正文——宽字素装不下 → 回退无续行重排
+    view.setLines(['ab' + '漢'.repeat(10), '尾行']);
+    const width = 8;
+    const rows = view.measure(width);
+    const grid = new CellGrid(width, rows);
+    view.render(grid, { row: 0, col: 0, width, height: rows });
+    for (let r = 0; r < rows; r++) expect(stringWidth(readRow(grid, r, width))).toBeLessThanOrEqual(width);
+    expect(readRow(grid, rows - 1, width)).toBe('尾行'); // 行 1 零缩进（per-line 档胜出——悬挂 2 列不出现）
   });
 });

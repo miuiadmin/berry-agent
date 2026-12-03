@@ -31,6 +31,7 @@
  * 仍在——同步测试语义，与 TuiBackend「无注入调度 = 同步直出」同构）。
  */
 import type { TerminalIO } from '../../engine/index.js';
+import { splitGraphemes } from '../../engine/index.js';
 
 /** 保活重发周期（ms——pi-tui TERMINAL_PROGRESS_KEEPALIVE_MS 实证值） */
 export const OSC_PROGRESS_KEEPALIVE_MS = 1000;
@@ -169,6 +170,11 @@ function hasNonEmpty(value: string | undefined): boolean {
  * copyToClipboard 的 tmux 腿判——Wave 1 整分支冷读闸第二轮归一：该位原以
  * `TMUX === undefined` 独判，空串形误走 tmux 腿、仅 TMUX_PANE 在场形误走裸序列）。
  */
+/** Ghostty 终端判（R73 测试入口聚焦提示——五家名册同法归一后比对 ghostty） */
+export function isGhosttyTerminal(termProgram: string | undefined): boolean {
+  return normalizeTermProgram(termProgram ?? '') === 'ghostty';
+}
+
 export function isTmuxPresent(env: NotifyEnv): boolean {
   return hasNonEmpty(env.TMUX) || hasNonEmpty(env.TMUX_PANE);
 }
@@ -232,25 +238,29 @@ export function buildOsc9Notify(text: string, opts: { readonly tmux: boolean }):
   return `\x1bPtmux;${payload.replace(/\x1b/g, '\x1b\x1b')}\x1b\\`;
 }
 
+/** 通知预览字素帽（R73——对标来源 AGENT_NOTIFICATION_PREVIEW_GRAPHEMES = 200） */
+export const NOTIFY_PREVIEW_GRAPHEMES = 200;
+
 /**
- * 通知文案消毒（纯函数）：取首行 → 剥行内 C0 控制符与 ESC → 折叠空白
- * （连续空白并一、首尾去——codex agent_turn_preview 同律）→ 码点帽（超帽
- * 截 max-1 码点尾加「…」，总长恰 max）。桌面通知面只承干净单行——消息原文
+ * 通知文案消毒（纯函数——R73 翻档，07 篇 L282「文案消毒纯函数」批注；对标来源
+ * `notifications/osc.rs:59-71` 整条消毒）：**整文空白归一**（C0／DEL／C1
+ * `\u0000-\u001f\u007f-\u009f` 控制字均转空格——多行并入单行、含 U+009C
+ * ST 的文本不逃逸 OSC 载荷）→ 连续空白并一、首尾去 → **字素帽**（超帽截
+ * max−1 字素尾加「…」总长恰 max——多字节字素〔组合符／ZWJ 家族〕不劈半）。
+ * 原「取首行 + 80 码点帽」律自此退役。桌面通知面只承干净单行——消息原文
  * 可能含转义序列/多行/超长，消毒后方可入 OSC 9 载荷。
  */
-export function sanitizeNotifyText(text: string, maxCodePoints: number): string {
-  // 首行先行（多行只取第一行——后续行整段丢弃，非并入；空串输入 split 亦出 ['']）
-  const firstLine = text.split('\n')[0] ?? '';
-  // 行内 C0（0x00-0x1F，含 ESC）与 DEL（0x7F）全剥成空格，再折叠空白归一
-  const folded = firstLine
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+export function sanitizeNotifyText(text: string, maxGraphemes: number): string {
+  // 整文归一：控制字全转空格后折叠（首行律退役——两行 preview 并入单行）
+  const folded = text
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .split(/\s+/)
     .join(' ')
     .trim();
-  // 码点帽（展开按码点截——多字节字符不劈半）
-  const cps = [...folded];
-  if (cps.length <= maxCodePoints) return folded;
-  return cps.slice(0, maxCodePoints - 1).join('') + '…';
+  // 字素帽（按字素截——组合符/ZWJ 家族/代理对不劈半）
+  const graphemes = splitGraphemes(folded);
+  if (graphemes.length <= maxGraphemes) return folded;
+  return graphemes.slice(0, maxGraphemes - 1).join('') + '…';
 }
 
 /**
@@ -490,15 +500,17 @@ export class OscDisplay {
    * 闩死——后续 notify 零写（codex 失败禁用律同参——teardown 期写出失败
    * 不上抛不重试）。文案消毒归调用方（enqueueNotice 前置），本方法只铸字节。
    */
-  notify(text: string): void {
-    if (this.notifyConf === null || this.notifyDisabled) return;
+  notify(text: string): boolean {
+    if (this.notifyConf === null || this.notifyDisabled) return false;
     try {
       // 路由与写出同闩：解析器抛错同样闩死零上抛——通知是尽力面非故障面
       const route = typeof this.notifyConf === 'function' ? this.notifyConf() : this.notifyConf;
       this.io.write(route.carrier === 'osc9' ? buildOsc9Notify(text, { tmux: route.tmux }) : '\x07');
+      return true;
     } catch {
       // 写失败即闩死（后续零写）——吞不上抛：通知是尽力面非故障面
       this.notifyDisabled = true;
+      return false;
     }
   }
 

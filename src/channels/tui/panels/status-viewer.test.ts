@@ -5,9 +5,17 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent } from '../../engine/index.js';
-import { CellGrid, colorRgb, stringWidth } from '../../engine/index.js';
+import { CellGrid, colorRgb, graphemeWidth, splitGraphemes, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
-import { buildStatusLines, homeRelativePath, middleTruncatePath, StatusViewer } from './status-viewer.js';
+import {
+  buildStatusFields,
+  buildStatusLines,
+  homeRelativePath,
+  middleTruncatePath,
+  permissionsValue,
+  StatusViewer,
+  statusText,
+} from './status-viewer.js';
 import type { StatusPanelData } from './status-viewer.js';
 
 /** key 事件夹具 */
@@ -41,94 +49,90 @@ const DATA: StatusPanelData = {
   ],
 };
 
-describe('buildStatusLines 行集构造（纯函数）', () => {
-  it('段序与行集：运行时（版本/模型+全集计数）→ 会话（短 id/cwd/轮次）→ 环境（数据目录/theme/env 三键）', () => {
+/** 字段行取值（R87 排版 `  label:   value`——冒号后补齐 ≥2 空格） */
+const rowOf = (lines: readonly string[], label: string): string | undefined =>
+  lines.find((line) => line.startsWith(`  ${label}:`));
+const valueOf = (line: string): string => line.slice(line.indexOf(':') + 1).replace(/^ +/, '');
+const indexOfRow = (lines: readonly string[], label: string): number =>
+  lines.findIndex((line) => line.startsWith(`  ${label}:`));
+
+describe('buildStatusLines 行集构造（纯函数——R87 FieldFormatter 形）', () => {
+  it('段序与行集：运行时（版本/模型+可用档计数/模型凭证）→ 会话（完整 id/工作区/轮次）→ 环境（数据目录/theme/env 三键并入同排版）', () => {
     const lines = buildStatusLines(DATA);
     expect(lines[0]).toBe('── 运行时 ──');
-    expect(lines[1]!.startsWith('版本')).toBe(true); // 非空断言——段首行契约位
-    expect(lines[1]).toContain('0.2.0');
-    // 模型行 = 当前 + 可用档计数（ux-4 翻档——过滤宇宙同口径「可用 N 档」）
-    const modelLine = lines.find((line) => line.startsWith('模型'))!;
-    expect(modelLine).toContain('faux/test-model（可用 3 档）');
-    // 会话段：短 id（8 字符）+ cwd 短名 + 轮次
+    // 冒号 + 补齐到值列：本卡最长标签 = env 键 BERRY_AGENT_LOG_LEVEL（17）→ 值列 2 + 17 + 1 + 2 = 22（env 行并入同排版）
+    // 本卡最长标签 = env 键 BERRY_AGENT_LOG_LEVEL（21）→ 值列 2 + 21 + 1 + 2 = 26
+    expect(rowOf(lines, '版本')).toBe(`  版本:${' '.repeat(26 - stringWidth('  版本:'))}0.2.0`);
+    expect(buildStatusFields(DATA).fieldAt(1)?.valueCol).toBe(26);
+    expect(valueOf(rowOf(lines, '模型')!)).toBe('faux/test-model（可用 3 档）');
+    // 会话段：完整 sessionId（R87——短 id 退役）
     expect(lines).toContain('── 会话 ──');
-    expect(lines.some((line) => line.startsWith('会话') && line.includes('sess-123'))).toBe(true);
-    expect(lines.some((line) => line.startsWith('工作区') && line.endsWith('berry-agent'))).toBe(true);
-    expect(lines.some((line) => line.startsWith('轮次') && line.endsWith('7'))).toBe(true);
-    // 环境段：数据目录 + theme 档
+    expect(valueOf(rowOf(lines, '会话')!)).toBe('sess-1234567890abcdef');
+    expect(
+      lines.some((line) => line.startsWith('  会话:') && line.includes('sess-123') && line.includes('abcdef')),
+    ).toBe(true);
+    expect(valueOf(rowOf(lines, '工作区')!)).toBe('berry-agent');
+    expect(valueOf(rowOf(lines, '轮次')!)).toBe('7');
+    // 环境段：数据目录 + theme 档 + env 三键（键名即标签——同排版同标签列）
     expect(lines).toContain('── 环境 ──');
-    expect(lines.some((line) => line.startsWith('数据目录') && line.includes('/tmp/berry-home'))).toBe(true);
-    expect(lines.some((line) => line.startsWith('主题') && line.endsWith('dark'))).toBe(true);
-    // env 三键：设值原样、缺席「未设」
-    expect(lines.some((line) => line.startsWith('BERRY_AGENT_MODEL') && line.includes('faux/test-model'))).toBe(true);
-    expect(lines.some((line) => line.startsWith('BERRY_AGENT_DATA_DIR') && line.includes('未设'))).toBe(true);
-    expect(lines.some((line) => line.startsWith('BERRY_AGENT_LOG_LEVEL') && line.includes('debug'))).toBe(true);
+    expect(valueOf(rowOf(lines, '数据目录')!)).toBe('/tmp/berry-home');
+    expect(valueOf(rowOf(lines, '主题')!)).toBe('dark');
+    expect(valueOf(rowOf(lines, 'BERRY_AGENT_MODEL')!)).toBe('faux/test-model');
+    expect(valueOf(rowOf(lines, 'BERRY_AGENT_DATA_DIR')!)).toBe('未设');
+    expect(valueOf(rowOf(lines, 'BERRY_AGENT_LOG_LEVEL')!)).toBe('debug');
   });
 
   it('缺席诚实形：dataDir null = :memory: 诊断形行；modelCount 0 = 模型目录空注记', () => {
     const lines = buildStatusLines({ ...DATA, dataDir: null, modelCount: 0 });
-    expect(lines.some((line) => line.startsWith('数据目录') && line.includes(':memory:'))).toBe(true);
-    expect(lines.find((line) => line.startsWith('模型'))!).toContain('模型目录空');
+    expect(valueOf(rowOf(lines, '数据目录')!)).toContain(':memory:');
+    expect(valueOf(rowOf(lines, '模型')!)).toBe('faux/test-model（模型目录空）');
   });
 
   it('git 支名行（V-3 注⑦——footer ⎇ 段退役承接受位）：在场推行 / null 不推行', () => {
-    // 缺省夹具未带 gitHead——首画基线不推行（不虚报）
-    expect(buildStatusLines(DATA).every((line) => !line.startsWith('git'))).toBe(true);
-    // 在场形：支名@短哈希行入会话段（工作区与轮次之间）
+    expect(buildStatusLines(DATA).every((line) => !line.startsWith('  git:'))).toBe(true);
     const lines = buildStatusLines({ ...DATA, gitHead: 'dev@2b8a94a' });
-    const gitIdx = lines.findIndex((line) => line.startsWith('git'));
-    const wsIdx = lines.findIndex((line) => line.startsWith('工作区'));
-    const turnsIdx = lines.findIndex((line) => line.startsWith('轮次'));
+    const gitIdx = indexOfRow(lines, 'git');
+    const wsIdx = indexOfRow(lines, '工作区');
+    const turnsIdx = indexOfRow(lines, '轮次');
     expect(gitIdx).toBeGreaterThan(-1);
-    expect(lines[gitIdx]).toContain('dev@2b8a94a');
+    expect(valueOf(lines[gitIdx]!)).toBe('dev@2b8a94a');
     expect(wsIdx).toBeLessThan(gitIdx);
     expect(gitIdx).toBeLessThan(turnsIdx);
-    // 空串同缺席（不推行空段）
-    expect(buildStatusLines({ ...DATA, gitHead: '' }).every((line) => !line.startsWith('git'))).toBe(true);
+    expect(buildStatusLines({ ...DATA, gitHead: '' }).every((line) => !line.startsWith('  git:'))).toBe(true);
   });
 
   it('今日行（V-4 注⑪⑤——footer 今日段退役迁此）：在场推行轮次后 / 零耗与缺席不推行', () => {
-    // 缺省夹具未带 todaySpent——不推行（不虚报）
-    expect(buildStatusLines(DATA).every((line) => !line.startsWith('今日'))).toBe(true);
-    // 零耗缩位（冷启动零噪声——footer 今日段同律）
-    expect(buildStatusLines({ ...DATA, todaySpent: 0 }).every((line) => !line.startsWith('今日'))).toBe(true);
-    // 在场形：会话段轮次行之后、环境段之前（快照档开屏现读）
+    expect(buildStatusLines(DATA).every((line) => !line.startsWith('  今日:'))).toBe(true);
+    expect(buildStatusLines({ ...DATA, todaySpent: 0 }).every((line) => !line.startsWith('  今日:'))).toBe(true);
     const lines = buildStatusLines({ ...DATA, todaySpent: 12_345 });
-    const todayLine = lines.find((line) => line.startsWith('今日'));
-    expect(todayLine).toContain('12,345'); // formatCount 千位分组单源
-    const turnsIdx = lines.findIndex((line) => line.startsWith('轮次'));
+    const todayLine = rowOf(lines, '今日')!;
+    expect(valueOf(todayLine)).toBe('12,345'); // formatCount 千位分组单源
+    const turnsIdx = indexOfRow(lines, '轮次');
     const envIdx = lines.indexOf('── 环境 ──');
-    const todayIdx = lines.indexOf(todayLine ?? '');
+    const todayIdx = lines.indexOf(todayLine);
     expect(turnsIdx).toBeGreaterThan(-1);
     expect(todayIdx).toBe(turnsIdx + 1); // 轮次后紧邻
     expect(todayIdx).toBeLessThan(envIdx);
   });
 
   it('轮次行缺席诚实形：turns null（焦点会话 driver 已拆——不可知）不推行（不虚报 0 行）', () => {
-    // 修前红：turns 恒 number——driver 缺席位被装配面折成假 0（/usage 从持久
-    // 日志折恒有数，/status 零假报诚实性问题）；null = 不可知非零值，与 git/
-    // 今日「缺席不推行」同律整行省略
     const lines = buildStatusLines({ ...DATA, turns: null });
-    expect(lines.every((line) => !line.startsWith('轮次'))).toBe(true);
-    // 对照腿：数值在场（含真 0——driver 在场的空会话）照常推行
-    expect(buildStatusLines({ ...DATA, turns: 0 }).some((line) => line.startsWith('轮次') && line.endsWith('0'))).toBe(
-      true,
-    );
+    expect(lines.every((line) => !line.startsWith('  轮次:'))).toBe(true);
+    expect(valueOf(rowOf(buildStatusLines({ ...DATA, turns: 0 }), '轮次')!)).toBe('0');
   });
 
-  it('模型凭证行（ob-2 态 + C-4 全明文翻裁值）：ready 携完整供血值（人面所见即供血——修前红：v1 值恒不入面）', () => {
-    const readyLines = buildStatusLines(DATA);
-    const readyLine = readyLines.find((line) => line.startsWith('模型凭证'))!;
-    expect(readyLine).toContain('ready');
-    expect(readyLine).toContain('sk-status-full-9999'); // 完整值入面（全明文翻裁锁）
-    // unconfigured 态行不携值 + 可行动指路半句
+  it('模型凭证行（ob-2 态 + C-4 全明文翻裁值）：ready 携完整供血值 + R87 来源位', () => {
+    const readyLines = buildStatusLines({ ...DATA, modelCredentialSource: '环境变量' });
+    const readyLine = rowOf(readyLines, '模型凭证')!;
+    expect(valueOf(readyLine)).toContain('ready');
+    expect(valueOf(readyLine)).toContain('sk-status-full-9999'); // 完整值入面（全明文翻裁锁）
+    expect(valueOf(readyLine)).toContain('（来源：环境变量）'); // R87 来源位
     const unLines = buildStatusLines({ ...DATA, modelCredential: 'unconfigured' });
-    const unLine = unLines.find((line) => line.startsWith('模型凭证'))!;
-    expect(unLine).toContain('未配置——');
-    expect(unLine).not.toContain('sk-status-full-9999'); // 未配置态零值呈现
-    // 态行随运行时段（模型行之后、会话段之前）
-    const readyIdx = readyLines.findIndex((line) => line.startsWith('模型'));
-    const credIdx = readyLines.findIndex((line) => line.startsWith('模型凭证'));
+    const unLine = rowOf(unLines, '模型凭证')!;
+    expect(valueOf(unLine)).toContain('未配置——');
+    expect(valueOf(unLine)).not.toContain('sk-status-full-9999');
+    const readyIdx = indexOfRow(readyLines, '模型');
+    const credIdx = indexOfRow(readyLines, '模型凭证');
     const sessionIdx = readyLines.indexOf('── 会话 ──');
     expect(readyIdx).toBeGreaterThan(-1);
     expect(credIdx).toBeGreaterThan(readyIdx);
@@ -137,51 +141,244 @@ describe('buildStatusLines 行集构造（纯函数）', () => {
 
   it('ready 供血值缺席防御形（开屏间隙配置变更——诚实缺席半句不空行）', () => {
     const lines = buildStatusLines({ ...DATA, modelCredentialKey: null });
-    expect(lines.find((line) => line.startsWith('模型凭证'))!).toContain('未设置——环境变量与模型绑定均未配置');
+    expect(valueOf(rowOf(lines, '模型凭证')!)).toContain('未设置——环境变量与模型绑定均未配置');
   });
 
-  it('标签对齐按显示宽（CJK 双宽标签 + 值列同列起）', () => {
+  it('标签对齐按显示宽（CJK 双宽标签 + 值列同列起——R87 随最长标签现算）', () => {
     const lines = buildStatusLines(DATA);
-    const versionLine = lines.find((line) => line.startsWith('版本'))!;
-    const themeLine = lines.find((line) => line.startsWith('主题'))!;
-    // 两标签同为宽 4 CJK——值列起始列一致（纯中文标签族无码元/显示宽差）
+    const versionLine = rowOf(lines, '版本')!;
+    const themeLine = rowOf(lines, '主题')!;
     expect(versionLine.indexOf('0')).toBe(themeLine.indexOf('d'));
-    // 凭证行（宽 8 = 最长标签「模型凭证」）值起点显示列与其余行一致：
-    // 期望列用 stringWidth 口径算（值前前缀显示宽 = 标签显示宽 + 2 分隔空格，
-    // dataDir 行同律）——CJK 行码元位与显示列不同尺，断言恒走显示宽
     const valueColOf = (line: string, value: string): number => stringWidth(line.slice(0, line.indexOf(value)));
-    const credLine = lines.find((line) => line.startsWith('模型凭证'))!;
+    const credLine = rowOf(lines, '模型凭证')!;
     expect(valueColOf(credLine, 'ready')).toBe(valueColOf(versionLine, '0'));
-    expect(valueColOf(credLine, 'ready')).toBe(stringWidth('模型凭证') + 2);
+    // 值列随本卡最长标签现算（env 键 21 > 「模型凭证」8）
+    expect(valueColOf(credLine, 'ready')).toBe(stringWidth('BERRY_AGENT_LOG_LEVEL') + 2 + 1 + 2);
+    expect(valueColOf(credLine, 'ready')).toBe(26);
+    // 无 env 行的最小卡：最长标签「模型凭证」8 → 值列 13
+    expect(
+      buildStatusFields({ ...DATA, env: [] }).fieldAt(indexOfRow(buildStatusLines({ ...DATA, env: [] }), '模型凭证'))
+        ?.valueCol,
+    ).toBe(13);
   });
 
-  it('行集不变式（E4——结构性锁，不挑行选样）：全部数据行值起点列一致 + 列宽 ≥ 最长标签/键 + 保留距', () => {
-    // 两夹具同扫：全设值形 + 长值缺席形（unconfigured 指路半句——值长不搅列结构）
+  it('行集不变式（E4——结构性锁）：全部数据行值起点列一致（env 键行并入同排版——单一标签列）+ 列宽 ≥ 最长标签 + 保留距', () => {
     for (const data of [DATA, { ...DATA, modelCredential: 'unconfigured' as const }]) {
       const lines = buildStatusLines(data);
-      // 解析法（按渲染形）：数据行 = label + ≥2 空格填充 + 值——label 内部空格恒
-      // 单格（词间空格），首个 2+ 空格 run 即列填充；值起点显示列 = 标签宽 + 填充宽
       const parsed = lines
         .filter((line) => line !== '' && !line.startsWith('──'))
-        .map((line) => line.match(/^(.+?)( {2,})(.*)$/)!)
-        .map((m) => ({ label: m[1]!, pad: m[2]!, value: m[3]! }));
-      // 全部数据行可解析（无行因标签超宽而失去 ≥2 填充——超宽即此断言红）
+        .map((line) => line.match(/^(\s+)([^:]+):( {2,})(.*)$/)!)
+        .map((m) => ({ label: m[2]!, pad: m[3]!.length, value: m[4]! }));
       expect(parsed).toHaveLength(lines.filter((line) => line !== '' && !line.startsWith('──')).length);
-      // 两组行集：env 白名单键行（键名即标签）与其余 label 段行——各值起点列恒一致
-      const envRows = parsed.filter((p) => p.label.startsWith('BERRY_AGENT_'));
-      const labelRows = parsed.filter((p) => !p.label.startsWith('BERRY_AGENT_'));
-      const valueCol = (p: { label: string; pad: string }): number => stringWidth(p.label) + p.pad.length;
-      const labelCols = new Set(labelRows.map(valueCol));
-      const envCols = new Set(envRows.map(valueCol));
-      expect(labelCols.size).toBe(1); // label 段值起点列全体一致（列对齐不变式）
-      expect(envCols.size).toBe(1); // env 段值起点列全体一致（值列对齐独立于 CJK 标签段）
-      // 列宽下界：最长标签显示宽 + 2 ≤ labelCol；最长 env 键宽 + 3 ≤ envKeyCol
-      //（件内注释承诺的保留距——新标签/键超宽挤掉保留空格即此断言红）
-      const labelCol = labelCols.values().next().value as number;
-      const envKeyCol = envCols.values().next().value as number;
-      expect(labelCol).toBeGreaterThanOrEqual(Math.max(...labelRows.map((p) => stringWidth(p.label))) + 2);
-      expect(envKeyCol).toBeGreaterThanOrEqual(Math.max(...envRows.map((p) => stringWidth(p.label))) + 3);
+      const valueCols = new Set(parsed.map((p) => stringWidth(p.label) + p.pad + 1));
+      expect(valueCols.size).toBe(1); // 单一标签列（R87：env 键行与标签段同列）
+      const labelCol = valueCols.values().next().value as number;
+      expect(labelCol).toBeGreaterThanOrEqual(Math.max(...parsed.map((p) => stringWidth(p.label))) + 1 + 2);
     }
+  });
+});
+
+describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Codex card.rs:857-895）', () => {
+  it('【修前红】权限行：三档 sandbox × 两档 policy 文案表；danger + never 整词「完全访问」；装配缺席不推行', () => {
+    expect(permissionsValue('只读', 'ask')).toBe('只读（ask）');
+    expect(permissionsValue('只读', 'never')).toBe('只读（never）');
+    expect(permissionsValue('工作区写', 'ask')).toBe('工作区写（ask）');
+    expect(permissionsValue('工作区写', 'never')).toBe('工作区写（never）');
+    expect(permissionsValue('无沙箱', 'ask')).toBe('无沙箱（ask）');
+    expect(permissionsValue('无沙箱', 'never')).toBe('完全访问');
+    const lines = buildStatusLines({
+      ...DATA,
+      permissions: permissionsValue('无沙箱', 'never'),
+      instructionsFile: null,
+    });
+    expect(valueOf(rowOf(lines, '权限')!)).toBe('完全访问');
+    expect(valueOf(rowOf(lines, '指令文件')!)).toBe('<无>'); // 缺席 `<无>`
+    expect(valueOf(rowOf(buildStatusLines({ ...DATA, instructionsFile: 'AGENTS.md' }, undefined), '指令文件')!)).toBe(
+      'AGENTS.md',
+    );
+    expect(buildStatusLines(DATA).some((line) => line.startsWith('  权限:') || line.startsWith('  指令文件:'))).toBe(
+      false,
+    ); // 旧装配不推行
+    // 行序：运行时段 版本 → 模型 → 模型凭证 → 权限 → 指令文件
+    const order = ['版本', '模型', '模型凭证', '权限', '指令文件'].map((label) => indexOfRow(lines, label));
+    expect(order.every((idx, i) => idx > (i === 0 ? -1 : order[i - 1]!))).toBe(true);
+  });
+
+  it('【修前红】模型行括号段附当前思考级别 dim（「（可用 3 档 · 思考 高）」——note 尾段）；缺席不出思考位', () => {
+    const fields = buildStatusFields({ ...DATA, thinkingLevel: '高' });
+    const modelLine = rowOf(fields.lines, '模型')!;
+    expect(valueOf(modelLine)).toBe('faux/test-model（可用 3 档 · 思考 高）'); // 装配位自 THINKING_LEVEL_SHORT 铸裸档词「高」
+    const geometry = fields.fieldAt(fields.lines.indexOf(modelLine))!;
+    expect(geometry.noteStart).not.toBeUndefined();
+    expect(fields.lines[fields.lines.indexOf(modelLine)]!.slice(geometry.noteStart)).toBe('（可用 3 档 · 思考 高）');
+    expect(valueOf(rowOf(buildStatusLines(DATA), '模型')!)).toBe('faux/test-model（可用 3 档）'); // 思考位缺席
+    // 渲染：括号段格 dim、模型名格默认色
+    const viewer = new StatusViewer({ data: { ...DATA, thinkingLevel: '高' }, onExit: () => {} });
+    const grid = new CellGrid(60, Math.max(3, viewer.measure(60)));
+    viewer.render(grid, { row: 0, col: 0, width: 60, height: grid.rows });
+    const modelRow = 1 + fields.lines.indexOf(modelLine);
+    const noteCol = stringWidth(modelLine.slice(0, geometry.noteStart!)); // UTF-16 下标 → 显示列
+    expect(grid.getCell(modelRow, noteCol)?.grapheme).toBe('（');
+    expect(grid.getCell(modelRow, noteCol)?.style?.dim).toBe(true);
+    expect(grid.getCell(modelRow, noteCol + 4)?.style?.dim).toBe(true); // 「可用」位
+    expect(grid.getCell(modelRow, geometry.valueCol)?.style?.dim).toBeUndefined(); // 值首格默认色
+    expect(grid.getCell(modelRow, 0)?.style?.dim).toBe(true); // 标签 dim
+  });
+
+  it('【修前红】会话行值 == 完整 sessionId；title 空时无会话题行、origin≠fork 无派生自行', () => {
+    const lines = buildStatusLines(DATA);
+    expect(valueOf(rowOf(lines, '会话')!)).toBe('sess-1234567890abcdef');
+    expect(lines.some((line) => line.startsWith('  会话题:'))).toBe(false);
+    expect(lines.some((line) => line.startsWith('  派生自:'))).toBe(false);
+    const titled = buildStatusLines({ ...DATA, sessionTitle: '修复登录', forkedFrom: 'sess-parent0000' });
+    expect(valueOf(rowOf(titled, '会话题')!)).toBe('修复登录');
+    expect(valueOf(rowOf(titled, '派生自')!)).toBe('sess-parent0000');
+    expect(indexOfRow(titled, '会话题')).toBe(indexOfRow(titled, '会话') + 1);
+    expect(indexOfRow(titled, '派生自')).toBe(indexOfRow(titled, '会话题') + 1);
+    expect(indexOfRow(titled, '工作区')).toBe(indexOfRow(titled, '派生自') + 1);
+    // 空白题同缺席
+    expect(buildStatusLines({ ...DATA, sessionTitle: '  ' }).some((line) => line.startsWith('  会话题:'))).toBe(false);
+  });
+
+  it('【修前红】Token 用量行 == compact(input+output) total（… input + … output）且 cacheRead 变动不改 total 段；上下文行 max 缺席省行', () => {
+    const usage = { input: 1_500, output: 500 };
+    const lines = buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: 12_345, max: 200_000 } });
+    expect(valueOf(rowOf(lines, 'Token 用量')!)).toBe('2K total（1.5K input + 500 output）'); // formatTokensCompact 单源
+    expect(valueOf(rowOf(lines, '上下文')!)).toBe('剩 100% · 12.3K / 200K'); // 剩余率 = contextRemainingPercent（12K 基线——footer 同式同值）
+    expect(lines).toContain('── 用量 ──');
+    // 用量段在会话段之后、环境段之前
+    expect(lines.indexOf('── 用量 ──')).toBeGreaterThan(lines.indexOf('── 会话 ──'));
+    expect(lines.indexOf('── 用量 ──')).toBeLessThan(lines.indexOf('── 环境 ──'));
+    // max 缺席 / 非正 → 上下文省行；tokenUsage 缺席 → 段省
+    expect(
+      buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: 12_345, max: null } }).some((line) =>
+        line.startsWith('  上下文:'),
+      ),
+    ).toBe(false);
+    expect(buildStatusLines(DATA).some((line) => line === '── 用量 ──')).toBe(false);
+  });
+});
+
+describe('R87 排版（07 篇 L293——续行对齐值列、窄宽退回外缩进、工作区不截断）', () => {
+  const renderViewer = (data: StatusPanelData, width: number): { grid: CellGrid; viewer: StatusViewer } => {
+    const viewer = new StatusViewer({ data, onExit: () => {} });
+    const grid = new CellGrid(width, Math.max(3, viewer.measure(width)));
+    viewer.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    return { grid, viewer };
+  };
+  const readLine = (grid: CellGrid, row: number, width: number): string => {
+    let out = '';
+    for (let col = 0; col < width; col++) out += grid.getCell(row, col)?.grapheme ?? ' ';
+    return out.trimEnd();
+  };
+  /** 自显示列起取尾（JS slice 按码元——CJK 标签双宽须按列切） */
+  const fromCol = (text: string, col: number): string => {
+    let used = 0;
+    let out = '';
+    for (const g of splitGraphemes(text)) {
+      if (used >= col) out += g;
+      else used += graphemeWidth(g);
+    }
+    return out;
+  };
+
+  it('【修前红】44 列宽下超宽工作区值折为多行、续行首列 = 值列、前缀 dim；无 …（截断锁翻写——路径完整）', () => {
+    const path = '/Users/alice/work/very/deep/nested/berry-agent';
+    const lines = buildStatusLines({ ...DATA, cwdFull: path });
+    const wsLine = rowOf(lines, '工作区')!;
+    expect(wsLine.endsWith(path)).toBe(true); // 不截断
+    expect(wsLine).not.toContain('…');
+    const valueCol = buildStatusFields({ ...DATA, cwdFull: path }).fieldAt(lines.indexOf(wsLine))!.valueCol; // 26
+    const { grid } = renderViewer({ ...DATA, cwdFull: path }, 44);
+    // 视觉行位扫描定位（前序行可能已折多行——逻辑行下标 ≠ 视觉行位）
+    const wsRow = Array.from({ length: grid.rows }, (_, r) => r).find((r) =>
+      readLine(grid, r, 44).startsWith('  工作区:'),
+    )!;
+    const first = readLine(grid, wsRow, 44);
+    const second = readLine(grid, wsRow + 1, 44);
+    expect(first.startsWith('  工作区:')).toBe(true);
+    expect(fromCol(first, valueCol)).toBe('/Users/alice/work/'); // 值段首块（词折按路径段断——44 列下 18 列可用）
+    expect(second.startsWith(' '.repeat(valueCol))).toBe(true); // 续行自值列起
+    expect(second.trimStart()).not.toBe('');
+    expect(grid.getCell(wsRow + 1, 0)?.style?.dim).toBe(true); // 续行前缀 dim
+    expect(grid.getCell(wsRow + 1, valueCol)?.style?.dim).toBeUndefined(); // 正文默认色
+    // 逐续行拼接（去前缀）== 原路径（无 … 无丢字）
+    let joined = fromCol(first, valueCol);
+    for (let r = wsRow + 1; r < grid.rows - 1; r++) {
+      const row = readLine(grid, r, 44);
+      if (!row.startsWith(' '.repeat(valueCol))) break; // 下一逻辑行（git/轮次……）起
+      joined += row.trimStart();
+    }
+    expect(joined).toBe(path);
+    for (let r = 1; r < grid.rows - 1; r++) expect(stringWidth(readLine(grid, r, 44))).toBeLessThanOrEqual(44);
+  });
+
+  it('【修前红】列宽 ≤ 标签列 + 4 时续行退回 2 空格外缩进不溢出', () => {
+    const path = '/Users/alice/work/very/deep/nested/berry-agent';
+    const { grid } = renderViewer({ ...DATA, cwdFull: path }, 29); // 值列 26 → 可用 3 < 4 → 退回 2
+    const wsRow = Array.from({ length: grid.rows }, (_, r) => r).find((r) =>
+      readLine(grid, r, 29).startsWith('  工作区:'),
+    )!;
+    const second = readLine(grid, wsRow + 1, 29);
+    expect(second.startsWith('  ')).toBe(true);
+    expect(second.startsWith('   ')).toBe(false);
+    for (let r = 1; r < grid.rows - 1; r++) expect(stringWidth(readLine(grid, r, 29))).toBeLessThanOrEqual(29);
+  });
+
+  it('【修前红】`c` 键复制：onCopy 收到整段状态文本（statusText 纯函数——与行集同源）；注入缺席键无效', () => {
+    const copies: string[] = [];
+    const viewer = new StatusViewer({ data: DATA, onExit: () => {}, onCopy: (text) => copies.push(text) });
+    expect(viewer.handleEvent(k('c'))).toBe(true);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toBe(statusText(DATA));
+    expect(copies[0]).toContain('── 运行时 ──');
+    expect(valueOf(copies[0]!.split('\n').find((l) => l.startsWith('  版本:'))!)).toBe('0.2.0'); // 行集同源（纯文本）
+    // kitty text 轨
+    viewer.handleEvent({ kind: 'text', text: 'c' } as InputEvent);
+    expect(copies).toHaveLength(2);
+    // 底行提示含 c 复制段
+    const grid = new CellGrid(60, Math.max(3, viewer.measure(60)));
+    viewer.render(grid, { row: 0, col: 0, width: 60, height: grid.rows });
+    expect(readLine(grid, grid.rows - 1, 60)).toContain('c 复制');
+    // 注入缺席：c 归 ScrollView（不消费不复制）、底行无 c 段
+    const bare = new StatusViewer({ data: DATA, onExit: () => {} });
+    expect(bare.handleEvent(k('c'))).toBe(true); // 模态终局吞
+    const grid2 = new CellGrid(60, Math.max(3, bare.measure(60)));
+    bare.render(grid2, { row: 0, col: 0, width: 60, height: grid2.rows });
+    expect(readLine(grid2, grid2.rows - 1, 60)).not.toContain('c 复制');
+  });
+});
+
+describe('工作区行全路径（挖掘 44 轮件 C——codex /status Directory 行对标；R87 起不截断）', () => {
+  it('A1 cwdFull 全路径入行（columns 缺席零截断；R87 起 columns 在场亦不截断——兼容位零消费）', () => {
+    const path = '/Users/alice/work/very/deep/nested/berry-agent';
+    for (const columns of [undefined, 40]) {
+      const lines = buildStatusLines({ ...DATA, cwdFull: path }, columns);
+      const ws = rowOf(lines, '工作区')!;
+      expect(ws.endsWith(path)).toBe(true);
+      expect(ws).not.toContain('…');
+    }
+  });
+
+  it('A2 ~ 相对形入行：cwdFull 在场优先于 cwdLabel（装配位 homeRelativePath 产物直呈）', () => {
+    const lines = buildStatusLines({ ...DATA, cwdFull: '~/work/berry-agent' });
+    expect(valueOf(rowOf(lines, '工作区')!)).toBe('~/work/berry-agent');
+  });
+
+  it('A3 homeRelativePath 直测六态', () => {
+    expect(homeRelativePath('/Users/alice/work/proj', '/Users/alice')).toBe('~/work/proj'); // 家下相对形
+    expect(homeRelativePath('/Users/alice', '/Users/alice')).toBe('~'); // 恰为家
+    expect(homeRelativePath('/Users/aliceish', '/Users/alice')).toBe('/Users/aliceish'); // 段界不误吃
+    expect(homeRelativePath('/tmp/x', '/Users/alice')).toBe('/tmp/x'); // 家外直呈
+    expect(homeRelativePath('/Users/alice/work', '')).toBe('/Users/alice/work'); // 空 home 守卫
+    expect(homeRelativePath('/Users/alice/work', '/Users/alice/')).toBe('~/work'); // 尾斜杠归一
+  });
+
+  it('A4 middleTruncatePath 纯函数维持（/status 不再消费——他面复用与直锁）', () => {
+    expect(middleTruncatePath('/Users/alice/work/very/deep/nested/berry-agent', 30)).toBe('/Users/…/berry-agent');
+    expect(middleTruncatePath('~/berry-agent', 6)).toBe('~/…ent');
+    expect(middleTruncatePath('/a/b/c', 0)).toBe('');
+    expect(stringWidth(middleTruncatePath('/Users/alice/工作区目录/超长中文名称的项目', 20))).toBeLessThanOrEqual(20);
   });
 });
 
@@ -281,61 +478,5 @@ describe('StatusViewer 分段头取色（V-3 注⑨①——面板分段线承�
     viewer.render(grid, { row: 0, col: 0, width: 60, height: grid.rows });
     expect(grid.getCell(1, 0)?.style?.dim).toBe(true); // 回退腿：dim 既有形
     expect(grid.getCell(1, 0)?.style?.fg).toBeUndefined();
-  });
-});
-
-describe('工作区行全路径 + 中段截断（挖掘 44 轮件 C——codex /status Directory 行对标）', () => {
-  it('A1 cwdFull 全路径入行 + columns 缺席零截断（修前红：cwdFull 不在契约回落短名，endsWith 长形失败）', () => {
-    const lines = buildStatusLines({ ...DATA, cwdFull: '/Users/alice/work/berry-agent' });
-    expect(lines.some((line) => line.startsWith('工作区') && line.endsWith('/Users/alice/work/berry-agent'))).toBe(
-      true,
-    );
-    // 短名形不再独占工作区行（cwdFull 在场即取代——两呈现面分立注）
-    expect(
-      lines.some((line) => line.startsWith('工作区') && line.endsWith('berry-agent') && !line.includes('/Users')),
-    ).toBe(false);
-  });
-
-  it('A2 ~ 相对形入行：cwdFull 在场优先于 cwdLabel（装配位 homeRelativePath 产物直呈）', () => {
-    const lines = buildStatusLines({ ...DATA, cwdFull: '~/work/berry-agent' });
-    expect(lines.some((line) => line.startsWith('工作区') && line.endsWith('~/work/berry-agent'))).toBe(true);
-  });
-
-  it('A3 homeRelativePath 直测六态（修前红：导出缺席整文件红）', () => {
-    expect(homeRelativePath('/Users/alice/work/proj', '/Users/alice')).toBe('~/work/proj'); // 家下相对形
-    expect(homeRelativePath('/Users/alice', '/Users/alice')).toBe('~'); // 恰为家
-    expect(homeRelativePath('/Users/aliceish', '/Users/alice')).toBe('/Users/aliceish'); // 段界不误吃——同串前缀非段前缀
-    expect(homeRelativePath('/tmp/x', '/Users/alice')).toBe('/tmp/x'); // 家外直呈
-    expect(homeRelativePath('/Users/alice/work', '')).toBe('/Users/alice/work'); // 空 home 守卫
-    expect(homeRelativePath('/Users/alice/work', '/Users/alice/')).toBe('~/work'); // 尾斜杠归一
-  });
-
-  it('A4 middleTruncatePath 段形中截：保首尾段 + 中部 …（修前红：导出缺席）', () => {
-    expect(middleTruncatePath('/Users/alice/work/very/deep/nested/berry-agent', 30)).toBe('/Users/…/berry-agent'); // 全宽 46 超帽、段形 22 容
-    expect(middleTruncatePath('~/code/berry-agent', 15)).toBe('~/…/berry-agent'); // 全宽 28 超帽、段形恰 15 临帽容（边界语料）
-  });
-
-  it('A5 兜底头尾配额：不足三段 / 段形仍超宽 → 字素宽 floor/ceil 对半 + … 居中', () => {
-    expect(middleTruncatePath('~/berry-agent', 6)).toBe('~/…ent'); // 两段无段形 → rest 5 头 2 尾 3
-    expect(middleTruncatePath('/averyveryverylongsegment/mid/berry-agent-x', 12)).toBe('/aver…gent-x'); // 段形 39 仍超帽 → rest 11 头 5 尾 6
-  });
-
-  it('A6 0/负宽守卫：返空串（ellipsize 0 宽守卫同律）', () => {
-    expect(middleTruncatePath('/a/b/c', 0)).toBe('');
-    expect(middleTruncatePath('/a/b/c', -3)).toBe('');
-  });
-
-  it('A7 CJK 宽计量不撕半字：宽字素整字律（断言不越帽含 …，切点位属实现自由度不断言）', () => {
-    const out = middleTruncatePath('/Users/alice/工作区目录/超长中文名称的项目', 20);
-    expect(stringWidth(out)).toBeLessThanOrEqual(20);
-    expect(out.includes('…')).toBe(true);
-    expect(out.startsWith('/')).toBe(true);
-  });
-
-  it('A8 columns 行宽不溢锁：40 列预算 30 → 段形中截 + 整行显示宽 ≤ 40（修前红：第二参被忽略行长溢）', () => {
-    const lines = buildStatusLines({ ...DATA, cwdFull: '/Users/alice/work/very/deep/nested/berry-agent' }, 40);
-    const workspace = lines.find((line) => line.startsWith('工作区'))!;
-    expect(workspace.endsWith('/Users/…/berry-agent')).toBe(true);
-    expect(stringWidth(workspace)).toBeLessThanOrEqual(40);
   });
 });

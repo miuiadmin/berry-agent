@@ -40,9 +40,15 @@
  * 第七键 `notifyTriggers?`（2026-10-14 挖掘 37 轮 settings-notify-key
  * ——04 §9 ⑥ 键面扩容 6→7）：TUI 桌面通知触发档白名单（字符串数组，值域
  * 单源 = channels NOTIFY_TRIGGER_VALUES——ThemeSetting 同形跨域单源）。
- * 缺席 = 四档全集（装配缺席注入律）；空数组 = 合法显式全静默（两形分立，
- * 本面零行为耦合只存取）。档位-事件映射与载波门两维分立真源 = 04 §9 ⑥
- * notifyTriggers 批注；消费位 = tui-entry 装配铸集注入。非敏感件。
+ * 缺席 = 五档全集（装配缺席注入律；R73——2026-12-03 TUI 对标 Codex 批 3c 起值域
+ * 扩 `question-waiting`）；空数组 = 合法显式全静默（两形分立，本面零行为耦合
+ * 只存取）。档位-事件映射与载波门两维分立真源 = 04 §9 ⑥ notifyTriggers 批注；
+ * 消费位 = tui-entry 装配铸集注入。非敏感件。
+ *
+ * 通知时机条件 `notifyCondition?`（R73——04 篇 L354 键名清单与校验律）：
+ * `'unfocused'`（缺省——仅终端失焦时发）/ `'always'`（聚焦也发），值域单源 =
+ * channels NOTIFY_CONDITION_VALUES；值域外 warn 退缺省（activityIndicator 律
+ * 同形）；消费位 = tui-entry 装配铸值注入 TuiBackendOptions.notifyCondition。非敏感件。
  *
  * 第九键 `activityIndicator?`（2026-12-02 TUI 对标 Codex 批 R21——04 §9 ⑥ 键面
  * 扩容 8→9）：任务状态行活动指示样式（值域单源 = channels ACTIVITY_
@@ -72,10 +78,12 @@ import { join, resolve } from 'node:path';
 
 import {
   ACTIVITY_INDICATOR_VALUES,
+  NOTIFY_CONDITION_VALUES,
   NOTIFY_TRIGGER_VALUES,
   isValidCustomThemeName,
   keybindingValueProblem,
   type ActivityIndicatorStyle,
+  type NotifyCondition,
   type NotifyTrigger,
   type ThemeSetting,
 } from '../channels/index.js';
@@ -133,6 +141,12 @@ export interface HostSettings {
    * 本面只存取与形校验（零行为耦合——档位语义真源 04 §9 ⑥ 批注）。
    */
   readonly notifyTriggers?: readonly NotifyTrigger[];
+  /**
+   * 桌面通知时机条件（R73）：unfocused（缺省——仅失焦时发）/ always（聚焦也发）；
+   * 值域单源 = channels NOTIFY_CONDITION_VALUES。本面只存取与值域校验（值域外
+   * 忽略点名——缺省 unfocused 由装配位回退），零行为耦合。
+   */
+  readonly notifyCondition?: NotifyCondition;
   /**
    * 缺省模型持久位（2026-11-09 缺省模型持久化批——第八键，键面真源 = 04
    * §9 ⑥ 同批注）：形如 "provider/model-id" 的完整标识；解析三层序/写径
@@ -344,6 +358,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     customProviders,
     animations,
     notifyTriggers,
+    notifyCondition,
     defaultModel,
     activityIndicator,
     skillsDisabled,
@@ -362,6 +377,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     customProviders?: Readonly<Record<string, CustomProviderDef>>;
     animations?: boolean;
     notifyTriggers?: readonly NotifyTrigger[];
+    notifyCondition?: NotifyCondition;
     defaultModel?: string;
     activityIndicator?: ActivityIndicatorStyle;
     skillsDisabled?: readonly string[];
@@ -478,6 +494,18 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       settings.notifyTriggers = triggers;
     } else {
       warn('配置键 notifyTriggers 须为字符串数组——忽略该键');
+    }
+  }
+  // notifyCondition 值域校验（R73——04 篇 L354 键名清单与校验律）：值域单源 =
+  // NOTIFY_CONDITION_VALUES；值域外 / 非字符串 warn 退缺省（activityIndicator 律同形）
+  if (notifyCondition !== undefined) {
+    if (
+      typeof notifyCondition === 'string' &&
+      (NOTIFY_CONDITION_VALUES as readonly string[]).includes(notifyCondition)
+    ) {
+      settings.notifyCondition = notifyCondition as NotifyCondition;
+    } else {
+      warn(`配置键 notifyCondition 值域外（${NOTIFY_CONDITION_VALUES.join('|')}）——忽略该键`);
     }
   }
   // defaultModel 语法形校验（2026-11-09 持久化批——keybindings 律同形：坏值
@@ -612,6 +640,7 @@ export function writeHostSettings(
   if (patch.customProviders !== undefined) next.customProviders = patch.customProviders;
   if (patch.animations !== undefined) next.animations = patch.animations;
   if (patch.notifyTriggers !== undefined) next.notifyTriggers = patch.notifyTriggers;
+  if (patch.notifyCondition !== undefined) next.notifyCondition = patch.notifyCondition; // R73 通知时机条件同律
   // defaultModel 单键增量同形（2026-11-09 持久化批——写径两位均为单键落值，
   // 不携带其余键、不触键清除）
   if (patch.defaultModel !== undefined) next.defaultModel = patch.defaultModel;

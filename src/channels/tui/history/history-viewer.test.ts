@@ -9,11 +9,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CellGrid, type CellBuffer, type InputEvent, type MouseEvent } from '../../engine/index.js';
-import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES } from './history-viewer.js';
+import { HistoryViewer, HISTORY_AUTO_LOAD_MAX_PAGES, type HistoryViewerOptions } from './history-viewer.js';
 import { Keymap } from '../keys/registry.js';
 import type { AgentMessage } from '../../../contracts/index.js';
 import type { LinkRenderContext } from '../markdown/link-display.js';
-import { sessionColor, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
+import { sessionColor, DARK_PALETTE, LIGHT_PALETTE, resolveTheme, DEFAULT_THEME } from '../theme/index.js';
 
 /* ---------------- 工厂与便捷 ---------------- */
 
@@ -1064,53 +1064,78 @@ describe('回看器分页加载（onLoadOlder 注入——占位四态 / 到顶�
     expect(pending.log).toContain('repaint'); // 换装请帧（requestRepaint 串账）
   });
 
-  it('加载位转轮（R21——braille 转轮迁历史加载位）：在飞 `⠋ 正在加载更早…` 首帧 accent + 钟推帧 + 帧请求柄；动效关静态 ◌', () => {
+  it('加载行微光（R77——07 篇 L283：`↑ ` accent 前缀 + 通用微光文案；braille 为可选样式）：缺省形非真彩整段 dim 零帧；truecolor 带内样式随 now 变 + 32ms 请帧；动效关纯文本', () => {
     let t = 9_000;
     const schedule = vi.fn();
-    const viewer = new HistoryViewer({
-      sessionId: SESSION,
-      messages: manyUsers(3),
-      columns: COLS,
-      onExit: () => {},
-      onLoadOlder: () => new Promise(() => {}), // 永不回执——loading 态钉住
-      nextBeforeSeq: 7,
-      now: () => t,
-      scheduleFrame: schedule,
-    });
-    const render = (): CellGrid => {
-      const grid = new CellGrid(COLS, ROWS);
-      viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
-      return grid;
+    const mk = (opts: Partial<HistoryViewerOptions> = {}): { viewer: HistoryViewer; render: () => CellGrid } => {
+      const viewer = new HistoryViewer({
+        sessionId: SESSION,
+        messages: manyUsers(3),
+        columns: COLS,
+        onExit: () => {},
+        onLoadOlder: () => new Promise(() => {}), // 永不回执——loading 态钉住
+        nextBeforeSeq: 7,
+        now: () => t,
+        scheduleFrame: schedule,
+        ...opts,
+      });
+      const render = (): CellGrid => {
+        const grid = new CellGrid(COLS, ROWS);
+        viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
+        return grid;
+      };
+      return { viewer, render };
     };
-    viewer.handleEvent(key('home')); // 到顶触发（在飞）
-    let grid = render();
-    expect(readRow(grid, 1, COLS)).toContain('⠋ 正在加载更早…'); // 修前红锚：旧形无字形前缀
-    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent); // 字形 accent
-    expect(grid.getCell(1, 2)?.style?.dim).toBe(true); // label dim
+    // 缺省 bullet 形（DEFAULT_THEME 16 档——shimmer 缺席）：`↑ ` accent + 文案整段 dim、零帧调度
+    const plain = mk();
+    plain.viewer.handleEvent(key('home'));
+    let grid = plain.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…'); // 修前红锚：旧形 `⠋ 正在加载更早…`
+    expect(grid.getCell(1, 0)?.grapheme).toBe('↑');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true);
+    expect(schedule).not.toHaveBeenCalled(); // 非真彩整段静态 dim——零帧
+    // truecolor 档：文案经通用扫光——带外基色恒 bold、带内样式随 now 变；渲染期 32ms 请帧
+    const theme = resolveTheme(
+      { ...DARK_PALETTE, colors: { ...DARK_PALETTE.colors, text: { r: 216, g: 222, b: 233 } } },
+      'truecolor',
+      { r: 30, g: 30, b: 30 },
+    );
+    const shiny = mk({ theme });
+    shiny.viewer.handleEvent(key('home'));
+    grid = shiny.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(theme.accent); // 前缀仍 accent（主题派生——truecolor 档 #63a8f8）
+    expect(grid.getCell(1, 2)?.style?.bold).toBe(true); // 带外基色恒 bold
+    const before = grid.getCell(1, 8)?.style?.fg;
+    expect(schedule).toHaveBeenLastCalledWith(32);
+    t += 1000; // 通用扫光 2s 周期——相位 0.5 → 带过境
+    grid = shiny.render();
+    expect(grid.getCell(1, 8)?.style?.fg).not.toBe(before);
+    expect(schedule).toHaveBeenLastCalledWith(32);
+    // 动效关：`↑ ` accent 静态 + 文案纯文本（零 dim / 零 bold）、零帧调度
+    const quietCalls = schedule.mock.calls.length;
+    const quiet = mk({ animationsEnabled: false });
+    quiet.viewer.handleEvent(key('home'));
+    grid = quiet.render();
+    expect(readRow(grid, 1, COLS)).toContain('↑ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBeUndefined();
+    expect(grid.getCell(1, 2)?.style?.bold).toBeUndefined();
+    expect(schedule.mock.calls.length).toBe(quietCalls);
+    // braille 可选样式（settings activityIndicator=braille）：R21 原形维持——转轮帧 accent + 文案 dim + 帧界对齐请帧
+    const wheel = mk({ activityIndicator: 'braille' });
+    wheel.viewer.handleEvent(key('home'));
+    grid = wheel.render();
+    expect(readRow(grid, 1, COLS)).toContain('⠋ 正在加载更早…');
+    expect(grid.getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.accent);
+    expect(grid.getCell(1, 2)?.style?.dim).toBe(true);
     expect(schedule).toHaveBeenLastCalledWith(100); // elapsed 0 → 下一帧界 100ms
     t += 100;
-    expect(readRow(render(), 1, COLS)).toContain('⠙ 正在加载更早…');
+    expect(readRow(wheel.render(), 1, COLS)).toContain('⠙ 正在加载更早…');
     t += 250;
-    render();
+    wheel.render();
     expect(schedule).toHaveBeenLastCalledWith(50); // elapsed 350 → 帧界 400 剩 50
-    // 动效关：静态 ◌ + 零帧调度
-    const quiet = new HistoryViewer({
-      sessionId: SESSION,
-      messages: manyUsers(3),
-      columns: COLS,
-      onExit: () => {},
-      onLoadOlder: () => new Promise(() => {}),
-      nextBeforeSeq: 7,
-      now: () => t,
-      animationsEnabled: false,
-      scheduleFrame: schedule,
-    });
-    quiet.handleEvent(key('home'));
-    const quietCalls = schedule.mock.calls.length;
-    const g2 = new CellGrid(COLS, ROWS);
-    quiet.render(g2, { row: 0, col: 0, width: COLS, height: ROWS });
-    expect(readRow(g2, 1, COLS)).toContain('◌ 正在加载更早…');
-    expect(schedule.mock.calls.length).toBe(quietCalls);
   });
 
   it('到顶触发 prepend：done 占位 + 更早页上方就位 + 视口锚定不跳 + 游标收账', async () => {
