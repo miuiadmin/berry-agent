@@ -109,6 +109,9 @@ export async function runMcpEntry(options: McpEntryOptions): Promise<number> {
 
     exitCode = await face.done; // EOF 0 / 传输面坏死 1
     await runtime.shutdown().catch(() => {}); // 六步退出序（closer 内已 dispose——幂等双保险）
+    // 退出序落盘失败折非零（05 §6.3#6「flush 失败 = 退出非零码」——2026-12-03 存量同类位
+    // 清偿，与 run / tui / serve / acp / main 信号路同律：仅退出码为 0 时折 1，非零保持）
+    if (exitCode === 0 && runtime.shutdownFlushFailure?.() !== undefined) exitCode = 1;
   } catch (err) {
     runtime.writeCrashLog(err); // 崩溃取证先行（memory 形跳过——件内语义）
     stderr.write(`mcp 运行失败：${err instanceof Error ? err.message : String(err)}\n`);

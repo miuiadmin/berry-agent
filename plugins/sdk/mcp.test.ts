@@ -135,6 +135,9 @@ function rig(bridgePatch?: Partial<SdkMcpBridge>) {
     responses,
     face,
     sessions,
+    /** 传输对流（传输面坏死 / 迟到 error 注入的断言面——2026-12-03 存量同类位清偿锁） */
+    input,
+    output,
     /** 发一条 JSON-RPC 请求并等待该 id 应答（'data' 异步派发的等待位） */
     ask: (method: string, params?: unknown): Promise<RpcResponse> =>
       new Promise((resolve) => {
@@ -489,5 +492,47 @@ describe('未知工具与收口', () => {
     await expect(r.face.done).resolves.toBe(0);
     r.face.dispose(); // 幂等（宿主 closer 双保险位）
     r.face.dispose();
+  });
+});
+
+describe('传输面收口守卫（2026-12-03 存量同类位清偿——03 §10.6 MCP 条同日补注）', () => {
+  it('收口后迟到的 stdin / stdout error 零逃逸（监听保留作 no-op——修前摘光监听即未捕获异常）', async () => {
+    const r = rig();
+    await r.ask('ping');
+    r.end();
+    await expect(r.face.done).resolves.toBe(0);
+    expect(() => r.input.emit('error', new Error('late stdin error'))).not.toThrow();
+    expect(() => r.output.emit('error', Object.assign(new Error('late write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
+  });
+
+  it('同 chunk 首行应答写出即同步坏死 → face 退 1，余行不再分派（协议核 handleRequest 与桥 submitPrompt 零触达、死面零再写）', async () => {
+    let prompts = 0;
+    let writeCalls = 0;
+    let coreCalls = 0;
+    const r = rig({
+      submitPrompt: () => {
+        prompts += 1;
+        return { sessionId: 's-x', routedChannel: 'followUp' as const };
+      },
+    });
+    const origHandle = r.face.core.handleRequest.bind(r.face.core);
+    r.face.core.handleRequest = ((req: Parameters<typeof origHandle>[0]) => {
+      coreCalls += 1;
+      origHandle(req);
+    }) as typeof r.face.core.handleRequest;
+    // 输出流写向同步坏死（EPIPE）
+    r.output.write = (() => {
+      writeCalls += 1;
+      r.output.emit('error', new Error('sync EPIPE'));
+      return false;
+    }) as typeof r.output.write;
+    r.input.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: MCP_PROMPT_TOOL_NAME, arguments: { message: '不得受理' } } })}\n`,
+    );
+    await expect(r.face.done).resolves.toBe(1);
+    expect(writeCalls).toBe(1); // 仅首行 ping 写出一次，死面零再写
+    expect(coreCalls).toBe(0); // 首行收口即停环——第二行 tools/call 绝不再触达协议核（删 onData break 即红）
+    expect(prompts).toBe(0);
+    expect(() => r.output.emit('error', new Error('late EPIPE'))).not.toThrow();
   });
 });

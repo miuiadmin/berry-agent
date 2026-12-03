@@ -47,7 +47,11 @@ import { listenAcpShare, proxyAcpShare, type AcpShareServer } from './acp-share.
 export interface AcpEntryOptions {
   /** 传输流对（缺省 process stdin/stdout——ACP stdio 形态本体） */
   readonly io?: { readonly input: Readable; readonly output: Writable };
-  /** 缺省会话 cwd 锚（session/new 未显式 cwd 时的兜底——缺省 process.cwd()；经 canonical 归一） */
+  /**
+   * 仅透传 createServeBridge 的 anchors.cwd（其唯一消费位是 submitPrompt 的
+   * sessionId 缺席新建路——ACP 面 prompt 恒携 sessionId，故在 ACP 面不可达）；
+   * 不影响 stack.workspaceAnchor() 与 session/list 无根行的 cwd（均取进程 cwd 归一）。
+   */
   readonly cwd?: string;
   /** 数据目录（缺省 resolveDataDir() 三级梯子） */
   readonly dataDir?: string;
@@ -131,7 +135,7 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     const serverInfo = { name: 'berry-agent', version: options.version ?? '0.0.0-unknown' }; // 对外声明值位
 
     // face 注入面单源（多连接复用形下 stdio 与 socket 连接共享同一桥/铸造位/
-    // hapi 契约四腿——分立点只在传输对与后端 id）
+    // 聚合端扩展腿——分立点只在传输对与后端 id）
     const faceOptionsOf = (
       io: { readonly input: Readable; readonly output: Writable },
       backendId: string,

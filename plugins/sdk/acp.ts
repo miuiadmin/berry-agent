@@ -60,9 +60,25 @@
  * 「消费位实况」）。session/resume 回执不带根级 sessionId（官方
  * ResumeSessionResponse 无此键；2026-12-03 批戊收窄）。
  *
+ * 入站帧三分界（2026-12-03 低级遗漏批甲——「通知形不出应答帧」只辖合法通知）：
+ * 合法请求 / 通知（对象 + 非空字符串 method）走既有律；无 method 有 id 的帧——id 命中
+ * 在飞 session/request_permission 的一律按该请求的应答处置（残缺应答 = 未识回复保守拒，
+ * 即时 fail-closed 不悬置），不命中而携 result / error 键的是迟到 / 未知 Response 静默
+ * 忽略（绝不对 Response 回 Error）；其余一切（非对象、method 非字符串或空串、无 method
+ * 有 id 却既不命中在飞请求也不携 result / error 键）属坏请求对象，按 JSON-RPC 2.0 §4.2
+ * 回 -32600——id 为字符串 / 有限数字回原值，null 照答 null，缺席或非标量回 id null
+ * （与坏行 -32700 同形；修前静默跳过，null 行还在分派位抛 TypeError）。
+ *
+ * 已知偏离登记（与官方扩展律冲突、有意保留——2026-12-03 低级遗漏批戊）：回执根级
+ * models（见下）与私有扩展方法 session/set_model 未用官方 `_` 前缀；tool_call 的
+ * in_progress 在守门审批前即发（官方语义 in_progress = running、pending = awaiting
+ * approval）——tool_execution_start 位于审批之前而活体事件表无「守门放行后起跑」词，
+ * 对齐须新增跨端活体事件（另立题）。
+ *
  * 错误码表（03 §10.6 2026-12-02 对齐官方 v1 Errors 页——全表只用官方表内值）：
- * 坏行 -32700 / 连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602（含
- * 未声明能力位的 systemPrompt / additionalDirectories）/ 会话不存在·不活跃
+ * 坏行 -32700 / 坏请求对象·连接未初始化 -32600 / 方法未承载 -32601 / 形状坏参 -32602
+ * （含未声明能力位的 systemPrompt / additionalDirectories、load / resume 在场 cwd 非绝对
+ * 路径）/ 会话不存在·不活跃
  * -32002（携 data.sessionId + data.code）/ agent 侧失败与面自身 bug -32603（注册码
  * 携 data.code；run 以 failed 收口且 stopReason 为 length 时不走错误应答，回官方
  * stopReason "max_tokens" 成功回执）。data.code 是 berry 注册码的机器判定
@@ -289,10 +305,10 @@ export interface AcpFaceHandle {
  * 请求出）。直播线常开（与 MCP 收集式 sink 分立）：event/ask 帧即达即推。
  */
 export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
-  /* —— hapi 契约面帮助（深度适配批——可选腿在场才发,缺席空对象零感知）—— */
+  /* —— 聚合端扩展腿回执块（模型目录 / 生效模型两注入位在场才发——缺席两键俱缺席）—— */
 
   /** models 块 + configOptions 组装 */
-  const hapiSessionBlocks = (sessionId: string): Record<string, unknown> => {
+  const sessionModelBlocks = (sessionId: string): Record<string, unknown> => {
     if (options.modelCatalog === undefined || options.modelOf === undefined) return {};
     const catalog = options.modelCatalog();
     const current = options.modelOf(sessionId);
@@ -316,7 +332,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
 
   /** configOptions 单源重组(set_config_option 回执用) */
   const modelConfigOptions = (sessionId: string): Array<Record<string, unknown>> => {
-    const blocks = hapiSessionBlocks(sessionId);
+    const blocks = sessionModelBlocks(sessionId);
     return (blocks.configOptions as Array<Record<string, unknown>>) ?? [];
   };
   const log = options.log ?? (() => {});
@@ -483,18 +499,26 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         });
         updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, status: 'in_progress' });
         return { updates };
-      case 'tool_execution_update':
-        updates.push({
-          sessionUpdate: 'tool_call_update',
-          toolCallId: event.toolCallId,
-          content: [
-            {
-              type: 'content',
-              content: { type: 'text', text: JSON.stringify(event.update).slice(0, TOOL_CONTENT_CAP_CHARS) },
-            },
-          ],
-        });
+      case 'tool_execution_update': {
+        // 进度内容可读投影（2026-12-03 低级遗漏批丙①——#38）：update 载荷携数组 content
+        //（exec 件流式预览真形 onUpdate({ content: [{ type: 'text', text }] })）时复用
+        // 工具结果投影产出可读文本 / 图片块（同受 4096 帽；content: [] 仍外推空数组保帧序）
+        // ——修前把整个载荷 JSON.stringify 包成一段转义 JSON 串；其余形态（如 fs 件
+        // apply_patch 的 string 摘要行）回落 JSON 串截 4096
+        const isRecord = (value: unknown): value is Record<string, unknown> =>
+          typeof value === 'object' && value !== null && !Array.isArray(value);
+        const content =
+          isRecord(event.update) && Array.isArray(event.update.content)
+            ? toolResultContentOf(event.update as { content?: unknown })
+            : [
+                {
+                  type: 'content',
+                  content: { type: 'text', text: JSON.stringify(event.update).slice(0, TOOL_CONTENT_CAP_CHARS) },
+                },
+              ];
+        updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, content });
         return { updates };
+      }
       case 'tool_execution_end': {
         const result = event.result as { content?: readonly unknown[]; isError?: boolean };
         updates.push({
@@ -571,8 +595,11 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     if (bucket === undefined) return;
     pendingPrompts.delete(sessionId);
     for (const id of bucket) {
-      if ('error' in signal.answer) writeError(id, JSONRPC_INTERNAL_ERROR, signal.answer.error);
-      else writeResult(id, { stopReason: signal.answer.stopReason });
+      // 错误码表⑥「有 id 即应答并留诊断日志」——run 失败应答同留痕（2026-12-03 低级遗漏批丁①）
+      if ('error' in signal.answer) {
+        log(`run 失败（回 -32603）：${signal.answer.error}`);
+        writeError(id, JSONRPC_INTERNAL_ERROR, signal.answer.error);
+      } else writeResult(id, { stopReason: signal.answer.stopReason });
     }
   };
 
@@ -759,7 +786,10 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       else if (b?.type === 'resource_link' && typeof b.uri === 'string')
         textParts.push(`[资源] ${b.uri}${typeof b.name === 'string' ? `（${b.name}）` : ''}`);
       else
-        return { ok: false, reason: `不支持的内容块类型 ${String(b?.type)}（v1 声明集 = text/image/resource_link）` };
+        return {
+          ok: false,
+          reason: `不支持的内容块类型 ${String(b?.type)}（本面仅承载 text/image/resource_link——initialize 声明 promptCapabilities.image）`,
+        };
     }
     return { ok: true, text: textParts.join('\n'), images };
   };
@@ -859,8 +889,11 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
    * 诊断日志（协议核无回复 / 意外帧形两类内部不变式破——通知形同样是唯一可见位）。
    */
   const rejectInternal = (id: unknown, hasId: boolean, message: string): void => {
-    if (hasId) writeError(id, JSONRPC_INTERNAL_ERROR, message);
-    else log(`面内部错误（通知形不回帧）：${message}`);
+    // 错误码表⑥「有 id 即应答并留诊断日志」——请求形同留痕（2026-12-03 低级遗漏批丁①）
+    if (hasId) {
+      log(`面内部错误（回 -32603）：${message}`);
+      writeError(id, JSONRPC_INTERNAL_ERROR, message);
+    } else log(`面内部错误（通知形不回帧）：${message}`);
   };
 
   /**
@@ -975,33 +1008,82 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
     return updates; // 其余 durable 词（turn/request/approval 族等）无 ACP 重放投影
   };
 
-  /** 请求分派（行解码后——initialize 先行律执法在首） */
-  const dispatch = (msg: {
-    method?: unknown;
-    params?: unknown;
-    id?: unknown;
-    result?: unknown;
-    error?: unknown;
-  }): void => {
-    // 服务端→客户端请求的应答（无 method 有 id）——审批应答处置
-    if (msg.method === undefined && msg.id !== undefined) {
-      if (msg.error !== undefined && msg.error !== null) {
-        // 应答者以错误拒答 = 无应答者（2026-12-03 批乙）：按 unavailable 收场——与
-        // 连接断开同语义（审计落 unavailable / timeout 源、闸文案「无人应答」）。修前
-        // 折 decide 'cancel'：审计记「用户取消」、闸文案「run 已打断」而 run 照常续行。
-        // error 为 null 的应答不是拒答——部分序列化器在成功应答里恒出 "error": null，
-        // 与 result 并存时按成功应答处置（JSON-RPC 的 error 值恒为对象，null 非其值域）
-        const pending = pendingPermissions.get(String(msg.id));
-        if (pending !== undefined) {
-          pendingPermissions.delete(String(msg.id));
-          wire.abandonAsk(pending.approvalId);
-        }
-        return;
-      }
-      handleServerResponse(msg.id, msg.result);
+  /** JSON-RPC 2.0 合法应答 id（string / 有限数字 / null；对象 / 数组 / 布尔等归 null） */
+  const responseIdOf = (id: unknown): string | number | null => {
+    if (typeof id === 'string' || id === null) return id;
+    if (typeof id === 'number' && Number.isFinite(id)) return id;
+    return null;
+  };
+
+  /**
+   * session/load · session/resume 的可选 cwd 形状校验（2026-12-03 低级遗漏批乙——#30）：
+   * 缺席或 null 受理（宽松为超集），在场且非 null 须为非空绝对路径字符串，否则 -32602；
+   * 会话工作区根以 session/new 创建时为单源，load / resume 不改根。
+   */
+  const optionalAbsoluteCwdRejection = (params: Record<string, unknown>): string | undefined => {
+    const cwd = params.cwd;
+    if (cwd === undefined || cwd === null) return undefined;
+    if (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd)) {
+      return 'cwd 若提供必须为非空绝对路径（缺席或 null 受理；load / resume 不改会话工作区根）';
+    }
+    return undefined;
+  };
+
+  /** 请求分派（行解码后——入站帧三分界 + initialize 先行律执法在首） */
+  const dispatch = (raw: unknown): void => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      writeError(null, JSONRPC_INVALID_REQUEST, '坏请求对象（须为 JSON 对象）');
       return;
     }
-    if (typeof msg.method !== 'string') return; // 坏形静默（行级错误已在解码位报）
+    const msg = raw as {
+      method?: unknown;
+      params?: unknown;
+      id?: unknown;
+      result?: unknown;
+      error?: unknown;
+    };
+    // 服务端→客户端请求的应答（无 method 有 id）——审批应答处置与迟到 Response 静默
+    if (msg.method === undefined && msg.id !== undefined) {
+      // 在飞请求的键恒为字符串 acp-perm-N——只认字符串 id（数组等强转形不得命中：
+      // ["acp-perm-1"] 经 String() 会撞键，随后在应答处置位被类型闸静默早退）
+      const pendingKey = typeof msg.id === 'string' ? msg.id : undefined;
+      if (pendingKey !== undefined && pendingPermissions.has(pendingKey)) {
+        if (msg.error !== undefined && msg.error !== null) {
+          // 应答者以错误拒答 = 无应答者（2026-12-03 批乙）：按 unavailable 收场——与
+          // 连接断开同语义（审计落 unavailable / timeout 源、闸文案「无人应答」）。
+          // error 为 null 的应答不是拒答——部分序列化器在成功应答里恒出 "error": null，
+          // 与 result 并存时按成功应答处置（JSON-RPC 的 error 值恒为对象，null 非其值域）
+          const pending = pendingPermissions.get(pendingKey)!;
+          pendingPermissions.delete(pendingKey);
+          wire.abandonAsk(pending.approvalId);
+          return;
+        }
+        // 含命中在飞请求但既无 result 也无 error 键的残缺应答：按未识回复保守拒（即时 fail-closed）
+        handleServerResponse(msg.id, msg.result);
+        return;
+      }
+      // 不命中在飞请求但携 result / error 键 = 迟到或未知 Response，静默忽略（绝不对 Response 回 Error）
+      if ('result' in msg || 'error' in msg) return;
+    }
+    if (typeof msg.method !== 'string' || msg.method === '') {
+      // JSON-RPC 2.0 §4.2：坏请求对象即使无 id 或 id 不可辨亦回 -32600（id null——与坏行同形）
+      writeError(
+        msg.id !== undefined ? responseIdOf(msg.id) : null,
+        JSONRPC_INVALID_REQUEST,
+        '坏请求对象（method 必须为非空字符串）',
+      );
+      return;
+    }
+    // 合法 method 但 id 为非标量（对象 / 数组 / 布尔 / 非有限数字）同样属 JSON-RPC 2.0 坏请求对象
+    if (
+      msg.id !== undefined &&
+      msg.id !== null &&
+      typeof msg.id !== 'string' &&
+      !(typeof msg.id === 'number' && Number.isFinite(msg.id))
+    ) {
+      writeError(null, JSONRPC_INVALID_REQUEST, '坏请求对象（id 必须为字符串、有限数字或 null）');
+      return;
+    }
     const id = msg.id;
     const params = (msg.params ?? {}) as Record<string, unknown>;
     const hasId = id !== undefined;
@@ -1062,7 +1144,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectVerbFailure(id, hasId, '会话创建失败', err);
           return;
         }
-        if (hasId) writeResult(id, { sessionId, ...hapiSessionBlocks(sessionId) });
+        if (hasId) writeResult(id, { sessionId, ...sessionModelBlocks(sessionId) });
         return;
       }
       case 'session/prompt': {
@@ -1141,6 +1223,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           rejectParams(id, hasId, 'sessionId 必填');
           return;
         }
+        // cwd 形状校验置形状档（2026-12-03 低级遗漏批乙——#30）：先于 sessionSetupRejection
+        // 与会话状态前置查及重放（零 update 外推）；缺席与 null 受理，不改会话工作区根
+        const cwdRejection = optionalAbsoluteCwdRejection(params);
+        if (cwdRejection !== undefined) {
+          rejectParams(id, hasId, cwdRejection);
+          return;
+        }
         const setupRejection = sessionSetupRejection(params);
         if (setupRejection !== undefined) {
           rejectParams(id, hasId, setupRejection);
@@ -1186,7 +1275,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
           log(`直播订阅挂接失败（重放已外发，结果不变）：${subscribed.code} ${sessionId}`);
         else if (!wire.core.isSubscribed(sessionId))
           log(`直播订阅未挂接（重放已外发，结果不变）：订阅游标被拒或会话不可用 ${sessionId}`);
-        if (hasId) writeResult(id, hapiSessionBlocks(sessionId));
+        if (hasId) writeResult(id, sessionModelBlocks(sessionId));
         return;
       }
       case 'session/resume': {
@@ -1203,6 +1292,13 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         const sessionId = params.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '') {
           rejectParams(id, hasId, 'sessionId 必填');
+          return;
+        }
+        // cwd 形状校验（2026-12-03 低级遗漏批乙——#30）：缺席与 null 受理，在场且非 null
+        // 须为非空绝对路径字符串（形状档先于会话状态前置查）；cwd 仅提示位，不改根
+        const cwdRejection = optionalAbsoluteCwdRejection(params);
+        if (cwdRejection !== undefined) {
+          rejectParams(id, hasId, cwdRejection);
           return;
         }
         // mcpServers 与 session/new·session/load 同拒收形（03 篇 2026-12-02 甲——
@@ -1225,7 +1321,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         // 回执 = 官方 ResumeSessionResponse 形之外的聚合端扩展块（models / configOptions），
         // 不带根级 sessionId（官方类型无此键——2026-12-03 批戊收窄；hapi 取不到即回落
         // 请求里的会话 id）
-        if (hasId) writeResult(id, hapiSessionBlocks(sessionId));
+        if (hasId) writeResult(id, sessionModelBlocks(sessionId));
         return;
       }
       case 'session/list': {
@@ -1282,7 +1378,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       case 'session/set_mode': {
-        // hapi 扩展面——沙箱档轴(与 DSH/Hermes 家族的 set_mode 轴同形)
+        // 聚合端扩展腿——沙箱档轴(与 DSH/Hermes 家族的 set_mode 轴同形)
         if (options.setSandboxMode === undefined) {
           methodNotFound(id, hasId, msg.method, '扩展腿缺席——宿主未注入');
           return;
@@ -1318,7 +1414,7 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       }
       case 'session/set_config_option':
       case 'session/set_model': {
-        // hapi 扩展面——模型轴(set_config_option 须 configId='model';set_model
+        // 聚合端扩展腿——模型轴(set_config_option 须 configId='model';set_model
         // 直收)。两形都落 durable 事件 + 回显 configOptions(set_config_option
         // 官方回执形——schema 强制携带)
         const sessionId = params.sessionId;
@@ -1361,14 +1457,20 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return;
       }
       default:
-        // v1 可选方法族不声明即不受理（session/close、fs/*、terminal/* 等——
-        // 挂账随真实客户端需求另裁；resume·list 等扩展腿在场时在前序 case 受理）
-        methodNotFound(id, hasId, msg.method, 'v1 声明集外');
+        // $/cancel_request 属官方 v1 schema 协议级可选通知（本面未承载，不标「v1 声明集外」——
+        // 2026-12-03 低级遗漏批丁③ #40）；其余 v1 可选方法族不声明即不受理（session/close、
+        // fs/*、terminal/* 等——挂账随真实客户端需求另裁；resume·list 等扩展腿在场时在前序受理）
+        methodNotFound(
+          id,
+          hasId,
+          msg.method,
+          msg.method === '$/cancel_request' ? '协议级可选通知·本面未承载' : 'v1 声明集外',
+        );
         return;
     }
   };
 
-  // —— 行帧解码环（一行一 JSON-RPC——坏行 -32700；通知无 id 不应答）——
+  // —— 行帧解码环（一行一 JSON-RPC——坏行 -32700；坏请求对象 -32600；合法通知无 id 不应答）——
   let buffer = '';
   const onData = (chunk: Buffer): void => {
     buffer += chunk.toString('utf8');
@@ -1379,9 +1481,9 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
       if (line !== '') {
-        let parsed: Parameters<typeof dispatch>[0] | undefined;
+        let parsed: unknown;
         try {
-          parsed = JSON.parse(line) as Parameters<typeof dispatch>[0];
+          parsed = JSON.parse(line);
           dispatch(parsed);
         } catch (err) {
           if (err instanceof SyntaxError) {
@@ -1399,9 +1501,11 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
             // 自己的请求 id——回错误帧会造成协议错位）——两者一律留诊断日志
             const detail = err instanceof Error ? err.message : String(err);
             log(`分派异常（连接存活续答）：${detail}`);
-            const id = parsed?.id;
-            if (typeof parsed?.method === 'string' && id !== undefined) {
-              writeError(id, JSONRPC_INTERNAL_ERROR, `内部错误：${detail}`);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              const record = parsed as { id?: unknown; method?: unknown };
+              if (typeof record.method === 'string' && record.id !== undefined) {
+                writeError(responseIdOf(record.id), JSONRPC_INTERNAL_ERROR, `内部错误：${detail}`);
+              }
             }
           }
         }

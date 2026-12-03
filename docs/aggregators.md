@@ -2,7 +2,7 @@
 
 面向把 berry-agent 当作被驱动 agent 接入的编排器 / 工作台 / 编辑器作者（paseo、hapi、t3 code、Zed 型 ACP 宿主，或自研脚本）。自包含覆盖：发现与探活、无头执行、常驻服务面、审批转发、隔离与密钥边界。安装与日常使用见[使用指南](./usage.md)。
 
-> 状态：`0.1.x`（alpha）。CLI 与 SDK 面已可用且向后兼容承诺按「加法扩展不破坏」执行；`berry acp`（ACP v1 server 包装形态）已落地——聚合器经本文的 run / serve / MCP / ACP 四面接入。
+> 状态：`0.1.x`（alpha）。CLI 与 SDK 面已可用且向后兼容承诺按「加法扩展不破坏——例外以各节迁移注为准」执行；`berry acp`（ACP v1 server 包装形态）已落地——聚合器经本文的 run / serve / MCP / ACP 四面接入。
 
 ## 一、发现与探活
 
@@ -80,7 +80,7 @@ berry mcp                            # stdio MCP server（行帧 JSON-RPC）
 | worktree 承载    | **由聚合器自建**（每会话一 worktree + 专属分支）；berry 会话按 `workspace_root` 锚定（cwd 归一形），多会话多根天然分立，不碰聚合器主检出                            |
 | 密钥自持         | berry 用**自身凭证面**（`~/.berry-agent` 凭证盒 + `BERRY_AGENT_MODEL`/渠道 env）——聚合器**勿注入**模型密钥；berry 不读聚合器的密钥托管                              |
 | 状态机消费       | `heartbeat` 帧（run 态/阶段）+ `agent_end` 终态——协议事件优先，无屏幕抓取需求                                                                                       |
-| 会话续接         | 原生 `sessionId` 直用（`run --session` / `prompt` 携带 / ACP 形 `session/new·prompt`）——聚合器落盘续接零映射                                                        |
+| 会话续接         | 原生 `sessionId` 直用（`run --session` / `prompt` 携带 / ACP 形 `session/new·prompt` 与 `session/load`〔重放续接〕/ `session/resume`〔句柄续接〕）——聚合器落盘续接零映射 |
 | 用量上报         | json 终值 `usage`/`models`（run 形——已结账可用）+ 事件流 `agent_end.usage` 位（serve 形——**预留态**：供源未落恒缺席，聚合器勿依赖；供源兑现另批）——聚合器不发明计量 |
 | durable 崩溃接管 | 会话事件 durable 落库 + `seq`/`after` 重放——daemon 重启后聚合器从断点补齐，无第二套恢复路径                                                                         |
 
@@ -97,32 +97,35 @@ berry acp     # stdio 直连（客户端 spawn 形态——宿主配置里填可
   - `session/new`：`cwd` 必携绝对路径 → berry 会话工作区根（AGENTS.md 发现锚由此而来）；`mcpServers` 非受理形即 -32602 拒收（缺席 / `null` / 空数组之外——v1 有意边界，MCP 客户端配置经 berry 插件面装载，manifest `server` 键声明形见[插件开发指南](./plugin-development.md#manifest)）；未声明能力位的 `systemPrompt`（非 `null`）与 `additionalDirectories`（非空数组或非 `null` 非数组形）同样 -32602 拒收（缺席与 `null` 受理），不静默忽略。
   - `session/prompt`：内容块 text·image·resource_link；晚应答——run 终态到达才回 `stopReason`（`end_turn` / `cancelled` / `max_tokens`）或 `-32603` 错误。**重试中间态不再提前应答**：可重试失败后等待驱动的重试收口信号，重试成功产生的 `session/update` 恒先于 `session/prompt` 应答到达，退避窗内收到 `session/cancel` 回 `{ stopReason: "cancelled" }`；以 `length` 截断收口时回 `{ stopReason: "max_tokens" }` 成功回执（截断不是故障；活体 `length` 不区分输出撞上限与输入截断，一律回 `max_tokens`）。
   - `session/cancel`：通知位 → berry interrupt，终值 `cancelled`（退避窗内叫停同样回 `cancelled`）；带 id 发送时按请求应答：受理 `{}`、缺参 -32602、会话不存在 -32002。
-  - `session/load`：先校验参数（`mcpServers` / `systemPrompt` / `additionalDirectories` 拒收先于重放，被拒时零 `session/update` 外推），通过后将 durable 全量重放为 `session/update` 序——含用户与助手消息、工具调用与结果（带图的用户消息暂只重放文本）。
-  - `session/update`：直播含 `agent_message_chunk` / `agent_thought_chunk`（**增量**，客户端按 `messageId` 追加拼接）/ `tool_call` / `tool_call_update`；`session/load` 重放另含 `user_message_chunk`。
+  - `session/load`：先校验参数（在场且非 `null` 的 `cwd` 须为非空绝对路径、`mcpServers` / `systemPrompt` / `additionalDirectories` 的受理律与 `session/new` 相同——任一不合即 -32602，拒收先于重放，被拒时零 `session/update` 外推；`cwd` 缺席或 `null` 受理），通过后将 durable 全量重放为 `session/update` 序——含用户与助手消息、工具调用与结果（带图的用户消息暂只重放文本）。`load` 不改会话工作区根——根以 `session/new` 创建时为单源，传入的 `cwd` 只是客户端提示位。
+  - `session/update`：直播含 `agent_message_chunk` / `agent_thought_chunk`（**增量**，客户端按 `messageId` 追加拼接）/ `tool_call` / `tool_call_update`；`session/load` 重放另含 `user_message_chunk`。工具进度（`tool_call_update` 的 `content`）：工具发 `{ content: [...] }` 形进度（如 bash 的流式输出预览）时投影为可读的文本 / 图片内容块（超 4096 字符截断并附 `[超长截断]`），其他形态的进度载荷以 JSON 文本块给出。`tool_call` 在工具调用开始时即发 `status: "pending"` 并紧随一条 `status: "in_progress"`——此时可能尚在等待审批（与官方「`pending` = 等待审批、`in_progress` = 执行中」的语义是已知偏离：审批请求本身独立于工具卡呈现，不受影响）。
   - `session/request_permission`：审批双向。ask 外推为 2..N+2 档选项——建议候选集在场时逐条「始终允许」+ 允许本次 + 拒绝（缺席 = 两档；optionId 携索引后缀 `allow-always-N` 供选定索引映射），应答汇入 berry 跨入口审批竞速漏斗。`toolCall`：工具级审批携四键——`toolCallId`（与前序 `tool_call` 等值的核内 call id，供客户端把审批卡挂到工具卡上）、`title`（摘要）、`kind`（前缀启发档）与 `rawInput`（呈现消毒后的参数）；非工具类审批（如升权）只携 `toolCallId`（回落审批 id）与 `title`。**客户端以 JSON-RPC error 拒答按无应答者处理**（与连接断开同语义：审计落 `unavailable / timeout` 源，闸文案「无人应答，fail-closed 拒执行」，不记成用户取消；多连接并发审批时不抢胜撤销其余连接）。
   - 宿主接入示例：Zed（agent 列表自定义 ACP agent：command `berry`，args `["acp"]`）；paseo / hapi 型聚合器（ACP 适配器位同填 `berry acp`）。
   - **hapi 数据目录说明**：hapi 内置的 berry 会话缺省把 `BERRY_AGENT_DATA_DIR` 指到每个 hapi 会话各自的目录（`<hapi home>/berry-data/<会话 id>`），`~/.berry-agent` 的凭证盒 / 默认模型 / 插件配置不随行。自行导出 `BERRY_AGENT_DATA_DIR` 可让 berry 改用自有数据目录（hapi 见环境已有该变量即不再覆写），但 hapi 仍把 MCP 种子写进它自己的那个目录——自有目录里没有 hapi 的 `core:mcp` 行，hapi 的 MCP 工具面在 berry 里缺席；若只为供给模型凭证，另可走渠道环境变量。
-- **聚合端扩展方法**（`berry acp` 恒受理；**hapi 0.36.5 运行时不调用，按聚合端扩展契约调用的客户端可调**。其中 `session/resume` 与 `session/list` 取官方契约形，并在 initialize 声明 `sessionCapabilities.resume` / `list`——按能力位判定的客户端可据此调用；`set_mode`·`set_model`·`set_config_option` 官方面无对应能力位，是否调用由客户端自裁）：
+- **扩展方法**（`berry acp` 恒受理；**hapi 0.36.5 运行时不调用，按官方契约或聚合端扩展契约调用的客户端可调**）：
+  - 官方 ACP v1 方法：`session/resume`、`session/list`（initialize 声明 `sessionCapabilities.resume` / `list`——按能力位判定的客户端可据此调用）、`session/set_mode`、`session/set_config_option`（官方面无对应能力位，是否调用由客户端自裁）。
+  - berry 私有扩展方法：仅 `session/set_model`。**已知偏离**：官方约定私有扩展方法用下划线前缀的方法名并在 `_meta` 中公告，`session/set_model` 未遵循——它是聚合端扩展契约的一部分，改名会破坏既有调用方；迁入官方扩展位待消费端配合另立题。
   - `session/set_model` `{sessionId, modelId}` → `{}`、`session/set_config_option` `{sessionId, configId: "model", value}` → `{configOptions}`：模型轴——切换前过凭证就绪闸，未就绪的模型被拒（见下「错误面」）；`configId` 只有 `model` 一个。
   - `session/set_mode` `{sessionId, modeId}` → `{}`：沙箱档轴——`default` / `accept_edits` → workspace-write，`read_only` → read-only，`dont_ask` → danger；下一工具调用起生效（在飞 run 亦然，并发切换末条胜出）。`modes` 块不外推、`current_mode_update` 通知不发。
-  - `session/resume` `{sessionId, cwd?, mcpServers?}` → `{models?, configOptions?}`：只恢复句柄，不重放历史（与官方 v1 语义一致；回执不带根级 `sessionId`）。**与官方的偏离**：`cwd` 不作改根——会话工作区根以创建时为单源（官方 `cwd` 必携，本面缺席亦受理）；`mcpServers` 非受理形 -32602 拒收——官方要求连接客户端给的 MCP 服务器，本面的 MCP 配置走插件面，与 `session/new` / `session/load` 同一边界（`systemPrompt` / `additionalDirectories` 同拒）；回执根级 `models` 见下「已知偏离」。尚未产生任何事件的新会话跨进程不可续接（会话行随首事件落库）。按 hapi 0.36.5 取证：hapi 的 berry 适配路以 `session/load` 续接、不读这两个能力位——声明与否对它没有变化。
+  - `session/resume` `{sessionId, cwd?, mcpServers?}` → `{models, configOptions}`：只恢复句柄，不重放历史（与官方 v1 语义一致；回执不带根级 `sessionId`）。**与官方的偏离**：`cwd` 不作改根——会话工作区根以创建时为单源（官方 `cwd` 必携，本面缺席或 `null` 亦受理；在场时须为非空绝对路径，否则 -32602）；`mcpServers` 非受理形 -32602 拒收——官方要求连接客户端给的 MCP 服务器，本面的 MCP 配置走插件面，与 `session/new` / `session/load` 同一边界（`systemPrompt` / `additionalDirectories` 同拒）；回执根级 `models` 见下「已知偏离」。尚未产生任何事件的新会话跨进程不可续接（会话行随首事件落库）。按 hapi 0.36.5 取证：hapi 的 berry 适配路以 `session/load` 续接、不读这两个能力位——声明与否对它没有变化。
   - `session/list` `{cwd?, cursor?}` → `{sessions: [{sessionId, cwd, title?, updatedAt}], nextCursor?}`：库面在册会话，`updated_at` 倒序，键集分页、每页至多 100 行——尚有后页携 `nextCursor`（原样回传续页），末页缺席。`cwd` 按会话工作目录过滤（须为绝对路径；缺席或 `null` = 不过滤）：**请求的 cwd 先做与创建会话时相同的归一**（git 仓库内任意子目录与各 worktree 归并到主仓库根；非 git 目录取字面路径），再与会话根比对。由此：
     - 同一仓库各 worktree、各子目录的会话在清单里同根、互相可见；
     - 行的 `cwd` 是归一后的根，可能不等于创建会话时传入的 cwd；
     - submodule 会话经其工作目录可过滤到，以其行 `cwd` 回作过滤位则不可达；非 git 目录按字面精确匹配——子目录会话对父目录过滤不可见，符号链接别名、`/tmp` 与 `/private/tmp` 一类拼写差视为不同目录；先建会话后才 `git init` 的会话，根仍是建会话时的字面路径，以未归一字面路径为根的存量会话同理（带过滤时匹配不到，无过滤时在列）；
     - 无自有根的会话（web UI 会话、导入会话）的 `cwd` 报 berry 进程的工作区锚——即它在本进程续接时实际使用的目录，因此该值随 berry 进程的工作目录而异；带 `cwd` 过滤时不出现；
     - 归档会话在列；子代理子会话、触发器发起的无头会话与普通对话一并列出；尚未产生任何事件且未改名的新会话不在列；翻页期间被更新或新建的会话不会出现在本轮后页。`title` 已净化（空值缺席），`updatedAt` 为 ISO 8601。
-  - `session/new` / `session/load` / `session/resume` 的应答在模型目录可用时携 `models {availableModels: [{modelId, name}], currentModelId}` 与 `configOptions`——`availableModels` 只含凭证就绪的模型，`currentModelId` 照实回显。**已知偏离**：官方规范禁止在规范类型根级新增自定义字段，回执根级的 `models` 是有意保留的聚合端扩展契约（服务按该契约调用的客户端；hapi 0.36.5 运行时不消费，撤除会破坏契约，严格解码的官方客户端可能拒收，迁入 `_meta` 另立题）。
+  - `session/new` / `session/load` / `session/resume` 的应答恒携 `models {availableModels: [{modelId, name}], currentModelId}` 与 `configOptions`——`availableModels` 只含凭证就绪的模型（没有就绪模型时为空数组，`configOptions` 里 `model` 选项的 `options` 同为空数组），`currentModelId` 照实回显。**已知偏离**：官方规范禁止在规范类型根级新增自定义字段，回执根级的 `models` 是有意保留的聚合端扩展契约（服务按该契约调用的客户端；hapi 0.36.5 运行时不消费，撤除会破坏契约，严格解码的官方客户端可能拒收，迁入 `_meta` 另立题）。
 - **错误面**（码位取自 ACP v1 官方 Errors 表；客户端的机器判定靠 `error.code` 与 `error.data.code`，不要解析 message）：
   - 会话不存在：`-32002` + `data: { sessionId, code: "SESSION_NOT_FOUND" }`——`session/prompt` / `session/load` / `session/resume` / `session/set_mode` / `session/set_model` / `session/set_config_option` 同码同形；`session/cancel` 带 id 的请求形同码同形。
-  - 会话已关闭（进程内已收口）：`-32002` + `data: { sessionId, code: "SESSION_CLOSED" }`——`session/prompt` 与 `resume` / `set_mode` / `set_model` / `set_config_option` 拒收；`session/load` 读史放行（历史照常重放）。
-  - 请求侧坏参：`-32602`——缺参、`modeId` 不在四词内、`cwd` 非绝对路径、`mcpServers` 非受理形（缺席 / `null` / 空数组受理，其余一律拒）、`systemPrompt` 非 `null`、`additionalDirectories` 非空数组或非 `null` 非数组形、`session/list` 的游标不可解码、请求的 `cwd` 无法解析为工作区根。模型轴另有两码带 `data.code`：`LLM_MODEL_SPEC_INVALID`（模型标识语法错）、`LLM_CREDENTIAL_UNCONFIGURED`（凭证未就绪）。
-  - agent 侧失败：`-32603`，berry 注册码带 `data.code`；面内部错误同码、不带 `data.code`。（run 以 `length` 截断收口不走错误应答，回 `{ stopReason: "max_tokens" }`。）
-  - `initialize` 之前的请求 `-32600`；未承载的方法 `-32601`（消息以 `Method not found` 开头）。
-  - 所有错误应答之后连接存活；无 id 的通知不应答。
+  - 会话已关闭（防御档——独立运行的 `berry acp` 进程在会话收口的同一步内摘除登记，正常观察不到该码；嵌入宿主自行收口驱动时可能出现）：`-32002` + `data: { sessionId, code: "SESSION_CLOSED" }`——`session/prompt` 与 `resume` / `set_mode` / `set_model` / `set_config_option` 拒收；`session/load` 读史放行（历史照常重放）。
+  - 请求侧坏参：`-32602`——缺参、`modeId` 不在四词内、`cwd` 非绝对路径（`session/new` 必携；`session/load` / `session/resume` 在场时同校验）、`mcpServers` 非受理形（缺席 / `null` / 空数组受理，其余一律拒）、`systemPrompt` 非 `null`、`additionalDirectories` 非空数组或非 `null` 非数组形、`session/list` 的游标不可解码、请求的 `cwd` 无法解析为工作区根。模型轴另有两码带 `data.code`：`LLM_MODEL_SPEC_INVALID`（模型标识语法错）、`LLM_CREDENTIAL_UNCONFIGURED`（凭证未就绪）。
+  - agent 侧失败：`-32603`，berry 注册码带 `data.code`；run 失败（消息以「run 失败：」起头）与面内部错误同码、不带 `data.code`。（run 以 `length` 截断收口不走错误应答，回 `{ stopReason: "max_tokens" }`。）
+  - 坏请求对象与 `initialize` 之前的请求 `-32600`——非 JSON 对象的帧、缺非空字符串 `method` 的对象、`id` 为对象 / 数组 / 布尔的请求一律按坏请求对象回错（`id` 为字符串、数字或 `null` 时原样回显，否则回 `id: null`；消息以「坏请求对象」起头）；未承载的方法 `-32601`（消息以 `Method not found` 开头）。
+  - 所有错误应答之后连接存活；合法通知（无 id、`method` 为非空字符串）不应答；对 `session/request_permission` 的迟到应答静默忽略。
   - 迁移注（`0.1.1-alpha.10` 及更早的 `berry acp`，`data.code` 位不变）：会话不存在与业务错原报 `-32000`、未初始化原报 `-32002`——按码分支的客户端请改读现行码位；未承载方法的 `-32601` 消息原为中文件名，现为 `Method not found: <方法名>`——按消息文本判回退的客户端（如 hapi 通用 ACP 适配路对 `set_mode` / `set_config_option` / `set_model` 的回退判定）此前会被判成硬失败。
   - 迁移注（续接与直播数据面勘正）：① **续接后首问不再失败**——`berry acp` 与 `berry mcp` 未携幂等键的 prompt 现每次铸随机唯一键（原按连接计数 `acp-N` / `mcp-N`，换进程或第二条连接续接会话后的首问必撞旧键：内容不同一律报 `SDK_MESSAGE_CONFLICT`；内容相同——`berry acp` 悬挂、被该会话随后任一 run 的终态伪收口成 `end_turn`，`berry mcp` 立即回 `duplicate: true` 但不跑模型）；② **流式 chunk 现为增量**——`agent_message_chunk` / `agent_thought_chunk` 只含自上一帧以来新增的部分（原每条是整段累计快照，追加型客户端会拼出重复前缀）；③ **`session/load` 重放含工具调用与结果**（原丢整个工具族）；④ 一条连接上多会话并发流式时，各会话的 `messageId` 不再串用。
   - 迁移注（审批与受理边界勘正）：① **未声明能力位的参数由静默忽略变为 `-32602`**——`session/new` / `load` / `resume` 携非 `null` 的 `systemPrompt` 或非空 / 非数组形的 `additionalDirectories` 现按 `-32602` 拒收（原静默成功、参数未生效）；② **输出撞上限由 `-32603` 变为 `{ stopReason: "max_tokens" }`**；③ **`session/resume` 回执撤除根级 `sessionId`**（官方类型无此键，客户端应沿用请求中的 `sessionId`）；④ **`session/request_permission` 的 `toolCall` 改读工具级明细**——工具级审批的 `toolCallId` 现等于前序 `tool_call` 的 `toolCallId` 并携 `kind` 与 `rawInput`（原填审批 id）；⑤ **客户端以 JSON-RPC error 拒答审批由折为用户取消变为无应答者**（`unavailable / timeout` 源）；⑥ **可重试失败期间不再提前回 `-32603`**，等驱动重试收口信号，退避窗内 `session/cancel` 回 `{ stopReason: "cancelled" }`。
+  - 迁移注（低级遗漏清偿）：① **`session/load` / `session/resume` 的 `cwd` 在场时须为非空绝对路径**——相对路径或非字符串由放行变为 `-32602`（缺席与 `null` 仍受理，不改会话工作区根）；② **JSON-RPC 坏请求对象由静默忽略变为 `-32600`**——非对象帧、缺非空字符串 `method` 的对象、`id` 为对象 / 数组 / 布尔的请求（含此前被静默吞掉的 `null` 行）；合法通知与合法请求不受影响；③ **工具进度 `{ content: [...] }` 形载荷由转义 JSON 串变为可读内容块**——`tool_call_update.content` 里不再是 `{"content":[{"type":"text",…}]}` 形的 JSON 文本；④ 另补 alpha.10 → 本版余下三项线面变化：第二个 `berry acp` 进程不再被拒启而是代理入首实例（多连接复用）；`initialize` 的 `agentCapabilities` 增 `sessionCapabilities`；带 id 的 `session/cancel` 由无应答变为应答 `{}`。
 - **多连接复用**：首 `berry acp` 持数据目录锁后顺带监听 `<数据目录>/acp.sock`——每 socket 连接独立 face（多连接入同一进程内多 face 承载）；后到 spawn 撞 `HOST_DATA_DIR_BUSY` 时自动纯字节代理 stdio↔socket（零装配零协议解析——聚合端「每会话一 spawn」拓扑免改）；进程退场条件 = **全部连接退场**（非仅 stdio EOF）——单活跃不变式不动，不放宽单活跃律。单连接输出流坏死（写向 EPIPE）与读侧坏死同档：只收场该连接，其余连接续活、不留 `crash.log`；撞锁代理输出流坏死同退 1 不崩。锁持有者非 ACP 形态（TUI/serve 等）时无 socket 可接，后到 `berry acp` 回落既有 fail-loud 拒启（诚实拒入不静默）。
 - **写出背压**：对端不收导致 `write` 返回 `false` 时，ACP 面暂停直写、将后续已序列化 JSON-RPC 行排入先入先出队列并在 `drain` 后按序冲刷；每段连续塞写期各自自首次塞写起计时逾 5s（不经 CLI / 环境变量调参，守零旗标律）`drain` 仍缺席即判传输面坏死，仅收场该连接并退 1，其余连接不受涉；收口即清队列、撤 `drain` 监听与超时表。与 `berry serve` 的线协议背压分立：ACP 面不丢协议帧，恒塞即判死。
 - **进程退出码**：
@@ -133,4 +136,4 @@ berry acp     # stdio 直连（客户端 spawn 形态——宿主配置里填可
 
 ---
 
-维护注：本文与代码同步维护（承诺面 = `berry --help` / `docs/usage.md` 单源核对）；面语义真源：run 族 `src/host/run-entry.ts`、serve/SDK 面 `plugins/sdk/`、MCP 面 `plugins/sdk/mcp.ts`。
+维护注：本文与代码同步维护（承诺面 = `berry --help` / `docs/usage.md` 单源核对）；面语义真源：run 族 `src/host/run-entry.ts`、serve/SDK 面 `plugins/sdk/`、MCP 面 `plugins/sdk/mcp.ts`、ACP 面 `plugins/sdk/acp.ts` 与 `src/host/acp-entry.ts`。
