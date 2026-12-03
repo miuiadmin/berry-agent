@@ -920,6 +920,100 @@ describe('逐条提交回执锚 onPromptSettled（03 §10.6 2026-12-03 挂账清
       await rt.shutdown().catch(() => {});
     }
   });
+
+  it('withdrawQueuedPrompt 与 interruptSession 严格三步序（03 §10.6 2026-12-04 彻底收官批乙①②）', async () => {
+    const rt: HostRuntime = createHostRuntime({ memory: true });
+    try {
+      // (a) 微任务在途撤回：命中 pendingMicrotasks → 跳过 stack.submitText、零回执；二次撤回委派 stack
+      let submitCalls = 0;
+      const stackWithdrawCalls: Array<[string, string]> = [];
+      const settledInfos: Array<{ sessionId: string; messageId: string; preSettled?: string }> = [];
+      const interruptedSessions: string[] = [];
+      const stubStack = {
+        ...stubStackOf(() => {
+          submitCalls += 1;
+          return Promise.resolve({ status: 'completed' });
+        }),
+        interrupt: () => {},
+        withdrawQueuedPrompt: (sid: string, mid: string) => {
+          stackWithdrawCalls.push([sid, mid]);
+          return false;
+        },
+      } as unknown as ConversationStack;
+      const bridge = createServeBridge(stubStack, rt, {
+        cwd: process.cwd(),
+        onPromptSettled: (info) =>
+          settledInfos.push({ sessionId: info.sessionId, messageId: info.messageId, preSettled: info.preSettled }),
+        onSessionInterrupted: (sid) => interruptedSessions.push(sid),
+      });
+      bridge.submitPrompt({ content: '撤我', messageId: 'micro-1', sessionId: 's-a' });
+      expect(bridge.withdrawQueuedPrompt('s-a', 'micro-1')).toBe(true); // 微任务在途命中
+      expect(bridge.withdrawQueuedPrompt('s-a', 'micro-1')).toBe(false); // 已删键，委派 stack 返 false
+      expect(stackWithdrawCalls).toEqual([['s-a', 'micro-1']]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(submitCalls).toBe(0); // 微任务跳过 submitText
+      expect(settledInfos).toEqual([]); // 直接撤回不重复发回执
+
+      // (b) interruptSession 严格三步序：(1) 先 stack.interrupt → (2) 作废同会话 pendingMicrotasks
+      //     同步扇出 preSettled:'aborted'（不碰他会话）→ (3) onSessionInterrupted
+      const order: string[] = [];
+      let seenDuringInterrupt = false;
+      const orderedStack = {
+        ...stubStackOf((sid) => {
+          order.push(`submit:${sid}`);
+          return Promise.resolve({ status: 'completed' });
+        }),
+        interrupt: (sid: string) => {
+          order.push(`interrupt:${sid}`);
+          // (1) 执行期 pendingMicrotasks 尚未被删——若此处有同步探查仍可命中（Major-1）
+          seenDuringInterrupt = orderedBridge.withdrawQueuedPrompt(sid, 'micro-sync-probe');
+        },
+        withdrawQueuedPrompt: () => false,
+      } as unknown as ConversationStack;
+      const orderedBridge = createServeBridge(orderedStack, rt, {
+        cwd: process.cwd(),
+        onPromptSettled: (info) =>
+          order.push(`settled:${info.sessionId}:${info.messageId}:${info.preSettled ?? 'run'}`),
+        onSessionInterrupted: (sid) => order.push(`onInterrupted:${sid}`),
+      });
+      orderedBridge.submitPrompt({ content: '探针', messageId: 'micro-sync-probe', sessionId: 's-1' });
+      orderedBridge.submitPrompt({ content: '同会', messageId: 'micro-s1', sessionId: 's-1' });
+      orderedBridge.submitPrompt({ content: '他会', messageId: 'micro-s2', sessionId: 's-2' });
+      orderedBridge.interruptSession('s-1');
+      expect(seenDuringInterrupt).toBe(true); // 证明 (1) 先于 (2) 删键
+      expect(order).toEqual(['interrupt:s-1', 'settled:s-1:micro-s1:aborted', 'onInterrupted:s-1']);
+      await new Promise((resolve) => setImmediate(resolve));
+      // s-2 的微任务未被 s-1 中断波及，正常执行 submitText；s-1 两条均跳过
+      expect(order.filter((e) => e.startsWith('submit:'))).toEqual(['submit:s-2']);
+
+      // (c) stack.interrupt 同步抛错时直接上抛，不误删 pendingMicrotasks、不发 onSessionInterrupted（Major-1）
+      let submittedAfterThrow = 0;
+      const throwingStack = {
+        ...stubStackOf(() => {
+          submittedAfterThrow += 1;
+          return Promise.resolve({ status: 'completed' });
+        }),
+        interrupt: () => {
+          throw new Error('interrupt boom');
+        },
+        withdrawQueuedPrompt: () => false,
+      } as unknown as ConversationStack;
+      const afterThrowEvents: string[] = [];
+      const throwingBridge = createServeBridge(throwingStack, rt, {
+        cwd: process.cwd(),
+        onPromptSettled: (info) => afterThrowEvents.push(`settled:${info.messageId}:${info.preSettled ?? 'run'}`),
+        onSessionInterrupted: (sid) => afterThrowEvents.push(`interrupted:${sid}`),
+      });
+      throwingBridge.submitPrompt({ content: '不应被误删', messageId: 'micro-keep', sessionId: 's-err' });
+      expect(() => throwingBridge.interruptSession('s-err')).toThrow('interrupt boom');
+      expect(afterThrowEvents).toEqual([]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(submittedAfterThrow).toBe(1); // 未被误删，照常进入 submitText 不悬挂
+      expect(afterThrowEvents).toEqual(['settled:micro-keep:run']);
+    } finally {
+      await rt.shutdown().catch(() => {});
+    }
+  });
 });
 
 describe('submitPrompt 携图受理（03 §10.4 ① serve 线同批——受理链前置 + durable 引用形落账 + 重建键恒等）', () => {

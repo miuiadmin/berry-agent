@@ -106,6 +106,12 @@ export function fanOutPromptSettled(
       }
     }
   };
+  // 同步预结算通道（03 §10.6 2026-12-04 彻底收官批乙②）：interruptSession 作废微任务提交时
+  // 同步扇出 aborted，不经额外微任务（消除跨连接 idle 微任务窗与 agent_end(aborted) 竞态）
+  if (info.preSettled !== undefined) {
+    notify({ status: info.preSettled });
+    return;
+  }
   const run = info.run;
   if (run === undefined) {
     notify({ status: 'error', message: '提交前会话已收口' });
@@ -115,6 +121,25 @@ export function fanOutPromptSettled(
     (result) => notify({ status: result.status }),
     (err: unknown) => notify({ status: 'error', message: err instanceof Error ? err.message : String(err) }),
   );
+}
+
+/**
+ * 会话中断协同撤回扇出纯函数（03 §10.6 2026-12-04 彻底收官批乙②）：
+ * `createServeBridge.interruptSession` 尾步调用，逐监听 `try/catch` 隔离通知全部活体 face，
+ * 各 face 仅扫描自身未消费挂起桶调 `withdrawQueuedPrompt` 并即时以 `cancelled` 收口。
+ */
+export function fanOutSessionInterrupted(
+  listeners: Iterable<(sessionId: string) => void>,
+  sessionId: string,
+  warn: (message: string) => void,
+): void {
+  for (const listener of listeners) {
+    try {
+      listener(sessionId);
+    } catch (err) {
+      warn(`会话中断广播监听异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 /**
@@ -180,9 +205,12 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     // subscribePromptSettled 监听（各 face 只按自身挂起桶内精确 messageId 命中——铸它的 face
     // 才有同键条目，扇出全 face 不串台）。折算三分支与监听隔离见 fanOutPromptSettled
     const promptSettledListeners = new Set<(settled: PromptSettled) => void>();
+    const sessionInterruptedListeners = new Set<(sessionId: string) => void>();
     const bridge = createServeBridge(stack, runtime, {
       cwd: fallbackCwd,
       onPromptSettled: (info) => fanOutPromptSettled(promptSettledListeners, info, (message) => logger.warn(message)),
+      onSessionInterrupted: (sessionId) =>
+        fanOutSessionInterrupted(sessionInterruptedListeners, sessionId, (message) => logger.warn(message)),
     });
     const log = (message: string) => logger.warn(message);
     const serverInfo = { name: 'berry-agent', version: options.version ?? '0.0.0-unknown' }; // 对外声明值位
@@ -203,6 +231,12 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
       subscribePromptSettled: (listener) => {
         promptSettledListeners.add(listener);
         return () => promptSettledListeners.delete(listener);
+      },
+      // 按幂等键撤回排队 / 等位 / 微任务在途输入（03 §10.6 2026-12-04 彻底收官批乙①②）
+      withdrawQueuedPrompt: (sessionId, messageId) => bridge.withdrawQueuedPrompt(sessionId, messageId),
+      subscribeSessionInterrupted: (listener) => {
+        sessionInterruptedListeners.add(listener);
+        return () => sessionInterruptedListeners.delete(listener);
       },
       // 附件库只读读腿（03 §10.6 2026-12-03 挂账清零批甲——session/load 重放 image-ref 再水化；
       // memory 形无附件库诚实缺席，面降级为「[图片附件不可用]」占位）

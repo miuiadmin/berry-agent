@@ -22,10 +22,17 @@ import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import type { SubmitResult } from '../conversation/index.js';
 import type { PromptSettled } from '../../plugins/sdk/index.js';
-import { runAcpEntry, fanOutPromptSettled } from './acp-entry.js';
+import { runAcpEntry, fanOutPromptSettled, fanOutSessionInterrupted } from './acp-entry.js';
 import { runMcpEntry } from './mcp-entry.js';
 import { acpSocketPath } from './acp-share.js';
 import { createHostRuntime, HOST_MIGRATION_TAIL, type HostRuntime } from './runtime.js';
+
+/** ACP 扩展反域名命名空间常量（测试夹具侧字面，对齐 03 §10.6 2026-12-04 彻底收官批甲） */
+const EXT_PREFIX = 'io.github.miuiadmin.berry-agent';
+const EXT_MODELS_KEY = `${EXT_PREFIX}/models`;
+const EXT_CONFIG_OPTIONS_KEY = `${EXT_PREFIX}/configOptions`;
+const EXT_SET_MODEL_CAP_KEY = `${EXT_PREFIX}/set_model`;
+const EXT_SET_MODEL_METHOD = `_${EXT_PREFIX}/set_model`;
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -670,6 +677,39 @@ describe('逐条提交回执扇出 fanOutPromptSettled（03 §10.6 2026-12-03 �
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('乙（2026-12-04）·fanOutPromptSettled 同步 preSettled 分支与 fanOutSessionInterrupted 逐监听隔离', () => {
+    const settledSeen: PromptSettled[] = [];
+    const warns: string[] = [];
+    // preSettled 同步扇出（无需 await nextTick）且单监听抛错隔离
+    fanOutPromptSettled(
+      [
+        () => {
+          throw new Error('sync boom');
+        },
+        (s) => settledSeen.push(s),
+      ],
+      { sessionId: 's-pre', messageId: 'acp-pre', run: undefined, preSettled: 'aborted' },
+      (line) => warns.push(line),
+    );
+    expect(settledSeen).toEqual([{ sessionId: 's-pre', messageId: 'acp-pre', status: 'aborted' }]);
+    expect(warns).toEqual(['逐条提交回执监听异常（已隔离）：sync boom']);
+
+    const interruptedSeen: string[] = [];
+    const intWarns: string[] = [];
+    fanOutSessionInterrupted(
+      [
+        () => {
+          throw new Error('int boom');
+        },
+        (sid) => interruptedSeen.push(sid),
+      ],
+      's-int',
+      (line) => intWarns.push(line),
+    );
+    expect(interruptedSeen).toEqual(['s-int']);
+    expect(intWarns).toEqual(['会话中断广播监听异常（已隔离）：int boom']);
+  });
 });
 
 describe('ACP 入口·续接与直播数据面（真组合根——03 §10.6 2026-12-02 码面勘正批）', () => {
@@ -856,7 +896,11 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
   ws: string;
   dataDir: string;
   sessionId: string;
-  blocks: { models: { currentModelId: string; availableModels: Array<{ modelId: string }> } };
+  blocks: {
+    configOptions: Array<{ id: string; currentValue: string; options: Array<{ value: string; name: string }> }>;
+    _meta: Record<string, unknown>;
+    modelsMeta: { currentModelId: string; availableModels: Array<{ modelId: string }> };
+  };
 }> {
   const faux = fauxProvider({ provider: 'faux-acp', models: [{ id: 'm1' }, { id: 'm2' }] });
   const bare = fauxProvider({ provider: 'faux-bare', models: [{ id: 'x1' }] });
@@ -876,11 +920,25 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
   });
   await rpcAsk(input, out, 'initialize', { protocolVersion: 1 });
   const created = await rpcAsk(input, out, 'session/new', { cwd: ws, mcpServers: [] });
-  const blocks = created.result as {
+  const raw = created.result as {
     sessionId: string;
-    models: { currentModelId: string; availableModels: Array<{ modelId: string }> };
+    configOptions: Array<{ id: string; currentValue: string; options: Array<{ value: string; name: string }> }>;
+    _meta: Record<string, unknown>;
   };
-  return { input, out, entry, ws, dataDir, sessionId: blocks.sessionId, blocks };
+  expect(Object.hasOwn(raw, 'models')).toBe(false); // 根级无自定义 models（2026-12-04 彻底收官批甲①）
+  const modelsMeta = raw._meta[EXT_MODELS_KEY] as {
+    currentModelId: string;
+    availableModels: Array<{ modelId: string }>;
+  };
+  return {
+    input,
+    out,
+    entry,
+    ws,
+    dataDir,
+    sessionId: raw.sessionId,
+    blocks: { configOptions: raw.configOptions, _meta: raw._meta, modelsMeta },
+  };
 }
 
 /** JSON-RPC 错误腿投影（应答帧 error 位——data.code 为客户端机器判定位） */
@@ -911,23 +969,23 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
   it('无凭证 spec 拒收：-32602 + 注册码入消息与 data.code；拒收不落账；连接存活续设就绪档', async () => {
     const { input, out, entry, dataDir, sessionId, blocks } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
     try {
-      // 凭证就绪过滤宇宙第四消费位（models 块）：faux-acp 两模型在列、faux-bare
-      // 零凭证全滤除；currentModelId 不过滤照实回显
-      const ids = blocks.models.availableModels.map((row) => row.modelId);
+      // 凭证就绪过滤宇宙第四消费位（configOptions 与 _meta 模型镜像）：faux-acp 两模型在列、
+      // faux-bare 零凭证全滤除；currentModelId 不过滤照实回显
+      const ids = blocks.modelsMeta.availableModels.map((row) => row.modelId);
       expect(ids).toContain('faux-acp/m1');
       expect(ids).toContain('faux-acp/m2');
       expect(ids.some((id) => id.startsWith('faux-bare/'))).toBe(false);
-      expect(blocks.models.currentModelId).toBe('faux-acp/m1');
+      expect(blocks.modelsMeta.currentModelId).toBe('faux-acp/m1');
 
       // 语法良形、渠道目录在册、凭证双缺席 → 注册码折 -32602（连接存活——非传输面坏死）
-      const rejected = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'faux-bare/x1' }));
+      const rejected = errorOf(await rpcAsk(input, out, EXT_SET_MODEL_METHOD, { sessionId, modelId: 'faux-bare/x1' }));
       expect(rejected?.code).toBe(-32602);
       expect(rejected?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
       expect(rejected?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
 
       // 原型链 provider 名（toString/m1、constructor/m1）同样走未就绪 -32602（收官复审扫尾批①：
       // 修前 PROVIDER_API_KEY_ENV_SPECIALS[provider] 查出函数抛 TypeError，错报成 -32603 无 data.code）
-      const protoModel = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'toString/m1' }));
+      const protoModel = errorOf(await rpcAsk(input, out, EXT_SET_MODEL_METHOD, { sessionId, modelId: 'toString/m1' }));
       expect(protoModel?.code).toBe(-32602);
       expect(protoModel?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
       const protoConfig = errorOf(
@@ -942,9 +1000,9 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
 
       // 拒收不落账：resume 读口回读 currentModelId 仍为原档（闸先于 setSessionModel）
       const reread = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
-        models: { currentModelId: string };
+        _meta: Record<string, { currentModelId: string }>;
       };
-      expect(reread.models.currentModelId).toBe('faux-acp/m1');
+      expect(reread._meta[EXT_MODELS_KEY]?.currentModelId).toBe('faux-acp/m1');
 
       // 连接存活证：拒收后同连接续设就绪模型——回执换档成功
       const switched = (
@@ -970,8 +1028,8 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     const { input, entry, blocks } = await bootGateRig({ env: {} });
     try {
       // 空集态照实（不做兜底注入）：列表空 + 当前档仍诚实呈现（缺席于列合法）
-      expect(blocks.models.availableModels).toEqual([]);
-      expect(blocks.models.currentModelId).toBe('faux-acp/m1');
+      expect(blocks.modelsMeta.availableModels).toEqual([]);
+      expect(blocks.modelsMeta.currentModelId).toBe('faux-acp/m1');
 
       input.end();
       await expect(entry).resolves.toBe(0);
@@ -985,7 +1043,7 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     const { input, out, entry, sessionId } = await bootGateRig({ env: {} });
     try {
       // 全渠道未就绪下送坏形 spec——报语法码而非凭证码（07 ux-4 批注②校验序）
-      const bad = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'no-slash' }));
+      const bad = errorOf(await rpcAsk(input, out, EXT_SET_MODEL_METHOD, { sessionId, modelId: 'no-slash' }));
       expect(bad?.code).toBe(-32602);
       expect(bad?.message).toContain('LLM_MODEL_SPEC_INVALID');
       expect(bad?.data?.code).toBe('LLM_MODEL_SPEC_INVALID');
@@ -1004,7 +1062,9 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     try {
       // 就绪判据只认 provider 段凭证面——模型段不在目录不构成拒收（闸不查目录；
       // 生效面另有悬空回落栈基线的既有读侧律，不属本闸射程，此处锁「照收且落账」）
-      const accepted = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'faux-acp/ghost' }));
+      const accepted = errorOf(
+        await rpcAsk(input, out, EXT_SET_MODEL_METHOD, { sessionId, modelId: 'faux-acp/ghost' }),
+      );
       expect(accepted).toBeUndefined();
 
       // 连接存活：续设目录内就绪档照常回执
@@ -1031,7 +1091,7 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
     const { input, out, entry } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
     try {
       const viaSetModel = errorOf(
-        await rpcAsk(input, out, 'session/set_model', { sessionId: 'no-such', modelId: 'faux-acp/m2' }),
+        await rpcAsk(input, out, EXT_SET_MODEL_METHOD, { sessionId: 'no-such', modelId: 'faux-acp/m2' }),
       );
       expect(viaSetModel?.code).toBe(-32002);
       expect(viaSetModel?.data).toEqual({ sessionId: 'no-such', code: 'SESSION_NOT_FOUND' });
@@ -1134,7 +1194,7 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
       const expects = [
         ['session/resume', { sessionId: 'no-such' }],
         ['session/set_mode', { sessionId: 'no-such', modeId: 'read_only' }],
-        ['session/set_model', { sessionId: 'no-such', modelId: 'faux-acp/m2' }],
+        [EXT_SET_MODEL_METHOD, { sessionId: 'no-such', modelId: 'faux-acp/m2' }],
         ['session/set_config_option', { sessionId: 'no-such', configId: 'model', value: 'faux-acp/m2' }],
         ['session/prompt', { sessionId: 'no-such', prompt: [{ type: 'text', text: 'q' }] }],
         ['session/load', { sessionId: 'no-such', cwd: ws, mcpServers: [] }],
@@ -1167,10 +1227,13 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
       }
       const resumed = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
         sessionId?: string;
-        models: unknown;
+        configOptions: unknown;
+        _meta: Record<string, unknown>;
       };
       expect(resumed.sessionId).toBeUndefined(); // 官方 ResumeSessionResponse 无此键（2026-12-03 批戊）
-      expect(resumed.models).toEqual(blocks.models);
+      expect(Object.hasOwn(resumed, 'models')).toBe(false); // 根级 models 撤除（2026-12-04 甲①）
+      expect(resumed._meta[EXT_MODELS_KEY]).toEqual(blocks.modelsMeta);
+      expect(resumed.configOptions).toEqual(blocks.configOptions);
 
       input.end();
       await expect(entry).resolves.toBe(0);
@@ -2290,12 +2353,16 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       expect(resumed.error).toBeUndefined();
       const resumedBody = resumed.result as {
         sessionId?: string;
-        models?: { currentModelId: string; availableModels: Array<{ modelId: string }> };
         configOptions?: Array<{ id: string; currentValue: string }>;
+        _meta?: Record<string, { currentModelId: string; availableModels: Array<{ modelId: string }> }>;
       };
       expect(resumedBody.sessionId).toBeUndefined();
-      expect(resumedBody.models?.currentModelId).toBe('faux-cross/m1');
-      expect(resumedBody.models?.availableModels.map((m) => m.modelId)).toEqual(['faux-cross/m1', 'faux-cross/m2']);
+      expect(Object.hasOwn(resumedBody, 'models')).toBe(false);
+      expect(resumedBody._meta?.[EXT_MODELS_KEY]?.currentModelId).toBe('faux-cross/m1');
+      expect(resumedBody._meta?.[EXT_MODELS_KEY]?.availableModels.map((m) => m.modelId)).toEqual([
+        'faux-cross/m1',
+        'faux-cross/m2',
+      ]);
       expect(resumedBody.configOptions?.[0]).toMatchObject({ id: 'model', currentValue: 'faux-cross/m1' });
       // resume 确把会话开进活体表（恢复句柄）：sResume 的回库装载恰 1 次、来自 manager.open。
       // 紧接着二调——manager.open 对在册会话幂等、sessionModelOf 读活体，合计仍 1 次；
@@ -2310,8 +2377,8 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       expect(modeResp.error).toBeUndefined();
       expect(modeResp.result).toEqual({});
 
-      // 3) sModel 冷态首调 session/set_model → 直走 ?? manager.open 回落 + 凭证就绪闸放行
-      const modelResp = await rpcAsk(e2.input, e2.out, 'session/set_model', {
+      // 3) sModel 冷态首调反域名下划线 set_model → 直走 ?? manager.open 回落 + 凭证就绪闸放行
+      const modelResp = await rpcAsk(e2.input, e2.out, EXT_SET_MODEL_METHOD, {
         sessionId: sModel,
         modelId: 'faux-cross/m2',
       });
@@ -2337,11 +2404,15 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       const loaded = await rpcAsk(e3.input, e3.out, 'session/load', { sessionId: sModel, cwd: ws, mcpServers: [] });
       expect(loaded.error).toBeUndefined();
       const loadBody = loaded.result as {
-        models?: { currentModelId: string; availableModels: Array<{ modelId: string }> };
         configOptions?: Array<{ id: string; currentValue: string }>;
+        _meta?: Record<string, { currentModelId: string; availableModels: Array<{ modelId: string }> }>;
       };
-      expect(loadBody.models?.currentModelId).toBe('faux-cross/m2');
-      expect(loadBody.models?.availableModels.map((m) => m.modelId)).toEqual(['faux-cross/m1', 'faux-cross/m2']);
+      expect(Object.hasOwn(loadBody, 'models')).toBe(false);
+      expect(loadBody._meta?.[EXT_MODELS_KEY]?.currentModelId).toBe('faux-cross/m2');
+      expect(loadBody._meta?.[EXT_MODELS_KEY]?.availableModels.map((m) => m.modelId)).toEqual([
+        'faux-cross/m1',
+        'faux-cross/m2',
+      ]);
       expect(loadBody.configOptions?.[0]).toMatchObject({ id: 'model', currentValue: 'faux-cross/m2' });
 
       const replayed = updateEntries(e3.out.lines).filter((u) => u.sessionId === sModel);
@@ -2554,15 +2625,14 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       const loadStart = second.out.lines.length;
       const load = await rpcAsk(second.input, second.out, 'session/load', { sessionId });
       expect(load.error).toBeUndefined();
-      // 丁①：真装配的 load 回执携 _meta 镜像（模型目录两注入位恒注入）
+      // 甲①：真装配的 load 回执无根级 models、携反域名 _meta 镜像（模型目录两注入位恒注入）
       const result = load.result as Record<string, unknown>;
+      expect(Object.hasOwn(result, 'models')).toBe(false);
       const meta = result._meta as Record<string, unknown>;
-      // availableModels 只含凭证就绪档——本用例凭证在场，目录非空
-      expect((result.models as { availableModels: unknown[] }).availableModels).toEqual([
+      expect((meta[EXT_MODELS_KEY] as { availableModels: unknown[] }).availableModels).toEqual([
         { modelId: 'faux-img-replay/m1', name: expect.any(String) },
       ]);
-      expect(meta['berry-agent/models']).toEqual(result.models);
-      expect(meta['berry-agent/configOptions']).toEqual(result.configOptions);
+      expect(meta[EXT_CONFIG_OPTIONS_KEY]).toEqual(result.configOptions);
       const userChunks = second.out.lines
         .slice(loadStart)
         .map((line) => JSON.parse(line) as { method?: string; params?: { update?: Record<string, unknown> } })
@@ -2574,12 +2644,17 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
         { type: 'text', text: '看图' },
         { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
       ]);
-      // 丁②：官方形别名在真装配受理（落 durable session/model——同旧名）；能力公告取自入口握手的回执
-      expect(initResult.agentCapabilities._meta).toEqual({ 'berry-agent/set_model': true });
+      // 甲②③：反域名下划线方法在真装配受理并公告，旧名 session/set_model 退役回 -32601
+      expect(initResult.agentCapabilities._meta).toEqual({ [EXT_SET_MODEL_CAP_KEY]: true });
       expect(
-        (await rpcAsk(second.input, second.out, '_berry-agent/set_model', { sessionId, modelId: 'faux-img-replay/m1' }))
+        (await rpcAsk(second.input, second.out, EXT_SET_MODEL_METHOD, { sessionId, modelId: 'faux-img-replay/m1' }))
           .result,
       ).toEqual({});
+      expect(
+        errorOf(
+          await rpcAsk(second.input, second.out, 'session/set_model', { sessionId, modelId: 'faux-img-replay/m1' }),
+        )?.code,
+      ).toBe(-32601);
       second.input.end();
       await expect(second.entry).resolves.toBe(0);
     } finally {
@@ -2805,9 +2880,9 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
   });
 
-  it('乙：在飞期叫停后在队未处理的 prompt 答「输入未被处理」且仍留队——随下一条输入合批消费（修前答 cancelled，客户端照「已取消」重发即双处理）', async () => {
-    // 驱动 abort 不清待发队列：第二问（steer）在叫停时未被消费，答 -32603「输入未被处理（…勿自动重发）」；
-    // 第三问到达时驱动把留队的第二问与之合批——模型第二次调用的上下文同时含两条
+  it('乙：在飞期叫停后在队未处理的 prompt 经撤回腿答 cancelled、零幽灵合批（2026-12-04 彻底收官批——StopReason 偏离清零）', async () => {
+    // 2026-12-04 彻底收官批乙：session/cancel 经 withdrawByDedupeKey 从驱动待发队列精确移除第二问 →
+    // 已消费第一问与未消费第二问均合标答 cancelled，第三问独立执行、模型上下文绝不含第二问（零幽灵）
     const faux = fauxProvider({ provider: 'faux-abort-strand', models: [{ id: 'm1' }] });
     let firstEntered!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -2866,19 +2941,17 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       expect(firstResp, '第一问须在叫停后 8s 内应答').not.toBeNull();
       expect(firstResp!.result).toEqual({ stopReason: 'cancelled' }); // 已消费件：cancelled
       const secondResp = await within(second, 8000);
-      expect(secondResp, '第二问须随叫停结算').not.toBeNull();
-      expect(secondResp!.result).toBeUndefined();
-      expect(errorShapeOf(secondResp!).code).toBe(-32603);
-      expect(errorShapeOf(secondResp!).message).toContain('输入未被处理'); // 未消费件：仍在队列、勿重发
-      // 第三问：留队的第二问与之合批消费（同一次模型调用）
+      expect(secondResp, '第二问须随叫停撤回并合标答 cancelled').not.toBeNull();
+      // 2026-12-04 彻底收官批乙：在队未消费件经 withdrawByDedupeKey 从驱动队列精确移出 → 官方 cancelled
+      expect(secondResp!.result).toEqual({ stopReason: 'cancelled' });
+      // 第三问：第二问已撤回，绝不幽灵合批——模型只见到第一问（已落史）与第三问
       const third = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '第三问'));
       expect(stopReasonOf((await within(third, 8000))!)).toBe('end_turn');
-      expect(contexts).toHaveLength(1); // 第二问与第三问同一次模型调用消费（合批）
+      expect(contexts).toHaveLength(1);
       const seen = contexts[0]!;
-      const at = (text: string): number => seen.indexOf(text);
-      expect(seen, JSON.stringify(seen)).toEqual(expect.arrayContaining(['第一问', '第二问', '第三问']));
-      expect(at('第二问')).toBeGreaterThan(at('第一问'));
-      expect(at('第三问')).toBeGreaterThan(at('第二问'));
+      expect(seen, JSON.stringify(seen)).toContain('第一问');
+      expect(seen, JSON.stringify(seen)).toContain('第三问');
+      expect(seen, JSON.stringify(seen)).not.toContain('第二问'); // 零幽灵留队
       rig.input.end();
       await expect(rig.entry).resolves.toBe(0);
     } finally {
@@ -2887,10 +2960,9 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     }
   });
 
-  it('乙：并发帽排队期内取消——排队件取位后零 LLM 收场、无 agent_end 发出，挂起 prompt 经逐条回执兜底答 cancelled，不悬挂', async () => {
-    // 驱动的排队中止重验（取位后见 abort 记忆位即还位、种子转 inject、回执 aborted）不发任何
-    // 活体终态事件——修前面只认事件链，该 prompt 永悬到连接收口。回执兜底②按该条自己的 run
-    // 回执（aborted）收口 cancelled。
+  it('乙：并发帽排队期内取消——立即经 waitingKicks 撤回并答 cancelled（无需等持帽会话释放），槽位释放后零 LLM、零 durable 残留', async () => {
+    // 2026-12-04 彻底收官批乙（B2 清偿）：等位 kick 经 withdrawByDedupeKey 从 waitingKicks 精确撤空 →
+    // 即时答 cancelled（不等他会话还位），还位醒来走重验⓪直接 release、零 persistSeedsAsInjected、零 LLM。
     const faux = fauxProvider({ provider: 'faux-queue-cancel', models: [{ id: 'm1' }] });
     let releaseHolder!: () => void;
     const holderGate = new Promise<void>((resolve) => {
@@ -2915,7 +2987,7 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
     ]);
     const ws = tmpDir('acp-queue-cancel-ws-');
     const dataDir = tmpDir('acp-queue-cancel-data-');
-    // 并发帽收窄到 1：占位会话的 run 持唯一一位，另一会话的 prompt 进排队段
+    // 并发帽收窄到 1：占位会话的 run 持唯一一位，另一会话的 prompt 进 waitingKicks 等位段
     const rig = bootAcp({
       faux,
       model: 'faux-queue-cancel/m1',
@@ -2936,26 +3008,32 @@ describe('ACP 入口·跨进程续接族、多连接承诺与落盘失败退出�
       await entered; // 占位 run 已起跑并持位
       const queuedSession = await newSession();
       const queuedPrompt = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(queuedSession, '排队件'));
-      // 让位数拍——排队段受理（ack 入桶）、无应答
+      // 让位数拍——微任务已跑、排队件已入 waitingKicks
       await new Promise((resolve) => setImmediate(resolve));
       rig.input.write(
         `${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: queuedSession } })}\n`,
       );
-      // 取位前仍无应答（abort 记忆位在取位后才消费——位被占位 run 持有）
-      expect(
-        await Promise.race([
-          queuedPrompt.then(() => 'answered'),
-          new Promise<null>((r) => setTimeout(() => r(null), 300)),
-        ]),
-      ).toBeNull();
+      // 关键（B2）：无需等 holder 释放槽位，立即撤空 waitingKicks 并答 cancelled
+      const queuedResp = await within(queuedPrompt, 3000);
+      expect(queuedResp, '等位件须在取消后立即答 cancelled（不等持帽会话释放）').not.toBeNull();
+      expect(queuedResp!.result).toEqual({ stopReason: 'cancelled' });
       releaseHolder();
       expect(stopReasonOf(await holderPrompt)).toBe('end_turn'); // 还位
-      const queuedResp = await within(queuedPrompt, 8000);
-      expect(queuedResp, '排队件须在占位 run 还位后 8s 内应答（修前永悬）').not.toBeNull();
-      expect(queuedResp!.result).toEqual({ stopReason: 'cancelled' });
-      expect(calls).toEqual(['holder']); // 排队件零 LLM 收场
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toEqual(['holder']); // 等位件醒来走重验⓪，零 LLM 收场
       rig.input.end();
       await expect(rig.entry).resolves.toBe(0);
+      // durable 实证：被撤回的排队会话零 user/message 落库（零会话行——不会在下一问冒出幽灵输入）
+      const probe = Persistence.open({
+        dbPath: resolveDatabasePathIn(dataDir),
+        dataDir,
+        migrations: HOST_MIGRATION_TAIL,
+      });
+      try {
+        expect(probe.store.getSessionRow(queuedSession)).toBeUndefined();
+      } finally {
+        await probe.close();
+      }
     } finally {
       releaseHolder();
       rig.input.end();
@@ -3222,6 +3300,534 @@ describe('ACP 入口·低级与残余遗漏清偿（真组合根——03 §10.6 
     } finally {
       holder.input.end();
       sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+});
+
+/* ---------------- ACP 彻底收官批组合级锁（03 §10.6 2026-12-04 丙②） ---------------- */
+
+describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 2026-12-04 丙②）', () => {
+  const userTextsOf = (context: { messages: Array<{ role: string; content: unknown }> }): string[] =>
+    context.messages
+      .filter((m) => m.role === 'user')
+      .map((m) =>
+        typeof m.content === 'string'
+          ? m.content
+          : Array.isArray(m.content)
+            ? m.content.map((b) => ((b as { text?: unknown }).text ?? '') as string).join('')
+            : '',
+      )
+      .filter((text) => text !== '');
+
+  it('丙②·入口级 agent_start 后崩溃 → prompt 应答：真磁盘插件 agent_pre_step 抛错 → session/prompt 必得 -32603 含「对话意外中断：」不悬挂，连接存活', async () => {
+    const ws = tmpDir('acp-prestep-crash-ws-');
+    const dataDir = tmpDir('acp-prestep-crash-data-');
+    // 真盘第三方插件：仅在首次 agent_pre_step 抛错（触发 agent_start 已外推而无 agent_end 的崩溃逃逸）
+    const pluginDir = join(dataDir, 'plugins', 'node_modules', 'acp-prestep-boom');
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, 'package.json'),
+      JSON.stringify({ name: 'acp-prestep-boom', version: '1.0.0', berryAgent: { entry: 'entry.js' } }),
+    );
+    writeFileSync(
+      join(pluginDir, 'entry.js'),
+      [
+        'export const inject = [];',
+        'let tripped = false;',
+        'export default async (ctx) => {',
+        '  ctx.on("agent_pre_step", (value) => {',
+        '    if (!tripped) { tripped = true; throw new Error("pre-step boom"); }',
+        '    return value;',
+        '  });',
+        '};',
+      ].join('\n'),
+    );
+    writeFileSync(join(dataDir, 'enabled.yaml'), 'plugins:\n  - id: acp-prestep-boom\n');
+    writeFileSync(
+      join(dataDir, 'plugins', 'ledger.json'),
+      JSON.stringify({ 'acp-prestep-boom': { installPath: 'plugins/node_modules/acp-prestep-boom' } }),
+    );
+    const faux = fauxProvider({ provider: 'faux-prestep-boom', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('恢复后的答复')]);
+    const rig = bootAcp({ faux, model: 'faux-prestep-boom/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      const crashed = await within(rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '触爆')), 8000);
+      expect(crashed, 'agent_start 后崩溃须即时以错误应答，不得悬挂').not.toBeNull();
+      expect(crashed!.result).toBeUndefined();
+      expect(errorShapeOf(crashed!).code).toBe(-32603);
+      expect(errorShapeOf(crashed!).message).toContain('对话意外中断：pre-step boom');
+      // 连接与会话均存活：下一问不再抛错，正常 end_turn
+      const recovered = await within(rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '续问')), 8000);
+      expect(recovered, '崩溃后同连接续问须正常收口').not.toBeNull();
+      expect(stopReasonOf(recovered!)).toBe('end_turn');
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('丙②·多 face 同会话叫停（在飞 + 在队）：stdio 发双问、socket 发 session/cancel → 两问均 cancelled，第三问零幽灵第二问', async () => {
+    const faux = fauxProvider({ provider: 'faux-mux-cancel', models: [{ id: 'm1' }] });
+    let enteredFirst!: () => void;
+    const firstIn = new Promise<void>((resolve) => {
+      enteredFirst = resolve;
+    });
+    const contexts: string[][] = [];
+    faux.setResponses([
+      async (_ctx, options) => {
+        enteredFirst();
+        await new Promise<void>((resolve) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal === undefined || signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return {
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'aborted',
+          timestamp: 1,
+        } as unknown as PiAssistantMessage;
+      },
+      (context) => {
+        contexts.push(userTextsOf(context as unknown as { messages: Array<{ role: string; content: unknown }> }));
+        return messageOf('第三答');
+      },
+    ]);
+    const ws = tmpDir('acp-mux-cancel-ws-');
+    const dataDir = tmpDir('acp-mux-cancel-data-');
+    const holder = bootAcp({ faux, model: 'faux-mux-cancel/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+          sessionId: string;
+        }
+      ).sessionId;
+      const first = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, '跨面一'));
+      await firstIn;
+      const second = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, '跨面二'));
+      await new Promise((resolve) => setImmediate(resolve));
+      // 由另一条连接（socket face）对同一会话叫停
+      expect((await sockRig.ask('session/cancel', { sessionId })).result).toEqual({});
+      expect((await within(first, 8000))!.result).toEqual({ stopReason: 'cancelled' });
+      expect((await within(second, 8000))!.result).toEqual({ stopReason: 'cancelled' });
+      // 第三问独立执行：上下文绝不含「跨面二」
+      const third = await within(
+        rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sessionId, '跨面三')),
+        8000,
+      );
+      expect(stopReasonOf(third!)).toBe('end_turn');
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]).toContain('跨面三');
+      expect(contexts[0]).not.toContain('跨面二');
+      holder.input.end();
+      sockRig.end();
+      await expect(holder.entry).resolves.toBe(0);
+    } finally {
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('丙②·多 face 同会话叫停（idle + 并发帽 waitingKicks 等位，Major-2 回归锁）：socket 叫停 → stdio 在持帽释放前即时答 cancelled、释放后零 LLM 零 durable 残留', async () => {
+    const faux = fauxProvider({ provider: 'faux-mux-wait-cancel', models: [{ id: 'm1' }] });
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    let holderIn!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      holderIn = resolve;
+    });
+    const calls: string[] = [];
+    faux.setResponses([
+      async () => {
+        calls.push('holder');
+        holderIn();
+        await holderGate;
+        return messageOf('占位答');
+      },
+      () => {
+        calls.push('should-not-run');
+        return messageOf('不应跑');
+      },
+    ]);
+    const ws = tmpDir('acp-mux-wait-ws-');
+    const dataDir = tmpDir('acp-mux-wait-data-');
+    const holder = bootAcp({
+      faux,
+      model: 'faux-mux-wait-cancel/m1',
+      ws,
+      dataDir,
+      env: { BERRY_AGENT_MAX_CONCURRENT_RUNS: '1' },
+    });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      const sHold = (
+        (await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+          sessionId: string;
+        }
+      ).sessionId;
+      const holdPrompt = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sHold, '占位'));
+      await entered;
+      const sWait = (
+        (await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+          sessionId: string;
+        }
+      ).sessionId;
+      const waitPrompt = rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sWait, '跨面等位'));
+      await new Promise((resolve) => setImmediate(resolve));
+      // socket 连接对 sWait 发 session/cancel → onSessionInterrupted 扇出给 stdio face 立即撤空 waitingKicks
+      expect((await sockRig.ask('session/cancel', { sessionId: sWait })).result).toEqual({});
+      // 关键：在 holder 尚未释放槽位时 stdio 就已收到 cancelled
+      const waitResp = await within(waitPrompt, 3000);
+      expect(waitResp, '跨连接对 idle 等位件叫停须即时答 cancelled').not.toBeNull();
+      expect(waitResp!.result).toEqual({ stopReason: 'cancelled' });
+      releaseHolder();
+      expect(stopReasonOf(await holdPrompt)).toBe('end_turn');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toEqual(['holder']);
+      holder.input.end();
+      sockRig.end();
+      await expect(holder.entry).resolves.toBe(0);
+      // durable 实证：sWait 零落库残留（无会话行）
+      const probe = Persistence.open({
+        dbPath: resolveDatabasePathIn(dataDir),
+        dataDir,
+        migrations: HOST_MIGRATION_TAIL,
+      });
+      try {
+        expect(probe.store.getSessionRow(sWait)).toBeUndefined();
+      } finally {
+        await probe.close();
+      }
+    } finally {
+      releaseHolder();
+      holder.input.end();
+      sockRig.end();
+      await holder.entry.catch(() => 1);
+    }
+  });
+
+  it('丙②·多 face 同 chunk idle + 微任务窗叫停：prompt 后同 tick 经 session/cancel 撤回 → 即时答 cancelled、零 LLM、零 durable', async () => {
+    const faux = fauxProvider({ provider: 'faux-micro-cancel', models: [{ id: 'm1' }] });
+    let llmCalls = 0;
+    faux.setResponses([
+      () => {
+        llmCalls += 1;
+        return messageOf('不应跑');
+      },
+    ]);
+    const ws = tmpDir('acp-micro-cancel-ws-');
+    const dataDir = tmpDir('acp-micro-cancel-data-');
+    const rig = bootAcp({ faux, model: 'faux-micro-cancel/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      const before = rig.out.lines.length;
+      // 同一 chunk 连续送 prompt + cancel：cancel 在 prompt 的 queueMicrotask 尚未执行前即触发 interruptSession
+      const pId = 9001;
+      const cId = 9002;
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: pId, method: 'session/prompt', params: promptOf(sessionId, '微任务问') })}\n` +
+          `${JSON.stringify({ jsonrpc: '2.0', id: cId, method: 'session/cancel', params: { sessionId } })}\n`,
+      );
+      await waitFor(() => {
+        const frames = rig.out.lines.slice(before).map((l) => JSON.parse(l) as { id?: number });
+        return frames.some((f) => f.id === pId) && frames.some((f) => f.id === cId);
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const frames = rig.out.lines.slice(before).map((l) => JSON.parse(l) as { id?: number; result?: unknown });
+      expect(frames.find((f) => f.id === pId)?.result).toEqual({ stopReason: 'cancelled' });
+      expect(frames.find((f) => f.id === cId)?.result).toEqual({});
+      expect(llmCalls).toBe(0);
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+      const probe = Persistence.open({
+        dbPath: resolveDatabasePathIn(dataDir),
+        dataDir,
+        migrations: HOST_MIGRATION_TAIL,
+      });
+      try {
+        expect(probe.store.getSessionRow(sessionId)).toBeUndefined();
+      } finally {
+        await probe.close();
+      }
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('丙②·并发帽满下同会话「在飞 #1 + 等位 #2」失败形（B2 端到端锁）：#1 失败（length / error）→ #2 立即撤回得可安全重发文案，槽位释放后零二次 LLM、零迟到 chunk、零 durable #2', async () => {
+    for (const stopReason of ['length', 'error'] as const) {
+      const faux = fauxProvider({ provider: `faux-cap-fail-${stopReason}`, models: [{ id: 'm1' }] });
+      let releaseHolder!: () => void;
+      const holderGate = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      let holderIn!: () => void;
+      const holderEntered = new Promise<void>((resolve) => {
+        holderIn = resolve;
+      });
+      let firstIn!: () => void;
+      const firstEntered = new Promise<void>((resolve) => {
+        firstIn = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const calls: string[] = [];
+      faux.setResponses([
+        async () => {
+          calls.push('holder');
+          holderIn();
+          await holderGate;
+          return messageOf('占位答');
+        },
+        async () => {
+          calls.push('m1');
+          firstIn();
+          await firstGate;
+          return {
+            role: 'assistant',
+            content: [],
+            usage: NO_USAGE,
+            stopReason,
+            ...(stopReason === 'error' ? { errorMessage: 'fatal non-retryable' } : {}),
+            timestamp: 1,
+          } as unknown as PiAssistantMessage;
+        },
+        () => {
+          calls.push('m2-ghost');
+          return messageOf('幽灵流式回复');
+        },
+      ]);
+      const ws = tmpDir(`acp-cap-fail-${stopReason}-ws-`);
+      const dataDir = tmpDir(`acp-cap-fail-${stopReason}-data-`);
+      const rig = bootAcp({
+        faux,
+        model: `faux-cap-fail-${stopReason}/m1`,
+        ws,
+        dataDir,
+        env: { BERRY_AGENT_MAX_CONCURRENT_RUNS: '1' },
+      });
+      try {
+        await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+        const newSession = async (): Promise<string> =>
+          (
+            (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+              sessionId: string;
+            }
+          ).sessionId;
+        const sHold = await newSession();
+        const holdP = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sHold, '占位'));
+        await holderEntered;
+        // 同一会话 sTarget 连续发 M1 与 M2：因帽满且 currentRun 未置，双双进入 waitingKicks
+        const sTarget = await newSession();
+        const m1P = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sTarget, '目标一'));
+        const m2P = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sTarget, '目标二'));
+        await new Promise((resolve) => setImmediate(resolve));
+        // 释放占位 → M1 取位进在飞，M2 仍在 waitingKicks 等位
+        releaseHolder();
+        expect(stopReasonOf(await holdP)).toBe('end_turn');
+        await firstEntered;
+        // 放行 M1 以 length / error 失败收口
+        releaseFirst();
+        const r1 = await within(m1P, 8000);
+        expect(r1).not.toBeNull();
+        if (stopReason === 'length') expect(r1!.result).toEqual({ stopReason: 'max_tokens' });
+        else expect(errorShapeOf(r1!).code).toBe(-32603);
+        const r2 = await within(m2P, 8000);
+        expect(r2).not.toBeNull();
+        expect(r2!.result).toBeUndefined(); // 绝不给未消费的 M2 发 max_tokens
+        expect(errorShapeOf(r2!).code).toBe(-32603);
+        expect(errorShapeOf(r2!).message).toBe('输入未被处理（前序 run 失败，本条已从会话队列撤回——可安全重发）');
+        // 等微任务与排空稳定：M2 醒来走重验⓪直接 release，零幽灵 LLM 与零幽灵 chunk
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(calls).toEqual(['holder', 'm1']);
+        expect(rig.out.lines.some((l) => l.includes('幽灵流式回复'))).toBe(false);
+        rig.input.end();
+        await expect(rig.entry).resolves.toBe(0);
+        const probe = Persistence.open({
+          dbPath: resolveDatabasePathIn(dataDir),
+          dataDir,
+          migrations: HOST_MIGRATION_TAIL,
+        });
+        try {
+          const users = probe
+            .loadSession(sTarget)
+            .log.events()
+            .filter((e) => e.type === 'user/message')
+            .map((e) => (e.data as { content?: unknown }).content);
+          expect(users).toEqual(['目标一']); // 零「目标二」durable 残留
+        } finally {
+          await probe.close();
+        }
+      } finally {
+        releaseHolder();
+        releaseFirst();
+        rig.input.end();
+        await rig.entry.catch(() => 1);
+      }
+    }
+  });
+
+  it('丙②·并发帽满下同会话「在飞 #1 + 等位 #2」叫停形（B1 / B2 端到端锁）：session/cancel 同步撤空 #2 且打断 #1 → 两问均 cancelled、零二次 LLM、零 #2 durable 残留', async () => {
+    const faux = fauxProvider({ provider: 'faux-cap-cancel', models: [{ id: 'm1' }] });
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    let holderIn!: () => void;
+    const holderEntered = new Promise<void>((resolve) => {
+      holderIn = resolve;
+    });
+    let firstIn!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstIn = resolve;
+    });
+    const calls: string[] = [];
+    faux.setResponses([
+      async () => {
+        calls.push('holder');
+        holderIn();
+        await holderGate;
+        return messageOf('占位答');
+      },
+      async (_ctx, options) => {
+        calls.push('m1');
+        firstIn();
+        await new Promise<void>((resolve) => {
+          const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+          if (signal === undefined || signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return {
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'aborted',
+          timestamp: 1,
+        } as unknown as PiAssistantMessage;
+      },
+      () => {
+        calls.push('m2-ghost');
+        return messageOf('不应跑');
+      },
+    ]);
+    const ws = tmpDir('acp-cap-cancel-ws-');
+    const dataDir = tmpDir('acp-cap-cancel-data-');
+    const rig = bootAcp({
+      faux,
+      model: 'faux-cap-cancel/m1',
+      ws,
+      dataDir,
+      env: { BERRY_AGENT_MAX_CONCURRENT_RUNS: '1' },
+    });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const newSession = async (): Promise<string> =>
+        (
+          (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+            sessionId: string;
+          }
+        ).sessionId;
+      const sHold = await newSession();
+      const holdP = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sHold, '占位'));
+      await holderEntered;
+      const sTarget = await newSession();
+      const m1P = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sTarget, '目标一'));
+      const m2P = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sTarget, '目标二'));
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseHolder();
+      expect(stopReasonOf(await holdP)).toBe('end_turn');
+      await firstEntered; // M1 在飞，M2 仍在 waitingKicks 等位
+      expect((await rpcAsk(rig.input, rig.out, 'session/cancel', { sessionId: sTarget })).result).toEqual({});
+      expect((await within(m2P, 3000))!.result).toEqual({ stopReason: 'cancelled' });
+      expect((await within(m1P, 8000))!.result).toEqual({ stopReason: 'cancelled' });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(calls).toEqual(['holder', 'm1']);
+      rig.input.end();
+      await expect(rig.entry).resolves.toBe(0);
+      const probe = Persistence.open({
+        dbPath: resolveDatabasePathIn(dataDir),
+        dataDir,
+        migrations: HOST_MIGRATION_TAIL,
+      });
+      try {
+        const users = probe
+          .loadSession(sTarget)
+          .log.events()
+          .filter((e) => e.type === 'user/message')
+          .map((e) => (e.data as { content?: unknown }).content);
+        expect(users).toEqual(['目标一']); // 零「目标二」durable 残留
+      } finally {
+        await probe.close();
+      }
+    } finally {
+      releaseHolder();
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
+  it('丙②·acp-entry 宿主退订回调生效锁：socket face 收线摘除后，后续会话回执与中断广播零触达死面、零异常告警、进程优雅退 0', async () => {
+    const faux = fauxProvider({ provider: 'faux-unsub-entry', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf('初答'), () => messageOf('退订后答')]);
+    const ws = tmpDir('acp-unsub-entry-ws-');
+    const dataDir = tmpDir('acp-unsub-entry-data-');
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const holder = bootAcp({ faux, model: 'faux-unsub-entry/m1', ws, dataDir });
+    const sockRig = await connectRig(acpSocketPath(dataDir));
+    try {
+      await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
+      await sockRig.ask('initialize', { protocolVersion: 1 });
+      const sSock = ((await sockRig.ask('session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string })
+        .sessionId;
+      expect(stopReasonOf(await sockRig.ask('session/prompt', promptOf(sSock, '初问')))).toBe('end_turn');
+      // 关闭 socket 连接 → 触发 socket face shutdown → unsubscribePromptSettled & unsubscribeSessionInterrupted
+      sockRig.end();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // stdio 继续触发 prompt 结算与 session/cancel 广播：死 socket face 已退订，绝不抛错告警
+      const sStdio = (
+        (await rpcAsk(holder.input, holder.out, 'session/new', { cwd: ws, mcpServers: [] })).result as {
+          sessionId: string;
+        }
+      ).sessionId;
+      expect((await rpcAsk(holder.input, holder.out, 'session/cancel', { sessionId: sStdio })).result).toEqual({});
+      expect(stopReasonOf(await rpcAsk(holder.input, holder.out, 'session/prompt', promptOf(sStdio, '续问')))).toBe(
+        'end_turn',
+      );
+      holder.input.end();
+      await expect(holder.entry).resolves.toBe(0);
+      const errText = stderrChunks.join('');
+      expect(errText).not.toContain('逐条提交回执监听异常');
+      expect(errText).not.toContain('会话中断广播监听异常');
+    } finally {
+      stderrSpy.mockRestore();
+      sockRig.end();
+      holder.input.end();
       await holder.entry.catch(() => 1);
     }
   });
