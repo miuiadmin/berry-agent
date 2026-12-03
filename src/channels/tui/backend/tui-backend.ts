@@ -129,7 +129,7 @@ import {
   type SuspendReason,
   type TranscriptRowSource,
 } from '../drivers/index.js';
-import { centeredDialogWidth, createFixedLayout, type SurfaceView } from '../surface/index.js';
+import { centeredDialogWidth, createFixedLayout, physicalKeyOfEvent, type SurfaceView } from '../surface/index.js';
 import {
   dialogueBlockCount,
   HISTORY_PAGE_MESSAGES,
@@ -448,6 +448,15 @@ export interface TuiBackendOptions {
   readonly onLeaderBranch?: (branch: LeaderBranch) => void;
   /** 装配向接线柄：退出（ctrl+d 空框） */
   readonly onQuit?: () => void;
+  /**
+   * 运行中任务退出确认计数柄（Wave 3b R91 ①——07 §4.1 L252）：接收聚焦会话 id，
+   * 返回「非聚焦会话在飞 run 数（含重试退避窗）+ 后台 running / stopping Job 数」。
+   * - 注入缺席 = 零确认直退（旧装配 / 存量测试零行为变化）；
+   * - 返回 ≤ 0 = 零确认直退；
+   * - 返回 ≥ 1 = 弹两值 `ConfirmPanel`「退出并停止 N 个运行中任务？」（「留下」排前 /
+   *   「停止任务并退出」），确认后才走关闭期反馈与 `onQuit`。
+   */
+  readonly countRunningTasks?: (focusedSessionId: string) => number;
   /**
    * 命令柄（'/' 起手文本——03 §2.2 dispatch）。真装配下命中即 true；返 false
    * = 未命中（03 §2.2 R06 批注：TUI 通道未注册词**不再兜底送模型**——提交
@@ -1072,6 +1081,11 @@ const COMMAND_GATED_TEXT = (name: string): string => `'/${name}' 在任务进行
  * tui/src/chatwidget.rs:182-183 PARENT_OWNED_INPUT_MESSAGE 同义）。
  */
 const PARENT_OWNED_INPUT_TEXT = '此子代理由父会话控制，直接输入已禁用';
+/**
+ * 关闭期编辑器只读占位文案（Wave 3b R91 ②——07 §4.1 L252；07 §4.4 白话律；
+ * 对标 codex bottom_pane/chat_composer.rs:4526 "Shutting down..."）。
+ */
+const SHUTDOWN_PLACEHOLDER_TEXT = '正在关闭…';
 /**
  * 受控子代理只读态放行的查看 / 切出 / 退出类命令白名单（R36——07 §4.1 L340 落码注；
  * Wave 2 二轮冷读 #1 正向封闭版）：逐项实核本仓命令注册面与动作后仅保留已注册、
@@ -1771,6 +1785,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly preflightSubmit:
     ((sessionId: string, text: string, images: readonly ImageRefContent[]) => string | null) | undefined;
   private readonly onQuit: (() => void) | undefined;
+  /** 运行中任务退出确认计数柄（R91 ①——缺席即零确认直退） */
+  private readonly countRunningTasks: ((focusedSessionId: string) => number) | undefined;
+  /** 关闭期反馈幂等旗（R91 ②——置位后路由层按键全吞、防双击与二次 onQuit） */
+  private shuttingDown = false;
+  /** 关屏收口批内渲染抑制旗（避免 showShutdownFeedback 收层步骤各写中间帧） */
+  private suppressRender = false;
+  /** 退出确认面板句柄（R91 ①——防重复弹层，关层 / 退出统一清位） */
+  private exitConfirmHandle: OverlayHandle | null = null;
   private readonly onModelCycle: (() => void) | undefined;
   private readonly onModeCycle: ((direction: ModeCycleDirection) => void) | undefined;
   /** 推理力度步进柄（R156 ①——层③.5 chat 域动作路） */
@@ -2520,6 +2542,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.preflightSubmit = options.preflightSubmit;
     this.onInterrupt = options.onInterrupt;
     this.onQuit = options.onQuit;
+    this.countRunningTasks = options.countRunningTasks;
     this.onModelCycle = options.onModelCycle;
     this.onModeCycle = options.onModeCycle;
     this.onReasoningEffortStep = options.onReasoningEffortStep;
@@ -3052,7 +3075,101 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.suspendedTransients = [];
     this.replayTransients(transients);
     this.renderFixed();
-    if (this.scheduleFn !== null && this.animationsEnabled) this.armTick();
+    if (this.scheduleFn !== null && this.animationsEnabled && !this.shuttingDown) this.armTick();
+  }
+
+  /**
+   * 列出当前非聚焦在飞会话 id（含重试退避窗——Wave 3b R91 ① 数据面读面）：
+   * 合并 `inFlightBySession`（净计数 > 0）与 `retryWaitBySession` 并排除 `focusedSessionId`
+   * （聚焦会话自身在飞不触发退出确认），供宿主 `tui-entry` 与单测统一读取。
+   */
+  otherRunningSessionIds(focusedSessionId: string = this.sessionId): readonly string[] {
+    const ids = new Set<string>();
+    for (const [sid, count] of this.inFlightBySession) {
+      if (count > 0 && sid !== focusedSessionId) ids.add(sid);
+    }
+    for (const sid of this.retryWaitBySession.keys()) {
+      if (sid !== focusedSessionId) ids.add(sid);
+    }
+    return [...ids];
+  }
+
+  /** 当前非聚焦在飞会话数（含重试退避窗——`otherRunningSessionIds` 计数快捷面） */
+  otherRunningSessionCount(focusedSessionId: string = this.sessionId): number {
+    return this.otherRunningSessionIds(focusedSessionId).length;
+  }
+
+  /**
+   * 关闭期反馈（Wave 3b R91 ②——07 §4.1 L252；对标 codex `show_shutdown_feedback` /
+   * `show_shutdown_in_progress`）：退出请求成立后、调 `onQuit` 之前同步绘一帧
+   * 「正在关闭…」——编辑器置只读占位、补全弹层 / ask / 浮层 / 副屏收、footer 教学
+   * 提示清；期间按键全吞（含 ctrl+c / ctrl+d 再击），幂等旗防双击二次写出。
+   */
+  showShutdownFeedback(): void {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
+    if (!this.running) return;
+    const hadAlt = this.altHandle !== null;
+    this.suppressRender = true;
+    try {
+      this.cancelTimer('frame');
+      this.cancelTimer('tick');
+      // 1. 退出确认层、排队 / 在身 ask 浮层与栈内残留视图全收（先清队列防关层顶上新层）
+      if (this.exitConfirmHandle !== null) {
+        const handle = this.exitConfirmHandle;
+        this.exitConfirmHandle = null;
+        handle.close();
+      }
+      const queuedAsks = this.askLayerQueue.splice(0);
+      for (const waiter of queuedAsks) {
+        if (!waiter.settled) {
+          waiter.settled = true;
+          waiter.abort();
+        }
+      }
+      const owner = this.askLayerOwner;
+      if (owner !== null && !owner.settled) {
+        owner.settled = true;
+        owner.handle?.close();
+        owner.abort();
+      }
+      while (this.stack.size > 0) {
+        const top = this.stack.top;
+        top?.onInterruptKey?.();
+        if (!this.stack.settleTop()) break;
+      }
+      // 2. 自由文本提问（inputAsk）与排队提问收口（先清队列与快照防恢复旧稿遮蔽占位）
+      const queuedInputs = this.inputQueue.splice(0);
+      for (const ask of queuedInputs) ask.resolve('');
+      this.askDraftSnapshot = null;
+      if (this.inputAsk !== null) this.cancelActiveInputAsk();
+      // 3. 补全弹层 / 回搜 / leader / backtrack / 编辑器残态收口
+      this.autocompleteCompleter.cancel();
+      this.popup.applyResult(null);
+      this.disarmLeaderWindow();
+      this.disarmBacktrack();
+      if (this.editor.isSearchingHistory()) this.editor.model.cancelHistorySearch();
+      if (this.editor.model.isBashMode()) this.editor.model.exitBashMode();
+      this.editor.cancelPendingJump();
+      this.editor.clearPendingPreedit();
+      this.stagedImages = [];
+      if (!this.editor.model.isEmpty()) this.editor.setText('');
+      this.editor.setShellMode(false);
+      this.shellModeOn = false;
+      // 4. footer 教学提示清空（shuttingDown → footerHint = 'off'，hint = ''）
+      this.footerHint = 'off';
+      if (this.footerEnabled) this.rebuildFooter();
+      this.needFixed = false;
+    } finally {
+      this.suppressRender = false;
+    }
+    // 5. 副屏（含现行 `?` 走的 `/help` 查看页）先收口；若无副屏且主屏未挂起，
+    //    直接同步 renderFixed 落唯一一帧关闭反馈（不经 scheduleFn 延迟）
+    if (hadAlt) {
+      this.closeAlt();
+    } else if (!this.suspendedMain) {
+      this.renderFixed();
+    }
   }
 
   /**
@@ -4910,10 +5027,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private syncFooterHint(): void {
     if (!this.footerEnabled) return;
     let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' | 'transcript';
+    // R91 ②：关闭期教学提示强制清空（hint = ''）
+    if (this.shuttingDown) next = 'off';
     // R62：同步单问应答窗（inputAsk）在场期恒示 `<enter> 提交 · <esc> 取消`（敲字中亦保持）；
     // R159 ③：leader 上下文门去空稿闸与忙态闸——非空稿/忙态待续期仍示 leader 提示
     //（Wave 8 R09 ①：只有 leader 前缀武装示菜单——普通和弦待续不占教学位）
-    if (this.inputAsk !== null) next = 'ask';
+    else if (this.inputAsk !== null) next = 'ask';
     else if (this.leaderPending()) next = 'leader';
     //（构造期 syncFooterHint 先于驱动装配——`this.driver` 尚未就位，`?.` 短路归零变化）
     else if (this.driver?.transcriptInteraction?.footerText !== undefined) {
@@ -5307,8 +5426,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 预中止 signal 早退：不开层、不入 question-waiting 通知账（B-F1——与 input() 对称兜底）
     if (opts?.signal?.aborted) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
-      // onQuit 透传（ctrl+d 浮层期退出——副屏件族「先收屏再转 onQuit」同路）
-      const panel = new ConfirmPanel({ message, onQuit: this.onQuit });
+      // onQuit 透传（ctrl+d 浮层期退出——先收层再过退出确认与关闭期反馈）
+      const panel = new ConfirmPanel({
+        message,
+        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'),
+      });
       const handle = this.openAskLayer(
         panel,
         () => {
@@ -5340,7 +5462,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           ...(c.description !== undefined ? { hint: c.description } : {}),
         })),
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
-        onQuit: this.onQuit, // ctrl+d 浮层期退出（confirm/askApproval 三路同接）
+        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'), // ctrl+d 浮层期退出（先收层再走退出确认与关闭期反馈）
       });
       const handle = this.openAskLayer(
         panel,
@@ -5769,7 +5891,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           { value: 'cancel', label: '取消' },
         ],
         theme: this.theme, // 一次性面板构造期定值（当前主题快照）
-        onQuit: this.onQuit, // ctrl+d 浮层期退出（confirm/select 三路同接）
+        onQuit: this.onQuit === undefined ? undefined : () => this.requestQuit('d'), // ctrl+d 浮层期退出（confirm/select 三路同接）
       });
       const handle = this.openAskLayer(panel, () => resolve('cancel'), opts?.signal, '⏹ 已取消审批', 'approval');
       panel.onFinish = (value) => {
@@ -5924,6 +6046,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 层④ 编辑器（未消费键终局丢弃——escape 等无全局绑定）。
    */
   private routeEvent(ev: import('../../engine/types.js').InputEvent): void {
+    // R91 ② 关闭期反馈：退出已成立（run 已在 abort 路上），期间按键全吞（含 ctrl+c / ctrl+d 再击）
+    if (this.shuttingDown) return;
     // R159：上下文位集头部现算一次（when 门与 leader 上下文门的输入——层③.5 消费）
     const ctx = this.inputContext();
     // R10 esc esc prime 解除（codex app/input.rs:779「任何非 Esc 键取消 prime」同律）：
@@ -6043,8 +6167,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         if (this.stack.size > 0) {
           // ① 让路：浮层模态先消费（ctrl+d 归面板——不在此退）
         } else if (this.editor.model.isEmpty()) {
-          // ③ 直退（空稿）
-          this.onQuit?.();
+          // ③ 空稿退出腿（R91 ①②：先过运行中任务退出确认，确认或零任务后出关闭期反馈再调 onQuit）
+          this.requestQuit(physicalKeyOfEvent(ev) ?? undefined);
           return;
         }
         // ② 非空稿——透传（落层④ 编辑器 delete-forward）
@@ -7622,13 +7746,91 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.notify(`当前界面不支持 /${EXIT_WORD}——可按 Ctrl+D 退出`, { level: 'warn' });
         return true;
       }
-      this.onQuit();
+      // R91 ①②：与 ctrl+d 空稿腿同一优雅退出路（先过运行中任务退出确认再出关闭帧调 onQuit）
+      this.requestQuit('enter');
       return true;
     }
     // 带参形（/exit xxx / /quit xxx）——用法提示后终局消费，不退不出也不兜底进消息
     // （用法错误统一 error 档——R72，07 篇 L196「用法错误与任务门拒绝统一 error 档」）
     this.notify(`/${EXIT_WORD} 不带参数（退出 TUI——效果同 Ctrl+D）`, { level: 'error' });
     return true;
+  }
+
+  /**
+   * 读运行中任务数（R91 ①——柄缺席或抛错 fail-open 归 0，旧装配零行为变化）。
+   */
+  private readRunningTaskCount(): number {
+    if (this.countRunningTasks === undefined) return 0;
+    try {
+      const count = this.countRunningTasks(this.sessionId);
+      return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * 退出请求统一收口（R91 ①②——ctrl+d 空稿腿、`/exit` / `/quit` 与浮层收层后转退出共用）：
+   * - `onQuit` 缺席或已进入关闭期 → 静默早退；
+   * - 存在非聚焦在飞会话或 running / stopping Job（N ≥ 1）→ 弹两值退出确认面板；
+   * - N === 0 → 直接出关闭期反馈帧并调 `onQuit`。
+   */
+  private requestQuit(activationKey?: string): void {
+    if (this.onQuit === undefined || this.shuttingDown) return;
+    const runningCount = this.readRunningTaskCount();
+    if (runningCount >= 1) {
+      this.openExitConfirm(runningCount, activationKey);
+      return;
+    }
+    this.commitQuit();
+  }
+
+  /**
+   * 弹运行中任务退出确认面板（R91 ①——07 §4.1 L252）：
+   * 安全项「留下」排前预选、确认项「停止任务并退出」排后；Esc / ctrl+c = 留下且不发中断
+   * （非 ask 层——`handleInterruptKey` ③ 仅对 `question` ask 发中断）；激活键武装 R94
+   * 1s 过渡守卫防连发误触。
+   */
+  private openExitConfirm(count: number, activationKey?: string): void {
+    if (this.exitConfirmHandle !== null && !this.exitConfirmHandle.closed) return;
+    this.driver.discardPendingInput('escape+preedit');
+    this.disarmBacktrack();
+    this.disarmLeaderWindow();
+    this.editor.cancelPendingJump();
+    this.editor.clearPendingPreedit();
+    this.autocompleteCompleter.cancel();
+    this.popup.applyResult(null);
+    const panel = new ConfirmPanel({
+      message: `退出并停止 ${count} 个运行中任务？`,
+      subtitle: '退出后这些任务会停止。',
+      choices: {
+        cancelLabel: '留下',
+        confirmLabel: '停止任务并退出',
+      },
+      theme: this.theme,
+    });
+    const handle = this.stack.open(panel);
+    this.exitConfirmHandle = handle;
+    if (activationKey !== undefined) {
+      this.stack.armViewTransitionGuard(activationKey);
+    }
+    panel.onFinish = (confirmed) => {
+      if (this.exitConfirmHandle === handle) this.exitConfirmHandle = null;
+      handle.close();
+      if (confirmed) {
+        this.commitQuit();
+      } else {
+        this.touchFixed();
+      }
+    };
+    this.touchFixed();
+  }
+
+  /** 退出请求成立后的终局执行：同步绘一帧关闭期反馈 → 调装配退出柄恰一次 */
+  private commitQuit(): void {
+    if (this.shuttingDown) return;
+    this.showShutdownFeedback();
+    this.onQuit?.();
   }
 
   /**
@@ -8149,7 +8351,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 渲染请求（合并位）：同步直出立即 flush；注入调度则 fps 帽下排帧 */
   private requestRender(): void {
-    if (!this.running || this.suspendedMain) return; // 挂起闸：渲染请求安全 no-op（停屏期零写出）
+    if (!this.running || this.suspendedMain || this.suppressRender) return; // 挂起 / 批收口闸：渲染请求安全 no-op
     if (this.scheduleFn === null) {
       this.flush();
       return;
@@ -9244,7 +9446,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.editor.setFocused(this.stack.size === 0);
     // 设计稿 v0.1.4 §5.2 R-c ③ / §10 B8：编排层每帧直调 EditorView.setDialogBackdrop（期 1 warningsActive 恒 false）
     this.editor.view.setDialogBackdrop(this.stack.topPresentation() === 'centered');
-    this.editor.setDisabled(this.inputAsk === null && this.focusedSessionParentOwned(), PARENT_OWNED_INPUT_TEXT);
+    if (this.shuttingDown) {
+      this.editor.setDisabled(true, SHUTDOWN_PLACEHOLDER_TEXT);
+    } else {
+      this.editor.setDisabled(this.inputAsk === null && this.focusedSessionParentOwned(), PARENT_OWNED_INPUT_TEXT);
+    }
     // 稿整替即清夹高账（R69 七勘②——整替世代变即清）：草稿被整体替换（排队弹回 / 命令回填 /
     // 外编回写 / seedDraft / 清稿入史……经 setText；undo／redo 快照恢复与草稿快照恢复
     // restoreDraft〔切焦 swapFocusDraft / 应答窗关闭 restoreAskDraft——十勘〕在模型本体递增）

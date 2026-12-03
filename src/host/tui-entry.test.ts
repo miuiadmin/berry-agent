@@ -5201,6 +5201,32 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
       provider: 'faux-b8',
       models: [{ id: 'm1' }, { id: 'm2' }],
     });
+
+describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 + 慢 closer 关闭期反馈）', () => {
+  it('两会话真装配（A 聚焦空稿、B 驱动在飞）→ ctrl+d 弹退出确认且 B 未中断 → Esc 留下 → 再次确认退出 0', async () => {
+    const dataDir = rigDir('entry-r91-confirm-');
+    const cwd = rigDir('entry-ws-r91-confirm-');
+    let releaseRun!: () => void;
+    let runStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      runStarted = resolve;
+    });
+    const hanging = fauxProvider({ provider: 'faux-entry', models: [{ id: 'm1' }] });
+    hanging.setResponses([
+      async (_ctx, opts) => {
+        runStarted();
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+          if (opts?.signal?.aborted) {
+            resolve();
+            return;
+          }
+          opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return messageOf();
+      },
+    ]);
+    let stackRef: ConversationStack | undefined;
     const io = new FakeTerminalIO();
     const entry = runTuiEntry({
       flags: { noPlugins: false, debug: false },
@@ -5239,6 +5265,99 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
     expect(readHostSettings(dataDir).settings.defaultModel).toBe('faux-b8/m1');
 
     io.send('\x04');
+
+      cwd,
+      version: 'test',
+      dataDir,
+      providers: [hanging.provider],
+      model: 'faux-entry/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_ENTRY_API_KEY: 'test-key' },
+      onStack: (stack) => {
+        stackRef = stack;
+      },
+    });
+    await io.ready();
+    await until(() => stackRef !== undefined);
+
+    // 起非聚焦会话 B 的在飞 run（A 保持聚焦空稿）
+    const sessionB = stackRef!.manager.create({
+      workspaceRoot: stackRef!.workspaceAnchor(),
+      origin: 'conversation',
+      title: '后台会话',
+    });
+    const driverB = stackRef!.driverOf(sessionB.sessionId)!;
+    const runB = driverB.submit('keep running');
+    await startedPromise;
+    expect(driverB.running).toBe(true);
+
+    let exited = false;
+    void entry.then(() => {
+      exited = true;
+    });
+
+    // ctrl+d → 弹确认面板，不退且 B 仍在跑（修前红 = 直接退出）
+    io.output = '';
+    io.send('\x04');
+    await until(() => stripAnsi(io.output).includes('退出并停止 1 个运行中任务？'));
+    expect(exited).toBe(false);
+    expect(driverB.running).toBe(true);
+    expect(stripAnsi(io.output)).toContain('留下');
+    expect(stripAnsi(io.output)).toContain('停止任务并退出');
+
+    // Esc 留下：面板收、仍在 TUI、B 仍跑
+    io.send('\x1b');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(exited).toBe(false);
+    expect(driverB.running).toBe(true);
+
+    // 等待过 R94 1s 守卫窗后再按 ctrl+d → ↓ + Enter 确认「停止任务并退出」
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    io.output = '';
+    io.send('\x04');
+    await until(() => stripAnsi(io.output).includes('退出并停止 1 个运行中任务？'));
+    io.output = '';
+    io.send('\x1b[B'); // ↓ → 停止任务并退出
+    await tick();
+    io.send('\r');
+    expect(await entry).toBe(0);
+    expect(stripAnsi(io.output)).toContain('正在关闭…');
+    releaseRun();
+    await runB.catch(() => undefined);
+  });
+
+  it('注入慢 closer + 空稿 ctrl+d → closer 阻塞期间已同步写出「正在关闭…」、再按键零写出，放行后干净退 0', async () => {
+    const dataDir = rigDir('entry-r91-slow-closer-');
+    const cwd = rigDir('entry-ws-r91-slow-closer-');
+    let releaseCloser!: () => void;
+    let closerEntered!: () => void;
+    const closerStarted = new Promise<void>((resolve) => {
+      closerEntered = resolve;
+    });
+    const { entry, io } = await rigEntry(dataDir, cwd, {
+      onRuntime: (runtime) => {
+        runtime.registerCloser({
+          label: 'slow-test-closer',
+          fn: async () => {
+            closerEntered();
+            await new Promise<void>((resolve) => {
+              releaseCloser = resolve;
+            });
+          },
+        });
+      },
+    });
+    io.output = '';
+    io.send('\x04'); // 空稿直退 → 先同步写出「正在关闭…」再进 shutdown closer
+    await closerStarted;
+    expect(stripAnsi(io.output)).toContain('正在关闭…'); // 修前红：closer 阻塞期无关闭反馈帧
+    const outputDuringShutdown = io.output;
+    // 关闭期再发按键全吞零写出
+    io.send('\x04');
+    io.send('\x03');
+    io.send('abc\r');
+    await tick();
+    expect(io.output).toBe(outputDuringShutdown);
+    releaseCloser();
     expect(await entry).toBe(0);
   });
 });

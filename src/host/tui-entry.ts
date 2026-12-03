@@ -2243,7 +2243,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
       return null;
     };
-    const backend = new TuiBackend(io, {
+    const backend: TuiBackend = new TuiBackend(io, {
       sessionId: session.sessionId,
       preflightSubmit,
       onSubmit: (sessionId, text, opts, images) => {
@@ -2429,6 +2429,23 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         selectThinking(next);
       },
       onQuit: () => quitResolve(),
+      // 运行中任务退出确认计数柄（Wave 3b R91 ①——07 §4.1 L252）：汇聚非聚焦会话在飞 run
+      //（含重试退避窗——backend 事件账 otherRunningSessionIds 与 stack.manager 活体驱动
+      // driver.running 按 sessionId 去重）+ 后台 Job 表 running / stopping 条目数；聚焦会话
+      // 自身在飞排除（用户看着它在跑仍选退出即明示）；N ≥ 1 时先弹两值确认面板再退
+      countRunningTasks: (focusedSessionId) => {
+        const runningSessions = new Set<string>(backend.otherRunningSessionIds(focusedSessionId));
+        for (const active of stack.manager.listActive()) {
+          if (active.sessionId === focusedSessionId) continue;
+          if (stack.driverOf(active.sessionId)?.running === true) {
+            runningSessions.add(active.sessionId);
+          }
+        }
+        const runningJobs = jobRows
+          .running()
+          .filter((entry) => entry.status === 'running' || entry.status === 'stopping').length;
+        return runningSessions.size + runningJobs;
+      },
       // 命令执行窗自动锚（ix-2——07 §4.3 档位 2）：发起会话 = 聚焦会话
       //（兜底启动会话——焦点空悬时命令仍属 TUI 主会话）；ALS 语境继承语义
       //——命令 handler 及其 fire-and-forget 尾链零自觉锚定（显式 opts

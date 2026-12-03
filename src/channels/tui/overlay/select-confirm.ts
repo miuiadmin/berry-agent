@@ -204,6 +204,22 @@ export class SelectPanel extends ListSelectionView {
 /** confirm 面板配置 */
 export interface ConfirmPanelOptions {
   readonly message: string;
+  /** 可选副题行（仅在两值选项形 `choices` 在场时呈现于标题之下，dim） */
+  readonly subtitle?: string;
+  /**
+   * 两值选项形（Wave 3b R91 ①——安全项排前预选、光标可选的两项确认面板）：
+   * 缺席 = 既有两键问答形（恒高 2 行、`enter/y 确认 · esc/n 取消`，逐字节零变化）；
+   * 在场 = 内建两项 `ListSelectionView`（取消项 `cancelLabel` 排前预选 → `false`、
+   * 确认项 `confirmLabel` 排后 → `true`；↑/↓ 移动、Enter 确认、Esc / ctrl+c 取消）。
+   */
+  readonly choices?: {
+    /** 排前且预选的安全 / 取消项文案（选定 → `false`） */
+    readonly cancelLabel: string;
+    /** 排后的确认 / 执行项文案（选定 → `true`） */
+    readonly confirmLabel: string;
+  };
+  /** 主题（仅 `choices` 两值选项形使用——复用 `ListSelectionView` 选中形；缺省 DEFAULT_THEME） */
+  readonly theme?: ResolvedTheme;
   /** 确认键提示文案（缺省 'enter/y 确认'——双轨真可达后缺省明示 y） */
   readonly confirmHint?: string;
   /** 取消键提示文案（缺省 'esc/n 取消'——双轨真可达后缺省明示 n） */
@@ -226,10 +242,16 @@ export interface ConfirmPanelOptions {
  * 输出，R84 全载体迁移另批），仅补 `SurfaceView` 声明位（`presentation()` /
  * `completion()`）承接 `ViewStack`；编排层 `onFinish` 内同步关层——不双关不变量同
  * `SelectPanel`。居中确认弹层的新消费位走 `ListSelectionView.confirmation()`（R169）。
+ *
+ * Wave 3b R91 ①：`choices` 可选两值选项形——安全项排前预选、确认项排后，委托统一
+ * 选择列表 `ListSelectionView` 承载（`presentation: 'inline'`、无数字直达防误触、
+ * `setMaxHeight` 仅在两值选项形按实例挂接，既有两键形逐字节零变化）。
  */
 export class ConfirmPanel implements SurfaceView {
   /** 完成回调——装配接线（同 SelectPanel 形） */
   onFinish?: (confirmed: boolean) => void;
+  /** 视口帽注入（仅 `choices` 两值选项形存在——既有两键形保持 unaware 恒高 2 行） */
+  readonly setMaxHeight?: (rows: number) => void;
   private done = false;
   private outcome: ViewCompletion = 'active';
   private readonly message: string;
@@ -237,12 +259,36 @@ export class ConfirmPanel implements SurfaceView {
   private readonly cancelHint: string;
   /** 退出进程柄（ctrl+d——收层后转装配；缺席 = 无退出义仅收层） */
   private readonly onQuit: (() => void) | undefined;
+  /** 两值选项形委托列表（`choices` 缺席为 null，走既有两键问答形） */
+  private readonly list: ListSelectionView | null;
 
   constructor(options: ConfirmPanelOptions) {
     this.message = options.message;
     this.confirmHint = options.confirmHint ?? 'enter/y 确认';
     this.cancelHint = options.cancelHint ?? 'esc/n 取消';
     this.onQuit = options.onQuit;
+    if (options.choices !== undefined) {
+      const { cancelLabel, confirmLabel } = options.choices;
+      const list = new ListSelectionView({
+        title: options.message,
+        subtitle: options.subtitle,
+        items: [{ name: cancelLabel, cancel: true }, { name: confirmLabel }],
+        initialSelectedIndex: 0,
+        theme: options.theme ?? DEFAULT_THEME,
+        surface: 'panel',
+        presentation: 'inline',
+        autoNumberShortcuts: false,
+        headerGap: 1,
+        footerHint: SELECT_FOOTER_HINT,
+        onQuit: options.onQuit,
+        onSelect: () => this.finish(true),
+        onCancel: () => this.finish(false),
+      });
+      this.list = list;
+      this.setMaxHeight = (rows: number) => list.setMaxHeight(rows);
+    } else {
+      this.list = null;
+    }
   }
 
   /** 呈现形声明（§5.2 R-b 缺省 inline——两键问答无 Centered 形） */
@@ -255,14 +301,19 @@ export class ConfirmPanel implements SurfaceView {
     return this.outcome;
   }
 
-  /** 量高：消息 1 + 键提示 1 */
+  /** 量高：两值选项形委托 `ListSelectionView`；既有两键形恒为消息 1 + 键提示 1 */
   measure(width: number): number {
+    if (this.list !== null) return this.list.measure(width);
     void width;
     return 2;
   }
 
-  /** 落位：铺底空格 → 消息 → 键提示（dim） */
+  /** 落位：两值选项形委托 `ListSelectionView`；既有两键形铺底空格 → 消息 → 键提示（dim） */
   render(buffer: CellBuffer, region: Region): void {
+    if (this.list !== null) {
+      this.list.render(buffer, region);
+      return;
+    }
     for (let r = 0; r < region.height; r++) {
       for (let c = 0; c < region.width; c++) {
         buffer.setCell(region.row + r, region.col + c, ' ');
@@ -288,7 +339,8 @@ export class ConfirmPanel implements SurfaceView {
   }
 
   /**
-   * 事件分发：Enter/y 确认、Esc/n 取消（保守值）。
+   * 事件分发：两值选项形委托 `ListSelectionView`（↑/↓ 选择、Enter 确认当前项、
+   * Esc / ctrl+c 取消）；既有两键形维持 Enter/y 确认、Esc/n 取消（保守值）。
    *
    * y/n 双轨同判：裸字母两轨都以 kind:'text' 事件到达（legacy 地面态
    * textRun 冲刷；kitty flag 1 下纯文本键也不产 CSI u）——text 轨判先于
@@ -296,6 +348,7 @@ export class ConfirmPanel implements SurfaceView {
    * 即死键。
    */
   handleEvent(event: InputEvent): boolean {
+    if (this.list !== null) return this.list.handleEvent(event);
     // text 轨双判：单字符整串等值（y/n）应答；其余 text 层内终局（模态独占）
     if (event.kind === 'text') {
       if (this.done) return true; // 完成态静默（单次语义）
@@ -346,6 +399,10 @@ export class ConfirmPanel implements SurfaceView {
 
   /** ctrl+c 结算钩（R26 ③——与 esc 同路保守收层 false；SelectPanel 同形） */
   onInterruptKey(): 'handled' {
+    if (this.list !== null) {
+      this.list.onInterruptKey();
+      return 'handled';
+    }
     this.finish(false);
     return 'handled';
   }
