@@ -34,6 +34,7 @@ import {
 } from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
 import { CHORD_WINDOW_MS, LEADER_WINDOW_MS } from '../keys/leader.js';
+import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
 import { buildOsc52Copy } from './osc.js';
@@ -8555,6 +8556,75 @@ describe('TuiBackend Wave 8 键位契约：ctrl+o 复制 / ctrl+t 开转录 / �
     io.emitInput('\x08'); // legacy C0 0x08 → key 'h' + ctrl
     pump();
     expect(draftTextOf(backend)).toBe('a');
+  });
+
+  it('乙 N1（07 篇 L253 落码注⑥勘正）：global.help: [] 下空稿闲态底栏不出「快捷键」；f1 随动；缺省不变（修前红：回退硬编码「? 快捷键」）', () => {
+    const footerOpt = { footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) } };
+    // ① 显式解绑：底栏闲态教学位整段不出（不回退「? 快捷键」），且按 `?` 正常入稿
+    const unbound = makeInteractive({ ...footerOpt, keybindings: { 'global.help': [] } });
+    expect(unbound.backend.keybindingRejections).toEqual([]);
+    unbound.backend.onRepaint('s1', [], null);
+    unbound.pump();
+    const unboundScreen = stripAnsi(unbound.io.bytes);
+    expect(unboundScreen).toContain('s1'); // 底栏行 2 环境槽在场（非空洞断言）
+    expect(unboundScreen).not.toContain('快捷键'); // 修前红：回退硬编码 `? 快捷键`
+    unbound.io.emitInput('?');
+    unbound.pump();
+    expect(draftTextOf(unbound.backend)).toBe('?'); // 确已解绑（不再拦截开帮助）
+    // ② 改绑 f1：底栏教学位随动出「F1 快捷键」
+    const remapped = makeInteractive({ ...footerOpt, keybindings: { 'global.help': 'f1' } });
+    expect(remapped.backend.keybindingRejections).toEqual([]);
+    remapped.backend.onRepaint('s1', [], null);
+    remapped.pump();
+    expect(stripAnsi(remapped.io.bytes)).toContain('F1 快捷键');
+    // ③ 缺省不变：仍出「? 快捷键」
+    const preset = makeInteractive(footerOpt);
+    preset.backend.onRepaint('s1', [], null);
+    preset.pump();
+    expect(stripAnsi(preset.io.bytes)).toContain('? 快捷键');
+  });
+
+  it('乙 N4（07 篇 L253 落码注⑥勘正）：editor.submit: [] 下回搜底行省键名段、不含「enter 采编」（修前红：回退硬编码 enter）', () => {
+    const { io, clock, pump } = makeInteractive({
+      history: { seed: ['alpha'], onRecord: () => {} },
+      keybindings: { 'editor.submit': [] },
+    });
+    io.emitInput('\x12'); // ctrl+r 进入回搜
+    clock.advance(1);
+    io.emitInput('al');
+    clock.advance(1);
+    pump();
+    const screen = stripAnsi(io.bytes);
+    expect(screen).toContain('回搜：al'); // 匹配态回搜行在场（非空洞断言）
+    expect(screen).toContain('esc 取消'); // 取消提示段保留
+    expect(screen).not.toContain('enter 采编'); // 修前红：空键名回退硬编码 'enter'
+    expect(screen).not.toContain('采编'); // 亦不出空键名「 采编」
+  });
+
+  it('甲 4 不变式锁：生产全柄在场时 filterChordTable 对册内缺省和弦零剔除', () => {
+    const { backend } = makeInteractive({
+      dispatchCommand: async () => true,
+      onLeaderBranch: () => {},
+      onModelCycle: () => {},
+      onModeCycle: () => {},
+      onReasoningEffortStep: () => {},
+    });
+    const internal = backend as unknown as {
+      keymap: { readonly chords: ChordTable };
+      chordTable: ChordTable;
+    };
+    const raw = internal.keymap.chords;
+    const filtered = internal.chordTable;
+    expect(raw.completions.size).toBeGreaterThan(0); // 册内确有缺省和弦（防空洞）
+    expect(filtered.prefixes.size).toBe(raw.prefixes.size);
+    for (const [prefix, under] of raw.completions) {
+      const kept = filtered.completions.get(prefix);
+      expect(kept, `前缀 ${prefix} 不得被剔除`).toBeDefined();
+      expect(kept!.size, `前缀 ${prefix} 下完成键数不得缩水`).toBe(under.size);
+      for (const [completion, actionId] of under) {
+        expect(kept!.get(completion), `缺省和弦 ${prefix} ${completion} (${actionId}) 被静默剔除`).toBe(actionId);
+      }
+    }
   });
 });
 

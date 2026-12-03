@@ -371,7 +371,13 @@ export class HistoryViewer extends ScrollView implements OverlayContent {
     readonly notices?: readonly NoticeLineInput[];
     readonly reviews?: readonly ReviewLineInput[];
   }): { styled: StyledLine[]; userRows: { from: number; to: number }[]; lower: string[] } {
-    const transcript = new LiveTranscript({ blockCap: Number.POSITIVE_INFINITY, theme: this.pageTheme });
+    const transcript = new LiveTranscript({
+      blockCap: Number.POSITIVE_INFINITY,
+      theme: this.pageTheme,
+      // 07 篇 L253 落码注⑥勘正（乙 N3）：回看器是只读副屏、无展开/折叠开关处理器，
+      // 注入空键名令思考块标签与工具卡省略行的提示段整段不出（不回退册缺省键名虚报）
+      keyText: () => '',
+    });
     transcript.loadProjection(
       page.messages,
       page.decisions,

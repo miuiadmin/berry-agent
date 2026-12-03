@@ -992,9 +992,9 @@ function isMainConflictScope(scope: ActionScope): boolean {
  *
  * 判据而非逐条声明位：规则本身是「域 + 两席」的作用域陈述，一处成文零漂移（逐条
  * `chord: true` 位是十三处副本）。消费方三处同读本函数、不得各写一份——
- * resolveKeybindings 预检（域外动作配两段串拒载）、backend chordDispatchable /
- * filterChordTable（可派发过滤）。`global.leader` 是前缀键自身非和弦目标（单段键专项
- * malformed 拒在前、永不以和弦命中）。
+ * resolveKeybindings 预检（域外动作配两段串拒载——执法位）、backend chordDispatchable
+ * （防御位——执法在前与判据不变式锁）与 filterChordTable（可派发过滤）。`global.leader`
+ * 是前缀键自身非和弦目标（单段键专项 malformed 拒在前、永不以和弦命中）。
  */
 export function isChordDispatchDomain(def: Pick<ActionDef, 'id' | 'scope'>): boolean {
   if (def.id === 'global.leader') return false;

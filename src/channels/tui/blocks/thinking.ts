@@ -48,6 +48,11 @@ export interface ThinkingView {
    * 开关键名提示（keyText(动作id) 动态取——用户覆盖后随动）。缺席 / 空串 = 无键名
    * （Wave 8 R152 ① 显式解绑——`[]` 后 keyText 返空串；07 篇 L253 落码注⑥）：提示段
    * 整段不出（修前空串入文案「思考（ 展开）」）；本件无册缺省回退——键名只认注入值。
+   *
+   * 缺席态与 ToolCardView.toggleHint 的刻意差异（甲 2 裁定）：本件缺席 ≡ 空串（维持
+   * 直构用例以缺席表示「无提示」的既有语义、零回归），而 ToolCardView.toggleHint 缺席
+   * 回退册缺省首键；生产两处（主转录 `tui-backend.ts` 注入 `keymap.keyText`、只读回看器
+   * `history-viewer.ts` 注入 `() => ''`）均恒注入 `keyText`，渲染面不存在缺席态差异。
    */
   readonly toggleHint?: string;
 }

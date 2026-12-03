@@ -361,7 +361,11 @@ function rawCustomMergeBase(dataDir: string): Record<string, unknown> {
  * webui/client 结构视界律）。
  */
 function keybindingRejectionNote(rejection: { readonly detail: string }, settingsPath: string): string {
-  return `键位覆盖未生效：${rejection.detail}——请检查 ${settingsPath} 的 keybindings 键；/help 查看键位册，或改为未占用的键`;
+  // 乙 N5：和弦域外拒载 detail 已自带出路句（「请改为单键（如 ctrl+q）」），通用尾
+  // 「或改为未占用的键」对本形不成立（域外动作换任何和弦皆拒）——此形只缀「/help 查看键位册」
+  // 半句（三段式事实 / 位置 / 下一步仍齐）；其余四形回执零变
+  const tail = rejection.detail.includes('请改为单键') ? '' : '，或改为未占用的键';
+  return `键位覆盖未生效：${rejection.detail}——请检查 ${settingsPath} 的 keybindings 键；/help 查看键位册${tail}`;
 }
 
 /**

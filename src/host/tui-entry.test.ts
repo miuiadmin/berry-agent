@@ -1424,6 +1424,46 @@ describe('runTuiEntry 装配序', () => {
     expect(await t.entry).toBe(0);
   });
 
+  // ── 乙 N5 真装配锁：和弦域外拒载 detail 已自带「请改为单键（如 ctrl+q）」出路句，
+  // 外层 keybindingRejectionNote 只缀「/help 查看键位册」半句（不叠「或改为未占用的键」）；
+  // 其余四形拒载（unknown-action / not-overridable / printable-reserved / conflict）维持原尾零变 ──
+  it('乙 N5 和弦域外拒载回执省通用尾、其余四形零变（修前红：域外和弦叠出「请改为单键…或改为未占用的键」双出路）', async () => {
+    // ① 和弦域外形（editor.undo → ctrl+x u）：detail 带「请改为单键」→ 只缀「/help 查看键位册」
+    const outDir = rigDir('entry-n5-out-data-');
+    writeFileSync(join(outDir, 'settings.json'), JSON.stringify({ keybindings: { 'editor.undo': 'ctrl+x u' } }));
+    const outRig = await rigEntry(outDir, rigDir('entry-n5-out-ws-'));
+    await until(() => stripAnsi(outRig.io.output).includes('键位覆盖未生效'));
+    const outCompact = stripAnsi(outRig.io.output).replace(/\s+/g, '');
+    expect(outCompact).toContain('键位覆盖未生效：'); // ① 事实
+    expect(outCompact).toContain('请改为单键'); // detail 自带出路
+    expect(outCompact).toContain(join(outDir, 'settings.json')); // ② 位置
+    expect(outCompact).toContain('/help查看键位册'); // ③ 下一步半句仍在
+    expect(outCompact).not.toContain('或改为未占用的键'); // 修前红：通用尾不成立却照拼
+    outRig.io.send('\x04');
+    expect(await outRig.entry).toBe(0);
+
+    // ② 其余四形（unknown-action / not-overridable / printable-reserved / conflict）：通用尾零变
+    const fourDir = rigDir('entry-n5-four-data-');
+    writeFileSync(
+      join(fourDir, 'settings.json'),
+      JSON.stringify({
+        keybindings: {
+          'no.such': 'f9',
+          'global.quit': 'f9',
+          'thinking.toggle': 'q',
+          'global.open-warnings': 'ctrl+c',
+        },
+      }),
+    );
+    const fourRig = await rigEntry(fourDir, rigDir('entry-n5-four-ws-'));
+    await until(() => stripAnsi(fourRig.io.output).split('键位覆盖未生效：').length - 1 >= 4);
+    const fourCompact = stripAnsi(fourRig.io.output).replace(/\s+/g, '');
+    expect(fourCompact.split('键位覆盖未生效：').length - 1).toBe(4);
+    expect(fourCompact.split('或改为未占用的键').length - 1).toBe(4); // 四形每条仍保原通用尾
+    fourRig.io.send('\x04');
+    expect(await fourRig.entry).toBe(0);
+  });
+
   // ── Wave 8 泳道 1 首轮冷读清偿（07 篇 L253 落码注①「受理面 = 派发面」）真装配锁：
   // 用户把和弦绑到本装配无处理器的在域动作（global.open-warnings——处理器随警告面批
   // 次落地）：注册表按域受理（非五形拒载）、路由按「柄缺席不劫键」剔除——剔除不得

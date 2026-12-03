@@ -4279,12 +4279,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // fail-open：目录槽缩位
       this.footerCwd = '';
     }
+    const helpKey = this.keymap.keyText('global.help');
     this.statusLine.setFooter({
       instruments: () => this.instrumentSlots(),
       env: () => this.envSlots(),
       // 教学位多态文案（07 §4.1 教学位扩双态注 2026-10-05 + B4 待续态 + R161 ③
-      // global.help 可配随动）：闲态取 keyText('global.help') 单源（缺省 `? 快捷键`、
-      // 改绑如 f1 后自动随动为 `F1 快捷键`）
+      // global.help 可配随动 + L253 落码注⑥勘正）：闲态取 keyText('global.help')
+      // 单源（缺省 `? 快捷键`、改绑如 f1 后随动 `F1 快捷键`；`[]` 显式解绑后空串
+      // 置 '' 整段不出，不得回退硬编码 `?`——键已不工作）
       hint:
         this.footerHint === 'ask'
           ? FOOTER_HINT_ASK_TEXT
@@ -4293,7 +4295,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
               // chordTable（与路由消费同源，柄缺席分支不入教学行）、前缀名取已武装前缀
               leaderFooterHint(this.chordTable, this.leaderArmedPrefix ?? undefined)
             : this.footerHint === 'idle'
-              ? `${displayKeyName(this.keymap.keyText('global.help')) || '?'} 快捷键`
+              ? helpKey !== ''
+                ? `${displayKeyName(helpKey)} 快捷键`
+                : ''
               : this.footerHint === 'busy'
                 ? FOOTER_HINT_BUSY_TEXT
                 : this.footerHint === 'backtrack'
@@ -5321,10 +5325,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *
    * L253 落码注①（受理面 = 派发面）：先读册内可和弦派发域单源判据
    * （chordDispatchableAction——与 resolveKeybindings 预检同一处、不另写一份）——
-   * 域外动作结构性不可派发；域内再看柄。用户受理而柄缺席的和弦经 chordHandleAbsentNotices
-   * 呈报（不静默）。
+   * 该行属**防御位**（执法在前端预检与 registry 判据不变式锁：经 resolveKeybindings
+   * 解析的合规键集结构性不含域外和弦）；域内再看柄。用户受理而柄缺席的和弦经
+   * chordHandleAbsentNotices 呈报（不静默）。
    */
   private chordDispatchable(actionId: string): boolean {
+    // 防御位——执法在前端预检（resolveKeybindings 域外拒载）与判据不变式锁
     if (!chordDispatchableAction(actionId)) return false;
     if (this.shortcutActionHandler(actionId) !== null) return true;
     return this.onLeaderBranch !== undefined && leaderBranchOfAction(actionId) !== null;
