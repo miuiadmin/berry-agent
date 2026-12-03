@@ -14,7 +14,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_THEME } from '../theme/index.js';
-import { blockEquals, parseMarkdown, type MarkdownBlock } from './blocks.js';
+import { blockEquals, parseMarkdown, stripHardBreakMarker, type MarkdownBlock } from './blocks.js';
 import { blockRows } from './block-rows.js';
 import { scanCommittedHoldback } from './holdback.js';
 import { MarkdownDoc } from './markdown.js';
@@ -566,5 +566,135 @@ describe('首轮独立冷读清偿——甲路（07 篇 L211 落码注①②：�
     expect(plainRows(s, 40)).toEqual(['• code']);
     // 顶层围栏既有守卫不翻
     expect(streamFrames('```\ncode\n```\n').rewrites).toBe(0);
+  });
+});
+
+/* ---------------- 二轮窄审甲路清偿（N-1 / N-3 / N-4 / N-6） ---------------- */
+
+describe('二轮窄审甲路清偿——列表项内围栏回持追踪 / 顺手对齐补锁 / 表头判据单源', () => {
+  it('N-1(a) 扫描态：列表项内围栏闭栏后恢复 outside，后续表格 / 空引用 / 裸标记 / 可变围栏守卫全部生效', () => {
+    const closed = '- ```\n  code\n  ```\n';
+    // 闭栏后不再残留 activeFence（修前红：闭栏行被误判为顶层新开栏 openLine: 2）
+    const base = scanCommittedHoldback(closed);
+    expect(base.activeFence).toBeNull();
+    expect(base.fenceContext).toBe('outside');
+    expect(base.holdbackLine).toBeNull();
+
+    // 后续表头候选行 → pending-header（修前红：tableState='none', holdbackLine=null）
+    const afterTable = scanCommittedHoldback(`${closed}| a | b |\n`);
+    expect(afterTable.tableState).toBe('pending-header');
+    expect(afterTable.holdbackLine).toBe(3);
+
+    // 后续空引用 → 空引用守卫锚到行 3（修前红：holdbackLine=null）
+    expect(scanCommittedHoldback(`${closed}>\n`).holdbackLine).toBe(3);
+
+    // 后续裸列表标记行 → 回持形④锚到行 3（修前红：holdbackLine=null）
+    expect(scanCommittedHoldback(`${closed}-\n`).holdbackLine).toBe(3);
+
+    // 后续可变围栏 mermaid → 回持形②锚到行 3（修前红：holdbackLine=null）
+    const afterMermaid = scanCommittedHoldback(`${closed}\`\`\`mermaid\n`);
+    expect(afterMermaid.fenceContext).toBe('mermaid');
+    expect(afterMermaid.holdbackLine).toBe(3);
+  });
+
+  it('N-1(a) 帧序失明电池：列表内代码块后接表格 / 空引用 / 裸标记 / 引用内 / 嵌套 / ~~~ / 有序 4 空格 / 0 缩进闭栏 / 隔段 / 任务项 / 同行嵌套（N-5）零改写', () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['顶层列表代码块+表格', '- ```\n  code\n  ```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+      ['表头帧单形', '- ```\n  code\n  ```\n| a | b |\n| --- | --- |\n'],
+      ['后接空引用', '- ```\n  code\n  ```\n>\n> text\n'],
+      ['后接裸标记', '- ```\n  code\n  ```\n-\n  item\n'],
+      [
+        '引用内列表代码块+表格',
+        '> - ```\n>   code\n>   ```\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> | longer | 2 |\n',
+      ],
+      [
+        '嵌套列表代码块+表格',
+        '- parent\n  - ```\n    code\n    ```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n',
+      ],
+      ['~~~围栏+表格', '- ~~~\n  code\n  ~~~\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+      ['有序4空格体+表格', '10. ```\n    code\n    ```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+      ['0缩进顶层形闭栏+表格', '- ```\n  code\n```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+      [
+        '隔两段段落后再接表格',
+        '- ```\n  code\n  ```\n\npara 1\n\npara 2\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n',
+      ],
+      ['任务项代码块+表格', '- [ ] ```\n  code\n  ```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+      ['同行嵌套自身（N-5）', '- - ```\n    code\n    ```\n'],
+      ['同行嵌套+表格（N-5）', '- - ```\n    code\n    ```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| longer | 2 |\n'],
+    ];
+    for (const [label, text] of cases) {
+      const frames = streamFrames(text);
+      expect(frames.rewrites, label).toBe(0);
+      expect(frames.rows, label).toEqual(lines(text));
+    }
+  });
+
+  it('N-1(b) 列表项内 md 围栏含表：表格回持锚到围栏开行，闭栏后条件④翻转零改写（顶层 / 引用内 / ~~~md / 带数据行 / 闭栏后续行 / 空行续项 / 同行嵌套）', () => {
+    // 扫描态：开栏帧、表头帧、定界帧、闭栏帧回持起点均锚到行 0（围栏开行）
+    expect(scanCommittedHoldback('- ```md\n').holdbackLine).toBe(0);
+    expect(scanCommittedHoldback('- ```md\n  | a |\n').holdbackLine).toBe(0);
+    expect(scanCommittedHoldback('- ```md\n  | a |\n  | --- |\n').holdbackLine).toBe(0);
+    expect(scanCommittedHoldback('- ```md\n  | a |\n  | --- |\n  ```\n').holdbackLine).toBe(0);
+    // md 围栏内仅含竖线行无定界行：闭栏后清 pendingHeaderLine，不卡死回持
+    const noSep = scanCommittedHoldback('- ```md\n  foo | bar\n  ```\n');
+    expect(noSep.tableState).toBe('none');
+    expect(noSep.holdbackLine).toBeNull();
+
+    const cases: readonly (readonly [string, string])[] = [
+      ['顶层列表项md围栏表+续行', '- ```md\n  | a |\n  | --- |\n  ```\n  after\n'],
+      ['带数据行+续行', '- ```md\n  | a |\n  | --- |\n  | 1 |\n  ```\n  after\n'],
+      ['~~~md+续行', '- ~~~md\n  | a |\n  | --- |\n  ~~~\n  after\n'],
+      ['引用内列表项md围栏表+续行', '> - ```md\n>   | a |\n>   | --- |\n>   ```\n>   after\n'],
+      ['闭栏后空行+缩进续行', '- ```md\n  | a |\n  | --- |\n  ```\n\n  after\n'],
+      ['闭栏后缩进子项', '- ```md\n  | a |\n  | --- |\n  ```\n  - sub\n'],
+      ['闭栏后缩进管道行+空行', '- ```md\n  | a |\n  | --- |\n  ```\n  | 1 |\n\n'],
+      ['同行嵌套md围栏表+续行', '- - ```md\n    | a |\n    | --- |\n    ```\n    after\n'],
+    ];
+    for (const [label, text] of cases) {
+      const frames = streamFrames(text);
+      expect(frames.rewrites, label).toBe(0);
+      expect(frames.rows, label).toEqual(lines(text));
+    }
+    // 闭栏后遇低缩进顶层行（离开列表项）：零改写且释放回持
+    const exited = '- ```md\n  | a |\n  | --- |\n  ```\npara\n';
+    expect(streamFrames(exited).rewrites).toBe(0);
+    expect(scanCommittedHoldback(exited).holdbackLine).toBeNull();
+  });
+
+  it('N-3 stripHardBreakMarker 防御位函数级单测：偶个末尾反斜杠（转义对）原样保留、奇个剥末位、后随空白字面留', () => {
+    // 奇偶判在现行 parseInline 规则下渲染中性（N 偶与 N-1 奇均出 ceil(N/2) 个字面反斜杠），
+    // 故经 @internal 测试缝直接锁 parseInline 之前的输入串，去奇偶判突变立即打红
+    expect(stripHardBreakMarker('foo\\')).toBe('foo');
+    expect(stripHardBreakMarker('foo\\\\')).toBe('foo\\\\');
+    expect(stripHardBreakMarker('foo\\\\\\')).toBe('foo\\\\');
+    expect(stripHardBreakMarker('foo\\\\\\\\')).toBe('foo\\\\\\\\');
+    expect(stripHardBreakMarker('foo\\ ')).toBe('foo\\ ');
+    expect(stripHardBreakMarker('\\')).toBe('');
+  });
+
+  it('N-4 顺手对齐补锁：表后伪行（spillover）剥除行尾反斜杠硬换行标记 + 独行反斜杠渲染空行', () => {
+    // 表后伪行（blocks.ts:850）：未转义行尾反斜杠在收行时剥除，后随空白形仍字面留
+    const spillBlocks = parseMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |\nfoo\\\nbar\n');
+    expect(spillBlocks.map((b) => b.type)).toEqual(['table', 'paragraph']);
+    expect((spillBlocks[1] as ParagraphBlock).lines).toEqual([[{ text: 'foo' }], [{ text: 'bar' }]]);
+    const spillTrailSpace = parseMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |\nfoo\\ \nbar\n');
+    expect((spillTrailSpace[1] as ParagraphBlock).lines).toEqual([[{ text: 'foo\\' }], [{ text: 'bar' }]]);
+
+    // 独行反斜杠 `\` 单独成行：剥除标记后为空源行 → 渲染单个空行
+    expect(parseMarkdown('\\')).toEqual([{ type: 'paragraph', lines: [[]] }]);
+    expect(lines('\\')).toEqual(['']);
+    expect(lines('\\\nbar')).toEqual(['', 'bar']);
+  });
+
+  it('N-6 表头判据单源：isTableHeaderCandidate 改用 hasUnescapedPipe——仅含转义竖线行不再误入 pending-header 过回持', () => {
+    // 修前红：includes('|') 判为表头候选 → tableState='pending-header', holdbackLine=0
+    const escapedOnly = scanCommittedHoldback('foo \\| bar\n');
+    expect(escapedOnly.tableState).toBe('none');
+    expect(escapedOnly.holdbackLine).toBeNull();
+    expect(escapedOnly.prevIsHeader).toBe(false);
+    // 转义对 + 未转义竖线 `\\|` 仍判表头候选（与 blocks.ts hasUnescapedPipe 同律）
+    const doubleEscapePipe = scanCommittedHoldback('foo \\\\| bar\n');
+    expect(doubleEscapePipe.tableState).toBe('pending-header');
+    expect(doubleEscapePipe.holdbackLine).toBe(0);
   });
 });

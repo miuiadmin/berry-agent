@@ -446,20 +446,24 @@ function parseParagraphLines(
  * 段落收行剥除行尾硬换行标记（2026-12-03 07 篇 L211 落码注①——「硬换行」按 CommonMark 术语读：
  * 两空格形与反斜杠形同事件）：行尾**未被转义**的反斜杠是硬换行标记、不入呈现面（源行界
  * 已由逐源行结构承载，标记只是分隔符——Codex `hard_break()` 只推新行不吐字）。
- * - `\\` 转义对不动：末反斜杠之前连续反斜杠个数为奇数 = 该反斜杠被转义、是字面；
+ * - `\\` 转义对不动（防御位——现行行内规则下行尾 N 偶与 N−1 奇经 `parseInline` 皆产出
+ *   ⌈N/2⌉ 个字面反斜杠、渲染中性；留奇偶判以在进入 `parseInline` 前精确区分转义对与
+ *   硬换行标记）：末反斜杠之前连续反斜杠个数为奇数 = 该反斜杠被转义、是字面；
  * - 反斜杠后随空白再换行 = 非硬换行（CommonMark 律——标记须紧贴行尾）、反斜杠字面留；
  * - 只在段落收行位调用（段落 / setext 标题 / 表后伪行的源行）——ATX 标题、表格格等
  *   单行位的末反斜杠无「行尾」语义，按字面论不剥。
+ *
+ * @internal 测试缝导出（N-3：供纯函数单测直接验证奇偶判防御位）
  */
-function stripHardBreakMarker(rawLine: string): string {
+export function stripHardBreakMarker(rawLine: string): string {
   if (!rawLine.endsWith('\\')) return rawLine; // 紧贴行尾才算标记（后随空白形字面留）
   let preceding = 0;
   for (let k = rawLine.length - 2; k >= 0 && rawLine[k] === '\\'; k--) preceding++;
   return preceding % 2 === 1 ? rawLine : rawLine.slice(0, -1);
 }
 
-/** CommonMark §2.2 结构缩进列宽（空格 +1，Tab 按 4 列停靠） */
-function leadingIndentColumns(line: string): number {
+/** CommonMark §2.2 结构缩进列宽（空格 +1，Tab 按 4 列停靠——解析侧与 holdback 共用单源） */
+export function leadingIndentColumns(line: string): number {
   let col = 0;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
@@ -470,8 +474,8 @@ function leadingIndentColumns(line: string): number {
   return col;
 }
 
-/** 剥除行首至多 targetCols 列结构缩进（CommonMark §2.2：Tab 跨界时余量以空格补回） */
-function stripLeadingIndentColumns(line: string, targetCols: number): string {
+/** 剥除行首至多 targetCols 列结构缩进（CommonMark §2.2：Tab 跨界时余量以空格补回——解析侧与 holdback 共用单源） */
+export function stripLeadingIndentColumns(line: string, targetCols: number): string {
   let col = 0;
   let idx = 0;
   while (idx < line.length && col < targetCols) {
@@ -513,19 +517,49 @@ export function startsNewBlock(raw: string, lines: readonly string[], idx: numbe
 }
 
 /**
- * 列表项内围栏开栏行判（2026-12-03 首轮独立冷读甲路 S-5a——顶层围栏有零行守卫、列表项内
- * 围栏没有：`- ``` ` 开栏帧渲染为独占标记行并冻结，首行代码到达后并入标记行即改写已冻行）。
- * 与主循环同律：LIST_RE 命中且标记后的项内容是围栏开栏（`- ``` ` / `1. ```js `；任务项
- * `- [ ] ``` ` 先剥任务标记再判——与主循环「首行内容取标记后的余文」同序）。holdback 回持
- * 扫描消费为防重写守卫③的判据——单一真源。
+ * 列表项内「标记与围栏同行」开栏元信息（2026-12-03 二轮窄审甲路 N-1 / N-5）：
+ * 供 holdback.ts 追踪列表项内围栏开闭与缩进基（体行按 min(缩进, markerWidth) 剥除后再判
+ * 闭栏与表格扫描），与 parseMarkdown 主循环同源。
+ */
+export interface ListItemFenceMatch {
+  /** 围栏标记串（如 '```' / '~~~~'） */
+  readonly marker: string;
+  /** info 首 token（未声明为空串） */
+  readonly infoToken: string;
+  /** 承载该围栏的列表项累积标记宽（CommonMark §2.2 4 列 Tab 停靠——同行嵌套逐层累加） */
+  readonly markerWidth: number;
+}
+
+/**
+ * 列表项内「标记与围栏同行」开栏匹配（解析侧与回持侧单源位——N-1 / N-5 / N-7）：
+ * 与主循环同序剥 LIST_RE（含同行嵌套 `- - ``` `）与任务标记（`- [ ] ``` `）后判 FENCE_RE；
+ * 命中返围栏标记、info 首 token 与累积标记宽（单层 = `leadingCols + marker.length + 1`，
+ * 同行嵌套逐层累加）；不中返 null。
+ */
+export function matchListItemFence(raw: string): ListItemFenceMatch | null {
+  let rest = raw.trimEnd();
+  let markerWidth = 0;
+  while (true) {
+    const list = LIST_RE.exec(rest);
+    if (list === null) return null;
+    markerWidth += leadingIndentColumns(list[1]!) + list[2]!.length + 1;
+    let content = list[3] ?? '';
+    const task = TASK_MARKER_RE.exec(content);
+    if (task !== null) content = task[2]!;
+    const fence = FENCE_RE.exec(content.trim());
+    if (fence !== null) {
+      return { marker: fence[1]!, infoToken: fence[2] ?? '', markerWidth };
+    }
+    rest = content;
+  }
+}
+
+/**
+ * 列表项内围栏开栏行判（2026-12-03 首轮独立冷读甲路 S-5a；二轮 N-1 归并至 matchListItemFence 单源）：
+ * LIST_RE 命中（含同行嵌套 `- - ``` ` 与任务项 `- [ ] ``` `）且项内容为围栏开栏即真。
  */
 export function opensListItemFence(raw: string): boolean {
-  const list = LIST_RE.exec(raw.trimEnd());
-  if (list === null) return false;
-  let content = list[3] ?? '';
-  const task = TASK_MARKER_RE.exec(content);
-  if (task !== null) content = task[2]!;
-  return FENCE_RE.test(content.trim());
+  return matchListItemFence(raw) !== null;
 }
 
 /** 容器项（列表项 / 引用块）体行收集期轻量块态（追踪围栏开闭与末子块是否为段落——O(1)/行） */
