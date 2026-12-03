@@ -67,6 +67,8 @@ export default defineConfig({
             // 测试件入轨闭集锁（07 §7.5 2026-12-03 测试件入轨闭集律——名册闭集 / 自持形直跑 /
             // tools·examples 原生语法；本件对名册自身执法：tools/ 与 examples/ 的测试件逐件点名即由此律要求）
             'tools/test-roster.test.mjs',
+            // GitHub Actions 工作流 YAML 语法与结构门禁（07 §7.5 2026-12-04 ACP 彻底收官批）
+            'tools/workflows-lint.test.mjs',
             'tools/release.test.mjs',
             'tools/soak-verdict.test.mjs',
           ],
