@@ -135,6 +135,7 @@ import {
   type ModelChangeLineInput,
   type NoticeLineInput,
   type ReviewLineInput,
+  type SessionLineageData,
   type TodoSnapshotLineInput,
   type TranscriptBlock,
 } from './transcript.js';
@@ -841,6 +842,13 @@ export interface TuiBackendOptions {
     readonly directory: string;
     readonly permissionWord?: string;
   };
+  /**
+   * 头卡血缘行动态取值位（R187 ②——07 L194「分叉自 <父题/短id> · 截止 seq N」）：
+   * 按聚焦会话 id 现读（装配位闭包——切焦即变值）；返 undefined = 聚焦会话非
+   * 分叉会话、无血缘行。注入缺席 = 头卡零血缘行（旧装配零行为变）。消费位 =
+   * LiveTranscript lineageOf（每次重铸头卡取值——头卡四值定格、本行随焦）。
+   */
+  readonly sessionLineageOf?: (sessionId: string) => SessionLineageData | undefined;
 }
 
 /**
@@ -1223,6 +1231,13 @@ interface InputAsk {
    * 车点符回显（editor.setSensitive——呈现面等宽掩码）+ 提交路双跳豁免位。
    */
   readonly sensitive?: boolean;
+  /**
+   * 预填文本（UiInputOptions.initialText 透传——R181 `/rename` 预填现名）：在场
+   * = 激活时应答车换稿为该文本（光标落尾、续打接在预填后）；缺席 = 空稿既有律。
+   * 取消路的回收量按 `recoverableAnswerOf` 只计用户敲过的字（07 篇 L304 预填 ×
+   * 回收注）。
+   */
+  readonly initialText?: string;
   readonly resolve: (text: string) => void;
 }
 
@@ -1474,6 +1489,29 @@ export function appendRecoveredAnswer(
     }
   }
   return [...escapedLines, '', ...recoveredLines];
+}
+
+/**
+ * 预填 × 回收量（07 篇 L304「预填 × 回收注」——R181 `/rename` 预填现名 × R37
+ * 半截回答回收合流；Wave 7 会话命令族落码首轮独立冷读 F1 带出）：应答车带预填
+ * （`UiInputOptions.initialText`）时按 Esc 取消，编辑器现文里未被用户触碰的预填
+ * 不是「已敲的回答」——回收量只计用户敲过的字：
+ * - 无预填（缺席 / 空串）→ 既有 R37 形：现文 trim 全文；
+ * - 现文 === 预填（未动）→ 零回收；
+ * - 现文以预填为前缀（预填后续打）→ 只回收其后增量（trim）；
+ * - 现文是预填的真子串（纯删除；空串同归——「空稿零动作」既有律）→ 零回收；
+ * - 其余（预填被改写）→ 回收现文全文（trim）。
+ * 比对取编辑器展开投影原文（不先 trim——预填自带首尾空白时「现文 === 预填」
+ * 仍成立），trim 只落在回收量上（R37 既有「稿取展开投影 trim」律）。返回空串 =
+ * 零回收——调用位不追加问句引用块、草稿回到开窗前形。
+ */
+export function recoverableAnswerOf(initialText: string | undefined, currentText: string): string {
+  const initial = initialText ?? '';
+  if (initial === '') return currentText.trim();
+  if (currentText === initial) return '';
+  if (currentText.startsWith(initial)) return currentText.slice(initial.length).trim();
+  if (initial.includes(currentText)) return '';
+  return currentText.trim();
 }
 
 /** UTF-8 字节帽截断（字符边界——超帽尾加 …） */
@@ -2328,6 +2366,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             theme: this.theme,
             keyText: (id) => this.keymap.keyText(id),
             header: options.sessionHeader,
+            // 头卡血缘行取值位（R187）：闭包按调用时聚焦会话现读（切焦后重画即换行）
+            ...(options.sessionLineageOf !== undefined
+              ? { lineageOf: () => options.sessionLineageOf?.(this.sessionId) }
+              : {}),
           });
     // 编辑器高度帽单点解析（批 10k 遗漏修）：显式注入帽（测试语义）恒尊注入
     // 值；缺席 = 帽公式单源按构造期几何解析（resize 随动见 handleResize）
@@ -4767,7 +4809,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         resolve('');
         return;
       }
-      const ask: InputAsk = { message, placeholder: opts?.placeholder, sensitive: opts?.sensitive, resolve };
+      const ask: InputAsk = {
+        message,
+        placeholder: opts?.placeholder,
+        sensitive: opts?.sensitive,
+        ...(opts?.initialText !== undefined ? { initialText: opts?.initialText } : {}),
+        resolve,
+      };
       // abort 分派按收场时态判（排队→激活两态同一监听——入队后才 abort 的
       // 排队问仍走激活态撤销面，不因注册时态漏接）
       opts?.signal?.addEventListener(
@@ -4831,13 +4879,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 半截回答回收（R37——cancelActiveInputAsk 收口位）：应答车稿非空且非敏感形
-   * 且快照在持 → 折入快照文本。稿取展开投影（粘贴标记展开——半截含大段粘贴
-   * 时原文随行）trim；空稿零动作。
+   * 且快照在持 → 折入快照文本。回收量取 `recoverableAnswerOf`（预填 × 回收注
+   * ——07 篇 L304 追注：应答车带预填时只计用户敲过的字，预填未动 / 纯删除零
+   * 回收；无预填 = 既有律：稿取展开投影〔粘贴标记展开〕trim 全文）；空回收量
+   * 零动作——快照不动、草稿回开窗前形、不追加问句引用块。
    */
   private recoverPartialAnswer(ask: InputAsk): void {
     const snapshot = this.askDraftSnapshot;
     if (snapshot === null || ask.sensitive === true) return;
-    const answer = this.editor.model.getExpandedText().trim();
+    const answer = recoverableAnswerOf(ask.initialText, this.editor.model.getExpandedText());
     if (answer === '') return;
     // R64 × R37：若原稿处于 bashMode（前导 `!` 被吸收），先拼回 `!` 再经
     // appendRecoveredAnswer 转义为 `\!...` 并退 bashMode（codex inline_input.rs:39-40）
@@ -4911,7 +4961,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // R64：应答窗期关闭 bashMode 吸收（应答是普通文本——`!` 开头应答是应答非命令）
     this.editor.setBashModeEnabled(false);
     try {
-      this.editor.setText('');
+      // 预填位（R181——UiInputOptions.initialText 透传）：在场 = 应答车换稿为预填
+      // 文本（/rename 现名——改尾即改名、清空回车 = 空应答取消）；缺席 = 清稿既有律
+      this.editor.setText(ask.initialText ?? '');
     } finally {
       this.askDraftSwap = false;
     }

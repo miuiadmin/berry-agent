@@ -289,6 +289,24 @@ describe('SessionPicker 行呈现', () => {
     expect(grid.getCell(8, tagCol)?.style?.dim).toBe(true);
   });
 
+  it('分叉血缘行后缀（R187——07 §4.1 L220 批注「⟲ 分叉自 <父短id>」）：origin fork 且 parentId 在场的行左段标题后加 dim 后缀；delegation 带 parentId / 非分叉 / parentId 缺席不画（修前红：零后缀）', () => {
+    const sessions = [
+      row({ id: 'aaa111111111', title: '父会话', origin: 'conversation' }),
+      row({ id: 'bbb222222222', title: '分叉会话', origin: 'fork', parentId: 'aaa111111111' }),
+      row({ id: 'ccc333333333', title: '子会话', origin: 'delegation', parentId: 'aaa111111111' }),
+      row({ id: 'ddd444444444', title: '无父分叉', origin: 'fork' }),
+    ];
+    const { picker } = makePicker(sessions, { nowMs: ABS_BASE });
+    const grid = new CellGrid(70, 24);
+    picker.render(grid, { row: 0, col: 0, width: 70, height: 24 });
+    const forkRow = readRow(grid, 8, 70);
+    expect(forkRow).toMatch(/^\s*分叉会话 ⟲ 分叉自 aaa11111$/); // 左段后缀——紧随标题、短 id = 父 id 8 位前缀（行首 = 未选标记位）
+    const suffixCol = stringWidth(forkRow.slice(0, forkRow.indexOf('⟲')));
+    expect(grid.getCell(8, suffixCol)?.style?.dim).toBe(true); // dim
+    expect(readRow(grid, 10, 70)).not.toContain('分叉自'); // delegation 带 parentId 不画（只认 fork）
+    expect(readRow(grid, 12, 70)).not.toContain('分叉自'); // fork 无 parentId 不画
+  });
+
   it('来源标在选行 = 次级段样式（同底去 dim 不 bold）', () => {
     const sessions = [row({ id: 'bbb222222222', title: '子会话', origin: 'delegation' })];
     const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });

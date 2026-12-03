@@ -160,7 +160,7 @@ export type MarketplaceCommand =
   /** upgrade [<name@marketplace>]：catalog 对拍 + 换装分派（mp-4 真身——单件 force/全量对拍） */
   | { readonly sub: 'upgrade'; readonly id?: string };
 
-/** sessions 子命令族（07 §5——CLI 对等律射界：列表/续接/分叉/检索/改名/导出/重建/删除/导入〔05 §2.5 定形注④ delete 第八动词两段式 --confirm；05 §5.1 导出/导入对偶动词面批 export --format jsonl 金样形 + import 第九动词四闸重建——两动词互为对偶：导出产物即导入合法输入，round-trip 投影等价〕） */
+/** sessions 子命令族（07 §5——CLI 对等律射界：列表/续接/分叉/检索/改名/导出/重建/删除/导入/归档/恢复〔05 §2.5 定形注④ delete 第八动词两段式 --confirm；05 §5.1 导出/导入对偶动词面批 export --format jsonl 金样形 + import 第九动词四闸重建——两动词互为对偶：导出产物即导入合法输入，round-trip 投影等价〕。目标参形（07 §5 L563 R178）：resume／fork／rename／delete 的 `id` 位与 archive／unarchive 的 `target` 位皆收「id 或名」——解析层只执法数目，寻址分诊（UUID → 短 id 前缀 → 人面来源精确名）归执行层 resolveSessionTarget 单源；legacy `id` 字段名沿用不改〔既有消费位零动〕） */
 export type SessionsCommand =
   | { readonly sub: 'list' }
   | { readonly sub: 'resume'; readonly id: string }
@@ -172,7 +172,13 @@ export type SessionsCommand =
   | { readonly sub: 'export'; readonly id: string; readonly format: SessionExportFormat }
   | { readonly sub: 'delete'; readonly id: string; readonly confirm: boolean }
   /** import <file>：金样导入（四闸 + 种子前缀拷贝重建——执行层零装配直开库） */
-  | { readonly sub: 'import'; readonly file: string };
+  | { readonly sub: 'import'; readonly file: string }
+  /**
+   * archive / unarchive <id|名>（R178——05 §2.5 归档定形注 CLI 对等位，第十/十一动词；
+   * 零装配直开库：archive 查活跃集、unarchive 查归档集）
+   */
+  | { readonly sub: 'archive'; readonly target: string }
+  | { readonly sub: 'unarchive'; readonly target: string };
 
 /** 命令 tagged union（07 §5 命令族全量） */
 export type CliCommand =
@@ -790,11 +796,14 @@ function parseMarketplace(rest: readonly string[]): CliParseResult {
   }
 }
 
+/** sessions 子命令合法清单（须带子命令 / 未知子命令两提示行同源——R178 archive／unarchive 入册） */
+const SESSIONS_SUBCOMMANDS = 'list/resume/fork/search/rename/export/reindex/delete/import/archive/unarchive';
+
 /** 解析 sessions 子命令段 */
 function parseSessions(rest: readonly string[]): CliParseResult {
   const [head, ...tail] = rest as string[];
   if (head === undefined || head.startsWith('--')) {
-    return usageFail('sessions 须带子命令（list/resume/fork/search/rename/export/reindex/delete/import）');
+    return usageFail(`sessions 须带子命令（${SESSIONS_SUBCOMMANDS}）`);
   }
   // delete 第八动词（05 §2.5 定形注④——两段式：--confirm 旗标与 plugins
   // uninstall 同形）：无旗标 = 只读报告档、有旗标 = 直删档；解析律 = 恰一 id
@@ -802,7 +811,7 @@ function parseSessions(rest: readonly string[]): CliParseResult {
   if (head === 'delete') {
     const scan = scanFlags(tail, [{ name: 'confirm', kind: 'boolean' }]);
     if (scan.error) return usageFail(scan.error);
-    const args = expectArity(scan.literals, 1, 1, 'berry sessions delete <id> [--confirm]');
+    const args = expectArity(scan.literals, 1, 1, 'berry sessions delete <id|名> [--confirm]');
     if ('exitCode' in args) return args;
     return finish(scan, {
       kind: 'sessions',
@@ -840,25 +849,31 @@ function parseSessions(rest: readonly string[]): CliParseResult {
     });
   }
   const zeroArg = head === 'list' || head === 'reindex';
-  const oneArg = head === 'resume' || head === 'fork' || head === 'search';
+  // archive / unarchive（R178——05 §2.5 归档 CLI 对等位）：恰一目标参（id 或名），
+  // 与 resume/fork 同「一位参」解析律；寻址分诊归执行层 resolveSessionTarget
+  const oneArg =
+    head === 'resume' || head === 'fork' || head === 'search' || head === 'archive' || head === 'unarchive';
   // rename 两位参起（<id> <title...>）——title 多词裸接（argv 重拼，与 TUI
   // /rename 同律；含空格名走 shell 引号成单词亦并回）
   const twoArg = head === 'rename';
   if (!zeroArg && !oneArg && !twoArg) {
-    return usageFail(
-      `未知 sessions 子命令：${head}（合法：list/resume/fork/search/rename/export/reindex/delete/import）`,
-    );
+    return usageFail(`未知 sessions 子命令：${head}（合法：${SESSIONS_SUBCOMMANDS}）`);
   }
   const scan = scanFlags(tail, []);
   if (scan.error) return usageFail(scan.error);
+  // 目标参用法句（R178）：id 位皆「id 或名」——search 的 query 位不变
+  const targetUsage = (verb: string): string => `berry sessions ${verb} <${verb === 'search' ? 'query' : 'id|名'}>`;
   const usage = zeroArg
     ? `berry sessions ${head}`
     : twoArg
-      ? 'berry sessions rename <id> <title>'
-      : `berry sessions ${head} <${head === 'search' ? 'query' : 'id'}>`;
+      ? 'berry sessions rename <id|名> <title>'
+      : targetUsage(head);
   const args = expectArity(scan.literals, twoArg ? 2 : zeroArg ? 0 : 1, twoArg ? Infinity : zeroArg ? 0 : 1, usage);
   if ('exitCode' in args) return args;
   if (zeroArg) return finish(scan, { kind: 'sessions', sub: { sub: head as 'list' | 'reindex' } });
+  if (head === 'archive' || head === 'unarchive') {
+    return finish(scan, { kind: 'sessions', sub: { sub: head, target: args[0] as string } });
+  }
   return finish(scan, {
     kind: 'sessions',
     sub:

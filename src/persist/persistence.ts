@@ -402,6 +402,15 @@ export class Persistence {
     return this.store.listSessions(options);
   }
 
+  /**
+   * 会话全量读面透传（R178——resolveSessionTarget 候选池：不截断；view 三态谓词。
+   * 消费位 = CLI sessions 六动词目标解析 + TUI `/resume <id|名>` 注入池）。
+   */
+  listSessionsAll(options: { view?: 'active' | 'archived' | 'all' } = {}): SessionRow[] {
+    this.ensureOpen();
+    return this.store.listSessionsAll(options);
+  }
+
   /** 会话清单游标分页透传（挖掘 51 轮件 A——切换器超窗老会话可达；旧法保留；sort / workspaceRoots / origins 同透） */
   listSessionsPage(
     options: {

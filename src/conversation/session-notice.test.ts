@@ -13,11 +13,17 @@
  *  - collect 全序列升序（seq 归位锚——transcript 重建腿数据形）；
  *  - collect 坏形防御跳过（呈现面 fail-open——collectModelChanges 同律）；
  *  - collect 遮蔽跳过（occludedSeqs 单源——压缩窗口内通知随消息遮蔽消失）；
- *  - resume 重放恢复（事件前缀 seed 形——冷启动 collect 同集）。
+ *  - resume 重放恢复（事件前缀 seed 形——冷启动 collect 同集）；
+ *  - 血缘 notice 豁免压缩遮蔽（07 篇 L283 追注——Wave 7 首轮冷读 S1：surfaceOp
+ *    窗口内仍保留 / 首次压缩真跑后仍在；同窗口普通通知语义不变）。
  */
 import { describe, expect, it } from 'vitest';
 import { BaseError, type NotifyLevel } from '../contracts/index.js';
-import { SessionLog } from '../session/index.js';
+import { occludedSeqs, SessionLog } from '../session/index.js';
+// 真压缩服务（规范追注回归锁形——「续写数轮触发首次压缩」须走真规划而非手写 surfaceOp）；
+// 跨模块 import 走测试文件豁免律
+import { createCompactionService } from '../compaction/index.js';
+import { appendForkLineageNotice } from './fork-lineage.js';
 import { appendSessionNotice, collectSessionNotices } from './session-notice.js';
 
 /** 抓错误码（session-model.test 同款——BaseError 码位断言形） */
@@ -107,5 +113,73 @@ describe('会话级宿主通知面 notice · append + collect（conversation 件
     const replayed = new SessionLog({ sessionId: 's-nt-resume-2', seed: [...original.events()] });
     const entries = collectSessionNotices(replayed.events());
     expect(entries.map((entry) => entry.text)).toEqual(['新版本可用']);
+  });
+
+  /* ---- 血缘 notice 豁免压缩遮蔽（07 篇 L283 追注——Wave 7 泳道 1 首轮独立冷读 S1 带出） ---- */
+
+  /** 分叉子会话日志形：种子前缀（一轮）+ end-seed → 血缘 notice → 续写五轮 */
+  function forkedLogWithContinuation(sessionId: string): { log: SessionLog; lineageSeq: number; seedLength: number } {
+    const source = new SessionLog({ sessionId: `${sessionId}-source` });
+    source.append('turn/start', {});
+    source.append('user/message', { content: '父问', source: 'user' });
+    source.append('assistant/message', { content: [{ type: 'text', text: '父答' }] });
+    source.append('turn/end', { reason: 'completed' });
+    const seed = [...source.events()];
+    seed.push({ type: 'session/end-seed', seq: seed.length, time: seed[seed.length - 1]!.time, data: {} });
+    const log = new SessionLog({
+      sessionId,
+      seed,
+      lineage: { parentId: source.sessionId, seedLength: seed.length, origin: 'fork' },
+    });
+    const lineageSeq = appendForkLineageNotice(log, { parentId: source.sessionId, parentTitle: '父问' });
+    for (let i = 1; i <= 5; i += 1) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `续写 ${i}`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `续答 ${i}` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    return { log, lineageSeq, seedLength: seed.length };
+  }
+
+  it('血缘 notice 豁免压缩遮蔽：携良形 lineage 结构位的 notice 落在 surfaceOp 遮蔽窗口内仍被 collect 保留；同窗口内普通通知照旧跳过、坏形 lineage 视同缺席照旧跳过（修前红：血缘随窗口归 []）', () => {
+    const log = new SessionLog({ sessionId: 's-nt-lineage-exempt' });
+    const seqA = appendSessionNotice(log, 'info', '窗口前通知');
+    const seqLineage = appendForkLineageNotice(log, { parentId: 'parent-0199abcd-1111', parentTitle: '父题' });
+    const seqBad = log.append('session/notice', { level: 'info', text: '坏形血缘', lineage: { parentId: 42 } });
+    const seqPlain = appendSessionNotice(log, 'warn', '窗口内普通通知');
+    // 压缩面：surfaceOp 区间遮蔽 [seqLineage, seqPlain]
+    log.append('compaction/start', { surface: 1 }, { surfaceOp: { op: 'replace', start: seqLineage, end: seqPlain } });
+    log.append('compaction/end', {});
+    // 对照：遮蔽集确含各位（豁免是 collect 的主动保留，非窗口未覆盖）
+    expect(occludedSeqs(log.events()).has(seqLineage)).toBe(true);
+    expect(occludedSeqs(log.events()).has(seqPlain)).toBe(true);
+    const entries = collectSessionNotices(log.events());
+    expect(entries.map((entry) => entry.seq)).toEqual([seqA, seqLineage]);
+    expect(entries[1]!.lineage).toEqual({ parentId: 'parent-0199abcd-1111', parentTitle: '父题' });
+    expect(seqBad.seq).toBeGreaterThan(seqLineage); // 坏形位在窗口内且已跳过（上表无其 seq）
+  });
+
+  it('首次压缩后血缘 notice 仍在（07 篇 L283 追注回归锁形：前缀一轮 + end-seed + 血缘 notice + 续写数轮触发首次压缩）：真 createCompactionService 阈值路规划的遮蔽窗口覆盖血缘位，collect 仍保留该条（转录重建腿经 noticesOf 消费本读面——血缘块重画仍在；修前红：collect 归 []）', async () => {
+    const { log, lineageSeq, seedLength } = forkedLogWithContinuation('s-nt-forked');
+    expect(lineageSeq).toBe(seedLength); // 05 §5.2 露头契约：血缘 notice 是种子后首条新事件
+    const service = createCompactionService({
+      channel: { complete: async () => ({ text: '压缩摘要' }) },
+      config: { cooldownMs: 0 },
+      warn: () => undefined,
+    });
+    service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 200_000 } });
+    await service.drain();
+    // 前置：首次压缩真发生，规划起点 = 首个 turn/end + 1（end-seed 位）——血缘 notice 落在窗口内
+    const surface = log.eventsOfType('compaction/surface')[0];
+    expect(surface?.surfaceOp).toBeDefined();
+    expect(surface!.surfaceOp!.start).toBe(seedLength - 1);
+    expect(lineageSeq).toBeGreaterThanOrEqual(surface!.surfaceOp!.start);
+    expect(lineageSeq).toBeLessThanOrEqual(surface!.surfaceOp!.end);
+    expect(occludedSeqs(log.events()).has(lineageSeq)).toBe(true);
+    // 断言面：压缩落账后 collect 仍保留血缘 notice（结构位随行）
+    const entries = collectSessionNotices(log.events());
+    expect(entries.map((entry) => [entry.seq, entry.level])).toEqual([[lineageSeq, 'info']]);
+    expect(entries[0]!.text).toBe('分叉自 父问 (s-nt-for)'); // 短 id = 父 id 8 位前缀
+    expect(entries[0]!.lineage).toEqual({ parentId: 's-nt-forked-source', parentTitle: '父问' });
   });
 });

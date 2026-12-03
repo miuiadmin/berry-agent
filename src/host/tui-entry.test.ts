@@ -8,7 +8,7 @@
  * `--no-plugins` 自救链入口腿（E14——坏插件现场锁死对照 + 安全模式起得来）。
  * 输入驱动走真 InputDecoder（'\r' 提交、'\x04' ctrl+d 空框退出）。
  */
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createServer, type Server } from 'node:http';
@@ -16,11 +16,18 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import type { TerminalIO } from '../channels/index.js';
+// 前景色 SGR 参数段单源（Wave 7 冷读首轮 F3 M31——血缘块 accent 样式的字节级断言；
+// 深面 import 走测试文件豁免律）
+import { colorSgrFg } from '../channels/engine/index.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
+// 缺省暗板 accent 色值（同上——accent SGR 期望值由色板单源推导，不手抄色号；
+// 真彩档解析同生产装配 resolveTheme 单源）
+import { DARK_PALETTE, resolveTheme } from '../channels/tui/theme/index.js';
 // 受控子代理只读门白名单单源（Wave 2 二轮冷读 #1 结构锁——深面 import 走测试文件豁免律）
 import { PARENT_OWNED_ALLOWED_COMMANDS } from '../channels/tui/backend/tui-backend.js';
 import { BaseError } from '../contracts/index.js';
+import type { SessionEvent } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
@@ -52,8 +59,15 @@ const commandSurfaceCapture = vi.hoisted(() => ({
   localCommands: undefined as
     | readonly {
         readonly name: string;
+        readonly description?: string;
         readonly aliases?: readonly string[];
         readonly availableDuringTask?: boolean;
+        readonly run?: () => void;
+        /** 内联实参位（R39——带参形执行体；Wave 7 冷读首轮 F2 面板闸锁经此直调真实装配闭包） */
+        readonly inlineArgs?: {
+          readonly validate: (argv: readonly string[], raw?: string) => string | null;
+          readonly run: (argv: readonly string[], raw?: string) => void;
+        };
       }[]
     | undefined,
   lookupCommand: undefined as
@@ -961,16 +975,19 @@ describe('runTuiEntry 装配序', () => {
     first.io.send('\x04');
     expect(await first.entry).toBe(0);
 
-    // 二启：同 cwd 续接 s1（按 cwd 取最新）；带参形用法 fail-loud（/exit 律不穿透）
+    // 二启：同 cwd 续接 s1（按 cwd 取最新）；带参形 = 可选名参（R179 翻档——
+    // 「恰零参」例外注：/new <名> 建带名会话并切焦，不再 fail-loud；落名专测见
+    // Wave 7 泳道 1 describe）
     const second = await rigEntry(dataDir, ws1);
     await until(() => stripAnsi(second.io.output).includes('› 旧会话探针')); // resume 历史回读（s1 在焦——'› ' 前缀锚形）
     second.io.send('/new extra\r');
-    await until(() => second.io.output.includes('/new 不带参数')); // 用法 fail-loud（未切焦——零参命中才执行）
+    await until(() => second.io.output.includes('新会话：')); // 带参形即执行（R179）
     // /new：同 cwd 建新会话即切焦（registry.focus 既有权威路——/sessions 选定
     // 同路）+ notify 回执一行（新会话短 id）
     second.io.send('/new\r');
-    await until(() => second.io.output.includes('新会话：'));
-    const short = /新会话：([0-9a-f]{8})/.exec(second.io.output)?.[1]; // 回执短 id（uuid v7 首 8 位）
+    await until(() => [...second.io.output.matchAll(/新会话：[0-9a-f]{8}/g)].length >= 2); // 第二次回执落地
+    // 回执短 id（uuid v7 首 8 位）——取末次匹配（带名 /new extra 的回执在前）
+    const short = [...second.io.output.matchAll(/新会话：([0-9a-f]{8})/g)].at(-1)?.[1];
     expect(short).toBeDefined();
     // 切焦可见位（V-3 注⑦②——footer 短 id 段退役）：OSC title 短 id 更新
     // （切焦 repaint 驱动——终端级外显位承接）
@@ -2855,8 +2872,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // ——fail-closed）→ 11；
     // +1 = 3a R156 onReasoningEffortStep 增一折点（思考级别读取失败错误回执）→ 12；
     // +4 = 3a R60 提交预检（sessionModelOf 坏词）+ manager.open 失败 + submitText
-    // 同步抛 / 落账前异步拒回填四折点（2026-12-03 3a 批）→ 16
-    expect(source.split('foldErrorText(').length - 1).toBe(16);
+    // 同步抛 / 落账前异步拒回填四折点（2026-12-03 3a 批）→ 16；
+    // +4 = Wave 7 泳道 1（R179 /fork · R186 /cd——2026-12-03）：聚焦会话取活体
+    // 日志 open 失败折面 + /fork 分叉失败回执 + /cd 目标校验 fold 坏词 + /cd
+    // 切换失败回执 → 20
+    expect(source.split('foldErrorText(').length - 1).toBe(20);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -4205,5 +4225,641 @@ describe('tui-entry R58 / R59 / R65 排队分组、Esc 中断重提、中断回�
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04'); // Ctrl+D 退出进程
     expect(await entry).toBe(0);
+  });
+});
+
+/* ================= Wave 7 泳道 1——会话命令族（R179 /fork 与 /new <名> · R186 /cd 与 /pwd · R187 血缘呈现） ================= */
+
+describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork [名] / L292 /new [名] / L288 R186 /cd [dir] 与 /pwd / L283 R187 分叉血缘三处呈现）', () => {
+  const FOOTER_READY = '工作区写 · ';
+  const BUSY_HINT = '\x1b]9;4;3\x07';
+  const IDLE_HINT = '\x1b]9;4;0\x07';
+  const plain = (out: string): string => stripAnsi(out);
+  /** OSC title 短 id 全列（起屏基线 + 每次切焦——按出现序） */
+  const titleShorts = (out: string): string[] => [...out.matchAll(/· ([0-9a-f]{8})/g)].map((m) => m[1]!);
+
+  /** 一轮对话闭合（首问 + 应答 ok + 闲态——行随首事件落库、首问快照物化）；overrides 透传 rigEntry */
+  async function rigWithTurn(
+    dataDir: string,
+    ws: string,
+    question = '探针一问',
+    overrides: Partial<Parameters<typeof runTuiEntry>[0]> = {},
+  ) {
+    const rig = await rigEntry(dataDir, ws, overrides);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.send(`${question}\r`);
+    await until(() => rig.faux.state.callCount >= 1);
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    return rig;
+  }
+
+  /** 忙态窗 rig（首 run 迟响应手控——R27 门判据同 R27 describe 的 rigBusy） */
+  async function rigBusy(dataDir: string, ws: string) {
+    const rig = await rigEntry(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    rig.faux.setResponses([
+      async () => {
+        await gate;
+        return messageOf();
+      },
+      () => messageOf(),
+    ]);
+    rig.io.send('一问\r');
+    await until(() => rig.io.output.includes(BUSY_HINT));
+    return { ...rig, release: () => releaseFirst() };
+  }
+
+  /** 退屏 + 库面读（行全集 + 事件——eventsOf 每次自开自关，读面不持库句柄跨调用） */
+  async function quitAndRead(rig: Awaited<ReturnType<typeof rigEntry>>, dataDir: string) {
+    rig.io.send('\x04');
+    expect(await rig.entry).toBe(0);
+    const open = (): Persistence =>
+      Persistence.open({ dbPath: resolveDatabasePathIn(dataDir), dataDir, migrations: HOST_MIGRATION_TAIL });
+    const persistence = open();
+    let rows;
+    try {
+      rows = persistence.store.listSessionsAll();
+    } finally {
+      await persistence.close();
+    }
+    const eventsOf = (id: string): SessionEvent[] => {
+      // 同步读（测试便利——better-sqlite3 同步 API；close 为 async 但 flush 空队列即时落定）
+      const handle = open();
+      try {
+        return handle.store.loadEvents(id);
+      } finally {
+        void handle.close();
+      }
+    };
+    return { rows, eventsOf };
+  }
+
+  /** 等屏谓词（超时回执携屏尾——闸拒 / 回执缺席形红因可直接读出，突变复证证据面） */
+  async function seeThat(
+    rig: { io: { output: string } },
+    label: string,
+    predicate: () => boolean,
+    budgetMs = 2000,
+  ): Promise<void> {
+    try {
+      await until(predicate, budgetMs);
+    } catch (err) {
+      throw new Error(`屏未见「${label}」——屏尾：${JSON.stringify(plain(rig.io.output).slice(-360))}`, { cause: err });
+    }
+  }
+
+  /** 等屏文案（seeThat 的 includes 形） */
+  async function see(rig: { io: { output: string } }, text: string, budgetMs = 2000): Promise<void> {
+    return seeThat(rig, text, () => plain(rig.io.output).includes(text), budgetMs);
+  }
+
+  it('R27 任务门映射 + 归属律结构锁：/fork、/cd availableDuringTask=false；/pwd true 且 /cwd 隐藏别名；/new 描述含名参（修前红：/fork、/cd、/pwd 未入本地命令族）', async () => {
+    const rig = await rigEntry(rigDir('w7-roster-data-'), rigDir('w7-roster-ws-'));
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    const local = commandSurfaceCapture.localCommands ?? [];
+    expect(local.find((c) => c.name === 'fork')?.availableDuringTask).toBe(false); // 终裁 18 取甲——codex Fork false
+    expect(local.find((c) => c.name === 'cd')?.availableDuringTask).toBe(false); // codex Cd false（+ idle 判据）
+    const pwd = local.find((c) => c.name === 'pwd');
+    expect(pwd).toBeDefined();
+    expect(pwd?.availableDuringTask).not.toBe(false); // /pwd true 组（/cwd 别名）
+    expect(pwd?.aliases).toContain('cwd');
+    const newCmd = local.find((c) => c.name === 'new');
+    expect(newCmd?.availableDuringTask).not.toBe(false); // 切焦类例外维持 true（既有有意偏离不动）
+    expect(newCmd?.description).toContain('/new <名>'); // 命令册类消费面（/help 描述）含名参
+    await quitAndRead(rig, rigDir('w7-roster-data-'));
+  });
+
+  it('R179／R187：/fork 零参 → 分叉切焦（回执短 id = OSC title）+ 转录血缘块「• 分叉自 <父题> (<父短id>)」+ 头卡血缘行 + /sessions 行后缀「⟲ 分叉自 <父短id>」+ 旧会话在册可切回（修前红：/fork 落未识别命令兜底、零血缘行）', async () => {
+    const dataDir = rigDir('w7-fork-data-');
+    const ws = rigDir('w7-fork-ws-');
+    // COLORTERM 真彩钉扎：accent 色以精确色形出 SGR（缺省探测档随 shell 环境漂移——字节级断言须确定）
+    const rig = await rigWithTurn(dataDir, ws, '探针一问', { env: { COLORTERM: 'truecolor' } });
+    const parentShort = titleShorts(rig.io.output).at(-1)!; // 起屏基线 title 的短 id = 源会话
+    expect(parentShort).toMatch(/^[0-9a-f]{8}$/);
+    rig.io.send('/fork\r');
+    await until(() => plain(rig.io.output).includes('已分叉：'));
+    const forkShort = /已分叉：([0-9a-f]{8})/.exec(plain(rig.io.output))![1]!;
+    expect(forkShort).not.toBe(parentShort);
+    // 切焦可见位：OSC title 短 id 更新（切焦 repaint 驱动）
+    await until(() => titleShorts(rig.io.output).at(-1) === forkShort);
+    // ① 转录 durable 血缘块：重画后首块出「• 分叉自 <父题> (<父短id>)」（父题 = 首问快照）
+    const screen = plain(rig.io.output);
+    expect(screen).toContain(`• 分叉自 探针一问 (${parentShort})`);
+    // ①-样式位（冷读首轮 F3 M31——e2e 只断言去 ANSI 文本时 noticesOf 的 lineage 透传拆掉仍绿）：
+    // 血缘块的父题与短 id 着 accent（暗板 accent 精确色——色板单源推导 SGR，不手抄色号），
+    // 「分叉自」与括号 dim；结构位缺席的普通通知是整行 dim、无 accent 段——字节级可辨
+    const accentColor = resolveTheme(DARK_PALETTE, 'truecolor').accent;
+    if (accentColor === undefined) throw new Error('暗板 accent 真彩档缺席——色板漂移（R08：accent 精确色形）');
+    const accent = `\x1b[${colorSgrFg(accentColor)}m`;
+    expect(accent).toMatch(/^\x1b\[38;2;\d+;\d+;\d+m$/); // 真彩精确色形在场（探测档钉扎生效）
+    expect(rig.io.output).toContain(
+      ` 分叉自 \x1b[0m${accent}探针一问\x1b[0m\x1b[2m (\x1b[0m${accent}${parentShort}\x1b[0m`,
+    );
+    // ② 头卡血缘行「分叉自：<父题> · 截止 seq N」（现行头卡件最小加法）
+    expect(screen).toContain('分叉自：探针一问 · 截止 seq ');
+    // ③ /sessions 行后缀 dim「⟲ 分叉自 <父短id>」
+    rig.io.send('/sessions\r');
+    await until(() => rig.io.output.includes('切换会话'));
+    expect(plain(rig.io.output)).toContain(`⟲ 分叉自 ${parentShort}`);
+    rig.io.send('\x03');
+    await until(() => rig.io.output.includes('\x1b[?1049l'));
+    // 旧会话保留可切回：/resume <父短id>（R178 前缀寻址）→ 续接 + 切焦回源
+    rig.io.send(`/resume ${parentShort}\r`);
+    await until(() => plain(rig.io.output).includes(`已续接：`));
+    await until(() => titleShorts(rig.io.output).at(-1) === parentShort);
+    const { rows, eventsOf } = await quitAndRead(rig, dataDir);
+    const parent = rows.find((row) => row.id.startsWith(parentShort))!;
+    const fork = rows.find((row) => row.id.startsWith(forkShort))!;
+    expect(fork.origin).toBe('fork');
+    expect(fork.parentId).toBe(parent.id);
+    expect(fork.title).toBe('探针一问（分叉）'); // 无名 fork 缺省题（05 L565）
+    // 种子形状不变（05 §5.2 露头契约）：种子前缀 = 源日志 [0..最后闭合边界]（缺省边界
+    // = 最后 turn/end，其后的 run 结算尾事件不进前缀）+ end-seed；血缘 notice 为其后首条新事件
+    const parentEvents = eventsOf(parent.id);
+    const forkEvents = eventsOf(fork.id);
+    const boundary = parentEvents.map((event) => event.type).lastIndexOf('turn/end');
+    expect(boundary).toBeGreaterThanOrEqual(0);
+    expect(fork.seedLength).toBe(boundary + 2);
+    expect(forkEvents.slice(0, boundary + 1).map((event) => [event.seq, event.type])).toEqual(
+      parentEvents.slice(0, boundary + 1).map((event) => [event.seq, event.type]),
+    ); // 前缀逐事件等长等形
+    expect(forkEvents[fork.seedLength - 1]!.type).toBe('session/end-seed');
+    expect(forkEvents[fork.seedLength]!.type).toBe('session/notice');
+    expect(rows).toHaveLength(2); // 旧会话在册
+  });
+
+  it('R179：/fork <名> → 新会话题 = 名（净化 + 200 帽与 /rename 同源）；空会话 /fork → 错误行不落库（修前红：未注册兜底）', async () => {
+    // 空会话拒：起屏零事件会话无可分叉对话——错误行、零新行
+    const emptyData = rigDir('w7-fork-empty-data-');
+    const empty = await rigEntry(emptyData, rigDir('w7-fork-empty-ws-'));
+    await until(() => empty.io.output.includes(FOOTER_READY));
+    empty.io.send('/fork\r');
+    await until(() => plain(empty.io.output).includes('空会话'));
+    expect(plain(empty.io.output)).not.toContain('已分叉：');
+    expect((await quitAndRead(empty, emptyData)).rows).toHaveLength(0);
+    // 带名：显式题落新会话行（不取缺省题）；帽沿 clampTitleText——210 字硬截 200
+    const dataDir = rigDir('w7-fork-name-data-');
+    const rig = await rigWithTurn(dataDir, rigDir('w7-fork-name-ws-'));
+    rig.io.send(`/fork ${'乙'.repeat(210)}\r`);
+    await until(() => plain(rig.io.output).includes('已分叉：'));
+    const { rows } = await quitAndRead(rig, dataDir);
+    const fork = rows.find((row) => row.origin === 'fork')!;
+    expect(fork.title).toBe('乙'.repeat(200));
+  });
+
+  it('R27 同律：在飞 run 期 /fork 与 /cd 拒且草稿保留（修前红：命令不存在——落未识别命令而非任务门）', async () => {
+    const rig = await rigBusy(rigDir('w7-gate2-data-'), rigDir('w7-gate2-ws-'));
+    rig.io.send('/fork\r');
+    await until(() => rig.io.output.includes("'/fork' 在任务进行中不可用"));
+    rig.io.send('x');
+    await until(() => plain(rig.io.output).includes('/forkx')); // 草稿保留（非清稿后回填）
+    rig.io.send('\x15');
+    rig.io.send(`/cd ${rigDir('w7-gate2-target-')}\r`);
+    await until(() => rig.io.output.includes("'/cd' 在任务进行中不可用"));
+    expect(plain(rig.io.output)).not.toContain('工作目录已切换');
+    rig.io.send('\x15');
+    rig.release();
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    await quitAndRead(rig, rigDir('w7-gate2-data-'));
+  });
+
+  it('R179：/new <名> → 建会话并落标题（stageSessionTitle——净化 + 200 帽与 /rename 同源）；/help 命令册描述含名参（修前红：带参 fail-loud）', async () => {
+    const dataDir = rigDir('w7-new-name-data-');
+    const rig = await rigEntry(dataDir, rigDir('w7-new-name-ws-'));
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.send('/help\r');
+    await until(() => plain(rig.io.output).includes('/new')); // 命令册开屏
+    expect(plain(rig.io.output)).toContain('/new <名>');
+    rig.io.send('q');
+    await until(() => rig.io.output.includes('\x1b[?1049l'));
+    rig.io.send('/new 命名会话\r');
+    await until(() => plain(rig.io.output).includes('新会话：'));
+    rig.io.send('新会话探针\r'); // 首事件落库（行随首事件落——createSession 零 I/O）
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    rig.io.send(`/new \x1b[2J${'甲'.repeat(210)}\r`); // 帽：ANSI 剥除 + 硬截 200
+    await until(() => [...plain(rig.io.output).matchAll(/新会话：/g)].length >= 2);
+    rig.io.send('帽会话探针\r');
+    await until(() => rig.faux.state.callCount >= 2);
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows.map((row) => row.title)).toEqual(expect.arrayContaining(['命名会话', '甲'.repeat(200)]));
+    for (const row of rows) expect(row.origin).toBe('conversation'); // /new 不走 fork
+  });
+
+  it('R186：空历史会话 /cd <相对路径> → create 新会话 workspaceRoot = 目标 + 聚焦切换 + 旧会话可切回；相对路径以聚焦工作区根为基且随切焦随动（冷读首轮 F2 M28——原用例全用绝对路径，基位拆掉仍绿）；目标非目录 → 「无法切换：<原因>」会话不动', async () => {
+    const dataDir = rigDir('w7-cd-create-data-');
+    const ws = rigDir('w7-cd-create-ws-');
+    // 目标 = 聚焦工作区根下的子目录，命令用相对路径寻址（基 = 聚焦根而非进程 cwd——
+    // cwd 下无此目录，基位错即「目录不存在」）
+    const target = join(ws, 'rel-target');
+    mkdirSync(target);
+    const rig = await rigEntry(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.columns = 240; // 加宽——回执携全路径，macOS 临时根下 100 列即硬折行（全文匹配须单行）
+    rig.io.emitResize();
+    const oldShort = titleShorts(rig.io.output).at(-1)!;
+    // 目标非目录：文件路径 → 错误行「无法切换：…」+ 会话零触碰（title 不变）
+    const filePath = join(target, 'not-a-dir.txt');
+    writeFileSync(filePath, 'x');
+    const before = titleShorts(rig.io.output).length;
+    rig.io.send(`/cd ${filePath}\r`);
+    await until(() => plain(rig.io.output).includes('无法切换：'));
+    expect(titleShorts(rig.io.output)).toHaveLength(before); // 未切焦
+    // 空历史会话（零闭合边界）→ create 路（相对路径）
+    const canonical = canonicalWorkspaceRoot(target);
+    rig.io.send('/cd rel-target\r');
+    await see(rig, `工作目录已切换：${canonical}`);
+    const newShort = titleShorts(rig.io.output).at(-1)!;
+    expect(newShort).not.toBe(oldShort);
+    // 基位随聚焦会话随动：第二次相对 /cd 以**新**聚焦根（rel-target）为基——
+    // 基若钉在启动根或进程 cwd，rel-nested 即不可达
+    const nested = join(target, 'rel-nested');
+    mkdirSync(nested);
+    const nestedCanonical = canonicalWorkspaceRoot(nested);
+    rig.io.send('/cd rel-nested\r');
+    await see(rig, `工作目录已切换：${nestedCanonical}`);
+    const nestedShort = titleShorts(rig.io.output).at(-1)!;
+    expect(nestedShort).not.toBe(newShort);
+    rig.io.send('cd探针\r'); // 新会话首事件落库（行携 workspaceRoot）
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    // 旧会话保留可切回（活体空白会话——R175 幂等例外 + R178 前缀寻址）
+    rig.io.send(`/resume ${oldShort}\r`);
+    await until(() => titleShorts(rig.io.output).at(-1) === oldShort);
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows).toHaveLength(1); // 旧会话与首个 /cd 会话皆零事件无行（库行真源律）；末次新会话 1 行
+    expect(rows[0]!.id.startsWith(nestedShort)).toBe(true);
+    expect(rows[0]!.workspaceRoot).toBe(nestedCanonical);
+    expect(rows[0]!.origin).toBe('conversation');
+    expect(rows[0]!.parentId).toBeUndefined();
+  });
+
+  it('R186：有历史会话 /cd <dir> → fork 新会话（前缀等长 + workspaceRoot = 目标 + parent = 源）+ 血缘块；fork 失败 → 原会话零触碰 + 「切换失败：<原因>」', async () => {
+    const dataDir = rigDir('w7-cd-fork-data-');
+    const ws = rigDir('w7-cd-fork-ws-');
+    const target = rigDir('w7-cd-fork-target-');
+    const rig = await rigWithTurn(dataDir, ws);
+    const sourceShort = titleShorts(rig.io.output).at(-1)!;
+    const canonical = canonicalWorkspaceRoot(target);
+    rig.io.send(`/cd ${target}\r`);
+    await until(() => plain(rig.io.output).includes(`工作目录已切换：${canonical}`));
+    await until(() => plain(rig.io.output).includes(`• 分叉自 探针一问 (${sourceShort})`)); // fork 路同落血缘块
+    const { rows, eventsOf } = await quitAndRead(rig, dataDir);
+    const source = rows.find((row) => row.id.startsWith(sourceShort))!;
+    const forked = rows.find((row) => row.origin === 'fork')!;
+    expect(forked.parentId).toBe(source.id);
+    expect(forked.workspaceRoot).toBe(canonical); // 05 L423 覆盖位——子会话锚 = 目标
+    expect(source.workspaceRoot).not.toBe(canonical); // 源锚不可变不翻
+    const sourceEvents = eventsOf(source.id);
+    const boundary = sourceEvents.map((event) => event.type).lastIndexOf('turn/end');
+    expect(forked.seedLength).toBe(boundary + 2); // 前缀等长（缺省边界 = 最后闭合 turn + end-seed）
+    expect(
+      eventsOf(forked.id)
+        .slice(0, boundary + 1)
+        .map((event) => [event.seq, event.type]),
+    ).toEqual(sourceEvents.slice(0, boundary + 1).map((event) => [event.seq, event.type]));
+    expect(forked.title).toBe('探针一问（分叉）');
+    // fork 失败路：manager.fork 抛错（洪水闸 / 封印位同形 throw——此处以实例位替换
+    // 模拟）→ 「切换失败：<foldErrorText>」+ 原会话零触碰（不切焦）+ 零新会话落库
+    const dataDir2 = rigDir('w7-cd-fail-data-');
+    let stack2: ConversationStack | undefined;
+    const rig2 = await rigEntry(dataDir2, rigDir('w7-cd-fail-ws-'), { onStack: (stack) => (stack2 = stack) });
+    await until(() => rig2.io.output.includes(FOOTER_READY));
+    rig2.io.send('探针一问\r');
+    await until(() => rig2.faux.state.callCount >= 1);
+    await until(() => rig2.io.output.includes('ok'));
+    await until(() => rig2.io.output.includes(IDLE_HINT));
+    expect(stack2).toBeDefined();
+    stack2!.manager.fork = async () => {
+      throw new BaseError('SESSION_SPAWN_RATE_LIMIT', '会话增生限流');
+    };
+    const before = titleShorts(rig2.io.output).length;
+    rig2.io.send(`/cd ${rigDir('w7-cd-fail-target-')}\r`);
+    await until(() => plain(rig2.io.output).includes('切换失败：'));
+    expect(plain(rig2.io.output)).toContain('SESSION_SPAWN_RATE_LIMIT'); // foldErrorText 折面（BaseError 码直呈）
+    expect(plain(rig2.io.output)).not.toContain('工作目录已切换');
+    expect(titleShorts(rig2.io.output)).toHaveLength(before); // 未切焦——原会话零触碰
+    const read2 = await quitAndRead(rig2, dataDir2);
+    expect(read2.rows.filter((row) => row.origin === 'fork')).toHaveLength(0); // 零新会话落库
+  });
+
+  it('R186：/pwd 裸参 info 报聚焦会话工作区根（与 footer 目录段同源）；带参 = 用法行；/cwd 隐藏别名同效', async () => {
+    const ws = rigDir('w7-pwd-ws-');
+    const rig = await rigEntry(rigDir('w7-pwd-data-'), ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    const canonical = canonicalWorkspaceRoot(ws);
+    rig.io.send('/pwd\r');
+    await until(() => plain(rig.io.output).includes(canonical)); // info 回执携聚焦工作区根全路径
+    rig.io.send('/cwd\r'); // 别名同效（第二帧回执——计数 +1）
+    await until(() => plain(rig.io.output).split(canonical).length >= 3);
+    rig.io.send('/pwd extra\r');
+    await until(() => rig.io.output.includes('/pwd 不带参数')); // 带参 = 用法行（恰零参族 fail-loud 既有形）
+    await quitAndRead(rig, rigDir('w7-pwd-data-'));
+  });
+
+  /* ---- 冷读首轮清偿（Wave 7 泳道 1 首轮独立冷读 F2 / F3）——/cd 规范闸门与参数形九处零锁、三处锁过弱 ---- */
+
+  /** 可打断忙态 rig（faux 应答监听中止信号即回 aborted——R59 同形）：候跑件 ctrl+c 打断后留队的真排队形前置 */
+  async function rigBusyInterruptible(dataDir: string, ws: string) {
+    const faux = fauxProvider({ provider: 'faux-w7-int', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      async (_ctx, opts) => {
+        const aborted = await new Promise<boolean>((resolve) => {
+          const sig = opts?.signal;
+          if (sig?.aborted) return resolve(true);
+          sig?.addEventListener('abort', () => resolve(true), { once: true });
+        });
+        return aborted
+          ? ({ ...messageOf(), content: [], stopReason: 'aborted' } as unknown as PiAssistantMessage)
+          : messageOf();
+      },
+      () => messageOf(),
+    ]);
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: ws,
+      version: 'test',
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-w7-int/m1',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_W7_INT_API_KEY: 'k' },
+    });
+    await io.ready();
+    return { entry, io, faux };
+  }
+
+  it('R186 闸门·排队候跑：闲态下聚焦会话有留队候跑件（忙态 Tab 命令件 + ctrl+c 打断——命令件不随中断回填）→ /cd 拒「无法切换：有排队中的输入」、不切焦、零新会话落库（冷读首轮 F2 M17——修前红：闸拆后照常切换）', async () => {
+    const dataDir = rigDir('w7-cd-waiting-data-');
+    const ws = rigDir('w7-cd-waiting-ws-');
+    const target = rigDir('w7-cd-waiting-target-');
+    const rig = await rigBusyInterruptible(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.send('首轮慢任务\r');
+    await until(() => rig.faux.state.callCount === 1);
+    await until(() => plain(rig.io.output).includes('正在对话中'));
+    // 忙态 Tab 候跑命令件入队（R65 既有路——绕过任务门、原文留存）
+    rig.io.send('/compact\t');
+    await until(() => plain(rig.io.output).includes('排队的后续输入'));
+    // 空稿 ctrl+c 打断在飞 run：命令件留队（R59 中断回填只弹文本件；aborted 终态不续跑候跑链）
+    const sourceShort = titleShorts(rig.io.output).at(-1)!;
+    rig.io.output = '';
+    rig.io.send('\x03');
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    expect(plain(rig.io.output)).not.toContain('放回输入框'); // 队内只命令件——无文本回填
+    expect(plain(rig.io.output)).not.toContain('本会话还很短'); // 命令件未出队执行（搁浅留队）
+    // 闲态 + 留队候跑：/cd 闸拒
+    rig.io.send(`/cd ${target}\r`);
+    await see(rig, '无法切换：有排队中的输入');
+    expect(plain(rig.io.output)).not.toContain('工作目录已切换');
+    expect(titleShorts(rig.io.output).at(-1)).toBe(sourceShort); // 未切焦——原会话零触碰（切焦即换 title 短 id）
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows).toHaveLength(1); // 仅源会话一行；零新会话落库
+    expect(rows[0]!.workspaceRoot).not.toBe(canonicalWorkspaceRoot(target));
+  });
+
+  it('R186 闸门·在飞提问：应答窗在场（/rename 无参开问）时 /cd 拒「无法切换：有待回答的提问或打开的面板」、不切焦（冷读首轮 F2 M18——经 tui-entry 装配的 /cd 内联执行体直调〔键盘路应答车吃键结构不可达——候跑命令件出队同路的真实执行体〕；修前红：闸拆后照常切换）', async () => {
+    const dataDir = rigDir('w7-cd-ask-data-');
+    const ws = rigDir('w7-cd-ask-ws-');
+    const target = rigDir('w7-cd-ask-target-');
+    const rig = await rigEntry(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    const focusedShort = titleShorts(rig.io.output).at(-1)!;
+    rig.io.send('/rename\r'); // 无参 → 应答窗开（无题会话问句「为会话命名」）
+    await until(() => plain(rig.io.output).includes('为会话命名'));
+    await until(() => plain(rig.io.output).includes('待处置')); // 注意态 title 外显——应答窗在场判据
+    const cd = commandSurfaceCapture.localCommands?.find((command) => command.name === 'cd');
+    expect(cd?.inlineArgs).toBeDefined(); // 结构锁：带参形经内联执行体
+    cd!.inlineArgs!.run([target], target);
+    await see(rig, '无法切换：有待回答的提问或打开的面板');
+    expect(plain(rig.io.output)).not.toContain('工作目录已切换');
+    expect(titleShorts(rig.io.output).at(-1)).toBe(focusedShort); // 未切焦（注意态交替拍帧仍携聚焦会话短 id）
+    // 收场：Esc 取消提问（保守值空串——空输入 = 取消不落库）→ 注意态归位重写常态
+    // title（末帧 OSC 0 title 不再携「待处置」——应答窗已收的可观测位）
+    rig.io.send('\x1b');
+    const lastTitle = (): string => [...rig.io.output.matchAll(/\x1b\]0;([^\x07]*)\x07/g)].at(-1)?.[1] ?? '';
+    await until(() => lastTitle() !== '' && !lastTitle().includes('待处置'));
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows).toHaveLength(0); // 零事件会话无行——零新会话、改名未落库
+  });
+
+  // root 下权限位不生效（accessSync 恒过——非 root 运行面才可复现拒形）
+  it.skipIf(process.getuid?.() === 0)(
+    'R186 闸门·目标不可读：目录在位但无读 / 执行权限 → 「无法切换：<路径>（<原因>）」、不切焦、零新会话落库（冷读首轮 F2 M26——修前红：权限闸拆后照常切换）',
+    async () => {
+      const dataDir = rigDir('w7-cd-unreadable-data-');
+      const ws = rigDir('w7-cd-unreadable-ws-');
+      const locked = rigDir('w7-cd-locked-');
+      chmodSync(locked, 0o000);
+      try {
+        const rig = await rigEntry(dataDir, ws);
+        await until(() => rig.io.output.includes(FOOTER_READY));
+        const focusedShort = titleShorts(rig.io.output).at(-1)!;
+        rig.io.send(`/cd ${locked}\r`);
+        await see(rig, '无法切换：');
+        const screen = plain(rig.io.output);
+        expect(screen).toContain(`无法切换：${locked}（`); // 「<路径>（<原因>）」形——原因文案折面不锁
+        expect(screen).not.toContain('不是目录'); // 目录在位——拒因是权限位
+        expect(screen).not.toContain('工作目录已切换');
+        expect(titleShorts(rig.io.output).at(-1)).toBe(focusedShort); // 未切焦
+        const { rows } = await quitAndRead(rig, dataDir);
+        expect(rows).toHaveLength(0); // 零新会话落库
+      } finally {
+        chmodSync(locked, 0o700); // 复位——afterAll 递归清可读
+      }
+    },
+  );
+
+  it('R186 参数形·裸参回主目录：/cd 不带参 → 主目录起新会话（HOME 钉到临时目录——不碰真实主目录；冷读首轮 F2 M35——修前红：裸参落到聚焦根）', async () => {
+    const dataDir = rigDir('w7-cd-home-data-');
+    const ws = rigDir('w7-cd-home-ws-');
+    const fakeHome = rigDir('w7-cd-home-home-');
+    const rig = await rigEntry(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.columns = 240; // 加宽——回执携全路径（100 列即硬折行）
+    rig.io.emitResize();
+    const oldShort = titleShorts(rig.io.output).at(-1)!;
+    const canonicalHome = canonicalWorkspaceRoot(fakeHome);
+    expect(canonicalHome).not.toBe(canonicalWorkspaceRoot(ws)); // 主目录 ≠ 聚焦根——裸参落点可辨
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome; // os.homedir() POSIX 读 $HOME——命令时现取（vitest fork 池进程级隔离）
+    try {
+      rig.io.send('/cd\r');
+      await see(rig, `工作目录已切换：${canonicalHome}`);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+    const homeShort = titleShorts(rig.io.output).at(-1)!;
+    expect(homeShort).not.toBe(oldShort);
+    rig.io.send('主目录探针\r'); // 新会话首事件落库（行携 workspaceRoot = 主目录）
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    rig.io.send(`/resume ${oldShort}\r`);
+    await until(() => titleShorts(rig.io.output).at(-1) === oldShort);
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id.startsWith(homeShort)).toBe(true);
+    expect(rows[0]!.workspaceRoot).toBe(canonicalHome);
+  });
+
+  it('R186 参数形·`~` 展开：/cd ~ 与 /cd ~/ 皆落主目录（HOME 钉到临时目录；冷读首轮 F2 M27——修前红：`~` 不展开即字面目录名「目录不存在」）', async () => {
+    const dataDir = rigDir('w7-cd-tilde-data-');
+    const ws = rigDir('w7-cd-tilde-ws-');
+    const fakeHome = rigDir('w7-cd-tilde-home-');
+    const rig = await rigEntry(dataDir, ws);
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.columns = 240; // 加宽——回执携全路径（100 列即硬折行）
+    rig.io.emitResize();
+    const canonicalHome = canonicalWorkspaceRoot(fakeHome);
+    const switched = (): number => plain(rig.io.output).split(`工作目录已切换：${canonicalHome}`).length - 1;
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    try {
+      rig.io.send('/cd ~\r'); // 整体 `~` → 主目录
+      await seeThat(rig, '第 1 次「工作目录已切换：<主目录>」', () => switched() >= 1);
+      rig.io.send('/cd ~/\r'); // `~/` 前缀形（尾空段）→ 主目录
+      await seeThat(rig, '第 2 次「工作目录已切换：<主目录>」', () => switched() >= 2);
+      expect(plain(rig.io.output)).not.toContain('无法切换'); // 两形皆达——非字面 `~` 目录
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+    const homeShort = titleShorts(rig.io.output).at(-1)!;
+    rig.io.send('波浪探针\r');
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    const { rows } = await quitAndRead(rig, dataDir);
+    expect(rows).toHaveLength(1); // 首次 `~` 会话零事件无行；末次 1 行
+    expect(rows[0]!.id.startsWith(homeShort)).toBe(true);
+    expect(rows[0]!.workspaceRoot).toBe(canonicalHome);
+  });
+
+  it('R179 校验位：/new <名> 与 /fork <名> 名净化归空（零宽字符）→ 提交前门拒（warn 回执 + 草稿全量保留）、零会话落库 / 零分叉（冷读首轮 F3 M29——titleArgValidate 拆掉仍绿；修前红：校验拆后照常建会话 / 分叉）', async () => {
+    const invisible = '​​'; // 零宽空格——clampTitleText 净化归空（零宽字符不上屏——草稿保留以再回车二次触发校验为行为证据）
+    // /new：起屏零事件会话——校验拆后即建带空名会话（「新会话：」回执 + 落行）
+    const newData = rigDir('w7-title-new-data-');
+    const newRig = await rigEntry(newData, rigDir('w7-title-new-ws-'));
+    await until(() => newRig.io.output.includes(FOOTER_READY));
+    newRig.io.send(`/new ${invisible}\r`);
+    await see(newRig, '不可见字符');
+    expect(plain(newRig.io.output)).not.toContain('新会话：'); // 未建会话
+    newRig.io.send('\r'); // 草稿仍在（提交前门不清稿）——再回车二次触发校验、回执计数 +1
+    await seeThat(
+      newRig,
+      '第 2 次「不可见字符」回执',
+      () => plain(newRig.io.output).split('不可见字符').length - 1 >= 2,
+    );
+    expect(plain(newRig.io.output)).not.toContain('新会话：');
+    newRig.io.send('\x15'); // 清稿后退场
+    expect((await quitAndRead(newRig, newData)).rows).toHaveLength(0); // 零会话落库
+    // /fork：有历史会话——校验拆后即分叉
+    const forkData = rigDir('w7-title-fork-data-');
+    const forkRig = await rigWithTurn(forkData, rigDir('w7-title-fork-ws-'));
+    forkRig.io.send(`/fork ${invisible}\r`);
+    await see(forkRig, '不可见字符');
+    expect(plain(forkRig.io.output)).not.toContain('已分叉：');
+    forkRig.io.send('\r'); // 草稿保留——二次触发
+    await seeThat(
+      forkRig,
+      '第 2 次「不可见字符」回执',
+      () => plain(forkRig.io.output).split('不可见字符').length - 1 >= 2,
+    );
+    expect(plain(forkRig.io.output)).not.toContain('已分叉：');
+    forkRig.io.send('\x15');
+    const { rows } = await quitAndRead(forkRig, forkData);
+    expect(rows.filter((row) => row.origin === 'fork')).toHaveLength(0); // 零分叉落库
+    expect(rows).toHaveLength(1); // 仅源会话
+  });
+
+  it('R187 头卡血缘行只认 fork：委派子会话（origin delegation 携 parent_id）切焦重画——头卡不出「分叉自」行、子会话正文照常重画（冷读首轮 F3 M30——经 tui-entry 装配闭包 sessionLineageOf；origin 判拆掉仍绿→修前红：错出「分叉自：<父题>」）', async () => {
+    const dataDir = rigDir('w7-lineage-origin-data-');
+    const ws = rigDir('w7-lineage-origin-ws-');
+    let runtimeRef: HostRuntime | undefined;
+    let stackRef: ConversationStack | undefined;
+    const rig = await rigEntry(dataDir, ws, {
+      onRuntime: (rt) => void (runtimeRef = rt),
+      onStack: (stack) => void (stackRef = stack),
+    });
+    await until(() => rig.io.output.includes(FOOTER_READY));
+    rig.io.send('父问\r'); // 父会话一轮——有展示题（origin 判拆掉时血缘行会带父题可见）
+    await until(() => rig.faux.state.callCount >= 1);
+    await until(() => rig.io.output.includes('ok'));
+    await until(() => rig.io.output.includes(IDLE_HINT));
+    expect(runtimeRef).toBeDefined();
+    expect(stackRef).toBeDefined();
+    const parentId = stackRef!.channels.focusedId!;
+    // 委派子会话行：origin delegation + parent_id（schema 允许形〔05 §5.1 血缘父会话〕——
+    // persistence 层直铸并落首事件成行；现行 manager.create 委派路不写 parent_id）
+    const child = runtimeRef!.persistence.createSession({
+      origin: 'delegation',
+      parentId,
+      workspaceRoot: canonicalWorkspaceRoot(ws),
+    });
+    child.append('turn/start', {});
+    child.append('user/message', { content: '子任务探针', source: 'user' });
+    await runtimeRef!.persistence.flush();
+    const childShort = child.sessionId.slice(0, 8);
+    rig.io.output = '';
+    rig.io.send(`/resume ${childShort}\r`); // 切焦到委派子会话——权威重建重画头卡
+    await until(() => titleShorts(rig.io.output).at(-1) === childShort);
+    await until(() => plain(rig.io.output).includes('子任务探针')); // 子会话转录已重画
+    const screen = plain(rig.io.output);
+    expect(screen).toContain('  >_ berry-agent (vtest)'); // 头卡本体在场（血缘行若出必在此帧）
+    expect(screen).not.toContain('分叉自'); // 委派非分叉——零血缘行
+    expect(screen).not.toContain('截止 seq'); // 头卡血缘行尾段亦零
+    await quitAndRead(rig, dataDir);
+  });
+
+  it('R187 ① 续接重画含首次压缩之后（07 篇 L283 追注回归锁的转录面——冷读首轮 S1）：/fork → 续写五轮 → /compact 首次压缩（遮蔽窗口覆盖血缘位）→ 切焦重画，转录血缘块仍在、accent 样式不变（修前红：collect 随遮蔽归 []、血缘块消失）', async () => {
+    const dataDir = rigDir('w7-fork-compact-data-');
+    const ws = rigDir('w7-fork-compact-ws-');
+    const rig = await rigWithTurn(dataDir, ws, '探针一问', { env: { COLORTERM: 'truecolor' } });
+    rig.faux.setResponses([...Array(8)].map(() => () => messageOf())); // 续写五轮 + 压缩摘要单发——足量应答
+    const parentShort = titleShorts(rig.io.output).at(-1)!;
+    rig.io.send('/fork\r');
+    await until(() => plain(rig.io.output).includes('已分叉：'));
+    const forkShort = /已分叉：([0-9a-f]{8})/.exec(plain(rig.io.output))![1]!;
+    await until(() => titleShorts(rig.io.output).at(-1) === forkShort);
+    // 续写五轮（种子前缀 1 轮 + 5——12 条投影消息，tailKeep 6 余量足；每轮候闲态计数 +1）
+    const idleCount = (): number => rig.io.output.split(IDLE_HINT).length - 1;
+    for (let i = 1; i <= 5; i += 1) {
+      const target = idleCount() + 1;
+      rig.io.send(`续写 ${i}\r`);
+      await until(() => idleCount() >= target);
+    }
+    // /compact 首次压缩（手动路——规划起点同阈值路：首个 turn/end + 1，血缘 notice 落入窗口）
+    rig.io.send('/compact\r');
+    await see(rig, '已压缩：');
+    // 切焦到父会话再切回——权威重建从 durable 日志重画（重建腿经 noticesOf → collect）
+    rig.io.send(`/resume ${parentShort}\r`);
+    await until(() => titleShorts(rig.io.output).at(-1) === parentShort);
+    rig.io.output = '';
+    rig.io.send(`/resume ${forkShort}\r`);
+    await until(() => titleShorts(rig.io.output).at(-1) === forkShort);
+    await see(rig, `• 分叉自 探针一问 (${parentShort})`); // 血缘块仍在（重画帧）
+    const accentColor = resolveTheme(DARK_PALETTE, 'truecolor').accent;
+    if (accentColor === undefined) throw new Error('暗板 accent 真彩档缺席——色板漂移（R08：accent 精确色形）');
+    const accent = `\x1b[${colorSgrFg(accentColor)}m`;
+    expect(rig.io.output).toContain(
+      ` 分叉自 \x1b[0m${accent}探针一问\x1b[0m\x1b[2m (\x1b[0m${accent}${parentShort}\x1b[0m`,
+    ); // accent 段结构位随行（非降级为整行 dim 的普通通知）
+    // 库面：压缩真发生，遮蔽窗口覆盖血缘 notice 位（= seed_length）
+    const { rows, eventsOf } = await quitAndRead(rig, dataDir);
+    const fork = rows.find((row) => row.id.startsWith(forkShort))!;
+    const events = eventsOf(fork.id);
+    const lineageSeq = events.findIndex((event) => event.type === 'session/notice');
+    expect(lineageSeq).toBe(fork.seedLength);
+    const surface = events.find((event) => event.type === 'compaction/surface');
+    expect(surface?.surfaceOp).toBeDefined();
+    expect(lineageSeq).toBeGreaterThanOrEqual(surface!.surfaceOp!.start);
+    expect(lineageSeq).toBeLessThanOrEqual(surface!.surfaceOp!.end);
   });
 });

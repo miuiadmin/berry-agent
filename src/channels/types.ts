@@ -276,6 +276,22 @@ export interface ChannelsOptions<TProjection> {
    */
   readonly renameSession?: (sessionId: string, rawTitle: string) => Promise<RenameSessionResult>;
   /**
+   * 会话现名读注入（07 L304 R181——`/rename` 无参预填现名：注入在场且返串 →
+   * uiCore.input 携 `initialText` = 现名、标题「重命名会话」；在场返 undefined →
+   * 标题「为会话命名」不预填；**注入缺席 = 既有问句零变**〔旧装配零行为变〕）。
+   * 返值 = 展示题（显式题 ?? 首问快照——装配侧 sessionDisplayTitleOf 合并单源），
+   * 核不懂两列分家。注册面律不变：/rename 注册仍只系 renameSession 在场。
+   */
+  readonly sessionTitleOf?: (sessionId: string) => string | undefined;
+  /**
+   * 会话目标解析注入（07 L563 R178——`/resume <id|名>`：UUID → ≥8 位短 id 前缀
+   * → 人面来源精确名；装配侧 resolveSessionTarget 单源〔池 = 库行全集 ∪ 活体
+   * 空白会话伪行〕）。注入在场：resolved → 以解析后 id 调 resumeSession；
+   * ambiguous → warn 指路 UUID 消歧（候选全列）不续接；missing → warn 诚实拒。
+   * **注入缺席 = 首词即 id 直通**（既有行为零变）。
+   */
+  readonly resolveSessionTarget?: (target: string) => Promise<UiSessionTargetResolution>;
+  /**
    * 会话续接注入（2026-09-30 会话管理命令批批2 `/resume`——注册面律同上：
    * 注入在场即注册、缺席不注册不虚报）。机器路 = manager.open 幂等续接
    * （装配侧——已 open 直达活体零成本；open 的 SESSION_NOT_FOUND 折
@@ -342,3 +358,15 @@ export interface ChannelsOptions<TProjection> {
  */
 export type RenameSessionResult =
   { readonly status: 'ok'; readonly title: string } | { readonly status: 'empty' } | { readonly status: 'missing' };
+
+/**
+ * 会话目标解析结果三态（07 L563 R178——注入面 → 通道核回执路由；结构兼容
+ * persist resolveSessionTarget 产物〔候选行只需 id + 可选题——核只做呈现〕）：
+ *  - `resolved`——唯一定位（sessionId 即续接目标）；
+ *  - `ambiguous`——前缀 / 名多名（candidates 非空——回执列「题 id」指路 UUID）；
+ *  - `missing`——零命中（含空目标）。
+ */
+export type UiSessionTargetResolution =
+  | { readonly status: 'resolved'; readonly sessionId: string }
+  | { readonly status: 'ambiguous'; readonly candidates: readonly { readonly id: string; readonly title?: string }[] }
+  | { readonly status: 'missing' };

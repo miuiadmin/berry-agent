@@ -60,6 +60,15 @@ export interface UiInputOptions extends UiAskOptions {
    * 缺席 = false（普通形——兜底扫描腿仍恒在场，词条旗与扫描腿并集制）。
    */
   readonly sensitive?: boolean;
+  /**
+   * 可选预填文本（07 §4.3 L406 input 条——2026-12-03 R181 `/rename` 无参预填现名
+   * 消费位）：在场即预填应答车（TUI 编辑器换稿为该文本、光标落尾）；缺席 = 零
+   * 行为变（既有问询零扰动）。与 placeholder 分立：预填在场时占位文隐去、
+   * 清空预填后占位文再现（「留空 = 取消」提示的呈现位——预填在场时通道可自定
+   * 占位文）。核透传、后端自判——不支持的后端（SDK / webui / run 面 input 能力
+   * 缺席）结构性收不到。
+   */
+  readonly initialText?: string;
 }
 
 /**
@@ -494,6 +503,12 @@ export interface UiSessionSummary {
    * 判据位在 TUI 提交路由，非本契约）。
    */
   readonly origin?: SessionOrigin;
+  /**
+   * 血缘父会话 id（07 §4.1 L220 R187——分叉会话行后缀数据位：`origin === 'fork'`
+   * 且本位在场，切换器行左段后缀 dim `⟲ 分叉自 <父短id>`）。装配自 SessionRow
+   * .parentId 映射；缺席 = 非分叉会话 / 旧装配（后缀不画）。
+   */
+  readonly parentId?: string;
 }
 
 /**

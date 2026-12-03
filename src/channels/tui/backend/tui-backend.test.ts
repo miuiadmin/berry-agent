@@ -26,6 +26,7 @@ import type { TodoItem } from '../../types.js';
 import {
   TuiBackend,
   appendRecoveredAnswer,
+  recoverableAnswerOf,
   wireForkEdit,
   type ProcessSignalsSeam,
   type TuiBackendOptions,
@@ -1210,6 +1211,62 @@ describe('TuiBackend 提交路由', () => {
     await expect(p).resolves.toBe('答');
   });
 
+  it('input-ask initialText 预填（R181——UiInputOptions.initialText 契约消费位：应答车换稿为预填文本、光标落尾；缺席 = 空稿既有律；应答窗 ctrl+c 取消路既有律零变；修前红：预填未消费、应答车空稿）', async () => {
+    const { io, backend, clock, pump } = makeInteractive();
+    const p = backend.input('重命名会话', { placeholder: '留空回车=取消', initialText: '现名' });
+    pump();
+    expect(draftTextOf(backend)).toBe('现名'); // 修前红位：预填落应答车（07 L406 对端）
+    io.emitInput('新名\r'); // 光标落尾——续打接在预填后
+    pump();
+    await expect(p).resolves.toBe('现名新名');
+    clock.advance(1100); // R94 视图过渡 enter 守卫 1s 窗——越过窗后第二件应答可结算
+    // 缺席形：空稿既有律零变
+    const p2 = backend.input('为会话命名');
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('名\r');
+    pump();
+    await expect(p2).resolves.toBe('名');
+    clock.advance(1100); // R94 守卫窗
+    // 取消路既有律零变：应答窗 ctrl+c 取活问 → 保守值 ''（调用方按「空输入 = 取消」
+    // 处置——空稿回车在应答车不结算是既有律，预填不改）
+    const p3 = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    io.emitInput('\x03'); // 非空稿首击 = 清稿（R26 ⑤ ctrl+c 清稿入史——预填稿同律）
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x03'); // 空稿再击 = 取消活问（R26 ②）→ 保守值 ''
+    pump();
+    await expect(p3).resolves.toBe('');
+  });
+
+  it('头卡血缘行动态取值位（R187 ②——sessionLineageOf 注入）：聚焦会话为分叉会话时重画头卡出「分叉自：<父题> · 截止 seq N」；切焦到非分叉会话重画即无此行；注入缺席 = 头卡零血缘行（修前红：无取值位、头卡零血缘行）', () => {
+    const { io, backend, pump } = makeInteractive({
+      sessionId: 'forked-1111-2222-3333',
+      sessionHeader: { version: '1.0.0', model: 'm-1', directory: '~/w' },
+      sessionLineageOf: (sessionId) =>
+        sessionId === 'forked-1111-2222-3333'
+          ? { parentId: 'parent-9999-8888-7777', seedLength: 7, parentTitle: '父题' }
+          : undefined,
+    });
+    pump();
+    backend.onRepaint('forked-1111-2222-3333', [], null);
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('分叉自：父题 · 截止 seq 7'); // 首块头卡携血缘行
+    // 切焦到非分叉会话：重画重铸头卡——血缘行随动退场
+    io.bytes = '';
+    backend.onRepaint('plain-0000', [], null);
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('berry-agent (v1.0.0)'); // 头卡本体仍在
+    expect(stripAnsi(io.bytes)).not.toContain('分叉自');
+    // 注入缺席（旧装配）：头卡零血缘行
+    const legacy = makeInteractive({ sessionHeader: { version: '1.0.0', model: 'm-1', directory: '~/w' } });
+    legacy.backend.onRepaint('s1', [], null);
+    legacy.pump();
+    expect(stripAnsi(legacy.io.bytes)).not.toContain('分叉自');
+    legacy.backend.stop();
+  });
+
   it('onQuit 柄缺席 → 诚实拒提示（不虚报律——不退出不兜底）', () => {
     const { io, calls, pump } = makeInteractive({ onQuit: undefined });
     io.emitInput('/exit\r');
@@ -1235,6 +1292,170 @@ describe('TuiBackend 提交路由', () => {
     await Promise.resolve(); // 微任务排空：先排的 stop 先落、后随 dispatch .then 续链后到
     expect(rig.backend.lifecycle).toBe('disposed'); // 停机态已达成（级联先排先执行）
     expect(rig.calls.submitted).toEqual([]); // 修前红：续链在停机态触达 onSubmit——'/unknown' 落账
+  });
+});
+
+/* ---------------- 预填 × 回收注（R181 × R37 合流——07 篇 L304 追注；Wave 7 会话命令族落码首轮独立冷读 F1） ---------------- */
+
+describe('TuiBackend 预填 × 回收注（R181 × R37——07 篇 L304 追注：回收量只计用户敲过的字）', () => {
+  // 冷读首轮 F1 修前形：预填在场直接 Esc → cancelActiveInputAsk → recoverPartialAnswer
+  // 读编辑器现文 = 预填现名，整段被当作「半截回答」折入草稿（`> 重命名会话\n\n现名`），
+  // 再回车即把引用块 + 旧名送模型。主控裁定取「用户意图」读法：未被用户触碰的预填
+  // 不是「已敲的回答」。收口单源 cancelActiveInputAsk——Esc / signal abort / ctrl+c
+  // 稿空取消三路同体。
+
+  it('(a) 预填未动 + Esc → 应答结算空串、草稿回到开窗前形（空稿仍空 / 原稿仍原稿）、无问句引用块；再回车零提交（修前红：草稿 = 引用块 + 预填现名）', async () => {
+    const { io, backend, clock, pump, calls } = makeInteractive();
+    const p = backend.input('重命名会话', { placeholder: '留空回车=取消', initialText: '现名' });
+    pump();
+    expect(draftTextOf(backend)).toBe('现名'); // 预填落应答车（R181 既有律）
+    io.emitInput('\x1b'); // 直接 Esc——用户未触碰预填
+    escapePump(clock);
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe(''); // 修前红位：'> 重命名会话\n\n现名'
+    clock.advance(1100); // R94 视图过渡守卫窗——越过窗后回车真达编辑器
+    io.emitInput('\r'); // 再回车——空稿不提交（引用块 + 旧名不得送模型）
+    pump();
+    expect(calls.submitted).toEqual([]);
+    // 原稿在场形：取消后草稿回到开窗前形（R37 快照原样恢复）
+    io.emitInput('原稿');
+    pump();
+    const p2 = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    expect(draftTextOf(backend)).toBe('现名');
+    io.emitInput('\x1b');
+    escapePump(clock);
+    await expect(p2).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('原稿'); // 修前红位：'原稿\n\n> 重命名会话\n\n现名'
+  });
+
+  it('(b) 预填后续打 + Esc → 只回收预填之后的增量（引用块 + 续打增量，不含预填本身；修前红：回收「现名改一半」全文）', async () => {
+    const { io, backend, clock, pump } = makeInteractive();
+    const p = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    io.emitInput('改一半'); // 光标落尾——续打接在预填后
+    pump();
+    expect(draftTextOf(backend)).toBe('现名改一半');
+    io.emitInput('\x1b');
+    escapePump(clock);
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('> 重命名会话\n\n改一半'); // 修前红位：'> 重命名会话\n\n现名改一半'
+  });
+
+  it('(c) 预填被改写 + Esc → 回收现文全文（清空重打 / 行首插入两形——守成锁：修前修后同绿，防「沾预填即零回收」过修）', async () => {
+    // 清空重打：现文「新名」既不以预填为前缀、也不是预填子串 → 其余形
+    // （两形各用独立 rig——首形回收稿若留在草稿会被次形开窗取进 R37 快照叠加）
+    const first = makeInteractive();
+    const p = first.backend.input('重命名会话', { initialText: '现名' });
+    first.pump();
+    first.io.emitInput('\x7f\x7f'); // 退格清尽预填
+    first.pump();
+    expect(draftTextOf(first.backend)).toBe('');
+    first.io.emitInput('新名');
+    first.pump();
+    expect(draftTextOf(first.backend)).toBe('新名');
+    first.io.emitInput('\x1b');
+    escapePump(first.clock);
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(first.backend)).toBe('> 重命名会话\n\n新名');
+    // 行首插入：现文「新现名」以预填收尾——仍属其余形 → 回收现文全文
+    const second = makeInteractive();
+    const p2 = second.backend.input('重命名会话', { initialText: '现名' });
+    second.pump();
+    second.io.emitInput('\x1b[H'); // Home——光标归行首
+    second.pump();
+    second.io.emitInput('新');
+    second.pump();
+    expect(draftTextOf(second.backend)).toBe('新现名');
+    second.io.emitInput('\x1b');
+    escapePump(second.clock);
+    await expect(p2).resolves.toBe('');
+    expect(draftTextOf(second.backend)).toBe('> 重命名会话\n\n新现名');
+  });
+
+  it('(f) 预填只删不改 + Esc → 零回收、无引用块、草稿回到开窗前形（删尽 = 空稿既有律同归；修前红：回收「现」）', async () => {
+    const { io, backend, clock, pump } = makeInteractive();
+    io.emitInput('原稿');
+    pump();
+    const p = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    io.emitInput('\x7f'); // 只删一字 → 现文「现」是预填的真子串
+    pump();
+    expect(draftTextOf(backend)).toBe('现');
+    io.emitInput('\x1b');
+    escapePump(clock);
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('原稿'); // 修前红位：'原稿\n\n> 重命名会话\n\n现'
+    // 删尽 → 空稿（既有「空稿零动作」律同归零回收）
+    clock.advance(1100); // R94 守卫窗
+    const p2 = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    io.emitInput('\x7f\x7f');
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1b');
+    escapePump(clock);
+    await expect(p2).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('原稿');
+  });
+
+  it('(d) 无预填的既有 R37 形零变：Esc 回收半截全文 + 引用块（守成锁——既有 R37 锁不翻的显式同形）', async () => {
+    const { io, backend, clock, pump } = makeInteractive();
+    io.emitInput('原稿');
+    pump();
+    const p = backend.input('继续吗？');
+    pump();
+    io.emitInput('半截');
+    pump();
+    io.emitInput('\x1b');
+    escapePump(clock);
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe('原稿\n\n> 继续吗？\n\n半截');
+  });
+
+  it('(e) ctrl+c 路零变：预填在场首击清稿、次击取消提问 → 保守值空串 + 草稿回开窗前形（R26 ② 两击语义；守成锁）', async () => {
+    const { io, backend, pump, calls } = makeInteractive();
+    io.emitInput('原稿');
+    pump();
+    const p = backend.input('重命名会话', { initialText: '现名' });
+    pump();
+    io.emitInput('\x03'); // 首击：备注稿（预填）非空 → 清稿、问仍在身
+    pump();
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x03'); // 次击：稿空 → 取消提问 + 发中断（R26 ②）
+    pump();
+    await expect(p).resolves.toBe('');
+    expect(calls.interrupted).toEqual(['s1']);
+    expect(draftTextOf(backend)).toBe('原稿'); // 无引用块
+  });
+
+  it('signal abort 路同源（cancelActiveInputAsk 单汇点）：预填未动 → 零回收', async () => {
+    const { backend, pump } = makeInteractive();
+    const ac = new AbortController();
+    const p = backend.input('重命名会话', { initialText: '现名', signal: ac.signal });
+    pump();
+    expect(draftTextOf(backend)).toBe('现名');
+    ac.abort();
+    await expect(p).resolves.toBe('');
+    expect(draftTextOf(backend)).toBe(''); // 修前红位：'> 重命名会话\n\n现名'
+  });
+
+  it('recoverableAnswerOf 纯函数（四分支）：现文 === 预填 → 零回收 / 现文以预填为前缀 → 只回收其后增量 / 现文是预填真子串 → 零回收 / 其余 → 现文全文；无预填 = 既有 R37 形（trim 全文）', () => {
+    expect(recoverableAnswerOf(undefined, ' 半截 ')).toBe('半截'); // 无预填——既有律：全文 trim
+    expect(recoverableAnswerOf('', '半截')).toBe('半截'); // 空预填同无预填
+    expect(recoverableAnswerOf(undefined, '   ')).toBe(''); // 仅空白稿——既有「空稿零动作」
+    expect(recoverableAnswerOf('现名', '现名')).toBe(''); // 未动
+    expect(recoverableAnswerOf('现名', '现名改一半')).toBe('改一半'); // 续打——只回收增量
+    expect(recoverableAnswerOf('现名', '现名 ')).toBe(''); // 增量仅空白——trim 后归零
+    expect(recoverableAnswerOf('现名', '现名 改')).toBe('改');
+    expect(recoverableAnswerOf('现名', '现')).toBe(''); // 纯删除（真子串）
+    expect(recoverableAnswerOf('现名', '名')).toBe(''); // 删首字——仍是真子串
+    expect(recoverableAnswerOf('现名', '')).toBe(''); // 删尽 = 空稿
+    expect(recoverableAnswerOf('现名', '新现名')).toBe('新现名'); // 预填收尾（行首插入）——其余形
+    expect(recoverableAnswerOf('现名', '新名')).toBe('新名'); // 清空重打——其余形
+    expect(recoverableAnswerOf('现名', '现 名')).toBe('现 名'); // 中间插字——其余形
+    expect(recoverableAnswerOf(' 现名 ', ' 现名 ')).toBe(''); // 预填含首尾空白——按编辑器原文比对
+    expect(recoverableAnswerOf(' 现名 ', ' 现名 改')).toBe('改');
   });
 });
 
@@ -5349,6 +5570,46 @@ describe('TuiBackend 提交前门——R36 受控子代理会话只读（07 §4.
     absent.pump();
     expect(absent.calls.submitted).toEqual([['s1', '无注入照常']]);
     expect(absent.io.bytes).not.toContain(READONLY_TEXT);
+  });
+
+  it('Wave 7 泳道 1（R181 / R179 / R186 × R36 同门）：受控子代理运行中 /rename（写会话题）、/fork、/cd（铸新会话——任务门 false 且不在白名单）被只读门拦并保稿；/new 属切出类白名单放行（切焦不打断子代理 run）', () => {
+    const runs: string[] = [];
+    const dispatched: string[] = [];
+    const channelNames = new Set(['rename', 'sessions']);
+    const rig = makeInteractive({
+      localCommands: [
+        { name: 'fork', description: '探针', availableDuringTask: false, run: () => runs.push('fork') },
+        { name: 'cd', description: '探针', availableDuringTask: false, run: () => runs.push('cd') },
+        { name: 'new', description: '探针', run: () => runs.push('new') },
+      ],
+      lookupCommand: (name) => (channelNames.has(name) ? { name, handler: () => undefined } : undefined),
+      dispatchCommand: async (input) => {
+        dispatched.push(input);
+        return true;
+      },
+      sessionOriginOf: (sessionId: string) => (sessionId === 's1' ? 'delegation' : undefined),
+    });
+    rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
+    // 拦截组：三命令皆报只读、草稿保留、零执行零派发
+    for (const cmd of ['/rename 新名\r', '/fork\r', '/fork 带名\r', '/cd /tmp\r']) {
+      rig.io.emitInput('\x15'); // ctrl+u 清上一条被拒的留稿（草稿保留的反面即此）
+      rig.io.bytes = '';
+      rig.io.emitInput(cmd);
+      rig.pump();
+      expect(rig.io.bytes).toContain(READONLY_TEXT);
+      expect(draftTextOf(rig.backend)).toBe(cmd.trim()); // 草稿保留不清稿
+    }
+    expect(runs).toEqual([]);
+    expect(dispatched).toEqual([]);
+    // 放行组：/new 在白名单（切出类）——真实执行、清稿
+    rig.io.emitInput('\x15'); // 清稿（ctrl+u）
+    rig.pump();
+    rig.io.bytes = '';
+    rig.io.emitInput('/new\r');
+    rig.pump();
+    expect(rig.io.bytes).not.toContain(READONLY_TEXT);
+    expect(runs).toEqual(['new']);
+    expect(draftTextOf(rig.backend)).toBe('');
   });
 
   it('Wave 2 二轮冷读 #1（修前红）：/plugins toggle|config、/memory、/themes、/skills 在受控子代理运行中被只读门拦并保稿；首版 16 项只读/切出/退出白名单逐项放行、写动作与幽灵词全拦', async () => {

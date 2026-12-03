@@ -21,8 +21,10 @@
  * 信号路径独立：SIGINT①/SIGTERM → onGraceful → runtime.shutdown → exit(0)
  * （main.ts 编舞；本件 closer 注册保证出屏复原在该路径同样执行）。
  */
-import { basename, join } from 'node:path';
+import { basename, join, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
+import { constants, accessSync } from 'node:fs';
+import { clampTitleText } from '../persist/index.js';
 import {
   appendFileSync,
   closeSync,
@@ -70,11 +72,13 @@ import {
   isUserApprovalDecision,
   setSessionMode,
   appendSessionNotice,
+  appendForkLineageNotice,
   setSessionModel,
   setSessionThinkingLevel,
   THINKING_LEVELS,
 } from '../conversation/index.js';
-import type { ApprovalSettledNotice } from '../conversation/index.js';
+import type { ApprovalSettledNotice, ForkLineageMark } from '../conversation/index.js';
+import type { SessionLog } from '../session/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import type { Provider } from '../llm/index.js';
@@ -1276,9 +1280,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 多会话信封分流/repaint 全链既有，本件零新编舞）。旧会话不动（/sessions
     // 可回切）。notify 一行回执（新会话短 id）。已知边界（非缺陷——清单真源
     // 律）：零事件新会话不在 /sessions 清单，footer 短 id 即其可见位。
-    const startNewSession = (): void => {
+    // R179（07 L292 批注）：可选名参 `/new <名>`——「恰零参」律对本地族的可选参
+    // 例外；create 后经 stageSessionTitle 落名（净化 + 200 帽与 /rename 同一
+    // clampTitleText 单源——零事件会话无库行、updateSessionTitle 必 miss，
+    // stageSessionTitle 活体挂题 + 行即预落）；名净化归空 = 校验位拒
+    // （inlineArgs.validate——提交前门还原草稿，R39 同律）
+    const startNewSession = (rawName?: string): void => {
       const root = focusedWorkspaceRoot();
       const created = stack.manager.create({ workspaceRoot: root });
+      if (rawName !== undefined) runtime.persistence.stageSessionTitle(created.sessionId, clampTitleText(rawName));
       stack.channels.registerSession(created.sessionId);
       // notify 必须排在 focus 落画之后：onRepaint 会作废全部 pendingOps（切焦
       // 权威重建「旧帧作废」——先 notify 的瞬时行会被随后 repaint 清队丢行），
@@ -1294,6 +1304,137 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         .catch(
           (err: unknown) => backend.notify(`切换到新会话失败：${foldErrorText(err)}`, { level: 'error' }), // 单源折面（组α——BaseError 码直呈/Error 免前缀噪音）
         );
+    };
+
+    /** 带名校验（/new <名>、/fork <名> 共用——R39 inlineArgs.validate 位）：净化归空 → 拒（提交前门 warn + 还原草稿） */
+    const titleArgValidate = (_argv: readonly string[], raw?: string): string | null =>
+      clampTitleText(raw ?? '') === '' ? '名字只含不可见字符（空格/零宽字符等看不见的内容）——换一个再试' : null;
+    /** 血缘 notice 父题取值（R187——manager 展示题读面；父无题只携 parentId） */
+    const forkLineageOf = (parentId: string): ForkLineageMark => {
+      const parentTitle = stack.manager.displayTitleOf(parentId);
+      return { parentId, ...(parentTitle !== undefined ? { parentTitle } : {}) };
+    };
+    /** 聚焦会话取活体日志（未补开驱动即幂等 open——单事实源纪律：不在 fork 外另附着 loadSession）；open 失败 / 无聚焦 → undefined 并已回执 */
+    const focusedLiveLogOrReport = (verb: string): SessionLog | undefined => {
+      const focusedId = stack.channels.focusedId;
+      if (focusedId === null) {
+        backend.notify(`无聚焦会话——先选定会话再${verb}`, { level: 'warn' });
+        return undefined;
+      }
+      if (stack.manager.driverOf(focusedId) === undefined) {
+        try {
+          stack.manager.open(focusedId);
+        } catch (err) {
+          backend.notify(`${verb}失败：${foldErrorText(err)}`, { level: 'error' });
+          return undefined;
+        }
+      }
+      return stack.manager.driverOf(focusedId)?.session;
+    };
+
+    // —— /fork（R179——07 L288 本地族扩词「/fork [名]（空会话拒）」；任务门 false
+    // 终裁 18 取甲）：分叉当前聚焦会话为新会话并切焦——复用 manager.fork 同路
+    // （05 §5.0/§5.1 钩子 / 洪水闸 / 封印位全律承接；R176 fork 语境同源）；血缘
+    // notice 同接 conversation 层单源 helper（R187 ①——落点在消费位非 fork 体内
+    // 〔05 §5.2 露头契约〕）。旧会话完整保留（fork 保源——/sessions 可回切）。
+    // 名参 = 显式题（净化 + 200 帽与 /rename 同源；缺席 = manager 缺省题
+    // <父题>（分叉））。空会话（无闭合边界）拒：错误行、零落库（空前缀 fork 会
+    // 铸空会话——非用户所愿）。回执路由：forked → focus + info；vetoed → warn；
+    // throw → error（foldErrorText 单源折面）
+    const startForkSession = (rawName?: string): void => {
+      const sourceId = stack.channels.focusedId;
+      const sourceLog = focusedLiveLogOrReport('分叉');
+      if (sourceLog === undefined || sourceId === null) return;
+      if (sourceLog.lastClosedBoundary() < 0) {
+        backend.notify('空会话无可分叉的对话——先发一条消息', { level: 'error' });
+        return;
+      }
+      const title = rawName !== undefined ? clampTitleText(rawName) : undefined;
+      void stack.manager
+        .fork(sourceId, title !== undefined ? { title } : {})
+        .then(async (outcome) => {
+          if (outcome.status === 'vetoed') {
+            backend.notify(`分叉被钩子否决：${outcome.reason}`, { level: 'warn' });
+            return;
+          }
+          appendForkLineageNotice(outcome.driver.session, forkLineageOf(sourceId));
+          stack.channels.registerSession(outcome.sessionId);
+          await stack.channels.focus(outcome.sessionId);
+          backend.notify(`已分叉：${shortIdOf(outcome.sessionId)}（旧会话不动——/sessions 可切回）`, { level: 'info' });
+        })
+        .catch((err: unknown) => backend.notify(`分叉失败：${foldErrorText(err)}`, { level: 'error' }));
+    };
+
+    // —— /cd（R186——07 L288 R30 批注 + 3d 翻档「新目录起新会话或 fork」；任务门
+    // false + idle 判据）：目标目录起新会话（有可恢复历史〔lastClosedBoundary 非空〕
+    // 走 manager.fork(id, { workspaceRoot })〔05 L423 覆盖位〕，否则 manager.create
+    // ({ workspaceRoot })）+ registry.focus 切焦；旧会话保留可切回（会话锚不可变
+    // 不翻）。裸参 = 回主目录（codex SlashCommand::Cd → "~" 同义）；相对路径以聚焦
+    // 工作区根为基。闸门（拒绝走 notify error 档、原会话零触碰）：目标非目录 /
+    // 不可读 → 「无法切换：<原因>」；有在飞提问或面板在场、有排队候跑 → 「无法
+    // 切换」（在飞 run 期由任务门在提交前门拦）；fork 抛错 / 否决 → 「切换失败：
+    // <foldErrorText>」。成功回执 info「工作目录已切换：<全路径>」。重载面锚 =
+    // 聚焦会话工作区根（focusedWorkspaceRoot——@ 补全 / /new 根随动；project 层
+    // skills / agents 动态锚另立小批，06 L511 对端——本批不落）
+    const changeWorkingDirectory = (rawDir?: string): void => {
+      const raw = (rawDir ?? homedir()).trim();
+      const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
+      const target = resolvePath(focusedWorkspaceRoot(), expanded);
+      let reason: string | undefined;
+      try {
+        if (!statSync(target).isDirectory()) reason = '不是目录';
+        else accessSync(target, constants.R_OK | constants.X_OK);
+      } catch (err) {
+        reason = (err as NodeJS.ErrnoException).code === 'ENOENT' ? '目录不存在' : foldErrorText(err);
+      }
+      if (reason !== undefined) {
+        backend.notify(`无法切换：${target}（${reason}）`, { level: 'error' });
+        return;
+      }
+      const focusedId = stack.channels.focusedId;
+      if (focusedId !== null) {
+        const waiting = stack.driverOf(focusedId)?.peekWaitingGrouped();
+        if (waiting !== null && waiting !== undefined && (waiting.steer.length > 0 || waiting.queued.length > 0)) {
+          backend.notify('无法切换：有排队中的输入——先清空排队（esc 弹回后删稿）再切换', { level: 'error' });
+          return;
+        }
+      }
+      if (backend.hasProtectedUiState()) {
+        backend.notify('无法切换：有待回答的提问或打开的面板——先收起再切换', { level: 'error' });
+        return;
+      }
+      const workspaceRoot = canonicalWorkspaceRoot(target);
+      // 历史判据：聚焦会话有闭合边界 → fork；否则 create（未补开驱动的聚焦会话先幂等 open）
+      const sourceLog = focusedId !== null ? focusedLiveLogOrReport('切换') : undefined;
+      if (focusedId !== null && sourceLog === undefined) return;
+      const hasHistory = sourceLog !== undefined && sourceLog.lastClosedBoundary() >= 0;
+      const forkTarget = focusedId ?? session.sessionId;
+      const outcome =
+        hasHistory && sourceLog !== undefined
+          ? stack.manager.fork(forkTarget, { workspaceRoot })
+          : Promise.resolve({
+              status: 'created' as const,
+              sessionId: stack.manager.create({ workspaceRoot }).sessionId,
+            });
+      void outcome
+        .then(async (result) => {
+          if (result.status === 'vetoed') {
+            backend.notify(`切换失败：分叉被钩子否决：${result.reason}`, { level: 'error' });
+            return;
+          }
+          if (result.status === 'forked') appendForkLineageNotice(result.driver.session, forkLineageOf(forkTarget));
+          stack.channels.registerSession(result.sessionId);
+          await stack.channels.focus(result.sessionId);
+          backend.notify(`工作目录已切换：${workspaceRoot}`, { level: 'info' });
+        })
+        .catch((err: unknown) => backend.notify(`切换失败：${foldErrorText(err)}`, { level: 'error' }));
+    };
+
+    // —— /pwd（R186 ③——07 L288 批注增 /pwd、隐藏别名 /cwd；任务门 true）：裸参 info
+    // 报聚焦会话工作区根（focusedWorkspaceRoot——/cd 与跨工作区切焦两路同门的
+    // 动态锚）；带参 = 用法行（恰零参族 fail-loud 既有形，不设 inlineArgs）
+    const printWorkingDirectory = (): void => {
+      backend.notify(`当前工作目录：${focusedWorkspaceRoot()}`, { level: 'info' });
     };
 
     // —— /upgrade 薄壳（07 §8.5 第 2 条 + 第 6 条手动通道）：跑同一只读检查
@@ -1709,9 +1850,49 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 继续」成文语义优先，记有意偏离）；其余缺省 true。
     const localCommands = [
       {
+        // R179（07 L292 批注）：可选名参 /new <名>——本地族带可选参例外（带参形经
+        // inlineArgs 执行、校验失败提交前门拒并还原草稿）；任务门维持 true（切焦类
+        // 有意偏离不动——多会话「切焦不打断」语义优先）
         name: 'new',
-        description: '新建会话并切换（同 cwd——旧会话不动，/sessions 可切回）',
+        description: '新建会话并切换（可选 /new <名> 命名——同 cwd；旧会话不动，/sessions 可切回）',
         run: () => startNewSession(),
+        inlineArgs: {
+          validate: titleArgValidate,
+          run: (_argv: readonly string[], raw?: string) => startNewSession(raw),
+        },
+      },
+      {
+        // R179（07 L288 本地族扩词「/fork [名]（空会话拒）」）：分叉当前会话并切焦；
+        // 任务门 false（终裁 18 取甲——codex Fork false 组）；/fork <名> 显式题
+        name: 'fork',
+        description: '分叉当前会话为新会话并切换（可选 /fork <名> 命名；旧会话不动——/sessions 可切回）',
+        availableDuringTask: false,
+        run: () => startForkSession(),
+        inlineArgs: {
+          validate: titleArgValidate,
+          run: (_argv: readonly string[], raw?: string) => startForkSession(raw),
+        },
+      },
+      {
+        // R186（07 L288 R30 批注 + 3d 翻档）：新目录起新会话或分叉并切换；任务门
+        // false + idle 判据（在飞 / 排队 / 在飞提问拒绝）；裸参回主目录
+        name: 'cd',
+        description:
+          '切换工作目录：在目标目录起新会话或分叉（/cd <dir>，不带参数回主目录；旧会话不动——/sessions 可切回）',
+        availableDuringTask: false,
+        run: () => changeWorkingDirectory(),
+        inlineArgs: {
+          validate: (_argv: readonly string[], raw?: string): string | null =>
+            (raw ?? '').trim() === '' ? '/cd 后接目录路径（不带参数 = 回主目录）' : null,
+          run: (_argv: readonly string[], raw?: string) => changeWorkingDirectory(raw),
+        },
+      },
+      {
+        // R186（07 L288 批注增 /pwd、别名 /cwd）：裸参报聚焦会话工作区根；带参用法行
+        name: 'pwd',
+        description: '显示当前工作目录（聚焦会话的工作区根）',
+        aliases: ['cwd'],
+        run: () => printWorkingDirectory(),
       },
       { name: 'status', description: '状态汇总页（版本/模型/会话/环境变量）', run: () => openStatusPanel() },
       {
@@ -2173,7 +2354,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 宿主通知全序列数据源（挖掘 53 轮件 C——投影/回看重建路）：窄形映射
       //（seq+level+text 直展——collectSessionNotices 收集位已坏形防御跳过，
       // 本层零过滤零闸知识，backend 收到干净子集）
-      noticesOf: (sessionId) => stack.noticesOf(sessionId).map(({ seq, level, text }) => ({ seq, level, text })),
+      noticesOf: (sessionId) =>
+        stack.noticesOf(sessionId).map(({ seq, level, text, lineage }) => ({
+          seq,
+          level,
+          text,
+          // 血缘结构位透传（R187——血缘 notice 独有；普通通知缺席不带键）
+          ...(lineage !== undefined ? { lineage } : {}),
+        })),
       // 评审 findings 全序列数据源（35 池件 9——投影/回看重建路）：窄形映射
       //（seq+findings 深拷贝直展——collectSessionReviews 收集位已坏形两级防御
       // 跳过，本层零过滤零闸知识，backend 收到干净子集）
@@ -2402,6 +2590,23 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         model: stack.model,
         directory: homeRelativePath(session.workspaceRoot, homedir()),
         ...(headerSandboxMode === 'danger' ? { permissionWord: SANDBOX_MODE_SHORT.danger } : {}),
+      },
+      // 头卡血缘行动态取值位（R187 ②——07 L194「分叉自 <父题/短id> · 截止 seq N」）：
+      // 头卡四值是进程级出生快照、不随切焦漂移；血缘行则随聚焦会话——按聚焦 id
+      // 现读库行（origin fork 且 parent 在场才出行；N = seed_length）；父行已删 →
+      // 只给短 id（parentTitle 缺席）。每次重画重铸头卡时取值（transcript 侧消费）
+      sessionLineageOf: (
+        sessionId: string | null,
+      ): { parentId: string; seedLength: number; parentTitle?: string } | undefined => {
+        if (sessionId === null) return undefined;
+        const row = runtime.persistence.store.getSessionRow(sessionId);
+        if (row === undefined || row.origin !== 'fork' || row.parentId === undefined) return undefined;
+        const parentTitle = stack.manager.displayTitleOf(row.parentId);
+        return {
+          parentId: row.parentId,
+          seedLength: row.seedLength,
+          ...(parentTitle !== undefined ? { parentTitle } : {}),
+        };
       },
       ...(options.version !== undefined ? { version: options.version } : {}),
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）

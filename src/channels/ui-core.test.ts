@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { UiCore } from './ui-core.js';
 import { AskQueue } from './ask-queue.js';
-import type { ApprovalAskAnswer, UiBackend, UiCapabilities } from './types.js';
+import type { ApprovalAskAnswer, UiBackend, UiCapabilities, UiInputOptions } from './types.js';
 
 /** 可控 promise（后端问询的手动应答位） */
 function deferred<T>() {
@@ -432,6 +432,33 @@ describe('ask 收场单汇点通知（挖掘 36 轮 [2]——07 §4.1 问答落�
       { sessionId: 's1', kind: 'input', question: '名字？', outcome: 'answered', answer: 'murong' },
       { sessionId: 's1', kind: 'input', question: '备注？', outcome: 'answered', answer: '（空）' },
     ]);
+  });
+
+  it('R181：input 的 initialText 透传后端（07 L406 UiInputOptions.initialText——预填文本；缺席不携键；修前红：核重组 opts 丢位——后端收不到预填）', async () => {
+    const seen: (UiInputOptions | undefined)[] = [];
+    const capture: UiBackend<never> = {
+      id: 'capture',
+      capabilities: {
+        notify: true,
+        confirm: false,
+        select: false,
+        input: true,
+        setStatus: false,
+        setWidget: false,
+        approval: false,
+      },
+      hasAudience: () => true,
+      notify: () => undefined,
+      input: (_message, opts) => {
+        seen.push(opts);
+        return Promise.resolve('');
+      },
+    };
+    const { ui } = makeNoticing([capture]);
+    await ui.input('s1', '重命名会话', { initialText: '现名', placeholder: '留空回车=取消' });
+    await ui.input('s1', '为会话命名');
+    expect(seen[0]).toMatchObject({ initialText: '现名', placeholder: '留空回车=取消' }); // 预填与占位并行透传
+    expect(seen[1]?.initialText).toBeUndefined(); // 缺席 = 不携键（后端零行为变）
   });
 
   /* ---------------- answerOf 掩码族（挖掘 37 轮件 3——04 §7 执法位=answerOf 产出口） ---------------- */

@@ -16,11 +16,13 @@ import type {
   UiCapabilities,
   UiCallLedger,
   UiClipboardResult,
+  UiInputOptions,
   UiSessionDeleteResult,
   UiSessionArchiveResult,
   UiSessionPreviewLine,
   UiSessionListQuery,
   UiSessionPickerInit,
+  UiSessionTargetResolution,
 } from './types.js';
 import type { AgentEvent } from '../agent/index.js';
 
@@ -56,6 +58,8 @@ function fakeBackend(
   const confirmAsks: AskHandle<boolean>[] = [];
   const selectAsks: AskHandle<string>[] = [];
   const inputAsks: AskHandle<string>[] = [];
+  /** input 原语选项记录（R181 initialText 透传锁——opts 原样留存） */
+  const inputOpts: (UiInputOptions | undefined)[] = [];
   const approvalAsks: AskHandle<ApprovalAskAnswer>[] = [];
   const statusSet: { sessionId: string; status: string }[] = [];
   const widgets: { sessionId: string; node: unknown }[] = [];
@@ -123,7 +127,10 @@ function fakeBackend(
     notify: (message, opts) => notified.push({ message, level: opts?.level }),
     confirm: (message, opts) => deferredPush(confirmAsks, message, opts?.signal),
     select: (message, _choices, opts) => deferredPush(selectAsks, message, opts?.signal),
-    input: (message, opts) => deferredPush(inputAsks, message, opts?.signal),
+    input: (message, opts) => {
+      inputOpts.push(opts);
+      return deferredPush(inputAsks, message, opts?.signal);
+    },
     askApproval: (_sessionId, request, opts) =>
       deferredPush(approvalAsks, request.summary, opts?.signal) as Promise<ApprovalAskAnswer>,
     setStatus: (sessionId, status) => statusSet.push({ sessionId, status }),
@@ -234,6 +241,7 @@ function fakeBackend(
     confirmAsks,
     selectAsks,
     inputAsks,
+    inputOpts,
     approvalAsks,
     statusSet,
     widgets,
@@ -1527,6 +1535,54 @@ describe('/rename 命令面（07 §4.1 2026-09-30 会话管理命令批——ren
     expect(rig.calls).toEqual([{ sessionId: 's2', title: '新名' }]); // focusedId 兜底
   });
 
+  it('R181：无参预填现名——sessionTitleOf 在场且有名 → uiCore.input 收标题「重命名会话」+ initialText = 现名；回答后改名直通（修前红：无预填、固定问句）', async () => {
+    const rig = renameRig('ok', '新名');
+    const s = createChannels({
+      renameSession: rig.renameSession,
+      sessionTitleOf: (sessionId) => (sessionId === 's1' ? '现名' : undefined),
+    });
+    const b = fakeBackend('tui', {}, true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    const pending = s.dispatchCommand('/rename', 's1');
+    expect(b.inputAsks[0]!.message).toBe('重命名会话'); // 标题二分：有名 → 重命名会话
+    expect(b.inputOpts[0]).toMatchObject({ initialText: '现名' }); // 预填现名（07 L406 对端）
+    b.inputAsks[0]!.resolve('新名');
+    expect(await pending).toBe(true);
+    expect(rig.calls).toEqual([{ sessionId: 's1', title: '新名' }]);
+  });
+
+  it('R181：无题会话 → 标题「为会话命名」且不携 initialText；空输入 = 取消维持（不落库）', async () => {
+    const rig = renameRig('ok');
+    const s = createChannels({ renameSession: rig.renameSession, sessionTitleOf: () => undefined });
+    const b = fakeBackend('tui', {}, true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    const pending = s.dispatchCommand('/rename', 's1');
+    expect(b.inputAsks[0]!.message).toBe('为会话命名');
+    expect(b.inputOpts[0]?.initialText).toBeUndefined();
+    b.inputAsks[0]!.resolve('   ');
+    expect(await pending).toBe(true);
+    expect(rig.calls).toEqual([]); // 取消不落库
+    expect(b.notified.map((n) => n.message)).toContain('已取消改名（未输入新名）');
+  });
+
+  it('R181 缺席零变锁：sessionTitleOf 缺席 → 无参走既有问句、不携 initialText（旧装配零行为变）', async () => {
+    const rig = renameRig('ok');
+    const s = createChannels({ renameSession: rig.renameSession });
+    const b = fakeBackend('tui', {}, true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    const pending = s.dispatchCommand('/rename', 's1');
+    expect(b.inputAsks[0]!.message).toBe('新会话名（留空回车=取消）');
+    expect(b.inputOpts[0]?.initialText).toBeUndefined();
+    b.inputAsks[0]!.resolve(' x ');
+    expect(await pending).toBe(true);
+  });
+
   it('注入缺席：不注册不虚报（/rename 不在命令面，分发返 false）', async () => {
     const s = createChannels();
     const b = fakeBackend('tui', {}, true);
@@ -1599,6 +1655,50 @@ describe('/resume 命令面（2026-09-30 会话管理命令批批2——resumeSe
     await s.dispatchCommand('/resume no-such', 's1');
     expect(s.focusedId).toBe('s1'); // 切焦不达——open 失败焦点不动
     expect(b.notified).toEqual([{ message: '会话不存在：no-such——输入 /sessions 查看会话列表', level: 'warn' }]);
+  });
+
+  it('R178：/resume <名> 唯一命中 → resumeSession 收解析后的 id 并切焦（修前红：按名直通「会话不存在」）；多命中 warn 指路 UUID、零命中 warn——焦点皆不动', async () => {
+    const rig = resumeRig(true);
+    const resolutions = new Map<string, UiSessionTargetResolution>([
+      ['乙', { status: 'resolved', sessionId: 's2' }],
+      [
+        '同名',
+        {
+          status: 'ambiguous',
+          candidates: [
+            { id: 's9', title: '同名' },
+            { id: 's8', title: '同名' },
+          ],
+        },
+      ],
+    ]);
+    const s = createChannels({
+      resumeSession: rig.resumeSession,
+      resolveSessionTarget: async (target) => resolutions.get(target) ?? { status: 'missing' },
+    });
+    const b = fakeBackend('tui', {}, true);
+    s.addBackend(b.backend);
+    s.registerSession('s1');
+    await s.focus('s1');
+    // 唯一命中：名 → id 续接 + 切焦
+    expect(await s.dispatchCommand('/resume 乙', 's1')).toBe(true);
+    expect(rig.calls).toEqual(['s2']);
+    expect(s.focusedId).toBe('s2');
+    expect(b.notified.map((n) => n.message)).toContain('已续接：s2');
+    // 多命中：warn 指路 UUID 消歧（候选全列），不续接
+    await s.dispatchCommand('/resume 同名', 's1');
+    expect(rig.calls).toEqual(['s2']);
+    const multi = b.notified.at(-1)!;
+    expect(multi.level).toBe('warn');
+    expect(multi.message).toContain('多名匹配「同名」');
+    expect(multi.message).toContain('UUID');
+    expect(multi.message).toContain('s9');
+    expect(multi.message).toContain('s8');
+    // 零命中：warn 诚实拒
+    await s.dispatchCommand('/resume 查无', 's1');
+    expect(rig.calls).toEqual(['s2']);
+    expect(b.notified.at(-1)).toEqual({ message: '会话不存在：查无——输入 /sessions 查看会话列表', level: 'warn' });
+    expect(s.focusedId).toBe('s2'); // 焦点不动
   });
 
   it('无参：复用 /sessions 扇出（清单+副屏零新造）', async () => {

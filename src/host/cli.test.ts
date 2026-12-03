@@ -607,6 +607,24 @@ describe('plugins 子命令族', () => {
 });
 
 describe('sessions 子命令族', () => {
+  it('archive / unarchive 两形（R178——05 §2.5 归档 CLI 对等位；目标参 = id 或名、恰一参；修前红：未知 sessions 子命令 usageFail）', () => {
+    expect(expectCommand(['sessions', 'archive', 's-42'])).toMatchObject({
+      kind: 'sessions',
+      sub: { sub: 'archive', target: 's-42' },
+    });
+    // 名作目标参同样合法解析形（解析层不懂寻址——id 或名的分诊归执行层 resolveSessionTarget）
+    expect(expectCommand(['sessions', 'unarchive', '重构登录页'])).toMatchObject({
+      kind: 'sessions',
+      sub: { sub: 'unarchive', target: '重构登录页' },
+    });
+    expectUsage(['sessions', 'archive'], '位置参数数目不符'); // 恰一参（缺参退 2）
+    expectUsage(['sessions', 'unarchive', 'a', 'b'], '位置参数数目不符'); // 多余位参退 2
+    // 两提示行列入两动词（须带子命令 / 未知子命令的合法清单同步）
+    expectUsage(['sessions'], 'archive');
+    expectUsage(['sessions'], 'unarchive');
+    expectUsage(['sessions', 'rm', 'x'], 'unarchive');
+  });
+
   it('list/reindex 零参 + resume/fork/search/export 恰一参', () => {
     expect(expectCommand(['sessions', 'list'])).toMatchObject({ kind: 'sessions', sub: { sub: 'list' } });
     expect(expectCommand(['sessions', 'reindex'])).toMatchObject({ kind: 'sessions', sub: { sub: 'reindex' } });

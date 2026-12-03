@@ -318,6 +318,11 @@ interface StyledRow {
 const ACTIVE_MARK = '●';
 /** 来源标（R36——委派来源 / trigger 无头会话行右段 dim 标；后随空格与短名分段） */
 const SUBAGENT_TAG = '子代理 ';
+/**
+ * 分叉血缘后缀（R187——07 §4.1 L220 批注「分叉会话行左段后缀 dim `⟲ 分叉自
+ * <父短id>`」）：紧随标题的左段后缀（非右段——右段留给来源标 / 损坏标）。
+ */
+const FORK_LINEAGE_PREFIX = '⟲ 分叉自 ';
 /** 滚轮单步行数（ScrollView WHEEL_LINES 同值——vim mousescroll ver 缺省档三行；mu-2 件族面） */
 const WHEEL_LINES = 3;
 /** 删除确认视图警示记号 */
@@ -1611,6 +1616,14 @@ export class SessionPicker implements OverlayContent {
     const originTag = session.origin === 'delegation' || session.origin === 'trigger' ? SUBAGENT_TAG : '';
     const corruptTag = session.corrupted === true ? CORRUPTED_TAG : '';
     const title = session.title !== undefined && session.title !== '' ? session.title : '（无题）';
+    // 分叉血缘后缀（R187）：origin fork 且 parentId 在场才画——delegation 虽带
+    // parent_id 亦不画（只认显式分叉）；短 id = 父 id 8 位前缀（shortIdOf 单源）
+    const lineageSuffix =
+      session.origin === 'fork' && session.parentId !== undefined
+        ? ` ${FORK_LINEAGE_PREFIX}${shortIdOf(session.parentId)}`
+        : '';
+    const lineageSegment: ReadonlyArray<readonly [string, CellStyle | undefined]> =
+      lineageSuffix === '' ? [] : [[lineageSuffix, selected ? this.activeSecondaryStyle : HINT_STYLE]];
     const rows: StyledRow[] = [];
     const right = `${originTag}${corruptTag !== '' ? `${corruptTag} ` : ''}`.trimEnd();
     if (this.density === 'dense') {
@@ -1626,6 +1639,7 @@ export class SessionPicker implements OverlayContent {
           [marker, selected ? this.activeRowStyle : undefined],
           [`${padEndDisplay(date, META_DATE_WIDTH)} `, selected ? this.activeSecondaryStyle : HINT_STYLE],
           [`${activePrefix}${title}`, selected ? this.activeRowStyle : undefined],
+          ...lineageSegment,
         ],
         right,
         corruptRight: corruptTag !== '',
@@ -1640,6 +1654,7 @@ export class SessionPicker implements OverlayContent {
           [session.active ? ACTIVE_MARK : ' ', selected ? this.activeRowStyle : undefined],
           [' ', selected ? this.activeRowStyle : undefined],
           [title, selected ? this.activeRowStyle : undefined],
+          ...lineageSegment,
         ],
         right,
         corruptRight: corruptTag !== '',

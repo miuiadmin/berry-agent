@@ -43,10 +43,21 @@
  *    滑动窗，CLI 短命进程形每进程独立账本〕→ persistence.createSeededSession
  *    种子前缀拷贝重建〔同步落库、seq 原序 0..N 不重编、信封零字段重写、
  *    origin='import'〕）。
+ *  - **archive / unarchive <id|名>——零装配直开库**（07 §5 L563 R178——05
+ *    §2.5 归档定形注 CLI 对等位，第十/十一动词：位翻非删行；archive 查活跃
+ *    集、unarchive 查归档集——目标参「id 或名」resolveSessionTarget 单源：
+ *    UUID → ≥8 位短 id 前缀 → 人面来源精确名，多名报错指路 UUID 消歧；同
+ *    解析亦接入 resume／fork／rename／delete 四动词）。
+ *  - **目标参解析的活体例外**：resume/fork/rename/delete 在 TUI 进程外的短命
+ *    CLI 形不涉及 R175 sessions-045 活体空白会话；TUI 侧 `/resume <id|名>` 的
+ *    解析池由 conversation-stack 注入补活体伪行。
+ *  - **分叉血缘 notice**（07 L283 R187——fork 入口同接 conversation 层单源
+ *    helper appendForkLineageNotice：新会话种子后首条新事件 = session/notice
+ *    血缘块；落点在消费位非 manager.fork 体内〔05 §5.2 露头契约〕）。
  *
  * 退出码：0 成功（含空清单/零命中——诚实空非失败）/ 1 执行失败（会话不
- * 存在、fork 否决、装配失败、净化归空拒不落库、导入各闸拒或文件读不了）/
- * 2 环境态误用（resume 非 TTY——07 §5 三态）。
+ * 存在 / 目标多名、fork 否决、装配失败、净化归空拒不落库、导入各闸拒或
+ * 文件读不了）/ 2 环境态误用（resume 非 TTY——07 §5 三态）。
  */
 import { readFileSync } from 'node:fs';
 import { stdin as processStdin, stdout as processStdout, stderr as processStderr } from 'node:process';
@@ -55,14 +66,17 @@ import { BaseError } from '../contracts/index.js';
 import {
   Persistence,
   clampTitleText,
+  describeSessionTargetCandidates,
   resolveDataDir,
   resolveDatabasePathIn,
+  resolveSessionTarget,
   sanitizeTitleText,
   sessionDisplayTitleOf,
 } from '../persist/index.js';
 import type { Provider } from '../llm/index.js';
 import type { SandboxMode } from '../safety/index.js';
 import { isSeededPrefix, runImportGates, SessionSpawnLimiter, type ParsedImport } from '../session/index.js';
+import { appendForkLineageNotice } from '../conversation/index.js';
 
 import type { SessionsCommand, TuiFlags } from './cli.js';
 import { assembleHostStack } from './assembly.js';
@@ -125,7 +139,38 @@ export async function runSessionsEntry(sub: SessionsCommand, options: SessionsEn
       return runDelete(options, sub.id, sub.confirm);
     case 'import':
       return runImport(options, sub.file);
+    case 'archive':
+      return runArchive(options, sub.target, true);
+    case 'unarchive':
+      return runArchive(options, sub.target, false);
   }
+}
+
+/* ---------------- 目标参解析（R178——id 或名单源） ---------------- */
+
+/**
+ * 会话目标参解析（07 §5 L563 R178——`<id|名>` 位：UUID → ≥8 位短 id 前缀 →
+ * 人面来源精确名，resolveSessionTarget 纯函数单源）：候选池 = 全量读面
+ * （listSessionsAll——不落 listSessions 100 窗，窗外行按名才可命中）按 view
+ * 选集（archive 查活跃集 / unarchive 查归档集 / 余查全集）。非 resolved 即写
+ * 错误面并返 undefined（调用方退 1）：missing → 「会话不存在」人读句（打错
+ * id / 名同形——runFork 既有文案同源）；ambiguous → 「多名匹配」+ 指路 UUID
+ * 消歧 + 候选全列（题 + 全 id——describeSessionTargetCandidates 单源）。
+ */
+function resolveTargetOrReport(
+  persistence: Persistence,
+  target: string,
+  err: (text: string) => void,
+  view: 'active' | 'archived' | 'all' = 'all',
+): string | undefined {
+  const resolution = resolveSessionTarget(target, persistence.listSessionsAll({ view }));
+  if (resolution.status === 'resolved') return resolution.sessionId;
+  if (resolution.status === 'ambiguous') {
+    err(`多名匹配「${target}」——请用会话 UUID 消歧：${describeSessionTargetCandidates(resolution.candidates)}`);
+    return undefined;
+  }
+  err(`会话不存在：${target}——用 sessions list 查现有 id 或名`);
+  return undefined;
 }
 
 /* ---------------- 读腿基建（零装配直开库） ---------------- */
@@ -275,8 +320,8 @@ async function runReindex(options: SessionsEntryOptions): Promise<number> {
 
 /* ---------------- resume（进 TUI） ---------------- */
 
-/** resume：按 id 续接后进 TUI（runTuiEntry resumeSessionId 载体；非 TTY 卫兵同 TUI 主入口律） */
-async function runResume(options: SessionsEntryOptions, id: string): Promise<number> {
+/** resume：按 id 或名续接后进 TUI（runTuiEntry resumeSessionId 载体；非 TTY 卫兵同 TUI 主入口律；R178 目标参 id 或名） */
+async function runResume(options: SessionsEntryOptions, target: string): Promise<number> {
   const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
   const stdinIsTTY = options.stdinIsTTY ?? processStdin.isTTY === true;
   const stdoutIsTTY = options.stdoutIsTTY ?? processStdout.isTTY === true;
@@ -285,6 +330,18 @@ async function runResume(options: SessionsEntryOptions, id: string): Promise<num
       '非交互环境（stdin/stdout 非 TTY）——sessions resume 进 TUI 不适用于管道/CI；单发续接改用 `berry run --session <id> "<message>"`。',
     );
     return 2;
+  }
+  // 目标参解析（R178——id 或名单源；卫兵之后、起 TUI 之前：零装配直开库读全量
+  // 池，名 → id 后才交 TUI 装配面——缺席 / 多名在人面干净退 1 不起屏。CLI 短命
+  // 进程无活体会话——R175 sessions-045 活体空白例外在此不适用）
+  let sessionId = target;
+  const persistence = openReadSide(options, err);
+  try {
+    const resolved = resolveTargetOrReport(persistence, target, err);
+    if (resolved === undefined) return 1;
+    sessionId = resolved;
+  } finally {
+    await persistence.close();
   }
   // 直托 TUI 主入口（装配序单源）：resumeSessionId 在场即按 id 续接，缺席
   // 语义面归 tui-entry；id 打错的干净退 1 由其内呈报
@@ -300,14 +357,14 @@ async function runResume(options: SessionsEntryOptions, id: string): Promise<num
     ...(options.sandboxMode !== undefined ? { sandboxMode: options.sandboxMode } : {}),
     ...(options.io !== undefined ? { io: options.io } : {}),
     ...(options.onRuntime !== undefined ? { onRuntime: options.onRuntime } : {}),
-    resumeSessionId: id,
+    resumeSessionId: sessionId,
   });
 }
 
 /* ---------------- fork（全装配） ---------------- */
 
 /** fork：边界快照分叉（05 §5.0 机制单源在 SessionManager.fork；与 run --fork / TUI fork 同机——钩子保真 + 单活跃机占标记） */
-async function runFork(options: SessionsEntryOptions, id: string): Promise<number> {
+async function runFork(options: SessionsEntryOptions, target: string): Promise<number> {
   const out = options.writeOut ?? ((text) => processStdout.write(`${text}\n`));
   const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
   const assembly = await assembleHostStack({
@@ -328,16 +385,13 @@ async function runFork(options: SessionsEntryOptions, id: string): Promise<numbe
     return assembly.exitCode;
   }
   try {
-    // 源存在性预检：manager.fork 的缺席 throw 是调用序 bug 面（PERSIST_DATA_
-    // CORRUPT）——CLI 人面把打错 id 呈报为干净失败档
-    const row = assembly.runtime.persistence.store.getSessionRow(id);
-    if (row === undefined) {
-      err(`会话不存在：${id}——用 sessions list 查现有 id`);
-      return 1;
-    }
+    // 源目标参解析（R178——id 或名单源；manager.fork 的缺席 throw 是调用序 bug
+    // 面〔PERSIST_DATA_CORRUPT〕——CLI 人面把打错 id / 名呈报为干净失败档）
+    const sourceId = resolveTargetOrReport(assembly.runtime.persistence, target, err);
+    if (sourceId === undefined) return 1;
     let forked: Awaited<ReturnType<typeof assembly.stack.manager.fork>>;
     try {
-      forked = await assembly.stack.manager.fork(id);
+      forked = await assembly.stack.manager.fork(sourceId);
     } catch (error) {
       err(`fork 失败：${error instanceof Error ? error.message : String(error)}`);
       return 1;
@@ -347,8 +401,16 @@ async function runFork(options: SessionsEntryOptions, id: string): Promise<numbe
       err(`fork 被钩子否决：${forked.reason}`);
       return 1;
     }
+    // 分叉血缘 notice（R187——fork 时落宿主 session/notice 血缘块；CLI 分叉的
+    // 会话续接进 TUI 同样有血缘块）：父题取 manager 展示题读面；落点在消费位
+    // 非 fork 体内（05 §5.2 露头契约），种子形状不变
+    const parentTitle = assembly.stack.manager.displayTitleOf(sourceId);
+    appendForkLineageNotice(forked.driver.session, {
+      parentId: sourceId,
+      ...(parentTitle !== undefined ? { parentTitle } : {}),
+    });
     out(`已分叉：${forked.sessionId}`);
-    out(`  源会话 ${id}（种子 ${forked.lineage.seedLength} 事件）`);
+    out(`  源会话 ${sourceId}（种子 ${forked.lineage.seedLength} 事件）`);
     out(`  续接：berry sessions resume ${forked.sessionId}`);
     return 0;
   } finally {
@@ -365,7 +427,7 @@ async function runFork(options: SessionsEntryOptions, id: string): Promise<numbe
  * 在人面入口非存储层）；净化归空拒不落库退 1（库行原值不动）；缺席 id
  * 干净退 1（runFork 同形文案）。
  */
-async function runRename(options: SessionsEntryOptions, id: string, title: string): Promise<number> {
+async function runRename(options: SessionsEntryOptions, target: string, title: string): Promise<number> {
   const out = options.writeOut ?? ((text) => processStdout.write(`${text}\n`));
   const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
   const clamped = clampTitleText(title);
@@ -377,11 +439,14 @@ async function runRename(options: SessionsEntryOptions, id: string, title: strin
   // 不占单活跃机标记、不装载插件；title 单列 UPDATE 非事件路径同步小写）
   const persistence = openReadSide(options, err);
   try {
-    if (!persistence.updateSessionTitle(id, clamped)) {
-      err(`会话不存在：${id}——用 sessions list 查现有 id`);
+    // 目标参解析（R178——id 或名；全集池）：回执呈解析后的 id（名 → id 可辨）
+    const sessionId = resolveTargetOrReport(persistence, target, err);
+    if (sessionId === undefined) return 1;
+    if (!persistence.updateSessionTitle(sessionId, clamped)) {
+      err(`会话不存在：${target}——用 sessions list 查现有 id 或名`);
       return 1;
     }
-    out(`已改名：${id} → ${clamped}`);
+    out(`已改名：${sessionId} → ${clamped}`);
     return 0;
   } finally {
     await persistence.close();
@@ -515,19 +580,24 @@ async function runImport(options: SessionsEntryOptions, file: string): Promise<n
  * 有旗标直删（回执带竞窗警示句）。缺席 id 两段同律诚实拒退 1（用法错归
  * 解析层退 2 既有）。
  */
-async function runDelete(options: SessionsEntryOptions, id: string, confirm: boolean): Promise<number> {
+async function runDelete(options: SessionsEntryOptions, target: string, confirm: boolean): Promise<number> {
   const out = options.writeOut ?? ((text) => processStdout.write(`${text}\n`));
   const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
   // 零装配直开库（openReadSide 形——短命写动词同读腿豁免族）
   const persistence = openReadSide(options, err);
   try {
-    // 缺席预检（打错 id 呈报为干净失败档——两段同律）
-    const row = persistence.store.getSessionRow(id);
-    if (row === undefined) {
-      err(`会话不存在：${id}——用 sessions list 查现有 id`);
-      return 1;
-    }
+    // 目标参解析（R178——id 或名；全集池；两段同律——缺席 / 多名在只读报告前即拒）
+    const sessionId = resolveTargetOrReport(persistence, target, err);
+    if (sessionId === undefined) return 1;
     if (!confirm) {
+      // 报告行读：目标解析池（listSessionsAll）已证行在，但那是另一条同步读——两条读之间
+      // 别的进程可提交删除（WAL 单写者锁不跨语句持有），落空即诚实退 1 而非抛栈
+      //（二轮窄审 N-C1）；直删档的竞窗缺席由 deleteSession 返 false 诚实拒
+      const row = persistence.store.getSessionRow(sessionId);
+      if (row === undefined) {
+        err(`会话不存在：${target}——用 sessions list 查现有 id 或名`);
+        return 1;
+      }
       // 只读报告档：零删——既有清单字段（runList 同形字段源）+ 留底提示 +
       // 指路确认旗标（不可逆警示与 TUI 确认文案同源——定形注①明文）
       out(`将删除会话（只读报告——确认删除加 --confirm）：`);
@@ -541,15 +611,45 @@ async function runDelete(options: SessionsEntryOptions, id: string, confirm: boo
     }
     // 直删档（flush 先行 + 三表删单源在 persistence.deleteSession；false =
     // 预检后的竞窗缺席——同律诚实拒）
-    const gone = await persistence.deleteSession(id);
+    const gone = await persistence.deleteSession(sessionId);
     if (!gone) {
-      err(`会话不存在：${id}——用 sessions list 查现有 id`);
+      err(`会话不存在：${sessionId}——用 sessions list 查现有 id 或名`);
       return 1;
     }
-    out(`已删除：${id}`);
+    out(`已删除：${sessionId}`);
     out(
       '  竞窗警示：若该会话正被其他 berry 进程（TUI/守护）持有，请先关闭对应进程再删——直删会使该进程后续写笔落库成孤儿行。',
     );
+    return 0;
+  } finally {
+    await persistence.close();
+  }
+}
+
+/* ---------------- archive / unarchive（R178——第十/十一动词，零装配直开库） ---------------- */
+
+/**
+ * archive / unarchive：会话归档位翻（07 §5 L563 R178——05 §2.5 归档定形注 CLI
+ * 对等位；零装配直开库〔rename/delete 同形：不开运行时/不占单活跃机标记/不装载
+ * 插件〕，persistence.archiveSession 位翻直达——位翻非删行、不触 updated_at、零
+ * flush）。目标参 = id 或名（resolveSessionTarget 单源）：`archive` 查**活跃集**
+ * （已归档行按名寻址落空 → 「会话不存在」诚实拒——不重翻时刻）、`unarchive` 查
+ * **归档集**；缺席 / 多名退 1（多名指路 UUID 消歧——候选全列）。位翻 missing
+ * （解析后竞窗缺席）同律诚实拒。
+ */
+async function runArchive(options: SessionsEntryOptions, target: string, archive: boolean): Promise<number> {
+  const out = options.writeOut ?? ((text) => processStdout.write(`${text}\n`));
+  const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
+  const persistence = openReadSide(options, err);
+  try {
+    const sessionId = resolveTargetOrReport(persistence, target, err, archive ? 'active' : 'archived');
+    if (sessionId === undefined) return 1;
+    const outcome = persistence.archiveSession(sessionId, archive);
+    if (outcome === 'missing') {
+      err(`会话不存在：${sessionId}——用 sessions list 查现有 id 或名`);
+      return 1;
+    }
+    out(archive ? `已归档：${sessionId}` : `已恢复：${sessionId}`);
     return 0;
   } finally {
     await persistence.close();

@@ -216,10 +216,17 @@ export class UiCore {
         const viaInput = this.capable('input');
         if (viaInput.length > 0) {
           // sensitive 透传（挖掘 37 轮件 3）：后端呈现面自判（TUI 应答车
-          // 点符回显 + 提交路双跳豁免位）；webui 件零消费无害
+          // 点符回显 + 提交路双跳豁免位）；webui 件零消费无害。
+          // initialText 透传（R181——07 L406 input 条预填位）：缺席不携键（后端
+          // 零行为变）；核不读不判——预填语义归后端应答车
           return Promise.race(
             viaInput.map((b) =>
-              b.input!(message, { placeholder: opts?.placeholder, signal, sensitive: opts?.sensitive }),
+              b.input!(message, {
+                placeholder: opts?.placeholder,
+                signal,
+                sensitive: opts?.sensitive,
+                ...(opts?.initialText !== undefined ? { initialText: opts.initialText } : {}),
+              }),
             ),
           );
         }

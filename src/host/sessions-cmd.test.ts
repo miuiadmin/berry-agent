@@ -15,7 +15,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import type { TerminalIO } from '../channels/index.js';
@@ -101,16 +101,19 @@ async function seedSessionRows(
     parentId?: string;
     created: number;
     updated: number;
+    /** 归档时刻（R178 归档集种子——缺省 NULL = 活跃） */
+    archivedAt?: number;
   }[],
 ): Promise<void> {
   const persistence = Persistence.open({ dbPath, migrations: HOST_MIGRATION_TAIL });
   try {
     const db = persistence.store.sqlite();
     const insert = db.prepare(
-      `INSERT INTO sessions (id, title, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq)
-       VALUES (?, ?, ?, ?, 0, NULL, ?, ?, 0)`,
+      `INSERT INTO sessions (id, title, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at)
+       VALUES (?, ?, ?, ?, 0, NULL, ?, ?, 0, ?)`,
     );
-    for (const r of rows) insert.run(r.id, r.title, r.origin, r.parentId ?? null, r.created, r.updated);
+    for (const r of rows)
+      insert.run(r.id, r.title, r.origin, r.parentId ?? null, r.created, r.updated, r.archivedAt ?? null);
   } finally {
     await persistence.close();
   }
@@ -535,7 +538,57 @@ describe('sessions fork（全装配——与 run --fork / TUI fork 同机）', (
       expect(row?.parentId).toBe(sourceId);
       const seedEvents = persistence.store.loadEvents(newId);
       expect(seedEvents.length).toBeGreaterThan(0);
-      expect(text).toContain(`种子 ${seedEvents.length} 事件`); // 人读回执与库面同数
+      // R187 翻档：CLI fork 同接血缘 notice——落库事件 = 种子前缀（seedLength 条）
+      // + 1 条 session/notice 血缘块；人读回执的种子数与行 seedLength 同数
+      expect(row?.seedLength).toBeGreaterThan(0);
+      expect(seedEvents).toHaveLength(row!.seedLength + 1);
+      expect(text).toContain(`种子 ${row?.seedLength} 事件`);
+    } finally {
+      await persistence.close();
+    }
+  });
+
+  it('R187：fork 落血缘 notice——种子后首条新事件 = session/notice info「分叉自 <父题> (<父短id>)」+ lineage 结构位；按名 fork 同解析（R178）', async () => {
+    const dataDir = rigDir('sess-fork-lin-data-');
+    const ws = rigDir('sess-fork-lin-ws-');
+    const sourceId = await seedRealSession(dataDir, ws);
+    const cap = capture();
+    const faux = fauxProvider({ provider: 'faux-fork-lin', models: [{ id: 'm1' }] });
+    faux.setResponses([() => messageOf()]);
+    // 按名寻址：源会话展示题 = 首问快照「源会话探针」（seedRealSession 的提交文）
+    const code = await runSessionsEntry(
+      { sub: 'fork', id: '源会话探针' },
+      {
+        version: 'test',
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-fork-lin/m1',
+        env: {},
+        writeOut: cap.writeOut,
+        writeErr: cap.writeErr,
+      },
+    );
+    expect(code).toBe(0);
+    const text = cap.out.join('\n');
+    expect(text).toContain(`源会话 ${sourceId}`); // 名 → id 后回执呈解析后的源 id
+    const newId = /已分叉：(\S+)/.exec(text)![1]!;
+    const persistence = Persistence.open({
+      dbPath: resolveDatabasePathIn(dataDir),
+      dataDir,
+      migrations: HOST_MIGRATION_TAIL,
+    });
+    try {
+      const row = persistence.store.getSessionRow(newId)!;
+      expect(row.title).toBe('源会话探针（分叉）'); // 无名 fork 缺省题（05 L565）
+      const events = persistence.store.loadEvents(newId);
+      const lineageEvent = events[row.seedLength]!; // 种子后首条新事件
+      expect(lineageEvent.type).toBe('session/notice');
+      expect(lineageEvent.data).toEqual({
+        level: 'info',
+        text: `分叉自 源会话探针 (${sourceId.slice(0, 8)})`,
+        lineage: { parentId: sourceId, parentTitle: '源会话探针' },
+      });
+      expect(events[row.seedLength - 1]!.type).toBe('session/end-seed'); // 种子形状不变（05 §5.2 露头契约）
     } finally {
       await persistence.close();
     }
@@ -970,6 +1023,31 @@ describe('sessions delete（零装配直开库——两段式 --confirm）', () 
     expect(residue.fts).toBe(1);
   });
 
+  it('只读报告档：目标解析后、报告行读之前该行被别的进程删掉 → 诚实退 1 不抛栈（二轮窄审 N-C1——非空断言会把跨进程竞窗变成 TypeError）', async () => {
+    const dbPath = join(rigDir('sess-del-race-'), 'sessions.db');
+    await seedDeletable(dbPath, 'del-race', '待删竞窗');
+    // 取 Store 原型装桩：目标解析池走 listSessionsAll（不受影响）、报告行读 getSessionRow 落空
+    // ——等价于两条同步读之间另一进程提交了删除（WAL 单写者锁不跨语句持有）
+    const probe = Persistence.open({ dbPath, migrations: HOST_MIGRATION_TAIL });
+    const proto = Object.getPrototypeOf(probe.store) as { getSessionRow: (id: string) => unknown };
+    const spy = vi.spyOn(proto, 'getSessionRow').mockReturnValue(undefined);
+    try {
+      const cap = capture();
+      const code = await runSessionsEntry(
+        { sub: 'delete', id: 'del-race', confirm: false },
+        { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+      );
+      expect(code).toBe(1);
+      expect(cap.err.join('\n')).toContain('会话不存在');
+      expect(cap.out.join('\n')).not.toContain('将删除会话'); // 报告行未出
+    } finally {
+      spy.mockRestore();
+      await probe.close();
+    }
+    const residue = await residueOf(dbPath, 'del-race');
+    expect(residue.row).toBeDefined(); // 零删
+  });
+
   it('--confirm 直删：三表齐清 + 竞窗警示句（持有进程先关——孤儿写笔披露）退 0', async () => {
     const dbPath = join(rigDir('sess-del-go-'), 'sessions.db');
     await seedDeletable(dbPath, 'del-go', '待删真删');
@@ -998,6 +1076,194 @@ describe('sessions delete（零装配直开库——两段式 --confirm）', () 
       );
       expect(code).toBe(1);
       expect(cap.err.join('\n')).toContain('会话不存在：ghost');
+    }
+  });
+});
+
+/* ---------------- archive / unarchive（R178——第十/十一动词，零装配直开库 + 目标参 id 或名） ---------------- */
+
+describe('sessions archive / unarchive（R178——05 §2.5 归档 CLI 对等位；目标参 id 或名经 resolveSessionTarget 单源：archive 查活跃集、unarchive 查归档集）', () => {
+  const A = '0199aaaa-1111-7000-8000-00000000000a';
+  const B = '0199bbbb-2222-7000-8000-00000000000b';
+  /** 两行种子：A 活跃题「活跃甲」/ B 归档题「归档乙」 */
+  const seed = (dbPath: string): Promise<void> =>
+    seedSessionRows(dbPath, [
+      { id: A, title: '活跃甲', origin: 'conversation', created: 1, updated: 2 },
+      { id: B, title: '归档乙', origin: 'conversation', created: 1, updated: 3, archivedAt: 5 },
+    ]);
+  /** 裸 SQL 读 archived_at（位翻真形态验证） */
+  async function archivedAtOf(dbPath: string, id: string): Promise<number | null> {
+    const persistence = Persistence.open({ dbPath, migrations: HOST_MIGRATION_TAIL });
+    try {
+      return (
+        (
+          persistence.store.sqlite().prepare('SELECT archived_at FROM sessions WHERE id = ?').get(id) as
+            { archived_at: number | null } | undefined
+        )?.archived_at ?? null
+      );
+    } finally {
+      await persistence.close();
+    }
+  }
+
+  it('archive 按 id：位翻 archived_at 落位 + 回执「已归档」退 0（修前红：runSessionsEntry 无 archive 分支）', async () => {
+    const dbPath = join(rigDir('sess-ar-id-'), 'sessions.db');
+    await seed(dbPath);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'archive', target: A },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(0);
+    expect(cap.out.join('\n')).toContain(`已归档：${A}`);
+    expect(await archivedAtOf(dbPath, A)).not.toBe(null); // 位落（时刻取注入 clock——非 null 即证）
+    expect(cap.err).toEqual([]); // 零警告
+  });
+
+  it('archive 按名（活跃集唯一命中）：位翻到名所属行（修前红：按名直通位翻落空报会话不存在）', async () => {
+    const dbPath = join(rigDir('sess-ar-name-'), 'sessions.db');
+    await seed(dbPath);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'archive', target: '活跃甲' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(0);
+    expect(await archivedAtOf(dbPath, A)).not.toBe(null);
+    expect(cap.out.join('\n')).toContain(`已归档：${A}`); // 回执呈解析后的 id（名 → id 可辨）
+  });
+
+  it('archive 零命中：会话不存在干净退 1（不虚报、零位翻）', async () => {
+    const dbPath = join(rigDir('sess-ar-miss-'), 'sessions.db');
+    await seed(dbPath);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'archive', target: '查无此名' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(1);
+    expect(cap.err.join('\n')).toContain('会话不存在：查无此名');
+    expect(await archivedAtOf(dbPath, A)).toBe(null);
+  });
+
+  it('archive 名在归档集：拒——archive 只查活跃集（归档行按名寻址落空 → 会话不存在退 1；位与时刻不动）', async () => {
+    const dbPath = join(rigDir('sess-ar-arch-'), 'sessions.db');
+    await seed(dbPath);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'archive', target: '归档乙' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(1);
+    expect(cap.err.join('\n')).toContain('会话不存在：归档乙');
+    expect(await archivedAtOf(dbPath, B)).toBe(5); // 原归档时刻不动（未被重翻）
+    expect(cap.out).toEqual([]);
+  });
+
+  it('unarchive 按名（归档集唯一命中）：位清 + 回执「已恢复」退 0；对活跃集名寻址落空拒', async () => {
+    const dbPath = join(rigDir('sess-ua-name-'), 'sessions.db');
+    await seed(dbPath);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'unarchive', target: '归档乙' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(0);
+    expect(cap.out.join('\n')).toContain(`已恢复：${B}`);
+    expect(await archivedAtOf(dbPath, B)).toBe(null); // 位清
+    // 活跃集的名在归档集寻址落空——诚实拒
+    const cap2 = capture();
+    expect(
+      await runSessionsEntry(
+        { sub: 'unarchive', target: '活跃甲' },
+        { version: 'test', dbPath, writeOut: cap2.writeOut, writeErr: cap2.writeErr },
+      ),
+    ).toBe(1);
+    expect(cap2.err.join('\n')).toContain('会话不存在：活跃甲');
+  });
+
+  it('名多名：退 1 指路 UUID 消歧（候选全列——题 + 全 id）', async () => {
+    const dbPath = join(rigDir('sess-ar-amb-'), 'sessions.db');
+    await seedSessionRows(dbPath, [
+      { id: A, title: '同名题', origin: 'conversation', created: 1, updated: 2 },
+      { id: B, title: '同名题', origin: 'fork', created: 1, updated: 3 },
+    ]);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'archive', target: '同名题' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(1);
+    const text = cap.err.join('\n');
+    expect(text).toContain('多名匹配「同名题」');
+    expect(text).toContain('UUID'); // 指路 UUID 消歧
+    expect(text).toContain(A); // 候选全列
+    expect(text).toContain(B);
+    expect(await archivedAtOf(dbPath, A)).toBe(null); // 零位翻
+  });
+
+  it('≥8 位短 id 前缀寻址同律（切换器 / 回执里的短 id 可直接当目标参）；人面来源限定——delegation 题不作寻址名', async () => {
+    const dbPath = join(rigDir('sess-ar-prefix-'), 'sessions.db');
+    await seedSessionRows(dbPath, [
+      { id: A, title: null, origin: 'conversation', created: 1, updated: 2 },
+      { id: B, title: '子代理题', origin: 'delegation', created: 1, updated: 3 },
+    ]);
+    const cap = capture();
+    expect(
+      await runSessionsEntry(
+        { sub: 'archive', target: A.slice(0, 8) },
+        { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+      ),
+    ).toBe(0);
+    expect(await archivedAtOf(dbPath, A)).not.toBe(null);
+    const cap2 = capture();
+    expect(
+      await runSessionsEntry(
+        { sub: 'archive', target: '子代理题' },
+        { version: 'test', dbPath, writeOut: cap2.writeOut, writeErr: cap2.writeErr },
+      ),
+    ).toBe(1);
+    expect(cap2.err.join('\n')).toContain('会话不存在：子代理题'); // 非人面来源不入名池
+  });
+});
+
+describe('sessions rename / delete 目标参「id 或名」（R178——六动词同源 resolveSessionTarget）', () => {
+  const A = '0199cccc-3333-7000-8000-00000000000c';
+  it('rename 按名：改名落到名所属行（修前红：按名直通 updateSessionTitle 落空 → 误报会话不存在）', async () => {
+    const dbPath = join(rigDir('sess-rn-name-'), 'sessions.db');
+    await seedSessionRows(dbPath, [{ id: A, title: '旧名', origin: 'conversation', created: 1, updated: 2 }]);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'rename', id: '旧名', title: '新名' },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(0);
+    expect(cap.out.join('\n')).toContain(`已改名：${A} → 新名`); // 回执呈解析后 id
+    const persistence = Persistence.open({ dbPath, migrations: HOST_MIGRATION_TAIL });
+    try {
+      expect(persistence.store.getSessionRow(A)?.title).toBe('新名');
+    } finally {
+      await persistence.close();
+    }
+  });
+
+  it('delete 按名只读报告：报该行清单（两段式零删——库行不动）', async () => {
+    const dbPath = join(rigDir('sess-del-name-'), 'sessions.db');
+    await seedSessionRows(dbPath, [{ id: A, title: '待删名', origin: 'conversation', created: 1, updated: 2 }]);
+    const cap = capture();
+    const code = await runSessionsEntry(
+      { sub: 'delete', id: '待删名', confirm: false },
+      { version: 'test', dbPath, writeOut: cap.writeOut, writeErr: cap.writeErr },
+    );
+    expect(code).toBe(0);
+    const text = cap.out.join('\n');
+    expect(text).toContain(A); // 只读报告列解析后的行
+    expect(text).toContain('--confirm');
+    const persistence = Persistence.open({ dbPath, migrations: HOST_MIGRATION_TAIL });
+    try {
+      expect(persistence.store.getSessionRow(A)?.title).toBe('待删名'); // 未删
+    } finally {
+      await persistence.close();
     }
   });
 });

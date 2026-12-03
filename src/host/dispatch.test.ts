@@ -203,4 +203,14 @@ describe('dispatchCli 非 TTY 指引覆盖带初始 prompt 的入口（R61——
   it('HELP_TEXT 用法块列出可选初始 prompt（07 §4.1 L490 行尾注同笔）', () => {
     expect(HELP_TEXT).toContain('["<prompt>"]');
   });
+
+  it('HELP_TEXT sessions 行列 archive / unarchive 两动词与 <id|名> 目标参形（R178——修前红：行内无 archive）', () => {
+    const line = HELP_TEXT.split('\n').find((l) => l.startsWith('  sessions <sub>'));
+    expect(line).toBeDefined();
+    expect(line).toContain('archive <id|名>');
+    expect(line).toContain('unarchive <id|名>');
+    expect(line).toContain('resume <id|名>');
+    expect(line).toContain('rename <id|名> <title>');
+    expect(line).toContain('delete <id|名> [--confirm]');
+  });
 });
