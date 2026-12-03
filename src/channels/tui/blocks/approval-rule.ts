@@ -85,8 +85,8 @@ const MAX_PARAM_ROWS = 3;
 /** 参数明细单值截断字符上限（避免巨长非命令字段撑爆副行；源头 command / patch 走专位不经此截） */
 const MAX_PARAM_VALUE_CHARS = 120;
 
-/** 升权摘要匹配式（对齐 `src/safety/sandbox.ts` `requestEscalation` 产出「沙箱升权 A → B」） */
-const ESCALATION_SUMMARY_RE = /沙箱升权\s+([a-z-]+)\s*→\s*([a-z-]+)/u;
+/** 升权摘要匹配式（锚定起止，精准对齐 `src/safety/sandbox.ts` `requestEscalation` 产出「沙箱升权 A → B」，防命令注入误匹配） */
+const ESCALATION_SUMMARY_RE = /^沙箱升权\s+([a-z]+(?:-[a-z]+)*)\s*→\s*([a-z]+(?:-[a-z]+)*)$/u;
 
 /** 参数键中文显示名表（未在表内的键保持原名） */
 const PARAM_LABELS_ZH: Readonly<Record<string, string>> = Object.freeze({
@@ -150,9 +150,9 @@ export function formatEscalationRule(fromMode: string, toMode: string): string {
   return `沙箱 ${fromMode} → ${toMode}（整档）`;
 }
 
-/** 解析升权摘要「沙箱升权 {A} → {B}」（未命中返 null） */
+/** 解析升权摘要「沙箱升权 {A} → {B}」（锚定整串匹配，未命中返 null） */
 export function parseEscalationSummary(summary: string): { readonly from: string; readonly to: string } | null {
-  const match = ESCALATION_SUMMARY_RE.exec(summary);
+  const match = ESCALATION_SUMMARY_RE.exec(summary.trim());
   if (match === null) return null;
   return { from: match[1]!, to: match[2]! };
 }
@@ -275,8 +275,10 @@ export function classifyApprovalRequest(
     ...(request.reason !== undefined && request.reason.trim() !== '' ? { reason: request.reason } : {}),
   };
 
-  // 1. 权限授予 / 升权族（escalation）
-  const escalation = parseEscalationSummary(request.summary);
+  // 1. 权限授予 / 升权族（escalation）——带 `arguments.command` 的 bash exec 请求不得误归升权族
+  const rawCommand = typeof args?.['command'] === 'string' ? args['command'] : undefined;
+  const isBashCommandExec = effectiveTool === 'bash' && rawCommand !== undefined;
+  const escalation = isBashCommandExec ? null : parseEscalationSummary(request.summary);
   if (escalation !== null) {
     const params = extractParamRows(args, new Set(['sandbox_permissions', 'justification']));
     return {
@@ -289,7 +291,6 @@ export function classifyApprovalRequest(
   }
 
   // 2. 执行命令族（exec）——源头全文不截（取 toolCall.arguments.command）
-  const rawCommand = typeof args?.['command'] === 'string' ? args['command'] : undefined;
   if (effectiveTool === 'bash' || rawCommand !== undefined) {
     const command = rawCommand ?? request.summary;
     const params = extractParamRows(args, new Set(['command']));
@@ -351,13 +352,16 @@ export function buildApprovalOptions(
   request: ApprovalPanelRequest,
   alwaysHint?: string,
 ): readonly ApprovalChoiceOption[] {
-  const readableAlways =
-    alwaysHint !== undefined
+  // 忽略空串或纯空白 alwaysHint（无有效草案不产出 always 项）
+  const trimmedAlways = alwaysHint?.trim();
+  const renderedAlways =
+    trimmedAlways !== undefined && trimmedAlways !== ''
       ? renderSuggestedEntryHint(
-          alwaysHint,
+          trimmedAlways,
           request.kind === 'exec' ? 'bash' : request.kind === 'apply-patch' ? 'write' : undefined,
         )
-      : undefined;
+      : '';
+  const readableAlways = renderedAlways !== '' ? renderedAlways : undefined;
 
   switch (request.kind) {
     case 'exec':

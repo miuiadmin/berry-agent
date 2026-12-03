@@ -277,10 +277,7 @@ export function createInProcessSubagentProvider(options: InProcessSubagentProvid
                 }
               }
               const agentName = request.name ?? (childSessionId !== '' ? childSessionId.slice(0, 8) : '子代理');
-              const parentTitle = stack.manager
-                .list({})
-                .find((row) => row.id === parentSessionId)
-                ?.title?.trim();
+              const parentTitle = stack.manager.displayTitleOf(parentSessionId)?.trim();
               const subagentSourceLabel =
                 parentTitle !== undefined && parentTitle !== ''
                   ? `${parentTitle} · ${agentName} [子代理]`

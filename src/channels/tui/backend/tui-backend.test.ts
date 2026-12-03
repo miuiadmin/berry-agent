@@ -1706,9 +1706,8 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
     expect(calls.submitted).toEqual([['s1', '/he']]); // 修前红位：enter 被幽灵弹层吃（选建议——submitted 恒空）
   });
 
-  it('ask 浮层开层撤防抖窗：连打后开层的在途查询不落层（askApproval——修前窗内 fire 落层红）', async () => {
-    // rows 加高：审批面板（5 行）+ 弹层（1）+ 编辑器（3）+ 状态行（1）在 10 行
-    // 窗会触发牺牲梯隐弹层——量高并陈需 14 行窗（预算 13）才呈修前坏形
+  it('ask 浮层开层撤防抖窗：连打后在 20ms 防抖窗内即时开层（confirm）撤在途查询不落层（修前删 cancel 必红）', async () => {
+    // 乙 C1 还原回归锁：confirm 不走 R146 打字延后，在 20ms 防抖窗未到期前即时开层并调用 autocompleteCompleter.cancel()
     const { io, backend, clock, pump } = makeInteractive(
       {
         autocomplete: {
@@ -1717,18 +1716,36 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
       },
       14,
     );
-    io.emitInput('/he'); // 防抖窗已排（20ms 尾沿）——弹层未开
+    io.emitInput('/he'); // 防抖窗已排（20ms 尾沿）——弹层尚未落层
+    const p = backend.confirm('是否继续当前操作？'); // 20ms 窗内即时开层（不经 R146 1s 打字延后）
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('是否继续当前操作？');
+    io.bytes = '';
+    completePump(clock); // 推进 20ms 防抖窗：若未 cancel，此处必写出弹层候选「帮助」
+    expect(stripAnsi(io.bytes)).not.toContain('帮助');
+    io.emitInput('y');
+    pump();
+    await expect(p).resolves.toBe(true);
+  });
+
+  it('R146 延后审批开层清已展开补全弹层：打字展开弹层后审批到点开层，开层帧不再显示旧弹层', async () => {
+    const { io, backend, clock, pump } = makeInteractive(
+      {
+        autocomplete: {
+          commands: (query) => (query === 'he' ? [{ label: '/help', detail: '帮助', replacement: '/help ' }] : []),
+        },
+      },
+      14,
+    );
+    io.emitInput('/he');
+    completePump(clock); // 弹层在场并显示「帮助」
+    expect(stripAnsi(io.bytes)).toContain('帮助');
     const p = backend.askApproval('s1', { summary: '写文件', toolName: 'write', suggestedEntry: '/tmp/x' });
-    // R146（07 篇 L417）：刚打字触发 1s 打字延后，推过 1000ms 空闲窗后审批面板开层并撤掉补全弹层；
-    // R41（07 篇 L417）：apply-patch 头形翻为「要进行以下修改吗？」（旧单行标题 `⚙ 写入文件：写文件` 退役）
     io.bytes = '';
-    clock.advance(1000);
-    // 清除防抖窗内（t=20ms）曾落层的字节，聚焦审批面板开层（t=1000ms）后与再推过防抖窗的屏面
-    const afterOpen = stripAnsi(io.bytes);
-    expect(afterOpen).toContain('要进行以下修改吗？');
-    io.bytes = '';
-    completePump(clock);
-    expect(stripAnsi(io.bytes)).not.toContain('帮助'); // 开层已撤防抖窗——在途查询不再落层
+    clock.advance(1000); // 推过 1s 打字空闲窗，审批面板开层并清掉已展开弹层
+    const openFrame = stripAnsi(io.bytes);
+    expect(openFrame).toContain('要进行以下修改吗？');
+    expect(openFrame).not.toContain('帮助');
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe('approve');
@@ -19357,6 +19374,347 @@ describe('Wave 3b 审批面板族（R41 / R145 / R146 / R147 / R148(a) / R143 �
     io.emitInput('main\r');
     pump();
     await expect(inp).resolves.toBe('main');
+  });
+
+  it('首轮冷读清偿 B-4：审批 A 开全屏期间排队审批 B abort 不关闭 A 全屏（inline / owned 双模式）', async () => {
+    // 1. inline 模式
+    const inline = makeInteractive({}, 24);
+    const acB1 = new AbortController();
+    const askA1 = inline.backend.askApproval('s1', {
+      summary: '执行命令 A',
+      toolName: 'bash',
+      toolCall: { callId: 'a1', toolName: 'bash', arguments: { command: 'echo alpha' } },
+    });
+    const askB1 = inline.backend.askApproval(
+      's1',
+      {
+        summary: '执行命令 B',
+        toolName: 'bash',
+        toolCall: { callId: 'b1', toolName: 'bash', arguments: { command: 'echo beta' } },
+      },
+      { signal: acB1.signal },
+    );
+    inline.pump();
+    // 打开审批 A 的全屏查看器
+    inline.io.bytes = '';
+    inline.io.emitInput('\x01'); // ctrl+a
+    inline.pump();
+    expect(inline.io.bytes).toContain('\x1b[?1049h');
+    expect(stripAnsi(inline.io.bytes)).toContain('E X E C');
+
+    // 排队中的 B abort：不得发出 \x1b[?1049l 关闭 A 的全屏
+    inline.io.bytes = '';
+    acB1.abort();
+    inline.pump();
+    await expect(askB1).resolves.toBe('cancel');
+    expect(inline.io.bytes).not.toContain('\x1b[?1049l');
+
+    // 再按 q 退出全屏回到审批 A 并批准
+    inline.io.bytes = '';
+    inline.io.emitInput('q');
+    inline.pump();
+    expect(inline.io.bytes).toContain('\x1b[?1049l');
+    inline.io.emitInput('y');
+    inline.pump();
+    await expect(askA1).resolves.toBe('approve');
+
+    // 2. owned 模式
+    const owned = makeModeRig('owned', {}, 24);
+    const acB2 = new AbortController();
+    const askA2 = owned.backend.askApproval('s1', {
+      summary: '执行命令 A2',
+      toolName: 'bash',
+      toolCall: { callId: 'a2', toolName: 'bash', arguments: { command: 'echo alpha2' } },
+    });
+    const askB2 = owned.backend.askApproval(
+      's1',
+      {
+        summary: '执行命令 B2',
+        toolName: 'bash',
+        toolCall: { callId: 'b2', toolName: 'bash', arguments: { command: 'echo beta2' } },
+      },
+      { signal: acB2.signal },
+    );
+    owned.pump();
+    owned.io.bytes = '';
+    owned.io.emitInput('\x01');
+    owned.pump();
+    expect(stripAnsi(owned.io.bytes)).toContain('E X E C');
+
+    // 排队 B2 abort：owned 全屏视图仍在场（不退回审批面板）
+    owned.io.bytes = '';
+    acB2.abort();
+    owned.pump();
+    await expect(askB2).resolves.toBe('cancel');
+    expect(stripAnsi(owned.io.bytes)).not.toContain('要运行下面的命令吗？');
+
+    // 按 q 退回审批面板并批准 A2
+    owned.io.bytes = '';
+    owned.io.emitInput('q');
+    owned.pump();
+    expect(stripAnsi(owned.io.bytes)).toContain('要运行下面的命令吗？');
+    owned.io.emitInput('y');
+    owned.pump();
+    await expect(askA2).resolves.toBe('approve');
+  });
+
+  it('首轮冷读清偿 B2：流式期审批入延后队后，onRepaint 切焦到空闲会话脱流即立即唤醒弹出不挂死', async () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 24);
+    // 真实对话态：会话 s1 已有用户提问（emptyGuideOn = false）并进入流式输出
+    backend.onRepaint(
+      's1',
+      [{ role: 'user', content: [{ type: 'text', text: '跑一下测试' }], timestamp: 1 } as never],
+      null,
+    );
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'text', text: '流式输出中…' }],
+        stopReason: 'stop',
+        timestamp: 2,
+      },
+    });
+    pump();
+
+    // 审批到达：因流式在场进入 delayedApprovals（不弹层）
+    io.bytes = '';
+    const delayed = backend.askApproval('s1', {
+      summary: '运行测试',
+      toolName: 'bash',
+      toolCall: { callId: 'st-1', toolName: 'bash', arguments: { command: 'npm test' } },
+    });
+    pump();
+    expect((backend as unknown as { delayedApprovals: unknown[] }).delayedApprovals).toHaveLength(1);
+    expect(stripAnsi(io.bytes)).not.toContain('要运行下面的命令吗？');
+
+    // 切焦到非空空闲会话 s2：onRepaint 清掉 streaming 槽，应立即唤醒延后审批弹出（修前永久挂死）
+    io.bytes = '';
+    backend.onRepaint(
+      's2',
+      [
+        { role: 'user', content: [{ type: 'text', text: '旧问题' }], timestamp: 1 } as never,
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: '旧回答' }],
+          stopReason: 'stop',
+          timestamp: 2,
+        } as never,
+      ],
+      null,
+    );
+    expect((backend as unknown as { delayedApprovals: unknown[] }).delayedApprovals).toHaveLength(0);
+    clock.advance(5000);
+    expect(stripAnsi(io.bytes)).toContain('要运行下面的命令吗？');
+
+    io.emitInput('y');
+    pump();
+    await expect(delayed).resolves.toBe('approve');
+  });
+
+  it('首轮冷读清偿 C2：R143 ④ cancelQueuedApprovals 按会话隔离（A1 按 esc 仅清同会话 A2，他会话 B1 保留继续弹出）', async () => {
+    const { io, backend, pump } = makeInteractive({}, 24);
+    const a1 = backend.askApproval('sess-A', {
+      summary: 'A1 命令',
+      toolName: 'bash',
+      toolCall: { callId: 'a1', toolName: 'bash', arguments: { command: 'echo A1' } },
+    });
+    const a2 = backend.askApproval('sess-A', {
+      summary: 'A2 命令',
+      toolName: 'bash',
+      toolCall: { callId: 'a2', toolName: 'bash', arguments: { command: 'echo A2' } },
+    });
+    const b1 = backend.askApproval('sess-B', {
+      summary: 'B1 命令',
+      toolName: 'bash',
+      toolCall: { callId: 'b1', toolName: 'bash', arguments: { command: 'echo B1' } },
+    });
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('echo A1');
+
+    // 在 A1 按 esc（kitty 轨直达）：仅清空同会话排队 A2（含排队 1 件），他会话 B1 保留并顶上弹出
+    io.bytes = '';
+    io.emitInput('\x1b[27u');
+    pump();
+    await expect(a1).resolves.toBe('cancel');
+    await expect(a2).resolves.toBe('cancel');
+    const afterEsc = stripAnsi(io.bytes);
+    expect(afterEsc).toContain('⏹ 已取消审批（含排队 1 件）');
+    expect(afterEsc).toContain('echo B1');
+
+    // B1 仍可正常批准
+    io.emitInput('y');
+    pump();
+    await expect(b1).resolves.toBe('approve');
+  });
+
+  it('首轮冷读清偿 C3：input 空白 sourceLabel 高度预算与渲染对称，不多占 2 行', async () => {
+    const captureAskRows = (b: TuiBackend) => {
+      let capturedAskRows = -1;
+      const driver = (
+        b as unknown as { driver: { setFixedLayout: (layout: { segments: { id: string; height: number }[] }) => void } }
+      ).driver;
+      const orig = driver.setFixedLayout.bind(driver);
+      driver.setFixedLayout = (layout: { segments: { id: string; height: number }[] }) => {
+        const askSeg = layout.segments.find((s) => s.id === 'ask');
+        capturedAskRows = askSeg?.height ?? 0;
+        orig(layout);
+      };
+      return {
+        get rows() {
+          return capturedAskRows;
+        },
+        restore() {
+          driver.setFixedLayout = orig;
+        },
+      };
+    };
+
+    // 纯空白 sourceLabel：不渲染来源行，高度预算为 1 行
+    const blankRig = makeInteractive({}, 24);
+    const spyBlank = captureAskRows(blankRig.backend);
+    const pBlank = blankRig.backend.input('输入分支', { sourceLabel: '   ' });
+    blankRig.pump();
+    expect(spyBlank.rows).toBe(1);
+    spyBlank.restore();
+    blankRig.io.emitInput('\x1b[27u');
+    blankRig.pump();
+    await expect(pBlank).resolves.toBe('');
+
+    // 非空 sourceLabel：呈现「会话：<label>」+ 空行，高度预算为 3 行
+    const labelRig = makeInteractive({}, 24);
+    const spyLabel = captureAskRows(labelRig.backend);
+    const pLabel = labelRig.backend.input('有来源', { sourceLabel: '发布线程' });
+    labelRig.pump();
+    expect(spyLabel.rows).toBe(3);
+    spyLabel.restore();
+    labelRig.io.emitInput('\x1b[27u');
+    labelRig.pump();
+    await expect(pLabel).resolves.toBe('');
+  });
+
+  it('首轮冷读清偿 C4：suspendMain 期间延后审批定时停表不误开层，resumeMain 复起后立即弹出', async () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 24);
+    // 打字触发 1s 延后窗
+    io.emitInput('draft');
+    pump();
+    const delayed = backend.askApproval('s1', {
+      summary: '执行构建',
+      toolName: 'bash',
+      toolCall: { callId: 'sus-1', toolName: 'bash', arguments: { command: 'npm run build' } },
+    });
+    pump();
+
+    // 1s 内挂起主屏（模拟打开外部编辑器或 ctrl+z 回 shell）
+    backend.suspendMain('external-editor');
+    io.bytes = '';
+    clock.advance(2000); // 挂起期间越过 1s 到点：不得开层、不得写出审批面板
+    expect(stripAnsi(io.bytes)).not.toContain('要运行下面的命令吗？');
+    expect((backend as unknown as { askLayerOwner: unknown }).askLayerOwner).toBeNull();
+
+    // 复起主屏：onDriverResumed 立即唤醒并弹出延后审批
+    io.bytes = '';
+    backend.resumeMain();
+    pump();
+    expect(stripAnsi(io.bytes)).toContain('要运行下面的命令吗？');
+
+    io.emitInput('y');
+    pump();
+    await expect(delayed).resolves.toBe('approve');
+  });
+
+  it('首轮冷读清偿 N2：kitty 命名键 space 计入编辑器打字活动并延后审批 1s', async () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 24);
+    const spaceKeyEvent = {
+      kind: 'key' as const,
+      key: 'space',
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press' as const,
+    };
+    expect(
+      (
+        backend as unknown as { isComposerActivityEvent: (ev: typeof spaceKeyEvent) => boolean }
+      ).isComposerActivityEvent(spaceKeyEvent),
+    ).toBe(true);
+    // 走真实 routeEvent 路由命名键 space：同样应触发 1s 延后
+    (backend as unknown as { routeEvent: (ev: typeof spaceKeyEvent) => void }).routeEvent(spaceKeyEvent);
+    pump();
+    io.bytes = '';
+    const p = backend.askApproval('s1', {
+      summary: '测试命令',
+      toolName: 'bash',
+      toolCall: { callId: 'sp-1', toolName: 'bash', arguments: { command: 'echo sp' } },
+    });
+    pump();
+    expect(stripAnsi(io.bytes)).not.toContain('要运行下面的命令吗？');
+    clock.advance(1000);
+    expect(stripAnsi(io.bytes)).toContain('要运行下面的命令吗？');
+    io.emitInput('y');
+    pump();
+    await expect(p).resolves.toBe('approve');
+  });
+
+  it('首轮冷读清偿 B1（后端侧）：approvalOriginNames 记录呈现会话并在 cancel / abort / 清队 / 决策落行后清空不泄漏', async () => {
+    const { io, backend, pump } = makeInteractive({}, 24);
+    const originMap = (backend as unknown as { approvalOriginNames: Map<string, unknown> }).approvalOriginNames;
+
+    // 1. 批准 + 决策落行：wasApprovalPresentedIn 命中，落行后清空
+    const p1 = backend.askApproval('s1', {
+      approvalId: 'ap-leak-1',
+      summary: '改 a.ts',
+      toolName: 'write',
+      origin: { jobName: '子甲', sessionId: 'child-1' },
+    });
+    pump();
+    io.emitInput('y');
+    pump();
+    await expect(p1).resolves.toBe('approve');
+    expect(backend.wasApprovalPresentedIn('ap-leak-1', 's1')).toBe(true);
+    expect(backend.wasApprovalPresentedIn('ap-leak-1', 'other')).toBe(false);
+    backend.appendApprovalDecisionLine({ decision: 'approve', summary: '改 a.ts', approvalId: 'ap-leak-1' });
+    expect(originMap.has('ap-leak-1')).toBe(false);
+
+    // 2. signal abort 取消：立即清空不泄漏
+    const ac = new AbortController();
+    const p2 = backend.askApproval(
+      's1',
+      {
+        approvalId: 'ap-leak-2',
+        summary: '改 b.ts',
+        toolName: 'write',
+        origin: { jobName: '子乙', sessionId: 'child-2' },
+      },
+      { signal: ac.signal },
+    );
+    pump();
+    ac.abort();
+    await expect(p2).resolves.toBe('cancel');
+    expect(originMap.has('ap-leak-2')).toBe(false);
+
+    // 3. 排队中被 esc 清队：当前与排队件均清空不泄漏
+    const p3 = backend.askApproval('s1', {
+      approvalId: 'ap-leak-3',
+      summary: '改 c.ts',
+      toolName: 'write',
+      origin: { jobName: '子丙', sessionId: 'child-3' },
+    });
+    const p4 = backend.askApproval('s1', {
+      approvalId: 'ap-leak-4',
+      summary: '改 d.ts',
+      toolName: 'write',
+      origin: { jobName: '子丁', sessionId: 'child-4' },
+    });
+    pump();
+    io.emitInput('\x1b[27u');
+    pump();
+    await expect(p3).resolves.toBe('cancel');
+    await expect(p4).resolves.toBe('cancel');
+    expect(originMap.size).toBe(0);
   });
 });
 

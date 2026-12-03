@@ -180,4 +180,83 @@ describe('ApprovalFullscreenViewer 四族全屏查看（R41 ③ / R145 ③）', 
     v3.handleEvent(key('c', { ctrl: true }));
     expect(ctrlCExits).toBe(1);
   });
+
+  it('首轮冷读清偿 B-2：跨段含 \\t 命令 echo\\tX 在宽 10 完整呈 echo + 空白 + X，不误截为 echo…', () => {
+    const viewer = new ApprovalFullscreenViewer({
+      request: { kind: 'exec', command: 'echo\tX' },
+      theme,
+      onExit: () => {},
+    });
+    const grid = new CellGrid(10, 4);
+    viewer.render(grid, { row: 0, col: 0, width: 10, height: 4 });
+    const cmdRow = readRow(grid, 1, 10);
+    expect(cmdRow).toBe('echo    X');
+    expect(cmdRow).not.toContain('…');
+  });
+
+  it('首轮冷读清偿 C-2：wrapStyledRow 按嵌入 \\n 分段，多行 reason / question 全屏不粘连', () => {
+    const viewer = new ApprovalFullscreenViewer({
+      request: {
+        kind: 'generic',
+        question: '第一行问句\n第二行问句',
+        reason: '理由甲\n理由乙',
+      },
+      theme,
+      onExit: () => {},
+    });
+    const grid = new CellGrid(60, 10);
+    viewer.render(grid, { row: 0, col: 0, width: 60, height: 10 });
+    const rows = Array.from({ length: 10 }, (_, r) => readRow(grid, r, 60));
+    const full = rows.join('\n');
+    expect(full).not.toContain('第一行问句第二行问句');
+    expect(full).not.toContain('理由甲理由乙');
+    expect(rows.some((r) => r === '第一行问句')).toBe(true);
+    expect(rows.some((r) => r === '第二行问句')).toBe(true);
+    expect(rows.some((r) => r === '理由：理由甲')).toBe(true);
+    expect(rows.some((r) => r === '理由乙')).toBe(true);
+  });
+
+  it('首轮冷读清偿 C-3：非 *** 段形 unified diffText 回落呈现 destinations 与逐行着色；段形 ctx 不叠双空格', () => {
+    // 非 *** 段形 unified diff：不得呈现为空白正文
+    const unified = new ApprovalFullscreenViewer({
+      request: {
+        kind: 'apply-patch',
+        destinations: ['src/a.ts'],
+        diffText: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n context\n-old\n+new',
+      },
+      theme,
+      onExit: () => {},
+    });
+    const grid = new CellGrid(60, 12);
+    unified.render(grid, { row: 0, col: 0, width: 60, height: 12 });
+    const text = readAll(grid, 12, 60);
+    expect(text).toContain('P A T C H');
+    expect(text).toContain('目标：src/a.ts');
+    expect(text).toContain('--- a/src/a.ts');
+    expect(text).toContain('@@ -1,3 +1,3 @@');
+    expect(text).toContain('-old');
+    expect(text).toContain('+new');
+    // 核实 +/- 行着色生效
+    const rows = Array.from({ length: 12 }, (_, r) => readRow(grid, r, 60));
+    const delIdx = rows.findIndex((r) => r === '-old');
+    const addIdx = rows.findIndex((r) => r === '+new');
+    expect(grid.getCell(delIdx, 0)?.style?.fg).toEqual(theme.diffRemoved);
+    expect(grid.getCell(addIdx, 0)?.style?.fg).toEqual(theme.diffAdded);
+
+    // *** 段形 ctx 行保留原单前导空格，不再叠加成双空格
+    const sectioned = new ApprovalFullscreenViewer({
+      request: {
+        kind: 'apply-patch',
+        destinations: ['src/b.ts'],
+        diffText: '*** Update File: src/b.ts\n@@ -1,2 +1,2 @@\n keepLine\n-old\n+new',
+      },
+      theme,
+      onExit: () => {},
+    });
+    const grid2 = new CellGrid(60, 10);
+    sectioned.render(grid2, { row: 0, col: 0, width: 60, height: 10 });
+    const rows2 = Array.from({ length: 10 }, (_, r) => readRow(grid2, r, 60));
+    expect(rows2).toContain(' keepLine');
+    expect(rows2).not.toContain('  keepLine');
+  });
 });

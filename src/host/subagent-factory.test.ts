@@ -874,4 +874,37 @@ describe('createInProcessSubagentProvider onChildEvent 透传（TUI 视觉重设
     // 缺席形零行为（one-shot 不注入供数位——同 notifyApproval 律）
     await rt.shutdown();
   });
+
+  it('首轮冷读清偿 N1：子代理审批 sourceLabel 走 manager.displayTitleOf 单源（父会话仅首问快照无显式 title 亦带父题）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, ws);
+    const backend = new RoutingApprovalBackend('approve');
+    stack.channels.addBackend(backend);
+    const tracker = createDelegationSessionTracker();
+    const provider = createInProcessSubagentProvider({ stack, tracker, warn: () => {} });
+    const parent = stack.openStartupSession(ws);
+
+    // 父会话无显式 title，仅通过首问落一条 user 消息（manager.displayTitleOf 读首问快照，而 list({}).title 为 undefined）
+    faux.setResponses([() => messageOf('stop')]);
+    await parent.driver.submit('修复支付对账超时问题');
+    await rt.persistence.flush();
+    expect(stack.manager.list({}).find((row) => row.id === parent.sessionId)?.title).toBeUndefined();
+    expect(stack.manager.displayTitleOf(parent.sessionId)).toContain('修复支付对账超时问题');
+
+    faux.setResponses([
+      () => toolCallOf('t-n1', 'write', { path: 'n1-note.txt', content: 'ok' }),
+      () => messageOf('stop'),
+    ]);
+    await provider.run({
+      name: '调研子代理',
+      prompt: '去写文件',
+      parentSessionId: parent.sessionId,
+      depth: 1,
+    });
+    expect(backend.asks).toHaveLength(1);
+    expect(backend.asks[0]!.sourceLabel).toContain('修复支付对账超时问题');
+    expect(backend.asks[0]!.sourceLabel).toContain('调研子代理 [子代理]');
+    await rt.shutdown();
+  });
 });

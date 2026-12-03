@@ -17,9 +17,11 @@ import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/ind
 import {
   ansiColor,
   ellipsize,
+  graphemeWidth,
   sanitizeDisplayText,
   splitGraphemes,
   stringWidth,
+  tabStopAdvance,
   wrapGraphemes,
 } from '../../engine/index.js';
 import type { OverlayContent, ViewPresentation } from '../surface/types.js';
@@ -108,25 +110,49 @@ function buildPatchRows(request: ApprovalPanelRequest, theme: ResolvedTheme): St
     const addedStyle: Readonly<CellStyle> = Object.freeze({ fg: theme.diffAdded });
     const removedStyle: Readonly<CellStyle> = Object.freeze({ fg: theme.diffRemoved });
     const hunkStyle: Readonly<CellStyle> = Object.freeze({ fg: theme.accent ?? ansiColor(6) });
-    for (let s = 0; s < sections.length; s++) {
-      const section = sections[s]!;
-      if (s > 0) rows.push([]);
-      if (section.path !== undefined) {
-        const moveSuffix = section.moveTo !== undefined ? ` → ${section.moveTo}` : '';
-        rows.push([{ text: `${section.path}${moveSuffix}`, style: BOLD_STYLE }]);
-      }
-      for (const line of section.lines) {
-        if (line.kind === 'add') {
-          rows.push([{ text: `+${line.text}`, style: addedStyle }]);
-        } else if (line.kind === 'del') {
-          rows.push([{ text: `-${line.text}`, style: removedStyle }]);
-        } else if (line.kind === 'meta') {
-          rows.push([{ text: line.text, style: BOLD_STYLE }]);
-        } else if (line.text.startsWith('@@')) {
-          rows.push([{ text: line.text, style: hunkStyle }]);
-        } else {
-          rows.push([{ text: ` ${line.text}`, style: DIM_STYLE }]);
+    if (sections.length > 0) {
+      for (let s = 0; s < sections.length; s++) {
+        const section = sections[s]!;
+        if (s > 0) rows.push([]);
+        if (section.path !== undefined) {
+          const moveSuffix = section.moveTo !== undefined ? ` → ${section.moveTo}` : '';
+          rows.push([{ text: `${section.path}${moveSuffix}`, style: BOLD_STYLE }]);
         }
+        for (const line of section.lines) {
+          if (line.kind === 'add') {
+            rows.push([{ text: `+${line.text}`, style: addedStyle }]);
+          } else if (line.kind === 'del') {
+            rows.push([{ text: `-${line.text}`, style: removedStyle }]);
+          } else if (line.kind === 'meta') {
+            rows.push([{ text: line.text, style: BOLD_STYLE }]);
+          } else if (line.text.startsWith('@@')) {
+            rows.push([{ text: line.text, style: hunkStyle }]);
+          } else {
+            // parsePatchLines 对 ctx 行保留原始前导空格，避免再前置空格叠加成双空格缩进
+            rows.push([{ text: line.text.startsWith(' ') ? line.text : ` ${line.text}`, style: DIM_STYLE }]);
+          }
+        }
+      }
+      return rows;
+    }
+    // 非 `***` 段形 diffText（如 unified diff）：回落呈现 destinations 与逐行着色，避免全屏空白
+    if (request.destinations !== undefined && request.destinations.length > 0) {
+      for (const dest of request.destinations) {
+        rows.push([{ text: '目标：' }, { text: dest, style: BOLD_STYLE }]);
+      }
+      rows.push([]);
+    }
+    for (const rawLine of request.diffText.split(/\r?\n/u)) {
+      if (rawLine.startsWith('+++') || rawLine.startsWith('---') || rawLine.startsWith('diff ')) {
+        rows.push([{ text: rawLine, style: BOLD_STYLE }]);
+      } else if (rawLine.startsWith('@@')) {
+        rows.push([{ text: rawLine, style: hunkStyle }]);
+      } else if (rawLine.startsWith('+')) {
+        rows.push([{ text: rawLine, style: addedStyle }]);
+      } else if (rawLine.startsWith('-')) {
+        rows.push([{ text: rawLine, style: removedStyle }]);
+      } else {
+        rows.push(rawLine === '' ? [] : [{ text: rawLine, style: DIM_STYLE }]);
       }
     }
     return rows;
@@ -201,15 +227,32 @@ function buildBodyRows(request: ApprovalPanelRequest, theme: ResolvedTheme): Sty
   }
 }
 
-/** 将一条带样式逻辑行按目标列宽软折为若干视觉行（保留每字素原样式） */
-function wrapStyledRow(row: StyledRow, width: number): StyledRow[] {
+/** 将带样式逻辑行按嵌入 `\r?\n` 分段（保持逐段原样式，防多行粘连） */
+function splitStyledRowByNewline(row: StyledRow): StyledRow[] {
+  const paragraphs: StyledSegment[][] = [[]];
+  for (const seg of row) {
+    const clean = sanitizeDisplayText(seg.text);
+    const parts = clean.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) paragraphs.push([]);
+      const part = parts[i]!;
+      if (part !== '') {
+        paragraphs[paragraphs.length - 1]!.push(
+          seg.style !== undefined ? { text: part, style: seg.style } : { text: part },
+        );
+      }
+    }
+  }
+  return paragraphs;
+}
+
+/** 将不含换行的单段带样式逻辑行按目标列宽软折为若干视觉行（保留每字素原样式） */
+function wrapSingleStyledParagraph(row: StyledRow, safeWidth: number): StyledRow[] {
   if (row.length === 0) return [[]];
-  const safeWidth = Math.max(1, width);
-  const clean = row.map((seg) => ({ text: sanitizeDisplayText(seg.text), style: seg.style }));
-  const fullText = clean.map((seg) => seg.text).join('');
+  const fullText = row.map((seg) => seg.text).join('');
   if (fullText === '') return [[]];
   const styleAt: (Readonly<CellStyle> | undefined)[] = [];
-  for (const seg of clean) {
+  for (const seg of row) {
     for (let i = 0; i < seg.text.length; i++) styleAt.push(seg.style);
   }
   const graphemes = splitGraphemes(fullText);
@@ -236,6 +279,36 @@ function wrapStyledRow(row: StyledRow, width: number): StyledRow[] {
     out.push(pieces);
   }
   return out.length > 0 ? out : [[]];
+}
+
+/** 将一条带样式逻辑行按嵌入 `\r?\n` 分段后逐段按目标列宽软折为若干视觉行（保留每字素原样式） */
+function wrapStyledRow(row: StyledRow, width: number): StyledRow[] {
+  if (row.length === 0) return [[]];
+  const safeWidth = Math.max(1, width);
+  const out: StyledRow[] = [];
+  for (const paragraph of splitStyledRowByNewline(row)) {
+    out.push(...wrapSingleStyledParagraph(paragraph, safeWidth));
+  }
+  return out.length > 0 ? out : [[]];
+}
+
+/** 按行内相对列将 `\t` 展平为空格（与 wrapGraphemes 的 8 列停靠与行宽钳制同源，防跨段 0 列估宽误截吞字） */
+function expandViewerTabs(text: string, relCol: number, maxWidth: number): string {
+  if (!text.includes('\t')) return text;
+  let col = relCol;
+  let out = '';
+  for (const g of splitGraphemes(text)) {
+    if (g === '\t') {
+      const remaining = Math.max(0, maxWidth - col);
+      const advance = Math.min(tabStopAdvance(col), remaining);
+      out += ' '.repeat(advance);
+      col += advance;
+    } else {
+      out += g;
+      col += graphemeWidth(g);
+    }
+  }
+  return out;
 }
 
 /**
@@ -303,7 +376,8 @@ export class ApprovalFullscreenViewer implements OverlayContent {
       for (const seg of row) {
         if (col >= right) break;
         const avail = right - col;
-        const text = stringWidth(seg.text) <= avail ? seg.text : ellipsize(seg.text, avail);
+        const expanded = expandViewerTabs(seg.text, col - region.col, region.width);
+        const text = stringWidth(expanded) <= avail ? expanded : ellipsize(expanded, avail);
         col = buffer.writeText(region.row + 1 + i, col, text, seg.style);
       }
     }

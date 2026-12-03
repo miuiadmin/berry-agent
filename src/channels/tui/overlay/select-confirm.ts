@@ -19,9 +19,11 @@ import type { CellBuffer, CellStyle, InputEvent, Region, Renderable } from '../.
 import {
   ansiColor,
   ellipsize,
+  graphemeWidth,
   sanitizeDisplayText,
   splitGraphemes,
   stringWidth,
+  tabStopAdvance,
   wrapGraphemes,
   wrapText,
 } from '../../engine/index.js';
@@ -76,15 +78,33 @@ interface HeaderSpan {
 }
 type HeaderLine = readonly HeaderSpan[];
 
-/** 将带样式逻辑行按宽软折为若干视觉行（保持逐字素样式不丢） */
-function wrapHeaderLine(line: HeaderLine, width: number): HeaderLine[] {
+/** 将带样式逻辑行先按嵌入 `\r?\n` 分段（保留每段样式不跨行粘连） */
+function splitHeaderLineByNewline(line: HeaderLine): HeaderLine[] {
+  const paragraphs: HeaderSpan[][] = [[]];
+  for (const seg of line) {
+    // sanitizeDisplayText 会将 CRLF 归一为 LF 并保留 `\n`
+    const clean = sanitizeDisplayText(seg.text);
+    const parts = clean.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) paragraphs.push([]);
+      const part = parts[i]!;
+      if (part !== '') {
+        paragraphs[paragraphs.length - 1]!.push(
+          seg.style !== undefined ? { text: part, style: seg.style } : { text: part },
+        );
+      }
+    }
+  }
+  return paragraphs;
+}
+
+/** 将不含换行的单段带样式逻辑行按宽软折为若干视觉行（保持逐字素样式不丢） */
+function wrapSingleHeaderParagraph(line: HeaderLine, safeWidth: number): HeaderLine[] {
   if (line.length === 0) return [[]];
-  const safeWidth = Math.max(1, width);
-  const clean = line.map((seg) => ({ text: sanitizeDisplayText(seg.text), style: seg.style }));
-  const text = clean.map((seg) => seg.text).join('');
+  const text = line.map((seg) => seg.text).join('');
   if (text === '') return [[]];
   const styleAt: (Readonly<CellStyle> | undefined)[] = [];
-  for (const seg of clean) {
+  for (const seg of line) {
     for (let i = 0; i < seg.text.length; i++) styleAt.push(seg.style);
   }
   const graphemes = splitGraphemes(text);
@@ -113,14 +133,45 @@ function wrapHeaderLine(line: HeaderLine, width: number): HeaderLine[] {
   return out.length > 0 ? out : [[]];
 }
 
-/** 将一条视觉行写入 CellBuffer（严格不越 region.width） */
+/** 将带样式逻辑行按嵌入 `\r?\n` 分段后逐段按宽软折为若干视觉行（保持逐字素样式不丢） */
+function wrapHeaderLine(line: HeaderLine, width: number): HeaderLine[] {
+  if (line.length === 0) return [[]];
+  const safeWidth = Math.max(1, width);
+  const out: HeaderLine[] = [];
+  for (const paragraph of splitHeaderLineByNewline(line)) {
+    out.push(...wrapSingleHeaderParagraph(paragraph, safeWidth));
+  }
+  return out.length > 0 ? out : [[]];
+}
+
+/** 按行内相对列展开 `\t` 为空格（与 wrapGraphemes 的 8 列停靠及行宽钳制同源，规避跨段 0 列估宽吞字与绝对列偏移） */
+function expandHeaderTabs(text: string, relCol: number, maxWidth: number): string {
+  if (!text.includes('\t')) return text;
+  let col = relCol;
+  let out = '';
+  for (const g of splitGraphemes(text)) {
+    if (g === '\t') {
+      const remaining = Math.max(0, maxWidth - col);
+      const advance = Math.min(tabStopAdvance(col), remaining);
+      out += ' '.repeat(advance);
+      col += advance;
+    } else {
+      out += g;
+      col += graphemeWidth(g);
+    }
+  }
+  return out;
+}
+
+/** 将一条视觉行写入 CellBuffer（严格不越 region.width，跨段 `\t` 按行内相对列展平不误截） */
 function writeHeaderLine(buffer: CellBuffer, row: number, col: number, width: number, line: HeaderLine): void {
   let x = col;
   const right = col + width;
   for (const seg of line) {
     if (x >= right) break;
     const avail = right - x;
-    const text = stringWidth(seg.text) <= avail ? seg.text : ellipsize(seg.text, avail);
+    const expanded = expandHeaderTabs(seg.text, x - col, width);
+    const text = stringWidth(expanded) <= avail ? expanded : ellipsize(expanded, avail);
     x = buffer.writeText(row, x, text, seg.style);
   }
 }
@@ -247,6 +298,11 @@ export class SelectPanel extends ListSelectionView {
   /** 是否已完成（供子类事件守卫查） */
   protected get isFinished(): boolean {
     return this.done;
+  }
+
+  /** 标记已完成（供子类在跳线程等非 onFinish 终结路径闭锁，避免裸组件二次回调） */
+  protected markDone(): void {
+    this.done = true;
   }
 
   /**
@@ -525,10 +581,10 @@ class ApprovalHeader implements Renderable {
     this.dynamicCap = rows;
   }
 
-  /** 当前有效头部高帽（外动态帽与静态构造帽取小，下限 2） */
+  /** 当前有效头部高帽（外动态帽与静态构造帽取小，允许降至 1 以解锁单行折叠分支） */
   private effectiveCap(): number {
     const cap = this.dynamicCap !== null ? Math.min(this.maxRows, this.dynamicCap) : this.maxRows;
-    return Math.max(2, cap);
+    return Math.max(1, cap);
   }
 
   /** 全量未折叠逻辑行（按宽折为视觉行） */
@@ -666,17 +722,23 @@ function buildApprovalFooterHint(request: ApprovalPanelRequest | undefined, keym
   return segments;
 }
 
+/** 归一审批域空格键（`' '` → `'space'`，使改绑 `'space'` / `'spacebar'` 在 text 轨与 key 轨均可达） */
+function normalizeApprovalKey(key: string): string {
+  return key === ' ' ? 'space' : key;
+}
+
 /** 判断输入事件是否命中审批域某动作（支持 key 轨与单字符 text 轨——统一复用 `Keymap.actionMatches` 单源） */
 function matchesApprovalAction(event: InputEvent, keymap: Keymap, actionId: string): boolean {
   if (event.kind === 'key') {
     if (event.phase === 'release') return false;
-    return keymap.actionMatches(event, actionId);
+    const normalized = event.key === ' ' ? { ...event, key: 'space' } : event;
+    return keymap.actionMatches(normalized, actionId);
   }
   if (event.kind === 'text' && event.text.length === 1) {
     const ch = event.text;
     const isUpper = ch >= 'A' && ch <= 'Z';
     return keymap.actionMatches(
-      { key: ch.toLowerCase(), ctrl: false, alt: false, meta: false, shift: isUpper },
+      { key: normalizeApprovalKey(ch.toLowerCase()), ctrl: false, alt: false, meta: false, shift: isUpper },
       actionId,
     );
   }
@@ -754,9 +816,16 @@ export class ApprovalPanel extends SelectPanel {
   override setMaxHeight(maxHeight: number): void {
     super.setMaxHeight(maxHeight);
     if (this.approvalHeader !== null) {
-      // 仅按至少保底的选项行（≤ 3）+ 页脚 1 行扣减（头间隙在受限时由 ListSelectionView 让位序自动让出）
-      const reserve = Math.min(this.optionCount, 3) + 1;
-      const headBudget = Math.max(2, Math.floor(maxHeight) - reserve);
+      // 与 ListSelectionView.allocateAreas / layoutAreas 逐项同源：
+      // 先扣 panel 表面上下 insetRows（userMessageBg 在场时为 2 行），再扣页脚行（inner ≥ 3 占 1 行）
+      // 与最小选项行（≤ 3；headerGap 仅在 header 分配后仍有余量时才由 layoutAreas 给出，不预先扣占头高）；
+      // 下限允许降至 1（解锁 ApprovalHeader.foldedVisualLines 单行折叠分支），保证 measure <= headerRows
+      const insetRows = this.theme.userMessageBg !== undefined ? 2 : 0;
+      const inner = Math.max(0, Math.floor(maxHeight) - insetRows);
+      const footerRows = inner >= 3 ? 1 : 0;
+      const contentHeight = inner - footerRows;
+      const minRows = Math.min(Math.max(this.optionCount, 1), 3);
+      const headBudget = Math.max(1, contentHeight - minRows);
       this.approvalHeader.setCap(headBudget);
     }
   }
@@ -764,22 +833,26 @@ export class ApprovalPanel extends SelectPanel {
   /**
    * 审批专属快捷键先于列表导航与单键直选分诊：
    * 1. `approval.open-fullscreen`（缺省 ctrl+a / ctrl+shift+a）→ 与高亮行无关，开全屏查看且面板仍在场；
-   * 2. `approval.open-thread`（缺省 o）→ origin 在场触发 `onOpenThread(origin.sessionId)`；无 origin 层内终局；
-   * 3. `escape` → R143 ④ 先调 `onCancelQueue` 清空排队审批，再走父类取消当前面板（列表内取消项不走此支）。
+   * 2. `approval.open-thread`（缺省 o）→ origin 在场置 done 并触发 `onOpenThread(origin.sessionId)`；无 origin 层内终局；
+   * 3. `escape` → R143 ④ 先调 `onCancelQueue` 清空排队审批，再走父类取消当前面板（列表内取消项不走此支）；
+   * 4. 以上三类动作的 `phase === 'repeat'` 事件直接消费返回 `true`（不重复派发、不透传进列表导航）。
    */
   override handleEvent(event: InputEvent): boolean {
     if (this.isFinished || this.completion() !== 'active') return true;
+    const isRepeat = event.kind === 'key' && event.phase === 'repeat';
     if (matchesApprovalAction(event, this.keymap, 'approval.open-fullscreen')) {
-      this.onOpenFullscreen?.();
+      if (!isRepeat) this.onOpenFullscreen?.();
       return true;
     }
     if (matchesApprovalAction(event, this.keymap, 'approval.open-thread')) {
-      if (this.origin !== undefined) {
+      if (!isRepeat && this.origin !== undefined) {
+        this.markDone();
         this.onOpenThread?.(this.origin.sessionId);
       }
-      return true; // 无 origin 时层内终局——不穿透、不选其他项
+      return true; // 无 origin 或 repeat 均层内终局——不穿透、不选其他项
     }
     if (event.kind === 'key' && event.phase !== 'release' && keyEventToBinding(event) === 'escape') {
+      if (isRepeat) return true;
       this.onCancelQueue?.();
     }
     return super.handleEvent(event);

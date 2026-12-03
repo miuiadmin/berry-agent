@@ -1492,6 +1492,8 @@ interface AskLayerWaiter {
    * 'question' = select / confirm 阻塞件（问题卡语义——ctrl+c 取消后发中断）。
    */
   readonly kind: 'approval' | 'question';
+  /** R143 ④：审批条目所属会话 id（按会话隔离清队；阻塞三件缺席） */
+  readonly sessionId?: string;
   /** 本件已落定（应答/撤销收场）——槽释放扫队的败腿锁判据（07 §4.3） */
   settled: boolean;
   /** 已开层的真句柄（null = 尚在等待位——从未在屏） */
@@ -2020,10 +2022,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private lastComposerActivityAt: number | null = null;
   /** R146 打字空闲延后重检定时器柄 */
   private delayedApprovalHandle: unknown = null;
-  /** 当前打开的副屏是否为审批全屏查看器（审批收场/abort 时联动关闭） */
-  private approvalAltOpen = false;
-  /** R148(a) 审批请求来源线程名簿记（approvalId → jobName，供决策行缀「· 线程：{jobName}」） */
-  private readonly approvalOriginNames = new Map<string, string>();
+  /** 当前打开的审批全屏查看器归属令牌（仅归属审批自身收场/abort 时联动关闭，防排队审批 B abort 误关 A 全屏） */
+  private approvalAltOwner: symbol | null = null;
+  /** R148(a) 审批请求来源线程名与呈现会话簿记（approvalId → { jobName, presentedSessionId }） */
+  private readonly approvalOriginNames = new Map<
+    string,
+    { readonly jobName: string; readonly presentedSessionId: string }
+  >();
   /** R148(a) `o` 键跳转来源线程的装配柄 */
   private readonly onFocusSession: ((sessionId: string) => void) | undefined;
   /** R148(a) 会话标题只读查源（直调后端跨会话 ask 时补派 sourceLabel） */
@@ -3036,8 +3041,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.running = false;
     this.altHandle = null;
     this.closePicker();
-    this.approvalAltOpen = false;
+    this.approvalAltOwner = null;
     this.clearDelayedApprovals(); // R146：会话关闭清延后队列（从未在屏零撤销行）
+    this.approvalOriginNames.clear(); // R148(a)：停机清来源簿记防残留
     if (this.resizeDebounceHandle !== null) {
       // resize 防抖柄收口（41 轮件 I）：终退后 timer 到点不再触发 handleResize
       this.cancelFn(this.resizeDebounceHandle);
@@ -3085,6 +3091,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.pendingOps = [];
     this.cancelTimer('frame'); // 在飞帧收口（挂起期零写出的调度半边）
     this.cancelTimer('tick'); // 任务行转轮停摆（防后台空转——复起重摆）
+    // R146：主屏挂起期取消延后审批定时器，防副屏/外编/shell 挂起期间到点误开层（复起 onDriverResumed 复醒）
+    if (this.delayedApprovalHandle !== null) {
+      this.cancelFn(this.delayedApprovalHandle);
+      this.delayedApprovalHandle = null;
+    }
     this.disarmLeaderWindow(); // leader 待续窗收口（B4——复起后陈窗不续）
     // 待靶臂 / 组字呈现同收（56 轮闸 P2——副屏期主编辑器输入流已断流）
     this.editor.cancelPendingJump();
@@ -3125,6 +3136,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const transients = this.suspendedTransients;
     this.suspendedTransients = [];
     this.replayTransients(transients);
+    // R146：复起后检查挂起期积压或已到点的延后审批，同帧唤起并随 renderFixed 落屏
+    this.maybePromoteDelayedApprovals();
     this.renderFixed();
     if (this.scheduleFn !== null && this.animationsEnabled && !this.shuttingDown) this.armTick();
   }
@@ -4422,7 +4435,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const handle = this.altHandle;
     if (handle === null) return;
     this.altHandle = null; // 先置空防重入（viewer onExit 与 ask 收起竞发）
-    this.approvalAltOpen = false;
+    this.approvalAltOwner = null;
     this.cancelAltFrame(); // 加载位待发帧随副屏收（R21——迟到帧零写出）
     handle.close(); // 幂等（句柄 closed 位自守）
   }
@@ -4431,9 +4444,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 审批全屏查看器开屏（R41 ③ / R145 ③——四族全屏：`E X E C` / `P A T C H` /
    * `P E R M I S S I O N S` / `E L I C I T A T I O N`）：走 `driver.openFull` 单源
    * （owned 同屏换根入 ViewStack、inline AltScreenHost 1049 往返恰一次）；q / esc /
-   * ctrl+c 关闭后审批弹层仍在场。
+   * ctrl+c 关闭后审批弹层仍在场。绑定 `owner` 令牌防排队他件 abort 误关。
    */
-  private openApprovalFullscreen(request: ApprovalPanelRequest): void {
+  private openApprovalFullscreen(request: ApprovalPanelRequest, owner: symbol): void {
     if (this.altHandle !== null) return;
     const viewer = new ApprovalFullscreenViewer({
       request,
@@ -4443,7 +4456,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const handle = this.driver.openFull(viewer);
     if (handle === null) return;
     this.altHandle = handle;
-    this.approvalAltOpen = true;
+    this.approvalAltOwner = owner;
   }
 
   /** 加载位待发帧收口（R21——closeAlt 调用位单源；无待发零动作） */
@@ -4615,6 +4628,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * R148(a)：判某审批是否以子代理来源在指定会话屏幕呈现。
+   * 供 `tui-entry.ts` 的 `APPROVAL_SETTLED_EVENT` 订阅对子会话 durable 落账的决议放行呈现
+   * （`notice.sessionId === childSessionId !== focusedId` 时仍能在父屏落地「· 线程：{jobName}」）。
+   */
+  wasApprovalPresentedIn(approvalId: string, sessionId: string): boolean {
+    const rec = this.approvalOriginNames.get(approvalId);
+    return rec !== undefined && rec.presentedSessionId === sessionId;
+  }
+
+  /** R148(a)：清理某审批的来源簿记（未落决策行路径调用，防 Map 无界泄漏） */
+  clearApprovalOrigin(approvalId: string): void {
+    this.approvalOriginNames.delete(approvalId);
+  }
+
+  /**
    * 直播腿审批决策行追加（挖掘 31 轮 [1]——approval/settled 总线消费位）：
    * **块账路**非瞬时行（appendJobSettledLine 那一路）——入 transcript 块集
    * 计 dialogueBlockCount、占 blockCap 帽，repaint 投影重建自愈（fold 按
@@ -4627,8 +4655,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     approvalId?: string;
     threadName?: string;
   }): void {
-    const originThread =
-      input.threadName ?? (input.approvalId !== undefined ? this.approvalOriginNames.get(input.approvalId) : undefined);
+    const originRecord = input.approvalId !== undefined ? this.approvalOriginNames.get(input.approvalId) : undefined;
+    const originThread = input.threadName ?? originRecord?.jobName;
     if (input.approvalId !== undefined) this.approvalOriginNames.delete(input.approvalId);
     const summaryWithThread =
       originThread !== undefined && originThread.trim() !== ''
@@ -5366,6 +5394,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.driver.selectSession?.(sessionId);
     this.driver.repaint(this.rowsSource());
     this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+    // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），唤醒待释延后审批防挂死
+    this.maybePromoteDelayedApprovals();
     this.renderFixed();
   }
 
@@ -5642,12 +5672,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         resolve('');
         return;
       }
+      const normalizedSourceLabel =
+        opts?.sourceLabel !== undefined && opts.sourceLabel.trim() !== '' ? opts.sourceLabel : undefined;
       const ask: InputAsk = {
         message,
         placeholder: opts?.placeholder,
         sensitive: opts?.sensitive,
         ...(opts?.initialText !== undefined ? { initialText: opts?.initialText } : {}),
-        ...(opts?.sourceLabel !== undefined ? { sourceLabel: opts.sourceLabel } : {}),
+        ...(normalizedSourceLabel !== undefined ? { sourceLabel: normalizedSourceLabel } : {}),
         resolve,
       };
       // abort 分派按收场时态判（排队→激活两态同一监听——入队后才 abort 的
@@ -5958,13 +5990,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (opts?.signal?.aborted) {
       return Promise.resolve('cancel');
     }
-    // 记录来源线程名供后续 approval/settled 决策行缀「· 线程：{jobName}」（R148(a)）
-    if (
-      request.approvalId !== undefined &&
-      request.origin?.jobName !== undefined &&
-      request.origin.jobName.trim() !== ''
-    ) {
-      this.approvalOriginNames.set(request.approvalId, request.origin.jobName);
+    // 记录来源线程名与呈现会话，供后续 approval/settled 决策行缀「· 线程：{jobName}」并放行跨会话子代理落行（R148(a)）
+    if (request.approvalId !== undefined && request.origin !== undefined) {
+      const originName =
+        request.origin.jobName !== undefined && request.origin.jobName.trim() !== ''
+          ? request.origin.jobName.trim()
+          : shortIdOf(request.origin.sessionId);
+      this.approvalOriginNames.set(request.approvalId, {
+        jobName: originName,
+        presentedSessionId: this.sessionId,
+      });
     }
     return new Promise<ApprovalAskAnswer>((resolve) => {
       // R146 + R41 合流延后队列：已有延后件（保 FIFO）/ 正在流式输出 / 最近 1s 内有主编辑器活动 → 入延后队
@@ -5984,6 +6019,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           entry.settled = true;
           const idx = this.delayedApprovals.indexOf(entry);
           if (idx !== -1) this.delayedApprovals.splice(idx, 1);
+          if (request.approvalId !== undefined) this.approvalOriginNames.delete(request.approvalId);
           this.syncAttentionTitle();
           resolve('cancel'); // 从未在屏——静默撤销零撤销说明行（07 §4.3 L413）
         };
@@ -6010,8 +6046,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     resolve: (answer: ApprovalAskAnswer) => void,
   ): void {
     if (opts?.signal?.aborted) {
+      if (request.approvalId !== undefined) this.approvalOriginNames.delete(request.approvalId);
       resolve('cancel');
       return;
+    }
+    // 真正上屏时以当前聚焦会话更新 presentedSessionId（延后期间可能发生过切焦）
+    if (request.approvalId !== undefined) {
+      const existing = this.approvalOriginNames.get(request.approvalId);
+      if (existing !== undefined) {
+        this.approvalOriginNames.set(request.approvalId, {
+          jobName: existing.jobName,
+          presentedSessionId: this.sessionId,
+        });
+      }
     }
     // R148(a) 面板来源行：仅请求来源 ≠ 聚焦会话（或调用方显式传子代理 sourceLabel）时显示
     const sourceLabel =
@@ -6025,10 +6072,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     });
     const alwaysHint = request.suggestions?.[0] ?? request.suggestedEntry;
     const options = buildApprovalOptions(panelRequest, alwaysHint);
+    // 全屏查看器归属令牌：仅本审批自身收场/abort 时才关闭归属全屏，防排队他件 abort 误关
+    const altOwner = Symbol('approval-alt');
     let settled = false;
     const settleOnce = (answer: ApprovalAskAnswer): void => {
       if (settled) return;
       settled = true;
+      // cancel 收场无后续人批决策行，立即清理 origin 簿记防 Map 无界泄漏
+      if (answer === 'cancel' && request.approvalId !== undefined) {
+        this.approvalOriginNames.delete(request.approvalId);
+      }
       resolve(answer);
     };
     let handle!: OverlayHandle;
@@ -6038,16 +6091,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       theme: this.theme,
       keymap: this.keymap,
       onQuit: this.quitFromOverlay(),
-      onOpenFullscreen: () => this.openApprovalFullscreen(panelRequest),
+      onOpenFullscreen: () => this.openApprovalFullscreen(panelRequest, altOwner),
       onOpenThread: (targetSessionId) => {
-        if (this.approvalAltOpen) this.closeAlt();
+        if (this.approvalAltOwner === altOwner) this.closeAlt();
         handle.close();
         settleOnce('cancel'); // 关闭面板并释放阻塞 ask（run 不打断——切焦查看来源线程）
         this.onFocusSession?.(targetSessionId);
       },
-      // R143 ④：审批面板按 esc 与 ctrl+c 同路清空排队审批并写「含排队 N 件」瞬时行，run 不中断
+      // R143 ④：审批面板按 esc 与 ctrl+c 同路清空本会话排队审批并写「含排队 N 件」瞬时行，run 不中断
       onCancelQueue: () => {
-        const cleared = this.cancelQueuedApprovals();
+        const cleared = this.cancelQueuedApprovals(sessionId);
         if (cleared > 0) {
           this.appendTransientLine(`⏹ 已取消审批（含排队 ${cleared} 件）`, { persist: true });
         }
@@ -6056,15 +6109,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     handle = this.openAskLayer(
       panel,
       () => {
-        if (this.approvalAltOpen) this.closeAlt();
+        if (this.approvalAltOwner === altOwner) this.closeAlt();
         settleOnce('cancel');
       },
       opts?.signal,
       '⏹ 已取消审批',
       'approval',
+      sessionId,
     );
     panel.onFinish = (value) => {
-      if (this.approvalAltOpen) this.closeAlt();
+      if (this.approvalAltOwner === altOwner) this.closeAlt();
       handle.close();
       settleOnce(value === '' ? 'cancel' : (value as ApprovalAskAnswer));
     };
@@ -6082,9 +6136,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return remaining > 0 ? remaining : 0;
   }
 
-  /** 排程打字空闲延后重检定时器（重排清旧针——避免冗余定时回调） */
+  /** 排程打字空闲延后重检定时器（重排清旧针——挂起或未运行时不排，复起由 onDriverResumed 复醒） */
   private scheduleDelayedApprovalCheck(delayMs: number): void {
-    if (this.scheduleFn === null) return;
+    if (this.scheduleFn === null || !this.running || this.suspendedMain) return;
     if (this.delayedApprovalHandle !== null) {
       this.cancelFn(this.delayedApprovalHandle);
       this.delayedApprovalHandle = null;
@@ -6100,10 +6154,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 尝试释放审批延后队列队首（R146 + R41 合流释放点——`flush()` 每帧前 tick / 流停锚 /
-   * 槽释放 / 打字空闲定时到点四处同调）：
-   * 释放条件 = 槽空闲 ∧ 流停 ∧ 打字空闲 ≥ 1s；满足即按 FIFO 晋升队首一件开层。
+   * `onRepaint` 脱流 / `onDriverResumed` 复起 / 槽释放 / 打字空闲定时到点六处同调）：
+   * 释放条件 = 主屏运行且未挂起 ∧ 槽空闲 ∧ 流停 ∧ 打字空闲 ≥ 1s；满足即按 FIFO 晋升队首一件开层。
    */
   private maybePromoteDelayedApprovals(): void {
+    if (!this.running || this.suspendedMain) return;
     if (this.delayedApprovals.length === 0) return;
     if (this.askLayerOwner !== null || this.isStreamingActive()) return;
     const remaining = this.approvalPromptDelayRemaining(this.now());
@@ -6132,6 +6187,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.delayedApprovals = [];
     for (const entry of items) {
       entry.cleanupAbort();
+      if (entry.request.approvalId !== undefined) this.approvalOriginNames.delete(entry.request.approvalId);
       if (entry.settled) continue;
       entry.settled = true;
       entry.resolve('cancel');
@@ -6141,7 +6197,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 主编辑器编辑活动键判据（R146——对标 codex `is_composer_activity_key`）：
-   * 无 ctrl / alt / meta 的可打印字符（含 text / paste 轨）、Backspace / Delete / Enter / Tab +
+   * 无 ctrl / alt / meta 的可打印字符（含 text / paste 轨）、named space / Backspace / Delete / Enter / Tab +
    * undo / redo 命中即记为打字活动并重置 1s 延后计时；escape / 方向键 / ctrl+c / ime 等不计。
    */
   private isComposerActivityEvent(ev: import('../../engine/types.js').InputEvent): boolean {
@@ -6152,7 +6208,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     if (ev.ctrl || ev.alt || ev.meta) return false;
     return (
-      ev.key.length === 1 || ev.key === 'backspace' || ev.key === 'delete' || ev.key === 'enter' || ev.key === 'tab'
+      ev.key.length === 1 ||
+      ev.key === 'space' ||
+      ev.key === 'backspace' ||
+      ev.key === 'delete' ||
+      ev.key === 'enter' ||
+      ev.key === 'tab'
     );
   }
 
@@ -6687,10 +6748,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       const topAskOwner = this.askLayerOwner?.content === top ? this.askLayerOwner : null;
       const isApproval = topAskOwner?.kind === 'approval';
       const isQuestionAsk = topAskOwner?.kind === 'question';
-      // 审批件：先清等待位与延后队列中的审批类条目——关层扫队不把排队审批顶上屏；
+      // 审批件：先清本会话等待位与延后队列中的审批类条目——关层扫队不把本会话排队审批顶上屏；
       // R143 ④：有排队件被清空时写「⏹ 已取消审批（含排队 N 件）」瞬时行（与 esc 同路）
       if (isApproval) {
-        const cleared = this.cancelQueuedApprovals();
+        const cleared = this.cancelQueuedApprovals(topAskOwner.sessionId ?? this.sessionId);
         if (cleared > 0) {
           this.appendTransientLine(`⏹ 已取消审批（含排队 ${cleared} 件）`, { persist: true });
         }
@@ -6841,36 +6902,41 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 清审批类等待位与延后队列（R26 ③ / R143 ④——审批面板 ctrl+c / esc 同路：只清审批件、
-   * 问题卡条目不动；返回清空的排队件数供「含排队 N 件」瞬时行呈现）：等待位与延后队
+   * 清本会话审批类等待位与延后队列（R26 ③ / R143 ④——审批面板 ctrl+c / esc 同路：只清同会话审批件，
+   * 他会话审批与问题卡条目均不动；返回清空的排队件数供「含排队 N 件」瞬时行呈现）：等待位与延后队
    * 从未在屏——静默撤销（保守值收口、零单件撤销说明行）。
    */
-  private cancelQueuedApprovals(): number {
+  private cancelQueuedApprovals(sessionId: string): number {
     let cleared = 0;
     for (let i = 0; i < this.askLayerQueue.length;) {
       const waiter = this.askLayerQueue[i]!;
-      if (waiter.kind !== 'approval' || waiter.settled) {
-        i += 1; // 已落定残位留给槽释放扫队的败腿锁（不动）
+      if (waiter.kind !== 'approval' || waiter.settled || waiter.sessionId !== sessionId) {
+        i += 1; // 已落定残位、问题卡与他会话审批不动
         continue;
       }
       waiter.settled = true;
       this.askLayerQueue.splice(i, 1);
       cleared += 1;
-      waiter.abort(); // 保守值 'cancel' 收口
+      waiter.abort(); // 保守值 'cancel' 收口（同时清理 approvalOriginNames）
     }
     if (this.delayedApprovals.length > 0) {
-      if (this.delayedApprovalHandle !== null) {
-        this.cancelFn(this.delayedApprovalHandle);
-        this.delayedApprovalHandle = null;
-      }
-      const delayed = this.delayedApprovals;
-      this.delayedApprovals = [];
-      for (const entry of delayed) {
+      const kept: DelayedApprovalEntry[] = [];
+      for (const entry of this.delayedApprovals) {
+        if (entry.sessionId !== sessionId) {
+          kept.push(entry);
+          continue;
+        }
         entry.cleanupAbort();
+        if (entry.request.approvalId !== undefined) this.approvalOriginNames.delete(entry.request.approvalId);
         if (entry.settled) continue;
         entry.settled = true;
         cleared += 1;
         entry.resolve('cancel');
+      }
+      this.delayedApprovals = kept;
+      if (kept.length === 0 && this.delayedApprovalHandle !== null) {
+        this.cancelFn(this.delayedApprovalHandle);
+        this.delayedApprovalHandle = null;
       }
       this.syncAttentionTitle();
     }
@@ -8486,6 +8552,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     signal: AbortSignal | undefined,
     cancelLine?: string,
     kind: 'approval' | 'question' = 'question',
+    sessionId?: string,
   ): OverlayHandle {
     // 入参 signal 已中止早检（纵深防御——十六役 N1 同族在 ask 浮层位的兜底）：
     // abort 事件是一次性广播，已发毕的 signal 再挂监听永不再触发——开层即成
@@ -8496,7 +8563,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       abort();
       return { close: () => {}, closed: true }; // 预关死句柄：调用方 onFinish 迟到 close 幂等 no-op
     }
-    const waiter: AskLayerWaiter = { content, abort, cancelLine, kind, settled: false, handle: null };
+    const waiter: AskLayerWaiter = {
+      content,
+      abort,
+      cancelLine,
+      kind,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      settled: false,
+      handle: null,
+    };
     // abort 收场编舞（等待/激活两态分治——同一监听按触发时态走面）：
     // - 激活态（已开层）：曾在屏 → 撤销说明行 + 关层（关层内含槽释放扫队）；
     // - 等待态（未开层）：从未在屏 → 静默撤销——出等待队列，零呈现零撤销行。
@@ -9797,7 +9872,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       popup: this.popup.visible && this.stack.size === 0 ? this.popup.measure(columns) : 0,
       overlayRegular: regularContents,
       overlayApproval: approvalContents,
-      askRows: this.inputAsk === null ? 0 : this.inputAsk.sourceLabel !== undefined ? 3 : 1,
+      askRows:
+        this.inputAsk === null
+          ? 0
+          : this.inputAsk.sourceLabel !== undefined && this.inputAsk.sourceLabel.trim() !== ''
+            ? 3
+            : 1,
       tool: this.toolPanel.measure(columns),
       statusWanted: this.statusLine.measure(columns),
       jobsWanted: this.jobsSource !== undefined ? this.jobPanel.measure(columns) : 0,

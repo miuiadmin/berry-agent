@@ -1405,5 +1405,212 @@ describe('Wave 3b ApprovalPanel：R41 四族头形 / 单键直选 / R145 折叠�
     expect(confRender.grid.getCell(1, 6)?.style?.bold).toBe(true);
     expect(confRender.rows[2]).toBe('');
     expect(confRender.rows[3]).toContain('enter/y 确认');
-});
+  });
+
+  it('首轮冷读清偿 B-1：ApprovalPanel.setMaxHeight 扣 insetRows 且允许帽降至 1（truecolor mh=12/7 与 16 档 mh=5 无双折叠行、不覆写查看全部）', () => {
+    const longCommand = Array.from({ length: 15 }, (_, i) => `echo line_${i + 1}`).join('\n');
+    const req = { kind: 'exec' as const, command: longCommand };
+    const options = buildApprovalOptions(req, 'bash echo');
+    const tcTheme = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const theme16 = resolveTheme(DARK_PALETTE, '16');
+
+    const renderCapped = (panel: ApprovalPanel, width: number, mh: number): string => {
+      panel.setMaxHeight(mh);
+      const h = panel.measure(width);
+      expect(h).toBeLessThanOrEqual(mh);
+      const grid = new CellGrid(width, h);
+      panel.render(grid, { row: 0, col: 0, width, height: h });
+      return Array.from({ length: h }, (_, r) => readRow(grid, r, width)).join('\n');
+    };
+
+    // truecolor mh = 12：仅呈现 ApprovalHeader 自身折叠行，不出现 ListSelectionView 的通用 `[… N 行]` 叠罗汉
+    const tc12 = renderCapped(new ApprovalPanel({ request: req, options, theme: tcTheme }), 80, 12);
+    expect(tc12).toContain('要运行下面的命令吗？');
+    expect(tc12).toContain('查看全部]');
+    expect(tc12).not.toMatch(/\[… \d+ 行\]/u);
+
+    // truecolor mh = 7：有效头高帽降至 1，解锁单行折叠「[… 已省 N 行 · <key> 查看全部]」，不被 `[… N 行]` 吞没
+    const tc7 = renderCapped(new ApprovalPanel({ request: req, options, theme: tcTheme }), 80, 7);
+    expect(tc7).toContain('查看全部]');
+    expect(tc7).not.toMatch(/\[… \d+ 行\]/u);
+
+    // 16 档（insetRows = 0）mh = 5：同理有效头高帽降至 1，保留查看全部提示不落通用裁切
+    const c16 = renderCapped(new ApprovalPanel({ request: req, options, theme: theme16 }), 80, 5);
+    expect(c16).toContain('查看全部]');
+    expect(c16).not.toMatch(/\[… \d+ 行\]/u);
+  });
+
+  it('首轮冷读清偿 B-2：SelectPanel 含 \\t 窄宽渲染按行内相对列展开不吞字不产孤立省略号', () => {
+    const panel = new SelectPanel({
+      title: '中文标题\t制表符',
+      options: [{ value: 'a', label: '甲' }],
+      theme: resolveTheme(DARK_PALETTE, '16'),
+    });
+    const { rows } = renderPanel(panel, 2);
+    const titleSlice = rows.slice(0, 8);
+    expect(titleSlice).toContain('中');
+    expect(titleSlice).toContain('文');
+    expect(titleSlice).toContain('标');
+    expect(titleSlice).toContain('题');
+    expect(titleSlice).toContain('制');
+    expect(titleSlice).toContain('表');
+    expect(titleSlice).toContain('符');
+    expect(titleSlice.join('\n')).not.toContain('…');
+  });
+
+  it('首轮冷读清偿 C-1 + N3：ApprovalPanel 防 phase===repeat（不重复派发、不透传列表）、支持改绑 space 键、open-thread 置 done 防二次 onFinish', () => {
+    let fullCount = 0;
+    let threadCount = 0;
+    let cancelQueueCount = 0;
+    const req = {
+      kind: 'exec' as const,
+      command: 'ls',
+      origin: { jobName: '审计', sessionId: 'child-1' },
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      onOpenFullscreen: () => {
+        fullCount += 1;
+      },
+      onOpenThread: () => {
+        threadCount += 1;
+      },
+      onCancelQueue: () => {
+        cancelQueueCount += 1;
+      },
+      theme,
+    });
+    const finished: string[] = [];
+    panel.onFinish = (v) => finished.push(v);
+
+    // ctrl+a repeat 直接消费不触发 onOpenFullscreen，也不移动高亮
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'a',
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(fullCount).toBe(0);
+    expect(panel.selectedIndex).toBe(0);
+
+    // o repeat 直接消费不触发 onOpenThread
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'o',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(threadCount).toBe(0);
+
+    // escape repeat 直接消费不触发 onCancelQueue 也不取消面板
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'escape',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(cancelQueueCount).toBe(0);
+    expect(panel.completion()).toBe('active');
+    expect(finished).toEqual([]);
+
+    // N3：press o 触发 onOpenThread 后置 done=true，裸组件再收 enter 不二次触发 onFinish
+    expect(panel.handleEvent({ kind: 'text', text: 'o' })).toBe(true);
+    expect(threadCount).toBe(1);
+    expect(panel.handleEvent(key('enter'))).toBe(true);
+    expect(finished).toEqual([]);
+
+    // 改绑 approval.open-fullscreen 为 space / spacebar：text 轨 ' ' 与 key 轨 ' ' / 'space' 均触发，repeat 不触发
+    let spaceFull = 0;
+    const spaceKeymap = new Keymap({ 'approval.open-fullscreen': 'space' });
+    const spacePanel = new ApprovalPanel({
+      request: { kind: 'exec', command: 'ls' },
+      options: buildApprovalOptions({ kind: 'exec', command: 'ls' }),
+      keymap: spaceKeymap,
+      onOpenFullscreen: () => {
+        spaceFull += 1;
+      },
+      theme,
+    });
+    expect(spacePanel.handleEvent({ kind: 'text', text: ' ' })).toBe(true);
+    expect(spaceFull).toBe(1);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: ' ',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'press',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(2);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: 'space',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'press',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(3);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: ' ',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(3);
+  });
+
+  it('首轮冷读清偿 C-2：wrapHeaderLine 按嵌入 \\n 分段，多行 question / reason / sourceLabel 渲染不粘连', () => {
+    const req = {
+      kind: 'exec' as const,
+      question: '第一行问句\n第二行问句',
+      reason: '理由甲\n理由乙',
+      sourceLabel: '会话A\n会话B',
+      command: 'echo ok',
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      headerMaxRows: 20,
+      theme,
+    });
+    const { rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).not.toContain('第一行问句第二行问句');
+    expect(joined).not.toContain('理由甲理由乙');
+    expect(joined).not.toContain('会话A会话B');
+    expect(rows.some((r) => r.includes('第一行问句') && !r.includes('第二行问句'))).toBe(true);
+    expect(rows.some((r) => r.includes('第二行问句') && !r.includes('第一行问句'))).toBe(true);
+    expect(rows.some((r) => r.includes('理由：理由甲') && !r.includes('理由乙'))).toBe(true);
+    expect(rows.some((r) => r.includes('理由乙') && !r.includes('理由甲'))).toBe(true);
+    expect(rows.some((r) => r.includes('会话：会话A') && !r.includes('会话B'))).toBe(true);
+    expect(rows.some((r) => r.includes('会话B') && !r.includes('会话A'))).toBe(true);
+  });
 });

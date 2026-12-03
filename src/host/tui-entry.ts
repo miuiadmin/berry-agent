@@ -2952,8 +2952,18 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     if (dispatch.isRegistered(APPROVAL_SETTLED_EVENT)) {
       dispatch.on(APPROVAL_SETTLED_EVENT, (data) => {
         const notice = data as ApprovalSettledNotice;
-        if (notice.sessionId !== stack.channels.focusedId) return;
-        if (!isUserApprovalDecision(notice)) return;
+        const focusedId = stack.channels.focusedId;
+        // R148(a)：子代理审批的 durable 落账与 APPROVAL_SETTLED_EVENT 归属子会话（notice.sessionId === childSessionId），
+        // 但在父会话聚焦屏呈现与作答；按 wasApprovalPresentedIn 放行渲染，非落行路径同步清理来源簿记防 Map 泄漏
+        const presentedOnFocused = focusedId !== null && backend.wasApprovalPresentedIn(notice.approvalId, focusedId);
+        if (notice.sessionId !== focusedId && !presentedOnFocused) {
+          backend.clearApprovalOrigin(notice.approvalId);
+          return;
+        }
+        if (!isUserApprovalDecision(notice)) {
+          backend.clearApprovalOrigin(notice.approvalId);
+          return;
+        }
         backend.appendApprovalDecisionLine({
           decision: notice.decision,
           summary: notice.summary,
