@@ -3796,7 +3796,7 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(io.bytes).toBe('');
   });
 
-  it('auto 同板带值变 → userMessageBg 背景带随新值传导（界面美化役批⑦——真彩档后续 user 行携带）', () => {
+  it('auto 同板带值变 → 历史带（historyPromptBg）随新值传导（界面美化役批⑦——真彩档后续 user 行携带；R83 改键）', () => {
     // 缺省注入 = 16 档：带恒 undefined——同板应答（含首达）零重画（上一测已锁）。
     // 真彩档三段：探测值首达 = 带从无到有（换装本身屏上无可见增量——固定区 diff 只
     // 走光标字节，故以「后续 user 行写出携带带 SGR」为传导证据）；同值冗余零重画；
@@ -3807,12 +3807,49 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     tc.io.emitInput('\x1b]11;rgb:0000/0000/0000\x07'); // 同值冗余应答（2031 噪声形）
     expect(tc.io.bytes).toBe(''); // 同板同带零重画
     emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '帮我看下', timestamp: 1 } });
-    // 黑底 dark 混白 12%：0 + 0.12 × 255 = 30.6 → 31（逐通道四舍五入）——背景带进帧
-    expect(tc.io.bytes).toContain('\x1b[48;2;31;31;31m');
+    // 黑底 dark 历史 user 块带混白 16%（R83 historyPromptBg）：0 + 0.16 × 255 = 40.8 → 41
+    // （逐通道四舍五入）——背景带进帧
+    expect(tc.io.bytes).toContain('\x1b[48;2;41;41;41m');
     tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同板异值——带随新值重算
     emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '再问', timestamp: 2 } });
-    // 0x0d11 逐通道 16bit → 8bit 折算 13：13 + 0.12 × 242 = 42.04 → 42——新带字节在场
-    expect(tc.io.bytes).toContain('\x1b[48;2;42;42;42m');
+    // 0x0d11 逐通道 16bit → 8bit 折算 13：13 + 0.16 × 242 = 51.72 → 52——新带字节在场
+    expect(tc.io.bytes).toContain('\x1b[48;2;52;52;52m');
+  });
+
+  it('自定义板缺带键时历史带随探测底混合并传导到后续 user 行（R83——historyPromptBg 动态形的行为锁）', () => {
+    // R83 起 user 块带改取 historyPromptBg：自定义板不带 userMessageBg / historyPromptBg 时
+    // 历史带随探测底明暗混合（不受混合传值门统辖）。本测是行为锁（带值随探测变并传导）；
+    // 比对腿独立红锚见下一测（256 档形）——真彩档下 shimmer / accent 等腿先触发换装。
+    const tc = makeBackend({
+      theme: 'custom-y',
+      customThemeOverlay: { accent: { r: 120, g: 160, b: 220 } },
+      colorEnv: { COLORTERM: 'truecolor' },
+    });
+    tc.io.emitInput('\x1b]11;rgb:0000/0000/0000\x07'); // 纯黑首达——暗底混白 16%：round(0.16 × 255) = 41
+    emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '甲问', timestamp: 1 } });
+    expect(tc.io.bytes).toContain('\x1b[48;2;41;41;41m'); // 首带传导
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同板异值——16bit→8bit 折算 13：round(13 + 0.16 × 242) = 52
+    emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '乙问', timestamp: 2 } });
+    expect(tc.io.bytes).toContain('\x1b[48;2;52;52;52m'); // 新带传导
+  });
+
+  it('256 档自定义板缺带键：同明暗换底唯 historyPromptBg 变 → 换装传导新历史带（九键比对 historyPromptBg 腿独立红锚——首轮冷读 F-1）', () => {
+    // 256 档（tmux / Terminal.app 缺省）+ 自定义板缺 userMessageBg 与 text（shimmer 缺席、accent /
+    // selectionBg 落点不随小步换底变）——两应答间九比对键唯 historyPromptBg 腿承重：删该比对腿则
+    // 零换装、陈带吞新值（本轮冷读突变实证：真彩档他腿先触发故测不到，须 256 档形）。
+    const tc = makeBackend({
+      theme: 'custom-y',
+      customThemeOverlay: { accent: { r: 120, g: 160, b: 220 } },
+      colorEnv: { TERM: 'xterm-256color' },
+    });
+    tc.io.emitInput('\x1b]11;rgb:0000/0000/0000\x07'); // 纯黑首达——暗底混白 16% 的 256 档最近邻 = 235
+    emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '甲问', timestamp: 1 } });
+    expect(tc.io.bytes).toContain('\x1b[48;5;235m'); // 首带传导
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同明暗换底——16bit→8bit 折算 13：最近邻 = 236
+    emit(tc.backend, { type: 'message_end', message: { role: 'user', content: '乙问', timestamp: 2 } });
+    expect(tc.io.bytes).toContain('\x1b[48;5;236m'); // 主红锚：新带传导（删比对腿则陈值 235 在场）
   });
 
   it('同板应答唯 toolCardBg 值变 → 换装传导新卡面带（三键比对 toolCardBg 腿独立红锚——删比对腿则陈值吞带变更）', () => {
@@ -7707,9 +7744,10 @@ describe('TuiBackend shell 直达（挖掘 47 轮件 B——07 §4.1 shell 直�
     expect(io.bytes).toContain('shell'); // 模式槽换词（沙箱档词在 shell 直达态不适用——诚实呈现）
     expect(io.bytes).not.toContain('Auto');
     // danger 档断言（16 档降采实出 SGR + 词连缀——覆写漏置 danger 旗必红：
-    // 漏旗时模式词走 footerStyle 灰档 \x1b[90m，91 vs 90 一字符差即回归信号；
-    // MemoryTerminalIO 无色档参数恒 16 档，truecolor 38;2 形不可达）
-    expect(io.bytes).toContain('\x1b[91mshell');
+    // 漏旗时模式词走 footerStyle 灰档 \x1b[90m，31 vs 90 一字符差即回归信号；
+    // MemoryTerminalIO 无色档参数恒 16 档，truecolor 38;2 形不可达。R82 起 error 取
+    // 终端 ANSI 色板位 1（各色域档同值——原 9 号亮红退役））
+    expect(io.bytes).toContain('\x1b[31mshell');
     io.reset();
     io.emitInput('\x15'); // ctrl+u 删正文 'git'（仍在 bashMode，正文空）
     io.emitInput('\x7f'); // 行首退格退出 bashMode（R64 状态机）

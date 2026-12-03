@@ -933,7 +933,8 @@ function shimmerEqual(a: ResolvedTheme['shimmer'], b: ResolvedTheme['shimmer']):
 }
 
 /**
- * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2）：六动态位全等即零变零重画
+ * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2；第三批补笔 R82 / R83 扩三位——
+ * 共九动态位）：九动态位全等即零变零重画
  * （背景混合三键 userMessageBg / toolCardBg / weakRule + accent 256 档对比取色 +
  * selectionBg 选中填充 + shimmer 前景/高光深比）。
  */
@@ -944,6 +945,14 @@ function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
     a.weakRule === b.weakRule &&
     a.accent === b.accent &&
     a.selectionBg === b.selectionBg &&
+    // R83 / R82 新动态键（第三批补笔）：历史带与带前景随探测底混合、warning 随探测底校正——
+    // 自定义板缺 userMessageBg 时三者不再与 userMessageBg 同步变，各自入比对。承重如实（首轮
+    // 冷读 F-1）：historyPromptBg 位在「256 档 + 自定义板缺带键与 text + 同明暗换底」形下单独
+    // 承重（shimmer 缺席、accent / selectionBg 落点不变、六旧位全等）——有独立红锚；
+    // warning / userMessageText 两位为防御性扩位（同形下先于或同于他腿触发，不单独承重）
+    a.historyPromptBg === b.historyPromptBg &&
+    a.userMessageText === b.userMessageText &&
+    a.warning === b.warning &&
     shimmerEqual(a.shimmer, b.shimmer)
   );
 }
@@ -7779,10 +7788,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * OSC 串上抛消费（decoder onOsc 接线——Wave 1b 冷读闸甲-1 / 甲-2 分流 OSC 10 与 11）：
    * - **OSC 10 前景色应答**：入账 `terminalFg` 后按现板重解析（保留已由 OSC 11
-   *   裁定的基板明暗——10 与 11 任一先到终态一致），六动态位有变（shimmer 基色变）
+   *   裁定的基板明暗——10 与 11 任一先到终态一致），九动态位有变（shimmer 基色变）
    *   即换装重画固定区，同值零重画；
    * - **OSC 11 背景色应答**：入账 `terminalBg` 并明暗裁定换板（内置 auto 档 =
-   *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且六动态位
+   *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且九动态位
    *   （userMessageBg / toolCardBg / weakRule / accent / selectionBg / shimmer）
    *   全等 = 零换装零重画；
    * - 显式内置档短路（查询未发——防御位）；畸形与非 10 / 11 码诚实忽略。
@@ -7799,7 +7808,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           : builtinPalette(this.theme.dark ? 'dark' : 'light');
       const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
       const next = this.resolveForBoard(board);
-      if (dynamicThemeEqual(this.theme, next)) return; // 六动态位全等零重画
+      if (dynamicThemeEqual(this.theme, next)) return; // 九动态位全等零重画
       this.applyPalette(board);
       return;
     }
@@ -7809,7 +7818,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const baseBoard = paletteForBackground(bg); // 探测基板（明暗裁定）
     const board = this.customOverlay !== null ? overlayBoard(baseBoard, this.customOverlay) : baseBoard;
     if (board.dark === this.theme.dark) {
-      // 同明暗：六动态位呈现值有变才换装（解析单源现算 + 零换装比对单源）
+      // 同明暗：九动态位呈现值有变才换装（解析单源现算 + 零换装比对单源）
       const next = this.resolveForBoard(board);
       if (dynamicThemeEqual(this.theme, next)) return;
     }

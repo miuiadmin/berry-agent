@@ -637,16 +637,17 @@ describe('TranscriptView 独立转录视图（不继承 ScrollView）', () => {
       // 至少应包含 user 块与回复文本片段（取不随折行拆分的整词片段）
       expect(rows.join('\n')).toContain('English');
       expect(rows.join('\n')).toContain('inlineCode');
-      // user 块背景带（fillBg）铺满至区右缘：传入真探测底激活 userMessageBg，逐格核尾列 bg
+      // user 块背景带（fillBg）铺满至区右缘：传入真探测底激活 historyPromptBg（R83——
+      // 历史 user 块带改取 historyPromptBg，亮底混黑 2%），逐格核尾列 bg
       const theme = resolveTheme(LIGHT_PALETTE, 'truecolor', { r: 245, g: 245, b: 245 });
-      expect(theme.userMessageBg).toBeDefined();
+      expect(theme.historyPromptBg).toBeDefined();
       const bandView = new TranscriptView();
       bandView.sync({ blocks: [userBlock('带背景带的提问', theme)], offset: 0 });
       const bandGrid = new CellGrid(width, 6);
       bandView.render(bandGrid, { row: 0, col: 0, width, height: 6 });
       const bodyRow = dumpRows(bandGrid).findIndex((r) => r.includes('带背景带的提问'));
       expect(bodyRow).toBeGreaterThanOrEqual(0);
-      expect(bandGrid.getCell(bodyRow, width - 1)?.style.bg).toEqual(theme.userMessageBg);
+      expect(bandGrid.getCell(bodyRow, width - 1)?.style.bg).toEqual(theme.historyPromptBg);
     }
   });
 

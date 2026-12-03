@@ -6,7 +6,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ansiColor, CellGrid, sanitizeDisplayText, stringWidth, type CellStyle } from '../../engine/index.js';
+import {
+  ansiColor,
+  color256,
+  colorRgb,
+  CellGrid,
+  sanitizeDisplayText,
+  stringWidth,
+  type CellStyle,
+} from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type { AgentMessage, AssistantMessage, NotifyLevel } from '../../../contracts/index.js';
@@ -713,38 +721,74 @@ describe('renderBlockLines 渲染行提取（主屏直写与件 8 回看器共�
     expect(lines).toEqual(['', '\x1b[1;2m› \x1b[0mabc', '  def', '  ghi', '  j', '']);
   });
 
-  it('user 块背景带（R2 扩键注）：userMessageBg 在场 → 正文段 bg 游程 + 前缀段并 bg；缺省板缺席 → 无 bg 游程', () => {
-    // 探测形主题：resolveTheme 携 terminalBg（真彩档）→ 混合出 userMessageBg
+  it('user 块背景带（R83——07 篇 L196 ⑦ 批注）：historyPromptBg 在场 → 正文段 bg 游程 + 前缀段并 bg；探测在场无回退前景', () => {
+    // 探测形主题：resolveTheme 携 terminalBg（真彩档）→ historyPromptBg 混白 16%（R83 起历史
+    // user 块改取本键；修前红 = 取 userMessageBg 混白 12%）
     const probed = resolveTheme(LIGHT_PALETTE, 'truecolor', { r: 32, g: 32, b: 32 });
-    expect(probed.userMessageBg).toBeDefined();
+    expect(probed.historyPromptBg).toBeDefined();
+    expect(probed.historyPromptBg).not.toBe(probed.userMessageBg); // 两键分立（12% 带留给 composer / menu surface）
+    expect(probed.userMessageText).toBeUndefined(); // 混合带在场 = 终端缺省前景
     const styled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: probed }, 20, false);
     // 首行：前缀段 bold+dim+bg + 正文段 bg
     expect(styled[1]!.runs).toEqual([
-      { start: 0, end: 2, style: { bold: true, dim: true, bg: probed.userMessageBg } },
-      { start: 2, end: '帮我看下'.length + 2, style: { bg: probed.userMessageBg } },
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: probed.historyPromptBg } },
+      { start: 2, end: '帮我看下'.length + 2, style: { bg: probed.historyPromptBg } },
     ]);
     // R-2 全宽带（fillBg 行级尾腿）：三明治两空行与正文行各携 fillBg——外素内染
     //（块前垫是制度行不染；豁免位此处剥垫，染面 = 三明治 + 正文行集本身）
-    expect(styled[0]).toEqual({ plain: '', runs: [], fillBg: probed.userMessageBg });
-    expect(styled[1]!.fillBg).toBe(probed.userMessageBg);
-    expect(styled[2]).toEqual({ plain: '', runs: [], fillBg: probed.userMessageBg });
+    expect(styled[0]).toEqual({ plain: '', runs: [], fillBg: probed.historyPromptBg });
+    expect(styled[1]!.fillBg).toBe(probed.historyPromptBg);
+    expect(styled[2]).toEqual({ plain: '', runs: [], fillBg: probed.historyPromptBg });
     // R-2 ANSI 形：空行纯带（bg + EL + 归零）；正文行尾段同 bg → 直随 EL（BCE
     // 铺满至屏宽）后归零
     const ansi = renderBlockLines({ kind: 'user', text: '帮我看下', theme: probed }, 20, false);
-    expect(ansi[0]).toBe(`${buildSgr({ bg: probed.userMessageBg! })}\x1b[K\x1b[0m`);
+    expect(ansi[0]).toBe(`${buildSgr({ bg: probed.historyPromptBg! })}\x1b[K\x1b[0m`);
     expect(ansi[1]).toBe(
-      `${buildSgr({ bold: true, dim: true, bg: probed.userMessageBg! })}› \x1b[0m` +
-        `${buildSgr({ bg: probed.userMessageBg! })}帮我看下\x1b[K\x1b[0m`,
+      `${buildSgr({ bold: true, dim: true, bg: probed.historyPromptBg! })}› \x1b[0m` +
+        `${buildSgr({ bg: probed.historyPromptBg! })}帮我看下\x1b[K\x1b[0m`,
     );
-    expect(ansi[2]).toBe(`${buildSgr({ bg: probed.userMessageBg! })}\x1b[K\x1b[0m`);
-    // 16 档降采 → 无背景（resolveTheme depth='16' 不铸键）
-    expect(resolveTheme(LIGHT_PALETTE, '16', { r: 32, g: 32, b: 32 }).userMessageBg).toBeUndefined();
-    // 缺省板（无 terminalBg）→ 无背景回退 + fillBg 尾腿缺席（素行零变）
-    expect(DEFAULT_THEME.userMessageBg).toBeUndefined();
-    const plainStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: DEFAULT_THEME }, 20, false);
+    expect(ansi[2]).toBe(`${buildSgr({ bg: probed.historyPromptBg! })}\x1b[K\x1b[0m`);
+    // 仅带 userMessageBg 的主题不再给 user 块铺带（防误迁——userMessageBg 专供 composer / menu surface）
+    const composerOnly = { ...DEFAULT_THEME, userMessageBg: colorRgb('#223344') };
+    const plainStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: composerOnly }, 20, false);
     expect(plainStyled[1]!.runs).toEqual([{ start: 0, end: 2, style: { bold: true, dim: true } }]);
-    expect(plainStyled[0]).toEqual({ plain: '', runs: [] });
     expect(plainStyled[1]!.fillBg).toBeUndefined();
+  });
+
+  it('R83 带恒在三档帧（07 篇 L196 ⑦「带恒在（16 档与 Unknown 除外）」）：探测缺席 truecolor → bg #444444 + fg #EEEEEE 游程；256 → 238／255；16 → 无带（修前红：探测缺席 → 无背景）', () => {
+    // truecolor 探测缺席：回退带 + 回退前景——前缀段与正文段同携 fg（终端缺省前景落 #444 上不可读）
+    const tc = resolveTheme(LIGHT_PALETTE, 'truecolor');
+    expect(tc.historyPromptBg).toEqual(colorRgb('#444444'));
+    expect(tc.userMessageText).toEqual(colorRgb('#eeeeee'));
+    const tcStyled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: tc }, 20, false);
+    expect(tcStyled[1]!.runs).toEqual([
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+      { start: 2, end: '帮我看下'.length + 2, style: { bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+    ]);
+    expect(tcStyled[0]!.fillBg).toEqual(colorRgb('#444444'));
+    // 续行：两空格缩进段（bold+dim 前缀样式）+ 正文段，同带同前景（折行宽 6−3 = 3 → 'abc'/'def'）
+    const tcWrap = renderBlockStyledLines({ kind: 'user', text: 'abcdef', theme: tc }, 6, false);
+    expect(tcWrap[2]!.runs).toEqual([
+      { start: 0, end: 2, style: { bold: true, dim: true, bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+      { start: 2, end: 5, style: { bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') } },
+    ]);
+    // 256 档探测缺席：bg 238 + fg 255
+    const c256 = resolveTheme(LIGHT_PALETTE, '256');
+    expect(c256.historyPromptBg).toEqual(color256(238));
+    expect(c256.userMessageText).toEqual(color256(255));
+    const c256Styled = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: c256 }, 20, false);
+    expect(c256Styled[1]!.runs[1]).toEqual({ start: 2, end: 6, style: { bg: color256(238), fg: color256(255) } });
+    // 16 档：无带 + 无回退前景——素行形零变（前缀 bold+dim、续行裸、fillBg 缺席）
+    const v16 = resolveTheme(LIGHT_PALETTE, '16', { r: 32, g: 32, b: 32 });
+    expect(v16.historyPromptBg).toBeUndefined();
+    expect(v16.userMessageText).toBeUndefined();
+    const plain = renderBlockStyledLines({ kind: 'user', text: '帮我看下', theme: v16 }, 20, false);
+    expect(plain[1]!.runs).toEqual([{ start: 0, end: 2, style: { bold: true, dim: true } }]);
+    expect(plain[0]).toEqual({ plain: '', runs: [] });
+    expect(plain[1]!.fillBg).toBeUndefined();
+    // 缺省主题 = dark@16 无探测——同无带形
+    expect(DEFAULT_THEME.historyPromptBg).toBeUndefined();
+    expect(DEFAULT_THEME.userMessageText).toBeUndefined();
   });
 
   it('tool-card 块卡间上空行垫（TUI 对标 Codex 五件批 C 件 R4）：渲染层块前空行、块账不动', () => {

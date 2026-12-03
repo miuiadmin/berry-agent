@@ -1,7 +1,9 @@
 /**
  * TUI 主题面聚合（07 §4.1 引擎节件 3 R2——批 10g 目录化：原单文件 theme.ts
  * 拆六件——语义键 / 色板 / 解析 / 探测 / 会话区分色 / 自定义文件；R08 批增
- * 第七件 contrast——accent 256 档对比取色纯函数，消费位唯一 = resolve 件）。
+ * 第七件 contrast——accent 256 档对比取色纯函数；R82 批扩为色彩基元件（xterm
+ * 真表 / 最近邻降采 / ensureContrast / readableColorOn）并增第八件 status-style
+ * ——状态着色三档单源工厂）。
  *
  * 消费纪律：组件**只认 ResolvedTheme**（构造注入 + setTheme 换装），源色板
  * 与降采不进组件；accent 载体清单见 semantic 件头注（16 档 accent 合法缺席
@@ -21,6 +23,21 @@ export {
   parseOsc10Reply,
   parseOsc11Reply,
 } from './detect.js';
+// 色彩基元件（R82——消费位接 warning 键 / 底上可读前景的对比校正入口）
+export type { TerminalProbe } from './contrast.js';
+export {
+  contrastRatio,
+  ensureContrast,
+  ensureContrastCacheSize,
+  nearestXterm256,
+  perceptualDistance,
+  readableColorOn,
+  xterm256Rgb,
+  xterm256Table,
+} from './contrast.js';
+// 状态着色三档单源工厂（R82——status 消费位恒 bold 的样式律单源）
+export type { StatusTheme, StatusTone } from './status-style.js';
+export { statusColor, statusStyle } from './status-style.js';
 export { sessionColor } from './session-color.js';
 // 自定义主题文件面（/themes 批——07 §4.1 R2 挂账解挂批 + 命令面增补批）
 export type { LoadCustomThemeOptions } from './custom.js';

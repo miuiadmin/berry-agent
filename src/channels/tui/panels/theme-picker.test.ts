@@ -6,8 +6,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
-import { CellGrid, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
-import { ThemePicker, swatchOf } from './theme-picker.js';
+import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
+import { bandSwatchOf, ThemePicker, swatchOf } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
 import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
@@ -623,5 +623,33 @@ describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充�
       expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.fg).toEqual(swatch16[i]);
       expect(grid16.getCell(2, 72 - swatch16.length + i)?.style?.inverse).toBeUndefined();
     }
+  });
+});
+
+describe('bandSwatchOf（R83 历史 user 块底色带色样——主题泳道首轮冷读 D-3 补锁）', () => {
+  it('缺省 16 档无带 → null；256 档与真彩档的探测缺席回退带 → 单格 { bg, fg }', () => {
+    const dark = ENTRIES[1]!;
+    // 生产装配位现按 DEFAULT_THEME（16 档）解析——带样不可达，诚实缺席
+    expect(bandSwatchOf(dark)).toBeNull();
+    // 显式给定色深：探测缺席走色深回退带（256 档 238 + 255；真彩 #444444 + #EEEEEE）
+    expect(bandSwatchOf(dark, '256')).toEqual({ bg: color256(238), fg: color256(255) });
+    expect(bandSwatchOf(dark, 'truecolor')).toEqual({ bg: colorRgb('#444444'), fg: colorRgb('#eeeeee') });
+  });
+
+  it('坏文件条目与 auto 条目（无真值）→ null；自定义板同管线、显式带键优先', () => {
+    expect(bandSwatchOf(ENTRIES[4]!, '256')).toBeNull(); // broken-one
+    expect(bandSwatchOf(ENTRIES[0]!, '256')).toBeNull(); // auto
+    const custom: ThemePickEntry = {
+      name: 'custom-x',
+      detail: '自定义',
+      broken: false,
+      overlay: { accent: { r: 120, g: 160, b: 220 } },
+    };
+    expect(bandSwatchOf(custom, '256')).toEqual({ bg: color256(238), fg: color256(255) });
+    const explicit: ThemePickEntry = { ...custom, overlay: { historyPromptBg: { r: 1, g: 2, b: 3 } } };
+    // 显式带键：带色取板值（256 档降采最近邻；真彩原值）；回退前景只随「探测缺席回退带」给——
+    // 板显式带键形下 userMessageText 未给即终端缺省前景（undefined）
+    expect(bandSwatchOf(explicit, '256')).toEqual({ bg: color256(16), fg: undefined });
+    expect(bandSwatchOf(explicit, 'truecolor')).toEqual({ bg: colorRgbOf(1, 2, 3), fg: undefined });
   });
 });

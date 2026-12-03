@@ -133,7 +133,7 @@ export type TranscriptBlock =
       /** user 块（界面美化役批⑦三要素：› 前缀 bold+dim / 背景带 / 上下空行包夹） */
       readonly kind: 'user';
       readonly text: string;
-      /** 主题（背景带键源——userMessageBg 探测缺席/降采形 = 无背景） */
+      /** 主题（背景带键源——R83 起取 historyPromptBg：探测在场按明暗混合、探测缺席走色深回退带；16 档无带） */
       readonly theme: ResolvedTheme;
     }
   | { readonly kind: 'markdown'; readonly doc: MarkdownDoc }
@@ -1247,9 +1247,13 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       );
     case 'user': {
       // user 块三要素（界面美化役批⑦——UX 五问题批 2026-09-30）：`› ` 前缀
-      // bold+dim 游程（续行两空格缩进既有）+ 背景带（userMessageBg 语义键
-      // ——R2 扩键注：探测缺席/16 档降采/自定义缺键 = 无背景回退）+ 上下空行
-      // 包夹（空行是块内行——块账不动，帽语义零变）。R-1 制度：三明治之上
+      // bold+dim 游程（续行两空格缩进既有）+ 背景带（**R83——07 篇 L196 ⑦ 批注：
+      // 历史 user 块背景带改取 historyPromptBg**〔暗底白 16% / 亮底黑 2% 按探测
+      // 背景；探测缺席色深回退带 truecolor #444444 / 256 档 238——「带恒在（16 档
+      // 与 Unknown 除外）」；16 档无带〕；userMessageBg 自此只供 composer 染色块与
+      // menu surface）+ 回退带前景 userMessageText（R83——回退腿须同时产前景否则
+      // 终端缺省前景落 #444 底上不可读；混合带在场 = undefined 终端缺省前景）+
+      // 上下空行包夹（空行是块内行——块账不动，帽语义零变）。R-1 制度：三明治之上
       // 另加通用块前垫（前视觉 2 空行 = 外素垫 + 内包夹——codex「外 1 素 +
       // 内 1 染」同构）；豁免位剥通用垫、包夹空行保留（块内行不属制度垫）。
       // 斜杠兜底回显弱化（V-0 注③——斜杠命令提交回显 07 零条款真空白，
@@ -1257,9 +1261,22 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // user 块路）按回执层级呈现——整块 dim、无背景带（不占全宽染色块，
       // 与 notify 回执 dim 化同层级）；正常对话文本维持三要素形
       const slashEcho = block.text.trimStart().startsWith('/');
-      const bg = slashEcho ? undefined : block.theme.userMessageBg;
+      const bg = slashEcho ? undefined : block.theme.historyPromptBg;
+      // 回退带前景（R83）：带上游程统一携 fg——前缀段与正文段同染（探测缺席
+      // 回退带 #444 上终端缺省前景在亮终端不可读）；混合带在场 = undefined
+      const bandFg = bg === undefined ? undefined : block.theme.userMessageText;
       const prefixStyle: Readonly<CellStyle> =
-        bg === undefined ? Object.freeze({ bold: true, dim: true }) : Object.freeze({ bold: true, dim: true, bg });
+        bg === undefined
+          ? Object.freeze({ bold: true, dim: true })
+          : bandFg === undefined
+            ? Object.freeze({ bold: true, dim: true, bg })
+            : Object.freeze({ bold: true, dim: true, bg, fg: bandFg });
+      const bodyStyle: Readonly<CellStyle> =
+        bg === undefined
+          ? Object.freeze({})
+          : bandFg === undefined
+            ? Object.freeze({ bg })
+            : Object.freeze({ bg, fg: bandFg });
       // 折行宽 columns−3（R-1——前缀 2 + 右缘 1 列恒空，与 composer innerWidth 同口径）；
       // R121：`› ` / `  ` 前缀 2 列作 startColumn——tab 停靠位承接 gutter（codex prefix_
       // hyperlink_lines「› 」gutter 计入停靠位同律）
@@ -1278,9 +1295,9 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
           // 无背景带：首行仅前缀段 bold+dim，续行裸
           return i === 0 ? { plain, runs: [{ start: 0, end: 2, style: prefixStyle }] } : { plain, runs: [] };
         }
-        // 背景带：首行前缀段（bold+dim+bg）+ 其余整段 bg；续行整行 bg
+        // 背景带：首行前缀段（bold+dim+bg〔+回退前景〕）+ 其余整段 bg；续行整行 bg
         const runs: StyleRun[] = [{ start: 0, end: 2, style: prefixStyle }];
-        if (plain.length > 2) runs.push({ start: 2, end: plain.length, style: Object.freeze({ bg }) });
+        if (plain.length > 2) runs.push({ start: 2, end: plain.length, style: bodyStyle });
         return { plain, runs };
       });
       // R-2 全宽带（fillBg 行级尾腿）：bg 在场 → 三明治空行与正文行各携

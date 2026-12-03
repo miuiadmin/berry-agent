@@ -11,24 +11,43 @@
  * 背景）且感知最近（CIE76）」xterm 固定色、16 档回退终端缺省前景（Reset，
  * 不硬映射 ANSI 色位）；连带 markdown 正文语义键三键（headingText / listMarker
  * / listMarkerOrdered）。
+ *
+ * 2026-12-03 TUI 对标 Codex 批 3c 规范先行 R82 / R83（07 篇 L207 / L196 批注）：
+ * - R82：四键终端 ANSI 2 / 1 全档直通、`warning` 键三档回退、256 档降采改 xterm
+ *   真表 CIE76 最近邻（旧量化值随算法翻锚——逐键对照见落点用例注）、
+ *   `ensureContrast` / `readableColorOn`、亮度判据改黑／白端点对比比、
+ *   status-style 三档单源工厂；
+ * - R83：`historyPromptBg`（暗底白 16% / 亮底黑 2% + 探测缺席色深回退带「带恒在」）
+ *   与 `userMessageText`（回退带前景）、`userMessageBg` 维持 12% / 4% 专供 composer
+ *   与 menu surface。
  */
 import { describe, expect, it } from 'vitest';
 import { ansiColor, color256, colorRgb, rgbChannels, rgbTo256 } from '../../engine/index.js';
 import {
   builtinPalette,
+  contrastRatio,
   DARK_PALETTE,
   DEFAULT_THEME,
   detectColorDepth,
   diffGutterStyle,
+  ensureContrast,
+  ensureContrastCacheSize,
   isDarkBackground,
   LIGHT_PALETTE,
+  nearestXterm256,
   overlayBoard,
   paletteForBackground,
   parseOsc10Reply,
   parseOsc11Reply,
+  perceptualDistance,
+  readableColorOn,
   resolveTheme,
   selectionFgOn,
   SEMANTIC_KEYS,
+  statusColor,
+  statusStyle,
+  xterm256Rgb,
+  xterm256Table,
 } from './index.js';
 import type { SemanticKey } from './index.js';
 
@@ -136,23 +155,50 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
   it('truecolor 档真彩直出（string brand 往返同值）', () => {
     const t = resolveTheme(DARK_PALETTE, 'truecolor');
     expect(t.secondary).toEqual(colorRgb('#8b949e'));
-    expect(t.error).toEqual(colorRgb('#f85149'));
     expect(t.depth).toBe('truecolor');
   });
 
-  it('256 档抽值落点（独立手推——量化段位计算）', () => {
-    const t = resolveTheme(DARK_PALETTE, '256');
-    expect(t.secondary).toEqual(rgbTo256({ r: 0x8b, g: 0x94, b: 0x9e })); // (2,2,3) → 103
-    expect(t.success).toEqual(rgbTo256({ r: 0x3f, g: 0xb9, b: 0x50 })); // (1,3,1) → 71
-    expect(t.error).toEqual(rgbTo256({ r: 0xf8, g: 0x51, b: 0x49 })); // (5,1,1) → 203
-    const l = resolveTheme(LIGHT_PALETTE, '256');
-    expect(l.error).toEqual(rgbTo256({ r: 0xcf, g: 0x22, b: 0x2e })); // (3,0,0) → 124
+  it('R82 四键终端 ANSI 色板位全档直通：success / diffAdded === ansiColor(2)、error / diffRemoved === ansiColor(1)（两板三档同值——GitHub 真彩定值退役）', () => {
+    // 修前形：truecolor = GitHub 真彩 #3fb950 / #f85149（dark）、#1a7f37 / #cf222e（light）
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
+      for (const depth of ['truecolor', '256', '16'] as const) {
+        const t = resolveTheme(board, depth);
+        expect(t.success, `${board.id}@${depth} success`).toEqual(ansiColor(2));
+        expect(t.diffAdded, `${board.id}@${depth} diffAdded`).toEqual(ansiColor(2));
+        expect(t.error, `${board.id}@${depth} error`).toEqual(ansiColor(1));
+        expect(t.diffRemoved, `${board.id}@${depth} diffRemoved`).toEqual(ansiColor(1));
+      }
+    }
   });
 
-  it('16 档最近邻抽值落点', () => {
+  it('16 档 success / error 与 accent 互离（修前红：dark 板 success 最近邻落 ANSI 6 cyan——与旧 accent 同位的「青色错位」）', () => {
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
+      const t = resolveTheme(board, '16');
+      expect(t.success).not.toBe(ansiColor(6));
+      expect(t.success).not.toBe(t.accent); // accent 16 档缺席（R08）——success 不得顶其位
+      expect(t.error).not.toBe(ansiColor(6));
+    }
+  });
+
+  it('256 档抽值落点（R82 真表 CIE76 最近邻——独立手推对照表）', () => {
+    const t = resolveTheme(DARK_PALETTE, '256');
+    // #8b949e (139,148,158) 低饱和蓝灰：cube (135,135,175)=103 弃、灰阶 148 = 246
+    expect(t.secondary).toEqual(color256(246));
+    expect(t.thinkingText).toEqual(color256(247)); // #94a3b8 → 灰阶 158
+    expect(t.tableRule).toEqual(color256(237)); // #30363d → 灰阶 58（原 cube 95,95,95 = 59）
+    expect(t.quoteText).toEqual(color256(77)); // #3fb950 → (95,215,95)
+    expect(t.headingText).toEqual(color256(211));
+    expect(t.listMarker).toEqual(color256(116));
+    const l = resolveTheme(LIGHT_PALETTE, '256');
+    expect(l.secondary).toEqual(color256(59));
+    expect(l.quoteText).toEqual(color256(22)); // #1a7f37 → (0,95,0)
+    expect(l.codeKeyword).toEqual(color256(124)); // #cf222e → (175,0,0)
+  });
+
+  it('16 档最近邻抽值落点（rgbTo16 单源不变——R82 只翻 256 档算法）', () => {
     const t = resolveTheme(DARK_PALETTE, '16');
-    expect(t.error).toEqual(ansiColor(9)); // #f85149 → 亮红
     expect(t.secondary).toEqual(ansiColor(8)); // #8b949e → 暗灰（距 128³ 系最小）
+    expect(t.thinkingText).toEqual(ansiColor(7));
   });
 
   it('16 档高亮五键互离（exactColor 覆写——最近邻塌缩修正，批 10k 遗漏修）', () => {
@@ -194,10 +240,11 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
     for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
       expect(resolveTheme(board, '16').quoteText).toEqual(ansiColor(2)); // 16 档绿对位
     }
-    // 256 档最近邻各板各值（饱和度感知量化：dark #3fb950→71 / light #1a7f37→29
-    //——两板值域不同落点必分立断言，循环同值断言会永红）
-    expect(resolveTheme(DARK_PALETTE, '256').quoteText).toEqual(rgbTo256({ r: 0x3f, g: 0xb9, b: 0x50 }));
-    expect(resolveTheme(LIGHT_PALETTE, '256').quoteText).toEqual(rgbTo256({ r: 0x1a, g: 0x7f, b: 0x37 }));
+    // 256 档最近邻各板各值（R82 真表 CIE76 最近邻：dark #3fb950→77 (95,215,95) /
+    // light #1a7f37→22 (0,95,0)——原量化段位法 71 / 29 随算法翻档；两板值域不同
+    // 落点必分立断言，循环同值断言会永红）
+    expect(resolveTheme(DARK_PALETTE, '256').quoteText).toEqual(color256(77));
+    expect(resolveTheme(LIGHT_PALETTE, '256').quoteText).toEqual(color256(22));
     // diff bg 双键（codex diff 静态定值——非探测混合族）：truecolor 直出、
     // 256 档 22/52 覆写、16 档 undefined（回退纯前景律——低档位宁可无带不错色）
     const dTc = resolveTheme(DARK_PALETTE, 'truecolor');
@@ -245,10 +292,11 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
 
   it('值域两律全键遍历：256 档 RGB 源键落 16-255、16 档落 0-15', () => {
     // RGB 源键 = 除 accent（R08 起 16 档合法缺席——回退终端缺省前景）、
-    // listMarkerOrdered（AnsiColor 直通）、text（undefined）与动态混合键
-    //（userMessageBg / weakRule / toolCardBg / selectionBg——探测缺席恒 undefined，
-    //回退腿另册单测）及 diff bg 双键（ExactBgColor 形——16 档合法 undefined 键
-    //缺席，R-3 批）外全集
+    // AnsiColor 直通键（listMarkerOrdered LightBlue 位 + R82 四键终端 ANSI 2/1）、
+    // text（undefined）与动态键（探测缺席恒 undefined 的 userMessageBg / weakRule /
+    // toolCardBg / selectionBg——回退腿另册单测；R83 起探测缺席恒有回退带的
+    // historyPromptBg / userMessageText 与 R82 warning〔16 档缺席〕另册）及 diff bg
+    // 双键（ExactBgColor 形——16 档合法 undefined 键缺席，R-3 批）外全集
     const ABSENT_16_KEYS = [
       'userMessageBg',
       'weakRule',
@@ -256,19 +304,34 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
       'selectionBg',
       'diffAddedBg',
       'diffRemovedBg',
+      'historyPromptBg',
+      'userMessageText',
+      'warning',
     ] as const;
-    const rgbKeys = SEMANTIC_KEYS.filter(
-      (k) =>
-        k !== 'accent' &&
-        k !== 'listMarkerOrdered' &&
-        k !== 'text' &&
-        !(ABSENT_16_KEYS as readonly string[]).includes(k),
-    ) as Exclude<SemanticKey, 'accent' | 'listMarkerOrdered' | 'text' | (typeof ABSENT_16_KEYS)[number]>[];
+    const ANSI_PASSTHROUGH_KEYS = ['listMarkerOrdered', 'success', 'error', 'diffAdded', 'diffRemoved'] as const;
+    /** RGB 源键 = 语义键全集扣除缺席键 / 直通键 / text 后的余集（类型层同步收窄——索引 ResolvedTheme 免断言） */
+    type RgbSourceKey = Exclude<
+      SemanticKey,
+      'accent' | 'text' | (typeof ANSI_PASSTHROUGH_KEYS)[number] | (typeof ABSENT_16_KEYS)[number]
+    >;
+    const isRgbSourceKey = (k: SemanticKey): k is RgbSourceKey =>
+      k !== 'accent' &&
+      k !== 'text' &&
+      !(ANSI_PASSTHROUGH_KEYS as readonly string[]).includes(k) &&
+      !(ABSENT_16_KEYS as readonly string[]).includes(k);
+    const rgbKeys = SEMANTIC_KEYS.filter(isRgbSourceKey);
     for (const key of rgbKeys) {
       const v256 = resolveTheme(DARK_PALETTE, '256')[key];
       const v16 = resolveTheme(DARK_PALETTE, '16')[key];
-      expect(typeof v256 === 'number' && v256 >= 16 && v256 <= 255).toBe(true);
-      expect(typeof v16 === 'number' && v16 >= 0 && v16 <= 15).toBe(true);
+      expect(typeof v256 === 'number' && v256 >= 16 && v256 <= 255, `${key} 256 档 ${v256}`).toBe(true);
+      expect(typeof v16 === 'number' && v16 >= 0 && v16 <= 15, `${key} 16 档 ${v16}`).toBe(true);
+    }
+    // AnsiColor 直通键三档同值（0-15 值域全档）
+    for (const key of ANSI_PASSTHROUGH_KEYS) {
+      for (const depth of ['truecolor', '256', '16'] as const) {
+        const v = resolveTheme(DARK_PALETTE, depth)[key];
+        expect(typeof v === 'number' && v >= 0 && v <= 15, `${key}@${depth}`).toBe(true);
+      }
     }
   });
 
@@ -288,11 +351,12 @@ describe('resolveTheme（构造期一次降采 + 冻结）', () => {
 });
 
 describe('语义键面（SEMANTIC_KEYS 单源表）', () => {
-  it('表恒 26 键且 ResolvedTheme 全键位定值（完整性契约——编译器不核此处）', () => {
+  it('表恒 29 键且 ResolvedTheme 全键位定值（完整性契约——编译器不核此处）', () => {
     // 11 核心键批 10g + 高亮键族五键批 10h + userMessageBg 界面美化役 R2 扩键 + weakRule V-3 注⑨
     // + toolCardBg 五件批 C 件 + R-3 批三键（quoteText/diffAddedBg/diffRemovedBg）
     // + selectionBg（R29/spec-12 选中形）+ R08 批三键（headingText/listMarker/listMarkerOrdered——07 篇 L207 翻档注连带件）
-    expect(SEMANTIC_KEYS.length).toBe(26);
+    // + R82／R83 批三键（warning / historyPromptBg / userMessageText——07 篇 L207 批 3c 批注「同批计入」）
+    expect(SEMANTIC_KEYS.length).toBe(29);
     const t = resolveTheme(DARK_PALETTE, 'truecolor');
     for (const key of SEMANTIC_KEYS) {
       // text / 四动态键（userMessageBg / weakRule / toolCardBg / selectionBg）合法 undefined；accent 仅 16 档
@@ -301,7 +365,9 @@ describe('语义键面（SEMANTIC_KEYS 单源表）', () => {
     }
     expect(t.accent).toBeDefined();
     expect(
-      ['headingText', 'listMarker', 'listMarkerOrdered'].every((k) => SEMANTIC_KEYS.includes(k as SemanticKey)),
+      ['headingText', 'listMarker', 'listMarkerOrdered', 'warning', 'historyPromptBg', 'userMessageText'].every((k) =>
+        SEMANTIC_KEYS.includes(k as SemanticKey),
+      ),
     ).toBe(true);
   });
 });
@@ -330,13 +396,12 @@ describe('selectionBg 选中填充键（TUI 对标 Codex 批 R29/spec-12——07
     expect(resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG).selectionBg).toEqual(colorRgb('#63a8f8'));
   });
 
-  it('256 档：填充经 rgbTo256 单源降采（Blue 200 → 75 / Blue 100 → 153）', () => {
-    expect(resolveTheme(DARK_PALETTE, '256', DARK_BG).selectionBg).toEqual(rgbTo256(BLUE_200));
-    expect(resolveTheme(DARK_PALETTE, '256', LIGHT_BG).selectionBg).toEqual(rgbTo256(BLUE_100));
-    // 独立手推（量化段位 48/115/155/195/235）：Blue 200 (99,168,248) → (1,3,5) → 16+36+18+5
+  it('256 档：填充经真表最近邻降采（R82——Blue 200 → 75 / Blue 100 → 153，与原量化法落点相同）', () => {
     expect(resolveTheme(DARK_PALETTE, '256', DARK_BG).selectionBg).toEqual(color256(75));
-    // Blue 100 (164,205,251) → (3,4,5) → 16+108+24+5
     expect(resolveTheme(DARK_PALETTE, '256', LIGHT_BG).selectionBg).toEqual(color256(153));
+    // 独立手推：Blue 200 (99,168,248) → cube (95,175,255) = 16+36+18+5；Blue 100 (164,205,251) → (175,215,255) = 16+108+24+5
+    expect(nearestXterm256(BLUE_200)).toEqual(color256(75));
+    expect(nearestXterm256(BLUE_100)).toEqual(color256(153));
   });
 
   it('回退三形全 undefined：16 档 / 探测缺席 / DEFAULT_THEME（消费位回退 inverse + bold）', () => {
@@ -361,8 +426,8 @@ describe('selectionBg 选中填充键（TUI 对标 Codex 批 R29/spec-12——07
     expect(resolveTheme(board, 'truecolor', DARK_BG).selectionBg).toEqual(colorRgb('#502878'));
     // 探测缺席：板值仍在（自定义板显式带键 = 不依赖探测）
     expect(resolveTheme(board, 'truecolor').selectionBg).toEqual(colorRgb('#502878'));
-    // 256 档：板值走 rgbTo256 常规降采
-    expect(resolveTheme(board, '256', DARK_BG).selectionBg).toEqual(rgbTo256({ r: 80, g: 40, b: 120 }));
+    // 256 档：板值走真表最近邻降采（R82——(80,40,120) → (95,0,95) = 53；原量化段位法 54）
+    expect(resolveTheme(board, '256', DARK_BG).selectionBg).toEqual(color256(53));
     // 自定义板缺本键 → 回退基板同位键（undefined）→ 动态腿产出（缺键回退）
     const partial = { id: 'custom-partial', dark: true, colors: { ...DARK_PALETTE.colors } };
     expect(resolveTheme(partial, 'truecolor', DARK_BG).selectionBg).toEqual(colorRgb('#63a8f8'));
@@ -425,15 +490,15 @@ describe('selectionBg 选中填充键（TUI 对标 Codex 批 R29/spec-12——07
   });
 });
 
-describe('userMessageBg 动态混合键（界面美化役批⑦ R2 扩键注）', () => {
-  it('探测在场 + 非 16 档 → 按板档混合铸入（dark 白 12% / light 黑 4%）', () => {
+describe('userMessageBg 动态混合键（界面美化役批⑦ R2 扩键注——R83 起专供 composer 染色块与 menu surface）', () => {
+  it('探测在场 + 非 16 档 → 按板档混合铸入（dark 白 12% / light 黑 4%——R83 分立后定值不变）', () => {
     const bg = { r: 100, g: 100, b: 100 };
     // dark：每通道 100 + 0.12×(255−100) = 118.6 → 119（0x77）
     expect(resolveTheme(DARK_PALETTE, 'truecolor', bg).userMessageBg).toEqual(colorRgb('#777777'));
     // light：每通道 100×0.96 = 96（0x60）
     expect(resolveTheme(LIGHT_PALETTE, 'truecolor', bg).userMessageBg).toEqual(colorRgb('#606060'));
-    // 256 档照常降采（rgbTo256 单源——背景带低档仍可用）
-    expect(resolveTheme(DARK_PALETTE, '256', bg).userMessageBg).toEqual(rgbTo256({ r: 119, g: 119, b: 119 }));
+    // 256 档照常降采（R82 真表最近邻——灰阶 118 = 243，与原量化法同落点）
+    expect(resolveTheme(DARK_PALETTE, '256', bg).userMessageBg).toEqual(color256(243));
   });
 
   it('回退三形：16 档降采 / 探测缺席 / 内置板本键恒缺 → 全 undefined（无背景）', () => {
@@ -460,8 +525,8 @@ describe('toolCardBg 动态混合键（TUI 对标 Codex 五件批 C 件 R2——
     expect(resolveTheme(DARK_PALETTE, 'truecolor', bg).toolCardBg).toEqual(colorRgb('#707070'));
     // light：每通道 100×0.97 = 97（0x61）
     expect(resolveTheme(LIGHT_PALETTE, 'truecolor', bg).toolCardBg).toEqual(colorRgb('#616161'));
-    // 256 档照常降采（rgbTo256 单源——与 userMessageBg 同链）
-    expect(resolveTheme(DARK_PALETTE, '256', bg).toolCardBg).toEqual(rgbTo256({ r: 112, g: 112, b: 112 }));
+    // 256 档照常降采（R82 真表最近邻——灰阶 108 = 242；与 userMessageBg 同链）
+    expect(resolveTheme(DARK_PALETTE, '256', bg).toolCardBg).toEqual(color256(242));
   });
 
   it('回退三形：16 档降采 / 探测缺席 / 缺省主题 → 全 undefined（无卡面带）', () => {
@@ -494,8 +559,8 @@ describe('weakRule 动态混合键（V-3 注⑨——弱存在感线取色链）
     expect(resolveTheme(CUSTOM_FG_BOARD, 'truecolor', BG).weakRule).toEqual(colorRgb('#383d43'));
   });
 
-  it('256 档照常降采（rgbTo256 饱和度感知量化单源——与 userMessageBg 同链）', () => {
-    expect(resolveTheme(CUSTOM_FG_BOARD, '256', BG).weakRule).toEqual(rgbTo256({ r: 56, g: 61, b: 67 }));
+  it('256 档照常降采（R82 真表最近邻——(56,61,67) 低饱和 → 灰阶 58 = 237；原量化段位法 59 随算法翻档）', () => {
+    expect(resolveTheme(CUSTOM_FG_BOARD, '256', BG).weakRule).toEqual(color256(237));
   });
 
   it('自定义板显式带本键 → 板值优先（混合腿不覆写）', () => {
@@ -673,5 +738,303 @@ describe('isDarkBackground / paletteForBackground（明暗裁定）', () => {
   it('背景 → 板单源（auto 档与 probe 回执路共用）', () => {
     expect(paletteForBackground({ r: 0, g: 0, b: 0 })).toBe(DARK_PALETTE);
     expect(paletteForBackground({ r: 255, g: 255, b: 255 })).toBe(LIGHT_PALETTE);
+  });
+
+  it('R82 亮度判据翻档：黑／白两相对比比高者定亮暗——灰 153 判亮、灰 100 判暗（修前红：相对亮度 < 0.5 阈值下 153 判暗）', () => {
+    // 灰 153：白端对比 2.85 < 黑端 7.37 → 黑字更可读 = 亮底（修前 = 相对亮度 0.319 < 0.5 判暗）
+    expect(isDarkBackground({ r: 153, g: 153, b: 153 })).toBe(false);
+    // 灰 100：白端 5.92 > 黑端 3.55 → 暗底（修前后同判——锚不动）
+    expect(isDarkBackground({ r: 100, g: 100, b: 100 })).toBe(true);
+    // 分界随判据下移（等对比点 ≈ 相对亮度 0.179）：中灰 128 判亮
+    expect(isDarkBackground({ r: 128, g: 128, b: 128 })).toBe(false);
+    // 背景板裁定随判据（auto 档探测基板）
+    expect(paletteForBackground({ r: 153, g: 153, b: 153 })).toBe(LIGHT_PALETTE);
+  });
+});
+
+/* ===================== R82 色彩基元件（contrast 件——07 篇 L207 批注「降采与对比度单源翻档」） ===================== */
+
+describe('xterm256Table / xterm256Rgb（xterm 256 真表）', () => {
+  it('固定色集 240 项（索引 16-255）：cube 锚点与灰阶带公式——与 codex XTERM_COLORS 逐位同值', () => {
+    const table = xterm256Table();
+    expect(table.length).toBe(240);
+    expect(table[0]).toEqual({ r: 0, g: 0, b: 0 }); // 16 Grey0
+    expect(xterm256Rgb(color256(231))).toEqual({ r: 255, g: 255, b: 255 }); // cube 白
+    expect(xterm256Rgb(color256(232))).toEqual({ r: 8, g: 8, b: 8 }); // 灰阶带首
+    expect(xterm256Rgb(color256(238))).toEqual({ r: 68, g: 68, b: 68 }); // R83 回退带表位
+    expect(xterm256Rgb(color256(255))).toEqual({ r: 238, g: 238, b: 238 }); // R83 回退前景表位
+    expect(table.every(({ r, g, b }) => Number.isInteger(r) && Number.isInteger(g) && Number.isInteger(b))).toBe(true);
+    expect(table.slice(216).every(({ r, g, b }, i) => r === g && g === b && r === 8 + i * 10)).toBe(true); // 24 级灰阶带
+  });
+});
+
+describe('nearestXterm256（真表最近邻降采——R82 翻档；修前红 = engine rgbTo256 现量化值）', () => {
+  it('#2a2a33 → 235（灰阶 58；修前量化段位法 17）', () => {
+    expect(nearestXterm256(rgbChannels(colorRgb('#2a2a33')))).toEqual(color256(235));
+    expect(rgbTo256({ r: 0x2a, g: 0x2a, b: 0x33 })).toEqual(color256(17)); // 修前值对照
+  });
+
+  it('#cccccc → 252（灰阶 208 最近；修前 250）', () => {
+    expect(nearestXterm256({ r: 0xcc, g: 0xcc, b: 0xcc })).toEqual(color256(252));
+    expect(rgbTo256({ r: 0xcc, g: 0xcc, b: 0xcc })).toEqual(color256(250));
+  });
+
+  it('#888888 → 102（cube 灰 (135,135,135) 比灰阶带 128 / 138 都近——真表含 cube 灰；修前 244）', () => {
+    expect(nearestXterm256({ r: 0x88, g: 0x88, b: 0x88 })).toEqual(color256(102));
+    expect(rgbTo256({ r: 0x88, g: 0x88, b: 0x88 })).toEqual(color256(244));
+  });
+
+  it('端点与表位：白 → 231（cube 白，非灰阶 255）/ 黑 → 16（cube 黑，非灰阶 232）/ 表位色返自身', () => {
+    expect(nearestXterm256({ r: 255, g: 255, b: 255 })).toEqual(color256(231));
+    expect(nearestXterm256({ r: 0, g: 0, b: 0 })).toEqual(color256(16));
+    expect(nearestXterm256({ r: 95, g: 135, b: 175 })).toEqual(color256(67)); // 锚点 (1,2,3)
+    expect(nearestXterm256({ r: 68, g: 68, b: 68 })).toEqual(color256(238));
+  });
+});
+
+describe('contrastRatio / perceptualDistance（判据单源）', () => {
+  it('WCAG 对比度黑白两极 21 / 同色 1；CIE76 同色零距', () => {
+    expect(contrastRatio({ r: 255, g: 255, b: 255 }, { r: 0, g: 0, b: 0 })).toBeCloseTo(21, 5);
+    expect(contrastRatio({ r: 10, g: 20, b: 30 }, { r: 10, g: 20, b: 30 })).toBeCloseTo(1, 8);
+    expect(perceptualDistance({ r: 10, g: 20, b: 30 }, { r: 10, g: 20, b: 30 })).toBe(0);
+    expect(perceptualDistance({ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 })).toBeCloseTo(100, 0); // Lab L 0 ↔ 100
+  });
+});
+
+describe('ensureContrast（R82——codex contrast::foreground 同构）', () => {
+  const DARK_BG = { r: 13, g: 17, b: 23 }; // GitHub dark #0d1117
+  const DARK_AMBER = { r: 196, g: 167, b: 103 }; // warning 暗底首选
+  const LIGHT_AMBER = { r: 139, g: 98, b: 20 }; // warning 亮底首选
+
+  it('达标直出：truecolor 对比 ≥ 4.5 原色直出（输入输出同值）', () => {
+    expect(contrastRatio(DARK_AMBER, DARK_BG)).toBeGreaterThanOrEqual(4.5);
+    expect(ensureContrast(DARK_AMBER, DARK_BG, 'truecolor')).toEqual(colorRgb('#c4a767'));
+  });
+
+  it('不足端点搜索：truecolor 对比 < 4.5 → 向对比更高的端点 255 步混合取首个达标（亮底琥珀落暗底 → 向白端，step 33 → (154,118,50)）', () => {
+    expect(contrastRatio(LIGHT_AMBER, DARK_BG)).toBeLessThan(4.5);
+    const out = ensureContrast(LIGHT_AMBER, DARK_BG, 'truecolor');
+    expect(out).toEqual(colorRgb('#9a7632'));
+    expect(contrastRatio({ r: 154, g: 118, b: 50 }, DARK_BG)).toBeGreaterThanOrEqual(4.5);
+    // 反向：暗底琥珀落白底（对比 2.31）→ 向黑端 step 77 → (136,116,71)
+    expect(ensureContrast(DARK_AMBER, { r: 255, g: 255, b: 255 }, 'truecolor')).toEqual(colorRgb('#887447'));
+  });
+
+  it('256 档滤后最近：达标候选内取 CIE76 最近（暗底琥珀对暗底达标 → 179）；中灰底 128 只剩极暗候选 → 最近 233（真表含纯黑 / 纯白两端点，任一底必有达标候选——全不达标 → undefined 分支仅 16 档与不可达残余路径）', () => {
+    expect(ensureContrast(DARK_AMBER, DARK_BG, '256')).toEqual(color256(179));
+    // 灰 128 (相对亮度 0.216)：达标线 4.5 → 候选须相对亮度 ≤ 0.009（黑 16 / 灰 233 / 深蓝 17-20 族）→ 离琥珀最近 = 233 (18,18,18)
+    expect(ensureContrast(DARK_AMBER, { r: 128, g: 128, b: 128 }, '256')).toEqual(color256(233));
+    // 滤后换选：Blue 200 对中灰底不达标 → 达标集内最近 17（与 accent 专腿同引擎）
+    expect(ensureContrast({ r: 99, g: 168, b: 248 }, { r: 128, g: 128, b: 128 }, '256')).toEqual(color256(17));
+  });
+
+  it('16 档 undefined（背景在场 / 缺席同——Reset，色板位不校正）；探测缺席首选色按档直出', () => {
+    expect(ensureContrast(DARK_AMBER, DARK_BG, '16')).toBeUndefined();
+    expect(ensureContrast(DARK_AMBER, undefined, '16')).toBeUndefined();
+    expect(ensureContrast(DARK_AMBER, undefined, 'truecolor')).toEqual(colorRgb('#c4a767'));
+    expect(ensureContrast(DARK_AMBER, undefined, '256')).toEqual(color256(179));
+    expect(ensureContrast(LIGHT_AMBER, undefined, '256')).toEqual(color256(94));
+  });
+
+  it('缓存键帽 512：满即整清后再入；同键复用同值', () => {
+    const bg = { r: 1, g: 2, b: 253 }; // 本用例专属底色——键空间不与其他用例撞
+    const first = ensureContrast({ r: 200, g: 100, b: 50 }, bg, 'truecolor');
+    expect(ensureContrast({ r: 200, g: 100, b: 50 }, bg, 'truecolor')).toEqual(first);
+    // 补满至 512（含既有占用）→ 再插一条触发整清 → 规模回到 1
+    const before = ensureContrastCacheSize();
+    for (let i = 0; i < 512 - before; i++) {
+      ensureContrast({ r: i % 256, g: 7 + (i >> 8), b: 11 }, bg, 'truecolor'); // 键空间本用例专属（g 7/8 + 专属底色）
+    }
+    expect(ensureContrastCacheSize()).toBe(512);
+    ensureContrast({ r: 200, g: 9, b: 12 }, bg, 'truecolor'); // 专属底色下的新键（循环键空间 g 7/8 之外）
+    expect(ensureContrastCacheSize()).toBe(1);
+    expect(ensureContrastCacheSize()).toBeLessThanOrEqual(512);
+  });
+});
+
+describe('readableColorOn（R82——codex readable_color_on 同构：ColorValue 形解析 + ensureContrast）', () => {
+  const DARK_BG = { r: 13, g: 17, b: 23 };
+
+  it('真彩 / 256 索引前景展开为 RGB 入校正（亮底琥珀落暗底 → 校正色；256 索引 94 (135,95,0) 对暗底不足 → 端点搜索 (153,119,39)；对 17 (0,0,95) 底 256 档滤后最近 136）', () => {
+    expect(readableColorOn(colorRgb('#8b6214'), colorRgb('#0d1117'), 'truecolor')).toEqual(colorRgb('#9a7632'));
+    expect(readableColorOn(color256(94), colorRgb('#0d1117'), 'truecolor')).toEqual(colorRgb('#997727'));
+    expect(readableColorOn(color256(94), color256(17), '256')).toEqual(color256(136));
+    expect(readableColorOn(color256(179), colorRgb('#0d1117'), 'truecolor')).toEqual(colorRgb('#d7af5f')); // 179 (215,175,95) 达标直出
+  });
+
+  it('色板位前景原样保留（终端自有色不校正）；16 档恒 undefined', () => {
+    expect(readableColorOn(ansiColor(3), colorRgb('#0d1117'), 'truecolor')).toEqual(ansiColor(3));
+    expect(readableColorOn(ansiColor(2), undefined, 'truecolor')).toEqual(ansiColor(2));
+    expect(readableColorOn(colorRgb('#8b6214'), colorRgb('#0d1117'), '16')).toBeUndefined();
+  });
+
+  it('缺省前景 / 缺省背景取探测对：preferred 缺席 → probe.fg 入校正（无探测 = Reset）；background 缺席 → probe.bg；色板位底 = 底色不可知（背景缺席分支）', () => {
+    const probe = { fg: { r: 201, g: 209, b: 217 }, bg: DARK_BG };
+    expect(readableColorOn(undefined, colorRgb('#0d1117'), 'truecolor')).toBeUndefined();
+    expect(readableColorOn(undefined, undefined, 'truecolor', probe)).toEqual(
+      ensureContrast({ r: 201, g: 209, b: 217 }, DARK_BG, 'truecolor'),
+    );
+    // 底缺席取探测底：亮底琥珀被校正（证明读到了 probe.bg）
+    expect(readableColorOn(colorRgb('#8b6214'), undefined, 'truecolor', probe)).toEqual(colorRgb('#9a7632'));
+    // 色板位底：RGB 不可知 → 不取探测底、按背景缺席直出首选
+    expect(readableColorOn(colorRgb('#8b6214'), ansiColor(0), 'truecolor', probe)).toEqual(colorRgb('#8b6214'));
+  });
+});
+
+/* ===================== R82 warning 语义键 + status-style 单源工厂（07 篇 L207 批注） ===================== */
+
+describe('warning 语义键三档回退（R82——暗底 #C4A767 / 亮底 #8B6214 经 ensureContrast，16 档 undefined）', () => {
+  const DARK_BG = { r: 13, g: 17, b: 23 };
+
+  it('truecolor：dark 板 (196,167,103) / light 板 (139,98,20)——探测缺席与常规底同直出（对比达标）', () => {
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').warning).toEqual(colorRgb('#c4a767'));
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor').warning).toEqual(colorRgb('#8b6214'));
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG).warning).toEqual(colorRgb('#c4a767'));
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor', { r: 255, g: 255, b: 255 }).warning).toEqual(colorRgb('#8b6214'));
+  });
+
+  it('256 档：真表最近邻 dark 179 / light 94（探测缺席与达标底同落点）；16 档 undefined（修前红：键不存在）', () => {
+    expect(resolveTheme(DARK_PALETTE, '256').warning).toEqual(color256(179));
+    expect(resolveTheme(LIGHT_PALETTE, '256').warning).toEqual(color256(94));
+    expect(resolveTheme(DARK_PALETTE, '256', DARK_BG).warning).toEqual(color256(179));
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
+      expect(resolveTheme(board, '16').warning).toBeUndefined();
+      expect(resolveTheme(board, '16', DARK_BG).warning).toBeUndefined();
+    }
+    expect(DEFAULT_THEME.warning).toBeUndefined();
+  });
+
+  it('对比校正随真探测底（第四参——不受混合传值门统辖）：light 板琥珀落暗底 → 端点搜索校正（truecolor）/ 换选（256）', () => {
+    // 混合门关形（自定义板缺 userMessageBg）：第三参缺席、第四参喂真探测底
+    const board = overlayBoard(LIGHT_PALETTE, { link: { r: 1, g: 2, b: 3 } });
+    expect(resolveTheme(board, 'truecolor', undefined, DARK_BG).warning).toEqual(colorRgb('#9a7632'));
+    expect(resolveTheme(board, '256', undefined, DARK_BG).warning).toEqual(color256(136)); // 达标集内最近 (175,135,0)
+    // 探测缺席：首选色直出（校正不触发）
+    expect(resolveTheme(board, 'truecolor').warning).toEqual(colorRgb('#8b6214'));
+  });
+
+  it('自定义板显式带键：数值色直通不扩（色板位 / 256 索引）；RGB 主值形经校正；16 档显式 ansi16 覆写位照常', () => {
+    const slot = overlayBoard(DARK_PALETTE, { warning: ansiColor(3) });
+    for (const depth of ['truecolor', '256', '16'] as const) {
+      expect(resolveTheme(slot, depth, { r: 0, g: 0, b: 0 }).warning).toEqual(ansiColor(3));
+    }
+    const rgb = overlayBoard(DARK_PALETTE, { warning: { rgb: rgbChannels(colorRgb('#8b6214')) } });
+    expect(resolveTheme(rgb, 'truecolor', { r: 13, g: 17, b: 23 }).warning).toEqual(colorRgb('#9a7632'));
+    expect(resolveTheme(rgb, '16').warning).toBeUndefined(); // ansi16 缺省 = Reset
+    const exact16 = overlayBoard(DARK_PALETTE, {
+      warning: { rgb: rgbChannels(colorRgb('#8b6214')), ansi16: ansiColor(11) },
+    });
+    expect(resolveTheme(exact16, '16').warning).toEqual(ansiColor(11));
+  });
+});
+
+describe('status-style 三档单源工厂（R82——07 篇 L207 批注「status 消费位恒 bold」）', () => {
+  const DARK_BG = { r: 13, g: 17, b: 23 };
+  const LIGHT_BG = { r: 255, g: 255, b: 255 };
+
+  it('Success → theme.success / Failure → theme.error（内置板 = 终端 ANSI 2 / 1）；statusStyle 恒 bold', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor');
+    expect(statusColor('success', theme)).toEqual(ansiColor(2));
+    expect(statusColor('failure', theme)).toEqual(ansiColor(1));
+    expect(statusStyle('success', theme)).toEqual({ fg: ansiColor(2), bold: true });
+    expect(statusStyle('failure', theme)).toEqual({ fg: ansiColor(1), bold: true });
+    expect(Object.isFrozen(statusStyle('success', theme))).toBe(true);
+    // 单源一致性：工厂取色恒等于语义键（自定义板覆写 success 对迁移后的消费位仍生效）
+    const custom = resolveTheme(
+      overlayBoard(DARK_PALETTE, { success: { r: 9, g: 9, b: 9 }, error: { r: 1, g: 2, b: 3 } }),
+      'truecolor',
+    );
+    expect(statusColor('success', custom)).toEqual(custom.success);
+    expect(statusColor('failure', custom)).toEqual(custom.error);
+  });
+
+  it('Attention：已知暗底 → ANSI 3 黄 + bold；亮底或底色未知（bg 缺席）→ fg undefined（Reset）+ bold', () => {
+    const theme = resolveTheme(DARK_PALETTE, 'truecolor');
+    expect(statusStyle('attention', theme, DARK_BG)).toEqual({ fg: ansiColor(3), bold: true });
+    expect(statusColor('attention', theme, LIGHT_BG)).toBeUndefined();
+    expect(statusColor('attention', theme)).toBeUndefined();
+    expect(statusStyle('attention', theme)).toEqual({ bold: true });
+  });
+});
+
+/* ===================== R83 historyPromptBg / userMessageText 分立（07 篇 L207 / L196 批注） ===================== */
+
+describe('historyPromptBg 历史用户块背景带（R83——暗底白 16% / 亮底黑 2%，明暗随探测背景）', () => {
+  const DARK_BG = { r: 18, g: 20, b: 30 };
+  const LIGHT_BG = { r: 200, g: 200, b: 200 };
+
+  it('探测在场 + 非 16 档 → 按探测背景明暗混合：暗底 alpha 0.16（(18,20,30) → (56,58,66)）、亮底 0.02（200 → 196）；回退前景不在场', () => {
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG).historyPromptBg).toEqual(colorRgb('#383a42'));
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', LIGHT_BG).historyPromptBg).toEqual(colorRgb('#c4c4c4'));
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG).userMessageText).toBeUndefined();
+    expect(resolveTheme(DARK_PALETTE, '256', DARK_BG).historyPromptBg).toEqual(color256(237)); // (56,58,66) → 灰阶 58
+  });
+
+  it('明暗只随探测背景（不随板旗标）：light 板配暗探测底仍混白 16%、dark 板配亮探测底仍混黑 2%', () => {
+    expect(resolveTheme(LIGHT_PALETTE, 'truecolor', DARK_BG).historyPromptBg).toEqual(colorRgb('#383a42'));
+    expect(resolveTheme(DARK_PALETTE, 'truecolor', LIGHT_BG).historyPromptBg).toEqual(colorRgb('#c4c4c4'));
+  });
+
+  it('与 userMessageBg 分立：同底同板两键值不同（16% vs 12%）；userMessageBg 定值不变', () => {
+    const t = resolveTheme(DARK_PALETTE, 'truecolor', DARK_BG);
+    expect(t.userMessageBg).toEqual(colorRgb('#2e3039')); // 18 + 0.12×237 = 46.44 → 46 (0x2e)；30 + 0.12×225 = 57 (0x39)
+    expect(t.historyPromptBg).toEqual(colorRgb('#383a42'));
+    expect(t.historyPromptBg).not.toBe(t.userMessageBg);
+    // light 板黑 4% vs 黑 2%
+    const l = resolveTheme(LIGHT_PALETTE, 'truecolor', LIGHT_BG);
+    expect(l.userMessageBg).toEqual(colorRgb('#c0c0c0')); // 200 × 0.96 = 192
+    expect(l.historyPromptBg).toEqual(colorRgb('#c4c4c4'));
+  });
+
+  it('带恒在——探测缺席色深回退带 + 回退前景（修前红：键不存在）：truecolor bg #444444 + fg #EEEEEE；256 档 238 / 255；16 档无带', () => {
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').historyPromptBg).toEqual(colorRgb('#444444'));
+    expect(resolveTheme(DARK_PALETTE, 'truecolor').userMessageText).toEqual(colorRgb('#eeeeee'));
+    expect(resolveTheme(LIGHT_PALETTE, '256').historyPromptBg).toEqual(color256(238));
+    expect(resolveTheme(LIGHT_PALETTE, '256').userMessageText).toEqual(color256(255));
+    for (const board of [DARK_PALETTE, LIGHT_PALETTE]) {
+      expect(resolveTheme(board, '16').historyPromptBg).toBeUndefined();
+      expect(resolveTheme(board, '16').userMessageText).toBeUndefined();
+    }
+    expect(DEFAULT_THEME.historyPromptBg).toBeUndefined(); // 缺省主题 = dark@16
+    expect(DEFAULT_THEME.userMessageText).toBeUndefined();
+  });
+
+  it('混合门关（自定义板缺 userMessageBg）不影响本键：真探测底经第四参仍混合产出（带随探测底、非回退灰）', () => {
+    const board = overlayBoard(DARK_PALETTE, { link: { r: 1, g: 2, b: 3 } });
+    const resolved = resolveTheme(board, 'truecolor', undefined, DARK_BG);
+    expect(resolved.userMessageBg).toBeUndefined(); // 混合键族仍受传值门统辖
+    expect(resolved.historyPromptBg).toEqual(colorRgb('#383a42'));
+    // 第四参亦缺席（16 档除外）→ 回退带
+    expect(resolveTheme(board, 'truecolor').historyPromptBg).toEqual(colorRgb('#444444'));
+  });
+
+  it('自定义板两键读写：显式 historyPromptBg → 板值优先（探测在场亦不覆写）；仅带 userMessageBg 缺本键 → 回退同位值；显式 userMessageText → 板值优先', () => {
+    const own = {
+      id: 'custom-hist',
+      dark: true,
+      colors: { ...DARK_PALETTE.colors, historyPromptBg: { r: 16, g: 32, b: 48 } },
+    };
+    expect(resolveTheme(own, 'truecolor', DARK_BG).historyPromptBg).toEqual(colorRgb('#102030'));
+    expect(resolveTheme(own, 'truecolor').historyPromptBg).toEqual(colorRgb('#102030')); // 无探测亦在
+    expect(resolveTheme(own, '256', DARK_BG).historyPromptBg).toEqual(color256(234)); // (16,32,48) → 灰阶 28
+    // 仅带 userMessageBg（旧形自定义主题文件）：历史带同位值、回退前景不产
+    const legacy = {
+      id: 'custom-legacy',
+      dark: true,
+      colors: { ...DARK_PALETTE.colors, userMessageBg: { r: 16, g: 16, b: 16 } },
+    };
+    const legacyResolved = resolveTheme(legacy, 'truecolor');
+    expect(legacyResolved.userMessageBg).toEqual(colorRgb('#101010'));
+    expect(legacyResolved.historyPromptBg).toEqual(colorRgb('#101010'));
+    expect(legacyResolved.userMessageText).toBeUndefined();
+    // 显式回退前景：板值优先于回退腿产值
+    const fgOwn = {
+      id: 'custom-fg',
+      dark: true,
+      colors: { ...DARK_PALETTE.colors, userMessageText: { r: 250, g: 250, b: 250 } },
+    };
+    const fgResolved = resolveTheme(fgOwn, 'truecolor');
+    expect(fgResolved.historyPromptBg).toEqual(colorRgb('#444444'));
+    expect(fgResolved.userMessageText).toEqual(colorRgb('#fafafa'));
   });
 });

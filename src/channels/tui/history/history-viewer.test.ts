@@ -161,7 +161,7 @@ describe('回看器行集构建（同一渲染管线——零第二渲染器）'
     });
     const grid = new CellGrid(COLS, ROWS);
     viewer.render(grid, { row: 0, col: 0, width: COLS, height: ROWS });
-    const bg = probed.userMessageBg;
+    const bg = probed.historyPromptBg; // R83：历史 user 块带改取 historyPromptBg（回看器走同一管线）
     // 行 2 三明治前置空行：整行染（col 0 到右缘——空行补底腿）
     expect(grid.getCell(2, 0)?.style.bg).toBe(bg);
     expect(grid.getCell(2, COLS - 1)?.style.bg).toBe(bg);

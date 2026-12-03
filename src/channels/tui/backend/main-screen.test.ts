@@ -1417,10 +1417,12 @@ describe('MainScreen 原位重写 EL_TO_EOL 与 URL 续行预清（阻断 #2—�
     const screen = new MainScreen(io, { fixedHeight: 2 });
     screen.start();
     io.bytes = '';
-    const bgTheme = { ...DEFAULT_THEME, userMessageBg: colorRgb('#223344') };
+    const bgTheme = { ...DEFAULT_THEME, historyPromptBg: colorRgb('#223344') }; // R83：user 块带键
     screen.present([{ kind: 'user', text: 'hello', theme: bgTheme }]);
     // styledLineToAnsi 已发 `...EL_TO_EOL + SGR_RESET`，writeLine 不得在其后再追素 EL_TO_EOL
     expect(io.bytes).not.toContain('\x1b[K\x1b[0m\x1b[K');
+    // 正向锚（首轮冷读 D-7）：带确在帧内——带缺席时上面的负断言空过，不足以证 BCE 带完整
+    expect(io.bytes).toContain('\x1b[48;2;34;51;68m'); // #223344 = (34, 51, 68)
   });
 });
 
