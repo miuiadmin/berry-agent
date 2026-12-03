@@ -1415,11 +1415,12 @@ describe('runTuiEntry 装配序', () => {
     const t = await rigEntry(dataDir, rigDir('entry-kbreject-ws-'));
     await until(() => stripAnsi(t.io.output).includes('键位覆盖未生效'));
     const receipt = stripAnsi(t.io.output);
+    const compact = receipt.replace(/\s+/g, '');
     expect(receipt).toContain('键位覆盖未生效：'); // ① 事实
-    // ② 配置路径（真实 dataDir——长路径按终端宽硬折行，剥空白后逐字比对）
-    expect(receipt.replace(/\s+/g, '')).toContain(join(dataDir, 'settings.json'));
-    expect(receipt).toContain('/help 查看键位册'); // ③ 下一步（/keymap 本体未落——不指路未落地命令）
-    expect(receipt).not.toContain('/keymap');
+    // ② 配置路径与 ③ 下一步（按终端 80 列硬折行——Linux `/tmp/...` 短路径会把 `/help 查看键位册` 折断跨行，剥空白比对）
+    expect(compact).toContain(join(dataDir, 'settings.json'));
+    expect(compact).toContain('/help查看键位册'); // ③ 下一步（/keymap 本体未落——不指路未落地命令）
+    expect(compact).not.toContain('/keymap');
     t.io.send('\x04');
     expect(await t.entry).toBe(0);
   });
