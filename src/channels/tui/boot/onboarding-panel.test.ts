@@ -6,9 +6,13 @@
  * 〔同表消费·结构半〕+ wait 行推进/门禁静态/泄漏锁·面板位）。
  */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BOOT_FRAME_FAMILIES, GuideFrameAnimation } from './boot-animation.js';
+import { hintLine } from '../keys/hint.js';
 import {
+  BOOT_LOGO_LINES,
+  ONBOARDING_LOGO_MIN_COLUMNS,
+  ONBOARDING_LOGO_MIN_ROWS,
   buildOnboardingLines,
   normalizeOnboardingKey,
   runOnboardingPanel,
@@ -25,24 +29,59 @@ const BASE: OnboardingPanelOptions = {
   envExample: 'ANTHROPIC_API_KEY',
 };
 
+/** 欢迎句（R192 欢迎头——logo 缺席时行集首行即此句） */
+const WELCOME = '欢迎使用 berry-agent，命令行编码 Agent';
+
 describe('buildOnboardingLines 行集构造', () => {
-  it('降级形（无向导——ob-3 落地前单发窗）：两选项（enter 跳过/q 退出）+ provider 点名 + 双途径指路', () => {
+  it('降级形（无向导——ob-3 落地前单发窗）：两选项（enter 进入主屏/q 退出）+ provider 点名 + 双途径指路', () => {
     const text = buildOnboardingLines(BASE).join('\n');
-    expect(text).toContain('还没配置 API key');
+    expect(text).toContain('还没有可用的 API key'); // 中性状态行（R192——告警头「还没配置」退役）
     expect(text).toContain('anthropic/claude-sonnet-5'); // 模型标识点名
     expect(text).toContain('--model-provider anthropic'); // ob-1 凭证表录入位指路（provider 点名）
     expect(text).toContain('ANTHROPIC_API_KEY'); // env 途径例键
-    expect(text).toContain('[enter]'); // 降级形 enter = 跳过
-    expect(text).toContain('[q]');
-    expect(text).not.toContain('[s]'); // 降级形无 s 选项
+    expect(text).toContain('enter 进入主屏'); // 降级形 enter = 跳过
+    expect(text).toContain('q 退出');
+    expect(text).not.toContain('s 跳过'); // 降级形无 s 选项
+    expect(text).not.toContain('[enter]'); // 键帽方括号形退役（R192——选项块改 hintLine）
     expect(text).not.toContain('/setup'); // 向导缺席不指死路（诚实降级律）
   });
 
-  it('全形（向导在场）：三选项（enter 向导/s 跳过/q 退出）', () => {
-    const text = buildOnboardingLines({ ...BASE, hasSetupWizard: true }).join('\n');
+  it('全形（向导在场）：选项块 = 律三 hintLine 单源拼装的一行（enter 向导/s 跳过/q 退出；修前红：三行键帽 [enter]/[s]/[q]）', () => {
+    const lines = buildOnboardingLines({ ...BASE, hasSetupWizard: true });
+    const text = lines.join('\n');
     expect(text).toContain('/setup'); // 向导选项在场
-    expect(text).toContain('[s]');
-    expect(text).toContain('[q]');
+    // 选项块与 hintLine 单源逐字相等（面板不另写串接形）
+    expect(lines).toContain(`  ${hintLine('enter 进入 /setup 配置向导', 's 跳过进主屏', 'q 退出')}`);
+    expect(lines.filter((line) => line.includes('enter'))).toHaveLength(1); // 一行非三行
+    expect(text).not.toContain('[enter]');
+    expect(text).not.toContain('[s]');
+    expect(text).not.toContain('[q]');
+  });
+
+  it('状态行（R192——告警头两行并为中性状态行：模型 + 渠道点名 + 后果句；⚠ 与「还没配置」退役）', () => {
+    const lines = buildOnboardingLines(BASE);
+    expect(lines).toContain(`当前模型 ${BASE.modelSpec}（渠道 ${BASE.providerId}）还没有可用的 API key——发消息会失败`);
+    const text = lines.join('\n');
+    expect(text).not.toContain('⚠');
+    expect(text).not.toContain('还没配置');
+  });
+
+  it('欢迎头（R192）：几何够大（≥ 41 行且 ≥ 64 列）= logo 字形三行 + 空行 + 欢迎句居行集顶（修前红：无欢迎句）', () => {
+    expect(ONBOARDING_LOGO_MIN_ROWS).toBe(41);
+    expect(ONBOARDING_LOGO_MIN_COLUMNS).toBe(64);
+    // 恰在阈值（≥ 门控——含等号）
+    const lines = buildOnboardingLines({ ...BASE, size: { columns: 64, rows: 41 } });
+    expect(lines.slice(0, 3)).toEqual([...BOOT_LOGO_LINES]);
+    expect(lines[3]).toBe('');
+    expect(lines[4]).toBe(WELCOME);
+  });
+
+  it('欢迎头门控：高度 < 41 / 宽度 < 64 / 几何缺席 → 省略 logo 只留欢迎句（装配位 io.size() 注入位）', () => {
+    for (const size of [{ columns: 80, rows: 40 }, { columns: 63, rows: 41 }, undefined]) {
+      const lines = buildOnboardingLines({ ...BASE, ...(size !== undefined ? { size } : {}) });
+      expect(lines[0]).toBe(WELCOME); // 欢迎句恒在（小窗首行）
+      for (const glyph of BOOT_LOGO_LINES) expect(lines).not.toContain(glyph);
+    }
   });
 
   it('env 例键缺席：env 途径句降（不印 undefined 形——providerApiKeyEnvNames 首键缺席的诚实降级）', () => {
@@ -65,6 +104,10 @@ describe('normalizeOnboardingKey 键归一', () => {
     expect(normalizeOnboardingKey('Q')).toBe('q');
     expect(normalizeOnboardingKey('x')).toBe('unknown');
     expect(normalizeOnboardingKey('')).toBe('unknown');
+  });
+
+  it('六键固定集补位（R192）：\\x04→ctrl+d（修前红：unknown）——codex keys.rs QUIT 三键 q/ctrl+c/ctrl+d 同义', () => {
+    expect(normalizeOnboardingKey('\x04')).toBe('ctrl+d');
   });
 });
 
@@ -89,6 +132,33 @@ describe('runOnboardingPanel 决策循环', () => {
     expect(await runOnboardingPanel({ ...wizard, readKey: async () => 'escape' })).toBe('quit');
     expect(await runOnboardingPanel({ ...wizard, readKey: async () => 'ctrl+c' })).toBe('quit');
     expect(await runOnboardingPanel({ ...BASE, readKey: async () => 'enter' })).toBe('skip');
+  });
+
+  it('ctrl+d 同义退出（R192 六键固定集）：序列 [\\x04, q] 首键即返 quit 不再读（修前红：\\x04 归 unknown 后再读 q）', async () => {
+    const keys = ['\x04', 'q'];
+    const readKey = vi.fn(async () => normalizeOnboardingKey(keys.shift() ?? ''));
+    expect(await runOnboardingPanel({ ...BASE, hasSetupWizard: true, readKey })).toBe('quit');
+    expect(readKey).toHaveBeenCalledTimes(1);
+    // 归一产物直喂同路（有界读——未识别兜底 q，读两次即红）
+    let reads = 0;
+    expect(await runOnboardingPanel({ ...BASE, readKey: async () => (reads++ === 0 ? 'ctrl+d' : 'q') })).toBe('quit');
+    expect(reads).toBe(1);
+  });
+
+  it('零 CSI 锁维持（退出不清屏）：六键各决策路写出全程零 ESC 字节（cooked 窗直写——r-093 与 logo 动画不采）', async () => {
+    for (const key of ['q', 'escape', 'ctrl+c', 'ctrl+d', 's', 'enter']) {
+      const writes: string[] = [];
+      let reads = 0;
+      await runOnboardingPanel({
+        ...BASE,
+        hasSetupWizard: true,
+        size: { columns: 80, rows: 41 },
+        write: (t) => writes.push(t),
+        readKey: async () => (reads++ === 0 ? key : 'q'), // 未识别兜底 q（防未识别键死循环）
+      });
+      expect(writes.join('')).not.toContain('\x1b');
+      expect(writes.join('')).toContain('enter'); // 行集在场（写出未被短路）
+    }
   });
 });
 

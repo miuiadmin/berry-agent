@@ -1742,6 +1742,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           customIds.has(providerId)
             ? false
             : providerApiKeyEnvNames(providerId).some((name) => (env[name] ?? '') !== ''),
+        // R194 录入屏 env 提示：只呈**实际在场**的 env 名（多候选键 provider 不硬取首键——
+        // anthropic 首键 ANTHROPIC_AUTH_TOKEN 未设而次键 ANTHROPIC_API_KEY 在场时呈次键）；
+        // 值不经本面（面板只读名不回显值）
+        apiKeyEnvNameOf: (providerId) =>
+          customIds.has(providerId)
+            ? undefined
+            : providerApiKeyEnvNames(providerId).find((name) => (env[name] ?? '') !== ''),
         saveBinding: (providerId, apiKey) =>
           runCredentialsCommand(
             { sub: 'add', name: providerId, value: apiKey, modelProvider: providerId },
@@ -2822,6 +2829,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         modelSpec,
         providerId,
         ...(envNames.length > 0 ? { envExample: envNames[0] } : {}),
+        // R192 欢迎头门控注入位：logo 字形三行只在 ≥ 41 行 × 64 列时呈（面板件判据）
+        size: io.size(),
         // 引导面帧动画段（39 池 P4）：门开 = wait 行 `\r` 整行重写 80ms 帧动画；
         // 门禁形（animations=false）= 帧指针停首帧静态呈现零定时器
         frameAnimation: new GuideFrameAnimation({ animationsEnabled }),
