@@ -58,7 +58,7 @@ import {
   type CellStyle,
   type ColorValue,
 } from '../../engine/index.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, readableColorOn, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
 import {
   capStyledLine,
@@ -133,7 +133,7 @@ export type TranscriptBlock =
       /** user 块（界面美化役批⑦三要素：› 前缀 bold+dim / 背景带 / 上下空行包夹） */
       readonly kind: 'user';
       readonly text: string;
-      /** 主题（背景带键源——userMessageBg 探测缺席/降采形 = 无背景） */
+      /** 主题（背景带键源——R83 起取 historyPromptBg：探测在场按明暗混合、探测缺席走色深回退带；16 档无带） */
       readonly theme: ResolvedTheme;
     }
   | { readonly kind: 'markdown'; readonly doc: MarkdownDoc }
@@ -661,17 +661,21 @@ export function shortIdOf(sessionId: string): string {
  * ✓ 已总是批准 success / ✗ 已拒绝 error）+ 次游程 ` · `+一行化摘要（dim；
  * `\s*[\n\r]+\s*` 折空——块是一行制非多行）。超宽不预截——出口帽
  * capStyledLine 整字截断（简行族同律）。
+ *
+ * 首游程样式 = status 单源工厂（R82「status 消费位恒 bold」——07 篇 L196 符号册
+ * 「审批决策行 ✓／✗ 首游程」；主题 × 状态合流批迁入：修前 error / success 前景
+ * 无 bold，自此恒 bold）。
  */
 function approvalDecisionLine(block: Extract<TranscriptBlock, { kind: 'approval-decision' }>): StyledLine {
   const head = block.decision === 'reject' ? '✗ 已拒绝' : block.decision === 'always' ? '✓ 已总是批准' : '✓ 已批准';
-  const fg: ColorValue = block.decision === 'reject' ? block.theme.error : block.theme.success;
+  const headStyle = statusStyle(block.decision === 'reject' ? 'failure' : 'success', block.theme);
   const summary = block.summary.replace(/\s*[\n\r]+\s*/g, ''); // 一行化（折空换行含围空白）
-  if (summary === '') return { plain: head, runs: [{ start: 0, end: head.length, style: Object.freeze({ fg }) }] };
+  if (summary === '') return { plain: head, runs: [{ start: 0, end: head.length, style: headStyle }] };
   const plain = `${head} · ${summary}`;
   return {
     plain,
     runs: [
-      { start: 0, end: head.length, style: Object.freeze({ fg }) },
+      { start: 0, end: head.length, style: headStyle },
       { start: head.length, end: plain.length, style: DIM_STYLE },
     ],
   };
@@ -707,10 +711,21 @@ function modelChangeLine(block: Extract<TranscriptBlock, { kind: 'model-change' 
 const NOTICE_SYMBOLS: Readonly<Record<NotifyLevel, string>> = { info: '•', success: '✓', warn: '⚠', error: '✗' };
 
 /**
+ * 警告前景取色单源（R82 `warning` 语义键——07 篇 L207 批注「16 档 undefined」+
+ * L282 ⑤ / L196 R72 批注「R82 warning 键落地后换引 warning 色」；主题 × 状态合流批
+ * 消费位迁入）：`theme.warning` 在场取之；16 档（ansi16 缺省）与自定义板显式数值色
+ * 缺键形 → 回退 `theme.error` 键（resolve 件 warning 键注「消费位回退 error 键」——
+ * 修前 warn 档借键同色的旧形即此回退，16 档帧字节不变）。不另造回退链。
+ */
+function warningColorOf(theme: Readonly<ResolvedTheme>): ColorValue {
+  return theme.warning ?? theme.error;
+}
+
+/**
  * 宿主通知行构造（挖掘 53 轮件 C——词面单源）：首游程四档头符（NOTICE_
  * SYMBOLS）+ 档位语义色（info→secondary〔非成败判定中性档——问答行已取消
- * 同档〕/ success→success / warn·error→error 借键〔sandbox danger 档「error
- * 警示色」先例，主题无 warn 专用键〕）+ 次游程头符后空格 + 文案（dim）——
+ * 同档〕/ success→success / warn→`warning` 键〔R82——16 档回退 error 键；修前
+ * 借键同色〕/ error→error）+ 次游程头符后空格 + 文案（dim）——
  * 瞬时 notify 形 `${symbol} ${line}` 同族一致（头符单符号非词面，不引 ` · `
  * 分隔——modelChange 头是词面才用 ·）。段加工链（渲染位单源）：
  * sanitizeDisplayText 消毒（durable 事件是异源可写面——OSC/C0 不入屏账，
@@ -724,7 +739,9 @@ function noticeLine(block: Extract<TranscriptBlock, { kind: 'notice' }>): Styled
       ? block.theme.success
       : block.level === 'info'
         ? block.theme.secondary
-        : block.theme.error; // warn·error 借键同色（档位语义靠头符区分）
+        : block.level === 'warn'
+          ? warningColorOf(block.theme)
+          : block.theme.error;
   const text = sanitizeDisplayText(block.text).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
   // 血缘块（R187——07 L283「名与 id 用 accent 强调」）：结构位在场即按父题 / 短 id
   // 分段着色——文案按结构位重拼（text 与之同源，消毒后以结构位为准防漂移）
@@ -783,8 +800,8 @@ const REVIEW_SYMBOLS: Readonly<Record<'info' | 'warn' | 'error', string>> = { in
 /**
  * 评审卡行集（35 池件 9——渲染本体）：卡头 `• 评审发现 N 项`（• dim 前缀 +
  * 词 bold——todo 快照卡头同谱）+ 条目行（两空格缩进 + 三档头符语义色
- * 〔info→secondary / warn·error→error 借键——notice level 同律，主题无
- * warn 专用键〕+ 标题〔消毒+一行化〕+ ` · ` + `file:行域`〔dim——路径剥
+ * 〔info→secondary / warn→`warning` 键〔R82——16 档回退 error 键，notice level
+ * 同律〕/ error→error〕+ 标题〔消毒+一行化〕+ ` · ` + `file:行域`〔dim——路径剥
  * `./` 前缀显示；行域 start==end 收单行形 `${start}` 否则 `${start}-${end}`；
  * 空标题折叠跳 ` · ` 分隔〕）+ 正文行（四空格缩进、逐行消毒、按宽 wrap
  * 〔columns-4——缩进占位〕、dim；空白行跳过——卡内不落虚行，空 body 零行）。
@@ -805,7 +822,13 @@ function renderReviewLines(block: Extract<TranscriptBlock, { kind: 'review' }>, 
   const oneLine = (text: string) => sanitizeDisplayText(text).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
   for (const finding of block.findings) {
     const symbol = REVIEW_SYMBOLS[finding.priority];
-    const fg: ColorValue = finding.priority === 'info' ? block.theme.secondary : block.theme.error; // warn·error 借键同色
+    // warn 档取 `warning` 键（R82——16 档回退 error 键，notice level 同律）
+    const fg: ColorValue =
+      finding.priority === 'info'
+        ? block.theme.secondary
+        : finding.priority === 'warn'
+          ? warningColorOf(block.theme)
+          : block.theme.error;
     const title = oneLine(finding.title);
     // 路径剥 `./` 前缀显示（契约面收原形——工作区根相对形的最短人读形）
     const file = oneLine(finding.file).replace(/^\.\//, '');
@@ -1138,7 +1161,8 @@ function renderSessionHeaderLines(
             ],
     });
   }
-  // 权限提示行：标签 dim + 值 error 借键 bold（建卡时档位定格——切档不回改）
+  // 权限提示行：标签 dim + 值 error 借键 bold（建卡时档位定格——切档不回改；
+  // 值段样式 = status 单源工厂 failure 档——R82「status 消费位恒 bold」）
   const permissionWord = block.permissionWord ?? '';
   if (permissionWord !== '') {
     const valueStart = SESSION_HEADER_INDENT + SESSION_HEADER_PERMISSION_LABEL.length;
@@ -1146,7 +1170,7 @@ function renderSessionHeaderLines(
       plain: `${indent}${SESSION_HEADER_PERMISSION_LABEL}${permissionWord}`,
       runs: [
         { start: SESSION_HEADER_INDENT, end: valueStart, style: DIM_STYLE },
-        { start: valueStart, end: valueStart + permissionWord.length, style: { fg: block.theme.error, bold: true } },
+        { start: valueStart, end: valueStart + permissionWord.length, style: statusStyle('failure', block.theme) },
       ],
     });
   }
@@ -1247,9 +1271,13 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       );
     case 'user': {
       // user 块三要素（界面美化役批⑦——UX 五问题批 2026-09-30）：`› ` 前缀
-      // bold+dim 游程（续行两空格缩进既有）+ 背景带（userMessageBg 语义键
-      // ——R2 扩键注：探测缺席/16 档降采/自定义缺键 = 无背景回退）+ 上下空行
-      // 包夹（空行是块内行——块账不动，帽语义零变）。R-1 制度：三明治之上
+      // bold+dim 游程（续行两空格缩进既有）+ 背景带（**R83——07 篇 L196 ⑦ 批注：
+      // 历史 user 块背景带改取 historyPromptBg**〔暗底白 16% / 亮底黑 2% 按探测
+      // 背景；探测缺席色深回退带 truecolor #444444 / 256 档 238——「带恒在（16 档
+      // 与 Unknown 除外）」；16 档无带〕；userMessageBg 自此只供 composer 染色块与
+      // menu surface）+ 回退带前景 userMessageText（R83——回退腿须同时产前景否则
+      // 终端缺省前景落 #444 底上不可读；混合带在场 = undefined 终端缺省前景）+
+      // 上下空行包夹（空行是块内行——块账不动，帽语义零变）。R-1 制度：三明治之上
       // 另加通用块前垫（前视觉 2 空行 = 外素垫 + 内包夹——codex「外 1 素 +
       // 内 1 染」同构）；豁免位剥通用垫、包夹空行保留（块内行不属制度垫）。
       // 斜杠兜底回显弱化（V-0 注③——斜杠命令提交回显 07 零条款真空白，
@@ -1257,9 +1285,26 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       // user 块路）按回执层级呈现——整块 dim、无背景带（不占全宽染色块，
       // 与 notify 回执 dim 化同层级）；正常对话文本维持三要素形
       const slashEcho = block.text.trimStart().startsWith('/');
-      const bg = slashEcho ? undefined : block.theme.userMessageBg;
+      const bg = slashEcho ? undefined : block.theme.historyPromptBg;
+      // 回退带前景（R83）：带上游程统一携 fg——前缀段与正文段同染（探测缺席
+      // 回退带 #444 上终端缺省前景在亮终端不可读）；混合带在场 = undefined。
+      // R82 readableColorOn 消费位（主题 × 状态合流批迁入）：带上前景按带底做对比
+      // 校正——不足 4.5 换可读色（内置回退带 #EEEEEE 对 #444444 对比 7.4 达标
+      // 直出，帧字节不变；自定义板显式低对比前景对校正）；带前景缺席（混合带 /
+      // 16 档）= undefined——终端缺省前景位不代填（探测前景不入本纯函数）。
+      const bandFg = bg === undefined ? undefined : readableColorOn(block.theme.userMessageText, bg, block.theme.depth);
       const prefixStyle: Readonly<CellStyle> =
-        bg === undefined ? Object.freeze({ bold: true, dim: true }) : Object.freeze({ bold: true, dim: true, bg });
+        bg === undefined
+          ? Object.freeze({ bold: true, dim: true })
+          : bandFg === undefined
+            ? Object.freeze({ bold: true, dim: true, bg })
+            : Object.freeze({ bold: true, dim: true, bg, fg: bandFg });
+      const bodyStyle: Readonly<CellStyle> =
+        bg === undefined
+          ? Object.freeze({})
+          : bandFg === undefined
+            ? Object.freeze({ bg })
+            : Object.freeze({ bg, fg: bandFg });
       // 折行宽 columns−3（R-1——前缀 2 + 右缘 1 列恒空，与 composer innerWidth 同口径）；
       // R121：`› ` / `  ` 前缀 2 列作 startColumn——tab 停靠位承接 gutter（codex prefix_
       // hyperlink_lines「› 」gutter 计入停靠位同律）
@@ -1278,9 +1323,9 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
           // 无背景带：首行仅前缀段 bold+dim，续行裸
           return i === 0 ? { plain, runs: [{ start: 0, end: 2, style: prefixStyle }] } : { plain, runs: [] };
         }
-        // 背景带：首行前缀段（bold+dim+bg）+ 其余整段 bg；续行整行 bg
+        // 背景带：首行前缀段（bold+dim+bg〔+回退前景〕）+ 其余整段 bg；续行整行 bg
         const runs: StyleRun[] = [{ start: 0, end: 2, style: prefixStyle }];
-        if (plain.length > 2) runs.push({ start: 2, end: plain.length, style: Object.freeze({ bg }) });
+        if (plain.length > 2) runs.push({ start: 2, end: plain.length, style: bodyStyle });
         return { plain, runs };
       });
       // R-2 全宽带（fillBg 行级尾腿）：bg 在场 → 三明治空行与正文行各携

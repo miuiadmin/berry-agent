@@ -10,7 +10,7 @@
  */
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
@@ -778,7 +778,7 @@ describe('runTuiEntry 装配序', () => {
     // faux 走 withUsageEstimate 覆写（按真实 prompt 估算——脚本消息 usage 字段
     // 被替换），断言「行在场 + 值列数字」即锁接线腿（allLanesSpentToday 现读
     // 注入——改注入腿返 0/垃圾即红，见判别性实证）
-    expect(stripAnsi(first.io.output)).toMatch(/今日\s+[\d,]+/);
+    expect(stripAnsi(first.io.output)).toMatch(/今日:\s+[\d,]+/); // R87 排版 `今日:   值`
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -789,7 +789,7 @@ describe('runTuiEntry 装配序', () => {
     await until(() => second.io.output.includes('工作区写 · '));
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
-    expect(stripAnsi(second.io.output)).not.toMatch(/今日\s+\d/); // 零耗 = 今日行缺席
+    expect(stripAnsi(second.io.output)).not.toMatch(/今日:\s+\d/); // 零耗 = 今日行缺席
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -811,7 +811,7 @@ describe('runTuiEntry 装配序', () => {
     const s1 = stacks1[0]!.channels.focusedId!; // 一腿退出前取（栈拆后勿再读）
     first.io.send('/status\r');
     await until(() => first.io.output.includes('◉ 状态汇总')); // 副屏开屏
-    expect(stripAnsi(first.io.output)).toMatch(/轮次\s+[1-9]/); // 真值 ≥1（一轮对话）
+    expect(stripAnsi(first.io.output)).toMatch(/轮次:\s+[1-9]/); // 真值 ≥1（一轮对话）——R87 排版形
     first.io.send('q');
     await until(() => first.io.output.includes('\x1b[?1049l'));
     first.io.send('\x04');
@@ -833,7 +833,7 @@ describe('runTuiEntry 装配序', () => {
     second.io.send('/status\r');
     await until(() => second.io.output.includes('◉ 状态汇总'));
     // 修前红：`轮次     0`（假零）；修后：轮次行整行缺席（不虚报不可知值）
-    expect(stripAnsi(second.io.output)).not.toMatch(/轮次\s+\d/);
+    expect(stripAnsi(second.io.output)).not.toMatch(/轮次:\s+\d/);
     second.io.send('q');
     await until(() => second.io.output.includes('\x1b[?1049l'));
     second.io.send('\x04');
@@ -2566,24 +2566,28 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     io.send('/status\r');
     await until(() => io.output.slice(before).includes('◉ 状态汇总')); // 副屏开屏
     const panel = stripAnsi(io.output.slice(before)); // 切片 = 副屏帧（footer 主屏帧不混入）
-    expect(panel).toMatch(/工作区\s+\S+/); // 行在场（值列非空）
-    expect(panel).toContain(basename(wsB)); // 活体根 B——修前红：此位呈 A 短名
-    expect(panel).not.toContain(basename(wsA)); // 修前双证：回退根 A 亦在场
+    expect(panel).toMatch(/工作区:\s+\S+/); // 行在场（值列非空）——R87 排版 `工作区:   值`
+    // R87 起工作区行呈全路径且不截断（长路径按词折多视觉行——pty 帧内行间无分隔符，
+    // 故按目录名前缀匹配：tmpdir 家外路径不 ~ 相对化）
+    expect(panel).toMatch(new RegExp(`entry-status-anchor-wsB-`)); // 活体根 B——修前红：此位呈 A 短名
+    expect(panel).not.toMatch(new RegExp(`entry-status-anchor-wsA-`)); // 修前双证：回退根 A 亦在场
     io.send('q'); // q text 轨收副屏
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });
 
-  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow 零残留——防
-  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）
-  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零残留 + focusedWorkspaceRoot 单点收编', () => {
+  // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow **不得供工作区根**——防
+  // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）。R87 起会话题／派生自
+  // 两行合法读 sessions 行（title/origin/parentId——与工作区根无关），锁面收窄为
+  // 「零 workspaceRoot 读」
+  it('/status 工作区根单源词法锁：openStatusPanel 作用域库读零供工作区根 + focusedWorkspaceRoot 单点收编', () => {
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     const start = source.indexOf('const openStatusPanel');
     const end = source.indexOf('const openDebugPanel');
     expect(start).toBeGreaterThan(-1); // 切片锚在位（函数改名/搬位即红——锁面自检）
     const body = source.slice(start, end);
-    expect(body.split('getSessionRow').length - 1).toBe(0); // 库读腿零残留
+    expect(body.split('workspaceRoot').length - 1).toBeLessThanOrEqual(body.split('focusedWorkspaceRoot').length - 1); // 库读腿零供工作区根（workspaceRoot 字样只出现在 focusedWorkspaceRoot）
     expect(body.split('focusedWorkspaceRoot()').length - 1).toBe(1); // 单源收编恰一点
   });
 });
@@ -3489,6 +3493,53 @@ describe('斜杠命令面三裁（2026-12-02 TUI 对标 Codex 批 Wave 1——R2
     await until(() => io.output.slice(mark).includes(IDLE_HINT)); // 进度闲态（门开锚——与门同账）
     io.send('/vim\r');
     await until(() => io.output.includes('模态编辑已开')); // 门开：同词即执行
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/notify-test 命令面核定（07 篇 L282 落码注 + L288 R27 映射）：本地拦截、任务门缺省 true——在飞 run 期间照可用（不入「写会话 / 触发 run 类」）；带参形用法 fail-loud 不穿透', async () => {
+    const { entry, io, release } = await rigBusy(rigDir('tui-notify-test-data-'), rigDir('tui-notify-test-ws-'));
+    // 注册面（本 rig 装配真身捕获）：localCommands 在册且无 availableDuringTask:false（R27 false 组
+    // 无此词——规范「不入任务门映射表的写会话 / 触发 run 类」）
+    const registered = commandSurfaceCapture.localCommands?.find((cmd) => cmd.name === 'notify-test');
+    expect(registered).toBeDefined();
+    expect(registered?.availableDuringTask).not.toBe(false);
+    let mark = io.output.length;
+    io.send('/notify-test\r');
+    // 回执三形之一必落屏（载波随 rig 终端环境而定——rig 零通知环境即「未能发出」形）；
+    // 门未拦 = 不出任务门错误行
+    await until(() => /测试通知(已排程|未能发出|已发出)/.test(stripAnsi(io.output.slice(mark))));
+    expect(io.output.slice(mark)).not.toContain("'/notify-test' 在任务进行中不可用");
+    // 带参形：用法 fail-loud（error 档——与 /exit 同律）、不执行、不穿透进消息
+    mark = io.output.length;
+    io.send('/notify-test now\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('/notify-test 不带参数（'));
+    release();
+    await until(() => io.output.includes(IDLE_HINT));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/notify-test 命令面：静态补全源与 /help 命令册在场（TUI 本地命令族——三源合流）', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-notify-test-help-data-'), rigDir('tui-notify-test-help-ws-'), {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    await until(() => io.output.includes(FOOTER_READY));
+    // 补全源：真装配的 localCommands 表经 commandItems（静态补全源单源）投影——/notify- 前缀含 /notify-test
+    // （弹层本体走 async 防抖——补全源在场性以纯函数面锁，/se 腿已锁弹层到源的同路）
+    const localCommands = commandSurfaceCapture.localCommands ?? [];
+    expect(localCommands.some((cmd) => cmd.name === 'notify-test')).toBe(true);
+    expect(commandItems(localCommands, 'notify-').map((item) => item.label)).toEqual(['/notify-test']);
+    // /help 命令册：整册一屏可见（终端拉高——/delete 腿同形 120 行）——/notify-test 在列
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    const mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    expect(stripAnsi(io.output.slice(mark))).toContain('/notify-test');
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
     expect(await entry).toBe(0);
   });

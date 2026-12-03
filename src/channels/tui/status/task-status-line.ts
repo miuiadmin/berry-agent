@@ -3,35 +3,53 @@
  * V-4 底栏重做批笔 2 件 12 翻档——注⑪⑦）。
  *
  * 忙态在场、闲态离场（零高度缺席——measure 随态归零，闲态不占固定区预算）。
- * 四态编舞（驱动事件面 = backend applyFocusedEvent，本件零事件知识）：
+ * 五态编舞（驱动事件面 = backend applyFocusedEvent，本件零事件知识）：
  * - ① working 正在对话中：活动指示 + 工具段 `⚙ 名 …` 优先（无工具显「正在对话中」）；
  * - ② 细分双态（注⑪⑦——streaming 拆分，message_update 尾块分诊零新事件型）：
  *   thinking 思考中（message_start 起跑缺省 + thinking 尾块维持；活头在场替位
  *   ——末思考块最新摘要行〔R29/spec-97〕、缺席兜底现词面，挖掘 31 轮 [2]）/
  *   generating 生成中（text 尾块词面迁移一次）；message_end 归态①；
- * - ③ retrying 重试中：指示不停 + 「重试中 第 n/N 次 · Ns 后」整段 dim——
+ * - ③ retrying 重试中：指示不停 + `⚠ <原因> · 重试中 第 n/N 次 · Ns 后`——
+ *   R81 携因形（2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271 批注）：
+ *   ⚠ 与原因段 dim、原因缺席兜底现行形；让位律 = 原因段保真、倒计时段先让。
  *   倒计时消费端本地钟渲染（04 §2 绝对时刻律：事件只携 nextAt 绝对时刻）；
- * - ④ error 错误终态：红 ✗（agent_end(failed) 的终态揭示——retry_wait_end
- *   aborted/exhausted 翻档位；在下次 agent_start 前驻留）。
+ * - ④ error 错误终态：红 ✗ 恒 bold（status 单源工厂 Failure 档——R82「status
+ *   消费位恒 bold」；agent_end(failed) 的终态揭示——retry_wait_end
+ *   aborted/exhausted 翻档位；在下次 agent_start 前驻留）；
+ * - ⑤ compacting 压缩中（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行）：
+ *   词面「正在压缩上下文」+ 详情「腾出空间以继续」，独立计时起点、闲态也可入；
+ *   守恒律——压缩在场期间态①②③不改写压缩头，终态④不被覆盖（enterError 覆盖）。
  *
  * **活动指示位**（R21——2026-12-02 TUI 对标 Codex 批 07 篇 L271 翻档：对标来源
  * tui/src/motion.rs:73-115 activity_indicator 形）：缺省 `bullet` 样式——动效开
- * + 真彩档（theme.shimmer 在场）= 微光 `•`（复用扫光混色——单字素扫光带、
+ * + 真彩档（theme.shimmer 在场）= 微光 `•`（复用通用扫光混色——单字素扫光带、
  * 相位注入钟渲染期现算）；动效开 + 非真彩 = 600ms `•` / `◦` dim 交替（段序
  * = 忙态起点起算 elapsed ÷ 600 的奇偶）；动效关 = dim `•` 静态符（禁用形
  * 既有回退）。`braille` 样式（setActivityIndicatorStyle——settings 键装配位
- * 注入）保留十帧转轮 accent 形（帧序 loading-glyph 单源、tick 推帧）。
+ * 注入）保留十帧转轮 accent 形——**帧按墙钟推导**（R77：自忙态起点 elapsed ÷
+ * 100ms 取帧，tick 只通知重绘不推帧——32ms 节拍下 100ms 帧距不变）。
  *
- * 统一格式 `文案 · 本轮 N (1m 02s · 按 ESC 取消对话)`：括号段恒 dim（注⑩
- * ——括号段内串接符 ·）；耗时
- * 整 run 口径（runStartedAt 起、重试续入不清零——供数器注入）；**本轮段**
- * 拼于括号段前（态①②——流中估值器 ⑥c 供数、message_end 真值收口；态③④
- * 无段）；**速度段退役**（注⑪⑦——taskLine 尾拼与 agent_end 尾注速段双撤，
- * 速度面归行1 笔3 speedView 消费）；ESC 提示取键位册首键单源显示。
- * 忙态文案段扫光（挖掘 35 轮 B0+B3——codex shimmer 同形）：2s 周期余弦
- * 扫光带逐字素着色，相位 = 注入钟渲染期现算（绝对时刻律同源——件内零自
- * 驱时钟维持）；真彩档基色向探测 bg 混 t×0.9 恒 bold、非真彩三档阶梯
- * （dim/无样式/bold）；受动效门辖（禁用形纯文本——B2 门）。
+ * 统一格式 `文案 · 本轮 N (1m 02s • 按 ESC 取消对话)`：括号段恒 dim（注⑩
+ * ——括号段内串接符 ·）；**本轮段亦恒 dim**（R77——只扫 header 词）；耗时
+ * 整 run 口径（runStartedAt 起、重试续入不清零——供数器注入；态⑤ 独立计时
+ * 起点另算）；ESC 提示取键位册首键单源显示。
+ *
+ * **忙态 header 扫光**（R77——Codex `summary_shimmer` 节拍翻档，算法单源
+ * status/shimmer.ts）：新头等 600ms 后每 4s 扫 1s、半宽 max(文本宽 × 0.1, 3)、
+ * alpha 0.5 + 0.5 × 强度只变亮度无 bold；相位 = 自 header 文本出现起的注入钟
+ * 现算（同文本不重置）；含 RTL／阿拉伯数字 header 整段 dim、非真彩整段静态
+ * dim（原三档阶梯退役）；受动效门辖（禁用形纯文本——态③ 例外整段 dim，注⑩
+ * 静态降存在感语义门辖外保留）。
+ *
+ * **状态详情行**（R78——Codex `status_indicator_widget.rs:47-48, :135-153,
+ * :190-214, :262-267`）：header 行下可选详情行——`  └ ` dim 首行 + 4 空格 dim
+ * 续行、按词折、帽 3 行末行 `…`、空详情零占行；供数 = 思考流式摘要活头之外
+ * 的后续句（splitThinkingSummary——L351 对端）与工具末行输出（进度面板已为
+ * 该工具建行时 backend 跳过）；行尾通用内联消息位 `(…) · {msg}` dim（装不下
+ * 整段时转 `  └ ` 另起一行——对标 hook_overflow 同律）。量高随行数
+ * （measure = 1 + 详情行数）——固定区布局须按 measure 给行（只给 1 行时
+ * render 只写 header 行，不越 region）。
+ *
  * 供数器（elapsed/turnTokens/interruptHint/now）全注入——本件零装配知识，测试
  * 确定性前提（件内零自驱时钟，与 StatusLine 同律）。
  *
@@ -43,26 +61,19 @@
  * 文本尾窗写出行数 > 0〔思考标签行不计〕）；恢复 = message_end 摘槽后「回合
  * 仍运行」（本消息 content 携 tool_call 块 ∨ 排队非空 → endStream(true) 立即
  * 恢复态①；否则 endStream(false) 挂「待恢复」位——由下一事件分诊：tool_execution
- *_start〔setTool 非空〕/ 下一 message_start〔enterThinking〕/ retry_wait_start /
+ * *_start〔setTool 非空〕/ 下一 message_start〔enterThinking〕/ retry_wait_start /
  * agent_end failed〔backend 清隐藏位〕各自恢复）；enterWorking／enterThinking／
  * enterGenerating／enterRetry／enterError／goIdle 连清隐藏位（retry_wait_start
  * 与 failed 期强制可见）。隐藏期「本轮 N」实时读数临时挪 footer 行 1 尾注位
  * （R01 footerItems 增条目 streamingTurnUsage——StatusLine 承载，不新增行）。
  */
-import type { CellBuffer, CellStyle, Region, Renderable, RgbChannels } from '../../engine/index.js';
-import {
-  DIM_STYLE,
-  colorRgbOf,
-  ellipsize,
-  graphemeWidth,
-  splitGraphemes,
-  stringWidth,
-  tabStopAdvance,
-} from '../../engine/index.js';
+import type { CellBuffer, CellStyle, Region, Renderable } from '../../engine/index.js';
+import { DIM_STYLE, ellipsize, stringWidth, wrapText } from '../../engine/index.js';
 import { formatElapsedCompact, joinSegments } from '../../../contracts/index.js';
-import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
+import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { HEAD_MARKS } from '../panels/panel-chrome.js';
-import { LOADING_FRAMES } from './loading-glyph.js';
+import { LOADING_FRAME_MS, LOADING_FRAMES } from './loading-glyph.js';
+import { shimmerIntensity, shimmerStyleAt, writeSummaryShimmer, type ShimmerBlend } from './shimmer.js';
 
 /**
  * 活动指示样式值域（R21）：bullet = 缺省活动指示形；braille = 可选转轮（settings
@@ -77,31 +88,51 @@ export type ActivityIndicatorStyle = (typeof ACTIVITY_INDICATOR_VALUES)[number];
 /** 非真彩档闪烁段长（ms——对标来源 motion.rs:112 `(elapsed / 600) % 2`） */
 const ACTIVITY_BLINK_MS = 600;
 
-/** 扫光带参数（挖掘 35 轮 B0+B3——codex shimmer.rs 同形：2s 周期、半带宽
- * 5 列、两侧 padding 10 列——带自文案左侧入场至右侧离场匀速扫过） */
-const SHIMMER_PERIOD_MS = 2_000;
-const SHIMMER_HALF_WIDTH = 5;
-const SHIMMER_PADDING = 10;
-/** 真彩档混色强度帽（codex 同形 0.9——带心字素也保留 10% 基色，不整字没入底色） */
-const SHIMMER_STRENGTH = 0.9;
+/** 详情行帽（对标来源 status_indicator_widget.rs:47 STATUS_DETAILS_DEFAULT_MAX_LINES = 3） */
+export const STATUS_DETAILS_MAX_LINES = 3;
+/** 详情行首行转折前缀（R28 折叠预览 EXEC_WINDOW_PREFIX 同形——与续行槽同 4 列对齐） */
+export const STATUS_DETAILS_PREFIX_FIRST = '  └ ';
+/** 详情行续行槽（4 空格 dim） */
+export const STATUS_DETAILS_PREFIX_REST = '    ';
 
-/** bold 样式（阶梯档带内 ≥0.6 位——engine 只出 DIM/EMPTY，本件自持单源） */
-const BOLD_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
+/** 态⑤ 压缩中词面（R79——对标来源 chatwidget/compaction.rs:7 COMPACTION_HEADER 同位） */
+export const COMPACTION_HEADER = '正在压缩上下文';
+/** 态⑤ 压缩中详情（对标来源 compaction.rs:8 COMPACTION_DETAILS 同位） */
+export const COMPACTION_DETAILS = '腾出空间以继续';
+
+/** 态③ 携因头符（九符闭集 ⚠ 位——与 notify warn 档同符；态④「⚠ dim 进状态行」自 R81 由此兑现） */
+const RETRY_WARN_MARK = '⚠';
+
+/** 句读切分（活头 = 首句、后续句入详情行）：CJK 句末符即切；ASCII 句末符须后随空白或行尾 */
+const SENTENCE_END_RE = /[。！？]|[.!?](?=\s|$)/g;
 
 /**
- * 扫光强度（0..1）：文案段内列位的余弦带——带心 1、带缘 0、带外 0。相位
- * 基准 = 注入钟（pos 随 nowMs 推进、周期环绕）。纯函数导出（测试单源锁形）。
+ * 思考流式摘要拆分（R78——L351「活头之外的后续句入任务状态行详情行」对端）：
+ * 首句为活头（header），其后的后续句归详情（details；无后续句 null）。ASCII
+ * 句点避坑两形：单字母缩写（`e.g.`）与列表序号（`1. Do`）不切——句点前为
+ * 单字母／数字且再前为行首或空白时续扫。输入须已单行化（backend singleLineHeader）。
  */
-export function shimmerIntensity(col: number, textCols: number, nowMs: number): number {
-  const span = textCols + SHIMMER_PADDING * 2;
-  const pos = ((nowMs % SHIMMER_PERIOD_MS) / SHIMMER_PERIOD_MS) * span;
-  const dist = Math.abs(col + SHIMMER_PADDING - pos);
-  if (dist > SHIMMER_HALF_WIDTH) return 0;
-  return 0.5 * (1 + Math.cos((Math.PI * dist) / SHIMMER_HALF_WIDTH));
+export function splitThinkingSummary(line: string): { readonly header: string; readonly details: string | null } {
+  const text = line.trim();
+  if (text === '') return { header: '', details: null };
+  SENTENCE_END_RE.lastIndex = 0;
+  for (let match = SENTENCE_END_RE.exec(text); match !== null; match = SENTENCE_END_RE.exec(text)) {
+    const at = match.index;
+    if (match[0] === '.') {
+      const prev = at > 0 ? text[at - 1]! : '';
+      const before = at > 1 ? text[at - 2]! : ' ';
+      // 缩写（e.g. / i.e.）与序号（1. / 2.）形不切——句点前为单字母/数字且其前为空白、行首或另一句点
+      if ((/[a-z]/i.test(prev) || /[0-9]/.test(prev)) && (before === ' ' || before === '.')) continue;
+    }
+    const header = text.slice(0, at + match[0].length).trimEnd();
+    const details = text.slice(at + match[0].length).trim();
+    return { header, details: details === '' ? null : details };
+  }
+  return { header: text, details: null };
 }
 
-/** 任务行态 + 离场态（idle = 零高度缺席；注⑪⑦：streaming 拆 thinking/generating 双态） */
-export type TaskLineState = 'idle' | 'working' | 'thinking' | 'generating' | 'retrying' | 'error';
+/** 任务行态 + 离场态（idle = 零高度缺席；注⑪⑦：streaming 拆 thinking/generating 双态；R79：第五态 compacting） */
+export type TaskLineState = 'idle' | 'working' | 'thinking' | 'generating' | 'retrying' | 'error' | 'compacting';
 
 /** 供数器注入面（backend 装配位——本件零装配知识） */
 export interface TaskStatusProviders {
@@ -115,7 +146,25 @@ export interface TaskStatusProviders {
   readonly now: () => number;
 }
 
-/** 任务状态行（量高随态：忙态/终态 1 行、闲态 0 行——零高度缺席律） */
+/** header 行分段（layout 产物——写出位按段样式落格） */
+interface HeaderLayout {
+  /** dim 前导段（态③ 携因形 `⚠ 原因 · `；其余态 ''；整段截断形 ''） */
+  readonly leading: string;
+  /** header 词（summary_shimmer 扫描范围；超宽截断形含前导整段 ellipsize 产物） */
+  readonly header: string;
+  /** dim 尾段（态③ 倒计时 ` · Ns 后` / 态①② 本轮段 ` · 本轮 N`；让位后 ''） */
+  readonly trailer: string;
+  /** dim 括号段（含前导空格；让位后 ''） */
+  readonly paren: string;
+  /** 内联消息同行段（` · msg` dim；装不下转 overflowLine） */
+  readonly inline: string;
+  /** 内联消息装不下时另起的一行正文（不含前缀；null = 无） */
+  readonly overflowLine: string | null;
+  /** 详情行（已按词折 + 帽 3 行末行 …；不含前缀） */
+  readonly details: readonly string[];
+}
+
+/** 任务状态行（量高随态：忙态/终态 header 1 行 + 可选详情行、闲态 0 行——零高度缺席律） */
 export class TaskStatusLine implements Renderable {
   /** 状态变更通知（装配层接重绘请求） */
   onChange?: () => void;
@@ -125,32 +174,50 @@ export class TaskStatusLine implements Renderable {
   /** 态② 思考活状态头（message_update 末思考块最新摘要行——backend 派生注入；
    * null = 缺席兜底「思考中」——挖掘 31 轮 [2] 词面律） */
   private thinkingHeader: string | null = null;
+  /** 详情行文本（R78——思考后续句 / 工具末行输出 / 态⑤ 固定详情；null = 零占行） */
+  private detailsText: string | null = null;
+  /** 行尾内联消息（R78 通用供数位——`(…) · msg` dim；null = 缺席） */
+  private inlineMessage: string | null = null;
   /** 重试窗参数（态③——nextAt 绝对时刻，倒计时渲染期现算） */
   private retryAttempt = 0;
   private retryMaxAttempts = 0;
   private retryNextAt = 0;
-  /** braille 样式转轮帧位（indicatorStyle='braille' 时 tick 推进；bullet 样式零推） */
-  private frameIndex = 0;
+  /** 态③ 失败原因（R81 携因——backend 已消毒单行化；null = 缺席兜底现行形） */
+  private retryReason: string | null = null;
   /**
-   * 忙态起点（R21——非真彩档闪烁段序与微光相位的 elapsed 基准；fresh agent_start
-   * 置位、retry 续入不清〔整 run 口径〕、goIdle/enterError 清）
+   * 忙态起点（R21——非真彩档闪烁段序 / 微光相位 / braille 帧位的 elapsed 基准；
+   * fresh agent_start 置位、retry 续入不清〔整 run 口径〕、goIdle/enterError 清）
    */
   private busySinceMs: number | null = null;
+  /**
+   * header 起点与身份（R77——summary_shimmer 相位基准 = 自 header 文本出现起；
+   * 同文本不重置——身份键随 header 词变化才重钉；态③ 倒计时数字不入键）
+   */
+  private headerSinceMs: number | null = null;
+  private headerKey: string | null = null;
+  /** 态⑤ 压缩起点（R79 独立计时——括号段耗时自此起算） */
+  private compactionSinceMs: number | null = null;
   /** 活动指示样式（R21：缺省 bullet；braille = settings 键装配位注入的可选转轮） */
   private indicatorStyle: ActivityIndicatorStyle = 'bullet';
   /** 态④ 失败原因（失败直呈律 V-0 注②——同句携因；null = 无因裸形） */
   private errorReason: string | null = null;
   /** 转轮样式（braille 样式 accent 派生——主题单源，setTheme 重建） */
   private spinnerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
-  /** 错误终态样式（error 语义键） */
-  private errorStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.error });
-  /** 扫光混色对（theme.shimmer 定值——setTheme 重建；undefined = 非真彩档/
-   * 基色不可知，走三档阶梯回退〔挖掘 35 轮 B0+B3〕） */
-  private shimmerBlend: { base: RgbChannels; highlight: RgbChannels } | undefined = DEFAULT_THEME.shimmer;
-  /** dim 样式（态③ 文案与括号段——注⑩：engine 正典单源） */
+  /**
+   * 错误终态样式（态④ `✗ 失败 · 原因` 整行）：status 单源工厂 Failure 档（R82——
+   * 07 篇 L196 符号册 ✗ 词条「件 12 态④」+ L207「status 消费位恒 bold」；主题 ×
+   * 状态合流批迁入——修前 error 前景无 bold）。态③ ⚠ 与原因段维持 dim（L271 态③
+   * 着色句 R82 加注「可按警告语义着位」为许可非律——本批不改色，详合流批回执）。
+   */
+  private errorStyle: Readonly<CellStyle> = statusStyle('failure', DEFAULT_THEME);
+  /** 通用扫光混色对（theme.shimmer 定值——供 bullet 活动指示使用，非真彩档退 600ms 交替） */
+  private shimmerBlend: ShimmerBlend | undefined = DEFAULT_THEME.shimmer;
+  /** 忙态 header 词 summary_shimmer 混色对（theme.summaryShimmer——真彩 ∧ 前景/探测底双齐才定值，否则整段退静态 dim） */
+  private summaryShimmerBlend: ShimmerBlend | undefined = DEFAULT_THEME.summaryShimmer;
+  /** dim 样式（态③ 携因段与括号段——注⑩：engine 正典单源） */
   private readonly dimStyle: Readonly<CellStyle> = DIM_STYLE;
   /** 动效门（挖掘 35 轮 B2+B4——false = 禁用形：转轮退 • dim 静态符 + tick
-   * 零推帧零通知〔07 §4.1 呈现面动效门控〕；backend 装配单源注入，缺省 true） */
+   * 零通知〔07 §4.1 呈现面动效门控〕；backend 装配单源注入，缺省 true） */
   private animationsEnabled = true;
   /**
    * 流式尾在场隐藏位（R80——07 §4.1 L219 流式尾在场隐藏律）：true = 量高 0 零
@@ -164,12 +231,13 @@ export class TaskStatusLine implements Renderable {
     this.providers = providers;
   }
 
-  /** 主题换装（backend injectTheme 单源路——accent/error 派生样式重建 + 扫光
+  /** 主题换装（backend injectTheme 单源路——accent / 态④ 派生样式重建 + 扫光
    * 混色对随行〔色域档/探测面换装即换扫光档〕） */
   setTheme(theme: ResolvedTheme): void {
     this.spinnerStyle = Object.freeze({ fg: theme.accent });
-    this.errorStyle = Object.freeze({ fg: theme.error });
+    this.errorStyle = statusStyle('failure', theme);
     this.shimmerBlend = theme.shimmer;
+    this.summaryShimmerBlend = theme.summaryShimmer;
   }
 
   /** 动效门控（挖掘 35 轮 B2+B4——backend 构造后早于首 render 注入；真源 =
@@ -187,9 +255,11 @@ export class TaskStatusLine implements Renderable {
     this.indicatorStyle = style;
   }
 
-  /** 量高：闲态零高度缺席、流式尾在场隐藏期零高度（R80）、其余恒 1 行 */
-  measure(_width: number): number {
-    return this.state === 'idle' || this.streamTailHidden ? 0 : 1;
+  /** 量高：闲态零高度缺席、流式尾在场隐藏期零高度（R80）、其余 header 1 行 + 内联溢出行 + 详情行（R78） */
+  measure(width: number): number {
+    if (this.state === 'idle' || this.streamTailHidden || width <= 0) return 0;
+    const layout = this.layout(width);
+    return 1 + (layout.overflowLine !== null ? 1 : 0) + layout.details.length;
   }
 
   /** 流式尾在场隐藏位观测（backend 路由层断言消费——R80） */
@@ -199,9 +269,11 @@ export class TaskStatusLine implements Renderable {
 
   /**
    * 流式尾在场隐藏位写入（R80——backend message_start／update／agent_end failed
-   * 分诊位）：同值零通知（流中逐 delta 重提——同词零重绘律）。
+   * 分诊位）：同值零通知（流中逐 delta 重提——同词零重绘律）；态⑤ 守恒——
+   * 压缩在场不改写压缩头（隐藏即改写），忽略。
    */
   setStreamTailHidden(hidden: boolean): void {
+    if (this.state === 'compacting') return;
     if (this.streamTailHidden === hidden) return;
     this.streamTailHidden = hidden;
     this.onChange?.();
@@ -210,11 +282,13 @@ export class TaskStatusLine implements Renderable {
   /**
    * 流式窗关（message_end 摘槽——R80 恢复判据）：归态①；visibleNow = 本消息
    * content 携 tool_call 块 ∨ 排队非空 → 立即恢复可见；false → 挂「待恢复」位
-   * （隐藏位不动——由下一事件分诊恢复）。
+   * （隐藏位不动——由下一事件分诊恢复）。态⑤ 守恒——压缩在场不改写。
    */
   endStream(visibleNow: boolean): void {
+    if (this.state === 'compacting') return;
     this.state = 'working';
     this.thinkingHeader = null;
+    this.detailsText = null; // 思考后续句随活头清（R78）
     if (visibleNow) this.streamTailHidden = false;
     this.onChange?.();
   }
@@ -224,23 +298,34 @@ export class TaskStatusLine implements Renderable {
     return this.state;
   }
 
-  /** 忙态观测（指示驱动闸——终态 error 与离场 idle 不推帧） */
+  /** 忙态观测（指示驱动闸——终态 error 与离场 idle 不推帧；态⑤ 压缩中亦忙） */
   get isBusy(): boolean {
     return (
-      this.state === 'working' || this.state === 'thinking' || this.state === 'generating' || this.state === 'retrying'
+      this.state === 'working' ||
+      this.state === 'thinking' ||
+      this.state === 'generating' ||
+      this.state === 'retrying' ||
+      this.state === 'compacting'
     );
   }
 
-  /** 当前转轮帧观测面（braille 样式断言帧推进用——bullet 样式恒首帧） */
+  /**
+   * 当前转轮帧观测面（braille 样式——R77 帧按墙钟推导：自忙态起点 elapsed ÷
+   * 100ms 取帧，与 tick 节拍无关；起点缺席按 elapsed 0 首帧）
+   */
   get frame(): string {
-    return LOADING_FRAMES[this.frameIndex % LOADING_FRAMES.length]!;
+    const elapsed = this.busySinceMs === null ? 0 : Math.max(0, this.providers.now() - this.busySinceMs);
+    return LOADING_FRAMES[Math.floor(elapsed / LOADING_FRAME_MS) % LOADING_FRAMES.length]!;
   }
 
   /** 态① 正在对话中（agent_start / retry_wait_end(resumed) 驱动；工具段让位律同状态行；R80 连清隐藏位） */
   enterWorking(): void {
+    if (this.state === 'compacting') return; // R79 守恒律——压缩在场不改写压缩头
     this.state = 'working';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（工具段相位无活头——态迁移连清律）
+    this.detailsText = null; // 详情行连清（R78）
+    this.retryReason = null;
     this.streamTailHidden = false;
     // 忙态起点：fresh run 置位（null → now）；retry 续入/resumed 不清（整 run 口径——闪烁段序不跳）
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
@@ -252,8 +337,11 @@ export class TaskStatusLine implements Renderable {
    * ——块界清头重建的组件半边，backend 下一 delta 重提）；R80：纯思考期状态行
    * 在场——enterThinking 连清隐藏位 */
   enterThinking(): void {
+    if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'thinking';
     this.thinkingHeader = null;
+    this.detailsText = null; // 详情行随活头重建（R78——backend 下一 delta 重提）
+    this.retryReason = null;
     this.streamTailHidden = false;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
@@ -262,19 +350,30 @@ export class TaskStatusLine implements Renderable {
   /** 态② 生成中（注⑪⑦ 细分双态之二——text 尾块词面迁移一次；message_end 归态①；
    * R80：可选 streamTailHidden 同原子置位，避免同步直出模式先出一帧「生成中」再隐藏） */
   enterGenerating(streamTailHidden?: boolean): void {
+    if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
+    this.detailsText = null; // 思考后续句随活头退场（R78）
+    this.retryReason = null;
     if (streamTailHidden !== undefined) this.streamTailHidden = streamTailHidden;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
 
-  /** 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对时刻；R80 强制可见） */
-  enterRetry(attempt: number, maxAttempts: number, nextAt: number): void {
+  /**
+   * 态③ 重试中（retry_wait_start / 切焦复原驱动——attempt 将续入序号 / nextAt 绝对
+   * 时刻；R80 强制可见）。R81 携因：reason = agent_end failed 的 errorMessage
+   * 持有档（backend 已 singleLineHeader 消毒）——在场出 `⚠ 原因 · 重试中 …`
+   * （⚠ 与原因段 dim），缺席兜底现行形；超宽经文案段 ellipsize 帽收口。
+   */
+  enterRetry(attempt: number, maxAttempts: number, nextAt: number, reason?: string): void {
+    if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'retrying';
     this.retryAttempt = attempt;
     this.retryMaxAttempts = maxAttempts;
     this.retryNextAt = nextAt;
+    this.retryReason = reason !== undefined && reason.trim() !== '' ? reason : null;
+    this.detailsText = null; // 详情行连清（R78——退避窗无详情供数）
     this.streamTailHidden = false; // 退避窗强制可见（R80）
     // 忙态起点缺席即补（Wave 1b 冷读闸甲-3：切焦往返 onRepaint 经 goIdle → enterRetry
     // 复原态③时，不补起点则 elapsed 恒 0、非真彩指示冻结在 • 不随拍推进）
@@ -284,30 +383,61 @@ export class TaskStatusLine implements Renderable {
 
   /** 态④ 错误终态（retry_wait_end aborted/exhausted 揭示——红 ✗ 驻留至下个 agent_start；
    * reason = 失败直呈律（07 §4.1 V-0 注②）同句原因——agent_end failed 的
-   * errorMessage 经持有档揭示位供入，缺席兜底裸形；R80 强制可见） */
+   * errorMessage 经持有档揭示位供入，缺席兜底裸形；R80 强制可见；R79：终态不被
+   * 压缩头覆盖——enterError 覆盖态⑤） */
   enterError(reason?: string): void {
     this.state = 'error';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（终态词面独立——不残留流中活头）
+    this.detailsText = null;
+    this.retryReason = null;
     this.streamTailHidden = false;
+    this.compactionSinceMs = null;
     this.busySinceMs = null; // 忙态起点清（终态——下一 fresh run 重钉）
+    this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
+    this.headerSinceMs = null;
     this.errorReason = reason !== undefined && reason !== '' ? reason : null;
     this.onChange?.();
   }
 
-  /** 离场（agent_end completed/aborted——零高度缺席） */
+  /** 离场（agent_end completed/aborted——零高度缺席；态⑤ 压缩收尾同路） */
   goIdle(): void {
     this.state = 'idle';
     this.toolName = null;
     this.thinkingHeader = null; // 活头连清（repaint 清账既有律——流中窗内下一 delta 重建）
+    this.detailsText = null;
+    this.retryReason = null;
     this.streamTailHidden = false;
+    this.compactionSinceMs = null;
     this.busySinceMs = null; // 忙态起点清（离场——下一 fresh run 重钉）
+    this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
+    this.headerSinceMs = null;
+    this.onChange?.();
+  }
+
+  /**
+   * 态⑤ 压缩中（R79——backend 消费 `compaction/start` 驱动）：词面「正在压缩
+   * 上下文」+ 详情「腾出空间以继续」；独立计时起点（startedAt = 事件时刻 /
+   * 缺席取注入钟——括号段耗时自此起算，闲态也可入）；守恒律——在场期间
+   * enterWorking／enterThinking／enterGenerating／enterRetry／setTool／流式隐藏位
+   * 皆不改写压缩头，终态④（enterError）覆盖。
+   */
+  enterCompacting(startedAt?: number): void {
+    this.state = 'compacting';
+    this.compactionSinceMs = startedAt ?? this.providers.now();
+    this.busySinceMs = this.compactionSinceMs; // 指示位相位起点随压缩起点（独立计时）
+    this.toolName = null;
+    this.thinkingHeader = null;
+    this.retryReason = null;
+    this.detailsText = COMPACTION_DETAILS;
+    this.streamTailHidden = false;
     this.onChange?.();
   }
 
   /** 实时工具名（tool_execution_start → name；null 清——态① 优先段；R80：非空
-   * 置入即恢复可见——「待恢复」位由工具相位分诊） */
+   * 置入即恢复可见——「待恢复」位由工具相位分诊；R79 守恒——压缩在场忽略） */
   setTool(name: string | null): void {
+    if (this.state === 'compacting') return;
     this.toolName = name;
     if (name !== null) this.streamTailHidden = false;
     this.onChange?.();
@@ -315,8 +445,9 @@ export class TaskStatusLine implements Renderable {
 
   /** 思考活状态头（message_update 末思考块最新摘要行——R29/spec-97；setTool
    * 同族注入面：backend 消毒后供入，null/空串归一缺席——同值零通知（同词零重绘
-   * 律——流中逐 delta 重提、恒头一零重绘）） */
+   * 律——流中逐 delta 重提、恒头一零重绘）；R79 守恒——压缩在场忽略） */
   setThinkingHeader(text: string | null): void {
+    if (this.state === 'compacting') return;
     const next = text !== null && text !== '' ? text : null;
     if (this.thinkingHeader === next) return;
     this.thinkingHeader = next;
@@ -324,24 +455,44 @@ export class TaskStatusLine implements Renderable {
   }
 
   /**
+   * 详情行文本（R78——供数 = 思考流式摘要活头之外的后续句 / 工具末行输出〔进度
+   * 面板已为该工具建行时 backend 不调〕；backend 已消毒单行化）：null/空白 =
+   * 零占行；同值零通知。态⑤ 守恒——压缩在场详情固定「腾出空间以继续」，外部供数忽略。
+   */
+  setDetailsText(text: string | null): void {
+    if (this.state === 'compacting') return;
+    const next = text !== null && text.trim() !== '' ? text : null;
+    if (this.detailsText === next) return;
+    this.detailsText = next;
+    this.onChange?.();
+  }
+
+  /** 行尾内联消息（R78 通用供数位——`(…) · msg` dim；装不下整段时转 `  └ ` 另起一行） */
+  setInlineMessage(message: string | null): void {
+    const next = message !== null && message.trim() !== '' ? message.trim() : null;
+    if (this.inlineMessage === next) return;
+    this.inlineMessage = next;
+    this.onChange?.();
+  }
+
+  /**
    * 推帧（装配层定时驱动——仅忙态有意义；闲态/终态零变化零通知；禁用形
    * 零推帧零通知——静止回退，态变/供数变才触重绘〔挖掘 35 轮 B2+B4〕）。
-   * braille 样式推转轮帧位；bullet 样式帧位不动、只通知重绘（微光相位与
-   * 闪烁段序渲染期按注入钟现算——R21）
+   * R77：转轮帧按墙钟推导——tick 不推帧位，只通知重绘（微光相位与闪烁段序
+   * 渲染期按注入钟现算）。
    */
   tick(): void {
     if (!this.animationsEnabled) return;
     if (!this.isBusy) return;
-    if (this.indicatorStyle === 'braille') this.frameIndex++;
-    if (this.streamTailHidden) return; // 隐藏期零重绘（R80——量高 0 帧无可见变化；转轮帧位照推）
+    if (this.streamTailHidden) return; // 隐藏期零重绘（R80——量高 0 帧无可见变化）
     this.onChange?.();
   }
 
   /**
    * 活动指示落格（R21 三形）：动效关 → dim `•` 静态；braille 样式 → 转轮帧
-   * accent；真彩档（shimmerBlend 在场）→ 微光 `•`（单字素扫光——带外基色
-   * 恒 bold、带心向探测 bg 混 t×0.9）；非真彩 → 600ms 段序偶 `•` 默认前景 /
-   * 奇 `◦` dim（elapsed 自忙态起点；起点缺席〔防御〕按 now 归 0 段）。
+   * accent（帧按墙钟推导）；真彩档（shimmerBlend 在场）→ 微光 `•`（单字素扫光
+   * ——带外基色恒 bold、带心向探测 bg 混 t×0.9）；非真彩 → 600ms 段序偶 `•`
+   * 默认前景 / 奇 `◦` dim（elapsed 自忙态起点；起点缺席〔防御〕按 now 归 0 段）。
    */
   private writeIndicator(buffer: CellBuffer, row: number, col: number): void {
     if (!this.animationsEnabled) {
@@ -354,7 +505,7 @@ export class TaskStatusLine implements Renderable {
     }
     const nowMs = this.providers.now();
     if (this.shimmerBlend !== undefined) {
-      buffer.writeText(row, col, '•', this.shimmerStyle(shimmerIntensity(0, 1, nowMs)));
+      buffer.writeText(row, col, '•', shimmerStyleAt(shimmerIntensity(0, 1, nowMs), this.shimmerBlend));
       return;
     }
     const elapsed = this.busySinceMs === null ? 0 : Math.max(0, nowMs - this.busySinceMs);
@@ -362,9 +513,142 @@ export class TaskStatusLine implements Renderable {
     else buffer.writeText(row, col, '◦', this.dimStyle);
   }
 
-  /** 落位（左起：活动指示/✗ + 文案段 + dim 括号段；文案段超宽让位截断加省略号） */
+  /** header 词（summary_shimmer 扫描范围——态③ 取「重试中 第 n/N 次」；态① 工具段优先 / ② 活头·生成中 / ⑤ 压缩中） */
+  private headerText(): string {
+    switch (this.state) {
+      case 'retrying':
+        return `重试中 第 ${this.retryAttempt}/${this.retryMaxAttempts} 次`;
+      case 'thinking':
+        return this.thinkingHeader ?? '思考中'; // 活头在场替位、缺席兜底现词面（挖掘 31 轮 [2]——不硬造）
+      case 'generating':
+        return '生成中';
+      case 'compacting':
+        return COMPACTION_HEADER;
+      default:
+        return this.toolName !== null
+          ? `${HEAD_MARKS.tool} ${this.toolName} …` // ⚙ 单源走头符表 tool 位（选型翻档只改一处）
+          : '正在对话中';
+    }
+  }
+
+  /** 态③ 倒计时段（` · Ns 后`——本地钟现算：窗尽 clamp 0s，resumed 事件随后续到达） */
+  private retryCountdownText(): string {
+    const secondsLeft = Math.max(0, Math.ceil((this.retryNextAt - this.providers.now()) / 1000));
+    return ` · ${secondsLeft}s 后`;
+  }
+
+  /** header 身份键（R77 相位基准——同文本不重置；态③ 倒计时数字不入键） */
+  private headerKeyOf(header: string): string {
+    return this.state === 'retrying' ? `retry:${this.retryAttempt}/${this.retryMaxAttempts}` : header;
+  }
+
+  /** 括号段（dim——` (1m 02s · 按 ESC 取消对话)`；两段各自缩位，双缺席无括号；态⑤ 耗时自压缩起点独立计时） */
+  private parenText(): string {
+    const raw =
+      this.state === 'compacting'
+        ? this.compactionSinceMs === null
+          ? null
+          : Math.max(0, this.providers.now() - this.compactionSinceMs)
+        : this.providers.elapsedMs();
+    const elapsed = raw === null ? '' : formatElapsedCompact(raw);
+    const hint = this.providers.interruptHint();
+    // 空段过滤 + 「 · 」串接 = joinSegments 单源语义（filter 旧形即其语义）；
+    // 双缺席 inner 为空串 → 无括号（守卫在 return 行）
+    const inner = joinSegments(elapsed, hint);
+    return inner === '' ? '' : ` (${inner})`;
+  }
+
+  /**
+   * 行布局（measure 与 render 共用——宽度分配单源）：
+   * 段序 = 前导（态③ `⚠ 原因 · ` dim）→ header 词 → 尾段（态③ 倒计时 / 态①②
+   * 本轮段 dim）→ 括号段 dim → 内联消息 dim。让位律：全段装不下时**尾段先让**
+   * （态③ 倒计时段先让——原因段保真，R81；态①② 本轮段同理），括号段装不下
+   * 整段退场（不截半括号）；仍超宽时 header 核心词保整、原因段经 ellipsize 帽
+   * 截断（再不够整段 ellipsize）。内联消息装不下同行转另起一行（对标 hook_overflow）。
+   */
+  private layout(width: number): HeaderLayout {
+    const nowMs = this.providers.now();
+    const header = this.headerText();
+    const key = this.headerKeyOf(header);
+    if (key !== this.headerKey) {
+      this.headerKey = key;
+      this.headerSinceMs = nowMs; // 新头重钉相位起点（R77——同文本不重置）
+    }
+    const withReason = this.state === 'retrying' && this.retryReason !== null;
+    const leading = withReason ? `${RETRY_WARN_MARK} ${this.retryReason} · ` : '';
+    const turnTokens = this.providers.turnTokensText();
+    const trailer =
+      this.state === 'retrying'
+        ? this.retryCountdownText()
+        : this.state === 'working' || this.state === 'thinking' || this.state === 'generating'
+          ? turnTokens === ''
+            ? ''
+            : ` · ${turnTokens}`
+          : '';
+    const paren = this.parenText();
+    const base = 2; // 活动指示 1 列 + 间隔 1 列
+    const avail = Math.max(0, width - base);
+    const total = (segments: string[]): number => segments.reduce((sum, segment) => sum + stringWidth(segment), 0);
+    const fits = (segments: string[]): boolean => total(segments) <= avail;
+    const detailLines = this.detailLines(width);
+    let leadingOut = leading;
+    let headerOut = header;
+    let trailerOut = trailer;
+    let parenOut = '';
+    if (fits([leading, header, trailer, paren])) {
+      parenOut = paren;
+    } else if (fits([leading, header, paren])) {
+      parenOut = paren;
+      trailerOut = ''; // 尾段先让（R81 让位律——态③ 倒计时段先让、原因段保真；态①② 本轮段同理）
+    } else if (fits([leading, header, trailer])) {
+      // 括号段装不下——整段退场（不截半括号），尾段保留
+    } else {
+      // 超宽：括号与尾段皆让——header 核心词保整、原因段帽截断；再不够整段 ellipsize
+      if (withReason) {
+        const fixed = total([RETRY_WARN_MARK, ' ', ' · ', header]);
+        if (fixed < avail) {
+          leadingOut = `${RETRY_WARN_MARK} ${ellipsize(this.retryReason ?? '', avail - fixed)} · `;
+        } else {
+          leadingOut = '';
+          headerOut = ellipsize(`${leading}${header}`, avail);
+        }
+      } else {
+        headerOut = ellipsize(header, avail);
+      }
+    }
+    const used = base + total([leadingOut, headerOut, trailerOut, parenOut]);
+    const inlineText = this.inlineMessage === null ? '' : ` · ${this.inlineMessage}`;
+    const inlineFits = inlineText !== '' && used + stringWidth(inlineText) <= width;
+    return {
+      leading: leadingOut,
+      header: headerOut,
+      trailer: trailerOut,
+      paren: parenOut,
+      inline: inlineFits ? inlineText : '',
+      overflowLine:
+        inlineText !== '' && !inlineFits && width > STATUS_DETAILS_PREFIX_FIRST.length
+          ? ellipsize(this.inlineMessage ?? '', width - STATUS_DETAILS_PREFIX_FIRST.length)
+          : null,
+      details: detailLines,
+    };
+  }
+
+  /** 详情行折行（R78——`  └ ` 首行 + 4 空格续行同 4 列前缀：内容宽 = 宽 − 4；帽 3 行末行 `…`） */
+  private detailLines(width: number): string[] {
+    if (this.detailsText === null) return [];
+    const contentWidth = width - STATUS_DETAILS_PREFIX_FIRST.length;
+    if (contentWidth <= 0) return [];
+    const wrapped = wrapText(this.detailsText, contentWidth, { hangingIndent: false });
+    if (wrapped.length <= STATUS_DETAILS_MAX_LINES) return wrapped;
+    const capped = wrapped.slice(0, STATUS_DETAILS_MAX_LINES);
+    const last = capped[STATUS_DETAILS_MAX_LINES - 1] ?? '';
+    capped[STATUS_DETAILS_MAX_LINES - 1] = ellipsize(`${last}…`, contentWidth);
+    return capped;
+  }
+
+  /** 落位（左起：活动指示/✗ + header 分段 + dim 尾段/括号段/内联消息 → 内联溢出行 → 详情行；只写 region 内行） */
   render(buffer: CellBuffer, region: Region): void {
-    if (this.state === 'idle' || this.streamTailHidden || region.width <= 0) return;
+    if (this.state === 'idle' || this.streamTailHidden || region.width <= 0 || region.height <= 0) return;
     if (this.state === 'error') {
       // 态④：红 ✗ 终态——无指示无括号（失败腿不写 footer 用量尾注——V-3 注⑧
       // 已退役，用量经行1 累计槽；速度段亦退役 V-4 注⑪⑦）；失败直呈律
@@ -374,94 +658,46 @@ export class TaskStatusLine implements Renderable {
       buffer.writeText(region.row, region.col, ellipsize(text, region.width), this.errorStyle);
       return;
     }
+    const layout = this.layout(region.width);
     // 活动指示位（R21 三形——见 writeIndicator）
     this.writeIndicator(buffer, region.row, region.col);
-    const text = this.statusText();
-    const paren = this.parenText();
-    // 宽度分配：转轮 1 列 + 间隔 1 列 + 文案段弹性（超宽截断加省略号）+ 括号
-    // 段保尾；括号装不下（极窄屏）整段退场——文案段独享剩余宽（不截半括号）
-    const parenWidth = paren !== '' ? stringWidth(paren) : 0;
-    const useParen = parenWidth > 0 && parenWidth + 2 <= region.width;
-    const textBudget = Math.max(0, region.width - 2 - (useParen ? parenWidth : 0));
-    const fitted = ellipsize(text, textBudget);
-    if (fitted !== '') {
-      if (this.animationsEnabled) {
-        // 忙态文案段扫光（挖掘 35 轮 B0+B3——态①②③ 同扫）：逐字素按列位
-        // 强度着色；态③ t=0 阶梯位即 dim（注⑩ 基形天然落在带外档，带过境
-        // 字素短暂升档 = 忙指示语汇统一）
-        this.writeShimmered(buffer, region.row, region.col + 2, fitted);
+    let col = region.col + 2;
+    if (layout.leading !== '') buffer.writeText(region.row, col, layout.leading, this.dimStyle);
+    col += stringWidth(layout.leading);
+    if (layout.header !== '') {
+      const elapsed = this.headerSinceMs === null ? 0 : Math.max(0, this.providers.now() - this.headerSinceMs);
+      if (this.state === 'retrying' && !this.animationsEnabled) {
+        // 门禁用形（B2）：态③ 整段 dim（注⑩ 静态降存在感语义——门辖外保留）
+        buffer.writeText(region.row, col, layout.header, this.dimStyle);
       } else {
-        // 门禁用形（B2）：扫光退场纯文本——态③ 例外保整段 dim（注⑩ 是静态
-        // 降存在感语义非动效，门辖外）
-        buffer.writeText(region.row, region.col + 2, fitted, this.state === 'retrying' ? this.dimStyle : undefined);
+        writeSummaryShimmer(
+          buffer,
+          region.row,
+          col,
+          layout.header,
+          elapsed,
+          this.animationsEnabled,
+          this.summaryShimmerBlend,
+        );
       }
     }
-    if (useParen) buffer.writeText(region.row, region.col + 2 + stringWidth(fitted), paren, this.dimStyle);
-  }
-
-  /** 忙态文案段扫光落格（B0+B3）：逐字素取列位强度单写一格（宽字素按其
-   * 起始列定位——列域扫光与显示几何同构）；相位渲染期现算（纯渲染零态变） */
-  private writeShimmered(buffer: CellBuffer, row: number, col: number, text: string): void {
-    const nowMs = this.providers.now();
-    const cols = stringWidth(text, col); // R121：行 aware 计宽（自起列 col——与落格展开同账）
-    let at = col;
-    for (const g of splitGraphemes(text)) {
-      const t = shimmerIntensity(at - col, cols, nowMs);
-      buffer.writeText(row, at, g, this.shimmerStyle(t));
-      at += g === '\t' ? tabStopAdvance(at) : graphemeWidth(g); // R121：tab 停靠位推进
+    col += stringWidth(layout.header);
+    if (layout.trailer !== '') buffer.writeText(region.row, col, layout.trailer, this.dimStyle);
+    col += stringWidth(layout.trailer);
+    if (layout.paren !== '') buffer.writeText(region.row, col, layout.paren, this.dimStyle);
+    col += stringWidth(layout.paren);
+    if (layout.inline !== '') buffer.writeText(region.row, col, layout.inline, this.dimStyle);
+    let nextRow = region.row + 1;
+    if (layout.overflowLine !== null && nextRow < region.row + region.height) {
+      buffer.writeText(nextRow, region.col, STATUS_DETAILS_PREFIX_FIRST, this.dimStyle);
+      buffer.writeText(nextRow, region.col + STATUS_DETAILS_PREFIX_FIRST.length, layout.overflowLine, this.dimStyle);
+      nextRow += 1;
     }
-  }
-
-  /**
-   * 单字素扫光样式：真彩档 = 基色向高光（探测 bg）混 t×0.9 + 恒 bold（codex
-   * blend 同向同强——带外字素也恒样式）；非真彩 = 三档阶梯（t<0.2 dim /
-   * t<0.6 无样式 / ≥0.6 bold）。
-   */
-  private shimmerStyle(t: number): Readonly<CellStyle> | undefined {
-    if (this.shimmerBlend !== undefined) {
-      const a = t * SHIMMER_STRENGTH;
-      const { base, highlight } = this.shimmerBlend;
-      return Object.freeze({
-        fg: colorRgbOf(
-          Math.round(highlight.r * a + base.r * (1 - a)),
-          Math.round(highlight.g * a + base.g * (1 - a)),
-          Math.round(highlight.b * a + base.b * (1 - a)),
-        ),
-        bold: true,
-      });
-    }
-    if (t < 0.2) return this.dimStyle;
-    if (t < 0.6) return undefined;
-    return BOLD_STYLE;
-  }
-
-  /** 文案段（态① 工具段优先/② 思考中·生成中细分/③ 重试倒计时；本轮段尾拼 ` · `——态①②） */
-  private statusText(): string {
-    if (this.state === 'retrying') {
-      // 倒计时本地钟现算（绝对时刻律）：窗尽 clamp 0s（resumed 事件随后续到达）
-      const secondsLeft = Math.max(0, Math.ceil((this.retryNextAt - this.providers.now()) / 1000));
-      return `重试中 第 ${this.retryAttempt}/${this.retryMaxAttempts} 次 · ${secondsLeft}s 后`;
-    }
-    const base =
-      this.state === 'thinking'
-        ? (this.thinkingHeader ?? '思考中') // 活头在场替位、缺席兜底现词面（挖掘 31 轮 [2]——不硬造）
-        : this.state === 'generating'
-          ? '生成中'
-          : this.toolName !== null
-            ? `${HEAD_MARKS.tool} ${this.toolName} …` // ⚙ 单源走头符表 tool 位（选型翻档只改一处）
-            : '正在对话中';
-    const turnTokens = this.providers.turnTokensText();
-    return turnTokens === '' ? base : `${base} · ${turnTokens}`;
-  }
-
-  /** 括号段（dim——` (1m 02s · 按 ESC 取消对话)`；两段各自缩位，双缺席无括号） */
-  private parenText(): string {
-    const elapsedMs = this.providers.elapsedMs();
-    const elapsed = elapsedMs === null ? '' : formatElapsedCompact(elapsedMs);
-    const hint = this.providers.interruptHint();
-    // 空段过滤 + 「 · 」串接 = joinSegments 单源语义（filter 旧形即其语义）；
-    // 双缺席 inner 为空串 → 无括号（守卫在 return 行）
-    const inner = joinSegments(elapsed, hint);
-    return inner === '' ? '' : ` (${inner})`;
+    layout.details.forEach((line, index) => {
+      if (nextRow + index >= region.row + region.height) return;
+      const prefix = index === 0 ? STATUS_DETAILS_PREFIX_FIRST : STATUS_DETAILS_PREFIX_REST;
+      buffer.writeText(nextRow + index, region.col, prefix, this.dimStyle);
+      buffer.writeText(nextRow + index, region.col + prefix.length, line, this.dimStyle);
+    });
   }
 }

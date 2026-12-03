@@ -6,8 +6,8 @@
  * setStatus last-writer-wins / setTheme 派生重建 / onChange 通知面。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CellGrid } from '../../engine/index.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
+import { CellGrid, colorRgb } from '../../engine/index.js';
+import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { StatusLine, type FooterSegments } from './status-line.js';
 
 /** 读回一行（未写格按空格、trimEnd） */
@@ -327,6 +327,29 @@ describe('StatusLine goal 态词（件 G）', () => {
     const calm = new StatusLine();
     calm.setFooter(seg({ instruments: () => [], goalState: () => ({ word: '目标运行中', attention: false }) }));
     expect(renderStack(calm, 40).getCell(1, 0)?.style?.fg).toBe(DEFAULT_THEME.secondary);
+  });
+
+  it('【主题 × 状态合流批修前红】footer danger 与 goal 暂停相走 status 单源工厂 Failure 档：error 键 + 恒 bold（07 篇 L196 R72 ②「status 消费位（…footer danger、goal 暂停相）取终端 ANSI 色板位 2／1 且恒 bold」）；非警示槽无 bold；自定义板 error 覆写随行', () => {
+    // 修前：dangerStyle = `{ fg: error }` 无 bold——本锁红
+    const line = new StatusLine();
+    line.setFooter(seg({ env: () => [] }));
+    expect(renderStack(line, 40).getCell(0, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    expect(renderStack(line, 40).getCell(0, 7)?.style).toEqual({ fg: DEFAULT_THEME.secondary }); // 思考槽无 bold
+    const custom = resolveTheme(overlayBoard(DARK_PALETTE, { error: { r: 4, g: 5, b: 6 } }), 'truecolor');
+    line.setTheme(custom);
+    expect(renderStack(line, 40).getCell(0, 0)?.style).toEqual({ fg: colorRgb('#040506'), bold: true });
+    // goal 暂停相首槽（行2）同一 dangerStyle（含自定义板 error 覆写随行）
+    const goal = new StatusLine();
+    goal.setFooter(
+      seg({ instruments: () => [], goalState: () => ({ word: '目标暂停 · 预算到上限', attention: true }) }),
+    );
+    expect(renderStack(goal, 40).getCell(1, 0)?.style).toEqual({ fg: DEFAULT_THEME.error, bold: true });
+    goal.setTheme(custom);
+    expect(renderStack(goal, 40).getCell(1, 0)?.style).toEqual({ fg: colorRgb('#040506'), bold: true });
+    // 非 danger 档：模式槽归 secondary、无 bold（bold 只随警示样式）
+    const safe = new StatusLine();
+    safe.setFooter(seg({ modeDanger: false, env: () => [] }));
+    expect(renderStack(safe, 40).getCell(0, 0)?.style).toEqual({ fg: DEFAULT_THEME.secondary });
   });
 
   it('measure 计入——goal 词在场行2 高 2（环境槽全空仍承载）', () => {

@@ -112,7 +112,7 @@ export { readGitHead, gitHeadCompactLabel } from './tui/status/footer.js';
 export type { GitHeadInfo } from './tui/status/footer.js';
 // 工作区路径 ~ 相对化呈现形（挖掘 44 轮件 C）：tui-entry /status 装配位
 // openStatusPanel 现算注入——readGitHead「本面随真实件外消费扩」先例同律
-export { homeRelativePath } from './tui/panels/status-viewer.js';
+export { homeRelativePath, permissionsValue } from './tui/panels/status-viewer.js';
 // ⎇ 槽统计腿真身工厂（挖掘 39 轮件 II——host 装配注入；纯函数族测试直测不经此）
 export { createDefaultGitQuery } from './tui/status/branch-stats.js';
 // 原生剪贴板腿真身工厂（挖掘 40 轮件 A——host 装配注入；计划纯函数/桩面测试直测不经此）
@@ -136,6 +136,9 @@ export { isValidCustomThemeName, listCustomThemeNames, loadCustomThemeColors } f
 // host settings-store 读侧校验 + tui-entry 装配铸集两消费位）
 export type { NotifyTrigger } from './tui/index.js';
 export { NOTIFY_TRIGGER_VALUES } from './tui/index.js';
+// 通知时机条件（R73——settings notifyCondition 键值域单源：读侧校验 + tui-entry 装配）
+export type { NotifyCondition } from './tui/index.js';
+export { NOTIFY_CONDITION_VALUES } from './tui/index.js';
 // 活动指示样式（R21——settings 第九键 activityIndicator 值域单源：读侧校验 +
 // tui-entry 装配两消费位）
 export type { ActivityIndicatorStyle } from './tui/index.js';

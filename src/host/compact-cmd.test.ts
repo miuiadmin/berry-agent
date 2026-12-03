@@ -3,7 +3,7 @@
  * 会话解析序 + busy 执法 + 事实件补读；B2R——完成尾强制重画腿；程序常量
  * 非 AI 文本，逐字断言即锁）。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SessionEvent } from '../contracts/index.js';
 import type { ManualOutcome } from '../compaction/index.js';
 import type { SessionLog } from '../session/index.js';
@@ -29,6 +29,16 @@ describe('compactOutcomeText 回执五档', () => {
   it('compacted 数字缺席防御形：无数字句仍成立', () => {
     expect(compactOutcomeText('compacted')).toBe('✓ 已压缩：早期对话已整理为摘要');
     expect(compactOutcomeText('compacted', {})).toBe('✓ 已压缩：早期对话已整理为摘要');
+  });
+
+  it('【R79 修前红】compacted 携耗时：成功回执带时长段「· {耗时}」（formatElapsedRecap 秒不补零形）；缺席维持原句', () => {
+    expect(compactOutcomeText('compacted', { occludedMessages: 12, elapsedMs: 8_000 })).toBe(
+      '✓ 已压缩：12 条早期对话已整理为摘要 · 8s',
+    );
+    expect(compactOutcomeText('compacted', { elapsedMs: 65_000 })).toBe('✓ 已压缩：早期对话已整理为摘要 · 1m 5s');
+    expect(compactOutcomeText('compacted', { occludedMessages: 12 })).toBe('✓ 已压缩：12 条早期对话已整理为摘要');
+    // 其余档不携时长（维持 07 B2 定形注一字不差）
+    expect(compactOutcomeText('failed', { error: 'x', elapsedMs: 8_000 })).toBe('压缩失败：x。稍后可重试 /compact');
   });
 
   it('nothing 薄会话档', () => {
@@ -147,16 +157,18 @@ describe('runCompactCommand 命令腿', () => {
     expect(calls).toEqual([{}]); // 修前红锚：曾携 { busy: false }
   });
 
-  it('compacted 补读防御腿：替身日志无 end 事件 → 无数字形回执仍成立', async () => {
+  it('compacted 补读防御腿：替身日志无 end 事件 → 无数字形回执仍成立（R79 起携耗时段）', async () => {
     const { deps } = rigDeps({ outcome: 'compacted' });
     const out = await runCompactCommand([], 'sess-aaaaaaaaaa', deps);
-    expect(out).toEqual({ ok: true, text: '✓ 已压缩：早期对话已整理为摘要' });
+    expect(out.ok).toBe(true);
+    expect(out.text).toMatch(/^✓ 已压缩：早期对话已整理为摘要 · (?:<1s|\d+s)$/); // 修前红：原句无时长段
   });
 
   it('指引尾参全文 join 复原（引号形空格无损）+ 命令腿恒立即形（R27 让位——不携 busy：TUI 任务门先行，2026-12-02 TUI 对标 Codex 批）', async () => {
     const { deps, calls } = rigDeps({ outcome: 'compacted' });
     const out = await runCompactCommand(['侧重', '文件路径与', '错误码'], 'sess-aaaaaaaaaa', deps);
-    expect(out).toEqual({ ok: true, text: '✓ 已压缩：早期对话已整理为摘要' });
+    expect(out.ok).toBe(true);
+    expect(out.text.startsWith('✓ 已压缩：早期对话已整理为摘要 · ')).toBe(true); // R79 起携耗时段
     expect(calls).toEqual([{ instructions: '侧重 文件路径与 错误码' }]); // 修前红锚：曾携 busy: true 走排队档
   });
 
@@ -203,6 +215,30 @@ describe('runCompactCommand 完成尾强制重画腿', () => {
   it('repaint 缺席不炸（可选注入——装配缺席形保既有消费零改）', async () => {
     const { deps } = rigDeps({ outcome: 'compacted' }); // 未注入 repaint
     const out = await runCompactCommand([], 'sess-aaaaaaaaaa', deps);
-    expect(out).toEqual({ ok: true, text: '✓ 已压缩：早期对话已整理为摘要' });
+    expect(out.ok).toBe(true);
+    expect(out.text.startsWith('✓ 已压缩：早期对话已整理为摘要 · ')).toBe(true); // R79 起携耗时段
+  });
+
+  it('【R79】命令腿耗时 = compactNow 墙钟差（Date.now 钉形——8s → 回执「· 8s」）', async () => {
+    let t = 1_000_000;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    try {
+      const { deps } = rigDeps({ outcome: 'compacted' });
+      const log = {
+        events: () => [endEvent(1, { reason: 'completed', occludedMessages: 2 })],
+      } as unknown as SessionLog;
+      const slowDeps: CompactCommandDeps = {
+        ...deps,
+        logOf: () => log,
+        compactNow: async () => {
+          t += 8_000; // 压缩期间墙钟推进 8s
+          return 'compacted';
+        },
+      };
+      const out = await runCompactCommand([], 'sess-aaaaaaaaaa', slowDeps);
+      expect(out.text).toBe('✓ 已压缩：2 条早期对话已整理为摘要 · 8s');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

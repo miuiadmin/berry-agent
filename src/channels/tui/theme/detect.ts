@@ -8,10 +8,13 @@
  * - **OSC 10 / 11 应答解析**：`10;rgb:RRRR/GGGG/BBBB`（前景色——shimmer 族基色
  *   消费）与 `11;rgb:RRRR/GGGG/BBBB`（背景色——每通道 1-4 位十六进制——
  *   xterm/iTerm2/kitty 主流形）共用解析体，通道值按位宽归一到 0-255；
- * - **明暗裁定**：WCAG 相对亮度 < 0.5 = 暗底（R2「亮度判据〔YIQ 或同族〕」
- *   ——同族取 WCAG 感知线性化；探测编舞与超时降 dark 归 backend 件）。
+ * - **明暗裁定**：黑／白两相对比比高者定亮暗（2026-12-03 TUI 对标 Codex 批 3c
+ *   规范先行 R82——07 篇 L207 批注「isDarkBackground 落码改以黑／白两相对比比高者
+ *   定亮暗」；原「WCAG 相对亮度 < 0.5」阈值判据自此退役）。探测编舞与超时降 dark
+ *   归 backend 件。
  */
-import { relativeLuminance, type RgbChannels } from '../../engine/index.js';
+import type { RgbChannels } from '../../engine/index.js';
+import { contrastRatio } from './contrast.js';
 import { builtinPalette, type BuiltinPalette } from './palette.js';
 
 /** 色域探测入参（宿主 env 的两键投影——确定性测试的注入面） */
@@ -64,9 +67,19 @@ export function parseOsc11Reply(data: string): RgbChannels | null {
   return parseOscColorReply(data, OSC11_RE);
 }
 
-/** 明暗裁定：相对亮度 < 0.5 = 暗底（阈值惯例值——R2 亮度判据定明暗） */
+/** 对比端点：黑 */
+const BLACK: RgbChannels = Object.freeze({ r: 0, g: 0, b: 0 });
+/** 对比端点：白 */
+const WHITE: RgbChannels = Object.freeze({ r: 255, g: 255, b: 255 });
+
+/**
+ * 明暗裁定：黑／白两相对比比高者定亮暗（R82——07 篇 L207 批 3c 批注）——白端对
+ * 底色的对比更高 = 暗底（白字更可读），黑端更高 = 亮底；等对比（相对亮度 ≈ 0.179
+ * 的中性灰）判亮。与原「相对亮度 < 0.5」阈值的分档差：中暗灰底（亮度 0.18-0.5）
+ * 自此判亮。
+ */
 export function isDarkBackground(bg: RgbChannels): boolean {
-  return relativeLuminance(bg) < 0.5;
+  return contrastRatio(bg, WHITE) > contrastRatio(bg, BLACK);
 }
 
 /** 背景色 → 板（明暗裁定单源——auto 档与 probe 回执路共用） */

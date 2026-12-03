@@ -155,6 +155,30 @@ describe('loadCustomThemeColors（四色形 + 坏文件处置律）', () => {
     writeTheme(dir, 'blank', '{}');
     expect(loadCustomThemeColors(dir, 'blank')).toEqual({});
   });
+  it('R82／R83 三键入册照载（修前红：warning / historyPromptBg / userMessageText 为未知键点名忽略）——合成板解析三档行为', () => {
+    const dir = tmpDataDir('theme-r83-');
+    writeTheme(
+      dir,
+      'hist',
+      JSON.stringify({ historyPromptBg: '#101820', userMessageText: 255, warning: { rgb: '#c4a767', ansi16: 3 } }),
+    );
+    const { warnings, warn } = captureWarn();
+    const colors = loadCustomThemeColors(dir, 'hist', { warn });
+    expect(warnings).toEqual([]); // 无未知键警告
+    expect(colors).toEqual({
+      historyPromptBg: rgbChannels(colorRgb('#101820')),
+      userMessageText: color256(255),
+      warning: { rgb: rgbChannels(colorRgb('#c4a767')), ansi16: ansiColor(3) },
+    });
+    // 合成板：历史带显式值优先（探测在场亦不覆写）、回退前景板值优先、warning 16 档覆写位
+    const board = overlayBoard(DARK_PALETTE, colors!);
+    const tc = resolveTheme(board, 'truecolor', { r: 18, g: 20, b: 30 });
+    expect(tc.historyPromptBg).toEqual(colorRgb('#101820'));
+    expect(tc.userMessageText).toEqual(color256(255));
+    expect(tc.warning).toEqual(colorRgb('#c4a767'));
+    expect(resolveTheme(board, '16').warning).toEqual(ansiColor(3));
+    expect(resolveTheme(board, '256').historyPromptBg).toEqual(color256(233)); // (16,24,32) → 灰阶 18
+  });
 });
 
 describe('overlayBoard（缺键回退合成单源）', () => {

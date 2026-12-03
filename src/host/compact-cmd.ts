@@ -21,7 +21,7 @@
  * 只剩服务层自排队形（compactNow options.busy 的其他调用方与排队兑现告知腿），回执单源不动。
  */
 import type { SessionEvent } from '../contracts/index.js';
-import { BaseError } from '../contracts/index.js';
+import { BaseError, formatElapsedRecap } from '../contracts/index.js';
 import type { ManualCompactOptions, ManualOutcome } from '../compaction/index.js';
 import type { SessionLog } from '../session/index.js';
 
@@ -39,6 +39,12 @@ export interface CompactReceiptFacts {
   readonly occludedMessages?: number;
   /** 失败原因句原文（'failed' 档三段式中段；缺席 = 兜底原因） */
   readonly error?: string;
+  /**
+   * 压缩耗时毫秒（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L302 B2
+   * 定形注成功句「· {耗时}」半句）：在场即出时长段（formatElapsedRecap 秒不补零形
+   * ——任务行括号段 / 收尾行同源）；缺席 = 回执维持原句（排队兑现形事件不携时长）。
+   */
+  readonly elapsedMs?: number;
 }
 
 /** 失败原因句折叠帽（可见字符——多行错误折叠单句 + 超帽截断保头） */
@@ -69,10 +75,14 @@ function failureCauseLine(raw: string): string {
  */
 export function compactOutcomeText(outcome: ManualOutcome, facts?: CompactReceiptFacts): string {
   switch (outcome) {
-    case 'compacted':
-      return facts?.occludedMessages !== undefined
-        ? `✓ 已压缩：${facts.occludedMessages} 条早期对话已整理为摘要`
-        : '✓ 已压缩：早期对话已整理为摘要';
+    case 'compacted': {
+      const head =
+        facts?.occludedMessages !== undefined
+          ? `✓ 已压缩：${facts.occludedMessages} 条早期对话已整理为摘要`
+          : '✓ 已压缩：早期对话已整理为摘要';
+      // R79：成功回执带时长段（L302 B2 定形注——「· {耗时}」；在场才出）
+      return typeof facts?.elapsedMs === 'number' ? `${head} · ${formatElapsedRecap(facts.elapsedMs)}` : head;
+    }
     case 'nothing':
       return '本会话还很短，无需压缩——继续对话即可';
     case 'failed': {
@@ -171,13 +181,21 @@ export async function runCompactCommand(
   const joined = argv.join(' ').trim();
   // 立即形（R27 让位注——命令腿不携 busy：TUI 任务门已保证聚焦会话闲态）
   const options: ManualCompactOptions = joined !== '' ? { instructions: joined } : {};
+  // 压缩耗时（R79——成功回执「· {耗时}」半句的真源）：立即形同步等待 compactNow
+  // 结算，墙钟差即整段压缩耗时（含摘要算法段——与 durable start/end 载荷不同口径：
+  // 服务层 start 事件落在算法解析之后，事件时刻差量不到算法段）
+  const startedAt = Date.now();
   const outcome = await deps.compactNow(log, options);
+  const elapsedMs = Date.now() - startedAt;
   // 完成尾强制重画（07 B2 定形注挂账销账）：仅 'compacted' 档投影已变
   // （nothing/failed 投影未变；queued 的兑现腿在 onManualQueuedSettled 位
   // 另行触发；pending 同未变）——缺席注入不调
   if (outcome === 'compacted') deps.repaint?.(sessionId);
   // 数字/原因补读（立即形返枚举——end 载荷同笔；见 lastCompactionEndFactsOf
-  // 陈化护栏注）
+  // 陈化护栏注）；compacted 档携耗时入回执事实件
   const facts = outcome === 'compacted' || outcome === 'failed' ? lastCompactionEndFactsOf(log.events()) : undefined;
-  return { ok: outcome !== 'failed', text: compactOutcomeText(outcome, facts) };
+  return {
+    ok: outcome !== 'failed',
+    text: compactOutcomeText(outcome, outcome === 'compacted' ? { ...facts, elapsedMs } : facts),
+  };
 }

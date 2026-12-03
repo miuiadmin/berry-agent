@@ -16,8 +16,15 @@
  * 截断）、卡体 ANSI 色彩保真（挖掘 49 轮件 B）。
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
-import { DARK_PALETTE, DEFAULT_THEME, LIGHT_PALETTE, resolveTheme } from '../theme/index.js';
+import { ansiColor, colorRgb, rgbChannels, stringWidth } from '../../engine/index.js';
+import {
+  contrastRatio,
+  DARK_PALETTE,
+  DEFAULT_THEME,
+  LIGHT_PALETTE,
+  overlayBoard,
+  resolveTheme,
+} from '../theme/index.js';
 import { registerToolRenderer } from '../../renderers.js';
 import { styledLineToAnsi, type StyledLine } from '../backend/ansi-rows.js';
 import { renderBlockLines, type TranscriptBlock } from '../backend/transcript.js';
@@ -2213,5 +2220,252 @@ describe('显式解绑后的省略行提示（Wave 8 R152 ① / 07 篇 L253 落�
     const lines = renderToolCardStyledLines(absent, 60);
     const defaultKey = ACTION_CATALOG.find((d) => d.id === 'tools.toggle-expand')!.keys[0]!;
     expect(lines[4]!.plain).toBe(`    +4 行（${defaultKey} 展开）`);
+  });
+});
+
+/**
+ * 主题 × 状态合流批——消费位迁单源工厂锁（07 篇 L207 R82 批注「status 消费位恒
+ * bold，diff 增删前景无 bold」+「readableColorOn」；一位一把锁）：
+ * - statusStyle（恒 bold）位：通用卡头 ✓／✗、exec 成功标记符、exec 展开收尾符号、
+ *   补丁失败卡头、中断卡头——终端色板位 2／1 且恒 bold；自定义板显式 success /
+ *   error 覆写在消费位仍生效（既有「自定义主题显式 rgb 仍生效」律）；
+ * - diffColor（无 bold）位：diff 档段几何体增删前景读 diffAdded / diffRemoved 键
+ *   （自定义板 diff 两键覆写独立于 success / error——不串键）且无 bold 属性位；
+ * - readableColorOn 位：卡面带在场时次要行（secondary）与 error 行前景对卡面底
+ *   对比校正（不足 4.5 换可读色）；色板位原样保留。
+ */
+describe('主题 × 状态合流批：消费位迁单源工厂（statusStyle / diffColor / readableColorOn）', () => {
+  /** 自定义板：success / error 显式 rgb（与内置 ANSI 2 / 1 异值——覆写可辨） */
+  const customStatus = resolveTheme(
+    overlayBoard(DARK_PALETTE, { success: { r: 1, g: 2, b: 3 }, error: { r: 4, g: 5, b: 6 } }),
+    'truecolor',
+  );
+
+  it('statusStyle 位之一——通用卡头 ✓／✗ 符号：恒 bold + 取主题 success / error（内置 ANSI 2／1 全档；自定义板覆写在消费位生效）', () => {
+    for (const theme of [DEFAULT_THEME, resolveTheme(DARK_PALETTE, '256'), resolveTheme(LIGHT_PALETTE, 'truecolor')]) {
+      const ok = renderToolCardStyledLines(card({ theme }), 40)[0]!;
+      expect(ok.runs[0]).toEqual({ start: 0, end: 2, style: { fg: theme.success, bold: true } });
+      const bad = renderToolCardStyledLines(card({ theme, status: 'error' }), 40)[0]!;
+      expect(bad.runs[0]).toEqual({ start: 0, end: 2, style: { fg: theme.error, bold: true } });
+    }
+    expect(DEFAULT_THEME.success).toBe(ansiColor(2));
+    expect(DEFAULT_THEME.error).toBe(ansiColor(1));
+    const okCustom = renderToolCardStyledLines(card({ theme: customStatus }), 40)[0]!;
+    expect(okCustom.runs[0]).toEqual({ start: 0, end: 2, style: { fg: colorRgb('#010203'), bold: true } });
+    const badCustom = renderToolCardStyledLines(card({ theme: customStatus, status: 'error' }), 40)[0]!;
+    expect(badCustom.runs[0]).toEqual({ start: 0, end: 2, style: { fg: colorRgb('#040506'), bold: true } });
+  });
+
+  it('statusStyle 位之二——exec 卡头成功标记符 `•`：success 色 bold（失败腿维持无前景色 bold——R28 律不迁）', () => {
+    const lines = renderToolCardStyledLines(
+      card({
+        name: 'bash',
+        brief: '',
+        renderInput: renderInputOf({ arguments: { command: 'ls' } }),
+      }),
+      60,
+    );
+    expect(lines[0]!.plain).toBe('• Ran ls');
+    expect(lines[0]!.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.success, bold: true } });
+    const custom = renderToolCardStyledLines(
+      card({
+        name: 'bash',
+        brief: '',
+        theme: customStatus,
+        renderInput: renderInputOf({ arguments: { command: 'ls' } }),
+      }),
+      60,
+    );
+    expect(custom[0]!.runs[0]).toEqual({ start: 0, end: 1, style: { fg: colorRgb('#010203'), bold: true } });
+  });
+
+  it('statusStyle 位之三——exec 展开收尾符号 `✓ (N)` / `✗ (N)`：恒 bold + 取主题 success / error', () => {
+    const okLine = renderToolCardStyledLines(
+      card({
+        name: 'bash',
+        brief: '',
+        durationMs: 250,
+        expanded: true,
+        renderInput: renderInputOf({ arguments: { command: 'ls' } }),
+      }),
+      60,
+    );
+    const ok = okLine[okLine.length - 1]!;
+    expect(ok.plain).toBe('✓ • 250ms');
+    expect(ok.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.success, bold: true } });
+    const badLine = renderToolCardStyledLines(
+      card({
+        name: 'bash',
+        brief: '',
+        status: 'error',
+        durationMs: 250,
+        body: ['Exit code: 1', 'boom'],
+        expanded: true,
+        renderInput: renderInputOf({ arguments: { command: 'ls' } }),
+      }),
+      60,
+    );
+    const bad = badLine[badLine.length - 1]!;
+    expect(bad.plain).toBe('✗ (1) • 250ms');
+    expect(bad.runs[0]).toEqual({ start: 0, end: 1, style: { fg: DEFAULT_THEME.error, bold: true } });
+  });
+
+  it('statusStyle 位之四——补丁失败卡头 `✗ 补丁应用失败` 与中断卡头 `• 已中断`：error 色 bold（自定义板覆写随行）', () => {
+    const patch = renderToolCardStyledLines(
+      card({ patchFailed: true, status: 'error', name: 'edit', body: ['hunk 失败'] }),
+      60,
+    )[0]!;
+    expect(patch.plain).toBe(' ✗ 补丁应用失败');
+    expect(patch.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.error, bold: true } });
+    expect(patch.runs[1]).toEqual({ start: 3, end: 9, style: { fg: DEFAULT_THEME.error, bold: true } });
+    const custom = renderToolCardStyledLines(
+      card({ patchFailed: true, status: 'error', name: 'edit', body: ['hunk 失败'], theme: customStatus }),
+      60,
+    )[0]!;
+    expect(custom.runs[0]).toEqual({ start: 0, end: 2, style: { fg: colorRgb('#040506'), bold: true } });
+    const interrupted = renderToolCardStyledLines(card({ status: 'aborted', theme: customStatus }), 60)[0]!;
+    expect(interrupted.plain).toBe('• 已中断 读取文件(path)');
+    expect(interrupted.runs[0]).toEqual({ start: 0, end: 5, style: { fg: colorRgb('#040506'), bold: true } });
+  });
+
+  it('diffColor 位——diff 档段几何体增删前景：读 diffAdded / diffRemoved 键（自定义板 diff 两键独立覆写、不串 success / error）且无 bold', () => {
+    const patch = [
+      '*** Begin Patch',
+      '*** Update File: a.zz',
+      ' const same = 1;',
+      '-const old = 2;',
+      '+const new = 3;',
+      '*** End Patch',
+    ].join('\n');
+    const custom = resolveTheme(
+      overlayBoard(DARK_PALETTE, {
+        success: { r: 1, g: 2, b: 3 },
+        error: { r: 4, g: 5, b: 6 },
+        diffAdded: { r: 10, g: 200, b: 10 },
+        diffRemoved: { r: 200, g: 10, b: 10 },
+      }),
+      'truecolor',
+    );
+    const lines = renderToolCardStyledLines(
+      card({
+        name: 'edit',
+        brief: '(patch)',
+        diff: true,
+        expanded: true,
+        body: patch.split('\n'),
+        diffStartLines: [3],
+        theme: custom,
+      }),
+      120,
+    );
+    const styled = lines.flatMap((l) => l.runs.map((run) => run.style));
+    // 增删前景 = diff 两键值（修前红锚若改读 success / error：#010203 / #040506 在场即红）
+    expect(styled).toContainEqual({ fg: custom.diffAdded });
+    expect(styled).toContainEqual({ fg: custom.diffRemoved });
+    expect(styled.some((s) => s.fg === custom.success || s.fg === custom.error)).toBe(false);
+    // 无 bold 律：增删前景游程恒不带 bold
+    for (const s of styled) {
+      if (s.fg === custom.diffAdded || s.fg === custom.diffRemoved) expect(s.bold).toBeUndefined();
+    }
+    // 卡头计数括号 `(+1 −1)` 两段同走 diff 两键
+    const head = lines[0]!;
+    expect(head.plain).toContain('(+1 −1)');
+    expect(head.runs.map((r) => r.style.fg)).toEqual(expect.arrayContaining([custom.diffAdded, custom.diffRemoved]));
+  });
+
+  it('readableColorOn 位——卡面带在场：error 行与次要行前景对卡面底对比校正（不足 4.5 换可读色）；色板位与无带形原样', () => {
+    // 探测底 (100,100,100) → dark 混白 8% 铸 toolCardBg = #707070；自定义 error / secondary
+    // 取与卡面带同明暗的中灰（对比 1.0——必校正）
+    const probe = { r: 100, g: 100, b: 100 };
+    const lowContrast = resolveTheme(
+      overlayBoard(DARK_PALETTE, { error: { r: 112, g: 112, b: 112 }, secondary: { r: 112, g: 112, b: 112 } }),
+      'truecolor',
+      probe,
+    );
+    expect(lowContrast.toolCardBg).toBe(colorRgb('#707070'));
+    // error 行：补丁失败卡头（恒 bold 前景校正——bold 不丢）
+    const patch = renderToolCardStyledLines(
+      card({ patchFailed: true, status: 'error', name: 'edit', body: ['hunk 失败'], theme: lowContrast }),
+      60,
+    )[0]!;
+    expect(patch.runs[0]!.style.bold).toBe(true);
+    expect(patch.runs[0]!.style.fg).not.toBe(lowContrast.error);
+    expect(
+      contrastRatio(
+        rgbChannels(colorRgb(patch.runs[0]!.style.fg as string)),
+        rgbChannels(colorRgb(lowContrast.toolCardBg as string)),
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+    // 次要行：bash 中止回落通用头的 ✓ 位（secondary bold——前景校正、bold 保留）
+    const aborted = renderToolCardStyledLines(
+      card({ name: 'bash', brief: '', status: 'aborted', exitCode: 1, theme: lowContrast }),
+      60,
+    )[0]!;
+    expect(aborted.runs[0]!.style.bold).toBe(true);
+    expect(aborted.runs[0]!.style.fg).not.toBe(lowContrast.secondary);
+    expect(
+      contrastRatio(
+        rgbChannels(colorRgb(aborted.runs[0]!.style.fg as string)),
+        rgbChannels(colorRgb(lowContrast.toolCardBg as string)),
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+    // 无带形（16 档 / 探测缺席）：前景原样、零校正
+    const plain = renderToolCardStyledLines(
+      card({ patchFailed: true, status: 'error', name: 'edit', body: ['hunk 失败'], theme: DEFAULT_THEME }),
+      60,
+    )[0]!;
+    expect(plain.runs[0]).toEqual({ start: 0, end: 2, style: { fg: DEFAULT_THEME.error, bold: true } });
+    // 色板位原样保留：探测在场但 error 为终端色板位（内置 ANSI 1）→ 不校正
+    const paletteKept = resolveTheme(DARK_PALETTE, 'truecolor', probe);
+    const kept = renderToolCardStyledLines(
+      card({ patchFailed: true, status: 'error', name: 'edit', body: ['hunk 失败'], theme: paletteKept }),
+      60,
+    )[0]!;
+    expect(kept.runs[0]).toEqual({
+      start: 0,
+      end: 2,
+      style: { fg: ansiColor(1), bold: true, bg: paletteKept.toolCardBg },
+    });
+    // 探索组失败卡体三处 onCardFace 位（✗ 前缀 / (exit N) 尾标 / 诊断行 `    └ ...`）：
+    // 卡面带在场且自定义 error 低对比时三处前景均校正至对比 >= 4.5
+    const exploring = renderToolCardStyledLines(
+      card({
+        name: 'read',
+        expanded: true,
+        theme: lowContrast,
+        group: {
+          kind: 'exploring',
+          count: 2,
+          entries: [
+            { tool: 'read', args: ['a.ts'], status: 'error', errorFirstLine: 'permission denied' },
+            { tool: 'grep', args: ['foo'], status: 'error', exitCode: 2 },
+          ],
+        },
+      }),
+      80,
+    );
+    // exploring[0] = 头行 `• 已探索`；[1] = `  └ ✗ 读取 a.ts`；[2] = `    └ permission denied`；[3] = `    搜索 foo (exit 2)`
+    const markLine = exploring.find((l) => l.plain.includes('✗ '));
+    const diagLine = exploring.find((l) => l.plain.includes('permission denied'));
+    const exitLine = exploring.find((l) => l.plain.includes('(exit 2)'));
+    expect(markLine).toBeDefined();
+    expect(diagLine).toBeDefined();
+    expect(exitLine).toBeDefined();
+    const markStart = markLine!.plain.indexOf('✗ ');
+    const markRun = markLine!.runs.find((r) => r.start === markStart && r.end === markStart + 2);
+    const diagRun = diagLine!.runs.find((r) => r.start === 0 && r.end === diagLine!.plain.length);
+    const exitStart = exitLine!.plain.indexOf(' (exit 2)');
+    const exitRun = exitLine!.runs.find((r) => r.start === exitStart && r.end === exitLine!.plain.length);
+    for (const run of [markRun, diagRun, exitRun]) {
+      expect(run).toBeDefined();
+      expect(run!.style.bg).toBe(lowContrast.toolCardBg);
+      expect(run!.style.fg).not.toBe(lowContrast.error);
+      expect(
+        contrastRatio(
+          rgbChannels(colorRgb(run!.style.fg as string)),
+          rgbChannels(colorRgb(lowContrast.toolCardBg as string)),
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

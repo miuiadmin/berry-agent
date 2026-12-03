@@ -54,8 +54,9 @@
  *
  * ⑤（R-5 件 B）：探索组卡折叠态收敛单行 ` • 已探索 N 项 · hint 展开`（• =
  * 语义色、动词 bold、hint dim、无终态符号位）——失败/未完成组不收敛恒逐条
- * 展开（失败可见性优先）；终态符号族 ✓/✗ 恒加 bold（statusSymbolStyle 单源，
- * ⏹ 已随 R118 ① 在工具卡腿退役）。exec 折叠组卡（`• Ran N commands`）随 2026-12-02
+ * 展开（失败可见性优先）；终态符号族 ✓/✗ 恒加 bold（status-style 件 statusStyle
+ * 单源——主题 × 状态合流批迁入；R82「status 消费位恒 bold」），⏹ 已随 R118 ①
+ * 在工具卡腿退役。exec 折叠组卡（`• Ran N commands`）随 2026-12-02
  * R43 退役（07 §4.1 L196 R29/spec-9 翻档）——非探索 exec 每命令独占一卡按 R28
  * compact 形呈现；探索组失败条目行尾红 `(exit N)` 标注、失败不切窗（spec-7）。
  *
@@ -87,6 +88,13 @@
  * 文本 extent（0..plain.length）非全宽——与 user 块背景带同设计语言；空行
  * 裸行无带。键缺席（16 档降采 / 探测缺席 / 自定义板缺键——resolve 件三形
  * 同落 undefined）恒零施加，既有 runs 形原样（回落恒在律不变）。
+ *
+ * **卡面底上可读前景**（R82——07 篇 L207 批注「readableColorOn」；主题 × 状态合流批
+ * 消费位迁入）：卡面带在场时，主题派生的**次要行前景**（secondary——中止态符号）与
+ * **error 行前景**（补丁失败卡头 / 中断卡头 / exec 收尾符号 / 探索组失败标注与诊断
+ * 行）经 `onCardFace` 对卡面底做对比校正（不足 4.5 换可读色；终端色板位 0-15
+ * 原样保留——内置板 error = ANSI 1 恒不校正）。**工具输出原色与语法高亮色不走
+ * 本腿**（件 B 色彩保真——bodyRuns 是异源可写面的原色保真，不参与主题校正）。
  *
  * **3a 翻档（R113 / R114 / R115 / R117 / R118 / R120）**：
  * - 会话级 `tools.toggle-expand` = 相对各卡种缺省翻转（defaultCardExpanded 单源：
@@ -122,7 +130,14 @@ import {
   type CellStyle,
   type ColorValue,
 } from '../../engine/index.js';
-import { diffGutterStyle, type ResolvedTheme } from '../theme/index.js';
+import {
+  diffColor,
+  diffGutterStyle,
+  readableColorOn,
+  statusStyle,
+  type ResolvedTheme,
+  type StatusTone,
+} from '../theme/index.js';
 import { capStyledLine, clampRuns, parseAnsiRuns, type StyledLine, type StyleRun } from '../backend/ansi-rows.js';
 import { mapRunsOntoSegment, wrapByGraphemes, wrapTextSegments } from './wrap.js';
 import { ACTION_CATALOG } from '../keys/registry.js';
@@ -323,11 +338,27 @@ export function defaultCardExpanded(card: Pick<ToolCardView, 'diff' | 'status' |
 const STATUS_SYMBOL: Readonly<Record<ToolCardStatus, string>> = { success: '✓', error: '✗', aborted: '✗' };
 
 /**
- * 终态符号段样式（⑤ + R118——终态符号族 ✓/✗ 恒加 bold；⏹ 已随 R118 在工具卡腿退役）。
- * 消费位单源：通用卡头 / exec 展开收尾结果行。
+ * 卡面底上可读前景（R82——07 篇 L207 批注「readableColorOn」；主题 × 状态合流批
+ * 消费位）：主题派生的前景按其实际落底（toolCardBg 卡面带）做对比校正——不足
+ * 4.5 时 truecolor 端点搜索 / 256 档滤后最近邻；终端色板位 0-15 原样保留（终端
+ * 自有色不校正——内置板 error = ANSI 1 恒不变）。卡面带缺席（16 档 / 探测缺席 /
+ * 自定义板缺键）零改——前景原样。探测缺席形（无 OSC 10 前景）与卡面纯函数结构
+ * 一致：带上游程只校正「已在场」的主题前景，终端缺省前景位（无 fg）不代填。
  */
-function statusSymbolStyle(fg: ColorValue): CellStyle {
-  return { fg, bold: true };
+function onCardFace(fg: ColorValue, theme: Readonly<ResolvedTheme>): ColorValue {
+  const bg = theme.toolCardBg;
+  return bg === undefined ? fg : (readableColorOn(fg, bg, theme.depth) ?? fg);
+}
+
+/**
+ * 终态 / error 行样式（status 单源工厂 + 卡面可读校正）：`statusStyle` 恒 bold
+ * （R82「status 消费位恒 bold」——通用卡头 ✓／✗、exec 展开收尾符号、补丁失败
+ * 卡头、中断卡头）；fg 在场再经 `onCardFace` 对卡面底校正（Attention 档亮底
+ * fg 缺席形只 bold——本件三态只取 Success / Failure 两档，fg 恒在场）。
+ */
+function statusStyleOnCard(tone: StatusTone, theme: Readonly<ResolvedTheme>): Readonly<CellStyle> {
+  const style = statusStyle(tone, theme);
+  return style.fg === undefined ? style : Object.freeze({ ...style, fg: onCardFace(style.fg, theme) });
 }
 
 /**
@@ -548,16 +579,23 @@ export function renderToolCardStyledLines(card: ToolCardView, columns: number): 
   if (card.patchFailed === true) {
     return renderPatchFailureCard(card, columns).map((line) => withCardBg(line, card.theme.toolCardBg));
   }
-  const statusColor =
-    card.status === 'success' ? card.theme.success : card.status === 'error' ? card.theme.error : card.theme.secondary;
+  // 终态符号段样式（status 单源工厂——R82「status 消费位恒 bold」；aborted 复用
+  // secondary 次文键〔R2 定稿形三态中止卡与次文同档弱存在感〕：非三档之列，bold 律
+  // 与工厂产物同形；两键前景均经卡面可读校正）
+  const symbolStyle: Readonly<CellStyle> =
+    card.status === 'success'
+      ? statusStyleOnCard('success', card.theme)
+      : card.status === 'error'
+        ? statusStyleOnCard('failure', card.theme)
+        : Object.freeze({ fg: onCardFace(card.theme.secondary, card.theme), bold: true });
   // R118 ①：中断的通用 Interrupted 形分路先行——含 bash 无合成 exitCode 的批内未起跑
   // 余量合成结果（details 仅 {aborted: true}——codex 无此腿非对齐面）；真跑过被中断的
   // bash 由 bash.ts 合成 exitCode: 1 走下方 exec 失败终态（mark_failed 同律）
   if (card.status === 'aborted' && (card.name !== 'bash' || card.exitCode === undefined)) {
     return renderInterruptedGenericCard(card, columns).map((line) => withCardBg(line, card.theme.toolCardBg));
   }
-  const execHeader = card.name === 'bash' ? renderExecHeader(card, columns, statusColor) : null;
-  const headerLines = execHeader?.lines ?? renderGenericHeaderLines(card, columns, statusColor);
+  const execHeader = card.name === 'bash' ? renderExecHeader(card, columns) : null;
+  const headerLines = execHeader?.lines ?? renderGenericHeaderLines(card, columns, symbolStyle);
   // 插件卡体现调（null = 回落——未命中/抛错/空行集/让位/载荷缺席五形同落宿主缺省）
   const pluginBody = renderPluginBodyLines(card, columns);
   // R28 / R117 / R118 分路：bash 卡族（插件腿缺席——插件渲染钩子优先律维持）
@@ -583,7 +621,7 @@ export function renderToolCardStyledLines(card: ToolCardView, columns: number): 
       const diffHeaderLines: readonly StyledLine[] =
         card.status === 'success'
           ? [renderDiffHeaderLine(sections, columns, card.theme)]
-          : renderGenericHeaderLines(card, columns, statusColor);
+          : renderGenericHeaderLines(card, columns, symbolStyle);
       const body = renderDiffSectionLines(sections, columns, card.theme, card.diffStartLines, !card.expanded);
       return [...diffHeaderLines, ...body].map((line) => withCardBg(line, card.theme.toolCardBg));
     }
@@ -673,7 +711,7 @@ const PATCH_FAILURE_PREVIEW_LINES = 5;
 function renderPatchFailureCard(card: ToolCardView, columns: number): StyledLine[] {
   const title = '补丁应用失败';
   const headPlain = ` ✗ ${title}`;
-  const errBold: CellStyle = { fg: card.theme.error, bold: true };
+  const errBold: Readonly<CellStyle> = statusStyleOnCard('failure', card.theme);
   const header = capStyledLine(
     {
       plain: headPlain,
@@ -725,7 +763,7 @@ function renderInterruptedGenericCard(card: ToolCardView, columns: number): Styl
   const brief = sanitizeLineText(card.brief);
   const label = '• 已中断';
   const headPlain = `${label} ${name}${brief}`;
-  const runs: StyleRun[] = [{ start: 0, end: label.length, style: { fg: card.theme.error, bold: true } }];
+  const runs: StyleRun[] = [{ start: 0, end: label.length, style: statusStyleOnCard('failure', card.theme) }];
   if (brief !== '') {
     runs.push({ start: label.length + 1 + name.length, end: headPlain.length, style: DIM_STYLE });
   }
@@ -735,8 +773,12 @@ function renderInterruptedGenericCard(card: ToolCardView, columns: number): Styl
   ];
 }
 
-function renderGenericHeaderLines(card: ToolCardView, columns: number, statusColor: ColorValue): readonly StyledLine[] {
-  const symbolRun: StyleRun = { start: 0, end: 2, style: statusSymbolStyle(statusColor) }; // 符号段（含首空格）
+function renderGenericHeaderLines(
+  card: ToolCardView,
+  columns: number,
+  symbolStyle: Readonly<CellStyle>,
+): readonly StyledLine[] {
+  const symbolRun: StyleRun = { start: 0, end: 2, style: symbolStyle }; // 符号段（含首空格）
   // R117 ②：动态/插件工具形卡头尾带 ` · Nms` dim（MCP 来源名含 `__` 不显时长；内建族不加）
   const isMcp = card.name.includes('__');
   const isBuiltin = isBuiltinToolName(card.name);
@@ -865,7 +907,7 @@ export function classifyExecBodyLine(line: string): ExecBodyLineKind {
  * 折叠态命令详情被帽（多行 / 续行溢出 / 首行被屏宽帽裁）——Generic 折叠控件
  * `+ Show details` 判据（codex command_disclosure 同律）；展开态恒 false。
  */
-function renderExecHeader(card: ToolCardView, columns: number, statusColor: ColorValue): ExecHeader | null {
+function renderExecHeader(card: ToolCardView, columns: number): ExecHeader | null {
   // 命令源 = 卡面 renderInput.arguments 的 `command` 键（载荷面 unknown——
   // 宽形守卫取 string；缺席/非字符串返 null 回落常量卡头）
   const args = card.renderInput?.arguments;
@@ -923,13 +965,13 @@ function renderExecHeader(card: ToolCardView, columns: number, statusColor: Colo
   // 折叠态 = compact 形（R117 ② + R118 ①）：标记符 + 标题 + 命令首行
   // R118 ①：exec 中止态 ⏹ 退役——按 codex mark_failed 同律走失败终态（exit 视为 1）
   const marker = EXEC_MARKER;
-  let markerStyle: CellStyle;
+  let markerStyle: Readonly<CellStyle>;
   let title: string;
   if (card.status === 'aborted' || card.status === 'error') {
-    markerStyle = { bold: true };
+    markerStyle = { bold: true }; // 失败标记符无前景色（R28——red bold 形属全屏模式，见头注）
     title = execFailureTitle(card);
   } else {
-    markerStyle = { fg: statusColor, bold: true };
+    markerStyle = statusStyleOnCard('success', card.theme); // 成功 `•` success 色 bold（status 单源工厂）
     title = EXEC_TITLE_RAN;
   }
   const prefix = `${marker} ${title} `; // 标记符 + 空格 + 标题 + 空格（首行命令预算让位）
@@ -1007,11 +1049,12 @@ function renderExecResultLine(card: ToolCardView): StyledLine | null {
   const exitCode = effectiveStatus === 'success' ? undefined : execExitCodeOf(card);
   if (card.durationMs === undefined && exitCode === undefined) return null;
   const symbol = STATUS_SYMBOL[effectiveStatus];
-  const color = effectiveStatus === 'success' ? card.theme.success : card.theme.error;
+  // 终态符号样式（status 单源工厂——R82「status 消费位恒 bold」；中止按失败终态同律）
+  const symbolStyle = statusStyleOnCard(effectiveStatus === 'success' ? 'success' : 'failure', card.theme);
   const codeText = exitCode === undefined ? '' : ` (${exitCode})`;
   const durationText = card.durationMs === undefined ? '' : ` • ${formatDuration(card.durationMs)}`;
   const plain = `${symbol}${codeText}${durationText}`;
-  const runs: StyleRun[] = [{ start: 0, end: symbol.length, style: statusSymbolStyle(color) }];
+  const runs: StyleRun[] = [{ start: 0, end: symbol.length, style: symbolStyle }];
   if (durationText !== '') runs.push({ start: symbol.length + codeText.length, end: plain.length, style: DIM_STYLE });
   return { plain, runs };
 }
@@ -1167,7 +1210,7 @@ function exploringEntryLine(
   const runs: StyleRun[] = initial ? [{ start: 0, end: EXEC_WINDOW_SLOT_WIDTH, style: DIM_STYLE }] : [];
   let cursor = EXEC_WINDOW_SLOT_WIDTH;
   if (mark !== '') {
-    runs.push({ start: cursor, end: cursor + mark.length, style: { fg: theme.error } });
+    runs.push({ start: cursor, end: cursor + mark.length, style: { fg: onCardFace(theme.error, theme) } });
     cursor += mark.length;
   }
   runs.push({ start: cursor, end: cursor + verb.length, style: exploringVerbStyle(theme) });
@@ -1188,7 +1231,7 @@ function exploringEntryLine(
     runs.push({
       start: plain.length - exitSuffix.length,
       end: plain.length,
-      style: noMatch ? DIM_STYLE : { fg: theme.error },
+      style: noMatch ? DIM_STYLE : { fg: onCardFace(theme.error, theme) },
     });
   } else if (abortedSuffix !== '') {
     runs.push({ start: plain.length - abortedSuffix.length, end: plain.length, style: DIM_STYLE });
@@ -1199,7 +1242,10 @@ function exploringEntryLine(
     const diag = prefix + ellipsize(sanitizeLineText(entry.errorFirstLine), Math.max(1, columns - prefix.length));
     return [
       line,
-      capStyledLine({ plain: diag, runs: [{ start: 0, end: diag.length, style: { fg: theme.error } }] }, columns),
+      capStyledLine(
+        { plain: diag, runs: [{ start: 0, end: diag.length, style: { fg: onCardFace(theme.error, theme) } }] },
+        columns,
+      ),
     ];
   }
   return [line];
@@ -1564,18 +1610,18 @@ export const DIFF_TAB_WIDTH = 4;
 /** 段行 kind（渲染位形——meta 已被段结构化消费） */
 type DiffRowKind = 'ctx' | 'del' | 'add';
 
-/** 计数括号串与游程（`(+N −M)`——+N 绿/−M 红/括号默认色；runs 相对串起点） */
+/** 计数括号串与游程（`(+N −M)`——+N 绿/−M 红/括号默认色；runs 相对串起点；diff 增删前景走 status-style 件 diffColor 单源——无 bold） */
 function diffCountRuns(added: number, removed: number, theme: ResolvedTheme): { text: string; runs: StyleRun[] } {
   const addedText = `+${added}`;
   const removedText = `−${removed}`;
   return {
     text: `(${addedText} ${removedText})`,
     runs: [
-      { start: 1, end: 1 + addedText.length, style: { fg: theme.diffAdded } },
+      { start: 1, end: 1 + addedText.length, style: { fg: diffColor('added', theme) } },
       {
         start: 2 + addedText.length,
         end: 2 + addedText.length + removedText.length,
-        style: { fg: theme.diffRemoved },
+        style: { fg: diffColor('removed', theme) },
       },
     ],
   };
@@ -1784,7 +1830,7 @@ function renderDiffSectionBodyLines(
           gutterWidth,
           columns,
           theme,
-          wordPairRuns(segs, 'del', theme.diffRemoved, delSynRuns),
+          wordPairRuns(segs, 'del', diffColor('removed', theme), delSynRuns),
           false,
         ),
       );
@@ -1796,7 +1842,7 @@ function renderDiffSectionBodyLines(
           gutterWidth,
           columns,
           theme,
-          wordPairRuns(segs, 'add', theme.diffAdded, addSynRuns),
+          wordPairRuns(segs, 'add', diffColor('added', theme), addSynRuns),
           false,
         ),
       );
@@ -1826,7 +1872,8 @@ function renderDiffSectionBodyLines(
       if (row.kind === 'del') oldCarry = tokenizeLine(text, spec, oldCarry).carryOut;
       else newCarry = tokenizeLine(text, spec, newCarry).carryOut;
     }
-    const fg = row.kind === 'del' ? theme.diffRemoved : theme.diffAdded;
+    // 孤立 del/add：仍推进对应侧词法 carry 态，整行前景红/绿维持不动（diffColor 单源——无 bold）
+    const fg = diffColor(row.kind === 'del' ? 'removed' : 'added', theme);
     lines.push(
       ...diffRowStyledLines(row.kind, text, row.lineNo, gutterWidth, columns, theme, wholeRun(text, { fg }), true),
     );
@@ -1894,7 +1941,7 @@ function diffRowStyledLines(
       // R115 乙 M4：词级对 diff 行首段符号列 `-`/`+`（`[bodyStart, bodyStart + 1)`）
       // 显式写入 diff 前景色（有行 bg 时并入 bg），防 16 档降采或语法着色下符号列失色
       if (s === 0 && kind !== 'ctx') {
-        const signFg = kind === 'del' ? theme.diffRemoved : theme.diffAdded;
+        const signFg = diffColor(kind === 'del' ? 'removed' : 'added', theme);
         runs.push({
           start: bodyStart,
           end: bodyStart + 1,

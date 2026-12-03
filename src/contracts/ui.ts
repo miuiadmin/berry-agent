@@ -99,8 +99,13 @@ export interface UiBackend<TProjection> {
   readonly capabilities: UiCapabilities;
   /** 观众探针：本后端自报有观众（TUI 恒真 / webui 报在线连接数 > 0——07 §4.3） */
   hasAudience(): boolean;
-  /** 一次性通知（level 档通道不识别时向后端自身归一 info） */
-  notify(message: string, opts?: { level?: NotifyLevel }): void;
+  /**
+   * 一次性通知（level 档通道不识别时向后端自身归一 info）。`hint`（R72——
+   * 2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 §4.3 notify 契约加法）：可选
+   * 同行尾段提示（TUI 呈现 dim 尾段、超宽随折行）；缺席即不显——其它通道后端
+   * （webui / ACP / serve）不消费本位、行为零变。
+   */
+  notify(message: string, opts?: { level?: NotifyLevel; hint?: string }): void;
   /** 是/否确认（仅 capable 后端被调——缺席面降级判定在核） */
   confirm?(message: string, opts?: UiAskOptions): Promise<boolean>;
   /** 单选（Enter 选定 / Esc 取消收 ''——TUI 原生实装语义） */
