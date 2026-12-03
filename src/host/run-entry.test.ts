@@ -663,7 +663,7 @@ describe('runRunEntry 会话选取（07 §5）', () => {
   it('--fork 无 id：取 cwd 最新分叉（新 sessionId）', async () => {
     const first = await rigRun({ flags: { outputFormat: 'json' } });
     await expect(first.entry).resolves.toBe(0);
-    const firstSid = summaryOf(first.out)['sessionId'];
+    const firstSid = summaryOf(first.out)['sessionId'] as string;
 
     const second = await rigRun({
       flags: { outputFormat: 'json', fork: {} }, // 不带值——cwd 最新
@@ -677,6 +677,17 @@ describe('runRunEntry 会话选取（07 §5）', () => {
     // 分叉血缘续接：durable 会话行可见（fork 落行成功）
     const durable = await readDurable(first.dataDir, secondSid as string);
     expect(durable.events.length).toBeGreaterThan(0);
+    // R187（07 L283 翻档）：run --fork 同接血缘 notice——durable 流含 session/notice
+    // info 血缘块携 lineage 结构位（parentId = 源会话）；修前红：零血缘行
+    const lineage = durable.events.find(
+      (event) =>
+        event.type === 'session/notice' &&
+        typeof event.data === 'object' &&
+        event.data !== null &&
+        'lineage' in event.data,
+    );
+    expect(lineage?.data).toMatchObject({ level: 'info', lineage: { parentId: firstSid } });
+    expect((lineage!.data as { text: string }).text).toContain(firstSid.slice(0, 8));
   });
 });
 

@@ -34,10 +34,12 @@ import type {
   ToolDefinition,
 } from '../contracts/index.js';
 import type { Persistence, SessionRow } from '../persist/index.js';
+import { sessionDisplayTitleOf } from '../persist/index.js';
 import { forkPrefix, isSeededPrefix, recoverClosers, SessionSpawnLimiter } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
 import type { AgentEventSink } from '../agent/index.js';
 import type { ConversationDriver } from './driver.js';
+import { forkDefaultTitleOf } from './fork-lineage.js';
 
 /**
  * 会话编排钩子词汇（03 主表在册——本面自举注册的事件名单源）：
@@ -330,6 +332,19 @@ export class SessionManager {
     return sessionId !== undefined ? this.records.get(sessionId)?.origin : undefined;
   }
 
+  /**
+   * 单会话展示题读面（R181 `/rename` 预填现名 / R187 血缘 notice 与无名 fork
+   * 缺省题的父题取值位——05 §9 v13 分家③读路合并单源 sessionDisplayTitleOf：
+   * 显式题优先、首问快照兜底）：读 durable 行；行缺席（零事件会话 createSession
+   * 零 I/O 未落库）/ 两列皆空 → undefined 诚实缺席（消费方自定兜底——如
+   * `/rename` 标题二分走「为会话命名」、血缘行只给短 id）。只在册不落行的活体
+   * 会话题不在本读面（首问随首事件落库——首事件后行即在）。
+   */
+  displayTitleOf(sessionId: string): string | undefined {
+    const row = this.persistence.store.getSessionRow(sessionId);
+    return row === undefined ? undefined : sessionDisplayTitleOf(row);
+  }
+
   /** 新开会话（origin 缺省普通对话；model/systemPrompt/shapeTools/askApproval/extraTools/onEvent 为本会话装配覆盖——纯内存载体，批 19c-1 子代理通道同 model 律） */
   create(
     init: {
@@ -386,13 +401,18 @@ export class SessionManager {
    * （不在进行中 turn 中间切）；内存种子组装——end-seed 只随种子走（time 复用
    * 前缀尾事件时间，§4 合成确定性同律），源日志零污染。session_before_fork
    * 钩子可否决（联合回执）。源会话已 open 取活体事件流（最新鲜）。
+   * 选项位：upToSeq 显式边界 / title 显式题（缺席 = `<父题>（分叉）` 缺省题，
+   * 05 L565 R187）/ workspaceRoot 覆盖源锚（05 L423 R186——缺省继承源锚）。
    * @throws 源会话不存在 / upToSeq 越界（fail-loud 调用方 bug）
    * @throws SESSION_MANAGER_DISPOSED（dispose 后拒——封印面辖铸新会话两动词，
    * durable 源在场亦拒；六役挂账收口批 02 §5.3 / 04 §1）
    * @throws SESSION_SPAWN_RATE_LIMIT（洪水闸超限——veto 判后 acquire、vetoed
    * 不占名额；05 §5.1 fork 位对齐条款，2026-10-07 装配批）
    */
-  async fork(sourceSessionId: string, options: { upToSeq?: number; title?: string } = {}): Promise<ForkOutcome> {
+  async fork(
+    sourceSessionId: string,
+    options: { upToSeq?: number; title?: string; workspaceRoot?: string } = {},
+  ): Promise<ForkOutcome> {
     // 封印位首查（六役挂账收口——02 §5.3 / 04 §1）：dispose 后 fork 响亮拒不
     // 静默铸新会话（drain 窗防线——封印面 = create/fork 两动词〔铸新会话全
     // 动词〕；durable 源在场亦拒——fork 走 loadSession 重载仍系铸新，与
@@ -419,6 +439,13 @@ export class SessionManager {
       sourceLog = loaded.log;
       workspaceRoot = loaded.row.workspaceRoot;
     }
+    // workspaceRoot 覆盖位（05 L423 R173／R186——2026-12-03 规范先行）：在场即
+    // 覆盖源锚（缺省继承源会话 workspace_root 锚，零破坏）；消费方 = `/cd` 重形
+    // （新目录起 fork——会话锚不可变不翻，换目录 = 新会话）、`/worktree` 继续到
+    // 新检出（R173 后续）、cwd 选择弹层。覆盖值须为已归一的呈现根——归一归调用方
+    // （tui-entry canonicalWorkspaceRoot），本件不持 context 边（分层刻意的同
+    // create({workspaceRoot}) 律）
+    if (options.workspaceRoot !== undefined) workspaceRoot = options.workspaceRoot;
     const sourceEvents = sourceLog.events();
 
     // —— 边界解析 + 合法性（缺省最后闭合边界；显式值须落在日志内）——
@@ -466,11 +493,16 @@ export class SessionManager {
     }
 
     // —— 物理腿：同步落库（返回 id 必可读——不返回幻影 id）+ 驱动构造 ——
+    // 无名 fork 缺省题（05 L565 R187）：options.title 缺席时取 <父展示题>（分叉）
+    // ——父题经 displayTitleOf 读路合并单源；父无题不造假题（title 位缺席）；
+    // 自动标题首轮生成后覆盖（R182，不在本批）
+    const title =
+      options.title !== undefined ? options.title : forkDefaultTitleOf(this.displayTitleOf(sourceSessionId));
     const forkedLog = this.persistence.createSeededSession(seed, {
       origin: 'fork',
       parentId: sourceSessionId,
       ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
-      ...(options.title !== undefined ? { title: options.title } : {}),
+      ...(title !== undefined ? { title } : {}),
     });
     const opened = this.adopt(forkedLog, 'fork', false);
     return {

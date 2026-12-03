@@ -108,6 +108,17 @@ export { collectModelChanges, foldSessionModel, setSessionModel } from './sessio
 // 本面纯逻辑归 conversation 事件面族，host 跨模块消费走本公开面）
 export type { NoticeEntry, SessionNoticeEventData } from './session-notice.js';
 export { appendSessionNotice, collectSessionNotices } from './session-notice.js';
+// 分叉血缘呈现单源 helper（07 L283 R187 / 05 L565——fork 时落的血缘 notice + 无名
+// fork 缺省题；现行全部 fork 入口〔TUI /fork、/cd fork 路、回看器、CLI sessions fork、
+// run --fork、/rewind restore → checkpointFork——六入口〕同接本 helper——落点在消费位
+// 非 manager.fork 体内〔05 §5.2 露头契约〕）
+export type { ForkLineageMark } from './fork-lineage.js';
+export {
+  appendForkLineageNotice,
+  forkDefaultTitleOf,
+  forkLineageShortIdOf,
+  forkLineageTextOf,
+} from './fork-lineage.js';
 // 评审 findings 结构化呈现 durable 面（35 池件 9 残余价值面——05 §1.1
 // session/review 行兑现：append 面 + collect 全序列读面〔transcript review
 // 块重建腿数据源〕；池定谳机器数据不过 prose 只做结构化契约呈现——调用方

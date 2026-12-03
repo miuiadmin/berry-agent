@@ -50,6 +50,7 @@ import { canonicalWorkspaceRoot } from '../context/index.js';
 import type { AgentEvent, EventSource, UiBackend, Usage } from '../contracts/index.js';
 import { isStandardMessage } from '../contracts/index.js';
 import type { SubmitResult } from '../conversation/index.js';
+import { appendForkLineageNotice } from '../conversation/index.js';
 import { diagnoseProviderFailure } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 import { FIRE_WALL_TIMEOUT_MS, nextFireAt, realIsPidAlive } from '../../plugins/scheduler/index.js';
@@ -642,6 +643,14 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
       return 1;
     }
     sessionId = forked.sessionId;
+    // 分叉血缘 notice（07 L283 R187——run --fork 同接 conversation 层单源 helper：
+    // CLI 分叉的会话续接进 TUI 同样有血缘块；落点在消费位非 fork 体内〔05 §5.2
+    // 露头契约〕，父题取 manager 展示题读面——父无题只给短 id）
+    const forkParentTitle = stack.manager.displayTitleOf(sourceId);
+    appendForkLineageNotice(forked.driver.session, {
+      parentId: sourceId,
+      ...(forkParentTitle !== undefined ? { parentTitle: forkParentTitle } : {}),
+    });
   } else {
     sessionId = stack.manager.create({ workspaceRoot }).sessionId;
   }

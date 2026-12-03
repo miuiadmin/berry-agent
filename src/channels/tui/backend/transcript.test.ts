@@ -4499,3 +4499,100 @@ describe('规范先行批 3a 回归锁（R113 / R114 / R117 / R118 / R122）', (
     expect(tail.totalPhysical).toBe(2);
   });
 });
+
+/* ---------------- R187 分叉血缘呈现（07 L283 翻档——血缘 notice 块 accent + 头卡血缘行） ---------------- */
+
+describe('R187 分叉血缘呈现（07 L283 翻档——血缘 notice 块名与 id 着 accent + 头卡血缘行动态取值位）', () => {
+  const PARENT = '0199abcd-1234-7000-8000-00000000beef';
+  type Line = ReturnType<typeof renderBlockStyledLines>[number];
+  /** 下标处游程样式（断言面：accent / dim 段落位） */
+  const styleAt = (line: Line, index: number): Line['runs'][number]['style'] =>
+    line.runs.find((run) => index >= run.start && index < run.end)!.style;
+
+  it('血缘 notice 块：lineage 结构位在场 → 「• 分叉自 <父题> (<短id>)」父题与短 id 着 accent、余段 dim；父题缺席只给短 id；无结构位普通通知渲染零变（修前红：lineage 位无消费——整行 dim）', () => {
+    const lineageBlock: TranscriptBlock = {
+      kind: 'notice',
+      seq: 1,
+      level: 'info',
+      text: `分叉自 重构登录页 (${PARENT.slice(0, 8)})`,
+      lineage: { parentId: PARENT, parentTitle: '重构登录页' },
+      theme: DEFAULT_THEME,
+    };
+    const lines = renderBlockStyledLines(lineageBlock, 100, false);
+    expect(lines).toHaveLength(1);
+    const line = lines[0]!;
+    expect(line.plain).toBe(`• 分叉自 重构登录页 (${PARENT.slice(0, 8)})`);
+    expect(styleAt(line, 0)).toMatchObject({ fg: DEFAULT_THEME.secondary }); // 头符档位色同 notice info
+    expect(styleAt(line, 2)!.dim).toBe(true); // 「分叉自 」dim
+    expect(styleAt(line, line.plain.indexOf('重构登录页'))).toMatchObject({ fg: DEFAULT_THEME.accent }); // 父题 accent
+    expect(styleAt(line, line.plain.indexOf(PARENT.slice(0, 8)))).toMatchObject({ fg: DEFAULT_THEME.accent }); // 短 id accent
+    expect(styleAt(line, line.plain.length - 1)!.dim).toBe(true); // 右括号 dim
+    // 父题缺席（父行已删形）：只给短 id——短 id 仍 accent
+    const bare = renderBlockStyledLines(
+      { ...lineageBlock, text: `分叉自 ${PARENT.slice(0, 8)}`, lineage: { parentId: PARENT } },
+      100,
+      false,
+    );
+    expect(bare[0]!.plain).toBe(`• 分叉自 ${PARENT.slice(0, 8)}`);
+    expect(styleAt(bare[0]!, 6)).toMatchObject({ fg: DEFAULT_THEME.accent });
+    // 普通通知零变：两游程（头符 + 整段 dim）
+    const plain = renderBlockStyledLines(
+      { kind: 'notice', seq: 1, level: 'info', text: '新版本可用', theme: DEFAULT_THEME },
+      100,
+      false,
+    );
+    expect(plain[0]!.runs).toHaveLength(2);
+  });
+
+  it('直播腿 appendNotice / 重建腿 loadProjection：lineage 结构位随块入账（呈现面据此 accent）；普通通知不带键（既有块形零变）', () => {
+    const live = new LiveTranscript();
+    live.appendNotice({
+      seq: 0,
+      level: 'info',
+      text: '分叉自 x (0199abcd)',
+      lineage: { parentId: PARENT, parentTitle: 'x' },
+    });
+    expect(live.snapshot[0]).toMatchObject({ kind: 'notice', lineage: { parentId: PARENT, parentTitle: 'x' } });
+    live.appendNotice({ seq: 1, level: 'info', text: '普通' });
+    expect('lineage' in live.snapshot[1]!).toBe(false);
+    const rebuilt = new LiveTranscript();
+    rebuilt.loadProjection([], undefined, undefined, undefined, [
+      { seq: 0, level: 'info', text: 'n', lineage: { parentId: PARENT } },
+      { seq: 1, level: 'info', text: 'm' },
+    ]);
+    expect(rebuilt.snapshot[0]).toMatchObject({ kind: 'notice', lineage: { parentId: PARENT } });
+    expect('lineage' in rebuilt.snapshot[1]!).toBe(false);
+  });
+
+  it('头卡血缘行：lineageOf 取值位在场 → 头卡出「分叉自：<父题> · 截止 seq N」（标签 dim、父题 accent）；取值位变值后重画随动（切焦换会话即换行）；父题缺席只给短 id；返 undefined → 无此行（修前红：头卡零血缘行）', () => {
+    let current: { parentId: string; seedLength: number; parentTitle?: string } | undefined = {
+      parentId: PARENT,
+      seedLength: 7,
+      parentTitle: '父题',
+    };
+    const t = new LiveTranscript({
+      header: { version: '1.0.0', model: 'm-1', directory: '~/w' },
+      lineageOf: () => current,
+    });
+    const row = (): Line | undefined =>
+      renderBlockStyledLines(t.snapshot[0]!, 100, false).find((line) => line.plain.includes('分叉自：'));
+    expect(row()?.plain).toBe('  分叉自：父题 · 截止 seq 7'); // 两列缩进同头卡行
+    expect(styleAt(row()!, 2)!.dim).toBe(true); // 标签 dim
+    expect(styleAt(row()!, row()!.plain.indexOf('父题'))).toMatchObject({ fg: DEFAULT_THEME.accent }); // 父题 accent
+    expect(styleAt(row()!, row()!.plain.length - 1)!.dim).toBe(true); // 截止段 dim
+    // 变值随动：切焦到另一分叉会话（父题缺席——父行已删）→ 重画只给短 id
+    current = { parentId: PARENT, seedLength: 12 };
+    t.loadProjection([]);
+    expect(row()?.plain).toBe(`  分叉自：${PARENT.slice(0, 8)} · 截止 seq 12`);
+    // 非分叉会话：取值位返 undefined → 无此行
+    current = undefined;
+    t.loadProjection([]);
+    expect(row()).toBeUndefined();
+    expect(t.snapshot[0]!.kind).toBe('session-header'); // 头卡本体仍在
+    // 取值位缺席（旧装配）：零血缘行
+    const legacy = new LiveTranscript({ header: { version: '1.0.0', model: 'm-1', directory: '~/w' } });
+    expect(renderBlockStyledLines(legacy.snapshot[0]!, 100, false).some((line) => line.plain.includes('分叉自'))).toBe(
+      false,
+    );
+  });
+});

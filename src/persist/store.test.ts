@@ -537,6 +537,21 @@ describe('sessions 行面', () => {
     expect(s.listSessions()[0]!.id).toBe('sa2');
   });
 
+  it('listSessionsAll 全量读面（R178 目标解析候选池——不受 listSessions 100 窗截断）：view 三态过滤（修前红：方法不存在——名解析落 100 窗会让窗外会话按名寻址恒不中）', () => {
+    const s = open({ dbPath: join(dir, 'list-all.db') });
+    for (let i = 0; i < 130; i += 1) {
+      s.registerSessionRow(`s-${String(i).padStart(3, '0')}`, { ...REG, title: `t${i}` });
+    }
+    expect(s.listSessions()).toHaveLength(100); // 既有默认窗（零变）
+    expect(s.listSessionsAll()).toHaveLength(130); // 全量——解析池不截断
+    s.setSessionArchived('s-000', 1);
+    const active = s.listSessionsAll({ view: 'active' });
+    expect(active).toHaveLength(129);
+    expect(active.some((r) => r.id === 's-000')).toBe(false);
+    expect(s.listSessionsAll({ view: 'archived' }).map((r) => r.id)).toEqual(['s-000']);
+    expect(s.listSessionsAll({ view: 'all' })).toHaveLength(130);
+  });
+
   // ── listSessionsPage 游标分页（挖掘 51 轮件 A——切换器超窗老会话可达）──
   // 五行集：sa(3000) / 同刻 2000 sb+sb2 / 同刻 1000 sc+sz——复合序
   // updated_at DESC, id DESC 全序 = sa → sb2 → sb → sz → sc

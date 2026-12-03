@@ -253,6 +253,12 @@ export type TranscriptBlock =
        * 实时档位词归 footer 模式槽。
        */
       readonly permissionWord?: string;
+      /**
+       * 血缘行数据（R187 ②——07 L194 头卡血缘行「分叉自 <父题/短id> · 截止
+       * seq N」）：非分叉会话缺席。与头卡四值不同——四值是进程级出生快照、
+       * 本位随聚焦会话（每次重画重铸头卡时经 lineageOf 取值位现读）。
+       */
+      readonly lineage?: SessionLineageData;
       /** 构造期主题（accent/error 语义键渲染位取用——与 user/notice 块同携主题律） */
       readonly theme: ResolvedTheme;
     }
@@ -324,6 +330,11 @@ export type TranscriptBlock =
       readonly level: NotifyLevel;
       /** 通知文案（渲染位消毒+一行化） */
       readonly text: string;
+      /**
+       * 分叉血缘结构位（R187——fork 时落的血缘 notice 独有；普通通知缺席）：
+       * 在场即父题 / 短 id 着 accent（规范「名与 id 用 accent 强调」）。
+       */
+      readonly lineage?: ForkLineageView;
       readonly theme: ResolvedTheme;
     }
   | {
@@ -454,6 +465,25 @@ export interface NoticeLineInput {
   /** 档位四值（contracts NotifyLevel 同源） */
   readonly level: NotifyLevel;
   readonly text: string;
+  /** 血缘结构位（R187——conversation 侧 NoticeEntry.lineage 结构兼容透传；普通通知缺席） */
+  readonly lineage?: ForkLineageView;
+}
+
+/**
+ * 血缘呈现窄形（R187——channels/tui 域私有呈现数据形，NoticeLineInput 同律）：
+ * parentId 全形（呈现面自截短 id）、parentTitle 缺席 = 父行已删 / 无题（只给短 id）。
+ */
+export interface ForkLineageView {
+  readonly parentId: string;
+  readonly parentTitle?: string;
+}
+
+/**
+ * 头卡血缘行数据（R187 ②——tui-entry sessionLineageOf 注入产物）：seedLength =
+ * sessions.seed_length（「截止 seq N」）。
+ */
+export interface SessionLineageData extends ForkLineageView {
+  readonly seedLength: number;
 }
 
 /**
@@ -693,6 +723,9 @@ function noticeLine(block: Extract<TranscriptBlock, { kind: 'notice' }>): Styled
         ? block.theme.secondary
         : block.theme.error; // warn·error 借键同色（档位语义靠头符区分）
   const text = sanitizeDisplayText(block.text).replace(/\s*[\n\r]+\s*/g, ''); // 消毒+一行化
+  // 血缘块（R187——07 L283「名与 id 用 accent 强调」）：结构位在场即按父题 / 短 id
+  // 分段着色——文案按结构位重拼（text 与之同源，消毒后以结构位为准防漂移）
+  if (block.lineage !== undefined) return forkLineageNoticeLine(block.lineage, block.theme, head, fg);
   if (text === '') return { plain: head, runs: [{ start: 0, end: head.length, style: Object.freeze({ fg }) }] };
   const plain = `${head} ${text}`; // 瞬时 notify 形同族（头符+空格——无 · 分隔）
   return {
@@ -702,6 +735,40 @@ function noticeLine(block: Extract<TranscriptBlock, { kind: 'notice' }>): Styled
       { start: head.length, end: plain.length, style: DIM_STYLE },
     ],
   };
+}
+
+/**
+ * 分叉血缘块行构造（R187——notice 块的血缘形）：`• 分叉自 <父题> (<短id>)`
+ * （父题缺席 `• 分叉自 <短id>`）——头符档位色同 notice info；「分叉自 」与括号
+ * dim；父题与短 id 着 accent（规范「名与 id 用 accent 强调」）。父题 / 短 id
+ * 逐段消毒 + 一行化（durable 事件是异源可写面——notice 同律）；父题消毒归空
+ * 视同缺席走短 id 形。短 id = 父 id 8 位前缀（shortIdOf 单源）。
+ */
+function forkLineageNoticeLine(
+  lineage: ForkLineageView,
+  theme: ResolvedTheme,
+  head: string,
+  fg: ColorValue,
+): StyledLine {
+  const accent = Object.freeze<CellStyle>({ fg: theme.accent });
+  const oneLine = (value: string): string => sanitizeDisplayText(value).replace(/\s*[\n\r]+\s*/g, '');
+  const shortId = oneLine(shortIdOf(lineage.parentId));
+  const title = lineage.parentTitle !== undefined ? oneLine(lineage.parentTitle) : '';
+  const segments: Array<{ text: string; style: Readonly<CellStyle> }> = [
+    { text: head, style: Object.freeze({ fg }) },
+    { text: ' 分叉自 ', style: DIM_STYLE },
+  ];
+  if (title !== '') segments.push({ text: title, style: accent }, { text: ' (', style: DIM_STYLE });
+  segments.push({ text: shortId, style: accent });
+  if (title !== '') segments.push({ text: ')', style: DIM_STYLE });
+  let at = 0;
+  const runs: Array<{ start: number; end: number; style: Readonly<CellStyle> }> = [];
+  for (const segment of segments) {
+    if (segment.text === '') continue;
+    runs.push({ start: at, end: at + segment.text.length, style: segment.style });
+    at += segment.text.length;
+  }
+  return { plain: segments.map((segment) => segment.text).join(''), runs };
 }
 /**
  * 评审三档头符表（35 池件 9）：info=•（提示非成败——与 notice info 同符同
@@ -874,6 +941,8 @@ const SESSION_HEADER_PROMPT = '>_ ';
  */
 const SESSION_HEADER_MODEL_LABEL = 'model: ';
 
+/** 头卡血缘行标签（R187——07 §4.4 话术律：中文全角冒号；权限行标签同形） */
+const SESSION_HEADER_LINEAGE_LABEL = '分叉自：';
 /** 头卡权限提示行标签（R29/spec-1 danger 档——07 §4.4 话术律：中文全角冒号） */
 const SESSION_HEADER_PERMISSION_LABEL = '权限：';
 
@@ -1075,6 +1144,28 @@ function renderSessionHeaderLines(
       runs: [
         { start: SESSION_HEADER_INDENT, end: valueStart, style: DIM_STYLE },
         { start: valueStart, end: valueStart + permissionWord.length, style: { fg: block.theme.error, bold: true } },
+      ],
+    });
+  }
+  // 血缘行（R187 ②——07 L194「分叉自 <父题/短id> · 截止 seq N」）：两列缩进同
+  // 头卡行；标签 dim、父题（父行已删 / 无题 = 短 id）accent、截止段 dim（N =
+  // seed_length）。现行头卡件的最小加法——R123 完整头卡批起时随批定形
+  if (block.lineage !== undefined) {
+    const labelStart = SESSION_HEADER_INDENT;
+    const valueStart = labelStart + SESSION_HEADER_LINEAGE_LABEL.length;
+    const subject = sanitizeDisplayText(
+      block.lineage.parentTitle !== undefined && block.lineage.parentTitle !== ''
+        ? block.lineage.parentTitle
+        : shortIdOf(block.lineage.parentId),
+    ).replace(/\s*[\n\r]+\s*/g, '');
+    const tail = ` · 截止 seq ${block.lineage.seedLength}`;
+    const plain = `${indent}${SESSION_HEADER_LINEAGE_LABEL}${subject}${tail}`;
+    lines.push({
+      plain,
+      runs: [
+        { start: labelStart, end: valueStart, style: DIM_STYLE },
+        { start: valueStart, end: valueStart + subject.length, style: { fg: block.theme.accent } },
+        { start: valueStart + subject.length, end: plain.length, style: DIM_STYLE },
       ],
     });
   }
@@ -2076,6 +2167,13 @@ export interface LiveTranscriptOptions {
    * 确定性测试基线零扰动——footer 门控同律）。
    */
   readonly header?: SessionHeaderData;
+  /**
+   * 头卡血缘行动态取值位（R187 ②——07 L194「分叉自 <父题/短id> · 截止 seq N」）：
+   * 头卡四值是进程级出生快照、不随切焦漂移；本位按聚焦会话现读（装配位注入
+   * sessionLineageOf 闭包——切焦即变值），每次重铸头卡（构造 / loadProjection
+   * 重建）时调用取值；缺席 / 返 undefined = 无血缘行（旧装配零行为变）。
+   */
+  readonly lineageOf?: () => SessionLineageData | undefined;
 }
 
 /**
@@ -2097,13 +2195,18 @@ export interface SessionHeaderData {
  * 取 LiveTranscript 现主题——换装后的 repaint 重铸随新主题，与 loadProjection
  * 其余块 theme: this.theme 同律）
  */
-function sessionHeaderBlockOf(data: SessionHeaderData, theme: ResolvedTheme): TranscriptBlock {
+function sessionHeaderBlockOf(
+  data: SessionHeaderData,
+  theme: ResolvedTheme,
+  lineage?: SessionLineageData,
+): TranscriptBlock {
   return {
     kind: 'session-header',
     version: data.version,
     model: data.model,
     directory: data.directory,
     ...(data.permissionWord !== undefined ? { permissionWord: data.permissionWord } : {}),
+    ...(lineage !== undefined ? { lineage } : {}), // 血缘行数据（R187——取值位在场才携）
     theme,
   };
 }
@@ -2382,6 +2485,8 @@ export class LiveTranscript {
   private toolCardsExpanded = false;
   /** 头卡定格快照（R-7——null = 无头卡旧形：viewer 复用/确定性测试基线） */
   private readonly headerData: SessionHeaderData | null;
+  /** 头卡血缘行取值位（R187——聚焦会话现读；缺席 = 无血缘行） */
+  private readonly lineageOf?: () => SessionLineageData | undefined;
 
   constructor(options: LiveTranscriptOptions = {}) {
     this.blockCap = options.blockCap ?? TRANSCRIPT_BLOCK_CAP;
@@ -2389,8 +2494,15 @@ export class LiveTranscript {
     this.keyText = options.keyText ?? ((actionId) => DEFAULT_KEY_TEXT.get(actionId) ?? '');
     this.now = options.now ?? (() => Date.now());
     this.headerData = options.header ?? null;
+    this.lineageOf = options.lineageOf;
     // 头卡即构造注入 durable 首块（值一次定格——后续 repaint 投影同源前插；携构造期主题）
-    this.blocks = this.headerData === null ? [] : [sessionHeaderBlockOf(this.headerData, this.theme)];
+    this.blocks = this.headerData === null ? [] : [this.mintHeaderBlock()];
+  }
+
+  /** 头卡块铸造（四值定格 + 血缘行现读——R187：每次重铸取聚焦会话当下血缘） */
+  private mintHeaderBlock(): TranscriptBlock {
+    if (this.headerData === null) throw new Error('头卡缺席——mintHeaderBlock 只在头卡在场时调用');
+    return sessionHeaderBlockOf(this.headerData, this.theme, this.lineageOf?.());
   }
 
   /** 主题换装（probe 应答/显式档切换——后续新建 doc 生效，已建 doc 不回改） */
@@ -2626,6 +2738,7 @@ export class LiveTranscript {
       seq: entry.seq,
       level: entry.level,
       text: entry.text,
+      ...(entry.lineage !== undefined ? { lineage: entry.lineage } : {}), // 血缘结构位（R187）
       theme: this.theme,
     };
     // 尾块判与 message_update 同源双判（slotOpen 不变式由开槽/摘槽位维护）
@@ -2758,7 +2871,14 @@ export class LiveTranscript {
     const flushNoticesBefore = (limit: number): void => {
       while (noticeQueue.length > 0 && noticeQueue[0]!.seq < limit) {
         const entry = noticeQueue.shift()!;
-        rebuilt.push({ kind: 'notice', seq: entry.seq, level: entry.level, text: entry.text, theme: this.theme });
+        rebuilt.push({
+          kind: 'notice',
+          seq: entry.seq,
+          level: entry.level,
+          text: entry.text,
+          ...(entry.lineage !== undefined ? { lineage: entry.lineage } : {}), // 血缘结构位（R187）
+          theme: this.theme,
+        });
       }
     };
     // 评审归位队列（升序同律——35 池件 9；decisions 同实现形、无闸直落、
@@ -2838,7 +2958,14 @@ export class LiveTranscript {
     // 收口（直播路通知落块在升级闭包、组卡收口在 agent_end——尾序同构）；
     // 零 seq 消息降级尾 flush 同在此（诚实不丢）
     for (const entry of noticeQueue) {
-      rebuilt.push({ kind: 'notice', seq: entry.seq, level: entry.level, text: entry.text, theme: this.theme });
+      rebuilt.push({
+        kind: 'notice',
+        seq: entry.seq,
+        level: entry.level,
+        text: entry.text,
+        ...(entry.lineage !== undefined ? { lineage: entry.lineage } : {}),
+        theme: this.theme,
+      });
     }
     // 评审尾 flush（35 池件 9）：晚于全部消息的评审卡——同先于组窗收口
     //（直播路评审落块在装配闭包、组卡收口在 agent_end——尾序同构）；零 seq
@@ -2861,7 +2988,7 @@ export class LiveTranscript {
     }
     // 头卡前插（R-7）：投影重建与构造注入同源定格值——repaint 重拉不换头
     // （帽裁 slice 卸前缀时头卡与旧对话块同队让位——头卡是块账在册非特权位）
-    if (this.headerData !== null) rebuilt.unshift(sessionHeaderBlockOf(this.headerData, this.theme));
+    if (this.headerData !== null) rebuilt.unshift(this.mintHeaderBlock());
     this.blocks = rebuilt;
     this.slotOpen = false; // 投影是 durable 快照——无在飞槽
     this.trimToCap();

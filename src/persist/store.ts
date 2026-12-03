@@ -1259,6 +1259,24 @@ export class Store implements WriteTarget {
   }
 
   /**
+   * 会话全量读面（R178 目标解析候选池——07 §5 L563：resolveSessionTarget 的池须
+   * 全量，listSessions 默认 100 窗会让窗外会话按名寻址恒不中）。只带 view 视图
+   * 谓词（active / archived / all 缺省）、不截断、updated_at 倒序同 listSessions；
+   * 不承载 workspaceRoot / origins 过滤（解析池按定义是「全库找这一个」——目录
+   * 过滤会把同名邻仓会话藏成「不存在」，与 CLI 寻址语义相悖）。
+   */
+  listSessionsAll(options: { view?: 'active' | 'archived' | 'all' } = {}): SessionRow[] {
+    this.ensureOpen();
+    const viewSql = Store.viewClause(options.view);
+    const where = viewSql !== undefined ? `WHERE ${viewSql}` : '';
+    const rows = this.stmt(
+      `SELECT id, title, first_question_summary, origin, parent_id, seed_length, workspace_root, created_at, updated_at, last_seq, archived_at
+       FROM sessions ${where} ORDER BY updated_at DESC, id DESC`,
+    ).all() as RawSessionRow[];
+    return rows.map(parseSessionRow);
+  }
+
+  /**
    * 会话全量计数（B2 截断披露单源——不受 listSessions limit 窗影响；清单消费位
    * 〔切换器/CLI/webui〕据此向用户披露「所见非全量」；view 视图过滤缺省 all——
    * TUI 清单与总数同视图〔分母一致〕；workspaceRoot / workspaceRoots / origins
