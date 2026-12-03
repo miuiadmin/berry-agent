@@ -40,6 +40,7 @@ import {
   type ToolCardView,
 } from './tool-card.js';
 import { toolFaceZh } from '../../../contracts/index.js';
+import { ACTION_CATALOG } from '../keys/registry.js';
 
 const card = (over: Partial<ToolCardView>): ToolCardView => ({
   name: 'read',
@@ -2175,5 +2176,42 @@ describe('规范先行批 3a 回归锁（R113 / R114 / R115 / R117 / R118 / R120
       60,
     );
     expect(fallback.some((l) => l.plain.includes('⏹'))).toBe(false);
+  });
+});
+
+describe('显式解绑后的省略行提示（Wave 8 R152 ① / 07 篇 L253 落码注⑥——显示消费位认空键名、不回退册缺省）', () => {
+  it('toggleHint 空串 = 已解绑 → 省略行不出键名段（修前回退册缺省键名「ctrl+x o」——键已不工作）：MCP 头 3 / exec 输出窗 / diff 非段形截断窗三消费位', () => {
+    const seven = Array.from({ length: 7 }, (_, i) => `行${i + 1}`);
+    const mcp = renderToolCardStyledLines(
+      card({ name: 'srv__query', brief: '({"q":"a"})', body: seven, toggleHint: '' }),
+      60,
+    );
+    expect(mcp[4]!.plain).toBe('    +4 行');
+    const exec = renderToolCardStyledLines(
+      card({
+        name: 'bash',
+        body: ['1', '2', '3', '4', '5'],
+        renderInput: renderInputOf({ arguments: { command: 'a'.repeat(80) } }),
+        toggleHint: '',
+      }),
+      40,
+    );
+    expect(exec.at(-1)!.plain).toBe('    +2 行');
+    const diffFallback = renderToolCardStyledLines(
+      card({ name: 'edit', brief: '(patch)', diff: true, body: seven, toggleHint: '' }),
+      60,
+    );
+    const joined = diffFallback.map((l) => l.plain).join('\n');
+    expect(joined).toContain('⋯（已省 3 行）');
+    expect(joined).not.toContain('展开');
+  });
+
+  it('toggleHint 缺席 = 未注入 → 仍回退册缺省首键（直调面零回归——与已解绑可区分）', () => {
+    const seven = Array.from({ length: 7 }, (_, i) => `行${i + 1}`);
+    const absent = card({ name: 'srv__query', brief: '({"q":"a"})', body: seven });
+    delete (absent as { toggleHint?: string }).toggleHint;
+    const lines = renderToolCardStyledLines(absent, 60);
+    const defaultKey = ACTION_CATALOG.find((d) => d.id === 'tools.toggle-expand')!.keys[0]!;
+    expect(lines[4]!.plain).toBe(`    +4 行（${defaultKey} 展开）`);
   });
 });

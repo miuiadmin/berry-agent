@@ -9,12 +9,14 @@
  *
  * 标签三档（V-0 注④计量人读律——`✻ 思考 N 字` 字符计量退役；件 C
  * 〔2026-10-16 用户三反馈〕三档嵌内容首行预览——「已思考」行可知所思）：
- * 流式档 `思考中 · {preview}（ctrl+t 展开）`（进行中无计量——字数不再
- * 逐帧变；原尾省略号随预览退役——与截断省略号语义相撞）；定稿档
- * `思考 · 4s · {preview}（ctrl+t 展开）`（时长 = TUI 消费端本地钟——
+ * 流式档 `思考中 · {preview}（ctrl+x t 展开）`（进行中无计量——字数不再
+ * 逐帧变；原尾省略号随预览退役——与截断省略号语义相撞；键名随册
+ * `thinking.toggle` 现行键——Wave 8 R154 起缺省 leader 和弦 ctrl+x t，显式解绑
+ * 后整段不出）；定稿档
+ * `思考 · 4s · {preview}（ctrl+x t 展开）`（时长 = TUI 消费端本地钟——
  * thinking 首增量到达 → settled，注入钟 now() 可测；与 run 级 durationMs
  * （A-3 结算账）口径分立——冷读闸注）；repaint/历史形无钟账 →
- * `思考 · {preview}（ctrl+t 展开）`（时长诚实缺席不虚构、内容不缺席）；
+ * `思考 · {preview}（ctrl+x t 展开）`（时长诚实缺席不虚构、内容不缺席）；
  * 预览缺席（columns 缺席 ∨ 预算 ≤0 ∨ 空文）退化回无预览形逐字零回归
  * （流式省略号随缺席归位）。标签行两档（折叠全量/展开头行）同一函数
  * 同词面（展开态体行全量在场、头行预览冗余无害）。
@@ -42,8 +44,12 @@ export interface ThinkingView {
   /** 思考段时长 ms（settled 档呈现位；缺席 = repaint 历史形无钟账——诚实缺席） */
   readonly durationMs?: number;
   readonly theme: ResolvedTheme;
-  /** 开关键名提示（keyText(动作id) 动态取——用户覆盖后随动） */
-  readonly toggleHint: string;
+  /**
+   * 开关键名提示（keyText(动作id) 动态取——用户覆盖后随动）。缺席 / 空串 = 无键名
+   * （Wave 8 R152 ① 显式解绑——`[]` 后 keyText 返空串；07 篇 L253 落码注⑥）：提示段
+   * 整段不出（修前空串入文案「思考（ 展开）」）；本件无册缺省回退——键名只认注入值。
+   */
+  readonly toggleHint?: string;
 }
 
 /** 预览分隔段（` · `——3 列；与 footer 仪表槽连接符同形） */
@@ -107,7 +113,9 @@ function withPreview(
  * 件 C：columns 在场且预览预算有余时嵌内容首行预览（词面见头注三档）。
  */
 export function thinkingLabelText(view: ThinkingView, action: '展开' | '收起', columns?: number): string {
-  const hint = `（${view.toggleHint} ${action}）`;
+  // L253 落码注⑥：显式解绑后的显示消费位认空键名——提示段整段不出（修前空串入文案
+  // 「思考（ 展开）」；与 /help 注「未绑定」同口径）
+  const hint = view.toggleHint ? `（${view.toggleHint} ${action}）` : '';
   if (view.phase === 'streaming') {
     // 流式档：预览在场去原尾省略号（与预览截断省略号语义撞）；缺席省略号归位
     return withPreview(view.text, '思考中', hint, columns, `思考中…${hint}`);

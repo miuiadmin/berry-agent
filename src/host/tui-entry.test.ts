@@ -1424,6 +1424,26 @@ describe('runTuiEntry 装配序', () => {
     expect(await t.entry).toBe(0);
   });
 
+  // ── Wave 8 泳道 1 首轮冷读清偿（07 篇 L253 落码注①「受理面 = 派发面」）真装配锁：
+  // 用户把和弦绑到本装配无处理器的在域动作（global.open-warnings——处理器随警告面批
+  // 次落地）：注册表按域受理（非五形拒载）、路由按「柄缺席不劫键」剔除——剔除不得
+  // 静默：启动首画后 warn 点名「待派发柄缺席、未生效」（修前：静默剔除零呈报）──
+  it('和弦待派发柄缺席呈报（L253 落码注①）：settings.json 给 open-warnings 绑和弦 → 启动 warn 点名「待派发柄缺席、未生效」（修前：受理后静默剔除）', async () => {
+    const dataDir = rigDir('entry-chordabsent-data-');
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({ keybindings: { 'global.open-warnings': 'ctrl+x w' } }),
+    );
+    const t = await rigEntry(dataDir, rigDir('entry-chordabsent-ws-'));
+    await until(() => stripAnsi(t.io.output).includes('待派发柄缺席'));
+    const receipt = stripAnsi(t.io.output);
+    expect(receipt).toContain('ctrl+x w'); // 和弦名在场
+    expect(receipt).toContain('未生效');
+    expect(receipt).not.toContain('键位覆盖未生效'); // 非五形拒载——不混入拒载回执句族
+    t.io.send('\x04');
+    expect(await t.entry).toBe(0);
+  });
+
   // ── /copy 整轮回复复制真装配锁（挖掘 36 轮批 [2]——ASM-1 反制：
   // lastResponse 注入 + leader c 分支 + dispatchAnchored + TUI
   // writeClipboard 四装配面任一拆线则本测红——单测假注入绿不可代） ──
@@ -2949,6 +2969,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 占用呈报接线：leaderArmBlockedNotice 消费恰一处（零占用零呈现——
     // 非拒载四形闭集内成员，独立 warn 位）
     expect(source.split('backend.leaderArmBlockedNotice').length - 1).toBe(1);
+  });
+
+  it('词法锁（L253 落码注①——和弦待派发柄缺席呈报接线）：chordHandleAbsentNotices 消费恰一处（零缺席零呈现——非五形拒载闭集成员，独立 warn 位）', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('backend.chordHandleAbsentNotices').length - 1).toBe(1);
   });
 
   it('todoFor 折叠 memo 双因子行为锁（词法锁外的行为半边）：命中路同引用不重折 + 尾追加长度增长即失效重折', async () => {

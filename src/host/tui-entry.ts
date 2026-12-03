@@ -2873,6 +2873,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.notify(leaderBlockedNotice, { level: 'warn' });
     }
 
+    // —— 和弦待派发柄缺席呈报（07 篇 L253 落码注①「受理面 = 派发面」——Wave 8 键位
+    // 契约泳道 1 首轮冷读清偿）：用户把和弦绑到本装配无处理器的在域动作（如
+    // global.open-warnings——处理器随警告面批次落地）→ 注册表按域受理、路由侧按
+    // 「柄缺席不劫键」剔除——剔除不得静默：逐条 warn 点名「待派发柄缺席、未生效」
+    //（leaderArmBlockedNotice 同形的装配期提示；非五形拒载闭集成员；零缺席零呈现）
+    for (const notice of backend.chordHandleAbsentNotices) {
+      backend.notify(notice, { level: 'warn' });
+    }
+
     // —— 上次会话未收尾提示（07 §4.1 可续提示注 2026-10-05）：boot 完成 + 首
     // 画后一次性检出（判据/排除律见 unclosedSessionNotice 头注——05 §4 恢复
     // 协议同一把尺 + 当前启动会话排除）；工作区作用域与 07 §5 启动选取键同

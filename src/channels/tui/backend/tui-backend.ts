@@ -178,6 +178,7 @@ import { sanitizeLineText } from '../blocks/tool-card.js';
 import { toolFaceZh } from '../../../contracts/index.js';
 import {
   INPUT_CTX,
+  chordDispatchableAction,
   keyEventToBinding,
   Keymap,
   leaderContextGate,
@@ -1093,9 +1094,14 @@ function hintKeyName(key: string): string {
   return key.length === 1 ? key : displayKeyName(key);
 }
 
-/** leader 待续提示行（无 leader 前缀或零分支返空串——教学位省行） */
-function leaderFooterHint(table: ChordTable): string {
-  const leader = table.leaderKeys[0];
+/**
+ * leader 待续提示行（无 leader 前缀或零分支返空串——教学位省行）。前缀名取**已武装的
+ * 前缀**（armedPrefix——首轮冷读甲 d：多前缀 leader〔数组〕下按 f5 武装不得显首键
+ * 「Ctrl+X 已按」）；未携（非待续态的重建帧）回退首前缀键。table 取可派发过滤形
+ * （backend chordTable——甲 c / 乙 S10：柄缺席的分支不入教学行，与路由消费表同源）。
+ */
+function leaderFooterHint(table: ChordTable, armedPrefix?: string): string {
+  const leader = armedPrefix ?? table.leaderKeys[0];
   if (leader === undefined) return '';
   const under = table.completions.get(leader);
   if (under === undefined || under.size === 0) return '';
@@ -3894,6 +3900,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 位收口（旧前缀下的陈待续不跨改键续）+ 和弦表 + footer 重建 + 教学提示对账 +
    * 权威重画。拒载清单经 keybindingRejections 观测面呈报归调用位（/keymap 提交
    * 触发位——R153 本体未落，本面是它的装配接口）。无参 = 回缺省册。
+   *
+   * L253 落码注⑤「即时生效的屏面」（首轮冷读甲路须修 1）：权威重画须以固定区重建
+   * 收尾——authoritativeRepaint 清 needFixed 且 `repaint()` 只重发既有固定区快照，
+   * 上方 rebuildFooter 排的重建帧被取消、屏上 footer / leader 教学行停留重绑前
+   * （直到下次敲字才变）。补置脏位使重建帧随重绑落地（同步直出档即刻 flush；注入
+   * 调度档下一帧）——running / suspendedMain 守卫沿 requestRender 内置闸：停屏期
+   * 零写出，复起 onDriverResumed 全帧重建携带新键名。
    */
   rebindKeybindings(overrides?: KeybindingOverrides): void {
     this.disarmLeaderWindow(); // 待续位先收（旧前缀陈态不跨改键续）
@@ -3902,6 +3915,33 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.rebuildFooter();
     this.syncFooterHint();
     this.authoritativeRepaint();
+    this.touchFixed(); // 权威重画清了 needFixed——重置脏位，固定区重建帧随重绑落地
+  }
+
+  /**
+   * 和弦待派发柄缺席观测面（07 §4.1 L253 落码注①「受理面 = 派发面」的 backend 半边
+   * ——首轮冷读乙路 F1）：用户覆盖受理的在域和弦（Keymap.stagedChordActions——册内
+   * 缺省和弦不入列）若本装配无派发柄（如 global.open-warnings——处理器随警告面批次
+   * 落地），filterChordTable 已按「柄缺席不劫键」剔除——剔除不得静默：本面逐条点名
+   * 「待派发柄缺席、未生效」供装配位 warn 呈报（leaderArmBlockedNotice 同形的装配期
+   * 提示；非五形拒载闭集成员——注册表按域受理、柄在场性归装配形态）。零缺席返空
+   * （零呈现不落噪音行）。
+   */
+  get chordHandleAbsentNotices(): readonly string[] {
+    const notices: string[] = [];
+    for (const actionId of this.keymap.stagedChordActions()) {
+      if (this.chordDispatchable(actionId)) continue;
+      const view = this.keymap.actions.find((v) => v.id === actionId);
+      for (const [prefix, under] of this.keymap.chords.completions) {
+        for (const [completion, owner] of under) {
+          if (owner !== actionId) continue;
+          notices.push(
+            `和弦 ${prefix} ${completion} 绑到 ${view?.label ?? actionId}（${actionId}）待派发柄缺席、未生效——本装配下该动作无和弦派发处理器；请改绑单键`,
+          );
+        }
+      }
+    }
+    return notices;
   }
 
   /**
@@ -4249,7 +4289,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.footerHint === 'ask'
           ? FOOTER_HINT_ASK_TEXT
           : this.footerHint === 'leader'
-            ? leaderFooterHint(this.keymap.chords) // R09 ①/R154：前缀键名与分支取和弦表单源（可配随动）
+            ? // R09 ①/R154：前缀键名与分支取和弦表单源（可配随动）——表取可派发过滤形
+              // chordTable（与路由消费同源，柄缺席分支不入教学行）、前缀名取已武装前缀
+              leaderFooterHint(this.chordTable, this.leaderArmedPrefix ?? undefined)
             : this.footerHint === 'idle'
               ? `${displayKeyName(this.keymap.keyText('global.help')) || '?'} 快捷键`
               : this.footerHint === 'busy'
@@ -5274,10 +5316,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 和弦可派发判（Wave 8 R09 ①——「柄缺席不劫键」按各动作自己的柄判）：应用动作
    * 看本件分发表有无处理器（thinking / tools 开关恒有；copy / open-transcript 看
    * 通道命令派发柄；model-cycle / mode-cycle / chat 步进看各自装配柄——与
-   * dispatchShortcutAction 的在场条件同源 shortcutActionHandler）；命令分支（jobs / model /
-   * help）看 leader 分支柄。
+   * dispatchShortcutAction 的在场条件同源 shortcutActionHandler）；命令分支（jobs /
+   * model / help）看 leader 分支柄。
+   *
+   * L253 落码注①（受理面 = 派发面）：先读册内可和弦派发域单源判据
+   * （chordDispatchableAction——与 resolveKeybindings 预检同一处、不另写一份）——
+   * 域外动作结构性不可派发；域内再看柄。用户受理而柄缺席的和弦经 chordHandleAbsentNotices
+   * 呈报（不静默）。
    */
   private chordDispatchable(actionId: string): boolean {
+    if (!chordDispatchableAction(actionId)) return false;
     if (this.shortcutActionHandler(actionId) !== null) return true;
     return this.onLeaderBranch !== undefined && leaderBranchOfAction(actionId) !== null;
   }
@@ -5361,6 +5409,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.syncFooterHint(); // 提示位升待续态（缓存守——翻转才重建）
     if (this.scheduleFn === null) return;
     if (this.leaderHintHandle !== null) this.cancelFn(this.leaderHintHandle);
+    // 窗界口径（冷读甲 g）：本定时器**到点即收**（now == armedUntilMs 恰点清锚，且帧内
+    // 定时器先于输入处理）——resolveLeaderIntent 纯函数则是含端点判（nowMs <=
+    // armedUntilMs 仍在窗内）。两处相差 1ms、用户不可感：定时器司提示退场 + 主动清账，
+    // 纯函数司数学窗（陈锚惰性判的兜底半边）
     this.leaderHintHandle = this.scheduleFn(() => {
       this.leaderHintHandle = null;
       this.leaderArmedUntilMs = null; // 窗到点收锚（惰性窗判的主动清账半边）

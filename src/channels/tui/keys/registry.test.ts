@@ -10,8 +10,11 @@ import {
   ACTION_CATALOG,
   INPUT_CTX,
   Keymap,
+  chordDispatchableAction,
   ctxClear,
   ctxHas,
+  isChordBinding,
+  isChordDispatchDomain,
   keyEventToBinding,
   leaderContextGate,
   normalizeBinding,
@@ -370,7 +373,7 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
     expect(ACTION_CATALOG.find((d) => d.id === 'editor.redo')!.keys).toEqual(redoDefaultKeys());
   });
 
-  it('R25 ⑤ 键串文法：F 键具名（f1–f12）与 meta 修饰合法；修饰序错即畸形（Wave 8 R152 ④ 翻档：修饰任意序归一受理、f13–f24 入册——畸形锚改 f25 与修饰在键后）', () => {
+  it('R25 ⑤ 键串文法：F 键具名（f1–f24）与 meta 修饰合法；修饰任意序归一受理（Wave 8 R152 ④ 翻档——畸形锚 = 修饰在键后与 f25 越界）', () => {
     const ok = resolveKeybindings({ 'editor.undo': 'f7', 'editor.redo': 'meta+shift+z' });
     expect(ok.rejections).toEqual([]);
     expect(ok.keysByAction.get('editor.undo')).toEqual(['f7']);
@@ -449,14 +452,21 @@ describe('leader 前缀键分支（2026-10-05 ZCode TUI 对标批 B4——ctrl+x
   });
 
   it('和弦文法入册（Wave 8 R09 ① 翻档——原「键串文法不扩、恒拒复合串」退役）：复合串过文法、撞册内同和弦或遮蔽同批单键 → conflict 拒载；单段 ctrl+x 占用照收（呈报归装配位）', () => {
+    // 冷读清偿翻改（Wave 8 泳道 1 首轮——受理面 = 派发面）：原锚 editor.submit（editor 域）
+    // 配和弦自本批起在预检按「域外动作不可配和弦」malformed 拒、不再到达冲突遍——冲突
+    // 遍的锚迁到域内可覆盖席 global.open-warnings（global 域），被测行为不变（同和弦 / 遮蔽）
     // 'ctrl+x b' 与册内 global.jobs 同和弦 → conflict（修前 malformed-binding）
-    const rival = resolveKeybindings({ 'editor.submit': 'ctrl+x b' });
-    expect(rival.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'editor.submit', binding: 'ctrl+x b' });
-    expect(rival.keysByAction.get('editor.submit')).toEqual(['enter']); // 回退缺省
+    const rival = resolveKeybindings({ 'global.open-warnings': 'ctrl+x b' });
+    expect(rival.rejections[0]).toMatchObject({
+      kind: 'conflict',
+      actionId: 'global.open-warnings',
+      binding: 'ctrl+x b',
+    });
+    expect(rival.keysByAction.get('global.open-warnings')).toEqual(['f2']); // 回退缺省
     // 同批另一条把 new-line 挪上 ctrl+x：和弦前缀遮蔽该单键 → 和弦条拒、单键条照收
-    const r = resolveKeybindings({ 'editor.submit': 'ctrl+x j', 'editor.new-line': 'ctrl+x' });
-    expect(r.rejections.map((x) => [x.kind, x.actionId])).toEqual([['conflict', 'editor.submit']]);
-    expect(r.keysByAction.get('editor.submit')).toEqual(['enter']);
+    const r = resolveKeybindings({ 'global.open-warnings': 'ctrl+x j', 'editor.new-line': 'ctrl+x' });
+    expect(r.rejections.map((x) => [x.kind, x.actionId])).toEqual([['conflict', 'global.open-warnings']]);
+    expect(r.keysByAction.get('global.open-warnings')).toEqual(['f2']);
     expect(r.keysByAction.get('editor.new-line')).toEqual(['ctrl+x']); // 单段合法照收（占用呈报归装配位）
   });
 
@@ -1045,5 +1055,140 @@ describe('Wave 8 R160：拒载 detail 三段式（事实 + 出路）', () => {
     expect(resolveKeybindings({ 'global.quit': 'f9' }).rejections[0]!.detail).toContain('不可覆盖');
     expect(resolveKeybindings({ 'thinking.toggle': 'q' }).rejections[0]!.detail).toContain('文本输入');
     expect(resolveKeybindings({ 'thinking.toggle': 'ctrl+d' }).rejections[0]!.detail).toContain('global.quit');
+  });
+});
+
+describe('Wave 8 键位契约泳道 1 首轮冷读清偿（07 篇 L253 落码注——受理面 = 派发面 / 同前缀和弦冲突 / 值形与 AltGr 锁）', () => {
+  it('F1 受理面 = 派发面：域外动作配两段和弦拒载并给出路（改单键）——editor.undo / editor.submit / history.fork-edit 三形（修前：受理且缺省键整体丢失、按下前缀后完成键入稿）', () => {
+    const cases: Array<readonly [string, string, readonly string[]]> = [
+      ['editor.undo', 'ctrl+x u', ACTION_CATALOG.find((d) => d.id === 'editor.undo')!.keys],
+      ['editor.submit', 'ctrl+x enter', ['enter']],
+      ['history.fork-edit', 'ctrl+x e', ['e']],
+    ];
+    for (const [actionId, chord, defaultKeys] of cases) {
+      const r = resolveKeybindings({ [actionId]: chord });
+      expect(r.rejections, actionId).toHaveLength(1);
+      expect(r.rejections[0], actionId).toMatchObject({ kind: 'malformed-binding', actionId, binding: chord });
+      expect(r.rejections[0]!.detail, actionId).toContain('单键'); // 出路（R160 三段式——事实 + 出路）
+      expect(r.keysByAction.get(actionId), actionId).toEqual(defaultKeys); // 缺省键集原样（修前整体替换成和弦）
+    }
+    // 域内和弦照常受理（对照——预检按域判、非一律拒和弦）
+    const inDomain = resolveKeybindings({
+      'global.open-warnings': 'ctrl+x w',
+      'chat.decrease-reasoning-effort': 'ctrl+q ,',
+      'thinking.toggle': 'ctrl+q t',
+      'tools.toggle-expand': 'ctrl+q o',
+    });
+    expect(inDomain.rejections).toEqual([]);
+    expect(inDomain.keysByAction.get('thinking.toggle')).toEqual(['ctrl+q t']);
+    expect(inDomain.keysByAction.get('global.open-warnings')).toEqual(['ctrl+x w']);
+  });
+
+  it('甲 b 同动作「单键 + 同前缀和弦」= 冲突拒（规范落码注②——codex its prefix shadows 同律；修前自遮蔽豁免致受理、单键成死键）', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': ['f6', 'f6 t'] });
+    expect(r.rejections).toHaveLength(1);
+    expect(r.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'thinking.toggle', binding: 'f6 t' });
+    expect(r.rejections[0]!.detail).toContain('遮蔽');
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']); // 整条回退缺省
+    // 数组序无关：和弦在前、单键在后同拒
+    expect(resolveKeybindings({ 'thinking.toggle': ['f6 t', 'f6'] }).rejections[0]).toMatchObject({
+      kind: 'conflict',
+      actionId: 'thinking.toggle',
+      binding: 'f6 t',
+    });
+    // 跨动作形既有律不翻（对照）：他动作单键在前缀位同拒、单键席照收
+    const cross = resolveKeybindings({ 'tools.toggle-expand': 'f6 t', 'thinking.toggle': 'f6' });
+    expect(cross.rejections.map((x) => [x.kind, x.actionId])).toEqual([['conflict', 'tools.toggle-expand']]);
+    expect(cross.keysByAction.get('thinking.toggle')).toEqual(['f6']);
+  });
+
+  it('甲 须修 3 leader 值形两形锁：`[]` 解绑 → 册内 leader 和弦键集空、和弦表前缀空；多前缀数组 → 册内和弦逐前缀展开', () => {
+    const unbound = new Keymap({ 'global.leader': [] });
+    expect(unbound.rejections).toEqual([]);
+    expect(unbound.leaderKeys()).toEqual([]);
+    expect(unbound.actions.find((v) => v.id === 'thinking.toggle')!.keys).toEqual([]);
+    expect(unbound.actions.find((v) => v.id === 'global.jobs')!.keys).toEqual([]);
+    expect(unbound.keyText('thinking.toggle')).toBe('');
+    expect(unbound.chords.prefixes.size).toBe(0);
+    // 单键席不随 leader 解绑动（copy-response 单键 ctrl+o 照在、和弦别名失锚）
+    expect(unbound.actions.find((v) => v.id === 'global.copy-response')!.keys).toEqual(['ctrl+o']);
+    const multi = new Keymap({ 'global.leader': ['ctrl+x', 'f5'] });
+    expect(multi.rejections).toEqual([]);
+    expect(multi.leaderKeys()).toEqual(['ctrl+x', 'f5']);
+    expect(multi.actions.find((v) => v.id === 'thinking.toggle')!.keys).toEqual(['ctrl+x t', 'f5 t']);
+    expect(multi.chords.prefixes.get('ctrl+x')).toBe(true);
+    expect(multi.chords.prefixes.get('f5')).toBe(true);
+    expect(multi.keyText('thinking.toggle')).toBe('ctrl+x t'); // 首键主提示 = 首前缀
+    expect(multi.chords.completions.get('f5')!.get('t')).toBe('thinking.toggle');
+  });
+
+  it('甲 a 和弦前缀 AltGr 拒（codex validate_binding_shape 同律——冷读 M5 存活位补锁）：ctrl+alt+x 前缀 → printable-reserved 回退缺省', () => {
+    const r = resolveKeybindings({ 'thinking.toggle': 'ctrl+alt+x t' });
+    expect(r.rejections[0]).toMatchObject({
+      kind: 'printable-reserved',
+      actionId: 'thinking.toggle',
+      binding: 'ctrl+alt+x t',
+    });
+    expect(r.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']);
+  });
+
+  it('乙 S4 「主面保留键」conflict 形 detail 补出路句（R160 三段式——与其余四支同形；修前该支独缺出路）', () => {
+    const r = resolveKeybindings({ 'global.open-warnings': 'ctrl+c' });
+    expect(r.rejections[0]).toMatchObject({ kind: 'conflict', actionId: 'global.open-warnings', binding: 'ctrl+c' });
+    expect(r.rejections[0]!.detail).toContain('保留键');
+    expect(r.rejections[0]!.detail).toContain('请换一个键');
+  });
+
+  it('乙 S12 显式 leader 与他动作同键两条全拒（规范落码注④——主面唯一律；有意分歧于 codex 显式配置优先形）', () => {
+    const both = resolveKeybindings({ 'global.leader': 'f9', 'thinking.toggle': 'f9' });
+    expect(both.rejections.map((x) => x.actionId).sort()).toEqual(['global.leader', 'thinking.toggle']);
+    expect(both.rejections.every((x) => x.kind === 'conflict')).toBe(true);
+    expect(both.keysByAction.get('global.leader')).toEqual(['ctrl+x']);
+    expect(both.keysByAction.get('thinking.toggle')).toEqual(['ctrl+x t']); // 回退缺省——册内和弦仍挂缺省前缀
+    // 对照：对家不落同键时 leader 可落 f9（全拒只针对同键）
+    expect(resolveKeybindings({ 'global.leader': 'f9', 'thinking.toggle': 'f6' }).rejections).toEqual([]);
+  });
+});
+
+describe('Wave 8 泳道 1 冷读清偿：可和弦派发域单源判据与用户受理和弦动作', () => {
+  it('F1 册内缺省和弦全落可和弦派发域（判据不变式——缺省席若迁出域即 backend 可派发过滤静默剔除）；前缀键自身与 editor / history / mode / list / pager 域外', () => {
+    for (const def of ACTION_CATALOG) {
+      for (const key of def.keys) {
+        if (isChordBinding(key)) expect(isChordDispatchDomain(def), `${def.id} ${key}`).toBe(true);
+      }
+    }
+    expect(isChordDispatchDomain(ACTION_CATALOG.find((d) => d.id === 'global.leader')!)).toBe(false); // 前缀键非和弦目标
+    for (const def of ACTION_CATALOG) {
+      if (
+        def.scope === 'editor' ||
+        def.scope === 'history' ||
+        def.scope === 'mode' ||
+        def.scope === 'list' ||
+        def.scope === 'pager'
+      ) {
+        expect(isChordDispatchDomain(def), def.id).toBe(false);
+      }
+      if (def.scope === 'global' || def.scope === 'chat') {
+        expect(isChordDispatchDomain(def), def.id).toBe(def.id !== 'global.leader');
+      }
+    }
+    expect(chordDispatchableAction('thinking.toggle')).toBe(true);
+    expect(chordDispatchableAction('editor.undo')).toBe(false);
+    expect(chordDispatchableAction('no.such')).toBe(false); // 未知动作诚实 false
+  });
+
+  it('stagedChordActions：只列用户受理且含和弦的动作（缺省和弦不入列；冲突被拒者不入列；rebind 随动）', () => {
+    expect(new Keymap().stagedChordActions()).toEqual([]); // 缺省册六条 leader 和弦不入列
+    const map = new Keymap({ 'global.open-warnings': 'ctrl+x w', 'thinking.toggle': 'f6' });
+    expect(map.stagedChordActions()).toEqual(['global.open-warnings']);
+    // 与缺省同形的显式和弦仍是用户覆盖——入列（受理面 = 派发面按用户配置判）
+    expect(new Keymap({ 'thinking.toggle': 'ctrl+x t' }).stagedChordActions()).toEqual(['thinking.toggle']);
+    // 被冲突遍拒载者回退缺省、不入列
+    const rejected = resolveKeybindings({ 'tools.toggle-expand': 'ctrl+x t' }); // 撞 thinking.toggle 缺省和弦
+    expect(rejected.stagedChordActions).toEqual([]);
+    map.rebind({ 'global.copy-response': ['ctrl+o', 'ctrl+q c'] });
+    expect(map.stagedChordActions()).toEqual(['global.copy-response']);
+    map.rebind();
+    expect(map.stagedChordActions()).toEqual([]);
   });
 });

@@ -175,3 +175,31 @@ describe('thinkingPreviewText 纯函数（件 C——预览取法单源，测试
     expect(thinkingPreviewText('   \n  \n', 60)).toBe(''); // 纯空白 = 缺席
   });
 });
+
+describe('显式解绑后的标签（Wave 8 R152 ① / 07 篇 L253 落码注⑥——显示消费位认空键名）', () => {
+  it('键名为空 → 提示段整段不出（修前「思考（ 展开）」空键名入文案）；缺席同形；键名在场照常出段', () => {
+    const unbound = (phase: ThinkingView['phase'], durationMs?: number): ThinkingView => ({
+      ...view('先想', false, phase, durationMs),
+      toggleHint: '',
+    });
+    expect(thinkingLabelText(unbound('settled', 4000), '展开')).toBe('思考 · 4s');
+    expect(thinkingLabelText(unbound('settled'), '收起')).toBe('思考');
+    expect(thinkingLabelText(unbound('streaming'), '展开')).toBe('思考中…');
+    // 预览嵌位（columns 在场）同不出空段——预览直接尾随态词
+    expect(thinkingLabelText(unbound('settled', 4000), '展开', 60)).toBe('思考 · 4s · 先想');
+    expect(renderThinkingStyledLines(unbound('settled', 4000), 60)[0]!.plain).toBe('思考 · 4s · 先想');
+    // toggleHint 缺席（未注入）与空串同形——无册缺省回退（键名提示只认注入值）
+    const absent: ThinkingView = {
+      text: '先想',
+      expanded: false,
+      phase: 'settled',
+      durationMs: 4000,
+      theme: DEFAULT_THEME,
+    };
+    expect(thinkingLabelText(absent, '展开')).toBe('思考 · 4s');
+    // 对照：键名在场照常出段
+    expect(thinkingLabelText(view('先想了个开头', false, 'settled', 4000), '展开', 60)).toBe(
+      '思考 · 4s · 先想了个开头（ctrl+t 展开）',
+    );
+  });
+});

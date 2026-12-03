@@ -8367,6 +8367,167 @@ describe('TuiBackend Wave 8 键位契约：ctrl+o 复制 / ctrl+t 开转录 / �
     expect(backend.keybindingRejections).toEqual([]);
   });
 
+  it('R152 ③ / L253 落码注⑤ 即时生效的屏面：rebindKeybindings 后屏上 footer 随重绑帧即变（修前：权威重画清 needFixed 取消固定区重建帧——屏上停留重绑前的 leader 教学行 / 旧键名提示，直到敲字才变）', () => {
+    const footer = { tiers: () => ({ mode: null, thinking: null, sandbox: null }) };
+    // ① 武装态重绑：ctrl+x 武装（屏上「Ctrl+X 已按」教学行）→ 重绑 thinking.toggle 改 f6
+    //    （待续位收口 + 闲态提示）→ 清字节 → 泵一帧 → 字节不含「已按」、含闲态「? 快捷键」
+    const armed = makeInteractive({ footer, onLeaderBranch: () => {} });
+    armed.io.emitInput('\x18');
+    armed.pump();
+    expect(armed.io.bytes).toContain('Ctrl+X 已按'); // 武装态屏面锚（非空洞断言）
+    armed.backend.rebindKeybindings({ 'thinking.toggle': 'f6' });
+    armed.io.bytes = '';
+    armed.pump();
+    expect(armed.io.bytes).not.toContain('已按');
+    expect(armed.io.bytes).toContain('? 快捷键');
+    // ② 闲态重绑 global.help 改 f1：清字节 → 泵一帧 → 新键名「F1 快捷键」在场、旧提示「? 快捷键」不再发
+    //   （start 首画后 rig 已清字节、闲态帧无脏位零写出——基线不在字节里，只断重绑帧产物）
+    const idle = makeInteractive({ footer, onLeaderBranch: () => {} });
+    idle.backend.rebindKeybindings({ 'global.help': 'f1' });
+    idle.io.bytes = '';
+    idle.pump();
+    expect(idle.io.bytes).toContain('F1 快捷键'); // 修前：''——权威重画取消重建帧，屏上停留「? 快捷键」直到敲字
+    expect(idle.io.bytes).not.toContain('? 快捷键');
+  });
+
+  it('R152 ③ 待续位收口锁（冷读 M13 存活位）：武装 ctrl+x → rebindKeybindings → 旧前缀陈待续不跨改键续——按 t 入稿而非完成 thinking.toggle', () => {
+    const { io, backend, pump } = makeInteractive();
+    io.emitInput('\x18'); // ctrl+x 武装（thinking.toggle 缺省和弦 ctrl+x t 在册——裸构亦可 arm）
+    pump();
+    // 重绑无关席（copy-response 改 ctrl+q）：待续位须随 rebind 收口（重绑自带的权威重画字节清掉再观察）
+    backend.rebindKeybindings({ 'global.copy-response': 'ctrl+q' });
+    io.bytes = '';
+    io.emitInput('t'); // 若陈待续仍在：完成 thinking.toggle → repaint 清屏；收口后：普通字符入稿
+    expect(draftTextOf(backend)).toBe('t');
+    expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 未翻转（无 repaint）
+  });
+
+  it('R09 ① / L253 落码注 教学行取可派发过滤表（冷读甲 c / 乙 S10）：柄缺席的分支不入教学行、按下入稿（修前取未过滤 keymap.chords 列出 b/c/m/h）', () => {
+    // 派发柄在场（dispatchCommand——copy 和弦可派发）、分支柄缺席（无 onLeaderBranch：b/m/h 不可派发）
+    const bare = makeInteractive({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      dispatchCommand: async () => true,
+    });
+    bare.io.emitInput('\x18');
+    bare.pump();
+    expect(bare.io.bytes).toContain('Ctrl+X 已按');
+    expect(bare.io.bytes).toContain('t 思考'); // 可派发和弦（thinking 自持处理器）入教学行
+    expect(bare.io.bytes).toContain('c 复制'); // 派发柄在场（dispatchCommand）——copy 和弦可派发
+    expect(bare.io.bytes).not.toContain('b 任务'); // 修前：无分支柄的 jobs 和弦仍列教学行
+    expect(bare.io.bytes).not.toContain('m 模型');
+    expect(bare.io.bytes).not.toContain('h 帮助');
+    bare.io.emitInput('b'); // 过滤表中无 b——非完成键：解除 + 透传入稿（与教学行一致）
+    bare.pump();
+    expect(draftTextOf(bare.backend)).toBe('b');
+  });
+
+  it('R09 ② 多前缀 leader 下教学行前缀名取已武装的前缀（冷读甲 d）：leader = [ctrl+x, f5]——按 f5 武装显「F5 已按」非「Ctrl+X 已按」', () => {
+    const rig = makeInteractive({
+      footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+      onLeaderBranch: () => {},
+      keybindings: { 'global.leader': ['ctrl+x', 'f5'] },
+    });
+    expect(rig.backend.keybindingRejections).toEqual([]);
+    rig.io.emitInput('\x1b[15~'); // f5（legacy TILDE_KEYS 15~）
+    rig.pump();
+    expect(rig.io.bytes).toContain('F5 已按');
+    expect(rig.io.bytes).not.toContain('Ctrl+X 已按'); // 修前：恒取 leaderKeys[0]
+    rig.io.emitInput('\x18'); // 重按 ctrl+x——待续中再按前缀：解除 + 重装（前缀随之换）
+    rig.pump();
+    expect(rig.io.bytes).toContain('Ctrl+X 已按');
+  });
+
+  it('F1 受理面 = 派发面（backend 半边）：域外和弦经 keybindingRejections 呈报、缺省键无损；在域无派发柄的用户和弦不静默剔除——chordHandleAbsentNotices 点名「待派发柄缺席、未生效」', () => {
+    // ① 域外和弦：注册表预检拒载 → 装配位经既有拒载观测面可见；ctrl+x 武装后 u 入稿（undo 缺省键集原样）
+    const outDomain = makeInteractive({ keybindings: { 'editor.undo': 'ctrl+x u' } });
+    expect(outDomain.backend.keybindingRejections).toHaveLength(1);
+    expect(outDomain.backend.keybindingRejections[0]).toMatchObject({
+      kind: 'malformed-binding',
+      actionId: 'editor.undo',
+      binding: 'ctrl+x u',
+    });
+    expect(outDomain.backend.chordHandleAbsentNotices).toEqual([]); // 预检已拒——不叠报
+    outDomain.io.emitInput('\x18');
+    outDomain.pump();
+    outDomain.io.emitInput('u');
+    outDomain.pump();
+    expect(draftTextOf(outDomain.backend)).toBe('u');
+    // ② 在域无处理器（open-warnings——处理器随警告面批次落地）绑和弦：受理（域内）但派发柄缺席
+    //    ——不得静默剔除：呈报点名；ctrl+x 后 w 入稿（无派发零动作）
+    const inDomain = copyRig({ keybindings: { 'global.open-warnings': 'ctrl+x w' } });
+    expect(inDomain.backend.keybindingRejections).toEqual([]);
+    expect(inDomain.backend.chordHandleAbsentNotices).toHaveLength(1);
+    expect(inDomain.backend.chordHandleAbsentNotices[0]).toContain('ctrl+x w');
+    expect(inDomain.backend.chordHandleAbsentNotices[0]).toContain('global.open-warnings');
+    expect(inDomain.backend.chordHandleAbsentNotices[0]).toContain('未生效');
+    inDomain.io.emitInput('\x18');
+    inDomain.pump();
+    inDomain.io.emitInput('w');
+    inDomain.pump();
+    expect(draftTextOf(inDomain.backend)).toBe('w');
+    // 回缺省册即清（rebind 随动）
+    inDomain.backend.rebindKeybindings();
+    expect(inDomain.backend.chordHandleAbsentNotices).toEqual([]);
+    // ③ 裸构面缺省和弦柄缺席不入呈报（缺省席是装配形态非用户配置——零噪音）
+    expect(makeInteractive().backend.chordHandleAbsentNotices).toEqual([]);
+  });
+
+  it('R152 ① / L253 落码注⑥ 显式解绑后的显示消费位：thinking.toggle `[]` → 思考标签不出空键名段（修前「思考（ 展开）」）', () => {
+    const { io, backend } = makeBackend({ keybindings: { 'thinking.toggle': [] } });
+    expect(backend.keybindingRejections).toEqual([]);
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '先想' },
+          { type: 'text', text: '正文' },
+        ],
+        usage,
+        stopReason: 'stop',
+        timestamp: 1,
+      },
+    });
+    expect(io.bytes).toContain('思考'); // 标签在场（非空洞断言）
+    expect(io.bytes).toContain('先想'); // 内容首行预览照出（只缺键名段）
+    expect(io.bytes).not.toMatch(/（\s*展开）/); // 修前：空键名入文案
+    expect(io.bytes).not.toContain('ctrl+x t'); // 亦不回退册缺省键名
+  });
+
+  it('R152 ① / L253 落码注⑥ 显式解绑后的显示消费位：tools.toggle-expand `[]` → 工具卡省略行不回退册缺省键名（修前回退「ctrl+x o」——键已不工作）', () => {
+    const { io, backend } = makeBackend({ keybindings: { 'tools.toggle-expand': [] } });
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'npm test' } }],
+        usage,
+        stopReason: 'stop',
+        timestamp: 1,
+      },
+    });
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'tc1',
+        toolName: 'bash',
+        content: [
+          {
+            type: 'text',
+            text: 'Exit code: 0\n--- stdout ---\n' + Array.from({ length: 8 }, (_, i) => `行${i + 1}`).join('\n'),
+          },
+        ],
+        isError: false,
+        timestamp: 1,
+      },
+    });
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    expect(io.bytes).toContain('+5 行'); // 省略行在场（隐藏 8 − 3 = 5 行）
+    expect(io.bytes).not.toContain('展开）'); // 修前：+5 行（ctrl+x o 展开）
+    expect(io.bytes).not.toContain('ctrl+x o');
+  });
+
   it('R155：命令弹层在场 ctrl+p / ctrl+n = 弹层上下移、不翻史（editor.history-prev 不达——修前红锚：修饰组合穿透）', () => {
     const { io, backend, clock } = makeInteractive({
       history: { seed: ['史目一', '史目二'], onRecord: () => {} },

@@ -187,14 +187,19 @@ export function resolveLeaderIntent(
 
   // 前缀键：未待续（或窗过期）+ 门开 → arm；待续中 → 解除 + 透传（层③.4
   // 随即重装新窗——重按续窗语义经两跳等价达成）；门闭 → 零涉透传（编辑器
-  // 终局丢弃——零打扰）
+  // 终局丢弃——零打扰）。窗界口径（冷读甲 g）：本纯函数含端点（nowMs <= armedUntilMs
+  // 仍在窗内——「窗界含端点」锁）；backend 装排的退场定时器到点即收锚（帧内定时器
+  // 先于输入处理）——实机 @armedUntilMs 恰点的首事件按「窗已收」走解除透传，与
+  // 本函数含端点判相差 1ms、用户不可感；两处口径各司其职（纯函数 = 数学窗、定时器
+  // = 提示退场 + 主动清账半边）
   const binding = eventBinding(ev);
   if (binding !== null && table.prefixes.has(binding)) {
     if (state.armedUntilMs !== null && nowMs <= state.armedUntilMs) return { kind: 'disarm' };
     return gates.armGatesOpen ? { kind: 'arm', prefix: binding } : { kind: 'none' };
   }
 
-  // 惰性窗判：未待续零涉；窗过期（首事件撞上陈锚）解除 + 透传（锚归调用位清）
+  // 惰性窗判：未待续零涉；窗过期（首事件撞上陈锚——严格大于端点才过期，含端点仍在
+  // 窗内；backend 定时器到点即收的 1ms 之差见上注）解除 + 透传（锚归调用位清）
   if (state.armedUntilMs === null || state.armedPrefix == null) return { kind: 'none' };
   if (nowMs > state.armedUntilMs) return { kind: 'disarm' };
 

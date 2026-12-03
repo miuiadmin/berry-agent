@@ -100,6 +100,15 @@
  *   meta+backspace；global.model-cycle 缺省键撤下（3a 已落——动作保留可自绑）；
  * - R160：拒载 detail 三段式（事实 + 出路——07 §4.4 律二；配置路径与 /help 指路
  *   在装配位 keybindingRejectionNote 补全）。
+ *
+ * 2026-12-03 Wave 8 键位契约泳道 1 首轮独立冷读清偿（07 §4.1 L253 落码注——受理面 =
+ * 派发面）：
+ * - ①和弦值形只受理可和弦派发的动作：`isChordDispatchDomain` 单源判据（全局 / 聊天域
+ *   + thinking.toggle / tools.toggle-expand 两席），预检对域外动作配两段串拒载并给出路
+ *   （改单键）；backend chordDispatchable / filterChordTable 同读、用户受理的在域和弦
+ *   无派发柄时经 chordHandleAbsentNotices 呈报（stagedChordActions 判据）；
+ * - ②同动作「单键 + 同前缀和弦」= 冲突拒（去自遮蔽豁免——codex its prefix shadows）；
+ * - ④显式 leader 与他动作同键两条全拒（既有形补锁）；主面保留键 detail 补出路句。
  */
 
 /**
@@ -907,10 +916,17 @@ export interface KeybindingRejection {
   readonly detail: string;
 }
 
-/** 解析产物：动作 → 当前键集（缺省或覆盖后；单键串与和弦串混列——册序即声明序）+ 拒载清单 */
+/** 解析产物：动作 → 当前键集（缺省或覆盖后；单键串与和弦串混列——册序即声明序）+ 拒载清单 + 用户受理的和弦动作 */
 export interface ResolvedKeybindings {
   readonly keysByAction: ReadonlyMap<string, readonly string[]>;
   readonly rejections: readonly KeybindingRejection[];
+  /**
+   * 用户覆盖受理（预检过、冲突遍未拒）且键集含和弦的动作 id 列表（对象键序）：装配期
+   * 「和弦待派发柄缺席、未生效」呈报的判据（backend chordHandleAbsentNotices）——只列
+   * 用户自绑和弦，册内缺省和弦不入列（缺省席的柄在场性是装配形态非用户配置，裸构
+   * 测试面零噪音）。
+   */
+  readonly stagedChordActions: readonly string[];
 }
 
 /**
@@ -962,6 +978,35 @@ export function isPrintableReservedBinding(binding: string): boolean {
 /** 作用域是否参与主面冲突倒排（list / pager 为副屏与浮层投影域——R09 作用域机制落地前，层序已结构性隔离〔overlay / 副屏先于主面消费〕，不入主面冲突表以免同键异义投影位误拒主面覆盖） */
 function isMainConflictScope(scope: ActionScope): boolean {
   return scope !== 'list' && scope !== 'pager';
+}
+
+/**
+ * 可和弦派发域（册内单源声明——07 §4.1 L253 落码注①「和弦值形只受理可和弦派发的动作」；
+ * Wave 8 键位契约泳道 1 首轮独立冷读乙路 F1「受理面 > 派发面」清偿）：全局域 / 聊天域
+ * 动作与 `thinking.toggle` / `tools.toggle-expand` 两席会话级开关——路由 chord 小层
+ * （keys/leader.ts + backend 层⓪ 完成路 dispatchChordCompletion）结构性只派发这些动作；
+ * leader 分支席（jobs / model-picker / help）属全局域自然在内。编辑器族 / 回看器翻页族 /
+ * 模态 / 列表 / 翻页投影域不在域：派发面结构性不含（编辑器经 editor.handleEvent 吃单键、
+ * 无「完成即执行目标动作处理器」的回灌路——codex 全域形立题后置），受理即静默失能且
+ * 缺省键被整体替换（违 fail-loud 律）。
+ *
+ * 判据而非逐条声明位：规则本身是「域 + 两席」的作用域陈述，一处成文零漂移（逐条
+ * `chord: true` 位是十三处副本）。消费方三处同读本函数、不得各写一份——
+ * resolveKeybindings 预检（域外动作配两段串拒载）、backend chordDispatchable /
+ * filterChordTable（可派发过滤）。`global.leader` 是前缀键自身非和弦目标（单段键专项
+ * malformed 拒在前、永不以和弦命中）。
+ */
+export function isChordDispatchDomain(def: Pick<ActionDef, 'id' | 'scope'>): boolean {
+  if (def.id === 'global.leader') return false;
+  return (
+    def.scope === 'global' || def.scope === 'chat' || def.id === 'thinking.toggle' || def.id === 'tools.toggle-expand'
+  );
+}
+
+/** 动作 id → 是否在可和弦派发域（未知动作 / 域外动作 false——backend 可派发过滤的册侧判据入口） */
+export function chordDispatchableAction(actionId: string): boolean {
+  const def = CATALOG_BY_ID.get(actionId);
+  return def !== undefined && isChordDispatchDomain(def);
 }
 
 /** 主面保留键的缺省持有者点名（RESERVED_KEYS 六键各有不可覆盖缺省持有者——拒载文案用） */
@@ -1105,9 +1150,9 @@ function effectiveChords(
  *    共键放行重叠不扰）。B4 既有律豁免：缺省 leader 键未被显式改绑、且恰有一个
  *    用户覆盖挪上该键时零拒载——占用呈报与族禁用归装配位（fail-loud warn）；
  * 4. 和弦遍：前缀须带修饰或非字符键（可打印 / AltGr 前缀拒）、完成键 ≠ 前缀
- *    （重按前缀保留给取消 / 续窗）、两段不落主面保留键、前缀不遮蔽他动作单键
- *    （leader 前缀键自身豁免——同族）、同和弦两动作同前缀同完成键拒——用户覆盖方
- *    拒载（两方皆用户覆盖则两条全拒）。
+ *    （重按前缀保留给取消 / 续窗）、两段不落主面保留键、前缀不遮蔽任一在册单键
+ *    （含本动作自己的单键——L253 落码注②；leader 前缀键自身豁免——同族）、同和弦两动作
+ *    同前缀同完成键拒——用户覆盖方拒载（两方皆用户覆盖则两条全拒）。
  */
 function conflictRound(
   keysByAction: ReadonlyMap<string, readonly string[]>,
@@ -1133,7 +1178,7 @@ function conflictRound(
         kind: 'conflict',
         actionId,
         binding: key,
-        detail: `键 ${key} 是主面保留键（${reservedKeyHolder(key)} 持有——中断 / 退出 / 粘贴 / 权限档循环 / 浮层收屏不可让位）`,
+        detail: `键 ${key} 是主面保留键（${reservedKeyHolder(key)} 持有——中断 / 退出 / 粘贴 / 权限档循环 / 浮层收屏不可让位）——请换一个键`,
       });
       break;
     }
@@ -1202,9 +1247,12 @@ function conflictRound(
       );
       continue;
     }
-    const shadowed = (singleHolders.get(chord.prefix) ?? []).filter(
-      (id) => id !== chord.actionId && id !== 'global.leader',
-    );
+    // 前缀遮蔽任一在册单键即拒——含本动作自己的单键（07 §4.1 L253 落码注②：同动作
+    // 「单键 + 同前缀和弦」= 冲突拒；codex keymap/chords.rs validate_chord_conflicts
+    // `its prefix shadows` 同律）：修前显式豁免本动作（id !== chord.actionId）→
+    // 受理后单键成死键（层③.4 先武装即 return，f6 永不触发）。leader 前缀键自身
+    // 豁免（同族——缺省 ctrl+x 是所有 leader 和弦的前缀）
+    const shadowed = (singleHolders.get(chord.prefix) ?? []).filter((id) => id !== 'global.leader');
     if (shadowed.length > 0) {
       reject(
         'conflict',
@@ -1281,6 +1329,22 @@ export function resolveKeybindings(overrides?: KeybindingOverrides): ResolvedKey
         });
         continue;
       }
+      // 和弦值形只受理可和弦派发的动作（07 §4.1 L253 落码注①——受理面 = 派发面）：
+      // 域外动作（编辑器族 / 回看器翻页族 / 模态投影域等）配两段串拒载并给出路（改单键）
+      // ——修前受理而派发面结构性不含：缺省键整体丢失、按下前缀后完成键入稿（静默失能）。
+      // kind 取 malformed-binding = 「值形对本动作不合法」（leader 多段拒同例——五形闭集不扩）
+      if (!isChordDispatchDomain(def)) {
+        const chord = normalized.keys.find((key) => isChordBinding(key));
+        if (chord !== undefined) {
+          rejections.push({
+            kind: 'malformed-binding',
+            actionId,
+            binding: chord,
+            detail: `动作 ${actionId}（${def.label}）不支持两段和弦 ${chord}——和弦只受理可经和弦派发的动作（全局 / 聊天域、思考块与工具卡开关）；请改为单键（如 ctrl+q）`,
+          });
+          continue;
+        }
+      }
       // 第五形拒载 printable-reserved（R161 ④ + 07 篇 L253 勘正）：覆盖为无
       // ctrl/alt/meta 修饰的单字符（含 shift+字母）即拒；豁免：① history 域只读
       // 副屏 text 路镜像键；② global.help（强制空稿门控不抢正文输入，支持未冲突
@@ -1337,7 +1401,11 @@ export function resolveKeybindings(overrides?: KeybindingOverrides): ResolvedKey
       rejections.push(rejection);
     }
   }
-  return { keysByAction: effectiveBindings(staged, rejected), rejections };
+  // 用户受理的和弦动作（冲突遍后定稿——被拒者已回退缺省不入列）
+  const stagedChordActions = [...staged.keys()].filter(
+    (actionId) => !rejected.has(actionId) && (staged.get(actionId) ?? []).some((key) => isChordBinding(key)),
+  );
+  return { keysByAction: effectiveBindings(staged, rejected), rejections, stagedChordActions };
 }
 
 /**
@@ -1347,11 +1415,13 @@ export function resolveKeybindings(overrides?: KeybindingOverrides): ResolvedKey
 export class Keymap {
   private keysByAction: ReadonlyMap<string, readonly string[]>;
   private rejectionList: readonly KeybindingRejection[];
+  private stagedChordActionList: readonly string[];
   private chordTableCache: ChordTable | null = null;
 
   constructor(overrides?: KeybindingOverrides) {
     this.keysByAction = new Map();
     this.rejectionList = [];
+    this.stagedChordActionList = [];
     this.rebind(overrides);
   }
 
@@ -1365,12 +1435,22 @@ export class Keymap {
     const resolved = resolveKeybindings(overrides);
     this.keysByAction = resolved.keysByAction;
     this.rejectionList = resolved.rejections;
+    this.stagedChordActionList = resolved.stagedChordActions;
     this.chordTableCache = null;
   }
 
   /** 拒载清单（rebind 随动） */
   get rejections(): readonly KeybindingRejection[] {
     return this.rejectionList;
+  }
+
+  /**
+   * 用户覆盖受理且含和弦的动作 id（rebind 随动）——装配位据此对无派发柄的在域动作
+   * 呈报「和弦待派发柄缺席、未生效」（L253 落码注①：受理面 = 派发面在 backend 的
+   * 后半边——注册表按域受理、派发柄在场性归装配形态，缺席不得静默剔除）。
+   */
+  stagedChordActions(): readonly string[] {
+    return this.stagedChordActionList;
   }
 
   /** 事件命中判定（动作当前键集含该事件的规范键串即命中——和弦串单键事件恒不命中） */
