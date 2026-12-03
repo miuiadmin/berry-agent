@@ -40,7 +40,6 @@ import { CHORD_WINDOW_MS, LEADER_WINDOW_MS } from '../keys/leader.js';
 import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
-import { CellGrid } from '../../engine/index.js';
 import { buildStatusLines, type StatusPanelData } from '../panels/status-viewer.js';
 import { buildUsageLines, formatTokensCompact } from '../panels/usage-viewer.js';
 import { buildOsc52Copy } from './osc.js';
@@ -10720,7 +10719,8 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
 
 describe('TuiBackend 任务行耗时暂停（挖掘 31 轮 [8]——审批/应答浮层期不计耗时）', () => {
   it('askApproval 开窗期读数冻结：等待 45s 后仍 2s，落定续走暂停段不回补', async () => {
-    const { io, backend, clock, pump } = makeInteractive();
+    // 12 行窗（同下例 B7 R168 headerGap 缺省 1 注：默认 10 行窗下 7 行审批面板挤出任务行，加高保任务行在场验证冻结读数）
+    const { io, backend, clock, pump } = makeInteractive({}, 12);
     emit(backend, { type: 'agent_start' });
     clock.advance(2000); // t=2s：忙态帧携 2s
     const p = backend.askApproval('s1', { summary: '写文件', toolName: 'write', suggestedEntry: '/tmp/x' });
@@ -16151,6 +16151,7 @@ describe('R78 × 屏幕 B4 合流：layoutFixed 任务行按量高给位与让�
     rows: 40,
     editorMeasure: 5,
     editorContentRows: 1,
+    editorSearchRows: 0,
     todo: 0,
     taskWanted: 0,
     groupedQueueLines: [],
@@ -16203,11 +16204,13 @@ describe('R78 × 屏幕 B4 合流：layoutFixed 任务行按量高给位与让�
     expect(heightOf(measureOf({ taskWanted: 1 }), 'editor')).toBe(heightOf(measureOf({ taskWanted: 0 }), 'editor'));
     expect(plain.layout.total).toBe(idle.layout.total + 1);
     expect(idle.layout.segments.some((seg) => seg.id === 'task')).toBe(false);
-    // header 恒先保：9 行屏预算 8、overlay 想占 7——视口帽（预算 − header 1 − 编辑器下限 1 − 状态行 1 = 5）
-    // 先钳 overlay 到 5，最小必保段恰等预算 → header 在场（段高 1）、详情全让
-    expect(heightOf(measureOf({ rows: 9, taskWanted: 1, overlayRegular: [overlayOf(7)] }), 'task')).toBe(1);
-    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'task')).toBe(1);
-    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'overlay')).toBe(5);
+    // header 恒先保、详情全让（9 行屏预算 8，overlay 占 5 + 编辑器下限 1 + 状态行 1 + header 1 = 8 恰满 → header 在场、详情全让）；
+    // R69 四勘合流：任务行不入 overlayCap（8 − 状态行 1 − 编辑器保底槽 1 = 6），overlay 想占 7 时恒满高族先取 6、任务行让位隐
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 1, overlayRegular: [overlayOf(5)] }), 'task')).toBe(1);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(5)] }), 'task')).toBe(1);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(5)] }), 'overlay')).toBe(5);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'overlay')).toBe(6);
+    expect(heightOf(measureOf({ rows: 9, taskWanted: 4, overlayRegular: [overlayOf(7)] }), 'task')).toBeUndefined();
   });
 
   it('24 行屏 + 详情行 + 长稿 → 详情行按余量截且编辑器必保下限不破（让出的行回归编辑器帽内余量）', () => {
