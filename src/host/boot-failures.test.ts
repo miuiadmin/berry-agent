@@ -446,4 +446,14 @@ describe('原型链形插件 id（收官复审扫尾批①）', () => {
     expect(Object.hasOwn(doc.failures, '__proto__')).toBe(true);
     expect(doc.failures['__proto__']?.count).toBe(3);
   });
+
+  it("recordBootFailure 写 id='__proto__'：以自有键落盘且不改写 failures 原型（修前：next['__proto__']= 改原型落空对象）", () => {
+    const fs = memFs();
+    const doc = recordBootFailure(PATH, '__proto__', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(Object.getPrototypeOf(doc.failures)).toBe(Object.prototype);
+    expect(Object.hasOwn(doc.failures, '__proto__')).toBe(true);
+    expect(doc.failures['__proto__']?.count).toBe(1);
+    const persisted = JSON.parse(fs.files.get(PATH) ?? '{}') as BootFailureDoc;
+    expect(Object.hasOwn(persisted.failures, '__proto__')).toBe(true);
+  });
 });

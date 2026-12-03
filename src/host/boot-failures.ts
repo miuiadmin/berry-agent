@@ -193,15 +193,18 @@ export function recordBootFailure(
     // 只认自有键（收官复审扫尾批冷读清偿）：插件 id 词法允许 constructor——普通对象下标会把原型链成员交给
     // 类型为 BootFailureEntry | undefined 的 prev（当前由下行 ?? 0 吸收；与 clearBootFailure 对称）
     const prev = Object.hasOwn(doc.failures, id) ? doc.failures[id] : undefined;
-    const next: Record<string, BootFailureEntry> = { ...doc.failures };
     // lastError = `[码] 报文` 形帽 500 字符（obs-a 定形注——防账本膨胀；超长截断；
     // 格式单源 = formatPluginFailureText——发现 ⑪）
     const text = formatPluginFailureText(failure);
-    next[id] = {
-      version,
-      count: (prev?.count ?? 0) + 1,
-      lastError: text.length > 500 ? text.slice(0, 500) : text,
-      lastFailedAt: new Date().toISOString(),
+    // 计算键落自有键（收官复审扫尾批冷读第 4 轮清偿，与 readBootFailures / clearBootFailure 对称——公开导出函数收口）
+    const next: Record<string, BootFailureEntry> = {
+      ...doc.failures,
+      [id]: {
+        version,
+        count: (prev?.count ?? 0) + 1,
+        lastError: text.length > 500 ? text.slice(0, 500) : text,
+        lastFailedAt: new Date().toISOString(),
+      },
     };
     return { failures: next };
   };

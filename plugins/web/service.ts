@@ -53,11 +53,10 @@ const CROSS_ORIGIN_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
 
 /** 跨源跳转剥凭证头：剔除命中族（键名小写比对——大小写不敏感），其余头原样保留 */
 function stripCrossOriginCredentials(headers: Record<string, string>): Record<string, string> {
-  const kept: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    if (!CROSS_ORIGIN_CREDENTIAL_HEADERS.has(key.toLowerCase())) kept[key] = value;
-  }
-  return kept;
+  // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 4 轮清偿）：保留非凭证自有键 '__proto__'（防下标赋值静默丢键）
+  return Object.fromEntries(
+    Object.entries(headers).filter(([key]) => !CROSS_ORIGIN_CREDENTIAL_HEADERS.has(key.toLowerCase())),
+  );
 }
 
 /**
