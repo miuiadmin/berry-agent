@@ -2504,14 +2504,23 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
       toolCallId: 'call-9',
       update: { content: [{ type: 'text', text: 'p'.repeat(5000) }] },
     });
-    // 4) 空 content 数组：仍外推空 content: [] 保帧序
-    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { content: [] } });
+    // 4) 空 content 数组（含附带 isError: true）：不隐式注入 [工具报错]，仍外推空 content: [] 保帧序
+    r.emit(r.sessionId, {
+      type: 'tool_execution_update',
+      toolCallId: 'call-9',
+      update: { content: [], isError: true },
+    });
     // 5) 非数组形超长载荷：JSON 串截 4096 字符；string 摘要行（fs.ts summarizePatch 形）回落 JSON 串
     r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: { blob: 'x'.repeat(5000) } });
     r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: '1 文件：a.ts' });
+    // 6) undefined 与循环引用对象（ToolUpdateCallback 载荷为 unknown）：安全兜底不抛 TypeError
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: undefined });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    r.emit(r.sessionId, { type: 'tool_execution_update', toolCallId: 'call-9', update: cyclic });
     await r.tick();
     const updates = updatesSince(r, r.sessionId, before);
-    expect(updates).toHaveLength(6);
+    expect(updates).toHaveLength(8);
     for (const update of updates) {
       expect(update.sessionUpdate).toBe('tool_call_update');
       expect(update.toolCallId).toBe('call-9');
@@ -2538,6 +2547,16 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
     expect(capped).toHaveLength(4096);
     expect(capped.startsWith('{"blob":"xxxx')).toBe(true);
     expect((updates[5]!.content as Array<{ content: { text: string } }>)[0]!.content.text).toBe('"1 文件：a.ts"');
+    expect(updates[6]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: 'undefined' } }],
+    });
+    expect(updates[7]).toEqual({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-9',
+      content: [{ type: 'content', content: { type: 'text', text: '[object Object]' } }],
+    });
     r.end();
     await expect(r.face.done).resolves.toBe(0);
   });
@@ -2707,6 +2726,21 @@ describe('ACP 面：session/update 投影细节与共桶（03 §10.6 2026-12-03 
 
 describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①）', () => {
   it('批甲（#28）：JSON-RPC 坏请求对象三分界——带合法 id 回原 id、无 id / 非对象 / 非标量 id 回 id null，残缺审批应答保守拒，迟到 Response 与合法通知零出站', async () => {
+    // 未初始化前：坏请求对象校验先于 !initialized 闸（{} / null / [] 照回 id: null, -32600，不按无 id 通知吞掉）
+    const uninit = rig();
+    for (const raw of ['{}', 'null', '[]']) {
+      const before = uninit.messages.length;
+      uninit.sendRaw(raw);
+      await uninit.tick();
+      const added = uninit.messages.slice(before);
+      expect(added, `uninit raw=${raw}`).toHaveLength(1);
+      expect(added[0]!.id, `uninit raw=${raw}`).toBeNull();
+      expect(added[0]!.error?.code, `uninit raw=${raw}`).toBe(-32600);
+      expect(added[0]!.error?.message, `uninit raw=${raw}`).toContain('坏请求对象');
+    }
+    uninit.end();
+    await expect(uninit.face.done).resolves.toBe(0);
+
     const logs: string[] = [];
     const r = await bootSession({ log: (m) => logs.push(m) });
     await r.ask('session/load', { sessionId: r.sessionId, cwd: '/tmp/ws' });
@@ -2728,6 +2762,11 @@ describe('ACP 面：低级与残余遗漏清偿（03 §10.6 2026-12-03 批辛①
       ['{"id":{}}', null],
       ['{"id":{},"method":"initialize","params":{}}', null],
       ['{"id":true,"method":"initialize","params":{}}', null],
+      // params 在场非对象（字符串 / 数组 / 数字 / 布尔）：坏请求对象（修前 ?? {} 静默折成空参数受理）
+      ['{"id":3,"method":"initialize","params":"bad"}', 3],
+      ['{"id":4,"method":"session/list","params":[]}', 4],
+      ['{"id":5,"method":"initialize","params":7}', 5],
+      ['{"method":"session/list","params":true}', null],
     ];
     for (const [raw, expectedId] of invalidCases) {
       const before = r.messages.length;

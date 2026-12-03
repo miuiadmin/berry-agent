@@ -501,21 +501,30 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
         return { updates };
       case 'tool_execution_update': {
         // 进度内容可读投影（2026-12-03 低级遗漏批丙①——#38）：update 载荷携数组 content
-        //（exec 件流式预览真形 onUpdate({ content: [{ type: 'text', text }] })）时复用
-        // 工具结果投影产出可读文本 / 图片块（同受 4096 帽；content: [] 仍外推空数组保帧序）
-        // ——修前把整个载荷 JSON.stringify 包成一段转义 JSON 串；其余形态（如 fs 件
-        // apply_patch 的 string 摘要行）回落 JSON 串截 4096
+        //（exec 件流式预览真形 onUpdate({ content: [{ type: 'text', text }] })）时仅喂
+        // content 字段进 toolResultContentOf 产出可读文本 / 图片块（同受 4096 帽；不隐式
+        // 透传 isError，保证 content: [] 恒外推空数组保帧序）；其余形态（如 fs 件
+        // apply_patch 的 string 摘要行、或 undefined / 循环对象等 unknown 载荷）回落
+        // JSON 串（不可序列化时安全退回 String）截 4096，绝不在直播回流链抛 TypeError
         const isRecord = (value: unknown): value is Record<string, unknown> =>
           typeof value === 'object' && value !== null && !Array.isArray(value);
-        const content =
-          isRecord(event.update) && Array.isArray(event.update.content)
-            ? toolResultContentOf(event.update as { content?: unknown })
-            : [
-                {
-                  type: 'content',
-                  content: { type: 'text', text: JSON.stringify(event.update).slice(0, TOOL_CONTENT_CAP_CHARS) },
-                },
-              ];
+        let content: unknown[];
+        if (isRecord(event.update) && Array.isArray(event.update.content)) {
+          content = toolResultContentOf({ content: event.update.content });
+        } else {
+          let fallbackText: string;
+          try {
+            fallbackText = JSON.stringify(event.update) ?? String(event.update);
+          } catch {
+            fallbackText = String(event.update);
+          }
+          content = [
+            {
+              type: 'content',
+              content: { type: 'text', text: fallbackText.slice(0, TOOL_CONTENT_CAP_CHARS) },
+            },
+          ];
+        }
         updates.push({ sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, content });
         return { updates };
       }
@@ -1082,6 +1091,21 @@ export function runAcpFace(options: AcpFaceOptions): AcpFaceHandle {
       !(typeof msg.id === 'number' && Number.isFinite(msg.id))
     ) {
       writeError(null, JSONRPC_INVALID_REQUEST, '坏请求对象（id 必须为字符串、有限数字或 null）');
+      return;
+    }
+    // params 在场须为对象（JSON-RPC 2.0 的结构化参数位——本面不承载按位置传参的数组形）：
+    // 缺席与 null 等义缺席；其余非对象形（字符串 / 数组 / 数字 / 布尔）同属坏请求对象——
+    // 修前被 ?? {} 静默折成空参数受理（全可选参数的方法如 initialize / session/list 照常成功）
+    if (
+      msg.params !== undefined &&
+      msg.params !== null &&
+      (typeof msg.params !== 'object' || Array.isArray(msg.params))
+    ) {
+      writeError(
+        msg.id !== undefined ? responseIdOf(msg.id) : null,
+        JSONRPC_INVALID_REQUEST,
+        '坏请求对象（params 必须为对象）',
+      );
       return;
     }
     const id = msg.id;
