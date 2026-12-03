@@ -33,8 +33,9 @@ const CLI_TOOLS = [
 /**
  * 单源化之前零相对 import 的四个脚本：守卫件须按**真身路径动态引入**（`realpathSync` 加载形）——
  * `--preserve-symlinks-main` 下经符号链接路径调用时 import.meta.url 是链接路径，静态相对 import
- * 会按链接所在目录解析而找不到守卫件；这四个脚本此前两种模式下都能执行，单源化不得引入新的
- * 加载失败形。其余四个本就有相对 import（该调用形对它们本就不可加载），用静态 import。
+ * 会按链接所在目录解析而找不到守卫件；这四个脚本此前在两种模式下都能**加载**（只是缺省模式下经
+ * 符号链接路径调用时主流程会被旧守卫静默跳过——那是本单源要修的缺陷、不是既有能力），单源化不得
+ * 引入新的加载失败形。其余四个本就有相对 import（该调用形对它们本就不可加载），用静态 import。
  */
 const REALPATH_LOADER_TOOLS = [
   'mark-bin-executable.mjs',
@@ -80,7 +81,6 @@ function spawnSyncCompat(nodeArgs, probePath, env) {
     ...SPAWN_SYNC_CAP,
   });
 }
-import { spawnSync } from 'node:child_process';
 
 const dirs = [];
 function withFixture(fn) {
@@ -132,6 +132,22 @@ describe('invokedDirectly 行为腿（真 spawn）', () => {
       expect(r.stdout).toBe('falseeval');
     });
   });
+
+  it('经符号链接目录调用 → true（入口在链接目录下——argv[1] 的目录段非真身；落码冷读补钉）', () => {
+    withFixture(({ root, probe }) => {
+      const linkDir = join(root, 'link-dir');
+      symlinkSync(root, linkDir);
+      expect(runProbe([], join(linkDir, 'probe.mjs'))).toBe('true');
+    });
+  });
+
+  it('经符号链接目录调用 + --preserve-symlinks-main → true', () => {
+    withFixture(({ root, probe }) => {
+      const linkDir = join(root, 'link-dir');
+      symlinkSync(root, linkDir);
+      expect(runProbe(['--preserve-symlinks-main'], join(linkDir, 'probe.mjs'))).toBe('true');
+    });
+  });
 });
 
 describe('invokedDirectly 行为腿（argv[1] 改写注入）', () => {
@@ -148,7 +164,9 @@ describe('invokedDirectly 行为腿（argv[1] 改写注入）', () => {
       expect(runProbe([], probe, { PROBE_ARGV1: join(root, 'no-such.mjs') })).toBe('false');
     });
   });
+});
 
+describe('invokedDirectly 行为腿（工具脚本接线形对照——真身路径动态加载 vs 静态相对 import）', () => {
   it('真身路径加载形：工具脚本经单文件符号链接放在别处、--preserve-symlinks-main 下仍能加载守卫件并真执行（静态相对 import 在此 ERR_MODULE_NOT_FOUND）', () => {
     // 夹具形 = build-clean.test 行为腿同款（工具本体以符号链接放进无关目录——链接所在目录没有兄弟模块）
     const home = mkdtempSync(join(tmpdir(), 'invoked-directly-home-'));
