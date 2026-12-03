@@ -31,9 +31,12 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
  *   （判据未就位——见 gate.ts 该位注释）→ 放行 reason `policy-on-request`
  *   （落 gate/decision，审计面可分辨「谁放的行」），**不产审批对**。免问的
  *   受托方是沙箱围禁（确定性机制），边界恒在：升权请求（04 §8 严格变宽）
- *   照常弹审批、04 §8 腿三 `git push` 等预检硬拒恒硬拒、read-only 档下 =
- *   沙箱内只读放行而写申请（升权）照问、headless／serve 无审批面时升权
- *   fail-closed 拒。对标来源（只作注释引证）：codex AskForApproval::OnRequest
+ *   照常弹审批、04 §8 腿三 `git push` 等预检硬拒恒硬拒、headless／serve 无
+ *   审批面时升权 fail-closed 拒。read-only 档下（04 L350 四／五／六追注——
+ *   2026-12-03 清偿二批）：围禁面在守门 (1) deny 之后让棒（fence 以空根拒全量
+ *   写、bash 受只读围禁）；宿主侧 write／exec 档工具**不让棒**、照走评估序
+ *   ——deny 硬拒、allow 免问、本档下照问（免问位不辖围禁面之外）、无人应答
+ *   fail-closed。对标来源（只作注释引证）：codex AskForApproval::OnRequest
  *   （protocol/src/protocol.rs:1205-1228）；
  * - `never` = 确定性拒绝回执（不发起问询——策略面定死「问都不问」）。
  * 「无第三档」原句的 always 语义维持：粘性放行是答案侧效果，非策略档位。

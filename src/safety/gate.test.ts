@@ -263,6 +263,8 @@ describe('carve-out 硬拒', () => {
 
 describe('档位与效果面路由', () => {
   it('read-only 档跳过本行：不问、放行交棒（fence 拒全量写的面不重复拦）', async () => {
+    // 让棒只辖围禁面（write 在名册内——04 L350 四追注）；宿主侧工具在 read-only
+    // 下不让棒的射界见「read-only 档让棒的射界」组
     const rig = makeRig({ mode: 'read-only' });
     const result = await rig.run(WRITE, { path: 'a.txt' });
     expect(result.blocked).toBe(false);
@@ -648,12 +650,249 @@ describe('评估序六步', () => {
     expect(result.reason).toContain('policy-deny:0');
   });
 
-  it('read-only 档让棒沿旧：skip 位保持一切判定之前（策略表在 read-only 会话无执法位——deny 亦不前置执法）', async () => {
+  it('read-only 档让棒的射界（翻写自旧锁「让棒沿旧：skip 位保持一切判定之前」）：deny 命中宿主侧工具 → block 硬拒', async () => {
+    // 【既有锁明示翻写——2026-12-03 Wave 3b 清偿二批（04 L350 四／五／六追注）】
+    // 旧锁标题「read-only 档让棒沿旧：skip 位保持一切判定之前（策略表在 read-only
+    // 会话无执法位——deny 亦不前置执法）」，原断言 read-only + deny 命中宿主侧写类
+    // 工具 → 不拦不问照达（blocked=false / reached=true / asks=0）。该射界已裁为
+    // 过宽：让棒只辖围禁面（fs 写族 ∪ 沙箱 exec 腿），宿主侧 write／exec 档工具在
+    // read-only 下照走评估序——(1) deny 先执法硬拒。本条即翻写后的锁（射界全集见
+    // 下方「read-only 档让棒的射界」组）；旧断言形记于此作修前红锚。
     const rig = makeRig({ mode: 'read-only', toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }] });
     const result = await rig.run(DEPLOY, { region: 'cn' });
-    expect(result.blocked).toBe(false);
-    expect(result.reached).toBe(true); // 让棒（write 的拒绝面归 fence——空根必拒，本行不重复拦）
+    expect(result.blocked).toBe(true); // 修前红锚：原为 toBe(false)（让棒即无审放行）
+    expect(result.reached).toBe(false); // 原为 toBe(true)
+    expect(rig.asks).toHaveLength(0); // deny 硬拒不产生审批交互（沿旧不变）
+    expect(result.reason).toContain('policy-deny:0');
+  });
+});
+
+/* ---------------- read-only 档让棒的射界（04 §9 ④ 评估序定形块 L350 四／五／六追注——2026-12-03 清偿二批） ---------------- */
+
+describe('read-only 档让棒的射界（让棒位下移到 (1) deny 之后、只辖围禁面——宿主侧工具在 read-only 下照走评估序）', () => {
+  /* ---- 让棒位：read-only 下 (1) deny 先对一切工具执法 ---- */
+
+  it('read-only + deny 命中宿主侧工具 → block 硬拒（policy-deny 章、零审批交互、不调 next）——修前红锚：让棒在一切判定之前', async () => {
+    const rig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny', reason: '禁部署' }],
+    });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
     expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(result.reason).toContain('禁部署');
+    expect(result.reason).toContain('under read-only'); // denial marker 携档位如实
+  });
+
+  it('read-only 下 deny 命中 exec 档宿主侧工具 → 同律 block（档位 exec 不等于沙箱 exec 腿——按名册判让棒、按序位执法 deny）', async () => {
+    const rig = makeRig({ mode: 'read-only', toolPolicy: [{ tool: 'shell', pattern: '', decision: 'deny' }] });
+    const result = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('policy-deny:0');
+  });
+
+  it('read-only 下 read 档宿主工具：无 deny → 经 (3) 放行零问；有 deny → block（(1) 先于 (3) 在 read-only 下同律）', async () => {
+    const free = makeRig({ mode: 'read-only' });
+    const read = await free.run(READ, { path: 'src/a.ts' });
+    expect(read.blocked).toBe(false);
+    expect(read.reached).toBe(true);
+    expect(free.asks).toHaveLength(0);
+    expect(read.allowReason).toBeUndefined(); // read 放行是普通放行，不盖任何策略标注
+    const denied = makeRig({ mode: 'read-only', toolPolicy: [{ tool: 'read', decision: 'deny' }] });
+    const blocked = await denied.run(READ, { path: 'src/a.ts' });
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.reached).toBe(false);
+    expect(denied.asks).toHaveLength(0);
+    expect(blocked.reason).toContain('policy-deny:0');
+  });
+
+  it('read-only 下 allow 命中宿主侧工具 → 免问（policy-allow 章）——围禁面之外的 (4) 位在 read-only 下照走', async () => {
+    const rig = makeRig({ mode: 'read-only', toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'allow' }] });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBe('policy-allow:0');
+  });
+
+  it('read-only 下 deny 序在 allow 之后仍胜（引擎 deny 优先律不因档位翻——同表同工具 deny 终局）', async () => {
+    const rig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [
+        { tool: 'deploy', pattern: '', decision: 'allow' },
+        { tool: 'deploy', pattern: '', decision: 'deny' },
+      ],
+    });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('policy-deny:1');
+  });
+
+  /* ---- 审批档位 × 宿主侧写类工具在 read-only 下照问／照拒 ---- */
+
+  it('read-only + ask：宿主侧写类工具 asked = 1（与 workspace-write 下 ask 同形——不再借让棒免审）——修前红锚', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: 'ask' });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks).toHaveLength(1); // 修前红：让棒在一切判定之前 → asks = 0
+    expect(rig.asks[0]!.summary).toBe('deploy 写动作');
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'deploy', tier: 'read-only' }); // 档位如实 read-only
+    expect(result.allowReason).toBeUndefined(); // 审批放行是普通放行
+    expect(result.blocked).toBe(false); // 可编程 answerer 缺省批准 → 批后放行
+    expect(result.reached).toBe(true);
+  });
+
+  it('read-only + on-request：宿主侧写类工具照问（经 adjudicateOnRequestExemption 不入免问位——cause 取围禁面外）——修前红锚', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: 'on-request' });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks).toHaveLength(1); // 修前红：让棒 → asks = 0
+    expect(result.allowReason).toBeUndefined(); // 不冒 policy-on-request
+    expect(result.blocked).toBe(false);
+    rig.setAnswer('rejected');
+    const rejected = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(rejected.blocked).toBe(true);
+    expect(rejected.reason).toContain('rejected');
+    expect(rejected.reason).toContain('under read-only');
+    expect(rig.asks).toHaveLength(2);
+  });
+
+  it('read-only + never：宿主侧写类工具直接拒（policy-never 单腿、不问询）——修前红锚：让棒即无审放行', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: 'never' });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true); // 修前红：blocked = false
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('rejected');
+    expect(result.reason).toContain('under read-only');
+  });
+
+  it('read-only + 无应答（unavailable）：宿主侧写类工具 block fail-closed（headless／serve 无审批面形）——修前红锚', async () => {
+    const rig = makeRig({ mode: 'read-only' });
+    rig.setAnswer('unavailable');
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true); // 修前红：让棒 → blocked = false、零审批交互
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(1); // 真问了——fail-closed 是问了无人答的结果，非免问
+    expect(result.reason).toContain('无人应答');
+    expect(result.reason).toContain('deploy');
+  });
+
+  it('宿主侧工具在 read-only 下携升权参数键：本就不在围禁面——照问不借坏形免审（fail-closed 方向）', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: 'on-request' });
+    const result = await rig.run(DEPLOY, { region: 'cn', justification: '想免问' });
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  /* ---- 围禁面：让棒位下移后 deny 仍执法、无 deny 时零审批交互 ---- */
+
+  it('read-only 下 bash 命中 deny → block（修前：同一 deny bash 条目 workspace-write 硬拒、read-only 照跑——按沙箱档分叉的残留闭合）', async () => {
+    const rig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [{ tool: 'bash', pattern: 'rm', decision: 'deny', reason: '禁删命令' }],
+    });
+    const result = await rig.run(BASH, { command: 'rm build' });
+    expect(result.blocked).toBe(true); // 修前红：让棒 → blocked = false
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(result.reason).toContain('禁删命令');
+  });
+
+  it('read-only 下 fs 写族命中 deny → block 落 policy-deny 章（审计面区别于 fence 拒——修前：让棒在一切判定之前，deny 不执法、交 fence 拒）', async () => {
+    const rig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [{ tool: 'write', pattern: 'secrets', decision: 'deny', reason: '禁写密钥目录' }],
+    });
+    const result = await rig.run(WRITE, { path: 'secrets/k.env' });
+    expect(result.blocked).toBe(true); // 修前红：blocked = false（fence 拒在工具腿——本行不拦）
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(result.reason).toContain('禁写密钥目录');
+    // edit 同族：多文件补丁任一路径落 deny 前缀内即整调用硬拒
+    const editRig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [{ tool: 'edit', pattern: 'secrets', decision: 'deny' }],
+    });
+    const edited = await editRig.run(EDIT, { patch: twoFilePatch('ok.txt', 'secrets/leak.env') });
+    expect(edited.blocked).toBe(true);
+    expect(editRig.asks).toHaveLength(0);
+    expect(edited.reason).toContain('policy-deny:0');
+  });
+
+  it('read-only 下 bash allow 词干条目：围禁面在 (4) 之前已交棒——零审批交互、不盖 policy-allow 章（六追注②：allow 免问之锁限宿主侧工具）', async () => {
+    // 让棒位在 (1) deny 之后、(4) allow 之前——围禁面的 allow 条目在 read-only 下
+    // 无标注位（本就不问，无需免问）；与 workspace-write 下同条目落 policy-allow
+    // 章分叉（对照锁见「bash 族策略条目执法」组）
+    const rig = makeRig({
+      mode: 'read-only',
+      toolPolicy: [{ tool: 'bash', pattern: 'git status', decision: 'allow' }],
+    });
+    const result = await rig.run(BASH, { command: 'git status' });
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBeUndefined(); // 交棒在 (4) 之前——不落 policy-allow 标注
+  });
+
+  it('read-only 下 fs 写与 bash 无 deny 时仍让棒（三审批档位皆零审批交互、不盖任何策略标注——fence 与工具腿照旧拒）', async () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const rig = makeRig({ mode: 'read-only', policy });
+      const write = await rig.run(WRITE, { path: 'out.txt' });
+      const edit = await rig.run(EDIT, {
+        patch: ['*** Begin Patch', '*** Add File: out-e.txt', '+x', '*** End Patch'].join('\n'),
+      });
+      const bash = await rig.run(BASH, { command: 'touch out.txt' });
+      // 升权申请形同让棒：携 sandbox_permissions／justification 的 bash 在 read-only 下
+      // 交棒——升权审批归 bash 工具腿（plugins/exec/bash.test 锁），本行不拦不豁免
+      const escalation = await rig.run(BASH, {
+        command: 'touch out.txt',
+        sandbox_permissions: 'workspace-write',
+        justification: '要写文件',
+      });
+      for (const result of [write, edit, bash, escalation]) {
+        expect(result.blocked).toBe(false);
+        expect(result.reached).toBe(true);
+        expect(result.allowReason).toBeUndefined(); // 让棒 ≠ 免问位放行——不冒 policy-on-request
+      }
+      expect(rig.asks).toHaveLength(0);
+    }
+  });
+
+  it('read-only 下 fs 写族命中 carve-out：让棒交棒、本行不落 carve-out 章（(2) 不在本序内跑——零审批交互，拒由 fence）', async () => {
+    // 四／五追注：(2) carve-out 与 (5) fence 在 read-only 下对围禁面不在本序内跑。
+    // workspace-write 下同调用落 carve-out 硬拒（对照锁见「carve-out 硬拒」组）。
+    const rig = makeRig({ mode: 'read-only' });
+    const result = await rig.run(WRITE, { path: join(ws, '.git', 'config') });
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  /* ---- 两档零变（六追注①：让棒只发生在 read-only——既有全量锁即证，另给显式锚） ---- */
+
+  it('workspace-write / danger 两档：deploy deny 仍 block、宿主侧工具照问——让棒位下移不触两档路径', async () => {
+    for (const mode of ['workspace-write', 'danger'] as const) {
+      const denied = makeRig({ mode, toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }] });
+      const d = await denied.run(DEPLOY, { region: 'cn' });
+      expect(d.blocked).toBe(true);
+      expect(denied.asks).toHaveLength(0);
+      expect(d.reason).toContain('policy-deny:0');
+      const asked = makeRig({ mode });
+      const a = await asked.run(DEPLOY, { region: 'cn' });
+      expect(asked.asks).toHaveLength(1);
+      expect(a.reached).toBe(true);
+      // 两档下 fs 写与 bash 无 deny 照走审批序（不让棒——与 read-only 分叉）
+      const confined = makeRig({ mode });
+      const w = await confined.run(WRITE, { path: join(ws, 'a.txt') });
+      expect(confined.asks).toHaveLength(1);
+      expect(w.allowReason).toBeUndefined();
+    }
   });
 });
 
@@ -707,14 +946,15 @@ describe('on-request 沙箱内免问位（2026-12-03 TUI 对标 Codex 批 3b 规
     expect(result.allowReason).toBeUndefined();
   });
 
-  it('read-only 档 + on-request：让棒在前——写工具不问亦不盖免问标注（fence 拒全量写、可写根判定不变）；升权申请的问询归 bash 工具腿', async () => {
+  it('read-only 档 + on-request：围禁面让棒——写工具不问亦不盖免问标注（fence 拒全量写、可写根判定不变）；升权申请的问询归 bash 工具腿', async () => {
     const rig = makeRig({ mode: 'read-only', policy: 'on-request' });
     const write = await rig.run(WRITE, { path: 'out.txt' });
     expect(write.reached).toBe(true);
     expect(rig.asks).toHaveLength(0);
     expect(write.allowReason).toBeUndefined(); // read-only 让棒 ≠ 免问位放行——不冒 policy-on-request 标注
-    // 写申请照问：携升权申请的 bash 调用本行让棒（read-only skip 位在一切判定之前），
-    // 升权审批在 bash 工具腿（plugins/exec/bash.test 锁）——本行不拦不豁免
+    // 写申请照问：携升权申请的 bash 调用在围禁面让棒位交棒（(1) deny 之后、
+    // read-only 专属），升权审批在 bash 工具腿（plugins/exec/bash.test 锁）——
+    // 本行不拦不豁免
     const escalation = await rig.run(BASH, {
       command: 'touch out.txt',
       sandbox_permissions: 'workspace-write',

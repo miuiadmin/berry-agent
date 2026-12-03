@@ -314,6 +314,8 @@ berry run --read-only "只读分析这个仓库"         # 只读沙箱单发
 berry run --preset open "重构这个模块"           # 权限预设逐次生效（open 预设）
 ```
 
+read-only 档下宿主侧写类工具（记忆、插件管理、会话控制等不在沙箱围禁内的工具）与未声明 effect 的 MCP／第三方工具仍走审批（策略表 deny 条目照常硬拒、allow 条目免问；审批档 `ask` 与 `on-request` 下照问、`never` 直接拒）——沙箱只拦文件写入与命令执行，不拦这些工具。无人值守运行（`run --read-only`、`serve`、SDK、ACP）下这些工具无人审批即 fail-closed 拒执行；要放行须策略表 allow 条目，或换 `workspace-write` 档。
+
 run 旗标族：
 
 | 旗标                                            | 作用                                                                                                                                                                                                                      |
@@ -324,7 +326,7 @@ run 旗标族：
 | `--answers <spec>`                              | 无人值守审批预填：`tool=answer` 逗号表（tool 全等或 `前缀*` 通配形——`write*` 匹配 write/write_file 族；answer 三值 `approve\|always\|reject`；保序后条胜出；与 `--ephemeral` 互斥）                                       |
 | `--max-turns <n>`                               | turn 数上限（到上限结束如实标 truncated）                                                                                                                                                                                 |
 | `--session <id>` / `--continue` / `--fork [id]` | 续接族三选一（互斥）；`--fork` 带显式 id 时旗标可在消息前，省 id 时须置于消息之后（旗标在前会把消息文本吞作 fork id——用法错退 2）                                                                                         |
-| `--read-only`                                   | read-only 沙箱单发                                                                                                                                                                                                        |
+| `--read-only`                                   | read-only 沙箱单发（宿主侧写类工具与未声明 effect 的工具仍走审批——见上文说明）                                                                                                                                            |
 | `--preset <conservative\|balanced\|open>`       | 权限预设逐次生效不写盘（两旋钮：sandbox 模式 + 审批 policy；与 `--read-only` 互斥；持久切换走 TUI `/approval preset`）                                                                                                    |
 | `--tick <名>`                                   | 到点触发载体：按名读定时任务行自跑其提示词（与 message 位置参数互斥）                                                                                                                                                     |
 | `--background`                                  | 后台道预算记账入口                                                                                                                                                                                                        |
