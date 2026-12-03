@@ -67,6 +67,17 @@ export interface ApprovalAskRequest {
    * 的 approvalId → 候选集快照映射（应答 suggestionIndex 查回用）。
    */
   readonly suggestions?: readonly string[];
+  /**
+   * 审批请求来源线程（R148(a)——04 §10 L396 审批挂起通知位同源）：
+   * 子代理 / 后台任务发起的审批由装配层（subagent-factory / approval-wiring）
+   * 注入 job 名与子会话 id；TUI 审批面板据此呈现线程来源行与 `o` 键跳转
+   * （onFocusSession(origin.sessionId)，切焦不打断）及页脚「或按 o 查看线程」；
+   * 缺席 = 当前会话自身请求（无线程行、无 o 提示且 o 键层内终局）。
+   */
+  readonly origin?: {
+    readonly jobName?: string;
+    readonly sessionId: string;
+  };
 }
 
 /**

@@ -32,6 +32,8 @@ import { DARK_PALETTE, resolveTheme } from '../channels/tui/theme/index.js';
 import { PARENT_OWNED_ALLOWED_COMMANDS } from '../channels/tui/backend/tui-backend.js';
 import { BaseError } from '../contracts/index.js';
 import type { JobEntry, JobKind, SessionEvent } from '../contracts/index.js';
+import { APPROVAL_SETTLED_EVENT } from '../conversation/index.js';
+import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
@@ -3085,8 +3087,9 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 同步抛 / 落账前异步拒回填四折点（2026-12-03 3a 批）→ 16；
     // +4 = Wave 7 泳道 1（R179 /fork · R186 /cd——2026-12-03）：聚焦会话取活体
     // 日志 open 失败折面 + /fork 分叉失败回执 + /cd 目标校验 fold 坏词 + /cd
-    // 切换失败回执 → 20
-    expect(source.split('foldErrorText(').length - 1).toBe(20);
+    // 切换失败回执 → 20；
+    // +1 = Wave 3b（R148(a) 审批面板 `o` 键跳转来源线程切焦失败回执）→ 21
+    expect(source.split('foldErrorText(').length - 1).toBe(21);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -5240,6 +5243,74 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
 
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+});
+
+describe('Wave 3b 审批面板宿主装配接线（R148(a) onFocusSession / sessionTitleOf / approvalId 决策行）', () => {
+  it('tui-entry 装配词法与行为锁：onFocusSession 接 stack.channels.focus 且 approval/settled 透传 approvalId', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source).toContain('onFocusSession: (targetSessionId) => {');
+    expect(source).toContain('stack.channels.focus(targetSessionId)');
+    expect(source).toContain('sessionTitleOf: (targetSessionId) => {');
+    expect(source).toContain('approvalId: notice.approvalId');
+  });
+
+  it('首轮冷读清偿 B1（端到端）：真实 APPROVAL_SETTLED_EVENT（notice.sessionId===childSessionId, focusedId===parentSessionId）在父屏实出「· 线程：{jobName}」且清簿记不泄漏', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('entry-sub-settled-'), rigDir('entry-ws-sub-settled-'), {
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    const parentSessionId = stack.channels.focusedId!;
+    const childSessionId = 'child-subagent-session-42';
+
+    // 子代理向父会话发起审批（与 subagent-factory 同形：携带 origin.jobName + origin.sessionId）
+    try {
+      const ask = stack.channels.askApproval(
+        parentSessionId,
+        {
+          approvalId: 'ap-sub-e2e-1',
+          summary: '修改 config.ts',
+          toolName: 'write',
+          origin: { jobName: '重构子代理', sessionId: childSessionId },
+        },
+        { sourceLabel: '主任务 · 重构子代理 [子代理]' },
+      );
+      await until(() => stripAnsi(io.output).includes('要进行以下修改吗？'));
+
+      // 父屏用户按 y 批准
+      io.send('y');
+      expect(await ask).toBe('approve');
+
+      // 子会话侧 approval-wiring 发射真实 APPROVAL_SETTLED_EVENT（notice.sessionId === childSessionId !== focusedId）
+      const beforeLen = io.output.length;
+      await stack.dispatch.emit(APPROVAL_SETTLED_EVENT, {
+        sessionId: childSessionId,
+        approvalId: 'ap-sub-e2e-1',
+        decision: 'approve',
+        summary: '修改 config.ts',
+        source: 'user',
+      } satisfies ApprovalSettledNotice);
+      await until(() => stripAnsi(io.output.slice(beforeLen)).includes('线程：重构子代理'), 500);
+      expect(stripAnsi(io.output.slice(beforeLen))).toContain('✓ 已批准 · 修改 config.ts · 线程：重构子代理');
+
+      // 簿记已随落行消费清空：重复发射同 approvalId 的跨会话事件不再放行渲染（防 Map 泄漏）
+      const afterLen = io.output.length;
+      await stack.dispatch.emit(APPROVAL_SETTLED_EVENT, {
+        sessionId: childSessionId,
+        approvalId: 'ap-sub-e2e-1',
+        decision: 'approve',
+        summary: '不应复现的重复决议',
+        source: 'user',
+      } satisfies ApprovalSettledNotice);
+      await tick();
+      await tick();
+      expect(stripAnsi(io.output.slice(afterLen))).not.toContain('不应复现的重复决议');
+    } finally {
+      io.send('\x04'); // ctrl+d 退出
+      await entry;
+    }
   });
 });
 

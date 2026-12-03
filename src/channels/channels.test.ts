@@ -2370,3 +2370,68 @@ describe('confirmDeleteFocusedSession（R11 /delete 薄壳——复用 /sessions
     ]);
   });
 });
+
+describe('R148(a)：通道核异会话 sourceLabel 派生（聚焦会话缺席、异会话带题或短 id）', () => {
+  it('异会话 askApproval / confirm / select / input 自动派生 sourceLabel；聚焦会话无 sourceLabel', async () => {
+    const seen: Array<{ kind: string; sourceLabel: string | undefined }> = [];
+    const s = createChannels({
+      sessionTitleOf: (id) => (id === 'other-session-1234' ? '修复构建' : undefined),
+    });
+    const b: UiBackend<unknown> = {
+      id: 'tui',
+      capabilities: {
+        notify: true,
+        confirm: true,
+        select: true,
+        input: true,
+        approval: true,
+        setStatus: false,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      confirm: (_m, opts) => {
+        seen.push({ kind: 'confirm', sourceLabel: opts?.sourceLabel });
+        return Promise.resolve(true);
+      },
+      select: (_m, _c, opts) => {
+        seen.push({ kind: 'select', sourceLabel: opts?.sourceLabel });
+        return Promise.resolve('a');
+      },
+      input: (_m, opts) => {
+        seen.push({ kind: 'input', sourceLabel: opts?.sourceLabel });
+        return Promise.resolve('x');
+      },
+      askApproval: (_sid, _req, opts) => {
+        seen.push({ kind: 'approval', sourceLabel: opts?.sourceLabel });
+        return Promise.resolve('approve');
+      },
+    };
+    s.addBackend(b);
+    s.registerSession('focused-session');
+    s.registerSession('other-session-1234');
+    s.registerSession('untitled-abcdef1234');
+    await s.focus('focused-session');
+
+    // 聚焦会话：零 sourceLabel
+    await s.askApproval('focused-session', { summary: '执行' });
+    await s.confirm('focused-session', '确认？');
+    // 异会话有题：取会话题
+    await s.askApproval('other-session-1234', { summary: '执行' });
+    await s.confirm('other-session-1234', '确认？');
+    await s.select('other-session-1234', '选？', [{ value: 'a', label: 'A' }]);
+    await s.input('other-session-1234', '填？');
+    // 异会话无题：回落 8 位短 id
+    await s.askApproval('untitled-abcdef1234', { summary: '执行' });
+
+    expect(seen).toEqual([
+      { kind: 'approval', sourceLabel: undefined },
+      { kind: 'confirm', sourceLabel: undefined },
+      { kind: 'approval', sourceLabel: '修复构建' },
+      { kind: 'confirm', sourceLabel: '修复构建' },
+      { kind: 'select', sourceLabel: '修复构建' },
+      { kind: 'input', sourceLabel: '修复构建' },
+      { kind: 'approval', sourceLabel: 'untitled' },
+    ]);
+  });
+});

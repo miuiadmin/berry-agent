@@ -158,21 +158,23 @@ export class UiCore {
 
   /** 是/否确认（降级链：confirm 后端 → input 后端〔(y/n) 形〕→ notify 化 + 保守值 false） */
   confirm(sessionId: string, message: string, opts?: UiAskOptions): Promise<boolean> {
+    const sourceLabel = opts?.sourceLabel;
     return this.ask(
       sessionId,
       'confirm',
       opts?.signal,
       () => false,
       (signal) => {
+        const askOpts: UiAskOptions = sourceLabel !== undefined ? { signal, sourceLabel } : { signal };
         const direct = this.capable('confirm');
         if (direct.length > 0) {
-          return Promise.race(direct.map((b) => b.confirm!(message, { signal })));
+          return Promise.race(direct.map((b) => b.confirm!(message, askOpts)));
         }
         const viaInput = this.capable('input');
         if (viaInput.length > 0) {
           // confirm→input 降级（07 §4.3 降级路径同链透传）：(y/n) 形、答 y/yes 为真
           const prompt = `${message} (y/n)`;
-          return Promise.race(viaInput.map((b) => b.input!(prompt, { signal }))).then((answer) =>
+          return Promise.race(viaInput.map((b) => b.input!(prompt, askOpts))).then((answer) =>
             /^y(es)?$/i.test(answer.trim()),
           );
         }
@@ -188,15 +190,17 @@ export class UiCore {
 
   /** 单选（降级链：select 后端 → input 后端〔编号列表形〕→ notify 化 + 保守值 ''） */
   select(sessionId: string, message: string, choices: readonly UiSelectChoice[], opts?: UiAskOptions): Promise<string> {
+    const sourceLabel = opts?.sourceLabel;
     return this.ask(
       sessionId,
       'select',
       opts?.signal,
       () => '',
       (signal) => {
+        const askOpts: UiAskOptions = sourceLabel !== undefined ? { signal, sourceLabel } : { signal };
         const direct = this.capable('select');
         if (direct.length > 0) {
-          return Promise.race(direct.map((b) => b.select!(message, choices, { signal }))).then((answer) =>
+          return Promise.race(direct.map((b) => b.select!(message, choices, askOpts))).then((answer) =>
             validateChoice(answer, choices),
           );
         }
@@ -204,7 +208,7 @@ export class UiCore {
         if (viaInput.length > 0) {
           // select→input 降级（Web 通道维持同款——07 §4.3）：编号列表提示、手输 value
           const prompt = `${message}\n${choices.map((c, i) => `${i + 1}. ${c.label} → ${c.value}`).join('\n')}`;
-          return Promise.race(viaInput.map((b) => b.input!(prompt, { signal }))).then((answer) =>
+          return Promise.race(viaInput.map((b) => b.input!(prompt, askOpts))).then((answer) =>
             validateChoice(answer, choices),
           );
         }
@@ -220,6 +224,7 @@ export class UiCore {
 
   /** 自由文本输入（降级链：input 后端 → notify 化 + 保守值 ''） */
   input(sessionId: string, message: string, opts?: UiInputOptions): Promise<string> {
+    const sourceLabel = opts?.sourceLabel;
     return this.ask(
       sessionId,
       'input',
@@ -232,6 +237,7 @@ export class UiCore {
           // 点符回显 + 提交路双跳豁免位）；webui 件零消费无害。
           // initialText 透传（R181——07 L406 input 条预填位）：缺席不携键（后端
           // 零行为变）；核不读不判——预填语义归后端应答车
+          // sourceLabel 透传（R148(a)——异会话来源行消费位；缺席不携键）
           return Promise.race(
             viaInput.map((b) =>
               b.input!(message, {
@@ -239,6 +245,7 @@ export class UiCore {
                 signal,
                 sensitive: opts?.sensitive,
                 ...(opts?.initialText !== undefined ? { initialText: opts.initialText } : {}),
+                ...(sourceLabel !== undefined ? { sourceLabel } : {}),
               }),
             ),
           );
@@ -344,6 +351,7 @@ export class UiCore {
    * 零副作用）。
    */
   askApproval(sessionId: string, request: ApprovalAskRequest, opts?: UiAskOptions): Promise<ApprovalAnswer> {
+    const sourceLabel = opts?.sourceLabel;
     return this.ask(
       sessionId,
       'approval',
@@ -372,11 +380,12 @@ export class UiCore {
           // 旧形 / {answer, decision?} 结构形）——真裁决判定与 always 收口取
           // 结构 .answer 位，decision 伴行袋随 resolve 透传（service 消费）；
           // 'unavailable' 票面语义不变（无人可答证词不计胜负）
+          const askOpts: UiAskOptions = sourceLabel !== undefined ? { signal, sourceLabel } : { signal };
           return new Promise<ApprovalAnswer>((resolve, reject) => {
             let noAudienceVotes = 0;
             let decided = false;
             for (const b of direct) {
-              b.askApproval!(sessionId, request, { signal }).then(
+              b.askApproval!(sessionId, request, askOpts).then(
                 (resolution) => {
                   // 双门头部：signal.aborted=整体收口门（finish 置 done 即同步
                   // abort——abort/会话收口后迟到腿全静默，防迟到 always 腿照跑
@@ -502,14 +511,15 @@ export class UiCore {
     // 外部 signal 经本核折入 finish，不直传后端）
     const controller = new AbortController();
 
-    // finish 双态（挖掘 36 轮 [2]）：answered = present 胜出位（含他端竞速
-    // 答走）；cancelled = 保守位（cancel()/外 signal/present 异常伞形）——
-    // 撤销真相只在收场单汇点可辨（后端 abort 位两态不可分），故收场词面
-    // 以此为唯一真源。
+    // finish 双态（挖掘 36 轮 [2]；R147 翻档——07 §4.3 撤销面 / §4.1 L360）：
+    // answered = present 胜出位（含他端竞速答走）；cancelled = 保守位（cancel()/外 signal/
+    // present 异常伞形）。以 Signal.reason 标准位 `{ outcome }` 传播收场双态，呈现层在屏收
+    // answered 只关层零撤销行、收 cancelled 或 reason 缺席维持「⏹ 已取消审批」；finish 仍是
+    // controller.abort 唯一调用位且与 done 同步置位（webui / SDK 后端不读 reason 零变化）。
     const finish = (value: T, outcome: 'answered' | 'cancelled'): void => {
       if (done) return;
       done = true;
-      controller.abort(); // 败腿撤销传播（已落定后端再收 abort 是无害 no-op）
+      controller.abort({ outcome }); // 败腿撤销传播（携收场双态——已落定后端再收 abort 是无害 no-op）
       resolve(value);
       // 未 start（仍在排队）的收场只结算自身：不误弹 ACTIVE、不晋升后继
       //（cancel 语义）。AskQueue 无单件出队面——本件在队内的残位由 start

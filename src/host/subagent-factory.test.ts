@@ -71,7 +71,7 @@ class RoutingApprovalBackend implements UiBackend<AgentMessage> {
     setStatus: true,
     setWidget: false,
   };
-  readonly asks: Array<{ sessionId: string; request: ApprovalAskRequest }> = [];
+  readonly asks: Array<{ sessionId: string; request: ApprovalAskRequest; sourceLabel?: string }> = [];
   constructor(private readonly answer: ApprovalAskAnswer) {}
   hasAudience(): boolean {
     return true;
@@ -79,8 +79,16 @@ class RoutingApprovalBackend implements UiBackend<AgentMessage> {
   notify(): void {}
   onEnvelope(_env: SessionEnvelope): void {}
   onRepaint(): void {}
-  async askApproval(sessionId: string, request: ApprovalAskRequest): Promise<ApprovalAskAnswer> {
-    this.asks.push({ sessionId, request });
+  async askApproval(
+    sessionId: string,
+    request: ApprovalAskRequest,
+    opts?: { readonly sourceLabel?: string },
+  ): Promise<ApprovalAskAnswer> {
+    this.asks.push({
+      sessionId,
+      request,
+      ...(opts?.sourceLabel !== undefined ? { sourceLabel: opts.sourceLabel } : {}),
+    });
     return this.answer;
   }
 }
@@ -449,6 +457,40 @@ describe('createInProcessSubagentProvider（批 19c-1——真工厂全环）', 
     // 写落位锁（六役子承父锚律——03 §10.7 定形注）：background 形同律——
     // 子 write 落父工作区非进程 cwd
     expect(existsSync(join(ws, 'bg-note.txt'))).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('R148(a)：子代理审批载荷携 origin（jobName + childSessionId）与子代理 sourceLabel', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, ws);
+    const backend = new RoutingApprovalBackend('approve');
+    stack.channels.addBackend(backend);
+    const tracker = createDelegationSessionTracker();
+    const provider = createInProcessSubagentProvider({ stack, tracker, warn: () => {} });
+    const parent = stack.openStartupSession(ws);
+
+    faux.setResponses([
+      () => toolCallOf('t-origin', 'write', { path: 'origin-note.txt', content: 'z' }),
+      () => messageOf('stop'),
+    ]);
+    const result = await provider.run({
+      prompt: '子代理写',
+      parentSessionId: parent.sessionId,
+      depth: 1,
+      name: '调研子代理',
+      background: true,
+    });
+    expect(result.stopReason).toBe('stop');
+    const childSessionId = (result.structured as { childSessionId?: string }).childSessionId;
+    expect(backend.asks).toHaveLength(1);
+    // R148(a)：origin 携 jobName 与子会话 id
+    expect(backend.asks[0]!.request.origin).toEqual({
+      jobName: '调研子代理',
+      sessionId: childSessionId,
+    });
+    // R148(a)：sourceLabel 含子代理名
+    expect(backend.asks[0]!.sourceLabel).toContain('调研子代理');
     await rt.shutdown();
   });
 
@@ -830,6 +872,39 @@ describe('createInProcessSubagentProvider onChildEvent 透传（TUI 视觉重设
     expect(seen).toContain('agent_start');
     expect(seen).toContain('agent_end');
     // 缺席形零行为（one-shot 不注入供数位——同 notifyApproval 律）
+    await rt.shutdown();
+  });
+
+  it('首轮冷读清偿 N1：子代理审批 sourceLabel 走 manager.displayTitleOf 单源（父会话仅首问快照无显式 title 亦带父题）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, ws);
+    const backend = new RoutingApprovalBackend('approve');
+    stack.channels.addBackend(backend);
+    const tracker = createDelegationSessionTracker();
+    const provider = createInProcessSubagentProvider({ stack, tracker, warn: () => {} });
+    const parent = stack.openStartupSession(ws);
+
+    // 父会话无显式 title，仅通过首问落一条 user 消息（manager.displayTitleOf 读首问快照，而 list({}).title 为 undefined）
+    faux.setResponses([() => messageOf('stop')]);
+    await parent.driver.submit('修复支付对账超时问题');
+    await rt.persistence.flush();
+    expect(stack.manager.list({}).find((row) => row.id === parent.sessionId)?.title).toBeUndefined();
+    expect(stack.manager.displayTitleOf(parent.sessionId)).toContain('修复支付对账超时问题');
+
+    faux.setResponses([
+      () => toolCallOf('t-n1', 'write', { path: 'n1-note.txt', content: 'ok' }),
+      () => messageOf('stop'),
+    ]);
+    await provider.run({
+      name: '调研子代理',
+      prompt: '去写文件',
+      parentSessionId: parent.sessionId,
+      depth: 1,
+    });
+    expect(backend.asks).toHaveLength(1);
+    expect(backend.asks[0]!.sourceLabel).toContain('修复支付对账超时问题');
+    expect(backend.asks[0]!.sourceLabel).toContain('调研子代理 [子代理]');
     await rt.shutdown();
   });
 });

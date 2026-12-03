@@ -49,6 +49,9 @@ import {
 } from './select-confirm.js';
 import { ViewStack } from '../surface/view-stack.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
+import { Keymap } from '../keys/registry.js';
+import { displayLabelChord } from '../keys/hint.js';
+import { buildApprovalOptions } from '../blocks/approval-rule.js';
 
 /** 读回一行（未写格按空格、宽字素续格空串——trimEnd） */
 function readRow(grid: CellGrid, row: number, width: number): string {
@@ -125,12 +128,22 @@ describe('SelectPanel 呈现宽度预算（组 2 修前红）', () => {
     expect(readRow(grid, 0, 30)).toBe(`› 1. ${'a'.repeat(13)}…  h`);
   });
 
-  it('title 超宽 … 截断（修前裸裁到缓冲界——写目标身份段静默丢失红）', () => {
+  it('title 超宽 … 按宽折行（R145 ② 翻档：旧单行 ellipsize 截断退役——写目标身份段不再静默丢失）', () => {
     const title = `⚙ write：${'很长的写目标说明'.repeat(8)}`; // 9 + 128 = 137 列——远超 40 列
     const panel = new SelectPanel({ title, options: [{ value: 'a', label: '甲' }] });
-    const grid = new CellGrid(40, 2);
-    panel.render(grid, { row: 0, col: 0, width: 40, height: 2 });
-    expect(readRow(grid, 0, 40)).toBe(`${truncateToWidth(title, 39)}…`);
+    const grid = new CellGrid(40, panel.measure(40));
+    panel.render(grid, { row: 0, col: 0, width: 40, height: panel.measure(40) });
+    // 旧断言 `readRow(0) === truncateToWidth(title, 39) + …` → 新断言：折行不截断、全文按行拼回
+    const first = readRow(grid, 0, 40);
+    expect(first).not.toContain('…');
+    // 40 列按字素宽折行：首行宽 ≤ 40（前段 `⚙ write：` 9 列 + 15 个宽字素 = 39 列），全量拼回完整 title
+    expect(stringWidth(first)).toBeLessThanOrEqual(40);
+    expect(stringWidth(first)).toBeGreaterThanOrEqual(38);
+    const totalRows = panel.measure(40) - 3; // 扣头间隙 1 + 选项 1 + 底行 1
+    expect(totalRows).toBeGreaterThanOrEqual(4);
+    let joined = '';
+    for (let r = 0; r < totalRows; r++) joined += readRow(grid, r, 40);
+    expect(joined).toBe(title);
   });
 
   it('短内容适装零扰动（预算律不改变既有适装形——回归面）', () => {
@@ -1137,5 +1150,467 @@ describe('ConfirmPanel 两值选项形（R91 ①——退出确认等安全项�
     legacy.render(grid, { row: 0, col: 0, width: 30, height: 2 });
     expect(readRow(grid, 0, 30)).toBe('删除这条记忆？');
     expect(readRow(grid, 1, 30)).toBe('enter/y 确认 · esc/n 取消');
+  });
+});
+
+describe('Wave 3b R145 ①：40 列帧标题按宽折行（修前红：单行 ellipsize 截断）', () => {
+  it('SelectPanel 长标题在 40 列折两行不截断', () => {
+    const title = '请确认是否继续执行这个非常长的跨目录重构操作并保存全部变更';
+    const panel = new SelectPanel({ title, options: [{ value: 'a', label: '甲' }] });
+    const h = panel.measure(40);
+    const grid = new CellGrid(40, h);
+    panel.render(grid, { row: 0, col: 0, width: 40, height: h });
+    const line0 = readRow(grid, 0, 40);
+    const line1 = readRow(grid, 1, 40);
+    expect(line0).not.toContain('…');
+    expect(`${line0}${line1}`).toBe(title);
+  });
+});
+
+describe('Wave 3b ApprovalPanel：R41 四族头形 / 单键直选 / R145 折叠与权限规则 / R148(a) 来源行', () => {
+  const theme = resolveTheme(DARK_PALETTE, 'truecolor');
+
+  function renderPanel(
+    panel: ApprovalPanel | SelectPanel | ConfirmPanel,
+    width: number,
+  ): { grid: CellGrid; rows: string[] } {
+    const h = panel.measure(width);
+    const grid = new CellGrid(width, h);
+    panel.render(grid, { row: 0, col: 0, width, height: h });
+    const rows = Array.from({ length: h }, (_, r) => readRow(grid, r, width));
+    return { grid, rows };
+  }
+
+  it('R41 Exec 头形：粗体问句 + 斜体理由 + `$ ` 多行命令语法高亮 + 暗色参数副行（≤3 行）+ 总是批准规则 hint（R145 ⑦）', () => {
+    const req = {
+      kind: 'exec' as const,
+      reason: '需要运行测试确认修改无回归',
+      command: 'echo "hello"\nnpm test',
+      params: [
+        { label: '目录', value: '/ws' },
+        { label: '超时', value: '5000' },
+      ],
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req, 'bash npm'),
+      theme,
+    });
+    const { grid, rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('要运行下面的命令吗？');
+    expect(joined).toContain('理由：需要运行测试确认修改无回归');
+    expect(joined).toContain('$ echo "hello"');
+    expect(joined).toContain('npm test');
+    expect(joined).toContain('目录: /ws');
+    expect(joined).toContain('超时: 5000');
+    expect(joined).toContain('以 `npm` 开头的命令');
+    // 确认问句行加粗、理由值斜体、参数副行 dim
+    const qRow = rows.findIndex((r) => r.includes('要运行下面的命令吗？'));
+    const rRow = rows.findIndex((r) => r.includes('理由：'));
+    const pRow = rows.findIndex((r) => r.includes('目录: /ws'));
+    expect(grid.getCell(qRow, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(rRow, 2 + '理由：'.length * 2)?.style?.italic).toBe(true);
+    expect(grid.getCell(pRow, 2)?.style?.dim).toBe(true);
+  });
+
+  it('R41 ApplyPatch 头形：粗体问句 + 缺席描述回落「应用提议的文件修改」+ 逐文件目标行（bold）', () => {
+    const req = {
+      kind: 'apply-patch' as const,
+      destinations: ['src/a.ts', 'src/b.ts'],
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req, 'write /ws/src/a.ts'),
+      theme,
+    });
+    const { rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('要进行以下修改吗？');
+    expect(joined).toContain('描述：应用提议的文件修改');
+    expect(joined).toContain('目标：src/a.ts');
+    expect(joined).toContain('目标：src/b.ts');
+    expect(joined).toContain('文件 `/ws/src/a.ts`');
+  });
+
+  it('R145 ⑥ 升权头形：粗体问句「要授予这些权限吗？」+ 「权限规则：沙箱 read-only → workspace-write（整档）」accent 行', () => {
+    const req = {
+      kind: 'escalation' as const,
+      reason: '需要写入测试夹具',
+      permissionRule: '沙箱 read-only → workspace-write（整档）',
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      theme,
+    });
+    const { grid, rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('要授予这些权限吗？');
+    expect(joined).toContain('权限规则：沙箱 read-only → workspace-write（整档）');
+    const ruleRow = rows.findIndex((r) => r.includes('权限规则：'));
+    expect(ruleRow).toBeGreaterThanOrEqual(0);
+    // 面板表面左 inset 2 列 + 「权限规则：」占 10 列 → 规则值起列 = 12
+    expect(grid.getCell(ruleRow, 12)?.style?.fg).toEqual(theme.accent);
+  });
+
+  it('R41 MCP elicitation 预留夹具帧：粗体问句「<server> 需要你的批准」+ 消息 + y/d/n 子集（缺 a/p）', () => {
+    const req = {
+      kind: 'mcp-elicitation' as const,
+      serverName: 'github-mcp',
+      message: '请授权读取仓库 issue 列表',
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      theme,
+    });
+    const { rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('github-mcp 需要你的批准');
+    expect(joined).toContain('请授权读取仓库 issue 列表');
+    expect(joined).toContain('(y)');
+    expect(joined).toContain('(d)');
+    expect(joined).toContain('(n)');
+    expect(joined).not.toContain('(a)');
+    expect(joined).not.toContain('(p)');
+  });
+
+  it('R41 单键直选各族子集帧与直选执行（y / n / a / p / d 按族在场与缺席；数字与字母并存即执行）', () => {
+    const execReq = { kind: 'exec' as const, command: 'npm test' };
+    const execPanel = new ApprovalPanel({
+      request: execReq,
+      options: buildApprovalOptions(execReq, 'bash npm'),
+      theme,
+    });
+    const execFrame = renderPanel(execPanel, 80).rows.join('\n');
+    expect(execFrame).toContain('(y)');
+    expect(execFrame).toContain('(d)');
+    expect(execFrame).toContain('(p)');
+    expect(execFrame).toContain('(n)');
+    expect(execFrame).not.toContain('(a)');
+
+    // 单键 p 直选即执行 always（B7 G-2 裁定：直选即执行）
+    const got: string[] = [];
+    execPanel.onFinish = (v) => got.push(v);
+    execPanel.handleEvent({ kind: 'text', text: 'p' });
+    expect(got).toEqual(['always']);
+
+    // apply-patch 族：y / n / a 在场，p / d 缺席；单键 a 直选 always
+    const patchReq = { kind: 'apply-patch' as const, destinations: ['a.ts'] };
+    const patchPanel = new ApprovalPanel({
+      request: patchReq,
+      options: buildApprovalOptions(patchReq, 'write /ws/a.ts'),
+      theme,
+    });
+    const patchFrame = renderPanel(patchPanel, 80).rows.join('\n');
+    expect(patchFrame).toContain('(y)');
+    expect(patchFrame).toContain('(n)');
+    expect(patchFrame).toContain('(a)');
+    expect(patchFrame).not.toContain('(p)');
+    expect(patchFrame).not.toContain('(d)');
+    const patchGot: string[] = [];
+    patchPanel.onFinish = (v) => patchGot.push(v);
+    patchPanel.handleEvent({ kind: 'text', text: 'a' });
+    expect(patchGot).toEqual(['always']);
+  });
+
+  it('R145 ② 头部折叠：头部量高 > 帽 → 中段折叠行「[… 已省 N 行 · <key> 查看全部]」（键提示走 keyText 单源）；⌃a 与高亮行无关', () => {
+    const longCommand = Array.from({ length: 16 }, (_, i) => `echo step_${i + 1}`).join('\n');
+    const customKeymap = new Keymap({ 'approval.open-fullscreen': 'ctrl+g' });
+    const req = { kind: 'exec' as const, command: longCommand };
+    let fullscreenOpened = 0;
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      keymap: customKeymap,
+      headerMaxRows: 6,
+      onOpenFullscreen: () => {
+        fullscreenOpened += 1;
+      },
+      theme,
+    });
+    const frame = renderPanel(panel, 80).rows.join('\n');
+    const expectedKey = displayLabelChord('ctrl+g', process.platform);
+    expect(frame).toContain(`[… 已省 `);
+    expect(frame).toContain(` · ${expectedKey} 查看全部]`);
+
+    // 移动高亮到第二行后按 ctrl+g 仍触发全屏且不关闭面板
+    panel.handleEvent(key('down'));
+    expect(panel.selectedIndex).toBe(1);
+    panel.handleEvent({ kind: 'key', key: 'g', ctrl: true, alt: false, shift: false, meta: false, phase: 'press' });
+    expect(fullscreenOpened).toBe(1);
+    expect(panel.completion()).toBe('active');
+  });
+
+  it('R148(a)：带 origin 帧含「线程：x」bold + 空行、页脚含「o 查看线程」、o 触发 onOpenThread；无 origin 时无 o 提示且 o 层内终局', () => {
+    const focused: string[] = [];
+    const reqWithOrigin = {
+      kind: 'exec' as const,
+      command: 'ls',
+      origin: { jobName: '代码审计', sessionId: 'child-session-99' },
+      sourceLabel: '主任务 · 代码审计 [子代理]',
+    };
+    const panel = new ApprovalPanel({
+      request: reqWithOrigin,
+      options: buildApprovalOptions(reqWithOrigin),
+      onOpenThread: (sid) => focused.push(sid),
+      theme,
+    });
+    const { grid, rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('线程：代码审计');
+    expect(joined).toContain('会话：主任务 · 代码审计 [子代理]');
+    expect(joined).toContain('o 查看线程');
+    const threadRow = rows.findIndex((r) => r.includes('线程：代码审计'));
+    expect(rows[threadRow + 1]).toBe(''); // 线程行后空行
+    expect(grid.getCell(threadRow, 2 + 6)?.style?.bold).toBe(true); // 「线程：」后值 bold
+
+    panel.handleEvent({ kind: 'text', text: 'o' });
+    expect(focused).toEqual(['child-session-99']);
+
+    // 无 origin 时：无 o 提示且 o 键层内终局不触发回调也不结算面板
+    const noOriginFocused: string[] = [];
+    const reqNoOrigin = { kind: 'exec' as const, command: 'ls' };
+    const plainPanel = new ApprovalPanel({
+      request: reqNoOrigin,
+      options: buildApprovalOptions(reqNoOrigin),
+      onOpenThread: (sid) => noOriginFocused.push(sid),
+      theme,
+    });
+    const plainFrame = renderPanel(plainPanel, 80).rows.join('\n');
+    expect(plainFrame).not.toContain('查看线程');
+    expect(plainPanel.handleEvent({ kind: 'text', text: 'o' })).toBe(true);
+    expect(noOriginFocused).toEqual([]);
+    expect(plainPanel.completion()).toBe('active');
+  });
+
+  it('R148(a)：SelectPanel 与 ConfirmPanel 带 sourceLabel 时在问句下渲染「会话：<label>」bold + 空行', () => {
+    const sel = new SelectPanel({
+      title: '请选择环境',
+      sourceLabel: '部署会话',
+      options: [{ value: 'prod', label: '生产' }],
+    });
+    const selRender = renderPanel(sel, 50);
+    expect(selRender.rows[0]).toBe('请选择环境');
+    expect(selRender.rows[1]).toBe('会话：部署会话');
+    expect(selRender.grid.getCell(1, 6)?.style?.bold).toBe(true);
+    expect(selRender.rows[2]).toBe('');
+
+    const conf = new ConfirmPanel({ message: '是否继续？', sourceLabel: '后端排查' });
+    expect(conf.measure(50)).toBe(4);
+    const confRender = renderPanel(conf, 50);
+    expect(confRender.rows[0]).toBe('是否继续？');
+    expect(confRender.rows[1]).toBe('会话：后端排查');
+    expect(confRender.grid.getCell(1, 6)?.style?.bold).toBe(true);
+    expect(confRender.rows[2]).toBe('');
+    expect(confRender.rows[3]).toContain('enter/y 确认');
+  });
+
+  it('首轮冷读清偿 B-1：ApprovalPanel.setMaxHeight 扣 insetRows 且允许帽降至 1（truecolor mh=12/7 与 16 档 mh=5 无双折叠行、不覆写查看全部）', () => {
+    const longCommand = Array.from({ length: 15 }, (_, i) => `echo line_${i + 1}`).join('\n');
+    const req = { kind: 'exec' as const, command: longCommand };
+    const options = buildApprovalOptions(req, 'bash echo');
+    const tcTheme = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const theme16 = resolveTheme(DARK_PALETTE, '16');
+
+    const renderCapped = (panel: ApprovalPanel, width: number, mh: number): string => {
+      panel.setMaxHeight(mh);
+      const h = panel.measure(width);
+      expect(h).toBeLessThanOrEqual(mh);
+      const grid = new CellGrid(width, h);
+      panel.render(grid, { row: 0, col: 0, width, height: h });
+      return Array.from({ length: h }, (_, r) => readRow(grid, r, width)).join('\n');
+    };
+
+    // truecolor mh = 12：仅呈现 ApprovalHeader 自身折叠行，不出现 ListSelectionView 的通用 `[… N 行]` 叠罗汉
+    const tc12 = renderCapped(new ApprovalPanel({ request: req, options, theme: tcTheme }), 80, 12);
+    expect(tc12).toContain('要运行下面的命令吗？');
+    expect(tc12).toContain('查看全部]');
+    expect(tc12).not.toMatch(/\[… \d+ 行\]/u);
+
+    // truecolor mh = 7：有效头高帽降至 1，解锁单行折叠「[… 已省 N 行 · <key> 查看全部]」，不被 `[… N 行]` 吞没
+    const tc7 = renderCapped(new ApprovalPanel({ request: req, options, theme: tcTheme }), 80, 7);
+    expect(tc7).toContain('查看全部]');
+    expect(tc7).not.toMatch(/\[… \d+ 行\]/u);
+
+    // 16 档（insetRows = 0）mh = 5：同理有效头高帽降至 1，保留查看全部提示不落通用裁切
+    const c16 = renderCapped(new ApprovalPanel({ request: req, options, theme: theme16 }), 80, 5);
+    expect(c16).toContain('查看全部]');
+    expect(c16).not.toMatch(/\[… \d+ 行\]/u);
+  });
+
+  it('首轮冷读清偿 B-2：SelectPanel 含 \\t 窄宽渲染按行内相对列展开不吞字不产孤立省略号', () => {
+    const panel = new SelectPanel({
+      title: '中文标题\t制表符',
+      options: [{ value: 'a', label: '甲' }],
+      theme: resolveTheme(DARK_PALETTE, '16'),
+    });
+    const { rows } = renderPanel(panel, 2);
+    const titleSlice = rows.slice(0, 8);
+    expect(titleSlice).toContain('中');
+    expect(titleSlice).toContain('文');
+    expect(titleSlice).toContain('标');
+    expect(titleSlice).toContain('题');
+    expect(titleSlice).toContain('制');
+    expect(titleSlice).toContain('表');
+    expect(titleSlice).toContain('符');
+    expect(titleSlice.join('\n')).not.toContain('…');
+  });
+
+  it('首轮冷读清偿 C-1 + N3：ApprovalPanel 防 phase===repeat（不重复派发、不透传列表）、支持改绑 space 键、open-thread 置 done 防二次 onFinish', () => {
+    let fullCount = 0;
+    let threadCount = 0;
+    let cancelQueueCount = 0;
+    const req = {
+      kind: 'exec' as const,
+      command: 'ls',
+      origin: { jobName: '审计', sessionId: 'child-1' },
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      onOpenFullscreen: () => {
+        fullCount += 1;
+      },
+      onOpenThread: () => {
+        threadCount += 1;
+      },
+      onCancelQueue: () => {
+        cancelQueueCount += 1;
+      },
+      theme,
+    });
+    const finished: string[] = [];
+    panel.onFinish = (v) => finished.push(v);
+
+    // ctrl+a repeat 直接消费不触发 onOpenFullscreen，也不移动高亮
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'a',
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(fullCount).toBe(0);
+    expect(panel.selectedIndex).toBe(0);
+
+    // o repeat 直接消费不触发 onOpenThread
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'o',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(threadCount).toBe(0);
+
+    // escape repeat 直接消费不触发 onCancelQueue 也不取消面板
+    expect(
+      panel.handleEvent({
+        kind: 'key',
+        key: 'escape',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(cancelQueueCount).toBe(0);
+    expect(panel.completion()).toBe('active');
+    expect(finished).toEqual([]);
+
+    // N3：press o 触发 onOpenThread 后置 done=true，裸组件再收 enter 不二次触发 onFinish
+    expect(panel.handleEvent({ kind: 'text', text: 'o' })).toBe(true);
+    expect(threadCount).toBe(1);
+    expect(panel.handleEvent(key('enter'))).toBe(true);
+    expect(finished).toEqual([]);
+
+    // 改绑 approval.open-fullscreen 为 space / spacebar：text 轨 ' ' 与 key 轨 ' ' / 'space' 均触发，repeat 不触发
+    let spaceFull = 0;
+    const spaceKeymap = new Keymap({ 'approval.open-fullscreen': 'space' });
+    const spacePanel = new ApprovalPanel({
+      request: { kind: 'exec', command: 'ls' },
+      options: buildApprovalOptions({ kind: 'exec', command: 'ls' }),
+      keymap: spaceKeymap,
+      onOpenFullscreen: () => {
+        spaceFull += 1;
+      },
+      theme,
+    });
+    expect(spacePanel.handleEvent({ kind: 'text', text: ' ' })).toBe(true);
+    expect(spaceFull).toBe(1);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: ' ',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'press',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(2);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: 'space',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'press',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(3);
+    expect(
+      spacePanel.handleEvent({
+        kind: 'key',
+        key: ' ',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        phase: 'repeat',
+      }),
+    ).toBe(true);
+    expect(spaceFull).toBe(3);
+  });
+
+  it('首轮冷读清偿 C-2：wrapHeaderLine 按嵌入 \\n 分段，多行 question / reason / sourceLabel 渲染不粘连', () => {
+    const req = {
+      kind: 'exec' as const,
+      question: '第一行问句\n第二行问句',
+      reason: '理由甲\n理由乙',
+      sourceLabel: '会话A\n会话B',
+      command: 'echo ok',
+    };
+    const panel = new ApprovalPanel({
+      request: req,
+      options: buildApprovalOptions(req),
+      headerMaxRows: 20,
+      theme,
+    });
+    const { rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).not.toContain('第一行问句第二行问句');
+    expect(joined).not.toContain('理由甲理由乙');
+    expect(joined).not.toContain('会话A会话B');
+    expect(rows.some((r) => r.includes('第一行问句') && !r.includes('第二行问句'))).toBe(true);
+    expect(rows.some((r) => r.includes('第二行问句') && !r.includes('第一行问句'))).toBe(true);
+    expect(rows.some((r) => r.includes('理由：理由甲') && !r.includes('理由乙'))).toBe(true);
+    expect(rows.some((r) => r.includes('理由乙') && !r.includes('理由甲'))).toBe(true);
+    expect(rows.some((r) => r.includes('会话：会话A') && !r.includes('会话B'))).toBe(true);
+    expect(rows.some((r) => r.includes('会话B') && !r.includes('会话A'))).toBe(true);
   });
 });

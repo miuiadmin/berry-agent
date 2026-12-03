@@ -2371,6 +2371,18 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           })
           .catch(() => stack.interrupt(sessionId));
       },
+      // R148(a) 审批面板 `o` 键跳转来源线程（/sessions 切焦同路、切焦不打断 run）
+      onFocusSession: (targetSessionId) => {
+        void stack.channels.focus(targetSessionId).catch((err: unknown) => {
+          backend.notify(`切换会话失败：${foldErrorText(err)}`, { level: 'error' });
+        });
+      },
+      // R148(a) 异会话审批来源行标题查源（显式题 ?? 首问快照单源合并）
+      sessionTitleOf: (targetSessionId) => {
+        const row = runtime.persistence?.store.getSessionRow(targetSessionId);
+        if (row === undefined) return undefined;
+        return sessionDisplayTitleOf(row);
+      },
       // 中断即重提柄（R58——Esc ∧ 队含 steer 件 ∧ 栈空 ∧ 非 vim insert 态）：
       // 打断当前 run 并把在队 steer 件合批立即重提（转录 info 行与状态行括号段
       // 提示由 backend 承担）；无在飞 run 或无 steer 件返 false（回落普通中断）
@@ -2940,9 +2952,23 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     if (dispatch.isRegistered(APPROVAL_SETTLED_EVENT)) {
       dispatch.on(APPROVAL_SETTLED_EVENT, (data) => {
         const notice = data as ApprovalSettledNotice;
-        if (notice.sessionId !== stack.channels.focusedId) return;
-        if (!isUserApprovalDecision(notice)) return;
-        backend.appendApprovalDecisionLine({ decision: notice.decision, summary: notice.summary });
+        const focusedId = stack.channels.focusedId;
+        // R148(a)：子代理审批的 durable 落账与 APPROVAL_SETTLED_EVENT 归属子会话（notice.sessionId === childSessionId），
+        // 但在父会话聚焦屏呈现与作答；按 wasApprovalPresentedIn 放行渲染，非落行路径同步清理来源簿记防 Map 泄漏
+        const presentedOnFocused = focusedId !== null && backend.wasApprovalPresentedIn(notice.approvalId, focusedId);
+        if (notice.sessionId !== focusedId && !presentedOnFocused) {
+          backend.clearApprovalOrigin(notice.approvalId);
+          return;
+        }
+        if (!isUserApprovalDecision(notice)) {
+          backend.clearApprovalOrigin(notice.approvalId);
+          return;
+        }
+        backend.appendApprovalDecisionLine({
+          decision: notice.decision,
+          summary: notice.summary,
+          approvalId: notice.approvalId,
+        });
       });
     }
 

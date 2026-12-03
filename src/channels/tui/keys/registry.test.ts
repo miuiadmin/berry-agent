@@ -211,8 +211,9 @@ describe('挂账解挂批增册（2026-09-15——alt+enter 候跑 / ctrl+p 模�
   it('册数 50：候跑/模型循环/闲态教学键在册（V-3 注⑦④ global.help 投影位随批入册）+ 档位模式循环（2026-10-05 ZCode 对标批）+ leader 分支投影三席（B4 同批；挖掘 36 轮批 [2] c 扩集）+ 外部编辑器（挖掘 31 轮 [9]）+ 历史回搜两席（挖掘 31 轮 [3]）+ 回看器回溯席（挖掘 36 轮末件 [5]——history 域首枚）+ 真挂起（挖掘 41 轮件 III global.suspend）+ 弹回排队末条（挖掘 47 轮件 A）+ 剪贴板图片直贴（TUI 剪贴板图片直贴批）+ 模态编辑域七席（39 池 P4·L 模态编辑批）+ Tab 提交键与重做两席（R25——2026-12-02 TUI 对标 Codex 批）', () => {
     // 修前红锚：册数 50（3a 键位续批：R156 +3〔chat 两席 + mode-cycle-back〕/
     // R157 list 10 + pager 9 = 72；Wave 8 键位契约泳道 1：+global.leader /
-    // global.open-transcript / global.open-warnings 三席 = 75）
-    expect(ACTION_CATALOG).toHaveLength(75);
+    // global.open-transcript / global.open-warnings 三席 = 75；
+    // Wave 3b 审批泳道：+approval.open-fullscreen / approval.open-thread 两席 = 77）
+    expect(ACTION_CATALOG).toHaveLength(77);
     // 弹回席（47 轮件 A + 3a R156）：editor 域可覆盖 + alt+up / shift+left 双键（alt+up 居首维持主提示）
     const editLast = ACTION_CATALOG.find((d) => d.id === 'editor.queue-edit-last');
     expect(editLast).toMatchObject({ scope: 'editor', keys: ['alt+up', 'shift+left'], overridable: true });
@@ -956,8 +957,8 @@ describe('Wave 8 R09：和弦文法入注册表 + leader 前缀可配', () => {
 });
 
 describe('Wave 8 R154：global 作用域缺省键分流与 ctrl+o 真绑定', () => {
-  it('册数 72 → 75（+global.leader / global.open-transcript / global.open-warnings）', () => {
-    expect(ACTION_CATALOG).toHaveLength(75);
+  it('册数 72 → 75 → 77（+global.leader / global.open-transcript / global.open-warnings + Wave 3b approval 两席）', () => {
+    expect(ACTION_CATALOG).toHaveLength(77);
   });
 
   it('ctrl+t 命中 global.open-transcript 不命中 thinking.toggle；ctrl+x t 和弦命中 thinking.toggle、ctrl+x o 命中 tools.toggle-expand', () => {
@@ -1190,5 +1191,37 @@ describe('Wave 8 泳道 1 冷读清偿：可和弦派发域单源判据与用户
     expect(map.stagedChordActions()).toEqual(['global.copy-response']);
     map.rebind();
     expect(map.stagedChordActions()).toEqual([]);
+  });
+});
+
+describe('Wave 3b 审批域键位入册（R145 / R148(a)：册数 75 → 77，scope approval 隔离）', () => {
+  it('approval.open-fullscreen（ctrl+a / ctrl+shift+a）与 approval.open-thread（o）入册且不与主面冲突', () => {
+    expect(ACTION_CATALOG).toHaveLength(77);
+    const full = ACTION_CATALOG.find((d) => d.id === 'approval.open-fullscreen');
+    const thread = ACTION_CATALOG.find((d) => d.id === 'approval.open-thread');
+    expect(full).toMatchObject({
+      scope: 'approval',
+      keys: ['ctrl+a', 'ctrl+shift+a'],
+      overridable: true,
+    });
+    expect(thread).toMatchObject({
+      scope: 'approval',
+      keys: ['o'],
+      overridable: true,
+    });
+    // 缺省解析零冲突（ctrl+a 与 editor.line-start 按 scope 隔离；o 与 mode.enter-insert 按 scope 隔离）
+    const resolved = resolveKeybindings();
+    expect(resolved.rejections).toEqual([]);
+    expect(resolved.keysByAction.get('approval.open-fullscreen')).toEqual(['ctrl+a', 'ctrl+shift+a']);
+    expect(resolved.keysByAction.get('approval.open-thread')).toEqual(['o']);
+    // 可覆盖且审批域允许改绑单字符（如 't'）或修饰键（如 'ctrl+g' 不与主面撞）；域内撞键拒载
+    expect(resolveKeybindings({ 'approval.open-fullscreen': 'ctrl+g' }).rejections).toEqual([]);
+    expect(resolveKeybindings({ 'approval.open-thread': 't' }).rejections).toEqual([]);
+    const innerConflict = resolveKeybindings({ 'approval.open-fullscreen': 'o' });
+    expect(innerConflict.rejections).toHaveLength(1);
+    expect(innerConflict.rejections[0]?.kind).toBe('conflict');
+    // approval 域非和弦派发域
+    expect(isChordDispatchDomain(full!)).toBe(false);
+    expect(isChordDispatchDomain(thread!)).toBe(false);
   });
 });
