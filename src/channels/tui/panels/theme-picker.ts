@@ -142,15 +142,21 @@ export function previewThemeOf(
 }
 
 /**
- * 条目色样段取值（纯函数——测试直锁消费）：装配位注入值优先；resolve 腿
- * 单源经 previewThemeOf（dark/light 内置 / overlay 合成——同管线同 depth）；
- * auto（探测依赖）/坏文件（无真值）/未注入自定义板——null 诚实不画。
- * R82 起五段 = accent / success / error / warning / secondary。
+ * 条目色样段取值（纯函数——测试直锁消费）：装配位注入值优先（注入色样按装配位自身
+ * 色深现算、不随本参变）；resolve 腿单源经 previewThemeOf（dark/light 内置 / overlay
+ * 合成——同管线同 depth）；auto（探测依赖）/坏文件（无真值）/未注入自定义板——null
+ * 诚实不画。R82 起五段 = accent / success / error / warning / secondary。
+ * 色深由调用方给定（缺省随 DEFAULT_THEME——仅未带色深的直调落此）；选择器渲染调用
+ * 转发 `baseTheme.depth` 并与 `bandSwatchOf` **同参**（主题泳道二轮窄审 N-1 接线——
+ * 带宽按同色深段数计，色深错配即带宽多算 / 少算一格）。
  */
-export function swatchOf(entry: ThemePickEntry): readonly ColorValue[] | null {
+export function swatchOf(
+  entry: ThemePickEntry,
+  depth: ResolvedTheme['depth'] = DEFAULT_THEME.depth,
+): readonly ColorValue[] | null {
   if (entry.broken) return null;
   if (entry.swatch !== undefined) return entry.swatch;
-  const resolved = previewThemeOf(entry);
+  const resolved = previewThemeOf(entry, depth);
   // accent（R08）与 warning（R82）16 档合法缺席（终端缺省前景无色可画）→ 该段诚实
   // 不画，余段照常
   return resolved !== null
@@ -172,8 +178,9 @@ export interface BandSwatch {
  * （bg = 带色、fg = 回退前景 `userMessageText`，混合带在场 = undefined 终端缺省
  * 前景）；auto / 坏文件 / 16 档 → null 诚实不画。注：副屏预览不带探测——内置档
  * 预览所示为探测缺席回退带（#444444 / 238），非主屏混合带实色。
- * 色深可由调用方给定（缺省随 DEFAULT_THEME——生产装配位未按真实色深解析时带样
- * 不可达；测试与后续按真实色深接线共用本入口）。
+ * 色深由调用方给定（缺省随 DEFAULT_THEME——仅未带色深的直调落此；选择器渲染调用现
+ * 转发 `baseTheme.depth`——主题泳道二轮窄审 N-1 接线：此前选择器渲染调用未传色深，
+ * 装配位虽已注入真实色深解析的 theme 而带样在生产不可达）。
  */
 export function bandSwatchOf(
   entry: ThemePickEntry,
@@ -214,7 +221,11 @@ export class ThemePicker implements OverlayContent {
   private readonly activeRowStyle: Readonly<CellStyle>;
   /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
   private readonly activeSecondaryStyle: Readonly<CellStyle>;
-  /** 样例区基样（48 轮件 C——预览缺席时样例行维持注入档；缺省 DEFAULT_THEME） */
+  /**
+   * 样例区基样（48 轮件 C——预览缺席时样例行维持注入档；缺省 DEFAULT_THEME）。其
+   * `depth` 兼作色样段 / 带样 / 样例区预览三处现算的色深单源（主题泳道二轮窄审 N-1
+   * ——与主屏同色深解析，诚实预览；此前三处恒按 DEFAULT_THEME.depth 解析）。
+   */
   private readonly baseTheme: ResolvedTheme;
 
   constructor(options: ThemePickerOptions) {
@@ -320,9 +331,10 @@ export class ThemePicker implements OverlayContent {
     const left = `${prefix}${mark}${entry.name}`;
     // 界面美化役美学批（色样段）：行尾预留色带位（有样且窗宽足够才留——
     // 窄于色带+1 列整幅让给文本，色样诚实缺席）。R83 起历史 user 块底色带单格
-    //（bandSwatchOf）计入色带宽、落位色带最左（前景段右缘贴齐列位不变）
-    const swatch = swatchOf(entry);
-    const band = swatch === null ? null : bandSwatchOf(entry);
+    //（bandSwatchOf）计入色带宽、落位色带最左（前景段右缘贴齐列位不变）。两取值同传
+    // baseTheme.depth（N-1——带宽按同色深段数计）
+    const swatch = swatchOf(entry, this.baseTheme.depth);
+    const band = swatch === null ? null : bandSwatchOf(entry, this.baseTheme.depth);
     const swatchWidth = swatch === null ? 0 : swatch.length + (band === null ? 0 : 1);
     const reserveSwatch = swatch !== null && width > swatchWidth + 1;
     const budget = reserveSwatch ? width - swatchWidth - 1 : width;
@@ -373,13 +385,14 @@ export class ThemePicker implements OverlayContent {
    * 样例区落位（48 轮件 C 即时预览——cursor 即预览指针，render 现算零第二账）：
    * 标签行 + 5 行手写静态样例（模拟主屏角色行——用户 accent 前缀 / 助手文本 /
    * 代码双段 / success·error 双态 / secondary 弱提示；全部静态串非 AI 文本）。
-   * 在选档可预览 → 该档 ResolvedTheme 派生色着色（预览即时换色）；缺席
+   * 在选档可预览 → 该档 ResolvedTheme 派生色着色（预览即时换色——按 `baseTheme.depth`
+   * 现算，主题泳道二轮窄审 N-1：与主屏同色深解析）；缺席
    * （auto 探测依赖 / 坏文件 / 未注入）→ 样例行维持基样 + 标签「预览缺席 ·
    * <原因>」明示（零误导）。窄窗逐段按剩余预算 … 收口（X-5 同惯例）。
    */
   private renderSample(buffer: CellBuffer, row: number, col: number, width: number): void {
     const entry = this.entries[this.cursor]!;
-    const preview = previewThemeOf(entry);
+    const preview = previewThemeOf(entry, this.baseTheme.depth);
     // 标签行：在场形着该档 accent 派生样式（头行同派生路）；缺席形 dim 明示原因
     const absentReason = entry.broken ? '坏文件' : entry.detail; // 原因单源 = 条目右段
     const label = preview !== null ? `◆ 预览 · ${entry.name}` : `◆ 预览缺席 · ${absentReason}`;

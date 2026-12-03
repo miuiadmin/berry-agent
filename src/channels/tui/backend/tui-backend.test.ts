@@ -3916,13 +3916,14 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
     expect(tc.io.bytes).toContain('\x1b[48;5;236m'); // 主红锚：新带传导（删比对腿则陈值 235 在场）
   });
 
-  it('同板应答唯 toolCardBg 值变 → 换装传导新卡面带（三键比对 toolCardBg 腿独立红锚——删比对腿则陈值吞带变更）', () => {
-    // 三键比对（userMessageBg / toolCardBg / weakRule 任一变即换装）的 toolCardBg
-    // 腿独立锁：自定义板显式带 userMessageBg 静态值（覆盖恒胜不随探测变——同时
-    // 开探测传值门：板列本键即动态键族供血）+ 缺 text（weakRule 无混合基恒
-    // undefined）+ 缺 toolCardBg（动态混合随探测 bg 变）——同板异值两应答间三
-    // 比对键唯 toolCardBg 腿承重。换装与否以工具卡卡面带 SGR 传导值为证（删
-    // backend handleOscReply 比对腿则零换装、陈带吞新值——本测转红）。
+  it('真彩档同板应答 toolCardBg 值变 → 换装传导新卡面带（真彩档行为锁——shimmer.highlight 腿先触发换装，非 toolCardBg 比对锚）', () => {
+    // 真彩档行为锁（主题泳道二轮窄审 R2-F1 改注如实——原注「三键比对 toolCardBg 腿
+    // 独立锁 / 删比对腿本测转红」失准）：自定义板显式带 userMessageBg 静态值（覆盖
+    // 恒胜不随探测变——同时开探测传值门：板列本键即动态键族供血）+ 缺 text（weakRule
+    // 无混合基恒 undefined）+ 缺 toolCardBg（动态混合随探测 bg 变）——三键间唯
+    // toolCardBg 变；但真彩档 shimmer.highlight 直读真探测底，恒先于本腿触发换装：
+    // 单删 toolCardBg 比对腿本测仍绿（二轮窄审突变 L2 实证）。本测只锁「换装后新
+    // 卡面带传导」行为；toolCardBg 比对腿的独立红锚见下测（256 档形——shimmer 缺席）。
     const tc = makeBackend({
       theme: 'custom-x',
       customThemeOverlay: { userMessageBg: { r: 40, g: 40, b: 40 } },
@@ -3979,11 +3980,148 @@ describe('主题面（批 10g——07 §4.1 R2 三档色域 + OSC 11 自动明�
       },
     });
     emit(tc.backend, { type: 'agent_end', status: 'completed' }); // 探索族同律——收口上帧
-    expect(tc.io.bytes).toContain('\x1b[48;2;32;32;32m'); // 主红锚：新带传导（删比对腿则陈值 20 在场）
+    expect(tc.io.bytes).toContain('\x1b[48;2;32;32;32m'); // 新带传导（行为锚——真彩档删比对腿本测不红，比对腿红锚见下测）
     expect(tc.io.bytes).not.toContain('\x1b[48;2;20;20;20m'); // 陈带退场
     tc.io.bytes = '';
-    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同值冗余应答——三键恒等零重画
+    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同值冗余应答——九动态位全等零重画
     expect(tc.io.bytes).toBe('');
+  });
+
+  it('256 档自定义板显式 userMessageBg：同明暗换底唯 toolCardBg 变 → 换装传导新卡面带（九键比对 toolCardBg 腿独立红锚——二轮窄审 R2-F1）', () => {
+    // 256 档（tmux / Terminal.app 缺省）+ 自定义板显式带 userMessageBg 静态值（开探测
+    // 传值门：toolCardBg 动态混合供血；historyPromptBg 退其同位值恒定）+ 缺 text（weakRule
+    // 恒 undefined）——纯黑 → 灰 13 两应答间九比对位唯 toolCardBg 承重（最近邻 233 → 234；
+    // accent 75 / selectionBg 75 / warning 179 落点不随本步变、shimmer 缺席）。删该比对腿
+    // 则零换装、新卡吞陈带（上一测为真彩档：shimmer.highlight 腿先触发换装，测不到本腿
+    // ——须 256 档形；旧自定义主题文件 + 256 色终端 + 2031 换底 = 现实形）。断言以工具卡
+    // 收口帧卡面带 SGR 传导值为证。
+    const tc = makeBackend({
+      theme: 'custom-x',
+      customThemeOverlay: { userMessageBg: { r: 40, g: 40, b: 40 } },
+      colorEnv: { TERM: 'xterm-256color' },
+    });
+    tc.io.emitInput('\x1b]11;rgb:0000/0000/0000\x07'); // 纯黑首达——暗底混白 8%：round(0.08 × 255) = 20 → 最近邻 233
+    emit(tc.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 't1', name: 'grep', arguments: {} }],
+        usage,
+        stopReason: 'stop',
+        timestamp: 1,
+      },
+    });
+    emit(tc.backend, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 't1',
+        toolName: 'grep',
+        content: [{ type: 'text', text: '命中 1 处' }],
+        isError: false,
+        usage,
+        timestamp: 1,
+      },
+    });
+    emit(tc.backend, { type: 'agent_end', status: 'completed' }); // 探索族收口上帧（上一测同律）
+    expect(tc.io.bytes).toContain('\x1b[48;5;233m'); // 首带传导
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]11;rgb:0d11/0d11/0d11\x07'); // 同明暗换底——16bit→8bit 折算 13：round(13 + 8% × 242) = 32 → 最近邻 234
+    emit(tc.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 't2', name: 'grep', arguments: {} }],
+        usage,
+        stopReason: 'stop',
+        timestamp: 2,
+      },
+    });
+    emit(tc.backend, {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 't2',
+        toolName: 'grep',
+        content: [{ type: 'text', text: '命中 2 处' }],
+        isError: false,
+        usage,
+        timestamp: 2,
+      },
+    });
+    emit(tc.backend, { type: 'agent_end', status: 'completed' });
+    expect(tc.io.bytes).toContain('\x1b[48;5;234m'); // 主红锚：新带传导（删比对腿则陈值 233 在场）
+    expect(tc.io.bytes).not.toContain('\x1b[48;5;233m'); // 陈带退场
+  });
+
+  it('256 档自定义板显式 accent：中灰底小步换底唯 accent 变 → 换装传导新转轮色（九键比对 accent 腿独立红锚——二轮窄审 N-2）', () => {
+    // 256 档 accent 走 ensureContrast 对比滤（R82）：中灰 67 → 68 一步（同明暗）达标线
+    // 抬升，滤后感知最近邻 111 → 146。该形下混合键族门关恒缺席（板缺 userMessageBg）、
+    // historyPromptBg 241 / selectionBg 75 / warning 179 落点不变、shimmer 缺席——九比对位
+    // 唯 accent 腿承重（罕见形：256 档细步 1–3 级同明暗换底穷举 57/753 对单承重）。删该
+    // 比对腿则零换装、忙态转轮吞陈色（accent 载体取可选转轮——R21）。
+    const tc = makeBackend({
+      theme: 'custom-y',
+      customThemeOverlay: { accent: { r: 120, g: 160, b: 220 } },
+      colorEnv: { TERM: 'xterm-256color' },
+      activityIndicator: 'braille',
+    });
+    emit(tc.backend, { type: 'agent_start' }); // 转轮 accent 载体在屏（换装重画帧可锚）
+    tc.io.emitInput('\x1b]11;rgb:4343/4343/4343\x07'); // 中灰 67 首达——对比滤后最近邻 111
+    expect(tc.io.bytes).toContain('\x1b[38;5;111m⠋');
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]11;rgb:4444/4444/4444\x07'); // 同明暗小步换底——中灰 68：滤后最近邻 146
+    expect(tc.io.bytes).toContain('\x1b[38;5;146m⠋'); // 主红锚：换装重画新转轮色（删比对腿则零帧）
+    expect(tc.io.bytes).not.toContain('\x1b[38;5;111m'); // 陈色退场
+  });
+
+  it('256 档亮灰底小步换底唯 selectionBg 变 → 换装传导新选中填充（九键比对 selectionBg 腿独立红锚——二轮窄审 N-2）', () => {
+    // selectionBg 按真探测底明暗取对标填充、对比不足 1.25 换档（甲-2 起不受混合门统辖）：
+    // 亮灰 181 → 183 一步（同明暗）首选 Blue 100 对底对比跌破 1.25 且另一档更高 → 换
+    // Blue 200（最近邻 153 → 75）。该形下 accent 显式色板位直通恒定、混合键族门关恒缺席、
+    // historyPromptBg 249 / warning 52 落点不变、shimmer 缺席——九比对位唯 selectionBg 腿
+    // 承重（极罕形：穷举 11/753 对）。删该比对腿则零换装、后开面板吞陈填充。观测位 =
+    // 思考档位副屏在选行整行填充（甲-2 同消费位；副屏为构造期捕 theme 的快照件且副屏
+    // 期 OSC 回执丢弃——须先收屏再应答、应答后再开屏取新值）。
+    const tc = makeBackend({
+      theme: 'custom-z',
+      customThemeOverlay: { accent: ansiColor(3) },
+      colorEnv: { TERM: 'xterm-256color' },
+    });
+    const entries = [
+      { level: 'off', detail: '关闭思考' },
+      { level: 'medium', detail: '中强度思考' },
+    ];
+    tc.io.emitInput('\x1b]11;rgb:b5b5/b5b5/b5b5\x07'); // 亮灰 181 首达（暗→亮换板）——Blue 100 最近邻 153
+    expect(tc.backend.openThinking(entries, 'off', () => {})).toBe(true);
+    // 在选行填充形 = bold + 可读前景 16 + 底 153（真彩甲-2 测同消费位：1;38;…;48;…）
+    expect(tc.io.bytes).toContain('48;5;153m'); // 首填充在场
+    tc.io.emitInput('q'); // 收副屏（单值备屏律）
+    tc.io.bytes = '';
+    tc.io.emitInput('\x1b]11;rgb:b7b7/b7b7/b7b7\x07'); // 同明暗小步换底——亮灰 183：换档 Blue 200 → 75
+    tc.io.bytes = '';
+    expect(tc.backend.openThinking(entries, 'off', () => {})).toBe(true);
+    expect(tc.io.bytes).toContain('48;5;75m'); // 主红锚：新填充传导（删比对腿则陈值 153 在场）
+    expect(tc.io.bytes).not.toContain('48;5;153'); // 陈填充退场
+  });
+
+  it('256 档自定义板中灰底小步换底唯 warning 变 → 换装（九键比对 warning 腿独立红锚——二轮窄审 N-2）', () => {
+    // warning 走 ensureContrast 对比滤（R82）：中灰 70 → 72 两步（同明暗）达标线抬升，滤后
+    // 感知最近邻 179 → 180。该形下 accent 显式色板位直通恒定、混合键族门关恒缺席、
+    // historyPromptBg 241 / selectionBg 75 落点不变、shimmer 缺席——九比对位唯 warning 腿
+    // 承重（罕见形：穷举 30/753 对）。删该比对腿则零换装、theme 陈值。warning 键消费位
+    // 迁移（notify warn 档借键）归主控合流、现无主屏消费位——以 theme 观测面为锚
+    // （OSC 10 测 shimmer 观测同形）。
+    const tc = makeBackend({
+      theme: 'custom-z',
+      customThemeOverlay: { accent: ansiColor(3) },
+      colorEnv: { TERM: 'xterm-256color' },
+    });
+    const warningOf = (): unknown => (tc.backend as unknown as { theme: { warning?: unknown } }).theme.warning;
+    tc.io.emitInput('\x1b]11;rgb:4646/4646/4646\x07'); // 中灰 70 首达——对比滤后最近邻 179
+    expect(warningOf()).toBe(179);
+    tc.io.emitInput('\x1b]11;rgb:4848/4848/4848\x07'); // 同明暗两步换底——中灰 72：滤后最近邻 180
+    expect(warningOf()).toBe(180); // 主红锚：删比对腿则陈值 179
   });
 
   it('auto 暗底应答迟到照常换装（无钟不设窗——2031 通知语义等价；R08 精确色形）', () => {

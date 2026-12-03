@@ -950,7 +950,8 @@ function shimmerEqual(a: ResolvedTheme['shimmer'], b: ResolvedTheme['shimmer']):
  * 同板零换装比对单源（Wave 1b 冷读闸甲-1 / 甲-2；第三批补笔 R82 / R83 扩三位——
  * 共九动态位）：九动态位全等即零变零重画
  * （背景混合三键 userMessageBg / toolCardBg / weakRule + accent 256 档对比取色 +
- * selectionBg 选中填充 + shimmer 前景/高光深比）。
+ * selectionBg 选中填充 + shimmer 前景/高光深比 + 第三批补笔三位 historyPromptBg 历史
+ * 带 / userMessageText 带前景 / warning 警告前景）。
  */
 function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
   return (
@@ -961,9 +962,10 @@ function dynamicThemeEqual(a: ResolvedTheme, b: ResolvedTheme): boolean {
     a.selectionBg === b.selectionBg &&
     // R83 / R82 新动态键（第三批补笔）：历史带与带前景随探测底混合、warning 随探测底校正——
     // 自定义板缺 userMessageBg 时三者不再与 userMessageBg 同步变，各自入比对。承重如实（首轮
-    // 冷读 F-1）：historyPromptBg 位在「256 档 + 自定义板缺带键与 text + 同明暗换底」形下单独
-    // 承重（shimmer 缺席、accent / selectionBg 落点不变、六旧位全等）——有独立红锚；
-    // warning / userMessageText 两位为防御性扩位（同形下先于或同于他腿触发，不单独承重）
+    // 冷读 F-1 / 二轮窄审 N-3）：historyPromptBg 位在「256 档 + 自定义板缺带键与 text + 同明暗
+    // 换底」形下单独承重（shimmer 缺席、accent / selectionBg 落点不变、六旧位全等）——有独立
+    // 红锚；warning 位罕见单独承重（256 档中灰底小步换底——ensureContrast 对比滤后最近邻
+    // 跳档）、有独立红锚；userMessageText 位不单独承重（探针零单独对——防御性扩位）
     a.historyPromptBg === b.historyPromptBg &&
     a.userMessageText === b.userMessageText &&
     a.warning === b.warning &&
@@ -8005,8 +8007,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    *   即换装重画固定区，同值零重画；
    * - **OSC 11 背景色应答**：入账 `terminalBg` 并明暗裁定换板（内置 auto 档 =
    *   探测基板切换；自定义名档 = 探测基板 + 覆盖表重合成）；同明暗且九动态位
-   *   （userMessageBg / toolCardBg / weakRule / accent / selectionBg / shimmer）
-   *   全等 = 零换装零重画；
+   *   （userMessageBg / toolCardBg / weakRule / accent / selectionBg / shimmer /
+   *   historyPromptBg / userMessageText / warning）全等 = 零换装零重画；
    * - 显式内置档短路（查询未发——防御位）；畸形与非 10 / 11 码诚实忽略。
    */
   private handleOscReply(data: string): void {
