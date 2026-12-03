@@ -412,3 +412,48 @@ describe('账本写面编辑锁（75 轮件4：RMW 整段互斥 + 原子写）',
     expect(JSON.parse(base.files.get(PATH) ?? '{}').failures['plug-a']).toMatchObject({ count: 1 });
   });
 });
+
+describe('原型链形插件 id（收官复审扫尾批①）', () => {
+  it('constructor：记失败计数从 1 起；空账本上清名不误判「在册」——零写盘', () => {
+    // 修前 doc.failures[id] 查出 Object.prototype.constructor（函数）：计数仍由 ?? 0 兜住，
+    // 但 clearBootFailure 的缺席判定被函数骗过——无该行也照写一遍账本
+    const fs = memFs();
+    const doc = recordBootFailure(PATH, 'constructor', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(doc.failures['constructor']).toMatchObject({ count: 1 });
+    recordBootFailure(PATH, 'constructor', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(JSON.parse(fs.files.get(PATH) ?? '{}').failures['constructor']).toMatchObject({ count: 2 });
+
+    const empty = memFs({ [PATH]: `${JSON.stringify({ failures: {} })}\n` });
+    let writes = 0;
+    const origWrite = empty.write.bind(empty);
+    const countingFs: BootFailuresFs = {
+      ...empty,
+      write: (path, text) => {
+        writes += 1;
+        origWrite(path, text);
+      },
+    };
+    expect(clearBootFailure(PATH, 'constructor', countingFs)).toEqual({ failures: {} });
+    expect(writes).toBe(0);
+  });
+
+  it("readBootFailures 遇手编 '__proto__' 条目：保留自有键、不改 failures 原型（修前：触发原型 setter 丢键）", () => {
+    const fs = memFs({
+      [PATH]: '{"failures":{"__proto__":{"version":"1.0.0","count":3}}}',
+    });
+    const doc = readBootFailures(PATH, fs);
+    expect(Object.getPrototypeOf(doc.failures)).toBe(Object.prototype);
+    expect(Object.hasOwn(doc.failures, '__proto__')).toBe(true);
+    expect(doc.failures['__proto__']?.count).toBe(3);
+  });
+
+  it("recordBootFailure 写 id='__proto__'：以自有键落盘且不改写 failures 原型（修前：next['__proto__']= 改原型落空对象）", () => {
+    const fs = memFs();
+    const doc = recordBootFailure(PATH, '__proto__', '1.0.0', { code: 'X', message: '坏' }, fs);
+    expect(Object.getPrototypeOf(doc.failures)).toBe(Object.prototype);
+    expect(Object.hasOwn(doc.failures, '__proto__')).toBe(true);
+    expect(doc.failures['__proto__']?.count).toBe(1);
+    const persisted = JSON.parse(fs.files.get(PATH) ?? '{}') as BootFailureDoc;
+    expect(Object.hasOwn(persisted.failures, '__proto__')).toBe(true);
+  });
+});

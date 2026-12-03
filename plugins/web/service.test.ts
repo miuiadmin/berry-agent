@@ -227,6 +227,29 @@ describe('卫生件 4：重定向逐跳跟随', () => {
     expect(first.Authorization).toBe('Bearer sekrit');
   });
 
+  it("跨源跳转剥凭证头保留自有键 '__proto__'（修前：kept['__proto__']= 静默丢键）", async () => {
+    const calls: Array<{ url: string; init?: WebFetchInit }> = [];
+    const service = createWebFetchService({
+      ...baseInit,
+      fetchImpl: scriptedFetch(
+        [
+          new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/final' } }),
+          new Response('ok'),
+        ],
+        calls,
+      ),
+    });
+    const headers = Object.fromEntries([
+      ['Authorization', 'Bearer sekrit'],
+      ['__proto__', 'keep-proto'],
+    ]);
+    await service.fetch('https://example.com/start', { headers });
+    const second = calls[1]?.init?.headers as Record<string, string>;
+    expect(Object.hasOwn(second, '__proto__')).toBe(true);
+    expect(second['__proto__']).toBe('keep-proto');
+    expect(second.Authorization).toBeUndefined();
+  });
+
   it('同源跳转凭证头保留（origin 未变不剥）', async () => {
     const calls: Array<{ url: string; init?: WebFetchInit }> = [];
     const service = createWebFetchService({

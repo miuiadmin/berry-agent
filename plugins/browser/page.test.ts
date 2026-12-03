@@ -667,3 +667,47 @@ describe('createBrowserPage', () => {
     await page.close();
   });
 });
+
+describe('快照角色词的原型链防护（收官复审扫尾批①）', () => {
+  it('外部网页 <input type="constructor"> 的角色词回落 textbox——不把原型链函数拼进快照', async () => {
+    const dom = {
+      root: {
+        nodeId: 1,
+        nodeName: 'HTML',
+        children: [{ nodeId: 7, nodeName: 'INPUT', backendNodeId: 103, attributes: ['type', 'constructor'] }],
+      },
+    };
+    const { conn } = makeConn(choreo((method) => (method === 'DOM.getDocument' ? dom : {})));
+    const page = await createBrowserPage({ conn, fs: makeFs().fs, dataDir: '/data', web: makeWeb().web });
+    const text = await page.snapshot();
+    // 修前 INPUT_ROLES['constructor'] 查出 Object 函数——快照行拼出「function Object() { [native code] }」
+    expect(text).toContain('textbox');
+    expect(text).not.toContain('native code');
+    await page.close();
+  });
+
+  it('自定义标签 <constructor> 不被当成可交互节点（修前 INTERACTIVE_ROLES 查出函数拼进快照）', async () => {
+    const dom = {
+      root: {
+        nodeId: 1,
+        nodeName: 'HTML',
+        children: [{ nodeId: 8, nodeName: 'constructor', backendNodeId: 104, attributes: [] }],
+      },
+    };
+    const { conn } = makeConn(choreo((method) => (method === 'DOM.getDocument' ? dom : {})));
+    const page = await createBrowserPage({ conn, fs: makeFs().fs, dataDir: '/data', web: makeWeb().web });
+    const text = await page.snapshot();
+    expect(text).toContain('可交互节点 0 个');
+    expect(text).not.toContain('native code');
+    await page.close();
+  });
+
+  it("press('constructor') 拒收并报不支持按键（修前 NAMED_KEYS 查出函数派发伪 CDP 帧）", async () => {
+    const { conn, sends } = makeConn(choreo());
+    const page = await createBrowserPage({ conn, fs: makeFs().fs, dataDir: '/data', web: makeWeb().web });
+    const before = sends.length;
+    await expect(page.press('constructor')).rejects.toThrow(/不支持的按键/);
+    expect(sends.slice(before)).toEqual([]);
+    await page.close();
+  });
+});

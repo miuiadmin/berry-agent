@@ -730,6 +730,21 @@ describe('ACP 入口·设置位凭证就绪闸（真装配——faux provider �
       expect(rejected?.message).toContain('LLM_CREDENTIAL_UNCONFIGURED');
       expect(rejected?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
 
+      // 原型链 provider 名（toString/m1、constructor/m1）同样走未就绪 -32602（收官复审扫尾批①：
+      // 修前 PROVIDER_API_KEY_ENV_SPECIALS[provider] 查出函数抛 TypeError，错报成 -32603 无 data.code）
+      const protoModel = errorOf(await rpcAsk(input, out, 'session/set_model', { sessionId, modelId: 'toString/m1' }));
+      expect(protoModel?.code).toBe(-32602);
+      expect(protoModel?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+      const protoConfig = errorOf(
+        await rpcAsk(input, out, 'session/set_config_option', {
+          sessionId,
+          configId: 'model',
+          value: 'constructor/m1',
+        }),
+      );
+      expect(protoConfig?.code).toBe(-32602);
+      expect(protoConfig?.data?.code).toBe('LLM_CREDENTIAL_UNCONFIGURED');
+
       // 拒收不落账：resume 读口回读 currentModelId 仍为原档（闸先于 setSessionModel）
       const reread = (await rpcAsk(input, out, 'session/resume', { sessionId })).result as {
         models: { currentModelId: string };
@@ -1841,12 +1856,18 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     const holder = bootAcp({ faux, model: 'faux-epipe-proxy/m1', ws, dataDir });
     const input2 = new PassThrough();
     const out2 = new LineRig();
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write);
     const proxyEntry = runAcpEntry({ io: { input: input2, output: out2.stream }, dataDir, version: 'test' });
     try {
       await rpcAsk(input2, out2, 'initialize', { protocolVersion: 1 });
-      // 代理输出流写向 EPIPE → 代理收场退 1，不未捕获崩溃也不写 crash.log
+      // 代理输出流写向 EPIPE → 代理收场退 1（直返 proxied，不掉穿到 HOST_DATA_DIR_BUSY fail-loud 分支）
       out2.stream.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
       await expect(proxyEntry).resolves.toBe(1);
+      expect(stderrChunks.join('')).not.toContain('数据目录已有活跃进程');
 
       // holder 完好无损，正常应答
       await rpcAsk(holder.input, holder.out, 'initialize', { protocolVersion: 1 });
@@ -1860,6 +1881,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       await expect(holder.entry).resolves.toBe(0);
       expect(existsSync(join(dataDir, 'crash.log'))).toBe(false);
     } finally {
+      stderrSpy.mockRestore();
       input2.end();
       holder.input.end();
       await Promise.allSettled([holder.entry, proxyEntry]);

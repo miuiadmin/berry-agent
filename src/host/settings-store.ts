@@ -377,15 +377,16 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
   // 条目值非字符串丢该条点名（好条目照常生效）
   if (keybindings !== undefined) {
     if (typeof keybindings === 'object' && keybindings !== null && !Array.isArray(keybindings)) {
-      const entries: Record<string, string> = {};
+      const pairs: Array<[string, string]> = [];
       for (const [action, keys] of Object.entries(keybindings)) {
         if (typeof keys === 'string') {
-          entries[action] = keys;
+          pairs.push([action, keys]);
         } else {
           warn(`配置键 keybindings.${action} 值非字符串——丢该条`);
         }
       }
-      settings.keybindings = entries;
+      // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 4 轮清偿）：保留自有键 '__proto__' 交给 Keymap 统一 fail-loud
+      settings.keybindings = Object.fromEntries(pairs);
     } else {
       warn('配置键 keybindings 须为对象（动作 id → 键串）——忽略该键');
     }

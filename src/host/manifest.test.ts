@@ -271,6 +271,18 @@ describe('parseManifest 各键浅校验', () => {
       expect(r.message).toContain('package.json');
     }
   });
+
+  it('secret 明文拒只认自有键：secret 型键名 constructor + 清单 config 不含该键 → 放行（修前：`in` 走原型链对空对象亦真——无辜清单被拒 PLUGIN_CONFIG_INVALID）', () => {
+    const pkg = basePkg();
+    const block = pkg['berryAgent'] as Record<string, unknown>;
+    block['config'] = { endpoint: 'https://x' };
+    block['configSchema'] = [
+      { key: 'endpoint', type: 'text' },
+      { key: 'constructor', type: 'secret' },
+    ];
+    const r = parseManifest(pkg);
+    expect(r.ok).toBe(true);
+  });
 });
 
 describe('parseManifest agents 键（生态启动批 eco-1——03 §6.3 键收下：修复前红=闭集拒键）', () => {

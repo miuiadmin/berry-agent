@@ -302,3 +302,11 @@ describe('DST 边界与回拨形（TZ seam——America/New_York）', () => {
     expect(again).toBe('2026-03-08T06:40:00.000Z');
   });
 });
+
+describe('星期段原型链名（收官复审扫尾批①）', () => {
+  it('weekly@constructor@09:00 / weekly@mon,toString@09:00 按坏名拒收——不产出 days 含函数的非法调度', () => {
+    // 修前 DAY_NAMES[token] 查出函数对象，解析「成功」且 days 数组里躺着函数
+    expectBad('weekly@constructor@09:00');
+    expectBad('weekly@mon,toString@09:00');
+  });
+});

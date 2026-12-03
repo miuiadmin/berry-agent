@@ -275,6 +275,21 @@ describe('httpSdkTransport 直连 HTTP 传输', () => {
     });
   });
 
+  it('请求档动词闭集执法：原型链名 verb（constructor）即拒 SDK_TRANSPORT（修前：ROUTES 下标查出 Object 函数穿透闭集判——route.method 位 TypeError）', async () => {
+    const { transport } = await face();
+    await expect(
+      withDeadline(
+        transport.request({ verb: 'constructor', messageId: 'm-1', content: 'x' } as unknown as Parameters<
+          SdkTransport['request']
+        >[0]),
+      ),
+    ).rejects.toMatchObject({
+      name: 'SdkError',
+      code: 'SDK_TRANSPORT',
+      message: expect.stringContaining('不走请求档'),
+    });
+  });
+
   it('interrupt：POST /v1/interrupt → 204 写后即决', async () => {
     const { transport, log } = await face();
     const client = createSdkClient(transport);

@@ -46,9 +46,12 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, val: unknown) => {
     if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
       const record = val as Record<string, unknown>;
-      const sorted: Record<string, unknown> = {};
-      for (const key of Object.keys(record).sort()) sorted[key] = record[key];
-      return sorted;
+      // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：自有键 '__proto__' 直接赋值会改原型并从对拍序列中丢失
+      return Object.fromEntries(
+        Object.keys(record)
+          .sort()
+          .map((key) => [key, record[key]]),
+      );
     }
     return val;
   });

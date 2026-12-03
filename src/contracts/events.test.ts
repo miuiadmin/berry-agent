@@ -229,3 +229,12 @@ describe('source 归因闭集判别（05 §3.1）', () => {
     expect(parsed).toEqual({ kind: 'user', raw: 'legacy-unknown-value', treatedAsUser: true });
   });
 });
+
+describe('source 归因的原型链名字面量（收官复审扫尾批①）', () => {
+  it('toString / constructor / __proto__ 不命中闭集——按未知字面量回落 user 档', () => {
+    // 修前 LITERAL_SOURCE_KINDS[source] 查出函数（真值）——kind 落成函数且 treatedAsUser 错判 false
+    for (const source of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(parseEventSource(source), source).toEqual({ kind: 'user', raw: source, treatedAsUser: true });
+    }
+  });
+});

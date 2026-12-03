@@ -61,7 +61,7 @@ export function buildChildEnv(
   const explicitAllow = policy.allow;
   const allow = explicitAllow ?? DEFAULT_ENV_ALLOW;
   const deny = new Set(policy.deny ?? []);
-  const env: Record<string, string> = {};
+  const entries: Array<[string, string]> = [];
   // 面一：allow 白名单从宿主拷贝（宿主没有的名单项静默跳过——名单是愿望
   // 不是要求）。deny 命中：显式名单 = 策略自冲突 fail-loud；缺省名单 = 收窄
   for (const name of allow) {
@@ -74,8 +74,10 @@ export function buildChildEnv(
       }
       continue;
     }
-    const value = hostEnv[name];
-    if (value !== undefined) env[name] = value;
+    // 只认自有键（收官复审扫尾批冷读清偿）：allow 名单项撞原型链名（constructor 等）时不得把宿主原型成员
+    // 拷进子进程 env
+    const value = Object.hasOwn(hostEnv, name) ? hostEnv[name] : undefined;
+    if (value !== undefined) entries.push([name, value]);
   }
   // 面二：set 显式注入（deny 同样封死——防内部调用方绕白名单塞凭证）。
   // 值可为凭证引用形——本函数是展开唯一执法点（run/spawnInteractive 两入口
@@ -87,9 +89,10 @@ export function buildChildEnv(
         `环境变量 ${name} 在 deny 清单内——显式注入被拒（凭证类变量泄漏面封死，04 §11）`,
       );
     }
-    env[name] = expandEnvRefValue(value, resolveEnvRef);
+    entries.push([name, expandEnvRefValue(value, resolveEnvRef)]);
   }
-  return env;
+  // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 4 轮清偿）：变量名允许下划线，防 '__proto__' 经下标赋值静默蒸发
+  return Object.fromEntries(entries);
 }
 
 /**

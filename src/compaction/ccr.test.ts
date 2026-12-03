@@ -60,6 +60,12 @@ describe('ccrHashOf 归档哈希', () => {
   it('空序列也有定值哈希（空区间防御形不特判）', () => {
     expect(ccrHashOf([])).toBe(ccrHashOf([]));
   });
+
+  it("含自有键 '__proto__' 的对象进入哈希（值异必异哈希——修前 sorted['__proto__']= 丢键导致异值撞同哈希）", () => {
+    const a = JSON.parse('{"type":"user","seq":1,"content":{"__proto__":{"x":1},"k":0}}') as ProjectedMessage;
+    const b = JSON.parse('{"type":"user","seq":1,"content":{"__proto__":{"x":2},"k":0}}') as ProjectedMessage;
+    expect(ccrHashOf([a])).not.toBe(ccrHashOf([b]));
+  });
 });
 
 /* ---------------- 标记段 withCcrSection / stripCcrSection ---------------- */

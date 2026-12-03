@@ -131,6 +131,13 @@ describe('berry mcp add（两段词法执法 + 行编辑单源）', () => {
     expect(await r.run({ sub: 'add', name: 'dup', command: '/bin/b', args: [] })).toBe(1);
     expect(r.err[0]).toContain('remove');
   });
+
+  it('原型链形服务器名（constructor / toString）：空配置下登记照常退 0（修前：下标查出原型链成员——误报「已登记」退 1）', async () => {
+    for (const name of ['constructor', 'toString']) {
+      const r = rig();
+      expect(await r.run({ sub: 'add', name, command: '/bin/x', args: [] }), name).toBe(0);
+    }
+  });
 });
 
 describe('berry mcp remove（非幂等有意——指路优先）', () => {
@@ -148,5 +155,12 @@ describe('berry mcp remove（非幂等有意——指路优先）', () => {
     const r = rig();
     expect(await r.run({ sub: 'remove', name: 'ghost' })).toBe(1);
     expect(r.err[0]).toContain('list');
+  });
+
+  it('原型链形服务器名（constructor）：空配置下摘除仍退 1 指路、零写盘（修前：缺席拦截被原型链成员骗过——退 0 并写空配置）', async () => {
+    const r = rig();
+    expect(await r.run({ sub: 'remove', name: 'constructor' })).toBe(1);
+    expect(r.err[0]).toContain('list');
+    expect(r.fs.map.size).toBe(0);
   });
 });

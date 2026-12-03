@@ -105,9 +105,10 @@ export async function runPluginConfigForm(
       // 字段 default 的型外安全读（secret 型无 default 位——判别联合外共取须窄化）
       const fieldDefault = 'default' in field ? field.default : undefined;
       // 生效现值 = 行 config ?? 宿主默认 ?? 字段 default（装载合成序同源——三级）
-      const currentRaw = field.key in rowConfig ? rowConfig[field.key] : (defaults[field.key] ?? fieldDefault);
-      const fromRow = field.key in rowConfig;
-      const defaultSource = fromRow ? rowConfig[field.key] : (defaults[field.key] ?? fieldDefault);
+      const fromRow = Object.hasOwn(rowConfig, field.key);
+      const fromDefaults = Object.hasOwn(defaults, field.key) ? defaults[field.key] : undefined;
+      const currentRaw = fromRow ? rowConfig[field.key] : (fromDefaults ?? fieldDefault);
+      const defaultSource = fromRow ? rowConfig[field.key] : (fromDefaults ?? fieldDefault);
 
       if (field.type === 'text') {
         const placeholder = typeof currentRaw === 'string' ? currentRaw : undefined;
@@ -172,7 +173,7 @@ export async function runPluginConfigForm(
         // 而落行，违缺省烘焙回避律（烙进 false 后作者改 default 不再传播）；
         // 判据改用 effectiveDefault：答等于有效缺省即随缺省不落行（fromRow
         // 腿短路在前——行在场恒写语义不变）
-        const effectiveDefault = fromRow ? rowConfig[field.key] : (defaults[field.key] ?? field.default ?? false);
+        const effectiveDefault = fromRow ? rowConfig[field.key] : (fromDefaults ?? field.default ?? false);
         if (fromRow || value !== effectiveDefault) next[field.key] = value;
         receipt.push(`  ${field.key} = ${onOff(value)}`);
         continue;
@@ -200,9 +201,11 @@ export async function runPluginConfigForm(
 
     // —— 落盘序：行 config 整值替换（未声明键透传）→ secret 入盒 → reload ——
     const undeclared = Object.keys(rowConfig).filter((k) => !face.fields.some((f) => f.key === k));
-    const newRowConfig: Record<string, unknown> = {};
-    for (const key of undeclared) newRowConfig[key] = rowConfig[key]; // 未声明键原样透传
-    for (const [key, value] of Object.entries(next)) newRowConfig[key] = value;
+    // 未声明键原样透传；经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：防未声明键 '__proto__' 改原型 / 丢键
+    const newRowConfig: Record<string, unknown> = Object.fromEntries([
+      ...undeclared.map((key) => [key, rowConfig[key]]),
+      ...Object.entries(next),
+    ]);
     // 行缺席且新 config 为空 = 零覆盖需求（全随缺省）——不造 overlay 空行；
     // 行在场则照写（幂等归一，未声明键清面场景亦达）
     const rowWriteNeeded = row !== undefined || Object.keys(newRowConfig).length > 0;

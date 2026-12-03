@@ -2032,7 +2032,9 @@ function resolveDiskRow(
       },
     };
   }
-  const entry = ledger[row.id];
+  // 只认自有键（收官复审扫尾批冷读清偿）：插件 id 词法允许 constructor——普通对象下标查出原型链成员
+  // 会绕过「无此 id」判、错报「记录格式异常」
+  const entry = Object.hasOwn(ledger, row.id) ? ledger[row.id] : undefined;
   if (entry === undefined) {
     return {
       failure: {
@@ -2192,7 +2194,8 @@ export function readDeclaredPluginFlags(
   const ledger = readLedger(dataDir, fs, () => undefined); // 受理面静默——执法在装载期
   for (const row of rows) {
     if (row.disabled === true) continue; // 禁用行旗标不在受理集（S-12 判定源）
-    const entry = ledger[row.id];
+    // 只认自有键（收官复审扫尾批冷读清偿，与 resolveDiskRow 对称——读面同一张账本一律自有键）
+    const entry = Object.hasOwn(ledger, row.id) ? ledger[row.id] : undefined;
     const rawPath = entry?.installPath;
     if (typeof rawPath !== 'string' || rawPath.length === 0) continue;
     const pluginDir = isAbsolute(rawPath) ? rawPath : join(dataDir, rawPath);

@@ -87,7 +87,9 @@ export class LogLevelState {
 function parseLevel(text: string): LogLevel | null {
   const lower = text.toLowerCase();
   if (lower === 'silent') return 'silent';
-  if (lower in LEVEL_WEIGHTS) return lower as keyof typeof LEVEL_WEIGHTS;
+  // 只认自有键（2026-12-03 收官复审扫尾批①）：`in` 走原型链——constructor / __proto__ 等
+  // 环境值会通过校验却不落任何有效级别（缺省放行全部日志且不打无效告警）
+  if (Object.hasOwn(LEVEL_WEIGHTS, lower)) return lower as keyof typeof LEVEL_WEIGHTS;
   return null;
 }
 

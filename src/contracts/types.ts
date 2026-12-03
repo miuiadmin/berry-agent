@@ -112,7 +112,9 @@ export function parseEventSource(source: string): ParsedEventSource {
     // 非用户话语，投影位与 plugin 同判 false（05 §3.1 session: 行）
     return { kind: 'session', raw: source, treatedAsUser: false };
   }
-  const literal = LITERAL_SOURCE_KINDS[source];
+  // 只认自有键（2026-12-03 收官复审扫尾批①）：source='toString' 等原型链名不得查出函数——
+  // 按未命中回落 user 档
+  const literal = Object.hasOwn(LITERAL_SOURCE_KINDS, source) ? LITERAL_SOURCE_KINDS[source] : undefined;
   if (literal) {
     // compaction 是摘要载体：不是人说的——投影位与 plugin 同判 false；
     // subagent-approval-pending 与 subagent-settled 同通道同型（04 §10

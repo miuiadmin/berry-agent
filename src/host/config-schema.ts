@@ -220,8 +220,11 @@ export function synthesizePluginConfig(input: SynthesizeConfigInput): unknown {
   // ② secret 明文拒（双源同律——message 分流指路）
   for (const field of input.fields) {
     if (field.type !== 'secret') continue;
-    if (!(field.key in baseRecord)) continue;
-    if (input.rowConfig !== undefined && field.key in (input.rowConfig as object)) {
+    // 只认自有键（2026-12-03 收官复审扫尾批①）：插件声明的键名正则允许 constructor——`in`
+    // 对空对象也为真，会把无辜插件误判成「携 secret 明文」。生效基座携该键后归因看载体：
+    // 行 config 在场即基座取自行 config（整值替换非合并——上行 base 取值式），否则取自清单默认位
+    if (!Object.hasOwn(baseRecord, field.key)) continue;
+    if (input.rowConfig !== undefined) {
       configInvalid(
         `行 config 携 secret 型键 "${field.key}" 明文值拒——secret 值不落 enabled.yaml（走 /plugins config 表单写凭证盒，加密存储语义不容 yaml 明文旁路）`,
       );
@@ -234,7 +237,7 @@ export function synthesizePluginConfig(input: SynthesizeConfigInput): unknown {
   // ③④⑤ 逐声明字段：在场过校验 → 缺席 default 兜底 → secret 凭证直取 → required 终判
   const merged: Record<string, unknown> = { ...baseRecord }; // ⑥ 未声明键随展开原样透传
   for (const field of input.fields) {
-    const present = field.key in merged;
+    const present = Object.hasOwn(merged, field.key);
     if (field.type === 'secret') {
       // secret 只走凭证直取（base 里的明文已在上一步拒掉——此处值必缺席）
       const secret = input.getSecret?.(field.key);
@@ -284,7 +287,7 @@ export function maskConfigSecrets(fields: readonly ConfigField[] | undefined, co
   const record = config as Record<string, unknown>;
   let masked: Record<string, unknown> | undefined;
   for (const field of fields) {
-    if (field.type !== 'secret' || !(field.key in record)) continue;
+    if (field.type !== 'secret' || !Object.hasOwn(record, field.key)) continue;
     masked ??= { ...record };
     masked[field.key] = '***';
   }

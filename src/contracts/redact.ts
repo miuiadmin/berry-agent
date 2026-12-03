@@ -278,17 +278,14 @@ export function redactArgsForPresentation(
   args: Record<string, unknown>,
   sensitiveValues: readonly string[],
 ): Record<string, unknown> {
+  // 对象一律经 Object.fromEntries 重建（收官复审扫尾批冷读第 3 轮清偿）：工具参数含自有键 '__proto__' 时逐键赋值会改原型并丢键
   const scrub = (value: unknown): unknown => {
     if (typeof value === 'string') return redactAll(value, sensitiveValues);
     if (Array.isArray(value)) return value.map(scrub);
     if (value !== null && typeof value === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value)) out[k] = scrub(v);
-      return out;
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
     }
     return value;
   };
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(args)) out[k] = scrub(v);
-  return out;
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, scrub(v)]));
 }

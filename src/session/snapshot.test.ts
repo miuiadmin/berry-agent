@@ -28,6 +28,15 @@ describe('snapshotJsonValue 单遍校验 + 快照拷贝', () => {
     expect(snapshotJsonValue(value, 'data')).toEqual(value);
   });
 
+  it("含自有键 '__proto__' 的纯 JSON 对象：保留自有键且不改写快照原型（修前：触发原型 setter 丢键并注入原型属性）", () => {
+    const raw = JSON.parse('{"__proto__":{"polluted":1},"a":2}') as Record<string, unknown>;
+    const copy = snapshotJsonValue(raw, 'data') as Record<string, unknown>;
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+    expect(Object.hasOwn(copy, '__proto__')).toBe(true);
+    expect((copy as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(JSON.stringify(copy)).toBe('{"__proto__":{"polluted":1},"a":2}');
+  });
+
   it('undefined 拒绝（顶层与嵌套都拦——展开对象织进未定义字段的最常见病灶）', () => {
     expectDataInvalid(() => snapshotJsonValue(undefined, 'data'), 'data');
     expectDataInvalid(() => snapshotJsonValue({ a: undefined }, 'data'), 'data.a');

@@ -242,7 +242,9 @@ export function httpSdkTransport(options: HttpSdkOptions): SdkTransport {
 
   const transport: SdkTransport = {
     request: async (req: SdkRequest) => {
-      const route = ROUTES[req.verb];
+      // 只认自有键（2026-12-03 收官复审扫尾批①）：与 stdio 形同律——原型链名 verb 查出函数
+      // 会穿透闭集判并在 route.method 位抛 TypeError；改拒 SDK_TRANSPORT
+      const route = Object.hasOwn(ROUTES, req.verb) ? ROUTES[req.verb] : undefined;
       if (route === undefined) {
         return Promise.reject(
           new SdkError('SDK_TRANSPORT', `动词 ${req.verb} 不走请求档（hello→subscribe / interrupt→send）`),

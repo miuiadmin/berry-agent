@@ -918,4 +918,24 @@ describe('sdk/http 受理段注册码收容（67 轮批注——三传输同律�
       await rm(rig.dir, { recursive: true, force: true });
     }
   });
+
+  it('锁4 原型链名错误码不把函数传给 res.writeHead：httpStatusOf 走自有键回落 500（收官复审扫尾批①）', async () => {
+    const protoCode = 'toString';
+    const rig = await corruptFace(() => {
+      throw new BaseError(protoCode, '原型链码名测试');
+    });
+    try {
+      const res = await fetch(`http://127.0.0.1:${rig.port}/v1/entries`, {
+        method: 'POST',
+        headers: rig.headers,
+        body: JSON.stringify({ sessionId: 's-1', since: 0 }),
+      });
+      // 修前 HTTP_STATUS_BY_CODE['toString'] 查出函数对象传给 res.writeHead 抛 ERR_INVALID_ARG_TYPE
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ kind: 'error', code: protoCode });
+    } finally {
+      await rig.face.stop();
+      await rm(rig.dir, { recursive: true, force: true });
+    }
+  });
 });

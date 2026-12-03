@@ -381,6 +381,25 @@ describe('spawnServeTransport stdio 传输', () => {
     }
   });
 
+  it('请求档动词闭集执法：原型链名 verb（constructor）即拒 SDK_TRANSPORT（修前：EXPECTED_KINDS 下标查出 Object 函数穿透闭集判——事务悬挂）', async () => {
+    const transport = rig();
+    try {
+      await expect(
+        withDeadline(
+          transport.request({ verb: 'constructor', messageId: 'm-1', content: 'x' } as unknown as Parameters<
+            SdkStdioTransport['request']
+          >[0]),
+        ),
+      ).rejects.toMatchObject({
+        name: 'SdkError',
+        code: 'SDK_TRANSPORT',
+        message: expect.stringContaining('不走请求档'),
+      });
+    } finally {
+      await transport.close();
+    }
+  });
+
   it('close 收线：stdin EOF → 子进程自然退出 0、exited 落定、幂等', async () => {
     const transport = rig();
     await transport.close();

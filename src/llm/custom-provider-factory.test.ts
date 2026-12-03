@@ -473,3 +473,20 @@ describe('pi-4 批声明面（thinkingBudgets 判据 + reasoning 升格 + def �
     unregisterCustomProviderDef('rg-legacy');
   });
 });
+
+describe('compat 原型链键名（收官复审扫尾批①）', () => {
+  it('toString / constructor / __proto__ / hasOwnProperty 键按「不被支持」拒收，不抛 TypeError', () => {
+    // 修前 schema[key] 查出 Object.prototype 函数，compatValueProblem 对其调 .includes 抛 TypeError
+    for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(customCompatProblem('anthropic-messages', { [key]: true }), key).toContain('不被支持');
+      expect(customCompatProblem('openai-completions', { [key]: 1 }), key).toContain('不被支持');
+    }
+  });
+
+  it('customCompatDomain 对原型链键名回 undefined（白名单外回 undefined 的读面契约——修前查出原型链函数）', () => {
+    for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(customCompatDomain('anthropic-messages', key), key).toBeUndefined();
+      expect(customCompatDomain('openai-completions', key), key).toBeUndefined();
+    }
+  });
+});

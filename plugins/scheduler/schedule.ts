@@ -124,7 +124,9 @@ function parseDays(text: string): number[] | null {
   if (!/^[a-z,]+$/.test(text)) return null;
   const days = new Set<number>();
   for (const token of text.split(',')) {
-    const d = DAY_NAMES[token ?? ''];
+    // 只认自有键（2026-12-03 收官复审扫尾批①）：正则允许 constructor 等原型链名——修前查出
+    // 函数对象产出非法调度（days 含函数）而非按坏名拒收
+    const d = Object.hasOwn(DAY_NAMES, token) ? DAY_NAMES[token] : undefined;
     if (d === undefined) return null;
     days.add(d);
   }

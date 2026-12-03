@@ -136,7 +136,7 @@ export function readBootFailures(path: string, fs: Pick<BootFailuresFs, 'read'> 
     if (doc === null || typeof doc !== 'object' || typeof doc.failures !== 'object' || doc.failures === null) {
       return { failures: {} };
     }
-    const failures: Record<string, BootFailureEntry> = {};
+    const entries: Array<[string, BootFailureEntry]> = [];
     for (const [id, entry] of Object.entries(doc.failures)) {
       if (
         typeof entry === 'object' &&
@@ -146,19 +146,23 @@ export function readBootFailures(path: string, fs: Pick<BootFailuresFs, 'read'> 
       ) {
         // obs-a 扩形字段容错携带：字符串在场即带出，非字符串/缺席静默剥除
         // （旧形条目照常解析——缺席容错读，不迁移）
-        failures[id] = {
-          version: (entry as BootFailureEntry).version,
-          count: (entry as BootFailureEntry).count,
-          ...(typeof (entry as BootFailureEntry).lastError === 'string'
-            ? { lastError: (entry as BootFailureEntry).lastError }
-            : {}),
-          ...(typeof (entry as BootFailureEntry).lastFailedAt === 'string'
-            ? { lastFailedAt: (entry as BootFailureEntry).lastFailedAt }
-            : {}),
-        };
+        entries.push([
+          id,
+          {
+            version: (entry as BootFailureEntry).version,
+            count: (entry as BootFailureEntry).count,
+            ...(typeof (entry as BootFailureEntry).lastError === 'string'
+              ? { lastError: (entry as BootFailureEntry).lastError }
+              : {}),
+            ...(typeof (entry as BootFailureEntry).lastFailedAt === 'string'
+              ? { lastFailedAt: (entry as BootFailureEntry).lastFailedAt }
+              : {}),
+          },
+        ]);
       }
     }
-    return { failures };
+    // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：防手编账本键 '__proto__' 经下标赋值改写原型
+    return { failures: Object.fromEntries(entries) };
   } catch {
     return { failures: {} }; // 坏 JSON——空账本语义
   }
@@ -186,16 +190,21 @@ export function recordBootFailure(
 ): BootFailureDoc {
   /** 纯计算：账本 + 本笔 → 新账本（锁内/降级两路共用单源） */
   const compute = (doc: BootFailureDoc): BootFailureDoc => {
-    const prev = doc.failures[id];
-    const next: Record<string, BootFailureEntry> = { ...doc.failures };
+    // 只认自有键（收官复审扫尾批冷读清偿）：插件 id 词法允许 constructor——普通对象下标会把原型链成员交给
+    // 类型为 BootFailureEntry | undefined 的 prev（当前由下行 ?? 0 吸收；与 clearBootFailure 对称）
+    const prev = Object.hasOwn(doc.failures, id) ? doc.failures[id] : undefined;
     // lastError = `[码] 报文` 形帽 500 字符（obs-a 定形注——防账本膨胀；超长截断；
     // 格式单源 = formatPluginFailureText——发现 ⑪）
     const text = formatPluginFailureText(failure);
-    next[id] = {
-      version,
-      count: (prev?.count ?? 0) + 1,
-      lastError: text.length > 500 ? text.slice(0, 500) : text,
-      lastFailedAt: new Date().toISOString(),
+    // 计算键落自有键（收官复审扫尾批冷读第 4 轮清偿，与 readBootFailures / clearBootFailure 对称——公开导出函数收口）
+    const next: Record<string, BootFailureEntry> = {
+      ...doc.failures,
+      [id]: {
+        version,
+        count: (prev?.count ?? 0) + 1,
+        lastError: text.length > 500 ? text.slice(0, 500) : text,
+        lastFailedAt: new Date().toISOString(),
+      },
     };
     return { failures: next };
   };
@@ -226,7 +235,7 @@ export function recordBootFailure(
 export function clearBootFailure(path: string, id: string, fs: BootFailuresFs = defaultFs()): BootFailureDoc {
   /** 纯计算：账本 − id → 新账本（锁内/降级两路共用单源；缺席 = 原样 + 跳写标记） */
   const compute = (doc: BootFailureDoc): { next: BootFailureDoc; changed: boolean } => {
-    if (doc.failures[id] === undefined) return { next: doc, changed: false }; // 无该行即无变更——不写文件不造账
+    if (!Object.hasOwn(doc.failures, id)) return { next: doc, changed: false }; // 无该行即无变更——不写文件不造账
     const { [id]: _removed, ...rest } = doc.failures;
     return { next: { failures: rest }, changed: true };
   };

@@ -124,6 +124,11 @@ const HTTP_STATUS_BY_CODE: Readonly<Record<string, number>> = {
   SDK_OVERLOADED: 503,
 };
 
+/** 仅按自有键查 HTTP 状态码（防插件自定义 BaseError 码撞原型链名把函数传给 res.writeHead） */
+function httpStatusOf(code: string, fallback: number): number {
+  return Object.hasOwn(HTTP_STATUS_BY_CODE, code) ? HTTP_STATUS_BY_CODE[code]! : fallback;
+}
+
 /** face 选项（13e-3 daemon/前台 HTTP 装配位与测试注入面；18a-1' 增 routes 构造期注册位） */
 export interface SdkHttpFaceOptions {
   /** 开面配置（sock 可选 + TCP 单形/数组 + 预置 token 可选——03 §10.6 多监听形） */
@@ -443,7 +448,7 @@ function fallbackOnRequestError(
   // 档分立是有意的——本腿未列码 ?? 500（受理段异常族语义 5xx 合理）、
   // respondCollected 未列码 ?? 400（请求级拒答形），勿「统一」）
   if (err instanceof BaseError) {
-    sendError(res, HTTP_STATUS_BY_CODE[err.code] ?? 500, err.code, err.message);
+    sendError(res, httpStatusOf(err.code, 500), err.code, err.message);
     return;
   }
   res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
@@ -625,7 +630,7 @@ export function createSdkHttpFace(options: SdkHttpFaceOptions): SdkHttpFaceHandl
       return;
     }
     if (first.kind === 'error') {
-      sendError(res, HTTP_STATUS_BY_CODE[first.code] ?? 400, first.code, first.message);
+      sendError(res, httpStatusOf(first.code, 400), first.code, first.message);
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });

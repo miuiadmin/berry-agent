@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import Database from 'better-sqlite3';
 
@@ -1165,6 +1165,38 @@ describe('stdio 入站环：过载断连后同 chunk 余行不再分派', () => 
       expect(writeCalls).toBe(2);
     } finally {
       input.end();
+      output.destroy();
+      await entry.catch(() => 1);
+    }
+  });
+
+  it('收口后迟到的 stdin error 不再留痕（读侧 error 监听 settled 前置守卫——修前：entry 收线后再 emit error 仍 warn「stdin 异常」）', async () => {
+    const faux = fauxProvider({ provider: 'faux-late-stdin', models: [{ id: 'm1' }] });
+    const dataDir = mkdtempSync(join(tmpdir(), 'serve-late-stdin-'));
+    dirs.push(dataDir);
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const stderrLines: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      stderrLines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const entry = runServeEntry({
+      flags: { debug: false, daemon: false, noDelta: false },
+      io: { input, output },
+      dataDir,
+      providers: [faux.provider],
+      model: 'faux-late-stdin/m1',
+      env: {},
+    });
+    try {
+      input.end();
+      await expect(entry).resolves.toBe(0);
+      // 收线后迟到的读侧 error（对端管道断裂形）——settled 已置，零留痕
+      input.emit('error', new Error('late stdin failure'));
+      expect(stderrLines.filter((line) => line.includes('stdin 异常'))).toHaveLength(0);
+    } finally {
+      stderrSpy.mockRestore();
       output.destroy();
       await entry.catch(() => 1);
     }

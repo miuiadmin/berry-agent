@@ -203,6 +203,14 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     });
   });
 
+  it("keybindings 携自有键 '__proto__'：保留为自有键透传至 Keymap 校验（修前：entries['__proto__']= 静默丢键）", () => {
+    const dir = tmpDir('settings-keys-proto-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), '{"keybindings":{"__proto__":"ctrl+x","editor.undo":"ctrl+/"}}');
+    const kb = readHostSettings(dir).settings.keybindings as Record<string, string>;
+    expect(Object.hasOwn(kb, '__proto__')).toBe(true);
+    expect(kb['__proto__']).toBe('ctrl+x');
+  });
+
   it('keybindings 形校验两档：非对象忽略整键、条目值非字符串丢条点名（好条照常）', () => {
     const dir = tmpDir('settings-keys-bad-');
     // 档一：整键非对象（数组）

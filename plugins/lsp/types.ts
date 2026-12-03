@@ -107,11 +107,11 @@ function normalizeServers(raw: unknown): LspConfig {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new BaseError('LSP_CONFIG_INVALID', 'config.servers 须为对象（键 = 服务器名）');
   }
-  const out: Record<string, LspServerConfig> = {};
-  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-    out[name] = normalizeServerEntry(name, value);
-  }
-  return out;
+  // 经 Object.fromEntries 建自有键（收官复审扫尾批冷读第 3 轮清偿）：服务器名无词法禁下划线，直接 out['__proto__'] =
+  // 会触发 Object.prototype.__proto__ setter 改写原型且静默丢失该服务器条目
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).map(([name, value]) => [name, normalizeServerEntry(name, value)]),
+  );
 }
 
 /** 单服务器条目归一（字段集逐一类型校验——绝对路径/非空路由表/正数域） */
@@ -286,7 +286,10 @@ const LANGUAGE_IDS: Readonly<Record<string, string>> = {
 /** languageId 派生（扩展名 → languageId；未收录回退扩展名——诚实不猜语义） */
 export function languageIdForPath(path: string): string {
   const ext = extensionOf(path);
-  return LANGUAGE_IDS[ext] ?? (ext !== '' ? ext : 'plaintext');
+  // 只认自有键（2026-12-03 收官复审扫尾批①）：文件名 foo.constructor 等原型链扩展名不得
+  // 查出函数——按「未收录回退扩展名」律诚实回退
+  const known = Object.hasOwn(LANGUAGE_IDS, ext) ? LANGUAGE_IDS[ext] : undefined;
+  return known ?? (ext !== '' ? ext : 'plaintext');
 }
 
 /** 工具结果文本项便捷构造（测试与工具面共用） */

@@ -38,6 +38,11 @@ describe('buildChildEnv env 白名单', () => {
     expect(Object.keys(env)).toEqual(['HOME']);
   });
 
+  it('allow 名单项撞原型链名（constructor / toString）：宿主无此变量即不拷（修前：下标查出原型链成员拷进子进程 env）', () => {
+    const env = buildChildEnv({ allow: ['constructor', 'toString'] }, HOST_ENV);
+    expect(Object.keys(env)).toEqual([]);
+  });
+
   it('set 显式注入', () => {
     const env = buildChildEnv({ set: { BERRY_AGENT_TASK: '42' } }, HOST_ENV);
     expect(env.BERRY_AGENT_TASK).toBe('42');
@@ -156,5 +161,17 @@ describe('buildChildEnv 凭证引用形展开（03 §10.9 注入腿——c-4 唯
     const env = buildChildEnv({ set: { A: '@credentials:a', B: 'plain' } }, HOST_ENV, (name) => `sk-${name}`);
     expect(env.A).toBe('sk-a');
     expect(env.B).toBe('plain');
+  });
+
+  it("allow 与 set 两面均保留自有键 '__proto__'（修前：env['__proto__'] = str 触发原型 setter 静默蒸发）", () => {
+    const hostWithProto = Object.fromEntries([['__proto__', 'from-host']]) as NodeJS.ProcessEnv;
+    const allowed = buildChildEnv({ allow: ['__proto__'] }, hostWithProto);
+    expect(Object.hasOwn(allowed, '__proto__')).toBe(true);
+    expect(allowed['__proto__']).toBe('from-host');
+
+    const setObj = JSON.parse('{"__proto__":"from-set"}') as Record<string, string>;
+    const injected = buildChildEnv({ allow: [], set: setObj }, HOST_ENV);
+    expect(Object.hasOwn(injected, '__proto__')).toBe(true);
+    expect(injected['__proto__']).toBe('from-set');
   });
 });
