@@ -365,6 +365,40 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
     },
     120_000,
   );
+
+  // —— B8（2026-12-04 屏幕模型期 1）：inline 模式下四枚 picker 维持 1049 承载且单次开合恰一次往返 ——
+  it.skipIf(!hasPtyRelay())(
+    'B8 inline 1049 往返恰一次锁：/thinking 打开 Panel overlay → Esc 返回 → ctrl+d 退出，1049h / 1049l 各恰 1 次',
+    async () => {
+      const lock = spawnTuiEntry();
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await sleep(300);
+      lock.send('/thinking\r');
+      await waitFor(
+        '/thinking 进入 1049 备屏并呈现',
+        30_000,
+        () => count(lock.output(), '\x1b[?1049h') >= 1 && lock.output().includes('深度思考'),
+        lock.output,
+      );
+      await sleep(200);
+      lock.send('\x1b'); // Esc 退出选择器返回主屏
+      await waitFor(
+        '/thinking 退出 1049 备屏回主屏',
+        30_000,
+        () => count(lock.output(), '\x1b[?1049l') >= 1,
+        lock.output,
+      );
+      await sleep(200);
+      lock.send('\x04'); // ctrl+d 优雅退出
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      // inline 模式下 /thinking 一次开合：1049h 与 1049l 各恰一次
+      expect(count(out, '\x1b[?1049h')).toBe(1);
+      expect(count(out, '\x1b[?1049l')).toBe(1);
+    },
+    120_000,
+  );
 });
 
 /* ==================================================================================================

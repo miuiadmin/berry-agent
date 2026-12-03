@@ -69,6 +69,13 @@ const DEFAULT_MAX_VISIBLE_LINES = 8;
  */
 export class EditorView implements Renderable {
   private focused = false;
+  /**
+   * Centered 对话框背景降档位（tui-screen 设计稿 §5.2 R-c ③——B8 落码）：
+   * 独立于 `focused` 位：当 `focused === true && dialogBackdrop === true` 时，
+   * `›` 与 `isShell` `!` 走 dim 提示符样式、隐藏空稿占位符与 `disabledText`、
+   * 跳过 `drawCursor()` 光标声明，底色带与正文样式保原。
+   */
+  private dialogBackdrop = false;
   /** 视口首行（视觉行下标——render 时对光标夹取自愈） */
   private scrollOffset = 0;
   /**
@@ -337,6 +344,14 @@ export class EditorView implements Renderable {
     this.focused = focused;
   }
 
+  /**
+   * Centered 对话框背景降档位切换（设计稿 §5.2 R-c ③ / §10 B8）：
+   * 编排层 `TuiBackend.renderFixed` 在 `setFocused` 旁每帧直调；独立于 `focused` 位。
+   */
+  setDialogBackdrop(active: boolean): void {
+    this.dialogBackdrop = active;
+  }
+
   /** 本帧正文样式（R70：失焦走 dim 组） */
   private get bodyStyle(): Readonly<CellStyle> | undefined {
     return this.focused ? this.contentStyle : this.contentDimStyle;
@@ -516,22 +531,23 @@ export class EditorView implements Renderable {
       // 行位 = region 顶 + 内容行总偏移（回搜行 + 上垫）+ 视口内偏移（五件批
       // A+B——上垫在场时内容整体下移 1；挖掘 31 轮 [3]——回搜行再加 1）
       const row = region.row + rowOff + (vi - this.scrollOffset);
-      // 视口首行缀提示符：禁用态 › dim / shellMode `!` error bold（失焦叠 dim）/
-      // 常态 › bold（失焦 dim）；续行两空格缩进由铺底/透明空格承载。
+      // 视口首行缀提示符：禁用态 › dim / shellMode `!` error bold（失焦或对话框背景叠 dim）/
+      // 常态 › bold（失焦或对话框背景 dim）；续行两空格缩进由铺底/透明空格承载。
       const isShell = this.shellMode || this.model.isBashMode();
+      const promptActive = this.focused && !this.dialogBackdrop;
       if (vi === this.scrollOffset) {
         if (this.disabledText !== null) {
           buffer.setCell(row, region.col, CURSOR_MARK, this.promptUnfocused);
         } else if (isShell) {
-          buffer.setCell(row, region.col, '!', this.focused ? this.shellPromptStyle : this.shellPromptDimStyle);
+          buffer.setCell(row, region.col, '!', promptActive ? this.shellPromptStyle : this.shellPromptDimStyle);
         } else {
-          buffer.setCell(row, region.col, CURSOR_MARK, this.focused ? this.promptFocused : this.promptUnfocused);
+          buffer.setCell(row, region.col, CURSOR_MARK, promptActive ? this.promptFocused : this.promptUnfocused);
         }
-        // 空稿占位符门（R70 + R64 + R36）：
-        // 聚焦态 ∧ 未组字 ∧ 空稿 ∧ 非 bashMode ∧ 占位文案在场 → 画 dim 占位；
-        // 失焦不画（R70）、bashMode 可见空稿不画（R64）、禁用态优先示禁用文案（R36）
+        // 空稿占位符门（R70 + R64 + R36 + R-c ③）：
+        // 聚焦态 ∧ 非对话框背景 ∧ 未组字 ∧ 空稿 ∧ 非 bashMode ∧ 占位文案在场 → 画 dim 占位；
+        // 失焦不画（R70）、对话框背景隐藏占位符与 disabledText（R-c ③）、bashMode 可见空稿不画（R64）、禁用态优先示禁用文案（R36）
         const effectivePlaceholder = this.disabledText !== null ? this.disabledText : this.placeholderText;
-        if (this.focused && preedit === null && isEmptyDraft && !isShell && effectivePlaceholder !== null) {
+        if (promptActive && preedit === null && isEmptyDraft && !isShell && effectivePlaceholder !== null) {
           const placeholder = ellipsize(effectivePlaceholder, region.width - PREFIX_WIDTH);
           buffer.writeText(row, region.col + PREFIX_WIDTH, placeholder, this.placeholderStyle);
         }
@@ -644,7 +660,7 @@ export class EditorView implements Renderable {
     cursorVL: number,
     rowOff: number,
   ): void {
-    if (!this.focused) return; // 非聚焦不声明——不抢其他交互件的本帧声明
+    if (!this.focused || this.dialogBackdrop) return; // 非聚焦或对话框背景不声明——不抢对话框与他件光标
     if (this.disabledText !== null && this.model.isEmpty()) return; // R36 禁用空稿隐光标（键入放行命令后现光标）
     // 回搜态光标声明维持正文预览位（挖掘 31 轮 [3]——搜索行无独立光标面，
     // 正文预览即采编目标；偏移随行位族整体下移）

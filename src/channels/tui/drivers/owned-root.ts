@@ -97,7 +97,6 @@ export function ownedSurfaceOptions(
     mouseReachable: partial.mouseReachable ?? mouseReachable,
     maxHeight: partial.maxHeight ?? editorHeightCapForMode(rows, 'owned'),
     separateStatusLine: false,
-    isDialogBackdrop: partial.isDialogBackdrop,
     overlayTop: partial.overlayTop,
     unfocused: partial.unfocused,
     composerGap: partial.composerGap ?? true,

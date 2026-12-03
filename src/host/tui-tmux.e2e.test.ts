@@ -847,7 +847,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         '/themes 副屏进屏',
         STEP_TIMEOUT_MS,
         session.name,
-        (lines) => lines.some((line) => line.includes('主题切换')) && lines.some((line) => line.includes('auto')),
+        (lines) => lines.some((line) => line.includes('选择主题')) && lines.some((line) => line.includes('auto')),
       );
       // esc 收屏（q/esc 两退出键面的 esc 腿——legacy 轨 lone-ESC 判定窗路径）；
       // 帽取 esc 腿专用宽值（CI 慢机饿死窗实证——常量注释处）
@@ -856,7 +856,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         '/themes 收屏回主屏（标题消失 + footer 复在场）',
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
-        (lines) => !lines.some((line) => line.includes('主题切换')) && lines.some(isFooterLine),
+        (lines) => !lines.some((line) => line.includes('选择主题')) && lines.some(isFooterLine),
       );
     },
     90_000,
@@ -936,7 +936,9 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          lines.some((line) => line.includes('深度思考 · 7 级')) && lines.some((line) => line.includes('xhigh')),
+          lines.some((line) => line.includes('深度思考')) &&
+          lines.some((line) => line.includes('7 级')) &&
+          lines.some((line) => line.includes('xhigh')),
       );
       // end 一步跳尾档（tmux send-keys End 发 ESC[4~——xterm legacy 双形，已由
       // input-keys.ts TILDE_KEYS `4: 'end'` 收录；本面首跑曾抓该形死键真缺陷，
@@ -944,9 +946,8 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       // 选定先收副屏再回调（件族同序律）——append durable 事件 + setStatus
       // 回执归装配闭包。回执判据 = footer 行右段「思考档位：max（下一轮对话起
       // 起生效…）」（tui-entry selectThinking 回执文案形，StatusLine 分栏右
-      // 对齐）；与头行锚「思考档位 · 7 档」用全角冒号/计数段分形，两谓词互不
-      // 误匹配。回执落在 max（≠光标零位 off）即证 end 键真被引擎消费——
-      // ESC[4~ 解码链在环。
+      // 对齐）；与头行锚「深度思考」分形，两谓词互不误匹配。回执落在 max（≠光标
+      // 零位 off）即证 end 键真被引擎消费——ESC[4~ 解码链在环。
       sendKey(session.name, 'End');
       sendKey(session.name, 'Enter');
       await waitForScreen(
@@ -954,7 +955,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
-          !lines.some((line) => line.includes('深度思考 · 7 级')) &&
+          !lines.some((line) => line.includes('xhigh')) &&
           lines.some((line) => line.includes('思考级别：max（下一轮对话起生效')),
       );
     },

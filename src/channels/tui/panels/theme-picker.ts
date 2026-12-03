@@ -1,69 +1,49 @@
 /**
- * /themes 主题切换副屏件（07 §4.1 命令面增补批——TUI 本地拦截族）：session-
- * picker 形选择器——› 光标 + enter 选定 + 当前档 ● 标记 + 坏文件条目 ⚠ 标注。
+ * /theme 主题选择器（B8 迁建 `ListSelectionView` + `sideContent` diff 预览——设计稿 §5.4 / §10 B8；
+ * 契约真源 = 07 篇 L211 R165/R166/R168/R169/R171 + L295 R172 + L368 R171）：
  *
- * - **条目形**：内置 auto / dark / light 三档 + themes/ 目录自定义主题文件
- *   （条目清单装配位现取注入——本件只收纯数据行）；坏文件（解析失败）条目
- *   ⚠ 标注、含入不滤（选定走装配位 warn 回退既有档——本件不触文件面）；
- * - **选定先收副屏再回调**（SessionPicker 同序律）：onSelect 收主题名，即时
- *   换装 + settings 持久化 + OSC 编舞全归装配闭包（backend.setThemeSetting
- *   单入口），本件零边外面；
- * - **光标选择模型**（SkillsViewer 同基建）：↑/↓ 移动（PgUp/PgDn 翻选、
- *   Home/End 到首尾）+ 光标驱动视口夹取；光标预选 current 开屏定位现档
- *   （48 轮件 C——跟 codex initial_selected_idx 同语义）；
- * - **样例区即时预览**（48 轮件 C——副屏架构下预览承载面单源）：条目清单
- *   下方固定高样例块，随在选档（cursor）现算换色；auto/坏文件诚实缺席
- *   （维持基样 + 标签明示）；矮窗（<9 行）整区缺席零挤压；
- * - **复制主题名（56 轮件 3 复制回执）**：'c' 复制在选主题名（不退屏——面板
- *   驻留可连选连贴）；剪贴板写链 + notify 回执全归 onCopy 装配闭包（本件零
- *   边外面）；onCopy 缺席 = 'c' 键零动作零回执（注入缺席键无效零行为变——
- *   onDelete/onPreview 同律）且底行提示不含复制段（缺席保持原形不虚报）；
- * - **退出键面**：q/Esc 退出、Ctrl+C 退出选择器回原会话（R26 选择器族——
- *   不打断在飞 run）、Ctrl+D 退出进程（先收副屏再转退出柄）——副屏键面
- *   件族律。
+ * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上——标题「选择主题」+ 两档宽度自适应
+ *   副标题（宽时示 `自定义主题文件可放入 <目录>`、放不下退 `上下移动即时预览`）、`› ` 沟槽 +
+ *   整行底色选中形、名称列 ` (current)` 当前项后缀 + 初始预选当前项、自定义条目 ` (自定义)` 后缀、
+ *   坏文件条目 `⚠ 坏文件` 诚实标注、`Immediate` 即时搜索（占位 `输入以筛选主题`）、8 行帽与底行提示；
+ * - **`sideContent` diff + 角色样例即时预览（R171 / 07 篇 L368）**：
+ *   - 宽屏（侧栏 ≥ 44 ∧ 列表 ≥ 40，`sideContentWidth: 'half'`）：右侧并排 8 行代码 diff（行号槽 +
+ *     删/增行 + 复用 `markdown/highlight` 与 diff 配色链）+ 5 行角色样例；
+ *   - 窄屏（不满足并排守卫）：清单下方堆叠 4 行紧凑 diff（恒含 1 删 1 增）+ 5 行角色样例；
+ *   - 高度不足时角色样例先让，diff 样例仍在；光标移动即时随在选条目现算换色；auto / 坏文件诚实
+ *     缺席明示；取消路零动作天然恢复；
+ * - **独立语法色板维度不立（R172 有意分歧）**：语法着色由 UI 主题色板 `code*` 键派生；
+ * - **复制主题名（`c` 键，`secondaryAction`）**：`onCopy` 在场时条目挂 `secondaryAction`（页脚自动
+ *   拼 `c 复制名`），不退屏面板驻留；因 `Immediate` 搜索下 `ListSelectionView` 将裸键归查询，本件
+ *   在查询为空时拦截裸 `c` 触发复制（以及查询为空时裸 `q` 退出），查询非空时字符正常入词；
+ * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
+ *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）。
  */
-import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region } from '../../engine/index.js';
-import { fitLine, fitRowSegments } from '../row-segments.js';
-import type { OverlayContent } from '../overlay/overlay.js';
-import { hintLine } from '../keys/hint.js';
-import { listActionOf } from '../keys/list-nav.js';
-import {
-  activeRowStyleOf,
-  activeSecondaryStyleOf,
-  CURSOR_MARK,
-  fitIndicatorViewport,
-  headStyleOf,
-  moreHint,
-  paintSelectionRow,
-  PICKER_HEAD_MARK,
-  stepCursorWrap,
-} from './panel-chrome.js';
-import { builtinPalette, DEFAULT_THEME, resolveTheme, type ResolvedTheme } from '../theme/index.js';
+import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region, Renderable } from '../../engine/index.js';
+import { DIM_STYLE, ellipsize, stringWidth, truncateToWidth } from '../../engine/index.js';
+import type { HintSegment } from '../keys/hint.js';
+import { highlight, tokenStyle } from '../markdown/highlight/index.js';
+import { ListSelectionView, sideBySideLayoutWidths, type SelectionItem } from '../surface/list-selection-view.js';
+import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
 import { overlayBoard } from '../theme/custom.js';
+import { builtinPalette, DEFAULT_THEME, resolveTheme, type ResolvedTheme } from '../theme/index.js';
 import type { PartialSemanticPalette } from '../theme/semantic.js';
-import { DIM_STYLE, stringWidth, truncateToWidth } from '../../engine/index.js';
+import { headStyleOf } from './panel-chrome.js';
+import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
 
 /** 主题条目（装配位合成：内置三档 + themes/ 目录文件名） */
 export interface ThemePickEntry {
   /** 主题名（'auto' | 'dark' | 'light' | 自定义名——settings `theme` 键值） */
   readonly name: string;
-  /** 行说明（右段——auto 探测语义 / 内置板名 / 自定义文件形） */
+  /** 行说明（描述列——auto 探测语义 / 内置板名 / 自定义文件形） */
   readonly detail: string;
   /** 坏文件标注（自定义板解析失败——⚠ 呈现；选定走装配位 warn 回退） */
   readonly broken: boolean;
-  /**
-   * 语义色样段（界面美化役 2026-10-01 美学批）：accent/success/error/
-   * secondary 四段 resolve 后真色值——装配位对自定义板现算注入；缺席时
-   * 内置 dark/light 档本件 builtinPalette 现算回退（复用 resolve 管线），
-   * auto（探测依赖）/坏文件（无真值）诚实不画。R82 起本件现算腿增 `warning` 段
-   * （16 档缺席即滤）；R83 起历史 user 块底色带另以 `bandSwatchOf` 单格随行尾色带。
-   */
+  /** 是否来自 themes/ 目录的自定义主题（可选——true 时名称后缀 ` (自定义)`） */
+  readonly isCustom?: boolean;
+  /** 语义色样段（纯函数 `swatchOf` 透传位） */
   readonly swatch?: readonly ColorValue[];
-  /**
-   * 自定义板覆盖表（界面美化役主会话接线位）：装配位注入坏检查时已加载的
-   * overlay——swatch 缺席时本件现算色样（dark 基板合成后走 resolve 管线，
-   * 同 builtin 腿 depth 形）；坏文件/内置档缺席。
-   */
+  /** 自定义板覆盖表（装配位注入——`previewThemeOf` / `swatchOf` 现算单源） */
   readonly overlay?: PartialSemanticPalette;
 }
 
@@ -71,59 +51,98 @@ export interface ThemePickEntry {
 export interface ThemePickerOptions {
   /** 条目快照（字典序由装配保证——本件原样呈现） */
   readonly entries: readonly ThemePickEntry[];
-  /** 当前档名（● 标记判据——backend 观测位现取注入） */
+  /** 当前档名（` (current)` 标记与初始预选判据——backend 观测位现取注入） */
   readonly current: string;
-  /** 选定回调（主题名——先收副屏再回调） */
+  /** 选定回调（主题名——先收层再回调） */
   readonly onSelect: (name: string) => void;
   readonly sessionId: string;
   readonly onExit: () => void;
   /**
-   * 打断柄——R26 选择器族 ctrl+c 改退出选择器（2026-12-02 TUI 对标 Codex 批）后本
-   * 键面不再消费（保留供装配面零改接线；待后续批统一摘除死注入位）。
+   * 打断柄——R26 选择器族 ctrl+c 改退出选择器后本键面不再消费（保留供装配面零改接线）。
    */
   readonly onInterrupt?: (sessionId: string) => void;
   readonly onQuit?: () => void;
   /**
-   * 复制主题名（56 轮件 3 复制回执——'c' 键复制在选主题名）：装配闭包承载
-   * 剪贴板写链（backend.copyToClipboard 单源）+ notify 回执（「已复制主题名：
-   * <名>」——/copy 回执同族词面）；缺席时 'c' 键零动作、底行提示不含复制段。
+   * 复制主题名（56 轮件 3 复制回执——'c' 键复制在选主题名）：不退屏面板驻留；
+   * 缺席时 'c' 不作复制、底行提示不含复制段。
    */
   readonly onCopy?: (name: string) => void;
-  /**
-   * 主题（界面美化役 2026-10-01 美学批——头行 accent 着色注入位）：测试装配
-   * 缺省 DEFAULT_THEME；主会话装配位已接线（tui-backend theme: this.theme）。
-   */
+  /** 自定义主题目录展示路径（可选——副标题两档帧宽屏档文案源，如 `~/.berry-agent/themes/`） */
+  readonly themesDir?: string;
+  /** 主题（缺省 DEFAULT_THEME；主会话装配位注入 `this.theme`） */
   readonly theme?: ResolvedTheme;
 }
 
-/** 提示行样式（dim） */
-const HINT_STYLE: Readonly<CellStyle> = DIM_STYLE;
-/** 当前档标记 */
-const CURRENT_MARK = '●';
-/** 坏文件标记（⚠ + 短语——右段前缀） */
+/** 坏文件标记（⚠ + 短语——描述前缀） */
 const BROKEN_MARK = '⚠ 坏文件';
-/** 色样块字符（语义色样段——每块单列，各语义段拼行尾色带；R83 底色带单格同字符以带色作底） */
-const SWATCH_CELL = '■';
-/** 样例区高（48 轮件 C 即时预览——标签 1 行 + 静态样例 5 行） */
-const SAMPLE_HEIGHT = 6;
-/** 滚轮单步行数（ScrollView WHEEL_LINES 同值——vim mousescroll ver 缺省档三行；mu-2 件族面） */
-const WHEEL_LINES = 3;
+/** 宽屏并排侧栏最小宽（R171 / Codex `WIDE_PREVIEW_MIN_WIDTH`） */
+const WIDE_PREVIEW_MIN_WIDTH = 44;
+/** 副标题窄屏回退短文（R172） */
+const FALLBACK_SUBTITLE = '上下移动即时预览';
+/** 自定义主题后缀（R172 / 07 篇 L295） */
+const CUSTOM_SUFFIX = ' (自定义)';
+/** 标题样式（bold） */
+const TITLE_STYLE: Readonly<CellStyle> = Object.freeze({ bold: true });
 
-/** key 事件窄化 */
-function asKey(event: InputEvent): (InputEvent & { kind: 'key' }) | null {
-  return event.kind === 'key' ? (event as InputEvent & { kind: 'key' }) : null;
+/** 代码 diff 样例行 */
+interface PreviewDiffRow {
+  readonly lineNo: number;
+  readonly kind: 'context' | 'removed' | 'added';
+  readonly code: string;
 }
 
-/** 无修饰命名键判 */
-function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
-  return !e.ctrl && !e.alt && !e.shift && !e.meta && e.key === key;
+/** 宽屏 8 行代码 diff 样例（R171——混合上下文、删行与增行） */
+const WIDE_DIFF_ROWS: readonly PreviewDiffRow[] = Object.freeze([
+  { lineNo: 31, kind: 'context', code: 'function summarize(users: User[]): string {' },
+  { lineNo: 32, kind: 'removed', code: '  const active = users.filter((u) => u.active).length;' },
+  { lineNo: 32, kind: 'added', code: '  const active = users.filter((u) => u.isActive()).length;' },
+  { lineNo: 33, kind: 'context', code: '  const names = users.map((u) => u.name).slice(0, 3);' },
+  { lineNo: 34, kind: 'removed', code: '  return `${active}: ${names.join(", ")}`;' },
+  { lineNo: 34, kind: 'added', code: '  return `${active} active: ${names.join(", ")}`;' },
+  { lineNo: 35, kind: 'added', code: '  // keep output compact' },
+  { lineNo: 36, kind: 'context', code: '}' },
+]);
+
+/** 窄屏 4 行紧凑 diff 样例（R171——恒含 1 删 1 增） */
+const NARROW_DIFF_ROWS: readonly PreviewDiffRow[] = Object.freeze([
+  { lineNo: 12, kind: 'context', code: 'function greet(name: string): string {' },
+  { lineNo: 13, kind: 'removed', code: '  return "Hello, " + name;' },
+  { lineNo: 13, kind: 'added', code: '  return `Hello, ${name}!`;' },
+  { lineNo: 14, kind: 'context', code: '}' },
+]);
+
+/** 角色样例固定行数（5 行——保留 berry 特色角色样例段） */
+const ROLE_SAMPLE_COUNT = 5;
+
+/** 页脚键位提示（非空表） */
+const THEME_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
+  { keys: '↑↓', label: '移动' },
+  { keys: 'enter', label: '选定（立即生效并保存）' },
+  { keys: 'q/esc', label: '返回' },
+]);
+
+/** 页脚键位提示（空表） */
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'q/esc', label: '返回' }]);
+
+/** 复制名次要动作定义（R169） */
+const COPY_NAME_ACTION = Object.freeze({
+  key: 'c',
+  hint: Object.freeze([{ keys: 'c', label: '复制名' }]),
+});
+
+/** 内置主题名集 */
+const BUILTIN_THEME_NAMES = new Set(['auto', 'dark', 'light']);
+
+/** 判自定义条目（优先显式 `isCustom`，兼容未传该位的既有夹具） */
+function isCustomEntry(entry: ThemePickEntry): boolean {
+  if (entry.isCustom !== undefined) return entry.isCustom;
+  return !BUILTIN_THEME_NAMES.has(entry.name) && (entry.overlay !== undefined || entry.detail.includes('自定义'));
 }
 
 /**
  * 条目预览主题取值（48 轮件 C 样例区即时预览——纯函数，测试直锁）：dark/
  * light 内置板 resolve 管线现算；自定义完好档 overlay 在场时 dark 基板合成
- * 后同管线现算；auto（探测依赖——副屏期 OSC 11 回执丢弃已知边界）/坏文件
- * （无真值）/未注入自定义板 → null 诚实缺席（样例区维持基样 + 标签明示）。
+ * 后同管线现算；auto（探测依赖）/ 坏文件 / 未注入自定义板 → null 诚实缺席。
  */
 export function previewThemeOf(
   entry: ThemePickEntry,
@@ -133,8 +152,6 @@ export function previewThemeOf(
   if (entry.name === 'dark' || entry.name === 'light') {
     return resolveTheme(builtinPalette(entry.name), depth);
   }
-  // 自定义板（overlay 注入形——主会话接线位）：dark 基板覆盖合成后同管线现算
-  //（缺键回退基板同位键——currentBoard 同语义；depth 随 builtin 腿同源）
   if (entry.overlay !== undefined) {
     return resolveTheme(overlayBoard(builtinPalette('dark'), entry.overlay), depth);
   }
@@ -142,13 +159,8 @@ export function previewThemeOf(
 }
 
 /**
- * 条目色样段取值（纯函数——测试直锁消费）：装配位注入值优先（注入色样按装配位自身
- * 色深现算、不随本参变）；resolve 腿单源经 previewThemeOf（dark/light 内置 / overlay
- * 合成——同管线同 depth）；auto（探测依赖）/坏文件（无真值）/未注入自定义板——null
- * 诚实不画。R82 起五段 = accent / success / error / warning / secondary。
- * 色深由调用方给定（缺省随 DEFAULT_THEME——仅未带色深的直调落此）；选择器渲染调用
- * 转发 `baseTheme.depth` 并与 `bandSwatchOf` **同参**（主题泳道二轮窄审 N-1 接线——
- * 带宽按同色深段数计，色深错配即带宽多算 / 少算一格）。
+ * 条目色样段取值（纯函数——保留既有公开导出与单测锁）：装配位注入值优先；
+ * resolve 腿单源经 previewThemeOf。
  */
 export function swatchOf(
   entry: ThemePickEntry,
@@ -157,8 +169,6 @@ export function swatchOf(
   if (entry.broken) return null;
   if (entry.swatch !== undefined) return entry.swatch;
   const resolved = previewThemeOf(entry, depth);
-  // accent（R08）与 warning（R82）16 档合法缺席（终端缺省前景无色可画）→ 该段诚实
-  // 不画，余段照常
   return resolved !== null
     ? [resolved.accent, resolved.success, resolved.error, resolved.warning, resolved.secondary].filter(
         (color): color is ColorValue => color !== undefined,
@@ -173,14 +183,7 @@ export interface BandSwatch {
 }
 
 /**
- * 条目历史 user 块底色带色样（R83——纯函数，测试直锁消费）：`historyPromptBg`
- * 在场（truecolor / 256 档预览——探测缺席走色深回退带；16 档无带）→ 单格色样
- * （bg = 带色、fg = 回退前景 `userMessageText`，混合带在场 = undefined 终端缺省
- * 前景）；auto / 坏文件 / 16 档 → null 诚实不画。注：副屏预览不带探测——内置档
- * 预览所示为探测缺席回退带（#444444 / 238），非主屏混合带实色。
- * 色深由调用方给定（缺省随 DEFAULT_THEME——仅未带色深的直调落此；选择器渲染调用现
- * 转发 `baseTheme.depth`——主题泳道二轮窄审 N-1 接线：此前选择器渲染调用未传色深，
- * 装配位虽已注入真实色深解析的 theme 而带样在生产不可达）。
+ * 条目历史 user 块底色带色样（R83——纯函数，保留既有公开导出与单测锁）。
  */
 export function bandSwatchOf(
   entry: ThemePickEntry,
@@ -192,367 +195,359 @@ export function bandSwatchOf(
   return { bg: resolved.historyPromptBg, fg: resolved.userMessageText };
 }
 
+/** 渲染单行代码 diff（行号槽 + 符号 + 语法高亮 + diff 背景带——复用 R08 词法器与 R115 diff 色键） */
+function renderDiffLine(
+  buffer: CellBuffer,
+  row: number,
+  col: number,
+  width: number,
+  entry: PreviewDiffRow,
+  lineNoWidth: number,
+  theme: ResolvedTheme,
+): void {
+  if (width <= 0) return;
+  const bg = entry.kind === 'added' ? theme.diffAddedBg : entry.kind === 'removed' ? theme.diffRemovedBg : undefined;
+  if (bg !== undefined) {
+    buffer.writeText(row, col, ' '.repeat(width), { bg });
+  }
+  let c = col;
+  const rightEdge = col + width;
+  const writeSeg = (text: string, style: CellStyle | undefined): void => {
+    const remain = rightEdge - c;
+    if (remain <= 0 || text === '') return;
+    const clipped = stringWidth(text) <= remain ? text : remain <= 1 ? '…' : `${truncateToWidth(text, remain - 1)}…`;
+    const merged: CellStyle | undefined = bg !== undefined ? { ...(style ?? {}), bg } : style;
+    buffer.writeText(row, c, clipped, merged);
+    c += stringWidth(clipped);
+  };
+
+  // 行号槽 + 删/增/上下文符号
+  const noStr = String(entry.lineNo).padStart(lineNoWidth, ' ');
+  writeSeg(`${noStr} `, DIM_STYLE);
+  const sign = entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : ' ';
+  const signStyle: CellStyle | undefined =
+    entry.kind === 'added' ? { fg: theme.diffAdded } : entry.kind === 'removed' ? { fg: theme.diffRemoved } : DIM_STYLE;
+  writeSeg(`${sign} `, signStyle);
+
+  // 代码正文（词法高亮，缺省走 diff 语义前景或正文色）
+  const fallbackFg =
+    entry.kind === 'added'
+      ? bg === undefined
+        ? theme.diffAdded
+        : theme.text
+      : entry.kind === 'removed'
+        ? bg === undefined
+          ? theme.diffRemoved
+          : theme.text
+        : theme.text;
+  const tokens = highlight(entry.code, 'ts');
+  if (tokens === null) {
+    writeSeg(entry.code, fallbackFg !== undefined ? { fg: fallbackFg } : undefined);
+    return;
+  }
+  for (const token of tokens) {
+    if (token.text === '') continue;
+    const fg = token.type === 'plain' ? fallbackFg : (tokenStyle(token.type, theme).fg ?? fallbackFg);
+    writeSeg(token.text, fg !== undefined ? { fg } : undefined);
+  }
+}
+
+/** 渲染 5 行静态角色样例（berry 特色保留——逐段按剩余宽度 … 收口） */
+function renderRoleSamples(
+  buffer: CellBuffer,
+  startRow: number,
+  col: number,
+  width: number,
+  maxRows: number,
+  theme: ResolvedTheme,
+): void {
+  const sampleLines: readonly (readonly (readonly [string, ColorValue | undefined])[])[] = [
+    [
+      ['› ', theme.accent],
+      ['帮我把这段代码重构一下', theme.text],
+    ],
+    [['已重构完成，改动 3 处', theme.text]],
+    [
+      ['const ', theme.codeKeyword],
+      ['name = ', theme.text],
+      ['"berry-agent"', theme.codeString],
+    ],
+    [
+      ['✓ 已完成', theme.success],
+      ['  ', undefined],
+      ['✗ 已失败', theme.error],
+    ],
+    [['⋯ 次要信息示例', theme.secondary]],
+  ];
+  for (let i = 0; i < sampleLines.length && i < maxRows; i++) {
+    let c = col;
+    for (const [text, fg] of sampleLines[i]!) {
+      const remain = width - (c - col);
+      if (remain <= 0) break;
+      const seg = stringWidth(text) <= remain ? text : remain <= 1 ? '…' : `${truncateToWidth(text, remain - 1)}…`;
+      buffer.writeText(startRow + i, c, seg, fg !== undefined ? { fg } : undefined);
+      c += stringWidth(seg);
+    }
+  }
+}
+
+/** 主题预览渲染件（宽屏并排 8 行 diff + 5 行角色样例 / 窄屏堆叠 4 行 diff + 5 行角色样例；矮窗先让角色样例） */
+class ThemePreviewRenderable implements Renderable {
+  constructor(
+    private readonly getEntry: () => ThemePickEntry | undefined,
+    private readonly baseTheme: ResolvedTheme,
+    private readonly mode: 'wide' | 'narrow',
+  ) {}
+
+  private get diffRows(): readonly PreviewDiffRow[] {
+    return this.mode === 'wide' ? WIDE_DIFF_ROWS : NARROW_DIFF_ROWS;
+  }
+
+  measure(): number {
+    if (this.getEntry() === undefined) return 0;
+    // 标签 1 + diff 行（宽 8 / 窄 4）+ 角色样例 5
+    return 1 + this.diffRows.length + ROLE_SAMPLE_COUNT;
+  }
+
+  render(buffer: CellBuffer, region: Region): void {
+    if (region.width <= 0 || region.height <= 0) return;
+    const entry = this.getEntry();
+    if (entry === undefined) return;
+
+    const preview = previewThemeOf(entry, this.baseTheme.depth);
+    const theme = preview ?? this.baseTheme;
+    const diffRows = this.diffRows;
+    const lineNoWidth = String(diffRows[diffRows.length - 1]!.lineNo).length;
+
+    let y = region.row;
+    const endRow = region.row + region.height;
+
+    // 高度不足优先保 diff 样例（角色样例先让，极矮时标签也让位以保 1 删 1 增可见）
+    const showLabel = region.height >= diffRows.length + 1;
+    if (showLabel && y < endRow) {
+      const absentReason = entry.broken ? '坏文件' : entry.detail;
+      const label = preview !== null ? `预览 · ${entry.name}` : `预览缺席 · ${absentReason}`;
+      buffer.writeText(
+        y,
+        region.col,
+        ellipsize(label, region.width),
+        preview !== null ? headStyleOf(preview) : DIM_STYLE,
+      );
+      y += 1;
+    }
+
+    // diff 行：极矮（放不下完整 diff 集）时优先取含 1 删 1 增的片段，保证 - 与 + 在场
+    const availForDiff = endRow - y;
+    const chosenDiff =
+      availForDiff >= diffRows.length
+        ? diffRows
+        : availForDiff >= 2
+          ? diffRows.slice(1, 1 + availForDiff) // 下标 1=removed, 2=added，恒含 1 删 1 增
+          : diffRows.slice(1, 1 + Math.max(0, availForDiff));
+
+    for (const row of chosenDiff) {
+      if (y >= endRow) break;
+      renderDiffLine(buffer, y, region.col, region.width, row, lineNoWidth, theme);
+      y += 1;
+    }
+
+    // 角色样例 5 行：仅在完整放下或尚有余高（且完整 diff 已落位）时绘制——高 10 矮窗先让角色样例
+    const remainForRole = endRow - y;
+    if (remainForRole >= ROLE_SAMPLE_COUNT) {
+      renderRoleSamples(buffer, y, region.col, region.width, ROLE_SAMPLE_COUNT, theme);
+    }
+  }
+}
+
+/** 主题选择器两档宽度自适应头（R172：宽时示目录路径，放不下退 `上下移动即时预览`） */
+class ThemePickerHeader implements Renderable {
+  constructor(
+    private readonly themesDir: string | undefined,
+    private readonly isEmpty: boolean,
+  ) {}
+
+  private subtitleFor(width: number): string {
+    if (this.isEmpty) return '无条目';
+    if (this.themesDir !== undefined) {
+      const side = sideBySideLayoutWidths(width, 'half', WIDE_PREVIEW_MIN_WIDTH);
+      const avail = side !== null ? side.listWidth : width;
+      const full = `自定义主题文件可放入 ${this.themesDir}`;
+      if (stringWidth(full) <= avail) return full;
+    }
+    return FALLBACK_SUBTITLE;
+  }
+
+  measure(): number {
+    return 2;
+  }
+
+  render(buffer: CellBuffer, region: Region): void {
+    if (region.width <= 0 || region.height <= 0) return;
+    const side = sideBySideLayoutWidths(region.width, 'half', WIDE_PREVIEW_MIN_WIDTH);
+    const maxW = side !== null ? side.listWidth : region.width;
+    buffer.writeText(region.row, region.col, ellipsize('选择主题', maxW), TITLE_STYLE);
+    if (region.height >= 2) {
+      buffer.writeText(region.row + 1, region.col, ellipsize(this.subtitleFor(region.width), maxW), DIM_STYLE);
+    }
+  }
+}
+
 /**
- * 主题选择器内容件（OverlayContent——副屏 root 直收全屏 region；自持光标与
- * 视口窗口，SkillsViewer 同基建）。快照档——构造后静态，返回主屏全帧补显。
+ * 主题选择器（建在 `ListSelectionView` Panel 面之上；实现 `SurfaceView`）。
  */
-export class ThemePicker implements OverlayContent {
+export class ThemePicker implements SurfaceView {
   private readonly entries: readonly ThemePickEntry[];
-  private readonly current: string;
   private readonly onSelect: (name: string) => void;
   private readonly onExit: () => void;
-  private readonly onQuit: (() => void) | undefined;
-  /** 复制柄（56 轮件 3——缺席 'c' 键零动作） */
   private readonly onCopy: ((name: string) => void) | undefined;
-  /** 光标行（条目下标；空表恒 0） */
-  private cursor = 0;
-  /** 视口首行（光标驱动夹取） */
-  private offset = 0;
-  /** 视口高实测（render 回写——翻选的页幅依据） */
-  private viewportHeight = 1;
+  private readonly baseTheme: ResolvedTheme;
+  private readonly widePreview: ThemePreviewRenderable;
+  private readonly list: ListSelectionView;
+  private readonly hasPanelSurface: boolean;
+  /** 外硬帽（`setMaxHeight` 注入——与宽屏侧栏量高同步夹取） */
+  private maxHeight: number | null = null;
   /** 退出闭锁（选定与取消两路共闭——竞发防御位） */
   private exited = false;
-  /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
-  private readonly headStyle: Readonly<CellStyle>;
-  /**
-   * 在选行整行主段样式（panel-chrome activeRowStyleOf 单源——R29/spec-14 翻档：
-   * selectionBg 在场 = bg 填充 + fg 可读色 + bold；缺席回退 inverse + bold）。
-   */
-  private readonly activeRowStyle: Readonly<CellStyle>;
-  /** 在选行右段辅助段样式（activeSecondaryStyleOf 单源——同底、去 dim、不 bold） */
-  private readonly activeSecondaryStyle: Readonly<CellStyle>;
-  /**
-   * 样例区基样（48 轮件 C——预览缺席时样例行维持注入档；缺省 DEFAULT_THEME）。其
-   * `depth` 兼作色样段 / 带样 / 样例区预览三处现算的色深单源（主题泳道二轮窄审 N-1
-   * ——与主屏同色深解析，诚实预览；此前三处恒按 DEFAULT_THEME.depth 解析）。
-   */
-  private readonly baseTheme: ResolvedTheme;
+  /** 显式完成态覆写（`Enter` 接受 / `q` 取消——配合 `dismissOnSelect: false` 令 `c` 复制不退屏） */
+  private completionOverride: ViewCompletion | null = null;
+  onClosed?: () => void;
 
   constructor(options: ThemePickerOptions) {
     this.entries = options.entries;
-    this.current = options.current;
     this.onSelect = options.onSelect;
     this.onExit = options.onExit;
-    this.onQuit = options.onQuit;
     this.onCopy = options.onCopy;
     this.baseTheme = options.theme ?? DEFAULT_THEME;
-    this.headStyle = headStyleOf(this.baseTheme);
-    this.activeRowStyle = activeRowStyleOf(this.baseTheme);
-    this.activeSecondaryStyle = activeSecondaryStyleOf(this.baseTheme);
-    // 光标预选 current（48 轮件 C——跟 codex initial_selected_idx 同语义）：
-    // 开屏定位现档（条目多时省找）+ 初帧样例 = 现装档自洽；不在清单 -1 → 0 兜底
-    this.cursor = Math.max(
-      0,
-      this.entries.findIndex((e) => e.name === this.current),
-    );
-  }
+    this.hasPanelSurface = this.baseTheme.userMessageBg !== undefined;
 
-  /** 量高：头行 + 条目全量 + 样例区（48 轮件 C——非空集 SAMPLE_HEIGHT；空集不立）+ 底行提示（副屏 root 不经布局路——render 按实际 region 窗口化） */
-  measure(width: number): number {
-    void width;
-    return 1 + Math.max(1, this.entries.length) + (this.entries.length > 0 ? SAMPLE_HEIGHT : 0) + 1;
-  }
+    const items: SelectionItem[] = options.entries.map((entry) => {
+      const displayName = isCustomEntry(entry) ? `${entry.name}${CUSTOM_SUFFIX}` : entry.name;
+      const description = entry.broken ? `${BROKEN_MARK} · ${entry.detail}` : entry.detail;
+      return {
+        name: displayName,
+        description,
+        isCurrent: entry.name === options.current,
+        searchValue: entry.name,
+        secondaryAction: options.onCopy !== undefined ? COPY_NAME_ACTION : undefined,
+        // 交由本件按 primary / secondary 分诊收场：Enter 收屏、c 复制驻留
+        dismissOnSelect: false,
+      };
+    });
 
-  /** 落位：头行（accent）→ 条目视口（光标 › + 当前 ● + 名 / ⚠·说明右段 + 行尾色样段；长清单 dim 边行滚动指示）→ 样例区（即时预览）→ 底行提示 */
-  render(buffer: CellBuffer, region: Region): void {
-    if (region.height < 2) return; // 防御位（极小终端）
-    const head =
-      this.entries.length === 0
-        ? `${PICKER_HEAD_MARK} 主题切换 · 无条目`
-        : `${PICKER_HEAD_MARK} 主题切换 · ${this.entries.length} 个主题`;
-    // 非条目行（头行/空条目行/底行）fitLine … 收口（wf_3c8b00b8 组δ X-5 补漏
-    // ——raw writeText 窄窗硬截断无提示；条目行走 fitRowSegments 双段）；
-    // 头行 accent 着色（界面美化役美学注④——词汇 ◆ 单源 panel-chrome）
-    buffer.writeText(region.row, region.col, fitLine(head, region.width), this.headStyle);
-    // 样例区立位守卫（48 轮件 C）：非空集且整区恰容（头 1 + 条目下限 1 +
-    // 样例 SAMPLE_HEIGHT + 底行 1 = 9）才立——矮窗整区缺席零挤压残段
-    const samplesOn = this.entries.length > 0 && region.height >= 1 + 1 + SAMPLE_HEIGHT + 1;
-    // 守卫族语义（height=2 → 零内容行只头行+底行）：下限 0——旧 Math.max(1,·)
-    // 在 height=2 强立 1 行内容，首内容行先写后又被底行覆写留残段；样例区
-    // 在场时条目视口同步让高（底行位不动——region.height-1 恒律）
-    const viewHeight = Math.max(0, region.height - 2 - (samplesOn ? SAMPLE_HEIGHT : 0));
-    this.viewportHeight = viewHeight;
-    this.clampOffset();
-    if (viewHeight > 0) {
-      if (this.entries.length === 0) {
-        buffer.writeText(region.row + 1, region.col, fitLine('（无条目）', region.width), HINT_STYLE);
-      } else {
-        // 界面美化役 2026-10-01 美学批（长清单滚动位置指示）：视口 ≥3 行且溢出
-        // 才立——窗上/下方还有条目时各留一行 dim 边行「↑/↓ N 更多」（todo-panel
-        // 溢出行先例形）；预留行挤压后光标跟随（指示行不遮在选行）。
-        // 39 池 P4 件：三行预留收窄窗收敛段收编 panel-chrome 共享段
-        // fitIndicatorViewport（session-picker 同构消费——件间不一致封堵）；
-        // 本段收敛行为零变（既有指示测试为锁）
-        const fit = fitIndicatorViewport(viewHeight, this.offset, this.cursor, this.entries.length);
-        this.offset = fit.offset;
-        const indicatorsOn = fit.on;
-        const cap = fit.cap; // 条目实占行数（扣除指示预留）
-        let displayRow = region.row + 1;
-        if (indicatorsOn && this.offset > 0) {
-          // 指示行 fitLine … 收口（X-5 件族律——session-picker 收编同形；窄窗
-          // 硬截断无提示是 raw writeText 既有缺口，本批随收编面同笔升级）
-          buffer.writeText(displayRow, region.col, fitLine(moreHint('↑', this.offset), region.width), HINT_STYLE);
-          displayRow++;
-        }
-        for (let i = 0; i < cap; i++) {
-          const index = this.offset + i;
-          if (index >= this.entries.length) break;
-          this.renderRow(buffer, displayRow++, region.col, region.width, index);
-        }
-        if (indicatorsOn) {
-          const below = this.entries.length - (this.offset + cap);
-          if (below > 0) {
-            buffer.writeText(displayRow, region.col, fitLine(moreHint('↓', below), region.width), HINT_STYLE);
-          }
-        }
-      }
-    }
-    // 样例区（48 轮件 C 即时预览）：条目视口后 SAMPLE_HEIGHT 行——条目+指示
-    // 实占恰 viewHeight（指示预留行在视口内不外溢），起位 = 头行 + viewHeight
-    if (samplesOn) this.renderSample(buffer, region.row + 1 + viewHeight, region.col, region.width);
-    // 底行提示：复制段只在 onCopy 在场时呈（缺席保持原形不虚报——注入缺席
-    // 键无效则提示面同步缺席）；空表零键段（无可复制对象）
-    const hint =
-      this.entries.length === 0
-        ? hintLine('q/esc 返回', 'ctrl+c 返回')
-        : this.onCopy !== undefined
-          ? hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'c 复制名', 'q/esc 返回', 'ctrl+c 返回')
-          : hintLine('↑↓ 移动', 'enter 选定（立即生效并保存）', 'q/esc 返回', 'ctrl+c 返回');
-    buffer.writeText(region.row + region.height - 1, region.col, fitLine(hint, region.width), HINT_STYLE);
-  }
-
-  /** 单行落位：左段（光标 + 当前标记 + 名）+ 右段（坏文件 ⚠ + 说明）右对齐 + 行尾语义色样段 */
-  private renderRow(buffer: CellBuffer, row: number, col: number, width: number, index: number): void {
-    const entry = this.entries[index]!;
-    const right = `${entry.broken ? `${BROKEN_MARK} · ` : ''}${entry.detail}`;
-    // 左段 = 光标标记 + 当前档标记 + 名
-    const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
-    const mark = entry.name === this.current ? `${CURRENT_MARK} ` : '  ';
-    const left = `${prefix}${mark}${entry.name}`;
-    // 界面美化役美学批（色样段）：行尾预留色带位（有样且窗宽足够才留——
-    // 窄于色带+1 列整幅让给文本，色样诚实缺席）。R83 起历史 user 块底色带单格
-    //（bandSwatchOf）计入色带宽、落位色带最左（前景段右缘贴齐列位不变）。两取值同传
-    // baseTheme.depth（N-1——带宽按同色深段数计）
-    const swatch = swatchOf(entry, this.baseTheme.depth);
-    const band = swatch === null ? null : bandSwatchOf(entry, this.baseTheme.depth);
-    const swatchWidth = swatch === null ? 0 : swatch.length + (band === null ? 0 : 1);
-    const reserveSwatch = swatch !== null && width > swatchWidth + 1;
-    const budget = reserveSwatch ? width - swatchWidth - 1 : width;
-    // 右段预算律单源：右段先按预算 … 截断再右对齐（窄窗不再负起列劈毁档名）
-    const fit = fitRowSegments(left, right, budget);
-    // 在选行填充形（R29/spec-14 翻档——07 §4.1 L196 spec-14 翻档注）：先整行铺选中
-    // 底（区域宽到右缘——含色样带位），再写段——左段主样式、右段辅助段次级段样式
-    //（同底、去 dim、不 bold）；行尾色样段语义色**前景**不参与覆写（语义色优先于装饰
-    // 律），底色随整行统一填充（codex apply_row_state_style「bg 统一填充、各 span 保自身
-    // fg」；inverse 回退档色样格不动——反显下前景背景互换会改写色样语义）；› 光标符保留
-    const selected = index === this.cursor;
-    const active = selected ? this.activeRowStyle : undefined;
-    if (selected) paintSelectionRow(buffer, row, col, width, this.activeRowStyle);
-    buffer.writeText(row, col, fit.left, active);
-    if (fit.rightWidth > 0) {
-      buffer.writeText(
-        row,
-        col + budget - fit.rightWidth,
-        fit.right,
-        selected ? this.activeSecondaryStyle : HINT_STYLE,
-      );
-    }
-    // 色样段：右缘贴齐逐块着色（accent/success/error/warning/secondary 语义段）；在选行
-    // 填充档携整行 bg（前景语义色不动）。R83 底色带单格在前景段之左：带色作底、
-    // 回退前景作字——语义底色优先于在选行填充（同「语义色优先于装饰」律）
-    if (reserveSwatch) {
-      const swatchBase = selected && this.activeRowStyle.bg !== undefined ? { bg: this.activeRowStyle.bg } : undefined;
-      for (let i = 0; i < swatch.length; i++) {
-        buffer.setCell(
-          row,
-          col + width - swatch.length + i,
-          SWATCH_CELL,
-          swatchBase === undefined ? { fg: swatch[i]! } : { fg: swatch[i]!, ...swatchBase },
-        );
-      }
-      if (band !== null) {
-        buffer.setCell(
-          row,
-          col + width - swatch.length - 1,
-          SWATCH_CELL,
-          band.fg === undefined ? { bg: band.bg } : { bg: band.bg, fg: band.fg },
-        );
-      }
-    }
-  }
-
-  /**
-   * 样例区落位（48 轮件 C 即时预览——cursor 即预览指针，render 现算零第二账）：
-   * 标签行 + 5 行手写静态样例（模拟主屏角色行——用户 accent 前缀 / 助手文本 /
-   * 代码双段 / success·error 双态 / secondary 弱提示；全部静态串非 AI 文本）。
-   * 在选档可预览 → 该档 ResolvedTheme 派生色着色（预览即时换色——按 `baseTheme.depth`
-   * 现算，主题泳道二轮窄审 N-1：与主屏同色深解析）；缺席
-   * （auto 探测依赖 / 坏文件 / 未注入）→ 样例行维持基样 + 标签「预览缺席 ·
-   * <原因>」明示（零误导）。窄窗逐段按剩余预算 … 收口（X-5 同惯例）。
-   */
-  private renderSample(buffer: CellBuffer, row: number, col: number, width: number): void {
-    const entry = this.entries[this.cursor]!;
-    const preview = previewThemeOf(entry, this.baseTheme.depth);
-    // 标签行：在场形着该档 accent 派生样式（头行同派生路）；缺席形 dim 明示原因
-    const absentReason = entry.broken ? '坏文件' : entry.detail; // 原因单源 = 条目右段
-    const label = preview !== null ? `◆ 预览 · ${entry.name}` : `◆ 预览缺席 · ${absentReason}`;
-    buffer.writeText(row, col, fitLine(label, width), preview !== null ? headStyleOf(preview) : HINT_STYLE);
-    // 样例着色档：可预览用该档；缺席维持基样（options.theme 注入基准）
-    const theme = preview ?? this.baseTheme;
-    // 单行段化写位：逐段按剩余预算截断（末段越窗补 …——fitLine 同惯例）
-    const sampleLine = (line: number, segments: readonly (readonly [string, ColorValue | undefined])[]): void => {
-      let c = col;
-      for (const [text, fg] of segments) {
-        const remain = width - (c - col);
-        if (remain <= 0) break;
-        const seg = stringWidth(text) <= remain ? text : remain <= 1 ? '…' : `${truncateToWidth(text, remain - 1)}…`;
-        buffer.writeText(line, c, seg, fg !== undefined ? { fg } : undefined);
-        c += stringWidth(seg);
-      }
+    const currentIdx = options.entries.findIndex((e) => e.name === options.current);
+    const getHighlighted = (): ThemePickEntry | undefined => {
+      const idx = this.list?.selectedIndex ?? (currentIdx >= 0 ? currentIdx : 0);
+      return idx === null ? undefined : this.entries[idx];
     };
-    sampleLine(row + 1, [
-      ['› ', theme.accent],
-      ['帮我把这段代码重构一下', theme.text], // 用户行（accent 提示符 + 正文）
-    ]);
-    sampleLine(row + 2, [['已重构完成，改动 3 处', theme.text]]); // 助手文本行
-    sampleLine(row + 3, [
-      ['const ', theme.codeKeyword],
-      ['name = ', theme.text],
-      ['"berry-agent"', theme.codeString], // 代码行（关键字/字符串双段）
-    ]);
-    sampleLine(row + 4, [
-      ['✓ 已完成', theme.success],
-      ['  ', undefined],
-      ['✗ 已失败', theme.error], // 双态行（成功/错误并陈）
-    ]);
-    sampleLine(row + 5, [['⋯ 次要信息示例', theme.secondary]]); // 弱提示行
+
+    this.widePreview = new ThemePreviewRenderable(getHighlighted, this.baseTheme, 'wide');
+    const narrowPreview = new ThemePreviewRenderable(getHighlighted, this.baseTheme, 'narrow');
+
+    this.list = new ListSelectionView({
+      header: new ThemePickerHeader(options.themesDir, options.entries.length === 0),
+      items,
+      initialSelectedIndex: currentIdx >= 0 ? currentIdx : 0,
+      theme: this.baseTheme,
+      surface: 'panel',
+      searchMode: 'immediate',
+      searchPlaceholder: '输入以筛选主题',
+      autoNumberShortcuts: false,
+      descriptionLayout: { hideWhenNarrow: 24 },
+      sideContent: options.entries.length > 0 ? this.widePreview : undefined,
+      sideContentWidth: 'half',
+      sideContentMinWidth: WIDE_PREVIEW_MIN_WIDTH,
+      stackedSideContent: options.entries.length > 0 ? narrowPreview : undefined,
+      footerHint: options.entries.length > 0 ? THEME_FOOTER_HINT : EMPTY_FOOTER_HINT,
+      emptyMessage: options.entries.length === 0 ? '（无条目）' : '无匹配主题',
+      onSelect: (_item, index, kind) => {
+        if (this.exited) return;
+        const entry = this.entries[index];
+        if (entry === undefined) return;
+        if (kind === 'secondary') {
+          this.onCopy?.(entry.name);
+          return;
+        }
+        this.completionOverride = 'accepted';
+        this.exit(); // 先收层再选定（换装/持久化归装配闭包）
+        this.onSelect(entry.name);
+      },
+      onCancel: () => {
+        this.completionOverride = 'cancelled';
+        this.exit();
+      },
+      onQuit: options.onQuit,
+      // ListSelectionView 跨行查重会把全表共享的 `c` 复制次要动作判为重复绑定；此处仅抑制共享 `c` 的同键提示，其余冲突仍照报
+      onConfigError: (message) => {
+        if (message.includes('次要动作键 c 重复绑定')) return;
+        console.warn(message);
+      },
+    });
   }
 
-  /** 事件分发（副屏内容终局消费）：滚轮 → Ctrl+C/Ctrl+D 补丁 → 选定/取消 → 移动键 */
+  presentation(): ViewPresentation {
+    return 'inline';
+  }
+
+  completion(): ViewCompletion {
+    return this.completionOverride ?? this.list.completion();
+  }
+
+  setMaxHeight(maxHeight: number): void {
+    this.maxHeight = Math.max(0, Math.floor(maxHeight));
+    this.list.setMaxHeight(maxHeight);
+  }
+
+  measure(width: number): number {
+    const base = this.list.measure(width);
+    if (this.entries.length === 0) return base;
+    const insetCols = this.hasPanelSurface ? 4 : 0;
+    const innerWidth = Math.max(0, width - insetCols);
+    const side = sideBySideLayoutWidths(innerWidth, 'half', WIDE_PREVIEW_MIN_WIDTH);
+    if (side === null) return base;
+    // 宽屏并排态：侧栏共享 contentHeight（扣除 inset 与页脚），量高取列表自然高与侧栏自然高之大者
+    const insetRows = this.hasPanelSurface ? 2 : 0;
+    const footerRows = 1;
+    const sideWanted = insetRows + footerRows + this.widePreview.measure();
+    const wanted = Math.max(base, sideWanted);
+    return this.maxHeight === null ? wanted : Math.min(this.maxHeight, wanted);
+  }
+
+  render(buffer: CellBuffer, region: Region): void {
+    this.list.render(buffer, region);
+  }
+
+  onInterruptKey(): 'handled' | 'not-handled' {
+    if (this.exited) return 'handled';
+    return this.list.onInterruptKey();
+  }
+
   handleEvent(event: InputEvent): boolean {
+    if (this.exited || this.completion() !== 'active') return true;
     if (event.kind === 'mouse') {
-      // 滚轮 = 光标 ±3 行（mu-2 件族面——经 moveCursor 既有夹取与视口跟随，
-      // ↑↓ 同路）；wheel 无 release 相（终端不报——press 一相到达）；非滚轮
-      // 鼠标相零动作吞（v1 无选区/点击面，模态独占）
-      if (event.phase === 'press' && (event.button === 'wheel-up' || event.button === 'wheel-down')) {
-        if (this.entries.length > 0) {
-          this.moveCursor(event.button === 'wheel-up' ? -WHEEL_LINES : WHEEL_LINES);
-        }
-        return true;
-      }
-      return true;
+      return handlePickerWheel(this.list, event);
     }
-    const k = asKey(event);
-    if (k !== null && k.phase !== 'release') {
-      // Ctrl+C = 退出选择器回原会话、不打断在飞 run（R26 选择器族——2026-12-02 TUI 对标
-      // Codex 批，07 §4.1 L283 翻档注；codex resume_picker.rs:1669-1676 Ctrl+C → Exit
-      // / app/session_picker.rs:123-128 Exit 仅续接不退进程）：打断仍归主屏 ctrl+c——
-      // onInterrupt 自此不在本键面消费（柄保留供装配面兼容）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'c') {
+    // Immediate 搜索下查询为空时保留既有 `q` 退出与 `c` 复制捷键（查询非空时字符正常入词）
+    if (this.list.searchQuery === '') {
+      if (isPlainSingleCharEvent(event, 'q')) {
+        this.completionOverride = 'cancelled';
         this.exit();
         return true;
       }
-      // Ctrl+D = 退出进程（先收副屏再转退出柄——件族同律）
-      if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
-        this.exit();
-        this.onQuit?.();
-        return true;
-      }
-      if (this.entries.length > 0) {
-        const nav = listActionOf(k);
-        if (nav === 'move-up') {
-          this.moveCursor(-1);
-          return true;
+      if (this.onCopy !== undefined && isPlainSingleCharEvent(event, 'c')) {
+        const idx = this.list.selectedIndex;
+        if (idx !== null && this.entries[idx] !== undefined) {
+          this.onCopy(this.entries[idx]!.name);
         }
-        if (nav === 'move-down') {
-          this.moveCursor(1);
-          return true;
-        }
-        if (nav === 'page-up') {
-          this.moveCursor(-this.viewportHeight);
-          return true;
-        }
-        if (nav === 'page-down') {
-          this.moveCursor(this.viewportHeight);
-          return true;
-        }
-        if (isPlainKey(k, 'home')) {
-          this.cursor = 0;
-          this.clampOffset();
-          return true;
-        }
-        if (isPlainKey(k, 'end')) {
-          this.cursor = this.entries.length - 1;
-          this.clampOffset();
-          return true;
-        }
-        if (isPlainKey(k, 'enter')) {
-          const chosen = this.entries[this.cursor]!.name;
-          this.exit(); // 先收副屏再选定（换装/持久化归装配闭包）
-          this.onSelect(chosen);
-          return true;
-        }
-        // 'c' = 复制在选主题名（56 轮件 3——不退屏面板驻留；onCopy 缺席键
-        // 无效零行为变——注入缺席同律，提示面同步缺席不虚报）
-        if (isPlainKey(k, 'c') && this.onCopy !== undefined) {
-          this.onCopy(this.entries[this.cursor]!.name);
-          return true;
-        }
-      }
-      if (isPlainKey(k, 'escape') || isPlainKey(k, 'q')) {
-        this.exit();
         return true;
       }
     }
-    if (event.kind === 'text') {
-      if (event.text === 'q') {
-        this.exit(); // kitty disambiguate 轨纯键打字走 text 事件
-        return true;
-      }
-      if (this.entries.length > 0) {
-        if (event.text === 'k') {
-          this.moveCursor(-1);
-          return true;
-        }
-        if (event.text === 'j') {
-          this.moveCursor(1);
-          return true;
-        }
-      }
-    }
-    if (event.kind === 'text' && event.text === 'c') {
-      // kitty disambiguate 轨复制腿（'q' 同形坑——纯键打字走 text 事件）；空表/
-      // 缺席零动作（键事件轨同判据，双轨形为一致）
-      if (this.onCopy !== undefined && this.entries.length > 0) {
-        this.onCopy(this.entries[this.cursor]!.name);
-      }
-      return true;
-    }
-    return true; // 未消费键终局吞（模态独占）
-  }
-
-  /** 光标移动（单步环绕/大步夹取——挖掘 35 轮 B6 分立律；移动后光标恒可见） */
-  private moveCursor(delta: number): void {
-    this.cursor = stepCursorWrap(this.cursor, delta, this.entries.length);
-    this.clampOffset();
-  }
-
-  /** 视口夹取：光标行恒在窗内（下溢提窗 / 上溢压窗） */
-  private clampOffset(): void {
-    // 窗高上界：视口长高时 offset 不得深于「尾行恰贴窗底」位（首渲染前击键
-    // 会以陈 viewportHeight=1 夹出过深 offset——render 回写真实窗高后回拉）
-    const maxOffset = Math.max(0, this.entries.length - this.viewportHeight);
-    if (this.offset > maxOffset) this.offset = maxOffset;
-    if (this.cursor < this.offset) this.offset = this.cursor;
-    else if (this.cursor >= this.offset + this.viewportHeight) {
-      this.offset = this.cursor - this.viewportHeight + 1;
-    }
+    return this.list.handleEvent(event);
   }
 
   /** 退出（闭锁——选定与取消单次收口） */
   private exit(): void {
     if (this.exited) return;
     this.exited = true;
-    this.onExit?.();
+    this.onExit();
   }
 }

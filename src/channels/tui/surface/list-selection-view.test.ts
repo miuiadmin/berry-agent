@@ -1172,6 +1172,22 @@ describe('sideContent 并排 / 堆叠（R171）', () => {
     const { lines } = renderView(v, 60);
     expect(lines).toEqual(['› 1. n', '', 'SIDE', 'SIDE']);
   });
+
+  it('宽屏并排含页脚且区域高于列表自然高：页脚落于 contentHeight 之下，不覆写侧栏中段（B8 最小修复锁）', () => {
+    const v = new ListSelectionView({
+      title: 'T',
+      items: [{ name: 'a' }, { name: 'b' }],
+      footerHint: FOOTER,
+      sideContent: side(8),
+      sideContentWidth: 'half',
+      sideContentMinWidth: 44,
+    });
+    // 宽 100、高 10：contentHeight = 9（行 0..8 给侧栏），页脚落行 9——修前 noteRow = rowsBottom = 4 覆写侧栏行 4
+    const { grid } = renderView(v, 100, 10);
+    expect(readRow(grid, 4, 51, 49)).toBe('SIDE');
+    expect(readRow(grid, 7, 51, 49)).toBe('SIDE');
+    expect(readRow(grid, 9, 0, 100)).toContain('enter 选定');
+  });
 });
 
 describe('presentation() / completion() 与 ViewStack 协同（R-b）', () => {

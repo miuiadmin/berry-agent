@@ -2149,8 +2149,9 @@ export class ListSelectionView implements SurfaceView {
       this.sideContent.render(buffer, { row: top, col: sideX, width: f.sideBySide.sideWidth, height: contentHeight });
     }
 
-    // 页脚两位：note（dim 折行）→ hint（两段着色 + 整段让位）
-    let noteRow = y;
+    // 页脚两位：note（dim 折行）→ hint（两段着色 + 整段让位）；宽屏并排态侧栏占 [top, top+contentHeight)，
+    // 页脚起行取 max(y, top + contentHeight) 落于内容区之下，不覆写侧栏中段（对偶 codex footer_area）
+    let noteRow = f.sideBySide !== null && this.sideContent !== undefined ? Math.max(y, top + contentHeight) : y;
     for (const line of f.noteLines) {
       if (noteRow >= region.row + region.height) break;
       buffer.writeText(noteRow, col0, line, DIM_TEXT);

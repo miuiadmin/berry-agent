@@ -1,15 +1,16 @@
 /**
- * /thinking 档位选择副屏件测试（2026-09-17 会话档位切换面批 F1——立项档
- * 测试计划 10 picker 归约）：行集七档 / 当前档 ● 高亮锚 / 选中回调 /
- * 「先收副屏再回调」序（SessionPicker 同序律）/ 退出族（q 双轨 / Esc /
- * Ctrl+C 打断 / Ctrl+D 先收屏再退柄）/ 闭锁单次；矮窗滚动·夹取族（七档
- * 视口 <7 时 end 提窗 / 首渲染前击键 maxOffset 回拉 / pageup·pagedown
- * 翻选——theme-picker 同形锁）。
+ * /thinking 思考档位选择器测试（B8 迁建 `ListSelectionView`——设计稿 §5.4 / §10 B8；
+ * 07 篇 L211 R165/R168 + L322 R167）：
+ * - 行集七档 + `buildThinkingSelectionItems` 单源导出（兼供 `/model` 子层）；
+ * - 无 `◆` 头符、headerGap 1、编号沟槽 `{›|空格} {n}. ` + 数字直达（key/text 双轨）；
+ * - ` (current)` 后缀 + 初始预选当前项 + `SelectedBelowWhenNarrow{24}` 窄屏降级；
+ * - 选定先收层再回调（`onExit` → `onSelect`）、退出族（q 双轨 / Esc / Ctrl+C / Ctrl+D）、
+ *   闭锁单次、滚轮 ±3 行、选中行填充形（truecolor `selectionBg` / 16 档 `inverse`）。
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
-import { ThinkingPicker } from './thinking-picker.js';
+import { buildThinkingSelectionItems, ThinkingPicker } from './thinking-picker.js';
 import type { ThinkingPickerOptions } from './thinking-picker.js';
 import { DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
@@ -45,6 +46,14 @@ function readRow(grid: CellGrid, row: number, width: number): string {
   return out.trimEnd();
 }
 
+/** 渲染整帧并读回所有行 */
+function dumpLines(picker: ThinkingPicker, width = 72, height?: number): { grid: CellGrid; lines: string[] } {
+  const h = height ?? picker.measure(width);
+  const grid = new CellGrid(width, h);
+  picker.render(grid, { row: 0, col: 0, width, height: h });
+  return { grid, lines: Array.from({ length: h }, (_, r) => readRow(grid, r, width)) };
+}
+
 /** 测试用七档条目（与 tui-entry 装配位同构——词序单源 THINKING_LEVELS） */
 const TEST_ENTRIES: readonly { level: string; detail: string }[] = [
   { level: 'off', detail: '关思考' },
@@ -74,181 +83,167 @@ function makePicker(overrides: Partial<ThinkingPickerOptions> = {}) {
   return { picker, onSelect, onExit, onInterrupt, onQuit };
 }
 
-describe('ThinkingPicker 呈现', () => {
-  it('行集恰七档（off..max 序）+ 头行计数 + 底行提示（下一轮对话起生效语义）', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    expect(readRow(grid, 0, width)).toBe('◆ 深度思考 · 7 级');
-    const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-    levels.forEach((level, index) => {
-      expect(readRow(grid, 1 + index, width)).toContain(level);
-    });
-    expect(readRow(grid, grid.rows - 1, width)).toContain('下一轮对话起生效');
-  });
-
-  it('当前档 ● 高亮锚：current 行带 ●，非当前行无 ●；光标 › 首行', () => {
-    const { picker } = makePicker({ current: 'high' });
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    // 光标与当前档分立：光标 › 在首行（off），● 在 high 行（行 5）
-    expect(readRow(grid, 1, width).startsWith('›')).toBe(true);
-    const highRow = readRow(grid, 5, width);
-    expect(highRow).toContain('●');
-    expect(highRow.startsWith('›')).toBe(false);
-    expect(readRow(grid, 1, width)).not.toContain('●');
-  });
-
-  it('current 缺席（boot 缺省未设）= 诚实无 ● 锚', () => {
-    const { picker } = makePicker({ current: undefined });
-    const width = 72;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    for (let row = 1; row <= 7; row++) {
-      expect(readRow(grid, row, width)).not.toContain('●');
-    }
-  });
-
-  it('窄窗右段预算律：说明右段先按预算 … 截断再右对齐——负起列劈毁档名坏形封堵（修前红）', () => {
-    // 词表七档 detail 均窄（不触阈值）——注入长 detail 条目逼出坏形窗：
-    // 窗 20 << detail 宽 50——修前 rightCol 深负起列：CellGrid 吸收负列首段后
-    // 余段从行首覆写，档名 'medium' 全毁
-    const longDetail = '中等推理深度——平衡时延与质量，具体生效随模型能力';
-    const entries = TEST_ENTRIES.map((e) => (e.level === 'medium' ? { ...e, detail: longDetail } : e));
-    const { picker } = makePicker({ entries });
-    const width = 20;
-    const grid = new CellGrid(width, picker.measure(width));
-    picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-    const line = readRow(grid, 4, width); // medium 行（光标在 off、● 在 medium）
-    expect(line.startsWith('  ')).toBe(true); // 非光标行缩进在位（行首不被右段尾覆写）
-    expect(line).toContain('medium'); // 档名存活（左段保留位 ≥ 半窗下限）
-    expect(line).toContain('…'); // 右段按预算 … 收口
-    expect(stringWidth(line)).toBeLessThanOrEqual(width); // 行宽不越窗
+describe('buildThinkingSelectionItems（R167 / 07 篇 L322 单源行集函数）', () => {
+  it('构造七档 SelectionItem、标记 isCurrent 并计算 initialSelectedIndex', () => {
+    const res = buildThinkingSelectionItems(TEST_ENTRIES, 'high');
+    expect(res.items).toHaveLength(7);
+    expect(res.initialSelectedIndex).toBe(4);
+    expect(res.items[4]).toEqual({ name: 'high', description: '高', isCurrent: true });
+    expect(res.items[0]?.isCurrent).toBe(false);
+    // current 缺席或不在列表 → 回落 0 且全无 isCurrent
+    const absent = buildThinkingSelectionItems(TEST_ENTRIES, undefined);
+    expect(absent.initialSelectedIndex).toBe(0);
+    expect(absent.items.every((item) => item.isCurrent === false)).toBe(true);
   });
 });
 
-describe('ThinkingPicker 键面', () => {
-  it('enter 选定：先收副屏（onExit）再回调（onSelect）——序律', () => {
+describe('ThinkingPicker 呈现（B8 迁建 ListSelectionView）', () => {
+  it('行集恰七档（off..max 序）+ 标题副标题 + headerGap 1 + 页脚语义说明（下一轮对话起生效）', () => {
+    const { picker } = makePicker();
+    const { lines } = dumpLines(picker, 72);
+    expect(lines[0]).toBe('深度思考');
+    expect(lines[0]).not.toContain('◆');
+    expect(lines[1]).toBe('7 级');
+    expect(lines[2]).toBe(''); // headerGap = 1
+    const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    levels.forEach((level, index) => {
+      expect(lines[3 + index]).toContain(level);
+    });
+    expect(lines.some((l) => l.includes('下一轮对话起生效'))).toBe(true);
+    expect(lines[lines.length - 1]).toContain('enter 选定');
+  });
+
+  it('当前档 ` (current)` 后缀 + 初始预选 current 行（● 退役，R165）', () => {
+    const { picker } = makePicker({ current: 'high' });
+    const { lines } = dumpLines(picker, 72);
+    expect(lines.some((l) => l.includes('●'))).toBe(false);
+    expect(lines.some((l) => l.startsWith('› 5. high (current)'))).toBe(true);
+    expect(lines.some((l) => l.startsWith('  1. off'))).toBe(true);
+  });
+
+  it('current 缺席（boot 缺省未设）= 诚实无 (current) 锚，光标落首项', () => {
+    const { picker } = makePicker({ current: undefined });
+    const { lines } = dumpLines(picker, 72);
+    expect(lines.some((l) => l.includes('(current)'))).toBe(false);
+    expect(lines.some((l) => l.startsWith('› 1. off'))).toBe(true);
+  });
+
+  it('窄屏 SelectedBelowWhenNarrow{24}：名称不截断、选中项描述落页脚 note 位且行宽不越窗', () => {
+    const longDetail = '中等推理深度——平衡时延与质量，具体生效随模型能力';
+    const entries = TEST_ENTRIES.map((e) => (e.level === 'medium' ? { ...e, detail: longDetail } : e));
+    const { picker } = makePicker({ entries, current: 'medium' });
+    const width = 26;
+    const { lines } = dumpLines(picker, width);
+    expect(lines.some((l) => l.startsWith('› 4. medium (current)'))).toBe(true);
+    expect(lines.some((l) => l.includes('中等推理深度'))).toBe(true);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
+  });
+});
+
+describe('ThinkingPicker 键面与双模式声明', () => {
+  it('presentation() 声明 inline、completion() 随选定/取消翻转', () => {
+    const { picker } = makePicker({ current: 'off' });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.completion()).toBe('active');
+    picker.handleEvent(k('escape'));
+    expect(picker.completion()).toBe('cancelled');
+  });
+
+  it('enter 选定：先收层（onExit）再回调（onSelect）——序律', () => {
     const { picker, onSelect, onExit } = makePicker({ current: 'off' });
     picker.handleEvent(k('down')); // off → minimal
     const order: string[] = [];
     onSelect.mockImplementation(() => order.push('select'));
     onExit.mockImplementation(() => order.push('exit'));
     expect(picker.handleEvent(k('enter'))).toBe(true);
-    expect(order).toEqual(['exit', 'select']); // 先收副屏再回调
+    expect(order).toEqual(['exit', 'select']);
     expect(onSelect).toHaveBeenCalledWith('minimal');
+    expect(picker.completion()).toBe('accepted');
+  });
+
+  it('数字直达 1–7（key 轨 + kitty text 轨双轨——R165）', () => {
+    const { picker, onSelect, onExit } = makePicker({ current: 'high' });
+    picker.handleEvent(k('2'));
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith('minimal');
+
+    const p2 = makePicker({ current: 'high' });
+    p2.picker.handleEvent({ kind: 'text', text: '3' } as InputEvent);
+    expect(p2.onExit).toHaveBeenCalledTimes(1);
+    expect(p2.onSelect).toHaveBeenCalledWith('low');
   });
 
   it('光标移动：down/up + home/end（渲染面 › 位随行）', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const paint = (): CellGrid => {
-      const grid = new CellGrid(width, picker.measure(width));
-      picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-      return grid;
-    };
+    const { picker } = makePicker({ current: 'off' });
+    const selectedLine = (): string => dumpLines(picker, 72).lines.find((l) => l.startsWith('›')) ?? '';
     picker.handleEvent(k('end'));
-    expect(readRow(paint(), 7, width).startsWith('›')).toBe(true); // max 行
+    expect(selectedLine()).toContain('max');
     picker.handleEvent(k('home'));
-    expect(readRow(paint(), 1, width).startsWith('›')).toBe(true); // off 行
+    expect(selectedLine()).toContain('off');
     picker.handleEvent(k('down'));
     picker.handleEvent(k('down'));
-    expect(readRow(paint(), 3, width).startsWith('›')).toBe(true); // low 行
+    expect(selectedLine()).toContain('low');
     picker.handleEvent(k('up'));
-    expect(readRow(paint(), 2, width).startsWith('›')).toBe(true); // minimal 行
+    expect(selectedLine()).toContain('minimal');
   });
 
-  it('光标驱动滚动：矮窗 end 提窗（首行换 + 尾两档入窗）→ home 回锚顶', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const paint = (): CellGrid => {
-      const grid = new CellGrid(width, 4); // 头 + 2 行视口 + 提示（矮窗）
-      picker.render(grid, { row: 0, col: 0, width, height: 4 });
-      return grid;
-    };
-    expect(readRow(paint(), 1, width)).toContain('off'); // 首窗锚顶
-    picker.handleEvent(k('end')); // 光标到尾（max）——提窗
-    const grid2 = paint();
-    expect(readRow(grid2, 1, width)).not.toContain('off'); // 首行换（窗已提，非首条目）
-    expect(readRow(grid2, 1, width)).toContain('xhigh'); // 窗含尾两档之首（倒数第二档）
-    expect(readRow(grid2, 2, width)).toContain('max'); // 尾条目在窗内
-    expect(readRow(grid2, 2, width).startsWith('›')).toBe(true); // 光标随尾条目贴窗底
-    picker.handleEvent(k('home')); // 光标回首——压窗
-    expect(readRow(paint(), 1, width)).toContain('off'); // 回锚顶
+  it('矮窗滚动：首窗出下指示、end 提窗（尾条目入窗）→ home 回锚顶', () => {
+    const { picker } = makePicker({ current: 'off' });
+    // 高 9：标题 2 + 上指示 1 + 行区 3 + 下指示 1 + 页脚 2 = 9，容纳窗口化滚动与指示位
+    const snap = () => dumpLines(picker, 72, 9).lines;
+    const atTop = snap();
+    expect(atTop.some((l) => l.startsWith('› 1. off'))).toBe(true);
+    expect(atTop.some((l) => l.includes('↓') && l.includes('更多'))).toBe(true);
+    picker.handleEvent(k('end'));
+    const atEnd = snap();
+    expect(atEnd.some((l) => l.startsWith('› 7. max'))).toBe(true);
+    expect(atEnd.some((l) => l.includes('1. off'))).toBe(false);
+    picker.handleEvent(k('home'));
+    expect(snap().some((l) => l.startsWith('› 1. off'))).toBe(true);
   });
 
-  it('首渲染前击键的过深视口在 render 回写真实窗高后回拉（maxOffset 上界）', () => {
-    // 补测锁位（实现 095baa1 出生自带 maxOffset 分支——锁此前缺席）：面板打开
-    // 后、首渲染前发 end——此时 viewportHeight 还是构造初值 1，offset 被夹到
-    // cursor 6；首渲染回写真实窗高 2 后应回拉到「尾行恰贴窗底」位（maxOffset
-    // = 7-2 = 5）。若无上界分支：cursor=6 仍在 [6, 6+2) 窗内，offset=6 原样
-    // 保持——首行越界空窗、max 孤行。
-    const { picker } = makePicker();
-    const width = 72;
-    picker.handleEvent(k('end')); // 首渲染前击键（陈窗高夹深位）
-    const grid = new CellGrid(width, 4); // 头 + 2 行视口 + 提示（矮窗）
-    picker.render(grid, { row: 0, col: 0, width, height: 4 });
-    expect(readRow(grid, 1, width)).toContain('xhigh'); // 回拉后首行（offset=5——倒数第二档）
-    expect(readRow(grid, 2, width)).toContain('max'); // 尾条目恰贴窗底
+  it('pagedown/pageup 翻选：光标跳一屏夹取不越界 + 回跳', () => {
+    const { picker } = makePicker({ current: 'off' });
+    const snap = () => dumpLines(picker, 72, 7).lines;
+    snap(); // 确立视口步幅
+    picker.handleEvent(k('pagedown'));
+    const mid = snap().find((l) => l.startsWith('›')) ?? '';
+    expect(mid).not.toContain('off');
+    picker.handleEvent(k('pagedown'));
+    picker.handleEvent(k('pagedown'));
+    picker.handleEvent(k('pagedown'));
+    expect(snap().find((l) => l.startsWith('›'))).toContain('max');
+    picker.handleEvent(k('pageup'));
+    picker.handleEvent(k('pageup'));
+    picker.handleEvent(k('pageup'));
+    picker.handleEvent(k('pageup'));
+    expect(snap().find((l) => l.startsWith('›'))).toContain('off');
   });
 
-  it('pagedown/pageup 翻选：光标跳一屏夹取不越界 + 回跳（渲染面 › 位）', () => {
-    const { picker } = makePicker();
-    const width = 72;
-    const paint = (): CellGrid => {
-      const grid = new CellGrid(width, 4); // 矮窗：2 行视口 = 页幅
-      picker.render(grid, { row: 0, col: 0, width, height: 4 });
-      return grid;
-    };
-    paint(); // 首渲染确立页幅（viewportHeight=2）
-    picker.handleEvent(k('pagedown')); // 跳一屏：off → low（索引 2，光标贴窗底提窗）
-    let g = paint();
-    expect(readRow(g, 2, width).startsWith('›')).toBe(true);
-    expect(readRow(g, 2, width)).toContain('low');
-    picker.handleEvent(k('pagedown')); // → high（索引 4）
-    picker.handleEvent(k('pagedown')); // → max（索引 6）
-    picker.handleEvent(k('pagedown')); // 尾夹取不越界——位不动（仍 max）
-    g = paint();
-    expect(readRow(g, 2, width).startsWith('›')).toBe(true);
-    expect(readRow(g, 2, width)).toContain('max');
-    picker.handleEvent(k('pageup')); // 回跳一屏：max → high（索引 4，提窗回首行）
-    g = paint();
-    expect(readRow(g, 1, width).startsWith('›')).toBe(true);
-    expect(readRow(g, 1, width)).toContain('high');
-    picker.handleEvent(k('pageup')); // → low（索引 2）
-    picker.handleEvent(k('pageup')); // → off（索引 0）
-    picker.handleEvent(k('pageup')); // 首夹取不越界——位不动（仍 off）
-    g = paint();
-    expect(readRow(g, 1, width).startsWith('›')).toBe(true);
-    expect(readRow(g, 1, width)).toContain('off');
-  });
-
-  it('q / Esc 收屏零选定回调（q 双轨——kitty text 事件同收）', () => {
+  it('q / Esc 收层零选定回调（q 双轨——kitty text 事件同收）', () => {
     const a = makePicker();
     expect(a.picker.handleEvent(k('escape'))).toBe(true);
     expect(a.onExit).toHaveBeenCalledTimes(1);
     expect(a.onSelect).not.toHaveBeenCalled();
     const b = makePicker();
     expect(b.picker.handleEvent(k('q'))).toBe(true);
+    expect(b.onExit).toHaveBeenCalledTimes(1);
     const c = makePicker();
     expect(c.picker.handleEvent({ kind: 'text', text: 'q' } as InputEvent)).toBe(true);
     expect(c.onExit).toHaveBeenCalledTimes(1);
     expect(c.onSelect).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+C = 退出选择器不打断（R26 选择器族——退出选择器回原会话、不打断在飞 run（codex resume_picker.rs:1669-1676 Ctrl+C → Exit；修前红锚：onInterrupt 打断且留屏））；Ctrl+D = 先收屏再转退柄', () => {
+  it('Ctrl+C = 退出选择器不打断（R26 选择器族）；Ctrl+D = 先收层再转退柄', () => {
     const { picker, onExit, onInterrupt, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
-    expect(onExit).toHaveBeenCalledTimes(1); // 退出选择器回原会话
-    expect(onInterrupt).not.toHaveBeenCalled(); // 不打断在飞 run
-    expect(onQuit).not.toHaveBeenCalled(); // 不退进程
-    // ctrl+d 腿另起一件（ctrl+c 已闭锁收屏）：先收屏、再转退柄
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onInterrupt).not.toHaveBeenCalled();
+    expect(onQuit).not.toHaveBeenCalled();
     const fresh = makePicker();
     fresh.picker.handleEvent(k('d', { ctrl: true }));
-    expect(fresh.onExit).toHaveBeenCalledTimes(1); // 先收屏
-    expect(fresh.onQuit).toHaveBeenCalledTimes(1); // 再转退柄
+    expect(fresh.onExit).toHaveBeenCalledTimes(1);
+    expect(fresh.onQuit).toHaveBeenCalledTimes(1);
   });
 
   it('闭锁单次：选定后后续键零二次回调', () => {
@@ -266,66 +261,41 @@ describe('ThinkingPicker 键面', () => {
     expect(picker.handleEvent(k('z'))).toBe(true);
   });
 
-  it('滚轮 = 光标 ±3 行（经既有夹取与视口跟随——↑↓ 同路；修前红：wheel 零动作）+ 闭锁后滚轮零动作', () => {
-    const { picker, onSelect } = makePicker();
-    const width = 72;
-    const paint = (): CellGrid => {
-      const grid = new CellGrid(width, 4); // 头 + 2 行视口 + 提示（矮窗）
-      picker.render(grid, { row: 0, col: 0, width, height: 4 });
-      return grid;
-    };
-    expect(readRow(paint(), 1, width)).toContain('off'); // 首窗锚顶
-    picker.handleEvent(wheel('wheel-down')); // 光标 0 → 3（medium——夹取同 ↓×3）
-    const grid = paint();
-    expect(readRow(grid, 1, width)).toContain('low'); // 视口跟随提窗 offset 2——修前零动作红锚
-    expect(readRow(grid, 1, width)).not.toContain('off');
-    expect(readRow(grid, 2, width).startsWith('›')).toBe(true); // 光标行（medium）贴窗底
-    expect(readRow(grid, 2, width)).toContain('medium');
-    picker.handleEvent(wheel('wheel-up')); // 光标 3 → 0——回锚顶
-    expect(readRow(paint(), 1, width)).toContain('off');
-    expect(onSelect).not.toHaveBeenCalled(); // 滚轮只挪光标不选定
-    // 闭锁后滚轮照吞零动作（残轮防御位同键面）
+  it('滚轮 = 光标 ±3 行夹取不环绕 + 闭锁后滚轮零动作', () => {
+    const { picker, onSelect } = makePicker({ current: 'off' });
+    const selected = (): string => dumpLines(picker, 72).lines.find((l) => l.startsWith('›')) ?? '';
+    expect(selected()).toContain('off');
+    picker.handleEvent(wheel('wheel-down')); // 0 → 3 (medium)
+    expect(selected()).toContain('medium');
+    picker.handleEvent(wheel('wheel-up')); // 3 → 0 (off)
+    expect(selected()).toContain('off');
+    expect(onSelect).not.toHaveBeenCalled();
     picker.handleEvent(k('q'));
     expect(picker.handleEvent(wheel('wheel-down'))).toBe(true);
     expect(onSelect).not.toHaveBeenCalled();
   });
 });
 
-/** 渲染一帧（按面板量高满高——选中形组夹具） */
-function paintSelectionFrame(
-  picker: {
-    measure(width: number): number;
-    render(buffer: CellGrid, region: { row: number; col: number; width: number; height: number }): void;
-  },
-  width = 72,
-): CellGrid {
-  const grid = new CellGrid(width, picker.measure(width));
-  picker.render(grid, { row: 0, col: 0, width, height: grid.rows });
-  return grid;
-}
-
-describe('选中形（TUI 对标 Codex 批 R29/spec-14——› 保符 + 填充形）', () => {
-  /** truecolor 主题（探测在场 → selectionBg 动态取色腿产出） */
+describe('选中形（TUI 对标 Codex 批 R29/spec-14 + Panel 面——› 保符 + 整行 bg 填充）', () => {
   const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
 
-  it('在选行：`› ` 保符 + 整行 bg 填充到右缘 + fg 可读色 + bold；未选中行无 bg；16 档回退 inverse', () => {
-    const grid = paintSelectionFrame(makePicker({ theme: tc }).picker);
-    // 在选行（行 1）：首格 `›`；整行每格 bg = 填充（含右缘尾垫格——截断行亦补齐）、
-    // fg = 深藏青可读色（非 accent）、bold、无 inverse（修前红：fg accent 无 bg）
-    expect(grid.getCell(1, 0)?.grapheme).toBe('›');
-    for (let c = 0; c < 72; c++) expect(grid.getCell(1, c)?.style?.bg).toBe(tc.selectionBg);
-    expect(grid.getCell(1, 0)?.style?.fg).toBe('#00002e');
-    expect(grid.getCell(1, 0)?.style?.bold).toBe(true);
-    expect(grid.getCell(1, 0)?.style?.inverse).toBeUndefined();
-    // 未选中行（行 2）：两空格缩进、无 bg、无 inverse
-    expect(grid.getCell(2, 0)?.grapheme).toBe(' ');
-    expect(grid.getCell(2, 0)?.style?.bg).toBeUndefined();
-    expect(grid.getCell(2, 0)?.style?.inverse).toBeUndefined();
-    // 缺省 16 档主题：在选行回退 inverse + bold 整行（修前红：无 inverse）
-    const grid16 = paintSelectionFrame(makePicker({ theme: DEFAULT_THEME }).picker);
-    expect(grid16.getCell(1, 0)?.grapheme).toBe('›');
-    expect(grid16.getCell(1, 0)?.style?.inverse).toBe(true);
-    expect(grid16.getCell(1, 0)?.style?.bold).toBe(true);
-    expect(grid16.getCell(1, 71)?.style?.inverse).toBe(true);
+  it('在选行：`› ` 保符 + 整行 bg 填充 + fg 可读色 + bold；16 档回退 inverse', () => {
+    // truecolor 携 userMessageBg → Panel surface inset(上1/左2/右2)，内容列 [2, 70)
+    const { grid, lines } = dumpLines(makePicker({ theme: tc, current: 'off' }).picker, 72);
+    const activeRow = lines.findIndex((l) => l.trimStart().startsWith('› 1. off'));
+    expect(activeRow).toBeGreaterThan(0);
+    expect(grid.getCell(activeRow, 2)?.grapheme).toBe('›');
+    for (let c = 2; c < 70; c++) expect(grid.getCell(activeRow, c)?.style?.bg).toBe(tc.selectionBg);
+    expect(grid.getCell(activeRow, 2)?.style?.fg).toBe('#00002e');
+    expect(grid.getCell(activeRow, 2)?.style?.bold).toBe(true);
+    expect(grid.getCell(activeRow, 2)?.style?.inverse).toBeUndefined();
+    // 16 档缺省主题：回退 inverse + bold 整行（无 userMessageBg → inset 0）
+    const { grid: grid16, lines: lines16 } = dumpLines(makePicker({ theme: DEFAULT_THEME, current: 'off' }).picker, 72);
+    const row16 = lines16.findIndex((l) => l.startsWith('› 1. off'));
+    expect(row16).toBeGreaterThan(0);
+    expect(grid16.getCell(row16, 0)?.grapheme).toBe('›');
+    expect(grid16.getCell(row16, 0)?.style?.inverse).toBe(true);
+    expect(grid16.getCell(row16, 0)?.style?.bold).toBe(true);
+    expect(grid16.getCell(row16, 71)?.style?.inverse).toBe(true);
   });
 });

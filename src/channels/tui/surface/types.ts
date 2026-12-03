@@ -61,8 +61,6 @@ export interface SurfaceOptions {
   readonly maxHeight: number | null;
   /** 状态行是否分立为独立两行形（裁定 3：两模式恒 false，V-4 三行栈两模式共享） */
   readonly separateStatusLine: false;
-  /** Centered 对话框在场时，背景面降档标记（可选，默认 false） */
-  readonly isDialogBackdrop?: boolean;
   /** owned 下弹层 `overlay` 可覆画的顶行下界（可选，防覆画越过转录区顶） */
   readonly overlayTop?: number;
   /** 编辑器失焦降档标记（可选，默认 false） */

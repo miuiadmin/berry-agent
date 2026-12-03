@@ -968,7 +968,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       return writeHostSettings(runtime.dataDir, { defaultModel: spec });
     };
 
-    const selectModel = (spec: string): void => {
+    const applySessionModel = (spec: string, persistDefault: boolean): void => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
       if (driver === undefined) {
@@ -980,26 +980,75 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 即数组尾推，length-1 尾锚单源）
       backend.appendModelChangeLine({ seq: driver.session.events().length - 1, model: spec });
       backend.setFooterModel(spec);
-      // 写径两位之一（2026-11-09 持久化批——用户显式选定即记缺省）：notify
-      // 附落键回执——已记点名、拒写指路、dataDir 缺席静默（三态单句不叠报）。
-      // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
-      const persist = persistDefaultModel(spec);
-      const suffix =
-        persist === 'written' ? '，已记为默认' : persist === 'rejected' ? '；默认未记——settings.json 写入失败' : '';
-      backend.notify(`模型已切换：${spec}（下一轮对话起生效${suffix}）`, { level: 'info' });
+      let detail: string;
+      if (!persistDefault) {
+        // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings 第八键
+        detail = '仅本会话，下一轮起生效';
+      } else {
+        // 写径两位之一（2026-11-09 持久化批——用户显式选定即记缺省）：notify
+        // 附落键回执——已记点名、拒写指路、dataDir 缺席静默（三态单句不叠报）。
+        // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
+        const persist = persistDefaultModel(spec);
+        const suffix =
+          persist === 'written' ? '，已记为默认' : persist === 'rejected' ? '；默认未记——settings.json 写入失败' : '';
+        detail = `下一轮对话起生效${suffix}`;
+      }
+      backend.notify(`模型已切换：${spec}（${detail}）`, { level: 'info' });
     };
+    const selectModel = (spec: string): void => applySessionModel(spec, true);
+    const selectModelSessionOnly = (spec: string): void => applySessionModel(spec, false);
     // 已配置渠道模型清单单源（2026-10-16 ux-4 翻档落码——凭证就绪过滤宇宙）：
     // 判据 = modelCredentialStatus === 'ready'（向导 credentialReadyOf 同锚——
     // env 键 ∨ 绑定行现算，自定义渠道天然走绑定行）；/model 面板、ctrl+p 循环、
     // /status 计数三处一句闭环同源（修前三处独立全列展开）。过滤快照档——开
     // 面板/击键时现取，不加凭证变更事件（07 ux-4 明裁：向导录完 key 不重开
     // 面板不见新条目属预期——向导收尾回执指路既有）。
-    const configuredModelEntries = (): { spec: string; provider: string; model: string }[] => {
-      const entries: { spec: string; provider: string; model: string }[] = [];
+    const formatModelDescription = (
+      model: { readonly contextWindow?: number; readonly reasoning?: boolean; readonly baseUrl?: string },
+      customChannel: boolean,
+    ): string | undefined => {
+      const parts: string[] = [];
+      if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
+        const cw = model.contextWindow;
+        parts.push(
+          cw >= 1_000_000
+            ? `${Math.round(cw / 100_000) / 10}M 上下文`
+            : cw >= 1_000
+              ? `${Math.round(cw / 1_000)}K 上下文`
+              : `${cw} 上下文`,
+        );
+      }
+      if (model.reasoning === true) parts.push('支持思考');
+      if (customChannel && typeof model.baseUrl === 'string' && model.baseUrl.length > 0) {
+        try {
+          parts.push(new URL(model.baseUrl).host);
+        } catch {
+          parts.push(model.baseUrl);
+        }
+      }
+      return parts.length > 0 ? parts.join(' · ') : undefined;
+    };
+    const configuredModelEntries = (): {
+      spec: string;
+      provider: string;
+      model: string;
+      description?: string;
+    }[] => {
+      const entries: { spec: string; provider: string; model: string; description?: string }[] = [];
+      const customChannelIds = new Set(
+        Object.keys(runtime.dataDir !== null ? (readHostSettings(runtime.dataDir).settings.customProviders ?? {}) : {}),
+      );
       for (const provider of stack.llmRuntime.models.getProviders()) {
         if (stack.modelCredentialStatus(provider.id) !== 'ready') continue;
+        const isCustom = customChannelIds.has(provider.id);
         for (const model of provider.getModels()) {
-          entries.push({ spec: `${provider.id}/${model.id}`, provider: provider.id, model: model.id });
+          const description = formatModelDescription(model, isCustom);
+          entries.push({
+            spec: `${provider.id}/${model.id}`,
+            provider: provider.id,
+            model: model.id,
+            ...(description !== undefined ? { description } : {}),
+          });
         }
       }
       return entries;
@@ -1022,7 +1071,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           model: current.slice(slash + 1),
         });
       }
-      if (!backend.openModelPicker(entries, current, selectModel, '仅显示已配置渠道的模型——/setup 添加渠道')) {
+      if (
+        !backend.openModelPicker(
+          entries,
+          current,
+          selectModel,
+          '仅显示已配置渠道的模型——/setup 添加渠道',
+          selectModelSessionOnly,
+        )
+      ) {
         backend.notify(panelBusyNotice('模型页'), { level: 'warn' });
       }
     };
@@ -1031,11 +1088,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 条目 = 内置三档在前 + themes/ 目录清单字典序（装配拼接律——面板原样
       // 呈现）；自定义条目现探坏文件标 ⚠（静默探测——选定路的 warn 呈报另在
       // selectTheme）。当前档 = backend 活值（选定即时更新——观测位单源）。
+      // B8：自定义条目显式 `isCustom: true`（R172「 (自定义)」后缀判据）；
+      // themesDir 展示路径注入面板副标题（宽屏档「自定义主题文件可放入 <目录>」）。
       const dataDir = runtime.dataDir;
       const entries = [
-        { name: 'auto', detail: '跟随终端明暗（自动检测）', broken: false },
-        { name: 'dark', detail: '内置暗色', broken: false },
-        { name: 'light', detail: '内置亮色', broken: false },
+        { name: 'auto', detail: '跟随终端明暗（自动检测）', broken: false, isCustom: false },
+        { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+        { name: 'light', detail: '内置亮色', broken: false, isCustom: false },
         ...(dataDir !== null
           ? listCustomThemeNames(dataDir).map((name) => {
               // 坏检查与色样共用一次加载（overlay 注入面板——swatchOf 现算腿）
@@ -1044,12 +1103,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
                 name,
                 detail: '自定义（themes/<名>.json）',
                 broken: overlay === null,
+                isCustom: true,
                 ...(overlay !== null ? { overlay } : {}),
               };
             })
           : []),
       ];
-      if (!backend.openThemes(entries, backend.themeChoice, selectTheme)) {
+      const themesDir = dataDir !== null ? `${homeRelativePath(dataDir, homedir())}/themes/` : undefined;
+      if (!backend.openThemes(entries, backend.themeChoice, selectTheme, themesDir)) {
         backend.notify(panelBusyNotice('主题页'), { level: 'warn' });
       }
     };
@@ -1583,14 +1644,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             title: '模型配置',
             lines: [
               '/setup 向导：选渠道（官方/自定义网关）→ 录 API key（明文）→ 立即生效',
-              '换模型：输入 /model 打开选择器（打字过滤，ctrl+p 快速切换）；更多方式见 docs/usage.md「模型配置」',
+              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索，ctrl+p 快速切换）；更多方式见 docs/usage.md「模型配置」',
             ],
           },
           {
             title: '核心命令',
             lines: [
               '/sessions 切会话 · /new 新建会话 · /usage 会话用量',
-              '/status 状态汇总 · /model 切模型 · /themes 主题 · /marketplace 插件市场',
+              '/status 状态汇总 · /model 切模型 · /theme 主题 · /marketplace 插件市场',
               '/update 检查更新 · /exit 退出（效果同 Ctrl+D）',
             ],
           },
@@ -1918,7 +1979,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const DISPATCH_ON_TAB_COMMANDS: ReadonlySet<string> = new Set(['skills']);
 
     // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：
-    // TUI 本地拦截族 false 组 = /themes（Theme）/ /vim（Vim）/ /update（无 Codex
+    // TUI 本地拦截族 false 组 = /theme（Theme，原 /themes 主名——R172）/ /vim（Vim）/ /update（无 Codex
     // 对位、主控裁取 false——安全面：在飞 run 期自更新避开）/ /delete（Delete）；
     // /new 属切焦类例外维持可用——多会话「切焦不打断——in-flight run 跨切焦
     // 继续」成文语义优先，记有意偏离）；其余缺省 true。
@@ -1971,7 +2032,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       { name: 'status', description: '状态汇总页（版本/模型/会话/环境变量）', run: () => openStatusPanel() },
       {
         name: 'model',
-        description: '模型选择页（↑↓ 选定/打字过滤——下一轮对话起生效；ctrl+p 快速循环）',
+        description: '模型选择页（数字直达 / ↑↓ 选定记为默认 · s 仅本会话 · / 按需搜索——下一轮对话起生效）',
         run: () => openModelPanel(),
       },
       {
@@ -1982,8 +2043,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       { name: 'debug', description: '调试信息页（日志尾快照/生效配置/插件清单）', run: () => openDebugPanel() },
       { name: 'skills', description: '技能清单页（enter 填入输入框）', run: () => openSkillsPanel() },
       {
-        name: 'themes',
-        description: '选定主题（立即生效并保存）',
+        // B8（07 L295 R172 批注）：主名改 `/theme`（Codex 对位），`/themes` 降为隐藏别名
+        // （R39 `/sandbox` 同律——键入即生效、不进补全与 /help）；任务门 false 维持
+        name: 'theme',
+        description: '选择主题（打字即筛；宽屏右侧 / 窄屏下方即时预览代码 diff 与角色样例——enter 选定立即生效并保存）',
+        aliases: ['themes'],
         run: () => openThemesPanel(),
         availableDuringTask: false,
       },

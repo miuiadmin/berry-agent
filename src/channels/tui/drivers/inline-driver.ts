@@ -67,8 +67,8 @@ const DRAIN_IDLE_MS = 50;
  * inline 驱动的 `SurfaceOptions` 折算（设计稿 §6.2 降级表——inline 把全屏才有的旋钮折算为
  * 常量）：`ownsScreen` false、`popupPlacement` 恒 `'above-composer'`、`mouseReachable` false、
  * `maxHeight` 恒 `null`（无显式帽，仅受固定区牺牲梯钳制）、`separateStatusLine` false；
- * 转录交互态恒 `null`（驱动自带 `transcriptInteraction`）。可选声明位（`isDialogBackdrop` /
- * `overlayTop` / `composerGap` / `unfocused`）按编排层传入直通。
+ * 转录交互态恒 `null`（驱动自带 `transcriptInteraction`）。可选声明位（`overlayTop` /
+ * `composerGap` / `unfocused`）按编排层传入直通。
  */
 export function inlineSurfaceOptions(partial?: Partial<SurfaceOptions>): SurfaceOptions {
   return {
@@ -77,7 +77,6 @@ export function inlineSurfaceOptions(partial?: Partial<SurfaceOptions>): Surface
     mouseReachable: false,
     maxHeight: null,
     separateStatusLine: false,
-    isDialogBackdrop: partial?.isDialogBackdrop,
     overlayTop: partial?.overlayTop,
     unfocused: partial?.unfocused,
     composerGap: partial?.composerGap,

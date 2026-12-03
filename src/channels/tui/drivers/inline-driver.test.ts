@@ -505,14 +505,15 @@ describe('InlineDriver.inlineSurfaceOptions（设计稿 §6.2 inline 降级表�
       mouseReachable: false,
       maxHeight: null,
       separateStatusLine: false,
-      isDialogBackdrop: undefined,
       overlayTop: undefined,
       unfocused: undefined,
       composerGap: undefined,
     });
-    expect(
-      inlineSurfaceOptions({ isDialogBackdrop: true, overlayTop: 3, unfocused: true, composerGap: true }),
-    ).toMatchObject({ isDialogBackdrop: true, overlayTop: 3, unfocused: true, composerGap: true });
+    expect(inlineSurfaceOptions({ overlayTop: 3, unfocused: true, composerGap: true })).toMatchObject({
+      overlayTop: 3,
+      unfocused: true,
+      composerGap: true,
+    });
     // 必选位不被编排层入参改写（inline 折算恒定——逐字节等价的构造保证）
     expect(inlineSurfaceOptions({ ownsScreen: true, popupPlacement: 'overlay', maxHeight: 8 })).toMatchObject({
       ownsScreen: false,
