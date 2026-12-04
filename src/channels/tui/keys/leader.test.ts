@@ -3,7 +3,7 @@
  * 2026-12-03 Wave 8 R09 ① 翻档为通用和弦匹配器）。
  *
  * 覆盖：arm 入态（门聚合）/ 六分支字母命中（text 主路 + ime 提交 + key 防御位
- * 三路同语义）/ 窗内窗外惰性判 / 非匹配解除透传（吞零键）/ 带修饰不认 / 大小写
+ * 三路同语义）/ leader 持久待续与普通和弦窗内窗外惰性判 / 非匹配解除透传（吞零键）/ 带修饰不认 / 大小写
  * 不敏感 / leader 与普通和弦两窗 / release·mouse·ime 预编辑透明 / escape 取消 vs
  * 忙态让路 / 合并游程余字素不丢（jump 待靶态同律）/ 前缀可配（和弦表随 leader 重
  * 铸）。和弦表取自注册表真源（`Keymap.chords`）——本件零字母表。
@@ -14,7 +14,7 @@ import type { InputEvent } from '../../engine/index.js';
 import { Keymap, type ChordTable } from './registry.js';
 import {
   CHORD_WINDOW_MS,
-  LEADER_WINDOW_MS,
+  PERSISTENT_WINDOW_MS,
   chordWindowMs,
   leaderBranchOfAction,
   leaderIntentToChordOutcome,
@@ -50,9 +50,9 @@ const openGates: LeaderGates = { armGatesOpen: true, branchGatesOpen: true, busy
 /** 缺省册和弦表（leader ctrl+x——b/c/m/h/t/o 六分支） */
 const TABLE: ChordTable = new Keymap().chords;
 
-/** 装排态构造（t0 时刻 arm ctrl+x——窗 [t0, t0+LEADER_WINDOW_MS]） */
+/** 装排态构造（t0 时刻 arm——leader 前缀取持久哨兵〔R09 ①：无定时退场〕；非 leader 前缀取 1 秒窗） */
 const armedAt = (t0: number, prefix = 'ctrl+x'): LeaderState => ({
-  armedUntilMs: t0 + LEADER_WINDOW_MS,
+  armedUntilMs: prefix === 'ctrl+x' ? PERSISTENT_WINDOW_MS : t0 + CHORD_WINDOW_MS,
   armedPrefix: prefix,
 });
 
@@ -186,21 +186,36 @@ describe('leader 分支（b/c/m/h 保留 + R154 增 t/o——完成键查和弦�
 });
 
 describe('leader 窗判（惰性到期——无自愈定时器位）与两窗分立', () => {
-  it('窗界含端点（nowMs == armedUntilMs 仍在窗内）、窗外首事件解除', () => {
-    expect(resolveLeaderIntent(armedAt(1000), t('b'), 1000 + LEADER_WINDOW_MS, openGates, TABLE)).toEqual({
+  it('leader 前缀持久待续（R09 ①——07 篇 L253「持久待续至完成或取消」；修前红：2 秒窗后解除）：久候任意时长仍在窗内', () => {
+    expect(resolveLeaderIntent(armedAt(1000), t('b'), 1000 + 3_600_000, openGates, TABLE)).toEqual({
       kind: 'followup',
       actionId: 'global.jobs',
       rest: '',
     });
-    expect(resolveLeaderIntent(armedAt(1000), t('b'), 1000 + LEADER_WINDOW_MS + 1, openGates, TABLE)).toEqual({
+    // 待续中 Esc 恒取消（R159 ④）——持久待续的退场路之一
+    expect(resolveLeaderIntent(armedAt(1000), k('escape'), 1000 + 3_600_000, openGates, TABLE)).toEqual({
+      kind: 'cancel',
+    });
+  });
+
+  it('普通和弦窗界含端点（nowMs == armedUntilMs 仍在窗内）、窗外首事件解除', () => {
+    const ordinary = new Keymap({ 'thinking.toggle': 'ctrl+q t' }).chords;
+    const armed: LeaderState = { armedUntilMs: 1000 + CHORD_WINDOW_MS, armedPrefix: 'ctrl+q' };
+    expect(resolveLeaderIntent(armed, t('t'), 1000 + CHORD_WINDOW_MS, openGates, ordinary)).toEqual({
+      kind: 'followup',
+      actionId: 'thinking.toggle',
+      rest: '',
+    });
+    expect(resolveLeaderIntent(armed, t('t'), 1000 + CHORD_WINDOW_MS + 1, openGates, ordinary)).toEqual({
       kind: 'disarm',
     });
   });
 
-  it('窗定值：leader 前缀 2000（2 秒序窗定值锁）、普通和弦 1000（codex 普通过期）、不在册前缀按普通和弦', () => {
-    expect(LEADER_WINDOW_MS).toBe(2000);
+  it('窗定值：leader 前缀持久哨兵（无定时退场——修前红：2 秒定值）、普通和弦 1000（codex 普通过期）、不在册前缀按普通和弦', () => {
+    expect(PERSISTENT_WINDOW_MS).toBe(Number.POSITIVE_INFINITY);
     expect(CHORD_WINDOW_MS).toBe(1000);
-    expect(chordWindowMs('ctrl+x', TABLE)).toBe(2000);
+    expect(chordWindowMs('ctrl+x', TABLE)).toBe(PERSISTENT_WINDOW_MS);
+    expect(Number.isFinite(chordWindowMs('ctrl+x', TABLE))).toBe(false);
     const ordinary = new Keymap({ 'thinking.toggle': 'ctrl+q t' }).chords;
     expect(chordWindowMs('ctrl+q', ordinary)).toBe(1000);
     expect(chordWindowMs('f9', TABLE)).toBe(1000);
@@ -310,6 +325,6 @@ describe('leader 前缀可配（R09 ②——和弦表随 global.leader 重铸�
       actionId: 'thinking.toggle',
       rest: '',
     });
-    expect(chordWindowMs('f9', table)).toBe(2000);
+    expect(chordWindowMs('f9', table)).toBe(PERSISTENT_WINDOW_MS); // 改配后的 leader 前缀同为持久待续（无定时退场）
   });
 });

@@ -1146,8 +1146,8 @@ const FOOTER_HINT_BUSY_TEXT =
   '回复中——输入仍可用：Enter 追加 / Tab 排队 / Alt+↑ 弹回';
 /**
  * footer 教学提示待续态文案（B4——2026-10-05 ZCode TUI 对标批 07 §4.1 定形
- * 注）：leader 前缀键入待续态期间示分支菜单（待续提示随窗定时退场——不搬 ZCode
- * 提示滞留 wart）。Wave 8 R09 ①/R154 翻档：前缀键名与分支字母取注册表和弦表单源
+ * 注）：leader 前缀键入待续态期间示分支菜单（leader 持久待续——07 篇 L253 R09 ①：至完成 /
+ * Esc 取消 / 非匹配键解除才退场，无定时退场；原「随窗定时退场」随 R09 ① 翻档退席）。Wave 8 R09 ①/R154 翻档：前缀键名与分支字母取注册表和弦表单源
  * （`<前缀显示名> 已按 · <完成键> <短词> …`）——leader 可配、分支增删（t 思考 /
  * o 工具卡）与用户改键后提示自动随动；短词表是 UI 文案面（动作语义真源在册）。
  */
@@ -1877,15 +1877,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * leader 待续窗到期锚（B4——2026-10-05 ZCode TUI 对标批）：null = 未待续；
    * 窗判恒惰性（nowMs <= armedUntilMs）无自愈定时器位，陈锚不碍事（下次
-   * arm 覆写；解除/stop/挂起随手清——stop/suspend 全收面）。
+   * arm 覆写；解除/stop/挂起随手清——stop/suspend 全收面）。leader 前缀武装时取
+   * 持久哨兵 `PERSISTENT_WINDOW_MS`（R09 ①——07 篇 L253：无定时退场；普通和弦取
+   * 装排时刻 + 1 秒）。
    */
   private leaderArmedUntilMs: number | null = null;
   /** 已武装的和弦前缀键（R09 ①——完成键按此前缀查表；null = 未待续；与 leaderArmedUntilMs 同刻置清） */
   private leaderArmedPrefix: string | null = null;
   /**
-   * 待续提示退场定时器柄（B4）：窗到点重建 footer 收提示（armEscapeWindow
-   * 自愈形——不搬 ZCode 提示滞留 wart）。同步直出档（schedule 无注入）无
-   * 定时器——提示位由后续 syncFooterHint 对账收敛（lone-ESC 先例同律）。
+   * 待续提示退场定时器柄（B4）：**仅普通和弦 1 秒窗装**——窗到点重建 footer 收提示
+   * （armEscapeWindow 自愈形——不搬 ZCode 提示滞留 wart）；leader 前缀持久待续不装
+   * （R09 ①——恒 null）。同步直出档（schedule 无注入）无定时器——提示位由后续
+   * syncFooterHint 对账收敛（lone-ESC 先例同律）。
    */
   private leaderHintHandle: unknown = null;
   /**
@@ -5837,7 +5840,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     this.clearedDraftStagedImages = null;
     this.clearedDraftText = null;
-    this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的 2s 窗跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
+    this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的待续位跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
     // 换稿帧（R37）：编辑器清空给应答——守卫位置起，清稿暂存图单槽对账让位
     this.askDraftSwap = true;
     // R64：应答窗期关闭 bashMode 吸收（应答是普通文本——`!` 开头应答是应答非命令）
@@ -6329,19 +6332,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * leader 待续窗装排（B4）：锚 + 提示位翻待续态 + 窗到点退场定时器
-   * （armEscapeWindow 自愈形——不搬 ZCode 提示滞留 wart）。重按重排（旧
-   * 提示定时器先收再装，无重叠定时器）。同步直出档
-   * （schedule 无注入）无定时器——提示位由后续 syncFooterHint 对账收敛。
-   * Wave 8 R09 ①：窗时长按前缀分立（leader 前缀 = LEADER_WINDOW_MS、普通和弦 =
-   * CHORD_WINDOW_MS），已武装前缀随锚记入 leaderArmedPrefix。
+   * leader 待续窗装排（B4）：锚 + 提示位翻待续态。Wave 8 R09 ①：窗时长按前缀分立——
+   * **leader 前缀持久待续**（07 篇 L253「leader 前缀持久待续至完成或取消」；2026-12-04 随
+   * 屏幕模型 B9 翻档：原 2 秒窗与窗到点退场定时器退役——锚取持久哨兵 `PERSISTENT_WINDOW_MS`、
+   * 不装定时器，完成 / Esc 取消 / 非匹配键解除才收）；普通和弦 = `CHORD_WINDOW_MS`（1 秒）
+   * 仍装窗到点退场定时器（armEscapeWindow 自愈形——不搬 ZCode 提示滞留 wart；重按重排——
+   * 旧提示定时器先收再装，无重叠定时器；同步直出档无定时器——提示位由后续 syncFooterHint
+   * 对账收敛）。已武装前缀随锚记入 leaderArmedPrefix。
    */
   private armLeaderWindow(prefix: string): void {
     const windowMs = chordWindowMs(prefix, this.chordTable);
+    const persistent = !Number.isFinite(windowMs); // leader 前缀持久哨兵
     this.leaderArmedPrefix = prefix;
-    this.leaderArmedUntilMs = this.now() + windowMs;
+    this.leaderArmedUntilMs = persistent ? windowMs : this.now() + windowMs;
     this.syncFooterHint(); // 提示位升待续态（缓存守——翻转才重建）
-    if (this.scheduleFn === null) return;
+    if (persistent || this.scheduleFn === null) return;
     if (this.leaderHintHandle !== null) this.cancelFn(this.leaderHintHandle);
     // 窗界口径（冷读甲 g）：本定时器**到点即收**（now == armedUntilMs 恰点清锚，且帧内
     // 定时器先于输入处理）——resolveLeaderIntent 纯函数则是含端点判（nowMs <=

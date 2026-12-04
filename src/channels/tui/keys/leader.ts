@@ -10,14 +10,15 @@
  * app-sidebar-shortcut.ts 的 leader 态机（惰性窗判无自愈定时器、非匹配任意键
  * 解除 + 透传、重按续窗经解除 + 重装两跳达成；分支字母大小写同认——legacy 轨
  * 大小写即 shift 载体，shift 形完成键回落裸字母）；其「提示无定时退场」
- * 滞留 wart 不搬（待续提示随窗定时退场归 backend 装排——armLeaderWindow 形）。
+ * 滞留 wart 不搬（待续退场 = 完成键 / Esc 取消 / 非匹配键解除——leader 前缀持久待续无定时退场；普通和弦 1 秒窗归 backend 装排——armLeaderWindow 形）。
  * 上游此面零测试——本仓测试面自建（leader.test.ts 纯锁 + backend 组合锁双面）。
  *
  * R09 ① 和弦文法入注册表（2026-12-03）：本件不再持字母表——分支与完成键全由
  * `ChordTable` 给出（同源不双写）；leader 前缀与普通和弦共用同一待续位，仅
- * 待续窗分立：leader 前缀 = LEADER_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS（codex
- * tui/src/keymap/chords.rs:6-7「普通和弦 1 秒过期」；leader 持久待续归 R71 ②
- * 和弦 HUD 批，本批维持 2 秒窗）。
+ * 待续窗分立：leader 前缀 = 持久待续（无定时退场——07 篇 L253「leader 前缀持久
+ * 待续至完成或取消」；2026-12-04 随屏幕模型 B9 翻档，原 2 秒窗 `LEADER_WINDOW_MS`
+ * 退役）、普通和弦 = CHORD_WINDOW_MS（codex tui/src/keymap/chords.rs:6-7「普通
+ * 和弦 1 秒过期」）。
  *
  * 分诊意图两调用位（backend routeEvent）：
  *   - 头部（层⓪）：armed 态对每输入事件先判——followup / cancel / disarm
@@ -50,10 +51,12 @@ export function leaderBranchOfAction(actionId: string): LeaderBranch | null {
 }
 
 /**
- * leader 待续窗时长（ms）。2 秒序窗定值——原 ctrl+d 双击窗共源位（QUIT_CONFIRM_
- * WINDOW_MS 引此）已随死面收口退役（2026-10-06），本值独立存续。
+ * 持久待续哨兵：leader 前缀无定时退场（07 篇 L253 R09 ①——「leader 前缀持久待续至完成或
+ * 取消」；2026-12-04 随屏幕模型 B9 翻档，原 2 秒窗 `LEADER_WINDOW_MS` 退役——用户可感差异：
+ * 按 leader 前缀键后不再 2 秒自动退场）。`armedUntilMs` 取本值即惰性窗判恒在窗内
+ * （`nowMs <= Infinity`），待续至完成键命中 / Esc 取消 / 非匹配键解除；调用位不装退场定时器。
  */
-export const LEADER_WINDOW_MS = 2000;
+export const PERSISTENT_WINDOW_MS = Number.POSITIVE_INFINITY;
 
 /** 普通和弦待续窗时长（ms——codex KEY_CHORD_TIMEOUT 1 秒：非 leader 前缀的两段和弦过期即解除透传） */
 export const CHORD_WINDOW_MS = 1000;
@@ -64,13 +67,14 @@ export const CHORD_WINDOW_MS = 1000;
  * 的前缀键（完成键按该前缀查表；null = 未待续）。
  */
 export interface LeaderState {
+  /** 到期锚：普通和弦 = 装排时刻 + 窗时长；leader 前缀 = 持久哨兵 `PERSISTENT_WINDOW_MS`；null = 未待续 */
   readonly armedUntilMs: number | null;
   readonly armedPrefix?: string | null;
 }
 
-/** 前缀键的待续窗时长（leader 前缀 = LEADER_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS；不在册前缀按普通和弦） */
+/** 前缀键的待续窗时长（leader 前缀 = 持久哨兵 PERSISTENT_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS；不在册前缀按普通和弦） */
 export function chordWindowMs(prefix: string, table: ChordTable): number {
-  return table.prefixes.get(prefix) === true ? LEADER_WINDOW_MS : CHORD_WINDOW_MS;
+  return table.prefixes.get(prefix) === true ? PERSISTENT_WINDOW_MS : CHORD_WINDOW_MS;
 }
 
 /**

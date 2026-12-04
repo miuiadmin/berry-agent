@@ -1569,7 +1569,7 @@ export class Keymap {
 
   /**
    * 和弦表（R09 ①——路由 chord 小层消费；rebind 后按新键集重铸）。前缀位标 leader
-   * 与否决定待续窗（leader 前缀 = LEADER_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS）。
+   * 与否决定待续窗（leader 前缀 = 持久哨兵 PERSISTENT_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS）。
    */
   get chords(): ChordTable {
     if (this.chordTableCache !== null) return this.chordTableCache;

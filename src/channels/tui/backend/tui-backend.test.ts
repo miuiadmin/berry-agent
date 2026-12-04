@@ -38,7 +38,7 @@ import {
   type TuiLocalCommand,
 } from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
-import { CHORD_WINDOW_MS, LEADER_WINDOW_MS } from '../keys/leader.js';
+import { CHORD_WINDOW_MS, PERSISTENT_WINDOW_MS } from '../keys/leader.js';
 import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
@@ -8445,30 +8445,41 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
     expect(io.bytes).toContain('zb'); // 连缀成稿
   });
 
-  it('2 秒窗到点：提示定时退场 + 窗外分支字母归普通字符（惰性窗判）', () => {
-    const { io, branches, clock, pump } = leaderRig();
+  it('leader 持久待续（R09 ①——07 篇 L253：无定时退场，至完成 / Esc 取消 / 非匹配键解除；修前红：2 秒窗到点提示退场、窗外字母入稿）', () => {
+    const { io, branches, backend, clock, pump } = leaderRig();
     io.emitInput('\x18');
     pump();
-    io.bytes = '';
-    clock.advance(LEADER_WINDOW_MS + 1); // 窗到点——提示退场定时器自愈（armEscapeWindow 形）
-    expect(io.bytes).not.toContain('Ctrl+X 已按'); // 修前红锚：ZCode 滞留提示 wort 不搬
+    expect(io.bytes).toContain('Ctrl+X 已按');
+    clock.advance(3_600_000); // 久候 1 小时——零定时退场
+    pump();
+    // 结构化穿透（draftTextOf 同例）：锚取持久哨兵、未装退场定时器、教学位仍待续态
+    const internal = backend as unknown as {
+      footerHint: string;
+      leaderArmedUntilMs: number | null;
+      leaderHintHandle: unknown;
+    };
+    expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 修前红锚：窗到点收锚为 null
+    expect(internal.leaderHintHandle).toBeNull(); // 持久待续不装退场定时器
+    expect(internal.footerHint).toBe('leader'); // 修前红锚：提示随窗退场转 idle
     io.emitInput('b');
     pump();
-    expect(branches).toEqual([]); // 窗外非分支
-    expect(io.bytes).toContain('b'); // 普通字符入稿
+    expect(branches).toEqual(['jobs']); // 分支字母照命中（修前：窗外——零分发且 b 入稿）
+    expect(draftTextOf(backend)).toBe('');
+    expect(internal.leaderArmedUntilMs).toBeNull(); // 完成键命中随手收窗
   });
 
-  it('重按 ctrl+x 续新窗（disarm + 重 arm 两跳——窗刷新）', () => {
+  it('重按前缀：待续中再按 ctrl+x 仍是待续（解除 + 重装两跳——净效果不变；持久待续下无「续窗」语义）', () => {
     const { io, branches, clock, pump } = leaderRig();
     io.emitInput('\x18');
     pump();
-    clock.advance(1500); // 首窗过半
-    io.emitInput('\x18'); // 再按——解除 + 重装（新窗起点）
+    clock.advance(3_600_000); // 久候
+    io.emitInput('\x18'); // 再按——解除 + 重装
     pump();
-    clock.advance(1500); // 距首 arm 已 3000ms——旧窗已外、新窗内
+    expect(io.bytes).toContain('Ctrl+X 已按'); // 仍示待续提示
+    clock.advance(3_600_000); // 再久候
     io.emitInput('b');
     pump();
-    expect(branches).toEqual(['jobs']); // 修前红锚：无续窗则此 b 已是普通字符
+    expect(branches).toEqual(['jobs']); // 分支字母照命中
   });
 
   it('arm 上下文门（R159 ③ 翻档）：非空稿 / 忙态可 arm；overlay / 弹层 / input-ask 仍不 arm', async () => {
