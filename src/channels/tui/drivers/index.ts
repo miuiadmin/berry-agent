@@ -38,10 +38,28 @@ export type {
 export { OwnedDriver } from './owned-driver.js';
 export type { OwnedFramePlan, OwnedRootDeps } from './owned-root.js';
 export { OwnedRoot, ownedSurfaceOptions } from './owned-root.js';
-export type { TranscriptMode, TranscriptModeEnvClass, TranscriptModeInputs } from './transcript-mode.js';
+export type {
+  AppleTerminalProbeOutcome,
+  ProbeAppleTerminalOptions,
+  TranscriptMode,
+  TranscriptModeDegradeReason,
+  TranscriptModeEnvClass,
+  TranscriptModeInputs,
+  TranscriptModeResolution,
+} from './transcript-mode.js';
 export {
+  APPLE_TERMINAL_PROBE_FAST_TIMEOUT_MS,
+  APPLE_TERMINAL_PROBE_SLOW_TIMEOUT_MS,
+  APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
+  TERMINAL_IDENTITY_QUERY,
   TRANSCRIPT_MODE_ENV,
   TRANSCRIPT_MODE_SETTING_KEY,
   classifyTranscriptModeEnv,
+  isAppleTerminalDeviceAttributes,
+  probeAppleTerminalOverSsh,
   resolveTranscriptMode,
+  resolveTranscriptModeDetail,
+  shouldProbeAppleTerminalOverSsh,
+  stripDeviceAttributeReplies,
+  withReplayedInput,
 } from './transcript-mode.js';
