@@ -223,6 +223,11 @@ describe('leader arm 键判（前缀键取自和弦表——缺省 ctrl+x）', (
     // repeat 相的分支字母同样不完成（按住 b 的连发不是新击——首击 press 才算）
     expect(resolveLeaderIntent(armedAt(1000), k('b', {}, 'repeat'), 1500, openGates, TABLE)).toEqual({ kind: 'none' });
   });
+
+  it('节拍窗取值锁：150ms（07 篇 L253 D6 落码补充注成文值——高于平台缺省重复间隔量级、把取消延后控制在不可感范围；改值须先改规范）', () => {
+    // 机制锁都以符号引用本常量、只锁相对关系（二轮冷读乙路 N4：150 → 400 / 82 / 1000 曾全存活）——此处锁成文值本身
+    expect(REPRESS_CONFIRM_MS).toBe(150);
+  });
 });
 
 describe('leader 分支（b/c/m/h 保留 + R154 增 t/o——完成键查和弦表）', () => {

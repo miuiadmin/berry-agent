@@ -8890,6 +8890,7 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
         leaderRepressAtMs: number | null;
         leaderRepressPending: boolean;
         leaderRepressHandle: unknown;
+        footerHint: string;
         backtrackPrimed: boolean;
       };
     const HINT = 'Ctrl+X 已按';
@@ -9077,6 +9078,87 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
       expect(branched).toBe(0);
       expect(draftTextOf(backend)).toBe('b');
       backend.stop();
+    });
+
+    // 已知边界三派生形（二轮冷读乙路 N1；07 篇 L253 二轮勘正注）——时序按平台公开读数注入、非实测：
+    // 无位 2 的终端上「人手三连击 / 双击后按住第二下 / 流停后立刻再按」与自动重复单事件不可分
+    it('已知边界（派生形 a）：快速三连击——第三击落在节拍窗内被判连发，第二击的取消被撤、终态仍待续；慢三连击则取消落定后第三击全新武装', () => {
+      const fast = leaderRig();
+      const fastInternal = leaderStateOf(fast.backend);
+      fast.io.emitInput('\x18'); // 第一击 t=0——武装
+      fast.clock.advance(100);
+      fast.io.emitInput('\x18'); // 第二击 t=100——取消待确认
+      fast.clock.advance(80);
+      fast.io.emitInput('\x18'); // 第三击 t=180（距第二击 80ms ≤ 节拍窗）——判连发
+      fast.clock.advance(1000);
+      expect(fastInternal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 取消被撤
+      const slow = leaderRig();
+      const slowInternal = leaderStateOf(slow.backend);
+      slow.io.emitInput('\x18'); // t=0
+      slow.clock.advance(100);
+      slow.io.emitInput('\x18'); // t=100——取消待确认
+      slow.clock.advance(150); // t=250——提交取消
+      expect(slowInternal.leaderArmedUntilMs).toBeNull();
+      slow.clock.advance(150);
+      slow.io.emitInput('\x18'); // 第三击 t=400——全新武装
+      expect(slowInternal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+    });
+
+    it('已知边界（派生形 b）：双击后按住第二下（系统重复首延时大于节拍窗）——取消先落定，首记自动重复到达时重新武装，终态仍待续（提示灭一次再亮）', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18'); // 第一击 t=0——武装
+      rig.clock.advance(100);
+      rig.io.emitInput('\x18'); // 第二击 t=100——按住不放（取消待确认）
+      rig.clock.advance(150); // t=250——取消落定
+      expect(internal.leaderArmedUntilMs).toBeNull();
+      expect(internal.footerHint).not.toBe('leader'); // 提示收起
+      rig.clock.advance(225);
+      rig.io.emitInput('\x18'); // t=475——第二下的首记自动重复（首延时 375ms）：未待续 → 全新武装
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      expect(internal.footerHint).toBe('leader'); // 提示重现
+      rig.clock.advance(90);
+      rig.io.emitInput('\x18'); // t=565——第二记重复：孤立再按形
+      expect(internal.leaderRepressPending).toBe(true);
+      rig.clock.advance(90);
+      rig.io.emitInput('\x18'); // t=655——第三记重复：判连发
+      expect(internal.leaderRepressPending).toBe(false);
+      rig.clock.advance(3_600_000);
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 终态仍待续
+    });
+
+    it('已知边界（派生形 c）：连发流停后 150ms 内松手再按——被当作流内同键吞掉（仍待续）；超过 150ms 才是新孤立再按（取消）', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18'); // t=0——武装（按住）
+      rig.clock.advance(600);
+      rig.io.emitInput('\x18'); // t=600——首记重复：取消待确认
+      rig.clock.advance(80);
+      rig.io.emitInput('\x18'); // t=680——判连发
+      rig.clock.advance(80);
+      rig.io.emitInput('\x18'); // t=760——流内
+      rig.clock.advance(65);
+      rig.io.emitInput('\x18'); // t=825——松手后 65ms 内再按：吞
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      expect(internal.leaderRepressPending).toBe(false);
+      rig.clock.advance(160);
+      rig.io.emitInput('\x18'); // t=985——距上一记 160ms：新孤立再按
+      expect(internal.leaderRepressPending).toBe(true);
+      rig.clock.advance(REPRESS_CONFIRM_MS);
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 取消成立
+    });
+
+    it('owned：开 picker 收 leader 待续位（既有收口位补锁——二轮冷读乙路 N7）', () => {
+      const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 40);
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      expect(
+        rig.backend.openModelPicker([{ spec: 'zai/glm-5', provider: 'zai', model: 'glm-5' }], undefined, () => {}),
+      ).toBe(true);
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 变异「openPicker 不收 leader 待续位」红
+      rig.backend.stop();
     });
   });
 

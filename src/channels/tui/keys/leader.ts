@@ -15,7 +15,9 @@
  * 2026-12-04 拍板，采裁决草案 R159 ⑤；对偶 codex chords.rs `advance`
  * 「pending.persistent 且再按前缀 → Cancelled」）：leader 待续中松开后新按
  * leader 前缀键即取消并消费——上溯「重按续窗经解除 + 重装两跳达成」句自此翻档；
- * 按住前缀键的自动重复不算重按（判据见 REPRESS_CONFIRM_MS）。
+ * 按住前缀键的自动重复不算重按（判据见 REPRESS_CONFIRM_MS）。多 leader 键数组里的
+ * **另一键**同样取消并消费——有意分歧于 codex 的换前缀形（codex `advance` 待续中按
+ * 另一前缀键即换装武装；berry 须再按一次才以新键武装——07 篇 L253 二轮勘正注 ②）。
  * 上游此面零测试——本仓测试面自建（leader.test.ts 纯锁 + backend 组合锁双面）。
  *
  * R09 ① 和弦文法入注册表（2026-12-03）：本件不再持字母表——分支与完成键全由
@@ -114,7 +116,8 @@ export function chordWindowMs(prefix: string, table: ChordTable): number {
  * 和弦分诊五态（R159 ⑤——2026-12-03 TUI 对标 Codex 批 3a，对标 codex
  * tui/src/keymap/chords.rs:591-596 ChordOutcome 枚举 + app/input.rs:195-223 五值分诊）：
  * PassThrough（透传原语义）/ Pending（入或续待续态）/ Completed（完成动作）/
- * Cancelled（取消待续并消费——含忙态 Esc）/ Ignored（透明忽略——release/mouse/未提交 IME）。
+ * Cancelled（取消待续并消费——含忙态 Esc）/ Ignored（透明忽略——release/mouse/未提交 IME；
+ * 另含无位 2 终端连发流内的同键 press——相对草案定义是外延扩大，语义同为吞）。
  */
 export type ChordOutcome = 'PassThrough' | 'Pending' | 'Completed' | 'Cancelled' | 'Ignored';
 
