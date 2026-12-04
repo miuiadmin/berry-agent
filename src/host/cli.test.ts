@@ -210,6 +210,31 @@ describe('TUI 入口（无参主入口）', () => {
     expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBe('hello');
     expectUsage(['--', 'hello', 'world'], '位置参数数目不符');
   });
+
+  it('B10：--no-alt-screen 布尔旗标（TUI 入口收；不增 --alt-screen 正旗——裁定 9；非 TUI 入口拒收）', () => {
+    const r = parseCli(['--no-alt-screen']);
+    expect(r.ok).toBe(true);
+    if (r.ok && r.command.kind === 'tui') {
+      expect(r.command.flags.noAltScreen).toBe(true);
+    } else {
+      expect.unreachable('--no-alt-screen 应解析为 tui');
+    }
+    // 组合其它 TUI 旗标与位置参数
+    const combo = parseCli(['--no-alt-screen', '--debug', '你好']);
+    expect(combo.ok).toBe(true);
+    if (combo.ok && combo.command.kind === 'tui') {
+      expect(combo.command.flags.noAltScreen).toBe(true);
+      expect(combo.command.flags.debug).toBe(true);
+      expect(combo.command.flags.initialPrompt).toBe('你好');
+    }
+    // 不增 --alt-screen 正旗（未识别旗标退 2）
+    expectUsage(['--alt-screen'], '未识别旗标');
+    // 宿主词保留集自动收录 no-alt-screen（防插件冲突）
+    expect(HOST_FLAG_WORDS).toContain('no-alt-screen');
+    // 非 TUI 入口不收 --no-alt-screen
+    expectUsage(['run', 'hi', '--no-alt-screen'], '未识别旗标');
+    expectUsage(['serve', '--no-alt-screen'], '未识别旗标');
+  });
 });
 
 describe('run 命令族', () => {

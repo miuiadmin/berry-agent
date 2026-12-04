@@ -245,4 +245,79 @@ describe('runDumpConfigEntry 同构诊断（07 §5 :memory: 纪律）', () => {
       else process.env.BERRY_AGENT_DATA_DIR = prev;
     }
   });
+
+  it('B10：输出 tui.fullscreenTranscript 与模式消解结果行（settings / env / win32 终端限制闸）', async () => {
+    const dir = tmpDir('dump-cfg-tui-');
+    // 1) 缺省：settings 未设 → fullscreenTranscript=false，transcriptMode='inline'
+    const io1 = capture();
+    expect(
+      await runDumpConfigEntry({ flags: FLAGS, version: 'x', dataDir: dir, env: {}, platform: 'darwin', ...io1 }),
+    ).toBe(0);
+    const doc1 = JSON.parse(io1.out.join('\n')) as {
+      tui: { fullscreenTranscript: boolean; transcriptMode: 'inline' | 'owned' };
+    };
+    expect(doc1.tui).toEqual({ fullscreenTranscript: false, transcriptMode: 'inline' });
+
+    // 2) settings.json fullscreenTranscript=true → fullscreenTranscript=true, transcriptMode='owned'
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ fullscreenTranscript: true }));
+    const io2 = capture();
+    expect(
+      await runDumpConfigEntry({ flags: FLAGS, version: 'x', dataDir: dir, env: {}, platform: 'darwin', ...io2 }),
+    ).toBe(0);
+    const doc2 = JSON.parse(io2.out.join('\n')) as {
+      tui: { fullscreenTranscript: boolean; transcriptMode: 'inline' | 'owned' };
+    };
+    expect(doc2.tui).toEqual({ fullscreenTranscript: true, transcriptMode: 'owned' });
+
+    // 3) env=0 覆盖 settings true → fullscreenTranscript 仍报真盘设置 true，消解结果 transcriptMode='inline'
+    const io3 = capture();
+    expect(
+      await runDumpConfigEntry({
+        flags: FLAGS,
+        version: 'x',
+        dataDir: dir,
+        env: { BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT: '0' },
+        platform: 'darwin',
+        ...io3,
+      }),
+    ).toBe(0);
+    const doc3 = JSON.parse(io3.out.join('\n')) as {
+      tui: { fullscreenTranscript: boolean; transcriptMode: 'inline' | 'owned' };
+    };
+    expect(doc3.tui).toEqual({ fullscreenTranscript: true, transcriptMode: 'inline' });
+
+    // 4) env 无效值回落 settings true → owned
+    const io4 = capture();
+    expect(
+      await runDumpConfigEntry({
+        flags: FLAGS,
+        version: 'x',
+        dataDir: dir,
+        env: { BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT: 'yes' },
+        platform: 'darwin',
+        ...io4,
+      }),
+    ).toBe(0);
+    const doc4 = JSON.parse(io4.out.join('\n')) as {
+      tui: { fullscreenTranscript: boolean; transcriptMode: 'inline' | 'owned' };
+    };
+    expect(doc4.tui).toEqual({ fullscreenTranscript: true, transcriptMode: 'owned' });
+
+    // 5) win32 终端限制闸胜过 settings true 与 env=1 → inline
+    const io5 = capture();
+    expect(
+      await runDumpConfigEntry({
+        flags: FLAGS,
+        version: 'x',
+        dataDir: dir,
+        env: { BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT: '1' },
+        platform: 'win32',
+        ...io5,
+      }),
+    ).toBe(0);
+    const doc5 = JSON.parse(io5.out.join('\n')) as {
+      tui: { fullscreenTranscript: boolean; transcriptMode: 'inline' | 'owned' };
+    };
+    expect(doc5.tui).toEqual({ fullscreenTranscript: true, transcriptMode: 'inline' });
+  });
 });

@@ -213,4 +213,9 @@ describe('dispatchCli 非 TTY 指引覆盖带初始 prompt 的入口（R61——
     expect(line).toContain('rename <id|名> <title>');
     expect(line).toContain('delete <id|名> [--confirm]');
   });
+
+  it('B10：HELP_TEXT 列出 TUI 专属 --no-alt-screen 旗标且不列 --alt-screen', () => {
+    expect(HELP_TEXT).toContain('--no-alt-screen');
+    expect(HELP_TEXT).not.toContain('--alt-screen');
+  });
 });

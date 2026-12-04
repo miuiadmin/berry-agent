@@ -68,3 +68,16 @@ export { detectHyperlinkCarrier, hyperlinkEnvOf } from './backend/terminal-detec
 export type { HyperlinkEnv } from './backend/terminal-detection.js';
 export { configureProcessLinkContext } from './markdown/link-display.js';
 export type { LinkDisplay, LinkRenderContext } from './markdown/link-display.js';
+// 转录模式消解与 Apple Terminal over SSH 探测（B10——tui-entry / dump-config 装配消费；
+// 本面只出宿主实消费的符号——驱动子桶全量出处在 drivers/index.ts）
+export type { TranscriptMode, TranscriptModeResolution } from './drivers/transcript-mode.js';
+export {
+  APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
+  TRANSCRIPT_MODE_ENV,
+  classifyTranscriptModeEnv,
+  probeAppleTerminalOverSsh,
+  resolveTranscriptMode,
+  resolveTranscriptModeDetail,
+  shouldProbeAppleTerminalOverSsh,
+  withReplayedInput,
+} from './drivers/transcript-mode.js';

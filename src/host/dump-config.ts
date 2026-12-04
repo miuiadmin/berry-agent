@@ -18,10 +18,12 @@
  * :memory: 空配形（dataDir=null ⇒ 真数据目录读侧整跳）。副作用边界如实：
  * 修真后与 plugins list 同形——apply 期孤儿清扫/fire-and-forget 同样触达。
  */
+import { resolveTranscriptMode } from '../channels/index.js';
 import type { DumpConfigFlags } from './cli.js';
 import { assembleHostStack } from './assembly.js';
 import type { CorePluginReference } from './loader.js';
 import type { HostRuntime } from './runtime.js';
+import { readHostSettings } from './settings-store.js';
 import { resolveDataDir } from '../persist/index.js';
 
 /** 入口选项（main 分派接线 + 测试注入面） */
@@ -33,6 +35,8 @@ export interface DumpConfigEntryOptions {
   readonly dataDir?: string;
   /** env 面（缺省 process.env） */
   readonly env?: Record<string, string | undefined>;
+  /** 平台（缺省 process.platform——终端限制闸单测注入面） */
+  readonly platform?: string;
   /** 运行时组装后回调（main.ts attachRuntime——信号/崩溃编舞切运行时本体） */
   readonly onRuntime?: (runtime: HostRuntime) => void;
   /** core: 官方件注册表（测试注入面——main 现状空注册表，15 件入册归装载集成批） */
@@ -71,6 +75,18 @@ export async function runDumpConfigEntry(options: DumpConfigEntryOptions): Promi
     return assembly.exitCode;
   }
   try {
+    // 屏幕模型 B10（设计稿 §7.4 L322）：dump-config 增 `tui.fullscreenTranscript` 与
+    // 模式消解结果行（settings 读侧复用同目录；assembly 已做坏键 warn，此处静默读防重复刷屏）
+    const env = options.env ?? process.env;
+    const platform = options.platform ?? process.platform;
+    const settingsLoad =
+      assembly.runtime.dataDir !== null ? readHostSettings(assembly.runtime.dataDir, { warn: () => {} }) : null;
+    const fullscreenTranscript = settingsLoad?.settings.fullscreenTranscript ?? false;
+    const transcriptMode = resolveTranscriptMode({
+      env,
+      settings: settingsLoad?.settings,
+      platform,
+    });
     writeOut(
       JSON.stringify(
         {
@@ -81,6 +97,7 @@ export async function runDumpConfigEntry(options: DumpConfigEntryOptions): Promi
           // --port 收下不起监听（07 §5 旗标块「dump-config 忽略不起监听」）；
           // 布尔归一（缺省 false）——诊断 JSON 键形稳定（undefined 会被 stringify 丢键）
           flags: { noPlugins: options.flags.noPlugins === true, port: options.flags.port ?? null },
+          tui: { fullscreenTranscript, transcriptMode },
           plugins: {
             activated: assembly.boot.report.activated,
             failed: assembly.boot.report.failed,
