@@ -7925,6 +7925,39 @@ describe('`?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计�
     expect(idleOpen.io.bytes).toContain('退出');
   });
 
+  it('忙闲翻转帧量高与直渲取同一行集——对账在量高之前（二轮冷读甲路 A1 补锁；变异「对账移到量高之后」红）：两向翻转帧速查段高 = 对侧态满高、无假截断提示', () => {
+    /** 参照值：指定忙闲态下开速查的满高（同几何另起 rig——三列并排、未入截断形） */
+    const fullHeightOf = (busy: boolean): number | undefined => {
+      const rig = tallRig();
+      if (busy) emit(rig.backend, { type: 'agent_start' });
+      const probe = probeLayout(rig.backend);
+      openShortcuts(rig);
+      return probe.seen.at(-1)!.heights.shortcuts;
+    };
+    const idleHeight = fullHeightOf(false);
+    const busyHeight = fullHeightOf(true);
+    expect(idleHeight).toBeGreaterThan(0);
+    expect(busyHeight).toBeGreaterThan(0);
+    expect(busyHeight).not.toBe(idleHeight); // 两态行集不同高（忙态少 esc esc 行、多排队行——夹具有判别力的前提
+
+    const rig = tallRig();
+    const probe = probeLayout(rig.backend);
+    openShortcuts(rig);
+    expect(probe.seen.at(-1)!.heights.shortcuts).toBe(idleHeight);
+    rig.io.bytes = '';
+    emit(rig.backend, { type: 'agent_start' });
+    rig.pump();
+    // 闲 → 忙翻转帧：段高已是忙态满高（对账若在量高之后——本帧按旧闲态行集量高、按忙态行集直渲）
+    expect(probe.seen.at(-1)!.heights.shortcuts).toBe(busyHeight);
+    expect(rig.io.bytes).not.toContain('放大窗口查看全部');
+    rig.io.bytes = '';
+    emit(rig.backend, { type: 'agent_end', status: 'completed' });
+    rig.pump();
+    // 忙 → 闲翻转帧：段高已是闲态满高——按旧忙态量高会把闲态行集塞进矮一行的区域、出假截断提示
+    expect(probe.seen.at(-1)!.heights.shortcuts).toBe(idleHeight);
+    expect(rig.io.bytes).not.toContain('放大窗口查看全部');
+  });
+
   it('footer 缺席形（无 footer 旧形）：翻转键收速查后段即消失（首轮冷读甲路 F2b——收起不靠 footer 重建间接触帧）', () => {
     const rig = makeInteractive({}, 40); // 无 footer——rebuildFooter 早退
     const probe = probeLayout(rig.backend);
