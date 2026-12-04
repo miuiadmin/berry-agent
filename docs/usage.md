@@ -271,7 +271,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 
 ### 用户设置（settings.json）
 
-数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键五枚：
+数据目录下 `~/.berry-agent/settings.json`（文件缺席 = 全默认；手编改动下次启动生效）。TUI 相关键：
 
 ```json
 {
@@ -294,7 +294,7 @@ TUI 内建命令（随插件安装动态扩展）：`/plugins`（插件管理 TU
 - `notifyTriggers`——桌面通知触发档白名单（字符串数组）：五档 `turn-completed`（轮完成）/ `turn-aborted`（轮中止）/ `turn-failed`（轮失败——含重试耗尽）/ `approval-waiting`（等待审批）/ `question-waiting`（等待你回答问题——回答或取消即撤销）；键缺席 = 五档全发（默认）、`[]` = 显式全静默、坏元素丢该元素并警告；与载波门 env `BERRY_AGENT_TUI_NOTIFY`（`auto|osc9|bel|off`，默认 `auto`——OSC 9 优先、tmux 环境自动走 DCS 包裹、无载波退响铃）两维分立：载波关（`off` 或探测无载波）时不经白名单直接全静默。通知只在空闲时响：同一会话紧接着起下一轮（候跑消息已起跑）时不发，其他会话在跑不影响。
 - `notifyCondition`——桌面通知时机（`unfocused` 默认——终端失焦时才发 / `always`——聚焦时也发）；值域外忽略该键并警告。发一条测试通知：`/notify-test`（5 秒后发出——期间请切换到其他窗口；回执会说明是否已发出、Ghostty 聚焦时不显示横幅）；
 - `requestUserInput`——是否启用内置模型工具 `request_user_input`（boolean，默认 `false`；关闭时插件不向模型注册该工具，开启后模型可发起多问题提问，在 TUI 内弹出多问题提问面板：数字 `1`–`9` 直选并前进、`ctrl+p`/`ctrl+n` 切题、`tab` 填写备注、「以上都不是」可自由补充说明，末题有未答时二次确认，`esc` 取消整组且不打断回复；无多问题提问界面的运行形态自动拒绝并提示模型不要重试）；非布尔值忽略该键并警告；
-- `fullscreenTranscript`——TUI 全屏转录模式开关（boolean，默认 `false`，即终端原生滚动模式；`true` 启用全屏视图内滚动）；优先级为 `--no-alt-screen` > 环境变量 `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT`（`0|1`）> 本键 > 默认值，启动时一次性确定、运行中不切换；在 Windows 上以及经 SSH 连接 Apple Terminal 时自动回退为终端原生滚动模式（后者启动后发一行提醒）；非布尔值忽略该键并警告；可通过 `berry dump-config` 查看 `tui.fullscreenTranscript` 与实际生效的 `tui.transcriptMode`；
+- `fullscreenTranscript`——TUI 全屏转录模式开关（boolean，默认 `false`，即终端原生滚动模式；`true` 启用全屏视图内滚动）；优先级为 `--no-alt-screen` > 环境变量 `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT`（`0|1`）> 本键 > 默认值，启动时一次性确定、运行中不切换；在 Windows 上以及经 SSH 连接 Apple Terminal 时自动回退为终端原生滚动模式（后者启动后发一行提醒）；非布尔值忽略该键并警告；`berry dump-config` 的 `tui` 段报 `fullscreenTranscript`（盘上值）与 `transcriptMode`（不含终端探测的消解结果——该命令不跑终端探测，经 SSH 连 Apple Terminal 时实跑会落回原生滚动，以启动提示为准）；
 
 该文件同时承载 `/approval preset` 写入的 `sandboxMode` / `approvalPolicy` 两键（审批持久默认值）；机器写盘只动自己的键，手编的其他键原样保留。`approvalPolicy` 取值 `ask`（默认——写入与执行每次都问）/ `on-request`（沙箱内的文件写入与命令执行免问；插件管理、会话控制等不在沙箱内的宿主侧工具照常询问；升权请求仍弹审批、`git push` 仍硬拒）/ `never`（一律直接拒绝），值域外忽略该键并警告。
 

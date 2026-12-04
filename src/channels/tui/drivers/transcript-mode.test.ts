@@ -319,14 +319,41 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——两段截止与�
     expect(stub.listeners.size).toBe(0);
   });
 
-  it('DA1 在场且非 Apple 签名即刻判否——不等 DA2、也不拖到快截止', async () => {
+  it('成对结算：非 Apple 的 DA1 单独到场不提前判否（raw 与监听保持）——DA2 分次到达后即刻判否', async () => {
     const stub = makeStubIo(false);
     const started = Date.now();
+    let settled = false;
     const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 500, slowTimeoutMs: 900 });
-    stub.emit('\x1b[?6c');
+    void pending.then(() => {
+      settled = true;
+    });
+    stub.emit('\x1b[?62;22c'); // DA1 单独到场（非 Apple 签名）
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // 提前判否会把仍在其后的 DA2 应答留在 raw 复原之后（内核 ECHOCTL 回显上屏）——故不收口
+    expect(settled).toBe(false);
+    expect(stub.rawHistory).toEqual([true]);
+    expect(stub.listeners.size).toBe(1);
+    stub.emit('\x1b[>1;10;0c'); // DA2 随后分次到达
     expect(await pending).toEqual({ appleTerminal: false, replay: '' });
-    // 即刻结算的证据是耗时：未走快截止路（500ms 才判否）
-    expect(Date.now() - started).toBeLessThan(350);
+    expect(Date.now() - started).toBeLessThan(350); // 成对即结算——未拖到快截止（500ms）
+    expect(stub.rawHistory).toEqual([true, false]);
+    expect(stub.listeners.size).toBe(0);
+  });
+
+  it('成对结算（判真侧）：Apple 签名分次到达——DA1 单独到场时同样不收口，DA2 到达即判真', async () => {
+    const stub = makeStubIo(false);
+    let settled = false;
+    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 500, slowTimeoutMs: 900 });
+    void pending.then(() => {
+      settled = true;
+    });
+    stub.emit('\x1b[?1;2c');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(settled).toBe(false);
+    expect(stub.rawHistory).toEqual([true]);
+    stub.emit('\x1b[>1;95;0c');
+    expect(await pending).toEqual({ appleTerminal: true, replay: '' });
+    expect(stub.rawHistory).toEqual([true, false]);
   });
 
   it('快截止：窗内只见 DA1（终端不应答 DA2）——在快截止判否，不拖到慢截止', async () => {

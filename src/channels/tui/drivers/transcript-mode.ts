@@ -9,17 +9,19 @@
  * 运行时不切换（「The launch-time mode survives session changes」——避免 scrollback 与
  * 行缓冲间的运行时迁移），本件只管启动期消解与探测。
  *
- * B10 探测形（设计稿 §7.4 运行时降级行 v0.1.6 追注）：
- * - **触发门** `shouldProbeAppleTerminalOverSsh(env)`：经 SSH 连入且无复用器（tmux / screen /
- *   zellij 与 `TERM=screen*|tmux*` 均缺席）——不用 `TERM_PROGRAM`（远端登录环境常缺失）；
+ * B10 探测形（设计稿 §7.4 运行时降级行 v0.1.6 追注；规范对端 07 篇 L210 同日批注）：
+ * - **触发门** `shouldProbeAppleTerminalOverSsh(env)`：经 SSH 连入且无复用器（tmux 两键 /
+ *   zellij 三键任一非空、`STY` 在场、`TERM` 以 screen / tmux 起头——后两判沿 R105 探测件）
+ *   ——不用 `TERM_PROGRAM`（远端登录环境常缺失）；
  * - **探针** `probeAppleTerminalOverSsh(io)`：先切 raw 再写 DA1（`CSI c`）+ DA2（`CSI > c`），
- *   退出时复原 raw 态并撤监听；**两段截止**——快截止 250ms 内已见应答却不成对即判否
- *   （Apple Terminal 两应答同拍回传），窗内零应答则延到慢截止 1000ms（慢链路应答在途）；
- * - **判别** `isAppleTerminalDeviceAttributes(input)`：跳过 bracketed paste 内文本，主备设备
- *   属性成对匹配 `?1;2c` 与 `>1;95;0c` 才判真（xterm 的 DA1 同为 `1;2` 而 DA2 为 `0;95;0`）；
- *   残缺 / 超时 / 异常保守判否——降级须正面证据；
- * - **窗内字节回放** `withReplayedInput`：探针窗内收到的按键、粘贴与他源回传（应答段已剔除）
- *   回放给后端首个输入订阅者——启动期键入不丢。
+ *   结算后复原 raw 态并撤监听；**成对应答到齐才结算**（真假皆然——不在应答可能仍在途时收口，
+ *   否则尾随应答落在 raw 复原之后被内核 ECHOCTL 回显上屏）；**两段截止**——快截止 250ms 内
+ *   已见完整应答却不成对即判否，窗内零应答则延到慢截止 1000ms（慢链路应答在途）；
+ * - **判别** `isAppleTerminalDeviceAttributes(input)`（三态）：跳过 bracketed paste 内文本，
+ *   主备设备属性成对匹配 `?1;2c` 与 `>1;95;0c` 才判真（xterm 的 DA1 同为 `1;2` 而 DA2 如
+ *   `0;95;0`）；残缺返未知、截止落否——降级须正面证据；
+ * - **窗内与持有期字节回放** `withReplayedInput`：探针窗内收到的按键、粘贴与他源回传
+ *   （应答段已剔除）与持有期字节回放给首个输入订阅者——启动期键入不丢。
  */
 import type { TerminalIO } from '../../engine/index.js';
 
@@ -287,10 +289,12 @@ export interface AppleTerminalProbeOutcome {
  *
  * 契约：
  * - 仅在主循环尚未起跑、`io` 无并发 `onInput` 监听时由宿主调用；
- * - 先切 raw 再写查询（防 cooked 态 ECHOCTL 把应答回显上屏），退出在 `finally` 复原先验
+ * - 先切 raw 再写查询（防 cooked 态 ECHOCTL 把应答回显上屏），结算后在 `finally` 复原先验
  *   raw 态，监听与定时器必然清理；
- * - 成对应答到达即刻结算；快截止时已有应答却不成对即判否；窗内零应答延到慢截止；
- *   写出异常 / 缓冲超限保守判否——任何失败形态都不炸启动。
+ * - 成对应答（无论真假）到齐即刻结算——不在应答可能仍在途时收口；快截止时已有完整应答却
+ *   不成对即判否；窗内零应答延到慢截止；写出异常 / 缓冲超限保守判否——任何失败形态都不炸启动。
+ * - 已知边界：截止到点后才到的应答落在复原后的 cooked 窗，会被内核回显一行（登记，不取
+ *   「raw 恒持到后端接管」——那须让后端 `start` 记到的先验 raw 态失真）。
  */
 export async function probeAppleTerminalOverSsh(
   io: TerminalIO,
@@ -319,21 +323,19 @@ export async function probeAppleTerminalOverSsh(
       unsubscribe = io.onInput((chunk) => {
         if (settled) return;
         buffer += chunk;
+        // 成对应答到齐才结算（真假皆然）——不在应答可能仍在途时收口：非 Apple 终端若见 DA1 即判否，
+        // 其后的 DA2 应答会落在 raw 复原之后、被内核 ECHOCTL 回显上屏（07 篇 L210 进屏序律同一病灶）
         const { primary, secondary } = deviceAttributePayloads(buffer);
         if (primary !== null && secondary !== null) {
           finish(primary === '1;2' && secondary === '1;95;0');
-          return;
-        }
-        // DA1 在场且非 Apple 签名——必非 Apple（Apple Terminal 的 DA1 恒为 1;2），不必等 DA2
-        if (primary !== null && primary !== '1;2') {
-          finish(false);
           return;
         }
         if (buffer.length >= MAX_PROBE_BUFFER_CHARS) finish(false);
       });
       timer = setTimeout(() => {
         timer = undefined;
-        // 快截止：已有完整应答却不成对 → 判否（Apple Terminal 两应答同拍回传；不应答 DA2 的终端不受罚）
+        // 快截止：已有完整应答（终点字节 c 已到）却不成对 → 判否（不应答 DA2 的终端不受罚；
+        // 残缺序列按零应答计——不计「已见」）
         const { primary, secondary } = deviceAttributePayloads(buffer);
         if (primary !== null || secondary !== null) {
           finish(false);
