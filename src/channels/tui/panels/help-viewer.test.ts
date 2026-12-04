@@ -195,6 +195,44 @@ describe('HelpViewer 键位行两段着色（R158 ③——07 篇 L245 3d 规范
     expect(grid.getCell(helpRow, nameCol)?.style?.bold).toBeUndefined();
   });
 
+  it('窄宽折行续段：悬挂缩进 2 列在场、「（不可覆盖）」整段落独立续段且 dim（首轮冷读甲路 S4 补锁——变异「续段悬挂缩进丢失」红）', () => {
+    const viewer = new HelpViewer({
+      commands: [],
+      actions: ACTIONS,
+      sessionId: 'sess-aaaaaaaaaa',
+      onExit: () => {},
+    });
+    // 宽 22：`ctrl+c  中断当前 run` 20 列 + 注记 12 列超宽——注记整段折到独立续段（悬挂缩进
+    // 2 列起、占 2–13 列 dim）；条目首行不缩进（宽 24–30 是注记中途折行形——缩进同为 2 列）
+    const grid = new CellGrid(22, 24);
+    viewer.render(grid, { row: 0, col: 0, width: 22, height: 24 });
+    const rows = Array.from({ length: 24 }, (_, row) => rowText(grid, row));
+    const noteRow = rows.findIndex((text) => text.trim() === '（不可覆盖）');
+    expect(noteRow).toBeGreaterThan(0);
+    expect(rows[noteRow]!.trimEnd()).toBe('  （不可覆盖）'); // 悬挂缩进 2 列——行首两格空白
+    expect(rows[noteRow - 1]!.trimEnd()).toBe('ctrl+c  中断当前 run'); // 条目首行（不缩进）
+    expect(grid.getCell(noteRow, 0)?.grapheme).toBe(' ');
+    expect(grid.getCell(noteRow, 1)?.grapheme).toBe(' ');
+    // 注记段逐格 dim、非 bold
+    for (let col = 2; col < 2 + stringWidth('（不可覆盖）'); col += 1) {
+      expect(grid.getCell(noteRow, col)?.style?.dim).toBe(true);
+      expect(grid.getCell(noteRow, col)?.style?.bold).toBeUndefined();
+    }
+    // 宽 30（注记中途折行形）：首行 `ctrl+c  中断当前 run（不可覆`、续段 `  盖）`——续段同为
+    // 2 列悬挂缩进，注记余段 dim 自第 2 列起（修前红锚：变异去续段缩进后注记贴第 0 列）
+    const wide = new CellGrid(30, 24);
+    viewer.render(wide, { row: 0, col: 0, width: 30, height: 24 });
+    const wideRows = Array.from({ length: 24 }, (_, row) => rowText(wide, row));
+    const headRow = wideRows.findIndex((text) => text.trimEnd() === 'ctrl+c  中断当前 run（不可覆');
+    expect(headRow).toBeGreaterThan(0);
+    expect(wideRows[headRow + 1]!.trimEnd()).toBe('  盖）');
+    expect(wide.getCell(headRow + 1, 0)?.grapheme).toBe(' ');
+    expect(wide.getCell(headRow + 1, 1)?.grapheme).toBe(' ');
+    expect(wide.getCell(headRow + 1, 0)?.style?.dim).toBeUndefined(); // 缩进格不着注记样式
+    expect(wide.getCell(headRow + 1, 2)?.style?.dim).toBe(true);
+    expect(wide.getCell(headRow + 1, 5)?.style?.dim).toBe(true);
+  });
+
   it('buildHelpLines 行集契约零变（纯文本行同前——样式边界不进字符串）', () => {
     const lines = buildHelpLines([], ACTIONS);
     expect(lines.filter((line) => line.includes('（不可覆盖）'))).toHaveLength(2);

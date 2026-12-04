@@ -170,6 +170,28 @@ describe('ShortcutsOverlay 排版（对偶 shortcut_help.rs group_lines / column
     ]);
   });
 
+  it('组宽取组内最宽行而非末行（最宽行在中间——对偶 shortcut_help.rs Group::lines `.max()`；首轮冷读甲路 F2a 补锁）', () => {
+    const groups: readonly ShortcutGroup[] = [
+      {
+        title: '甲',
+        entries: [
+          { key: 'a', action: '一' },
+          { key: 'b', action: '二二二二二二' },
+          { key: 'c', action: '三' },
+        ],
+      },
+      { title: '乙', entries: [{ key: 'd', action: '四' }] },
+    ];
+    // 甲组最宽行 = `b` + 2 空格 + 6 字 = 15 列（末行仅 5 列）——乙组自 15 + 列隙 4 = 19 列起；
+    // 末行最宽的夹具（上例）测不出生效——组宽误取末行时乙组会左移到第 9 列
+    expect(plain(groups, 80).slice(2)).toEqual([
+      `甲${' '.repeat(17)}乙`,
+      `a  一${' '.repeat(14)}d  四`,
+      'b  二二二二二二', // 乙组仅 2 行——本行右列为补齐空行（尾空白剔除）
+      'c  三',
+    ]);
+  });
+
   it('列数随宽度：三列并排（组宽和 + 列隙 × 2 ≤ 宽）→ 两列（甲 | 乙 + 空行 + 丙）→ 单列逐组', () => {
     // 每组行宽：组头 2、条目行 `a` + 2 空格 + 动作词 4 = 7
     const groups: readonly ShortcutGroup[] = [

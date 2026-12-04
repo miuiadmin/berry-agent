@@ -1869,6 +1869,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private shortcutsOpen = false;
   /** 速查覆盖层件（每次打开现建——行集现算：键位册生效键集 + 忙态 + leader 和弦） */
   private shortcutsOverlay: ShortcutsOverlay | null = null;
+  /** 速查行集现算时所取的忙闲态（在场期忙闲对账基准——见 syncShortcutsBusy） */
+  private shortcutsBusy = false;
   /** leader 前缀键分支柄（B4——层⓪ 待续分诊消费；缺席族不激活） */
   private readonly onLeaderBranch: ((branch: LeaderBranch) => void) | undefined;
   /**
@@ -3267,7 +3269,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.autocompleteCompleter.cancel();
       this.popup.applyResult(null);
       this.disarmLeaderWindow();
-      this.closeShortcuts(); // R158：副屏期主屏残态同收（复起不续陈速查）
+      this.closeShortcuts(); // R158：关闭期反馈帧的残态收口（R91 ②——07 篇 L252「`?` 速查关」）
       this.disarmBacktrack();
       if (this.editor.isSearchingHistory()) this.editor.model.cancelHistorySearch();
       if (this.editor.model.isBashMode()) this.editor.model.exitBashMode();
@@ -3420,7 +3422,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // R10 esc esc 二击：开屏即进 fork 选择态（旗一次性消费——核侧 /history 扇出回本件）
     const initialForkSelect = this.forkSelectOnNextHistory && onForkEdit !== undefined;
     this.forkSelectOnNextHistory = false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new HistoryViewer({
         sessionId,
         messages: firstPage !== undefined ? firstPage.messages : messages,
@@ -3508,7 +3510,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   openMemory(): boolean {
     if (this.memoryScreen === null || this.hasOpenPanel()) return false;
     const deps = this.memoryScreen;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new MemoryViewer({
         ...deps,
         theme: this.theme, // 头行 accent 着色 + 光标行选中形（界面美化役 + Wave 1b 冷读闸甲-4——主会话接线）
@@ -3573,7 +3575,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     init?: UiSessionPickerInit,
   ): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new SessionPicker({
         sessions,
         totalCount,
@@ -3657,7 +3659,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 三件套同链（settled + 流中估值）；未落账 null = 行集维持既有 10 行。
     // 快照档静态律（HelpViewer 同族）——面板开屏后不活跟新值
     const contextUsed = this.contextUsedNow();
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new UsageViewer({
         sessionId,
         summary,
@@ -3684,7 +3686,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openCalls(sessionId: string, entries: readonly UiCallLedgerEntry[], totalCount?: number): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new CallsViewer({
         sessionId,
         entries,
@@ -3772,7 +3774,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openRewindPicker(entries: readonly UiRewindEntry[], actions: UiRewindActions): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new RewindPicker({
         entries,
         actions,
@@ -3799,7 +3801,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openHelp(commands: readonly HelpCommandEntry[]): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new HelpViewer({
         commands,
         actions: this.keymap.actions, // 键位册投影——解析后生效键集（覆盖随动）
@@ -3826,7 +3828,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 显式注入优先）：max 缺席由面板省行
     const context =
       data.context === undefined ? { used: this.contextUsedTokens ?? 0, max: this.contextMaxTokens } : data.context;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new StatusViewer({
         data: { ...data, context },
         // 行集截宽锚（挖掘 44 轮件 C——openHistory 先例同律；R87 起工作区行不截断——兼容位）
@@ -3857,7 +3859,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openDebug(data: DebugPanelData): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new DebugViewer({
         data,
         sessionId: this.sessionId, // 打断柄锚当前交互会话位（调试面 host 级、不呈会话段）
@@ -3879,7 +3881,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openSkills(entries: readonly SkillListEntry[], invokeAt?: (index: number) => string): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new SkillsViewer({
         entries,
         onSelect: (index) => {
@@ -3949,7 +3951,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       this.openSkillsToggle(options.toggles, options.onToggle, options.onCloseToggle);
     };
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new SkillsActionMenu({
         onAction: (action) => {
           onAction?.(action);
@@ -3978,7 +3980,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     onToggle: (baseDir: string, enabled: boolean) => void,
     onClose?: (summary: SkillsToggleSummary) => void,
   ): void {
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new SkillsToggleView({
         entries,
         onToggle,
@@ -4003,7 +4005,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openGuide(data: GuidePanelData): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new GuideViewer({
         data,
         sessionId: this.sessionId,
@@ -4038,7 +4040,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       daemonLogPath: sources.daemonLogPath,
       daemonLogTail: sources.daemonLogTail,
     };
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new FeedbackViewer({
         data,
         sessionId: this.sessionId,
@@ -4111,7 +4113,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return true;
     }
     const view = createView(() => this.closeAlt());
-    const handle = this.driver.openFull(new PickerOverlayHost(view));
+    const handle = this.openFullView(new PickerOverlayHost(view));
     if (handle === null) return false;
     this.altHandle = handle;
     return true;
@@ -4243,7 +4245,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openDangerTierConfirm(onConfirm: () => void, onCancel: () => void): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new DangerTierConfirm({
         onConfirm,
         onCancel,
@@ -4266,7 +4268,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openDiff(messages: readonly DiffProjectionMessage[]): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new DiffViewer({
         messages,
         theme: this.theme,
@@ -4290,7 +4292,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   openJobs(initialJobId?: string): boolean {
     if (this.jobsSource === undefined) return false; // 段缺席 = 命令面缺席（装配未接即无此屏）
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new JobsViewer({
         entries: this.jobsSource.list(),
         now: () => this.now(),
@@ -4349,7 +4351,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   openMarketplace(model: MarketPanelModel, actions: MarketPanelActions): boolean {
     if (this.hasOpenPanel()) return false;
-    const handle = this.driver.openFull(
+    const handle = this.openFullView(
       new MarketPicker({
         model,
         actions,
@@ -4385,7 +4387,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       theme: this.theme,
       now: this.now, // R94 激活键守卫 1s 窗接注入钟
     });
-    const handle = this.driver.openFull(panel);
+    const handle = this.openFullView(panel);
     if (handle === null) return null;
     this.altHandle = handle;
     return panel;
@@ -4507,7 +4509,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       theme: this.theme,
       onExit: () => this.closeAlt(),
     });
-    const handle = this.driver.openFull(viewer);
+    const handle = this.openFullView(viewer);
     if (handle === null) return;
     this.altHandle = handle;
     this.approvalAltOwner = owner;
@@ -6492,6 +6494,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }, REPRESS_CONFIRM_MS);
   }
 
+  /**
+   * 副屏 / 全屏覆盖层开层单源（R158——首轮冷读乙路 F4；07 篇 L245 落码勘正注 ④）：编排层
+   * 先收 `?` 速查再交驱动。inline 的 `openFull` 挂起主屏、经挂起钩（onDriverSuspended）收速查；
+   * owned 的 `openFull` 是同屏换根、不挂起主屏、不经挂起钩——直开路须在编排侧前置收口，
+   * 两模式同形（副屏期均收速查——视图拥有完整键面，速查不得压在其下残留）。全部
+   * `driver.openFull` 调用位经此（inline picker 分支在内；closeShortcuts 幂等——重复调用零副作用）。
+   */
+  private openFullView(view: OverlayContent): FullOverlayHandle | null {
+    this.closeShortcuts();
+    return this.driver.openFull(view);
+  }
+
   /* ---------------- `?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计稿 §4 条目 3 / §10 B9） ---------------- */
 
   /** 速查覆盖层在场判（渲染量高门——renderFixed 每帧读；件缺席即不在场） */
@@ -6516,6 +6530,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 柄缺席的分支不入行集，与路由消费同源）；底行命令每次现取（装配柄——命令未注册不出）。
    */
   private openShortcuts(): void {
+    this.shortcutsOverlay = this.buildShortcutsOverlay();
+    this.shortcutsOpen = true;
+    this.syncFooterHint(); // 教学槽换关闭提示
+    this.touchFixed(); // 固定区重建（shortcuts 段入布局）
+  }
+
+  /**
+   * 速查覆盖层现算（R158 ②——行集每次现算：键位册生效键集 + 忙态 + 可派发过滤形和弦表的
+   * leader 和弦 + 底行命令）。开速查与在场期忙闲重算两处调用；同时记下所取忙闲态
+   * （`shortcutsBusy`——syncShortcutsBusy 的对账基准）。
+   */
+  private buildShortcutsOverlay(): ShortcutsOverlay {
+    const isBusy = this.taskLine.isBusy;
+    this.shortcutsBusy = isBusy;
     const chords: ShortcutChord[] = [];
     for (const leader of this.keymap.leaderKeys()) {
       const under = this.chordTable.completions.get(leader);
@@ -6523,15 +6551,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       for (const [completion, actionId] of under) chords.push({ binding: `${leader} ${completion}`, actionId });
     }
     const footerCommand = this.shortcutsFooterCommand?.() ?? null;
-    this.shortcutsOverlay = new ShortcutsOverlay({
-      groups: buildShortcutGroups({ actions: this.keymap.actions, chords, isBusy: this.taskLine.isBusy }),
+    return new ShortcutsOverlay({
+      groups: buildShortcutGroups({ actions: this.keymap.actions, chords, isBusy }),
       theme: this.theme,
       // 底行只在命令已注册时出（不指路未落地命令）
       ...(footerCommand ? { footer: { command: `/${footerCommand}`, tail: ' 自定义' } } : {}),
     });
-    this.shortcutsOpen = true;
-    this.syncFooterHint(); // 教学槽换关闭提示
-    this.touchFixed(); // 固定区重建（shortcuts 段入布局）
+  }
+
+  /**
+   * 速查在场期忙闲对账（首轮冷读甲路 F1；07 篇 L245 落码勘正注 ①）：任务起停后双态标签
+   * （发送／追加输入、退出／中断、排队）须如实——忙闲态较行集现算时有变即按新态重建
+   * 行集（速查不收、开关位不变；对偶 codex `shortcut_overlay.rs` `bindings(props)` 每帧读
+   * `is_task_running`）。renderFixed 帧首先调一次——同一帧内量高与直渲取同一行集。
+   */
+  private syncShortcutsBusy(): void {
+    if (!this.shortcutsVisible() || this.shortcutsBusy === this.taskLine.isBusy) return;
+    this.shortcutsOverlay = this.buildShortcutsOverlay();
   }
 
   /** 收速查（幂等——未开零副作用；教学槽与固定区同拍对账） */
@@ -10071,6 +10107,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.editorReplaceGeneration = replaceGeneration;
       this.editorClampHeight = null;
     }
+
+    // `?` 速查在场期忙闲对账（量高之前——同一帧内量高与直渲取同一行集；不在场零动作）
+    this.syncShortcutsBusy();
 
     const { layout, popupFrameRows, editorClampHeight } = layoutFixed({
       columns,

@@ -7907,6 +7907,144 @@ describe('`?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计�
     expect(rig.backend.isShortcutsOpen).toBe(false);
   });
 
+  it('行集随忙闲翻转重算（首轮冷读甲路 F1；修前红：标签陈旧）——闲态开后转忙示「中断 / 排队」；忙态开后转闲示「退出 / 发送消息」；速查不收', () => {
+    const idleOpen = tallRig();
+    openShortcuts(idleOpen);
+    expect(idleOpen.io.bytes).toContain('退出');
+    idleOpen.io.bytes = '';
+    emit(idleOpen.backend, { type: 'agent_start' });
+    idleOpen.pump();
+    expect(idleOpen.backend.isShortcutsOpen).toBe(true); // 速查不收（R158 ① 流式帧继续）
+    expect(idleOpen.io.bytes).toContain('中断'); // 修前红锚：仍示「退出」
+    expect(idleOpen.io.bytes).toContain('排队');
+    expect(idleOpen.io.bytes).not.toContain('退出');
+    idleOpen.io.bytes = '';
+    emit(idleOpen.backend, { type: 'agent_end', status: 'completed' });
+    idleOpen.pump();
+    expect(idleOpen.io.bytes).not.toContain('中断');
+    expect(idleOpen.io.bytes).toContain('退出');
+  });
+
+  it('footer 缺席形（无 footer 旧形）：翻转键收速查后段即消失（首轮冷读甲路 F2b——收起不靠 footer 重建间接触帧）', () => {
+    const rig = makeInteractive({}, 40); // 无 footer——rebuildFooter 早退
+    const probe = probeLayout(rig.backend);
+    openShortcuts(rig);
+    expect(probe.seen.at(-1)!.ids).toContain('shortcuts');
+    rig.io.emitInput('?'); // 翻转键——收起（事件被消费、不下行到编辑器的触帧路）
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(probe.seen.at(-1)!.ids).not.toContain('shortcuts'); // 修前红锚：零帧源——段滞留到下一帧源
+  });
+
+  it('关闭提示键名取 keyText 单源（改绑 global.help → f1 后示「F1 / esc 关闭」；首轮冷读乙路锁缺口）', () => {
+    const rig = tallRig({ keybindings: { 'global.help': 'f1' } });
+    rig.io.emitInput('\x1bOP'); // F1 开速查
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    expect(rig.io.bytes).toContain('F1 / esc 关闭'); // 修前红锚：硬编码「? / esc 关闭」
+    expect(rig.io.bytes).not.toContain('? / esc 关闭');
+  });
+
+  it('透明事件不收速查：按键释放相与 IME 预编辑（非新意图——首轮冷读乙路 F5 #1/#2 补锁）；IME 提交收且入稿', () => {
+    const rig = tallRig();
+    const route = (ev: unknown) => (rig.backend as unknown as { routeEvent(e: unknown): void }).routeEvent(ev);
+    openShortcuts(rig);
+    // 按键释放相（KeyPhase 'release'——产线推栈无 event types 位 2 故解码器不产，结构化路由直锁判别位）
+    route({ kind: 'key', key: 'a', ctrl: false, alt: false, shift: false, meta: false, phase: 'release' });
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(true); // 释放相不是新意图（变异「release 相也算意图」红）
+    route({ kind: 'ime', text: ' ni', committed: false }); // 预编辑（组合中）
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(true); // 预编辑不是新意图（变异「预编辑也收速查」红）
+    route({ kind: 'ime', text: '你', committed: true }); // 提交
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false); // 提交是新意图——收且入稿
+    expect(draftTextOf(rig.backend)).toBe('你');
+  });
+
+  describe('收口位锁（首轮冷读乙路 F5 #3–#7——代码已对、补变异锁）', () => {
+    /** 退出确认句柄读取（结构化穿透同 draftTextOf 先例） */
+    const exitHandleOf = (backend: TuiBackend): { closed: boolean } | null =>
+      (backend as unknown as { exitConfirmHandle: { closed: boolean } | null }).exitConfirmHandle;
+
+    it('stop 收速查：复起后不续陈速查', () => {
+      const rig = tallRig();
+      openShortcuts(rig);
+      rig.backend.stop();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「stop 不收速查」红
+      rig.backend.start();
+      expect(rig.backend.isShortcutsOpen).toBe(false);
+      rig.backend.stop();
+    });
+
+    it('关闭期反馈帧收速查（R91 ②——07 篇 L252「`?` 速查关」）', () => {
+      const rig = tallRig();
+      openShortcuts(rig);
+      rig.backend.showShutdownFeedback();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「showShutdownFeedback 不收速查」红
+      rig.backend.stop();
+    });
+
+    it('inline：直开副屏收速查（openHelp——openFullView 编排侧前置收，两模式同路；挂起钩自身收口位另有专项）', () => {
+      const rig = tallRig();
+      openShortcuts(rig);
+      expect(rig.backend.openHelp([])).toBe(true);
+      rig.pump();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「openFullView 不收速查」红
+      rig.backend.stop();
+    });
+
+    it('owned：直开副屏不经驱动挂起钩——编排层 openFullView 统一前置收（首轮冷读乙路 F4；修前红：速查残留）', () => {
+      const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 40);
+      openShortcuts(rig);
+      expect(rig.backend.openHelp([])).toBe(true);
+      rig.pump();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 修前红锚：owned 直开路速查残留
+      rig.backend.stop();
+    });
+
+    it('owned：直开第二路（openDiff——driver.openFull 直开族逐位走 openFullView）同收', () => {
+      const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 40);
+      openShortcuts(rig);
+      expect(rig.backend.openDiff([])).toBe(true);
+      rig.pump();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 修前红锚
+      rig.backend.stop();
+    });
+
+    it('owned：开 picker 收速查（openPicker——owned 模式 picker 收口位）', () => {
+      const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 40);
+      openShortcuts(rig);
+      expect(
+        rig.backend.openModelPicker([{ spec: 'zai/glm-5', provider: 'zai', model: 'glm-5' }], undefined, () => {}),
+      ).toBe(true);
+      rig.pump();
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「openPicker 不收速查」红
+      rig.backend.stop();
+    });
+
+    it('主屏挂起收速查（suspendMain——外编 / shell 交出形不经 openFull：onDriverSuspended 自身收口位；两模式同形）', () => {
+      for (const mode of ['inline', 'owned'] as const) {
+        const rig = makeModeRig(mode, { footer: FOOTER_RIG }, 40);
+        openShortcuts(rig);
+        rig.backend.suspendMain(); // 挂起钩同步触发
+        expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「onDriverSuspended 不收速查」红
+      }
+    });
+
+    it('退出确认面板收速查（程序化 requestQuit——不经输入事件，锁 openExitConfirm 自身收口位）', () => {
+      const rig = makeModeRig('owned', { footer: FOOTER_RIG, countRunningTasks: () => 1 }, 40);
+      openShortcuts(rig);
+      // 结构化穿透调退出请求收口（R91 ①）：运行中任务 N ≥ 1 → 弹退出确认面板
+      (rig.backend as unknown as { requestQuit(activationKey?: string): void }).requestQuit();
+      expect(exitHandleOf(rig.backend)).not.toBeNull(); // 确认面板已开
+      expect(rig.backend.isShortcutsOpen).toBe(false); // 变异「openExitConfirm 不收速查」红
+      rig.pump();
+      expect(rig.calls.quit).toBe(0); // 确认前不退
+      rig.backend.stop();
+    });
+  });
+
   it('程序化换稿同拍收速查（历史召回 / 命令回填 / 应答恢复等 setText 路不经输入事件——稿件非空即收）', () => {
     const rig = tallRig();
     openShortcuts(rig);
