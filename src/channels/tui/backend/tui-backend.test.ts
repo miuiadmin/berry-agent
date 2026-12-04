@@ -38,7 +38,7 @@ import {
   type TuiLocalCommand,
 } from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
-import { CHORD_WINDOW_MS, PERSISTENT_WINDOW_MS } from '../keys/leader.js';
+import { CHORD_WINDOW_MS, PERSISTENT_WINDOW_MS, REPRESS_CONFIRM_MS } from '../keys/leader.js';
 import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
@@ -8663,6 +8663,7 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
     const internal = backend as unknown as {
       footerHint: string;
       leaderArmedUntilMs: number | null;
+      leaderArmedPrefix: string | null;
       leaderHintHandle: unknown;
     };
     expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 修前红锚：窗到点收锚为 null
@@ -8673,20 +8674,239 @@ describe('TuiBackend Ctrl+X leader 前缀键系（2026-10-05 ZCode TUI 对标批
     expect(branches).toEqual(['jobs']); // 分支字母照命中（修前：窗外——零分发且 b 入稿）
     expect(draftTextOf(backend)).toBe('');
     expect(internal.leaderArmedUntilMs).toBeNull(); // 完成键命中随手收窗
+    expect(internal.leaderArmedPrefix).toBeNull(); // 三位无残留——已武装前缀同清
   });
 
-  it('重按前缀：待续中再按 ctrl+x 仍是待续（解除 + 重装两跳——净效果不变；持久待续下无「续窗」语义）', () => {
-    const { io, branches, clock, pump } = leaderRig();
-    io.emitInput('\x18');
-    pump();
-    clock.advance(3_600_000); // 久候
-    io.emitInput('\x18'); // 再按——解除 + 重装
-    pump();
-    expect(io.bytes).toContain('Ctrl+X 已按'); // 仍示待续提示
-    clock.advance(3_600_000); // 再久候
-    io.emitInput('b');
-    pump();
-    expect(branches).toEqual(['jobs']); // 分支字母照命中
+  it('leader 收窗取消陈退场定时器（普通和弦 1 秒窗定时器不误清其后武装的 leader 锚）', () => {
+    const rig = leaderRig({ footer: FOOTER_RIG, keybindings: { 'thinking.toggle': 'ctrl+q t' } });
+    rig.io.emitInput('\x11'); // ctrl+q——普通和弦前缀武装（装 1 秒退场定时器）
+    rig.pump();
+    rig.io.emitInput('t'); // 完成键——收窗（须取消陈定时器）
+    rig.pump();
+    rig.io.emitInput('\x18'); // leader 前缀武装（持久）
+    rig.pump();
+    const internal = rig.backend as unknown as { leaderArmedUntilMs: number | null };
+    expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+    rig.clock.advance(CHORD_WINDOW_MS + 500); // 陈定时器原到点时刻已过——leader 锚不得被清
+    rig.pump();
+    expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 修前红锚：陈定时器到点清掉 leader 锚
+    rig.io.emitInput('b');
+    rig.pump();
+    expect(rig.branches).toEqual(['jobs']);
+  });
+
+  it('切焦收 leader 待续位（持久待续下切焦不收即无界残留——与 R10 prime、R158 速查同块同律；修前红）', () => {
+    const rig = leaderRig({ footer: FOOTER_RIG });
+    rig.io.emitInput('\x18');
+    rig.pump();
+    rig.backend.onRepaint('s2', [], null); // 切焦
+    rig.pump();
+    const internal = rig.backend as unknown as { leaderArmedUntilMs: number | null; leaderArmedPrefix: string | null };
+    expect(internal.leaderArmedUntilMs).toBeNull(); // 修前红锚：切焦后仍为持久哨兵
+    expect(internal.leaderArmedPrefix).toBeNull();
+    rig.io.emitInput('b'); // 新焦——b 是普通字符
+    rig.pump();
+    expect(rig.branches).toEqual([]); // 修前红锚：新焦按 b 派发 jobs 且字母不入稿
+    expect(draftTextOf(rig.backend)).toBe('b');
+  });
+
+  describe('重按前缀 = 取消待续（D6——主人 2026-12-04 拍板；07 篇 L253 落码注 + 落码补充注）', () => {
+    /** leader 内部位读取（结构化穿透同 draftTextOf 先例） */
+    const leaderStateOf = (backend: TuiBackend) =>
+      backend as unknown as {
+        leaderArmedUntilMs: number | null;
+        leaderArmedPrefix: string | null;
+        leaderRepressAtMs: number | null;
+        leaderRepressPending: boolean;
+        leaderRepressHandle: unknown;
+        backtrackPrimed: boolean;
+      };
+    const HINT = 'Ctrl+X 已按';
+
+    it('孤立重按：先入取消待确认（待续维持）→ 节拍窗到点取消成立（提示退场、锚清）→ 分支字母入稿；之后再按 = 全新武装（修前红：重按后仍待续、分支照命中）', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(rig.io.bytes).toContain(HINT);
+      rig.clock.advance(3_600_000); // 久候（持久待续）
+      rig.io.emitInput('\x18'); // 松开后重按——孤立再按：该键被消费（不重装、不下行）
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(true); // 取消待确认在位
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS); // 窗内——待续维持
+      rig.clock.advance(REPRESS_CONFIRM_MS - 2); // 泵帧已推进 1ms——此刻停在到点前 1ms
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      rig.io.bytes = '';
+      rig.clock.advance(1); // 提交定时器到点——取消成立
+      rig.pump();
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 修前红锚：重按后重装为持久哨兵
+      expect(internal.leaderArmedPrefix).toBeNull();
+      expect(internal.leaderRepressPending).toBe(false); // 位与定时器柄同清
+      expect(internal.leaderRepressHandle).toBeNull();
+      expect(internal.leaderRepressAtMs).toBeNull();
+      expect(rig.io.bytes).not.toContain(HINT); // 提示退场
+      rig.io.emitInput('b'); // 待续已取消——b 是普通字符
+      rig.pump();
+      expect(rig.branches).toEqual([]); // 修前红锚：重装后分支字母照命中
+      expect(draftTextOf(rig.backend)).toBe('b');
+      // 取消后再按一次前缀键 = 全新武装
+      rig.io.emitInput('\x7f'); // backspace 清稿
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      expect(rig.io.bytes).toContain(HINT);
+      rig.io.emitInput('b');
+      rig.pump();
+      expect(rig.branches).toEqual(['jobs']);
+    });
+
+    it('按住前缀键（自动重复流——产线 >5u 无位 2、重复与真按同形）：节拍窗内连击不取消——待续维持、提示在场；流停后分支字母照命中', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      rig.clock.advance(600); // 系统重复首延时已过（数百毫秒量级——此后按住即连发）
+      rig.io.emitInput('\x18'); // 第一记重复——单事件不可分，先入取消待确认
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(true);
+      rig.clock.advance(80); // 重复节拍
+      rig.io.emitInput('\x18'); // 第二记（节拍窗内再现同键）——判自动重复流
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(false); // 待确认撤
+      expect(internal.leaderRepressHandle).toBeNull(); // 提交定时器收
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      for (let i = 0; i < 20; i += 1) {
+        // 流内续击（80ms 节拍）——节拍窗随每击顺延，待续维持、待确认位恒不生
+        rig.clock.advance(80);
+        rig.io.emitInput('\x18');
+        rig.pump();
+        expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+        expect(internal.leaderRepressPending).toBe(false); // 节拍基准须随每击顺延（否则隔击即误判孤立再按）
+      }
+      rig.clock.advance(3_600_000); // 松开后久候（修前红锚：无连发识别——流停即提交取消）
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      expect(internal.leaderRepressPending).toBe(false);
+      expect(rig.io.bytes).toContain(HINT);
+      rig.io.emitInput('b');
+      rig.pump();
+      expect(rig.branches).toEqual(['jobs']);
+      expect(draftTextOf(rig.backend)).toBe('');
+    });
+
+    it('流停顿超过节拍窗后再按 = 新的孤立再按（松开后真按）——仍可取消', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      rig.io.emitInput('\x18');
+      rig.pump();
+      rig.clock.advance(80);
+      rig.io.emitInput('\x18'); // 流识别
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(false);
+      rig.clock.advance(REPRESS_CONFIRM_MS + 400); // 松开、停顿
+      rig.io.emitInput('\x18'); // 松开后真按
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(true); // 新的孤立再按
+      rig.io.bytes = '';
+      rig.clock.advance(REPRESS_CONFIRM_MS);
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 取消成立
+      expect(rig.io.bytes.length).toBeGreaterThan(0); // 取消帧落屏（提示退场的可观测面）
+      expect(rig.io.bytes).not.toContain(HINT);
+    });
+
+    it('取消待确认窗内他键先到：取消先成立、该键按未待续照常处理——分支字母入稿不派发、提交定时器收', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(true);
+      rig.io.emitInput('b'); // 窗内先到
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 取消先成立（不等节拍窗到点）
+      expect(internal.leaderRepressPending).toBe(false);
+      expect(internal.leaderRepressHandle).toBeNull();
+      expect(rig.branches).toEqual([]); // 修前红锚（变异「待确认位不结算」）：仍待续 → 分支照命中
+      expect(draftTextOf(rig.backend)).toBe('b');
+      // 窗内先到的是 Esc：结算透传（非消费形）——Esc 归闲态逃逸分诊（prime 在场）
+      const escRig = leaderRig();
+      const escInternal = leaderStateOf(escRig.backend);
+      escRig.io.emitInput('\x18');
+      escRig.pump();
+      escRig.io.emitInput('\x18');
+      escRig.pump();
+      expect(escInternal.leaderRepressPending).toBe(true);
+      escRig.io.emitInput('\x1b');
+      escapePump(escRig.clock);
+      expect(escInternal.leaderArmedUntilMs).toBeNull();
+      expect(escInternal.leaderRepressPending).toBe(false);
+      expect(escInternal.backtrackPrimed).toBe(true); // 透传形：Esc 走到了逃逸三分诊（变异「结算改消费」红）
+    });
+
+    it('多 leader 键数组里的另一键：不可能是本键连发——即时取消（不入取消待确认）', () => {
+      const rig = leaderRig({ keybindings: { 'global.leader': ['ctrl+x', 'f5'] } });
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      rig.io.emitInput('\x1b[15~'); // F5——另一 leader 键
+      rig.io.bytes = '';
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBeNull(); // 即时取消
+      expect(internal.leaderRepressPending).toBe(false);
+      expect(rig.io.bytes).not.toContain(HINT);
+      // 反向：F5 武装、ctrl+x 取消
+      rig.io.emitInput('\x1b[15~');
+      rig.pump();
+      expect(internal.leaderArmedPrefix).toBe('f5');
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderArmedUntilMs).toBeNull();
+      expect(rig.branches).toEqual([]);
+    });
+
+    it('取消待确认在位时 stop：待确认位与提交定时器同收——复起后零迟到取消、未待续', () => {
+      const rig = leaderRig();
+      const internal = leaderStateOf(rig.backend);
+      rig.io.emitInput('\x18');
+      rig.pump();
+      rig.io.emitInput('\x18');
+      rig.pump();
+      expect(internal.leaderRepressPending).toBe(true);
+      expect(internal.leaderRepressHandle).not.toBeNull();
+      rig.backend.stop();
+      expect(internal.leaderRepressPending).toBe(false);
+      expect(internal.leaderRepressHandle).toBeNull();
+      rig.backend.start();
+      rig.clock.advance(REPRESS_CONFIRM_MS + 1000); // 原提交时刻已过——零动作
+      expect(internal.leaderArmedUntilMs).toBeNull();
+    });
+
+    it('同步直出档（无调度器）：无连发识别——同键再按即时取消', () => {
+      let branched = 0;
+      const { io, backend } = makeBackend({
+        sessionId: 's1',
+        footer: { tiers: () => ({ mode: null, thinking: null, sandbox: null }) },
+        onLeaderBranch: () => {
+          branched += 1;
+        },
+      });
+      const internal = leaderStateOf(backend);
+      io.emitInput('\x18');
+      expect(internal.leaderArmedUntilMs).toBe(PERSISTENT_WINDOW_MS);
+      io.emitInput('\x18'); // 无定时器——孤立再按即时提交
+      expect(internal.leaderArmedUntilMs).toBeNull();
+      expect(internal.leaderRepressPending).toBe(false);
+      io.emitInput('b');
+      expect(branched).toBe(0);
+      expect(draftTextOf(backend)).toBe('b');
+      backend.stop();
+    });
   });
 
   it('arm 上下文门（R159 ③ 翻档）：非空稿 / 忙态可 arm；overlay / 弹层 / input-ask 仍不 arm', async () => {
@@ -9126,9 +9346,17 @@ describe('TuiBackend Wave 8 键位契约：ctrl+o 复制 / ctrl+t 开转录 / �
     rig.pump();
     expect(rig.io.bytes).toContain('F5 已按');
     expect(rig.io.bytes).not.toContain('Ctrl+X 已按'); // 修前：恒取 leaderKeys[0]
-    rig.io.emitInput('\x18'); // 重按 ctrl+x——待续中再按前缀：解除 + 重装（前缀随之换）
+    // D6 翻档：f5 待续中按另一 leader 键 ctrl+x = 即时取消（原「解除 + 重装、前缀随之换」不再成立）
+    rig.io.emitInput('\x18');
+    rig.pump();
+    expect(rig.io.bytes).not.toContain('Ctrl+X 已按');
+    expect((rig.backend as unknown as { leaderArmedUntilMs: number | null }).leaderArmedUntilMs).toBeNull();
+    // 取消后再按 ctrl+x = 以 ctrl+x 全新武装——教学行随已武装前缀
+    rig.io.bytes = '';
+    rig.io.emitInput('\x18');
     rig.pump();
     expect(rig.io.bytes).toContain('Ctrl+X 已按');
+    expect(rig.io.bytes).not.toContain('F5 已按');
   });
 
   it('F1 受理面 = 派发面（backend 半边）：域外和弦经 keybindingRejections 呈报、缺省键无损；在域无派发柄的用户和弦不静默剔除——chordHandleAbsentNotices 点名「待派发柄缺席、未生效」', () => {

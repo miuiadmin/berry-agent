@@ -206,6 +206,7 @@ import {
   type KeybindingRejection,
 } from '../keys/registry.js';
 import {
+  REPRESS_CONFIRM_MS,
   chordWindowMs,
   leaderBranchOfAction,
   resolveLeaderIntent,
@@ -1921,6 +1922,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * syncFooterHint 对账收敛（lone-ESC 先例同律）。
    */
   private leaderHintHandle: unknown = null;
+  /**
+   * D6 重按取消——已武装 leader 前缀键最近一次再按的时刻（ms；null = 武装后尚无再按）：
+   * 连发节拍识别的节拍窗基准（`REPRESS_CONFIRM_MS`——按住前缀键的自动重复不算重按，
+   * 07 篇 L253 D6 落码补充注）。随待续位收口清（disarmLeaderWindow 单一出口）。
+   */
+  private leaderRepressAtMs: number | null = null;
+  /**
+   * D6 重按取消——「取消待确认」在位：最近一记同键再按是孤立的，等节拍窗内有无同键后继
+   * （有 = 自动重复流、待续维持；无 = 取消成立）。true 期间提交定时器 `leaderRepressHandle` 在装。
+   */
+  private leaderRepressPending = false;
+  /** 取消待确认的提交定时器柄（孤立再按后 REPRESS_CONFIRM_MS 到点提交取消；流识别 / 解除 / stop 即收） */
+  private leaderRepressHandle: unknown = null;
   /**
    * resize 防抖定时器柄（41 轮件 I；R19 之一辖面收窄）：只辖 scrollback 权威
    * 重建——onResize 回调先即刻重画固定区（redrawFixedOnResize），再经
@@ -5367,6 +5381,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 空态引导对账由本方法尾部 syncEmptyGuide 收敛
     if (focusSwitched) {
       this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
+      this.disarmLeaderWindow(); // D6 连带：切焦收 leader 待续位——持久待续下不收即无界残留（新焦按分支字母会被旧焦的待续位吞键派发）
       this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
       this.swapFocusDraft(previousSessionId, sessionId);
       // R79：压缩 live 起点与手动标志归属旧焦——切焦清账，防跨会话串账吞自动压缩通知或借用旧焦假时长
@@ -6372,7 +6387,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private leaderIntentFor(ev: import('../../engine/types.js').InputEvent, ctx: InputContext): LeaderIntent {
     const gatesOpen = leaderContextGate(ctx);
     return resolveLeaderIntent(
-      { armedUntilMs: this.leaderArmedUntilMs, armedPrefix: this.leaderArmedPrefix },
+      {
+        armedUntilMs: this.leaderArmedUntilMs,
+        armedPrefix: this.leaderArmedPrefix,
+        repressAtMs: this.leaderRepressAtMs,
+        repressPending: this.leaderRepressPending,
+      },
       ev,
       this.now(),
       { armGatesOpen: gatesOpen, branchGatesOpen: gatesOpen },
@@ -6387,7 +6407,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 不装定时器，完成 / Esc 取消 / 非匹配键解除才收）；普通和弦 = `CHORD_WINDOW_MS`（1 秒）
    * 仍装窗到点退场定时器（armEscapeWindow 自愈形——不搬 ZCode 提示滞留 wart；重按重排——
    * 旧提示定时器先收再装，无重叠定时器；同步直出档无定时器——提示位由后续 syncFooterHint
-   * 对账收敛）。已武装前缀随锚记入 leaderArmedPrefix。
+   * 对账收敛）。已武装前缀随锚记入 leaderArmedPrefix。重按取消的连发识别位不在本处清
+   * ——到得此处的武装恒为未待续态（层⓪ 对已武装态的处置要么消费返回、要么经
+   * disarmLeaderWindow 清账后才透传下来），无陈位可清。
    */
   private armLeaderWindow(prefix: string): void {
     const windowMs = chordWindowMs(prefix, this.chordTable);
@@ -6417,11 +6439,57 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private disarmLeaderWindow(): void {
     this.leaderArmedUntilMs = null;
     this.leaderArmedPrefix = null;
+    this.clearLeaderRepress(); // D6：重按取消的节拍基准 / 待确认位 / 提交定时器同收
     if (this.leaderHintHandle !== null) {
       this.cancelFn(this.leaderHintHandle);
       this.leaderHintHandle = null;
     }
     this.syncFooterHint();
+  }
+
+  /**
+   * D6 重按取消的连发识别位清账（节拍基准 + 待确认位 + 提交定时器）——待续位收口的
+   * 单一出口 disarmLeaderWindow 调用（武装位不清：到得武装的恒为未待续态）；幂等。
+   */
+  private clearLeaderRepress(): void {
+    this.leaderRepressAtMs = null;
+    this.leaderRepressPending = false;
+    if (this.leaderRepressHandle !== null) {
+      this.cancelFn(this.leaderRepressHandle);
+      this.leaderRepressHandle = null;
+    }
+  }
+
+  /**
+   * leader 待续中同键再按的落账（D6——层⓪ 消费该键后调用；07 篇 L253 D6 落码补充注）：
+   * - `stream === false` 孤立再按：入「取消待确认」——待续与提示维持，装提交定时器
+   *   （`REPRESS_CONFIRM_MS` 到点仍待确认 → 取消成立，收提示与锚）；窗内他键先到由
+   *   纯函数结算（disarm——取消先成立、该键按未待续照常处理）；
+   * - `stream === true` 节拍窗内再现同键 = 按住前缀键的自动重复流：待确认位撤、提交
+   *   定时器收，待续维持（按住前缀键不改变待续态）；节拍基准随每击顺延。
+   * 同步直出档（schedule 未注入）无定时器——孤立再按即时提交取消（无连发识别）。
+   */
+  private noteLeaderRepress(stream: boolean): void {
+    this.leaderRepressAtMs = this.now();
+    if (stream) {
+      if (this.leaderRepressHandle !== null) {
+        this.cancelFn(this.leaderRepressHandle);
+        this.leaderRepressHandle = null;
+      }
+      this.leaderRepressPending = false;
+      return;
+    }
+    this.leaderRepressPending = true;
+    if (this.scheduleFn === null) {
+      this.disarmLeaderWindow();
+      return;
+    }
+    if (this.leaderRepressHandle !== null) this.cancelFn(this.leaderRepressHandle);
+    this.leaderRepressHandle = this.scheduleFn(() => {
+      this.leaderRepressHandle = null;
+      // 节拍窗内无同键后继——孤立再按的取消成立（陈定时器防御：位已撤即零动作）
+      if (this.leaderRepressPending) this.disarmLeaderWindow();
+    }, REPRESS_CONFIRM_MS);
   }
 
   /* ---------------- `?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计稿 §4 条目 3 / §10 B9） ---------------- */
@@ -6559,10 +6627,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         return;
       }
       if (intent.kind === 'cancel') {
-        this.disarmLeaderWindow(); // escape 取消（闲态）——消费
+        this.disarmLeaderWindow(); // escape 取消 / 重按另一 leader 键取消——消费
         return;
       }
-      if (intent.kind === 'disarm') this.disarmLeaderWindow(); // 解除 + 透传（吞零键）
+      if (intent.kind === 'repress') {
+        // D6 重按取消：同键再按——消费；孤立再按入取消待确认（节拍窗内无后继即取消），
+        // 节拍窗内再现同键判按住自动重复流（待续维持）
+        this.noteLeaderRepress(intent.stream);
+        return;
+      }
+      if (intent.kind === 'disarm') this.disarmLeaderWindow(); // 解除 + 透传（吞零键——含取消待确认位先结算）
       // 'arm' / 'none' 透传——arm 归层③.4（模态期间不 arm 结构位）
     }
     // R94 空栈期视图过渡激活键守卫（07 §4.1 L252；丙 B1 a/c + 二轮甲 #2 勘正）：提至层①
@@ -6704,7 +6778,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 弹层 / input-ask / 回搜 / 待靶即可 arm——不看草稿空否与任务运行态）入待续态。
     // 插入位结构性保「模态期间不 arm」：overlay/弹层先消费的键到不了此（门判与
     // 层序各执一半——双保险）；门不开透传编辑器（无绑定终局丢弃——零打扰）。待续中
-    // 再按前缀键已在层⓪ 解除——此处恒为全新装窗（重按续窗语义）。leader 族未激活
+    // 再按前缀键已在层⓪ 处置（leader 重按 = 取消——D6；普通和弦重按 / 换装前缀 = 解除）
+    // ——此处恒为未待续，全新装窗。leader 族未激活
     //（柄缺席 / 前缀键被占）时 chordTable 已剔除 leader 和弦——leader 前缀不武装
     const armIntent = this.chordTable.prefixes.size > 0 ? this.leaderIntentFor(ev, ctx) : null;
     if (armIntent?.kind === 'arm') {
