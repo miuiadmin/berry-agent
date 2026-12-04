@@ -38,6 +38,7 @@ describe('allocateFixedBudget 固定区段优先级截断', () => {
       todo: 7,
       tool: 5,
       status: 2,
+      shortcuts: 0,
       total: 25,
       editorClamped: false,
     });
@@ -766,5 +767,103 @@ describe('overlayCapRows 恒满高族视口帽（R69 四勘帽式单源——inl
     expect(overlayCapRows({ budgetRows: 3, statusWanted: 2, askRows: 0, editorContentRows: 10 })).toBe(0);
     // 编辑器被 Inline 视图替换（内容行数供 0）：保底槽 0——帽只扣状态行与 ask
     expect(overlayCapRows({ budgetRows: 16, statusWanted: 1, askRows: 1, editorContentRows: 0 })).toBe(14);
+  });
+});
+
+describe('allocateFixedBudget `?` 速查覆盖层位（R158——07 篇 L245 3d 规范先行，设计稿 §5.2 R-e `shortcuts` 段：只吃梯后余量）', () => {
+  /** 基线输入：24 行屏空稿形——编辑器 3（内容 1 + 垫 2）、状态行 2，其余段缺席（预算 23） */
+  const EMPTY_DRAFT = {
+    overlay: 0,
+    ask: 0,
+    popup: 0,
+    editor: 3,
+    editorContent: 1,
+    todo: 0,
+    tool: 0,
+    statusWanted: 2,
+  } as const;
+  /** 去掉速查位与总高后的各段分配（逐段对拍用） */
+  const core = (
+    out: ReturnType<typeof allocateFixedBudget>,
+  ): Omit<ReturnType<typeof allocateFixedBudget>, 'shortcuts' | 'total'> => {
+    const { shortcuts: _shortcuts, total: _total, ...rest } = out;
+    void _shortcuts;
+    void _total;
+    return rest;
+  };
+
+  it('余量内取高：想占 17 行入 23 行预算（其余段和 5）→ 17；total 含速查 = 22', () => {
+    const out = allocateFixedBudget({ viewportRows: 24, ...EMPTY_DRAFT, shortcuts: 17 });
+    expect(out.shortcuts).toBe(17);
+    expect(out.total).toBe(22);
+    expect(out.editor).toBe(3);
+    expect(out.status).toBe(2);
+  });
+
+  it('想占高过余量：按余量截（18）而非触发截断态——其余段原值不动刀、编辑器不夹', () => {
+    const out = allocateFixedBudget({ viewportRows: 24, ...EMPTY_DRAFT, shortcuts: 40 });
+    expect(out.shortcuts).toBe(18); // 23 − 5
+    expect(out.total).toBe(23);
+    expect(out.editor).toBe(3); // 未被速查挤入制度位（3 = 内容 1 + 垫 2 原值）
+    expect(out.editorClamped).toBe(false);
+    expect(out.status).toBe(2);
+  });
+
+  it('速查想占高不入截断判据：同一输入加不加速查，其余各段分配逐段相等（速查不挤任何既有段）', () => {
+    // 10 行屏 + 8 行稿（内容 6）：预算 9 < 其余段和 11 → 截断态——速查恒隐、各段与无速查时全等
+    const tight = {
+      viewportRows: 10,
+      overlay: 0,
+      ask: 0,
+      popup: 0,
+      editor: 8,
+      editorContent: 6,
+      todo: 4,
+      tool: 2,
+      statusWanted: 2,
+    } as const;
+    const without = allocateFixedBudget({ ...tight });
+    const withOverlay = allocateFixedBudget({ ...tight, shortcuts: 20 });
+    expect(withOverlay.shortcuts).toBe(0);
+    expect(core(withOverlay)).toEqual(core(without));
+  });
+
+  it('截断态后仍有余量：余量归速查（各段让位落定后的剩余预算行）', () => {
+    // 12 行屏 8 行稿（内容 6）+ todo 4 + tool 2：预算 11；让位后 tool 隐、todo 缩 1 → 余量归速查
+    const out = allocateFixedBudget({
+      viewportRows: 12,
+      overlay: 0,
+      ask: 0,
+      popup: 0,
+      editor: 8,
+      editorContent: 6,
+      todo: 4,
+      tool: 2,
+      statusWanted: 2,
+      shortcuts: 9,
+    });
+    const reference = allocateFixedBudget({
+      viewportRows: 12,
+      overlay: 0,
+      ask: 0,
+      popup: 0,
+      editor: 8,
+      editorContent: 6,
+      todo: 4,
+      tool: 2,
+      statusWanted: 2,
+    });
+    expect(reference.total).toBeLessThan(11); // 让位后有余量（梯只下不上——垫不回补）
+    expect(out.shortcuts).toBe(11 - reference.total);
+    expect(out.total).toBe(11);
+    expect(core(out)).toEqual(core(reference));
+  });
+
+  it('缺席 = 0（既有调用零变）；owned maxTotalRows 夹紧下同律（预算按夹紧值取余量）', () => {
+    expect(allocateFixedBudget({ viewportRows: 24, ...EMPTY_DRAFT }).shortcuts).toBe(0);
+    // owned 帽 8：预算 min(23, 8) = 8 → 余量 8 − 5 = 3
+    const owned = allocateFixedBudget({ viewportRows: 24, ...EMPTY_DRAFT, shortcuts: 12 }, 8);
+    expect(owned.shortcuts).toBe(3);
+    expect(owned.total).toBe(8);
   });
 });

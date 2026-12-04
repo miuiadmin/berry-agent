@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent } from '../../engine/index.js';
-import { CellGrid } from '../../engine/index.js';
+import { CellGrid, stringWidth } from '../../engine/index.js';
 import type { ActionView } from '../keys/registry.js';
 import { buildHelpLines, HelpViewer } from './help-viewer.js';
 
@@ -149,6 +149,56 @@ describe('buildHelpLines 行集构造（纯函数）', () => {
     // nameCol = max(4)+2 = 6 → 续行 6 空格缩进对齐首行描述列
     expect(lines[cmdIndex + 2]).toBe('      /goal list —— 全部 goal');
     expect(lines[cmdIndex + 3]).toBe('      /goal wake <goalId> —— 手动起闹');
+  });
+});
+
+describe('HelpViewer 键位行两段着色（R158 ③——07 篇 L245 3d 规范先行）', () => {
+  const rowText = (grid: CellGrid, row: number): string => {
+    let text = '';
+    for (let col = 0; col < grid.columns; col++) text += grid.getCell(row, col)?.grapheme ?? ' ';
+    return text;
+  };
+
+  it('键帽段 bold、「（不可覆盖）」dim、动作词默认前景；可覆盖条目行尾无 dim 段；分组头与命令册行不受扰', () => {
+    const viewer = new HelpViewer({
+      commands: [{ name: 'help', description: '帮助面' }],
+      actions: ACTIONS,
+      sessionId: 'sess-aaaaaaaaaa',
+      onExit: () => {},
+    });
+    const grid = new CellGrid(80, 16);
+    viewer.render(grid, { row: 0, col: 0, width: 80, height: 16 });
+    const rows = Array.from({ length: 16 }, (_, row) => rowText(grid, row));
+    const interruptRow = rows.findIndex((text) => text.includes('ctrl+c'));
+    expect(interruptRow).toBeGreaterThan(0);
+    const keyCol = rows[interruptRow]!.indexOf('ctrl+c');
+    expect(grid.getCell(interruptRow, keyCol)?.style?.bold).toBe(true); // 键帽 bold
+    expect(grid.getCell(interruptRow, keyCol + 6)?.style?.bold).toBeUndefined(); // 键串之后的补齐空格不入键帽段
+    const labelCol = rows[interruptRow]!.indexOf('中断当前 run');
+    expect(grid.getCell(interruptRow, labelCol)?.style?.bold).toBeUndefined(); // 动作词默认前景
+    expect(grid.getCell(interruptRow, labelCol)?.style?.dim).toBeUndefined();
+    // 格列 = 显示列（码元下标经 stringWidth 换算——中间的动作词含宽字素）
+    const noteCol = stringWidth(rows[interruptRow]!.slice(0, rows[interruptRow]!.indexOf('（不可覆盖）')));
+    expect(noteCol).toBeGreaterThan(labelCol);
+    expect(grid.getCell(interruptRow, noteCol)?.style?.dim).toBe(true); // 注记 dim
+    expect(grid.getCell(interruptRow, noteCol)?.style?.bold).toBeUndefined();
+    // 可覆盖条目：键帽 bold、行内零 dim 格
+    const cycleRow = rows.findIndex((text) => text.includes('ctrl+p'));
+    expect(cycleRow).toBeGreaterThan(0);
+    const cycleKeyCol = rows[cycleRow]!.indexOf('ctrl+p');
+    expect(grid.getCell(cycleRow, cycleKeyCol)?.style?.bold).toBe(true);
+    for (let col = 0; col < 80; col++) expect(grid.getCell(cycleRow, col)?.style?.dim).toBeUndefined();
+    // 命令册行不受扰（/help 名列无键帽 bold）
+    const helpRow = rows.findIndex((text) => (text.startsWith('◉') ? false : text.includes('/help 帮助面')));
+    expect(helpRow).toBeGreaterThan(0);
+    const nameCol = rows[helpRow]!.indexOf('/help');
+    expect(grid.getCell(helpRow, nameCol)?.style?.bold).toBeUndefined();
+  });
+
+  it('buildHelpLines 行集契约零变（纯文本行同前——样式边界不进字符串）', () => {
+    const lines = buildHelpLines([], ACTIONS);
+    expect(lines.filter((line) => line.includes('（不可覆盖）'))).toHaveLength(2);
+    expect(lines.some((line) => line.includes('\x1b'))).toBe(false);
   });
 });
 

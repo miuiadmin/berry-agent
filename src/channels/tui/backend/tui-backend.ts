@@ -129,7 +129,15 @@ import {
   type SuspendReason,
   type TranscriptRowSource,
 } from '../drivers/index.js';
-import { centeredDialogWidth, createFixedLayout, physicalKeyOfEvent, type SurfaceView } from '../surface/index.js';
+import {
+  buildShortcutGroups,
+  centeredDialogWidth,
+  createFixedLayout,
+  physicalKeyOfEvent,
+  type ShortcutChord,
+  ShortcutsOverlay,
+  type SurfaceView,
+} from '../surface/index.js';
 import {
   dialogueBlockCount,
   HISTORY_PAGE_MESSAGES,
@@ -429,14 +437,14 @@ export interface TuiBackendOptions {
    */
   readonly onReasoningEffortStep?: (direction: -1 | 1) => void;
   /**
-   * 装配向接线柄：快捷帮助键（V-3 注⑦④ `?` 教学键；R161 ③——2026-12-03 TUI
-   * 对标 Codex 批 3a——改真绑定可配：键集 '?' / 'shift+/' 两形，text 路按
-   * keyText('global.help') 首键比对〔覆盖后随动〕、key 路 actionMatches〔kitty
-   * 轨 shift+/ 形与非单字符改绑如 f1〕；门 = 册 when（空稿 + 闲态 + overlay/弹层
-   * 不在场 + 非 input-ask / 回搜 / 待靶）；柄缺席不劫键（'?' 作普通字符入稿——
-   * 确定性测试基线零扰动）。leader 分支 h 映射同一动作体（装配位同柄）。
+   * 装配向接线柄：`?` 速查底行的自定义命令名（R158——07 篇 L245 3d 规范先行，设计稿
+   * B9；对偶 codex 速查底行 `/keymap customize`）。返回不带斜杠的**已注册**命令名
+   * （如 `'keymap'`）；返回 null / 空串 / 柄缺席 = 不出底行（命令未注册时不指路——
+   * `/keymap` 本体归 R153，落地后由装配位供给）。每次打开速查现取。
+   * `?` 单键本体（V-3 注⑦④ 教学键；R161 ③ 真绑定可配）自 R158 起在本件内翻转
+   * 速查覆盖层，不再经装配柄；全量命令册 = `/help` 副屏与 leader 分支 h（装配柄）。
    */
-  readonly onHelpShortcut?: () => void;
+  readonly shortcutsFooterCommand?: () => string | null;
   /**
    * 装配向接线柄：leader 前缀键分支（B4——2026-10-05 ZCode TUI 对标批：leader
    * 前缀键〔缺省 ctrl+x——R09 ② 可配〕待续窗内 b/m/h 命令分支分发）。分支语义 =
@@ -1239,6 +1247,24 @@ const SHORTCUT_ACTION_IDS: readonly string[] = Object.freeze([
   'chat.decrease-reasoning-effort',
   'chat.increase-reasoning-effort',
 ]);
+/**
+ * 用户输入意图事件判（`?` 速查收起律——R158）：按键（非 release 相）/ 文本 / 粘贴 / IME 提交；
+ * 鼠标与按键释放相不是新意图（速查不因之收起——与 leader 分诊的透明事件同口径）。
+ */
+function isUserIntentEvent(ev: import('../../engine/types.js').InputEvent): boolean {
+  switch (ev.kind) {
+    case 'key':
+      return ev.phase !== 'release';
+    case 'text':
+    case 'paste':
+      return true;
+    case 'ime':
+      return ev.committed === true;
+    default:
+      return false;
+  }
+}
+
 /** esc esc 回溯 prime 态教学位文案（R10——07 §4.1 L245 翻档注明句） */
 const FOOTER_HINT_BACKTRACK = '再按 esc 编辑上一条消息';
 /**
@@ -1836,8 +1862,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly externalEditor: (seed: string) => Promise<ExternalEditorOutcome>;
   /** tmux 子进程执行器（件 A 分诊 seam——缺省真身 defaultTmuxSpawn） */
   private readonly tmuxSpawn: (args: readonly string[], input?: string) => { status: number; stdout: string };
-  /** 闲态教学键柄（V-3 注⑦④——`?` text 路分诊消费；缺席不劫键） */
-  private readonly onHelpShortcut: (() => void) | undefined;
+  /** 速查底行自定义命令名供给（R158——每次打开现取；缺席不出底行） */
+  private readonly shortcutsFooterCommand: (() => string | null) | undefined;
+  /** `?` 速查覆盖层开关位（R158——空稿 ∧ 无模态面时 `?` 翻转；输入活动即收） */
+  private shortcutsOpen = false;
+  /** 速查覆盖层件（每次打开现建——行集现算：键位册生效键集 + 忙态 + leader 和弦） */
+  private shortcutsOverlay: ShortcutsOverlay | null = null;
   /** leader 前缀键分支柄（B4——层⓪ 待续分诊消费；缺席族不激活） */
   private readonly onLeaderBranch: ((branch: LeaderBranch) => void) | undefined;
   /**
@@ -2420,7 +2450,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （「输入仍可用」教学——忙态恰是空稿可输入的教学窗）。syncFooterHint
    * 翻转才重建（缓存短路——编辑器每键消费后/agent 起停锚对账，未翻转零重画）。
    */
-  private footerHint: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' | 'transcript' = 'off';
+  private footerHint: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' | 'transcript' | 'shortcuts' = 'off';
   /**
    * 离底提示文案（B6 协调者补充项 (k)——owned 离底浏览态由 footer 行 2 教学位承载
    * `driver.transcriptInteraction.footerText`；底随态零变化）。`'transcript'` 态在场时取本值。
@@ -2624,7 +2654,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 进程信号 seam（41 轮件 III）：缺省真 process 封装（真挂起生产路——
     // 自发 SIGTSTP + SIGCONT 订阅）；测试注入受控桩
     this.processSignals = options.processSignals ?? makeProcessSignals();
-    this.onHelpShortcut = options.onHelpShortcut;
+    this.shortcutsFooterCommand = options.shortcutsFooterCommand;
     this.onLeaderBranch = options.onLeaderBranch;
     this.dispatchCommand = options.dispatchCommand;
     this.lookupCommand = options.lookupCommand;
@@ -3063,6 +3093,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.notifyTestInFlight = null;
     this.cancelAltFrame(); // 副屏加载位待发帧收口（R21——停机后零迟到请帧）
     this.disarmLeaderWindow(); // leader 待续窗收口（B4——提示定时器同收、复起陈窗不续）
+    this.closeShortcuts(); // R158：速查同收
     this.autocompleteCompleter.cancel(); // 补全在途全收（停机后零迟到交付）
     // SIGCONT 订阅收柄（41 轮件 III——挂起态直接终退的双杀险兜底）
     this.unsubSigcont?.();
@@ -3100,6 +3131,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.delayedApprovalHandle = null;
     }
     this.disarmLeaderWindow(); // leader 待续窗收口（B4——复起后陈窗不续）
+    this.closeShortcuts(); // R158：速查同收
     // 待靶臂 / 组字呈现同收（56 轮闸 P2——副屏期主编辑器输入流已断流）
     this.editor.cancelPendingJump();
     this.editor.clearPendingPreedit();
@@ -3221,6 +3253,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.autocompleteCompleter.cancel();
       this.popup.applyResult(null);
       this.disarmLeaderWindow();
+      this.closeShortcuts(); // R158：副屏期主屏残态同收（复起不续陈速查）
       this.disarmBacktrack();
       if (this.editor.isSearchingHistory()) this.editor.model.cancelHistorySearch();
       if (this.editor.model.isBashMode()) this.editor.model.exitBashMode();
@@ -4034,6 +4067,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.driver.discardPendingInput('escape+preedit');
       this.disarmBacktrack();
       this.disarmLeaderWindow();
+      this.closeShortcuts(); // R158：开面板前收速查（面板拥有完整键面）
       this.editor.cancelPendingJump();
       this.editor.clearPendingPreedit();
       this.autocompleteCompleter.cancel();
@@ -4378,6 +4412,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   rebindKeybindings(overrides?: KeybindingOverrides): void {
     this.disarmLeaderWindow(); // 待续位先收（旧前缀陈态不跨改键续）
+    this.closeShortcuts(); // R158：速查行集须按新键集重算——先收（重开即现算）
     this.keymap.rebind(overrides);
     this.refreshChordTable();
     this.rebuildFooter();
@@ -4897,15 +4932,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
               ? // R09 ①/R154：前缀键名与分支取和弦表单源（可配随动）——表取可派发过滤形
                 // chordTable（与路由消费同源，柄缺席分支不入教学行）、前缀名取已武装前缀
                 leaderFooterHint(this.chordTable, this.leaderArmedPrefix ?? undefined)
-              : this.footerHint === 'idle'
-                ? helpKey !== ''
-                  ? `${displayKeyName(helpKey)} 快捷键`
-                  : ''
-                : this.footerHint === 'busy'
-                  ? FOOTER_HINT_BUSY_TEXT
-                  : this.footerHint === 'backtrack'
-                    ? FOOTER_HINT_BACKTRACK
-                    : '',
+              : this.footerHint === 'shortcuts'
+                ? `${displayKeyName(helpKey)} / esc 关闭` // R158：速查关闭提示（对偶 codex close_hint；键名取 keyText 单源）
+                : this.footerHint === 'idle'
+                  ? helpKey !== ''
+                    ? `${displayKeyName(helpKey)} 快捷键`
+                    : ''
+                  : this.footerHint === 'busy'
+                    ? FOOTER_HINT_BUSY_TEXT
+                    : this.footerHint === 'backtrack'
+                      ? FOOTER_HINT_BACKTRACK
+                      : '',
       modeDanger: this.footerModeDanger,
       // goal 态词供数器（件 G——行2 首槽）：读帧首缓存（goalRowsCache——SQL
       // 不进渲染帧同律），goalStatus 注入缺席 = 恒 null 零占位旧槽序
@@ -5150,10 +5187,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 排队键位实况）。
    */
   private syncFooterHint(): void {
+    // R158：稿件非空即收速查（速查门含空稿——应答 / 弹回 / 粘贴等一切换稿路同拍收起；先于
+    // footerEnabled 闸——收速查是布局面不只教学位）
+    if (this.shortcutsOpen && !this.editor.model.isEmpty()) {
+      this.shortcutsOpen = false;
+      this.shortcutsOverlay = null;
+      this.touchFixed();
+    }
     if (!this.footerEnabled) return;
-    let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' | 'transcript';
+    let next: 'off' | 'idle' | 'busy' | 'leader' | 'backtrack' | 'ask' | 'transcript' | 'shortcuts';
     // R91 ②：关闭期教学提示强制清空（hint = ''）
     if (this.shuttingDown) next = 'off';
+    // R158：速查在场期教学槽承载关闭提示（对偶 codex close_hint 钉 footer 末行——先于忙闲
+    // 与待续态：速查场内任何键先收速查，各态不并存）
+    else if (this.shortcutsOpen) next = 'shortcuts';
     // R62：同步单问应答窗（inputAsk）在场期恒示 `<enter> 提交 · <esc> 取消`（敲字中亦保持）；
     // R159 ③：leader 上下文门去空稿闸与忙态闸——非空稿/忙态待续期仍示 leader 提示
     //（Wave 8 R09 ①：只有 leader 前缀武装示菜单——普通和弦待续不占教学位）
@@ -5320,6 +5367,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 空态引导对账由本方法尾部 syncEmptyGuide 收敛
     if (focusSwitched) {
       this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
+      this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
       this.swapFocusDraft(previousSessionId, sessionId);
       // R79：压缩 live 起点与手动标志归属旧焦——切焦清账，防跨会话串账吞自动压缩通知或借用旧焦假时长
       this.compactionLiveSinceMs = null;
@@ -5841,6 +5889,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.clearedDraftStagedImages = null;
     this.clearedDraftText = null;
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：开窗前武装的待续位跨窗滞留——分支字母虽有 inputAsk 闸挡（leaderBranchGatesOpen），闲态 ESC 被⓪ cancel 消费吞一击 + 提示位陈显待续态；开窗即拥有完整键面（陈窗不跨窗续）
+    this.closeShortcuts(); // R158：应答窗接管稿位——速查同收
     // 换稿帧（R37）：编辑器清空给应答——守卫位置起，清稿暂存图单槽对账让位
     this.askDraftSwap = true;
     // R64：应答窗期关闭 bashMode 吸收（应答是普通文本——`!` 开头应答是应答非命令）
@@ -6375,6 +6424,85 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.syncFooterHint();
   }
 
+  /* ---------------- `?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计稿 §4 条目 3 / §10 B9） ---------------- */
+
+  /** 速查覆盖层在场判（渲染量高门——renderFixed 每帧读；件缺席即不在场） */
+  private shortcutsVisible(): boolean {
+    return this.shortcutsOpen && this.shortcutsOverlay !== null;
+  }
+
+  /** 速查覆盖层在场观测面（测试与装配诊断——只读） */
+  get isShortcutsOpen(): boolean {
+    return this.shortcutsVisible();
+  }
+
+  /** 速查想占行数（renderFixed 量高输入——不在场恒 0） */
+  private shortcutsWanted(columns: number): number {
+    const overlay = this.shortcutsOpen ? this.shortcutsOverlay : null;
+    return overlay === null ? 0 : overlay.measure(columns);
+  }
+
+  /**
+   * 开速查（R158 ② 行集每次打开现算）：键位册生效键集（R152 改键后重开自动跟随）+ 忙态
+   * （「发送／追加输入」「中断／退出」双态标签）+ leader 和弦（可派发过滤形 `chordTable`——
+   * 柄缺席的分支不入行集，与路由消费同源）；底行命令每次现取（装配柄——命令未注册不出）。
+   */
+  private openShortcuts(): void {
+    const chords: ShortcutChord[] = [];
+    for (const leader of this.keymap.leaderKeys()) {
+      const under = this.chordTable.completions.get(leader);
+      if (under === undefined) continue;
+      for (const [completion, actionId] of under) chords.push({ binding: `${leader} ${completion}`, actionId });
+    }
+    const footerCommand = this.shortcutsFooterCommand?.() ?? null;
+    this.shortcutsOverlay = new ShortcutsOverlay({
+      groups: buildShortcutGroups({ actions: this.keymap.actions, chords, isBusy: this.taskLine.isBusy }),
+      theme: this.theme,
+      // 底行只在命令已注册时出（不指路未落地命令）
+      ...(footerCommand ? { footer: { command: `/${footerCommand}`, tail: ' 自定义' } } : {}),
+    });
+    this.shortcutsOpen = true;
+    this.syncFooterHint(); // 教学槽换关闭提示
+    this.touchFixed(); // 固定区重建（shortcuts 段入布局）
+  }
+
+  /** 收速查（幂等——未开零副作用；教学槽与固定区同拍对账） */
+  private closeShortcuts(): void {
+    if (!this.shortcutsOpen) return;
+    this.shortcutsOpen = false;
+    this.shortcutsOverlay = null;
+    this.syncFooterHint();
+    this.touchFixed();
+  }
+
+  /** `?` 翻转（已开即收、未开即开——对偶 codex toggle_shortcut_mode） */
+  private toggleShortcuts(): void {
+    if (this.shortcutsOpen) this.closeShortcuts();
+    else this.openShortcuts();
+  }
+
+  /**
+   * 速查翻转键命中判（R161 ③ 真绑定可配——`global.help` 单键两轨：key 路 actionMatches
+   * 〔kitty 轨 shift+/ 形与非单字符改绑如 f1〕、text 路按 keyText 首键比对〔覆盖后随动〕；
+   * 和弦串 ctrl+x h 恒不命中——归 leader 分支 h 开 /help 副屏）。门 = 册 when
+   * （helpShortcutGate——空稿 + 无模态面；R158 ① 起不看任务运行态）：两轨同门——速查是
+   * composer 上方的空稿参考面（对偶 codex `is_empty()`），改绑为功能键同样守空稿门
+   * （可带稿开的全量 /help 副屏另有入口：/help 命令与 leader h）。
+   */
+  private shortcutsToggleIntent(ev: import('../../engine/types.js').InputEvent, ctx: InputContext): boolean {
+    const helpKey = this.keymap.keyText('global.help');
+    if (helpKey === '') return false;
+    if (ev.kind === 'key' && ev.phase === 'press' && this.keymap.actionMatches(ev, 'global.help')) {
+      return this.keymap.actionAvailable('global.help', ctx);
+    }
+    return (
+      ev.kind === 'text' &&
+      helpKey.length === 1 &&
+      ev.text === helpKey &&
+      this.keymap.actionAvailable('global.help', ctx)
+    );
+  }
+
   /**
    * 事件路由四层（07 §4.3 拦截链序）。
    * 层⓪ leader 待续态分诊（B4——2026-10-05 ZCode TUI 对标批）：armed 态对
@@ -6395,6 +6523,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.shuttingDown) return;
     // R159：上下文位集头部现算一次（when 门与 leader 上下文门的输入——层③.5 消费）
     const ctx = this.inputContext();
+    // `?` 速查收起律（R158——对偶 codex reset_mode_after_activity：composer 活动即收）：速查在场时
+    // 任何用户输入意图（按键 / 文本 / 粘贴 / IME 提交——release 相与鼠标非新意图、不计）都收起
+    // 速查，翻转键除外（层③.7 toggle——已开即收）。裸 escape 与 ctrl+c（global.interrupt 键集）
+    // 只收速查并消费：对偶 close_hint「esc 关闭」；ctrl+c 同律——闲态空稿的 ctrl+c 是直接退出
+    // （R26 ⑥ 无二次确认），「收速查后照常走」会令想关速查的一击退出应用；打断归收起后的下一击
+    // （与 R159 ④「待续中 Esc 取消、打断归下一击」同构）。其余键收速查后照常下传（输入不丢
+    // ——首字入稿、动作键照常派发）。
+    if (this.shortcutsVisible() && isUserIntentEvent(ev)) {
+      if (ev.kind === 'key' && this.keymap.actionMatches(ev, 'global.interrupt')) {
+        this.closeShortcuts();
+        return;
+      }
+      if (!this.shortcutsToggleIntent(ev, ctx)) this.closeShortcuts();
+    }
     // R10 esc esc prime 解除（codex app/input.rs:779「任何非 Esc 键取消 prime」同律）：
     // 非 Esc 键按下 / 文本 / 鼠标事件即解除——Esc 本键归 escape 三分诊内的
     // handleBacktrackEscape（prime / 二击）；release 相不解除（键松开非新意图）
@@ -6637,36 +6779,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         }
       }
     }
-    // 快捷帮助 key 路（R161 ③）：kitty 轨 shift+/ 形（key '/' + shift）走册 when 门；
-    // 覆盖为非单字符键（f1 等）无打字吞字险——无模态面即可触发
-    const helpKey = this.keymap.keyText('global.help');
-    if (
-      ev.kind === 'key' &&
-      ev.phase === 'press' &&
-      this.onHelpShortcut !== undefined &&
-      this.keymap.actionMatches(ev, 'global.help') &&
-      (helpKey.length === 1
-        ? this.keymap.actionAvailable('global.help', ctx)
-        : (ctx & (INPUT_CTX.OVERLAY | INPUT_CTX.POPUP | INPUT_CTX.INPUT_ASK | INPUT_CTX.SEARCHING_HISTORY)) === 0)
-    ) {
-      this.onHelpShortcut();
-      return;
-    }
-    // 层③.7 快捷帮助键（V-3 注⑦④ `?` 教学键；R161 ③ 翻档改真绑定可配——
-    // 2026-12-03 TUI 对标 Codex 批 3a）：可打印键走 text 事件（引擎地面态恒产
-    // text——key 路不命中），text 路按 keyText('global.help') 首键比对（覆盖后随动
-    // ——改绑 f1 等非单字符键后此路不命中，走上方 key 路 actionMatches）。门控 =
-    // 柄在场 + 册 when（helpShortcutGate——空稿 + 闲态 + overlay/弹层不在场 + 非
-    // input-ask / 回搜 / 待靶；R159 起与 leader 上下文门分门）——任一不满足透传
-    // 编辑器（'?' 作普通字符入稿——确定性测试基线零扰动）。
-    if (
-      ev.kind === 'text' &&
-      helpKey.length === 1 &&
-      ev.text === helpKey &&
-      this.onHelpShortcut !== undefined &&
-      this.keymap.actionAvailable('global.help', ctx)
-    ) {
-      this.onHelpShortcut();
+    // 层③.7 `?` 速查翻转键（V-3 注⑦④ 教学键；R161 ③ 真绑定可配；R158 起单键翻转速查
+    // 覆盖层——全量命令册归 /help 副屏与 leader 分支 h）：可打印键走 text 事件（引擎地面态恒产
+    // text——key 路不命中），text 路按 keyText('global.help') 首键比对（覆盖后随动——改绑 f1
+    // 等非单字符键后此路不命中，走 key 路 actionMatches〔kitty 轨 shift+/ 形同〕）。门 = 册 when
+    // （helpShortcutGate——空稿 + 无模态面，不看任务运行态；R159 起与 leader 上下文门分门）
+    // ——任一不满足透传编辑器（'?' 作普通字符入稿）。
+    if (this.shortcutsToggleIntent(ev, ctx)) {
+      this.toggleShortcuts();
       return;
     }
     // 空态引导等回声预置（07 §4.1 空转写态注落码定值）：非 '/' 起草稿的提交
@@ -8187,6 +8307,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.driver.discardPendingInput('escape+preedit');
     this.disarmBacktrack();
     this.disarmLeaderWindow();
+    this.closeShortcuts(); // R158：退出确认面板拥有完整键面——速查同收
     this.editor.cancelPendingJump();
     this.editor.clearPendingPreedit();
     this.autocompleteCompleter.cancel();
@@ -8677,6 +8798,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.driver.discardPendingInput('escape+preedit');
     this.disarmBacktrack(); // R10：ask 浮层开层解除 prime（防面板 abort 后单按 Esc 误跳 /history）
     this.disarmLeaderWindow(); // leader 待续窗同收（56 轮闸 P3）：层⓪ 先于层② 分诊——闲态窗内 ESC 被⓪ cancel 消费吞一击（面板 ESC 失灵）；分支字母虽有 stack 闸挡，开层即拥有完整键面（陈窗不跨层续——suspendMain/stop 收口同律）
+    this.closeShortcuts(); // R158：ask 层面板拥有完整键面——速查同收
     // 引臂窗残位同收（56 轮件 ②）：ctrl+] 待靶臂跨层存活是陈态泄漏——面板期事件
     // 先经路由层⓪/①再入层②模态吃尽，对编辑器态「续收」结构性不可达（对照
     // inputAsk 位：应答车续用主编辑器，续收真可达、不动）。陈臂泄漏面 = 收场后
@@ -9899,6 +10021,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       // 弹层量高门按「栈空」判（B4 冷读甲 ③——R-e 视图栈非空时弹层强制 hidden；现行
       // activateAskLayer 开层即收弹层，本门把该不变量下沉到布局层：栈非空时弹层段
       // 恒零高，BottomArea 无「残留弹层段出流致后续段上移、grid 高仍含弹层行」的留白退化形）
+      // `?` 速查覆盖层（R158）：在场才量高——只吃梯后余量（fixed-budget shortcuts 位）
+      shortcuts: this.shortcutsWanted(columns),
       popup: this.popup.visible && this.stack.size === 0 ? this.popup.measure(columns) : 0,
       overlayRegular: regularContents,
       overlayApproval: approvalContents,
@@ -9914,6 +10038,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       renderSegments: {
         todo: (buffer, region) => this.todoPanel.render(buffer, region),
         task: (buffer, region) => this.taskLine.render(buffer, region),
+        shortcuts: (buffer, region) => this.shortcutsOverlay?.render(buffer, region),
         popup: (buffer, region) => this.popup.render(buffer, region),
         editor: (buffer, region) => this.editor.render(buffer, region),
         ask: (buffer, region) => this.renderAskHint(buffer, region),
@@ -10018,6 +10143,11 @@ export interface FixedLayoutMeasure {
   readonly queueLegacyEnabled: boolean;
   /** 补全弹层想占行数（不可见 0） */
   readonly popup: number;
+  /**
+   * `?` 速查覆盖层想占行数（R158——设计稿 §5.2 R-e above 槽位 `shortcuts` 段；不可见 0）：
+   * 只吃梯后余量（`allocateFixedBudget` shortcuts 位——不挤任何既有段，无余量整段隐去）。
+   */
+  readonly shortcuts?: number;
   /** overlay 常规组（confirm / select——R29 编辑器上方段）与审批组（R29 底栈带） */
   readonly overlayRegular: readonly OverlayContent[];
   readonly overlayApproval: readonly OverlayContent[];
@@ -10053,6 +10183,8 @@ export interface FixedLayoutMeasure {
     readonly todo: (buffer: CellBuffer, region: Region) => void;
     readonly task: (buffer: CellBuffer, region: Region) => void;
     readonly popup: (buffer: CellBuffer, region: Region) => void;
+    /** `?` 速查覆盖层直渲（R158——想占 > 0 时必在场） */
+    readonly shortcuts?: (buffer: CellBuffer, region: Region) => void;
     readonly editor: (buffer: CellBuffer, region: Region) => void;
     readonly ask: (buffer: CellBuffer, region: Region) => void;
     readonly tool: (buffer: CellBuffer, region: Region) => void;
@@ -10252,6 +10384,8 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
     tool: m.tool,
     statusWanted: m.statusWanted,
     prevClampHeight: m.prevClampHeight,
+    // 速查只在直渲闭包在场时入预算（段不出则高不占——预算与段列表同账）
+    shortcuts: m.renderSegments.shortcuts !== undefined ? m.shortcuts : undefined,
   });
   const r = m.renderSegments;
   const segments: FixedSegment[] = [];
@@ -10282,6 +10416,11 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   }
   // 段四：补全弹层（R29 popups-029 inline 段序回迁——编辑器上方；fixed-budget 梯
   // 末位牺牲序不变；弹层展开吃转录区、footer/状态行不随让位）
+  // 段三点五：`?` 速查覆盖层（R158——设计稿 §5.2 R-e：与补全弹层 / inline 和弦 HUD 互斥占同一
+  // above 槽位；只吃梯后余量，无余量不出段）
+  if (budget.shortcuts > 0 && r.shortcuts !== undefined) {
+    segments.push({ id: 'shortcuts', height: budget.shortcuts, render: r.shortcuts });
+  }
   if (budget.popup > 0) segments.push({ id: 'popup', height: budget.popup, render: r.popup });
   // 段五：select / confirm 面板（R29 popups-029 inline 段序回迁——编辑器上方，栈序叠放、
   // 量高已按视口帽收口——fx2-B/D 注；占焦模态律与键路由不变〔按 stack.size 判定〕）
@@ -10439,6 +10578,7 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
       //（`editorClampHeight`），迟滞律与保持值地板（十一勘：max(上帧夹高, 制度位地板)）由
       // `allocateFixedBudget` 本体统一供给——owned 分支不另写；稿整替清账在编排层 renderFixed 上游
       prevClampHeight: owned.editorReplaced ? undefined : m.prevClampHeight,
+      shortcuts: m.renderSegments.shortcuts !== undefined ? m.shortcuts : undefined,
     },
     Math.max(1, owned.maxTotalRows - externalRows),
   );
@@ -10464,6 +10604,10 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
           queueWantedRows,
         ),
     });
+  }
+  if (budget.shortcuts > 0 && r.shortcuts !== undefined) {
+    // `?` 速查覆盖层（R158——两模式同件：owned 占转录下部；只吃梯后余量）
+    segments.push({ id: 'shortcuts', height: budget.shortcuts, render: r.shortcuts });
   }
   if (budget.popup > 0) segments.push({ id: 'popup', height: budget.popup, render: r.popup });
   if (m.askRows > 0) segments.push({ id: 'ask', height: m.askRows, render: r.ask }); // R29 Codex 序：编辑器上方；R148(a) 异会话 3 行

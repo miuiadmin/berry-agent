@@ -7688,64 +7688,51 @@ describe('TuiBackend footer 教学提示门控 + `?` 闲态教学键（V-3 注�
     expect(io.bytes).toContain('? 快捷键'); // 收场复现（空稿闲态无应答窗——三闸全开）
   });
 
-  it('`?` 闲态教学键：text 路分诊开 /help（空稿闲态门控）；柄缺席不劫键', () => {
-    const helps: number[] = [];
+  it('`?` 空稿开速查覆盖层（R158——text 路翻转；对偶 codex toggle_shortcut_mode）；非空稿不劫（? 作普通字符入稿）', () => {
     const submitted: string[] = [];
     const io = new MemoryTerminalIO(COLS, ROWS);
-    const backend = new TuiBackend(io, {
-      sessionId: SESSION,
-      onHelpShortcut: () => helps.push(1),
-      onSubmit: (_sid, text) => submitted.push(text),
-    });
+    const backend = new TuiBackend(io, { sessionId: SESSION, onSubmit: (_sid, text) => submitted.push(text) });
     backend.start();
     io.bytes = '';
     io.emitInput('?'); // 可打印字符——引擎地面态 text 事件路（key 路恒不命中）
-    expect(helps).toHaveLength(1); // 门控全开：柄触发（'?' 被劫即终局不入稿）
+    expect(backend.isShortcutsOpen).toBe(true); // 门控全开：翻转（'?' 被劫即终局不入稿）
+    expect(io.bytes).toContain('键盘快捷键'); // 速查层在帧（10 行屏余量不足——截断形仍保标题）
+    io.emitInput('?'); // 再按翻转键——已开即收
+    expect(backend.isShortcutsOpen).toBe(false);
     // 非空稿门控：先输普通字符再 '?'——不劫，'?' 作普通字符入稿
     io.emitInput('字');
     io.emitInput('?');
-    expect(helps).toHaveLength(1); // 稿非空不劫
-    io.emitInput('\r'); // 提交捕获第一段稿文
+    expect(backend.isShortcutsOpen).toBe(false); // 稿非空不劫
+    io.emitInput('\r'); // 提交捕获稿文
     expect(submitted).toEqual(['字?']);
-    // 忙态门控：agent_start 后空稿 '?' 同样不劫——作普通字符入稿
-    emit(backend, { type: 'agent_start' });
-    io.emitInput('?');
-    expect(helps).toHaveLength(1); // 忙态不劫
-    emit(backend, { type: 'agent_end', status: 'completed' });
-    io.emitInput('\r'); // 提交捕获第二段稿文
-    expect(submitted).toEqual(['字?', '?']);
   });
 
-  it('`?` 柄缺席：不劫键零扰动（普通字符入稿——确定性基线）', () => {
+  it('显式解绑 global.help 后 `?` 不劫键（普通字符入稿——确定性基线；R152 `[]` 显式解绑）', () => {
     const submitted: string[] = [];
     const io = new MemoryTerminalIO(COLS, ROWS);
     const backend = new TuiBackend(io, {
       sessionId: SESSION,
+      keybindings: { 'global.help': [] },
       onSubmit: (_sid, text) => submitted.push(text),
     });
     backend.start();
     io.emitInput('?');
+    expect(backend.isShortcutsOpen).toBe(false);
     io.emitInput('\r');
     expect(submitted).toEqual(['?']);
   });
 
-  it('`?` 教学键 jump 待靶期不劫（挖掘 27 轮 [4]）：待靶态为五闸漏位——? 入编辑器消费靶、后续打字不吞首字', () => {
-    const helps: number[] = [];
+  it('`?` 速查键 jump 待靶期不劫（挖掘 27 轮 [4]）：待靶态为五闸漏位——? 入编辑器消费靶、后续打字不吞首字', () => {
     const submitted: string[] = [];
     const io = new MemoryTerminalIO(COLS, ROWS);
-    const backend = new TuiBackend(io, {
-      sessionId: SESSION,
-      onHelpShortcut: () => helps.push(1),
-      onSubmit: (_sid, text) => submitted.push(text),
-    });
+    const backend = new TuiBackend(io, { sessionId: SESSION, onSubmit: (_sid, text) => submitted.push(text) });
     backend.start();
     // 空稿置 jump 待靶态（ctrl+] = 0x1d legacy 映射）：模型不动仍空稿、
     // 忙态/overlay/弹层/应答四闸全开——恰是旧五闸的盲区形
     io.emitInput('\x1d');
     io.emitInput('?');
-    // 修前红①：? 被 teachingGatesOpen 劫去开 /help（Editor 私有 jumpPending
-    // 盲视——待靶态跨开/关面板残留），helps 计 1
-    expect(helps).toHaveLength(0); // 待靶期不劫——? 入编辑器消费靶（空稿无命中 no-op 清靶）
+    // 修前红①：? 被教学键门劫去开帮助（Editor 私有 jumpPending 盲视——待靶态跨开/关面板残留）
+    expect(backend.isShortcutsOpen).toBe(false); // 待靶期不劫——? 入编辑器消费靶（空稿无命中 no-op 清靶）
     io.emitInput('你好');
     io.emitInput('\r');
     // 修前红②：待靶态残留使首字素「你」被 consumeJumpTarget 吞作跳靶——
@@ -7753,20 +7740,240 @@ describe('TuiBackend footer 教学提示门控 + `?` 闲态教学键（V-3 注�
     expect(submitted).toEqual(['你好']);
   });
 
-  it('`?` 教学键 input-ask 应答期不劫（修前红：问题行在场/编辑器空/闲态三闸全开——? 被劫去开 /help 顶掉应答）', async () => {
-    const helps: number[] = [];
+  it('`?` 速查键 input-ask 应答期不劫（修前红：问题行在场/编辑器空/闲态三闸全开——? 被劫去开帮助顶掉应答）', async () => {
     const io = new MemoryTerminalIO(COLS, ROWS);
-    const backend = new TuiBackend(io, {
-      sessionId: SESSION,
-      onHelpShortcut: () => helps.push(1),
-    });
+    const backend = new TuiBackend(io, { sessionId: SESSION });
     backend.start();
     const asked = backend.input('补充一个名字'); // 应答期：问题行在场 + 编辑器清框
     io.bytes = '';
     io.emitInput('?'); // 应答期空稿打 ?——期望作普通字符入应答稿
-    expect(helps).toHaveLength(0); // 修前红位：inputAsk 缺席于门控——应答期被误判闲态教学窗
+    expect(backend.isShortcutsOpen).toBe(false); // 修前红位：inputAsk 缺席于门控——应答期被误判闲态教学窗
     io.emitInput('\r');
-    await expect(asked).resolves.toBe('?'); // ? 是应答内容非教学键
+    await expect(asked).resolves.toBe('?'); // ? 是应答内容非速查键
+  });
+});
+
+describe('`?` 速查覆盖层（R158——07 篇 L245 3d 规范先行，设计稿 §4 条目 3 / §5.2 R-e / §10 B9）', () => {
+  /** 40 行窗 rig + footer 段集（教学槽在场——关闭提示与闲态提示可观测；全量行集不截断） */
+  const tallRig = (options: Partial<TuiBackendOptions> = {}): ReturnType<typeof makeInteractive> =>
+    makeInteractive({ footer: FOOTER_RIG, ...options }, 40);
+  /** 开速查（text 路 `?`）并泵一帧 */
+  const openShortcuts = (rig: ReturnType<typeof makeInteractive>): void => {
+    rig.io.emitInput('?');
+    rig.pump();
+  };
+
+  it('R158 ① 去忙态闸：忙态空稿按 ? 开速查层、流式帧继续（修前红：教学键门含忙态闸拒）', () => {
+    const rig = tallRig();
+    emit(rig.backend, { type: 'agent_start' });
+    rig.pump();
+    rig.io.bytes = '';
+    openShortcuts(rig); // 忙态空稿——对齐 codex toggle_shortcut_mode（不看 is_task_running）
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    expect(rig.io.bytes).toContain('键盘快捷键');
+    expect(rig.io.bytes).toContain('中断'); // 忙态标签（闲态为「退出」）
+    expect(rig.io.bytes).not.toContain('退出');
+    // 流式帧继续——速查占 above 槽位（占布局非覆盖层），转录区照常滚出增量
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: '流式片段' }], timestamp: 1 },
+    });
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(true); // 流式帧不收速查
+    expect(rig.io.bytes).toContain('流式片段');
+    emit(rig.backend, { type: 'agent_end', status: 'completed' });
+  });
+
+  it('收起律：输入活动收速查且输入不丢（首字入稿）；裸 esc 只收速查并消费（不 prime 回溯）；闲态 ctrl+c 只收速查不退出——次击才退出', () => {
+    const rig = tallRig();
+    openShortcuts(rig);
+    rig.io.emitInput('你'); // 任意输入活动——收速查，字符照常入稿
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(draftTextOf(rig.backend)).toBe('你');
+    rig.io.emitInput('\x7f'); // 退格清稿
+    rig.pump();
+    expect(draftTextOf(rig.backend)).toBe('');
+    // —— 裸 esc：只收速查并消费——不落 R10 回溯 prime
+    openShortcuts(rig);
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    rig.io.bytes = '';
+    rig.io.emitInput('\x1b');
+    escapePump(rig.clock);
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(rig.io.bytes).not.toContain('再按 esc 编辑上一条消息'); // 首击 esc 不 prime（被速查消费）
+    expect(rig.io.bytes).toContain('? 快捷键'); // 教学槽回闲态提示
+    // —— 闲态 ctrl+c：只收速查（闲态空稿 ctrl+c = 直接退出 R26 ⑥——「收后照常走」会误退；打断归下一击）
+    openShortcuts(rig);
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(rig.calls.quit).toBe(0);
+    rig.io.emitInput('\x03'); // 次击——照常退出
+    rig.pump();
+    expect(rig.calls.quit).toBe(1);
+  });
+
+  it('忙态 ctrl+c 同律：速查在场首击只收速查（不打断在飞 run）、次击必达打断（「打断永可达」兑现形 = 次击必达）', () => {
+    const rig = tallRig();
+    emit(rig.backend, { type: 'agent_start' });
+    rig.pump();
+    openShortcuts(rig);
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(rig.calls.interrupted).toEqual([]); // 首击未打断
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual(['s1']); // 次击必达
+    emit(rig.backend, { type: 'agent_end', status: 'completed' });
+  });
+
+  it('footer 教学槽：速查在场「? / esc 关闭」→ 收起回闲态「? 快捷键」', () => {
+    const rig = tallRig();
+    openShortcuts(rig);
+    expect(rig.io.bytes).toContain('? / esc 关闭');
+    expect(rig.io.bytes).not.toContain('? 快捷键');
+    rig.io.bytes = '';
+    rig.io.emitInput('?'); // 翻转键——收起
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(rig.io.bytes).not.toContain('? / esc 关闭');
+    expect(rig.io.bytes).toContain('? 快捷键');
+  });
+
+  it('行集现算（R158 ②）：leader 和弦入输入组（柄缺席被可派发过滤剔除）；改键后重开键名随动；底行命令——柄给已注册名才出、缺席或 null 不出', () => {
+    // —— 和弦条目取可派发过滤形和弦表：onLeaderBranch 柄缺席 → ctrl+x b 等不入行集
+    const bare = tallRig();
+    openShortcuts(bare);
+    expect(bare.io.bytes).not.toContain('后台任务');
+    const branched = tallRig({ onLeaderBranch: () => {} });
+    openShortcuts(branched);
+    expect(branched.io.bytes).toContain('后台任务'); // ctrl+x b
+    expect(branched.io.bytes).toContain('模型选择'); // ctrl+x m
+    // —— 改键随动：rebindKeybindings 收速查（行集须按新键集重算）→ 重开键名随动
+    branched.backend.rebindKeybindings({ 'global.open-transcript': 'f4' });
+    branched.pump();
+    expect(branched.backend.isShortcutsOpen).toBe(false);
+    branched.io.bytes = '';
+    openShortcuts(branched);
+    expect(branched.io.bytes).toContain('f4'); // 平台无关键名
+    // —— 底行命令：柄给名才出
+    const withFooter = tallRig({ shortcutsFooterCommand: () => 'keymap' });
+    openShortcuts(withFooter);
+    // 命令词与动作词两段着色——字节不连续，分别验
+    expect(withFooter.io.bytes).toContain('/keymap');
+    expect(withFooter.io.bytes).toContain('自定义');
+    const nullFooter = tallRig({ shortcutsFooterCommand: () => null });
+    openShortcuts(nullFooter);
+    expect(nullFooter.io.bytes).not.toContain('/keymap');
+  });
+
+  it('无模态面门：select 面板在场不开；速查在场时面板开层、input-ask 激活、切焦均收速查', async () => {
+    const rig = tallRig();
+    const picked = rig.backend.select('选一个', [{ value: 'a', label: '甲' }]);
+    rig.pump();
+    rig.io.emitInput('?');
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false); // 面板在场——速查门闭
+    rig.io.emitInput('\x1b');
+    escapePump(rig.clock);
+    await expect(picked).resolves.toBe('');
+    // 程序化开层（速查在场）——面板拥有完整键面，速查同收
+    openShortcuts(rig);
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    const second = rig.backend.select('再选', [{ value: 'b', label: '乙' }]);
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    rig.io.emitInput('\x1b');
+    escapePump(rig.clock);
+    await expect(second).resolves.toBe('');
+    // input-ask 激活——应答窗接管稿位，速查同收
+    openShortcuts(rig);
+    const asked = rig.backend.input('补充说明');
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    rig.io.emitInput('答\r');
+    rig.pump();
+    await expect(asked).resolves.toBe('答');
+    // 切焦——行集属旧焦忙态与键位语境，速查同收
+    openShortcuts(rig);
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    rig.backend.onRepaint('s2', [], null);
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+  });
+
+  it('程序化换稿同拍收速查（历史召回 / 命令回填 / 应答恢复等 setText 路不经输入事件——稿件非空即收）', () => {
+    const rig = tallRig();
+    openShortcuts(rig);
+    expect(rig.backend.isShortcutsOpen).toBe(true);
+    (rig.backend as unknown as { editor: { setText(text: string): void } }).editor.setText('回填稿');
+    rig.pump();
+    expect(rig.backend.isShortcutsOpen).toBe(false);
+    expect(draftTextOf(rig.backend)).toBe('回填稿');
+  });
+
+  it('布局：shortcuts 段两模式均出（编辑器上方）且只吃梯后余量；收起后段消失；纯函数段序——速查在补全弹层之前', () => {
+    for (const mode of ['inline', 'owned'] as const) {
+      const rig = makeModeRig(mode, { footer: FOOTER_RIG }, 40);
+      const probe = probeLayout(rig.backend);
+      openShortcuts(rig);
+      const opened = probe.seen.at(-1)!;
+      expect(opened.ids).toContain('shortcuts');
+      expect(opened.ids.indexOf('shortcuts')).toBeLessThan(opened.ids.indexOf('editor')); // 速查在编辑器上方
+      expect(opened.heights.shortcuts!).toBeGreaterThan(10); // 全量行集（owned 40 行帽 26——余量 21 截断形亦 > 10）
+      expect(opened.total).toBeLessThanOrEqual(mode === 'owned' ? editorHeightCapForMode(40, 'owned') : 39);
+      rig.io.emitInput('?');
+      rig.pump();
+      expect(rig.backend.isShortcutsOpen).toBe(false);
+      expect(probe.seen.at(-1)!.ids).not.toContain('shortcuts');
+      rig.backend.stop();
+    }
+    // 余量律：10 行屏（预算 9）——速查实得 = 预算 − 其余段实占和（只吃梯后余量）、总高恰等预算；
+    // 编辑器与状态行实得同开速查前（速查不挤任何既有段）
+    const small = makeModeRig('inline', { footer: FOOTER_RIG }, 10);
+    const probe = probeLayout(small.backend);
+    small.pump();
+    const beforeOpen = probe.seen.at(-1)!;
+    openShortcuts(small);
+    const latest = probe.seen.at(-1)!;
+    expect(latest.ids).toContain('shortcuts');
+    expect(latest.heights.editor).toBe(beforeOpen.heights.editor);
+    expect(latest.heights.status).toBe(beforeOpen.heights.status);
+    expect(latest.heights.shortcuts!).toBe(9 - (latest.total - latest.heights.shortcuts!));
+    expect(latest.heights.shortcuts!).toBeGreaterThan(0);
+    expect(latest.total).toBe(9);
+    small.backend.stop();
+    // 纯函数：inline 与 owned 两分支的段序——shortcuts 紧在 popup 之前
+    const noop = (): void => {};
+    const withShortcutsRender = (overrides: Partial<FixedLayoutMeasure>): FixedLayoutMeasure => ({
+      ...measureBase(overrides),
+      renderSegments: { ...measureBase(overrides).renderSegments, shortcuts: noop },
+    });
+    const seg = withShortcutsRender({ shortcuts: 6, popup: 3 });
+    expect(layoutFixed(seg).layout.segments.map((s) => s.id)).toEqual(['shortcuts', 'popup', 'editor', 'status']);
+    expect(layoutFixed(seg).layout.segments.find((s) => s.id === 'shortcuts')?.height).toBe(6);
+    // 直渲闭包缺席（调用方违约防御）：段不出、高不占——不与其余段抢预算
+    expect(layoutFixed(measureBase({ shortcuts: 6, popup: 3 })).layout.segments.map((s) => s.id)).toEqual([
+      'popup',
+      'editor',
+      'status',
+    ]);
+    const ownedSeg = withShortcutsRender({
+      shortcuts: 6,
+      popup: 3,
+      owned: { views: [], editorReplaced: false, maxTotalRows: 16 },
+    });
+    expect(layoutFixed(ownedSeg).layout.segments.map((s) => s.id)).toEqual(['shortcuts', 'popup', 'editor', 'status']);
+    // 余量不足：速查想占 9 入 10 行屏（预算 9 − 编辑器 5 − 状态行 1 = 3）
+    const tight = withShortcutsRender({ rows: 10, shortcuts: 9 });
+    const tightOut = layoutFixed(tight);
+    expect(tightOut.layout.segments.find((s) => s.id === 'shortcuts')?.height).toBe(3);
+    expect(tightOut.layout.total).toBeLessThanOrEqual(9);
   });
 });
 
@@ -12420,11 +12627,11 @@ describe('TuiBackend 交互屏开屏 typeahead 竞窗（pending lone-ESC 隔离�
 
   it('对照锚（同 chunk 尾随事件归旧屏管线）：开屏触发事件后随的 ctrl+c 走主屏打断——不落副屏 Engine 解码器', () => {
     const { io, backend, calls } = makeInteractive({
-      onHelpShortcut: () => {
-        backend.openHelp([]); // 装配同形：`?` 教学键 → 帮助副屏（AltScreenHost.open）
+      onLeaderBranch: (branch) => {
+        if (branch === 'jobs') backend.openHelp([]); // 装配同形：leader 分支柄同步开帮助副屏（AltScreenHost.open）——开屏触发事件
       },
     });
-    io.emitInput('?\x03'); // 同一 stdin chunk：'?'（text 事件——开屏触发）+ ctrl+c（key 事件——尾随）
+    io.emitInput('\x18b\x03'); // 同一 stdin chunk：ctrl+x + b（leader 和弦——开屏触发）+ ctrl+c（key 事件——尾随；`?` 自 R158 起开速查覆盖层、不再开副屏）
     expect(io.bytes).toContain('\x1b[?1049h'); // 副屏已进（触发事件已路由完开屏编舞）
     // 尾随事件经 flushDecoderEvents 既有批次路由走旧屏层①——不进副屏：R26 起
     // 闲态空稿 ctrl+c = onQuit（六步序⑥——原「恒打断」形不再适用；两柄皆是
@@ -15186,21 +15393,23 @@ describe('TuiBackend 3a 键位续批（R156 推理步进与反向模式循环 + 
     expect(dirs).toEqual([1, -1]);
   });
 
-  it('R161 ③ 覆盖 global.help → f1 后 f1 开帮助、? 普通入稿（修前：text 路硬编码比对 ? 字面）', () => {
-    let helpOpens = 0;
-    const { io, backend, pump } = makeInteractive({
-      keybindings: { 'global.help': 'f1' },
-      onHelpShortcut: () => {
-        helpOpens += 1;
-      },
-    });
+  it('R161 ③ 覆盖 global.help → f1 后 f1 翻转速查覆盖层、? 普通入稿（修前：text 路硬编码比对 ? 字面）', () => {
+    const { io, backend, pump } = makeInteractive({ keybindings: { 'global.help': 'f1' } });
+    io.emitInput('\x1bOP'); // F1（SS3 P）→ 走 key 路 actionMatches 翻转速查（空稿）
+    pump();
+    expect(backend.isShortcutsOpen).toBe(true);
+    expect(draftTextOf(backend)).toBe('');
+    io.emitInput('\x1bOP'); // 再按翻转键——收起
+    pump();
+    expect(backend.isShortcutsOpen).toBe(false);
     io.emitInput('?');
     pump();
-    expect(helpOpens).toBe(0);
-    expect(draftTextOf(backend)).toBe('?'); // ? 普通入稿
-    io.emitInput('\x1bOP'); // F1（SS3 P）→ 走 key 路 actionMatches 开帮助
+    expect(backend.isShortcutsOpen).toBe(false);
+    expect(draftTextOf(backend)).toBe('?'); // ? 普通入稿（text 路只认 keyText 首键 f1——非单字符键不入 text 路）
+    io.emitInput('\x1bOP'); // 稿非空——功能键同守空稿门（速查是空稿参考面；带稿开的全量帮助走 /help）
     pump();
-    expect(helpOpens).toBe(1);
+    expect(backend.isShortcutsOpen).toBe(false);
+    expect(draftTextOf(backend)).toBe('?');
   });
 });
 
@@ -15836,37 +16045,32 @@ describe('Wave 3a 首轮冷读清偿回归锁（TuiBackend：甲 B1 / 丙 B1 / �
     expect(calls.submitted[0]![1]).toContain('排队普通消息');
   });
 
-  it('丙 M5（R161 端到端）：global.help 覆盖为非前缀单字符 "?" 或 "f" 时空稿闲态触发帮助，非空稿普通入稿', () => {
+  it('丙 M5（R161 端到端）：global.help 覆盖为非前缀单字符 "?" 或 "f" 时空稿翻转速查覆盖层，非空稿普通入稿', () => {
     // 注：简报举例的 'h' 与 vim mode.motion 投影位撞键——属 conflict 拒载（registry 直测锁），故取无冲突字母 'f'
-    const helpsF: number[] = [];
-    const rigF = makeInteractive({
-      keybindings: { 'global.help': 'f' },
-      onHelpShortcut: () => helpsF.push(1),
-    });
-    // 空稿闲态按 'f' → 触发帮助
+    const rigF = makeInteractive({ keybindings: { 'global.help': 'f' } });
+    // 空稿按 'f' → 翻转（R158 ① 起不看任务运行态——闲态门已退席）
     rigF.io.emitInput('f');
     rigF.pump();
-    expect(helpsF).toEqual([1]);
+    expect(rigF.backend.isShortcutsOpen).toBe(true);
     expect(draftTextOf(rigF.backend)).toBe('');
+    rigF.io.emitInput('f'); // 再按翻转键——收起
+    rigF.pump();
+    expect(rigF.backend.isShortcutsOpen).toBe(false);
     // 原 '?' 仅作普通字符入稿
     rigF.io.emitInput('?');
     rigF.pump();
-    expect(helpsF).toEqual([1]);
+    expect(rigF.backend.isShortcutsOpen).toBe(false);
     expect(draftTextOf(rigF.backend)).toBe('?');
-    // 非空稿按 'f' → 普通字符入稿（helpShortcutGate 空稿门控）
+    // 非空稿按 'f' → 普通字符入稿（速查门空稿闸）
     rigF.io.emitInput('f');
     rigF.pump();
-    expect(helpsF).toEqual([1]);
+    expect(rigF.backend.isShortcutsOpen).toBe(false);
     expect(draftTextOf(rigF.backend)).toBe('?f');
 
-    const helpsQ: number[] = [];
-    const rigQ = makeInteractive({
-      keybindings: { 'global.help': '?' },
-      onHelpShortcut: () => helpsQ.push(1),
-    });
+    const rigQ = makeInteractive({ keybindings: { 'global.help': '?' } });
     rigQ.io.emitInput('?');
     rigQ.pump();
-    expect(helpsQ).toEqual([1]);
+    expect(rigQ.backend.isShortcutsOpen).toBe(true);
     expect(draftTextOf(rigQ.backend)).toBe('');
   });
 
