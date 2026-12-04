@@ -176,8 +176,17 @@ function hasPtyRelay(): boolean {
  * 另剥 BERRY_AGENT_MODEL（宿主覆盖透传会让凭证态判负——spawn 点详注）、
  * 显式清空 BERRY_AGENT_DB_PATH（tier-2 残值劫持防御——spawn 点详注）。
  * cwd = 新临时工作区（启动会话锚点不落真目录）。
+ *
+ * 可选入参（屏幕模型 B10 探针腿——既有调用零参形不变）：
+ * - `settings`：数据目录预置 `settings.json`（如全屏转录偏好）；
+ * - `extraEnv`：追加 / 覆盖子进程 env（如 `SSH_TTY`——探针触发门的环境位）。
  */
-function spawnTuiEntry(): {
+interface SpawnTuiEntryOptions {
+  readonly extraEnv?: Readonly<Record<string, string>>;
+  readonly settings?: Readonly<Record<string, unknown>>;
+}
+
+function spawnTuiEntry(options: SpawnTuiEntryOptions = {}): {
   output: () => string;
   exited: Promise<number | null>;
   send: (bytes: string) => void;
@@ -187,6 +196,9 @@ function spawnTuiEntry(): {
   const scriptDir = makeTmpDir('tui-pty-relay-');
   const relayPath = join(scriptDir, 'pty-relay.py');
   writeFileSync(relayPath, PTY_RELAY_PY);
+  if (options.settings !== undefined) {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(options.settings));
+  }
   // 宿主 env 剥 BERRY_AGENT_MODEL：宿主带无 key 的模型覆盖（如 newapi/glm-5.3）
   // 会让凭证态按 provider 键族判负（newapi 键族是 NEWAPI_API_KEY——下方
   // ANTHROPIC_API_KEY fixture 失效）→ 首启引导面板拦屏卡死本测试。注意不能
@@ -210,6 +222,7 @@ function spawnTuiEntry(): {
       // 数据目录无凭证会让启动引导面板拦住主屏卡死本测试）
       ANTHROPIC_API_KEY: 'e2e-ready',
       TERM: 'xterm-256color',
+      ...(options.extraEnv ?? {}),
     },
     cwd: wsDir,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -228,6 +241,11 @@ function spawnTuiEntry(): {
       child.stdin.write(bytes);
     },
   };
+}
+
+/** 剥 ANSI（CSI / OSC——判词面只看可见文本；B10 降级告知帧断言用） */
+function stripAnsi(out: string): string {
+  return out.replace(/\x1b\[[0-9;?>=<]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
 }
 
 /** 终端序列计数（字节级判据） */
@@ -842,5 +860,147 @@ describe('Wave 3b R91 退出序两件真终端腿（07 §4.1 L252——两会话
       expect(out).toContain('正在关闭…');
     },
     150_000,
+  );
+});
+
+describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——真 pty 上的启动期设备属性探针）', () => {
+  // B10 探针腿（设计稿 §7.4 运行时降级行 v0.1.6 追注；07 篇 L194 R02 口径补注）：
+  // bin 入口真身（零参 TUI）+ 真 pty + `settings.json` 偏好全屏 + `SSH_TTY` 在场（探针触发门）
+  // → 启动期向终端写 DA1 + DA2 查询 → 测试侧充当终端回传设备属性 → 断言三面：
+  // (a) Apple Terminal 签名 → 降级 inline（零 1049 进出）+ 降级告知帧在场 + 干净退 0；
+  // (b) 他牌终端签名 → 保持 owned（?1049h 恰一次）且无降级告知；
+  // (c) 探针窗内键入不丢——回传签名的同时键入 `hello`，起屏后屏上可见（回放给主输入路）。
+  // pty 从端不是终端模拟器、不应答设备属性查询——回传由测试侧经中继写入；探针两段截止
+  // （快 250ms / 慢 1000ms）容纳中继与轮询时差，回传落在慢窗内照常判真。
+  /** 探针查询串（DA1 + DA2——`drivers/transcript-mode.ts` `TERMINAL_IDENTITY_QUERY` 同序） */
+  const PROBE_QUERY = '\x1b[c\x1b[>c';
+  /** Apple Terminal 设备属性签名（DA1 `1;2` + DA2 `1;95;0`） */
+  const APPLE_SIGNATURE = '\x1b[?1;2c\x1b[>1;95;0c';
+  /** 偏好全屏 + 经 SSH 连入的启动形 */
+  const spawnSshFullscreen = (): ReturnType<typeof spawnTuiEntry> =>
+    spawnTuiEntry({ settings: { fullscreenTranscript: true }, extraEnv: { SSH_TTY: '/dev/pts/0' } });
+
+  it.skipIf(!hasPtyRelay())(
+    'B10 降级：Apple Terminal 签名回传 → 不进 1049 备屏 + 降级告知帧在场 + ctrl+d 干净退 0',
+    async () => {
+      const lock = spawnSshFullscreen();
+      await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
+      // 探针先于进屏：查询写出此刻驱动尚未选定（零 1049、零 ENTER_MAIN 粘贴开）
+      expect(count(lock.output(), '\x1b[?1049h')).toBe(0);
+      expect(count(lock.output(), '\x1b[?2004h')).toBe(0);
+      lock.send(APPLE_SIGNATURE);
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await waitFor('降级告知帧', 15_000, () => stripAnsi(lock.output()).includes('Apple Terminal'), lock.output);
+      await sleep(300);
+      lock.send('\x04');
+      await assertCleanExitRestored(lock); // 含 (c) 面：主屏 inline 恒不碰 1049
+      expect(count(lock.output(), PROBE_QUERY)).toBe(1); // 探针只发一次（不随进屏重发）
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'B10 不误降级：他牌终端签名回传 → 保持 owned（?1049h 恰一次、复原严格反序）且无降级告知 → /exit 干净退 0',
+    async () => {
+      const lock = spawnSshFullscreen();
+      await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
+      lock.send('\x1b[?62;22c\x1b[>1;10;0c'); // Ghostty 形签名（codex 用例表「62;22… / 1;10;0」）
+      await waitFor(
+        'owned TUI 起屏（OSC title 首写）',
+        60_000,
+        () => count(lock.output(), '\x1b]0;') >= 1,
+        lock.output,
+      );
+      await sleep(300);
+      lock.send('/exit\r');
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+      const out = lock.output();
+      expect(count(out, '\x1b[?1049h')).toBe(1); // 1049 进屏恰一次
+      expect(out).toContain(OWNED_ENTER_MODES);
+      expect(count(out, '\x1b[?1049l')).toBe(1);
+      expect(out).toContain(OWNED_LEAVE_MODES);
+      expect(stripAnsi(out)).not.toContain('Apple Terminal');
+      expect(count(out, PROBE_QUERY)).toBe(1);
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'B10 启动期键入不丢：回传 Apple Terminal 签名的同时键入 hello → 起屏后屏上可见 hello（探针窗内字节回放给主输入路）',
+    async () => {
+      const lock = spawnSshFullscreen();
+      await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
+      lock.send(`${APPLE_SIGNATURE}hello`); // 应答与键入同拍到达——应答剔除、键入回放
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
+      await waitFor('探针窗内键入回放入稿', 15_000, () => stripAnsi(lock.output()).includes('hello'), lock.output);
+      await sleep(300);
+      lock.send('\x7f'.repeat(5)); // 清稿（非空稿 ctrl+d 是删字——先退格清空）
+      await sleep(300);
+      lock.send('\x04');
+      await assertCleanExitRestored(lock);
+    },
+    120_000,
+  );
+
+  // (d) 持有期不丢（确定性锁——生成脚本直调探针真身 + 回放适配器，间隙长度由脚本自己控）：
+  // 探针期 stdin 已进入 flowing 态，探针撤监听后到达的字节若无监听接会被直接丢弃；回放适配器
+  // 构造即挂持有监听，持有期字节并入待回放。间隙期与真启动路同为 cooked 态（探针已复原 raw），
+  // 用 `^D`（非空半行的 VEOF）令字节立即送达——不用回车（回车会提交稿件）。
+  it.skipIf(!hasPtyRelay())(
+    'B10 持有期不丢（真 pty）：探针结束到后端订阅之间送达的字节并入回放、不因无监听被丢弃',
+    async () => {
+      const scriptDir = makeTmpDir('tui-pty-probe-script-');
+      const relayPath = join(scriptDir, 'pty-relay.py');
+      const entryPath = join(scriptDir, 'probe-gap-entry.mts');
+      writeFileSync(relayPath, PTY_RELAY_PY);
+      const script = [
+        `const root = process.argv[2];`,
+        `const { ProcessTerminalIO } = await import(root + '/src/channels/engine/index.js');`,
+        `const { probeAppleTerminalOverSsh, withReplayedInput } = await import(root + '/src/channels/tui/drivers/transcript-mode.ts');`,
+        `const io = new ProcessTerminalIO();`,
+        `const say = (m) => process.stdout.write('\\nPROBE:' + m + '\\n');`,
+        `const outcome = await probeAppleTerminalOverSsh(io);`,
+        `say('verdict=' + outcome.appleTerminal + ' replay=' + JSON.stringify(outcome.replay) + ' raw=' + io.isRaw());`,
+        `const backendIo = withReplayedInput(io, outcome.replay);`,
+        `await new Promise((resolve) => setTimeout(resolve, 800)); // 装配间隙（后端尚未订阅）`,
+        `const got = [];`,
+        `backendIo.onInput((chunk) => { got.push(chunk); });`,
+        `await new Promise((resolve) => setTimeout(resolve, 500));`,
+        `say('done got=' + JSON.stringify(got));`,
+        `process.exit(0);`,
+      ].join('\n');
+      writeFileSync(entryPath, script);
+      const child = spawn('python3', [relayPath, process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
+        env: { ...process.env, TERM: 'xterm-256color' },
+        cwd: scriptDir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      children.push(child);
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      const exitedPromise = waitExit(child);
+      const send = (bytes: string): void => {
+        child.stdin.write(bytes);
+      };
+      const getOut = (): string => out;
+
+      await waitFor('设备属性探针查询写出', 60_000, () => count(out, PROBE_QUERY) >= 1, getOut);
+      send(`${APPLE_SIGNATURE}win`); // 窗内键入（raw 态）
+      await waitFor('探针结束（verdict 行）', 15_000, () => out.includes('PROBE:verdict='), getOut);
+      expect(out).toContain('PROBE:verdict=true replay="win" raw=false'); // 判真 + 窗内键入带回 + raw 已复原
+      send('gap\x04'); // 间隙期（cooked）：VEOF 令半行立即送达——无持有监听即被丢弃
+      await waitFor('探针脚本收场', 15_000, () => out.includes('PROBE:done'), getOut);
+      const doneLine = out.slice(out.lastIndexOf('PROBE:done'));
+      expect(doneLine).toContain('got=["wingap"]'); // 窗内 + 持有期字节原序一并到账
+      const code = await exitWithTimeout(exitedPromise, 30_000, getOut);
+      expect(code).toBe(0);
+    },
+    120_000,
   );
 });

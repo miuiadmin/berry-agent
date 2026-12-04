@@ -171,13 +171,15 @@ export * from './sdk/index.js';
 // host tui-entry 装配位消费：终端分档探测 + 一次定格；纯转发）
 export { detectHyperlinkCarrier, hyperlinkEnvOf, configureProcessLinkContext } from './tui/index.js';
 export type { HyperlinkEnv, LinkDisplay, LinkRenderContext } from './tui/index.js';
-// 转录模式消解与 Apple Terminal over SSH 探测（屏幕模型 B10——
+// 转录模式消解、Apple Terminal over SSH 探测与 `/tui` 落盘回执单源（屏幕模型 B10——
 // host tui-entry / dump-config 经 channels 公开面消费，不跨模块深挖 tui/drivers；
 // 本面随真实件外消费扩——只出宿主实消费的符号）
 export {
   APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
   TRANSCRIPT_MODE_ENV,
+  TUI_MODE_FOOTER_NOTE,
   classifyTranscriptModeEnv,
+  formatTuiModeSavedReceipt,
   probeAppleTerminalOverSsh,
   resolveTranscriptMode,
   resolveTranscriptModeDetail,
