@@ -173,6 +173,16 @@ describe('shouldProbeAppleTerminalOverSsh（B10：SSH + 无复用器环境门，
     ['SSH + TMUX → 不探', { SSH_TTY: '/dev/pts/0', TMUX: '/tmp/tmux-501/default,123,0' }, false],
     ['SSH + TMUX_PANE → 不探', { SSH_TTY: '/dev/pts/0', TMUX_PANE: '%0' }, false],
     ['SSH + STY (screen) → 不探', { SSH_TTY: '/dev/pts/0', STY: '1234.pts-0.host' }, false],
+    [
+      'SSH + STY 空串（在场即算——与 R105 detectHyperlinkCarrier 同判）→ 不探',
+      { SSH_TTY: '/dev/pts/0', STY: '' },
+      false,
+    ],
+    [
+      'SSH + TERM=dumb（不应答设备属性，探了只白等——与 R105 同判）→ 不探',
+      { SSH_TTY: '/dev/pts/0', TERM: 'dumb' },
+      false,
+    ],
     ['SSH + ZELLIJ → 不探', { SSH_TTY: '/dev/pts/0', ZELLIJ: '0' }, false],
     ['SSH + ZELLIJ_SESSION_NAME → 不探', { SSH_TTY: '/dev/pts/0', ZELLIJ_SESSION_NAME: 'work' }, false],
     ['SSH + ZELLIJ_VERSION → 不探', { SSH_TTY: '/dev/pts/0', ZELLIJ_VERSION: '0.40.0' }, false],

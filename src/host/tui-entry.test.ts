@@ -26,8 +26,9 @@ import {
   detectHyperlinkCarrier,
   hyperlinkEnvOf,
   TRANSCRIPT_MODE_ENV,
-  TUI_MODE_FOOTER_NOTE,
 } from '../channels/index.js';
+// `/tui` 脚注文案单源（深面 import——测试文件豁免律；该常量不在 channels 公开面——宿主产码零消费）
+import { TUI_MODE_FOOTER_NOTE } from '../channels/tui/panels/tui-mode-picker.js';
 import { processLinkContext } from '../channels/tui/markdown/link-display.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';

@@ -150,22 +150,25 @@ export function resolveTranscriptMode(input: TranscriptModeInputs = {}): Transcr
 /**
  * 是否应发起 Apple Terminal over SSH 设备属性探针（环境前置门，零 IO）。
  *
- * 对偶 codex `terminal_probe.rs:313-317`：
+ * 对偶 codex `terminal_probe.rs:313-317`（SSH 在场 ∧ 无复用器），复用器判法取 berry 既有口径：
  * 1. 经 SSH 连接（`SSH_TTY` 或 `SSH_CONNECTION` 任一非空）；
- * 2. 无复用器（`TMUX`·`TMUX_PANE`·`STY`·`ZELLIJ` 三键与 `TERM=screen*|tmux*` 均不在场——
- *    复用器内应答来自复用器而非真终端，判别无意义）。
+ * 2. 无复用器——tmux（`TMUX` / `TMUX_PANE` 任一非空）与 zellij（`ZELLIJ` / `ZELLIJ_SESSION_NAME` /
+ *    `ZELLIJ_VERSION` 任一非空）两族、`STY` 在场、`TERM` 为 `dumb` 或以 `screen` / `tmux` 起头——
+ *    四判与 R105 `detectHyperlinkCarrier`（`backend/terminal-detection.ts`）逐形同判（判据分表、
+ *    各持一份——驱动层不反向 import `backend/`）；较 codex `detect_multiplexer` 为超集。
+ *    复用器内应答来自复用器而非真终端，判别无意义；`dumb` 终端不应答设备属性，探了只白等。
  * 显式不依赖 `TERM_PROGRAM`（经 SSH 登录远端时常缺失或非真值）。
  */
 export function shouldProbeAppleTerminalOverSsh(env: Readonly<Record<string, string | undefined>>): boolean {
   const ssh = hasNonEmptyEnv(env.SSH_TTY) || hasNonEmptyEnv(env.SSH_CONNECTION);
   if (!ssh) return false;
   if (hasNonEmptyEnv(env.TMUX) || hasNonEmptyEnv(env.TMUX_PANE)) return false;
-  if (hasNonEmptyEnv(env.STY)) return false;
+  if (env.STY !== undefined) return false;
   if (hasNonEmptyEnv(env.ZELLIJ) || hasNonEmptyEnv(env.ZELLIJ_SESSION_NAME) || hasNonEmptyEnv(env.ZELLIJ_VERSION)) {
     return false;
   }
-  const term = (env.TERM ?? '').trim().toLowerCase();
-  if (term.startsWith('screen') || term.startsWith('tmux')) return false;
+  const term = env.TERM ?? '';
+  if (term === 'dumb' || term.startsWith('screen') || term.startsWith('tmux')) return false;
   return true;
 }
 
@@ -216,11 +219,11 @@ function deviceAttributePayloads(input: string): {
 }
 
 /**
- * 判别原始终端输入中是否为 Apple Terminal 的设备属性签名（对偶 codex
+ * 判别原始终端输入中是否为 Apple Terminal 的设备属性签名（三态；匹配律对偶 codex
  * `terminal_identity.rs:4-8`，用例表照搬 `terminal_identity_tests.rs`）：
  * - 主设备属性 DA1（`ESC[?<载荷>c`）为 `1;2` 且备设备属性 DA2（`ESC[><载荷>c`）为 `1;95;0` → `true`；
- * - 两者齐全但值不符 → `false`（xterm 的 DA1 同为 `1;2` 而 DA2 为 `0;95;0`——成对才不误判）；
- * - 任一缺失或残缺 → `null`（未知——探针继续等待或超时保守判否）。
+ * - 两者齐全但值不符 → `false`（xterm 的 DA1 同为 `1;2` 而 DA2 如 `0;95;0`——成对才不误判）；
+ * - 任一缺失或残缺 → `null`（未知——探针继续等待，截止落否由探针件裁）。
  */
 export function isAppleTerminalDeviceAttributes(input: string): boolean | null {
   const { primary, secondary } = deviceAttributePayloads(input);

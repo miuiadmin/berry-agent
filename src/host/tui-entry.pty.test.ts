@@ -865,7 +865,8 @@ describe('Wave 3b R91 退出序两件真终端腿（07 §4.1 L252——两会话
 
 describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——真 pty 上的启动期设备属性探针）', () => {
   // B10 探针腿（设计稿 §7.4 运行时降级行 v0.1.6 追注；07 篇 L194 R02 口径补注）：
-  // bin 入口真身（零参 TUI）+ 真 pty + `settings.json` 偏好全屏 + `SSH_TTY` 在场（探针触发门）
+  // 主入口真身（`src/host/main.ts` 经 tsx 起跑——同文件既有基建）+ 真 pty + `settings.json` 偏好全屏 +
+  // `SSH_TTY` 在场（探针触发门）
   // → 启动期向终端写 DA1 + DA2 查询 → 测试侧充当终端回传设备属性 → 断言三面：
   // (a) Apple Terminal 签名 → 降级 inline（零 1049 进出）+ 降级告知帧在场 + 干净退 0；
   // (b) 他牌终端签名 → 保持 owned（?1049h 恰一次）且无降级告知；
@@ -945,8 +946,9 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
   );
 
   // —— 确定性腿（生成脚本——真 TTY 进程内直调探针真身与回放适配器；时序量由脚本与测试侧自己控）——
-  // 真启动路里「探针结束到 backend.start()」的 cooked 窗只有数毫秒、长短不控，下面两条锁依赖的时序
-  // （探针后的 cooked 窗、后端订阅前的装配间隙）在真启动路里无法确定性构造，故以生成脚本直调。
+  // 真启动路里「探针结束到 backend.start()」的 cooked 窗很短且长短不控（本机 tsx 源码形实测回传到进屏
+  // 8–18ms，随装配耗时与机器负载变），下面两条锁依赖的时序（探针后的 cooked 窗、后端订阅前的装配间隙）
+  // 在真启动路里无法确定性构造，故以生成脚本直调。
 
   /** 生成脚本公共前缀：真 TTY 进程内起 ProcessTerminalIO 与探针真身 */
   const PROBE_SCRIPT_PRELUDE: readonly string[] = [

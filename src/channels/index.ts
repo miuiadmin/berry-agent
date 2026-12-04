@@ -177,7 +177,6 @@ export type { HyperlinkEnv, LinkDisplay, LinkRenderContext } from './tui/index.j
 export {
   APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
   TRANSCRIPT_MODE_ENV,
-  TUI_MODE_FOOTER_NOTE,
   classifyTranscriptModeEnv,
   formatTuiModeSavedReceipt,
   probeAppleTerminalOverSsh,
