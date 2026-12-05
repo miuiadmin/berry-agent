@@ -153,9 +153,10 @@ try:
                 data = os.read(master, 65536)
             except OSError:
                 break
-            if data:
-                out.write(data)
-                out.flush()
+            if not data:
+                break  # EOF——从端已全体关闭（Linux 上同形为 EIO：两平台同路在此收尾，不等真身真退）
+            out.write(data)
+            out.flush()
     while True:
         try:
             data = os.read(master, 65536)
