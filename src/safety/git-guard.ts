@@ -53,8 +53,12 @@ export function findGitRedirectViolations(command: string, cwd: string): readonl
 /* 腿三：git push 外推截获                                              */
 /* ------------------------------------------------------------------ */
 
-/** git 全局取值旗闭集（各消耗一参——`-C <path>`/`-c <k=v>` 等；04 §8 腿三定形注） */
-const GIT_VALUE_FLAGS = new Set([
+/**
+ * git 全局取值旗闭集（各消耗一参——`-C <path>`/`-c <k=v>` 等；04 §8 腿三定形注）。
+ * 危险命令识别 D10 的全局旗区跳过同表单源（04 §9 L350 主控补充注 (f) 勘正「同腿三
+ * 取值旗表七词连同其值」）。
+ */
+export const GIT_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-C',
   '-c',
   '--git-dir',

@@ -33,6 +33,36 @@ export type ApprovalAskAnswer = 'approve' | 'reject' | 'cancel' | 'always' | 'un
 export type ApprovalDecideAnswer = Exclude<ApprovalAskAnswer, 'unavailable'>;
 
 /**
+ * 危险命令识别 v1 闭集的机面成员标识（十员 D1–D10——04 §9 L350 本日批注 ② 危险
+ * 命令识别 v1 闭集 + 主控裁定注〔D1 扩认递归删除 / D3 扩认全 7 模式字面 / 新增
+ * D10〕；成员取舍定形「成员总表自此十员」）。闭集词汇——扩容须规范先行改本表；
+ * 判据本体在 safety 域（`src/safety/dangerous-command.ts`——词法、引号感知分词、
+ * 按段判），本件只承载词汇与人面词映射（03 §8 API 治理：词汇归 contracts 单源）。
+ */
+export const DANGEROUS_COMMAND_MEMBERS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10'] as const;
+
+/** 危险命令成员机面标识（D1–D10 十员闭集） */
+export type DangerousCommandMember = (typeof DANGEROUS_COMMAND_MEMBERS)[number];
+
+/**
+ * 成员人面词映射表（07 篇 §9 L417 本日批注 ② 与 04 L344 / L352 成员名表**逐字定稿**
+ * ——原样承载、不改写；07 §4.4 话术律辖属）。ask 载荷 `reason`「已知危险命令：<成员名>」
+ * 与面板理由行同表取词。
+ */
+export const DANGEROUS_COMMAND_MEMBER_NAMES: Readonly<Record<DangerousCommandMember, string>> = {
+  D1: '递归或强制删除',
+  D2: '提权执行',
+  D3: '递归改权限或属主、全开放权限',
+  D4: '磁盘镜像写',
+  D5: '格式化与分区',
+  D6: '写设备文件',
+  D7: '远程脚本直接执行',
+  D8: 'fork 炸弹',
+  D9: '关机重启',
+  D10: 'git 破坏性操作',
+};
+
+/**
  * 审批 ask 呈现载荷（07 §4.3——通道侧形）：channels 与 safety 边表互无边
  * （02 §4.1），safety 侧 ApprovalRequest 经装配根映射注入本形；`suggestedEntry`
  * = 「始终允许」草案条目（04 §9 ③ 策略表 allow 条目回写目标；无草案 = always 选项
@@ -78,6 +108,14 @@ export interface ApprovalAskRequest {
     readonly jobName?: string;
     readonly sessionId: string;
   };
+  /**
+   * 危险命令识别命中位（04 §9 L344 本日主控补充注 ②——面板知「命中」的结构载体；
+   * 2026-12-05 YOLO 线 Stage 2 词法层落码批入位，ask 载荷的装配归守门另件）。
+   * member = 机面成员标识 D1–D10（闭集——`DANGEROUS_COMMAND_MEMBERS`）；成员人面词
+   * 经 `DANGEROUS_COMMAND_MEMBER_NAMES` 映射（channels 与 safety 均可引——两者间无
+   * DAG 边，面板不复判）。ask 载荷 `reason` 仍携人面句供理由行直用。
+   */
+  readonly dangerousCommand?: { readonly member: DangerousCommandMember };
 }
 
 /**
