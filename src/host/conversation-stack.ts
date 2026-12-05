@@ -32,7 +32,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalWorkspaceRoot, createLogger, EventDispatch, LogLevelState, Scope } from '../context/index.js';
 import type { Disposer } from '../context/index.js';
 import { ASK_SETTLED_EVENT, createChannels, foldErrorText, readGitHead } from '../channels/index.js';
-import type { ChannelsService } from '../channels/index.js';
+import type { ChannelsService, CompactionSurfaceMarker } from '../channels/index.js';
 import type {
   AgentMessage,
   AgentTool,
@@ -130,7 +130,7 @@ import type { AttachmentStore } from '../persist/index.js';
 import { normalizeToolResultForLlm, rehydrateImageRefsForLlm } from './attachment-intake.js';
 import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
 import { matchToolPolicy } from '../safety/index.js';
-import { deriveMessages } from '../session/index.js';
+import { deriveMessages, effectiveSummarySeqsOf } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
 
@@ -359,6 +359,14 @@ export function refocusReceiptText(next: Pick<StartupSession, 'resumed' | 'title
  */
 export type CustomProviderRegistration = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
+/**
+ * 投影读面条目形（projectionWithSeqOf 返回元素——卡② 腿①「投影拉取腿」副本增位的
+ * 名义名）：seq 恒在场（锚事件位三型都在场）；压缩分隔行判据位 compactionSurfaceApplied
+ * 只在生效摘要载体上落键（批 D·⑤——位定义与语义见 channels 契约 CompactionSurfaceMarker）。
+ * TUI 重建路（fetchProjection / history 注入）与 webui 投影读面（桥 fetchMessages）共源。
+ */
+export type ProjectionReadMessage = AgentMessage & { readonly seq: number } & CompactionSurfaceMarker;
+
 /** 对话栈面（TUI 入口的消费面） */
 export interface ConversationStack {
   readonly manager: SessionManager;
@@ -586,9 +594,11 @@ export interface ConversationStack {
    * 读面局部增位——返回副本贴 seq（每消息 seq = 对应投影源事件锚位 seq，
    * 三型都在场）；reseedTimeline 共享输出与 Message 契约形零改动（模型
    * timeline 种子与 GET 读面共用同一函数，「天然不携 seq」结构性依据保持
-   * ——seq 不进模型上下文）。
+   * ——seq 不进模型上下文）。批 D·⑤ 第二枚局部增位：生效摘要载体（被
+   * compaction/surface 引用）贴 compactionSurfaceApplied=true（压缩分隔行判据位
+   * ——TUI 重建路 / webui 桥两读面共源；孤儿载体与其余消息不带键）。
    */
-  projectionWithSeqOf(sessionId: string): Promise<readonly (AgentMessage & { readonly seq: number })[]>;
+  projectionWithSeqOf(sessionId: string): Promise<readonly ProjectionReadMessage[]>;
   /**
    * 审批决策折面读面（挖掘 31 轮 [1]——回看/投影重建路决策行数据源）：
    * durable 审批对 fold（foldApprovalDecisions 单源——遮蔽区间外全量，含
@@ -1329,9 +1339,11 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     });
 
   // ④ channels 通道核（投影源在⑤驱动登记之后才被调用——闭包前向引用安全）。
-  // 泛型钉带 seq 形（挖掘 31 轮 [1]——审批决策行按 seq 归位需消息锚）：两注入
-  // 切 projectionWithSeqOf（副本增位——Message 契约形零改动，宽形向下兼容
-  // 窄消费位；模型 timeline 种子不经 channels 仍走 projectionOf 零 seq）
+  // 泛型钉 ProjectionReadMessage（带 seq 形——挖掘 31 轮 [1] 审批决策行按 seq 归位
+  // 需消息锚；批 D·⑤ 起兼携压缩分隔行判据位——生效摘要载体贴
+  // compactionSurfaceApplied）：两注入切 projectionWithSeqOf（副本增位——Message
+  // 契约形零改动，宽形向下兼容窄消费位；模型 timeline 种子不经 channels 仍走
+  // projectionOf 零 seq 零判据位）
   // 机器注入 source 族镜像（挖掘 35 轮 B5——/sessions 尾段预览 user 侧过滤）：
   // transcript MACHINE_INJECTED_USER_SOURCES 同集镜像（呈现判据同律；tui 内
   // 件私有集不扩公开面——词表改两处同步）
@@ -1364,9 +1376,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
 
   // 显式标注类型（R34 起 sessions / sessionsTotal 闭包晚绑定引用 channels.focusedId
   // 解析 cwd 过滤锚——自引用初始化器须显式类型防 TS7022 隐式 any）
-  const channels: ChannelsService<AgentMessage & { readonly seq: number }> = createChannels<
-    AgentMessage & { readonly seq: number }
-  >({
+  const channels: ChannelsService<ProjectionReadMessage> = createChannels<ProjectionReadMessage>({
     fetchProjection: (sessionId) => projectionWithSeqOf(sessionId),
     history: (sessionId) => projectionWithSeqOf(sessionId),
     // /memory 注册位（06 §7——mm 批）：库座在位即注册（persistence 在场 ⇒
@@ -2309,14 +2319,27 @@ export function createConversationStack(options: ConversationStackOptions): Conv
    * 分支各恰一 push）。射界：只做副本增位——共享输出 reseedTimeline 与
    * Message 契约形零改动（projectionOf 供模型 timeline 种子天然不携 seq）。
    */
-  async function projectionWithSeqOf(sessionId: string): Promise<readonly (AgentMessage & { readonly seq: number })[]> {
+  async function projectionWithSeqOf(sessionId: string): Promise<readonly ProjectionReadMessage[]> {
     const log = manager.driverOf(sessionId)?.session ?? loadSessionTracked(sessionId).log;
     const events = log.events();
     const derived = deriveMessages(events);
-    return reseedTimeline(derived, (seq) => events[seq]?.time ?? 0).map((message, i) => ({
-      ...message,
-      seq: derived[i]!.seq,
-    }));
+    // 压缩分隔行判据位（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注主控裁定注
+    // 「读法甲并单源化」+ 主控补充注 ③ 取集合的落点）：判据输入 = session 公开面
+    // effectiveSummarySeqsOf（全日志 compaction/surface 的 summarySeq 集——事件派生集，
+    // 投影面零改动）；channels 与 session 间无 DAG 边，TUI 重建路 / webui 桥两读面经本
+    // 拉取腿随带（副本贴位——与 seq 同一「GET 读面局部增位」律）：生效载体贴
+    // compactionSurfaceApplied=true、孤儿载体与其余消息不带键。
+    const effectiveSummarySeqs = effectiveSummarySeqsOf(events);
+    return reseedTimeline(derived, (seq) => events[seq]?.time ?? 0).map((message, i) => {
+      const seq = derived[i]!.seq;
+      const isEffectiveSummary =
+        message.role === 'user' && message.source === 'compaction' && effectiveSummarySeqs.has(seq);
+      return {
+        ...message,
+        seq,
+        ...(isEffectiveSummary ? { compactionSurfaceApplied: true } : {}),
+      };
+    });
   }
 
   /**

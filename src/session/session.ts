@@ -107,6 +107,30 @@ export function isInterTurnEvent(event: Pick<SessionEvent, 'type' | 'data'>): bo
 }
 
 /**
+ * 生效摘要载体 seq 集（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注「分隔行只为
+ * 生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：全日志 `compaction/surface` 事件
+ * `data.summarySeq` 的集合——呈现层分隔行判据的**唯一输入**（TUI 重建路 / TUI 直播路 /
+ * webui 桥三消费位共调，一事实一归属；channels 与本模块间无 DAG 边——呈现层经宿主
+ * 注入取集）。
+ *
+ * 载体被一条 compaction/surface 引用 = 五步之四已落账、遮蔽已生效（生效摘要载体）；
+ * 孤儿摘要载体（摘要已落而遮蔽指令未落——05 §2.1 成对写序崩溃窗 / 规划缺陷致正门
+ * 拒写形）不在集内——存量孤摘要不迁移（05 §4 既定条款），依本判据自然不出分隔行。
+ * 纯函数：只读事件 type / data 两位；坏形（data 缺席 / summarySeq 非非负整数）跳过
+ * ——判据不因坏形抛错（呈现面 fail-open）。
+ */
+export function effectiveSummarySeqsOf(events: readonly Pick<SessionEvent, 'type' | 'data'>[]): ReadonlySet<number> {
+  const seqs = new Set<number>();
+  for (const event of events) {
+    if (event.type !== 'compaction/surface') continue;
+    const data = event.data as { summarySeq?: unknown } | null;
+    const summarySeq = typeof data === 'object' && data !== null ? data.summarySeq : undefined;
+    if (typeof summarySeq === 'number' && Number.isInteger(summarySeq) && summarySeq >= 0) seqs.add(summarySeq);
+  }
+  return seqs;
+}
+
+/**
  * 会话事件日志实例（per-session）。三类写入口：
  *  - append：普通追加（七步流水线）；
  *  - appendSynthetic：恢复合成收形（time 复用最后真实事件——确定性标记）；

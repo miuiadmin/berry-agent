@@ -31,6 +31,7 @@ export type {
   ChannelsOptions,
   UiClipboardResult,
   AskSettledNotice,
+  CompactionSurfaceMarker,
 } from './types.js';
 // ask 收场总线词（值导出——挖掘 36 轮 [2]：host 订阅腿只走公开面 import）
 export { ASK_SETTLED_EVENT } from './types.js';
