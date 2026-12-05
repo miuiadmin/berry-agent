@@ -101,6 +101,8 @@ export default async function apply(ctx, config) {
 
 频率护栏：注册类动词 1000 次 / 滑动 1s 窗（越限 `PLUGIN_RATE_LIMITED`）。
 
+压缩策略的数值字段以类型 `CompactionConfig` 为准。其中摘要材料预算按 token 估算计：字段 `materialBudgetTokens`（默认 64,000）。旧字段 `materialBudgetChars` 已退役——仍可设置，但数值会直接按 token 读（不再按字符），并在日志里提示一次；后续版本将移除，请改用新字段。
+
 ### 钩子词汇主表（活词与保留词）
 
 钩子词是 **41 词固定闭集**（fail-closed：词不在集内 `ctx.on` 即拒 `PLUGIN_HOOK_UNKNOWN`）。闭集内部分两类——**活词**（宿主侧已有发射位，订阅即会响）与**保留词**（词汇在册、发射位未落，订阅合法但**现在不会触发**）。如实分列如下，防你挂上永远不响的钩子。
