@@ -275,7 +275,11 @@ export interface TuiEntryOptions {
  * `--read-only` / `--preset` 标注同形）+ 模型位。
  *
  * - `--preset <名>`：两旋钮取预设打包（只动两旋钮不写盘——逐次生效；与 -s / -a
- *   互斥已由解析面执法，故预设在场时两单轴旗标必缺席）；
+ *   互斥已由解析面执法，故预设在场时两单轴旗标必缺席）。**`-m` 与预设正交**
+ *   ——07 L807 主控补充注 ④ 互斥表只有 `-s × --preset` / `-a × --preset`：预设选
+ *   的是权限预设、`-m` 选的是模型，预设在场时模型位照并入（2026-12-05 码面冷读
+ *   闸须修 F-1 / N1 清偿：修前预设支提前 return 不带 `model`，`berry --preset <名>
+ *   -m <模型>` 的 `-m` 被静默吞、装配根模型位回落代码缺省模型）；
  * - `-s` / `-a` 单轴：各取解析值；`-s danger -a on-request` 即 YOLO 的启动期显式
  *   达成形——显式启动旗标不弹 R03、不写会话事件、不配对（07 L322 R177 括注
  *   既有裁决；配对只在 R03 确认闸这一个入口）；
@@ -292,11 +296,14 @@ export interface TuiTierFlagResolution {
 
 /** 四旗标 → 装配根位（见 TuiTierFlagResolution 注——值域已由解析面执法，本函数只收面） */
 export function resolveTuiTierFlags(flags: TuiFlags): TuiTierFlagResolution {
+  // 模型位：预设支与单轴支共用同一并入式（两支都要带——`-m` 与 `--preset` 不互斥）
+  const modelBit = flags.model !== undefined ? { model: flags.model } : {};
   const presetName = flags.preset;
   if (presetName !== undefined) {
     const preset = approvalPresetOf(presetName);
     if (preset !== undefined) {
       return {
+        ...modelBit,
         sandboxMode: () => preset.sandboxMode,
         sandboxModeSource: `CLI --preset ${presetName}`,
         approvalPolicy: preset.approvalPolicy,
@@ -305,7 +312,7 @@ export function resolveTuiTierFlags(flags: TuiFlags): TuiTierFlagResolution {
     }
   }
   return {
-    ...(flags.model !== undefined ? { model: flags.model } : {}),
+    ...modelBit,
     ...(flags.sandbox !== undefined
       ? { sandboxMode: (): SandboxMode => flags.sandbox!, sandboxModeSource: `CLI --sandbox ${flags.sandbox}` }
       : {}),

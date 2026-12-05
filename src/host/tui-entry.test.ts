@@ -55,6 +55,7 @@ import {
   countRunningTasksForQuit,
   footerTiersOf,
   headerTierOf,
+  resolveTuiTierFlags,
   runTuiEntry,
   readSingleKeyFromIo,
   readLogTailLines,
@@ -2836,6 +2837,56 @@ describe('TUI 入口四旗标透传装配根（R177 先行四枚——2026-12-05
     expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = ask（来源：CLI --preset conservative；');
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+
+  it('【修前红——码面冷读 F-1 / N1】--preset 与 -m 正交（07 L807 ④ 互斥表只有 -s × --preset / -a × --preset，-m 不在内）：resolveTuiTierFlags 预设支并入模型位——两旋钮取预设、模型位取旗标；预设不带 -m 时模型位缺席', () => {
+    const resolved = resolveTuiTierFlags({
+      noPlugins: false,
+      debug: false,
+      preset: 'open',
+      model: 'faux-entry/m2',
+    });
+    // 修前红：预设支提前 return 只携两旋钮与来源标注——无 model 键（-m 被静默吞）
+    expect(resolved.model).toBe('faux-entry/m2');
+    expect(resolved.sandboxMode?.()).toBe('workspace-write'); // 两旋钮仍取预设打包
+    expect(resolved.sandboxModeSource).toBe('CLI --preset open');
+    expect(resolved.approvalPolicy).toBe('ask');
+    expect(resolved.approvalPolicySource).toBe('CLI --preset open');
+    // 预设不带 -m：模型位缺席（不臆造——装配根沿既有模型解析链）
+    expect(resolveTuiTierFlags({ noPlugins: false, debug: false, preset: 'open' }).model).toBeUndefined();
+    // 贴值 / 分写两形的同值在解析面执法（cli.test「贴值与分写两形同认」）——本函数只认解析值
+  });
+
+  it('【修前红——码面冷读 F-1 / N1】--preset open -m <模型> 经 runTuiEntry 透传：模型位 = 旗标值（修前回落注入位清空后的代码缺省模型）、两旋钮 = 预设；逐次生效不写盘', async () => {
+    const dataDir = rigDir('entry-preset-model-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-preset-model-ws-'), {
+      model: undefined, // 清模型注入位——模型取 -m 旗标解析值
+      flags: { noPlugins: false, debug: false, preset: 'open', model: 'faux-entry/m1' },
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes('工作区写 · ')); // footer 行 2 沙箱原词（boot 档 = 预设 open 的 workspace-write）
+      const stack = stacks[0]!;
+      // 修前红：预设支提前 return 不带 model——装配根模型位回落代码缺省（anthropic 档）
+      expect(stack.model).toBe('faux-entry/m1');
+      expect(stack.sandboxMode).toBe('workspace-write');
+      expect(stack.approvalPolicy).toBe('ask');
+      // 逐次生效不写盘（settings.json / tool-policy.json 均不落——与 run --preset 同语义）
+      expect(existsSync(join(dataDir, 'settings.json'))).toBe(false);
+      expect(existsSync(join(dataDir, 'tool-policy.json'))).toBe(false);
+      // 来源标注仍随预设值（-m 无来源标注位——/approval status 只呈两旋钮来源）
+      const mark = io.output.length;
+      io.send('/approval\r');
+      await until(() => io.output.slice(mark).includes('sandbox 模式 = '));
+      expect(stripAnsi(io.output.slice(mark))).toContain('sandbox 模式 = workspace-write（来源：CLI --preset open）');
+      expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = ask（来源：CLI --preset open；');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
   });
 });
 

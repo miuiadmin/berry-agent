@@ -1000,6 +1000,11 @@ describe('TUI 四旗标 -s / -a / --preset / -m（R177 先行四枚——短旗�
     expect(parseCli(['-s', 'danger', '-a', 'on-request']).ok).toBe(true);
     // 对照：--preset 单给合法
     expect(parseCli(['--preset', 'open']).ok).toBe(true);
+    // 对照：--preset 与 -m 并给合法（零变锚——07 L807 ④ 互斥表不含 -m：预设选的是
+    // 权限预设、-m 选的是模型，二者正交；解析面两值各自在场，透传面见 tui-entry 测试）
+    const presetWithModel = expectCommand(['--preset', 'open', '-m', 'faux/m1']);
+    expect(presetWithModel.kind === 'tui' && presetWithModel.flags.preset).toBe('open');
+    expect(presetWithModel.kind === 'tui' && presetWithModel.flags.model).toBe('faux/m1');
   });
 
   it('【修前红】未识别的单横线词 = 用法错退 2（全入口——扫描器共用；修前落成初始提示词送模型）', () => {
