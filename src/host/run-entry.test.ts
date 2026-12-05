@@ -1771,5 +1771,10 @@ describe('runRunEntry × on-request 审批档（R190——headless 等价「沙�
     expect(run.err.text).toContain('[审批]');
     expect(run.err.text).toContain('fail-closed');
     expect(run.err.text).toContain('printf esc'); // 问的正是这条升权命令（非他处）
+    // 升权单问后（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ④）：headless 审批行
+    // 只剩「沙箱升权 …」摘要——stderr 行补命令文本（取 toolCall.arguments.command）；
+    // 守门不再另落「执行命令」审批行（恰一次问询在工具腿）
+    expect(run.err.text).toContain('[审批] 沙箱升权 workspace-write → danger · 命令：printf esc > or-esc.txt');
+    expect(run.err.text).not.toContain('[审批] 执行命令'); // 修前双行（守门「执行命令」+ 工具腿「沙箱升权」）
   });
 });

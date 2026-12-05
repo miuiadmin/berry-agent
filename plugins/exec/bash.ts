@@ -217,6 +217,13 @@ export interface BashToolDeps {
    * 〔open-tools→ExecSessionDeps〕不传）。
    */
   readonly preview?: StreamPreviewOptions;
+  /**
+   * B1 呈现消毒器（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权
+   * ask 载荷携 toolCall〔消毒后形〕——与守门 (6) 同一 scrub seam，经本件依赖注入取得：
+   * open-tools 装配位把给守门行的同一闭包同时注入本件）。缺席 = 原值透传（消毒降级
+   * ——单会话测试形；装配位应注入与管道 update 出口同源的值基腿）。
+   */
+  readonly scrubForPresentation?: (args: Record<string, unknown>) => Record<string, unknown>;
 }
 
 /**
@@ -230,6 +237,8 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
     if (bashPath === undefined) bashPath = discoverBash(deps.env);
     return bashPath;
   };
+  // B1 呈现消毒器（seam 缺席 = 原值透传——消毒降级档，见 BashToolDeps 注）
+  const scrubForPresentation = deps.scrubForPresentation ?? ((args: Record<string, unknown>) => args);
   return {
     name: 'bash',
     description:
@@ -294,7 +303,13 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
         // ---- 三级解析本调用腿（04 §8）：工具参数携带升权 → 校验 → 审批 ----
         // per-session 解档（F2 M1）：按本次调用会话锚现取——闭包侧 fold 现值；
         // 缺席 = boot 解析值（M2 fallback 闭包内自处）。坏词 fold 抛经尾
-        // catch 编码 isError（SANDBOX_MODE_INVALID 携码拒执行——不裸跑）
+        // catch 编码 isError（SANDBOX_MODE_INVALID 携码拒执行——不裸跑）。
+        // 升权单问律（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③）：守门行
+        // 对携升权申请的本腿调用不再产审批对（静态校验不过即 block、过则交棒）——本位
+        // 的升权审批是**全链恰一次**问询（修前 workspace-write 档双问）；本位保留同源
+        // 静态校验作纵深（read-only 让棒路不经守门升权单问位；校验纯函数同一
+        // checkEscalationArgs）。ask 载荷携 toolCall（消毒后形——与守门 (6) 同一 scrub
+        // seam）供 escalation 族面板显命令块与 headless 审批行取命令文本。
         let mode = deps.currentMode(toolCtx.sessionId);
         if (args.sandbox_permissions !== undefined || args.justification !== undefined) {
           const valid = validateEscalationArgs({
@@ -319,6 +334,12 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
             toolName: 'bash',
             toolCallId: toolCtx.toolCallId,
             ...(toolCtx.signal !== undefined ? { signal: toolCtx.signal } : {}),
+            // tool 级裁决请求（消毒后形——面板命令块 / headless 审批行的命令文本源）
+            toolCall: {
+              callId: toolCtx.toolCallId,
+              toolName: 'bash',
+              arguments: scrubForPresentation(args),
+            },
           });
           if (decision.outcome !== 'allowed-once') {
             // 用户拒绝/取消/审批面不可用：拒绝是最终的——不带升权提示（不许

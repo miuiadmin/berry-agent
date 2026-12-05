@@ -17,6 +17,7 @@ import type { ToolDefinition } from '../contracts/index.js';
 import type { WorktreeService } from '../tools/index.js';
 import { assembleOpenTools } from './open-tools.js';
 import type { OpenToolsOptions } from './open-tools.js';
+import type { ExecSessionDeps } from './types.js';
 
 /* ---------------- 测试构造件 ---------------- */
 
@@ -386,6 +387,41 @@ describe('assembleOpenTools 出口消毒', () => {
     expect(text.text).not.toContain('ghp_abcdef123456');
     expect(text.text).not.toContain(secret);
     expect(text.text).toContain('normal=ok'); // 非敏感行零误伤
+  });
+
+  it('【修前红】呈现消毒器同一闭包双消费位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套）：注入守门行的 scrub seam 同时注入 exec 件（升权 ask 携 toolCall 的消毒源）', () => {
+    const secret = 'sk-e2e-live-abcdef90';
+    const stubTool = (): ToolDefinition => ({
+      name: 'bash',
+      description: '执行 shell 命令',
+      parameters: { type: 'object', properties: {} },
+      effect: 'exec',
+      execute: async () => ({ content: [] }),
+    });
+    let execDeps: ExecSessionDeps | undefined;
+    const scope = Scope.createRoot();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => {
+        execDeps = deps;
+        return stubTool();
+      },
+    });
+    makeAssembly({ scope, sensitiveValues: () => [secret] });
+    expect(execDeps?.scrubForPresentation).toBeTypeOf('function'); // 修前：undefined（seam 只到守门行）
+    const scrubbed = execDeps!.scrubForPresentation!({ command: `echo ${secret}`, justification: '装依赖' });
+    expect(JSON.stringify(scrubbed)).not.toContain(secret);
+    expect(scrubbed['justification']).toBe('装依赖'); // 非敏感值零误伤
+    // provider 缺席：exec 件不收消毒器（原值透传——与守门行同律）
+    let bareDeps: ExecSessionDeps | undefined;
+    const bareScope = Scope.createRoot();
+    bareScope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => {
+        bareDeps = deps;
+        return stubTool();
+      },
+    });
+    makeAssembly({ scope: bareScope });
+    expect(bareDeps?.scrubForPresentation).toBeUndefined();
   });
 
   it('provider 缺席（缺省装配）：模式腿恒在场——具名形仍消毒', async () => {

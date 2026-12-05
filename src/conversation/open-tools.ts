@@ -188,6 +188,24 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
     ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
   });
 
+  // A-1 收口（04 §9 B1 呈现消毒律）：toolCall.arguments 进 ask 载荷前过值基+模式两腿
+  // 消毒——与管道 update/result 出口同一 sensitiveValues 源（出口治理③ 单源；缺席 =
+  // 消毒降级档〔装配位应恒注入〕）。同一闭包双消费位（2026-12-05 YOLO 线 Stage 2b-①——
+  // 04 §9 L350 本日批注 ③ 配套「与 (6) 同一 scrub seam、经 exec 件依赖注入取得」）：
+  // 下方守门行 (6) 装配位与 exec 件升权 ask 装配位——此处条件展开保测试替身零扰动。
+  const scrubForPresentation =
+    opts.sensitiveValues !== undefined
+      ? (args: Record<string, unknown>) => {
+          let values: readonly string[] = [];
+          try {
+            values = opts.sensitiveValues!();
+          } catch {
+            /* provider 读取故障 → 空值表 = 纯模式腿（消毒诚实律——同管道出口） */
+          }
+          return redactArgsForPresentation(args, values);
+        }
+      : undefined;
+
   // ③ 守门安装（先装本行——waterfall 注册序即执行序，本行最先执法；
   // sessionId 归属位 = 会话归属过滤——他会话〔in-process 子代理等〕的工具
   // 调用本行让棒，防止同栈多会话装配时同一 toolCall 被多行各问一次审批）
@@ -197,23 +215,7 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
     workspace: workspaceRoot,
     mode: opts.mode,
     dataDir: opts.dataDir,
-    // A-1 收口（04 §9 B1 呈现消毒律）：toolCall.arguments 进 ask 载荷前过
-    // 值基+模式两腿消毒——与管道 update/result 出口同一 sensitiveValues
-    // 源（出口治理③ 单源；缺席 = gate 内恒等回落〔消毒降级档——装配位
-    // 应恒注入，此处条件展开保测试替身零扰动〕）
-    ...(opts.sensitiveValues !== undefined
-      ? {
-          scrubForPresentation: (args: Record<string, unknown>) => {
-            let values: readonly string[] = [];
-            try {
-              values = opts.sensitiveValues!();
-            } catch {
-              /* provider 读取故障 → 空值表 = 纯模式腿（消毒诚实律——同管道出口） */
-            }
-            return redactArgsForPresentation(args, values);
-          },
-        }
-      : {}),
+    ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
     // 守门行与 fence 同根集（六役 A1——SafetyGateOptions.writableRoots 注）
     writableRoots,
     // 授予根 live 透传（wt 挂账批——授予根 .git 同律遮蔽）：守门行按授予根
@@ -265,6 +267,8 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
           ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
           // 升权审批面绑本会话审批服务（结构窄面 {ask}——ApprovalService 满足）
           approval: { ask: (req) => approvalWiring.approval.ask(req) },
+          // 呈现消毒器同一闭包（升权 ask 携 toolCall——与守门 (6) 同一 scrub seam）
+          ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
         })
       : undefined;
   // todo 工具：goal 换装注入位胜出（03 §10.5），缺省本域内置件
