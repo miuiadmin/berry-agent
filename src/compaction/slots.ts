@@ -94,7 +94,8 @@ export interface MaterialBudgetResolution {
  *  - 新字段 `materialBudgetTokens` 在场 = 新胜（别名丢弃、不告警）；
  *  - 只设退役别名 `materialBudgetChars` = 原数值直接读作 token 预算（新字段取同值），
  *    `aliasValue` 回携供调用方落一次 warn；
- *  - 两键皆缺 = 原样。
+ *  - 两键皆缺 = 原样（显式 `materialBudgetChars: undefined` 键随原样透传——由合并位
+ *    `mergeDefinedConfig` 略过，不入生效面）。
  * 不 mutate 入参（新建对象）。数值域校验不在此（落席前的 assertConfigDomain 两键同查）。
  */
 export function resolveMaterialBudgetOverride(override: Partial<CompactionConfig>): MaterialBudgetResolution {
@@ -107,6 +108,25 @@ export function resolveMaterialBudgetOverride(override: Partial<CompactionConfig
     return { override: { ...rest, materialBudgetTokens: materialBudgetChars }, aliasValue: materialBudgetChars };
   }
   return { override, aliasValue: undefined };
+}
+
+/**
+ * 配置合并（席位 partial → 基线 / 装配覆盖 → 缺省——两处同调）：**显式 `undefined` 值的键
+ * 视同未设**（Partial 语义——可选字段的 undefined 不得覆盖基线或已落席值）。批 D·① 码面
+ * 冷读清偿（甲路 S2 / 乙路 S5）：`setConfig({ materialBudgetChars: undefined })` 这类键在
+ * 场、值缺席的形，值读法 = 未设而键读法（展开合并）会把 undefined 带进生效配置——预算位
+ * 失值后素材恒判超预算。略过 undefined 值的键后两读法一致；退役别名键亦随之不入生效面。
+ * 纯函数：不 mutate 入参（新建对象）。
+ */
+export function mergeDefinedConfig(
+  base: CompactionConfig,
+  partial: Partial<CompactionConfig> | undefined,
+): CompactionConfig {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(partial ?? {})) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged as unknown as CompactionConfig;
 }
 
 /**
@@ -234,7 +254,8 @@ export function createCompactionSlots(options: CompactionSlotsOptions = {}): Com
 
   return {
     getConfig(): CompactionConfig {
-      return { ...baseConfig, ...(configSeat?.partial ?? {}) };
+      // 合并略过显式 undefined 值的键（mergeDefinedConfig——Partial 语义）
+      return mergeDefinedConfig(baseConfig, configSeat?.partial);
     },
     getProvider() {
       return providerSeat;
