@@ -6,10 +6,10 @@
  * 纪录/可编程/屏障，非被测机制的替身）；无模型层。
  */
 import { describe, it, expect } from 'vitest';
-import { SessionLog } from '../session/index.js';
+import { SessionLog, splitCharCounts, type ProjectedMessage } from '../session/index.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import { DEFAULT_COMPACTION_CONFIG, type SummaryChannel } from './types.js';
-import { estimateTokensOf, SUMMARY_PREFIX } from './policy.js';
+import { estimateTokensOf, planSegment, prepareTranscript, SUMMARY_PREFIX } from './policy.js';
 
 /* ---------------- 测试构造件 ---------------- */
 
@@ -1488,5 +1488,210 @@ describe('行为纪律三条（05 §2.1 吸收批——产物收益防线 + 素�
     expect(fallback.data).toMatchObject({ source: 'plugin:p-x', stage: 'rejected' });
     expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
     expect(log.eventsOfType('compaction/start').at(-1)!.data).toMatchObject({ summarizer: 'host' }); // 回落直达宿主
+  });
+});
+
+/* ---------------- 批 D·④b 溢出兜底路降级序终级④（05 §2.1「摘要参数」行尾 2026-12-05 批注——上下文自动压缩修复） ---------------- */
+
+describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 warn 可观测面', () => {
+  /** 素材 token 量尺（policy.test 同式——逐消息 pretty JSON 双道计数折算之和；预算取值由此推导） */
+  function materialTokensOf(messages: readonly unknown[]): number {
+    let han = 0;
+    let other = 0;
+    for (const message of messages) {
+      const counts = splitCharCounts(JSON.stringify(message, null, 2));
+      han += counts.han;
+      other += counts.other;
+    }
+    return estimateTokensOf({ han, other });
+  }
+  /** 遮蔽区间素材（三路同一规划器 planSegment——溢出路 / 手动路定案形；无合法段 = 夹具自证失败） */
+  function occludedOf(log: SessionLog): readonly ProjectedMessage[] {
+    const plan = planSegment({
+      events: log.events(),
+      messages: log.projection(),
+      tailKeep: DEFAULT_COMPACTION_CONFIG.tailKeep,
+    });
+    if (plan === null) throw new Error('夹具自证失败：无可遮蔽区间');
+    return plan.occluded;
+  }
+  /** 消息文本拼接（user string 形 / 块数组 text 块；toolResult 无 content 位——返空串） */
+  function textOf(m: ProjectedMessage): string {
+    if (m.type === 'toolResult') return '';
+    return typeof m.content === 'string'
+      ? m.content
+      : m.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+  }
+  /** 降级 warn 行（恰一条——单次压缩） */
+  function degradedOf(rig: ReturnType<typeof makeRig>): string {
+    const lines = rig.warns.filter((line) => line.includes('COMPACTION_MATERIAL_DEGRADED'));
+    expect(lines).toHaveLength(1);
+    return lines[0]!;
+  }
+  /** 纯文本短会话夹具（落码批实测形：user 800 / assistant 1_200 汉字 × pairs 对——每条 ≤ 单条帽、无工具结果） */
+  function plainTextLog(pairs: number, sessionId: string): SessionLog {
+    const log = new SessionLog({ sessionId });
+    const userText = '问'.repeat(800);
+    const assistantText = '答'.repeat(1_200);
+    for (let i = 1; i <= pairs; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `${userText}（第 ${i} 问）`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `${assistantText}（第 ${i} 答）` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    return log;
+  }
+  /** write_file 入参串 / 审计位（与 wiring 落账形同：arguments 回写原始串、meta = details） */
+  const writeArguments = (k: number, argChars: number): string =>
+    JSON.stringify({ path: `/tmp/f${k}.txt`, content: 'x'.repeat(argChars) });
+  const writeMeta = (k: number, argChars: number): Record<string, unknown> => ({
+    path: `/tmp/f${k}.txt`,
+    bytes: argChars,
+    sha: `sha256:${String(k).padStart(64, '0')}`,
+  });
+  /** toolCall 入参大头夹具（经真 SessionLog 落账——toolResult 自动带入参副本 arguments + 审计位 meta） */
+  function writeCallLog(calls: number, argChars: number, sessionId: string): SessionLog {
+    const log = new SessionLog({ sessionId });
+    for (let k = 1; k <= calls; k++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `写入第 ${k} 份文件`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `好的，写入第 ${k} 份` }] });
+      log.append('tool/call', { toolCallId: `tc-${k}`, name: 'write_file', arguments: writeArguments(k, argChars) });
+      log.append('tool/result', { toolCallId: `tc-${k}`, content: '写入完成', meta: writeMeta(k, argChars) });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    return log;
+  }
+  /** (i) 剥后 toolResult 骨架（测试侧模型——六键白名单，output 原样保留） */
+  const skeletonOf = (m: Extract<ProjectedMessage, { type: 'toolResult' }>) => ({
+    type: 'toolResult' as const,
+    seq: m.seq,
+    toolCallId: m.toolCallId,
+    toolName: m.toolName,
+    output: m.output,
+    isError: m.isError,
+  });
+  /** 「仅施 (i) 即入、三级耗尽仍超」的带内预算（量尺推导——t3 = 三级耗尽形的量、tStrip = 仅施 (i) 后的量） */
+  function stripOnlyBudget(occluded: readonly ProjectedMessage[]): { budget: number; t3: number; tStrip: number } {
+    const threeLevel = prepareTranscript(occluded, 10).messages; // 两参旧形 = 现行三级耗尽形（output 已是级③占位）
+    const t3 = materialTokensOf(threeLevel);
+    const tStrip = materialTokensOf(
+      occluded.map((m, i) =>
+        m.type === 'toolResult' ? skeletonOf(threeLevel[i] as Extract<ProjectedMessage, { type: 'toolResult' }>) : m,
+      ),
+    );
+    return { budget: t3 - Math.floor((t3 - tStrip) / 10), t3, tStrip };
+  }
+  /** prompt 内「/tmp/fK.txt」出现次数——入参副本在场数（assistant 侧 + toolResult 侧副本 + 审计位 path 各一） */
+  const pathCount = (prompt: string, k: number): number => prompt.split(`/tmp/f${k}.txt`).length - 1;
+
+  it('真栈一例（溢出 → 自救续入 completed）：纯文本短消息会话三级耗尽形 → 溢出路折叠旧的非工具结果消息入预算——warn stage=old-texts-collapsed reason=overflow、prompt 携占位且首条非载体 user 与未折尾部原样', async () => {
+    const rig = makeRig(['溢出自救摘要']); // 缺省配置（预算 = materialBudgetTokens 缺省值）
+    const log = plainTextLog(106, 's-overflow');
+    const occluded = occludedOf(log);
+    // 夹具自证：素材（遮蔽区间）整段超缺省预算、无工具结果、每条 ≤ 单条帽——三级耗尽形
+    expect(occluded.length).toBeGreaterThan(100);
+    expect(occluded.some((m) => m.type === 'toolResult')).toBe(false);
+    expect(occluded.every((m) => textOf(m).length <= 4_000)).toBe(true);
+    expect(materialTokensOf(occluded)).toBeGreaterThan(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    expect(log.eventsOfType('compaction/start').at(-1)!.data).toMatchObject({ reason: 'overflow' });
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 修前红锚：三级耗尽 exhausted 零缩量——warn 报 stage=exhausted、prompt 全量透传
+    const degraded = degradedOf(rig);
+    expect(degraded).toContain('stage=old-texts-collapsed');
+    expect(degraded).toContain('reason=overflow');
+    const prompt = rig.calls[0]!.prompt;
+    expect(prompt).toContain('旧消息折叠占位：user，原 ');
+    expect(prompt).toContain('旧消息折叠占位：assistant，原 ');
+    // 先旧后新 + 入预算即停：素材首条非载体 user（受保护）与素材末条（未折尾部）原样在场；最旧可折消息已折
+    expect(prompt).toContain(textOf(occluded[0]!));
+    expect(prompt).toContain(textOf(occluded.at(-1)!));
+    expect(occluded[1]!.type).toBe('assistant');
+    expect(prompt).not.toContain(textOf(occluded[1]!));
+  });
+
+  it('三路对照（同一入参大头素材、同一预算）：溢出路 stage=results-stripped reason=overflow（toolResult 侧入参副本 / 审计位不进 prompt）；阈值路 / 手动路 stage=exhausted reason=threshold / reason=manual（级④〔含 (i)〕不触发——副本仍在场）', async () => {
+    const probe = writeCallLog(12, 40_000, 's-probe');
+    const { budget, t3, tStrip } = stripOnlyBudget(occludedOf(probe));
+    // 夹具自证：三级耗尽仍超、仅施 (i) 即入
+    expect(t3).toBeGreaterThan(budget);
+    expect(tStrip).toBeLessThanOrEqual(budget);
+    const occluded = occludedOf(probe);
+    const callIds = occluded.flatMap((m) => (m.type === 'toolResult' ? [Number(m.toolCallId.slice(3))] : []));
+    expect(callIds.length).toBeGreaterThan(4); // 素材含多轮调用（head / tail 切除后）
+    for (const callId of callIds) expect(pathCount(JSON.stringify(occluded), callId)).toBe(3); // 三级耗尽形的副本在场数
+
+    // 溢出路：(i) 单独达标
+    const overflowLog = writeCallLog(12, 40_000, 's-route-overflow');
+    const rigOverflow = makeRig(['溢出路摘要'], { config: { materialBudgetTokens: budget } });
+    expect(await rigOverflow.service.compactForOverflow(overflowLog)).toBe('compacted');
+    expect(overflowLog.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    const warnOverflow = degradedOf(rigOverflow);
+    expect(warnOverflow).toContain('stage=results-stripped');
+    expect(warnOverflow).toContain('reason=overflow');
+    const promptOverflow = rigOverflow.calls[0]!.prompt;
+    for (const callId of callIds) expect(pathCount(promptOverflow, callId)).toBe(1); // toolResult 侧副本已剥
+    expect(promptOverflow).not.toContain('sha256:'); // 审计位已剥
+    expect(promptOverflow).not.toContain('旧消息折叠占位'); // 零条消息被折
+
+    // 阈值路：级④〔含 (i)〕不触发——exhausted 照发三级处置后的素材
+    const thresholdLog = writeCallLog(12, 40_000, 's-route-threshold');
+    const rigThreshold = makeRig(['阈值路摘要'], { config: { materialBudgetTokens: budget } });
+    rigThreshold.service.handleRunSettled({ log: thresholdLog, usage: FIRE_USAGE });
+    await rigThreshold.service.drain();
+    expect(thresholdLog.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    const warnThreshold = degradedOf(rigThreshold);
+    expect(warnThreshold).toContain('stage=exhausted');
+    expect(warnThreshold).toContain('reason=threshold');
+    const promptThreshold = rigThreshold.calls[0]!.prompt;
+    for (const callId of callIds) expect(pathCount(promptThreshold, callId)).toBe(3); // 副本仍在场
+    expect(promptThreshold).toContain('sha256:');
+
+    // 手动路：同阈值路形
+    const manualLog = writeCallLog(12, 40_000, 's-route-manual');
+    const rigManual = makeRig(['手动摘要'], { config: { materialBudgetTokens: budget } });
+    expect(await rigManual.service.compactNow(manualLog)).toBe('compacted');
+    expect(manualLog.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(manualLog.eventsOfType('compaction/start').at(-1)!.data).toMatchObject({ reason: 'manual' });
+    const warnManual = degradedOf(rigManual);
+    expect(warnManual).toContain('stage=exhausted');
+    expect(warnManual).toContain('reason=manual');
+    const promptManual = rigManual.calls[0]!.prompt;
+    for (const callId of callIds) expect(pathCount(promptManual, callId)).toBe(3);
+    expect(promptManual).toContain('sha256:');
+  });
+
+  it('插件回落位穿 reason：provider 抛错回落宿主——降级 warn reason=threshold（回落位 runHost 同一穿线）；warn 文案「按序」列四级并注明级④只属溢出兜底路', async () => {
+    const log = plainTextLog(106, 's-fallback');
+    expect(materialTokensOf(occludedOf(log))).toBeGreaterThan(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+    const rig = makeRig(['回落宿主摘要'], {
+      getProvider: () => ({
+        pluginId: 'p-x',
+        fn: async () => {
+          throw new Error('插件摘要抛错');
+        },
+      }),
+    });
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.eventsOfType('compaction/fallback').at(-1)!.data).toMatchObject({ source: 'plugin:p-x' });
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    const degraded = degradedOf(rig);
+    expect(degraded).toContain('stage=exhausted');
+    expect(degraded).toContain('reason=threshold');
+    expect(rig.calls[0]!.prompt).not.toContain('旧消息折叠占位');
+    // 文案（诊断道——warn 行自足）：reason= 字段紧随 stage=、值域取 compaction/start{reason} 英文值；「按序」列四级；级④只属溢出兜底路
+    expect(degraded).toMatch(/\[COMPACTION_MATERIAL_DEGRADED\] s-fallback: stage=exhausted reason=threshold（/);
+    for (const word of [
+      '按序',
+      '工具结果截断保头',
+      '长文本消息截断保头',
+      '旧结果折叠',
+      '旧消息折叠',
+      '只属溢出兜底路',
+    ]) {
+      expect(degraded).toContain(word);
+    }
   });
 });

@@ -51,6 +51,7 @@ import {
   SUMMARY_PREFIX,
   summaryBudgetFor,
   validateAdjustedRange,
+  type CompactionReason,
 } from './policy.js';
 import { ccrDirectoryOf, ccrHashOf, withCcrSection } from './ccr.js';
 import { materialBudgetAliasWarnLine, mergeDefinedConfig, resolveMaterialBudgetOverride } from './slots.js';
@@ -388,19 +389,31 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 字符制产物预算 + 补充指引块（05 §2.2 第 7 条——手动路 instructions 透传位，
    * 自动两路恒缺席）。素材超预算先降级再进 prompt（行为纪律三条之③——宿主
    * 缺省算法内政；批 D·④ 起预算 = token 估算制 `materialBudgetTokens`，降级序
-   * 三级〔工具结果逐条截断保头 → 长文本消息截断保头 → 旧结果折叠〕；降级档位
-   * 走 warn 可观测面不立 durable 位，触发低频审计价值低）。
-   * 产物两查：空文本、显著超预算（超 maxChars 两倍——行为纪律三条之②防
-   * 「遮五千换一万二」负收益压缩）皆按通道失败收口。
+   * = 三级〔工具结果逐条截断保头 → 长文本消息截断保头 → 旧结果折叠〕三路同享
+   * + 溢出兜底路终级④〔残余剥离 → 旧的非工具结果消息折叠——批 D·④b，只属
+   * 溢出路〕；降级档位走 warn 可观测面不立 durable 位，触发低频审计价值低）。
+   * `reason` = 调用路（fiveStep 穿线——级④的触发判据与 warn 行 reason= 字段的
+   * 取值源）。产物两查：空文本、显著超预算（超 maxChars 两倍——行为纪律三条
+   * 之②防「遮五千换一万二」负收益压缩）皆按通道失败收口。
    */
-  async function runHost(log: SessionLog, plan: SegmentPlan, instructions?: string): Promise<string> {
+  async function runHost(
+    log: SessionLog,
+    plan: SegmentPlan,
+    reason: CompactionReason,
+    instructions?: string,
+  ): Promise<string> {
     const maxChars = summaryBudgetFor(plan.occludedChars, getConfig());
     // image-ref 引用块先降 [图片] 占位（03 §10.4 ⑤——complete 单发面不读
     // 附件库，再水化单点只在会话请求组装位）：素材保图位语义不保像素
-    const material = prepareTranscript(degradeImageRefsForMaterial(plan.occluded), getConfig().materialBudgetTokens);
+    const material = prepareTranscript(degradeImageRefsForMaterial(plan.occluded), getConfig().materialBudgetTokens, {
+      reason,
+    });
     if (material.stage !== 'full') {
+      // 诊断道 warn 行：stage = policy.MaterialStage 档位词；reason = 调用路（值域取
+      // compaction/start{reason} 既有英文值域——溢出路的 exhausted 是否施过级④由此
+      // 可辨、不增词）；文案「按序」列四级并注明级④只属溢出路
       warn(
-        `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage}（摘要素材超预算已降级——按序：工具结果截断保头 → 长文本消息截断保头 → 旧结果折叠；重度溢出时防自救调用自身溢出）`,
+        `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage} reason=${reason}（摘要素材超预算已降级——按序四级：工具结果截断保头 → 长文本消息截断保头 → 旧结果折叠 → 旧消息折叠〔先残余剥离、再折叠旧的非工具结果消息；级④只属溢出兜底路〕；重度溢出时防自救调用自身溢出）`,
       );
     }
     const response = await channel!.complete({
@@ -449,16 +462,18 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * fallback 记账 + 三振推进 → 回落直达宿主（不串联试下一层）。回落成功记
    * summarizer='host'（谁失败由 fallback 词承载——05 §1.1 词表）；回落失败
    * 上抛（失败终局恒宿主通道失败）。instructions 只进宿主通道（手动路恒
-   * host 直选——插件分支仅在阈值路，无指引形）。
+   * host 直选——插件分支仅在阈值路，无指引形）。`reason` = 调用路（fiveStep
+   * 穿线至宿主通道——直选与回落两位同传：素材降级终级④的触发判据）。
    */
   async function runAlgo(
     log: SessionLog,
     plan: SegmentPlan,
     algo: Algo,
+    reason: CompactionReason,
     instructions?: string,
   ): Promise<{ text: string; summarizer: string }> {
     if (algo.kind === 'host') {
-      return { text: await runHost(log, plan, instructions), summarizer: 'host' };
+      return { text: await runHost(log, plan, reason, instructions), summarizer: 'host' };
     }
     try {
       const maxChars = summaryBudgetFor(plan.occludedChars, getConfig());
@@ -494,7 +509,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       strikes.set(algo.pluginId, count);
       appendFallback(log, `plugin:${algo.pluginId}`, stage, err, circuit);
       // 回落不失败：当轮直达宿主通道继续完成（策略可崩、机制不塌——三律第 1 律）
-      return { text: await runHost(log, plan), summarizer: 'host' };
+      return { text: await runHost(log, plan, reason), summarizer: 'host' };
     }
   }
 
@@ -671,7 +686,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     // 重做，溢出路/手动路一次性）
     let produced: { readonly text: string; readonly summarizer: string };
     try {
-      produced = await runAlgo(log, plan, algo, instructions);
+      produced = await runAlgo(log, plan, algo, reason, instructions);
     } catch (err) {
       // 失败即时闭段（防孤 start 悬挂——§4 恢复协议按未完成压缩重做）
       log.append('compaction/start', {
