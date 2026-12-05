@@ -204,10 +204,18 @@ export function scanRedirectionTargets(command: string, cwd: string): readonly R
     return next;
   };
 
-  /** 段边界：回看刚完段是否静态 cd → 词法漂移 vcwd */
+  /**
+   * 段边界：回看刚完段是否静态 cd → 词法漂移 vcwd。(q) 同施（04 §9 L350 主控
+   * 补充注 (q)——2026-12-05 YOLO 线 Stage 2 词法层批）：刚完段文本先过前缀规范化件的
+   * 腿一 / 腿三剖面（控制流前缀词 / 函数定义头 / env 赋值词剥除），剥除后恰
+   * `cd <静态词>` 即漂移——`f() { cd .git && > config; }` / `then cd .git && > config`
+   * / `{ cd .git && > config; }` 的漂移形自此同捕（修前：复合 cd 形的附加 token
+   * 使词数 ≠ 2 而不追）。含重定向等附加 token 的复合 cd 形仍不追（既有边界）。
+   */
   const closeSegment = (boundaryStart: number, nextStart: number): void => {
     const seg = command.slice(segStart, boundaryStart);
-    const tokens = tokenizeWords(seg);
+    const [unit] = normalizeSegmentText(seg, { wrappers: false }).units;
+    const tokens = unit?.lexemes.map((l) => l.word) ?? [];
     if (tokens.length === 2 && tokens[0] === 'cd' && !tokens[1]!.includes('$')) {
       vcwd = resolveWord(vcwd, tokens[1]!);
     }

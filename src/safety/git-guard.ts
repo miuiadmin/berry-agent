@@ -5,14 +5,28 @@
  * 到守门评估序新序位 (3′)——判定纯函数与其词法基元下沉 safety 域纯函数件，
  * exec 件自 safety 公开面回引」的兑现件；腿二分类与 worktree 探测留 exec）。
  *
- * 下沉纪律：两判定函数体与下沉前 exec 件内联实现**逐字一致**（对拍锁见
+ * 下沉纪律：下沉笔内两判定函数体与下沉前 exec 件内联实现**逐字一致**（对拍锁见
  * `plugins/exec/git-guard.test.ts` 全量照绿 + `shell-lexicon.test.ts` 对拍表）；
- * (q)「前缀词表同施于 (3′)」的判定输入翻档另笔落、带修前红锁。
+ * (q)「前缀词表同施于 (3′)」的判定输入翻档随后笔落、带修前红锁（见 isGitPushAttempt
+ * 注记末段）。
  *
  * 纯逻辑件（零 spawn、零 fs 读写——canonicalPath 只做路径归一判）。
  */
 import { canonicalPath } from './roots.js';
-import { isEnvAssignmentWord, scanRedirectionTargets, segmentScan, tokenizeWordsAt } from './shell-lexicon.js';
+import {
+  isEnvAssignmentWord,
+  normalizeSegmentText,
+  scanRedirectionTargets,
+  segmentScan,
+  type NormalizeOptions,
+} from './shell-lexicon.js';
+
+/**
+ * 腿一 / 腿三判定的前缀规范化剖面（04 §9 L350 主控补充注 (q)「(a) 的前缀词剥除与 (o)
+ * 同样作用于腿一 / 腿三」）：只剥控制流前缀词 / trap 载荷 / 函数定义头 / env 赋值词；
+ * 包装词与嵌套 shell 不在 (q) 射程（04 §8 腿三「shell 包装形不覆盖」维持）。
+ */
+const LEG_NORMALIZE_PROFILE: NormalizeOptions = { wrappers: false };
 
 /* ------------------------------------------------------------------ */
 /* 腿一判定：.git 违例收集                                               */
@@ -137,46 +151,62 @@ function expansionResidueBetween(text: string, from: number, upto: number): bool
  * 裸 `( )` 子壳形 token 化天然透视（`(git push)` 直接命中、`(git status)`
  * 不误伤），`$(` 之 `(` 已由 `$` 残渣覆盖；env 赋值词不拆词也不影响
  * 子命令位（`GIT_DIR=$D git status` 放行、`GIT_DIR=$D git push` 直判）。
- * 诚实护栏边界：shell 包装形（`sh -c 'git push'`、脚本内嵌）与 env 赋值
- * 词自身携替换致词干解错位的形（`GIT_DIR=$(x) git push`）不覆盖——与
+ * 诚实护栏边界：shell 包装形（`sh -c 'git push'`、脚本内嵌）不覆盖——与
  * assertNoBackgroundCommand（nohup/disown 检测族）同定位：护栏层非
  * 完美防线（04 §8 腿三定形注变形覆盖段——沙箱 .git deny 不在推送路径上
  * 〔push 本地写发生在远端接受后、exit 0〕，本判是唯一截获腿故自扩覆盖
  * 直接形与全局旗变形）。
+ *
+ * **(q) 前缀词表同施**（2026-12-05 YOLO 线 Stage 2 词法层落码批——04 §9 L350 主控
+ * 补充注 (q) 与 04 §8 L300 互注）：每段文本先过前缀规范化件的腿一 / 腿三剖面
+ * （`normalizeSegmentText`：控制流前缀词 `if` / `elif` / `then` / `else` / `while` /
+ * `until` / `do` / `{` / `!`、trap 引号载荷、函数定义头五形、env 赋值词——**包装词与
+ * 嵌套 shell 不在 (q) 射程**），对规范化后的命令单元取词干：`if true; then git push;
+ * fi` / `{ git push; }` / `! git push` / `for …; do git push …; done` / 函数定义体 /
+ * case 各分支体（未加引号 `)` 入段界）/ `trap 'git push' EXIT` 自此截获（修前对
+ * 控制流关键字段不截获——07 L322「仍直接拒绝：git push」对该族自此成立）。env 赋值
+ * 词自身携替换的错位形（`GIT_DIR=$(x) git push`）随 `)` 段界已覆盖（04 §8 L300 边界
+ * 句勘正注）。前缀剥除深度超帽（> 8）即截获（fail-closed）。已登记罕见误伤（多拒
+ * 方向）：未加引号 `$(…)` 之后恰以 git push 二字起头的实参（`echo $(date) git push`）
+ * ——加引号即解。
  */
 export function isGitPushAttempt(command: string): boolean {
   for (const segment of segmentScan(command).segments) {
-    const words = tokenizeWordsAt(segment.text);
-    const tokens = words.map((w) => w.word);
-    // 段首 env 赋值词剥除（`GIT_DIR=… git push` 形——赋值前缀词逐个剥）
-    let i = 0;
-    while (i < tokens.length && isEnvAssignmentWord(tokens[i]!)) i++;
-    const exe = tokens[i]?.split(/[\\/]/).pop();
-    if (exe !== 'git') continue;
-    // 全局旗区遍历：取首个非旗词 = 子命令位
-    let j = i + 1;
-    let subcommand: string | undefined;
-    while (j < tokens.length) {
-      const t = tokens[j]!;
-      if (t.startsWith('-')) {
-        if (t.includes('=')) {
-          j++; // `--flag=value` 自包含
+    // (q) 同施：段文本过前缀规范化件（腿一 / 腿三剖面）取命令单元
+    const normalized = normalizeSegmentText(segment.text, LEG_NORMALIZE_PROFILE);
+    if (normalized.depthCapped) return true; // 超帽即截获（fail-closed）
+    for (const unit of normalized.units) {
+      const words = unit.lexemes;
+      const tokens = words.map((w) => w.word);
+      // 段首 env 赋值词剥除（`GIT_DIR=… git push` 形——赋值前缀词逐个剥；规范化件
+      // 已剥同族词，此循环对既有输入幂等、保留以防词面判前序漂移）
+      let i = 0;
+      while (i < tokens.length && isEnvAssignmentWord(tokens[i]!)) i++;
+      const exe = tokens[i]?.split(/[\\/]/).pop();
+      if (exe !== 'git') continue;
+      // 全局旗区遍历：取首个非旗词 = 子命令位
+      let j = i + 1;
+      let subcommand: string | undefined;
+      while (j < tokens.length) {
+        const t = tokens[j]!;
+        if (t.startsWith('-')) {
+          if (t.includes('=')) {
+            j++; // `--flag=value` 自包含
+            continue;
+          }
+          j += GIT_VALUE_FLAGS.has(t) ? 2 : 1; // 取值旗消耗一参；布尔旗跳过
           continue;
         }
-        j += GIT_VALUE_FLAGS.has(t) ? 2 : 1; // 取值旗消耗一参；布尔旗跳过
-        continue;
+        subcommand = t;
+        break;
       }
-      subcommand = t;
-      break;
-    }
-    if (subcommand === 'push') return true;
-    // ---- 命令替换保守残渣判（机制见函数注记） ----
-    // 快路：段内展开旗缺席（segmentScan 按段旗）直接跳过精确位置探测
-    if (segment.expansion) {
-      // 阈值 = 静态子命令词尾（无子命令词 = 全段——纯旗区携替换同不可解）；
-      // 起点滑过 env 赋值词与命令词（env 赋值不拆词、命令词已静态判得 git）
-      const upto = subcommand === undefined ? segment.text.length : words[j]!.end;
-      if (expansionResidueBetween(segment.text, words[i]!.end, upto)) return true;
+      if (subcommand === 'push') return true;
+      // ---- 命令替换保守残渣判（机制见函数注记） ----
+      // 阈值 = 静态子命令词尾（无子命令词 = 单元余文本全长——纯旗区携替换同不可解）；
+      // 起点滑过 env 赋值词与命令词（env 赋值不拆词、命令词已静态判得 git）；
+      // 位置以单元文本为基准（规范化件契约——前缀词剥除后词位相对余文本）
+      const upto = subcommand === undefined ? unit.text.length : words[j]!.end;
+      if (expansionResidueBetween(unit.text, words[i]!.end, upto)) return true;
     }
   }
   return false;

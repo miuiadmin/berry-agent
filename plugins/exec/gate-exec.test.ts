@@ -14,7 +14,7 @@
  * 桩位：pipeline 全桩（捕获 request 返钦定 ExecResult）+ confine 捕获桩
  * （policy 断言面）——mock 只停在注入位（守门函数族全真）。
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -337,5 +337,67 @@ describe('createGateExec git push 截获（04 §8 腿三定形注——守门缺
     const result = await gate.execCommand('git commit -m push');
     expect(result.stderrTail).not.toContain('EXEC_GIT_PUSH_DENIED');
     expect(requests).toHaveLength(1); // 未截获——照常 spawn
+  });
+});
+
+/* ---------------- 第三消费位零变锁（04 §9 L350 主控补充注 (l)——词法基元下沉 safety 后同步回引） ---------------- */
+
+describe('createGateExec 词法基元第三消费位（(l) 零变锁——判定函数留 git-guard 保名、只换内部基元，本件零改动随动）', () => {
+  // 结构锁：三消费位仍自 ./git-guard.js 引三判定名（回引保名——bash.ts / gate-exec.ts / index.ts 调用位不动）
+  it.each([
+    ['bash.ts', ['findGitRedirectViolations', 'isGitMetadataExempt', 'isGitPushAttempt']],
+    ['gate-exec.ts', ['findGitRedirectViolations', 'isGitMetadataExempt', 'isGitPushAttempt']],
+    ['index.ts', ['findGitRedirectViolations', 'isGitMetadataExempt']], // 公开面再导出（isGitPushAttempt 本就不在 exec 公开面）
+  ])('%s 仍自 ./git-guard.js 引三判定名（调用位零改动）', (file, names) => {
+    const source = readFileSync(join(import.meta.dirname, file), 'utf8');
+    expect(source).toContain("from './git-guard.js'");
+    for (const name of names) {
+      expect(source, `${file} 引 ${name}`).toMatch(new RegExp(`\\b${name}\\b`));
+    }
+  });
+
+  // 行为锁：(q) 前缀规范化同施后第三消费位随动——控制流 / 函数定义头 / case 包裹的 push 与 cd 漂移 .git 重定向照拒
+  it.each([
+    ['if true; then git push; fi', '控制流前缀词'],
+    ['{ git push; }', '花括号'],
+    ['! git push', '取反'],
+    ['for r in origin; do git push "$r"; done', 'for 体'],
+    ['function p() { git push; }; p', 'function 定义头'],
+    ['f() ( git push ); f', 'name() 子壳体'],
+    ['case "$1" in a|b) git push;; esac', 'case 分支体'],
+    ["trap 'git push' EXIT", 'trap 引号载荷'],
+    ['GIT_DIR=$(x) git push', 'env 赋值词携替换'],
+  ])('(q) 形 %s（%s）硬拒：exitCode 1 + stderrTail 带 EXEC_GIT_PUSH_DENIED，pipeline 零收抵', async (command) => {
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline }));
+    const result = await gate.execCommand(command);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrTail).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('(q) 形 cd 漂移 .git 重定向硬拒：EXEC_GIT_REDIRECT_DENIED', async () => {
+    const ws = tmpWs();
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline, ws }));
+    const result = await gate.execCommand(`f() { cd ${join(ws, '.git')} && > config; }`);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrTail).toContain('EXEC_GIT_REDIRECT_DENIED');
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['echo git push', '命令词非 git'],
+    ["echo 'then git push'", '引号内词'],
+    ['while true; do git fetch; done', '只读动词'],
+    ['git commit -m "x)y git push"', '引号内 )'],
+    ['echo "$(git push)"', '命令替换体（v1 诚实边界）'],
+    ['command git push', '包装词不在 (q) 射程'],
+  ])('不误伤：%s（%s）照常进执行段', async (command) => {
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline }));
+    const result = await gate.execCommand(command);
+    expect(result.stderrTail).not.toContain('EXEC_GIT_');
+    expect(requests).toHaveLength(1);
   });
 });
