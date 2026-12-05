@@ -106,7 +106,11 @@ export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
  * 纯函数入参——两处不得各写一份判据）。
  */
 export interface OnRequestExemptionInput {
-  /** 当前审批策略档（守门行取 approval.policyMode 现值；干跑取当前态注入值） */
+  /**
+   * 当前审批策略档（守门行取 approval.policyMode 现值——取值器形下每次工具调用
+   * 现取本会话 fold 现值 ?? boot；干跑取当前态注入值〔/approval explain——聚焦
+   * 会话现值 ?? boot〕）
+   */
   readonly policyMode: ApprovalPolicyMode;
   /** 工具名（宿主面统一词汇——围禁面名册按名判，名级） */
   readonly toolName: string;
@@ -528,6 +532,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 工具腿回执为准。
     // 放行：不调 approval.ask、不产审批对（无 asked／decided——审计诚实）；
     // 来源标注落 allowReason → gate/decision reason 位（可分辨「谁放的行」）。
+    // 策略档输入 = approval.policyMode **现值**（2026-12-05 YOLO 线 Stage 1——04
+    // §9 L350 ①：取值器形下每次工具调用现取本会话 fold 现值 ?? boot 解析值，
+    // 修前为构造期常量；读失败〔fold 坏词抛 APPROVAL_POLICY_INVALID〕在此直抛
+    // → 管道守门异常 TOOL_GATE_FAILED fail-closed 拒执行——执法位读失败不降级）。
     const exemption = adjudicateOnRequestExemption({
       policyMode: approval.policyMode,
       toolName: tool.name,

@@ -76,6 +76,7 @@ import {
   collectSessionReviews,
   foldCallLedger,
   foldSessionModel,
+  foldSessionApprovalPolicy,
   foldSessionSandboxMode,
   foldSessionThinkingLevel,
   foldSessionUsage,
@@ -1871,9 +1872,17 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         askApproval: askFace,
         ...(options.toolPolicy !== undefined ? { toolPolicy: options.toolPolicy } : {}),
         ...(options.persistToolPolicy !== undefined ? { persistToolPolicy: options.persistToolPolicy } : {}),
-        // 审批策略档穿线（04 §9 两旋钮——装配根四层解析胜者；缺省不注入 =
-        // approval 服务内缺省 'ask'）
-        ...(options.approvalPolicy !== undefined ? { policy: options.approvalPolicy } : {}),
+        // 审批策略档穿线（04 §9 两旋钮——2026-12-05 YOLO 线 Stage 1 生效时点翻档
+        // 〔04 §9 L317 ① / L350 ①、05 §1.1 session/approval-policy 入表行〕）：
+        // per-session 取值器 = 本会话 fold 现值 ?? boot 解析值（装配根四层解析
+        // 胜者 = CLI > settings.json > 代码常量 'ask'——fold 缺席时的回落值）。
+        // 守门行 (5′) 免问位与审批服务 never 分支每次工具调用现取同一闭包——
+        // 「即刻生效于后续工具调用」的机制真身（与上方 mode 闭包同律；修前
+        // approval 服务构造期定值、/permissions 写策略后本会话不生效）。坏词
+        // fold 抛 APPROVAL_POLICY_INVALID：守门行 (5′) 位 / ask 入口同抛 →
+        // TOOL_GATE_FAILED fail-closed（执法位读失败拒执行——同一坏词工具位
+        // 两读位同拒）
+        policy: () => foldSessionApprovalPolicy(session.events(), options.approvalPolicy ?? 'ask'),
         // 会话维工具族并入扩展位（bootTools 同位——模型可见清单恒在律）；
         // 操控三件同位并入（e-4——恒挂载，门检在受理器内执法）；
         // ccr_retrieve 同位并入（05 §2.1 压缩可逆性——恒挂载：压缩归档原文
@@ -2508,10 +2517,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     },
     // 审批策略 boot 解析值活读（2026-12-02 TUI 对标 Codex 批 R39——/permissions
     // 弹层「审批策略行」取数位）：装配根四层解析胜者（CLI > settings.json >
-    // 代码常量）= approval 服务构造期定值的同一入参（options.approvalPolicy
-    // ——装配根已按 settings 补位）；缺省 'ask' 与 approval 服务内缺省同值
-    // （safety/approval.ts `opts.policy ?? 'ask'`——两处同值，本位只读不执法；
-    // 进程内无会话级策略切换面，持久写走 settings.json 下次启动生效）。
+    // 代码常量）——2026-12-05 YOLO 线 Stage 1 起降为**会话 fold 缺席时的回落值**
+    // （04 §9 L317 ① / L354 ④：执法读位 = 会话 fold 现值 ?? 本基线——会话装配
+    // 位取值器闭包单源，本 getter 只回 boot、不是执法面；会话生效档以
+    // `foldSessionApprovalPolicy(session.events(), 本基线)` 为准）。
     get approvalPolicy(): ApprovalPolicyMode {
       return options.approvalPolicy ?? 'ask';
     },

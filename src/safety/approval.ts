@@ -11,6 +11,13 @@
  *   再上抛（功能面 fail-closed 由管道守门段承担，本 catch 只护审计对完整）；
  * - never 档：确定性拒绝回执（不发起问询——策略面定死「问都不问」；落
  *   decided 单腿带 source=policy-never，审计可分辨）；
+ * - 策略档取值器化（2026-12-05 YOLO 模式对与会话级审批策略规范先行批 Stage 1
+ *   ——04 §9 L350 ① / 05 §1.1 `session/approval-policy` 入表行）：`policy` 接受
+ *   定值或取值器；`policyMode` 改 getter 现读；`ask` 入口读一次现值供 never
+ *   分支与 asked 落账判——会话级审批策略 = 本会话 fold 现值 ?? boot 解析值，
+ *   每次工具调用现取、即刻生效于后续工具调用。取值器读失败（fold 坏词抛
+ *   APPROVAL_POLICY_INVALID）= 执法位 fail-closed：`ask` 上抛（零审批对）、
+ *   `policyMode` 同抛——守门行 (5′) 位直读即守门异常 TOOL_GATE_FAILED 拒执行；
  * - on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——04 §9 审批
  *   档位值集条：沙箱内 write／exec 免问）：免问**不在本服务执法**——守门行
  *   评估序 (5)(6) 之间增「沙箱内免问」位（gate.ts）直接放行不调 ask；经本
@@ -155,11 +162,27 @@ export interface ApprovalAskResult {
   readonly updatedInput?: Record<string, unknown>;
 }
 
+/**
+ * 策略档取值器（04 §9 L350 ①：`policyMode` 由构造期定值改取值器）——装配位传
+ * per-session 闭包 `() => foldSessionApprovalPolicy(session.events(), boot)`（会话
+ * fold 现值 ?? boot 解析值，每次调用现取）。读失败上抛 APPROVAL_POLICY_INVALID
+ * （执法位 fail-closed 的同一抛源——本服务不吞）。
+ */
+export type ApprovalPolicyResolver = () => ApprovalPolicyMode;
+
 /** ctx 审批服务面（消费方：守门行 / bash 升权 / host 装配） */
 export interface ApprovalService {
-  /** 动作级审批：一次请求 → 一个 outcome（闭集，绝不悬空）；粘性命中短路免问 */
+  /**
+   * 动作级审批：一次请求 → 一个 outcome（闭集，绝不悬空）；粘性命中短路免问。
+   * 入口读一次策略现值（2026-12-05 YOLO 线 Stage 1——never 分支与 asked 落账判
+   * 同值）；取值器读失败上抛（零审批对——fail-closed 由守门段承担）。
+   */
   ask(req: ApprovalRequest): Promise<ApprovalAskResult>;
-  /** 当前策略档（诊断/审计输出用；守门行 on-request 免问位的档位判据同读此面） */
+  /**
+   * 当前策略档（诊断/审计输出用；守门行 on-request 免问位的档位判据同读此面）。
+   * 取值器形下每次读取现取（getter——会话内切策略后下一工具调用即随动）；
+   * 读失败上抛 APPROVAL_POLICY_INVALID（守门行 (5′) 位直读 → 守门异常拒执行）。
+   */
   readonly policyMode: ApprovalPolicyMode;
 }
 
@@ -167,9 +190,14 @@ export interface ApprovalService {
 export interface ApprovalServiceOptions {
   /**
    * 策略档（缺省 'ask'——缺省翻档后置；never = 无人值守确定性拒绝；
-   * on-request = 沙箱内免问〔免问执法位在守门行，本服务只承升权等照问路〕）
+   * on-request = 沙箱内免问〔免问执法位在守门行，本服务只承升权等照问路〕）。
+   * 两形：定值（单会话测试形 / 旧调用方——行为与取值器闭包等价）或取值器
+   * （per-session 装配——会话级审批策略 `session/approval-policy` 的执法读位，
+   * 2026-12-05 YOLO 线 Stage 1：装配位传 `() => foldSessionApprovalPolicy(
+   * session.events(), boot)`，settings.json `approvalPolicy` 自此只是 fold 缺席时
+   * 的回落值）。
    */
-  readonly policy?: ApprovalPolicyMode;
+  readonly policy?: ApprovalPolicyMode | ApprovalPolicyResolver;
   /** durable 审批对接线（缺省不落——测试/无会话场景；装配层接 session.append） */
   readonly sink?: ApprovalDecisionSink;
   /** 归属闭包（04 §9 恰一键条款：装配期织入 ask 载荷的 ownership 标签——驱动层传本会话 {sessionId}） */
@@ -220,7 +248,11 @@ function outcomeToDecision(outcome: ApprovalOutcome, alwaysWritten: boolean): Ap
  * 在 answerer 侧隔离他会话 ask，词汇层不承担装配检测）。
  */
 export function createApprovalService(dispatch: EventDispatch, opts: ApprovalServiceOptions = {}): ApprovalService {
-  const policy = opts.policy ?? 'ask';
+  // 策略档读取单源：定值形折常量取值器（旧调用方零破坏）、取值器形原样——两形
+  // 在 service 两读位（policyMode getter / ask 入口）同走本闭包
+  const policyOption = opts.policy; // 局部常量承载——窄化在闭包内不保持（TS 控制流分析边界）
+  const resolvePolicy: ApprovalPolicyResolver =
+    typeof policyOption === 'function' ? policyOption : () => policyOption ?? 'ask';
   const sink: ApprovalDecisionSink = opts.sink ?? { asked: () => {}, decided: () => {} };
   if (!dispatch.isRegistered(APPROVAL_ANSWER_EVENT)) {
     dispatch.registerEventNames([APPROVAL_ANSWER_EVENT]);
@@ -236,9 +268,19 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
   const suggestionSnapshots = new Map<string, readonly ToolPolicyDraft[]>();
 
   const service: ApprovalService = {
-    policyMode: policy,
+    // getter 现读（守门行 (5′) 免问位的档位判据直读本面——会话内切策略后下一
+    // 工具调用即随动）；读失败上抛（执法位 fail-closed 的抛源——守门异常拒执行）
+    get policyMode(): ApprovalPolicyMode {
+      return resolvePolicy();
+    },
 
     async ask(req) {
+      // 入口读一次策略现值（2026-12-05 YOLO 线 Stage 1——04 §9 L350 ①「ask 内
+      // never 分支与 asked 落账判同读现值」）：单读供下方 never 分支与 asked 落账
+      // 判两处消费（一次 ask 不二读——两处判据恒同值）。读失败上抛：此时审批对
+      // 尚未开启（无 approvalId / 无 asked），零落账即 fail-closed；读位在粘性短路
+      // **之前**——坏词期连粘性命中一并拒（会话策略档未知 = 不可执法）
+      const policy = resolvePolicy();
       // 粘性短路（04 §9 粘性段定形①——ask 之前）：同目标命中且请求档宽
       // ≤ 已授档宽（第 1 款同指纹 = 恰等；第 2 款子集预批 = 请求更严被
       // 宽批包含）→ 免问放行。不产生审批对（没有问就没有 asked/decided）。
@@ -262,9 +304,9 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
         ...(opts.ownership !== undefined ? { ownership: opts.ownership } : {}),
       };
 
-      // 审批对第一腿：请求落日志（问询真实发生的开头；never 档不问不落）；
-      // B1 四字段透传（A-2 收口——toolCall 系 gate 组装位的消毒后形；
-      // suggestions 单条空格呈现形与 approval-wiring 投影同源）
+      // 审批对第一腿：请求落日志（问询真实发生的开头；never 档不问不落——判据
+      // = 入口单读的策略现值）；B1 四字段透传（A-2 收口——toolCall 系 gate 组装
+      // 位的消毒后形；suggestions 单条空格呈现形与 approval-wiring 投影同源）
       if (policy !== 'never') {
         sink.asked({
           approvalId,
