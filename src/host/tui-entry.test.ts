@@ -4295,6 +4295,56 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     }
   });
 
+  it('【码面冷读补锁 F-2】内联形「等值选定照写」（07 §4.1 L322 主控补充注 ③——显式选择是有语义的写入而非无变化）：与启动默认值同值 / 同值再选 / settings.json 与会话现值脱钩——三形都照写会话事件 + settings.json + 回执两段', async () => {
+    const dataDir = rigDir('tui-r39-same-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r39-same-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const policyEvents = () =>
+        stack
+          .driverOf(stack.channels.focusedId!)!
+          .session.events()
+          .filter((event) => event.type === 'session/approval-policy')
+          .map((event) => event.data);
+      const receipt = '审批策略：ask（即刻生效于后续工具调用）；已写入 settings.json，作为以后启动的默认值';
+      // 形一：与启动默认值同值（settings.json 无键 = 默认 ask、会话零策略事件）——仍是显式选定
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBeUndefined();
+      expect(policyEvents()).toEqual([]);
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=ask\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(receipt))); // 回执两段整句照出
+      expect(policyEvents()).toEqual([{ policy: 'ask', source: 'explicit' }]); // 第一条会话事件
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('ask'); // 持久默认值落 ask
+      // 形二：同值再选（会话现值已是 ask）——第二条会话事件照落、回执照出（Stage 2「等值显式选定改写
+      // 恢复基线」的语义载体；变异「末条事件等值即 return」在此必红）
+      mark = io.output.length;
+      io.send('/permissions --approval-policy=ask\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(receipt)));
+      expect(policyEvents()).toEqual([
+        { policy: 'ask', source: 'explicit' },
+        { policy: 'ask', source: 'explicit' },
+      ]);
+      // 形三：会话现值 = ask 而 settings.json 键被手编抹掉（持久默认值与现值脱钩）——等值选定把
+      // settings.json 落回 ask
+      writeFileSync(join(dataDir, SETTINGS_BASENAME), '{}');
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBeUndefined();
+      mark = io.output.length;
+      io.send('/permissions --approval-policy=ask\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(receipt)));
+      expect(policyEvents()).toHaveLength(3);
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('ask');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
   it('【修前红】内联形执行序先策略后档位 + danger 经 R03：策略事件先落（取消不回滚）、确认后档位事件后落；同会话下一工具调用起免问（用户真机「切了就不问」）', async () => {
     const dataDir = rigDir('tui-r39-order-data-');
     const ws = rigDir('tui-r39-order-ws-');
