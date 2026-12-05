@@ -2322,7 +2322,13 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
         },
       ]);
       // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙）：
-      // 两旋钮 = 以后启动的默认值；策略表本进程写入即刻生效、手编改动须重启生效
+      // 两旋钮 = 以后启动的默认值；策略表本进程写入即刻生效、手编改动须重启生效。
+      // 两旋钮半边标点取规范逐字（码面冷读二轮 S-4——07 §4.1 L322 主控裁定注 ②）：
+      // 「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」——命令面送达字面同锁
+      expect(notified.some((t) => t.includes('为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）'))).toBe(
+        true,
+      );
+      expect(notified.some((t) => t.includes('默认值——当前会话不变'))).toBe(false);
       expect(notified.some((t) => t.includes('以后启动的默认值'))).toBe(true);
       expect(notified.some((t) => t.includes('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效'))).toBe(true);
       expect(notified.some((t) => t.includes('下次启动/新装配生效'))).toBe(false);

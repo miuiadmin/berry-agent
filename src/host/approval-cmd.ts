@@ -216,9 +216,12 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
     '  （sandbox 模式与审批策略读当前会话现值；策略表经本进程写入的条目即刻生效——手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件）',
   );
   // 预设行（04 §9 L354 F6 ③ + R1 辖句收窄——「以后启动的默认值；当前会话不变（会话内
-  // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话
+  // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话。
+  // 半边标点取规范逐字（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1 L322 主控裁定注 ② /
+  // 04 §9 L352 主控裁定注 ②「两处同形」给字面）：落码自拟的「默认值，」改回「默认值；」
+  //（外层分句以「；」并列不构成歧义）
   lines.push(
-    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
+    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
   );
   for (const preset of APPROVAL_PRESETS) {
     lines.push(`  ${preset.name}: ${preset.description}`);
@@ -468,12 +471,14 @@ function runPreset(name: string, deps: ApprovalCommandDeps): ApprovalCommandOutc
   );
   lines.push('  切换不清不删既有条目（含从 open 切回——撤除建议条目归手删）；既有会话粘性与在身审批不受影响。');
   // 生效时点诚实句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙
-  // + F6 ③ + R1 辖句收窄）：两旋钮写盘只改持久缺省（以后启动的默认值——当前会话不变，
+  // + F6 ③ + R1 辖句收窄）：两旋钮写盘只改持久缺省（以后启动的默认值；当前会话不变，
   // 会话内切换走 /permissions；不写「或新会话」——同进程新会话不重读 settings）；策略表
   // 自热载落地点起本进程写入的条目即刻生效（修前「均为启动时加载的副本——当前进程
-  // 不变」对策略表失实），手编文件的改动仍须重启生效
+  // 不变」对策略表失实），手编文件的改动仍须重启生效。两旋钮半边标点取规范逐字
+  //（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1 L322 主控裁定注 ②：落码自拟的破折号
+  // 「默认值——」改回「默认值；」，与 /approval status 预设行同形）
   lines.push(
-    '生效时点（诚实）：sandbox 模式与审批策略为以后启动的默认值——当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
+    '生效时点（诚实）：sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
   );
   return { ok: true, text: lines.join('\n') };
 }

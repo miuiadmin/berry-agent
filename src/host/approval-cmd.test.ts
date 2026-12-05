@@ -506,10 +506,16 @@ describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6
     expect(outcome.text).toContain('策略表经本进程写入的条目即刻生效');
     expect(outcome.text).toContain('手编文件的改动须重启生效');
     expect(outcome.text).not.toContain('本面为启动时加载的副本');
-    // 预设行：写盘动词辖两旋钮——以后启动的默认值；当前会话不变（会话内切换走 /permissions）
-    expect(outcome.text).toContain('以后启动的默认值');
-    // status 行外层已是圆括号——内层括注取方括号形（嵌套括注排印；预设回执行无嵌套取圆括号形）
-    expect(outcome.text).toContain('当前会话不变（会话内经 /permissions 切换）'); // 嵌套括注取规范定句字面的圆括号形
+    // 预设行：写盘动词辖两旋钮——半边标点取规范逐字（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1
+    // L322 主控裁定注 ② / 04 §9 L352 主控裁定注 ②「两处同形」给字面）：「以后启动的默认值；当前会话
+    // 不变（会话内经 /permissions 切换）」；落码自拟的「默认值，」改回「默认值；」（not.toContain 防回潮）
+    expect(outcome.text).toContain(
+      'sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）',
+    );
+    expect(outcome.text).not.toContain('默认值，当前会话不变');
+    // 嵌套括注取规范定句字面的圆括号形（04 §9 L352 主控裁定注 ②——43bf687 裁定；嵌套括注不入批注体〔〕）
+    expect(outcome.text).toContain('当前会话不变（会话内经 /permissions 切换）');
+    expect(outcome.text).not.toContain('〔会话内经 /permissions 切换〕');
     expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
     expect(outcome.text).not.toContain('下次启动/新装配生效');
     expect(outcome.text).not.toContain('当前进程不变');
@@ -581,7 +587,12 @@ describe('preset（写盘动词——两旋钮 + 建议集 + 审计恰一笔）'
     // 旧句「下次启动/新装配生效」「当前进程不变」退役（not.toContain 防回潮）；
     // 「或新会话」旧词锁维持（两旋钮位不因新会话重读）
     expect(outcome.text).toContain('以后启动的默认值');
-    expect(outcome.text).toContain('当前会话不变（会话内经 /permissions 切换）');
+    // 两旋钮半边标点取规范逐字（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1 L322 主控裁定注 ② / 04 §9
+    // L352 主控裁定注 ②「两处同形」给字面）：落码自拟的破折号「默认值——」改回「默认值；」
+    expect(outcome.text).toContain(
+      'sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）',
+    );
+    expect(outcome.text).not.toContain('默认值——当前会话不变');
     expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
     expect(outcome.text).not.toContain('下次启动/新装配生效');
     expect(outcome.text).not.toContain('当前进程不变');
