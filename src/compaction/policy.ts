@@ -2,11 +2,17 @@
  * compaction 策略面（05 §2.1——纯函数，无副作用无 I/O）。
  *
  * 持五件策略：阈值判定（真 token 主判、投影字符兜底）、区间规划（head 保首个
- * 完整 turn / tail 保末 tailKeep 条 / 最小条数保护）、摘要预算（字符制）、
- * 迭代链前次摘要提取、摘要提示词组装（五段结构）。
+ * 完整 turn / tail 保末 tailKeep 条 / 最小条数保护）、摘要预算（产物字符制；
+ * 素材预算 token 估算制——批 D·④）、迭代链前次摘要提取、摘要提示词组装（五段结构）。
  */
 import type { SessionEvent } from '../contracts/index.js';
-import { type ProjectedCharCounts, type ProjectedMessage, isInterTurnEvent } from '../session/index.js';
+import {
+  type ContentBlock,
+  type ProjectedCharCounts,
+  type ProjectedMessage,
+  isInterTurnEvent,
+  splitCharCounts,
+} from '../session/index.js';
 import type { CompactionConfig, SegmentPlan, ThresholdBasis } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
@@ -363,22 +369,69 @@ function plainTextOf(content: unknown): string | null {
 
 /* ---------------- 素材侧降级（05 §2.1 行为纪律三条之③） ---------------- */
 
-/** 素材降级档位：full 预算内零降级 → results-capped 工具结果逐条截断 → old-collapsed 旧结果整体折叠 → exhausted 折叠耗尽仍超（照发） */
-export type MaterialStage = 'full' | 'results-capped' | 'old-collapsed' | 'exhausted';
+/**
+ * 素材降级档位（05 §2.1「摘要参数」行尾 2026-12-05 批注【批 D·④】——降级序三级）。
+ * 返回值 = **达到预算的那一档**（三级皆施仍超 = exhausted）；序律累进——后档恒
+ * 含前档的处置（texts-capped 的素材必然已过工具结果截断）：
+ *  - full：预算内零降级；
+ *  - results-capped：① 工具结果逐条截断保头（string 形 output 超单条帽）；
+ *  - texts-capped：② 长文本消息截断保头（user / assistant 非工具结果消息——
+ *    string 形同截、块数组形逐 text / thinking 块截断，toolCall 块不动）；
+ *  - old-collapsed：③ 旧消息折叠（从最老 toolResult 起整体折叠占位——先旧后新）；
+ *  - exhausted：三级耗尽仍超预算——照发（降级素材仍优于拒绝压缩）。
+ * 「先削弱细节再删除内容」= ①② 是削弱（保头）、③ 是删除；「先旧后新」辖 ③ 的
+ * 折叠序。降级档位走 warn 可观测面（service `[COMPACTION_MATERIAL_DEGRADED]`
+ * 的 stage 字段取本档位词）。
+ */
+export type MaterialStage = 'full' | 'results-capped' | 'texts-capped' | 'old-collapsed' | 'exhausted';
 
 /** Level 1 单条工具结果截断帽（保头字符数——超帽条截断保头 + 尾标记说明） */
 const RESULT_CAP_CHARS = 4_000;
 
+/** Level 2 单条长文本块截断帽（批 D·④——与工具结果截断同形同值：超单条帽截断保头 + 尾标记） */
+const TEXT_CAP_CHARS = RESULT_CAP_CHARS;
+
 /**
- * 素材总字符尺（按素材发出形态计量：逐消息 pretty JSON〔null, 2〕长度和——
- * 素材实际以 pretty 形发模型，buildSummaryPrompt 同式）。与 planFromRange
- * occludedChars（compact 形）有意分立——素材尺=发出形、预算尺=compact 形，
- * 两尺口径不同非漂移：降级判据对齐模型实收体积，fold.chars 记账走 durable
- * 紧凑口径。原注宣称与 occludedChars「同源」系假同源（G6 勘正——不搬实现，
- * 搬动需同步校验预算档断言）。
+ * 素材总量尺（按素材发出形态计量：逐消息 pretty JSON〔null, 2〕——素材实际以
+ * pretty 形发模型，buildSummaryPrompt 同式）。与 planFromRange occludedChars
+ * （compact 形）有意分立——素材尺=发出形、预算尺=compact 形，两尺口径不同
+ * 非漂移：降级判据对齐模型实收体积，fold.chars 记账走 durable 紧凑口径。原注
+ * 宣称与 occludedChars「同源」系假同源（G6 勘正——不搬实现，搬动需同步校验
+ * 预算档断言）。
+ *
+ * 批 D·④（05 §2.1「摘要参数」行尾 2026-12-05 批注【批 D·④】⑴）：预算判据自
+ * 字符制改 **token 估算制**——素材字符量先经 CJK 分道估算折 token 再与预算
+ * （materialBudgetTokens）比较。折算与阈值兜底估算**同分道函数同系数、不是同尺**：
+ * 分道 = session 公开面 splitCharCounts（码点制——汉字 / 其余两道）、系数 =
+ * 本件 estimateTokensOf（`ceil(汉字 × 0.6 + 其余 / 4)`，与 evaluateThreshold
+ * 兜底路同一函数）；但素材尺 = 素材发出形 pretty JSON（本函数）、阈值兜底尺 =
+ * 投影紧凑 JSON（session/derive messageCharCounts）——两尺不并（主控补充注 ①）。
+ * 逐消息计数的聚合是各道求和后再折算一次（ceil 只施一次——与整段素材一次
+ * 序列化的折算同值；数组包装的括号 / 逗号 / 换行不计，量级 ≤ 条数 × 3 字符）。
  */
-function materialChars(messages: readonly ProjectedMessage[]): number {
-  return messages.reduce((sum, m) => sum + JSON.stringify(m, null, 2).length, 0);
+function materialCountsOf(m: ProjectedMessage): ProjectedCharCounts {
+  return splitCharCounts(JSON.stringify(m, null, 2));
+}
+
+/** 素材双道计数（可变聚合形——折叠循环增量更新位；ProjectedCharCounts 结构同形） */
+interface MaterialCounts {
+  han: number;
+  other: number;
+}
+
+/** 双道计数求和（逐消息 → 素材总额） */
+function sumCounts(counts: readonly ProjectedCharCounts[]): MaterialCounts {
+  const total: MaterialCounts = { han: 0, other: 0 };
+  for (const count of counts) {
+    total.han += count.han;
+    total.other += count.other;
+  }
+  return total;
+}
+
+/** 素材 token 估算值（预算比较量——同阈值兜底换算函数 estimateTokensOf） */
+function materialTokensOf(counts: MaterialCounts): number {
+  return estimateTokensOf(counts);
 }
 
 /** 素材侧 image-ref 占位词（05 §3.1 同批注——非会话请求面单源） */
@@ -409,37 +462,106 @@ export function degradeImageRefsForMaterial(messages: readonly ProjectedMessage[
   });
 }
 
+/** 工具结果截断尾标记（Level 1——超帽条保头后追加的说明行） */
+function cappedResultOutput(output: string): string {
+  return `${output.slice(0, RESULT_CAP_CHARS)}\n…[工具结果超上限截断：原 ${output.length} 字符，保留前 ${RESULT_CAP_CHARS}]`;
+}
+
+/** 长文本块截断尾标记（Level 2——与工具结果截断同形） */
+function cappedText(text: string): string {
+  return `${text.slice(0, TEXT_CAP_CHARS)}\n…[长文本超上限截断：原 ${text.length} 字符，保留前 ${TEXT_CAP_CHARS}]`;
+}
+
 /**
- * 素材侧降级（宿主缺省算法内政——插件算法素材自治不受此约束）：素材超预算
- * 先削弱细节再删除内容、先旧后新（降级序律）。两级：① results-capped——
- * 超帽工具结果逐条截断保头（string 形；块数组形截不动留②兜）；②
- * old-collapsed——仍超则从最老 toolResult 起整体折叠为占位说明（块数组形
- * 在此兜住）。折叠耗尽仍超 = exhausted 照发（降级素材仍优于原文全量——比
- * 拒绝压缩好）。纯函数：不 mutate 入参（克隆替换 output 字段）。
+ * Level 1：超帽工具结果截断保头（string 形——本仓工具结果主形；块数组形截不动
+ * 留折叠级兜）。未超帽 / 非工具结果消息原引用直返（零克隆）。
+ */
+function capToolResult(m: ProjectedMessage): ProjectedMessage {
+  if (m.type !== 'toolResult' || typeof m.output !== 'string' || m.output.length <= RESULT_CAP_CHARS) return m;
+  return { ...m, output: cappedResultOutput(m.output) };
+}
+
+/**
+ * Level 2（批 D·④ 降级序新级）：长文本消息截断保头——user / assistant 非工具
+ * 结果消息（主控补充注 ③ 块数组形）：string 形 content 同截；块数组形逐
+ * text / thinking 块截断（超帽块替换、未超帽块原引用），image / image-ref 块与
+ * assistant 的 toolCalls（toolCall 块不内联 content——独立字段）不动；toolResult
+ * 不属本级（归 Level 1 / Level 3）。无超帽块的消息原引用直返（零克隆）。
+ */
+function capLongText(m: ProjectedMessage): ProjectedMessage {
+  if (m.type === 'toolResult') return m;
+  if (m.type === 'user') {
+    if (typeof m.content === 'string') {
+      return m.content.length <= TEXT_CAP_CHARS ? m : { ...m, content: cappedText(m.content) };
+    }
+    const content = capTextBlocks(m.content);
+    return content === m.content ? m : { ...m, content };
+  }
+  const content = capTextBlocks(m.content);
+  return content === m.content ? m : { ...m, content };
+}
+
+/** 块数组形逐块截断（text / thinking 超帽块替换；其余块原引用；无改写原数组引用直返） */
+function capTextBlocks(blocks: readonly ContentBlock[]): readonly ContentBlock[] {
+  let changed = false;
+  const out = blocks.map((block) => {
+    if (block.type === 'text') {
+      if (block.text.length <= TEXT_CAP_CHARS) return block;
+      changed = true;
+      return { ...block, text: cappedText(block.text) };
+    }
+    if (block.type === 'thinking') {
+      if (block.thinking.length <= TEXT_CAP_CHARS) return block;
+      changed = true;
+      return { ...block, thinking: cappedText(block.thinking) };
+    }
+    return block; // image / image-ref 块不动
+  });
+  return changed ? out : blocks;
+}
+
+/**
+ * 素材侧降级（宿主缺省算法内政——插件算法素材自治不受此约束）：素材 token
+ * 估算值（materialCountsOf 分道折算）超预算先削弱细节再删除内容、先旧后新
+ * （降级序律，批 D·④ 起三级）：① results-capped——超帽工具结果逐条截断保头；
+ * ② texts-capped——超帽长文本消息（user / assistant 非工具结果）截断保头；
+ * ③ old-collapsed——仍超则从最老 toolResult 起整体折叠为占位说明（块数组形
+ * 在此兜住）。三级耗尽仍超 = exhausted 照发（降级素材仍优于原文全量——比
+ * 拒绝压缩好）。纯函数：不 mutate 入参（克隆替换改写位，未改写消息原引用）。
+ *
+ * 预算判据 = token 估算制（批 D·④）：`budgetTokens` 与 `getConfig().materialBudgetTokens`
+ * 同制——素材双道计数求和后经 estimateTokensOf 折算一次再比较。逐消息计数只
+ * 算一次、折叠循环增量更新总额（原每轮全量重算的 O(n²) 序列化随之消解）。
  */
 export function prepareTranscript(
   occluded: readonly ProjectedMessage[],
-  budgetChars: number,
+  budgetTokens: number,
 ): { messages: ProjectedMessage[]; stage: MaterialStage } {
-  if (materialChars(occluded) <= budgetChars) return { messages: [...occluded], stage: 'full' };
+  const within = (counts: MaterialCounts): boolean => materialTokensOf(counts) <= budgetTokens;
+  const baseCounts = occluded.map(materialCountsOf);
+  if (within(sumCounts(baseCounts))) return { messages: [...occluded], stage: 'full' };
   // Level 1 工具结果逐条截断保头（string 形——本仓工具结果主形）
-  const capped = occluded.map((m) => {
-    if (m.type !== 'toolResult' || typeof m.output !== 'string' || m.output.length <= RESULT_CAP_CHARS) return m;
-    return {
-      ...m,
-      output: `${m.output.slice(0, RESULT_CAP_CHARS)}\n…[工具结果超上限截断：原 ${m.output.length} 字符，保留前 ${RESULT_CAP_CHARS}]`,
-    };
-  });
-  if (materialChars(capped) <= budgetChars) return { messages: capped, stage: 'results-capped' };
-  // Level 2 从最老 toolResult 起整体折叠占位（先旧后新——逐条折叠至达标或耗尽）
-  const folded = [...capped];
-  for (let i = 0; i < folded.length && materialChars(folded) > budgetChars; i++) {
+  const capped = occluded.map(capToolResult);
+  const cappedCounts = capped.map((m, i) => (m === occluded[i] ? baseCounts[i]! : materialCountsOf(m)));
+  if (within(sumCounts(cappedCounts))) return { messages: capped, stage: 'results-capped' };
+  // Level 2 长文本消息截断保头（user / assistant 非工具结果消息——批 D·④ 新级）
+  const trimmed = capped.map(capLongText);
+  const trimmedCounts = trimmed.map((m, i) => (m === capped[i] ? cappedCounts[i]! : materialCountsOf(m)));
+  const running = sumCounts(trimmedCounts);
+  if (within(running)) return { messages: trimmed, stage: 'texts-capped' };
+  // Level 3 从最老 toolResult 起整体折叠占位（先旧后新——逐条折叠至达标或耗尽）
+  const folded = [...trimmed];
+  for (let i = 0; i < folded.length && !within(running); i++) {
     const m = folded[i]!;
     if (m.type !== 'toolResult') continue;
     const omitted = JSON.stringify(m.output, null, 2).length;
     folded[i] = { ...m, output: `[工具结果折叠占位：${m.toolName}，原 ${omitted} 字符]` };
+    const after = materialCountsOf(folded[i]!);
+    const before = trimmedCounts[i]!;
+    running.han += after.han - before.han;
+    running.other += after.other - before.other;
   }
-  return { messages: folded, stage: materialChars(folded) <= budgetChars ? 'old-collapsed' : 'exhausted' };
+  return { messages: folded, stage: within(running) ? 'old-collapsed' : 'exhausted' };
 }
 
 /* ---------------- 摘要提示词（05 §2.1「摘要参数」五段结构） ---------------- */

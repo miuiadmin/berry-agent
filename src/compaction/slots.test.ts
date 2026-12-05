@@ -13,8 +13,9 @@ import {
   createCompactionSlots,
   forgeBeforeCompactIdentity,
   markBeforeCompactRewrite,
+  resolveMaterialBudgetOverride,
 } from './slots.js';
-import { DEFAULT_COMPACTION_CONFIG, type SummarizerFn } from './types.js';
+import { DEFAULT_COMPACTION_CONFIG, type CompactionConfig, type SummarizerFn } from './types.js';
 
 /** 假摘要算法（provider 槽占位真身——产物可辨识） */
 const fakeSummarizer: SummarizerFn = async () => ({ text: '插件摘要' });
@@ -208,5 +209,106 @@ describe('createCompactionSlots 席位容器', () => {
     expect(slots.getConfig()).toEqual(base);
     slots.bindForPlugin({ pluginId: 'p-a', inLoadWindow: () => true }).setConfig({ cooldownMs: 5 });
     expect(slots.getConfig()).toEqual({ ...base, cooldownMs: 5 });
+  });
+});
+
+/* ---------------- 素材预算配置槽字段（批 D·④——05 §2.1「摘要参数」行尾主控裁定注读法乙） ---------------- */
+
+describe('素材预算字段：materialBudgetTokens 新字段 + materialBudgetChars 退役别名（批 D·④ 读法乙）', () => {
+  /** 组装容器 + warn 捕获（别名提示迁移面） */
+  function makeRig() {
+    const warns: string[] = [];
+    const slots = createCompactionSlots({ warn: (m) => warns.push(m) });
+    const face = slots.bindForPlugin({ pluginId: 'p-a', inLoadWindow: () => true });
+    return { slots, face, warns };
+  }
+
+  it('缺省常量：materialBudgetTokens = 64_000（实测定缺省）、不带退役别名键', () => {
+    expect(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens).toBe(64_000);
+    expect('materialBudgetChars' in DEFAULT_COMPACTION_CONFIG).toBe(false);
+  });
+
+  it('只设新字段 materialBudgetTokens → 生效配置同值、别名键不入生效配置、零 warn', () => {
+    const { slots, face, warns } = makeRig();
+    face.setConfig({ materialBudgetTokens: 5_000 });
+    expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, materialBudgetTokens: 5_000 });
+    expect('materialBudgetChars' in slots.getConfig()).toBe(false);
+    expect(warns).toEqual([]);
+  });
+
+  it('只设退役别名 materialBudgetChars → 原数值直接读作 token 预算（新字段同值、别名键不入生效配置）+ warn 恰一次（修前红：新字段缺席、零 warn）', () => {
+    const { slots, face, warns } = makeRig();
+    face.setConfig({ materialBudgetChars: 8_000 });
+    expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, materialBudgetTokens: 8_000 });
+    expect('materialBudgetChars' in slots.getConfig()).toBe(false);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain('COMPACTION_CONFIG_ALIAS');
+    expect(warns[0]).toContain('materialBudgetChars');
+    expect(warns[0]).toContain('materialBudgetTokens');
+    // 进程内一次：同席位者重设（仍是别名形）不重复告警
+    face.setConfig({ materialBudgetChars: 9_000 });
+    expect(slots.getConfig().materialBudgetTokens).toBe(9_000);
+    expect(warns).toHaveLength(1);
+  });
+
+  it('同设两键 → 新字段胜（别名忽略）、不落别名 warn', () => {
+    const { slots, face, warns } = makeRig();
+    face.setConfig({ materialBudgetTokens: 3_000, materialBudgetChars: 99_000 });
+    expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, materialBudgetTokens: 3_000 });
+    expect('materialBudgetChars' in slots.getConfig()).toBe(false);
+    expect(warns).toEqual([]);
+  });
+
+  it('数值域：两键域外值（0 / 负数 / NaN / Infinity）拒 COMPACTION_CONFIG_INVALID 且不落席', () => {
+    const { slots, face } = makeRig();
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expectCode(() => face.setConfig({ materialBudgetTokens: bad }), 'COMPACTION_CONFIG_INVALID');
+      expectCode(() => face.setConfig({ materialBudgetChars: bad }), 'COMPACTION_CONFIG_INVALID');
+    }
+    expect(slots.getConfig()).toEqual(DEFAULT_COMPACTION_CONFIG);
+  });
+
+  it('基线携退役别名键（旧形装配残留）→ 摘除：生效面恒不带别名（基线必携 token 制字段——同设新胜在基线位的体现）', () => {
+    const base = { ...DEFAULT_COMPACTION_CONFIG, materialBudgetChars: 123 } as CompactionConfig;
+    const slots = createCompactionSlots({ baseConfig: base });
+    expect(slots.getConfig()).toEqual(DEFAULT_COMPACTION_CONFIG);
+    expect(slots.getConfig().materialBudgetTokens).toBe(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+  });
+
+  it('warn 注入缺席：缺省走 stderr 直写不抛（别名归一照常生效）', () => {
+    const slots = createCompactionSlots();
+    const face = slots.bindForPlugin({ pluginId: 'p-a', inLoadWindow: () => true });
+    const written: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      face.setConfig({ materialBudgetChars: 7_000 });
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(slots.getConfig().materialBudgetTokens).toBe(7_000);
+    expect(written.join('')).toContain('COMPACTION_CONFIG_ALIAS');
+  });
+
+  it('resolveMaterialBudgetOverride 纯函数三形：只设新键 / 只设别名 / 同设新胜；皆不 mutate 入参', () => {
+    const fresh = { tailKeep: 3 };
+    expect(resolveMaterialBudgetOverride({ ...fresh, materialBudgetTokens: 5 })).toEqual({
+      override: { tailKeep: 3, materialBudgetTokens: 5 },
+      aliasValue: undefined,
+    });
+    const aliasInput = { ...fresh, materialBudgetChars: 8 };
+    expect(resolveMaterialBudgetOverride(aliasInput)).toEqual({
+      override: { tailKeep: 3, materialBudgetTokens: 8 },
+      aliasValue: 8,
+    });
+    expect(aliasInput).toEqual({ tailKeep: 3, materialBudgetChars: 8 }); // 入参不动
+    expect(resolveMaterialBudgetOverride({ materialBudgetTokens: 5, materialBudgetChars: 8 })).toEqual({
+      override: { materialBudgetTokens: 5 },
+      aliasValue: undefined,
+    });
+    expect(resolveMaterialBudgetOverride(fresh)).toEqual({ override: { tailKeep: 3 }, aliasValue: undefined });
   });
 });

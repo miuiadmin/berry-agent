@@ -1245,7 +1245,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // fork 绑定装载面）+ 接管缝派发包装（waterfall + 归因箱种子/读末位）。
   // 注：options.compaction 注入覆盖时席位容器仍外露（绑定面照常可达）——注入
   // 替身不走 seam，容器位对其无效果（测试覆盖语义）。
-  const compactionSlots = createCompactionSlots();
+  // 席位容器的 warn 面接栈级 warn（批 D·④：只设退役别名 materialBudgetChars 的一次
+  // 提示迁移走 logger——缺省 stderr 直写只在直装形出现）
+  const compactionSlots = createCompactionSlots({ warn });
   const dispatchBeforeCompact = async (input: SessionBeforeCompactInput): Promise<BeforeCompactResult> => {
     // 零监听器直通（boot 未跑/词未注册形——waterfall 面词缺席即拒，守卫免炸）
     if (!dispatch.isRegistered('session_before_compact')) return { value: input };

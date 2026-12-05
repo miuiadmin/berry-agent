@@ -1347,7 +1347,8 @@ describe('行为纪律三条（05 §2.1 吸收批——产物收益防线 + 素�
   }
 
   it('A4 实证：素材超预算先降级再进 prompt——巨结果被截、warn 落降级档、照常 completed（重度溢出时自救调用不再自身溢出）', async () => {
-    const rig = makeRig(['压缩完成摘要'], { config: { materialBudgetChars: 6_000 } });
+    // 批 D·④：预算键 = token 制新字段 materialBudgetTokens（全量 ≈ 1.28 万 token > 6_000 → 工具结果截断级）
+    const rig = makeRig(['压缩完成摘要'], { config: { materialBudgetTokens: 6_000 } });
     const log = bulkyLog();
     rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
     await rig.service.drain();
@@ -1356,9 +1357,69 @@ describe('行为纪律三条（05 §2.1 吸收批——产物收益防线 + 素�
     expect(rig.calls[0]!.prompt).not.toContain('尾部哨兵串');
     expect(rig.calls[0]!.prompt.length).toBeLessThan(20_000);
     expect(rig.calls[0]!.prompt).toContain('工具结果超上限截断');
-    // 降级档位走 warn 可观测面（不立 durable 位——触发低频审计价值低）
-    expect(rig.warns.join('\n')).toContain('COMPACTION_MATERIAL_DEGRADED');
+    // 降级档位走 warn 可观测面（不立 durable 位——触发低频审计价值低）；stage 字段 =
+    // policy.MaterialStage 档位词
+    const degraded = rig.warns.find((line) => line.includes('COMPACTION_MATERIAL_DEGRADED'));
+    expect(degraded).toBeDefined();
+    expect(degraded).toContain('stage=results-capped');
     expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+  });
+
+  it('批 D·④ 配置槽别名（读法乙）：装配覆盖 config 只设退役字段 materialBudgetChars → 原数值读作 token 预算 + warn 恰一次（修前红：字段不存在于新制、零别名告警）', async () => {
+    const rig = makeRig(['别名摘要'], { config: { materialBudgetChars: 6_000 } });
+    const log = bulkyLog();
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    const aliasWarns = rig.warns.filter((line) => line.includes('COMPACTION_CONFIG_ALIAS'));
+    expect(aliasWarns).toHaveLength(1);
+    expect(aliasWarns[0]).toContain('materialBudgetChars');
+    expect(aliasWarns[0]).toContain('materialBudgetTokens');
+    // 同数值 6_000 按 token 读：全量 ≈ 1.28 万 token 超预算 → 截断级生效（别名读法与直接设新字段等效）
+    expect(rig.calls[0]!.prompt).toContain('工具结果超上限截断');
+    expect(rig.warns.find((line) => line.includes('COMPACTION_MATERIAL_DEGRADED'))).toContain('stage=results-capped');
+    // 二次压缩不重复告警（进程内一次——warnedNoChannel 同形）
+    const log2 = bulkyLog('s-alias-2');
+    rig.service.handleRunSettled({ log: log2, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(rig.warns.filter((line) => line.includes('COMPACTION_CONFIG_ALIAS'))).toHaveLength(1);
+  });
+
+  it('批 D·④ 配置槽别名与 getConfig seam 分账：seam 在场时 options.config 不参与取值——别名既不生效也不告警', () => {
+    const warns: string[] = [];
+    const seamConfig = { ...DEFAULT_COMPACTION_CONFIG, materialBudgetTokens: 9_000 };
+    const service = createCompactionService({
+      channel: makeChannel().channel,
+      warn: (m) => warns.push(m),
+      config: { materialBudgetChars: 6_000 }, // 与 seam 并设——直装形专用位，seam 在场即闲置
+      getConfig: () => seamConfig,
+    });
+    expect(service).toBeDefined();
+    expect(warns.filter((line) => line.includes('COMPACTION_CONFIG_ALIAS'))).toEqual([]);
+  });
+
+  it('批 D·④ 降级序新级可观测：纯文本长会话素材超预算 → warn stage=texts-capped（修前两级皆不命中——stage=exhausted 照发）', async () => {
+    /** 纯文本长会话：无工具结果，turn2 两条超帽长文本（汉字 6k 字 / 块） */
+    const log = new SessionLog({ sessionId: 's-text' });
+    for (let i = 1; i <= 6; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', {
+        content: i === 2 ? '问'.repeat(6_000) : `任务指令 ${i}`,
+        source: 'user',
+      });
+      log.append('assistant/message', {
+        content: [{ type: 'text', text: i === 2 ? '答'.repeat(6_000) : `回答 ${i}` }],
+      });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    // 遮蔽区间（首 6 条投影消息）含 turn2 两条长文本：折算 ≈ 7.3k token > 预算 5_200 → 级②截断后 ≈ 4.9k 达标
+    const rig = makeRig(['长文本摘要'], { config: { materialBudgetTokens: 5_200 } });
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    const degraded = rig.warns.find((line) => line.includes('COMPACTION_MATERIAL_DEGRADED'));
+    expect(degraded).toContain('stage=texts-capped');
+    expect(rig.calls[0]!.prompt).toContain('长文本超上限截断：原 6000 字符，保留前 4000');
+    expect(rig.calls[0]!.prompt).not.toContain('问'.repeat(4_001)); // 尾部已截——修前红锚（全量透传）
   });
 
   it('A2 宿主路：产物超预算两倍按通道失败拒收——end-failed（防「遮五千换一万二」负收益压缩落账）', async () => {
