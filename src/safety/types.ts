@@ -12,6 +12,7 @@
  * 承 berry 删插件位）。
  */
 
+import type { DangerousCommandMember } from '../contracts/index.js';
 import type { RunnerFailureRule, SandboxEnforcement, SandboxPolicy } from './sandbox.js';
 
 /** 三档文件效果词汇（04 §8）：只管文件效果——网络与进程可见性显式排除在词汇外 */
@@ -28,7 +29,8 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
  *   exec 腿，名册单源 `sandbox.ts`；宿主侧 write／exec 档工具不在受托范围、照问
  *   与 ask 档同形）——守门评估序 (5) fence 前核与 (6) ask 之间增「沙箱内免问」位：
  *   落在围禁面的工具调用无升权申请、非危险命令识别命中
- *   （判据未就位——见 gate.ts 该位注释）→ 放行 reason `policy-on-request`
+ *   （判据四——2026-12-05 YOLO 线 Stage 2b-① 就位：危险命令识别 v1 闭集命中即
+ *   不免问、照入 (6)）→ 放行 reason `policy-on-request`
  *   （落 gate/decision，审计面可分辨「谁放的行」），**不产审批对**。免问的
  *   受托方是沙箱围禁（确定性机制），边界恒在：升权请求（04 §8 严格变宽）
  *   照常弹审批、04 §8 腿三 `git push` 等预检硬拒恒硬拒、headless／serve 无
@@ -93,6 +95,17 @@ export interface ToolPolicyDraft {
 }
 
 /**
+ * 策略表落表结果闭集（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注
+ * 「`persistToolPolicy` 回调返回结果位」）：`appended` = 条目已追加落表（文件已变）；
+ * `duplicate` = 同 tool+pattern 的 allow 条目已在文件（文件未变）；`rejected` = 写盘被拒
+ * （文件级坏形期拒写等——条目未落表）。三值与 host 侧写侧正门 `appendToolPolicyEntry`
+ * 的回执同义（tool-policy-store `ToolPolicyAppendResult` 即本类型别名——两处一个闭集）。
+ * 审批服务 `always` 分支据此决定 decided 落 `always`（条目在表）还是回落 `approve`
+ * （文件坏形期不得虚落 `always`——审计面与落表事实一致）。
+ */
+export type ToolPolicyPersistResult = 'appended' | 'duplicate' | 'rejected';
+
+/**
  * 粘性动作指纹（04 §9 粘性第 1/2 款的键形）：策略 + 沙箱档 + 目标摘要的
  * 结构化形——调用方组装（gate/exec 各自的目标语义），ApprovalService 据此
  * 查会话键缓存与子集预批。目标字符串语义由调用方定义（fs = canonical 路径
@@ -150,6 +163,24 @@ export interface ApprovalRequest {
    * 打断非拒绝的诚实落账），守门/执行机制不按它分支。
    */
   readonly signal?: AbortSignal;
+  /**
+   * 危险命令识别命中位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ②：
+   * 面板知「命中」的结构载体，经装配层映射进呈现载荷 contracts/approval.ts
+   * `ApprovalAskRequest.dangerousCommand`〔channels 与 safety 均可引，面板不复判〕）。
+   * member = 机面成员标识 D1–D10；多成员命中取 D 序首员（面板只消费「是否命中」）；
+   * **仅超帽命中形**（前缀嵌套深度 > 8——无十员归属）不携本位，理由位取定句
+   * （04 L350 行尾主控裁定注 A）。在场即：守门 ask 不携 `suggestedEntry` /
+   * `stickyKey` / `exactKey`（机制层同抑——全部应答者面同律，不靠面板自觉）。
+   */
+  readonly dangerousCommand?: { readonly member: DangerousCommandMember };
+  /**
+   * 会话级精确命令粘性键（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③：
+   * `{ target: 'bash-exact <命令原文>', tier }`，由守门以**未消毒**的 `command` 实参组装
+   * ——`toolCall.arguments` 是消毒后形不可作键源）。与 `stickyKey`（前缀键 / fs 路径键 /
+   * 整名键）两键并查；答案 `always + scope: 'session'` 只入本键、不动前缀键、不落表。
+   * 审计位字段——不进呈现载荷（toAskRequest 不透传）。危险命令识别命中时不携。
+   */
+  readonly exactKey?: StickyKey;
 }
 
 /** 沙箱后端统一接口（04 §8：后端可替换；seam 与强制点在宿主，后端是数据+包装） */

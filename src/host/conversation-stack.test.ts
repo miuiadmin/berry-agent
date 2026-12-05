@@ -698,7 +698,7 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws, // 工具写目标锚定隔离工作区（不落真 cwd）
-      persistToolPolicy: (draft) => void appendToolPolicyEntry(dir, draft),
+      persistToolPolicy: (draft) => appendToolPolicyEntry(dir, draft), // 回执原样回报（落表结果位）
     });
     const backend = new ApprovalBackend('always');
     stack.channels.addBackend(backend);
@@ -961,7 +961,7 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     await rt.shutdown();
   });
 
-  it('R190 on-request：沙箱内无申请的 bash 照免真跑；携升权申请的 bash 不入免问位——守门行照问（升权请求恒触发审批）', async () => {
+  it('R190 on-request：沙箱内无申请的 bash 照免真跑；携升权申请的 bash 不入免问位——升权审批恰一次（工具腿，守门不产审批对）', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
@@ -992,10 +992,19 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     const receipt = await stack.submitText(session.sessionId, '免问跑命令');
     expect(receipt).toMatchObject({ status: 'completed' });
 
-    // 首条免问真跑（产物在盘、零审批交互）；次条携升权申请照问——恰好一问且问的是它
+    // 首条免问真跑（产物在盘、零审批交互）；次条携升权申请照问——恰好一问且问的是它。
+    // 2026-12-05 YOLO 线 Stage 2b-① 断言随改（升权单问律——04 §9 L350 本日批注 ③）：修前
+    // 唯一一问是守门「执行命令」审批对（摘要含命令文本）；自此守门不产审批对，唯一一问在
+    // 工具腿（升权族摘要「沙箱升权 workspace-write → danger」），命令文本在 toolCall.arguments
     expect(existsSync(join(ws, 'or-free.txt'))).toBe(true);
     expect(backend.requests).toHaveLength(1);
-    expect(backend.requests[0]?.summary).toContain('printf esc > or-esc.txt');
+    expect(backend.requests[0]?.summary).toBe('沙箱升权 workspace-write → danger');
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({
+      command: 'printf esc > or-esc.txt',
+      sandbox_permissions: 'danger',
+      justification: '要出沙箱',
+    });
+    expect(backend.requests[0]?.reason).toContain('要出沙箱');
     expect(existsSync(join(ws, 'or-esc.txt'))).toBe(false); // 被拒即不执行
     expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
     await rt.shutdown();

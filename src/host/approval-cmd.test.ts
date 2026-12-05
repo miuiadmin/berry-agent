@@ -264,6 +264,118 @@ describe('explain（真裁决干跑——与守门行同一 matchToolPolicy/poli
   });
 });
 
+describe('explain 新序位结论行（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L352 本日批注 ② + 主控补充注 R7 / S-a）', () => {
+  /** 策略表夹具：指定条目 + 指定审批档下 explain bash <命令> 的全文 */
+  function explainBash(command: string, policy: ApprovalPolicyMode, entries: unknown[] = []): string {
+    const dir = tmpDir('approval-explain-order-');
+    writeFileSync(join(dir, TOOL_POLICY_BASENAME), JSON.stringify({ entries }));
+    const outcome = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: command },
+      baseDirs({
+        dataDir: dir,
+        status: { mode: 'workspace-write', policy, modeSource: 'CLI --preset', policySource: 'CLI --preset' },
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    return outcome.text;
+  }
+  /** exec 级别结论行（首行）与其后各行 */
+  function linesOf(text: string): string[] {
+    return text
+      .split('\n')
+      .filter((l) => !l.startsWith('explain '))
+      .map((l) => l.trim());
+  }
+
+  it('锁 21 修前红：(3′) 命中 → 硬拒结论行（任何模式恒拒、不发起问询）——三审批档同形；不呈「免问放行」亦不呈「照问照审」', () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const push = explainBash('git push origin main', policy);
+      expect(linesOf(push)[0], policy).toBe(
+        'exec 级别（命令「git push origin main」）：硬拒（EXEC_GIT_PUSH_DENIED——任何模式恒拒、不发起问询）',
+      );
+      expect(push).not.toContain('免问放行');
+      expect(push).not.toContain('照问照审');
+      const redirect = explainBash('echo hi > .git/HEAD', policy);
+      expect(redirect).toContain('硬拒（EXEC_GIT_REDIRECT_DENIED——任何模式恒拒、不发起问询）');
+    }
+  });
+
+  it('锁 21：(3′) 先于 allow 命中行——落表的 `bash git push` 类允许条目对该命令恒不命中（allow 命中行与条目行皆不出）', () => {
+    const text = explainBash('git push', 'ask', [{ tool: 'bash', pattern: 'git push', decision: 'allow' }]);
+    expect(linesOf(text)).toEqual([
+      'exec 级别（命令「git push」）：硬拒（EXEC_GIT_PUSH_DENIED——任何模式恒拒、不发起问询）',
+    ]);
+    expect(text).not.toContain('policy-allow');
+    expect(text).not.toContain('免问放行');
+  });
+
+  it('序：deny 命中行沿旧最先——`bash git push` deny 条目在场时呈 policy-deny 硬拒行（非 (3′) 行）', () => {
+    const text = explainBash('git push', 'ask', [
+      { tool: 'bash', pattern: 'git push', decision: 'deny', reason: '禁推' },
+    ]);
+    expect(text).toContain('policy-deny:0');
+    expect(text).toContain('硬拒（用户主权，任何面不可翻转）');
+    expect(text).not.toContain('EXEC_GIT_PUSH_DENIED');
+  });
+
+  it('锁 21b 修前红：(3″) 命中行先于 allow 命中行——同词干良性允许条目在场，`git stash drop` 仍「照问照审（已知危险命令：git 破坏性操作——落表允许条目与粘性不免问）」；allow 行不出', () => {
+    const text = explainBash('git stash drop', 'ask', [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }]);
+    const lines = linesOf(text);
+    expect(lines[0]).toBe(
+      'exec 级别（命令「git stash drop」）：照问照审（已知危险命令：git 破坏性操作——落表允许条目与粘性不免问）',
+    ); // 修前：免问放行（policy-allow:0）
+    expect(lines[1]).toBe('（当前审批档 ask：照问照审（回落审批））');
+    expect(text).not.toContain('policy-allow');
+    expect(text).not.toContain('免问放行');
+    // 对照：同条目对良性 `git stash` 照常免问（allow 命中行沿旧）
+    const benign = explainBash('git stash', 'ask', [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }]);
+    expect(benign).toContain('policy-allow:0');
+    expect(benign).toContain('免问放行（advisory——confine/沙箱面照走）');
+  });
+
+  it('锁 21 修前红：判据四命中（on-request × 围禁面 × 无升权申请 × 危险命令）→ 档位分支「照问照审（已知危险命令：<成员名>——on-request 下不免问）」', () => {
+    const text = explainBash('rm -rf ./x', 'on-request');
+    const lines = linesOf(text);
+    expect(lines[0]).toBe(
+      'exec 级别（命令「rm -rf ./x」）：照问照审（已知危险命令：递归或强制删除——落表允许条目与粘性不免问）',
+    );
+    expect(lines[1]).toBe('（当前审批档 on-request：照问照审（已知危险命令：递归或强制删除——on-request 下不免问））'); // 修前：免问放行（policy-on-request——…）
+    expect(text).not.toContain('免问放行');
+    expect(text).not.toContain('policy-on-request');
+    // 对照：同档良性命令照免（既有免问行零变，尾注读作恰一次问询）
+    const benign = explainBash('npm test', 'on-request');
+    expect(benign).toContain(
+      '免问放行（policy-on-request——沙箱内免问；confine/沙箱面照走）——携升权申请时由工具腿升权审批恰一次问询',
+    );
+  });
+
+  it('S-a：never 档的危险命令命中行文案「直接拒绝（已知危险命令：<成员名>——当前审批策略下不问）」——不呈「照问照审」、不呈 policy-never 档位行', () => {
+    const text = explainBash('rm -rf ./x', 'never');
+    expect(linesOf(text)).toEqual([
+      'exec 级别（命令「rm -rf ./x」）：直接拒绝（已知危险命令：递归或强制删除——当前审批策略下不问）',
+    ]);
+    expect(text).not.toContain('照问照审');
+    expect(text).not.toContain('policy-never');
+  });
+
+  it('仅超帽命中形：成员名位取定句「命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理」（定句逐字）；定句自带破折号——其后以分号接尾注（乙 S5：不双破折号连排）；多成员顿号连接', () => {
+    const cappedCommand = `${'time '.repeat(9)}echo hi`;
+    const capped = explainBash(cappedCommand, 'ask');
+    expect(linesOf(capped)[0]).toBe(
+      'exec 级别（命令「time time time time time time time time time echo hi」）：照问照审（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；落表允许条目与粘性不免问）',
+    );
+    // 三档文案同律：on-request 判据四形 / never 命中行——定句后皆分号
+    expect(linesOf(explainBash(cappedCommand, 'on-request'))[1]).toBe(
+      '（当前审批档 on-request：照问照审（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；on-request 下不免问））',
+    );
+    expect(linesOf(explainBash(cappedCommand, 'never'))[0]).toBe(
+      'exec 级别（命令「time time time time time time time time time echo hi」）：直接拒绝（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；当前审批策略下不问）',
+    );
+    const multi = explainBash('dd if=/dev/zero of=/dev/sda', 'ask');
+    expect(linesOf(multi)[0]).toContain('已知危险命令：磁盘镜像写、写设备文件');
+  });
+});
+
 describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按无升权申请判；三档 × 围禁面内外 × 三族逐格）', () => {
   /** 三档闭集（逐格矩阵的一维——与 safety APPROVAL_POLICY_MODES 同序） */
   const POLICIES = ['ask', 'on-request', 'never'] as const;
@@ -321,7 +433,7 @@ describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按
     expect(fsLine).toContain('免问放行');
     expect(fsLine).toContain('policy-on-request');
     expect(fsLine).toContain('沙箱内免问');
-    expect(fsLine).toContain('携升权申请时照入审批');
+    expect(fsLine).toContain('携升权申请时由工具腿升权审批恰一次问询');
     // carve-out／fence／可写根三位不在干跑面——沿 allow 行既有「fence／可写根照走」形
     expect(fsLine).toContain('fence');
     expect(fsLine).toContain('可写根');
@@ -332,7 +444,7 @@ describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按
     expect(bashLine).toContain('免问放行');
     expect(bashLine).toContain('policy-on-request');
     expect(bashLine).toContain('沙箱内免问');
-    expect(bashLine).toContain('携升权申请时照入审批');
+    expect(bashLine).toContain('携升权申请时由工具腿升权审批恰一次问询');
     // 沙箱 read-only 让棒不在干跑面——沿 allow 行既有「confine／沙箱面照走」形
     expect(bashLine).toContain('confine');
     expect(bashLine).not.toContain('照问照审');

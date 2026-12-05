@@ -126,7 +126,13 @@ import {
 import type { SessionTargetRow } from '../persist/index.js';
 import type { AttachmentStore } from '../persist/index.js';
 import { normalizeToolResultForLlm, rehydrateImageRefsForLlm } from './attachment-intake.js';
-import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
+import type {
+  ApprovalPolicyMode,
+  SandboxMode,
+  ToolPolicyDraft,
+  ToolPolicyEntry,
+  ToolPolicyPersistResult,
+} from '../safety/index.js';
 import { matchToolPolicy } from '../safety/index.js';
 import { deriveMessages } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
@@ -260,8 +266,12 @@ export interface ConversationStackOptions {
   readonly onRunSettled?: (sessionId: string, receipt: RunSettledReceipt) => void;
   /** 跨会话工具策略表条目（04 §9 粘性第 3 款 + 审批分档批双面；装配层读 tool-policy.json 载入——缺省功能关闭） */
   readonly toolPolicy?: readonly ToolPolicyEntry[];
-  /** 「始终允许」条目写入回调（04 §9 粘性段定形③——装配层接 tool-policy-store 文件写，只产 allow 条目；缺省 always 面关闭） */
-  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
+  /**
+   * 「始终允许」条目写入回调（04 §9 粘性段定形③——装配层接 tool-policy-store 文件写，只产
+   * allow 条目；缺省 always 面关闭）。返回落表结果（2026-12-05 YOLO 线 Stage 2b-①——
+   * 04 §9 L354 行尾主控裁定注）：审批服务 `rejected` 时不虚落 `always`。
+   */
+  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => ToolPolicyPersistResult;
   /**
    * compaction 服务注入位（缺省内部组装真身——SummaryChannel 适配 + 缺省配置；
    * 测试注入计量替身观察阈值触发入参，未来装配覆盖位与 providers/model 同形）
