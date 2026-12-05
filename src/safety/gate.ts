@@ -31,7 +31,7 @@
  * 6. **(5′) on-request 沙箱内免问**（R190——审批策略档 `on-request` 专属位：
  *    本调用**落在围禁面**〔名册单源——fs 写族 ∪ 沙箱 exec 腿 `bash`，见
  *    sandbox.ts SANDBOX_CONFINED_SURFACE〕且**无升权申请**且非危险命令识别
- *    命中（判据未就位——该子条件暂为真空，见位内注释）→ 放行 reason
+ *    命中（判据四——2026-12-05 YOLO 线 Stage 2b-① 已就位，见位内注释）→ 放行 reason
  *    `policy-on-request` 落 gate/decision，**不产审批对**；围禁面之外的
  *    宿主侧 write／exec 档工具与携升权申请的调用**不入本位**、照入 (6)
  *    ——宿主侧工具与 `ask` 档同形、升权请求恒触发审批。判据是纯函数

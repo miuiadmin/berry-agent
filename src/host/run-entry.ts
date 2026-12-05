@@ -208,7 +208,6 @@ const SCHEMA_ROOT_TYPE_VALUES = new Set(['object', 'array', 'string', 'number', 
 /** `-` stdin 哨兵形的输入帽（07 §5 A1——10 MiB 按 UTF-8 字节计；claude/gemini 管道帽对齐） */
 const STDIN_MESSAGE_CAP_BYTES = 10 * 1024 * 1024;
 
-/** 真形态 stdin 全文读入（EOF 止——缺省 readStdin seam 的真身；TTY 形在调用前已拒） */
 /**
  * headless 审批行的命令文本尾注（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ④：
  * 升权单问后 stderr 审批行补命令文本〔取 `toolCall.arguments.command`〕——否则只剩「沙箱升权
@@ -220,6 +219,7 @@ function approvalCommandNote(request: { readonly toolCall?: { readonly arguments
   return typeof command === 'string' ? ` · 命令：${command.replace(/\s+/g, ' ')}` : '';
 }
 
+/** 真形态 stdin 全文读入（EOF 止——缺省 readStdin seam 的真身；TTY 形在调用前已拒） */
 function readAllStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
