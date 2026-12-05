@@ -604,4 +604,19 @@ describe('批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注—�
     });
     expect(pruneContextWindowByModel({}, ['model-a'])).toEqual({ kept: {}, dropped: [] });
   });
+
+  it('批 C 冷读清偿（甲 S1 / 乙 N6）：`__proto__` 自有键点名丢弃（不静默丢、不撞 setter）；kept 经 Object.fromEntries 收集；子键坏值点名文案改顺（值须为…）', () => {
+    // JSON.parse 把 "__proto__" 造成自有数据属性、models 清单含同名 id——修前 kept[__proto__] = 数值撞
+    // __proto__ setter 无操作：产物静默丢键、dropped 空（零点名）
+    const table = JSON.parse('{"__proto__":200000,"model-a":64000}') as Record<string, number>;
+    expect(Object.hasOwn(table, '__proto__')).toBe(true); // 夹具自证：自有键在场
+    const pruned = pruneContextWindowByModel(table, ['__proto__', 'model-a']);
+    expect(Object.keys(pruned.kept)).toEqual(['model-a']); // 修前红锚同形：kept 仍只含好键（无静默差）……
+    expect(pruned.dropped).toEqual([{ model: '__proto__', problem: expect.stringContaining('不允许作为覆盖键') }]); // ……修前红锚：dropped 为空
+    expect(Object.hasOwn(pruned.kept, '__proto__')).toBe(false);
+    expect(pruned.kept['model-a']).toBe(64_000);
+    // 子键坏值点名文案：值域判据串不再复用渠道级措辞（「contextWindow 须为…」→「值须为…」）
+    const badValue = pruneContextWindowByModel({ 'model-b': 100 }, ['model-a', 'model-b']);
+    expect(badValue.dropped).toEqual([{ model: 'model-b', problem: '值须为不小于 8,192 的整数' }]);
+  });
 });

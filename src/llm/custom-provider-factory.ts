@@ -399,6 +399,9 @@ function thousandsOf(value: number): string {
   return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+/** 值域规则句（渠道级键与覆盖表子键的点名文案共用——读侧 warn 拼接的 reason 段） */
+const CONTEXT_WINDOW_RULE = `不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的整数`;
+
 /**
  * 渠道级 / 按模型窗口值域判据（undefined = 好形）：正整数且不小于 8,192。
  * 0 / 负 / 非整数 / 非数 / NaN / 非有限数一律坏值。undefined = 未声明（可选键的
@@ -407,7 +410,7 @@ function thousandsOf(value: number): string {
 export function customContextWindowProblem(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_DECLARED_CONTEXT_WINDOW) {
-    return `contextWindow 须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的整数`;
+    return `contextWindow 须为${CONTEXT_WINDOW_RULE}`;
   }
   return undefined;
 }
@@ -430,31 +433,42 @@ export interface ContextWindowByModelPrune {
 
 /**
  * 覆盖表逐键修剪（04 §9 ⑥ 主控补充注 ②(b)——「清单外键降子键」）：键不在该条目
- * models 清单内 = 该键丢弃 + 点名（条目保留）；值域坏的子键同律丢弃点名；好键
- * 原值保留。调用前提 = raw 已过 customContextWindowByModelShapeProblem（非对象
- * 形不进本函数）。只认自有键（Object.entries 天然只枚举自有键——原型链键名
- * 不会被当成声明带入 kept）。
+ * models 清单内 = 该键丢弃 + 点名（条目保留）；值域坏的子键同律丢弃点名（点名
+ * 文案「值须为…」——子键语境不复用渠道级的「contextWindow 须为」措辞）；好键原值
+ * 保留。调用前提 = raw 已过 customContextWindowByModelShapeProblem（非对象形不进
+ * 本函数）。只认自有键（Object.entries 天然只枚举自有键——原型链键名不会被当成
+ * 声明带入 kept）。
+ *
+ * `__proto__` 自有键（JSON.parse 可造）点名丢弃（批 C 码面冷读首轮清偿：甲 S1）
+ * ——修前 kept 是普通对象、`kept['__proto__'] = 数值` 撞 `__proto__` setter 静默
+ * 无操作（键丢而零点名）；即便 models 清单含同名模型 id 也不入表（原型链保留名
+ * 不作覆盖键——工厂查键只认自有键的纵深位同律）。kept 经条目对 + Object.fromEntries
+ * 收集（自有数据属性定义，不经 setter）。
  */
 export function pruneContextWindowByModel(
   raw: Readonly<Record<string, number>>,
   models: readonly string[],
 ): ContextWindowByModelPrune {
   const modelSet = new Set(models);
-  const kept: Record<string, number> = {};
+  const keptEntries: Array<[string, number]> = [];
   const dropped: Array<{ model: string; problem: string }> = [];
   for (const [model, value] of Object.entries(raw)) {
+    if (model === '__proto__') {
+      dropped.push({ model, problem: '不允许作为覆盖键（原型链保留名）' });
+      continue;
+    }
     if (!modelSet.has(model)) {
       dropped.push({ model, problem: '不在该渠道模型清单内' });
       continue;
     }
     const problem = customContextWindowProblem(value);
     if (problem !== undefined) {
-      dropped.push({ model, problem });
+      dropped.push({ model, problem: `值须为${CONTEXT_WINDOW_RULE}` });
       continue;
     }
-    kept[model] = value;
+    keptEntries.push([model, value]);
   }
-  return { kept, dropped };
+  return { kept: Object.fromEntries(keptEntries), dropped };
 }
 
 /**
