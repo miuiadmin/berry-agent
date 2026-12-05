@@ -5014,6 +5014,224 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     }
   });
 
+  it('【补锁轮 ①】shift+tab 循环进 danger 遇坏词会话 → 读失败形（三路同归 selectSandbox——循环路专例）：候选到 danger 即读失败形回执（error 级标）、R03 面板零出现、sandbox/mode 事件数不变，再按一次仍被拦；对照：合法会话同键照常经 R03 闸（esc 取消留原档）', async () => {
+    const errorMark = notifySymbolOf('error');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-r39-cycle-data-'), rigDir('tui-r39-cycle-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      /** 按一次循环键并等到「读失败形回执」或「R03 闸」任一在场；返回按键前的输出锚 */
+      const pressCycle = async (): Promise<number> => {
+        const mark = io.output.length;
+        io.send('\x1b[Z');
+        await until(
+          () =>
+            squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+            io.output.slice(mark).includes(CONFIRM_TITLE),
+        );
+        await tick();
+        await tick();
+        return mark;
+      };
+      // 对照：合法会话 shift+tab（workspace-write → 候选 danger）——R03 闸照开；esc 取消留原档
+      let mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      io.send('\x1b');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('已取消'));
+      await waitAltLeaveCount(io, mark, 1); // 确认面板收屏——其后发的键才到主屏（结算中的面板吞键）
+      await until(() => stripAnsi(io.output.slice(mark)).includes(FOOTER_READY)); // 回主屏——档位未切
+      expect(eventsOf('sandbox/mode')).toHaveLength(0);
+      // 会话日志直写坏词策略事件（日志坏行 / 异源写入形——fold 全量正扫 fail-loud）：此后读不出现值
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      let modeCount = eventsOf('sandbox/mode').length;
+      // 循环路：workspace-write 下 shift+tab 的候选恒为 danger——进档前读失败 → 不开闸、不切档
+      mark = await pressCycle();
+      expect(squash(io.output.slice(mark))).toContain(
+        squash(`${errorMark} 审批策略读取失败：APPROVAL_POLICY_INVALID：`),
+      );
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // R03 闸不开
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 无副屏进入序
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount); // 档位事件数不变
+      // 再按一次仍被拦（档位未动——候选仍是 danger）。先以等值切档把状态行换成档位回执，使第二次的
+      // 读失败形回执只能来自本次按键（常驻状态行会随重绘再发旧文——不以此误判）
+      mark = io.output.length;
+      io.send('/permissions workspace-write\r'); // 非 danger 档——坏词会话照常直切（等值照写落一条档位事件）
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))));
+      modeCount = eventsOf('sandbox/mode').length;
+      mark = await pressCycle();
+      expect(squash(io.output.slice(mark))).toContain(
+        squash(`${errorMark} 审批策略读取失败：APPROVAL_POLICY_INVALID：`),
+      );
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【补锁轮 ②】已在 danger 再选 danger（非进档形）不读——刻画现状（甲路 K-1）：坏词会话已在 danger 时 /permissions danger 同值再选 → 直切已执行（等值照写落一条档位事件）、不出读失败形、不开 R03 闸（进档前读只在「经 R03 闸进 danger 的那一条路」）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-r39-redanger-data-'), rigDir('tui-r39-redanger-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      // 先合法进 danger（R03 确认）——坏词之前
+      let mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      io.send('\x1b[B');
+      io.send('\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('danger'))));
+      const modeCount = eventsOf('sandbox/mode').length;
+      // 坏词策略事件入会话日志（此时已在 danger）
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const policyCount = eventsOf('session/approval-policy').length;
+      // 同值再选 danger：非进档形（现值已是 danger——无闸可开）→ 不读、不开闸、直走切档（等值照写落一条档位事件）。
+      // 等待锚取确定性的状态位：档位事件 +1（直切已执行）——或读失败形回执 / R03 闸（变异形），红落在显式断言上。
+      // 不以回执文本作等待锚：同值再选的回执与状态行现有文本相同，只有 footer 恰好变化时才会被重发（探针实证）
+      mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(
+        () =>
+          eventsOf('sandbox/mode').length === modeCount + 1 ||
+          squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+          io.output.slice(mark).includes(CONFIRM_TITLE),
+      );
+      await tick();
+      await tick();
+      const frame = squash(io.output.slice(mark));
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount + 1); // 等值照写恰一条——直切已执行
+      expect(eventsOf('sandbox/mode').at(-1)?.data).toEqual({ mode: 'danger' });
+      expect(frame).not.toContain(squash('审批策略读取失败：')); // 不触发进档前读（无读失败形回执）
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // 不开闸
+      expect(eventsOf('session/approval-policy')).toHaveLength(policyCount); // 策略事件数不动
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【补锁轮 ③】「沙箱模式读取失败」回执两处的级标锁（乙路 E2）——R03 闸判据位（/permissions danger）与循环处理器（shift+tab）：error 级标 ✗', async () => {
+    const errorMark = notifySymbolOf('error');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-r39-tierbad-data-'), rigDir('tui-r39-tierbad-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      const expectErrorMark = (frame: string): void => {
+        expect(frame).toContain(squash(`${errorMark} 沙箱模式读取失败：SANDBOX_MODE_INVALID：`));
+        for (const other of ['info', 'warn'] as const) {
+          expect(frame).not.toContain(squash(`${notifySymbolOf(other)} 沙箱模式读取失败：`));
+        }
+      };
+      // 会话日志直写坏词档位事件（fold 全量正扫 fail-loud——其后任何档位读都抛）
+      stack.driverOf(sid)!.session.append('sandbox/mode', { mode: 'ULTRA' });
+      let modeCount = eventsOf('sandbox/mode').length;
+      // R03 闸判据位：/permissions danger 读现值失败 → 错误回执、不开闸、不切档
+      let mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('沙箱模式读取失败：')) ||
+          io.output.slice(mark).includes(CONFIRM_TITLE),
+      );
+      await tick();
+      await tick();
+      expectErrorMark(squash(io.output.slice(mark)));
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
+      // 循环处理器：先以等值切档把状态行换成档位回执（常驻状态行随重绘再发旧文——使循环路的回执只能来自本次按键），
+      // 再按 shift+tab → 读现值失败 → 错误回执
+      mark = io.output.length;
+      io.send('/permissions workspace-write\r'); // 非 danger 档不读现值判据——直切（等值照写落一条档位事件）
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))));
+      modeCount = eventsOf('sandbox/mode').length;
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('沙箱模式读取失败：')) ||
+          io.output.slice(mark).includes(CONFIRM_TITLE),
+      );
+      await tick();
+      await tick();
+      expectErrorMark(squash(io.output.slice(mark)));
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【补锁轮 ④】坏词后切档只缩模式词——切档触发 footer 重读的直接 e2e（乙路 E4）：坏词会话 /permissions read-only 直切 → 行 2 原词「只读」与思考词照取、行 1 模式词缩位（不依赖等值再选的间接触发）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-r39-shrink-data-'), rigDir('tui-r39-shrink-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      // 思考 max——footer 行 1「Auto · 思考满」、行 2「工作区写」
+      io.send('/thinking\r');
+      await until(() => stripAnsi(io.output).includes('7 级'));
+      io.send('\x1b[4~');
+      io.send('\r');
+      await until(() => io.output.includes(thinkingLevelReceipt('max')));
+      // 会话日志直写坏词策略事件 → 切 read-only（非 danger 档——坏词会话照常直切；切档点 refreshFooter 重读）
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const mark = io.output.length;
+      io.send('/permissions read-only\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      await tick();
+      await tick();
+      const frame = stripAnsi(io.output.slice(mark));
+      expect(frame).toContain(squash(sandboxModeReceipt('read-only'))); // 切档回执照出
+      expect(frame).toContain('只读 · '); // 行 2 原词照取
+      expect(frame).toContain('思考满'); // 思考词照取
+      expect(frame).not.toContain('计划'); // 行 1 模式词缩位
+      expect(frame).not.toContain('Auto'); // 缓存行的原模式词不在刷新帧
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
   it('R39：/sandbox 是 /permissions 的隐藏别名——键入开同一弹层（含带参形）；补全源与 /help 命令册不列，/permissions 正名在册（修前红：/sandbox 自带计数头弹层且在册）', async () => {
     const { entry, io } = await rigEntry(rigDir('tui-r39-alias-data-'), rigDir('tui-r39-alias-ws-'));
     await until(() => io.output.includes(FOOTER_READY));
