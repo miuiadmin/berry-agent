@@ -1329,6 +1329,13 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
     const ARG = JSON.stringify({ path: '/tmp/only-args.txt', content: 'a'.repeat(40_000) });
     const META = { path: '/tmp/orphan.txt', bytes: 40_000, note: 'm'.repeat(40_000) };
     const log = makeLog('s-single-field');
+    // 轮 0：孤 tool/result 既无对应 tool/call 也不携 meta → toolResult「两字段皆缺」——置于带残余的三形之前：
+    // 全量步不得被无残余条目截断（码面冷读甲路说明级 J1——(i) 循环的 continue 改 break 即红）
+    log.append('turn/start', {});
+    log.append('user/message', { content: '裸结果的孤条', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '好的' }] });
+    log.append('tool/result', { toolCallId: 'tc-bare', content: '裸结果' });
+    log.append('turn/end', { reason: 'completed' });
     // 轮 1：tool/call（大入参）+ tool/result 不携 meta → toolResult「仅 arguments」
     log.append('turn/start', {});
     log.append('user/message', { content: '只带入参的一次调用', source: 'user' });
@@ -1354,13 +1361,15 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
       messages
         .filter((m): m is ToolResultMessage => (m as ProjectedMessage).type === 'toolResult')
         .map((m) => [m.arguments !== undefined, m.meta !== undefined]);
-    // 夹具自证：三形恰为「仅 arguments / 两字段同在场 / 仅 meta」（本锁对「早退只看单字段」两条变异皆有区分力）
+    // 夹具自证：四形恰为「两字段皆缺 / 仅 arguments / 两字段同在场 / 仅 meta」（本锁对「早退只看单字段」两条变异
+    // 与「全量步被无残余条目截断」一条变异皆有区分力）
     expect(shapesOf(before)).toEqual([
+      [false, false],
       [true, false],
       [true, true],
       [false, true],
     ]);
-    // 锁 1（溢出路耗尽形）：三形的两个字段值皆不在场、骨架六键、output = 级③占位；素材不含入参 / meta 正文
+    // 锁 1（溢出路耗尽形）：四形的两个字段值皆不在场、骨架六键、output = 级③占位；素材不含入参 / meta 正文
     const exhausted = prepareTranscript(before, 10, { reason: 'overflow' });
     expect(exhausted.stage).toBe('exhausted');
     for (const got of exhausted.messages) {
@@ -1372,8 +1381,8 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
     const serialized = JSON.stringify(exhausted.messages);
     expect(serialized).not.toContain('a'.repeat(1_000));
     expect(serialized).not.toContain('m'.repeat(1_000));
-    // 三条 toolResult 的 output 皆为级③占位（孤结果的 toolName 为空串——占位词不带工具名）
-    expect(serialized.match(/工具结果折叠占位：/g)).toHaveLength(3);
+    // 四条 toolResult 的 output 皆为级③占位（孤结果的 toolName 为空串——占位词不带工具名）
+    expect(serialized.match(/工具结果折叠占位：/g)).toHaveLength(4);
     // 锁 2（(i)-单独达标带内）：预算 = 仅施 (i) 后的量 → results-stripped、量 = 测试侧模型、零折叠
     const threeLevel = threeLevelOf(before);
     const t3 = materialTokensOf(threeLevel);
@@ -1388,6 +1397,7 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
       const r = prepareTranscript(before, 10, { reason });
       expect(r.stage).toBe('exhausted');
       expect(shapesOf(r.messages)).toEqual([
+        [false, false],
         [true, false],
         [true, true],
         [false, true],
