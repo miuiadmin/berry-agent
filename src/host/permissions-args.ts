@@ -29,6 +29,7 @@
 import { parseCommandArgs } from '../contracts/index.js';
 import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
+import { approvalPolicyReceipt } from './session-tier-copy.js';
 import type { HostSettingsWriteResult } from './settings-store.js';
 
 /**
@@ -141,7 +142,10 @@ export interface ApprovalPolicySettingsWriteInput {
  * 主控补充注 ①「内联形回执补形」③「settings.json 写盘抛错的回执形」；纯函数：
  * 会话半边须已由调用位先行写入并生效——本函数只规划 settings 半边，回执四形
  * 恒以会话半边「审批策略：{策略词}（即刻生效于后续工具调用）」起首（律二三段式
- * ——会话半边已生效须如实说）：
+ * ——会话半边已生效须如实说）。会话半边取 session-tier-copy 的 approvalPolicyReceipt
+ * （07 §4.1 L322 主控补充注 ③ 括注「sandboxModeReceipt 同形，session-tier-copy.ts
+ * 单源」——2026-12-05 码面冷读闸说明级 S-1 / O3 清偿：修前本件另持一份字面、
+ * approvalPolicyReceipt 导出零生产消费位，规范「单源」句名实不符）：
  *  1. 写盘成功 → 「…；已写入 settings.json，作为以后启动的默认值」（info）；
  *  2. 写盘被拒（settings.json 格式异常）→ 「…；settings.json 格式异常，未保存为
  *     默认值——修复该文件后重试 /permissions {档} --approval-policy={策略词}」
@@ -154,7 +158,7 @@ export interface ApprovalPolicySettingsWriteInput {
 export function planApprovalPolicySettingsWrite(
   input: ApprovalPolicySettingsWriteInput,
 ): ApprovalPolicySettingsWritePlan {
-  const sessionHalf = `审批策略：${input.policy}（即刻生效于后续工具调用）`;
+  const sessionHalf = approvalPolicyReceipt(input.policy);
   if (input.dataDir === null) {
     // 无数据目录（纯 memory 诊断形）：会话事件已写、无处保存默认值——不调写盘腿
     return { text: `${sessionHalf}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' };

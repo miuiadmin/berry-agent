@@ -5,9 +5,10 @@
  * permission_discovery.rs:20-77（parse_approval_policy / parse_permission_
  * profile_args——Usage 行 / Unknown approval policy 行 / Unexpected argument）。
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parsePermissionsArgs, planApprovalPolicySettingsWrite, PERMISSIONS_USAGE } from './permissions-args.js';
-import { permissionsApprovalLine } from './session-tier-copy.js';
+import { approvalPolicyReceipt, permissionsApprovalLine } from './session-tier-copy.js';
 
 describe('parsePermissionsArgs——合法形', () => {
   it('空参 = 无档无策略（零参开弹层由 run() 位承载——validate 空集恒放行）', () => {
@@ -195,6 +196,38 @@ describe('planApprovalPolicySettingsWrite——内联形 settings.json 半边回
     });
     expect(plan).toEqual({ text: `${SESSION_HALF}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' });
     expect(called).toBe(0);
+  });
+
+  it('会话半边单源锁（2026-12-05 码面冷读闸说明级 S-1 / O3 清偿——07 §4.1 L322 主控补充注 ③ 括注「session-tier-copy.ts 单源」）：四形回执都以 approvalPolicyReceipt(策略词) 起首，本件不再另持字面', () => {
+    // 行为面：四形回执的会话半边 = session-tier-copy 的 approvalPolicyReceipt 逐字（三值各走一遍）
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const half = approvalPolicyReceipt(policy);
+      const forms = [
+        planApprovalPolicySettingsWrite({ policy, dataDir: null, writeSettings: () => 'written' }),
+        planApprovalPolicySettingsWrite({
+          policy,
+          tier: 'danger',
+          dataDir: '/tmp/x',
+          writeSettings: () => 'rejected',
+        }),
+        planApprovalPolicySettingsWrite({
+          policy,
+          dataDir: '/tmp/x',
+          writeSettings: () => {
+            throw new Error('io');
+          },
+        }),
+        planApprovalPolicySettingsWrite({ policy, dataDir: '/tmp/x', writeSettings: () => 'written' }),
+      ];
+      for (const form of forms) {
+        expect(form.text.startsWith(`${half}；`)).toBe(true); // 会话半边起首 + 分号接 settings 半边
+      }
+    }
+    // 源码面（单源律——防回潮另持字面）：approvalPolicyReceipt 调用恰一处、内联模板「审批策略：${」零在场
+    const source = readFileSync(new URL('./permissions-args.ts', import.meta.url), 'utf8');
+    expect(source.split('approvalPolicyReceipt(').length - 1).toBe(1);
+    expect(source).not.toContain('审批策略：${');
+    expect(source).toContain("from './session-tier-copy.js'");
   });
 });
 
