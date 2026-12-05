@@ -13,6 +13,7 @@ import {
   createCompactionSlots,
   forgeBeforeCompactIdentity,
   markBeforeCompactRewrite,
+  mergeDefinedConfig,
   resolveMaterialBudgetOverride,
 } from './slots.js';
 import { DEFAULT_COMPACTION_CONFIG, type CompactionConfig, type SummarizerFn } from './types.js';
@@ -268,7 +269,7 @@ describe('素材预算字段：materialBudgetTokens 新字段 + materialBudgetCh
     expect(slots.getConfig()).toEqual(DEFAULT_COMPACTION_CONFIG);
   });
 
-  it('显式 undefined 值的键视同未设（Partial 语义——可选字段的 undefined 不覆盖已落席值）：别名键与新键两形（修前红：别名键 `in` 在场；新键 undefined 落席 → 预算位失值）', () => {
+  it('显式 undefined 值的键视同未设（Partial 语义——可选字段的 undefined 不覆盖基线）：别名键与新键两形（修前红：别名键 `in` 在场；新键 undefined 落席 → 预算位失值）', () => {
     const { slots, face, warns } = makeRig();
     face.setConfig({ tailKeep: 3, materialBudgetChars: undefined });
     expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, tailKeep: 3 });
@@ -277,6 +278,33 @@ describe('素材预算字段：materialBudgetTokens 新字段 + materialBudgetCh
     face.setConfig({ tailKeep: 4, materialBudgetTokens: undefined });
     expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, tailKeep: 4 });
     expect(slots.getConfig().materialBudgetTokens).toBe(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+  });
+
+  it('配置合并不触原型 setter：partial 携自有 `__proto__` 键（JSON.parse 形）→ 生效配置原型不动、外来成员不可见，自有键按数据属性保留（修前红：下标赋值撞 Object.prototype 的 setter——原型被改写、键静默丢失）', () => {
+    const { slots, face } = makeRig();
+    face.setConfig(JSON.parse('{"__proto__":{"injected":1},"cooldownMs":5}') as Partial<CompactionConfig>);
+    const config = slots.getConfig() as unknown as Record<string, unknown>;
+    expect(Object.getPrototypeOf(config)).toBe(Object.prototype);
+    expect('injected' in config).toBe(false); // 外来成员经原型链不可见
+    expect(config.cooldownMs).toBe(5); // 已知字段不受扰
+    expect(Object.hasOwn(config, '__proto__')).toBe(true); // 自有键按数据属性保留（与展开合并同语义——未知键照旧透传）
+  });
+
+  it('mergeDefinedConfig 纯函数：略过 undefined 值的键 / `__proto__` 自有键不触 setter / 不 mutate 入参（席位容器与服务直装形两处同调的合并位）', () => {
+    const base = { ...DEFAULT_COMPACTION_CONFIG };
+    const partial = {
+      tailKeep: 3,
+      cooldownMs: undefined,
+      ...JSON.parse('{"__proto__":{"injected":1}}'),
+    } as Partial<CompactionConfig>;
+    const merged = mergeDefinedConfig(base, partial) as unknown as Record<string, unknown>;
+    expect(merged.tailKeep).toBe(3);
+    expect(merged.cooldownMs).toBe(base.cooldownMs); // undefined 视同未设
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    expect('injected' in merged).toBe(false);
+    expect(Object.hasOwn(merged, '__proto__')).toBe(true);
+    expect(base.tailKeep).toBe(DEFAULT_COMPACTION_CONFIG.tailKeep); // 基线不动
+    expect(Object.hasOwn(partial, 'cooldownMs')).toBe(true); // 入参不动
   });
 
   it('基线携退役别名键（旧形装配残留）→ 摘除：生效面恒不带别名（基线必携 token 制字段——同设新胜在基线位的体现）', () => {
