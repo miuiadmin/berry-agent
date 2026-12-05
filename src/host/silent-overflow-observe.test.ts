@@ -8,7 +8,10 @@
  * 溢出腿、终态语义零动（修前：该形落在 stop → completed 映射上，码面从未触发过
  * 自救也无任何痕迹——「只挂账不追」的观测先行件）。
  */
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll } from 'vitest';
 import { describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import { fauxProvider } from '../llm/index.js';
@@ -30,6 +33,12 @@ function logOf(events: unknown[]): SessionLog {
 const msg = (data: Record<string, unknown>): { type: string; data: unknown } => ({
   type: 'assistant/message',
   data: { content: [], ...data },
+});
+
+/** 临时目录族（统一清） */
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('isSilentOverflow（静默溢出判据——上游 Case 2 同式：stop 且 input + cacheRead 大于窗）', () => {
@@ -126,8 +135,11 @@ describe('全链：静默溢出观测位——末条 stop 且 input+cacheRead �
     expect(probe.warns.filter((line) => line.includes(SILENT_OVERFLOW_WARN_TAG))).toEqual([]); // 大窗零命中
     await probe.shutdown();
 
-    // 窗 = N − 1：input(N) > 窗 → 静默溢出；同会话两 run 只一条
-    const tight = rig(n - 1, 2);
+    // 窗明显低于实报输入（取 N 的一半）：input > 窗 → 静默溢出；同会话两 run 只一条。
+    // （不取 N − 1：第二会话用异 cwd——环境披露段随工作区路径长短变化，两 cwd 的实报输入
+    // 不等，N − 1 对其中一方可能不再构成超窗）
+    const tightWindow = Math.max(1, Math.floor(n / 2));
+    const tight = rig(tightWindow, 3); // 会话 A 两 run + 会话 B 一 run（响应数须齐——耗尽即 error 终值、不属观测形）
     const sessionA = tight.stack.openStartupSession();
     const first = await tight.stack.submitText(sessionA.sessionId, PROMPT);
     const second = await tight.stack.submitText(sessionA.sessionId, PROMPT);
@@ -138,10 +150,16 @@ describe('全链：静默溢出观测位——末条 stop 且 input+cacheRead �
     expect(hitsA).toHaveLength(1); // 每会话一次
     expect(hitsA[0]).toContain(sessionA.sessionId);
     expect(hitsA[0]).toContain('faux-stack/m1'); // 取窗模型键 = 实录位全形
-    expect(hitsA[0]).toContain(String(n - 1)); // 生效窗口
-    // 另一会话：各一条
-    const sessionB = tight.stack.openStartupSession();
-    await tight.stack.submitText(sessionB.sessionId, PROMPT);
+    expect(hitsA[0]).toContain(String(tightWindow)); // 生效窗口
+    // 另一会话：各一条——须是**真第二会话**（乙 F1：同 cwd 二次调用被 openStartupSessionFor
+    // 「按 cwd 归一根取最新人面会话，有则 open」复用成同一会话，原断言数的是同一行）：
+    // 异 cwd 的临时目录打开，并断言会话 id 不同
+    const otherWs = mkdtempSync(join(tmpdir(), 'silent-overflow-ws-'));
+    dirs.push(otherWs);
+    const sessionB = tight.stack.openStartupSession(otherWs);
+    expect(sessionB.sessionId).not.toBe(sessionA.sessionId);
+    const receiptB = await tight.stack.submitText(sessionB.sessionId, PROMPT);
+    expect(receiptB).toMatchObject({ status: 'completed' }); // 真 run 且 stop 终值（非队列耗尽的 error 形）
     const hitsB = tight.warns.filter(
       (line) => line.includes(SILENT_OVERFLOW_WARN_TAG) && line.includes(sessionB.sessionId),
     );
