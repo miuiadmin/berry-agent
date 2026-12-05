@@ -231,6 +231,33 @@ describe('策略取值器（会话级审批策略——05 §1.1 session/approval
     expect(() => rig.service.policyMode).toThrowError(BaseError); // 守门行 (5′) 位直读现值——同抛
   });
 
+  it('【码面冷读补锁 O2】读位在粘性短路之前：粘性命中 + 取值器抛 → ask 上抛（零新审批对）——会话策略档未知 = 不可执法，粘性不旁路', async () => {
+    // 读位若挪到粘性短路之后，本例的第三次 ask 会命中粘性免问放行（allowed-once/sticky）而非上抛
+    let current: ApprovalPolicyMode | undefined = 'ask';
+    const rig = makeRig('always', {
+      policy: () => {
+        if (current === undefined) {
+          throw new BaseError('APPROVAL_POLICY_INVALID', 'session/approval-policy 事件的审批策略无效');
+        }
+        return current;
+      },
+    });
+    const key = { target: '/ws/src/a.ts', tier: 'workspace-write' as const };
+    // 建粘性（always → 条目写入 + 会话粘性面入账）
+    expect(
+      await rig.service.ask(req({ stickyKey: key, suggestedEntry: { tool: 'write', pattern: '/ws/src/a.ts' } })),
+    ).toEqual({ outcome: 'allowed-once', source: 'user' });
+    // 对照：合法词期同指纹命中粘性——免问放行
+    expect(await rig.service.ask(req({ stickyKey: key }))).toEqual({ outcome: 'allowed-once', source: 'sticky' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+    // 坏词期：同一粘性命中目标仍上抛——不产生免问放行、零新审批对
+    current = undefined;
+    await expect(rig.service.ask(req({ stickyKey: key }))).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+  });
+
   it('定值形零变（旧调用方零破坏）：policy 传常量时行为与取值器闭包等价', async () => {
     const constant = makeRig('approve', { policy: 'never' });
     expect(constant.service.policyMode).toBe('never');
