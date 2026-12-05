@@ -131,6 +131,16 @@ export interface ApprovalDecisionPayload {
   readonly updatedInput?: Record<string, unknown>;
   /** always 伴行：suggestions 序号（结构快照查回真源；单条旧形 = 索引 0 语义等价） */
   readonly suggestionIndex?: number;
+  /**
+   * always 伴行：会话级范围（2026-12-05 YOLO 线 Stage 2b-①——05 §1.1 `approval/decided`
+   * 行本日批注：答案 `always` 的会话级形——用户选「本会话不再询问此命令」：只入会话
+   * 粘性表的精确键、不落 tool-policy.json；同 `suggestionIndex` 律随 decision 袋承载）。
+   * 答案闭集五值不扩——会话级语义经本位表达；落账 `decision: 'always'` + `scope: 'session'`
+   * （答案如实、范围随账——审计可分辨会话级与落表级；落表级 `always` 维持无本位）。
+   * 产出面 = TUI 后端（经 answerer 结构形答案）；SDK / ACP / webui 线面不产出（各 decide
+   * 入口的伴行键校验维持 closed——携本键即 schema 拒）。
+   */
+  readonly scope?: 'session';
 }
 
 /**

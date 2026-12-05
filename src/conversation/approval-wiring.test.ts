@@ -84,6 +84,26 @@ describe('wireSessionApproval 审批对', () => {
     expect(decided[0]).toMatchObject({ decision: 'approve', source: 'user' });
   });
 
+  it('危险命令识别命中位与理由透传呈现载荷（2026-12-05 YOLO 线 Stage 2b-①——面板知「命中」的结构载体）；机制位 exactKey 不进呈现载荷', async () => {
+    const seen: ApprovalAskRequest[] = [];
+    const { wiring } = makeWiring({
+      askApproval: async (request) => {
+        seen.push(request);
+        return 'approve';
+      },
+    });
+    await wiring.approval.ask({
+      summary: '执行命令 git stash drop',
+      reason: '已知危险命令：git 破坏性操作',
+      dangerousCommand: { member: 'D10' },
+      exactKey: { target: 'bash-exact git stash drop', tier: 'workspace-write' },
+    });
+    expect(seen[0]).toMatchObject({ reason: '已知危险命令：git 破坏性操作', dangerousCommand: { member: 'D10' } });
+    expect(seen[0]).not.toHaveProperty('exactKey'); // 粘性机制位——不进呈现面
+    expect(seen[0]).not.toHaveProperty('suggestions');
+    expect(seen[0]).not.toHaveProperty('suggestedEntry');
+  });
+
   it('粘性第 2 款（子集预批）：always 授宽档后，同目标更严档免问（source=subset）', async () => {
     const { session, wiring } = makeWiring({
       askApproval: answer('always'),

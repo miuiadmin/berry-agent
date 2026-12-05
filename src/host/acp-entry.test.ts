@@ -1853,6 +1853,39 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     }
   });
 
+  it('机制层同抑（2026-12-05 YOLO 线 Stage 2b-①——04 L344 主控补充注 ①）：有草案形危险命令（git stash drop）的 request_permission 无 allow_always 档', async () => {
+    // `git stash drop` 剥得出词干（git stash）——修前 ask 携 suggestedEntry，ACP 面照出
+    // 「始终允许」档，客户端选它即 always + 落表前缀规则绕过判据四；守门 ask 不携草案后
+    // 全部应答者面同抑（不靠面板自觉）
+    const faux = fauxProvider({ provider: 'faux-perm-danger', models: [{ id: 'm1' }] });
+    faux.setResponses([
+      () => toolCallMessage('call-danger', 'bash', { command: 'git stash drop' }),
+      () => messageOf('已处理'),
+    ]);
+    const ws = tmpDir('acp-perm-danger-ws-');
+    const dataDir = tmpDir('acp-perm-danger-data-');
+    const rig = bootAcp({ faux, model: 'faux-perm-danger/m1', ws, dataDir });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const sessionId = (
+        (await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] })).result as { sessionId: string }
+      ).sessionId;
+      const prompt = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '清理储藏'));
+      await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 1);
+      const req = permissionRequestsOf(rig.out.lines)[0]!;
+      expect(req.toolCall?.toolCallId).toBe('call-danger');
+      expect(req.options?.map((o) => o.kind)).toEqual(['allow_once', 'reject_once']); // 修前红：首档 allow_always
+      // 拒绝——不依赖本机沙箱后端真跑
+      rig.input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { outcome: { outcome: 'selected', optionId: 'reject-once' } } })}\n`,
+      );
+      expect(stopReasonOf(await prompt)).toBe('end_turn');
+    } finally {
+      rig.input.end();
+      await rig.entry.catch(() => 1);
+    }
+  });
+
   it('批甲：faux 工具调用 request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；升权 ask 回落 approvalId', async () => {
     const faux = fauxProvider({ provider: 'faux-perm-id', models: [{ id: 'm1' }] });
     faux.setResponses([

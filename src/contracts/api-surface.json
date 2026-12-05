@@ -117,7 +117,7 @@
       "since": "1.0",
       "desc": "审批应答伴行载荷（B1——04 §9：decision 袋——answer 位维持闭集不动，伴行键统一收本袋单源〔二轮快冷读新-2〕）",
       "kind": "interface",
-      "sig": "33da7d802b761260"
+      "sig": "6750bb4732a64451"
     },
     {
       "symbol": "AssistantMessage",
