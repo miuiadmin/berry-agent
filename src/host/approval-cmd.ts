@@ -53,12 +53,22 @@ import { writeHostSettings } from './settings-store.js';
  */
 export const APPROVAL_SUBVERBS = ['status', 'entries', 'explain', 'preset'] as const;
 
-/** 用法说明（TUI 命令描述位 + 解析错回执共用单源） */
+/**
+ * 用法说明（TUI 命令描述位 + 解析错回执共用单源）。
+ *
+ * 生效时点句（2026-12-05 码面冷读闸须修 N2 清偿——04 §9 L354 主控裁定注读法乙「热载落地后
+ * 该句辖域收窄——toolPolicy 一件自此热载」+ F6 ③ 同句族连坐）：热载后策略表两路的本进程写入
+ * （审批 always 回写 / preset 建议条目展开）入表即并入执法面的活表——entries 行与 preset 行的
+ * 策略表半边取 F6 ③ 定句字面「本进程写入的条目即刻生效，手编文件的改动须重启生效」；preset 行
+ * 两旋钮半边取「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」（修前
+ * 「下次启动/新装配生效」对已热载的建议条目是假句、且属 F6 ③ 明令退役的措辞）。三句的连接
+ * 框架规范无定句——自拟（待主控裁），半边措辞逐字取定句。
+ */
 export const APPROVAL_USAGE = `/approval [status] | entries | explain <tool> [pattern] | preset <名>
   status                 当前态：sandbox 模式 + 审批 policy（值 + 来源）+ 三种预设一览
-  entries                策略表全列（立即读取当前生效的 tool-policy.json——启动时加载副本之外的实际内容）
+  entries                策略表全列（立即读取 tool-policy.json 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）
   explain <tool> [pattern]  真裁决干跑（守门行同一 matchToolPolicy）：fs 族须带路径前缀参数、bash 须带命令原文、整名族三种并列
-  preset <名>            预设写盘（conservative|balanced|open——settings.json 两键 + 建议集 append；下次启动/新装配生效）
+  preset <名>            预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）
 （CLI 面无本命令——「berry run --preset <名>」为逐次生效不写盘）`;
 
 /** 子命令形（TUI parseApprovalArgv 产物——tagged union） */
@@ -214,7 +224,10 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   return { ok: true, text: lines.join('\n') };
 }
 
-/** entries 渲染（活体现读——装配期快照外的当前真身；含命中序说明） */
+/**
+ * entries 渲染（现读文件全列——含手编条目；执法面的活表 = 启动加载 + 本进程追加并入〔04 §9
+ * L354 主控裁定注读法乙 热载〕，手编条目须重启才入表；含命中序说明）
+ */
 function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   if (deps.dataDir === null) {
     return { ok: true, text: '纯 memory 诊断形无数据目录——策略表缺失（空清单）。' };
@@ -228,7 +241,10 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
     return { ok: false, text: `策略表文件格式异常（${badPath}）——本次按空策略表处理；修复该文件前 preset 拒绝执行。` };
   }
   const lines: string[] = [];
-  lines.push(`策略表（立即读取 ${path} 的当前内容——启动时加载的是当时副本，两时点可能不同）：`);
+  // 段头生效时点句（2026-12-05 码面冷读闸须修 N2——04 §9 L354 主控裁定注读法乙 + F6 ③ 同句族
+  // 连坐）：修前「启动时加载的是当时副本，两时点可能不同」是读 / 执不同步时代的披露句——热载后
+  // 本进程写入的条目即刻入活表，与文件之间只剩手编条目的时差；策略表半边取 F6 ③ 定句字面
+  lines.push(`策略表（立即读取 ${path} 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）：`);
   if (load.entries.length === 0) {
     lines.push('  （空——无任何条目）');
   } else {

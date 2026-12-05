@@ -4684,6 +4684,51 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(await entry).toBe(0);
   });
 
+  it('【修前红——码面冷读 N2】/approval 用法错回执与 /help 命令册把热载后的生效时点句送达用户：preset 行「以后启动的默认值…建议集追加的条目即刻生效」、entries 行「手编文件的改动须重启生效」；旧句「下次启动/新装配生效」「启动时加载副本」零在场', async () => {
+    const { entry, io } = await rigEntry(rigDir('tui-approval-usage-data-'), rigDir('tui-approval-usage-ws-'));
+    await until(() => io.output.includes(FOOTER_READY));
+    // 用法错回执全文 = APPROVAL_USAGE 单源（/approval yolo = 未知子命令）。等待锚取新旧措辞共有的
+    // 行首段——修前红落在下面的显式断言上
+    let mark = io.output.length;
+    io.send('/approval yolo\r');
+    await until(() => squash(io.output.slice(mark)).includes('预设写盘（conservative|balanced|open——'));
+    const usageFrame = squash(io.output.slice(mark));
+    expect(usageFrame).toContain(
+      squash(
+        'sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）',
+      ),
+    );
+    expect(usageFrame).toContain(squash('本进程写入的条目即刻生效，手编文件的改动须重启生效'));
+    expect(usageFrame).not.toContain('下次启动/新装配生效');
+    expect(usageFrame).not.toContain('启动时加载副本');
+    // /help 命令册：/approval 词条描述 = 同一单源（多行描述逐行直出——终端拉高整册一屏可见；长行词优先折行）
+    io.rows = 120;
+    io.emitResize();
+    await tick();
+    mark = io.output.length;
+    io.send('/help\r');
+    await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+    // 词优先折行的续行之间夹着滚动条字形「┃」——比对前剥掉（squash 只剥空白）
+    const helpText = squash(io.output.slice(mark)).replaceAll('┃', '');
+    expect(helpText).toContain(
+      squash(
+        'preset<名>预设写盘（conservative|balanced|open——sandbox模式与审批策略写入settings.json，作为以后启动的默认值',
+      ),
+    );
+    expect(helpText).toContain(
+      squash(
+        'entries策略表全列（立即读取tool-policy.json的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）',
+      ),
+    );
+    expect(helpText).toContain(squash('当前会话不变（会话内经/permissions切换）；建议集追加的条目即刻生效'));
+    expect(helpText).not.toContain('下次启动/新装配生效');
+    expect(helpText).not.toContain('启动时加载副本');
+    io.send('q');
+    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
   it('Wave 2 二轮冷读 #1 结构锁（修前红）：PARENT_OWNED_ALLOWED_COMMANDS 每一名必在本仓真实命令注册面可查、非 availableDuringTask:false 且不含写盘/重载/发问命令', async () => {
     const { entry, io } = await rigEntry(rigDir('tui-r36-allowlist-data-'), rigDir('tui-r36-allowlist-ws-'));
     await until(() => io.output.includes(FOOTER_READY));

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
+import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
 import type { ApprovalCommandDeps, ApprovalStatusFace } from './approval-cmd.js';
 import { installSafetyGate } from '../safety/index.js';
 import type { ApprovalPolicyMode } from '../safety/index.js';
@@ -513,6 +513,42 @@ describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6
     expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
     expect(outcome.text).not.toContain('下次启动/新装配生效');
     expect(outcome.text).not.toContain('当前进程不变');
+  });
+});
+
+describe('用法文本与 entries 段头的生效时点句（2026-12-05 码面冷读闸须修 N2——04 §9 L354 主控裁定注读法乙 + F6 ③ 同句族连坐；三句规范无定句，连接框架为自拟、半边措辞取 F6 ③ 定句字面）', () => {
+  it('【修前红】APPROVAL_USAGE 两行随热载改述：entries 行不再写「启动时加载副本之外的实际内容」、preset 行不再写「下次启动/新装配生效」', () => {
+    // entries 行：策略表半边 = F6 ③ 定句「本进程写入的条目即刻生效，手编文件的改动须重启生效」
+    expect(APPROVAL_USAGE).toContain(
+      '策略表全列（立即读取 tool-policy.json 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）',
+    );
+    expect(APPROVAL_USAGE).not.toContain('启动时加载副本');
+    // preset 行：两旋钮半边 =「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」；
+    // 策略表半边 = 建议集追加的条目即刻生效（热载后同进程即执法——修前句对建议条目是假句）
+    expect(APPROVAL_USAGE).toContain(
+      '预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）',
+    );
+    expect(APPROVAL_USAGE).not.toContain('下次启动/新装配生效');
+    expect(APPROVAL_USAGE).not.toContain('新装配');
+    // 改措辞不丢行：四动词行齐 + 尾注（CLI 面对照句）在
+    expect(APPROVAL_USAGE.split('\n').filter((line) => /^  (status|entries|explain|preset)/.test(line))).toHaveLength(
+      4,
+    );
+    expect(APPROVAL_USAGE).toContain('（CLI 面无本命令——「berry run --preset <名>」为逐次生效不写盘）');
+  });
+
+  it('【修前红】entries 段头不再写「启动时加载的是当时副本，两时点可能不同」——热载后执法面 = 启动加载 + 本进程追加，手编条目须重启才入表', () => {
+    const dir = tmpDir('approval-entries-head-');
+    const outcome = runApprovalCommand({ sub: 'entries' }, baseDirs({ dataDir: dir }));
+    expect(outcome.ok).toBe(true);
+    expect(outcome.text).toContain(
+      `策略表（立即读取 ${join(dir, TOOL_POLICY_BASENAME)} 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）：`,
+    );
+    expect(outcome.text).not.toContain('启动时加载的是当时副本');
+    expect(outcome.text).not.toContain('两时点可能不同');
+    // 段体与命中序说明不受措辞改动影响（全列 + 命中序两锚在）
+    expect(outcome.text).toContain('（空——无任何条目）');
+    expect(outcome.text).toContain('deny 命中恒最先且终局');
   });
 });
 
