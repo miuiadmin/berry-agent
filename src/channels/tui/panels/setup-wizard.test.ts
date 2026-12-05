@@ -1911,3 +1911,46 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     }
   });
 });
+
+/* ---------------- 聚焦空占位整句渲染锁（批 C 码面冷读首轮清偿：乙 F2——引擎摘痕原语上界含端点） ---------------- */
+
+describe('批 C·① 聚焦空字段的占位整句渲染（摘痕原语半开上界——乙 F2 带出的引擎既有缺陷）', () => {
+  /** 六字段表单（自定义渠道新建腿字段集同形——占位 / hint 字面同 host 向导） */
+  const SIX_FORM = {
+    title: '自定义渠道',
+    nested: true,
+    fields: [
+      { id: 'id', label: '渠道 id', required: true, placeholder: 'my-relay' },
+      {
+        id: 'protocol',
+        label: '协议',
+        required: true,
+        options: [
+          { id: 'anthropic-messages', label: 'Anthropic 兼容' },
+          { id: 'openai-completions', label: 'OpenAI 兼容' },
+        ],
+      },
+      { id: 'baseUrl', label: 'Base URL', required: true, placeholder: 'https://gw.example.com/v1' },
+      { id: 'apiKey', label: 'API key', placeholder: 'sk-…（可留空——以后再录）' },
+      { id: 'name', label: '名称', placeholder: '可选——展示名' },
+      {
+        id: 'contextWindow',
+        label: '上下文窗口',
+        placeholder: '可选——不确定就留空',
+        hint: '填模型的真实上下文窗口（token）；不确定请留空。填得过小会截断模型输出，过大会让自动压缩偏晚。',
+      },
+    ],
+  } as const;
+
+  it('聚焦且为空的「上下文窗口」行占位整句在场（修前红：首字之后被多摘成「可  ——不确定就留空」）；「名称」字段同形', () => {
+    const { panel } = makePanel();
+    void panel.form(SIX_FORM);
+    for (let i = 0; i < 4; i++) panel.handleEvent(k('tab')); // 焦点：id → 协议 → Base URL → API key → 名称
+    expect(readRow(paint(panel), 5, 72)).toBe('› 名称  可选——展示名');
+    panel.handleEvent(k('tab')); // → 上下文窗口
+    const grid = paint(panel);
+    expect(readRow(grid, 6, 72)).toBe('› 上下文窗口  可选——不确定就留空'); // 修前红锚：可  ——不确定就留空
+    // hint 行 72 列下超宽 … 收口（尾注同律）——只锁前段在场
+    expect(readRow(grid, 7, 72)).toMatch(/^  填模型的真实上下文窗口（token）；不确定请留空。/);
+  });
+});
