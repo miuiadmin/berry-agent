@@ -97,7 +97,8 @@ async function waitFor(what: string, timeoutMs: number, pred: () => boolean, out
 /**
  * pty 中继脚本（python3 标准库 pty——真 TTY 从端挂子进程，字节全量中继）。argv：[1] 属主（测试 worker）
  * pid、其余 = 真身 argv。两道清场保障（2026-12-05 落码冷读甲路 N13 同类位）：属主看守——属主消失即
- * 整组自尽；退场兜底——任何异常退场形经 `finally` 整组自尽；退出码路径不变（透传真身退出码）。
+ * 整组自尽；退场兜底——异常退场形经 `finally` 整组自尽（正常收尾不触发——真身可能仍在退场途中，交
+ * `child.wait` 收尸）；退出码路径不变（透传真身退出码）。
  */
 const PTY_RELAY_PY = `import os, pty, select, signal, struct, fcntl, termios, subprocess, sys
 argv = sys.argv[1:]
@@ -112,6 +113,7 @@ def die_with_owner():
     if os.getppid() != owner:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 out = sys.stdout.buffer
+finished = False
 try:
     while True:
         die_with_owner()
@@ -137,9 +139,12 @@ try:
         if not data:
             break
         out.write(data)
+    finished = True
 finally:
-    # 异常退场（stdout 管道断等）兜底：真身仍在则整组自尽——不留孤儿
-    if child.poll() is None:
+    # 异常退场（stdout 管道断等）兜底：真身仍在则整组自尽——不留孤儿。正常收尾不杀：排空循环因 master 读
+    # EIO 结束时真身可能仍在退场途中（Linux 上子进程关 stdio 后 master 读即 EIO，先于真退收尸）——杀了
+    # 会连中继一起带走、退出码折成信号死；真身交下方 child.wait 收尸
+    if not finished and child.poll() is None:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 # 收尾必须显式收尸：排空循环 break 时 child 可能尚未被 reap（Linux 上 child 关
 # stdio 后 master 读即 EIO——relay 先于子进程真退收尸），returncode=None 被
@@ -152,6 +157,26 @@ except subprocess.TimeoutExpired:
     child.wait()
 sys.exit(child.returncode if child.returncode is not None else 1)
 `;
+
+/** 命令行含 `dir` 的进程（ps 行——清场锁自检用：按唯一临时目录路径数残留进程；ps 跑不成即抛——不读成「零残留」） */
+function processesMentioning(dir: string): string[] {
+  const listed = spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' });
+  if (listed.error !== undefined || listed.status !== 0) {
+    throw new Error(`ps 不可用（${listed.error?.message ?? `exit ${listed.status}`}）——进程残留判据不可得`);
+  }
+  return (listed.stdout ?? '').split('\n').filter((line) => line.includes(dir));
+}
+let psAvailable: boolean | undefined;
+function hasPs(): boolean {
+  if (psAvailable === undefined) {
+    psAvailable =
+      spawnSync('ps', ['-o', 'pid=', '-p', String(process.pid)], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).status === 0;
+  }
+  return psAvailable;
+}
 
 /** python3 + pty 模块可用性探针（缺席即跳过——非 unix / 精简环境不失信） */
 let ptyRelayAvailable: boolean | undefined;
@@ -170,12 +195,22 @@ function hasPtyRelay(): boolean {
  * inline 缺省验不碰备屏）。
  */
 const PTY_CHILD_SCRIPT = `// cfg 经末位 argv 注入（JSON 串）：mode + screen + 引擎源路径
+import { closeSync } from 'node:fs';
 const cfg = JSON.parse(process.argv[process.argv.length - 1]);
 const { Engine } = await import(cfg.enginePath);
 const engine = new Engine({ screen: cfg.screen }); // io 不注入 = 真 ProcessTerminalIO（pty 从端）
 // 最小渲染树根（空渲染——本锁只验终端设备态，不验渲染内容）
 engine.start({ measure: () => 1, render() {} });
 process.stdout.write('PROBE_READY\\n');
+if (cfg.mode === 'close-then-exit') {
+  // 正常收尾不误杀回归锁：先关 stdio（中继侧 master 读随即 EIO——排空循环先于真身真退收尾），1.5s 后才退 0
+  for (const fd of [0, 1, 2]) closeSync(fd);
+  setTimeout(() => process.exit(0), 1500);
+}
+if (cfg.mode === 'linger') {
+  // 异常退场兜底腿：长驻并周期写出——中继 stdout 读端关闭后，下一次写出即 BrokenPipeError
+  setInterval(() => process.stdout.write('tick\\n'), 200);
+} else
 setTimeout(() => {
   if (cfg.mode === 'graceful') {
     // 对照腿：正常出屏——dispose 自写 LEAVE_MODES（1049l 必须在场）
@@ -190,11 +225,13 @@ setTimeout(() => {
 describe('引擎硬退终端态复原真 pty 锁（07 引擎节终端态复原钩子条款）', () => {
   /** 起锁子进程：python3 pty 中继 → tsx 起子脚本（真 TTY stdio），输出全收 */
   function spawnLock(
-    mode: 'graceful' | 'fatal',
+    mode: 'graceful' | 'fatal' | 'close-then-exit' | 'linger',
     screen: 'inline' | 'alt-screen',
   ): {
     output: () => string;
     exited: Promise<number | null>;
+    /** 中继脚本所在临时目录（命令行含该路径——清场锁数残留进程用） */
+    scriptDir: string;
   } {
     const scriptDir = makeTmpDir('engine-restore-script-');
     const scriptPath = join(scriptDir, 'child.mts');
@@ -219,7 +256,7 @@ describe('引擎硬退终端态复原真 pty 锁（07 引擎节终端态复原�
     child.stdout.on('data', (chunk: string) => chunks.push(chunk));
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => chunks.push(chunk)); // tsx 报错混收——诊断现场
-    return { output: () => chunks.join(''), exited: waitExit(child) };
+    return { output: () => chunks.join(''), exited: waitExit(child), scriptDir };
   }
 
   /** 终端序列计数（字节级判据） */
@@ -238,6 +275,48 @@ describe('引擎硬退终端态复原真 pty 锁（07 引擎节终端态复原�
       // dispose 单源出屏在场——修前修后都必须绿（否则计数法坏 = fatal 腿假绿）
       expect(count(out, '\x1b[?1049l')).toBeGreaterThanOrEqual(1);
       expect(count(out, '\x1b[<u')).toBeGreaterThanOrEqual(1);
+    },
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    '正常收尾不误杀：真身先关 stdio、1.5s 后才退（退 0）——中继透传 0（兜底只在异常退场形触发，不连中继一起杀）',
+    async () => {
+      // CI Linux 实红回归锁（2026-12-05）：兜底若把「排空循环因 master 读 EIO 结束、真身仍在退场途中」当异常形，
+      // 会整组自尽——中继自身退出码折成信号死（null）。本腿把该窗放大成确定性的 1.5s
+      const lock = spawnLock('close-then-exit', 'inline');
+      await waitFor('引擎进屏（PROBE_READY）', 45_000, () => lock.output().includes('PROBE_READY'), lock.output);
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(0);
+    },
+  );
+
+  it.skipIf(!hasPtyRelay() || !hasPs())(
+    '异常退场兜底：中继 stdout 管道断 → 中继 finally 整组自尽（信号死），真身不残留',
+    async () => {
+      // 兜底只在该触发时触发：中继 stdout 读端关闭 → 周期写出即 BrokenPipeError → finally（finished 仍为 False）
+      // 整组自尽。兜底句被撤 / finished 未先于 try 定义都会让中继带着真身各自逃生（中继退非零码、真身残留）
+      const lock = spawnLock('linger', 'inline');
+      const listing = (): string => `在册进程：\n${processesMentioning(lock.scriptDir).join('\n')}`;
+      try {
+        await waitFor('引擎进屏（PROBE_READY）', 45_000, () => lock.output().includes('PROBE_READY'), lock.output);
+        const relay = children[children.length - 1];
+        expect(relay).toBeDefined();
+        relay!.stdout.destroy(); // 读端关闭——中继下一次写出即 BrokenPipeError
+        expect(await exitWithTimeout(lock.exited, 30_000, lock.output)).toBeNull(); // 整组 SIGKILL——信号死，非异常上抛的退出码
+        await waitFor('中继与真身整组退出', 15_000, () => processesMentioning(lock.scriptDir).length === 0, listing);
+      } finally {
+        // 失败路径兜底：按路径逐个清（不留孤儿——本锁自身不得制造它要防的东西）
+        for (const line of processesMentioning(lock.scriptDir)) {
+          const pid = Number(line.trim().split(/\s+/)[0]);
+          if (Number.isInteger(pid) && pid > 0) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // 已退
+            }
+          }
+        }
+      }
     },
   );
 
@@ -283,8 +362,14 @@ describe('pty 中继清场结构锁（测试基建——失败腿与 worker 消�
     expect(PTY_RELAY_PY).toContain('owner = int(argv.pop(0))');
     expect(PTY_RELAY_PY.split('die_with_owner()').length - 1).toBe(2); // 定义一处 + 循环顶一处
     expect(PTY_RELAY_PY).toContain('if os.getppid() != owner:'); // 看守判据本体——函数体改恒假即红
+    // 正常收尾不误杀（CI Linux 实红回归）：`finished` 先于 try 置 False、排空后置 True、finally 只在未完成时兜底——
+    // 排空循环因 master 读 EIO 结束时真身可能仍在退场途中（Linux 上子进程关 stdio 后 master 读即 EIO，先于真退收尸）
+    const finishedInitAt = PTY_RELAY_PY.indexOf('finished = False');
+    expect(finishedInitAt).toBeGreaterThan(0); // 缺位时 indexOf 得 -1——「-1 < x」恒真，须先钉在场
+    expect(finishedInitAt).toBeLessThan(PTY_RELAY_PY.indexOf('try:\n    while True:'));
+    expect(PTY_RELAY_PY).toContain('    finished = True\nfinally:');
     expect(PTY_RELAY_PY).toMatch(
-      /finally:\n {4}#[^\n]*\n {4}if child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
+      /finally:\n( {4}#[^\n]*\n)+ {4}if not finished and child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
     );
     // 只查本结构锁 describe 之前的源码段——锁自身的期望串字面量不得自证（起跑位被改坏时字面量还在）
     const source = readFileSync(fileURLToPath(import.meta.url), 'utf8').split("describe('pty 中继清场结构锁")[0] ?? '';

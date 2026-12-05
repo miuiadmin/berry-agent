@@ -162,7 +162,9 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  *   父亲——父在起跑前已退时查到的是 1，永不触发）。属主消失（ctrl+c / worker 被终止——afterEach
  *   不跑）→ 先杀真身进程组、再整组自尽，不留真身 node 孤儿。
  * - **退场兜底**：SIGTERM → 处理器抛 SystemExit（退 143）；stdout 管道断（BrokenPipeError）等异常
- *   照常上抛。两条路都经 `finally` 杀真身进程组（正常路真身已自退——无事）；退出码路径不变。
+ *   照常上抛。两条路都经 `finally` 杀真身进程组；正常收尾不触发兜底（排空循环结束时真身可能仍在退场
+ *   途中——Linux 上子进程关 stdio 后 master 读即 EIO，先于真退收尸；杀了会把真退出码折成信号死）——
+ *   交 `child.wait` 收尸；退出码路径不变。
  *   SIGTERM 处理器先于起真身安装、`finally` 罩住起真身之后的每一行（起真身到装处理器之间的窗口内
  *   收 SIGTERM 会走缺省处置——中继被杀死、`finally` 不跑、真身成孤儿）。
  * argv：[1] 属主 pid、[2] 真身 pid 落盘路径、其余 = 真身 argv。
@@ -172,6 +174,7 @@ argv = sys.argv[1:]
 owner = int(argv.pop(0))
 pid_file = argv.pop(0)
 child = None
+finished = False  # 须先于 try 定义：处理器先于起真身安装，try 体内任一行前收 SIGTERM 都会进 finally 读它
 def kill_child_group():
     # 先按组杀（真身及其派生子孙），再按 pid 补杀本体（真身组形被改坏时按组杀落空——本体仍须清）
     if child is not None and child.poll() is None:
@@ -232,9 +235,13 @@ try:
             break
         out.write(data)
     die_with_owner()
+    finished = True
 finally:
-    # 任何退场形（SIGTERM 请退 / 管道断 / SIGINT）都先杀真身进程组——不留孤儿
-    kill_child_group()
+    # 可展开的异常退场形（SIGTERM 请退 / 管道断 / SIGINT）才先杀真身进程组——不留孤儿。正常收尾不杀：
+    # 排空循环因 master 读 EIO 结束时真身可能仍在退场途中（Linux 上子进程关 stdio 后 master 读即 EIO，
+    # 先于真退收尸）——交下方 child.wait 收尸，超时再杀
+    if not finished:
+        kill_child_group()
 # 收尾必须显式收尸：排空循环 break 时 child 可能尚未被 reap（Linux 上 child 关
 # stdio 后 master 读即 EIO——relay 先于子进程真退收尸），returncode=None 被
 # or-0 折成 0 吞掉真退出码（承 engine-restore CI 实测谱——CI run 34604785581）。
@@ -1569,6 +1576,32 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
     60_000,
   );
 
+  it.skipIf(!hasPtyRelay())(
+    '正常收尾不误杀：真身先关 stdio、1.5s 后才退（退 7）——中继透传 7（finally 兜底只在异常退场形触发）',
+    async () => {
+      // CI Linux 实红回归锁（2026-12-05）：排空循环因 master 读 EIO 结束时真身可能仍在退场途中（Linux 上
+      // 子进程关 stdio 后 master 读即 EIO，先于真退收尸）。兜底若不分「正常收尾 / 异常退场」就补杀，会把
+      // 真退出码折成信号死（engine 形更连中继自己一起杀）。本腿把该窗放大成确定性的 1.5s
+      const dir = makeTmpDir('tui-pty-close-then-exit-');
+      const body = join(dir, 'close-then-exit.mjs');
+      writeFileSync(
+        body,
+        [
+          "import { closeSync } from 'node:fs';",
+          'for (const fd of [0, 1, 2]) closeSync(fd);',
+          'setTimeout(() => process.exit(7), 1500);',
+        ].join('\n'),
+      );
+      const handle = startPtyRelay(dir, [process.execPath, body], { env: process.env, cwd: dir });
+      try {
+        expect(await exitWithTimeout(handle.exited, 30_000, handle.output)).toBe(7);
+      } finally {
+        sweepProcessesMentioning(dir);
+      }
+    },
+    60_000,
+  );
+
   it('结构锁：中继起跑位唯一且以 detached + 管道 stdio 起跑；中继串内真身自成进程组、属主看守、退场兜底三句在场', () => {
     const source = readFileSync(fileURLToPath(import.meta.url), 'utf8');
     // 本文件唯一 `spawn('python3'` 起跑位在 startPtyRelay（句首两格缩进——属主看守腿内嵌的一次性属主脚本文本不计）
@@ -1586,7 +1619,7 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
     expect(PTY_RELAY_PY.split('die_with_owner()').length - 1).toBe(3);
     // 退场兜底：SIGTERM 处理器 + finally 杀真身组 + 按 pid 补杀本体
     expect(PTY_RELAY_PY).toContain('signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))');
-    expect(PTY_RELAY_PY).toMatch(/finally:\n {4}#[^\n]*\n {4}kill_child_group\(\)/);
+    expect(PTY_RELAY_PY).toMatch(/finally:\n( {4}#[^\n]*\n)+ {4}if not finished:\n {8}kill_child_group\(\)/);
     expect(PTY_RELAY_PY).toMatch(
       /os\.killpg\(child\.pid, signal\.SIGKILL\)\n {8}except ProcessLookupError:\n {12}pass\n {8}child\.kill\(\)/,
     );
@@ -1599,6 +1632,12 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
     expect(guardAt).toBeGreaterThan(handlerAt);
     expect(popenAt).toBeGreaterThan(guardAt);
     expect(PTY_RELAY_PY).toContain('if child is not None and child.poll() is None:');
+    // 正常收尾不误杀（CI Linux 实红回归）：`finished` 先于 try 置 False（try 体内任一行前收 SIGTERM 都会进 finally
+    // 读它——晚定义即 NameError 折成退 1）、排空后置 True、finally 只在未完成时兜底
+    const finishedInitAt = PTY_RELAY_PY.indexOf('finished = False');
+    expect(finishedInitAt).toBeGreaterThan(0); // 缺位时 indexOf 得 -1——「-1 < x」恒真，须先钉在场
+    expect(finishedInitAt).toBeLessThan(guardAt);
+    expect(PTY_RELAY_PY).toContain('    finished = True\nfinally:');
     // 起跑 env 剥键表须覆盖探针触发门的复用器判据键（同源锁——触发门增删复用器键而剥键表不随即红）：
     // 取生产函数源码里的 env 键集（去 SSH / TERM——连入与终端型判据，不剥），逐一须在剥键表内
     const gateKeys = new Set(

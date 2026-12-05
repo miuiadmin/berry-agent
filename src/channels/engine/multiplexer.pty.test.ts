@@ -122,7 +122,8 @@ async function waitFor(what: string, timeoutMs: number, pred: () => boolean, out
 /**
  * pty 中继脚本（python3 标准库 pty——真 TTY 从端挂子进程，字节全量中继）。argv：[1] 属主（测试 worker）
  * pid、其余 = 真身 argv。两道清场保障（2026-12-05 落码冷读甲路 N13 同类位）：属主看守——属主消失即
- * 整组自尽；退场兜底——任何异常退场形经 `finally` 整组自尽；退出码路径不变（透传真身退出码）。
+ * 整组自尽；退场兜底——异常退场形经 `finally` 整组自尽（正常收尾不触发——真身可能仍在退场途中，交
+ * `child.wait` 收尸）；退出码路径不变（透传真身退出码）。
  */
 const PTY_RELAY_PY = `import os, pty, select, signal, struct, fcntl, termios, subprocess, sys
 argv = sys.argv[1:]
@@ -137,6 +138,7 @@ def die_with_owner():
     if os.getppid() != owner:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 out = sys.stdout.buffer
+finished = False
 try:
     while True:
         die_with_owner()
@@ -162,9 +164,12 @@ try:
         if not data:
             break
         out.write(data)
+    finished = True
 finally:
-    # 异常退场（stdout 管道断等）兜底：真身仍在则整组自尽——不留孤儿
-    if child.poll() is None:
+    # 异常退场（stdout 管道断等）兜底：真身仍在则整组自尽——不留孤儿。正常收尾不杀：排空循环因 master 读
+    # EIO 结束时真身可能仍在退场途中（Linux 上子进程关 stdio 后 master 读即 EIO，先于真退收尸）——杀了
+    # 会连中继一起带走、退出码折成信号死；真身交下方 child.wait 收尸
+    if not finished and child.poll() is None:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 # 收尾必须显式收尸（engine-restore 同律——未收尸 fail-loud 折非零不冒充成功）
 try:
@@ -580,8 +585,14 @@ describe('pty 中继清场结构锁（测试基建——失败腿与 worker 消�
     expect(PTY_RELAY_PY).toContain('owner = int(argv.pop(0))');
     expect(PTY_RELAY_PY.split('die_with_owner()').length - 1).toBe(2); // 定义一处 + 循环顶一处
     expect(PTY_RELAY_PY).toContain('if os.getppid() != owner:'); // 看守判据本体——函数体改恒假即红
+    // 正常收尾不误杀（CI Linux 实红回归）：`finished` 先于 try 置 False、排空后置 True、finally 只在未完成时兜底——
+    // 排空循环因 master 读 EIO 结束时真身可能仍在退场途中（Linux 上子进程关 stdio 后 master 读即 EIO，先于真退收尸）
+    const finishedInitAt = PTY_RELAY_PY.indexOf('finished = False');
+    expect(finishedInitAt).toBeGreaterThan(0); // 缺位时 indexOf 得 -1——「-1 < x」恒真，须先钉在场
+    expect(finishedInitAt).toBeLessThan(PTY_RELAY_PY.indexOf('try:\n    while True:'));
+    expect(PTY_RELAY_PY).toContain('    finished = True\nfinally:');
     expect(PTY_RELAY_PY).toMatch(
-      /finally:\n {4}#[^\n]*\n {4}if child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
+      /finally:\n( {4}#[^\n]*\n)+ {4}if not finished and child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
     );
     // 只查本结构锁 describe 之前的源码段——锁自身的期望串字面量不得自证（起跑位被改坏时字面量还在）
     const source = readFileSync(fileURLToPath(import.meta.url), 'utf8').split("describe('pty 中继清场结构锁")[0] ?? '';
