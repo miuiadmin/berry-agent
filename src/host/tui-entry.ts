@@ -53,15 +53,24 @@ import {
 import type { AskSettledNotice, TerminalIO } from '../channels/index.js';
 import { configureProcessLinkContext, detectHyperlinkCarrier, hyperlinkEnvOf } from '../channels/index.js';
 import {
+  APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
   ASK_SETTLED_EVENT,
+  TRANSCRIPT_MODE_ENV,
+  classifyTranscriptModeEnv,
   createClipboardImageReader,
   createDefaultGitQuery,
   createDefaultNativeClipboardSpawn,
+  formatTuiModeSavedReceipt,
   gitHeadCompactLabel,
   homeRelativePath,
   permissionsValue,
+  probeAppleTerminalOverSsh,
   readGitHead,
+  resolveTranscriptModeDetail,
+  shouldProbeAppleTerminalOverSsh,
+  withReplayedInput,
 } from '../channels/index.js';
+import type { TranscriptMode, TranscriptModeResolution } from '../channels/index.js';
 import { discoverProjectInstructions } from './project-instructions.js';
 import { sessionDisplayTitleOf } from '../persist/index.js';
 import { admitPasteImages } from './attachment-intake.js';
@@ -258,13 +267,20 @@ export interface TuiEntryOptions {
    * ——键源在场律防注入测试死锁；注入键序列 = 面板行为锁测试面） */
   readonly onboardingKey?: () => Promise<string>;
   /**
-   * 屏幕模型（B6——tui-screen 设计稿 §7.1「可选全屏转录模式，缺省维持 inline」）：
-   * `'owned'` = 全屏转录驱动（1049 备屏 + 应用自管转录）；缺省 / `'inline'` = 驻主屏
-   * （终端原生 scrollback）。**本批只做装配注入点**——settings 键 / env / CLI 旗的消解接线
-   * 归 B10 落码批（`drivers/transcript-mode.ts` 内核已落）；供 pty / tmux owned 腿注入。
-   * 运行时不切换（消解律：启动期一次性解析）。
+   * 屏幕模型显式注入位（B6 / B10——tui-screen 设计稿 §7.1 / §7.4）：
+   * `'owned'` = 全屏转录驱动（1049 备屏 + 应用自管转录）；`'inline'` = 驻主屏（终端原生
+   * scrollback）。显式传入时直接压倒启动消解（供 pty / tmux owned 腿与单测直注）；缺席时
+   * 走 B10 启动期一次性模式消解（CLI `--no-alt-screen` > env > settings > 缺省 → 终端限制闸）。
+   * 运行时不切换。
    */
-  readonly transcriptMode?: 'inline' | 'owned';
+  readonly transcriptMode?: TranscriptMode;
+  /** 平台覆写位（缺省 `process.platform`——win32 终端限制闸测试注入面） */
+  readonly platform?: string;
+  /**
+   * Apple Terminal over SSH 探针注入面（B10——仅当配置偏好解为 `owned` 且命中 SSH + 无复用器
+   * 环境门时调用；缺省真 TTY 走 `probeAppleTerminalOverSsh(io)`，注入 IO 测试缺席时不探）。
+   */
+  readonly probeAppleTerminalOverSsh?: () => Promise<boolean>;
 }
 
 /**
@@ -477,6 +493,30 @@ async function readSingleKeyFromIo(io: TerminalIO): Promise<string> {
   }
 }
 export { readSingleKeyFromIo }; // 测试消费面（exitCommandItems 同先例——单键读真身行为锁）
+
+/** `/tui` 落盘结果（单源供宿主命令与测试共享——运行时不切换，仅持久到下次启动） */
+export type TuiModeSaveOutcome =
+  | { readonly ok: true; readonly receipt: string }
+  | { readonly ok: false; readonly level: 'warn' | 'error'; readonly message: string };
+
+/**
+ * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L321 / L322）：
+ * 单键增量写 `settings.json` `fullscreenTranscript`，不改当前会话已定格的屏幕模式；
+ * 无数据目录返回 warn，文件损坏期拒绝写入返回 error，成功返回单源回执文案。
+ */
+export function saveTuiModePreference(dataDir: string | null, fullscreenTranscript: boolean): TuiModeSaveOutcome {
+  if (dataDir === null) {
+    return { ok: false, level: 'warn', message: '无数据目录——TUI 模式无处可写（纯内存诊断模式）' };
+  }
+  if (writeHostSettings(dataDir, { fullscreenTranscript }) === 'rejected') {
+    return {
+      ok: false,
+      level: 'error',
+      message: 'settings.json 格式异常期间拒绝写入——TUI 模式未保存（修复该文件后重试）',
+    };
+  }
+  return { ok: true, receipt: formatTuiModeSavedReceipt(fullscreenTranscript) };
+}
 
 /** /debug 尾窗读初始窗字节（64KiB——开面板读成本钉 O(初始窗 + 扩窗)，不随日志总长增长） */
 const LOG_TAIL_INITIAL_WINDOW_BYTES = 64 * 1024;
@@ -938,6 +978,49 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
     const animationsEnabled =
       animationsEnv === '0' ? false : animationsEnv === '1' ? true : (themeLoad?.settings.animations ?? true);
+    // —— 屏幕转录模式启动期一次性消解（屏幕模型 B10——设计稿 §7.4 消解律与运行时降级追注）：
+    // 优先级：CLI `--no-alt-screen` > env `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT=0|1` >
+    // settings `fullscreenTranscript` > 缺省 inline → 终端限制闸（win32 期 3 前恒 inline；
+    // Apple Terminal over SSH 自动降级回 inline 并于首画后发一次性告知）。
+    // `options.transcriptMode` 显式注入位保留给 pty/单测直注；运行时永不切换。
+    // `backendIo`：探针跑过之后 = 输入回放适配器（窗内字节与持有期字节回放给后端首订阅——
+    // 引导面板单键读同样经它，防持有监听重复收账）；未探则与 `io` 同一对象。
+    let backendIo: TerminalIO = io;
+    let resolvedTranscriptMode: TranscriptModeResolution;
+    if (options.transcriptMode !== undefined) {
+      resolvedTranscriptMode = { mode: options.transcriptMode };
+    } else {
+      const transcriptModeEnvRaw = env[TRANSCRIPT_MODE_ENV];
+      if (classifyTranscriptModeEnv(transcriptModeEnvRaw) === 'invalid') {
+        logger.warn(
+          `环境变量 ${TRANSCRIPT_MODE_ENV} 值无效（${transcriptModeEnvRaw}——须 0|1），忽略走 settings.json fullscreenTranscript 键`,
+        );
+      }
+      const modeInputs = {
+        cli: { noAltScreen: options.flags.noAltScreen },
+        env,
+        settings: themeLoad?.settings,
+        platform: options.platform ?? process.platform,
+      };
+      let appleTerminalOverSsh = false;
+      if (resolveTranscriptModeDetail(modeInputs).mode === 'owned' && shouldProbeAppleTerminalOverSsh(env)) {
+        if (options.probeAppleTerminalOverSsh !== undefined) {
+          try {
+            appleTerminalOverSsh = await options.probeAppleTerminalOverSsh();
+          } catch (err) {
+            logger.warn(
+              `Apple Terminal SSH 探测失败（保守维持原模式）：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        } else if (options.io === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true) {
+          // 产线真身：仅真 TTY 进程探（注入 IO 的测试与管道形态不触达）；探针各失败形态自带保守判否
+          const outcome = await probeAppleTerminalOverSsh(io);
+          appleTerminalOverSsh = outcome.appleTerminal;
+          backendIo = withReplayedInput(io, outcome.replay);
+        }
+      }
+      resolvedTranscriptMode = resolveTranscriptModeDetail({ ...modeInputs, appleTerminalOverSsh });
+    }
     // —— 活动指示样式铸值（R21——settings.json `activityIndicator` 键，缺省
     // bullet；读侧值域校验已拦坏值——装配缺席注入律同 animations；无 env 覆盖位）
     const activityIndicator = themeLoad?.settings.activityIndicator ?? 'bullet';
@@ -2589,7 +2672,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
       return null;
     };
-    const backend: TuiBackend = new TuiBackend(io, {
+    const backend: TuiBackend = new TuiBackend(backendIo, {
       sessionId: session.sessionId,
       preflightSubmit,
       onSubmit: (sessionId, text, opts, images) => {
@@ -3124,8 +3207,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 生产定时器注入（保活/帧帽真定时——缺省同步直出仅测试语义）
       schedule: (fn, ms) => setTimeout(fn, ms),
       cancelSchedule: (handle) => clearTimeout(handle as NodeJS.Timeout),
-      // B6：屏幕模型装配注入点（owned 驱动由编排层件内装配——宿主只传消解结果）
-      ...(options.transcriptMode === 'owned' ? { screenModel: 'owned' as const } : {}),
+      // B6 / B10：屏幕模型装配注入点（owned 驱动由编排层件内装配——宿主只传一次性消解结果）
+      ...(resolvedTranscriptMode.mode === 'owned' ? { screenModel: 'owned' as const } : {}),
     });
 
     // 出屏复原进退出序 closer——quit 路径与信号路径（onGraceful→shutdown）同享。
@@ -3340,7 +3423,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       options.onboardingKey !== undefined
         ? options.onboardingKey
         : options.io === undefined && process.stdin.isTTY === true
-          ? () => readSingleKeyFromIo(io)
+          ? // 经 `backendIo`（探针跑过即为回放适配器）读键：引导面板单键读成为适配器首个订阅者——
+            // 持有监听随之撤除；若绕过适配器直读内层 io，面板期按键会被持有监听重复收账，
+            // 面板收场后再回放给主输入路（按键重影）
+            () => readSingleKeyFromIo(backendIo)
           : undefined;
     let onboardingSetupPending = false;
     if (onboardingKeySource !== undefined && stack.modelCredentialStatus() === 'unconfigured') {
@@ -3459,6 +3545,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const missingModel = stack.checkModelInCatalog(session.sessionId);
     if (missingModel !== null) {
       backend.notify(`当前模型 ${missingModel} 不在目录——用 /model 选择`, { level: 'warn' });
+    }
+    // —— Apple Terminal over SSH 自动降级告知（屏幕模型 B10——设计稿 §7.4 L322）：
+    // 仅在配置偏好解为 owned 但探针判定经 SSH 连入 Apple Terminal 并压回 inline 时发一次性 warn
+    if (resolvedTranscriptMode.degradedReason === 'apple-terminal-over-ssh') {
+      backend.notify(APPLE_TERMINAL_SSH_DEGRADE_NOTICE, { level: 'warn' });
     }
 
     // —— /help 命令注册（R7 批 10k——host 装配侧直挂）：开屏体 = 上

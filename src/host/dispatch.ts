@@ -118,9 +118,10 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
   --help / --version / --debug / --port <n>（TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 零旗标面）
   --no-plugins  安全模式：插件装载全跳过只起宿主固定件（仅 TUI / run / dump-config 收——serve/mcp/acp 传入即用法错退 2）
   --plugin-file <path>  临时加载插件（插件目录或单文件入口 .js/.mjs/.ts——纯内存注入不写入磁盘；TUI / run 收，dump-config 互斥拒）
-  TUI 限定：-s/--sandbox <read-only|workspace-write|danger>  -a/--approval <ask|on-request|never>  --preset <名>  -m/--model <模型>
+  TUI 限定：-s/--sandbox <read-only|workspace-write|danger>  -a/--approval <ask|on-request|never>  --preset <名>  -m/--model <模型>  --no-alt-screen
             （短旗贴值与分写同认：-sdanger ≡ -s danger；-s / -a 与 --preset 互斥——预设已含两旋钮；
-              -s danger -a on-request 即无沙箱免问的启动形——显式启动旗标不弹确认；以 - 起头的提示词请写在裸 -- 之后）
+              -s danger -a on-request 即无沙箱免问的启动形——显式启动旗标不弹确认；以 - 起头的提示词请写在裸 -- 之后；
+              --no-alt-screen 强制终端原生滚动模式，覆盖环境变量与 settings.json 的全屏设置）
   run 限定：--output-format <text|json|stream>  --output-last-message <file>  --ephemeral
             --max-turns <n>  --session <id>  --continue  --fork [id]  --read-only  --preset <名>  --tick <名>  --background
             --answers <tool=answer[,tool=answer…]>  --output-schema <file>（收场校验末条回复须单一 JSON 且合 schema）

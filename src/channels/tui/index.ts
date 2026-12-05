@@ -68,3 +68,19 @@ export { detectHyperlinkCarrier, hyperlinkEnvOf } from './backend/terminal-detec
 export type { HyperlinkEnv } from './backend/terminal-detection.js';
 export { configureProcessLinkContext } from './markdown/link-display.js';
 export type { LinkDisplay, LinkRenderContext } from './markdown/link-display.js';
+// 转录模式消解与 Apple Terminal over SSH 探测（B10——tui-entry / dump-config 装配消费；
+// 本面只出宿主实消费的符号——驱动子桶全量出处在 drivers/index.ts）
+export type { TranscriptMode, TranscriptModeResolution } from './drivers/transcript-mode.js';
+export {
+  APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
+  TRANSCRIPT_MODE_ENV,
+  classifyTranscriptModeEnv,
+  probeAppleTerminalOverSsh,
+  resolveTranscriptMode,
+  resolveTranscriptModeDetail,
+  shouldProbeAppleTerminalOverSsh,
+  withReplayedInput,
+} from './drivers/transcript-mode.js';
+// `/tui` 落盘回执与脚注文案单源（B10——选择器件本体件内消费不出面；`/tui` 命令注册与编排层
+// 开窗位归 B10 第二笔）
+export { formatTuiModeSavedReceipt } from './panels/tui-mode-picker.js';

@@ -88,6 +88,12 @@ export interface TuiFlags {
   readonly preset?: 'conservative' | 'balanced' | 'open';
   /** `-m` / `--model <模型>`：启动模型（与 BERRY_AGENT_MODEL 同位且旗标胜——透传装配根 model 位） */
   readonly model?: string;
+  /**
+   * 强制驻主屏原生滚动（屏幕模型 B10——07 篇 L194/L490/L807；对偶 codex `--no-alt-screen`）：
+   * 显式给出即压倒 env `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT` 与 settings `fullscreenTranscript`；
+   * 故意不立 `--alt-screen` 正旗（强制全屏由 settings 键或 env 承担——裁定 9）。
+   */
+  readonly noAltScreen?: boolean;
 }
 
 /** run 旗标族（07 §5「run 旗标族扩展」全量——批 13 SDK 通道消费） */
@@ -473,12 +479,15 @@ const NO_PLUGINS_FLAG: FlagSchema = { name: 'no-plugins', kind: 'boolean' };
 const DEBUG_FLAG: FlagSchema = { name: 'debug', kind: 'boolean' };
 /** 快速试件旗标（--plugin-file <path>——TUI/run 两入口收；dump-config 收而互斥拒） */
 const PLUGIN_FILE_FLAG: FlagSchema = { name: 'plugin-file', kind: 'value' };
+/** 驻主屏逃生旗标（B10——仅 TUI 主入口收；不增 --alt-screen 正旗——裁定 9） */
+const NO_ALT_SCREEN_FLAG: FlagSchema = { name: 'no-alt-screen', kind: 'boolean' };
 
 /**
  * TUI 入口会话起始旗标族先行四枚（R177——2026-12-05 YOLO 模式对与会话级审批策略规范
  * 先行批 Stage 1：07 §5 L490 / L807 本日批注——审计台账记 R177「未起」属 Wave 5
- * 排期项，四枚随本批先行；`-C` / `-i` / `--no-alt-screen` / `--strict-config` / `-c`
- * 维持 Wave 5）。短旗是长旗的别名（同表驱动——短名位）；值域单源 safety 词表。
+ * 排期项，四枚随本批先行；`-C` / `-i` / `--no-alt-screen`〔B10 支另批〕/ `--strict-config` /
+ * `-c` 维持 Wave 5——其中 `--no-alt-screen` 已随屏幕模型 B10 第一笔落，见上方
+ * NO_ALT_SCREEN_FLAG；合并 dev 后本注勘正）。短旗是长旗的别名（同表驱动——短名位）；值域单源 safety 词表。
  * `-s danger` 显式启动旗标不弹 R03 确认、不写会话事件、不配对（07 L322 R177 括注
  * 既有裁决）；`-a` 解析值经 TUI 入口透传装配根 `approvalPolicy`（四层解析胜者——
  * 会话无策略事件时的回落值）；`-s danger -a on-request` 即 YOLO 的启动期显式达成形
@@ -494,6 +503,7 @@ const TUI_SCHEMAS: readonly FlagSchema[] = [
   NO_PLUGINS_FLAG,
   DEBUG_FLAG,
   PLUGIN_FILE_FLAG,
+  NO_ALT_SCREEN_FLAG,
   SANDBOX_FLAG,
   APPROVAL_FLAG,
   PRESET_FLAG,
@@ -1203,6 +1213,7 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         ...(scan.values.has('approval') ? { approval: scan.values.get('approval') as ApprovalPolicyMode } : {}),
         ...(scan.values.has('preset') ? { preset: scan.values.get('preset') as NonNullable<TuiFlags['preset']> } : {}),
         ...(scan.values.has('model') ? { model: scan.values.get('model')! } : {}),
+        ...(scan.booleans.has('no-alt-screen') ? { noAltScreen: true } : {}),
       },
     };
     return finish(scan, command);
