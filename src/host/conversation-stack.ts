@@ -2808,7 +2808,8 @@ export function classifyErrorWithWindowOf(
  *   对中文低估约 2.3 倍而判 below 的静默形）；
  * - 缺桶 / 非数不猜（不带键——求和侧按 0 计；basis 的 cache 两件维持缺桶不落键）；
  * - 全零 / 坏形 / 缺席（中止早退、脚本零报形）= 无真值：返回不携带，调用方回落
- *   投影字符估算（chars/4——estimate 兜底档语义在此保底而非在服务侧猜测）；
+ *   投影字符估算（批 C·④ 起汉字 / 其余分道换算——estimate 兜底档语义在此保底而非在
+ *   服务侧猜测）；
  * - contextWindow 由调用方经栈级目录点查闭包携带（本函数只读日志、不查目录）。
  */
 export function lastUsageFactOf(log: SessionLog): UsageFact {
