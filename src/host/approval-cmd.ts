@@ -74,13 +74,28 @@ export interface ApprovalCommandOutcome {
   readonly text: string;
 }
 
-/** 当前态注入面（装配根注入四层解析胜者——来源标注与值同面呈现） */
+/**
+ * 当前态注入面（装配根**每次命令调用现取**注入——2026-12-05 YOLO 线 Stage 1 读面：
+ * 04 §9 L352 ①「(a) 当前态行的策略值与 sandbox 模式行 = 聚焦会话 fold 现值 ?? boot
+ * 解析值」；修前为装配期四层解析胜者快照——同屏 /status 与 footer 已读会话现值而本面
+ * 两行异源）。读失败（会话 fold 坏词抛）由装配位上抛——落点 = 命令腿通用「命令异常：」
+ * 回执（05 §1.1 session/approval-policy 行主控补充注 ②）。
+ */
 export interface ApprovalStatusFace {
+  /** 当前沙箱档（聚焦会话 sandbox/mode fold 现值 ?? boot 解析值） */
   readonly mode: SandboxMode;
+  /** 当前审批策略档（聚焦会话 session/approval-policy fold 现值 ?? boot 解析值） */
   readonly policy: ApprovalPolicyMode;
-  /** 档位来源标注（如「CLI --read-only」/「CLI --preset open」/「settings.json」/「缺省（代码常量）」） */
+  /**
+   * 档位来源标注：无切档事件时沿 boot 来源词（如「CLI --read-only」/「CLI --preset open」/
+   * 「settings.json」/「默认（代码内置）」）；会话内切档后 = 「本会话内切换」
+   * （sandbox/mode 事件无 source 位——档位轴一律取该词）
+   */
   readonly modeSource: string;
-  /** policy 来源标注（同上四层） */
+  /**
+   * policy 来源标注：无策略事件时沿 boot 三来源词；会话内切换后随策略事件 source 取词
+   * （04 §9 L352 ①——explicit → 「本会话内切换」、mode-pair → 「随无沙箱模式切换」）
+   */
   readonly policySource: string;
 }
 
@@ -166,23 +181,27 @@ function renderEntry(entry: ToolPolicyEntry, index: number): string {
   return `  [${index}] ${bits.join(' ')}`;
 }
 
-/** status 渲染（当前态两旋钮 + 来源 + 三档预设一览——纯读零副作用） */
+/** status 渲染（当前态两旋钮 + 来源 + 三档预设一览——纯读零副作用；值与来源读会话现值） */
 function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   const lines: string[] = [];
+  // 首行限定读为**启动期回落值**的来源序（04 §9 L352 F4）——会话内切换后的来源词以
+  // 注入面两值为准（本会话内切换 / 随无沙箱模式切换）
   lines.push('当前态（四层解析胜者——工具参数 > 会话策略 > CLI 旗标 > settings.json > 代码常量）：');
   lines.push(`  sandbox 模式 = ${deps.status.mode}（来源：${deps.status.modeSource}）`);
   // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列三值与来源」）：
-  // 当前值 + 四层来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——
-  // 用户在本面即可见 on-request 为合法可选档，缺省仍 ask）
+  // 当前值 + 来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——用户在本面
+  // 即可见 on-request 为合法可选档，缺省仍 ask）；当前值 / 来源 = 注入面会话现值
+  //（04 §9 L352 ①）
   lines.push(
     `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,
   );
-  // 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6 ③ 策略表半边改述）：本进程
-  // 写入的条目即刻生效、手编文件的改动须重启生效（修前「本面为启动时加载的副本」
-  // 对策略表失实——读 / 执不同步是真缺陷）；sandbox 模式与审批策略两位的读面改述
-  // 随 /approval 读面批同笔（本阶段仍为启动时加载的副本——如实）
+  // 邻句（2026-12-05 YOLO 线 Stage 1——04 §9 L352 F4 定句 + L354 F6 ③ / R6）：修前
+  // 「本面为启动时加载的副本——…」自 /approval 读面改会话现值起失实，整句改述为
+  // 「sandbox 模式与审批策略读当前会话现值；策略表经本进程写入的条目即刻生效——手编
+  // 文件的改动须重启生效；/approval entries 与 explain 立即读取文件」（「即刻生效」句
+  // 以 always 回写热载已落为前提——同线前序笔）
   lines.push(
-    `  （sandbox 模式与审批策略为启动时加载的副本；策略表经本进程写入的条目即刻生效——手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件）`,
+    '  （sandbox 模式与审批策略读当前会话现值；策略表经本进程写入的条目即刻生效——手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件）',
   );
   // 预设行（04 §9 L354 F6 ③ + R1 辖句收窄——「以后启动的默认值；当前会话不变（会话内
   // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话

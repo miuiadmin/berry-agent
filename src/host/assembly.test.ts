@@ -32,7 +32,7 @@ import { openWebuiFace } from './webui-bridge.js';
 import type { PluginRouteRegistry } from '../../plugins/sdk/index.js';
 import { canonicalWorkspaceRoot, clearWorkspaceRootCache } from '../context/index.js';
 import { canonicalPath } from '../safety/index.js';
-import { setSessionMode } from '../conversation/index.js';
+import { setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
 import { createAuditFace } from '../persist/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
@@ -2104,6 +2104,75 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(defaults.stack.approvalPolicySource).toBe('默认（代码内置）');
     } finally {
       await defaults.runtime.shutdown();
+    }
+  });
+
+  it('【修前红】/approval status 与 explain 读会话现值（04 §9 L352 ① / F4）：会话内切档 + 切策略后两行读会话 fold 现值、策略来源词随事件 source；无事件沿 boot 词；坏词事件落命令腿通用「命令异常：」回执', async () => {
+    const dir = tmpDir('host-asm-ap-read-');
+    const ws = tmpDir('host-asm-ap-read-ws-');
+    const faux = fauxProvider({ provider: 'faux-apr', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-apr/m1',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const notified: string[] = [];
+      assembly.stack.channels.addBackend(captureBackend(notified));
+      const session = assembly.stack.openStartupSession(ws);
+      const run = async (input: string): Promise<string> => {
+        const before = notified.length;
+        // 命令锚会话透传（TUI dispatchAnchored 同形——runWithSessionAnchor → dispatchCommand(input, sid)）
+        expect(await assembly.stack.channels.dispatchCommand(input, session.sessionId)).toBe(true);
+        await vi.waitFor(() => {
+          if (notified.length <= before) throw new Error('回执未达');
+        });
+        return notified.slice(before).join('\n');
+      };
+      // 基线：无会话事件——两行沿 boot 来源词（既有零变）
+      const boot = await run('/approval');
+      expect(boot).toContain('sandbox 模式 = workspace-write（来源：默认（代码内置））');
+      expect(boot).toContain('审批 policy = ask（来源：默认（代码内置）；值域 ask | on-request | never）');
+      // 邻句终形（04 §9 L352 F4 + R6——热载已落）：两轴读当前会话现值 + 策略表热载句
+      expect(boot).toContain('sandbox 模式与审批策略读当前会话现值');
+      expect(boot).not.toContain('启动时加载的副本');
+      // 会话内切档 danger + 切策略 never（explicit）：两行读会话 fold 现值、来源词随策略事件 source
+      //（修前红：status 读装配根注入的 boot 常量——同屏 /status 与 footer 已读会话现值、本面两行异源）
+      setSessionMode(session.driver.session, 'danger');
+      setSessionApprovalPolicy(session.driver.session, 'never', 'explicit');
+      const switched = await run('/approval');
+      expect(switched).toContain('sandbox 模式 = danger（来源：本会话内切换）');
+      expect(switched).not.toContain('sandbox 模式 = workspace-write');
+      expect(switched).toContain('审批 policy = never（来源：本会话内切换；值域 ask | on-request | never）');
+      expect(switched).not.toContain('审批 policy = ask（');
+      // explain 干跑携会话现值：never → 直接拒（不发起问询）
+      const neverExplain = await run('/approval explain write /tmp/x');
+      expect(neverExplain).toContain('按当前审批档 never 判');
+      expect(neverExplain).toContain('直接拒（policy-never');
+      // mode-pair 来源词（模式对写入形——Stage 2 落码前以事件直写模拟）
+      setSessionApprovalPolicy(session.driver.session, 'on-request', 'mode-pair');
+      const paired = await run('/approval');
+      expect(paired).toContain('审批 policy = on-request（来源：随无沙箱模式切换；');
+      const pairedExplain = await run('/approval explain write /tmp/x');
+      expect(pairedExplain).toContain('按当前审批档 on-request 判');
+      expect(pairedExplain).toContain('免问放行（policy-on-request');
+      // 坏词事件：读失败上抛（执法位 fail-closed 的同一抛源——装配位不吞）；落点 = 命令腿
+      // 通用「命令异常：」回执（TUI 命令腿 .catch → notify + foldErrorText——tui-entry e2e
+      // 另锁；本层锁抛源码位与人读文）
+      session.driver.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      await expect(assembly.stack.channels.dispatchCommand('/approval', session.sessionId)).rejects.toMatchObject({
+        code: 'APPROVAL_POLICY_INVALID',
+        message: expect.stringContaining('审批策略无效'),
+      });
+      await expect(
+        assembly.stack.channels.dispatchCommand('/approval explain write /tmp/x', session.sessionId),
+      ).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    } finally {
+      await assembly.runtime.shutdown();
     }
   });
 

@@ -499,6 +499,9 @@ describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6
   it('【修前红】策略表半边改述「本进程写入的条目即刻生效，手编文件的改动须重启生效」；预设行两旋钮半边 = 以后启动的默认值、当前会话不变（会话内经 /permissions 切换）', () => {
     const outcome = runApprovalCommand({ sub: 'status' }, baseDirs());
     expect(outcome.ok).toBe(true);
+    // 两轴读面半句终形（04 §9 L352 F4——/approval 读面批：读当前会话现值）
+    expect(outcome.text).toContain('sandbox 模式与审批策略读当前会话现值');
+    expect(outcome.text).not.toContain('为启动时加载的副本');
     // 策略表半边（旧句「本面为启动时加载的副本」对策略表失实——热载后本进程写入即刻生效）
     expect(outcome.text).toContain('策略表经本进程写入的条目即刻生效');
     expect(outcome.text).toContain('手编文件的改动须重启生效');

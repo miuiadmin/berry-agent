@@ -2784,6 +2784,31 @@ describe('TUI 入口四旗标透传装配根（R177 先行四枚——2026-12-05
     expect(await entry).toBe(0);
   });
 
+  it('/approval 读会话现值的读失败落点 = 命令腿通用「命令异常：」回执（05 §1.1 行主控补充注 ②）：坏词策略事件下 /approval 不炸请求', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('entry-approval-bad-data-'), rigDir('entry-approval-bad-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes('工作区写 · '));
+      const stack = stacks[0]!;
+      stack
+        .driverOf(stack.channels.focusedId!)!
+        .session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const mark = io.output.length;
+      io.send('/approval\r');
+      // 呈现位不炸请求：命令腿通用兜底「命令异常：」+ 码的人读文直呈
+      await until(() => squash(io.output.slice(mark)).includes('命令异常：'));
+      expect(squash(io.output.slice(mark))).toContain('审批策略无效');
+      expect(io.output.slice(mark)).not.toContain('当前态（四层解析胜者');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
   it('【修前红】--preset <名> 经 TUI 入口透传装配根两旋钮（conservative = read-only + ask）——逐次生效不写盘、不配对', async () => {
     const dataDir = rigDir('entry-preset-flag-data-');
     const stacks: ConversationStack[] = [];
