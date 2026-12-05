@@ -1236,6 +1236,20 @@ function processesMentioning(dir: string): string[] {
   return listed.stdout.split('\n').filter((line) => line.includes(dir));
 }
 
+/** 兜底清扫：命令行含 `dir` 的进程逐个 SIGKILL（测试自身失败路径的孤儿清场——幂等） */
+function sweepProcessesMentioning(dir: string): void {
+  for (const line of processesMentioning(dir)) {
+    const pid = Number(line.trim().split(/\s+/)[0]);
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // 已退
+      }
+    }
+  }
+}
+
 describe('pty 中继父死清场（测试基建——中继的父进程消失后整组自尽，不留真身孤儿进程）', () => {
   // 背景（2026-12-05 落码冷读乙路 N12）：失败腿的 afterEach 只 SIGKILL python 中继，孙进程（真身
   // node）被过继给 PPID 1 长期存活——一次变异跑遗留 12 个真身进程 5 小时。两道修：① afterEach 按
@@ -1278,6 +1292,51 @@ describe('pty 中继父死清场（测试基建——中继的父进程消失后
           // 组已不在
         }
       }
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    '清场助手按进程组杀：杀后中继与其子进程均不残留（只杀中继会留子进程孤儿）',
+    async () => {
+      // 中继（python3）→ 子进程（node 长驻）同组：中继以 detached 起跑、自成组长——与本文件四处
+      // 中继起跑同形（detached 位另有源码结构锁）
+      const dir = makeTmpDir('tui-pty-groupkill-');
+      const relayPath = join(dir, 'pty-relay.py');
+      const linger = join(dir, 'linger.mjs');
+      writeFileSync(relayPath, PTY_RELAY_PY);
+      writeFileSync(linger, 'setInterval(() => {}, 1000);\n');
+      const handle = spawn('python3', [relayPath, process.execPath, linger], {
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }) as ChildProcessWithoutNullStreams;
+      children.push(handle);
+      try {
+        await waitFor(
+          '中继与子进程起跑',
+          30_000,
+          () => processesMentioning(dir).length >= 2,
+          () => `在册进程：\n${processesMentioning(dir).join('\n')}`,
+        );
+        killRelayGroup(handle);
+        await waitFor(
+          '中继与子进程整组退出',
+          15_000,
+          () => processesMentioning(dir).length === 0,
+          () => `残留进程：\n${processesMentioning(dir).join('\n')}`,
+        );
+      } finally {
+        // 失败路径兜底：按路径逐个清（不留孤儿——本锁自身不得制造它要防的东西）
+        sweepProcessesMentioning(dir);
+      }
+      // 结构锁：本文件每处管道形中继起跑（`stdio: ['pipe', 'pipe', 'pipe']`）都紧跟 `detached: true,`
+      //（自成组长——组杀的前提）；四处产线起跑位 + 本锁自身一处，逐一对应
+      const source = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+      const pipeSpawns = source.match(/stdio: \['pipe', 'pipe', 'pipe'\],/g)?.length ?? 0;
+      const detachedPipeSpawns =
+        source.match(/^( *)detached: true,\n\1stdio: \['pipe', 'pipe', 'pipe'\],/gm)?.length ?? 0;
+      expect(pipeSpawns).toBeGreaterThanOrEqual(5);
+      expect(detachedPipeSpawns).toBe(pipeSpawns);
     },
     60_000,
   );
