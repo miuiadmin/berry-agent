@@ -34,7 +34,8 @@ const SESSION = 's1';
 /**
  * 只查重、不查丢的标记字母：T = 工具进度面板行标记（面板随回合关闭合法消失；工具结果
  * 正文另有 `#R..#` 标记受「不丢」检测）。P 类进度行在工具结果消息里有 durable 副本
- * （`#P..#` 六行随 toolResult 落账）——不豁免，副本被吞即「不丢」判红。
+ * （工具卡折叠态只渲染末几行——入已定稿账的是可见的那几行）——不豁免，副本被吞即
+ * 「不丢」判红。
  */
 const PANEL_ONLY_LETTERS = new Set(['T']);
 const MARK_RE = /#([A-Z]+?)(\d{0,3})#/gu;
@@ -489,7 +490,8 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
         partial: assistant([{ type: 'text', text: tx }]),
       });
       if (tx.length === 6) {
-        // 正文出到一半时键入六行草稿（LF = ctrl+j 换行——editor.new-line 键集）——输入框逐行长高
+        // 正文出到一半时键入六行草稿（LF = ctrl+j 换行——editor.new-line 键集）——输入框一帧内长高
+        // （本装置六行稿单帧到达；真终端逐行到达时长高逐帧发生——增高支两形同律）
         await h.type('type draft', '草稿第一行\n草稿第二行\n草稿第三行\n草稿第四行\n草稿第五行\n草稿第六行');
       }
     }
