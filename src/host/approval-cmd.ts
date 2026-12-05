@@ -19,7 +19,14 @@
  *    （safety adjudicateOnRequestExemption，非第二实现）：`ask` 照问照审、
  *    `on-request` × 围禁面内免问放行（policy-on-request）+ 升权尾注、围禁面
  *    之外照问照审、`never` 直接拒（policy-never——不发起问询）；策略表 allow／
- *    deny 命中仍先于档位分支呈现（评估序 (1)／(4) 在前）；
+ *    deny 命中仍先于档位分支呈现（评估序 (1)／(4) 在前）。**bash 族新序位结论行**
+ *    （2026-12-05 YOLO 线 Stage 2b-①——04 §9 L352 本日批注 ② + 主控补充注 R7 / S-a）：
+ *    结论行次序 = deny 命中行 → (3′) 工具腿必拒硬拒行（safety adjudicateToolLegDenial
+ *    同源——先于 allow 命中行，落表 allow 条目对硬拒命令不生效、allow 行不出）→
+ *    (3″) 危险命令命中行「照问照审（已知危险命令：<成员名>——落表允许条目与粘性
+ *    不免问）」（命中时 allow 行不出）→ allow 命中行 → 档位分支；`never` 档的危险命令
+ *    命中行文案「直接拒绝（已知危险命令：<成员名>——当前审批策略下不问）」；档位分支
+ *    增判据四形「照问照审（已知危险命令：<成员名>——on-request 下不免问）」；
  *  - `preset <名>`——预设写盘（settings.json 两键 + tool-policy.json 建议
  *    集 append；半应用防护=坏形全拒；切换不清不删既有条目）；成功尾经
  *    onPresetApplied 落 preset/applied 审计（恰一笔——包装方 warn 不阻塞）。
@@ -35,12 +42,16 @@ import { join, resolve as resolvePath } from 'node:path';
 import {
   APPROVAL_POLICY_MODES,
   adjudicateOnRequestExemption,
+  adjudicateToolLegDenial,
   canonicalPath,
+  dangerousCommandAskFields,
   FS_WRITE_TOOLS,
   isSandboxExecLeg,
   matchToolPolicy,
   policyHitNote,
+  recognizeDangerousCommand,
 } from '../safety/index.js';
+import type { DangerousCommandRecognition } from '../safety/index.js';
 import type { ToolPolicyEntry } from '../safety/index.js';
 import { approvalPresetOf, APPROVAL_PRESETS, presetSuggestedEntries } from '../safety/index.js';
 import type { ApprovalPresetName } from '../safety/index.js';
@@ -267,22 +278,41 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
  * fence／可写根三位与沙箱 read-only 让棒不在干跑面（`carryNote` 沿各族 allow
  * 行既有「……照走」形如实尾注）。cause → 结论：
  * - 免问（on-request × 围禁面内）→「免问放行（policy-on-request——沙箱内免
- *   问）」+「携升权申请时照入审批」尾注；
+ *   问）」+「携升权申请时由工具腿升权审批恰一次问询」尾注（04 §9 L352 本日批注 ②
+ *   ——升权单问后旧尾注「照入审批」读作恰一次问询）；
  * - policy-never →「直接拒（policy-never——不发起问询）」（「无审批面」专指
  *   headless 无应答者，不在此用）；
+ * - dangerous-command（判据四——04 §9 L352 本日批注 ②：on-request × 围禁面 × 无
+ *   升权申请 × 危险命令识别命中）→「照问照审（已知危险命令：<成员名>——on-request
+ *   下不免问）」（成员人面词经 dangerousCommandAskFields 单源取句；仅超帽形取定句）；
  * - policy-ask／围禁面外／携申请 →「照问照审」（沿旧；围禁面外注明与 ask 档
  *   同形）。
+ *
+ * `dangerous` = 调用方对命令原文的识别结论（非 bash 族 / 未命中 = undefined——
+ * 守门行 (5′) 位同携；2026-12-05 YOLO 线 Stage 2b-①）。
  */
-function renderPolicyVerdict(policy: ApprovalPolicyMode, toolName: string, carryNote?: string): string {
-  const verdict = adjudicateOnRequestExemption({ policyMode: policy, toolName, args: undefined });
+function renderPolicyVerdict(
+  policy: ApprovalPolicyMode,
+  toolName: string,
+  carryNote?: string,
+  dangerous?: DangerousCommandRecognition,
+): string {
+  const verdict = adjudicateOnRequestExemption({
+    policyMode: policy,
+    toolName,
+    args: undefined,
+    ...(dangerous !== undefined ? { dangerousCommand: dangerous } : {}),
+  });
   if (verdict.exempt) {
-    return `免问放行（${verdict.reason}——沙箱内免问${carryNote !== undefined ? `；${carryNote}` : ''}）——携升权申请时照入审批`;
+    return `免问放行（${verdict.reason}——沙箱内免问${carryNote !== undefined ? `；${carryNote}` : ''}）——携升权申请时由工具腿升权审批恰一次问询`;
   }
   switch (verdict.cause) {
     case 'policy-never':
       return '直接拒（policy-never——不发起问询）';
     case 'outside-confinement-surface':
       return '照问照审（回落审批——不在沙箱围禁面，on-request 档下与 ask 档同形）';
+    case 'dangerous-command':
+      return `照问照审（${dangerousCommandAskFields(dangerous!).reason}——on-request 下不免问）`;
     default:
       return '照问照审（回落审批）';
   }
@@ -362,10 +392,45 @@ function renderExplain(
       { tool: sub.tool, effect: 'exec', bashCommand: sub.pattern, workspace: workspaceRoot },
       now,
     );
+    const execHead = `  exec 级别（命令「${sub.pattern}」）：`;
+    // 结论行次序（04 §9 L352 本日批注 ② + 主控补充注 R7 / S-a——与守门评估序同序）：
+    // deny 命中行 → (3′) 工具腿必拒硬拒行 → (3″) 危险命令命中行 → allow 命中行 → 档位分支
+    // ① deny 命中（(1) 最先——任何面不可翻转）
+    if (hit !== undefined && hit.entry.decision === 'deny') {
+      lines.push(`${execHead}命中 ${policyHitNote(hit)} → 硬拒（用户主权，任何面不可翻转）`);
+      lines.push(renderEntry(hit.entry, hit.index));
+      return { ok: true, text: lines.join('\n') };
+    }
+    // ② (3′) 工具腿必拒不问（safety adjudicateToolLegDenial——与守门行同一纯函数；解析锚 =
+    //    工作区根〔explain 无 cwd 实参〕）：先于 allow 命中行——落表 allow 条目对硬拒命令
+    //    恒不生效，allow 命中行不出（S-a 对 (3″) 的同向处置）
+    const legDenial = adjudicateToolLegDenial(sub.pattern, workspaceRoot);
+    if (legDenial !== undefined) {
+      lines.push(`${execHead}硬拒（${legDenial.code}——任何模式恒拒、不发起问询）`);
+      return { ok: true, text: lines.join('\n') };
+    }
+    // ③ (3″) 危险命令识别命中（04 §9 L350 主控补充注 (p)）——不被 (4) allow 免问
+    const dangerous = recognizeDangerousCommand(sub.pattern);
+    if (dangerous !== undefined) {
+      const reason = dangerousCommandAskFields(dangerous).reason; // 「已知危险命令：<成员名>」/ 仅超帽定句
+      if (policy === 'never') {
+        // S-a：never 档的命中行文案——(6) 入口即拒，不呈「照问照审」
+        lines.push(`${execHead}直接拒绝（${reason}——当前审批策略下不问）`);
+        return { ok: true, text: lines.join('\n') };
+      }
+      // (3″) 命中行；其后 allow 命中行不出（该条目对本命令不免问——S-a）
+      lines.push(`${execHead}照问照审（${reason}——落表允许条目与粘性不免问）`);
+      // 档位分支（判据四形 / ask 档沿旧）
+      lines.push(
+        `  （当前审批档 ${policy}：${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走', dangerous)}）`,
+      );
+      return { ok: true, text: lines.join('\n') };
+    }
+    // ④ allow 命中行（(4)）→ ⑤ 档位分支（无命中）
     lines.push(
       hit === undefined
-        ? `  exec 级别（命令「${sub.pattern}」）：无命中——${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走')}`
-        : `  exec 级别（命令「${sub.pattern}」）：命中 ${policyHitNote(hit)} → ${hit.entry.decision === 'deny' ? '硬拒（用户主权，任何面不可翻转）' : '免问放行（advisory——confine/沙箱面照走）'}`,
+        ? `${execHead}无命中——${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走')}`
+        : `${execHead}命中 ${policyHitNote(hit)} → 免问放行（advisory——confine/沙箱面照走）`,
     );
     if (hit !== undefined) lines.push(renderEntry(hit.entry, hit.index));
     return { ok: true, text: lines.join('\n') };
