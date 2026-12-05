@@ -924,3 +924,61 @@ describe('Wave 3b R141：settings requestUserInput 布尔开关', () => {
     expect(disk.customKey).toBe(99);
   });
 });
+
+describe('屏幕模型 B10：settings fullscreenTranscript 布尔键（04 篇 L354 校验律）', () => {
+  it('读侧接受 true/false，缺席为 undefined，非 boolean 忽略点名警告且不殃及其余键；写侧单键增量落盘保留未知键、坏文件拒写', () => {
+    const dir = tmpDir('settings-ft-');
+    // 1) true / false 均正常读入且不落未知键 warn
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({ fullscreenTranscript: true, sandboxMode: 'read-only' }),
+    );
+    const okTrue = captureWarn();
+    const loadTrue = readHostSettings(dir, { warn: okTrue.warn });
+    expect(loadTrue.healthy).toBe(true);
+    expect(loadTrue.settings.fullscreenTranscript).toBe(true);
+    expect(loadTrue.settings.sandboxMode).toBe('read-only');
+    expect(okTrue.warnings).toEqual([]);
+
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: false }));
+    const okFalse = captureWarn();
+    expect(readHostSettings(dir, { warn: okFalse.warn }).settings.fullscreenTranscript).toBe(false);
+    expect(okFalse.warnings).toEqual([]);
+
+    // 2) 非 boolean 忽略点名警告，好键照常生效
+    for (const badVal of ['true', '1', 1, null, {}]) {
+      writeFileSync(
+        join(dir, SETTINGS_BASENAME),
+        JSON.stringify({ fullscreenTranscript: badVal, sandboxMode: 'read-only' }),
+      );
+      const bad = captureWarn();
+      const loadBad = readHostSettings(dir, { warn: bad.warn });
+      expect(loadBad.healthy).toBe(true);
+      expect(loadBad.settings.fullscreenTranscript).toBeUndefined();
+      expect(loadBad.settings.sandboxMode).toBe('read-only');
+      expect(bad.warnings.some((w) => w.includes('fullscreenTranscript'))).toBe(true);
+    }
+
+    // 3) 缺席为 undefined
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({}));
+    expect(readHostSettings(dir).settings.fullscreenTranscript).toBeUndefined();
+
+    // 4) 写侧单键增量合并保留未知键与已有键
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark', userNote: 'keep-me' }));
+    expect(writeHostSettings(dir, { fullscreenTranscript: true })).toBe('written');
+    const diskAfterTrue = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(diskAfterTrue).toEqual({ theme: 'dark', userNote: 'keep-me', fullscreenTranscript: true });
+    // 写回 false 且写他键不动 fullscreenTranscript
+    expect(writeHostSettings(dir, { fullscreenTranscript: false })).toBe('written');
+    expect(writeHostSettings(dir, { sandboxMode: 'read-only' })).toBe('written');
+    const diskAfterOther = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(diskAfterOther.fullscreenTranscript).toBe(false);
+    expect(diskAfterOther.sandboxMode).toBe('read-only');
+    expect(diskAfterOther.userNote).toBe('keep-me');
+
+    // 5) 坏 JSON 拒写返回 rejected
+    const badDir = tmpDir('settings-ft-bad-');
+    writeFileSync(join(badDir, SETTINGS_BASENAME), '{bad json');
+    expect(writeHostSettings(badDir, { fullscreenTranscript: true })).toBe('rejected');
+  });
+});

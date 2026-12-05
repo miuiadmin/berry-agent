@@ -181,6 +181,13 @@ export interface HostSettings {
    * 警告（同 `animations` 键律）。非敏感件。
    */
   readonly requestUserInput?: boolean;
+  /**
+   * TUI 全屏转录模式持久开关（屏幕模型 B10——04 篇 L354 键名清单与校验律；对偶
+   * codex `tui.fullscreen_transcript`）：期 1 缺省 `false`（驻主屏终端原生滚动）、
+   * `true` = 全屏转录视图（仍受终端限制闸与 `--no-alt-screen` / env 覆盖约束）。
+   * 本面只存取与形校验（非 boolean 忽略点名警告——承 `animations` 键律）。非敏感件。
+   */
+  readonly fullscreenTranscript?: boolean;
 }
 
 /** 读侧选项 */
@@ -370,6 +377,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     skillsDisabled,
     sessionPickerView,
     requestUserInput,
+    fullscreenTranscript,
     ...rest
   } = record;
   const unknownKeys = Object.keys(rest);
@@ -390,6 +398,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     skillsDisabled?: readonly string[];
     sessionPickerView?: UiSessionPickerDensity;
     requestUserInput?: boolean;
+    fullscreenTranscript?: boolean;
   } = {};
   if (sandboxMode !== undefined) {
     if (typeof sandboxMode === 'string' && SANDBOX_MODES.includes(sandboxMode)) {
@@ -587,6 +596,15 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       warn('配置键 requestUserInput 须为布尔值（true|false）——忽略该键');
     }
   }
+  // fullscreenTranscript 布尔校验（屏幕模型 B10——04 篇 L354：期 1 缺省 false，
+  // 非 boolean 忽略点名警告，承 animations 键律）
+  if (fullscreenTranscript !== undefined) {
+    if (typeof fullscreenTranscript === 'boolean') {
+      settings.fullscreenTranscript = fullscreenTranscript;
+    } else {
+      warn('配置键 fullscreenTranscript 须为布尔值（true|false）——忽略该键');
+    }
+  }
   return { settings, healthy: true };
 }
 
@@ -664,6 +682,7 @@ export function writeHostSettings(
   if (patch.skillsDisabled !== undefined) next.skillsDisabled = patch.skillsDisabled; // R50 用户侧禁用技能集
   if (patch.sessionPickerView !== undefined) next.sessionPickerView = patch.sessionPickerView; // R174 第十键同律
   if (patch.requestUserInput !== undefined) next.requestUserInput = patch.requestUserInput; // R141 多问题提问工具开关
+  if (patch.fullscreenTranscript !== undefined) next.fullscreenTranscript = patch.fullscreenTranscript; // B10 全屏转录开关
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;
   // 敏感产物落盘 0600 纵深档（05 §6.6——2026-10-18 59 轮 L3 批扩列）：mode 落
