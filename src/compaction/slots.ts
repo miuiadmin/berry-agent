@@ -112,10 +112,14 @@ export function resolveMaterialBudgetOverride(override: Partial<CompactionConfig
 
 /**
  * 配置合并（席位 partial → 基线 / 装配覆盖 → 缺省——两处同调）：**显式 `undefined` 值的键
- * 视同未设**（Partial 语义——可选字段的 undefined 不得覆盖基线或已落席值）。批 D·① 码面
- * 冷读清偿（甲路 S2 / 乙路 S5）：`setConfig({ materialBudgetChars: undefined })` 这类键在
- * 场、值缺席的形，值读法 = 未设而键读法（展开合并）会把 undefined 带进生效配置——预算位
- * 失值后素材恒判超预算。略过 undefined 值的键后两读法一致；退役别名键亦随之不入生效面。
+ * 视同未设**（Partial 语义——可选字段的 undefined 不得覆盖基线；合并只有「基线 ← 现席位
+ * partial」一层——席位重设即整体替换，不跨次叠加）。批 D·① 码面冷读清偿（甲路 S2 /
+ * 乙路 S5）：`setConfig({ materialBudgetChars: undefined })` 这类键在场、值缺席的形，值读法
+ * = 未设而键读法（展开合并）会把 undefined 带进生效配置——预算位失值后素材恒判超预算。
+ * 略过 undefined 值的键后两读法一致；退役别名键亦随之不入生效面。
+ * 写入走自有数据属性定义（码面冷读甲路收尾须修 R1）：下标赋值遇 partial 的自有 `'__proto__'`
+ * 键会命中 `Object.prototype` 的 setter——改写生效配置的原型并静默丢键；`defineProperty`
+ * 与展开合并同语义（自有键按数据属性保留，本仓同类位惯例）。
  * 纯函数：不 mutate 入参（新建对象）。
  */
 export function mergeDefinedConfig(
@@ -124,7 +128,8 @@ export function mergeDefinedConfig(
 ): CompactionConfig {
   const merged: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(partial ?? {})) {
-    if (value !== undefined) merged[key] = value;
+    if (value === undefined) continue;
+    Object.defineProperty(merged, key, { value, enumerable: true, configurable: true, writable: true });
   }
   return merged as unknown as CompactionConfig;
 }
