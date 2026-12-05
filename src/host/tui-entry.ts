@@ -2856,14 +2856,18 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             modelInfoOf: (modelId) => stack.llm.getModel(modelId),
           },
         }),
-      // `?` 闲态教学键柄（V-3 注⑦④——text 路分诊）：与 /help 命令同一开屏
-      // 本体（上 openHelpPanel 闭包）；backend 空稿闲态门控后回调（层③.7）
-      onHelpShortcut: () => openHelpPanel(),
+      // `?` 速查底行自定义命令名（R158——07 篇 L245 3d 规范先行 / 设计稿 B9；对偶 codex
+      // 速查底行 `/keymap customize`）：只在命令已注册时供给——`/keymap` 本体归 R153，落地前
+      // 不出底行（不指路未落地命令，与 keybindingRejectionNote 的 /help 指路同律）。`?` 单键
+      // 自 R158 起在 backend 内翻转速查覆盖层（空稿 ∧ 无模态面——不看任务运行态，层③.7）；
+      // 全量命令册 = /help 命令与 leader h 分支（下 onLeaderBranch——两入口一动作）。
+      shortcutsFooterCommand: () => (stack.channels.getCommand('keymap') !== undefined ? 'keymap' : null),
       // Ctrl+X leader 前缀键分支柄（B4——2026-10-05 ZCode TUI 对标批 07
       // §4.1 定形注；挖掘 36 轮批 [2] 扩 c 分支）：分支复用命令 dispatch 单源
       // 非新开面板路——b/m 分支名与 localCommands 表名严格同文（查表 run，与
-      // /jobs、/model 命令同一动作体）；h 分支与 `?` 教学键 / /help 命令同一
-      // openHelpPanel 本体（三入口一动作）；c 分支 = 通道核命令 /copy
+      // /jobs、/model 命令同一动作体）；h 分支与 /help 命令同一 openHelpPanel
+      // 本体（两入口一动作——`?` 单键自 R158 起开速查覆盖层，不再与之同柄）；
+      // c 分支 = 通道核命令 /copy
       //（lastResponse 注入注册面——非本地命令族）走 dispatchAnchored seam
       //（自动锚同律）；dispatch false（注入缺席命令不在册）静默 no-op
       //（b/m 查表 find() 空转同族语义）。backend 五闸/四闸门控后回调（层⓪/层③.4）
@@ -3269,7 +3273,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
 
     // —— /help 命令注册（R7 批 10k——host 装配侧直挂）：开屏体 = 上
-    // openHelpPanel 闭包（V-3 注⑦④——与 `?` 闲态教学键同一本体）
+    // openHelpPanel 闭包（全量命令册——`?` 单键自 R158 起开速查覆盖层，leader h 分支同开本屏）
     stack.channels.registerCommand(
       'help',
       async () => {

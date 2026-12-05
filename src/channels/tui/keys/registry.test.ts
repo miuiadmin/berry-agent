@@ -654,11 +654,11 @@ describe('3a 键位续批：R159 InputContext 位集 + ActionDef.when 可用性�
     expect(ctxClear(BASE | INPUT_CTX.POPUP, INPUT_CTX.POPUP)).toBe(false);
   });
 
-  it('global.help when 门：空稿闲态无模态面才开（忙态 / 非空稿 / overlay / 弹层 / input-ask / 回搜 / 待靶各闭一腿）', () => {
+  it('global.help when 门（R158 ① 翻档）：空稿 + 无模态面即开、不看任务运行态（忙态照开——修前红：忙态闭）；非空稿 / overlay / 弹层 / input-ask / 回搜 / 待靶各闭一腿', () => {
     const map = new Keymap();
     expect(map.actionAvailable('global.help', BASE)).toBe(true);
+    expect(map.actionAvailable('global.help', BASE | INPUT_CTX.BUSY)).toBe(true); // R158 ①：去忙态闸
     for (const bit of [
-      INPUT_CTX.BUSY,
       INPUT_CTX.INPUT_ASK,
       INPUT_CTX.OVERLAY,
       INPUT_CTX.POPUP,

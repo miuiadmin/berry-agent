@@ -13,14 +13,19 @@
  *   全帧补显；活体跟随挂账同源）；
  * - **退出键面（R157 只读 viewer 族定值——2026-12-03 TUI 对标 Codex 批 3a）**：q/Esc 收屏、
  *   Ctrl+C 收屏不打断（主屏再按 ctrl+c 打断）、Ctrl+D 归 ScrollView 半页下（不再
- *   退出进程；pager 键面全列见 keys/list-nav.ts）。
+ *   退出进程；pager 键面全列见 keys/list-nav.ts）；
+ * - **键位行两段着色（R158 ③——2026-12-03 3d 规范先行，07 篇 L245）**：`/help` 副屏维持
+ *   全量命令册，键帽段 bold（`keys/hint.ts` 键名样式单源——与 `?` 速查覆盖层的「accent
+ *   无 bold」分立）+「（不可覆盖）」次级段 dim；动作词默认前景。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
+import { DIM_STYLE, stringWidth } from '../../engine/index.js';
 import { ScrollView } from '../scroll/scroll-view.js';
+import type { VisualSegment } from '../editor/visual-lines.js';
 import { shortIdOf } from '../backend/transcript.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import type { ActionScope, ActionView } from '../keys/registry.js';
-import { hintLine } from '../keys/hint.js';
+import { hintLine, keyHintStyle } from '../keys/hint.js';
 import { fitLine } from '../row-segments.js';
 import { VIEWER_HEAD_MARK, headStyleOf, renderViewerHintBar, weakLineStyle } from './panel-chrome.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
@@ -86,8 +91,24 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
  * 帮助面内容件：ScrollView 子类 + OverlayContent（副屏 root——render 直收
  * 全屏 region）。行集构造后静态（快照档）。
  */
+/** 键位行样式边界（R158 ③——writeSlice 分段写消费；下标 = 行内 UTF-16 码元） */
+interface HelpKeyRange {
+  /** 键帽段终点（`[0, keyEnd)` 取键名段样式——含无缺省键条的「未绑定」注记） */
+  readonly keyEnd: number;
+  /** 「（不可覆盖）」注记起点（可覆盖条目为 null——行尾无 dim 段） */
+  readonly noteStart: number | null;
+}
+
 export class HelpViewer extends ScrollView implements OverlayContent {
   private readonly sessionId: string;
+  /** 行集副本（writeSlice 分段写的取文源——基类行集私有） */
+  private readonly helpLines: string[];
+  /** 键位行样式边界（行下标 → 边界；非键位行不在表——委托基类行样式档） */
+  private readonly keyRanges: ReadonlyMap<number, HelpKeyRange>;
+  /** 键帽段样式（律三键名段单源——bold；亮底混色需探测色，本件未接终端色取 Reset + bold） */
+  private readonly keyStyle: Readonly<CellStyle>;
+  /** 「（不可覆盖）」次级段样式 */
+  private readonly noteStyle: Readonly<CellStyle> = DIM_STYLE;
   private readonly onExit: (() => void) | undefined;
   /** 头行 accent 派生样式（theme 注入位——缺省 DEFAULT_THEME） */
   private readonly headStyle: Readonly<CellStyle>;
@@ -105,8 +126,49 @@ export class HelpViewer extends ScrollView implements OverlayContent {
     // onInterrupt / onQuit 随 R157 只读 viewer 族定值退役消费（ctrl+c 收屏不打断、
     // ctrl+d 半页下；options 键位保留供装配面零改兼容）
     this.headStyle = headStyleOf(theme);
-    this.setLines(buildHelpLines(options.commands, options.actions));
+    const built = buildHelpLinesWithRanges(options.commands, options.actions);
+    this.helpLines = built.lines;
+    this.keyRanges = built.keyRanges;
+    this.keyStyle = keyHintStyle({ theme });
+    this.setLines(built.lines);
     this.scrollToTop(); // 开屏锚顶（ScrollView 缺省贴尾为回看器语义——帮助册首段是命令头）
+  }
+
+  /**
+   * 视口切片写出覆写（R158 ③ 两段着色）：键位条目行 = 键帽段 bold + 动作词默认前景 +
+   * 「（不可覆盖）」dim（视觉段可跨边界——按边界逐段切写；续段悬挂缩进同基类）；
+   * 非键位行（段头 / 分组头 / 命令册）委托基类（行样式档——分组头与段头弱线取色链承接）。
+   */
+  protected writeSlice(buffer: CellBuffer, region: Region, displayRow: number, seg: VisualSegment): void {
+    const range = this.keyRanges.get(seg.line);
+    if (range === undefined) {
+      super.writeSlice(buffer, region, displayRow, seg);
+      return;
+    }
+    const line = this.helpLines[seg.line] ?? '';
+    const indentCols = seg.startCol > 0 ? this.continuationColsOfLine(seg.line) : 0;
+    if (indentCols > 0) buffer.writeText(region.row + displayRow, region.col, ' '.repeat(indentCols));
+    const start = seg.startCol;
+    const end = start + seg.length;
+    const cuts = [start];
+    for (const bound of [range.keyEnd, range.noteStart]) {
+      if (bound !== null && bound > start && bound < end) cuts.push(bound);
+    }
+    cuts.push(end);
+    let cursor = region.col + indentCols;
+    for (let index = 0; index + 1 < cuts.length; index++) {
+      const from = cuts[index]!;
+      const text = line.slice(from, cuts[index + 1]!);
+      // 注记段 dim 优先于键帽段（两段不相交——noteStart 恒在 keyEnd 之后）
+      const style =
+        range.noteStart !== null && from >= range.noteStart
+          ? this.noteStyle
+          : from < range.keyEnd
+            ? this.keyStyle
+            : undefined;
+      buffer.writeText(region.row + displayRow, cursor, text, style);
+      cursor += stringWidth(text);
+    }
   }
 
   /** 量高：头行 + 视口全量 + 底行提示（副屏 root 不经布局路） */
@@ -170,7 +232,19 @@ export class HelpViewer extends ScrollView implements OverlayContent {
  * 隐藏位过滤在命令册段入口（hidden 条目不进册——名列宽按过滤后可见集算）。
  */
 export function buildHelpLines(allCommands: readonly HelpCommandEntry[], actions: readonly ActionView[]): string[] {
+  return buildHelpLinesWithRanges(allCommands, actions).lines;
+}
+
+/**
+ * 行集 + 键位行样式边界（HelpViewer 构造消费——与 `buildHelpLines` 同一拼式单源：
+ * 条目行 = `键串.padEnd(keyCol) + 动作标签 + 注记`，边界按码元下标回推）。
+ */
+function buildHelpLinesWithRanges(
+  allCommands: readonly HelpCommandEntry[],
+  actions: readonly ActionView[],
+): { readonly lines: string[]; readonly keyRanges: ReadonlyMap<number, HelpKeyRange> } {
   const lines: string[] = [];
+  const keyRanges = new Map<number, HelpKeyRange>();
   // 隐藏位过滤（R27 批注 ④——消费侧按位再滤：命令册类消费面不列隐藏命令）
   const commands = allCommands.filter((cmd) => cmd.hidden !== true);
   // 命令册段：名列对齐（最宽名 + 2，帽 24——超宽名独行列）
@@ -205,7 +279,12 @@ export function buildHelpLines(allCommands: readonly HelpCommandEntry[], actions
     // 全局键此前被按域一刀切误标「不可覆盖」，与 resolveKeybindings 受理其
     // 覆盖的事实相抵；判据真源 = ActionView.overridable 册位透传）
     const note = action.overridable ? '' : '（不可覆盖）';
-    lines.push(`${keys.padEnd(keyCol)}${action.label}${note}`.trimEnd());
+    const padded = keys.padEnd(keyCol);
+    keyRanges.set(lines.length, {
+      keyEnd: keys.length,
+      noteStart: note === '' ? null : padded.length + action.label.length,
+    });
+    lines.push(`${padded}${action.label}${note}`.trimEnd());
   }
-  return lines;
+  return { lines, keyRanges };
 }

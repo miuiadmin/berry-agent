@@ -204,15 +204,17 @@ const noModalSurface = (ctx: InputContext): boolean =>
   ctxClear(ctx, INPUT_CTX.POPUP, INPUT_CTX.OVERLAY, INPUT_CTX.INPUT_ASK, INPUT_CTX.SEARCHING_HISTORY);
 
 /**
- * `?` 速查教学键可用性门（R159 × R161 ③）：无 overlay / 弹层 / input-ask /
- * 回搜 / jump 待靶 + 空稿 + 闲态（与 leader 上下文门分门——leader 不看空稿与忙态；
- * `?` 速查门暂维持现行七闸，去忙态闸归设计稿 B9 ShortcutsOverlay 同批）。
+ * `?` 速查键可用性门（R159 × R161 ③；R158 ① 翻档——07 篇 L245 3d 规范先行，设计稿 B9
+ * ShortcutsOverlay）：空稿 + 无模态面（无 overlay / 弹层 / input-ask / 回搜 / jump 待靶）——
+ * **不看任务运行态**（对齐 codex toggle_shortcut_mode：忙态空稿照开、流式帧继续；原忙态闸
+ * 随 B9 退席）。「非 paste burst」归事件轨（bracketed paste 走 paste 事件、不进 text 路；
+ * 无 bracketed paste 的击键粘贴形——首字符开速查、次字符即收且入稿，输入不丢）；
+ * 「无 hint_override」= 无模态面本体。与 leader 上下文门分门——leader 不看空稿与忙态。
  */
 const helpShortcutGate = (ctx: InputContext): boolean =>
   ctxHas(ctx, INPUT_CTX.DRAFT_EMPTY) &&
   ctxClear(
     ctx,
-    INPUT_CTX.BUSY,
     INPUT_CTX.INPUT_ASK,
     INPUT_CTX.OVERLAY,
     INPUT_CTX.POPUP,
@@ -1569,7 +1571,7 @@ export class Keymap {
 
   /**
    * 和弦表（R09 ①——路由 chord 小层消费；rebind 后按新键集重铸）。前缀位标 leader
-   * 与否决定待续窗（leader 前缀 = LEADER_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS）。
+   * 与否决定待续窗（leader 前缀 = 持久哨兵 PERSISTENT_WINDOW_MS、普通和弦 = CHORD_WINDOW_MS）。
    */
   get chords(): ChordTable {
     if (this.chordTableCache !== null) return this.chordTableCache;
