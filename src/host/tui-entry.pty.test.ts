@@ -163,24 +163,18 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  *   不跑）→ 先杀真身进程组、再整组自尽，不留真身 node 孤儿。
  * - **退场兜底**：SIGTERM → 处理器抛 SystemExit（退 143）；stdout 管道断（BrokenPipeError）等异常
  *   照常上抛。两条路都经 `finally` 杀真身进程组（正常路真身已自退——无事）；退出码路径不变。
+ *   SIGTERM 处理器先于起真身安装、`finally` 罩住起真身之后的每一行（起真身到装处理器之间的窗口内
+ *   收 SIGTERM 会走缺省处置——中继被杀死、`finally` 不跑、真身成孤儿）。
  * argv：[1] 属主 pid、[2] 真身 pid 落盘路径、其余 = 真身 argv。
  */
 const PTY_RELAY_PY = `import os, pty, select, signal, struct, fcntl, termios, subprocess, sys
 argv = sys.argv[1:]
 owner = int(argv.pop(0))
 pid_file = argv.pop(0)
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-try:
-    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, process_group=0)
-except TypeError:
-    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, preexec_fn=os.setpgrp)
-os.close(slave)
-with open(pid_file, 'w') as f:
-    f.write(str(child.pid))
+child = None
 def kill_child_group():
     # 先按组杀（真身及其派生子孙），再按 pid 补杀本体（真身组形被改坏时按组杀落空——本体仍须清）
-    if child.poll() is None:
+    if child is not None and child.poll() is None:
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -191,9 +185,20 @@ def die_with_owner():
     if os.getppid() != owner:
         kill_child_group()
         os.killpg(os.getpgrp(), signal.SIGKILL)
+# SIGTERM 处理器须先于起真身安装、finally 须罩住起真身之后的每一行：起真身之后才装的话，二者之间的
+# 窗口内收到 SIGTERM 即走缺省处置——中继被杀死、finally 不跑，真身成孤儿（独立实验实证）
 signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
-out = sys.stdout.buffer
 try:
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+    try:
+        child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, process_group=0)
+    except TypeError:
+        child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, preexec_fn=os.setpgrp)
+    os.close(slave)
+    with open(pid_file, 'w') as f:
+        f.write(str(child.pid))
+    out = sys.stdout.buffer
     watch_stdin = True
     while True:
         die_with_owner()
@@ -937,7 +942,7 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
     spawnTuiEntry({ settings: { fullscreenTranscript: true }, extraEnv: { SSH_TTY: '/dev/pts/0' } });
 
   it.skipIf(!hasPtyRelay())(
-    '宿主在复用器内（env 带 TMUX / STY / ZELLIJ 六键）不影响探针腿——起跑 env 剥复用器键后探针照发、照常降级',
+    '宿主在复用器内（env 带 TMUX / STY / ZELLIJ 六键）且带模型覆盖残值不影响探针腿——起跑 env 剥复用器键与 BERRY_AGENT_MODEL 后探针照发、照常降级、干净退场',
     async () => {
       // 落码冷读乙路二轮 F4：触发门以「无复用器」为环境位判据——宿主 env 的复用器键若继承进子进程，
       // 探针永不发起、各探针腿等满 60s 假红（在 tmux 里跑四门禁必红）。本腿令测试 worker 自带六键再起跑。
@@ -948,6 +953,8 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
         ZELLIJ: '0',
         ZELLIJ_SESSION_NAME: 'e2e',
         ZELLIJ_VERSION: '0.39.0',
+        // 模型覆盖残值（无对应 key 的 provider 族——不剥即凭证态判负、首启引导面板拦屏；落码冷读乙路三轮 S3）
+        BERRY_AGENT_MODEL: 'newapi/glm-5.3',
       };
       const saved = new Map<string, string | undefined>();
       for (const [key, value] of Object.entries(injected)) {
@@ -1326,37 +1333,59 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
       const bodyPidFile = join(scriptDir, 'body.pid');
       writeFileSync(relayPath, PTY_RELAY_PY);
       writeFileSync(linger, LINGER_MJS);
-      // 一次性属主：与 startPtyRelay 同形以 detached 起中继（属主 pid 显式传入），4 秒后自退——模拟测试 worker 消失
+      // 一次性属主：与 startPtyRelay 同形以 detached 起中继（属主 pid 显式传入），4 秒后自退——模拟测试 worker 消失。
+      // 路径经 env 传入、不内嵌进 `-e` 脚本——属主的命令行不得含本目录路径，否则下方「在册 ≥ 2」把属主也算进去
       const quitter = [
         `const { spawn } = require('node:child_process');`,
         `const fs = require('node:fs');`,
-        `const relayArgs = [String(process.pid), ${JSON.stringify(bodyPidFile)}, process.execPath, ${JSON.stringify(linger)}];`,
-        `const child = spawn('python3', [${JSON.stringify(relayPath)}, ...relayArgs], { detached: true, stdio: 'ignore' });`,
-        `fs.writeFileSync(${JSON.stringify(relayPidFile)}, String(child.pid));`,
+        `const env = process.env;`,
+        `const relayArgs = [String(process.pid), env.ORPHAN_BODY_PID_FILE, process.execPath, env.ORPHAN_LINGER];`,
+        `const child = spawn('python3', [env.ORPHAN_RELAY_PATH, ...relayArgs], { detached: true, stdio: 'ignore' });`,
+        `fs.writeFileSync(env.ORPHAN_RELAY_PID_FILE, String(child.pid));`,
         `setTimeout(() => process.exit(0), 4000);`,
       ].join('\n');
-      const parent = spawn(process.execPath, ['-e', quitter], { stdio: 'ignore' });
-      const parentExit = new Promise<number | null>((resolve) => parent.on('exit', (code) => resolve(code)));
-      const relayPid = (): number => Number(readFileSync(relayPidFile, 'utf8').trim());
+      const parent = spawn(process.execPath, ['-e', quitter], {
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          ORPHAN_RELAY_PATH: relayPath,
+          ORPHAN_BODY_PID_FILE: bodyPidFile,
+          ORPHAN_RELAY_PID_FILE: relayPidFile,
+          ORPHAN_LINGER: linger,
+        },
+      });
+      let ownerGone = false;
+      const parentExit = new Promise<number | null>((resolve) =>
+        parent.on('exit', (code) => {
+          ownerGone = true;
+          resolve(code);
+        }),
+      );
+      const listing = (): string => `在册进程：\n${processesMentioning(scriptDir).join('\n')}`;
       try {
-        // 属主在时：中继与真身常驻——看守不得误触发（属主 pid 取错〔如恒 0、或自查已过继的父 pid〕即红）
+        // 属主在时：中继与真身常驻——看守不得误触发（属主 pid 取错〔如恒 0、或自查已过继的父 pid〕即红）。
+        // 存活取两瞬（起跑后即刻 + 1.5s 后、属主退出前）——「延后一轮才误触发」的看守形也红
         await waitFor(
           '中继与真身起跑且常驻',
           30_000,
           () => processesMentioning(scriptDir).length >= 2 && readPidFile(bodyPidFile) !== null,
-          () => `在册进程：\n${processesMentioning(scriptDir).join('\n')}`,
+          listing,
         );
+        await sleep(1500);
+        if (!ownerGone) {
+          expect(
+            processesMentioning(scriptDir).length,
+            `属主仍在而中继 / 真身已不在：\n${listing()}`,
+          ).toBeGreaterThanOrEqual(2);
+        }
         expect(await exitWithTimeout(parentExit, 30_000, () => '')).toBe(0);
         // 中继被过继给 PPID 1——应在下一轮循环（≤0.2s）察觉并先杀真身组、再整组自尽
-        await waitFor(
-          '中继与其真身整组退出',
-          5_000,
-          () => processesMentioning(scriptDir).length === 0,
-          () => `残留进程：\n${processesMentioning(scriptDir).join('\n')}`,
-        );
+        await waitFor('中继与其真身整组退出', 5_000, () => processesMentioning(scriptDir).length === 0, listing);
       } finally {
-        // 失败路径兜底：两组各杀一次 + 按路径清（不留孤儿——本锁自身不得制造它要防的东西）
-        killProcessGroup(relayPid());
+        // 失败路径兜底：两组各杀一次 + 按路径清（不留孤儿——本锁自身不得制造它要防的东西）。pid 文件未落盘
+        // （属主未起中继）即跳过——兜底不得以 ENOENT 掩盖首因
+        const relayPid = readPidFile(relayPidFile);
+        if (relayPid !== null) killProcessGroup(relayPid);
         const bodyPid = readPidFile(bodyPidFile);
         if (bodyPid !== null) killProcessGroup(bodyPid);
         sweepProcessesMentioning(scriptDir);
@@ -1386,14 +1415,23 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
       const quitter = [
         `const { spawn } = require('node:child_process');`,
         `const fs = require('node:fs');`,
-        `const relayArgs = [String(process.pid), ${JSON.stringify(bodyPidFile)}, process.execPath, ${JSON.stringify(linger)}];`,
-        `const child = spawn('python3', ['-c', ${JSON.stringify(delayWrapper)}, ${JSON.stringify(relayPath)}, ...relayArgs], { detached: true, stdio: 'ignore' });`,
+        `const env = process.env;`,
+        `const relayArgs = [String(process.pid), env.ORPHAN_BODY_PID_FILE, process.execPath, env.ORPHAN_LINGER];`,
+        `const child = spawn('python3', ['-c', ${JSON.stringify(delayWrapper)}, env.ORPHAN_RELAY_PATH, ...relayArgs], { detached: true, stdio: 'ignore' });`,
         `child.unref(); // 不持子进程句柄——脚本跑完即自然退出（属主「立刻自退」）`,
-        `fs.writeFileSync(${JSON.stringify(relayPidFile)}, String(child.pid));`,
+        `fs.writeFileSync(env.ORPHAN_RELAY_PID_FILE, String(child.pid));`,
       ].join('\n');
-      const parent = spawn(process.execPath, ['-e', quitter], { stdio: 'ignore' });
+      const parent = spawn(process.execPath, ['-e', quitter], {
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          ORPHAN_RELAY_PATH: relayPath,
+          ORPHAN_BODY_PID_FILE: bodyPidFile,
+          ORPHAN_RELAY_PID_FILE: relayPidFile,
+          ORPHAN_LINGER: linger,
+        },
+      });
       const parentExit = new Promise<number | null>((resolve) => parent.on('exit', (code) => resolve(code)));
-      const relayPid = (): number => Number(readFileSync(relayPidFile, 'utf8').trim());
       const listing = (): string => `在册进程：\n${processesMentioning(scriptDir).join('\n')}`;
       try {
         expect(await exitWithTimeout(parentExit, 30_000, () => '')).toBe(0);
@@ -1402,12 +1440,10 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
         // 中继首行即察觉属主已不在（getppid 已是 1 ≠ 显式传入的属主 pid）——先杀真身组、再整组自尽
         await waitFor('中继与其真身整组退出', 15_000, () => processesMentioning(scriptDir).length === 0, listing);
       } finally {
-        // 失败路径兜底（不留孤儿——本锁自身不得制造它要防的东西）
-        try {
-          killProcessGroup(relayPid());
-        } catch {
-          // pid 文件未落盘——属主未起中继
-        }
+        // 失败路径兜底（不留孤儿——本锁自身不得制造它要防的东西）。pid 文件未落盘（属主未起中继）即跳过——
+        // 兜底不得以 ENOENT 掩盖首因
+        const relayPid = readPidFile(relayPidFile);
+        if (relayPid !== null) killProcessGroup(relayPid);
         const bodyPid = readPidFile(bodyPidFile);
         if (bodyPid !== null) killProcessGroup(bodyPid);
         sweepProcessesMentioning(scriptDir);
@@ -1471,6 +1507,37 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
   );
 
   it.skipIf(!hasPtyRelay() || !hasPs())(
+    'SIGTERM 处理器先于起真身：起真身之前的退场窗内收到 SIGTERM——按请成路自退（143），不起真身、不留孤儿',
+    async () => {
+      // 落码冷读三轮 S3：处理器若装在起真身之后，二者之间的窗口内收 SIGTERM 即走缺省处置——中继被杀死、
+      // finally 不跑、真身成孤儿。变体在起真身前先报到并停 1.5s——把该窗放大成可确定性命中的窗
+      const slowSpawn = PTY_RELAY_PY.replace(
+        '    try:\n        child = subprocess.Popen(',
+        '    try:\n        sys.stderr.write("RELAY_UP\\n"); sys.stderr.flush(); __import__("time").sleep(1.5)\n        child = subprocess.Popen(',
+      );
+      expect(slowSpawn).not.toBe(PTY_RELAY_PY); // 替换须命中
+      const dir = makeTmpDir('tui-pty-early-term-');
+      const linger = join(dir, 'linger.mjs');
+      writeFileSync(linger, LINGER_MJS);
+      const handle = startPtyRelay(dir, [process.execPath, linger], { env: process.env, cwd: dir }, slowSpawn);
+      try {
+        await waitFor('中继起跑报到（RELAY_UP）', 30_000, () => handle.output().includes('RELAY_UP'), handle.output);
+        const relayPid = handle.child.pid;
+        expect(relayPid).toBeDefined();
+        process.kill(relayPid!, 'SIGTERM'); // 落在「已报到、未起真身」的停窗内
+        // 请成路——非缺省处置的信号死（处理器缺席时 exit 为 null）
+        expect(await exitWithTimeout(handle.exited, 15_000, handle.output)).toBe(143);
+        expect(readPidFile(join(dir, 'body.pid'))).toBeNull(); // 真身从未被起出
+        await sleep(1800); // 越过变体的停窗——真身若被起出此刻可见
+        expect(processesMentioning(dir).length).toBe(0);
+      } finally {
+        sweepProcessesMentioning(dir);
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasPtyRelay() || !hasPs())(
     '请退路对真身组形被改坏仍生效：中继变体不起真身自成组（真身落中继组——按组杀真身 pid 落空）→ 中继 finally 按 pid 补杀本体，不留孤儿',
     async () => {
       // 防御纵深锁：正常形真身自成组长（上两腿）；若组形被改坏（中继串被改回同组），中继 finally 里
@@ -1523,6 +1590,15 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
     expect(PTY_RELAY_PY).toMatch(
       /os\.killpg\(child\.pid, signal\.SIGKILL\)\n {8}except ProcessLookupError:\n {12}pass\n {8}child\.kill\(\)/,
     );
+    // SIGTERM 处理器先于起真身安装、finally 罩住起真身之后的每一行（安装前窗口内收 SIGTERM：中继被缺省
+    // 处置杀死、finally 不跑、真身成孤儿）；真身未起时 kill_child_group 无事（child 为 None 守卫）
+    const handlerAt = PTY_RELAY_PY.indexOf('signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))');
+    const guardAt = PTY_RELAY_PY.indexOf('try:\n    master, slave = pty.openpty()');
+    const popenAt = PTY_RELAY_PY.indexOf('child = subprocess.Popen(');
+    expect(handlerAt).toBeGreaterThan(0);
+    expect(guardAt).toBeGreaterThan(handlerAt);
+    expect(popenAt).toBeGreaterThan(guardAt);
+    expect(PTY_RELAY_PY).toContain('if child is not None and child.poll() is None:');
     // 起跑 env 剥键表须覆盖探针触发门的复用器判据键（同源锁——触发门增删复用器键而剥键表不随即红）：
     // 取生产函数源码里的 env 键集（去 SSH / TERM——连入与终端型判据，不剥），逐一须在剥键表内
     const gateKeys = new Set(

@@ -452,7 +452,7 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
     paired.emit('\x1b[>1;95;0c'); // DA2 先到
     await advance(100);
     expect(statePaired.settled()).toBe(false);
-    paired.emit('\x1b[?1;2c'); // DA2 后到——成对到齐即刻判真
+    paired.emit('\x1b[?1;2c'); // DA1 后到——成对到齐即刻判真
     expect(await pendingPaired).toEqual({ appleTerminal: true, replay: '' });
   });
 
@@ -537,6 +537,7 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
     await advance(0);
     expect(belowState.settled()).toBe(false); // 差一字节不满——不触发上限路
     await advance(20_000);
+    expect(belowState.settled()).toBe(true); // 慢截止到点结算——不结算的实现在此断言形下红（不必等悬死超时）
     expect((await pendingBelow).appleTerminal).toBe(false);
   });
 
@@ -726,7 +727,7 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     expect(gotB).toEqual(['held']);
   });
 
-  it('先订阅者后撤不清后继的投递资格：A 订阅 → B 接管 → A 撤订 → 窗内字节仍投给 B（投递资格按订阅令牌记，不按监听函数记）', async () => {
+  it('先订阅者后撤不清后继的投递资格：A 订阅 → B 接管 → A 撤订 → 窗内字节仍投给 B', async () => {
     const inner = makeInner();
     const wrapped = withReplayedInput(inner.io, 'held');
     const gotA: string[] = [];
@@ -737,6 +738,22 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     await microtaskTurn();
     expect(gotA).toEqual([]);
     expect(gotB).toEqual(['held']);
+  });
+
+  it('投递资格按订阅令牌记、不按监听函数记：同一函数重复订阅两笔，先一笔撤订不清后一笔的投递资格（产线不可达——重订阅皆先撤旧再挂新）', async () => {
+    // 内层监听位是 Set：同一函数只登记一次，先一笔的撤订即删内层登记——故只断言回放是否仍投（按监听函数
+    // 记资格的实现会把后一笔的资格一并清掉、回放丢失）
+    const inner = makeInner();
+    const wrapped = withReplayedInput(inner.io, 'held');
+    const got: string[] = [];
+    const listener = (d: string): void => {
+      got.push(d);
+    };
+    const unsubscribeFirst = wrapped.onInput(listener);
+    wrapped.onInput(listener); // 同函数第二笔——接管投递资格
+    unsubscribeFirst();
+    await microtaskTurn();
+    expect(got).toEqual(['held']);
   });
 
   it('同同步段两订阅并存（产线不可达——单订阅者）：回放只投一次、投给当前订阅者（后订阅者接管），先订阅者不重复收', async () => {

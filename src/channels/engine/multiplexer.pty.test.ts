@@ -65,9 +65,11 @@ function makeTmpDir(prefix: string): string {
 const children: ChildProcessWithoutNullStreams[] = [];
 
 /**
- * 按进程组杀：本文件的中继以 `detached` 起跑、自成组长，tsx CLI 包装层与真身同组。只杀中继会让孙进程
- * 被过继给 PPID 1 长期存活（2026-12-05 落码冷读甲路 N13 同类位——host 侧 `tui-entry.pty.test.ts`
- * 同日先修并行为锁定看守本体；本文件取同组形：无真挂起腿，不拆真身进程组）。组已不在（正常退场）即无事。
+ * 按进程组杀：本文件的中继以 `detached` 起跑、自成组长——**组内只有中继与复用器 client**（screen / tmux
+ * 另起 server 与窗口组，均不在中继组——进程树实测）。只杀中继会留下 client 孤儿；server 与真身不靠组杀，
+ * 由会话级收口兜：pty 挂断（`autodetach off`）、`runWrappedOnce` finally 的 kill-server / quit、脚本自限时。
+ * 2026-12-05 落码冷读甲路 N13 同类位（host 侧 `tui-entry.pty.test.ts` 同日先修并行为锁定看守本体）。
+ * 组已不在（正常退场）即无事。
  */
 function killRelayGroup(child: ChildProcessWithoutNullStreams): void {
   if (child.pid === undefined) return;
@@ -332,7 +334,7 @@ function spawnWrapped(mux: 'screen' | 'tmux'): {
   const child = spawn('python3', [relayPath, String(process.pid), ...muxArgv], {
     env,
     cwd: scriptDir,
-    // detached：中继自成进程组组长——afterEach 按组杀（见 killRelayGroup；孙进程真身不成孤儿）
+    // detached：中继自成进程组组长——afterEach 按组杀（中继与复用器 client 同组；server / 真身不在组内，由会话级收口兜——见 killRelayGroup）
     detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   }) as ChildProcessWithoutNullStreams;
@@ -577,6 +579,7 @@ describe('pty 中继清场结构锁（测试基建——失败腿与 worker 消�
     // 「只杀中继」形（2026-12-05 落码冷读甲路 N13 同类位）
     expect(PTY_RELAY_PY).toContain('owner = int(argv.pop(0))');
     expect(PTY_RELAY_PY.split('die_with_owner()').length - 1).toBe(2); // 定义一处 + 循环顶一处
+    expect(PTY_RELAY_PY).toContain('if os.getppid() != owner:'); // 看守判据本体——函数体改恒假即红
     expect(PTY_RELAY_PY).toMatch(
       /finally:\n {4}#[^\n]*\n {4}if child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
     );

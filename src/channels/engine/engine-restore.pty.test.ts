@@ -282,6 +282,7 @@ describe('pty 中继清场结构锁（测试基建——失败腿与 worker 消�
     // 「只杀中继」形（2026-12-05 落码冷读甲路 N13 同类位）
     expect(PTY_RELAY_PY).toContain('owner = int(argv.pop(0))');
     expect(PTY_RELAY_PY.split('die_with_owner()').length - 1).toBe(2); // 定义一处 + 循环顶一处
+    expect(PTY_RELAY_PY).toContain('if os.getppid() != owner:'); // 看守判据本体——函数体改恒假即红
     expect(PTY_RELAY_PY).toMatch(
       /finally:\n {4}#[^\n]*\n {4}if child\.poll\(\) is None:\n {8}os\.killpg\(os\.getpgrp\(\), signal\.SIGKILL\)/,
     );

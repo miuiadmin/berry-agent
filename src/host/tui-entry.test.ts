@@ -5843,9 +5843,11 @@ describe('屏幕模型 B10：Apple Terminal over SSH 自动降级——降级告
   }, 120_000);
 
   it('仅真 TTY 进程接线：注入 IO 的装配形即便环境位全放行（SSH 在场、偏好 owned、非 win32）也不触达真探针', async () => {
-    // 落码冷读乙路二轮 F2：探针门第一段（`options.io === undefined`）此前零锁——删掉后注入 IO 的测试与
-    // 管道形态会在假 io 上真跑探针（写设备属性查询、等慢截止、把查询字节混进输出路）。本例不注入探针桩
-    // （注入桩在时走的是注入分支——探针门根本不参与），专锁「未注入桩 + 注入 io」这一形的真探针缺席。
+    // 落码冷读乙路二轮 F2：探针门（`options.io === undefined` ∧ stdin / stdout 均为 TTY）此前零锁——门被
+    // 拆掉后注入 IO 的测试与管道形态会在假 io 上真跑探针（写设备属性查询、等慢截止、把查询字节混进输出
+    // 路）。本例不注入探针桩（注入桩在时走的是注入分支——探针门根本不参与），锁「未注入桩 + 注入 io」
+    // 这一形的真探针缺席。射程：整门被拆即红；只删第一段时单测环境照旧被第二段挡住（worker 的 stdin
+    // 非 TTY）——第一段由下方接线结构锁逐字钉。
     const dataDir = rigDir('b10-ssh-injected-io-');
     b10Settings(dataDir, true);
     const { code, screenModel, notifyCalls, output } = await rigB10Case(dataDir, rigDir('b10-cwd-'), {
