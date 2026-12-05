@@ -26,9 +26,13 @@
  *
  * 第五键 `customProviders?`（2026-09-28 模型渠道批 C-1——04 §9 ⑥ 键面扩容
  * ）：自定义模型渠道定义件（id → {name?, protocol, baseUrl, models,
- * headers?}；条目形真源 = llm 域 CustomProviderDef）。**非敏感件**（key 不入
+ * headers?, …；条目键闭集 12——批 C·① 2026-12-05 增上下文窗口声明两键
+ * `contextWindow` 渠道级 / `contextWindowByModel` 按模型覆盖表；条目形真源 =
+ * llm 域 CustomProviderDef）。**非敏感件**（key 不入
  * 此表、走凭证表绑定行单源；headers 不得含鉴权材料——定性条款归规范面）；
  * 条目级坏形 = 丢该条点名不殃及全键（keybindings 先例同形——04 §9 定形块⑥ 键面条款定形）；
+ * 覆盖表子键坏形（清单外键 / 坏值）= 降子键丢弃点名、条目保留（批 C·①——键域依赖
+ * models 清单的嵌套记录，整条丢过重）；
  * id 保留字执法（撞 pi-ai 内置目录 id 拒注）在装配注册腿，本面零 pi-ai 知识。
  *
  * 第六键 `animations?`（2026-10-14 挖掘 35 轮 B2+B4——04 §9 ⑥ 键面扩容
@@ -92,10 +96,13 @@ import {
   CUSTOM_PROVIDER_PROTOCOLS,
   customCompatProblem,
   customCompatInertKeys,
+  customContextWindowByModelShapeProblem,
+  customContextWindowProblem,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsProblem,
   parseModelSpec,
+  pruneContextWindowByModel,
 } from '../llm/index.js';
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js';
 // 审批策略值域表（值导入——R190 三值闭集的运行期词法面单源；读侧值域校验与
@@ -226,9 +233,11 @@ const THEME_SETTINGS: readonly string[] = ['dark', 'light', 'auto'];
 export const CUSTOM_CHANNEL_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
 /**
- * customProviders 条目键闭集（pi-8 批 8 键 → pi-4 批 10 键；真源 = llm 域
- * CustomProviderDef 字段面）：未知键坏形丢条点名（镜像校验彻底化——原
- * 「放行幸存」系静默死键 bug 形收口）。
+ * customProviders 条目键闭集（pi-8 批 8 键 → pi-4 批 10 键 → 批 C·① 12 键：
+ * `contextWindow` / `contextWindowByModel` 上下文窗口声明两键——04 §9 ⑥
+ * 2026-12-05 批注；真源 = llm 域 CustomProviderDef 字段面）：未知键坏形丢条
+ * 点名（镜像校验彻底化——原「放行幸存」系静默死键 bug 形收口）。点名文案的
+ * 计数取本集合 size（单源——表扩键文案随走）。
  */
 const CUSTOM_PROVIDER_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'name',
@@ -241,6 +250,8 @@ const CUSTOM_PROVIDER_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'samplingParamsByThinkingLevel',
   'reasoning',
   'thinkingBudgets',
+  'contextWindow',
+  'contextWindowByModel',
 ]);
 
 /**
@@ -291,10 +302,11 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
   // —— pi-8 批闭集执法（04 §9 ⑥ pi-8 批注「条目级闭集执法」：镜像校验彻底化
   // ——未知键从「放行幸存」改坏形丢条点名；三键判据单源在 llm 域三函数，
   // pi-ai 知识不出 llm 域；破坏性收紧有意为之——boot warn 指路手编修复） ——
-  // 未知键闭集（10 键）：手编额外键原「读侧过校验+工厂不消费 = 纯静默死键」，本批收口
+  // 未知键闭集：手编额外键原「读侧过校验+工厂不消费 = 纯静默死键」，pi-8 批收口
+  // （计数取闭集 size——批 C·① 扩 12 键随表走）
   for (const key of Object.keys(def)) {
     if (!CUSTOM_PROVIDER_ENTRY_KEYS.has(key)) {
-      return `未知键「${key}」（customProviders 条目仅认 10 个键）——丢该条`;
+      return `未知键「${key}」（customProviders 条目仅认 ${CUSTOM_PROVIDER_ENTRY_KEYS.size} 个键）——丢该条`;
     }
   }
   // —— pi-4 批两键（04 §9 ⑥ pi-4 批注）：reasoning 布尔走原生类型面；thinkingBudgets
@@ -304,6 +316,20 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
   }
   if (def.thinkingBudgets !== undefined) {
     const problem = customThinkingBudgetsProblem(def.thinkingBudgets);
+    if (problem !== undefined) return problem;
+  }
+  // —— 批 C·① 上下文窗口声明两键（04 §9 ⑥ 2026-12-05 批注）——
+  // 渠道级 contextWindow：值域坏 = 条目级坏形丢条点名（判据单源 = llm 域
+  // customContextWindowProblem：正整数且不小于 8,192）
+  if (def.contextWindow !== undefined) {
+    const problem = customContextWindowProblem(def.contextWindow);
+    if (problem !== undefined) return problem;
+  }
+  // 覆盖表 contextWindowByModel：整体形坏（非对象 / 数组）= 条目级坏形；逐键的
+  // 清单外键 / 坏值走「降子键」律（不在此处——见 readHostSettings 条目循环内的
+  // 修剪段：条目保留 + 子键丢弃点名）
+  if (def.contextWindowByModel !== undefined) {
+    const problem = customContextWindowByModelShapeProblem(def.contextWindowByModel);
     if (problem !== undefined) return problem;
   }
   if (def.compat !== undefined) {
@@ -330,6 +356,30 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
     }
   }
   return undefined;
+}
+
+/**
+ * 覆盖表降子键（批 C·①——04 §9 ⑥ 2026-12-05 主控补充注 ②(b)）：contextWindowByModel
+ * 的键域依赖同条目的 models 清单（条目形里第一个键域依赖另一可编辑字段的嵌套
+ * 记录）——清单外键 / 坏值子键**丢弃点名、条目保留**（整条丢渠道过重；渠道级
+ * contextWindow 坏值仍走条目级律，两者严重度分立是明写取舍）。判据单源 = llm 域
+ * pruneContextWindowByModel（调用前提：条目已过 customProviderEntryProblem，即
+ * 覆盖表整体形已是对象）。
+ *
+ * 产物 = **净化后副本**（原 raw 不动——写侧合并基另取原始面 readRawCustomProviders，
+ * 手编的坏子键只在投影面被忽略、文件不被机器静默改写）；全表被修剪 → 键不落
+ * （显式空表 `{}` 无子键可丢 = 无操作，键原样保留——两形对消费方等价）。
+ */
+function applyContextWindowByModelPrune(def: CustomProviderDef): {
+  readonly def: CustomProviderDef;
+  readonly dropped: ReturnType<typeof pruneContextWindowByModel>['dropped'];
+} {
+  if (def.contextWindowByModel === undefined) return { def, dropped: [] };
+  const pruned = pruneContextWindowByModel(def.contextWindowByModel, def.models);
+  if (pruned.dropped.length === 0) return { def, dropped: [] };
+  const { contextWindowByModel: _droppedTable, ...rest } = def;
+  const kept = Object.keys(pruned.kept).length > 0 ? { ...rest, contextWindowByModel: pruned.kept } : rest;
+  return { def: kept, dropped: pruned.dropped };
 }
 
 /**
@@ -462,14 +512,23 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
         }
         const reason = customProviderEntryProblem(raw, CUSTOM_PROVIDER_PROTOCOLS);
         if (reason === undefined) {
-          defs[id] = raw as CustomProviderDef;
+          // 批 C·① 覆盖表降子键：清单外键 / 坏值子键丢弃点名、条目保留——入投影
+          // 的是净化后副本（工厂 / 向导重入读到的即此面）；原 raw 不动
+          const pruned = applyContextWindowByModelPrune(raw as CustomProviderDef);
+          defs[id] = pruned.def;
           // 在册不生效键告知面（04 §9 ⑥ 2026-12-01 随扩注）：请求级 sessionId 依赖
           // 的 compat 键在本宿主声明不生效（流路不传 sessionId）——受理照旧、键保留
           // 不动，warn 点名（诚实律的告知面而非拒收面；判据单源 = llm 域
           // customCompatInertKeys，本面不自查键名）。只走显式接警示面的读路径
           // （装配层 boot / 向导）——写侧重校验经 writeHostSettings 复用本函数且走
           // 缺省 stderr 汇，逐次模型切换/预设写入都重读一遍，点名在那里只是刷屏
+          // （覆盖表降子键点名同门——判据已生效于投影，点名只走显式警示面）
           if (options.warn !== undefined) {
+            for (const dropped of pruned.dropped) {
+              warn(
+                `配置键 customProviders.${id} 的 contextWindowByModel「${dropped.model}」${dropped.problem}——已忽略该键`,
+              );
+            }
             const inert = customCompatInertKeys(raw as CustomProviderDef);
             if (inert.length > 0) {
               warn(
