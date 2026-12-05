@@ -343,17 +343,29 @@ describe('createGateExec git push 截获（04 §8 腿三定形注——守门缺
 /* ---------------- 第三消费位零变锁（04 §9 L350 主控补充注 (l)——词法基元下沉 safety 后同步回引） ---------------- */
 
 describe('createGateExec 词法基元第三消费位（(l) 零变锁——判定函数留 git-guard 保名、只换内部基元，本件零改动随动）', () => {
-  // 结构锁：三消费位仍自 ./git-guard.js 引三判定名（回引保名——bash.ts / gate-exec.ts / index.ts 调用位不动）
+  // 结构锁：三消费位仍自 ./git-guard.js 引判定名（回引保名——gate-exec.ts / index.ts
+  // 调用位不动）。bash.ts 行 2026-12-05 YOLO 线 Stage 2b-① 断言随改：腿一 / 腿三的
+  // 工具腿复判改经 safety 公开面 `adjudicateToolLegDenial`（守门 (3′) 与工具腿同源
+  // ——04 §9 L350 本日批注 ④），bash.ts 自 ./git-guard.js 只余腿二分类名
+  //（isGitMetadataExempt）；同源关系由下条「bash.ts 引 adjudicateToolLegDenial」锁住。
   it.each([
-    ['bash.ts', ['findGitRedirectViolations', 'isGitMetadataExempt', 'isGitPushAttempt']],
+    ['bash.ts', ['isGitMetadataExempt']],
     ['gate-exec.ts', ['findGitRedirectViolations', 'isGitMetadataExempt', 'isGitPushAttempt']],
     ['index.ts', ['findGitRedirectViolations', 'isGitMetadataExempt']], // 公开面再导出（isGitPushAttempt 本就不在 exec 公开面）
-  ])('%s 仍自 ./git-guard.js 引三判定名（调用位零改动）', (file, names) => {
+  ])('%s 仍自 ./git-guard.js 引判定名（调用位零改动——bash.ts 行随 (3′) 同源上提改读）', (file, names) => {
     const source = readFileSync(join(import.meta.dirname, file), 'utf8');
     expect(source).toContain("from './git-guard.js'");
     for (const name of names) {
       expect(source, `${file} 引 ${name}`).toMatch(new RegExp(`\\b${name}\\b`));
     }
+  });
+
+  it('bash.ts 腿一 / 腿三复判经 safety 公开面 adjudicateToolLegDenial（守门 (3′) 与工具腿同码同文——不另写判定）', () => {
+    const source = readFileSync(join(import.meta.dirname, 'bash.ts'), 'utf8');
+    expect(source).toMatch(/\badjudicateToolLegDenial\b/);
+    // 两判定名不再在 bash.ts 出现（判定本体不双写——经 tool-leg-denial 单源）
+    expect(source).not.toMatch(/\bfindGitRedirectViolations\b/);
+    expect(source).not.toMatch(/\bisGitPushAttempt\b/);
   });
 
   // 行为锁：(q) 前缀规范化同施后第三消费位随动——控制流 / 函数定义头 / case 包裹的 push 与 cd 漂移 .git 重定向照拒
