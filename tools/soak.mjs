@@ -110,8 +110,17 @@ const DAEMON_READY_WINDOW_SEC = 240;
  *  当前轮消息足额到达模型（内存活体投影，实测 460k chars 原样入请求），
  *  单块 460k chars → usage.input ≈ 115k token ≥ 100k 稳过阈（裕度 15%）。
  *  窗声明与填充块的配套关系由 tools/soak-verdict.test.mjs 的静态不变量锁
- *  执法（防其一改动后腿②静默永不达标）。 */
+ *  执法（防其一改动后腿②静默永不达标）。前提登记（码面冷读乙路 C4）：pi-ai 的
+ *  max_tokens 夹取（clampMaxTokensToContext——按末条 assistant 用量全和估尾随）
+ *  在填充轮会把发往 echo 的 max_tokens 夹到很小——echo 服务端不消费 max_tokens，
+ *  无功能后果；换用消费 max_tokens 的模型时须重估本腿几何。截断历史每轮净增
+ *  ≈10k token（第 5 / 6 轮 ≈ 79% / 84% 窗），腿② 实测第 5 轮触发——循环上限须
+ *  留出余量（见 FILLER_ROUNDS_CAP）。 */
 const FILLER_BLOCK_CHARS = 460_000;
+/** 无人值守腿②填充轮循环上限。几何余量：实测第 5 轮触发（tailKeep 6 + 最小条数保护
+ *  = 第 8 条投影消息起才有合法段）+ 落账静默期律的一轮兑现延迟（摘要期间起跑的下一
+ *  填充轮在飞 → 暂存、该轮结算兑现——05 §2.1 触发两段式段 2026-12-05 批注）+ 余量。 */
+const FILLER_ROUNDS_CAP = 8;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -821,7 +830,7 @@ async function main(opts) {
       console.log('[unattended] 腿②跨压缩窗：专用会话打填充轮（460KB/轮块，单轮过阈——判据分母 200k token）…');
       let fillerSession = '';
       let compactionStarts = 0;
-      for (let fr = 1; fr <= 6 && compactionStarts === 0; fr++) {
+      for (let fr = 1; fr <= FILLER_ROUNDS_CAP && compactionStarts === 0; fr++) {
         // 填充轮：提示文带「无人值守填充轮」marker（echo 大块回填腿锚）
         const payload = fillerSession
           ? {

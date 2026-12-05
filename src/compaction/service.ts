@@ -66,6 +66,34 @@ interface SessionCompactionState {
    * 后续手动命令入口即拒 'pending'；消费位 = handleRunSettled 排干路径）。
    */
   manualQueued: { instructions?: string } | null;
+  /**
+   * 落账暂存件（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注）：摘要已产出、
+   * 落账待静默期的压缩；null = 无暂存。兑现点两处（handleRunSettled 头部 / 溢出腿
+   * 入口），任一入口先兑现——同会话至多一件（兑现先于该会话一切后续压缩动作）。
+   */
+  parked: ParkedCompaction | null;
+}
+
+/**
+ * 一次压缩的落账素材（摘要已产出——四件落账与暂存共用的形）：区间 + 摘要产物 +
+ * 归因 + 触发时判据快照（溢出路 / 手动路 basis 恒缺席——undefined 展开零键）。
+ */
+interface ProducedCompaction {
+  readonly reason: 'threshold' | 'overflow' | 'manual';
+  readonly plan: SegmentPlan;
+  readonly basis: ThresholdBasis | undefined;
+  readonly text: string;
+  readonly summarizer: string;
+}
+
+/**
+ * 落账暂存件（内存态——与「压缩排队状态不 durable」同律：丢一次无正确性损失，
+ * 下次触发重做）。溢出路不入暂存（驱动在自身结算序内调用——调用期驱动不落账，
+ * 本就是静默点）。
+ */
+interface ParkedCompaction extends Omit<ProducedCompaction, 'reason'> {
+  readonly reason: 'threshold' | 'manual';
+  readonly parkedAt: number;
 }
 
 /** 空闲态逐出帽（在飞/排队态不逐——只逐空闲；冷却窗内锚持态豁免——77 轮批注） */
@@ -76,6 +104,12 @@ const STRIKE_LIMIT = 3;
 
 /** fallback 词错误摘要截断长度（防单条爆账——审计面够诊断即可） */
 const FALLBACK_ERROR_MAX = 500;
+
+/**
+ * 落账暂存帽（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注⑦）：进程级条数——
+ * 会话退役而无结算的形不留无界账；超帽先进先出丢弃 + warn（丢一次无正确性损失）。
+ */
+const PARKED_CAP = 64;
 
 /**
  * 当轮算法选择（05 §2.1 竞争裁决——生效序 takeover > provider 槽 > 宿主
@@ -131,6 +165,13 @@ export interface CompactionServiceOptions {
    * 注入小帽加速测试逐出路径（机制参数同源单取——测试勿硬编码复制帽值）。
    */
   readonly idleStatesCap?: number;
+  /**
+   * 会话忙判定（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注②）：true = 该会话
+   * 有在飞 run——阈值路 / 手动路的落账不在此时进行（摘要照常产出、落账暂存，下一次
+   * 结算或溢出腿入口兑现）。宿主装配注入（栈级读驱动在飞位）；缺省缺席 = 不设本律
+   * （lib / 测试直装形零行为变——与 busy 位「服务层无驱动边」同一归属律）。
+   */
+  readonly isBusy?: (log: SessionLog) => boolean;
   /** 时钟注入（缺省 Date.now——测试假钟面） */
   readonly now?: () => number;
   /** 失败可观测面（缺省 stderr 直写；装配根接 logger.warn） */
@@ -213,11 +254,14 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   const algoTimeoutMs = options.algoTimeoutMs ?? 60_000;
   /** 空闲态逐出帽（缺省 IDLE_STATES_CAP；注入缝——测试小帽加速逐出路径） */
   const idleStatesCap = options.idleStatesCap ?? IDLE_STATES_CAP;
+  const isBusy = options.isBusy;
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((message: string) => process.stderr.write(`${message}\n`));
 
   /** per-session 防抖分账（插入序即逐出序——Map 迭代序保真） */
   const states = new Map<string, SessionCompactionState>();
+  /** 落账暂存的插入序账（先进先出丢弃的依据——同 Map 迭代序保真律） */
+  const parkedOrder: string[] = [];
   /** 全局串行链尾（并发上限 1 的单点；链身永不 reject——尾接吞异常） */
   let chain: Promise<unknown> = Promise.resolve();
   /** 通道缺席告警旗（只告警一次——缺配是装配错误不是运行抖动） */
@@ -258,13 +302,13 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         const cooldownMs = getConfig().cooldownMs; // 配置槽晚绑定现取（与门③同源）
         for (const [key, value] of states) {
           if (states.size < idleStatesCap) break;
-          if (value.pending || value.manualQueued !== null) continue; // 在飞/排队态不逐
+          if (value.pending || value.manualQueued !== null || value.parked !== null) continue; // 在飞/排队/暂存态不逐
           // 冷却窗内锚持态不逐（锚存续位保护——77 轮批注）
           if (value.lastCompactAt !== null && nowMs - value.lastCompactAt < cooldownMs) continue;
           states.delete(key);
         }
       }
-      state = { lastCompactAt: null, pending: false, manualQueued: null };
+      state = { lastCompactAt: null, pending: false, manualQueued: null, parked: null };
       states.set(sessionId, state);
     }
     return state;
@@ -451,31 +495,21 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 缺席（不判阈即无判据快照——undefined 展开零键）、algo 恒宿主直选（调用
    * 方不传——两 seam「只作用阈值路」射程维持）。
    */
-  async function fiveStep(
-    log: SessionLog,
-    reason: 'threshold' | 'overflow' | 'manual',
-    plan: SegmentPlan,
-    basis?: ThresholdBasis,
-    algo: Algo = { kind: 'host' },
-    instructions?: string,
-  ): Promise<void> {
-    // 步 2 前置（算法解析——U4）：willRetry 语义不变（阈值路失败后下轮触发自然
-    // 重做，溢出路/手动路一次性）
-    let text: string;
-    let summarizer: string;
-    try {
-      ({ text, summarizer } = await runAlgo(log, plan, algo, instructions));
-    } catch (err) {
-      // 失败即时闭段（防孤 start 悬挂——§4 恢复协议按未完成压缩重做）
-      log.append('compaction/start', {
-        reason,
-        willRetry: reason === 'threshold',
-        ...(basis ?? {}),
-        summarizer: 'host',
-      });
-      log.append('compaction/end', { reason: 'failed', error: String(err) });
-      throw err;
-    }
+  /**
+   * 四件落账（05 §2.1 步 1 / 3 / 4 / 5——同步连写，中间零让出点）：start → 摘要
+   * 载体 → compaction/surface 经正门携信封 → end。归因位随执行终局定形（插件路
+   * 成功记 plugin:<id>、回落后记 'host'）。manual 路（05 §2.2 第 1 条）：willRetry
+   * 恒 false（现式 reason==='threshold' 自然覆盖——一次性，重试归用户再发命令）、
+   * basis 恒缺席（不判阈即无判据快照——undefined 展开零键）。
+   *
+   * 闭段义务（05 §2.1 五步骨架批注【批 B·③】）：start 之后的摘要落账 / 遮蔽指令 /
+   * end 三步全段纳入失败收口——start 已落而 end 未落时任一步抛错即补 end{failed}
+   * 后原样上抛（修前失败收口只包算法执行一段：遮蔽指令被正门拒写即留孤 start +
+   * 孤摘要而无 end）。上层按路收口不变（阈值路 warn、溢出路 / 手动路 'failed'）。
+   * 理论形：end{completed} 自身追加抛错时补写 end{failed} 亦可能抛——原样外抛
+   */
+  function writeCompaction(log: SessionLog, produced: ProducedCompaction): void {
+    const { reason, plan, basis, text, summarizer } = produced;
     // 步 1：压缩意图与判据快照（basis 五件仅阈值路落账——RP4 扩值含 cache 两桶）+ 归因位
     log.append('compaction/start', {
       reason,
@@ -483,11 +517,6 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       ...(basis ?? {}),
       summarizer,
     });
-    // 闭段义务（05 §2.1 五步骨架批注【批 B·③】）：start 之后的摘要落账 / 遮蔽指令 /
-    // end 三步全段纳入失败收口——start 已落而 end 未落时任一步抛错即补 end{failed}
-    // 后原样上抛（修前失败收口只包算法执行一段：遮蔽指令被正门拒写即留孤 start +
-    // 孤摘要而无 end）。上层按路收口不变（阈值路 warn、溢出路 / 手动路 'failed'）。
-    // 理论形：end{completed} 自身追加抛错时补写 end{failed} 亦可能抛——原样外抛
     try {
       // 步 3：摘要落账——两事件形：普通 append、不带 surfaceOp（孤儿摘要按普通
       // user/message 同视的处置条款依赖此形）；载体前缀防注入。
@@ -529,6 +558,122 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       log.append('compaction/end', { reason: 'failed', error: String(err) });
       throw err;
     }
+  }
+
+  /**
+   * 落账暂存（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注③）：摘要产出时该
+   * 会话有在飞 run——落账待静默期。durable 零事件；超帽先进先出丢弃 + warn。
+   * 同会话已有暂存件 = 先丢旧件（任一入口都先兑现，理论不至——纵深防御）。
+   */
+  function park(
+    sessionId: string,
+    produced: Omit<ProducedCompaction, 'reason'> & { readonly reason: 'threshold' | 'manual' },
+  ): void {
+    const state = stateOf(sessionId);
+    if (state.parked !== null) {
+      warn(`[COMPACTION_DEFERRED_DROPPED] ${sessionId}: 暂存位已占——旧件丢弃（下次触发重做）`);
+    } else {
+      parkedOrder.push(sessionId);
+    }
+    state.parked = { ...produced, parkedAt: now() };
+    while (parkedOrder.length > PARKED_CAP) {
+      const oldest = parkedOrder.shift()!;
+      const oldestState = states.get(oldest);
+      if (oldestState !== undefined) oldestState.parked = null;
+      warn(`[COMPACTION_DEFERRED_DROPPED] ${oldest}: 落账暂存帽 ${PARKED_CAP} 已满——先进先出丢弃（下次触发重做）`);
+    }
+  }
+
+  /**
+   * 暂存兑现（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注④）：区间重过正门
+   * 只读干跑——不过即丢弃（warn，零 durable 事件：该次压缩在日志面未发生，下次
+   * 触发重做）；过即四件同步落账、冷却锚自兑现时刻起；手动路出排队兑现回执
+   * （与排干形同源——05 §2.2 第 2 条 onManualQueuedSettled）。
+   *
+   * 两处兑现点的静默期保证：handleRunSettled 头部——该钩子 = run 终态结算拍（run 体已
+   * 收场、排队后继尚未起跑；宿主装配的忙判定在该拍豁免），本位仍核忙判定（忙 = 保留
+   * 暂存、下次再兑——非结算拍调用形的安全网）；
+   * 溢出腿入口——驱动在自身结算序内调用（调用期驱动不落账），force 越过忙判定。
+   */
+  function flushParked(log: SessionLog, options: { readonly force?: boolean } = {}): 'compacted' | 'none' | 'dropped' {
+    const state = states.get(log.sessionId);
+    if (state === undefined || state.parked === null) return 'none';
+    const parked: ParkedCompaction = state.parked;
+    if (options.force !== true && isBusy !== undefined && isBusy(log)) return 'none'; // 不在静默期——保留
+    state.parked = null;
+    const order = parkedOrder.indexOf(log.sessionId);
+    if (order >= 0) parkedOrder.splice(order, 1);
+    const emitIfManual = (result: Omit<ManualQueuedSettledEvent, 'sessionId'>): void => {
+      if (parked.reason === 'manual') emitManualSettled(log.sessionId, result);
+    };
+    const gateReject = gateRejectOf(log, parked.plan);
+    if (gateReject !== undefined) {
+      warn(
+        `[COMPACTION_DEFERRED_DROPPED] ${log.sessionId}: 暂存压缩区间 [${parked.plan.start}, ${parked.plan.end}] 兑现前已不合法——${gateReject}（下次触发重做）`,
+      );
+      emitIfManual({ outcome: 'failed' });
+      return 'dropped';
+    }
+    try {
+      writeCompaction(log, parked);
+    } catch (err) {
+      // writeCompaction 已补 end{failed} 闭段——此处只落可观测 warn（阈值路失败同律）
+      warn(`[COMPACTION_FAILED] ${log.sessionId}: ${String(err)}`);
+      emitIfManual({ outcome: 'failed' });
+      return 'dropped';
+    }
+    state.lastCompactAt = now();
+    emitIfManual({
+      outcome: 'compacted',
+      occludedMessages: parked.plan.occludedMessages,
+      occludedChars: parked.plan.occludedChars,
+    });
+    return 'compacted';
+  }
+
+  /**
+   * 五步骨架（05 §2.1；手动路 05 §2.2 复用同一漏斗）：算法解析先行（摘要产出）
+   * → 四件同步落账。失败即 start + end{failed} 闭段（防孤 start 悬挂）后原样
+   * 上抛——上层按路收口（阈值路 warn、溢出路/手动路 'failed'）。start 后置于算法
+   * 解析：归因位随执行终局定形（插件路成功记 plugin:<id>、回落后记 'host'；失败
+   * 闭段归因恒 'host'——一切失败终局都是宿主通道失败，插件失败已由 fallback
+   * 词承载）。algo 恒宿主直选形由调用方不传（两 seam「只作用阈值路」射程维持）。
+   *
+   * 落账静默期律（05 §2.1 触发两段式段 2026-12-05 批注②③）：阈值路 / 手动路摘要
+   * 产出时该会话有在飞 run（宿主注入忙判定）→ 暂存、返 'deferred'（durable 零
+   * 事件——在飞 run 的 timeline 活数组是入口重播种时的投影镜像，在飞期落账即
+   * 该 run 下一请求对拍红）；溢出不暂存（驱动在自身结算序内调用——本就是静默点）。
+   */
+  async function fiveStep(
+    log: SessionLog,
+    reason: 'threshold' | 'overflow' | 'manual',
+    plan: SegmentPlan,
+    basis?: ThresholdBasis,
+    algo: Algo = { kind: 'host' },
+    instructions?: string,
+  ): Promise<'written' | 'deferred'> {
+    // 步 2 前置（算法解析——U4）：willRetry 语义不变（阈值路失败后下轮触发自然
+    // 重做，溢出路/手动路一次性）
+    let produced: { readonly text: string; readonly summarizer: string };
+    try {
+      produced = await runAlgo(log, plan, algo, instructions);
+    } catch (err) {
+      // 失败即时闭段（防孤 start 悬挂——§4 恢复协议按未完成压缩重做）
+      log.append('compaction/start', {
+        reason,
+        willRetry: reason === 'threshold',
+        ...(basis ?? {}),
+        summarizer: 'host',
+      });
+      log.append('compaction/end', { reason: 'failed', error: String(err) });
+      throw err;
+    }
+    if (reason !== 'overflow' && isBusy !== undefined && isBusy(log)) {
+      park(log.sessionId, { reason, plan, basis, text: produced.text, summarizer: produced.summarizer });
+      return 'deferred';
+    }
+    writeCompaction(log, { reason, plan, basis, text: produced.text, summarizer: produced.summarizer });
+    return 'written';
   }
 
   /**
@@ -601,9 +746,11 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   async function runManualCompact(
     log: SessionLog,
     instructions?: string,
-  ): Promise<Omit<ManualQueuedSettledEvent, 'sessionId'>> {
+  ): Promise<Omit<ManualQueuedSettledEvent, 'sessionId'> | { outcome: 'deferred' }> {
     // 通道缺席防御（入口已拦；装配期常量缺席下排队位不可能在场——兜底形）
     if (channel === undefined) return { outcome: 'failed' };
+    // 暂存件先兑现（落账静默期律——任一入口先兑现；本位在静默期才兑）
+    flushParked(log);
     const plan = planSegment({
       events: log.events(),
       messages: log.projection(),
@@ -622,7 +769,8 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     try {
       // 手动路：恒宿主缺省算法、不派发接管缝/不走 provider 槽（显式动作的算法
       // 归因应确定——两 seam「只作用阈值路」射程维持）
-      await fiveStep(log, 'manual', plan, undefined, { kind: 'host' }, instructions);
+      const written = await fiveStep(log, 'manual', plan, undefined, { kind: 'host' }, instructions);
+      if (written === 'deferred') return { outcome: 'deferred' }; // 暂存——兑现时出回执
     } catch {
       return { outcome: 'failed' }; // fiveStep 已落 end-failed 闭段——诚实报败
     }
@@ -659,8 +807,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     state.pending = true;
     await enqueue(async () => {
       try {
-        // 指引不因排队丢失：暂存 instructions 排干时透传（05 §2.2 第 7 条）
-        emitManualSettled(log.sessionId, await runManualCompact(log, queued.instructions));
+        // 指引不因排队丢失：暂存 instructions 排干时透传（05 §2.2 第 7 条）。
+        // 暂存形（落账静默期律——排干时排队后继已在飞）：本次零回执，兑现时出回执
+        const result = await runManualCompact(log, queued.instructions);
+        if (result.outcome !== 'deferred') emitManualSettled(log.sessionId, result);
       } finally {
         state.pending = false;
       }
@@ -793,8 +943,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
             }
           }
         }
-        await fiveStep(input.log, 'threshold', effectivePlan, basis, algo);
-        state.lastCompactAt = now();
+        // 落账静默期律：暂存形（摘要期间起跑 run）冷却锚不动——兑现时才推进
+        if ((await fiveStep(input.log, 'threshold', effectivePlan, basis, algo)) === 'written') {
+          state.lastCompactAt = now();
+        }
       } catch (err) {
         // fiveStep 已落 end-failed 闭段——此处只兜五步之外的意外（可观测不静默）
         warn(`[COMPACTION_FAILED] ${input.log.sessionId}: ${String(err)}`);
@@ -810,6 +962,11 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       // 优先）再进阈值判定——手动压缩成功推进冷却锚 → 紧随阈值判定自然被冷却
       // 门挡下（冷却是「值不值得」裁量而手动已裁，锚推进防重复开工非否决用户
       // 意志）。排干缺席时走同步判定路径零扰动（below/skip 词同步落账时序不变）。
+      // 暂存兑现（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注③）：本钩子 = run 终态
+      // 结算拍（run 体已收场、排队后继尚未起跑——宿主装配的忙判定在此拍豁免）——先兑现
+      // 暂存件，后排干手动位、
+      // 再判阈；兑现成功推进冷却锚 → 紧随的判阈自然被冷却门挡下
+      flushParked(input.log);
       const state = states.get(input.log.sessionId);
       if (state !== undefined && state.manualQueued !== null) {
         void (async () => {
@@ -830,6 +987,9 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       const endSeqAtEntry = lastEndSeq(log);
       return enqueue(async () => {
         if (lastEndSeq(log) !== endSeqAtEntry) return 'compacted';
+        // 暂存件先兑现（落账静默期律）：在飞 run 溢出时，其起跑前结算暂存的压缩正是
+        // 所需缩量——零摘要调用即达；驱动在自身结算序内调用（调用期不落账），越过忙判定
+        if (flushParked(log, { force: true }) === 'compacted') return 'compacted';
         const plan = planSegment({
           events: log.events(),
           messages: log.projection(),
@@ -881,7 +1041,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       state.pending = true;
       return enqueue(async () => {
         try {
-          return (await runManualCompact(log, options?.instructions)).outcome;
+          const result = await runManualCompact(log, options?.instructions);
+          // 暂存形（摘要期间起跑 run）返 'queued'——07 词条「已排队：当前回复结束后
+          // 自动压缩」与兑现点语义恰合（ManualOutcome 五值闭集不扩）
+          return result.outcome === 'deferred' ? 'queued' : result.outcome;
         } finally {
           state.pending = false;
         }

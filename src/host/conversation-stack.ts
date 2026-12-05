@@ -1252,6 +1252,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     const value = await dispatch.waterfall<SessionBeforeCompactInput>('session_before_compact', seeded);
     return box.lastAdjustedBy === undefined ? { value } : { value, lastAdjustedBy: box.lastAdjustedBy };
   };
+  /** 结算拍豁免集（落账静默期律的忙判定豁免——见下方 isBusy 注释） */
+  const settlingSessions = new Set<string>();
   const compaction: CompactionService =
     options.compaction ??
     createCompactionService({
@@ -1275,6 +1277,16 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       getConfig: compactionSlots.getConfig,
       getProvider: compactionSlots.getProvider,
       onBeforeCompact: dispatchBeforeCompact,
+      // 会话忙判定（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注②）：该会话
+      // 驱动有在飞 run = 非静默期——阈值路 / 手动路的落账暂存，下一次结算（结算钩子
+      // 嵌在驱动结算链首拍：在飞位已清、排队后继尚未起拍）或溢出腿入口兑现。修前
+      // 压缩在 run 在飞期落账：在飞 run 的 timeline 活数组是入口重播种时的投影镜像，
+      // 其下一请求即请求关口总拍红（真栈实证）。manager 晚于本构造位声明——TDZ 晚绑
+      // （回调只在压缩链执行期触发，构造期零调用；下方 onManualQueuedSettled 同式）。
+      // 结算拍豁免（settlingSessions）：下方 onRunSettled 订阅嵌在驱动 runTurns 的
+      // finally——此刻 run 体已收场、其后驱动不再落账，但在飞位要到结算链首拍才清；
+      // 订阅体内把该会话记入豁免集，兑现位（handleRunSettled 头部）据此判静默期
+      isBusy: (log) => !settlingSessions.has(log.sessionId) && manager.driverOf(log.sessionId)?.running === true,
       // 排队兑现告知接线（07 B2 批 2——05 §2.2 第 6 条 onManualQueuedSettled
       // seam 的 host 消费位）：排干执行完成的回执经通道 notify 归因 'compact'
       // 回流（与 /export 回执同律）。三值档文案单源 host/compact-cmd：
@@ -2201,13 +2213,20 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型
     // 的目录窗口（经栈级闭包与呈现供数位共用）——修前从不携带、分母恒取回退值
     const fact = lastUsageFactOf(driver.session);
-    compaction.handleRunSettled({
-      log: driver.session,
-      ...(fact.usage !== undefined ? { usage: fact.usage } : {}),
-      // 分母恒携（真值在场与否都携）：估算路同取目录窗口——05 §2.1「真值供笔定形注」
-      // 主控裁定注（码面冷读甲须修 F2）
-      contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
-    });
+    // 结算拍 = 静默期（落账静默期律兑现点）：run 体已在 finally 收场、排队后继要到
+    // 结算链首拍之后才起跑——本次订阅体内暂存件先兑现
+    settlingSessions.add(event.sessionId);
+    try {
+      compaction.handleRunSettled({
+        log: driver.session,
+        ...(fact.usage !== undefined ? { usage: fact.usage } : {}),
+        // 分母恒携（真值在场与否都携）：估算路同取目录窗口——05 §2.1「真值供笔定形注」
+        // 主控裁定注（码面冷读甲须修 F2）
+        contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
+      });
+    } finally {
+      settlingSessions.delete(event.sessionId);
+    }
   });
 
   /** 投影拉取：驱动活体优先（内存最新鲜），未开回库装载（双事实源纪律同律） */

@@ -1329,6 +1329,175 @@ describe('阈值触发 usage 真值笔', () => {
   });
 });
 
+/* ---------------- 压缩落账静默期律（真栈——05 §2.1 触发两段式段 2026-12-05 批注） ---------------- */
+
+describe('压缩落账静默期律（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（基线 `82e13da` 同病——批 A / 批 B 修通判阈与规划后成主路径故障）：run 结算
+   * 触发的阈值压缩在摘要返回后四件落账；若此时下一 run 已在飞，落账改投影而在飞 run 的
+   * timeline 活数组仍是入口重播种时的镜像——其下一请求即请求关口总拍红（内部错误失败）。
+   * 修后：摘要期间该会话有在飞 run = 落账暂存（durable 零事件），该 run 结算时兑现。
+   */
+  const dataReason = (event: { data: unknown }): string => (event.data as { reason?: string }).reason ?? '';
+
+  /** exec 供栈（「faux 发起工具面组合根穿线」组同形——bash 真执行全链） */
+  function execScope(): Scope {
+    const scope = Scope.createRoot();
+    const pipeline = createSpawnPipeline();
+    const sandboxService = createSandboxService();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService, ...deps }),
+    });
+    return scope;
+  }
+
+  it('结算触发的压缩不在下一 run 在飞期落账：工具轮全程零对拍红、completed；压缩块落在该 run 结算拍（末条 turn/end 之后）四件同步兑现（修前红：该 run 下一请求对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      scope: execScope(),
+      toolPolicy: [{ tool: 'bash', pattern: 'printf', decision: 'allow' }],
+    });
+    stack.channels.addBackend(new ApprovalBackend('approve'));
+    // 可控摘要闸：压缩链停在摘要调用，测试点放行
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-gate', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 冷却长——只压这一次
+    face.registerSummarizer(async () => {
+      entered();
+      await gate;
+      return { text: '摘要' };
+    });
+    const session = stack.openStartupSession(ws);
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    for (let i = 1; i <= 4; i++) await ask(`第${i}轮任务`); // 第 4 轮结算触发压缩（摘要挂起）
+    await enteredP;
+    // 在飞 run = 工具轮（二请求：首请求 toolCall、二请求收尾）；首响应产出时放行摘要闸
+    faux.setResponses([
+      () => {
+        release();
+        return toolCallOf('t-race', 'bash', { command: 'printf race' });
+      },
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '工具轮');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 修前红：回执拒绝「模型可见即已记录对拍红」
+    await rt.shutdown(); // closer 序含 compaction-drain——排空后才断言
+    const events = log.events();
+    const lastTurnEnd = events.findLast((event) => event.type === 'turn/end')!;
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.seq).toBeGreaterThan(lastTurnEnd.seq); // 落账位：该 run 末条事件之后
+    // 兑现序四件同步（其后是该 run 的计量落账——桥接笔在结算链后拍）
+    expect(
+      events
+        .slice(starts[0]!.seq)
+        .map((event) => event.type)
+        .slice(0, 4),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+  });
+
+  it('排队后继形：结算触发的压缩遇排队后继已起跑 → 暂存 → 后继结算时兑现；两 run 全 completed、零失败闭段', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-fast', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 2, cooldownMs: 60_000, tailKeep: 2 }); // 预热期不触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    for (let i = 1; i <= 3; i++) {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, `预热${i}`)).toMatchObject({ status: 'completed' });
+    }
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 });
+    // 后继在 run A 在飞期提交（排队——A 结算即起跑）；A 结算同时触发压缩
+    faux.setResponses([() => messageOf('stop'), () => messageOf('stop')]);
+    const first = stack.submitText(session.sessionId, '甲');
+    const second = stack.submitText(session.sessionId, '乙');
+    expect(await first).toMatchObject({ status: 'completed' });
+    expect(await second).toMatchObject({ status: 'completed' });
+    await rt.shutdown();
+    const events = log.events();
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    // 兑现位：后继 run（乙）结算之后——其 turn/end 是日志末条 turn/end
+    expect(starts[0]!.seq).toBeGreaterThan(events.findLast((event) => event.type === 'turn/end')!.seq);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+    expect(events.filter((event) => event.type === 'assistant/message').map((event) => event.seq)).toHaveLength(5);
+  });
+
+  it('溢出自救之后的压缩链（真驱动落账序）：自救块紧随 retry 载体，其后每轮结算的阈值压缩全 completed、零失败闭段（修前红一：自救后起点停在结构尾——start + end(failed)；修前红二：结算压缩在下一 run 在飞期落账——对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-chain', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮任务');
+    await ask('第2轮任务');
+    await ask('第3轮任务');
+    // 溢出回合：首请求报溢出文案 → 驱动遮蔽失败尾（retry 载体）+ 溢出腿自救 → 续入请求成功
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(session.sessionId, '将溢出的任务')).toMatchObject({ status: 'completed' });
+    const events = log.events();
+    const carrierSeq = events.findLast((event) => event.type === 'llm/retry' && event.surfaceOp !== undefined)!.seq;
+    // 真驱动落账形：载体之后是自救块（溢出腿在驱动结算序内调用——不暂存）
+    expect(events.slice(carrierSeq, carrierSeq + 5).map((event) => event.type)).toEqual([
+      'llm/retry',
+      'compaction/start',
+      'user/message',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    for (let i = 1; i <= 4; i++) await ask(`续${i}轮任务`);
+    await rt.shutdown();
+    const after = log.events().filter((event) => event.seq > carrierSeq);
+    expect(after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'failed')).toEqual([]);
+    // 自救 1 + 其后每轮结算各兑现 1 段（末轮结算兑现与直写各一）——F4 真驱动形：自救之后
+    // 的压缩链全 completed（修前红一：第 2 段起点停在自救块首位 → start + end(failed)）
+    const completed = after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'completed');
+    expect(completed.length).toBeGreaterThanOrEqual(5);
+    // 起点对齐律第四 / 五形的真驱动落位：有一段起点 = 续入轮 turn 单元首位（紧随自救块）
+    const surfaces = log.events().filter((event) => event.type === 'compaction/surface');
+    expect(surfaces.map((event) => event.surfaceOp!.start)).toContain(carrierSeq + 5);
+    // 落账静默期律：自救之后的每个压缩块，前一位都是 run 收尾事件（turn/end / 其后的
+    // 计量笔）或上一压缩块的闭段事件（同拍连写）——从不是 run 体内事件
+    for (const start of after.filter((event) => event.type === 'compaction/start' && event.seq > carrierSeq + 4)) {
+      const before = log.events()[start.seq - 1]!;
+      expect(['turn/end', 'llm/usage', 'compaction/end']).toContain(before.type);
+    }
+  });
+});
+
 /* ---------------- 会话维观测装配（e2-4——sessionView + 工具族 + observeCross seam） ---------------- */
 
 describe('会话维观测装配（e2-4 观测腿接线）', () => {

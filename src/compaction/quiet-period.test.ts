@@ -1,0 +1,354 @@
+/**
+ * 落账静默期律回归锁（05 §2.1 触发两段式段 2026-12-05 批注——码面冷读乙路收尾 C1
+ * 与主控真栈实证）。
+ *
+ * 修前缺陷（基线 `82e13da` 同病）：run 结算触发的压缩在摘要返回后四件落账；若此时
+ * 下一 run 已在飞（排队后继 / 新提交 / 后台唤醒在摘要期间起跑），落账改投影而在飞
+ * run 的 timeline 活数组仍是入口重播种时的镜像——其下一请求即请求关口总拍红
+ * （「模型可见即已记录对拍红」内部错误，run 失败）；块落在某组 tool/call 与
+ * tool/result 之间时另劈开配对，该会话自此永不可压。规范原句「压缩本身异步执行，
+ * 与下一 turn 并发不竞速」前提不成立，就此勘正。
+ *
+ * 修后不变式（本件逐条锁；真栈形另见 host/conversation-stack.test.ts）：
+ *  - 摘要可与下一 turn 并发产出；四件落账只在静默期（该会话无在飞 run）进行；
+ *  - 摘要产出时不在静默期 = 暂存（内存态，durable 零事件）；
+ *  - 兑现点两处：该会话下一次结算（handleRunSettled 头部）/ 溢出腿入口；
+ *  - 兑现 = 区间重过正门只读干跑，不过即丢弃 + warn；过即四件同步落账、冷却锚自
+ *    兑现时刻起、手动路出排队兑现回执；
+ *  - 溢出路不暂存；忙判定缺席 = 零行为变；暂存帽先进先出。
+ *
+ * 纪律：SessionLog 全真；摘要通道是注入面——「摘要期间起跑 run」以通道体内翻忙位
+ * 模拟（单线程下等价于「摘要返回时该会话已在飞」）。标记一律为本件自造的固定串。
+ */
+import { describe, expect, it } from 'vitest';
+import { SessionLog } from '../session/index.js';
+import { planSegment } from './policy.js';
+import { createCompactionService } from './service.js';
+import type { ManualQueuedSettledEvent, SummaryChannel } from './types.js';
+
+/* ---------------- 测试构造件 ---------------- */
+
+/** 纯问答回合（真实驱动形：user/message 先落、后起 turn） */
+function qaTurn(log: SessionLog, label: string): void {
+  log.append('user/message', { content: `任务 ${label}`, source: 'user' });
+  log.append('turn/start', {});
+  log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${label}` }], stopReason: 'stop' });
+  log.append('turn/end', { reason: 'completed' });
+}
+
+function sixTurnLog(sessionId: string): SessionLog {
+  const log = new SessionLog({ sessionId });
+  for (let i = 1; i <= 6; i++) qaTurn(log, `第${i}轮`);
+  return log;
+}
+
+/** 真 token 触发笔（input 100k / 窗 200k = 50% 达阈） */
+const FIRE_USAGE = { input: 100_000, contextWindow: 200_000 };
+/** 不触发笔（below——判阈不 fire、零落账） */
+const QUIET_USAGE = { input: 1, contextWindow: 200_000 };
+
+const FOUR_EVENT_BLOCK = ['compaction/start', 'user/message', 'compaction/surface', 'compaction/end'];
+
+const compactionEvents = (log: SessionLog) => log.events().filter((event) => event.type.startsWith('compaction/'));
+
+interface RigOptions {
+  /** 摘要调用即把会话翻成忙（模拟「摘要期间起跑 run」） */
+  readonly busyOnSummary?: boolean;
+  /** 注入忙判定（缺省 false = 忙判定缺席形） */
+  readonly injectBusy?: boolean;
+  readonly config?: { cooldownMs?: number; tailKeep?: number };
+  readonly settled?: ManualQueuedSettledEvent[];
+  readonly idleStatesCap?: number;
+  /** 时钟注入（缺省恒 1 000） */
+  readonly now?: () => number;
+  /** 插件摘要席（provider 槽）——归因位随暂存件带过兑现 */
+  readonly provider?: { pluginId: string };
+}
+
+function makeRig(options: RigOptions = {}) {
+  let busy = false;
+  const prompts: string[] = [];
+  const warns: string[] = [];
+  const channel: SummaryChannel = {
+    complete: async (request) => {
+      prompts.push(request.prompt);
+      if (options.busyOnSummary) busy = true;
+      return { text: `摘要#${prompts.length}` };
+    },
+  };
+  const service = createCompactionService({
+    channel,
+    now: options.now ?? (() => 1_000),
+    warn: (message) => warns.push(message),
+    config: { cooldownMs: 0, ...options.config },
+    ...(options.injectBusy ? { isBusy: () => busy } : {}),
+    ...(options.settled !== undefined ? { onManualQueuedSettled: (event) => options.settled!.push(event) } : {}),
+    ...(options.idleStatesCap !== undefined ? { idleStatesCap: options.idleStatesCap } : {}),
+    ...(options.provider !== undefined
+      ? {
+          getProvider: () => ({
+            pluginId: options.provider!.pluginId,
+            fn: async () => {
+              prompts.push('plugin');
+              if (options.busyOnSummary) busy = true;
+              return { text: '插件摘要' };
+            },
+          }),
+        }
+      : {}),
+  });
+  return { service, prompts, warns, setBusy: (value: boolean) => void (busy = value) };
+}
+
+/** 一次结算（供笔 + 排干）后新落账的事件类型列 */
+async function settle(rig: ReturnType<typeof makeRig>, log: SessionLog, usage = QUIET_USAGE): Promise<string[]> {
+  const before = log.events().length;
+  rig.service.handleRunSettled({ log, usage });
+  await rig.service.drain();
+  return log
+    .events()
+    .slice(before)
+    .map((event) => event.type);
+}
+
+/* ---------------- 阈值路 ---------------- */
+
+describe('落账静默期律：阈值路（05 §2.1 触发两段式段 2026-12-05 批注）', () => {
+  it('摘要期间起跑 run → durable 零事件（暂存）；该 run 结算时四件同步兑现、归因随暂存件带过、冷却锚自兑现时刻起、同次判阈落 cooldown skip（修前红：在飞期落账）', async () => {
+    let clock = 1_000;
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      provider: { pluginId: 'acme-sum' },
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+      now: () => clock,
+    });
+    const log = sixTurnLog('s-qp-threshold');
+    expect(await settle(rig, log, FIRE_USAGE)).toEqual([]); // 暂存——日志面未发生
+    expect(rig.prompts).toEqual(['plugin']);
+    // 该 run 收场（忙位清零）后的结算：兑现 + 同次判阈被冷却门挡下
+    qaTurn(log, '续');
+    rig.setBusy(false);
+    clock = 61_000;
+    const appended = await settle(rig, log, FIRE_USAGE);
+    expect(appended).toEqual([...FOUR_EVENT_BLOCK, 'compaction/skip']);
+    const events = log.events();
+    const start = events.find((event) => event.type === 'compaction/start')!;
+    expect(start.data).toMatchObject({ reason: 'threshold', summarizer: 'plugin:acme-sum', willRetry: true });
+    expect(events.find((event) => event.type === 'compaction/end')!.data).toMatchObject({ reason: 'completed' });
+    // 冷却锚 = 兑现时刻（61 000）——窗余值即整窗（修前红：无暂存形可对照）
+    expect(events.find((event) => event.type === 'compaction/skip')!.data).toMatchObject({
+      gate: 'cooldown',
+      remainMs: 600_000,
+    });
+    // 区间 = 暂存时的规划（第 1–5 轮——tail 2 保末轮）：兑现不改区间
+    expect(events.find((event) => event.type === 'compaction/surface')!.surfaceOp!.end).toBe(19);
+    expect(rig.warns).toEqual([]);
+  });
+
+  it('兑现点遇会话仍在飞（非结算拍形）→ 保留暂存、零事件；静默后的下一次结算兑现', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-keep');
+    await settle(rig, log, FIRE_USAGE);
+    expect(compactionEvents(log)).toEqual([]);
+    // 会话仍忙时的「结算」：不兑现、不推进冷却锚
+    expect(await settle(rig, log)).toEqual([]);
+    expect(compactionEvents(log)).toEqual([]);
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual(FOUR_EVENT_BLOCK);
+    // 暂存位已清：再结算零动作、零 warn（不重复兑现旧件）
+    expect(await settle(rig, log)).toEqual([]);
+    expect(rig.warns).toEqual([]);
+  });
+
+  it('兑现前区间已被他路遮蔽 → 丢弃 + warn，零 durable 事件；暂存位清账', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-stale');
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 2 })!;
+    await settle(rig, log, FIRE_USAGE);
+    expect(compactionEvents(log)).toEqual([]);
+    // 他路（在飞期落账的旧版本形 / 直接经正门写入）把同一区间遮蔽了
+    const carrier = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = parkedPlan.start; seq <= parkedPlan.end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: carrier.seq },
+      { op: 'replace', start: parkedPlan.start, end: parkedPlan.end },
+      [...seqs, carrier.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' });
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual([]);
+    expect(rig.warns).toHaveLength(1);
+    expect(
+      rig.warns[0]!.startsWith(
+        `[COMPACTION_DEFERRED_DROPPED] s-qp-stale: 暂存压缩区间 [${parkedPlan.start}, ${parkedPlan.end}]`,
+      ),
+    ).toBe(true);
+    // 日志里只有他路那一块（本夹具的他路形不落 start）——暂存件零 durable 痕迹
+    expect(log.events().filter((event) => event.type === 'compaction/start')).toHaveLength(0);
+  });
+});
+
+/* ---------------- 溢出路 ---------------- */
+
+describe('落账静默期律：溢出腿入口先兑现', () => {
+  it('在飞 run 溢出：暂存件零摘要调用即达缩量 → compacted（溢出路自身不暂存）', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-overflow');
+    await settle(rig, log, FIRE_USAGE);
+    expect(compactionEvents(log)).toEqual([]);
+    expect(rig.prompts).toHaveLength(1);
+    // 会话仍忙（驱动在自身结算序内调用——越过忙判定）
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    expect(rig.prompts).toHaveLength(1); // 零新增摘要调用
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(FOUR_EVENT_BLOCK);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 暂存位已清：溢出腿再入 = 规划新段、新摘要调用（不重复兑现旧件）
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    expect(rig.prompts).toHaveLength(2);
+  });
+
+  it('溢出路自身不暂存：会话忙（驱动在飞）照常四件落账', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-overflow-direct');
+    rig.setBusy(true);
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(FOUR_EVENT_BLOCK);
+  });
+});
+
+/* ---------------- 手动路 ---------------- */
+
+describe('落账静默期律：手动路（05 §2.2 第 2 条 / 第 6 条）', () => {
+  it('立即形：摘要期间起跑 run → 返 queued（五值闭集不扩）；该 run 结算兑现并出排队兑现回执', async () => {
+    const settled: ManualQueuedSettledEvent[] = [];
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      settled,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+    });
+    const log = sixTurnLog('s-qp-manual-now');
+    expect(await rig.service.compactNow(log)).toBe('queued');
+    expect(compactionEvents(log)).toEqual([]);
+    expect(settled).toEqual([]);
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual(FOUR_EVENT_BLOCK);
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.sessionId).toBe('s-qp-manual-now');
+    expect(settled[0]!.outcome).toBe('compacted');
+    expect(typeof settled[0]!.occludedMessages).toBe('number');
+    expect(log.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      reason: 'manual',
+      willRetry: false,
+    });
+    // 排干缺席形：手动路零 skip 词
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(FOUR_EVENT_BLOCK);
+  });
+
+  it('排干形：busy 排队 → 排干时排队后继已在飞 → 本次零回执；后继结算兑现并出回执（指引不因暂存丢失）', async () => {
+    const settled: ManualQueuedSettledEvent[] = [];
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      settled,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+    });
+    const log = sixTurnLog('s-qp-manual-queued');
+    expect(await rig.service.compactNow(log, { busy: true, instructions: '保留决策依据' })).toBe('queued');
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual([]); // 排干执行：摘要期间起跑 run → 暂存、零回执
+    expect(settled).toEqual([]);
+    expect(rig.prompts).toHaveLength(1);
+    expect(rig.prompts[0]!.includes('保留决策依据')).toBe(true);
+    qaTurn(log, '续');
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual(FOUR_EVENT_BLOCK);
+    expect(settled.map((event) => event.outcome)).toEqual(['compacted']);
+  });
+
+  it('兑现失败形（兑现时区间已不合法）：手动路出 failed 回执——用户不当哑', async () => {
+    const settled: ManualQueuedSettledEvent[] = [];
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      settled,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+    });
+    const log = sixTurnLog('s-qp-manual-stale');
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 2 })!;
+    expect(await rig.service.compactNow(log)).toBe('queued');
+    const carrier = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = parkedPlan.start; seq <= parkedPlan.end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: carrier.seq },
+      { op: 'replace', start: parkedPlan.start, end: parkedPlan.end },
+      [...seqs, carrier.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' });
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual([]);
+    expect(settled.map((event) => event.outcome)).toEqual(['failed']);
+  });
+});
+
+/* ---------------- 缺席形与帽 ---------------- */
+
+describe('落账静默期律：忙判定缺席与暂存帽', () => {
+  it('忙判定缺席（lib / 测试直装形）：零行为变——摘要期间起跑 run 也直接落账（既有行为）', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: false, config: { cooldownMs: 600_000, tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-absent');
+    expect(await settle(rig, log, FIRE_USAGE)).toEqual(FOUR_EVENT_BLOCK);
+  });
+
+  it('暂存帽：超帽先进先出丢弃 + warn；暂存中的会话状态不被空闲逐出（逐出帽 2 下 65 会话）', async () => {
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+      idleStatesCap: 2,
+    });
+    const logs: SessionLog[] = [];
+    for (let i = 0; i < 65; i++) {
+      const log = sixTurnLog(`s-qp-cap-${i}`);
+      rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+      logs.push(log);
+    }
+    await rig.service.drain();
+    expect(rig.prompts).toHaveLength(65);
+    expect(rig.warns).toHaveLength(1); // 首件（第 0 号）超帽丢弃
+    expect(rig.warns[0]!.includes('[COMPACTION_DEFERRED_DROPPED] s-qp-cap-0: 落账暂存帽 64 已满——先进先出丢弃')).toBe(
+      true,
+    );
+    // 逐出帽 2 下再建两个会话态（stateOf 的逐出位触发）：暂存态不被空闲逐出
+    for (const other of ['s-qp-other-1', 's-qp-other-2']) {
+      rig.setBusy(false);
+      expect(await rig.service.compactNow(sixTurnLog(other))).toBe('queued'); // 摘要即翻忙——同样入暂存
+    }
+    rig.setBusy(false);
+    // 其余 64 件仍在（逐出帽 2 不逐暂存态）：末位会话结算即兑现
+    expect(await settle(rig, logs[64]!)).toEqual(FOUR_EVENT_BLOCK);
+    expect(await settle(rig, logs[63]!)).toEqual(FOUR_EVENT_BLOCK);
+    // 被丢弃的那件：结算零动作（只剩 warn 可观测——丢一次无正确性损失，下次触发重做）
+    expect(await settle(rig, logs[0]!)).toEqual([]);
+  });
+});
