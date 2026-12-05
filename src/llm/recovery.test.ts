@@ -430,6 +430,28 @@ describe('批 C·③ 判桶携窗：classifyError 第二参透传 pi-ai isContex
     }
   });
 
+  it('甲 S5：导出面 isContextOverflow 的坏窗归一——0 / 负 / NaN / 非有限视同未传（stop 超窗形不判）；好窗照判', () => {
+    const silent = messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: 1500 } });
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(isContextOverflow(silent, bad), String(bad)).toBe(false);
+    }
+    expect(isContextOverflow(silent, 1000)).toBe(true);
+  });
+
+  it('乙 N2：usage 缺席的 length / stop 终值携窗不抛（违约 StreamFn 防御）——视同不溢出；usage 为 null 同形；error 终值不涉窗', () => {
+    // 违约形：pi-ai AssistantMessage.usage 必填、faux 错误形携 DEFAULT_USAGE——仅不经流边界归一的 StreamFn 可达
+    const noUsage = (stopReason: AssistantMessage['stopReason']): AssistantMessage =>
+      ({ role: 'assistant', content: [], stopReason, timestamp: 1 }) as unknown as AssistantMessage;
+    for (const stopReason of ['length', 'stop'] as const) {
+      expect(classifyError(noUsage(stopReason), 1000), stopReason).toBe('non-retryable'); // 修前红：TypeError（reading 'output' / 'input'）
+      expect(isContextOverflow(noUsage(stopReason), 1000), stopReason).toBe(false);
+      const nullUsage = { ...noUsage(stopReason), usage: null } as unknown as AssistantMessage;
+      expect(classifyError(nullUsage, 1000), `${stopReason}/null`).toBe('non-retryable');
+    }
+    // error 终值走文案路：窗不参与、usage 缺席不抛（显式报错照判）
+    expect(classifyError({ ...noUsage('error'), errorMessage: 'prompt is too long' }, 1000)).toBe('overflow');
+  });
+
   it('同值锁：无宿主合成码时 classifyError(m, w) 判 overflow ⇔ pi-ai isContextOverflow(m, w)（单一判定源——不另立第二套式）', () => {
     const samples: AssistantMessage[] = [
       messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W + 1 } }),
@@ -547,6 +569,19 @@ describe('批 C·③ 宿主自持溢出文案补丁：无单位 of N 形 / 无�
     expect(classifyError(truncated)).toBe('non-retryable');
     // 契约面单源：agent 面再出口与 contracts 定义同值（迁入零漂移）
     expect(STREAM_TRUNCATED_MESSAGE).toBe(LENGTH_TRUNCATED_MESSAGE);
+  });
+
+  it('甲 S3：带单位形宿主补丁不抢（负向前瞻）——「… maximum context length of N tokens」无 exceeds 前缀：宿主不中、上游亦不中 → non-retryable（那是上游的位；变异摘前瞻即红）', () => {
+    for (const sample of [
+      "This model's maximum context length of 131072 tokens", // 冷读探针 P1-N1 形
+      'maximum context length of 128000 tokens',
+    ]) {
+      expect(classifyError(messageOf({ errorMessage: sample })), sample).toBe('non-retryable');
+    }
+    // 对照：同形去单位即宿主位（补上游漏的形）
+    expect(classifyError(messageOf({ errorMessage: "This model's maximum context length of 131072" }))).toBe(
+      'overflow',
+    );
   });
 
   it('文案取值面同律：补丁读 content 首文本块（errorMessage 缺席时）', () => {
