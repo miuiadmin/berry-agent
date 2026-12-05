@@ -383,6 +383,30 @@ describe('APPROVAL_SETTLED_EVENT 总线词（挖掘 31 轮 [1]——直播腿数
     expect(notices[0]).toMatchObject({ decision: 'always', source: 'user', scope: 'session' });
   });
 
+  it('落表级 always（无 scope）的 decided 与 settled 通知皆不携 scope（甲路 F1 / 变异 A05·A07——scope 条件放宽到任何在表形即红）；折面同律', async () => {
+    const { session, dispatch, wiring } = makeWiring({
+      askApproval: answer('always'),
+      persistToolPolicy: () => 'appended',
+    });
+    const notices: ApprovalSettledNotice[] = [];
+    dispatch.on(APPROVAL_SETTLED_EVENT, (n) => notices.push(n as ApprovalSettledNotice));
+    await wiring.approval.ask({
+      summary: '执行命令 npm run build',
+      suggestedEntry: { tool: 'bash', pattern: 'npm run' },
+      stickyKey: { target: 'bash npm run', tier: 'workspace-write' },
+      exactKey: { target: 'bash-exact npm run build', tier: 'workspace-write' },
+    });
+    expect(dataOf(session, 'approval/decided')[0]).toEqual({
+      approvalId: expect.any(String),
+      decision: 'always',
+      source: 'user',
+    });
+    expect(notices[0]).toMatchObject({ decision: 'always', source: 'user' });
+    expect(notices[0]).not.toHaveProperty('scope');
+    // 折面同律：落表级记录无 scope（回看路词面「✓ 已总是批准」的判据位）
+    expect(foldApprovalDecisions(session.events())[0]).not.toHaveProperty('scope');
+  });
+
   it('单腿形（policy-never）仍 emit——summary 空串诚实（谓词滤除在消费侧非总线侧）', async () => {
     const { session, dispatch, wiring } = makeWiring({ policy: 'never', askApproval: answer('approve') });
     const notices: ApprovalSettledNotice[] = [];
