@@ -45,6 +45,12 @@
  * 溢出兜底（04 §3.4）：遮蔽（llm/retry reason=overflow 复用遮蔽信封）→
  * compactForOverflow → compacted 则重播种续入；名额 1/1 独立分账；注入缺席 =
  * 溢出直接终态（05 §2.3 门三道第三道的装配面兑现）。
+ * length 终值进判桶（04 §3.5 批注【批 C·③】⑵ + 主控裁定注读法甲——2026-12-05）：
+ * error settle 位的起点消息判据自「末条 stopReason=error 的 assistant」扩认 length
+ * （截断填满形——服务端把超限输入截到满窗、零输出空间；判 overflow 即走溢出腿
+ * 自救）；**只开溢出腿**——非 overflow 的 length 维持现行收场（终态 failed、不入
+ * transient 腿、不派发 agent_request_error 钩子、不走凭证刷新腿）；失败尾遮蔽的
+ * 正门 retry 形起点判据同步扩认（05 §2.4——必要配套、不可拆）。
  */
 import { startRun } from '../agent/index.js';
 import { PendingMessageQueue } from '../agent/index.js';
@@ -1528,10 +1534,17 @@ export class ConversationDriver {
           const assistant = lastErrorAssistant(this.context.messages);
           if (assistant !== undefined) {
             const bucket = this.options.classifyError?.(assistant) ?? 'non-retryable';
+            // length 终值只开溢出腿（04 §3.5 批注【批 C·③】主控裁定注读法甲）：判桶仅问
+            // overflow——不入 transient 腿、不派发 agent_request_error 钩子（§3.3 条 7 射界
+            // 维持「assistant error 在场」）、不走凭证刷新腿；非 overflow 的 length 维持
+            // 现行收场（终态 failed、不入重试编舞——length → failed 映射不变）
+            const lengthTerminal = assistant.stopReason === 'length';
             // —— agent_request_error 钩子（04 §3.3 条 7——批 E）：判桶后、腿分派前 ——
             // 每次失败恰发一次（重试后再错再发，attempt 递增）；overflow 桶照发
             // 可读载荷（观测面）但 decision 一律不消费——溢出自愈归 §3.4 专腿
-            const hook = await this.dispatchRequestError(bucket, assistant, transientAttempt, retry.maxRetries);
+            const hook = lengthTerminal
+              ? undefined
+              : await this.dispatchRequestError(bucket, assistant, transientAttempt, retry.maxRetries);
             const effective = bucket === 'overflow' ? undefined : hook;
             // 钩子 stop：插件明示终止——exhausted 收口（reason hook-stop，attempt
             // 照实可 0——首错即止非达帽形；不受帽限：帽防无限重试不防终止）
@@ -1550,8 +1563,14 @@ export class ConversationDriver {
             }
             const hookRetry = effective?.action === 'retry';
             // —— transient 腿（04 §3.3）+ 钩子 retry 腿（条 7：不限桶，attempt
-            //    并 transient 分账 + retry.enabled 总闸同判）——
-            if ((bucket === 'transient' || hookRetry) && retry.enabled && transientAttempt < retry.maxRetries) {
+            //    并 transient 分账 + retry.enabled 总闸同判）——length 终值不入
+            //    （只开溢出腿：判桶即便回 transient 也不重试）
+            if (
+              !lengthTerminal &&
+              (bucket === 'transient' || hookRetry) &&
+              retry.enabled &&
+              transientAttempt < retry.maxRetries
+            ) {
               transientAttempt += 1;
               const delayMs = retryDelay(retry, transientAttempt);
               this.occludeFailedTail(
@@ -1641,10 +1660,12 @@ export class ConversationDriver {
             //    transient 帽满〕同视同已表态走条 7 既有 exhausted 'hook'
             //    收口；钩子管线失败返回 undefined 失联不丢自愈力）×
             //    authFamily 判中 + provider 归因在场（实录位缺席无法定位
-            //    刷新对象——fail-closed 跳过）。1/1 分账帽在判据内 ——
+            //    刷新对象——fail-closed 跳过）。1/1 分账帽在判据内 ——；length 终值
+            //    整腿短路（只开溢出腿——宿主合成的截断文案不进 auth 族判定）
             const seam = this.options.authRefresh;
             if (
               seam !== undefined &&
+              !lengthTerminal &&
               retry.enabled &&
               hook === undefined &&
               authRefreshAttempt < 1 &&
@@ -2028,13 +2049,23 @@ export class ConversationDriver {
   }
 }
 
-/** timeline 尾扫最后一条错误 assistant（runTurns 重试判定的起点消息） */
+/**
+ * timeline 尾扫最后一条失败 assistant（runTurns 重试判定的起点消息）：终值域 =
+ * `stopReason ∈ {error, length}`——length 一值随批 C·③ 扩认（04 §3.5 批注
+ * 【批 C·③】⑵「length 终值进判桶」：截断填满形——服务端把超限输入截到满窗、零
+ * 输出空间——判 overflow 即走 §3.4 溢出腿自救；非 overflow 的 length 只开溢出腿、
+ * 维持现行收场，见 runTurns error settle 位的 lengthTerminal 门）。
+ *
+ * 第二消费位 = R59 失败后续发预检（05 §2.1 同批注 / 04 §3.5 主控补充注 ②）：
+ * 扩认后该位对 length 终值的 `configFailed` 仍 false（配置类错误码闭集 ∨ 判 quota
+ * 桶 ∨ auth 族文案——length 终值三者皆不中），候跑续发行为零变。
+ */
 function lastErrorAssistant(messages: readonly AgentMessage[]): AssistantMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]!;
     // 先收窄标准消息（CustomMessage.role 是宽 string，静态面可撞标准名）
     if (!isStandardMessage(message) || message.role !== 'assistant') continue;
-    return message.stopReason === 'error' ? message : undefined;
+    return message.stopReason === 'error' || message.stopReason === 'length' ? message : undefined;
   }
   return undefined;
 }
