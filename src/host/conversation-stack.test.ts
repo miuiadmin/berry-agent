@@ -17,7 +17,7 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import { CORE_EVENT_TYPE_NAMES } from '../contracts/index.js';
+import { CORE_EVENT_TYPE_NAMES, isStandardMessage } from '../contracts/index.js';
 import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest, SessionEvent } from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
@@ -79,6 +79,7 @@ import {
   SESSION_STALL_TIMEOUT_MS_ENV,
   startOfTodayMs,
   type ConversationStackOptions,
+  type ProjectionReadMessage,
 } from './conversation-stack.js';
 import { createPluginContext } from './plugin-context.js';
 import { createHostRuntime } from './runtime.js';
@@ -588,6 +589,89 @@ describe('createConversationStack 装配序', () => {
     const expected = deriveMessages(events);
     expect(items.map((m) => m.seq)).toEqual(expected.map((m) => m.seq));
     expect(items.some((m) => m.role === 'user' && m.content === '回库')).toBe(true);
+    await rt2.shutdown();
+  });
+
+  /** 八轮对话直写日志（不经 run——压缩夹具：16 条投影消息；head 保首 turn + tailKeep 6 → 中段 8 条可遮） */
+  function appendTurns(log: SessionLog, turns: number): void {
+    for (let i = 1; i <= turns; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+  }
+
+  /** 崩溃窗孤儿块直写（start → 载体即断：摘要已落而遮蔽指令未落），返回载体 seq */
+  function appendOrphanSummary(log: SessionLog): number {
+    log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+    return log.append('user/message', { content: '[COMPACTION-SUMMARY] 崩溃窗孤儿摘要', source: 'compaction' }).seq;
+  }
+
+  /** 分隔行判据位断言（TUI 重建路 / webui 桥同一投影读面）：生效载体恰一条带位、孤儿与其余消息零位 */
+  function expectSurfaceMarker(items: readonly ProjectionReadMessage[], orphanSeq: number, summarySeq: number): void {
+    const isCarrier = (m: ProjectionReadMessage): boolean =>
+      isStandardMessage(m) && m.role === 'user' && m.source === 'compaction';
+    const carriers = items.filter(isCarrier);
+    expect(carriers).toHaveLength(2);
+    expect(carriers.filter((m) => m.compactionSurfaceApplied === true).map((m) => m.seq)).toEqual([summarySeq]);
+    expect(items.find((m) => m.seq === orphanSeq)).not.toHaveProperty('compactionSurfaceApplied');
+    expect(items.filter((m) => !isCarrier(m)).every((m) => m.compactionSurfaceApplied === undefined)).toBe(true);
+  }
+
+  it('批 D·⑤ 投影拉取腿随带压缩分隔行判据位：生效载体（被 compaction/surface 引用）带 compactionSurfaceApplied=true、孤儿载体不带（修前红：位缺席——呈现层无从分辨生效与孤儿）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    });
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    appendTurns(log, 8);
+    // 真压缩块经栈的 compaction 服务面（宿主通道 = faux provider 走真实 llm.complete 单发）
+    faux.setResponses([() => messageOf('stop')]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+    const orphanSeq = appendOrphanSummary(log);
+    const items = await stack.projectionWithSeqOf(session.sessionId);
+    expectSurfaceMarker(items, orphanSeq, summarySeq);
+    // 共享输出不受扰：projectionOf（模型 timeline 种子）仍不携位
+    const shared = await stack.projectionOf(session.sessionId);
+    expect(shared.every((m) => !('compactionSurfaceApplied' in m))).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('批 D·⑤ 存量会话重开：崩溃窗孤儿块经恢复协议合成 end(aborted) 后同一判据（孤儿仍不带位、生效载体带位——不迁移、自然不出分隔行）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stack-surface-reopen-'));
+    dirs.push(dir);
+    const ws = rigWorkspace();
+    // 第一段：真压缩块 + 孤儿块落库后优雅退出
+    const rt1 = createHostRuntime({ dataDir: dir });
+    const s1 = rigStack(rt1, { workspace: () => ws });
+    const session = s1.stack.openStartupSession(ws);
+    const log = s1.stack.driverOf(session.sessionId)!.session;
+    appendTurns(log, 8);
+    s1.faux.setResponses([() => messageOf('stop')]);
+    await expect(s1.stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+    const orphanSeq = appendOrphanSummary(log);
+    await rt1.shutdown();
+    // 第二段：新运行时 open 既有会话——恢复协议合成 end(aborted) 收形
+    const rt2 = createHostRuntime({ dataDir: dir });
+    const s2 = rigStack(rt2, { workspace: () => ws });
+    s2.stack.manager.open(session.sessionId);
+    const reopened = s2.stack.driverOf(session.sessionId)!.session;
+    expect(reopened.eventsOfType('compaction/end').map((event) => event.data)).toEqual([
+      // 区间 = head 保首个完整 turn 之后的 turns 2–5（16 条投影 − head 2 − tail 6 = 8 条）
+      { reason: 'completed', occludedMessages: 8, occludedChars: expect.any(Number) },
+      { reason: 'aborted' },
+    ]);
+    expectSurfaceMarker(await s2.stack.projectionWithSeqOf(session.sessionId), orphanSeq, summarySeq);
     await rt2.shutdown();
   });
 
@@ -3144,7 +3228,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
     await rt.shutdown();
   });
 
-  it('context_usage maxTokens 供源（E-4——07 §4.1 注⑪⑥b）：目录在场携真值 / 目录缺席兜底 200k（compaction fallbackWindowTokens 同源）', async () => {
+  it('context_usage maxTokens 供源（E-4——07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句）：目录在场携真值 / 目录缺席回落配置槽 fallbackWindowTokens（缺省 200k）', async () => {
     const { rt } = rigRuntime();
     // 目录在场锚：m1 携 contextWindow 真值（pi-ai Model.contextWindow 必填——
     // faux 未指定时恒填 128k 缺省，真值锚须显式给值）
@@ -3164,7 +3248,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
       .map((env) => (env.event as { maxTokens?: number }).maxTokens);
     expect(maxTokensSeen).toHaveLength(2); // 单 turn run 恰一发（turn 收口随发——含错误终态 run）
     expect(maxTokensSeen[0]).toBe(12_345); // 装配位回归锁：目录真值直达事件（装配行被删/字段错写即红）
-    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（07 §4.1 注⑪⑥(b)）
+    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（规范出处：07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句——批 D·⑥ 改指）
     await rt.shutdown();
   });
 

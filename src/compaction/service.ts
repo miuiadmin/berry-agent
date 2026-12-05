@@ -53,6 +53,7 @@ import {
   validateAdjustedRange,
 } from './policy.js';
 import { ccrDirectoryOf, ccrHashOf, withCcrSection } from './ccr.js';
+import { materialBudgetAliasWarnLine, mergeDefinedConfig, resolveMaterialBudgetOverride } from './slots.js';
 
 /** per-session 防抖状态（内存态——重启清零即丢冷却锚，无正确性损失） */
 interface SessionCompactionState {
@@ -248,9 +249,6 @@ function appendGateRejectedClosure(
  */
 export function createCompactionService(options: CompactionServiceOptions = {}): CompactionService {
   const channel = options.channel;
-  // 配置晚绑定：getConfig seam 优先（U4 配置槽）；缺省 = 装配时常量合并
-  const defaultConfig: CompactionConfig = { ...DEFAULT_COMPACTION_CONFIG, ...options.config };
-  const getConfig = options.getConfig ?? (() => defaultConfig);
   const getProvider = options.getProvider;
   const onBeforeCompact = options.onBeforeCompact;
   const onManualQueuedSettled = options.onManualQueuedSettled;
@@ -260,6 +258,18 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   const isBusy = options.isBusy;
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((message: string) => process.stderr.write(`${message}\n`));
+  // 配置晚绑定：getConfig seam 优先（U4 配置槽）；缺省 = 装配时常量合并。装配覆盖
+  // options.config 经素材预算别名归一（批 D·④ 读法乙——与席位 partial 同一纯函数：
+  // 只设退役字段 materialBudgetChars = 原数值读作 token 预算 + 一次 warn 提示迁移；
+  // 同设两键新字段胜）——生效面恒以 materialBudgetTokens 表达
+  const budgetResolution = resolveMaterialBudgetOverride(options.config ?? {});
+  // getConfig seam 在场时 options.config 不参与取值（直装形专用）——别名告警随之不落
+  if (options.getConfig === undefined && budgetResolution.aliasValue !== undefined) {
+    warn(materialBudgetAliasWarnLine('宿主装配覆盖 config ', budgetResolution.aliasValue));
+  }
+  // 合并略过显式 undefined 值的键（mergeDefinedConfig——Partial 语义；与席位容器 getConfig 同调）
+  const defaultConfig: CompactionConfig = mergeDefinedConfig(DEFAULT_COMPACTION_CONFIG, budgetResolution.override);
+  const getConfig = options.getConfig ?? (() => defaultConfig);
 
   /** per-session 防抖分账（插入序即逐出序——Map 迭代序保真） */
   const states = new Map<string, SessionCompactionState>();
@@ -375,9 +385,11 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
 
   /**
    * 宿主通道执行（直选路与回落位共用）：五段结构 prompt + 迭代链前次摘要 +
-   * 字符制预算 + 补充指引块（05 §2.2 第 7 条——手动路 instructions 透传位，
+   * 字符制产物预算 + 补充指引块（05 §2.2 第 7 条——手动路 instructions 透传位，
    * 自动两路恒缺席）。素材超预算先降级再进 prompt（行为纪律三条之③——宿主
-   * 缺省算法内政；降级档位走 warn 可观测面不立 durable 位，触发低频审计价值低）。
+   * 缺省算法内政；批 D·④ 起预算 = token 估算制 `materialBudgetTokens`，降级序
+   * 三级〔工具结果逐条截断保头 → 长文本消息截断保头 → 旧结果折叠〕；降级档位
+   * 走 warn 可观测面不立 durable 位，触发低频审计价值低）。
    * 产物两查：空文本、显著超预算（超 maxChars 两倍——行为纪律三条之②防
    * 「遮五千换一万二」负收益压缩）皆按通道失败收口。
    */
@@ -385,10 +397,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     const maxChars = summaryBudgetFor(plan.occludedChars, getConfig());
     // image-ref 引用块先降 [图片] 占位（03 §10.4 ⑤——complete 单发面不读
     // 附件库，再水化单点只在会话请求组装位）：素材保图位语义不保像素
-    const material = prepareTranscript(degradeImageRefsForMaterial(plan.occluded), getConfig().materialBudgetChars);
+    const material = prepareTranscript(degradeImageRefsForMaterial(plan.occluded), getConfig().materialBudgetTokens);
     if (material.stage !== 'full') {
       warn(
-        `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage}（摘要素材超预算已降级——先削弱细节再折叠旧结果；重度溢出时防自救调用自身溢出）`,
+        `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage}（摘要素材超预算已降级——按序：工具结果截断保头 → 长文本消息截断保头 → 旧结果折叠；重度溢出时防自救调用自身溢出）`,
       );
     }
     const response = await channel!.complete({

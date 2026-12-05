@@ -1116,6 +1116,37 @@ describe('frames 压缩分隔行数据链（B2 webui 对端迁移——source �
     expect(state.messages[0]?.source).toBeUndefined();
     expect(state.messages[1]?.source).toBeUndefined();
   });
+
+  it('批 D·⑤ loadedMessages 投影带出 compactionSurfaceApplied（桥侧 enrich 的线协议加法位）：true 落位、false / 缺席 / 坏形不落键（修前红：位被丢——客户端无从分辨生效与孤儿）', () => {
+    // 线协议：GET messages 应答的生效载体行携 compactionSurfaceApplied: true（宿主桥随带——
+    // 判据单源 session effectiveSummarySeqsOf）；孤儿载体行与其余消息不带键
+    const state = loadedMessages(initialAppState, [
+      { role: 'user', content: '真用户问', compactionSurfaceApplied: true, timestamp: 1 }, // 非载体带位（坏形防御：位不辖真用户）
+      { role: 'user', content: carrier(5), source: 'compaction', compactionSurfaceApplied: true, timestamp: 2 },
+      { role: 'user', content: carrier(6), source: 'compaction', timestamp: 3 }, // 孤儿（位缺席）
+      { role: 'user', content: carrier(7), source: 'compaction', compactionSurfaceApplied: false, timestamp: 4 },
+      { role: 'user', content: carrier(8), source: 'compaction', compactionSurfaceApplied: 'yes', timestamp: 5 },
+    ]);
+    expect(state.messages[0]).toMatchObject({ role: 'user', text: '真用户问' });
+    expect(state.messages[0]?.compactionSurfaceApplied).toBeUndefined();
+    expect(state.messages[1]).toMatchObject({ role: 'user', source: 'compaction', compactionSurfaceApplied: true });
+    expect(state.messages[2]).toMatchObject({ role: 'user', source: 'compaction' });
+    expect(state.messages[2]?.compactionSurfaceApplied).toBeUndefined();
+    expect(state.messages[3]?.compactionSurfaceApplied).toBeUndefined();
+    expect(state.messages[4]?.compactionSurfaceApplied).toBeUndefined();
+  });
+
+  it('批 D·⑤ message_end 落稿不带生效位（直播中不出分隔行是既有形——载体无 message_end 信封，桥侧 enrich 只落投影读面）', () => {
+    const state = applyEnvelope(
+      initialAppState,
+      session({
+        type: 'message_end',
+        message: { role: 'user', content: carrier(5), source: 'compaction', timestamp: 7 },
+      }),
+    );
+    expect(state.messages[0]).toMatchObject({ role: 'user', source: 'compaction', streaming: false });
+    expect(state.messages[0]?.compactionSurfaceApplied).toBeUndefined();
+  });
 });
 
 describe('frames onopen 交错窗对账（E4——投影整段重置与活体终结帧的竞窗）', () => {

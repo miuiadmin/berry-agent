@@ -105,11 +105,20 @@ export interface ViewMessage {
   readonly error?: string;
   /**
    * 消息归因源（user 消息的 source——投影带出/缺席视为普通 user）：
-   * 'compaction' = 压缩摘要载体（渲染层替换为分隔行——载体正文零呈现，
-   * 分隔行是压缩事实唯一用户面正文位；07 B2 定形注 webui 对端迁移）。
-   * 直播路（message_end）与投影重建路（loadedMessages）同一判据位分流。
+   * 'compaction' = 压缩摘要载体（载体正文零呈现——分隔行是压缩事实唯一用户面
+   * 正文位；07 B2 定形注 webui 对端迁移）。批 D·⑤ 起分隔行判据加一生效位：
+   * source='compaction' ∧ compactionSurfaceApplied=true 才出分隔行，孤儿载体
+   * （摘要已落而遮蔽指令未落——位缺席）整行缺席。直播路（message_end）与投影
+   * 重建路（loadedMessages）同读本位——直播落稿恒不带位（直播中不出分隔行是
+   * 既有形：载体无 message_end 信封）。
    */
   readonly source?: string;
+  /**
+   * 压缩分隔行判据位（批 D·⑤——桥侧 enrich 的线协议加法位）：投影拉取应答里生效
+   * 摘要载体行携 true（宿主投影拉取腿为被 compaction/surface 引用的载体随带）；
+   * 缺席 = 孤儿载体 / 非载体消息 / 直播落稿。客户端零事件知识——只读本位。
+   */
+  readonly compactionSurfaceApplied?: boolean;
   /**
    * durable 身份键（卡②客户端对账腿——03 §10.4 L9 定谳 2026-10-07）：
    * message_end 帧落稿（信封外挂位）与投影行（快照 wire seq）在场——
@@ -1109,6 +1118,10 @@ export function loadedMessages(state: AppState, messages: readonly unknown[]): A
     // 重连时投影行作为 live 行参与 seq 身份路径）
     const wireSeq = messageSeq(message);
     if (wireSeq !== undefined) snapSeqs.add(wireSeq);
+    // 压缩分隔行判据位（批 D·⑤——线协议加法位）：只认布尔 true 且只加于 source='compaction'
+    // 载体（false / 缺席 / 坏形 / 非载体消息带位皆不落——旧服务端应答无此位 = 全孤儿
+    // 语义零漂移）
+    const surfaceApplied = messageCompactionSurfaceApplied(message);
     // 快照多重集键 = 比较文本（图块补位——批注⑥）：image-only 行 text 空串
     // 因 token 非空入集（「空文本不入集」判据在比较文本面上维持——纯空文
     // 无文无图仍不入，坏形不吞让位护律不动）
@@ -1125,6 +1138,7 @@ export function loadedMessages(state: AppState, messages: readonly unknown[]): A
       text,
       ...(error !== undefined ? { error } : {}),
       ...(source !== undefined ? { source } : {}),
+      ...(surfaceApplied && source === 'compaction' ? { compactionSurfaceApplied: true } : {}),
       // images 位（批注⑥）：image-ref 块逐枚映射——Transcript 据此渲染 img；
       // 零图不落键（旧消息形零漂移）
       ...(images.length > 0 ? { images } : {}),
@@ -1356,6 +1370,17 @@ function messageSource(message: unknown): string | undefined {
     if (typeof value === 'string' && value !== '') return value;
   }
   return undefined;
+}
+
+/**
+ * 压缩分隔行判据位抽取（批 D·⑤——线协议加法位的消费半边）：只认布尔 true
+ * （其余值 / 缺席视为不带位——坏形容错，旧服务端应答零漂移）。
+ */
+function messageCompactionSurfaceApplied(message: unknown): boolean {
+  if (typeof message === 'object' && message !== null && 'compactionSurfaceApplied' in message) {
+    return (message as { compactionSurfaceApplied: unknown }).compactionSurfaceApplied === true;
+  }
+  return false;
 }
 
 /**

@@ -14,7 +14,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
-import { BaseError } from '../contracts/index.js';
+import { BaseError, isStandardMessage } from '../contracts/index.js';
 import { THINKING_LEVELS } from '../conversation/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
@@ -22,7 +22,7 @@ import { sessionDisplayTitleOf } from '../persist/index.js';
 import { deriveMessages } from '../session/index.js';
 import { SANDBOX_MODES } from '../safety/index.js';
 import { createSdkHttpFace } from '../../plugins/sdk/index.js';
-import type { WebuiRouteDescriptor, WebuiRouteRegistrar } from '../../plugins/webui/index.js';
+import type { WebuiMessageItem, WebuiRouteDescriptor, WebuiRouteRegistrar } from '../../plugins/webui/index.js';
 
 import { createConversationStack } from './conversation-stack.js';
 import type { ConversationStack } from './conversation-stack.js';
@@ -605,6 +605,51 @@ describe('openWebuiFace 桥单元', () => {
       expect(face.deps!.tailSeqOf!(id)).toBe(events.length - 1);
       // 腿② 无驱动档：无驱动诚实 undefined（活体视图位——boot 期库读不在此）
       expect(face.deps!.tailSeqOf!('不存在')).toBeUndefined();
+    } finally {
+      await rt.shutdown();
+    }
+  });
+
+  it('批 D·⑤ 桥侧 enrich：fetchMessages（投影读面）生效载体带 compactionSurfaceApplied=true、孤儿载体不带——与 TUI 重建路同一投影拉取腿（修前红：位缺席）', async () => {
+    // 07 篇 §4.1 分隔行词条行尾 2026-12-05 批注主控裁定注：webui 走桥侧 enrich——投影读面
+    // （建流 / 重连时的投影拉取）在消息帧上为生效载体附一位派生标记（线协议加法扩展）；
+    // 真身 = 桥 fetchMessages 所调的投影拉取腿 projectionWithSeqOf（宿主内取集经 session
+    // 公开面 effectiveSummarySeqsOf——桥与通道核零 session 触感）
+    const rt = createHostRuntime({ dataDir: rigDir('webui-bridge-surface-') });
+    const { faux, stack } = rigStack(rt);
+    const face = await openWebuiFace({
+      stack,
+      runtime: rt,
+      port: 0,
+      mountKit: mountKitOf(stack),
+      disclose: () => undefined,
+    });
+    try {
+      const id = face.deps!.sessions.createSession();
+      const log = stack.driverOf(id)!.session;
+      // 八轮对话直写日志 + 真压缩块（宿主通道 = faux 走真实 llm.complete 单发）+ 崩溃窗孤儿块
+      for (let i = 1; i <= 8; i++) {
+        log.append('turn/start', {});
+        log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+        log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+        log.append('turn/end', { reason: 'completed' });
+      }
+      faux.setResponses([() => messageOf()]);
+      await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+      const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+      log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+      const orphanSeq = log.append('user/message', {
+        content: '[COMPACTION-SUMMARY] 孤儿摘要',
+        source: 'compaction',
+      }).seq;
+      const items = await face.deps!.read.fetchMessages(id);
+      const isCarrier = (m: WebuiMessageItem): boolean =>
+        isStandardMessage(m) && m.role === 'user' && m.source === 'compaction';
+      const carriers = items.filter(isCarrier);
+      expect(carriers).toHaveLength(2);
+      expect(carriers.filter((m) => m.compactionSurfaceApplied === true).map((m) => m.seq)).toEqual([summarySeq]);
+      expect(items.find((m) => m.seq === orphanSeq)).not.toHaveProperty('compactionSurfaceApplied');
+      expect(items.filter((m) => !isCarrier(m)).every((m) => m.compactionSurfaceApplied === undefined)).toBe(true);
     } finally {
       await rt.shutdown();
     }
