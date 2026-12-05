@@ -1544,7 +1544,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 本闭包单一动作体，闸内聚于此。**fail-closed**：现值 fold 坏词抛 → 错误
     // 回执不切档；确认闸副屏开不出（占用）→ 错误回执不切档——闸开不出来就不
     // 进档。已在 danger 再选 danger = 非进档，直走切档回执（无状态变化）；从
-    // danger 切回其他档不设闸。
+    // danger 切回其他档不设闸。**进 danger 前读一次会话审批策略现值**（2026-12-05
+    // 码面冷读五轮——07 §4.1 L322 主控补充注〔收尾确认·增量轮〕①）：经 R03 闸进
+    // danger 的那一条路（三条进档路全归本闭包）在读失败即不开闸、不切档，回执取
+    // 读失败形（级别 error）——进 danger 档撤掉沙箱而审批策略无法读取，用户得到的
+    // 是「没有沙箱、工具又全被拒」的最差组合，且确认面板的陈述不成立；如实回执并
+    // 指路 /new 优于放行。读位单源 readSessionApprovalPolicyOrNotify（与内联形两半边
+    // 共用——fold 调用零复制）；非 danger 档的切换不涉审批放宽、不经此读。只做读
+    // 失败拦闸——R03 确认回调的成对写入与陈述段四行属 Stage 2b-②，本处不动。
     const applySandboxMode = (
       sid: string,
       driver: NonNullable<ReturnType<typeof stack.driverOf>>,
@@ -1573,6 +1580,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           return;
         }
         if (current !== 'danger') {
+          // 进 danger 前读一次会话审批策略现值（增量轮 ①）：读失败即出读失败形回执（error）、
+          // 不开闸、不切档——复用内联形的读位单源（与执法位同一读面与回落值）
+          if (!readSessionApprovalPolicyOrNotify()) return;
           // 确认回调：按确认时点的聚焦位重取（模态期切焦结构性不可达——防御位
           // 仍重取，不为陈旧 driver 落事件）
           const confirmDanger = (): void => {
