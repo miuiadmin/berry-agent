@@ -303,6 +303,14 @@ describe('素材预算字段：materialBudgetTokens 新字段 + materialBudgetCh
     expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
     expect('injected' in merged).toBe(false);
     expect(Object.hasOwn(merged, '__proto__')).toBe(true);
+    // 写入的自有数据属性三属性与展开合并同（可枚举 / 可写 / 可配置）——断言对象取不在基线里的键 `__proto__`：
+    // 已存在的键被重定义时，描述符里省略的属性位沿用原值（基线键三属性本就为真——锁不住）
+    expect(Object.getOwnPropertyDescriptor(merged, '__proto__')).toEqual({
+      value: { injected: 1 },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     expect(base.tailKeep).toBe(DEFAULT_COMPACTION_CONFIG.tailKeep); // 基线不动
     expect(Object.hasOwn(partial, 'cooldownMs')).toBe(true); // 入参不动
   });
