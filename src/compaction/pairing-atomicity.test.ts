@@ -18,13 +18,17 @@
  *  - start 之后的摘要落账 / 遮蔽指令 / end 全段纳入失败收口；
  *  - 溢出路失败落一条 warn。
  *
+ * 码面冷读清偿（同日）追加锁面——起点对齐律第四形 / 第五形（05 §2.1 边缘纪律段
+ * 2026-12-05 两条批注）：连续压缩第三段起恒败（H1 形）、溢出腿自救块紧随 retry
+ * 载体之后的压缩链恒败（结构事件尾）两处基线既有缺陷。
+ *
  * 纪律：SessionLog 全真（session 件）；摘要通道是注入面（可编程假件）。日志夹具
  * 取真实驱动的落账形（conversation/wiring：user/message 先落、后起 turn；工具批
  * 延续轮不另起 durable turn；assistant 落账后紧跟其 tool/call，结果到账落
  * tool/result）。标记一律为本件自造的固定串（不涉模型生成文本）。
  */
 import { describe, expect, it } from 'vitest';
-import { SessionLog } from '../session/index.js';
+import { SessionLog, isStructuralEvent } from '../session/index.js';
 import { endCutsToolPairing, planSegment } from './policy.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import type { SummaryChannel } from './types.js';
@@ -619,19 +623,56 @@ describe('连续压缩链：起点对齐律第四形「紧随上一压缩块的�
     expect(occludeFrom(withBlock(), 12, 12)).toBeUndefined();
     // 既有三形不受影响：块后第二回合的起点（start−1 = turn/end）照旧放行
     expect(occludeFrom(withBlock(), 16, 16)).toBeUndefined();
-    // 孤儿闭段对（vetoed 的 start + end 两件）：end 前一位不是 surface——不设第四形
+    // 孤儿闭段对（vetoed 的 start + end 两件）：end 前一位不是 surface——不设第四形。
+    // 2026-12-05 第五形批随改：落位若是其后的 turn 单元首位（user/message），改由
+    // 第五形放行（其间只有结构事件）——第四形自身的两条件改由「闭集外事件落位」
+    // 形锁（request/header 既非 turn 单元首位、又不属结构事件闭集——五形皆不设）
     const orphan = build((log) => {
       log.append('compaction/start', { reason: 'threshold', willRetry: true });
       log.append('compaction/end', { reason: 'vetoed' });
       qaTurn(log, '三');
     });
-    expect(occludeFrom(orphan, 10, 10)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
-    // 恢复合成的 end{aborted}（无遮蔽指令在前）——不设第四形
-    const aborted = build((log) => {
-      log.append('compaction/end', { reason: 'aborted' });
+    expect(occludeFrom(orphan, 10, 10)).toBeUndefined(); // 第五形：结构尾之后的 turn 单元首位
+    const orphanThenHeader = build((log) => {
+      log.append('compaction/start', { reason: 'threshold', willRetry: true });
+      log.append('compaction/end', { reason: 'vetoed' });
+      log.append('request/header', { config: { model: 'seed/m1' } }); // 10：闭集外事件
       qaTurn(log, '三');
     });
-    expect(occludeFrom(aborted, 9, 9)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    expect(occludeFrom(orphanThenHeader, 10, 10)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // 恢复合成的 end{aborted}（无遮蔽指令在前）——不设第四形
+    const abortedThenHeader = build((log) => {
+      log.append('compaction/end', { reason: 'aborted' }); // 8
+      log.append('request/header', { config: { model: 'seed/m1' } }); // 9：闭集外事件
+      qaTurn(log, '三');
+    });
+    expect(occludeFrom(abortedThenHeader, 9, 9)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // 码面冷读甲路收尾锁缺口闭合（互洽 2）：第四形两条件各补一夹具——
+    // ① 裸 compaction/surface（无信封——真实驱动不可产，锁规范句「携 surfaceOp 的 surface」）
+    const bareSurface = build((log) => {
+      log.append('compaction/surface', { summarySeq: 1 }); // 8：无 surfaceOp
+      log.append('compaction/end', { reason: 'completed' }); // 9
+      log.append('request/header', { config: { model: 'seed/m1' } }); // 10
+      qaTurn(log, '三');
+    });
+    expect(occludeFrom(bareSurface, 10, 10)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // ② start−2 非 compaction/surface（retry 载体后紧跟 end——锁规范句「再前一位是 compaction/surface」）
+    const retryThenEnd = makeLog();
+    retryThenEnd.append('user/message', { content: '将失败', source: 'user' }); // 0
+    retryThenEnd.append('turn/start', {}); // 1
+    const corpse = retryThenEnd.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' }); // 2
+    retryThenEnd.append('turn/end', { reason: 'error' }); // 3
+    retryThenEnd.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled' },
+      { op: 'replace', start: corpse.seq, end: 3 },
+      [2, 3],
+    ); // 4：retry 载体（携信封）
+    retryThenEnd.append('compaction/end', { reason: 'aborted' }); // 5
+    retryThenEnd.append('request/header', { config: { model: 'seed/m1' } }); // 6：闭集外事件
+    retryThenEnd.append('assistant/message', { content: [{ type: 'text', text: '续入答' }], stopReason: 'stop' }); // 7
+    retryThenEnd.append('turn/end', { reason: 'completed' }); // 8
+    expect(occludeFrom(retryThenEnd, 6, 8)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
   });
 
   it('干跑口抛非正门码异常：原样上抛不被吞成「区间非法」——阈值路零闭段落账、warn 带原始报文；手动路 promise 拒绝', async () => {
@@ -654,5 +695,310 @@ describe('连续压缩链：起点对齐律第四形「紧随上一压缩块的�
     }) as never;
     await expect(manualRig.service.compactNow(manualLog)).rejects.toThrow('校验器内部故障');
     expect(manualLog.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]);
+  });
+});
+
+/* ---------------- 溢出腿之后的压缩链与正门起点对齐律第五形（码面冷读甲路收尾须修 F4） ---------------- */
+
+describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之后的 turn 单元首位」（05 §2.1 边缘纪律段 2026-12-05 第五形批注）', () => {
+  /**
+   * 修前缺陷（基线 `82e13da` 与 `6acec1e` 同病——码面冷读甲路真驱动复现）：溢出腿在
+   * retry 载体〔携遮蔽信封的 llm/retry〕与续入轮之间写入零笔 llm/usage 与自救块
+   * （或失败闭段对、llm/retry{exhausted}）；下一次压缩的起点推进越过 retry 载体后
+   * 停在 llm/usage / 块首位——正门四形皆不满足 → 干跑拒 → start + end(failed)，
+   * 其后阈值 / 溢出 / 手动三路恒败。修后：规划面越过结构事件尾落到 turn 单元首位，
+   * 正门第五形放行。
+   */
+
+  /** 零笔计量（宿主 complete 路 onUsage 的 durable 笔——溢出腿载体之后的真实形） */
+  const usageAt = (log: SessionLog): void => {
+    log.append('llm/usage', {
+      callId: `usage:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  };
+
+  /**
+   * 失败回合 + retry 载体（真实驱动形——conversation/driver occludeFailedTail：
+   * 区间 = 错误 assistant 到 durable 高水位〔含 turn/end〕，信封随 llm/retry
+   * {scheduled, reason:'overflow'} 携带）+ 载体后的零笔 llm/usage。返回载体 seq。
+   */
+  function overflowCarrier(log: SessionLog): number {
+    log.append('user/message', { content: '将溢出', source: 'user' });
+    log.append('turn/start', {});
+    const corpse = log.append('assistant/message', {
+      content: [],
+      stopReason: 'error',
+      errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
+    });
+    log.append('turn/end', { reason: 'error' });
+    const carrier = log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+      { op: 'replace', start: corpse.seq, end: corpse.seq + 1 },
+      [corpse.seq, corpse.seq + 1],
+    );
+    usageAt(log);
+    return carrier.seq;
+  }
+
+  /** 续入轮（真实驱动形：turn/start 无 user/message——请求随重播种的投影续入） */
+  function resumedTurn(log: SessionLog, label: string): void {
+    log.append('turn/start', {});
+    log.append('request/header', { config: { model: 'seed/m1' } });
+    log.append('assistant/message', {
+      content: [{ type: 'text', text: `续入答 ${label}` }],
+      stopReason: 'stop',
+    });
+    log.append('turn/end', { reason: 'completed' });
+  }
+
+  /** 自救未成（nothing / failed）之后驱动的终态落账（appendExhausted——overflow 腿收口） */
+  const exhaustedOf = (log: SessionLog): void => {
+    log.append('llm/retry', {
+      attempt: 1,
+      maxAttempts: 5,
+      delayMs: 0,
+      phase: 'exhausted',
+      reason: 'overflow',
+      errorMessage: 'retry 放弃：failed',
+    });
+  };
+
+  const endsOf = (log: SessionLog, reason: string) =>
+    log
+      .events()
+      .filter((event) => event.type === 'compaction/end' && (event.data as { reason?: string }).reason === reason);
+
+  /** 阈值路一次触发（结算供笔 + 排干）后断言落账 = 四事件块且终因 completed；返回该段遮蔽区间 */
+  async function settleCompleted(rig: ReturnType<typeof makeRig>, log: SessionLog, round: string) {
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(
+      log
+        .events()
+        .slice(before)
+        .map((event) => event.type),
+      `${round} 落账序`,
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(log.events().at(-1)!.data, `${round} 终因`).toMatchObject({ reason: 'completed' });
+    return log.events().findLast((event) => event.type === 'compaction/surface')!.surfaceOp!;
+  }
+
+  it('溢出自救成功续入形：自救块紧随 retry 载体——其后 3 段阈值压缩经真实服务全 completed、零 warn（修前红：起点停在 llm/usage 位 → start + end(failed)，其后恒败）', async () => {
+    const rig = makeRig({ config: { tailKeep: 4 } });
+    const log = makeLog('s-overflow-resumed');
+    for (let i = 1; i <= 6; i++) qaTurn(log, `第${i}轮`);
+    const carrier = overflowCarrier(log);
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted'); // 自救块紧随载体之后
+    const resumedHead = log.events().length;
+    resumedTurn(log, '一');
+    for (let round = 1; round <= 3; round++) {
+      for (let i = 1; i <= 4; i++) qaTurn(log, `增${round}-${i}`);
+      const range = await settleCompleted(rig, log, `阈值第 ${round} 段`);
+      if (round === 1) {
+        // 第 1 段止于 retry 区间之前（遮蔽禁界 = retry 的区间首条）
+        expect(range.end).toBe(carrier - 3);
+      }
+      if (round === 2) {
+        // 第五形落位：越过 retry 区间、retry 载体与自救块（结构事件尾）后续入轮的
+        // turn 单元首位——修前起点停在载体后的 llm/usage 位、干跑拒、failed 闭段
+        expect(range.start).toBe(resumedHead);
+        expect(log.events()[resumedHead - 1]!.type).toBe('compaction/end');
+        expect(log.events()[resumedHead]!.type).toBe('turn/start');
+      }
+    }
+    expect(rig.warns).toEqual([]);
+    expect(endsOf(log, 'completed')).toHaveLength(4); // 自救 1 + 阈值 3
+    expect(endsOf(log, 'failed')).toEqual([]);
+  });
+
+  it('溢出自救失败终局形：失败闭段对 + llm/retry{exhausted} 紧随 retry 载体——用户续聊后的压缩链全 completed（修前红：起点停在 llm/usage 位 → start + end(failed)，其后恒败）', async () => {
+    const failing = makeRig({ failWith: new Error('摘要通道故障') });
+    const log = makeLog('s-overflow-exhausted');
+    for (let i = 1; i <= 6; i++) qaTurn(log, `第${i}轮`);
+    const carrier = overflowCarrier(log);
+    expect(await failing.service.compactForOverflow(log)).toBe('failed'); // 失败闭段对紧随载体之后
+    exhaustedOf(log);
+    // run 已以 failed 终态收场——用户看到报错后换新回合续聊
+    const nextHead = log.events().length;
+    qaTurn(log, '续聊');
+    expect(
+      log
+        .events()
+        .slice(carrier + 1, nextHead)
+        .map((event) => event.type),
+    ).toEqual(['llm/usage', 'compaction/start', 'compaction/end', 'llm/retry']);
+    const rig = makeRig({ config: { tailKeep: 4 } });
+    for (let round = 1; round <= 3; round++) {
+      for (let i = 1; i <= 4; i++) qaTurn(log, `增${round}-${i}`);
+      const range = await settleCompleted(rig, log, `阈值第 ${round} 段`);
+      if (round === 1) {
+        // 第 1 段止于 retry 区间之前（遮蔽禁界）；第 2 段起点越过 retry 载体与结构尾
+        // （零笔计量 / 失败闭段对 / retry 终态事实）落到续聊回合的 turn 单元首位
+        expect(range.end).toBe(carrier - 3); // retry 区间首条（错误 assistant）之前一位
+      }
+      if (round === 2) expect(range.start).toBe(nextHead);
+    }
+    expect(rig.warns).toEqual([]);
+    expect(endsOf(log, 'completed')).toHaveLength(3);
+    expect(endsOf(log, 'failed')).toHaveLength(1); // 仅自救那一次（终局形的应有失败）
+  });
+
+  it('正门第五形三形：结构尾之后的 turn 单元首位放行（修前红）；闭集外事件夹在其间不设（对照——修前亦拒）；起点为摘要载体不设（对照——修前亦拒）', () => {
+    const occludeFrom = (log: SessionLog, start: number, end: number): unknown => {
+      const carrier = log.append('user/message', { content: '摘要', source: 'compaction' });
+      try {
+        log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier.seq }, { op: 'replace', start, end }, [
+          ...rangeSeqs(start, end),
+          carrier.seq,
+        ]);
+        return undefined;
+      } catch (err) {
+        return err;
+      }
+    };
+    const base = (sessionId: string): SessionLog => {
+      const log = makeLog(sessionId);
+      qaTurn(log, '一'); // 0..3
+      return log;
+    };
+    // 放行形一：零笔 llm/usage 夹在 turn/end 与下一回合 user/message 之间
+    const usageTail = base('s-f5-usage');
+    usageAt(usageTail); // 4
+    qaTurn(usageTail, '二'); // 5..8
+    expect(occludeFrom(usageTail, 5, 8)).toBeUndefined(); // 修前红：前一位是 llm/usage
+    // 放行形二：retry 终态事实 + 失败闭段对 + 零笔计量（自救失败终局形的结构尾）
+    const exhaustedTail = base('s-f5-exhausted');
+    exhaustedOf(exhaustedTail); // 4
+    exhaustedTail.append('compaction/start', { reason: 'overflow', willRetry: false }); // 5
+    exhaustedTail.append('compaction/end', { reason: 'failed' }); // 6
+    usageAt(exhaustedTail); // 7
+    qaTurn(exhaustedTail, '二'); // 8..11
+    expect(occludeFrom(exhaustedTail, 8, 11)).toBeUndefined(); // 修前红：前一位是 llm/usage
+    // 不设形一：闭集外事件（request/header）出现在 turn/end 与 turn 单元首位之间
+    const headerTail = base('s-f5-header');
+    headerTail.append('request/header', { config: { model: 'seed/m1' } }); // 4
+    qaTurn(headerTail, '二'); // 5..8
+    expect(occludeFrom(headerTail, 5, 8)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // 不设形一（变体）：闭集外事件夹在结构尾与 turn 单元首位之间——倒扫先遇闭集外事件
+    const mixedTail = base('s-f5-mixed');
+    usageAt(mixedTail); // 4
+    mixedTail.append('request/header', { config: { model: 'seed/m1' } }); // 5
+    qaTurn(mixedTail, '二'); // 6..9
+    expect(occludeFrom(mixedTail, 6, 9)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // 不设形二：起点位是摘要载体（事件类型虽是 user/message，但不是 turn 体）
+    const carrierHead = base('s-f5-carrier');
+    carrierHead.append('compaction/start', { reason: 'threshold', willRetry: true }); // 4
+    const carrier = carrierHead.append('user/message', { content: '摘要', source: 'compaction' }); // 5
+    carrierHead.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: carrier.seq },
+      { op: 'replace', start: 0, end: 3 },
+      [0, 1, 2, 3, carrier.seq],
+    ); // 6
+    carrierHead.append('compaction/end', { reason: 'completed' }); // 7
+    expect(occludeFrom(carrierHead, 5, 5)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+  });
+
+  it('含溢出腿相邻形的随机真实日志：压缩链经真实服务零失败闭段（自救成功续入 / 自救失败续聊两形；溢出前可已有多次压缩）', async () => {
+    // 确定性伪随机（线性同余——不用 Math.random，失败可复现）
+    let state = 0x51ed270b;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    const randomTurn = (log: SessionLog, label: string): void => {
+      if (next(3) === 0) toolLoopTurn(log, label, [1 + next(2), 1 + next(2)], next(4) !== 0);
+      else qaTurn(log, label);
+    };
+    /** 规划起点是否落在 retry 载体之后的结构尾之后（第五形落位——倒扫到载体全为结构事件） */
+    const landsAfterCarrierTail = (log: SessionLog, start: number): boolean => {
+      const events = log.events();
+      for (let seq = start - 1; seq >= 0; seq--) {
+        const event = events[seq]!;
+        if (event.type === 'llm/retry' && event.surfaceOp !== undefined) return true;
+        if (!isStructuralEvent(event)) return false;
+      }
+      return false;
+    };
+    let legs = 0;
+    let fifthFormLandings = 0;
+    let completedAfterLeg = 0;
+    for (let seed = 0; seed < 24; seed++) {
+      const tailKeep = 2 + next(5);
+      const rescueFails = next(2) === 0;
+      let calls = 0;
+      let failNext = false;
+      const warns: string[] = [];
+      const channel: SummaryChannel = {
+        complete: async () => {
+          calls += 1;
+          if (failNext) {
+            failNext = false;
+            throw new Error('摘要通道故障');
+          }
+          return { text: `摘要#${calls}` };
+        },
+      };
+      const service = createCompactionService({
+        channel,
+        now: () => 1_000,
+        warn: (message) => warns.push(message),
+        config: { cooldownMs: 0, tailKeep },
+      });
+      const log = makeLog(`s-overflow-rand-${seed}`);
+      const label = `s${seed}`;
+      const turns = 3 + next(4);
+      for (let t = 0; t < turns; t++) randomTurn(log, `${label}-t${t}`);
+      // 溢出腿之前可已有多次阈值压缩（日志里先有压缩块在场）
+      const preRounds = next(3);
+      for (let r = 0; r < preRounds; r++) {
+        randomTurn(log, `${label}-p${r}`);
+        service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await service.drain();
+      }
+      overflowCarrier(log);
+      failNext = rescueFails;
+      const outcome = await service.compactForOverflow(log);
+      if (outcome === 'nothing') continue; // 区间不足压无可压——零事件，不构成相邻形
+      legs += 1;
+      if (outcome === 'compacted') {
+        resumedTurn(log, label); // 续入轮（无 user/message）
+      } else {
+        exhaustedOf(log); // 自救失败终局：run 以 failed 收场，用户换新回合
+        randomTurn(log, `${label}-next`);
+      }
+      for (let round = 0; round < 3; round++) {
+        randomTurn(log, `${label}-r${round}`);
+        if (next(2) === 0) qaTurn(log, `${label}-r${round}b`);
+        const plan = planSegment({ events: log.events(), messages: log.projection(), tailKeep });
+        if (plan !== null && landsAfterCarrierTail(log, plan.start)) fifthFormLandings += 1;
+        const before = log.events().length;
+        service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await service.drain();
+        const appended = log
+          .events()
+          .slice(before)
+          .map((event) => event.type);
+        const failed = log
+          .events()
+          .slice(before)
+          .filter(
+            (event) => event.type === 'compaction/end' && (event.data as { reason?: string }).reason === 'failed',
+          );
+        expect(failed, `seed ${seed} 第 ${round} 段出现失败闭段：${appended.join(',')}`).toEqual([]);
+        if (rescueFails) continue; // 终局形的自救失败 warn 是应有落账—— warn 面只在续入形断言
+        expect(warns, `seed ${seed}`).toEqual([]);
+      }
+      completedAfterLeg += Math.max(0, endsOf(log, 'completed').length - preRounds - (rescueFails ? 0 : 1));
+    }
+    // 断言面非空洞：相邻形确实生成、第五形落位确实被搜索命中、自救之后确有压缩成功
+    expect(legs).toBeGreaterThan(12);
+    expect(fifthFormLandings).toBeGreaterThan(12);
+    expect(completedAfterLeg).toBeGreaterThan(24);
   });
 });

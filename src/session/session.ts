@@ -56,6 +56,29 @@ export interface AppendOptions {
 }
 
 /**
+ * 结构事件判定（05 §2.1 边缘纪律段 2026-12-05 第五形批注——「结构事件闭集」的
+ * 码面单源：正门起点对齐律第五形与压缩区间规划的起点推进共调，两处口径恒同）。
+ *
+ * 结构事件 = turn 体之外的机制性事件（审计 / 编舞事实，不是对话内容）：
+ *  - `llm/usage`（单发计量笔——宿主 complete 路 onUsage / 桥接路 / 连通探针三写位）；
+ *  - `llm/retry`（重试编舞事实——含携遮蔽信封的 retry 载体与 phase=exhausted 终态）；
+ *  - `compaction/` 族全部词（start / end / fallback / skip / surface）；
+ *  - 摘要载体（source = compaction 的 `user/message`——事件类型虽是 user/message，
+ *    但不是 turn 体）。
+ * 闭集外的事件（`request/header`、会话档位事件等）不属本闭集——夹在 turn/end 与
+ * turn 单元首位之间时不设第五形（起点若落于此，干跑不过即闭段、warn 可见）。
+ */
+export function isStructuralEvent(event: Pick<SessionEvent, 'type' | 'data'>): boolean {
+  if (event.type === 'llm/usage' || event.type === 'llm/retry') return true;
+  if (event.type.startsWith('compaction/')) return true;
+  if (event.type === 'user/message') {
+    const data = event.data as { source?: unknown } | null;
+    return typeof data === 'object' && data !== null && data.source === 'compaction';
+  }
+  return false;
+}
+
+/**
  * 会话事件日志实例（per-session）。三类写入口：
  *  - append：普通追加（七步流水线）；
  *  - appendSynthetic：恢复合成收形（time 复用最后真实事件——确定性标记）；
@@ -205,7 +228,8 @@ export class SessionLog {
    * 通用形另执法两条：
    *  - 不遮进行中 turn（tool 配对完整性表检查——区间内每个 call 的配对 result
    *    也在区间内、反之亦然；无对可切、放行）；
-   *  - 区间起点对齐 turn 边界（start = 0 / 首条为 turn/start / 紧接上次遮蔽终点）。
+   *  - 区间起点对齐 turn 边界（start = 0 / 首条为 turn/start / 紧接上次遮蔽终点 /
+   *    紧随上一压缩块的闭段事件 / 结构尾之后的 turn 单元首位——五形详见校验器）。
    */
   appendWithSurfaceOp(
     type: string,
@@ -376,7 +400,13 @@ export class SessionLog {
     // 前次摘要载体 seq〕之后块的 surface / end 两件结构事件紧贴遮蔽终点之后，
     // 起点推进越过两件落到块后首个事件——修前三形皆不满足、连续压缩第三段起
     // 每触必拒。判据只认块尾两件：孤儿闭段对〔vetoed / failed 的两件形〕与其前
-    // 无遮蔽指令的 end 不设第四形）
+    // 无遮蔽指令的 end 不设第四形）/ 第五形「结构尾之后的 turn 单元首位」
+    // （2026-12-05——同段第五形批注：start 位是 turn 单元首位〔user/message
+    // （source 非 compaction）或 turn/start〕，且自其前最近一条 turn/end 到
+    // start−1 之间只有结构事件〔isStructuralEvent 闭集〕。溢出腿在 retry 载体
+    // 〔携信封的 llm/retry〕与续入轮之间写入零笔 llm/usage 与自救块 / 失败闭段对
+    // / llm/retry{exhausted}——起点落到其后的 turn 单元首位时前三形皆不满足
+    // 〔前一位不是 turn/end〕；第四形是其特例。闭集外事件夹在其间 = 不设本形）
     if (op.start !== 0) {
       const first = this.log[op.start]!;
       const afterTurnEnd = this.log[op.start - 1]?.type === 'turn/end';
@@ -385,13 +415,41 @@ export class SessionLog {
         this.log[op.start - 1]?.type === 'compaction/end' &&
         this.log[op.start - 2]?.type === 'compaction/surface' &&
         this.log[op.start - 2]?.surfaceOp !== undefined;
-      if (first.type !== 'turn/start' && !afterTurnEnd && !afterOcclusion && !afterCompactionBlock) {
+      const afterStructuralTail = this.landsOnUserHeadAfterStructuralTail(op.start);
+      if (
+        first.type !== 'turn/start' &&
+        !afterTurnEnd &&
+        !afterOcclusion &&
+        !afterCompactionBlock &&
+        !afterStructuralTail
+      ) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件）`,
+          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件 / 结构尾之后的 turn 单元首位）`,
         );
       }
     }
+  }
+
+  /**
+   * 起点对齐律第五形判定（05 §2.1 边缘纪律段 2026-12-05 第五形批注）：start 位是
+   * turn 单元首位的 `user/message`（source 非 compaction——摘要载体虽是
+   * user/message 但不是 turn 体），且自其前最近一条 `turn/end` 到 start − 1 之间
+   * 只有结构事件。倒扫遇 turn/end 即成立；先遇闭集外事件即不成立；倒扫到日志
+   * 起点仍无 turn/end = 不设本形。规范句的另一首位形 `turn/start` 由第一形
+   * （首条为 turn/start）直接放行，不在本判定内重复。
+   */
+  private landsOnUserHeadAfterStructuralTail(start: number): boolean {
+    const first = this.log[start]!;
+    if (first.type !== 'user/message') return false;
+    const firstData = first.data as { source?: unknown } | null;
+    if (typeof firstData === 'object' && firstData !== null && firstData.source === 'compaction') return false;
+    for (let i = start - 1; i >= 0; i--) {
+      const event = this.log[i]!;
+      if (event.type === 'turn/end') return true;
+      if (!isStructuralEvent(event)) return false;
+    }
+    return false;
   }
 
   /** 日志只读视图（外部不可 push——冻结数组视图语义由约定 + append-only 纪律保） */

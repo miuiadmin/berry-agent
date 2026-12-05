@@ -6,7 +6,7 @@
  * 迭代链前次摘要提取、摘要提示词组装（五段结构）。
  */
 import type { SessionEvent } from '../contracts/index.js';
-import type { ProjectedMessage } from '../session/index.js';
+import { type ProjectedMessage, isStructuralEvent } from '../session/index.js';
 import type { CompactionConfig, SegmentPlan, ThresholdBasis } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
@@ -178,26 +178,24 @@ export function planSegment(input: {
     start = firstTurnEnd + 1;
   }
   // 起点推进（不动点循环）：越过起点位的遮蔽载体链（载体是结构指令事件非
-  // turn 体、永不可被遮——连续压缩紧邻前指令载体的形态）与一切含起点的
-  // 遮蔽区间（正门防嵌套/不二次遮蔽拒相交区间——起点落在既有区间内的规划
-  // 案必被正门拒写）。两形交替推进至不再移动。原实现只跳载体链不查区间
-  // 含入——retry 蒙布把前沿后首位吞进区间时起点被推到蒙布后，遮蔽前区段
-  // 整段搁浅（本役修复主笔之一）
+  // turn 体、永不可被遮——连续压缩紧邻前指令载体的形态）、紧随其后的结构事件
+  // 尾（05 §2.1 边缘纪律段 2026-12-05 第五形批注②：零笔 llm/usage / 压缩骨架 /
+  // retry 终态事实 / 摘要载体——同非 turn 体；原只越 surface 后一位的 compaction/end
+  // 〔第四形〕是本规则的特例）与一切含起点的遮蔽区间（正门防嵌套/不二次遮蔽拒
+  // 相交区间——起点落在既有区间内的规划案必被正门拒写）。两形交替推进至不再
+  // 移动。原实现只跳载体链不查区间含入——retry 蒙布把前沿后首位吞进区间时起点
+  // 被推到蒙布后，遮蔽前区段整段搁浅（本役修复主笔之一）。
+  // 结构尾越过的缘由（码面冷读甲路收尾须修 F4）：溢出腿在 retry 载体与续入轮
+  // 之间写入自救块（或失败闭段对）——修前起点越过载体后停在块首的 llm/usage /
+  // compaction/start 位，正门四形皆不满足，溢出自救之后的压缩链恒败。闭集外
+  // 事件（request/header / 会话档位事件）不越过——落位于此仍由正门裁决
   let cursor = start;
   let moved = true;
   while (moved) {
     moved = false;
-    while (cursor < events.length && events[cursor]!.surfaceOp !== undefined) {
+    while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isStructuralEvent(events[cursor]!))) {
       cursor += 1;
       moved = true;
-      // 压缩块的闭段事件紧随其遮蔽指令（surface 后一位 = compaction/end）——块的
-      // 结构事件不是 turn 体、也永不可被遮：一并越过，起点落到块后首个事件（正门
-      // 起点对齐律第四形「紧随上一压缩块的闭段事件」——05 §2.1 边缘纪律段批注）。
-      // 修前只越 surface 不越 end：H1 形（上一段终点 = 前次摘要载体）之后起点停在
-      // compaction/end 位、正门三形皆不满足——连续压缩第三段起三路每触必败
-      if (events[cursor]?.type === 'compaction/end' && events[cursor - 1]?.type === 'compaction/surface') {
-        cursor += 1;
-      }
     }
     for (const event of events) {
       const op = event.surfaceOp;
