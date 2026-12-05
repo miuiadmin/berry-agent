@@ -41,8 +41,10 @@
  * 2026-09-15 挂账解挂批让位形）。
  *
  * v1 已知边界：流式槽 partial 回缩（新行数少于旧）按余行 EL 清——inline
- * 终端无删行机制；固定区高度变化时光标账按区底钳制（内容可能被固定区
- * 覆盖——装配宜随高度变化触发 repaint 重建）；不稳尾段溢出**尾窗化**（42
+ * 终端无删行机制；固定区增高按 R133 落码细则处置（2026-12-05——被占滚动区
+ * 底行经 DECSTBM 区内换行推入 scrollback、新间隔行显式擦除、durable 末行随推送量
+ * 上移不钳到已占行，见 setFixed 增高支注；修前「光标账按区底钳制、内容可能被
+ * 固定区覆盖」的边界自此退役）；不稳尾段溢出**尾窗化**（42
  * 轮件 A——「不稳定尾自身超视口时接受滚动」句退役）：渲染帽 + 写出起点
  * 截断双控——不稳内容流式期零滚动写入 scrollback（多份列宽残卷病灶根除）、
  * 帽外顶行暂不可见（mutable tail 语义）；溢出期稳定前缀冻结升格 + **分离
@@ -102,7 +104,8 @@ const DEFAULT_ROWS = 24;
  * 之间恒 1 素空行（内容与 composer 呼吸位——codex 转录区/固定区同构间隔）。
  * 折入全部几何位单源：内容区末行（0 基）= rows−fixedHeight−间隔−1、
  * DECSTBM bottom = rows−fixedHeight−间隔、余行清除上界 = fixedTop−间隔−1；
- * 间隔行不入滚动区不被写出（writeLine 区底触滚护住）恒素空。
+ * 间隔行不入滚动区不被写出（writeLine 区底触滚护住）恒素空——固定区增高时
+ * 旧滚动区底行可能携流式槽残片落入，setFixed 增高支显式擦除（R133 落码细则）。
  */
 const TRANSCRIPT_FIXED_GAP = 1;
 
@@ -423,6 +426,9 @@ export class MainScreen {
     for (let row = this.cursorRow; row <= clearEnd; row++) {
       this.io.write((row > this.cursorRow ? cud(1) : '') + CR + EL_TO_EOL);
     }
+    // 行账同步（R133 落码细则⑥）：循环内每个 cud(1) 都真实下移了光标——不回写
+    // cursorRow 则紧随的相对定位（drawEmptyGuide 的 gotoRow）按陈值算距，引导整体下坠
+    if (clearEnd > this.cursorRow) this.cursorRow = clearEnd;
 
     // E. 固定区差分重画 + 光标归位（呈现不变式）
     // E'. 空态引导呈现（07 §4.1 空转写态注 2026-10-05）：零块无槽态在 durable
@@ -507,6 +513,7 @@ export class MainScreen {
     for (let row = this.cursorRow; row <= clearEnd; row++) {
       this.io.write((row > this.cursorRow ? cud(1) : '') + CR + EL_TO_EOL);
     }
+    if (clearEnd > this.cursorRow) this.cursorRow = clearEnd; // 行账同步（同 present D 段——引导重归位的相对定位依赖真值）
     if (this.emptyGuide !== null) {
       this.drawEmptyGuide(); // 引导重归位（新 durable 末——签名失配重画）
     } else {
@@ -519,6 +526,8 @@ export class MainScreen {
   /** 固定区网格更新（装配直呼——行级差分；几何变化时滚动区重设 + 差分基准失效） */
   setFixed(grid: CellGrid): void {
     if (grid.rows !== this.fixedHeight) {
+      const oldRegionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
+      const newRegionBottom = this.rows - grid.rows - TRANSCRIPT_FIXED_GAP - 1;
       if (grid.rows < this.fixedHeight) {
         // 收缩残影擦除（fx2-C）：固定区钉屏底，新基行之上的旧行不再被新格
         // 覆写（差分只写新格行集）——残影滞屏并入新滚动区正文域冒充正文。
@@ -529,12 +538,42 @@ export class MainScreen {
         for (let row = firstStale; row <= lastStale; row++) {
           this.io.write(cup(row, 0) + SGR_RESET + EL_TO_EOL);
         }
+      } else {
+        // 增高支（R133 落码细则——07 §4.1 L219 主屏条 2026-12-05 批注；用户真机报
+        // 「流式输出期间一行显示成两行」的修前形态：本支零写出）。固定区每增高 Δ 行，
+        // 滚动区底部让出 Δ 行——这些行此刻可能带着 durable 正文。处置三步：
+        // ① 按实际越界量推送：推送量 = max(0, durable 末行 − 新区底〔下限 0〕)——
+        //    durable 末行的语义即「下一落笔行必须是区内空行」，故它就是越界判据；
+        //    非满屏恒零推送（正文顶锚定流式下行，按增高量盲推会把顶部正文提前
+        //    推入 scrollback），满屏时恰推被占行数。推送在重设 DECSTBM **之前**、于
+        //    旧滚动区区底写 CR+LF（DECSTBM 区内换行——顶行入 scrollback；不用 CSI S
+        //    ——codex scrollback.rs grow_viewport 同形）；durable 末行随推送量上移到
+        //    新区底（由下方钳位收敛——推送量 = 末行 − 新区底，钳位结果与之等价），
+        //    不钳到已占行（修前硬钳且零推送 = 后块首垫行覆写正文末行的吞行形）。旧区
+        //    不足两行（区底 < 1）时推送量封顶 0——单行史 FullScreen 兜底在本件不可达
+        //    （durableEndRow ≤ 区底由 writeLine / setFixed / retakeGeometry 的钳制
+        //    与 repaint 归零共同维持）
+        const push = Math.max(0, this.durableEndRow - Math.max(0, newRegionBottom));
+        if (push > 0 && oldRegionBottom >= 1) {
+          this.io.write(cup(oldRegionBottom, 0));
+          for (let i = 0; i < push; i++) this.io.write(CR + LF);
+        }
+        // ② 新间隔行显式擦除：推送只保证被占的 durable 行让位——流式槽残片（mutable，
+        //    下一帧重写）可能恰落在间隔行上，而间隔行不在滚动区、不在固定区、不在
+        //    D 段清除域（上界恒在间隔行之上）——间隔行素空不变量须在此主动恢复
+        const gapRow = this.rows - grid.rows - TRANSCRIPT_FIXED_GAP;
+        if (gapRow >= 0) this.io.write(cup(gapRow, 0) + SGR_RESET + EL_TO_EOL);
       }
       this.fixedHeight = grid.rows;
       this.applyScrollRegion();
-      this.prevFixed = null; // 高度变化——差分基准失效全量重画；durable 末行按区底钳（间隔行之上）
-      this.durableEndRow = Math.min(this.durableEndRow, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1);
-      this.slotLineCount = 0;
+      this.prevFixed = null; // 高度变化——差分基准失效全量重画
+      // durable 末行钳入新区（下限 0——畸形几何〔固定区高 = 行数 − 1〕下新区底为负，
+      // 账不为负：缩回后续写自区顶起笔）。增高支推送后末行恰落到 max(0, 新区底)——
+      // 与钳位结果等价；收缩支与零推送形由本钳位收账
+      this.durableEndRow = Math.max(0, Math.min(this.durableEndRow, newRegionBottom));
+      // 槽行账保留（R133 落码细则④）：在屏槽行仍在原位（收缩）或随推送量上移（增高），
+      // 余行清除上界 = min(新区底, durable 末 + max(槽行数, 引导行数) − 1) 继续覆盖它们
+      // ——修前此处无条件清零，紧随一帧的余行清除够不到旧槽尾（槽回缩后旧折行尾巴滞屏）
       // 空态引导账随几何重推（07 §4.1 空转写态注）：引导底行仍在新区内 = 屏上
       // 原位仍有效（固定区只覆写自身行——账保持，防「账清零 + 屏上残画」分叉
       // 漏清残行）；底行越入固定区（durable 末被钳或区缩）= 固定区全量重画已
