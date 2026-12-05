@@ -594,7 +594,9 @@ export function mountWebui(deps: WebuiMountDeps, options: WebuiMountOptions = {}
         sendError(res, 404, 'not_found', '会话不存在');
         return;
       }
-      // 近史投影兜底可拉（closed 会话同样可拉——只读腿）
+      // 近史投影兜底可拉（closed 会话同样可拉——只读腿）。压缩分隔行判据位
+      // compactionSurfaceApplied（批 D·⑤——桥侧 enrich：host 投影拉取腿为生效摘要
+      // 载体随带）随条目原样透传——线协议加法位，本端点不读不滤（客户端分流位消费）
       const messages = await deps.read.fetchMessages(ctx.params.id!);
       // 投影 images 位（03 §10.4 ⑥）：user 消息 content 块数组中的 image-ref
       // 引用块映射为 {ref, mimeType}[]（保序、有图才注键）——GET 读面局部

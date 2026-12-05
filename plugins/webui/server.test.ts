@@ -134,6 +134,8 @@ function makeDeps(opts?: {
     ['s-noanchor', 'open'],
     // 携图会话（投影 images 位测试锚——messages 桩 s-img 行的在场态）
     ['s-img', 'open'],
+    // 压缩载体会话（批 D·⑤ 分隔行判据位测试锚——messages 桩 s-surface 行的在场态）
+    ['s-surface', 'open'],
   ]);
   // 桩投影（卡② 腿①——读面应答逐条带 seq：fetchMessages 返回形翻 WebuiMessageItem，
   // 桩数据同步贴 seq 锚位——内容面对注入位 opaque，seq 逐条在场即锁）
@@ -158,6 +160,29 @@ function makeDeps(opts?: {
           seq: 3,
         },
         { role: 'assistant', content: [{ type: 'text', text: '收到' }], timestamp: 1_690_000_000_200, seq: 4 },
+      ],
+    ],
+    // 压缩载体会话（批 D·⑤——投影读面 enrich 的线协议半边）：生效载体行携
+    // compactionSurfaceApplied: true（宿主桥随带）、孤儿载体行与其余消息不带键
+    [
+      's-surface',
+      [
+        { role: 'user', content: '问', timestamp: 1_690_000_100_000, seq: 0 },
+        {
+          role: 'user',
+          content: '[COMPACTION-SUMMARY] 生效摘要',
+          source: 'compaction',
+          compactionSurfaceApplied: true,
+          timestamp: 1_690_000_100_100,
+          seq: 5,
+        },
+        {
+          role: 'user',
+          content: '[COMPACTION-SUMMARY] 孤儿摘要',
+          source: 'compaction',
+          timestamp: 1_690_000_100_200,
+          seq: 8,
+        },
       ],
     ],
   ]);
@@ -732,6 +757,18 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
     const plain = await get('/api/sessions/s-1/messages');
     const plainItems = (plain.json as { messages: WebuiMessageItem[] }).messages;
     expect(plainItems[0]!.images).toBeUndefined();
+  });
+
+  it('批 D·⑤ GET messages 随带压缩分隔行判据位：生效载体行 compactionSurfaceApplied=true 透传、孤儿载体行与其余消息零键（线协议加法——修前红：应答无此位）', async () => {
+    const res = await get('/api/sessions/s-surface/messages');
+    expect(res.status).toBe(200);
+    const items = (res.json as { messages: WebuiMessageItem[] }).messages;
+    expect(items).toHaveLength(3);
+    expect(items[0]).toMatchObject({ role: 'user', seq: 0 });
+    expect('compactionSurfaceApplied' in items[0]!).toBe(false); // 真用户消息零键
+    expect(items[1]).toMatchObject({ role: 'user', source: 'compaction', seq: 5, compactionSurfaceApplied: true });
+    expect(items[2]).toMatchObject({ role: 'user', source: 'compaction', seq: 8 });
+    expect('compactionSurfaceApplied' in items[2]!).toBe(false); // 孤儿载体零键（旧读侧忽略未知键——只增不改）
   });
 
   it('messages 会话态分账：missing 404 not_found（events 位镜像——修前红：同构桩上抛走面级 500）', async () => {

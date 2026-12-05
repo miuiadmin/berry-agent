@@ -27,7 +27,14 @@ import type {
   ApprovalDecideAnswer,
   UiSessionDeleteResult,
 } from '../../src/contracts/index.js';
-import type { AskSettledNotice, NotifyLevel, SessionEnvelope, TodoItem, UiBackend } from '../../src/channels/index.js';
+import type {
+  AskSettledNotice,
+  CompactionSurfaceMarker,
+  NotifyLevel,
+  SessionEnvelope,
+  TodoItem,
+  UiBackend,
+} from '../../src/channels/index.js';
 
 /* ---------------- 常量（缺省值单源——03 §10.4 各条款钉死值） ---------------- */
 
@@ -243,13 +250,25 @@ export interface WebuiSessionsFace {
  * 共用同一函数——「天然不携 seq」结构性依据保持，seq 不进模型上下文）；
  * 副本位贴 seq 由 host 栈 projectionWithSeqOf 铸（本型是其返回形的名义名）。
  *
+ * 压缩分隔行判据位（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注主控
+ * 裁定注「桥侧 enrich」）局部增位第三枚：compactionSurfaceApplied（channels 契约
+ * CompactionSurfaceMarker——生效摘要载体 true / 其余不带键）。落在投影读面 enrich
+ * （建流 / 重连时的投影拉取 = GET messages 应答）——真身 = host 栈投影拉取腿
+ * projectionWithSeqOf（取集经 session 公开面 effectiveSummarySeqsOf；桥与 webui 件
+ * 零 session 触感），本端点原样透传；线协议加法扩展、只增不改——客户端 Transcript
+ * 按该位出分隔行（客户端零事件知识）。直播中不出分隔行是既有形（载体无 message_end
+ * 信封）。
+ *
  * 剪贴板附件批（03 §10.4 ⑥）局部增位第二枚：images 位（user 消息 image-ref
  * 引用块的引用形投影——ref 内容地址 + mimeType，不回传内联 base64；SPA 以
  * ref 拼 `/api/attachments/:ref` 取字节）。Message 契约形不动同律：块数组
  * content 原样在场，images 位是 GET 读面的映射便利位（服务端组装、仅 user
  * 行、有图才注键）；rehydrate 单源在 convertToLlm——投影保持引用形。
  */
-export type WebuiMessageItem = AgentMessage & { readonly seq: number; readonly images?: readonly WebuiMessageImage[] };
+export type WebuiMessageItem = AgentMessage & {
+  readonly seq: number;
+  readonly images?: readonly WebuiMessageImage[];
+} & CompactionSurfaceMarker;
 
 /** 投影 images 位成员（引用形——image-ref 块的 {ref, mimeType} 投影；字节取用走附件端点） */
 export interface WebuiMessageImage {
