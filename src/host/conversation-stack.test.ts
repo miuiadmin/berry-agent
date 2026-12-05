@@ -3228,7 +3228,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
     await rt.shutdown();
   });
 
-  it('context_usage maxTokens 供源（E-4——07 §4.1 注⑪⑥b）：目录在场携真值 / 目录缺席兜底 200k（compaction fallbackWindowTokens 同源）', async () => {
+  it('context_usage maxTokens 供源（E-4——07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句）：目录在场携真值 / 目录缺席回落配置槽 fallbackWindowTokens（缺省 200k）', async () => {
     const { rt } = rigRuntime();
     // 目录在场锚：m1 携 contextWindow 真值（pi-ai Model.contextWindow 必填——
     // faux 未指定时恒填 128k 缺省，真值锚须显式给值）
@@ -3248,7 +3248,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
       .map((env) => (env.event as { maxTokens?: number }).maxTokens);
     expect(maxTokensSeen).toHaveLength(2); // 单 turn run 恰一发（turn 收口随发——含错误终态 run）
     expect(maxTokensSeen[0]).toBe(12_345); // 装配位回归锁：目录真值直达事件（装配行被删/字段错写即红）
-    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（07 §4.1 注⑪⑥(b)）
+    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（规范出处：07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句——批 D·⑥ 改指）
     await rt.shutdown();
   });
 
