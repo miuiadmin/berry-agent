@@ -408,7 +408,8 @@ class ReplayState {
   /** 持有监听退订柄（构造即挂——首订阅时撤） */
   private holderUnsubscribe: (() => void) | null;
   private armed = false;
-  private current: { readonly listener: (data: string) => void; active: boolean } | null = null;
+  /** 当前订阅者（订阅即换手；撤订且无后继即置空——投递微任务只认它） */
+  private current: { readonly listener: (data: string) => void } | null = null;
 
   constructor(inner: TerminalIO, replay: string) {
     this.pending = replay;
@@ -419,27 +420,27 @@ class ReplayState {
 
   /** 订阅输入：首订阅先撤持有监听再直连内层（同一同步段内无 I/O 回调——两监听无同挂期，零重复投递） */
   subscribe(inner: TerminalIO, listener: (data: string) => void): () => void {
-    const entry = { listener, active: true };
+    // 每次订阅一枚独立令牌（同一函数重复订阅也各算各的——先撤的一笔不得清掉后继的投递资格）
+    const entry = { listener };
     this.current = entry;
     this.holderUnsubscribe?.();
     this.holderUnsubscribe = null;
     const unsubscribe = inner.onInput(listener);
     this.armReplay();
     return () => {
-      entry.active = false;
       if (this.current === entry) this.current = null;
       unsubscribe();
     };
   }
 
-  /** 排一次微任务投递（同一同步段内至多排一次；投递时无活跃订阅者或无待回放字节即空转——无人接则留待下次订阅再排） */
+  /** 排一次微任务投递（同一同步段内至多排一次；投递时无订阅者或无待回放字节即空转——无人接则留待下次订阅再排） */
   private armReplay(): void {
     if (this.armed) return;
     this.armed = true;
     queueMicrotask(() => {
       this.armed = false;
       const target = this.current;
-      if (target === null || !target.active || this.pending === '') return;
+      if (target === null || this.pending === '') return;
       const head = this.pending;
       this.pending = '';
       target.listener(head);

@@ -433,6 +433,41 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('单边应答不结算——DA2 侧同理：窗内只见 DA2 时 249ms 仍挂起、恰在快截止判否；DA2 先到而 DA1 随后到齐即判真', async () => {
+    // 上例锁 DA1 单边；本例锁 DA2 单边——成对结算律两侧都不得单边触发
+    const alone = makeStubIo();
+    const pendingAlone = probeAppleTerminalOverSsh(alone.io);
+    const stateAlone = track(pendingAlone);
+    alone.emit('\x1b[>1;95;0c'); // 只有备设备属性
+    await advance(249);
+    expect(stateAlone.settled()).toBe(false);
+    expect(alone.rawHistory).toEqual([true]); // 仍持 raw、监听仍在（不提前收口）
+    expect(alone.listeners.size).toBe(1);
+    await advance(1);
+    expect(await pendingAlone).toEqual({ appleTerminal: false, replay: '' }); // 快截止判否
+
+    const paired = makeStubIo();
+    const pendingPaired = probeAppleTerminalOverSsh(paired.io);
+    const statePaired = track(pendingPaired);
+    paired.emit('\x1b[>1;95;0c'); // DA2 先到
+    await advance(100);
+    expect(statePaired.settled()).toBe(false);
+    paired.emit('\x1b[?1;2c'); // DA2 后到——成对到齐即刻判真
+    expect(await pendingPaired).toEqual({ appleTerminal: true, replay: '' });
+  });
+
+  it('截止注入值照过（非负即原样——不下修）：fastTimeoutMs 10 → 窗内只见 DA1 时 9ms 仍挂起、恰在 10ms 判否', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 10, slowTimeoutMs: 20 });
+    const state = track(pending);
+    stub.emit('\x1b[?1;2c');
+    await advance(9);
+    expect(state.settled()).toBe(false);
+    await advance(1);
+    expect(state.settled()).toBe(true);
+    expect(await pending).toEqual({ appleTerminal: false, replay: '' });
+  });
+
   it('快截止时残缺序列按零应答计：缓冲里只有未闭合的 `ESC[?1;2` → 250ms 不收口，延到慢截止', async () => {
     const stub = makeStubIo();
     const pending = probeAppleTerminalOverSsh(stub.io);
@@ -500,6 +535,29 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
     expect(belowState.settled()).toBe(false); // 差一字节不满——不触发上限路
     await advance(20_000);
     expect((await pendingBelow).appleTerminal).toBe(false);
+  });
+
+  it('慢截止自探针起算——快定时器迟到不吃掉慢窗：快截止回调晚 600ms 才跑 → 仍恰在探针起算的 1000ms 结算', async () => {
+    // 旧式「慢截止 − 快截止」把慢窗挂在快截止回调之后（849 + 750 = 1599ms 才结算）——满载机上启动白等
+    const stub = makeStubIo();
+    const fakeNow = Date.now.bind(Date); // 假时钟的 Date.now（接管前的真值读位）
+    let lateBy = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow() + lateBy);
+    try {
+      const pending = probeAppleTerminalOverSsh(stub.io);
+      const state = track(pending);
+      await advance(249); // 假时钟走到 249ms——快定时器未到点
+      lateBy = 600; // 事件循环卡顿：快截止回调实际在 849ms 才跑
+      await advance(1); // 回调此刻执行——按起算已过 849ms，余 151ms
+      expect(state.settled()).toBe(false);
+      await advance(149);
+      expect(state.settled()).toBe(false); // 999ms——未提前
+      await advance(1);
+      expect(state.settled()).toBe(true); // 恰在 1000ms（849 + 151）
+      expect(await pending).toEqual({ appleTerminal: false, replay: '' });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('写出抛错即刻保守判否且不遗留监听、复原 raw、清定时器', async () => {
@@ -657,13 +715,26 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     expect(gotB).toEqual(['held']);
   });
 
-  it('其余六动词原样委托内层 io（逐动词即时断言——挂起 / 外编期靠 pause 停输入、isRaw 是先验 raw 态依据）', () => {
+  it('先订阅者后撤不清后继的投递资格：A 订阅 → B 接管 → A 撤订 → 窗内字节仍投给 B（投递资格按订阅令牌记，不按监听函数记）', async () => {
+    const inner = makeInner();
+    const wrapped = withReplayedInput(inner.io, 'held');
+    const gotA: string[] = [];
+    const gotB: string[] = [];
+    const unsubscribeA = wrapped.onInput((d) => gotA.push(d));
+    wrapped.onInput((d) => gotB.push(d)); // B 接管（第二个订阅者——此后不再有回放资格轮到 A）
+    unsubscribeA(); // 后继已在——A 撤订不得把投递目标清空
+    await microtaskTurn();
+    expect(gotA).toEqual([]);
+    expect(gotB).toEqual(['held']);
+  });
+
+  it('其余七动词原样委托内层 io（逐动词即时断言——挂起 / 外编期靠 pause 停输入、isRaw 是先验 raw 态依据）', () => {
     const inner = makeInner();
     const writes: string[] = [];
     let raw = false;
     let paused = false;
     let resumed = 0;
-    let resized = 0;
+    const resizeListeners = new Set<() => void>();
     const io: TerminalIO = {
       ...inner.io,
       write: (d) => writes.push(d),
@@ -678,9 +749,9 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
         resumed += 1;
         paused = false;
       },
-      onResize: () => {
-        resized += 1;
-        return () => {};
+      onResize: (listener) => {
+        resizeListeners.add(listener);
+        return () => resizeListeners.delete(listener);
       },
     };
     const wrapped = withReplayedInput(io, 'r');
@@ -696,15 +767,25 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     wrapped.resume();
     expect(paused).toBe(false);
     expect(resumed).toBe(1);
-    wrapped.onResize(() => {});
-    expect(resized).toBe(1);
+    let resized = 0;
+    const offResize = wrapped.onResize(() => {
+      resized += 1;
+    });
+    expect(resizeListeners.size).toBe(1); // 监听确实登记到内层
+    offResize();
+    expect(resizeListeners.size).toBe(0); // 退订柄须真退内层登记
+    for (const listener of resizeListeners) listener();
+    expect(resized).toBe(0);
   });
 
   /** 真终端适配器桩：继承 `ProcessTerminalIO` 身份，七动词全桩（零 process 触达） */
   class SpyProcessIO extends ProcessTerminalIO {
     readonly writes: string[] = [];
     readonly listeners = new Set<(data: string) => void>();
+    readonly resizeListeners = new Set<() => void>();
     rawState = false;
+    paused = false;
+    resumed = 0;
     override write(data: string): void {
       this.writes.push(data);
     }
@@ -717,16 +798,24 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     override isRaw(): boolean {
       return this.rawState;
     }
+    override pause(): void {
+      this.paused = true;
+    }
+    override resume(): void {
+      this.paused = false;
+      this.resumed += 1;
+    }
     override onInput(listener: (data: string) => void): () => void {
       this.listeners.add(listener);
       return () => this.listeners.delete(listener);
     }
-    override onResize(): () => void {
-      return () => {};
+    override onResize(listener: () => void): () => void {
+      this.resizeListeners.add(listener);
+      return () => this.resizeListeners.delete(listener);
     }
   }
 
-  it('真终端身份保持：内层是 ProcessTerminalIO 时适配器仍是其 instanceof（硬退复原钩的武装判据），委托直通内层', async () => {
+  it('真终端身份保持：内层是 ProcessTerminalIO 时适配器仍是其 instanceof（硬退复原钩的武装判据），七动词委托直通内层', async () => {
     const spy = new SpyProcessIO();
     const wrapped = withReplayedInput(spy, 'typed');
     expect(wrapped).toBeInstanceOf(ProcessTerminalIO);
@@ -737,6 +826,22 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     expect(wrapped.isRaw()).toBe(false);
     wrapped.setRawMode(true);
     expect(spy.rawState).toBe(true);
+    // 挂起 / 外编期靠 pause 停输入、resume 复起——必须落到真终端内层（壳吞掉即真终端输入路不停 / 不复起）
+    wrapped.pause();
+    expect(spy.paused).toBe(true);
+    expect(spy.resumed).toBe(0);
+    wrapped.resume();
+    expect(spy.paused).toBe(false);
+    expect(spy.resumed).toBe(1);
+    let resized = 0;
+    const offResize = wrapped.onResize(() => {
+      resized += 1;
+    });
+    expect(spy.resizeListeners.size).toBe(1);
+    offResize();
+    expect(spy.resizeListeners.size).toBe(0); // 退订柄须真退内层登记
+    for (const listener of spy.resizeListeners) listener();
+    expect(resized).toBe(0);
     const got: string[] = [];
     wrapped.onInput((d) => got.push(d));
     await microtaskTurn();

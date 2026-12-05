@@ -1,5 +1,5 @@
 /**
- * `/tui` 下次启动屏幕模式选择器（屏幕模型 B10——tui-screen 设计稿 §7.4 L319 / §10 B10；
+ * `/tui` 下次启动屏幕模式选择器（屏幕模型 B10——tui-screen 设计稿 §7.4 L321 / §10 B10；
  * 对偶 codex `chatwidget/tui_mode_picker.rs:11-42` + `app/tui_mode_picker.rs:9-33`）。
  *
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'`——
@@ -20,7 +20,7 @@ import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/t
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
 
-/** `/tui` 脚注文案单源（设计稿 §7.4 L319——对偶 codex "Restart to apply. Launch overrides still apply."） */
+/** `/tui` 脚注文案单源（设计稿 §7.4 L321——对偶 codex "Restart to apply. Launch overrides still apply."） */
 export const TUI_MODE_FOOTER_NOTE = '重启后生效；启动旗标仍优先';
 
 /** `/tui` 两项配置定义（scrollback 排首、fullscreen 排次——与 codex 序一致） */
@@ -30,7 +30,7 @@ export interface TuiModeChoice {
   readonly description: string;
 }
 
-/** 两项单源表（scrollback 含屏幕阅读器与终端原生查找退路说明——设计稿 §7.4 L319） */
+/** 两项单源表（scrollback 含屏幕阅读器与终端原生查找退路说明——设计稿 §7.4 L321） */
 export const TUI_MODE_CHOICES: readonly TuiModeChoice[] = Object.freeze([
   {
     enabled: false,
@@ -44,7 +44,7 @@ export const TUI_MODE_CHOICES: readonly TuiModeChoice[] = Object.freeze([
   },
 ]);
 
-/** `/tui` 落盘回执文案单源（07 §4.4 话术律 + 设计稿 §7.4 L319「已保存 TUI 模式：…」） */
+/** `/tui` 落盘回执文案单源（07 §4.4 话术律 + 设计稿 §7.4 L321「已保存 TUI 模式：…」） */
 export function formatTuiModeSavedReceipt(fullscreenTranscript: boolean): string {
   const modeLabel = fullscreenTranscript ? '全屏视图（fullscreen）' : '终端滚动（scrollback）';
   return `已保存 TUI 模式：${modeLabel}——${TUI_MODE_FOOTER_NOTE}`;
@@ -59,7 +59,7 @@ export function buildTuiModeSelectionItems(currentFullscreen: boolean): {
     name: choice.name,
     description: choice.description,
     isCurrent: choice.enabled === currentFullscreen,
-    // 设计稿 §7.4 L319 / codex tui_mode_picker.rs:29：数字直达只移光标、须 Enter 显式确认
+    // 设计稿 §7.4 L321 / codex tui_mode_picker.rs:29：数字直达只移光标、须 Enter 显式确认
     requireExplicitConfirmation: true,
   }));
   const currentIndex = TUI_MODE_CHOICES.findIndex((choice) => choice.enabled === currentFullscreen);

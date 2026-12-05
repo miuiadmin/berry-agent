@@ -1,5 +1,5 @@
 /**
- * `/tui` 屏幕模式选择器测试（屏幕模型 B10——设计稿 §7.4 L319 / §10 B10；
+ * `/tui` 屏幕模式选择器测试（屏幕模型 B10——设计稿 §7.4 L321 / §10 B10；
  * 对偶 codex `chatwidget/tui_mode_picker.rs:11-42` + `app/tui_mode_picker.rs:9-33`）：
  * - 两项（scrollback / fullscreen）+ scrollback 屏幕阅读器退路说明 + 当前项 ` (current)` 标与预选；
  * - `requireExplicitConfirmation: true` 锁：数字键 `1` / `2` 只移光标不执行，须 Enter 确认；

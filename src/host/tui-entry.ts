@@ -320,7 +320,7 @@ export type TuiModeSaveOutcome =
   | { readonly ok: false; readonly level: 'warn' | 'error'; readonly message: string };
 
 /**
- * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L319 / L322）：
+ * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L321 / L322）：
  * 单键增量写 `settings.json` `fullscreenTranscript`，不改当前会话已定格的屏幕模式；
  * 无数据目录返回 warn，文件损坏期拒绝写入返回 error，成功返回单源回执文案。
  */
@@ -3262,7 +3262,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     if (missingModel !== null) {
       backend.notify(`当前模型 ${missingModel} 不在目录——用 /model 选择`, { level: 'warn' });
     }
-    // —— Apple Terminal over SSH 自动降级告知（屏幕模型 B10——设计稿 §7.4 L320）：
+    // —— Apple Terminal over SSH 自动降级告知（屏幕模型 B10——设计稿 §7.4 L322）：
     // 仅在配置偏好解为 owned 但探针判定经 SSH 连入 Apple Terminal 并压回 inline 时发一次性 warn
     if (resolvedTranscriptMode.degradedReason === 'apple-terminal-over-ssh') {
       backend.notify(APPLE_TERMINAL_SSH_DEGRADE_NOTICE, { level: 'warn' });
