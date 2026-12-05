@@ -11,7 +11,7 @@
 
 import type { AgentMessage } from '../contracts/index.js';
 import type { AssistantMessage, LlmContext, LlmTool, Message } from '../contracts/index.js';
-import { inWindowTokensOf } from '../contracts/index.js';
+import { inWindowTokensOf, LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AgentContext, AgentLoopConfig, EmitFn } from './types.js';
 import type { AgentEvent } from './events.js';
 
@@ -20,8 +20,11 @@ import type { AgentEvent } from './events.js';
  * 供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable
  * 落库/投影拉取/message_end 事件三路同源可见（第十一役 finding 10——修前
  * 兜底只发生在 loop 局部变量，截断原因零持久呈现）。
+ * 定义自批 C·③ 起迁契约面（contracts/llm.ts——llm 错误桶判定的宿主补丁正则
+ * 须显式排除本串：length 终值进判桶后它会进文案正则面；agent 与 llm 无相互边，
+ * 居契约面即零新边——ccr-marker 同律）；此处 re-export 维持 agent 面不变。
  */
-export const LENGTH_TRUNCATED_MESSAGE = '输出被上下文窗口截断（stopReason=length）';
+export { LENGTH_TRUNCATED_MESSAGE };
 
 /**
  * 单轮流式请求：从 context 组装 LlmContext、消费流、终值落位并回推。

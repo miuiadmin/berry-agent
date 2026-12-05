@@ -9,7 +9,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 // 上游溢出判据本体（对拍锁直接 import——判桶携窗后宿主不应另立第二套式）
-import { isContextOverflow as piIsContextOverflow } from '@earendil-works/pi-ai';
+import { getOverflowPatterns, isContextOverflow as piIsContextOverflow } from '@earendil-works/pi-ai';
+import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
+import { LENGTH_TRUNCATED_MESSAGE as STREAM_TRUNCATED_MESSAGE } from '../agent/stream.js';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import type { AssistantMessage } from '../contracts/index.js';
 import {
@@ -485,5 +487,71 @@ describe('批 C·③ 上游溢出判据对拍锁（锁 22——pi-ai 1.7.0 dist/
     }
     // 文案路前置：Case 1 只对 error 判（宿主补丁正则同前置的对拍锚）
     expect(body.includes('message.stopReason === "error" && message.errorMessage')).toBe(true);
+  });
+});
+
+/* ---------------- 批 C·③ 宿主自持溢出文案补丁（04 §3.5 批注【批 C·③ 之补丁件】+ 主控补充注） ---------------- */
+
+describe('批 C·③ 宿主自持溢出文案补丁：无单位 of N 形 / 无所有格微形 / 中文两形固定字面；前置门槛与自带排除', () => {
+  /** 宿主补丁覆盖的四形样本（回归锁与上游对拍共用） */
+  const HOST_PATCH_SAMPLES = [
+    "This model's maximum context length of 128000", // 无单位（上游只认带 tokens 单位或括号形）
+    'exceeds model maximum context length (128000)', // 无所有格微形（上游式要求 model's / models）
+    '输入长度超出模型最大上下文长度 (128000 tokens)', // 中文样本甲（04 §3.5 主控补充注 ② 固定字面）
+    '消息长度超过该模型支持的上下文上限', // 中文样本乙（固定字面——留扩展位：网关真实报文待用户确认）
+  ];
+
+  it('四形 → overflow（修前红：上游 OVERFLOW_PATTERNS 全不中 → non-retryable）', () => {
+    for (const sample of HOST_PATCH_SAMPLES) {
+      expect(classifyError(messageOf({ errorMessage: sample })), sample).toBe('overflow');
+    }
+  });
+
+  it('上游对拍锁（修前修后同绿）：四形上游 getOverflowPatterns 皆不中——上游表补入同形时本锁红、提示宿主补丁可重推导（冗余无害）', () => {
+    const upstream = getOverflowPatterns();
+    expect(upstream.length).toBeGreaterThan(20); // 上游表在（结构哨兵——表被搬走即红）
+    for (const sample of HOST_PATCH_SAMPLES) {
+      expect(
+        upstream.some((pattern) => pattern.test(sample)),
+        sample,
+      ).toBe(false);
+    }
+  });
+
+  it('限流类文案含 token 词面不误判（自带排除——上游 NON_OVERFLOW 同抄）：rate limit / too many requests / Throttling 前缀即便带溢出词面', () => {
+    for (const sample of [
+      'Rate limit exceeded: too many tokens, please retry',
+      'Throttling error: maximum context length of 128000',
+      'Service unavailable: exceeds model maximum context length (128000)',
+      'rate limit hit — 输入长度超出模型最大上下文长度 (128000 tokens)',
+      'Too many requests: 消息长度超过该模型支持的上下文上限',
+    ]) {
+      expect(classifyError(messageOf({ errorMessage: sample })), sample).not.toBe('overflow');
+    }
+  });
+
+  it('前置门槛：仅对 stopReason=error 的终值判——stop / aborted 携同一文案不判（length 零输出路另以窗为门）', () => {
+    for (const sample of HOST_PATCH_SAMPLES) {
+      expect(classifyError(messageOf({ stopReason: 'stop', errorMessage: sample })), sample).toBe('non-retryable');
+      expect(classifyError(messageOf({ stopReason: 'aborted', errorMessage: sample })), sample).toBe('non-retryable');
+      // length 终值携 provider 文案：未填满窗不判（只走上游 length 零输出路——以窗为门）
+      expect(classifyError(messageOf({ stopReason: 'length', errorMessage: sample }), 128_000), sample).toBe(
+        'non-retryable',
+      );
+    }
+  });
+
+  it('length 终值携宿主合成截断文案 LENGTH_TRUNCATED_MESSAGE 不判 overflow（04 §3.5 主控补充注 ①——普通 max_tokens 截断不得走溢出腿；刻画锁）', () => {
+    const truncated = messageOf({ stopReason: 'length', errorMessage: LENGTH_TRUNCATED_MESSAGE });
+    expect(classifyError(truncated, 128_000)).toBe('non-retryable');
+    expect(classifyError(truncated)).toBe('non-retryable');
+    // 契约面单源：agent 面再出口与 contracts 定义同值（迁入零漂移）
+    expect(STREAM_TRUNCATED_MESSAGE).toBe(LENGTH_TRUNCATED_MESSAGE);
+  });
+
+  it('文案取值面同律：补丁读 content 首文本块（errorMessage 缺席时）', () => {
+    expect(
+      classifyError(messageOf({ content: [{ type: 'text', text: '输入长度超出模型最大上下文长度 (128000 tokens)' }] })),
+    ).toBe('overflow');
   });
 });

@@ -470,6 +470,15 @@
       "sig": "8b37d3953546febf"
     },
     {
+      "symbol": "LENGTH_TRUNCATED_MESSAGE",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "length 截断宿主兜底文案（单源）：供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable 落库 / 投影拉取 / message_end 事件三路同源可见",
+      "kind": "const",
+      "sig": "b9f7859ba973fd47"
+    },
+    {
       "symbol": "LlmContext",
       "module": "berry-agent",
       "tier": "stable",

@@ -20,6 +20,7 @@ import type {
   RetryCallbacks as PiRetryCallbacks,
   RetryPolicy as PiRetryPolicy,
 } from '@earendil-works/pi-ai';
+import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AssistantMessage, ErrorBucket } from '../contracts/index.js';
 // ErrorBucket 词汇归 contracts 单源（批 11b——conversation 注入消费同形）；
 // 此处 re-export 维持 llm 公开面不变，实现（四桶判定）仍单源于本文件
@@ -99,6 +100,52 @@ function errorText(message: AssistantMessage): string {
   return text?.text ?? '';
 }
 
+/* ---------------- 宿主自持溢出文案补丁（04 §3.5 批注【批 C·③ 之补丁件】——上下文自动压缩修复） ---------------- */
+
+/**
+ * 宿主自持溢出文案族（配额文案族 QUOTA_TEXT_PATTERN 同律：宿主补丁正则先行、与
+ * 上游 OVERFLOW_PATTERNS 并存）——补上游表漏的形：
+ * - 无单位的「maximum context length of N」形（上游只认带 tokens 单位或括号形；
+ *   负向前瞻排除带单位形——那是上游的位，宿主不抢）；
+ * - 「exceeds model maximum context length (N)」无所有格微形（上游式要求
+ *   model's / models——04 §3.5 主控补充注 ③ 一并盖）；
+ * - 中文超限两形（取公开可见的中文超限报错形作固定字面——04 §3.5 主控补充注
+ *   ②；用户网关真实报文待确认，留扩展位）。
+ * 上游表补入同形时本补丁冗余无害（对拍锁提示重推导——recovery.test）。
+ */
+const HOST_OVERFLOW_TEXT_PATTERNS: readonly RegExp[] = [
+  /maximum context length of [\d,]+(?![\d,]*\s*tokens?)/i,
+  /exceeds (?:the )?model maximum context length/i,
+  /输入长度超出模型最大上下文长度/,
+  /消息长度超过[^。！？\n]{0,16}?上下文上限/,
+];
+
+/**
+ * 宿主补丁的自带排除（上游 NON_OVERFLOW_PATTERNS 同抄——recovery.test 对拍锁钉
+ * 条目）：限流类文案含 token 词面不得误判溢出（Bedrock「ThrottlingException:
+ * Too many tokens…」即此形）。
+ */
+const NON_OVERFLOW_TEXT_PATTERNS: readonly RegExp[] = [
+  /^(Throttling error|Service unavailable):/i,
+  /rate limit/i,
+  /too many requests/i,
+];
+
+/**
+ * 宿主补丁文案判定（classifyError 步骤 ①''）：**仅对 `stopReason = 'error'` 的终值
+ * 判**（上游 Case 1 同前置——length 终值进判桶后宿主自合成的截断文案会进文案正则
+ * 面），并**显式排除宿主合成截断串** LENGTH_TRUNCATED_MESSAGE（双保险：普通
+ * max_tokens 截断不得被判溢出走溢出腿——遮蔽 + 压缩 + 续入；04 §3.5 主控补充注 ①）。
+ * 取值面同 errorText（errorMessage 优先、退 content 首文本块）。
+ */
+function hostOverflowText(message: AssistantMessage): boolean {
+  if (message.stopReason !== 'error') return false;
+  const text = errorText(message);
+  if (text === '' || text.includes(LENGTH_TRUNCATED_MESSAGE)) return false;
+  if (NON_OVERFLOW_TEXT_PATTERNS.some((pattern) => pattern.test(text))) return false;
+  return HOST_OVERFLOW_TEXT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 /**
  * 错误桶判定（04 §3.5——单源纯函数表，llm 适配层唯一分类点，全仓无第二
  * 分类处；判定序 2026-09-05 llm 落码批定序）：errorCode 在场码优先、文案
@@ -108,7 +155,10 @@ function errorText(message: AssistantMessage): string {
  * ①' errorCode=LLM_STREAM_IDLE_TIMEOUT（流停滞超帽）→ transient——流停滞
  *    自愈路径是重试换新连接（04 §3.8 idle 帽合成码；码优先判定，不靠文案
  *    正则撞词——④ transient 正则恰含 timeout 词面属巧合非判据）；
- * ② isContextOverflow → overflow（分类不消费）；
+ * ①'' 宿主自持溢出文案补丁 → overflow（仅对 error 终值判、自带排除——见
+ *    hostOverflowText；步骤②之前）；
+ * ② isContextOverflow → overflow（分类不消费；携窗后静默溢出 / length 零输出
+ *    两路可达）；
  * ③ 配额文案族 → quota（429/rate limit 不在此族——归 transient 桶；
  *    provider 真错误码归一挂 provider 钩子纵切，落码前 errorCode 无 provider
  *    写点、文案正则是唯一现实路）；
@@ -127,6 +177,8 @@ export function classifyError(message: AssistantMessage, contextWindow?: number)
   if (message.errorCode === 'LLM_INFLIGHT_LIMIT') return 'transient';
   // ①' 流停滞超帽（04 §3.8）——同 transient 桶：停滞是瞬态，换新连接即恢复
   if (message.errorCode === 'LLM_STREAM_IDLE_TIMEOUT') return 'transient';
+  // ①'' 宿主自持溢出文案补丁（仅对 error 终值判、自带排除——上游表漏的形）
+  if (hostOverflowText(message)) return 'overflow';
   // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出——后两路以窗为门）
   if (piIsContextOverflow(toPi(message), normalizedWindow(contextWindow))) return 'overflow';
   // ③ 配额族文案 → quota（在 isRetryable 之前测：insufficient_quota 在 pi-ai
