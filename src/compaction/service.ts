@@ -172,6 +172,31 @@ function appendSkip(
 }
 
 /**
+ * 干跑不过的闭段落账（05 §2.1 五步骨架批注【批 B·②】——start + end{failed} 对）：
+ * 不调摘要通道（省掉白烧的摘要模型调用与孤摘要）。其余位按既有失败闭段形：
+ * `willRetry` = 阈值路、`basis` 随路（手动 / 溢出路恒缺席）、`summarizer` 记
+ * 'host'（干跑不过形无算法调用——闭集不扩）。
+ */
+function appendGateRejectedClosure(
+  log: SessionLog,
+  reason: 'threshold' | 'overflow' | 'manual',
+  plan: { readonly start: number; readonly end: number },
+  basis: ThresholdBasis | undefined,
+  detail: string,
+): void {
+  log.append('compaction/start', {
+    reason,
+    willRetry: reason === 'threshold',
+    ...(basis ?? {}),
+    summarizer: 'host',
+  });
+  log.append('compaction/end', {
+    reason: 'failed',
+    error: `规划区间 [${plan.start}, ${plan.end}] 未过会话正门干跑：${detail}`,
+  });
+}
+
+/**
  * 组装压缩服务。五步骨架两事件形（05 §2.1 步 3 勘正）：摘要 user/message
  * 普通 append（不带 surfaceOp——孤儿摘要处置条款依赖此形）；遮蔽指令
  * compaction/surface 经 appendWithSurfaceOp 正门独携信封。
@@ -258,6 +283,37 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       if ((ends[i]!.data as { reason?: unknown }).reason === 'completed') return ends[i]!.seq;
     }
     return -1;
+  }
+
+  /**
+   * 区间定案后的正门只读干跑（05 §2.1 五步骨架批注【批 B·②】）：以 appendWithSurfaceOp
+   * 的同一校验器预检规划区间——零落账零投影步进；返回不过原因（undefined = 过）。
+   * 干跑信封 = 载体类型 `compaction/surface` + 与正式信封逐字相同的 `surfaceOp` +
+   * 溯源 = 区间全列（正式信封的摘要 seq 未分配前形——校验器对溯源列的两条判据下
+   * 结论与正式落账恒等；data 位通用形不读、传占位）。
+   *
+   * 三路干跑位（调用方「区间定案」位——fiveStep 本体不做干跑、只承接已过闸的
+   * plan）：阈值路 = 宿主原案在派发之前一次、派发后终值 plan 被改写时再一次
+   * （dispatchBeforeCompact 调整支）；溢出路 / 手动路 = 规划案定案后一次。
+   */
+  function gateRejectOf(log: SessionLog, plan: { readonly start: number; readonly end: number }): string | undefined {
+    const sourceEventSeqs: number[] = [];
+    for (let seq = plan.start; seq <= plan.end; seq++) sourceEventSeqs.push(seq);
+    try {
+      log.dryRunSurfaceOp(
+        'compaction/surface',
+        {},
+        { op: 'replace', start: plan.start, end: plan.end },
+        sourceEventSeqs,
+      );
+      return undefined;
+    } catch (err) {
+      // 只认正门校验器的码——其余异常原样上抛（不被干跑位吞成「区间非法」）
+      if (err instanceof Error && (err as { code?: unknown }).code === 'SESSION_SURFACE_OP_INVALID') {
+        return err.message;
+      }
+      throw err;
+    }
   }
 
   /**
@@ -417,42 +473,52 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       ...(basis ?? {}),
       summarizer,
     });
-    // 步 3：摘要落账——两事件形：普通 append、不带 surfaceOp（孤儿摘要按普通
-    // user/message 同视的处置条款依赖此形）；载体前缀防注入。
-    // CCR 标记段（05 §2.1 压缩可逆性）：宿主追加非算法产物——当次标记行 +
-    // 目录恒链（此前历次 surface 事件全量：旧载体被遮蔽后历史哈希仍可达）
-    const hash = ccrHashOf(plan.occluded);
-    const directory = [
-      ...ccrDirectoryOf(log.events()),
-      { hash, messages: plan.occludedMessages, chars: plan.occludedChars },
-    ];
-    const summaryEvent = log.append('user/message', {
-      content: `${SUMMARY_PREFIX} ${withCcrSection(text, directory)}`,
-      source: 'compaction',
-    });
-    // 步 4：遮蔽指令——正门独携信封；溯源 = 区间全部 seq + 摘要事件 seq；
-    // ccrHash = 归档映射位（本事件即「哈希 → 区间原文」映射记录——events 表
-    // 即归档 store，检索面 ccr_retrieve 的匹配键）
-    const sourceEventSeqs: number[] = [];
-    for (let seq = plan.start; seq <= plan.end; seq++) sourceEventSeqs.push(seq);
-    sourceEventSeqs.push(summaryEvent.seq);
-    log.appendWithSurfaceOp(
-      'compaction/surface',
-      {
-        summarySeq: summaryEvent.seq,
+    // 闭段义务（05 §2.1 五步骨架批注【批 B·③】）：start 之后的摘要落账 / 遮蔽指令 /
+    // end 三步全段纳入失败收口——start 已落而 end 未落时任一步抛错即补 end{failed}
+    // 后原样上抛（修前失败收口只包算法执行一段：遮蔽指令被正门拒写即留孤 start +
+    // 孤摘要而无 end）。上层按路收口不变（阈值路 warn、溢出路 / 手动路 'failed'）。
+    // 理论形：end{completed} 自身追加抛错时补写 end{failed} 亦可能抛——原样外抛
+    try {
+      // 步 3：摘要落账——两事件形：普通 append、不带 surfaceOp（孤儿摘要按普通
+      // user/message 同视的处置条款依赖此形）；载体前缀防注入。
+      // CCR 标记段（05 §2.1 压缩可逆性）：宿主追加非算法产物——当次标记行 +
+      // 目录恒链（此前历次 surface 事件全量：旧载体被遮蔽后历史哈希仍可达）
+      const hash = ccrHashOf(plan.occluded);
+      const directory = [
+        ...ccrDirectoryOf(log.events()),
+        { hash, messages: plan.occludedMessages, chars: plan.occludedChars },
+      ];
+      const summaryEvent = log.append('user/message', {
+        content: `${SUMMARY_PREFIX} ${withCcrSection(text, directory)}`,
+        source: 'compaction',
+      });
+      // 步 4：遮蔽指令——正门独携信封；溯源 = 区间全部 seq + 摘要事件 seq；
+      // ccrHash = 归档映射位（本事件即「哈希 → 区间原文」映射记录——events 表
+      // 即归档 store，检索面 ccr_retrieve 的匹配键）
+      const sourceEventSeqs: number[] = [];
+      for (let seq = plan.start; seq <= plan.end; seq++) sourceEventSeqs.push(seq);
+      sourceEventSeqs.push(summaryEvent.seq);
+      log.appendWithSurfaceOp(
+        'compaction/surface',
+        {
+          summarySeq: summaryEvent.seq,
+          occludedMessages: plan.occludedMessages,
+          occludedChars: plan.occludedChars,
+          ccrHash: hash,
+        },
+        { op: 'replace', start: plan.start, end: plan.end },
+        sourceEventSeqs,
+      );
+      // 步 5：完成收尾（载荷 = 规模审计对账面）
+      log.append('compaction/end', {
+        reason: 'completed',
         occludedMessages: plan.occludedMessages,
         occludedChars: plan.occludedChars,
-        ccrHash: hash,
-      },
-      { op: 'replace', start: plan.start, end: plan.end },
-      sourceEventSeqs,
-    );
-    // 步 5：完成收尾（载荷 = 规模审计对账面）
-    log.append('compaction/end', {
-      reason: 'completed',
-      occludedMessages: plan.occludedMessages,
-      occludedChars: plan.occludedChars,
-    });
+      });
+    } catch (err) {
+      log.append('compaction/end', { reason: 'failed', error: String(err) });
+      throw err;
+    }
   }
 
   /**
@@ -492,17 +558,20 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     // 调整位：值链改写必新建对象（引用比较）；生效区间素材三件宿主重算（区间
     // 主权 = 唯一采用面，不信载荷）；越宿主原案界 / 区间内无投影消息 = 非法调整
     if (value.plan !== plan) {
-      const accepted =
-        validateAdjustedRange(value.plan, plan) &&
-        planFromRange(value.plan.start, value.plan.end, messages).occludedMessages >= 1;
-      if (accepted) {
+      const inRange = validateAdjustedRange(value.plan, plan);
+      const nonEmpty = inRange && planFromRange(value.plan.start, value.plan.end, messages).occludedMessages >= 1;
+      // 派发后的那次干跑落本调整支（05 §2.1 五步骨架主控补充注 ②——终值 plan 不等于
+      // 宿主原案时再一次）：「调整值过宿主同一规划校验器」自此含正门只读干跑
+      const gateReject = nonEmpty ? gateRejectOf(log, value.plan) : undefined;
+      if (inRange && nonEmpty && gateReject === undefined) {
         plan = planFromRange(value.plan.start, value.plan.end, messages);
       } else {
+        const why = !inRange ? '越宿主原案界' : !nonEmpty ? '区间内无投影消息' : `未过会话正门干跑——${gateReject}`;
         appendFallback(
           log,
           lastAdjustedBy !== undefined ? `plugin:${lastAdjustedBy}` : 'host',
           'rejected',
-          `非法调整区间 [${value.plan.start}, ${value.plan.end}]（越宿主原案界或区间内无投影消息）`,
+          `非法调整区间 [${value.plan.start}, ${value.plan.end}]（${why}）`,
         );
         // 宿主原案续跑（忽略该调整）
       }
@@ -531,6 +600,15 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       tailKeep: getConfig().tailKeep, // 数值参数三路同生效（05 §2.2 第 4 条）
     });
     if (plan === null) return { outcome: 'nothing' };
+    // 规划案即定案处的正门干跑（05 §2.1 五步骨架主控补充注 ②——溢出 / 手动路各
+    // 一次）：不过即 start + end(failed) 闭段、不调摘要通道（工具密集会话尾的
+    // 规划缺陷由此在烧摘要模型调用之前收口），'failed' 回执由五步骨架之外的
+    // 本位给出——上层回执文案同源（end 的 error 位）
+    const gateReject = gateRejectOf(log, plan);
+    if (gateReject !== undefined) {
+      appendGateRejectedClosure(log, 'manual', plan, undefined, gateReject);
+      return { outcome: 'failed' };
+    }
     try {
       // 手动路：恒宿主缺省算法、不派发接管缝/不走 provider 槽（显式动作的算法
       // 归因应确定——两 seam「只作用阈值路」射程维持）
@@ -662,6 +740,15 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           appendSkip(input.log, 'no-segment', basis);
           return; // 不动冷却锚——诚实无操作可观测
         }
+        // —— 宿主原案干跑（派发之前——05 §2.1 五步骨架主控裁定注读法甲）：不过即
+        // start + end(failed) 闭段、不派发（当轮无合法区间可让渡——veto / 调整 /
+        // 接管三途皆无对象）、不调摘要通道；冷却锚不动（失败非完成）
+        const hostGateReject = gateRejectOf(input.log, plan);
+        if (hostGateReject !== undefined) {
+          appendGateRejectedClosure(input.log, 'threshold', plan, basis, hostGateReject);
+          warn(`[COMPACTION_FAILED] ${input.log.sessionId}: ${hostGateReject}`);
+          return;
+        }
         // —— 接管缝（U4）：阈值路排队体内、区间规划后、start 落账前派发 ——
         let algo: Algo = { kind: 'host' };
         let effectivePlan = plan;
@@ -725,10 +812,21 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           tailKeep: getConfig().tailKeep, // 两路同生效（数值系宿主机制参数非策略算法）
         });
         if (plan === null) return 'nothing'; // 区间不足（应急档也压无可压）
+        // 规划案即定案处的正门干跑（溢出路一次——与手动路同位）：不过即闭段、
+        // 不调摘要通道；失败可观测与下方五步失败同律（warn 一条）
+        const gateReject = gateRejectOf(log, plan);
+        if (gateReject !== undefined) {
+          appendGateRejectedClosure(log, 'overflow', plan, undefined, gateReject);
+          warn(`[COMPACTION_OVERFLOW_FAILED] ${log.sessionId}: ${gateReject}`);
+          return 'failed';
+        }
         try {
           // 溢出 路：恒宿主缺省算法、不派发接管缝（应急自救通道不让渡策略层）
           await fiveStep(log, 'overflow', plan);
-        } catch {
+        } catch (err) {
+          // 溢出路失败可观测（05 §2.3 批注【批 B·④】——与阈值路失败 warn 对称）：
+          // 修前溢出路失败零 warn，只在内存态收口 'failed'——自救失败不可查
+          warn(`[COMPACTION_OVERFLOW_FAILED] ${log.sessionId}: ${String(err)}`);
           return 'failed'; // fiveStep 已落 end-failed 闭段——诚实报败，重试编舞归驱动
         }
         // 溢出压缩同样推进冷却锚：防紧随的阈值触发对刚压过的区间重复开工

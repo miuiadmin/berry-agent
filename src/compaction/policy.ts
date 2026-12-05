@@ -43,6 +43,68 @@ export function evaluateThreshold(input: {
   };
 }
 
+/* ---------------- 终点合法性（配对完整律——05 §2.1 tail 界批注【批 B·①】） ---------------- */
+
+/**
+ * 规划区间终点是否切断 tool 配对（事件级不变式）：终点不得落在任一
+ * 「assistant 消息 seq（含）→ 该组末条 tool/result seq（不含）」区间内。
+ *
+ * 禁区自 assistant 消息位起、而非自 tool/call 位起——正门通用形配对判据有一处
+ * 既有盲区：终点恰落 assistant 消息 seq 时放行（call 不在区间内）、投影却留
+ * 下孤儿 toolResult；本不变式在规划面把它一并挡住。无 result 的 call（流中断
+ * 尸体）不设禁区（正门同判——call 在区间内而 result 缺席不拒）。
+ * 单次线性扫描：result 恒晚于其 call，扫到 result 即判、不必建表。
+ */
+export function endCutsToolPairing(end: number, events: readonly SessionEvent[]): boolean {
+  let assistantSeq = -1;
+  // 在途 call：toolCallId → 其所属 assistant 消息 seq（-1 = 无归属 assistant，不设禁区）
+  const pending = new Map<string, number>();
+  for (const event of events) {
+    if (event.type === 'assistant/message') {
+      assistantSeq = event.seq;
+      continue;
+    }
+    if (event.type !== 'tool/call' && event.type !== 'tool/result') continue;
+    const data = event.data as { toolCallId?: unknown } | null;
+    const id =
+      data !== null && typeof data === 'object' && typeof data.toolCallId === 'string' ? data.toolCallId : undefined;
+    if (id === undefined) continue;
+    if (event.type === 'tool/call') {
+      pending.set(id, assistantSeq);
+      continue;
+    }
+    const zoneStart = pending.get(id);
+    pending.delete(id);
+    if (zoneStart !== undefined && zoneStart >= 0 && end >= zoneStart && end < event.seq) return true;
+  }
+  return false;
+}
+
+/**
+ * 终点规范化（回退迭代至不动点）：终点合法原位返回；落禁区则沿候选格——非工具
+ * 结果投影消息的 seq − 1——向下取首个过事件级判定的位；候选格取尽仍无合法位
+ * 返回 null（= 诚实无合法段）。
+ *
+ * 合法性唯一取事件级禁区；候选格只服务「规范化移动」——未被移动的合法位不要求
+ * 取该形（连续压缩时终点恰为前次摘要载体 seq 是合法的常态形：载体天然并入区间）。
+ */
+export function normalizeSegmentEnd(
+  end: number,
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+): number | null {
+  if (!endCutsToolPairing(end, events)) return end;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.type === 'toolResult') continue; // 其前切点必切配对——不入候选格
+    const candidate = message.seq - 1;
+    if (candidate >= end) continue; // 只向下退
+    if (candidate < 0) break;
+    if (!endCutsToolPairing(candidate, events)) return candidate;
+  }
+  return null;
+}
+
 /* ---------------- 区间规划（05 §2.1「区间规划三则」+ 边缘纪律） ---------------- */
 
 /**
@@ -76,9 +138,12 @@ export function planSegment(input: {
   if (boundary < 0) return null;
   // 最小条数保护：head（首 turn 投影消息 ≥ 1 条）+ 中段 ≥ 1 条 + tail tailKeep 条
   if (messages.length < tailKeep + 2) return null;
-  // tail 锚：末 tailKeep 条的首条消息 seq——遮蔽不得侵入
+  // tail 锚：末 tailKeep 条的首条消息 seq——遮蔽不得侵入。锚落工具结果消息时
+  // 「锚 seq − 1」含 call 缺 result（切配对）——终点规范化沿候选格回退到锚之前
+  // 最近的非工具结果消息之前（配对两侧同在区间外；tail 多保不少保——下限律）
   const tailAnchor = messages[messages.length - tailKeep]!.seq;
-  const end = Math.min(boundary, tailAnchor - 1);
+  const end = normalizeSegmentEnd(Math.min(boundary, tailAnchor - 1), events, messages);
+  if (end === null) return null; // tail 界之下再无配对完整位——诚实无合法段
   // 起点两形：既有压缩 → 紧接上次压缩遮蔽终点（正门对齐律第三形——连续压缩
   // 切点，不论该位置事件类型）；无压缩 → head 保首个完整 turn（首个 turn/end
   // + 1，该位即 turn 单元首位；无 turn 骨架的裸消息流诚实跳过）。
@@ -141,8 +206,11 @@ export function planSegment(input: {
     if (op.start > start) forbidAbove = Math.min(forbidAbove, op.start);
     if (event.seq > start) forbidAbove = Math.min(forbidAbove, event.seq);
   }
-  const effectiveEnd = Math.min(end, forbidAbove - 1);
-  if (start > effectiveEnd) return null;
+  // 收口后同过终点规范化——收口位可能落在配对禁区（前次压缩的载体事件落在
+  // 某组 call 与 result 之间时须连退两步）：合法性唯一取事件级禁区，落禁区
+  // 即沿候选格向下取首个合法位；候选格取尽 = 诚实无合法段
+  const effectiveEnd = normalizeSegmentEnd(Math.min(end, forbidAbove - 1), events, messages);
+  if (effectiveEnd === null || start > effectiveEnd) return null;
   // 区间内投影消息与字符量（字符尺与 fold.chars 同源：逐消息 JSON 长度和）
   const result = planFromRange(start, effectiveEnd, messages);
   if (result.occludedMessages < 1) return null; // 防御：区间内无投影消息（纯骨架区间不值得压）

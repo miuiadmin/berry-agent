@@ -176,6 +176,23 @@ export class SessionLog {
   }
 
   /**
+   * 遮蔽指令只读干跑（05 §2.1 五步骨架批注【批 B·②】——start 落账前正门干跑）：
+   * 与 appendWithSurfaceOp **同一校验器同一码**——零落账、零投影步进，不过即抛
+   * `SESSION_SURFACE_OP_INVALID`（报文与正式落账被拒时逐字相同）。执法点仍是
+   * 正式落账——本口是同一校验器的只读调用，不构成第二校验面。
+   *
+   * 只为通用形载体服务（唯一消费位 = compaction 五步骨架）：干跑信封 = 载体类型
+   * `compaction/surface` + 与正式信封逐字相同的 `surfaceOp` + 溯源 = 区间全列
+   * （正式信封的摘要 seq 未分配前形——校验器对溯源列只有「覆盖区间」与「只引用
+   * 更早 seq」两条判据，data 位通用形不读；结论与正式落账恒等，前提是两者之间
+   * 日志只增不改）。传 `llm/retry` 会走 retry 形分支——只读无害，但不是本口的
+   * 设计用法。
+   */
+  dryRunSurfaceOp(type: string, data: unknown, surfaceOp: SurfaceOp, sourceEventSeqs?: readonly number[]): void {
+    this.validateSurfaceOp(type, data, surfaceOp, sourceEventSeqs);
+  }
+
+  /**
    * 装载面改投影历史的唯一正门（05 §2.1 appendWithSurfaceOp / §2.4 retry 形）：
    * 与 compaction 内部同一校验同一码（SESSION_SURFACE_OP_INVALID）——不是绕道口。
    * 两形在载体上分流（05 §2.4 retry 区间合法规约）：载体 = `llm/retry` 走
