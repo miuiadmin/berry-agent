@@ -388,6 +388,21 @@ describe('createGateExec 词法基元第三消费位（(l) 零变锁——判定
     expect(requests).toHaveLength(0);
   });
 
+  it('【清偿——乙 S10】拒因文案分档：仅前缀嵌套超帽的 gate 命令报超帽句（不冒称 git push）；含真 push 即报腿三文案', async () => {
+    const nine = `{ ${'{ '.repeat(8)}echo hi${' }'.repeat(9)}`;
+    const capped = createGateExec(factoryDeps({ pipeline: stubPipeline(execResult()).pipeline }));
+    const a = await capped.execCommand(nine);
+    expect(a.exitCode).toBe(1);
+    expect(a.stderrTail).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(a.stderrTail).toContain('超过 8 层'); // 修前：一律「gate 命令 git push 外推全模式截获」
+    expect(a.stderrTail).not.toContain('gate 命令 git push 外推全模式截获'); // 不冒称（超帽句自带「按 git push 外推同等截获」字样属定句）
+    const mixed = createGateExec(factoryDeps({ pipeline: stubPipeline(execResult()).pipeline }));
+    const b = await mixed.execCommand(`git push; ${nine}`);
+    expect(b.exitCode).toBe(1);
+    expect(b.stderrTail).toContain('git push 外推');
+    expect(b.stderrTail).not.toContain('超过 8 层');
+  });
+
   it('(q) 形 cd 漂移 .git 重定向硬拒：EXEC_GIT_REDIRECT_DENIED', async () => {
     const ws = tmpWs();
     const { pipeline, requests } = stubPipeline(execResult());

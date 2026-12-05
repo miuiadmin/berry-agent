@@ -667,6 +667,17 @@ describe('(3′) 工具腿必拒不问——腿一 / 腿三判定上提守门（
     expect(rig.asks).toHaveLength(1);
   });
 
+  it('【清偿——甲 N1】含真 push 的超帽命令报腿三报文（命中码先于超帽句——不误报「嵌套超过 8 层」）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const nine = `{ ${'{ '.repeat(8)}echo hi${' }'.repeat(9)}`;
+    const result = await rig.run(BASH, { command: `git push; ${nine}` });
+    expect(result.blocked).toBe(true);
+    expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED] ')).toBe(true);
+    expect(result.reason).toContain('git push 外推动作全模式截获');
+    expect(result.reason).not.toContain('超过 8 层'); // 修前：任一段超帽即报超帽句
+    expect(rig.asks).toHaveLength(0);
+  });
+
   it('非 bash 工具与坏参不经本位：宿主侧 exec 工具照问；command 非字符串照问', async () => {
     const rig = makeRig({ mode: 'danger' });
     const other = await rig.run(EXEC_TOOL, { command: 'git push' }); // 名不在沙箱 exec 腿名册

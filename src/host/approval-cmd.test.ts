@@ -358,10 +358,18 @@ describe('explain 新序位结论行（2026-12-05 YOLO 线 Stage 2b-①——04 
     expect(text).not.toContain('policy-never');
   });
 
-  it('仅超帽命中形：成员名位取定句「命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理」；多成员顿号连接', () => {
-    const capped = explainBash(`${'time '.repeat(9)}echo hi`, 'ask');
+  it('仅超帽命中形：成员名位取定句「命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理」（定句逐字）；定句自带破折号——其后以分号接尾注（乙 S5：不双破折号连排）；多成员顿号连接', () => {
+    const cappedCommand = `${'time '.repeat(9)}echo hi`;
+    const capped = explainBash(cappedCommand, 'ask');
     expect(linesOf(capped)[0]).toBe(
-      'exec 级别（命令「time time time time time time time time time echo hi」）：照问照审（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理——落表允许条目与粘性不免问）',
+      'exec 级别（命令「time time time time time time time time time echo hi」）：照问照审（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；落表允许条目与粘性不免问）',
+    );
+    // 三档文案同律：on-request 判据四形 / never 命中行——定句后皆分号
+    expect(linesOf(explainBash(cappedCommand, 'on-request'))[1]).toBe(
+      '（当前审批档 on-request：照问照审（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；on-request 下不免问））',
+    );
+    expect(linesOf(explainBash(cappedCommand, 'never'))[0]).toBe(
+      'exec 级别（命令「time time time time time time time time time echo hi」）：直接拒绝（命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理；当前审批策略下不问）',
     );
     const multi = explainBash('dd if=/dev/zero of=/dev/sda', 'ask');
     expect(linesOf(multi)[0]).toContain('已知危险命令：磁盘镜像写、写设备文件');

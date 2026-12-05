@@ -311,8 +311,11 @@ function renderPolicyVerdict(
       return '直接拒（policy-never——不发起问询）';
     case 'outside-confinement-surface':
       return '照问照审（回落审批——不在沙箱围禁面，on-request 档下与 ask 档同形）';
-    case 'dangerous-command':
-      return `照问照审（${dangerousCommandAskFields(dangerous!).reason}——on-request 下不免问）`;
+    case 'dangerous-command': {
+      // 仅超帽形（无成员）的定句自带破折号——其后以分号接尾注（码面冷读乙 S5：不双破折号连排）
+      const reason = dangerousCommandAskFields(dangerous!);
+      return `照问照审（${reason.reason}${reason.dangerousCommand === undefined ? '；' : '——'}on-request 下不免问）`;
+    }
     default:
       return '照问照审（回落审批）';
   }
@@ -413,13 +416,15 @@ function renderExplain(
     const dangerous = recognizeDangerousCommand(sub.pattern);
     if (dangerous !== undefined) {
       const reason = dangerousCommandAskFields(dangerous).reason; // 「已知危险命令：<成员名>」/ 仅超帽定句
+      // 尾注连接符：成员形用破折号；仅超帽形的定句自带破折号——改用分号（码面冷读乙 S5：不双破折号连排）
+      const joiner = dangerous.members.length === 0 ? '；' : '——';
       if (policy === 'never') {
         // S-a：never 档的命中行文案——(6) 入口即拒，不呈「照问照审」
-        lines.push(`${execHead}直接拒绝（${reason}——当前审批策略下不问）`);
+        lines.push(`${execHead}直接拒绝（${reason}${joiner}当前审批策略下不问）`);
         return { ok: true, text: lines.join('\n') };
       }
       // (3″) 命中行；其后 allow 命中行不出（该条目对本命令不免问——S-a）
-      lines.push(`${execHead}照问照审（${reason}——落表允许条目与粘性不免问）`);
+      lines.push(`${execHead}照问照审（${reason}${joiner}落表允许条目与粘性不免问）`);
       // 档位分支（判据四形 / ask 档沿旧）
       lines.push(
         `  （当前审批档 ${policy}：${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走', dangerous)}）`,

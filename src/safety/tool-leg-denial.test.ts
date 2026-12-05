@@ -14,8 +14,8 @@ import { findGitRedirectViolations, isGitPushAttempt } from './git-guard.js';
 import {
   adjudicateToolLegDenial,
   gitPushDeniedMessage,
+  hasConcretePushHit,
   gitRedirectDeniedMessage,
-  isLegDepthCapped,
   nestedTooDeepDeniedMessage,
   toolLegDenialText,
 } from './tool-leg-denial.js';
@@ -130,10 +130,8 @@ describe('腿三超帽形——fail-closed 截获、拒因文案单列（不冒�
   it('深度帽 8：恰 8 层不截获、第 9 层超帽截获且 depthCapped 旗真', () => {
     const eight = `${'! '.repeat(8)}echo hi`;
     const nine = `${'! '.repeat(9)}echo hi`;
-    expect(isLegDepthCapped(eight)).toBe(false);
     expect(adjudicateToolLegDenial(eight, cwd)).toBeUndefined();
     expect(isGitPushAttempt(nine)).toBe(true); // 词法层：超帽即截获
-    expect(isLegDepthCapped(nine)).toBe(true);
     const denial = adjudicateToolLegDenial(nine, cwd);
     expect(denial?.code).toBe('EXEC_GIT_PUSH_DENIED');
     expect(denial?.depthCapped).toBe(true);
@@ -150,5 +148,66 @@ describe('腿三超帽形——fail-closed 截获、拒因文案单列（不冒�
   it('真 git push 形不受超帽分档影响（文案 = 腿三报文、depthCapped 假）', () => {
     const denial = adjudicateToolLegDenial('git push origin main', cwd);
     expect(denial).toEqual({ code: 'EXEC_GIT_PUSH_DENIED', message: gitPushDeniedMessage(), depthCapped: false });
+  });
+});
+
+/* ---------------- 腿三拒因文案判序（码面冷读甲 N1 / 乙 S10 清偿——命中码先于超帽句） ---------------- */
+
+describe('腿三拒因文案判序：命令同时含具体截获与超帽段时先报命中码（更具体），仅超帽才报超帽句', () => {
+  const cwd = join(tmpdir(), 'berry-tool-leg-cwd');
+  /** 9 层花括号包裹（层间带空格——`{ { … } }`） */
+  const nine = (inner: string): string => `${'{ '.repeat(9)}${inner}${' }'.repeat(9)}`;
+
+  it('【清偿——修前红】git push; { {×9 echo hi } }：含真 push → 腿三报文、depthCapped 假（修前：任一段超帽即报超帽句——文案误归）', () => {
+    expect(adjudicateToolLegDenial(`git push; ${nine('echo hi')}`, cwd)).toEqual({
+      code: 'EXEC_GIT_PUSH_DENIED',
+      message: gitPushDeniedMessage(),
+      depthCapped: false,
+    });
+    // 超帽段在前亦同
+    expect(adjudicateToolLegDenial(`${nine('echo hi')}; git push`, cwd)?.message).toBe(gitPushDeniedMessage());
+    // 全局旗变形 / env 前缀形的具体 push 同报腿三报文
+    expect(adjudicateToolLegDenial(`GIT_DIR=.git git -C sub push; ${nine('echo hi')}`, cwd)?.message).toBe(
+      gitPushDeniedMessage(),
+    );
+  });
+
+  it('仅超帽（无任何具体 push 单元）→ 超帽句、depthCapped 真（裁定注 B 维持）', () => {
+    expect(adjudicateToolLegDenial(nine('echo hi'), cwd)).toEqual({
+      code: 'EXEC_GIT_PUSH_DENIED',
+      message: nestedTooDeepDeniedMessage(),
+      depthCapped: true,
+    });
+    expect(adjudicateToolLegDenial(`${'! '.repeat(9)}echo hi`, cwd)?.message).toBe(nestedTooDeepDeniedMessage());
+    // 9 层花括号内的 git push：规范化在第 9 层超帽、未达命令词——静态不可判，报超帽句（不冒称）
+    expect(adjudicateToolLegDenial(nine('git push'), cwd)?.depthCapped).toBe(true);
+  });
+
+  it('腿一命中与超帽并存 → 先报腿一码（腿一先于腿三——既有序不变）', () => {
+    const denial = adjudicateToolLegDenial(`echo x > .git/config; ${nine('echo hi')}`, cwd);
+    expect(denial?.code).toBe('EXEC_GIT_REDIRECT_DENIED');
+    expect(denial?.message).toContain('.git/config');
+  });
+
+  it('引号载荷内的 push 与超帽段并存（trap 载荷）→ 载荷内具体单元命中即报腿三报文', () => {
+    expect(adjudicateToolLegDenial(`trap 'git push; ${nine('echo hi')}' EXIT`, cwd)?.message).toBe(
+      gitPushDeniedMessage(),
+    );
+    // 对照：载荷内只有良性单元 + 超帽段（整段带超帽旗但无 push）→ 仍报超帽句
+    //（判据按**单元**而非整段——整段带超帽旗不得冒称 push：变异「以段文本代单元文本判」在此可观测）
+    expect(adjudicateToolLegDenial(`trap 'echo hi; ${nine('echo hi')}' EXIT`, cwd)).toEqual({
+      code: 'EXEC_GIT_PUSH_DENIED',
+      message: nestedTooDeepDeniedMessage(),
+      depthCapped: true,
+    });
+  });
+
+  it('hasConcretePushHit：任一非超帽命令单元为 push 截获形即真；仅超帽 / 无 push 为假', () => {
+    expect(hasConcretePushHit('git push')).toBe(true);
+    expect(hasConcretePushHit('git status && git -C sub push')).toBe(true);
+    expect(hasConcretePushHit(`git status; ${nine('echo hi')}`)).toBe(false);
+    expect(hasConcretePushHit(nine('echo hi'))).toBe(false);
+    expect(hasConcretePushHit('echo hi')).toBe(false);
+    expect(hasConcretePushHit('')).toBe(false);
   });
 });

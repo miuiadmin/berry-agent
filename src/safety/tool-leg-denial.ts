@@ -73,17 +73,22 @@ export function nestedTooDeepDeniedMessage(): string {
 /**
  * 腿一 / 腿三剖面的前缀规范化选项（与 isGitPushAttempt 内部剖面同形：只剥控制流前缀
  * 词 / trap 载荷 / 函数定义头 / env 赋值词，不剥包装词与嵌套 shell——04 §9 L350 主控
- * 补充注 (q)）。本件只用它读**超帽旗**，判定本体仍由 isGitPushAttempt 给出。
+ * 补充注 (q)）。本件只用它取**帽内命令单元**（超帽段在规范化第 9 层即止、不产出可判单元——
+ * 「仅超帽截获」由此可辨），判定本体仍由 isGitPushAttempt 给出。
  */
 const LEG_NORMALIZE_PROFILE = { wrappers: false } as const;
 
 /**
- * 腿三剖面是否超帽：命令的任一段文本经腿一 / 腿三剖面的前缀规范化后深度超上限。
- * 只在 isGitPushAttempt 已判截获时调用（为拒因文案分档取旗——不独立构成命中）。
+ * 腿三是否含**具体**截获：任一命令单元（前缀剥除后、深度帽内可达的命令位——含 trap 引号
+ * 载荷内的单元）自身即 git push 截获形（真 push 主形 / 全局旗变形 / env 前缀形 / 残渣判）。
+ * 与「仅超帽截获」对举——超帽段在规范化第 9 层即止、不产出可判单元，故这里的单元全部
+ * 在帽内、其文本再判不会被自身的超帽旗误置真。只在 isGitPushAttempt 已判截获时调用。
  */
-export function isLegDepthCapped(command: string): boolean {
+export function hasConcretePushHit(command: string): boolean {
   for (const segment of segmentScan(command).segments) {
-    if (normalizeSegmentText(segment.text, LEG_NORMALIZE_PROFILE).depthCapped) return true;
+    for (const unit of normalizeSegmentText(segment.text, LEG_NORMALIZE_PROFILE).units) {
+      if (isGitPushAttempt(unit.text)) return true;
+    }
   }
   return false;
 }
@@ -91,6 +96,10 @@ export function isLegDepthCapped(command: string): boolean {
 /**
  * 工具腿必拒不问判定（守门 (3′) 与工具腿同源复判的唯一入口）：先腿一（.git 重定向
  * 目标扫描）后腿三（git push 外推截获）——与工具腿修前的两步序一致，首个命中即结论。
+ * 腿三拒因文案判序（码面冷读甲 N1 清偿——2026-12-05）：**命中码先于超帽句**——命令同时含
+ * 具体截获与超帽段（`git push; { {×9 echo hi } }`）时报腿三报文（更具体、不误归）；仅当
+ * 截获全部来自前缀嵌套超帽（无任何具体 push 单元）才报超帽句（04 L350 行尾主控裁定注 B
+ * 「不冒称 git push」的辖域自此限读为仅超帽形）。
  * @param command bash 命令原文
  * @param cwd 词法解析锚（守门位 = 工具实参 `cwd` ?? 工作区根；工具腿 = 同一入参）
  */
@@ -100,12 +109,12 @@ export function adjudicateToolLegDenial(command: string, cwd: string): ToolLegDe
     return { code: 'EXEC_GIT_REDIRECT_DENIED', message: gitRedirectDeniedMessage(violations), depthCapped: false };
   }
   if (isGitPushAttempt(command)) {
-    // 超帽形（fail-closed 截获）：文案单列——不冒称 git push
-    const depthCapped = isLegDepthCapped(command);
+    // 文案分档：具体 push 命中 → 腿三报文；仅超帽（fail-closed 截获）→ 超帽句（不冒称 git push）
+    const concrete = hasConcretePushHit(command);
     return {
       code: 'EXEC_GIT_PUSH_DENIED',
-      message: depthCapped ? nestedTooDeepDeniedMessage() : gitPushDeniedMessage(),
-      depthCapped,
+      message: concrete ? gitPushDeniedMessage() : nestedTooDeepDeniedMessage(),
+      depthCapped: !concrete,
     };
   }
   return undefined;
