@@ -99,7 +99,7 @@
       "since": "1.0",
       "desc": "审批 ask 呈现载荷（07 §4.3——通道侧形）：channels 与 safety 边表互无边（02 §4.1），safety 侧 ApprovalRequest 经装配根映射注入本形；`suggestedEntry` = 「始终允许」草案条目（04 §9 ③ 策略表 allow 条目回写目标；无草案 = always 选项语义上不呈现、防御收口视同 approve）",
       "kind": "interface",
-      "sig": "db0d0c6baa87b8c6"
+      "sig": "eeacaaea894cc790"
     },
     {
       "symbol": "ApprovalDecideAnswer",
@@ -253,6 +253,33 @@
       "desc": "自定义角色消息（content 载荷形状由角色定义自裁——toLlm 映射的输入）",
       "kind": "interface",
       "sig": "06dea5b0a8b35e29"
+    },
+    {
+      "symbol": "DANGEROUS_COMMAND_MEMBERS",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "危险命令识别 v1 闭集的机面成员标识（十员 D1–D10——04 §9 L350 本日批注 ② 危险命令识别 v1 闭集 + 主控裁定注〔D1 扩认递归删除 / D3 扩认全 7 模式字面 / 新增 D10〕；成员取舍定形「成员总表自此十员」）",
+      "kind": "const",
+      "sig": "8bb2e2e4660580be"
+    },
+    {
+      "symbol": "DANGEROUS_COMMAND_MEMBER_NAMES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "成员人面词映射表",
+      "kind": "const",
+      "sig": "8646aeb8a5df0ee3"
+    },
+    {
+      "symbol": "DangerousCommandMember",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "危险命令成员机面标识（D1–D10 十员闭集）",
+      "kind": "type",
+      "sig": "911b6c4865fe41c6"
     },
     {
       "symbol": "DeliverChannel",

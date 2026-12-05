@@ -27,3 +27,6 @@ export * from './danger.js';
 // 自 exec 件 git-guard 下沉；exec 件与守门 (3′) 序位同自此公开面回引）
 export * from './shell-lexicon.js';
 export * from './git-guard.js';
+// 危险命令识别 v1 闭集（04 §9 L350 本日批注 ②——守门 (5′) 判据四 / (3″) 的纯函数判；
+// 成员词汇与人面词映射自 contracts 取表）
+export * from './dangerous-command.js';

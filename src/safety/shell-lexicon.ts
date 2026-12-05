@@ -748,6 +748,18 @@ export interface NormalizeOptions {
   readonly wrappers: boolean;
 }
 
+/**
+ * 命令帧（一次段切分所对的命令文本——顶层命令串一帧，嵌套 shell / trap 的每个引号
+ * 载荷各成一帧）。帧对象身份即帧标识：同帧单元才构成「相邻两段」（D7）；帧文本是
+ * 整串判（fork 炸弹字面 / 重定向目标扫描）的作用域。
+ */
+export interface CommandFrame {
+  /** 帧序号（顶层 = 0；嵌套载荷按遇序递增） */
+  readonly id: number;
+  /** 帧的命令文本全貌（顶层 = 命令串；嵌套 = 载荷文本） */
+  readonly text: string;
+}
+
 /** 命令单元（前缀剥除后的一个可判命令位） */
 export interface CommandUnit {
   /** 单元词位的位置基准文本（嵌套载荷的单元以载荷文本为基准） */
@@ -756,6 +768,8 @@ export interface CommandUnit {
   readonly lexemes: readonly Lexeme[];
   /** 开出本单元所在段的段界算子（首段 undefined；嵌套载荷内的单元以载荷内段界计） */
   readonly leadingOperator: SegmentOperator | undefined;
+  /** 所属命令帧（同帧单元相邻判；帧文本是整串判的作用域） */
+  readonly frame: CommandFrame;
 }
 
 /** 前缀规范化产物 */
@@ -766,11 +780,20 @@ export interface NormalizedCommand {
   readonly depthCapped: boolean;
 }
 
-/** 规范化过程中的可变累计态（units 累加器 + 超帽旗） */
+/** 规范化过程中的可变累计态（units 累加器 + 超帽旗 + 帧序号发生器） */
 interface NormalizeState {
   readonly options: NormalizeOptions;
   readonly units: CommandUnit[];
   capped: boolean;
+  nextFrameId: number;
+}
+
+/** walk 的输入（一段或其余文本 + 所属帧 + 先行段界算子 + 已剥深度） */
+interface WalkInput {
+  readonly text: string;
+  readonly operator: SegmentOperator | undefined;
+  readonly frame: CommandFrame;
+  readonly depth: number;
 }
 
 /**
@@ -825,24 +848,20 @@ function nestedShellPayload(body: string, lex: readonly Lexeme[], from: number):
  * 未引号的首参是单词载荷（`trap reboot EXIT`——动作即命令词 `reboot`），余词按命令
  * 单元续判；无首参（`trap -l`）无事。
  */
-function walkTrap(
-  body: string,
-  lex: readonly Lexeme[],
-  from: number,
-  operator: SegmentOperator | undefined,
-  depth: number,
-  state: NormalizeState,
-): void {
+function walkTrap(body: string, lex: readonly Lexeme[], from: number, input: WalkInput, state: NormalizeState): void {
   let k = from + 1;
   while (k < lex.length && lex[k]!.word.startsWith('-')) k++;
   const action = lex[k];
   if (action === undefined) return;
   if (action.quote !== 'none') {
-    normalizeInto(action.word, depth + 1, state);
+    normalizeInto(action.word, input.depth + 1, state);
     return;
   }
-  walk(body.slice(action.start), operator, depth + 1, state);
+  walk({ ...input, text: body.slice(action.start), depth: input.depth + 1 }, state);
 }
+
+/** 再剥一层：同帧同算子、深度 +1（前缀词 / 定义头 / 包装词剥除后的余文本） */
+const deeper = (input: WalkInput, text: string): WalkInput => ({ ...input, text, depth: input.depth + 1 });
 
 /**
  * 段内前缀剥除（对一段的文本递归剥前缀词，直至命令词；产出至多一个单元——嵌套
@@ -850,16 +869,17 @@ function walkTrap(
  * （每层都剥）→ 控制流前缀词 / trap →（wrappers 剖面）包装词 / 嵌套 shell。每剥一层
  * 计一深，超 MAX_PREFIX_DEPTH 置超帽旗（fail-closed）。
  */
-function walk(text: string, operator: SegmentOperator | undefined, depth: number, state: NormalizeState): void {
-  if (depth > MAX_PREFIX_DEPTH) {
+function walk(input: WalkInput, state: NormalizeState): void {
+  if (input.depth > MAX_PREFIX_DEPTH) {
     state.capped = true; // 超帽即命中——调用方按命中处理
     return;
   }
-  const body = text.replace(/^[ \t]+/, '');
+  const { operator, frame } = input;
+  const body = input.text.replace(/^[ \t]+/, '');
   if (body === '') return;
   const headerEnd = matchFunctionHeader(body);
   if (headerEnd !== undefined) {
-    walk(body.slice(headerEnd), operator, depth + 1, state); // 定义头之后 = 函数体
+    walk(deeper(input, body.slice(headerEnd)), state); // 定义头之后 = 函数体
     return;
   }
   const lex = tokenizeLexemesAt(body);
@@ -868,28 +888,28 @@ function walk(text: string, operator: SegmentOperator | undefined, depth: number
   const head = lex[i];
   if (head === undefined) return; // 空段 / 纯赋值段
   if (CONTROL_FLOW_PREFIX_WORDS.has(head.word)) {
-    walk(body.slice(head.end), operator, depth + 1, state);
+    walk(deeper(input, body.slice(head.end)), state);
     return;
   }
   if (head.word === 'trap') {
-    walkTrap(body, lex, i, operator, depth, state);
+    walkTrap(body, lex, i, input, state);
     return;
   }
   if (state.options.wrappers) {
     const base = basenameOf(head.word); // 包装词 / 嵌套 shell 词按 basename 判（`/usr/bin/time` / `/bin/bash` 同形）
     if (WRAPPER_WORDS.has(base)) {
-      walk(textAfterWrapperFlags(base, lex, i + 1, body), operator, depth + 1, state);
+      walk(deeper(input, textAfterWrapperFlags(base, lex, i + 1, body)), state);
       return;
     }
     if (NESTED_SHELL_WORDS.has(base)) {
       const payload = nestedShellPayload(body, lex, i);
       if (payload !== undefined) {
-        normalizeInto(payload, depth + 1, state); // 载荷自成命令文本——每遇一次剥一层
+        normalizeInto(payload, input.depth + 1, state); // 载荷自成命令文本（新帧）——每遇一次剥一层
         return;
       }
     }
   }
-  state.units.push({ text: body, lexemes: lex.slice(i), leadingOperator: operator });
+  state.units.push({ text: body, lexemes: lex.slice(i), leadingOperator: operator, frame });
 }
 
 /** 命令词 basename（`/` 与 `\` 分隔取末段——与腿三 / 腿二的词干判同律） */
@@ -897,14 +917,15 @@ export function basenameOf(word: string): string {
   return word.split(/[\\/]/).pop() ?? word;
 }
 
-/** 命令文本 → 段 → 逐段前缀剥除（嵌套载荷递归入口；深度 depth = 当前已剥层数） */
+/** 命令文本 → 新帧 → 段 → 逐段前缀剥除（嵌套载荷递归入口；深度 depth = 当前已剥层数） */
 function normalizeInto(command: string, depth: number, state: NormalizeState): void {
   if (depth > MAX_PREFIX_DEPTH) {
     state.capped = true;
     return;
   }
+  const frame: CommandFrame = { id: state.nextFrameId++, text: command };
   for (const segment of segmentScan(command).segments) {
-    walk(segment.text, segment.operator, depth, state);
+    walk({ text: segment.text, operator: segment.operator, frame, depth }, state);
   }
 }
 
@@ -913,8 +934,8 @@ function normalizeInto(command: string, depth: number, state: NormalizeState): v
  * 自己的段界循环，`)` 不是其段界，函数定义头的括号对在段文本内完整）。
  */
 export function normalizeSegmentText(text: string, options: NormalizeOptions): NormalizedCommand {
-  const state: NormalizeState = { options, units: [], capped: false };
-  walk(text, undefined, 0, state);
+  const state: NormalizeState = { options, units: [], capped: false, nextFrameId: 1 };
+  walk({ text, operator: undefined, frame: { id: 0, text }, depth: 0 }, state);
   return { units: state.units, depthCapped: state.capped };
 }
 
@@ -931,7 +952,7 @@ export function normalizeSegmentText(text: string, options: NormalizeOptions): N
  * 不入（未加引号 `(` 不是段界，`$(…` 与前文同段）。
  */
 export function normalizeCommand(command: string, options: NormalizeOptions): NormalizedCommand {
-  const state: NormalizeState = { options, units: [], capped: false };
+  const state: NormalizeState = { options, units: [], capped: false, nextFrameId: 0 };
   normalizeInto(command, 0, state);
   return { units: state.units, depthCapped: state.capped };
 }
