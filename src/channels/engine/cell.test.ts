@@ -151,7 +151,7 @@ describe('覆写摘痕（多码点 / 宽字素防新旧混叠）', () => {
     expect(grid.getCell(0, 2)).toBeNull();
   });
 
-  it('新宽字覆写旧宽字：旧右续格不残留（摘痕区间含右邻溢出格）', () => {
+  it('新宽字覆写旧宽字：旧右续格不残留（续格经首格顺摘——摘痕区间半开）', () => {
     const grid = new CellGrid(10, 2);
     grid.writeText(0, 0, '中x'); // 中占 [0,1] x 在 2
     grid.setCell(0, 1, '文'); // 覆在旧续格位——摘旧「中」再写「文」占 [1,2]
@@ -159,6 +159,48 @@ describe('覆写摘痕（多码点 / 宽字素防新旧混叠）', () => {
     expect(grid.getCell(0, 1)?.grapheme).toBe('文');
     expect(grid.getCell(0, 2)?.width).toBe(0); // 「文」的续格（旧 x 位被占）
     expect(grid.getCell(0, 3)).toBeNull();
+  });
+
+  // —— 上界半开区间律（批 C 码面冷读首轮清偿：乙 F2——基线既有缺陷、批 C 新向导字段带进新面）
+  // 修前循环上界 `i <= col + span` 含端点：[col, col+span) 之外的右邻格若是紧随其后的宽字素
+  // 首格即被多摘。端点确无必要：与覆写区间相交的既有宽字素，首格必在 [col−1, col+span−1]
+  // ——首格在区间内由「首格顺摘续格」处理（含首格在末格、续格恰落端点的形），首格在 col−1
+  // 时其续格在区间内由「续格回溯首格」处理；首格恰在端点 col+span 的宽字素整体在区间外。
+  it('宽字覆写：被覆字素之后紧邻的宽字素不被摘（修前红：右邻首格被多摘）', () => {
+    const grid = new CellGrid(10, 2);
+    grid.writeText(0, 0, '甲乙丙'); // 甲 [0,1] 乙 [2,3] 丙 [4,5]
+    grid.setCell(0, 0, '文'); // 覆 [0,2)——乙 [2,3] 整体在区间外
+    expect(grid.getCell(0, 0)?.grapheme).toBe('文');
+    expect(grid.getCell(0, 1)?.width).toBe(0); // 文的续格
+    expect(grid.getCell(0, 2)?.grapheme).toBe('乙'); // 修前红锚：被多摘成 null
+    expect(grid.getCell(0, 2)?.width).toBe(2);
+    expect(grid.getCell(0, 3)?.width).toBe(0);
+    expect(grid.getCell(0, 4)?.grapheme).toBe('丙');
+  });
+
+  it('窄字覆写：被覆字素之后紧邻的宽字素不被摘（修前红：右邻首格被多摘）', () => {
+    const grid = new CellGrid(10, 2);
+    grid.writeText(0, 0, 'ab中'); // a b 中[2,3]
+    grid.setCell(0, 1, 'B'); // 覆 [1,2)——中 [2,3] 整体在区间外
+    expect(grid.getCell(0, 0)?.grapheme).toBe('a');
+    expect(grid.getCell(0, 1)?.grapheme).toBe('B');
+    expect(grid.getCell(0, 2)?.grapheme).toBe('中'); // 修前红锚
+    expect(grid.getCell(0, 2)?.width).toBe(2);
+    expect(grid.getCell(0, 3)?.width).toBe(0);
+  });
+
+  it('对照两形（上界改半开后维持）：首格在覆写区间末格、续格恰落端点 → 续格仍被顺摘；续格在区间首位 → 回溯摘首格', () => {
+    const tail = new CellGrid(10, 2);
+    tail.writeText(0, 0, 'ab中'); // 中 [2,3]
+    tail.setCell(0, 2, 'X'); // 覆 [2,3)——首格在区间内、续格 3 在端点
+    expect(tail.getCell(0, 2)?.grapheme).toBe('X');
+    expect(tail.getCell(0, 3)).toBeNull(); // 顺摘续格（端点格经首格处理，无需访问端点）
+    const lead = new CellGrid(10, 2);
+    lead.writeText(0, 0, '中x'); // 中 [0,1] x 在 2
+    lead.setCell(0, 1, 'B'); // 覆 [1,2)——落在旧续格位
+    expect(lead.getCell(0, 0)).toBeNull(); // 回溯摘首格
+    expect(lead.getCell(0, 1)?.grapheme).toBe('B');
+    expect(lead.getCell(0, 2)?.grapheme).toBe('x'); // 端点之外的邻格不动
   });
 });
 
