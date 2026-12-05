@@ -796,8 +796,10 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
   const foldText = (role: 'user' | 'assistant', n: number): string => `[旧消息折叠占位：${role}，原 ${n} 字符]`;
   /** 级④(ii) 替换后消息的键集（恰三键——排序形） */
   const COLLAPSED_KEYS = ['content', 'seq', 'type'];
+  // 判据 = 键集恰三键 ∧ 文本为占位说明形（纯键集判据会把不带 source 的普通 user 投影误判为「已折叠」——码面冷读甲路说明级 S-C）
   const isCollapsed = (m: unknown): boolean =>
-    JSON.stringify(Object.keys(m as object).sort()) === JSON.stringify(COLLAPSED_KEYS);
+    JSON.stringify(Object.keys(m as object).sort()) === JSON.stringify(COLLAPSED_KEYS) &&
+    /^\[旧消息折叠占位：(user|assistant)，原 \d+ 字符\]$/.test(textOf(m as ProjectedMessage));
   /** 消息文本拼接（user string 形 / 块数组 text 块；toolResult 无 content 位——返空串）——占位与 prompt 断言取标记用 */
   const textOf = (m: ProjectedMessage): string => {
     if (m.type === 'toolResult') return '';
@@ -1321,6 +1323,76 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
       expect(order.indexOf(seen[i]!), `${seen[i - 1]} → ${seen[i]}`).toBe(order.indexOf(seen[i - 1]!) + 1);
     }
     expect(seen).toEqual(order);
+  });
+
+  it('级④(i) 两字段各自独立剥离——单字段在场形（码面冷读甲路须修 R1）：仅 arguments（工具不给 details——生产主流形）/ 仅 meta（孤结果）/ 两字段同在场，经真 SessionLog 落账', () => {
+    const ARG = JSON.stringify({ path: '/tmp/only-args.txt', content: 'a'.repeat(40_000) });
+    const META = { path: '/tmp/orphan.txt', bytes: 40_000, note: 'm'.repeat(40_000) };
+    const log = makeLog('s-single-field');
+    // 轮 1：tool/call（大入参）+ tool/result 不携 meta → toolResult「仅 arguments」
+    log.append('turn/start', {});
+    log.append('user/message', { content: '只带入参的一次调用', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '好的' }] });
+    log.append('tool/call', { toolCallId: 'tc-args', name: 'write_file', arguments: ARG });
+    log.append('tool/result', { toolCallId: 'tc-args', content: '写入完成' });
+    log.append('turn/end', { reason: 'completed' });
+    // 轮 2：同上但 tool/result 携 meta → 两字段同在场
+    log.append('turn/start', {});
+    log.append('user/message', { content: '入参与审计位都在的一次调用', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '好的' }] });
+    log.append('tool/call', { toolCallId: 'tc-both', name: 'write_file', arguments: ARG });
+    log.append('tool/result', { toolCallId: 'tc-both', content: '写入完成', meta: { path: '/tmp/both.txt' } });
+    log.append('turn/end', { reason: 'completed' });
+    // 轮 3：孤 tool/result（无对应 tool/call、携大 meta）→ toolResult「仅 meta」
+    log.append('turn/start', {});
+    log.append('user/message', { content: '只有结果的孤条', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '好的' }] });
+    log.append('tool/result', { toolCallId: 'tc-orphan', content: '孤儿结果', meta: META });
+    log.append('turn/end', { reason: 'completed' });
+    const before = log.projection();
+    const shapesOf = (messages: readonly unknown[]): boolean[][] =>
+      messages
+        .filter((m): m is ToolResultMessage => (m as ProjectedMessage).type === 'toolResult')
+        .map((m) => [m.arguments !== undefined, m.meta !== undefined]);
+    // 夹具自证：三形恰为「仅 arguments / 两字段同在场 / 仅 meta」（本锁对「早退只看单字段」两条变异皆有区分力）
+    expect(shapesOf(before)).toEqual([
+      [true, false],
+      [true, true],
+      [false, true],
+    ]);
+    // 锁 1（溢出路耗尽形）：三形的两个字段值皆不在场、骨架六键、output = 级③占位；素材不含入参 / meta 正文
+    const exhausted = prepareTranscript(before, 10, { reason: 'overflow' });
+    expect(exhausted.stage).toBe('exhausted');
+    for (const got of exhausted.messages) {
+      if (got.type !== 'toolResult') continue;
+      expect(got.arguments).toBeUndefined();
+      expect(got.meta).toBeUndefined();
+      expect(Object.keys(got).sort()).toEqual(['isError', 'output', 'seq', 'toolCallId', 'toolName', 'type']);
+    }
+    const serialized = JSON.stringify(exhausted.messages);
+    expect(serialized).not.toContain('a'.repeat(1_000));
+    expect(serialized).not.toContain('m'.repeat(1_000));
+    // 三条 toolResult 的 output 皆为级③占位（孤结果的 toolName 为空串——占位词不带工具名）
+    expect(serialized.match(/工具结果折叠占位：/g)).toHaveLength(3);
+    // 锁 2（(i)-单独达标带内）：预算 = 仅施 (i) 后的量 → results-stripped、量 = 测试侧模型、零折叠
+    const threeLevel = threeLevelOf(before);
+    const t3 = materialTokensOf(threeLevel);
+    const tStrip = materialTokensOf(strippedOf(threeLevel));
+    expect(t3).toBeGreaterThan(tStrip);
+    const stripped = prepareTranscript(before, tStrip, { reason: 'overflow' });
+    expect(stripped.stage).toBe('results-stripped');
+    expect(materialTokensOf(stripped.messages)).toBe(tStrip);
+    expect(stripped.messages.filter((m) => isCollapsed(m))).toHaveLength(0);
+    // 对照（级④不属两路）：阈值路 / 手动路同素材仍各带原字段
+    for (const reason of ['threshold', 'manual'] as const) {
+      const r = prepareTranscript(before, 10, { reason });
+      expect(r.stage).toBe('exhausted');
+      expect(shapesOf(r.messages)).toEqual([
+        [true, false],
+        [true, true],
+        [false, true],
+      ]);
+    }
   });
 });
 

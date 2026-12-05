@@ -1684,7 +1684,7 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     // 文案（诊断道——warn 行自足）：reason= 字段紧随 stage=、值域取 compaction/start{reason} 英文值；「按序」列四级；级④只属溢出兜底路
     expect(degraded).toMatch(/\[COMPACTION_MATERIAL_DEGRADED\] s-fallback: stage=exhausted reason=threshold（/);
     for (const word of [
-      '按序',
+      '按序四级',
       '工具结果截断保头',
       '长文本消息截断保头',
       '旧结果折叠',
