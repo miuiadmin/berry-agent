@@ -53,7 +53,7 @@ import {
   validateAdjustedRange,
 } from './policy.js';
 import { ccrDirectoryOf, ccrHashOf, withCcrSection } from './ccr.js';
-import { materialBudgetAliasWarnLine, resolveMaterialBudgetOverride } from './slots.js';
+import { materialBudgetAliasWarnLine, mergeDefinedConfig, resolveMaterialBudgetOverride } from './slots.js';
 
 /** per-session 防抖状态（内存态——重启清零即丢冷却锚，无正确性损失） */
 interface SessionCompactionState {
@@ -267,7 +267,8 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   if (options.getConfig === undefined && budgetResolution.aliasValue !== undefined) {
     warn(materialBudgetAliasWarnLine('宿主装配覆盖 config ', budgetResolution.aliasValue));
   }
-  const defaultConfig: CompactionConfig = { ...DEFAULT_COMPACTION_CONFIG, ...budgetResolution.override };
+  // 合并略过显式 undefined 值的键（mergeDefinedConfig——Partial 语义；与席位容器 getConfig 同调）
+  const defaultConfig: CompactionConfig = mergeDefinedConfig(DEFAULT_COMPACTION_CONFIG, budgetResolution.override);
   const getConfig = options.getConfig ?? (() => defaultConfig);
 
   /** per-session 防抖分账（插入序即逐出序——Map 迭代序保真） */

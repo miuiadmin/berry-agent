@@ -1422,6 +1422,44 @@ describe('行为纪律三条（05 §2.1 吸收批——产物收益防线 + 素�
     expect(rig.calls[0]!.prompt).not.toContain('问'.repeat(4_001)); // 尾部已截——修前红锚（全量透传）
   });
 
+  it('素材侧 image-ref 降级先于折算与降级（调用位锁——码面冷读甲路 S6）：遮蔽区间内的图片引用块在 prompt 里是「[图片]」占位、不携引用串', async () => {
+    const log = new SessionLog({ sessionId: 's-image-ref' });
+    for (let i = 1; i <= 6; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', {
+        // turn2 落在遮蔽区间（首 6 条投影消息）——携一个图片引用块
+        content:
+          i === 2
+            ? [
+                { type: 'text', text: '看图' },
+                { type: 'image-ref', ref: `sha256:${'b'.repeat(64)}`, mimeType: 'image/png', bytes: 12 },
+              ]
+            : `任务指令 ${i}`,
+        source: 'user',
+      });
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    const rig = makeRig(['图片摘要']);
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.calls[0]!.prompt).toContain('[图片]');
+    expect(rig.calls[0]!.prompt).not.toContain(`sha256:${'b'.repeat(64)}`); // 变异「runHost 跳过 degradeImageRefsForMaterial」→ 引用串在场即红
+  });
+
+  it('显式 undefined 值的配置键视同未设（Partial 语义）：装配覆盖 config 携 materialBudgetTokens: undefined → 缺省预算生效、预算内素材零降级（修前红：undefined 落席 → 预算位失值 → 素材恒判超预算、落 stage=exhausted 告警）', async () => {
+    const rig = makeRig(['缺省预算摘要'], {
+      config: { materialBudgetTokens: undefined } as unknown as NonNullable<CompactionServiceOptions['config']>,
+    });
+    const log = sixTurnLog();
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.warns.filter((line) => line.includes('COMPACTION_MATERIAL_DEGRADED'))).toEqual([]);
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+  });
+
   it('A2 宿主路：产物超预算两倍按通道失败拒收——end-failed（防「遮五千换一万二」负收益压缩落账）', async () => {
     // sixTurnLog 区间 ≈ 1k 字符 → maxChars = min 帽 2000 → 两倍线 4000；产物 5000 超线
     const rig = makeRig(['z'.repeat(5_000)]);

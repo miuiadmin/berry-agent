@@ -259,13 +259,24 @@ describe('素材预算字段：materialBudgetTokens 新字段 + materialBudgetCh
     expect(warns).toEqual([]);
   });
 
-  it('数值域：两键域外值（0 / 负数 / NaN / Infinity）拒 COMPACTION_CONFIG_INVALID 且不落席', () => {
+  it('数值域：两键域外值（0 / 负数 / NaN / Infinity / 非数）拒 COMPACTION_CONFIG_INVALID 且不落席', () => {
     const { slots, face } = makeRig();
-    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '64000' as unknown as number]) {
       expectCode(() => face.setConfig({ materialBudgetTokens: bad }), 'COMPACTION_CONFIG_INVALID');
       expectCode(() => face.setConfig({ materialBudgetChars: bad }), 'COMPACTION_CONFIG_INVALID');
     }
     expect(slots.getConfig()).toEqual(DEFAULT_COMPACTION_CONFIG);
+  });
+
+  it('显式 undefined 值的键视同未设（Partial 语义——可选字段的 undefined 不覆盖已落席值）：别名键与新键两形（修前红：别名键 `in` 在场；新键 undefined 落席 → 预算位失值）', () => {
+    const { slots, face, warns } = makeRig();
+    face.setConfig({ tailKeep: 3, materialBudgetChars: undefined });
+    expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, tailKeep: 3 });
+    expect('materialBudgetChars' in slots.getConfig()).toBe(false); // 键读法同真——生效面恒不带旧键
+    expect(warns).toEqual([]); // undefined 别名 = 未设，不触发迁移告警
+    face.setConfig({ tailKeep: 4, materialBudgetTokens: undefined });
+    expect(slots.getConfig()).toEqual({ ...DEFAULT_COMPACTION_CONFIG, tailKeep: 4 });
+    expect(slots.getConfig().materialBudgetTokens).toBe(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
   });
 
   it('基线携退役别名键（旧形装配残留）→ 摘除：生效面恒不带别名（基线必携 token 制字段——同设新胜在基线位的体现）', () => {
