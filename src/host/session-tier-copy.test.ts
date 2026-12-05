@@ -11,7 +11,13 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { MODE_SHORT, SANDBOX_MODE_DETAILS, SANDBOX_MODE_SHORT } from './session-tier-copy.js';
+import {
+  approvalPolicyReceipt,
+  MODE_SHORT,
+  SANDBOX_MODE_DETAILS,
+  SANDBOX_MODE_SHORT,
+  sandboxModeReceipt,
+} from './session-tier-copy.js';
 
 describe('短词两表全键值对直锁（MODE_SHORT 换词 / SANDBOX_MODE_SHORT 原词——值漂移即红）', () => {
   // 逐档一一对应：行1 模式词（换词表）与行2 沙箱原词（原词表）同档双锁
@@ -42,5 +48,27 @@ describe('沙箱档位行说明定句（07 L322 ⑥——workspace-write 行说�
   it('read-only 行与 danger 行钉死句不动', () => {
     expect(SANDBOX_MODE_DETAILS['read-only']).toBe('只读——写与执行全拒');
     expect(SANDBOX_MODE_DETAILS.danger).toBe('无沙箱——任何命令直跑宿主');
+  });
+});
+
+describe('审批策略回执与切档回执策略半边（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 本日批注 ③ 回执定句；session-tier-copy 单源）', () => {
+  it('approvalPolicyReceipt：条目选定与内联形会话半边同文「审批策略：{策略词}（即刻生效于后续工具调用）」', () => {
+    expect(approvalPolicyReceipt('on-request')).toBe('审批策略：on-request（即刻生效于后续工具调用）');
+    expect(approvalPolicyReceipt('never')).toBe('审批策略：never（即刻生效于后续工具调用）');
+    expect(approvalPolicyReceipt('ask')).toBe('审批策略：ask（即刻生效于后续工具调用）');
+  });
+
+  it('sandboxModeReceipt 增可选策略半边：进 danger 形「；审批策略：on-request（同时生效）」/ 离开恢复形「；审批策略恢复为 ask（同时生效）」', () => {
+    expect(sandboxModeReceipt('danger', { policy: 'on-request', restored: false })).toBe(
+      '沙箱模式：danger（即刻生效于后续工具调用）；审批策略：on-request（同时生效）',
+    );
+    expect(sandboxModeReceipt('workspace-write', { policy: 'ask', restored: true })).toBe(
+      '沙箱模式：workspace-write（即刻生效于后续工具调用）；审批策略恢复为 ask（同时生效）',
+    );
+  });
+
+  it('策略未变不出：不传策略半边 = 既有单轴回执逐字符零变（webui 桥 PUT 应答体同文锁不受扰）', () => {
+    expect(sandboxModeReceipt('read-only')).toBe('沙箱模式：read-only（即刻生效于后续工具调用）');
+    expect(sandboxModeReceipt('danger')).toBe('沙箱模式：danger（即刻生效于后续工具调用）');
   });
 });

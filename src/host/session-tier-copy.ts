@@ -14,6 +14,7 @@
  * 本件只持呈现面文案（detail 行）与回执模板，不复制词表。
  */
 import type { ThinkingLevel } from '../contracts/index.js';
+import type { ApprovalPolicySource } from '../conversation/index.js';
 import type { SandboxMode } from '../safety/index.js';
 
 /**
@@ -108,9 +109,57 @@ export function thinkingLevelReceipt(level: string): string {
  * 在飞 run 内下一工具调用起生效——收紧向提前生效无害，回执与生效粒度一致；
  * 07 §4.1 会话档位切换面批 A4 勘正注）。
  */
-export function sandboxModeReceipt(mode: string): string {
-  return `沙箱模式：${mode}（即刻生效于后续工具调用）`;
+/**
+ * 切档回执的可选策略半边（2026-12-05 YOLO 模式对与会话级审批策略规范先行批——
+ * 07 §4.1 L322 本日批注 ②「切档回执：sandboxModeReceipt 形扩策略半边」）：
+ * - 进 danger 的成对写入形：policy = 切后值、restored = false →
+ *   「；审批策略：on-request（同时生效）」；
+ * - 离开 danger 的恢复写入形（策略实际变化时）：policy = 恢复值、restored = true →
+ *   「；审批策略恢复为 ask（同时生效）」。
+ * 策略未变时调用位不传（律六「无变化不出」——两装配面同文单源）。
+ */
+export interface SandboxModeReceiptApproval {
+  /** 策略词（切后值 / 恢复值） */
+  readonly policy: string;
+  /** 是否恢复形（离开 danger 的恢复写入——「恢复为」措辞） */
+  readonly restored: boolean;
 }
+
+/**
+ * 沙箱档位切换回执拼装（单源——两装配面同文消费）：按档分拆语义 sandbox
+ * 半边 = 「即刻生效于后续工具调用」（执法闭包 per 工具调用现取 fold 现值，
+ * 在飞 run 内下一工具调用起生效——收紧向提前生效无害，回执与生效粒度一致；
+ * 07 §4.1 会话档位切换面批 A4 勘正注）。可选策略半边（SandboxModeReceiptApproval
+ * 在场才出——策略未变不出）。
+ */
+export function sandboxModeReceipt(mode: string, approval?: SandboxModeReceiptApproval): string {
+  const base = `沙箱模式：${mode}（即刻生效于后续工具调用）`;
+  if (approval === undefined) return base; // 策略未变不出（调用位不传即不出）
+  // 两形定句：进 danger「审批策略：on-request（同时生效）」/ 恢复「审批策略恢复为 ask（同时生效）」
+  const policyHalf = approval.restored ? `恢复为 ${approval.policy}` : `：${approval.policy}`;
+  return `${base}；审批策略${policyHalf}（同时生效）`;
+}
+
+/**
+ * 审批策略切换回执（会话半边——07 §4.1 L322 本日批注 ③ 回执定句、与
+ * sandboxModeReceipt 同形）：条目选定与内联形会话半边同文
+ * 「审批策略：{策略词}（即刻生效于后续工具调用）」——写入的是会话事件，下一
+ * 工具调用起生效（守门行 / 审批服务每次工具调用现取本会话 fold 现值）。
+ */
+export function approvalPolicyReceipt(policy: string): string {
+  return `审批策略：${policy}（即刻生效于后续工具调用）`;
+}
+
+/**
+ * 会话内审批策略来源词（04 §9 L352 本日批注 ①——`/permissions` 与 `/approval status`
+ * 的来源词表增两值）：会话事件 `source: explicit` → 「本会话内切换」、
+ * `source: mode-pair` → 「随无沙箱模式切换」。无策略事件时沿既有 boot 三来源词
+ * （装配根四层解析胜者标注——值位不在本表）。键集编译期锁两值全（Record 形）。
+ */
+export const APPROVAL_POLICY_SESSION_SOURCE_WORDS: Readonly<Record<ApprovalPolicySource, string>> = Object.freeze({
+  explicit: '本会话内切换',
+  'mode-pair': '随无沙箱模式切换',
+});
 
 /**
  * 审批策略行当前值标记（词面与 channels picker 条目行的 CURRENT_TIER_MARK 同为

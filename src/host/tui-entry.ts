@@ -69,11 +69,14 @@ import type { ImageRefContent, TextContent, UserMessage } from '../contracts/ind
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import {
   APPROVAL_SETTLED_EVENT,
+  foldSessionApprovalPolicy,
   foldSessionSandboxMode,
   foldSessionThinkingLevel,
   foldSessionUsage,
   foldTodoTable,
   isUserApprovalDecision,
+  lastSessionApprovalPolicyEntry,
+  setSessionApprovalPolicy,
   setSessionMode,
   appendSessionNotice,
   appendForkLineageNotice,
@@ -82,6 +85,7 @@ import {
   THINKING_LEVELS,
 } from '../conversation/index.js';
 import type { ApprovalSettledNotice, ForkLineageMark } from '../conversation/index.js';
+import type { ThinkingLevel } from '../contracts/index.js';
 import type { SessionLog } from '../session/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
@@ -147,6 +151,7 @@ import { MarketplaceTuiFace } from './marketplace-tui-face.js';
 import type { UninstallChoice } from './marketplace-tui-face.js';
 import { panelBusyNotice } from './tui-panel-copy.js';
 import {
+  APPROVAL_POLICY_SESSION_SOURCE_WORDS,
   DANGER_CONFIRM_CANCELLED_RECEIPT,
   MODE_SHORT,
   SANDBOX_MODE_DETAILS,
@@ -157,7 +162,7 @@ import {
   sandboxModeReceipt,
   thinkingLevelReceipt,
 } from './session-tier-copy.js';
-import { parsePermissionsArgs } from './permissions-args.js';
+import { parsePermissionsArgs, planApprovalPolicySettingsWrite } from './permissions-args.js';
 import { createMarketFs } from './plugin-market/index.js';
 import { createPluginStoreFs, readLedger } from './plugin-store.js';
 import { openWebuiFace } from './webui-bridge.js';
@@ -308,6 +313,109 @@ export function resolveTuiTierFlags(flags: TuiFlags): TuiTierFlagResolution {
       ? { approvalPolicy: flags.approval, approvalPolicySource: `CLI --approval ${flags.approval}` }
       : {}),
   };
+}
+
+/**
+ * footer 行 1 模式词（取值位扩策略半边——2026-12-05 YOLO 线 Stage 1：07 篇 L278 本日
+ * 批注「取数位 = 聚焦会话两轴 fold 现值 ?? 栈基线」）。**词面按「档 × 策略」对取属
+ * Stage 2**（`danger` + `on-request` → 「YOLO」、`danger` + `ask` / `never` → 原词
+ * 「无沙箱」不显 YOLO——MODE_SHORT 表改取值函数）：本阶段仍按档单轴取词，策略
+ * 入参是已就位的取数位（Stage 2 只改本函数体——调用位零变）。
+ */
+function footerModeWordOf(sandbox: SandboxMode, _policy: ApprovalPolicyMode): string | null {
+  return MODE_SHORT[sandbox] ?? null;
+}
+
+/** footer 档位段取数入参（三轴 boot 基线 + 聚焦会话事件流） */
+export interface FooterTiersInput {
+  /** 聚焦会话事件流（undefined = 焦点会话未开驱动——三轴全取 boot 基线） */
+  readonly events: readonly SessionEvent[] | undefined;
+  readonly bootThinking: ThinkingLevel | undefined;
+  readonly bootSandbox: SandboxMode;
+  readonly bootPolicy: ApprovalPolicyMode;
+}
+
+/** footer 档位段取数产出（backend footer.tiers 闭包契约形） */
+export interface FooterTiersValue {
+  readonly mode: string | null;
+  readonly thinking: string | null;
+  readonly sandbox: string | null;
+  readonly sandboxDanger: boolean;
+}
+
+/**
+ * footer 档位段取数（纯函数——三轴各读聚焦会话 fold 现值 ?? 栈基线；与
+ * openThinkingPanel / openPermissionsPanel / `/status` 取数同律）。读失败降级分位
+ * （05 §1.1 `session/approval-policy` 行主控补充注 ② + 收尾 R2 勘正）：
+ *  - **策略 fold 抛 → 只缩模式词**（思考词与 danger 警示词照取——两轴独立读位）；
+ *  - **档位 / 思考 fold 抛 → 维持既有整段缩位**（档位未知时行 2 原词与警示位
+ *    无从取值——修前同 try 整段缩位的既有律零变）。
+ */
+export function footerTiersOf(input: FooterTiersInput): FooterTiersValue {
+  // 档位与思考：既有律——任一 fold 抛整段缩位
+  let thinking: ThinkingLevel | undefined;
+  let sandbox: SandboxMode;
+  try {
+    thinking =
+      input.events !== undefined ? (foldSessionThinkingLevel(input.events) ?? input.bootThinking) : input.bootThinking;
+    sandbox = input.events !== undefined ? foldSessionSandboxMode(input.events, input.bootSandbox) : input.bootSandbox;
+  } catch {
+    return { mode: null, thinking: null, sandbox: null, sandboxDanger: false }; // fail-open 整段缩位（既有律）
+  }
+  // 策略：独立读位——抛只缩模式词（不连带思考词与 danger 警示词）
+  let mode: string | null;
+  try {
+    const policy =
+      input.events !== undefined ? foldSessionApprovalPolicy(input.events, input.bootPolicy) : input.bootPolicy;
+    mode = footerModeWordOf(sandbox, policy);
+  } catch {
+    mode = null; // 策略 fold 抛只缩模式词
+  }
+  return {
+    mode,
+    thinking: thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? null) : null,
+    sandbox: SANDBOX_MODE_SHORT[sandbox] ?? null,
+    sandboxDanger: sandbox === 'danger',
+  };
+}
+
+/**
+ * 会话头卡权限行判据的取数（纯函数——07 篇 L194 本日批注：建卡时取聚焦会话两轴
+ * fold 现值 ?? 栈基线，策略轴同取 `session/approval-policy` fold 现值 ?? boot）。
+ * 读失败 **fail-open 落栈基线**（头卡是出生快照——判据失败不反噬装配；05 §1.1
+ * 行主控补充注 ②「头卡位维持既有 fail-open 落栈基线」）。值词按「档 × 策略」对取
+ * 属 Stage 2——本阶段 `permissionWord` 仍单轴判（非 danger 无此行、danger 显原词
+ * 「无沙箱」），策略值是已就位的取数位。
+ */
+export function headerTierOf(input: {
+  readonly events: readonly SessionEvent[] | undefined;
+  readonly bootSandbox: SandboxMode;
+  readonly bootPolicy: ApprovalPolicyMode;
+}): { readonly sandbox: SandboxMode; readonly policy: ApprovalPolicyMode } {
+  try {
+    const sandbox =
+      input.events !== undefined ? foldSessionSandboxMode(input.events, input.bootSandbox) : input.bootSandbox;
+    let policy: ApprovalPolicyMode = input.bootPolicy;
+    if (input.events !== undefined) {
+      try {
+        policy = foldSessionApprovalPolicy(input.events, input.bootPolicy);
+      } catch {
+        /* 策略读失败 fail-open 落栈基线（档位值照取——两轴独立） */
+      }
+    }
+    return { sandbox, policy };
+  } catch {
+    return { sandbox: input.bootSandbox, policy: input.bootPolicy }; // 档位读失败 fail-open 落栈基线（既有律）
+  }
+}
+
+/**
+ * 会话头卡权限行值词（Stage 1：单轴判——danger 才有权限行、显原词「无沙箱」；
+ * 07 篇 L194 本日批注的对判「danger + on-request → YOLO / danger + ask・never →
+ * 无沙箱」属 Stage 2，届时只改本函数体）。
+ */
+function headerPermissionWordOf(sandbox: SandboxMode, _policy: ApprovalPolicyMode): string | undefined {
+  return sandbox === 'danger' ? SANDBOX_MODE_SHORT.danger : undefined;
 }
 
 /** lone-ESC 判定窗时长（对齐主屏管线 DEFAULT_ESCAPE_WINDOW_MS = 30ms——
@@ -936,6 +1044,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         tierEvents !== undefined ? (foldSessionThinkingLevel(tierEvents) ?? stack.thinkingLevel) : stack.thinkingLevel;
       const sandboxMode =
         tierEvents !== undefined ? foldSessionSandboxMode(tierEvents, stack.sandboxMode) : stack.sandboxMode;
+      // 策略半边（2026-12-05 YOLO 线 Stage 1——07 篇 L293 本日批注 ③「策略半边随 Stage 1
+      // 补齐」）：聚焦会话 session/approval-policy fold 现值 ?? 栈基线；行值恒取通式
+      // 「原词（策略原值）」不显 YOLO 换词（④）
+      const approvalPolicy =
+        tierEvents !== undefined ? foldSessionApprovalPolicy(tierEvents, stack.approvalPolicy) : stack.approvalPolicy;
       const credentialSource =
         stack.modelCredentialStatus() === 'ready'
           ? stack.bindingApiKeyOf(stack.model) !== undefined
@@ -958,7 +1071,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           modelCredential: stack.modelCredentialStatus(),
           modelCredentialKey: stack.modelCredentialKeyOf() ?? null,
           modelCredentialSource: credentialSource,
-          permissions: permissionsValue(SANDBOX_MODE_SHORT[sandboxMode] ?? sandboxMode, stack.approvalPolicy),
+          permissions: permissionsValue(SANDBOX_MODE_SHORT[sandboxMode] ?? sandboxMode, approvalPolicy),
           instructionsFile: instructionsPath !== undefined ? relative(root, instructionsPath) : null,
           sessionTitle: sessionRow !== undefined ? (sessionDisplayTitleOf(sessionRow) ?? null) : null,
           forkedFrom: sessionRow?.origin === 'fork' ? (sessionRow.parentId ?? null) : null,
@@ -1424,14 +1537,33 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       const entries = SANDBOX_MODES.map((mode) => ({ mode, detail: SANDBOX_MODE_DETAILS[mode] }));
       // 审批策略行（R190——07 §4.1 L322 R190 注「审批策略行列三值 ask／on-request／
       // never」+ 04 §9 审批档位值集条「列三值与来源」）：值域表单源 safety
-      // APPROVAL_POLICY_MODES、当前值 = stack boot 解析读面、来源 = 装配根四层
-      // 解析胜者标注（stack.approvalPolicySource——与 /approval status 同源）。
+      // APPROVAL_POLICY_MODES。当前值与来源读**会话现值**（2026-12-05 YOLO 线 Stage 1
+      // ——05 §1.1 session/approval-policy 行呈现消费位「/permissions 当前值与来源」+
+      // 04 §9 L352 ① 来源词两值：explicit → 「本会话内切换」、mode-pair → 「随无沙箱
+      // 模式切换」；无策略事件时沿 boot 三来源词——stack.approvalPolicySource，与
+      // /approval status 同源；修前取 stack boot 读面——内联形切策略后本行仍显 boot
+      // 值）。策略 fold 坏词 fail-loud 收为错误回执不开屏（呈现位读失败降级——
+      // 05 §1.1 行主控补充注 ②「面板错误回执」；selectSandbox 同律）。
       // 本行维持「非条目」形（光标不停留、enter 不选定）——R149：不设「替我批准」
-      // 行（守 04 §9「无静默审批」红线，主控终裁 2 取甲）
+      // 行（守 04 §9「无静默审批」红线，主控终裁 2 取甲）；审批策略条目化随
+      // tui-backend.ts 编排层另批
+      let approvalPolicy: ApprovalPolicyMode = stack.approvalPolicy;
+      let approvalPolicySource: string | undefined = stack.approvalPolicySource;
+      if (driver !== undefined) {
+        try {
+          const entry = lastSessionApprovalPolicyEntry(driver.session.events());
+          approvalPolicy = entry?.policy ?? stack.approvalPolicy;
+          approvalPolicySource =
+            entry !== undefined ? APPROVAL_POLICY_SESSION_SOURCE_WORDS[entry.source] : stack.approvalPolicySource;
+        } catch (err) {
+          backend.notify(`审批策略读取失败：${foldErrorText(err)}`, { level: 'error' });
+          return;
+        }
+      }
       const approvalLine = permissionsApprovalLine(
-        stack.approvalPolicy,
+        approvalPolicy,
         APPROVAL_PRESETS.map((preset) => preset.name),
-        { values: APPROVAL_POLICY_MODES, source: stack.approvalPolicySource },
+        { values: APPROVAL_POLICY_MODES, source: approvalPolicySource },
       );
       if (!backend.openPermissions(entries, current, approvalLine, selectSandbox)) {
         backend.notify(panelBusyNotice('权限设置页'), { level: 'warn' });
@@ -1442,29 +1574,42 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 解析单源 permissions-args（纯函数）；validate 接提交前门（不过即拦、草稿
     // 保留——机制真身在 backend），run 在清稿后。两旋钮分立（04 §9 两闸独立）：
     // 档位 → selectSandbox（即刻生效于后续工具调用，danger 经 R03 闸）；策略 →
-    // settings.json 持久写（writeHostSettings——/approval preset 的 policy 键同一
-    // 正门；进程内无会话级策略切换面，下次启动/新装配生效，回执诚实句）。
-    // 策略闭集三值（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——07 §4.1
-    // L322 R190 注：内联形 `/permissions <档> --approval-policy=on-request` 同批
-    // 受理）；**生效时点诚实**（终裁 37 ④）：审批策略轴维持「写盘、下次装配
-    // 生效」——下方回执句三值对称（不因 on-request 另作即时生效承诺）。
-    // 执行序 = 先策略写盘（同步即落）后档位（可能开模态确认闸）——两旋钮互不
-    // 回滚：档位经闸取消不影响已写的策略键、策略写拒不挡档位切换。
-    const applyApprovalPolicyDurable = (policy: string): void => {
-      if (runtime.dataDir === null) {
-        backend.notify('无数据目录——审批策略无处可写（纯 memory 诊断形）', { level: 'warn' });
+    // **两路并写**（2026-12-05 YOLO 模式对与会话级审批策略规范先行批 Stage 1——07
+    // §4.1 L322 本日批注 ③ + 主控补充注 ①③，04 §9 L317 ① / L354 ② 生效时点翻档）：
+    // 先写会话事件 `session/approval-policy {policy, source: explicit}`（conversation
+    // 公开面单写者——即刻生效于后续工具调用：守门行 / 审批服务每次工具调用现取
+    // 本会话 fold 现值），再写 settings.json（writeHostSettings——/approval preset 的
+    // policy 键同一正门；以后启动的默认值）。修前「写盘、下次装配生效」退役。
+    // 回执四形单源 planApprovalPolicySettingsWrite（成功 / 写盘被拒〔重试句档位段随
+    // 本次命令〕/ 写盘抛错 / 无数据目录——恒以会话半边起首如实说）。
+    // 执行序维持先策略后档位（策略半边内部先会话事件后 settings.json）——两旋钮
+    // 互不回滚沿旧：档位经闸取消不影响已写的策略事件与默认值、策略写盘被拒不挡
+    // 档位切换。焦点会话未开驱动 = 会话半边无处可写——保守不写（同 selectSandbox
+    // 「先进入一个会话」律：两路并写不拆半）。
+    const applyApprovalPolicy = (policy: string, tier: SandboxMode | undefined): void => {
+      const sid = stack.channels.focusedId ?? session.sessionId;
+      const driver = stack.driverOf(sid);
+      if (driver === undefined) {
+        backend.notify('先进入一个会话，再设置审批策略', { level: 'warn' });
         return;
       }
-      const write = writeHostSettings(runtime.dataDir, { approvalPolicy: policy as ApprovalPolicyMode });
-      if (write === 'rejected') {
-        // 半应用防护同 /approval preset：坏形期间拒写（合并写 = 覆写扩大破坏）
-        backend.notify('settings.json 格式异常期间拒绝写入——审批策略未写（修复该文件后重试）', { level: 'error' });
-        return;
-      }
-      backend.notify(
-        `审批策略已写入 settings.json：approvalPolicy=${policy}（下次启动/新装配生效——当前进程审批策略不变）`,
-        { level: 'info' },
-      );
+      // 会话半边：词法校验先于 append（解析面已校验三值闭集——此处防御位零可达）
+      setSessionApprovalPolicy(driver.session, policy, 'explicit');
+      // 档位切换点刷新锚同律（selectThinking / applySandboxMode）——策略事件改写
+      // footer 取数位（模式词按对取属 Stage 2，取数位已读策略 fold）
+      backend.refreshFooter();
+      // settings 半边：数据目录缺席（纯 memory 诊断形）由规划函数收为第四形
+      const dataDir = runtime.dataDir;
+      const plan = planApprovalPolicySettingsWrite({
+        policy: policy as ApprovalPolicyMode,
+        ...(tier !== undefined ? { tier } : {}),
+        dataDir,
+        writeSettings:
+          dataDir === null
+            ? () => 'rejected' // 不可达（规划函数无数据目录形不调写盘腿）——类型闭合位
+            : (next) => writeHostSettings(dataDir, { approvalPolicy: next }),
+      });
+      backend.notify(plan.text, { level: plan.level });
     };
     const permissionsInline = {
       validate: (argv: readonly string[], raw?: string): string | null => {
@@ -1474,7 +1619,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       run: (argv: readonly string[], raw?: string): void => {
         const parsed = parsePermissionsArgs(raw !== undefined && raw.trim() !== '' ? raw : argv);
         if (!parsed.ok) return; // 前门已拦——防御位静默（清稿后位不可达）
-        if (parsed.value.policy !== undefined) applyApprovalPolicyDurable(parsed.value.policy);
+        // 执行序维持先策略后档位（07 §4.1 L322 主控补充注 ①）
+        if (parsed.value.policy !== undefined) applyApprovalPolicy(parsed.value.policy, parsed.value.tier);
         if (parsed.value.tier !== undefined) selectSandbox(parsed.value.tier);
       },
     };
@@ -2364,16 +2510,16 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 会话头卡权限行判据（R29/spec-1——建卡时沙箱模式定格、切档不回改）：与
     // footer tiers 同律取聚焦会话 fold 现值 ?? 栈基线；读失败 fail-open 落栈
     // 基线（头卡是出生快照——判据失败不反噬装配）
-    const headerSandboxMode = (() => {
-      try {
-        const driver = stack.driverOf(stack.channels.focusedId ?? session.sessionId);
-        return driver !== undefined
-          ? foldSessionSandboxMode(driver.session.events(), stack.sandboxMode)
-          : stack.sandboxMode;
-      } catch {
-        return stack.sandboxMode;
-      }
-    })();
+    // 策略轴同取 session/approval-policy fold 现值 ?? boot（2026-12-05 YOLO 线 Stage 1
+    // 取数位——07 篇 L194 本日批注；值词对判属 Stage 2）
+    const headerTier = headerTierOf({
+      events: stack.driverOf(stack.channels.focusedId ?? session.sessionId)?.session.events(),
+      bootSandbox: stack.sandboxMode,
+      bootPolicy: stack.approvalPolicy,
+    });
+    const headerSandboxMode = headerTier.sandbox;
+    // 值词（Stage 1 单轴判——非 danger 无权限行；对判属 Stage 2 只改 helper 体）
+    const headerPermissionWord = headerPermissionWordOf(headerSandboxMode, headerTier.policy);
     // 提交前预检三检单源（R60——07 §4.1 L253 批注）：
     // ① 模型在当前目录（llm.getModel 同源）；
     // ② 凭证就绪（modelCredentialStatus 与 /model 面板同源，不新增第二真相）；
@@ -2824,25 +2970,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       footer: {
         tiers: () => {
           const sid = stack.channels.focusedId ?? session.sessionId;
-          const driver = stack.driverOf(sid);
-          try {
-            const thinking =
-              driver !== undefined
-                ? (foldSessionThinkingLevel(driver.session.events()) ?? stack.thinkingLevel)
-                : stack.thinkingLevel;
-            const sandbox =
-              driver !== undefined
-                ? foldSessionSandboxMode(driver.session.events(), stack.sandboxMode)
-                : stack.sandboxMode;
-            return {
-              mode: MODE_SHORT[sandbox] ?? null,
-              thinking: thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? null) : null,
-              sandbox: SANDBOX_MODE_SHORT[sandbox] ?? null,
-              sandboxDanger: sandbox === 'danger',
-            };
-          } catch {
-            return { mode: null, thinking: null, sandbox: null }; // fail-open 缩位（backend 兜底同律——双保）
-          }
+          // 三轴取聚焦会话 fold 现值 ?? 栈基线（纯函数 footerTiersOf——降级分位：策略
+          // fold 抛只缩模式词 / 档位·思考 fold 抛整段缩位；2026-12-05 YOLO 线 Stage 1
+          // 取数位扩策略半边——模式词按「档 × 策略」对取属 Stage 2）
+          return footerTiersOf({
+            events: stack.driverOf(sid)?.session.events(),
+            bootThinking: stack.thinkingLevel,
+            bootSandbox: stack.sandboxMode,
+            bootPolicy: stack.approvalPolicy,
+          });
         },
         sessionSpent: () => stack.sessionSpentOf(stack.channels.focusedId ?? session.sessionId),
         modelLabel: stack.model,
@@ -2920,7 +3056,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         version: options.version ?? '0.0.0',
         model: stack.model,
         directory: homeRelativePath(session.workspaceRoot, homedir()),
-        ...(headerSandboxMode === 'danger' ? { permissionWord: SANDBOX_MODE_SHORT.danger } : {}),
+        ...(headerPermissionWord !== undefined ? { permissionWord: headerPermissionWord } : {}),
       },
       // 头卡血缘行动态取值位（R187 ②——07 L194「分叉自 <父题/短id> · 截止 seq N」）：
       // 头卡四值是进程级出生快照、不随切焦漂移；血缘行则随聚焦会话——按聚焦 id

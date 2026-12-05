@@ -10,16 +10,16 @@
  * 语义（两旋钮分立——04 §9 两闸独立）：
  * - `<档>` = 会话档位（SANDBOX_MODES 三档闭集）——即刻生效于后续工具调用
  *   （setSessionMode 单写者，05 §1.1）；进 danger 经 R03 确认闸（装配位）；
- * - `--approval-policy=<ask|on-request|never>` = 审批策略**持久写**（settings.json
- *   键——与 `/approval preset` 的 policy 键同一正门 writeHostSettings，下次启动/
- *   新装配生效）。策略闭集三值——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190
- *   （07 §4.1 L322 R190 注：内联形 `/permissions <档>
- *   --approval-policy=on-request` 同批受理；`on-request` = 沙箱内 write／exec
- *   免问，升权请求与 `git push` 预检硬拒不豁免）。berry 无会话级审批策略切换
- *   机制（approval 服务构造期定值、05 §1.1 无 session/approval-policy 事件——
- *   approvals-049「需规范先行新事件」未采纳；终裁 37 ④：会话级事件立题为终态），
- *   故不承诺即时生效，回执诚实句由装配位发（「下次启动／新装配生效」——
- *   生效时点诚实，三值对称）。
+ * - `--approval-policy=<ask|on-request|never>` = 审批策略**两路并写**（2026-12-05
+ *   YOLO 模式对与会话级审批策略规范先行批 Stage 1——07 §4.1 L322 本日批注 ③ +
+ *   主控补充注 ①③；04 §9 L317 ① / L354 ② 生效时点翻档）：先写会话事件
+ *   `session/approval-policy {policy, source: explicit}`——即刻生效于后续工具
+ *   调用（守门行 / 审批服务每次工具调用现取本会话 fold 现值 ?? boot）；再写
+ *   settings.json 键（与 `/approval preset` 的 policy 键同一正门 writeHostSettings）
+ *   ——以后启动的默认值。策略闭集三值（2026-12-03 R190 同批受理；`on-request` =
+ *   沙箱内 write／exec 免问，升权请求与 `git push` 预检硬拒不豁免）。本件只管
+ *   解析校验与 settings 半边的回执规划（纯函数零 fs 直连）；会话事件的写入在
+ *   TUI 装配位（conversation 公开面单写者）。
  *
  * 对标来源（只作注释引证——标识符零品牌词）：codex tui/src/chatwidget/
  * permission_discovery.rs:20-77（parse_approval_policy「Unknown approval policy」
@@ -29,6 +29,7 @@
 import { parseCommandArgs } from '../contracts/index.js';
 import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
+import type { HostSettingsWriteResult } from './settings-store.js';
 
 /**
  * 审批策略闭集（04 §9 三值——值域单源 safety APPROVAL_POLICY_MODES，与
@@ -42,11 +43,13 @@ const POLICY_FLAG = '--approval-policy';
 /**
  * 用法说明（用法错回执尾行单源——/help 词条与用法错回执同文）：无档位 = 开弹层；
  * 档位三档闭集；策略闭集三值（表驱动词序——与 APPROVAL_POLICY_VALUES 单源）与
- * 生效时点诚实句。
+ * 生效时点新句（07 §4.1 L322 主控补充注 ②：「审批策略即刻生效于后续工具调用，并
+ * 写入 settings.json 作为以后启动的默认值」——修前「持久写…下次启动/新装配生效；
+ * 当前进程不变」退役）。
  */
 export const PERMISSIONS_USAGE = `用法：/permissions [档] [--approval-policy=<${APPROVAL_POLICY_VALUES.join('|')}>]
   档                      read-only | workspace-write | danger（不填 = 打开权限设置页；进 danger 须确认）
-  --approval-policy=<策略> 审批策略持久写（settings.json，下次启动/新装配生效；当前进程不变）`;
+  --approval-policy=<策略> 审批策略即刻生效于后续工具调用，并写入 settings.json 作为以后启动的默认值`;
 
 /** 合法内联形（两旋钮各自可选——缺省键不入对象） */
 export interface PermissionsInline {
@@ -113,4 +116,63 @@ export function parsePermissionsArgs(argv: readonly string[] | string): Permissi
       ...(policy !== undefined ? { policy } : {}),
     },
   };
+}
+
+/** 内联形 settings 半边回执（装配位按 level 呈报——text 为定句全文） */
+export interface ApprovalPolicySettingsWritePlan {
+  readonly text: string;
+  readonly level: 'info' | 'warn' | 'error';
+}
+
+/** planApprovalPolicySettingsWrite 入参（纯函数零 fs 直连——写盘腿由装配位注入） */
+export interface ApprovalPolicySettingsWriteInput {
+  /** 策略值（解析面已校验三值闭集） */
+  readonly policy: ApprovalPolicyMode;
+  /** 本次命令给的档位（重试句档位段的数据源——未给则省略档位段） */
+  readonly tier?: SandboxMode;
+  /** 数据目录（null = 纯 memory 诊断形——无落点） */
+  readonly dataDir: string | null;
+  /** 写盘腿（装配位接 writeHostSettings——I/O 异常可抛，本函数收为第三形回执） */
+  readonly writeSettings: (policy: ApprovalPolicyMode) => HostSettingsWriteResult;
+}
+
+/**
+ * 内联形 settings.json 半边的回执规划（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322
+ * 主控补充注 ①「内联形回执补形」③「settings.json 写盘抛错的回执形」；纯函数：
+ * 会话半边须已由调用位先行写入并生效——本函数只规划 settings 半边，回执四形
+ * 恒以会话半边「审批策略：{策略词}（即刻生效于后续工具调用）」起首（律二三段式
+ * ——会话半边已生效须如实说）：
+ *  1. 写盘成功 → 「…；已写入 settings.json，作为以后启动的默认值」（info）；
+ *  2. 写盘被拒（settings.json 格式异常）→ 「…；settings.json 格式异常，未保存为
+ *     默认值——修复该文件后重试 /permissions {档} --approval-policy={策略词}」
+ *     （error；未给档位 = 省略档位段「修复该文件后重试 /permissions
+ *     --approval-policy={策略词}」）；
+ *  3. 写盘抛错（I/O 异常）→ 「…；settings.json 写入失败，未保存为默认值」（error）；
+ *  4. 无数据目录 → 「…；当前运行环境没有数据目录，未保存为默认值」（warn；不调
+ *     写盘腿）。
+ */
+export function planApprovalPolicySettingsWrite(
+  input: ApprovalPolicySettingsWriteInput,
+): ApprovalPolicySettingsWritePlan {
+  const sessionHalf = `审批策略：${input.policy}（即刻生效于后续工具调用）`;
+  if (input.dataDir === null) {
+    // 无数据目录（纯 memory 诊断形）：会话事件已写、无处保存默认值——不调写盘腿
+    return { text: `${sessionHalf}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' };
+  }
+  let write: HostSettingsWriteResult;
+  try {
+    write = input.writeSettings(input.policy);
+  } catch {
+    // 写被拒之外的第三形：I/O 异常（权限 / 磁盘）——异常不外泄，落定句回执
+    return { text: `${sessionHalf}；settings.json 写入失败，未保存为默认值`, level: 'error' };
+  }
+  if (write === 'rejected') {
+    // 重试句档位段随本次命令：给了档位带档位、未给省略
+    const retryTier = input.tier !== undefined ? ` ${input.tier}` : '';
+    return {
+      text: `${sessionHalf}；settings.json 格式异常，未保存为默认值——修复该文件后重试 /permissions${retryTier} --approval-policy=${input.policy}`,
+      level: 'error',
+    };
+  }
+  return { text: `${sessionHalf}；已写入 settings.json，作为以后启动的默认值`, level: 'info' };
 }
