@@ -102,7 +102,7 @@ import type {
   TodoSnapshotEntry,
 } from '../conversation/index.js';
 import { inWindowTokensOf } from '../contracts/index.js';
-import type { UserMessage } from '../contracts/index.js';
+import type { AssistantMessage, ErrorBucket, UserMessage } from '../contracts/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import type { AuthRefreshSeam } from '../conversation/types.js';
 import type { AgentEvent } from '../agent/index.js';
@@ -2058,7 +2058,17 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         bridgeUsageLedger(session, sessionModel ?? resolveSessionModelOrBaseline(session), receipt);
         options.onRunSettled?.(sessionId, receipt);
       },
-      classifyError,
+      // 判桶携窗（批 C·③——04 §3.5 批注【批 C·③】）：注入形自「classifyError 直通」
+      // 改闭包——驱动侧注入签名不变（携窗在装配闭包内完成，驱动调用点不动）。
+      // 取窗以失败消息自带的 provider/model 实录位为准（04 §3.5 主控补充注 ①：
+      // run 内换档或钩子换档后同 run 再失败时，实录位与会话当前模型取值器可
+      // 分叉），实录位缺席回落会话当前模型取值器（与驱动 model 取值器同式）。
+      classifyError: (message) =>
+        classifyErrorWithWindowOf(
+          message,
+          sessionModel ?? resolveSessionModelOrBaseline(session),
+          contextWindowOfModel,
+        ),
       compactForOverflow: (log: SessionLog) => compaction.compactForOverflow(log),
       // 宿主凭证刷新联动腿 seam（04 §3.3 条 8——B3 批）：装配根组装面恒等
       // 透传；缺席不注入 = 联动腿整体短路（渐进增强零破口）
@@ -2662,6 +2672,27 @@ export function createConversationStack(options: ConversationStackOptions): Conv
  */
 function ledgerModelOf(provider: string | undefined, model: string | undefined, fallback: string): string {
   return provider && model ? `${provider}/${model}` : fallback;
+}
+
+/**
+ * 判桶携窗（批 C·③——04 §3.5 批注【批 C·③】⑴「判桶位携窗」）：驱动注入的
+ * classifyError 闭包本体——llm 域 classifyError 增可选窗口参后，静默溢出（stop 且
+ * input+cacheRead 大于窗）与 length 零输出（length 且 output 0 且不小于窗 × 0.99）
+ * 两路以窗为门；修前装配位直通不携窗，两路结构性关闭。
+ *
+ * 取窗模型键 = **失败消息自带的 provider / model 实录位**（04 §3.5 主控补充注 ①
+ * ——run 内 `/model` 切换或钩子换档后同 run 再失败时，实录位与会话当前模型取值器
+ * 可分叉；实录位才是真正报错的那次请求所用模型），任一缺席（含空串）回落会话
+ * 当前模型取值器（fallbackModel——与驱动 model 取值器同式：per-session 覆盖 ??
+ * resolveSessionModelOrBaseline）。窗口取值 = 栈级目录点查闭包 contextWindowOfModel
+ * （解析序：目录声明值〔含自定义渠道声明位〕> 配置槽回退值 > 静态常量）。
+ */
+export function classifyErrorWithWindowOf(
+  message: AssistantMessage,
+  fallbackModel: string,
+  contextWindowOfModel: (model: string) => number,
+): ErrorBucket {
+  return classifyError(message, contextWindowOfModel(ledgerModelOf(message.provider, message.model, fallbackModel)));
 }
 
 /**

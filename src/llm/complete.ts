@@ -26,13 +26,7 @@ import { formatModelId } from './model-id.js';
 import type { HookDispatchWindow, StreamFnDefaults } from './stream-fn.js';
 import { stripWatchdogDefaults, observationCallbacks } from './stream-fn.js';
 import type { InFlightTracker } from './inflight.js';
-import {
-  classifyError,
-  isContextOverflow,
-  type ErrorBucket,
-  retryAssistantCall,
-  type RetryPolicy,
-} from './recovery.js';
+import { classifyError, type ErrorBucket, retryAssistantCall, type RetryPolicy } from './recovery.js';
 import type { Message as PiMessage, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** 单发补全请求（调用方参数面——凭证禁入：一律走 CredentialStore 缺省解析） */
@@ -127,15 +121,12 @@ export interface LlmService {
    * 错误桶判定（04 §3.5——recovery.ts classifyError 单源表的服务面公开位）：
    * conversation 件等宿主内消费方经服务面取用（拓扑不含 llm 边时判定器经
    * 服务面注入驱动——「全仓无第二分类处」的执法前提是宿主面可得）。
+   * 第二参 `contextWindow`（批 C·③ 判桶携窗）：透传静默溢出 / length 零输出两路
+   * 的窗口门——窗口按模型目录取（消费方经 getModel 点查携入，非装配期定死）；
+   * 缺席 = 两路关闭、仅显式报错正则一路。原 `isContextOverflowFor(message, model)`
+   * 同义位自此退役（批 C·③ 二选一——不留两处同义判定；修前全仓零产码消费位）。
    */
-  classifyError(message: AssistantMessage): ErrorBucket;
-  /**
-   * 溢出判定（窗口携带）：recovery.isContextOverflow 的服务面公开位。静默溢出
-   * （input+cacheRead ≥ 窗口且正常停）与 length 零输出两路依赖 contextWindow
-   * ——窗口按模型目录活取（消费方携当轮效值模型，非装配期定死）；目录缺模型
-   * = undefined → 诚实退化仅错误正则一路。
-   */
-  isContextOverflowFor(message: AssistantMessage, model: string): boolean;
+  classifyError(message: AssistantMessage, contextWindow?: number): ErrorBucket;
 }
 
 /** 服务构造选项 */
@@ -268,22 +259,14 @@ export function createLlmService(options: LlmServiceOptions): LlmService {
     maxTokens: m.maxTokens,
   });
 
-  /** 目录点查窗口：全形 id → contextWindow；缺模型 undefined（诚实退化） */
-  const contextWindowOf = (id: string): number | undefined => {
-    const found = runtime.listModels().find((m) => formatModelId(m.provider, m.id) === id);
-    return found === undefined ? undefined : found.contextWindow;
-  };
-
   return {
     registerProvider: (provider) => runtime.registerProvider(provider),
     unregisterProvider: (id) => runtime.unregisterProvider(id),
 
-    // 错误桶判定：recovery 桶表直通——单源表的公开消费位
-    classifyError: (message) => classifyError(message),
-
-    // 溢出判定：窗口活取目录点查——缺模型 undefined 即仅错误正则一路
-    // （静默溢出/length 零输出两路天然不触发，诚实退化不阻断）
-    isContextOverflowFor: (message, model) => isContextOverflow(message, contextWindowOf(model)),
+    // 错误桶判定：recovery 桶表直通——单源表的公开消费位。第二参窗口透传
+    // （批 C·③ 判桶携窗——静默溢出 / length 零输出两路以窗为门；缺席 = 两路关闭）；
+    // 窗口由消费方经 getModel 点查目录携入。原同义位 isContextOverflowFor 退役。
+    classifyError: (message, contextWindow) => classifyError(message, contextWindow),
 
     // 模型目录只读投影：pi-ai Model → ModelInfo 字段子集直通——id 组
     // "provider/model-id" 全形（resolveModel 同名可解析），传输/配置面不披露

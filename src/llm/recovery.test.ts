@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+// 上游溢出判据本体（对拍锁直接 import——判桶携窗后宿主不应另立第二套式）
+import { isContextOverflow as piIsContextOverflow } from '@earendil-works/pi-ai';
+import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import type { AssistantMessage } from '../contracts/index.js';
 import {
   authFamily,
@@ -58,6 +61,14 @@ function messageOf(opts: {
     ...(opts.errorCode !== undefined ? { errorCode: opts.errorCode } : {}),
     timestamp: 1,
   };
+}
+
+/**
+ * 上游 isContextOverflow 的类型收口（对拍锁用）：本仓 contracts AssistantMessage 与
+ * pi-ai 面结构同构（缺 pi-ai 元数据字段 api）——与 recovery.ts 边界收口 toPi 同形。
+ */
+function upstreamIsContextOverflow(message: AssistantMessage, contextWindow?: number): boolean {
+  return piIsContextOverflow(message as unknown as PiAssistantMessage, contextWindow);
 }
 
 describe('classifyError 判定序（04 §3.5 单源表）', () => {
@@ -377,5 +388,102 @@ describe('authFamily 分面判定（04 §3.5 分面加判注——B3 批裁决�
     const msg = messageOf({ errorMessage: 'Request failed with status 401 Unauthorized' });
     expect(classifyError(msg)).toBe('non-retryable');
     expect(authFamily(msg.errorMessage ?? '')).toBe(true);
+  });
+});
+
+/* ---------------- 批 C·③ 判桶携窗（04 §3.5 批注【批 C·③】——上下文自动压缩修复） ---------------- */
+
+describe('批 C·③ 判桶携窗：classifyError 第二参透传 pi-ai isContextOverflow（静默溢出 / length 零输出两路以窗为门）', () => {
+  const W = 128_000;
+  const threshold = Math.floor(W * 0.99); // 上游 length 路门槛（窗 × 0.99——128K 窗下恰为整）
+
+  it('静默溢出形（stop + input+cacheRead 大于窗）：携窗 → overflow；不携窗维持 non-retryable（修前红：两路结构性关闭）', () => {
+    const silent = messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: 5_000, cacheRead: W - 4_000 } });
+    expect(classifyError(silent, W)).toBe('overflow');
+    expect(classifyError(silent)).toBe('non-retryable'); // 无窗 = 此路关闭（既有律维持）
+  });
+
+  it('length 零输出形（output 0 且 input+cacheRead 不小于窗 × 0.99）：携窗 → overflow（修前红）；output 1 不判', () => {
+    const filled = messageOf({ stopReason: 'length', usage: { ...NO_USAGE, input: threshold } });
+    expect(classifyError(filled, W)).toBe('overflow');
+    expect(classifyError(filled)).toBe('non-retryable');
+    // 普通 max_tokens 截断（有输出 / 未填满窗）不判溢出
+    expect(
+      classifyError(messageOf({ stopReason: 'length', usage: { ...NO_USAGE, input: threshold, output: 1 } }), W),
+    ).toBe('non-retryable');
+    expect(classifyError(messageOf({ stopReason: 'length', usage: { ...NO_USAGE, input: threshold - 1 } }), W)).toBe(
+      'non-retryable',
+    );
+  });
+
+  it('边界同上游：静默路等于窗不判（严格大于）、窗 +1 判；length 路门槛 −1 不判、门槛恰判', () => {
+    expect(classifyError(messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W } }), W)).toBe('non-retryable');
+    expect(classifyError(messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W + 1 } }), W)).toBe('overflow');
+  });
+
+  it('坏窗（0 / 负 / NaN / 非有限）视同不携窗——不放大重试面', () => {
+    const silent = messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W + 1 } });
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(classifyError(silent, bad), String(bad)).toBe('non-retryable');
+    }
+  });
+
+  it('同值锁：无宿主合成码时 classifyError(m, w) 判 overflow ⇔ pi-ai isContextOverflow(m, w)（单一判定源——不另立第二套式）', () => {
+    const samples: AssistantMessage[] = [
+      messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W + 1 } }),
+      messageOf({ stopReason: 'stop', usage: { ...NO_USAGE, input: W } }),
+      messageOf({ stopReason: 'length', usage: { ...NO_USAGE, input: threshold } }),
+      messageOf({ stopReason: 'length', usage: { ...NO_USAGE, input: threshold, output: 1 } }),
+      messageOf({ errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' }),
+      messageOf({ errorMessage: 'rate limit: too many requests' }),
+      messageOf({ errorMessage: 'insufficient_quota: usage limit reached' }),
+      messageOf({ errorMessage: '某个未知错误' }),
+    ];
+    for (const sample of samples) {
+      for (const window of [undefined, W, 1_000]) {
+        const text = `${sample.stopReason}/${String(sample.errorMessage ?? '')}/${String(window)}`;
+        expect(classifyError(sample, window) === 'overflow', text).toBe(upstreamIsContextOverflow(sample, window));
+      }
+    }
+  });
+});
+
+describe('批 C·③ 上游溢出判据对拍锁（锁 22——pi-ai 1.7.0 dist/utils/overflow.js Case 2 / Case 3 门槛式；修前修后同绿：上游改式即红）', () => {
+  const W = 200; // 200 × 0.99 = 198 恰为整数——门槛位无浮点歧义
+  const threshold = Math.floor(W * 0.99);
+
+  it('行为锁：stop 路 = 窗 → false / 窗 +1 → true；length 路 门槛 −1 → false / 门槛 → true / output 1 → false；不传窗两路皆 false', () => {
+    const at = (stopReason: AssistantMessage['stopReason'], usage: AssistantMessage['usage'], errorMessage?: string) =>
+      messageOf({ stopReason, usage, ...(errorMessage !== undefined ? { errorMessage } : {}) });
+    expect(upstreamIsContextOverflow(at('stop', { ...NO_USAGE, input: W }), W)).toBe(false);
+    expect(upstreamIsContextOverflow(at('stop', { ...NO_USAGE, input: W + 1 }), W)).toBe(true);
+    // cacheRead 并入分子（上游两桶口径——非四桶全和）
+    expect(upstreamIsContextOverflow(at('stop', { ...NO_USAGE, input: 100, cacheRead: W + 1 - 100 }), W)).toBe(true);
+    expect(upstreamIsContextOverflow(at('length', { ...NO_USAGE, input: threshold - 1 }), W)).toBe(false);
+    expect(upstreamIsContextOverflow(at('length', { ...NO_USAGE, input: threshold }), W)).toBe(true);
+    expect(upstreamIsContextOverflow(at('length', { ...NO_USAGE, input: threshold, output: 1 }), W)).toBe(false);
+    expect(upstreamIsContextOverflow(at('length', { ...NO_USAGE, input: threshold }))).toBe(false);
+    expect(upstreamIsContextOverflow(at('stop', { ...NO_USAGE, input: W + 1 }))).toBe(false);
+  });
+
+  it('源码锚锁：overflow.js 的三式与两前置字面在场（inputTokens > contextWindow / contextWindow * 0.99 / usage.output === 0 / stopReason "stop"·"length"）', () => {
+    // 上游真身 = dist/utils/overflow.js（经已导出子路径反推 dist 根——QUOTA 动态锁同法）
+    const dist = dirname(dirname(fileURLToPath(new URL(import.meta.resolve('@earendil-works/pi-ai/providers/all')))));
+    const source = readFileSync(join(dist, 'utils', 'overflow.js'), 'utf8');
+    const fnStart = source.indexOf('export function isContextOverflow(');
+    expect(fnStart, '上游 overflow.js 里找不到 isContextOverflow——结构变了，人工重读').toBeGreaterThan(-1);
+    const body = source.slice(fnStart);
+    for (const anchor of [
+      'message.stopReason === "stop"',
+      'message.usage.input + message.usage.cacheRead',
+      'inputTokens > contextWindow',
+      'message.stopReason === "length" && message.usage.output === 0',
+      'contextWindow * 0.99',
+      'inputTokens >= contextWindow * 0.99',
+    ]) {
+      expect(body.includes(anchor), `上游门槛式不在场: ${anchor}`).toBe(true);
+    }
+    // 文案路前置：Case 1 只对 error 判（宿主补丁正则同前置的对拍锚）
+    expect(body.includes('message.stopReason === "error" && message.errorMessage')).toBe(true);
   });
 });

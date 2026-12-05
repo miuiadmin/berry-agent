@@ -36,13 +36,25 @@ function toPi(message: AssistantMessage): PiAssistantMessage {
 }
 
 /**
+ * 窗口实参归一（批 C·③）：只有正有限数才作窗口透传——0 / 负 / NaN / 非有限数
+ * 一律折 undefined（= 两路以窗为门的判定关闭），防坏窗把判桶面放大成误判溢出。
+ */
+function normalizedWindow(contextWindow: number | undefined): number | undefined {
+  return typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
+    ? contextWindow
+    : undefined;
+}
+
+/**
  * 检测上下文溢出（04 §3.4 溢出兜底的第一步）。
  * 覆盖三类：显式报错（provider 正则）、静默溢出（input+cacheRead 超窗）、
  * length 且零输出（截断填满型）。
- * @param contextWindow 模型上下文窗口——传入才启用静默溢出检测
+ * @param contextWindow 模型上下文窗口——传入才启用静默溢出 / length 零输出两路
+ *   检测（坏窗视同未传）；上游两路的分子是 input + cacheRead 两桶（pi-ai 内部
+ *   口径，不随批 A 的四桶全和归一）
  */
 export function isContextOverflow(message: AssistantMessage, contextWindow?: number): boolean {
-  return piIsContextOverflow(toPi(message), contextWindow);
+  return piIsContextOverflow(toPi(message), normalizedWindow(contextWindow));
 }
 
 /**
@@ -102,14 +114,21 @@ function errorText(message: AssistantMessage): string {
  *    写点、文案正则是唯一现实路）；
  * ④ pi-ai isRetryable 正则（网络/5xx/429/overloaded/流早断）→ transient；
  * ⑤ 其余 → non-retryable（保守：未知错误不重试）。
+ *
+ * 第二参 `contextWindow`（批 C·③——04 §3.5 批注【批 C·③】判桶位携窗）：透传
+ * pi-ai isContextOverflow 的窗口门——「静默溢出」（stop 且 input+cacheRead 大于窗）
+ * 与「length 零输出」（length 且 output 0 且 input+cacheRead 不小于窗 × 0.99）两路
+ * 以窗为门；修前判桶调上游不传窗，两路结构性关闭（只有显式报错正则一路）。窗口
+ * 由宿主装配闭包携入（取窗以失败消息自带的 model 实录位为准——04 §3.5 主控补充注 ①；
+ * 驱动侧注入签名不变）；本函数仍是全仓唯一分类点，不另立第二套判定式。
  */
-export function classifyError(message: AssistantMessage): ErrorBucket {
+export function classifyError(message: AssistantMessage, contextWindow?: number): ErrorBucket {
   // ① 宿主合成码优先（errorCode 是机器判定位，摆脱 [CODE] 文本前缀约定）
   if (message.errorCode === 'LLM_INFLIGHT_LIMIT') return 'transient';
   // ①' 流停滞超帽（04 §3.8）——同 transient 桶：停滞是瞬态，换新连接即恢复
   if (message.errorCode === 'LLM_STREAM_IDLE_TIMEOUT') return 'transient';
-  // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出）
-  if (piIsContextOverflow(toPi(message))) return 'overflow';
+  // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出——后两路以窗为门）
+  if (piIsContextOverflow(toPi(message), normalizedWindow(contextWindow))) return 'overflow';
   // ③ 配额族文案 → quota（在 isRetryable 之前测：insufficient_quota 在 pi-ai
   //    归 non-retryable，此处细分到 quota 桶供诊断面区分）
   if (QUOTA_TEXT_PATTERN.test(errorText(message))) return 'quota';
