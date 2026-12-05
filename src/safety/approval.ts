@@ -383,9 +383,12 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
             // 会话级 always（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③ /
             // 05 §1.1 L68）：用户选「本会话不再询问此命令」——只入会话粘性表的**精确键**
             //（两形同律：有草案形亦然）、不动前缀键、不落表（不调 persistToolPolicy）。
-            // 精确键缺席（非 bash 调用 / 危险命令命中 ask 不携键）= answerer 面本不该
-            // 呈现该选项，防御收口视同 approve（零副作用）；decided 落 'always' +
-            // scope: 'session'（答案如实、范围随账）
+            // 两支分明：
+            // - 精确键在场 → 入账、alwaysForm = 'session' → decided 落 'always' +
+            //   scope: 'session'（答案如实、范围随账）；
+            // - 精确键缺席（非 bash 调用 / 危险命令命中 ask 不携键）= answerer 面本不该
+            //   呈现该选项——防御收口：不入账、alwaysForm 不置位 → decided 落 'approve'
+            //   （与「无草案 always 视同 approve」同口径，零副作用；不落 scope）。
             if (exactKey !== undefined) {
               stickyGrants.set(exactKey.target, { target: exactKey.target, grantedTier: exactKey.tier });
               alwaysForm = 'session';
