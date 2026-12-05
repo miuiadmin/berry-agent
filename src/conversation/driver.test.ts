@@ -51,6 +51,7 @@ import type {
 } from './types.js';
 import { provideAgentService } from './agent-service.js';
 import { classifyError } from '../llm/recovery.js'; // 真判桶（批 C·③ length 进判桶——携窗单源表同形）
+import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js'; // 宿主合成截断串（契约面单源——冷读清偿锁用）
 import { createTodoTool } from './todo.js';
 
 /* ---------------- 测试构造件 ---------------- */
@@ -4475,5 +4476,114 @@ describe('批 C·⑤ llm/retry{exhausted, reason:overflow} 的 rescue 结构位�
       unknown
     >;
     expect(scheduledData).not.toHaveProperty('rescue');
+  });
+});
+
+/* ---------------- 批 C 码面冷读首轮清偿（甲 F1 = 乙 N1 读法甲 / 甲 F3）——非 overflow 的 length 终值在复合形下同样不进 error settle 的任何落账 ---------------- */
+
+describe('批 C 冷读清偿：非 overflow 的 length 终值「维持修前收场」在复合形下成立（读法甲）+ 凭证刷新腿短路锁', () => {
+  /** 有输出、未填满窗的 length 终值（普通 max_tokens 截断——非 overflow） */
+  const plainLength = (): AssistantMessage =>
+    assistant({
+      stopReason: 'length',
+      provider: 'gw',
+      model: 'm1',
+      errorMessage: LENGTH_TRUNCATED_MESSAGE,
+      usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150 },
+    });
+  const retriesOf = (driver: ConversationDriver): Array<Record<string, unknown>> =>
+    driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry')
+      .map((event) => event.data as Record<string, unknown>);
+
+  it('甲 F1 形一：transient 续入段以非 overflow 的 length 收场 → durable 只留 scheduled、不追加 exhausted（修前红：多一条 exhausted）；live 收口序与修前同', async () => {
+    const { driver, live } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'rate limit exceeded' }), plainLength()],
+      classifyError: (message) =>
+        message.stopReason === 'error' && message.errorMessage?.includes('rate limit') ? 'transient' : 'non-retryable',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    const retries = retriesOf(driver);
+    expect(retries).toHaveLength(1); // 修前红锚：续入前的 transient scheduled 之外零增
+    expect(retries[0]).toMatchObject({ phase: 'scheduled', decidedBy: 'host' });
+    expect(retries[0]).not.toHaveProperty('reason');
+    // live 收口序：续入 resumed → 续入段 failed → 终态 exhausted（修前同）
+    expect(live.filter((event) => event.type === 'retry_wait_end').map((event) => event.outcome)).toEqual([
+      'resumed',
+      'exhausted',
+    ]);
+  });
+
+  it('甲 F1 形二：溢出自救续入后以非 overflow 的 length 收场 → durable 只留 overflow scheduled、不落 exhausted(reason:overflow)、不携 rescue（修前红：多一条归因形 exhausted）', async () => {
+    const { driver } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' }), plainLength()],
+      classifyError: (message) =>
+        message.stopReason === 'error' && message.errorMessage?.includes('context length')
+          ? 'overflow'
+          : 'non-retryable',
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    const retries = retriesOf(driver);
+    expect(retries).toHaveLength(1); // 修前红锚：归因块曾给 overflow 账面追加 exhausted
+    expect(retries[0]).toMatchObject({ phase: 'scheduled', reason: 'overflow' });
+    expect(retries.every((data) => !('rescue' in data))).toBe(true);
+  });
+
+  it('甲 F3：length 终值短路凭证刷新腿——authRefresh seam 桩 authFamily 恒真 + 携 provider 的非 overflow length → refreshNow 零调用、零 llm/retry、终态 failed/length', async () => {
+    const refreshCalls: string[] = [];
+    const seam: AuthRefreshSeam = {
+      authFamily: () => true,
+      refreshNow: async (provider) => {
+        refreshCalls.push(provider);
+        return { status: 'refreshed' };
+      },
+      notify: () => undefined,
+    };
+    const { driver } = makeDriver({
+      scripts: [plainLength()],
+      classifyError: () => 'non-retryable',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      authRefresh: seam,
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    expect(refreshCalls).toEqual([]); // 刷新腿不因 length 终值起跑（只开溢出腿的推论）
+    expect(retriesOf(driver)).toEqual([]);
+    // 形二：判 overflow 的 length（截断填满形）但未注入 compactForOverflow（溢出直接终态）——
+    // 该形会走到刷新腿判定位（非 overflow 的 length 在 settle 入段即被挡，到不了这里）：
+    // 段内 `!lengthTerminal` 门是本形唯一的闸，摘除即 authFamily 恒真的 seam 起刷新
+    const overflowCalls: string[] = [];
+    const overflowSeam: AuthRefreshSeam = {
+      authFamily: () => true,
+      refreshNow: async (provider) => {
+        overflowCalls.push(provider);
+        return { status: 'refreshed' };
+      },
+      notify: () => undefined,
+    };
+    const filled = makeDriver({
+      scripts: [
+        assistant({
+          stopReason: 'length',
+          provider: 'gw',
+          model: 'm1',
+          errorMessage: LENGTH_TRUNCATED_MESSAGE,
+          usage: { input: 126_720, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 126_720 },
+        }),
+      ],
+      classifyError: (message) => classifyError(message, 128_000), // 真判桶携窗 → overflow
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      authRefresh: overflowSeam,
+    });
+    const filledResult = await filled.driver.submit('q');
+    expect(filledResult).toMatchObject({ status: 'failed', stopReason: 'length' });
+    expect(retriesOf(filled.driver)).toEqual([]); // 溢出直接终态（未注入自救）
+    expect(overflowCalls).toEqual([]); // 刷新腿对判 overflow 的 length 同短路
   });
 });

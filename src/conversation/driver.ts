@@ -49,8 +49,9 @@
  * error settle 位的起点消息判据自「末条 stopReason=error 的 assistant」扩认 length
  * （截断填满形——服务端把超限输入截到满窗、零输出空间；判 overflow 即走溢出腿
  * 自救）；**只开溢出腿**——非 overflow 的 length 维持现行收场（终态 failed、不入
- * transient 腿、不派发 agent_request_error 钩子、不走凭证刷新腿）；失败尾遮蔽的
- * 正门 retry 形起点判据同步扩认（05 §2.4——必要配套、不可拆）。
+ * transient 腿、不派发 agent_request_error 钩子、不走凭证刷新腿、**不进 error settle
+ * 段的任何落账**——含同 runTurns 内已有续入账面的复合形，见 failedSettleTarget）；
+ * 失败尾遮蔽的正门 retry 形起点判据同步扩认（05 §2.4——必要配套、不可拆）。
  */
 import { startRun } from '../agent/index.js';
 import { PendingMessageQueue } from '../agent/index.js';
@@ -1531,13 +1532,19 @@ export class ConversationDriver {
         if (result.status === 'failed') {
           // 持有旗已由 agent_end(failed) 的观测置位（本分支各退出路径必经 closeRetry 清位；
           // 中途抛错则由 finally 补发）
-          const assistant = lastErrorAssistant(this.context.messages);
-          if (assistant !== undefined) {
-            const bucket = this.options.classifyError?.(assistant) ?? 'non-retryable';
+          // 入段判定单源 failedSettleTarget（甲 F1 / 乙 N1 裁读法甲）：非 overflow 的 length
+          // 终值不进本段 settle 的任何落账——取「整段不进」形（等价修前控制流：lastError
+          // Assistant 不认 length → assistant 恒 undefined、零 llm/retry），而非只给下方
+          // 「达帽 / 不可重试」归因块加门：修前同 runTurns 内已有 transient / 钩子 / 溢出续入
+          // 账面时，续入段以非 overflow 的 length 收场会落到归因块、给账面追加一条 exhausted
+          // ——越过「维持修前收场」；整段不进后本段日后新增任何腿都不会再漏到本形
+          const target = this.failedSettleTarget();
+          if (target !== undefined) {
+            const { assistant, bucket } = target;
             // length 终值只开溢出腿（04 §3.5 批注【批 C·③】主控裁定注读法甲）：判桶仅问
             // overflow——不入 transient 腿、不派发 agent_request_error 钩子（§3.3 条 7 射界
-            // 维持「assistant error 在场」）、不走凭证刷新腿；非 overflow 的 length 维持
-            // 现行收场（终态 failed、不入重试编舞——length → failed 映射不变）
+            // 维持「assistant error 在场」）、不走凭证刷新腿；非 overflow 的 length 不进本段
+            // （见 failedSettleTarget——length → failed 映射不变）。此处为 true 时 bucket 恒 overflow
             const lengthTerminal = assistant.stopReason === 'length';
             // —— agent_request_error 钩子（04 §3.3 条 7——批 E）：判桶后、腿分派前 ——
             // 每次失败恰发一次（重试后再错再发，attempt 递增）；overflow 桶照发
@@ -2017,6 +2024,27 @@ export class ConversationDriver {
   }
 
   /**
+   * error settle 的入段判定（04 §3.5 批注【批 C·③】主控裁定注读法甲——批 C 码面冷读
+   * 首轮甲 F1 / 乙 N1 裁读）：timeline 尾扫失败 assistant 并判桶，返回 `{ assistant,
+   * bucket }`；两种形回 undefined = **整段 settle 不进、零 durable 事件**（与修前控制流
+   * 等价——修前 lastErrorAssistant 不认 length，非 overflow 的 length 终值恒走此路）：
+   * - 无失败 assistant（非 error/length 收场的 failed——防御位）；
+   * - `stopReason = 'length'` 且判桶非 overflow（普通 max_tokens 截断——「只开溢出腿」：
+   *   不入 transient 腿、不派 agent_request_error 钩子、不走凭证刷新腿，也**不落**达帽 /
+   *   归因块的 exhausted——即便同 runTurns 内已有 transient / 钩子 / 溢出续入账面。
+   *   修前（扩认前）该形根本不进本段，续入腿账面止于 scheduled；只在三腿设门而放过
+   *   归因块会给账面追加一条 exhausted，越过「非 overflow 的 length 维持修前收场」）。
+   * 判桶只求值一次（注入的 classifyError 可能带窗取目录——单次求值不重复查）。
+   */
+  private failedSettleTarget(): { readonly assistant: AssistantMessage; readonly bucket: ErrorBucket } | undefined {
+    const assistant = lastErrorAssistant(this.context.messages);
+    if (assistant === undefined) return undefined;
+    const bucket = this.options.classifyError?.(assistant) ?? 'non-retryable';
+    if (assistant.stopReason === 'length' && bucket !== 'overflow') return undefined;
+    return { assistant, bucket };
+  }
+
+  /**
    * exhausted 落账（达帽放弃——errorMessage 随行；delayMs=0：无实退避发生）。
    * reason 五值（批 E 扩 'hook'/'hook-stop'、B3 扩 'auth-refresh'）：transient
    * （宿主腿达帽）/ overflow（溢出腿收口）/ hook（钩子腿达帽——救回
@@ -2075,7 +2103,7 @@ export class ConversationDriver {
  * `stopReason ∈ {error, length}`——length 一值随批 C·③ 扩认（04 §3.5 批注
  * 【批 C·③】⑵「length 终值进判桶」：截断填满形——服务端把超限输入截到满窗、零
  * 输出空间——判 overflow 即走 §3.4 溢出腿自救；非 overflow 的 length 只开溢出腿、
- * 维持现行收场，见 runTurns error settle 位的 lengthTerminal 门）。
+ * 维持现行收场——不进 error settle 段，见 failedSettleTarget）。
  *
  * 第二消费位 = R59 失败后续发预检（05 §2.1 同批注 / 04 §3.5 主控补充注 ②）：
  * 扩认后该位对 length 终值的 `configFailed` 仍 false（配置类错误码闭集 ∨ 判 quota
