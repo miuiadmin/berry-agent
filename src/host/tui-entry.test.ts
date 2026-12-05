@@ -4260,18 +4260,34 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
           .driverOf(sid)!
           .session.events()
           .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy');
+      // 直接切档形（无 R03 闸）——执行序先策略后档位的可观测形：策略事件先于档位事件落账、回执先策略
+      // 后档位（danger 形下档位事件迟至确认才落、两序不可分辨——变异自证 M32 存活后补锁）
       let mark = io.output.length;
+      io.send('/permissions read-only --approval-policy=ask\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(tierEvents().map((event) => event.type)).toEqual(['session/approval-policy', 'sandbox/mode']);
+      const directFrame = squash(io.output.slice(mark));
+      expect(directFrame.indexOf(squash('审批策略：ask（即刻生效于后续工具调用）'))).toBeLessThan(
+        directFrame.indexOf(squash(sandboxModeReceipt('read-only'))),
+      );
+      // 复位 workspace-write（后续 danger 步骤的基线——非 danger 进 danger 仍经 R03）；此后只看新增事件
+      mark = io.output.length;
+      io.send('/permissions workspace-write\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))));
+      const base = tierEvents().length;
+      const tierEventsSince = () => tierEvents().slice(base);
+      mark = io.output.length;
       io.send('/permissions danger --approval-policy=on-request\r');
       await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
       // 先策略：策略事件已落（R03 闸之前——会话半边即刻生效）；档位事件未落
-      expect(tierEvents().map((event) => event.type)).toEqual(['session/approval-policy']);
+      expect(tierEventsSince().map((event) => event.type)).toEqual(['session/approval-policy']);
       expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toContain('"approvalPolicy": "on-request"'); // settings 半边同先于档位落盘
       mark = io.output.length;
       io.send('\x1b'); // 取消——档位不切，策略半边不回滚（两旋钮互不回滚沿旧）
       await until(() => stripAnsi(io.output.slice(mark)).includes('已取消'));
       // 策略回执随主屏重绘可见（弹层期主屏瞬时行被副屏覆盖——收层后 persist 档重绘）
       await until(() => stripAnsi(io.output.slice(mark)).includes('审批策略：on-request（即刻生效于后续工具调用）'));
-      expect(tierEvents().map((event) => event.type)).toEqual(['session/approval-policy']);
+      expect(tierEventsSince().map((event) => event.type)).toEqual(['session/approval-policy']);
       // 再档位：仍在 workspace-write（上一步取消未切）再选 danger 仍经 R03；确认后档位事件后落
       mark = io.output.length;
       io.send('/permissions danger\r');
@@ -4279,7 +4295,7 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       io.send('\x1b[B');
       io.send('\r');
       await until(() => io.output.slice(mark).includes(sandboxModeReceipt('danger')));
-      expect(tierEvents().map((event) => event.type)).toEqual(['session/approval-policy', 'sandbox/mode']);
+      expect(tierEventsSince().map((event) => event.type)).toEqual(['session/approval-policy', 'sandbox/mode']);
       // 同会话下一工具调用起免问：on-request × danger × 沙箱内写 → 零审批面板、工具真执行、放行章 policy-on-request
       //（修前红：内联形只写 settings.json、本会话仍 ask——首个工具调用即弹审批）
       faux.setResponses([
