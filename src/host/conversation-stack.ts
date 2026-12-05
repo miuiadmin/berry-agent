@@ -10,8 +10,9 @@
  *  ③ compaction 服务——SummaryChannel 适配 LlmService（maxChars 预算入
  *     prompt 指令、输出防御性截断）+ 阈值触发器经 onRunSettled 接线
  *     （05 §2 装配挂账 + 判阈双源真值笔全兑现——run 终态从日志末条
- *     assistant 计量供笔〔lastUsageFactOf，末条不回溯〕，真 token 主判、
- *     缺真值回落投影字符估算）；
+ *     assistant 计量供笔〔lastUsageFactOf，末条不回溯——零报形 error/aborted
+ *     终值例外回溯、以最近一条 compaction/surface 为界（批 C·②）〕，真 token
+ *     主判、缺真值回落投影字符估算）；
  *  ④ channels 通道核——fetchProjection/history 同源投影注入（07 §4.1 边表
  *     执法：核零 session 依赖，数据源在此闭包注入）；
  *  ⑤ SessionManager——DriverFactory 注入：open 域工具一次成型（assembleOpenTools
@@ -2669,7 +2670,20 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
  *
  * 取值律（2026-12-05「真值供笔定形注」批注【批 A·④】【批 A·⑤】翻档）：
  * - 只看末条不回溯——上一轮的读数是上一形态的真值、不是本轮的，回溯即拿
- *   旧值冒充新真值（真值可用时不猜，真值缺席就明说缺席）；
+ *   旧值冒充新真值（真值可用时不猜，真值缺席就明说缺席）；**唯一例外 = 零报形
+ *   回溯**（批 C·②，见下条）；
+ * - **零报形回溯例外**（批 C·②——05 §2.1「真值供笔定形注」主控裁定注 + 冷读
+ *   补充注 ①/S3）：末条为 `stopReason ∈ {error, aborted}` 终值且在窗全和为 0
+ *   （含 usage 缺席——零报形失败是「本轮没有测到」而非「上一形态的真值」）时，
+ *   **倒扫回溯**最近一条在窗全和大于 0 的 assistant/message（途中再遇零报形
+ *   笔照常越过）。修「报过一次超限、自救未成之后判阈跌入估算路并对中文低估约
+ *   2.3 倍而判 below」的静默形。**界 = 最近一条 `compaction/surface`**（遮蔽生效
+ *   的事实位——按 end 的终因取界会漏「surface 已落而 end 未落」的崩溃子形）：
+ *   压前真值不再是下界、越过它取值即「压缩成功后首个请求零报形失败时取压前
+ *   旧值再触发一次」的形；**界后无真值 = 无真值不猜**（回落估算路）。边界形：
+ *   `compaction/end` 各终因与 `compaction/start` 不设界；携真值的 `length` 终值
+ *   不属回溯形（它本身就是本轮实测）；非 error/aborted 的零计量终值仍不回溯
+ *   （上条律维持）；
  * - 带出**四桶**（input / output / cacheRead / cacheWrite——同一事件同一读笔），
  *   判阈比较量 = 在窗四桶全和（服务侧以契约面 `inWindowTokensOf` 求和）；
  * - 可信计量判据 = **在窗全和大于 0**（修前 `input > 0`：100% 缓存命中时
@@ -2680,38 +2694,53 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
  *   投影字符估算（chars/4——estimate 兜底档语义在此保底而非在服务侧猜测）；
  * - contextWindow 由调用方经栈级目录点查闭包携带（本函数只读日志、不查目录）。
  */
-export function lastUsageFactOf(log: SessionLog): {
-  usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number };
-} {
+export function lastUsageFactOf(log: SessionLog): UsageFact {
   const events = log.events();
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
+    // 回溯界（批 C·②）：最近一条 compaction/surface——界前的真值是压前读数，不取
+    if (event.type === 'compaction/surface') return {};
     if (event.type !== 'assistant/message') continue;
-    const data = event.data as { usage?: unknown } | null;
+    const data = event.data as { usage?: unknown; stopReason?: unknown } | null;
+    // 零报形终值域（error / aborted）：本笔无可信计量时回溯；其余终值 = 无真值不猜
+    const zeroReportShape = data !== null && (data.stopReason === 'error' || data.stopReason === 'aborted');
     const usage = typeof data === 'object' && data !== null ? data.usage : undefined;
     const record = typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : undefined;
-    if (record === undefined) return {}; // 末条 usage 缺席（坏形）——无真值不猜
-    const bucket = (key: string): number | undefined => {
-      const value = record[key];
-      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-    };
-    // 四桶缺桶 / 非数一律按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧）：
-    // input 位坏形不致整笔丢弃，可信与否只看在窗全和
-    const input = bucket('input') ?? 0;
-    const output = bucket('output');
-    const cacheRead = bucket('cacheRead');
-    const cacheWrite = bucket('cacheWrite');
-    if (inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return {};
-    return {
-      usage: {
-        input,
-        ...(output !== undefined ? { output } : {}),
-        ...(cacheRead !== undefined ? { cacheRead } : {}),
-        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-      },
-    }; // 末条已见而无可信计量——无真值不猜（不回溯）
+    const fact = record === undefined ? undefined : usageFactOfRecord(record);
+    if (fact !== undefined) return fact;
+    if (!zeroReportShape) return {}; // 末条已见而无可信计量——无真值不猜（不回溯）
+    // 零报形：本轮没有测到——继续倒扫（下一轮循环里再见 surface 即止）
   }
-  return {}; // 无 assistant 事件（空 run/纯消费防御路径）
+  return {}; // 无可取的真值（空日志 / 界后全零报形）
+}
+
+/** 真值笔形（lastUsageFactOf 产物——usage 缺席 = 无真值，调用方回落估算路） */
+type UsageFact = { usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number } };
+
+/**
+ * 单条 assistant/message 用量记录 → 真值笔（undefined = 该笔无可信计量）：四桶
+ * 数型透传、其余三桶缺桶不带键、全和不大于 0 即不可信。input 位缺桶 / 非数一律
+ * 按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧：input 位坏形不致
+ * 整笔丢弃，可信与否只看在窗全和）。
+ */
+function usageFactOfRecord(record: Readonly<Record<string, unknown>>): UsageFact | undefined {
+  const bucket = (key: string): number | undefined => {
+    const value = record[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  };
+  const input = bucket('input') ?? 0;
+  const output = bucket('output');
+  const cacheRead = bucket('cacheRead');
+  const cacheWrite = bucket('cacheWrite');
+  if (inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return undefined;
+  return {
+    usage: {
+      input,
+      ...(output !== undefined ? { output } : {}),
+      ...(cacheRead !== undefined ? { cacheRead } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    },
+  };
 }
 
 /**
