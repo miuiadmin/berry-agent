@@ -15,7 +15,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
-import type { TerminalIO } from '../channels/index.js';
+import type { NotifyLevel, TerminalIO } from '../channels/index.js';
 // 前景色 SGR 参数段单源（Wave 7 冷读首轮 F3 M31——血缘块 accent 样式的字节级断言；
 // 深面 import 走测试文件豁免律）
 import { colorSgrFg } from '../channels/engine/index.js';
@@ -26,9 +26,8 @@ import {
   detectHyperlinkCarrier,
   hyperlinkEnvOf,
   TRANSCRIPT_MODE_ENV,
+  withReplayedInput,
 } from '../channels/index.js';
-// `/tui` 脚注文案单源（深面 import——测试文件豁免律；该常量不在 channels 公开面——宿主产码零消费）
-import { TUI_MODE_FOOTER_NOTE } from '../channels/tui/panels/tui-mode-picker.js';
 import { processLinkContext } from '../channels/tui/markdown/link-display.js';
 // 引导面帧动画段帧表（39 池 P4 真装配锁断言——深面 import 走测试文件豁免律）
 import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
@@ -76,6 +75,11 @@ const exitSeqCapture = vi.hoisted(() => ({ events: [] as string[] }));
 /** 屏幕模型装配捕获位（B10——记录传给 TuiBackend 的 screenModel 最终消解结果） */
 const screenModelCapture = vi.hoisted(() => ({
   value: undefined as 'inline' | 'owned' | undefined,
+}));
+
+/** notify 调用账捕获位（B10——降级告知的触发 / 一次性 / 级别负向性质锁；序列 [message, level]） */
+const notifyCapture = vi.hoisted(() => ({
+  calls: [] as Array<{ message: string; level: string | undefined }>,
 }));
 
 /** 命令注册面捕获位（Wave 2 二轮冷读 #1 结构锁——观测真实装配的 localCommands 与 lookupCommand） */
@@ -131,6 +135,12 @@ vi.mock('../channels/index.js', async (importOriginal) => {
         exitSeqCapture.events.push('stop');
         origStop();
       };
+    }
+
+    /** notify 记账后原样转发（零行为替换——B10 降级告知序列的观测缝） */
+    notify(message: string, opts?: { level?: NotifyLevel; hint?: string }): void {
+      notifyCapture.calls.push({ message, level: opts?.level });
+      super.notify(message, opts);
     }
   }
   return { ...actual, TuiBackend: CapturingTuiBackend };
@@ -5570,263 +5580,302 @@ describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 
     ).toBe(5);
   });
 });
+/* ---------------- 屏幕模型 B10：模式消解接线、Apple Terminal over SSH 自动降级告知与 /tui 落盘件 ---------------- */
 
-describe('屏幕模型 B10：模式消解接线、Apple Terminal over SSH 自动降级告知与 /tui 落盘件', () => {
-  it('优先级链（CLI --no-alt-screen > env > settings > 缺省 inline → win32 闸）真装配全验', async () => {
-    const cwd = rigDir('b10-cwd-');
+type B10EntryOptions = Partial<Parameters<typeof runTuiEntry>[0]>;
 
-    // 1) 全缺省 → inline（screenModel 不传）
-    {
-      const dataDir = rigDir('b10-default-');
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, { platform: 'darwin' });
-      expect(screenModelCapture.value).toBeUndefined();
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
+/** 写 settings.json 的 `fullscreenTranscript` 键（undefined = 不写文件——缺席形） */
+function b10Settings(dataDir: string, fullscreenTranscript: boolean | undefined): void {
+  if (fullscreenTranscript !== undefined) {
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript }));
+  }
+}
 
-    // 2) settings fullscreenTranscript=true → owned
-    {
-      const dataDir = rigDir('b10-settings-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, { platform: 'darwin' });
-      expect(screenModelCapture.value).toBe('owned');
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
+/**
+ * 一档全栈装配（B10 用例公共形）：装配前清 notify 账；空框 ctrl+d 退场后回 screenModel、
+ * notify 调用序列与输出字节——**负向断言一律在退场后求值**（告知在首画之后才落帧，
+ * 装配刚返回时帧里什么都没有——彼时断言「不含告知」恒真）。
+ */
+async function rigB10Case(
+  dataDir: string,
+  cwd: string,
+  overrides: B10EntryOptions,
+  beforeExit?: (output: () => string) => Promise<void>,
+) {
+  notifyCapture.calls.length = 0;
+  screenModelCapture.value = undefined;
+  const { entry, io } = await rigEntry(dataDir, cwd, overrides);
+  await beforeExit?.(() => io.output); // 需等帧落字节的断言先等（帧经调度器异步落——即退即丢帧）
+  io.send('\x04');
+  const code = await entry;
+  return {
+    code,
+    screenModel: screenModelCapture.value,
+    notifyCalls: notifyCapture.calls.map((c) => [c.message, c.level] as const),
+    output: io.output,
+  };
+}
 
-    // 3) env=1 压倒 settings=false → owned；env=0 压倒 settings=true → inline
-    {
-      const dataDir = rigDir('b10-env1-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: false }));
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'darwin',
-        env: { [TRANSCRIPT_MODE_ENV]: '1' },
-      });
-      expect(screenModelCapture.value).toBe('owned');
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
-    {
-      const dataDir = rigDir('b10-env0-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'darwin',
-        env: { [TRANSCRIPT_MODE_ENV]: '0' },
-      });
-      expect(screenModelCapture.value).toBeUndefined();
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
+/** 本档的降级告知调用（负向断言用——只看告知本身，不涉其它 notify） */
+const degradeNoticesOf = (calls: ReadonlyArray<readonly [string, string | undefined]>): unknown[] =>
+  calls.filter(([message]) => message === APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
 
-    // 4) 无效 env 值点名 warn 并回落 settings=true → owned
-    {
-      const dataDir = rigDir('b10-envbad-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      screenModelCapture.value = undefined;
+describe('屏幕模型 B10：启动期一次性消解优先级链（CLI > env > settings > 缺省 → 终端限制闸）', () => {
+  const CASES: ReadonlyArray<readonly [string, boolean | undefined, B10EntryOptions, 'inline' | 'owned' | undefined]> =
+    [
+      // [用例名, settings 全屏键（undefined = 缺席）, 覆盖位, 期望 screenModel（undefined = inline）]
+      ['全缺省 → inline', undefined, {}, undefined],
+      ['settings true → owned', true, {}, 'owned'],
+      ['settings false + env=1 → owned', false, { env: { [TRANSCRIPT_MODE_ENV]: '1' } }, 'owned'],
+      ['settings true + env=0 → inline', true, { env: { [TRANSCRIPT_MODE_ENV]: '0' } }, undefined],
+      [
+        'settings 缺席 + env=1（不注平台——缺省平台接线）→ 随本机平台',
+        undefined,
+        { env: { [TRANSCRIPT_MODE_ENV]: '1' } },
+        process.platform === 'win32' ? undefined : 'owned',
+      ],
+      [
+        'settings true（不注平台——缺省平台接线）→ 随本机平台',
+        true,
+        {},
+        process.platform === 'win32' ? undefined : 'owned',
+      ],
+      [
+        'settings true + env=1 + CLI --no-alt-screen → inline',
+        true,
+        { flags: { noPlugins: false, debug: false, noAltScreen: true }, env: { [TRANSCRIPT_MODE_ENV]: '1' } },
+        undefined,
+      ],
+      [
+        'settings true + env=1 + win32 → inline',
+        true,
+        { platform: 'win32', env: { [TRANSCRIPT_MODE_ENV]: '1' } },
+        undefined,
+      ],
+      [
+        '显式 transcriptMode 注入压倒一切（win32 + CLI 旗仍 owned——pty / 夹具契约）',
+        undefined,
+        {
+          platform: 'win32',
+          flags: { noPlugins: false, debug: false, noAltScreen: true },
+          transcriptMode: 'owned',
+        },
+        'owned',
+      ],
+    ];
+
+  it.each(CASES)(
+    '%s',
+    async (_name, settingsValue, overrides, expected) => {
+      const dataDir = rigDir('b10-chain-');
+      b10Settings(dataDir, settingsValue);
+      const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, rigDir('b10-cwd-'), overrides);
+      expect(code).toBe(0);
+      expect(screenModel).toBe(expected);
+      expect(degradeNoticesOf(notifyCalls)).toEqual([]); // 未经探针压回——零告知
+      // `/tui` 命令未注册（开窗位须动编排层——归 B10 第二笔）：真装配的本地命令册无该项
+      expect(commandSurfaceCapture.localCommands?.some((command) => command.name === 'tui')).toBe(false);
+    },
+    30_000,
+  );
+
+  it('env 无效值点名 warn（携原值）后走 settings；env 缺席与有效值不 warn', async () => {
+    const dataDir = rigDir('b10-envbad-');
+    b10Settings(dataDir, true);
+    for (const raw of ['yes', undefined, '1', '0']) {
       const errLines: string[] = [];
       const errSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
         errLines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
         return true;
       }) as typeof process.stderr.write);
       try {
-        const { entry, io } = await rigEntry(dataDir, cwd, {
+        const { code, screenModel } = await rigB10Case(dataDir, rigDir('b10-cwd-'), {
           platform: 'darwin',
-          env: { [TRANSCRIPT_MODE_ENV]: 'yes' },
+          env: raw === undefined ? {} : { [TRANSCRIPT_MODE_ENV]: raw },
         });
-        expect(screenModelCapture.value).toBe('owned');
-        io.send('\x04');
-        expect(await entry).toBe(0);
+        expect(code).toBe(0);
+        // 无效值回落 settings=true → owned；缺席 / '1' 同为 owned；'0' 强制 inline
+        expect(screenModel).toBe(raw === '0' ? undefined : 'owned');
       } finally {
         errSpy.mockRestore();
       }
-      expect(errLines.join('')).toContain(TRANSCRIPT_MODE_ENV);
-      expect(errLines.join('')).toContain('yes');
+      const text = errLines.join('');
+      if (raw === 'yes') {
+        expect(text).toContain(TRANSCRIPT_MODE_ENV);
+        expect(text).toContain('yes');
+        expect(text).toContain('0|1');
+      } else {
+        expect(text).not.toContain(TRANSCRIPT_MODE_ENV); // 缺席 / 有效值零 warn
+      }
     }
+  }, 60_000);
+});
 
-    // 5) CLI --no-alt-screen 压倒 env=1 与 settings=true → inline
-    {
-      const dataDir = rigDir('b10-cli-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
+describe('屏幕模型 B10：Apple Terminal over SSH 自动降级——降级告知的触发 / 一次性 / 级别 / 不误触发', () => {
+  const SSH = { SSH_TTY: '/dev/pts/0' };
+
+  it('探针判真 → 降 inline；告知恰一次、级别 warn、落帧', async () => {
+    const probe = vi.fn(async () => true);
+    const dataDir = rigDir('b10-ssh-apple-');
+    b10Settings(dataDir, true);
+    const { code, screenModel, notifyCalls, output } = await rigB10Case(
+      dataDir,
+      rigDir('b10-cwd-'),
+      {
         platform: 'darwin',
-        flags: { noPlugins: false, debug: false, noAltScreen: true },
-        env: { [TRANSCRIPT_MODE_ENV]: '1' },
-      });
-      expect(screenModelCapture.value).toBeUndefined();
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
-
-    // 6) win32 终端限制闸压倒 env=1 与 settings=true → inline（且不调用 SSH 探针）
-    {
-      const dataDir = rigDir('b10-win32-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      const probe = vi.fn(async () => true);
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'win32',
-        env: { [TRANSCRIPT_MODE_ENV]: '1', SSH_TTY: '/dev/pts/0' },
+        env: SSH,
         probeAppleTerminalOverSsh: probe,
-      });
-      expect(screenModelCapture.value).toBeUndefined();
-      expect(probe).not.toHaveBeenCalled();
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
+      },
+      async (out) => {
+        // 告知帧异步落字节——等帧到场（2s 预算）再退场，否则「落帧」断言空转
+        await until(() => stripAnsi(out()).includes(APPLE_TERMINAL_SSH_DEGRADE_NOTICE));
+      },
+    );
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(code).toBe(0);
+    expect(screenModel).toBeUndefined(); // 压回 inline
+    // 四项性质一并锁：不误触发（恰一条）、一次性（不发两遍）、级别 warn、文案单源
+    expect(notifyCalls).toEqual([[APPLE_TERMINAL_SSH_DEGRADE_NOTICE, 'warn']]);
+    expect(stripAnsi(output)).toContain(APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
+  }, 30_000);
 
-    // 7) 显式 transcriptMode 注入位直通（pty/测试夹具契约）
+  it('不误触发五档：tmux 在场 / 非 Apple 应答 / --no-alt-screen / win32 / 探针抛错——零告知', async () => {
+    const cwd = rigDir('b10-cwd-');
+    // (1) SSH + TMUX 在场 → 探针不起、保持 owned
     {
-      const dataDir = rigDir('b10-override-');
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'win32',
-        flags: { noPlugins: false, debug: false, noAltScreen: true },
-        transcriptMode: 'owned',
-      });
-      expect(screenModelCapture.value).toBe('owned');
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
-  });
-
-  it('Apple Terminal over SSH 自动降级：落 inline 并输出告知帧；tmux / 非 Apple / --no-alt-screen 不误触发', async () => {
-    const cwd = rigDir('b10-ssh-cwd-');
-
-    // 1) SSH + 无复用器 + settings=true + 探针返回 true → 降为 inline 且帧内含告知文案
-    {
-      const dataDir = rigDir('b10-ssh-apple-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
       const probe = vi.fn(async () => true);
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'darwin',
-        env: { SSH_TTY: '/dev/pts/0' },
-        probeAppleTerminalOverSsh: probe,
-      });
-      expect(probe).toHaveBeenCalledTimes(1);
-      expect(screenModelCapture.value).toBeUndefined();
-      await until(() => stripAnsi(io.output).includes(APPLE_TERMINAL_SSH_DEGRADE_NOTICE));
-      expect(stripAnsi(io.output)).toContain(APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
-      io.send('\x04');
-      expect(await entry).toBe(0);
-    }
-
-    // 2) SSH + TMUX 在场 → 跳过探针、保持 owned、无降级通知
-    {
       const dataDir = rigDir('b10-ssh-tmux-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      const probe = vi.fn(async () => true);
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
+      b10Settings(dataDir, true);
+      const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, cwd, {
         platform: 'darwin',
-        env: { SSH_TTY: '/dev/pts/0', TMUX: '/tmp/tmux-1000/default,1,0' },
+        env: { ...SSH, TMUX: '/tmp/tmux-1000/default,1,0' },
         probeAppleTerminalOverSsh: probe,
       });
       expect(probe).not.toHaveBeenCalled();
-      expect(screenModelCapture.value).toBe('owned');
-      expect(stripAnsi(io.output)).not.toContain(APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
-      io.send('\x04');
-      expect(await entry).toBe(0);
+      expect(code).toBe(0);
+      expect(screenModel).toBe('owned');
+      expect(degradeNoticesOf(notifyCalls)).toEqual([]);
     }
-
-    // 3) SSH + 非 Apple Terminal（探针返 false）→ 保持 owned、无降级通知
+    // (2) SSH + 非 Apple Terminal（探针返 false）→ 保持 owned
     {
-      const dataDir = rigDir('b10-ssh-other-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
       const probe = vi.fn(async () => false);
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
+      const dataDir = rigDir('b10-ssh-other-');
+      b10Settings(dataDir, true);
+      const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, cwd, {
         platform: 'darwin',
         env: { SSH_CONNECTION: '10.0.0.1 50000 10.0.0.2 22' },
         probeAppleTerminalOverSsh: probe,
       });
       expect(probe).toHaveBeenCalledTimes(1);
-      expect(screenModelCapture.value).toBe('owned');
-      expect(stripAnsi(io.output)).not.toContain(APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
-      io.send('\x04');
-      expect(await entry).toBe(0);
+      expect(code).toBe(0);
+      expect(screenModel).toBe('owned');
+      expect(degradeNoticesOf(notifyCalls)).toEqual([]);
     }
-
-    // 4) --no-alt-screen 已强制 inline → 不探、无降级通知
+    // (3) --no-alt-screen 已强制 inline → 不探
     {
-      const dataDir = rigDir('b10-ssh-flag-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
       const probe = vi.fn(async () => true);
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
+      const dataDir = rigDir('b10-ssh-flag-');
+      b10Settings(dataDir, true);
+      const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, cwd, {
         platform: 'darwin',
         flags: { noPlugins: false, debug: false, noAltScreen: true },
-        env: { SSH_TTY: '/dev/pts/0' },
+        env: SSH,
         probeAppleTerminalOverSsh: probe,
       });
       expect(probe).not.toHaveBeenCalled();
-      expect(screenModelCapture.value).toBeUndefined();
-      expect(stripAnsi(io.output)).not.toContain(APPLE_TERMINAL_SSH_DEGRADE_NOTICE);
-      io.send('\x04');
-      expect(await entry).toBe(0);
+      expect(code).toBe(0);
+      expect(screenModel).toBeUndefined();
+      expect(degradeNoticesOf(notifyCalls)).toEqual([]);
     }
-
-    // 5) 探针抛错 → 保守 fail-open 维持 owned，不炸启动
+    // (4) win32 终端限制闸先压回 → 不探；win32 压回不发告知（规范明文）
     {
-      const dataDir = rigDir('b10-ssh-err-');
-      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
-      const probe = vi.fn(async () => {
-        throw new Error('tty timeout');
-      });
-      screenModelCapture.value = undefined;
-      const { entry, io } = await rigEntry(dataDir, cwd, {
-        platform: 'darwin',
-        env: { SSH_TTY: '/dev/pts/0' },
+      const probe = vi.fn(async () => true);
+      const dataDir = rigDir('b10-ssh-win32-');
+      b10Settings(dataDir, true);
+      const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, cwd, {
+        platform: 'win32',
+        env: SSH,
         probeAppleTerminalOverSsh: probe,
       });
-      expect(probe).toHaveBeenCalledTimes(1);
-      expect(screenModelCapture.value).toBe('owned');
-      io.send('\x04');
-      expect(await entry).toBe(0);
+      expect(probe).not.toHaveBeenCalled();
+      expect(code).toBe(0);
+      expect(screenModel).toBeUndefined();
+      expect(degradeNoticesOf(notifyCalls)).toEqual([]);
     }
-  });
+    // (5) 探针抛错 → 保守 fail-open 维持 owned、点名 warn、零告知
+    {
+      const dataDir = rigDir('b10-ssh-err-');
+      b10Settings(dataDir, true);
+      const errLines: string[] = [];
+      const errSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+        errLines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stderr.write);
+      try {
+        const { code, screenModel, notifyCalls } = await rigB10Case(dataDir, cwd, {
+          platform: 'darwin',
+          env: SSH,
+          probeAppleTerminalOverSsh: async () => {
+            throw new Error('tty timeout');
+          },
+        });
+        expect(code).toBe(0);
+        expect(screenModel).toBe('owned');
+        expect(degradeNoticesOf(notifyCalls)).toEqual([]);
+      } finally {
+        errSpy.mockRestore();
+      }
+      expect(errLines.join('')).toContain('保守维持原模式');
+    }
+  }, 120_000);
+});
 
+describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
   it('saveTuiModePreference：单键写盘保留他键、返回单源回执；无数据目录返 warn、坏文件返 error', () => {
     const dir = rigDir('b10-save-');
     writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark', keepOther: 1 }));
 
     const r1 = saveTuiModePreference(dir, true);
     expect(r1.ok).toBe(true);
-    if (r1.ok) {
-      expect(r1.receipt).toContain('已保存 TUI 模式：');
-      expect(r1.receipt).toContain('fullscreen');
-      expect(r1.receipt).toContain(TUI_MODE_FOOTER_NOTE);
-    }
+    if (r1.ok) expect(r1.receipt).toBe('已保存 TUI 模式：全屏视图（fullscreen）——重启后生效；启动旗标仍优先');
     const disk1 = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
     expect(disk1).toEqual({ theme: 'dark', keepOther: 1, fullscreenTranscript: true });
 
     const r2 = saveTuiModePreference(dir, false);
     expect(r2.ok).toBe(true);
-    if (r2.ok) expect(r2.receipt).toContain('scrollback');
+    if (r2.ok) expect(r2.receipt).toBe('已保存 TUI 模式：终端滚动（scrollback）——重启后生效；启动旗标仍优先');
     expect(readHostSettings(dir).settings.fullscreenTranscript).toBe(false);
 
     // 无数据目录
     const noDir = saveTuiModePreference(null, true);
-    expect(noDir.ok).toBe(false);
-    if (!noDir.ok) expect(noDir.level).toBe('warn');
-
+    expect(noDir).toEqual({ ok: false, level: 'warn', message: expect.stringContaining('无数据目录') });
     // settings.json 坏形拒写
     const badDir = rigDir('b10-save-bad-');
     writeFileSync(join(badDir, SETTINGS_BASENAME), '{not valid json');
-    const bad = saveTuiModePreference(badDir, true);
-    expect(bad.ok).toBe(false);
-    if (!bad.ok) expect(bad.level).toBe('error');
+    expect(saveTuiModePreference(badDir, true)).toEqual({
+      ok: false,
+      level: 'error',
+      message: expect.stringContaining('TUI 模式未保存'),
+    });
+  });
+
+  it('引导面板单键读经回放适配器：待回放字节作为首个按键到账，其后经适配器订阅零重影、实时字节直达', async () => {
+    const inner = new FakeTerminalIO();
+    const wrapped = withReplayedInput(inner, 'q');
+    await expect(readSingleKeyFromIo(wrapped)).resolves.toBe('q'); // 面板读是首个订阅者——待回放键到账
+    const got: string[] = [];
+    wrapped.onInput((d) => got.push(d));
+    await tick();
+    await tick();
+    expect(got).toEqual([]); // 面板期按键不被重复收账（零重影）
+    inner.send('live');
+    expect(got).toEqual(['live']); // 其后实时字节直达
   });
 
   it('接线结构锁：后端与引导面板单键读都经 `backendIo`（探针跑过即为回放适配器——防持有监听重复收账致按键重影）', () => {
     // 真 TTY 探针路只有 pty 腿能端到端触达；引导面板 × 探针的组合依赖面板单键读成为适配器
     // 首个订阅者（撤持有监听）——绕过适配器直读内层 io 会让面板期按键被重复收账。
-    // 本锁以源码结构钉住该接线（源码读锁先例：localCommands 查表句同文件）。
+    // 本锁以源码结构钉住该接线（源码读锁先例：localCommands 查表句同文件）；行为面见上例。
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     expect(source).toContain('new TuiBackend(backendIo, {');
     expect(source).toContain('() => readSingleKeyFromIo(backendIo)');

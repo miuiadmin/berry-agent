@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
+import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import {
   buildTuiModeSelectionItems,
   formatTuiModeSavedReceipt,
@@ -161,7 +162,7 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(narrow).toContain(TUI_MODE_FOOTER_NOTE);
   });
 
-  it('行集构造单源与落盘回执文案单源', () => {
+  it('行集构造单源与落盘回执文案逐字钉（设计稿 §7.4 `/tui` 行追注——脚注与回执两形）', () => {
     const a = buildTuiModeSelectionItems(false);
     expect(a.initialSelectedIndex).toBe(0);
     expect(a.items.map((i) => [i.name, i.isCurrent, i.requireExplicitConfirmation])).toEqual([
@@ -172,11 +173,52 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(b.initialSelectedIndex).toBe(1);
     expect(b.items[1]?.isCurrent).toBe(true);
 
-    expect(formatTuiModeSavedReceipt(false)).toContain('已保存 TUI 模式：');
-    expect(formatTuiModeSavedReceipt(false)).toContain('scrollback');
-    expect(formatTuiModeSavedReceipt(false)).toContain(TUI_MODE_FOOTER_NOTE);
-    expect(formatTuiModeSavedReceipt(true)).toContain('已保存 TUI 模式：');
-    expect(formatTuiModeSavedReceipt(true)).toContain('fullscreen');
-    expect(formatTuiModeSavedReceipt(true)).toContain(TUI_MODE_FOOTER_NOTE);
+    expect(TUI_MODE_FOOTER_NOTE).toBe('重启后生效；启动旗标仍优先');
+    expect(formatTuiModeSavedReceipt(false)).toBe(
+      '已保存 TUI 模式：终端滚动（scrollback）——重启后生效；启动旗标仍优先',
+    );
+    expect(formatTuiModeSavedReceipt(true)).toBe('已保存 TUI 模式：全屏视图（fullscreen）——重启后生效；启动旗标仍优先');
+  });
+
+  it('Panel 面可观测：truecolor 携 userMessageBg 主题下四周内衬——说明↔行归属、页脚键位提示与脚注逐行钉', () => {
+    // 与 thinking-picker.test.ts 同形：truecolor 携 userMessageBg → Panel surface inset（上 1 / 左 2 / 右 2），
+    // 内容列 [2, 118)（宽 120——足够放下 scrollback 的长说明）；surface: 'panel' 写错即内衬消失
+    // （缺省主题下 userMessageBg 为 undefined，该选项不可观测）
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const picker = new TuiModePicker({
+      currentFullscreen: false,
+      onSelect: () => {},
+      onExit: () => {},
+      theme: tc,
+    });
+    const { grid, lines } = dumpLines(picker, 120);
+    const sbRow = lines.findIndex((l) => l.trimStart().startsWith('› 1. scrollback'));
+    expect(sbRow).toBeGreaterThan(0); // 上内衬 1 行——内容不自首行起
+    expect(grid.getCell(sbRow, 2)?.grapheme).toBe('›'); // 左内衬 2 列
+    for (let c = 2; c < 118; c++) expect(grid.getCell(sbRow, c)?.style?.bg).toBe(tc.selectionBg);
+    // 说明↔行归属（两项说明对调即红）
+    expect(lines[sbRow]).toMatch(/›\s*1\.\s*scrollback \(current\)\s+终端原生复制、粘贴与滚动回看/);
+    expect(lines[sbRow]).toContain('屏幕阅读器与终端原生查找用户的正式退路');
+    const fsRow = lines.findIndex((l) => l.trimStart().startsWith('2. fullscreen'));
+    expect(fsRow).toBe(sbRow + 1);
+    expect(lines[fsRow]).toMatch(/\s2\.\s*fullscreen\s+在 berry 的全屏视图内滚动$/);
+    expect(lines[fsRow]).not.toContain('终端原生');
+    // 页脚键位提示（置空即红）
+    const hintRow = lines.findIndex((l) => l.includes('移动') && l.includes('确认') && l.includes('取消'));
+    expect(hintRow).toBeGreaterThan(fsRow);
+    expect(lines[hintRow]).toMatch(/↑↓\s+移动/);
+    expect(lines[hintRow]).toMatch(/enter\s+确认/);
+    expect(lines[hintRow]).toMatch(/q\/esc\s+取消/);
+    // 脚注逐字
+    expect(lines.find((l) => l.includes('重启后生效'))?.trim()).toBe('重启后生效；启动旗标仍优先');
+  });
+
+  it('setMaxHeight 委托：设帽后量高与渲染高度被夹到帽', () => {
+    const picker = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
+    const natural = picker.measure(96);
+    expect(natural).toBeGreaterThan(4);
+    picker.setMaxHeight(4);
+    expect(picker.measure(96)).toBeLessThanOrEqual(4);
+    expect(dumpLines(picker, 96).lines.length).toBeLessThanOrEqual(4);
   });
 });

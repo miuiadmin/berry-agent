@@ -10,7 +10,8 @@
  * B10 探测面：触发门（SSH ∧ 无复用器）、成对判别（用例表照搬 codex）、应答剔除与回放、
  * 两段截止探针（快 250ms / 慢 1000ms）、窗内字节回放适配器。
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Engine, ProcessTerminalIO } from '../../engine/index.js';
 import type { TerminalIO } from '../../engine/index.js';
 import {
   APPLE_TERMINAL_PROBE_FAST_TIMEOUT_MS,
@@ -20,6 +21,7 @@ import {
   TRANSCRIPT_MODE_ENV,
   TRANSCRIPT_MODE_SETTING_KEY,
   classifyTranscriptModeEnv,
+  type AppleTerminalProbeOutcome,
   isAppleTerminalDeviceAttributes,
   probeAppleTerminalOverSsh,
   resolveTranscriptMode,
@@ -149,18 +151,26 @@ describe('resolveTranscriptModeDetail（B10：终端限制降级原因单源判�
     ).toEqual({ mode: 'inline' });
   });
 
-  it('win32 压回配置偏好 owned 时标 win32 降级原因', () => {
+  it('win32 压回配置偏好 owned 时标 win32 降级原因；win32 与 Apple Terminal 两闸同真时 win32 先判（产线不可达——纯函数层判序锁）', () => {
     expect(
       resolveTranscriptModeDetail({
         settings: { fullscreenTranscript: true },
         platform: 'win32',
       }),
     ).toEqual({ mode: 'inline', degradedReason: 'win32' });
+    expect(
+      resolveTranscriptModeDetail({
+        settings: { fullscreenTranscript: true },
+        platform: 'win32',
+        appleTerminalOverSsh: true,
+      }),
+    ).toEqual({ mode: 'inline', degradedReason: 'win32' });
   });
 
-  it('降级告知文案非空且不依赖 TERM_PROGRAM', () => {
-    expect(APPLE_TERMINAL_SSH_DEGRADE_NOTICE).toContain('Apple Terminal');
-    expect(APPLE_TERMINAL_SSH_DEGRADE_NOTICE).toContain('SSH');
+  it('降级告知文案逐字钉（设计稿 §7.4 运行时降级行追注——事实 + 原因 + 结果）', () => {
+    expect(APPLE_TERMINAL_SSH_DEGRADE_NOTICE).toBe(
+      '检测到经 SSH 连接的 Apple Terminal——该环境下全屏视图不可靠，本次已改用终端原生滚动',
+    );
   });
 });
 
@@ -189,6 +199,11 @@ describe('shouldProbeAppleTerminalOverSsh（B10：SSH + 无复用器环境门，
     ['SSH + TERM=screen-256color → 不探', { SSH_TTY: '/dev/pts/0', TERM: 'screen-256color' }, false],
     ['SSH + TERM=tmux-256color → 不探', { SSH_TTY: '/dev/pts/0', TERM: 'tmux-256color' }, false],
     ['SSH + TERM=xterm-256color → 探', { SSH_TTY: '/dev/pts/0', TERM: 'xterm-256color' }, true],
+    [
+      'SSH + TERM=SCREEN-256color（大小写敏感——与 R105 detectHyperlinkCarrier 同判）→ 探',
+      { SSH_TTY: '/dev/pts/0', TERM: 'SCREEN-256color' },
+      true,
+    ],
   ] as const)('%s', (_label, env, expected) => {
     expect(shouldProbeAppleTerminalOverSsh(env)).toBe(expected);
   });
@@ -242,6 +257,11 @@ describe('isAppleTerminalDeviceAttributes（B10：DA1+DA2 成对判别与粘贴�
     expect(isAppleTerminalDeviceAttributes(tooLong)).toBeNull();
     // 超长段不算应答，但不妨碍其后的真应答被识别
     expect(isAppleTerminalDeviceAttributes(`${tooLong}${signatureApple()}`)).toBe(true);
+    // 载荷扫描上限 64 的含不含：终结字节落在下标 63（载荷 63 字符）仍在限内——成对；落在下标 64 即出限
+    const atLimit = `\x1b[>${'1;'.repeat(31)}1c`; // 载荷 63 字符 + c
+    expect(isAppleTerminalDeviceAttributes(`\x1b[?1;2c${atLimit}`)).toBe(false); // 成对（非 Apple 签名）
+    const pastLimit = `\x1b[>${'1;'.repeat(32)}c`; // 载荷 64 字符 + c
+    expect(isAppleTerminalDeviceAttributes(`\x1b[?1;2c${pastLimit}`)).toBeNull(); // 出限不算应答
   });
 });
 
@@ -269,47 +289,86 @@ describe('stripDeviceAttributeReplies（B10：只剔本探针应答、其余字�
   });
 });
 
-describe('probeAppleTerminalOverSsh（B10：TTY 短探针——两段截止与窗内字节回放）', () => {
+describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、两段截止与窗内字节回放；假时钟）', () => {
   interface StubIo {
     readonly io: TerminalIO;
     readonly writes: string[];
     readonly rawHistory: boolean[];
     readonly listeners: Set<(data: string) => void>;
+    /** 当前 raw 真值 */
+    raw(): boolean;
     emit(chunk: string): void;
   }
-  function makeStubIo(initialRaw = false, throwOnWrite = false): StubIo {
-    let raw = initialRaw;
+  interface StubOptions {
+    /** 初始 raw 态（探针须复原到此态） */
+    readonly initialRaw?: boolean;
+    readonly throwOnWrite?: boolean;
+    readonly throwOnIsRaw?: boolean;
+    readonly throwOnSetRawMode?: boolean;
+    readonly throwOnSubscribe?: boolean;
+    readonly throwOnUnsubscribe?: boolean;
+  }
+  function makeStubIo(options: StubOptions = {}): StubIo {
+    let raw = options.initialRaw === true;
     const rawHistory: boolean[] = [];
     const writes: string[] = [];
     const listeners = new Set<(data: string) => void>();
     const io: TerminalIO = {
       write(data: string) {
-        if (throwOnWrite) throw new Error('EIO');
+        if (options.throwOnWrite) throw new Error('EIO');
         writes.push(data);
       },
       size: () => ({ columns: 80, rows: 24 }),
       setRawMode(enable: boolean) {
+        if (options.throwOnSetRawMode) throw new Error('ENOTTY');
         raw = enable;
         rawHistory.push(enable);
       },
-      isRaw: () => raw,
+      isRaw() {
+        if (options.throwOnIsRaw) throw new Error('ENOTTY');
+        return raw;
+      },
       pause() {},
       resume() {},
       onInput(listener) {
+        if (options.throwOnSubscribe) throw new Error('EMFILE');
         listeners.add(listener);
-        return () => listeners.delete(listener);
+        return () => {
+          if (options.throwOnUnsubscribe) throw new Error('EBADF');
+          listeners.delete(listener);
+        };
       },
       onResize: () => () => {},
     };
     const emit = (chunk: string): void => {
       for (const l of [...listeners]) l(chunk);
     };
-    return { io, writes, rawHistory, listeners, emit };
+    return { io, writes, rawHistory, listeners, emit, raw: () => raw };
   }
 
-  it('发 DA1+DA2 探针串；拆片收到 Apple Terminal 回传即刻判真并复原 raw 态与撤监听', async () => {
-    const stub = makeStubIo(false);
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 200, slowTimeoutMs: 400 });
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 探针结算标志（`.then` 回调置位——advance 排空微任务后可读） */
+  function track(pending: Promise<AppleTerminalProbeOutcome>): { settled(): boolean } {
+    const state = { done: false };
+    void pending.then(() => {
+      state.done = true;
+    });
+    return { settled: () => state.done };
+  }
+  /** 推进假时钟（排空其间微任务） */
+  const advance = async (ms: number): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(ms);
+  };
+
+  it('发 DA1+DA2 探针串；拆片收到 Apple Terminal 回传即刻判真并复原 raw 态、撤监听、清定时器', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
     expect(stub.writes).toEqual(['\x1b[c\x1b[>c']);
     expect(stub.rawHistory).toEqual([true]); // 探针窗内保持 raw（防 cooked 态回显应答）
     expect(stub.listeners.size).toBe(1);
@@ -318,116 +377,166 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——两段截止与�
     expect(await pending).toEqual({ appleTerminal: true, replay: '' });
     expect(stub.rawHistory).toEqual([true, false]);
     expect(stub.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0); // 结算后定时器必然清理
   });
 
   it('收到他牌终端的成对应答即刻判否并保持先验 raw=true；窗内键入字节原序回放', async () => {
-    const stub = makeStubIo(true);
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 200, slowTimeoutMs: 400 });
+    const stub = makeStubIo({ initialRaw: true });
+    const pending = probeAppleTerminalOverSsh(stub.io);
     stub.emit('h\x1b[?62;22ci\x1b[>0;276;0c');
     expect(await pending).toEqual({ appleTerminal: false, replay: 'hi' });
     expect(stub.rawHistory).toEqual([true, true]);
     expect(stub.listeners.size).toBe(0);
   });
 
-  it('成对结算：非 Apple 的 DA1 单独到场不提前判否（raw 与监听保持）——DA2 分次到达后即刻判否', async () => {
-    const stub = makeStubIo(false);
-    const started = Date.now();
-    let settled = false;
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 500, slowTimeoutMs: 900 });
-    void pending.then(() => {
-      settled = true;
-    });
+  it('成对结算：非 Apple 的 DA1 单独到场不提前判否（推进 200ms raw 与监听保持）——DA2 分次到达后即刻判否', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
     stub.emit('\x1b[?62;22c'); // DA1 单独到场（非 Apple 签名）
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await advance(200);
     // 提前判否会把仍在其后的 DA2 应答留在 raw 复原之后（内核 ECHOCTL 回显上屏）——故不收口
-    expect(settled).toBe(false);
+    expect(state.settled()).toBe(false);
     expect(stub.rawHistory).toEqual([true]);
     expect(stub.listeners.size).toBe(1);
     stub.emit('\x1b[>1;10;0c'); // DA2 随后分次到达
     expect(await pending).toEqual({ appleTerminal: false, replay: '' });
-    expect(Date.now() - started).toBeLessThan(350); // 成对即结算——未拖到快截止（500ms）
     expect(stub.rawHistory).toEqual([true, false]);
     expect(stub.listeners.size).toBe(0);
   });
 
   it('成对结算（判真侧）：Apple 签名分次到达——DA1 单独到场时同样不收口，DA2 到达即判真', async () => {
-    const stub = makeStubIo(false);
-    let settled = false;
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 500, slowTimeoutMs: 900 });
-    void pending.then(() => {
-      settled = true;
-    });
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
     stub.emit('\x1b[?1;2c');
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(settled).toBe(false);
+    await advance(200);
+    expect(state.settled()).toBe(false);
     expect(stub.rawHistory).toEqual([true]);
     stub.emit('\x1b[>1;95;0c');
     expect(await pending).toEqual({ appleTerminal: true, replay: '' });
     expect(stub.rawHistory).toEqual([true, false]);
   });
 
-  it('快截止：窗内只见 DA1（终端不应答 DA2）——在快截止判否，不拖到慢截止', async () => {
-    const stub = makeStubIo(false);
-    const started = Date.now();
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 40, slowTimeoutMs: 400 });
+  it('快截止（缺省 250ms）：窗内只见 DA1（终端不应答 DA2）——249ms 仍挂起、恰在 250ms 判否，不拖到慢截止', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io); // 缺省时长——接线面同锁
+    const state = track(pending);
     stub.emit('\x1b[?1;2c');
+    await advance(249);
+    expect(state.settled()).toBe(false);
+    await advance(1);
+    expect(state.settled()).toBe(true);
     expect(await pending).toEqual({ appleTerminal: false, replay: '' });
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(30);
-    expect(elapsed).toBeLessThan(300);
     expect(stub.rawHistory).toEqual([true, false]);
     expect(stub.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('慢链路：快截止内零应答 → 延到慢截止；迟到的成对应答照常判真', async () => {
-    const stub = makeStubIo(false);
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 30, slowTimeoutMs: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 60)); // 越过快截止仍无应答
+  it('快截止时残缺序列按零应答计：缓冲里只有未闭合的 `ESC[?1;2` → 250ms 不收口，延到慢截止', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
+    stub.emit('\x1b[?1;2'); // 无终点字节 c——不计「已见」
+    await advance(250);
+    expect(state.settled()).toBe(false); // 零应答路：延到慢截止
+    await advance(750);
+    expect(state.settled()).toBe(true);
+    expect(await pending).toEqual({ appleTerminal: false, replay: '\x1b[?1;2' }); // 残缺序列非应答——原样回放
+  });
+
+  it('慢链路（缺省时长）：快截止内零应答 → 250ms 仍挂起；迟到成对应答在慢窗内到齐照常判真', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
+    await advance(300);
+    expect(state.settled()).toBe(false);
     expect(stub.listeners.size).toBe(1); // 仍在等
     stub.emit('\x1b[?1;2c\x1b[>1;95;0c');
     expect(await pending).toEqual({ appleTerminal: true, replay: '' });
   });
 
   it('慢链路 + 拆片迟到应答：慢窗内残缺不成对不提前判否，补齐后判真', async () => {
-    const stub = makeStubIo(false);
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 20, slowTimeoutMs: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 45));
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
+    await advance(400);
     stub.emit('\x1b[?1;2c\x1b[>1;95;'); // DA2 残缺
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(stub.listeners.size).toBe(1); // 未提前判否
+    await advance(100);
+    expect(state.settled()).toBe(false); // 未提前判否
     stub.emit('0c');
     expect(await pending).toEqual({ appleTerminal: true, replay: '' });
   });
 
-  it('慢截止无任何应答保守判否并清理监听与复原 raw；窗内键入随回执带回', async () => {
-    const stub = makeStubIo(false);
-    const started = Date.now();
-    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 15, slowTimeoutMs: 60 });
+  it('慢截止（缺省 1000ms）自探针起算：零应答 999ms 仍挂起、恰在 1000ms 判否；监听撤净、raw 复原、定时器清零', async () => {
+    const stub = makeStubIo();
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
     stub.emit('ty'); // 窗内键入
+    await advance(999);
+    expect(state.settled()).toBe(false);
+    await advance(1);
+    expect(state.settled()).toBe(true);
     expect(await pending).toEqual({ appleTerminal: false, replay: 'ty' });
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(50);
     expect(stub.rawHistory).toEqual([true, false]);
     expect(stub.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('写出抛错保守判否且不遗留监听、复原 raw；缓冲超限（64 KiB）即刻判否', async () => {
-    const broken = makeStubIo(false, true);
-    expect(await probeAppleTerminalOverSsh(broken.io, { fastTimeoutMs: 100, slowTimeoutMs: 200 })).toEqual({
+  it('缓冲上限（64 KiB）即刻判否：恰至上限即结算、不等任何截止；未至上限不触发', async () => {
+    const cap = 64 * 1024;
+    const atCap = makeStubIo();
+    const pendingAtCap = probeAppleTerminalOverSsh(atCap.io, { fastTimeoutMs: 10_000, slowTimeoutMs: 20_000 });
+    atCap.emit('x'.repeat(cap));
+    expect(await pendingAtCap).toEqual({ appleTerminal: false, replay: 'x'.repeat(cap) }); // 失败形全量回放
+    expect(atCap.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const belowCap = makeStubIo();
+    const pendingBelow = probeAppleTerminalOverSsh(belowCap.io, { fastTimeoutMs: 10_000, slowTimeoutMs: 20_000 });
+    const belowState = track(pendingBelow);
+    belowCap.emit('x'.repeat(cap - 1));
+    await advance(0);
+    expect(belowState.settled()).toBe(false); // 差一字节不满——不触发上限路
+    await advance(20_000);
+    expect((await pendingBelow).appleTerminal).toBe(false);
+  });
+
+  it('写出抛错即刻保守判否且不遗留监听、复原 raw、清定时器', async () => {
+    const stub = makeStubIo({ throwOnWrite: true });
+    expect(await probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 5000, slowTimeoutMs: 9000 })).toEqual({
       appleTerminal: false,
       replay: '',
     });
-    expect(broken.rawHistory).toEqual([true, false]);
-    expect(broken.listeners.size).toBe(0);
-
-    const flooded = makeStubIo(false);
-    const pending = probeAppleTerminalOverSsh(flooded.io, { fastTimeoutMs: 500, slowTimeoutMs: 900 });
-    flooded.emit('x'.repeat(64 * 1024));
-    expect((await pending).appleTerminal).toBe(false);
-    expect(flooded.listeners.size).toBe(0);
+    expect(stub.rawHistory).toEqual([true, false]);
+    expect(stub.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('缺省时长常量与 codex 对齐（快 250ms / 慢 1000ms）', () => {
+  it('同步位抛错走外层 catch——保守判否、不抛、不留 raw 与定时器（产线调用位无 try/catch）', async () => {
+    // isRaw() 抛错：未动 raw——无复原写
+    const isRawThrows = makeStubIo({ throwOnIsRaw: true });
+    expect(await probeAppleTerminalOverSsh(isRawThrows.io)).toEqual({ appleTerminal: false, replay: '' });
+    expect(isRawThrows.rawHistory).toEqual([]);
+    // setRawMode(true) 抛错：raw 未切换成功——不尝试复原
+    const setRawThrows = makeStubIo({ throwOnSetRawMode: true });
+    expect(await probeAppleTerminalOverSsh(setRawThrows.io)).toEqual({ appleTerminal: false, replay: '' });
+    expect(setRawThrows.rawHistory).toEqual([]);
+    // onInput 订阅抛错：raw 已切——复原；定时器尚未建
+    const subscribeThrows = makeStubIo({ throwOnSubscribe: true });
+    expect(await probeAppleTerminalOverSsh(subscribeThrows.io)).toEqual({ appleTerminal: false, replay: '' });
+    expect(subscribeThrows.rawHistory).toEqual([true, false]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('退订柄抛错不令探针悬死（resolve 必达——产线退订不抛，防御位）', async () => {
+    const stub = makeStubIo({ throwOnUnsubscribe: true });
+    const pending = probeAppleTerminalOverSsh(stub.io);
+    expect(() => stub.emit('\x1b[?1;2c\x1b[>1;95;0c')).toThrow('EBADF'); // 退订异常照常上抛给发射方
+    expect(await pending).toEqual({ appleTerminal: true, replay: '' }); // 但探针已结算
+  });
+
+  it('缺省时长常量与 codex 对齐（快 250ms / 慢 1000ms）——行为接线由上两例「恰在 250ms / 1000ms 结算」锁', () => {
     expect(APPLE_TERMINAL_PROBE_FAST_TIMEOUT_MS).toBe(250);
     expect(APPLE_TERMINAL_PROBE_SLOW_TIMEOUT_MS).toBe(1000);
     expect(TERMINAL_IDENTITY_QUERY).toBe('\x1b[c\x1b[>c');
@@ -534,11 +643,26 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     expect(gotB).toEqual(['held']);
   });
 
-  it('其余六动词原样委托内层 io', () => {
+  it('唯一订阅者同步撤订且无后继：投递微任务空转不误投已撤订阅者，字节留待其后的订阅者', async () => {
+    const inner = makeInner();
+    const wrapped = withReplayedInput(inner.io, 'held');
+    const gotA: string[] = [];
+    const gotB: string[] = [];
+    const unsubscribeA = wrapped.onInput((d) => gotA.push(d));
+    unsubscribeA();
+    await microtaskTurn(); // 投递微任务已空转一轮
+    expect(gotA).toEqual([]); // 已撤订阅者不得收到
+    wrapped.onInput((d) => gotB.push(d)); // 其后才来的订阅者
+    await microtaskTurn();
+    expect(gotB).toEqual(['held']);
+  });
+
+  it('其余六动词原样委托内层 io（逐动词即时断言——挂起 / 外编期靠 pause 停输入、isRaw 是先验 raw 态依据）', () => {
     const inner = makeInner();
     const writes: string[] = [];
     let raw = false;
     let paused = false;
+    let resumed = 0;
     let resized = 0;
     const io: TerminalIO = {
       ...inner.io,
@@ -551,6 +675,7 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
         paused = true;
       },
       resume: () => {
+        resumed += 1;
         paused = false;
       },
       onResize: () => {
@@ -559,15 +684,80 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
       },
     };
     const wrapped = withReplayedInput(io, 'r');
+    expect(wrapped.isRaw()).toBe(false); // 先验态直读内层
     wrapped.write('x');
-    wrapped.setRawMode(true);
-    wrapped.pause();
-    wrapped.resume();
-    wrapped.onResize(() => {});
     expect(writes).toEqual(['x']);
-    expect(wrapped.isRaw()).toBe(true);
-    expect(paused).toBe(false);
     expect(wrapped.size()).toEqual({ columns: 100, rows: 30 });
+    wrapped.setRawMode(true);
+    expect(wrapped.isRaw()).toBe(true);
+    wrapped.pause();
+    expect(paused).toBe(true); // 委托即时生效
+    expect(resumed).toBe(0);
+    wrapped.resume();
+    expect(paused).toBe(false);
+    expect(resumed).toBe(1);
+    wrapped.onResize(() => {});
     expect(resized).toBe(1);
+  });
+
+  /** 真终端适配器桩：继承 `ProcessTerminalIO` 身份，七动词全桩（零 process 触达） */
+  class SpyProcessIO extends ProcessTerminalIO {
+    readonly writes: string[] = [];
+    readonly listeners = new Set<(data: string) => void>();
+    rawState = false;
+    override write(data: string): void {
+      this.writes.push(data);
+    }
+    override size(): { columns: number; rows: number } {
+      return { columns: 90, rows: 30 };
+    }
+    override setRawMode(enable: boolean): void {
+      this.rawState = enable;
+    }
+    override isRaw(): boolean {
+      return this.rawState;
+    }
+    override onInput(listener: (data: string) => void): () => void {
+      this.listeners.add(listener);
+      return () => this.listeners.delete(listener);
+    }
+    override onResize(): () => void {
+      return () => {};
+    }
+  }
+
+  it('真终端身份保持：内层是 ProcessTerminalIO 时适配器仍是其 instanceof（硬退复原钩的武装判据），委托直通内层', async () => {
+    const spy = new SpyProcessIO();
+    const wrapped = withReplayedInput(spy, 'typed');
+    expect(wrapped).toBeInstanceOf(ProcessTerminalIO);
+    expect(wrapped).not.toBe(spy); // 确系适配器而非原样透传
+    wrapped.write('x');
+    expect(spy.writes).toEqual(['x']); // 委托直通内层实例
+    expect(wrapped.size()).toEqual({ columns: 90, rows: 30 });
+    expect(wrapped.isRaw()).toBe(false);
+    wrapped.setRawMode(true);
+    expect(spy.rawState).toBe(true);
+    const got: string[] = [];
+    wrapped.onInput((d) => got.push(d));
+    await microtaskTurn();
+    expect(got).toEqual(['typed']); // 回放状态机照常
+    // 注入 io（非真终端）包出来的适配器不得冒充真终端——注入 io 零污染
+    expect(withReplayedInput(makeInner().io, '')).not.toBeInstanceOf(ProcessTerminalIO);
+  });
+
+  it('硬退复原钩武装判据：经适配器包裹的真终端 io 起引擎后 process exit 钩 +1；包裹的注入 io 仍零污染', () => {
+    const spy = new SpyProcessIO();
+    const realEngine = new Engine({ io: withReplayedInput(spy, '') });
+    const before = process.listenerCount('exit');
+    (realEngine as unknown as { armExitRestore(): void }).armExitRestore();
+    expect(process.listenerCount('exit')).toBe(before + 1); // 通用包装器会令 instanceof 守卫早退——钩永不武装
+    realEngine.dispose();
+    expect(process.listenerCount('exit')).toBe(before); // 解除对称
+
+    const injected = new Engine({ io: withReplayedInput(makeInner().io, '') });
+    (injected as unknown as { armExitRestore(): void }).armExitRestore();
+    expect(process.listenerCount('exit')).toBe(before); // 注入 io：守卫照常早退
+    injected.dispose();
+    expect(process.listenerCount('exit')).toBe(before);
   });
 });

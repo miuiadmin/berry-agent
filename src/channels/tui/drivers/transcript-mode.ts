@@ -10,20 +10,24 @@
  * 行缓冲间的运行时迁移），本件只管启动期消解与探测。
  *
  * B10 探测形（设计稿 §7.4 运行时降级行 v0.1.6 追注；规范对端 07 篇 L210 同日批注）：
- * - **触发门** `shouldProbeAppleTerminalOverSsh(env)`：经 SSH 连入且无复用器（tmux 两键 /
- *   zellij 三键任一非空、`STY` 在场、`TERM` 以 screen / tmux 起头——后两判沿 R105 探测件）
- *   ——不用 `TERM_PROGRAM`（远端登录环境常缺失）；
+ * - **触发门**两段——宿主位：配置偏好经 `resolveTranscriptModeDetail` 消解为 owned 才探（接线在
+ *   `tui-entry`）；环境位 `shouldProbeAppleTerminalOverSsh(env)`：经 SSH 连入且无复用器（tmux 两键 /
+ *   zellij 三键任一非空、`STY` 在场、`TERM` 为 `dumb` 或以 screen / tmux 起头——四判与 R105 探测件
+ *   逐形同判）——不用 `TERM_PROGRAM`（远端登录环境常缺失）；
  * - **探针** `probeAppleTerminalOverSsh(io)`：先切 raw 再写 DA1（`CSI c`）+ DA2（`CSI > c`），
- *   结算后复原 raw 态并撤监听；**成对应答到齐才结算**（真假皆然——不在应答可能仍在途时收口，
- *   否则尾随应答落在 raw 复原之后被内核 ECHOCTL 回显上屏）；**两段截止**——快截止 250ms 内
- *   已见完整应答却不成对即判否，窗内零应答则延到慢截止 1000ms（慢链路应答在途）；
+ *   结算后复原 raw 态并撤监听；**单边应答到场不触发结算**——成对应答（真假皆然）到齐才落定，
+ *   其余到截止到点落否（非 Apple 终端不因 DA1 单独到场提前判否——提前收口会让仍在其后的
+ *   DA2 应答落在 raw 复原之后被内核 ECHOCTL 回显上屏）；写出异常与缓冲超限两形即刻保守判否；
+ *   **两段截止**——快截止 250ms 时已见完整应答却不成对即判否，窗内零应答则延到慢截止
+ *   1000ms（慢链路应答在途）；已知边界见 `probeAppleTerminalOverSsh` 件注；
  * - **判别** `isAppleTerminalDeviceAttributes(input)`（三态）：跳过 bracketed paste 内文本，
  *   主备设备属性成对匹配 `?1;2c` 与 `>1;95;0c` 才判真（xterm 的 DA1 同为 `1;2` 而 DA2 如
  *   `0;95;0`）；残缺返未知、截止落否——降级须正面证据；
  * - **窗内与持有期字节回放** `withReplayedInput`：探针窗内收到的按键、粘贴与他源回传
- *   （应答段已剔除）与持有期字节回放给首个输入订阅者——启动期键入不丢。
+ *   （应答段已剔除）与持有期字节回放给首个输入订阅者——启动期键入不丢；内层是真终端适配器
+ *   时取其子类壳以保持 `instanceof ProcessTerminalIO` 身份（硬退复原钩的武装判据）。
  */
-import type { TerminalIO } from '../../engine/index.js';
+import { ProcessTerminalIO, type TerminalIO } from '../../engine/index.js';
 
 /** 转录模式两分（inline 驻主屏 / owned 全屏转录） */
 export type TranscriptMode = 'inline' | 'owned';
@@ -294,10 +298,13 @@ export interface AppleTerminalProbeOutcome {
  * - 仅在主循环尚未起跑、`io` 无并发 `onInput` 监听时由宿主调用；
  * - 先切 raw 再写查询（防 cooked 态 ECHOCTL 把应答回显上屏），结算后在 `finally` 复原先验
  *   raw 态，监听与定时器必然清理；
- * - 成对应答（无论真假）到齐即刻结算——不在应答可能仍在途时收口；快截止时已有完整应答却
- *   不成对即判否；窗内零应答延到慢截止；写出异常 / 缓冲超限保守判否——任何失败形态都不炸启动。
- * - 已知边界：截止到点后才到的应答落在复原后的 cooked 窗，会被内核回显一行（登记，不取
- *   「raw 恒持到后端接管」——那须让后端 `start` 记到的先验 raw 态失真）。
+ * - 结算点五类：成对应答（无论真假）到齐即刻落定；快截止时已有完整应答却不成对即判否；窗内
+ *   零应答延到慢截止判否（慢截止自探针起算，不随快定时器迟到漂移）；写出异常与窗内缓冲超
+ *   64 KiB 即刻保守判否（失败形全量回放窗内字节）——任何失败形态都不炸启动。
+ * - 已知边界（登记不修）：任一形收口时仍在途的尾随应答——落在 `backend.start()` 前的 cooked 窗
+ *   则先被内核回显一行、进屏后仍送达主输入路（DA1 形可能令键盘协议哨兵误落 legacy 轨），落在
+ *   进屏后则只入主输入路。不取「探针起 raw 恒持到后端接管」——那须让后端 `start` 记到的先验
+ *   raw 态失真。
  */
 export async function probeAppleTerminalOverSsh(
   io: TerminalIO,
@@ -312,6 +319,7 @@ export async function probeAppleTerminalOverSsh(
     io.setRawMode(true);
     rawTouched = true;
     return await new Promise<AppleTerminalProbeOutcome>((resolve) => {
+      const startedAt = Date.now();
       let settled = false;
       let buffer = '';
       let timer: NodeJS.Timeout | undefined;
@@ -320,19 +328,24 @@ export async function probeAppleTerminalOverSsh(
         if (settled) return;
         settled = true;
         if (timer !== undefined) clearTimeout(timer);
-        unsubscribe?.();
-        resolve({ appleTerminal, replay: stripDeviceAttributeReplies(buffer) });
+        // 退订与 resolve 必达：退订柄抛错也不得令探针悬死（raw 复原在 finally——产线退订不抛，防御位）
+        try {
+          unsubscribe?.();
+        } finally {
+          resolve({ appleTerminal, replay: stripDeviceAttributeReplies(buffer) });
+        }
       };
       unsubscribe = io.onInput((chunk) => {
         if (settled) return;
         buffer += chunk;
-        // 成对应答到齐才结算（真假皆然）——不在应答可能仍在途时收口：非 Apple 终端若见 DA1 即判否，
-        // 其后的 DA2 应答会落在 raw 复原之后、被内核 ECHOCTL 回显上屏（07 篇 L210 进屏序律同一病灶）
+        // 单边应答到场不触发结算——非 Apple 终端若见 DA1 即判否，其后的 DA2 应答会落在 raw 复原
+        // 之后、被内核 ECHOCTL 回显上屏（07 篇 L210 进屏序律同一病灶）
         const { primary, secondary } = deviceAttributePayloads(buffer);
         if (primary !== null && secondary !== null) {
           finish(primary === '1;2' && secondary === '1;95;0');
           return;
         }
+        // 缓冲超限即刻判否（防巨量粘贴撑爆窗——失败形全量回放）
         if (buffer.length >= MAX_PROBE_BUFFER_CHARS) finish(false);
       });
       timer = setTimeout(() => {
@@ -345,18 +358,24 @@ export async function probeAppleTerminalOverSsh(
           return;
         }
         // 窗内零应答：慢链路（应答在途）或不应答终端——延到慢截止再收口
-        timer = setTimeout(() => {
-          timer = undefined;
-          finish(false);
-        }, slowMs - fastMs);
+        //（慢截止自探针起算：扣掉快定时器迟到的部分，快窗被拖长不多等）
+        timer = setTimeout(
+          () => {
+            timer = undefined;
+            finish(false);
+          },
+          Math.max(0, slowMs - (Date.now() - startedAt)),
+        );
       }, fastMs);
       try {
         io.write(TERMINAL_IDENTITY_QUERY);
       } catch {
+        // 写出异常即刻保守判否（终端在探针窗内断开等）
         finish(false);
       }
     });
   } catch {
+    // 订阅 / 几何等同步位抛错——保守判否、零回放（未能起监听即无窗内字节可还）
     return { appleTerminal: false, replay: '' };
   } finally {
     if (rawTouched) {
@@ -370,32 +389,76 @@ export async function probeAppleTerminalOverSsh(
 }
 
 /**
- * 输入回放适配器：探针窗内字节 + **持有期**字节一并回放给**首个**输入订阅者。
+ * 回放状态机（两种适配器壳共用）：探针窗内字节 + **持有期**字节一并回放给**首个**输入订阅者。
  *
- * 持有期 = 本适配器构造起到后端首个输入订阅之间。构造即挂内层监听（持有监听），期间
- * 收到的字节并入待回放——探针期 stdin 已进入 flowing 态，撤监听后到达的字节若无监听
- * 接会被直接丢弃（Node 流语义——真 pty 实测：撤 `data` 监听后写入的字节永不送达后续
- * 订阅者）；持有监听消除「探针撤监听 → 后端订阅」之间的字节丢失窗（启动期键入不丢）。
- * 后端首订阅时撤持有监听、直连内层，待回放字节经微任务先行投递（微任务先于下一轮
- * I/O 回调——窗内字节恒先于实时字节到账）；首个订阅者在投递前已撤则留待下一个订阅者。
- * 其余六动词原样委托内层 `io`。
+ * 持有期 = 适配器构造起到首个输入订阅之间。构造即挂内层监听（持有监听），期间收到的字节
+ * 并入待回放——探针期 stdin 已进入 flowing 态，撤监听后到达的字节若无监听接会被直接丢弃
+ * （Node 流语义——真 pty 实测：撤 `data` 监听后写入的字节永不送达后续订阅者）；持有监听
+ * 消除「探针撤监听 → 后端订阅」之间的字节丢失窗（启动期键入不丢）。首订阅时撤持有监听、
+ * 直连内层，待回放字节经微任务先行投递（微任务先于下一轮 I/O 回调——窗内字节恒先于实时
+ * 字节到账）；首个订阅者在投递前已撤则留待下一个订阅者。
+ *
+ * 已知边界（登记不修）：剔除应答后左邻余量与右邻余量直接相接——左邻恰以未配对的 lone-ESC
+ * 结尾、应答后又紧跟键入时，回放串里 lone-ESC 与其后键入粘连（解码为 alt 修饰键，Esc 丢失）。
+ * 成因是窗内毫秒级竞窗（用户按 Esc 与应答到达同拍），任何剔除形都须改写字节序才能规避。
  */
-class ReplayingTerminalIO implements TerminalIO {
+class ReplayState {
   /** 待回放字节（探针窗内字节 + 持有期字节，原序累计） */
   private pending: string;
-  /** 持有监听退订柄（构造即挂——后端首订阅时撤） */
+  /** 持有监听退订柄（构造即挂——首订阅时撤） */
   private holderUnsubscribe: (() => void) | null;
   private armed = false;
   private current: { readonly listener: (data: string) => void; active: boolean } | null = null;
+
+  constructor(inner: TerminalIO, replay: string) {
+    this.pending = replay;
+    this.holderUnsubscribe = inner.onInput((chunk) => {
+      this.pending += chunk;
+    });
+  }
+
+  /** 订阅输入：首订阅先撤持有监听再直连内层（同一同步段内无 I/O 回调——两监听无同挂期，零重复投递） */
+  subscribe(inner: TerminalIO, listener: (data: string) => void): () => void {
+    const entry = { listener, active: true };
+    this.current = entry;
+    this.holderUnsubscribe?.();
+    this.holderUnsubscribe = null;
+    const unsubscribe = inner.onInput(listener);
+    this.armReplay();
+    return () => {
+      entry.active = false;
+      if (this.current === entry) this.current = null;
+      unsubscribe();
+    };
+  }
+
+  /** 排一次微任务投递（同一同步段内至多排一次；投递时无活跃订阅者或无待回放字节即空转——无人接则留待下次订阅再排） */
+  private armReplay(): void {
+    if (this.armed) return;
+    this.armed = true;
+    queueMicrotask(() => {
+      this.armed = false;
+      const target = this.current;
+      if (target === null || !target.active || this.pending === '') return;
+      const head = this.pending;
+      this.pending = '';
+      target.listener(head);
+    });
+  }
+}
+
+/**
+ * 通用回放适配器壳：七动词原样委托内层 `io`，`onInput` 走回放状态机。
+ * 仅供内层**不是**真终端适配器时使用（注入 IO 的测试形）。
+ */
+class ReplayingTerminalIO implements TerminalIO {
+  private readonly replay: ReplayState;
 
   constructor(
     private readonly inner: TerminalIO,
     replay: string,
   ) {
-    this.pending = replay;
-    this.holderUnsubscribe = inner.onInput((chunk) => {
-      this.pending += chunk;
-    });
+    this.replay = new ReplayState(inner, replay);
   }
 
   write(data: string): void {
@@ -427,39 +490,70 @@ class ReplayingTerminalIO implements TerminalIO {
   }
 
   onInput(listener: (data: string) => void): () => void {
-    const entry = { listener, active: true };
-    this.current = entry;
-    // 首订阅：先撤持有监听再直连（同一同步段内无 I/O 回调——两监听无同挂期，零重复投递）
-    this.holderUnsubscribe?.();
-    this.holderUnsubscribe = null;
-    const unsubscribe = this.inner.onInput(listener);
-    this.armReplay();
-    return () => {
-      entry.active = false;
-      if (this.current === entry) this.current = null;
-      unsubscribe();
-    };
+    return this.replay.subscribe(this.inner, listener);
+  }
+}
+
+/**
+ * 真终端回放适配器壳：内层是 `ProcessTerminalIO` 时用本壳——**必须保持 instanceof 身份**。
+ *
+ * 引擎与两枚驱动的四处硬退复原钩（`Engine.armExitRestore`、`InlineDriver.armExitRestore` /
+ * `armSuspendExitRestore`、`OwnedDriver.armSuspendExitRestore`）以 `instanceof ProcessTerminalIO`
+ * 判「真终端 / 注入 io」，通用包装器会令四处守卫一律按注入 io 早退——崩溃与硬退（`exit(1)`、
+ * SIGINT 二击 `exit(130)`）不经 closer 时终端留在备屏与模式态（07 篇 L210 process exit 兜底
+ * 执法位；落码冷读首轮 S1，真 pty 实证）。七动词全部直委托内层实例。
+ */
+class ReplayingProcessTerminalIO extends ProcessTerminalIO {
+  private readonly replay: ReplayState;
+
+  constructor(
+    private readonly inner: ProcessTerminalIO,
+    replay: string,
+  ) {
+    super();
+    this.replay = new ReplayState(inner, replay);
   }
 
-  /** 排一次微任务投递（同一同步段内至多排一次；投递时无活跃订阅者或无待回放字节即空转——无人接则留待下次订阅再排） */
-  private armReplay(): void {
-    if (this.armed) return;
-    this.armed = true;
-    queueMicrotask(() => {
-      this.armed = false;
-      const target = this.current;
-      if (target === null || !target.active || this.pending === '') return;
-      const head = this.pending;
-      this.pending = '';
-      target.listener(head);
-    });
+  override write(data: string): void {
+    this.inner.write(data);
+  }
+
+  override size(): { columns: number; rows: number } {
+    return this.inner.size();
+  }
+
+  override setRawMode(enable: boolean): void {
+    this.inner.setRawMode(enable);
+  }
+
+  override isRaw(): boolean {
+    return this.inner.isRaw();
+  }
+
+  override pause(): void {
+    this.inner.pause();
+  }
+
+  override resume(): void {
+    this.inner.resume();
+  }
+
+  override onResize(listener: () => void): () => void {
+    return this.inner.onResize(listener);
+  }
+
+  override onInput(listener: (data: string) => void): () => void {
+    return this.replay.subscribe(this.inner, listener);
   }
 }
 
 /**
  * 包一层输入回放（探针跑过之后恒包——窗内无键入亦然：持有监听本身即防丢失窗）：
  * 后端经本适配器订阅输入时，先收到探针窗内与持有期字节，再收实时字节。
+ * 内层是真终端适配器时取其子类壳——保 `instanceof` 身份（硬退复原钩可武装，见壳注）。
  */
 export function withReplayedInput(io: TerminalIO, replay: string): TerminalIO {
-  return new ReplayingTerminalIO(io, replay);
+  return io instanceof ProcessTerminalIO
+    ? new ReplayingProcessTerminalIO(io as ProcessTerminalIO, replay)
+    : new ReplayingTerminalIO(io, replay);
 }

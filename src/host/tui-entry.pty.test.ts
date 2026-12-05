@@ -55,9 +55,25 @@ function makeTmpDir(prefix: string): string {
 
 /** 子进程登记簿（afterEach 兜杀——测试失败路径不留孤儿进程） */
 const children: ChildProcessWithoutNullStreams[] = [];
+
+/**
+ * 按进程组清场：本文件的中继一律以 `detached` 起跑、自成组长，真身 node（含 tsx CLI 包装层）等
+ * 孙进程同组。只杀中继会让孙进程被过继给 PPID 1 长期存活——失败腿遗留的 TUI 真身持有 pty 与
+ * 内存（2026-12-05 实测：变异跑的失败腿遗留 12 个真身进程 5 小时）。组已不在（正常退场）时
+ * 组杀抛错——退回只杀中继（幂等）。测试 worker 自身消失（ctrl+c）时 afterEach 不跑，由中继的
+ * 父进程看守兜底（见 PTY_RELAY_PY 的 owner 判）。
+ */
+function killRelayGroup(child: ChildProcessWithoutNullStreams): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
+}
 afterEach(() => {
   for (const child of children.splice(0)) {
-    child.kill('SIGKILL');
+    killRelayGroup(child);
   }
 });
 
@@ -105,15 +121,21 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * 真终端写真输入字节（ctrl+d / `/exit` 回车的驱动通道）。stdin EOF 后停止
  * 监听该源（测试侧不关管道——EOF 只在异常路径出现，防忙转）。
  */
-const PTY_RELAY_PY = `import os, pty, select, struct, fcntl, termios, subprocess, sys
+const PTY_RELAY_PY = `import os, pty, select, signal, struct, fcntl, termios, subprocess, sys
 argv = sys.argv[1:]
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
 child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
 os.close(slave)
+owner = os.getppid()
+def die_with_owner():
+    # 父进程（测试 worker）消失（ctrl+c / worker 被终止——afterEach 不跑）：整组自尽，不留真身 node 孤儿
+    if os.getppid() != owner:
+        os.killpg(os.getpgrp(), signal.SIGKILL)
 out = sys.stdout.buffer
 watch_stdin = True
 while True:
+    die_with_owner()
     if child.poll() is not None:
         break
     sources = [master] + ([sys.stdin] if watch_stdin else [])
@@ -147,6 +169,7 @@ while True:
 # stdio 后 master 读即 EIO——relay 先于子进程真退收尸），returncode=None 被
 # or-0 折成 0 吞掉真退出码（承 engine-restore CI 实测谱——CI run 34604785581）。
 # 未收尸 fail-loud 折非零，不冒充成功。
+die_with_owner()
 try:
     child.wait(timeout=30)
 except subprocess.TimeoutExpired:
@@ -225,6 +248,8 @@ function spawnTuiEntry(options: SpawnTuiEntryOptions = {}): {
       ...(options.extraEnv ?? {}),
     },
     cwd: wsDir,
+    // detached：中继自成进程组组长——afterEach 按组杀（见 killRelayGroup；孙进程真身 node 不成孤儿）
+    detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   }) as ChildProcessWithoutNullStreams;
   children.push(child);
@@ -437,18 +462,24 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
  * owned 专用 pty 中继（与 PTY_RELAY_PY 同构 + 一处改动：子进程 pid 落盘——SIGCONT 须直达真身进程
  * 〔node〕而非中继；既有中继串一字不动——inline 面零触）。argv 末位 = pid 文件路径。
  */
-const PTY_RELAY_PY_OWNED = `import os, pty, select, struct, fcntl, termios, subprocess, sys
+const PTY_RELAY_PY_OWNED = `import os, pty, select, signal, struct, fcntl, termios, subprocess, sys
 argv = sys.argv[1:]
 pid_file = argv.pop()
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
 child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
 os.close(slave)
+owner = os.getppid()
+def die_with_owner():
+    # 父进程（测试 worker）消失（ctrl+c / worker 被终止——afterEach 不跑）：整组自尽，不留真身 node 孤儿
+    if os.getppid() != owner:
+        os.killpg(os.getpgrp(), signal.SIGKILL)
 with open(pid_file, 'w') as f:
     f.write(str(child.pid))
 out = sys.stdout.buffer
 watch_stdin = True
 while True:
+    die_with_owner()
     if child.poll() is not None:
         break
     sources = [master] + ([sys.stdin] if watch_stdin else [])
@@ -478,6 +509,7 @@ while True:
     if not data:
         break
     out.write(data)
+die_with_owner()
 try:
     child.wait(timeout=30)
 except subprocess.TimeoutExpired:
@@ -543,6 +575,8 @@ function spawnTuiEntryOwned(extraEnv: Record<string, string> = {}): {
       ...extraEnv,
     },
     cwd: wsDir,
+    // detached：中继自成进程组组长——afterEach 按组杀（见 killRelayGroup；孙进程真身 node 不成孤儿）
+    detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   }) as ChildProcessWithoutNullStreams;
   children.push(child);
@@ -807,6 +841,8 @@ describe('Wave 3b R91 退出序两件真终端腿（07 §4.1 L252——两会话
           TERM: 'xterm-256color',
         },
         cwd: wsDir,
+        // detached：中继自成进程组组长——afterEach 按组杀（见 killRelayGroup；孙进程真身 node 不成孤儿）
+        detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       children.push(child);
@@ -871,7 +907,10 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
   // (a) Apple Terminal 签名 → 降级 inline（零 1049 进出）+ 降级告知帧在场 + 干净退 0；
   // (b) 他牌终端签名 → 保持 owned（?1049h 恰一次）且无降级告知；
   // (c) 探针窗内键入不丢——回传签名的同时键入 `hello`，起屏后屏上可见（回放给主输入路）；
-  // (d) (e) 两条确定性锁见本段末（生成脚本直调探针真身）。
+  // (d) 分次回传 DA1 / DA2 零内核回显、(e) 持有期字节不丢——两条确定性锁见本段中（生成脚本直调
+  //     探针真身与回放适配器，时序量由脚本自控）；
+  // (f) 探针路硬退复原：起屏后 SIGINT×2 → 出屏复原序列在场（回放适配器保持真终端身份——
+  //     引擎与驱动的四处 instanceof 守卫可武装；通用包装器下探针路用户硬退后终端留在备屏与模式态）。
   // pty 从端不是终端模拟器、不应答设备属性查询——回传由测试侧经中继写入；探针两段截止
   // （快 250ms / 慢 1000ms）容纳中继与轮询时差，回传落在慢窗内照常判真。
   /** 探针查询串（DA1 + DA2——`drivers/transcript-mode.ts` `TERMINAL_IDENTITY_QUERY` 同序） */
@@ -897,12 +936,15 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
       lock.send('\x04');
       await assertCleanExitRestored(lock); // 含 (c) 面：主屏 inline 恒不碰 1049
       expect(count(lock.output(), PROBE_QUERY)).toBe(1); // 探针只发一次（不随进屏重发）
+      // 签名在 raw 窗内被吃掉——无内核 ECHOCTL 回显形（回显形是 `^[` 两个字符，真 ESC 是 0x1b 字节）
+      expect(lock.output()).not.toContain('^[[?1;2c');
+      expect(lock.output()).not.toContain('^[[>1;95;0c');
     },
     120_000,
   );
 
   it.skipIf(!hasPtyRelay())(
-    'B10 不误降级：他牌终端签名回传 → 保持 owned（?1049h 恰一次、复原严格反序）且无降级告知 → /exit 干净退 0',
+    'B10 不误降级：他牌终端签名回传 → 保持 owned（?1049h 恰一次、出屏串在进屏串之后）且无降级告知 → /exit 干净退 0',
     async () => {
       const lock = spawnSshFullscreen();
       await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
@@ -924,6 +966,9 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
       expect(out).toContain(OWNED_LEAVE_MODES);
       expect(stripAnsi(out)).not.toContain('Apple Terminal');
       expect(count(out, PROBE_QUERY)).toBe(1);
+      expect(out.indexOf(OWNED_LEAVE_MODES)).toBeGreaterThan(out.indexOf(OWNED_ENTER_MODES)); // 出屏在进屏之后
+      expect(out).not.toContain('^[[?62;22c'); // 签名无内核回显
+      expect(out).not.toContain('^[[>1;10;0c');
     },
     120_000,
   );
@@ -941,6 +986,8 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
       await sleep(300);
       lock.send('\x04');
       await assertCleanExitRestored(lock);
+      expect(lock.output()).not.toContain('^[[?1;2c'); // 签名无内核回显（hello 回放是编辑器入稿，不是回显）
+      expect(lock.output()).not.toContain('^[[>1;95;0c');
     },
     120_000,
   );
@@ -960,7 +1007,10 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
   ];
 
   /** 起生成脚本（python3 pty 中继 + `node --import tsx`）：返回输出面、退出面与输入通道 */
-  function spawnProbeScript(lines: readonly string[]): {
+  function spawnProbeScript(
+    lines: readonly string[],
+    options: { readonly env?: Readonly<Record<string, string>>; readonly args?: readonly string[] } = {},
+  ): {
     output: () => string;
     exited: Promise<number | null>;
     send: (bytes: string) => void;
@@ -970,11 +1020,17 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
     const entryPath = join(scriptDir, 'probe-entry.mts');
     writeFileSync(relayPath, PTY_RELAY_PY);
     writeFileSync(entryPath, lines.join('\n'));
-    const child = spawn('python3', [relayPath, process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
-      env: { ...process.env, TERM: 'xterm-256color' },
-      cwd: scriptDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      'python3',
+      [relayPath, process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT, ...(options.args ?? [])],
+      {
+        env: { ...process.env, TERM: 'xterm-256color', ...(options.env ?? {}) },
+        cwd: scriptDir,
+        // detached：中继自成进程组组长——afterEach 按组杀（见 killRelayGroup；孙进程真身 node 不成孤儿）
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
     children.push(child);
     let out = '';
     child.stdout.on('data', (chunk: Buffer) => {
@@ -1000,7 +1056,9 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
     async () => {
       const lock = spawnProbeScript([
         ...PROBE_SCRIPT_PRELUDE,
-        `const outcome = await probeAppleTerminalOverSsh(io);`,
+        // 截止放大（缺省 250ms / 1000ms——满载机上「DA1→40ms→DA2」加轮询时差会贴快截止）：被测性质是
+        // 「成对到齐才结算 → 零回显」，与截止长短无关
+        `const outcome = await probeAppleTerminalOverSsh(io, { fastTimeoutMs: 5000, slowTimeoutMs: 9000 });`,
         `say('verdict=' + outcome.appleTerminal + ' replay=' + JSON.stringify(outcome.replay) + ' raw=' + io.isRaw());`,
         `await new Promise((resolve) => setTimeout(resolve, 400)); // 结算后终端为 cooked——尾随应答若在此到达即被内核回显`,
         `say('done');`,
@@ -1032,10 +1090,10 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
         `const outcome = await probeAppleTerminalOverSsh(io);`,
         `say('verdict=' + outcome.appleTerminal + ' replay=' + JSON.stringify(outcome.replay) + ' raw=' + io.isRaw());`,
         `const backendIo = withReplayedInput(io, outcome.replay);`,
-        `await new Promise((resolve) => setTimeout(resolve, 800)); // 装配间隙（后端尚未订阅）`,
+        `await new Promise((resolve) => setTimeout(resolve, 2000)); // 装配间隙（后端尚未订阅——放大到 2s 留满载机裕度）`,
         `const got = [];`,
         `backendIo.onInput((chunk) => { got.push(chunk); });`,
-        `await new Promise((resolve) => setTimeout(resolve, 500));`,
+        `await new Promise((resolve) => setTimeout(resolve, 800));`,
         `say('done got=' + JSON.stringify(got));`,
         `process.exit(0);`,
       ]);
@@ -1051,5 +1109,176 @@ describe('TUI 入口 Apple Terminal over SSH 探针腿（屏幕模型 B10——�
       expect(code).toBe(0);
     },
     120_000,
+  );
+
+  // (f) 探针路硬退复原（落码冷读甲路 S1 的回归锁）：探针跑过之后交给后端的是输入回放适配器——
+  // 引擎与两枚驱动的硬退复原钩以 `instanceof ProcessTerminalIO` 判真终端，适配器若不保持该身份，
+  // 四处守卫一律早退、process exit 兜底永不武装：崩溃与硬退后终端留在备屏与模式态。本腿以
+  // 「进屏后抛未捕获异常」实证（崩溃编舞 exit(1)——不经 closer 的硬退，07 篇 L210 执法位）；
+  // 时机随进屏首写走（不随启动耗时漂移）。探针路两模式各一形。
+  // 入口 = 生成脚本经真 TTY 调 runTuiEntry 真身（options.io 未注入——产线探针路）+ 产线崩溃编舞。
+  it.skipIf(!hasPtyRelay())(
+    'B10 探针路硬退复原：进屏后未捕获异常硬退 → 出屏复原序列在场（回放适配器保持真终端身份）',
+    async () => {
+      const dataDir = makeTmpDir('tui-pty-probe-hardexit-data-');
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ fullscreenTranscript: true }));
+      const hostEnv = { ...process.env };
+      delete hostEnv.BERRY_AGENT_MODEL;
+      // 触发序列：owned 形 = `?1049h`（备屏进屏）；inline 形 = `?2004h`（主屏进屏 ENTER_MAIN）
+      const TRIGGER = '\x1b[?2004h';
+      const lock = spawnProbeScript(
+        [
+          `const root = process.argv[2];`,
+          `const trigger = process.argv[3];`,
+          `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+          `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+          `// 进屏首写后 800ms 抛未捕获异常——崩溃编舞 exit(1)；包 stdout 写位只为取进屏时机`,
+          `const origWrite = process.stdout.write.bind(process.stdout);`,
+          `let armed = false;`,
+          `process.stdout.write = ((chunk, ...rest) => {`,
+          `  const written = origWrite(chunk, ...rest);`,
+          `  if (!armed && typeof chunk === 'string' && chunk.includes(trigger)) {`,
+          `    armed = true;`,
+          `    setTimeout(() => { throw new Error('e2e-b10-crash'); }, 800);`,
+          `  }`,
+          `  return written;`,
+          `})`,
+          `const code = await runTuiEntry({ flags: { noPlugins: false, debug: false }, version: 'e2e-b10-crash', onRuntime: attachRuntime });`,
+          `process.exit(code);`,
+        ],
+        {
+          args: [TRIGGER],
+          env: {
+            ...hostEnv,
+            BERRY_AGENT_DATA_DIR: dataDir,
+            BERRY_AGENT_DB_PATH: '',
+            BERRY_AGENT_LOG_LEVEL: 'silent',
+            BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+            ANTHROPIC_API_KEY: 'e2e-ready', // 模型凭证态夹具（防引导面板拦屏——纯起跑不发请求）
+            SSH_TTY: '/dev/pts/0',
+          },
+        },
+      );
+      await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
+      // inline 形：Apple Terminal 签名 → 降级 inline（适配器同样已包——InlineDriver 两处守卫同判）
+      lock.send(APPLE_SIGNATURE);
+      await waitFor('主屏起屏（?2004h）', 60_000, () => count(lock.output(), TRIGGER) >= 1, lock.output);
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(1); // 崩溃编舞退 1（不经 closer）
+      const out = lock.output();
+      // 硬退复原钩写出的出屏序列在场（通用包装器下四处守卫早退——退后零出屏字节）
+      const enteredAt = out.lastIndexOf(TRIGGER);
+      expect(out.indexOf('\x1b[?2004l', enteredAt)).toBeGreaterThan(enteredAt); // 粘贴关
+      expect(out.indexOf('\x1b[?1004l', enteredAt)).toBeGreaterThan(enteredAt); // 焦点应答关
+      expect(out.indexOf('\x1b[<u', enteredAt)).toBeGreaterThan(enteredAt); // kitty 键盘协议弹栈
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    'B10 探针路硬退复原（owned 形）：他牌签名保持 owned，进屏后未捕获异常硬退 → 备屏出屏复原在场',
+    async () => {
+      const dataDir = makeTmpDir('tui-pty-probe-hardexit-owned-data-');
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ fullscreenTranscript: true }));
+      const hostEnv = { ...process.env };
+      delete hostEnv.BERRY_AGENT_MODEL;
+      const TRIGGER = '\x1b[?1049h';
+      const lock = spawnProbeScript(
+        [
+          `const root = process.argv[2];`,
+          `const trigger = process.argv[3];`,
+          `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+          `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+          `const origWrite = process.stdout.write.bind(process.stdout);`,
+          `let armed = false;`,
+          `process.stdout.write = ((chunk, ...rest) => {`,
+          `  const written = origWrite(chunk, ...rest);`,
+          `  if (!armed && typeof chunk === 'string' && chunk.includes(trigger)) {`,
+          `    armed = true;`,
+          `    setTimeout(() => { throw new Error('e2e-b10-crash'); }, 800);`,
+          `  }`,
+          `  return written;`,
+          `})`,
+          `const code = await runTuiEntry({ flags: { noPlugins: false, debug: false }, version: 'e2e-b10-crash', onRuntime: attachRuntime });`,
+          `process.exit(code);`,
+        ],
+        {
+          args: [TRIGGER],
+          env: {
+            ...hostEnv,
+            BERRY_AGENT_DATA_DIR: dataDir,
+            BERRY_AGENT_DB_PATH: '',
+            BERRY_AGENT_LOG_LEVEL: 'silent',
+            BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+            ANTHROPIC_API_KEY: 'e2e-ready',
+            SSH_TTY: '/dev/pts/0',
+          },
+        },
+      );
+      await waitFor('设备属性探针查询写出', 60_000, () => count(lock.output(), PROBE_QUERY) >= 1, lock.output);
+      lock.send('\x1b[?62;22c\x1b[>1;10;0c'); // 他牌终端签名 → 保持 owned（探针路——适配器已包）
+      await waitFor('owned 起屏（?1049h）', 60_000, () => count(lock.output(), TRIGGER) >= 1, lock.output);
+      const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
+      expect(code).toBe(1);
+      const out = lock.output();
+      const enteredAt = out.lastIndexOf(TRIGGER);
+      expect(out.indexOf('\x1b[?1049l', enteredAt)).toBeGreaterThan(enteredAt); // 备屏出屏
+      expect(out.indexOf('\x1b[<u', enteredAt)).toBeGreaterThan(enteredAt); // kitty 键盘协议弹栈
+      expect(out.indexOf('\x1b[?2004l', enteredAt)).toBeGreaterThan(enteredAt); // 粘贴关
+    },
+    120_000,
+  );
+});
+
+/** 命令行含 `dir` 的进程（ps 行——测试基建自检用：按唯一临时目录路径数残留进程） */
+function processesMentioning(dir: string): string[] {
+  const listed = spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' });
+  return listed.stdout.split('\n').filter((line) => line.includes(dir));
+}
+
+describe('pty 中继父死清场（测试基建——中继的父进程消失后整组自尽，不留真身孤儿进程）', () => {
+  // 背景（2026-12-05 落码冷读乙路 N12）：失败腿的 afterEach 只 SIGKILL python 中继，孙进程（真身
+  // node）被过继给 PPID 1 长期存活——一次变异跑遗留 12 个真身进程 5 小时。两道修：① afterEach 按
+  // 进程组杀（中继以 detached 起跑、自成组长——killRelayGroup）；② 中继看守父进程——父进程
+  // （测试 worker）消失（ctrl+c / worker 被终止——afterEach 不跑）即整组自尽。本锁锁 ②。
+  it.skipIf(!hasPtyRelay())(
+    '中继被过继（父进程退出）后 3 秒内连同其子进程整组退出',
+    async () => {
+      const scriptDir = makeTmpDir('tui-pty-orphan-');
+      const relayPath = join(scriptDir, 'pty-relay.py');
+      const linger = join(scriptDir, 'linger.mjs'); // 长驻子进程（命令行含本目录唯一路径）
+      const relayPidFile = join(scriptDir, 'relay.pid');
+      writeFileSync(relayPath, PTY_RELAY_PY);
+      writeFileSync(linger, 'setInterval(() => {}, 1000);\n');
+      // 一次性父进程：与 spawnTuiEntry 同形以 detached 起中继，1.5 秒后自退——模拟测试 worker 消失
+      const quitter = [
+        `const { spawn } = require('node:child_process');`,
+        `const fs = require('node:fs');`,
+        `const child = spawn('python3', ${JSON.stringify([relayPath, process.execPath, linger])}, { detached: true, stdio: 'ignore' });`,
+        `fs.writeFileSync(${JSON.stringify(relayPidFile)}, String(child.pid));`,
+        `setTimeout(() => process.exit(0), 1500);`,
+      ].join('\n');
+      const parent = spawn(process.execPath, ['-e', quitter], { stdio: 'ignore' });
+      const parentExit = new Promise<number | null>((resolve) => parent.on('exit', (code) => resolve(code)));
+      expect(await exitWithTimeout(parentExit, 30_000, () => '')).toBe(0);
+      const relayPid = Number(readFileSync(relayPidFile, 'utf8').trim());
+      try {
+        // 中继被过继给 PPID 1——应在下一轮循环（≤0.2s）察觉并整组自尽
+        await waitFor(
+          '中继与其子进程整组退出',
+          15_000,
+          () => processesMentioning(scriptDir).length === 0,
+          () => `残留进程：\n${processesMentioning(scriptDir).join('\n')}`,
+        );
+      } finally {
+        // 失败路径兜底：中继未自尽时按组清场（不留孤儿——本锁自身不得制造它要防的东西）
+        try {
+          process.kill(-relayPid, 'SIGKILL');
+        } catch {
+          // 组已不在
+        }
+      }
+    },
+    60_000,
   );
 });

@@ -222,11 +222,16 @@ describe('TUI 入口（无参主入口）', () => {
     // 组合其它 TUI 旗标与位置参数
     const combo = parseCli(['--no-alt-screen', '--debug', '你好']);
     expect(combo.ok).toBe(true);
-    if (combo.ok && combo.command.kind === 'tui') {
+    if (!combo.ok || combo.command.kind !== 'tui') expect.unreachable('--no-alt-screen 组合形应解析为 tui');
+    else {
       expect(combo.command.flags.noAltScreen).toBe(true);
       expect(combo.command.flags.debug).toBe(true);
       expect(combo.command.flags.initialPrompt).toBe('你好');
     }
+    // 旗缺席不入键（undefined 会被 JSON 丢键——诊断/序列化面键形稳定）
+    const absent = parseCli(['--debug']);
+    if (!absent.ok || absent.command.kind !== 'tui') expect.unreachable('应解析为 tui');
+    else expect(absent.command.flags).not.toHaveProperty('noAltScreen');
     // 不增 --alt-screen 正旗（未识别旗标退 2）
     expectUsage(['--alt-screen'], '未识别旗标');
     // 宿主词保留集自动收录 no-alt-screen（防插件冲突）
