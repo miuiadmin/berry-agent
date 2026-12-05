@@ -90,6 +90,7 @@ import {
   APPROVAL_POLICY_MODES,
   APPROVAL_PRESETS,
   SANDBOX_MODES,
+  approvalPresetOf,
   type ApprovalPolicyMode,
   type SandboxMode,
 } from '../safety/index.js';
@@ -200,8 +201,24 @@ export interface TuiEntryOptions {
   readonly providers?: readonly Provider[];
   /** 模型标识（组合根透传；缺省 BERRY_AGENT_MODEL 覆盖律） */
   readonly model?: string;
-  /** 沙箱档位取值器（透传组合根；缺省 workspace-write） */
+  /**
+   * 沙箱档位取值器（透传组合根；缺省 workspace-write）。注入位在场即胜过 `-s` /
+   * `--preset` 旗标解析值（测试注入面保留控制权——生产路只经旗标）。
+   */
   readonly sandboxMode?: () => SandboxMode;
+  /**
+   * 沙箱档来源标注（透传组合根——/approval status 来源词；测试注入面。缺席时
+   * `-s` / `--preset` 旗标解析位注入「CLI --sandbox <档>」/「CLI --preset <名>」）
+   */
+  readonly sandboxModeSource?: string;
+  /**
+   * 审批策略档（透传组合根——04 §9 三值闭集；2026-12-05 YOLO 线 Stage 1 增位：
+   * R177 `-a/--approval` 与 `--preset` 的解析值经本位下行装配根四层解析的 CLI 层
+   * 胜者——会话无策略事件时的回落值）。注入位在场即胜过旗标解析值。
+   */
+  readonly approvalPolicy?: ApprovalPolicyMode;
+  /** 审批策略来源标注（透传组合根——同 sandboxModeSource） */
+  readonly approvalPolicySource?: string;
   /** env 面（缺省 process.env；测试隔离 BERRY_AGENT_MODEL） */
   readonly env?: Record<string, string | undefined>;
   /** core: 官方件注册表（缺省 createCorePlugins 单源——批 19a/19b-1 工厂形；测试注入面） */
@@ -243,6 +260,54 @@ export interface TuiEntryOptions {
    * 运行时不切换（消解律：启动期一次性解析）。
    */
   readonly transcriptMode?: 'inline' | 'owned';
+}
+
+/**
+ * TUI 入口四旗标 → 装配根位（R177 先行四枚——2026-12-05 YOLO 线 Stage 1：07 §5
+ * L490 / L807 本日批注 ②「`-a` 解析值经 `runTuiEntry` 透传装配根既有
+ * `options.approvalPolicy` / `options.sandboxMode` / 模型位」）。纯函数：旗标
+ * 解析值 → 两旋钮位（携来源标注——/approval status 来源词，与 run 入口
+ * `--read-only` / `--preset` 标注同形）+ 模型位。
+ *
+ * - `--preset <名>`：两旋钮取预设打包（只动两旋钮不写盘——逐次生效；与 -s / -a
+ *   互斥已由解析面执法，故预设在场时两单轴旗标必缺席）；
+ * - `-s` / `-a` 单轴：各取解析值；`-s danger -a on-request` 即 YOLO 的启动期显式
+ *   达成形——显式启动旗标不弹 R03、不写会话事件、不配对（07 L322 R177 括注
+ *   既有裁决；配对只在 R03 确认闸这一个入口）；
+ * - `-m`：模型位（与 BERRY_AGENT_MODEL 同位且旗标胜——装配根 `model` 位承逐次
+ *   显式、不折持久缺省）。
+ */
+export interface TuiTierFlagResolution {
+  readonly model?: string;
+  readonly sandboxMode?: () => SandboxMode;
+  readonly sandboxModeSource?: string;
+  readonly approvalPolicy?: ApprovalPolicyMode;
+  readonly approvalPolicySource?: string;
+}
+
+/** 四旗标 → 装配根位（见 TuiTierFlagResolution 注——值域已由解析面执法，本函数只收面） */
+export function resolveTuiTierFlags(flags: TuiFlags): TuiTierFlagResolution {
+  const presetName = flags.preset;
+  if (presetName !== undefined) {
+    const preset = approvalPresetOf(presetName);
+    if (preset !== undefined) {
+      return {
+        sandboxMode: () => preset.sandboxMode,
+        sandboxModeSource: `CLI --preset ${presetName}`,
+        approvalPolicy: preset.approvalPolicy,
+        approvalPolicySource: `CLI --preset ${presetName}`,
+      };
+    }
+  }
+  return {
+    ...(flags.model !== undefined ? { model: flags.model } : {}),
+    ...(flags.sandbox !== undefined
+      ? { sandboxMode: (): SandboxMode => flags.sandbox!, sandboxModeSource: `CLI --sandbox ${flags.sandbox}` }
+      : {}),
+    ...(flags.approval !== undefined
+      ? { approvalPolicy: flags.approval, approvalPolicySource: `CLI --approval ${flags.approval}` }
+      : {}),
+  };
 }
 
 /** lone-ESC 判定窗时长（对齐主屏管线 DEFAULT_ESCAPE_WINDOW_MS = 30ms——
@@ -493,6 +558,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
   // —— 装配序公共段（12f-3 抽件）：与 dump-config/plugins list 诊断命令同一
   // 合成代码路径（07 §5 :memory: 同构纪律——防侧门件 assembly.ts 唯一真源）；
   // TUI 形 = 真数据目录 + 真库（memory 组合形归诊断命令）——
+  // R177 四旗标透传（2026-12-05 YOLO 线 Stage 1——07 §5 L490 / L807）：-s / -a /
+  // --preset / -m 的解析值经本入口下行装配根既有两旋钮位与模型位（四旗标互斥
+  // 已由解析面执法）。注入位在场即胜（测试注入面保留控制权——来源标注随值同源：
+  // 注入位自携来源，旗标解析值的来源标注只在旗标值被取用时注入）
+  const tierFlags = resolveTuiTierFlags(options.flags);
   const assembly = await assembleHostStack({
     runtime: {
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
@@ -505,9 +575,32 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     debug: options.flags.debug === true,
     version: options.version ?? '0.0.0',
     ...(options.providers !== undefined ? { providers: options.providers } : {}),
-    ...(options.model !== undefined ? { model: options.model } : {}),
+    // 模型位：注入位在场即胜，否则取 -m 旗标解析值
+    ...(options.model !== undefined
+      ? { model: options.model }
+      : tierFlags.model !== undefined
+        ? { model: tierFlags.model }
+        : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(options.sandboxMode !== undefined ? { sandboxMode: options.sandboxMode } : {}),
+    // 沙箱档位 + 来源 / 审批策略 + 来源：注入位在场即胜（来源标注随值同源）
+    ...(options.sandboxMode !== undefined
+      ? {
+          sandboxMode: options.sandboxMode,
+          ...(options.sandboxModeSource !== undefined ? { sandboxModeSource: options.sandboxModeSource } : {}),
+        }
+      : {
+          ...(tierFlags.sandboxMode !== undefined
+            ? { sandboxMode: tierFlags.sandboxMode, sandboxModeSource: tierFlags.sandboxModeSource }
+            : {}),
+        }),
+    ...(options.approvalPolicy !== undefined
+      ? {
+          approvalPolicy: options.approvalPolicy,
+          ...(options.approvalPolicySource !== undefined ? { approvalPolicySource: options.approvalPolicySource } : {}),
+        }
+      : tierFlags.approvalPolicy !== undefined
+        ? { approvalPolicy: tierFlags.approvalPolicy, approvalPolicySource: tierFlags.approvalPolicySource }
+        : {}),
     ...(options.corePlugins !== undefined ? { corePlugins: options.corePlugins } : {}),
     ...(options.onRuntime !== undefined ? { onRuntime: options.onRuntime } : {}),
     // 启动动画供数面（先行件2 83cd378——批D 消费位）：阶段事件 + 插件装载

@@ -2659,6 +2659,68 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
   });
 });
 
+describe('TUI 入口四旗标透传装配根（R177 先行四枚——2026-12-05 YOLO 线 Stage 1：07 L490 / L807 本日批注）', () => {
+  it('【修前红】-s danger -a on-request -m <模型> 经 runTuiEntry 透传装配根两旋钮位与模型位；显式启动旗标不配对、不写会话事件、不弹 R03；来源标注随值同源', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('entry-tier-flags-data-'), rigDir('entry-tier-flags-ws-'), {
+      model: undefined, // 清模型注入位——模型取 -m 旗标解析值
+      flags: { noPlugins: false, debug: false, sandbox: 'danger', approval: 'on-request', model: 'faux-entry/m1' },
+      onStack: (stack) => void stacks.push(stack),
+    });
+    await until(() => io.output.includes('无沙箱')); // footer 行 2 沙箱原词（boot 档 = -s danger）
+    const stack = stacks[0]!;
+    expect(stack.sandboxMode).toBe('danger'); // 修前红：runTuiEntry 不读旗标位——回落 workspace-write
+    expect(stack.approvalPolicy).toBe('on-request'); // 修前红：回落代码常量 ask
+    expect(stack.model).toBe('faux-entry/m1');
+    // 显式启动旗标不配对、不写会话事件、不弹 R03（07 L322 R177 括注既有裁决——
+    // 配对只在 R03 确认闸这一个入口；-s danger -a on-request 即 YOLO 的启动期显式达成形）
+    const sid = stack.channels.focusedId!;
+    const tierEvents = stack
+      .driverOf(sid)!
+      .session.events()
+      .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy');
+    expect(tierEvents).toHaveLength(0);
+    expect(stripAnsi(io.output)).not.toContain('启用无沙箱模式？');
+    // 来源标注随值同源（/approval status 来源词——与 run 入口 --preset 标注同形）
+    const mark = io.output.length;
+    io.send('/approval\r');
+    await until(() => io.output.slice(mark).includes('sandbox 模式 = '));
+    expect(stripAnsi(io.output.slice(mark))).toContain('sandbox 模式 = danger（来源：CLI --sandbox danger）');
+    expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = on-request（来源：CLI --approval on-request；');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('【修前红】--preset <名> 经 TUI 入口透传装配根两旋钮（conservative = read-only + ask）——逐次生效不写盘、不配对', async () => {
+    const dataDir = rigDir('entry-preset-flag-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-preset-flag-ws-'), {
+      flags: { noPlugins: false, debug: false, preset: 'conservative' },
+      onStack: (stack) => void stacks.push(stack),
+    });
+    await until(() => io.output.includes('只读')); // footer 行 2 沙箱原词（boot 档 = 预设 read-only）
+    const stack = stacks[0]!;
+    expect(stack.sandboxMode).toBe('read-only'); // 修前红：回落 workspace-write
+    expect(stack.approvalPolicy).toBe('ask');
+    // 逐次生效不写盘（与 run --preset 同语义——settings.json 不落）
+    expect(existsSync(join(dataDir, 'settings.json'))).toBe(false);
+    const sid = stack.channels.focusedId!;
+    expect(
+      stack
+        .driverOf(sid)!
+        .session.events()
+        .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy'),
+    ).toHaveLength(0);
+    const mark = io.output.length;
+    io.send('/approval\r');
+    await until(() => io.output.slice(mark).includes('sandbox 模式 = '));
+    expect(stripAnsi(io.output.slice(mark))).toContain('sandbox 模式 = read-only（来源：CLI --preset conservative）');
+    expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = ask（来源：CLI --preset conservative；');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+});
+
 describe('编辑器高度随几何收敛（R69——inline 无显式帽：生产路撤启动快照注入后由固定区牺牲梯末位硬夹钳制；TuiBackendOptions.maxVisibleLines 保留给测试注入固定帽）', () => {
   it('【帽自适应 → R69 重钉】无显式帽全量呈现 → 缩窗末位硬夹（首段让出视口 + 右内衬 ↑）→ 放大恢复原样（垫回补、指示退场）（修前红锚：24 行屏 30% 帽夹 7 段、首段永不回视口）', async () => {
     const dataDir = rigDir('entry-cap-data-');
