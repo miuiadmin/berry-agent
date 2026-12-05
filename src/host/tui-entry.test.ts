@@ -4604,8 +4604,15 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await tick();
       await tick();
       // 回执：BaseError 码直呈（foldErrorText 折面单源——与档位面「沙箱模式读取失败：」同形）
-      expect(squash(io.output.slice(mark))).toContain(squash('审批策略读取失败：APPROVAL_POLICY_INVALID：'));
-      expect(squash(io.output.slice(mark))).toContain('审批策略无效');
+      const readFailFrame = squash(io.output.slice(mark));
+      expect(readFailFrame).toContain(squash('审批策略读取失败：APPROVAL_POLICY_INVALID：'));
+      expect(readFailFrame).toContain('审批策略无效');
+      // 回执级别锁（2026-12-05 码面冷读四轮——甲路 G-1 / 乙路 C2）：error 级标（符号取 tui-backend NOTIFY_SYMBOLS
+      // 表——该位级别规范未钉、锁现状：与同函数档位面读失败降级同为 error）
+      expect(readFailFrame).toContain(squash(`${notifySymbolOf('error')} 审批策略读取失败：`));
+      for (const other of ['info', 'warn'] as const) {
+        expect(readFailFrame).not.toContain(squash(`${notifySymbolOf(other)} 审批策略读取失败：`));
+      }
       // 不开屏
       expect(io.output.slice(mark)).not.toContain(PICKER_TITLE); // 无弹层标题帧
       expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 无副屏进入序
@@ -4662,6 +4669,13 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       expect(after).toContain(squash('审批策略读取失败：APPROVAL_POLICY_INVALID：')); // 折因 = 既有折因函数（码直呈）
       expect(after).toContain('审批策略无效'); // …+ 人读文单行
       expect(after).toContain(squash('——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试'));
+      // 回执级别锁（2026-12-05 码面冷读四轮——甲路 G-1 / 乙路 C2；07 §4.1 L322 主控补充注〔收尾确认轮〕②
+      // 钉死 error）：级标符号取 tui-backend NOTIFY_SYMBOLS 表（只读不改件）；对整帧取（after 自回执正文起切、
+      // 不含行首级标）
+      expect(tail).toContain(squash(`${notifySymbolOf('error')} 审批策略读取失败：APPROVAL_POLICY_INVALID：`));
+      for (const other of ['info', 'warn'] as const) {
+        expect(tail).not.toContain(squash(`${notifySymbolOf(other)} 审批策略读取失败：`));
+      }
       expect(after).not.toContain('即刻生效于后续工具调用'); // 诚实律：不得称即刻生效
       expect(after).not.toContain('已写入 settings.json');
       // 两路都不写（状态断言——与屏幕时序无关）
