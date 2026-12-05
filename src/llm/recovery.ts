@@ -47,6 +47,25 @@ function normalizedWindow(contextWindow: number | undefined): number | undefined
 }
 
 /**
+ * 上游窗口门的实参（批 C·③ + 码面冷读首轮清偿乙 N2）：窗口归一后再过一道 usage
+ * 缺席防御——pi-ai `isContextOverflow` 的 Case 2（stop）/ Case 3（length）直接解引用
+ * `message.usage`，usage 缺席 / 非对象即抛 TypeError（修前不传窗两路不执行故不可达；
+ * 携窗后仅违约 StreamFn 可达——流边界无 usage 归一）。stop / length 两终值携坏 usage
+ * 时视同不携窗（两路关闭、不抛）；error 终值走文案路，窗不参与、usage 不涉。
+ */
+function effectiveWindowFor(message: AssistantMessage, contextWindow: number | undefined): number | undefined {
+  const window = normalizedWindow(contextWindow);
+  if (window === undefined) return undefined;
+  if (
+    (message.stopReason === 'stop' || message.stopReason === 'length') &&
+    (typeof message.usage !== 'object' || message.usage === null)
+  ) {
+    return undefined;
+  }
+  return window;
+}
+
+/**
  * 检测上下文溢出（04 §3.4 溢出兜底的第一步）。
  * 覆盖三类：显式报错（provider 正则）、静默溢出（input+cacheRead 超窗）、
  * length 且零输出（截断填满型）。
@@ -55,7 +74,7 @@ function normalizedWindow(contextWindow: number | undefined): number | undefined
  *   口径，不随批 A 的四桶全和归一）
  */
 export function isContextOverflow(message: AssistantMessage, contextWindow?: number): boolean {
-  return piIsContextOverflow(toPi(message), normalizedWindow(contextWindow));
+  return piIsContextOverflow(toPi(message), effectiveWindowFor(message, contextWindow));
 }
 
 /**
@@ -180,7 +199,7 @@ export function classifyError(message: AssistantMessage, contextWindow?: number)
   // ①'' 宿主自持溢出文案补丁（仅对 error 终值判、自带排除——上游表漏的形）
   if (hostOverflowText(message)) return 'overflow';
   // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出——后两路以窗为门）
-  if (piIsContextOverflow(toPi(message), normalizedWindow(contextWindow))) return 'overflow';
+  if (piIsContextOverflow(toPi(message), effectiveWindowFor(message, contextWindow))) return 'overflow';
   // ③ 配额族文案 → quota（在 isRetryable 之前测：insufficient_quota 在 pi-ai
   //    归 non-retryable，此处细分到 quota 桶供诊断面区分）
   if (QUOTA_TEXT_PATTERN.test(errorText(message))) return 'quota';
