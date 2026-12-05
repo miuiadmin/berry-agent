@@ -366,9 +366,13 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
  * pruneContextWindowByModel（调用前提：条目已过 customProviderEntryProblem，即
  * 覆盖表整体形已是对象）。
  *
- * 产物 = **净化后副本**（原 raw 不动——写侧合并基另取原始面 readRawCustomProviders，
- * 手编的坏子键只在投影面被忽略、文件不被机器静默改写）；全表被修剪 → 键不落
- * （显式空表 `{}` 无子键可丢 = 无操作，键原样保留——两形对消费方等价）。
+ * 产物 = **净化后副本**（原 raw 不动——读路径不改写文件；写侧兄弟条目的合并基另取
+ * 原始面 readRawCustomProviders）。**被编辑条目例外**（批 C 码面冷读首轮清偿：乙 N3 /
+ * 甲 S6——如实述）：向导编辑保存以本读侧投影为 `existing`（tui-entry 的
+ * `settingsNow` 重读），被编辑条目的清单外键 / 坏值子键随保存按透传律修剪后写回
+ * 文件（规范令的「保存修剪」——04 §9 ⑥ 主控补充注 ②(c) 保洁；boot 读侧已逐键
+ * 点名），兄弟条目走原始面保留。全表被修剪 → 键不落（显式空表 `{}` 无子键可丢 =
+ * 无操作，键原样保留——两形对消费方等价）。
  */
 function applyContextWindowByModelPrune(def: CustomProviderDef): {
   readonly def: CustomProviderDef;
