@@ -16,6 +16,7 @@ import { delimiter, join } from 'node:path';
 import { BaseError, type AgentToolResult, type ToolDefinition } from '../../src/contracts/index.js';
 import { Type } from 'typebox';
 import {
+  adjudicateToolLegDenial,
   canonicalPath,
   deriveWritableRoots,
   escalationHintMarker,
@@ -35,7 +36,7 @@ import { BASH_TIMEOUT_DEFAULT_MS, BASH_TIMEOUT_MAX_MS } from './types.js';
 import type { ExecResult, SpawnPipeline } from './types.js';
 import { createStreamPreview } from './preview.js';
 import type { StreamPreviewOptions } from './preview.js';
-import { findGitRedirectViolations, isGitMetadataExempt, isGitPushAttempt, worktreeGitDir } from './git-guard.js';
+import { isGitMetadataExempt, worktreeGitDir } from './git-guard.js';
 
 /**
  * bash 发现序（04 §8）：BERRY_AGENT_BASH_PATH > 系统 PATH 逐目录 X_OK 扫描。
@@ -274,33 +275,18 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
         const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : BASH_TIMEOUT_DEFAULT_MS;
         const cwd = typeof args.cwd === 'string' ? args.cwd : deps.workspaceRoot();
 
-        // ---- 腿一（04 §8 成熟度缺口 #9 落码批）：.git 重定向目标扫描——硬拒前置（升权审批前，
-        // 不空耗审批对；任何档无升权出路、白名单不豁免——carve-out 路径级
-        // 直写恒不可写） ----
-        const gitViolations = findGitRedirectViolations(command, cwd);
-        if (gitViolations.length > 0) {
-          throw new BaseError(
-            'EXEC_GIT_REDIRECT_DENIED',
-            `bash 重定向目标落在 .git 版本史内（${gitViolations.join('、')}）——carve-out 平台底线：` +
-              '任何模式恒不可写、无升权出路（04 §8 carve-out 条款）；git 元数据操作请走 git 命令白名单形' +
-              '（add/commit/branch 等直陈命令，不带命令替换/子壳）',
-          );
-        }
-
-        // ---- 腿三（04 §8 呈拍落定批）：git push 外推截获——硬拒前置（与腿一
-        // 同位：升权审批前、任何档无升权出路）。「git push 恒走危险闸」（04 §6
-        // 预设条）的 bash 面执法兑现：模型面直接 push 绕过 IssueDangerFace 的
-        // consent/日帽/mandate 预授权执法——发布动作走宿主编排面（issue 场景
-        // 危险闸 deliver 腿）或人面自跑。词干判覆盖直接形+全局旗变形+env 前缀
-        // 形；shell 包装形（sh -c）是护栏边界（沙箱 .git deny 不在推送路径上
-        // ——push 本地写发生在远端接受后、exit 0，本判是唯一截获腿） ----
-        if (isGitPushAttempt(command)) {
-          throw new BaseError(
-            'EXEC_GIT_PUSH_DENIED',
-            'git push 外推动作全模式截获（EXEC_GIT_PUSH_DENIED——04 §8 腿三）：' +
-              '发布动作走宿主编排面（issue 场景经危险闸 deliver 腿预授权执法）或人面自跑；' +
-              '本地工作（commit/branch 等）不受影响',
-          );
+        // ---- 腿一 / 腿三同源复判（04 §8 腿一〔.git 重定向目标扫描〕与腿三〔git push
+        // 外推截获〕——2026-12-05 YOLO 线 Stage 2b-①：判定上提到守门评估序 (3′)
+        //「工具腿必拒不问」〔04 §9 L350 本日批注 ④〕，守门位命中即 block 短路、不
+        // 产生审批交互；本位保留**同源复判**作纵深——read-only 让棒路不经守门 (3′)
+        // 序位，硬拒由本腿兜底）。判定与报文单源 = safety/tool-leg-denial（守门
+        // block reason 与本腿抛错 `[码] 报文` 逐字同形）；词法解析锚 = 同一 cwd。
+        // 任何档无升权出路（carve-out 路径级直写恒不可写 / git push 恒走危险闸
+        // ——发布动作走宿主编排面或人面自跑）；腿三对前缀嵌套超帽形的拒因文案单列
+        //（不冒称 git push）。 ----
+        const legDenial = adjudicateToolLegDenial(command, cwd);
+        if (legDenial !== undefined) {
+          throw new BaseError(legDenial.code, legDenial.message);
         }
 
         const bash = resolveBash();
