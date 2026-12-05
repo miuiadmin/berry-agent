@@ -822,7 +822,42 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
         (w) => w.includes('customProviders.win-gw') && w.includes('「tiny」') && w.includes('不小于 8,192'),
       ),
     ).toBe(true);
+    // 乙 N6：子键坏值点名文案读顺（「…「tiny」值须为不小于 8,192 的整数——已忽略该键」，不再复用渠道级「contextWindow 须为」措辞）
+    expect(
+      warnings.some(
+        (w) =>
+          w === '配置键 customProviders.win-gw 的 contextWindowByModel「tiny」值须为不小于 8,192 的整数——已忽略该键',
+      ),
+    ).toBe(true);
     expect(warnings.filter((w) => w.includes('customProviders.win-gw 坏形'))).toEqual([]); // 非条目级
+  });
+
+  it('批 C 冷读清偿（甲 S1）：覆盖表 `__proto__` 自有子键 → 点名丢弃、条目保留、兄弟好键不动（修前红：静默丢键零点名）', () => {
+    const dir = tmpDir('settings-c-window-proto-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'win-proto': {
+            ...GOOD['oa-gw'],
+            models: ['g1', '__proto__'],
+            contextWindowByModel: JSON.parse('{"__proto__":200000,"g1":64000}') as Record<string, number>,
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const def = load.settings.customProviders?.['win-proto'];
+    expect(def).toBeDefined(); // 条目保留
+    expect(def?.contextWindowByModel).toEqual({ g1: 64_000 });
+    expect(Object.hasOwn(def?.contextWindowByModel ?? {}, '__proto__')).toBe(false);
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.win-proto') && w.includes('「__proto__」') && w.includes('不允许作为覆盖键'),
+      ),
+    ).toBe(true);
+    expect(warnings.filter((w) => w.includes('customProviders.win-proto 坏形'))).toEqual([]);
   });
 
   it('批 C·① 覆盖表边界形：空表放行为无操作；非对象形 = 条目级坏形丢条点名；全表被修剪后键不落（空表无操作不留空壳）', () => {
