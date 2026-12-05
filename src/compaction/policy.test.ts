@@ -585,6 +585,176 @@ describe('批 D·④ 降级序三级：Level 2 长文本消息截断保头（05 
   });
 });
 
+describe('批 D·① 码面冷读甲路 N1 清偿：降级序锁力补锁六点（十条变异修锁前存活——规范已明写、项目锁缺席）', () => {
+  /** 级①截断形（保头 4_000 + 尾标记——与实现逐字同词面） */
+  const capResult = (text: string): string =>
+    `${text.slice(0, 4_000)}\n…[工具结果超上限截断：原 ${text.length} 字符，保留前 4000]`;
+  /** 级②长文本截断形（与级①同形同值） */
+  const capLong = (text: string): string =>
+    `${text.slice(0, 4_000)}\n…[长文本超上限截断：原 ${text.length} 字符，保留前 4000]`;
+  /** 级③折叠占位形（N = 被折前 output〔级①截断后〕的 pretty JSON 长度） */
+  const foldResult = (output: string): string =>
+    `[工具结果折叠占位：read_file，原 ${JSON.stringify(output, null, 2).length} 字符]`;
+  type ToolResultMessage = Extract<ProjectedMessage, { type: 'toolResult' }>;
+  type AssistantMessage = Extract<ProjectedMessage, { type: 'assistant' }>;
+  type TextBlock = { type: 'text'; text: string };
+
+  it('(a) 折算「ceil 只施一次」：各道求和后折算一次——逐道取整 / 逐消息取整皆非（三值互异先自证，再锁比较量）', () => {
+    // 手工消息数组（纯函数入参形）：汉字道跨两条消息、其余道三条——三种取整口径的值两两互异（114 / 115 / 116）
+    const messages: ProjectedMessage[] = [
+      { type: 'user', seq: 1, content: '问'.repeat(5) },
+      { type: 'assistant', seq: 2, content: [{ type: 'text', text: 'k'.repeat(6) }], toolCalls: [] },
+      {
+        type: 'toolResult',
+        seq: 3,
+        toolCallId: 'tc-3',
+        toolName: 'read_file',
+        output: '答'.repeat(57),
+        isError: false,
+      },
+    ];
+    let han = 0;
+    let other = 0;
+    let perMessage = 0;
+    for (const message of messages) {
+      const counts = splitCharCounts(JSON.stringify(message, null, 2));
+      han += counts.han;
+      other += counts.other;
+      perMessage += estimateTokensOf(counts);
+    }
+    const once = estimateTokensOf({ han, other });
+    const perChannel = Math.ceil(han * HAN_CHARS_PER_TOKEN) + Math.ceil(other / 4);
+    // 夹具自证：三种取整口径两两互异（本锁对两条变异皆有区分力）
+    expect(new Set([once, perChannel, perMessage]).size).toBe(3);
+    expect(materialTokensOf(messages)).toBe(once);
+    // 比较量 = 一次取整值：预算取它 → 预算内；差一 → 预算外（逐道 / 逐消息取整的实现在两断言之一必红）
+    expect(prepareTranscript(messages, once).stage).toBe('full');
+    expect(prepareTranscript(messages, once - 1).stage).not.toBe('full');
+  });
+
+  it('(b)(c)(d) 级③折叠：先旧后新、至达标即停、汉字腿增量账——两段预算边带（折最老一条恰达标 / 折两条差一即耗尽）', () => {
+    const a = '东'.repeat(5_000);
+    const b = '西'.repeat(5_000);
+    const log = makeLog();
+    addTurn(log, '开场');
+    log.append('turn/start', {});
+    log.append('user/message', { content: '读两份文件', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '答:读两份文件' }] });
+    log.append('tool/call', { toolCallId: 'tc-a', name: 'read_file', arguments: { path: '/tmp/a' } });
+    log.append('tool/result', { toolCallId: 'tc-a', content: a });
+    log.append('tool/call', { toolCallId: 'tc-b', name: 'read_file', arguments: { path: '/tmp/b' } });
+    log.append('tool/result', { toolCallId: 'tc-b', content: b });
+    log.append('turn/end', { reason: 'completed' });
+    addTurn(log, '收尾');
+    const before = log.projection();
+    const resultIndexes = before.flatMap((m, i) => (m.type === 'toolResult' ? [i] : []));
+    // 夹具自证：恰两条工具结果、最老在前（第二个 tool/call 自成一条 assistant 消息——两条工具结果不相邻）
+    expect(resultIndexes.length).toBe(2);
+    const i0 = resultIndexes[0]!;
+    const i1 = resultIndexes[1]!;
+    expect(i1).toBeGreaterThan(i0);
+    /** 以指定 output 替换两条工具结果后的素材量（量尺——预算取值由此推导，不写魔数） */
+    const tokensWith = (first: string, second: string): number =>
+      materialTokensOf(
+        before.map((m, i) =>
+          i === i0
+            ? { ...(m as ToolResultMessage), output: first }
+            : i === i1
+              ? { ...(m as ToolResultMessage), output: second }
+              : m,
+        ),
+      );
+    const afterLevel1 = tokensWith(capResult(a), capResult(b));
+    const oneFolded = tokensWith(foldResult(capResult(a)), capResult(b));
+    const bothFolded = tokensWith(foldResult(capResult(a)), foldResult(capResult(b)));
+    // 夹具自证：折一条量降、折两条再降（两段边带皆非空）
+    expect(afterLevel1).toBeGreaterThan(oneFolded);
+    expect(oneFolded).toBeGreaterThan(bothFolded);
+    // 预算 = 折最老一条后恰达标：只折最老、新的一条保持级①截断形（先旧后新 + 达标即停）
+    const r = prepareTranscript(before, oneFolded);
+    expect(r.stage).toBe('old-collapsed');
+    expect((r.messages[i0] as ToolResultMessage).output).toBe(foldResult(capResult(a)));
+    expect((r.messages[i1] as ToolResultMessage).output).toBe(capResult(b));
+    // 预算 = 折两条后恰达标 → old-collapsed（汉字腿增量账生效才会在此带内判达标）；差一 token → exhausted
+    expect(prepareTranscript(before, bothFolded).stage).toBe('old-collapsed');
+    expect(prepareTranscript(before, bothFolded - 1).stage).toBe('exhausted');
+  });
+
+  it('(e) 级②块形保头长度：超帽 text / thinking 块各截到单条帽 4_000（保头不短不长）、未超帽块同引用', () => {
+    const long = '甲'.repeat(5_000);
+    const thinking = '丙'.repeat(6_000);
+    const short: TextBlock = { type: 'text', text: '短'.repeat(3_000) };
+    const assistant: AssistantMessage = {
+      type: 'assistant',
+      seq: 2,
+      toolCalls: [],
+      content: [{ type: 'text', text: long }, short, { type: 'thinking', thinking }],
+    };
+    const r = prepareTranscript([assistant], 0); // 预算 0：三级皆施（终归 exhausted）——块形处置在此可观
+    expect(r.stage).toBe('exhausted');
+    const blocks = (r.messages[0] as AssistantMessage).content as ReadonlyArray<{
+      type: string;
+      text?: string;
+      thinking?: string;
+    }>;
+    expect(blocks[0]!.text).toBe(capLong(long));
+    expect(blocks[1]).toBe(short); // 未超帽块原引用
+    expect(blocks[2]!.thinking).toBe(capLong(thinking));
+  });
+
+  it('(f) 单条帽边界与保头长度：恰 4_000 不截（级① string / 级② string / 级② text 块 / 级② thinking 块四处同一帽值）；超一字符即截且级①保头恰 4_000', () => {
+    const resultAt = (output: string): ProjectedMessage => ({
+      type: 'toolResult',
+      seq: 1,
+      toolCallId: 'tc-1',
+      toolName: 'read_file',
+      output,
+      isError: false,
+    });
+    const userAt = (content: string): ProjectedMessage => ({ type: 'user', seq: 1, content });
+    const textBlockAt = (text: string): ProjectedMessage => ({
+      type: 'user',
+      seq: 1,
+      content: [{ type: 'text', text }],
+    });
+    const thinkingAt = (thinking: string): ProjectedMessage => ({
+      type: 'assistant',
+      seq: 1,
+      toolCalls: [],
+      content: [{ type: 'thinking', thinking }],
+    });
+    /**
+     * 预算 = 自身量 − 1（预算外）：恰 4_000 字符不超帽 → 级②不改写——user / assistant 消息原引用透传
+     * （无工具结果可折 → 终归 exhausted）；若被截则返回的是改写后的新对象（原引用断言红）
+     */
+    for (const [name, exactly] of [
+      ['级② string', userAt('y'.repeat(4_000))],
+      ['级② text 块', textBlockAt('z'.repeat(4_000))],
+      ['级② thinking 块', thinkingAt('w'.repeat(4_000))],
+    ] as const) {
+      const r = prepareTranscript([exactly], materialTokensOf([exactly]) - 1);
+      expect(r.stage, name).toBe('exhausted');
+      expect(r.messages[0], name).toBe(exactly);
+    }
+    // 级① string：预算 0 下工具结果被级③折叠，占位词里的 N = 被折前 output 的 pretty JSON 长度——
+    // 恰 4_000 不截 → N 取原串；4_001 即截 → N 取截断形（截断形带尾标记、更长）
+    const exactly = 'x'.repeat(4_000);
+    expect((prepareTranscript([resultAt(exactly)], 0).messages[0] as ToolResultMessage).output).toBe(
+      foldResult(exactly),
+    );
+    // 超一字符即截：4_001 字符工具结果在预算 0 下被级③折叠，占位词里的 N = 被折前 output〔级①截断后〕的 pretty JSON 长度——
+    // 级①未截则 N 是原串的 JSON 长度（更短）→ 本断言红
+    const over = 'x'.repeat(4_001);
+    const folded = prepareTranscript([resultAt(over)], 0);
+    expect((folded.messages[0] as ToolResultMessage).output).toBe(foldResult(capResult(over)));
+    // 级①保头长度：长输出截后恰达标（预算取截断形的量）——保头恰 4_000、尾标记逐字
+    const long = 'x'.repeat(20_000);
+    const r = prepareTranscript([resultAt(long)], materialTokensOf([resultAt(capResult(long))]));
+    expect(r.stage).toBe('results-capped');
+    expect((r.messages[0] as ToolResultMessage).output).toBe(capResult(long));
+  });
+});
+
 /** 汉字长文本夹具（批 D·④ 汉字道换算锁用——n 字纯汉字 user 消息 × 2 轮） */
 function hanTextLog(hanChars: number): SessionLog {
   const log = makeLog();
