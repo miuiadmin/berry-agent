@@ -522,7 +522,10 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
     const cap = 64 * 1024;
     const atCap = makeStubIo();
     const pendingAtCap = probeAppleTerminalOverSsh(atCap.io, { fastTimeoutMs: 10_000, slowTimeoutMs: 20_000 });
+    const stateAtCap = track(pendingAtCap);
     atCap.emit('x'.repeat(cap));
+    await advance(0);
+    expect(stateAtCap.settled()).toBe(true); // 即刻结算——定时器纹丝未动（不即刻结算的实现在此断言形下红，不必等超时）
     expect(await pendingAtCap).toEqual({ appleTerminal: false, replay: 'x'.repeat(cap) }); // 失败形全量回放
     expect(atCap.listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -562,7 +565,11 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
 
   it('写出抛错即刻保守判否且不遗留监听、复原 raw、清定时器', async () => {
     const stub = makeStubIo({ throwOnWrite: true });
-    expect(await probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 5000, slowTimeoutMs: 9000 })).toEqual({
+    const pending = probeAppleTerminalOverSsh(stub.io, { fastTimeoutMs: 5000, slowTimeoutMs: 9000 });
+    const state = track(pending);
+    await advance(0);
+    expect(state.settled()).toBe(true); // 写出抛错即刻结算（不等截止——不即刻结算的实现在此断言形下红）
+    expect(await pending).toEqual({
       appleTerminal: false,
       replay: '',
     });
@@ -590,8 +597,11 @@ describe('probeAppleTerminalOverSsh（B10：TTY 短探针——成对结算、�
   it('退订柄抛错不令探针悬死（resolve 必达——产线退订不抛，防御位）', async () => {
     const stub = makeStubIo({ throwOnUnsubscribe: true });
     const pending = probeAppleTerminalOverSsh(stub.io);
+    const state = track(pending);
     expect(() => stub.emit('\x1b[?1;2c\x1b[>1;95;0c')).toThrow('EBADF'); // 退订异常照常上抛给发射方
-    expect(await pending).toEqual({ appleTerminal: true, replay: '' }); // 但探针已结算
+    await advance(0);
+    expect(state.settled()).toBe(true); // 探针已结算（退订柄抛错不令 resolve 悬死——悬死形在此断言形下红）
+    expect(await pending).toEqual({ appleTerminal: true, replay: '' });
   });
 
   it('缺省时长常量与 codex 对齐（快 250ms / 慢 1000ms）——行为接线由上两例「恰在 250ms / 1000ms 结算」锁', () => {
@@ -708,6 +718,7 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     const gotB: string[] = [];
     const unsubscribeA = wrapped.onInput((d) => gotA.push(d));
     unsubscribeA();
+    expect(inner.listenerCount()).toBe(0); // 退订透传内层——不透传即每次 suspend / resume 叠一枚监听（按键重复）
     await microtaskTurn(); // 投递微任务已空转一轮
     expect(gotA).toEqual([]); // 已撤订阅者不得收到
     wrapped.onInput((d) => gotB.push(d)); // 其后才来的订阅者
@@ -723,6 +734,20 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     const unsubscribeA = wrapped.onInput((d) => gotA.push(d));
     wrapped.onInput((d) => gotB.push(d)); // B 接管（第二个订阅者——此后不再有回放资格轮到 A）
     unsubscribeA(); // 后继已在——A 撤订不得把投递目标清空
+    await microtaskTurn();
+    expect(gotA).toEqual([]);
+    expect(gotB).toEqual(['held']);
+  });
+
+  it('同同步段两订阅并存（产线不可达——单订阅者）：回放只投一次、投给当前订阅者（后订阅者接管），先订阅者不重复收', async () => {
+    // 取舍写实：投递资格记在「当前订阅者」上而非「首个」字面——多订阅并存时回放归最后接管者；
+    // 产线 onInput 订阅者唯一（引擎 + 终退排空吞处理器），两读法行为相同
+    const inner = makeInner();
+    const wrapped = withReplayedInput(inner.io, 'held');
+    const gotA: string[] = [];
+    const gotB: string[] = [];
+    wrapped.onInput((d) => gotA.push(d));
+    wrapped.onInput((d) => gotB.push(d));
     await microtaskTurn();
     expect(gotA).toEqual([]);
     expect(gotB).toEqual(['held']);
@@ -843,9 +868,12 @@ describe('withReplayedInput（B10：窗内字节回放给首个输入订阅者�
     for (const listener of spy.resizeListeners) listener();
     expect(resized).toBe(0);
     const got: string[] = [];
-    wrapped.onInput((d) => got.push(d));
+    const offInput = wrapped.onInput((d) => got.push(d));
+    expect(spy.listeners.size).toBe(1); // 直连内层实例（持有监听已撤——不叠监听）
     await microtaskTurn();
     expect(got).toEqual(['typed']); // 回放状态机照常
+    offInput();
+    expect(spy.listeners.size).toBe(0); // 退订透传内层实例（真终端路上每次 suspend / resume 一轮订阅——不透传即监听叠加）
     // 注入 io（非真终端）包出来的适配器不得冒充真终端——注入 io 零污染
     expect(withReplayedInput(makeInner().io, '')).not.toBeInstanceOf(ProcessTerminalIO);
   });

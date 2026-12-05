@@ -5704,6 +5704,12 @@ describe('屏幕模型 B10：启动期一次性消解优先级链（CLI > env > 
         expect(text).toContain(TRANSCRIPT_MODE_ENV);
         expect(text).toContain('yes');
         expect(text).toContain('0|1');
+        // 级别 warn（结构化 JSON 行）：按行判——整段输出里别处也可能有 warn 行，整段判会吞掉「本条降成 info」
+        const named = text.split('\n').filter((line) => line.includes(TRANSCRIPT_MODE_ENV));
+        expect(named.length).toBeGreaterThan(0);
+        for (const line of named) {
+          expect(line).toContain('"level":"warn"'); // info 在 `LOG_LEVEL=warn` 下被滤——用户失提示
+        }
       } else {
         expect(text).not.toContain(TRANSCRIPT_MODE_ENV); // 缺席 / 有效值零 warn
       }
@@ -5825,9 +5831,32 @@ describe('屏幕模型 B10：Apple Terminal over SSH 自动降级——降级告
       } finally {
         errSpy.mockRestore();
       }
-      expect(errLines.join('')).toContain('保守维持原模式');
+      const thrownWarnLines = errLines
+        .join('')
+        .split('\n')
+        .filter((line) => line.includes('保守维持原模式'));
+      expect(thrownWarnLines.length).toBeGreaterThan(0);
+      for (const line of thrownWarnLines) {
+        expect(line).toContain('"level":"warn"'); // 级别 warn（结构化 JSON 行）——info 在 `LOG_LEVEL=warn` 下被滤
+      }
     }
   }, 120_000);
+
+  it('仅真 TTY 进程接线：注入 IO 的装配形即便环境位全放行（SSH 在场、偏好 owned、非 win32）也不触达真探针', async () => {
+    // 落码冷读乙路二轮 F2：探针门第一段（`options.io === undefined`）此前零锁——删掉后注入 IO 的测试与
+    // 管道形态会在假 io 上真跑探针（写设备属性查询、等慢截止、把查询字节混进输出路）。本例不注入探针桩
+    // （注入桩在时走的是注入分支——探针门根本不参与），专锁「未注入桩 + 注入 io」这一形的真探针缺席。
+    const dataDir = rigDir('b10-ssh-injected-io-');
+    b10Settings(dataDir, true);
+    const { code, screenModel, notifyCalls, output } = await rigB10Case(dataDir, rigDir('b10-cwd-'), {
+      platform: 'darwin',
+      env: SSH,
+    });
+    expect(code).toBe(0);
+    expect(screenModel).toBe('owned'); // 偏好 kept——未被真探针（假 io 不应答 → 慢截止判否）压回
+    expect(degradeNoticesOf(notifyCalls)).toEqual([]);
+    expect(output).not.toContain('\x1b[c\x1b[>c'); // 设备属性查询从未写出（`TERMINAL_IDENTITY_QUERY` 同序）
+  }, 30_000);
 });
 
 describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
@@ -5880,7 +5909,12 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     expect(source).toContain('new TuiBackend(backendIo, {');
     expect(source).toContain('() => readSingleKeyFromIo(backendIo)');
     expect(source).not.toContain('() => readSingleKeyFromIo(io)');
-    // 探针只在真 TTY 进程跑（注入 IO 的测试与管道形态不触达）
+    // 探针只在真 TTY 进程跑（注入 IO 的测试与管道形态不触达）——门的两段逐字钉：io 未注入 ∧ stdin / stdout
+    // 均为真 TTY（第一段的行为面见上「注入 IO 的装配形」一例；第二段在单测环境不可行为观测——
+    // worker 的 stdin 恒非 TTY，删第一段后第二段照样挡住——故以源码结构钉）
+    expect(source).toContain(
+      'options.io === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true',
+    );
     expect(source).toContain('await probeAppleTerminalOverSsh(io)');
     expect(source).toContain('backendIo = withReplayedInput(io, outcome.replay)');
   });
