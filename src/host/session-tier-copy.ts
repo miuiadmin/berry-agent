@@ -171,10 +171,13 @@ const CURRENT_POLICY_MARK = '（当前）';
 /**
  * 统一权限弹层「审批策略行与预设」文案拼装（2026-12-02 TUI 对标 Codex 批 R39
  * ——07 §4.1 L288 R39 批注「审批策略行与预设」；TUI 弹层专用——webui 档位浮层
- * 不随增）：策略值 = stack boot 解析值（ConversationStack.approvalPolicy——装配
- * 根四层解析胜者，与 approval 服务构造期定值同一入参）；预设名清单 = 调用位
- * 自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼文案）。预设清单
- * 空时省预设段（不写空「预设 」）。
+ * 不随增）：策略值 = 调用位传入的当前值（tui-entry openPermissionsPanel 取数 = 聚焦
+ * 会话 fold 现值 ?? stack boot 解析值〔ConversationStack.approvalPolicy——装配根四层
+ * 解析胜者、会话无策略事件时的回落值〕；2026-12-05 YOLO 线 Stage 1 取数位扩策略半边
+ * ——修前注「= stack boot 解析值…与 approval 服务构造期定值同一入参」自审批服务
+ * 取值器化起失实，2026-12-05 码面冷读闸说明级 O9 清偿；本件只拼文案不取数）；
+ * 预设名清单 = 调用位自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼
+ * 文案）。预设清单空时省预设段（不写空「预设 」）。
  *
  * R190 扩形（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
  * 「/permissions 审批策略行列三值 ask／on-request／never」+ 04 §9 审批档位值集

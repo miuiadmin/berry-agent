@@ -1521,7 +1521,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // §4.1 L288 R39 批注 + L322 R39 翻档注）：行集三档单源（SANDBOX_MODES——词序
     // 即面板行序；词表与 detail 在此拼纯数据行，picker 不 import safety——DAG
     // 边表 channels 不入 safety）；审批策略行与预设 = session-tier-copy 单源拼装
-    // （策略值取 stack boot 解析读面、预设名取 APPROVAL_PRESETS 序）。当前档 =
+    // （策略值取聚焦会话 fold 现值 ?? stack boot 解析读面、预设名取 APPROVAL_PRESETS
+    // 序——取数细节见下方审批策略行注）。当前档 =
     // fold 现值（fallback 恒 boot 解析值 stack.sandboxMode——本面恒有锚，与
     // /thinking 的可无锚分立）；fold 坏词 fail-loud 在开屏面收为错误回执——不让
     // 选择器开口即崩（selectThinking 同律）。/sandbox 为隐藏别名（localCommands

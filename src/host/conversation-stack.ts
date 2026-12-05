@@ -425,8 +425,13 @@ export interface ConversationStack {
   /**
    * 审批策略 boot 解析值活读（2026-12-02 TUI 对标 Codex 批 R39——/permissions
    * 弹层「审批策略行」取数位）：装配根四层解析胜者（CLI > settings.json >
-   * 代码常量 'ask'）= approval 服务构造期定值的同一入参；进程内无会话级
-   * 策略切换面（持久写走 settings.json 下次启动生效），本面 boot 恒定。
+   * 代码常量 'ask'）；本面 boot 恒定。2026-12-05 YOLO 线 Stage 1 生效时点翻档
+   * （04 §9 L317 ① / L350 ①、05 §1.1 session/approval-policy）起：执法面 =
+   * per-session 取值器（会话 fold 现值 ?? 本 boot 值——createDriver 装配位），
+   * 会话级切换面 = `session/approval-policy` 事件（TUI /permissions 内联形单写者）；
+   * 修前注「= approval 服务构造期定值的同一入参；进程内无会话级策略切换面
+   * （持久写走 settings.json 下次启动生效）」自此失实（2026-12-05 码面冷读闸
+   * 说明级陈旧注释顺手清——S-9 / O9 同类）。呈现位取数同读会话 fold 现值 ?? 本值。
    */
   readonly approvalPolicy: ApprovalPolicyMode;
   /**
@@ -1803,8 +1808,12 @@ export function createConversationStack(options: ConversationStackOptions): Conv
               },
             ];
           },
-          // ap-3 第四段数据源（03 §10.8 ap-3 定形注）：装配期快照 + 整名族
-          // dryRun 闭包（matchToolPolicy 同源——obs 零 safety 依赖的桥位）；
+          // ap-3 第四段数据源（03 §10.8 ap-3 定形注）：活表现读 + 整名族 dryRun
+          // 闭包（matchToolPolicy 同源——obs 零 safety 依赖的桥位）。options.toolPolicy
+          // = 装配根的活策略表（数组引用；只增不改——2026-12-05 YOLO 线 Stage 1
+          // 热载〔04 §9 L354 主控裁定注读法乙〕：两条写路 appended 即并入同一数组），
+          // 本 getter 每次调用现读、与守门行同表（修前注「装配期快照」自热载起失实
+          // ——2026-12-05 码面冷读闸说明级 S-9 清偿）；
           // 策略表功能缺席（options.toolPolicy undefined）= getter 返 undefined
           // ——obs 段不呈现。dryRun 只喂整名族条目（write/edit/bash 条目命中
           // 依赖调用实参，整名干跑恒 miss——闭包内过滤防假报）

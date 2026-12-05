@@ -4,12 +4,14 @@
  * 直挂——与 /reload、/doors 同位，机制宿主有、不随插件换代卸除）。
  *
  * 四动词（无参 = status 缺省）：
- *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（四层解析
- *    胜者的标注面——装配根注入；policy 行并列值域三值 ask／on-request／never
- *    ——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：07 §4.1 L322 R190注
- *    「/approval status 列三值与来源」）+ 三档预设一览；
- *  - `entries`——策略表全列（**活体现读** tool-policy.json——与装配期快照
- *    分立；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
+ *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（读当前会话现值
+ *    ?? 启动期四层解析胜者——装配根注入；无会话事件时来源词沿四层解析胜者标注
+ *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域三值
+ *    ask／on-request／never——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：
+ *    07 §4.1 L322 R190注「/approval status 列三值与来源」）+ 三档预设一览；
+ *  - `entries`——策略表全列（**活体现读** tool-policy.json——执法面的活表 =
+ *    启动加载 + 本进程追加并入〔04 §9 L354 主控裁定注读法乙 热载〕，手编条目须
+ *    重启才入表；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
  *  - `explain <tool> [pattern]`——真 adjudication 干跑：与守门行同一
  *    matchToolPolicy 纯函数（04 §9 ⑤定形），条目=活体现读、pattern=用户
  *    给定实参模拟；只读零副作用。**档位感知**（04 §9 ⑤ 追注）：无命中时的
