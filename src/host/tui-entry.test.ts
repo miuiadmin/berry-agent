@@ -3397,6 +3397,12 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // +1 = YOLO 线码面冷读二轮（2026-12-05）——内联形写前读会话现值的读失败形回执
     //（坏词会话：不写会话事件、不写盘——07 §4.1 L322 主控裁定注 ④ / 说明级 O4）→ 23
     expect(source.split('foldErrorText(').length - 1).toBe(23);
+    // 审批策略写位唯一性（2026-12-05——承内仓 08 篇 §4.2 内核入口函数名占位 setSessionApprovalPolicy，
+    // 函数级单写者）：本件不再直接 append('session/approval-policy'，落账经 conversation 公开面
+    // setSessionApprovalPolicy 恰一处调用（全仓面的「函数唯一」锁在 conversation 件测试）
+    expect(source.split("append('session/approval-policy'").length - 1).toBe(0);
+    expect(source.split('setSessionApprovalPolicy(').length - 1).toBe(1);
+    expect(source).toContain("} from '../conversation/index.js';"); // 跨模块只走公开面
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与

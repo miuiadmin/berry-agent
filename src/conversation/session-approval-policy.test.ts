@@ -18,6 +18,9 @@
  *  - 错误码注册对拍（conversation/codes.ts 注册位——APPROVAL_ 族首码、module 段
  *    conversation）。
  */
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { BaseError, getErrorCodeInfo, isKnownErrorCode } from '../contracts/index.js';
 import { SessionLog, forkPrefix } from '../session/index.js';
@@ -46,6 +49,32 @@ function catchCode(fn: () => unknown): string | undefined {
 function appendRaw(log: SessionLog, data: unknown): void {
   log.append('session/approval-policy', data as Record<string, unknown>);
 }
+
+/** 递归收集 src 下产码 .ts/.tsx（*.test.* 豁免——测试面以直接 append 构造坏词事件属正当） */
+function listSourceFiles(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) listSourceFiles(path, out);
+    else if (/\.tsx?$/.test(name) && !name.includes('.test.') && !name.endsWith('.d.ts')) out.push(path);
+  }
+  return out;
+}
+
+describe('写位唯一性（函数级单写者——2026-12-05 承内仓 08 篇 §4.2 内核入口函数名占位 setSessionApprovalPolicy）', () => {
+  it("全仓非测试源码零直接 append('session/approval-policy' 字面；落账只在 setSessionApprovalPolicy 内恰一处（写位唯一性从「宿主文件唯一」升级为「函数唯一」）", () => {
+    const root = fileURLToPath(new URL('../../src/', import.meta.url));
+    const direct = listSourceFiles(root).filter((path) =>
+      /append\(\s*['"]session\/approval-policy['"]/.test(readFileSync(path, 'utf8')),
+    );
+    expect(direct.map((path) => relative(root, path))).toEqual([]);
+    const own = readFileSync(new URL('./session-approval-policy.ts', import.meta.url), 'utf8');
+    expect(own.split('session.append(EVENT_TYPE').length - 1).toBe(1); // 落账恰一处——词法校验在其前
+    expect(own).toContain('export function setSessionApprovalPolicy(');
+    // 公开面导出在册（跨模块消费走 index 三名——host 装配位即经此面）
+    const index = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    expect(index.split('setSessionApprovalPolicy,').length - 1).toBe(1);
+  });
+});
 
 describe('会话级审批策略档位 · append 面（conversation 件档位切换面——单写者）', () => {
   it('【契约】选定 → durable 事件 append：词 session/approval-policy + 载荷 {policy, source}（两路来源词各自照写）', () => {
