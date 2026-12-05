@@ -22,6 +22,7 @@ import { TOOL_EVENT_NAMES } from '../contracts/index.js';
 import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
 import { EventDispatch } from '../context/index.js';
 import { readToolPolicy, TOOL_POLICY_BASENAME, LEGACY_ALLOWLIST_BASENAME } from './tool-policy-store.js';
+import type { ToolPolicyEntry } from '../safety/index.js';
 import { SETTINGS_BASENAME } from './settings-store.js';
 
 /** 临时数据目录族（统一清） */
@@ -494,6 +495,24 @@ describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按
   });
 });
 
+describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6 ③ 用户面句连坐）', () => {
+  it('【修前红】策略表半边改述「本进程写入的条目即刻生效，手编文件的改动须重启生效」；预设行两旋钮半边 = 以后启动的默认值、当前会话不变（会话内经 /permissions 切换）', () => {
+    const outcome = runApprovalCommand({ sub: 'status' }, baseDirs());
+    expect(outcome.ok).toBe(true);
+    // 策略表半边（旧句「本面为启动时加载的副本」对策略表失实——热载后本进程写入即刻生效）
+    expect(outcome.text).toContain('策略表经本进程写入的条目即刻生效');
+    expect(outcome.text).toContain('手编文件的改动须重启生效');
+    expect(outcome.text).not.toContain('本面为启动时加载的副本');
+    // 预设行：写盘动词辖两旋钮——以后启动的默认值；当前会话不变（会话内切换走 /permissions）
+    expect(outcome.text).toContain('以后启动的默认值');
+    // status 行外层已是圆括号——内层括注取方括号形（嵌套括注排印；预设回执行无嵌套取圆括号形）
+    expect(outcome.text).toContain('当前会话不变〔会话内经 /permissions 切换〕');
+    expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
+    expect(outcome.text).not.toContain('下次启动/新装配生效');
+    expect(outcome.text).not.toContain('当前进程不变');
+  });
+});
+
 describe('preset（写盘动词——两旋钮 + 建议集 + 审计恰一笔）', () => {
   it('open 首切：两键落盘 + 七条建议集 append + 审计恰一笔（载荷四值）', () => {
     const dir = tmpDir('approval-preset-open-');
@@ -517,11 +536,39 @@ describe('preset（写盘动词——两旋钮 + 建议集 + 审计恰一笔）'
     expect(load.entries.filter((e) => e.tool === 'bash')).toHaveLength(5);
     // 审计恰一笔 + 载荷
     expect(applied).toEqual([{ preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'ask', appended: 7 }]);
-    // 回执诚实句——生效时点词面与 04 §9 ⑥ 原句对齐（「下次启动/新装配生效」：
-    // 两旋钮装配期单读，同进程新会话不重读——旧措辞「或新会话」凭空多承诺一档）；
-    // not.toContain 旧词锁防漂移回潮（64 轮件 H）
-    expect(outcome.text).toContain('下次启动/新装配生效');
+    // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注
+    // 读法乙 + F6 ③ / R1 辖句收窄）：两旋钮 = 以后启动的默认值、当前会话不变（会话内经
+    // /permissions 切换）；策略表本进程写入的条目即刻生效、手编文件的改动须重启生效。
+    // 旧句「下次启动/新装配生效」「当前进程不变」退役（not.toContain 防回潮）；
+    // 「或新会话」旧词锁维持（两旋钮位不因新会话重读）
+    expect(outcome.text).toContain('以后启动的默认值');
+    expect(outcome.text).toContain('当前会话不变（会话内经 /permissions 切换）');
+    expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
+    expect(outcome.text).not.toContain('下次启动/新装配生效');
+    expect(outcome.text).not.toContain('当前进程不变');
     expect(outcome.text).not.toContain('或新会话');
+  });
+
+  it('【修前红】always 回写热载——preset 建议条目展开同律：每条 appended 即回调 onToolPolicyAppended（携与文件逐字同的落表行形）；duplicate / 整体拒绝零回调', () => {
+    const dir = tmpDir('approval-preset-hot-');
+    const merged: ToolPolicyEntry[] = [];
+    const deps = baseDirs({ dataDir: dir, onToolPolicyAppended: (entry) => void merged.push(entry) });
+    const first = runApprovalCommand({ sub: 'preset', name: 'open' }, deps);
+    expect(first.ok).toBe(true);
+    // 七条——行形与文件逐字同（活表与文件不脱钩的结构保证：行形单源 toolPolicyEntryOf）
+    expect(merged).toHaveLength(7);
+    expect(merged).toEqual(readToolPolicy(dir).entries);
+    // 重复切 open：七条全 duplicate（文件未变）——零回调（活表不动）
+    runApprovalCommand({ sub: 'preset', name: 'open' }, deps);
+    expect(merged).toHaveLength(7);
+    // balanced：建议集空——零回调
+    runApprovalCommand({ sub: 'preset', name: 'balanced' }, deps);
+    expect(merged).toHaveLength(7);
+    // 策略表坏形期整体拒绝：零条目追加——零回调
+    writeFileSync(join(dir, TOOL_POLICY_BASENAME), '{broken');
+    const rejected = runApprovalCommand({ sub: 'preset', name: 'open' }, deps);
+    expect(rejected.ok).toBe(false);
+    expect(merged).toHaveLength(7);
   });
 
   it('重复切 open：幂等去重 appended=0 + 审计仍一笔', () => {

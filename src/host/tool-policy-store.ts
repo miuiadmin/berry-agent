@@ -13,6 +13,13 @@
  * allow——ap-1 读侧归一语义）；**旧文件留置不删**（机器永不写入旧名——
  * 升格只发生在读侧，新条目追加恒落新文件名；首次追加即把升格条目物化进
  * 新文件，旧文件自此为惰性遗存。生态未启动实际零存量，防御性迁移）。
+ * - **always 回写热载**（2026-12-05 YOLO 模式对与会话级审批策略规范先行批——04
+ *   §9 L354 主控裁定注读法乙）：两条写路（装配根 `persistToolPolicy` 回调、
+ *   `/approval preset` 建议条目展开）凡 `appendToolPolicyEntry` 返回 `appended`
+ *   即把新条目并入装配根的活策略表（行形单源 `toolPolicyEntryOf`）——同进程内
+ *   其后新建的会话与子代理会话即刻按新表执法、已装配会话经同一活表取值；
+ *   `duplicate` / `rejected` 不并入（文件未变——活表不动；手编新增的条目维持
+ *   「须重启生效」，不借此补读）。
  *
  * 读写三律（定形块原文执法）：
  * - 读侧装配期载入：缺席 = 空清单零负担；**文件级坏形 = warn 降级视同空
@@ -179,6 +186,16 @@ export function readToolPolicy(dataDir: string, options: ReadToolPolicyOptions =
 export type ToolPolicyAppendResult = 'appended' | 'duplicate' | 'rejected';
 
 /**
+ * 草案 → 落表行形（行形单源——2026-12-05 YOLO 线 Stage 1 always 回写热载）：
+ * `appendToolPolicyEntry` 写进文件的行与装配根并入活策略表的行**同一函数产出**
+ * （活表与文件不脱钩的结构保证——两处不得各写一份行形）。机器写入恒带
+ * `decision: 'allow'`（正门只产 allow 条目——deny 唯用户手写）。
+ */
+export function toolPolicyEntryOf(draft: ToolPolicyDraft): ToolPolicyEntry {
+  return { tool: draft.tool, pattern: draft.pattern, decision: 'allow' };
+}
+
+/**
  * 写侧唯一正门：追加 **allow 条目**（04 §9 定形块写侧律 + 审批分档批③——
  * 机器永不写 deny，deny 是用户主权面唯用户手写）。幂等去重（同 tool+pattern
  * 的 allow 条目不二写——手写 deny 条目不参与去重键：引擎 deny 优先律下机器
@@ -195,8 +212,9 @@ export function appendToolPolicyEntry(dataDir: string, draft: ToolPolicyDraft): 
   if (load.entries.some((e) => e.decision !== 'deny' && e.tool === draft.tool && e.pattern === draft.pattern)) {
     return 'duplicate';
   }
-  // 机器写入恒带 decision:'allow'（正门只产 allow 条目——六字段形自证）
-  const entries = [...load.entries, { tool: draft.tool, pattern: draft.pattern, decision: 'allow' as const }];
+  // 机器写入恒带 decision:'allow'（正门只产 allow 条目——六字段形自证；行形单源
+  // toolPolicyEntryOf——装配根热载并入活表的同一行形）
+  const entries = [...load.entries, toolPolicyEntryOf(draft)];
   // 原子替换：临时文件写全量后 rename——撕裂窗口不暴露半文件（用户资产完整性）
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;

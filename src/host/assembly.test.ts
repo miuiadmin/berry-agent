@@ -26,7 +26,7 @@ import { createHostRuntime } from './runtime.js';
 import { judgeBootGuard } from './boot-guard.js';
 import { BOOT_GUARD_STATE_KEY, BOOT_GUARD_STATE_KIND } from './boot-guard.js';
 import type { BootGuardState, BootGuardStore } from './boot-guard.js';
-import { readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
+import { TOOL_POLICY_BASENAME, appendToolPolicyEntry, readToolPolicy } from './tool-policy-store.js';
 import { SETTINGS_BASENAME } from './settings-store.js';
 import { openWebuiFace } from './webui-bridge.js';
 import type { PluginRouteRegistry } from '../../plugins/sdk/index.js';
@@ -1187,6 +1187,81 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
   });
 });
 
+describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主控裁定注读法乙：persistToolPolicy 追加入表成功即并入装配根活策略表）', () => {
+  it('【修前红】落表后同进程新会话对同条目免问 + 已装配会话经同一活表取值；duplicate / 追加被拒不并入（活表与文件不脱钩）', async () => {
+    const dir = tmpDir('host-asm-hot-');
+    const ws = tmpDir('host-asm-hot-ws-');
+    const faux = fauxProvider({ provider: 'faux-hot', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-hot/m1',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const backend = new R1ApprovalBackend('always');
+      assembly.stack.channels.addBackend(backend);
+      /** 会话以 { sessionId } 表述（manager.create 形与启动会话形同用——驱动经 manager 单真源取） */
+      type SessionRef = { readonly sessionId: string };
+      const runWrite = async (session: SessionRef, callId: string, path: string, content: string): Promise<void> => {
+        faux.setResponses([() => toolCallOf(callId, 'write', { path, content }), () => fauxText('收口')]);
+        const receipt = await assembly.stack.submitText(session.sessionId, `写 ${callId}`);
+        expect(receipt).toMatchObject({ status: 'completed' });
+      };
+      const gateReasons = (session: SessionRef, callId: string): string[] =>
+        assembly.stack.manager
+          .driverOf(session.sessionId)!
+          .session.events()
+          .filter(
+            (event) => event.type === 'gate/decision' && (event.data as { toolCallId: string }).toolCallId === callId,
+          )
+          .map((event) => (event.data as { reason: string }).reason);
+      // ① 会话 A：首写被问 → always → 条目落表（写侧正门 appended）
+      const sessionA = { sessionId: assembly.stack.openStartupSession(ws).sessionId };
+      await runWrite(sessionA, 't-a1', join(ws, 'hot-a.txt'), 'a');
+      expect(backend.requests).toHaveLength(1);
+      expect(readToolPolicy(dir).entries).toHaveLength(1);
+      // ② 同进程新会话 B：同条目免问（修前红：新会话按 boot 快照〔空表〕照问 → 请求数 2）
+      const sessionB = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionB, 't-b1', join(ws, 'hot-a.txt'), 'b');
+      expect(backend.requests).toHaveLength(1);
+      expect(gateReasons(sessionB, 't-b1')).toEqual(['policy-allow:0']);
+      // ③ 已装配会话经同一活表取值：A 落第二条（另一目标）后，先于该条目装配的 B 对之免问
+      await runWrite(sessionA, 't-a2', join(ws, 'hot-b.txt'), 'a2');
+      expect(backend.requests).toHaveLength(2); // A 对新目标被问
+      expect(readToolPolicy(dir).entries).toHaveLength(2);
+      await runWrite(sessionB, 't-b2', join(ws, 'hot-b.txt'), 'b2');
+      expect(backend.requests).toHaveLength(2); // B 免问——B 的守门行持同一活表引用
+      expect(gateReasons(sessionB, 't-b2')).toEqual(['policy-allow:1']);
+      // ④ duplicate 形：手编新增条目（不在活表）→ C 被问、always 返 duplicate 不并入 → D 仍被问
+      //   （维持「手编改动须重启生效」——不借热载补读）
+      expect(appendToolPolicyEntry(dir, { tool: 'write', pattern: canonicalPath(join(ws, 'manual.txt')) })).toBe(
+        'appended',
+      );
+      expect(readToolPolicy(dir).entries).toHaveLength(3);
+      const sessionC = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionC, 't-c', join(ws, 'manual.txt'), 'c');
+      expect(backend.requests).toHaveLength(3); // 活表无手编条目——照问
+      const sessionD = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionD, 't-d', join(ws, 'manual.txt'), 'd');
+      expect(backend.requests).toHaveLength(4); // duplicate 未并入——D 仍照问
+      // ⑤ 追加被拒形：文件坏形期 always 返 rejected——不并入（活表与文件不脱钩）
+      writeFileSync(join(dir, TOOL_POLICY_BASENAME), '{broken');
+      const sessionE = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionE, 't-e', join(ws, 'hot-e.txt'), 'e');
+      expect(backend.requests).toHaveLength(5);
+      const sessionF = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionF, 't-f', join(ws, 'hot-e.txt'), 'f');
+      expect(backend.requests).toHaveLength(6); // rejected 未并入——F 仍照问
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
+
 /* ---------------- /reload 热重载 e2e（03 §5.7——换代槽 + runBoot 闭包 + 回执扇出） ---------------- */
 
 describe('/reload 热重载 e2e（03 §5.7——手编漂移换代全链）', () => {
@@ -2032,6 +2107,59 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     }
   });
 
+  it('【修前红】/approval preset 建议条目展开热载：落表后同进程新会话对工作区前缀条目免问（两条写路同律——04 §9 L354 F6 ①）', async () => {
+    const dir = tmpDir('host-asm-hot-preset-');
+    const ws = tmpDir('host-asm-hot-preset-ws-');
+    const faux = fauxProvider({ provider: 'faux-hotp', models: [{ id: 'm1' }] });
+    // /approval preset 的建议集 pattern 锚 = canonicalWorkspaceRoot()（process.cwd 派生）——
+    // 切 cwd 到隔离工作区再装配（clearWorkspaceRootCache 清按 cwd 缓存；assembly-live 既有例同法）
+    const prevCwd = process.cwd();
+    process.chdir(ws);
+    clearWorkspaceRootCache();
+    try {
+      const assembly = await assembleHostStack({
+        runtime: { dataDir: dir },
+        noPlugins: false,
+        debug: false,
+        version: 'x',
+        providers: [faux.provider],
+        model: 'faux-hotp/m1',
+      });
+      if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+      try {
+        // 若被问则恒答 reject（免问失效时「零请求 + 产物在盘」断言即红——不静默放水）
+        const backend = new R1ApprovalBackend('reject');
+        assembly.stack.channels.addBackend(backend);
+        expect(await assembly.stack.channels.dispatchCommand('/approval preset open')).toBe(true);
+        // 建议集 fs 两条的工作区根前缀 = 隔离工作区（canonical 形）
+        const writeEntries = readToolPolicy(dir).entries.filter((e) => e.tool === 'write');
+        expect(writeEntries).toHaveLength(1);
+        expect(writeEntries[0]!.pattern).toBe(canonicalPath(ws));
+        // 同进程新会话：工作区内写命中前缀条目 → (4) 位免问（修前红：新会话按 boot 快照
+        // 空表照问——答拒、产物不在盘）
+        const session = assembly.stack.manager.create({ workspaceRoot: ws });
+        faux.setResponses([
+          () => toolCallOf('t-hotp', 'write', { path: join(ws, 'any.txt'), content: 'x' }),
+          () => fauxText('收口'),
+        ]);
+        const receipt = await assembly.stack.submitText(session.sessionId, '写');
+        expect(receipt).toMatchObject({ status: 'completed' });
+        expect(backend.requests).toHaveLength(0);
+        expect(readFileSync(join(ws, 'any.txt'), 'utf8')).toBe('x');
+        const reasons = session.driver.session
+          .events()
+          .filter((event) => event.type === 'gate/decision')
+          .map((event) => (event.data as { reason: string }).reason);
+        expect(reasons).toEqual([expect.stringMatching(/^policy-allow:\d+$/)]); // 来源 = 策略表条目
+      } finally {
+        await assembly.runtime.shutdown();
+      }
+    } finally {
+      process.chdir(prevCwd);
+      clearWorkspaceRootCache();
+    }
+  });
+
   it('/approval preset open 全链：两键写盘 + 七条建议集 + 审计恰一笔 + 当前进程快照不变', async () => {
     const dir = tmpDir('host-asm-ap4-preset-');
     const assembly = await assembleHostStack({
@@ -2070,9 +2198,11 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
           data: { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'ask', appended: 7 },
         },
       ]);
-      // 回执诚实句（生效时点——词面 04 §9 ⑥ 原句「下次启动/新装配生效」：
-      // 装配期单读，同进程新会话不重读）+ 当前进程不变（装配期快照——status 仍缺省档）
-      expect(notified.some((t) => t.includes('下次启动/新装配生效'))).toBe(true);
+      // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙）：
+      // 两旋钮 = 以后启动的默认值；策略表本进程写入即刻生效、手编改动须重启生效
+      expect(notified.some((t) => t.includes('以后启动的默认值'))).toBe(true);
+      expect(notified.some((t) => t.includes('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效'))).toBe(true);
+      expect(notified.some((t) => t.includes('下次启动/新装配生效'))).toBe(false);
       expect(await assembly.stack.channels.dispatchCommand('/approval')).toBe(true);
       expect(notified.some((t) => t.includes('sandbox 模式 = workspace-write（来源：默认（代码内置）'))).toBe(true);
     } finally {

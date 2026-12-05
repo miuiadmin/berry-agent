@@ -37,7 +37,7 @@ import type { GoalService } from '../../plugins/goal/index.js';
 import type { RewindForkFace, SessionContextFace } from '../../plugins/checkpoint/index.js';
 import { gitSummary } from '../../plugins/exec/index.js';
 import type { GitSummary, SpawnPipeline } from '../../plugins/exec/index.js';
-import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft } from '../safety/index.js';
+import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
 import {
   DEFAULT_SUBAGENT_PROVIDER,
   createJobRegistry,
@@ -48,7 +48,7 @@ import { createDirProvider, formatSkillInvocation, normalizeSkillPath } from '..
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import { createSsrfGuardedFetch, pinnedFetch } from '../../plugins/web/index.js';
 
-import { appendToolPolicyEntry, readToolPolicy } from './tool-policy-store.js';
+import { appendToolPolicyEntry, readToolPolicy, toolPolicyEntryOf } from './tool-policy-store.js';
 import { readHostSettings } from './settings-store.js';
 import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
 import { createCorePlugins, startSchedulerClock } from './core-plugins.js';
@@ -432,6 +432,23 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     const dataDir = runtime.dataDir;
     const toolPolicyLoad = dataDir !== null ? readToolPolicy(dataDir, { warn: (m) => logger.warn(m) }) : null;
 
+    // —— always 回写热载活策略表（2026-12-05 YOLO 模式对与会话级审批策略规范先行批
+    // Stage 1——04 §9 L354 主控裁定注读法乙 + F6 ①②）：装配根持一张**只增不改**的
+    // 活表（boot 载入行为初值；纯 memory 形 dataDir 缺席 = 空表、功能缺席同旧）。两条
+    // 写路——审批 always 回写（persistToolPolicy 回调）与 /approval preset 建议条目展开
+    // （onToolPolicyAppended 回调）——凡写侧正门 appendToolPolicyEntry 返回 `appended`
+    // 即并入新条目（行形单源 toolPolicyEntryOf——与文件逐字同）：同进程内其后新建的
+    // 会话与子代理会话即刻按新表执法（守门行每次调用现读 toolPolicy 引用——各会话
+    // 装配共享同一数组引用）、已装配会话经同一活表取值。`duplicate`（条目已在文件
+    // ——手编新增不在活表，维持「手编改动须重启生效」，不借此补读）/ `rejected`
+    // （写盘被拒——活表与文件不脱钩）不并入。理由：读 / 执不同步是真缺陷——「总是
+    // 批准」落表后同进程新会话仍按旧表问或拒，无人值守域里子代理会话会卡在审批上。
+    const liveToolPolicy: ToolPolicyEntry[] = toolPolicyLoad !== null ? [...toolPolicyLoad.entries] : [];
+    /** 入表并入（两条写路共用——回调携落表行形） */
+    const mergeAppendedToolPolicyEntry = (entry: ToolPolicyEntry): void => {
+      liveToolPolicy.push(entry);
+    };
+
     // —— settings.json 持久缺省层（04 §9 ⑥ ap-3——§8 解析链第四层执法位：
     // 工具参数 > 会话策略 > CLI 旗标（逐次） > 本文件 > 代码常量。持久位
     // 只填 gaps：CLI 显式位在场即胜、本层不覆盖〔下方条件透传〕。dataDir
@@ -674,11 +691,19 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // 单发的审批 always 会落真数据目录 tool-policy.json（违「会话不落库不
       // 留痕」）；判定信号 = 既有 memory 形位（HostRuntime.memory——勿新造
       // 第二信号源）
+      // 活策略表引用穿线（热载——各会话守门行 / 披露段经同一数组取值；只增不改）
       ...(toolPolicyLoad !== null
         ? {
-            toolPolicy: toolPolicyLoad.entries,
+            toolPolicy: liveToolPolicy,
+            // 写侧回调：入表成功（appended）即并入活表——duplicate / rejected 不并入
             ...(dataDir !== null && !runtime.memory && toolPolicyLoad.healthy
-              ? { persistToolPolicy: (draft: ToolPolicyDraft) => void appendToolPolicyEntry(dataDir, draft) }
+              ? {
+                  persistToolPolicy: (draft: ToolPolicyDraft): void => {
+                    if (appendToolPolicyEntry(dataDir, draft) === 'appended') {
+                      mergeAppendedToolPolicyEntry(toolPolicyEntryOf(draft));
+                    }
+                  },
+                }
               : {}),
           }
         : {}),
@@ -2024,6 +2049,8 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
           dataDir,
           status: { mode: effectiveMode, policy: effectivePolicy, modeSource, policySource },
           workspace: () => canonicalWorkspaceRoot(),
+          // 建议条目展开热载（04 §9 L354 F6 ①——两条写路同律）：每条 appended 并入活表
+          onToolPolicyAppended: mergeAppendedToolPolicyEntry,
           onPresetApplied: (preset, sandboxMode, approvalPolicy, appended) => {
             try {
               audit.append('preset/applied', { preset, sandboxMode, approvalPolicy, appended });

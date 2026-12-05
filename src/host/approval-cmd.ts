@@ -21,6 +21,9 @@
  *  - `preset <名>`——预设写盘（settings.json 两键 + tool-policy.json 建议
  *    集 append；半应用防护=坏形全拒；切换不清不删既有条目）；成功尾经
  *    onPresetApplied 落 preset/applied 审计（恰一笔——包装方 warn 不阻塞）。
+ *    建议条目每条入表成功即经 onToolPolicyAppended 回调（always 回写热载——
+ *    2026-12-05 YOLO 线 Stage 1：装配根接以并入活策略表，同进程新会话即刻按
+ *    新表执法；04 §9 L354 主控裁定注读法乙）。
  *
  * 无 CLI 入口（07 §5：CLI 面只有 `--preset <名>` 逐次旗标——逐次生效不写
  * 盘，与写盘动词生效语义分立，04 §9 ⑥ ap-3 定形补充）。
@@ -41,7 +44,7 @@ import { approvalPresetOf, APPROVAL_PRESETS, presetSuggestedEntries } from '../s
 import type { ApprovalPresetName } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
-import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
+import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME, toolPolicyEntryOf } from './tool-policy-store.js';
 import { writeHostSettings } from './settings-store.js';
 
 /**
@@ -85,6 +88,14 @@ export interface ApprovalStatusFace {
 export interface ApprovalCommandDeps {
   /** 数据目录（null = 纯 memory 诊断形——entries/explain 放行空面、preset 写动词拒） */
   readonly dataDir: string | null;
+  /**
+   * 策略表条目入表回调（always 回写热载——2026-12-05 YOLO 线 Stage 1，04 §9 L354
+   * 主控裁定注读法乙 + F6 ①「两条写路同律」）：preset 建议集展开每条经写侧正门
+   * `appendToolPolicyEntry` 返回 `appended` 即回调一次（携落表行形——与文件逐字
+   * 同），装配根接以并入活策略表（同进程新会话即刻按新表执法）；`duplicate` /
+   * `rejected` 不回调。缺省不传 = 不并入（独立装配 / 单测形）。
+   */
+  readonly onToolPolicyAppended?: (entry: ToolPolicyEntry) => void;
   /** 当前态（status 段呈现——装配根注入四层解析胜者） */
   readonly status: ApprovalStatusFace;
   /** 工作区根取值器（preset 建议集 pattern 锚点 + explain fs 族 canonical 模拟） */
@@ -166,8 +177,18 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   lines.push(
     `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,
   );
-  lines.push(`  （本面为启动时加载的副本——/approval entries 与 explain 立即读取策略表文件）`);
-  lines.push('预设三种（preset <名> 写盘——下次启动/新装配生效，当前进程不变）：');
+  // 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6 ③ 策略表半边改述）：本进程
+  // 写入的条目即刻生效、手编文件的改动须重启生效（修前「本面为启动时加载的副本」
+  // 对策略表失实——读 / 执不同步是真缺陷）；sandbox 模式与审批策略两位的读面改述
+  // 随 /approval 读面批同笔（本阶段仍为启动时加载的副本——如实）
+  lines.push(
+    `  （sandbox 模式与审批策略为启动时加载的副本；策略表经本进程写入的条目即刻生效——手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件）`,
+  );
+  // 预设行（04 §9 L354 F6 ③ + R1 辖句收窄——「以后启动的默认值；当前会话不变（会话内
+  // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话
+  lines.push(
+    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值，当前会话不变〔会话内经 /permissions 切换〕；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
+  );
   for (const preset of APPROVAL_PRESETS) {
     lines.push(`  ${preset.name}: ${preset.description}`);
   }
@@ -383,7 +404,12 @@ function runPreset(name: string, deps: ApprovalCommandDeps): ApprovalCommandOutc
   let appended = 0;
   for (const draft of drafts) {
     const result = appendToolPolicyEntry(deps.dataDir, draft);
-    if (result === 'appended') appended += 1;
+    if (result === 'appended') {
+      appended += 1;
+      // 热载（04 §9 L354 F6 ①——与装配根 persistToolPolicy 回调同走写侧正门）：入表
+      // 成功即回调（行形单源 toolPolicyEntryOf——与文件逐字同）；duplicate / rejected 不回调
+      deps.onToolPolicyAppended?.(toolPolicyEntryOf(draft));
+    }
     if (result === 'rejected') {
       return {
         ok: false,
@@ -404,10 +430,13 @@ function runPreset(name: string, deps: ApprovalCommandDeps): ApprovalCommandOutc
       : '  tool-policy.json ← 建议集空，零写入',
   );
   lines.push('  切换不清不删既有条目（含从 open 切回——撤除建议条目归手删）；既有会话粘性与在身审批不受影响。');
-  // 生效时点诚实句——词面 04 §9 ⑥ 原句「下次启动/新装配生效」：两旋钮均装配期
-  // 单读（settings 装配时点读一次），同进程新会话不重读——不写「或新会话」多承诺一档
+  // 生效时点诚实句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙
+  // + F6 ③ + R1 辖句收窄）：两旋钮写盘只改持久缺省（以后启动的默认值——当前会话不变，
+  // 会话内切换走 /permissions；不写「或新会话」——同进程新会话不重读 settings）；策略表
+  // 自热载落地点起本进程写入的条目即刻生效（修前「均为启动时加载的副本——当前进程
+  // 不变」对策略表失实），手编文件的改动仍须重启生效
   lines.push(
-    '生效时点（诚实）：sandbox 模式与策略表均为启动时加载的副本——当前进程不变，下次启动/新装配生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
+    '生效时点（诚实）：sandbox 模式与审批策略为以后启动的默认值——当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
   );
   return { ok: true, text: lines.join('\n') };
 }
