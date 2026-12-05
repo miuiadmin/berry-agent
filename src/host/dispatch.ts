@@ -118,6 +118,7 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
   --help / --version / --debug / --port <n>（TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 零旗标面）
   --no-plugins  安全模式：插件装载全跳过只起宿主固定件（仅 TUI / run / dump-config 收——serve/mcp/acp 传入即用法错退 2）
   --plugin-file <path>  临时加载插件（插件目录或单文件入口 .js/.mjs/.ts——纯内存注入不写入磁盘；TUI / run 收，dump-config 互斥拒）
+  TUI 限定：--no-alt-screen（强制终端原生滚动模式，覆盖环境变量与 settings.json 的全屏设置）
   run 限定：--output-format <text|json|stream>  --output-last-message <file>  --ephemeral
             --max-turns <n>  --session <id>  --continue  --fork [id]  --read-only  --preset <名>  --tick <名>  --background
             --answers <tool=answer[,tool=answer…]>  --output-schema <file>（收场校验末条回复须单一 JSON 且合 schema）

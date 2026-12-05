@@ -51,6 +51,12 @@ export interface TuiFlags {
   readonly pluginFlags?: ReadonlyMap<string, string | boolean>;
   /** 可选初始提示词（R61——07 §4.1 L807 执法律⑥：`berry ["<prompt>"]` 位置参数 0..1；起屏种草稿并在非受保护态自动提交） */
   readonly initialPrompt?: string;
+  /**
+   * 强制驻主屏原生滚动（屏幕模型 B10——07 篇 L194/L490/L807；对偶 codex `--no-alt-screen`）：
+   * 显式给出即压倒 env `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT` 与 settings `fullscreenTranscript`；
+   * 故意不立 `--alt-screen` 正旗（强制全屏由 settings 键或 env 承担——裁定 9）。
+   */
+  readonly noAltScreen?: boolean;
 }
 
 /** run 旗标族（07 §5「run 旗标族扩展」全量——批 13 SDK 通道消费） */
@@ -386,8 +392,16 @@ const NO_PLUGINS_FLAG: FlagSchema = { name: 'no-plugins', kind: 'boolean' };
 const DEBUG_FLAG: FlagSchema = { name: 'debug', kind: 'boolean' };
 /** 快速试件旗标（--plugin-file <path>——TUI/run 两入口收；dump-config 收而互斥拒） */
 const PLUGIN_FILE_FLAG: FlagSchema = { name: 'plugin-file', kind: 'value' };
+/** 驻主屏逃生旗标（B10——仅 TUI 主入口收；不增 --alt-screen 正旗——裁定 9） */
+const NO_ALT_SCREEN_FLAG: FlagSchema = { name: 'no-alt-screen', kind: 'boolean' };
 
-const TUI_SCHEMAS: readonly FlagSchema[] = [PORT_FLAG, NO_PLUGINS_FLAG, DEBUG_FLAG, PLUGIN_FILE_FLAG];
+const TUI_SCHEMAS: readonly FlagSchema[] = [
+  PORT_FLAG,
+  NO_PLUGINS_FLAG,
+  DEBUG_FLAG,
+  PLUGIN_FILE_FLAG,
+  NO_ALT_SCREEN_FLAG,
+];
 
 const RUN_SCHEMAS: readonly FlagSchema[] = [
   PORT_FLAG,
@@ -1075,6 +1089,7 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         pluginFile: scan.values.get('plugin-file'),
         ...(tuiPluginFlags !== undefined ? { pluginFlags: tuiPluginFlags } : {}),
         ...(initialPrompt !== undefined ? { initialPrompt } : {}),
+        ...(scan.booleans.has('no-alt-screen') ? { noAltScreen: true } : {}),
       },
     };
     return finish(scan, command);
