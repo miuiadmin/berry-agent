@@ -1185,6 +1185,48 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
       await assembly.runtime.shutdown();
     }
   });
+
+  it('【修前红】落表结果位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注）：装配后策略表文件转为坏形 → always 应答的 decided 不虚落 always、回落 approve 且不获粘性', async () => {
+    const dir = tmpDir('host-asm-r1-bad-');
+    const ws = tmpDir('host-asm-r1-bad-ws-');
+    const faux = fauxProvider({ provider: 'faux-r1-bad', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-r1-bad/m1',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const backend = new R1ApprovalBackend('always');
+      assembly.stack.channels.addBackend(backend);
+      const session = assembly.stack.openStartupSession(ws);
+      // 装配期策略表健康（文件缺席 = 空清单 healthy）——写入回调已接线；其后文件转坏形
+      //（模拟手改写坏：JSON 不可解析）→ 写侧正门拒写（appendToolPolicyEntry → rejected）
+      const badJson = '{ "entries": [ { "tool": "write", ';
+      writeFileSync(join(dir, 'tool-policy.json'), badJson);
+      faux.setResponses([
+        () => toolCallOf('t-r1-bad', 'write', { path: join(ws, 'bad.txt'), content: 'hi' }),
+        () => toolCallOf('t-r1-bad-2', 'write', { path: join(ws, 'bad.txt'), content: 'hi' }),
+        () => fauxText('写好了'),
+      ]);
+      const receipt = await assembly.stack.submitText(session.sessionId, '写入');
+      expect(receipt).toMatchObject({ status: 'completed' });
+      // 两次写入各问一次（第二次未获粘性——条目未落表）
+      expect(backend.requests).toHaveLength(2);
+      const decided = session.driver.session
+        .events()
+        .filter((event) => event.type === 'approval/decided')
+        .map((event) => (event.data as { decision: string }).decision);
+      expect(decided).toEqual(['approve', 'approve']); // 修前：'always'（回调回 void、服务恒记在表）
+      expect(readFileSync(join(dir, 'tool-policy.json'), 'utf8')).toBe(badJson); // 坏形文件原样（机器不在坏文件上追加）
+      expect(readFileSync(join(ws, 'bad.txt'), 'utf8')).toBe('hi'); // 批本次照常生效
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
 });
 
 describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主控裁定注读法乙：persistToolPolicy 追加入表成功即并入装配根活策略表）', () => {

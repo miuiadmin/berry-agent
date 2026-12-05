@@ -92,6 +92,8 @@ function makeRig(opts?: {
   writableRoots?: () => string[];
   /** 授予根 live 取值器（守门行授予根 .git 动态 carve-out 节点的数据源） */
   grantedRoots?: () => string[];
+  /** 呈现消毒器注入（B1 消毒装配——键源/载荷两面的消毒语义锁用） */
+  scrubForPresentation?: (args: Record<string, unknown>) => Record<string, unknown>;
   beforeInstall?: () => void;
 }) {
   const dispatch = new EventDispatch();
@@ -121,6 +123,7 @@ function makeRig(opts?: {
     ...(opts?.toolPolicy !== undefined ? { toolPolicy: opts.toolPolicy } : {}),
     ...(opts?.writableRoots !== undefined ? { writableRoots: opts.writableRoots } : {}),
     ...(opts?.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
+    ...(opts?.scrubForPresentation !== undefined ? { scrubForPresentation: opts.scrubForPresentation } : {}),
   });
   // 链尾触达旗（守门行放行 = next 委托链下游到达；block = 短路不到达）
   let reached = false;
@@ -851,6 +854,7 @@ describe('危险命令命中的 ask 载荷与机制层同抑', () => {
       },
       persistToolPolicy: (draft) => {
         persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
       },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
@@ -909,6 +913,48 @@ describe('危险命令命中的 ask 载荷与机制层同抑', () => {
   });
 });
 
+/* ---------------- 会话精确键装配（04 §9 L344 本日批注 ② + 主控补充注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
+
+describe('会话精确键 exactKey 装配（两形同律；键源 = 未消毒的 command 实参）', () => {
+  it('有草案形 `npm run build`：前缀键 `bash npm run` 与精确键 `bash-exact npm run build` 并携（tier = 当前档）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    await rig.run(BASH, { command: 'npm run build' });
+    expect(rig.asks[0]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'npm run' });
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash npm run', tier: 'danger' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'danger' });
+  });
+
+  it('键 = 命令原文仅去首尾空白（内部空白原样——精确命令语义、无前缀）', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: '  npm run build  ' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'workspace-write' });
+    await rig.run(BASH, { command: 'npm  run   build' });
+    expect(rig.asks[1]!.exactKey).toEqual({ target: 'bash-exact npm  run   build', tier: 'workspace-write' });
+  });
+
+  it('键源未经呈现消毒：toolCall.arguments.command 被遮蔽、exactKey 仍取未消毒的 command（消毒后形不可作键源）', async () => {
+    const rig = makeRig({
+      scrubForPresentation: (args) => ({ ...args, command: '<已遮蔽>' }),
+    });
+    await rig.run(BASH, { command: 'npm run build' });
+    expect(rig.asks[0]!.toolCall?.arguments).toEqual({ command: '<已遮蔽>' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'workspace-write' });
+  });
+
+  it('键空间互斥：精确键 `bash-exact …` 与前缀键 `bash <词干>`、整名键、fs 路径键不串（守门只对沙箱 exec 腿组装精确键）', async () => {
+    const rig = makeRig();
+    await rig.run(WRITE, { path: join(ws, 'a.txt') });
+    expect(rig.asks[0]!.exactKey).toBeUndefined(); // fs 族不携
+    expect(rig.asks[0]!.stickyKey?.target).toMatch(/^\//);
+    await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks[1]!.exactKey).toBeUndefined(); // 整名族不携
+    expect(rig.asks[1]!.stickyKey).toEqual({ target: 'deploy', tier: 'workspace-write' });
+    await rig.run(EXEC_TOOL, { command: 'git push' }); // 名不在沙箱 exec 腿名册——不携
+    expect(rig.asks[2]!.exactKey).toBeUndefined();
+    expect(rig.asks[2]!.stickyKey).toEqual({ target: 'shell', tier: 'workspace-write' });
+  });
+});
+
 /* ---------------- bash 审批问询载荷（64 轮件 E——04 §9 定形③草案条款兑现） ---------------- */
 
 describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性）', () => {
@@ -937,8 +983,11 @@ describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性�
     expect(rig.asks).toHaveLength(1);
     expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
     expect(rig.asks[0]!.summary).toBe('执行命令 ls | grep foo');
-    // 剥不出词干回退整名形键（惰性——无草案即无粘性入账，永不命中，形保底而已）
-    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash', tier: 'workspace-write' });
+    // 剥不出词干：sticky target 自 2026-12-05 YOLO 线 Stage 2b-① 起取会话精确键 `bash-exact
+    // <命令原文>`（04 §9 L344 本日批注 ②——修前惰性回退整名形 `bash`〔交接清单点名翻转的
+    // 锁：错值形保底键 → 精确命令键〕）；exactKey 同值（两键并查、会话级答案只入精确键）
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash-exact ls | grep foo', tier: 'workspace-write' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact ls | grep foo', tier: 'workspace-write' });
   });
 
   it('多行命令：词干不可判定无草案，摘要空白折叠单行（换行不刷屏审批面板）', async () => {
@@ -968,7 +1017,10 @@ describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性�
     let answered = 0;
     const approval = createApprovalService(dispatch, {
       sink: { asked: () => (askedCount += 1), decided: () => {} },
-      persistToolPolicy: (draft) => persisted.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
       answered += 1;
@@ -1674,7 +1726,10 @@ describe('deny 翻转不可矩阵', () => {
     let answered = 0;
     const approval = createApprovalService(dispatch, {
       sink: { asked: () => (askedCount += 1), decided: () => {} },
-      persistToolPolicy: (draft) => persisted.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
       answered += 1;

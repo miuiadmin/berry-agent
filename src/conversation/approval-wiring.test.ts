@@ -107,7 +107,7 @@ describe('wireSessionApproval 审批对', () => {
   it('粘性第 2 款（子集预批）：always 授宽档后，同目标更严档免问（source=subset）', async () => {
     const { session, wiring } = makeWiring({
       askApproval: answer('always'),
-      persistToolPolicy: () => undefined,
+      persistToolPolicy: () => 'appended',
     });
     const target = '/tmp/x';
     // 宽档 always（粘性表入账 grantedTier=danger）
@@ -167,7 +167,10 @@ describe('wireSessionApproval 审批对', () => {
     const drafts: unknown[] = [];
     const { session, wiring } = makeWiring({
       askApproval: answer('always'),
-      persistToolPolicy: (draft) => void drafts.push(draft),
+      persistToolPolicy: (draft) => {
+        drafts.push(draft);
+        return 'appended';
+      },
     });
     const key = { target: 'bash git push', tier: 'danger' as const };
     const first = await wiring.approval.ask({
@@ -373,7 +376,7 @@ describe('APPROVAL_SETTLED_EVENT 总线词（挖掘 31 轮 [1]——直播腿数
 
 describe('foldApprovalDecisions 折面（挖掘 31 轮 [1]——投影/回看路数据源）', () => {
   it('真 wiring 日志折面：asked+decided 配对 → {seq=decided 事件 seq, decision, source, summary}', async () => {
-    const { session, wiring } = makeWiring({ askApproval: answer('always'), persistToolPolicy: () => undefined });
+    const { session, wiring } = makeWiring({ askApproval: answer('always'), persistToolPolicy: () => 'appended' });
     await wiring.approval.ask({
       summary: 'bash git push',
       stickyKey: { target: 'bash git push', tier: 'danger' },

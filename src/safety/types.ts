@@ -95,6 +95,17 @@ export interface ToolPolicyDraft {
 }
 
 /**
+ * 策略表落表结果闭集（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注
+ * 「`persistToolPolicy` 回调返回结果位」）：`appended` = 条目已追加落表（文件已变）；
+ * `duplicate` = 同 tool+pattern 的 allow 条目已在文件（文件未变）；`rejected` = 写盘被拒
+ * （文件级坏形期拒写等——条目未落表）。三值与 host 侧写侧正门 `appendToolPolicyEntry`
+ * 的回执同义（tool-policy-store `ToolPolicyAppendResult` 即本类型别名——两处一个闭集）。
+ * 审批服务 `always` 分支据此决定 decided 落 `always`（条目在表）还是回落 `approve`
+ * （文件坏形期不得虚落 `always`——审计面与落表事实一致）。
+ */
+export type ToolPolicyPersistResult = 'appended' | 'duplicate' | 'rejected';
+
+/**
  * 粘性动作指纹（04 §9 粘性第 1/2 款的键形）：策略 + 沙箱档 + 目标摘要的
  * 结构化形——调用方组装（gate/exec 各自的目标语义），ApprovalService 据此
  * 查会话键缓存与子集预批。目标字符串语义由调用方定义（fs = canonical 路径

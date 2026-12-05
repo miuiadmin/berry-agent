@@ -669,14 +669,25 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 膨胀为会话级 bash 白板。`bash ` 前缀使词干键与整名族键〔裸工具名〕/
     // fs 路径键〔绝对路径形〕三键空间分立——裸词干可与工具名撞键〔单词命令
     // 形〕，前缀隔离下授权结构上不跨工具族〔04 §9 定形块①键空间分立不变量
-    // 同律〕。剥不出词干 = 无草案 → always 防御收口视同 approve 不落粘性表，
-    // 键值惰性回退整名形〔永不命中——无草案即无入账，形保底而已〕）；其余
+    // 同律〕。剥不出词干 = 无草案 → 落表级 always 防御收口视同 approve 不落前缀
+    // 粘性；无词干 bash 的 sticky target 自 2026-12-05 YOLO 线 Stage 2b-① 起取会话
+    // 精确键〔见下注〕——修前惰性回退整名形 `bash`〔永不命中的形保底〕）；其余
     // write/exec 工具 = 工具名（整名族语义——同工具的后续调用免问）
+    //
+    // 会话级精确命令目标（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日批注 ② +
+    // 主控补充注 ③）：键 = `bash-exact <命令原文>`（command 参数字符串原样、仅去首尾
+    // 空白——精确命令语义、无前缀；`bash-exact ` 前缀使本族键与词干形「bash <词干>」、
+    // 整名族裸工具名、fs 族绝对路径三方键空间继续互斥）。键源 = **未消毒**的 command
+    // 实参（toolCall.arguments 是呈现消毒后形不可作键源）。无词干 bash 的 sticky
+    // target 取本键（两键同值——会话级答案只入精确键、查表两键并查，同值无害）。
+    const bashExactTarget = bashCommand !== undefined ? `bash-exact ${bashCommand.trim()}` : undefined;
     const targets = isFsFamily
       ? [...new Set(canonicalWritePaths)].sort()
       : bashStem !== undefined
         ? [`bash ${bashStem}`]
-        : [tool.name];
+        : bashExactTarget !== undefined
+          ? [bashExactTarget]
+          : [tool.name];
     // （fs 族零目标早返已上移至 (5′) 免问位之前——见该位上方不变量注）
     // 草案（04 §9 定形③）：fs 族仅在单目标时携带（精确 canonical 路径——批
     // 这一次不升格批全仓）；多目标无单一路径可代表即无草案；bash 族 = 剥壳
@@ -721,6 +732,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       ...(dangerousCommand === undefined ? { stickyKey: { target: targets.join('\n'), tier: mode } } : {}),
       ...(draft !== undefined && dangerousCommand === undefined ? { suggestedEntry: draft } : {}),
       ...(dangerousCommand !== undefined ? dangerousCommandAskFields(dangerousCommand) : {}),
+      // 会话精确键（两形同律——有草案形与无草案形都携；危险命令识别命中不携）
+      ...(bashExactTarget !== undefined && dangerousCommand === undefined
+        ? { exactKey: { target: bashExactTarget, tier: mode } }
+        : {}),
       // B1 tool 级裁决请求（04 §9 ①）：参数明细呈现位——**呈现消毒后形**
       //（出口治理③同律——本行不透传原始执行值进呈现面；消毒 = 敏感值遮蔽
       // 值基位〔sensitiveValueScrubber seam——装配注入，缺席 = 原值透传〕）

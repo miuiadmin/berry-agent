@@ -193,7 +193,10 @@ describe('sandbox 档位 · 升权缓存收紧向失效', () => {
     const made = makeSession({
       sessionId: 's-sticky',
       askApproval: answer('always'),
-      persistToolPolicy: (draft) => entries.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        entries.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     // ① workspace-write 首写：always 答批 → 条目落账 + 会话粘性入账
     const first = await toolOf(made.assembly, 'write').execute('c-s1', { path: 't.txt', content: '1' });
