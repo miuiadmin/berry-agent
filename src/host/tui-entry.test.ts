@@ -235,6 +235,20 @@ function stripAnsi(out: string): string {
   return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 }
 
+/**
+ * notify 级标符号（2026-12-05 码面冷读四轮——回执级别锁）：只读 tui-backend 的
+ * `NOTIFY_SYMBOLS` 表（件内私有、不为测试开导出面、本测试不改件）——级标锁据此取符号，
+ * 表若改字则锁随表。回执行首 = 「{符号} {正文}」。
+ */
+function notifySymbolOf(level: 'info' | 'warn' | 'error'): string {
+  const source = readFileSync(new URL('../channels/tui/backend/tui-backend.ts', import.meta.url), 'utf8');
+  const tableStart = source.indexOf('const NOTIFY_SYMBOLS');
+  const tableEnd = source.indexOf('});', tableStart);
+  const match = tableStart >= 0 ? new RegExp(`${level}:\\s*'([^']+)'`).exec(source.slice(tableStart, tableEnd)) : null;
+  if (match === null) throw new Error(`tui-backend NOTIFY_SYMBOLS 表缺 ${level} 位（级标锁取不到符号）`);
+  return match[1]!;
+}
+
 /** 临时目录族（数据目录 × 工作区目录统一清） */
 const dirs: string[] = [];
 afterAll(() => {
@@ -4659,6 +4673,138 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
       expect(eventsOf('sandbox/mode').map((event) => event.data)).toEqual([{ mode: 'read-only' }]);
       expect(eventsOf('session/approval-policy')).toHaveLength(2);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【修前红——码面冷读四轮 ①】并给形在坏词会话下整条命令不执行（非 danger 档直切形——07 §4.1 L322 主控补充注〔收尾确认轮〕①）：读失败形回执（error 级标）、档位不切——sandbox/mode 与 session/approval-policy 事件数皆不变、settings.json 字节不变、无副屏；对照：合法会话下同一并给形照常（两事件各 +1）', async () => {
+    const errorMark = notifySymbolOf('error');
+    const dataDir = rigDir('tui-r39-combo-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r39-combo-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      // 对照：合法会话下同一并给形照常——先策略后档位两事件各 +1、settings.json 落值
+      let mark = io.output.length;
+      io.send('/permissions read-only --approval-policy=on-request\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(eventsOf('sandbox/mode').map((event) => event.data)).toEqual([{ mode: 'read-only' }]);
+      expect(eventsOf('session/approval-policy').map((event) => event.data)).toEqual([
+        { policy: 'on-request', source: 'explicit' },
+      ]);
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('on-request');
+      // 会话日志直写坏词策略事件（日志坏行 / 异源写入形——fold 全量正扫 fail-loud）：此后读不出现值
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const settingsBefore = readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8');
+      const modeCount = eventsOf('sandbox/mode').length;
+      const policyCount = eventsOf('session/approval-policy').length;
+      // 并给形（read-only → workspace-write：非 danger 直切形）：策略半边前置读失败 = 整条命令不执行
+      //（修前红——乙路 R4 / 甲路 PR2-1：先出读失败形回执、后出档位回执，sandbox/mode 事件 +1）
+      mark = io.output.length;
+      io.send('/permissions workspace-write --approval-policy=ask\r');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+          squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))),
+      );
+      await tick();
+      await tick();
+      const frame = squash(io.output.slice(mark));
+      const at = frame.lastIndexOf(squash('审批策略读取失败：'));
+      expect(at).toBeGreaterThan(-1); // 读失败形回执在场
+      const after = frame.slice(at);
+      // 级标 + 折因码：对整帧取（after 自回执正文起切、不含行首级标）
+      expect(frame).toContain(squash(`${errorMark} 审批策略读取失败：APPROVAL_POLICY_INVALID：`));
+      for (const other of ['info', 'warn'] as const) {
+        expect(frame).not.toContain(squash(`${notifySymbolOf(other)} 审批策略读取失败：`));
+      }
+      expect(after).toContain(squash('——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试'));
+      // 本次命令两半边的成功形回执都不出——档位半边亦止、策略半边不称「即刻生效」。判别取本命令会产出的
+      // 两条回执（策略 ask 成功形 / workspace-write 档位回执）；对照步上一条命令的回执仍在瞬时消息区、
+      // 随重绘在帧——不以裸「沙箱模式：」「即刻生效」为判
+      expect(frame).not.toContain(squash('审批策略：ask（即刻生效于后续工具调用）'));
+      expect(frame).not.toContain(squash(sandboxModeReceipt('workspace-write')));
+      // 状态断言（与屏幕时序无关）：档位事件不增、策略事件只有坏词那条、settings.json 字节不变、无副屏
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
+      expect(eventsOf('session/approval-policy')).toHaveLength(policyCount);
+      expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(settingsBefore);
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【修前红——码面冷读四轮 ①】并给形在坏词会话下整条命令不执行（danger 档形）：读失败形回执（error 级标）且 R03 确认闸不开——无「启用无沙箱模式？」帧、无副屏进入序、档位与策略事件数皆不变、settings.json 字节不变；对照：同会话纯档位形 /permissions danger 仍照常经闸', async () => {
+    const errorMark = notifySymbolOf('error');
+    const dataDir = rigDir('tui-r39-combo-danger-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r39-combo-danger-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=on-request\r'); // 纯策略形合法切一次——settings.json 落值
+      await until(() => squash(io.output.slice(mark)).includes(squash('已写入 settings.json，作为以后启动的默认值')));
+      // 会话日志直写坏词策略事件——此后读不出现值
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const settingsBefore = readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8');
+      const modeCount = eventsOf('sandbox/mode').length;
+      const policyCount = eventsOf('session/approval-policy').length;
+      // 并给形（danger）：读失败 = 整条命令不执行——R03 确认闸亦不开
+      //（修前红——乙路 R5 / 甲路 PR2-2：读失败形回执被随后打开的 R03 副屏盖住、确认后 sandbox/mode {danger} 照落）
+      mark = io.output.length;
+      io.send('/permissions danger --approval-policy=never\r');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+          io.output.slice(mark).includes(CONFIRM_TITLE),
+      );
+      await tick();
+      await tick();
+      const dangerFrame = squash(io.output.slice(mark));
+      const dangerAt = dangerFrame.lastIndexOf(squash('审批策略读取失败：'));
+      expect(dangerAt).toBeGreaterThan(-1); // 读失败形回执在场
+      expect(dangerFrame).toContain(squash(`${errorMark} 审批策略读取失败：APPROVAL_POLICY_INVALID：`)); // error 级标
+      expect(dangerFrame).toContain(squash('——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试'));
+      expect(dangerFrame).not.toContain(squash('审批策略：never（即刻生效于后续工具调用）')); // 策略半边成功形不出
+      expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // R03 闸不开
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 无副屏进入序
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
+      expect(eventsOf('session/approval-policy')).toHaveLength(policyCount);
+      expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(settingsBefore);
+      // 对照：纯档位形不携 --approval-policy=、不经写前读——同会话 /permissions danger 照常经 R03 闸（原行为）；esc 取消留原档
+      mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      io.send('\x1b');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('已取消'));
+      await waitAltLeaveCount(io, mark, 1);
+      await until(() => stripAnsi(io.output.slice(mark)).includes(FOOTER_READY)); // 回主屏——档位未切
+      expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {

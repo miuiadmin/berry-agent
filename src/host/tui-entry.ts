@@ -1597,28 +1597,41 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 读失败形（2026-12-05 码面冷读闸说明级 O4 清偿——07 §4.1 L322 主控裁定注 ④「坏词
     // 会话的内联形回执」，回执五形之外增一形）：会话日志含非法 `policy` 值的策略事件时
     // fold 全量正扫 fail-loud、执法面 fail-closed——再选任何合法值都无从「即刻生效」
-    //（修前回执照称「即刻生效」失实）。写前先读会话现值（审批策略 fold 取值器——与守门
-    // 行 / 审批服务执法位同一读面、同一回落值），读失败即**不写会话事件、不写盘**，回执
-    // 取读失败形「审批策略读取失败：{折因}——本会话的审批策略记录含非法值，无法切换；
-    // 可用 /new 新建会话后重试」（折因经 foldErrorText 取单行——与 /permissions 摘要行
-    // 读失败降级同源措辞；级别 error 同级）。坏词会话的不可恢复性本身维持（fail-loud +
-    // 可诊断——与同族会话档位 fold 同律）。只拦策略半边：`/permissions <档>` 纯档位形
-    // 不写策略、不经本读（原行为）。
-    const applyApprovalPolicy = (policy: string, tier: SandboxMode | undefined): void => {
+    //（修前回执照称「即刻生效」失实）。携 `--approval-policy=` 的命令（纯策略形与并给形）
+    // 写前先读会话现值（审批策略 fold 取值器——与守门行 / 审批服务执法位同一读面、同一
+    // 回落值），读失败即出读失败形回执「审批策略读取失败：{折因}——本会话的审批策略记录
+    // 含非法值，无法切换；可用 /new 新建会话后重试」（折因经 foldErrorText 取单行——与
+    // /permissions 摘要行读失败降级同源措辞；级别 error 同级）。**辖域 = 整条命令不执行**
+    //（2026-12-05 码面冷读四轮——07 §4.1 L322 主控补充注〔收尾确认轮〕①）：不写会话事件、
+    // 不写盘，并给形的档位半边亦不切（含不开 R03 确认闸）——并给形是一条意图，执行序本就
+    //「先策略后档位」，前置读失败时尚无任何写入、无回滚可言（与「档位经闸取消不影响已写
+    // 策略、策略写盘被拒不挡档位」的互不回滚律不冲突——那条律管策略**写入之后**的失败）；
+    // 只拦半边会造出「无沙箱 + 策略读取失败（工具全拒）」这个用户没要的状态，且读失败回执
+    // 会被随后打开的 R03 副屏盖住。纯档位形 `/permissions <档>`（不携策略参数）不经本读、
+    // 原行为。坏词会话的不可恢复性本身维持（fail-loud + 可诊断——与同族会话档位 fold 同律）。
+    // 读位单源 readSessionApprovalPolicyOrNotify——策略半边与档位半边共用一次读（读位在内联
+    // 形入口，不在 applyApprovalPolicy 之内——档位半边在其后才走）。
+    const readSessionApprovalPolicyOrNotify = (): boolean => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
-      if (driver === undefined) {
-        backend.notify('先进入一个会话，再设置审批策略', { level: 'warn' });
-        return;
-      }
+      if (driver === undefined) return true; // 未开驱动：不读——第五形回执归两半边各自的守卫（原行为）
       try {
-        // 写前读：取值即弃——只为触发 fold 的坏词 fail-loud（合法词期零副作用）
+        // 取值即弃——只为触发 fold 的坏词 fail-loud（合法词期零副作用）
         foldSessionApprovalPolicy(driver.session.events(), stack.approvalPolicy);
+        return true;
       } catch (err) {
         backend.notify(
           `审批策略读取失败：${foldErrorText(err)}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试`,
           { level: 'error' },
         );
+        return false;
+      }
+    };
+    const applyApprovalPolicy = (policy: string, tier: SandboxMode | undefined): void => {
+      const sid = stack.channels.focusedId ?? session.sessionId;
+      const driver = stack.driverOf(sid);
+      if (driver === undefined) {
+        backend.notify('先进入一个会话，再设置审批策略', { level: 'warn' });
         return;
       }
       // 会话半边：词法校验先于 append（解析面已校验三值闭集——此处防御位零可达）
@@ -1647,6 +1660,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       run: (argv: readonly string[], raw?: string): void => {
         const parsed = parsePermissionsArgs(raw !== undefined && raw.trim() !== '' ? raw : argv);
         if (!parsed.ok) return; // 前门已拦——防御位静默（清稿后位不可达）
+        // 写前读（读失败形——辖域 = 整条命令不执行，见 readSessionApprovalPolicyOrNotify 注）：
+        // 命令携策略参数时先读会话现值，读失败即止——策略半边与档位半边皆不执行（含不开 R03 闸）；
+        // 纯档位形不携策略参数、不经本读（原行为）
+        if (parsed.value.policy !== undefined && !readSessionApprovalPolicyOrNotify()) return;
         // 执行序维持先策略后档位（07 §4.1 L322 主控补充注 ①）
         if (parsed.value.policy !== undefined) applyApprovalPolicy(parsed.value.policy, parsed.value.tier);
         if (parsed.value.tier !== undefined) selectSandbox(parsed.value.tier);
