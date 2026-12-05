@@ -24,6 +24,11 @@
  *   case 各分支体 / `GIT_DIR=$(x) git push` / `case $(f) in a) git push` /
  *   `echo $(date) git push`（已登记罕见误伤）——规范 04 §9 L350 S2 收尾补充注 ① 与
  *   04 §8 L300 边界句勘正注的兑现。
+ * - 腿一 / 腿三同施笔（(q) 前缀词表同施）：重录 16 / 503 条——腿三由假翻真 12 条
+ *   （控制流前缀词 / 函数定义头包裹的 git push：`if true; then git push; fi` /
+ *   `{ git push; }` / `! git push` / `for …; do git push …; done` / `f() {` … 各形）、
+ *   腿一 cd 漂移新捕 4 条（`{ cd .git && > config; }` / `then cd .git && > config` /
+ *   `f() { cd .git && > config; }` / `f() ( cd .git && > config )`）；由真翻假零条。
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';

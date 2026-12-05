@@ -274,6 +274,98 @@ describe('isGitPushAttempt 词干判（04 §8 腿三——直接形/全局旗变
   });
 });
 
+/* ---------------- (q) 前缀词表同施于腿一 / 腿三（04 §9 L350 主控补充注 (q) + S2 收尾补充注 ①） ---------------- */
+
+describe('isGitPushAttempt (q) 同施——控制流 / case / 函数定义头 / trap 包裹形截获（修前红锚：腿三对控制流关键字段不截获）', () => {
+  it('控制流前缀词与花括号包裹的 git push 截获', () => {
+    expect(isGitPushAttempt('if true; then git push; fi')).toBe(true);
+    expect(isGitPushAttempt('{ git push; }')).toBe(true);
+    expect(isGitPushAttempt('! git push')).toBe(true);
+    expect(isGitPushAttempt('for r in origin; do git push "$r"; done')).toBe(true);
+    expect(isGitPushAttempt('while true; do git push; done')).toBe(true);
+    expect(isGitPushAttempt('if ! git push; then echo no; fi')).toBe(true);
+    expect(isGitPushAttempt('then git push')).toBe(true); // 段首 then（多行 if 体的续行）
+    expect(isGitPushAttempt('else git push')).toBe(true);
+    expect(isGitPushAttempt('elif git push')).toBe(true);
+  });
+
+  it('函数定义头各形的体截获（(o) 五形——括号对经未加引号 `)` 段界切开、function 关键字形文本层识别）', () => {
+    expect(isGitPushAttempt('function p() { git push; }; p')).toBe(true);
+    expect(isGitPushAttempt('f() { git push; }')).toBe(true);
+    expect(isGitPushAttempt('f() ( git push ); f')).toBe(true);
+    expect(isGitPushAttempt('function p { git push; }; p')).toBe(true);
+    expect(isGitPushAttempt('function p (\n  git push\n)')).toBe(true);
+    expect(isGitPushAttempt('f()⏎{⏎git push⏎}'.replace(/⏎/g, '\n'))).toBe(true);
+    expect(isGitPushAttempt('f() for r in origin; do git push "$r"; done')).toBe(true);
+  });
+
+  it('case 各分支体截获（未加引号 `)` 入段界——模式列表含 | 与第二分支一并覆盖）', () => {
+    expect(isGitPushAttempt('case "$1" in a|b) git push;; esac')).toBe(true);
+    expect(isGitPushAttempt('case "$1" in a) echo x;; b) git push;; esac')).toBe(true);
+    expect(isGitPushAttempt('case $(f) in a) git push;; esac')).toBe(true);
+  });
+
+  it('trap 引号载荷截获；env 赋值词携替换的错位形已覆盖（04 §8 L300 边界句勘正注）', () => {
+    expect(isGitPushAttempt("trap 'git push' EXIT")).toBe(true);
+    expect(isGitPushAttempt('trap "git status; git push" EXIT')).toBe(true);
+    expect(isGitPushAttempt('GIT_DIR=$(x) git push')).toBe(true);
+    expect(isGitPushAttempt('git --exec-path=$(x) push')).toBe(true);
+  });
+
+  it('不误伤：命令词非 git 的段、引号内 `)`、他段展开、包装形（04 §8「shell 包装形不覆盖」维持）', () => {
+    expect(isGitPushAttempt('echo git push')).toBe(false);
+    expect(isGitPushAttempt("echo 'then git push'")).toBe(false);
+    expect(isGitPushAttempt('git commit -m push')).toBe(false);
+    expect(isGitPushAttempt('while true; do git fetch; done')).toBe(false);
+    expect(isGitPushAttempt('git commit -m "x)y git push"')).toBe(false);
+    expect(isGitPushAttempt('echo "a) git push"')).toBe(false);
+    expect(isGitPushAttempt('git commit -m "run $(git push --help) git push"')).toBe(false);
+    expect(isGitPushAttempt('echo "$(git push)"')).toBe(false); // 命令替换体不入（v1 诚实边界）
+    expect(isGitPushAttempt('echo $(date) git status')).toBe(false);
+    expect(isGitPushAttempt('nohup git push')).toBe(false); // 包装词不在 (q) 射程
+    expect(isGitPushAttempt('command git push')).toBe(false);
+    expect(isGitPushAttempt('bash -c "if true; then git push; fi"')).toBe(false); // 嵌套 shell 不剥
+    expect(isGitPushAttempt('case sudo in x) git status;; esac')).toBe(false);
+    expect(isGitPushAttempt('sudo() { git status; }')).toBe(false);
+  });
+
+  it('已登记罕见误伤（多拒方向——未加引号 `$(…)` 之后恰以 git push 二字起头的实参；加引号即解）', () => {
+    expect(isGitPushAttempt('echo $(date) git push')).toBe(true);
+    expect(isGitPushAttempt('echo $(hostname) git push origin main')).toBe(true);
+    expect(isGitPushAttempt('echo "$(date)" git push')).toBe(false); // 加引号即解
+  });
+
+  it('深度超帽即截获（fail-closed——前缀剥除深度 > 8）', () => {
+    expect(isGitPushAttempt(`${'! '.repeat(8)}git push`)).toBe(true);
+    expect(isGitPushAttempt(`${'! '.repeat(9)}git push`)).toBe(true);
+    expect(isGitPushAttempt(`${'! '.repeat(9)}echo hi`)).toBe(true); // 超帽即命中——与载荷无关
+    expect(isGitPushAttempt(`${'! '.repeat(8)}echo hi`)).toBe(false);
+  });
+});
+
+describe('findGitRedirectViolations (q) 同施——cd 漂移回看经前缀规范化（控制流前缀词 / 函数定义头 / env 赋值词剥除后的 cd）', () => {
+  it('控制流与函数定义头包裹的 `cd .git` 漂移形截获（修前红锚：复合 cd 形不追）', () => {
+    expect(findGitRedirectViolations('f() { cd .git && > config; }', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('function f() { cd .git && > config; }', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('function f { cd .git && > config; }', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('f() ( cd .git && > config )', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('{ cd .git && > config; }', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('if true; then cd .git && > config; fi', CWD)).toEqual(['config']);
+    expect(findGitRedirectViolations('X=1 cd .git && > config', CWD)).toEqual(['config']);
+  });
+
+  it('零变面：直陈 cd 漂移 / 子壳 cd（既有行为不变）/ 复合 cd 形仍不追 / 非 .git 目标不误伤', () => {
+    expect(findGitRedirectViolations('cd .git && echo x > config', CWD)).toEqual(['config']); // 既有
+    expect(findGitRedirectViolations('(cd .git) && > config', CWD)).toEqual(['config']); // 既有（子壳 cd 不外传——保守照旧）
+    expect(findGitRedirectViolations('cd .git 2>/dev/null && > f', CWD)).toEqual([]); // 既有边界：附加 token 的复合 cd 形不追
+    expect(findGitRedirectViolations('cd sub && echo x > config', CWD)).toEqual([]); // 非 .git
+    expect(findGitRedirectViolations('then cd sub && echo x > config', CWD)).toEqual([]);
+    expect(findGitRedirectViolations('cd $D && > config', CWD)).toEqual([]); // 静态不可解
+    expect(findGitRedirectViolations('f() { cd .git && echo x > ../out; }; f', CWD)).toEqual([]); // 漂移后 ../out 逸出 .git
+    expect(findGitRedirectViolations('f() { cd .git && echo x > out; }; f', CWD)).toEqual(['out']); // 漂移后 out 落 .git 内——真违例
+  });
+});
+
 /* ---------------- worktree 授予腿探测 ---------------- */
 
 describe('worktreeGitDir 授予面探测', () => {
