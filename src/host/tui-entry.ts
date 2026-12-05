@@ -1594,11 +1594,31 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 互不回滚沿旧：档位经闸取消不影响已写的策略事件与默认值、策略写盘被拒不挡
     // 档位切换。焦点会话未开驱动 = 会话半边无处可写——保守不写（同 selectSandbox
     // 「先进入一个会话」律：两路并写不拆半）。
+    // 读失败形（2026-12-05 码面冷读闸说明级 O4 清偿——07 §4.1 L322 主控裁定注 ④「坏词
+    // 会话的内联形回执」，回执五形之外增一形）：会话日志含非法 `policy` 值的策略事件时
+    // fold 全量正扫 fail-loud、执法面 fail-closed——再选任何合法值都无从「即刻生效」
+    //（修前回执照称「即刻生效」失实）。写前先读会话现值（审批策略 fold 取值器——与守门
+    // 行 / 审批服务执法位同一读面、同一回落值），读失败即**不写会话事件、不写盘**，回执
+    // 取读失败形「审批策略读取失败：{折因}——本会话的审批策略记录含非法值，无法切换；
+    // 可用 /new 新建会话后重试」（折因经 foldErrorText 取单行——与 /permissions 摘要行
+    // 读失败降级同源措辞；级别 error 同级）。坏词会话的不可恢复性本身维持（fail-loud +
+    // 可诊断——与同族会话档位 fold 同律）。只拦策略半边：`/permissions <档>` 纯档位形
+    // 不写策略、不经本读（原行为）。
     const applyApprovalPolicy = (policy: string, tier: SandboxMode | undefined): void => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
       if (driver === undefined) {
         backend.notify('先进入一个会话，再设置审批策略', { level: 'warn' });
+        return;
+      }
+      try {
+        // 写前读：取值即弃——只为触发 fold 的坏词 fail-loud（合法词期零副作用）
+        foldSessionApprovalPolicy(driver.session.events(), stack.approvalPolicy);
+      } catch (err) {
+        backend.notify(
+          `审批策略读取失败：${foldErrorText(err)}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试`,
+          { level: 'error' },
+        );
         return;
       }
       // 会话半边：词法校验先于 append（解析面已校验三值闭集——此处防御位零可达）

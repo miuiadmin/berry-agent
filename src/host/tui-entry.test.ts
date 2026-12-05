@@ -3393,8 +3393,10 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // +1 = Wave 3b（R148(a) 审批面板 `o` 键跳转来源线程切焦失败回执）→ 21；
     // +1 = YOLO 线 Stage 1（2026-12-05）——/permissions 面板审批策略行取数改会话现值，
     // 策略 fold 坏词回执（呈现位读失败降级「面板错误回执」不开屏——05 §1.1
-    // session/approval-policy 行主控补充注 ②）→ 22
-    expect(source.split('foldErrorText(').length - 1).toBe(22);
+    // session/approval-policy 行主控补充注 ②）→ 22；
+    // +1 = YOLO 线码面冷读二轮（2026-12-05）——内联形写前读会话现值的读失败形回执
+    //（坏词会话：不写会话事件、不写盘——07 §4.1 L322 主控裁定注 ④ / 说明级 O4）→ 23
+    expect(source.split('foldErrorText(').length - 1).toBe(23);
     // #9 /jobs 弃接布尔收口：副屏占用降级回执接线（修前 run 体 void 直弃）
     expect(source.split("panelBusyNotice('后台任务页')").length - 1).toBe(1);
     // #11 模型切换动作单源：回执模板字面量恰一处（修前 onModelCycle 与
@@ -4589,6 +4591,68 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 无副屏进入序
       expect(stripAnsi(io.output.slice(mark))).not.toContain('审批策略：ask'); // 不拿启动值冒充现值
       // 主屏完好——回执后 ctrl+d 干净退出（弹层未开则无占用降级、无悬屏）
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【修前红——码面冷读二轮 O4】坏词会话的内联形读失败形（07 §4.1 L322 主控裁定注 ④）：写前读会话现值失败 → 不写会话事件、不写 settings.json，回执「审批策略读取失败：{折因}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试」（不称即刻生效）；纯档位形不写策略、不受拦截', async () => {
+    const dataDir = rigDir('tui-r39-polread-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('tui-r39-polread-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const eventsOf = (type: string) =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === type);
+      // 先合法切一次：settings.json 落 on-request——后续「不写盘」以文件字节前后一致为判
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=on-request\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash('已写入 settings.json，作为以后启动的默认值')));
+      expect(readHostSettings(dataDir).settings.approvalPolicy).toBe('on-request');
+      const settingsBefore = readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8');
+      // 会话日志直写坏词策略事件（日志坏行 / 异源写入形——append 面校验之外；fold 全量正扫 fail-loud、
+      // 执法面 fail-closed）：此后本会话读不出现值，任何合法再选都无从「即刻生效」
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      expect(eventsOf('session/approval-policy')).toHaveLength(2);
+      // 内联形：写前读失败 → 读失败形回执、两路都不写（修前红：回执照称「即刻生效」、事件 +1、
+      // settings.json 被改写——乙路 O4）。等待锚取新旧两形共有的「审批策略」行首段，红落在显式断言上
+      mark = io.output.length;
+      io.send('/permissions --approval-policy=ask\r');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+          squash(io.output.slice(mark)).includes(squash('审批策略：ask（即刻生效于后续工具调用）')),
+      );
+      await tick();
+      await tick();
+      const tail = squash(io.output.slice(mark));
+      const at = tail.lastIndexOf(squash('审批策略读取失败：'));
+      expect(at).toBeGreaterThan(-1); // 读失败形回执在场（修前红：只有「审批策略：ask（即刻生效…」成功形）
+      const after = tail.slice(at);
+      expect(after).toContain(squash('审批策略读取失败：APPROVAL_POLICY_INVALID：')); // 折因 = 既有折因函数（码直呈）
+      expect(after).toContain('审批策略无效'); // …+ 人读文单行
+      expect(after).toContain(squash('——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试'));
+      expect(after).not.toContain('即刻生效于后续工具调用'); // 诚实律：不得称即刻生效
+      expect(after).not.toContain('已写入 settings.json');
+      // 两路都不写（状态断言——与屏幕时序无关）
+      expect(eventsOf('session/approval-policy')).toHaveLength(2); // 会话事件数不变
+      expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(settingsBefore); // settings.json 字节不变
+      // 纯档位形不写策略——不受读失败拦截（原行为）：直切回执照出、档位事件照落、策略事件数不动
+      mark = io.output.length;
+      io.send('/permissions read-only\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(eventsOf('sandbox/mode').map((event) => event.data)).toEqual([{ mode: 'read-only' }]);
+      expect(eventsOf('session/approval-policy')).toHaveLength(2);
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
