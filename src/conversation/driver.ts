@@ -1570,14 +1570,11 @@ export class ConversationDriver {
             }
             const hookRetry = effective?.action === 'retry';
             // —— transient 腿（04 §3.3）+ 钩子 retry 腿（条 7：不限桶，attempt
-            //    并 transient 分账 + retry.enabled 总闸同判）——length 终值不入
-            //    （只开溢出腿：判桶即便回 transient 也不重试）
-            if (
-              !lengthTerminal &&
-              (bucket === 'transient' || hookRetry) &&
-              retry.enabled &&
-              transientAttempt < retry.maxRetries
-            ) {
+            //    并 transient 分账 + retry.enabled 总闸同判）。length 终值已在本段入口
+            //    整体挡在外面（failedSettleTarget——判 overflow 的 length 只走溢出腿、
+            //    非 overflow 的 length 整段不进），本腿不再设门（码面冷读甲路收尾确认
+            //    C1：段内门是不可达防御位——执法位在入口单点）
+            if ((bucket === 'transient' || hookRetry) && retry.enabled && transientAttempt < retry.maxRetries) {
               transientAttempt += 1;
               const delayMs = retryDelay(retry, transientAttempt);
               this.occludeFailedTail(
