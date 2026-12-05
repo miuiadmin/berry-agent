@@ -111,7 +111,8 @@ export function isInterTurnEvent(event: Pick<SessionEvent, 'type' | 'data'>): bo
  * 生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：全日志 `compaction/surface` 事件
  * `data.summarySeq` 的集合——呈现层分隔行判据的**唯一输入**（TUI 重建路 / TUI 直播路 /
  * webui 桥三消费位共调，一事实一归属；channels 与本模块间无 DAG 边——呈现层经宿主
- * 注入取集）。
+ * 注入取集。TUI 直播路消费位随批 D-② 接线——承载位 `LiveTranscript.appendCompactionSeparator`
+ * 已落、编排层包装位未落，现只有重建路与 webui 桥在生产调用）。
  *
  * 载体被一条 compaction/surface 引用 = 五步之四已落账、遮蔽已生效（生效摘要载体）；
  * 孤儿摘要载体（摘要已落而遮蔽指令未落——05 §2.1 成对写序崩溃窗 / 规划缺陷致正门
