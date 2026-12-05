@@ -1262,6 +1262,60 @@ describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主
   });
 });
 
+/* ---------------- settings.json approvalPolicy 键 = 启动时读入一次（公开文档读法依据） ---------------- */
+
+describe('settings.json approvalPolicy 键 = 启动时读入一次（2026-12-05 码面冷读闸说明级 O5——docs/usage.md 该键读法「本次运行里新开的会话都以启动时读到的值为默认」的行为依据）', () => {
+  it('启动后改写 settings.json approvalPolicy=on-request：同进程新会话仍按启动值 ask 执法（被问）；重启后的新装配读入新值（免问）', async () => {
+    const dir = tmpDir('host-asm-policy-boot-');
+    /** 一次装配 + approve 应答后端 + 单写驱动（每轮独立 provider id——目录不撞名） */
+    const rig = async (providerId: string) => {
+      const faux = fauxProvider({ provider: providerId, models: [{ id: 'm1' }] });
+      const assembly = await assembleHostStack({
+        runtime: { dataDir: dir },
+        noPlugins: false,
+        debug: false,
+        version: 'x',
+        providers: [faux.provider],
+        model: `${providerId}/m1`,
+      });
+      if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+      const backend = new R1ApprovalBackend('approve');
+      assembly.stack.channels.addBackend(backend);
+      const runWrite = async (session: { readonly sessionId: string }, callId: string, path: string): Promise<void> => {
+        faux.setResponses([() => toolCallOf(callId, 'write', { path, content: callId }), () => fauxText('收口')]);
+        const receipt = await assembly.stack.submitText(session.sessionId, `写 ${callId}`);
+        expect(receipt).toMatchObject({ status: 'completed' });
+      };
+      return { assembly, backend, runWrite };
+    };
+    // 第一次启动：settings.json 缺席 → boot 审批策略 = 代码常量 ask
+    const first = await rig('faux-boot-a');
+    try {
+      expect(first.assembly.stack.approvalPolicy).toBe('ask');
+      // 启动后改写持久默认值（内联形写盘与手编同形——本例直写文件）
+      writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+      // 同进程新会话：回落**本次启动读到的值**（ask）——工作区内写照问（修前文档句「新会话回落本键」失准处）
+      const wsB = tmpDir('host-asm-policy-boot-ws-b-');
+      const sessionB = first.assembly.stack.manager.create({ workspaceRoot: wsB });
+      await first.runWrite(sessionB, 't-b', join(wsB, 'after.txt'));
+      expect(first.backend.requests).toHaveLength(1);
+    } finally {
+      await first.assembly.runtime.shutdown();
+    }
+    // 重启：新装配读入新值——工作区内写免问（on-request）
+    const second = await rig('faux-boot-b');
+    try {
+      expect(second.assembly.stack.approvalPolicy).toBe('on-request');
+      const wsC = tmpDir('host-asm-policy-boot-ws-c-');
+      const sessionC = second.assembly.stack.openStartupSession(wsC);
+      await second.runWrite(sessionC, 't-c', join(wsC, 'after.txt'));
+      expect(second.backend.requests).toHaveLength(0);
+    } finally {
+      await second.assembly.runtime.shutdown();
+    }
+  });
+});
+
 /* ---------------- /reload 热重载 e2e（03 §5.7——换代槽 + runBoot 闭包 + 回执扇出） ---------------- */
 
 describe('/reload 热重载 e2e（03 §5.7——手编漂移换代全链）', () => {
