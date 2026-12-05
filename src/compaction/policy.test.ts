@@ -6,11 +6,13 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { SessionLog } from '../session/index.js';
+import { SessionLog, type ProjectedCharCounts } from '../session/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from './types.js';
 import {
+  HAN_CHARS_PER_TOKEN,
   SUMMARY_PREFIX,
   buildSummaryPrompt,
+  estimateTokensOf,
   evaluateThreshold,
   inCooldown,
   planSegment,
@@ -46,17 +48,27 @@ const CFG = DEFAULT_COMPACTION_CONFIG;
 
 describe('evaluateThreshold', () => {
   it('真值主判：usage input 达窗口 50% 触发、basis=usage、真窗口生效', () => {
-    const fire = evaluateThreshold({ usageTokens: 100_000, contextWindow: 200_000, projectedChars: 1, config: CFG });
+    const fire = evaluateThreshold({
+      usageTokens: 100_000,
+      contextWindow: 200_000,
+      projectedChars: { han: 0, other: 1 },
+      config: CFG,
+    });
     expect(fire).toMatchObject({ basis: 'usage', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
-    const notYet = evaluateThreshold({ usageTokens: 99_999, contextWindow: 200_000, projectedChars: 1, config: CFG });
+    const notYet = evaluateThreshold({
+      usageTokens: 99_999,
+      contextWindow: 200_000,
+      projectedChars: { han: 0, other: 1 },
+      config: CFG,
+    });
     expect(notYet?.fire).toBe(false);
   });
 
   it('无真值走估算兜底：chars/4 换算 vs fallbackWindowTokens，basis=estimate', () => {
     // 400_000 字符 / 4 = 100_000 token ≥ 50% × 200_000 → 触发
-    const fire = evaluateThreshold({ usageTokens: null, projectedChars: 400_000, config: CFG });
+    const fire = evaluateThreshold({ usageTokens: null, projectedChars: { han: 0, other: 400_000 }, config: CFG });
     expect(fire).toMatchObject({ basis: 'estimate', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
-    const notYet = evaluateThreshold({ usageTokens: null, projectedChars: 399_996, config: CFG }); // ceil→99_999 < 100_000
+    const notYet = evaluateThreshold({ usageTokens: null, projectedChars: { han: 0, other: 399_996 }, config: CFG }); // ceil→99_999 < 100_000
     expect(notYet?.fire).toBe(false);
   });
 
@@ -64,14 +76,14 @@ describe('evaluateThreshold', () => {
     const verdict = evaluateThreshold({
       usageTokens: 10,
       contextWindow: 200_000,
-      projectedChars: 9_999_999,
+      projectedChars: { han: 0, other: 9_999_999 },
       config: CFG,
     });
     expect(verdict).toMatchObject({ basis: 'usage', estTokens: 10, fire: false });
   });
 
   it('空会话（无真值且投影为零）→ null：无从判阈', () => {
-    expect(evaluateThreshold({ usageTokens: null, projectedChars: 0, config: CFG })).toBeNull();
+    expect(evaluateThreshold({ usageTokens: null, projectedChars: { han: 0, other: 0 }, config: CFG })).toBeNull();
   });
 });
 
@@ -431,5 +443,91 @@ describe('materialChars 口径注记（G6 词法锁——行为等价注释勘�
     expect(source.split('素材尺=发出形、预算尺=compact 形').length - 1).toBe(1);
     // 实现形仍单源 pretty（搬实现需同步校验预算档断言——风险大于收益，不搬）
     expect(source.split('JSON.stringify(m, null, 2)').length - 1).toBe(1);
+  });
+});
+
+/* ---------------- 批 C·④ 估算兜底 CJK 分道（05 §3.1「projectedJsonChars 可加性」2026-12-05 批注——上下文自动压缩修复） ---------------- */
+
+describe('批 C·④ 估算兜底 CJK 分道：换算式与三形精度锁', () => {
+  /**
+   * 校准参照（研究综合档实测——glm-5.4 每汉字 ≈ 0.58 token；ASCII ≈ 4 字 / token；
+   * 落码批未独立复测）：参照值 = 同一双道计数 × 校准系数。精度锁断言估算 / 参照 ∈
+   * [0.95, 1.10]——系数上取整（0.6 / 0.58 ≈ 1.034）落在界内。
+   */
+  const REF_HAN_TOKENS = 0.58;
+  const REF_OTHER_TOKENS = 0.25;
+  /** 三形样张（经真投影：SessionLog 落账 → projectedCharCounts——含逐消息 JSON 包装的 ASCII） */
+  const HAN_TEXT = '请把下面这段话逐句改写得更加简洁，同时保留原意与专有名词的写法，不要遗漏任何一条要点。'.repeat(8);
+  const ASCII_TEXT = 'Rewrite each sentence below more concisely, keep the original meaning and proper nouns. '.repeat(
+    8,
+  );
+  const MIXED_TEXT = `${HAN_TEXT}${ASCII_TEXT}`;
+  function countsOf(texts: readonly string[]): ProjectedCharCounts {
+    const log = makeLog();
+    for (const text of texts) addTurn(log, text, '');
+    return log.projectedCharCounts();
+  }
+  const ratioOf = (counts: ProjectedCharCounts): number =>
+    estimateTokensOf(counts) / (counts.han * REF_HAN_TOKENS + counts.other * REF_OTHER_TOKENS);
+
+  it('换算式 = ceil(汉字 × 0.6 + 其余 / 4)；零投影 → 判阈 null（两尺皆 0）', () => {
+    expect(HAN_CHARS_PER_TOKEN).toBe(0.6);
+    expect(estimateTokensOf({ han: 0, other: 0 })).toBe(0);
+    expect(estimateTokensOf({ han: 1_000, other: 0 })).toBe(600);
+    expect(estimateTokensOf({ han: 0, other: 4_000 })).toBe(1_000);
+    expect(estimateTokensOf({ han: 500, other: 2_000 })).toBe(800);
+    expect(estimateTokensOf({ han: 1, other: 1 })).toBe(1); // ceil(0.85)
+    expect(evaluateThreshold({ usageTokens: null, projectedChars: { han: 0, other: 0 }, config: CFG })).toBeNull();
+  });
+
+  it('三形精度锁：纯中文 / 中英混合 / 纯 ASCII——估算相对校准参照的误差上界 ±10%（经真投影）', () => {
+    const han = countsOf([HAN_TEXT]);
+    const mixed = countsOf([MIXED_TEXT]);
+    const ascii = countsOf([ASCII_TEXT]);
+    // 分道正确性：样张汉字数 = 汉字道计数（JSON 包装与 ASCII 不入汉字道）；纯 ASCII 样张汉字道为 0
+    const hanInText = [...HAN_TEXT].filter((ch) => /[㐀-鿿]/.test(ch)).length;
+    expect(han.han).toBe(hanInText);
+    expect(ascii.han).toBe(0);
+    expect(mixed.han).toBe(hanInText);
+    for (const [label, counts] of [
+      ['纯中文', han],
+      ['中英混合', mixed],
+      ['纯 ASCII', ascii],
+    ] as const) {
+      const ratio = ratioOf(counts);
+      expect(ratio, label).toBeGreaterThanOrEqual(0.95);
+      expect(ratio, label).toBeLessThanOrEqual(1.1);
+    }
+  });
+
+  it('修前低估形对照：纯中文样张的单道 chars/4 对校准参照低估约 2.3 倍（≤ 0.6），分道后回到界内；ASCII 两道同值', () => {
+    const han = countsOf([HAN_TEXT]);
+    const ascii = countsOf([ASCII_TEXT]);
+    const singleChannel = (counts: ProjectedCharCounts): number => Math.ceil((counts.han + counts.other) / 4);
+    const hanReference = han.han * REF_HAN_TOKENS + han.other * REF_OTHER_TOKENS;
+    expect(singleChannel(han) / hanReference).toBeLessThanOrEqual(0.6); // 修前静默形：判 below
+    expect(estimateTokensOf(han) / hanReference).toBeGreaterThan(0.95);
+    // ASCII：分道换算与单道同值（其余道 / 4）
+    expect(estimateTokensOf(ascii)).toBe(singleChannel(ascii));
+  });
+
+  it('判阈接线：估算路 estTokens = estimateTokensOf(投影双道)；fire 判据式不变', () => {
+    const log = makeLog();
+    // 200 轮 × 每轮约 360 汉字：分道估算 ≈ 200 × (360 × 0.6 + 包装 / 4) ≈ 4.5 万 → 加上轮次翻倍至 64K 触发线之上；
+    // 单道 chars/4 ≈ 200 × 480 / 4 ≈ 2.4 万——仍低于触发线（修前静默形的对照量级）
+    for (let i = 0; i < 400; i++) addTurn(log, HAN_TEXT, '');
+    const counts = log.projectedCharCounts();
+    const verdict = evaluateThreshold({
+      usageTokens: null,
+      projectedChars: counts,
+      contextWindow: 128_000,
+      config: CFG,
+    });
+    expect(verdict).toMatchObject({ basis: 'estimate', effectiveWindow: 128_000 });
+    expect(verdict!.estTokens).toBe(estimateTokensOf(counts));
+    expect(verdict!.fire).toBe(estimateTokensOf(counts) / 128_000 >= CFG.thresholdRatio);
+    // 修前对照：同投影按单道 chars/4 不触发、分道后触发（中文长会话的静默形）
+    expect(Math.ceil(log.projectedChars() / 4) / 128_000 >= CFG.thresholdRatio).toBe(false);
+    expect(verdict!.fire).toBe(true);
   });
 });

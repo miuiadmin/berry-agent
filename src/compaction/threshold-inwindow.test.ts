@@ -19,7 +19,7 @@
 import { describe, expect, it } from 'vitest';
 import { inWindowTokensOf } from '../contracts/index.js';
 import { SessionLog } from '../session/index.js';
-import { evaluateThreshold } from './policy.js';
+import { estimateTokensOf, evaluateThreshold } from './policy.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import { DEFAULT_COMPACTION_CONFIG, type CompactionConfig, type SummaryChannel } from './types.js';
 
@@ -73,7 +73,7 @@ describe('evaluateThreshold 比较量 = 在窗四桶全和（05 §2.1 阈值段�
     const verdict = evaluateThreshold({
       usageTokens: inWindowTokensOf(usage),
       contextWindow: 200_000,
-      projectedChars: 1,
+      projectedChars: { han: 0, other: 1 },
       config: CFG,
     });
     expect(verdict).toMatchObject({ basis: 'usage', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
@@ -95,19 +95,39 @@ describe('evaluateThreshold 比较量 = 在窗四桶全和（05 §2.1 阈值段�
   it('判据式维持原始窗口比：同一读数下触发点早于呈现剩余率（12K 基线）的同一数字', () => {
     // 窗 128K、比例 0.5：在窗全和 64K 即触发——此时底栏「剩」= (116K − 52K) / 116K ≈ 55%
     const at = (tokens: number) =>
-      evaluateThreshold({ usageTokens: tokens, contextWindow: 128_000, projectedChars: 1, config: CFG })!.fire;
+      evaluateThreshold({
+        usageTokens: tokens,
+        contextWindow: 128_000,
+        projectedChars: { han: 0, other: 1 },
+        config: CFG,
+      })!.fire;
     expect(at(63_999)).toBe(false);
     expect(at(64_000)).toBe(true);
     // 分母 = 携带的窗口（非回退值）：窗 128K 下 70K 触发、窗 200K 下 70K 不触发
     expect(
-      evaluateThreshold({ usageTokens: 70_000, contextWindow: 128_000, projectedChars: 1, config: CFG })!.fire,
+      evaluateThreshold({
+        usageTokens: 70_000,
+        contextWindow: 128_000,
+        projectedChars: { han: 0, other: 1 },
+        config: CFG,
+      })!.fire,
     ).toBe(true);
     expect(
-      evaluateThreshold({ usageTokens: 70_000, contextWindow: 200_000, projectedChars: 1, config: CFG })!.fire,
+      evaluateThreshold({
+        usageTokens: 70_000,
+        contextWindow: 200_000,
+        projectedChars: { han: 0, other: 1 },
+        config: CFG,
+      })!.fire,
     ).toBe(false);
     // 无真值 → 估算兜底路不变（chars/4）
     expect(
-      evaluateThreshold({ usageTokens: null, contextWindow: 200_000, projectedChars: 400_000, config: CFG }),
+      evaluateThreshold({
+        usageTokens: null,
+        contextWindow: 200_000,
+        projectedChars: { han: 0, other: 400_000 },
+        config: CFG,
+      }),
     ).toMatchObject({ basis: 'estimate', estTokens: 100_000, fire: true });
   });
 });
@@ -167,7 +187,8 @@ describe('handleRunSettled 判阈供笔（05 §2.1「真值供笔定形注」批
 
 describe('估算路分母 = 顶层携窗（05 §2.1「真值供笔定形注」2026-12-05 主控裁定注——估算路亦取目录窗口）', () => {
   it('真值缺席时以顶层 contextWindow 为分母：目录窗 ≠ 配置槽回退值 → 按目录窗触发、basis.effectiveWindow = 目录窗（修前红：恒回落 200K）', async () => {
-    const estTokens = Math.ceil(sixTurnLog('s-est').projectedChars() / 4); // 估算支路比较量（chars/4——服务侧同式）
+    // 估算支路比较量（服务侧同式——批 C·④ 起汉字 / 其余分道换算，非单道 chars/4；夹具含中文两道皆非零）
+    const estTokens = estimateTokensOf(sixTurnLog('s-est').projectedCharCounts());
     // 窗 = 估算值 → 占用 100% 达阈；回退值 200K 下不足 50%
     const rig = makeRig();
     const log = sixTurnLog('s-est');

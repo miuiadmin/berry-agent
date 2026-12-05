@@ -62,6 +62,19 @@ export type ProjectedMessage =
       readonly meta?: unknown;
     };
 
+/**
+ * 投影字符双道计数（批 C·④——05 §3.1「projectedJsonChars 可加性」2026-12-05 批注：
+ * 汉字字符数 / 其余字符数两尺，码点制）。阈值兜底换算式 = `ceil(汉字 × 0.6 + 其余 / 4)`
+ * （compaction 策略面消费）；原单尺 `chars`（逐消息紧凑 JSON 的 UTF-16 长度和）
+ * 维持不动——审计面（区间字符量、CCR 标记行「N 字符」）与持久化兼容继续走单尺。
+ */
+export interface ProjectedCharCounts {
+  /** 汉字字符数（CJK 统一表意文字及扩展区——按 Unicode 码点判） */
+  readonly han: number;
+  /** 其余字符数（全角标点 / 假名 / 谚文 / ASCII / emoji 等全部非汉字码位） */
+  readonly other: number;
+}
+
 /** fold 内部状态（open assistant 缓冲 + 未结算 tool/call 配对表 + 字符计数） */
 export interface FoldState {
   /** 已折出的投影消息（消息序 = 事件序保真） */
@@ -69,8 +82,16 @@ export interface FoldState {
   /**
    * 投影字符计数（05 §3.1 projectedJsonChars 可加性）：逐消息 JSON 长度累加，
    * append 加、遮蔽摘除减——阈值判据（真 token 缺席时的兜底）不重复序列化全投影。
+   * 批 C·④ 起本尺只作审计面（区间字符量 / CCR 标记行）；阈值兜底换算改走下方双道。
    */
   chars: number;
+  /**
+   * 投影字符双道计数（批 C·④——汉字 / 其余两尺，码点制）：与 chars 同一可加律
+   * （append 加、遮蔽摘除减），阈值兜底换算源——原单道 chars/4 对纯中文低估约
+   * 2.3 倍（判 below 的静默形）。
+   */
+  hanChars: number;
+  otherChars: number;
   /** 当前打开的 assistant 消息缓冲：assistant/message 开缓冲，遇 user/message 或 tool/result 先冲刷 */
   openAssistant: {
     /** 锚事件 seq（assistant/message 事件——投影消息的 seq 来源） */
@@ -91,7 +112,47 @@ export interface FoldState {
 
 /** 新建空 fold 状态（增量缓存的起点；全量 fold 内部同用） */
 export function createFoldState(): FoldState {
-  return { messages: [], chars: 0, openAssistant: null, pendingCalls: new Map() };
+  return { messages: [], chars: 0, hanChars: 0, otherChars: 0, openAssistant: null, pendingCalls: new Map() };
+}
+
+/**
+ * 汉字码点判（批 C·④——05 §3.1 批注「CJK 统一表意文字及扩展区入汉字道」）：
+ * 基本区 U+4E00–9FFF、扩展 A（3400–4DBF）、扩展 B（20000–2A6DF）、扩展 C–F
+ * （2A700–2EBEF 连续）、扩展 I（2EBF0–2EE5F）、扩展 G–H（30000–323AF）、兼容
+ * 表意文字（F900–FAFF）与其增补（2F800–2FA1F）。**不入**汉字道：全角标点
+ * （3000–303F / FF00–FFEF）、假名（3040–30FF）、谚文（AC00–D7AF 等）——主控补充注
+ * （承规范冷读路 CD S19）：全角标点归「其余」道。
+ */
+function isHanCodePoint(code: number): boolean {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x20000 && code <= 0x2a6df) ||
+    (code >= 0x2a700 && code <= 0x2ebef) ||
+    (code >= 0x2ebf0 && code <= 0x2ee5f) ||
+    (code >= 0x30000 && code <= 0x323af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0x2f800 && code <= 0x2fa1f)
+  );
+}
+
+/**
+ * 字符串双道计数（码点制——for..of 按码点迭代，emoji 与扩展区汉字的代理对算一码点，
+ * 非 UTF-16 单元）。
+ */
+export function splitCharCounts(text: string): ProjectedCharCounts {
+  let han = 0;
+  let other = 0;
+  for (const ch of text) {
+    if (isHanCodePoint(ch.codePointAt(0)!)) han += 1;
+    else other += 1;
+  }
+  return { han, other };
+}
+
+/** 逐消息双道计数（计量对象 = 逐消息 JSON 序列化后的字符串——与单尺 chars 同源同尺） */
+function messageCharCounts(message: ProjectedMessage): ProjectedCharCounts {
+  return splitCharCounts(JSON.stringify(message));
 }
 
 /**
@@ -170,10 +231,13 @@ export function stepFold(state: FoldState, event: SessionEvent): void {
   }
 }
 
-/** 折出消息入 state（chars 同步累加——可加性的写入点） */
+/** 折出消息入 state（chars 同步累加——可加性的写入点；双道同笔累加） */
 function pushMessage(state: FoldState, message: ProjectedMessage): void {
   state.messages.push(message);
   state.chars += JSON.stringify(message).length;
+  const counts = messageCharCounts(message);
+  state.hanChars += counts.han;
+  state.otherChars += counts.other;
 }
 
 /** 冲刷打开中的 assistant 缓冲为一条投影消息（无缓冲则无事发生） */
@@ -219,7 +283,8 @@ export function snapshotProjection(state: FoldState): ProjectedMessage[] {
 /**
  * 增量遮蔽摘除（05 §3.1「append 加、遮蔽减」的减法腿）：surfaceOp 指令事件
  * append 后对活体 FoldState 的回溯处置——摘除 messages 中 seq ∈ [start,end]
- * 的消息并回退 chars；pendingCalls / openAssistant 中锚在区间内的一并清理
+ * 的消息并回退 chars（单尺与双道同笔回退——与 pushMessage 同一把尺）；
+ * pendingCalls / openAssistant 中锚在区间内的一并清理
  * （边缘纪律保证遮蔽只落已闭合 turn，活缓冲理应为空——防御性自足）。
  * 摘除消息的 chars 回退用同式 JSON.stringify——与 pushMessage 同一把尺。
  */
@@ -230,6 +295,9 @@ export function applyOcclusion(state: FoldState, op: { start: number; end: numbe
     for (const message of state.messages) {
       if (inRange(message.seq)) {
         state.chars -= JSON.stringify(message).length;
+        const counts = messageCharCounts(message);
+        state.hanChars -= counts.han;
+        state.otherChars -= counts.other;
       } else {
         kept.push(message);
       }
@@ -280,7 +348,12 @@ export function deriveMessages(events: readonly SessionEvent[]): ProjectedMessag
   return state.messages;
 }
 
-/** 投影字符数（阈值兜底判据的查询面——FoldState.chars 的只读读出） */
+/** 投影字符数（审计面读出——FoldState.chars 单尺；批 C·④ 起阈值兜底改走双道） */
 export function projectedJsonChars(state: FoldState): number {
   return state.chars;
+}
+
+/** 投影字符双道读面（批 C·④——阈值兜底判据的查询面：FoldState 两尺的只读读出） */
+export function projectedCharCountsOf(state: FoldState): ProjectedCharCounts {
+  return { han: state.hanChars, other: state.otherChars };
 }

@@ -6,7 +6,7 @@
  * 迭代链前次摘要提取、摘要提示词组装（五段结构）。
  */
 import type { SessionEvent } from '../contracts/index.js';
-import { type ProjectedMessage, isInterTurnEvent } from '../session/index.js';
+import { type ProjectedCharCounts, type ProjectedMessage, isInterTurnEvent } from '../session/index.js';
 import type { CompactionConfig, SegmentPlan, ThresholdBasis } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
@@ -16,8 +16,24 @@ export const SUMMARY_PREFIX = '[COMPACTION-SUMMARY]';
 /* ---------------- 阈值判定（05 §2.1「阈值」段单源） ---------------- */
 
 /**
- * 阈值判定：真 token 计量主判，投影字符数仅作无真值时的保守兜底（字符/4 估算——
- * 换算不稳定，真值可用时不猜）。
+ * 估算 token 换算（批 C·④——05 §3.1「projectedJsonChars 可加性」2026-12-05 批注：
+ * 估算兜底 CJK 分道）：`ceil(汉字字符数 × 0.6 + 其余字符数 / 4)`。系数依据：glm-5.4
+ * 实测每汉字 ≈ 0.58 token（上取整 0.6）；原单道 chars/4 对纯中文低估约 2.3 倍
+ * （0.58 ÷ 0.25——判 below 的静默形）；ASCII 维持 4 字 / token。两尺皆码点制
+ * （session/derive splitCharCounts——全角标点归「其余」道）。摘要素材预算折算同式
+ * （批 D 素材预算 token 估算制随批消费）。系数基于单一模型族实测、仅兜底路生效
+ * （真值可用时不猜），风险有界。
+ */
+export const HAN_CHARS_PER_TOKEN = 0.6;
+
+/** 双道字符计数 → 估算 token（阈值兜底比较量；整数——basis.estTokens 落账形） */
+export function estimateTokensOf(counts: ProjectedCharCounts): number {
+  return Math.ceil(counts.han * HAN_CHARS_PER_TOKEN + counts.other / 4);
+}
+
+/**
+ * 阈值判定：真 token 计量主判，投影字符数仅作无真值时的保守兜底（估算换算
+ * estimateTokensOf——汉字 / 其余分道；换算不稳定，真值可用时不猜）。
  * 返回 fire（是否触发）+ basis 三件（阈值路落 compaction/start 的判据快照）。
  *
  * 真值比较量 = **在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注【批 A·①】——
@@ -32,16 +48,16 @@ export function evaluateThreshold(input: {
   usageTokens: number | null;
   /** 模型上下文窗口真值（缺省 fallbackWindowTokens） */
   contextWindow?: number;
-  /** 投影字符量（log.projectedChars()——兜底路换算源） */
-  projectedChars: number;
+  /** 投影字符双道计数（log.projectedCharCounts()——兜底路换算源；批 C·④ 分道） */
+  projectedChars: ProjectedCharCounts;
   config: CompactionConfig;
 }): (ThresholdBasis & { fire: boolean }) | null {
   // 无真值且投影为零（空会话）——无从判阈，null = 不触发也无判据可记
-  if (input.usageTokens === null && input.projectedChars === 0) return null;
+  if (input.usageTokens === null && input.projectedChars.han === 0 && input.projectedChars.other === 0) return null;
   const effectiveWindow = input.contextWindow ?? input.config.fallbackWindowTokens;
   if (effectiveWindow <= 0) return null; // 防御：非正窗口无从比较
-  // 真值可用时不猜——估算仅兜底（chars/4：粗略 4 字符/token 换算）
-  const estTokens = input.usageTokens !== null ? input.usageTokens : Math.ceil(input.projectedChars / 4);
+  // 真值可用时不猜——估算仅兜底（汉字 × 0.6 + 其余 / 4——批 C·④ 分道换算）
+  const estTokens = input.usageTokens !== null ? input.usageTokens : estimateTokensOf(input.projectedChars);
   return {
     basis: input.usageTokens !== null ? 'usage' : 'estimate',
     estTokens,

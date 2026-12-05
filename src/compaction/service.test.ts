@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { SessionLog } from '../session/index.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import { DEFAULT_COMPACTION_CONFIG, type SummaryChannel } from './types.js';
-import { SUMMARY_PREFIX } from './policy.js';
+import { estimateTokensOf, SUMMARY_PREFIX } from './policy.js';
 
 /* ---------------- 测试构造件 ---------------- */
 
@@ -67,9 +67,41 @@ function sixTurnLog(sessionId = 's-1'): SessionLog {
 /** 真 token 触发笔（input 100k / 窗 200k = 50% 达阈） */
 const FIRE_USAGE = { input: 100_000, contextWindow: 200_000 };
 
+/** 中文长日志（批 C·④ 估算兜底夹具：每轮约 360 汉字 × 30 轮——10K 窗下单道 chars/4 低于触发线、分道估算越过） */
+function chineseLog(sessionId = 's-cjk'): SessionLog {
+  const log = new SessionLog({ sessionId });
+  const han = '请把下面这段话逐句改写得更加简洁，同时保留原意与专有名词的写法，不要遗漏任何一条要点。'.repeat(8);
+  for (let i = 1; i <= 30; i++) {
+    log.append('turn/start', {});
+    log.append('user/message', { content: han, source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '' }] });
+    log.append('turn/end', { reason: 'completed' });
+  }
+  return log;
+}
+
 /* ---------------- 五步两事件形（阈值路全链） ---------------- */
 
 describe('handleRunSettled 五步两事件形', () => {
+  it('批 C·④ 估算路供数 = 投影双道分道换算：无真值时 compaction/start basis.estTokens === estimateTokensOf(log.projectedCharCounts())（修前红：单道 chars/4——中文长会话判 below）', async () => {
+    const rig = makeRig(['压缩完成摘要'], { config: { fallbackWindowTokens: 10_000 } });
+    const log = chineseLog();
+    const expected = estimateTokensOf(log.projectedCharCounts());
+    // 夹具自证：分道估算越过触发线、修前单道 chars/4 未越（10K 窗 × 50% = 5K 触发线）
+    const { thresholdRatio } = DEFAULT_COMPACTION_CONFIG;
+    expect(expected / 10_000).toBeGreaterThanOrEqual(thresholdRatio);
+    expect(Math.ceil(log.projectedChars() / 4) / 10_000).toBeLessThan(thresholdRatio);
+    rig.service.handleRunSettled({ log }); // 不携真值 → 估算路
+    await rig.service.drain();
+    const start = log.events().find((event) => event.type === 'compaction/start');
+    expect(start?.data).toMatchObject({
+      reason: 'threshold',
+      basis: 'estimate',
+      estTokens: expected,
+      effectiveWindow: 10_000,
+    });
+  });
+
   it('触发 → 四事件落账序 start→摘要→surface(信封)→end；投影换摘要；审计载荷对账', async () => {
     const rig = makeRig(['压缩完成摘要']);
     const log = sixTurnLog();

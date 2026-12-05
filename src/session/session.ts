@@ -14,7 +14,15 @@ import {
   type SurfaceOp,
 } from '../contracts/index.js';
 import { applyEventBudget } from './budget.js';
-import { applyOcclusion, createFoldState, snapshotProjection, stepFold, type ProjectedMessage } from './derive.js';
+import {
+  applyOcclusion,
+  createFoldState,
+  projectedCharCountsOf,
+  snapshotProjection,
+  stepFold,
+  type ProjectedCharCounts,
+  type ProjectedMessage,
+} from './derive.js';
 import type { SyntheticDraft } from './recover.js';
 import { deepFreeze, snapshotJsonValue } from './snapshot.js';
 
@@ -512,9 +520,22 @@ export class SessionLog {
     return snapshotProjection(this.fold);
   }
 
-  /** 投影字符数（阈值兜底判据查询面——FoldState.chars 读出） */
+  /**
+   * 投影字符数——单尺（逐消息紧凑 JSON 的 UTF-16 长度和；审计面读出：区间字符量 /
+   * CCR 标记行「N 字符」与之同尺）。批 C·④ 起阈值兜底换算改走下方双道读面，本尺
+   * 语义不动（持久化兼容——标记行格式串不改）。
+   */
   projectedChars(): number {
     return this.fold.chars;
+  }
+
+  /**
+   * 投影字符双道读面（批 C·④——05 §3.1 批注：汉字字符数 / 其余字符数，码点制）
+   * ——阈值兜底判据的换算源（compaction 策略面 `ceil(汉字 × 0.6 + 其余 / 4)`）。
+   * 与 projectedChars 同一可加律（append 加、遮蔽减），增量与全量重算一致。
+   */
+  projectedCharCounts(): ProjectedCharCounts {
+    return projectedCharCountsOf(this.fold);
   }
 
   /** 事件类型元信息查询透传（诊断面——类别/归属消费） */
