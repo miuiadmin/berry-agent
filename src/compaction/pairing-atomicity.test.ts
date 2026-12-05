@@ -28,7 +28,7 @@
  * tool/result）。标记一律为本件自造的固定串（不涉模型生成文本）。
  */
 import { describe, expect, it } from 'vitest';
-import { SessionLog, isStructuralEvent } from '../session/index.js';
+import { SessionLog, isInterTurnEvent } from '../session/index.js';
 import { endCutsToolPairing, planSegment } from './policy.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import type { SummaryChannel } from './types.js';
@@ -879,12 +879,23 @@ describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之�
     usageAt(exhaustedTail); // 7
     qaTurn(exhaustedTail, '二'); // 8..11
     expect(occludeFrom(exhaustedTail, 8, 11)).toBeUndefined(); // 修前红：前一位是 llm/usage
-    // 不设形一：闭集外事件（request/header）出现在 turn/end 与 turn 单元首位之间
+    // 放行形三 / 四（甲路收尾二轮 F5——「非 turn 体事件」勘正）：轮间闲态事件夹在
+    // turn/end（或其后的结算计量笔）与下一回合 user/message 之间
+    const tierTail = base('s-f5-tier');
+    usageAt(tierTail); // 4
+    tierTail.append('session/model', { model: 'seed/m2' }); // 5
+    qaTurn(tierTail, '二'); // 6..9
+    expect(occludeFrom(tierTail, 6, 9)).toBeUndefined(); // 修前红：前一位是 session/model
+    const noticeTail = base('s-f5-notice');
+    noticeTail.append('session/notice', { level: 'info', text: '样例通知' }); // 4
+    qaTurn(noticeTail, '二'); // 5..8
+    expect(occludeFrom(noticeTail, 5, 8)).toBeUndefined(); // 修前红：前一位是 session/notice
+    // 不设形一：turn 体事件（request/header）出现在 turn/end 与 turn 单元首位之间
     const headerTail = base('s-f5-header');
     headerTail.append('request/header', { config: { model: 'seed/m1' } }); // 4
     qaTurn(headerTail, '二'); // 5..8
     expect(occludeFrom(headerTail, 5, 8)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
-    // 不设形一（变体）：闭集外事件夹在结构尾与 turn 单元首位之间——倒扫先遇闭集外事件
+    // 不设形一（变体）：turn 体事件夹在非 turn 体事件尾与 turn 单元首位之间——倒扫先遇 turn 体事件
     const mixedTail = base('s-f5-mixed');
     usageAt(mixedTail); // 4
     mixedTail.append('request/header', { config: { model: 'seed/m1' } }); // 5
@@ -915,13 +926,13 @@ describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之�
       if (next(3) === 0) toolLoopTurn(log, label, [1 + next(2), 1 + next(2)], next(4) !== 0);
       else qaTurn(log, label);
     };
-    /** 规划起点是否落在 retry 载体之后的结构尾之后（第五形落位——倒扫到载体全为结构事件） */
+    /** 规划起点是否落在 retry 载体之后的非 turn 体事件尾之后（第五形落位——倒扫到载体全为非 turn 体事件） */
     const landsAfterCarrierTail = (log: SessionLog, start: number): boolean => {
       const events = log.events();
       for (let seq = start - 1; seq >= 0; seq--) {
         const event = events[seq]!;
         if (event.type === 'llm/retry' && event.surfaceOp !== undefined) return true;
-        if (!isStructuralEvent(event)) return false;
+        if (!isInterTurnEvent(event)) return false;
       }
       return false;
     };
@@ -1000,6 +1011,140 @@ describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之�
     expect(legs).toBeGreaterThan(12);
     expect(fifthFormLandings).toBeGreaterThan(12);
     expect(completedAfterLeg).toBeGreaterThan(24);
+  });
+});
+
+/* ---------------- 轮间闲态事件与非 turn 体事件（码面冷读甲路收尾二轮须修 F5） ---------------- */
+
+describe('轮间闲态事件与非 turn 体事件（05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正）', () => {
+  /**
+   * 修前缺陷（第五形批注首稿 `ee63b23` 引入的回归——未推送；真栈形见 host/conversation-stack.test.ts
+   * 「轮间闲态事件之后的压缩链」）：规划面越过与正门倒扫只认「结构事件」四类，轮间落下的会话档位 /
+   * 通知事件使规划起点停在该位、正门五形皆不满足、会话恒不可压。
+   */
+
+  /** 真驱动形回合（user/message 先落、turn/start、request/header、assistant、turn/end） */
+  function driverTurn(log: SessionLog, label: string): void {
+    log.append('user/message', { content: `任务 ${label}`, source: 'user' });
+    log.append('turn/start', {});
+    log.append('request/header', { config: { model: 'seed/m1' } });
+    log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${label}` }], stopReason: 'stop' });
+    log.append('turn/end', { reason: 'completed' });
+  }
+
+  /** 结算计量笔（宿主 complete 路 onUsage 的 durable 形） */
+  const usageAt = (log: SessionLog): void => {
+    log.append('llm/usage', {
+      callId: `usage:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 12, output: 3, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  };
+
+  /** 一次结算后新落账的事件类型列 */
+  async function appendedBy(rig: ReturnType<typeof makeRig>, log: SessionLog): Promise<string[]> {
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    return log
+      .events()
+      .slice(before)
+      .map((event) => event.type);
+  }
+
+  it('真驱动布局随机形（结算 llm/usage + 轮间闲态事件 + 工具回合）：压缩链经真实服务零失败闭段、每段起点都是 turn 单元首位', async () => {
+    // 确定性伪随机（线性同余——不用 Math.random，失败可复现）
+    let state = 0x3c6ef372;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    const idles: readonly ((log: SessionLog) => void)[] = [
+      (log) => void log.append('session/model', { model: 'seed/m2' }),
+      (log) => void log.append('session/thinking-level', { level: 'high' }),
+      (log) => void log.append('session/notice', { level: 'info', text: '样例通知' }),
+      (log) => void log.append('session/paused', { reason: '样例停靠' }),
+    ];
+    let segments = 0;
+    let idleEvents = 0;
+    for (let seed = 0; seed < 24; seed++) {
+      const tailKeep = 2 + next(5);
+      const rig = makeRig({ config: { tailKeep } });
+      const log = makeLog(`s-idle-rand-${seed}`);
+      const label = `s${seed}`;
+      const rounds = 6 + next(5);
+      for (let round = 0; round < rounds; round++) {
+        // 轮间闲态事件 0–3 件（真实写位：/model、思考档、通知、goal 停靠）
+        const count = next(4);
+        for (let k = 0; k < count; k++) {
+          idles[next(idles.length)]!(log);
+          idleEvents += 1;
+        }
+        if (next(3) === 0) toolLoopTurn(log, `${label}-r${round}`, [1 + next(2)]);
+        else driverTurn(log, `${label}-r${round}`);
+        usageAt(log); // 结算计量笔（驱动结算链后拍）
+        const before = log.events().length;
+        rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await rig.service.drain();
+        const appended = log
+          .events()
+          .slice(before)
+          .map((event) => event.type);
+        const failed = log
+          .events()
+          .slice(before)
+          .filter(
+            (event) => event.type === 'compaction/end' && (event.data as { reason?: string }).reason === 'failed',
+          );
+        expect(failed, `seed ${seed} 第 ${round} 段出现失败闭段：${appended.join(',')}`).toEqual([]);
+        expect(rig.warns, `seed ${seed}`).toEqual([]);
+        for (const surface of log
+          .events()
+          .slice(before)
+          .filter((event) => event.type === 'compaction/surface')) {
+          const head = log.events()[surface.surfaceOp!.start]!;
+          // 起点恒落 turn 体事件位（可以是回合中段的 assistant——「紧接上次遮蔽终点」形），
+          // 从不落在被越过的非 turn 体事件上
+          expect(isInterTurnEvent(head), `seed ${seed} 第 ${round} 段起点位事件 ${head.type}`).toBe(false);
+          segments += 1;
+        }
+      }
+    }
+    expect(idleEvents).toBeGreaterThan(60); // 断言面非空洞
+    expect(segments).toBeGreaterThan(60);
+  });
+
+  it('旧日志形：压缩块落在 turn/start 与 request/header 之间——起点停在 request/header（turn 体事件不越过），由第四形位置判据放行、压缩链续通', async () => {
+    const rig = makeRig({ config: { tailKeep: 2 } });
+    const log = makeLog('s-legacy-header');
+    for (let i = 1; i <= 5; i++) qaTurn(log, `q${i}`); // 0..19
+    log.append('user/message', { content: '任务 块后', source: 'user' }); // 20
+    log.append('turn/start', {}); // 21
+    const carrier = log.append('user/message', { content: '旧版本在飞期落账的块', source: 'compaction' }); // 22
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier.seq }, { op: 'replace', start: 4, end: 11 }, [
+      ...rangeSeqs(4, 11),
+      carrier.seq,
+    ]); // 23
+    log.append('compaction/end', { reason: 'completed' }); // 24
+    log.append('request/header', { config: { model: 'seed/m1' } }); // 25
+    log.append('assistant/message', { content: [{ type: 'text', text: '块后答' }], stopReason: 'stop' }); // 26
+    log.append('turn/end', { reason: 'completed' }); // 27
+    for (let i = 1; i <= 3; i++) qaTurn(log, `续${i}`);
+    const appended = await appendedBy(rig, log);
+    expect(appended).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    const surface = log.events().findLast((event) => event.type === 'compaction/surface')!;
+    // 首段 = [12, 22]：起点 q4 首位；终点并入插入块的摘要载体（遮蔽禁界 = 其 surface 位@23）
+    expect(surface.surfaceOp).toMatchObject({ start: 12, end: 22 });
+    expect(await appendedBy(rig, log)).toEqual([
+      'compaction/start',
+      'user/message',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    // 续段起点 = 25（request/header——turn 体事件不越过；第四形位置判据放行）
+    expect(log.events().findLast((event) => event.type === 'compaction/surface')!.surfaceOp!.start).toBe(25);
+    expect(rig.warns).toEqual([]);
   });
 });
 

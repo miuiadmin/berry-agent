@@ -53,6 +53,7 @@ import {
 import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
 import {
   appendSessionNotice,
+  setSessionThinkingLevel,
   appendSessionReview,
   collectSessionNotices,
   setSessionModel,
@@ -1495,6 +1496,69 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
       const before = log.events()[start.seq - 1]!;
       expect(['turn/end', 'llm/usage', 'compaction/end']).toContain(before.type);
     }
+  });
+});
+
+/* ---------------- 闲态事件与压缩起点（真栈——05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正） ---------------- */
+
+describe('轮间闲态事件之后的压缩链（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（码面冷读甲路收尾二轮须修 F5——真栈坐实）：结算链写 `turn/end →
+   * compaction/skip → llm/usage`，其后闲态落下的宿主事件 X（会话档位 / 通知 / 停靠词）在下一
+   * turn 单元首位之前；规划起点越过 llm/usage 停在 X——五形皆不满足，且起点由日志结构固定，
+   * 其后三路每触 start + end(failed)、永不自愈。修后：起点推进越过一切非 turn 体事件落到
+   * turn 单元首位，正门第五形倒扫同样只认 turn 体事件为阻。
+   */
+  const reasonsOf = (log: SessionLog): string[] =>
+    log
+      .events()
+      .filter((event) => event.type === 'compaction/end')
+      .map((event) => (event.data as { reason?: string }).reason ?? '');
+
+  async function runWithIdleEvent(
+    idle: (log: SessionLog, rt: HostRuntime) => void,
+    expectCompleted: boolean,
+  ): Promise<void> {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const stack = createConversationStack({ runtime: rt, providers: [faux.provider], model: 'faux-stack/m1', env: {} });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-idle', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮');
+    idle(log, rt); // 轮间闲态事件——落在第 1 轮结算的 llm/usage 与第 2 轮之间
+    for (let i = 2; i <= 5; i++) await ask(`第${i}轮`);
+    await rt.shutdown(); // closer 序含 compaction-drain
+    const ends = reasonsOf(log);
+    expect(ends.length).toBeGreaterThanOrEqual(3); // 断言面非空洞
+    // 轮间事件落在位 7（0..4 首轮、5 compaction/skip、6 llm/usage）——起点须越过它
+    expect(log.events()[7]!.type).not.toBe('user/message');
+    if (expectCompleted) {
+      expect(ends).toEqual(ends.map(() => 'completed'));
+      for (const start of log.events().filter((event) => event.type === 'compaction/start')) {
+        expect(log.events()[start.seq + 1]!.type).toBe('user/message'); // 载体紧随 start
+      }
+    } else {
+      expect(ends.filter((reason) => reason === 'failed').length).toBeGreaterThan(0);
+    }
+  }
+
+  it('轮间换模型（session/model）之后：每轮结算的阈值压缩全 completed、每段起点都是 turn 单元首位（修前红：其后每触 start + end(failed)）', async () => {
+    await runWithIdleEvent((log) => void setSessionModel(log, 'faux-stack/m2'), true);
+  });
+
+  it('轮间通知（session/notice）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void appendSessionNotice(log, 'info', '升级提示样例'), true);
+  });
+
+  it('轮间思考档（session/thinking-level）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void setSessionThinkingLevel(log, 'high'), true);
   });
 });
 

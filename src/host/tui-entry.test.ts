@@ -5085,7 +5085,7 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     await quitAndRead(rig, dataDir);
   });
 
-  it('R187 ① 续接重画含首次压缩之后（07 篇 L283 追注回归锁的转录面——冷读首轮 S1）：/fork → 续写五轮 → /compact 首次压缩（遮蔽窗口覆盖血缘位）→ 切焦重画，转录血缘块仍在、accent 样式不变（修前红：collect 随遮蔽归 []、血缘块消失）', async () => {
+  it('R187 ① 续接重画含首次压缩之后（07 篇 L283 追注回归锁的转录面——冷读首轮 S1）：/fork → 续写五轮 → /compact 首次压缩（规划越过非 turn 体事件——血缘 notice 不入窗口；遮蔽覆盖血缘位的形由 session-notice 件直接构造例锁住）→ 切焦重画，转录血缘块仍在、accent 样式不变（修前红：collect 随遮蔽归 []、血缘块消失）', async () => {
     const dataDir = rigDir('w7-fork-compact-data-');
     const ws = rigDir('w7-fork-compact-ws-');
     const rig = await rigWithTurn(dataDir, ws, '探针一问', { env: { COLORTERM: 'truecolor' } });
@@ -5102,7 +5102,8 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
       rig.io.send(`续写 ${i}\r`);
       await until(() => idleCount() >= target);
     }
-    // /compact 首次压缩（手动路——规划起点同阈值路：首个 turn/end + 1，血缘 notice 落入窗口）
+    // /compact 首次压缩（手动路——规划起点同阈值路：越过首个 turn/end 之后的非 turn 体事件
+    // 〔end-seed 与血缘 notice——05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正〕）
     rig.io.send('/compact\r');
     await see(rig, '已压缩：');
     // 切焦到父会话再切回——权威重建从 durable 日志重画（重建腿经 noticesOf → collect）
@@ -5118,7 +5119,8 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(rig.io.output).toContain(
       ` 分叉自 \x1b[0m${accent}探针一问\x1b[0m\x1b[2m (\x1b[0m${accent}${parentShort}\x1b[0m`,
     ); // accent 段结构位随行（非降级为整行 dim 的普通通知）
-    // 库面：压缩真发生，遮蔽窗口覆盖血缘 notice 位（= seed_length）
+    // 库面：压缩真发生；血缘 notice 位（= seed_length）是非 turn 体事件——规划窗口越过它
+    // （起点 = 其后首个 turn 体事件位），血缘 notice 不被遮蔽
     const { rows, eventsOf } = await quitAndRead(rig, dataDir);
     const fork = rows.find((row) => row.id.startsWith(forkShort))!;
     const events = eventsOf(fork.id);
@@ -5126,8 +5128,7 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(lineageSeq).toBe(fork.seedLength);
     const surface = events.find((event) => event.type === 'compaction/surface');
     expect(surface?.surfaceOp).toBeDefined();
-    expect(lineageSeq).toBeGreaterThanOrEqual(surface!.surfaceOp!.start);
-    expect(lineageSeq).toBeLessThanOrEqual(surface!.surfaceOp!.end);
+    expect(surface!.surfaceOp!.start).toBe(fork.seedLength + 1);
   });
 });
 

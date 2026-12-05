@@ -10,7 +10,7 @@
  */
 import './codes.js';
 
-export { SessionLog, isStructuralEvent } from './session.js';
+export { SessionLog, isInterTurnEvent } from './session.js';
 export type { SessionLogOptions, AppendOptions } from './session.js';
 export * from './snapshot.js';
 export * from './budget.js';

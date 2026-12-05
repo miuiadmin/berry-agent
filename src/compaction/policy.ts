@@ -6,7 +6,7 @@
  * 迭代链前次摘要提取、摘要提示词组装（五段结构）。
  */
 import type { SessionEvent } from '../contracts/index.js';
-import { type ProjectedMessage, isStructuralEvent } from '../session/index.js';
+import { type ProjectedMessage, isInterTurnEvent } from '../session/index.js';
 import type { CompactionConfig, SegmentPlan, ThresholdBasis } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
@@ -178,22 +178,26 @@ export function planSegment(input: {
     start = firstTurnEnd + 1;
   }
   // 起点推进（不动点循环）：越过起点位的遮蔽载体链（载体是结构指令事件非
-  // turn 体、永不可被遮——连续压缩紧邻前指令载体的形态）、紧随其后的结构事件
-  // 尾（05 §2.1 边缘纪律段 2026-12-05 第五形批注②：零笔 llm/usage / 压缩骨架 /
-  // retry 终态事实 / 摘要载体——同非 turn 体；原只越 surface 后一位的 compaction/end
+  // turn 体、永不可被遮——连续压缩紧邻前指令载体的形态）、紧随其后的非 turn 体
+  // 事件尾（05 §2.1 边缘纪律段 2026-12-05 第五形批注②及其「非 turn 体事件」勘正：
+  // 零笔 llm/usage / 压缩骨架 / retry 终态事实 / 摘要载体 / 轮间落下的会话档位 /
+  // 通知 / 停靠词——皆不属任何 durable turn；原只越 surface 后一位的 compaction/end
   // 〔第四形〕是本规则的特例）与一切含起点的遮蔽区间（正门防嵌套/不二次遮蔽拒
   // 相交区间——起点落在既有区间内的规划案必被正门拒写）。两形交替推进至不再
   // 移动。原实现只跳载体链不查区间含入——retry 蒙布把前沿后首位吞进区间时起点
   // 被推到蒙布后，遮蔽前区段整段搁浅（本役修复主笔之一）。
-  // 结构尾越过的缘由（码面冷读甲路收尾须修 F4）：溢出腿在 retry 载体与续入轮
-  // 之间写入自救块（或失败闭段对）——修前起点越过载体后停在块首的 llm/usage /
-  // compaction/start 位，正门四形皆不满足，溢出自救之后的压缩链恒败。闭集外
-  // 事件（request/header / 会话档位事件）不越过——落位于此仍由正门裁决
+  // 非 turn 体事件尾越过的缘由：① 码面冷读甲路收尾须修 F4——溢出腿在 retry 载体与
+  // 续入轮之间写入自救块（或失败闭段对），修前起点越过载体后停在块首的 llm/usage /
+  // compaction/start 位，正门四形皆不满足，溢出自救之后的压缩链恒败；② 同路收尾二轮
+  // 须修 F5——结算链写 `turn/end → compaction/skip → llm/usage`，其后闲态落下的
+  // 宿主事件（轮间换模型的 session/model 等）在下一 turn 单元首位之前，只越过
+  // 「结构事件」四类时起点停在该位、五形皆不满足且由日志结构固定（会话恒不可压）。
+  // turn 体事件（request/header 等）不越过——落位于此仍由正门裁决
   let cursor = start;
   let moved = true;
   while (moved) {
     moved = false;
-    while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isStructuralEvent(events[cursor]!))) {
+    while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))) {
       cursor += 1;
       moved = true;
     }
@@ -219,7 +223,7 @@ export function planSegment(input: {
   // 禁区、又越不过插入块（禁界 = 其 surface 位）→ 修前恒无合法段、三路永不可压。
   // 让位：起点到首个禁界之间无合法终点、且该禁界是落在配对禁区之内的遮蔽载体 →
   // 该 turn 单元余部永不遮蔽（劈开点之后到该 turn 的 turn/end），起点推进到其后
-  // turn 单元首位（先越该 turn/end，再越结构事件尾），以新起点重算禁界与终点；
+  // turn 单元首位（先越该 turn/end，再越非 turn 体事件尾），以新起点重算禁界与终点；
   // 仍无合法段 = 诚实无合法段
   for (;;) {
     let forbidAbove = Infinity;
@@ -252,7 +256,7 @@ export function planSegment(input: {
 /**
  * 被插入块劈开的配对的让位位：载体 seq 落在某配对禁区之内（其前一位仍在
  * 「assistant 消息 → 末条 tool/result」禁区里）时，返回其所在 turn 的 turn/end
- * 之后、结构事件尾之后的首个事件位；不属该形 / 该 turn 尚未闭合 = undefined。
+ * 之后、非 turn 体事件尾之后的首个事件位；不属该形 / 该 turn 尚未闭合 = undefined。
  */
 function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number): number | undefined {
   if (!endCutsToolPairing(carrierSeq - 1, events)) return undefined;
@@ -264,7 +268,7 @@ function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number)
     }
   }
   if (cursor < 0) return undefined;
-  while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isStructuralEvent(events[cursor]!))) {
+  while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))) {
     cursor += 1;
   }
   return cursor;
