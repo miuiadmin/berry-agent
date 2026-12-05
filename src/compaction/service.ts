@@ -838,14 +838,15 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     // —— obs-b 判序定形（05 §2.1）：阈值评估先行（纯函数零副作用）——
     //    below 不落任何账（判据素材可后算，不为 below 防 durable 膨胀落
     //    skip）；fire 而被门挡才落 compaction/skip（五门词 05 §1.1）。
-    // 判阈双源：真 token 主判、投影字符兜底（chars/4）。真值比较量 = 在窗四桶
+    // 判阈双源：真 token 主判、投影字符兜底（批 C·④ 分道换算：汉字 × 0.6 + 其余 / 4）。
+    // 真值比较量 = 在窗四桶
     // 全和（05 §2.1 阈值段 2026-12-05 批注【批 A·①】——修前只比 input 单桶：
     // pi-ai 归一化后 input 不含缓存两桶，缓存命中高时判阈看到的数远小于底栏读数）
     const cfg = getConfig();
     const verdict = evaluateThreshold({
       usageTokens: usageTokensOf(input.usage),
       contextWindow: denominatorOf(input),
-      projectedChars: input.log.projectedChars(),
+      projectedChars: input.log.projectedCharCounts(),
       config: cfg,
     });
     if (verdict === null || !verdict.fire) return;
@@ -895,7 +896,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         const freshVerdict = evaluateThreshold({
           usageTokens: usageTokensOf(input.usage),
           contextWindow: denominatorOf(input),
-          projectedChars: input.log.projectedChars(),
+          projectedChars: input.log.projectedCharCounts(),
           config: getConfig(),
         });
         if (freshVerdict === null || !freshVerdict.fire) {

@@ -7,8 +7,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { BaseError, isKnownErrorCode, registerEventType } from '../contracts/index.js';
+import type { SessionEvent } from '../contracts/index.js';
 import './codes.js';
-import { deriveMessages } from './derive.js';
+import { deriveMessages, splitCharCounts } from './derive.js';
 import { recoverClosers } from './recover.js';
 import { SessionLog, type SessionLogOptions } from './session.js';
 
@@ -662,6 +663,48 @@ describe('appendWithSurfaceOp retry 形分支（05 §2.4 retry 区间合法规�
 });
 
 describe('读原语', () => {
+  it('批 C·④ projectedCharCounts 双道读面：与全量重算一致（遮蔽前后 / 种子重放同账）；单尺 projectedChars 语义不动', () => {
+    const { log } = makeLog();
+    appendDialogue(log); // seq0..6（末条 assistant@5 为活缓冲——下一个 user/message 到达才冲刷入账）
+    log.append('turn/start', {}); // seq7
+    log.append('user/message', { content: '请继续，谢谢！' }); // seq8（中文 + 全角标点；冲刷 assistant@5）
+    log.append('assistant/message', { content: [{ type: 'text', text: '完成。done' }], stopReason: 'error' }); // seq9 失败尾起点
+    log.append('turn/end', { reason: 'error' }); // seq10
+    // 读面对账：按投影消息 JSON 双道直算（与实现同式——pushMessage / applyOcclusion 的尺）。
+    // 注：活缓冲（未冲刷的末条 assistant）两路都不计入单尺与双道——本例 seq9 在遮蔽前即被摘，两路同不计
+    const countsOf = (events: readonly SessionEvent[]) =>
+      deriveMessages(events)
+        .map((m) => splitCharCounts(JSON.stringify(m)))
+        .reduce((acc, c) => ({ han: acc.han + c.han, other: acc.other + c.other }), { han: 0, other: 0 });
+    // 遮蔽前：seq9 assistant 仍是活缓冲——两路都不计入（全量重算取到 seq8 为止的事件前缀对账）
+    const before = countsOf(log.events().filter((event) => event.seq <= 8));
+    expect(before.han).toBeGreaterThan(0);
+    expect(log.projectedCharCounts()).toEqual(before);
+    // 遮蔽失败尾（seq9..10——起点 = 失败 assistant）→ 活缓冲随遮蔽清理；随后 user/message 到达不再冲刷
+    log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 3, delayMs: 1, phase: 'scheduled', reason: 'overflow' },
+      { op: 'replace', start: 9, end: 10 },
+      [9, 10],
+    );
+    log.append('user/message', { content: '再问一次' }); // seq12——若被遮的活缓冲未被清理，此处会冲刷出已遮消息
+    expect(log.projection().map((m) => `${m.type}@${m.seq}`)).toEqual([
+      'user@1',
+      'assistant@2',
+      'toolResult@4',
+      'assistant@5',
+      'user@8',
+      'user@12',
+    ]);
+    expect(log.projectedCharCounts()).toEqual(countsOf(log.events()));
+    expect(log.projectedCharCounts().han).toBeGreaterThan(before.han); // 只增（被遮尾从未入账）——与全量重算同账
+    expect(log.projectedChars()).toBe(log.projectedCharCounts().han + log.projectedCharCounts().other); // 本夹具无 astral：两尺之和 = 单尺（同源佐证）
+    // 种子重放（同事件前缀）同账
+    const seeded = new SessionLog({ sessionId: 's-seed', seed: log.events() });
+    expect(seeded.projectedCharCounts()).toEqual(log.projectedCharCounts());
+    expect(seeded.projectedChars()).toBe(log.projectedChars());
+  });
+
   it('lastClosedBoundary：空日志 -1 / 取最后一条 turn/end 真实 seq', () => {
     const { log } = makeLog();
     expect(log.lastClosedBoundary()).toBe(-1);
