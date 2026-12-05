@@ -69,7 +69,7 @@ describe('effectiveSummarySeqsOf 生效摘要载体 seq 集（批 D·⑤）', ()
     expect(effectiveSummarySeqsOf(log.events())).toEqual(new Set([first, second]));
   });
 
-  it('坏形防御：data 缺席 / summarySeq 非数 / 负数 / 小数——跳过不抛；空日志空集', () => {
+  it('坏形防御：data 缺席 / summarySeq 非数 / 负数 / 小数 / NaN / Infinity——跳过不抛；空日志空集', () => {
     expect(effectiveSummarySeqsOf([])).toEqual(new Set());
     const events = [
       { type: 'compaction/surface', data: null },
@@ -77,6 +77,8 @@ describe('effectiveSummarySeqsOf 生效摘要载体 seq 集（批 D·⑤）', ()
       { type: 'compaction/surface', data: { summarySeq: '7' } },
       { type: 'compaction/surface', data: { summarySeq: -1 } },
       { type: 'compaction/surface', data: { summarySeq: 1.5 } },
+      { type: 'compaction/surface', data: { summarySeq: Number.NaN } },
+      { type: 'compaction/surface', data: { summarySeq: Number.POSITIVE_INFINITY } },
       { type: 'compaction/surface', data: { summarySeq: 9 } },
       { type: 'user/message', data: { summarySeq: 11, source: 'compaction' } },
     ] as unknown as readonly SessionEvent[];
