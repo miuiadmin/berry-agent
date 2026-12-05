@@ -1169,17 +1169,18 @@ describe('阈值触发 usage 真值笔', () => {
     return { sessionId: 's-unit', events: () => events } as unknown as SessionLog;
   }
 
-  /** 合成 assistant/message 事件（携指定 input 计量） */
+  /** 合成 assistant/message 事件（携指定 input 计量；output 置 0——零计量形靠全和判） */
   function assistantEvent(input: number): { type: string; data: unknown } {
-    return { type: 'assistant/message', data: { usage: { input, output: 1 } } };
+    return { type: 'assistant/message', data: { usage: { input, output: 0 } } };
   }
 
   it('lastUsageFactOf 取值律：末条真值原样入笔；零计量/坏形/缺席不携带且不回溯', () => {
-    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1）
+    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1；四桶同笔带出）
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }, assistantEvent(500)])).usage).toEqual({
       input: 500,
+      output: 0,
     });
-    // 末条零计量 + 前条真值：不回溯（上一轮 input 是上一形态的真值——旧值不冒充本轮）
+    // 末条零计量 + 前条真值：不回溯（上一轮读数是上一形态的真值——旧值不冒充本轮）
     expect(lastUsageFactOf(logOf([assistantEvent(500), assistantEvent(0)])).usage).toBeUndefined();
     // 末条坏形（usage 缺席）：无真值不猜
     expect(lastUsageFactOf(logOf([{ type: 'assistant/message', data: {} }])).usage).toBeUndefined();
@@ -1187,24 +1188,47 @@ describe('阈值触发 usage 真值笔', () => {
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }])).usage).toBeUndefined();
   });
 
+  it('lastUsageFactOf 可信计量 = 在窗全和大于 0：100% 缓存命中（input 0 + cacheRead 满窗）供笔在场（修前红：整条真值被丢、回落估算）', () => {
+    const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
+    // 修前红锚：判据「input > 0」把缓存满窗的零 input 真值整条丢弃
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 130_000, cacheWrite: 0 })])).usage).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 130_000,
+      cacheWrite: 0,
+    });
+    // output 单桶有值同样可信
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 12 })])).usage).toEqual({ input: 0, output: 12 });
+    // 全零 = 无真值（中止早退 / 脚本零报形）
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })])).usage).toBeUndefined();
+    // input 位坏形（非数）= 无真值；非有限数不入笔
+    expect(lastUsageFactOf(logOf([ev({ input: 'x', cacheRead: 9 })])).usage).toBeUndefined();
+    expect(lastUsageFactOf(logOf([ev({ input: Number.NaN, cacheRead: 9 })])).usage).toBeUndefined();
+  });
+
   it('lastUsageFactOf cache 两桶同笔（RP4 basis 五件数据源）：数型透传、缺桶/坏形不猜', () => {
     const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
     // 数型在场同笔带出（与 input 同事件同一读笔）
     expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 70, cacheWrite: 30 })])).usage).toEqual({
       input: 500,
+      output: 1,
       cacheRead: 70,
       cacheWrite: 30,
     });
     // 缺桶：键缺席非零值（供应商未报/旧档——诚实缺席）
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500, output: 1 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500 })])).usage).toEqual({ input: 500 });
     // 坏形桶（字符串）：不透传不猜
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({
+      input: 500,
+      output: 1,
+    });
   });
 
   it('全链：run 终态 handleRunSettled 收到日志末条 assistant 真计量（faux 实算值正数）', async () => {
     const { rt } = rigRuntime();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
-    const settled: Array<{ usage?: { input: number }; logSessionId: string }> = [];
+    const settled: Array<{ usage?: { input: number; contextWindow?: number }; logSessionId: string }> = [];
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -1227,10 +1251,47 @@ describe('阈值触发 usage 真值笔', () => {
     expect(receipt).toMatchObject({ status: 'completed' });
     expect(settled).toHaveLength(1);
     expect(settled[0]!.logSessionId).toBe(session.sessionId);
-    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状；无
-    // contextWindow——fallback 分母归服务侧，与估算档同分母）
+    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状）
     expect(typeof settled[0]!.usage?.input).toBe('number');
     expect(settled[0]!.usage!.input).toBeGreaterThan(0);
+    // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型的
+    // 目录窗口（faux 模型缺省 128K）——修前不携带、服务侧分母恒取回退值 200K
+    expect(settled[0]!.usage?.contextWindow).toBe(128_000);
+    await rt.shutdown();
+  });
+
+  it('供笔携窗随模型目录取：会话模型的目录声明窗口（m2 声明 64K）——与驱动取值器同语义', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number; contextWindow?: number }; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '真计量');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.usage?.contextWindow).toBe(64_000); // 修前红锚：undefined
+    // per-session 显式覆盖优先：子会话覆盖到 m1（128K）——取窗与驱动模型取值器同语义
+    const child = stack.manager.create({ workspaceRoot: rigWorkspace(), origin: 'delegation', model: 'faux-stack/m1' });
+    faux.setResponses([() => messageOf('stop')]);
+    await stack.submitText(child.sessionId, '覆盖会话真计量');
+    expect(settled.find((entry) => entry.logSessionId === child.sessionId)?.usage?.contextWindow).toBe(128_000);
     await rt.shutdown();
   });
 });

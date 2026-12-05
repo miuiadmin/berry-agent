@@ -11,6 +11,7 @@
 
 import type { AgentMessage } from '../contracts/index.js';
 import type { AssistantMessage, LlmContext, LlmTool, Message } from '../contracts/index.js';
+import { inWindowTokensOf } from '../contracts/index.js';
 import type { AgentContext, AgentLoopConfig, EmitFn } from './types.js';
 import type { AgentEvent } from './events.js';
 
@@ -115,12 +116,9 @@ export async function streamAssistantResponse(
  * 为其余桶之和，非 NaN 缺席）；会话累计槽（agent_end usage）口径分立不动。
  */
 export function contextUsageEventOf(assistant: AssistantMessage, config: AgentLoopConfig): AgentEvent {
-  // 在窗账四桶全和（逐桶 ?? 0 防坏形——见上注）
-  const usedTokens =
-    (assistant.usage.input ?? 0) +
-    (assistant.usage.output ?? 0) +
-    (assistant.usage.cacheRead ?? 0) +
-    (assistant.usage.cacheWrite ?? 0);
+  // 在窗账四桶全和——契约面单源纯函数（与自动压缩判阈供笔位共调：用户看到多少
+  // 就是判阈看到多少；逐桶缺桶按 0 计防坏形——见上注）
+  const usedTokens = inWindowTokensOf(assistant.usage);
   const maxTokens = config.contextWindowOf?.(config.model);
   return {
     type: 'context_usage',

@@ -1146,9 +1146,9 @@ describe('obs-b 压缩判据观测（compaction/skip 五门）', () => {
     expect(skips[0]!.data).toMatchObject({
       gate: 'pending',
       basis: 'usage',
-      estTokens: 100_000,
+      estTokens: 107_000, // 在窗四桶全和 = input 100K + cacheRead 7K（05 §2.1 阈值段 2026-12-05 批注【批 A·①】）
       effectiveWindow: 200_000,
-      cacheRead: 7_000, // fire 判据快照随真值笔透传（与 start 同律）
+      cacheRead: 7_000, // fire 判据快照随真值笔透传（与 start 同律——全和中的缓存占比）
     });
     expect(log.eventsOfType('compaction/end')).toHaveLength(1); // 首触发真收场
   });

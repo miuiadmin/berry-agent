@@ -22,6 +22,7 @@
  * 三振熔断（pluginId 合并计数、任一路成功复位）皆本件执法。手动路（05 §2.2）
  * 恒宿主缺省算法——两 seam 射程维持「只作用阈值路」不扩。
  */
+import { inWindowTokensOf } from '../contracts/index.js';
 import type { ProjectedMessage, SessionLog } from '../session/index.js';
 import type {
   BeforeCompactResult,
@@ -267,6 +268,15 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       states.set(sessionId, state);
     }
     return state;
+  }
+
+  /**
+   * 判阈真值比较量（05 §2.1 阈值段批注【批 A·①】）：在窗四桶全和——契约面单源
+   * 纯函数（呈现构造位共调）；供笔缺席 = null（兜底路）。供笔四桶为可选位，
+   * 缺桶按 0 计（只在求和侧——basis 的 cache 两件维持缺桶不落键）。
+   */
+  function usageTokensOf(usage: RunUsageFact | undefined): number | null {
+    return usage === undefined ? null : inWindowTokensOf(usage);
   }
 
   /**
@@ -665,17 +675,21 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     // —— obs-b 判序定形（05 §2.1）：阈值评估先行（纯函数零副作用）——
     //    below 不落任何账（判据素材可后算，不为 below 防 durable 膨胀落
     //    skip）；fire 而被门挡才落 compaction/skip（五门词 05 §1.1）。
-    // 判阈双源：真 token 主判（usage.input）、投影字符兜底（chars/4）
+    // 判阈双源：真 token 主判、投影字符兜底（chars/4）。真值比较量 = 在窗四桶
+    // 全和（05 §2.1 阈值段 2026-12-05 批注【批 A·①】——修前只比 input 单桶：
+    // pi-ai 归一化后 input 不含缓存两桶，缓存命中高时判阈看到的数远小于底栏读数）
     const cfg = getConfig();
     const verdict = evaluateThreshold({
-      usageInput: input.usage?.input ?? null,
+      usageTokens: usageTokensOf(input.usage),
       contextWindow: input.usage?.contextWindow,
       projectedChars: input.log.projectedChars(),
       config: cfg,
     });
     if (verdict === null || !verdict.fire) return;
     // basis 五件（RP4 扩值）：fire 判据快照——触发时刻判据素材（与 start
-    // 同律；cache 两桶从主 loop 真值笔同笔透传，estimate 兜底路恒缺省不落）
+    // 同律；estTokens = 在窗四桶全和〔usage 路〕或分道估算值〔estimate 路〕，
+    // effectiveWindow = 目录窗口或回退窗口；cache 两桶从主 loop 真值笔同笔
+    // 透传——全和中的缓存占比，estimate 兜底路恒缺省不落）
     const basis: ThresholdBasis = {
       basis: verdict.basis,
       estTokens: verdict.estTokens,
@@ -716,7 +730,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         // 被他路压缩改写 / 配置槽翻值）；原 usage 笔不重放——真 token 计量
         // 是请求事实非投影派生，token-basis 复评不受投影影响
         const freshVerdict = evaluateThreshold({
-          usageInput: input.usage?.input ?? null,
+          usageTokens: usageTokensOf(input.usage),
           contextWindow: input.usage?.contextWindow,
           projectedChars: input.log.projectedChars(),
           config: getConfig(),

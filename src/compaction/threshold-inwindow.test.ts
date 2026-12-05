@@ -1,0 +1,166 @@
+/**
+ * compaction 判阈口径回归锁（05 §2.1「阈值」段与「真值供笔定形注」2026-12-05 批注
+ * 【批 A·①】–【批 A·④】；用户真机报「上下文满了没有触发自动压缩」——研究工作流
+ * 坐实的判据面病灶）。
+ *
+ * 修前缺陷（dev `ca713a4`）：
+ *  - 判阈只比 `usage.input` 单桶——pi-ai 归一化后 input 不含缓存两桶，缓存命中越高
+ *    判阈看到的数越小、100% 命中时 input = 0；底栏却按四桶全和显示——「底栏满格
+ *    仍不触发」即此缝；
+ *  - 供笔从不携带 contextWindow——分母恒取回退值 200K，与底栏读数（目录窗口）脱钩。
+ *
+ * 修后不变式（本件逐条锁）：判阈 / 呈现 / 估算三面同分子同分母——比较量 = 在窗
+ * 四桶全和（契约面 `inWindowTokensOf` 单源），窗口 = 会话当前模型的目录窗口；
+ * 判据式 `在窗全和 / 生效窗口 ≥ thresholdRatio`（原始窗口比）。
+ *
+ * 纪律：SessionLog 全真；摘要通道是注入面（可编程假件）；夹具日志取真实驱动形
+ * （user/message 先落、后起 turn）。
+ */
+import { describe, expect, it } from 'vitest';
+import { inWindowTokensOf } from '../contracts/index.js';
+import { SessionLog } from '../session/index.js';
+import { evaluateThreshold } from './policy.js';
+import { createCompactionService, type CompactionServiceOptions } from './service.js';
+import { DEFAULT_COMPACTION_CONFIG, type CompactionConfig, type SummaryChannel } from './types.js';
+
+/* ---------------- 测试构造件 ---------------- */
+
+const makeLog = (sessionId = 's-threshold'): SessionLog => new SessionLog({ sessionId });
+
+/** 六轮纯问答日志（tailKeep 6 常规夹具——投影 12 条） */
+function sixTurnLog(sessionId = 's-1'): SessionLog {
+  const log = makeLog(sessionId);
+  for (let i = 1; i <= 6; i++) {
+    log.append('user/message', { content: `任务指令 ${i}`, source: 'user' });
+    log.append('turn/start', {});
+    log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }], stopReason: 'stop' });
+    log.append('turn/end', { reason: 'completed' });
+  }
+  return log;
+}
+
+function makeRig(config?: Partial<CompactionServiceOptions['config']>) {
+  const calls: { prompt: string }[] = [];
+  const channel: SummaryChannel = {
+    complete: async (request) => {
+      calls.push({ prompt: request.prompt });
+      return { text: `摘要#${calls.length}` };
+    },
+  };
+  const warns: string[] = [];
+  const service = createCompactionService({
+    channel,
+    now: () => 1_000,
+    warn: (message) => warns.push(message),
+    config: { cooldownMs: 0, ...config }, // 缺省冷却 0——结算即触发
+  });
+  return { service, calls, warns };
+}
+
+const CFG: CompactionConfig = { ...DEFAULT_COMPACTION_CONFIG, thresholdRatio: 0.5, fallbackWindowTokens: 200_000 };
+const tailTypes = (log: SessionLog, count: number): string[] =>
+  log
+    .events()
+    .slice(-count)
+    .map((event) => event.type);
+
+/* ---------------- 判据面（纯函数） ---------------- */
+
+describe('evaluateThreshold 比较量 = 在窗四桶全和（05 §2.1 阈值段批注【批 A·①】）', () => {
+  it('缓存命中形：prompt 100K 中 95K 走缓存（归一化后 input 5K）——四桶全和 100K / 窗 200K 达阈触发', () => {
+    // 策略层锁直接喂四桶（pi-ai 归一化归 usage-parity 对拍锁）
+    const usage = { input: 5_000, output: 0, cacheRead: 95_000, cacheWrite: 0 };
+    const verdict = evaluateThreshold({
+      usageTokens: inWindowTokensOf(usage),
+      contextWindow: 200_000,
+      projectedChars: 1,
+      config: CFG,
+    });
+    expect(verdict).toMatchObject({ basis: 'usage', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
+    // 对照：只看 input 单桶（修前比较量）——2.5% 不触发
+    expect(inWindowTokensOf({ input: usage.input })).toBe(5_000);
+  });
+
+  it('inWindowTokensOf 契约面单源：四桶求和、缺桶 / 非数 / 非有限数按 0 计、空入参为 0', () => {
+    expect(inWindowTokensOf({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 })).toBe(10);
+    expect(inWindowTokensOf({ input: 7 })).toBe(7);
+    expect(inWindowTokensOf({ cacheRead: 9, cacheWrite: 1 })).toBe(10);
+    expect(inWindowTokensOf({ input: 'x', output: 3 } as never)).toBe(3);
+    expect(inWindowTokensOf({ input: Number.POSITIVE_INFINITY, output: 3 } as never)).toBe(3);
+    expect(inWindowTokensOf({})).toBe(0);
+    expect(inWindowTokensOf(undefined)).toBe(0);
+    expect(inWindowTokensOf(null)).toBe(0);
+  });
+
+  it('判据式维持原始窗口比：同一读数下触发点早于呈现剩余率（12K 基线）的同一数字', () => {
+    // 窗 128K、比例 0.5：在窗全和 64K 即触发——此时底栏「剩」= (116K − 52K) / 116K ≈ 55%
+    const at = (tokens: number) =>
+      evaluateThreshold({ usageTokens: tokens, contextWindow: 128_000, projectedChars: 1, config: CFG })!.fire;
+    expect(at(63_999)).toBe(false);
+    expect(at(64_000)).toBe(true);
+    // 分母 = 携带的窗口（非回退值）：窗 128K 下 70K 触发、窗 200K 下 70K 不触发
+    expect(
+      evaluateThreshold({ usageTokens: 70_000, contextWindow: 128_000, projectedChars: 1, config: CFG })!.fire,
+    ).toBe(true);
+    expect(
+      evaluateThreshold({ usageTokens: 70_000, contextWindow: 200_000, projectedChars: 1, config: CFG })!.fire,
+    ).toBe(false);
+    // 无真值 → 估算兜底路不变（chars/4）
+    expect(
+      evaluateThreshold({ usageTokens: null, contextWindow: 200_000, projectedChars: 400_000, config: CFG }),
+    ).toMatchObject({ basis: 'estimate', estTokens: 100_000, fire: true });
+  });
+});
+
+/* ---------------- 服务面（入队判定与锁内复评同式） ---------------- */
+
+describe('handleRunSettled 判阈供笔（05 §2.1「真值供笔定形注」批注【批 A·④】【批 A·⑤】）', () => {
+  it('缓存命中形触发：usage.input 5K + cacheRead 95K → 压缩落账、basis.estTokens = 在窗全和（修前红：只比 input——2.5% 不触发）', async () => {
+    const rig = makeRig();
+    const log = sixTurnLog();
+    const before = log.events().length;
+    rig.service.handleRunSettled({
+      log,
+      usage: { input: 5_000, output: 0, cacheRead: 95_000, contextWindow: 200_000 },
+    });
+    await rig.service.drain();
+    expect(log.events().length).toBeGreaterThan(before); // 断言面非空洞：有落账
+    expect(tailTypes(log, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    // basis：estTokens = 四桶全和；effectiveWindow = 供笔携带的窗口；cache 两件 = 全和中的缓存占比
+    expect(log.events()[before]!.data).toMatchObject({
+      reason: 'threshold',
+      basis: 'usage',
+      estTokens: 100_000,
+      effectiveWindow: 200_000,
+      cacheRead: 95_000,
+    });
+    expect(log.events()[before]!.data).not.toHaveProperty('cacheWrite'); // 缺桶不落键（求和侧按 0 计）
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it('100% 缓存命中形触发：input 0 + cacheRead 130K → 压缩落账（修前红：input 0 判 below）', async () => {
+    const rig = makeRig();
+    const log = sixTurnLog();
+    rig.service.handleRunSettled({ log, usage: { input: 0, output: 0, cacheRead: 130_000, contextWindow: 200_000 } });
+    await rig.service.drain();
+    expect(tailTypes(log, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(log.events().at(-4)!.data).toMatchObject({ basis: 'usage', estTokens: 130_000 });
+  });
+
+  it('分母 = 供笔携带的目录窗口：input 70K / 窗 128K 触发（修前红：分母恒取回退 200K——35% 不触发）', async () => {
+    const rig = makeRig();
+    const log = sixTurnLog();
+    rig.service.handleRunSettled({ log, usage: { input: 70_000, contextWindow: 128_000 } });
+    await rig.service.drain();
+    expect(tailTypes(log, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(log.events().at(-4)!.data).toMatchObject({ estTokens: 70_000, effectiveWindow: 128_000 });
+  });
+
+  it('未携窗时回落 fallbackWindowTokens（配置槽活值）——既有收口式不变', async () => {
+    const rig = makeRig({ fallbackWindowTokens: 150_000 });
+    const log = sixTurnLog();
+    rig.service.handleRunSettled({ log, usage: { input: 80_000 } });
+    await rig.service.drain();
+    expect(log.events().at(-4)!.data).toMatchObject({ estTokens: 80_000, effectiveWindow: 150_000 });
+  });
+});

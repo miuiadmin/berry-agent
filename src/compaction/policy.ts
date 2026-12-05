@@ -16,13 +16,20 @@ export const SUMMARY_PREFIX = '[COMPACTION-SUMMARY]';
 /* ---------------- 阈值判定（05 §2.1「阈值」段单源） ---------------- */
 
 /**
- * 阈值判定：真 token 计量主判（provider 报的 input 真值），投影字符数仅作
- * 无真值时的保守兜底（字符/4 估算——换算不稳定，真值可用时不猜）。
+ * 阈值判定：真 token 计量主判，投影字符数仅作无真值时的保守兜底（字符/4 估算——
+ * 换算不稳定，真值可用时不猜）。
  * 返回 fire（是否触发）+ basis 三件（阈值路落 compaction/start 的判据快照）。
+ *
+ * 真值比较量 = **在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注【批 A·①】——
+ * 调用方以契约面 `inWindowTokensOf` 求和后传入；修前只比 `input` 单桶：pi-ai
+ * 归一化后 input 不含缓存两桶，缓存命中越高判阈看到的数越小、100% 命中时
+ * input = 0——「底栏满格仍不触发」即此缝）。判据式 `在窗全和 / 生效窗口 ≥
+ * thresholdRatio`——原始窗口比，与呈现的百分比换算（12K 基线剩余率）分账：
+ * 同已用值、同窗口值，百分比不进判阈（主控裁定注读法甲）。
  */
 export function evaluateThreshold(input: {
-  /** 主 loop 真 token 笔（null = 无真值——兜底路） */
-  usageInput: number | null;
+  /** 主 loop 真 token 笔——在窗四桶全和（null = 无真值——兜底路） */
+  usageTokens: number | null;
   /** 模型上下文窗口真值（缺省 fallbackWindowTokens） */
   contextWindow?: number;
   /** 投影字符量（log.projectedChars()——兜底路换算源） */
@@ -30,13 +37,13 @@ export function evaluateThreshold(input: {
   config: CompactionConfig;
 }): (ThresholdBasis & { fire: boolean }) | null {
   // 无真值且投影为零（空会话）——无从判阈，null = 不触发也无判据可记
-  if (input.usageInput === null && input.projectedChars === 0) return null;
+  if (input.usageTokens === null && input.projectedChars === 0) return null;
   const effectiveWindow = input.contextWindow ?? input.config.fallbackWindowTokens;
   if (effectiveWindow <= 0) return null; // 防御：非正窗口无从比较
   // 真值可用时不猜——估算仅兜底（chars/4：粗略 4 字符/token 换算）
-  const estTokens = input.usageInput !== null ? input.usageInput : Math.ceil(input.projectedChars / 4);
+  const estTokens = input.usageTokens !== null ? input.usageTokens : Math.ceil(input.projectedChars / 4);
   return {
-    basis: input.usageInput !== null ? 'usage' : 'estimate',
+    basis: input.usageTokens !== null ? 'usage' : 'estimate',
     estTokens,
     effectiveWindow,
     fire: estTokens / effectiveWindow >= input.config.thresholdRatio,

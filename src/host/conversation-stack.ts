@@ -99,6 +99,7 @@ import type {
   SessionsControlFace,
   TodoSnapshotEntry,
 } from '../conversation/index.js';
+import { inWindowTokensOf } from '../contracts/index.js';
 import type { UserMessage } from '../contracts/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import type { AuthRefreshSeam } from '../conversation/types.js';
@@ -1672,6 +1673,40 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // in-process 子代理工厂消费位：系统提示覆盖、派生面白名单整形、审批升父面；
   // extraTools = 会话维追加工具面（成熟度缺口 #5——issue 起会腿消费位：件注册
   // 的只读工具面经 open 域管道注册位并入，真三段管道零旁路）
+  /**
+   * 栈级模型目录点查闭包（04 §2 E-4 批——07 §4.1 注⑪⑥b；05 §2.1「真值供笔定形注」
+   * 2026-12-05 批注【批 A·④】）：返回模型的上下文窗口 token 数——上下文槽呈现
+   * 供数位（context_usage.maxTokens）与自动压缩判阈供笔位（分母）**共用**，
+   * 「判阈 / 呈现 / 估算三面同分子同分母——用户看到多少就是判阈看到多少」的
+   * 装配落点（修前判阈供笔从不携窗、分母恒取回退值 200K，与底栏读数脱钩）。
+   *
+   * 解析序 = 目录声明值（getModel 面 contextWindow 字段——registerProvider 增补
+   * 即刻可见）> 配置槽 fallbackWindowTokens 活值（getConfig() 现取——运行时
+   * ctx.compaction.setConfig 调值即刻可见，晚绑定安全）> 静态回退常量。槽读
+   * 异常 / 字段坏形降级静态常量（fail-open——呈现档不因配置坏形炸）。
+   */
+  const contextWindowOfModel = (model: string): number => {
+    const fromDirectory = llm.getModel(model)?.contextWindow;
+    if (fromDirectory !== undefined) return fromDirectory;
+    // 兜底腿活槽取（分母单源不二设）；缺省/坏形降 DEFAULT 静态常量
+    try {
+      const tuned = compactionSlots.getConfig().fallbackWindowTokens;
+      if (typeof tuned === 'number' && Number.isFinite(tuned) && tuned > 0) return tuned;
+    } catch {
+      // 槽读抛（席位容器坏形）——降级常量（呈现面 fail-open）
+    }
+    return DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens;
+  };
+
+  /**
+   * 驱动在场形的会话生效模型：per-session 显式覆盖 ?? 会话模型 fold 现值 ?? 栈
+   * 基线——与驱动装配的模型取值器同语义（三级优先序单源 resolveSessionModelOr
+   * Baseline）。判阈供笔取窗按它取（05 §2.1「真值供笔定形注」批注——会话当前
+   * 模型，与驱动每 run 起跑的取值同式）。
+   */
+  const driverModelOf = (sessionId: string, log: SessionLog): string =>
+    sessionModelOverrides.get(sessionId) ?? resolveSessionModelOrBaseline(log);
+
   const createDriver: DriverFactory = ({
     session,
     model: sessionModel,
@@ -1920,27 +1955,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       scope,
       dispatch,
       streamFn,
-      // E-4 context_usage 供源（04 §2 E-4 批——07 §4.1 注⑪⑥b）：llm 目录
-      // 点查闭包（getModel 面 contextWindow 字段——registerProvider 增补即刻
-      // 可见）；目录缺席兜底走 compactionSlots 活槽（getConfig().fallback
-      // WindowTokens——运行时 ctx.compaction.setConfig 调值即刻可见，晚绑定
-      // 安全每次调用现取；07 §4.1 注⑪⑥(b) 拍板「缺席兜底 200k」+估算档与
-      // 呈现档同分母——估算档（compaction 裁断）经同一活槽解析，调槽后两档
-      // 随调值同走）。槽读异常/字段坏形降级静态常量（fail-open——呈现档不因
-      // 配置坏形炸）。agent/conversation 零 llm import 经此闭包（getApiKey
-      // 注入律同族）。
-      contextWindowOf: (model: string) => {
-        const fromDirectory = llm.getModel(model)?.contextWindow;
-        if (fromDirectory !== undefined) return fromDirectory;
-        // 兜底腿活槽取（分母单源不二设）；缺省/坏形降 DEFAULT 静态常量
-        try {
-          const tuned = compactionSlots.getConfig().fallbackWindowTokens;
-          if (typeof tuned === 'number' && Number.isFinite(tuned) && tuned > 0) return tuned;
-        } catch {
-          // 槽读抛（席位容器坏形）——降级常量（呈现面 fail-open）
-        }
-        return DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens;
-      },
+      // E-4 context_usage 供源（04 §2 E-4 批——07 §4.1 注⑪⑥b）：栈级目录点查
+      // 闭包 contextWindowOfModel（见其定义注——呈现供数位与判阈供笔位共用）。
+      // agent/conversation 零 llm import 经此闭包（getApiKey 注入律同族）。
+      contextWindowOf: contextWindowOfModel,
       convertToLlm: (message: AgentMessage) => {
         const converted = isStandardMessage(message)
           ? message
@@ -2180,7 +2198,20 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     //（shutdown dispose / 单会话 retire），持有保证计量写笔仍落同一日志
     // 对象（单追加者律——seq 双计数器撞车防线）
     meteringLogHold.set(event.sessionId, driver.session);
-    compaction.handleRunSettled({ log: driver.session, ...lastUsageFactOf(driver.session) });
+    // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型
+    // 的目录窗口（经栈级闭包与呈现供数位共用）——修前从不携带、分母恒取回退值
+    const fact = lastUsageFactOf(driver.session);
+    compaction.handleRunSettled({
+      log: driver.session,
+      ...(fact.usage !== undefined
+        ? {
+            usage: {
+              ...fact.usage,
+              contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
+            },
+          }
+        : {}),
+    });
   });
 
   /** 投影拉取：驱动活体优先（内存最新鲜），未开回库装载（双事实源纪律同律） */
@@ -2607,16 +2638,21 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
  * 末次真计量笔（05 §2.1 判阈双源「真 token 主判」的供笔侧）：取日志**末条**
  * assistant/message 事件的计量快照（provider 报数随落账原样在场——05 §1.1）。
  *
- * 取值律：
- * - 只看末条不回溯——上一轮的 input 是上一形态的真值、不是本轮的，回溯即拿
+ * 取值律（2026-12-05「真值供笔定形注」批注【批 A·④】【批 A·⑤】翻档）：
+ * - 只看末条不回溯——上一轮的读数是上一形态的真值、不是本轮的，回溯即拿
  *   旧值冒充新真值（真值可用时不猜，真值缺席就明说缺席）；
- * - 零值/坏形（中止早退、脚本零报形）= 无真值：返回不携带，调用方回落投影
- *   字符估算（chars/4——estimate 兜底档语义在此保底而非在服务侧猜测）；
- * - contextWindow 不供（栈面只有模型 id 无目录查询）——分母归服务侧
- *   fallbackWindowTokens 缺省，与估算档同分母。
+ * - 带出**四桶**（input / output / cacheRead / cacheWrite——同一事件同一读笔），
+ *   判阈比较量 = 在窗四桶全和（服务侧以契约面 `inWindowTokensOf` 求和）；
+ * - 可信计量判据 = **在窗全和大于 0**（修前 `input > 0`：100% 缓存命中时
+ *   input = 0 而 cacheRead 满窗，整条真值连缓存桶一并丢弃、回落字符估算——
+ *   对中文低估约 2.3 倍而判 below 的静默形）；
+ * - 缺桶 / 非数不猜（不带键——求和侧按 0 计；basis 的 cache 两件维持缺桶不落键）；
+ * - 全零 / 坏形 / 缺席（中止早退、脚本零报形）= 无真值：返回不携带，调用方回落
+ *   投影字符估算（chars/4——estimate 兜底档语义在此保底而非在服务侧猜测）；
+ * - contextWindow 由调用方经栈级目录点查闭包携带（本函数只读日志、不查目录）。
  */
 export function lastUsageFactOf(log: SessionLog): {
-  usage?: { input: number; cacheRead?: number; cacheWrite?: number };
+  usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number };
 } {
   const events = log.events();
   for (let i = events.length - 1; i >= 0; i--) {
@@ -2624,24 +2660,25 @@ export function lastUsageFactOf(log: SessionLog): {
     if (event.type !== 'assistant/message') continue;
     const data = event.data as { usage?: unknown } | null;
     const usage = typeof data === 'object' && data !== null ? data.usage : undefined;
-    if (
-      typeof usage === 'object' &&
-      usage !== null &&
-      typeof (usage as { input?: unknown }).input === 'number' &&
-      (usage as { input: number }).input > 0
-    ) {
-      // cache 两桶同笔带出（cache 经济批 RP4——basis 五件的数据源）：与 input
-      // 同一事件同一读笔，缺桶/非数不猜（透传面收敛 number 判）
-      const record = usage as { input: number; cacheRead?: unknown; cacheWrite?: unknown };
-      return {
-        usage: {
-          input: record.input,
-          ...(typeof record.cacheRead === 'number' ? { cacheRead: record.cacheRead } : {}),
-          ...(typeof record.cacheWrite === 'number' ? { cacheWrite: record.cacheWrite } : {}),
-        },
-      };
-    }
-    return {}; // 末条已见而无可信计量——无真值不猜（不回溯）
+    const record = typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : undefined;
+    if (record === undefined) return {}; // 末条 usage 缺席（坏形）——无真值不猜
+    const bucket = (key: string): number | undefined => {
+      const value = record[key];
+      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    };
+    const input = bucket('input');
+    const output = bucket('output');
+    const cacheRead = bucket('cacheRead');
+    const cacheWrite = bucket('cacheWrite');
+    if (input === undefined || inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return {};
+    return {
+      usage: {
+        input,
+        ...(output !== undefined ? { output } : {}),
+        ...(cacheRead !== undefined ? { cacheRead } : {}),
+        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+      },
+    }; // 末条已见而无可信计量——无真值不猜（不回溯）
   }
   return {}; // 无 assistant 事件（空 run/纯消费防御路径）
 }

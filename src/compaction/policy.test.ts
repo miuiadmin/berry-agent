@@ -46,23 +46,23 @@ const CFG = DEFAULT_COMPACTION_CONFIG;
 
 describe('evaluateThreshold', () => {
   it('真值主判：usage input 达窗口 50% 触发、basis=usage、真窗口生效', () => {
-    const fire = evaluateThreshold({ usageInput: 100_000, contextWindow: 200_000, projectedChars: 1, config: CFG });
+    const fire = evaluateThreshold({ usageTokens: 100_000, contextWindow: 200_000, projectedChars: 1, config: CFG });
     expect(fire).toMatchObject({ basis: 'usage', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
-    const notYet = evaluateThreshold({ usageInput: 99_999, contextWindow: 200_000, projectedChars: 1, config: CFG });
+    const notYet = evaluateThreshold({ usageTokens: 99_999, contextWindow: 200_000, projectedChars: 1, config: CFG });
     expect(notYet?.fire).toBe(false);
   });
 
   it('无真值走估算兜底：chars/4 换算 vs fallbackWindowTokens，basis=estimate', () => {
     // 400_000 字符 / 4 = 100_000 token ≥ 50% × 200_000 → 触发
-    const fire = evaluateThreshold({ usageInput: null, projectedChars: 400_000, config: CFG });
+    const fire = evaluateThreshold({ usageTokens: null, projectedChars: 400_000, config: CFG });
     expect(fire).toMatchObject({ basis: 'estimate', estTokens: 100_000, effectiveWindow: 200_000, fire: true });
-    const notYet = evaluateThreshold({ usageInput: null, projectedChars: 399_996, config: CFG }); // ceil→99_999 < 100_000
+    const notYet = evaluateThreshold({ usageTokens: null, projectedChars: 399_996, config: CFG }); // ceil→99_999 < 100_000
     expect(notYet?.fire).toBe(false);
   });
 
   it('真值可用时不猜：投影字符再大也不改判（换算不稳定，真值优先）', () => {
     const verdict = evaluateThreshold({
-      usageInput: 10,
+      usageTokens: 10,
       contextWindow: 200_000,
       projectedChars: 9_999_999,
       config: CFG,
@@ -71,7 +71,7 @@ describe('evaluateThreshold', () => {
   });
 
   it('空会话（无真值且投影为零）→ null：无从判阈', () => {
-    expect(evaluateThreshold({ usageInput: null, projectedChars: 0, config: CFG })).toBeNull();
+    expect(evaluateThreshold({ usageTokens: null, projectedChars: 0, config: CFG })).toBeNull();
   });
 });
 

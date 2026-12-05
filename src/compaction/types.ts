@@ -202,11 +202,22 @@ export interface ManualQueuedSettledEvent {
   readonly occludedChars?: number;
 }
 
-/** run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔） */
+/**
+ * run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔）。判阈比较量
+ * 不是 `input` 单桶而是**在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注
+ * 【批 A·①】）：pi-ai 归一化后 `input` 不含缓存两桶，长会话缓存命中时只看
+ * input 会系统性低估——服务侧以契约面 `inWindowTokensOf` 求和，缺桶按 0 计。
+ */
 export interface RunUsageFact {
-  /** 本轮请求的 input token 真值（provider 报数） */
+  /** 本轮请求的 input token 真值（provider 报数——归一化后不含缓存两桶） */
   readonly input: number;
-  /** 模型上下文窗口（缺省用 fallbackWindowTokens） */
+  /** 同笔 output 桶（缺省按 0 计——计量事件未带该桶） */
+  readonly output?: number;
+  /**
+   * 模型上下文窗口——供笔侧经目录点查携带（会话当前模型的目录窗口；05 篇 §2.1
+   * 「真值供笔定形注」批注【批 A·④】）。缺省 = 供笔未携带，服务侧回落
+   * fallbackWindowTokens。
+   */
   readonly contextWindow?: number;
   /**
    * 同笔 cacheRead 桶（RP4——basis 五件的数据源；与 input 同一事件同一读笔，
