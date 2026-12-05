@@ -370,20 +370,59 @@ function plainTextOf(content: unknown): string | null {
 /* ---------------- 素材侧降级（05 §2.1 行为纪律三条之③） ---------------- */
 
 /**
- * 素材降级档位（05 §2.1「摘要参数」行尾 2026-12-05 批注【批 D·④】——降级序三级）。
- * 返回值 = **达到预算的那一档**（三级皆施仍超 = exhausted）；序律累进——后档恒
+ * 素材降级档位（05 §2.1「摘要参数」行尾 2026-12-05 批注【批 D·④】降级序三级 +
+ * 同行批注【批 D·④b】溢出兜底路终级④）。
+ * 返回值 = **达到预算的那一档**（皆施仍超 = exhausted）；序律累进——后档恒
  * 含前档的处置（texts-capped 的素材必然已过工具结果截断）：
  *  - full：预算内零降级；
  *  - results-capped：① 工具结果逐条截断保头（string 形 output 超单条帽）；
  *  - texts-capped：② 长文本消息截断保头（user / assistant 非工具结果消息——
  *    string 形同截、块数组形逐 text / thinking 块截断，toolCall 块不动）；
  *  - old-collapsed：③ 旧消息折叠（从最老 toolResult 起整体折叠占位——先旧后新）；
- *  - exhausted：三级耗尽仍超预算——照发（降级素材仍优于拒绝压缩）。
- * 「先削弱细节再删除内容」= ①② 是削弱（保头）、③ 是删除；「先旧后新」辖 ③ 的
- * 折叠序。降级档位走 warn 可观测面（service `[COMPACTION_MATERIAL_DEGRADED]`
- * 的 stage 字段取本档位词）。
+ *  - results-stripped：④(i) 残余剥离——对已折叠（级③之后）的全部 toolResult 剥
+ *    `arguments`（入参副本）与 `meta`（审计位）两字段、其余字段原样（全量步；
+ *    剥后入预算即停、不进 (ii)）——**只属溢出兜底路**；
+ *  - old-texts-collapsed：④(ii) 旧的非工具结果消息逐条折叠占位（自最旧起、
+ *    入预算即停）——**只属溢出兜底路**；
+ *  - exhausted：耗尽仍超预算——照发（阈值路 / 手动路照发三级处置后的素材、
+ *    溢出路照发四级处置后的素材；溢出路是否施过级④由 warn 的 reason= 可辨、
+ *    不增词）。
+ * 「先削弱细节再删除内容」= ①② 是削弱（保头）、③④ 是删除（保头截断恒先于
+ * 整条折叠；工具结果恒先于非工具结果消息折叠）；「先旧后新」辖 ③ 与 ④(ii) 的
+ * 折叠序。级①②③ 三路同享（阈值 / 溢出 / 手动——手动路复用同一漏斗）、级④只属
+ * 溢出路（「溢出兜底路同享」律的边界定读：阈值路 / 手动路的素材本在窗内，三级
+ * 耗尽 = exhausted 照发优于再折叠）。降级档位走 warn 可观测面（service
+ * `[COMPACTION_MATERIAL_DEGRADED]` 的 stage 字段取本档位词）。
  */
-export type MaterialStage = 'full' | 'results-capped' | 'texts-capped' | 'old-collapsed' | 'exhausted';
+export type MaterialStage =
+  | 'full'
+  | 'results-capped'
+  | 'texts-capped'
+  | 'old-collapsed'
+  | 'results-stripped'
+  | 'old-texts-collapsed'
+  | 'exhausted';
+
+/**
+ * 压缩触发路值域（= `compaction/start{reason}` 落账值域：阈值 / 溢出 / 手动三路）。
+ * 本件只消费「是否溢出兜底路」一判——素材降级终级④只属溢出路（批 D·④b）。
+ */
+export type CompactionReason = 'threshold' | 'overflow' | 'manual';
+
+/**
+ * 级④(ii) 折叠占位消息（批 D·④b——旧的非工具结果消息整条替换后的形）：键集恰
+ * `{ type, seq, content }`——user 的 content 为占位字符串、assistant 的 content 为
+ * 单 `text` 块；`toolCalls` / `usage` / `stopReason` / `errorMessage` / `source`
+ * 一并不进素材（否则 `toolCall` 入参大头形不被覆盖）。assistant 形不带
+ * `toolCalls`（投影消息形的必填位）——故不入 ProjectedMessage 联合、与投影消息
+ * 并列为素材消息形。
+ */
+export type CollapsedTextMessage =
+  | { readonly type: 'user'; readonly seq: number; readonly content: string }
+  | { readonly type: 'assistant'; readonly seq: number; readonly content: readonly ContentBlock[] };
+
+/** 摘素材消息形（prepareTranscript 产物元素 = 投影消息 ∪ 级④(ii) 折叠占位消息） */
+export type MaterialMessage = ProjectedMessage | CollapsedTextMessage;
 
 /** Level 1 单条工具结果截断帽（保头字符数——超帽条截断保头 + 尾标记说明） */
 const RESULT_CAP_CHARS = 4_000;
@@ -409,8 +448,17 @@ const TEXT_CAP_CHARS = RESULT_CAP_CHARS;
  * 逐消息计数的聚合是各道求和后再折算一次（ceil 只施一次——与整段素材一次
  * 序列化的折算同值；数组包装的括号 / 逗号 / 换行不计，量级 ≤ 条数 × 3 字符）。
  */
-function materialCountsOf(m: ProjectedMessage): ProjectedCharCounts {
-  return splitCharCounts(JSON.stringify(m, null, 2));
+function materialCountsOf(m: MaterialMessage): ProjectedCharCounts {
+  return splitCharCounts(materialJsonOf(m));
+}
+
+/**
+ * 素材发出形（逐消息 pretty JSON〔null, 2〕——单源：素材尺 materialCountsOf 与
+ * 级④(ii) 占位说明的 N 值取同一串；buildSummaryPrompt 发模型同式）。入参取
+ * MaterialMessage——级④(ii) 折叠占位消息同按此尺计量。
+ */
+function materialJsonOf(m: MaterialMessage): string {
+  return JSON.stringify(m, null, 2);
 }
 
 /** 素材双道计数（可变聚合形——折叠循环增量更新位；ProjectedCharCounts 结构同形） */
@@ -520,14 +568,72 @@ function capTextBlocks(blocks: readonly ContentBlock[]): readonly ContentBlock[]
   return changed ? out : blocks;
 }
 
+/** 投影 toolResult 形（级④(i) 残余剥离的作用对象） */
+type ToolResultMessage = Extract<ProjectedMessage, { type: 'toolResult' }>;
+
+/** 级④(ii) 的作用对象——素材里的 user / assistant 消息（投影形或已折占位形；toolResult 不属本集） */
+type OldTextMessage = Extract<MaterialMessage, { type: 'user' | 'assistant' }>;
+
+/**
+ * Level 4 (i)（批 D·④b——只属溢出兜底路）残余剥离：对已折叠（级③之后）的
+ * toolResult 剥 `arguments`（入参副本——与 assistant `toolCalls[].arguments`
+ * 同一份）与 `meta`（审计位）两字段、其余字段原样（素材按全字段序列化，两字段
+ * 在级③后仍在场——写文件形入参在素材里有两份副本）。两字段本就不在场 = 原引用
+ * 直返（零克隆）；纯函数——不改写入参消息本体。
+ *
+ * 字段集以 `ProjectedMessage` 的 toolResult 形为闭（骨架 = type / seq /
+ * toolCallId / toolName / output〔级③既有占位〕/ isError）——session 公开面新增
+ * 字段时规范须复审（policy.test 持键集闭的编译期锁：漂移即 typecheck 红）。
+ */
+function stripToolResultResidual(m: ToolResultMessage): ProjectedMessage {
+  if (m.arguments === undefined && m.meta === undefined) return m;
+  // 解构剔除两键（下划线名只表「被摘除位」——rest 兄弟在场、不算未用）
+  const { arguments: _arguments, meta: _meta, ...skeleton } = m;
+  return skeleton;
+}
+
+/**
+ * Level 4 (ii)（批 D·④b——只属溢出兜底路）整条折叠：user / assistant 消息替换为
+ * `{ type, seq, content }`——user 的 content 为占位字符串、assistant 的 content 为
+ * 单 `text` 块；`toolCalls` / `usage` / `stopReason` / `errorMessage` / `source`
+ * 一并不进素材。占位说明 `[旧消息折叠占位：<role>，原 N 字符]`：<role> = 该条
+ * `type` 字段值；N = 该条被替换前〔级②处置后〕逐消息 pretty JSON 长度（UTF-16
+ * 单元——与级③「原 N 字符」同读：取级②处置后的形）。
+ */
+function collapseTextMessage(m: OldTextMessage): CollapsedTextMessage {
+  const placeholder = `[旧消息折叠占位：${m.type}，原 ${materialJsonOf(m).length} 字符]`;
+  return m.type === 'user'
+    ? { type: 'user', seq: m.seq, content: placeholder }
+    : { type: 'assistant', seq: m.seq, content: [{ type: 'text', text: placeholder }] };
+}
+
+/**
+ * 「非载体 user」判别（批 D·④b——素材内首条非载体 user 消息不参与级④(ii) 折叠）：
+ * `source:'compaction'` = 前次摘要载体，不计入本判定（照折）。折叠占位形无
+ * source 位——级④(ii) 起始时素材尚无折叠消息，类型并集上按「无 source 即非
+ * 载体」读。
+ */
+function isNonCarrierUser(m: MaterialMessage): boolean {
+  return m.type === 'user' && !('source' in m && m.source === 'compaction');
+}
+
 /**
  * 素材侧降级（宿主缺省算法内政——插件算法素材自治不受此约束）：素材 token
  * 估算值（materialCountsOf 分道折算）超预算先削弱细节再删除内容、先旧后新
- * （降级序律，批 D·④ 起三级）：① results-capped——超帽工具结果逐条截断保头；
- * ② texts-capped——超帽长文本消息（user / assistant 非工具结果）截断保头；
- * ③ old-collapsed——仍超则从最老 toolResult 起整体折叠为占位说明（块数组形
- * 在此兜住）。三级耗尽仍超 = exhausted 照发（降级素材仍优于原文全量——比
- * 拒绝压缩好）。纯函数：不 mutate 入参（克隆替换改写位，未改写消息原引用）。
+ * （降级序律）：① results-capped——超帽工具结果逐条截断保头；② texts-capped——
+ * 超帽长文本消息（user / assistant 非工具结果）截断保头；③ old-collapsed——
+ * 仍超则从最老 toolResult 起整体折叠为占位说明（块数组形在此兜住）；三级
+ * （三路同享）耗尽仍超 → ④（**只属溢出兜底路**——批 D·④b）：(i) results-stripped
+ * 残余剥离（全量步：对已折叠 toolResult 剥 `arguments` / `meta`，剥后入预算
+ * 即停、不进 (ii)）→ 仍超则 (ii) old-texts-collapsed 旧的非工具结果消息自最旧
+ * 起逐条折叠占位（素材内首条非载体 user 消息不参与折叠——`source:'compaction'`
+ * 载体不计入本判定、照折；入预算即停、未折尾部原样保留；零可折叠对象 = 立即
+ * 耗尽）。耗尽仍超 = exhausted 照发（降级素材仍优于拒绝压缩——阈值路 / 手动路
+ * 照发三级处置后的素材、溢出路照发四级处置后的素材）。纯函数：不 mutate 入参
+ * （克隆替换改写位，未改写消息原引用）。
+ *
+ * 调用路的 reason 自 service 穿线（fiveStep → runAlgo → runHost → 本函数）；
+ * 缺席 = 非溢出路同读（级④不触发）。
  *
  * 预算判据 = token 估算制（批 D·④）：`budgetTokens` 与 `getConfig().materialBudgetTokens`
  * 同制——素材双道计数求和后经 estimateTokensOf 折算一次再比较。逐消息计数只
@@ -536,7 +642,8 @@ function capTextBlocks(blocks: readonly ContentBlock[]): readonly ContentBlock[]
 export function prepareTranscript(
   occluded: readonly ProjectedMessage[],
   budgetTokens: number,
-): { messages: ProjectedMessage[]; stage: MaterialStage } {
+  options: { readonly reason?: CompactionReason } = {},
+): { messages: MaterialMessage[]; stage: MaterialStage } {
   const within = (counts: MaterialCounts): boolean => materialTokensOf(counts) <= budgetTokens;
   const baseCounts = occluded.map(materialCountsOf);
   if (within(sumCounts(baseCounts))) return { messages: [...occluded], stage: 'full' };
@@ -561,7 +668,48 @@ export function prepareTranscript(
     running.han += after.han - before.han;
     running.other += after.other - before.other;
   }
-  return { messages: folded, stage: within(running) ? 'old-collapsed' : 'exhausted' };
+  if (within(running)) return { messages: folded, stage: 'old-collapsed' };
+  // 级③耗尽（循环走完仍超预算——「至达标即停」不等于全折：级④的启动条件是级③耗尽）。
+  // 级④只属溢出兜底路：阈值路 / 手动路的素材本在窗内——三级耗尽 = exhausted 照发
+  // 三级处置后的素材（既有形不变：照发优于再折叠）。reason 缺席 = 非溢出路同读。
+  if (options.reason !== 'overflow') return { messages: folded, stage: 'exhausted' };
+  /**
+   * 级④增量账（与级③同形 after − before）：before = 被替换消息的**现行**计数——
+   * 级③改写位的现行计数未回写逐消息账（级③循环既有形不动），故就地计量一次
+   * （每条至多一次、线性）。
+   */
+  const swap = (before: MaterialMessage, after: MaterialMessage): void => {
+    const b = materialCountsOf(before);
+    const a = materialCountsOf(after);
+    running.han += a.han - b.han;
+    running.other += a.other - b.other;
+  };
+  // Level 4 (i) 残余剥离（全量步——批 D·④b）：对已折叠（级③之后）的全部 toolResult
+  // 剥 arguments / meta 两字段；剥后入预算即停、不进 (ii)
+  const material: MaterialMessage[] = [...folded];
+  for (let i = 0; i < material.length; i++) {
+    const m = material[i]!;
+    if (m.type !== 'toolResult') continue;
+    const next = stripToolResultResidual(m);
+    if (next === m) continue; // 两字段本就不在场——原引用
+    swap(m, next);
+    material[i] = next;
+  }
+  if (within(running)) return { messages: material, stage: 'results-stripped' };
+  // Level 4 (ii) 旧的非工具结果消息逐条折叠占位（先旧后新——逐条折叠至入预算或耗尽）：
+  // 素材内首条非载体 user 消息不参与折叠（素材段的上下文锚；载体不计入本判定、照折；
+  // 素材无 user 消息时 findIndex 返 -1——保护句空转）
+  const protectedIndex = material.findIndex(isNonCarrierUser);
+  for (let i = 0; i < material.length && !within(running); i++) {
+    if (i === protectedIndex) continue;
+    const m = material[i]!;
+    if (m.type === 'toolResult') continue; // toolResult 不属 (ii) 折集（级③ / (i) 已处置）
+    const next = collapseTextMessage(m);
+    swap(m, next);
+    material[i] = next;
+  }
+  // 零可折叠对象 = 立即耗尽（循环体一次不入、仍超预算）
+  return { messages: material, stage: within(running) ? 'old-texts-collapsed' : 'exhausted' };
 }
 
 /* ---------------- 摘要提示词（05 §2.1「摘要参数」五段结构） ---------------- */
@@ -573,10 +721,11 @@ export function prepareTranscript(
  * 「Additional Instructions:」同构：指引作用于摘要生成、非区间规划）。
  * 对话原文以 JSON 透传（素材降级由调用方先行——service 组装序
  * prepareTranscript → 本函数；complete 通道对素材自行取舍——投影消息形即
- * 对话真身）。
+ * 对话真身）。素材元素 = MaterialMessage（投影消息，或 prepareTranscript 级④(ii)
+ * 的折叠占位消息——批 D·④b；`readonly ProjectedMessage[]` 可直接传入）。
  */
 export function buildSummaryPrompt(input: {
-  occluded: readonly ProjectedMessage[];
+  occluded: readonly MaterialMessage[];
   previousSummary: string | null;
   maxChars: number;
   /** 补充指引（手动路 /compact 尾参；缺席/空白 = 不追加块——自动两路恒缺席） */

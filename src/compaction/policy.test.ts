@@ -19,6 +19,7 @@ import {
   prepareTranscript,
   previousSummaryText,
   summaryBudgetFor,
+  type MaterialMessage,
   type MaterialStage,
 } from './policy.js';
 
@@ -394,8 +395,10 @@ function bulkyLog(
  * 素材 token 估算（测试量尺——与实现同函数同系数：逐消息 pretty JSON 双道计数
  * 〔session/compaction 公开面 splitCharCounts + estimateTokensOf〕折算之和）。
  * 预算取值一律由本量尺推导（token 制——批 D·④），不写字符制魔数。
+ * 入参元素只要求可 JSON 序列化——批 D·④b 起素材可含级④(ii) 折叠占位消息
+ * （不入 ProjectedMessage 联合——assistant 形无 toolCalls）。
  */
-function materialTokensOf(messages: readonly ProjectedMessage[]): number {
+function materialTokensOf(messages: readonly unknown[]): number {
   let han = 0;
   let other = 0;
   for (const message of messages) {
@@ -405,6 +408,19 @@ function materialTokensOf(messages: readonly ProjectedMessage[]): number {
   }
   return estimateTokensOf({ han, other });
 }
+
+/** 级①截断形（保头 4_000 + 尾标记——与实现逐字同词面） */
+const capResult = (text: string): string =>
+  `${text.slice(0, 4_000)}\n…[工具结果超上限截断：原 ${text.length} 字符，保留前 4000]`;
+/** 级②长文本截断形（与级①同形同值） */
+const capLong = (text: string): string =>
+  `${text.slice(0, 4_000)}\n…[长文本超上限截断：原 ${text.length} 字符，保留前 4000]`;
+/**
+ * 级③折叠占位形（N = 被折前 output〔级①截断后〕的 pretty JSON 长度；toolName 缺省
+ * read_file——批 D·④b 夹具用 write_file）
+ */
+const foldResult = (output: string, toolName = 'read_file'): string =>
+  `[工具结果折叠占位：${toolName}，原 ${JSON.stringify(output, null, 2).length} 字符]`;
 
 describe('prepareTranscript（素材侧降级——先削弱细节再折叠旧结果；批 D·④ token 估算制）', () => {
   it('预算内零降级：stage=full、消息原引用透传（预算 = 素材 token 估算 + 1）', () => {
@@ -518,9 +534,12 @@ describe('批 D·④ 降级序三级：Level 2 长文本消息截断保头（05 
     log.append('turn/end', { reason: 'completed' });
     addTurn(log, '收尾');
     const before = log.projection();
-    /** 携工具调用的 assistant 消息判别（类型收窄——toolCalls 字段只在本型） */
-    const assistantWithCalls = (m: ProjectedMessage): m is Extract<ProjectedMessage, { type: 'assistant' }> =>
-      m.type === 'assistant' && m.toolCalls.length > 0;
+    /**
+     * 携工具调用的 assistant 消息判别（类型收窄——toolCalls 字段只在本型；入参取素材并集形
+     * MaterialMessage：prepareTranscript 产物自批 D·④b 起可含折叠占位消息〔无 toolCalls 位〕）
+     */
+    const assistantWithCalls = (m: MaterialMessage): m is Extract<ProjectedMessage, { type: 'assistant' }> =>
+      m.type === 'assistant' && 'toolCalls' in m && m.toolCalls.length > 0;
     const assistant = before.find(assistantWithCalls)!;
     const userBefore = before.find(
       (m): m is Extract<ProjectedMessage, { type: 'user' }> => m.type === 'user' && Array.isArray(m.content),
@@ -586,15 +605,7 @@ describe('批 D·④ 降级序三级：Level 2 长文本消息截断保头（05 
 });
 
 describe('批 D·① 码面冷读甲路 N1 清偿：降级序锁力补锁六点（十条变异修锁前存活——规范已明写、项目锁缺席）', () => {
-  /** 级①截断形（保头 4_000 + 尾标记——与实现逐字同词面） */
-  const capResult = (text: string): string =>
-    `${text.slice(0, 4_000)}\n…[工具结果超上限截断：原 ${text.length} 字符，保留前 4000]`;
-  /** 级②长文本截断形（与级①同形同值） */
-  const capLong = (text: string): string =>
-    `${text.slice(0, 4_000)}\n…[长文本超上限截断：原 ${text.length} 字符，保留前 4000]`;
-  /** 级③折叠占位形（N = 被折前 output〔级①截断后〕的 pretty JSON 长度） */
-  const foldResult = (output: string): string =>
-    `[工具结果折叠占位：read_file，原 ${JSON.stringify(output, null, 2).length} 字符]`;
+  // 级①②③ 同词面 helper（capResult / capLong / foldResult）自批 D·④b 起上提至模块级共用
   type ToolResultMessage = Extract<ProjectedMessage, { type: 'toolResult' }>;
   type AssistantMessage = Extract<ProjectedMessage, { type: 'assistant' }>;
   type TextBlock = { type: 'text'; text: string };
@@ -752,6 +763,564 @@ describe('批 D·① 码面冷读甲路 N1 清偿：降级序锁力补锁六点�
     const r = prepareTranscript([resultAt(long)], materialTokensOf([resultAt(capResult(long))]));
     expect(r.stage).toBe('results-capped');
     expect((r.messages[0] as ToolResultMessage).output).toBe(capResult(long));
+  });
+});
+
+/**
+ * 级④(i) 剥后骨架字段闭集的编译期锁（规范「字段集以 ProjectedMessage 的 toolResult 形为闭
+ * ——session 公开面新增字段时本注须复审」）：投影 toolResult 形的键集必须恰等于「骨架六键
+ * + 剥离两键」。session 公开面增删字段 → 本常量的类型由 true 变 false → `= true` 赋值即
+ * tsc 红（红在 `npm run typecheck` 门，非 vitest——vitest 不做类型检查，运行期断言恒 true）。
+ */
+type ToolResultKeys = keyof Extract<ProjectedMessage, { type: 'toolResult' }>;
+type ExpectedToolResultKeys =
+  | 'type'
+  | 'seq'
+  | 'toolCallId'
+  | 'toolName'
+  | 'output'
+  | 'isError' // 骨架六键
+  | 'arguments'
+  | 'meta'; // 剥离两键
+const toolResultFieldSetClosed: [Exclude<ToolResultKeys, ExpectedToolResultKeys>] extends [never]
+  ? [Exclude<ExpectedToolResultKeys, ToolResultKeys>] extends [never]
+    ? true
+    : false
+  : false = true;
+
+describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的非工具结果消息折叠占位（只属溢出兜底路）', () => {
+  type ToolResultMessage = Extract<ProjectedMessage, { type: 'toolResult' }>;
+  type UserMessage = Extract<ProjectedMessage, { type: 'user' }>;
+
+  /** 级④(ii) 折叠占位说明（模型面文本——<role> = 该条 type 值；N = 被替换前逐消息 pretty JSON 长度） */
+  const foldText = (role: 'user' | 'assistant', n: number): string => `[旧消息折叠占位：${role}，原 ${n} 字符]`;
+  /** 级④(ii) 替换后消息的键集（恰三键——排序形） */
+  const COLLAPSED_KEYS = ['content', 'seq', 'type'];
+  const isCollapsed = (m: unknown): boolean =>
+    JSON.stringify(Object.keys(m as object).sort()) === JSON.stringify(COLLAPSED_KEYS);
+  /** 消息文本拼接（user string 形 / 块数组 text 块；toolResult 无 content 位——返空串）——占位与 prompt 断言取标记用 */
+  const textOf = (m: ProjectedMessage): string => {
+    if (m.type === 'toolResult') return '';
+    return typeof m.content === 'string'
+      ? m.content
+      : m.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+  };
+  /** (i) 剥后 toolResult 骨架（测试侧模型——六键白名单） */
+  const skeletonOf = (m: ToolResultMessage): ToolResultMessage => ({
+    type: 'toolResult',
+    seq: m.seq,
+    toolCallId: m.toolCallId,
+    toolName: m.toolName,
+    output: m.output,
+    isError: m.isError,
+  });
+  /** 现行三级耗尽形（两参旧形调用——级④不在场；toolResult.output 已是级③占位、arguments / meta 仍在场） */
+  const threeLevelOf = (before: readonly ProjectedMessage[]) => prepareTranscript(before, 10).messages;
+  /** 仅施 (i) 后的素材（测试侧模型——三级耗尽形逐条剥 toolResult 两字段） */
+  const strippedOf = (threeLevel: readonly unknown[]) =>
+    threeLevel.map((m) => {
+      const message = m as ProjectedMessage;
+      return message.type === 'toolResult' ? skeletonOf(message) : message;
+    });
+  /** 深冻结（纯函数锁——就地改写入参即 TypeError；ES 模块严格模式下写冻结对象必抛） */
+  function deepFreeze<T>(value: T): T {
+    if (value !== null && typeof value === 'object') {
+      for (const key of Object.keys(value as object)) deepFreeze((value as Record<string, unknown>)[key]);
+      Object.freeze(value);
+    }
+    return value;
+  }
+
+  /** 单轮文本量（落码批实测形：user 800 / assistant 1_200 汉字——每条 ≤ 单条帽 4_000，级②截不着） */
+  const USER_TEXT = '问'.repeat(800);
+  const ASSISTANT_TEXT = '答'.repeat(1_200);
+  /** 纯文本短会话夹具（pairs 对——无工具结果：级③无对象；经真 SessionLog 落账） */
+  function plainTextLog(pairs: number, sessionId = 's-plain'): SessionLog {
+    const log = makeLog(sessionId);
+    for (let i = 1; i <= pairs; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    return log;
+  }
+  /** write_file 入参串（JSON 形——与 wiring 落账形同：tool/call 的 arguments 回写原始串） */
+  const writeArguments = (k: number, argChars: number): string =>
+    JSON.stringify({ path: `/tmp/f${k}.txt`, content: 'x'.repeat(argChars) });
+  /** 审计位（wiring 落账 meta = 工具 details——夹具给非零形，防「meta 不在场」断言空转） */
+  const writeMeta = (k: number, argChars: number): Record<string, unknown> => ({
+    path: `/tmp/f${k}.txt`,
+    bytes: argChars,
+    sha: `sha256:${String(k).padStart(64, '0')}`,
+  });
+  /**
+   * toolCall 入参大头夹具——经真 SessionLog 落账 → 投影：toolResult 自动带入参副本 arguments
+   * （derive stepFold）+ 审计位 meta（wiring 落账 = details）；禁用手工消息数组失真夹具
+   * （缺 arguments 副本位——锁即空转）。calls 次 write_file 调用、每次一轮：user / assistant
+   * （携 1 个 toolCall）/ toolResult，入参串 argChars 字符（入参在素材里有两份副本）。
+   */
+  function writeCallLog(calls: number, argChars: number, sessionId = 's-write'): SessionLog {
+    const log = makeLog(sessionId);
+    for (let k = 1; k <= calls; k++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `写入第 ${k} 份文件`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `好的，写入第 ${k} 份` }] });
+      log.append('tool/call', { toolCallId: `tc-${k}`, name: 'write_file', arguments: writeArguments(k, argChars) });
+      log.append('tool/result', { toolCallId: `tc-${k}`, content: '写入完成', meta: writeMeta(k, argChars) });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    return log;
+  }
+  /** 夹具自证：真实投影形——每轮 user / assistant（携 1 个 toolCall）/ toolResult（带入参副本 + 审计位） */
+  function expectWriteShape(before: readonly ProjectedMessage[], calls: number, argChars: number): void {
+    expect(before).toHaveLength(calls * 3);
+    for (let k = 0; k < calls; k++) {
+      expect(before[k * 3]!.type).toBe('user');
+      const assistant = before[k * 3 + 1] as Extract<ProjectedMessage, { type: 'assistant' }>;
+      expect(assistant.type).toBe('assistant');
+      expect(assistant.toolCalls.map((call) => call.arguments)).toEqual([writeArguments(k + 1, argChars)]);
+      const result = before[k * 3 + 2] as ToolResultMessage;
+      expect(result.type).toBe('toolResult');
+      expect(result.arguments).toBe(writeArguments(k + 1, argChars)); // 入参副本在场
+      expect(result.meta).toEqual(writeMeta(k + 1, argChars)); // 审计位在场
+      expect(result.toolCallId).toBe(`tc-${k + 1}`);
+      expect(result.toolName).toBe('write_file');
+      expect(result.isError).toBe(false);
+    }
+  }
+  /** 纠偏后的 toolResult（测试侧模型：级③既有占位 output + (i) 剥后骨架） */
+  const foldedSkeletonOf = (was: ToolResultMessage): ToolResultMessage =>
+    skeletonOf({ ...was, output: foldResult('写入完成', 'write_file') });
+
+  it('级④(i) 骨架字段闭集（编译期锁——投影 toolResult 形键集恰 = 骨架六键 + 剥离两键；漂移即 typecheck 红）', () => {
+    expect(toolResultFieldSetClosed).toBe(true);
+  });
+
+  it('溢出自救修前红锚：纯文本短消息会话素材超预算 → 修前三级耗尽 exhausted 零缩量；修后（溢出路）入预算且 stage=old-texts-collapsed', () => {
+    const before = plainTextLog(106).projection();
+    const full = materialTokensOf(before);
+    const budget = CFG.materialBudgetTokens; // 缺省预算——真实自救形 = 素材整段超缺省预算
+    // 夹具自证：无工具结果（级③无对象）、每条 ≤ 单条帽（级②截不着）、全量超预算
+    expect(before).toHaveLength(212);
+    expect(before.some((m) => m.type === 'toolResult')).toBe(false);
+    for (const m of before) expect(textOf(m).length).toBeLessThanOrEqual(4_000);
+    expect(full).toBeGreaterThan(budget);
+    // 修前形（级④不在场——非溢出路调用恒此形）：三级耗尽 exhausted、零缩量
+    const threeLevel = prepareTranscript(before, budget);
+    expect(threeLevel.stage).toBe('exhausted');
+    expect(materialTokensOf(threeLevel.messages)).toBe(full);
+    // 修后（溢出路）：入预算 + 档位词 + 两形占位说明在场
+    const r = prepareTranscript(before, budget, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(materialTokensOf(r.messages)).toBeLessThanOrEqual(budget);
+    const serialized = JSON.stringify(r.messages);
+    expect(serialized).toContain('旧消息折叠占位：user，原 ');
+    expect(serialized).toContain('旧消息折叠占位：assistant，原 ');
+  });
+
+  it('(i) 残余剥离单独达标：stage=results-stripped、零条消息被折、toolResult 侧 arguments / meta 全部不在场、骨架字段原样', () => {
+    const before = writeCallLog(4, 40_000).projection();
+    expectWriteShape(before, 4, 40_000);
+    // 量尺推导预算：t3 = 现行三级耗尽形的量；tStrip = 仅施 (i) 后的量——预算落在 (tStrip, t3]
+    // 带内且贴近 t3（留足余量：「逐条剥至达标即停」的错读形在此预算下必留未剥条——本锁对其有区分力）
+    const threeLevel = threeLevelOf(before);
+    const t3 = materialTokensOf(threeLevel);
+    const tStrip = materialTokensOf(strippedOf(threeLevel));
+    const budget = t3 - Math.floor((t3 - tStrip) / 10);
+    expect(t3).toBeGreaterThan(budget);
+    expect(tStrip).toBeLessThanOrEqual(budget);
+    const r = prepareTranscript(before, budget, { reason: 'overflow' });
+    expect(r.stage).toBe('results-stripped');
+    // 结果 = 三级耗尽形逐条剥两字段（toolResult）、其余逐条同引用（零条消息被折叠）
+    expect(r.messages).toHaveLength(before.length);
+    expect(materialTokensOf(r.messages)).toBe(tStrip);
+    for (const [i, got] of r.messages.entries()) {
+      const was = threeLevel[i]!;
+      if (was.type !== 'toolResult') {
+        expect(got).toBe(was);
+        continue;
+      }
+      expect(got).toEqual(skeletonOf(was));
+      expect(got).not.toBe(was); // 改写位是新对象——入参消息本体不动（纯函数）
+      const result = got as ToolResultMessage;
+      expect(result.arguments).toBeUndefined();
+      expect(result.meta).toBeUndefined();
+      // 骨架字段原样 + output = 级③既有占位
+      expect(result.toolCallId).toBe(was.toolCallId);
+      expect(result.toolName).toBe('write_file');
+      expect(result.isError).toBe(false);
+      expect(result.output).toBe(foldResult('写入完成', 'write_file'));
+    }
+    expect(JSON.stringify(r.messages)).not.toContain('旧消息折叠占位');
+  });
+
+  it('(i) 剥后仍超 → (ii) 旧的非工具结果消息折叠至入预算：toolResult 侧 arguments / meta 全部不在场、assistant 侧副本仅在被折消息上不在场（未折尾部原样）、折集 = user / assistant 子序列自最旧起的连续前缀、至达标即停', () => {
+    const before = writeCallLog(8, 40_000).projection();
+    expectWriteShape(before, 8, 40_000);
+    const budget = CFG.materialBudgetTokens;
+    // 夹具自证（带内）：仅施 (i) 后仍超预算
+    expect(materialTokensOf(strippedOf(threeLevelOf(before)))).toBeGreaterThan(budget);
+    const r = prepareTranscript(before, budget, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(materialTokensOf(r.messages)).toBeLessThanOrEqual(budget);
+    // toolResult 侧（8/8）：arguments / meta 全部不在场、骨架字段原样、output = 级③既有占位
+    const results = r.messages.filter((m): m is ToolResultMessage => m.type === 'toolResult');
+    expect(results).toHaveLength(8);
+    for (const [i, got] of results.entries()) {
+      expect(got).toEqual(foldedSkeletonOf(before[i * 3 + 2] as ToolResultMessage));
+    }
+    // 折集 / 未折集——按 user / assistant 子序列（toolResult 不属 (ii) 折集）；首条非载体 user（index 0）受保护
+    const foldable = before.flatMap((m, i) => (m.type === 'toolResult' || i === 0 ? [] : [i]));
+    const folded = foldable.filter((i) => r.messages[i] !== before[i]);
+    const unfolded = foldable.filter((i) => r.messages[i] === before[i]);
+    expect(folded.length).toBeGreaterThan(0);
+    expect(unfolded.length).toBeGreaterThan(0); // 入预算形——未全折
+    expect(folded).toEqual(foldable.slice(0, folded.length)); // 自最旧起的连续前缀
+    // 被折消息：键集恰三键（assistant 侧 toolCalls 副本随之不进素材）
+    for (const i of folded) expect(isCollapsed(r.messages[i])).toBe(true);
+    // 未折 assistant：同引用——toolCalls 入参副本仍在场（与「入预算即停」一致）
+    const unfoldedAssistants = unfolded.filter((i) => before[i]!.type === 'assistant');
+    expect(unfoldedAssistants.length).toBeGreaterThan(0);
+    for (const i of unfoldedAssistants) expect(r.messages[i]).toBe(before[i]);
+    // 至达标即停：最后被折的一条还原即超预算
+    const lastFolded = folded.at(-1)!;
+    const oneLess = r.messages.map((m, i) => (i === lastFolded ? before[i] : m));
+    expect(materialTokensOf(oneLess)).toBeGreaterThan(budget);
+    // 入参未被改写
+    expectWriteShape(before, 8, 40_000);
+  });
+
+  it('边界锁：阈值路 / 手动路（含两参旧形——reason 缺席同读）级④〔含 (i)〕不触发——纯文本短消息形与含 toolResult.arguments 的素材形 stage 仍 exhausted、素材零缩量、toolResult 仍带 arguments / meta', () => {
+    const plain = plainTextLog(106).projection();
+    const writes = writeCallLog(4, 40_000).projection();
+    expectWriteShape(writes, 4, 40_000);
+    const budget = CFG.materialBudgetTokens;
+    // 夹具自证：两素材全量皆超预算（三级耗尽带内）
+    expect(materialTokensOf(plain)).toBeGreaterThan(budget);
+    expect(materialTokensOf(writes)).toBeGreaterThan(budget);
+    for (const reason of ['threshold', 'manual'] as const) {
+      // 纯文本短消息形：exhausted、零折叠、逐条同引用
+      const p = prepareTranscript(plain, budget, { reason });
+      expect(p.stage, reason).toBe('exhausted');
+      expect(JSON.stringify(p.messages), reason).not.toContain('旧消息折叠占位');
+      expect(
+        p.messages.every((m, i) => m === plain[i]),
+        reason,
+      ).toBe(true);
+      // 含 toolResult.arguments 的素材形：(i) 误放到两路同享位即此红——toolResult 仍带两字段
+      const w = prepareTranscript(writes, budget, { reason });
+      expect(w.stage, reason).toBe('exhausted');
+      const results = w.messages.filter((m): m is ToolResultMessage => m.type === 'toolResult');
+      expect(results, reason).toHaveLength(4);
+      for (const result of results) {
+        expect(result.arguments, reason).toBeDefined();
+        expect(result.meta, reason).toBeDefined();
+      }
+      // 非工具结果消息逐条同引用（零缩量——两路不折旧的非工具结果消息）
+      expect(
+        w.messages.every((m, i) => writes[i]!.type === 'toolResult' || m === writes[i]),
+        reason,
+      ).toBe(true);
+    }
+    // 两参旧形（reason 缺席 = 非溢出路）
+    expect(prepareTranscript(plain, budget).stage).toBe('exhausted');
+    expect(prepareTranscript(writes, budget).stage).toBe('exhausted');
+    // 夹具检测力自证：同素材同预算在溢出路——(i) 生效（toolResult 侧两字段全部不在场）
+    const o = prepareTranscript(writes, budget, { reason: 'overflow' });
+    const oResults = o.messages.filter((m): m is ToolResultMessage => m.type === 'toolResult');
+    expect(oResults).toHaveLength(4);
+    expect(oResults.every((t) => t.arguments === undefined && t.meta === undefined)).toBe(true);
+  });
+
+  it('入预算形下素材末条与首条非载体 user 消息未被替换为占位（末条为 toolResult 时限定：未被 (ii) 替换为『旧消息折叠占位』——其 output 在级③已是工具结果占位）', () => {
+    const budget = CFG.materialBudgetTokens;
+    // 纯文本形：末条 = assistant
+    const plain = plainTextLog(106).projection();
+    const p = prepareTranscript(plain, budget, { reason: 'overflow' });
+    expect(p.stage).toBe('old-texts-collapsed');
+    expect(p.messages[0]).toBe(plain[0]); // 首条非载体 user 受保护
+    expect(p.messages.at(-1)).toBe(plain.at(-1)); // 末条原样（同引用）
+    expect(isCollapsed(p.messages[0])).toBe(false);
+    expect(isCollapsed(p.messages.at(-1))).toBe(false);
+    // toolCall 入参大头形：末条 = toolResult（级③已折其 output；不属 (ii) 折集）
+    const writes = writeCallLog(8, 40_000).projection();
+    const w = prepareTranscript(writes, budget, { reason: 'overflow' });
+    expect(w.stage).toBe('old-texts-collapsed');
+    expect(w.messages[0]).toBe(writes[0]);
+    const last = w.messages.at(-1) as ToolResultMessage;
+    expect(last.type).toBe('toolResult');
+    expect(JSON.stringify(last)).not.toContain('旧消息折叠占位');
+    expect(last.output).toBe(foldResult('写入完成', 'write_file')); // 级③既有占位
+    expect(last.toolCallId).toBe('tc-8');
+  });
+
+  it('折叠序（先旧后新）：预算落在「折最旧一条可折消息即入」的带内——恰首条被折、其余可折消息全部同引用', () => {
+    const before = writeCallLog(8, 40_000).projection();
+    const stripped = strippedOf(threeLevelOf(before));
+    // 素材 index 0 = 首条非载体 user（受保护）→ 最旧可折 = index 1（assistant）；tStrip / t1 = 折它前后的量
+    const oldest = stripped[1]!;
+    expect(oldest.type).toBe('assistant');
+    const oldestPlaceholder = foldText('assistant', JSON.stringify(oldest, null, 2).length);
+    const tStrip = materialTokensOf(stripped);
+    const t1 = materialTokensOf([
+      ...stripped.slice(0, 1),
+      { type: 'assistant', seq: oldest.seq, content: [{ type: 'text', text: oldestPlaceholder }] },
+      ...stripped.slice(2),
+    ]);
+    expect(tStrip).toBeGreaterThan(t1);
+    const budget = t1 + Math.floor((tStrip - t1) / 10); // (t1, tStrip) 带内贴近 t1——折一条即入、折零条即超
+    const r = prepareTranscript(before, budget, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(materialTokensOf(r.messages)).toBe(t1); // 恰折一条后的量
+    expect(r.messages[1]).toEqual({
+      type: 'assistant',
+      seq: oldest.seq,
+      content: [{ type: 'text', text: oldestPlaceholder }],
+    });
+    for (const [i, m] of r.messages.entries()) {
+      if (i === 1 || before[i]!.type === 'toolResult') continue; // toolResult 由级③ / (i) 改写——不属 (ii) 折集
+      expect(m, `index ${i}`).toBe(before[i]); // 其余可折消息未被折（先旧后新——不是自最新起）
+    }
+  });
+
+  it('耗尽形：全折仍超 → exhausted、消息数不减、可折对象皆占位、首条非载体 user 原样（toolResult 留级③占位 + 剥后骨架）', () => {
+    const plain = plainTextLog(106).projection();
+    const e = prepareTranscript(plain, 10, { reason: 'overflow' });
+    expect(e.stage).toBe('exhausted');
+    expect(e.messages).toHaveLength(plain.length);
+    expect(e.messages[0]).toBe(plain[0]);
+    expect(e.messages.slice(1).every(isCollapsed)).toBe(true);
+    expect(materialTokensOf(e.messages)).toBeGreaterThan(10);
+    // 入参大头形：耗尽后素材 = 首条 user + 占位符 + toolResult 骨架
+    const writes = writeCallLog(8, 40_000).projection();
+    const w = prepareTranscript(writes, 10, { reason: 'overflow' });
+    expect(w.stage).toBe('exhausted');
+    expect(w.messages).toHaveLength(writes.length);
+    expect(w.messages[0]).toBe(writes[0]);
+    for (const [i, m] of w.messages.entries()) {
+      if (i === 0) continue;
+      if (writes[i]!.type === 'toolResult') expect(m).toEqual(foldedSkeletonOf(writes[i] as ToolResultMessage));
+      else expect(isCollapsed(m)).toBe(true);
+    }
+  });
+
+  it('无 user 消息形：首条 user 保护句空转、不抛——全部 assistant 可折（入预算形折至达标且尾部原样；耗尽形全占位）', () => {
+    const log = makeLog('s-no-user');
+    for (let i = 1; i <= 40; i++) {
+      log.append('assistant/message', { content: [{ type: 'text', text: `${ASSISTANT_TEXT}（第 ${i} 答）` }] });
+    }
+    const before = log.projection();
+    // 夹具自证：素材无 user 消息（40 条 assistant——尾部缓冲由投影快照折入）
+    expect(before).toHaveLength(40);
+    expect(before.every((m) => m.type === 'assistant')).toBe(true);
+    const budget = Math.floor(materialTokensOf(before) / 2);
+    const r = prepareTranscript(before, budget, { reason: 'overflow' }); // 不抛（无保护对象）
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(materialTokensOf(r.messages)).toBeLessThanOrEqual(budget);
+    const folded = before.flatMap((m, i) => (r.messages[i] !== m ? [i] : []));
+    expect(folded.length).toBeGreaterThan(0);
+    expect(folded).toEqual(before.slice(0, folded.length).map((_, i) => i)); // 自 index 0 起的连续前缀——无保护对象
+    expect(r.messages.at(-1)).toBe(before.at(-1));
+    const e = prepareTranscript(before, 10, { reason: 'overflow' });
+    expect(e.stage).toBe('exhausted');
+    expect(e.messages.every(isCollapsed)).toBe(true);
+  });
+
+  it('替换后消息键集恰 { type, seq, content }（toolCalls / usage / stopReason / errorMessage / source 一并不进素材）；占位 N = 被替换前〔级②处置后〕逐消息 pretty JSON 长度（UTF-16 单元）', () => {
+    const log = makeLog('s-shape');
+    addTurn(log, '开场短问'); // 首条非载体 user——受保护
+    log.append('turn/start', {});
+    // 超帽长 user（9_000 UTF-16 单元 → 级②截断保头）——含代理对：UTF-16 单元数 ≠ 码点数
+    log.append('user/message', { content: '长😀'.repeat(4_500), source: 'user' });
+    log.append('assistant/message', {
+      content: [{ type: 'text', text: '答'.repeat(1_200) }],
+      usage: { input: 10, output: 5 },
+      stopReason: 'error',
+      errorMessage: '出错了',
+    });
+    log.append('tool/call', { toolCallId: 'tc-1', name: 'write_file', arguments: writeArguments(1, 50) });
+    log.append('tool/result', { toolCallId: 'tc-1', content: '写入完成', meta: writeMeta(1, 50) });
+    log.append('turn/end', { reason: 'completed' });
+    log.append('user/message', { content: '[COMPACTION-SUMMARY] 前次摘要载体', source: 'compaction' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '承前次摘要续答' }] });
+    addTurn(log, '收尾短问');
+    const before = log.projection();
+    // 夹具自证：次序 = 受保护 user 及其答 / 长 user / 携 usage·错误位·toolCall 的 assistant / toolResult / 载体 / assistant / 收尾两条
+    expect(before.map((m) => m.type)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'toolResult',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+    expect((before[5] as UserMessage).source).toBe('compaction');
+    expect(JSON.stringify(before)).toContain('出错了'); // errorMessage 在原素材
+    const threeLevel = threeLevelOf(before);
+    const r = prepareTranscript(before, 10, { reason: 'overflow' });
+    expect(r.stage).toBe('exhausted');
+    expect(r.messages[0]).toBe(before[0]);
+    const serialized = JSON.stringify(r.messages);
+    for (const absent of ['toolCalls', '"usage"', 'stopReason', 'errorMessage', 'COMPACTION-SUMMARY', '出错了']) {
+      expect(serialized).not.toContain(absent);
+    }
+    for (const [i, got] of r.messages.entries()) {
+      const form = threeLevel[i]!;
+      if (i === 0) continue;
+      if (form.type === 'toolResult') {
+        expect(got).toEqual(foldedSkeletonOf(before[i] as ToolResultMessage));
+        continue;
+      }
+      expect(Object.keys(got).sort()).toEqual(COLLAPSED_KEYS);
+      // N = 被替换前〔级②处置后〕形的逐消息 pretty JSON 长度（UTF-16 单元）
+      const n = JSON.stringify(form, null, 2).length;
+      const expected =
+        form.type === 'user'
+          ? { type: 'user', seq: form.seq, content: foldText('user', n) }
+          : { type: 'assistant', seq: form.seq, content: [{ type: 'text', text: foldText('assistant', n) }] };
+      expect(got).toEqual(expected);
+    }
+    // N 取级②处置后形：超帽长 user 的 N = 截断形的 pretty JSON 长度（小于原串形）
+    const longIndex = 2;
+    expect(textOf(threeLevel[longIndex] as UserMessage)).toBe(capLong('长😀'.repeat(4_500)));
+    const cappedJson = JSON.stringify(threeLevel[longIndex], null, 2);
+    const cappedN = cappedJson.length;
+    expect(cappedN).toBeLessThan(JSON.stringify(before[longIndex], null, 2).length);
+    expect((r.messages[longIndex] as UserMessage).content).toBe(foldText('user', cappedN));
+    // UTF-16 单元（非码点）：截断形含代理对——两口径互异先自证，再锁 N 取 UTF-16 单元
+    expect([...cappedJson].length).toBeLessThan(cappedN);
+    // 入参未被改写（原串仍在）
+    expect(textOf(before[longIndex]!)).toBe('长😀'.repeat(4_500));
+  });
+
+  it('纯函数：不 mutate 入参——深冻结的素材在溢出路全程可处理（就地改写即 TypeError）、处理后与快照逐字节同', () => {
+    const before = writeCallLog(8, 40_000).projection();
+    deepFreeze(before);
+    const snapshot = JSON.stringify(before);
+    const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    const e = prepareTranscript(before, 10, { reason: 'overflow' });
+    expect(e.stage).toBe('exhausted');
+    expect(JSON.stringify(before)).toBe(snapshot);
+    expectWriteShape(before, 8, 40_000);
+  });
+
+  it('载体在场两形：载体居素材中段 → 被折而首条非载体 user 受保护；载体居首条（无非载体 user）→ 无保护对象、载体被折、不抛', () => {
+    const carrierText = `[COMPACTION-SUMMARY] ${'摘'.repeat(3_000)}`;
+    // 中段：首条非载体 user 之后是载体（source='compaction'——不计入首条判定）
+    const log = makeLog('s-carrier-mid');
+    addTurn(log, '首问');
+    log.append('user/message', { content: carrierText, source: 'compaction' });
+    for (let i = 1; i <= 60; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    const before = log.projection();
+    expect((before[0] as UserMessage).source).toBe('user');
+    expect((before[2] as UserMessage).source).toBe('compaction');
+    // 入预算形
+    const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(r.messages[0]).toBe(before[0]); // 首条非载体 user 受保护
+    expect(isCollapsed(r.messages[2])).toBe(true); // 载体被折（照下载体句处置）
+    // 耗尽形
+    const e = prepareTranscript(before, 10, { reason: 'overflow' });
+    expect(e.stage).toBe('exhausted');
+    expect(e.messages[0]).toBe(before[0]);
+    expect(e.messages[2]).toEqual({
+      type: 'user',
+      seq: before[2]!.seq,
+      content: foldText('user', JSON.stringify(before[2], null, 2).length),
+    });
+    // 居首：载体是素材唯一 user——无保护对象，载体亦被折、不抛
+    const log2 = makeLog('s-carrier-first');
+    log2.append('user/message', { content: carrierText, source: 'compaction' });
+    for (let i = 1; i <= 40; i++) {
+      log2.append('assistant/message', { content: [{ type: 'text', text: `${ASSISTANT_TEXT}（第 ${i} 答）` }] });
+    }
+    const before2 = log2.projection();
+    expect(before2.filter((m) => m.type === 'user')).toHaveLength(1);
+    const r2 = prepareTranscript(before2, 10, { reason: 'overflow' });
+    expect(r2.stage).toBe('exhausted');
+    expect(r2.messages.every(isCollapsed)).toBe(true);
+    expect(r2.messages[0]).toEqual({
+      type: 'user',
+      seq: before2[0]!.seq,
+      content: foldText('user', JSON.stringify(before2[0], null, 2).length),
+    });
+  });
+
+  it('级④的启动条件 = 级③耗尽（「至达标即停」不等于全折）：溢出路在级③达标带内 → old-collapsed、(i) 不施（toolResult 仍带 arguments / meta）、素材与两参旧形逐条同值', () => {
+    // 入参大头 + 长输出：级①截 output、级③折 output 后即入预算——级③未耗尽
+    const log = makeLog('s-level3-enough');
+    addTurn(log, '开场');
+    log.append('turn/start', {});
+    log.append('user/message', { content: '读取大文件', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '好的' }] });
+    log.append('tool/call', { toolCallId: 'tc-1', name: 'write_file', arguments: writeArguments(1, 8_000) });
+    log.append('tool/result', { toolCallId: 'tc-1', content: 'A'.repeat(20_000), meta: writeMeta(1, 8_000) });
+    log.append('turn/end', { reason: 'completed' });
+    for (let i = 1; i <= 10; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    const before = log.projection();
+    const resultIndex = before.findIndex((m) => m.type === 'toolResult');
+    expect(resultIndex).toBeGreaterThan(0);
+    const cappedOutput = capResult('A'.repeat(20_000));
+    // 量尺：级①②后的量 t2 与级③再折 output 后的量 t3——预算取两者中点（级③达标带内）
+    const withOutput = (output: string) =>
+      before.map((m, i) => (i === resultIndex ? { ...(m as ToolResultMessage), output } : m));
+    const t2 = materialTokensOf(withOutput(cappedOutput));
+    const t3 = materialTokensOf(withOutput(foldResult(cappedOutput, 'write_file')));
+    const budget = Math.floor((t2 + t3) / 2);
+    expect(t2).toBeGreaterThan(budget);
+    expect(t3).toBeLessThanOrEqual(budget);
+    // 两参旧形（三级）与溢出路同带同值——级④未启动
+    const legacy = prepareTranscript(before, budget);
+    expect(legacy.stage).toBe('old-collapsed');
+    const r = prepareTranscript(before, budget, { reason: 'overflow' });
+    expect(r.stage).toBe('old-collapsed');
+    expect(r.messages).toEqual(legacy.messages);
+    // (i) 不施：级③之后的 toolResult 仍带入参副本与审计位（残余剥离只在级③耗尽后）
+    const result = r.messages[resultIndex] as ToolResultMessage;
+    expect(result.arguments).toBe(writeArguments(1, 8_000));
+    expect(result.meta).toEqual(writeMeta(1, 8_000));
+    expect(result.output).toBe(foldResult(cappedOutput, 'write_file'));
+  });
+
+  it('溢出路降级序全序（预算递减 → full → results-capped → texts-capped → old-collapsed → results-stripped → old-texts-collapsed → exhausted：相邻恰递进一级、不回退不跳档）', () => {
+    // 混合夹具：超帽工具结果（级①）+ 超帽长文本（级②）+ 入参 / meta 副本（级④(i)）+ 多条 user / assistant（级④(ii)）
+    const log = makeLog('s-order');
+    addTurn(log, '开场');
+    log.append('turn/start', {});
+    log.append('user/message', { content: '读取大文件', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '乙'.repeat(8_000) }] });
+    log.append('tool/call', {
+      toolCallId: 'tc-big',
+      name: 'read_file',
+      arguments: JSON.stringify({ path: '/tmp/big.txt', blob: 'a'.repeat(8_000) }),
+    });
+    log.append('tool/result', {
+      toolCallId: 'tc-big',
+      content: 'A'.repeat(20_000),
+      meta: { bytes: 20_000, blob: 'b'.repeat(4_000) },
+    });
+    log.append('turn/end', { reason: 'completed' });
+    for (let i = 1; i <= 30; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    const before = log.projection();
+    const order: MaterialStage[] = [
+      'full',
+      'results-capped',
+      'texts-capped',
+      'old-collapsed',
+      'results-stripped',
+      'old-texts-collapsed',
+      'exhausted',
+    ];
+    const seen: MaterialStage[] = [];
+    // 预算自「全量 + 1」起每 50 token 递减扫到 10——各档带宽远大于步长（夹具自证：七档皆被观测到）
+    for (let budget = materialTokensOf(before) + 1; budget >= 10; budget -= 50) {
+      const stage = prepareTranscript(before, budget, { reason: 'overflow' }).stage;
+      if (seen.at(-1) !== stage) seen.push(stage);
+    }
+    for (let i = 1; i < seen.length; i++) {
+      expect(order.indexOf(seen[i]!), `${seen[i - 1]} → ${seen[i]}`).toBe(order.indexOf(seen[i - 1]!) + 1);
+    }
+    expect(seen).toEqual(order);
   });
 });
 
