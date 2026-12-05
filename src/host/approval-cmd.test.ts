@@ -509,7 +509,7 @@ describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6
     // 预设行：写盘动词辖两旋钮——以后启动的默认值；当前会话不变（会话内切换走 /permissions）
     expect(outcome.text).toContain('以后启动的默认值');
     // status 行外层已是圆括号——内层括注取方括号形（嵌套括注排印；预设回执行无嵌套取圆括号形）
-    expect(outcome.text).toContain('当前会话不变〔会话内经 /permissions 切换〕');
+    expect(outcome.text).toContain('当前会话不变（会话内经 /permissions 切换）'); // 嵌套括注取规范定句字面的圆括号形
     expect(outcome.text).toContain('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效');
     expect(outcome.text).not.toContain('下次启动/新装配生效');
     expect(outcome.text).not.toContain('当前进程不变');

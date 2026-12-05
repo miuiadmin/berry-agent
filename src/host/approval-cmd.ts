@@ -206,7 +206,7 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   // 预设行（04 §9 L354 F6 ③ + R1 辖句收窄——「以后启动的默认值；当前会话不变（会话内
   // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话
   lines.push(
-    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值，当前会话不变〔会话内经 /permissions 切换〕；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
+    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
   );
   for (const preset of APPROVAL_PRESETS) {
     lines.push(`  ${preset.name}: ${preset.description}`);
