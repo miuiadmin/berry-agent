@@ -181,12 +181,20 @@ export class CellGrid implements CellBuffer {
   }
 
   /**
-   * 摘痕原语：把 [col, col+span) 区间（含右邻溢出格——被覆字素可能右探一格）
-   * 内牵连的既有宽字素整字摘除。逐格查：续格回溯首格、首格顺摘续格。
+   * 摘痕原语：把 [col, col+span) 区间内牵连的既有宽字素整字摘除。逐格查：续格
+   * 回溯首格、首格顺摘续格。循环上界取**半开区间**（`i < col + span`）：与覆写
+   * 区间相交的既有宽字素，首格必在 [col−1, col+span−1]——首格在区间内由「首格
+   * 顺摘续格」处理（含首格在区间末格、续格恰落 col+span 的形），首格在 col−1 时
+   * 其续格在区间首位由「续格回溯首格」处理；首格恰在 col+span 的宽字素整体在
+   * 区间外、不得被摘。修前上界 `i <= min(col + span, columns − 1)` 含端点
+   * （注释称「含右邻溢出格」——实为对首格顺摘续格的重复访问）：右邻格若是紧随
+   * 其后的宽字素首格即被多摘，留两格空白（基线既有缺陷；批 C 新向导字段聚焦
+   * 空占位「可选——不确定就留空」首二字素皆宽即中，渲染成「可  ——…」——批 C
+   * 码面冷读首轮乙 F2 带出）。
    */
   private eraseWideGraphemes(row: number, col: number, span: number): void {
     const base = row * this.columns;
-    for (let i = col; i <= Math.min(col + span, this.columns - 1); i++) {
+    for (let i = col; i < Math.min(col + span, this.columns); i++) {
       const cell = this.grid[base + i];
       if (!cell) continue;
       if (cell.width === 0) {

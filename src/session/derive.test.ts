@@ -12,8 +12,10 @@ import {
   createFoldState,
   deriveMessages,
   occludedSeqs,
+  projectedCharCountsOf,
   projectedJsonChars,
   snapshotProjection,
+  splitCharCounts,
   stepFold,
 } from './derive.js';
 
@@ -231,5 +233,76 @@ describe('applyOcclusion 增量遮蔽摘除', () => {
     const trFresh = deriveMessages(withOp).find((m) => m.type === 'toolResult');
     if (!trFresh || trFresh.type !== 'toolResult') throw new Error('形状错');
     expect(trLive.toolName).toBe(trFresh.toolName);
+  });
+});
+
+/* ---------------- 批 C·④ 投影字符双道计数（05 §3.1「projectedJsonChars 可加性」2026-12-05 批注——上下文自动压缩修复） ---------------- */
+
+describe('批 C·④ 投影字符双道计数（汉字 / 其余两尺，码点制）', () => {
+  /** 混排事件序列（中文 / ASCII / 全角标点 / emoji——遮蔽区间内外各半） */
+  function mixedEvents(): SessionEvent[] {
+    return [
+      evt(0, 'turn/start'),
+      evt(1, 'user/message', { content: '请总结这份文档，谢谢！' }),
+      evt(2, 'assistant/message', {
+        content: [{ type: 'text', text: '好的，summary follows 😀' }],
+        stopReason: 'stop',
+      }),
+      evt(3, 'turn/end', { reason: 'completed' }),
+      evt(4, 'turn/start'),
+      evt(5, 'user/message', { content: '继续 continue, done.' }),
+      evt(6, 'assistant/message', { content: [{ type: 'text', text: '完成。finished' }], stopReason: 'stop' }),
+      evt(7, 'turn/end', { reason: 'completed' }),
+    ];
+  }
+
+  it('splitCharCounts 码位表：统一表意文字与扩展区（含代理对形）入汉字道；全角标点 / 假名 / 谚文 / emoji / ASCII 归其余；astral 算一码点', () => {
+    expect(splitCharCounts('中文')).toEqual({ han: 2, other: 0 });
+    expect(splitCharCounts('中abc')).toEqual({ han: 1, other: 3 });
+    // 全角标点与全角字母数字归其余（主控补充注——全角标点归「其余」道）
+    expect(splitCharCounts('中，。！「」Ａ１')).toEqual({ han: 1, other: 7 });
+    // 假名 / 谚文归其余
+    expect(splitCharCounts('かな한글')).toEqual({ han: 0, other: 4 });
+    // 扩展 A / B（代理对）/ 兼容区入汉字道——码点制：每个算一
+    expect(splitCharCounts('\u{3400}\u{20000}\u{2A6DF}\u{F900}\u{2F800}')).toEqual({ han: 5, other: 0 });
+    // 扩展 C–F（连续）/ I / G–H 入汉字道
+    expect(splitCharCounts('\u{2A700}\u{2EBEF}\u{2EBF0}\u{2EE5F}\u{30000}\u{323AF}')).toEqual({ han: 6, other: 0 });
+    // B 与 C 之间的未分配位 / 扩展 I 之后不入汉字道
+    expect(splitCharCounts('\u{2A6E0}\u{2EE60}')).toEqual({ han: 0, other: 2 });
+    // emoji（astral 非汉字）归其余且算一码点（非 UTF-16 两单元）
+    expect(splitCharCounts('中😀')).toEqual({ han: 1, other: 1 });
+    expect(splitCharCounts('')).toEqual({ han: 0, other: 0 });
+  });
+
+  it('双道可加：append 加、遮蔽减（与 pushMessage 同一把尺）；增量路 == 全量重算；单尺 chars 不动', () => {
+    const state = createFoldState();
+    expect(projectedCharCountsOf(state)).toEqual({ han: 0, other: 0 });
+    for (const event of mixedEvents()) stepFold(state, event);
+    // 预计算：逐消息 JSON 双道之和（与实现同式对账）
+    const sumOf = (messages: typeof state.messages) =>
+      messages
+        .map((m) => splitCharCounts(JSON.stringify(m)))
+        .reduce((acc, c) => ({ han: acc.han + c.han, other: acc.other + c.other }), { han: 0, other: 0 });
+    const all = sumOf(state.messages);
+    expect(projectedCharCountsOf(state)).toEqual(all);
+    expect(all.han).toBeGreaterThan(0);
+    expect(all.other).toBeGreaterThan(0);
+    // 遮蔽第二轮（seq 4..7）：被摘消息的双道同笔回退
+    const removed = sumOf(state.messages.filter((m) => m.seq >= 4 && m.seq <= 7));
+    applyOcclusion(state, { start: 4, end: 7 });
+    expect(projectedCharCountsOf(state)).toEqual({ han: all.han - removed.han, other: all.other - removed.other });
+    // 全量重算（deriveMessages 等价日志 = 原日志 + 遮蔽指令——尾部冲刷；本例遮蔽后活态无
+    // 活缓冲，两路同形）：按投影消息 JSON 双道直算（与实现同式）
+    const withOp = [
+      ...mixedEvents(),
+      { ...evt(8, 'compaction/surface', { summarySeq: 99 }), surfaceOp: { op: 'replace' as const, start: 4, end: 7 } },
+    ];
+    expect(projectedCharCountsOf(state)).toEqual(sumOf(deriveMessages(withOp)));
+    // 单尺不动（审计面——UTF-16 单元制）：本夹具恰一个 emoji（😀 一码点两单元），两尺之和 + 1 = 单尺
+    expect(projectedJsonChars(state)).toBe(state.hanChars + state.otherChars + 1);
+    expect(state.chars).toBe(state.messages.reduce((sum, m) => sum + JSON.stringify(m).length, 0));
+    // 全区间遮蔽：两尺归零
+    applyOcclusion(state, { start: 0, end: 3 });
+    expect(projectedCharCountsOf(state)).toEqual({ han: 0, other: 0 });
   });
 });

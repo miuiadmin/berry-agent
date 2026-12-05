@@ -126,9 +126,15 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
  * 溢出应急路无判阈过程，不落。
  */
 export interface ThresholdBasis {
-  /** 判据来源：真 token 计量（usage）或投影字符估算（estimate——chars/4） */
+  /**
+   * 判据来源：真 token 计量（usage）或投影字符估算（estimate——批 C·④ 起汉字 / 其余
+   * 分道换算 `ceil(汉字 × 0.6 + 其余 / 4)`；原单道 chars/4）
+   */
   readonly basis: 'usage' | 'estimate';
-  /** 参与比较的 token 估算值（usage 路 = 真 input 值） */
+  /**
+   * 参与比较的 token 估算值（usage 路 = 在窗四桶全和〔批 A〕；estimate 路 = 分道估算值
+   * 〔批 C·④〕；回溯形下记被采用的那一笔）
+   */
   readonly estTokens: number;
   /** 实际生效的窗口大小（真 contextWindow 或 fallbackWindowTokens） */
   readonly effectiveWindow: number;

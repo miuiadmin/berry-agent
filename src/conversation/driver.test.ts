@@ -50,6 +50,8 @@ import type {
   RunSettledReceipt,
 } from './types.js';
 import { provideAgentService } from './agent-service.js';
+import { classifyError } from '../llm/recovery.js'; // 真判桶（批 C·③ length 进判桶——携窗单源表同形）
+import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js'; // 宿主合成截断串（契约面单源——冷读清偿锁用）
 import { createTodoTool } from './todo.js';
 
 /* ---------------- 测试构造件 ---------------- */
@@ -4238,5 +4240,350 @@ describe('ConversationDriver R58 / R59 / R65 排队分组、中断重提、中�
     await sq2;
     expect(stp.seen).toHaveLength(3); // run 3 真跑起来 → 证明 /compact stop 未虚增 failedFollowUpStreak
     expect(stopWarns).toEqual([]);
+  });
+});
+
+/* ---------------- 批 C·③ length 终值进判桶（04 §3.5 批注【批 C·③】⑵ + 主控裁定注读法甲——上下文自动压缩修复） ---------------- */
+
+describe('批 C·③ length 终值进判桶：判 overflow 即走溢出腿；非 overflow 的 length 维持现行收场（只开溢出腿）', () => {
+  /** 截断填满形终值：output 0、input = 128K × 0.99（上游 length 零输出路门槛——恰判） */
+  const filledLength = (): AssistantMessage =>
+    assistant({
+      stopReason: 'length',
+      errorMessage: '输出被上下文窗口截断（stopReason=length）',
+      usage: { input: 126_720, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 126_720 },
+    });
+  /** 真判桶携 128K 窗（llm 域单源表——与宿主装配闭包同形） */
+  const windowedClassify = (message: AssistantMessage): ErrorBucket => classifyError(message, 128_000);
+
+  it('length 终值（output 0、input ≥ 0.99 窗）经真判桶携窗判 overflow → 走溢出腿 compactForOverflow → compacted 续入 completed（修前红：直接 failed、零 llm/retry）', async () => {
+    const compactionCalls: number[] = [];
+    const { driver, seen } = makeDriver({
+      scripts: [filledLength(), assistant({ content: [{ type: 'text', text: '压缩后续入' }] })],
+      classifyError: windowedClassify,
+      compactForOverflow: async (log) => {
+        compactionCalls.push(log.events().length);
+        return 'compacted';
+      },
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('长上下文');
+    expect(result.status).toBe('completed');
+    expect(compactionCalls).toHaveLength(1); // 名额 1/1
+    expect(seen).toHaveLength(2); // 续入即新流
+    // 失败尾遮蔽：起点 = length 终值 assistant 的 seq（正门 retry 形起点判据扩认 length 的消费位）
+    const retryEvent = driver.session.events().find((event) => event.type === 'llm/retry')!;
+    expect(retryEvent.data).toMatchObject({ attempt: 1, phase: 'scheduled', reason: 'overflow' });
+    // seq3 = assistant/message（length 终值）→ seq4 = 垫底的 turn/end(max-tokens)——失败尾整段盖住
+    expect(retryEvent.surfaceOp).toEqual({ op: 'replace', start: 3, end: 4 });
+    expect(
+      driver.session
+        .events()
+        .filter((event) => event.type === 'request/header')
+        .map((event) => (event.data as { reason: string }).reason),
+    ).toEqual(['initial', 'resume']);
+  });
+
+  it('length 溢出腿压无可压（nothing）→ exhausted(reason=overflow) + failed；agent_request_error 钩子零派发（条 7 射界维持「assistant error 在场」）', async () => {
+    const dispatch = new EventDispatch();
+    const received: AgentRequestErrorInput[] = [];
+    dispatch.registerEventNames([AGENT_REQUEST_ERROR_EVENT]);
+    dispatch.onWaterfall<AgentRequestErrorInput>(AGENT_REQUEST_ERROR_EVENT, (payload, next) => {
+      received.push(payload);
+      return next(payload);
+    });
+    const { driver } = makeDriver({
+      scripts: [filledLength()],
+      classifyError: windowedClassify,
+      compactForOverflow: async () => 'nothing',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      dispatch,
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    const retries = driver.session.events().filter((event) => event.type === 'llm/retry');
+    expect(retries.map((event) => (event.data as { phase: string }).phase)).toEqual(['scheduled', 'exhausted']);
+    expect(retries[1]!.data).toMatchObject({ attempt: 1, delayMs: 0, phase: 'exhausted', reason: 'overflow' });
+    expect(received).toEqual([]); // length 终值不派钩子（即便判 overflow）
+  });
+
+  it('非 overflow 的 length 终值收场不变（读法甲）：真判桶不携窗 / 未填满窗 → failed、零 llm/retry、零钩子派发、turn/end(max-tokens)', async () => {
+    for (const [label, terminal, classify] of [
+      ['不携窗（length 零输出路关闭）', filledLength(), (m: AssistantMessage): ErrorBucket => classifyError(m)],
+      [
+        '未填满窗（普通 max_tokens 截断）',
+        assistant({
+          stopReason: 'length',
+          usage: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+        }),
+        windowedClassify,
+      ],
+    ] as const) {
+      const dispatch = new EventDispatch();
+      const received: AgentRequestErrorInput[] = [];
+      dispatch.registerEventNames([AGENT_REQUEST_ERROR_EVENT]);
+      dispatch.onWaterfall<AgentRequestErrorInput>(AGENT_REQUEST_ERROR_EVENT, (payload, next) => {
+        received.push(payload);
+        return next(payload);
+      });
+      const { driver } = makeDriver({
+        scripts: [terminal],
+        classifyError: classify as (message: AssistantMessage) => ErrorBucket,
+        compactForOverflow: async () => 'compacted',
+        retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+        dispatch,
+      });
+      const result = await driver.submit('q');
+      expect(result, label).toMatchObject({ status: 'failed', stopReason: 'length' });
+      expect(types(driver), label).not.toContain('llm/retry');
+      expect(dataOf(driver, 'turn/end'), label).toEqual([{ reason: 'max-tokens' }]);
+      expect(received, label).toEqual([]);
+    }
+  });
+
+  it('length 终值不入 transient 腿：判桶桩回 transient 也不重试、钩子不问（判桶仅问 overflow——只开溢出腿）', async () => {
+    const { driver } = makeDriver({
+      scripts: [filledLength(), assistant({ content: [{ type: 'text', text: '不该到这' }] })],
+      classifyError: () => 'transient',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    expect(types(driver)).not.toContain('llm/retry');
+    expect(driver.session.events().filter((event) => event.type === 'assistant/message')).toHaveLength(1);
+  });
+
+  it('R59 续发预检第二消费位零变（04 §3.5 主控补充注 ②）：length 终值失败的 run 之后队列候牌照常续发（configFailed 仍 false——不入配置类熔断）', async () => {
+    const { driver, seen } = makeDriver({
+      scripts: [filledLength(), assistant({ content: [{ type: 'text', text: '续上的回答' }] })],
+      classifyError: windowedClassify,
+      compactForOverflow: async () => 'nothing', // 自救未成 → run 以 length failed 收场
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const first = driver.submit('首问');
+    const queued = driver.submit('候跑一', { queueFollowUp: true });
+    expect((await first).status).toBe('failed');
+    await queued;
+    expect(seen).toHaveLength(2); // 候跑续发（修前修后同——零变锁）
+    expect(driver.peekWaiting()).toEqual([]);
+  });
+});
+
+/* ---------------- 批 C·⑤ rescue 结构位（05 §1.1 llm/retry 词行 2026-12-05 批注 + 主控补充注——上下文自动压缩修复；呈现半边不在本批） ---------------- */
+
+describe('批 C·⑤ llm/retry{exhausted, reason:overflow} 的 rescue 结构位：nothing / failed / insufficient 三形；归因形〔e〕与其余组合不携', () => {
+  /** 取 exhausted 形的 llm/retry 载荷（恰一条断言由调用方按需补） */
+  const exhaustedOf = (driver: ConversationDriver): Record<string, unknown>[] =>
+    driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry' && (event.data as { phase: string }).phase === 'exhausted')
+      .map((event) => event.data as Record<string, unknown>);
+
+  it('nothing → rescue:nothing；failed → rescue:failed（errorMessage「retry 放弃：<outcome>」前缀维持向后兼容——不再作契约）', async () => {
+    for (const outcome of ['nothing', 'failed'] as const) {
+      const { driver } = makeDriver({
+        scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' })],
+        classifyError: () => 'overflow',
+        compactForOverflow: async () => outcome,
+        retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      });
+      const result = await driver.submit('q');
+      expect(result.status, outcome).toBe('failed');
+      const exhausted = exhaustedOf(driver);
+      expect(exhausted, outcome).toEqual([
+        {
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 0,
+          phase: 'exhausted',
+          errorMessage: `retry 放弃：${outcome}`,
+          reason: 'overflow',
+          rescue: outcome,
+        },
+      ]);
+    }
+  });
+
+  it('压缩成功续入后再次溢出 → rescue:insufficient（errorMessage = provider 原文——第三终态形）', async () => {
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'input too large #1' }),
+        assistant({ stopReason: 'error', errorMessage: 'input too large #2' }),
+      ],
+      classifyError: () => 'overflow',
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result.status).toBe('failed');
+    expect(exhaustedOf(driver)).toEqual([
+      {
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 0,
+        phase: 'exhausted',
+        errorMessage: 'input too large #2', // 再溢出的 provider 原文（态④原因句供数位）
+        reason: 'overflow',
+        rescue: 'insufficient',
+      },
+    ]);
+  });
+
+  it('归因形〔e〕：压缩成功续入后以异桶终错 → exhausted(reason=overflow) 不携 rescue（读侧缺位即「非三形」）', async () => {
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'context length exceeded' }),
+        assistant({ stopReason: 'error', errorMessage: 'server hiccup' }), // 续入后异桶（non-retryable）
+      ],
+      classifyError: (message) => (message.errorMessage?.includes('context length') ? 'overflow' : 'non-retryable'),
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result.status).toBe('failed');
+    const exhausted = exhaustedOf(driver);
+    expect(exhausted).toHaveLength(1);
+    expect(exhausted[0]).toMatchObject({ phase: 'exhausted', reason: 'overflow', errorMessage: 'server hiccup' });
+    expect(exhausted[0]).not.toHaveProperty('rescue');
+  });
+
+  it('其余 phase / reason 组合不携本位：transient 达帽 / 钩子 stop / 不可重试首败（零事件）', async () => {
+    const transient = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'rate limit #1' }),
+        assistant({ stopReason: 'error', errorMessage: 'rate limit #2' }),
+      ],
+      classifyError: () => 'transient',
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+    });
+    await transient.driver.submit('q');
+    for (const data of exhaustedOf(transient.driver)) expect(data).not.toHaveProperty('rescue');
+    // scheduled / aborted 相位恒不携（相位限定——只有 exhausted 表终态自救结果）
+    const scheduled = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' })],
+      classifyError: () => 'overflow',
+      compactForOverflow: async () => 'nothing',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    await scheduled.driver.submit('q');
+    const phases = scheduled.driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry')
+      .map((event) => (event.data as { phase: string; rescue?: string }).phase);
+    expect(phases).toEqual(['scheduled', 'exhausted']);
+    const scheduledData = scheduled.driver.session.events().find((event) => event.type === 'llm/retry')!.data as Record<
+      string,
+      unknown
+    >;
+    expect(scheduledData).not.toHaveProperty('rescue');
+  });
+});
+
+/* ---------------- 批 C 码面冷读首轮清偿（甲 F1 = 乙 N1 读法甲 / 甲 F3）——非 overflow 的 length 终值在复合形下同样不进 error settle 的任何落账 ---------------- */
+
+describe('批 C 冷读清偿：非 overflow 的 length 终值「维持修前收场」在复合形下成立（读法甲）+ 凭证刷新腿短路锁', () => {
+  /** 有输出、未填满窗的 length 终值（普通 max_tokens 截断——非 overflow） */
+  const plainLength = (): AssistantMessage =>
+    assistant({
+      stopReason: 'length',
+      provider: 'gw',
+      model: 'm1',
+      errorMessage: LENGTH_TRUNCATED_MESSAGE,
+      usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150 },
+    });
+  const retriesOf = (driver: ConversationDriver): Array<Record<string, unknown>> =>
+    driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry')
+      .map((event) => event.data as Record<string, unknown>);
+
+  it('甲 F1 形一：transient 续入段以非 overflow 的 length 收场 → durable 只留 scheduled、不追加 exhausted（修前红：多一条 exhausted）；live 收口序与修前同', async () => {
+    const { driver, live } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'rate limit exceeded' }), plainLength()],
+      classifyError: (message) =>
+        message.stopReason === 'error' && message.errorMessage?.includes('rate limit') ? 'transient' : 'non-retryable',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    const retries = retriesOf(driver);
+    expect(retries).toHaveLength(1); // 修前红锚：续入前的 transient scheduled 之外零增
+    expect(retries[0]).toMatchObject({ phase: 'scheduled', decidedBy: 'host' });
+    expect(retries[0]).not.toHaveProperty('reason');
+    // live 收口序：续入 resumed → 续入段 failed → 终态 exhausted（修前同）
+    expect(live.filter((event) => event.type === 'retry_wait_end').map((event) => event.outcome)).toEqual([
+      'resumed',
+      'exhausted',
+    ]);
+  });
+
+  it('甲 F1 形二：溢出自救续入后以非 overflow 的 length 收场 → durable 只留 overflow scheduled、不落 exhausted(reason:overflow)、不携 rescue（修前红：多一条归因形 exhausted）', async () => {
+    const { driver } = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' }), plainLength()],
+      classifyError: (message) =>
+        message.stopReason === 'error' && message.errorMessage?.includes('context length')
+          ? 'overflow'
+          : 'non-retryable',
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    const retries = retriesOf(driver);
+    expect(retries).toHaveLength(1); // 修前红锚：归因块曾给 overflow 账面追加 exhausted
+    expect(retries[0]).toMatchObject({ phase: 'scheduled', reason: 'overflow' });
+    expect(retries.every((data) => !('rescue' in data))).toBe(true);
+  });
+
+  it('甲 F3：length 终值短路凭证刷新腿——authRefresh seam 桩 authFamily 恒真 + 携 provider 的非 overflow length → refreshNow 零调用、零 llm/retry、终态 failed/length', async () => {
+    const refreshCalls: string[] = [];
+    const seam: AuthRefreshSeam = {
+      authFamily: () => true,
+      refreshNow: async (provider) => {
+        refreshCalls.push(provider);
+        return { status: 'refreshed' };
+      },
+      notify: () => undefined,
+    };
+    const { driver } = makeDriver({
+      scripts: [plainLength()],
+      classifyError: () => 'non-retryable',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      authRefresh: seam,
+    });
+    const result = await driver.submit('q');
+    expect(result).toMatchObject({ status: 'failed', stopReason: 'length' });
+    expect(refreshCalls).toEqual([]); // 刷新腿不因 length 终值起跑（只开溢出腿的推论）
+    expect(retriesOf(driver)).toEqual([]);
+    // 形二：判 overflow 的 length（截断填满形）但未注入 compactForOverflow（溢出直接终态）——
+    // 该形会走到刷新腿判定位（非 overflow 的 length 在 settle 入段即被挡，到不了这里）：
+    // 段内 `!lengthTerminal` 门是本形唯一的闸，摘除即 authFamily 恒真的 seam 起刷新
+    const overflowCalls: string[] = [];
+    const overflowSeam: AuthRefreshSeam = {
+      authFamily: () => true,
+      refreshNow: async (provider) => {
+        overflowCalls.push(provider);
+        return { status: 'refreshed' };
+      },
+      notify: () => undefined,
+    };
+    const filled = makeDriver({
+      scripts: [
+        assistant({
+          stopReason: 'length',
+          provider: 'gw',
+          model: 'm1',
+          errorMessage: LENGTH_TRUNCATED_MESSAGE,
+          usage: { input: 126_720, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 126_720 },
+        }),
+      ],
+      classifyError: (message) => classifyError(message, 128_000), // 真判桶携窗 → overflow
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      authRefresh: overflowSeam,
+    });
+    const filledResult = await filled.driver.submit('q');
+    expect(filledResult).toMatchObject({ status: 'failed', stopReason: 'length' });
+    expect(retriesOf(filled.driver)).toEqual([]); // 溢出直接终态（未注入自救）
+    expect(overflowCalls).toEqual([]); // 刷新腿对判 overflow 的 length 同短路
   });
 });

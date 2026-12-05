@@ -421,6 +421,8 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
    * 行、enter 下一字段 / 保存行提交、字段内完整单行编辑（←/→/home/end/
    * backspace/delete、光标可见窗）、提交必填空 → 表单内红字 + 焦点跳该字段
    * （不结算）、req.errors 重问 → 焦点跳首坏字段、esc 返 WIZARD_BACK。
+   * 字段携 hint（WizardFormField.hint）时字段行下常呈一行 dim 输入提示（measure
+   * 同计——批 C·①「上下文窗口」字段的 hint 位）。
    */
   form(req: WizardFormRequest): Promise<Readonly<Record<string, string>> | WizardBack | undefined> {
     return new Promise((resolve) => {
@@ -515,9 +517,13 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
         (phase.error !== undefined ? 2 : 0);
     } else if (phase.kind === 'confirm') body = 2 + (phase.req.lines !== undefined ? phase.req.lines.length : 0);
     else if (phase.kind === 'form') {
-      // 字段行 + 各自红字行 + 保存行 + `* 必填` 图例（存在必填字段时）+ 尾注
+      // 字段行 + 各自字段级输入提示行（WizardFormField.hint——dim 行居字段行下）
+      // + 各自红字行 + 保存行 + `* 必填` 图例（存在必填字段时）+ 尾注
       body = phase.req.fields.length + 1;
-      for (const field of phase.req.fields) if (phase.errors.has(field.id)) body += 1;
+      for (const field of phase.req.fields) {
+        if (field.hint !== undefined) body += 1;
+        if (phase.errors.has(field.id)) body += 1;
+      }
       if (phase.req.fields.some((field) => field.required === true)) body += 1;
       if (phase.req.note !== undefined) body += 1;
     } else body = Math.max(1, phase.lines.length);
@@ -730,6 +736,12 @@ export class SetupWizardPanel implements OverlayContent, WizardPrompter {
         const focused = phase.focus === index;
         this.paintFormField(buffer, region, line, field, phase.values.get(field.id)!, focused);
         line++;
+        // 字段级输入提示（WizardFormField.hint——dim 行居字段行下、红字行上；缩进两
+        // 列对齐 `› ` 光标位之后的标签；缺席不呈；超宽 … 收口同尾注律）
+        if (field.hint !== undefined && line < contentEnd) {
+          buffer.writeText(line, region.col + 2, ellipsize(field.hint, region.width - 2), HINT_STYLE);
+          line++;
+        }
         const error = phase.errors.get(field.id);
         if (error !== undefined && line < contentEnd) {
           buffer.writeText(line, region.col, ellipsize(`  ${error}`, region.width), this.errorStyle);
