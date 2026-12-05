@@ -3328,8 +3328,16 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     await rigBadTierEvent(dataDir, ws, { type: 'sandbox/mode', data: { mode: 'bogus' } });
     const second = await rigEntry(dataDir, ws);
     await until(() => stripAnsi(second.io.output).includes('› 档位探针'));
+    const mark = second.io.output.length;
     second.io.send('/sandbox\r');
+    // fold 坏词 fail-loud 在开屏面收为错误回执（不崩选择器）：BaseError 折 `code：message`
     await until(() => second.io.output.includes('沙箱模式读取失败：SANDBOX_MODE_INVALID：'));
+    // 不开屏（2026-12-05 码面冷读甲路 MU48 对照——既有档位面水位补齐）：档位面 catch 与
+    // 审批策略面 catch 同律「面板错误回执」——回执照出后弹层不开（无标题帧 / 无副屏进入序）
+    await tick();
+    await tick();
+    expect(second.io.output.slice(mark)).not.toContain('更新模型权限');
+    expect(second.io.output.slice(mark)).not.toContain('\x1b[?1049h');
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
@@ -4548,6 +4556,45 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     await until(() => io.output.slice(mark).includes(ALT_LEAVE));
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+
+  it('【码面冷读补锁 F-3】/permissions 摘要行策略读位的读失败降级（05 §1.1 行主控补充注 ②「面板错误回执」）：坏词策略事件下回执「审批策略读取失败：APPROVAL_POLICY_INVALID：」且弹层不开——无标题帧、无副屏进入序、不拿启动值冒充现值', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-r39-polbad-data-'), rigDir('tui-r39-polbad-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      // 会话日志直写坏词策略事件（append 面校验之外的形——日志坏行 / 异源写入；fold 全量正扫 fail-loud）
+      stack
+        .driverOf(stack.channels.focusedId!)!
+        .session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const mark = io.output.length;
+      io.send('/permissions\r');
+      // 开屏与回执在同一次同步调用内定夺——等「回执」或「弹层标题」任一在场再断言（变异下弹层
+      // 抢占画面时回执画不出来——谓词取或，红才落在下面「弹层不该开」的显式断言上而非轮询超时）
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
+          io.output.slice(mark).includes(PICKER_TITLE),
+      );
+      await tick();
+      await tick();
+      // 回执：BaseError 码直呈（foldErrorText 折面单源——与档位面「沙箱模式读取失败：」同形）
+      expect(squash(io.output.slice(mark))).toContain(squash('审批策略读取失败：APPROVAL_POLICY_INVALID：'));
+      expect(squash(io.output.slice(mark))).toContain('审批策略无效');
+      // 不开屏
+      expect(io.output.slice(mark)).not.toContain(PICKER_TITLE); // 无弹层标题帧
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 无副屏进入序
+      expect(stripAnsi(io.output.slice(mark))).not.toContain('审批策略：ask'); // 不拿启动值冒充现值
+      // 主屏完好——回执后 ctrl+d 干净退出（弹层未开则无占用降级、无悬屏）
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
   });
 
   it('R39：/sandbox 是 /permissions 的隐藏别名——键入开同一弹层（含带参形）；补全源与 /help 命令册不列，/permissions 正名在册（修前红：/sandbox 自带计数头弹层且在册）', async () => {
