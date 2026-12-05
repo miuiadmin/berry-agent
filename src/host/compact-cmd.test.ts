@@ -3,6 +3,8 @@
  * 会话解析序 + busy 执法 + 事实件补读；B2R——完成尾强制重画腿；程序常量
  * 非 AI 文本，逐字断言即锁）。
  */
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionEvent } from '../contracts/index.js';
 import type { ManualOutcome } from '../compaction/index.js';
@@ -11,6 +13,7 @@ import {
   COMPACT_USAGE,
   compactOutcomeText,
   lastCompactionEndFactsOf,
+  manualSettledFactsOf,
   runCompactCommand,
   type CompactCommandDeps,
 } from './compact-cmd.js';
@@ -240,5 +243,43 @@ describe('runCompactCommand 完成尾强制重画腿', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('排队兑现回执事实件映射 manualSettledFactsOf（落账静默期律——码面冷读乙路收尾二轮 D5）', () => {
+  const endFacts = { error: '陈旧的旧 end 原因' };
+
+  it('failed 档原因句优先事件携带位（兑现丢弃形——零 durable 事件，读日志只会读到旧 end）', () => {
+    expect(
+      manualSettledFactsOf({ sessionId: 's', outcome: 'failed', error: '暂存的压缩在兑现前已不再适用' }, endFacts),
+    ).toEqual({ error: '暂存的压缩在兑现前已不再适用' });
+    expect(
+      manualSettledFactsOf({ sessionId: 's', outcome: 'failed', error: '暂存的压缩在兑现前已不再适用' }, undefined),
+    ).toEqual({ error: '暂存的压缩在兑现前已不再适用' });
+  });
+
+  it('failed 档事件未携原因句（五步失败形——end 载荷与出口同笔）：回落日志补读', () => {
+    expect(manualSettledFactsOf({ sessionId: 's', outcome: 'failed' }, endFacts)).toEqual({
+      error: '陈旧的旧 end 原因',
+    });
+    expect(manualSettledFactsOf({ sessionId: 's', outcome: 'failed' }, undefined)).toEqual({ error: undefined });
+  });
+
+  it('compacted 档数字两源合流、nothing 档无事实件（既有律零变）', () => {
+    expect(
+      manualSettledFactsOf({ sessionId: 's', outcome: 'compacted', occludedMessages: 7 }, { occludedMessages: 9 }),
+    ).toEqual({
+      occludedMessages: 7,
+    });
+    expect(manualSettledFactsOf({ sessionId: 's', outcome: 'compacted' }, { occludedMessages: 9 })).toEqual({
+      occludedMessages: 9,
+    });
+    expect(manualSettledFactsOf({ sessionId: 's', outcome: 'nothing' }, endFacts)).toBeUndefined();
+  });
+
+  it('源级引用锁：栈级排队兑现接线经本函数取事实件（不内联三目——否则事件携带的原因句被旧 end 顶替）', async () => {
+    const source = await readFile(fileURLToPath(new URL('./conversation-stack.ts', import.meta.url)), 'utf8');
+    expect(source.includes('compactOutcomeText(event.outcome, manualSettledFactsOf(event, endFacts))')).toBe(true);
+    expect(source.includes('? { error: endFacts?.error }')).toBe(false);
   });
 });

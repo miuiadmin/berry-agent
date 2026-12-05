@@ -24,6 +24,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { computeVerdict, driftStatsOf, errLineCountOf, seqBreaksOf } from './soak-verdict.mjs';
+import { readFileSync } from 'node:fs';
 
 /** computeVerdict 全绿基线入参（模块级共享——五判据基线 + 新判据未启用恒绿） */
 const greenBase = {
@@ -272,5 +273,30 @@ describe("computeVerdict——延迟漂移判据（研究档 C5'）", () => {
   it('延迟漂移：帽内绿（ratio ≤ 帽）', () => {
     const v = computeVerdict({ ...greenBase, driftRatio: 3, driftCap: 3 });
     expect(v.green).toBe(true);
+  });
+});
+
+describe('无人值守腿② 参数配套静态锁（soak.mjs 源——窗声明 × 填充块 × 判阈口径）', () => {
+  // 判阈口径（上下文自动压缩修复批 A）：比较量 = 在窗四桶全和、分母 = 会话当前模型
+  // 的目录窗口——供笔携目录窗口。腿② 的达标前提因此变成「填充轮用量 ≥ 阈值比例 ×
+  // echo 模型声明的窗」，而窗声明又进 complete 溢出检测。两向约束在此执法：
+  //   ① 过阈：填充块 token 估算（chars / 4）÷ 窗 ≥ 阈值 0.5 ×（1 + 裕度 10%）；
+  //   ② 不误判溢出：同一估算 ≤ 窗 ×（1 − 裕度 20%）。
+  const source = readFileSync(new URL('./soak.mjs', import.meta.url), 'utf8');
+  const windowOf = Number(/contextWindow:\s*(\d+)/.exec(source)?.[1]);
+  const fillerChars = Number(/const FILLER_BLOCK_CHARS = ([\d_]+);/.exec(source)?.[1]?.replaceAll('_', ''));
+  const fillerTokens = Math.ceil(fillerChars / 4);
+
+  it('echo 模型窗声明与填充块在场且为数值（锚漂移即红——人工对读）', () => {
+    expect(Number.isFinite(windowOf) && windowOf > 0).toBe(true);
+    expect(Number.isFinite(fillerChars) && fillerChars > 0).toBe(true);
+  });
+
+  it('过阈：填充轮用量 ≥ 阈值 0.5 × 窗（留 10% 裕度）——修前红锚：窗声明 400k 下 115k / 400k = 28.9% 永不触发', () => {
+    expect(fillerTokens / windowOf).toBeGreaterThanOrEqual(0.5 * 1.1);
+  });
+
+  it('不误判：填充轮请求 token 峰值留在窗下并留 20% 裕度（窗声明进 complete 溢出检测）', () => {
+    expect(fillerTokens / windowOf).toBeLessThanOrEqual(0.8);
   });
 });

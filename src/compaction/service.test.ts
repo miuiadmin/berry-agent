@@ -737,9 +737,41 @@ describe('U4 接管缝', () => {
     await rig.service.drain();
     const fallback = log.eventsOfType('compaction/fallback')[0]!;
     expect(fallback.data).toMatchObject({ source: 'plugin:bad-tuner', stage: 'rejected' });
+    expect(String((fallback.data as { error: string }).error)).toContain('越宿主原案界'); // 原因分档：界检
     // 宿主原案续跑
     expect(log.eventsOfType('compaction/surface')[0]!.surfaceOp).toMatchObject({ start: 4, end: 12 });
     expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'completed' });
+  });
+
+  it('调整途拒绝原因分档：越界取「越宿主原案界」——正门合法的越界案与对齐位空区间案各有独立锁（不被干跑补偿）', async () => {
+    const run = async (adjust: { start: number; end?: number }) => {
+      const rig = makeRig(['原案摘要'], {
+        onBeforeCompact: async (input) => ({
+          value: { ...input, plan: { ...input.plan, ...adjust } },
+          lastAdjustedBy: 'tuner',
+        }),
+      });
+      const log = sixTurnLog();
+      rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+      await rig.service.drain();
+      return {
+        error: String((log.eventsOfType('compaction/fallback')[0]!.data as { error: string }).error),
+        surface: log.eventsOfType('compaction/surface')[0]!.surfaceOp,
+      };
+    };
+    // 越界案本身过得了正门（start = 0 是合法对齐位）——拒绝只能来自界检，不来自干跑
+    expect(await run({ start: 0 })).toMatchObject({
+      error: expect.stringContaining('越宿主原案界'),
+      surface: { start: 4, end: 12 },
+    });
+    // 扩尾到 tail 窗之外（宿主原案 end 12 → 20）：同理
+    const widened = await run({ start: 4, end: 20 });
+    expect(widened.error).toContain('越宿主原案界');
+    expect(widened.error).not.toContain('未过会话正门干跑');
+    // 对齐位上的空区间（只含 turn/start，无投影消息）：干跑本身会过，拒绝来自空区间检
+    const empty = await run({ start: 8, end: 8 });
+    expect(empty.error).toContain('区间内无投影消息');
+    expect(empty.error).not.toContain('未过会话正门干跑');
   });
 
   it('veto：落 start{willRetry:true} + end{vetoed} 对；无摘要无遮蔽；冷却锚不动（重触发再问）', async () => {
@@ -1146,9 +1178,9 @@ describe('obs-b 压缩判据观测（compaction/skip 五门）', () => {
     expect(skips[0]!.data).toMatchObject({
       gate: 'pending',
       basis: 'usage',
-      estTokens: 100_000,
+      estTokens: 107_000, // 在窗四桶全和 = input 100K + cacheRead 7K（05 §2.1 阈值段 2026-12-05 批注【批 A·①】）
       effectiveWindow: 200_000,
-      cacheRead: 7_000, // fire 判据快照随真值笔透传（与 start 同律）
+      cacheRead: 7_000, // fire 判据快照随真值笔透传（与 start 同律——全和中的缓存占比）
     });
     expect(log.eventsOfType('compaction/end')).toHaveLength(1); // 首触发真收场
   });

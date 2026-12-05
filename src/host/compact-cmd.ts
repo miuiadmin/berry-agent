@@ -22,7 +22,7 @@
  */
 import type { SessionEvent } from '../contracts/index.js';
 import { BaseError, formatElapsedRecap } from '../contracts/index.js';
-import type { ManualCompactOptions, ManualOutcome } from '../compaction/index.js';
+import type { ManualCompactOptions, ManualOutcome, ManualQueuedSettledEvent } from '../compaction/index.js';
 import type { SessionLog } from '../session/index.js';
 
 /** /compact 用法（assembly 通道命令注册 description 位——SESSION_EXPORT_USAGE 同族） */
@@ -120,6 +120,23 @@ export function lastCompactionEndFactsOf(events: readonly SessionEvent[]): Compa
     }
     return undefined; // vetoed 等他路终态——非本路事实不采
   }
+  return undefined;
+}
+
+/**
+ * 排队兑现回执的事实件映射（onManualQueuedSettled 消费位单源——栈级接线与测试共调）：
+ * compacted 档数字优先事件载荷、缺席回落 end 事实件补读（两源合流律）；failed 档
+ * 原因句优先事件携带位（落账静默期律的「兑现丢弃」形——零 durable 事件、无 end 可
+ * 补读），缺席回落 end 事实件补读；nothing 档无事实件。
+ */
+export function manualSettledFactsOf(
+  event: ManualQueuedSettledEvent,
+  endFacts: CompactReceiptFacts | undefined,
+): CompactReceiptFacts | undefined {
+  if (event.outcome === 'compacted') {
+    return { occludedMessages: event.occludedMessages ?? endFacts?.occludedMessages };
+  }
+  if (event.outcome === 'failed') return { error: event.error ?? endFacts?.error };
   return undefined;
 }
 

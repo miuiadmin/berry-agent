@@ -83,7 +83,7 @@ node tools/soak.mjs --rounds 24 --drift-cap 2.5                # 收紧延迟漂
 - **kill 演练**（`--kill-exercise`）：pid+token 双换代、断点会话续接完成、durable 台账只增不减，三项全过才 PASS；
 - **daemon.log error 行**：判收面——行数 ≤ `--err-lines-cap`（默认上限 0：error 行增长即红，不再带病绿）；已知噪声源可传上限放宽；
 - **seq 无洞**：结束时逐会话校验 durable 事件 seq 从 0 起相邻差恰 1（与恢复测试的进程内不变式同源——中段丢条/序号断线由此拦，count-based 只增不减拦不住）；
-- **无人值守三腿**（`--unattended`，研究项 C4'）：① 跨 tick 会话——echo 插件注册 every:1m 巡检行，前台全静默过 5min 静默窗后自治 fire，非驱动器会话结束 ok 计数 ≥1；② 跨压缩窗——专用会话打 460KB 填充轮（判据分母 = fallbackWindowTokens 200k 常量、当前轮足额入请求故单轮过阈）至 `compaction/start` 落账 ≥1 且压缩后续接轮 ok（双达标才计）；③ 跨停靠唤醒——本轨道未启用（budget 为启动定值、进程内不可驱动至绿终态），`dockResumeOk` 恒 null 容忍；
+- **无人值守三腿**（`--unattended`，研究项 C4'）：① 跨 tick 会话——echo 插件注册 every:1m 巡检行，前台全静默过 5min 静默窗后自治 fire，非驱动器会话结束 ok 计数 ≥1；② 跨压缩窗——专用会话打 460KB 填充轮（判据分母 = echo 模型声明的上下文窗口 200k、当前轮足额入请求故单轮过阈）至 `compaction/start` 落账 ≥1 且压缩后续接轮 ok（双达标才计）；③ 跨停靠唤醒——本轨道未启用（budget 为启动定值、进程内不可驱动至绿终态），`dockResumeOk` 恒 null 容忍；
 - **延迟漂移**（`--drift-cap`，默认 3.0）：末 1/3 逐轮 dt 中位数 ÷ 首 1/3 中位数 ≤ 上限——劣化趋势（如事件积压/投影重建变慢）由此拦；kill 重启预热轮剔样本；整数轮样本 <6 恒豁免（quick 三轮天然不执法，防 nightly 假红）。
 
 预算含义：`--rss-budget-mb N` 是稳态 RSS 峰值上限，超上限退出码 1（CI nightly 防回归闸用——nightly 实接 384MB 上限，红时自动收集现场产物并开 issue 告警）。退出码 0 = 七判据全绿（轮次 / 演练 / 预算 / error 行上限 / seq 无洞 / 无人值守三腿〔仅 `--unattended` 执法〕/ 延迟漂移〔样本足才执法〕）；1 = 任一失败。产物（每轮 jsonl + daemon.log + 临时数据目录路径）结束时打印，留存不清理。
