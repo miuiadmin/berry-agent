@@ -190,6 +190,14 @@ export function planSegment(input: {
     while (cursor < events.length && events[cursor]!.surfaceOp !== undefined) {
       cursor += 1;
       moved = true;
+      // 压缩块的闭段事件紧随其遮蔽指令（surface 后一位 = compaction/end）——块的
+      // 结构事件不是 turn 体、也永不可被遮：一并越过，起点落到块后首个事件（正门
+      // 起点对齐律第四形「紧随上一压缩块的闭段事件」——05 §2.1 边缘纪律段批注）。
+      // 修前只越 surface 不越 end：H1 形（上一段终点 = 前次摘要载体）之后起点停在
+      // compaction/end 位、正门三形皆不满足——连续压缩第三段起三路每触必败
+      if (events[cursor]?.type === 'compaction/end' && events[cursor - 1]?.type === 'compaction/surface') {
+        cursor += 1;
+      }
     }
     for (const event of events) {
       const op = event.surfaceOp;

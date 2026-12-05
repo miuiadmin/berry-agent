@@ -1201,9 +1201,11 @@ describe('阈值触发 usage 真值笔', () => {
     expect(lastUsageFactOf(logOf([ev({ input: 0, output: 12 })])).usage).toEqual({ input: 0, output: 12 });
     // 全零 = 无真值（中止早退 / 脚本零报形）
     expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })])).usage).toBeUndefined();
-    // input 位坏形（非数）= 无真值；非有限数不入笔
-    expect(lastUsageFactOf(logOf([ev({ input: 'x', cacheRead: 9 })])).usage).toBeUndefined();
-    expect(lastUsageFactOf(logOf([ev({ input: Number.NaN, cacheRead: 9 })])).usage).toBeUndefined();
+    // input 位坏形（非数 / 非有限数）按 0 计——不致整笔丢弃，可信与否只看在窗全和
+    expect(lastUsageFactOf(logOf([ev({ input: 'x', cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    expect(lastUsageFactOf(logOf([ev({ input: Number.NaN, cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    // input 位坏形且其余桶无值 = 全和为 0 = 无真值
+    expect(lastUsageFactOf(logOf([ev({ input: 'x' })])).usage).toBeUndefined();
   });
 
   it('lastUsageFactOf cache 两桶同笔（RP4 basis 五件数据源）：数型透传、缺桶/坏形不猜', () => {
@@ -1228,7 +1230,7 @@ describe('阈值触发 usage 真值笔', () => {
   it('全链：run 终态 handleRunSettled 收到日志末条 assistant 真计量（faux 实算值正数）', async () => {
     const { rt } = rigRuntime();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
-    const settled: Array<{ usage?: { input: number; contextWindow?: number }; logSessionId: string }> = [];
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -1237,7 +1239,7 @@ describe('阈值触发 usage 真值笔', () => {
       // 计量服务替身（测试注入面）：只记录阈值触发的入参形状
       compaction: {
         handleRunSettled: (input) => {
-          settled.push({ usage: input.usage, logSessionId: input.log.sessionId });
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
         },
         compactForOverflow: async () => 'nothing' as const,
         // 手动路桩腿（05 §2.2 第四入口——接口扩面随迁；本测试不消费手动路）
@@ -1256,7 +1258,38 @@ describe('阈值触发 usage 真值笔', () => {
     expect(settled[0]!.usage!.input).toBeGreaterThan(0);
     // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型的
     // 目录窗口（faux 模型缺省 128K）——修前不携带、服务侧分母恒取回退值 200K
-    expect(settled[0]!.usage?.contextWindow).toBe(128_000);
+    expect(settled[0]!.contextWindow).toBe(128_000);
+    await rt.shutdown();
+  });
+
+  it('估算路（末条无可信计量）供笔仍携窗：usage 缺席、顶层 contextWindow = 目录窗口（修前红：估算路分母恒回落回退值）', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [zeroUsageProvider(faux)],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '零计量结算');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.usage).toBeUndefined(); // 末条四桶全零 = 无可信计量 → 估算路
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：估算路不携窗 → 服务侧分母回落 200K
     await rt.shutdown();
   });
 
@@ -1266,7 +1299,7 @@ describe('阈值触发 usage 真值笔', () => {
       provider: 'faux-stack',
       models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
     });
-    const settled: Array<{ usage?: { input: number; contextWindow?: number }; logSessionId: string }> = [];
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -1274,7 +1307,7 @@ describe('阈值触发 usage 真值笔', () => {
       env: {},
       compaction: {
         handleRunSettled: (input) => {
-          settled.push({ usage: input.usage, logSessionId: input.log.sessionId });
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
         },
         compactForOverflow: async () => 'nothing' as const,
         compactNow: async () => 'failed' as const,
@@ -1286,12 +1319,12 @@ describe('阈值触发 usage 真值笔', () => {
     const receipt = await stack.submitText(session.sessionId, '真计量');
     expect(receipt).toMatchObject({ status: 'completed' });
     expect(settled).toHaveLength(1);
-    expect(settled[0]!.usage?.contextWindow).toBe(64_000); // 修前红锚：undefined
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：undefined
     // per-session 显式覆盖优先：子会话覆盖到 m1（128K）——取窗与驱动模型取值器同语义
     const child = stack.manager.create({ workspaceRoot: rigWorkspace(), origin: 'delegation', model: 'faux-stack/m1' });
     faux.setResponses([() => messageOf('stop')]);
     await stack.submitText(child.sessionId, '覆盖会话真计量');
-    expect(settled.find((entry) => entry.logSessionId === child.sessionId)?.usage?.contextWindow).toBe(128_000);
+    expect(settled.find((entry) => entry.logSessionId === child.sessionId)?.contextWindow).toBe(128_000);
     await rt.shutdown();
   });
 });
@@ -2250,6 +2283,38 @@ function gatewayRewriteProvider(
     streamSimple: (model, context, options) => wrapStream(base.streamSimple(model, context, options)),
   };
   return wrapped;
+}
+
+/**
+ * 零计量 provider 包装（估算路夹具——faux 恒实算 usage，须在终值处归零才能造出
+ * 「末条 assistant 无可信计量」的结算形）：终态 assistant 报文的四桶全归零，其余透传。
+ */
+function zeroUsageProvider(faux: ReturnType<typeof fauxProvider>): Provider {
+  const base = faux.provider;
+  const ZERO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  const zero = (message: unknown): unknown =>
+    (message as { role?: string; usage?: unknown } | undefined)?.role === 'assistant'
+      ? { ...(message as object), usage: ZERO_USAGE }
+      : message;
+  const wrapStream = (stream: AssistantMessageEventStream): AssistantMessageEventStream => {
+    const out = createAssistantMessageEventStream();
+    void (async () => {
+      for await (const event of stream) {
+        out.push(
+          event.type === 'done'
+            ? ({ ...event, message: zero((event as { message?: unknown }).message) } as typeof event)
+            : event,
+        );
+      }
+      out.end(zero(await stream.result()) as PiAssistantMessage);
+    })();
+    return out;
+  };
+  return {
+    ...base,
+    stream: (model, context, options) => wrapStream(base.stream(model, context, options)),
+    streamSimple: (model, context, options) => wrapStream(base.streamSimple(model, context, options)),
+  };
 }
 
 describe('预算读面接线 + usage 桥接单点（04 §5 #41/#44）', () => {

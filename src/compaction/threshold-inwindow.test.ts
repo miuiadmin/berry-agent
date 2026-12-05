@@ -164,3 +164,38 @@ describe('handleRunSettled 判阈供笔（05 §2.1「真值供笔定形注」批
     expect(log.events().at(-4)!.data).toMatchObject({ estTokens: 80_000, effectiveWindow: 150_000 });
   });
 });
+
+describe('估算路分母 = 顶层携窗（05 §2.1「真值供笔定形注」2026-12-05 主控裁定注——估算路亦取目录窗口）', () => {
+  it('真值缺席时以顶层 contextWindow 为分母：目录窗 ≠ 配置槽回退值 → 按目录窗触发、basis.effectiveWindow = 目录窗（修前红：恒回落 200K）', async () => {
+    const estTokens = Math.ceil(sixTurnLog('s-est').projectedChars() / 4); // 估算支路比较量（chars/4——服务侧同式）
+    // 窗 = 估算值 → 占用 100% 达阈；回退值 200K 下不足 50%
+    const rig = makeRig();
+    const log = sixTurnLog('s-est');
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, contextWindow: estTokens });
+    await rig.service.drain();
+    expect(tailTypes(log, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(log.events()[before]!.data).toMatchObject({ basis: 'estimate', estTokens, effectiveWindow: estTokens });
+    expect(log.events()[before]!.data).not.toHaveProperty('cacheRead');
+    // 对照：不携窗 → 回落配置槽 fallbackWindowTokens → below 不落账
+    const control = makeRig();
+    const controlLog = sixTurnLog('s-est-ctl');
+    control.service.handleRunSettled({ log: controlLog });
+    await control.service.drain();
+    expect(controlLog.events().some((event) => event.type.startsWith('compaction/'))).toBe(false);
+  });
+
+  it('真值在场时顶层携窗与随笔携窗同效；两者皆缺回落配置槽', async () => {
+    const run = async (input: { usage?: { input: number; contextWindow?: number }; contextWindow?: number }) => {
+      const rig = makeRig();
+      const log = sixTurnLog();
+      const before = log.events().length;
+      rig.service.handleRunSettled({ log, ...input });
+      await rig.service.drain();
+      return (log.events()[before]?.data as { effectiveWindow?: number } | undefined)?.effectiveWindow;
+    };
+    expect(await run({ usage: { input: 70_000 }, contextWindow: 128_000 })).toBe(128_000); // 顶层携窗
+    expect(await run({ usage: { input: 70_000, contextWindow: 128_000 } })).toBe(128_000); // 旧形随笔携窗
+    expect(await run({ usage: { input: 150_000 } })).toBe(200_000); // 皆缺 → 回退
+  });
+});

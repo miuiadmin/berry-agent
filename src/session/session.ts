@@ -370,15 +370,25 @@ export class SessionLog {
     // 紧随闭合 turn 的切点即次 turn 单元首位；U4-3 装配批集成勘正——原两形
     // 在真实日志形下永假致阈值路不可落账）/ 紧接上次遮蔽终点（连续压缩切点
     // ——判据是既存遮蔽区间终点恰为 start-1，全日志扫描；prev 事件自身携带
-    // surfaceOp 的旧判据是死码：被遮蔽节点永不带遮蔽）
+    // surfaceOp 的旧判据是死码：被遮蔽节点永不带遮蔽）/ 第四形「紧随上一压缩
+    // 块的闭段事件」（2026-12-05——05 §2.1 边缘纪律段批注：start-1 为
+    // compaction/end、start-2 为携信封的 compaction/surface。H1 形〔上一段终点 =
+    // 前次摘要载体 seq〕之后块的 surface / end 两件结构事件紧贴遮蔽终点之后，
+    // 起点推进越过两件落到块后首个事件——修前三形皆不满足、连续压缩第三段起
+    // 每触必拒。判据只认块尾两件：孤儿闭段对〔vetoed / failed 的两件形〕与其前
+    // 无遮蔽指令的 end 不设第四形）
     if (op.start !== 0) {
       const first = this.log[op.start]!;
       const afterTurnEnd = this.log[op.start - 1]?.type === 'turn/end';
       const afterOcclusion = this.log.some((event) => event.surfaceOp?.end === op.start - 1);
-      if (first.type !== 'turn/start' && !afterTurnEnd && !afterOcclusion) {
+      const afterCompactionBlock =
+        this.log[op.start - 1]?.type === 'compaction/end' &&
+        this.log[op.start - 2]?.type === 'compaction/surface' &&
+        this.log[op.start - 2]?.surfaceOp !== undefined;
+      if (first.type !== 'turn/start' && !afterTurnEnd && !afterOcclusion && !afterCompactionBlock) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点）`,
+          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件）`,
         );
       }
     }

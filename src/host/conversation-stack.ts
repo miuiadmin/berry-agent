@@ -2203,14 +2203,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     const fact = lastUsageFactOf(driver.session);
     compaction.handleRunSettled({
       log: driver.session,
-      ...(fact.usage !== undefined
-        ? {
-            usage: {
-              ...fact.usage,
-              contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
-            },
-          }
-        : {}),
+      ...(fact.usage !== undefined ? { usage: fact.usage } : {}),
+      // 分母恒携（真值在场与否都携）：估算路同取目录窗口——05 §2.1「真值供笔定形注」
+      // 主控裁定注（码面冷读甲须修 F2）
+      contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
     });
   });
 
@@ -2666,11 +2662,13 @@ export function lastUsageFactOf(log: SessionLog): {
       const value = record[key];
       return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
     };
-    const input = bucket('input');
+    // 四桶缺桶 / 非数一律按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧）：
+    // input 位坏形不致整笔丢弃，可信与否只看在窗全和
+    const input = bucket('input') ?? 0;
     const output = bucket('output');
     const cacheRead = bucket('cacheRead');
     const cacheWrite = bucket('cacheWrite');
-    if (input === undefined || inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return {};
+    if (inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return {};
     return {
       usage: {
         input,

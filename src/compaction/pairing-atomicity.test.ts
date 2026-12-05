@@ -486,3 +486,173 @@ describe('五步骨架原子性与正门干跑（05 §2.1 五步骨架批注【�
     expect(rig.warns.some((message) => message.includes('[COMPACTION_FAILED]'))).toBe(true);
   });
 });
+
+/* ---------------- 连续压缩链与正门起点对齐律第四形（码面冷读甲路须修 F1 清偿） ---------------- */
+
+describe('连续压缩链：起点对齐律第四形「紧随上一压缩块的闭段事件」（05 §2.1 边缘纪律段 2026-12-05 批注）', () => {
+  /** 全缓冲里的摘要载体事件（source=compaction 的 user/message） */
+  const carriersOf = (log: SessionLog) =>
+    log
+      .events()
+      .filter((event) => event.type === 'user/message' && (event.data as { source?: string }).source === 'compaction');
+
+  it('纯问答经真实服务连续 5 次压缩（H1 形：每段终点 = 前次摘要载体）：全 completed、旧载体逐段并入不堆积（修前红：第 3 段起每触 start + end(failed)）', async () => {
+    const rig = makeRig({ config: { tailKeep: 4 } });
+    const log = sixTurnLog();
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    const carriers = carriersOf(log); // 首段摘要载体在列
+    let lastRangeEnd = log.events().findLast((event) => event.type === 'compaction/surface')!.surfaceOp!.end;
+    for (let round = 2; round <= 5; round++) {
+      const previousCarrier = carriers.at(-1)!;
+      const earlierCarrier = carriers.at(-2); // 第 3 段起在场——其块紧贴在起点之前
+      qaTurn(log, `续${round}甲`);
+      qaTurn(log, `续${round}乙`);
+      const before = log.events().length;
+      rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+      await rig.service.drain();
+      expect(
+        log
+          .events()
+          .slice(before)
+          .map((event) => event.type),
+        `第 ${round} 段落账序`,
+      ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+      expect(log.events().at(-1)!.data, `第 ${round} 段终因`).toMatchObject({ reason: 'completed' });
+      // H1：每段遮蔽终点 = 前次摘要载体 seq（起点落在上一压缩块闭段事件之后）
+      const surface = log.events().findLast((event) => event.type === 'compaction/surface')!;
+      expect(surface.surfaceOp!.end, `第 ${round} 段终点`).toBe(previousCarrier.seq);
+      if (earlierCarrier === undefined) {
+        expect(surface.surfaceOp!.start, '第 2 段起点').toBe(lastRangeEnd + 1); // 紧接上次遮蔽终点
+      } else {
+        // 第 3 段起：起点落在前前压缩块闭段事件之后（第四形）——该块的 surface / end
+        // 两件结构事件紧贴在上一段遮蔽终点（= 前次摘要载体）之后
+        expect(log.events()[earlierCarrier.seq + 1]!.type).toBe('compaction/surface');
+        expect(log.events()[earlierCarrier.seq + 2]!.type).toBe('compaction/end');
+        expect(surface.surfaceOp!.start, `第 ${round} 段起点`).toBe(earlierCarrier.seq + 3);
+      }
+      lastRangeEnd = surface.surfaceOp!.end;
+      carriers.push(carriersOf(log).at(-1)!);
+    }
+    expect(rig.warns).toEqual([]);
+    // 投影里只剩最后一段的摘要载体——旧载体全部被后续段并入（迭代链承接面）
+    expect(
+      log.projection().filter((message) => message.type === 'user' && message.source === 'compaction'),
+    ).toHaveLength(1);
+  });
+
+  it('随机真实形日志多段压缩：无一次 start + end(failed)——规划起点恒落正门对齐位', async () => {
+    // 确定性伪随机（线性同余——不用 Math.random，失败可复现）
+    let state = 0x2f6e2b1;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    let attempts = 0;
+    for (let seed = 0; seed < 24; seed++) {
+      const tailKeep = 2 + next(5);
+      const rig = makeRig({ config: { tailKeep } });
+      const log = makeLog(`s-rand-${seed}`);
+      const turns = 5 + next(6);
+      for (let t = 0; t < turns; t++) {
+        if (next(3) === 0) toolLoopTurn(log, `t${t}`, [1 + next(2), 1 + next(2)], next(4) !== 0);
+        else qaTurn(log, `t${t}`);
+      }
+      for (let round = 0; round < 3; round++) {
+        qaTurn(log, `r${round}`);
+        if (next(2) === 0) qaTurn(log, `r${round}b`);
+        const before = log.events().length;
+        rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await rig.service.drain();
+        attempts += 1;
+        const appended = log
+          .events()
+          .slice(before)
+          .map((event) => event.type);
+        const failed = log
+          .events()
+          .slice(before)
+          .filter(
+            (event) => event.type === 'compaction/end' && (event.data as { reason?: string }).reason === 'failed',
+          );
+        expect(failed, `seed ${seed} 第 ${round} 段出现失败闭段：${appended.join(',')}`).toEqual([]);
+        expect(rig.warns, `seed ${seed}`).toEqual([]);
+      }
+    }
+    expect(attempts).toBe(72); // 断言面非空洞
+  });
+
+  it('正门第四形：紧随完整压缩块闭段事件的起点放行；孤儿闭段对与无遮蔽指令的 end 不设第四形（修前红：第四形全拒）', () => {
+    const build = (tail: (log: SessionLog) => void): SessionLog => {
+      const log = makeLog();
+      qaTurn(log, '一');
+      qaTurn(log, '二');
+      tail(log);
+      return log;
+    };
+    const withBlock = (): SessionLog =>
+      build((log) => {
+        log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' }); // 8
+        const carrier = log.append('user/message', { content: '摘要', source: 'compaction' }); // 9
+        log.appendWithSurfaceOp(
+          'compaction/surface',
+          { summarySeq: carrier.seq },
+          { op: 'replace', start: 0, end: 3 },
+          [0, 1, 2, 3, carrier.seq],
+        ); // 10
+        log.append('compaction/end', { reason: 'completed' }); // 11
+        qaTurn(log, '三'); // 12..15
+      });
+    const occludeFrom = (log: SessionLog, start: number, end: number): unknown => {
+      const carrier = log.append('user/message', { content: '摘要二', source: 'compaction' });
+      try {
+        log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier.seq }, { op: 'replace', start, end }, [
+          ...rangeSeqs(start, end),
+          carrier.seq,
+        ]);
+        return undefined;
+      } catch (err) {
+        return err;
+      }
+    };
+    // 第四形：start = 12（前一位 compaction/end@11、再前一位携信封的 surface@10）——放行
+    expect(occludeFrom(withBlock(), 12, 12)).toBeUndefined();
+    // 既有三形不受影响：块后第二回合的起点（start−1 = turn/end）照旧放行
+    expect(occludeFrom(withBlock(), 16, 16)).toBeUndefined();
+    // 孤儿闭段对（vetoed 的 start + end 两件）：end 前一位不是 surface——不设第四形
+    const orphan = build((log) => {
+      log.append('compaction/start', { reason: 'threshold', willRetry: true });
+      log.append('compaction/end', { reason: 'vetoed' });
+      qaTurn(log, '三');
+    });
+    expect(occludeFrom(orphan, 10, 10)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+    // 恢复合成的 end{aborted}（无遮蔽指令在前）——不设第四形
+    const aborted = build((log) => {
+      log.append('compaction/end', { reason: 'aborted' });
+      qaTurn(log, '三');
+    });
+    expect(occludeFrom(aborted, 9, 9)).toMatchObject({ code: 'SESSION_SURFACE_OP_INVALID' });
+  });
+
+  it('干跑口抛非正门码异常：原样上抛不被吞成「区间非法」——阈值路零闭段落账、warn 带原始报文；手动路 promise 拒绝', async () => {
+    const injected = new Error('校验器内部故障');
+    const thresholdRig = makeRig();
+    const thresholdLog = toolDenseLog();
+    const before = thresholdLog.events().length;
+    thresholdLog.dryRunSurfaceOp = (() => {
+      throw injected;
+    }) as never;
+    thresholdRig.service.handleRunSettled({ log: thresholdLog, usage: FIRE_USAGE });
+    await thresholdRig.service.drain();
+    expect(thresholdLog.events().slice(before)).toEqual([]); // 零落账——不伪闭段
+    expect(thresholdRig.warns.some((message) => message.includes('校验器内部故障'))).toBe(true);
+
+    const manualRig = makeRig();
+    const manualLog = toolDenseLog();
+    manualLog.dryRunSurfaceOp = (() => {
+      throw injected;
+    }) as never;
+    await expect(manualRig.service.compactNow(manualLog)).rejects.toThrow('校验器内部故障');
+    expect(manualLog.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]);
+  });
+});

@@ -214,9 +214,10 @@ export interface RunUsageFact {
   /** 同笔 output 桶（缺省按 0 计——计量事件未带该桶） */
   readonly output?: number;
   /**
-   * 模型上下文窗口——供笔侧经目录点查携带（会话当前模型的目录窗口；05 篇 §2.1
-   * 「真值供笔定形注」批注【批 A·④】）。缺省 = 供笔未携带，服务侧回落
-   * fallbackWindowTokens。
+   * 模型上下文窗口——供笔随真值笔携带的旧形位（会话当前模型的目录窗口；05 篇 §2.1
+   * 「真值供笔定形注」批注【批 A·④】）。装配位现行形 = `handleRunSettled` 入参
+   * 顶层 `contextWindow`（真值缺席的估算路也携——同日主控裁定注），本位兼容保留；
+   * 两者皆缺 = 服务侧回落 fallbackWindowTokens。
    */
   readonly contextWindow?: number;
   /**
@@ -235,7 +236,7 @@ export interface CompactionService {
    * 投影字符数兜底），超过则排队压缩。异步执行与下一 turn 不竞速——本方法
    * 同步返回（fire-and-forget；失败面在内部收口不外抛）。
    */
-  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact }): void;
+  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void;
   /**
    * 溢出应急面（05 §2.3——恒提供，agent 缺席同）：不等冷却、不等 onRunSettled；
    * 与阈值路共享全局串行队列（在飞互斥；排空语义=先排完已排队压缩再执行）。

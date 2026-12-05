@@ -671,7 +671,17 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 阈值判定原体（handleRunSettled 拆出的共用段——排干缺席时同步路径零扰动）：
    * obs-b 判序（阈值评估先行、fire 才查门）与五门 skip 词全在此。
    */
-  function runThresholdEvaluation(input: { log: SessionLog; usage?: RunUsageFact }): void {
+  /**
+   * 判阈分母的供笔取值（05 §2.1「真值供笔定形注」2026-12-05 主控裁定注——估算路
+   * 亦取目录窗口）：顶层 `contextWindow` 为装配位恒携的分母（真值在场与否都携）；
+   * `usage.contextWindow` 为旧形的随笔携带位（兼容保留）。两者皆缺 = 服务侧回落
+   * 配置槽 fallbackWindowTokens（收口式不变）。
+   */
+  function denominatorOf(input: { usage?: RunUsageFact; contextWindow?: number }): number | undefined {
+    return input.contextWindow ?? input.usage?.contextWindow;
+  }
+
+  function runThresholdEvaluation(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void {
     // —— obs-b 判序定形（05 §2.1）：阈值评估先行（纯函数零副作用）——
     //    below 不落任何账（判据素材可后算，不为 below 防 durable 膨胀落
     //    skip）；fire 而被门挡才落 compaction/skip（五门词 05 §1.1）。
@@ -681,7 +691,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     const cfg = getConfig();
     const verdict = evaluateThreshold({
       usageTokens: usageTokensOf(input.usage),
-      contextWindow: input.usage?.contextWindow,
+      contextWindow: denominatorOf(input),
       projectedChars: input.log.projectedChars(),
       config: cfg,
     });
@@ -731,7 +741,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         // 是请求事实非投影派生，token-basis 复评不受投影影响
         const freshVerdict = evaluateThreshold({
           usageTokens: usageTokensOf(input.usage),
-          contextWindow: input.usage?.contextWindow,
+          contextWindow: denominatorOf(input),
           projectedChars: input.log.projectedChars(),
           config: getConfig(),
         });
@@ -795,7 +805,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   }
 
   return {
-    handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact }): void {
+    handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void {
       // 排干路径（05 §2.2 第 2 条）：settle 时先排干手动排队位（用户显式动作
       // 优先）再进阈值判定——手动压缩成功推进冷却锚 → 紧随阈值判定自然被冷却
       // 门挡下（冷却是「值不值得」裁量而手动已裁，锚推进防重复开工非否决用户
