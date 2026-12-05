@@ -220,6 +220,10 @@ function toAskRequest(req: ApprovalRequest): ApprovalAskRequest {
     ...(req.suggestedEntry !== undefined
       ? { suggestions: [`${req.suggestedEntry.tool} ${req.suggestedEntry.pattern}`] }
       : {}),
+    // 危险命令识别命中位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ②：
+    // 面板知「命中」的结构载体——结构位原样透传；reason 已随上方 reason 位过账，面板理由行
+    // 直用）。exactKey 是机制位（粘性查表用）——不进呈现载荷
+    ...(req.dangerousCommand !== undefined ? { dangerousCommand: req.dangerousCommand } : {}),
   };
 }
 

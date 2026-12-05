@@ -19,7 +19,14 @@ import { FS_WRITE_TOOLS, matchToolPolicy, policyHitNote } from './tool-policy.js
 import { presetSuggestedEntries } from './presets.js';
 import type { ApprovalService } from './approval.js';
 import type { ApprovalOutcome, ApprovalPolicyMode, ApprovalRequest, SandboxMode } from './types.js';
-import { adjudicateOnRequestExemption, installSafetyGate, POLICY_ON_REQUEST_REASON } from './gate.js';
+import {
+  adjudicateOnRequestExemption,
+  dangerousCommandAskFields,
+  DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON,
+  DANGEROUS_COMMAND_REASON_PREFIX,
+  installSafetyGate,
+  POLICY_ON_REQUEST_REASON,
+} from './gate.js';
 import { recognizeDangerousCommand } from './dangerous-command.js';
 import { APPROVAL_ANSWER_EVENT, createApprovalService } from './approval.js';
 import type { ApprovalAnswerEnvelope } from './approval.js';
@@ -762,6 +769,147 @@ describe('判据四：on-request × 围禁面 × 无升权申请 × 危险命令
     expect(rig.asks).toHaveLength(1);
   });
 });
+
+/* ---------------- 危险命令命中的 ask 载荷与机制层同抑（04 L344 主控补充注 ①②③ / 04 L350 主控补充注 (p) 补全） ---------------- */
+
+describe('危险命令命中的 ask 载荷与机制层同抑', () => {
+  it('无草案形（on-request × danger `rm -rf ./x`）：reason 定句 + dangerousCommand 结构位；不携 stickyKey（修前红：携整名回退键）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    await rig.run(BASH, { command: 'rm -rf ./x' });
+    expect(rig.asks).toHaveLength(1);
+    expect(rig.asks[0]!.reason).toBe('已知危险命令：递归或强制删除');
+    expect(rig.asks[0]!.dangerousCommand).toEqual({ member: 'D1' });
+    expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
+    expect(rig.asks[0]!.stickyKey).toBeUndefined(); // 修前：{ target: 'bash', tier }
+    expect(rig.asks[0]!.exactKey).toBeUndefined();
+  });
+
+  it('有草案形（ask 档 `git stash drop`——剥得出词干 git stash）：ask 不携草案与前缀粘性键（机制层同抑——面板只剩 批准 / 拒绝并告知 / 取消）', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: 'git stash drop' });
+    expect(rig.asks).toHaveLength(1);
+    const ask = rig.asks[0]!;
+    expect(ask.reason).toBe('已知危险命令：git 破坏性操作');
+    expect(ask.dangerousCommand).toEqual({ member: 'D10' });
+    // 修前红：草案 { bash, git stash } 与前缀键 'bash git stash' 照携——应答者 always + 落表即绕过判据四
+    expect(ask.suggestedEntry).toBeUndefined();
+    expect(ask.stickyKey).toBeUndefined();
+    expect(ask.exactKey).toBeUndefined();
+    // 对照：同词干良性命令照携草案与键（非命中形零变）
+    await rig.run(BASH, { command: 'git stash' });
+    expect(rig.asks[1]!.reason).toBeUndefined();
+    expect(rig.asks[1]!.dangerousCommand).toBeUndefined();
+    expect(rig.asks[1]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'git stash' });
+    expect(rig.asks[1]!.stickyKey).toEqual({ target: 'bash git stash', tier: 'workspace-write' });
+  });
+
+  it('多成员命中：reason 顿号连接成员人面词（D 序）、结构位携首员', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: 'dd if=/dev/zero of=/dev/sda' });
+    expect(rig.asks[0]!.reason).toBe('已知危险命令：磁盘镜像写、写设备文件');
+    expect(rig.asks[0]!.dangerousCommand).toEqual({ member: 'D4' });
+  });
+
+  it('仅超帽命中形（members 空集而 depthCapped 真）：不携 dangerousCommand、reason 取定句；同样不携草案与键', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: `${'time '.repeat(9)}echo hi` });
+    expect(rig.asks[0]!.reason).toBe('命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理');
+    expect(rig.asks[0]!.dangerousCommand).toBeUndefined();
+    expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
+    expect(rig.asks[0]!.stickyKey).toBeUndefined();
+  });
+
+  it('dangerousCommandAskFields 定句逐字锁（07 §4.4 话术律——程序常量逐字锁）', () => {
+    expect(DANGEROUS_COMMAND_REASON_PREFIX).toBe('已知危险命令：');
+    expect(DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON).toBe('命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理');
+    expect(dangerousCommandAskFields({ members: ['D1'], depthCapped: false })).toEqual({
+      reason: '已知危险命令：递归或强制删除',
+      dangerousCommand: { member: 'D1' },
+    });
+    // 超帽且有成员：结构位照携（仅 members 空集才缺席）
+    expect(dangerousCommandAskFields({ members: ['D6', 'D4'], depthCapped: true })).toEqual({
+      reason: '已知危险命令：写设备文件、磁盘镜像写',
+      dangerousCommand: { member: 'D6' },
+    });
+    expect(dangerousCommandAskFields({ members: [], depthCapped: true })).toEqual({
+      reason: '命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理',
+    });
+  });
+
+  it('锁 17b 机制层（真审批服务）：对良性 `git stash` 选「总是批准」（落表 + 前缀粘性入账）后，同会话 `git stash drop` 仍 asked +1——应答者答 always 亦只落 approve、不落表、不获粘性', async () => {
+    // 真 ApprovalService + 可编程 answerer + persistToolPolicy 捕获（「词干草案经 always 落表」用例同形）
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames(TOOL_EVENT_NAMES);
+    const persisted: { tool: string; pattern: string }[] = [];
+    const decided: string[] = [];
+    let askedCount = 0;
+    let nextAnswer: 'always' | 'approve' = 'always';
+    const approval = createApprovalService(dispatch, {
+      sink: {
+        asked: () => (askedCount += 1),
+        decided: (payload) => decided.push(payload.decision),
+      },
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+      },
+    });
+    dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
+      return { ...input, answer: nextAnswer }; // 不调 next：已答短路
+    });
+    installSafetyGate(dispatch, {
+      approval,
+      workspace: ws,
+      mode: () => 'workspace-write',
+      dataDir: join(tmpdir(), 'berry-gate-datadir'),
+    });
+    let reached = false;
+    dispatch.onWaterfall<GateInput>(TOOL_EVENT_NAMES[0]!, (input) => {
+      reached = true;
+      return input;
+    });
+    const run = async (command: string) => {
+      reached = false;
+      const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+        tool: BASH,
+        args: { command },
+        toolCallId: 'call-1',
+        mutated: false,
+      });
+      return { blocked: out.outcome?.action === 'block', reached };
+    };
+
+    // 良性 git stash：问 → always → 落表 bash git stash + 前缀粘性入账
+    const first = await run('git stash');
+    expect(first.blocked).toBe(false);
+    expect(askedCount).toBe(1);
+    expect(persisted).toEqual([{ tool: 'bash', pattern: 'git stash' }]);
+    expect(decided).toEqual(['always']);
+    // 同词干良性形：前缀粘性命中免问
+    const sticky = await run('git stash');
+    expect(askedCount).toBe(1);
+    expect(sticky.reached).toBe(true);
+
+    // 危险形 git stash drop：本测守门活表不置落表条目（(3″) 另锁）——前缀粘性键
+    // `bash git stash` 在服务层在场，但 ask 不携 stickyKey → 无从短路 → 仍问
+    const drop = await run('git stash drop');
+    expect(drop.blocked).toBe(false);
+    expect(askedCount).toBe(2); // 修前红：携前缀键 → { allowed-once, source: 'sticky' }、asked 不增
+    // 应答者答 always：无草案 → 服务既有防御收口视同 approve（decided 落 approve、不落表）
+    expect(decided[1]).toBe('approve');
+    expect(persisted).toEqual([{ tool: 'bash', pattern: 'git stash' }]);
+    // 其后同命令再问（无任何粘性入账）
+    nextAnswer = 'approve';
+    const again = await run('git stash drop');
+    expect(again.blocked).toBe(false);
+    expect(askedCount).toBe(3);
+    // 良性形粘性不受危险形应答影响
+    const stickyAgain = await run('git stash');
+    expect(askedCount).toBe(3);
+    expect(stickyAgain.reached).toBe(true);
+  });
+});
+
+/* ---------------- bash 审批问询载荷（64 轮件 E——04 §9 定形③草案条款兑现） ---------------- */
 
 describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性）', () => {
   it('bash 单命令 ask 三件：词干草案（两词形）+ 摘要携带命令文本与执行措辞 + 粘性键词干形', async () => {

@@ -83,8 +83,8 @@
  * **先装本行**再装其余守门者（安全栈固定占守门段首位）。
  */
 
-import { TOOL_PRE_EXECUTE_EVENT } from '../contracts/index.js';
-import type { GateInput, ToolDefinition } from '../contracts/index.js';
+import { DANGEROUS_COMMAND_MEMBER_NAMES, TOOL_PRE_EXECUTE_EVENT } from '../contracts/index.js';
+import type { DangerousCommandMember, GateInput, ToolDefinition } from '../contracts/index.js';
 import type { EventDispatch } from '../context/events.js';
 import { join } from 'node:path';
 import { parseApplyPatch } from '../tools/index.js';
@@ -121,6 +121,44 @@ import { adjudicateToolLegDenial, toolLegDenialText } from './tool-leg-denial.js
  * 可分辨「谁放的行」= 用户配置的 on-request 策略档）。
  */
 export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
+
+/**
+ * 危险命令识别命中的 ask 理由行前缀（07 篇 §4.1 L417 本日批注 ②——定句逐字：ask 载荷
+ * `reason` 位携「已知危险命令：<成员名>」供面板「理由：」行呈现；成员名 = 04 L350 /
+ * L352 成员人面词表十员逐字定稿，映射单源 contracts/approval.ts）。多成员命中以
+ * 顿号连接（落码自定——规范只钉单成员形字面）。
+ */
+export const DANGEROUS_COMMAND_REASON_PREFIX = '已知危险命令：';
+
+/**
+ * 仅超帽命中形（前缀嵌套深度 > 8、无十员归属——04 §9 L350 行尾主控裁定注 A）的 ask
+ * 理由定句：不携 `dangerousCommand` 结构位、不进成员级粘性，reason 取本句（逐字）。
+ */
+export const DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON = '命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理';
+
+/** 危险命令识别命中的 ask 载荷增量位（reason + 结构位——两者同出本函数，面板不复判） */
+export interface DangerousCommandAskFields {
+  /** 理由行（人面句——面板「理由：」标签 + 斜体理由直用） */
+  readonly reason: string;
+  /** 结构位（仅超帽命中形缺席——无成员可归） */
+  readonly dangerousCommand?: { readonly member: DangerousCommandMember };
+}
+
+/**
+ * 危险命令识别结论 → ask 载荷增量位（守门 (6) 装配位与 /approval explain 干跑同源取词）：
+ * 有成员 → reason「已知危险命令：<成员人面词>」+ 结构位携 D 序首员（面板只消费「是否
+ * 命中」）；仅超帽 → reason 取超帽定句、结构位缺席。
+ */
+export function dangerousCommandAskFields(recognition: DangerousCommandRecognition): DangerousCommandAskFields {
+  if (recognition.members.length === 0) {
+    return { reason: DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON };
+  }
+  const names = recognition.members.map((member) => DANGEROUS_COMMAND_MEMBER_NAMES[member]).join('、');
+  return {
+    reason: `${DANGEROUS_COMMAND_REASON_PREFIX}${names}`,
+    dangerousCommand: { member: recognition.members[0]! },
+  };
+}
 
 /**
  * on-request 免问判据的输入（守门行 (5′) 位与 /approval explain 干跑共用的
@@ -665,13 +703,24 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
           ? `${tool.name} 执行动作`
           : `${tool.name} 写动作`;
 
+    // 危险命令识别命中的 ask 载荷（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控
+    // 补充注 ①②③ + 04 L350 主控补充注 (p) 补全）：**机制层同抑**——命中时 ask 不携
+    // `suggestedEntry`（`approval/asked` 无 suggestions）、不携 `stickyKey`／`exactKey`
+    // （会话前缀粘性与精确粘性因键缺席无从生效）：全部应答者面（TUI / ACP / SDK /
+    // webui）同律，不靠面板自觉——仅靠面板则 ACP 等应答者仍可 `always +
+    // suggestionIndex` 落表前缀规则绕过判据四；服务既有防御收口使 `always` 视同
+    // `approve`、decided 落 `approve`。`reason` 携人面句（面板「理由：」行直用）+
+    // `dangerousCommand` 结构位（面板知「命中」——不出「总是批准」与「本会话不再询问
+    // 此命令」）；仅超帽命中形不携结构位、reason 取定句（04 L350 行尾主控裁定注 A）。
     const { outcome, updatedInput } = await approval.ask({
       summary,
       toolName: tool.name,
       toolCallId: input.toolCallId,
-      // 粘性指纹（tier = 当前档——子集偏序维度：更严档的重复请求被既有宽批包含）
-      stickyKey: { target: targets.join('\n'), tier: mode },
-      ...(draft !== undefined ? { suggestedEntry: draft } : {}),
+      // 粘性指纹（tier = 当前档——子集偏序维度：更严档的重复请求被既有宽批包含）；
+      // 危险命令识别命中时不携（机制层同抑——见上注）
+      ...(dangerousCommand === undefined ? { stickyKey: { target: targets.join('\n'), tier: mode } } : {}),
+      ...(draft !== undefined && dangerousCommand === undefined ? { suggestedEntry: draft } : {}),
+      ...(dangerousCommand !== undefined ? dangerousCommandAskFields(dangerousCommand) : {}),
       // B1 tool 级裁决请求（04 §9 ①）：参数明细呈现位——**呈现消毒后形**
       //（出口治理③同律——本行不透传原始执行值进呈现面；消毒 = 敏感值遮蔽
       // 值基位〔sensitiveValueScrubber seam——装配注入，缺席 = 原值透传〕）
