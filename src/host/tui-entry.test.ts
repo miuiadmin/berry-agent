@@ -4763,11 +4763,13 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     io.send('/approval yolo\r');
     await until(() => squash(io.output.slice(mark)).includes('预设写盘（conservative|balanced|open——'));
     const usageFrame = squash(io.output.slice(mark));
+    // 用法 preset 行两旋钮半边标点取「；」——与 status 预设行 / preset 回执同形（码面冷读三轮 主控裁定 ⑦）
     expect(usageFrame).toContain(
       squash(
-        'sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）',
+        'sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）',
       ),
     );
+    expect(usageFrame).not.toContain(squash('默认值，当前会话不变'));
     expect(usageFrame).toContain(squash('本进程写入的条目即刻生效，手编文件的改动须重启生效'));
     expect(usageFrame).not.toContain('下次启动/新装配生效');
     expect(usageFrame).not.toContain('启动时加载副本');
@@ -4790,7 +4792,8 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
         'entries策略表全列（立即读取tool-policy.json的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）',
       ),
     );
-    expect(helpText).toContain(squash('当前会话不变（会话内经/permissions切换）；建议集追加的条目即刻生效'));
+    expect(helpText).toContain(squash('默认值；当前会话不变（会话内经/permissions切换）；建议集追加的条目即刻生效'));
+    expect(helpText).not.toContain(squash('默认值，当前会话不变'));
     expect(helpText).not.toContain('下次启动/新装配生效');
     expect(helpText).not.toContain('启动时加载副本');
     io.send('q');

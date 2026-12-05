@@ -64,13 +64,14 @@ export const APPROVAL_SUBVERBS = ['status', 'entries', 'explain', 'preset'] as c
  * 策略表半边取 F6 ③ 定句字面「本进程写入的条目即刻生效，手编文件的改动须重启生效」；preset 行
  * 两旋钮半边取「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」（修前
  * 「下次启动/新装配生效」对已热载的建议条目是假句、且属 F6 ③ 明令退役的措辞）。三句的连接
- * 框架规范无定句——自拟（待主控裁），半边措辞逐字取定句。
+ * 框架为主控追认的自拟（码面冷读二轮 裁定 ①），半边措辞逐字取定句；preset 行半边标点与
+ * status 预设行 / preset 回执同形取「；」（码面冷读三轮 裁定 ⑦）。
  */
 export const APPROVAL_USAGE = `/approval [status] | entries | explain <tool> [pattern] | preset <名>
   status                 当前态：sandbox 模式 + 审批 policy（值 + 来源）+ 三种预设一览
   entries                策略表全列（立即读取 tool-policy.json 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）
   explain <tool> [pattern]  真裁决干跑（守门行同一 matchToolPolicy）：fs 族须带路径前缀参数、bash 须带命令原文、整名族三种并列
-  preset <名>            预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）
+  preset <名>            预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）
 （CLI 面无本命令——「berry run --preset <名>」为逐次生效不写盘）`;
 
 /** 子命令形（TUI parseApprovalArgv 产物——tagged union） */

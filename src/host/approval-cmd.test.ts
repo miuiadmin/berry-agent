@@ -530,10 +530,12 @@ describe('用法文本与 entries 段头的生效时点句（2026-12-05 码面�
     );
     expect(APPROVAL_USAGE).not.toContain('启动时加载副本');
     // preset 行：两旋钮半边 =「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」；
-    // 策略表半边 = 建议集追加的条目即刻生效（热载后同进程即执法——修前句对建议条目是假句）
+    // 策略表半边 = 建议集追加的条目即刻生效（热载后同进程即执法——修前句对建议条目是假句）。
+    // 半边标点与 status 预设行 / preset 回执同形取「；」（2026-12-05 码面冷读三轮——主控裁定 ⑦）
     expect(APPROVAL_USAGE).toContain(
-      '预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值，当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）',
+      '预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）',
     );
+    expect(APPROVAL_USAGE).not.toContain('默认值，当前会话不变');
     expect(APPROVAL_USAGE).not.toContain('下次启动/新装配生效');
     expect(APPROVAL_USAGE).not.toContain('新装配');
     // 改措辞不丢行：四动词行齐 + 尾注（CLI 面对照句）在
