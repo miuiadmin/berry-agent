@@ -7,8 +7,9 @@
  * 字面呈现（对话与编码即本体——助手产出以 Markdown 为主形）
  * ③ 流式尾巴呼吸光标：streaming 位呈现 ▍、落稿不呈现
  * ④ 状态行：非 null 呈现列底、null 不占位
- * ⑤ 压缩分隔行（B2 webui 对端迁移）：source='compaction' 的 user 块载体
- *    正文零呈现、替换为居中弱化分隔行（N 解析自 CCR 标记段——两形）
+ * ⑤ 压缩分隔行（B2 webui 对端迁移 + 批 D·⑤ 判据 = 生效摘要载体）：source='compaction'
+ *    且派生位 compactionSurfaceApplied=true 的 user 块载体正文零呈现、替换为居中弱化
+ *    分隔行（N 解析自 CCR 标记段——两形）；孤儿载体（位缺席）整行缺席
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
@@ -174,15 +175,24 @@ describe('Transcript run 收尾行（界面美化役批⑪ → R29/spec-95 Codex
   });
 });
 
-describe('Transcript 压缩分隔行（B2 webui 对端迁移——source=compaction user 块替换呈现）', () => {
+describe('Transcript 压缩分隔行（B2 webui 对端迁移 + 批 D·⑤ 判据 = 生效摘要载体）', () => {
   /** 摘要载体速造：正文 + CCR 标记段末行（N 条消息位即分隔行 N——标记行走 contracts ccrMarkerLine 单源构造，messages 参数化保既有用例形） */
   const carrier = (n: number): string =>
     `[COMPACTION-SUMMARY] 摘要正文\n\n${ccrMarkerLine({ hash: 'abcdef0123456789', messages: n, chars: 287 })}`;
 
-  it('N 形：载体正文零呈现 + 分隔行居中呈现 + 无 user 角色标签（修前红：数千字摘要当普通 user 正文直呈）', () => {
+  /** 生效载体视图（桥侧 enrich 的派生位——loadedMessages 自投影行带出） */
+  const effective = (text: string): Partial<ViewMessage> & { key: string; role: string; text: string } => ({
+    key: 'm-1',
+    role: 'user',
+    text,
+    source: 'compaction',
+    compactionSurfaceApplied: true,
+  });
+
+  it('N 形：生效载体（派生位 true）正文零呈现 + 分隔行居中呈现 + 无 user 角色标签（修前红：数千字摘要当普通 user 正文直呈）', () => {
     render(
       <Transcript
-        messages={[msg({ key: 'm-1', role: 'user', text: carrier(5), source: 'compaction' })]}
+        messages={[msg(effective(carrier(5)))]}
         status={null}
         preview={null}
         bottomRef={createRef<HTMLDivElement>()}
@@ -194,18 +204,49 @@ describe('Transcript 压缩分隔行（B2 webui 对端迁移——source=compact
     expect(screen.queryByText('user')).toBeNull(); // 无角色标签（分隔行非消息形——run_close 同律）
   });
 
-  it('降级形：CCR 批前历史载体无标记段 → 无 N 形（修前红）', () => {
+  it('降级形：CCR 批前历史载体无标记段 → 无 N 形（判据仍需生效位在场）', () => {
     render(
       <Transcript
-        messages={[
-          msg({ key: 'm-1', role: 'user', text: '[COMPACTION-SUMMARY] 老载体只有正文', source: 'compaction' }),
-        ]}
+        messages={[msg(effective('[COMPACTION-SUMMARY] 老载体只有正文'))]}
         status={null}
         preview={null}
         bottomRef={createRef<HTMLDivElement>()}
       />,
     );
     expect(screen.getByText('── 已压缩 ──')).toBeTruthy();
+  });
+
+  it('批 D·⑤ 孤儿摘要载体（无派生位 = 未被 compaction/surface 引用）不出分隔行、正文零呈现——修前红：按载体本体出分隔行', () => {
+    // 孤儿形（摘要已落而遮蔽指令未落）：桥侧 enrich 不带位 → 对应的压缩并未发生、呈现「已压缩」系词面失实
+    const { container } = render(
+      <Transcript
+        messages={[msg({ key: 'm-1', role: 'user', text: carrier(5), source: 'compaction' })]}
+        status={null}
+        preview={null}
+        bottomRef={createRef<HTMLDivElement>()}
+      />,
+    );
+    expect(screen.queryByText('── 已压缩 5 条对话 ──')).toBeNull(); // 修前红锚：改前在场
+    expect(screen.queryByText(/COMPACTION-SUMMARY/)).toBeNull(); // 载体正文仍零直呈
+    expect(container.querySelector('.md-body')).toBeNull();
+    expect(container.textContent).toBe(''); // 零 DOM 文本——整行缺席
+  });
+
+  it('派生位判据严格：位 false 不出；真用户消息带位不出分隔行（位只加于 source=compaction 载体）', () => {
+    render(
+      <Transcript
+        messages={[
+          msg({ key: 'm-1', role: 'user', text: carrier(5), source: 'compaction', compactionSurfaceApplied: false }),
+          msg({ key: 'm-2', role: 'user', text: '真用户问句', compactionSurfaceApplied: true }),
+        ]}
+        status={null}
+        preview={null}
+        bottomRef={createRef<HTMLDivElement>()}
+      />,
+    );
+    expect(screen.queryByText(/已压缩/)).toBeNull();
+    expect(screen.getByText('真用户问句')).toBeTruthy(); // 真用户照常正文呈现（位不误伤）
+    expect(screen.getByText('user')).toBeTruthy();
   });
 
   it('source 缺席的真 user 消息照常正文呈现（判据不误伤——缺席视为普通 user）', () => {
