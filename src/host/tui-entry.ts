@@ -829,7 +829,20 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       //    「完全访问」特判已随 2026-12-05 YOLO 线 Stage 0 勘正删除——never = 直接拒）；
       // ④ 指令文件（project-instructions 发现器同源——只取路径不读文；相对 cwd；缺席 <无>）；
       // ⑤ 会话题 / 派生自（sessions 行——零事件会话无行即缺席）；⑥ Token 用量（fold 同源）。
-      const thinking = stack.thinkingLevel;
+      // 取数改会话现值（2026-12-05 YOLO 线 Stage 0——07 篇 L293 本日批注 ③）：权限行
+      // 档位半边与模型行思考级别读**聚焦会话 fold 现值 ?? 栈基线**（与 footer 行 1
+      // 取数同源；修前取 stack.sandboxMode / stack.thinkingLevel 两 boot 值——
+      // conversation-stack 两 getter 自注「只回 boot，不是执法面」，同屏 footer 显 YOLO
+      // 而 /status 显「工作区写（ask）」即此病）。driver 缺席（焦点会话未开驱动）=
+      // 回落栈基线；开屏一次现取、快照档 resize 不重算（开屏快照档律维持）。读失败
+      // （fold 坏词 fail-loud 抛）不在此吞——落点是命令腿通用「命令异常：」回执
+      // （05 §1.1 session/approval-policy 行主控补充注 ②：/status 呈现位读失败不炸
+      // 请求、由后端 maybeHandleLocalCommand 兜底呈报）。
+      const tierEvents = driver?.session.events();
+      const thinking =
+        tierEvents !== undefined ? (foldSessionThinkingLevel(tierEvents) ?? stack.thinkingLevel) : stack.thinkingLevel;
+      const sandboxMode =
+        tierEvents !== undefined ? foldSessionSandboxMode(tierEvents, stack.sandboxMode) : stack.sandboxMode;
       const credentialSource =
         stack.modelCredentialStatus() === 'ready'
           ? stack.bindingApiKeyOf(stack.model) !== undefined
@@ -852,10 +865,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           modelCredential: stack.modelCredentialStatus(),
           modelCredentialKey: stack.modelCredentialKeyOf() ?? null,
           modelCredentialSource: credentialSource,
-          permissions: permissionsValue(
-            SANDBOX_MODE_SHORT[stack.sandboxMode] ?? stack.sandboxMode,
-            stack.approvalPolicy,
-          ),
+          permissions: permissionsValue(SANDBOX_MODE_SHORT[sandboxMode] ?? sandboxMode, stack.approvalPolicy),
           instructionsFile: instructionsPath !== undefined ? relative(root, instructionsPath) : null,
           sessionTitle: sessionRow !== undefined ? (sessionDisplayTitleOf(sessionRow) ?? null) : null,
           forkedFrom: sessionRow?.origin === 'fork' ? (sessionRow.parentId ?? null) : null,

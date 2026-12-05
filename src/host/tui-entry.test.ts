@@ -2588,6 +2588,62 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     expect(await entry).toBe(0);
   });
 
+  // —— /status 取数改会话现值（2026-12-05 YOLO 线 Stage 0——07 篇 L293 本日批注 ③）：
+  // 权限行档位半边与模型行括号段思考级别改读聚焦会话 fold 现值 ?? 栈基线（与
+  // footer 行 1 取数同源）。修前两处取 stack.sandboxMode / stack.thinkingLevel 两
+  // boot 值（conversation-stack 两 getter 自注「只回 boot，不是执法面」）——同屏
+  // footer 显 YOLO 而 /status 显「工作区写（ask）」即用户真机所报。
+  it('/status 取数改会话现值：切 YOLO 后权限行显「无沙箱（ask）」（修前红：工作区写（ask））+ 切思考级别后模型行括号段随会话现值（修前红：boot 值缺席不出思考位）', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-status-live-data-'), rigDir('entry-status-live-ws-'));
+    await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
+    // 切 YOLO：shift+tab 循环至 danger（workspace-write → danger）+ R03 确认
+    io.send('\x1b[Z');
+    await until(() => stripAnsi(io.output).includes('启用无沙箱模式？'));
+    io.send('\x1b[B');
+    io.send('\r');
+    await until(() => stripAnsi(io.output).includes(sandboxModeReceipt('danger')));
+    // 切思考级别：/thinking 副屏 End → 尾档 max + Enter 选定
+    io.send('/thinking\r');
+    await until(() => stripAnsi(io.output).includes('7 级'));
+    io.send('\x1b[4~');
+    io.send('\r');
+    await until(() => io.output.includes(thinkingLevelReceipt('max')));
+    const before = io.output.length;
+    io.send('/status\r');
+    await until(() => io.output.slice(before).includes('◉ 状态汇总')); // 副屏开屏
+    const panel = stripAnsi(io.output.slice(before)); // 切片 = 副屏帧
+    // 权限行档位半边 = 会话 fold 现值（策略半边本阶段仍 boot 值 ask——随 Stage 1 补齐）
+    expect(panel).toContain('无沙箱（ask）');
+    expect(panel).not.toContain('工作区写（ask）'); // 修前红锚：boot 档位词
+    // 模型行括号段思考级别 = 会话 fold 现值（R87 ①「当前思考级别」= 会话生效级别；
+    // 短词表单源 THINKING_LEVEL_SHORT[max]「思考满」去「思考」前缀 → 裸档词「满」）
+    expect(panel).toContain('（可用 1 档 · 思考 满）');
+    expect(panel).not.toContain('（可用 1 档）'); // 修前红锚：boot 值缺席不出思考位
+    io.send('q');
+    await until(() => io.output.includes('\x1b[?1049l'));
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('/status 读失败落点 = 命令腿通用「命令异常：」回执（05 §1.1 呈现位读失败降级——不炸请求；修前红：/status 不读会话现值、坏词事件下照常开屏）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('entry-status-bad-data-'), rigDir('entry-status-bad-ws-'), {
+      onStack: (stack) => stacks.push(stack),
+    });
+    await until(() => io.output.includes('工作区写 · '));
+    // 直接落一条坏词档位事件（持久层坏行 / 异源写入形——fold 全量正扫即抛）
+    const stack = stacks[0]!;
+    const sid = stack.channels.focusedId!;
+    stack.driverOf(sid)!.session.append('sandbox/mode', { mode: 'SUPER' });
+    const before = io.output.length;
+    io.send('/status\r');
+    // 呈现位不炸请求：错误折面单源「命令异常：」+ 码直呈（后端 maybeHandleLocalCommand 兜底）
+    await until(() => stripAnsi(io.output.slice(before)).includes('命令异常：SANDBOX_MODE_INVALID'));
+    expect(stripAnsi(io.output.slice(before))).not.toContain('◉ 状态汇总'); // 坏词期不开屏（不虚报档位）
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
   // 保形收编词法锁（D1）：openStatusPanel 作用域 getSessionRow **不得供工作区根**——防
   // 后续改版把库读腿悄悄搬回（活体镜像单源 = 三级判据唯一真源）。R87 起会话题／派生自
   // 两行合法读 sessions 行（title/origin/parentId——与工作区根无关），锁面收窄为
