@@ -117,8 +117,10 @@ describe('lastUsageFactOf 零报形回溯例外（批 C·②——05 §2.1「真
     });
   });
 
-  it('零计量的非 error/aborted 终值仍不回溯（「末条不回溯律」维持——上一轮读数不是本轮真值）', () => {
-    for (const stopReason of ['stop', 'toolUse']) {
+  it('零计量的非 error/aborted 终值仍不回溯（「末条不回溯律」维持——上一轮读数不是本轮真值；含 length：甲 F2）', () => {
+    // length 同列（甲 F2——05 §2.1「末条零计量/坏形 = 无真值不猜」+ 冷读补充注 S3〔例外域 = {error, aborted}〕
+    // +「携真值的 length 终值不属回溯形」三句合读：零计量的 length = {}，不入回溯例外）
+    for (const stopReason of ['stop', 'toolUse', 'length']) {
       expect(lastUsageFactOf(logOf([msg('stop', EARLIER), msg(stopReason, ZERO)])).usage, stopReason).toBeUndefined();
     }
     // usage 缺席：error 终值 = 零报形（回溯）；stop 终值 = 坏形无真值不猜（维持）
