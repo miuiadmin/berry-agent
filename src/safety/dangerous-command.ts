@@ -102,7 +102,7 @@ const INTERPRETER_WORDS: ReadonlySet<string> = new Set([
   'php',
 ]);
 
-/** D7「相邻两段」的段界五界（主控补充注 (e)）；`)` / `&` / `;;` 不在其列 */
+/** D7「相邻两段」的段界五界（主控补充注 (e)）；`)` / `&` 不在其列（`;;` 逐字符记 `;`——case 分支体由 `)` 开出，不受影响） */
 const D7_OPERATORS: ReadonlySet<SegmentOperator> = new Set<SegmentOperator>(['|', '||', '&&', ';', '\n']);
 
 /** D8 fork 炸弹字面（命令串去全部空白后的子串——仅字面形） */

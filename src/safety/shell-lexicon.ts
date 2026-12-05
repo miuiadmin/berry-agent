@@ -505,9 +505,10 @@ function scanNestedBacktick(command: string, from: number, targets: RedirectTarg
 /**
  * 段界算子（先行段界——标明本段由哪个算子开出；首段 = undefined）。
  * D7「相邻两段」判按本值取 `|` / `||` / `&&` / `;` / 换行五界（04 §9 L350
- * 主控补充注 (e)）；`)` / `&` / `;;` 等不在其列。
+ * 主控补充注 (e)）；`)` / `&` 不在其列。`;;` / `;&`（case 分支终结符）逐字符各记
+ * 一个 `;`——case 下一分支体总由其 `)` 开出、模式词隔在中间，记法对 D7 无影响。
  */
-export type SegmentOperator = ';' | ';;' | '&&' | '||' | '|' | '&' | ')' | '\n';
+export type SegmentOperator = ';' | '&&' | '||' | '|' | '&' | ')' | '\n';
 
 /** 段切分产物（text = 段文本；expansion = 段内单引号外 $/反引号在场——腿三按段消费；
  * operator = 开出本段的段界算子，首段 undefined） */
@@ -622,23 +623,20 @@ export function segmentScan(command: string): {
     }
     if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
       const doubled = (ch === '&' || ch === '|') && command[i + 1] === ch; // && 或 ||
-      const semiPair = ch === ';' && (command[i + 1] === ';' || command[i + 1] === '&'); // ;; 或 ;&
-      const w = doubled || semiPair ? 2 : 1;
-      // 先行段界算子（开出下一段的算子名）：`;;` / `;&` 是 case 分支终结符——
-      // 与 `;` 分名记，D7「相邻两段」五界不含它（各分支体互斥、非顺序串接）
+      const w = doubled ? 2 : 1;
+      // 先行段界算子（开出下一段的算子名）；`;;` / `;&` 逐字符各记一个 `;`（下沉前
+      // 消费律不变——case 下一分支体总由其 `)` 开出、模式词隔在中间，对 D7 五界判无影响）
       const operator: SegmentOperator = doubled
         ? ch === '&'
           ? '&&'
           : '||'
-        : semiPair
-          ? ';;'
-          : ch === '\n'
-            ? '\n'
-            : ch === ';'
-              ? ';'
-              : ch === '&'
-                ? '&'
-                : '|';
+        : ch === '\n'
+          ? '\n'
+          : ch === ';'
+            ? ';'
+            : ch === '&'
+              ? '&'
+              : '|';
       closeSegment(i, i + w, operator);
       i += w;
       continue;
