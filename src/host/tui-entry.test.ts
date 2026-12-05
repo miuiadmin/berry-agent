@@ -61,6 +61,7 @@ import {
   countRunningTasksForQuit,
   footerTiersOf,
   headerTierOf,
+  approvalDecisionLinesOf,
   resolveTuiTierFlags,
   runTuiEntry,
   readSingleKeyFromIo,
@@ -6844,6 +6845,28 @@ describe('Wave 3b R91 退出序两件装配接线（运行中任务退出确认 
         ],
       }),
     ).toBe(5);
+  });
+});
+
+describe('approvalDecisionLinesOf 纯函数（2026-12-05 YOLO 线 Stage 2b-①——审批决策折面窄形映射：呈现谓词滤除 + scope 随账）', () => {
+  it('【修前红】人批三决议档过滤 + 剥 fold 专属位；会话级 always 的 scope 随账（回看 / 投影重建路的落史行词面依据），落表级 always 不携', () => {
+    expect(
+      approvalDecisionLinesOf([
+        { seq: 1, approvalId: 'a', decision: 'always', source: 'user', summary: 'npm test', scope: 'session' },
+        { seq: 2, approvalId: 'b', decision: 'always', source: 'user', summary: 'npm run' },
+        { seq: 3, approvalId: 'c', decision: 'approve', source: 'user', summary: '写入 /a' },
+        { seq: 4, approvalId: 'd', decision: 'reject', source: 'user', summary: 'deploy' },
+        // 非人决策档 / 非呈现子集——滤除
+        { seq: 5, approvalId: 'e', decision: 'reject', source: 'policy-never', summary: 'x' },
+        { seq: 6, approvalId: 'f', decision: 'cancel', source: 'user', summary: 'y' },
+        { seq: 7, approvalId: 'g', decision: 'unavailable', source: 'timeout', summary: 'z' },
+      ]),
+    ).toEqual([
+      { seq: 1, decision: 'always', summary: 'npm test', scope: 'session' },
+      { seq: 2, decision: 'always', summary: 'npm run' },
+      { seq: 3, decision: 'approve', summary: '写入 /a' },
+      { seq: 4, decision: 'reject', summary: 'deploy' },
+    ]);
   });
 });
 

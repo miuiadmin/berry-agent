@@ -278,6 +278,12 @@ export type TranscriptBlock =
       readonly decision: 'approve' | 'always' | 'reject';
       /** asked 配对摘要（一行化后直存；空串 = 单腿形裸词面） */
       readonly summary: string;
+      /**
+       * 会话级范围（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ②）：decision =
+       * `always` 且携 `scope: 'session'` 时词面取「✓ 本会话不再询问此命令」（未落表——
+       * 不呈「✓ 已总是批准」）；直播与回看两路同判
+       */
+      readonly scope?: 'session';
       readonly theme: ResolvedTheme;
     }
   | {
@@ -432,6 +438,8 @@ export interface ApprovalDecisionLineInput {
   readonly seq: number;
   readonly decision: 'approve' | 'always' | 'reject';
   readonly summary: string;
+  /** 会话级范围（decided 载荷 scope 位——`always` 的会话级形；词面同直播路单源） */
+  readonly scope?: 'session';
 }
 
 /**
@@ -661,8 +669,10 @@ export function shortIdOf(sessionId: string): string {
 }
 
 /**
- * 审批决策行构造（挖掘 31 轮 [1]——词面单源）：首游程三档词（✓ 已批准 /
- * ✓ 已总是批准 success / ✗ 已拒绝 error）+ 次游程 ` · `+一行化摘要（dim；
+ * 审批决策行构造（挖掘 31 轮 [1]——词面单源）：首游程四形词（✓ 已批准 /
+ * ✓ 已总是批准 / ✓ 本会话不再询问此命令〔always + scope: 'session'——2026-12-05
+ * YOLO 线 Stage 2b-①，07 §4.1 L417 主控补充注 ②：未落表不称「总是批准」〕success /
+ * ✗ 已拒绝 error）+ 次游程 ` · `+一行化摘要（dim；
  * `\s*[\n\r]+\s*` 折空——块是一行制非多行）。超宽不预截——出口帽
  * capStyledLine 整字截断（简行族同律）。
  *
@@ -671,7 +681,14 @@ export function shortIdOf(sessionId: string): string {
  * 无 bold，自此恒 bold）。
  */
 function approvalDecisionLine(block: Extract<TranscriptBlock, { kind: 'approval-decision' }>): StyledLine {
-  const head = block.decision === 'reject' ? '✗ 已拒绝' : block.decision === 'always' ? '✓ 已总是批准' : '✓ 已批准';
+  const head =
+    block.decision === 'reject'
+      ? '✗ 已拒绝'
+      : block.decision !== 'always'
+        ? '✓ 已批准'
+        : block.scope === 'session'
+          ? '✓ 本会话不再询问此命令'
+          : '✓ 已总是批准';
   const headStyle = statusStyle(block.decision === 'reject' ? 'failure' : 'success', block.theme);
   const summary = block.summary.replace(/\s*[\n\r]+\s*/g, ''); // 一行化（折空换行含围空白）
   if (summary === '') return { plain: head, runs: [{ start: 0, end: head.length, style: headStyle }] };
@@ -2706,12 +2723,15 @@ export class LiveTranscript {
     decision: 'approve' | 'always' | 'reject';
     summary: string;
     theme: ResolvedTheme;
+    /** 会话级范围（always 的会话级形——词面「✓ 本会话不再询问此命令」；落表级 always 缺席） */
+    scope?: 'session';
   }): void {
     this.blocks.push({
       kind: 'approval-decision',
       decision: entry.decision,
       summary: entry.summary,
       theme: entry.theme,
+      ...(entry.scope !== undefined ? { scope: entry.scope } : {}),
     });
     this.trimToCap();
   }
@@ -2913,6 +2933,7 @@ export class LiveTranscript {
           decision: entry.decision,
           summary: entry.summary,
           theme: this.theme,
+          ...(entry.scope !== undefined ? { scope: entry.scope } : {}),
         });
       }
     };
@@ -3022,7 +3043,13 @@ export class LiveTranscript {
     //（直播路 emit 在 agent_end 收口前，两路同构）；零 seq 消息的降级尾
     // flush 同在此收口（诚实不丢）
     for (const entry of decisionQueue) {
-      rebuilt.push({ kind: 'approval-decision', decision: entry.decision, summary: entry.summary, theme: this.theme });
+      rebuilt.push({
+        kind: 'approval-decision',
+        decision: entry.decision,
+        summary: entry.summary,
+        theme: this.theme,
+        ...(entry.scope !== undefined ? { scope: entry.scope } : {}),
+      });
     }
     // 快照尾 flush（挖掘 35 轮 B8）：晚于全部消息的快照——同先于组窗收口
     //（直播路快照落块在 tool_execution_end、组卡收口在 agent_end——尾序

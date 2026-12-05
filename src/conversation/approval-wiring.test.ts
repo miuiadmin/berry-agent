@@ -363,6 +363,26 @@ describe('APPROVAL_SETTLED_EVENT 总线词（挖掘 31 轮 [1]——直播腿数
     expect(notices.every((n) => n.decision === 'reject' && n.source === 'user')).toBe(true);
   });
 
+  it('【修前红】会话级 always 的 notice 携 scope: session（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ②直播路数据源）；落表级 always 不携', async () => {
+    const { session, dispatch, wiring } = makeWiring({
+      askApproval: async () => ({ answer: 'always', decision: { scope: 'session' } }),
+      persistToolPolicy: () => 'appended',
+    });
+    const notices: ApprovalSettledNotice[] = [];
+    dispatch.on(APPROVAL_SETTLED_EVENT, (n) => notices.push(n as ApprovalSettledNotice));
+    await wiring.approval.ask({
+      summary: '执行命令 npm test --silent',
+      exactKey: { target: 'bash-exact npm test --silent', tier: 'workspace-write' },
+    });
+    expect(dataOf(session, 'approval/decided')[0]).toEqual({
+      approvalId: expect.any(String),
+      decision: 'always',
+      source: 'user',
+      scope: 'session',
+    });
+    expect(notices[0]).toMatchObject({ decision: 'always', source: 'user', scope: 'session' });
+  });
+
   it('单腿形（policy-never）仍 emit——summary 空串诚实（谓词滤除在消费侧非总线侧）', async () => {
     const { session, dispatch, wiring } = makeWiring({ policy: 'never', askApproval: answer('approve') });
     const notices: ApprovalSettledNotice[] = [];
@@ -392,6 +412,32 @@ describe('foldApprovalDecisions 折面（挖掘 31 轮 [1]——投影/回看路
       source: 'user',
       summary: 'bash git push',
     });
+  });
+
+  it('【修前红】fold 携 scope（会话级 always——回看 / 投影重建路同判）；落表级 always 与其余决议不携、坏值收窄', async () => {
+    const { session, wiring } = makeWiring({
+      askApproval: async () => ({ answer: 'always', decision: { scope: 'session' } }),
+      persistToolPolicy: () => 'appended',
+    });
+    await wiring.approval.ask({
+      summary: '执行命令 npm test --silent',
+      exactKey: { target: 'bash-exact npm test --silent', tier: 'workspace-write' },
+    });
+    const folded = foldApprovalDecisions(session.events());
+    expect(folded[0]).toMatchObject({ decision: 'always', source: 'user', scope: 'session' });
+    // 合成事件：落表级 always（无 scope）/ 非 always 决议携 scope 坏形（读侧收窄——只在 always 形随账）
+    const decidedEvent = (seq: number, data: Record<string, unknown>): SessionEvent => ({
+      type: 'approval/decided',
+      seq,
+      time: 1,
+      data,
+    });
+    const synthetic = foldApprovalDecisions([
+      decidedEvent(0, { approvalId: 'a', decision: 'always', source: 'user' }),
+      decidedEvent(1, { approvalId: 'b', decision: 'approve', source: 'user', scope: 'session' }),
+      decidedEvent(2, { approvalId: 'c', decision: 'always', source: 'user', scope: 'table' }),
+    ]);
+    expect(synthetic.map((f) => f.scope)).toEqual([undefined, undefined, undefined]);
   });
 
   it('遮蔽腿：asked 或 decided 落 surfaceOp 区间 → 记录缺席（压缩遮蔽随消息遮蔽同语义）', () => {
