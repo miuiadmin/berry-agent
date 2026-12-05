@@ -139,7 +139,7 @@ import type { GoalFace } from './core-plugins.js';
 import { TOOL_POLICY_BASENAME } from './tool-policy-store.js';
 // /compact 回执文案与 end 载荷采数单源（B2 批 2——onManualQueuedSettled
 // 排队兑现接线消费；命令腿本体在 host/compact-cmd.ts，assembly 装配位直引）
-import { compactOutcomeText, lastCompactionEndFactsOf } from './compact-cmd.js';
+import { compactOutcomeText, lastCompactionEndFactsOf, manualSettledFactsOf } from './compact-cmd.js';
 import { createSessionTools, createSessionView, OBSERVE_CROSS_CAPABILITY } from '../../plugins/obs/index.js';
 import type { SessionObserveUsedRecord, SessionView } from '../../plugins/obs/index.js';
 import { adjudicateCapabilityDoor } from '../contracts/api.js';
@@ -1291,8 +1291,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // seam 的 host 消费位）：排干执行完成的回执经通道 notify 归因 'compact'
       // 回流（与 /export 回执同律）。三值档文案单源 host/compact-cmd：
       // compacted 档数字优先取事件载荷（end 载荷同笔携带）；failed 档原因句
-      // 事件不携（载荷只三件）——经日志末条 end 同笔补读（driverOf 活体真源
-      // ；回写后必在场）。channels/manager 均晚于本构造位声明——TDZ 晚绑
+      // 事件携带位在场优先（兑现丢弃形），缺席经日志末条 end 同笔补读（driverOf
+      // 活体真源；回写后必在场）。channels/manager 均晚于本构造位声明——TDZ 晚绑
       // （回调只在 run 终态排干时触发，构造期零调用；channels 选项闭包同位
       // 先例）。回调异常已在服务侧隔离（emitManualSettled try/catch warn——
       // 单消费者故障不反噬排干路径，本处零包装）。'compacted' 兑现档另触
@@ -1304,13 +1304,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       onManualQueuedSettled: (event) => {
         const log = manager.driverOf(event.sessionId)?.session;
         const endFacts = log !== undefined ? lastCompactionEndFactsOf(log.events()) : undefined;
-        const facts =
-          event.outcome === 'compacted'
-            ? { occludedMessages: event.occludedMessages ?? endFacts?.occludedMessages }
-            : event.outcome === 'failed'
-              ? { error: endFacts?.error }
-              : undefined;
-        void channels.notify(event.sessionId, compactOutcomeText(event.outcome, facts));
+        // 事实件映射单源 host/compact-cmd：failed 档原因句优先事件携带位（落账静默期律的
+        // 「兑现丢弃」形零 durable 事件——读日志只会读到陈旧的旧 end），缺席回落日志补读
+        void channels.notify(event.sessionId, compactOutcomeText(event.outcome, manualSettledFactsOf(event, endFacts)));
         if (event.outcome === 'compacted') {
           void channels.refresh(event.sessionId).catch((err: unknown) => {
             warn(`压缩后重画失败（${event.sessionId}）：${err instanceof Error ? err.message : String(err)}`);

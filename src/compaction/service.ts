@@ -118,6 +118,9 @@ const PARKED_CAP = 64;
  */
 type Algo = { kind: 'host' } | { kind: 'plugin'; pluginId: string; fn: SummarizerFn };
 
+/** 兑现丢弃形的用户面原因句（回执失败档中段——事件携带，不读日志；07 §4.4 禁内部词） */
+const DEFERRED_DROPPED_RECEIPT = '暂存的压缩在兑现前已不再适用';
+
 /** 算法执行段超时标记（fallback stage='timeout' 判型用） */
 class AlgoTimeoutError extends Error {}
 
@@ -611,7 +614,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       warn(
         `[COMPACTION_DEFERRED_DROPPED] ${log.sessionId}: 暂存压缩区间 [${parked.plan.start}, ${parked.plan.end}] 兑现前已不合法——${gateReject}（下次触发重做）`,
       );
-      emitIfManual({ outcome: 'failed' });
+      emitIfManual({ outcome: 'failed', error: DEFERRED_DROPPED_RECEIPT });
       return 'dropped';
     }
     try {

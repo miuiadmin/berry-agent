@@ -67,12 +67,13 @@ interface RigOptions {
 
 function makeRig(options: RigOptions = {}) {
   let busy = false;
+  let armed = options.busyOnSummary === true; // 摘要即翻忙的开关（测试可中途解除）
   const prompts: string[] = [];
   const warns: string[] = [];
   const channel: SummaryChannel = {
     complete: async (request) => {
       prompts.push(request.prompt);
-      if (options.busyOnSummary) busy = true;
+      if (armed) busy = true;
       return { text: `摘要#${prompts.length}` };
     },
   };
@@ -90,14 +91,21 @@ function makeRig(options: RigOptions = {}) {
             pluginId: options.provider!.pluginId,
             fn: async () => {
               prompts.push('plugin');
-              if (options.busyOnSummary) busy = true;
+              if (armed) busy = true;
               return { text: '插件摘要' };
             },
           }),
         }
       : {}),
   });
-  return { service, prompts, warns, setBusy: (value: boolean) => void (busy = value) };
+  return {
+    service,
+    prompts,
+    warns,
+    setBusy: (value: boolean) => void (busy = value),
+    /** 解除「摘要即翻忙」——其后的摘要调用不再模拟起跑 */
+    disarm: () => void (armed = false),
+  };
 }
 
 /** 一次结算（供笔 + 排干）后新落账的事件类型列 */
@@ -308,6 +316,41 @@ describe('落账静默期律：手动路（05 §2.2 第 2 条 / 第 6 条）', (
     rig.setBusy(false);
     expect(await settle(rig, log)).toEqual([]);
     expect(settled.map((event) => event.outcome)).toEqual(['failed']);
+    // 原因句由事件携带（零 durable 事件——无 end 载荷可补读；读日志只会读到陈旧的旧 end）
+    expect(settled[0]!.error).toBe('暂存的压缩在兑现前已不再适用');
+  });
+
+  it('暂存形冷却锚不动（修前红锚：暂存即推进锚 → 丢弃后同会话立即再触发被冷却门挡下最长 10 分钟）', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-anchor');
+    await settle(rig, log, FIRE_USAGE); // 暂存
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 2 })!;
+    const carrier = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = parkedPlan.start; seq <= parkedPlan.end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: carrier.seq },
+      { op: 'replace', start: parkedPlan.start, end: parkedPlan.end },
+      [...seqs, carrier.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' });
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual([]); // 兑现丢弃
+    // 同会话立即再触发：暂存与丢弃都不推进冷却锚——照常开工（已静默 → 直写）
+    rig.disarm();
+    expect(await settle(rig, log, FIRE_USAGE)).toEqual(FOUR_EVENT_BLOCK);
+  });
+
+  it('同会话暂存顶替：后到摘要顶替旧件时落 warn（API 直调形——TUI 任务门拦住第二次 /compact）', async () => {
+    const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
+    const log = sixTurnLog('s-qp-replace');
+    await settle(rig, log, FIRE_USAGE); // 暂存 #1
+    expect(await rig.service.compactNow(log)).toBe('queued'); // 兑现位保留（忙）→ 新摘要 → 顶替
+    expect(rig.prompts).toHaveLength(2);
+    expect(rig.warns.filter((message) => message.includes('暂存位已占——旧件丢弃'))).toHaveLength(1);
+    rig.setBusy(false);
+    expect(await settle(rig, log)).toEqual(FOUR_EVENT_BLOCK);
   });
 });
 

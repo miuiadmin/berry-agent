@@ -200,6 +200,13 @@ export interface ManualQueuedSettledEvent {
   readonly occludedMessages?: number;
   /** 已压缩字符量（end 载荷同笔——outcome='compacted' 在场） */
   readonly occludedChars?: number;
+  /**
+   * 失败原因句（outcome='failed' 可在场）——落账静默期律的「兑现丢弃」形专用：该形
+   * 零 durable 事件、无 end 载荷可补读，原因句由事件携带；在场时消费位优先取之
+   * （05 §2.2 compactNow 条 2026-12-05 手动路回执形批注）。其余 failed 形缺席——
+   * 消费位经日志末条 end 补读（载荷与出口同笔）。
+   */
+  readonly error?: string;
 }
 
 /**
