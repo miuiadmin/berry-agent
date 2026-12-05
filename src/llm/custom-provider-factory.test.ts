@@ -14,11 +14,15 @@ import {
   customCompatDomain,
   customCompatInertKeys,
   customCompatKeys,
+  customContextWindowByModelShapeProblem,
+  customContextWindowProblem,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsFor,
   customThinkingBudgetsProblem,
   fauxProvider,
+  MIN_DECLARED_CONTEXT_WINDOW,
+  pruneContextWindowByModel,
   resolveModel,
   unregisterCustomProviderDef,
   type CustomProviderDef,
@@ -488,5 +492,116 @@ describe('compat 原型链键名（收官复审扫尾批①）', () => {
       expect(customCompatDomain('anthropic-messages', key), key).toBeUndefined();
       expect(customCompatDomain('openai-completions', key), key).toBeUndefined();
     }
+  });
+});
+
+describe('批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注——渠道级 + 按模型覆盖表；上下文自动压缩修复）', () => {
+  /** 声明面最小渠道定义件 */
+  function declaredDef(extra: Partial<CustomProviderDef>): CustomProviderDef {
+    return {
+      protocol: 'openai-completions',
+      baseUrl: 'https://gw.example.test/v1',
+      models: ['model-a', 'model-b'],
+      ...extra,
+    };
+  }
+
+  it('渠道级 contextWindow 生效于 Model（修前红：工厂硬挂占位 128K、声明键读侧按未知键丢条）', () => {
+    const provider = createCustomChannelProvider('win-gw', declaredDef({ contextWindow: 200_000 }), () => 'sk-test');
+    // 未声明回落占位 128K（翻档后的占位语义：未声明时的回落值，不再是唯一取值）
+    const legacy = createCustomChannelProvider('win-legacy', declaredDef({}), () => 'sk-test');
+    try {
+      for (const m of provider.getModels()) expect(m.contextWindow).toBe(200_000);
+      for (const m of legacy.getModels()) expect(m.contextWindow).toBe(128_000);
+    } finally {
+      unregisterCustomProviderDef('win-gw');
+      unregisterCustomProviderDef('win-legacy');
+    }
+  });
+
+  it('解析序：按模型覆盖 > 渠道级 > 占位 128K（覆盖表只盖被点名的模型）', () => {
+    const provider = createCustomChannelProvider(
+      'win-order',
+      declaredDef({ contextWindow: 200_000, contextWindowByModel: { 'model-a': 64_000 } }),
+      () => 'sk-test',
+    );
+    // 渠道级缺席 + 覆盖表在场：未点名模型回落占位
+    const partial = createCustomChannelProvider(
+      'win-partial',
+      declaredDef({ contextWindowByModel: { 'model-b': 1_000_000 } }),
+      () => 'sk-test',
+    );
+    try {
+      const byId = new Map(provider.getModels().map((m) => [m.id, m.contextWindow]));
+      expect(byId.get('model-a')).toBe(64_000); // 按模型胜渠道级
+      expect(byId.get('model-b')).toBe(200_000); // 未点名取渠道级
+      const partialById = new Map(partial.getModels().map((m) => [m.id, m.contextWindow]));
+      expect(partialById.get('model-a')).toBe(128_000); // 未点名且渠道级缺席 → 占位
+      expect(partialById.get('model-b')).toBe(1_000_000);
+    } finally {
+      unregisterCustomProviderDef('win-order');
+      unregisterCustomProviderDef('win-partial');
+    }
+  });
+
+  it('自有键律：模型 id 撞原型链键名（constructor）不得查出函数当窗口（收官复审扫尾批① 同族——覆盖表查键只认自有键）', () => {
+    // 覆盖表在场且只点名 toString：constructor 走原型链查会取出 Object.prototype.constructor
+    // （函数——真值），裸下标 table[id] 即把它当窗口挂上 Model
+    const provider = createCustomChannelProvider(
+      'win-proto',
+      declaredDef({
+        models: ['constructor', 'toString'],
+        contextWindow: 33_000,
+        contextWindowByModel: { toString: 65_536 },
+      }),
+      () => 'sk-test',
+    );
+    try {
+      const byId = new Map(provider.getModels().map((m) => [m.id, m.contextWindow]));
+      expect(byId.get('constructor')).toBe(33_000); // 表内无此自有键 → 渠道级
+      expect(byId.get('toString')).toBe(65_536); // 表内自有键 → 按模型
+    } finally {
+      unregisterCustomProviderDef('win-proto');
+    }
+  });
+
+  it('判据单源 customContextWindowProblem：正整数且不小于 8,192（0 / 负 / 非整数 / 非数 / 8,191 坏；8,192 与大窗好）', () => {
+    expect(MIN_DECLARED_CONTEXT_WINDOW).toBe(8_192);
+    for (const good of [8_192, 8_193, 128_000, 1_000_000]) {
+      expect(customContextWindowProblem(good), `好值 ${String(good)}`).toBeUndefined();
+    }
+    for (const bad of [0, -1, 8_191, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '128000', null, true]) {
+      expect(customContextWindowProblem(bad), `坏值 ${String(bad)}`).toContain('不小于 8,192');
+    }
+    // 缺席（undefined）= 未声明——非坏值（渠道级键可选）
+    expect(customContextWindowProblem(undefined)).toBeUndefined();
+  });
+
+  it('覆盖表形判据：非对象 / 数组 = 条目级坏形（须为对象）；对象（含空表）放行', () => {
+    for (const bad of ['x', 128000, [], null]) {
+      expect(customContextWindowByModelShapeProblem(bad), `坏形 ${JSON.stringify(bad)}`).toContain('须为对象');
+    }
+    expect(customContextWindowByModelShapeProblem({})).toBeUndefined();
+    expect(customContextWindowByModelShapeProblem({ 'model-a': 64_000 })).toBeUndefined();
+  });
+
+  it('覆盖表修剪 pruneContextWindowByModel：清单外键 / 坏值子键丢弃点名、好键保留；全好零丢弃；空表无操作', () => {
+    // 清单外键降子键（条目保留——键域依赖 models 清单，整条丢渠道过重）
+    const stray = pruneContextWindowByModel({ gone: 64_000, 'model-a': 32_000 }, ['model-a', 'model-b']);
+    expect(stray.kept).toEqual({ 'model-a': 32_000 });
+    expect(stray.dropped).toHaveLength(1);
+    expect(stray.dropped[0]!.model).toBe('gone');
+    expect(stray.dropped[0]!.problem).toContain('不在该渠道模型清单内');
+    // 坏值子键丢弃点名（值域同渠道级）
+    const badValue = pruneContextWindowByModel({ 'model-a': 100, 'model-b': 64_000 }, ['model-a', 'model-b']);
+    expect(badValue.kept).toEqual({ 'model-b': 64_000 });
+    expect(badValue.dropped).toHaveLength(1);
+    expect(badValue.dropped[0]!.problem).toContain('不小于 8,192');
+    // 全好零丢弃 / 空表无操作
+    expect(pruneContextWindowByModel({ 'model-a': 64_000 }, ['model-a'])).toEqual({
+      kept: { 'model-a': 64_000 },
+      dropped: [],
+    });
+    expect(pruneContextWindowByModel({}, ['model-a'])).toEqual({ kept: {}, dropped: [] });
   });
 });
