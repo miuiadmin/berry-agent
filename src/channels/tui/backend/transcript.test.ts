@@ -49,6 +49,7 @@ import {
   slotLineCount,
   stableSlotLineCount,
   TRANSCRIPT_BLOCK_CAP,
+  type CompactionSurfaceMarker,
   type TranscriptBlock,
 } from './transcript.js';
 import {
@@ -376,19 +377,16 @@ const compactionCarrier = (markerLine?: string): AgentMessage =>
 
 const CARRIER_WITH_MARKER = compactionCarrier(ccrMarkerLine({ hash: 'abcdef0123456789', messages: 5, chars: 287 }));
 
-describe('LiveTranscript 压缩时间线分隔行（B2 批 2——载体 user 块零呈现替换为分隔行）', () => {
-  it('直播路：载体零 user 块、落 compaction 分隔块（N 解析自 CCR 标记段末行）', () => {
-    const t = new LiveTranscript();
-    apply(t, { type: 'message_end', message: CARRIER_WITH_MARKER });
-    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(0); // 修前红锚：改前呈 user 块
-    const separators = t.snapshot.filter((b) => b.kind === 'compaction');
-    expect(separators).toHaveLength(1);
-    expect(separators[0]).toMatchObject({ kind: 'compaction', count: 5 });
-  });
+/** 生效载体（宿主投影拉取腿随带派生位 compactionSurfaceApplied=true——projectionWithSeqOf 产物同构） */
+const effectiveCarrier = (carrier: AgentMessage = CARRIER_WITH_MARKER): AgentMessage & CompactionSurfaceMarker => ({
+  ...carrier,
+  compactionSurfaceApplied: true,
+});
 
-  it('投影路（loadProjection）：同判据两路一致——分隔块在位、user 块零', () => {
+describe('LiveTranscript 压缩时间线分隔行（B2 批 2——载体 user 块零呈现替换为分隔行；批 D·⑤ 判据 = 生效载体）', () => {
+  it('投影路（loadProjection）：生效载体（派生位 true）出分隔块、user 块零（N 解析自 CCR 标记段末行）', () => {
     const t = new LiveTranscript();
-    t.loadProjection([userMsg('压缩前的真用户'), CARRIER_WITH_MARKER, userMsg('压缩后的真用户')]);
+    t.loadProjection([userMsg('压缩前的真用户'), effectiveCarrier(), userMsg('压缩后的真用户')]);
     const users = t.snapshot.filter((b) => b.kind === 'user');
     expect(users.map((b) => (b as { text: string }).text)).toEqual(['压缩前的真用户', '压缩后的真用户']);
     const separators = t.snapshot.filter((b) => b.kind === 'compaction');
@@ -396,13 +394,65 @@ describe('LiveTranscript 压缩时间线分隔行（B2 批 2——载体 user �
     expect(separators[0]).toMatchObject({ kind: 'compaction', count: 5 });
   });
 
-  it('旧载体降级（CCR 批前历史——无标记段）：count 缺席形', () => {
+  it('批 D·⑤ 孤儿摘要载体不出分隔行（无派生位 = 未被 compaction/surface 引用）、载体零直呈——修前红：按载体本体出分隔行', () => {
+    // 孤儿形（摘要已落而遮蔽指令未落——成对写序崩溃窗 / 正门拒写形）：宿主拉取腿不带位
     const t = new LiveTranscript();
-    t.loadProjection([compactionCarrier()]);
+    t.loadProjection([userMsg('压缩前的真用户'), CARRIER_WITH_MARKER, userMsg('压缩后的真用户')]);
+    expect(t.snapshot.filter((b) => b.kind === 'compaction')).toHaveLength(0); // 修前红锚：改前恰 1
+    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(2); // 载体仍零直呈（V-0 注① source 过滤位）
+    // 存量会话重开形：合成 end(aborted) 之后投影同形——同判据自然不出（位仍缺席）
+    const reopened = new LiveTranscript();
+    reopened.loadProjection([userMsg('问'), CARRIER_WITH_MARKER]);
+    expect(reopened.snapshot.filter((b) => b.kind === 'compaction')).toHaveLength(0);
+  });
+
+  it('派生位判据严格：false / 位缺席不出；非载体消息带位不出；位只加于 source=compaction 载体', () => {
+    const t = new LiveTranscript();
+    t.loadProjection([
+      { ...CARRIER_WITH_MARKER, compactionSurfaceApplied: false },
+      { ...userMsg('真用户'), compactionSurfaceApplied: true },
+      { ...userMsg('注入消息', 'subagent-settled'), compactionSurfaceApplied: true },
+    ]);
+    expect(t.snapshot.filter((b) => b.kind === 'compaction')).toHaveLength(0);
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['user']); // 只有真用户入块
+  });
+
+  it('旧载体降级（CCR 批前历史——无标记段）：count 缺席形（判据仍需生效位在场）', () => {
+    const t = new LiveTranscript();
+    t.loadProjection([effectiveCarrier(compactionCarrier())]);
     const separators = t.snapshot.filter((b) => b.kind === 'compaction');
     expect(separators).toHaveLength(1);
     expect(separators[0]).toMatchObject({ kind: 'compaction' });
     expect((separators[0] as { count?: number }).count).toBeUndefined();
+  });
+
+  it('批 D·⑤ 直播路：载体无 message_end 信封——载体消息事件到达（位缺席）零呈现；分隔块经 appendCompactionSeparator 落（N 取 compaction/surface 的 occludedMessages）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_end', message: CARRIER_WITH_MARKER });
+    // 修前红锚：改前 message_end 载体即出分隔块（按载体本体判）
+    expect(t.snapshot.filter((b) => b.kind === 'compaction')).toHaveLength(0);
+    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(0);
+    // 遮蔽指令事件到达（宿主镜像桥消费位 → backend 包装位）→ 分隔块入账
+    t.appendCompactionSeparator({ count: 7 });
+    const separators = t.snapshot.filter((b) => b.kind === 'compaction');
+    expect(separators).toHaveLength(1);
+    expect(separators[0]).toEqual({ kind: 'compaction', count: 7 });
+    // N 缺席形（载荷无 occludedMessages 的坏形）→ 降级无数字形
+    t.appendCompactionSeparator({});
+    expect(t.snapshot.filter((b) => b.kind === 'compaction')[1]).toEqual({ kind: 'compaction' });
+  });
+
+  it('批 D·⑤ 直播腿分隔块槽感知归位：流式槽在场时落槽之前一位（槽恒居尾不变式——appendModelChange 同形）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    apply(t, { type: 'message_update', role: 'assistant', partial: assistantMsg('流式中') });
+    t.appendCompactionSeparator({ count: 2 });
+    expect(t.isSlotOpen).toBe(true);
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['compaction', 'streaming']);
+    // 槽关闭期常序尾落
+    apply(t, { type: 'message_end', message: assistantMsg('定稿') });
+    t.appendCompactionSeparator({ count: 3 });
+    expect(t.snapshot.map((b) => b.kind)).toEqual(['compaction', 'markdown', 'compaction']);
   });
 
   it('渲染：dim 分隔行（N 形 / 降级形）── 回合记账线族同款', () => {
