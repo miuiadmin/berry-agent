@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import type { AssistantMessage, ErrorBucket } from '../contracts/index.js';
+import type { SessionEvent } from '../contracts/index.js';
 import { fauxProvider } from '../llm/index.js';
 import { classifyErrorWithWindowOf, createConversationStack, type ConversationStack } from './conversation-stack.js';
 import { createHostRuntime } from './runtime.js';
@@ -210,5 +211,169 @@ describe('全链：模型目录窗口经装配闭包进判桶——length 零输
     expect(roomy.overflowCalls).toEqual([]);
     expect(roomySession.driver.session.events().filter((event) => event.type === 'llm/retry')).toEqual([]);
     await roomy.shutdown();
+  });
+});
+
+/* ---------------- 全链（真压缩服务 × 落账静默期律）：length 溢出腿的四件即时落账 + 入口先兑现暂存件（rebase 到 dd6f808 后补锁） ---------------- */
+
+describe('全链（真压缩服务 + 落账静默期律）：length 零输出形走溢出腿——自救四件即时落账续入；入口先兑现暂存件（零摘要调用）', () => {
+  /** faux 脚本消息（faux 自算 usage 覆写；length 形空内容 = output 0） */
+  function fauxMessage(stopReason: 'stop' | 'length'): PiAssistantMessage {
+    return {
+      role: 'assistant',
+      content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason,
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+  }
+
+  /** 轮询等待（5s 上限——失败即抛，不悬挂） */
+  async function until(predicate: () => boolean, label: string): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error(`等待超时：${label}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  /** 组栈（memory 运行时；**不注入 compaction 替身** = 真 createCompactionService——落账静默期律在效；摘要走插件席位） */
+  function rigReal(window: number): {
+    faux: ReturnType<typeof fauxProvider>;
+    rt: ReturnType<typeof createHostRuntime>;
+    stack: ConversationStack;
+  } {
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1', contextWindow: window }] });
+    const rt = createHostRuntime({ memory: true });
+    const stack = createConversationStack({ runtime: rt, providers: [faux.provider], model: 'faux-stack/m1', env: {} });
+    return { faux, rt, stack };
+  }
+
+  /** 探针：大窗跑一轮 stop，读 faux 实报的输入 token 数（估算是确定性的——同提示同值） */
+  async function probeInputTokens(prompt: string): Promise<number> {
+    const { faux, rt, stack } = rigReal(128_000);
+    const session = stack.openStartupSession();
+    faux.setResponses([() => fauxMessage('stop')]);
+    await stack.submitText(session.sessionId, prompt);
+    const data = [...session.driver.session.events()].reverse().find((event) => event.type === 'assistant/message')!
+      .data as { usage: { input: number } };
+    await rt.shutdown();
+    return data.usage.input;
+  }
+
+  const dataOf = (event: { data: unknown }): Record<string, unknown> => event.data as Record<string, unknown>;
+  const typesOf = (events: readonly { type: string }[]): string[] => events.map((event) => event.type);
+
+  /** 溢出腿编舞断言（两形共用）：retry 载体 → 四件同步落账块 → 续入 resume 头；全程零 exhausted */
+  function expectOverflowChoreography(
+    events: readonly SessionEvent<unknown>[],
+    startReason: 'overflow' | 'threshold',
+  ): void {
+    const carriers = events.filter((event) => event.type === 'llm/retry');
+    expect(carriers.map((event) => dataOf(event).phase)).toEqual(['scheduled']);
+    expect(dataOf(carriers[0]!)).toMatchObject({ phase: 'scheduled', reason: 'overflow' });
+    const carrierSeq = carriers[0]!.seq;
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1); // 恰一个压缩块（冷却锚随兑现 / 落账推进——终态结算不再触发）
+    const startIdx = events.indexOf(starts[0]!);
+    expect(starts[0]!.seq).toBeGreaterThan(carrierSeq); // 压缩块在 retry 载体之后
+    expect(dataOf(starts[0]!)).toMatchObject({ reason: startReason, willRetry: startReason === 'threshold' });
+    expect(typesOf(events.slice(startIdx, startIdx + 4))).toEqual([
+      'compaction/start',
+      'user/message',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    expect(dataOf(events[startIdx + 1]!)).toMatchObject({ source: 'compaction' });
+    expect(dataOf(events[startIdx + 3]!)).toMatchObject({ reason: 'completed' });
+    expect(events.filter((event) => event.type === 'compaction/end').map((event) => dataOf(event).reason)).toEqual([
+      'completed',
+    ]);
+    // 续入请求在压缩块之后（resume 头）——重播种读到已落账的遮蔽
+    const resume = events.slice(startIdx + 4).find((event) => event.type === 'request/header');
+    expect(resume).toBeDefined();
+    expect(dataOf(resume!)).toMatchObject({ reason: 'resume' });
+  }
+
+  it('无暂存件：length 终值判 overflow → 溢出腿自救四件同步落账（溢出不暂存——驱动在自身结算序内调用）→ 续入 completed；摘要恰一次', async () => {
+    const PROMPT = '窗口探针';
+    const n = await probeInputTokens(PROMPT);
+    const { faux, rt, stack } = rigReal(n);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-overflow', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 0 }); // 阈值恒不触发——本例只走溢出腿
+    // 溢出路的摘要 = 恒宿主缺省算法（LLM 通道——faux；两 seam「只作用阈值路」射程维持），故摘要调用经 faux 计数
+    let summaryCalls = 0;
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    for (let i = 1; i <= 4; i++) {
+      faux.setResponses([() => fauxMessage('stop')]);
+      expect(await stack.submitText(session.sessionId, `预热第${i}轮`)).toMatchObject({ status: 'completed' });
+    }
+    // 请求序 = 溢出 run 首请求（length）→ 溢出腿摘要请求 → 续入请求
+    faux.setResponses([
+      () => fauxMessage('length'),
+      () => {
+        summaryCalls += 1;
+        const summary = fauxMessage('stop');
+        (summary.content as Array<{ type: string; text: string }>)[0]!.text = '溢出自救摘要';
+        return summary;
+      },
+      () => fauxMessage('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, PROMPT);
+    expect(receipt).toMatchObject({ status: 'completed' }); // 自救成功续入
+    await rt.shutdown(); // closer 序含 compaction-drain——排空后才断言
+    expect(summaryCalls).toBe(1);
+    expectOverflowChoreography(log.events(), 'overflow');
+    // 投影：摘要入投影、被遮中段（预热第 2 轮）不在、head 保首个完整 turn
+    const texts = JSON.stringify(log.projection());
+    expect(texts).toContain('溢出自救摘要');
+    expect(texts).not.toContain('预热第2轮');
+    expect(texts).toContain('预热第1轮');
+  });
+
+  it('有暂存件：阈值压缩摘要期遇 length 溢出 run 在飞 → 暂存；溢出腿入口先兑现暂存件（零摘要调用）→ 续入 completed；兑现的压缩块（threshold）紧随 retry 载体', async () => {
+    const PROMPT = '窗口探针';
+    const n = await probeInputTokens(PROMPT);
+    const { faux, rt, stack } = rigReal(n);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-parked', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 0 }); // 预热期不触发
+    let release!: () => void;
+    let entered!: () => void;
+    let summaryCalls = 0;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    face.registerSummarizer(async () => {
+      summaryCalls += 1;
+      entered();
+      await gate;
+      return { text: '暂存摘要' };
+    });
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    for (let i = 1; i <= 3; i++) {
+      faux.setResponses([() => fauxMessage('stop')]);
+      expect(await stack.submitText(session.sessionId, `预热第${i}轮`)).toMatchObject({ status: 'completed' });
+    }
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 第 4 轮结算触发阈值压缩（冷却长——只压这一次）
+    faux.setResponses([() => fauxMessage('stop')]);
+    expect(await stack.submitText(session.sessionId, '触发轮')).toMatchObject({ status: 'completed' });
+    await enteredP; // 摘要在飞（暂存前提：摘要期该会话有 run 在飞）
+    // 溢出 run 在摘要挂起期起跑：length 终值 → 判桶携窗判 overflow → 遮蔽失败尾（retry 载体）→ 溢出腿排队于摘要任务之后
+    faux.setResponses([() => fauxMessage('length'), () => fauxMessage('stop')]);
+    const pending = stack.submitText(session.sessionId, PROMPT);
+    await until(() => log.events().some((event) => event.type === 'llm/retry'), '溢出腿遮蔽载体落账');
+    release(); // 摘要返回：该会话有在飞 run（溢出 run 在溢出腿内等待）→ 暂存；随后溢出任务入口 force 兑现
+    expect(await pending).toMatchObject({ status: 'completed' }); // 兑现暂存件即达缩量——续入
+    await rt.shutdown();
+    expect(summaryCalls).toBe(1); // 仅暂存那一次——溢出腿入口兑现暂存件、零摘要调用
+    expectOverflowChoreography(log.events(), 'threshold');
+    const texts = JSON.stringify(log.projection());
+    expect(texts).toContain('暂存摘要');
+    expect(texts).not.toContain('预热第2轮');
   });
 });
