@@ -17,6 +17,7 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
+import { CORE_EVENT_TYPE_NAMES } from '../contracts/index.js';
 import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest, SessionEvent } from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
@@ -1457,14 +1458,26 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
       ev(13, 'turn/end'),
     ];
     expect(turnBodyWordsOutsideTurn(lawful)).toEqual([]);
-    // turn 体词落在闲态（结算位之后）——F5 的死锁形
-    expect(
-      turnBodyWordsOutsideTurn([
-        ...lawful.slice(0, 10),
-        ev(10, 'todo/write'),
-        ...lawful.slice(10).map((e) => ({ ...e, seq: e.seq + 1 })),
-      ]),
-    ).toEqual(['10:todo/write']);
+    // turn 体词落在闲态（结算位之后）——F5 的死锁形：turn 体词逐词（检出面不因检查器逻辑漂移
+    // 收窄到某一族——码面冷读乙路收尾四轮 G2）；词取核心词表里判为 turn 体的全部词
+    const turnBodyWords = CORE_EVENT_TYPE_NAMES.filter(
+      (type) =>
+        type !== 'user/message' &&
+        type !== 'turn/start' &&
+        type !== 'turn/end' &&
+        !isInterTurnEvent({ type, data: {} }),
+    );
+    expect(turnBodyWords.length).toBeGreaterThanOrEqual(8); // 断言面非空洞
+    for (const type of turnBodyWords) {
+      expect(
+        turnBodyWordsOutsideTurn([
+          ...lawful.slice(0, 10),
+          ev(10, type),
+          ...lawful.slice(10).map((e) => ({ ...e, seq: e.seq + 1 })),
+        ]),
+        type,
+      ).toEqual([`10:${type}`]);
+    }
     // 无开 turn 的 turn/end
     expect(turnBodyWordsOutsideTurn([ev(0, 'turn/end')])).toEqual(['0:turn/end']);
   });

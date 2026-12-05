@@ -1048,9 +1048,13 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           // 甲路收尾三轮 S3 余项读法乙）：不白烧第二次摘要——先兑现它：已静默即兑现、以
           // 'compacted' 作本次出口（兑现回执由兑现位出给排队的那次请求——本次调用的指引
           // 不另起摘要，先前请求的指引已在暂存摘要里）；仍在飞则 'pending'（防重入档——
-          // 五值闭集内，等其结算兑现）
+          // 五值闭集内，等其结算兑现）；兑现被丢弃（暂存区间已不合法——失败回执已由兑现位
+          // 出给排队的那次请求）则本次请求照常执行（甲路收尾四轮 N1：丢弃形不得报 'pending'
+          // ——那会说「已有压缩在进行或排队中」而其实已无）
           if (state.parked?.reason === 'manual') {
-            return flushParked(log) === 'compacted' ? 'compacted' : 'pending';
+            const flushed = flushParked(log);
+            if (flushed === 'compacted') return 'compacted';
+            if (flushed === 'none') return 'pending';
           }
           const result = await runManualCompact(log, options?.instructions);
           // 暂存形（摘要期间起跑 run）返 'queued'——07 词条「已排队：当前回复结束后

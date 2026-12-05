@@ -370,6 +370,46 @@ describe('落账静默期律：手动路（05 §2.2 第 2 条 / 第 6 条）', (
     ).toEqual(FOUR_EVENT_BLOCK);
   });
 
+  it('立即形遇同会话手动暂存件且兑现被丢弃：失败回执归排队的那次请求，本次请求照常执行（不报 pending——码面冷读甲路收尾四轮 N1）', async () => {
+    const settled: ManualQueuedSettledEvent[] = [];
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      settled,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+    });
+    const log = sixTurnLog('s-qp-manual-dropped');
+    expect(await rig.service.compactNow(log)).toBe('queued'); // 暂存
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 2 })!;
+    const carrier = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = parkedPlan.start; seq <= parkedPlan.end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: carrier.seq },
+      { op: 'replace', start: parkedPlan.start, end: parkedPlan.end },
+      [...seqs, carrier.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' }); // 暂存区间自此不合法
+    for (let i = 1; i <= 4; i++) qaTurn(log, `续${i}`); // 留出可压的新段
+    rig.setBusy(false);
+    rig.disarm();
+    // 本次请求：兑现丢弃（失败回执 + warn 归排队的那次请求）→ 照常执行一次新压缩
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    expect(rig.prompts).toHaveLength(2); // 第二次摘要属于本次请求（非白烧）
+    expect(settled.map((event) => event.outcome)).toEqual(['failed']);
+    expect(rig.warns.filter((message) => message.startsWith('[COMPACTION_DEFERRED_DROPPED]'))).toHaveLength(1);
+    expect(
+      log
+        .events()
+        .filter((event) => event.type === 'compaction/end')
+        .map((event) => (event.data as { reason?: string }).reason),
+    ).toEqual([
+      'completed', // 他路
+      'completed', // 本次请求
+    ]);
+  });
+
   it('同会话暂存顶替：后到摘要顶替旧件时落 warn（API 直调形——TUI 任务门拦住第二次 /compact）', async () => {
     const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
     const log = sixTurnLog('s-qp-replace');
