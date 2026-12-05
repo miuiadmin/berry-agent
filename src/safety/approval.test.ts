@@ -689,10 +689,11 @@ describe('落表结果位（04 §9 L354 行尾主控裁定注——persistToolPo
     stickyKey: { target: 'bash npm run', tier: 'workspace-write' as const },
   };
 
-  it('appended：decided 落 always、粘性入账（同键再问免问）——既有形零变', async () => {
+  it('appended：decided 落 always 且不携 scope（落表级——scope 只属会话级形；甲路 F1 / 变异 A05·A07）、粘性入账（同键再问免问）——既有形零变', async () => {
     const { rec, service, writes } = scopedRig({ answer: 'always', persistResult: 'appended' });
     await service.ask(ask);
-    expect(rec.decided[0]?.decision).toBe('always');
+    // 整记录相等（非只取 decision 位）：落表级 always 的 decided 无 scope 键——条件若放宽到「任何在表形」即红
+    expect(rec.decided[0]).toEqual({ approvalId: expect.any(String), decision: 'always', source: 'user' });
     expect(writes()).toBe(1);
     await service.ask(ask);
     expect(rec.asked).toHaveLength(1); // 粘性命中
@@ -709,10 +710,10 @@ describe('落表结果位（04 §9 L354 行尾主控裁定注——persistToolPo
     expect(rec.asked).toHaveLength(2); // 修前：1（粘性照入账）
   });
 
-  it('duplicate（条目已在文件）：decided 落 always（条目在表）、粘性入账', async () => {
+  it('duplicate（条目已在文件）：decided 落 always 且不携 scope（落表级）、粘性入账', async () => {
     const { rec, service } = scopedRig({ answer: 'always', persistResult: 'duplicate' });
     await service.ask(ask);
-    expect(rec.decided[0]?.decision).toBe('always');
+    expect(rec.decided[0]).toEqual({ approvalId: expect.any(String), decision: 'always', source: 'user' });
     await service.ask(ask);
     expect(rec.asked).toHaveLength(1);
   });

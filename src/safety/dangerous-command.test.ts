@@ -597,3 +597,33 @@ describe('危险命令识别——结果形与成员表', () => {
     expect(Object.keys(DANGEROUS_COMMAND_MEMBER_NAMES).sort()).toEqual([...DANGEROUS_COMMAND_MEMBERS].sort());
   });
 });
+
+/* ---------------- 自定面补锁（码面冷读甲路 N7——变异 L03 / L08 存活位；判定逻辑不动，只钉现行为） ---------------- */
+
+describe('自定面补锁（甲路 N7）：D3 对象位任意序 / 嵌套 shell 选项终结符 --', () => {
+  it('【补锁——变异 L03】D3 符号模式对象位 u / g / o 三者并列不分先后（按去重后大小判、非字面 ugo）——任意序全排列命中', () => {
+    const permutations = ['ugo', 'uog', 'guo', 'gou', 'oug', 'ogu'];
+    for (const who of permutations) {
+      expect(recognizeDangerousCommand(`chmod ${who}+rwx f`)?.members, who).toEqual(['D3']);
+      expect(recognizeDangerousCommand(`chmod ${who}=rwx f`)?.members, who).toEqual(['D3']);
+    }
+    // 多子句：任一子句开放即命中（(q)「多子句模式各子句分别判」）——子句序无关
+    expect(recognizeDangerousCommand('chmod o-w,oug+rwx f')?.members).toEqual(['D3']);
+    expect(recognizeDangerousCommand('chmod gou+rwx,o-w f')?.members).toEqual(['D3']);
+    // 对照：子集形（两对象并列）仍不入
+    for (const who of ['ug', 'go', 'uo', 'gu', 'og', 'ou']) {
+      expect(recognizeDangerousCommand(`chmod ${who}+rwx f`), who).toBeUndefined();
+    }
+  });
+
+  it('【补锁——变异 L08】嵌套 shell 选项终结符 `--`：其后的 `-c` 不是选项（bash 把它当脚本文件名）——不剥载荷、不命中', () => {
+    // `bash -- -c 'rm -rf x'`：bash 试图打开名为 -c 的脚本文件（不存在即报错）——引号串不是命令载荷。
+    // 变异「-- 终结符分支删除」后 `--` 落入长旗跳过支、`-c` 被当成选项 → 载荷剥层误命中
+    expect(recognizeDangerousCommand("bash -- -c 'rm -rf x'")).toBeUndefined();
+    expect(recognizeDangerousCommand("sh -- -c 'sudo reboot'")).toBeUndefined();
+    expect(recognizeDangerousCommand("zsh -- -c 'git reset --hard'")).toBeUndefined();
+    // 对照：无终结符形照命中（载荷剥一层递归判）
+    expect(recognizeDangerousCommand("bash -c 'rm -rf x'")?.members).toEqual(['D1']);
+    expect(recognizeDangerousCommand("bash -euo pipefail -c 'git reset --hard'")?.members).toEqual(['D10']);
+  });
+});

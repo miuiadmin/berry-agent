@@ -577,6 +577,8 @@ describe('(3′) 工具腿必拒不问——腿一 / 腿三判定上提守门（
       '! git push',
       'f() { git push; }; f',
       "trap 'git push' EXIT",
+      'case "$1" in a) echo x;; b) git push;; esac', // case 分支体（未加引号 ) 入段界）
+      'case "$1" in a|b) git push;; esac', // 模式列表带 |
     ]) {
       const result = await rig.run(BASH, { command });
       expect(result.blocked, command).toBe(true);

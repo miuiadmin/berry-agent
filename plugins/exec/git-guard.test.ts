@@ -62,6 +62,49 @@ describe('scanRedirectionTargets 算子族', () => {
     expect(raws('cmd > out.txt 2>&1')).toEqual(['out.txt']);
   });
 
+  it('【补锁——码面冷读甲路 F2 / 变异 P03】`>& <文件>` 是双流写目标（>& 后随数字才是 fd 复制）：echo hi >& .git/config 由腿一截获', () => {
+    // bash 语义：`>&word`（word 非数字）= stdout 与 stderr 一并重定向到文件——与 `&>word` 等价的写向量。
+    // 修前（下沉前实现）即如此；下沉后的对拍锁与 exec 三测试件此前无此形——变异「>& 文件分支废」存活
+    expect(raws('echo hi >& .git/config')).toEqual(['.git/config']);
+    expect(raws('echo hi >&.git/config')).toEqual(['.git/config']); // 无空格附着形
+    expect(findGitRedirectViolations('echo hi >& .git/config', CWD)).toEqual(['.git/config']);
+    // fd 复制三形不记目标（数字 / 空白后数字 / 与文件目标并见时只记文件）
+    expect(raws('echo x >&2')).toEqual([]);
+    expect(raws('echo x 2>&1')).toEqual([]);
+    expect(raws('echo hi >& .git/config 2>&1')).toEqual(['.git/config']);
+    // 命令替换嵌套域内的同形（嵌套域扫描器自带一份 >& 分支——两处同律）
+    expect(raws('echo $(cat x >& .git/config)')).toEqual(['.git/config']);
+    expect(findGitRedirectViolations('echo $(cat x >& .git/config)', CWD)).toEqual(['.git/config']);
+  });
+
+  it('【补锁——变异 P05】嵌套命令替换域的重定向目标按外层 cd 漂移后的虚拟 cwd 解析（闭包读外层现值）：cd .git && echo $(cat x > config) 截获', () => {
+    // 替换体里的 `>` 是真算子，且在 `cd .git` 之后的同一 shell 语境下解析——目标须按漂移后的 vcwd
+    // （变异「嵌套域 vcwd 恒 /」→ 解析成 /config 漏判）
+    expect(raws('cd .git && echo $(cat x > config)')).toEqual(['config']);
+    expect(findGitRedirectViolations('cd .git && echo $(cat x > config)', CWD)).toEqual(['config']);
+    // 反引号域同律
+    expect(findGitRedirectViolations('cd .git && echo `cat x > config`', CWD)).toEqual(['config']);
+    // 对照：无漂移时同形不落 .git
+    expect(findGitRedirectViolations('echo $(cat x > config)', CWD)).toEqual([]);
+  });
+
+  it('【补锁——变异 P08】后台 `&` 作 cd 漂移回看的段界：cd .git & > config 截获（保守误拒——登记）', () => {
+    // bash 语义：`cd .git &` 的 cd 在后台子壳执行、不改变当前 shell 的目录，`> config` 实落当前目录——
+    // 腿一把 `&` 当段界回看后判落 .git：属保守误拒（多拒方向，与 `) ` 段界罕见误伤同族登记）。
+    // 钉现行为：变异「后台 & 不作段界」会使该形漏判（变异方向 = 少拒，不可接受——`cd .git &> config`
+    // 一类真写向量共用同一回看位）。
+    expect(findGitRedirectViolations('cd .git & > config', CWD)).toEqual(['config']);
+  });
+
+  it('【补锁——变异 L12】cd 漂移回看只认静态词：cd 目标含 `$` 展开不漂移——cd "$D"/.git && > config 不由腿一截获（静态不可解的诚实边界；腿二运行时 deny 兜底工作区 .git）', () => {
+    // 变异「回看 $ 检查删除」会把 `$D/.git` 当静态词漂移→ <cwd>/$D/.git/config 词面命中（伪截获）；
+    // 现行为 = 不追（既有「静态不可解」边界的同族——`cd $D && > config` 已钉，本例补「展开词 + 字面 .git」形）
+    expect(findGitRedirectViolations('cd "$D"/.git && > config', CWD)).toEqual([]);
+    expect(findGitRedirectViolations('cd $D/.git && > config', CWD)).toEqual([]);
+    // 对照：静态词（含子目录形）漂移照捕
+    expect(findGitRedirectViolations('cd sub/.git && > config', CWD)).toEqual(['config']);
+  });
+
   it('heredoc 体整段跳过（体是数据非执行——防体内 > 假阳性）', () => {
     const cmd = 'cat << EOF\nline > fake-target\nbody\nEOF';
     expect(raws(cmd)).toEqual([]);
@@ -371,8 +414,12 @@ describe('findGitRedirectViolations (q) 同施——cd 漂移回看经前缀规�
     expect(findGitRedirectViolations('cd sub && echo x > config', CWD)).toEqual([]); // 非 .git
     expect(findGitRedirectViolations('then cd sub && echo x > config', CWD)).toEqual([]);
     expect(findGitRedirectViolations('cd $D && > config', CWD)).toEqual([]); // 静态不可解
-    expect(findGitRedirectViolations('f() { cd .git && echo x > ../out; }; f', CWD)).toEqual([]); // 漂移后 ../out 逸出 .git
+  });
+
+  it('(q) 同施后的新截获面：复合 cd 形漂移后的相对目标——out 落 .git 内截获（真违例）、../out 逸出 .git 不截获', () => {
+    // 修前（(q) 前）：复合 cd 形（函数体 / 控制流体）不追——两条皆 []；本例是新截获面，非零变面
     expect(findGitRedirectViolations('f() { cd .git && echo x > out; }; f', CWD)).toEqual(['out']); // 漂移后 out 落 .git 内——真违例
+    expect(findGitRedirectViolations('f() { cd .git && echo x > ../out; }; f', CWD)).toEqual([]); // 漂移后 ../out 逸出 .git
   });
 });
 
