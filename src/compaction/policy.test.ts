@@ -1395,23 +1395,49 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
     }
   });
 
-  it('「非载体 user」= 除前次摘要载体外的一切注入源（码面冷读乙路须修 R1）：调度唤醒的 user（source=schedule）作素材首条非载体 user 同受保护', () => {
-    const log = makeLog('s-source-schedule');
-    log.append('user/message', { content: '计划任务唤醒：继续批处理', source: 'schedule' });
-    log.append('turn/start', {});
-    log.append('assistant/message', { content: [{ type: 'text', text: '唤醒后的首答' }] });
-    log.append('turn/end', { reason: 'completed' });
-    for (let i = 1; i <= 106; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
-    const before = log.projection();
-    const idx = before.findIndex((m) => m.type === 'user' && m.source === 'schedule');
-    expect(idx).toBe(0); // 夹具自证：调度注入的 user 居素材首位、其后无非载体 user 之前的载体
-    const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
-    expect(r.stage).toBe('old-texts-collapsed');
-    // 受保护：同引用、未被替换为占位；紧随的 assistant 已折（保护对象不是「source=user 才算」——无人值守域首条常是调度 / 插件注入）
-    expect(r.messages[idx]).toBe(before[idx]);
-    expect(JSON.stringify(r.messages[idx])).not.toContain('旧消息折叠占位');
-    expect(JSON.stringify(r.messages[idx + 1])).toContain('旧消息折叠占位：assistant，原 ');
-  });
+  /**
+   * EventSource 闭集（contracts/types.ts——投影消息 source 的全部取值）除前次摘要载体外的成员 + source 缺席形。
+   * 「非载体 user」= 规范字面补集：任一注入源的 user 作素材首条非载体 user 皆受保护（码面冷读乙路须修 R1′——
+   * 单钉 schedule 一例可被「只认 user + schedule」的窄化变异绕过；channel:* 是真用户输入经具名通道的源）。
+   */
+  const NON_CARRIER_SOURCES: ReadonlyArray<string | undefined> = [
+    'user',
+    'channel:webui',
+    'schedule',
+    'subagent-settled',
+    'subagent-approval-pending',
+    'budget-extended',
+    'plugin:issue',
+    'session:s-9',
+    undefined,
+  ];
+  describe.each(NON_CARRIER_SOURCES.map((source) => [source ?? '(缺席)', source] as const))(
+    '素材首条非载体 user 的 source = %s',
+    (label, source) => {
+      it('受保护不被折；紧随的 assistant 已折', () => {
+        const log = makeLog(`s-src-${label.replace(/[^a-z0-9]/gi, '-')}`);
+        log.append(
+          'user/message',
+          source === undefined ? { content: '无归因位的输入' } : { content: `注入输入（${source}）`, source },
+        );
+        log.append('turn/start', {});
+        log.append('assistant/message', { content: [{ type: 'text', text: '注入后的首答' }] });
+        log.append('turn/end', { reason: 'completed' });
+        for (let i = 1; i <= 106; i++) {
+          addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+        }
+        const before = log.projection();
+        const idx = before.findIndex((m) => m.type === 'user' && m.source === source);
+        expect(idx).toBe(0); // 夹具自证：该注入源的 user 居素材首位
+        const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
+        expect(r.stage).toBe('old-texts-collapsed');
+        // 受保护：同引用、未被替换为占位；紧随的 assistant 已折
+        expect(r.messages[idx]).toBe(before[idx]);
+        expect(JSON.stringify(r.messages[idx])).not.toContain('旧消息折叠占位');
+        expect(JSON.stringify(r.messages[idx + 1])).toContain('旧消息折叠占位：assistant，原 ');
+      });
+    },
+  );
 
   it('载体居素材首位、其后有非载体 user（防御位第三形——码面冷读乙路说明级 S7）：载体不享保护、被折；首条非载体 user 受保护', () => {
     const log = makeLog('s-carrier-first');
