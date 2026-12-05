@@ -5,11 +5,11 @@
  *
  * 用户真机报「流式输出期间一行显示成两行」（iTerm2、berry = dev `ca713a4` 构建、
  * 未按按键）。修前根因在 `MainScreen.setFixed`（见同目录 main-screen-grow.test.ts 头注）；
- * 本件锁编排层真实帧序下的**零按键**触发面——底部区域变高的那一刻：
+ * 本件锁编排层真实帧序下的触发面——底部区域变高的那一刻（前三条零按键、第四条含击键）：
  *  - 工具回合：正文 → 工具调用边界任务行恢复 +1；
  *  - 交错思考：正文之后再入思考段，思考详情行到位使任务行增高；
  *  - 面板弹出：工具进度面板首 update（+N 行）；
- *  - 流式中键入多行稿：输入框变高。
+ *  - 流式中键入多行稿：输入框变高（用户击键触发面）。
  *
  * 每个事件落帧后在全缓冲（scrollback + 视口）上机械检测四条不变量：
  *  ① 已定稿标记不丢——所属消息 message_end 时在场的标记（面板 / 任务行内的进度标记
@@ -18,7 +18,8 @@
  *  ② 标记不重——同一标记在全缓冲恰出现一次；
  *  ③ 间隔行素空（DECSTBM bottom 的 0 基下一行）；
  *  ④ 视口内相邻非空行不同文。
- * 标记一律为本件自造的固定串（`#字母+序号#`——不涉模型生成文本）。
+ * 标记一律为本件自造的固定串（`#字母+序号#`，另有一个无序号的单行输出标记
+ * `#SINGLE#`——不涉模型生成文本）。
  */
 import { Terminal } from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
@@ -32,7 +33,9 @@ const ROWS = 24;
 const SESSION = 's1';
 /** 面板 / 任务行内进度标记的字母——随面板关闭合法消失：只查重、不查丢（T = 工具进度、P = 进度面板行） */
 const PANEL_ONLY_LETTERS = new Set(['T', 'P']);
-const MARK_RE = /#([A-Z])(\d{2,3})#/gu;
+const MARK_RE = /#([A-Z]+?)(\d{0,3})#/gu;
+/** 标记键 = 字母段 + 序号段（无序号标记的序号段为空串） */
+const markKey = (m: RegExpMatchArray): string => `${m[1]}${m[2]}`;
 
 /** 注入钟（同 backend 测试夹具 ManualClock 形——帧与定时器全由 advance 驱动） */
 class ManualClock {
@@ -129,8 +132,13 @@ class Harness {
   /** 当前全缓冲内的标记键集（字母 + 序号） */
   private visibleMarks(): Set<string> {
     const marks = new Set<string>();
-    for (const line of this.bufferLines()) for (const m of line.matchAll(MARK_RE)) marks.add(`${m[1]}${m[2]}`);
+    for (const line of this.bufferLines()) for (const m of line.matchAll(MARK_RE)) marks.add(markKey(m));
     return marks;
+  }
+
+  /** 某一固定串在全缓冲（scrollback + 视口）的出现行数——单行输出标记的终态计数断言用 */
+  countLinesContaining(text: string): number {
+    return this.bufferLines().filter((line) => line.includes(text)).length;
   }
 
   /** 用户击键（走真实输入管线）→ 落帧 → 检测 */
@@ -164,7 +172,7 @@ class Harness {
     const view = all.slice(base);
     const counts = new Map<string, number>();
     for (const line of all) {
-      for (const m of line.matchAll(MARK_RE)) counts.set(`${m[1]}${m[2]}`, (counts.get(`${m[1]}${m[2]}`) ?? 0) + 1);
+      for (const m of line.matchAll(MARK_RE)) counts.set(markKey(m), (counts.get(markKey(m)) ?? 0) + 1);
     }
     for (const [key, count] of counts) {
       if (count > 1) this.anomalies.push({ at, kind: 'dup', detail: `#${key.slice(0, 1)}${key.slice(1)}# ×${count}` });
@@ -428,7 +436,7 @@ const summarize = (anomalies: readonly Anomaly[]): string => {
   return [...uniq].map(([key, n]) => `${key} ×${n}`).join('；') || '（无异常）';
 };
 
-describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落码细则；零按键触发面）', () => {
+describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落码细则；底部区域变高的触发面）', () => {
   it('满屏长会话 + 普通回合 ×3 + 工具回合 ×2：标记不丢不重、间隔行素空、相邻不同文（修前红：正文 → 工具调用边界任务行恢复 +1 吞正文末行）', async () => {
     const h = new Harness();
     await fillScreen(h);
@@ -456,7 +464,7 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
     expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
   });
 
-  it('流式输出中键入多行稿（输入框变高 5 行）：输出标记恰一份、正文末行不丢（修前红：单行输出同行两份）', async () => {
+  it('流式输出中键入六行稿（输入框变高）：单行输出恰一份、用户行不丢（修前红：键入使用户行被吞）', async () => {
     const h = new Harness();
     await fillScreen(h);
     const t = 9;
@@ -487,5 +495,9 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
     await h.type('submit draft', '\r'); // 提交草稿——输入框收回一行（固定区缩回）
     h.stop();
     expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+    // 单行输出标记：全缓冲恰一行。本装置下修前亦恰一行（对照断言——真终端里该形的
+    // 「隔一行多一份截断残片」在 xterm-headless 下不复现，由真 tmux 腿坐实）；计数断言
+    // 独立于上面的已定稿账，重影形一旦在本装置出现即直接可见
+    expect(h.countLinesContaining('#SINGLE#')).toBe(1);
   });
 });
