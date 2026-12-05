@@ -19,8 +19,7 @@
  *
  * 重录记录：
  * - 前缀规范化件笔（未加引号 `)` 入段界 + 段界算子标记）：重录 71 / 503 条——全部
- *   是含未加引号 `)` 的向量（其中 9 条另含 `;;`——case 分支终结符改记双字符算子后
- *   其间的空段消失）；不含 `)` 的向量零变化。腿三判定值由假翻真的形 = `f() {` /
+ *   是含未加引号 `)` 的向量；不含 `)` 的向量零变化。腿三判定值由假翻真的形 = `f() {` /
  *   case 各分支体 / `GIT_DIR=$(x) git push` / `case $(f) in a) git push` /
  *   `echo $(date) git push`（已登记罕见误伤）——规范 04 §9 L350 S2 收尾补充注 ① 与
  *   04 §8 L300 边界句勘正注的兑现。
@@ -29,6 +28,8 @@
  *   `{ git push; }` / `! git push` / `for …; do git push …; done` / `f() {` … 各形）、
  *   腿一 cd 漂移新捕 4 条（`{ cd .git && > config; }` / `then cd .git && > config` /
  *   `f() { cd .git && > config; }` / `f() ( cd .git && > config )`）；由真翻假零条。
+ * - 变异自证收口笔（撤 `;;` / `;&` 双字符算子——无可观察效果：case 下一分支体总由其
+ *   `)` 开出）：重录 9 / 503 条——全部是含 `;;` 的向量，段切分回到下沉前的逐字符消费律。
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -134,11 +135,14 @@ describe('isEnvAssignmentWord（env 赋值词判——下沉件新增的谓词�
 describe('segmentScan 段界（04 §9 L350 S2 收尾补充注 ①——未加引号 `)` 入段界；段界算子标记）', () => {
   it('未加引号 `)` 是段界：函数定义头括号对切开、case 分支体自成一段、替换域在 `)` 收口', () => {
     expect(segmentScan('f() { git push; }').segments.map((s) => s.text)).toEqual(['f(', ' { git push', ' }']);
+    // `;;` 逐字符各切一刀（下沉前消费律不变——其间空段无单元，消费位皆跳过）
     expect(segmentScan('case "$1" in a) echo x;; b) git push;; esac').segments.map((s) => s.text)).toEqual([
       'case "$1" in a',
       ' echo x',
+      '',
       ' b',
       ' git push',
+      '',
       ' esac',
     ]);
     // 修前红锚：`GIT_DIR=$(x) git push` 修前单段（赋值词携替换致词干解错位）、修后两段
@@ -152,7 +156,7 @@ describe('segmentScan 段界（04 §9 L350 S2 收尾补充注 ①——未加引
     expect(segmentScan('git commit -m "run $(git push --help) git push"').segments.length).toBe(1);
   });
 
-  it('段界算子：开出各段的算子名（首段 undefined；`;;` / `;&` 记双字符、D7 五界之外）', () => {
+  it('段界算子：开出各段的算子名（首段 undefined；`;;` / `;&` 逐字符各记一个 `;`）', () => {
     expect(segmentScan('a && b || c; d\n e | f & g').segments.map((s) => s.operator)).toEqual([
       undefined,
       '&&',
@@ -165,19 +169,22 @@ describe('segmentScan 段界（04 §9 L350 S2 收尾补充注 ①——未加引
     expect(segmentScan('case $1 in a) x;; y;; esac').segments.map((s) => s.operator)).toEqual([
       undefined,
       ')',
-      ';;',
-      ';;',
+      ';',
+      ';',
+      ';',
+      ';',
     ]);
-    expect(segmentScan('a;;& b').segments.map((s) => s.operator)).toEqual([undefined, ';;', '&']);
+    expect(segmentScan('a;;& b').segments.map((s) => s.operator)).toEqual([undefined, ';', ';', '&']);
   });
 
   it('子壳旗与段内展开旗随 `)` 段界照记（腿二豁免面零变——未引号括号在场即失豁免）', () => {
     expect(segmentScan('(git status)').subshell).toBe(true);
     // `"$1"` 的 `$` 在双引号内展开生效——首段展开旗为真；`$(date)` 的闭括号先切段、
-    // 其后 `;;` 又切出一个空段（四段：被测词 / 分支体 / 空 / esac）
+    // 其后 `;;` 逐字符各切一刀（五段：被测词 / 分支体 / 空 / 空 / esac）
     expect(segmentScan('case "$1" in a) echo $(date);; esac').segments.map((s) => s.expansion)).toEqual([
       true,
       true,
+      false,
       false,
       false,
     ]);
@@ -459,7 +466,7 @@ describe('前缀规范化件——深度帽与词位（04 §9 L350 ②「深度�
     ).toEqual([undefined, '&&', '||', ';', '\n', '|', '&']);
     expect(
       normalizeCommand('case $1 in a) x;; y;; esac', { wrappers: FULL }).units.map((u) => u.leadingOperator),
-    ).toEqual([undefined, ')', ';;', ';;']);
+    ).toEqual([undefined, ')', ';', ';']);
   });
 
   it('normalizeSegmentText：单段文本直接规范化（腿一 cd 漂移回看面——括号对未经段界切开）', () => {

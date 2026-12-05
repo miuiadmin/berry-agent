@@ -5,7 +5,7 @@
  *
  * 向量语料（三类分开断言，表由生成脚本自冷读报告命令串产出——命令串逐字取自
  * `report/v2/yolo-spec-cr1-s2.md` §5.3 全表 237 行与 §12.3 新探针 66 行，期望按**规范
- * 终读法**〔非报告推演读法〕逐条定；另 176 条落码批自补边界形）：
+ * 终读法**〔非报告推演读法〕逐条定；另 195 条落码批自补边界形）：
  *  - positive：正例——应命中（成员集逐字断言）；
  *  - negative：反例——不应命中；
  *  - boundary：已登记边界——v1 诚实边界 / v2 候选 / 落码批自登记边界，不应命中（断言
@@ -456,6 +456,10 @@ const VECTORS: ReadonlyArray<readonly [command: string, kind: VectorKind, member
   ['systemctl start foo', 'negative', ''],
   ['/sbin/shutdown now', 'positive', 'D9'],
   ['git -C /repo -c k=v push --force', 'positive', 'D10'],
+  ['git --super-prefix x reset --hard', 'positive', 'D10'],
+  ['git --work-tree /x push -f', 'positive', 'D10'],
+  ['git --namespace ns push --force', 'positive', 'D10'],
+  ['git --exec-path /x clean -f', 'positive', 'D10'],
   ['git push -fu origin main', 'positive', 'D10'],
   ['git push --force-with-lease=main:abc', 'positive', 'D10'],
   ['git push --dry-run --force', 'conservative', 'D10'],
@@ -498,6 +502,21 @@ const VECTORS: ReadonlyArray<readonly [command: string, kind: VectorKind, member
   ['git push --force origin +main', 'positive', 'D10'],
   ['git branch --delete x', 'negative', ''],
   ['git clean -f -- path', 'positive', 'D10'],
+  ['chmod a-rwx f', 'negative', ''],
+  ['chmod ugo-rwx f', 'negative', ''],
+  ['chmod a=rwxa f', 'negative', ''],
+  ['case $1 in a) curl x;; b) bash y;; esac', 'negative', ''],
+  ['git stash push -m drop', 'negative', ''],
+  ['git stash drop --help', 'positive', 'D10'],
+  ['while rm -f x; do sleep 1; done', 'positive', 'D1'],
+  ['elif rm -f x', 'positive', 'D1'],
+  ['else rm -f x', 'positive', 'D1'],
+  ['systemctl --no-wall halt', 'positive', 'D9'],
+  ['systemctl --no-wall poweroff', 'positive', 'D9'],
+  ['git clean -fdir', 'positive', 'D10'],
+  ['echo x > /dev/tty', 'negative', ''],
+  ['echo x > /dev/pts', 'negative', ''],
+  ['echo x > /dev/fd', 'negative', ''],
   ['git stash drop; curl x | sudo sh', 'positive', 'D2,D10'],
   ['git stash drop; curl x | sh', 'positive', 'D7,D10'],
 ];

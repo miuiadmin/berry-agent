@@ -242,6 +242,16 @@ describe('isGitPushAttempt 词干判（04 §8 腿三——直接形/全局旗变
     expect(isGitPushAttempt('(git push)')).toBe(true); // 裸括号 token 化天然透视
   });
 
+  it('全局取值旗表七词各消耗一参（04 §8 腿三定形注——D10 全局旗区同表单源；变异自证锚：逐词拆掉必红）', () => {
+    expect(isGitPushAttempt('git -C sub push')).toBe(true);
+    expect(isGitPushAttempt('git -c k=v push')).toBe(true);
+    expect(isGitPushAttempt('git --git-dir /x/.git push')).toBe(true);
+    expect(isGitPushAttempt('git --work-tree /x push')).toBe(true);
+    expect(isGitPushAttempt('git --namespace ns push')).toBe(true);
+    expect(isGitPushAttempt('git --exec-path /x push')).toBe(true);
+    expect(isGitPushAttempt('git --super-prefix x push')).toBe(true);
+  });
+
   it('命令替换形保守命中（git $(echo push) 与反引号形——子命令位不可静态解即拒；sweep13 mechanism-parts#1 修前红锚）', () => {
     expect(isGitPushAttempt('git $(echo push) origin main')).toBe(true);
     expect(isGitPushAttempt('git `echo push` origin main')).toBe(true);
