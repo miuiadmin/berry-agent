@@ -211,23 +211,63 @@ export function planSegment(input: {
   // 载体 seq 本身，还有遮蔽区间本体（原实现只避载体位；起点收了终点不收，
   // 会在 retry 蒙布中段产生相交区间——正门「不二次遮蔽」校验拒写）。
   // 终点收在起点之后最近的「遮蔽区间起点/载体 seq」之前；前次摘要载体恰
-  // 在起点之前的天然并入区间（迭代链承接面）
-  let forbidAbove = Infinity;
-  for (const event of events) {
-    const op = event.surfaceOp;
-    if (op === undefined) continue;
-    if (op.start > start) forbidAbove = Math.min(forbidAbove, op.start);
-    if (event.seq > start) forbidAbove = Math.min(forbidAbove, event.seq);
+  // 在起点之前的天然并入区间（迭代链承接面）。
+  // 「被插入块劈开的配对」的规划面让位（05 §2.1 边缘纪律段 2026-12-05 批注——码面
+  // 冷读乙路收尾 C1）：压缩块落账落在某组 tool/call 与 tool/result 之间（在飞期
+  // 落账形——落账静默期律落码后宿主装配下不再新产；本条是既有日志的自愈与无忙
+  // 判定形的兜底）时，该配对的 assistant(toolUse) 位成为起点——终点既出不了事件级
+  // 禁区、又越不过插入块（禁界 = 其 surface 位）→ 修前恒无合法段、三路永不可压。
+  // 让位：起点到首个禁界之间无合法终点、且该禁界是落在配对禁区之内的遮蔽载体 →
+  // 该 turn 单元余部永不遮蔽（劈开点之后到该 turn 的 turn/end），起点推进到其后
+  // turn 单元首位（先越该 turn/end，再越结构事件尾），以新起点重算禁界与终点；
+  // 仍无合法段 = 诚实无合法段
+  for (;;) {
+    let forbidAbove = Infinity;
+    let firstCarrier: number | undefined; // 起点之后首个遮蔽载体位（事件自身携 surfaceOp）
+    for (const event of events) {
+      const op = event.surfaceOp;
+      if (op === undefined) continue;
+      if (op.start > start) forbidAbove = Math.min(forbidAbove, op.start);
+      if (event.seq > start) {
+        forbidAbove = Math.min(forbidAbove, event.seq);
+        if (firstCarrier === undefined) firstCarrier = event.seq;
+      }
+    }
+    // 收口后同过终点规范化——收口位可能落在配对禁区（前次压缩的载体事件落在
+    // 某组 call 与 result 之间时须连退两步）：合法性唯一取事件级禁区，落禁区
+    // 即沿候选格向下取首个合法位；候选格取尽 = 诚实无合法段
+    const effectiveEnd = normalizeSegmentEnd(Math.min(end, forbidAbove - 1), events, messages);
+    if (effectiveEnd !== null && start <= effectiveEnd) {
+      // 区间内投影消息与字符量（字符尺与 fold.chars 同源：逐消息 JSON 长度和）
+      const result = planFromRange(start, effectiveEnd, messages);
+      if (result.occludedMessages < 1) return null; // 防御：区间内无投影消息（纯骨架区间不值得压）
+      return result;
+    }
+    const yielded = firstCarrier === undefined ? undefined : headAfterSplitTurn(events, firstCarrier);
+    if (yielded === undefined || yielded >= events.length || yielded > end) return null;
+    start = yielded;
   }
-  // 收口后同过终点规范化——收口位可能落在配对禁区（前次压缩的载体事件落在
-  // 某组 call 与 result 之间时须连退两步）：合法性唯一取事件级禁区，落禁区
-  // 即沿候选格向下取首个合法位；候选格取尽 = 诚实无合法段
-  const effectiveEnd = normalizeSegmentEnd(Math.min(end, forbidAbove - 1), events, messages);
-  if (effectiveEnd === null || start > effectiveEnd) return null;
-  // 区间内投影消息与字符量（字符尺与 fold.chars 同源：逐消息 JSON 长度和）
-  const result = planFromRange(start, effectiveEnd, messages);
-  if (result.occludedMessages < 1) return null; // 防御：区间内无投影消息（纯骨架区间不值得压）
-  return result;
+}
+
+/**
+ * 被插入块劈开的配对的让位位：载体 seq 落在某配对禁区之内（其前一位仍在
+ * 「assistant 消息 → 末条 tool/result」禁区里）时，返回其所在 turn 的 turn/end
+ * 之后、结构事件尾之后的首个事件位；不属该形 / 该 turn 尚未闭合 = undefined。
+ */
+function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number): number | undefined {
+  if (!endCutsToolPairing(carrierSeq - 1, events)) return undefined;
+  let cursor = -1;
+  for (const event of events) {
+    if (event.seq > carrierSeq && event.type === 'turn/end') {
+      cursor = event.seq + 1;
+      break;
+    }
+  }
+  if (cursor < 0) return undefined;
+  while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isStructuralEvent(events[cursor]!))) {
+    cursor += 1;
+  }
+  return cursor;
 }
 
 /**

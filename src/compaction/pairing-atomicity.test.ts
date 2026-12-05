@@ -1002,3 +1002,137 @@ describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之�
     expect(completedAfterLeg).toBeGreaterThan(24);
   });
 });
+
+/* ---------------- 被插入块劈开的配对：规划面让位（码面冷读乙路收尾 C1） ---------------- */
+
+describe('被插入块劈开的配对：规划面让位（05 §2.1 边缘纪律段 2026-12-05 批注）', () => {
+  /**
+   * 修前缺陷（基线 `82e13da` 同病——冷读乙路确定性复现 P8 / P8c）：压缩块落账落在某组
+   * tool/call 与 tool/result 之间（在飞期落账形——落账静默期律落码后宿主装配下不再新产，
+   * 本组是既有日志的自愈锁）时，该配对的 assistant(toolUse) 位成为后续规划起点——终点
+   * 既出不了事件级禁区、又越不过插入块 → 每次结算无合法段、三路永不可压。
+   */
+
+  /** 经正门写入一个完整压缩块（在飞期落账形的块——start + 载体 + 遮蔽指令 + 闭段事件） */
+  function insertBlock(log: SessionLog, start: number, end: number): void {
+    log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+    const carrier = log.append('user/message', { content: '插入块摘要', source: 'compaction' });
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier.seq }, { op: 'replace', start, end }, [
+      ...rangeSeqs(start, end),
+      carrier.seq,
+    ]);
+    log.append('compaction/end', { reason: 'completed' });
+  }
+
+  /** 工具轮前半（落到 tool/call 为止——结果未到：在飞工具步） */
+  function toolStepCalls(log: SessionLog, label: string, step: number, calls: number): string[] {
+    log.append('assistant/message', {
+      content: [{ type: 'text', text: `调用前说明 ${label}-${step}` }],
+      stopReason: 'toolUse',
+    });
+    const ids: string[] = [];
+    for (let k = 1; k <= calls; k++) {
+      const id = `${label}-${step}-${k}`;
+      log.append('tool/call', { toolCallId: id, name: 'read', arguments: JSON.stringify({ path: `/tmp/f-${k}.ts` }) });
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  const toolStepResults = (log: SessionLog, ids: readonly string[], label: string, step: number): void => {
+    for (const id of ids) log.append('tool/result', { toolCallId: id, content: `结果 ${label}-${step}` });
+  };
+
+  /** 一次结算后新落账的事件类型列 */
+  async function appendedBy(rig: ReturnType<typeof makeRig>, log: SessionLog): Promise<string[]> {
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    return log
+      .events()
+      .slice(before)
+      .map((event) => event.type);
+  }
+
+  const FOUR = ['compaction/start', 'user/message', 'compaction/surface', 'compaction/end'];
+
+  it('确定性形（冷读乙路 P8）：块插在 call 与 result 之间——修前续灌多轮恒 skip{no-segment}；修后规划面让位，起点落到被劈开 turn 之后的 turn 单元首位、压缩链续通', async () => {
+    const rig = makeRig({ config: { tailKeep: 2 } });
+    const log = makeLog('s-split');
+    for (let i = 1; i <= 5; i++) qaTurn(log, `q${i}`); // 0..19
+    log.append('user/message', { content: '任务 工具', source: 'user' }); // 20
+    log.append('turn/start', {}); // 21
+    const ids = toolStepCalls(log, '工具', 0, 1); // 22..23（assistant + tool/call）
+    insertBlock(log, 4, 11); // 24..27——块劈开了 call@23 与其 result
+    toolStepResults(log, ids, '工具', 0); // 28
+    log.append('assistant/message', { content: [{ type: 'text', text: '收尾答 工具' }], stopReason: 'stop' }); // 29
+    log.append('turn/end', { reason: 'completed' }); // 30
+    const splitTurnHead = 20;
+    // 被劈开的 turn 收尾即结算：段 B 落在其 turn/start 之前（止于插入块禁界）——块尾紧随
+    // 该 turn 的 turn/end（冷读乙路 P8 形：让位起点还须越过 B 的结构事件尾）
+    expect(await appendedBy(rig, log)).toEqual(FOUR);
+    let yielded = false;
+    for (let round = 1; round <= 4; round++) {
+      for (let i = 1; i <= 3; i++) qaTurn(log, `续${round}-${i}`);
+      expect(await appendedBy(rig, log), `第 ${round} 段落账序（修前红：无合法段 → skip{no-segment}）`).toEqual(FOUR);
+      expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+      const surface = log.events().findLast((event) => event.type === 'compaction/surface')!;
+      const start = surface.surfaceOp!.start;
+      const startEvent = log.events()[start]!;
+      // 每段起点都是 turn 单元首位（用户话语）——让位起点须越过 B 块的结构事件尾
+      // （落在块内 = 把上一段的摘要载体遮掉而其遮蔽区间仍在：被压内容两头落空）
+      expect(startEvent.type, `第 ${round} 段起点位事件`).toBe('user/message');
+      expect((startEvent.data as { source?: string }).source).toBe('user');
+      // 让位形：起点越过被劈开的 turn（其余部留在投影里不再压缩）落到其后 turn 单元首位
+      if (start > 34) yielded = true;
+    }
+    expect(yielded).toBe(true); // 让位确实发生（断言面非空洞）
+    // 代价：被劈开 turn 的余部（call / result / 收尾答）仍在投影——有界让位
+    expect(log.projection().some((message) => message.seq === 28)).toBe(true);
+    expect(log.projection().some((message) => message.seq === splitTurnHead)).toBe(false);
+    // B 段的摘要载体仍在投影（后续各段起点都在 B 块之后——B 的压缩成果不丢）
+    expect(log.projection().some((message) => message.seq === 32)).toBe(true);
+    expect(rig.warns).toEqual([]);
+    expect(log.events().filter((event) => event.type === 'compaction/skip')).toEqual([]);
+  });
+
+  it('含插入块形的随机真实日志：块劈开配对之后续灌多轮——经真实服务零 no-segment 卡死、规划过真实正门', async () => {
+    // 确定性伪随机（线性同余——不用 Math.random，失败可复现）
+    let state = 0x7a11c0de;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    let splits = 0;
+    let segments = 0;
+    for (let seed = 0; seed < 24; seed++) {
+      const tailKeep = 2 + next(3); // 2..4——每轮续灌 3 回合，tail 窗外恒有可压段
+      const rig = makeRig({ config: { tailKeep } });
+      const log = makeLog(`s-split-rand-${seed}`);
+      const label = `s${seed}`;
+      const turns = 3 + next(3);
+      for (let t = 0; t < turns; t++) qaTurn(log, `${label}-t${t}`);
+      // 插入块区间 = 该 turn 之前的合法规划（宿主原案形）；无合法段 = 本种子不构成劈开形
+      const before = planSegment({ events: log.events(), messages: log.projection(), tailKeep });
+      if (before === null) continue;
+      const calls = 1 + next(2);
+      log.append('user/message', { content: `任务 ${label}-tool`, source: 'user' });
+      log.append('turn/start', {});
+      const ids = toolStepCalls(log, label, 0, calls);
+      insertBlock(log, before.start, before.end); // 块落在整组 call 与整组 result 之间
+      toolStepResults(log, ids, label, 0);
+      log.append('assistant/message', { content: [{ type: 'text', text: `收尾答 ${label}` }], stopReason: 'stop' });
+      log.append('turn/end', { reason: 'completed' });
+      splits += 1;
+      for (let round = 0; round < 3; round++) {
+        for (let i = 0; i < 3; i++) qaTurn(log, `${label}-r${round}-${i}`);
+        const appended = await appendedBy(rig, log);
+        expect(appended, `seed ${seed} 第 ${round} 段`).toEqual(FOUR);
+        segments += 1;
+        expect(rig.warns, `seed ${seed}`).toEqual([]);
+      }
+    }
+    expect(splits).toBeGreaterThan(16); // 断言面非空洞
+    expect(segments).toBe(splits * 3);
+  });
+});
