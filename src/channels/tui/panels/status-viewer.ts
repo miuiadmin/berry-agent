@@ -79,8 +79,11 @@ export interface StatusPanelData {
    */
   readonly modelCredentialSource?: string;
   /**
-   * 权限行值（R87——`${SANDBOX_MODE_SHORT}（${审批策略词}）`，danger + never 整词
-   * 「完全访问」；装配位铸词——审批策略词与 R01 单源合流后改引）；缺席 = 不推行
+   * 权限行值（R87——`${SANDBOX_MODE_SHORT}（${审批策略词}）`：恒取通式「原词
+   * （策略原值）」，不显换词——2026-12-05 YOLO 线 Stage 0「完全访问」勘正〔07
+   * 篇 L293 本日批注 ①④：修前 `danger + never` 整词「完全访问」照搬对标
+   * Full Access，而 berry 的 `never` = 直接拒，该词与机制相反；YOLO 换词归
+   * footer 行 1 与头卡〕）；装配位铸词——会话两轴 fold 现值 ?? 栈基线；缺席 = 不推行
    */
   readonly permissions?: string;
   /**
@@ -225,19 +228,29 @@ export function middleTruncatePath(value: string, maxWidth: number): string {
   return `${truncateToWidth(value, headBudget)}…${tailToWidth(value, rest - headBudget)}`;
 }
 
-/** 审批策略值词（R87——与 /permissions 面板 `审批策略：<值>` 同源原值；R01 审批策略词单源落码后改引） */
+/**
+ * 审批策略值词（R87——与 /permissions 面板 `审批策略：<值>` 同源原值）。三值齐
+ * `ask` / `on-request` / `never`（2026-12-05 YOLO 线 Stage 0——07 篇 L293 本日批注 ②：
+ * 修前只列两值、`on-request` 走回落裸词；R190 三值闭集补全——与 safety
+ * APPROVAL_POLICY_MODES 值域同集，channels 不 import safety〔边表律〕故本表
+ * 自持呈现词、由装配测试对拍）。
+ */
 export const PERMISSION_POLICY_WORDS: Readonly<Record<string, string>> = Object.freeze({
   ask: 'ask',
+  'on-request': 'on-request',
   never: 'never',
 });
 
 /**
- * 权限行值拼装（R87——`${SANDBOX_MODE_SHORT}（${审批策略词}）`，`danger + never` 整词
- * 「完全访问」——Codex card.rs Permissions 行同义；沙箱短词表 SANDBOX_MODE_SHORT 由装配位
- * 铸入，本函数只拼）。
+ * 权限行值拼装（R87——`${SANDBOX_MODE_SHORT}（${审批策略词}）`：恒取通式「原词
+ * （策略原值）」）。2026-12-05 YOLO 线 Stage 0「完全访问」勘正（07 篇 L293 本日
+ * 批注 ①）：修前 `danger + never` 特判整词「完全访问」——照搬对标 card.rs
+ * Permissions 行（对标 Full Access = 无沙箱 ×「从不询问」），而 berry 的 `never`
+ * = **直接拒**（04 §9 审批档位值集条），「完全访问」与机制相反；自此特判删除、
+ * `danger + never` → 「无沙箱（never）」，与对标的差异登记为有意分歧。沙箱短词表
+ * SANDBOX_MODE_SHORT 由装配位铸入，本函数只拼。
  */
 export function permissionsValue(sandboxShort: string, policy: string): string {
-  if (sandboxShort === '无沙箱' && policy === 'never') return '完全访问';
   return `${sandboxShort}（${PERMISSION_POLICY_WORDS[policy] ?? policy}）`;
 }
 

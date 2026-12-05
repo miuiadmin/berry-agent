@@ -31,7 +31,7 @@ import type {
 } from '../channels/types.js';
 import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.js';
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
-import { setSessionMode } from '../conversation/index.js';
+import { setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
@@ -804,6 +804,95 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
           (d as { decision: string; reason: string }).reason === 'policy-on-request',
       ),
     ).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('会话级审批策略（2026-12-05 YOLO 线 Stage 1——修前红）：boot ask 下会话内写 session/approval-policy {on-request} → 下一工具调用起免问（approval 服务 policyMode 构造期常量修前不生效）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // boot 解析值 = 代码常量 ask（未注入 approvalPolicy）——settings.json 自此只是
+    // 会话 fold 缺席时的回落值（04 §9 L317 ①）
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    });
+    // 若被问则恒答 reject（取值器失效时本测「零请求 + 产物在盘」断言即红——不静默放水）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    // 会话内切策略（conversation 公开面单写者——等价 /permissions 条目选定 / 内联形）
+    setSessionApprovalPolicy(session.driver.session, 'on-request', 'explicit');
+    // 栈基线读面只回 boot（非执法面）——执法读位 = 会话 fold 现值 ?? 本基线
+    expect(stack.approvalPolicy).toBe('ask');
+
+    faux.setResponses([
+      () => toolCallOf('t-ap1', 'write', { path: 'n-ap.txt', content: 'free' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '免问写');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 修前红：approval 服务构造期定值 boot ask——本会话写策略后不生效、照问（答拒）
+    expect(backend.requests).toHaveLength(0);
+    expect(readFileSync(join(ws, 'n-ap.txt'), 'utf8')).toBe('free');
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(
+      dataOf(session.driver.session, 'gate/decision').some(
+        (d) =>
+          (d as { decision: string; reason: string }).decision === 'allow' &&
+          (d as { decision: string; reason: string }).reason === 'policy-on-request',
+      ),
+    ).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('会话级审批策略：切 never 后下一工具调用直接拒（policy-never 单腿、零问询）；坏词事件 → 守门 fail-closed（TOOL_GATE_FAILED）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    });
+    const backend = new ApprovalBackend('approve'); // 若被问则答批——never 下被问即「问都没问」律破
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    setSessionApprovalPolicy(session.driver.session, 'never', 'explicit');
+    faux.setResponses([
+      () => toolCallOf('t-ap2', 'write', { path: 'n-nv.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '拒写');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 拦在工具腿——run 照常收口
+    expect(backend.requests).toHaveLength(0);
+    expect(() => readFileSync(join(ws, 'n-nv.txt'), 'utf8')).toThrowError();
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(dataOf(session.driver.session, 'approval/decided')).toEqual([
+      { approvalId: expect.any(String), decision: 'reject', source: 'policy-never' },
+    ]);
+    // 坏词事件（持久层坏行形）：守门读失败 fail-closed——工具腿收 TOOL_GATE_FAILED 携人读文
+    session.driver.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+    faux.setResponses([
+      () => toolCallOf('t-ap3', 'write', { path: 'n-bad.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    const badReceipt = await stack.submitText(session.sessionId, '坏词写');
+    expect(badReceipt).toMatchObject({ status: 'completed' });
+    // 守门异常先落 gate/decision（审计链不断头）再拒：reason 携 TOOL_GATE_FAILED 码 + 人读因
+    expect(dataOf(session.driver.session, 'gate/decision').at(-1)).toMatchObject({
+      toolCallId: 't-ap3',
+      decision: 'block',
+      reason: expect.stringContaining('TOOL_GATE_FAILED'),
+    });
+    expect(JSON.stringify(dataOf(session.driver.session, 'gate/decision').at(-1))).toContain('审批策略无效');
+    expect(backend.requests).toHaveLength(0);
     await rt.shutdown();
   });
 });

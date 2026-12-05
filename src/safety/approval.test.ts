@@ -7,6 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { EventDispatch } from '../context/index.js';
+import { BaseError } from '../contracts/index.js';
 import {
   APPROVAL_ANSWER_EVENT,
   APPROVAL_POLICY_MODES,
@@ -41,7 +42,10 @@ function makeSink() {
 }
 
 /** 组装「分派器 + 服务 + 可编程 answerer」一套（每用例独立——词汇撞名执法要求如此） */
-function makeRig(answer: ApprovalAnswer | undefined | Error, opts?: { policy?: ApprovalPolicyMode }) {
+function makeRig(
+  answer: ApprovalAnswer | undefined | Error,
+  opts?: { policy?: ApprovalPolicyMode | (() => ApprovalPolicyMode) },
+) {
   const dispatch = new EventDispatch();
   const rec = makeSink();
   const asks: ApprovalRequest[] = []; // answerer 侧捕获的请求（织入面断言用）
@@ -173,6 +177,92 @@ describe('on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190�
     const rig = makeRig('reject', { policy: 'on-request' });
     const result = await rig.service.ask(req());
     expect(result).toEqual({ outcome: 'rejected', source: 'user' });
+  });
+});
+
+/* ---------------- 策略取值器（2026-12-05 YOLO 线 Stage 1——04 §9 L350 ①：policyMode 构造期定值改取值器） ---------------- */
+
+describe('策略取值器（会话级审批策略——05 §1.1 session/approval-policy 行：每次工具调用现取本会话 fold 现值 ?? boot）', () => {
+  it('【修前红】policy 接受取值器：policyMode 改 getter 现读（翻值后下一次读取随动——不再是构造期常量）', () => {
+    let current: ApprovalPolicyMode = 'ask';
+    const rig = makeRig(undefined, { policy: () => current });
+    expect(rig.service.policyMode).toBe('ask');
+    current = 'on-request';
+    expect(rig.service.policyMode).toBe('on-request'); // 修前红：构造期定值恒 'ask'（函数被判非 never 即落 ask 档）
+    current = 'never';
+    expect(rig.service.policyMode).toBe('never');
+  });
+
+  it('【修前红】ask 入口读一次现值供 never 分支与 asked 落账判：翻到 never → 下一问直接拒（不落 asked、不派发）；翻回 ask → 照问照落', async () => {
+    let current: ApprovalPolicyMode = 'ask';
+    let reads = 0;
+    const rig = makeRig('approve', {
+      policy: () => {
+        reads += 1;
+        return current;
+      },
+    });
+    // 基线：ask 档——照问照落
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(reads).toBe(1); // 一次 ask 恰读一次（入口单读——never 分支与 asked 落账判同值）
+    expect(rig.rec.asked).toHaveLength(1);
+    // 会话内切到 never（等价 session/approval-policy 事件 append 后的 fold 现值）
+    current = 'never';
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'rejected', source: 'policy-never' }); // 修前红：照问照批
+    expect(rig.rec.asked).toHaveLength(1); // never 不落 asked
+    expect(rig.rec.decided[1]).toMatchObject({ decision: 'reject', source: 'policy-never' });
+    expect(rig.asks).toHaveLength(1); // answerer 未被派发
+    // 切回 ask：下一问照旧
+    current = 'ask';
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(rig.rec.asked).toHaveLength(2);
+    expect(reads).toBe(3);
+  });
+
+  it('【修前红】取值器读失败 fail-closed：ask 上抛（零审批对——asked / decided 均不落）；policyMode 同抛', async () => {
+    const boom = (): ApprovalPolicyMode => {
+      throw new BaseError('APPROVAL_POLICY_INVALID', 'session/approval-policy 事件的审批策略无效');
+    };
+    const rig = makeRig('approve', { policy: boom });
+    await expect(rig.service.ask(req())).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    expect(rig.rec.asked).toHaveLength(0);
+    expect(rig.rec.decided).toHaveLength(0);
+    expect(rig.asks).toHaveLength(0);
+    expect(() => rig.service.policyMode).toThrowError(BaseError); // 守门行 (5′) 位直读现值——同抛
+  });
+
+  it('【码面冷读补锁 O2】读位在粘性短路之前：粘性命中 + 取值器抛 → ask 上抛（零新审批对）——会话策略档未知 = 不可执法，粘性不旁路', async () => {
+    // 读位若挪到粘性短路之后，本例的第三次 ask 会命中粘性免问放行（allowed-once/sticky）而非上抛
+    let current: ApprovalPolicyMode | undefined = 'ask';
+    const rig = makeRig('always', {
+      policy: () => {
+        if (current === undefined) {
+          throw new BaseError('APPROVAL_POLICY_INVALID', 'session/approval-policy 事件的审批策略无效');
+        }
+        return current;
+      },
+    });
+    const key = { target: '/ws/src/a.ts', tier: 'workspace-write' as const };
+    // 建粘性（always → 条目写入 + 会话粘性面入账）
+    expect(
+      await rig.service.ask(req({ stickyKey: key, suggestedEntry: { tool: 'write', pattern: '/ws/src/a.ts' } })),
+    ).toEqual({ outcome: 'allowed-once', source: 'user' });
+    // 对照：合法词期同指纹命中粘性——免问放行
+    expect(await rig.service.ask(req({ stickyKey: key }))).toEqual({ outcome: 'allowed-once', source: 'sticky' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+    // 坏词期：同一粘性命中目标仍上抛——不产生免问放行、零新审批对
+    current = undefined;
+    await expect(rig.service.ask(req({ stickyKey: key }))).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+  });
+
+  it('定值形零变（旧调用方零破坏）：policy 传常量时行为与取值器闭包等价', async () => {
+    const constant = makeRig('approve', { policy: 'never' });
+    expect(constant.service.policyMode).toBe('never');
+    expect(await constant.service.ask(req())).toEqual({ outcome: 'rejected', source: 'policy-never' });
+    expect(makeRig(undefined).service.policyMode).toBe('ask'); // 缺省 'ask'（缺省翻档后置）
   });
 });
 

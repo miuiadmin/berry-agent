@@ -4,12 +4,14 @@
  * 直挂——与 /reload、/doors 同位，机制宿主有、不随插件换代卸除）。
  *
  * 四动词（无参 = status 缺省）：
- *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（四层解析
- *    胜者的标注面——装配根注入；policy 行并列值域三值 ask／on-request／never
- *    ——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：07 §4.1 L322 R190注
- *    「/approval status 列三值与来源」）+ 三档预设一览；
- *  - `entries`——策略表全列（**活体现读** tool-policy.json——与装配期快照
- *    分立；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
+ *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（读当前会话现值
+ *    ?? 启动期四层解析胜者——装配根注入；无会话事件时来源词沿四层解析胜者标注
+ *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域三值
+ *    ask／on-request／never——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：
+ *    07 §4.1 L322 R190注「/approval status 列三值与来源」）+ 三档预设一览；
+ *  - `entries`——策略表全列（**活体现读** tool-policy.json——执法面的活表 =
+ *    启动加载 + 本进程追加并入〔04 §9 L354 主控裁定注读法乙 热载〕，手编条目须
+ *    重启才入表；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
  *  - `explain <tool> [pattern]`——真 adjudication 干跑：与守门行同一
  *    matchToolPolicy 纯函数（04 §9 ⑤定形），条目=活体现读、pattern=用户
  *    给定实参模拟；只读零副作用。**档位感知**（04 §9 ⑤ 追注）：无命中时的
@@ -21,6 +23,9 @@
  *  - `preset <名>`——预设写盘（settings.json 两键 + tool-policy.json 建议
  *    集 append；半应用防护=坏形全拒；切换不清不删既有条目）；成功尾经
  *    onPresetApplied 落 preset/applied 审计（恰一笔——包装方 warn 不阻塞）。
+ *    建议条目每条入表成功即经 onToolPolicyAppended 回调（always 回写热载——
+ *    2026-12-05 YOLO 线 Stage 1：装配根接以并入活策略表，同进程新会话即刻按
+ *    新表执法；04 §9 L354 主控裁定注读法乙）。
  *
  * 无 CLI 入口（07 §5：CLI 面只有 `--preset <名>` 逐次旗标——逐次生效不写
  * 盘，与写盘动词生效语义分立，04 §9 ⑥ ap-3 定形补充）。
@@ -41,7 +46,7 @@ import { approvalPresetOf, APPROVAL_PRESETS, presetSuggestedEntries } from '../s
 import type { ApprovalPresetName } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
-import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
+import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME, toolPolicyEntryOf } from './tool-policy-store.js';
 import { writeHostSettings } from './settings-store.js';
 
 /**
@@ -50,12 +55,23 @@ import { writeHostSettings } from './settings-store.js';
  */
 export const APPROVAL_SUBVERBS = ['status', 'entries', 'explain', 'preset'] as const;
 
-/** 用法说明（TUI 命令描述位 + 解析错回执共用单源） */
+/**
+ * 用法说明（TUI 命令描述位 + 解析错回执共用单源）。
+ *
+ * 生效时点句（2026-12-05 码面冷读闸须修 N2 清偿——04 §9 L354 主控裁定注读法乙「热载落地后
+ * 该句辖域收窄——toolPolicy 一件自此热载」+ F6 ③ 同句族连坐）：热载后策略表两路的本进程写入
+ * （审批 always 回写 / preset 建议条目展开）入表即并入执法面的活表——entries 行与 preset 行的
+ * 策略表半边取 F6 ③ 定句字面「本进程写入的条目即刻生效，手编文件的改动须重启生效」；preset 行
+ * 两旋钮半边取「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」（修前
+ * 「下次启动/新装配生效」对已热载的建议条目是假句、且属 F6 ③ 明令退役的措辞）。三句的连接
+ * 框架为主控追认的自拟（码面冷读二轮 裁定 ①），半边措辞逐字取定句；preset 行半边标点与
+ * status 预设行 / preset 回执同形取「；」（码面冷读三轮 裁定 ⑦）。
+ */
 export const APPROVAL_USAGE = `/approval [status] | entries | explain <tool> [pattern] | preset <名>
   status                 当前态：sandbox 模式 + 审批 policy（值 + 来源）+ 三种预设一览
-  entries                策略表全列（立即读取当前生效的 tool-policy.json——启动时加载副本之外的实际内容）
+  entries                策略表全列（立即读取 tool-policy.json 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）
   explain <tool> [pattern]  真裁决干跑（守门行同一 matchToolPolicy）：fs 族须带路径前缀参数、bash 须带命令原文、整名族三种并列
-  preset <名>            预设写盘（conservative|balanced|open——settings.json 两键 + 建议集 append；下次启动/新装配生效）
+  preset <名>            预设写盘（conservative|balanced|open——sandbox 模式与审批策略写入 settings.json，作为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；建议集追加的条目即刻生效）
 （CLI 面无本命令——「berry run --preset <名>」为逐次生效不写盘）`;
 
 /** 子命令形（TUI parseApprovalArgv 产物——tagged union） */
@@ -71,13 +87,28 @@ export interface ApprovalCommandOutcome {
   readonly text: string;
 }
 
-/** 当前态注入面（装配根注入四层解析胜者——来源标注与值同面呈现） */
+/**
+ * 当前态注入面（装配根**每次命令调用现取**注入——2026-12-05 YOLO 线 Stage 1 读面：
+ * 04 §9 L352 ①「(a) 当前态行的策略值与 sandbox 模式行 = 聚焦会话 fold 现值 ?? boot
+ * 解析值」；修前为装配期四层解析胜者快照——同屏 /status 与 footer 已读会话现值而本面
+ * 两行异源）。读失败（会话 fold 坏词抛）由装配位上抛——落点 = 命令腿通用「命令异常：」
+ * 回执（05 §1.1 session/approval-policy 行主控补充注 ②）。
+ */
 export interface ApprovalStatusFace {
+  /** 当前沙箱档（聚焦会话 sandbox/mode fold 现值 ?? boot 解析值） */
   readonly mode: SandboxMode;
+  /** 当前审批策略档（聚焦会话 session/approval-policy fold 现值 ?? boot 解析值） */
   readonly policy: ApprovalPolicyMode;
-  /** 档位来源标注（如「CLI --read-only」/「CLI --preset open」/「settings.json」/「缺省（代码常量）」） */
+  /**
+   * 档位来源标注：无切档事件时沿 boot 来源词（如「CLI --read-only」/「CLI --preset open」/
+   * 「settings.json」/「默认（代码内置）」）；会话内切档后 = 「本会话内切换」
+   * （sandbox/mode 事件无 source 位——档位轴一律取该词）
+   */
   readonly modeSource: string;
-  /** policy 来源标注（同上四层） */
+  /**
+   * policy 来源标注：无策略事件时沿 boot 三来源词；会话内切换后随策略事件 source 取词
+   * （04 §9 L352 ①——explicit → 「本会话内切换」、mode-pair → 「随无沙箱模式切换」）
+   */
   readonly policySource: string;
 }
 
@@ -85,6 +116,14 @@ export interface ApprovalStatusFace {
 export interface ApprovalCommandDeps {
   /** 数据目录（null = 纯 memory 诊断形——entries/explain 放行空面、preset 写动词拒） */
   readonly dataDir: string | null;
+  /**
+   * 策略表条目入表回调（always 回写热载——2026-12-05 YOLO 线 Stage 1，04 §9 L354
+   * 主控裁定注读法乙 + F6 ①「两条写路同律」）：preset 建议集展开每条经写侧正门
+   * `appendToolPolicyEntry` 返回 `appended` 即回调一次（携落表行形——与文件逐字
+   * 同），装配根接以并入活策略表（同进程新会话即刻按新表执法）；`duplicate` /
+   * `rejected` 不回调。缺省不传 = 不并入（独立装配 / 单测形）。
+   */
+  readonly onToolPolicyAppended?: (entry: ToolPolicyEntry) => void;
   /** 当前态（status 段呈现——装配根注入四层解析胜者） */
   readonly status: ApprovalStatusFace;
   /** 工作区根取值器（preset 建议集 pattern 锚点 + explain fs 族 canonical 模拟） */
@@ -155,26 +194,46 @@ function renderEntry(entry: ToolPolicyEntry, index: number): string {
   return `  [${index}] ${bits.join(' ')}`;
 }
 
-/** status 渲染（当前态两旋钮 + 来源 + 三档预设一览——纯读零副作用） */
+/** status 渲染（当前态两旋钮 + 来源 + 三档预设一览——纯读零副作用；值与来源读会话现值） */
 function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   const lines: string[] = [];
+  // 首行限定读为**启动期回落值**的来源序（04 §9 L352 F4）——会话内切换后的来源词以
+  // 注入面两值为准（本会话内切换 / 随无沙箱模式切换）
   lines.push('当前态（四层解析胜者——工具参数 > 会话策略 > CLI 旗标 > settings.json > 代码常量）：');
   lines.push(`  sandbox 模式 = ${deps.status.mode}（来源：${deps.status.modeSource}）`);
   // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列三值与来源」）：
-  // 当前值 + 四层来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——
-  // 用户在本面即可见 on-request 为合法可选档，缺省仍 ask）
+  // 当前值 + 来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——用户在本面
+  // 即可见 on-request 为合法可选档，缺省仍 ask）；当前值 / 来源 = 注入面会话现值
+  //（04 §9 L352 ①）
   lines.push(
     `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,
   );
-  lines.push(`  （本面为启动时加载的副本——/approval entries 与 explain 立即读取策略表文件）`);
-  lines.push('预设三种（preset <名> 写盘——下次启动/新装配生效，当前进程不变）：');
+  // 邻句（2026-12-05 YOLO 线 Stage 1——04 §9 L352 F4 定句 + L354 F6 ③ / R6）：修前
+  // 「本面为启动时加载的副本——…」自 /approval 读面改会话现值起失实，整句改述为
+  // 「sandbox 模式与审批策略读当前会话现值；策略表经本进程写入的条目即刻生效——手编
+  // 文件的改动须重启生效；/approval entries 与 explain 立即读取文件」（「即刻生效」句
+  // 以 always 回写热载已落为前提——同线前序笔）
+  lines.push(
+    '  （sandbox 模式与审批策略读当前会话现值；策略表经本进程写入的条目即刻生效——手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件）',
+  );
+  // 预设行（04 §9 L354 F6 ③ + R1 辖句收窄——「以后启动的默认值；当前会话不变（会话内
+  // 经 /permissions 切换）」只辖预设写盘两句）：写盘动词改持久缺省、不翻当前会话。
+  // 半边标点取规范逐字（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1 L322 主控裁定注 ② /
+  // 04 §9 L352 主控裁定注 ②「两处同形」给字面）：落码自拟的「默认值，」改回「默认值；」
+  //（外层分句以「；」并列不构成歧义）
+  lines.push(
+    '预设三种（preset <名> 写盘——sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效）：',
+  );
   for (const preset of APPROVAL_PRESETS) {
     lines.push(`  ${preset.name}: ${preset.description}`);
   }
   return { ok: true, text: lines.join('\n') };
 }
 
-/** entries 渲染（活体现读——装配期快照外的当前真身；含命中序说明） */
+/**
+ * entries 渲染（现读文件全列——含手编条目；执法面的活表 = 启动加载 + 本进程追加并入〔04 §9
+ * L354 主控裁定注读法乙 热载〕，手编条目须重启才入表；含命中序说明）
+ */
 function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   if (deps.dataDir === null) {
     return { ok: true, text: '纯 memory 诊断形无数据目录——策略表缺失（空清单）。' };
@@ -188,7 +247,10 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
     return { ok: false, text: `策略表文件格式异常（${badPath}）——本次按空策略表处理；修复该文件前 preset 拒绝执行。` };
   }
   const lines: string[] = [];
-  lines.push(`策略表（立即读取 ${path} 的当前内容——启动时加载的是当时副本，两时点可能不同）：`);
+  // 段头生效时点句（2026-12-05 码面冷读闸须修 N2——04 §9 L354 主控裁定注读法乙 + F6 ③ 同句族
+  // 连坐）：修前「启动时加载的是当时副本，两时点可能不同」是读 / 执不同步时代的披露句——热载后
+  // 本进程写入的条目即刻入活表，与文件之间只剩手编条目的时差；策略表半边取 F6 ③ 定句字面
+  lines.push(`策略表（立即读取 ${path} 的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）：`);
   if (load.entries.length === 0) {
     lines.push('  （空——无任何条目）');
   } else {
@@ -383,7 +445,12 @@ function runPreset(name: string, deps: ApprovalCommandDeps): ApprovalCommandOutc
   let appended = 0;
   for (const draft of drafts) {
     const result = appendToolPolicyEntry(deps.dataDir, draft);
-    if (result === 'appended') appended += 1;
+    if (result === 'appended') {
+      appended += 1;
+      // 热载（04 §9 L354 F6 ①——与装配根 persistToolPolicy 回调同走写侧正门）：入表
+      // 成功即回调（行形单源 toolPolicyEntryOf——与文件逐字同）；duplicate / rejected 不回调
+      deps.onToolPolicyAppended?.(toolPolicyEntryOf(draft));
+    }
     if (result === 'rejected') {
       return {
         ok: false,
@@ -404,10 +471,15 @@ function runPreset(name: string, deps: ApprovalCommandDeps): ApprovalCommandOutc
       : '  tool-policy.json ← 建议集空，零写入',
   );
   lines.push('  切换不清不删既有条目（含从 open 切回——撤除建议条目归手删）；既有会话粘性与在身审批不受影响。');
-  // 生效时点诚实句——词面 04 §9 ⑥ 原句「下次启动/新装配生效」：两旋钮均装配期
-  // 单读（settings 装配时点读一次），同进程新会话不重读——不写「或新会话」多承诺一档
+  // 生效时点诚实句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙
+  // + F6 ③ + R1 辖句收窄）：两旋钮写盘只改持久缺省（以后启动的默认值；当前会话不变，
+  // 会话内切换走 /permissions；不写「或新会话」——同进程新会话不重读 settings）；策略表
+  // 自热载落地点起本进程写入的条目即刻生效（修前「均为启动时加载的副本——当前进程
+  // 不变」对策略表失实），手编文件的改动仍须重启生效。两旋钮半边标点取规范逐字
+  //（2026-12-05 码面冷读二轮 S-4 清偿——07 §4.1 L322 主控裁定注 ②：落码自拟的破折号
+  // 「默认值——」改回「默认值；」，与 /approval status 预设行同形）
   lines.push(
-    '生效时点（诚实）：sandbox 模式与策略表均为启动时加载的副本——当前进程不变，下次启动/新装配生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
+    '生效时点（诚实）：sandbox 模式与审批策略为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）；策略表本进程写入的条目即刻生效，手编文件的改动须重启生效；/approval entries 与 explain 立即读取文件，改动即时可见。',
   );
   return { ok: true, text: lines.join('\n') };
 }

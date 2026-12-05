@@ -37,7 +37,7 @@ import type { GoalService } from '../../plugins/goal/index.js';
 import type { RewindForkFace, SessionContextFace } from '../../plugins/checkpoint/index.js';
 import { gitSummary } from '../../plugins/exec/index.js';
 import type { GitSummary, SpawnPipeline } from '../../plugins/exec/index.js';
-import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft } from '../safety/index.js';
+import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
 import {
   DEFAULT_SUBAGENT_PROVIDER,
   createJobRegistry,
@@ -48,9 +48,11 @@ import { createDirProvider, formatSkillInvocation, normalizeSkillPath } from '..
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import { createSsrfGuardedFetch, pinnedFetch } from '../../plugins/web/index.js';
 
-import { appendToolPolicyEntry, readToolPolicy } from './tool-policy-store.js';
+import { appendToolPolicyEntry, readToolPolicy, toolPolicyEntryOf } from './tool-policy-store.js';
+// 会话内审批策略来源词表（/approval status 来源词——04 §9 L352 ①；两装配面同源）
+import { APPROVAL_POLICY_SESSION_SOURCE_WORDS } from './session-tier-copy.js';
 import { readHostSettings } from './settings-store.js';
-import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
+import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand, type ApprovalStatusFace } from './approval-cmd.js';
 import { createCorePlugins, startSchedulerClock } from './core-plugins.js';
 import type { GoalFace, SubagentLayerResyncHook } from './core-plugins.js';
 // crash-loop 守卫判定件（04 §5 无人值守深化批——boot 史单键判序 + clean 退出标记）
@@ -66,7 +68,12 @@ import type { RefreshChainHandle } from '../../plugins/credentials/index.js';
 import type { CredentialChangedPayload, CredentialsCommandStore } from '../../plugins/credentials/index.js';
 import { SESSION_LIFECYCLE_EVENT, APPROVAL_SETTLED_EVENT, appendForkLineageNotice } from '../conversation/index.js';
 import type { AgentService, ControlCaller } from '../conversation/index.js';
-import { AGENT_SERVICE_NAME, foldSessionSandboxMode } from '../conversation/index.js';
+import {
+  AGENT_SERVICE_NAME,
+  foldSessionApprovalPolicy,
+  foldSessionSandboxMode,
+  lastSessionApprovalPolicyEntry,
+} from '../conversation/index.js';
 // 工具渲染器注册表受理真源（收官批③——ctx.ui.registerRenderer 委派位；与
 // TUI 消费位 lookupToolRenderer 同册两钉——channels 模块级单册）
 import { foldErrorText, registerToolRenderer } from '../channels/index.js';
@@ -432,6 +439,23 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     const dataDir = runtime.dataDir;
     const toolPolicyLoad = dataDir !== null ? readToolPolicy(dataDir, { warn: (m) => logger.warn(m) }) : null;
 
+    // —— always 回写热载活策略表（2026-12-05 YOLO 模式对与会话级审批策略规范先行批
+    // Stage 1——04 §9 L354 主控裁定注读法乙 + F6 ①②）：装配根持一张**只增不改**的
+    // 活表（boot 载入行为初值；纯 memory 形 dataDir 缺席 = 空表、功能缺席同旧）。两条
+    // 写路——审批 always 回写（persistToolPolicy 回调）与 /approval preset 建议条目展开
+    // （onToolPolicyAppended 回调）——凡写侧正门 appendToolPolicyEntry 返回 `appended`
+    // 即并入新条目（行形单源 toolPolicyEntryOf——与文件逐字同）：同进程内其后新建的
+    // 会话与子代理会话即刻按新表执法（守门行每次调用现读 toolPolicy 引用——各会话
+    // 装配共享同一数组引用）、已装配会话经同一活表取值。`duplicate`（条目已在文件
+    // ——手编新增不在活表，维持「手编改动须重启生效」，不借此补读）/ `rejected`
+    // （写盘被拒——活表与文件不脱钩）不并入。理由：读 / 执不同步是真缺陷——「总是
+    // 批准」落表后同进程新会话仍按旧表问或拒，无人值守域里子代理会话会卡在审批上。
+    const liveToolPolicy: ToolPolicyEntry[] = toolPolicyLoad !== null ? [...toolPolicyLoad.entries] : [];
+    /** 入表并入（两条写路共用——回调携落表行形） */
+    const mergeAppendedToolPolicyEntry = (entry: ToolPolicyEntry): void => {
+      liveToolPolicy.push(entry);
+    };
+
     // —— settings.json 持久缺省层（04 §9 ⑥ ap-3——§8 解析链第四层执法位：
     // 工具参数 > 会话策略 > CLI 旗标（逐次） > 本文件 > 代码常量。持久位
     // 只填 gaps：CLI 显式位在场即胜、本层不覆盖〔下方条件透传〕。dataDir
@@ -674,11 +698,19 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // 单发的审批 always 会落真数据目录 tool-policy.json（违「会话不落库不
       // 留痕」）；判定信号 = 既有 memory 形位（HostRuntime.memory——勿新造
       // 第二信号源）
+      // 活策略表引用穿线（热载——各会话守门行 / 披露段经同一数组取值；只增不改）
       ...(toolPolicyLoad !== null
         ? {
-            toolPolicy: toolPolicyLoad.entries,
+            toolPolicy: liveToolPolicy,
+            // 写侧回调：入表成功（appended）即并入活表——duplicate / rejected 不并入
             ...(dataDir !== null && !runtime.memory && toolPolicyLoad.healthy
-              ? { persistToolPolicy: (draft: ToolPolicyDraft) => void appendToolPolicyEntry(dataDir, draft) }
+              ? {
+                  persistToolPolicy: (draft: ToolPolicyDraft): void => {
+                    if (appendToolPolicyEntry(dataDir, draft) === 'appended') {
+                      mergeAppendedToolPolicyEntry(toolPolicyEntryOf(draft));
+                    }
+                  },
+                }
               : {}),
           }
         : {}),
@@ -2011,7 +2043,24 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
           : '默认（代码内置）');
     // 审批 policy 胜者与来源同上 boot 解析（R190 起在装配段首单次解析——
     // effectivePolicy / policySource 两常量亦经组合根穿线给 /permissions 审批
-    // 策略行；本面 status 快照同源消费，免二次推导）
+    // 策略行；本面 status 读面的回落值同源消费，免二次推导）。boot 四值自此是
+    // **会话 fold 缺席时的回落值**（04 §9 L354 ④）——/approval 当前态每次调用现取
+    // 会话现值（见 approvalStatusFaceOf）
+    const approvalStatusFaceOf = (sessionId: string | undefined): ApprovalStatusFace => {
+      const events = sessionId !== undefined ? stack.driverOf(sessionId)?.session.events() : undefined;
+      const mode = events !== undefined ? foldSessionSandboxMode(events, effectiveMode) : effectiveMode;
+      const policy = events !== undefined ? foldSessionApprovalPolicy(events, effectivePolicy) : effectivePolicy;
+      const policyEntry = events !== undefined ? lastSessionApprovalPolicyEntry(events) : undefined;
+      // 会话内切档判定 = 存在任何 sandbox/mode 事件（档位事件无 source 位——一律取「本会话内切换」）
+      const modeSwitched = events?.some((event) => event.type === 'sandbox/mode') === true;
+      return {
+        mode,
+        policy,
+        modeSource: modeSwitched ? APPROVAL_POLICY_SESSION_SOURCE_WORDS.explicit : modeSource,
+        policySource:
+          policyEntry !== undefined ? APPROVAL_POLICY_SESSION_SOURCE_WORDS[policyEntry.source] : policySource,
+      };
+    };
     stack.channels.commands.register(
       'approval',
       async (args) => {
@@ -2020,10 +2069,20 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
           void stack.channels.notify('approval', parsed.message);
           return;
         }
+        // 当前态读面（2026-12-05 YOLO 线 Stage 1——04 §9 L352 ① / F4）：每次命令调用现取
+        // 聚焦会话两轴 fold 现值 ?? boot 解析值（命令锚会话 args.sessionId > focusedId 现取
+        // ——/export 同序）；修前读装配期常量——同屏 /status 与 footer 已读会话现值而本面
+        // 两行异源。来源词：无会话事件沿 boot 三来源词；会话内切换后 sandbox 行 =
+        // 「本会话内切换」（sandbox/mode 事件无 source 位）、policy 行随策略事件 source
+        //（explicit → 本会话内切换 / mode-pair → 随无沙箱模式切换）。读失败（fold 坏词
+        // 抛）不在此吞——落点 = 命令腿通用「命令异常：」回执（05 §1.1 行主控补充注 ②）；
+        // explain 干跑「按当前审批档 X 判」同读本面
         const outcome = runApprovalCommand(parsed.sub, {
           dataDir,
-          status: { mode: effectiveMode, policy: effectivePolicy, modeSource, policySource },
+          status: approvalStatusFaceOf(args.sessionId ?? stack.channels.focusedId ?? undefined),
           workspace: () => canonicalWorkspaceRoot(),
+          // 建议条目展开热载（04 §9 L354 F6 ①——两条写路同律）：每条 appended 并入活表
+          onToolPolicyAppended: mergeAppendedToolPolicyEntry,
           onPresetApplied: (preset, sandboxMode, approvalPolicy, appended) => {
             try {
               audit.append('preset/applied', { preset, sandboxMode, approvalPolicy, appended });
