@@ -698,7 +698,7 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws, // 工具写目标锚定隔离工作区（不落真 cwd）
-      persistToolPolicy: (draft) => void appendToolPolicyEntry(dir, draft),
+      persistToolPolicy: (draft) => appendToolPolicyEntry(dir, draft), // 回执原样回报（落表结果位）
     });
     const backend = new ApprovalBackend('always');
     stack.channels.addBackend(backend);

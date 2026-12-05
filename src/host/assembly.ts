@@ -37,7 +37,13 @@ import type { GoalService } from '../../plugins/goal/index.js';
 import type { RewindForkFace, SessionContextFace } from '../../plugins/checkpoint/index.js';
 import { gitSummary } from '../../plugins/exec/index.js';
 import type { GitSummary, SpawnPipeline } from '../../plugins/exec/index.js';
-import type { ApprovalPolicyMode, SandboxMode, ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
+import type {
+  ApprovalPolicyMode,
+  SandboxMode,
+  ToolPolicyDraft,
+  ToolPolicyEntry,
+  ToolPolicyPersistResult,
+} from '../safety/index.js';
 import {
   DEFAULT_SUBAGENT_PROVIDER,
   createJobRegistry,
@@ -705,10 +711,16 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             // 写侧回调：入表成功（appended）即并入活表——duplicate / rejected 不并入
             ...(dataDir !== null && !runtime.memory && toolPolicyLoad.healthy
               ? {
-                  persistToolPolicy: (draft: ToolPolicyDraft): void => {
-                    if (appendToolPolicyEntry(dataDir, draft) === 'appended') {
+                  persistToolPolicy: (draft: ToolPolicyDraft): ToolPolicyPersistResult => {
+                    // 落表结果原样回传（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控
+                    // 裁定注「persistToolPolicy 回调返回结果位」）：审批服务 always 分支据此
+                    // 决定 decided 落 `always`（appended / duplicate——条目在表）还是回落
+                    // `approve`（rejected——文件坏形期写盘被拒，不虚落 `always`）
+                    const result = appendToolPolicyEntry(dataDir, draft);
+                    if (result === 'appended') {
                       mergeAppendedToolPolicyEntry(toolPolicyEntryOf(draft));
                     }
+                    return result;
                   },
                 }
               : {}),

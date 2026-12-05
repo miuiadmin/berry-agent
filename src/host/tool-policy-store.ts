@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 
 import type { ToolEffect } from '../contracts/index.js';
-import type { ToolPolicyDraft, ToolPolicyEntry } from '../safety/index.js';
+import type { ToolPolicyDraft, ToolPolicyEntry, ToolPolicyPersistResult } from '../safety/index.js';
 
 /** 策略表文件名（数据目录单段——04 §9 定形块③定名，2026-09-11 审批分档批更名） */
 export const TOOL_POLICY_BASENAME = 'tool-policy.json';
@@ -182,8 +182,13 @@ export function readToolPolicy(dataDir: string, options: ReadToolPolicyOptions =
   return { entries: [], healthy: true };
 }
 
-/** append 回执（三态——审计/测试面可分辨） */
-export type ToolPolicyAppendResult = 'appended' | 'duplicate' | 'rejected';
+/**
+ * append 回执（三态——审计/测试面可分辨）。类型 = safety `ToolPolicyPersistResult` 别名
+ * （2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注「`persistToolPolicy` 回调
+ * 返回结果位」：装配根回调原样转交本回执，审批服务 `always` 分支据此决定 decided 落
+ * `always` 还是回落 `approve`——两处一个闭集，不双写）。
+ */
+export type ToolPolicyAppendResult = ToolPolicyPersistResult;
 
 /**
  * 草案 → 落表行形（行形单源——2026-12-05 YOLO 线 Stage 1 always 回写热载）：

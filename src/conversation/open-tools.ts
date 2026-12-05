@@ -31,6 +31,7 @@ import type { SessionLog } from '../session/index.js';
 import { createRootsProvider, installSafetyGate, sensitiveReadFiles } from '../safety/index.js';
 import type {
   ToolPolicyDraft,
+  ToolPolicyPersistResult,
   ApprovalPolicyMode,
   ApprovalPolicyResolver,
   ApprovalService,
@@ -76,8 +77,12 @@ export interface OpenToolsOptions {
    * 工具调用」的机制真身）；取值器读失败上抛 = 执法位 fail-closed。
    */
   readonly policy?: ApprovalPolicyMode | ApprovalPolicyResolver;
-  /** 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭） */
-  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
+  /**
+   * 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭）。返回落表结果
+   * （2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注：`rejected` 时审批服务
+   * decided 不虚落 `always`）。
+   */
+  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => ToolPolicyPersistResult;
   /** 跨会话工具策略表（04 §9 粘性第 3 款 + 审批分档批③④双面：allow 免问 / deny 硬拒；缺省功能关闭） */
   readonly toolPolicy?: readonly ToolPolicyEntry[];
   /** carve-out 例外条目（缺省内置 .git/.env 条目；传 [] 显式关闭例示面——数据目录条恒在） */
