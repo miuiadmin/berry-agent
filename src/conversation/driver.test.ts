@@ -4367,3 +4367,113 @@ describe('批 C·③ length 终值进判桶：判 overflow 即走溢出腿；非
     expect(driver.peekWaiting()).toEqual([]);
   });
 });
+
+/* ---------------- 批 C·⑤ rescue 结构位（05 §1.1 llm/retry 词行 2026-12-05 批注 + 主控补充注——上下文自动压缩修复；呈现半边不在本批） ---------------- */
+
+describe('批 C·⑤ llm/retry{exhausted, reason:overflow} 的 rescue 结构位：nothing / failed / insufficient 三形；归因形〔e〕与其余组合不携', () => {
+  /** 取 exhausted 形的 llm/retry 载荷（恰一条断言由调用方按需补） */
+  const exhaustedOf = (driver: ConversationDriver): Record<string, unknown>[] =>
+    driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry' && (event.data as { phase: string }).phase === 'exhausted')
+      .map((event) => event.data as Record<string, unknown>);
+
+  it('nothing → rescue:nothing；failed → rescue:failed（errorMessage「retry 放弃：<outcome>」前缀维持向后兼容——不再作契约）', async () => {
+    for (const outcome of ['nothing', 'failed'] as const) {
+      const { driver } = makeDriver({
+        scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' })],
+        classifyError: () => 'overflow',
+        compactForOverflow: async () => outcome,
+        retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+      });
+      const result = await driver.submit('q');
+      expect(result.status, outcome).toBe('failed');
+      const exhausted = exhaustedOf(driver);
+      expect(exhausted, outcome).toEqual([
+        {
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 0,
+          phase: 'exhausted',
+          errorMessage: `retry 放弃：${outcome}`,
+          reason: 'overflow',
+          rescue: outcome,
+        },
+      ]);
+    }
+  });
+
+  it('压缩成功续入后再次溢出 → rescue:insufficient（errorMessage = provider 原文——第三终态形）', async () => {
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'input too large #1' }),
+        assistant({ stopReason: 'error', errorMessage: 'input too large #2' }),
+      ],
+      classifyError: () => 'overflow',
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result.status).toBe('failed');
+    expect(exhaustedOf(driver)).toEqual([
+      {
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 0,
+        phase: 'exhausted',
+        errorMessage: 'input too large #2', // 再溢出的 provider 原文（态④原因句供数位）
+        reason: 'overflow',
+        rescue: 'insufficient',
+      },
+    ]);
+  });
+
+  it('归因形〔e〕：压缩成功续入后以异桶终错 → exhausted(reason=overflow) 不携 rescue（读侧缺位即「非三形」）', async () => {
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'context length exceeded' }),
+        assistant({ stopReason: 'error', errorMessage: 'server hiccup' }), // 续入后异桶（non-retryable）
+      ],
+      classifyError: (message) => (message.errorMessage?.includes('context length') ? 'overflow' : 'non-retryable'),
+      compactForOverflow: async () => 'compacted',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    const result = await driver.submit('q');
+    expect(result.status).toBe('failed');
+    const exhausted = exhaustedOf(driver);
+    expect(exhausted).toHaveLength(1);
+    expect(exhausted[0]).toMatchObject({ phase: 'exhausted', reason: 'overflow', errorMessage: 'server hiccup' });
+    expect(exhausted[0]).not.toHaveProperty('rescue');
+  });
+
+  it('其余 phase / reason 组合不携本位：transient 达帽 / 钩子 stop / 不可重试首败（零事件）', async () => {
+    const transient = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'error', errorMessage: 'rate limit #1' }),
+        assistant({ stopReason: 'error', errorMessage: 'rate limit #2' }),
+      ],
+      classifyError: () => 'transient',
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+    });
+    await transient.driver.submit('q');
+    for (const data of exhaustedOf(transient.driver)) expect(data).not.toHaveProperty('rescue');
+    // scheduled / aborted 相位恒不携（相位限定——只有 exhausted 表终态自救结果）
+    const scheduled = makeDriver({
+      scripts: [assistant({ stopReason: 'error', errorMessage: 'context length exceeded' })],
+      classifyError: () => 'overflow',
+      compactForOverflow: async () => 'nothing',
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+    });
+    await scheduled.driver.submit('q');
+    const phases = scheduled.driver.session
+      .events()
+      .filter((event) => event.type === 'llm/retry')
+      .map((event) => (event.data as { phase: string; rescue?: string }).phase);
+    expect(phases).toEqual(['scheduled', 'exhausted']);
+    const scheduledData = scheduled.driver.session.events().find((event) => event.type === 'llm/retry')!.data as Record<
+      string,
+      unknown
+    >;
+    expect(scheduledData).not.toHaveProperty('rescue');
+  });
+});

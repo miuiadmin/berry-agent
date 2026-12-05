@@ -140,4 +140,14 @@ export interface LlmRetryData {
   readonly decidedBy?: 'host' | 'hook';
   /** 重试类目：transient（瞬时错）/ overflow（溢出兜底复用本词作遮蔽信封）/ hook（钩子 retry 腿——救回 non-retryable/quota 桶时不误读 transient 缺省形）/ hook-stop（钩子 stop 终止——非达帽形）/ auth-refresh（宿主凭证刷新联动腿的刷新重试——04 §3.3 条 8，B3 批；刷新失败/不可行不落本词——无重试行为发生）；缺省 transient 旧日志读侧同视 */
   readonly reason?: 'transient' | 'overflow' | 'hook' | 'hook-stop' | 'auth-refresh';
+  /**
+   * 溢出腿终态的自救结果（批 C·⑤——05 §1.1 llm/retry 词行 2026-12-05 批注 + 主控补充注）：
+   * 仅 `phase=exhausted ∧ reason=overflow` 形可选携带。nothing = 压无可压（本会话没有
+   * 可压缩的早期对话——首任务即占满窗口形）/ failed = 自救执行失败 / insufficient =
+   * 压缩成功续入后仍超限。用户面回执（态④）自此取本结构位，不再解析 errorMessage 的
+   * 「retry 放弃：<outcome>」文案前缀（前缀维持向后兼容、不再作契约）。三值闭集；
+   * 归因形〔e〕（压缩成功续入后以异桶终错——此处 reason 表归因非败因）同落本组合
+   * 而**不携**本位——读侧缺位即「非三形」；其余 phase / reason 组合不携本位。
+   */
+  readonly rescue?: 'nothing' | 'failed' | 'insufficient';
 }

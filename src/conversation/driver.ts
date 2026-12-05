@@ -1644,8 +1644,11 @@ export class ConversationDriver {
                 result = await this.enterRun([], controller.signal);
                 continue;
               }
-              // nothing（区间不足压无可压）/ failed（摘要通道失败）——续入必再溢出，诚实报败
-              this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, outcome);
+              // nothing（区间不足压无可压）/ failed（摘要通道失败）——续入必再溢出，诚实报败；
+              // rescue 结构位随行（批 C·⑤——态④回执的供数位，呈现半边在批 D）
+              this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, outcome, undefined, undefined, {
+                rescue: outcome,
+              });
               // 终态揭示信号（E-1——overflow 腿无退避窗零 start 配对）
               closeRetry('exhausted');
               break;
@@ -1737,7 +1740,19 @@ export class ConversationDriver {
             // 〔e〕overflow 分账兜底 → overflow（compacted 续入后终错异桶的
             //      零落账形——「防零 exhausted 落账」精神覆盖）。
             if (bucket === 'overflow' && overflowAttempt > 0) {
-              this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, 'exhausted', assistant.errorMessage);
+              // 压缩成功续入后再次溢出（溢出腿终态第三形）——rescue:insufficient（批 C·⑤）；
+              // errorMessage = 再溢出的 provider 原文（态④原因句供数位）
+              this.appendExhausted(
+                'overflow',
+                overflowAttempt,
+                retry.maxRetries,
+                'exhausted',
+                assistant.errorMessage,
+                undefined,
+                {
+                  rescue: 'insufficient',
+                },
+              );
             } else if (lastContinuation === 'auth-refresh') {
               this.appendExhausted(
                 'auth-refresh',
@@ -1771,6 +1786,8 @@ export class ConversationDriver {
                 'host',
               );
             } else if (overflowAttempt > 0) {
+              // 归因形〔e〕：压缩成功续入后以异桶终错——reason 表归因非败因，不携 rescue
+              // （05 §1.1 主控补充注——读侧缺位即「非三形」，态④按原文呈现）
               this.appendExhausted('overflow', overflowAttempt, retry.maxRetries, 'exhausted', assistant.errorMessage);
             }
           }
@@ -2006,6 +2023,8 @@ export class ConversationDriver {
    * non-retryable/quota 桶燃尽）/ hook-stop（钩子 stop 终止——attempt 照实可
    * 0，非达帽形）/ auth-refresh（刷新重试后再 401——1/1 已耗收口，attempt
    * 照实 1、maxAttempts 报 retry.maxRetries〔overflow 腿先例〕，B3 批 M3）。
+   * `extra.rescue`（批 C·⑤）：溢出腿终态自救结果结构位——只在 reason=overflow 的
+   * exhausted 形由调用位携入（nothing / failed / insufficient 三值），其余调用位不携。
    */
   private appendExhausted(
     reason: 'transient' | 'overflow' | 'hook' | 'hook-stop' | 'auth-refresh',
@@ -2014,6 +2033,7 @@ export class ConversationDriver {
     outcome: string,
     errorMessage?: string,
     decidedBy?: 'host' | 'hook',
+    extra?: { readonly rescue?: 'nothing' | 'failed' | 'insufficient' },
   ): void {
     this.session.append('llm/retry', {
       attempt,
@@ -2023,6 +2043,7 @@ export class ConversationDriver {
       errorMessage: errorMessage ?? `retry 放弃：${outcome}`,
       ...(reason !== 'transient' ? { reason } : {}),
       ...(decidedBy !== undefined ? { decidedBy } : {}),
+      ...(extra?.rescue !== undefined ? { rescue: extra.rescue } : {}),
     });
   }
 
