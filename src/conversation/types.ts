@@ -631,6 +631,13 @@ export interface ExecSessionDeps {
   readonly grantedRoots?: () => string[];
   /** 环境源（bash 发现序读面） */
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * B1 呈现消毒器（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权 ask
+   * 载荷携 toolCall〔消毒后形〕——与守门 (6) 同一 scrub seam）：open-tools 装配位把注入
+   * 守门行的同一闭包同时注入 exec 件。纯透传字段——消费语义在 exec 件 createBashTool；
+   * 缺省无消毒（原值透传——独立装配 / 单测形）。
+   */
+  readonly scrubForPresentation?: (args: Record<string, unknown>) => Record<string, unknown>;
 }
 
 /**

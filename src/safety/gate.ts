@@ -105,6 +105,7 @@ import { commandStem, matchToolPolicy, policyHitNote, type ToolPolicyEntry } fro
 import {
   SANDBOX_CONFINED_SURFACE,
   carriesEscalationRequest,
+  checkEscalationArgs,
   isSandboxConfinedTool,
   isSandboxExecLeg,
   sandboxDenialMarker,
@@ -653,6 +654,32 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     if (exemption.exempt) {
       input.allowReason = exemption.reason;
       return next(input); // 放行交棒（fence／执行段照走——免问只免「问」）
+    }
+
+    /* ---- 升权单问律（04 §9 L350 本日批注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---- */
+    // 对沙箱 exec 腿（围禁面名册 execLegs——现恰 `bash`）携升权申请的调用：全链恰一次问询。
+    // (a) 先按 04 §8 严格变宽规则做静态校验（与工具腿同一纯函数 checkEscalationArgs：
+    //     成对非空 / 目标合法 / 严格变宽）——不过 → **直接 block 不问**，reason =
+    //     `[SANDBOX_ESCALATION_INVALID] <报文>`（码前缀形、不叠沙箱拒绝标记——与 (3′)
+    //     同律；现档 danger 下「已是最高模式」即此形——修前先弹审批、批准后工具腿抛错）；
+    // (b) 过 → 交棒 next **不产审批对**，由工具腿升权审批问恰一次（修前 workspace-write 档
+    //     双问——守门「执行命令」+ 工具腿「沙箱升权」）。
+    // 不变量：升权恒问（任何审批档下有效升权申请恒触发恰一次审批——`never` 档该次问询
+    // 落直接拒，由工具腿经审批服务执法）；策略表 allow 不免升权审批（升权审批在工具腿、
+    // 晚于本行）；read-only 让棒路不变（让棒在 (1) 之后、本律之前——工具腿照旧恰一次问）。
+    // 围禁面之外携升权参数的工具（现无）维持照入 (6)。本位不读审批策略档——任何档同形。
+    if (isSandboxExecLeg(tool.name) && carriesEscalationRequest(input.args)) {
+      const check = checkEscalationArgs({
+        current: mode,
+        sandboxPermissions:
+          typeof input.args?.sandbox_permissions === 'string' ? input.args.sandbox_permissions : undefined,
+        justification: typeof input.args?.justification === 'string' ? input.args.justification : undefined,
+      });
+      if (!check.ok) {
+        input.outcome = { action: 'block', reason: `[SANDBOX_ESCALATION_INVALID] ${check.message}` };
+        return input; // 不调 next：短路整链（静态校验不过——不产生审批交互）
+      }
+      return next(input); // 交棒——升权审批由工具腿恰一次问
     }
 
     /* ---- (6) write/exec 审批对 ask（03 §2.3；粘性短路在 ApprovalService 内） ---- */

@@ -30,7 +30,7 @@ import {
 import { recognizeDangerousCommand } from './dangerous-command.js';
 import { APPROVAL_ANSWER_EVENT, createApprovalService } from './approval.js';
 import type { ApprovalAnswerEnvelope } from './approval.js';
-import { SANDBOX_CONFINED_SURFACE } from './sandbox.js';
+import { SANDBOX_CONFINED_SURFACE, checkEscalationArgs } from './sandbox.js';
 
 /** 每用例独立工作区（canonical 形） */
 let ws = '';
@@ -913,6 +913,98 @@ describe('危险命令命中的 ask 载荷与机制层同抑', () => {
   });
 });
 
+/* ---------------- 升权单问律（04 §9 L350 本日批注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
+
+describe('升权单问律：沙箱 exec 腿携升权申请——(a) 静态校验不过直接 block / (b) 过则交棒工具腿恰一次问', () => {
+  const escalation = { command: 'echo hi', sandbox_permissions: 'danger', justification: '要出沙箱' };
+
+  it('锁 18 修前红锚：danger + 升权申请（已是最高模式）→ asked = 0、block [SANDBOX_ESCALATION_INVALID]（修前弹 +1 后工具腿抛）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(BASH, escalation);
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0); // 修前红：先弹「执行命令」审批
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true); // 码前缀形
+    expect(result.reason).toContain('当前模式已是最高模式'); // 无残句（主控补充注末）
+    expect(result.reason).not.toContain('rejected'); // 不是审批拒——静态校验拒
+    expect(result.reason).not.toContain('[sandbox:'); // 不叠沙箱拒绝标记
+    expect(result.reason).not.toContain('[sandbox hint:'); // 不带升权提示
+  });
+
+  it('block 报文与工具腿抛错同源（同一 checkEscalationArgs 结论）', async () => {
+    const rig = makeRig({ mode: 'workspace-write' });
+    const result = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 'ultra', justification: 'x' });
+    expect(result.blocked).toBe(true);
+    const check = checkEscalationArgs({ current: 'workspace-write', sandboxPermissions: 'ultra', justification: 'x' });
+    expect(result.reason).toBe(`[SANDBOX_ESCALATION_INVALID] ${check.ok ? '' : check.message}`);
+  });
+
+  it('workspace-write + 有效升权申请 → 守门交棒（asked = 0、不落任何放行章）——全链恰一次问询在工具腿', async () => {
+    const rig = makeRig({ mode: 'workspace-write' });
+    const result = await rig.run(BASH, escalation);
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0); // 修前 1（双问的第一问）
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('任何审批档同形：ask / on-request / never 下有效升权申请均交棒工具腿（守门不读档、不问、不落 policy-never 章）', async () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const rig = makeRig({ policy });
+      const result = await rig.run(BASH, escalation);
+      expect(result.blocked, policy).toBe(false);
+      expect(result.reached, policy).toBe(true);
+      expect(rig.asks, policy).toHaveLength(0);
+      expect(result.allowReason, policy).toBeUndefined();
+    }
+  });
+
+  it('静态校验不过先于档位分支：never 档下坏形升权申请 → block [SANDBOX_ESCALATION_INVALID]（非 policy-never 单腿）', async () => {
+    const rig = makeRig({ policy: 'never' });
+    const result = await rig.run(BASH, { command: 'echo hi', justification: '半参' });
+    expect(result.blocked).toBe(true);
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true);
+    expect(result.reason).not.toContain('rejected');
+  });
+
+  it('非字符串升权参数按缺席处理 → 成对校验不过 block；sandbox_permissions 为 read-only（非合法目标）同拒', async () => {
+    const rig = makeRig();
+    const num = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 3, justification: 'x' });
+    expect(num.blocked).toBe(true);
+    expect(num.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true);
+    const narrow = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 'read-only', justification: 'x' });
+    expect(narrow.blocked).toBe(true);
+    expect(narrow.reason).toContain('升权目标模式非法');
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('不变量：策略表 allow 不免升权审批——allow 条目命中时守门在 (4) 免问交棒（升权审批在工具腿，晚于本行）', async () => {
+    const rig = makeRig({ toolPolicy: [{ tool: 'bash', pattern: 'npm run', decision: 'allow' }] });
+    const result = await rig.run(BASH, { command: 'npm run build', sandbox_permissions: 'danger', justification: 'x' });
+    expect(result.blocked).toBe(false);
+    expect(result.allowReason).toBe('policy-allow:0'); // 守门 (4) 先于升权单问律——免的是守门问，工具腿升权审批照问
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('不变量：read-only 让棒路零变——让棒在升权单问律之前交棒（坏形申请亦不由守门拒——工具腿兜底）', async () => {
+    const rig = makeRig({ mode: 'read-only' });
+    const good = await rig.run(BASH, escalation);
+    expect(good.reached).toBe(true);
+    expect(good.allowReason).toBeUndefined();
+    const bad = await rig.run(BASH, { command: 'echo hi', justification: '半参' });
+    expect(bad.blocked).toBe(false); // 让棒——守门不拦
+    expect(bad.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('围禁面之外携升权参数键的工具（现无）维持照入 (6)——升权单问律只辖沙箱 exec 腿名册', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(EXEC_TOOL, { command: 'echo hi', sandbox_permissions: 'ultra', justification: 'x' });
+    expect(result.blocked).toBe(false); // 不经静态校验（名不在 execLegs）
+    expect(rig.asks).toHaveLength(1);
+  });
+});
+
 /* ---------------- 会话精确键装配（04 §9 L344 本日批注 ② + 主控补充注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
 
 describe('会话精确键 exactKey 装配（两形同律；键源 = 未消毒的 command 实参）', () => {
@@ -1355,33 +1447,28 @@ describe('on-request 沙箱内免问位（2026-12-03 TUI 对标 Codex 批 3b 规
     expect(result.allowReason).toBe(POLICY_ON_REQUEST_REASON);
   });
 
-  it('升权请求恒触发审批：携 sandbox_permissions／justification 的 bash 调用不入免问位——照入 (6) ask、不盖免问标注', async () => {
+  // 2026-12-05 YOLO 线 Stage 2b-① 断言随改（升权单问律——04 §9 L350 本日批注 ③）：原两例锁
+  // 「携升权申请照入 (6) 问」；自此守门对携有效申请的沙箱 exec 腿**不产审批对**（交棒工具腿
+  // 恰一次问）、静态校验不过直接 block——两例改读新序位（细则见下方「升权单问律」describe）
+  it('升权单问律 (b)：携有效升权申请的 bash 调用不入免问位、守门不产审批对——交棒工具腿（asked = 0、不盖免问标注）', async () => {
     const rig = makeRig({ policy: 'on-request' });
     const result = await rig.run(BASH, {
       command: 'npm test',
       sandbox_permissions: 'danger',
       justification: '需要装依赖',
     });
-    expect(rig.asks).toHaveLength(1); // 修前红锚：免问位若不判升权申请则此处为 0
-    expect(rig.asks[0]?.summary).toContain('npm test');
-    expect(result.reached).toBe(true); // 可编程 answerer 缺省批准——批后放行
-    expect(result.allowReason).toBeUndefined(); // 审批放行是普通放行，非免问面
-    // answerer 拒绝即照拒——审批结果决定、免问位未介入
-    rig.setAnswer('rejected');
-    const rejected = await rig.run(BASH, {
-      command: 'npm run build',
-      sandbox_permissions: 'danger',
-      justification: 'x',
-    });
-    expect(rejected.blocked).toBe(true);
-    expect(rejected.reason).toContain('rejected');
-    expect(rig.asks).toHaveLength(2);
+    expect(rig.asks).toHaveLength(0); // 守门不问（修前 1——「执行命令」审批对）；升权审批在工具腿恰一次
+    expect(result.reached).toBe(true); // 交棒链下游
+    expect(result.allowReason).toBeUndefined(); // 审批放行归工具腿，守门不盖任何标注
   });
 
-  it('成对残缺的升权坏形（只带 justification）同样按「携申请」入 (6) 问——不借坏形蹭免问（fail-closed 方向）', async () => {
+  it('升权单问律 (a)：成对残缺的升权坏形（只带 justification）静态校验不过——直接 block 不问（fail-closed 方向）', async () => {
     const rig = makeRig({ policy: 'on-request' });
     const result = await rig.run(BASH, { command: 'npm test', justification: '半参' });
-    expect(rig.asks).toHaveLength(1);
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true); // 修前：入 (6) 问（asked = 1）
+    expect(rig.asks).toHaveLength(0);
     expect(result.allowReason).toBeUndefined();
   });
 

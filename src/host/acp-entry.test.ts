@@ -1886,7 +1886,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     }
   });
 
-  it('批甲：faux 工具调用 request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；升权 ask 回落 approvalId', async () => {
+  it('批甲：faux 工具调用 request_permission 的 toolCallId 与前序 tool_call 等值并携 kind / rawInput；升权 ask 携 toolCall 明细（2026-12-05 YOLO 线 Stage 2b-① 断言随改）', async () => {
     const faux = fauxProvider({ provider: 'faux-perm-id', models: [{ id: 'm1' }] });
     faux.setResponses([
       () => toolCallMessage('call-write-check', 'write', { path: 'perm-check.txt', content: 'hi' }),
@@ -1925,17 +1925,24 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       );
       expect(stopReasonOf(await prompt1)).toBe('end_turn');
 
-      // 第二轮：切到 read_only 档（gate 跳过），bash 带 sandbox_permissions 触发升权审批（无 toolCall 明细）
+      // 第二轮：切到 read_only 档（gate 让棒），bash 带 sandbox_permissions 触发升权审批。
+      // 2026-12-05 YOLO 线 Stage 2b-① 断言随改（04 §9 L350 本日批注 ③ 配套）：升权 ask 自此
+      // 携 toolCall〔消毒后形〕——三条「回落 approvalId / 无 kind / 无 rawInput」断言全翻
+      //（修前升权 ask 无工具级明细；ACP toolCallId 回落 approvalId）。
       expect(
         (await rpcAsk(rig.input, rig.out, 'session/set_mode', { sessionId, modeId: 'read_only' })).error,
       ).toBeUndefined();
       const prompt2 = rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, '运行升权命令'));
       await waitFor(() => permissionRequestsOf(rig.out.lines).length >= 2);
       const secondReq = permissionRequestsOf(rig.out.lines)[1]!;
-      expect(secondReq.toolCall?.toolCallId).not.toBe('call-bash-esc');
+      expect(secondReq.toolCall?.toolCallId).toBe('call-bash-esc'); // 与前序 tool_call 等值
       expect(secondReq.toolCall?.title).toContain('沙箱升权');
-      expect(secondReq.toolCall?.kind).toBeUndefined();
-      expect(secondReq.toolCall?.rawInput).toBeUndefined();
+      expect(secondReq.toolCall?.kind).toBe('execute');
+      expect(secondReq.toolCall?.rawInput).toEqual({
+        command: 'echo hi',
+        sandbox_permissions: 'workspace-write',
+        justification: '验证升权回落',
+      });
       // 拒绝升权（避免真 spawn 依赖本机沙箱后端），让模型收到拒绝结果后干净收口
       rig.input.write(
         `${JSON.stringify({ jsonrpc: '2.0', id: secondReq.id, result: { outcome: { outcome: 'selected', optionId: 'reject-once' } } })}\n`,
@@ -1945,11 +1952,13 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       rig.input.end();
       await expect(rig.entry).resolves.toBe(0);
 
-      // 与 durable approval/asked 核对：第一枚 toolCallId ≠ approvalId，第二枚恰等于 approvalId
+      // 与 durable approval/asked 核对：两枚 toolCallId 均为核内 call id、均 ≠ approvalId
+      //（第二枚修前恰等于 approvalId——升权 ask 无工具级明细时的回落形；Stage 2b-① 起携明细）
       const asked = (await durableEventsOf(dataDir, sessionId)).filter((e) => e.type === 'approval/asked');
       expect(asked).toHaveLength(2);
       expect(firstReq.toolCall?.toolCallId).not.toBe(asked[0]!.data.approvalId);
-      expect(secondReq.toolCall?.toolCallId).toBe(asked[1]!.data.approvalId);
+      expect(secondReq.toolCall?.toolCallId).not.toBe(asked[1]!.data.approvalId);
+      expect((asked[1]!.data as { toolCall?: { callId: string } }).toolCall?.callId).toBe('call-bash-esc');
     } finally {
       rig.input.end();
       await rig.entry.catch(() => 1);
