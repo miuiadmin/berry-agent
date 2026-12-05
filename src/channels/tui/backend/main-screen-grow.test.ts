@@ -160,6 +160,38 @@ describe('MainScreen 固定区增高推送（R133 落码细则——07 篇 L219 
     expect(lines[gapRowOf(4)]?.trim()).toBe('');
   });
 
+  it('贴底流式态固定区 4→6 而 durable 末行恰落新区底（零推送）：新间隔行 = 旧槽末行位，增高瞬间必须素空；续写定稿缩回后标记恰一物理行（修前红：零推送形下旧槽末行滞留新间隔行 = 同一行两份永驻）', async () => {
+    const growTo = 6;
+    const { io, screen } = makeRig(4, ROWS, COLS);
+    // 历史 6 行（1 + 2 + 3）：durable 末行 = 6；槽「垫 + 正文」2 物理行经尾窗
+    // （W = 8 − 6 = 2）写到行 6、7——槽末行在行 7
+    const history = [md('#D1# 甲'), md('#D2# 乙'), md('#D3# 丙一\n丙二')];
+    screen.present(history);
+    const doc = new StreamingMarkdown();
+    const mark = '#SINGLE# 这一行输出只应出现一次';
+    doc.update(mark);
+    screen.present([...history, slot(mark, doc)]);
+    const before = await bufferOf(io, COLS, ROWS);
+    expect(viewOf(before, ROWS)[7]).toContain('#SINGLE#'); // 断言面非空洞：槽末行在行 7（增高后的新间隔行位）
+    expect(before.length).toBe(ROWS);
+
+    screen.setFixed(fixedGrid('grown', growTo, COLS)); // 新区底 6 = durable 末行 → 零推送；新间隔行 7 = 旧槽末行位
+    const grown = await bufferOf(io, COLS, ROWS);
+    expect(grown.length).toBe(ROWS); // 零推送：scrollback 零增
+    expect(grown.slice(0, 6)).toEqual(before.slice(0, 6)); // durable 内容零位移
+    expect(viewOf(grown, ROWS)[gapRowOf(growTo)]?.trim()).toBe(''); // 修前红锚：间隔行滞留旧槽末行（擦除与推送量无关）
+
+    const mark2 = `${mark}（完毕）`;
+    doc.update(mark2);
+    screen.present([...history, slot(mark2, doc)]);
+    screen.present([...history, md(mark2)]); // 定稿
+    screen.setFixed(fixedGrid('back', 4, COLS)); // 缩回
+    const lines = await bufferOf(io, COLS, ROWS);
+    expect(countOf(lines, '#SINGLE#')).toBe(1);
+    for (const i of [1, 2, 3]) expect(countOf(lines, `#D${i}#`)).toBe(1);
+    expect(viewOf(lines, ROWS)[gapRowOf(4)]?.trim()).toBe('');
+  });
+
   it('durable 末行贴滚动区底 + 固定区 +2：按实际越界量推送（字节 = cup(旧区底) + CRLF×2）、scrollback 恰多 2 行序保持、后块首垫行不覆写正文（修前红：吞正文行）', async () => {
     const { io, screen } = makeRig(4, ROWS, COLS);
     screen.present([md('#D1# 首行'), md('#D2# 第二块'), md('#D3# 第三块')]);
