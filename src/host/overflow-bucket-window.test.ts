@@ -339,17 +339,14 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-parked', inLoadWindow: () => true });
     face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 0 }); // 预热期不触发
     let release!: () => void;
-    let entered!: () => void;
+    let summaryEntered = false; // 摘要已进入（有界等待的判据位——批 C 码面冷读首轮清偿：乙 N4）
     let summaryCalls = 0;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const enteredP = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
     face.registerSummarizer(async () => {
       summaryCalls += 1;
-      entered();
+      summaryEntered = true;
       await gate;
       return { text: '暂存摘要' };
     });
@@ -362,11 +359,23 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
     face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 第 4 轮结算触发阈值压缩（冷却长——只压这一次）
     faux.setResponses([() => fauxMessage('stop')]);
     expect(await stack.submitText(session.sessionId, '触发轮')).toMatchObject({ status: 'completed' });
-    await enteredP; // 摘要在飞（暂存前提：摘要期该会话有 run 在飞）
-    // 溢出 run 在摘要挂起期起跑：length 终值 → 判桶携窗判 overflow → 遮蔽失败尾（retry 载体）→ 溢出腿排队于摘要任务之后
-    faux.setResponses([() => fauxMessage('length'), () => fauxMessage('stop')]);
-    const pending = stack.submitText(session.sessionId, PROMPT);
-    await until(() => log.events().some((event) => event.type === 'llm/retry'), '溢出腿遮蔽载体落账');
+    // 两处等待皆有界 + 闸门必释放（批 C 码面冷读首轮清偿：乙 N4）：修前形（length 不进判桶的
+    // 半回退树）到不了 retry 载体——原写法把 release() 排在无界等待之后，闸门永不释放致 run
+    // 悬挂、以 15s 用例超时收场；现等待失败即 until 的显式错误，catch 里放行闸门并让挂起
+    // run 收场。（探针实证：driver + session 同回主线的半回退树里卡点更早——阈值路在
+    // handleRunSettled 内即抛、摘要闸根本未被进入，故「摘要进入」的等待同样须有界）
+    let pending: ReturnType<ConversationStack['submitText']> | undefined;
+    try {
+      await until(() => summaryEntered, '阈值压缩摘要进入（暂存前提：摘要期该会话有 run 在飞）');
+      // 溢出 run 在摘要挂起期起跑：length 终值 → 判桶携窗判 overflow → 遮蔽失败尾（retry 载体）→ 溢出腿排队于摘要任务之后
+      faux.setResponses([() => fauxMessage('length'), () => fauxMessage('stop')]);
+      pending = stack.submitText(session.sessionId, PROMPT);
+      await until(() => log.events().some((event) => event.type === 'llm/retry'), '溢出腿遮蔽载体落账');
+    } catch (err) {
+      release();
+      await pending?.catch(() => undefined);
+      throw err;
+    }
     release(); // 摘要返回：该会话有在飞 run（溢出 run 在溢出腿内等待）→ 暂存；随后溢出任务入口 force 兑现
     expect(await pending).toMatchObject({ status: 'completed' }); // 兑现暂存件即达缩量——续入
     await rt.shutdown();
