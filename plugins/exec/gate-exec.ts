@@ -25,7 +25,12 @@
  */
 import { join } from 'node:path';
 import { BaseError } from '../../src/contracts/index.js';
-import { canonicalPath, deriveWritableRoots } from '../../src/safety/index.js';
+import {
+  canonicalPath,
+  deriveWritableRoots,
+  hasConcretePushHit,
+  nestedTooDeepDeniedMessage,
+} from '../../src/safety/index.js';
 import type { SandboxService } from '../../src/safety/index.js';
 import type { SpawnPipeline } from './types.js';
 import { assertNoBackgroundCommand, discoverBash } from './bash.js';
@@ -123,11 +128,17 @@ export function createGateExec(deps: GateExecFactoryDeps): GateExecHandle {
         // 即硬拒，全档无升权出路（折形同守门抛错：catch 折 exitCode 1 +
         // stderrTail 带 code）
         if (isGitPushAttempt(command)) {
+          // 拒因文案分档（码面冷读乙 S10 清偿——2026-12-05 YOLO 线 Stage 2b-① 清偿轮）：具体 push
+          // 截获（任一帽内命令单元命中）报 gate 腿三文案；仅前缀嵌套超帽（深度帽 8、fail-closed
+          // 截获——静态不可判）报超帽句（safety 单源、与守门 / bash 工具腿同文）——不冒称 git push。
+          // 截获面零变（两档皆硬拒同码）——规范 (l) 第三消费位零变锁维持。
           throw new BaseError(
             'EXEC_GIT_PUSH_DENIED',
-            'gate 命令 git push 外推全模式截获（EXEC_GIT_PUSH_DENIED——04 §8 腿三）：' +
-              '远端史不可逆写不因沙箱模式放行；发布动作走宿主编排面或人面自跑，' +
-              '本地评测工作（commit/branch 等只读与本地动词）不受影响',
+            hasConcretePushHit(command)
+              ? 'gate 命令 git push 外推全模式截获（EXEC_GIT_PUSH_DENIED——04 §8 腿三）：' +
+                  '远端史不可逆写不因沙箱模式放行；发布动作走宿主编排面或人面自跑，' +
+                  '本地评测工作（commit/branch 等只读与本地动词）不受影响'
+              : nestedTooDeepDeniedMessage(),
           );
         }
         // 沙箱缺席恒 fail-closed 拒裸跑（bash 工具同律——换档不是绕后端的路）
