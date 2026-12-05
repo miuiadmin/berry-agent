@@ -239,8 +239,9 @@ export class SessionLog {
    * 装载面改投影历史的唯一正门（05 §2.1 appendWithSurfaceOp / §2.4 retry 形）：
    * 与 compaction 内部同一校验同一码（SESSION_SURFACE_OP_INVALID）——不是绕道口。
    * 两形在载体上分流（05 §2.4 retry 区间合法规约）：载体 = `llm/retry` 走
-   * retry 形分支（三判据换轨——起点=错误 assistant / call 尸体豁免 /
-   * 尾=高水位+含 turn/end）；其余载体走通用形。共用前置四条两形同执法
+   * retry 形分支（三判据换轨——起点=失败 assistant〔stopReason error 或
+   * length——批 C·③ 扩认〕/ call 尸体豁免 / 尾=高水位+含 turn/end）；其余载体
+   * 走通用形。共用前置四条两形同执法
    * （成对写序由调用方编排——compaction 五步骨架）：
    *  - 区间合法 + 溯源完整（sourceEventSeqs 覆盖区间全部 seq 且只引用更早 seq）；
    *  - 不遮带 surfaceOp 的事件（防嵌套遮蔽）；
@@ -268,7 +269,8 @@ export class SessionLog {
   /**
    * 遮蔽指令校验（边缘纪律执法——appendWithSurfaceOp 与 compaction 内部共用）。
    * 两形分流（05 §2.4）：载体 `llm/retry` 走 retry 形（三判据换轨，通用形
-   * 的起点对齐与 call 侧配对两判据对其豁免）；其余载体走通用形。共用前置
+   * 的起点对齐与 call 侧配对两判据对其豁免；起点认 stopReason error / length
+   * ——批 C·③ length 终值进判桶的必要配套）；其余载体走通用形。共用前置
    * 四条（区间合法 / 溯源完整 / 防嵌套 / 不二次遮蔽）在分流前同执法。
    */
   private validateSurfaceOp(
@@ -344,14 +346,24 @@ export class SessionLog {
           `llm/retry 携带 surfaceOp 须 phase=scheduled（当前 ${String(phase)}）`,
         );
       }
-      // 起点判据：区间首条为 stopReason=error 的 assistant/message——失败 turn
-      // 的尸体起点不是 turn 边界（通用形起点对齐对本形豁免）
+      // 起点判据：区间首条为 stopReason ∈ {error, length} 的 assistant/message——失败
+      // turn 的尸体起点不是 turn 边界（通用形起点对齐对本形豁免）。length 一值随
+      // 批 C·③ 扩认（05 §2.4「起点判据」2026-12-05 批注——length 终值进判桶后，判
+      // overflow 的截断填满形同样走「遮蔽失败尾 → 压缩 → 续入」，其失败尾遮蔽的起点
+      // 是 stopReason=length 的 assistant/message；本扩认是该批的必要配套、不可拆
+      // ——不扩则溢出腿的失败尾遮蔽被正门拒、驱动抛错）。射界仅此一值：配对尸体
+      // 豁免（call 侧单向）、尾 = 高水位、区间含 turn/end 三判据与载体限定不变；
+      // 非 overflow 的 length 终值不进重试编舞（04 §3.5 主控裁定注读法甲），不会有
+      // 其它路以 length 消息起遮蔽
       const first = this.log[op.start]!;
       const firstData = first.data as { stopReason?: unknown } | null;
-      if (first.type !== 'assistant/message' || firstData?.stopReason !== 'error') {
+      if (
+        first.type !== 'assistant/message' ||
+        (firstData?.stopReason !== 'error' && firstData?.stopReason !== 'length')
+      ) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `retry 遮蔽区间起点须为 stopReason=error 的 assistant/message（seq ${op.start} 是 ${first.type}）`,
+          `retry 遮蔽区间起点须为 stopReason=error 或 length 的 assistant/message（seq ${op.start} 是 ${first.type}）`,
         );
       }
       // 尾=高水位：区间尾为追加时点日志末条 seq——盖住失败 turn 一切残余

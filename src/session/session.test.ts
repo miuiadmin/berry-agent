@@ -615,6 +615,50 @@ describe('appendWithSurfaceOp retry 形分支（05 §2.4 retry 区间合法规�
       'SESSION_SURFACE_OP_INVALID',
     );
   });
+
+  it('批 C·③ 起点判据扩认 length：区间首条为 stopReason=length 的 assistant/message → 接受（修前拒——溢出腿的失败尾遮蔽被正门拒、驱动抛错）', () => {
+    const { log } = makeLog();
+    appendDialogue(log); // seq0..6 完整轮
+    log.append('turn/start', {}); // seq7
+    // length 终值（截断填满形）：宿主合成的截断文案随 errorMessage 在场
+    log.append('assistant/message', {
+      content: [],
+      stopReason: 'length',
+      errorMessage: '输出被上下文窗口截断（stopReason=length）',
+    }); // seq8 失败尾起点
+    log.append('turn/end', { reason: 'max-tokens' }); // seq9（length 形的轮终因）
+    const retryData = { attempt: 1, maxAttempts: 3, delayMs: 1000, phase: 'scheduled' as const, reason: 'overflow' };
+    // 只读干跑口同过（溢出 / 手动路的规划案干跑与正式落账同一校验器）
+    expect(() =>
+      log.dryRunSurfaceOp('llm/retry', retryData, { op: 'replace', start: 8, end: 9 }, [8, 9]),
+    ).not.toThrow();
+    const instr = log.appendWithSurfaceOp('llm/retry', retryData, { op: 'replace', start: 8, end: 9 }, [8, 9]);
+    expect(instr.seq).toBe(10);
+    expect(instr.surfaceOp).toEqual({ op: 'replace', start: 8, end: 9 });
+    // 投影：length 终值摘除，完整轮四消息保真；增量 vs 全量对账
+    expect(log.projection().map((m) => m.type)).toEqual(['user', 'assistant', 'toolResult', 'assistant']);
+    expect(log.projection()).toEqual(deriveMessages(log.events()));
+  });
+
+  it('批 C·③ 射界：起点判据只扩 length 一值——toolUse / stop 起点照旧拒（非 overflow 的 length 不进重试编舞，不会有其它路以 length 起遮蔽）', () => {
+    for (const stopReason of ['toolUse', 'stop']) {
+      const { log } = makeLog();
+      appendDialogue(log); // seq0..6
+      log.append('turn/start', {}); // seq7
+      log.append('assistant/message', { content: [{ type: 'text', text: '非失败' }], stopReason }); // seq8
+      log.append('turn/end', { reason: stopReason === 'toolUse' ? 'toolUse' : 'completed' }); // seq9
+      expectCode(
+        () =>
+          log.appendWithSurfaceOp(
+            'llm/retry',
+            { attempt: 1, maxAttempts: 3, delayMs: 1000, phase: 'scheduled' },
+            { op: 'replace', start: 8, end: 9 },
+            [8, 9],
+          ),
+        'SESSION_SURFACE_OP_INVALID',
+      );
+    }
+  });
 });
 
 describe('读原语', () => {
