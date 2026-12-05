@@ -1127,9 +1127,16 @@ describe('runTuiEntry 装配序', () => {
     // danger 行警示语 = 07 §4.1 钦定措辞（07 §4.1 danger 档行说明位文案钉死
     // 「无沙箱——任何命令直跑宿主」——第三档语义不粉饰）
     expect(io.output).toContain('无沙箱——任何命令直跑宿主');
+    // workspace-write 行说明定句（07 L322 ⑥——真装配闭包经 SANDBOX_MODE_DETAILS 单源直出）：
+    // 「越界写直接拒绝」（fence 前核必拒的不问——修前「越界写须审批」失实）
+    expect(io.output).toContain('工作区可写——越界写直接拒绝');
+    expect(io.output).not.toContain('越界写须审批');
     io.send('\x1b[4~'); // End → 尾档 danger
     io.send('\r'); // 选定 danger → R03 确认闸先弹
     await until(() => io.output.includes('启用无沙箱模式？'));
+    // R03 陈述段 Stage 0 定句经真装配渲染：含「直跑宿主」、不含「不经审批」（07 L322 ①）
+    expect(io.output).toContain('直跑宿主');
+    expect(io.output).not.toContain('不经审批');
     io.send('\x1b[B'); // ↓ → 是，仍要继续（否定项排前——须下移）
     io.send('\r');
     // 回执全文逐字符 = 单源 helper（绕 helper 内联模板漂移尾句即红——全文

@@ -40,10 +40,15 @@ export const THINKING_LEVEL_DETAILS: Readonly<Record<ThinkingLevel, string>> = {
  * （07 §4.1「danger 档行说明位文案钉死『无沙箱——任何命令直跑宿主』」——
  * 2026-09-18 冷读 F3/CR-TIER-1 补实锚：规范面为唯一引证源，第三档语义不粉
  * 饰）；键集编译期锁三档全档（Record<SandboxMode, string> 面上缺一键即红）。
+ *
+ * workspace-write 行定句（2026-12-05 YOLO 线 Stage 0——07 §4.1 L322 本日批注 ⑥）：
+ * 「工作区可写——越界写直接拒绝」。修前「越界写须审批」失实——workspace-write
+ * 下写工作区外由守门评估序 (5) fence 前核「fence 必拒的不问」直接
+ * `FS_OUTSIDE_WRITABLE_ROOTS`、零审批交互（04 §9——任何审批档同形）。
  */
 export const SANDBOX_MODE_DETAILS: Readonly<Record<SandboxMode, string>> = {
   'read-only': '只读——写与执行全拒',
-  'workspace-write': '工作区可写——越界写须审批',
+  'workspace-write': '工作区可写——越界写直接拒绝',
   danger: '无沙箱——任何命令直跑宿主',
 };
 

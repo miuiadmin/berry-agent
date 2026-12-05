@@ -825,8 +825,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // R87 行集增六行供数（07 篇 L293 批注——开屏一次现取快照档）：
       // ① 思考档位裸词（THINKING_LEVEL_SHORT 单源去「思考」前缀——模型行括号段「思考 高」）；
       // ② 凭证来源位（供血胜者：绑定行胜出 → 「绑定行」，否则 env 供血 → 「环境变量」）；
-      // ③ 权限行（SANDBOX_MODE_SHORT + 审批策略原值；danger + never 整词「完全访问」——
-      //    审批策略词与 R01 单源合流后改引）；
+      // ③ 权限行（SANDBOX_MODE_SHORT + 审批策略原值——恒取通式「原词（策略原值）」；
+      //    「完全访问」特判已随 2026-12-05 YOLO 线 Stage 0 勘正删除——never = 直接拒）；
       // ④ 指令文件（project-instructions 发现器同源——只取路径不读文；相对 cwd；缺席 <无>）；
       // ⑤ 会话题 / 派生自（sessions 行——零事件会话无行即缺席）；⑥ Token 用量（fold 同源）。
       const thinking = stack.thinkingLevel;

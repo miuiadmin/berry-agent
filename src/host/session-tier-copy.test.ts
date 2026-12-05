@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { MODE_SHORT, SANDBOX_MODE_SHORT } from './session-tier-copy.js';
+import { MODE_SHORT, SANDBOX_MODE_DETAILS, SANDBOX_MODE_SHORT } from './session-tier-copy.js';
 
 describe('短词两表全键值对直锁（MODE_SHORT 换词 / SANDBOX_MODE_SHORT 原词——值漂移即红）', () => {
   // 逐档一一对应：行1 模式词（换词表）与行2 沙箱原词（原词表）同档双锁
@@ -30,5 +30,17 @@ describe('短词两表全键值对直锁（MODE_SHORT 换词 / SANDBOX_MODE_SHOR
 
   it('SANDBOX_MODE_SHORT 整表全等（原词表——行2 沙箱原词 + picker 档位名单源）', () => {
     expect(SANDBOX_MODE_SHORT).toEqual({ 'read-only': '只读', 'workspace-write': '工作区写', danger: '无沙箱' });
+  });
+});
+
+describe('沙箱档位行说明定句（07 L322 ⑥——workspace-write 行说明勘正：TUI picker 与 webui 浮层同源消费）', () => {
+  it('【修前红】workspace-write 行说明 = 「工作区可写——越界写直接拒绝」（fence 前核必拒的不问——任何审批档零审批交互；修前「越界写须审批」失实）', () => {
+    expect(SANDBOX_MODE_DETAILS['workspace-write']).toBe('工作区可写——越界写直接拒绝');
+    expect(SANDBOX_MODE_DETAILS['workspace-write']).not.toContain('须审批');
+  });
+
+  it('read-only 行与 danger 行钉死句不动', () => {
+    expect(SANDBOX_MODE_DETAILS['read-only']).toBe('只读——写与执行全拒');
+    expect(SANDBOX_MODE_DETAILS.danger).toBe('无沙箱——任何命令直跑宿主');
   });
 });

@@ -50,9 +50,22 @@ import { DIM_STYLE } from '../../engine/index.js';
 
 /** 标题（07 §4.1 L322 翻档注钉死句） */
 export const DANGER_CONFIRM_TITLE = '启用无沙箱模式？';
-/** 后果陈述段（不着色——事实陈述；danger 行警示语「任何命令直跑宿主」同义展开） */
-export const DANGER_CONFIRM_CONSEQUENCE = '无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络，不经审批。';
-/** 警示段（红字恒 bold——status 单源工厂 Failure 档） */
+/**
+ * 后果陈述段（不着色——事实陈述；danger 行警示语「任何命令直跑宿主」同义展开）。
+ *
+ * 2026-12-05 YOLO 线 Stage 0 定句（07 §4.1 L322 本日批注 ①）：删修前末句
+ * 「，不经审批」——缺省 `ask` 下确认后首个 bash 即弹审批，该句失实（系照译
+ * 对标 full-access 警示句「without your approval」，对标成立因其同时置「从不
+ * 询问」档；berry 的 `never` = 直接拒，无该档）。措辞律：陈述段禁写「不经
+ * 审批」及任何「不再询问一切」义（违 07 §4.4 律四与红线①）。模式对（Stage 2）
+ * 未落前只做一句止血——四行定句（无沙箱的事实 / 策略变化 / 仍会询问 / 仍直接
+ * 拒绝）随模式对落码批；子串「直跑宿主」是既有两处测试锚，保留。
+ */
+export const DANGER_CONFIRM_CONSEQUENCE = '无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。';
+/**
+ * 警示段（红字恒 bold——status 单源工厂 Failure 档）。字面不动（07 §4.4 红线④
+ * ——Stage 0 / Stage 2 两阶段均不随改）。
+ */
 export const DANGER_CONFIRM_WARNING = '启用无沙箱会显著增加数据丢失、泄露与意外行为的风险，请谨慎操作。';
 /** 否定项（排前 + 缺省光标落点） */
 export const DANGER_CONFIRM_CANCEL = '取消';

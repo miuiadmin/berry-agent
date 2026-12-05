@@ -615,14 +615,16 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       }
       return next(input); // 放行交棒（仅本次调用——改写值随 input 沿链传播）
     }
-    // 拒绝族 block：cancelled 是打断非拒绝（run 已 abort 时模型看不见——
-    // loop break 在先，收的是 durable 审计面与 resume 回放语境的诚实）；
+    // 拒绝族 block：cancelled 是用户取消审批非拒绝（04 §9 R143 勘正句——回执
+    // 「审批已取消」；修前缀「——run 已打断」失实误导：headless 实测模型读成
+    // run 已终止连试；2026-12-05 YOLO 线 Stage 0 码面清偿〔04 L350 主控裁定注〕
+    // ——下游 tools-batch 按子串「审批已取消」判被阻，子串保留即不受影响）；
     // rejected/unavailable 不带升权 hint（fs 写审批无升权出路——用户已当面
     // 说否，引导绕路违背 04 §8「拒绝是最终的」）
     if (outcome === 'cancelled') {
       input.outcome = {
         action: 'block',
-        reason: `${sandboxDenialMarker(mode)} ${summary}未执行（审批已取消——run 已打断）。`,
+        reason: `${sandboxDenialMarker(mode)} ${summary}未执行（审批已取消）。`,
       };
       return input;
     }
