@@ -159,7 +159,7 @@ describe('会话级宿主通知面 notice · append + collect（conversation 件
     expect(seqBad.seq).toBeGreaterThan(seqLineage); // 坏形位在窗口内且已跳过（上表无其 seq）
   });
 
-  it('首次压缩后血缘 notice 仍在（07 篇 L283 追注回归锁形：前缀一轮 + end-seed + 血缘 notice + 续写数轮触发首次压缩）：真 createCompactionService 阈值路规划越过非 turn 体事件（end-seed 与血缘 notice 不被遮蔽——2026-12-05 第五形批注「非 turn 体事件」勘正），collect 保留该条（转录重建腿经 noticesOf 消费本读面——血缘块重画仍在；修前红：collect 归 []；遮蔽覆盖血缘位的形由下一例直接构造锁住）', async () => {
+  it('首次压缩后血缘 notice 仍在（07 篇 L283 追注回归锁形：前缀一轮 + end-seed + 血缘 notice + 续写数轮触发首次压缩）：真 createCompactionService 阈值路规划越过非 turn 体事件（end-seed 与血缘 notice 不被遮蔽——2026-12-05 第五形批注「非 turn 体事件」勘正），collect 保留该条（转录重建腿经 noticesOf 消费本读面——血缘块重画仍在；修前红：collect 归 []；遮蔽覆盖血缘位的形由上一例（同件直接构造例）锁住）', async () => {
     const { log, lineageSeq, seedLength } = forkedLogWithContinuation('s-nt-forked');
     expect(lineageSeq).toBe(seedLength); // 05 §5.2 露头契约：血缘 notice 是种子后首条新事件
     const service = createCompactionService({

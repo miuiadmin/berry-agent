@@ -17,7 +17,7 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest } from '../contracts/index.js';
+import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest, SessionEvent } from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
 import type { SessionEnvelope, UiBackend } from '../channels/index.js';
@@ -40,7 +40,7 @@ import { fauxProvider } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
 import { createSandboxService } from '../safety/index.js';
 import type { WorktreeService } from '../tools/index.js';
-import { SessionLog, deriveMessages } from '../session/index.js';
+import { SessionLog, deriveMessages, isInterTurnEvent } from '../session/index.js';
 // persist 域类型经公开面 index 取（模块边界执法——测试文件同律，不深挖 store.js）
 import {
   sessionDisplayTitleOf,
@@ -1330,6 +1330,31 @@ describe('阈值触发 usage 真值笔', () => {
   });
 });
 
+/**
+ * 写位律结构不变式（05 §2.1 边缘纪律段 2026-12-05「非 turn 体事件」勘正批注的主控补充注②）：
+ * turn 体事件只在 turn 体内写——`turn/start` 之后、`turn/end` 之前（非摘要载体的 `user/message`
+ * 是 turn 单元首位、先于 `turn/start` 落账，不在此列）。turn 体词若落在闲态（结算计量笔之后、
+ * 下一 turn 单元首位之前），规划起点推进不会越过它、正门五形皆不设——即 F5 的死锁形原样复发。
+ * 返回越位的 `seq:type` 列（空 = 守律）。真栈日志在收场后断言为空。
+ */
+function turnBodyWordsOutsideTurn(events: readonly SessionEvent[]): string[] {
+  let open = false;
+  const outside: string[] = [];
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      open = true;
+      continue;
+    }
+    if (event.type === 'turn/end') {
+      if (!open) outside.push(`${event.seq}:${event.type}`);
+      open = false;
+      continue;
+    }
+    if (event.type !== 'user/message' && !isInterTurnEvent(event) && !open) outside.push(`${event.seq}:${event.type}`);
+  }
+  return outside;
+}
+
 /* ---------------- 压缩落账静默期律（真栈——05 §2.1 触发两段式段 2026-12-05 批注） ---------------- */
 
 describe('压缩落账静默期律（真栈真驱动）', () => {
@@ -1396,6 +1421,7 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     const receipt = await stack.submitText(session.sessionId, '工具轮');
     expect(receipt).toMatchObject({ status: 'completed' }); // 修前红：回执拒绝「模型可见即已记录对拍红」
     await rt.shutdown(); // closer 序含 compaction-drain——排空后才断言
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
     const events = log.events();
     const lastTurnEnd = events.findLast((event) => event.type === 'turn/end')!;
     const starts = events.filter((event) => event.type === 'compaction/start');
@@ -1409,6 +1435,38 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
         .slice(0, 4),
     ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
     expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+  });
+
+  it('写位律不变式的灵敏度（合成序列）：turn 体词落在 turn 体外即报、体内与非 turn 体词不报', () => {
+    const ev = (seq: number, type: string): SessionEvent =>
+      ({ type, seq, time: 0, data: {} }) as unknown as SessionEvent;
+    const lawful = [
+      ev(0, 'user/message'), // turn 单元首位——先于 turn/start
+      ev(1, 'turn/start'),
+      ev(2, 'request/header'),
+      ev(3, 'assistant/message'),
+      ev(4, 'tool/call'),
+      ev(5, 'gate/decision'),
+      ev(6, 'tool/result'),
+      ev(7, 'turn/end'),
+      ev(8, 'llm/usage'), // 非 turn 体——闲态可落
+      ev(9, 'session/model'),
+      ev(10, 'user/message'),
+      ev(11, 'turn/start'),
+      ev(12, 'assistant/message'),
+      ev(13, 'turn/end'),
+    ];
+    expect(turnBodyWordsOutsideTurn(lawful)).toEqual([]);
+    // turn 体词落在闲态（结算位之后）——F5 的死锁形
+    expect(
+      turnBodyWordsOutsideTurn([
+        ...lawful.slice(0, 10),
+        ev(10, 'todo/write'),
+        ...lawful.slice(10).map((e) => ({ ...e, seq: e.seq + 1 })),
+      ]),
+    ).toEqual(['10:todo/write']);
+    // 无开 turn 的 turn/end
+    expect(turnBodyWordsOutsideTurn([ev(0, 'turn/end')])).toEqual(['0:turn/end']);
   });
 
   it('排队后继形：结算触发的压缩遇排队后继已起跑 → 暂存 → 后继结算时兑现；两 run 全 completed、零失败闭段', async () => {
@@ -1431,6 +1489,7 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     expect(await first).toMatchObject({ status: 'completed' });
     expect(await second).toMatchObject({ status: 'completed' });
     await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
     const events = log.events();
     const starts = events.filter((event) => event.type === 'compaction/start');
     expect(starts).toHaveLength(1);
@@ -1481,6 +1540,7 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     ]);
     for (let i = 1; i <= 4; i++) await ask(`续${i}轮任务`);
     await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
     const after = log.events().filter((event) => event.seq > carrierSeq);
     expect(after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'failed')).toEqual([]);
     // 自救 1 + 其后每轮结算各兑现 1 段（末轮结算兑现与直写各一）——F4 真驱动形：自救之后
@@ -1535,6 +1595,7 @@ describe('轮间闲态事件之后的压缩链（真栈真驱动）', () => {
     idle(log, rt); // 轮间闲态事件——落在第 1 轮结算的 llm/usage 与第 2 轮之间
     for (let i = 2; i <= 5; i++) await ask(`第${i}轮`);
     await rt.shutdown(); // closer 序含 compaction-drain
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
     const ends = reasonsOf(log);
     expect(ends.length).toBeGreaterThanOrEqual(3); // 断言面非空洞
     // 轮间事件落在位 7（0..4 首轮、5 compaction/skip、6 llm/usage）——起点须越过它

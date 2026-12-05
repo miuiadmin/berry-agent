@@ -342,6 +342,34 @@ describe('落账静默期律：手动路（05 §2.2 第 2 条 / 第 6 条）', (
     expect(await settle(rig, log, FIRE_USAGE)).toEqual(FOUR_EVENT_BLOCK);
   });
 
+  it('立即形遇同会话手动暂存件：不白烧第二次摘要——仍在飞返 pending、静默后兑现并以 compacted 作出口（码面冷读甲路收尾三轮 S3 余项读法乙）', async () => {
+    const settled: ManualQueuedSettledEvent[] = [];
+    const rig = makeRig({
+      busyOnSummary: true,
+      injectBusy: true,
+      settled,
+      config: { cooldownMs: 600_000, tailKeep: 2 },
+    });
+    const log = sixTurnLog('s-qp-manual-double');
+    expect(await rig.service.compactNow(log)).toBe('queued'); // 第一次：摘要期间起跑 run → 暂存
+    // 仍在飞：第二次立即形 → pending（防重入档）、零新增摘要、零顶替告警
+    expect(await rig.service.compactNow(log)).toBe('pending');
+    expect(rig.prompts).toHaveLength(1);
+    expect(rig.warns).toEqual([]);
+    expect(compactionEvents(log)).toEqual([]);
+    // 静默后：第二次立即形 → 兑现暂存件、以 compacted 作出口；仍零新增摘要；兑现回执恰一条
+    rig.setBusy(false);
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    expect(rig.prompts).toHaveLength(1);
+    expect(settled.map((event) => event.outcome)).toEqual(['compacted']);
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(FOUR_EVENT_BLOCK);
+  });
+
   it('同会话暂存顶替：后到摘要顶替旧件时落 warn（API 直调形——TUI 任务门拦住第二次 /compact）', async () => {
     const rig = makeRig({ busyOnSummary: true, injectBusy: true, config: { cooldownMs: 600_000, tailKeep: 2 } });
     const log = sixTurnLog('s-qp-replace');
