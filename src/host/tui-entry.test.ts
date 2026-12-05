@@ -3421,6 +3421,13 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     await tick();
     expect(second.io.output.slice(mark)).not.toContain('更新模型权限');
     expect(second.io.output.slice(mark)).not.toContain('\x1b[?1049h');
+    // 回执级别锁（2026-12-05 码面冷读五轮——乙路 D2；07 §4.1 L322 主控补充注〔增量轮〕②）：档位读位读失败降级
+    // 与策略读位同级 error——级标符号取 tui-backend NOTIFY_SYMBOLS 表（只读不改件）
+    const tierReadFailFrame = squash(second.io.output.slice(mark));
+    expect(tierReadFailFrame).toContain(squash(`${notifySymbolOf('error')} 沙箱模式读取失败：`));
+    for (const other of ['info', 'warn'] as const) {
+      expect(tierReadFailFrame).not.toContain(squash(`${notifySymbolOf(other)} 沙箱模式读取失败：`));
+    }
     second.io.send('\x04');
     expect(await second.entry).toBe(0);
   });
