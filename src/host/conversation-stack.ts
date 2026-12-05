@@ -787,6 +787,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // 起会镜像最新构造——create 携覆盖则记、open/resume/fork 不携则摘（与
   // 驱动装配「sessionModel ?? 栈基线」同语义的只读投影面）
   const sessionModelOverrides = new Map<string, string>();
+  // 静默溢出观测位「每会话一次」标册（批 C——04 §2「run 终态恰三值」主控补充注 ③）：
+  // 占位窗未填的自定义渠道在降级态下可逐 run 命中，逐 run 一条即刷屏；会话 retire 清账
+  const silentOverflowWarned = new Set<string>();
   // R175（07 篇 L220）：/sessions picker 路分页大小 25（codex resume_picker.rs:101
   // PAGE_SIZE 同值；store 缺省 100 不动）
   const SESSION_PICKER_PAGE_SIZE = 25;
@@ -2123,6 +2126,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         options.runtime.persistence.drainSessionNow(sessionId);
         // ② 粘滞持有摘除（迟到写笔转 detached 铸新腿）
         meteringLogHold.delete(sessionId);
+        // 静默溢出观测「每会话一次」标册出册（同 retire 清账律）
+        silentOverflowWarned.delete(sessionId);
         // ③ persist 登记面出册（排干后无在飞写——键不复活）
         options.runtime.persistence.retireEntries(sessionId);
       } catch (err) {
@@ -2206,6 +2211,35 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       : {}),
   });
 
+  /**
+   * 静默溢出观测位本体（批 C——04 §2 主控裁定注 ①）：pi-ai 溢出判定的「静默溢出」路
+   * （`stopReason = 'stop'` 且 `usage.input + cacheRead` 大于生效窗口——网关族报文形）落在
+   * `stop → completed` 映射上，驱动只在 failed 终态判桶——该形结构性到不了判桶位、码面
+   * 从未触发过自救也无痕迹。本位只落一条 warn（**每会话一次**），为另立题的自救入口
+   * （completed 终态也判桶）攒真实命中证据。取窗与判桶携窗同一取窗位（末条 assistant 的
+   * provider/model 实录位 ?? 会话当前模型取值器 → 栈级目录点查闭包）。日志行属诊断道，
+   * 但 check-vocab 查四机器面实扫 warn 串——文案避开禁替裸词。
+   */
+  const observeSilentOverflow = (sessionId: string, log: SessionLog): void => {
+    if (silentOverflowWarned.has(sessionId)) return;
+    const record = lastAssistantRecordOf(log);
+    if (record === undefined) return;
+    const model = ledgerModelOf(
+      typeof record.provider === 'string' ? record.provider : undefined,
+      typeof record.model === 'string' ? record.model : undefined,
+      driverModelOf(sessionId, log),
+    );
+    const contextWindow = contextWindowOfModel(model);
+    if (!isSilentOverflow(record, contextWindow)) return;
+    silentOverflowWarned.add(sessionId);
+    const usage = record.usage ?? {};
+    const input = typeof usage.input === 'number' ? usage.input : 0;
+    const cacheRead = typeof usage.cacheRead === 'number' ? usage.cacheRead : 0;
+    warn(
+      `${SILENT_OVERFLOW_WARN_TAG} ${sessionId}: 末条响应计量 input ${input} + cacheRead ${cacheRead} 超出模型窗口 ${contextWindow}（${model}）——仅观测，不触发溢出腿`,
+    );
+  };
+
   // 阈值触发器：run 终态 → 该会话日志入阈值判定（fire-and-forget）。判阈双源
   // 的真 token 主判在此供笔（lastUsageFactOf——日志末条 assistant 计量）；零计量
   // 不携带 → 服务侧回落投影字符估算（estimate 兜底档）
@@ -2217,6 +2251,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     //（shutdown dispose / 单会话 retire），持有保证计量写笔仍落同一日志
     // 对象（单追加者律——seq 双计数器撞车防线）
     meteringLogHold.set(event.sessionId, driver.session);
+    // 静默溢出观测位（批 C——04 §2「run 终态恰三值」2026-12-05 主控裁定注 ①「观测先行、
+    // 随批 C 落码」）：与 lastUsageFactOf 同一日志读笔（completed 终态亦经本钩）；只观测、
+    // 不进溢出腿、终态语义零动
+    observeSilentOverflow(event.sessionId, driver.session);
     // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型
     // 的目录窗口（经栈级闭包与呈现供数位共用）——修前从不携带、分母恒取回退值
     const fact = lastUsageFactOf(driver.session);
@@ -2669,6 +2707,54 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
  * resolveSessionModelOrBaseline）。窗口取值 = 栈级目录点查闭包 contextWindowOfModel
  * （解析序：目录声明值〔含自定义渠道声明位〕> 配置槽回退值 > 静态常量）。
  */
+/** 静默溢出观测告警标签（批 C——04 §2 主控补充注 ①：循既有 LLM_* 日志族命名；诊断道标签非错误码） */
+export const SILENT_OVERFLOW_WARN_TAG = '[LLM_SILENT_OVERFLOW]';
+
+/** 末条 assistant/message 事件的实录取值面（观测位读笔——stopReason / usage / provider / model 原样） */
+export interface LastAssistantRecord {
+  readonly stopReason?: unknown;
+  readonly usage?: Record<string, unknown>;
+  readonly provider?: unknown;
+  readonly model?: unknown;
+}
+
+/**
+ * 日志**末条** assistant/message 事件的实录（批 C 静默溢出观测位的读笔）：与
+ * lastUsageFactOf 不同——不做零报形回溯、不做可信计量判据，只是「末条本体」。
+ * 无 assistant 事件 → undefined。
+ */
+export function lastAssistantRecordOf(log: SessionLog): LastAssistantRecord | undefined {
+  const events = log.events();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type !== 'assistant/message') continue;
+    const data = event.data as { stopReason?: unknown; usage?: unknown; provider?: unknown; model?: unknown } | null;
+    if (typeof data !== 'object' || data === null) return {};
+    return {
+      stopReason: data.stopReason,
+      ...(typeof data.usage === 'object' && data.usage !== null
+        ? { usage: data.usage as Record<string, unknown> }
+        : {}),
+      provider: data.provider,
+      model: data.model,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * 静默溢出判据（批 C——上游 isContextOverflow Case 2 同式）：`stopReason = 'stop'` 且
+ * `usage.input + usage.cacheRead` 大于窗（严格大于——上游两桶口径）。坏形一律不判：
+ * usage 缺席 / 桶非数或非有限 / 窗非正有限数。
+ */
+export function isSilentOverflow(record: LastAssistantRecord, contextWindow: number): boolean {
+  if (record.stopReason !== 'stop') return false;
+  if (!(typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0)) return false;
+  const bucket = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  const usage = record.usage ?? {};
+  return bucket(usage.input) + bucket(usage.cacheRead) > contextWindow;
+}
+
 export function classifyErrorWithWindowOf(
   message: AssistantMessage,
   fallbackModel: string,
