@@ -91,8 +91,8 @@ describe('scanRedirectionTargets 算子族', () => {
   it('【补锁——变异 P08】后台 `&` 作 cd 漂移回看的段界：cd .git & > config 截获（保守误拒——登记）', () => {
     // bash 语义：`cd .git &` 的 cd 在后台子壳执行、不改变当前 shell 的目录，`> config` 实落当前目录——
     // 腿一把 `&` 当段界回看后判落 .git：属保守误拒（多拒方向，与 `) ` 段界罕见误伤同族登记）。
-    // 钉现行为：变异「后台 & 不作段界」会使该形漏判（变异方向 = 少拒，不可接受——`cd .git &> config`
-    // 一类真写向量共用同一回看位）。
+    // 钉现行为：变异「后台 & 不作段界」会使该形漏判（变异方向 = 少拒，不可接受——本例所钉形
+    // `cd .git & > config` 即共用该回看位的代表；`&>` 连写是重定向算子、不切段、不经回看）。
     expect(findGitRedirectViolations('cd .git & > config', CWD)).toEqual(['config']);
   });
 

@@ -200,6 +200,15 @@ describe('腿三拒因文案判序：命令同时含具体截获与超帽段时�
       message: nestedTooDeepDeniedMessage(),
       depthCapped: true,
     });
+    // 补锁（码面冷读收尾确认轮甲路说明级 1）：push 单元不在载荷首单元——良性单元在前、
+    // push 单元在后，另有超帽段；两形（超帽段在 push 后 / 在 push 前）都须报腿三报文。
+    // 变异「hasConcretePushHit 每段只看首单元」在此可观测（修锁前存活——误报超帽句）。
+    expect(adjudicateToolLegDenial(`trap 'echo hi; git push; ${nine('echo hi')}' EXIT`, cwd)?.message).toBe(
+      gitPushDeniedMessage(),
+    );
+    expect(adjudicateToolLegDenial(`trap 'echo hi; ${nine('echo hi')}; git push' EXIT`, cwd)?.message).toBe(
+      gitPushDeniedMessage(),
+    );
   });
 
   it('hasConcretePushHit：任一非超帽命令单元为 push 截获形即真；仅超帽 / 无 push 为假', () => {
