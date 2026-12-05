@@ -80,13 +80,30 @@ export interface PositionedWord {
   readonly end: number;
 }
 
+/** 词首引号态（载荷是否为引号包裹的字面串——嵌套 shell / trap 载荷的判据） */
+export type LexemeQuote = 'none' | 'single' | 'double';
+
 /**
- * 段内词位发射（readWord 循环附位置；算子字符段跳过——`2>&1` 形读出 2/1
- * 不影响词干判）。与 tokenizeWords 同步态单源——词序/词面一一对应（腿三
- * 以本发射的词尾位置做阈值，两走法共用词面不变式由委托关系结构保证）。
+ * 带位置的词位（前缀规范化件的发射单元）：word = 引号剥除后的词面；
+ * start / end = 词在所属文本内的字符区间 [start, end)（位置基准 = 发射时的
+ * 文本——嵌套载荷的词位相对载荷文本）；quote = 词首字符的引号态（`'…'` / `"…"`
+ * 起头的词 = 引号包裹载荷候选；`x'…'` 拼接形词首非引号 → 'none'）。
  */
-export function tokenizeWordsAt(segment: string): readonly PositionedWord[] {
-  const words: PositionedWord[] = [];
+export interface Lexeme {
+  readonly word: string;
+  readonly start: number;
+  readonly end: number;
+  readonly quote: LexemeQuote;
+}
+
+/**
+ * 段内词位发射（readWord 循环附位置与词首引号态；算子字符段跳过——`2>&1`
+ * 形读出 2/1 不影响词干判）。与 tokenizeWords 同步态单源——词序 / 词面 /
+ * 词尾位置一一对应（tokenizeWordsAt 自本发射投影，两走法共用词面不变式由
+ * 委托关系结构保证）。
+ */
+export function tokenizeLexemesAt(segment: string): readonly Lexeme[] {
+  const lexemes: Lexeme[] = [];
   let i = 0;
   while (i < segment.length) {
     const ch = segment[i]!;
@@ -99,10 +116,24 @@ export function tokenizeWordsAt(segment: string): readonly PositionedWord[] {
       i++;
       continue;
     }
-    words.push({ word, end: next });
+    lexemes.push({
+      word,
+      start: i,
+      end: next,
+      quote: ch === "'" ? 'single' : ch === '"' ? 'double' : 'none',
+    });
     i = next;
   }
-  return words;
+  return lexemes;
+}
+
+/**
+ * 段内词位发射（readWord 循环附位置；算子字符段跳过——`2>&1` 形读出 2/1
+ * 不影响词干判）。与 tokenizeWords 同步态单源——词序/词面一一对应（腿三
+ * 以本发射的词尾位置做阈值，两走法共用词面不变式由委托关系结构保证）。
+ */
+export function tokenizeWordsAt(segment: string): readonly PositionedWord[] {
+  return tokenizeLexemesAt(segment).map(({ word, end }) => ({ word, end }));
 }
 
 /** 段内 token 化（tokenizeWordsAt 词面投影——单源委托，防两走法漂移） */
@@ -463,10 +494,19 @@ function scanNestedBacktick(command: string, from: number, targets: RedirectTarg
 /* 段切分                                                               */
 /* ------------------------------------------------------------------ */
 
-/** 段切分产物（text = 段文本；expansion = 段内单引号外 $/反引号在场——腿三按段消费） */
+/**
+ * 段界算子（先行段界——标明本段由哪个算子开出；首段 = undefined）。
+ * D7「相邻两段」判按本值取 `|` / `||` / `&&` / `;` / 换行五界（04 §9 L350
+ * 主控补充注 (e)）；`)` / `&` / `;;` 等不在其列。
+ */
+export type SegmentOperator = ';' | ';;' | '&&' | '||' | '|' | '&' | ')' | '\n';
+
+/** 段切分产物（text = 段文本；expansion = 段内单引号外 $/反引号在场——腿三按段消费；
+ * operator = 开出本段的段界算子，首段 undefined） */
 export interface ScannedSegment {
   readonly text: string;
   readonly expansion: boolean;
+  readonly operator: SegmentOperator | undefined;
 }
 
 /**
@@ -477,6 +517,15 @@ export interface ScannedSegment {
  * 消费、按段旗归腿三消费：腿三的残渣判不得跨段殃及无关 git 段）；subshell =
  * 未引号 `(`/`)` 在场。重定向算子不切段（`git log > out.txt` 豁免面；
  * fd 复制形 `>&N` 的 & 一并消费——防 `2>&1` 误切段界）。
+ *
+ * **未加引号 `)` 入段界**（2026-12-05 YOLO 线 Stage 2 词法层批——04 §9 L350 S2
+ * 收尾补充注 ①「(o) case 规则定读」）：与 `;` / `&&` / `||` / `|` / 换行同列——
+ * case 各分支体自此自成一段（`case "$1" in a) echo x;; b) rm -rf y;; esac` 的
+ * 第二分支体被独立判到）、函数定义头 `name()` 的括号对在此被切开（其后的体
+ * 自成一段——`f() { rm -rf x; }` 的 `{ rm -rf x` 段经 `{` 前缀词剥除即得命令词）、
+ * `GIT_DIR=$(x) git push` 形的替换域在 `)` 处收口（后段 `git push` 直判）。加引号
+ * 的 `)` 不是段界（引号感知分词既有律）。已登记罕见误伤（多拒方向）：未加引号
+ * `$(…)` 之后恰以危险词起头的实参（`echo $(date) git push`）——加引号即解。
  */
 export function segmentScan(command: string): {
   segments: readonly ScannedSegment[];
@@ -484,7 +533,7 @@ export function segmentScan(command: string): {
   subshell: boolean;
 } {
   const segments: ScannedSegment[] = [];
-  const boundaries: Array<[number, number, boolean]> = []; // 段切片 [start, end) + 段内展开旗
+  const boundaries: Array<[number, number, boolean, SegmentOperator | undefined]> = []; // 段切片 [start, end) + 段内展开旗 + 先行段界算子
   let expansion = false; // 单引号外 $/反引号在场（全局——腿二消费）
   let subshell = false; // 未引号括号在场
   let segExpansion = false; // 当前段内单引号外 $/反引号在场（腿三按段消费）
@@ -496,6 +545,14 @@ export function segmentScan(command: string): {
   let segStart = 0;
   let i = 0;
   const n = command.length;
+  let opener: SegmentOperator | undefined; // 开出当前段的算子（首段 undefined）
+  /** 段界闭合（at = 算子起点；nextStart = 算子之后下一段起点）：刚完段携开出它的算子入账 */
+  const closeSegment = (at: number, nextStart: number, operator: SegmentOperator): void => {
+    boundaries.push([segStart, at, segExpansion, opener]);
+    segExpansion = false; // 新段展开旗重置
+    opener = operator; // 下一段由本次算子开出
+    segStart = nextStart;
+  };
 
   while (i < n) {
     const ch = command[i]!;
@@ -529,6 +586,12 @@ export function segmentScan(command: string): {
     }
     if (ch === '(' || ch === ')') {
       subshell = true;
+      if (ch === ')') {
+        // 未加引号 `)` 入段界（函数注记——case 分支体 / 函数定义头括号对 / 替换域收口）
+        closeSegment(i, i + 1, ')');
+        i++;
+        continue;
+      }
       i++;
       continue;
     }
@@ -550,18 +613,325 @@ export function segmentScan(command: string): {
       continue;
     }
     if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
-      const w = (ch === '&' || ch === '|') && command[i + 1] === ch ? 2 : 1;
-      boundaries.push([segStart, i, segExpansion]);
-      segExpansion = false; // 新段展开旗重置
+      const doubled = (ch === '&' || ch === '|') && command[i + 1] === ch; // && 或 ||
+      const semiPair = ch === ';' && (command[i + 1] === ';' || command[i + 1] === '&'); // ;; 或 ;&
+      const w = doubled || semiPair ? 2 : 1;
+      // 先行段界算子（开出下一段的算子名）：`;;` / `;&` 是 case 分支终结符——
+      // 与 `;` 分名记，D7「相邻两段」五界不含它（各分支体互斥、非顺序串接）
+      const operator: SegmentOperator = doubled
+        ? ch === '&'
+          ? '&&'
+          : '||'
+        : semiPair
+          ? ';;'
+          : ch === '\n'
+            ? '\n'
+            : ch === ';'
+              ? ';'
+              : ch === '&'
+                ? '&'
+                : '|';
+      closeSegment(i, i + w, operator);
       i += w;
-      segStart = i;
       continue;
     }
     i++;
   }
-  boundaries.push([segStart, n, segExpansion]);
-  for (const [start, end, segExp] of boundaries) {
-    segments.push({ text: command.slice(start, end), expansion: segExp });
+  boundaries.push([segStart, n, segExpansion, opener]);
+  for (const [start, end, segExp, operator] of boundaries) {
+    segments.push({ text: command.slice(start, end), expansion: segExp, operator });
   }
   return { segments, expansion, subshell };
+}
+
+/* ------------------------------------------------------------------ */
+/* 前缀规范化件                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 前缀剥除深度帽（超帽 = 命中——fail-closed；Codex
+ * MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH 同向同值。04 §9 L350 本日批注 ②「深度帽 8、
+ * 超帽 = 命中」）。每剥一层（控制流前缀词 / 包装词 / 嵌套 shell 载荷 / trap 载荷 /
+ * 函数定义头）计一深；env 赋值词剥除不计深（(d)「每层递归都剥」是循环内的事）。
+ */
+export const MAX_PREFIX_DEPTH = 8;
+
+/**
+ * 控制流前缀词表（04 §9 L350 主控补充注 (a) + S2 收尾补充注 ①）：`if` / `elif` /
+ * `then` / `else` / `while` / `until` / `do` / `{` / `!`，另 `trap`（载荷剥层见
+ * walkTrap）。**不含 `case`**——未加引号 `)` 入段界后被测词会成段首（`case sudo in
+ * x) …` 的 `sudo`），留在表内反致误判；各分支体已自成一段，无需剥 `case`。
+ * `for` / `select` 同不在表（其体由 `do` 段承载）。两剖面共用本表（(q) 同施腿一 / 腿三）。
+ */
+const CONTROL_FLOW_PREFIX_WORDS: ReadonlySet<string> = new Set([
+  'if',
+  'elif',
+  'then',
+  'else',
+  'while',
+  'until',
+  'do',
+  '{',
+  '!',
+]);
+
+/**
+ * 包装词表（04 §9 L350 本日批注 ②「包装词递归」）：`env` / `nohup` / `command` /
+ * `exec` / `time` / `nice` / `xargs`——**只在危险命令识别剖面剥**（wrappers: true）；
+ * 腿一 / 腿三剖面不剥（04 §8 腿三定形注「shell 包装形是诚实护栏边界不覆盖」
+ * 维持——既有锁 `sh -c 'git push'` 不截获）。
+ */
+const WRAPPER_WORDS: ReadonlySet<string> = new Set(['env', 'nohup', 'command', 'exec', 'time', 'nice', 'xargs']);
+
+/**
+ * 包装词取值旗表（04 §9 L350 主控补充注 (d)）：逐词值表——表内旗标连同其值跳过，
+ * 表外旗标只跳旗标本身；`--旗标=值` 自包含。值附着形（`nice -n10` / `xargs -I{}`）
+ * 整词即旗标、自然只跳一词。表外取值旗（`env --unset X`）遮住命令词属已登记
+ * 的 v1 诚实边界（同 (n)）。
+ */
+const WRAPPER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  env: new Set(['-u', '-C', '-S']),
+  nice: new Set(['-n', '--adjustment']),
+  xargs: new Set(['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s']),
+  exec: new Set(['-a']),
+};
+
+/**
+ * 嵌套 shell 词表（六词——(c) 与 `commandStem` 剥壳同五词 `sh` / `bash` / `zsh` /
+ * `dash` / `ksh`，(q) 补 `fish` 与 D7 解释器词表一致）。`-c` 及含 `c` 的短簇
+ * （`-lc` / `-xc`）后的引号包裹载荷剥一层递归。
+ */
+const NESTED_SHELL_WORDS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+
+/** shell 名（函数定义头的名字位——bash 标识符，容常见扩展字符 `.` / `+` / `-`） */
+const NAME_PATTERN = '[A-Za-z_][\\w.+-]*';
+
+/** 函数定义头形二 / 三（`<名> () {` / `<名> () (`）：名字后紧跟括号对——头止于 `)` 之后 */
+const FUNCTION_HEADER_PAIR_RE = new RegExp(`^(?:function\\s+)?(${NAME_PATTERN})\\s*\\(\\s*\\)`);
+
+/**
+ * 函数定义头的「括号对被 `)` 段界切开」形：段文本 = 名字 + 未闭合 `(`（段切分把
+ * `()` 的闭括号当段界吃掉——`f() { …` 的首段恰是 `f(`）。整段即定义头，无命令可判；
+ * 名字位是成员词时（`sudo() { …`）借此不作命令判。
+ */
+const FUNCTION_HEADER_OPEN_RE = new RegExp(`^(?:function\\s+)?(${NAME_PATTERN})\\s*\\(\\s*$`);
+
+/** 函数定义头形四 / 五（`function <名> {` / `function <名> ( … )`——括号可省） */
+const FUNCTION_KEYWORD_RE = new RegExp(`^function\\s+(${NAME_PATTERN})`);
+
+/**
+ * 函数定义头匹配（文本层——分词会吞掉括号，词法层看不到 `()`）。五形（04 §9 L350
+ * 主控补充注 (o) 与 S2 收尾补充注 ②）：
+ *  ① `function <名> () {`  ② `<名> () {`  ③ `<名> () (`  ④ `function <名> {`  ⑤ `function <名> ( … )`
+ * @returns 定义头在 body 内的结束位置（其后为体）；非定义头 = undefined
+ */
+function matchFunctionHeader(body: string): number | undefined {
+  const pair = FUNCTION_HEADER_PAIR_RE.exec(body);
+  if (pair !== null) return pair[0].length; // 形①②③：括号对完整（段未经 `)` 切开的面——腿一 cd 漂移面）
+  if (FUNCTION_HEADER_OPEN_RE.test(body)) return body.length; // 括号对被 `)` 段界切开：整段即头
+  const keyword = FUNCTION_KEYWORD_RE.exec(body);
+  if (keyword !== null) {
+    // 形④⑤：`function <名>` 之后须是复合命令起点（`{` / `(`）或段尾——否则不是定义头
+    const tail = body.slice(keyword[0].length).replace(/^[ \t]+/, '');
+    if (tail === '' || tail[0] === '{' || tail[0] === '(') return keyword[0].length;
+  }
+  return undefined;
+}
+
+/** 前缀规范化剖面选项 */
+export interface NormalizeOptions {
+  /**
+   * 是否剥包装词与嵌套 shell（危险命令识别剖面 = true）；false = 只剥控制流前缀词 /
+   * trap / 函数定义头 / env 赋值词（腿一 / 腿三剖面——04 §9 L350 主控补充注 (q)
+   * 「(a) 的前缀词剥除与 (o) 同样作用于腿一 / 腿三」；包装词与 shell 包装形不在 (q) 射程）。
+   */
+  readonly wrappers: boolean;
+}
+
+/** 命令单元（前缀剥除后的一个可判命令位） */
+export interface CommandUnit {
+  /** 单元词位的位置基准文本（嵌套载荷的单元以载荷文本为基准） */
+  readonly text: string;
+  /** 前缀剥除后的词位（首词 = 命令词） */
+  readonly lexemes: readonly Lexeme[];
+  /** 开出本单元所在段的段界算子（首段 undefined；嵌套载荷内的单元以载荷内段界计） */
+  readonly leadingOperator: SegmentOperator | undefined;
+}
+
+/** 前缀规范化产物 */
+export interface NormalizedCommand {
+  /** 命令单元（源序；每段至多一个单元，嵌套载荷的单元紧随其所属段之后） */
+  readonly units: readonly CommandUnit[];
+  /** 前缀剥除深度超帽（fail-closed——调用方按命中处理） */
+  readonly depthCapped: boolean;
+}
+
+/** 规范化过程中的可变累计态（units 累加器 + 超帽旗） */
+interface NormalizeState {
+  readonly options: NormalizeOptions;
+  readonly units: CommandUnit[];
+  capped: boolean;
+}
+
+/**
+ * 包装词旗区跳过：返回旗区之后的余文本（首个非旗词起；全旗区 = 空串）。值表见
+ * WRAPPER_VALUE_FLAGS——表内旗连同值跳两词、含 `=` 自包含跳一词、表外跳一词。
+ */
+function textAfterWrapperFlags(wrapper: string, lex: readonly Lexeme[], from: number, body: string): string {
+  const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
+  let k = from;
+  while (k < lex.length) {
+    const w = lex[k]!.word;
+    if (!w.startsWith('-')) break; // 首个非旗词 = 被包装的命令词
+    k += valueFlags !== undefined && !w.includes('=') && valueFlags.has(w) ? 2 : 1;
+  }
+  return k < lex.length ? body.slice(lex[k]!.start) : '';
+}
+
+/**
+ * 嵌套 shell 载荷提取（(c)：`-c` 及含 `c` 的短簇）。载荷 = 含 `c` 的旗标词的
+ * **紧随词**（bash 的 `-c` 取下一实参为命令串）；簇后同词附着形（`-c'…'`）取词内
+ * 簇后余部。簇末位 `o` 是取值旗（`-o pipefail` / `-euo pipefail`——bash / sh / zsh /
+ * ksh 同律：选项名是其次词），连同其值跳过，否则最常见写法 `bash -euo pipefail -c
+ * '…'` 的 `-c` 会被选项名 `pipefail` 挡在旗区之外（落码批自定——落码必须知道的
+ * shell 事实，不越规范定义的包装形半步）。载荷须为引号包裹的字面串（词首引号态）
+ * ——未引号（`bash -c rm -rf x`）与无 `c` 旗（`bash script.sh`）都非嵌套 shell 包装
+ * 形，返回 undefined（按原词判）。
+ */
+function nestedShellPayload(body: string, lex: readonly Lexeme[], from: number): string | undefined {
+  for (let k = from + 1; k < lex.length; k++) {
+    const w = lex[k]!;
+    const raw = body.slice(w.start, w.end);
+    if (!raw.startsWith('-')) break; // 首个非旗词先于任何 c 旗——非 -c 包装形
+    if (raw === '--') break; // 选项终结符：其后的 `-c` 不是选项
+    if (raw.startsWith('--')) continue; // 长旗（含 `=` 自包含）
+    const cluster = /^-([A-Za-z]+)/.exec(raw)?.[1] ?? '';
+    if (!cluster.includes('c')) {
+      if (cluster.endsWith('o')) k++; // -o 取值：次词是选项名
+      continue;
+    }
+    const attached = raw.slice(1 + cluster.length);
+    if (attached.startsWith("'") || attached.startsWith('"')) return w.word.slice(1 + cluster.length); // 附着形
+    const next = lex[k + 1];
+    return next !== undefined && next.quote !== 'none' ? next.word : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * trap 载荷剥层（04 §9 L350 主控补充注 (a)「`trap` 入包装词表——首参为单引号 /
+ * 双引号包裹的字面载荷时剥层递归判」）：跳过旗标词（`--` / `-l` / `-p`）后取首
+ * 参——引号包裹的字面载荷自成命令文本递归规范化（载荷可含段界：`trap 'a; b' EXIT`）；
+ * 未引号的首参是单词载荷（`trap reboot EXIT`——动作即命令词 `reboot`），余词按命令
+ * 单元续判；无首参（`trap -l`）无事。
+ */
+function walkTrap(
+  body: string,
+  lex: readonly Lexeme[],
+  from: number,
+  operator: SegmentOperator | undefined,
+  depth: number,
+  state: NormalizeState,
+): void {
+  let k = from + 1;
+  while (k < lex.length && lex[k]!.word.startsWith('-')) k++;
+  const action = lex[k];
+  if (action === undefined) return;
+  if (action.quote !== 'none') {
+    normalizeInto(action.word, depth + 1, state);
+    return;
+  }
+  walk(body.slice(action.start), operator, depth + 1, state);
+}
+
+/**
+ * 段内前缀剥除（对一段的文本递归剥前缀词，直至命令词；产出至多一个单元——嵌套
+ * shell 载荷经 normalizeInto 另出单元）。剥除序：函数定义头（文本层）→ env 赋值词
+ * （每层都剥）→ 控制流前缀词 / trap →（wrappers 剖面）包装词 / 嵌套 shell。每剥一层
+ * 计一深，超 MAX_PREFIX_DEPTH 置超帽旗（fail-closed）。
+ */
+function walk(text: string, operator: SegmentOperator | undefined, depth: number, state: NormalizeState): void {
+  if (depth > MAX_PREFIX_DEPTH) {
+    state.capped = true; // 超帽即命中——调用方按命中处理
+    return;
+  }
+  const body = text.replace(/^[ \t]+/, '');
+  if (body === '') return;
+  const headerEnd = matchFunctionHeader(body);
+  if (headerEnd !== undefined) {
+    walk(body.slice(headerEnd), operator, depth + 1, state); // 定义头之后 = 函数体
+    return;
+  }
+  const lex = tokenizeLexemesAt(body);
+  let i = 0;
+  while (i < lex.length && isEnvAssignmentWord(lex[i]!.word)) i++; // env 赋值词每层都剥（不计深）
+  const head = lex[i];
+  if (head === undefined) return; // 空段 / 纯赋值段
+  if (CONTROL_FLOW_PREFIX_WORDS.has(head.word)) {
+    walk(body.slice(head.end), operator, depth + 1, state);
+    return;
+  }
+  if (head.word === 'trap') {
+    walkTrap(body, lex, i, operator, depth, state);
+    return;
+  }
+  if (state.options.wrappers) {
+    const base = basenameOf(head.word); // 包装词 / 嵌套 shell 词按 basename 判（`/usr/bin/time` / `/bin/bash` 同形）
+    if (WRAPPER_WORDS.has(base)) {
+      walk(textAfterWrapperFlags(base, lex, i + 1, body), operator, depth + 1, state);
+      return;
+    }
+    if (NESTED_SHELL_WORDS.has(base)) {
+      const payload = nestedShellPayload(body, lex, i);
+      if (payload !== undefined) {
+        normalizeInto(payload, depth + 1, state); // 载荷自成命令文本——每遇一次剥一层
+        return;
+      }
+    }
+  }
+  state.units.push({ text: body, lexemes: lex.slice(i), leadingOperator: operator });
+}
+
+/** 命令词 basename（`/` 与 `\` 分隔取末段——与腿三 / 腿二的词干判同律） */
+export function basenameOf(word: string): string {
+  return word.split(/[\\/]/).pop() ?? word;
+}
+
+/** 命令文本 → 段 → 逐段前缀剥除（嵌套载荷递归入口；深度 depth = 当前已剥层数） */
+function normalizeInto(command: string, depth: number, state: NormalizeState): void {
+  if (depth > MAX_PREFIX_DEPTH) {
+    state.capped = true;
+    return;
+  }
+  for (const segment of segmentScan(command).segments) {
+    walk(segment.text, segment.operator, depth, state);
+  }
+}
+
+/**
+ * 单段文本的前缀规范化（不经段切分——腿一的 cd 漂移回看面用：重定向扫描器有
+ * 自己的段界循环，`)` 不是其段界，函数定义头的括号对在段文本内完整）。
+ */
+export function normalizeSegmentText(text: string, options: NormalizeOptions): NormalizedCommand {
+  const state: NormalizeState = { options, units: [], capped: false };
+  walk(text, undefined, 0, state);
+  return { units: state.units, depthCapped: state.capped };
+}
+
+/**
+ * 命令串的前缀规范化件（04 §9 L350 本日批注 ② 包装词递归 + 主控补充注 (a)(c)(d)(o)(q)
+ * 与 S2 收尾补充注）：引号感知段切分后逐段剥前缀——控制流前缀词（`if` / `elif` /
+ * `then` / `else` / `while` / `until` / `do` / `{` / `!`）、`trap` 引号载荷、函数定义头
+ * 五形、env 赋值词；危险命令识别剖面（wrappers: true）另剥包装词（取值旗表）与
+ * 嵌套 shell 引号载荷（每遇一次剥一层）。产物 = 命令单元序列（供十员逐词判 /
+ * 腿一腿三词干判）+ 深度超帽旗（超帽即命中）。
+ *
+ * v1 诚实边界（不产出可判单元——调用方自然不命中）：命令词来自展开（`$cmd`）——
+ * 展开词就是首词、与成员词不等；heredoc 体不识别（体内各行照常成段）；命令替换体
+ * 不入（未加引号 `(` 不是段界，`$(…` 与前文同段）。
+ */
+export function normalizeCommand(command: string, options: NormalizeOptions): NormalizedCommand {
+  const state: NormalizeState = { options, units: [], capped: false };
+  normalizeInto(command, 0, state);
+  return { units: state.units, depthCapped: state.capped };
 }
