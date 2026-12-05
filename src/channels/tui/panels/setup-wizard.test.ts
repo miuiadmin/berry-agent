@@ -1697,6 +1697,36 @@ describe('R195 form 相（七法扩八法——同屏多字段 / Tab·↑↓ 切
     expect([0, 1, 2, 3, 4].map((r) => readRow(optGrid, r, 72)).join('\n')).not.toContain('* 必填');
   });
 
+  it('批 C·① 字段级 hint 行（WizardFormField.hint）：携 hint 的字段在其行下出一行 dim 输入提示（缩进两列、居保存行与红字之上）；measure 同计；无 hint 字段零行扰动（修前红：hint 不渲染）', () => {
+    const { panel } = makePanel();
+    void panel.form({
+      ...FORM_REQ,
+      fields: [
+        ...FORM_REQ.fields,
+        { id: 'contextWindow', label: '上下文窗口', placeholder: '可选', hint: '不确定请留空' },
+      ],
+    });
+    const grid = paint(panel);
+    expect(readRow(grid, 6, 72)).toBe('  上下文窗口  可选');
+    expect(readRow(grid, 7, 72)).toBe('  不确定请留空'); // hint 行：缩进两列
+    expect(grid.getCell(7, 2)?.style?.dim).toBe(true);
+    expect(readRow(grid, 8, 72)).toBe('  保存'); // 保存行随 hint 行下移一行
+    expect(panel.measure(72)).toBe(1 + (6 + 1 + 1 + 1) + 1); // 头 + 字段 6 + hint 1 + 保存 1 + 图例 1 + 键面
+    // 红字行在 hint 行之下（字段级 error 与 hint 并呈时的行序）
+    void panel.form({
+      ...FORM_REQ,
+      fields: [...FORM_REQ.fields, { id: 'contextWindow', label: '上下文窗口', hint: '不确定请留空' }],
+      errors: { contextWindow: '上下文窗口须为正整数' },
+    });
+    const withError = paint(panel);
+    expect(readRow(withError, 7, 72)).toBe('  不确定请留空');
+    expect(readRow(withError, 8, 72)).toBe('  上下文窗口须为正整数');
+    // 无 hint 字段：零行扰动（原行集不变）
+    const plain = makePanel();
+    void plain.panel.form(FORM_REQ);
+    expect(readRow(paint(plain.panel), 6, 72)).toBe('  保存');
+  });
+
   it('须修-3 kitty text 轨数字直达武装激活键守卫：t("2") 结算后 1s 内同数字 t("2") 保持 pending，release 或超窗后才结算（M9 突变必红）', async () => {
     let clock = 1000;
     const panel = new SetupWizardPanel({

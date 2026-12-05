@@ -49,6 +49,9 @@
  *   路维持 outro；confirm 全值回执步保留并登记有意分歧。
  */
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js'; // host → llm 既有边（工厂定义件类型真源）
+// 批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注 / 07 §4.1 ob-3 向导批注）：表单校验
+// 与读侧同一判据单源（值域在 llm 域，host 不双写）
+import { customContextWindowProblem, MIN_DECLARED_CONTEXT_WINDOW } from '../llm/index.js';
 import type {
   WizardBack,
   WizardFormField,
@@ -564,6 +567,35 @@ const FIELD_PROTOCOL = 'protocol';
 const FIELD_BASE_URL = 'baseUrl';
 const FIELD_API_KEY = 'apiKey';
 const FIELD_NAME = 'name';
+/** 上下文窗口（批 C·①——选填；token 数；留空 = 不写键〔回落占位 128K〕） */
+const FIELD_CONTEXT_WINDOW = 'contextWindow';
+
+/** 千分位格式化（校验红字用——不依赖运行时 ICU 数据） */
+function thousandsOf(value: number): string {
+  return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * 上下文窗口字段级输入提示（07 §4.1 L336 主控补充注 ③ 定句）：提示两侧风险——
+ * 过小截输出（声明值同时喂输出余量计算）、过大压缩偏晚；不确定留空走占位。
+ * 用户面说「自动压缩」，机制词不入面（07 §4.4）。
+ */
+const CONTEXT_WINDOW_FIELD_HINT =
+  '填模型的真实上下文窗口（token）；不确定请留空。填得过小会截断模型输出，过大会让自动压缩偏晚。';
+
+/** 上下文窗口校验红字（07 §4.1 L336 定句 + 主控补充注 ③「不小于 8,192」；下界单源 = llm 域常量） */
+const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的正整数（token 数），留空则按 128K 估算`;
+
+/**
+ * 表单上下文窗口值解析（undefined = 留空——不写键；好值 = 声明值；坏值由
+ * validateChannelFields 以红字呈现——本函数对坏值同样回 undefined，构造面不落坏键）。
+ */
+function parseContextWindowValue(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (trimmed === '') return undefined;
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  return Number.isSafeInteger(parsed) && customContextWindowProblem(parsed) === undefined ? parsed : undefined;
+}
 
 /** 协议闭集选项（表单闭集字段——枚举真源在 llm 域工厂，此处人面标签） */
 const PROTOCOL_OPTIONS: readonly WizardSelectItem[] = [
@@ -572,8 +604,10 @@ const PROTOCOL_OPTIONS: readonly WizardSelectItem[] = [
 ];
 
 /**
- * 表单字段集（R195——五字段三必填：渠道 id*／协议*／Base URL*／API key／名称）：
- * 编辑重入 id 固定不可改（省略 id 字段，题面点名）；闭集协议字段呈选项切换。
+ * 表单字段集（R195 五字段三必填 → 批 C·① 六字段：渠道 id*／协议*／Base URL*／
+ * API key／名称／上下文窗口〔选填〕）：编辑重入 id 固定不可改（省略 id 字段，
+ * 题面点名）；闭集协议字段呈选项切换。上下文窗口只露渠道级一项（按模型覆盖表
+ * 供手编 settings.json——04 §9 ⑥ 主控裁定注），hint 位两侧风险提示。
  */
 function formFieldsOf(existing: { readonly id: string } | undefined): readonly WizardFormField[] {
   return [
@@ -582,6 +616,12 @@ function formFieldsOf(existing: { readonly id: string } | undefined): readonly W
     { id: FIELD_BASE_URL, label: 'Base URL', required: true, placeholder: 'https://gw.example.com/v1' },
     { id: FIELD_API_KEY, label: 'API key', placeholder: 'sk-…（可留空——以后再录）' },
     { id: FIELD_NAME, label: '名称', placeholder: '可选——展示名' },
+    {
+      id: FIELD_CONTEXT_WINDOW,
+      label: '上下文窗口',
+      placeholder: '可选——不确定就留空',
+      hint: CONTEXT_WINDOW_FIELD_HINT,
+    },
   ];
 }
 
@@ -596,6 +636,8 @@ function formValuesOf(
     [FIELD_BASE_URL]: existing.def.baseUrl,
     [FIELD_API_KEY]: deps.currentApiKeyOf?.(existing.id) ?? '',
     [FIELD_NAME]: existing.def.name ?? '',
+    // 批 C·① 现值回填（编辑重入）；清空提交 = 删键（07 §4.1 L336 主控补充注 ②）
+    [FIELD_CONTEXT_WINDOW]: existing.def.contextWindow !== undefined ? String(existing.def.contextWindow) : '',
   };
 }
 
@@ -643,6 +685,12 @@ function validateChannelFields(
     // #29：key 值域拒内嵌换行（落凭证行后运行时炸英文 TypeError）；先经 stripExportPrefix 容错（与官方腿同源）
     errors[FIELD_API_KEY] = 'key 不能含换行——去掉换行';
   }
+  // 批 C·① 上下文窗口（选填）：留空合法；非空须过 llm 域值域判据（正整数且不小于
+  // 8,192——与读侧同一函数，红字文案是向导面的定句）
+  const windowText = (values[FIELD_CONTEXT_WINDOW] ?? '').trim();
+  if (windowText !== '' && parseContextWindowValue(windowText) === undefined) {
+    errors[FIELD_CONTEXT_WINDOW] = CONTEXT_WINDOW_INVALID_TEXT;
+  }
   return Object.keys(errors).length > 0 ? errors : undefined;
 }
 
@@ -678,6 +726,7 @@ async function askForm(
         nested: req.nested,
         ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
         ...(field.required !== undefined ? { required: field.required } : {}),
+        ...(field.hint !== undefined ? { hint: field.hint } : {}), // 字段级提示同文案两位（降级路径）
         value: initial,
         ...(errors?.[field.id] !== undefined ? { error: errors[field.id] } : {}),
       });
@@ -694,11 +743,13 @@ async function askForm(
 }
 
 /**
- * 自定义渠道表单腿（R195 六步折两屏）：五字段 `form` 表单 → 模型清单步（拉取/
- * 手填）→ 可选 headers → confirm 全值 → 写序落库 → 活注册 → 切模型问句。
+ * 自定义渠道表单腿（R195 六步折两屏）：六字段 `form` 表单（批 C·① 增上下文窗口
+ * 选填）→ 模型清单步（拉取/手填）→ 可选 headers → confirm 全值 → 写序落库 →
+ * 活注册 → 切模型问句。
  * existing 在场 = 编辑重入（表单携当前值；id 固定不可改）。字段集存 API key 值
  * （宿主凭证表绑定行）区别于 Codex 存 env 变量名——登记有意分歧；draft.def 其余
- * 键（compat／samplingParams／reasoning／thinkingBudgets）透传律不变（04 §9 ⑥）。
+ * 键（compat／samplingParams／reasoning／thinkingBudgets／contextWindowByModel）
+ * 透传律不变（04 §9 ⑥——批 C·① 点名清单增按模型覆盖表，并按终版模型清单修剪）。
  * 逐级返回：form esc → 回调用位（新建 = 分桶；编辑 = 子选单）；模型清单步 esc →
  * 回表单（已录值带回）；headers / confirm esc → 回上一步。
  */
@@ -853,6 +904,8 @@ async function customFormLeg(
         existingApiKey,
         headersClearedFrom,
         name: (values[FIELD_NAME] ?? '').trim(),
+        // 批 C·① 上下文窗口（选填——留空不写键 / 编辑清空 = 删键）
+        contextWindow: parseContextWindowValue(values[FIELD_CONTEXT_WINDOW] ?? ''),
       });
       const yes = await saveConfirmAsk(p, draft);
       if (isBack(yes)) {
@@ -886,11 +939,30 @@ async function rejectBuiltinCollision(p: WizardPrompter, id: string): Promise<vo
 }
 
 /**
- * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单只采五字段
- * （id／协议／Base URL／API key／名称），`draft.def` 其余键（compat／
- * samplingParams／samplingParamsByThinkingLevel／reasoning／thinkingBudgets）
- * 编辑重入必透传——「向导编辑保存即静默清除手编键」是 R-3 name 丢键先例 bug
- * 族的复发面，透传是防丢键义务非 UX 扩展。
+ * 按模型覆盖表透传修剪（批 C·①——04 §9 ⑥ 主控补充注 ②(a)(c)）：编辑保存时把既有
+ * 覆盖表按**终版模型清单**修剪——模型清单步移除的模型，其覆盖键随之摘除（读侧
+ * 对清单外键降子键丢弃点名是兜底，向导侧保洁让落盘形自洽）。新建腿无既有表 =
+ * undefined；修剪后空表不落键（空表与缺席对消费方等价）。
+ */
+function pruneContextWindowByModelFor(
+  table: Readonly<Record<string, number>> | undefined,
+  models: readonly string[],
+): Readonly<Record<string, number>> | undefined {
+  if (table === undefined) return undefined;
+  const modelSet = new Set(models);
+  const kept = Object.fromEntries(Object.entries(table).filter(([model]) => modelSet.has(model)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
+ * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单采六字段
+ * （id／协议／Base URL／API key／名称／上下文窗口〔批 C·① 选填〕），`draft.def`
+ * 其余键（compat／samplingParams／samplingParamsByThinkingLevel／reasoning／
+ * thinkingBudgets／contextWindowByModel）编辑重入必透传——「向导编辑保存即静默
+ * 清除手编键」是 R-3 name 丢键先例 bug 族的复发面，透传是防丢键义务非 UX 扩展。
+ * 按模型覆盖表 contextWindowByModel 是显式枚举键——不点名即编辑保存静默清除手编
+ * 覆盖表（04 §9 ⑥ 主控补充注 ②(a)）；透传时按终版模型清单**修剪被移除模型的
+ * 覆盖键**（②(c) 保洁——读侧降子键是兜底），修剪后空表不落键。
  */
 function buildDraft(
   existing: { readonly def: CustomProviderDef } | undefined,
@@ -905,8 +977,12 @@ function buildDraft(
     readonly headersClearedFrom: number | undefined;
     /** 名称（表单 name 字段——空串不写键；编辑重入回填后清空 = 删名） */
     readonly name: string;
+    /** 上下文窗口（批 C·① 选填——undefined = 留空不写键；编辑重入清空 = 删键） */
+    readonly contextWindow: number | undefined;
   },
 ): CustomChannelDraft {
+  // 按模型覆盖表透传 + 按终版模型清单修剪（批 C·①——R-3 丢键先例锁的扩面）
+  const byModel = pruneContextWindowByModelFor(existing?.def.contextWindowByModel, values.models);
   return {
     id: values.id,
     def: {
@@ -915,6 +991,7 @@ function buildDraft(
       baseUrl: values.baseUrl,
       models: values.models,
       ...(values.headers !== undefined ? { headers: values.headers } : {}),
+      ...(values.contextWindow !== undefined ? { contextWindow: values.contextWindow } : {}),
       ...(existing?.def.compat !== undefined ? { compat: existing.def.compat } : {}),
       ...(existing?.def.samplingParams !== undefined ? { samplingParams: existing.def.samplingParams } : {}),
       ...(existing?.def.samplingParamsByThinkingLevel !== undefined
@@ -924,12 +1001,30 @@ function buildDraft(
       // settings 面），编辑保存必透传两新键——丢键即 R-3 name 先例 bug 族复发
       ...(existing?.def.reasoning !== undefined ? { reasoning: existing.def.reasoning } : {}),
       ...(existing?.def.thinkingBudgets !== undefined ? { thinkingBudgets: existing.def.thinkingBudgets } : {}),
+      ...(byModel !== undefined ? { contextWindowByModel: byModel } : {}),
     },
     apiKey: values.apiKey,
     ...(values.existingApiKey !== undefined ? { existingApiKey: values.existingApiKey } : {}),
     isNew: existing === undefined,
     ...(values.headersClearedFrom !== undefined ? { headersClearedFrom: values.headersClearedFrom } : {}),
   };
+}
+
+/**
+ * 上下文窗口回执行（07 §4.1 L336 定句 + 主控补充注 ①「如实」）：渠道级已填 =
+ * 「上下文窗口：N」；未填 = 「未填（按 128K）」；按模型覆盖表在场时附「另有 N 个
+ * 模型单独声明」——未填形的括注并入（被覆盖模型不走 128K，「按 128K」单说失实）、
+ * 已填形尾接（R6）。覆盖表 N = 终版 draft 里的条数（已按模型清单修剪）。
+ */
+function contextWindowReceiptLine(def: CustomProviderDef): string {
+  const overrides = def.contextWindowByModel !== undefined ? Object.keys(def.contextWindowByModel).length : 0;
+  const declared = def.contextWindow !== undefined ? String(def.contextWindow) : undefined;
+  if (declared === undefined) {
+    return overrides > 0
+      ? `上下文窗口：未填（按 128K；另有 ${overrides} 个模型单独声明）`
+      : '上下文窗口：未填（按 128K）';
+  }
+  return overrides > 0 ? `上下文窗口：${declared}（另有 ${overrides} 个模型单独声明）` : `上下文窗口：${declared}`;
 }
 
 /** 保存前 confirm 全值回执问句（新建 / 更新两题；附呈行 = 所录全值；空 key 如实标注沿用/未配置） */
@@ -950,6 +1045,8 @@ function saveConfirmAsk(p: WizardPrompter, draft: CustomChannelDraft): Promise<b
       `Base URL：${def.baseUrl}`,
       apiKeyLine,
       `模型（${def.models.length} 个）：${def.models.length > 0 ? def.models.join(', ') : '（空——以后再运行 /setup 可以补填）'}`,
+      // 批 C·① 上下文窗口如实回执（渠道级填 / 未填 + 按模型覆盖表在场附注）
+      contextWindowReceiptLine(def),
       ...(def.headers !== undefined ? [`请求头：${headersPreviewOf(def.headers)}`] : []),
       // 编辑腿清除 headers 的诚实回执行（R-3——清除可核）
       ...(headersClearedFrom !== undefined ? [`请求头：清除（原 ${headersClearedFrom} 条）`] : []),

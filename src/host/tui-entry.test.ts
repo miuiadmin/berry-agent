@@ -3173,7 +3173,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('\r'); // 协议（缺省首项 Anthropic 兼容）→ Base URL
     io.send('https://gw.example.test/v1\r'); // → API key
     io.send('\r'); // API key（可选留空）→ 名称
-    io.send('\r'); // 名称 → 保存行
+    io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
+    io.send('\r'); // 上下文窗口（留空）→ 保存行
     await until(() => io.output.includes('› 保存'));
     io.send('\r'); // 提交
     await until(() => io.output.includes('· 模型清单')); // 放行证：id 不拦直进模型清单步
@@ -3225,7 +3226,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await until(() => io.output.includes('Base URL'));
     io.send('https://gw-save.example.test\r'); // → API key
     io.send('sk-wizard-key\r'); // → 名称
-    io.send('\r'); // 名称 → 保存行
+    io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
+    io.send('\r'); // 上下文窗口（留空）→ 保存行
     await until(() => io.output.includes('› 保存'));
     io.send('\r'); // 提交 → 模型清单步
     await until(() => io.output.includes('· 模型清单'));
