@@ -1420,6 +1420,9 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
     'plugin:issue',
     'session:s-9',
     undefined,
+    // 闭集外字面量（旧日志向前兼容形——读侧 parseEventSource 按 user 同视；码面冷读收尾确认二轮甲路 N6′ / 乙路 S10）：
+    // 「非载体 user」是字面补集，允许表恰等于闭集的窄化亦须红
+    'legacy:trigger',
   ];
   describe.each(NON_CARRIER_SOURCES.map((source) => [source ?? '(缺席)', source] as const))(
     '素材首条非载体 user 的 source = %s',
