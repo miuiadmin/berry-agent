@@ -253,6 +253,8 @@ describe('前缀规范化件——控制流前缀词与函数定义头（04 §9 
     ['{ function f() { git push; }; f; }', [['git', 'push'], ['}'], ['f'], ['}']]],
     ['f() if x; then rm -rf y; fi', [['x'], ['rm', '-rf', 'y'], ['fi']]],
     ['f() for r in origin; do git push "$r"; done', [['for', 'r', 'in', 'origin'], ['git', 'push', '$r'], ['done']]],
+    // `function <名>` 之后非复合命令起点（`{` / `(`）或段尾——不是定义头，按原词判
+    ['function f echo hi', [['function', 'f', 'echo', 'hi']]],
     // 定义头名字位是成员词时不作命令判（括号对被 `)` 段界切开——整段即定义头）
     ['sudo() { echo hi; }', [['echo', 'hi'], ['}']]],
     ['reboot() { echo hi; }', [['echo', 'hi'], ['}']]],
