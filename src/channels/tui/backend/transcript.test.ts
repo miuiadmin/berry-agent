@@ -410,6 +410,7 @@ describe('LiveTranscript 压缩时间线分隔行（B2 批 2——载体 user �
     const t = new LiveTranscript();
     t.loadProjection([
       { ...CARRIER_WITH_MARKER, compactionSurfaceApplied: false },
+      CARRIER_WITH_MARKER, // 位缺席（孤儿形）——不出
       { ...userMsg('真用户'), compactionSurfaceApplied: true },
       { ...userMsg('注入消息', 'subagent-settled'), compactionSurfaceApplied: true },
     ]);
@@ -440,6 +441,13 @@ describe('LiveTranscript 压缩时间线分隔行（B2 批 2——载体 user �
     // N 缺席形（载荷无 occludedMessages 的坏形）→ 降级无数字形
     t.appendCompactionSeparator({});
     expect(t.snapshot.filter((b) => b.kind === 'compaction')[1]).toEqual({ kind: 'compaction' });
+  });
+
+  it('防御位：生效位在场的载体消息事件（message_end）按重建路同判据落分隔块——直播路 today 不可达，两路同判据恒一致', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_end', message: effectiveCarrier() });
+    expect(t.snapshot.filter((b) => b.kind === 'compaction')).toEqual([{ kind: 'compaction', count: 5 }]);
+    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(0); // 载体仍零直呈
   });
 
   it('批 D·⑤ 直播腿分隔块槽感知归位：流式槽在场时落槽之前一位（槽恒居尾不变式——appendModelChange 同形）', () => {

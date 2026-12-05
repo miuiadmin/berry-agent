@@ -237,6 +237,7 @@ describe('Transcript 压缩分隔行（B2 webui 对端迁移 + 批 D·⑤ 判据
       <Transcript
         messages={[
           msg({ key: 'm-1', role: 'user', text: carrier(5), source: 'compaction', compactionSurfaceApplied: false }),
+          msg({ key: 'm-3', role: 'user', text: carrier(9), source: 'compaction' }), // 位缺席（孤儿形）——不出
           msg({ key: 'm-2', role: 'user', text: '真用户问句', compactionSurfaceApplied: true }),
         ]}
         status={null}
