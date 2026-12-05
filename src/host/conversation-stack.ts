@@ -1704,9 +1704,12 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // extraTools = 会话维追加工具面（成熟度缺口 #5——issue 起会腿消费位：件注册
   // 的只读工具面经 open 域管道注册位并入，真三段管道零旁路）
   /**
-   * 栈级模型目录点查闭包（04 §2 E-4 批——07 §4.1 注⑪⑥b；05 §2.1「真值供笔定形注」
-   * 2026-12-05 批注【批 A·④】）：返回模型的上下文窗口 token 数——上下文槽呈现
-   * 供数位（context_usage.maxTokens）与自动压缩判阈供笔位（分母）**共用**，
+   * 栈级模型目录点查闭包（04 §2 E-4 批；05 §2.1「真值供笔定形注」2026-12-05 批注
+   * 【批 A·④】；07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注【真源句】——「上下文自动
+   * 压缩修复——批 D 上下文槽三面同源真源句与呈现补全」。批 D·⑥ 起本注引述改指该
+   * 批注：原引「07 注⑪⑥(b) 缺席兜底 200k + 估算档与呈现档同分母」在 07 正文检索
+   * 不到）：返回模型的上下文窗口 token 数——上下文槽呈现供数位
+   * （context_usage.maxTokens）与自动压缩判阈供笔位（分母）**共用**，
    * 「判阈 / 呈现 / 估算三面同分子同分母——用户看到多少就是判阈看到多少」的
    * 装配落点（修前判阈供笔从不携窗、分母恒取回退值 200K，与底栏读数脱钩）。
    *
@@ -1997,9 +2000,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       scope,
       dispatch,
       streamFn,
-      // E-4 context_usage 供源（04 §2 E-4 批——07 §4.1 注⑪⑥b）：栈级目录点查
-      // 闭包 contextWindowOfModel（见其定义注——呈现供数位与判阈供笔位共用）。
-      // agent/conversation 零 llm import 经此闭包（getApiKey 注入律同族）。
+      // E-4 context_usage 供源（04 §2 E-4 批；与自动压缩判阈同输入单源、非事件
+      // 消费——04 篇 §2 AgentEvent 行尾 2026-12-05 批注「context_usage 消费位复核」）：
+      // 栈级目录点查闭包 contextWindowOfModel（见其定义注——呈现供数位与判阈供笔位
+      // 共用）。agent/conversation 零 llm import 经此闭包（getApiKey 注入律同族）。
       contextWindowOf: contextWindowOfModel,
       convertToLlm: (message: AgentMessage) => {
         const converted = isStandardMessage(message)
