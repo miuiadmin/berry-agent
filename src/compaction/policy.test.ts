@@ -1394,6 +1394,44 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
       ]);
     }
   });
+
+  it('「非载体 user」= 除前次摘要载体外的一切注入源（码面冷读乙路须修 R1）：调度唤醒的 user（source=schedule）作素材首条非载体 user 同受保护', () => {
+    const log = makeLog('s-source-schedule');
+    log.append('user/message', { content: '计划任务唤醒：继续批处理', source: 'schedule' });
+    log.append('turn/start', {});
+    log.append('assistant/message', { content: [{ type: 'text', text: '唤醒后的首答' }] });
+    log.append('turn/end', { reason: 'completed' });
+    for (let i = 1; i <= 106; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    const before = log.projection();
+    const idx = before.findIndex((m) => m.type === 'user' && m.source === 'schedule');
+    expect(idx).toBe(0); // 夹具自证：调度注入的 user 居素材首位、其后无非载体 user 之前的载体
+    const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    // 受保护：同引用、未被替换为占位；紧随的 assistant 已折（保护对象不是「source=user 才算」——无人值守域首条常是调度 / 插件注入）
+    expect(r.messages[idx]).toBe(before[idx]);
+    expect(JSON.stringify(r.messages[idx])).not.toContain('旧消息折叠占位');
+    expect(JSON.stringify(r.messages[idx + 1])).toContain('旧消息折叠占位：assistant，原 ');
+  });
+
+  it('载体居素材首位、其后有非载体 user（防御位第三形——码面冷读乙路说明级 S7）：载体不享保护、被折；首条非载体 user 受保护', () => {
+    const log = makeLog('s-carrier-first');
+    log.append('user/message', { content: '[COMPACTION-SUMMARY] 前次摘要', source: 'compaction' });
+    log.append('turn/start', {});
+    log.append('user/message', { content: '首条非载体 user', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '答' }] });
+    log.append('turn/end', { reason: 'completed' });
+    for (let i = 1; i <= 106; i++) addTurn(log, `${USER_TEXT}（第 ${i} 问）`, `${ASSISTANT_TEXT}（第 ${i} 答）`);
+    const before = log.projection();
+    expect(before[0]!.type).toBe('user');
+    expect((before[0] as UserMessage).source).toBe('compaction'); // 夹具自证：素材首位是载体
+    expect((before[1] as UserMessage).source).toBe('user');
+    const r = prepareTranscript(before, CFG.materialBudgetTokens, { reason: 'overflow' });
+    expect(r.stage).toBe('old-texts-collapsed');
+    expect(r.messages[0]).not.toBe(before[0]); // 载体被折——保护只给首条非载体 user
+    expect(JSON.stringify(r.messages[0])).toContain('旧消息折叠占位：user，原 ');
+    expect(r.messages[1]).toBe(before[1]); // 首条非载体 user 原样
+    expect(JSON.stringify(r.messages[2])).toContain('旧消息折叠占位：assistant，原 ');
+  });
 });
 
 /** 汉字长文本夹具（批 D·④ 汉字道换算锁用——n 字纯汉字 user 消息 × 2 轮） */
