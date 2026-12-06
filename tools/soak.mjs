@@ -47,8 +47,8 @@
  *       kill 重启 re-apply 撞名），前台轮全静默 5min（recent_user_msg 闸静默窗）
  *       后等自治 fire；判据数 = 非驱动器会话中 turn/end 且 reason≠error 的会话数；
  *    ② 跨压缩窗——echo usage 真实计量（上下文字符/4）+ 460KB 大块填充轮
- *       （判据分母 = fallbackWindowTokens 200k 常量——lastUsageFactOf 不供
- *       contextWindow，缩模型窗改不动分母；user/message 落库截 20.5k 故走
+ *       （判据分母 = echo 模型声明的目录窗口 200k token——判阈供笔携会话
+ *       当前模型的目录窗口，模型窗即分母；user/message 落库截 20.5k 故走
  *       单轮过阈——当前轮足额入请求，单块即过阈 0.5）；专用会话打填充轮至
  *       compaction/start 落账，压缩后同会话续接轮须收场 ok（双达标才计数）；
  *    ③ 跨停靠唤醒——本批未启用：budget 为装配期常量捕获（llm/complete.ts:227），
@@ -102,14 +102,25 @@ const SESSION_ROLLOVER = 12;
 /** daemon 起活等待窗（秒）——冷启动可 >90s（原驱动器 240s 窗同值） */
 const DAEMON_READY_WINDOW_SEC = 240;
 /** 无人值守腿②填充块字符数（用户消息与 echo 回执各一块，两处同源）。体积
- *  由压缩判据真分母推导：判据分母 = compaction fallbackWindowTokens 200k 装配
- *  常量（栈面 lastUsageFactOf 不供 contextWindow——缩模型窗声明改不动分母），
- *  阈值 0.5 → 需末条 assistant usage.input ≥ 100k token ≈ 请求上下文 400k
- *  字符。user/message 落库截 20.5k/条（历史累积路径被压死——每轮净增仅
- * ~5k token），故走单轮过阈：当前轮消息足额到达模型（内存活体投影，实测
- *  460k chars 原样入请求），单块 460k chars → usage.input ≈ 115k token ≥
- *  100k 稳过阈（裕度 15%）。 */
+ *  由压缩判据真分母推导：判据分母 = echo 模型声明的目录窗口 200k token
+ *  （判阈供笔携会话当前模型的目录窗口——三面同分母律；目录不可得才回落
+ *  compaction 配置槽 fallbackWindowTokens），阈值 0.5 → 需末条 assistant
+ *  在窗用量 ≥ 100k token ≈ 请求上下文 400k 字符。user/message 落库截
+ *  20.5k/条（历史累积路径被压死——每轮净增仅 ~5k token），故走单轮过阈：
+ *  当前轮消息足额到达模型（内存活体投影，实测 460k chars 原样入请求），
+ *  单块 460k chars → usage.input ≈ 115k token ≥ 100k 稳过阈（裕度 15%）。
+ *  窗声明与填充块的配套关系由 tools/soak-verdict.test.mjs 的静态不变量锁
+ *  执法（防其一改动后腿②静默永不达标）。前提登记（码面冷读乙路 C4）：pi-ai 的
+ *  max_tokens 夹取（clampMaxTokensToContext——按末条 assistant 用量全和估尾随）
+ *  在填充轮会把发往 echo 的 max_tokens 夹到很小——echo 服务端不消费 max_tokens，
+ *  无功能后果；换用消费 max_tokens 的模型时须重估本腿几何。截断历史每轮净增
+ *  ≈10k token（第 5 / 6 轮 ≈ 79% / 84% 窗），腿② 实测第 5 轮触发——循环上限须
+ *  留出余量（见 FILLER_ROUNDS_CAP）。 */
 const FILLER_BLOCK_CHARS = 460_000;
+/** 无人值守腿②填充轮循环上限。几何余量：实测第 5 轮触发（tailKeep 6 + 最小条数保护
+ *  = 第 8 条投影消息起才有合法段）+ 落账静默期律的一轮兑现延迟（摘要期间起跑的下一
+ *  填充轮在飞 → 暂存、该轮结算兑现——05 §2.1 触发两段式段 2026-12-05 批注）+ 余量。 */
+const FILLER_ROUNDS_CAP = 8;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -128,7 +139,7 @@ const USAGE = `用法：node tools/soak.mjs [--rounds N] [--mode quick|mixed|lon
   --unattended        无人值守三腿（研究档 C4'）：① 跨 tick 会话（echo 插件注册
                         every:1m 巡检行，前台轮后静默 5min 等自治 fire——recent_user_msg
                         闸静默窗）② 跨压缩窗（专用会话打 460KB 填充轮至 compaction 触发
-                        ——判据分母 = fallbackWindowTokens 200k 常量、单轮过阈，
+                        ——判据分母 = echo 模型声明的窗口 200k、单轮过阈，
                         压缩后续接轮须 ok）③ 跨停靠唤醒（本批未启用——budget 装配期常量形进程内不可驱动至绿终态，
                         dockResumeOk 恒 null 容忍）
   --drift-cap N       延迟漂移帽（缺省 3.0；末 1/3 逐轮 dt 中位数 ÷ 首 1/3 中位数
@@ -396,11 +407,11 @@ function scriptResponse(body) {
 
 /** 在临时目录写插件包（镜像 glm 试件形——虚拟键 berry-agent/llm 取工厂面）。
  *  unattended 形差异（研究档 C4'）：注册 every:1m tick 巡检行（daemon 起钟后
- *  自治 fire——腿① 的自治负载源）。模型窗恒 400k：压缩判据分母 = compaction
- *  fallbackWindowTokens 200k 装配常量（lastUsageFactOf 不供 contextWindow——
- *  缩窗声明改不动分母，压缩触发由填充块体积驱动见 FILLER_BLOCK_CHARS 注），
- *  而窗声明会进 complete 溢出检测（isContextOverflow——input ≥ 窗且正常停即
- *  判溢出）：填充腿请求 token 峰值 ~115k（460k chars 单块），窗 400k 恒在其上防误判。 */
+ *  自治 fire——腿① 的自治负载源）。模型窗声明 200k = 腿② 的压缩判据分母
+ *  （判阈供笔携会话当前模型的目录窗口——窗声明即分母，见 FILLER_BLOCK_CHARS
+ *  注）；窗声明同时进 complete 溢出检测（isContextOverflow——input ≥ 窗且正常
+ *  停即判溢出）：填充腿请求 token 峰值 ~115k（460k chars 单块）须留在窗下并
+ *  留足裕度（不小于 20%）防误判——两向约束由 tools/soak-verdict.test.mjs 静态锁执法。 */
 function materializeEchoPlugin(pluginDir, echoBaseUrl, unattended) {
   writeFileSync(
     join(pluginDir, 'package.json'),
@@ -436,7 +447,7 @@ const echoModel = {
   reasoning: false,
   input: ['text'],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 400000,
+  contextWindow: 200000,
   maxTokens: 4096,
 };
 
@@ -808,8 +819,8 @@ async function main(opts) {
     }
 
     /* —— 无人值守腿②（研究档 C4'）：跨压缩窗——专用会话打填充轮至 compaction
-       触发（200KB 恒量块 × 真实计量——两轮过阈 0.5，分母推导见
-       FILLER_BLOCK_CHARS 注），压缩后续接轮须收场 ok。compactions 判据数 =
+       触发（460KB 单块 × 真实计量——单轮过阈 0.5，分母 = echo 模型声明的窗口
+       200k、推导见 FILLER_BLOCK_CHARS 注），压缩后续接轮须收场 ok。compactions 判据数 =
        「达标压缩窗」：事件 ≥1 且续接轮 ok 才计数——续接失败即 0（红），
        fail-loud 归因行由判据单源打印。腿位在 kill 演练后（daemon 双换代
        存活性已验，本腿考自治压缩面）。—— */
@@ -819,7 +830,7 @@ async function main(opts) {
       console.log('[unattended] 腿②跨压缩窗：专用会话打填充轮（460KB/轮块，单轮过阈——判据分母 200k token）…');
       let fillerSession = '';
       let compactionStarts = 0;
-      for (let fr = 1; fr <= 6 && compactionStarts === 0; fr++) {
+      for (let fr = 1; fr <= FILLER_ROUNDS_CAP && compactionStarts === 0; fr++) {
         // 填充轮：提示文带「无人值守填充轮」marker（echo 大块回填腿锚）
         const payload = fillerSession
           ? {

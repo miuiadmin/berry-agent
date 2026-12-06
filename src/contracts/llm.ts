@@ -135,6 +135,23 @@ export interface UsageBuckets {
 }
 
 /**
+ * 在窗口径 token 全和（05 篇 §2.1 阈值段 2026-12-05 批注【批 A·①】；07 篇 L278
+ * 注⑪ 真源句）：`input + output + cacheRead + cacheWrite`——上下文槽呈现构造位
+ * （`context_usage.usedTokens`）与自动压缩判阈供笔位共调的**单源纯函数**（契约面，
+ * 两处不各写一遍）。与 pi-ai `totalTokens` 同向：pi-ai 归一化后 `input` 不含缓存
+ * 两桶，长会话缓存命中时只看 input 会系统性低估——「底栏满格仍不触发」即此缝。
+ *
+ * 缺桶 / 非数按 0 计（只在求和侧——逐桶判数，坏形不产 NaN）；入参取偏形：落账
+ * 原值可能缺桶、判阈供笔四桶为可选位。
+ */
+export function inWindowTokensOf(
+  usage: Partial<Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>> | null | undefined,
+): number {
+  const bucket = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  return bucket(usage?.input) + bucket(usage?.output) + bucket(usage?.cacheRead) + bucket(usage?.cacheWrite);
+}
+
+/**
  * LLM 调用终态（pi-ai 同构七值）。
  * loop 只消费 error/aborted（终态短路）与 length（截断防御）；
  * deferred 是 pi-ai deferred completions（响应延期）透传值——上游 1.1.0

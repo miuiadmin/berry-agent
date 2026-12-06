@@ -1429,6 +1429,15 @@
       "sig": "c1e61b6b589b7a21"
     },
     {
+      "symbol": "inWindowTokensOf",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "在窗口径 token 全和：`input + output + cacheRead + cacheWrite`——上下文槽呈现构造位（`context_usage.usedTokens`）与自动压缩判阈供笔位共调的**单源纯函数**（契约面，两处不各写一遍）",
+      "kind": "function",
+      "sig": "d1dd07978646649e"
+    },
+    {
       "symbol": "isKnownErrorCode",
       "module": "berry-agent",
       "tier": "stable",

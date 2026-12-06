@@ -17,7 +17,8 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest } from '../contracts/index.js';
+import { CORE_EVENT_TYPE_NAMES } from '../contracts/index.js';
+import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest, SessionEvent } from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
 import type { SessionEnvelope, UiBackend } from '../channels/index.js';
@@ -40,7 +41,7 @@ import { fauxProvider } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
 import { createSandboxService } from '../safety/index.js';
 import type { WorktreeService } from '../tools/index.js';
-import { SessionLog, deriveMessages } from '../session/index.js';
+import { SessionLog, deriveMessages, isInterTurnEvent } from '../session/index.js';
 // persist 域类型经公开面 index 取（模块边界执法——测试文件同律，不深挖 store.js）
 import {
   sessionDisplayTitleOf,
@@ -53,6 +54,7 @@ import {
 import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
 import {
   appendSessionNotice,
+  setSessionThinkingLevel,
   appendSessionReview,
   collectSessionNotices,
   setSessionModel,
@@ -1258,17 +1260,18 @@ describe('阈值触发 usage 真值笔', () => {
     return { sessionId: 's-unit', events: () => events } as unknown as SessionLog;
   }
 
-  /** 合成 assistant/message 事件（携指定 input 计量） */
+  /** 合成 assistant/message 事件（携指定 input 计量；output 置 0——零计量形靠全和判） */
   function assistantEvent(input: number): { type: string; data: unknown } {
-    return { type: 'assistant/message', data: { usage: { input, output: 1 } } };
+    return { type: 'assistant/message', data: { usage: { input, output: 0 } } };
   }
 
   it('lastUsageFactOf 取值律：末条真值原样入笔；零计量/坏形/缺席不携带且不回溯', () => {
-    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1）
+    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1；四桶同笔带出）
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }, assistantEvent(500)])).usage).toEqual({
       input: 500,
+      output: 0,
     });
-    // 末条零计量 + 前条真值：不回溯（上一轮 input 是上一形态的真值——旧值不冒充本轮）
+    // 末条零计量 + 前条真值：不回溯（上一轮读数是上一形态的真值——旧值不冒充本轮）
     expect(lastUsageFactOf(logOf([assistantEvent(500), assistantEvent(0)])).usage).toBeUndefined();
     // 末条坏形（usage 缺席）：无真值不猜
     expect(lastUsageFactOf(logOf([{ type: 'assistant/message', data: {} }])).usage).toBeUndefined();
@@ -1276,24 +1279,49 @@ describe('阈值触发 usage 真值笔', () => {
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }])).usage).toBeUndefined();
   });
 
+  it('lastUsageFactOf 可信计量 = 在窗全和大于 0：100% 缓存命中（input 0 + cacheRead 满窗）供笔在场（修前红：整条真值被丢、回落估算）', () => {
+    const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
+    // 修前红锚：判据「input > 0」把缓存满窗的零 input 真值整条丢弃
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 130_000, cacheWrite: 0 })])).usage).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 130_000,
+      cacheWrite: 0,
+    });
+    // output 单桶有值同样可信
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 12 })])).usage).toEqual({ input: 0, output: 12 });
+    // 全零 = 无真值（中止早退 / 脚本零报形）
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })])).usage).toBeUndefined();
+    // input 位坏形（非数 / 非有限数）按 0 计——不致整笔丢弃，可信与否只看在窗全和
+    expect(lastUsageFactOf(logOf([ev({ input: 'x', cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    expect(lastUsageFactOf(logOf([ev({ input: Number.NaN, cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    // input 位坏形且其余桶无值 = 全和为 0 = 无真值
+    expect(lastUsageFactOf(logOf([ev({ input: 'x' })])).usage).toBeUndefined();
+  });
+
   it('lastUsageFactOf cache 两桶同笔（RP4 basis 五件数据源）：数型透传、缺桶/坏形不猜', () => {
     const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
     // 数型在场同笔带出（与 input 同事件同一读笔）
     expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 70, cacheWrite: 30 })])).usage).toEqual({
       input: 500,
+      output: 1,
       cacheRead: 70,
       cacheWrite: 30,
     });
     // 缺桶：键缺席非零值（供应商未报/旧档——诚实缺席）
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500, output: 1 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500 })])).usage).toEqual({ input: 500 });
     // 坏形桶（字符串）：不透传不猜
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({
+      input: 500,
+      output: 1,
+    });
   });
 
   it('全链：run 终态 handleRunSettled 收到日志末条 assistant 真计量（faux 实算值正数）', async () => {
     const { rt } = rigRuntime();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
-    const settled: Array<{ usage?: { input: number }; logSessionId: string }> = [];
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -1302,7 +1330,7 @@ describe('阈值触发 usage 真值笔', () => {
       // 计量服务替身（测试注入面）：只记录阈值触发的入参形状
       compaction: {
         handleRunSettled: (input) => {
-          settled.push({ usage: input.usage, logSessionId: input.log.sessionId });
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
         },
         compactForOverflow: async () => 'nothing' as const,
         // 手动路桩腿（05 §2.2 第四入口——接口扩面随迁；本测试不消费手动路）
@@ -1316,11 +1344,384 @@ describe('阈值触发 usage 真值笔', () => {
     expect(receipt).toMatchObject({ status: 'completed' });
     expect(settled).toHaveLength(1);
     expect(settled[0]!.logSessionId).toBe(session.sessionId);
-    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状；无
-    // contextWindow——fallback 分母归服务侧，与估算档同分母）
+    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状）
     expect(typeof settled[0]!.usage?.input).toBe('number');
     expect(settled[0]!.usage!.input).toBeGreaterThan(0);
+    // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型的
+    // 目录窗口（faux 模型缺省 128K）——修前不携带、服务侧分母恒取回退值 200K
+    expect(settled[0]!.contextWindow).toBe(128_000);
     await rt.shutdown();
+  });
+
+  it('估算路（末条无可信计量）供笔仍携窗：usage 缺席、顶层 contextWindow = 目录窗口（修前红：估算路分母恒回落回退值）', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [zeroUsageProvider(faux)],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '零计量结算');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.usage).toBeUndefined(); // 末条四桶全零 = 无可信计量 → 估算路
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：估算路不携窗 → 服务侧分母回落 200K
+    await rt.shutdown();
+  });
+
+  it('供笔携窗随模型目录取：会话模型的目录声明窗口（m2 声明 64K）——与驱动取值器同语义', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '真计量');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：undefined
+    // per-session 显式覆盖优先：子会话覆盖到 m1（128K）——取窗与驱动模型取值器同语义
+    const child = stack.manager.create({ workspaceRoot: rigWorkspace(), origin: 'delegation', model: 'faux-stack/m1' });
+    faux.setResponses([() => messageOf('stop')]);
+    await stack.submitText(child.sessionId, '覆盖会话真计量');
+    expect(settled.find((entry) => entry.logSessionId === child.sessionId)?.contextWindow).toBe(128_000);
+    await rt.shutdown();
+  });
+});
+
+/**
+ * 写位律结构不变式（05 §2.1 边缘纪律段 2026-12-05「非 turn 体事件」勘正批注的主控补充注②）：
+ * turn 体事件只在 turn 体内写——`turn/start` 之后、`turn/end` 之前（非摘要载体的 `user/message`
+ * 是 turn 单元首位、先于 `turn/start` 落账，不在此列）。turn 体词若落在闲态（结算计量笔之后、
+ * 下一 turn 单元首位之前），规划起点推进不会越过它、正门五形皆不设——即 F5 的死锁形原样复发。
+ * 返回越位的 `seq:type` 列（空 = 守律）。真栈日志在收场后断言为空。
+ */
+function turnBodyWordsOutsideTurn(events: readonly SessionEvent[]): string[] {
+  let open = false;
+  const outside: string[] = [];
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      open = true;
+      continue;
+    }
+    if (event.type === 'turn/end') {
+      if (!open) outside.push(`${event.seq}:${event.type}`);
+      open = false;
+      continue;
+    }
+    if (event.type !== 'user/message' && !isInterTurnEvent(event) && !open) outside.push(`${event.seq}:${event.type}`);
+  }
+  return outside;
+}
+
+/* ---------------- 压缩落账静默期律（真栈——05 §2.1 触发两段式段 2026-12-05 批注） ---------------- */
+
+describe('压缩落账静默期律（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（基线 `82e13da` 同病——批 A / 批 B 修通判阈与规划后成主路径故障）：run 结算
+   * 触发的阈值压缩在摘要返回后四件落账；若此时下一 run 已在飞，落账改投影而在飞 run 的
+   * timeline 活数组仍是入口重播种时的镜像——其下一请求即请求关口总拍红（内部错误失败）。
+   * 修后：摘要期间该会话有在飞 run = 落账暂存（durable 零事件），该 run 结算时兑现。
+   */
+  const dataReason = (event: { data: unknown }): string => (event.data as { reason?: string }).reason ?? '';
+
+  /** exec 供栈（「faux 发起工具面组合根穿线」组同形——bash 真执行全链） */
+  function execScope(): Scope {
+    const scope = Scope.createRoot();
+    const pipeline = createSpawnPipeline();
+    const sandboxService = createSandboxService();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService, ...deps }),
+    });
+    return scope;
+  }
+
+  it('结算触发的压缩不在下一 run 在飞期落账：工具轮全程零对拍红、completed；压缩块落在该 run 结算拍（末条 turn/end 之后）四件同步兑现（修前红：该 run 下一请求对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      scope: execScope(),
+      toolPolicy: [{ tool: 'bash', pattern: 'printf', decision: 'allow' }],
+    });
+    stack.channels.addBackend(new ApprovalBackend('approve'));
+    // 可控摘要闸：压缩链停在摘要调用，测试点放行
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-gate', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 冷却长——只压这一次
+    face.registerSummarizer(async () => {
+      entered();
+      await gate;
+      return { text: '摘要' };
+    });
+    const session = stack.openStartupSession(ws);
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    for (let i = 1; i <= 4; i++) await ask(`第${i}轮任务`); // 第 4 轮结算触发压缩（摘要挂起）
+    await enteredP;
+    // 在飞 run = 工具轮（二请求：首请求 toolCall、二请求收尾）；首响应产出时放行摘要闸
+    faux.setResponses([
+      () => {
+        release();
+        return toolCallOf('t-race', 'bash', { command: 'printf race' });
+      },
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '工具轮');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 修前红：回执拒绝「模型可见即已记录对拍红」
+    await rt.shutdown(); // closer 序含 compaction-drain——排空后才断言
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const events = log.events();
+    const lastTurnEnd = events.findLast((event) => event.type === 'turn/end')!;
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.seq).toBeGreaterThan(lastTurnEnd.seq); // 落账位：该 run 末条事件之后
+    // 兑现序四件同步（其后是该 run 的计量落账——桥接笔在结算链后拍）
+    expect(
+      events
+        .slice(starts[0]!.seq)
+        .map((event) => event.type)
+        .slice(0, 4),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+  });
+
+  it('写位律不变式的灵敏度（合成序列）：turn 体词落在 turn 体外即报、体内与非 turn 体词不报', () => {
+    const ev = (seq: number, type: string): SessionEvent =>
+      ({ type, seq, time: 0, data: {} }) as unknown as SessionEvent;
+    const lawful = [
+      ev(0, 'user/message'), // turn 单元首位——先于 turn/start
+      ev(1, 'turn/start'),
+      ev(2, 'request/header'),
+      ev(3, 'assistant/message'),
+      ev(4, 'tool/call'),
+      ev(5, 'gate/decision'),
+      ev(6, 'tool/result'),
+      ev(7, 'turn/end'),
+      ev(8, 'llm/usage'), // 非 turn 体——闲态可落
+      ev(9, 'session/model'),
+      ev(10, 'user/message'),
+      ev(11, 'turn/start'),
+      ev(12, 'assistant/message'),
+      ev(13, 'turn/end'),
+    ];
+    expect(turnBodyWordsOutsideTurn(lawful)).toEqual([]);
+    // turn 体词落在闲态（结算位之后）——F5 的死锁形：turn 体词逐词（检出面不因检查器逻辑漂移
+    // 收窄到某一族——码面冷读乙路收尾四轮 G2）；词取核心词表里判为 turn 体的全部词
+    const turnBodyWords = CORE_EVENT_TYPE_NAMES.filter(
+      (type) =>
+        type !== 'user/message' &&
+        type !== 'turn/start' &&
+        type !== 'turn/end' &&
+        !isInterTurnEvent({ type, data: {} }),
+    );
+    expect(turnBodyWords.length).toBeGreaterThanOrEqual(8); // 断言面非空洞
+    for (const type of turnBodyWords) {
+      expect(
+        turnBodyWordsOutsideTurn([
+          ...lawful.slice(0, 10),
+          ev(10, type),
+          ...lawful.slice(10).map((e) => ({ ...e, seq: e.seq + 1 })),
+        ]),
+        type,
+      ).toEqual([`10:${type}`]);
+    }
+    // 无开 turn 的 turn/end
+    expect(turnBodyWordsOutsideTurn([ev(0, 'turn/end')])).toEqual(['0:turn/end']);
+  });
+
+  it('排队后继形：结算触发的压缩遇排队后继已起跑 → 暂存 → 后继结算时兑现；两 run 全 completed、零失败闭段', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-fast', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 2, cooldownMs: 60_000, tailKeep: 2 }); // 预热期不触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    for (let i = 1; i <= 3; i++) {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, `预热${i}`)).toMatchObject({ status: 'completed' });
+    }
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 });
+    // 后继在 run A 在飞期提交（排队——A 结算即起跑）；A 结算同时触发压缩
+    faux.setResponses([() => messageOf('stop'), () => messageOf('stop')]);
+    const first = stack.submitText(session.sessionId, '甲');
+    const second = stack.submitText(session.sessionId, '乙');
+    expect(await first).toMatchObject({ status: 'completed' });
+    expect(await second).toMatchObject({ status: 'completed' });
+    await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const events = log.events();
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    // 兑现位：后继 run（乙）结算之后——其 turn/end 是日志末条 turn/end
+    expect(starts[0]!.seq).toBeGreaterThan(events.findLast((event) => event.type === 'turn/end')!.seq);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+    expect(events.filter((event) => event.type === 'assistant/message').map((event) => event.seq)).toHaveLength(5);
+  });
+
+  it('溢出自救之后的压缩链（真驱动落账序）：自救块紧随 retry 载体，其后每轮结算的阈值压缩全 completed、零失败闭段（修前红一：自救后起点停在结构尾——start + end(failed)；修前红二：结算压缩在下一 run 在飞期落账——对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-chain', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮任务');
+    await ask('第2轮任务');
+    await ask('第3轮任务');
+    // 溢出回合：首请求报溢出文案 → 驱动遮蔽失败尾（retry 载体）+ 溢出腿自救 → 续入请求成功
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(session.sessionId, '将溢出的任务')).toMatchObject({ status: 'completed' });
+    const events = log.events();
+    const carrierSeq = events.findLast((event) => event.type === 'llm/retry' && event.surfaceOp !== undefined)!.seq;
+    // 真驱动落账形：载体之后是自救块（溢出腿在驱动结算序内调用——不暂存）
+    expect(events.slice(carrierSeq, carrierSeq + 5).map((event) => event.type)).toEqual([
+      'llm/retry',
+      'compaction/start',
+      'user/message',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    for (let i = 1; i <= 4; i++) await ask(`续${i}轮任务`);
+    await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const after = log.events().filter((event) => event.seq > carrierSeq);
+    expect(after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'failed')).toEqual([]);
+    // 自救 1 + 其后每轮结算各兑现 1 段（末轮结算兑现与直写各一）——F4 真驱动形：自救之后
+    // 的压缩链全 completed（修前红一：第 2 段起点停在自救块首位 → start + end(failed)）
+    const completed = after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'completed');
+    expect(completed.length).toBeGreaterThanOrEqual(5);
+    // 起点对齐律第四 / 五形的真驱动落位：有一段起点 = 续入轮 turn 单元首位（紧随自救块）
+    const surfaces = log.events().filter((event) => event.type === 'compaction/surface');
+    expect(surfaces.map((event) => event.surfaceOp!.start)).toContain(carrierSeq + 5);
+    // 落账静默期律：自救之后的每个压缩块，前一位都是 run 收尾事件（turn/end / 其后的
+    // 计量笔）或上一压缩块的闭段事件（同拍连写）——从不是 run 体内事件
+    for (const start of after.filter((event) => event.type === 'compaction/start' && event.seq > carrierSeq + 4)) {
+      const before = log.events()[start.seq - 1]!;
+      expect(['turn/end', 'llm/usage', 'compaction/end']).toContain(before.type);
+    }
+  });
+});
+
+/* ---------------- 闲态事件与压缩起点（真栈——05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正） ---------------- */
+
+describe('轮间闲态事件之后的压缩链（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（码面冷读甲路收尾二轮须修 F5——真栈坐实）：结算链写 `turn/end →
+   * compaction/skip → llm/usage`，其后闲态落下的宿主事件 X（会话档位 / 通知 / 停靠词）在下一
+   * turn 单元首位之前；规划起点越过 llm/usage 停在 X——五形皆不满足，且起点由日志结构固定，
+   * 其后三路每触 start + end(failed)、永不自愈。修后：起点推进越过一切非 turn 体事件落到
+   * turn 单元首位，正门第五形倒扫同样只认 turn 体事件为阻。
+   */
+  const reasonsOf = (log: SessionLog): string[] =>
+    log
+      .events()
+      .filter((event) => event.type === 'compaction/end')
+      .map((event) => (event.data as { reason?: string }).reason ?? '');
+
+  async function runWithIdleEvent(
+    idle: (log: SessionLog, rt: HostRuntime) => void,
+    expectCompleted: boolean,
+  ): Promise<void> {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const stack = createConversationStack({ runtime: rt, providers: [faux.provider], model: 'faux-stack/m1', env: {} });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-idle', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮');
+    idle(log, rt); // 轮间闲态事件——落在第 1 轮结算的 llm/usage 与第 2 轮之间
+    for (let i = 2; i <= 5; i++) await ask(`第${i}轮`);
+    await rt.shutdown(); // closer 序含 compaction-drain
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const ends = reasonsOf(log);
+    expect(ends.length).toBeGreaterThanOrEqual(3); // 断言面非空洞
+    // 轮间事件落在位 7（0..4 首轮、5 compaction/skip、6 llm/usage）——起点须越过它
+    expect(log.events()[7]!.type).not.toBe('user/message');
+    if (expectCompleted) {
+      expect(ends).toEqual(ends.map(() => 'completed'));
+      for (const start of log.events().filter((event) => event.type === 'compaction/start')) {
+        expect(log.events()[start.seq + 1]!.type).toBe('user/message'); // 载体紧随 start
+      }
+    } else {
+      expect(ends.filter((reason) => reason === 'failed').length).toBeGreaterThan(0);
+    }
+  }
+
+  it('轮间换模型（session/model）之后：每轮结算的阈值压缩全 completed、每段起点都是 turn 单元首位（修前红：其后每触 start + end(failed)）', async () => {
+    await runWithIdleEvent((log) => void setSessionModel(log, 'faux-stack/m2'), true);
+  });
+
+  it('轮间通知（session/notice）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void appendSessionNotice(log, 'info', '升级提示样例'), true);
+  });
+
+  it('轮间思考档（session/thinking-level）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void setSessionThinkingLevel(log, 'high'), true);
   });
 });
 
@@ -2278,6 +2679,38 @@ function gatewayRewriteProvider(
     streamSimple: (model, context, options) => wrapStream(base.streamSimple(model, context, options)),
   };
   return wrapped;
+}
+
+/**
+ * 零计量 provider 包装（估算路夹具——faux 恒实算 usage，须在终值处归零才能造出
+ * 「末条 assistant 无可信计量」的结算形）：终态 assistant 报文的四桶全归零，其余透传。
+ */
+function zeroUsageProvider(faux: ReturnType<typeof fauxProvider>): Provider {
+  const base = faux.provider;
+  const ZERO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  const zero = (message: unknown): unknown =>
+    (message as { role?: string; usage?: unknown } | undefined)?.role === 'assistant'
+      ? { ...(message as object), usage: ZERO_USAGE }
+      : message;
+  const wrapStream = (stream: AssistantMessageEventStream): AssistantMessageEventStream => {
+    const out = createAssistantMessageEventStream();
+    void (async () => {
+      for await (const event of stream) {
+        out.push(
+          event.type === 'done'
+            ? ({ ...event, message: zero((event as { message?: unknown }).message) } as typeof event)
+            : event,
+        );
+      }
+      out.end(zero(await stream.result()) as PiAssistantMessage);
+    })();
+    return out;
+  };
+  return {
+    ...base,
+    stream: (model, context, options) => wrapStream(base.stream(model, context, options)),
+    streamSimple: (model, context, options) => wrapStream(base.streamSimple(model, context, options)),
+  };
 }
 
 describe('预算读面接线 + usage 桥接单点（04 §5 #41/#44）', () => {
