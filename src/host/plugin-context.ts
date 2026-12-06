@@ -353,8 +353,8 @@ export interface PluginContextOptions {
     readonly run: <T>(fn: () => T | Promise<T>) => Promise<T>;
     /**
      * 窗内只读判定（ix-2——ctx.ui 阻塞三件钩子窗禁律）：真身 createHookDispatchGuard
-     * 本有此读位（HookDispatchGuardFace 同形）；窄面此前只收开合两法，本批扩
-     * 只读位供 ctx.ui 窗判（判序窗判前置锚判——窗内即使显式 sessionId 亦拒）。
+     * 本有此读位（HookDispatchGuardFace 同形）；窄面此前只收开合面（现为一元 run），
+     * ix-2 扩只读位供 ctx.ui 窗判（判序窗判前置锚判——窗内即使显式 sessionId 亦拒）。
      * 可选 = 测试替身零成本缺席（缺席 = 不执法窗判，同 llm 面缺席律）。
      */
     readonly inHookDispatch?: () => boolean;
