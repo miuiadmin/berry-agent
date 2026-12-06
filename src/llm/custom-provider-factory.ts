@@ -85,6 +85,26 @@ export interface CustomProviderDef {
    * customThinkingBudgetsProblem。
    */
   readonly thinkingBudgets?: Readonly<Partial<Record<'minimal' | 'low' | 'medium' | 'high', number>>>;
+  /**
+   * 上下文窗口声明——渠道级（批 C·①——04 §9 ⑥ 2026-12-05 批注）：渠道下全部模型
+   * 同窗；值域 = **正整数且不小于 8,192**（判据单源 = customContextWindowProblem；
+   * 读侧 settings-store 按条目级坏形律丢条点名）。两个消费方：① 自动压缩判阈
+   * 分母与呈现窗口（批 A 起分母取目录窗口——本声明位是该分母的用户可填入口，
+   * 未声明回落占位 128K：占位小于真窗则早触发〔安全侧〕、底栏「满」失实，占位
+   * 大于真窗则触发偏晚〔风险侧〕）；② pi-ai 输出余量计算（按「窗 − 输入 − 余量」
+   * 夹 max_tokens——声明过小会截断模型输出）。故向导提示「保守填、不确定留空」。
+   */
+  readonly contextWindow?: number;
+  /**
+   * 按模型窗口覆盖表（批 C·① 主控裁定注——读法乙随批落）：键 = 该条目 models
+   * 清单内的裸模型 id，值域同渠道级。解析序 = `contextWindowByModel[模型 id]` >
+   * 渠道级 `contextWindow` > 占位值 128_000（createCustomChannelProvider 工厂取值）。
+   * 本表是条目形里第一个**键域依赖另一可编辑字段**（models 清单）的嵌套记录：
+   * 读侧对清单外键 / 坏值**降子键**丢弃点名、条目保留（pruneContextWindowByModel
+   * ——整条丢渠道过重）；空表 = 无操作；向导只露渠道级一项，本表供手编
+   * settings.json（公开文档写明），向导编辑保存按透传律点名透传并按终版模型清单修剪。
+   */
+  readonly contextWindowByModel?: Readonly<Record<string, number>>;
 }
 
 /** 取 key 闭包（host 装配位接凭证表绑定行现算——undefined = 未配置） */
@@ -363,10 +383,102 @@ export function customThinkingBudgetsProblem(raw: unknown): string | undefined {
   return undefined;
 }
 
+// —— 批 C·① 上下文窗口声明判据单源（04 §9 ⑥ 2026-12-05 批注；读侧 settings-store
+// 与向导表单校验两方消费，值域不双写） ——
+
+/**
+ * 声明窗口值域下界（04 §9 ⑥ 主控补充注 ③）：正整数且不小于 8,192。下界只是
+ * 单位手误的护栏（如把 128K 填成 128）、不是输出余量的保证——`Model.contextWindow`
+ * 同时喂 pi-ai 的输出余量计算（按「窗 − 输入 − 余量」夹 max_tokens），声明值过小
+ * 会把输出空间夹没；真实窗口 ≥ 32K 的常态形无碍，过小的真正护栏是向导 hint。
+ */
+export const MIN_DECLARED_CONTEXT_WINDOW = 8_192;
+
+/** 千分位格式化（点名文案用——不依赖运行时 ICU 数据，小构建下输出同样确定） */
+function thousandsOf(value: number): string {
+  return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** 值域规则句（渠道级键与覆盖表子键的点名文案共用——读侧 warn 拼接的 reason 段） */
+const CONTEXT_WINDOW_RULE = `不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的整数`;
+
+/**
+ * 渠道级 / 按模型窗口值域判据（undefined = 好形）：正整数且不小于 8,192。
+ * 0 / 负 / 非整数 / 非数 / NaN / 非有限数一律坏值。undefined = 未声明（可选键的
+ * 缺席形非坏值）。
+ */
+export function customContextWindowProblem(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_DECLARED_CONTEXT_WINDOW) {
+    return `contextWindow 须为${CONTEXT_WINDOW_RULE}`;
+  }
+  return undefined;
+}
+
+/**
+ * 覆盖表整体形判据（undefined = 好形）：须为非数组对象。空表放行为无操作（与
+ * models 空数组同形）；整体形坏 = 条目级坏形（读侧丢条点名——与 compat /
+ * samplingParams / thinkingBudgets 诸记录表「须为对象」同律）。
+ */
+export function customContextWindowByModelShapeProblem(raw: unknown): string | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'contextWindowByModel 须为对象';
+  return undefined;
+}
+
+/** 覆盖表修剪产物：kept = 保留的自有键子表（新对象）；dropped = 被丢弃子键的点名清单 */
+export interface ContextWindowByModelPrune {
+  readonly kept: Readonly<Record<string, number>>;
+  readonly dropped: ReadonlyArray<{ readonly model: string; readonly problem: string }>;
+}
+
+/**
+ * 覆盖表逐键修剪（04 §9 ⑥ 主控补充注 ②(b)——「清单外键降子键」）：键不在该条目
+ * models 清单内 = 该键丢弃 + 点名（条目保留）；值域坏的子键同律丢弃点名（点名
+ * 文案「值须为…」——子键语境不复用渠道级的「contextWindow 须为」措辞）；好键原值
+ * 保留。调用前提 = raw 已过 customContextWindowByModelShapeProblem（非对象形不进
+ * 本函数）。只认自有键（Object.entries 天然只枚举自有键——原型链键名不会被当成
+ * 声明带入 kept）。
+ *
+ * `__proto__` 自有键（JSON.parse 可造）点名丢弃（批 C 码面冷读首轮清偿：甲 S1）
+ * ——修前 kept 是普通对象、`kept['__proto__'] = 数值` 撞 `__proto__` setter 静默
+ * 无操作（键丢而零点名）；即便 models 清单含同名模型 id 也不入表（原型链保留名
+ * 不作覆盖键——工厂查键只认自有键的纵深位同律）。kept 经条目对 + Object.fromEntries
+ * 收集（自有数据属性定义，不经 setter）。
+ */
+export function pruneContextWindowByModel(
+  raw: Readonly<Record<string, number>>,
+  models: readonly string[],
+): ContextWindowByModelPrune {
+  const modelSet = new Set(models);
+  const keptEntries: Array<[string, number]> = [];
+  const dropped: Array<{ model: string; problem: string }> = [];
+  for (const [model, value] of Object.entries(raw)) {
+    if (model === '__proto__') {
+      dropped.push({ model, problem: '不允许作为覆盖键（原型链保留名）' });
+      continue;
+    }
+    if (!modelSet.has(model)) {
+      dropped.push({ model, problem: '不在该渠道模型清单内' });
+      continue;
+    }
+    const problem = customContextWindowProblem(value);
+    if (problem !== undefined) {
+      dropped.push({ model, problem: `值须为${CONTEXT_WINDOW_RULE}` });
+      continue;
+    }
+    keptEntries.push([model, value]);
+  }
+  return { kept: Object.fromEntries(keptEntries), dropped };
+}
+
 /**
  * 占位元数据（自定义渠道无价目/窗口数据——v1 拍保守占位，对象形扩展挂账）：
- * - contextWindow 128k：主流中位保守低报（影响 compaction 阈值裁断——低报
- *   早触发属安全侧；虚报 200k 属风险侧，不取）；
+ * - contextWindow 128k：**未声明时的回落值**（批 C·① 翻档——04 §9 ⑥ 2026-12-05
+ *   批注：contextWindow 自本批升格为可声明面，解析序 = 按模型覆盖
+ *   `contextWindowByModel` > 渠道级 `contextWindow` > 本占位；四件占位族余
+ *   maxTokens / 零成本两件维持占位）。占位 128k = 主流中位保守低报：占位小于
+ *   真窗 ⇒ 判阈分母更小 ⇒ 早触发（安全侧），底栏「满」失实；占位大于真窗 ⇒
+ *   触发偏晚（风险侧，不取虚报 200k）；
  * - maxTokens 8k：输出帽保守低报（预算/护栏面低报无害）；
  * - cost 四率全零：预算面诚实「无价目数据」（高报/臆造价目即预算护栏失真）；
  * - input 恒 ['text']、reasoning 缺省 false（pi-4 批经 def.reasoning 升格）：
@@ -409,7 +521,8 @@ export function customThinkingBudgetsFor(
  * @param id 渠道 id（settings customProviders 的 Record 键——保留字执法单源
  *   在 stack.registerCustomProvider 注册口〔R-1 评审修复役——装配/向导/编辑
  *   三腿同口；拒注回执 + host 侧 warn 跳条〕，本工厂不重复执法）
- * @param def 渠道定义件（protocol/baseUrl/models/headers）
+ * @param def 渠道定义件（protocol/baseUrl/models/headers + 上下文窗口声明两键——
+ *   渠道级 contextWindow / 按模型 contextWindowByModel，批 C·①）
  * @param resolveKey 凭证取值闭包（装配位接凭证表现算——缺席 = 未配置态）
  */
 export function createCustomChannelProvider(
@@ -422,35 +535,41 @@ export function createCustomChannelProvider(
   // pi-8 三键注入：读侧（settings-store 闭集执法）过的好形直挂 Model 级字段
   // ——流路与 complete 单发路两出口自动同面；compat 条件类型（按 api 分家联合）
   // 由读侧白名单+值域执法背书，此处 as 收口不重复校验（判据单源律）。
-  // pi-4 reasoning 升格：def.reasoning ?? false（占位元数据唯一升格件——
-  // 默认 false 维持「不宣称网关不可知的推理支持」保守面）。
-  const models: Model<Api>[] = def.models.map(
-    (bareId) =>
-      ({
-        id: bareId,
-        name: bareId,
-        api: def.protocol,
-        provider: id,
-        baseUrl: def.baseUrl,
-        reasoning: def.reasoning ?? false,
-        input: ['text'],
-        cost: { ...ZERO_COST },
-        contextWindow: PLACEHOLDER_CONTEXT_WINDOW,
-        maxTokens: PLACEHOLDER_MAX_TOKENS,
-        // 自定义渠道头透传（非鉴权材料——定性见 CustomProviderDef 头注）
-        ...(def.headers !== undefined ? { headers: { ...def.headers } } : {}),
-        ...(def.compat !== undefined ? { compat: { ...def.compat } as Model<Api>['compat'] } : {}),
-        ...(def.samplingParams !== undefined ? { samplingParams: { ...def.samplingParams } } : {}),
-        ...(def.samplingParamsByThinkingLevel !== undefined
-          ? {
-              // 嵌套表深拷贝（内层 Record 共享引用会跨渠道条目串写）
-              samplingParamsByThinkingLevel: Object.fromEntries(
-                Object.entries(def.samplingParamsByThinkingLevel).map(([level, params]) => [level, { ...params }]),
-              ),
-            }
-          : {}),
-      }) satisfies Model<Api>,
-  );
+  // pi-4 reasoning 升格：def.reasoning ?? false（默认 false 维持「不宣称网关
+  // 不可知的推理支持」保守面）。
+  // 批 C·① 窗口声明取值（04 §9 ⑥ 2026-12-05 批注）：解析序 = 按模型覆盖
+  // contextWindowByModel[裸 id] > 渠道级 contextWindow > 占位 128K。覆盖表查
+  // 键只认自有键（Object.hasOwn——模型 id 撞原型链键名时 table[id] 会查出
+  // Object.prototype 成员当窗口；读侧修剪后表内只剩自有键，此处再兜一道）。
+  // 值域执法在读侧（条目级丢条 / 子键降级点名），此处不重复校验（判据单源律）。
+  const models: Model<Api>[] = def.models.map((bareId) => {
+    const byModel = def.contextWindowByModel;
+    const declaredWindow = byModel !== undefined && Object.hasOwn(byModel, bareId) ? byModel[bareId] : undefined;
+    return {
+      id: bareId,
+      name: bareId,
+      api: def.protocol,
+      provider: id,
+      baseUrl: def.baseUrl,
+      reasoning: def.reasoning ?? false,
+      input: ['text'],
+      cost: { ...ZERO_COST },
+      contextWindow: declaredWindow ?? def.contextWindow ?? PLACEHOLDER_CONTEXT_WINDOW,
+      maxTokens: PLACEHOLDER_MAX_TOKENS,
+      // 自定义渠道头透传（非鉴权材料——定性见 CustomProviderDef 头注）
+      ...(def.headers !== undefined ? { headers: { ...def.headers } } : {}),
+      ...(def.compat !== undefined ? { compat: { ...def.compat } as Model<Api>['compat'] } : {}),
+      ...(def.samplingParams !== undefined ? { samplingParams: { ...def.samplingParams } } : {}),
+      ...(def.samplingParamsByThinkingLevel !== undefined
+        ? {
+            // 嵌套表深拷贝（内层 Record 共享引用会跨渠道条目串写）
+            samplingParamsByThinkingLevel: Object.fromEntries(
+              Object.entries(def.samplingParamsByThinkingLevel).map(([level, params]) => [level, { ...params }]),
+            ),
+          }
+        : {}),
+    } satisfies Model<Api>;
+  });
   // def 注册表登记（pi-4 承载面——装配/向导两腿同经本工厂单点维护；重注册
   // 覆盖同 id〔向导编辑 = 删除+重建流程走 unregister+create 成对〕）
   channelDefs.set(id, def);
