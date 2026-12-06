@@ -35,6 +35,9 @@ const INTER_TURN_TYPES = [
   'sandbox/mode',
   'session/thinking-level',
   'session/model',
+  // 档位族第四员（会话级审批策略）——/permissions 内联形在轮间写档，同 sandbox/mode ·
+  // session/model 归「非 turn 体」；本行是与压缩批 B（词表对拍锁）合流时的补分类
+  'session/approval-policy',
   'session/notice',
   'session/review',
   'llm/usage',
