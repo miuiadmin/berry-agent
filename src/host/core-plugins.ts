@@ -1761,8 +1761,14 @@ const isReparkAuditWord = (type: string): boolean => type === 'llm/usage' || typ
  * boot 停靠扫描诚实跳过、登记行保留（诚实缺席律——生产装配恒注入）。
  */
 export interface IssueSessionReadsFace {
-  /** 会话事件尾窗窄读（fromSeq 闭区间 seq >= ? 升序只向前——GoalSessionFace.queryEvents 同形注记） */
-  queryEvents(filter: { sessionId: string; fromSeq: number; limit: number }): { events: readonly SessionEvent[] };
+  /**
+   * 会话事件尾窗窄读（fromSeq / toSeq 闭区间、升序只向前——GoalSessionFace.queryEvents 同形注记；
+   * toSeq：boot 停靠扫描分段回扫的段读对 seq 区间精确、不依赖 time 序——03 §10.8 issue 定形注行尾
+   * 2026-12-06 批注、04 §5 issue 行尾同日批注）
+   */
+  queryEvents(filter: { sessionId: string; fromSeq: number; toSeq?: number; limit: number }): {
+    events: readonly SessionEvent[];
+  };
   /** 会话行尾 seq 读面（lastSeq 取值源——缺席 = 会话记录不在，登记行清理） */
   getSessionRow(sessionId: string): { lastSeq: number } | undefined;
 }
