@@ -14,7 +14,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { BaseError } from '../contracts/index.js';
-import type { Message } from '../contracts/index.js';
+import type { AssistantStream, LlmContext, Message } from '../contracts/index.js';
 import { EventDispatch, Scope } from '../context/index.js';
 import { CommandRegistry, createChannels } from '../channels/index.js';
 import { createToolRegistry } from '../tools/index.js';
@@ -254,5 +254,176 @@ describe('工具执行体不在执法面（enterHostCallback ≠ 钩子派发段
     expect(guard.inHookDispatch()).toBe(false); // 只禁钩子段（03 §3.4）；工具段模型调用合法
     restore();
     expect(guard.inHookDispatch()).toBe(false);
+  });
+});
+
+/* ---------------- 作用域 = 该次派发的异步语境（无调用链关系的续体窗外） ---------------- */
+
+/** 宏任务级让出（定时器） */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 可释放闸——派发跨 await 在飞的形（handler 等闸；测试方择时放行） */
+function gated(): { promise: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** faux 正常应答（断言不落在生成文本上——只看拒与不拒） */
+const okResponse = () => (): never =>
+  ({
+    role: 'assistant',
+    content: [{ type: 'text', text: 'ok' }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+    stopReason: 'stop',
+    timestamp: 1,
+  }) as never;
+
+const REQ: { messages: Message[] } = { messages: [{ role: 'user', content: 'x', timestamp: 1 }] };
+const CTX: LlmContext = { systemPrompt: 'sys', messages: REQ.messages };
+const MODEL = 'faux-guard/m1';
+
+/** 模型调用结算（ok / 拒码） */
+type Settled = { ok: true } | { ok: false; code: string };
+const settle = (p: Promise<unknown>): Promise<Settled> =>
+  p.then(
+    () => ({ ok: true }) as const,
+    (e: unknown) => ({ ok: false, code: e instanceof BaseError ? e.code : 'unknown' }) as const,
+  );
+const settleStream = (stream: AssistantStream): Promise<Settled> =>
+  stream
+    .result()
+    .then((final) =>
+      final.stopReason === 'error'
+        ? ({ ok: false, code: final.errorCode ?? 'unknown' } as const)
+        : ({ ok: true } as const),
+    );
+
+describe('作用域 = 该次派发的异步语境（窗不随进程开）', () => {
+  it('(a) 派发 A 跨 await 在飞时，派发调用方帧上其后的无调用链续体调 complete 与 StreamFn 均不被拒', async () => {
+    const { guard, handle, dispatch, faux, complete, streamFn } = assembleWithGuard();
+    faux.setResponses([okResponse(), okResponse()]);
+    const gate = gated();
+    let aDone = false;
+    handle.ctx.on('session_start', async () => {
+      await gate.promise; // 派发 A 跨 await 在飞
+      aDone = true;
+    });
+    expect(guard.inHookDispatch()).toBe(false); // 派发前：初值窗外
+    const dispatchA = dispatch.emit('session_start', {}); // 不 await——A 已起跑、在飞
+    // 无调用链续体须在派发起跑**之后**、从派发调用方帧上起（同时钉住形禁二的
+    // 两种形——enterWith 把窗开在调用方帧上，此处即读窗内、调用即拒；形禁一
+    // 〔省「在窗」旗〕由既有对照锁三与 (b) / (b′) 钉）：本帧与 A 的调用链没有关系
+    expect(aDone).toBe(false);
+    // complete 单发：不被拒
+    expect(await settle(complete.complete(REQ))).toEqual({ ok: true });
+    // StreamFn 流式：不被拒
+    expect(await settleStream(await streamFn(CTX, { model: MODEL }))).toEqual({ ok: true });
+    // 两次调用全程 A 仍在飞；调用方帧只读面直读窗外
+    expect(aDone).toBe(false);
+    expect(guard.inHookDispatch()).toBe(false);
+    await Promise.resolve(); // 让出一拍微任务——A 仍在飞
+    expect(aDone).toBe(false);
+    expect(guard.inHookDispatch()).toBe(false);
+    gate.release();
+    await dispatchA;
+    expect(aDone).toBe(true);
+    expect(guard.inHookDispatch()).toBe(false);
+  });
+
+  it('(b) handler 内起 fire-and-forget 异步任务（首个 await 为宏任务），派发收口后其内模型调用合法', async () => {
+    const { handle, dispatch, faux, complete, streamFn } = assembleWithGuard();
+    faux.setResponses([okResponse(), okResponse()]);
+    const settled: Array<{ leg: string } & Settled> = [];
+    handle.ctx.on('session_start', () => {
+      // 条款合法形：起异步任务不等结果——任务体首个 await 为宏任务（定时器），
+      // 其后的模型调用落在派发收口后（「Job / 定时器自理活」的成立条件）
+      void (async () => {
+        await sleep(0);
+        settled.push({ leg: 'complete', ...(await settle(complete.complete(REQ))) });
+        settled.push({ leg: 'stream', ...(await settleStream(await streamFn(CTX, { model: MODEL }))) });
+      })();
+    });
+    await dispatch.emit('session_start', {});
+    expect(settled).toEqual([]); // handler 返回即收口——任务此刻未起跑
+    await sleep(20);
+    expect(settled).toEqual([
+      { leg: 'complete', ok: true },
+      { leg: 'stream', ok: true },
+    ]);
+  });
+
+  it('(b′) handler 内起宏任务后仍 await I/O → 收口前起跑的尾链内模型调用仍拒', async () => {
+    const { handle, dispatch, complete, streamFn } = assembleWithGuard();
+    const gate = gated();
+    const settled: Array<{ leg: string } & Settled> = [];
+    handle.ctx.on('session_start', () => {
+      void (async () => {
+        await sleep(0);
+        settled.push({ leg: 'complete', ...(await settle(complete.complete(REQ))) });
+        settled.push({ leg: 'stream', ...(await settleStream(await streamFn(CTX, { model: MODEL }))) });
+      })();
+      return gate.promise; // 起宏任务后仍 await：派发跨 await 未收口
+    });
+    const dispatchA = dispatch.emit('session_start', {});
+    await sleep(20); // 尾链在派发收口前起跑
+    // 调用链判据不以任务类型分：handler 调用链上起的宏任务在收口前起跑仍读窗内
+    expect(settled).toEqual([
+      { leg: 'complete', ok: false, code: 'LLM_CALL_IN_HOOK' },
+      { leg: 'stream', ok: false, code: 'LLM_CALL_IN_HOOK' },
+    ]);
+    gate.release();
+    await dispatchA;
+  });
+
+  it('(c) 嵌套派发强形：内层收口后外层仍在飞——外层调用链续体窗内（拒）、内层调用链尾链窗外（放）', async () => {
+    const { handle, dispatch, faux, complete } = assembleWithGuard();
+    faux.setResponses([okResponse()]);
+    const gate = gated();
+    const seen: string[] = [];
+    // 内层派发（turn_start）：handler 起宏任务尾链——在内层收口后、外层仍在飞时起跑
+    handle.ctx.on('turn_start', () => {
+      setTimeout(async () => {
+        const r = await settle(complete.complete(REQ));
+        seen.push(`inner-tail:${r.ok ? 'ok' : r.code}`);
+      }, 0);
+    });
+    // 外层派发（session_start）：handler 内嵌套发起内层派发并 await 其收口
+    handle.ctx.on('session_start', async () => {
+      await dispatch.emit('turn_start', {}); // 内层派发已收口
+      const r = await settle(complete.complete(REQ));
+      seen.push(`outer-after-inner:${r.ok ? 'ok' : r.code}`);
+      await gate.promise; // 外层仍在飞——内层尾链此刻起跑
+    });
+    const outer = dispatch.emit('session_start', {});
+    await sleep(20);
+    // 嵌套时按最近一层未收口派发计：内层收口只闭内层窗——外层续体仍在外层窗内；
+    // 内层调用链上的续体收口后窗外（不因外层未收口而读窗内）
+    expect(seen).toEqual(['outer-after-inner:LLM_CALL_IN_HOOK', 'inner-tail:ok']);
+    gate.release();
+    await outer;
+  });
+
+  it('(g) handler 先起宏任务资源再同步抛 → 该资源内模型调用合法（旗已翻）', async () => {
+    const { handle, dispatch, faux, complete, streamFn } = assembleWithGuard();
+    faux.setResponses([okResponse(), okResponse()]);
+    const settled: Array<{ leg: string } & Settled> = [];
+    handle.ctx.on('session_start', () => {
+      void (async () => {
+        await sleep(0); // 先起的宏任务资源（语境随定时器继承）
+        settled.push({ leg: 'complete', ...(await settle(complete.complete(REQ))) });
+        settled.push({ leg: 'stream', ...(await settleStream(await streamFn(CTX, { model: MODEL }))) });
+      })();
+      throw new Error('handler 炸了'); // 再同步抛——run 的 fn 同步抛路径
+    });
+    await dispatch.emit('session_start', {}); // 钩子异常被派发面收口
+    await sleep(20);
+    // 语言级 try / finally 形：同步抛同样翻旗；链式 .finally 形此处旗不翻、尾链永久读窗内
+    expect(settled).toEqual([
+      { leg: 'complete', ok: true },
+      { leg: 'stream', ok: true },
+    ]);
   });
 });
