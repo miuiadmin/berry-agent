@@ -200,13 +200,32 @@ export interface ManualQueuedSettledEvent {
   readonly occludedMessages?: number;
   /** 已压缩字符量（end 载荷同笔——outcome='compacted' 在场） */
   readonly occludedChars?: number;
+  /**
+   * 失败原因句（outcome='failed' 可在场）——落账静默期律的「兑现丢弃」形专用：该形
+   * 零 durable 事件、无 end 载荷可补读，原因句由事件携带；在场时消费位优先取之
+   * （05 §2.2 compactNow 条 2026-12-05 手动路回执形批注）。其余 failed 形缺席——
+   * 消费位经日志末条 end 补读（载荷与出口同笔）。
+   */
+  readonly error?: string;
 }
 
-/** run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔） */
+/**
+ * run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔）。判阈比较量
+ * 不是 `input` 单桶而是**在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注
+ * 【批 A·①】）：pi-ai 归一化后 `input` 不含缓存两桶，长会话缓存命中时只看
+ * input 会系统性低估——服务侧以契约面 `inWindowTokensOf` 求和，缺桶按 0 计。
+ */
 export interface RunUsageFact {
-  /** 本轮请求的 input token 真值（provider 报数） */
+  /** 本轮请求的 input token 真值（provider 报数——归一化后不含缓存两桶） */
   readonly input: number;
-  /** 模型上下文窗口（缺省用 fallbackWindowTokens） */
+  /** 同笔 output 桶（缺省按 0 计——计量事件未带该桶） */
+  readonly output?: number;
+  /**
+   * 模型上下文窗口——供笔随真值笔携带的旧形位（会话当前模型的目录窗口；05 篇 §2.1
+   * 「真值供笔定形注」批注【批 A·④】）。装配位现行形 = `handleRunSettled` 入参
+   * 顶层 `contextWindow`（真值缺席的估算路也携——同日主控裁定注），本位兼容保留；
+   * 两者皆缺 = 服务侧回落 fallbackWindowTokens。
+   */
   readonly contextWindow?: number;
   /**
    * 同笔 cacheRead 桶（RP4——basis 五件的数据源；与 input 同一事件同一读笔，
@@ -224,7 +243,7 @@ export interface CompactionService {
    * 投影字符数兜底），超过则排队压缩。异步执行与下一 turn 不竞速——本方法
    * 同步返回（fire-and-forget；失败面在内部收口不外抛）。
    */
-  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact }): void;
+  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void;
   /**
    * 溢出应急面（05 §2.3——恒提供，agent 缺席同）：不等冷却、不等 onRunSettled；
    * 与阈值路共享全局串行队列（在飞互斥；排空语义=先排完已排队压缩再执行）。
