@@ -58,8 +58,21 @@ export interface SessionBeforeCompactInput {
   readonly sessionId: string;
   /** 触发路径（U4 溢出应急路不派发——恒宿主缺省算法） */
   readonly reason: 'threshold';
-  /** 宿主规划器产出的区间（SegmentPlan 全形——调整途改写此位后 next） */
-  plan: SegmentPlan;
+  /**
+   * 宿主规划器产出的区间（调整途改写此位后 next）。类型 = `Pick<SegmentPlan, 'start' | 'end'>`
+   * 与**只读可选**的 `ranges` / `occluded` / 规模两件（05 §2.1 区间规划防嵌套段行尾
+   * 2026-12-06 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕线面句）：
+   *  - `start` / `end` = **外缘**（首区间起点 / 末区间终点）——多区间案下调整 = 收窄
+   *    外缘：宿主只读改写值的 `start` / `end`，宿主原案各区间按调整外缘裁剪、孔不变；
+   *    监听器自填的 `ranges` / 素材位宿主不采；
+   *  - `ranges` / `occluded` / `occludedMessages` / `occludedChars` 运行期恒在场（宿主派发
+   *    传 SegmentPlan 全形）、类型面可选——监听器读并集与区间表走可选位（把
+   *    `plan.start..plan.end` 当连续区间用的监听器须改读 `ranges` / `occluded`：外缘之内
+   *    可夹孔与让位段）；以对象字面量构造调整值 `{ ...value, plan: { start, end } }`
+   *    只需 `start` / `end`，不因 `ranges` 必填而类型层破坏。
+   */
+  plan: Pick<SegmentPlan, 'start' | 'end'> &
+    Readonly<Partial<Pick<SegmentPlan, 'ranges' | 'occluded' | 'occludedMessages' | 'occludedChars'>>>;
   /** 触发判据快照（阈值路必在——evaluateThreshold 产物） */
   readonly basis?: ThresholdBasis;
   /** 否决位（意见位无三振——落 start{willRetry:true} + end{vetoed} 对） */
@@ -175,17 +188,44 @@ export interface ThresholdBasis {
   readonly cacheWrite?: number;
 }
 
-/** 区间规划产物（policy.planSegment 输出；start/end 为事件 seq 闭区间） */
-export interface SegmentPlan {
-  /** 遮蔽区间起始 seq（含）——对齐 turn 边界（head 保首个完整 turn / 紧接上次遮蔽终点） */
+/**
+ * 单个遮蔽区间（事件 seq 闭区间）——多区间案的元素形（05 §2.1 区间规划防嵌套段行尾
+ * 2026-12-06 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕线面句：
+ * `SegmentRange = { start, end }`；本区间规模由宿主自投影重算、不入 durable）。
+ */
+export interface SegmentRange {
+  /** 本区间起始 seq（含）——起点对齐 turn 边界（起点对齐律六形之一） */
   readonly start: number;
-  /** 遮蔽区间结束 seq（含）——不越最近完整 turn 边界、不侵入 tail */
+  /** 本区间结束 seq（含）——不越触发时刻 tail 界、不越孔界、配对完整 */
   readonly end: number;
-  /** 区间内投影消息条数（审计面——compaction/surface 载荷） */
+}
+
+/**
+ * 区间规划产物（policy.planSegment 输出；start/end 为事件 seq 闭区间）。
+ *
+ * 续接完整性律（多区间单块压缩——05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范
+ * 先行批注）：一次压缩覆盖「上次压缩遮蔽终点之后、至触发时刻 tail 界为止」的全部
+ * 可压消息，落为一个块——每区间一条遮蔽指令（同一 `summarySeq`）、一个摘要载体、
+ * 一次摘要调用。线面：
+ *  - `ranges` = 入案区间表（seq 升序、互不相交）；
+ *  - `start` / `end` = **外缘**（首区间起点 / 末区间终点——只作端点位：素材、规模
+ *    两件、哈希、检索原文、调整空判一律逐区间取；外缘之内可夹可见投影消息——让位段、
+ *    孤儿载体）；
+ *  - `occluded` = 各区间并集按 seq 序；规模两件 = 各区间合计。
+ * 单区间案 `ranges.length === 1`（首次压缩与一切无孔形零变）。
+ */
+export interface SegmentPlan {
+  /** 外缘起点 seq（含）= 首区间起点——对齐 turn 边界（head 保首个完整 turn / 紧接上次遮蔽终点） */
+  readonly start: number;
+  /** 外缘终点 seq（含）= 末区间终点——不越触发时刻 tail 界、不侵入 tail */
+  readonly end: number;
+  /** 入案区间表（seq 升序、互不相交；同一块内每区间一条遮蔽指令、同一 summarySeq） */
+  readonly ranges: readonly SegmentRange[];
+  /** 各区间并集内投影消息条数（审计面——compaction/surface 载荷与 end 载荷取合计） */
   readonly occludedMessages: number;
-  /** 区间内投影字符量（与 fold.chars 同尺：逐消息 JSON 长度和——审计面） */
+  /** 各区间并集内投影字符量（与 fold.chars 同尺：逐消息 JSON 长度和——审计面） */
   readonly occludedChars: number;
-  /** 区间内投影消息本体（摘要提示词的素材——纯内存，不入账） */
+  /** 各区间并集内投影消息本体（摘要提示词的素材——按 seq 序；纯内存，不入账） */
   readonly occluded: readonly ProjectedMessage[];
 }
 

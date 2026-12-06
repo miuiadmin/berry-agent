@@ -354,3 +354,116 @@ describe('二次压缩：目录恒链 + 双哈希均可兑付', () => {
     expect(secondText).not.toContain('任务指令 2');
   });
 });
+
+describe('压缩批 E：多区间块的 CCR（05 §2.1 压缩可逆性 CCR 归档映射行尾 2026-12-06 批注〔续接完整性律〕）', () => {
+  /** 真驱动形问答回合（user 先落）+ 桥接计量笔 */
+  function ledgerTurn(log: SessionLog, n: number): void {
+    log.append('user/message', { content: `第${n}轮任务`, source: 'user' });
+    log.append('turn/start', {});
+    log.append('assistant/message', { content: [{ type: 'text', text: `第${n}轮回执` }], stopReason: 'stop' });
+    log.append('turn/end', { reason: 'completed' });
+    log.append('llm/usage', {
+      callId: `usage:${n}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  }
+
+  /** 失败尾 + retry 载体（蒙布 [错误 assistant, 高水位]） */
+  function retryHole(log: SessionLog): void {
+    log.append('user/message', { content: '将失败的指令', source: 'user' });
+    log.append('turn/start', {});
+    const corpse = log.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' });
+    log.append('turn/end', { reason: 'error' });
+    const end = log.events().length - 1;
+    const seqs: number[] = [];
+    for (let seq = corpse.seq; seq <= end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+      { op: 'replace', start: corpse.seq, end },
+      seqs,
+    );
+  }
+
+  it('多区间块：目录一压缩一条（只认主遮蔽指令）、从遮蔽指令不携 ccrHash、检索命中主指令后原文 = 同一 summarySeq 全部区间（按 seq 序、续取位跨区间连续）、ccrHash = 并集哈希', async () => {
+    const log = new SessionLog({ sessionId: 's-ccr-multi' });
+    for (let n = 1; n <= 6; n++) ledgerTurn(log, n);
+    retryHole(log);
+    for (let n = 7; n <= 11; n++) ledgerTurn(log, n);
+    const service = createCompactionService({
+      channel: fixedChannel('多区间摘要'),
+      config: { cooldownMs: 0, tailKeep: 4 },
+    });
+    service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await service.drain();
+    const surfaces = log.eventsOfType('compaction/surface');
+    expect(surfaces.length).toBeGreaterThanOrEqual(2); // 多区间块（蒙布两侧 + 载体之后——续接完整性律）
+    const summarySeq = (surfaces[0]!.data as { summarySeq: number }).summarySeq;
+    // 同一 summarySeq；首条 = 主遮蔽指令（携 ccrHash），其余 = 从遮蔽指令（不携 ccrHash）；规模两件 = 合计
+    const endData = log.eventsOfType('compaction/end').at(-1)!.data as {
+      occludedMessages: number;
+      occludedChars: number;
+    };
+    surfaces.forEach((surface, index) => {
+      expect(surface.data).toMatchObject({
+        summarySeq,
+        occludedMessages: endData.occludedMessages,
+        occludedChars: endData.occludedChars,
+      });
+      expect('ccrHash' in (surface.data as object)).toBe(index === 0);
+    });
+    // 目录一压缩一条
+    const tool = toolOf({ events: () => log.events() });
+    const directory = await run(tool, {});
+    expect(directory.match(/<<ccr:[0-9a-f]{16}>>/g)).toHaveLength(1);
+    expect(directory).toContain(`${endData.occludedMessages} 条消息`);
+    // 命中主指令后原文 = 全部区间的并集（按 seq 序）；从指令的哈希位缺席——无第二检索键
+    const hash = (surfaces[0]!.data as { ccrHash: string }).ccrHash;
+    const union = surfaces.flatMap((surface) =>
+      deriveMessages(
+        log.events().filter((event) => event.seq >= surface.surfaceOp!.start && event.seq <= surface.surfaceOp!.end),
+      ),
+    );
+    expect(union).toHaveLength(endData.occludedMessages);
+    const text = await run(tool, { hash });
+    // 原文 = 全部区间的并集按 seq 序（逐条在场）
+    for (const message of union) {
+      // 逐条正文在场（问答两型——本夹具无工具结果）
+      if (message.type === 'toolResult') throw new Error('夹具自证失败：问答日志不应出现工具结果');
+      const content =
+        message.type === 'assistant'
+          ? message.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+          : String(message.content);
+      expect(text, `并集消息 ${message.seq}`).toContain(content);
+    }
+    expect(text).not.toContain('第1轮任务'); // head 保首个完整 turn——不在任何区间
+    expect(text).not.toContain('第11轮任务'); // tail 保留（tailKeep 4 = 末 2 轮）
+    expect(union.some((message) => message.type === 'assistant' && message.stopReason === 'error')).toBe(false); // 蒙布孔内的尸体——不二次遮蔽、不入并集
+    expect(text).toContain('本段已取尽');
+    // 续取位在并集上跨区间连续：小预算分多窗 → fromMessage 续取恰接前窗末条，直至取尽；全窗拼接 = 大窗全文
+    const small = toolOf({ events: () => log.events(), renderBudgetChars: 120 });
+    const bodyOf = (piece: string): string => piece.split('\n\n（已渲染')[0]!;
+    const pieces: string[] = [];
+    let from = 0;
+    let windows = 0;
+    for (;;) {
+      const piece = await run(small, { hash, fromMessage: from });
+      windows += 1;
+      pieces.push(bodyOf(piece));
+      const rendered = Number(/已渲染 (\d+)\//.exec(piece)![1]);
+      expect(rendered, `窗 ${windows}`).toBeGreaterThan(from);
+      if (piece.includes('本段已取尽')) {
+        expect(rendered).toBe(endData.occludedMessages);
+        break;
+      }
+      from = rendered;
+      expect(windows).toBeLessThan(endData.occludedMessages); // 防死循环
+    }
+    expect(windows).toBeGreaterThan(1); // 确实分窗
+    expect(pieces.join('\n\n')).toBe(bodyOf(text)); // 无重无漏——续取位跨区间连续
+    // ccrHash = 并集哈希（各区间并集按 seq 序的规范化 JSON——与逐区间拼接同值）
+    expect(ccrHashOf(union)).toBe(hash);
+  });
+});

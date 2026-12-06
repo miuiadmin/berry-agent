@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import type { AssistantMessage, ErrorBucket } from '../contracts/index.js';
 import type { SessionEvent } from '../contracts/index.js';
+import type { SessionLog } from '../session/index.js';
 import { fauxProvider } from '../llm/index.js';
 import { classifyErrorWithWindowOf, createConversationStack, type ConversationStack } from './conversation-stack.js';
 import { createHostRuntime } from './runtime.js';
@@ -385,4 +386,214 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
     expect(texts).toContain('暂存摘要');
     expect(texts).not.toContain('预热第2轮');
   });
+});
+
+/* ---------------- 宿主装配位：压缩服务装配选项 contextWindowOf 的栈级注入（生效窗口取源三路；码面冷读清偿乙 R3） ---------------- */
+
+describe('宿主装配位：生效窗口取值器 contextWindowOf 的栈级注入——溢出路取末条响应实录模型的窗、缺席回落会话现模型；手动路与供笔缺席的阈值路取会话现模型的窗；供笔携窗优先于缝', () => {
+  /**
+   * 锁面（05 §2.1 装配四件行尾批注〔批 E 对端〕——装配缝增生效窗口取源
+   * `contextWindowOf(log, path)`，宿主注入栈级 `contextWindowOfModel`）：
+   *  - 溢出路 = 末条响应实录模型（assistant/message 的 provider / model 实录位）的窗口；
+   *    实录位缺席回落会话现模型；
+   *  - 阈值路供笔缺席 / 手动路 = 会话现模型的窗口（与实录位无关）；
+   *  - 供笔携窗（handleRunSettled 入参 usage.contextWindow / 顶层 contextWindow）优先于缝。
+   * 观测面 = 真压缩服务（不注入替身）的行为读数：阈值路读 `compaction/start` 的
+   * `effectiveWindow`；手动路 / 溢出路读降级序判据预算随窗的可观测位——warn
+   * `[COMPACTION_MATERIAL_DEGRADED]` 的有无（预算 = min(配置 materialBudgetTokens，
+   * UNION_BUDGET_RATIO × 生效窗口)）：64K 窗 → 38.4K < 可压并集 → 级①降级、
+   * 200K 窗 → 取配置 64K ≥ 可压并集 → 零降级。修前（宿主不注入取值器）：服务侧
+   * 回落配置槽静态窗 200K——阈值路读 200K、64K 窗下的降级全部消失。
+   */
+  const WINDOW_A = 64_000; // 会话现模型 m1 的目录窗
+  const WINDOW_B = 200_000; // 模型 m2 的目录窗（末条响应实录模型）
+  const MODEL_A = 'faux-win/m1';
+  /** 末条响应实录位（模型 m2——目录窗 WINDOW_B） */
+  const RECORD_B = { provider: 'faux-win', model: 'm2' } as const;
+  const DEGRADE_TAG = '[COMPACTION_MATERIAL_DEGRADED]';
+  const GIANT_RESULT_HAN = 18_000; // 单条工具结果汉字数（≈ 54KB——低于 60KiB 事件帽，预算刀不裁）
+
+  function fauxMessage(text: string): PiAssistantMessage {
+    return {
+      role: 'assistant',
+      content: [{ type: 'text', text }],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason: 'stop',
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+  }
+
+  /** 组栈（memory 运行时；真压缩服务；目录声明双模型窗；warn 行入列表） */
+  function rig(): {
+    faux: ReturnType<typeof fauxProvider>;
+    stack: ConversationStack;
+    warns: string[];
+    shutdown: () => Promise<void>;
+  } {
+    const warns: string[] = [];
+    const faux = fauxProvider({
+      provider: 'faux-win',
+      models: [
+        { id: 'm1', contextWindow: WINDOW_A },
+        { id: 'm2', contextWindow: WINDOW_B },
+      ],
+    });
+    const rt = createHostRuntime({ memory: true });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: MODEL_A,
+      env: {},
+      warn: (message) => warns.push(message),
+    });
+    // tailKeep 4：末两轮小问答留区；冷却 0——多会话各自独立，本例只放宽冷却
+    stack.compactionSlots
+      .bindForPlugin({ pluginId: 'win-probe', inLoadWindow: () => true })
+      .setConfig({ tailKeep: 4, cooldownMs: 0 });
+    return { faux, stack, warns, shutdown: () => rt.shutdown() };
+  }
+
+  /** 小问答一轮（真驱动布局：user/message → turn/start → assistant/message → turn/end → llm/usage；末位 assistant 可携 provider / model 实录位） */
+  function qaTurn(log: SessionLog, label: string, record?: { provider: string; model: string }): void {
+    log.append('user/message', { content: `任务 ${label}`, source: 'user' });
+    log.append('turn/start', {});
+    log.append('assistant/message', {
+      content: [{ type: 'text', text: `回答 ${label}` }],
+      stopReason: 'stop',
+      ...(record !== undefined ? record : {}),
+    });
+    log.append('turn/end', { reason: 'completed' });
+    log.append('llm/usage', {
+      callId: `usage:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  }
+
+  /** 巨轮（单 turn 单元）：tool/call ×4 → tool/result ×4 各 GIANT_RESULT_HAN 汉字——并集 ≈ 43K token（真不可切：首单元自身超 38.4K 预算 → 照入） */
+  function giantToolTurn(log: SessionLog): void {
+    log.append('user/message', { content: '请读取四份长文件', source: 'user' });
+    log.append('turn/start', {});
+    log.append('assistant/message', { content: [{ type: 'text', text: '开始读取' }], stopReason: 'toolUse' });
+    for (let k = 1; k <= 4; k++) {
+      log.append('tool/call', {
+        toolCallId: `call-giant-${k}`,
+        name: 'read',
+        arguments: JSON.stringify({ path: `/tmp/giant-${k}.ts` }),
+      });
+    }
+    for (let k = 1; k <= 4; k++) {
+      log.append('tool/result', {
+        toolCallId: `call-giant-${k}`,
+        content: `结果 ${k}。${'果'.repeat(GIANT_RESULT_HAN)}`,
+      });
+    }
+    log.append('assistant/message', { content: [{ type: 'text', text: '读取完毕' }], stopReason: 'stop' });
+    log.append('turn/end', { reason: 'completed' });
+    log.append('llm/usage', {
+      callId: `usage:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  }
+
+  /**
+   * 夹具：小问答 t1（head 保护首个完整 turn）→ 巨轮 → 小问答 t2..t5（tailKeep 4 兜末两轮）；
+   * 可压并集 = 巨轮 + t2 + t3 ≈ 43.5K token，落在 (0.6 × 64K, 64K]——64K 窗下必超降级序判据
+   * 预算 38.4K、200K 窗下预算取配置 64K 必不超（两读可辨）。lastRecord 在场 = 末位 assistant
+   * 携实录位（末条响应实录模型）；缺席 = 末位 assistant 无 provider / model。
+   */
+  function fixtureLog(stack: ConversationStack, lastRecord?: { provider: string; model: string }): SessionLog {
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    qaTurn(log, 't1');
+    giantToolTurn(log);
+    qaTurn(log, 't2');
+    qaTurn(log, 't3');
+    qaTurn(log, 't4');
+    qaTurn(log, 't5', lastRecord);
+    return log;
+  }
+
+  /** 降级序 warn 行（按调用路过滤——行形 `stage=<档位> reason=<调用路>（…`） */
+  const degradesOf = (warns: readonly string[], reason: string): string[] =>
+    warns.filter((message) => message.startsWith(DEGRADE_TAG) && message.includes(`reason=${reason}（`));
+
+  /** 事件载荷读笔（宽形） */
+  const dataOf = (event: { data: unknown }): Record<string, unknown> => event.data as Record<string, unknown>;
+
+  /** 摘要脚本法（通道走 faux——每次压缩前排一条） */
+  const scriptSummary = (faux: ReturnType<typeof fauxProvider>): void => {
+    faux.setResponses([() => fauxMessage('摘要')]);
+  };
+
+  /**
+   * 一例一栈（开机会话策略 = cwd 归一根取最新会话续接——同栈二次 openStartupSession
+   * 复用同一日志；各子形须各占独立日志，故每例自组一栈、收场 shutdown）
+   */
+  async function withRig(body: (r: ReturnType<typeof rig>) => Promise<void>): Promise<void> {
+    const r = rig();
+    try {
+      await body(r);
+    } finally {
+      await r.shutdown();
+    }
+  }
+
+  it('阈值路供笔缺席（handleRunSettled 不携真值 / 窗）→ 缝被咨询 → 取会话现模型 m1 的窗 64K（start.effectiveWindow；判据预算 38.4K < 并集 → 级①降级）', () =>
+    withRig(async (r) => {
+      const log = fixtureLog(r.stack);
+      scriptSummary(r.faux);
+      r.stack.compaction.handleRunSettled({ log });
+      await r.stack.compaction.drain();
+      const start = log.events().find((event) => event.type === 'compaction/start');
+      expect(start?.data).toMatchObject({ reason: 'threshold', basis: 'estimate', effectiveWindow: WINDOW_A });
+      expect(degradesOf(r.warns, 'threshold')).toHaveLength(1);
+    }));
+
+  it('阈值路供笔携窗 128K → 取供笔值（供笔优先于缝——异于目录窗 64K 与配置槽静态窗 200K）', () =>
+    withRig(async (r) => {
+      const log = fixtureLog(r.stack);
+      scriptSummary(r.faux);
+      r.stack.compaction.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 128_000 } });
+      await r.stack.compaction.drain();
+      const start = log.events().find((event) => event.type === 'compaction/start');
+      expect(start?.data).toMatchObject({
+        reason: 'threshold',
+        basis: 'usage',
+        estTokens: 100_000,
+        effectiveWindow: 128_000,
+      });
+    }));
+
+  it('手动路 compactNow → 取会话现模型 m1 的窗 64K（末条响应实录位 = m2 亦不取）：并集预算 38.4K 下巨轮照入、超判据预算 → 级①降级', () =>
+    withRig(async (r) => {
+      const log = fixtureLog(r.stack, RECORD_B);
+      scriptSummary(r.faux);
+      expect(await r.stack.compaction.compactNow(log)).toBe('compacted');
+      const start = log.events().find((event) => event.type === 'compaction/start');
+      expect(start?.data).toMatchObject({ reason: 'manual' });
+      expect(degradesOf(r.warns, 'manual')).toHaveLength(1);
+    }));
+
+  it('溢出路 compactForOverflow → 末条响应实录位 = m2 取 m2 的窗 200K（判据预算取配置 64K ≥ 并集 → 零降级）', () =>
+    withRig(async (r) => {
+      const log = fixtureLog(r.stack, RECORD_B);
+      scriptSummary(r.faux);
+      expect(await r.stack.compaction.compactForOverflow(log)).toBe('compacted');
+      expect(
+        log.events().some((event) => event.type === 'compaction/start' && dataOf(event).reason === 'overflow'),
+      ).toBe(true);
+      expect(degradesOf(r.warns, 'overflow')).toHaveLength(0);
+    }));
+
+  it('溢出路 compactForOverflow → 实录位缺席回落会话现模型 m1 的窗 64K（判据预算 38.4K < 并集 → 级①降级）', () =>
+    withRig(async (r) => {
+      const log = fixtureLog(r.stack);
+      scriptSummary(r.faux);
+      expect(await r.stack.compaction.compactForOverflow(log)).toBe('compacted');
+      expect(degradesOf(r.warns, 'overflow')).toHaveLength(1);
+    }));
 });

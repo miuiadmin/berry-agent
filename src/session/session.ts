@@ -107,6 +107,17 @@ export function isInterTurnEvent(event: Pick<SessionEvent, 'type' | 'data'>): bo
 }
 
 /**
+ * 摘要载体事件判定（`source:'compaction'` 的 `user/message`——压缩块的摘要载体）：
+ * 起点对齐律第六形「压缩块首」的两事件形判据之一（start + 1 须为本块载体）。
+ * 只读事件 type / data 两位。
+ */
+function isSummaryCarrierEvent(event: Pick<SessionEvent, 'type' | 'data'>): boolean {
+  if (event.type !== 'user/message') return false;
+  const data = event.data as { source?: unknown } | null;
+  return typeof data === 'object' && data !== null && data.source === 'compaction';
+}
+
+/**
  * 生效摘要载体 seq 集（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注「分隔行只为
  * 生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：全日志 `compaction/surface` 事件
  * `data.summarySeq` 的集合——呈现层分隔行判据的**唯一输入**（TUI 重建路 / TUI 直播路 /
@@ -283,7 +294,8 @@ export class SessionLog {
    *  - 不遮进行中 turn（tool 配对完整性表检查——区间内每个 call 的配对 result
    *    也在区间内、反之亦然；无对可切、放行）；
    *  - 区间起点对齐 turn 边界（start = 0 / 首条为 turn/start / 紧接上次遮蔽终点 /
-   *    紧随上一压缩块的闭段事件 / 结构尾之后的 turn 单元首位——五形详见校验器）。
+   *    紧随上一压缩块的闭段事件 / 结构尾之后的 turn 单元首位 / 压缩块首〔前件 = 非
+   *    turn 体尾内携 surfaceOp 的事件〕——六形详见校验器）。
    */
   appendWithSurfaceOp(
     type: string,
@@ -481,19 +493,64 @@ export class SessionLog {
         this.log[op.start - 2]?.type === 'compaction/surface' &&
         this.log[op.start - 2]?.surfaceOp !== undefined;
       const afterInterTurnTail = this.landsOnUserHeadAfterInterTurnTail(op.start);
+      // 第六形「压缩块首」（05 §2.1 边缘纪律「遮蔽区间起点对齐 turn 边界」行尾 2026-12-06
+      // 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕——定读句）：start 位事件 =
+      // compaction/start、start + 1 = 该块 source:'compaction' 载体、自前最近 turn/end
+      // 到 start − 1 只有非 turn 体事件且其中含携 surfaceOp 的事件、区间终点 = 载体 seq
+      // ——判据见 landsOnCompactionBlockHead。溢出自救块恒紧随 retry 载体写入、背靠背块
+      // 紧随上一压缩块结构尾写入——修前其载体落在孔内常驻投影，正门对块首区间的判词
+      // 是「区间起点未对齐 turn 边界」；其余五形零变、零新增判据面（块无载体的闭段对
+      // 不成段——其事件可作区间内零投影事件被覆盖）
+      const compactionBlockHead = this.landsOnCompactionBlockHead(op.start, op.end);
       if (
         first.type !== 'turn/start' &&
         !afterTurnEnd &&
         !afterOcclusion &&
         !afterCompactionBlock &&
-        !afterInterTurnTail
+        !afterInterTurnTail &&
+        !compactionBlockHead
       ) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件 / 非 turn 体事件尾之后的 turn 单元首位）`,
+          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件 / 非 turn 体事件尾之后的 turn 单元首位 / 压缩块首〔前件为携 surfaceOp 的事件〕）`,
         );
       }
     }
+  }
+
+  /**
+   * 起点对齐律第六形「压缩块首」判定（05 §2.1 边缘纪律段 2026-12-06 规范先行批注——
+   * 与压缩区间规划的块首落位〔compaction 规划面 compactionBlockHeadAt〕同判据）：
+   * start 位事件是 `compaction/start`、紧随其后（start + 1）是 `source:'compaction'`
+   * 摘要载体（写入序恒两事件），自其前最近一条 `turn/end` 到 start − 1 之间只有非
+   * turn 体事件且**其中含携 surfaceOp 的事件**（倒扫先遇 turn 体事件即不成立；其前
+   * 无 turn/end = 不设本形），且区间恰为块首两事件〔start, 载体〕。
+   *
+   * 前件 = 事件自身携 surfaceOp：携信封的 `llm/retry`（溢出自救块恒是）、上一压缩块
+   * 的 `compaction/surface`（背靠背块——两块之间零 turn 体事件、只夹摘要调用的
+   * `llm/usage`）、或插件经通用形写的遮蔽（有利——其后的宿主块首成段）。前件标记取
+   * 「事件自身携 surfaceOp」而非「compaction/end」：后者会把无 surface 的孤儿闭段对
+   * （vetoed / failed）的 end 也算前件——与第四形「其前无遮蔽指令的 end 不设」同读。
+   *
+   * 区间终点 = 载体 seq：块首区间只遮 start 与载体两事件。有 surface 的块其 surface
+   * 恒在载体后一位、防嵌套条本已禁含；终点钉载体 seq 把无 surface 的孤儿闭段形的
+   * `compaction/end` 同收在区间外——恢复协议的压缩对计数不预滤遮蔽（遍历全部事件），
+   * end 事件留在孔内原样可见、start / end 成对计数不破。
+   */
+  private landsOnCompactionBlockHead(start: number, end: number): boolean {
+    const head = this.log[start]!;
+    if (head.type !== 'compaction/start') return false;
+    const carrier = this.log[start + 1];
+    if (carrier === undefined || !isSummaryCarrierEvent(carrier)) return false;
+    if (end !== carrier.seq) return false; // 块首区间 = [start, 载体]——不越结构尾、不只遮 start
+    let sawOccluder = false;
+    for (let i = start - 1; i >= 0; i--) {
+      const event = this.log[i]!;
+      if (event.type === 'turn/end') return sawOccluder;
+      if (!isInterTurnEvent(event)) return false;
+      if (event.surfaceOp !== undefined) sawOccluder = true; // 携信封的 llm/retry / 上一压缩块的 compaction/surface / 插件通用形遮蔽
+    }
+    return false; // 其前无 turn/end = 不设本形
   }
 
   /**

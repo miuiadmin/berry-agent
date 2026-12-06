@@ -6,10 +6,23 @@
  * 纪录/可编程/屏障，非被测机制的替身）；无模型层。
  */
 import { describe, it, expect } from 'vitest';
-import { SessionLog, splitCharCounts, type ProjectedMessage } from '../session/index.js';
+import { SessionLog, isInterTurnEvent, splitCharCounts, type ProjectedMessage } from '../session/index.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
-import { DEFAULT_COMPACTION_CONFIG, type SummaryChannel } from './types.js';
-import { estimateTokensOf, planSegment, prepareTranscript, SUMMARY_PREFIX } from './policy.js';
+import {
+  DEFAULT_COMPACTION_CONFIG,
+  type CompactionService,
+  type ManualQueuedSettledEvent,
+  type SummaryChannel,
+} from './types.js';
+import {
+  endCutsToolPairing,
+  estimateTokensOf,
+  MAX_SEGMENT_RANGES,
+  planSegment,
+  prepareTranscript,
+  SUMMARY_PREFIX,
+  UNION_BUDGET_RATIO,
+} from './policy.js';
 
 /* ---------------- 测试构造件 ---------------- */
 
@@ -1505,12 +1518,17 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     }
     return estimateTokensOf({ han, other });
   }
-  /** 遮蔽区间素材（三路同一规划器 planSegment——溢出路 / 手动路定案形；无合法段 = 夹具自证失败） */
-  function occludedOf(log: SessionLog): readonly ProjectedMessage[] {
+  /**
+   * 遮蔽区间素材（三路同一规划器 planSegment——溢出路 / 手动路定案形；无合法段 = 夹具自证失败）。
+   * `unionBudgetTokens` 在场 = 阈值路 / 手动路的预算案（压缩批 E 并集预算——一块并集估算 ≤
+   * UNION_BUDGET_RATIO × 生效窗口、将超预算的区间在 turn 边界切分）；溢出路不设预算。
+   */
+  function occludedOf(log: SessionLog, unionBudgetTokens?: number): readonly ProjectedMessage[] {
     const plan = planSegment({
       events: log.events(),
       messages: log.projection(),
       tailKeep: DEFAULT_COMPACTION_CONFIG.tailKeep,
+      ...(unionBudgetTokens !== undefined ? { unionBudgetTokens } : {}),
     });
     if (plan === null) throw new Error('夹具自证失败：无可遮蔽区间');
     return plan.occluded;
@@ -1611,16 +1629,28 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     expect(prompt).not.toContain(textOf(occluded[1]!));
   });
 
-  it('三路对照（同一入参大头素材、同一预算）：溢出路 stage=results-stripped reason=overflow（toolResult 侧入参副本 / 审计位不进 prompt）；阈值路 / 手动路 stage=exhausted reason=threshold / reason=manual（级④〔含 (i)〕不触发——副本仍在场）', async () => {
+  it('三路对照（同一入参大头素材、同一预算——预算按阈值 / 手动路的预算案校准）：溢出路不设并集预算 stage=results-stripped reason=overflow（toolResult 侧入参副本 / 审计位不进 prompt）；阈值路 / 手动路 stage=exhausted reason=threshold / reason=manual（级④〔含 (i)〕不触发——副本仍在场）；阈值 / 手动路的入案素材经并集预算在 turn 边界切分（并集 ≤ U = 0.6 × 生效窗口）、溢出路一块覆盖全部可压消息（压缩批 E——改读缘由：原夹具预算按未裁案素材校准，并集预算把阈值 / 手动路素材裁小后落回预算内、不再降级；改按预算案校准——三路仍吃同一预算值）', async () => {
+    const windowTokens = FIRE_USAGE.contextWindow; // 阈值路供笔携窗 = 生效窗口（装配缝缺席——手动 / 溢出路回落配置槽同值）
+    const unionBudget = Math.floor(windowTokens * UNION_BUDGET_RATIO);
     const probe = writeCallLog(12, 40_000, 's-probe');
-    const { budget, t3, tStrip } = stripOnlyBudget(occludedOf(probe));
-    // 夹具自证：三级耗尽仍超、仅施 (i) 即入
+    const { budget, t3, tStrip } = stripOnlyBudget(occludedOf(probe, unionBudget));
+    // 夹具自证：预算案（并集预算裁案后）三级耗尽仍超、仅施 (i) 即入
     expect(t3).toBeGreaterThan(budget);
     expect(tStrip).toBeLessThanOrEqual(budget);
-    const occluded = occludedOf(probe);
-    const callIds = occluded.flatMap((m) => (m.type === 'toolResult' ? [Number(m.toolCallId.slice(3))] : []));
-    expect(callIds.length).toBeGreaterThan(4); // 素材含多轮调用（head / tail 切除后）
-    for (const callId of callIds) expect(pathCount(JSON.stringify(occluded), callId)).toBe(3); // 三级耗尽形的副本在场数
+    // 无预算案的并集更大——并集预算确实在 turn 边界切分（压缩批 E）
+    const unbudgeted = planSegment({
+      events: probe.events(),
+      messages: probe.projection(),
+      tailKeep: DEFAULT_COMPACTION_CONFIG.tailKeep,
+    })!;
+    const budgeted = planSegment({
+      events: probe.events(),
+      messages: probe.projection(),
+      tailKeep: DEFAULT_COMPACTION_CONFIG.tailKeep,
+      unionBudgetTokens: unionBudget,
+    })!;
+    expect(budgeted.occluded.length).toBeLessThan(unbudgeted.occluded.length);
+    expect(budgeted.ranges.at(-1)!.end).toBeLessThan(unbudgeted.ranges.at(-1)!.end);
 
     // 溢出路：(i) 单独达标
     const overflowLog = writeCallLog(12, 40_000, 's-route-overflow');
@@ -1631,11 +1661,14 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     expect(warnOverflow).toContain('stage=results-stripped');
     expect(warnOverflow).toContain('reason=overflow');
     const promptOverflow = rigOverflow.calls[0]!.prompt;
+    const occluded = occludedOf(probe); // 溢出路无并集预算——入案素材 = 未裁案（夹具读未落账的探针日志）
+    const callIds = occluded.flatMap((m) => (m.type === 'toolResult' ? [Number(m.toolCallId.slice(3))] : []));
+    expect(callIds.length).toBeGreaterThan(4); // 素材含多轮调用（head / tail 切除后）
     for (const callId of callIds) expect(pathCount(promptOverflow, callId)).toBe(1); // toolResult 侧副本已剥
     expect(promptOverflow).not.toContain('sha256:'); // 审计位已剥
     expect(promptOverflow).not.toContain('旧消息折叠占位'); // 零条消息被折
 
-    // 阈值路：级④〔含 (i)〕不触发——exhausted 照发三级处置后的素材
+    // 阈值路：入案素材 = 预算案（并集 ≤ U）；级④〔含 (i)〕不触发——exhausted 照发三级处置后的素材
     const thresholdLog = writeCallLog(12, 40_000, 's-route-threshold');
     const rigThreshold = makeRig(['阈值路摘要'], { config: { materialBudgetTokens: budget } });
     rigThreshold.service.handleRunSettled({ log: thresholdLog, usage: FIRE_USAGE });
@@ -1645,7 +1678,11 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     expect(warnThreshold).toContain('stage=exhausted');
     expect(warnThreshold).toContain('reason=threshold');
     const promptThreshold = rigThreshold.calls[0]!.prompt;
-    for (const callId of callIds) expect(pathCount(promptThreshold, callId)).toBe(3); // 副本仍在场
+    const budgetedCallIds = budgeted.occluded.flatMap((m) =>
+      m.type === 'toolResult' ? [Number(m.toolCallId.slice(3))] : [],
+    );
+    expect(budgetedCallIds.length).toBeGreaterThan(4);
+    for (const callId of budgetedCallIds) expect(pathCount(promptThreshold, callId)).toBe(3); // 副本仍在场
     expect(promptThreshold).toContain('sha256:');
 
     // 手动路：同阈值路形
@@ -1658,7 +1695,7 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     expect(warnManual).toContain('stage=exhausted');
     expect(warnManual).toContain('reason=manual');
     const promptManual = rigManual.calls[0]!.prompt;
-    for (const callId of callIds) expect(pathCount(promptManual, callId)).toBe(3);
+    for (const callId of budgetedCallIds) expect(pathCount(promptManual, callId)).toBe(3);
     expect(promptManual).toContain('sha256:');
   });
 
@@ -1693,5 +1730,1070 @@ describe('批 D·④b 溢出兜底路终级④接线：reason 穿线与降级 wa
     ]) {
       expect(degraded).toContain(word);
     }
+  });
+});
+
+/* ---------------- 压缩批 E：生效窗口装配缝 / 并集预算接线 / 降级序判据预算随窗 / 溢出路无预算 / 接管缝调整收窄外缘 ---------------- */
+
+/** 真驱动形问答回合（user 先落；收尾桥接计量笔——零投影）；体量 = 汉字数 */
+function ledgerQaTurn(log: SessionLog, label: string, userHan = 800, assistantHan = 1_200): void {
+  log.append('user/message', { content: `任务 ${label}。${'问'.repeat(userHan)}`, source: 'user' });
+  log.append('turn/start', {});
+  log.append('assistant/message', {
+    content: [{ type: 'text', text: `回答 ${label}。${'答'.repeat(assistantHan)}` }],
+    stopReason: 'stop',
+  });
+  log.append('turn/end', { reason: 'completed' });
+  log.append('llm/usage', {
+    callId: `usage:${log.events().length}`,
+    model: 'seed/m1',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    priority: 'foreground',
+  });
+}
+
+/** 真驱动形工具回合：每条工具结果 resultHan 汉字（级①可截——超 4000 字符） */
+function ledgerToolTurn(log: SessionLog, label: string, resultHan: number, calls = 1): void {
+  log.append('user/message', { content: `任务 ${label}`, source: 'user' });
+  log.append('turn/start', {});
+  log.append('assistant/message', { content: [{ type: 'text', text: `先查 ${label}` }], stopReason: 'toolUse' });
+  for (let k = 1; k <= calls; k++) {
+    log.append('tool/call', {
+      toolCallId: `call-${label}-${k}`,
+      name: 'read',
+      arguments: JSON.stringify({ path: `/tmp/f-${label}-${k}.ts` }),
+    });
+  }
+  for (let k = 1; k <= calls; k++) {
+    log.append('tool/result', {
+      toolCallId: `call-${label}-${k}`,
+      content: `结果 ${label}-${k}。${'果'.repeat(resultHan)}`,
+    });
+  }
+  log.append('assistant/message', { content: [{ type: 'text', text: `收尾答 ${label}` }], stopReason: 'stop' });
+  log.append('turn/end', { reason: 'completed' });
+  log.append('llm/usage', {
+    callId: `usage:${log.events().length}`,
+    model: 'seed/m1',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    priority: 'foreground',
+  });
+}
+
+/** 失败尾 + retry 载体（driver occludeFailedTail 同形）；返回蒙布起止与载体 seq */
+function failedTail(log: SessionLog, withUser = true): { maskStart: number; maskEnd: number; carrier: number } {
+  if (withUser) log.append('user/message', { content: '将失败的指令', source: 'user' });
+  log.append('turn/start', {});
+  log.append('request/header', { config: { model: 'seed/m1' } });
+  const corpse = log.append('assistant/message', {
+    content: [],
+    stopReason: 'error',
+    errorMessage: 'prompt is too long',
+  });
+  log.append('turn/end', { reason: 'error' });
+  log.append('llm/usage', {
+    callId: `u:${log.events().length}`,
+    model: 'seed/m1',
+    usage: { input: 0, output: 0 },
+    priority: 'foreground',
+  });
+  const maskEnd = log.events().length - 1;
+  const seqs: number[] = [];
+  for (let seq = corpse.seq; seq <= maskEnd; seq++) seqs.push(seq);
+  const carrier = log.appendWithSurfaceOp(
+    'llm/retry',
+    { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+    { op: 'replace', start: corpse.seq, end: maskEnd },
+    seqs,
+  ).seq;
+  return { maskStart: corpse.seq, maskEnd, carrier };
+}
+
+/** 经正门写入一个完整压缩块（在飞期落账形 / 手动夹具——start + 载体 + 遮蔽指令 + 闭段事件）；返回载体 seq */
+function blockVia(log: SessionLog, covered: { start: number; end: number }): number {
+  log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+  const carrier = log.append('user/message', { content: `${SUMMARY_PREFIX} 手放块摘要`, source: 'compaction' }).seq;
+  const seqs: number[] = [];
+  for (let seq = covered.start; seq <= covered.end; seq++) seqs.push(seq);
+  log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier }, { op: 'replace', ...covered }, [
+    ...seqs,
+    carrier,
+  ]);
+  log.append('compaction/end', { reason: 'completed' });
+  return carrier;
+}
+
+/** 续入轮（turn/start 无 user/message） */
+function resumedTurn(log: SessionLog, label: string): void {
+  log.append('turn/start', {});
+  log.append('request/header', { config: { model: 'seed/m1' } });
+  log.append('assistant/message', { content: [{ type: 'text', text: `续入答 ${label}` }], stopReason: 'stop' });
+  log.append('turn/end', { reason: 'completed' });
+  log.append('llm/usage', {
+    callId: `u:${log.events().length}`,
+    model: 'seed/m1',
+    usage: { input: 0, output: 0 },
+    priority: 'foreground',
+  });
+}
+
+/** 素材 token 量尺（policy.test 同式——逐消息 pretty JSON 双道计数折算之和；prepareTranscript 的预算尺） */
+function materialTokensPretty(messages: readonly unknown[]): number {
+  let han = 0;
+  let other = 0;
+  for (const message of messages) {
+    const counts = splitCharCounts(JSON.stringify(message, null, 2));
+    han += counts.han;
+    other += counts.other;
+  }
+  return estimateTokensOf({ han, other });
+}
+
+/** 问答回合长日志（每轮 ≈ 1,200 token——体量参数可调） */
+function eQaLog(sessionId: string, turns: number, userHan = 800, assistantHan = 1_200): SessionLog {
+  const log = new SessionLog({ sessionId });
+  for (let n = 1; n <= turns; n++) ledgerQaTurn(log, `t${n}`, userHan, assistantHan);
+  return log;
+}
+
+/** 并集估算 token（与判阈兜底同尺：逐消息紧凑 JSON 双道计数求和后折算一次） */
+function unionTokensOf(messages: readonly ProjectedMessage[]): number {
+  let han = 0;
+  let other = 0;
+  for (const message of messages) {
+    const counts = splitCharCounts(JSON.stringify(message));
+    han += counts.han;
+    other += counts.other;
+  }
+  return estimateTokensOf({ han, other });
+}
+
+/** 一块落账的区间表（块内全部 compaction/surface 的信封区间，seq 升序） */
+function rangesOfBlock(log: SessionLog, before: number): { start: number; end: number }[] {
+  return log
+    .events()
+    .slice(before)
+    .filter((event) => event.type === 'compaction/surface')
+    .map((event) => ({ start: event.surfaceOp!.start, end: event.surfaceOp!.end }));
+}
+
+/** 落账前投影里落在区间并集内的消息 */
+const unionMessagesOf = (projection: readonly ProjectedMessage[], ranges: readonly { start: number; end: number }[]) =>
+  projection.filter((message) => ranges.some((range) => message.seq >= range.start && message.seq <= range.end));
+
+const carriersIn = (log: SessionLog) =>
+  log.projection().filter((message) => message.type === 'user' && message.source === 'compaction');
+
+const WINDOW_WARN = '[COMPACTION_WINDOW_UNRESOLVED]';
+
+describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026-12-06 批注）', () => {
+  it('三路取源：阈值路供笔携窗优先（缝不被咨询）；供笔缺席 → 缝（threshold 路、basis.effectiveWindow = 缝值）；溢出路 = 缝（overflow 路——触发请求的窗口）；手动路 = 缝（manual 路）；缝缺席 = 零行为变回落配置槽、零 warn', async () => {
+    const seamCalls: string[] = [];
+    const rig = makeRig([], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      contextWindowOf: (_log, path) => {
+        seamCalls.push(path);
+        return path === 'threshold' ? 10_000 : 64_000;
+      },
+    });
+    // 阈值路：供笔携窗 128K、input 50K → 39% 不触发（若按缝值 64K 则 78% 触发）——供笔优先、缝不被咨询
+    const supplied = sixTurnLog('s-seam-supplied');
+    rig.service.handleRunSettled({ log: supplied, usage: { input: 50_000, contextWindow: 128_000 } });
+    await rig.service.drain();
+    expect(supplied.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]);
+    expect(seamCalls).toEqual([]);
+    // 阈值路：供笔缺席（估算路）→ 缝（threshold 路）：判阈窗口 = 并集预算窗口 = 缝值 10K
+    const estimate = chineseLog('s-seam-estimate');
+    rig.service.handleRunSettled({ log: estimate });
+    await rig.service.drain();
+    expect(estimate.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      basis: 'estimate',
+      effectiveWindow: 10_000,
+    });
+    expect(seamCalls).toEqual(['threshold']);
+    // 溢出路 = 缝（overflow 路）；手动路 = 缝（manual 路）
+    expect(await rig.service.compactForOverflow(sixTurnLog('s-seam-overflow'))).toBe('compacted');
+    expect(await rig.service.compactNow(sixTurnLog('s-seam-manual'))).toBe('compacted');
+    expect(seamCalls.slice(1)).toEqual(['overflow', 'manual']);
+    expect(rig.warns.filter((message) => !message.includes('MATERIAL_DEGRADED'))).toEqual([]);
+  });
+
+  it('回落 warn 口径：未注入 = 零 warn；抛错 / 坏值（NaN / 负数 / 0 / Infinity）每次解析失败各一条 [COMPACTION_WINDOW_UNRESOLVED] 并回落配置槽（连失败两次 = 2 条——不做 warn-once；取值器恢复合法后不再计条、后续按缝值窗口）；返 undefined = 显式缺席回落不 warn', async () => {
+    // 抛错：每次解析失败各一条、回落配置槽（判阈窗口 = 配置 fallbackWindowTokens）
+    let broken = true;
+    const throwing = makeRig([], {
+      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      contextWindowOf: () => {
+        if (broken) throw new Error('目录点查故障');
+        return 8_000; // 恢复合法：按缝值窗口（≠ 配置槽 10K——可辨）
+      },
+    });
+    const first = chineseLog('s-seam-throw-1');
+    throwing.service.handleRunSettled({ log: first });
+    await throwing.service.drain();
+    expect(first.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      effectiveWindow: 10_000,
+    });
+    const second = chineseLog('s-seam-throw-2');
+    throwing.service.handleRunSettled({ log: second });
+    await throwing.service.drain();
+    const windowWarns = throwing.warns.filter((message) => message.startsWith(WINDOW_WARN));
+    expect(windowWarns).toHaveLength(2); // 连失败两次 = 2 条（无 warn-once）
+    expect(windowWarns[0]).toContain('生效窗口取值器抛错');
+    expect(windowWarns[0]).toContain('目录点查故障');
+    expect(windowWarns[0]).toContain('回落配置槽');
+    // 取值器恢复合法：不再计条、后续按缝值窗口
+    broken = false;
+    const third = chineseLog('s-seam-throw-3');
+    throwing.service.handleRunSettled({ log: third });
+    await throwing.service.drain();
+    expect(throwing.warns.filter((message) => message.startsWith(WINDOW_WARN))).toHaveLength(2);
+    expect(third.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      effectiveWindow: 8_000,
+    });
+    // 坏值四形：每次解析失败各一条、回落配置槽——同一 rig 连失败两次 = 2 条（不做 warn-once；
+    // 码面冷读清偿乙 R2：修前坏值四形各用新建 rig、每实例只失败一次，坏值支的「不做 warn-once」
+    // 零判别力——只有抛错支被锁）
+    for (const bad of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
+      const rig = makeRig([], {
+        config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+        contextWindowOf: () => bad,
+      });
+      for (const round of [1, 2]) {
+        const log = chineseLog(`s-seam-bad-${String(bad)}-${round}`);
+        rig.service.handleRunSettled({ log });
+        await rig.service.drain();
+        expect(log.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+          effectiveWindow: 10_000,
+        });
+      }
+      const warns = rig.warns.filter((message) => message.startsWith(WINDOW_WARN));
+      expect(warns, `坏值 ${String(bad)}`).toHaveLength(2);
+      for (const line of warns) {
+        expect(line).toContain('返坏值');
+        expect(line).toContain(`（${String(bad)}，threshold 路）`);
+      }
+    }
+    // 同一 rig 两次坏值形各异（NaN → −1）：各一条、文本各载当次坏值（非只记首条）
+    let badCalls = 0;
+    const mixed = makeRig([], {
+      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      contextWindowOf: () => ((badCalls += 1) === 1 ? Number.NaN : -1),
+    });
+    for (const round of [1, 2]) {
+      const log = chineseLog(`s-seam-bad-mixed-${round}`);
+      mixed.service.handleRunSettled({ log });
+      await mixed.service.drain();
+    }
+    expect(badCalls).toBe(2);
+    const mixedWarns = mixed.warns.filter((message) => message.startsWith(WINDOW_WARN));
+    expect(mixedWarns).toHaveLength(2);
+    expect(mixedWarns[0]).toContain('（NaN，threshold 路）');
+    expect(mixedWarns[1]).toContain('（-1，threshold 路）');
+    // 返 undefined：显式缺席——回落、不 warn
+    const absent = makeRig([], {
+      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      contextWindowOf: () => undefined,
+    });
+    const absentLog = chineseLog('s-seam-absent');
+    absent.service.handleRunSettled({ log: absentLog });
+    await absent.service.drain();
+    expect(absent.warns.filter((message) => message.startsWith(WINDOW_WARN))).toEqual([]); // 显式缺席不 warn
+    expect(absentLog.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      effectiveWindow: 10_000,
+    });
+    // 未注入：零行为变、零 warn（既有直装形——回落配置槽）
+    const plain = makeRig([], { config: { cooldownMs: 0, fallbackWindowTokens: 10_000 } });
+    const plainLog = chineseLog('s-seam-plain');
+    plain.service.handleRunSettled({ log: plainLog });
+    await plain.service.drain();
+    expect(plain.warns.filter((message) => message.startsWith(WINDOW_WARN))).toEqual([]);
+    expect(plainLog.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+      effectiveWindow: 10_000,
+    });
+  });
+
+  it('降级序判据预算随窗：生效预算 = min(配置 materialBudgetTokens, 0.6 × 生效窗口)——64K 窗下级①提前介入（素材 ≤ 配置 64K 但 > 38.4K → results-capped）、128K 窗取配置值零变（同一素材 stage=full、零 warn）（修前红：预算恒取配置 64K——64K 窗下不降级）', async () => {
+    const build = (sessionId: string): SessionLog => {
+      const log = new SessionLog({ sessionId });
+      for (let n = 1; n <= 12; n++) ledgerToolTurn(log, `t${n}`, 10_000);
+      return log;
+    };
+    const probe = build('s-seam-material-probe');
+    const plan = planSegment({
+      events: probe.events(),
+      messages: probe.projection(),
+      tailKeep: DEFAULT_COMPACTION_CONFIG.tailKeep,
+    })!;
+    const materialTokens = materialTokensPretty(plan.occluded);
+    const windowBudget = Math.floor(64_000 * UNION_BUDGET_RATIO);
+    expect(materialTokens).toBeGreaterThan(windowBudget); // > 0.6 × 64K → 64K 窗下须降级
+    expect(materialTokens).toBeLessThanOrEqual(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens); // ≤ 配置 64K → 大窗零变
+    const stageOf = (rig: ReturnType<typeof makeRig>): string | undefined =>
+      /stage=([a-z-]+)/.exec(rig.warns.find((message) => message.includes('COMPACTION_MATERIAL_DEGRADED')) ?? '')?.[1];
+    // 64K 窗（溢出路 = 触发请求的窗口）：级①介入
+    const small = makeRig(['摘要'], { contextWindowOf: () => 64_000 });
+    expect(await small.service.compactForOverflow(build('s-seam-material-64k'))).toBe('compacted');
+    expect(stageOf(small)).toBe('results-capped');
+    // 128K 窗：取配置值、零变
+    const large = makeRig(['摘要'], { contextWindowOf: () => 128_000 });
+    expect(await large.service.compactForOverflow(build('s-seam-material-128k'))).toBe('compacted');
+    expect(stageOf(large)).toBeUndefined();
+    expect(large.warns).toEqual([]);
+  });
+
+  it('插件失败回落位穿生效窗：阈值路 provider 槽抛错 → 回落宿主的降级序判据预算按本路生效窗（64K）而非配置槽 / 手动路窗——巨轮作首区间照入时级①介入（码面冷读清偿乙 S4；变异 B17〔回落位取手动路窗 200K〕下预算取配置 64K ≥ 素材 → 零降级）', async () => {
+    const log = new SessionLog({ sessionId: 's-seam-fallback-window' });
+    ledgerQaTurn(log, 't1'); // head 保护首个完整 turn
+    ledgerQaTurn(log, 't2'); // 首单元（小）——触发 1 在此 turn 边界切分、巨轮留待
+    ledgerToolTurn(log, 'giant', 18_000, 4); // 巨轮：tool/result ×4 各 18,000 汉字 ≈ 43K token
+    for (let n = 3; n <= 10; n++) ledgerQaTurn(log, `t${n}`);
+    // 夹具自证：无预算案素材 ∈ (0.6 × 64K, 64K] token——64K 窗须降级、配置槽 200K 窗不降级（两读可辨）
+    const unbudgeted = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    const materialTokens = unionTokensOf(unionMessagesOf(log.projection(), unbudgeted.ranges));
+    expect(materialTokens).toBeGreaterThan(Math.floor(64_000 * UNION_BUDGET_RATIO));
+    expect(materialTokens).toBeLessThanOrEqual(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+    const rig = makeRig(['宿主摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      // 手动路另给大窗——回落位若误取手动路窗（配置槽静态值）即可辨
+      contextWindowOf: (_log, path) => (path === 'manual' ? 200_000 : 64_000),
+      getProvider: () => ({
+        pluginId: 'p-throw',
+        fn: async () => {
+          throw new Error('插件抛错');
+        },
+      }),
+    });
+    rig.service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 64_000 } }); // 触发 1：小首单元入案、巨轮留待
+    await rig.service.drain();
+    rig.service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 64_000 } }); // 触发 2：巨轮作首区间照入
+    await rig.service.drain();
+    const fallbacks = log.events().filter((event) => event.type === 'compaction/fallback');
+    expect(fallbacks.map((event) => (event.data as { stage: string }).stage)).toEqual(['throw', 'throw']); // 两次回落宿主
+    expect(
+      log
+        .events()
+        .filter((event) => event.type === 'compaction/end')
+        .map((event) => (event.data as { reason: string }).reason),
+    ).toEqual(['completed', 'completed']);
+    const degraded = rig.warns.filter((message) => message.includes('COMPACTION_MATERIAL_DEGRADED'));
+    expect(degraded).toHaveLength(1); // 仅触发 2（巨轮作首区间）——回落位按 64K 窗预算降级
+    expect(degraded[0]).toContain('reason=threshold');
+  });
+});
+
+describe('压缩批 E：并集预算接线（阈值路 / 手动路）与溢出路无预算（05 §2.1 区间规划防嵌套段行尾 2026-12-06 批注「并集预算」）', () => {
+  const WINDOW = 64_000;
+  const BUDGET = Math.floor(WINDOW * UNION_BUDGET_RATIO);
+
+  it('手动路：将超预算的区间在 turn 边界切分——首块终点 = turn/end、并集 ≤ U；第二块续接起点 = 切分点之后；连压至 nothing 全程零失败闭段、逐块并集 ≤ U（修前红：无预算——首块照入整区间、并集 > U）', async () => {
+    const rig = makeRig([], { config: { cooldownMs: 0 }, contextWindowOf: () => WINDOW });
+    const log = eQaLog('s-budget-manual', 60); // ≈ 70K token > U = 38.4K
+    const blocks: { start: number; end: number }[][] = [];
+    for (let round = 0; round < 6; round++) {
+      const before = log.events().length;
+      const projection = log.projection();
+      const outcome = await rig.service.compactNow(log);
+      expect(
+        log
+          .events()
+          .slice(before)
+          .filter((event) => event.type === 'compaction/end' && (event.data as { reason: string }).reason === 'failed'),
+      ).toEqual([]);
+      if (outcome === 'nothing') break;
+      expect(outcome).toBe('compacted');
+      const ranges = rangesOfBlock(log, before);
+      blocks.push(ranges);
+      // 并集 ≤ U；切分点 = turn/end（切分块）；未切分的末块收在触发时刻 T（tail 锚前一位——计量笔）
+      expect(unionTokensOf(unionMessagesOf(projection, ranges)), `块 ${round + 1} 并集`).toBeLessThanOrEqual(BUDGET);
+      const anchor = projection[projection.length - DEFAULT_COMPACTION_CONFIG.tailKeep]!;
+      const tailBound = Math.min(anchor.seq - 1, log.lastClosedBoundary());
+      for (const range of ranges) {
+        const terminal = log.events()[range.end]!.type;
+        expect(
+          terminal === 'turn/end' ||
+            (log.events()[range.end]!.seq === tailBound && (terminal === 'llm/usage' || terminal === 'turn/start')),
+          `块 ${round + 1} 终点位事件 ${terminal}`,
+        ).toBe(true);
+      }
+      // 续接：下一块起点 = 上一块终点之后（留待段紧跟在前、不被任何块隔开）
+      // 「续接起点 = 终点 + 1」是游标初值——实际区间起点在其后首个 turn 体事件（可夹零投影的 llm/usage）
+      if (round > 0) {
+        expect(ranges[0]!.start).toBeGreaterThan(blocks.at(-2)!.at(-1)!.end);
+        expect(ranges[0]!.start).toBeLessThanOrEqual(blocks.at(-2)!.at(-1)!.end + 3);
+        expect(isInterTurnEvent(log.events()[ranges[0]!.start]!), `块 ${round + 1} 起点位事件`).toBe(false); // turn 体事件位
+      }
+    }
+    expect(blocks.length).toBeGreaterThanOrEqual(2); // 确实切分为多块
+    // 全部可压消息最终入案（续接完整性）：其后至多剩 tail 首条 1 条消息（登记形⑩ 既有形）或诚实 nothing
+    const finalBefore = log.events().length;
+    expect(['compacted', 'nothing']).toContain(await rig.service.compactNow(log));
+    expect(unionMessagesOf(log.projection(), rangesOfBlock(log, finalBefore)).length).toBeLessThanOrEqual(1);
+    expect(rig.warns).toEqual([]);
+  });
+
+  it('阈值路·追压形（冷却期内涨到 ≈ 窗）：一块回到判阈线下——压前估算 ≥ 线、压后 < 线；宿主原案先经并集预算裁案再派发（监听器见到的是预算案——外缘 = 末区间终点、并集 ≤ U）', async () => {
+    const seen: { start: number; end: number; ranges: unknown }[] = [];
+    const rig = makeRig([], {
+      config: { cooldownMs: 0, fallbackWindowTokens: WINDOW },
+      contextWindowOf: () => WINDOW,
+      onBeforeCompact: async (input) => {
+        seen.push({ start: input.plan.start, end: input.plan.end, ranges: input.plan.ranges });
+        return { value: input };
+      },
+    });
+    const log = new SessionLog({ sessionId: 's-budget-threshold' });
+    // 压前估算拉到 ≈ 0.9 × 窗（≥ 判阈线 32K）
+    while (estimateTokensOf(log.projectedCharCounts()) < 57_000) ledgerQaTurn(log, `t${log.events().length}`);
+    const projection = log.projection();
+    expect(estimateTokensOf(log.projectedCharCounts()) / WINDOW).toBeGreaterThanOrEqual(0.5);
+    rig.service.handleRunSettled({ log }); // 估算路结算
+    await rig.service.drain();
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 监听器见到的是预算案：plan.ranges 在场、外缘 end = 末区间终点、并集 ≤ U
+    expect(seen).toHaveLength(1);
+    const ranges = seen[0]!.ranges as { start: number; end: number }[];
+    expect(ranges.length).toBeGreaterThanOrEqual(1);
+    expect(seen[0]!.end).toBe(ranges.at(-1)!.end);
+    expect(unionTokensOf(unionMessagesOf(projection, ranges))).toBeLessThanOrEqual(BUDGET);
+    // 一块回线下
+    expect(estimateTokensOf(log.projectedCharCounts())).toBeLessThan(WINDOW / 2);
+    expect(rig.warns).toEqual([]);
+  });
+
+  it('真不可切单元照入：巨轮（单个 turn 单元 > U）作后续区间——不切、照入该单元本身、一拍 completed（并集 > U 如实、超预算素材交降级序）；照入之后下一块的续接起点 = 照入区间终点之后、照常入案；巨轮之后是 turn 单元时仍只照入单元本身', async () => {
+    const rig = makeRig(['摘要'], { config: { cooldownMs: 0 }, contextWindowOf: () => WINDOW });
+    const log = new SessionLog({ sessionId: 's-budget-giant' });
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `t${n}`); // 前置小轮
+    failedTail(log); // 蒙布孔——把巨轮隔成后续区间
+    ledgerToolTurn(log, '巨轮', 40_000, 6); // 巨轮：6 条 40,000 字结果 ≈ 144K token > U
+    const giantTurnEnd = log.events().findLast((event) => event.type === 'turn/end')!.seq;
+    for (let n = 1; n <= 4; n++) ledgerQaTurn(log, `尾随${n}`); // 巨轮之后是 turn 单元
+    const giantSeqs = log
+      .projection()
+      .filter((message) => message.type === 'toolResult')
+      .map((message) => message.seq);
+    expect(giantSeqs).toHaveLength(6);
+    expect(unionTokensOf(log.projection().filter((message) => giantSeqs.includes(message.seq)))).toBeGreaterThan(
+      BUDGET,
+    );
+    const before = log.events().length;
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    const ranges = rangesOfBlock(log, before);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 巨轮作后续区间被照入（一拍 completed、并集 > U 如实）；其后的尾随单元留待（只照入单元本身）
+    const giantRange = ranges.find((range) => giantSeqs.every((seq) => seq >= range.start && seq <= range.end))!;
+    expect(giantRange).toBeDefined();
+    expect(giantRange.end).toBe(giantTurnEnd);
+    expect(ranges.at(-1)).toEqual(giantRange);
+    expect(log.projection().filter((message) => giantSeqs.includes(message.seq))).toHaveLength(0);
+    // 下一块：续接起点 = 照入区间终点之后（计量笔之后首个 turn 体事件）、照常入案留待的尾随单元
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `再${n}`);
+    const next = log.events().length;
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    const nextRanges = rangesOfBlock(log, next);
+    expect(nextRanges[0]!.start).toBe(giantRange.end + 2);
+    expect(log.events()[giantRange.end + 1]!.type).toBe('llm/usage');
+    expect(rig.warns.filter((message) => !message.includes('MATERIAL_DEGRADED'))).toEqual([]);
+  });
+
+  it('预算余量耗尽形：非首区间的首单元 ≤ U、只是放不进「U − 已入案」→ 该区间及其后留待（零失败闭段、下一块自空预算起照常入案）；切分点只认 turn/end（U 边界落 tool 配对中间不切）', async () => {
+    // 预算余量耗尽：〔30 轮普通 bulk ≈ 36K〕〔蒙布孔〕〔10 轮大轮（每轮 ≈ 3.6K）〕——首区间入案后余量 < 一轮大轮
+    const rig = makeRig([], { config: { cooldownMs: 0 }, contextWindowOf: () => WINDOW });
+    const log = eQaLog('s-budget-exhausted', 30);
+    failedTail(log);
+    for (let n = 1; n <= 10; n++) ledgerQaTurn(log, `big${n}`, 3_000, 3_000);
+    const projection = log.projection();
+    const before = log.events().length;
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    const ranges = rangesOfBlock(log, before);
+    expect(ranges).toHaveLength(1); // 次区间（大轮）首单元 > 余量 → 整体留待
+    expect(ranges[0]!.end).toBe(log.events().findLast((event) => event.type === 'llm/retry')!.surfaceOp!.start - 1); // 首区间止于蒙布之前
+    const union = unionTokensOf(unionMessagesOf(projection, ranges));
+    expect(union).toBeLessThanOrEqual(BUDGET);
+    expect(BUDGET - union).toBeLessThan(3_600); // 余量 < 一轮大轮（≈ 3.6K）
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 下一块自空预算起：大轮区间照常入案
+    const second = log.events().length;
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    const secondRanges = rangesOfBlock(log, second);
+    expect(secondRanges[0]!.start).toBeGreaterThan(ranges[0]!.end); // 越过蒙布与 retry 载体（起点推进）
+    expect(secondRanges.at(-1)!.end).toBeGreaterThan(ranges[0]!.end); // 大轮区间照常入案
+    expect(
+      log
+        .events()
+        .filter((event) => event.type === 'compaction/end' && (event.data as { reason: string }).reason === 'failed'),
+    ).toEqual([]);
+    // 切分点只认 turn/end：工具回合（call/result 配对）——切点恒在某 turn/end、不切配对
+    const pairingRig = makeRig([], { config: { cooldownMs: 0 }, contextWindowOf: () => WINDOW });
+    const pairingLog = new SessionLog({ sessionId: 's-budget-pairing' });
+    for (let n = 1; n <= 40; n++) ledgerToolTurn(pairingLog, `t${n}`, 1_500, 2);
+    const pairingBefore = pairingLog.events().length;
+    expect(await pairingRig.service.compactNow(pairingLog)).toBe('compacted');
+    const pairingRanges = rangesOfBlock(pairingLog, pairingBefore);
+    expect(pairingRanges.length).toBeGreaterThanOrEqual(1);
+    for (const range of pairingRanges) {
+      expect(pairingLog.events()[range.end]!.type).toBe('turn/end');
+      expect(endCutsToolPairing(range.end, pairingLog.events())).toBe(false);
+    }
+  });
+
+  it('U 把块首区间挤出 → 延后一拍并入、不搁浅：自救块首段在案尾、U 被前序区间用尽 → 留待；下一块并入自救块载体（块首段）', async () => {
+    const rig = makeRig(['摘要'], { config: { cooldownMs: 0, tailKeep: 4 }, contextWindowOf: () => WINDOW });
+    const log = eQaLog('s-budget-crowdout', 40); // 前序 bulk（单块压不完——≈ 48K > U）
+    failedTail(log);
+    const rescueCarrier = blockVia(log, { start: 5, end: 9 }); // 自救块紧随 retry 载体（手放——不动前序 bulk）
+    for (let n = 1; n <= 8; n++) ledgerQaTurn(log, `n${n}`);
+    const projection = log.projection();
+    const before = log.events().length;
+    expect(await rig.service.compactNow(log)).toBe('compacted');
+    const first = rangesOfBlock(log, before);
+    // 首块并集 ≤ U 且未达自救块首（块首区间被预算挤出——留待）
+    expect(unionTokensOf(unionMessagesOf(projection, first))).toBeLessThanOrEqual(BUDGET);
+    expect(first.at(-1)!.end).toBeLessThan(rescueCarrier);
+    expect(log.projection().some((message) => message.seq === rescueCarrier)).toBe(true); // 尚未并入——留待、不算搁浅
+    // 连压至留待耗尽——自救载体并入（块首段）、载体恒回 1
+    let merged = false;
+    for (let round = 0; round < 6; round++) {
+      const at = log.events().length;
+      const outcome = await rig.service.compactNow(log);
+      if (outcome === 'nothing') break;
+      expect(outcome, `连压第 ${round + 1} 块`).toBe('compacted');
+      if (rangesOfBlock(log, at).some((range) => rescueCarrier >= range.start && rescueCarrier <= range.end))
+        merged = true;
+    }
+    expect(merged).toBe(true);
+    // 零新消息连压的载体暂态（登记形③——留待块链 / 背靠背）有界；来新消息入账后并回 1
+    expect(carriersIn(log).length).toBeLessThanOrEqual(8);
+    for (let n = 1; n <= 12; n++) ledgerQaTurn(log, `f${n}`);
+    for (let round = 0; round < 3 && carriersIn(log).length > 1; round++) {
+      await rig.service.compactNow(log);
+    }
+    expect(carriersIn(log)).toHaveLength(1);
+    expect(rig.warns).toEqual([]);
+  });
+
+  it('溢出路无并集预算：同一日志手动路切多块、溢出路一块覆盖全部可压消息（并集 > U 如实、末段终点 = T）；其后 overflow 入口诚实 nothing（入口早返两处零变）', async () => {
+    const budgeted = makeRig([], { config: { cooldownMs: 0 }, contextWindowOf: () => WINDOW });
+    const manualLog = eQaLog('s-budget-manual-count', 60);
+    let manualBlocks = 0;
+    for (;;) {
+      const outcome = await budgeted.service.compactNow(manualLog);
+      if (outcome !== 'compacted') break;
+      manualBlocks += 1;
+    }
+    expect(manualBlocks).toBeGreaterThanOrEqual(2);
+    const unbudgeted = makeRig(['摘要'], { contextWindowOf: () => WINDOW });
+    const overflowLog = eQaLog('s-budget-overflow', 60);
+    const projection = overflowLog.projection();
+    const anchor = projection[projection.length - DEFAULT_COMPACTION_CONFIG.tailKeep]!;
+    const tailBound = Math.min(anchor.seq - 1, overflowLog.lastClosedBoundary());
+    const before = overflowLog.events().length;
+    expect(await unbudgeted.service.compactForOverflow(overflowLog)).toBe('compacted');
+    const ranges = rangesOfBlock(overflowLog, before);
+    expect(unionTokensOf(unionMessagesOf(projection, ranges))).toBeGreaterThan(BUDGET); // 无预算——一块全覆盖
+    expect(overflowLog.events().filter((event) => event.type === 'compaction/start')).toHaveLength(1);
+    expect(ranges.at(-1)!.end).toBe(tailBound); // 末段终点 = 触发时刻 T
+    // 其后再压：留待段耗尽——至多剩 tail 首条 1 条消息（登记形⑩ 既有形）或诚实 nothing
+    const again = overflowLog.events().length;
+    const againOutcome = await unbudgeted.service.compactForOverflow(overflowLog);
+    expect(['compacted', 'nothing']).toContain(againOutcome);
+    void again;
+  });
+});
+
+describe('压缩批 E：64K 窗回归夹具（每轮一 retry 长 run）——三路皆成、摘要请求估算 ≤ 窗、64 段触顶后的自救续入', () => {
+  const WINDOW = 64_000;
+  const BUDGET = Math.floor(WINDOW * UNION_BUDGET_RATIO);
+
+  /** 一轮重试回合（失败轮〔含 user〕+ retry 载体 + 续入轮成功） */
+  function retryRound(log: SessionLog, label: string): void {
+    failedTail(log);
+    resumedTurn(log, label);
+  }
+
+  /** 窗模型通道：摘要请求 prompt 的估算 token 超窗即抛（模拟真实通道的「请求超窗」）；记录每次请求估算 */
+  function windowRig() {
+    const requests: number[] = [];
+    const warns: string[] = [];
+    const channel: SummaryChannel = {
+      complete: async (request) => {
+        const tokens = estimateTokensOf(splitCharCounts(request.prompt));
+        requests.push(tokens);
+        if (tokens > WINDOW) throw new Error(`窗模型：摘要请求估算 ${tokens} token 超窗 ${WINDOW}`);
+        return { text: `摘要#${requests.length}` };
+      },
+    };
+    const service = createCompactionService({
+      channel,
+      config: { cooldownMs: 0, fallbackWindowTokens: WINDOW },
+      warn: (message) => warns.push(message),
+    });
+    return { service, requests, warns };
+  }
+
+  /** 夹具：首次压缩（估算路结算、判阈线 32K）后长 run——80 ×〔问答回合 + 重试回合〕，压前估算 ≈ 140K+ */
+  function buildLongRun(sessionId: string, service: CompactionService): SessionLog {
+    const log = new SessionLog({ sessionId });
+    while (estimateTokensOf(log.projectedCharCounts()) < 34_000) ledgerQaTurn(log, `a${log.events().length}`);
+    service.handleRunSettled({ log }); // 估算路结算（生效窗口 = 配置槽 64K）——首次压缩单区间
+    return log;
+  }
+
+  it('溢出路：一块恰 64 段（触顶）、请求估算 ≤ 窗、compacted；留待段由下一次自救续入（下一块起点 = 上块终点之后）、压后估算 < 窗', async () => {
+    const rig = windowRig();
+    const log = buildLongRun('s-window-overflow', rig.service);
+    await rig.service.drain();
+    expect(log.events().filter((event) => event.type === 'compaction/end')).toHaveLength(1);
+    for (let r = 0; r < 80; r++) {
+      ledgerQaTurn(log, `r${r}-q`);
+      retryRound(log, `r${r}`);
+    }
+    expect(estimateTokensOf(log.projectedCharCounts())).toBeGreaterThan(100_000);
+    failedTail(log); // 溢出失败尾
+    const callsBefore = rig.requests.length;
+    const before = log.events().length;
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    const block = rangesOfBlock(log, before);
+    expect(block).toHaveLength(MAX_SEGMENT_RANGES); // 触顶（每轮一 retry——孔数 > 63）
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    const peak = Math.max(...rig.requests.slice(callsBefore));
+    expect(peak).toBeLessThanOrEqual(WINDOW); // 请求入窗（判据预算随窗 + 级④）
+    expect(peak).toBeLessThan(WINDOW * 0.8);
+    // 留待段：下一次自救续入——下一块起点 = 上块终点之后
+    resumedTurn(log, 'r');
+    for (let r = 0; r < 10; r++) {
+      ledgerQaTurn(log, `s${r}-q`);
+      retryRound(log, `s${r}`);
+    }
+    failedTail(log);
+    const callsSecond = rig.requests.length;
+    const second = log.events().length;
+    expect(await rig.service.compactForOverflow(log)).toBe('compacted');
+    const secondRanges = rangesOfBlock(log, second);
+    // 下一块起点 = 上块终点之后（越过封顶上块的蒙布与 retry 载体——起点推进）
+    expect(secondRanges[0]!.start).toBeGreaterThan(block.at(-1)!.end);
+    expect(secondRanges[0]!.start).toBeLessThanOrEqual(block.at(-1)!.end + 6);
+    expect(Math.max(...rig.requests.slice(callsSecond))).toBeLessThanOrEqual(WINDOW);
+    expect(estimateTokensOf(log.projectedCharCounts())).toBeLessThan(WINDOW);
+    expect(
+      log
+        .events()
+        .filter(
+          (event) => event.type === 'compaction/end' && (event.data as { reason: string }).reason !== 'completed',
+        ),
+    ).toEqual([]);
+  }, 120_000);
+
+  it('阈值路（估算路结算、生效窗口 64K、U = 38.4K）：每拍并集 ≤ U、请求估算 ≤ 窗、逐拍推进直至回线下；手动路同形（回线下后 nothing）', async () => {
+    const rig = windowRig();
+    const log = buildLongRun('s-window-threshold', rig.service);
+    await rig.service.drain();
+    for (let r = 0; r < 80; r++) {
+      ledgerQaTurn(log, `r${r}-q`);
+      retryRound(log, `r${r}`);
+    }
+    let beats = 0;
+    for (; beats < 8; beats++) {
+      const projection = log.projection();
+      const callsBefore = rig.requests.length;
+      const before = log.events().length;
+      rig.service.handleRunSettled({ log });
+      await rig.service.drain();
+      const ranges = rangesOfBlock(log, before);
+      if (ranges.length === 0) break; // 回线下——below 不落账
+      expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+      expect(unionTokensOf(unionMessagesOf(projection, ranges)), `拍 ${beats + 1} 并集`).toBeLessThanOrEqual(BUDGET);
+      expect(Math.max(...rig.requests.slice(callsBefore)), `拍 ${beats + 1} 请求`).toBeLessThanOrEqual(WINDOW);
+    }
+    expect(beats).toBeGreaterThanOrEqual(2);
+    expect(estimateTokensOf(log.projectedCharCounts())).toBeLessThan(WINDOW / 2);
+    // 回线下后：手动路至多剩 tail 首条 1 条消息（登记形⑩ 既有形）或诚实 nothing
+    const finalBefore = log.events().length;
+    expect(['compacted', 'nothing']).toContain(await rig.service.compactNow(log));
+    const finalRanges = rangesOfBlock(log, finalBefore);
+    expect(unionMessagesOf(log.projection(), finalRanges).length).toBeLessThanOrEqual(1);
+    expect(
+      log
+        .events()
+        .filter(
+          (event) => event.type === 'compaction/end' && (event.data as { reason: string }).reason !== 'completed',
+        ),
+    ).toEqual([]);
+  }, 120_000);
+});
+
+describe('压缩批 E：接管缝——调整 = 收窄外缘（05 §2.1 接管缝第 3 条 2026-12-06 批注）', () => {
+  /**
+   * 夹具（让位孔形）：5 轮 → 劈开的工具轮〔插入块 B：start@29 载体@30 surface@31〔5..9〕end@32〕→ 结算拍块 C
+   * 〔start@37 载体@38 surface@39〔10..24〕end@40〕→ 8 轮；宿主原案三区间，外缘之内夹着让位段的可见投影消息
+   */
+  function yieldFixture(sessionId: string): SessionLog {
+    const log = new SessionLog({ sessionId });
+    for (let n = 1; n <= 5; n++) ledgerQaTurn(log, `q${n}`, 10, 10); // 0..24
+    log.append('user/message', { content: '任务 工具', source: 'user' }); // 25
+    log.append('turn/start', {}); // 26
+    log.append('assistant/message', { content: [{ type: 'text', text: '先查' }], stopReason: 'toolUse' }); // 27
+    log.append('tool/call', { toolCallId: 'k-1', name: 'read', arguments: '{}' }); // 28
+    log.append('compaction/start', { reason: 'threshold', willRetry: true }); // 29
+    log.append('user/message', { content: '插入块摘要', source: 'compaction' }); // 30
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: 30 },
+      { op: 'replace', start: 5, end: 9 },
+      [5, 6, 7, 8, 9, 30],
+    ); // 31
+    log.append('compaction/end', { reason: 'completed' }); // 32
+    log.append('tool/result', { toolCallId: 'k-1', content: '结果' }); // 33
+    log.append('assistant/message', { content: [{ type: 'text', text: '收尾答' }], stopReason: 'stop' }); // 34
+    log.append('turn/end', { reason: 'completed' }); // 35
+    log.append('llm/usage', {
+      callId: 'u36',
+      model: 'seed/m1',
+      usage: { input: 0, output: 0 },
+      priority: 'foreground',
+    }); // 36
+    log.append('compaction/start', { reason: 'threshold', willRetry: true }); // 37
+    log.append('user/message', { content: '结算拍块摘要', source: 'compaction' }); // 38
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: 38 }, { op: 'replace', start: 10, end: 24 }, [
+      ...Array.from({ length: 15 }, (_, i) => 10 + i),
+      38,
+    ]); // 39
+    log.append('compaction/end', { reason: 'completed' }); // 40
+    for (let n = 1; n <= 8; n++) ledgerQaTurn(log, `n${n}`, 10, 10); // 41..80
+    return log;
+  }
+
+  /** 让位段的可见投影消息 seq（在宿主原案外缘之内、不在任何区间） */
+  const holeSeqsOf = (log: SessionLog, ranges: readonly { start: number; end: number }[]): number[] =>
+    log
+      .projection()
+      .filter((message) => message.seq > ranges[0]!.start && message.seq < ranges.at(-1)!.end)
+      .filter((message) => !ranges.some((range) => message.seq >= range.start && message.seq <= range.end))
+      .map((message) => message.seq);
+
+  it('调整 = 收窄外缘：各区间按调整外缘裁剪、孔不变；素材 / 规模逐裁剪区间取（让位段可见消息不入素材与计数）；监听器自填的 ranges 不采；provider 槽素材 = 调整案并集；手动排队兑现回执数字 = 合计', async () => {
+    const log = yieldFixture('s-adjust-clip');
+    const host = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(host.ranges).toHaveLength(3);
+    expect(holeSeqsOf(log, host.ranges).length).toBeGreaterThan(0); // 断言面非空洞：外缘之内夹着让位段
+    const adjustedEnd = host.ranges[2]!.start + 2; // 末区间中段
+    let providerInput: { occluded: readonly ProjectedMessage[]; ranges: unknown } | undefined;
+    const rig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      getProvider: () => ({
+        pluginId: 'p-e',
+        fn: async (input) => {
+          providerInput = { occluded: input.occluded, ranges: input.plan.ranges };
+          return { text: '插件摘要' };
+        },
+      }),
+      onBeforeCompact: async (input) => ({
+        // 监听器自填的 ranges（伪造）——宿主不采
+        value: { ...input, plan: { start: input.plan.start, end: adjustedEnd, ranges: [{ start: 0, end: 0 }] } },
+      }),
+    });
+    const projection = log.projection();
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(log.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    // 生效 = 裁剪后的区间表（孔不变、末区间按外缘收窄；监听器自填的 ranges 不采）
+    const effective = [host.ranges[0]!, host.ranges[1]!, { start: host.ranges[2]!.start, end: adjustedEnd }];
+    expect(rangesOfBlock(log, before)).toEqual(effective);
+    // provider 槽素材 = 调整案并集（逐区间取——让位段消息不在场）
+    // provider 槽顶替宿主通道——宿主通道零调用；槽入参 plan.ranges = 调整案区间表、素材 = 调整案并集
+    expect(providerInput).toBeDefined();
+    expect(rig.calls).toHaveLength(0);
+    expect(providerInput!.ranges).toEqual(effective);
+    expect(providerInput!.occluded.map((message) => message.seq)).toEqual(
+      projection
+        .filter((message) => effective.some((range) => message.seq >= range.start && message.seq <= range.end))
+        .map((message) => message.seq),
+    );
+    for (const seq of holeSeqsOf(log, host.ranges)) {
+      expect(providerInput!.occluded.some((message) => message.seq === seq)).toBe(false);
+    }
+    expect(log.projection().some((message) => holeSeqsOf(log, host.ranges).includes(message.seq))).toBe(true); // 让位段仍在投影
+    // 手动排队兑现回执数字 = 合计（多区间案的并集条数——入口签名不变）
+    const settled: ManualQueuedSettledEvent[] = [];
+    const queued = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onManualQueuedSettled: (event) => settled.push(event),
+    });
+    const queuedLog = yieldFixture('s-adjust-receipt');
+    expect(await queued.service.compactNow(queuedLog, { busy: true })).toBe('queued');
+    queued.service.handleRunSettled({ log: queuedLog, usage: { input: 1, contextWindow: 200_000 } }); // below——只排干
+    await queued.service.drain();
+    expect(settled).toHaveLength(1);
+    const reference = yieldFixture('s-adjust-receipt-ref');
+    const queuedHost = planSegment({ events: reference.events(), messages: reference.projection(), tailKeep: 4 })!;
+    expect(settled[0]).toMatchObject({
+      outcome: 'compacted',
+      occludedMessages: queuedHost.occludedMessages,
+      occludedChars: queuedHost.occludedChars,
+    });
+  });
+
+  it('裁剪后零投影区间一律剔除（次序 = 裁剪 → 配对规范化 → 块首守卫 → 零投影剔除）：续入轮形〔turn/start, request/header〕零投影 → 剔除、余段生效、零 fallback；块首段只剩 compaction/start → 守卫先收到载体、非零生效；整段裁空 → 其后区间剔除；外缘整段落让位段（各区间皆空）= 非法调整——fallback(rejected) + 宿主原案续跑', async () => {
+    // 续入轮形：自救块之后的续入轮〔turn/start, request/header, assistant〕——裁到 request/header 止 = 零投影
+    const resumed = new SessionLog({ sessionId: 's-adjust-empty-resumed' });
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(resumed, `q${n}`, 10, 10);
+    failedTail(resumed);
+    const rescueRig = makeRig(['自救'], { config: { cooldownMs: 0, tailKeep: 4 } });
+    expect(await rescueRig.service.compactForOverflow(resumed)).toBe('compacted'); // 自救块紧随 retry 载体
+    resumedTurn(resumed, 'r');
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(resumed, `n${n}`, 10, 10);
+    const resumedHost = planSegment({ events: resumed.events(), messages: resumed.projection(), tailKeep: 4 })!;
+    expect(resumedHost.ranges).toHaveLength(3);
+    expect(resumed.events()[resumedHost.ranges[2]!.start]!.type).toBe('turn/start');
+    expect(resumed.events()[resumedHost.ranges[2]!.start + 1]!.type).toBe('request/header');
+    const resumedRig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: input.plan.start, end: resumedHost.ranges[2]!.start + 1 } },
+      }),
+    });
+    const beforeResumed = resumed.events().length;
+    resumedRig.service.handleRunSettled({ log: resumed, usage: FIRE_USAGE });
+    await resumedRig.service.drain();
+    expect(rangesOfBlock(resumed, beforeResumed)).toEqual(resumedHost.ranges.slice(0, 2)); // 零投影区间剔除
+    expect(resumed.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    expect(resumed.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 让位落点段〔计量笔, compaction/start, 载体〕：调整终点 = 计量笔 →〔36..36〕零投影 → 剔除
+    // （守卫 (b)：终点已在块首前一位——不进位）
+    const partial = yieldFixture('s-adjust-empty-partial');
+    const host = planSegment({ events: partial.events(), messages: partial.projection(), tailKeep: 4 })!;
+    expect(partial.events()[host.ranges[1]!.start]!.type).toBe('llm/usage');
+    expect(partial.events()[host.ranges[1]!.start + 1]!.type).toBe('compaction/start');
+    const usageRig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: input.plan.start, end: host.ranges[1]!.start } },
+      }),
+    });
+    const beforeUsage = partial.events().length;
+    usageRig.service.handleRunSettled({ log: partial, usage: FIRE_USAGE });
+    await usageRig.service.drain();
+    expect(rangesOfBlock(partial, beforeUsage)).toEqual([host.ranges[0]]);
+    expect(partial.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    // 块首段只剩 compaction/start：调整终点 = 块首@37 →〔37..37〕零投影 → 块首守卫先收到载体@38 → 非零生效
+    const head = yieldFixture('s-adjust-empty-head');
+    const headRig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: input.plan.start, end: host.ranges[1]!.start + 1 } },
+      }),
+    });
+    const beforeHead = head.events().length;
+    headRig.service.handleRunSettled({ log: head, usage: FIRE_USAGE });
+    await headRig.service.drain();
+    expect(rangesOfBlock(head, beforeHead)).toEqual([host.ranges[0], host.ranges[1]]);
+    expect(head.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    // 整段裁空：调整终点收到首区间末 → 其后两区间整体剔除
+    const whole = yieldFixture('s-adjust-empty-whole');
+    const wholeRig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: input.plan.start, end: host.ranges[0]!.end } },
+      }),
+    });
+    const beforeWhole = whole.events().length;
+    wholeRig.service.handleRunSettled({ log: whole, usage: FIRE_USAGE });
+    await wholeRig.service.drain();
+    expect(rangesOfBlock(whole, beforeWhole)).toEqual([host.ranges[0]]);
+    // 外缘整段落让位段：各区间皆裁空 → 并集无投影消息 = 非法调整（既有律）
+    const hole = yieldFixture('s-adjust-empty-hole');
+    const holeRig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: host.ranges[0]!.end + 1, end: host.ranges[1]!.start - 1 } },
+      }),
+    });
+    const beforeHole = hole.events().length;
+    holeRig.service.handleRunSettled({ log: hole, usage: FIRE_USAGE });
+    await holeRig.service.drain();
+    const fallbacks = hole.events().filter((event) => event.type === 'compaction/fallback');
+    expect(fallbacks).toHaveLength(1);
+    expect(fallbacks[0]!.data).toMatchObject({ stage: 'rejected' });
+    expect(String((fallbacks[0]!.data as { error: string }).error)).toContain('区间内无投影消息');
+    expect(rangesOfBlock(hole, beforeHole)).toEqual(host.ranges); // 宿主原案续跑
+  });
+
+  it('调整途终点侧块首守卫（同规划面两分支、界 = 宿主原案终点）：调整终点落上一块 compaction/start 上 → 终点收到载体（载体在原案终点内）；链形——调整终点落链中段时守卫只把终点进到最近块首的载体、调整外缘之后的链载体留待；调整终点落块首前零投影尾（末 turn/end 形）且载体在原案终点之外 → 进到块首前一位（恒不越过原案终点）', async () => {
+    /** 孤儿块首链夹具：6 轮（turn/end@28、计量笔@29）→ o1〔30..31〕→ o2〔32..33〕→ 2 轮——首块〔5..29〕（T 级守卫进到块首前一位） */
+    const build = (sessionId: string) => {
+      const log = new SessionLog({ sessionId });
+      for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `a${n}`, 10, 10);
+      log.append('compaction/start', { reason: 'threshold', willRetry: true }); // 30
+      log.append('user/message', { content: '孤儿摘要一', source: 'compaction' }); // 31
+      log.append('compaction/start', { reason: 'threshold', willRetry: true }); // 32
+      log.append('user/message', { content: '孤儿摘要二', source: 'compaction' }); // 33
+      for (let n = 1; n <= 2; n++) ledgerQaTurn(log, `b${n}`, 10, 10);
+      return log;
+    };
+    const fire = async (
+      log: SessionLog,
+      adjustedEnd: number,
+    ): Promise<{ ranges: { start: number; end: number }[]; fallbacks: number }> => {
+      const rig = makeRig(['摘要'], {
+        config: { cooldownMs: 0, tailKeep: 6 },
+        onBeforeCompact: async (input) => ({
+          value: { ...input, plan: { start: input.plan.start, end: adjustedEnd } },
+        }),
+      });
+      const before = log.events().length;
+      rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+      await rig.service.drain();
+      return {
+        ranges: rangesOfBlock(log, before),
+        fallbacks: log
+          .events()
+          .slice(before)
+          .filter((event) => event.type === 'compaction/fallback').length,
+      };
+    };
+    // 子形二（末 turn/end 形）：首块〔5..29〕——调整终点 28（turn/end）：其后零投影尾〔计量笔〕直通块首、
+    // 载体@31 在原案终点 29 之外 → 进到块首前一位 29（恒不越过原案终点）；载体留待
+    const tail = build('s-adjust-guard-tail');
+    const first = planSegment({ events: tail.events(), messages: tail.projection(), tailKeep: 6 })!;
+    expect(first.ranges).toEqual([{ start: 5, end: 29 }]);
+    const tailResult = await fire(tail, 28);
+    expect(tailResult.fallbacks).toBe(0);
+    expect(tailResult.ranges).toEqual([{ start: 5, end: 29 }]);
+    expect(tail.projection().some((message) => message.seq === 31)).toBe(true); // 链首载体留待（外缘之外）
+    // 子形一 / 链形：首块落账 + 4 轮 → 宿主原案〔30..33〕〔34..T〕（o1 块首段连环 o2 载体）
+    const chain = build('s-adjust-guard-chain');
+    const chainRig = makeRig(['摘要'], { config: { cooldownMs: 0, tailKeep: 6 } });
+    chainRig.service.handleRunSettled({ log: chain, usage: FIRE_USAGE });
+    await chainRig.service.drain();
+    for (let n = 1; n <= 4; n++) ledgerQaTurn(chain, `c${n}`, 10, 10);
+    const chainHost = planSegment({ events: chain.events(), messages: chain.projection(), tailKeep: 6 })!;
+    expect(chainHost.ranges[0]).toEqual({ start: 30, end: 33 });
+    // 调整终点 = 块首（30）→ 终点收到载体@31（载体在原案终点内）
+    const tear = await fire(chain, 30);
+    expect(tear.fallbacks).toBe(0);
+    expect(tear.ranges).toEqual([{ start: 30, end: 31 }]);
+    // 链形：调整终点 = o1 载体@31 → 守卫只进到最近块首（o2）的前一位 = 31（终点已在块首前一位）；o2 载体留待
+    const mid = build('s-adjust-guard-mid');
+    const midRig = makeRig(['摘要'], { config: { cooldownMs: 0, tailKeep: 6 } });
+    midRig.service.handleRunSettled({ log: mid, usage: FIRE_USAGE });
+    await midRig.service.drain();
+    for (let n = 1; n <= 4; n++) ledgerQaTurn(mid, `c${n}`, 10, 10);
+    const midHost = planSegment({ events: mid.events(), messages: mid.projection(), tailKeep: 6 })!;
+    expect(midHost.ranges[0]).toEqual({ start: 30, end: 33 });
+    const midResult = await fire(mid, 31);
+    expect(midResult.ranges).toEqual([{ start: 30, end: 31 }]);
+    expect(mid.projection().some((message) => message.seq === 33)).toBe(true); // 更后的链载体留待（调整外缘之外）
+    // 调整终点 = o2 块首@32 → 终点收到 o2 载体@33
+    const second = build('s-adjust-guard-second');
+    const secondRig = makeRig(['摘要'], { config: { cooldownMs: 0, tailKeep: 6 } });
+    secondRig.service.handleRunSettled({ log: second, usage: FIRE_USAGE });
+    await secondRig.service.drain();
+    for (let n = 1; n <= 4; n++) ledgerQaTurn(second, `c${n}`, 10, 10);
+    const secondResult = await fire(second, 32);
+    expect(secondResult.ranges).toEqual([{ start: 30, end: 33 }]);
+  });
+
+  it('预算 × 调整收窄外缘 × 暂存兑现三组合：阈值路预算案（多区间）→ 监听器收窄外缘 → 摘要期间起跑 run 暂存（携调整后的预算案）→ 结算拍兑现整块（区间 = 调整案、零重算、恰一次摘要调用）', async () => {
+    let busy = false;
+    const calls: string[] = [];
+    let parked: { ranges: unknown } | undefined;
+    const channel: SummaryChannel = {
+      complete: async (request) => {
+        calls.push(request.prompt);
+        busy = true; // 摘要期间起跑 run
+        return { text: '摘要' };
+      },
+    };
+    const service = createCompactionService({
+      channel,
+      now: () => 1_000,
+      warn: () => undefined,
+      config: { cooldownMs: 0, tailKeep: 4 },
+      contextWindowOf: () => 64_000,
+      isBusy: () => busy,
+      onBeforeCompact: async (input) => {
+        parked = { ranges: input.plan.ranges };
+        const ranges = input.plan.ranges!;
+        return { value: { ...input, plan: { start: ranges[0]!.start, end: ranges.at(-1)!.end - 2 } } };
+      },
+    });
+    const log = eQaLog('s-budget-adjust-park', 60);
+    const projection = log.projection();
+    service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 64_000 } }); // 判阈 + 预算案 + 调整 + 摘要 → 暂存
+    await service.drain();
+    expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]); // durable 零事件
+    expect(calls).toHaveLength(1);
+    const budgetRanges = parked!.ranges as { start: number; end: number }[];
+    expect(budgetRanges.length).toBeGreaterThanOrEqual(1);
+    expect(unionTokensOf(unionMessagesOf(projection, budgetRanges))).toBeLessThanOrEqual(
+      Math.floor(64_000 * UNION_BUDGET_RATIO),
+    );
+    busy = false;
+    const before = log.events().length;
+    service.handleRunSettled({ log, usage: { input: 1, contextWindow: 200_000 } }); // 结算拍：兑现（below 不再触发）
+    await service.drain();
+    const written = rangesOfBlock(log, before);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(calls).toHaveLength(1); // 零重算、零新摘要调用
+    // 兑现 = 暂存件所携案原样落账（调整后的预算案——末区间终点 = 调整外缘）
+    expect(written).toEqual([
+      ...budgetRanges.slice(0, -1),
+      { start: budgetRanges.at(-1)!.start, end: budgetRanges.at(-1)!.end - 2 },
+    ]);
+  });
+
+  it('调整案干跑不过 → 归「非法调整」既有律（05 §2.1 五步骨架续二：逐区间正门干跑任一不过 = 忽略该调整 + compaction/fallback{stage:rejected} + 宿主原案续跑）：调整起点落轮次中段（assistant 位——界内、有素材、起点未对齐）→ 拒绝且区间文本定位到具体区间', async () => {
+    const log = eQaLog('s-adjust-gate-reject', 8);
+    const host = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(host.ranges).toHaveLength(1); // 宿主原案单区间
+    const [range] = host.ranges as [{ start: number; end: number }];
+    // 夹具自证：S 位 = turn 单元首位 user/message；S+2 = assistant/message 位（界内、有素材、非对齐位）
+    expect(log.events()[range.start]!.type).toBe('user/message');
+    expect(log.events()[range.start + 2]!.type).toBe('assistant/message');
+    const rig = makeRig(['原案摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: range.start + 2, end: range.end } },
+      }),
+    });
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    const fallbacks = log.events().filter((event) => event.type === 'compaction/fallback');
+    expect(fallbacks).toHaveLength(1);
+    expect(fallbacks[0]!.data).toMatchObject({ source: 'host', stage: 'rejected' });
+    const error = String((fallbacks[0]!.data as { error: string }).error);
+    expect(error).toContain('未过会话正门干跑');
+    expect(error).toContain(`区间 #1 [${range.start + 2},`);
+    // 宿主原案续跑：落账区间 = 宿主原案、块 completed、零失败 warn
+    expect(rangesOfBlock(log, before)).toEqual(host.ranges);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(rig.warns.filter((message) => message.startsWith('[COMPACTION_FAILED]'))).toEqual([]);
+  });
+
+  it('调整起点落在后续区间起点 → 前导区间整体在外缘之外被剔除、余段原样生效、零 fallback（裁剪 = 收窄外缘——区间表只裁不重排）', async () => {
+    const log = eQaLog('s-adjust-later-range', 6);
+    failedTail(log); // 让位孔（失败轮蒙布）——孔两侧两区间
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `b${n}`);
+    const host = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(host.ranges).toHaveLength(2); // 夹具自证：两区间案
+    const [first, second] = host.ranges as [{ start: number; end: number }, { start: number; end: number }];
+    const rig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: second.start, end: input.plan.end } },
+      }),
+    });
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    expect(rangesOfBlock(log, before)).toEqual([second]);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 前导区间的消息仍在投影（未被并入素材）
+    expect(log.projection().some((message) => message.seq >= first.start && message.seq <= first.end)).toBe(true);
   });
 });

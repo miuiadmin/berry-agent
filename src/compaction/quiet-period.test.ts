@@ -189,11 +189,14 @@ describe('落账静默期律：阈值路（05 §2.1 触发两段式段 2026-12-0
     rig.setBusy(false);
     expect(await settle(rig, log)).toEqual([]);
     expect(rig.warns).toHaveLength(1);
+    // 区间文本逐区间（压缩批 E——05 §2.1 区间规划防嵌套段行尾 2026-12-06 批注线面句「区间 #k [a, b]
+    // （共 N 段）」；单区间案读作 #1 / 共 1 段）：拒绝形定位到具体区间
     expect(
       rig.warns[0]!.startsWith(
-        `[COMPACTION_DEFERRED_DROPPED] s-qp-stale: 暂存压缩区间 [${parkedPlan.start}, ${parkedPlan.end}]`,
+        `[COMPACTION_DEFERRED_DROPPED] s-qp-stale: 暂存压缩区间 #1 [${parkedPlan.start}, ${parkedPlan.end}]（共 1 段）未过会话正门干跑：`,
       ),
     ).toBe(true);
+    expect(rig.warns[0]).toContain('兑现前已不合法');
     // 日志里只有他路那一块（本夹具的他路形不落 start）——暂存件零 durable 痕迹
     expect(log.events().filter((event) => event.type === 'compaction/start')).toHaveLength(0);
   });
@@ -461,5 +464,256 @@ describe('落账静默期律：忙判定缺席与暂存帽', () => {
     expect(await settle(rig, logs[63]!)).toEqual(FOUR_EVENT_BLOCK);
     // 被丢弃的那件：结算零动作（只剩 warn 可观测——丢一次无正确性损失，下次触发重做）
     expect(await settle(rig, logs[0]!)).toEqual([]);
+  });
+});
+
+/* ---------------- 压缩批 E：暂存件携多区间案（05 §2.2 触发两段式段 2026-12-06 批注〔续〕——暂存兑现不重算预算案） ---------------- */
+
+describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区间干跑任一不过丢弃整件、兑现不重算预算案', () => {
+  /** 真驱动形问答回合（user 先落；收尾桥接计量笔） */
+  function ledgerQaTurn(log: SessionLog, label: string, userHan = 800, assistantHan = 1_200): void {
+    log.append('user/message', { content: `任务 ${label}。${'问'.repeat(userHan)}`, source: 'user' });
+    log.append('turn/start', {});
+    log.append('assistant/message', {
+      content: [{ type: 'text', text: `回答 ${label}。${'答'.repeat(assistantHan)}` }],
+      stopReason: 'stop',
+    });
+    log.append('turn/end', { reason: 'completed' });
+    log.append('llm/usage', {
+      callId: `u:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0 },
+      priority: 'foreground',
+    });
+  }
+
+  /** 失败尾 + retry 载体（蒙布孔） */
+  function failedTail(log: SessionLog): { maskStart: number; carrier: number } {
+    log.append('user/message', { content: '将失败的指令', source: 'user' });
+    log.append('turn/start', {});
+    log.append('request/header', { config: { model: 'seed/m1' } });
+    const corpse = log.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' });
+    log.append('turn/end', { reason: 'error' });
+    log.append('llm/usage', {
+      callId: `u:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0 },
+      priority: 'foreground',
+    });
+    const maskEnd = log.events().length - 1;
+    const seqs: number[] = [];
+    for (let seq = corpse.seq; seq <= maskEnd; seq++) seqs.push(seq);
+    const carrier = log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+      { op: 'replace', start: corpse.seq, end: maskEnd },
+      seqs,
+    ).seq;
+    return { maskStart: corpse.seq, carrier };
+  }
+
+  const blockRanges = (log: SessionLog, before: number) =>
+    log
+      .events()
+      .slice(before)
+      .filter((event) => event.type === 'compaction/surface')
+      .map((event) => ({ start: event.surfaceOp!.start, end: event.surfaceOp!.end }));
+
+  it('暂存后换窗、兑现原案落账：128K 窗下暂存（单区间案——U = 76.8K 容得下）→ 换 64K 窗（U = 38.4K 本应切分）→ 结算拍兑现：原案原样落账、零新摘要调用、不重算预算案', async () => {
+    let window = 128_000;
+    let busy = false;
+    const prompts: string[] = [];
+    const warns: string[] = [];
+    const service = createCompactionService({
+      channel: {
+        complete: async (request) => {
+          prompts.push(request.prompt);
+          busy = true; // 摘要期间起跑 run
+          return { text: `摘要#${prompts.length}` };
+        },
+      },
+      now: () => 1_000,
+      warn: (message) => warns.push(message),
+      config: { cooldownMs: 0 },
+      contextWindowOf: () => window,
+      isBusy: () => busy,
+    });
+    const log = new SessionLog({ sessionId: 's-e-park-window' });
+    for (let n = 1; n <= 60; n++) ledgerQaTurn(log, `t${n}`); // 并集 ≈ 69K：128K 窗不切、64K 窗应切分
+    service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 128_000 } }); // 判阈 + 预算案（128K）→ 摘要 → 暂存
+    await service.drain();
+    expect(prompts).toHaveLength(1);
+    expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]); // durable 零事件
+    busy = false;
+    window = 64_000; // 换窗——兑现时预算案不重算
+    const before = log.events().length;
+    service.handleRunSettled({ log, usage: { input: 1, contextWindow: 64_000 } }); // 结算拍：先兑现（below 不再触发）
+    await service.drain();
+    const ranges = blockRanges(log, before);
+    expect(ranges).toHaveLength(1); // 原案（单区间）原样落账——未按 64K 窗重算切分
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(prompts).toHaveLength(1); // 零新摘要调用
+    expect(
+      log
+        .events()
+        .slice(before)
+        .map((event) => event.type),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(warns.filter((message) => !message.includes('MATERIAL_DEGRADED'))).toEqual([]);
+  });
+
+  it('暂存件携多区间案、兑现即整块（start → 载体 → surface ×N 同 summarySeq → end 同步连写）；逐区间干跑任一不过即丢弃整件（warn 逐区间定位、零 durable 事件）——阈值路与手动排队兑现两形', async () => {
+    const build = (sessionId: string) => {
+      const log = new SessionLog({ sessionId });
+      for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `t${n}`, 40, 40);
+      failedTail(log);
+      for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `n${n}`, 40, 40);
+      return log;
+    };
+    // 阈值路：多区间案暂存 → 他路遮蔽首区间的一段 → 兑现时逐区间干跑、首区间不过 → 丢弃整件
+    {
+      let busy = false;
+      const prompts: string[] = [];
+      const warns: string[] = [];
+      const service = createCompactionService({
+        channel: {
+          complete: async (request) => {
+            prompts.push(request.prompt);
+            busy = true;
+            return { text: `摘要#${prompts.length}` };
+          },
+        },
+        now: () => 1_000,
+        warn: (message) => warns.push(message),
+        config: { cooldownMs: 0, tailKeep: 4 },
+        isBusy: () => busy,
+      });
+      const log = build('s-e-park-multi-threshold');
+      const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+      expect(parkedPlan.ranges).toHaveLength(2); // 蒙布两侧两区间
+      service.handleRunSettled({ log, usage: FIRE_USAGE });
+      await service.drain();
+      expect(prompts).toHaveLength(1);
+      expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]); // 暂存——durable 零事件
+      // 他路（在飞期落账的旧版本形）遮蔽首区间的一段 → 兑现时首区间干跑不过
+      const first = parkedPlan.ranges[0]!;
+      const foreign = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+      const seqs: number[] = [];
+      for (let seq = first.start; seq <= first.start + 3; seq++) seqs.push(seq);
+      log.appendWithSurfaceOp(
+        'compaction/surface',
+        { summarySeq: foreign.seq },
+        { op: 'replace', start: first.start, end: first.start + 3 },
+        [...seqs, foreign.seq],
+      );
+      log.append('compaction/end', { reason: 'completed' });
+      busy = false;
+      const before = log.events().length;
+      service.handleRunSettled({ log, usage: QUIET_USAGE }); // 静默后的结算拍——兑现
+      await service.drain();
+      expect(log.events().slice(before)).toEqual([]); // 丢弃整件——零 durable 事件
+      expect(prompts).toHaveLength(1);
+      const dropped = warns.find((message) => message.startsWith('[COMPACTION_DEFERRED_DROPPED]'));
+      expect(dropped).toContain(`暂存压缩区间 #1 [${first.start}, ${first.end}]（共 2 段）未过会话正门干跑`);
+      expect(dropped).toContain('兑现前已不合法');
+    }
+    // 手动排队兑现：多区间案暂存 → 兑现即整块（回执数字 = 合计）
+    {
+      let busy = false;
+      const settled: ManualQueuedSettledEvent[] = [];
+      const service = createCompactionService({
+        channel: {
+          complete: async () => {
+            busy = true;
+            return { text: '摘要' };
+          },
+        },
+        now: () => 1_000,
+        warn: () => undefined,
+        config: { cooldownMs: 0, tailKeep: 4 },
+        isBusy: () => busy,
+        onManualQueuedSettled: (event) => settled.push(event),
+      });
+      const log = build('s-e-park-multi-manual');
+      expect(await service.compactNow(log)).toBe('queued'); // 摘要期间起跑 run → 暂存
+      expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]);
+      busy = false;
+      const before = log.events().length;
+      service.handleRunSettled({ log, usage: QUIET_USAGE });
+      await service.drain();
+      const appended = log
+        .events()
+        .slice(before)
+        .map((event) => event.type);
+      expect(appended).toEqual([
+        'compaction/start',
+        'user/message',
+        'compaction/surface',
+        'compaction/surface',
+        'compaction/end',
+      ]); // 兑现即整块
+      const surfaces = log
+        .events()
+        .slice(before)
+        .filter((event) => event.type === 'compaction/surface');
+      expect(new Set(surfaces.map((event) => (event.data as { summarySeq: number }).summarySeq)).size).toBe(1);
+      expect(settled).toHaveLength(1);
+      const endData = log.events().at(-1)!.data as { occludedMessages: number; occludedChars: number };
+      expect(settled[0]).toMatchObject({
+        outcome: 'compacted',
+        occludedMessages: endData.occludedMessages,
+        occludedChars: endData.occludedChars,
+      });
+    }
+  });
+
+  it('兑现逐区间干跑覆盖每个区间（不只首区间）：第 2 区间被他路遮蔽、首区间不动 → 同样丢弃整件、warn 定位「区间 #2 …（共 2 段）」、零 durable 事件、零新摘要调用', async () => {
+    let busy = false;
+    const prompts: string[] = [];
+    const warns: string[] = [];
+    const service = createCompactionService({
+      channel: {
+        complete: async (request) => {
+          prompts.push(request.prompt);
+          busy = true;
+          return { text: `摘要#${prompts.length}` };
+        },
+      },
+      now: () => 1_000,
+      warn: (message) => warns.push(message),
+      config: { cooldownMs: 0, tailKeep: 4 },
+      isBusy: () => busy,
+    });
+    const log = new SessionLog({ sessionId: 's-e-park-multi-second' });
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `t${n}`, 40, 40);
+    failedTail(log);
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `n${n}`, 40, 40);
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(parkedPlan.ranges).toHaveLength(2); // 蒙布两侧两区间
+    service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await service.drain();
+    expect(prompts).toHaveLength(1);
+    expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]); // 暂存——durable 零事件
+    // 他路遮蔽**第 2 区间**的一段（首区间原样可过）——兑现时须逐区间重干跑
+    const second = parkedPlan.ranges[1]!;
+    const foreign = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = second.start; seq <= second.start + 3; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: foreign.seq },
+      { op: 'replace', start: second.start, end: second.start + 3 },
+      [...seqs, foreign.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' });
+    busy = false;
+    const before = log.events().length;
+    service.handleRunSettled({ log, usage: QUIET_USAGE }); // 静默后的结算拍——兑现
+    await service.drain();
+    expect(log.events().slice(before)).toEqual([]); // 丢弃整件——零 durable 事件
+    expect(prompts).toHaveLength(1); // 零新摘要调用
+    const dropped = warns.find((message) => message.startsWith('[COMPACTION_DEFERRED_DROPPED]'));
+    expect(dropped).toContain(`暂存压缩区间 #2 [${second.start}, ${second.end}]（共 2 段）未过会话正门干跑`);
+    expect(dropped).toContain('兑现前已不合法');
   });
 });

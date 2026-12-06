@@ -1319,6 +1319,31 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // finally——此刻 run 体已收场、其后驱动不再落账，但在飞位要到结算链首拍才清；
       // 订阅体内把该会话记入豁免集，兑现位（handleRunSettled 头部）据此判静默期
       isBusy: (log) => !settlingSessions.has(log.sessionId) && manager.driverOf(log.sessionId)?.running === true,
+      // 生效窗口取值器（05 §2.1 装配四件行尾 2026-12-06 批注〔批 E 对端〕——服务组装选项
+      // contextWindowOf；单向依赖 compaction → session 不变、仍在 host）：溢出路 = 触发
+      // 请求的窗口（末条响应实录模型的窗口——与静默溢出观测位 observeSilentOverflow 同
+      // 取值式；实录位缺席回落会话现模型）；阈值路供笔缺席 / 手动路 = 会话现模型的窗口
+      // （driverModelOf 三级优先序——判阈供笔位同源）；窗口值 = 栈级目录点查闭包
+      // contextWindowOfModel（目录声明 > 配置槽 fallbackWindowTokens 活值 > 静态常量）。
+      // 并集预算 U = UNION_BUDGET_RATIO × 本窗（阈值 / 手动路）、降级序判据预算随窗（三路）
+      // 在服务侧消费。contextWindowOfModel / driverModelOf / ledgerModelOf /
+      // lastAssistantRecordOf 晚于本构造位声明——TDZ 晚绑（回调只在压缩链执行期触发、
+      // 构造期零调用；上方 isBusy 同式）
+      contextWindowOf: (log, path) => {
+        if (path === 'overflow') {
+          const record = lastAssistantRecordOf(log);
+          if (record !== undefined) {
+            return contextWindowOfModel(
+              ledgerModelOf(
+                typeof record.provider === 'string' ? record.provider : undefined,
+                typeof record.model === 'string' ? record.model : undefined,
+                driverModelOf(log.sessionId, log),
+              ),
+            );
+          }
+        }
+        return contextWindowOfModel(driverModelOf(log.sessionId, log));
+      },
       // 排队兑现告知接线（07 B2 批 2——05 §2.2 第 6 条 onManualQueuedSettled
       // seam 的 host 消费位）：排干执行完成的回执经通道 notify 归因 'compact'
       // 回流（与 /export 回执同律）。三值档文案单源 host/compact-cmd：
