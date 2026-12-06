@@ -7,14 +7,18 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { SessionLog, splitCharCounts, type ProjectedCharCounts, type ProjectedMessage } from '../session/index.js';
-import { DEFAULT_COMPACTION_CONFIG } from './types.js';
+import { DEFAULT_COMPACTION_CONFIG, type SessionBeforeCompactInput, type SegmentRange } from './types.js';
 import {
   HAN_CHARS_PER_TOKEN,
+  MAX_SEGMENT_RANGES,
   SUMMARY_PREFIX,
+  UNION_BUDGET_RATIO,
   buildSummaryPrompt,
   estimateTokensOf,
   evaluateThreshold,
   inCooldown,
+  planFromRange,
+  planFromRanges,
   planSegment,
   prepareTranscript,
   previousSummaryText,
@@ -194,6 +198,69 @@ describe('planSegment', () => {
     );
     const next = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 });
     expect(next).toMatchObject({ start: 12, end: 17 });
+  });
+});
+
+/* ---------------- 压缩批 E 契约（05 §2.1 区间规划防嵌套段行尾 2026-12-06 批注线面句——续接完整性律：多区间单块压缩） ---------------- */
+
+describe('压缩批 E 契约：SegmentRange / SegmentPlan 外缘与区间表 / 两常量 / 钩子载荷类型', () => {
+  it('SegmentRange = { start, end }（事件 seq 闭区间）；planFromRanges：ranges 按 seq 升序、start / end = 外缘、occluded = 各区间并集按 seq 序、规模两件 = 合计（修前红：planFromRanges 不存在）', () => {
+    const log = sixTurnLog(); // 投影消息 seq = 1/2/5/6/9/10/13/14/17/18/21/22
+    const messages = log.projection();
+    const plan = planFromRanges(
+      [
+        { start: 17, end: 17 },
+        { start: 9, end: 10 },
+        { start: 1, end: 2 },
+      ],
+      messages,
+    );
+    // 入参乱序——产物区间表恒按 seq 升序；入参不被改写（纯函数）
+    expect(plan.ranges).toEqual([
+      { start: 1, end: 2 },
+      { start: 9, end: 10 },
+      { start: 17, end: 17 },
+    ]);
+    // 外缘只作端点位：首区间起点 / 末区间终点（区间之间可夹孔）
+    expect(plan.start).toBe(1);
+    expect(plan.end).toBe(17);
+    // 并集按 seq 序——外缘之内不在任何区间内的消息（seq 5/6/13/14）不入素材
+    expect(plan.occluded.map((m) => m.seq)).toEqual([1, 2, 9, 10, 17]);
+    expect(plan.occludedMessages).toBe(5);
+    expect(plan.occludedChars).toBe(plan.occluded.reduce((sum, m) => sum + JSON.stringify(m).length, 0));
+  });
+
+  it('单区间退化形：planFromRange(start, end) = planFromRanges([{ start, end }])——ranges.length === 1（首次压缩与一切无孔形零变；修前红：SegmentPlan 无 ranges 位）', () => {
+    const messages = sixTurnLog().projection();
+    const single = planFromRange(4, 12, messages);
+    expect(single.ranges).toEqual([{ start: 4, end: 12 }]);
+    expect(single).toEqual(planFromRanges([{ start: 4, end: 12 }], messages));
+    expect(single.start).toBe(4);
+    expect(single.end).toBe(12);
+    expect(single.occluded.map((m) => m.seq)).toEqual([5, 6, 9, 10]);
+  });
+
+  it('规范常量：区间上限 MAX_SEGMENT_RANGES = 64、并集预算系数 UNION_BUDGET_RATIO = 0.6（修前红：两常量不存在）', () => {
+    expect(MAX_SEGMENT_RANGES).toBe(64);
+    expect(UNION_BUDGET_RATIO).toBe(0.6);
+  });
+
+  it('钩子载荷 plan 类型 = Pick<SegmentPlan, start | end> 与只读可选的 ranges / occluded / 规模两件（编译期锁——tsc 门禁执法：对象字面量构造调整值只需 start / end；并集与区间表经可选位读；start / end 只读）', () => {
+    // 字面量构造调整值（监听器 `next({ ...value, plan: { start, end } })`）——不因 ranges 必填而类型层破坏
+    const literal: SessionBeforeCompactInput['plan'] = { start: 4, end: 12 };
+    // 可选位读（运行期恒在场、类型面可选——监听器读并集与区间表走可选位）
+    const ranges: readonly SegmentRange[] | undefined = literal.ranges;
+    const occluded: readonly ProjectedMessage[] | undefined = literal.occluded;
+    const messages: number | undefined = literal.occludedMessages;
+    const chars: number | undefined = literal.occludedChars;
+    expect([ranges, occluded, messages, chars]).toEqual([undefined, undefined, undefined, undefined]);
+    // 只读位（类型层——下方赋值须被 tsc 拒；箭头体永不执行，运行期零副作用）
+    () => {
+      // @ts-expect-error start / end 只读——调整必新建对象（改写必新建对象律）
+      literal.start = 5;
+      // @ts-expect-error 同上
+      literal.end = 6;
+    };
   });
 });
 

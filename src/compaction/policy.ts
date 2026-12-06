@@ -13,11 +13,36 @@ import {
   isInterTurnEvent,
   splitCharCounts,
 } from '../session/index.js';
-import type { CompactionConfig, SegmentPlan, ThresholdBasis } from './types.js';
+import type { CompactionConfig, SegmentPlan, SegmentRange, ThresholdBasis } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
 /** 摘要载体前缀（防注入标记：模型可辨框架文本与用户话语；提取前次摘要时剥除） */
 export const SUMMARY_PREFIX = '[COMPACTION-SUMMARY]';
+
+/**
+ * 多区间案的区间上限 = **64 段**（05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范先行
+ * 批注〔批 E 续接完整性律：多区间单块压缩〕「区间上限 64 段」）：段数至多 =
+ * 1 + 外缘内的孔数——块首成段不计孔、其结构尾计一孔，相邻孔间的空段被越过后两孔
+ * 只增一段；上限只防病形日志（密集蒙布形〔每 3 轮一 retry〕在更小的上限下即每触发
+ * 触顶、压后估算高于地板，「每轮一 retry」下载体稳态随上限增长——真实体量下载体栈
+ * 本身可把上下文推近窗口）。超出如实收场：未入案部分属「上次遮蔽终点之后」、下一块
+ * 照常入案。计数 = 宿主原案入案区间数（调整只减不增——本常量只在规划面消费）。
+ */
+export const MAX_SEGMENT_RANGES = 64;
+
+/**
+ * 并集预算系数（05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范先行批注「并集预算」
+ * 「摘要请求入窗」两条——规范常量）：一块的并集估算 token ≤ **U = 0.6 × 生效窗口**
+ * （估算与判阈同尺——阈值路 / 手动路的入案量界，溢出路不设）；降级序各级的判据
+ * 预算 = min(配置 `materialBudgetTokens`, 0.6 × 生效窗口)。
+ *
+ * 系数 0.6 的来历：请求侧上界——按最坏开销尺（非素材开销最坏 ≈ 21.8K token〔指令
+ * 161 + 前次摘要上限 7.2K + 产物两倍拒收线 14.4K〕、估误差 ×1.35、约束窗 = 最小主流窗
+ * 128K），0.6 × 1.35 × 128K + 21.8K ≈ 125.5K 恰入窗（占窗 98%），0.65 / 0.7 超窗
+ * （128K：105% / 112%；200K：0.7 → 105%）——0.6 是最坏尺下最大的可行系数；入案侧
+ * 下界——一块回线下（窗 − U + 载体 < 0.5 × 窗）在 128K 窗需 U > 55.6%。
+ */
+export const UNION_BUDGET_RATIO = 0.6;
 
 /* ---------------- 阈值判定（05 §2.1「阈值」段单源） ---------------- */
 
@@ -297,15 +322,34 @@ function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number)
 }
 
 /**
- * 区间 → SegmentPlan（素材三件宿主重算单源——planSegment 尾部与 U4 调整途
- * 共用：调整案的 occluded/occludedMessages/occludedChars 恒宿主按区间从投影
- * 重算，不信载荷〔区间主权 = 唯一采用面〕）。区间内投影消息可空——调用方
- * 自查（planSegment 视为 null、调整途视为非法调整）。
+ * 区间表 → SegmentPlan（素材三件宿主重算单源——planSegment 尾部与 U4 调整途共用：
+ * 调整案的 occluded/occludedMessages/occludedChars 恒宿主按区间从投影重算，不信载荷
+ * 〔区间主权 = 唯一采用面〕）。续接完整性律（多区间单块压缩——05 §2.1 区间规划
+ * 防嵌套段行尾 2026-12-06 规范先行批注线面句）：`ranges` 按 seq 升序；`start` /
+ * `end` = 外缘（首区间起点 / 末区间终点——只作端点位）；`occluded` = 各区间并集按
+ * seq 序（messages 本就按 seq 升序——过滤即并集序）；规模两件 = 合计。区间内投影
+ * 消息可空——调用方自查（planSegment 空段不入案、调整途各区间皆空视为非法调整）。
+ * 入参须非空（调用方保证——空区间表无外缘可言）。纯函数：入参区间表不被改写。
  */
-export function planFromRange(start: number, end: number, messages: readonly ProjectedMessage[]): SegmentPlan {
-  const occluded = messages.filter((m) => m.seq >= start && m.seq <= end);
+export function planFromRanges(ranges: readonly SegmentRange[], messages: readonly ProjectedMessage[]): SegmentPlan {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const occluded = messages.filter((m) => sorted.some((range) => m.seq >= range.start && m.seq <= range.end));
   const occludedChars = occluded.reduce((sum, m) => sum + JSON.stringify(m).length, 0);
-  return { start, end, occludedMessages: occluded.length, occludedChars, occluded };
+  return {
+    start: first.start,
+    end: last.end,
+    ranges: sorted,
+    occludedMessages: occluded.length,
+    occludedChars,
+    occluded,
+  };
+}
+
+/** 单区间 → SegmentPlan（多区间形的退化形——`ranges.length === 1`，既有读法零变） */
+export function planFromRange(start: number, end: number, messages: readonly ProjectedMessage[]): SegmentPlan {
+  return planFromRanges([{ start, end }], messages);
 }
 
 /* ---------------- 调整值校验（U4 调整途——05 §2.1 槽位化第 3 层） ---------------- */
