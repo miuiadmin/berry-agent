@@ -315,7 +315,8 @@ describe('作用域 = 该次派发的异步语境（窗不随进程开）', () =
     const dispatchA = dispatch.emit('session_start', {}); // 不 await——A 已起跑、在飞
     // 无调用链续体须在派发起跑**之后**、从派发调用方帧上起（同时钉住形禁二的
     // 两种形——enterWith 把窗开在调用方帧上，此处即读窗内、调用即拒；形禁一
-    // 〔省「在窗」旗〕由既有对照锁三与 (b) / (b′) 钉）：本帧与 A 的调用链没有关系
+    // 〔省「在窗」旗〕由既有对照锁三与 (b) / (c) / (g) 钉——(b′) 不杀此形，
+    // 收口前起跑的尾链两形同拒）：本帧与 A 的调用链没有关系
     expect(aDone).toBe(false);
     // complete 单发：不被拒
     expect(await settle(complete.complete(REQ))).toEqual({ ok: true });
