@@ -3595,6 +3595,9 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
         expect(rig.broadcast.size(), goalId).toBe(1); // 分段回扫接到 paused
         expect(rig.svc.isParkedForBudget(goalId), goalId).toBe(true);
       }
+      // 段长 96 钉死：距尾 95 的形 = 停靠词 + 95 条中性词 = 96 事件——恰一段（1 读 96 行）；距尾 96 → 两段（2 读 97 行）
+      expect(rigHit95.reads).toEqual({ queries: 1, rows: 96 });
+      expect(rigHit96.reads).toEqual({ queries: 2, rows: 97 });
       expect(rigMiss.svc.isParkedForBudget('g-repark-cap-miss')).toBe(false);
       expect(rigMiss.broadcast.size()).toBe(0); // 出帽——放过（帽尽不无限回扫）
     } finally {
@@ -3874,6 +3877,18 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       ['session/paused', { reason: 'budget' }, skew ? 5_000 : undefined],
       ['llm/usage', {}, skew ? 9_000 : undefined],
     ];
+    /**
+     * 多段形（段读精确区间——04 §5 L4-1 / issue 行尾批注②）：seq 0..96 计量笔（time 缺省 1_000 + seq）· 停靠词@97 ·
+     * seq 98..193 计量笔（回拨：time 500——后段时间更早）。fromSeq + limit 形读第二段〔2..97〕时候选集含后段 96 行，
+     * 按 time 排序它们占满 LIMIT——停靠词被挤出、重读后段 → 至起点 / 帽仍无态词（goal 不命中 / issue 清行）。
+     */
+    const laterRowsEarlier: TimedWord[] = Array.from({ length: 97 }, (_, seq): TimedWord => [
+      'llm/usage',
+      {},
+      1_000 + seq,
+    ]);
+    laterRowsEarlier.push(['session/paused', { reason: 'budget' }, 1_097]);
+    for (let seq = 98; seq <= 193; seq += 1) laterRowsEarlier.push(['llm/usage', {}, 500]);
     const forms: Array<{ name: string; words: (skew: boolean) => TimedWord[]; hit: boolean }> = [
       { name: '停靠后被唤醒', words: wokenAfterPark, hit: false },
       { name: '停靠后新 run 已收场', words: newRunAfterPark, hit: false },
@@ -3916,12 +3931,31 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
           { repo: 'owner/repo', number: 31, events: wokenAfterPark(true) }, // seq 序：唤醒词 = 第二形指纹 → 存活（回拨与否同读）
           { repo: 'owner/repo', number: 32, events: newRunAfterPark(true) }, // seq 序：新 run 回合体 → 清行（修前：回拨先撞见停靠词 → 存活）
           { repo: 'owner/repo', number: 33, events: skewAroundPark(true) }, // seq 序：停靠词居首 → 存活（修前：回拨把停靠词挤到后位 → 清行）
+          { repo: 'owner/repo', number: 34, events: laterRowsEarlier }, // 多段形：停靠词在第二段首位 → 存活（段读不精确则清行）
         ],
       });
       try {
-        expect(rig.registry().map((r) => r.number)).toEqual([31, 33]); // 新 run 回合体行清行；唤醒词行 / 停靠词居首行存活
+        expect(rig.registry().map((r) => r.number)).toEqual([31, 33, 34]); // 新 run 回合体行清行；唤醒词行 / 停靠词居首行 / 多段形存活
       } finally {
         rig.restore();
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('goal L4-1 段读精确区间（时钟回拨形·多段）：后段时间更早的行不得把段首行挤出 LIMIT——停靠词在第二段首位仍命中、2 读 192 行、零重读（fromSeq + limit 形重读后段、错过停靠词 → 不命中）', async () => {
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-skew-segment',
+        events: laterRowsEarlier,
+        jobRowEnabled: false,
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-skew-segment')).toBe(true);
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.reads).toEqual({ queries: 2, rows: 192 }); // 两段各 96 行——无重读
+        expect(rig.range.outOfRange).toBe(0);
+        expect(rig.range.seqs.size).toBe(192);
+      } finally {
         rig.broadcast.dispose();
         await rig.persistence.close();
       }
@@ -4309,17 +4343,45 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       Array.from({ length: count }, (_, i): [string, unknown] => ['llm/usage', { callId: `c${i}` }]);
 
     it('停靠词后一整段（96 行）皆坏行 → 读面给空不致窗尽——续接前段命中停靠词（修前红：零登记）', async () => {
-      // seq 0 turn/start · 1 paused · 2..97 中性词 · 98..193 中性词〔装载前整段改坏〕· 194 中性词
+      // seq 0 turn/start · 1 paused · 2..194 中性词（193 行）；坏行 = seq 3..98（恰是第二段——段界〔99..194〕/〔3..98〕/〔0..2〕）
+      // 与 seq 100（首段内单行）：第二段读面给空 → 续接第三段〔0..2〕命中停靠词
       const rig = await bootReparkRig({
         goalId: 'g-repark-badrow-segment',
         events: [['turn/start', {}], ['session/paused', { reason: 'budget' }], ...neutralWords(193)],
         jobRowEnabled: false,
-        corruptAfterFlush: corruptRanges([[98, 193]]),
+        corruptAfterFlush: corruptRanges([
+          [3, 98],
+          [100, 100],
+        ]),
       });
       try {
         expect(rig.svc.isParkedForBudget('g-repark-badrow-segment')).toBe(true);
         expect(rig.broadcast.size()).toBe(1);
         expect(rig.range.outOfRange).toBe(0);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('帽计已读行数——坏行不耗帽：2,000 条中性行 + 一整段坏行之后的停靠词仍在帽内 → 命中、23 读 2,002 行（帽按段宽计则 2,048 达帽、误放过）', async () => {
+      // seq 0 turn/start · 1 paused · 2..97 中性词〔整段改坏〕· 98..2097 中性词（2,000 行）
+      const events: Array<[string, unknown]> = [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+      ];
+      for (let i = 0; i < 2_096; i += 1) events.push(['llm/usage', { callId: `c${i}` }]);
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-badrow-cap',
+        events,
+        jobRowEnabled: false,
+        corruptAfterFlush: corruptRanges([[2, 97]]),
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-badrow-cap')).toBe(true);
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.reads).toEqual({ queries: 23, rows: 2_002 }); // 20 段 × 96 + 80 + 0（坏段）+ 2
+        expect(rig.range.seqs.size).toBe(2_002);
       } finally {
         rig.broadcast.dispose();
         await rig.persistence.close();

@@ -1223,6 +1223,10 @@ describe('粗状态一般形（状态由状态决定词定档）', () => {
     expect(realistic.live).toBe('running');
     expect(realistic.queries).toBe(2); // 1 精确尾读 + 1 段读
     // 病理形（真实流不可达）：帽内 2,048 条皆无可定档词（gate/decision 与 tool/result 交替）→ 达帽 running 兜底
+    // 守门决策不计入窗尽兜底判据（批注④(3)——审批对与守门决策是 log-only 词、不证回合在飞）：帽内只越过
+    // gate/decision（无 tool/result）→ idle 兜底（开 turn 内帽内皆守门决策——同属真实流不可达的病理形，读法仍钉）
+    const gatesOnly = probeOfWords(['turn/start', {}], ...Array.from({ length: 2_048 }, (): Word => GATE_A), USAGE);
+    expect(gatesOnly).toEqual({ live: 'idle', queries: 23 });
     const pathological = probeOfWords(...longTurn((index) => (index % 2 === 0 ? GATE_A : RESULT_A)));
     expect(pathological.live).toBe('running');
     expect(pathological.queries).toBe(23); // 1 精确尾读 + ⌈2,048 / 96⌉ = 22 段读（帽 = 精确累计中性事件数）
@@ -1249,6 +1253,8 @@ describe('粗状态一般形（状态由状态决定词定档）', () => {
     expect(probeOfWords(...SETTLED, ['user/message', { content: '再问' }])).toEqual({ live: 'running', queries: 1 });
     expect(probeOfWords(['turn/start', {}], ASKED)).toEqual({ live: 'waiting-approval', queries: 1 });
     expect(probeOfWords(['turn/start', {}], END_ERROR, SCHEDULED)).toEqual({ live: 'running', queries: 1 });
+    // 分叉种子尾（状态决定词——批注④(1)）同免回扫
+    expect(probeOfWords(...SETTLED, ['session/end-seed', {}])).toEqual({ live: 'idle', queries: 1 });
     // 中性词居尾（审计词 / 闲态宿主词）= 1 精确 + 段读
     expect(probeOfWords(...SETTLED, USAGE)).toEqual({ live: 'idle', queries: 2 });
     expect(probeOfWords(...SETTLED, ['session/model', { model: 'p/m2' }])).toEqual({ live: 'idle', queries: 2 });
@@ -1889,16 +1895,17 @@ describe('段读行数与时钟回拨形（真 persist）', () => {
       ['session/paused', { reason: 'budget' }],
     ];
     for (let seq = 2; seq <= 194; seq += 1) words.push(['llm/usage', USAGE_DATA]);
-    // 坏行：seq 3（段内单行）与 seq 98..193（恰一整段 96 行——读面给空）
+    // 坏行：seq 100（首段内单行）与 seq 3..98（恰是第二段 96 行——读面给空；段界：〔99..194〕/〔3..98〕/〔0..2〕）
     const reading = await probe(words, (db, sessionId) => {
-      db.prepare('UPDATE events SET data = ? WHERE session_id = ? AND seq = ?').run('{bad', sessionId, 3);
+      db.prepare('UPDATE events SET data = ? WHERE session_id = ? AND seq = ?').run('{bad', sessionId, 100);
       db.prepare('UPDATE events SET data = ? WHERE session_id = ? AND seq BETWEEN ? AND ?').run(
         '{bad',
         sessionId,
+        3,
         98,
-        193,
       );
     });
+    expect(reading.warns.filter((message) => message.includes('跳过坏行')).length).toBe(97); // 96 + 1 坏行皆留痕
     expect(reading.live).toBe('paused'); // 整段坏行不致窗尽——续接前段落到停靠词
     expect(reading.outOfRange).toBe(0);
     // 坏行恰为态词时读到更早态词（数据损坏面）：停靠词自身坏 → 落到 turn/start → running
@@ -1907,5 +1914,26 @@ describe('段读行数与时钟回拨形（真 persist）', () => {
     });
     expect(corruptPark.live).toBe('running');
     expect(corruptPark.warns.filter((message) => message.includes('跳过坏行')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('帽计已读行数——坏行不耗帽：2,000 条中性行 + 一整段坏行之后的停靠词仍在帽内 → paused、24 读 2,003 行（帽按段宽计则 2,048 达帽、误落 idle）', async () => {
+    // seq 0 turn/start · 1 paused · 2..97 中性词〔装载前整段改坏——读面跳过〕· 98..2097 中性词（2,000 行）
+    const words: TimedWord[] = [
+      ['turn/start', {}],
+      ['session/paused', { reason: 'budget' }],
+    ];
+    for (let seq = 2; seq <= 2_097; seq += 1) words.push(['llm/usage', USAGE_DATA]);
+    const reading = await probe(words, (db, sessionId) => {
+      db.prepare('UPDATE events SET data = ? WHERE session_id = ? AND seq BETWEEN ? AND ?').run(
+        '{bad',
+        sessionId,
+        2,
+        97,
+      );
+    });
+    expect(reading.live).toBe('paused');
+    expect({ queries: reading.queries, rows: reading.rows }).toEqual({ queries: 24, rows: 2_003 }); // 1 精确尾读 + 23 段读 2,002 行（2,000 中性行 + turn/start + 停靠词）
+    expect(reading.outOfRange).toBe(0);
+    expect(reading.distinctSegmentSeqs).toBe(2_002);
   });
 });
