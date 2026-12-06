@@ -3753,7 +3753,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
         .sort((x, y) => x - y);
       // 存活 = 中性行（1..19）+ 两行「非中性但 boot 侧即停靠指纹」：101 = user/message(source=budget-extended)
       // 〔issue 侧第二形——04 §5 定形注③ shutdown 窗内唤醒注入指纹；goal 侧无此形，同词在 goal 侧零登记〕、
-      // 114 = session/paused(budget)〔尾词即停靠形〕；其余非中性行清理（闲态宿主词行修前在清理列）
+      // 115 = session/paused(budget)〔尾词即停靠形〕；其余非中性行清理（闲态宿主词行修前在清理列）
       expect(survivors).toEqual([...REPARK_NEUTRAL_ROWS.map((_, i) => i + 1), 101, pausedRowNumber]);
       expect(rig.broadcast.size()).toBe(1); // 存活行共用一枚 entry（多行单发律——见「issue 重启恢复多行单发」锁）
       expect(rig.starts).toHaveLength(0);
@@ -4032,7 +4032,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       ['session/paused', { reason: 'budget' }],
       ['session/end-seed', {}],
     ];
-    it('goal L4-1：父会话停靠词位边界的子会话 → 不命中零登记（修前红：命中）；子会话自身其后停靠 → 命中（不变锁）', async () => {
+    it('goal L4-1：父会话停靠词位边界的子会话 → 不命中零登记（不变锁——dev 基同读，守 session/end-seed 回中性）；子会话自身其后停靠 → 命中（不变锁）', async () => {
       const childRig = await bootReparkRig({
         goalId: 'g-repark-fork-child',
         events: CHILD_OF_PARKED,
@@ -4055,7 +4055,7 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
         await selfParkedRig.persistence.close();
       }
     });
-    it('issue 重启恢复：父会话停靠词位边界的子会话 → 清行（修前红：存活）；子会话自身其后停靠 → 存活（不变锁）', async () => {
+    it('issue 重启恢复：父会话停靠词位边界的子会话 → 清行（不变锁——dev 基同读，守 session/end-seed 回中性）；子会话自身其后停靠 → 存活（不变锁）', async () => {
       const rig = await issueParkRig({
         rows: [
           { repo: 'owner/repo', number: 51, events: CHILD_OF_PARKED },
