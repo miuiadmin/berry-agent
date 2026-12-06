@@ -101,7 +101,7 @@ export default async function apply(ctx, config) {
 
 频率护栏：注册类动词 1000 次 / 滑动 1s 窗（越限 `PLUGIN_RATE_LIMITED`）。
 
-通过 `compaction.setConfig(partial)` 设置的数值字段（阈值比率、尾部保留条数、冷却时长等）以宿主类型 `CompactionConfig` 为准（该类型暂未进公开类型声明——字段名以本段与宿主源码为准）。其中「摘要材料预算」——压缩时交给摘要模型的那部分对话内容的预算——按 token 估算：字段 `materialBudgetTokens`（默认 64,000）。旧字段 `materialBudgetChars` 已退役：仍可设置，但数值直接按 token 读（不再按字符），日志里提示一次；两个字段都设时以新字段为准。后续版本将移除旧字段，请改用新字段。
+通过 `compaction.setConfig(partial)` 设置的数值字段（阈值比率、尾部保留条数、冷却时长等）以宿主类型 `CompactionConfig` 为准（该类型暂未进公开类型声明——字段名以本段与宿主源码为准）。其中「摘要材料预算」——压缩时交给摘要模型的那部分对话内容的预算——按 token 估算：字段 `materialBudgetTokens`（默认 64,000）。旧字段 `materialBudgetChars` 已退役：仍可设置，但数值直接按 token 读（不再按字符），日志里提示一次；两个字段都设时以新字段为准。该预算的实际生效值 = min(配置值, 0.6 × 当前模型的上下文窗口)：窗口较小时预算自动收紧（摘要请求必须放得进窗口），窗口足够大时按配置值执行。后续版本将移除旧字段，请改用新字段。
 
 ### 钩子词汇主表（活词与保留词）
 
@@ -141,6 +141,8 @@ export default async function apply(ctx, config) {
 | `composition/reloaded`  | emit      | `src/host/plugin-boot.ts` — 装载组合重载收口                        |
 | `prompts_change`        | emit      | `src/host/plugin-boot.ts` — 提示词段注册面变更                      |
 | `skills_change`         | emit      | `src/host/assembly.ts` — 技能注册面变更                             |
+
+`session_before_compact` 的载荷 `plan` 描述本次压缩要遮蔽的区间。一次压缩可能覆盖多个不连续的区间（已遮蔽的历史、先前插入的压缩块等会留出空隙）：`plan.start` / `plan.end` 是最外缘边界，只作定位用；读素材与规模请走 `plan.ranges`（区间表，`{ start, end }[]`，按序、互不相交）与 `plan.occluded`（各区间的消息并集）——这两个字段运行时总会在场，类型上标为可选以兼容旧监听器。把 `plan.start..plan.end` 当作一个连续区间来读的监听器需要改读这两个字段。调整（改写 `plan` 后 `next`）只会收窄外缘：监听器只需给出新的 `start` / `end`，宿主按新外缘裁剪各区间（空隙不变）；裁剪后没有任何可见消息的调整视为非法（按既有规则忽略并记 `compaction/fallback`）。
 
 #### 保留词（13——发射位未落，订阅静默）
 
