@@ -666,4 +666,54 @@ describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区�
       });
     }
   });
+
+  it('兑现逐区间干跑覆盖每个区间（不只首区间）：第 2 区间被他路遮蔽、首区间不动 → 同样丢弃整件、warn 定位「区间 #2 …（共 2 段）」、零 durable 事件、零新摘要调用', async () => {
+    let busy = false;
+    const prompts: string[] = [];
+    const warns: string[] = [];
+    const service = createCompactionService({
+      channel: {
+        complete: async (request) => {
+          prompts.push(request.prompt);
+          busy = true;
+          return { text: `摘要#${prompts.length}` };
+        },
+      },
+      now: () => 1_000,
+      warn: (message) => warns.push(message),
+      config: { cooldownMs: 0, tailKeep: 4 },
+      isBusy: () => busy,
+    });
+    const log = new SessionLog({ sessionId: 's-e-park-multi-second' });
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `t${n}`, 40, 40);
+    failedTail(log);
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `n${n}`, 40, 40);
+    const parkedPlan = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(parkedPlan.ranges).toHaveLength(2); // 蒙布两侧两区间
+    service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await service.drain();
+    expect(prompts).toHaveLength(1);
+    expect(log.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]); // 暂存——durable 零事件
+    // 他路遮蔽**第 2 区间**的一段（首区间原样可过）——兑现时须逐区间重干跑
+    const second = parkedPlan.ranges[1]!;
+    const foreign = log.append('user/message', { content: '他路摘要', source: 'compaction' });
+    const seqs: number[] = [];
+    for (let seq = second.start; seq <= second.start + 3; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: foreign.seq },
+      { op: 'replace', start: second.start, end: second.start + 3 },
+      [...seqs, foreign.seq],
+    );
+    log.append('compaction/end', { reason: 'completed' });
+    busy = false;
+    const before = log.events().length;
+    service.handleRunSettled({ log, usage: QUIET_USAGE }); // 静默后的结算拍——兑现
+    await service.drain();
+    expect(log.events().slice(before)).toEqual([]); // 丢弃整件——零 durable 事件
+    expect(prompts).toHaveLength(1); // 零新摘要调用
+    const dropped = warns.find((message) => message.startsWith('[COMPACTION_DEFERRED_DROPPED]'));
+    expect(dropped).toContain(`暂存压缩区间 #2 [${second.start}, ${second.end}]（共 2 段）未过会话正门干跑`);
+    expect(dropped).toContain('兑现前已不合法');
+  });
 });

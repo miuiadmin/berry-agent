@@ -1951,23 +1951,45 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     expect(third.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
       effectiveWindow: 8_000,
     });
-    // 坏值四形：各一条、回落配置槽
+    // 坏值四形：每次解析失败各一条、回落配置槽——同一 rig 连失败两次 = 2 条（不做 warn-once；
+    // 码面冷读清偿乙 R2：修前坏值四形各用新建 rig、每实例只失败一次，坏值支的「不做 warn-once」
+    // 零判别力——只有抛错支被锁）
     for (const bad of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
       const rig = makeRig([], {
         config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
         contextWindowOf: () => bad,
       });
-      const log = chineseLog(`s-seam-bad-${String(bad)}`);
-      rig.service.handleRunSettled({ log });
-      await rig.service.drain();
+      for (const round of [1, 2]) {
+        const log = chineseLog(`s-seam-bad-${String(bad)}-${round}`);
+        rig.service.handleRunSettled({ log });
+        await rig.service.drain();
+        expect(log.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
+          effectiveWindow: 10_000,
+        });
+      }
       const warns = rig.warns.filter((message) => message.startsWith(WINDOW_WARN));
-      expect(warns, `坏值 ${String(bad)}`).toHaveLength(1);
-      expect(warns[0]).toContain('返坏值');
-      expect(warns[0]).toContain(`（${String(bad)}，threshold 路）`);
-      expect(log.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-        effectiveWindow: 10_000,
-      });
+      expect(warns, `坏值 ${String(bad)}`).toHaveLength(2);
+      for (const line of warns) {
+        expect(line).toContain('返坏值');
+        expect(line).toContain(`（${String(bad)}，threshold 路）`);
+      }
     }
+    // 同一 rig 两次坏值形各异（NaN → −1）：各一条、文本各载当次坏值（非只记首条）
+    let badCalls = 0;
+    const mixed = makeRig([], {
+      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      contextWindowOf: () => ((badCalls += 1) === 1 ? Number.NaN : -1),
+    });
+    for (const round of [1, 2]) {
+      const log = chineseLog(`s-seam-bad-mixed-${round}`);
+      mixed.service.handleRunSettled({ log });
+      await mixed.service.drain();
+    }
+    expect(badCalls).toBe(2);
+    const mixedWarns = mixed.warns.filter((message) => message.startsWith(WINDOW_WARN));
+    expect(mixedWarns).toHaveLength(2);
+    expect(mixedWarns[0]).toContain('（NaN，threshold 路）');
+    expect(mixedWarns[1]).toContain('（-1，threshold 路）');
     // 返 undefined：显式缺席——回落、不 warn
     const absent = makeRig([], {
       config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
@@ -2018,6 +2040,45 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     expect(await large.service.compactForOverflow(build('s-seam-material-128k'))).toBe('compacted');
     expect(stageOf(large)).toBeUndefined();
     expect(large.warns).toEqual([]);
+  });
+
+  it('插件失败回落位穿生效窗：阈值路 provider 槽抛错 → 回落宿主的降级序判据预算按本路生效窗（64K）而非配置槽 / 手动路窗——巨轮作首区间照入时级①介入（码面冷读清偿乙 S4；变异 B17〔回落位取手动路窗 200K〕下预算取配置 64K ≥ 素材 → 零降级）', async () => {
+    const log = new SessionLog({ sessionId: 's-seam-fallback-window' });
+    ledgerQaTurn(log, 't1'); // head 保护首个完整 turn
+    ledgerQaTurn(log, 't2'); // 首单元（小）——触发 1 在此 turn 边界切分、巨轮留待
+    ledgerToolTurn(log, 'giant', 18_000, 4); // 巨轮：tool/result ×4 各 18,000 汉字 ≈ 43K token
+    for (let n = 3; n <= 10; n++) ledgerQaTurn(log, `t${n}`);
+    // 夹具自证：无预算案素材 ∈ (0.6 × 64K, 64K] token——64K 窗须降级、配置槽 200K 窗不降级（两读可辨）
+    const unbudgeted = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    const materialTokens = unionTokensOf(unionMessagesOf(log.projection(), unbudgeted.ranges));
+    expect(materialTokens).toBeGreaterThan(Math.floor(64_000 * UNION_BUDGET_RATIO));
+    expect(materialTokens).toBeLessThanOrEqual(DEFAULT_COMPACTION_CONFIG.materialBudgetTokens);
+    const rig = makeRig(['宿主摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      // 手动路另给大窗——回落位若误取手动路窗（配置槽静态值）即可辨
+      contextWindowOf: (_log, path) => (path === 'manual' ? 200_000 : 64_000),
+      getProvider: () => ({
+        pluginId: 'p-throw',
+        fn: async () => {
+          throw new Error('插件抛错');
+        },
+      }),
+    });
+    rig.service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 64_000 } }); // 触发 1：小首单元入案、巨轮留待
+    await rig.service.drain();
+    rig.service.handleRunSettled({ log, usage: { input: 100_000, contextWindow: 64_000 } }); // 触发 2：巨轮作首区间照入
+    await rig.service.drain();
+    const fallbacks = log.events().filter((event) => event.type === 'compaction/fallback');
+    expect(fallbacks.map((event) => (event.data as { stage: string }).stage)).toEqual(['throw', 'throw']); // 两次回落宿主
+    expect(
+      log
+        .events()
+        .filter((event) => event.type === 'compaction/end')
+        .map((event) => (event.data as { reason: string }).reason),
+    ).toEqual(['completed', 'completed']);
+    const degraded = rig.warns.filter((message) => message.includes('COMPACTION_MATERIAL_DEGRADED'));
+    expect(degraded).toHaveLength(1); // 仅触发 2（巨轮作首区间）——回落位按 64K 窗预算降级
+    expect(degraded[0]).toContain('reason=threshold');
   });
 });
 
@@ -2682,5 +2743,57 @@ describe('压缩批 E：接管缝——调整 = 收窄外缘（05 §2.1 接管�
       ...budgetRanges.slice(0, -1),
       { start: budgetRanges.at(-1)!.start, end: budgetRanges.at(-1)!.end - 2 },
     ]);
+  });
+
+  it('调整案干跑不过 → 归「非法调整」既有律（05 §2.1 五步骨架续二：逐区间正门干跑任一不过 = 忽略该调整 + compaction/fallback{stage:rejected} + 宿主原案续跑）：调整起点落轮次中段（assistant 位——界内、有素材、起点未对齐）→ 拒绝且区间文本定位到具体区间', async () => {
+    const log = eQaLog('s-adjust-gate-reject', 8);
+    const host = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(host.ranges).toHaveLength(1); // 宿主原案单区间
+    const [range] = host.ranges as [{ start: number; end: number }];
+    // 夹具自证：S 位 = turn 单元首位 user/message；S+2 = assistant/message 位（界内、有素材、非对齐位）
+    expect(log.events()[range.start]!.type).toBe('user/message');
+    expect(log.events()[range.start + 2]!.type).toBe('assistant/message');
+    const rig = makeRig(['原案摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: range.start + 2, end: range.end } },
+      }),
+    });
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    const fallbacks = log.events().filter((event) => event.type === 'compaction/fallback');
+    expect(fallbacks).toHaveLength(1);
+    expect(fallbacks[0]!.data).toMatchObject({ source: 'host', stage: 'rejected' });
+    const error = String((fallbacks[0]!.data as { error: string }).error);
+    expect(error).toContain('未过会话正门干跑');
+    expect(error).toContain(`区间 #1 [${range.start + 2},`);
+    // 宿主原案续跑：落账区间 = 宿主原案、块 completed、零失败 warn
+    expect(rangesOfBlock(log, before)).toEqual(host.ranges);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(rig.warns.filter((message) => message.startsWith('[COMPACTION_FAILED]'))).toEqual([]);
+  });
+
+  it('调整起点落在后续区间起点 → 前导区间整体在外缘之外被剔除、余段原样生效、零 fallback（裁剪 = 收窄外缘——区间表只裁不重排）', async () => {
+    const log = eQaLog('s-adjust-later-range', 6);
+    failedTail(log); // 让位孔（失败轮蒙布）——孔两侧两区间
+    for (let n = 1; n <= 6; n++) ledgerQaTurn(log, `b${n}`);
+    const host = planSegment({ events: log.events(), messages: log.projection(), tailKeep: 4 })!;
+    expect(host.ranges).toHaveLength(2); // 夹具自证：两区间案
+    const [first, second] = host.ranges as [{ start: number; end: number }, { start: number; end: number }];
+    const rig = makeRig(['摘要'], {
+      config: { cooldownMs: 0, tailKeep: 4 },
+      onBeforeCompact: async (input) => ({
+        value: { ...input, plan: { start: second.start, end: input.plan.end } },
+      }),
+    });
+    const before = log.events().length;
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    expect(rangesOfBlock(log, before)).toEqual([second]);
+    expect(log.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 前导区间的消息仍在投影（未被并入素材）
+    expect(log.projection().some((message) => message.seq >= first.start && message.seq <= first.end)).toBe(true);
   });
 });
