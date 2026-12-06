@@ -1314,8 +1314,13 @@ describe('批 D·④b 溢出兜底路降级序终级④：残余剥离 + 旧的�
       'exhausted',
     ];
     const seen: MaterialStage[] = [];
-    // 预算自「全量 + 1」起每 50 token 递减扫到 10——各档带宽远大于步长（夹具自证：七档皆被观测到）
-    for (let budget = materialTokensOf(before) + 1; budget >= 10; budget -= 50) {
+    // 预算自「全量 + 1」起每 250 token 递减扫到 10——各档带宽远大于步长（夹具自证：七档皆被观测到）。
+    // 步长 50 → 250（2026-12-06 改基 dev 后 CI coverage 作业连红两轮）：本用例每次迭代把全量素材
+    // 重新过一遍 prepareTranscript（约 5.3 万 token 素材 × 一千余次），插桩下约慢一个量级、
+    // 贴 15s 缺省超时。实测各档预算带宽（步长 10 的探针）：full 仅在顶端约 40 token（扫描起点
+    // 恒落在其内）、old-collapsed ≈ 990、texts-capped ≈ 2,380、results-stripped ≈ 3,000——
+    // 最窄的非顶端带宽仍是步长的近 4 倍；步长过粗会跳档，下方「七档皆被观测到」的断言即红。
+    for (let budget = materialTokensOf(before) + 1; budget >= 10; budget -= 250) {
       const stage = prepareTranscript(before, budget, { reason: 'overflow' }).stage;
       if (seen.at(-1) !== stage) seen.push(stage);
     }
