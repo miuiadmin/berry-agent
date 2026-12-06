@@ -6715,7 +6715,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   /** /permissions 权限档三档条目（2026-09-17 F2 批 /sandbox 行集承袭——词序同 SANDBOX_MODES；R39 起由统一权限弹层承载） */
   const SANDBOX_ENTRIES = [
     { mode: 'read-only', detail: '只读——写与执行全拒' },
-    { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
+    { mode: 'workspace-write', detail: '工作区可写——越界写直接拒绝' },
     { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
   ];
 
@@ -18654,7 +18654,7 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
   ];
   const PERMS = [
     { mode: 'read-only', detail: '只读——写与执行全拒' },
-    { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
+    { mode: 'workspace-write', detail: '工作区可写——越界写直接拒绝' },
     { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
   ];
   const THEMES = [

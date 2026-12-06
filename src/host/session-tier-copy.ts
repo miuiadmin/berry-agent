@@ -14,6 +14,7 @@
  * 本件只持呈现面文案（detail 行）与回执模板，不复制词表。
  */
 import type { ThinkingLevel } from '../contracts/index.js';
+import type { ApprovalPolicySource } from '../conversation/index.js';
 import type { SandboxMode } from '../safety/index.js';
 
 /**
@@ -40,10 +41,15 @@ export const THINKING_LEVEL_DETAILS: Readonly<Record<ThinkingLevel, string>> = {
  * （07 §4.1「danger 档行说明位文案钉死『无沙箱——任何命令直跑宿主』」——
  * 2026-09-18 冷读 F3/CR-TIER-1 补实锚：规范面为唯一引证源，第三档语义不粉
  * 饰）；键集编译期锁三档全档（Record<SandboxMode, string> 面上缺一键即红）。
+ *
+ * workspace-write 行定句（2026-12-05 YOLO 线 Stage 0——07 §4.1 L322 本日批注 ⑥）：
+ * 「工作区可写——越界写直接拒绝」。修前「越界写须审批」失实——workspace-write
+ * 下写工作区外由守门评估序 (5) fence 前核「fence 必拒的不问」直接
+ * `FS_OUTSIDE_WRITABLE_ROOTS`、零审批交互（04 §9——任何审批档同形）。
  */
 export const SANDBOX_MODE_DETAILS: Readonly<Record<SandboxMode, string>> = {
   'read-only': '只读——写与执行全拒',
-  'workspace-write': '工作区可写——越界写须审批',
+  'workspace-write': '工作区可写——越界写直接拒绝',
   danger: '无沙箱——任何命令直跑宿主',
 };
 
@@ -103,9 +109,57 @@ export function thinkingLevelReceipt(level: string): string {
  * 在飞 run 内下一工具调用起生效——收紧向提前生效无害，回执与生效粒度一致；
  * 07 §4.1 会话档位切换面批 A4 勘正注）。
  */
-export function sandboxModeReceipt(mode: string): string {
-  return `沙箱模式：${mode}（即刻生效于后续工具调用）`;
+/**
+ * 切档回执的可选策略半边（2026-12-05 YOLO 模式对与会话级审批策略规范先行批——
+ * 07 §4.1 L322 本日批注 ②「切档回执：sandboxModeReceipt 形扩策略半边」）：
+ * - 进 danger 的成对写入形：policy = 切后值、restored = false →
+ *   「；审批策略：on-request（同时生效）」；
+ * - 离开 danger 的恢复写入形（策略实际变化时）：policy = 恢复值、restored = true →
+ *   「；审批策略恢复为 ask（同时生效）」。
+ * 策略未变时调用位不传（律六「无变化不出」——两装配面同文单源）。
+ */
+export interface SandboxModeReceiptApproval {
+  /** 策略词（切后值 / 恢复值） */
+  readonly policy: string;
+  /** 是否恢复形（离开 danger 的恢复写入——「恢复为」措辞） */
+  readonly restored: boolean;
 }
+
+/**
+ * 沙箱档位切换回执拼装（单源——两装配面同文消费）：按档分拆语义 sandbox
+ * 半边 = 「即刻生效于后续工具调用」（执法闭包 per 工具调用现取 fold 现值，
+ * 在飞 run 内下一工具调用起生效——收紧向提前生效无害，回执与生效粒度一致；
+ * 07 §4.1 会话档位切换面批 A4 勘正注）。可选策略半边（SandboxModeReceiptApproval
+ * 在场才出——策略未变不出）。
+ */
+export function sandboxModeReceipt(mode: string, approval?: SandboxModeReceiptApproval): string {
+  const base = `沙箱模式：${mode}（即刻生效于后续工具调用）`;
+  if (approval === undefined) return base; // 策略未变不出（调用位不传即不出）
+  // 两形定句：进 danger「审批策略：on-request（同时生效）」/ 恢复「审批策略恢复为 ask（同时生效）」
+  const policyHalf = approval.restored ? `恢复为 ${approval.policy}` : `：${approval.policy}`;
+  return `${base}；审批策略${policyHalf}（同时生效）`;
+}
+
+/**
+ * 审批策略切换回执（会话半边——07 §4.1 L322 本日批注 ③ 回执定句、与
+ * sandboxModeReceipt 同形）：条目选定与内联形会话半边同文
+ * 「审批策略：{策略词}（即刻生效于后续工具调用）」——写入的是会话事件，下一
+ * 工具调用起生效（守门行 / 审批服务每次工具调用现取本会话 fold 现值）。
+ */
+export function approvalPolicyReceipt(policy: string): string {
+  return `审批策略：${policy}（即刻生效于后续工具调用）`;
+}
+
+/**
+ * 会话内审批策略来源词（04 §9 L352 本日批注 ①——`/permissions` 与 `/approval status`
+ * 的来源词表增两值）：会话事件 `source: explicit` → 「本会话内切换」、
+ * `source: mode-pair` → 「随无沙箱模式切换」。无策略事件时沿既有 boot 三来源词
+ * （装配根四层解析胜者标注——值位不在本表）。键集编译期锁两值全（Record 形）。
+ */
+export const APPROVAL_POLICY_SESSION_SOURCE_WORDS: Readonly<Record<ApprovalPolicySource, string>> = Object.freeze({
+  explicit: '本会话内切换',
+  'mode-pair': '随无沙箱模式切换',
+});
 
 /**
  * 审批策略行当前值标记（词面与 channels picker 条目行的 CURRENT_TIER_MARK 同为
@@ -117,10 +171,13 @@ const CURRENT_POLICY_MARK = '（当前）';
 /**
  * 统一权限弹层「审批策略行与预设」文案拼装（2026-12-02 TUI 对标 Codex 批 R39
  * ——07 §4.1 L288 R39 批注「审批策略行与预设」；TUI 弹层专用——webui 档位浮层
- * 不随增）：策略值 = stack boot 解析值（ConversationStack.approvalPolicy——装配
- * 根四层解析胜者，与 approval 服务构造期定值同一入参）；预设名清单 = 调用位
- * 自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼文案）。预设清单
- * 空时省预设段（不写空「预设 」）。
+ * 不随增）：策略值 = 调用位传入的当前值（tui-entry openPermissionsPanel 取数 = 聚焦
+ * 会话 fold 现值 ?? stack boot 解析值〔ConversationStack.approvalPolicy——装配根四层
+ * 解析胜者、会话无策略事件时的回落值〕；2026-12-05 YOLO 线 Stage 1 取数位扩策略半边
+ * ——修前注「= stack boot 解析值…与 approval 服务构造期定值同一入参」自审批服务
+ * 取值器化起失实，2026-12-05 码面冷读闸说明级 O9 清偿；本件只拼文案不取数）；
+ * 预设名清单 = 调用位自 APPROVAL_PRESETS 取序（本件不 import safety 预设表——只拼
+ * 文案）。预设清单空时省预设段（不写空「预设 」）。
  *
  * R190 扩形（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
  * 「/permissions 审批策略行列三值 ask／on-request／never」+ 04 §9 审批档位值集

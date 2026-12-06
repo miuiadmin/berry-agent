@@ -47,7 +47,7 @@ function dumpLines(picker: PermissionsPicker, width = 100, height?: number): { g
 /** 测试用三档条目（与 tui-entry 装配位同构——词序单源 SANDBOX_MODES 三档） */
 const TEST_ENTRIES: readonly { mode: string; detail: string }[] = [
   { mode: 'read-only', detail: '只读——写与执行全拒' },
-  { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
+  { mode: 'workspace-write', detail: '工作区可写——越界写直接拒绝' },
   { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
 ];
 

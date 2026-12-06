@@ -5,9 +5,10 @@
  * permission_discovery.rs:20-77（parse_approval_policy / parse_permission_
  * profile_args——Usage 行 / Unknown approval policy 行 / Unexpected argument）。
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parsePermissionsArgs, PERMISSIONS_USAGE } from './permissions-args.js';
-import { permissionsApprovalLine } from './session-tier-copy.js';
+import { parsePermissionsArgs, planApprovalPolicySettingsWrite, PERMISSIONS_USAGE } from './permissions-args.js';
+import { approvalPolicyReceipt, permissionsApprovalLine } from './session-tier-copy.js';
 
 describe('parsePermissionsArgs——合法形', () => {
   it('空参 = 无档无策略（零参开弹层由 run() 位承载——validate 空集恒放行）', () => {
@@ -83,9 +84,12 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
     expect(out.message).toContain(PERMISSIONS_USAGE);
   });
 
-  it('用法行策略闭集三值 + 生效时点诚实句在场（R190／终裁 37 ④）', () => {
+  it('用法行策略闭集三值 + 生效时点新句（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ②：即刻生效 + 写入 settings.json 作以后启动的默认值；修前「持久写…下次启动/新装配生效；当前进程不变」退役）', () => {
     expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|never>');
-    expect(PERMISSIONS_USAGE).toContain('下次启动/新装配生效');
+    expect(PERMISSIONS_USAGE).toContain('审批策略即刻生效于后续工具调用，并写入 settings.json 作为以后启动的默认值');
+    // not.toContain 旧句锁防回潮
+    expect(PERMISSIONS_USAGE).not.toContain('下次启动/新装配生效');
+    expect(PERMISSIONS_USAGE).not.toContain('当前进程不变');
   });
 
   it('--approval-policy 缺值（无 = 段 / 空值）= 用法错', () => {
@@ -121,6 +125,109 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
       expect(out.message).toContain('引号不闭合');
       expect(out.message).toContain(PERMISSIONS_USAGE);
     }
+  });
+});
+
+describe('planApprovalPolicySettingsWrite——内联形 settings.json 半边回执四形（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ①③；纯函数零 fs 直连）', () => {
+  const SESSION_HALF = '审批策略：never（即刻生效于后续工具调用）';
+
+  it('【契约】写盘成功 = 两段：「审批策略：{策略词}（即刻生效于后续工具调用）；已写入 settings.json，作为以后启动的默认值」', () => {
+    const calls: string[] = [];
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'never',
+      dataDir: '/tmp/x',
+      writeSettings: (policy) => {
+        calls.push(policy);
+        return 'written';
+      },
+    });
+    expect(plan).toEqual({ text: `${SESSION_HALF}；已写入 settings.json，作为以后启动的默认值`, level: 'info' });
+    expect(calls).toEqual(['never']); // 写盘腿恰调一次、携同一策略值
+  });
+
+  it('写盘被拒（settings.json 格式异常）= 会话半边已生效如实说 + 重试句带档位段（给了档位）', () => {
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'never',
+      tier: 'workspace-write',
+      dataDir: '/tmp/x',
+      writeSettings: () => 'rejected',
+    });
+    expect(plan).toEqual({
+      text: `${SESSION_HALF}；settings.json 格式异常，未保存为默认值——修复该文件后重试 /permissions workspace-write --approval-policy=never`,
+      level: 'error',
+    });
+  });
+
+  it('写盘被拒、无档位形 = 重试句省略档位段「修复该文件后重试 /permissions --approval-policy={策略词}」', () => {
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'on-request',
+      dataDir: '/tmp/x',
+      writeSettings: () => 'rejected',
+    });
+    expect(plan.text).toBe(
+      '审批策略：on-request（即刻生效于后续工具调用）；settings.json 格式异常，未保存为默认值——修复该文件后重试 /permissions --approval-policy=on-request',
+    );
+    expect(plan.level).toBe('error');
+  });
+
+  it('写盘抛错（I/O 异常——写被拒之外的第三形）= 「…；settings.json 写入失败，未保存为默认值」（异常不外泄）', () => {
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'ask',
+      dataDir: '/tmp/x',
+      writeSettings: () => {
+        throw new Error('EACCES: permission denied');
+      },
+    });
+    expect(plan).toEqual({
+      text: '审批策略：ask（即刻生效于后续工具调用）；settings.json 写入失败，未保存为默认值',
+      level: 'error',
+    });
+  });
+
+  it('无数据目录（纯 memory 诊断形）= 「…；当前运行环境没有数据目录，未保存为默认值」（不调写盘腿）', () => {
+    let called = 0;
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'never',
+      dataDir: null,
+      writeSettings: () => {
+        called += 1;
+        return 'written';
+      },
+    });
+    expect(plan).toEqual({ text: `${SESSION_HALF}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' });
+    expect(called).toBe(0);
+  });
+
+  it('会话半边单源锁（2026-12-05 码面冷读闸说明级 S-1 / O3 清偿——07 §4.1 L322 主控补充注 ③ 括注「session-tier-copy.ts 单源」）：四形回执都以 approvalPolicyReceipt(策略词) 起首，本件不再另持字面', () => {
+    // 行为面：四形回执的会话半边 = session-tier-copy 的 approvalPolicyReceipt 逐字（三值各走一遍）
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const half = approvalPolicyReceipt(policy);
+      const forms = [
+        planApprovalPolicySettingsWrite({ policy, dataDir: null, writeSettings: () => 'written' }),
+        planApprovalPolicySettingsWrite({
+          policy,
+          tier: 'danger',
+          dataDir: '/tmp/x',
+          writeSettings: () => 'rejected',
+        }),
+        planApprovalPolicySettingsWrite({
+          policy,
+          dataDir: '/tmp/x',
+          writeSettings: () => {
+            throw new Error('io');
+          },
+        }),
+        planApprovalPolicySettingsWrite({ policy, dataDir: '/tmp/x', writeSettings: () => 'written' }),
+      ];
+      for (const form of forms) {
+        expect(form.text.startsWith(`${half}；`)).toBe(true); // 会话半边起首 + 分号接 settings 半边
+      }
+    }
+    // 源码面（单源律——防回潮另持字面）：approvalPolicyReceipt 调用恰一处、内联模板「审批策略：${」零在场
+    const source = readFileSync(new URL('./permissions-args.ts', import.meta.url), 'utf8');
+    expect(source.split('approvalPolicyReceipt(').length - 1).toBe(1);
+    expect(source).not.toContain('审批策略：${');
+    expect(source).toContain("from './session-tier-copy.js'");
   });
 });
 

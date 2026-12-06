@@ -106,7 +106,11 @@ export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
  * 纯函数入参——两处不得各写一份判据）。
  */
 export interface OnRequestExemptionInput {
-  /** 当前审批策略档（守门行取 approval.policyMode 现值；干跑取当前态注入值） */
+  /**
+   * 当前审批策略档（守门行取 approval.policyMode 现值——取值器形下每次工具调用
+   * 现取本会话 fold 现值 ?? boot；干跑取当前态注入值〔/approval explain——聚焦
+   * 会话现值 ?? boot〕）
+   */
   readonly policyMode: ApprovalPolicyMode;
   /** 工具名（宿主面统一词汇——围禁面名册按名判，名级） */
   readonly toolName: string;
@@ -528,6 +532,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 工具腿回执为准。
     // 放行：不调 approval.ask、不产审批对（无 asked／decided——审计诚实）；
     // 来源标注落 allowReason → gate/decision reason 位（可分辨「谁放的行」）。
+    // 策略档输入 = approval.policyMode **现值**（2026-12-05 YOLO 线 Stage 1——04
+    // §9 L350 ①：取值器形下每次工具调用现取本会话 fold 现值 ?? boot 解析值，
+    // 修前为构造期常量；读失败〔fold 坏词抛 APPROVAL_POLICY_INVALID〕在此直抛
+    // → 管道守门异常 TOOL_GATE_FAILED fail-closed 拒执行——执法位读失败不降级）。
     const exemption = adjudicateOnRequestExemption({
       policyMode: approval.policyMode,
       toolName: tool.name,
@@ -615,14 +623,16 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       }
       return next(input); // 放行交棒（仅本次调用——改写值随 input 沿链传播）
     }
-    // 拒绝族 block：cancelled 是打断非拒绝（run 已 abort 时模型看不见——
-    // loop break 在先，收的是 durable 审计面与 resume 回放语境的诚实）；
+    // 拒绝族 block：cancelled 是用户取消审批非拒绝（04 §9 R143 勘正句——回执
+    // 「审批已取消」；修前缀「——run 已打断」失实误导：headless 实测模型读成
+    // run 已终止连试；2026-12-05 YOLO 线 Stage 0 码面清偿〔04 L350 主控裁定注〕
+    // ——下游 tools-batch 按子串「审批已取消」判被阻，子串保留即不受影响）；
     // rejected/unavailable 不带升权 hint（fs 写审批无升权出路——用户已当面
     // 说否，引导绕路违背 04 §8「拒绝是最终的」）
     if (outcome === 'cancelled') {
       input.outcome = {
         action: 'block',
-        reason: `${sandboxDenialMarker(mode)} ${summary}未执行（审批已取消——run 已打断）。`,
+        reason: `${sandboxDenialMarker(mode)} ${summary}未执行（审批已取消）。`,
       };
       return input;
     }

@@ -15,6 +15,7 @@ import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../them
 import {
   DangerTierConfirm,
   DANGER_CONFIRM_TITLE,
+  DANGER_CONFIRM_CONSEQUENCE,
   DANGER_CONFIRM_WARNING,
   DANGER_CONFIRM_CANCEL,
   DANGER_CONFIRM_CANCEL_HINT,
@@ -95,6 +96,25 @@ describe('DangerTierConfirm 呈现', () => {
     expect(statementRow).toBeGreaterThan(0);
     expect(statementRow).toBeLessThan(warningRow);
     expect(grid.getCell(statementRow, 2)?.style?.fg).not.toBe(DEFAULT_THEME.error);
+  });
+
+  it('【修前红】后果陈述段 Stage 0 定句：删「不经审批」（缺省 ask 下确认后首个 bash 即弹——该句失实），保留子串「直跑宿主」；红字警示段字面逐字不动（07 L322 ①）', () => {
+    // 常量面：定句整句锁（Stage 0 一句形——模式对未落，仅止血）
+    expect(DANGER_CONFIRM_CONSEQUENCE).toBe('无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。');
+    expect(DANGER_CONFIRM_CONSEQUENCE).not.toContain('不经审批');
+    expect(DANGER_CONFIRM_CONSEQUENCE).toContain('直跑宿主'); // 两处陈述段锚的子串保留
+    // 红字警示段逐字锁（07 §4.4 红线④——警示段字面不动）
+    expect(DANGER_CONFIRM_WARNING).toBe('启用无沙箱会显著增加数据丢失、泄露与意外行为的风险，请谨慎操作。');
+    // 渲染面：陈述段折行逐行拼回后同样不含「不经审批」（渲染读常量——双面同锁防只改常量名不改呈现）
+    const { panel } = makeConfirm();
+    const width = 72;
+    const grid = new CellGrid(width, panel.measure(width));
+    panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    const warningRow = rowOf(grid, DANGER_CONFIRM_WARNING.slice(0, 6), width);
+    const statement = Array.from({ length: warningRow }, (_, r) => readRow(grid, r, width)).join('');
+    expect(statement).toContain('直跑宿主');
+    expect(statement).toContain('访问网络。');
+    expect(statement).not.toContain('不经审批');
   });
 
   it('【主题 × 状态合流批修前红】警示段走 status 单源工厂 Failure 档：error 键 + 恒 bold（R82「status 消费位恒 bold」——danger 档确认面板）；自定义板 error 覆写随行', () => {

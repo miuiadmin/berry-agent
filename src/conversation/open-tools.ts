@@ -32,6 +32,7 @@ import { createRootsProvider, installSafetyGate, sensitiveReadFiles } from '../s
 import type {
   ToolPolicyDraft,
   ApprovalPolicyMode,
+  ApprovalPolicyResolver,
   ApprovalService,
   CarveOutEntry,
   SandboxMode,
@@ -69,8 +70,12 @@ export interface OpenToolsOptions {
    * 审批策略档（缺省 'ask'——04 §9 三值闭集 ask／on-request／never，R190）。
    * 两消费位：审批服务 policyMode（never 拒／其余照问）与守门行 (5′) 免问位
    * （on-request → 沙箱内 write／exec 免问、携升权申请照问）。
+   * 两形（2026-12-05 YOLO 线 Stage 1）：定值（单会话测试形）或 per-session 取值器
+   * ——装配位传 `() => foldSessionApprovalPolicy(session.events(), boot)`，会话级
+   * 审批策略每次工具调用现取（守门行与审批服务同闭包同读——「即刻生效于后续
+   * 工具调用」的机制真身）；取值器读失败上抛 = 执法位 fail-closed。
    */
-  readonly policy?: ApprovalPolicyMode;
+  readonly policy?: ApprovalPolicyMode | ApprovalPolicyResolver;
   /** 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭） */
   readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
   /** 跨会话工具策略表（04 §9 粘性第 3 款 + 审批分档批③④双面：allow 免问 / deny 硬拒；缺省功能关闭） */

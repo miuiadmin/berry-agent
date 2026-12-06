@@ -1,5 +1,5 @@
 /**
- * 会话事件词汇注册表（05 篇 §1.1 事件类型清单——41 核心词全列，
+ * 会话事件词汇注册表（05 篇 §1.1 事件类型清单——42 核心词全列，
  * compaction 三词 2026-09-06 纵切批增补、compaction/fallback 2026-09-09
  * U4 落码批入册、session/thinking-level 同日遗漏
  * 审计批回填〔05 行 66 agent 纵切批已定名而注册表漏登〕、plugin/opens·
@@ -10,7 +10,7 @@
  * 补注册〔c-1 立词而注册表漏行——/plugins config 表单腿 e2e 走真装配
  * audit 词汇闸 fail-loud 抓出；核心词 34〕、compaction/skip 2026-09-13
  * obs-b 压缩判据观测批入册〔05 §1.1 五门 skip 词——fire 而被门挡才落；
- * 核心词 35〕、session/model 2026-10-16 挖掘 52 轮件 B 入册〔05 §1.1 档位族第三员——sandbox/mode·session/thinking-level 同形；07:244「durable 事件流照记与 ctrl+p model-cycle 同口径」句由超前承诺转实；核心词 36〕、session/notice 2026-10-16 挖掘 53 轮件 C 入册〔05 §1.1 会话级宿主通知 durable 化——升级提示首例；07:347 重建路四刀与 §8.5 第 6 条提示形双动作改述同批；核心词 37〕、marketplace/sources 2026-10-16 硬伤处置第三批·⑤辅件B笔入册〔05 §1.1 铸族注升格——marketplace 源添加 provenance 审计词；载体 = audit_events；写点 = 源管理命令面 add 成功尾恰一笔、失败路径零落账、装源不挂 door；核心词 38〕、plugin/grants 2026-10-16 硬伤处置第三批·①段一笔入册〔05 §1.1 行 80 写根交集族——grants 装载深校验+交集入账审计词；销 12a 欠账；载体 = audit_events；写点 = boot 装载序深校验+选锚求交尾 diff 幂等——有变才落、锚切换/根变落新条、交集变空落 [] 收口；拒载行零审计；核心词 39〕、plugin/server-loaded 2026-10-18 沙箱立题批次 3·R2 落码笔入册〔05 §1.1 ⑤C 升格行——MCP-server 形插件装载 provenance 审计词（manifest 可选 server 声明块装载位，03 §10.1 R2）；载体 = audit_events；写点 = 装载序此形插件装载成功尾恰一笔、非 diff 幂等；confine? v1 恒缺席〔写点时点早于异步 confine 执行〕；核心词 40〕、session/review 2026-10-18 35 池件 9 落码批入册〔05 §1.1 评审 findings 结构化呈现残余价值面——机器数据不过 prose 只做结构化契约呈现；owner conversation 多源（渠道/插件侧调用——本件只落契约与呈现写点不接线）；核心词 41〕）。
+ * 核心词 35〕、session/model 2026-10-16 挖掘 52 轮件 B 入册〔05 §1.1 档位族第三员——sandbox/mode·session/thinking-level 同形；07:244「durable 事件流照记与 ctrl+p model-cycle 同口径」句由超前承诺转实；核心词 36〕、session/notice 2026-10-16 挖掘 53 轮件 C 入册〔05 §1.1 会话级宿主通知 durable 化——升级提示首例；07:347 重建路四刀与 §8.5 第 6 条提示形双动作改述同批；核心词 37〕、marketplace/sources 2026-10-16 硬伤处置第三批·⑤辅件B笔入册〔05 §1.1 铸族注升格——marketplace 源添加 provenance 审计词；载体 = audit_events；写点 = 源管理命令面 add 成功尾恰一笔、失败路径零落账、装源不挂 door；核心词 38〕、plugin/grants 2026-10-16 硬伤处置第三批·①段一笔入册〔05 §1.1 行 80 写根交集族——grants 装载深校验+交集入账审计词；销 12a 欠账；载体 = audit_events；写点 = boot 装载序深校验+选锚求交尾 diff 幂等——有变才落、锚切换/根变落新条、交集变空落 [] 收口；拒载行零审计；核心词 39〕、plugin/server-loaded 2026-10-18 沙箱立题批次 3·R2 落码笔入册〔05 §1.1 ⑤C 升格行——MCP-server 形插件装载 provenance 审计词（manifest 可选 server 声明块装载位，03 §10.1 R2）；载体 = audit_events；写点 = 装载序此形插件装载成功尾恰一笔、非 diff 幂等；confine? v1 恒缺席〔写点时点早于异步 confine 执行〕；核心词 40〕、session/review 2026-10-18 35 池件 9 落码批入册〔05 §1.1 评审 findings 结构化呈现残余价值面——机器数据不过 prose 只做结构化契约呈现；owner conversation 多源（渠道/插件侧调用——本件只落契约与呈现写点不接线）；核心词 41〕、session/approval-policy 2026-12-05 YOLO 模式对与会话级审批策略规范先行批入册〔05 §1.1 档位族第四员——会话级审批策略档位；写入者 = conversation 件档位切换面，插件面零写入位；核心词 42〕）。
  *
  * 双入口纪律：核心词汇本表静态声明（含类别/归属/语义），插件扩展经
  * registerEventType 显式注册；session append 词汇检查（未注册类型抛
@@ -109,6 +109,14 @@ export interface EventTypeMeta {
  * 插件装载成功尾恰一笔、非 diff 幂等〔provenance 行为流〕；confine? v1 恒
  * 缺席〔写点时点早于异步 confine 执行——时序差定谳随本笔〕；清单坏形/
  * 连接失败零落账、试件行零落盘；写入者 = host 装配根装载序）。
+ * 41→42：session/approval-policy 随 2026-12-05 YOLO 模式对与会话级审批策略
+ * 规范先行批 Stage 1 入册（05 §1.1 档位族第四员——会话级审批策略档位 =
+ * fold(events)，append 即切换、重放即恢复，与 sandbox/mode、session/thinking-
+ * level、session/model 同形态；载荷 {policy 三值, source 两值}；写入者 =
+ * conversation 件档位切换面〔/permissions 内联形与弹层条目写 explicit、模式对
+ * 写 mode-pair〕，插件面零写入位；执法消费 = 守门行 (5′) 免问位与审批服务
+ * never 分支——每次工具调用现取本会话 fold 现值 ?? boot 解析值；不进模型可见
+ * 面〔log-only——无披露腿〕；session_meta_changed {field} 镜像随其批入册另记）。
  */
 const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
   {
@@ -212,6 +220,14 @@ const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
     tier: 'stable',
     description:
       '会话级模型档位 = fold(events)，append 即切换、重放即恢复（挖掘 52 轮件 B 入册——档位族第三员，sandbox/mode·session/thinking-level 同形；写入者 = conversation 件档位切换面〔/model 面板与 ctrl+p 双入口单源〕，插件面零写入位单写者律；消费 = run 起 driver 取 fold 现值 ?? 栈基线 + 悬空校验回落〔指向已删渠道时 warn 降级〕）',
+  },
+  {
+    type: 'session/approval-policy',
+    category: 'log-only',
+    owner: 'conversation',
+    tier: 'stable',
+    description:
+      '会话级审批策略档位 = fold(events)，append 即切换、重放即恢复（档位族第四员，sandbox/mode·session/thinking-level·session/model 同形——05 §1.1 2026-12-05 YOLO 模式对与会话级审批策略批入表行）：载荷 {policy（三值 ask／on-request／never）, source（explicit／mode-pair——写入者恒写，读侧两用：离开 danger 的恢复规则取最近一条 explicit ?? boot、/permissions 与 /approval status 的来源词；缺席或值域外按 mode-pair 保守读不铸码）}；fold 末条胜出、全量正扫，policy 坏词 fail-loud（APPROVAL_POLICY_INVALID——执法位读失败 fail-closed 拒执行、呈现位按各位既有降级）；fallback 必填 = boot 解析值（CLI 旗标 > settings.json approvalPolicy > 代码常量 ask）；写入者 = conversation 件档位切换面（/permissions 弹层条目与内联形写 explicit、TUI 模式对经 R03 确认闸写 mode-pair；ACP session/set_mode 与 webui 档位面只写 sandbox/mode 不配对），插件面零写入位；执法消费 = 守门行 (5′) 免问位与审批服务 never 分支——即刻生效于后续工具调用；各会话独立 fold（子代理会话无策略事件时回落栈级 boot 值）；不进模型可见面（log-only——无披露腿）',
   },
   {
     type: 'session/notice',

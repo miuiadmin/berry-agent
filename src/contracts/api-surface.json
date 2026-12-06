@@ -2343,6 +2343,13 @@
       "desc": "会话级沙箱状态 = fold(events)，append 即切换、重放即恢复（无独立配置存储）"
     },
     {
+      "symbol": "session/approval-policy",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "会话级审批策略档位 = fold(events)，append 即切换、重放即恢复（档位族第四员，sandbox/mode·session/thinking-level·session/model 同形——05 §1.1 2026-12-05 YOLO 模式对与会话级审批策略批入表行）：载荷 {policy（三值 ask／on-request／never）, source（explicit／mode-pair——写入者恒写，读侧两用：离开 danger 的恢复规则取最近一条 explicit ?? boot、/permissions 与 /approval status 的来源词；缺席或值域外按 mode-pair 保守读不铸码）}；fold 末条胜出、全量正扫，policy 坏词 fail-loud（APPROVAL_POLICY_INVALID——执法位读失败 fail-closed 拒执行、呈现位按各位既有降级）；fallback 必填 = boot 解析值（CLI 旗标 > settings.json approvalPolicy > 代码常量 ask）；写入者 = conversation 件档位切换面（/permissions 弹层条目与内联形写 explicit、TUI 模式对经 R03 确认闸写 mode-pair；ACP session/set_mode 与 webui 档位面只写 sandbox/mode 不配对），插件面零写入位；执法消费 = 守门行 (5′) 免问位与审批服务 never 分支——即刻生效于后续工具调用；各会话独立 fold（子代理会话无策略事件时回落栈级 boot 值）；不进模型可见面（log-only——无披露腿）"
+    },
+    {
       "symbol": "session/end-seed",
       "module": "session-events",
       "tier": "stable",

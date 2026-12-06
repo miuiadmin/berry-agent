@@ -318,7 +318,11 @@ describe('write-effect 审批对', () => {
     rig.setAnswer('cancelled');
     const cancelled = await rig.run(WRITE, { path: 'a.txt' });
     expect(cancelled.blocked).toBe(true);
-    expect(cancelled.reason).toContain('打断'); // 打断非拒绝的诚实文案
+    // 取消回执勘正（04 L350 主控裁定注——码面未随项）：「审批已取消」、不含「run 已打断」
+    // （「run 已打断」文案曾误导模型把用户取消读成 run 已终止；tools-batch 按子串
+    // 「审批已取消」判被阻——子串保留即既有用法不受影响）
+    expect(cancelled.reason).toContain('审批已取消');
+    expect(cancelled.reason).not.toContain('run 已打断');
   });
 
   it('run 取消信号随 ask 载荷透传（interrupt 链——answerer 桥接消费）', async () => {
