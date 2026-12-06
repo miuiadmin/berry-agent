@@ -28,8 +28,16 @@
  * tool/result）。标记一律为本件自造的固定串（不涉模型生成文本）。
  */
 import { describe, expect, it } from 'vitest';
-import { SessionLog, deriveMessages, isInterTurnEvent, recoverClosers } from '../session/index.js';
-import { MAX_SEGMENT_RANGES, endCutsToolPairing, estimateTokensOf, planSegment, SUMMARY_PREFIX } from './policy.js';
+import { SessionLog, deriveMessages, isInterTurnEvent, recoverClosers, splitCharCounts } from '../session/index.js';
+import {
+  MAX_SEGMENT_RANGES,
+  endCutsToolPairing,
+  estimateTokensOf,
+  normalizeSegmentEnd,
+  planSegment,
+  SUMMARY_PREFIX,
+  UNION_BUDGET_RATIO,
+} from './policy.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import type { SummaryChannel } from './types.js';
 
@@ -421,37 +429,37 @@ describe('五步骨架原子性与正门干跑（05 §2.1 五步骨架批注【�
     expect(dense.projection()).toHaveLength(denseProjection); // 零投影步进
   });
 
-  it('调整案切断配对 → 干跑不过 → 并入非法调整律：fallback(rejected) + 宿主原案续跑完成', async () => {
+  it('调整案终点落配对禁区 → 裁剪终点过规划面终点规范化回退到最近合法位（接管缝次序 = 裁剪 → 配对规范化 → 终点侧块首守卫 → 零投影剔除——压缩批 E 05 §2.1 接管缝第 3 条 2026-12-06 批注）——调整生效（零 fallback）、生效区间终点 = 规范化位、块 completed、增量 fold = 全量派生（修前读法〔压缩批 E 前〕：调整案切断配对 → 干跑不过 → fallback(rejected) + 宿主原案续跑；改读缘由：正门通用形无终点规则——放行落在 toolUse assistant 位的终点会令增量 fold ≠ 全量派生，故裁剪终点一律先过规划面规范化）', async () => {
     const dense = toolDenseLog();
     const host = planSegment({ events: dense.events(), messages: dense.projection(), tailKeep: 6 })!;
     const anchor = tailAnchorOf(dense, 6); // tail 锚 = 第 2 步的工具结果消息
     expect(anchor.type).toBe('toolResult');
     expect(host.end).toBeLessThan(anchor.seq); // 断言面非空洞：宿主原案已避开配对禁区
+    const adjustedEnd = host.end - 1;
+    expect(endCutsToolPairing(adjustedEnd, dense.events())).toBe(true); // 调整终点落配对禁区
+    const normalizedEnd = normalizeSegmentEnd(adjustedEnd, dense.events(), dense.projection());
+    expect(normalizedEnd).not.toBeNull();
+    expect(normalizedEnd!).toBeLessThan(host.end);
+    expect(endCutsToolPairing(normalizedEnd!, dense.events())).toBe(false);
     const dispatched: { start: number; end: number }[] = [];
     const rig = makeRig({
       onBeforeCompact: async (input) => {
         dispatched.push({ start: input.plan.start, end: input.plan.end });
-        // 调整案 = 宿主原案界内的子区间、终点收在首步 assistant 与其结果之间（切断配对）
-        return { value: { ...input, plan: { ...input.plan, end: host.end - 1 } } };
+        // 调整案 = 宿主原案界内的子区间、终点收在配对禁区
+        return { value: { ...input, plan: { ...input.plan, end: adjustedEnd } } };
       },
     });
+    const before = dense.events().length;
     rig.service.handleRunSettled({ log: dense, usage: FIRE_USAGE });
     await rig.service.drain();
     expect(dispatched).toEqual([{ start: host.start, end: host.end }]); // 宿主原案在派发之前已过干跑
-    const fallbacks = dense.events().filter((event) => event.type === 'compaction/fallback');
-    expect(fallbacks).toHaveLength(1);
-    expect(fallbacks[0]!.data).toMatchObject({ stage: 'rejected', source: 'host' });
-    expect(String((fallbacks[0]!.data as { error: string }).error)).toContain('未过会话正门干跑');
-    expect(String((fallbacks[0]!.data as { error: string }).error)).toContain('tool 配对被切断');
-    // 宿主原案续跑完成（终值 = 原案；摘要通道只调一次）
-    expect(tailTypes(dense, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
-    expect(dense.events().findLast((event) => event.type === 'compaction/surface')!.surfaceOp).toEqual({
-      op: 'replace',
-      start: host.start,
-      end: host.end,
-    });
+    // 规范化回退到最近合法位 → 调整生效（零 fallback）；生效区间 = 调整外缘裁剪 + 规范化
+    expect(dense.events().filter((event) => event.type === 'compaction/fallback')).toEqual([]);
+    expect(expectBlockShape(dense, before, '调整生效')).toEqual([{ start: host.start, end: normalizedEnd }]);
     expect(dense.events().at(-1)!.data).toMatchObject({ reason: 'completed' });
     expect(rig.calls).toHaveLength(1);
+    // 增量 fold = 全量派生（规范化位不切配对——两端一致）
+    expect(dense.projection()).toEqual(deriveMessages(dense.events()));
   });
 
   /** 实例级注入桩：模拟残留竞态形（规划合法但落账前区间被他路写入相交遮蔽） */
@@ -2068,5 +2076,300 @@ describe('压缩批 E：多区间单块压缩（服务面）——自然节律 /
     expect(blocks).toBeGreaterThan(60); // 断言面非空洞
     expect(holes).toBeGreaterThan(20);
     expect(orphans).toBeGreaterThan(5);
+  });
+
+  it('三窗混合随机形（64K / 128K / 200K——运行中切窗；窗模型通道恒开：摘要请求估算超窗即拒）：逐区间干跑零拒、逐块「摘要请求估算 ≤ 窗」、阈值路块并集 ≤ 0.6 × 窗、溢出路块无预算、零失败闭段（修前红：64K 窗回归夹具三路全败——预算恒取配置 64K、无多区间）', async () => {
+    let state = 0x2b3c4d5e;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    const WINDOWS = [64_000, 128_000, 200_000] as const;
+    let blocks = 0;
+    let windowSwitches = 0;
+    for (let seed = 0; seed < 10; seed++) {
+      let window = WINDOWS[next(3)]!;
+      const tailKeep = 2 + next(4);
+      const requests: { tokens: number; window: number; path: string }[] = [];
+      const warns: string[] = [];
+      const channel: SummaryChannel = {
+        complete: async (request) => {
+          // 窗模型通道：请求估算（与判阈同尺）超窗即抛——模拟真实通道的「请求超窗」
+          const tokens = estimateTokensOf(splitCharCounts(request.prompt));
+          requests.push({ tokens, window, path: request.sessionId ?? '' });
+          if (tokens > window) throw new Error(`窗模型：摘要请求估算 ${tokens} token 超窗 ${window}`);
+          return { text: `摘要#${requests.length}` };
+        },
+      };
+      const service = createCompactionService({
+        channel,
+        now: () => 1_000,
+        warn: (message) => warns.push(message),
+        config: { cooldownMs: 0, tailKeep },
+        contextWindowOf: () => window,
+      });
+      const log = makeLog(`s-e-windows-${seed}`);
+      const label = `w${seed}`;
+      for (let t = 0; t < 4 + next(3); t++) ledgerQaTurn(log, `${label}-t${t}`, 200, 300);
+      for (let step = 0; step < 16; step++) {
+        if (next(4) === 0) {
+          const picked = WINDOWS[next(3)]!;
+          if (picked !== window) windowSwitches += 1;
+          window = picked;
+        }
+        const kind = next(10);
+        if (kind < 5) ledgerQaTurn(log, `${label}-${step}`, 400, 600);
+        else if (kind < 7) toolLoopTurn(log, `${label}-${step}`, [1 + next(2)]);
+        else if (kind < 9) failedTailWithCarrier(log, { withUser: next(2) === 0 });
+        else orphanHeadAt(log, next(2) === 0);
+        const projection = log.projection();
+        if (projection.length < tailKeep + 2) continue;
+        const before = log.events().length;
+        const path = next(2) === 0 ? 'threshold' : 'overflow';
+        if (path === 'threshold')
+          service.handleRunSettled({ log }); // 估算路（生效窗口 = 缝值）
+        else await service.compactForOverflow(log); // sessionId 穿线区分路别：手动改写不可得——以事件 reason 为准
+        await service.drain();
+        const appended = log.events().slice(before);
+        const endEvent = appended.at(-1);
+        if (endEvent?.type !== 'compaction/end' || (endEvent.data as { reason?: string }).reason !== 'completed') {
+          expect(
+            appended.map((event) => event.type),
+            `seed ${seed} step ${step}`,
+          ).not.toContain('compaction/start');
+          continue;
+        }
+        blocks += 1;
+        const ranges = expectBlockShape(log, before, `seed ${seed} step ${step}`);
+        expect(dryRunRejectsOf(log, ranges, before), `seed ${seed} step ${step} 逐区间干跑`).toEqual([]);
+        const reason = (appended[0]!.data as { reason: string }).reason;
+        const stepRequests = requests.slice(
+          requests.findIndex((r) => r === requests[requests.length - 1]) >= 0 ? requests.length - 1 : 0,
+        );
+        void stepRequests;
+        // 逐块「摘要请求估算 ≤ 窗」——本块的请求（恰一次）按当前窗核对
+        expect(requests.length, `seed ${seed} step ${step} 每块一次摘要调用`).toBeGreaterThan(0);
+        const last = requests[requests.length - 1]!;
+        expect(last.window).toBe(window);
+        expect(last.tokens, `seed ${seed} step ${step} 请求估算`).toBeLessThanOrEqual(window);
+        if (reason === 'threshold' || reason === 'manual') {
+          expect(unionTokens(projection, ranges), `seed ${seed} step ${step} 并集`).toBeLessThanOrEqual(
+            Math.floor(window * UNION_BUDGET_RATIO),
+          );
+        }
+        expect(
+          log.projection().filter((m) => m.seq > ranges.at(-1)!.end).length,
+          `seed ${seed} step ${step} 保留区`,
+        ).toBeGreaterThanOrEqual(tailKeep);
+        expect(log.projection()).toEqual(deriveMessages(log.events()));
+      }
+      expect(warns.filter((message) => !message.includes('MATERIAL_DEGRADED'))).toEqual([]);
+    }
+    expect(blocks).toBeGreaterThan(40); // 断面非空洞
+    expect(windowSwitches).toBeGreaterThan(5);
+  });
+
+  /** 续接起点（规划面同式：最大压缩遮蔽终点 + 1——块前日志上的值；无压缩 = 首 turn/end + 1） */
+  function continuationStartOf(log: SessionLog): number {
+    let last = -1;
+    for (const event of log.events()) {
+      if (event.type === 'compaction/surface' && event.surfaceOp && event.surfaceOp.end > last)
+        last = event.surfaceOp.end;
+    }
+    if (last >= 0) return last + 1;
+    const firstTurnEnd = log.events().find((event) => event.type === 'turn/end');
+    return firstTurnEnd === undefined ? 0 : firstTurnEnd.seq + 1;
+  }
+
+  /** 续接起点位自身是否可见摘要载体（撕裂余载体 (ii) 形的判据） */
+  const tornCarrierAtStart = (log: SessionLog): boolean => {
+    const start = continuationStartOf(log);
+    return carriersOf(log).some((message) => message.seq === start);
+  };
+
+  /** 并集估算（与判阈兜底同尺） */
+  function unionTokens(
+    projection: readonly { seq: number }[],
+    ranges: readonly { start: number; end: number }[],
+  ): number {
+    let han = 0;
+    let other = 0;
+    for (const message of projection) {
+      if (!ranges.some((range) => message.seq >= range.start && message.seq <= range.end)) continue;
+      const counts = splitCharCounts(JSON.stringify(message));
+      han += counts.han;
+      other += counts.other;
+    }
+    return estimateTokensOf({ han, other });
+  }
+
+  /**
+   * 旧规划器形（批 E 前 dev 规划器的无孔读法——「忠实两期」第一期）：S = 上块遮蔽终点 + 1（或首 turn/end + 1），
+   * T = min(最近 turn/end, 锚位候选)，终点收在起点后最近载体之前（撕裂前块块首——存量 (ii) 形的来源）。
+   */
+  function oldFormBlock(log: SessionLog, tailKeep: number): { head: number; carrier: number; end: number } | null {
+    const events = log.events();
+    const messages = log.projection();
+    let boundary = -1;
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]!.type === 'turn/end') {
+        boundary = events[i]!.seq;
+        break;
+      }
+    }
+    if (boundary < 0 || messages.length < tailKeep + 2) return null;
+    let lastOcclusionEnd = -1;
+    let firstTurnEnd = -1;
+    for (const event of events) {
+      if (event.type === 'compaction/surface' && event.surfaceOp)
+        lastOcclusionEnd = Math.max(lastOcclusionEnd, event.surfaceOp.end);
+      if (firstTurnEnd < 0 && event.type === 'turn/end') firstTurnEnd = event.seq;
+    }
+    // 起点推进（不动点）：越过遮蔽载体链 / 紧随的非 turn 体事件尾 / 含起点的遮蔽区间——落位 = 其后首个 turn 体事件
+    let cursor = lastOcclusionEnd >= 0 ? lastOcclusionEnd + 1 : firstTurnEnd + 1;
+    for (;;) {
+      const before = cursor;
+      while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!)))
+        cursor += 1;
+      for (const event of events) {
+        const op = event.surfaceOp;
+        if (op && cursor >= op.start && cursor <= op.end) cursor = op.end + 1;
+      }
+      if (cursor === before) break;
+    }
+    const start = cursor;
+    let forbidAbove = Infinity;
+    for (const event of events) {
+      if (event.surfaceOp === undefined) continue;
+      if (event.surfaceOp.start > start) forbidAbove = Math.min(forbidAbove, event.surfaceOp.start);
+      if (event.seq > start) forbidAbove = Math.min(forbidAbove, event.seq);
+    }
+    const end = normalizeSegmentEnd(
+      Math.min(boundary, messages[messages.length - tailKeep]!.seq - 1, forbidAbove - 1),
+      events,
+      messages,
+    );
+    if (end === null || start > end) return null;
+    if (!messages.some((message) => message.seq >= start && message.seq <= end)) return null;
+    const head = log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' }).seq;
+    const carrier = log.append('user/message', { content: `${SUMMARY_PREFIX} 旧规划器摘要`, source: 'compaction' }).seq;
+    const seqs: number[] = [];
+    for (let seq = start; seq <= end; seq++) seqs.push(seq);
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier }, { op: 'replace', start, end }, [
+      ...seqs,
+      carrier,
+    ]);
+    log.append('compaction/end', { reason: 'completed' });
+    return { head, carrier, end };
+  }
+
+  it('「新产零搁浅」忠实两期随机形：第一期 = 旧规划器形出案（撕裂前块块首——存量 (ii) 形的来源，半数旧块后恰补 tailKeep − 1 条实消息以偏置撕裂形）；第二期 = 批 E 期逐块严格审计——逐区间干跑零拒、保留区 ≥ tailKeep、「≤ 末段终点的非孔可见载体全在本块并集」、收尾撕裂余载体 0、审计违例 0', async () => {
+    let state = 0x1a2b3c4d;
+    const next = (bound: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % bound;
+    };
+    let period1Blocks = 0;
+    let tornCandidates = 0;
+    let period2Blocks = 0;
+    let selfHealed = 0;
+    for (let seed = 0; seed < 12; seed++) {
+      const tailKeep = 2 + next(4);
+      const rig = makeRig({ config: { tailKeep } });
+      const log = makeLog(`s-e-two-periods-${seed}`);
+      const label = `p${seed}`;
+      for (let t = 0; t < 5; t++) ledgerQaTurn(log, `${label}-a${t}`, 200, 300);
+      // 第一期：旧规划器形 8 步（每步 1–3 轮 + 旧块；半数旧块后恰补 tailKeep − 1 条实消息——偏置撕裂形）
+      for (let step = 0; step < 8; step++) {
+        for (let t = 0; t < 1 + next(3); t++) ledgerQaTurn(log, `${label}-o${step}-${t}`, 200, 300);
+        const old = oldFormBlock(log, tailKeep);
+        if (old === null) continue;
+        period1Blocks += 1;
+        if (log.events()[old.end]!.type === 'compaction/start') tornCandidates += 1; // 终点落在前块块首——撕裂
+        if (next(2) === 0) {
+          // 恰补 tailKeep − 1 条实消息：续入轮 1 条 + 问答回合 2 条……取 ≤ tailKeep − 1
+          const need = tailKeep - 1;
+          if (need >= 2) ledgerQaTurn(log, `${label}-pad${step}`, 50, 50);
+          if (need >= 3) {
+            log.append('turn/start', {});
+            log.append('request/header', { config: { model: 'seed/m1' } });
+            log.append('assistant/message', { content: [{ type: 'text', text: '补位' }], stopReason: 'stop' });
+            log.append('turn/end', { reason: 'completed' });
+          }
+        }
+      }
+      const strandedBefore = carriersOf(log).filter(
+        (message) => endCutsToolPairing(message.seq - 1, log.events()) === false,
+      ).length;
+      // 第二期：批 E 期 20 步 + 冲刷——逐块严格审计
+      const audits: string[] = [];
+      for (let step = 0; step < 20; step++) {
+        const kind = next(10);
+        if (kind < 6) ledgerQaTurn(log, `${label}-n${step}`, 200, 300);
+        else if (kind < 8) failedTailWithCarrier(log, { withUser: next(2) === 0 });
+        else orphanHeadAt(log, next(2) === 0);
+        ledgerQaTurn(log, `${label}-r${step}`, 200, 300);
+        const projection = log.projection();
+        if (projection.length < tailKeep + 2) continue;
+        const carriersBefore = carriersOf(log).map((message) => message.seq);
+        // 新产零搁浅的判据面：续接起点处 / 之后的可见载体（≤ 末段终点、非孔）须全在本块并集；
+        // 续接起点之前的存量载体（旧规划器期留下——登记 (i)）不在本批射程
+        const continuationStart = continuationStartOf(log);
+        const before = log.events().length;
+        rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await rig.service.drain();
+        const appended = log.events().slice(before);
+        const endEvent = appended.at(-1);
+        if (endEvent?.type !== 'compaction/end' || (endEvent.data as { reason?: string }).reason !== 'completed') {
+          expect(
+            appended.map((event) => event.type),
+            `seed ${seed} step ${step}`,
+          ).not.toContain('compaction/start');
+          continue;
+        }
+        period2Blocks += 1;
+        const ranges = expectBlockShape(log, before, `seed ${seed} step ${step}`);
+        // (ii) 自愈：续接起点处的撕裂余载体并入（单点段或首区间末元）
+        const s = appended[0]!.seq;
+        void s;
+        if (carriersBefore.some((seq) => seq >= ranges[0]!.start && seq <= ranges[0]!.end)) selfHealed += 1;
+        const maxEnd = ranges.at(-1)!.end;
+        const rejects = dryRunRejectsOf(log, ranges, before);
+        if (rejects.length > 0) audits.push(...rejects.map((r) => `干跑拒 ${r}`));
+        const retained = log.projection().filter((m) => m.seq > maxEnd).length;
+        if (retained < tailKeep) audits.push(`保留区 ${retained} < ${tailKeep}`);
+        for (const seq of carriersBefore) {
+          if (seq > maxEnd || seq < continuationStart || endCutsToolPairing(seq - 1, log.events())) continue;
+          if (!ranges.some((range) => seq >= range.start && seq <= range.end)) audits.push(`搁浅载体 ${seq}`);
+        }
+        if (tornCarrierAtStart(log)) audits.push(`续接起点处撕裂余载体未并入（${continuationStartOf(log)}）`);
+        if (JSON.stringify(log.projection()) !== JSON.stringify(deriveMessages(log.events())))
+          audits.push('增量 fold ≠ 全量派生');
+        if (
+          JSON.stringify(new SessionLog({ sessionId: 'reopen', seed: log.events() }).projection()) !==
+          JSON.stringify(log.projection())
+        )
+          audits.push('重开投影不一致');
+        if (rig.warns.length > 0) audits.push(...rig.warns.map((w) => `warn ${w}`));
+      }
+      // 冲刷：加轮触发至 nothing——收尾「≤ T 的非孔可见载体」全并入
+      for (let round = 0; round < 3; round++) {
+        for (let i = 0; i < 4; i++) ledgerQaTurn(log, `${label}-f${round}-${i}`, 200, 300);
+        rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+        await rig.service.drain();
+      }
+      // 收尾：续接起点处无撕裂余载体（(ii) 归零）；续接起点之后的非孔可见载体至多 1（本块载体——留待段已冲刷）
+      if (tornCarrierAtStart(log)) audits.push(`收尾撕裂余载体 ${continuationStartOf(log)}`);
+      const finalStart = continuationStartOf(log);
+      const after = carriersOf(log)
+        .map((message) => message.seq)
+        .filter((seq) => seq >= finalStart && !endCutsToolPairing(seq - 1, log.events()));
+      if (after.length > 1) audits.push(`收尾续接起点之后非孔载体 ${after.join(',')}`);
+      expect(audits, `seed ${seed}（第一期存量可见载体 ${strandedBefore}）`).toEqual([]);
+    }
+    expect(period1Blocks).toBeGreaterThan(40); // 断言面非空洞
+    expect(tornCandidates).toBeGreaterThan(0); // 第一期末撕裂余载体候选（原型读数 3 枚量级——存量 (ii) 的来源面非空洞）
+    expect(period2Blocks).toBeGreaterThan(100);
+    expect(selfHealed).toBeGreaterThan(3);
   });
 });

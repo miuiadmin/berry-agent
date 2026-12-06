@@ -22,6 +22,7 @@ import {
   endCutsToolPairing,
   estimateTokensOf,
   evaluateThreshold,
+  fitRangesToUnionBudget,
   guardEndAgainstBlockHead,
   inCooldown,
   normalizeSegmentEnd,
@@ -2373,5 +2374,210 @@ describe('压缩批 E 规划面：让位落点、起点推进不越不可落位�
     for (const range of plan.ranges) expect(range.end).toBeLessThanOrEqual(tailBound);
     expect(plan.ranges.at(-1)!.end).toBeLessThan(tailBound); // 上限之外如实收场——留待
     expect(dryRunRejectsOf(log, plan)).toEqual([]);
+  });
+});
+
+/* ---------------- 压缩批 E 规划面：并集预算（05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范先行批注「并集预算」） ---------------- */
+
+/** 区间内投影消息的并集估算 token（与判阈兜底同尺：紧凑 JSON 双道计数求和后折算一次） */
+function rangeTokensOf(messages: readonly ProjectedMessage[], start: number, end: number): number {
+  let han = 0;
+  let other = 0;
+  for (const message of messages) {
+    if (message.seq > end) break;
+    if (message.seq < start) continue;
+    const counts = splitCharCounts(JSON.stringify(message));
+    han += counts.han;
+    other += counts.other;
+  }
+  return estimateTokensOf({ han, other });
+}
+
+/** 事件 seq 定位（按类型取第 n 个） */
+function seqOfNth(log: SessionLog, type: string, n: number): number {
+  return log.events().filter((event) => event.type === type)[n - 1]!.seq;
+}
+
+describe('压缩批 E 并集预算（fitRangesToUnionBudget 规则直测）：切分点 = 最末拟合 turn/end；切分点回退四形 + 孤儿块首形 + 回退到底收载体；两条照入路收载体', () => {
+  it('将超预算的区间在 turn 边界切分：切分点 = 使「已入案 + 前半」≤ U 的最末一条 turn/end（切点只认 turn/end、前半含投影消息）、前半入案后半留待；按 seq 序入案、并集 ≤ U 即整区间入案', () => {
+    const log = makeLog('s-e-budget-split');
+    for (let i = 1; i <= 8; i++) driverQaTurn(log, `第${i}轮`); // 0..39：turn i = 5(i−1)..5(i−1)+4
+    const messages = log.projection();
+    const start = seqOfNth(log, 'turn/end', 1) + 1; // 首 turn/end 后一位（续接起点）
+    const end = seqOfNth(log, 'turn/end', 6);
+    const whole = rangeTokensOf(messages, start, end);
+    const fourTurns = rangeTokensOf(messages, start, seqOfNth(log, 'turn/end', 4));
+    const fiveTurns = rangeTokensOf(messages, start, seqOfNth(log, 'turn/end', 5));
+    expect(fourTurns).toBeLessThan(fiveTurns);
+    // 整区间 ≤ U → 原样入案
+    expect(fitRangesToUnionBudget([{ start, end }], log.events(), messages, whole)).toEqual([{ start, end }]);
+    // U 落在第 4、5 轮之间 → 切在第 4 轮 turn/end（最末一条拟合切点）；切点 = turn/end 事件
+    const budget = fiveTurns - 1;
+    const kept = fitRangesToUnionBudget([{ start, end }], log.events(), messages, budget)!;
+    expect(kept).toEqual([{ start, end: seqOfNth(log, 'turn/end', 4) }]);
+    expect(log.events()[kept[0]!.end]!.type).toBe('turn/end');
+    expect(rangeTokensOf(messages, kept[0]!.start, kept[0]!.end)).toBeLessThanOrEqual(budget);
+    // 按 seq 序入案：首区间整体入案后、次区间将超「U − 已入案」→ 次区间在其内切分
+    const first = { start, end: seqOfNth(log, 'turn/end', 2) };
+    const second = { start: first.end + 1, end };
+    const two = fitRangesToUnionBudget([first, second], log.events(), messages, fiveTurns - 1)!;
+    expect(two[0]).toEqual(first);
+    expect(two).toHaveLength(2);
+    expect(
+      rangeTokensOf(messages, two[0]!.start, two[0]!.end) + rangeTokensOf(messages, two[1]!.start, two[1]!.end),
+    ).toBeLessThanOrEqual(fiveTurns - 1);
+    expect(two[1]!.end).toBeLessThan(second.end);
+  });
+
+  it('切分点回退四形：① 小轮 + 大轮 + 块首尾 → 切在小轮的 turn/end；② 单大轮 + 块首尾（真不可切）→ 照入整区间含载体；③ 大工具轮 + 块首尾 → 照入单元并连载体；④ 大轮 + 其后两轮 → 只照入单元本身', () => {
+    /** 夹具：前置 2 轮 → 块 A〔遮蔽第 1 轮〕→ 大工具轮 → 块尾 B〔遮蔽第 2 轮〕（区间末元 = B 的载体） */
+    const build = (sessionId: string, tail: 'block' | 'turns') => {
+      const log = makeLog(sessionId);
+      driverQaTurn(log, '前置一'); // 0..4
+      driverQaTurn(log, '前置二'); // 5..9
+      writeBlockVia(log, { start: 0, end: 4 }); // 10..13
+      const bigStart = log.events().length;
+      driverToolTurn(log, '大轮', { calls: 3, resultChars: 900 }); // 大轮（3 条 900 字结果）
+      const bigEnd = log.events().length - 1; // 大轮计量笔
+      let tailCarrier: number | undefined;
+      if (tail === 'block') {
+        tailCarrier = writeBlockVia(log, { start: 5, end: 9 }).carrier; // 块尾：载体 = 区间末元
+      } else {
+        driverQaTurn(log, '后一');
+        driverQaTurn(log, '后二');
+      }
+      return { log, bigStart, bigEnd, tailCarrier };
+    };
+    // ② 单大轮 + 块首尾：大轮自身 > U → 无拟合切点 → 真不可切；照入单元本身 + 其后非 turn 体尾直通载体 → 整区间含载体
+    const two = build('s-e-split-2', 'block');
+    const rangeTwo = { start: two.bigStart, end: two.tailCarrier! };
+    const msgsTwo = two.log.projection();
+    const tokensTwo = rangeTokensOf(msgsTwo, rangeTwo.start, seqOfNth(two.log, 'turn/end', 3));
+    expect(two.log.events()[seqOfNth(two.log, 'turn/end', 3) + 1]!.type).toBe('llm/usage'); // 大轮 turn/end 之后 = 计量笔（非 turn 体尾）
+    const keptTwo = fitRangesToUnionBudget([rangeTwo], two.log.events(), msgsTwo, tokensTwo - 1)!;
+    expect(keptTwo).toEqual([rangeTwo]);
+    expect(unionHas(keptTwo, two.tailCarrier!)).toBe(true);
+    // ① 小轮 + 大轮 + 块首尾：U 容小轮、不容大轮 → 切在小轮的 turn/end（其后是大轮的 turn 体事件——不回退）
+    const one = makeLog('s-e-split-1');
+    driverQaTurn(one, '前置一');
+    driverQaTurn(one, '前置二');
+    writeBlockVia(one, { start: 0, end: 4 }); // 10..13
+    driverQaTurn(one, '小轮'); // 14..18（turn/end@17）
+    driverToolTurn(one, '大轮', { calls: 3, resultChars: 900 }); // 19..29
+    const oneTail = writeBlockVia(one, { start: 5, end: 9 }); // 块尾
+    const rangeOne = { start: 14, end: oneTail.carrier };
+    const msgsOne = one.projection();
+    const tokensSmall = rangeTokensOf(msgsOne, 14, 17);
+    const tokensWithBig = rangeTokensOf(msgsOne, 14, seqOfNth(one, 'turn/end', 4));
+    expect(tokensSmall).toBeLessThan(tokensWithBig);
+    const keptOne = fitRangesToUnionBudget([rangeOne], one.events(), msgsOne, tokensSmall + 1)!;
+    expect(keptOne).toEqual([{ start: 14, end: 17 }]);
+    expect(one.events()[17]!.type).toBe('turn/end');
+    expect(unionHas(keptOne, oneTail.carrier)).toBe(false);
+    // ③ 大工具轮 + 块首尾（区间收在载体）→ 照入单元并连载体（与 ② 同判据面——巨轮多对结果）
+    const three = makeLog('s-e-split-3');
+    driverQaTurn(three, '前置一');
+    driverQaTurn(three, '前置二');
+    writeBlockVia(three, { start: 0, end: 4 });
+    const threeStart = three.events().length;
+    driverToolTurn(three, '巨轮', { calls: 8, resultChars: 1_500 });
+    const threeTail = writeBlockVia(three, { start: 5, end: 9 });
+    const rangeThree = { start: threeStart, end: threeTail.carrier };
+    const msgsThree = three.projection();
+    const tokensThree = rangeTokensOf(msgsThree, threeStart, seqOfNth(three, 'turn/end', 3));
+    const keptThree = fitRangesToUnionBudget([rangeThree], three.events(), msgsThree, tokensThree - 1)!;
+    expect(keptThree).toEqual([rangeThree]);
+    // ④ 大轮 + 其后两轮（区间终点不是载体——无块首尾）→ 只照入单元本身、其后两轮留待
+    const four = build('s-e-split-4', 'turns');
+    const rangeFour = { start: four.bigStart, end: seqOfNth(four.log, 'turn/end', 5) };
+    const msgsFour = four.log.projection();
+    const tokensFour = rangeTokensOf(msgsFour, rangeFour.start, seqOfNth(four.log, 'turn/end', 3));
+    const keptFour = fitRangesToUnionBudget([rangeFour], four.log.events(), msgsFour, tokensFour - 1)!;
+    expect(keptFour).toEqual([{ start: rangeFour.start, end: seqOfNth(four.log, 'turn/end', 3) }]);
+  });
+
+  it('切分点回退·孤儿块首形：候选切点之后经零投影尾可达孤儿块首且载体在界内 → 回退一个 turn/end（留待部分不以无前件块首起）；回退到底（唯一拟合切点之后直通孤儿块首）→ 终点收到孤儿载体（首单元 + 末元载体）；孤儿载体在 T 之后 → 不触发回退、不入案', () => {
+    /** 夹具：前置 2 轮 → 块 A → T1 → T2 → 计量笔 → 孤儿块首（带合成闭段）→ T3 → T4 */
+    const build = (sessionId: string) => {
+      const log = makeLog(sessionId);
+      driverQaTurn(log, '前置一'); // 0..4
+      driverQaTurn(log, '前置二'); // 5..9
+      writeBlockVia(log, { start: 0, end: 4 }); // 10..13
+      driverQaTurn(log, 'T1'); // 14..18（turn/end@17）
+      driverQaTurn(log, 'T2'); // 19..23（turn/end@22）
+      usageLedgerAt(log); // 24
+      const orphan = orphanHeadAt(log, true); // 25..27
+      driverQaTurn(log, 'T3');
+      driverQaTurn(log, 'T4');
+      return { log, orphan };
+    };
+    const { log, orphan } = build('s-e-split-orphan');
+    const range = { start: 14, end: seqOfNth(log, 'turn/end', 6) };
+    const messages = log.projection();
+    const tokensT1 = rangeTokensOf(messages, 14, 17);
+    const tokensT1T2 = rangeTokensOf(messages, 14, 22);
+    // U 容 T1 + T2：最末拟合切点 = T2 的 turn/end——其后经计量笔直通孤儿块首 → 回退到 T1 的 turn/end
+    const kept = fitRangesToUnionBudget([range], log.events(), messages, tokensT1T2 + 1, range.end)!;
+    expect(kept).toEqual([{ start: 14, end: 17 }]);
+    expect(unionHas(kept, orphan.carrier)).toBe(false);
+    // 孤儿载体在 T 之后（tailBound = 块首前一位、区间终点随之 = T）：载体不在区间之内——不触发
+    // 「下一个块首」回退、不入案；区间在 U 内即照入〔起点 .. T〕（规则直测补充行），超 U 则按
+    // 常规切分（切点之后直到区间末元全为非 turn 体事件 → r9 形回退）
+    const clamped = { start: 14, end: orphan.head - 1 };
+    expect(clamped.end).toBe(24);
+    const keptClamped = fitRangesToUnionBudget([clamped], log.events(), messages, tokensT1T2 + 1, clamped.end)!;
+    expect(keptClamped).toEqual([clamped]);
+    const keptClampedSplit = fitRangesToUnionBudget([clamped], log.events(), messages, tokensT1 + 1, clamped.end)!;
+    expect(keptClampedSplit).toEqual([{ start: 14, end: 17 }]);
+    expect(unionHas(keptClamped, orphan.carrier)).toBe(false);
+    expect(unionHas(keptClampedSplit, orphan.carrier)).toBe(false);
+    // 回退到底：〔T1〕〔计量笔〕〔孤儿〕〔T2..T5〕——U 只容 T1 → 唯一拟合切点作废、无更早切点
+    // → 终点收到孤儿载体（首单元 + 末元载体——超预算量回到「至多一枚载体」）
+    const bottom = makeLog('s-e-split-bottom');
+    driverQaTurn(bottom, '前置一');
+    driverQaTurn(bottom, '前置二');
+    writeBlockVia(bottom, { start: 0, end: 4 });
+    driverQaTurn(bottom, 'T1'); // 14..18
+    usageLedgerAt(bottom); // 19
+    const orphanBottom = orphanHeadAt(bottom, true); // 20..22
+    for (let i = 1; i <= 4; i++) driverQaTurn(bottom, `T${i + 1}`);
+    const rangeBottom = { start: 14, end: seqOfNth(bottom, 'turn/end', 7) };
+    const msgsBottom = bottom.projection();
+    const budgetBottom = rangeTokensOf(msgsBottom, 14, 17) + 1;
+    const keptBottom = fitRangesToUnionBudget(
+      [rangeBottom],
+      bottom.events(),
+      msgsBottom,
+      budgetBottom,
+      rangeBottom.end,
+    )!;
+    expect(keptBottom).toEqual([{ start: 14, end: orphanBottom.carrier }]);
+    expect(unionHas(keptBottom, orphanBottom.carrier)).toBe(true);
+  });
+
+  it('「照入单元本身」路经孤儿块首时照入终点收到孤儿载体（G 形）：巨轮首单元之后经零投影尾可达界内孤儿块首 →〔起点 .. 孤儿载体〕、其后单元留待；块首载体 > T → 不收、只照入单元本身（W 形）', () => {
+    const build = (sessionId: string) => {
+      const log = makeLog(sessionId);
+      driverQaTurn(log, '前置一');
+      driverQaTurn(log, '前置二');
+      writeBlockVia(log, { start: 0, end: 4 });
+      const giantStart = log.events().length;
+      driverToolTurn(log, '巨轮', { calls: 4, resultChars: 2_000 }); // 巨轮：4 条 2,000 字结果
+      const giantEnd = seqOfNth(log, 'turn/end', 3);
+      usageLedgerAt(log);
+      const orphan = orphanHeadAt(log, true);
+      for (let i = 1; i <= 6; i++) driverQaTurn(log, `尾随${i}`);
+      return { log, giantStart, giantEnd, orphan };
+    };
+    const g = build('s-e-carry-g');
+    const range = { start: g.giantStart, end: seqOfNth(g.log, 'turn/end', 9) };
+    const messages = g.log.projection();
+    const tokens = rangeTokensOf(messages, range.start, g.giantEnd);
+    const keptG = fitRangesToUnionBudget([range], g.log.events(), messages, tokens - 1, range.end)!;
+    expect(keptG).toEqual([{ start: range.start, end: g.orphan.carrier }]); // 首单元 + 零投影尾 + 孤儿 + 载体
+    expect(rangeTokensOf(messages, keptG[0]!.start, keptG[0]!.end)).toBeGreaterThan(tokens - 1); // 照入单元超预算如实
+    // W：孤儿载体在 T 之后（tailBound = 块首前一位）→ 不收、只照入单元本身
+    const keptW = fitRangesToUnionBudget([range], g.log.events(), messages, tokens - 1, g.orphan.head - 1)!;
+    expect(keptW).toEqual([{ start: range.start, end: g.giantEnd }]);
   });
 });

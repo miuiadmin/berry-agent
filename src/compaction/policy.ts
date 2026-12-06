@@ -971,6 +971,67 @@ export function fitRangesToUnionBudget(
   return kept;
 }
 
+/* ---------------- 调整 = 收窄外缘（05 §2.1 接管缝第 3 条 / 03 §2.4 钩子行 2026-12-06 批注——多区间案） ---------------- */
+
+/**
+ * 宿主原案各区间按调整外缘裁剪、孔不变（区间与外缘的交；裁空的区间剔除——空段不入案）。宿主只读
+ * 改写值的 `start` / `end`，监听器自填的 `ranges` / 素材位不采。纯函数——入参不改写。
+ * 零投影区间的剔除见 dropProjectionEmptyRanges（调用方裁剪后必过）。
+ */
+export function clipRangesToOuterBounds(
+  ranges: readonly SegmentRange[],
+  outer: { readonly start: number; readonly end: number },
+): SegmentRange[] {
+  const clipped: SegmentRange[] = [];
+  for (const range of ranges) {
+    const start = Math.max(range.start, outer.start);
+    const end = Math.min(range.end, outer.end);
+    if (start <= end) clipped.push({ start, end });
+  }
+  return clipped;
+}
+
+/**
+ * 调整裁剪区间的终点规范化 + 终点侧块首守卫（接管缝次序 = 裁剪 → **配对规范化 → 块首守卫** →
+ * 零投影剔除；零投影剔除由调用方随后执行）：
+ *  - 配对规范化——裁剪后的终点过 normalizeSegmentEnd（落 tool 配对禁区即沿候选格回退到最近合法位
+ *    ——正门通用形无终点规则，裁到 toolUse assistant 位会放行，增量 fold 与全量派生不一致）；回退到
+ *    起点之前或无合法位 = 该区间剔除；
+ *  - 终点侧块首守卫（与规划面同一纯函数 guardEndAgainstBlockHead——两分支；界 = 宿主原案终点：
+ *    载体在原案终点之内 → 终点收到载体；载体在原案终点之外 → 进到块首前一位〔恒不越过原案终点
+ *    ——原案终点自身已过同一守卫〕；守卫只对裁剪终点所在或紧邻的块首施力、不越过调整外缘去收
+ *    更后的载体——外缘之外的链载体留待、不算搁浅，来新消息后作块首段并入）；退到起点之前 = 剔除。
+ */
+export function normalizeClippedRanges(
+  ranges: readonly SegmentRange[],
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+  hostEnd: number,
+): SegmentRange[] {
+  const normalized: SegmentRange[] = [];
+  for (const range of ranges) {
+    const paired = normalizeSegmentEnd(range.end, events, messages);
+    if (paired === null || paired < range.start) continue;
+    const end = guardEndAgainstBlockHead(events, paired, hostEnd);
+    if (end < range.start) continue; // 分支 (a) 载体在原案终点之外：退到块首之前已在起点之前——剔除
+    normalized.push({ start: range.start, end });
+  }
+  return normalized;
+}
+
+/**
+ * 调整裁剪后的零投影区间剔除（裁剪后零投影消息的区间一律剔除，整段裁空或部分裁剪致零皆然）：
+ * 部分裁剪可把一个区间裁成只剩零投影事件（续入轮形〔turn/start, request/header〕、块首段只剩
+ * compaction/start）——这样的区间能过正门干跑（终点无规则），落账即零素材的 `compaction/surface`。
+ * 剔除后并集无投影消息 = 非法调整（调用方判）。纯函数：不改写入参。
+ */
+export function dropProjectionEmptyRanges(
+  ranges: readonly SegmentRange[],
+  messages: readonly ProjectedMessage[],
+): SegmentRange[] {
+  return ranges.filter((range) => countMessagesInRange(messages, range.start, range.end) >= 1);
+}
+
 /**
  * 区间表 → SegmentPlan（素材三件宿主重算单源——planSegment 尾部与 U4 调整途共用：
  * 调整案的 occluded/occludedMessages/occludedChars 恒宿主按区间从投影重算，不信载荷
