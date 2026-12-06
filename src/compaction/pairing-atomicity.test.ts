@@ -29,7 +29,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { SessionLog, isInterTurnEvent } from '../session/index.js';
-import { endCutsToolPairing, planSegment } from './policy.js';
+import { endCutsToolPairing, planSegment, SUMMARY_PREFIX } from './policy.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
 import type { SummaryChannel } from './types.js';
 
@@ -1279,5 +1279,156 @@ describe('被插入块劈开的配对：规划面让位（05 §2.1 边缘纪律�
     }
     expect(splits).toBeGreaterThan(16); // 断言面非空洞
     expect(segments).toBe(splits * 3);
+  });
+});
+
+/* ---------------- 正门起点对齐律第六形「压缩块首」（压缩批 E——05 §2.1 边缘纪律「遮蔽区间起点对齐 turn 边界」行尾 2026-12-06 批注） ---------------- */
+
+describe('正门第六形「压缩块首」（压缩批 E 续接完整性律——05 §2.1 边缘纪律段 2026-12-06 批注①）', () => {
+  /**
+   * 修前缺陷（dev `5a076f51`）：溢出自救块恒紧随携信封的 `llm/retry` 写入、背靠背块紧随
+   * 上一压缩块结构尾写入——其载体落在一段非 turn 体尾内；续接起点推进若把它连同
+   * 结构尾整段越过，载体落在孔内常驻投影（修前既有搁浅形）。修后「压缩块首」自成
+   * 一段〔compaction/start, 载体〕——正门增第六形放行该区间：start 位事件 =
+   * compaction/start、start + 1 = 该块 source:'compaction' 载体、自前最近 turn/end
+   * 到 start − 1 只有非 turn 体事件且**其中含携 surfaceOp 的事件**、区间终点 = 载体 seq。
+   */
+
+  /** 干跑口探针（零落账）：返回正门拒绝的报文；放行 = undefined */
+  const dryRunOf = (log: SessionLog, start: number, end: number): unknown => {
+    try {
+      log.dryRunSurfaceOp('compaction/surface', {}, { op: 'replace', start, end }, rangeSeqs(start, end));
+      return undefined;
+    } catch (err) {
+      return err;
+    }
+  };
+  const gateCode = (err: unknown): unknown => (err as { code?: unknown } | undefined)?.code;
+  /** 零笔计量（宿主 complete 路 onUsage 的 durable 笔） */
+  const usageAt = (log: SessionLog): void => {
+    log.append('llm/usage', {
+      callId: `usage:${log.events().length}`,
+      model: 'seed/m1',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      priority: 'foreground',
+    });
+  };
+  /** 失败回合 + retry 载体（driver occludeFailedTail 同形：区间 = [错误 assistant, 高水位]）；返回载体 seq */
+  function retryCarrier(log: SessionLog): number {
+    log.append('user/message', { content: '将失败', source: 'user' });
+    log.append('turn/start', {});
+    const corpse = log.append('assistant/message', {
+      content: [],
+      stopReason: 'error',
+      errorMessage: 'prompt is too long',
+    });
+    log.append('turn/end', { reason: 'error' });
+    const end = log.events().length - 1;
+    return log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+      { op: 'replace', start: corpse.seq, end },
+      rangeSeqs(corpse.seq, end),
+    ).seq;
+  }
+  /** 块首两事件（compaction/start + 紧随的摘要载体——写入序恒两事件） */
+  function blockHead(log: SessionLog): { head: number; carrier: number } {
+    const head = log.append('compaction/start', { reason: 'overflow', willRetry: false, summarizer: 'host' }).seq;
+    const carrier = log.append('user/message', { content: `${SUMMARY_PREFIX} 自救摘要`, source: 'compaction' }).seq;
+    return { head, carrier };
+  }
+  /** 经正门写入一个完整压缩块（start + 载体 + 遮蔽指令 + 闭段事件） */
+  function writeBlock(log: SessionLog, covered: { start: number; end: number }): void {
+    const head = log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' }).seq;
+    const carrier = log.append('user/message', { content: `${SUMMARY_PREFIX} 块摘要`, source: 'compaction' }).seq;
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: carrier }, { op: 'replace', ...covered }, [
+      ...rangeSeqs(covered.start, covered.end),
+      carrier,
+    ]);
+    log.append('compaction/end', { reason: 'completed' });
+    expect(head).toBeLessThan(carrier);
+  }
+
+  it('放行形三：前件 = 携信封的 llm/retry（溢出自救块）/ 上一压缩块的 compaction/surface（背靠背块）/ 插件经通用形写的遮蔽——块首区间〔compaction/start, 载体〕干跑与落账皆过（修前红：判词「区间起点未对齐 turn 边界」）', () => {
+    // 形一：溢出自救块紧随 retry 载体（其间夹零笔 llm/usage——真实驱动形）
+    const afterRetry = makeLog('s-f6-retry');
+    qaTurn(afterRetry, '一');
+    qaTurn(afterRetry, '二');
+    retryCarrier(afterRetry);
+    usageAt(afterRetry);
+    const retryHead = blockHead(afterRetry);
+    expect(dryRunOf(afterRetry, retryHead.head, retryHead.carrier)).toBeUndefined(); // 修前红：干跑拒
+
+    // 形二：背靠背块——上一压缩块的结构尾（surface / end）之前无 retry 载体
+    const backToBack = makeLog('s-f6-b2b');
+    qaTurn(backToBack, '一'); // 0..3
+    writeBlock(backToBack, { start: 0, end: 3 }); // 4..7：start / 载体 / surface / end
+    const secondHead = blockHead(backToBack); // 8..9
+    expect(backToBack.events()[secondHead.head - 1]!.type).toBe('compaction/end');
+    expect(dryRunOf(backToBack, secondHead.head, secondHead.carrier)).toBeUndefined(); // 修前红
+
+    // 形三：插件经通用形写的遮蔽（载体非 compaction/surface、非 llm/retry）作前件亦设第六形
+    const pluginOccluder = makeLog('s-f6-plugin');
+    qaTurn(pluginOccluder, '一'); // 0..3
+    pluginOccluder.appendWithSurfaceOp(
+      'session/notice',
+      { level: 'info', text: '插件遮蔽' },
+      { op: 'replace', start: 0, end: 3 },
+      rangeSeqs(0, 3),
+    ); // 4：插件通用形遮蔽（携 surfaceOp——前件与前件之前只有非 turn 体事件）
+    const pluginHead = blockHead(pluginOccluder); // 5..6
+    expect(dryRunOf(pluginOccluder, pluginHead.head, pluginHead.carrier)).toBeUndefined(); // 修前红
+
+    // 落账形（形一）：块首区间经正门真实写入——只遮 start 与载体两事件，块的结构尾仍在
+    const log = makeLog('s-f6-write');
+    qaTurn(log, '一');
+    qaTurn(log, '二');
+    retryCarrier(log);
+    usageAt(log);
+    const head = blockHead(log);
+    const covering = log.append('user/message', { content: `${SUMMARY_PREFIX} 后续摘要`, source: 'compaction' });
+    const surface = log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: covering.seq },
+      { op: 'replace', start: head.head, end: head.carrier },
+      [...rangeSeqs(head.head, head.carrier), covering.seq],
+    ); // 修前红：正门拒写
+    expect(surface.surfaceOp).toEqual({ op: 'replace', start: head.head, end: head.carrier });
+    // 被遮的只有块首两事件（自救摘要载体出投影）；其后无结构尾可留——本夹具的块首即日志尾
+    expect(log.projection().some((message) => message.seq === head.carrier)).toBe(false);
+    expect(log.projection().some((message) => message.seq === covering.seq)).toBe(true);
+  });
+
+  it('仍拒四形：无前件（块首之前直到最近 turn/end 无携 surfaceOp 的事件——结算拍阈值块 / 孤儿闭段对之后）/ 前件与块首之间夹 turn 体事件 / 区间终点 ≠ 载体 seq（只遮 start 或越过载体）', () => {
+    // 拒形一：结算拍阈值块——turn/end → llm/usage → 块首（其间无携 surfaceOp 的事件）
+    const settled = makeLog('s-f6-settled');
+    qaTurn(settled, '一');
+    usageAt(settled);
+    const settledHead = blockHead(settled);
+    expect(gateCode(dryRunOf(settled, settledHead.head, settledHead.carrier))).toBe('SESSION_SURFACE_OP_INVALID');
+    // 拒形二：孤儿闭段对（vetoed 的 start + end——无载体无 surface）不是前件
+    const orphan = makeLog('s-f6-orphan');
+    qaTurn(orphan, '一');
+    orphan.append('compaction/start', { reason: 'threshold', willRetry: true });
+    orphan.append('compaction/end', { reason: 'vetoed' });
+    const orphanHead = blockHead(orphan);
+    expect(gateCode(dryRunOf(orphan, orphanHead.head, orphanHead.carrier))).toBe('SESSION_SURFACE_OP_INVALID');
+    // 拒形三：前件与块首之间夹 turn 体事件（倒扫先遇 turn 体事件即不设本形）
+    const mixed = makeLog('s-f6-mixed');
+    qaTurn(mixed, '一');
+    qaTurn(mixed, '二');
+    retryCarrier(mixed);
+    mixed.append('turn/start', {}); // turn 体事件夹在前件与块首之间
+    const mixedHead = blockHead(mixed);
+    expect(gateCode(dryRunOf(mixed, mixedHead.head, mixedHead.carrier))).toBe('SESSION_SURFACE_OP_INVALID');
+    // 拒形四：区间终点 ≠ 载体 seq——只遮 start（[head, head]）或越过载体取到块外事件皆不设第六形
+    const exact = makeLog('s-f6-exact');
+    qaTurn(exact, '一');
+    qaTurn(exact, '二');
+    retryCarrier(exact);
+    usageAt(exact);
+    const exactHead = blockHead(exact);
+    expect(gateCode(dryRunOf(exact, exactHead.head, exactHead.head))).toBe('SESSION_SURFACE_OP_INVALID');
+    expect(gateCode(dryRunOf(exact, exactHead.head, exactHead.carrier))).toBeUndefined(); // 对照：恰为〔start, 载体〕放行
   });
 });

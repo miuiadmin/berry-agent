@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '../contracts/index.js';
 import { deriveMessages } from './derive.js';
 import { TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, firstSeqBreak, recoverClosers } from './recover.js';
+import { SessionLog } from './session.js';
 
 /** 造事件 helper */
 function evt(seq: number, type: string, data: unknown = {}): SessionEvent {
@@ -179,5 +180,59 @@ describe('firstSeqBreak 完整性预检', () => {
 
   it('空日志连续（null）', () => {
     expect(firstSeqBreak([])).toBeNull();
+  });
+});
+
+describe('压缩块首成段之后的恢复协议（压缩批 E——05 §4 未闭合压缩对行尾 2026-12-06 批注：压缩对计数不预滤遮蔽）', () => {
+  /** 事件区间全列（溯源用） */
+  const seqsOf = (start: number, end: number): number[] => {
+    const out: number[] = [];
+    for (let seq = start; seq <= end; seq += 1) out.push(seq);
+    return out;
+  };
+
+  it('块首区间〔compaction/start, 载体〕被后续块经正门遮蔽后：recoverClosers 零合成（被遮的 start 仍计数、孔内原样可见的 end 不被误当孤 end）；种子重开投影与增量 fold 逐条相等', () => {
+    // 夹具经真正门写入（session 件内自足——块形为四件：start / 载体 / 遮蔽指令 / end）
+    const log = new SessionLog({ sessionId: 's-recover-block-head' });
+    log.append('user/message', { content: '问', source: 'user' }); // 0
+    log.append('turn/start', {}); // 1
+    log.append('assistant/message', { content: [{ type: 'text', text: '答' }], stopReason: 'stop' }); // 2
+    log.append('turn/end', { reason: 'completed' }); // 3
+    // 失败尾 + retry 载体（携信封——块 X 的第六形前件）
+    const corpse = log.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' }); // 4
+    log.append('turn/end', { reason: 'error' }); // 5
+    log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled' },
+      { op: 'replace', start: corpse.seq, end: 5 },
+      seqsOf(corpse.seq, 5),
+    ); // 6
+    log.append('llm/usage', { callId: 'u1', model: 'seed/m1', usage: { input: 0, output: 0 }, priority: 'foreground' }); // 7
+    // 块 X（自救块形——块首紧随 retry 载体之后的零笔计量）
+    const xHead = log.append('compaction/start', { reason: 'overflow', willRetry: false }).seq; // 8
+    const xCarrier = log.append('user/message', { content: '自救摘要', source: 'compaction' }).seq; // 9
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: xCarrier }, { op: 'replace', start: 0, end: 3 }, [
+      ...seqsOf(0, 3),
+      xCarrier,
+    ]); // 10
+    log.append('compaction/end', { reason: 'completed' }); // 11
+    // 块 Y：续接压缩——块首成段，遮蔽 X 的〔start, 载体〕（修前红：正门拒写该区间）
+    const yCarrier = log.append('user/message', { content: '后续摘要', source: 'compaction' }).seq; // 12
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: yCarrier },
+      { op: 'replace', start: xHead, end: xCarrier },
+      [...seqsOf(xHead, xCarrier), yCarrier],
+    ); // 13
+    log.append('compaction/end', { reason: 'completed' }); // 14
+    // 块 X 的 start 已被遮、其 end 留在孔内原样可见——压缩对计数遍历全部事件（不预滤遮蔽）：
+    // X 的 start / end 成对、Y 自身成对——零合成
+    expect(recoverClosers(log.events())).toEqual([]);
+    // 种子重开（loadSession 重放构造）投影 = 活体增量 fold 投影
+    const reopened = new SessionLog({ sessionId: 's-recover-block-head', seed: log.events() });
+    expect(reopened.projection()).toEqual(log.projection());
+    expect(deriveMessages(log.events())).toEqual(log.projection());
+    // 投影面如实：X 的载体与 Y 的遮蔽区间之外的结构尾各安其位（X 的 end@11 在孔内、不产消息）
+    expect(log.projection().map((message) => message.seq)).toEqual([12]);
   });
 });
