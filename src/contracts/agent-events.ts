@@ -35,10 +35,13 @@
  * 观察账；usage/cost 预留位——driver 结算账供源未落（A-3 半兑现态）、现零
  * 生产零消费，供源兑现另立题待消费端真进场再落。
  *
- * context_usage 单发型（E-4 批——V-4 底栏供数链落码批，07 §4.1 注⑪⑥b）：
- * turn 收口随发 `{usedTokens?, maxTokens?}`——usedTokens = loop 终值 usage
- * 账在窗口径（四桶全和 input+cacheRead+cacheWrite+output——与 pi-ai
- * totalTokens 同向，07 注⑪⑥(b) 勘正；归一化后 input 不含 cache 桶）；
+ * context_usage 单发型（E-4 批——V-4 底栏供数链落码批；与自动压缩判阈同输入
+ * 单源、非事件消费——04 篇 §2 AgentEvent 行尾 2026-12-05 批注「context_usage
+ * 消费位复核」）：turn 收口随发 `{usedTokens?, maxTokens?}`——usedTokens = loop
+ * 终值 usage 账在窗口径（四桶全和 input+cacheRead+cacheWrite+output——与 pi-ai
+ * totalTokens 同向；规范出处 = 07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注【真源句】
+ * 〔批 D·⑥：原引「07 注⑪⑥(b) 勘正」在 07 正文检索不到，改指〕；归一化后 input
+ * 不含 cache 桶）；
  * maxTokens = 模型目录
  * contextWindow 经 AgentLoopConfig 注入闭包供源（agent 不 import llm
  * 铁律——宿主装配侧注入）。两字段各自可选，缺席 = 未知不显示（codex
@@ -124,7 +127,7 @@ export type AgentEvent =
       type: 'context_usage';
       /** 本 turn 收口在窗 token（loop 终值 usage 四桶全和 input+cacheRead+cacheWrite+output 在窗口径；缺席 = 未知） */
       usedTokens?: number;
-      /** 模型上下文窗口（模型目录 contextWindow 经注入闭包供源；缺席 = 未知——兜底在供源侧装配闭包〔contextWindowOf——目录缺席兜底 200k〕，呈现侧零兜底直呈） */
+      /** 模型上下文窗口（模型目录 contextWindow 经注入闭包供源；缺席 = 未知——兜底在供源侧装配闭包〔contextWindowOf：目录不可得回落配置槽 fallbackWindowTokens 活值、再回落静态常量 200K——07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句〕，呈现侧零兜底直呈） */
       maxTokens?: number;
     };
 

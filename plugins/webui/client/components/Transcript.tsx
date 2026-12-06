@@ -5,8 +5,9 @@
  * 渲染（对话与编码即本体——助手产出以 Markdown 为主形，排版刻度住 app.css
  * 的 .md-body 手写 prose 族——零 typography 插件依赖）；其余角色纯文本。
  * run 收尾行（run_close 角色）居中弱化呈现（瞬时追加位——非消息形）。
- * 压缩摘要载体（source='compaction' 的 user 消息）正文零呈现——替换为
- * 居中弱化分隔行（B2 webui 对端迁移；词面/N 解析 contracts 单源）。
+ * 压缩摘要载体（source='compaction' 的 user 消息）正文零呈现——**生效**载体
+ * （派生位 compactionSurfaceApplied=true——批 D·⑤）替换为居中弱化分隔行（B2
+ * webui 对端迁移；词面/N 解析 contracts 单源）；孤儿载体整行缺席。
  * 状态行钉在列底（活体工具执行指示——呼吸点动画呈「运行中」活体感）。
  */
 import { memo, useState } from 'react';
@@ -74,12 +75,15 @@ const MessageView = memo(function MessageView({ message }: { message: ViewMessag
   if (message.role === ASK_DECISION_ROLE) {
     return <p className="whitespace-pre-wrap text-center text-2xs text-ink-faint">{message.text}</p>;
   }
-  // 压缩摘要载体（source='compaction' 的 user 消息——B2 webui 对端迁移）：
-  // 载体本体（可能是数千字摘要）零 user 块直呈，落一行居中弱化分隔线
-  // （run_close 同呈现形——分隔行是压缩事实唯一用户面正文位）；N 解析自
+  // 压缩摘要载体（source='compaction' 的 user 消息——B2 webui 对端迁移 + 批 D·⑤
+  // 判据 = 生效摘要载体）：载体本体（可能是数千字摘要）零 user 块直呈；生效载体
+  // （派生位 true——被 compaction/surface 引用，桥侧投影读面随带）落一行居中弱化
+  // 分隔线（run_close 同呈现形——分隔行是压缩事实唯一用户面正文位）；N 解析自
   // CCR 标记段末行（contracts 单源——与 TUI 分隔块同判据同词面），CCR 批前
-  // 历史载体无标记段降级无 N 形
+  // 历史载体无标记段降级无 N 形。孤儿载体（位缺席 / false——摘要已落而遮蔽指令
+  // 未落）整行缺席：对应的压缩并未发生，呈现「已压缩」系面向用户的词面失实
   if (message.role === 'user' && message.source === 'compaction') {
+    if (message.compactionSurfaceApplied !== true) return <></>; // 零 DOM 节点
     return (
       <p className="whitespace-pre-wrap text-center text-2xs text-ink-faint">
         {compactionSeparatorLine(lastCcrEntryOf(message.text)?.messages)}

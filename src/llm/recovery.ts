@@ -20,6 +20,7 @@ import type {
   RetryCallbacks as PiRetryCallbacks,
   RetryPolicy as PiRetryPolicy,
 } from '@earendil-works/pi-ai';
+import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AssistantMessage, ErrorBucket } from '../contracts/index.js';
 // ErrorBucket 词汇归 contracts 单源（批 11b——conversation 注入消费同形）；
 // 此处 re-export 维持 llm 公开面不变，实现（四桶判定）仍单源于本文件
@@ -36,13 +37,44 @@ function toPi(message: AssistantMessage): PiAssistantMessage {
 }
 
 /**
+ * 窗口实参归一（批 C·③）：只有正有限数才作窗口透传——0 / 负 / NaN / 非有限数
+ * 一律折 undefined（= 两路以窗为门的判定关闭），防坏窗把判桶面放大成误判溢出。
+ */
+function normalizedWindow(contextWindow: number | undefined): number | undefined {
+  return typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
+    ? contextWindow
+    : undefined;
+}
+
+/**
+ * 上游窗口门的实参（批 C·③ + 码面冷读首轮清偿乙 N2）：窗口归一后再过一道 usage
+ * 缺席防御——pi-ai `isContextOverflow` 的 Case 2（stop）/ Case 3（length）直接解引用
+ * `message.usage`，usage 缺席 / 非对象即抛 TypeError（修前不传窗两路不执行故不可达；
+ * 携窗后仅违约 StreamFn 可达——流边界无 usage 归一）。stop / length 两终值携坏 usage
+ * 时视同不携窗（两路关闭、不抛）；error 终值走文案路，窗不参与、usage 不涉。
+ */
+function effectiveWindowFor(message: AssistantMessage, contextWindow: number | undefined): number | undefined {
+  const window = normalizedWindow(contextWindow);
+  if (window === undefined) return undefined;
+  if (
+    (message.stopReason === 'stop' || message.stopReason === 'length') &&
+    (typeof message.usage !== 'object' || message.usage === null)
+  ) {
+    return undefined;
+  }
+  return window;
+}
+
+/**
  * 检测上下文溢出（04 §3.4 溢出兜底的第一步）。
  * 覆盖三类：显式报错（provider 正则）、静默溢出（input+cacheRead 超窗）、
  * length 且零输出（截断填满型）。
- * @param contextWindow 模型上下文窗口——传入才启用静默溢出检测
+ * @param contextWindow 模型上下文窗口——传入才启用静默溢出 / length 零输出两路
+ *   检测（坏窗视同未传）；上游两路的分子是 input + cacheRead 两桶（pi-ai 内部
+ *   口径，不随批 A 的四桶全和归一）
  */
 export function isContextOverflow(message: AssistantMessage, contextWindow?: number): boolean {
-  return piIsContextOverflow(toPi(message), contextWindow);
+  return piIsContextOverflow(toPi(message), effectiveWindowFor(message, contextWindow));
 }
 
 /**
@@ -87,6 +119,52 @@ function errorText(message: AssistantMessage): string {
   return text?.text ?? '';
 }
 
+/* ---------------- 宿主自持溢出文案补丁（04 §3.5 批注【批 C·③ 之补丁件】——上下文自动压缩修复） ---------------- */
+
+/**
+ * 宿主自持溢出文案族（配额文案族 QUOTA_TEXT_PATTERN 同律：宿主补丁正则先行、与
+ * 上游 OVERFLOW_PATTERNS 并存）——补上游表漏的形：
+ * - 无单位的「maximum context length of N」形（上游只认带 tokens 单位或括号形；
+ *   负向前瞻排除带单位形——那是上游的位，宿主不抢）；
+ * - 「exceeds model maximum context length (N)」无所有格微形（上游式要求
+ *   model's / models——04 §3.5 主控补充注 ③ 一并盖）；
+ * - 中文超限两形（取公开可见的中文超限报错形作固定字面——04 §3.5 主控补充注
+ *   ②；用户网关真实报文待确认，留扩展位）。
+ * 上游表补入同形时本补丁冗余无害（对拍锁提示重推导——recovery.test）。
+ */
+const HOST_OVERFLOW_TEXT_PATTERNS: readonly RegExp[] = [
+  /maximum context length of [\d,]+(?![\d,]*\s*tokens?)/i,
+  /exceeds (?:the )?model maximum context length/i,
+  /输入长度超出模型最大上下文长度/,
+  /消息长度超过[^。！？\n]{0,16}?上下文上限/,
+];
+
+/**
+ * 宿主补丁的自带排除（上游 NON_OVERFLOW_PATTERNS 同抄——recovery.test 对拍锁钉
+ * 条目）：限流类文案含 token 词面不得误判溢出（Bedrock「ThrottlingException:
+ * Too many tokens…」即此形）。
+ */
+const NON_OVERFLOW_TEXT_PATTERNS: readonly RegExp[] = [
+  /^(Throttling error|Service unavailable):/i,
+  /rate limit/i,
+  /too many requests/i,
+];
+
+/**
+ * 宿主补丁文案判定（classifyError 步骤 ①''）：**仅对 `stopReason = 'error'` 的终值
+ * 判**（上游 Case 1 同前置——length 终值进判桶后宿主自合成的截断文案会进文案正则
+ * 面），并**显式排除宿主合成截断串** LENGTH_TRUNCATED_MESSAGE（双保险：普通
+ * max_tokens 截断不得被判溢出走溢出腿——遮蔽 + 压缩 + 续入；04 §3.5 主控补充注 ①）。
+ * 取值面同 errorText（errorMessage 优先、退 content 首文本块）。
+ */
+function hostOverflowText(message: AssistantMessage): boolean {
+  if (message.stopReason !== 'error') return false;
+  const text = errorText(message);
+  if (text === '' || text.includes(LENGTH_TRUNCATED_MESSAGE)) return false;
+  if (NON_OVERFLOW_TEXT_PATTERNS.some((pattern) => pattern.test(text))) return false;
+  return HOST_OVERFLOW_TEXT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 /**
  * 错误桶判定（04 §3.5——单源纯函数表，llm 适配层唯一分类点，全仓无第二
  * 分类处；判定序 2026-09-05 llm 落码批定序）：errorCode 在场码优先、文案
@@ -96,20 +174,32 @@ function errorText(message: AssistantMessage): string {
  * ①' errorCode=LLM_STREAM_IDLE_TIMEOUT（流停滞超帽）→ transient——流停滞
  *    自愈路径是重试换新连接（04 §3.8 idle 帽合成码；码优先判定，不靠文案
  *    正则撞词——④ transient 正则恰含 timeout 词面属巧合非判据）；
- * ② isContextOverflow → overflow（分类不消费）；
+ * ①'' 宿主自持溢出文案补丁 → overflow（仅对 error 终值判、自带排除——见
+ *    hostOverflowText；步骤②之前）；
+ * ② isContextOverflow → overflow（分类不消费；携窗后静默溢出 / length 零输出
+ *    两路可达）；
  * ③ 配额文案族 → quota（429/rate limit 不在此族——归 transient 桶；
  *    provider 真错误码归一挂 provider 钩子纵切，落码前 errorCode 无 provider
  *    写点、文案正则是唯一现实路）；
  * ④ pi-ai isRetryable 正则（网络/5xx/429/overloaded/流早断）→ transient；
  * ⑤ 其余 → non-retryable（保守：未知错误不重试）。
+ *
+ * 第二参 `contextWindow`（批 C·③——04 §3.5 批注【批 C·③】判桶位携窗）：透传
+ * pi-ai isContextOverflow 的窗口门——「静默溢出」（stop 且 input+cacheRead 大于窗）
+ * 与「length 零输出」（length 且 output 0 且 input+cacheRead 不小于窗 × 0.99）两路
+ * 以窗为门；修前判桶调上游不传窗，两路结构性关闭（只有显式报错正则一路）。窗口
+ * 由宿主装配闭包携入（取窗以失败消息自带的 model 实录位为准——04 §3.5 主控补充注 ①；
+ * 驱动侧注入签名不变）；本函数仍是全仓唯一分类点，不另立第二套判定式。
  */
-export function classifyError(message: AssistantMessage): ErrorBucket {
+export function classifyError(message: AssistantMessage, contextWindow?: number): ErrorBucket {
   // ① 宿主合成码优先（errorCode 是机器判定位，摆脱 [CODE] 文本前缀约定）
   if (message.errorCode === 'LLM_INFLIGHT_LIMIT') return 'transient';
   // ①' 流停滞超帽（04 §3.8）——同 transient 桶：停滞是瞬态，换新连接即恢复
   if (message.errorCode === 'LLM_STREAM_IDLE_TIMEOUT') return 'transient';
-  // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出）
-  if (piIsContextOverflow(toPi(message))) return 'overflow';
+  // ①'' 宿主自持溢出文案补丁（仅对 error 终值判、自带排除——上游表漏的形）
+  if (hostOverflowText(message)) return 'overflow';
+  // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出——后两路以窗为门）
+  if (piIsContextOverflow(toPi(message), effectiveWindowFor(message, contextWindow))) return 'overflow';
   // ③ 配额族文案 → quota（在 isRetryable 之前测：insufficient_quota 在 pi-ai
   //    归 non-retryable，此处细分到 quota 桶供诊断面区分）
   if (QUOTA_TEXT_PATTERN.test(errorText(message))) return 'quota';

@@ -100,15 +100,42 @@ export interface CompactionConfig {
   /** 兜底窗口 token 数：真 contextUsage 缺席时的换算分母（缺省 200_000） */
   readonly fallbackWindowTokens: number;
   /**
-   * 宿主缺省算法摘要素材预算字符（缺省 200_000）：素材（遮蔽区间投影 JSON）
-   * 超此值先降级再进 prompt——先削弱细节（工具结果逐条截断）再折叠旧结果，
-   * 防重度溢出时自救压缩请求自身超窗。**属宿主缺省算法内政**：插件算法
-   * 素材自治，不受此约束（05 §2.1 行为纪律三条之③）。
+   * 宿主缺省算法摘要素材预算——**token 估算值**（批 D·④：05 §2.1「摘要参数」行尾
+   * 2026-12-05 批注【批 D·④】⑴ + 主控裁定注读法乙）：素材（遮蔽区间投影 pretty JSON）
+   * 经 CJK 分道估算折 token（policy.estimateTokensOf——与阈值兜底估算同分道函数同
+   * 系数）后超此值先降级再进 prompt——降级序三级（工具结果逐条截断保头 → 长文本
+   * 消息截断保头 → 旧结果折叠；三路同享）+ 溢出兜底路终级（残余剥离 → 旧的非
+   * 工具结果消息折叠——只属溢出路，批 D·④b；档位词见 policy.MaterialStage），防
+   * 重度溢出时自救压缩请求自身超窗。**属宿主缺省算法内政**：插件算法素材自治，
+   * 不受此约束（05 §2.1 行为纪律三条之③）；溢出兜底路同享。
+   *
+   * 缺省 64_000 的实测定推导（2026-12-05 落码批；参照 = 研究档校准系数 glm-5.4
+   * 每汉字 ≈ 0.58 token / ASCII 4 字每 token，零真模型调用）：
+   *  - 约束窗 = 最小主流窗 128K（自定义渠道占位值同）：摘要调用的非素材开销最坏 =
+   *    固定指令头 161 + 前次摘要上限 7_200 + 产物两倍拒收线 14_400 ≈ 21.8K token
+   *    （典型 ≈ 5.7K）；
+   *  - 64K + 最坏开销 = 85.8K = 128K 的 67%；折算估误差 ×1.35 下 110.7K = 86.5%
+   *    （72K → 94.9%、80K → 103% 超窗——否决）；对 128K / 200K / 1M 三窗占比 =
+   *    50% / 32% / 6.4%；
+   *  - 修前字符制缺省 200K 字符对纯中文 / 纯 ASCII / 中英混合素材约合 106K / 50K /
+   *    78K token（128K 窗的 83% / 39% / 61%）——中文形已近占满、防线失准。
+   * 「首版定值，实测后调」律维持。
    */
-  readonly materialBudgetChars: number;
+  readonly materialBudgetTokens: number;
+  /**
+   * **兼容别名（退役）**——批 D·④ 前的字符制字段名。自批 D·④ 起只在**设置面**被认
+   * （`ctx.compaction.setConfig` 的 partial 与宿主装配覆盖 `options.config`）：
+   *  - 只设本键 = 原数值直接读作 token 预算（`materialBudgetTokens` 取同值）并落一次
+   *    warn 提示迁移（主控裁定注——别名风险：旧缺省 200k 下设过本键的插件预算面放宽，
+   *    属有意取舍）；
+   *  - 与 `materialBudgetTokens` 同设 = 新字段胜（本键忽略）；
+   *  - 生效配置（缺省常量与 `getConfig()` 产物）**恒不带本键**——一律以 `materialBudgetTokens`
+   *    表达（归一单源 slots.resolveMaterialBudgetOverride）。到期移除另立题。
+   */
+  readonly materialBudgetChars?: number;
 }
 
-/** 缺省配置（05 §2.1「摘要参数」+「防抖三件」+「阈值」段定值——首版实测后调） */
+/** 缺省配置（05 §2.1「摘要参数」+「防抖三件」+「阈值」段定值——首版实测后调；素材预算缺省推导见字段注） */
 export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   thresholdRatio: 0.5,
   tailKeep: 6,
@@ -117,7 +144,7 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   summaryMinChars: 2000,
   summaryMaxChars: 12000,
   fallbackWindowTokens: 200_000,
-  materialBudgetChars: 200_000,
+  materialBudgetTokens: 64_000,
 };
 
 /**
@@ -126,9 +153,15 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
  * 溢出应急路无判阈过程，不落。
  */
 export interface ThresholdBasis {
-  /** 判据来源：真 token 计量（usage）或投影字符估算（estimate——chars/4） */
+  /**
+   * 判据来源：真 token 计量（usage）或投影字符估算（estimate——批 C·④ 起汉字 / 其余
+   * 分道换算 `ceil(汉字 × 0.6 + 其余 / 4)`；原单道 chars/4）
+   */
   readonly basis: 'usage' | 'estimate';
-  /** 参与比较的 token 估算值（usage 路 = 真 input 值） */
+  /**
+   * 参与比较的 token 估算值（usage 路 = 在窗四桶全和〔批 A〕；estimate 路 = 分道估算值
+   * 〔批 C·④〕；回溯形下记被采用的那一笔）
+   */
   readonly estTokens: number;
   /** 实际生效的窗口大小（真 contextWindow 或 fallbackWindowTokens） */
   readonly effectiveWindow: number;

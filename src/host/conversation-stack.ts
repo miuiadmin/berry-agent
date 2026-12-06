@@ -10,8 +10,9 @@
  *  ③ compaction 服务——SummaryChannel 适配 LlmService（maxChars 预算入
  *     prompt 指令、输出防御性截断）+ 阈值触发器经 onRunSettled 接线
  *     （05 §2 装配挂账 + 判阈双源真值笔全兑现——run 终态从日志末条
- *     assistant 计量供笔〔lastUsageFactOf，末条不回溯〕，真 token 主判、
- *     缺真值回落投影字符估算）；
+ *     assistant 计量供笔〔lastUsageFactOf，末条不回溯——零报形 error/aborted
+ *     终值例外回溯、以最近一条 compaction/surface 为界（批 C·②）〕，真 token
+ *     主判、缺真值回落投影字符估算）；
  *  ④ channels 通道核——fetchProjection/history 同源投影注入（07 §4.1 边表
  *     执法：核零 session 依赖，数据源在此闭包注入）；
  *  ⑤ SessionManager——DriverFactory 注入：open 域工具一次成型（assembleOpenTools
@@ -31,7 +32,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalWorkspaceRoot, createLogger, EventDispatch, LogLevelState, Scope } from '../context/index.js';
 import type { Disposer } from '../context/index.js';
 import { ASK_SETTLED_EVENT, createChannels, foldErrorText, readGitHead } from '../channels/index.js';
-import type { ChannelsService } from '../channels/index.js';
+import type { ChannelsService, CompactionSurfaceMarker } from '../channels/index.js';
 import type {
   AgentMessage,
   AgentTool,
@@ -101,7 +102,7 @@ import type {
   TodoSnapshotEntry,
 } from '../conversation/index.js';
 import { inWindowTokensOf } from '../contracts/index.js';
-import type { UserMessage } from '../contracts/index.js';
+import type { AssistantMessage, ErrorBucket, UserMessage } from '../contracts/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import type { AuthRefreshSeam } from '../conversation/types.js';
 import type { AgentEvent } from '../agent/index.js';
@@ -135,7 +136,7 @@ import type {
   ToolPolicyPersistResult,
 } from '../safety/index.js';
 import { matchToolPolicy } from '../safety/index.js';
-import { deriveMessages } from '../session/index.js';
+import { deriveMessages, effectiveSummarySeqsOf } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
 
@@ -368,6 +369,14 @@ export function refocusReceiptText(next: Pick<StartupSession, 'resumed' | 'title
  */
 export type CustomProviderRegistration = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
+/**
+ * 投影读面条目形（projectionWithSeqOf 返回元素——卡② 腿①「投影拉取腿」副本增位的
+ * 名义名）：seq 恒在场（锚事件位三型都在场）；压缩分隔行判据位 compactionSurfaceApplied
+ * 只在生效摘要载体上落键（批 D·⑤——位定义与语义见 channels 契约 CompactionSurfaceMarker）。
+ * TUI 重建路（fetchProjection / history 注入）与 webui 投影读面（桥 fetchMessages）共源。
+ */
+export type ProjectionReadMessage = AgentMessage & { readonly seq: number } & CompactionSurfaceMarker;
+
 /** 对话栈面（TUI 入口的消费面） */
 export interface ConversationStack {
   readonly manager: SessionManager;
@@ -595,9 +604,11 @@ export interface ConversationStack {
    * 读面局部增位——返回副本贴 seq（每消息 seq = 对应投影源事件锚位 seq，
    * 三型都在场）；reseedTimeline 共享输出与 Message 契约形零改动（模型
    * timeline 种子与 GET 读面共用同一函数，「天然不携 seq」结构性依据保持
-   * ——seq 不进模型上下文）。
+   * ——seq 不进模型上下文）。批 D·⑤ 第二枚局部增位：生效摘要载体（被
+   * compaction/surface 引用）贴 compactionSurfaceApplied=true（压缩分隔行判据位
+   * ——TUI 重建路 / webui 桥两读面共源；孤儿载体与其余消息不带键）。
    */
-  projectionWithSeqOf(sessionId: string): Promise<readonly (AgentMessage & { readonly seq: number })[]>;
+  projectionWithSeqOf(sessionId: string): Promise<readonly ProjectionReadMessage[]>;
   /**
    * 审批决策折面读面（挖掘 31 轮 [1]——回看/投影重建路决策行数据源）：
    * durable 审批对 fold（foldApprovalDecisions 单源——遮蔽区间外全量，含
@@ -802,6 +813,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // 起会镜像最新构造——create 携覆盖则记、open/resume/fork 不携则摘（与
   // 驱动装配「sessionModel ?? 栈基线」同语义的只读投影面）
   const sessionModelOverrides = new Map<string, string>();
+  // 静默溢出观测位「每会话一次」标册（批 C——04 §2「run 终态恰三值」主控补充注 ③）：
+  // 占位窗未填的自定义渠道在降级态下可逐 run 命中，逐 run 一条即刷屏；会话 retire 清账
+  const silentOverflowWarned = new Set<string>();
   // R175（07 篇 L220）：/sessions picker 路分页大小 25（codex resume_picker.rs:101
   // PAGE_SIZE 同值；store 缺省 100 不动）
   const SESSION_PICKER_PAGE_SIZE = 25;
@@ -1257,7 +1271,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // fork 绑定装载面）+ 接管缝派发包装（waterfall + 归因箱种子/读末位）。
   // 注：options.compaction 注入覆盖时席位容器仍外露（绑定面照常可达）——注入
   // 替身不走 seam，容器位对其无效果（测试覆盖语义）。
-  const compactionSlots = createCompactionSlots();
+  // 席位容器的 warn 面接栈级 warn（批 D·④：只设退役别名 materialBudgetChars 的一次
+  // 提示迁移走 logger——缺省 stderr 直写只在直装形出现）
+  const compactionSlots = createCompactionSlots({ warn });
   const dispatchBeforeCompact = async (input: SessionBeforeCompactInput): Promise<BeforeCompactResult> => {
     // 零监听器直通（boot 未跑/词未注册形——waterfall 面词缺席即拒，守卫免炸）
     if (!dispatch.isRegistered('session_before_compact')) return { value: input };
@@ -1333,9 +1349,11 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     });
 
   // ④ channels 通道核（投影源在⑤驱动登记之后才被调用——闭包前向引用安全）。
-  // 泛型钉带 seq 形（挖掘 31 轮 [1]——审批决策行按 seq 归位需消息锚）：两注入
-  // 切 projectionWithSeqOf（副本增位——Message 契约形零改动，宽形向下兼容
-  // 窄消费位；模型 timeline 种子不经 channels 仍走 projectionOf 零 seq）
+  // 泛型钉 ProjectionReadMessage（带 seq 形——挖掘 31 轮 [1] 审批决策行按 seq 归位
+  // 需消息锚；批 D·⑤ 起兼携压缩分隔行判据位——生效摘要载体贴
+  // compactionSurfaceApplied）：两注入切 projectionWithSeqOf（副本增位——Message
+  // 契约形零改动，宽形向下兼容窄消费位；模型 timeline 种子不经 channels 仍走
+  // projectionOf 零 seq 零判据位）
   // 机器注入 source 族镜像（挖掘 35 轮 B5——/sessions 尾段预览 user 侧过滤）：
   // transcript MACHINE_INJECTED_USER_SOURCES 同集镜像（呈现判据同律；tui 内
   // 件私有集不扩公开面——词表改两处同步）
@@ -1368,9 +1386,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
 
   // 显式标注类型（R34 起 sessions / sessionsTotal 闭包晚绑定引用 channels.focusedId
   // 解析 cwd 过滤锚——自引用初始化器须显式类型防 TS7022 隐式 any）
-  const channels: ChannelsService<AgentMessage & { readonly seq: number }> = createChannels<
-    AgentMessage & { readonly seq: number }
-  >({
+  const channels: ChannelsService<ProjectionReadMessage> = createChannels<ProjectionReadMessage>({
     fetchProjection: (sessionId) => projectionWithSeqOf(sessionId),
     history: (sessionId) => projectionWithSeqOf(sessionId),
     // /memory 注册位（06 §7——mm 批）：库座在位即注册（persistence 在场 ⇒
@@ -1698,9 +1714,12 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // extraTools = 会话维追加工具面（成熟度缺口 #5——issue 起会腿消费位：件注册
   // 的只读工具面经 open 域管道注册位并入，真三段管道零旁路）
   /**
-   * 栈级模型目录点查闭包（04 §2 E-4 批——07 §4.1 注⑪⑥b；05 §2.1「真值供笔定形注」
-   * 2026-12-05 批注【批 A·④】）：返回模型的上下文窗口 token 数——上下文槽呈现
-   * 供数位（context_usage.maxTokens）与自动压缩判阈供笔位（分母）**共用**，
+   * 栈级模型目录点查闭包（04 §2 E-4 批；05 §2.1「真值供笔定形注」2026-12-05 批注
+   * 【批 A·④】；07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注【真源句】——「上下文自动
+   * 压缩修复——批 D 上下文槽三面同源真源句与呈现补全」。批 D·⑥ 起本注引述改指该
+   * 批注：原引「07 注⑪⑥(b) 缺席兜底 200k + 估算档与呈现档同分母」在 07 正文检索
+   * 不到）：返回模型的上下文窗口 token 数——上下文槽呈现供数位
+   * （context_usage.maxTokens）与自动压缩判阈供笔位（分母）**共用**，
    * 「判阈 / 呈现 / 估算三面同分子同分母——用户看到多少就是判阈看到多少」的
    * 装配落点（修前判阈供笔从不携窗、分母恒取回退值 200K，与底栏读数脱钩）。
    *
@@ -1991,9 +2010,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       scope,
       dispatch,
       streamFn,
-      // E-4 context_usage 供源（04 §2 E-4 批——07 §4.1 注⑪⑥b）：栈级目录点查
-      // 闭包 contextWindowOfModel（见其定义注——呈现供数位与判阈供笔位共用）。
-      // agent/conversation 零 llm import 经此闭包（getApiKey 注入律同族）。
+      // E-4 context_usage 供源（04 §2 E-4 批；与自动压缩判阈同输入单源、非事件
+      // 消费——04 篇 §2 AgentEvent 行尾 2026-12-05 批注「context_usage 消费位复核」）：
+      // 栈级目录点查闭包 contextWindowOfModel（见其定义注——呈现供数位与判阈供笔位
+      // 共用）。agent/conversation 零 llm import 经此闭包（getApiKey 注入律同族）。
       contextWindowOf: contextWindowOfModel,
       convertToLlm: (message: AgentMessage) => {
         const converted = isStandardMessage(message)
@@ -2067,7 +2087,17 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         bridgeUsageLedger(session, sessionModel ?? resolveSessionModelOrBaseline(session), receipt);
         options.onRunSettled?.(sessionId, receipt);
       },
-      classifyError,
+      // 判桶携窗（批 C·③——04 §3.5 批注【批 C·③】）：注入形自「classifyError 直通」
+      // 改闭包——驱动侧注入签名不变（携窗在装配闭包内完成，驱动调用点不动）。
+      // 取窗以失败消息自带的 provider/model 实录位为准（04 §3.5 主控补充注 ①：
+      // run 内换档或钩子换档后同 run 再失败时，实录位与会话当前模型取值器可
+      // 分叉），实录位缺席回落会话当前模型取值器（与驱动 model 取值器同式）。
+      classifyError: (message) =>
+        classifyErrorWithWindowOf(
+          message,
+          sessionModel ?? resolveSessionModelOrBaseline(session),
+          contextWindowOfModel,
+        ),
       compactForOverflow: (log: SessionLog) => compaction.compactForOverflow(log),
       // 宿主凭证刷新联动腿 seam（04 §3.3 条 8——B3 批）：装配根组装面恒等
       // 透传；缺席不注入 = 联动腿整体短路（渐进增强零破口）
@@ -2140,6 +2170,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         options.runtime.persistence.drainSessionNow(sessionId);
         // ② 粘滞持有摘除（迟到写笔转 detached 铸新腿）
         meteringLogHold.delete(sessionId);
+        // 静默溢出观测「每会话一次」标册出册（同 retire 清账律）
+        silentOverflowWarned.delete(sessionId);
         // ③ persist 登记面出册（排干后无在飞写——键不复活）
         options.runtime.persistence.retireEntries(sessionId);
       } catch (err) {
@@ -2223,6 +2255,35 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       : {}),
   });
 
+  /**
+   * 静默溢出观测位本体（批 C——04 §2 主控裁定注 ①）：pi-ai 溢出判定的「静默溢出」路
+   * （`stopReason = 'stop'` 且 `usage.input + cacheRead` 大于生效窗口——网关族报文形）落在
+   * `stop → completed` 映射上，驱动只在 failed 终态判桶——该形结构性到不了判桶位、码面
+   * 从未触发过自救也无痕迹。本位只落一条 warn（**每会话一次**），为另立题的自救入口
+   * （completed 终态也判桶）攒真实命中证据。取窗与判桶携窗同一取窗位（末条 assistant 的
+   * provider/model 实录位 ?? 会话当前模型取值器 → 栈级目录点查闭包）。日志行属诊断道，
+   * 但 check-vocab 查四机器面实扫 warn 串——文案避开禁替裸词。
+   */
+  const observeSilentOverflow = (sessionId: string, log: SessionLog): void => {
+    if (silentOverflowWarned.has(sessionId)) return;
+    const record = lastAssistantRecordOf(log);
+    if (record === undefined) return;
+    const model = ledgerModelOf(
+      typeof record.provider === 'string' ? record.provider : undefined,
+      typeof record.model === 'string' ? record.model : undefined,
+      driverModelOf(sessionId, log),
+    );
+    const contextWindow = contextWindowOfModel(model);
+    if (!isSilentOverflow(record, contextWindow)) return;
+    silentOverflowWarned.add(sessionId);
+    const usage = record.usage ?? {};
+    const input = typeof usage.input === 'number' ? usage.input : 0;
+    const cacheRead = typeof usage.cacheRead === 'number' ? usage.cacheRead : 0;
+    warn(
+      `${SILENT_OVERFLOW_WARN_TAG} ${sessionId}: 末条响应计量 input ${input} + cacheRead ${cacheRead} 超出模型窗口 ${contextWindow}（${model}）——仅观测，不触发溢出腿`,
+    );
+  };
+
   // 阈值触发器：run 终态 → 该会话日志入阈值判定（fire-and-forget）。判阈双源
   // 的真 token 主判在此供笔（lastUsageFactOf——日志末条 assistant 计量）；零计量
   // 不携带 → 服务侧回落投影字符估算（estimate 兜底档）
@@ -2234,6 +2295,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     //（shutdown dispose / 单会话 retire），持有保证计量写笔仍落同一日志
     // 对象（单追加者律——seq 双计数器撞车防线）
     meteringLogHold.set(event.sessionId, driver.session);
+    // 静默溢出观测位（批 C——04 §2「run 终态恰三值」2026-12-05 主控裁定注 ①「观测先行、
+    // 随批 C 落码」）：与 lastUsageFactOf 同一日志读笔（completed 终态亦经本钩）；只观测、
+    // 不进溢出腿、终态语义零动
+    observeSilentOverflow(event.sessionId, driver.session);
     // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型
     // 的目录窗口（经栈级闭包与呈现供数位共用）——修前从不携带、分母恒取回退值
     const fact = lastUsageFactOf(driver.session);
@@ -2268,14 +2333,27 @@ export function createConversationStack(options: ConversationStackOptions): Conv
    * 分支各恰一 push）。射界：只做副本增位——共享输出 reseedTimeline 与
    * Message 契约形零改动（projectionOf 供模型 timeline 种子天然不携 seq）。
    */
-  async function projectionWithSeqOf(sessionId: string): Promise<readonly (AgentMessage & { readonly seq: number })[]> {
+  async function projectionWithSeqOf(sessionId: string): Promise<readonly ProjectionReadMessage[]> {
     const log = manager.driverOf(sessionId)?.session ?? loadSessionTracked(sessionId).log;
     const events = log.events();
     const derived = deriveMessages(events);
-    return reseedTimeline(derived, (seq) => events[seq]?.time ?? 0).map((message, i) => ({
-      ...message,
-      seq: derived[i]!.seq,
-    }));
+    // 压缩分隔行判据位（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注主控裁定注
+    // 「读法甲并单源化」+ 主控补充注 ③ 取集合的落点）：判据输入 = session 公开面
+    // effectiveSummarySeqsOf（全日志 compaction/surface 的 summarySeq 集——事件派生集，
+    // 投影面零改动）；channels 与 session 间无 DAG 边，TUI 重建路 / webui 桥两读面经本
+    // 拉取腿随带（副本贴位——与 seq 同一「GET 读面局部增位」律）：生效载体贴
+    // compactionSurfaceApplied=true、孤儿载体与其余消息不带键。
+    const effectiveSummarySeqs = effectiveSummarySeqsOf(events);
+    return reseedTimeline(derived, (seq) => events[seq]?.time ?? 0).map((message, i) => {
+      const seq = derived[i]!.seq;
+      const isEffectiveSummary =
+        message.role === 'user' && message.source === 'compaction' && effectiveSummarySeqs.has(seq);
+      return {
+        ...message,
+        seq,
+        ...(isEffectiveSummary ? { compactionSurfaceApplied: true } : {}),
+      };
+    });
   }
 
   /**
@@ -2674,12 +2752,94 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
 }
 
 /**
+ * 判桶携窗（批 C·③——04 §3.5 批注【批 C·③】⑴「判桶位携窗」）：驱动注入的
+ * classifyError 闭包本体——llm 域 classifyError 增可选窗口参后，静默溢出（stop 且
+ * input+cacheRead 大于窗）与 length 零输出（length 且 output 0 且不小于窗 × 0.99）
+ * 两路以窗为门；修前装配位直通不携窗，两路结构性关闭。
+ *
+ * 取窗模型键 = **失败消息自带的 provider / model 实录位**（04 §3.5 主控补充注 ①
+ * ——run 内 `/model` 切换或钩子换档后同 run 再失败时，实录位与会话当前模型取值器
+ * 可分叉；实录位才是真正报错的那次请求所用模型），任一缺席（含空串）回落会话
+ * 当前模型取值器（fallbackModel——与驱动 model 取值器同式：per-session 覆盖 ??
+ * resolveSessionModelOrBaseline）。窗口取值 = 栈级目录点查闭包 contextWindowOfModel
+ * （解析序：目录声明值〔含自定义渠道声明位〕> 配置槽回退值 > 静态常量）。
+ */
+/** 静默溢出观测告警标签（批 C——04 §2 主控补充注 ①：循既有 LLM_* 日志族命名；诊断道标签非错误码） */
+export const SILENT_OVERFLOW_WARN_TAG = '[LLM_SILENT_OVERFLOW]';
+
+/** 末条 assistant/message 事件的实录取值面（观测位读笔——stopReason / usage / provider / model 原样） */
+export interface LastAssistantRecord {
+  readonly stopReason?: unknown;
+  readonly usage?: Record<string, unknown>;
+  readonly provider?: unknown;
+  readonly model?: unknown;
+}
+
+/**
+ * 日志**末条** assistant/message 事件的实录（批 C 静默溢出观测位的读笔）：与
+ * lastUsageFactOf 不同——不做零报形回溯、不做可信计量判据，只是「末条本体」。
+ * 无 assistant 事件 → undefined。
+ */
+export function lastAssistantRecordOf(log: SessionLog): LastAssistantRecord | undefined {
+  const events = log.events();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type !== 'assistant/message') continue;
+    const data = event.data as { stopReason?: unknown; usage?: unknown; provider?: unknown; model?: unknown } | null;
+    if (typeof data !== 'object' || data === null) return {};
+    return {
+      stopReason: data.stopReason,
+      ...(typeof data.usage === 'object' && data.usage !== null
+        ? { usage: data.usage as Record<string, unknown> }
+        : {}),
+      provider: data.provider,
+      model: data.model,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * 静默溢出判据（批 C——上游 isContextOverflow Case 2 同式）：`stopReason = 'stop'` 且
+ * `usage.input + usage.cacheRead` 大于窗（严格大于——上游两桶口径）。坏形一律不判：
+ * usage 缺席 / 桶非数或非有限 / 窗非正有限数。
+ */
+export function isSilentOverflow(record: LastAssistantRecord, contextWindow: number): boolean {
+  if (record.stopReason !== 'stop') return false;
+  if (!(typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0)) return false;
+  const bucket = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  const usage = record.usage ?? {};
+  return bucket(usage.input) + bucket(usage.cacheRead) > contextWindow;
+}
+
+export function classifyErrorWithWindowOf(
+  message: AssistantMessage,
+  fallbackModel: string,
+  contextWindowOfModel: (model: string) => number,
+): ErrorBucket {
+  return classifyError(message, contextWindowOfModel(ledgerModelOf(message.provider, message.model, fallbackModel)));
+}
+
+/**
  * 末次真计量笔（05 §2.1 判阈双源「真 token 主判」的供笔侧）：取日志**末条**
  * assistant/message 事件的计量快照（provider 报数随落账原样在场——05 §1.1）。
  *
  * 取值律（2026-12-05「真值供笔定形注」批注【批 A·④】【批 A·⑤】翻档）：
  * - 只看末条不回溯——上一轮的读数是上一形态的真值、不是本轮的，回溯即拿
- *   旧值冒充新真值（真值可用时不猜，真值缺席就明说缺席）；
+ *   旧值冒充新真值（真值可用时不猜，真值缺席就明说缺席）；**唯一例外 = 零报形
+ *   回溯**（批 C·②，见下条）；
+ * - **零报形回溯例外**（批 C·②——05 §2.1「真值供笔定形注」主控裁定注 + 冷读
+ *   补充注 ①/S3）：末条为 `stopReason ∈ {error, aborted}` 终值且在窗全和为 0
+ *   （含 usage 缺席——零报形失败是「本轮没有测到」而非「上一形态的真值」）时，
+ *   **倒扫回溯**最近一条在窗全和大于 0 的 assistant/message（途中再遇零报形
+ *   笔照常越过）。修「报过一次超限、自救未成之后判阈跌入估算路并对中文低估约
+ *   2.3 倍而判 below」的静默形。**界 = 最近一条 `compaction/surface`**（遮蔽生效
+ *   的事实位——按 end 的终因取界会漏「surface 已落而 end 未落」的崩溃子形）：
+ *   压前真值不再是下界、越过它取值即「压缩成功后首个请求零报形失败时取压前
+ *   旧值再触发一次」的形；**界后无真值 = 无真值不猜**（回落估算路）。边界形：
+ *   `compaction/end` 各终因与 `compaction/start` 不设界；携真值的 `length` 终值
+ *   不属回溯形（它本身就是本轮实测）；非 error/aborted 的零计量终值仍不回溯
+ *   （上条律维持）；
  * - 带出**四桶**（input / output / cacheRead / cacheWrite——同一事件同一读笔），
  *   判阈比较量 = 在窗四桶全和（服务侧以契约面 `inWindowTokensOf` 求和）；
  * - 可信计量判据 = **在窗全和大于 0**（修前 `input > 0`：100% 缓存命中时
@@ -2687,41 +2847,57 @@ function ledgerModelOf(provider: string | undefined, model: string | undefined, 
  *   对中文低估约 2.3 倍而判 below 的静默形）；
  * - 缺桶 / 非数不猜（不带键——求和侧按 0 计；basis 的 cache 两件维持缺桶不落键）；
  * - 全零 / 坏形 / 缺席（中止早退、脚本零报形）= 无真值：返回不携带，调用方回落
- *   投影字符估算（chars/4——estimate 兜底档语义在此保底而非在服务侧猜测）；
+ *   投影字符估算（批 C·④ 起汉字 / 其余分道换算——estimate 兜底档语义在此保底而非在
+ *   服务侧猜测）；
  * - contextWindow 由调用方经栈级目录点查闭包携带（本函数只读日志、不查目录）。
  */
-export function lastUsageFactOf(log: SessionLog): {
-  usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number };
-} {
+export function lastUsageFactOf(log: SessionLog): UsageFact {
   const events = log.events();
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
+    // 回溯界（批 C·②）：最近一条 compaction/surface——界前的真值是压前读数，不取
+    if (event.type === 'compaction/surface') return {};
     if (event.type !== 'assistant/message') continue;
-    const data = event.data as { usage?: unknown } | null;
+    const data = event.data as { usage?: unknown; stopReason?: unknown } | null;
+    // 零报形终值域（error / aborted）：本笔无可信计量时回溯；其余终值 = 无真值不猜
+    const zeroReportShape = data !== null && (data.stopReason === 'error' || data.stopReason === 'aborted');
     const usage = typeof data === 'object' && data !== null ? data.usage : undefined;
     const record = typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : undefined;
-    if (record === undefined) return {}; // 末条 usage 缺席（坏形）——无真值不猜
-    const bucket = (key: string): number | undefined => {
-      const value = record[key];
-      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-    };
-    // 四桶缺桶 / 非数一律按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧）：
-    // input 位坏形不致整笔丢弃，可信与否只看在窗全和
-    const input = bucket('input') ?? 0;
-    const output = bucket('output');
-    const cacheRead = bucket('cacheRead');
-    const cacheWrite = bucket('cacheWrite');
-    if (inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return {};
-    return {
-      usage: {
-        input,
-        ...(output !== undefined ? { output } : {}),
-        ...(cacheRead !== undefined ? { cacheRead } : {}),
-        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-      },
-    }; // 末条已见而无可信计量——无真值不猜（不回溯）
+    const fact = record === undefined ? undefined : usageFactOfRecord(record);
+    if (fact !== undefined) return fact;
+    if (!zeroReportShape) return {}; // 末条已见而无可信计量——无真值不猜（不回溯）
+    // 零报形：本轮没有测到——继续倒扫（下一轮循环里再见 surface 即止）
   }
-  return {}; // 无 assistant 事件（空 run/纯消费防御路径）
+  return {}; // 无可取的真值（空日志 / 界后全零报形）
+}
+
+/** 真值笔形（lastUsageFactOf 产物——usage 缺席 = 无真值，调用方回落估算路） */
+type UsageFact = { usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number } };
+
+/**
+ * 单条 assistant/message 用量记录 → 真值笔（undefined = 该笔无可信计量）：四桶
+ * 数型透传、其余三桶缺桶不带键、全和不大于 0 即不可信。input 位缺桶 / 非数一律
+ * 按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧：input 位坏形不致
+ * 整笔丢弃，可信与否只看在窗全和）。
+ */
+function usageFactOfRecord(record: Readonly<Record<string, unknown>>): UsageFact | undefined {
+  const bucket = (key: string): number | undefined => {
+    const value = record[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  };
+  const input = bucket('input') ?? 0;
+  const output = bucket('output');
+  const cacheRead = bucket('cacheRead');
+  const cacheWrite = bucket('cacheWrite');
+  if (inWindowTokensOf({ input, output, cacheRead, cacheWrite }) <= 0) return undefined;
+  return {
+    usage: {
+      input,
+      ...(output !== undefined ? { output } : {}),
+      ...(cacheRead !== undefined ? { cacheRead } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    },
+  };
 }
 
 /**

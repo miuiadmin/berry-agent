@@ -175,6 +175,21 @@ export interface AskSettledNotice {
 }
 
 /**
+ * 压缩分隔行判据的呈现层派生位（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注
+ * 「分隔行只为生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：宿主投影拉取腿在
+ * 投影**副本**上为生效摘要载体随带的位——`true` = 该 source='compaction' 的 user 载体
+ * 被一条 `compaction/surface` 引用（五步之四已落账、遮蔽已生效）；缺席 / false =
+ * 孤儿摘要载体（摘要已落而遮蔽指令未落）或非载体消息。判据输入 = session 公开面
+ * `effectiveSummarySeqsOf` 的事件派生集（投影面零改动）；channels 不 import session
+ * （02 §4.1 边表）——TUI 重建路经 onRepaint / openHistory 的投影入参读本位，webui 桥
+ * 在投影读面（GET 读面）随带同位。只增不改的加法位：旧读侧忽略未知键。
+ */
+export interface CompactionSurfaceMarker {
+  /** true = 生效摘要载体（出压缩时间线分隔行）；缺席 = 不出 */
+  readonly compactionSurfaceApplied?: boolean;
+}
+
+/**
  * 通道核装配选项。投影拉取经注入回调（host 装配侧钉 session 面——channels
  * 不依赖 session 是 02 §4.1 边表的刻意设计，投影类型 TProjection 由装配钉入）。
  */
