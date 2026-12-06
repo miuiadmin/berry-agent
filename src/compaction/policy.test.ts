@@ -2581,3 +2581,68 @@ describe('压缩批 E 并集预算（fitRangesToUnionBudget 规则直测）：�
     expect(keptW).toEqual([{ start: range.start, end: g.giantEnd }]);
   });
 });
+
+/* ---------------- 码面冷读清偿（甲路 N1 / N2）——切分点回退的界内条件 + 逐位判据「原位落在既有遮蔽区间内」 ---------------- */
+
+describe('压缩批 E 码面冷读清偿（规划面两把判别锁）', () => {
+  it('切分点回退「下一个块首」分支以该块首载体 ≤ T 为界（规则直测）：界内（tailBound = 区间终点）→ 回退一个 turn/end；界外（T = 块首前一位）→ 不因界外块首回退，切点经切点守卫进到块首前一位〔14..24〕（守卫界 = min(区间终点, T)——载体不入案）；区间整体 ≤ U 时照入〔..T〕（补充行）', () => {
+    // 夹具：前置 2 轮 → 块 A〔遮蔽第 1 轮〕→ T1（te@17）→ T2（te@22）→ 计量笔@24 → 孤儿块首@25 载体@26 → T3 → T4
+    const log = makeLog('s-e-split-bound');
+    driverQaTurn(log, '前置一'); // 0..4
+    driverQaTurn(log, '前置二'); // 5..9
+    writeBlockVia(log, { start: 0, end: 4 }); // 10..13
+    driverQaTurn(log, 'T1'); // 14..18
+    driverQaTurn(log, 'T2'); // 19..23
+    usageLedgerAt(log); // 24
+    const orphan = orphanHeadAt(log, true); // 25..27
+    driverQaTurn(log, 'T3');
+    driverQaTurn(log, 'T4');
+    expect(orphan.head).toBe(25);
+    const messages = log.projection();
+    const range = { start: 14, end: seqOfNth(log, 'turn/end', 6) }; // 14..36
+    const budget = rangeTokensOf(messages, 14, seqOfNth(log, 'turn/end', 4)) + 1; // U 容 T1 + T2
+    // 界内：tailBound = 区间终点——最末拟合切点（T2 的 turn/end@22）之后经计量笔直通孤儿块首、载体 ≤ 界 → 回退到 T1
+    expect(fitRangesToUnionBudget([range], log.events(), messages, budget, range.end)).toEqual([
+      { start: 14, end: 17 },
+    ]);
+    // 界外：T = 块首前一位（24）——「下一个块首」分支不触发（载体 26 > T）、切点 = 22 不回退；
+    // 切点守卫界 = min(区间终点, T) = 24：终点进到块首前一位（恒不越过 T）、孤儿载体不入案
+    const tailBound = orphan.head - 1;
+    const kept = fitRangesToUnionBudget([range], log.events(), messages, budget, tailBound)!;
+    expect(kept).toEqual([{ start: 14, end: tailBound }]);
+    expect(unionHas(kept, orphan.carrier)).toBe(false);
+    // 补充行：区间整体 ≤ U（区间收在 T）→ 照入〔起点 .. T〕、不回退、不入案
+    const clamped = { start: 14, end: tailBound };
+    expect(fitRangesToUnionBudget([clamped], log.events(), messages, budget, tailBound)).toEqual([clamped]);
+    expect(unionHas([clamped], orphan.carrier)).toBe(false);
+  });
+
+  it('逐位判据「原位落在既有遮蔽区间内 → 不设停驻」：续接起点位自身被插件经通用形写的遮蔽盖住（事件不携 surfaceOp、过第二形）、其后零投影尾里有可见裸载体——不以被遮位为原位停驻、照旧推进；逐区间干跑零拒', () => {
+    // 夹具：turn/end@3 | llm/usage@4 | o.start@5 o.carrier@6 | llm/usage@7 | 裸载体@8 | 6 回合；
+    // 其后插件经通用形写遮蔽〔4..6〕（起点紧随 turn/end——第二形；全非 turn 体区间）
+    const log = makeLog('s-e-lane-occluded-origin');
+    driverQaTurn(log, '一'); // u0 ts1 a2 te3 usage4
+    orphanHeadAt(log, false); // 5..6
+    usageLedgerAt(log); // 7
+    const bare = log.append('user/message', { content: `${SUMMARY_PREFIX} 裸载体`, source: 'compaction' }).seq; // 8
+    expect(bare).toBe(8);
+    for (let n = 1; n <= 6; n++) driverQaTurn(log, `n${n}`);
+    log.appendWithSurfaceOp(
+      'session/notice',
+      { level: 'info', text: '插件遮蔽' },
+      { op: 'replace', start: 4, end: 6 },
+      seqsBetween(4, 6),
+    );
+    // 续接起点 = 首 turn/end + 1 = 4（被遮位——插件通用形遮蔽不推压缩前沿）
+    const plan = planOf(log, 4)!;
+    expect(plan).not.toBeNull();
+    // 不以被遮位为原位停驻：首个区间起点在首个 turn 体事件位、零区间覆盖被遮位
+    expect(plan.ranges[0]!.start).toBe(9);
+    expect(log.events()[plan.ranges[0]!.start]!.type).toBe('user/message');
+    for (const range of plan.ranges) expect(unionHas([range], 4)).toBe(false);
+    expect(dryRunRejectsOf(log, plan)).toEqual([]);
+    // 被遮位自身：事件不携 surfaceOp（逐位判据的「不在既有遮蔽区间内」一支才是拒绝位）
+    expect(log.events()[4]!.surfaceOp).toBeUndefined();
+    expect(log.projection().some((message) => message.seq === bare)).toBe(true);
+  });
+});

@@ -932,9 +932,13 @@ export function fitRangesToUnionBudget(
     }
     const split = splitPointOfRange(range, used, budgetTokens, events, messages, bound);
     if (split !== null && 'split' in split) {
-      // 切分点回退耗尽形的「终点收到块首载体」切点恒 ≤ 区间终点；普通切点同过终点侧块首守卫
-      const guarded = guardEndAgainstBlockHead(events, split.split, range.end);
-      kept.push({ start: range.start, end: guarded <= range.end ? guarded : split.split });
+      // 切分点回退耗尽形的「终点收到块首载体」切点恒 ≤ 区间终点；普通切点同过终点侧块首守卫。
+      // 守卫的界 = min(区间终点, T)——「各区间终点 ≤ T」不变式优先（与规划面区间级守卫钳在 T 内
+      // 同读）：规则直测传「区间终点 > T」的形下，界外块首的载体不被收进切点，切点至多进到块首
+      // 前一位；规划器产的区间终点恒 ≤ T，端到端与「界 = 区间终点」零变
+      const guardBound = Math.min(range.end, bound);
+      const guarded = guardEndAgainstBlockHead(events, split.split, guardBound);
+      kept.push({ start: range.start, end: guarded <= guardBound ? guarded : split.split });
       return kept;
     }
     if (split !== null) {
