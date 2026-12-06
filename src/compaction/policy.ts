@@ -392,11 +392,12 @@ interface RangeCandidate {
  *    其后照常续接；载体 > T 不入案、下一触发再并；
  *  - **起点推进**（不动点循环）原样：越过起点位的遮蔽载体链、紧随其后的非 turn 体事件尾
  *    与一切含起点的遮蔽区间。推进只在「可落位的压缩块首」位停步（该位自成一段——块首段）；
- *    推进途中另有两处**停驻**（停驻推进前的原位取段、终点经禁界收口并入载体）：
- *    ① 零投影尾里的可见摘要载体（裸载体——有块首的由块首段承接）：原位过对齐律 + 逐位判据；
- *    ② **不可落位的压缩块首**（前件缺席——结算拍块 / 孤儿块首；既有日志形）且载体在界内
- *    （≤ T）：原位过对齐律〔典型 = 第三形〕+ 逐位判据（块首载体自身在投影且不携 surfaceOp）
- *    ——不越过。可落位的块首照旧落位取块首段；块首载体 > T 时照旧推进（不入案、下一触发再并）；
+ *    推进途中另有**停驻**（停驻推进前的原位取段、终点经禁界收口并入载体）：零投影尾里的可见
+ *    摘要载体——① 裸载体（无 start——有块首的由块首段承接）与 ② **不可落位的压缩块首的载体**
+ *    （前件缺席——结算拍块 / 孤儿块首；既有日志形；推进在块首位不停步、下一拍到其载体位）
+ *    同一分支：载体在界内（≤ T）、原位过对齐律〔典型 = 第三形〕+ 逐位判据（块首的
+ *    compaction/start 在〔原位 .. 载体前一位〕内同查；载体自身在投影且不携 surfaceOp）——不越过。
+ *    可落位的块首照旧落位取块首段；块首载体 > T 时照旧推进（不入案、下一触发再并）；
  *  - **块首段**：区间恒 = [compaction/start, 载体]——只遮两事件，块的结构尾仍成孔；恢复协议
  *    的压缩对计数不预滤遮蔽。块首段可连环自身不可落位的后继块首（相邻孤儿块首链——第二枚
  *    前件是载体与合成闭段、各形皆不设）：只在第一 / 二 / 三 / 四形落位的块首上连环（正门
@@ -434,17 +435,11 @@ function nextRangeFrom(ctx: PlanContext, from: number, tailBound: number): Range
       (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))
     ) {
       if (cursor > from && cursor <= tailBound && isSummaryCarrierEvent(events[cursor]!)) {
-        // 载体停驻：原位之后的零投影尾里的可见摘要载体（无 start 的裸载体）
+        // 载体停驻：原位之后的零投影尾里的可见摘要载体——无 start 的裸载体，或**不可落位的压缩
+        // 块首的载体**（前件缺席——结算拍块 / 孤儿块首：推进在块首位不停步，下一拍到其载体位，
+        // 同一分支停驻；逐位判据覆盖〔原位 .. 载体前一位〕——块首的 compaction/start 亦在其中，
+        // 载体自身在投影且不携 surfaceOp 同查——两形逐位等价，不另设分支）
         if (startAlignedAt(ctx, from) && parkingLaneClean(ctx, from, cursor)) parked = true;
-      } else if (
-        cursor > from &&
-        isBlockHeadEvent(events, cursor) &&
-        events[cursor + 1]!.seq <= tailBound &&
-        startAlignedAt(ctx, from) &&
-        parkingLaneClean(ctx, from, cursor + 1)
-      ) {
-        // 块首停驻：不可落位的压缩块首（前件缺席）且载体在界内——同查载体自身在投影且不携 surfaceOp
-        parked = true;
       }
       if (parked) break;
       cursor += 1;
