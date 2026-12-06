@@ -142,7 +142,7 @@ export default async function apply(ctx, config) {
 | `prompts_change`        | emit      | `src/host/plugin-boot.ts` — 提示词段注册面变更                      |
 | `skills_change`         | emit      | `src/host/assembly.ts` — 技能注册面变更                             |
 
-`session_before_compact` 的载荷 `plan` 描述本次压缩要遮蔽的区间。一次压缩可能覆盖多个不连续的区间（已遮蔽的历史、先前插入的压缩块等会留出空隙）：`plan.start` / `plan.end` 是最外缘边界，只作定位用；读素材与规模请走 `plan.ranges`（区间表，`{ start, end }[]`，按序、互不相交）与 `plan.occluded`（各区间的消息并集）——这两个字段运行时总会在场，类型上标为可选以兼容旧监听器。把 `plan.start..plan.end` 当作一个连续区间来读的监听器需要改读这两个字段。调整（改写 `plan` 后 `next`）只会收窄外缘：监听器只需给出新的 `start` / `end`，宿主按新外缘裁剪各区间（空隙不变）；裁剪后没有任何可见消息的调整视为非法（按既有规则忽略并记 `compaction/fallback`）。
+`session_before_compact` 的载荷 `plan` 描述本次压缩要遮蔽的区间。一次压缩可能覆盖多个不连续的区间（已遮蔽的历史、先前插入的压缩块等会留出空隙）：`plan.start` / `plan.end` 是最外缘边界，只作定位用；读素材与规模请走 `plan.ranges`（区间表，`{ start, end }[]`，按序、互不相交）与 `plan.occluded`（各区间的消息并集）——这两个字段运行时总会在场；类型上标为可选，是因为监听器以对象字面量构造调整值时只需写出 `start` / `end`（不必带上 `ranges`，否则会因其必填而通不过类型检查）。把 `plan.start..plan.end` 当作一个连续区间来读的监听器需要改读这两个字段。调整（改写 `plan` 后 `next`）只会收窄外缘：监听器只需给出新的 `start` / `end`，宿主按新外缘裁剪各区间（空隙不变）；裁剪后的区间还要通过与宿主原案相同的逐区间合法性检查。以下调整视为非法（忽略该调整、记一条 `compaction/fallback`、按宿主原案继续）：新外缘越出原案；新外缘的起点落在某一轮的中段而不是轮次边界；裁剪后没有任何区间含可见消息。
 
 #### 保留词（13——发射位未落，订阅静默）
 

@@ -733,6 +733,9 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 解析：归因位随执行终局定形（插件路成功记 plugin:<id>、回落后记 'host'；失败
    * 闭段归因恒 'host'——一切失败终局都是宿主通道失败，插件失败已由 fallback
    * 词承载）。algo 恒宿主直选形由调用方不传（两 seam「只作用阈值路」射程维持）。
+   * windowTokens = 本路生效窗口（降级序判据预算随窗——05 §2.1「摘要参数」行尾
+   * 2026-12-06 批注〔批 E 对端〕）：必填、三路调用点显式穿线；不设缺省——缺省走手动路
+   * 解析是死码，且留着有漏传时静默取错路窗口的误用面（码面冷读清偿乙 S6）。
    *
    * 落账静默期律（05 §2.1 触发两段式段 2026-12-05 批注②③）：阈值路 / 手动路摘要
    * 产出时该会话有在飞 run（宿主注入忙判定）→ 暂存、返 'deferred'（durable 零
@@ -743,14 +746,14 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     log: SessionLog,
     reason: 'threshold' | 'overflow' | 'manual',
     plan: SegmentPlan,
+    windowTokens: number,
     basis?: ThresholdBasis,
     algo: Algo = { kind: 'host' },
     instructions?: string,
-    windowTokens: number = windowOf(log, 'manual'),
   ): Promise<'written' | 'deferred'> {
     // 步 2 前置（算法解析——U4）：willRetry 语义不变（阈值路失败后下轮触发自然
-    // 重做，溢出路/手动路一次性）。windowTokens = 生效窗口（降级序判据预算随窗——调用方穿线；
-    // 缺席按手动路解析）
+    // 重做，溢出路/手动路一次性）。windowTokens = 生效窗口（降级序判据预算随窗——
+    // 调用方穿线，必填）
     let produced: { readonly text: string; readonly summarizer: string };
     try {
       produced = await runAlgo(log, plan, algo, reason, windowTokens, instructions);
@@ -892,7 +895,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     try {
       // 手动路：恒宿主缺省算法、不派发接管缝/不走 provider 槽（显式动作的算法
       // 归因应确定——两 seam「只作用阈值路」射程维持）
-      const written = await fiveStep(log, 'manual', plan, undefined, { kind: 'host' }, instructions, windowTokens);
+      const written = await fiveStep(log, 'manual', plan, windowTokens, undefined, { kind: 'host' }, instructions);
       if (written === 'deferred') return { outcome: 'deferred' }; // 暂存——兑现时出回执
     } catch {
       return { outcome: 'failed' }; // fiveStep 已落 end-failed 闭段——诚实报败
@@ -954,6 +957,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 〔非有限 / 非正〕= 回落配置槽 + 一条 `[COMPACTION_WINDOW_UNRESOLVED]`（每次解析失败各
    * 一条、不做 warn-once——不引入 once 态）；返 undefined = 本路无窗可取的显式缺席——回落、
    * 不 warn（与未注入同读）。
+   *
+   * 末级防御（规范未载——码面冷读清偿乙 S7）：配置槽 fallbackWindowTokens 自身坏形（非有限 /
+   * 非正）时回落静态常量 DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens。规范只载到「回落
+   * 配置槽」一级；本行为配置槽写坏时的 fail-open 兜底，不让坏配置把判阈窗口解析成 NaN。
    */
   function windowOf(log: SessionLog, path: 'threshold' | 'overflow' | 'manual', supplied?: number): number {
     const valid = (value: number | undefined): value is number =>
@@ -969,6 +976,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       }
     }
     const fallback = getConfig().fallbackWindowTokens;
+    // 规范未载的末级防御：配置槽窗坏形 → 静态常量（见函数头注）
     return valid(fallback) ? fallback : DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens;
   }
 
@@ -1118,7 +1126,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         }
         // 落账静默期律：暂存形（摘要期间起跑 run）冷却锚不动——兑现时才推进
         if (
-          (await fiveStep(input.log, 'threshold', effectivePlan, basis, algo, undefined, windowTokens)) === 'written'
+          (await fiveStep(input.log, 'threshold', effectivePlan, windowTokens, basis, algo, undefined)) === 'written'
         ) {
           state.lastCompactAt = now();
         }
@@ -1185,7 +1193,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         }
         try {
           // 溢出 路：恒宿主缺省算法、不派发接管缝（应急自救通道不让渡策略层）
-          await fiveStep(log, 'overflow', plan, undefined, { kind: 'host' }, undefined, windowTokens);
+          await fiveStep(log, 'overflow', plan, windowTokens, undefined, { kind: 'host' }, undefined);
         } catch (err) {
           // 溢出路失败可观测（05 §2.3 批注【批 B·④】——与阈值路失败 warn 对称）：
           // 修前溢出路失败零 warn，只在内存态收口 'failed'——自救失败不可查
