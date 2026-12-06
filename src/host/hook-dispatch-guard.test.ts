@@ -1,13 +1,15 @@
 /**
- * host — 钩子派发段 guard 集成测试（03 §3.4 执法形定形注；cache 经济批 ca-3）。
+ * host — 钩子派发段 guard 测试（03 §3.4 钩子同步段禁模型调用的执法载体）。
  *
  * 钉死四面：
- * 1. guard 深度计数单元（初值 false / 嵌套取「在段内」/ 异常收口不减穿零）；
+ * 1. guard `run` 形单元（初值窗外 / 嵌套：内层收口只闭内层窗 / fn 同步抛与非
+ *    Promise 返回同闭）；
  * 2. 钩子 handler 执行段内 llm 双入口拒（LLM_CALL_IN_HOOK——waterfall/notify
- *    两腿各证：guard 经 createPluginContext 注入，withCallbackWindow 随派发
- *    开合，handler 内 await 单发即命中）；
- * 3. fire-and-forget 窗外合法（handler 内 queueMicrotask 起异步任务、派发
- *    收口后跑——「起异步任务不等结果合法、await 耦合违法」条款的合法面）；
+ *    两腿各证：guard 经 createPluginContext 注入，withCallbackWindow 以 run 包
+ *    handler 全执行段，handler 内 await 单发即命中）；
+ * 3. fire-and-forget 窗外合法（handler 内 setTimeout 起异步任务、派发收口后跑
+ *    ——「起异步任务不等结果合法、await 耦合违法」条款的合法面；直接 void /
+ *    微任务两对照形照拒）；
  * 4. 工具执行体分界（enterHostCallback 下 guard 不开窗——只禁钩子段）。
  */
 import { describe, expect, it } from 'vitest';
@@ -73,25 +75,48 @@ function assembleWithGuard() {
   return { guard, handle, dispatch, faux, complete, streamFn };
 }
 
-/* ---------------- guard 单元：深度计数 ---------------- */
+/* ---------------- guard 单元：run 形开合 ---------------- */
 
-describe('HookDispatchGuard 深度计数单元', () => {
-  it('初值窗外（inHookDispatch false）；enter/exit 成对开合', () => {
+describe('HookDispatchGuard run 形单元', () => {
+  it('初值窗外；嵌套 run：内层收口后外层续体仍在窗内、全收口后窗外', async () => {
     const guard = createHookDispatchGuard();
-    expect(guard.inHookDispatch()).toBe(false);
-    guard.enter();
-    expect(guard.inHookDispatch()).toBe(true);
-    guard.exit();
-    expect(guard.inHookDispatch()).toBe(false);
+    expect(guard.inHookDispatch()).toBe(false); // 派发前：初值窗外
+    await guard.run(async () => {
+      expect(guard.inHookDispatch()).toBe(true); // 外层派发段内
+      await guard.run(async () => {
+        expect(guard.inHookDispatch()).toBe(true); // 内层派发段内（语境嵌套——内层起新窗）
+      });
+      expect(guard.inHookDispatch()).toBe(true); // 内层收口只闭内层窗——外层续体仍在外层窗内
+    });
+    expect(guard.inHookDispatch()).toBe(false); // 全收口后窗外
   });
 
-  it('嵌套取「在段内」语义——两层 enter 一层 exit 仍在段内', () => {
+  it('run 收口三路同闭：fn 同步抛 / 返非 Promise / 异步拒——其后窗外，返回值与 rejection 透传', async () => {
     const guard = createHookDispatchGuard();
-    guard.enter();
-    guard.enter();
-    guard.exit();
-    expect(guard.inHookDispatch()).toBe(true); // 跨插件嵌套钩子——深度 1 仍属段内
-    guard.exit();
+    // fn 同步抛：语言级 try / finally 翻旗（链式 .finally 形不翻旗——抛前起的
+    // 宏任务资源会永久读窗内）
+    await expect(
+      guard.run(() => {
+        expect(guard.inHookDispatch()).toBe(true);
+        throw new Error('sync throw');
+      }),
+    ).rejects.toThrow('sync throw');
+    expect(guard.inHookDispatch()).toBe(false);
+    // fn 返非 Promise：同闭、值透传（链式 .finally 形此处抛 TypeError）
+    await expect(
+      guard.run(() => {
+        expect(guard.inHookDispatch()).toBe(true);
+        return 'value';
+      }),
+    ).resolves.toBe('value');
+    expect(guard.inHookDispatch()).toBe(false);
+    // fn 异步拒：同闭
+    await expect(
+      guard.run(async () => {
+        expect(guard.inHookDispatch()).toBe(true);
+        throw new Error('async reject');
+      }),
+    ).rejects.toThrow('async reject');
     expect(guard.inHookDispatch()).toBe(false);
   });
 });

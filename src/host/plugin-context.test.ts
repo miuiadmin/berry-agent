@@ -1494,12 +1494,9 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       hookDispatchGuard: guard,
     });
     channels.registerSession('s1');
-    guard.enter();
-    try {
+    await guard.run(async () => {
       expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
-    } finally {
-      guard.exit();
-    }
+    });
 
     // 3) 关闭会话 / 未开会话 → UI_ASK_SESSION_CLOSED
     expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 'gone' }), 'UI_ASK_SESSION_CLOSED');
@@ -1637,7 +1634,7 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
     expect(full.calls.setStatus).toEqual(['busy']); // 照常扇出路由
   });
 
-  it('钩子窗禁律：guard 窗内阻塞三件拒 UI_ASK_WINDOW_INVALID——判序窗判前置锚判（显式 sessionId 亦拒）', () => {
+  it('钩子窗禁律：guard 窗内阻塞三件拒 UI_ASK_WINDOW_INVALID——判序窗判前置锚判（显式 sessionId 亦拒）', async () => {
     const guard = createHookDispatchGuard();
     const channels = createChannels();
     const { handle } = assemble({
@@ -1646,8 +1643,7 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       hookDispatchGuard: guard,
     });
     channels.registerSession('s1');
-    guard.enter();
-    try {
+    await guard.run(async () => {
       expectCode(() => handle.ctx.ui.confirm('x', { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
       expectCode(
         () => handle.ctx.ui.select('x', [{ value: 'a', label: 'A' }], { sessionId: 's1' }),
@@ -1655,9 +1651,7 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       );
       expectCode(() => handle.ctx.ui.input('x', { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
       expect(() => handle.ctx.ui.setStatus('busy', { sessionId: 's1' })).not.toThrow(); // 单向原语窗内合法
-    } finally {
-      guard.exit();
-    }
+    });
     // 窗外恢复可挂
     handle.ctx.ui.confirm('x', { sessionId: 's1' }).catch(() => undefined);
     expect(channels.pendingAsks('s1')).toHaveLength(1);
