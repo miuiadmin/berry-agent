@@ -95,9 +95,12 @@ import {
 import { CURSOR_MARK } from '../panels/panel-chrome.js';
 import { DIM_STATUSES, STATUS_MARKS } from '../panels/todo-panel.js';
 import { ACTION_CATALOG } from '../keys/registry.js';
-import type { SessionEnvelope, TodoItem } from '../../types.js';
+import type { CompactionSurfaceMarker, SessionEnvelope, TodoItem } from '../../types.js';
 
 export type { StyleRun, StyledLine } from './ansi-rows.js';
+// 压缩分隔行判据位（批 D·⑤——channels 契约面定义；本件消费位就近再导出，测试与
+// 装配侧免绕 types.js）
+export type { CompactionSurfaceMarker };
 
 /**
  * 主屏滚动帽定值（07 §4.1「屏幕模型双形态」：帽值随主屏实装批实测定值回填、
@@ -227,7 +230,8 @@ export type TranscriptBlock =
        * 载体本体（source='compaction' 的 user 消息——可能是数千字摘要）零
        * user 块直呈，落一行 dim 分隔线「── 已压缩 N 条对话 ──」（回合记账
        * 线族同款）。count = CCR 标记段末行解析的遮蔽条数；缺席 = CCR 批前
-       * 历史载体降级形「── 已压缩 ──」。
+       * 历史载体降级形「── 已压缩 ──」。批 D·⑤：只为**生效**摘要载体落块
+       * （判据见 compactionSeparatorBlockOf / appendCompactionSeparator）。
        */
       readonly kind: 'compaction';
       /** 已压缩对话条数（旧载体降级形缺席） */
@@ -2493,15 +2497,21 @@ export function sliceHistoryWindow(
 }
 
 /**
- * 压缩摘要载体 → 分隔块（B2 批 2 呈现层单源——两路消费同判据）：判据 =
- * 标准 user 消息且 source='compaction'（摘要载体专用源——fiveStep 落账形）；
- * N 解析自 CCR 标记段末行（contracts/ccr-marker 单源解析——呈现层零复刻
- * 格式串），CCR 批前历史载体无标记段 → count 缺席（渲染降级形）。非载体
- * 返回 null（真用户/其余机器注入族各归其位）。
+ * 压缩摘要载体 → 分隔块（B2 批 2 呈现层单源——重建路消费位）：判据 = 标准 user
+ * 消息 ∧ source='compaction'（摘要载体专用源——fiveStep 落账形）∧ **生效位**
+ * `compactionSurfaceApplied === true`（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05
+ * 批注「分隔行只为生效摘要载体呈现」：载体被一条 compaction/surface 引用 = 遮蔽已生效；
+ * 位由宿主投影拉取腿随带——判据输入 = session 公开面 effectiveSummarySeqsOf 的事件
+ * 派生集，本件零事件知识）。孤儿摘要载体（位缺席 / false）返回 null——不出分隔行、
+ * 仍按 source 过滤位零直呈（对应的压缩并未发生、原文零遮蔽——呈现「已压缩」系面向
+ * 用户的词面失实）；存量孤摘要不迁移、自然不出。N 解析自 CCR 标记段末行
+ * （contracts/ccr-marker 单源解析——呈现层零复刻格式串），CCR 批前历史载体无标记段
+ * → count 缺席（渲染降级形）。非载体返回 null（真用户/其余机器注入族各归其位）。
  */
-function compactionSeparatorBlockOf(message: AgentMessage): TranscriptBlock | null {
+function compactionSeparatorBlockOf(message: AgentMessage & CompactionSurfaceMarker): TranscriptBlock | null {
   if (!isStandardMessage(message)) return null;
   if (message.role !== 'user' || message.source !== 'compaction') return null;
+  if (message.compactionSurfaceApplied !== true) return null; // 孤儿摘要载体——不出分隔行
   const entry = lastCcrEntryOf(textOf(message));
   return { kind: 'compaction', ...(entry !== null ? { count: entry.messages } : {}) };
 }
@@ -2852,6 +2862,31 @@ export class LiveTranscript {
     this.trimToCap();
   }
 
+  /**
+   * 直播腿压缩分隔块追加（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注 +
+   * 主控补充注 ①）：直播路的形 = `compaction/surface` 镜像事件到达时落分隔块（摘要
+   * 载体无 message_end 信封——载体消息事件不到达本件；遮蔽指令到达即遮蔽已生效）。
+   * N 供数取同事件的 `occludedMessages`（fiveStep 步 4 载荷——与载体 CCR 解析同笔
+   * 同值）；载荷无该位 = 无数字形（count 缺席）。槽感知归位两形 appendModelChange
+   * 同形（splice-before-slot / 常序尾落——槽恒居尾不变式）。**块账在册**（占 blockCap
+   * 帽）——repaint 投影重建自愈（重建路按生效位同判据落块——两路同一块集）。调用位
+   * 过滤（聚焦限定）与事件消费归宿主镜像桥 + backend 包装位（present 链 / 渲染请求
+   * 三步——编排层，批 D-② 接线；本件只承载块账）。
+   */
+  appendCompactionSeparator(entry: { count?: number }): void {
+    const block: TranscriptBlock = {
+      kind: 'compaction',
+      ...(typeof entry.count === 'number' ? { count: entry.count } : {}),
+    };
+    // 尾块判与 message_update 同源双判（slotOpen 不变式由开槽/摘槽位维护）
+    if (this.slotOpen && this.blocks[this.blocks.length - 1]?.kind === 'streaming') {
+      this.blocks.splice(this.blocks.length - 1, 0, block); // 槽之前一位——槽恒居尾
+    } else {
+      this.blocks.push(block); // 槽关闭期常序尾落
+    }
+    this.trimToCap();
+  }
+
   /** 块账最后 todo-snapshot 块（闸比较态真源——倒扫首中） */
   private lastTodoSnapshotBlock(
     blocks: readonly TranscriptBlock[],
@@ -2891,9 +2926,14 @@ export class LiveTranscript {
    * reviews（35 池件 9——评审卡重建腿）：逐消息前 flush 队首 seq < 该消息
    * seq 的评审卡（decisions 同实现形、分立队列、无闸直落、固定序末位）；
    * 扫尾全 flush + 消息零 seq 降级尾 flush 同律。
+   *
+   * 压缩分隔块（批 D·⑤）：投影内 source='compaction' 载体逐条查**生效位**
+   * `compactionSurfaceApplied`（宿主投影拉取腿随带——判据单源 session
+   * effectiveSummarySeqsOf）：生效出分隔行、孤儿不出（compactionSeparatorBlockOf）。
+   * messages 入参形随之带可选位（加法扩展——无位投影 = 全孤儿语义，旧装配零分隔行）。
    */
   loadProjection(
-    messages: readonly (AgentMessage & { readonly seq?: number })[],
+    messages: readonly (AgentMessage & { readonly seq?: number } & CompactionSurfaceMarker)[],
     decisions?: readonly ApprovalDecisionLineInput[],
     todoSnapshots?: readonly TodoSnapshotLineInput[],
     modelChanges?: readonly ModelChangeLineInput[],
@@ -2985,7 +3025,8 @@ export class LiveTranscript {
       }
       switch (message.role) {
         case 'user': {
-          // 压缩摘要载体 → 分隔块（B2 批 2——判据先于 user 块路：载体零直呈）
+          // 压缩摘要载体 → 分隔块（B2 批 2 + 批 D·⑤：判据先于 user 块路——生效载体
+          // 出分隔块、孤儿载体零呈现）
           const separator = compactionSeparatorBlockOf(message);
           if (separator !== null) {
             rebuilt.push(separator);
@@ -3221,16 +3262,19 @@ export class LiveTranscript {
           }
           this.appendAssistantFinal(this.blocks, message, thinkingClock);
         } else if (message.role === 'user') {
-          // 压缩摘要载体 → 分隔块（B2 批 2——判据先于 user 块路；载体不切
-          // exec 窗〔机器注入族同律——窗边界只认真用户消息〕）
+          // 压缩摘要载体（批 D·⑤）：载体消息事件到达**零呈现**——摘要载体无 message_end
+          // 信封（宿主直写日志），直播路今天没有载体到达这一步；纵有到达也只按生效位
+          // 判（位缺席 = 孤儿语义零呈现）。直播路的分隔块改随 `compaction/surface`
+          // 镜像事件落（appendCompactionSeparator——宿主镜像桥 + backend 包装位）。
+          // 真用户消息：机器注入 source 族零呈现（V-0 注①——两路单源判据）；
+          // 组窗收口（07 §4.1 V-3 注⑩——窗不跨 user 消息）：先收口
+          // 落卡、user 块在后（agent_end 之外的防御位收口锚——转写打断形窗
+          // 不跨轮滞留；与投影路 user 段切分同边界判据 rendersAsUserBlock）
           const separator = compactionSeparatorBlockOf(message);
           if (separator !== null) {
+            // 生效位在场的载体消息事件（防御位——直播路 today 不可达）：同重建路判据落块
             this.blocks.push(separator);
           } else if (rendersAsUserBlock(message)) {
-            // 机器注入 source 族零呈现（V-0 注①——两路单源判据）
-            // 组窗收口（07 §4.1 V-3 注⑩——窗不跨 user 消息）：先收口
-            // 落卡、user 块在后（agent_end 之外的防御位收口锚——转写打断形窗
-            // 不跨轮滞留；与投影路 user 段切分同边界判据 rendersAsUserBlock）
             this.flushGroupWindow(this.blocks);
             this.blocks.push({ kind: 'user', text: textOf(message), theme: this.theme });
           }

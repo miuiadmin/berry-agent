@@ -520,7 +520,10 @@ function bridgeDeps(
     },
     read: {
       // 卡② 腿①：GET 读面换腿带 seq 投影（副本位贴 seq 恒在场——共享输出
-      // projectionOf 与 Message 契约形零改动）
+      // projectionOf 与 Message 契约形零改动）。压缩分隔行判据位 compactionSurfaceApplied
+      // 随同一拉取腿带出（批 D·⑤——桥侧 enrich 的真身：栈投影拉取腿为生效摘要载体
+      // 贴位〔取集经 session 公开面 effectiveSummarySeqsOf〕；桥与 webui 件零 session
+      // 触感，本位零第二套取集逻辑）
       fetchMessages: (sessionId) => stack.projectionWithSeqOf(sessionId),
       // 无驱动（closed 会话）回 undefined——服务端 null 诚实空；fold 空事件得 []
       todoOf: (sessionId) => {
