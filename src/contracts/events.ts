@@ -175,7 +175,8 @@ const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
     category: 'structure',
     owner: 'session',
     tier: 'stable',
-    description: 'fork 种子边界标记（data 为空对象，边界即事件自身 seq）',
+    description:
+      'fork 种子边界标记（data 为空对象，边界即事件自身 seq）；会话粗状态的状态决定词——尾条即它读 idle（分叉子会话从未起跑，不继承种子前缀末态），boot 重挂回扫遇之即止（非中性——分叉子会话不继承父会话的停靠登记）',
   },
   {
     type: 'approval/asked',
