@@ -31,14 +31,30 @@
  * 6. **(5′) on-request 沙箱内免问**（R190——审批策略档 `on-request` 专属位：
  *    本调用**落在围禁面**〔名册单源——fs 写族 ∪ 沙箱 exec 腿 `bash`，见
  *    sandbox.ts SANDBOX_CONFINED_SURFACE〕且**无升权申请**且非危险命令识别
- *    命中（判据未就位——该子条件暂为真空，见位内注释）→ 放行 reason
+ *    命中（判据四——2026-12-05 YOLO 线 Stage 2b-① 已就位，见位内注释）→ 放行 reason
  *    `policy-on-request` 落 gate/decision，**不产审批对**；围禁面之外的
  *    宿主侧 write／exec 档工具与携升权申请的调用**不入本位**、照入 (6)
  *    ——宿主侧工具与 `ask` 档同形、升权请求恒触发审批。判据是纯函数
  *    adjudicateOnRequestExemption——与 /approval explain 干跑共用，非第二
- *    实现。`ask`／`never` 两档不经本位、行为零变）；
+ *    实现。`ask`／`never` 两档不经本位、行为零变。**判据四**（2026-12-05 YOLO
+ *    线 Stage 2b-①——04 §9 L350 本日批注 ②）：危险命令识别命中不免问、照入 (6)）；
  * 7. **(6) write/exec 审批对 ask**（03 §2.3「write|exec 触发审批对」——粘性
  *    短路在 ApprovalService 内；policy never → 直接拒沿旧）。
+ *
+ * 2026-12-05 YOLO 线 Stage 2b-① 新序位（04 §9 L350 本日批注 ④ + 主控补充注 (p)——
+ * 新序全图：(1) → read-only 让棒 → (2) → (3) → **(3′)** → **(3″)** → (4) → (5) →
+ * fs 零目标早返 → (5′) → 升权单问律 → (6)）：
+ * - **(3′) 工具腿必拒不问**（紧随 (3) read 放行、先于 (4) allow）：04 §8 腿一（.git
+ *   重定向目标扫描）与腿三（git push 外推截获）的判定上提到本位——命中 → block
+ *   短路整链、reason = `[码] 报文`（码前缀形同工具腿抛错编码形；报文与工具腿同源
+ *   ——safety/tool-leg-denial 单源）、**不产生审批交互**、不落粘性、不盖免问标注、
+ *   不叠沙箱拒绝标记、不带升权提示（任何档无升权出路）。词法解析锚 = 工具实参
+ *   `cwd`（缺席 = 工作区根，与工具腿同一入参）。read-only 让棒路在本位之前交棒
+ *   ——硬拒由工具腿同源复判兜底（零变）。连带：`git push` 自此不入 (6)（无审批
+ *   对）、既有落表的 `bash git push` 类条目恒不命中（(3′) 先于 (4)）；
+ * - **(3″) 危险命令识别命中不被 (4) allow 免问**：同词干良性命令落表的允许条目
+ *   （如对 `git stash` 选「总是批准」所落的 `bash git stash`）不得覆盖危险形
+ *   （`git stash drop` / `git stash clear`）——命中即越过 (4) 照入后续序位。
  *
  * 分工（防重复拦截）：粗粒度根 containment 在 tools/fs 的 fence——路径在可
  * 写根外（outside-roots）是 fence 的拒绝面，本行不拦不问（问了 fence 也会
@@ -51,14 +67,15 @@
  * 与沙箱 exec 腿。宿主侧工具不在围禁模型内，其 write／exec 调用在 on-request
  * 下照问——免问只免「沙箱替用户看着」的动作，不卸宿主侧工具的唯一护栏；
  * 升权／危险命令识别／elicitation 仍由用户裁决）：(1) deny 与 (2) carve-out
- * 两硬拒面在本位之前、恒不受免问影响；04 §8 腿三 `git push` 等预检硬拒在
- * bash 工具腿——晚于守门行，不产生审批交互但入评估序：本位放行的调用先落
- * 放行章再被工具腿硬拒（`EXEC_GIT_PUSH_DENIED`；读审计账以工具腿回执为准）；
+ * 两硬拒面在本位之前、恒不受免问影响；04 §8 腿一／腿三硬拒自在守门序位 (3′)
+ * （2026-12-05 YOLO 线 Stage 2b-①——先于 (5′) 与 (4)）：`git push` 不再先落
+ * `policy-on-request` 放行章；read-only 让棒路围禁面在 (1′) 交棒、不经 (3′)，
+ * 该路的硬拒由工具腿同源复判给出（读审计账以工具腿回执为准——限读为让棒路）；
  * read-only 档围禁面在 (1′) 让棒（fence 拒全量写、升权申请经 bash 工具审批腿
  * 照问——「沙箱内只读放行、写申请照问」），宿主侧工具在 read-only 下照入本位
- * 之后 (6)、与 ask 档同形（免问位不辖围禁面之外）；危险命令识别（终裁 1
- * 判据 (b)）就位后在免问判据纯函数增子条件、命中即照入 (6)。「无静默审批」
- * 律不破：决策理由来源仍是用户配置的策略档（非机器审核源）。
+ * 之后 (6)、与 ask 档同形（免问位不辖围禁面之外）；危险命令识别命中＝判据四
+ * （就位——命中即照入 (6)，04 §9 L350 本日批注 ②）。「无静默审批」律不破：
+ * 决策理由来源仍是用户配置的策略档（非机器审核源）。
  *
  * 链续约定：放行必须 return next(input)（waterfall 委托——不调 next 即短路
  * 会吞掉链上后续守门者）；block 置 input.outcome 后返回（不调 next）。
@@ -66,8 +83,8 @@
  * **先装本行**再装其余守门者（安全栈固定占守门段首位）。
  */
 
-import { TOOL_PRE_EXECUTE_EVENT } from '../contracts/index.js';
-import type { GateInput, ToolDefinition } from '../contracts/index.js';
+import { DANGEROUS_COMMAND_MEMBER_NAMES, TOOL_PRE_EXECUTE_EVENT } from '../contracts/index.js';
+import type { DangerousCommandMember, GateInput, ToolDefinition } from '../contracts/index.js';
 import type { EventDispatch } from '../context/events.js';
 import { join } from 'node:path';
 import { parseApplyPatch } from '../tools/index.js';
@@ -88,10 +105,15 @@ import { commandStem, matchToolPolicy, policyHitNote, type ToolPolicyEntry } fro
 import {
   SANDBOX_CONFINED_SURFACE,
   carriesEscalationRequest,
+  checkEscalationArgs,
   isSandboxConfinedTool,
   isSandboxExecLeg,
   sandboxDenialMarker,
 } from './sandbox.js';
+// 危险命令识别 v1 闭集（04 §9 L350 本日批注 ②——判据四 / (3″) 的纯函数判；词法层
+// 已落 safety，本行只调用）与工具腿必拒不问判定（04 §9 L350 本日批注 ④——(3′)）
+import { recognizeDangerousCommand, type DangerousCommandRecognition } from './dangerous-command.js';
+import { adjudicateToolLegDenial, toolLegDenialText } from './tool-leg-denial.js';
 
 /**
  * on-request 沙箱内免问的放行来源标注（04 §9 ④ 评估序 R190 对端注：gate
@@ -100,6 +122,44 @@ import {
  * 可分辨「谁放的行」= 用户配置的 on-request 策略档）。
  */
 export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
+
+/**
+ * 危险命令识别命中的 ask 理由行前缀（07 篇 §4.1 L417 本日批注 ②——定句逐字：ask 载荷
+ * `reason` 位携「已知危险命令：<成员名>」供面板「理由：」行呈现；成员名 = 04 L350 /
+ * L352 成员人面词表十员逐字定稿，映射单源 contracts/approval.ts）。多成员命中以
+ * 顿号连接（落码自定——规范只钉单成员形字面）。
+ */
+export const DANGEROUS_COMMAND_REASON_PREFIX = '已知危险命令：';
+
+/**
+ * 仅超帽命中形（前缀嵌套深度 > 8、无十员归属——04 §9 L350 行尾主控裁定注 A）的 ask
+ * 理由定句：不携 `dangerousCommand` 结构位、不进成员级粘性，reason 取本句（逐字）。
+ */
+export const DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON = '命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理';
+
+/** 危险命令识别命中的 ask 载荷增量位（reason + 结构位——两者同出本函数，面板不复判） */
+export interface DangerousCommandAskFields {
+  /** 理由行（人面句——面板「理由：」标签 + 斜体理由直用） */
+  readonly reason: string;
+  /** 结构位（仅超帽命中形缺席——无成员可归） */
+  readonly dangerousCommand?: { readonly member: DangerousCommandMember };
+}
+
+/**
+ * 危险命令识别结论 → ask 载荷增量位（守门 (6) 装配位与 /approval explain 干跑同源取词）：
+ * 有成员 → reason「已知危险命令：<成员人面词>」+ 结构位携 D 序首员（面板只消费「是否
+ * 命中」）；仅超帽 → reason 取超帽定句、结构位缺席。
+ */
+export function dangerousCommandAskFields(recognition: DangerousCommandRecognition): DangerousCommandAskFields {
+  if (recognition.members.length === 0) {
+    return { reason: DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON };
+  }
+  const names = recognition.members.map((member) => DANGEROUS_COMMAND_MEMBER_NAMES[member]).join('、');
+  return {
+    reason: `${DANGEROUS_COMMAND_REASON_PREFIX}${names}`,
+    dangerousCommand: { member: recognition.members[0]! },
+  };
+}
 
 /**
  * on-request 免问判据的输入（守门行 (5′) 位与 /approval explain 干跑共用的
@@ -119,6 +179,13 @@ export interface OnRequestExemptionInput {
    * 会话语境的管道调用同形：视同无升权申请）
    */
   readonly args: Record<string, unknown> | undefined;
+  /**
+   * 危险命令识别结论（04 §9 L350 本日批注 ② 判据四——2026-12-05 YOLO 线 Stage 2b-①
+   * 就位）：在场 = 命中（含仅超帽命中形——members 空集而 depthCapped 真）；缺席 =
+   * 未命中或非 bash 调用。守门行携 recognizeDangerousCommand 现值；explain 干跑携
+   * 对命令原文的识别结论。判据四只看「是否命中」，不消费成员集。
+   */
+  readonly dangerousCommand?: DangerousCommandRecognition;
 }
 
 /**
@@ -136,7 +203,12 @@ export type OnRequestAskCause =
    */
   | 'outside-confinement-surface'
   /** on-request 档且在围禁面，但携升权申请——升权请求恒触发审批 */
-  | 'escalation-request';
+  | 'escalation-request'
+  /**
+   * on-request 档 × 围禁面 × 无升权申请，但危险命令识别命中（判据四——04 §9 L350
+   * 本日批注 ②：保守多问方向，命中照入 (6)；ask 载荷携「已知危险命令」理由）
+   */
+  | 'dangerous-command';
 
 /** 免问判据结论：免问（携放行来源标注）或未免（携原因） */
 export type OnRequestExemption =
@@ -146,7 +218,7 @@ export type OnRequestExemption =
 /**
  * on-request 免问判据（纯函数——04 §9 ④ 评估序定形块 R190 对端注 + 追注「免问
  * 射界口径」、⑤ explain 追注「explain 与免问位共用，非第二实现」）：当前档 +
- * 工具名 + 实参 → 是否免问及原因。判据三条（全真才免）：
+ * 工具名 + 实参 → 是否免问及原因。判据四条（全真才免）：
  * 1. 策略档 = on-request（ask／never 两档不经免问位——行为零变）；
  * 2. 本调用落在围禁面（**名级**——sandbox.ts SANDBOX_CONFINED_SURFACE 名册：
  *    fs 写族 ∪ 沙箱 exec 腿）；宿主侧 write／exec 档工具（插件安装／装载／
@@ -154,12 +226,15 @@ export type OnRequestExemption =
  *    模型内）不在受托范围，照入 (6)、与 ask 档同形；要免问走策略表 allow 条目；
  * 3. 无升权申请（携 sandbox_permissions／justification 意图离开沙箱，不在
  *    「沙箱内」受托范围——升权请求恒触发审批；成对残缺坏形同样按「携申请」
- *    处理，fail-closed 方向）。
- * 危险命令识别（终裁 1 判据 (b)）就位后在此增第四判据、命中即照入 (6)。
- * 消费位两处：守门行 (5′) 位（携真实实参）与 /approval explain 干跑（实参
- * 缺席 = 按无升权申请判）。免问位之前的评估序步（deny／carve-out／read 放
- * 行／策略表 allow／fence 前核／fs 零目标）不在本函数——那是前序步，守门行
- * 执法、explain 按命中呈现；本函数只答「无前序命中时当前档放不放行」。
+ *    处理，fail-closed 方向）；
+ * 4. 非危险命令识别命中（终裁 1 判据 (b)——2026-12-05 YOLO 线 Stage 2b-① 就位，
+ *    04 §9 L350 本日批注 ②：危险命令识别 v1 闭集〔safety/dangerous-command〕命中
+ *    即不免问、照入 (6)；保守多问方向——误判 = 多问、漏判 = 免问直跑）。
+ * 消费位两处：守门行 (5′) 位（携真实实参与识别现值）与 /approval explain 干跑
+ * （实参缺席 = 按无升权申请判；识别结论按命令原文现算）。免问位之前的评估序步
+ * （deny／carve-out／read 放行／工具腿必拒 (3′)／危险命令越过 allow (3″)／策略表
+ * allow／fence 前核／fs 零目标）不在本函数——那是前序步，守门行执法、explain 按
+ * 命中呈现；本函数只答「无前序命中时当前档放不放行」。
  */
 export function adjudicateOnRequestExemption(input: OnRequestExemptionInput): OnRequestExemption {
   // 判据一：策略档 = on-request（其余两档按档位给因——explain 的 never 分支
@@ -174,6 +249,10 @@ export function adjudicateOnRequestExemption(input: OnRequestExemptionInput): On
   // 判据三：无升权申请（携申请意图离开沙箱——照入 (6)）
   if (carriesEscalationRequest(input.args)) {
     return { exempt: false, cause: 'escalation-request' };
+  }
+  // 判据四：非危险命令识别命中（命中 = 识别结论在场——含仅超帽命中形）
+  if (input.dangerousCommand !== undefined) {
+    return { exempt: false, cause: 'dangerous-command' };
   }
   return { exempt: true, reason: POLICY_ON_REQUEST_REASON };
 }
@@ -469,11 +548,42 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // ?? 'exec'）已恒为 exec 档，不经本位放行
     if (tool.effect === 'read') return next(input);
 
+    /* ---- (3′) 工具腿必拒不问（04 §9 L350 本日批注 ④——2026-12-05 YOLO 线 Stage 2b-①） ---- */
+    // 04 §8 腿一（.git 重定向目标扫描）与腿三（git push 外推截获）的判定上提到本位
+    //（紧随 (3) read 放行、先于 (4) allow 免问——先于一切审批交互）：修前两腿只在
+    // bash 工具腿（晚于守门 (6)——`ask` 档先弹审批、批准后始遭硬拒，空耗审批对）。
+    // 命中 → block 短路整链：reason = `[码] 报文`（码前缀形同工具腿抛错编码形，报文
+    // 与工具腿同源——safety/tool-leg-denial 单源）；不叠沙箱拒绝标记、不带升权提示
+    //（任何档无升权出路）；不调 approval.ask、不落粘性、不盖免问标注。词法解析锚 =
+    // 工具实参 `cwd`（缺席 = 工作区根——与工具腿同一入参）。工具腿保留同源复判
+    //（纵深——read-only 让棒路在 (1′) 已交棒、不经本位，硬拒由工具腿兜底）。
+    // 连带：`git push` 自此不入 (6)；既有落表的 `bash git push` 类死条目恒不命中
+    //（不清理——04 §9 L354「文件即用户资产」律）。
+    if (bashCommand !== undefined) {
+      const cwdAnchor = typeof input.args?.cwd === 'string' ? input.args.cwd : workspace;
+      const legDenial = adjudicateToolLegDenial(bashCommand, cwdAnchor);
+      if (legDenial !== undefined) {
+        input.outcome = { action: 'block', reason: toolLegDenialText(legDenial) };
+        return input; // 不调 next：短路整链（工具腿必拒——不产生审批交互）
+      }
+    }
+
+    // 危险命令识别（04 §9 L350 本日批注 ② v1 闭集——词法层纯函数现算；非 bash 调用
+    // 或坏参 = 未命中）：两个消费位——(3″) 越过 (4) allow 免问、(5′) 判据四。
+    // 命中含「仅超帽命中」形（members 空集而 depthCapped 真——深度帽 8 fail-closed）
+    const dangerousCommand = bashCommand !== undefined ? recognizeDangerousCommand(bashCommand) : undefined;
+
+    /* ---- (3″) 危险命令识别命中不被 (4) allow 免问（04 §9 L350 主控补充注 (p)） ---- */
+    // 命中调用越过 (4)：同词干良性命令落表的允许条目（如对 `git stash` 选「总是
+    // 批准」所落的 `bash git stash`）不得覆盖危险形（`git stash drop` / `git stash
+    // clear`）——不同此则判据四形同虚设（(4) 先于 (5′)，落表条目一命中即免问）。
+    // (1) deny、(2) carve-out、read-only 让棒仍在其前（危险命令的 deny 条目照常硬拒）。
+
     /* ---- (4) allow 命中免问（评估序④：策略表 allow 条目 + 偏序档位判） ---- */
     // 命中审计（04 §9 ④）：放行来源标注 policy-allow:<条目序> 落 GateInput
     // ——管道 recordGate 承接进 gate/decision 的 reason 位（免问放行仍可审计
     // ——不产生 approval 事件对，来源在此标注）
-    if (hit !== undefined) {
+    if (hit !== undefined && dangerousCommand === undefined) {
       input.allowReason = policyHitNote(hit);
       return next(input);
     }
@@ -513,7 +623,7 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
 
     /* ---- (5′) on-request 沙箱内免问（04 §9 ④ 评估序 R190 对端注 + 追注「免问射界口径」） ---- */
     // 判据是纯函数 adjudicateOnRequestExemption（上方定义——与 /approval
-    // explain 干跑共用，非第二实现）。判据三条全真才免：
+    // explain 干跑共用，非第二实现）。判据四条全真才免：
     // 一、策略档 = on-request（ask／never 两档不经本位——行为零变）；
     // 二、本调用落在围禁面（名册判、名级——fs 写族 ∪ 沙箱 exec 腿）：宿主侧
     //     write／exec 档工具不在受托范围，照入 (6)、与 ask 档同形（免问只免
@@ -523,13 +633,12 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     //     沙箱，不在「沙箱内」受托范围，照入 (6) ask（升权请求恒触发审批；
     //     04 §8 严格变宽升权的工具腿审批照常在后）。成对残缺的坏形同样按
     //     「携申请」处理——入 (6) 问询而非免问（fail-closed 方向）。
-    // 第四判据「非危险命令识别命中」——**判据未就位**（终裁 1 判据 (b)，本批
-    // 不做危险命令识别）：该子条件暂为真空真；就位后在纯函数增判、命中即照
-    // 入 (6)。
-    // 已入硬拒表的动作（04 §8 腿三 git push 等）：腿三预检在工具腿、晚于
-    // 守门行——不产生审批交互但入评估序，本位放行的调用先落放行章（reason
-    // policy-on-request）再被工具腿硬拒（EXEC_GIT_PUSH_DENIED）；读审计账以
-    // 工具腿回执为准。
+    // 四、非危险命令识别命中（终裁 1 判据 (b)——2026-12-05 YOLO 线 Stage 2b-①
+    //     就位，04 §9 L350 本日批注 ②）：危险命令识别 v1 闭集命中即照入 (6)
+    //     （保守多问方向——无沙箱下免问直跑是 YOLO 固有风险，判据四收之）。
+    // 已入硬拒表的动作（04 §8 腿一 / 腿三 git push 等）：自在 (3′) 先于本位硬拒
+    //（不再先落放行章再被工具腿拒）；read-only 让棒路不经本序位，硬拒由工具腿
+    // 同源复判给出。
     // 放行：不调 approval.ask、不产审批对（无 asked／decided——审计诚实）；
     // 来源标注落 allowReason → gate/decision reason 位（可分辨「谁放的行」）。
     // 策略档输入 = approval.policyMode **现值**（2026-12-05 YOLO 线 Stage 1——04
@@ -540,10 +649,37 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
       policyMode: approval.policyMode,
       toolName: tool.name,
       args: input.args,
+      ...(dangerousCommand !== undefined ? { dangerousCommand } : {}),
     });
     if (exemption.exempt) {
       input.allowReason = exemption.reason;
       return next(input); // 放行交棒（fence／执行段照走——免问只免「问」）
+    }
+
+    /* ---- 升权单问律（04 §9 L350 本日批注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---- */
+    // 对沙箱 exec 腿（围禁面名册 execLegs——现恰 `bash`）携升权申请的调用：全链恰一次问询。
+    // (a) 先按 04 §8 严格变宽规则做静态校验（与工具腿同一纯函数 checkEscalationArgs：
+    //     成对非空 / 目标合法 / 严格变宽）——不过 → **直接 block 不问**，reason =
+    //     `[SANDBOX_ESCALATION_INVALID] <报文>`（码前缀形、不叠沙箱拒绝标记——与 (3′)
+    //     同律；现档 danger 下「已是最高模式」即此形——修前先弹审批、批准后工具腿抛错）；
+    // (b) 过 → 交棒 next **不产审批对**，由工具腿升权审批问恰一次（修前 workspace-write 档
+    //     双问——守门「执行命令」+ 工具腿「沙箱升权」）。
+    // 不变量：升权恒问（任何审批档下有效升权申请恒触发恰一次审批——`never` 档该次问询
+    // 落直接拒，由工具腿经审批服务执法）；策略表 allow 不免升权审批（升权审批在工具腿、
+    // 晚于本行）；read-only 让棒路不变（让棒在 (1) 之后、本律之前——工具腿照旧恰一次问）。
+    // 围禁面之外携升权参数的工具（现无）维持照入 (6)。本位不读审批策略档——任何档同形。
+    if (isSandboxExecLeg(tool.name) && carriesEscalationRequest(input.args)) {
+      const check = checkEscalationArgs({
+        current: mode,
+        sandboxPermissions:
+          typeof input.args?.sandbox_permissions === 'string' ? input.args.sandbox_permissions : undefined,
+        justification: typeof input.args?.justification === 'string' ? input.args.justification : undefined,
+      });
+      if (!check.ok) {
+        input.outcome = { action: 'block', reason: `[SANDBOX_ESCALATION_INVALID] ${check.message}` };
+        return input; // 不调 next：短路整链（静态校验不过——不产生审批交互）
+      }
+      return next(input); // 交棒——升权审批由工具腿恰一次问
     }
 
     /* ---- (6) write/exec 审批对 ask（03 §2.3；粘性短路在 ApprovalService 内） ---- */
@@ -560,14 +696,25 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 膨胀为会话级 bash 白板。`bash ` 前缀使词干键与整名族键〔裸工具名〕/
     // fs 路径键〔绝对路径形〕三键空间分立——裸词干可与工具名撞键〔单词命令
     // 形〕，前缀隔离下授权结构上不跨工具族〔04 §9 定形块①键空间分立不变量
-    // 同律〕。剥不出词干 = 无草案 → always 防御收口视同 approve 不落粘性表，
-    // 键值惰性回退整名形〔永不命中——无草案即无入账，形保底而已〕）；其余
+    // 同律〕。剥不出词干 = 无草案 → 落表级 always 防御收口视同 approve 不落前缀
+    // 粘性；无词干 bash 的 sticky target 自 2026-12-05 YOLO 线 Stage 2b-① 起取会话
+    // 精确键〔见下注〕——修前惰性回退整名形 `bash`〔永不命中的形保底〕）；其余
     // write/exec 工具 = 工具名（整名族语义——同工具的后续调用免问）
+    //
+    // 会话级精确命令目标（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日批注 ② +
+    // 主控补充注 ③）：键 = `bash-exact <命令原文>`（command 参数字符串原样、仅去首尾
+    // 空白——精确命令语义、无前缀；`bash-exact ` 前缀使本族键与词干形「bash <词干>」、
+    // 整名族裸工具名、fs 族绝对路径三方键空间继续互斥）。键源 = **未消毒**的 command
+    // 实参（toolCall.arguments 是呈现消毒后形不可作键源）。无词干 bash 的 sticky
+    // target 取本键（两键同值——会话级答案只入精确键、查表两键并查，同值无害）。
+    const bashExactTarget = bashCommand !== undefined ? `bash-exact ${bashCommand.trim()}` : undefined;
     const targets = isFsFamily
       ? [...new Set(canonicalWritePaths)].sort()
       : bashStem !== undefined
         ? [`bash ${bashStem}`]
-        : [tool.name];
+        : bashExactTarget !== undefined
+          ? [bashExactTarget]
+          : [tool.name];
     // （fs 族零目标早返已上移至 (5′) 免问位之前——见该位上方不变量注）
     // 草案（04 §9 定形③）：fs 族仅在单目标时携带（精确 canonical 路径——批
     // 这一次不升格批全仓）；多目标无单一路径可代表即无草案；bash 族 = 剥壳
@@ -594,13 +741,28 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
           ? `${tool.name} 执行动作`
           : `${tool.name} 写动作`;
 
+    // 危险命令识别命中的 ask 载荷（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控
+    // 补充注 ①②③ + 04 L350 主控补充注 (p) 补全）：**机制层同抑**——命中时 ask 不携
+    // `suggestedEntry`（`approval/asked` 无 suggestions）、不携 `stickyKey`／`exactKey`
+    // （会话前缀粘性与精确粘性因键缺席无从生效）：全部应答者面（TUI / ACP / SDK /
+    // webui）同律，不靠面板自觉——仅靠面板则 ACP 等应答者仍可 `always +
+    // suggestionIndex` 落表前缀规则绕过判据四；服务既有防御收口使 `always` 视同
+    // `approve`、decided 落 `approve`。`reason` 携人面句（面板「理由：」行直用）+
+    // `dangerousCommand` 结构位（面板知「命中」——不出「总是批准」与「本会话不再询问
+    // 此命令」）；仅超帽命中形不携结构位、reason 取定句（04 L350 行尾主控裁定注 A）。
     const { outcome, updatedInput } = await approval.ask({
       summary,
       toolName: tool.name,
       toolCallId: input.toolCallId,
-      // 粘性指纹（tier = 当前档——子集偏序维度：更严档的重复请求被既有宽批包含）
-      stickyKey: { target: targets.join('\n'), tier: mode },
-      ...(draft !== undefined ? { suggestedEntry: draft } : {}),
+      // 粘性指纹（tier = 当前档——子集偏序维度：更严档的重复请求被既有宽批包含）；
+      // 危险命令识别命中时不携（机制层同抑——见上注）
+      ...(dangerousCommand === undefined ? { stickyKey: { target: targets.join('\n'), tier: mode } } : {}),
+      ...(draft !== undefined && dangerousCommand === undefined ? { suggestedEntry: draft } : {}),
+      ...(dangerousCommand !== undefined ? dangerousCommandAskFields(dangerousCommand) : {}),
+      // 会话精确键（两形同律——有草案形与无草案形都携；危险命令识别命中不携）
+      ...(bashExactTarget !== undefined && dangerousCommand === undefined
+        ? { exactKey: { target: bashExactTarget, tier: mode } }
+        : {}),
       // B1 tool 级裁决请求（04 §9 ①）：参数明细呈现位——**呈现消毒后形**
       //（出口治理③同律——本行不透传原始执行值进呈现面；消毒 = 敏感值遮蔽
       // 值基位〔sensitiveValueScrubber seam——装配注入，缺席 = 原值透传〕）

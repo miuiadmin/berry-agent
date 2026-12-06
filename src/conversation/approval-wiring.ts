@@ -31,6 +31,7 @@ import { occludedSeqs } from '../session/index.js';
 import { APPROVAL_ANSWER_EVENT, bridgeApprovalSignal, createApprovalService } from '../safety/index.js';
 import type {
   ToolPolicyDraft,
+  ToolPolicyPersistResult,
   ApprovalAnswerEnvelope,
   ApprovalDecisionValue,
   ApprovalPolicyMode,
@@ -58,6 +59,12 @@ export interface ApprovalSettledNotice {
   readonly decision: ApprovalDecisionValue;
   readonly source: DecisionSource;
   readonly summary: string;
+  /**
+   * 会话级范围（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ②：decision 值
+   * `always` 且携 `scope: 'session'` = 用户选「本会话不再询问此命令」——审批决策落史行呈
+   * 「✓ 本会话不再询问此命令」〔不呈「✓ 已总是批准」——未落表〕；直播与回看两路同判）。
+   */
+  readonly scope?: 'session';
 }
 
 /** 会话审批装配选项（host 装配根 / 驱动测试面注入） */
@@ -79,8 +86,11 @@ export interface SessionApprovalOptions {
    * 工具调用现取、即刻生效；取值器读失败上抛 = 执法位 fail-closed）
    */
   readonly policy?: ApprovalPolicyMode | ApprovalPolicyResolver;
-  /** 「始终允许」条目写入回调（04 §9 粘性段定形③织入位；缺省 always 面关闭） */
-  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
+  /**
+   * 「始终允许」条目写入回调（04 §9 粘性段定形③织入位；缺省 always 面关闭）。返回落表
+   * 结果（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注）。
+   */
+  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => ToolPolicyPersistResult;
 }
 
 /** 会话审批装配产物 */
@@ -220,6 +230,10 @@ function toAskRequest(req: ApprovalRequest): ApprovalAskRequest {
     ...(req.suggestedEntry !== undefined
       ? { suggestions: [`${req.suggestedEntry.tool} ${req.suggestedEntry.pattern}`] }
       : {}),
+    // 危险命令识别命中位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ②：
+    // 面板知「命中」的结构载体——结构位原样透传；reason 已随上方 reason 位过账，面板理由行
+    // 直用）。exactKey 是机制位（粘性查表用）——不进呈现载荷
+    ...(req.dangerousCommand !== undefined ? { dangerousCommand: req.dangerousCommand } : {}),
   };
 }
 
@@ -234,6 +248,8 @@ export interface FoldedApprovalDecision {
   readonly source: DecisionSource;
   /** asked 配对摘要（单腿形/遮蔽 asked → 空串诚实） */
   readonly summary: string;
+  /** 会话级范围（decided 载荷 scope 位——`always` 的会话级形；落表级 always 与其余决议缺席） */
+  readonly scope?: 'session';
 }
 
 /**
@@ -252,13 +268,20 @@ export function foldApprovalDecisions(events: readonly SessionEvent[]): readonly
       const data = event.data as { approvalId: string; summary?: string };
       askedSummaries.set(data.approvalId, data.summary ?? '');
     } else if (event.type === 'approval/decided') {
-      const data = event.data as { approvalId: string; decision: ApprovalDecisionValue; source: DecisionSource };
+      const data = event.data as {
+        approvalId: string;
+        decision: ApprovalDecisionValue;
+        source: DecisionSource;
+        scope?: 'session';
+      };
       out.push({
         seq: event.seq,
         approvalId: data.approvalId,
         decision: data.decision,
         source: data.source,
         summary: askedSummaries.get(data.approvalId) ?? '',
+        // 范围位只在会话级 always 形随账（其余决议的坏值 / 缺席一律不携——读侧收窄）
+        ...(data.decision === 'always' && data.scope === 'session' ? { scope: 'session' as const } : {}),
       });
       askedSummaries.delete(data.approvalId); // consume 即清（同 approvalId 复用时摘要不串账）
     }

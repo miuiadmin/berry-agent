@@ -291,41 +291,63 @@ export interface ValidEscalation {
   readonly justification: string;
 }
 
+/** 升权参数校验结论（非抛出形——守门评估序「升权单问律」(a) 位与工具腿同源消费） */
+export type EscalationCheck =
+  { readonly ok: true; readonly value: ValidEscalation } | { readonly ok: false; readonly message: string };
+
 /**
- * 升权参数校验（04 §8 严格变宽条全在此）：sandbox_permissions 与
- * justification 强制成对非空（空句同非法）；目标必须是合法升权档；必须
- * 严格变宽（非变宽请求不弹窗直接拒，防窄绕行与同档重试噪音）。
+ * 升权参数校验（非抛出形——2026-12-05 YOLO 线 Stage 2b-① 升权单问律：守门行 (a) 静态校验
+ * 位与工具腿前置校验同一纯函数，判据与报文单源）：sandbox_permissions 与 justification
+ * 强制成对非空（空句同非法）；目标必须是合法升权档；必须严格变宽（非变宽请求不弹窗
+ * 直接拒，防窄绕行与同档重试噪音）。抛出形见 validateEscalationArgs（同源——报文逐字同）。
  */
-export function validateEscalationArgs(args: EscalationArgs): ValidEscalation {
+export function checkEscalationArgs(args: EscalationArgs): EscalationCheck {
   const perm = args.sandboxPermissions?.trim();
   const just = args.justification?.trim();
   // 成对非空：一边有一边无 = 参数残缺，不给问询机会（04 §8「拒在 schema 段」）
   if (!perm && !just) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      '升权请求缺 sandbox_permissions 与 justification（两者必须成对提供）',
-    );
+    return {
+      ok: false,
+      message: '升权请求缺 sandbox_permissions 与 justification（两者必须成对提供）',
+    };
   }
   if (!perm || !just) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权参数不成对：sandbox_permissions=${JSON.stringify(perm ?? '')} justification=${JSON.stringify(just ?? '')}（两者必须成对非空）`,
-    );
+    return {
+      ok: false,
+      message: `升权参数不成对：sandbox_permissions=${JSON.stringify(perm ?? '')} justification=${JSON.stringify(just ?? '')}（两者必须成对非空）`,
+    };
   }
   if (!isSandboxMode(perm) || !ESCALATION_TARGETS.includes(perm)) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权目标模式非法：${perm}（合法目标：${ESCALATION_TARGETS.join(' / ')}）`,
-    );
+    return {
+      ok: false,
+      message: `升权目标模式非法：${perm}（合法目标：${ESCALATION_TARGETS.join(' / ')}）`,
+    };
   }
   if (!WIDER_MODES[args.current].includes(perm)) {
-    // 非严格变宽（变窄或同档）：不问询直接拒——变窄绕行与无意义重试都不进审批
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权请求非严格变宽：${args.current} → ${perm}（当前模式只可升至 ${WIDER_MODES[args.current].join(' / ') || '（已是最高模式）'}）`,
-    );
+    // 非严格变宽（变窄或同档）：不问询直接拒——变窄绕行与无意义重试都不进审批。
+    // 无沙箱档报文（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 主控补充注末「残句随
+    // Stage 2 顺手修」）：已是最高模式不再拼「只可升至 （已是最高模式）」双括号残句
+    const wider = WIDER_MODES[args.current];
+    return {
+      ok: false,
+      message: `升权请求非严格变宽：${args.current} → ${perm}（${
+        wider.length > 0 ? `当前模式只可升至 ${wider.join(' / ')}` : '当前模式已是最高模式'
+      }）`,
+    };
   }
-  return { target: perm, justification: just };
+  return { ok: true, value: { target: perm, justification: just } };
+}
+
+/**
+ * 升权参数校验（抛出形——04 §8 严格变宽条：工具腿前置校验的既有消费位；判据与报文
+ * 经 checkEscalationArgs 单源，本函数只把不过结论折为 SANDBOX_ESCALATION_INVALID）。
+ */
+export function validateEscalationArgs(args: EscalationArgs): ValidEscalation {
+  const check = checkEscalationArgs(args);
+  if (!check.ok) {
+    throw new BaseError('SANDBOX_ESCALATION_INVALID', check.message);
+  }
+  return check.value;
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,6 +431,17 @@ export interface EscalationApprovalInput extends ValidEscalation {
   readonly suggestedEntry?: ToolPolicyDraft;
   /** 发起 run 的取消信号（调用方语境字段——answerer 桥接消费，机制不按它分支） */
   readonly signal?: AbortSignal;
+  /**
+   * tool 级裁决请求（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权
+   * ask 载荷自此携 toolCall〔消毒后形——与守门 (6) 同一 scrub seam、经 exec 件依赖注入
+   * 取得〕；escalation 族面板增命令块——单问必须让用户同时看见命令与理由；headless
+   * stderr 审批行取命令文本）。缺席 = 无工具级明细的调用形（旧调用方——面板不显命令块）。
+   */
+  readonly toolCall?: {
+    readonly callId: string;
+    readonly toolName: string;
+    readonly arguments: Record<string, unknown>;
+  };
 }
 
 /**
@@ -428,5 +461,7 @@ export function requestEscalation(
     // run 取消信号随 ask 载荷透传（undefined 不携带）
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(input.suggestedEntry !== undefined ? { suggestedEntry: input.suggestedEntry } : {}),
+    // tool 级裁决请求（消毒后形——undefined 不携带）
+    ...(input.toolCall !== undefined ? { toolCall: input.toolCall } : {}),
   });
 }

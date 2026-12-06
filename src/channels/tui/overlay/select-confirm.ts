@@ -636,7 +636,14 @@ class ApprovalHeader implements Renderable {
         body.push([{ text: '权限规则：' }, { text: this.request.permissionRule, style: accentStyle }]);
         body.push([]);
       }
-      if (this.request.kind === 'exec' && this.request.command !== undefined && this.request.command !== '') {
+      // 命令块：exec 族，以及升权族（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 本日批注 ③：
+      // 单问后升权 ask 携 toolCall，面板在「权限规则：」行与理由行之外增命令块——`$ ` 起头
+      // 命令全文 + 语法高亮，exec 族同形；命令缺席〔旧调用方〕不出块）
+      if (
+        (this.request.kind === 'exec' || this.request.kind === 'escalation') &&
+        this.request.command !== undefined &&
+        this.request.command !== ''
+      ) {
         body.push(...buildCommandHeaderLines(this.request.command, this.theme));
       } else if (
         this.request.kind === 'mcp-elicitation' &&

@@ -84,10 +84,30 @@ describe('wireSessionApproval 审批对', () => {
     expect(decided[0]).toMatchObject({ decision: 'approve', source: 'user' });
   });
 
+  it('危险命令识别命中位与理由透传呈现载荷（2026-12-05 YOLO 线 Stage 2b-①——面板知「命中」的结构载体）；机制位 exactKey 不进呈现载荷', async () => {
+    const seen: ApprovalAskRequest[] = [];
+    const { wiring } = makeWiring({
+      askApproval: async (request) => {
+        seen.push(request);
+        return 'approve';
+      },
+    });
+    await wiring.approval.ask({
+      summary: '执行命令 git stash drop',
+      reason: '已知危险命令：git 破坏性操作',
+      dangerousCommand: { member: 'D10' },
+      exactKey: { target: 'bash-exact git stash drop', tier: 'workspace-write' },
+    });
+    expect(seen[0]).toMatchObject({ reason: '已知危险命令：git 破坏性操作', dangerousCommand: { member: 'D10' } });
+    expect(seen[0]).not.toHaveProperty('exactKey'); // 粘性机制位——不进呈现面
+    expect(seen[0]).not.toHaveProperty('suggestions');
+    expect(seen[0]).not.toHaveProperty('suggestedEntry');
+  });
+
   it('粘性第 2 款（子集预批）：always 授宽档后，同目标更严档免问（source=subset）', async () => {
     const { session, wiring } = makeWiring({
       askApproval: answer('always'),
-      persistToolPolicy: () => undefined,
+      persistToolPolicy: () => 'appended',
     });
     const target = '/tmp/x';
     // 宽档 always（粘性表入账 grantedTier=danger）
@@ -147,7 +167,10 @@ describe('wireSessionApproval 审批对', () => {
     const drafts: unknown[] = [];
     const { session, wiring } = makeWiring({
       askApproval: answer('always'),
-      persistToolPolicy: (draft) => void drafts.push(draft),
+      persistToolPolicy: (draft) => {
+        drafts.push(draft);
+        return 'appended';
+      },
     });
     const key = { target: 'bash git push', tier: 'danger' as const };
     const first = await wiring.approval.ask({
@@ -340,6 +363,50 @@ describe('APPROVAL_SETTLED_EVENT 总线词（挖掘 31 轮 [1]——直播腿数
     expect(notices.every((n) => n.decision === 'reject' && n.source === 'user')).toBe(true);
   });
 
+  it('【修前红】会话级 always 的 notice 携 scope: session（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ②直播路数据源）；落表级 always 不携', async () => {
+    const { session, dispatch, wiring } = makeWiring({
+      askApproval: async () => ({ answer: 'always', decision: { scope: 'session' } }),
+      persistToolPolicy: () => 'appended',
+    });
+    const notices: ApprovalSettledNotice[] = [];
+    dispatch.on(APPROVAL_SETTLED_EVENT, (n) => notices.push(n as ApprovalSettledNotice));
+    await wiring.approval.ask({
+      summary: '执行命令 npm test --silent',
+      exactKey: { target: 'bash-exact npm test --silent', tier: 'workspace-write' },
+    });
+    expect(dataOf(session, 'approval/decided')[0]).toEqual({
+      approvalId: expect.any(String),
+      decision: 'always',
+      source: 'user',
+      scope: 'session',
+    });
+    expect(notices[0]).toMatchObject({ decision: 'always', source: 'user', scope: 'session' });
+  });
+
+  it('落表级 always（无 scope）的 decided 与 settled 通知皆不携 scope（甲路 F1 / 变异 A05·A07——scope 条件放宽到任何在表形即红）；折面同律', async () => {
+    const { session, dispatch, wiring } = makeWiring({
+      askApproval: answer('always'),
+      persistToolPolicy: () => 'appended',
+    });
+    const notices: ApprovalSettledNotice[] = [];
+    dispatch.on(APPROVAL_SETTLED_EVENT, (n) => notices.push(n as ApprovalSettledNotice));
+    await wiring.approval.ask({
+      summary: '执行命令 npm run build',
+      suggestedEntry: { tool: 'bash', pattern: 'npm run' },
+      stickyKey: { target: 'bash npm run', tier: 'workspace-write' },
+      exactKey: { target: 'bash-exact npm run build', tier: 'workspace-write' },
+    });
+    expect(dataOf(session, 'approval/decided')[0]).toEqual({
+      approvalId: expect.any(String),
+      decision: 'always',
+      source: 'user',
+    });
+    expect(notices[0]).toMatchObject({ decision: 'always', source: 'user' });
+    expect(notices[0]).not.toHaveProperty('scope');
+    // 折面同律：落表级记录无 scope（回看路词面「✓ 已总是批准」的判据位）
+    expect(foldApprovalDecisions(session.events())[0]).not.toHaveProperty('scope');
+  });
+
   it('单腿形（policy-never）仍 emit——summary 空串诚实（谓词滤除在消费侧非总线侧）', async () => {
     const { session, dispatch, wiring } = makeWiring({ policy: 'never', askApproval: answer('approve') });
     const notices: ApprovalSettledNotice[] = [];
@@ -353,7 +420,7 @@ describe('APPROVAL_SETTLED_EVENT 总线词（挖掘 31 轮 [1]——直播腿数
 
 describe('foldApprovalDecisions 折面（挖掘 31 轮 [1]——投影/回看路数据源）', () => {
   it('真 wiring 日志折面：asked+decided 配对 → {seq=decided 事件 seq, decision, source, summary}', async () => {
-    const { session, wiring } = makeWiring({ askApproval: answer('always'), persistToolPolicy: () => undefined });
+    const { session, wiring } = makeWiring({ askApproval: answer('always'), persistToolPolicy: () => 'appended' });
     await wiring.approval.ask({
       summary: 'bash git push',
       stickyKey: { target: 'bash git push', tier: 'danger' },
@@ -369,6 +436,32 @@ describe('foldApprovalDecisions 折面（挖掘 31 轮 [1]——投影/回看路
       source: 'user',
       summary: 'bash git push',
     });
+  });
+
+  it('【修前红】fold 携 scope（会话级 always——回看 / 投影重建路同判）；落表级 always 与其余决议不携、坏值收窄', async () => {
+    const { session, wiring } = makeWiring({
+      askApproval: async () => ({ answer: 'always', decision: { scope: 'session' } }),
+      persistToolPolicy: () => 'appended',
+    });
+    await wiring.approval.ask({
+      summary: '执行命令 npm test --silent',
+      exactKey: { target: 'bash-exact npm test --silent', tier: 'workspace-write' },
+    });
+    const folded = foldApprovalDecisions(session.events());
+    expect(folded[0]).toMatchObject({ decision: 'always', source: 'user', scope: 'session' });
+    // 合成事件：落表级 always（无 scope）/ 非 always 决议携 scope 坏形（读侧收窄——只在 always 形随账）
+    const decidedEvent = (seq: number, data: Record<string, unknown>): SessionEvent => ({
+      type: 'approval/decided',
+      seq,
+      time: 1,
+      data,
+    });
+    const synthetic = foldApprovalDecisions([
+      decidedEvent(0, { approvalId: 'a', decision: 'always', source: 'user' }),
+      decidedEvent(1, { approvalId: 'b', decision: 'approve', source: 'user', scope: 'session' }),
+      decidedEvent(2, { approvalId: 'c', decision: 'always', source: 'user', scope: 'table' }),
+    ]);
+    expect(synthetic.map((f) => f.scope)).toEqual([undefined, undefined, undefined]);
   });
 
   it('遮蔽腿：asked 或 decided 落 surfaceOp 区间 → 记录缺席（压缩遮蔽随消息遮蔽同语义）', () => {

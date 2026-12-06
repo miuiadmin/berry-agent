@@ -30,11 +30,12 @@ import {
   seatbeltProfile,
   seatbeltReadOnlyProfile,
   validateEscalationArgs,
+  checkEscalationArgs,
   requestEscalation,
 } from './index.js';
 import { createBwrapBackend } from './bwrap.js';
 import { canonicalPath } from './roots.js';
-import { sensitiveReadFiles, type SandboxPolicy } from './index.js';
+import { sensitiveReadFiles, type SandboxPolicy, type EscalationArgs } from './index.js';
 import { FS_WRITE_TOOLS } from './tool-policy.js';
 
 /** bwrap 基座参数字面量（测试侧期望形——ro-bind / / 恒前、tmpfs /tmp 紧随：tmpfs 后位真身〔B4 勘正〕） */
@@ -245,6 +246,58 @@ describe('validateEscalationArgs / WIDER_MODES', () => {
     ).toThrow(BaseError); // 已是最高档
   });
 
+  it('【修前红】无沙箱档报文无残句（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 主控补充注末）：「（当前模式已是最高模式）」不再拼「只可升至 （已是最高模式）」双括号', () => {
+    const check = checkEscalationArgs({ current: 'danger', sandboxPermissions: 'danger', justification: 'x' });
+    expect(check).toEqual({
+      ok: false,
+      message: '升权请求非严格变宽：danger → danger（当前模式已是最高模式）',
+    });
+    expect(check.ok ? '' : check.message).not.toContain('只可升至 （');
+    // 有更宽档的报文形零变
+    expect(
+      checkEscalationArgs({ current: 'workspace-write', sandboxPermissions: 'workspace-write', justification: 'x' }),
+    ).toEqual({
+      ok: false,
+      message: '升权请求非严格变宽：workspace-write → workspace-write（当前模式只可升至 danger）',
+    });
+    // read-only 不是合法升权目标——走「目标模式非法」分支（既有律，不属本条）
+    expect(checkEscalationArgs({ current: 'read-only', sandboxPermissions: 'read-only', justification: 'x' })).toEqual({
+      ok: false,
+      message: '升权目标模式非法：read-only（合法目标：workspace-write / danger）',
+    });
+  });
+
+  it('checkEscalationArgs（非抛出形——守门升权单问律 (a) 位与工具腿同源）：结论与 validateEscalationArgs 抛出形逐例同判同文', () => {
+    const cases: EscalationArgs[] = [
+      { current: 'read-only', sandboxPermissions: undefined, justification: undefined },
+      { current: 'read-only', sandboxPermissions: 'danger', justification: undefined },
+      { current: 'read-only', sandboxPermissions: '  ', justification: 'x' },
+      { current: 'read-only', sandboxPermissions: 'ultra', justification: 'x' },
+      { current: 'workspace-write', sandboxPermissions: 'workspace-write', justification: 'x' },
+      { current: 'danger', sandboxPermissions: 'danger', justification: 'x' },
+      { current: 'read-only', sandboxPermissions: ' danger ', justification: ' 需要写 ' },
+      { current: 'workspace-write', sandboxPermissions: 'danger', justification: '装依赖' },
+    ];
+    for (const args of cases) {
+      const check = checkEscalationArgs(args);
+      let thrown: BaseError | undefined;
+      let value;
+      try {
+        value = validateEscalationArgs(args);
+      } catch (error) {
+        thrown = error as BaseError;
+      }
+      if (check.ok) {
+        expect(thrown, JSON.stringify(args)).toBeUndefined();
+        expect(value, JSON.stringify(args)).toEqual(check.value);
+      } else {
+        expect(thrown, JSON.stringify(args)).toBeInstanceOf(BaseError);
+        expect(thrown!.code, JSON.stringify(args)).toBe('SANDBOX_ESCALATION_INVALID');
+        expect(thrown!.message, JSON.stringify(args)).toBe(check.message); // 同文——守门 block reason 与工具腿抛错同源
+      }
+    }
+  });
+
   it('合法升权通过并回执目标与理由（trim 后）', () => {
     expect(
       validateEscalationArgs({ current: 'read-only', sandboxPermissions: ' danger ', justification: ' 需要写 ' }),
@@ -290,6 +343,38 @@ describe('validateEscalationArgs / WIDER_MODES', () => {
     expect(req['toolName']).toBe('bash');
     expect(req['signal']).toBe(signal);
     expect(req['suggestedEntry']).toEqual({ tool: 'bash', pattern: 'npm install' });
+  });
+
+  it('【修前红】requestEscalation 携 toolCall（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权 ask 载荷携工具级明细）；缺席不携带', async () => {
+    const seen: unknown[] = [];
+    const approval = {
+      ask: async (r: unknown) => {
+        seen.push(r);
+        return { outcome: 'unavailable' as const };
+      },
+    };
+    const toolCall = {
+      callId: 'c-esc',
+      toolName: 'bash',
+      arguments: { command: 'npm install', justification: '装依赖' },
+    };
+    await requestEscalation(approval, {
+      target: 'danger',
+      justification: '装依赖',
+      current: 'workspace-write',
+      toolName: 'bash',
+      toolCallId: 'c-esc',
+      toolCall,
+    });
+    expect((seen[0] as Record<string, unknown>)['toolCall']).toEqual(toolCall); // 修前：undefined
+    await requestEscalation(approval, {
+      target: 'danger',
+      justification: '装依赖',
+      current: 'workspace-write',
+      toolName: 'bash',
+      toolCallId: 'c-esc',
+    });
+    expect((seen[1] as Record<string, unknown>)['toolCall']).toBeUndefined();
   });
 });
 

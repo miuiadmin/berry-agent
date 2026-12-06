@@ -93,7 +93,7 @@ import {
   setSessionThinkingLevel,
   THINKING_LEVELS,
 } from '../conversation/index.js';
-import type { ApprovalSettledNotice, ForkLineageMark } from '../conversation/index.js';
+import type { ApprovalSettledNotice, FoldedApprovalDecision, ForkLineageMark } from '../conversation/index.js';
 import type { ThinkingLevel } from '../contracts/index.js';
 import type { SessionLog } from '../session/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
@@ -364,6 +364,32 @@ export interface FooterTiersValue {
   readonly thinking: string | null;
   readonly sandbox: string | null;
   readonly sandboxDanger: boolean;
+}
+
+/** 审批决策折面 → 呈现窄形（backend `ApprovalDecisionLineInput` 的结构同形——本层零深面 import） */
+export interface ApprovalDecisionLinesValue {
+  readonly seq: number;
+  readonly decision: 'approve' | 'always' | 'reject';
+  readonly summary: string;
+  /** 会话级范围（`always` 的会话级形——落史行词面「✓ 本会话不再询问此命令」） */
+  readonly scope?: 'session';
+}
+
+/**
+ * 审批决策折面窄形映射（纯函数——挖掘 31 轮 [1] 两路共用）：呈现谓词滤除（人批三决议档
+ * × source=user——isUserApprovalDecision 单源）后剥 fold 专属位（approvalId/source——
+ * 呈现载荷零携带）。2026-12-05 YOLO 线 Stage 2b-①：`scope` 位随账（07 §4.1 L417 主控补充注
+ * ②——回看 / 投影重建路同判：会话级 always 的决策行呈「✓ 本会话不再询问此命令」）。
+ */
+export function approvalDecisionLinesOf(
+  decisions: readonly FoldedApprovalDecision[],
+): readonly ApprovalDecisionLinesValue[] {
+  return decisions.filter(isUserApprovalDecision).map(({ seq, decision, summary, scope }) => ({
+    seq,
+    decision,
+    summary,
+    ...(scope !== undefined ? { scope } : {}),
+  }));
 }
 
 /**
@@ -2951,11 +2977,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 谓词单源两路共用（直播腿订阅位同一 isUserApprovalDecision——过滤只此
       // 一处下筛，backend 收到的已是呈现子集）；窄形映射剥 fold 专属位
       //（approvalId/source——呈现载荷零携带）。
-      approvalDecisionsOf: (sessionId) =>
-        stack
-          .approvalDecisionsOf(sessionId)
-          .filter(isUserApprovalDecision)
-          .map(({ seq, decision, summary }) => ({ seq, decision, summary })),
+      approvalDecisionsOf: (sessionId) => approvalDecisionLinesOf(stack.approvalDecisionsOf(sessionId)),
       // todo 快照全序列数据源（挖掘 35 轮 B8——直播/投影/回看三路）：条目窄
       // 形映射（TodoItemData→TodoItem 同形直展——非消息源块零载荷过滤，签名
       // 闸在 transcript 消费位单源，本层零闸知识）。

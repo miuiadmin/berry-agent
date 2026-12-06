@@ -3140,6 +3140,44 @@ describe('LiveTranscript 审批决策块（挖掘 31 轮 [1]——approval-decis
     expect(wide[0]!.plain.startsWith('✓ 已批准 · bash x')).toBe(true);
   });
 
+  it('【修前红】会话级 always 词面（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ②）：decision always + scope session →「✓ 本会话不再询问此命令」（不称「已总是批准」——未落表）；直播 / 重建 / 尾 flush 三路同判', () => {
+    const sessionBlock = { ...decisionBlock('always', 'npm test'), scope: 'session' as const };
+    const rendered = renderBlockStyledLines(sessionBlock, 100, false);
+    expect(rendered[0]!.plain).toBe('✓ 本会话不再询问此命令 · npm test'); // 修前：'✓ 已总是批准 · npm test'
+    expect(rendered[0]!.runs[0]!.style.fg).toEqual(DEFAULT_THEME.success); // 首游程 success（批准语义同档）
+    expect(rendered[0]!.runs[0]!.style.bold).toBe(true);
+    // 落表级 always 词面零变
+    expect(renderBlockStyledLines(decisionBlock('always', 'npm test'), 100, false)[0]!.plain).toBe(
+      '✓ 已总是批准 · npm test',
+    );
+    // 直播腿：scope 随块入账
+    const live = new LiveTranscript();
+    live.appendApprovalDecision({ decision: 'always', summary: 'npm test', theme: DEFAULT_THEME, scope: 'session' });
+    expect(live.snapshot[0]).toMatchObject({ kind: 'approval-decision', decision: 'always', scope: 'session' });
+    // 重建腿：seq 归位块（决策 seq 晚于首条消息、早于次条消息——按 seq 锚归位）与尾 flush 块
+    // （决策 seq 晚于全部消息）两路同携 scope
+    const rebuilt = new LiveTranscript();
+    rebuilt.loadProjection(
+      [
+        { ...userMsg('问'), seq: 0 },
+        { ...assistantMsg('答'), seq: 3 },
+      ] as never,
+      [
+        { seq: 1, decision: 'always', summary: 'npm test', scope: 'session' },
+        { seq: 5, decision: 'always', summary: 'npm run', scope: 'session' },
+      ],
+    );
+    expect(rebuilt.snapshot.map((b) => b.kind)).toEqual(['user', 'approval-decision', 'markdown', 'approval-decision']);
+    expect(rebuilt.snapshot.filter((b) => b.kind === 'approval-decision')).toEqual([
+      expect.objectContaining({ decision: 'always', scope: 'session', summary: 'npm test' }), // seq 锚归位块
+      expect.objectContaining({ decision: 'always', scope: 'session', summary: 'npm run' }), // 尾 flush 块
+    ]);
+    // 无 scope 的既有形：块不携键（零变）
+    const plain = new LiveTranscript();
+    plain.appendApprovalDecision({ decision: 'always', summary: 'npm test', theme: DEFAULT_THEME });
+    expect('scope' in plain.snapshot[0]!).toBe(false);
+  });
+
   it('loadProjection 行位 seq 锚：决策按 seq 归位到其后首条消息之前（词法序不丢位）', () => {
     const t = new LiveTranscript();
     t.loadProjection(

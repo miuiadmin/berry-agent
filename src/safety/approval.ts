@@ -22,7 +22,16 @@
  *   档位值集条：沙箱内 write／exec 免问）：免问**不在本服务执法**——守门行
  *   评估序 (5)(6) 之间增「沙箱内免问」位（gate.ts）直接放行不调 ask；经本
  *   服务的 ask（04 §8 严格变宽升权请求等）在该档下与 ask 档同路照问，升权
- *   请求恒触发审批。
+ *   请求恒触发审批；
+ * - 会话级精确命令粘性（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日批注 ② +
+ *   主控补充注 ③）：ask 增第二键 `exactKey`（`bash-exact <命令原文>`，守门以未消毒的
+ *   command 组装），粘性查表两键并查；答案 `always + scope: 'session'`（用户选「本会话
+ *   不再询问此命令」）只入精确键、不动前缀键、不调写入回调、不落表，decided 落
+ *   `always` + `scope: 'session'`（05 §1.1 L68）；危险命令识别命中的 ask 不携两键
+ *   ——键缺席即不命中，结构上无从短路（机制层同抑）；
+ * - 落表结果位（04 §9 L354 行尾主控裁定注）：写入回调 `persistToolPolicy` 返回
+ *   `appended` / `duplicate` / `rejected`——`rejected`（文件坏形期写盘被拒）时 decided
+ *   不虚落 `always`、回落 `approve` 且不记粘性。
  *
  * 审批对 durable 落账（05 篇词汇 approval/asked + approval/decided）：经注入
  * sink 接 session.append（装配层接线）——回放时决策已是既成事实，不重问。
@@ -35,12 +44,14 @@ import type { EventDispatch } from '../context/events.js';
 import type { ApprovalDecisionPayload } from '../contracts/index.js';
 import type {
   ToolPolicyDraft,
+  ToolPolicyPersistResult,
   ApprovalAnswer,
   ApprovalOutcome,
   ApprovalPolicyMode,
   ApprovalRequest,
   DecisionSource,
   SandboxMode,
+  StickyKey,
 } from './types.js';
 
 /** answerer 监听的活体事件名（waterfall 语义：能答者置 envelope.answer 且不调 next 短路；调 next() = 本行不接） */
@@ -140,13 +151,23 @@ export interface ApprovalDecisionSink {
     readonly source: DecisionSource;
     readonly updatedInput?: Record<string, unknown>;
     readonly suggestionIndex?: number;
+    /**
+     * 会话级范围（2026-12-05 YOLO 线 Stage 2b-①——05 §1.1 `approval/decided` 行本日批注）：
+     * decision = `always` 且本位 = `session` = 用户选「本会话不再询问此命令」（只入会话
+     * 粘性表精确键、未落表）——答案如实、范围随账，审计可分辨会话级与落表级；落表级
+     * `always` 维持无本位。非 always 决议不携。
+     */
+    readonly scope?: 'session';
   }): void;
 }
 
 /**
  * durable 决议五值：approve = 批一次、always = 批本次且常驻条目真实写入
  * （审计语义不同不合并）；无草案 always 视同 approve 落账——decision 记
- * 有效行为，'always' 值仅当条目真实写入时使用。
+ * 有效行为，'always' 值仅当条目真实写入时使用（2026-12-05 YOLO 线 Stage 2b-①：
+ * 写入回调返回 `duplicate` = 条目已在表、同属真实在表；`rejected` = 未落表 →
+ * 回落 `approve`）。会话级 always（decision 袋 `scope: 'session'`）落 `always` +
+ * `scope: 'session'`——「批本次且本会话粘性真实入账」，未落表由 scope 位分辨。
  */
 export type ApprovalDecisionValue = 'approve' | 'reject' | 'cancel' | 'unavailable' | 'always';
 
@@ -206,8 +227,11 @@ export interface ApprovalServiceOptions {
    * 「始终允许」条目写入回调（04 §9 粘性段定形③织入位）：answerer 返回
    * 'always' 且载荷带草案时调用——装配层接用户配置层策略表写入（幂等——tool-policy.json）。
    * 缺省不传 = always 面关闭（视同 approve，零副作用）。
+   * 返回落表结果（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注）：`appended` /
+   * `duplicate` = 条目在表（decided 落 `always` + 会话粘性入账）；`rejected` = 未落表
+   * （decided 回落 `approve`、不记粘性——文件坏形期不得虚落 `always`）。
    */
-  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
+  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => ToolPolicyPersistResult;
 }
 
 /** 沙箱档宽度偏序秩（read-only ⊂ workspace-write ⊂ danger）——子集预批判定用 */
@@ -284,15 +308,21 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
       // 粘性短路（04 §9 粘性段定形①——ask 之前）：同目标命中且请求档宽
       // ≤ 已授档宽（第 1 款同指纹 = 恰等；第 2 款子集预批 = 请求更严被
       // 宽批包含）→ 免问放行。不产生审批对（没有问就没有 asked/decided）。
+      // 两键并查（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③）：
+      // 前缀键 stickyKey（词干形 / fs 路径 / 整名）先查，未中再查会话精确键
+      // exactKey（`bash-exact <命令原文>`——会话级「本会话不再询问此命令」的入账位）；
+      // 粘性表不改动——键缺席即不命中（危险命令命中 ask 不携两键，结构上无从短路）。
       const key = req.stickyKey;
-      if (key !== undefined) {
-        const grant = stickyGrants.get(key.target);
-        if (grant !== undefined && TIER_RANK[key.tier] <= TIER_RANK[grant.grantedTier]) {
-          return {
-            outcome: 'allowed-once',
-            source: key.tier === grant.grantedTier ? 'sticky' : 'subset',
-          };
-        }
+      const exactKey = req.exactKey;
+      const stickyHit = (k: StickyKey | undefined): DecisionSource | undefined => {
+        if (k === undefined) return undefined;
+        const grant = stickyGrants.get(k.target);
+        if (grant === undefined || TIER_RANK[k.tier] > TIER_RANK[grant.grantedTier]) return undefined;
+        return k.tier === grant.grantedTier ? 'sticky' : 'subset';
+      };
+      const stickySource = stickyHit(key) ?? stickyHit(exactKey);
+      if (stickySource !== undefined) {
+        return { outcome: 'allowed-once', source: stickySource };
       }
 
       const approvalId = randomUUID();
@@ -329,8 +359,12 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
       // B1 decision 袋（answerer 伴行载荷——approve 伴 updatedInput / always
       // 伴 suggestionIndex；声明位在 try 外供返回段消费）
       let decision: ApprovalDecisionPayload | undefined;
-      // always 是否真实写入条目（决议落账值分流：真写入才落 'always'）
-      let alwaysWritten = false;
+      // always 的在表形态（决议落账值分流——三值互斥）：
+      // 'table' = 落表级 always 且条目在表（appended / duplicate）→ decided 落 'always'；
+      // 'session' = 会话级 always（decision 袋 scope: 'session'）且精确键入账 → decided 落
+      // 'always' + scope: 'session'；undefined = 无在表事实（无草案 / 键缺席 / 写盘被拒）→
+      // decided 落 'approve'
+      let alwaysForm: 'table' | 'session' | undefined;
       if (policy === 'never') {
         // never：确定性拒绝，不派发 answerer（无人值守姿态没有「问谁」）；
         // decided 单腿落账（source=policy-never——审计可分辨策略拒与人拒）
@@ -345,8 +379,24 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
           // B1 decision 袋消费：updatedInput 透传返回值（守门改写实参）；
           // suggestionIndex 在 always 分支查快照回写选定条目
           decision = envelope.decision;
-          if (answer === 'always') {
-            // 「始终允许」：批准本次 + 授权写跨会话条目 + 会话粘性表入账。
+          if (answer === 'always' && decision?.scope === 'session') {
+            // 会话级 always（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③ /
+            // 05 §1.1 L68）：用户选「本会话不再询问此命令」——只入会话粘性表的**精确键**
+            //（两形同律：有草案形亦然）、不动前缀键、不落表（不调 persistToolPolicy）。
+            // 两支分明：
+            // - 精确键在场 → 入账、alwaysForm = 'session' → decided 落 'always' +
+            //   scope: 'session'（答案如实、范围随账）；
+            // - 精确键缺席（非 bash 调用 / 危险命令命中 ask 不携键）= answerer 面本不该
+            //   呈现该选项——防御收口：不入账、alwaysForm 不置位 → decided 落 'approve'
+            //   （与「无草案 always 视同 approve」同口径，零副作用；不落 scope）。
+            if (exactKey !== undefined) {
+              stickyGrants.set(exactKey.target, { target: exactKey.target, grantedTier: exactKey.tier });
+              alwaysForm = 'session';
+            }
+            outcome = 'allowed-once';
+            source = 'user';
+          } else if (answer === 'always') {
+            // 落表级「始终允许」：批准本次 + 授权写跨会话条目 + 会话粘性表入账。
             // 载荷无草案或写入回调未装配 = answerer 面本不该呈现该选项，防御
             // 收口视同 approve（零草案零副作用——含粘性表：一次性批准不产生
             // 会话免问面，与「decided 落 approve 而非 always」同口径）。
@@ -363,13 +413,19 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
                 selectedIndex < snapshot.length
                   ? (snapshot[selectedIndex] as ToolPolicyDraft)
                   : enriched.suggestedEntry;
-              opts.persistToolPolicy(selected);
-              alwaysWritten = true;
-              // 粘性表入账（stickyKey 在场时）——会话内同指纹/子集后续免问
-              //（粒度差注记 N-5：选定宽档时粘性仍按本次 stickyKey 窄粒度入账
-              //——粘性面窄于策略面系保守方向合法）
-              if (key !== undefined) {
-                stickyGrants.set(key.target, { target: key.target, grantedTier: key.tier });
+              // 落表结果分流（04 §9 L354 行尾主控裁定注）：appended / duplicate = 条目在
+              // 表（decided 落 'always' + 粘性入账）；rejected = 写盘被拒、条目未落表
+              // ——decided 回落 'approve' 且不记粘性（文件坏形期不得虚落 'always'；
+              // 修前回调回 void、服务恒记在表）
+              const persisted = opts.persistToolPolicy(selected);
+              if (persisted !== 'rejected') {
+                alwaysForm = 'table';
+                // 粘性表入账（stickyKey 在场时）——会话内同指纹/子集后续免问
+                //（粒度差注记 N-5：选定宽档时粘性仍按本次 stickyKey 窄粒度入账
+                //——粘性面窄于策略面系保守方向合法）
+                if (key !== undefined) {
+                  stickyGrants.set(key.target, { target: key.target, grantedTier: key.tier });
+                }
               }
             }
             outcome = 'allowed-once';
@@ -402,8 +458,10 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
       // 审计面据 source=policy-never 分辨「问都没问」）
       sink.decided({
         approvalId,
-        decision: outcomeToDecision(outcome, alwaysWritten),
+        decision: outcomeToDecision(outcome, alwaysForm !== undefined),
         source,
+        // 会话级 always 范围位（05 §1.1 L68——落表级 always 与非 always 决议不携）
+        ...(alwaysForm === 'session' ? { scope: 'session' as const } : {}),
         // B1 伴行透传（A-2 收口）：approve 改写值（执行面同值——改写事实
         // durable 可查，回放/转录对账腿闭合）；always 选定索引（结构快照
         // 查回真源在 service 内存——离线回放凭呈现串+生成器推回〔05 §1.1〕）；
@@ -412,7 +470,7 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
         ...(outcome === 'allowed-once' && decision?.updatedInput !== undefined
           ? { updatedInput: decision.updatedInput }
           : {}),
-        ...(decision?.suggestionIndex !== undefined && alwaysWritten
+        ...(decision?.suggestionIndex !== undefined && alwaysForm === 'table'
           ? { suggestionIndex: decision.suggestionIndex }
           : {}),
       });
