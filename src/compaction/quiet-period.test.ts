@@ -189,11 +189,14 @@ describe('落账静默期律：阈值路（05 §2.1 触发两段式段 2026-12-0
     rig.setBusy(false);
     expect(await settle(rig, log)).toEqual([]);
     expect(rig.warns).toHaveLength(1);
+    // 区间文本逐区间（压缩批 E——05 §2.1 区间规划防嵌套段行尾 2026-12-06 批注线面句「区间 #k [a, b]
+    // （共 N 段）」；单区间案读作 #1 / 共 1 段）：拒绝形定位到具体区间
     expect(
       rig.warns[0]!.startsWith(
-        `[COMPACTION_DEFERRED_DROPPED] s-qp-stale: 暂存压缩区间 [${parkedPlan.start}, ${parkedPlan.end}]`,
+        `[COMPACTION_DEFERRED_DROPPED] s-qp-stale: 暂存压缩区间 #1 [${parkedPlan.start}, ${parkedPlan.end}]（共 1 段）未过会话正门干跑：`,
       ),
     ).toBe(true);
+    expect(rig.warns[0]).toContain('兑现前已不合法');
     // 日志里只有他路那一块（本夹具的他路形不落 start）——暂存件零 durable 痕迹
     expect(log.events().filter((event) => event.type === 'compaction/start')).toHaveLength(0);
   });

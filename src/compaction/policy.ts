@@ -2,8 +2,10 @@
  * compaction 策略面（05 §2.1——纯函数，无副作用无 I/O）。
  *
  * 持五件策略：阈值判定（真 token 主判、投影字符兜底）、区间规划（head 保首个
- * 完整 turn / tail 保末 tailKeep 条 / 最小条数保护）、摘要预算（产物字符制；
- * 素材预算 token 估算制——批 D·④）、迭代链前次摘要提取、摘要提示词组装（五段结构）。
+ * 完整 turn / tail 保末 tailKeep 条 / 最小条数保护；续接完整性律——多区间单块压缩：
+ * 一次压缩覆盖上次遮蔽终点之后至触发时刻 tail 界的全部可压消息、外缘之内既有遮蔽与
+ * 压缩块结构尾成孔、并集预算为入案量界）、摘要预算（产物字符制；素材预算 token
+ * 估算制——批 D·④）、迭代链前次摘要提取、摘要提示词组装（五段结构）。
  */
 import type { SessionEvent } from '../contracts/index.js';
 import {
@@ -159,22 +161,446 @@ export function normalizeSegmentEnd(
   return null;
 }
 
-/* ---------------- 区间规划（05 §2.1「区间规划三则」+ 边缘纪律） ---------------- */
+/* ---------------- 区间规划（05 §2.1「区间规划三则」+ 边缘纪律；续接完整性律——多区间单块压缩） ---------------- */
+
+/** 摘要载体判定（投影消息形——`source:'compaction'` 的 user 消息） */
+function isSummaryCarrier(message: ProjectedMessage): boolean {
+  return message.type === 'user' && message.source === 'compaction';
+}
+
+/** 摘要载体判定（事件形） */
+function isSummaryCarrierEvent(event: Pick<SessionEvent, 'type' | 'data'>): boolean {
+  if (event.type !== 'user/message') return false;
+  const data = event.data as { source?: unknown } | null;
+  return typeof data === 'object' && data !== null && data.source === 'compaction';
+}
 
 /**
- * 区间规划：在合法跨度（终点 ≤ 最近完整 turn 边界；起点对齐 turn 边界）内按
- * 三则细化——head 保首个完整 turn（任务锚；切点须 turn/start 对齐——正门对齐
- * 律的结构推论）、tail 保末 tailKeep 条、最小条数保护（head+tail 之外中段
- * ≥ 1 条放不下即不压）。
+ * 事件位是否压缩块首（compaction/start，紧随其后是该块摘要载体——写入序恒两事件）。
+ * 「下一个块首」只认紧随载体的 start：块无载体的闭段对（vetoed / failed）不是块首——
+ * 其事件可作区间内零投影事件被覆盖（恢复协议的压缩对计数遍历全部事件、不预滤遮蔽，
+ * 无害）。
+ */
+export function isBlockHeadEvent(events: readonly SessionEvent[], seq: number): boolean {
+  const head = events[seq];
+  const next = events[seq + 1];
+  return head !== undefined && head.type === 'compaction/start' && next !== undefined && isSummaryCarrierEvent(next);
+}
+
+/**
+ * 自 end + 1 起零投影尾直通的下一个块首（compaction/start 位）：途中只有**不携 surfaceOp 的**
+ * 非 turn 体事件才前进；先遇 turn 体事件 / 携 surfaceOp 的事件（上一块的 surface、retry 载体
+ * ——区间不得跨过遮蔽者）= 不设（返回 −1）。块首之前只夹非 turn 体事件 = 不存在进行中的
+ * turn——终点可以越过规划面 `boundary`（最近 turn/end）进到块首之前（终点侧块首守卫
+ * 分支 (b) 的前提）。终点侧块首守卫与并集预算两条照入路共用本判据面。
+ */
+export function nextBlockHeadThroughNonTurnTail(events: readonly SessionEvent[], end: number): number {
+  for (let seq = end + 1; seq < events.length; seq++) {
+    const event = events[seq]!;
+    if (!isInterTurnEvent(event) || event.surfaceOp !== undefined) return -1;
+    if (isBlockHeadEvent(events, seq)) return seq;
+  }
+  return -1;
+}
+
+/**
+ * 终点侧块首守卫（05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范先行批注「终点侧块首守卫」
+ * ——规划面〔tail 界 T 与每个区间终点〕与调整途同施的统一规则，单源）。
  *
- * 返回 null = 诚实无操作（区间不足/日志无闭合 turn/骨架不规则）；规划输入
- * 须为互斥锁内新投影（service 全局串行队列保证——排队等待期间他路压缩可能
- * 已改写投影，规划与落账同账零迟滞窗）。
+ * 缘由：载体永久搁浅的两形——区间终点落在块首上（撕裂块首：start 被遮、载体留孔），或
+ * 终点落在块首之前的零投影尾上〔计量笔…、块首、载体〕而不后移形下 tail 界恰被最近 turn
+ * 边界压到这里——下一块续接起点推进越过计量笔落到块首，块首无前件不可落位、连同载体
+ * 一并被越过。两分支（bound = 允许的终点上界：规划面 tail 界 / 调整途宿主原案终点）：
+ *  - (a) 终点落 compaction/start 上：载体在界内 → 终点收到载体（块首并入本段末元）；
+ *    否则退到块首前一位；
+ *  - (b) 终点之后直至下一个块首只有不携 surfaceOp 的非 turn 体事件、且终点在块首前一位
+ *    之前：载体在界内 → 终点收到载体（零投影尾与块首并进本段）；否则终点进到块首前一位
+ *    （可越过最近 turn 边界——块首之前只有非 turn 体事件时无进行中的 turn；下一块经
+ *    第三形成块首段：前一块已落账的遮蔽终点恰在块首前一位）。
+ * 「下一个块首」不问其载体是否已并入——全载体窗形顺扫所遇第一个块首是已并入的链首、
+ * T = 其载体位 < 外缘起点即 nothing，与「tail 窗全载体即 nothing」同果。
+ * 纯函数：返回守卫后的终点（调用方再判 ≥ 起点、并钳在界内）。
+ */
+export function guardEndAgainstBlockHead(events: readonly SessionEvent[], end: number, bound: number): number {
+  if (isBlockHeadEvent(events, end)) return end + 1 <= bound ? end + 1 : end - 1; // (a)
+  const head = nextBlockHeadThroughNonTurnTail(events, end);
+  if (head < 0 || end >= head - 1) return end; // 不设 / 终点已在块首前一位
+  return head + 1 <= bound ? head + 1 : head - 1; // (b)
+}
+
+/**
+ * 规划上下文（一次 planSegment 调用内复用的只读索引——纯函数面：索引自入参派生、入参
+ * 不被改写）。遮蔽位图与区间终点集把逐位判据 / 起点对齐第三形做成 O(1) 查表。
+ */
+interface PlanContext {
+  readonly events: readonly SessionEvent[];
+  readonly messages: readonly ProjectedMessage[];
+  /** 既有遮蔽位图（任一携 surfaceOp 事件的区间并集——压缩块与 retry 蒙布同视） */
+  readonly occluded: Uint8Array;
+  /** 既有遮蔽区间终点集（起点对齐律第三形判据的查表） */
+  readonly occlusionEnds: Set<number>;
+  /** 携 surfaceOp 的事件（seq 升序——禁界扫描面） */
+  readonly occluders: readonly SessionEvent[];
+}
+
+/** 规划上下文构造 */
+function planContextOf(events: readonly SessionEvent[], messages: readonly ProjectedMessage[]): PlanContext {
+  const occluded = new Uint8Array(events.length);
+  const occlusionEnds = new Set<number>();
+  const occluders: SessionEvent[] = [];
+  for (const event of events) {
+    const op = event.surfaceOp;
+    if (op === undefined) continue;
+    occluders.push(event);
+    occlusionEnds.add(op.end);
+    const to = Math.min(op.end, events.length - 1);
+    for (let seq = Math.max(0, op.start); seq <= to; seq++) occluded[seq] = 1;
+  }
+  return { events, messages, occluded, occlusionEnds, occluders };
+}
+
+/** 区间内投影消息条数（messages 按 seq 升序——线性过滤，越过终点即止） */
+function countMessagesInRange(messages: readonly ProjectedMessage[], start: number, end: number): number {
+  let count = 0;
+  for (const message of messages) {
+    if (message.seq > end) break;
+    if (message.seq >= start) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 「压缩块首」经起点对齐律第六形落位（规划面单源——与正门 session.ts
+ * `landsOnCompactionBlockHead` 同判据）：cursor 位事件 = `compaction/start`、紧随其后是
+ * `source:'compaction'` 摘要载体（写入序恒两事件），且自前最近 turn/end 到 cursor − 1
+ * 只有非 turn 体事件、**其中含携 surfaceOp 的事件**（携信封的 `llm/retry`——溢出自救块
+ * 恒是；或上一压缩块的 `compaction/surface`——背靠背块；或插件经通用形写的遮蔽）。
+ * 成立返回载体 seq（块首区间 = [cursor, 载体]——前次载体并入、迭代链承接），否则 undefined。
+ * 前件标记取「事件自身携 surfaceOp」而非 compaction/end：后者会把无 surface 的孤儿闭段对
+ * （vetoed / failed）的 end 也算前件。
+ */
+function compactionBlockHeadAt(ctx: PlanContext, cursor: number): number | undefined {
+  const { events } = ctx;
+  const head = events[cursor];
+  if (head === undefined || head.type !== 'compaction/start') return undefined;
+  const carrier = events[cursor + 1];
+  if (carrier === undefined || !isSummaryCarrierEvent(carrier)) return undefined;
+  let sawOccluder = false;
+  for (let i = cursor - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === 'turn/end') return sawOccluder ? carrier.seq : undefined;
+    if (!isInterTurnEvent(event)) return undefined;
+    if (event.surfaceOp !== undefined) sawOccluder = true;
+  }
+  return undefined; // 其前无 turn/end = 不设本形
+}
+
+/**
+ * 「压缩块首」经起点对齐律第一 / 二 / 三 / 四形落位时的载体 seq：start = 0 / 紧随 turn/end /
+ * 紧接既有遮蔽终点（所接为**已落账**的上一块——同块前序区间在干跑时未施加、不设第三形）/
+ * 紧随上一压缩块闭段事件。第五形以 turn 单元首位为位、第六形见上——块首位不取这两形。
+ * 块首成段条件 = 该块首起点在真实日志上可过起点对齐律**任一形**（不只第六形前件）：
+ * 不后移形下 tail 界被最近 turn 边界压到块首之前，下一块续接起点可恰落在无前件的块首上
+ * ——起点推进若照常把它当非 turn 体尾越过，载体落在孔内永久搁浅。
+ */
+function looseBlockHeadCarrierAt(ctx: PlanContext, cursor: number): number | undefined {
+  const { events, occlusionEnds } = ctx;
+  const head = events[cursor];
+  const carrier = events[cursor + 1];
+  if (head === undefined || head.type !== 'compaction/start' || carrier === undefined) return undefined;
+  if (!isSummaryCarrierEvent(carrier)) return undefined;
+  if (cursor === 0) return carrier.seq; // 第一形（start = 0）
+  const prev = events[cursor - 1]!;
+  if (prev.type === 'turn/end') return carrier.seq; // 第二形
+  if (
+    prev.type === 'compaction/end' && // 第四形
+    events[cursor - 2]?.type === 'compaction/surface' &&
+    events[cursor - 2]?.surfaceOp !== undefined
+  ) {
+    return carrier.seq;
+  }
+  if (occlusionEnds.has(cursor - 1)) return carrier.seq; // 第三形
+  return undefined;
+}
+
+/** 块首落位（任一形）：返回该块载体 seq；不属块首形 / 不可落位 = undefined */
+function blockHeadLandableAt(ctx: PlanContext, cursor: number): number | undefined {
+  const sixth = compactionBlockHeadAt(ctx, cursor);
+  if (sixth !== undefined) return sixth;
+  return looseBlockHeadCarrierAt(ctx, cursor);
+}
+
+/**
+ * 起点原位的对齐判据（正门起点对齐律前四形的规划面镜像——三处停驻律「停驻原位」的前提）：
+ * start = 0 / 紧随 turn/end / 紧接既有遮蔽终点（任一 surfaceOp 的区间终点 + 1）/ 紧随
+ * 上一压缩块闭段事件。第五 / 六形以 turn 单元首位 / 块首为位——推进前的原位不取这两形
+ * （原位若可落位为块首，推进循环恒在其上停步、不走停驻分支）。
+ */
+function startAlignedAt(ctx: PlanContext, start: number): boolean {
+  if (start === 0) return true; // 第一形
+  const prev = ctx.events[start - 1];
+  if (prev === undefined) return false;
+  if (prev.type === 'turn/end') return true; // 第二形
+  if (ctx.occlusionEnds.has(start - 1)) return true; // 第三形
+  return (
+    prev.type === 'compaction/end' && // 第四形
+    ctx.events[start - 2]?.type === 'compaction/surface' &&
+    ctx.events[start - 2]?.surfaceOp !== undefined
+  );
+}
+
+/**
+ * 停驻律逐位判据（三处停驻共用的**同一助手**——单点段 / 载体停驻 / 块首停驻不得各写一套）：
+ *  - 原位自身不携 surfaceOp、不在既有遮蔽区间内；
+ *  - 原位到目标载体前一位只有不携 surfaceOp、不在既有遮蔽区间内的非 turn 体事件；
+ *  - 目标载体自身在投影（可见——未被任何既有遮蔽区间覆盖）且不携 surfaceOp。
+ * 缘由：原位自身是遮蔽者（retry 载体 / 前块 `compaction/surface` 位 / 携信封的载体事件）
+ * 或落在既有遮蔽区间内时，停驻段含被遮位或遮蔽者——干跑恒拒「seq N 已被遮蔽 / 自身携带
+ * surfaceOp」、三路每触 failed；拒绝停驻是唯一合法结局（可见载体自身不可能被遮）。
+ */
+function parkingLaneClean(ctx: PlanContext, from: number, carrierSeq: number): boolean {
+  const { events, occluded, messages } = ctx;
+  for (let seq = from; seq < carrierSeq; seq++) {
+    const event = events[seq]!;
+    if (event.surfaceOp !== undefined || !isInterTurnEvent(event) || occluded[seq] === 1) return false;
+  }
+  const carrier = events[carrierSeq];
+  if (carrier === undefined || carrier.surfaceOp !== undefined) return false;
+  if (occluded[carrierSeq] === 1) return false;
+  return messages.some((message) => message.seq === carrierSeq);
+}
+
+/** 候选段（nextRangeFrom 产物——入案前的形：区间 + 区间内投影消息条数 + 禁界后首位） */
+interface RangeCandidate {
+  readonly start: number;
+  readonly end: number;
+  /** 区间内投影消息条数（0 = 空段——不入案、不终止后续规划） */
+  readonly occludedMessages: number;
+  /**
+   * 封顶本候选段的禁界之后首位（空段越过的落点：既有遮蔽区间的终点 + 1，或载体事件的
+   * 后一位——其后非 turn 体尾由下一次起点推进越过）；封顶 = tail 界 T（无禁界）
+   * = undefined——空段且无禁界 = 其后无段。
+   */
+  readonly afterBoundary: number | undefined;
+}
+
+/**
+ * 自 `from` 起取下一段候选（多区间规划的步进单源：起点推进 / 让位 / 并集避让诸律原样，
+ * 终点界钉 tailBound〔触发时刻 T〕）：
+ *  - **单点段**（续接起点处的撕裂余载体）：`from` 位自身是可见摘要载体（其块首已被前块
+ *    遮蔽盖住，或为无 start 的裸载体）且原位过起点对齐律并过逐位判据 → 取〔载体 .. 载体〕，
+ *    其后照常续接；载体 > T 不入案、下一触发再并；
+ *  - **起点推进**（不动点循环）原样：越过起点位的遮蔽载体链、紧随其后的非 turn 体事件尾
+ *    与一切含起点的遮蔽区间。推进只在「可落位的压缩块首」位停步（该位自成一段——块首段）；
+ *    推进途中另有两处**停驻**（停驻推进前的原位取段、终点经禁界收口并入载体）：
+ *    ① 零投影尾里的可见摘要载体（裸载体——有块首的由块首段承接）：原位过对齐律 + 逐位判据；
+ *    ② **不可落位的压缩块首**（前件缺席——结算拍块 / 孤儿块首；既有日志形）且载体在界内
+ *    （≤ T）：原位过对齐律〔典型 = 第三形〕+ 逐位判据（块首载体自身在投影且不携 surfaceOp）
+ *    ——不越过。可落位的块首照旧落位取块首段；块首载体 > T 时照旧推进（不入案、下一触发再并）；
+ *  - **块首段**：区间恒 = [compaction/start, 载体]——只遮两事件，块的结构尾仍成孔；恢复协议
+ *    的压缩对计数不预滤遮蔽。块首段可连环自身不可落位的后继块首（相邻孤儿块首链——第二枚
+ *    前件是载体与合成闭段、各形皆不设）：只在第一 / 二 / 三 / 四形落位的块首上连环（正门
+ *    第六形要求区间终点 = 该块首自身载体），终点收到其后载体；
+ *  - **让位**（被插入块劈开的配对）：起点到首个禁界之间无合法终点、且该禁界是落在某配对
+ *    禁区之内的遮蔽载体 → 该 turn 单元余部永不遮蔽，落点 = 被劈 turn 的 turn/end 之后首个
+ *    不携 surfaceOp、且不在既有遮蔽区间内的事件位（只越遮蔽）；仍无 = null（后续规划终止）；
+ *  - **其余落位**：终点收在起点之后最近的禁界（遮蔽区间起点 / 携 surfaceOp 的载体事件）
+ *    之前或 T——取小，同过终点规范化，再过终点侧块首守卫（界 = T；守卫只向块首侧移动
+ *    终点、途中只有不携 surfaceOp 的非 turn 体事件，不会越过禁界）并钳在 T 内——「各区间
+ *    终点 ≤ T」不变式优先，界外块首留待下一块经停驻律②并入。
+ * 返回 null 的三形：推进越界 / 起点 > T（落入保留 tail 的段）/ 让位后仍无合法终点。
+ */
+function nextRangeFrom(ctx: PlanContext, from: number, tailBound: number): RangeCandidate | null {
+  const { events, messages } = ctx;
+  // 单点段：续接起点位自身是可见摘要载体（撕裂余载体——批 E 前规划器的 tailAnchor 恰落前次
+  // 载体时，下一块区间终点落在前块 compaction/start 上、前块载体留在投影；随批 E 自愈）
+  if (
+    from < events.length &&
+    from <= tailBound &&
+    isSummaryCarrierEvent(events[from]!) &&
+    startAlignedAt(ctx, from) &&
+    parkingLaneClean(ctx, from, from)
+  ) {
+    return { start: from, end: from, occludedMessages: 1, afterBoundary: from + 1 };
+  }
+  let cursor = from;
+  let parked = false;
+  let moved = true;
+  while (moved && !parked) {
+    moved = false;
+    while (
+      cursor < events.length &&
+      blockHeadLandableAt(ctx, cursor) === undefined &&
+      (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))
+    ) {
+      if (cursor > from && cursor <= tailBound && isSummaryCarrierEvent(events[cursor]!)) {
+        // 载体停驻：原位之后的零投影尾里的可见摘要载体（无 start 的裸载体）
+        if (startAlignedAt(ctx, from) && parkingLaneClean(ctx, from, cursor)) parked = true;
+      } else if (
+        cursor > from &&
+        isBlockHeadEvent(events, cursor) &&
+        events[cursor + 1]!.seq <= tailBound &&
+        startAlignedAt(ctx, from) &&
+        parkingLaneClean(ctx, from, cursor + 1)
+      ) {
+        // 块首停驻：不可落位的压缩块首（前件缺席）且载体在界内——同查载体自身在投影且不携 surfaceOp
+        parked = true;
+      }
+      if (parked) break;
+      cursor += 1;
+      moved = true;
+    }
+    if (parked) break;
+    // 含起点的遮蔽区间（正门防嵌套 / 不二次遮蔽拒相交区间）——越到区间终点之后
+    for (const event of ctx.occluders) {
+      const op = event.surfaceOp!;
+      if (cursor >= op.start && cursor <= op.end) {
+        cursor = op.end + 1;
+        moved = true;
+      }
+    }
+  }
+  if (!parked && (cursor >= events.length || cursor > tailBound)) return null; // 推进越界 / 落入保留 tail
+  let start = parked ? from : cursor; // 停驻：起点取推进前的原位
+  // 块首段（任一形落位）：区间恒 = [compaction/start, 载体]——只遮两事件，块的结构尾
+  // （surface / end）仍成孔；恢复协议的压缩对计数不预滤遮蔽（start / end 成对计数不破）
+  const blockCarrier = parked ? undefined : blockHeadLandableAt(ctx, start);
+  if (blockCarrier !== undefined) {
+    if (blockCarrier > tailBound) return null; // 块首载体落入保留 tail——不入案
+    let end = blockCarrier;
+    // 块首段连环（相邻孤儿块首链）：块首载体之后只夹零投影、不携 surfaceOp 的非 turn 体事件
+    // （合成 end{aborted} / 计量笔）即遇另一块首且载体在界内、其自身不可落位 → 段终点连环收到
+    // 其后载体。只在第一 / 二 / 三 / 四形落位的块首上连环（正门第六形要求区间终点 = 该块首
+    // 自身载体）；可落位的后继自成下一段、不连环
+    if (looseBlockHeadCarrierAt(ctx, start) !== undefined) {
+      for (;;) {
+        let probe = end + 1;
+        while (
+          probe < events.length &&
+          !isBlockHeadEvent(events, probe) &&
+          isInterTurnEvent(events[probe]!) &&
+          events[probe]!.surfaceOp === undefined
+        ) {
+          probe += 1;
+        }
+        if (!isBlockHeadEvent(events, probe)) break;
+        if (events[probe + 1]!.seq > tailBound) break;
+        if (blockHeadLandableAt(ctx, probe) !== undefined) break;
+        end = events[probe + 1]!.seq;
+      }
+    }
+    return {
+      start,
+      end,
+      occludedMessages: countMessagesInRange(messages, start, end),
+      afterBoundary: end + 1,
+    };
+  }
+  // 防嵌套律的规划面推论（并集避让）：区间须整段避开一切既有遮蔽——不仅载体 seq 本身，
+  // 还有遮蔽区间本体（起点收了终点不收，会在 retry 蒙布中段产生相交区间——正门「不二次
+  // 遮蔽」校验拒写）。终点收在起点之后最近的「遮蔽区间起点 / 载体 seq」之前；前次摘要
+  // 载体恰在起点之前的天然并入区间（迭代链承接面）。
+  // 「被插入块劈开的配对」的规划面让位（05 §2.1 边缘纪律段 2026-12-05 批注——码面冷读乙路
+  // 收尾 C1；在飞期落账形——落账静默期律落码后宿主装配下不再新产，本条是既有日志的自愈与
+  // 无忙判定形的兜底）：压缩块落账落在某组 tool/call 与 tool/result 之间时，该配对的
+  // assistant(toolUse) 位成为起点——终点既出不了事件级禁区、又越不过插入块（禁界 = 其
+  // surface 位）→ 修前恒无合法段、三路永不可压。让位：起点到首个禁界之间无合法终点、且
+  // 该禁界是落在配对禁区之内的遮蔽载体 → 该 turn 单元余部永不遮蔽，落点改到被劈 turn 的
+  // turn/end 之后首个不携 surfaceOp、且不在既有遮蔽区间内的事件位（只越遮蔽——见
+  // headAfterSplitTurn），以新起点重算禁界与终点；仍无合法段 = 诚实无合法段
+  for (;;) {
+    let forbidAbove = Infinity;
+    let afterBoundary: number | undefined; // 封顶禁界之后首位（空段越过用）
+    let firstCarrier: number | undefined; // 起点之后首个携 surfaceOp 的事件位
+    for (const event of ctx.occluders) {
+      const op = event.surfaceOp!;
+      if (op.start > start && op.start < forbidAbove) {
+        forbidAbove = op.start;
+        afterBoundary = op.end + 1;
+      }
+      if (event.seq > start) {
+        if (event.seq < forbidAbove) {
+          forbidAbove = event.seq;
+          afterBoundary = event.seq + 1;
+        }
+        if (firstCarrier === undefined) firstCarrier = event.seq;
+      }
+    }
+    // 收口后同过终点规范化——收口位可能落在配对禁区（前次压缩的载体事件落在某组 call 与
+    // result 之间时须连退两步）：合法性唯一取事件级禁区，落禁区即沿候选格向下取首个合法位；
+    // 候选格取尽 = 诚实无合法段。再过终点侧块首守卫（界 = T；不撕裂块首、不把终点留在
+    // 零投影尾之前令下一块起点推进越过块首与载体）并钳在 T 内——「各区间终点 ≤ T」不变式
+    // 优先，越出件皆零投影、界外块首留待下一块经停驻律并入
+    let effectiveEnd = normalizeSegmentEnd(Math.min(tailBound, forbidAbove - 1), events, messages);
+    if (effectiveEnd !== null) {
+      effectiveEnd = Math.min(guardEndAgainstBlockHead(events, effectiveEnd, tailBound), tailBound);
+    }
+    if (effectiveEnd !== null && start <= effectiveEnd) {
+      // 区间内投影消息条数（字符尺与 fold.chars 同源：逐消息 JSON 长度和——入案时
+      // planFromRanges 自投影重算）。零条 = 空段：不入案、不终止后续规划（修前「区间内
+      // 无投影消息即返 null」在连续两次失败重试形是永久死锁：孔后候选段零投影消息、
+      // 其后的 bulk 三路永不可达）
+      return {
+        start,
+        end: effectiveEnd,
+        occludedMessages: countMessagesInRange(messages, start, effectiveEnd),
+        afterBoundary,
+      };
+    }
+    const yielded = firstCarrier === undefined ? undefined : headAfterSplitTurn(ctx, firstCarrier);
+    if (yielded === undefined || yielded >= events.length || yielded > tailBound) return null;
+    start = yielded;
+  }
+}
+
+/**
+ * 区间规划（续接完整性律——多区间单块压缩；05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范
+ * 先行批注）：一次压缩覆盖「上次压缩遮蔽终点之后、至触发时刻 tail 界为止」的全部可压
+ * 消息，落为一个块（每区间一条遮蔽指令、同一 summarySeq、一次摘要调用）。三则细化原样
+ * ——head 保首个完整 turn（任务锚）、tail 保末 tailKeep 条、最小条数保护（head+tail 之外
+ * 中段 ≥ 1 条放不下即不压）。
+ *
+ * - **外缘定一次·tail 界钉 T**：S = 起点对齐后的续接起点（起点对齐律原样：上次遮蔽终点
+ *   + 1、起点推进）；T = tail 界——tail 锚按**触发时刻的投影**取（末 tailKeep 条的首条消息
+ *   seq，T = 其 seq − 1，与最近完整 turn 边界取小后再过终点规范化与 T 级终点侧块首守卫
+ *   〔界 = 锚位候选〕）。T 是本次压缩的显式界：各区间终点 ≤ T；后续段规划的终点界与止步
+ *   判据都取触发时刻的 T（起点 > T 即止 = 落入保留 tail 的段不入案），**不在施加前序区间
+ *   的克隆 / 虚拟日志上重算 tail 界**（虚拟载体占一个 tail 槽——重算的 tail 界比 T 后移
+ *   一条消息，本次压缩多吃保留 tail 的一条实消息；且后续段会以「紧接前段终点」成段——
+ *   在克隆上合法、在未施加前序区间的真实日志上必被正门拒）。本实现取纯函数续规划形：
+ *   无克隆无虚拟施加，T 天然只算一次。
+ * - **tail 锚落摘要载体时锚后移一位**：触发时刻末 tailKeep 条的首位是 `source:'compaction'`
+ *   载体、且末 tailKeep 条内只有这一枚载体 → 锚取其后首条实消息（该载体并入首段末元——
+ *   修前永久搁浅）；其后无实消息 = 无合法段。**末 tailKeep 条内另有载体时不后移**（背靠背
+ *   块 / 留待块链之后新消息不足的形——锚位载体与其后载体留待离开 tail 窗后并入：作首段
+ *   末元或块首段；链首载体的并入由终点侧块首守卫保证）；不后移形下 tail 界收到锚位载体
+ *   所在块的块首事件之前——块结构整体留在保留区，不在块首与载体之间撕裂。缘由：旧读法
+ *   「连续载体一并越过」会把窗内 m 枚载体全并入、只补一枚——保留区 = tailKeep − m + 1。
+ *   **落账后保留区** = 触发时刻末 tailKeep 条投影消息 + 本块载体——投影消息数 ≥ tailKeep
+ *   恒成立。
+ * - **成孔**：外缘之内不遮的三类——(1) 既有遮蔽区间（retry 蒙布等——不二次遮蔽）；
+ *   (2) 压缩块的结构尾（携信封的 `compaction/surface` 至 `compaction/end`、及其后的非
+ *   turn 体事件尾——遮蔽者不可被遮）；(3) 让位形的被劈 turn 余部（被插入块劈开的配对——
+ *   该 turn 余部永不遮蔽）。「压缩块首」〔compaction/start .. 载体〕各自成段。
+ * - **空段**：区间内无投影消息的候选段不入案、不终止后续规划——越过其禁界（封顶该候选段
+ *   的既有遮蔽区间或载体事件及其后的非 turn 体尾）续规划下一段；空候选段封顶 = T（无禁界
+ *   可越）= 其后无段、规划止。
+ * - **区间上限 64 段**（MAX_SEGMENT_RANGES）：超出如实收场——未入案部分属「上次遮蔽终点
+ *   之后」、下一块照常入案。
+ * - **并集预算**（入参 `unionBudgetTokens` 在场时——阈值路 / 手动路）：宿主原案按 seq 序
+ *   入案、将超预算的区间在 turn 边界切分——见 fitRangesToUnionBudget。
+ * - **无孔形 = 单区间案**（首次压缩及一切既有形零变：首段即现行规划器原样给出的那一段）。
+ *
+ * 返回 null = 诚实无操作（区间不足 / 日志无闭合 turn / 骨架不规则 / 外缘内零可压消息）；
+ * 规划输入须为互斥锁内新投影（service 全局串行队列保证——排队等待期间他路压缩可能已
+ * 改写投影，规划与落账同账零迟滞窗）。
  */
 export function planSegment(input: {
   events: readonly SessionEvent[];
   messages: readonly ProjectedMessage[];
   tailKeep: number;
+  /** 并集预算 U（估算 token）——阈值路 / 手动路携；缺席 = 不设预算界（溢出路） */
+  unionBudgetTokens?: number;
 }): SegmentPlan | null {
   const { events, messages, tailKeep } = input;
   // tailKeep 数值域防御（配置槽 fail-loud 之外的双保险）：域外值诚实 null 而非
@@ -192,15 +618,35 @@ export function planSegment(input: {
   if (boundary < 0) return null;
   // 最小条数保护：head（首 turn 投影消息 ≥ 1 条）+ 中段 ≥ 1 条 + tail tailKeep 条
   if (messages.length < tailKeep + 2) return null;
-  // tail 锚：末 tailKeep 条的首条消息 seq——遮蔽不得侵入。锚落工具结果消息时
-  // 「锚 seq − 1」含 call 缺 result（切配对）——终点规范化沿候选格回退到锚之前
-  // 最近的非工具结果消息之前（配对两侧同在区间外；tail 多保不少保——下限律）
-  const tailAnchor = messages[messages.length - tailKeep]!.seq;
-  const end = normalizeSegmentEnd(Math.min(boundary, tailAnchor - 1), events, messages);
-  if (end === null) return null; // tail 界之下再无配对完整位——诚实无合法段
-  // 起点两形：既有压缩 → 紧接上次压缩遮蔽终点（正门对齐律第三形——连续压缩
-  // 切点，不论该位置事件类型）；无压缩 → head 保首个完整 turn（首个 turn/end
-  // + 1，该位即 turn 单元首位；无 turn 骨架的裸消息流诚实跳过）。
+  // tail 锚：末 tailKeep 条的首条消息 seq——遮蔽不得侵入。锚落工具结果消息时「锚 seq − 1」
+  // 含 call 缺 result（切配对）——终点规范化沿候选格回退到锚之前最近的非工具结果消息之前
+  // （配对两侧同在区间外；tail 多保不少保——下限律）。锚落摘要载体时的后移适用条件见函数头
+  const anchorIndex = messages.length - tailKeep;
+  let tailCandidate = messages[anchorIndex]!.seq - 1;
+  if (isSummaryCarrier(messages[anchorIndex]!)) {
+    const carriersInTail = messages.slice(messages.length - tailKeep).filter(isSummaryCarrier).length;
+    if (carriersInTail === 1) {
+      const next = anchorIndex + 1;
+      if (next >= messages.length) return null; // 其后无实消息 = 无合法段
+      tailCandidate = messages[next]!.seq - 1; // 锚后移一位——载体并入首段末元
+    } else {
+      // 另有载体：不后移——tail 界收到锚位载体所在块的块首之前（块结构整体留在保留区）
+      const blockHead = events[messages[anchorIndex]!.seq - 1];
+      if (blockHead?.type === 'compaction/start') tailCandidate = blockHead.seq - 1;
+    }
+  }
+  // T = tail 界（本次压缩的显式界——各区间终点 ≤ T、起点 > T 即止）。T 级终点侧块首守卫
+  // （界 = 锚位候选）：不后移形下 T 可被 boundary（最近 turn/end）压低到块首之前的零投影尾
+  // 上——守卫分支 (b) 把 T 进到块首前一位（越过 boundary：其间只有非 turn 体事件、不存在
+  // 进行中的 turn；下一块经第三形成块首段并入链首载体）
+  const tailBoundRaw = normalizeSegmentEnd(Math.min(boundary, tailCandidate), events, messages);
+  if (tailBoundRaw === null) return null; // tail 界之下再无配对完整位——诚实无合法段
+  const tailBound = guardEndAgainstBlockHead(events, tailBoundRaw, tailCandidate);
+  // 续接起点两形（外缘起点 S——只定一次）：既有压缩 → 紧接上次压缩遮蔽终点（正门对齐律
+  // 第三形——连续压缩切点，不论该位置事件类型；首段专用形——后续段的起点恒在孔或让位
+  // 之后，落位恒为孔后首个 turn 单元首位〔让位形 = 被劈 turn 之后的 turn 单元首位〕或
+  // 「压缩块首」，用第一 / 二 / 三 / 四 / 五 / 六形）；无压缩 → head 保首个完整 turn
+  // （首个 turn/end + 1，该位即 turn 单元首位；无 turn 骨架的裸消息流诚实跳过）。
   // 前沿判据只认 compaction/surface 类遮蔽终点：llm/retry 类遮蔽是失败尾蒙布
   // （driver occludeFailedTail——日志中段的临时遮蔽非压缩达成），若也推前沿，
   // start 会跳到蒙布之后——蒙布前未压缩区段永搁浅（无法再被规划）
@@ -212,100 +658,71 @@ export function planSegment(input: {
     }
     if (firstTurnEnd < 0 && event.type === 'turn/end') firstTurnEnd = event.seq;
   }
-  let start: number;
+  let cursor: number;
   if (lastOcclusionEnd >= 0) {
-    start = lastOcclusionEnd + 1;
+    cursor = lastOcclusionEnd + 1;
   } else {
     if (firstTurnEnd < 0) return null; // 防御（boundary ≥ 0 已保证存在——死码注明不删）
-    // 起点对齐 turn 单元边界（05 §2.1 边缘纪律 5）：首 turn/end 后一位即次
-    // turn 单元首位——真实 driver 形该位是随 turn 的 user/message〔提交先落
-    // 消息后起 turn〕、合成形是 turn/start，两者皆完整 turn 单元首位。原
-    // 「该位置须是 turn/start」系合成形状的过强表述，真实日志形下永假（阈值
-    // 路生产从未可规划——U4-3 装配批 e2e 抓获勘正）
-    start = firstTurnEnd + 1;
+    // 起点对齐 turn 单元边界（05 §2.1 边缘纪律 5）：首 turn/end 后一位即次 turn 单元首位
+    // ——真实 driver 形该位是随 turn 的 user/message〔提交先落消息后起 turn〕、合成形是
+    // turn/start，两者皆完整 turn 单元首位。原「该位置须是 turn/start」系合成形状的过强
+    // 表述，真实日志形下永假（阈值路生产从未可规划——U4-3 装配批 e2e 抓获勘正）
+    cursor = firstTurnEnd + 1;
   }
-  // 起点推进（不动点循环）：越过起点位的遮蔽载体链（载体是结构指令事件非
-  // turn 体、永不可被遮——连续压缩紧邻前指令载体的形态）、紧随其后的非 turn 体
-  // 事件尾（05 §2.1 边缘纪律段 2026-12-05 第五形批注②及其「非 turn 体事件」勘正：
-  // 零笔 llm/usage / 压缩骨架 / retry 终态事实 / 摘要载体 / 轮间落下的会话档位 /
-  // 通知 / 停靠词——皆不属任何 durable turn；原只越 surface 后一位的 compaction/end
-  // 〔第四形〕是本规则的特例）与一切含起点的遮蔽区间（正门防嵌套/不二次遮蔽拒
-  // 相交区间——起点落在既有区间内的规划案必被正门拒写）。两形交替推进至不再
-  // 移动。原实现只跳载体链不查区间含入——retry 蒙布把前沿后首位吞进区间时起点
-  // 被推到蒙布后，遮蔽前区段整段搁浅（本役修复主笔之一）。
-  // 非 turn 体事件尾越过的缘由：① 码面冷读甲路收尾须修 F4——溢出腿在 retry 载体与
-  // 续入轮之间写入自救块（或失败闭段对），修前起点越过载体后停在块首的 llm/usage /
-  // compaction/start 位，正门四形皆不满足，溢出自救之后的压缩链恒败；② 同路收尾二轮
-  // 须修 F5——结算链写 `turn/end → compaction/skip → llm/usage`，其后闲态落下的
-  // 宿主事件（轮间换模型的 session/model 等）在下一 turn 单元首位之前，只越过
-  // 「结构事件」四类时起点停在该位、五形皆不满足且由日志结构固定（会话恒不可压）。
-  // turn 体事件（request/header 等）不越过——落位于此仍由正门裁决
-  let cursor = start;
-  let moved = true;
-  while (moved) {
-    moved = false;
-    while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))) {
-      cursor += 1;
-      moved = true;
+  // 多区间循环（续接完整性律）：首段 = 现行规划器原样给出的那一段（起点推进 / 让位 / 并集
+  // 避让诸律原样——见 nextRangeFrom）；后续段 = 把前序段视作已遮蔽后、自前段终点 + 1 续取
+  // 下一段（纯函数续规划形——「视作已遮蔽」只体现为起点自前段终点之后推进：孔〔既有遮蔽 /
+  // 块结构尾 / 让位余部〕由起点推进与并集避让自然越过，无克隆无虚拟施加，T 不重算）。
+  // 钉 T 下后续段的起点恒在孔或让位之后——起点对齐律第一 / 二 / 三 / 四 / 五 / 六形在
+  // 未施加前序区间的真实日志上成立，「紧接上次遮蔽终点」形只可能是首段（其所接为已
+  // 落账的上一块 surface）；逐区间干跑（service）以此为前提。
+  // 空段（区间内无投影消息）不入案、不终止后续规划——越过其禁界续规划下一段；无禁界可越
+  // （封顶 = T）= 其后无段。区间上限 MAX_SEGMENT_RANGES——超出如实收场（未入案部分下一块
+  // 照常入案）。
+  const ctx = planContextOf(events, messages);
+  const ranges: SegmentRange[] = [];
+  while (ranges.length < MAX_SEGMENT_RANGES) {
+    const candidate = nextRangeFrom(ctx, cursor, tailBound);
+    if (candidate === null) break; // 诚实无合法段——后续规划终止
+    if (candidate.occludedMessages < 1) {
+      if (candidate.afterBoundary === undefined) break; // 空段且封顶 = T：其后无段
+      cursor = candidate.afterBoundary; // 越过禁界续规划
+      continue;
     }
-    for (const event of events) {
-      const op = event.surfaceOp;
-      if (op !== undefined && cursor >= op.start && cursor <= op.end) {
-        cursor = op.end + 1;
-        moved = true;
-      }
-    }
+    ranges.push({ start: candidate.start, end: candidate.end });
+    cursor = candidate.end + 1;
   }
-  if (cursor >= events.length || cursor > end) return null; // 推进越界/中段空（tail 窗已压到头）
-  start = cursor;
-  // 防嵌套律的规划面推论（并集避让）：区间须整段避开一切既有遮蔽——不仅
-  // 载体 seq 本身，还有遮蔽区间本体（原实现只避载体位；起点收了终点不收，
-  // 会在 retry 蒙布中段产生相交区间——正门「不二次遮蔽」校验拒写）。
-  // 终点收在起点之后最近的「遮蔽区间起点/载体 seq」之前；前次摘要载体恰
-  // 在起点之前的天然并入区间（迭代链承接面）。
-  // 「被插入块劈开的配对」的规划面让位（05 §2.1 边缘纪律段 2026-12-05 批注——码面
-  // 冷读乙路收尾 C1）：压缩块落账落在某组 tool/call 与 tool/result 之间（在飞期
-  // 落账形——落账静默期律落码后宿主装配下不再新产；本条是既有日志的自愈与无忙
-  // 判定形的兜底）时，该配对的 assistant(toolUse) 位成为起点——终点既出不了事件级
-  // 禁区、又越不过插入块（禁界 = 其 surface 位）→ 修前恒无合法段、三路永不可压。
-  // 让位：起点到首个禁界之间无合法终点、且该禁界是落在配对禁区之内的遮蔽载体 →
-  // 该 turn 单元余部永不遮蔽（劈开点之后到该 turn 的 turn/end），起点推进到其后
-  // turn 单元首位（先越该 turn/end，再越非 turn 体事件尾），以新起点重算禁界与终点；
-  // 仍无合法段 = 诚实无合法段
-  for (;;) {
-    let forbidAbove = Infinity;
-    let firstCarrier: number | undefined; // 起点之后首个遮蔽载体位（事件自身携 surfaceOp）
-    for (const event of events) {
-      const op = event.surfaceOp;
-      if (op === undefined) continue;
-      if (op.start > start) forbidAbove = Math.min(forbidAbove, op.start);
-      if (event.seq > start) {
-        forbidAbove = Math.min(forbidAbove, event.seq);
-        if (firstCarrier === undefined) firstCarrier = event.seq;
-      }
-    }
-    // 收口后同过终点规范化——收口位可能落在配对禁区（前次压缩的载体事件落在
-    // 某组 call 与 result 之间时须连退两步）：合法性唯一取事件级禁区，落禁区
-    // 即沿候选格向下取首个合法位；候选格取尽 = 诚实无合法段
-    const effectiveEnd = normalizeSegmentEnd(Math.min(end, forbidAbove - 1), events, messages);
-    if (effectiveEnd !== null && start <= effectiveEnd) {
-      // 区间内投影消息与字符量（字符尺与 fold.chars 同源：逐消息 JSON 长度和）
-      const result = planFromRange(start, effectiveEnd, messages);
-      if (result.occludedMessages < 1) return null; // 防御：区间内无投影消息（纯骨架区间不值得压）
-      return result;
-    }
-    const yielded = firstCarrier === undefined ? undefined : headAfterSplitTurn(events, firstCarrier);
-    if (yielded === undefined || yielded >= events.length || yielded > end) return null;
-    start = yielded;
-  }
+  if (ranges.length === 0) return null; // 外缘内零可压消息（纯骨架区间不值得压）
+  // 并集预算裁案：上限之后按 seq 序入案——先到者生效（溢出路不设）
+  const admitted =
+    input.unionBudgetTokens === undefined
+      ? ranges
+      : fitRangesToUnionBudget(ranges, events, messages, input.unionBudgetTokens, tailBound);
+  return planFromRanges(admitted, messages);
 }
 
 /**
- * 被插入块劈开的配对的让位位：载体 seq 落在某配对禁区之内（其前一位仍在
- * 「assistant 消息 → 末条 tool/result」禁区里）时，返回其所在 turn 的 turn/end
- * 之后、非 turn 体事件尾之后的首个事件位；不属该形 / 该 turn 尚未闭合 = undefined。
+ * 被插入块劈开的配对的让位落点：载体 seq 落在某配对禁区之内（其前一位仍在「assistant
+ * 消息 → 末条 tool/result」禁区里）时，返回其所在 turn 的 turn/end 之后首个**不携
+ * surfaceOp、且不在既有遮蔽区间内**的事件位；不属该形 / 该 turn 尚未闭合 = undefined。
+ *
+ * 只越遮蔽、不越其余非 turn 体尾：原读法「再越紧随的结构事件尾」把结算拍自然写入的块首
+ * 连同载体一并越过——既有让位孔的自愈可写此形（该结算拍即触发时：块的块首紧随让位 turn 的
+ * 计量笔、无第六形前件），载体永久搁浅。改后无遮蔽时原位不动（turn/end + 1 即起点对齐
+ * 第二形「紧随 turn/end」——计量笔 / 失败闭段对 / 块首留在落点起点：零投影、或经块首段 /
+ * 终点侧块首守卫并入）；调用方对让位落点**不做起点推进**（推进会越过计量笔落到结算拍
+ * 块首——它无第六形前件、不可落位、再被越过）。
+ * 遮蔽越过（劈开 turn 的末请求失败并重试形——`assistant(error) → turn/end → llm/retry[.. turn/end]
+ * → turn/start`：桥接计量笔只在结算后写、失败尾遮蔽的载体紧随 durable 高水位 → turn/end + 1
+ * 恰落在携 surfaceOp 的 retry 载体上，区间起点自身携带 surfaceOp、干跑恒拒、三路每触
+ * failed、永不可压）：落点事件携 surfaceOp 或落在既有遮蔽区间内 → 越到该遮蔽终点之后
+ * （循环越到不动点——遮蔽者不可被遮蔽、两枚遮蔽者不相邻是正门下的布局断言，实现不限定
+ * 一枚）。遮蔽越过后第二形已失（落点前一位是遮蔽载体 / 遮蔽区间，不是 turn/end）——自越
+ * 遮蔽后的位置做**一般起点推进**：停在可落位块首〔第六形〕或 turn 体位；**不含停驻律**
+ * （越遮蔽后的位未必过对齐律——与续接起点的推进分立）。
  */
-function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number): number | undefined {
+function headAfterSplitTurn(ctx: PlanContext, carrierSeq: number): number | undefined {
+  const { events } = ctx;
   if (!endCutsToolPairing(carrierSeq - 1, events)) return undefined;
   let cursor = -1;
   for (const event of events) {
@@ -315,10 +732,243 @@ function headAfterSplitTurn(events: readonly SessionEvent[], carrierSeq: number)
     }
   }
   if (cursor < 0) return undefined;
-  while (cursor < events.length && (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))) {
+  // 遮蔽越过：落在遮蔽区间内进到区间终点后；落点自身是遮蔽载体越到后一位（至不动点）
+  const landed = cursor;
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const event of ctx.occluders) {
+      const op = event.surfaceOp!;
+      if (cursor >= op.start && cursor <= op.end) {
+        cursor = op.end + 1;
+        moved = true;
+      } else if (event.seq === cursor) {
+        cursor = event.seq + 1;
+        moved = true;
+      }
+    }
+  }
+  if (cursor === landed) return cursor; // 无遮蔽：turn/end + 1（第二形）原样取、不推进
+  // 遮蔽越过后：第二形已失——一般起点推进（不含停驻律）
+  while (
+    cursor < events.length &&
+    blockHeadLandableAt(ctx, cursor) === undefined &&
+    (events[cursor]!.surfaceOp !== undefined || isInterTurnEvent(events[cursor]!))
+  ) {
     cursor += 1;
   }
   return cursor;
+}
+
+/* ---------------- 并集预算（05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范先行批注「并集预算」——阈值路 / 手动路的入案量界；溢出路不设） ---------------- */
+
+/** 双道计数累加（新建对象——不 mutate 入参） */
+function addCounts(a: ProjectedCharCounts, b: ProjectedCharCounts): ProjectedCharCounts {
+  return { han: a.han + b.han, other: a.other + b.other };
+}
+
+/** 单条投影消息的双道计数（紧凑 JSON 码点制——与判阈兜底估算同尺） */
+function messageCounts(message: ProjectedMessage): ProjectedCharCounts {
+  return splitCharCounts(JSON.stringify(message));
+}
+
+/** 区间内投影消息的双道计数与条数（messages 按 seq 升序——线性） */
+function countsOfRange(
+  messages: readonly ProjectedMessage[],
+  start: number,
+  end: number,
+): { counts: ProjectedCharCounts; count: number } {
+  let han = 0;
+  let other = 0;
+  let count = 0;
+  for (const message of messages) {
+    if (message.seq > end) break;
+    if (message.seq < start) continue;
+    const counts = messageCounts(message);
+    han += counts.han;
+    other += counts.other;
+    count += 1;
+  }
+  return { counts: { han, other }, count };
+}
+
+/** (from..to) 是否全为非 turn 体事件（计量笔 / 压缩块结构 / 摘要载体等——切分点回退的判据面之一） */
+function isNonTurnTail(events: readonly SessionEvent[], from: number, to: number): boolean {
+  for (let seq = from; seq <= to; seq++) {
+    const event = events[seq];
+    if (event === undefined) return false;
+    if (!isInterTurnEvent(event)) return false;
+  }
+  return true;
+}
+
+/** 切分点判定产物：split = 切点（turn/end，或回退到底收载体形的块首载体位）；whole = 照入整区间 */
+type SplitPoint = { readonly split: number } | { readonly whole: true };
+
+/**
+ * 区间的 turn 边界切分点（并集预算——将超「U − 已入案」的区间在 turn 边界切分）：区间内使
+ * 「已入案并集 + 前半区间」估算 ≤ U 的**最末一条** `turn/end`（前半入案、后半留待）。切点只认
+ * `turn/end`——不落 tool 配对中间（切点自身过事件级配对判定）；前半须含投影消息；切点不得为
+ * 区间终点本身（整区间 ≤ U 时无需切分——调用方不进入本函数）。
+ *
+ * **切分点回退**（留待部分须以 turn 单元首位起）：候选切分点的紧后直至区间末元**或下一个
+ * 块首**全为非 turn 体事件 → 该切点作废、回退一个 turn/end。两形：
+ *  - 非 turn 体尾直通区间末元（典型形 = 上一块的摘要载体紧随该 turn/end——留待后半 =
+ *    〔计量笔、compaction/start、载体〕；有 surface 的块首把所在区间终点收在载体〔禁界〕）；
+ *  - 经零投影尾直通下一个块首（孤儿块首〔有载体无 surface〕无禁界、区间跨过它直至 T——切点
+ *    落在其零投影尾之前的 turn/end 上；入口 = fork 切点在载体之后 / write-behind 批边界落在
+ *    载体与首条 surface 之间 + 预算切分）。
+ * 缘由：不回退时下一块续接起点推进越过「无前件的块首」、其载体永久搁浅。失败闭段对〔无载体〕
+ * 不算块首——切点落在其前不回退。「下一个块首」分支以该块首载体 ≤ T 为界——载体落入保留
+ * tail 的块首不入案、不触发回退（切点经调用方的终点侧块首守卫进到块首前一位〔零投影位〕，
+ * 下一块经第三形成块首段并入）。
+ * 回退到底（前半不含任何 turn 单元 = 无合法切分点）：耗尽缘于「下一个块首」分支且该块首载体
+ * 在区间之内 → 不取整区间——区间终点收到该块首的载体（首单元 + 末元载体；孤儿块首无禁界，
+ * 显式收在其载体、不取跨多个 turn 单元的整区间——超预算量回到「至多一枚载体」）；孤儿载体在
+ * 区间之外或耗尽缘于非 turn 体尾直通末元形（有 surface 的块首——整区间 = 首单元 + 末元载体）
+ * = 照入整区间（超预算的量至多一枚载体，交降级序）。
+ * null = 无拟合预算的 turn/end（首个 turn 单元整体就超「U − 已入案」——调用方按预算余量耗尽 /
+ * 真不可切分流）。纯函数。
+ */
+function splitPointOfRange(
+  range: SegmentRange,
+  used: ProjectedCharCounts,
+  budgetTokens: number,
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+  tailBound: number,
+): SplitPoint | null {
+  const turnEnds: number[] = [];
+  for (const event of events) {
+    if (event.seq < range.start) continue;
+    if (event.seq >= range.end) break; // 区间终点本身不作切点
+    if (event.type === 'turn/end') turnEnds.push(event.seq);
+  }
+  const fitting: number[] = []; // 拟合预算且合法的切点（升序）
+  for (const turnEnd of turnEnds) {
+    const head = countsOfRange(messages, range.start, turnEnd);
+    if (head.count < 1) continue; // 前半无投影消息——不入案
+    if (estimateTokensOf(addCounts(used, head.counts)) > budgetTokens) break; // 其后切点只会更大
+    if (endCutsToolPairing(turnEnd, events)) continue; // 切点落配对禁区（防御——turn/end 正常不在禁区内）
+    fitting.push(turnEnd);
+  }
+  if (fitting.length === 0) return null;
+  // 自终点顺扫至下一个块首（途中只有不携 surfaceOp 的非 turn 体事件）且载体在界内（≤ T）——
+  // 两条照入路（回退到底收载体 / 照入单元之后连载体）与本回退判据同用此判据面
+  const reachableHead = (turnEnd: number): number => {
+    const head = nextBlockHeadThroughNonTurnTail(events, turnEnd);
+    return head >= 0 && head + 1 <= tailBound ? head : -1;
+  };
+  // 切分点回退：自最末拟合切点起逐个作废——紧后是非 turn 体尾（直通区间末元）或经零投影尾可达界内块首
+  let index = fitting.length - 1;
+  while (index >= 0 && (isNonTurnTail(events, fitting[index]! + 1, range.end) || reachableHead(fitting[index]!) >= 0)) {
+    index -= 1;
+  }
+  if (index < 0) {
+    // 回退到底：耗尽缘于「下一个块首」分支且该块首载体在区间之内 → 终点收到孤儿载体；
+    // 否则（有 surface 的块首——整区间 = 首单元 + 末元载体）照入整区间
+    const head = reachableHead(fitting[0]!);
+    if (head >= 0 && head + 1 <= range.end) return { split: head + 1 };
+    return { whole: true };
+  }
+  return { split: fitting[index]! };
+}
+
+/**
+ * 区间首个 turn 单元（〔区间起点，区间内首条其前有投影消息的 turn/end〕）——真·不可切判定的
+ * 单元与照入量的上界。返回 undefined = 区间内无含投影消息的 turn/end（整区间即一个单元）。
+ * 与已入案无关（下一块自空预算起同样面对这个单元）。
+ */
+function firstUnitOfRange(
+  range: SegmentRange,
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+): { end: number; counts: ProjectedCharCounts } | undefined {
+  for (const event of events) {
+    if (event.seq < range.start || event.type !== 'turn/end') continue;
+    if (event.seq >= range.end) break;
+    const head = countsOfRange(messages, range.start, event.seq);
+    if (head.count < 1) continue; // 该 turn/end 之前无投影消息——非首个实质单元
+    return { end: event.seq, counts: head.counts };
+  }
+  return undefined;
+}
+
+/**
+ * 并集预算裁案（宿主原案按 seq 序入案；只属阈值路 / 手动路——溢出路不设）：一块的并集估算
+ * token ≤ **U = 0.6 × 生效窗口**（估算与判阈同尺——逐消息双道计数求和后折算一次）。
+ *  - 已入案并集估算 + 本区间估算 ≤ U → 入案；
+ *  - 将超「U − 已入案」→ 在本区间的 turn 边界切分（切分点见 splitPointOfRange：使「已入案 +
+ *    前半」≤ U 的最末一条 turn/end，含回退；前半入案、其后留待）；切点同过终点侧块首守卫
+ *    （界 = 区间终点——界内块首载体落入保留 tail 的形，切点进到块首前一位〔其间只有零投影事件
+ *    ——素材不变〕，下一块经第三形成块首段并入）；
+ *  - 无合法切分点且区间首个 turn 单元**自身**就超 U（真·不可切）→ 不切、照入该单元本身（不论
+ *    是否首区间——不可切巨轮作后续区间时能入窗的形一拍压完；区间在其 turn/end 收口，同区间
+ *    其后的 turn 单元留待；超预算素材交降级序）。照入单元之后经零投影尾可达块首且载体在界内
+ *    ——连载体一并照入（判据面与切分点回退同用「自终点顺扫至下一个块首」：孤儿块首〔无禁界〕
+ *    的载体不收则留待、下一块起点推进越过无前件的孤儿块首 → 永久搁浅；「巨轮 + 块首」同形）；
+ *    块首载体 > T 时不收、只照入单元本身；巨轮之后是 turn 单元时仍只照入单元本身。照入之后
+ *    预算已超——其后区间不再入案；
+ *  - 首单元自身 ≤ U、只是超「U − 已入案」（预算余量耗尽形，非首区间）→ 本区间整体及其后留待
+ *    ——下一块自空预算起可正常切分（「无合法切分点即照入」的字面读法在此形把下一整段 bulk
+ *    照入、摘要请求恒超窗、逐拍 failed）。
+ * 留待部分属「上次遮蔽终点之后」，下一块的续接起点 = 末入案区间终点 + 1、照常入案（续接完整性
+ * 不变——留待段紧跟在前、不被任何块隔开）。切分后半 / 照入单元之后的起点在真实日志上自行过
+ * 正门（切点 = turn/end，其后首位走第二形「紧随 turn/end」或经起点推进落到 turn 单元首位）。
+ * 纯函数：不改写入参。
+ */
+export function fitRangesToUnionBudget(
+  ranges: readonly SegmentRange[],
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+  budgetTokens: number,
+  /** tail 界 T（块首载体在界内判据；缺省 = 末区间终点） */
+  tailBound?: number,
+): SegmentRange[] {
+  const bound = tailBound ?? ranges[ranges.length - 1]!.end;
+  const kept: SegmentRange[] = [];
+  let used: ProjectedCharCounts = { han: 0, other: 0 };
+  for (const range of ranges) {
+    const { counts } = countsOfRange(messages, range.start, range.end);
+    if (estimateTokensOf(addCounts(used, counts)) <= budgetTokens) {
+      kept.push(range);
+      used = addCounts(used, counts);
+      continue;
+    }
+    const split = splitPointOfRange(range, used, budgetTokens, events, messages, bound);
+    if (split !== null && 'split' in split) {
+      // 切分点回退耗尽形的「终点收到块首载体」切点恒 ≤ 区间终点；普通切点同过终点侧块首守卫
+      const guarded = guardEndAgainstBlockHead(events, split.split, range.end);
+      kept.push({ start: range.start, end: guarded <= range.end ? guarded : split.split });
+      return kept;
+    }
+    if (split !== null) {
+      // 回退到底照入整区间（首单元 + 末元载体，其间只夹非 turn 体尾；超预算素材交降级序），
+      // 不论其是否首区间；其后区间不再入案
+      kept.push(range);
+      return kept;
+    }
+    const unit = firstUnitOfRange(range, events, messages);
+    // 预算余量耗尽形（非首区间、首单元自身 ≤ U，只是放不进「U − 已入案」）：本区间整体及其后留待
+    if (kept.length > 0 && unit !== undefined && estimateTokensOf(unit.counts) <= budgetTokens) return kept;
+    // 照入单元本身；其后只剩非 turn 体尾直通区间末元（上一块载体紧随该单元）——连载体一并照入；
+    // 其后经零投影尾可达孤儿块首（无禁界）且载体在界内、在区间之内——照入终点同样收到孤儿载体
+    // （〔区间起点 .. 块首 + 1〕：首单元 + 零投影尾 + 块首 + 载体），其后的 turn 单元留待下一块
+    // （续接起点 = 孤儿载体 + 1）
+    const unitEnd = unit?.end ?? range.end;
+    let end = unitEnd;
+    if (unit !== undefined && unitEnd < range.end) {
+      if (isNonTurnTail(events, unitEnd + 1, range.end)) {
+        end = range.end;
+      } else {
+        const orphan = nextBlockHeadThroughNonTurnTail(events, unitEnd);
+        if (orphan >= 0 && orphan + 1 <= bound && orphan + 1 <= range.end) end = orphan + 1;
+      }
+    }
+    kept.push({ start: range.start, end });
+    return kept;
+  }
+  return kept;
 }
 
 /**
