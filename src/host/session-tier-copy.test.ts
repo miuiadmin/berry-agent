@@ -18,6 +18,7 @@ import {
   approvalPolicyReceipt,
   autoApproveSeatedReceiptNote,
   modeShortWord,
+  withSeatedReceiptNote,
   SANDBOX_MODE_DETAILS,
   SANDBOX_MODE_SHORT,
   sandboxModeReceipt,
@@ -102,7 +103,7 @@ describe('审批策略回执与切档回执策略半边（2026-12-05 YOLO 线 St
   });
 });
 
-describe('auto-approve 会话内切换回执尾注（2026-12-07 全自动审批策略值批——07 §9 L322 主控补充注〔承乙路 S12〕④：沙箱档 ≠ danger 时回执加尾注；两处同文单源）', () => {
+describe('auto-approve 会话内切换回执尾注（2026-12-07 全自动审批策略值批——07 §9 L322 主控补充注〔承乙路 S12〕④ + 主控承落码增补报告 §9.2 定读：判据 = 回执发射时点实际档位；拼装单源 withSeatedReceiptNote——码面冷读甲路 F2）', () => {
   it('【修前红】判据纯函数：policy = auto-approve ∧ 沙箱档 ≠ danger → 尾注「；沙箱在座——沙箱之外的动作将直接拒绝」；danger 或其余三值不出', () => {
     for (const mode of ['workspace-write', 'read-only'] as const) {
       expect(autoApproveSeatedReceiptNote('auto-approve', mode)).toBe('；沙箱在座——沙箱之外的动作将直接拒绝');
@@ -115,20 +116,30 @@ describe('auto-approve 会话内切换回执尾注（2026-12-07 全自动审批�
     }
   });
 
-  it('【修前红】内联形回执拼装：尾注接在会话半边之后、settings 半边之前（三段式——会话半边已生效 / 尾注 / 写盘结果）', () => {
-    const plan = planApprovalPolicySettingsWrite({
+  it('【修前红】拼装单源 withSeatedReceiptNote：尾注插在会话半边「（即刻生效于后续工具调用）」之后、settings 半边之前（四形回执各一）；缺席原文零变', () => {
+    const note = autoApproveSeatedReceiptNote('auto-approve', 'workspace-write');
+    expect(note).toBeDefined();
+    // settings 半边四形（取规划函数真产物——拼装位的输入面）
+    const ok = planApprovalPolicySettingsWrite({
       policy: 'auto-approve',
       dataDir: null,
-      seatedNote: true,
       writeSettings: () => 'rejected',
     });
-    expect(plan.text).toBe(
+    const rejected = planApprovalPolicySettingsWrite({
+      policy: 'auto-approve',
+      tier: 'danger',
+      dataDir: null,
+      writeSettings: () => 'rejected',
+    });
+    expect(withSeatedReceiptNote(ok.text, note)).toBe(
       '审批策略：auto-approve（即刻生效于后续工具调用）；沙箱在座——沙箱之外的动作将直接拒绝；当前运行环境没有数据目录，未保存为默认值',
     );
-    expect(plan.level).toBe('warn');
-    // 尾注缺席：既有四形零变
-    expect(
-      planApprovalPolicySettingsWrite({ policy: 'auto-approve', dataDir: null, writeSettings: () => 'rejected' }).text,
-    ).toBe('审批策略：auto-approve（即刻生效于后续工具调用）；当前运行环境没有数据目录，未保存为默认值');
+    expect(withSeatedReceiptNote(rejected.text, note)).toBe(
+      '审批策略：auto-approve（即刻生效于后续工具调用）；沙箱在座——沙箱之外的动作将直接拒绝；当前运行环境没有数据目录，未保存为默认值',
+    );
+    // 缺席零变（逐字）
+    expect(withSeatedReceiptNote(ok.text, undefined)).toBe(ok.text);
+    // 尾注恒只插一处（会话半边唯一锚）
+    expect(withSeatedReceiptNote(ok.text, note).split('沙箱在座——')).toHaveLength(2);
   });
 });

@@ -362,3 +362,57 @@ describe('mcp-entry 退出序落盘失败折非零（05 §6.3#6）', () => {
     }
   });
 });
+
+/* ---------------- auto-approve 启动提示（锁 (k)——码面冷读甲路 S4：serve / ACP / MCP 三入口 stderr 写入位补锁） ---------------- */
+
+describe('auto-approve 启动提示三入口 stderr 位（锁 (k)——2026-12-07 全自动审批策略值批：无人值守入口写 stderr 一行、stdout 零污染）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  /** 捕获 process.stderr.write 的文本行（三入口直绑 process.stderr——spy 观测，产码零改） */
+  function spyStderr(): { lines: string[]; restore: () => void } {
+    const lines: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      lines.push(chunk);
+      return true;
+    };
+    return { lines, restore: () => void ((process.stderr as unknown as { write: unknown }).write = original) };
+  }
+  it('【修前红·变异】MCP 入口：settings approvalPolicy=auto-approve → stderr 出提示行、协议线（stdout）零污染；缺省策略不出', async () => {
+    const { rig, entry } = rigMcp(); // 缺省策略——不出形（对照）
+    const quiet = spyStderr();
+    try {
+      await rig.ask('initialize', { protocolVersion: '2025-06-18' });
+      rig.end();
+      await expect(entry).resolves.toBe(0);
+      expect(quiet.lines.join('')).not.toContain('审批策略 auto-approve');
+    } finally {
+      quiet.restore();
+    }
+    const dataDir = mkdtempSync(join(tmpdir(), 'mcp-data-notice-'));
+    dirs.push(dataDir);
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ approvalPolicy: 'auto-approve' }));
+    const faux = fauxProvider({ provider: 'faux-mcp', models: [{ id: 'm1' }] });
+    const rig2 = new JsonRpcRig();
+    const loud = spyStderr();
+    const entry2 = runMcpEntry({
+      io: { input: rig2.input, output: rig2.output },
+      dataDir,
+      cwd: mkdtempSync(join(tmpdir(), 'mcp-ws-')),
+      providers: [faux.provider],
+      model: 'faux-mcp/m1',
+      env: {},
+      version: 'v-test',
+    });
+    try {
+      await rig2.ask('initialize', { protocolVersion: '2025-06-18' });
+      rig2.end();
+      await expect(entry2).resolves.toBe(0);
+      expect(loud.lines.join('')).toContain(NOTICE_WW);
+      // stdout = 协议线，零污染：rig 逐行 JSON.parse——任何非 JSON 行（含提示文案）即抛、entry 不落 0；应答在场 + 落 0 即结构性证明
+      expect(rig2.outbound).toBeGreaterThanOrEqual(1);
+    } finally {
+      loud.restore();
+    }
+  });
+});

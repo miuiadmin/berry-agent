@@ -139,20 +139,28 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     expect(load.settings).toEqual({ sandboxMode: 'read-only', approvalPolicy: 'ask' });
     expect(load.healthy).toBe(true);
   });
-  it('approvalPolicy 三值受理（R190——既有键加法扩值，缺省 ask 不动）：on-request 读入；值域外忽略点名（点名带三值域）', () => {
+  it('approvalPolicy 四值受理（R190 既有键加法扩值 + 2026-12-07 闭集四值——码面冷读甲路 S5：auto-approve 读入）：值域外忽略点名（点名带四值域；auto_approve / always 亦坏词）', () => {
     const dir = tmpDir('settings-policy-r190-');
-    for (const policy of ['ask', 'on-request', 'never'] as const) {
+    for (const policy of ['ask', 'on-request', 'auto-approve', 'never'] as const) {
       writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: policy }));
       // 修前红：旧值域表两值——on-request 落未知键 warn 被丢
       expect(readHostSettings(dir).settings).toEqual({ approvalPolicy: policy });
     }
     // 值域外：忽略该键 + warn 点名（好键照常生效）——点名清单列全三值
-    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'yolo', sandboxMode: 'read-only' }));
-    const { warnings, warn } = captureWarn();
-    const bad = readHostSettings(dir, { warn });
-    expect(bad.healthy).toBe(true);
-    expect(bad.settings).toEqual({ sandboxMode: 'read-only' });
-    expect(warnings.some((w) => w.includes('approvalPolicy 值域外') && w.includes('on-request'))).toBe(true);
+    for (const badWord of ['yolo', 'auto_approve', 'always']) {
+      writeFileSync(
+        join(dir, SETTINGS_BASENAME),
+        JSON.stringify({ approvalPolicy: badWord, sandboxMode: 'read-only' }),
+      );
+      const { warnings, warn } = captureWarn();
+      const bad = readHostSettings(dir, { warn });
+      expect(bad.healthy, badWord).toBe(true);
+      expect(bad.settings, badWord).toEqual({ sandboxMode: 'read-only' });
+      expect(
+        warnings.some((w) => w.includes('approvalPolicy 值域外') && w.includes('auto-approve')),
+        badWord,
+      ).toBe(true);
+    }
   });
   it('approvalPolicy 坏值点名文案表驱动（Wave 3b 泳道 1 冷读 S4）：值域列举取自 safety APPROVAL_POLICY_MODES——表内每一值都在点名文案里，用例随表走（下次扩值不漂移）', () => {
     const dir = tmpDir('settings-policy-warn-table-');

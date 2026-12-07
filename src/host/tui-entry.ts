@@ -237,7 +237,7 @@ export interface TuiEntryOptions {
    */
   readonly sandboxModeSource?: string;
   /**
-   * 审批策略档（透传组合根——04 §9 三值闭集；2026-12-05 YOLO 线 Stage 1 增位：
+   * 审批策略档（透传组合根——04 §9 四值闭集；2026-12-05 YOLO 线 Stage 1 增位：
    * R177 `-a/--approval` 与 `--preset` 的解析值经本位下行装配根四层解析的 CLI 层
    * 胜者——会话无策略事件时的回落值）。注入位在场即胜过旗标解析值。
    */
@@ -1674,6 +1674,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             const confirmDriver = stack.driverOf(confirmSid);
             if (confirmDriver === undefined) {
               backend.notify('会话已不在——未切换沙箱模式', { level: 'warn' });
+              settled(); // 防御位亦结算（码面冷读甲路 S1——并给形的策略回执在此路不发射则漏尾注）
               return;
             }
             // R03 确认回调 = 成对写入点（携配对位——进 danger 且现值非 danger 时落策略事件）
@@ -1735,8 +1736,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         current = stack.sandboxMode;
       }
       const entries = SANDBOX_MODES.map((mode) => ({ mode, detail: SANDBOX_MODE_DETAILS[mode] }));
-      // 审批策略行（R190——07 §4.1 L322 R190 注「审批策略行列三值 ask／on-request／
-      // never」+ 04 §9 审批档位值集条「列三值与来源」）：值域表单源 safety
+      // 审批策略行（R190——07 §4.1 L322 R190 注「审批策略行列值域」+ 04 §9 审批档位值集条「列值域与来源」
+      //——2026-12-07 闭集四值）：值域表单源 safety
       // APPROVAL_POLICY_MODES。当前值与来源读**会话现值**（2026-12-05 YOLO 线 Stage 1
       // ——05 §1.1 session/approval-policy 行呈现消费位「/permissions 当前值与来源」+
       // 04 §9 L352 ① 来源词两值：explicit → 「本会话内切换」、mode-pair → 「随无沙箱

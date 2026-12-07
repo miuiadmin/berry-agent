@@ -660,6 +660,83 @@ describe('explain 四档分支 auto-approve（2026-12-07 全自动审批策略�
     expect(levelLine(host, 'read')).toContain('read 档放行');
   });
 
+  // 码面冷读甲路 F1：explain 在「auto-approve × 危险命令命中 × 落表 allow 命中」须与守门同判——先判 allow 命中
+  //（04 L350 承乙路 B1/B4 注 ③：allow 命中时 (4) 照放行、章词 policy-allow:<序>；无 allow 命中才到 (5′)）
+  it('【修前红】auto-approve × 危险命令命中 × 落表 allow 命中 → explain 出「命中 policy-allow:0 → 免问放行」+ 条目行、不含「无命中」；与守门 allowReason 同判（同源锁）', async () => {
+    const dir = tmpDir('approval-explain-auto-allow-');
+    writeFileSync(
+      join(dir, TOOL_POLICY_BASENAME),
+      JSON.stringify({ entries: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }] }),
+    );
+    const text = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: dir,
+        status: { mode: 'danger', policy: AA, modeSource: 'CLI --sandbox', policySource: 'CLI --approval' },
+      }),
+    );
+    expect(text.ok).toBe(true);
+    const execLine = text.text.split('\n').find((l) => l.trimStart().startsWith('exec 级别'))!;
+    expect(execLine).toContain('命中 policy-allow:0');
+    expect(execLine).toContain('免问放行（advisory——confine/沙箱面照走）');
+    expect(execLine).not.toContain('无命中'); // 头句「无命中的结论按…判」是条件从句——只判结论行
+    expect(text.text).not.toContain('policy-auto-approve'); // (4) 在前——章词是 policy-allow，不落 (5′)
+    expect(text.text).toContain('git stash'); // 条目行在场
+    // 无 allow 命中（空表）才到 (5′)——既有读数零变
+    const noHit = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: emptyPolicyDir(),
+        status: { mode: 'danger', policy: AA, modeSource: 'CLI --sandbox', policySource: 'CLI --approval' },
+      }),
+    );
+    expect(noHit.text).toContain('无命中——免问放行（policy-auto-approve');
+    // 同源锁：守门真派发同输入——allowReason = policy-allow:0、零审批调用（explain 的结论行与守门章词同源）
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames(TOOL_EVENT_NAMES);
+    let asks = 0;
+    installSafetyGate(dispatch, {
+      approval: {
+        policyMode: AA,
+        ask: async () => {
+          asks += 1;
+          return { outcome: 'rejected' as const, source: 'policy-auto-approve' as const };
+        },
+      },
+      workspace: '/workspace/demo',
+      mode: () => 'danger',
+      dataDir: dir,
+      toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }],
+    });
+    const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+      tool: { name: 'bash', description: '', parameters: {}, effect: 'exec', execute: async () => ({ content: [] }) },
+      args: { command: 'git stash drop' },
+      toolCallId: 'c',
+      mutated: false,
+    });
+    expect(out.allowReason).toBe('policy-allow:0');
+    expect(out.outcome).toBeUndefined();
+    expect(asks).toBe(0);
+  });
+
+  it('对照（零变）：on-request × 同输入（危险命令命中 × 落表 allow 命中）——(3″) 命中行 + 档位分支照问照审，allow 命中行不出（S-a）', () => {
+    const dir = tmpDir('approval-explain-or-allow-');
+    writeFileSync(
+      join(dir, TOOL_POLICY_BASENAME),
+      JSON.stringify({ entries: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }] }),
+    );
+    const text = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: dir,
+        status: { mode: 'danger', policy: 'on-request', modeSource: 'CLI', policySource: 'CLI' },
+      }),
+    );
+    expect(text.text).toContain('照问照审（已知危险命令');
+    expect(text.text).toContain('落表允许条目与粘性不免问');
+    expect(text.text).not.toContain('免问放行（advisory');
+  });
+
   it('免问放行行的升权尾注（干跑恒无实参——结构性不可达，只作尾注）：「携升权申请时直接拒、不发起询问」', () => {
     const inside = explainUnder2('danger', 'bash', 'npm test');
     expect(levelLine(inside, 'exec')).toContain('携升权申请时直接拒、不发起询问');

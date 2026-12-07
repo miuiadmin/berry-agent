@@ -181,14 +181,14 @@ export interface ConversationStackOptions {
   /** 沙箱档位取值器（缺省 workspace-write——04 §7 缺省档） */
   readonly sandboxMode?: () => SandboxMode;
   /**
-   * 审批策略档（04 §9 两旋钮之二——ask／on-request／never 三值闭集，R190；
+   * 审批策略档（04 §9 两旋钮之二——四值闭集 ask／on-request／auto-approve／never；
    * 缺省不注入 = 单源常量 DEFAULT_APPROVAL_POLICY（2026-12-07 缺省翻档 on-request）。装配根四层解析胜者注入：CLI
    * --preset/旗标 > settings.json > 代码常量；会话策略层在驱动面另有 override，
    * 不经本位）
    */
   readonly approvalPolicy?: ApprovalPolicyMode;
   /**
-   * 审批策略档来源标注（R190——/permissions 审批策略行「列三值与来源」的来源
+   * 审批策略档来源标注（R190——/permissions 审批策略行「列值域与来源」的来源
    * 位；装配根注入四层解析胜者的来源词，与 /approval status 的 policySource
    * 同一标注）。缺省不注入 = 读面 undefined（来源诚实缺席——行文案省来源段）。
    */
@@ -456,7 +456,7 @@ export interface ConversationStack {
   readonly approvalPolicy: ApprovalPolicyMode;
   /**
    * 审批策略来源活读（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——07 §4.1
-   * L322 R190 注「/permissions 审批策略行列三值与来源」的来源位）：装配根
+   * L322 R190 注「/permissions 审批策略行列值域与来源」的来源位）：装配根
    * 注入的四层解析胜者来源词（与 /approval status 的 policySource 同一标注）；
    * undefined = 装配根未注入（来源诚实缺席——行文案省来源段，不臆造）。
    */

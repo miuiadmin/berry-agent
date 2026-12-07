@@ -90,7 +90,8 @@ describe('会话级审批策略档位 · append 面（conversation 件档位切�
 
   it('【修前红】append 坏词 fail-loud：APPROVAL_POLICY_INVALID（三值闭集外不入账——零入账）', () => {
     const log = new SessionLog({ sessionId: 's-ap-bad-append' });
-    for (const bad of ['yolo', 'ON-REQUEST', 'ask ', '', null, undefined, 1]) {
+    // 码面冷读甲路 S5：auto_approve / always 两坏词补锁（04 §9 L317 ④——auto_approve / yolo / always 仍是坏词）
+    for (const bad of ['yolo', 'auto_approve', 'always', 'ON-REQUEST', 'ask ', '', null, undefined, 1]) {
       expect(
         catchCode(() => setSessionApprovalPolicy(log, bad as string, 'explicit')),
         `坏词 ${String(bad)}`,
@@ -125,6 +126,13 @@ describe('会话级审批策略档位 · fold 读面（全量正扫、末条胜�
     const log = new SessionLog({ sessionId: 's-ap-bad-fold' });
     setSessionApprovalPolicy(log, 'ask', 'explicit');
     appendRaw(log, { policy: 'SUPER', source: 'explicit' }); // 中段坏词
+    // 码面冷读甲路 S5：闭集外形近词（auto_approve / always）在 fold 面同为坏词——fail-loud 不静默取尾档
+    const nearMiss = new SessionLog({ sessionId: 's-ap-bad-near' });
+    appendRaw(nearMiss, { policy: 'auto_approve', source: 'explicit' });
+    expect(catchCode(() => foldSessionApprovalPolicy(nearMiss.events(), 'ask'))).toBe('APPROVAL_POLICY_INVALID');
+    const alwaysBad = new SessionLog({ sessionId: 's-ap-bad-always' });
+    appendRaw(alwaysBad, { policy: 'always', source: 'explicit' });
+    expect(catchCode(() => foldSessionApprovalPolicy(alwaysBad.events(), 'ask'))).toBe('APPROVAL_POLICY_INVALID');
     setSessionApprovalPolicy(log, 'never', 'mode-pair');
     expect(catchCode(() => foldSessionApprovalPolicy(log.events(), 'ask'))).toBe('APPROVAL_POLICY_INVALID');
     // 尾段坏词同样抛（载荷缺 policy / 非对象同归坏词）

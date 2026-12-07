@@ -75,7 +75,20 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
     expect(out.message).toContain(PERMISSIONS_USAGE); // 用法行
   });
 
+  it('auto-approve 受理（2026-12-07 闭集四值）：--approval-policy=auto-approve 两路并写形解析通过、tier 与 policy 如值', () => {
+    const out = parsePermissionsArgs(['danger', '--approval-policy=auto-approve']);
+    expect(out).toEqual({ ok: true, value: { tier: 'danger', policy: 'auto-approve' } });
+    const pure = parsePermissionsArgs(['--approval-policy=auto-approve']);
+    expect(pure).toEqual({ ok: true, value: { policy: 'auto-approve' } });
+  });
+
   it('未知审批策略：回执带策略闭集清单（四值——2026-12-07 闭集扩 auto-approve，值域单源 APPROVAL_POLICY_MODES）+ 用法行', () => {
+    // 码面冷读甲路 S5：auto_approve / always 两坏词同拦（04 §9 L317 ④）
+    for (const bad of ['yolo', 'auto_approve', 'always']) {
+      const rejected = parsePermissionsArgs(['danger', `--approval-policy=${bad}`]);
+      expect(rejected.ok, bad).toBe(false);
+      if (!rejected.ok) expect(rejected.message, bad).toContain(`未知审批策略「${bad}」`);
+    }
     const out = parsePermissionsArgs(['danger', '--approval-policy=yolo']);
     expect(out.ok).toBe(false);
     if (out.ok) throw new Error('unreachable');

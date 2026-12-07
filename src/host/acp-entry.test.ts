@@ -4307,3 +4307,37 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
     }
   });
 });
+
+/* ---------------- auto-approve 启动提示（锁 (k)——码面冷读甲路 S4：ACP 入口 stderr 写入位补锁） ---------------- */
+
+describe('auto-approve 启动提示 ACP 入口 stderr 位（锁 (k)——2026-12-07 全自动审批策略值批）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  it('【修前红·变异】settings approvalPolicy=auto-approve → stderr 出提示行（stdout = ACP 线协议通道零污染——握手与建会话照常）；缺省策略不出', async () => {
+    // 提示行在装配后立即写（bootGateRig 返回前）——spy 须在起 rig 之前装
+    const errSpy: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      errSpy.push(chunk);
+      return true;
+    };
+    let loud: Awaited<ReturnType<typeof bootGateRig>> | undefined;
+    let quiet: Awaited<ReturnType<typeof bootGateRig>> | undefined;
+    try {
+      loud = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' }, approvalPolicy: 'auto-approve' });
+      // bootGateRig 已完成 initialize + session/new（协议线往返正常 = stdout 未污染）
+      expect(loud.out.lines.length).toBeGreaterThan(0);
+      expect(errSpy.join('')).toContain(NOTICE_WW);
+      errSpy.length = 0;
+      quiet = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+      expect(errSpy.join('')).not.toContain('审批策略 auto-approve');
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+      loud?.input.end();
+      quiet?.input.end();
+      await Promise.allSettled([loud?.entry, quiet?.entry]);
+    }
+    await expect(loud!.entry).resolves.toBe(0);
+    await expect(quiet!.entry).resolves.toBe(0);
+  });
+});

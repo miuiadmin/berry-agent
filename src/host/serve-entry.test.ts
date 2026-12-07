@@ -1531,3 +1531,43 @@ describe('stdio 入站环：过载断连后同 chunk 余行不再分派', () => 
     }
   });
 });
+
+/* ---------------- auto-approve 启动提示（锁 (k)——码面冷读甲路 S4：serve 入口 stderr 写入位补锁） ---------------- */
+
+describe('auto-approve 启动提示 serve 入口 stderr 位（锁 (k)——2026-12-07 全自动审批策略值批）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  it('【修前红·变异】settings approvalPolicy=auto-approve → stderr 出提示行（stdout = 协议线零污染——WireRig 逐帧解析不炸）；缺省策略不出', async () => {
+    const loud = rigServe({ port: 0 }, undefined, undefined, undefined, 'auto-approve');
+    const errSpy: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      errSpy.push(chunk);
+      return true;
+    };
+    try {
+      // 任一合法帧往返即证协议线未被污染（WireRig 逐帧解析）
+      loud.rig.send({ verb: 'prompt', messageId: 'notice-1', content: '首问' });
+      await loud.rig.until(() => loud.rig.frames.some((f) => f.kind === 'ack'));
+      expect(errSpy.join('')).toContain(NOTICE_WW);
+      await closeExpect0(loud.rig, loud.entry);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+    }
+    const quiet = rigServe({ port: 0 });
+    const quietSpy: string[] = [];
+    const original2 = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      quietSpy.push(chunk);
+      return true;
+    };
+    try {
+      quiet.rig.send({ verb: 'prompt', messageId: 'notice-2', content: '首问' });
+      await quiet.rig.until(() => quiet.rig.frames.some((f) => f.kind === 'ack'));
+      expect(quietSpy.join('')).not.toContain('审批策略 auto-approve');
+      await closeExpect0(quiet.rig, quiet.entry);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original2;
+    }
+  });
+});

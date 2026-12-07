@@ -1268,11 +1268,16 @@ describe('升权单问律全链（守门 + 工具腿——2026-12-05 YOLO 线 St
     expect(rig.asked).toHaveLength(0);
     expect(rig.decided).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
     expect(rig.runs()).toBe(0);
-    // 工具腿回执按拒绝来源拼句（policy-auto-approve 策略拒与人拒可辨——04 §9 L350 主控补充注〔承乙路 S11〕⑤）
+    // 工具腿回执 = 04 §9 L350 收尾注 ①(ii) 定句逐字（码面冷读甲路 S3——单源 autoApproveEscalationDenial，
+    // 与守门升权单问位同件；不再内联第三份文案）；修前形「升权审批未通过（…审批策略 auto-approve…）」自此退役
     expect(result.isError).toBe(true);
-    expect(result.text).toContain('升权审批未通过');
-    expect(result.text).toContain('policy-auto-approve');
-    expect(result.text).not.toContain('结果 rejected）'); // 修前形「结果 rejected」——与人拒不可辨
+    expect(result.text).toContain(
+      '[sandbox: escalation denied] 未执行：沙箱升权申请。审批策略 auto-approve 不发起询问，也不授予沙箱外权限；' +
+        '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。',
+    );
+    expect(result.text).not.toContain('升权审批未通过'); // 旧内联形退役（策略拒）
+    expect(result.text).not.toContain('结果 rejected）'); // 与人拒可辨
+    expect(result.text).not.toContain('发起升权'); // 不拼「发起升权」提示
   });
 
   it('(i) 升权拒回执零变锁（取例档 never × workspace-write——dev 基即绿）：人拒 / never 拒形回执沿旧、不出现 policy-auto-approve', async () => {

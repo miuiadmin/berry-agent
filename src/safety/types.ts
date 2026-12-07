@@ -25,8 +25,6 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
  * `on-request`**——04 §9 L317 本日批注 ①②；序即呈现序）：
  * - `ask` = write／exec 一律走审批对发起用户问询（悬置待决；无人应答
  *   fail-closed）；
- * - `ask` = write／exec 一律走审批对发起用户问询（悬置待决；无人应答
- *   fail-closed）；
  * - `on-request` = **沙箱围禁面免问**（04 L350 追注——围禁面 = fs 写族与沙箱
  *   exec 腿，名册单源 `sandbox.ts`；宿主侧 write／exec 档工具不在受托范围、照问
  *   与 ask 档同形）——守门评估序 (5) fence 前核与 (6) ask 之间增「沙箱内免问」位：

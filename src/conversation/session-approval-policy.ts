@@ -6,7 +6,7 @@
  *
  * 三面：
  *  - **append 面** setSessionApprovalPolicy：词法校验 fail-loud 在 append **之前**
- *    ——`policy` 三值闭集外抛 APPROVAL_POLICY_INVALID（02 §5.3 APPROVAL_ 族首码，
+ *    ——`policy` 四值闭集外抛 APPROVAL_POLICY_INVALID（02 §5.3 APPROVAL_ 族首码，
  *    conversation/codes.ts 注册位），`source` 两值闭集外（含缺席）同抛（写入者
  *    恒写 source——坏值零入账）；合法才 append durable 事件
  *    `session/approval-policy {policy, source}`（词汇闸只查注册不查 owner 域）；
@@ -100,7 +100,7 @@ function invalidSourceMessage(value: unknown): string {
 }
 
 /**
- * 单条事件 → 结构值（三个读面共用的校验 + 归一单元）：`policy` 三值闭集外
+ * 单条事件 → 结构值（三个读面共用的校验 + 归一单元）：`policy` 四值闭集外
  * （含载荷非对象 / 缺位）抛 APPROVAL_POLICY_INVALID；`source` 缺席或值域外按
  * `mode-pair` 保守读（不铸码）。
  */
@@ -110,7 +110,7 @@ function entryOf(event: SessionEvent): SessionApprovalPolicyEntry {
       ? (event.data as Partial<SessionApprovalPolicyEventData>)
       : null;
   const policy = data?.policy;
-  // 全量正扫 fail-loud：载荷缺 policy / 非对象 / 三值闭集外一律抛——不静默跳过
+  // 全量正扫 fail-loud：载荷缺 policy / 非对象 / 四值闭集外一律抛——不静默跳过
   if (!isApprovalPolicyMode(policy)) {
     throw new BaseError('APPROVAL_POLICY_INVALID', invalidEventPolicyMessage(policy));
   }
@@ -171,7 +171,7 @@ export function lastExplicitApprovalPolicy(events: readonly SessionEvent[]): App
 /**
  * 档位切换 append 面（单写者律：宿主装配独占——/permissions 内联形与弹层条目、
  * R03 确认闸模式对写入消费；不注册 ctx.get 服务面，插件结构性不可达）。词法
- * 校验 fail-loud 在 append **之前**——`policy` 三值闭集外抛 APPROVAL_POLICY_INVALID、
+ * 校验 fail-loud 在 append **之前**——`policy` 四值闭集外抛 APPROVAL_POLICY_INVALID、
  * `source` 两值闭集外（含缺席）同抛（写入者恒写 source），坏值零入账；合法即
  * append `session/approval-policy {policy, source}` durable 事件（append 即切换、
  * 重放即恢复）。

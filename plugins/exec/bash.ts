@@ -17,6 +17,7 @@ import { BaseError, type AgentToolResult, type ToolDefinition } from '../../src/
 import { Type } from 'typebox';
 import {
   adjudicateToolLegDenial,
+  autoApproveEscalationDenial,
   canonicalPath,
   deriveWritableRoots,
   escalationHintMarker,
@@ -350,9 +351,11 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
             // 不授予沙箱外权限——升权拒回执 (ii) 定句，不拼「发起升权」提示；policy-never /
             // policy-auto-approve 策略拒与人拒「结果 rejected」可分辨）；来源缺席 = 既有形
             //（never 形回执不在本批——同病另立题：沿旧「结果 rejected」形不动）
+            // 策略拒引 04 §9 L350 收尾注 ①(ii) 定句单源（autoApproveEscalationDenial——与守门升权单问位同件、
+            // 逐字；码面冷读甲路 S3：修前为内联第三份文案）；码前缀 [sandbox: escalation denied] 沿守门 block 形
             const text =
               decision.source === 'policy-auto-approve'
-                ? `升权审批未通过（${mode} → ${valid.target}，审批策略 auto-approve 不发起询问，也不授予沙箱外权限——policy-auto-approve）——本次调用拒绝执行；要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）`
+                ? autoApproveEscalationDenial()
                 : `升权审批未通过（${mode} → ${valid.target}，结果 ${decision.outcome}）——本次调用拒绝执行`;
             return {
               content: [{ type: 'text', text }],

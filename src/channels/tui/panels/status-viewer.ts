@@ -231,7 +231,7 @@ export function middleTruncatePath(value: string, maxWidth: number): string {
 /**
  * 审批策略值词（R87——与 /permissions 面板 `审批策略：<值>` 同源原值）。三值齐
  * `ask` / `on-request` / `never`（2026-12-05 YOLO 线 Stage 0——07 篇 L293 本日批注 ②：
- * 修前只列两值、`on-request` 走回落裸词；R190 三值闭集补全——与 safety
+ * 修前只列两值、`on-request` 走回落裸词；R190 三值补全 + 2026-12-07 四值（auto-approve）——与 safety
  * APPROVAL_POLICY_MODES 值域同集，channels 不 import safety〔边表律〕故本表
  * 自持呈现词、由装配测试对拍）。
  */

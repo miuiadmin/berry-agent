@@ -68,7 +68,7 @@ export interface OpenToolsOptions {
   /** 审批 ask 呈现面（透传审批装配；缺席 = 无应答者 fail-closed） */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
   /**
-   * 审批策略档（缺省 'ask'——04 §9 三值闭集 ask／on-request／never，R190）。
+   * 审批策略档（缺省 = safety 单源常量 DEFAULT_APPROVAL_POLICY〔on-request〕——04 §9 四值闭集）。
    * 两消费位：审批服务 policyMode（never 拒／其余照问）与守门行 (5′) 免问位
    * （on-request → 沙箱内 write／exec 免问、携升权申请照问）。
    * 两形（2026-12-05 YOLO 线 Stage 1）：定值（单会话测试形）或 per-session 取值器
