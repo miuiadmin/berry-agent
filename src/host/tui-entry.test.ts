@@ -6031,6 +6031,51 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     },
   );
 
+  // 乙路闭合确认 T6（F-B2-noclear 是承重行——「结算即清待发位」不是防御位）：纯策略形已发过回执（待发位曾被占）
+  // → 聚焦会话被 retire（无驱动）→ 并给形 /permissions danger --approval-policy=never：策略半边与档位半边各自
+  //「先进入一个会话」早返（零写入、不写新待发位），但档位半边早返仍走 settled() → emitPolicyReceipt——
+  // 待发位若未在上一笔结算时清空即补发陈旧回执，挂在一条什么都没做的命令上
+  it('【修前红·变异 F-B2-noclear】无会话并给形早返后 settled() 不补发陈旧策略回执（纯策略形发过回执 → retire → 并给形：策略回执零条、通知尾两条「先进入一个会话」）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-fb2-t6-data-'), rigDir('tui-yolo-fb2-t6-ws-'), {
+      flags: { noPlugins: false, debug: false, approval: 'ask' },
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      // 1. 纯策略形：写入 + 回执立即发射（待发位被占后随即结算）
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=on-request\r');
+      await until(() =>
+        squash(io.output.slice(mark)).includes(squash('审批策略：on-request（即刻生效于后续工具调用）')),
+      );
+      // 2. 聚焦会话 retire → 无驱动（策略半边与档位半边都走「先进入一个会话」早返）
+      expect(stack.manager.retire(sid)).toBe(true);
+      expect(stack.driverOf(sid)).toBeUndefined();
+      notifyCapture.calls.length = 0; // 发射账清零——自此起算的账只有本命令的
+      // 3. 并给形（显式 never——第三形，携 onSettled）：两半边各自 warn 早返、零写入
+      mark = io.output.length;
+      io.send('/permissions danger --approval-policy=never\r');
+      await until(() => notifyCapture.calls.some((call) => call.message === '先进入一个会话，再设置沙箱模式'));
+      // 4. 断言：通知尾恰两条「先进入一个会话」（策略半边在前、档位半边在后）；策略回执零条（陈旧回执不补发）
+      expect(notifyCapture.calls.map((call) => call.message).slice(-2)).toEqual([
+        '先进入一个会话，再设置审批策略',
+        '先进入一个会话，再设置沙箱模式',
+      ]);
+      expect(notifyCapture.calls.filter((call) => call.message.startsWith('审批策略：'))).toHaveLength(0);
+      expect(notifyCapture.calls.every((call) => call.level === 'warn')).toBe(true);
+      // 回执面直证：清账后屏上无任何策略回执行（两半边都未执行——无「审批策略：」回执）
+      expect(squash(io.output.slice(mark))).not.toContain(squash('审批策略：on-request（'));
+      expect(squash(io.output.slice(mark))).not.toContain(squash('审批策略：never（'));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
   it('模式对 · 恢复值 = 最近一条 explicit ?? boot：显式 never → 经 R03 进 danger（配对）→ 切出恢复为 never（其后 mode-pair 条目不改写恢复基线）', async () => {
     const stacks: ConversationStack[] = [];
     const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-rv-data-'), rigDir('tui-yolo-pair-rv-ws-'), {
