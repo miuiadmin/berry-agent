@@ -22,11 +22,14 @@ export {
   type CompactionSlotsOptions,
 } from './slots.js';
 export {
+  MAX_SEGMENT_RANGES,
   SUMMARY_PREFIX,
+  UNION_BUDGET_RATIO,
   buildSummaryPrompt,
   evaluateThreshold,
   inCooldown,
   planFromRange,
+  planFromRanges,
   planSegment,
   previousSummaryText,
   summaryBudgetFor,

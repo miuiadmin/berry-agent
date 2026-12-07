@@ -7,10 +7,12 @@
  * 种子（forkPrefix/slicePrefix/ensureSeeded）+ 导入四闸。
  * 物理落盘（write-behind 批落/SQLite）在 persist（L2，依赖本模块）；ctx.sessions
  * 只读服务面随 host 装配批接线。
+ * 批 D·⑤（2026-12-05）：effectiveSummarySeqsOf——生效摘要载体 seq 集（全日志
+ * compaction/surface 的 summarySeq），呈现层压缩分隔行判据的单源纯函数。
  */
 import './codes.js';
 
-export { SessionLog } from './session.js';
+export { SessionLog, effectiveSummarySeqsOf, isInterTurnEvent } from './session.js';
 export type { SessionLogOptions, AppendOptions } from './session.js';
 export * from './snapshot.js';
 export * from './budget.js';
@@ -36,9 +38,11 @@ export {
   applyOcclusion,
   occludedSeqs,
   deriveMessages,
+  projectedCharCountsOf,
   projectedJsonChars,
+  splitCharCounts,
 } from './derive.js';
-export type { ProjectedMessage, ProjectedToolCall, FoldState } from './derive.js';
+export type { ProjectedCharCounts, ProjectedMessage, ProjectedToolCall, FoldState } from './derive.js';
 export { recoverClosers, firstSeqBreak, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './recover.js';
 export type { SyntheticDraft } from './recover.js';
 export { forkPrefix, slicePrefix, isSeededPrefix } from './fork.js';

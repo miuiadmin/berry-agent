@@ -27,7 +27,13 @@ import type {
   ToolDefinition,
   UserMessage,
 } from '../contracts/index.js';
-import type { ApprovalRequest, ApprovalOutcome, SandboxMode, SandboxService } from '../safety/index.js';
+import type {
+  ApprovalOutcome,
+  ApprovalPolicyMode,
+  ApprovalRequest,
+  SandboxMode,
+  SandboxService,
+} from '../safety/index.js';
 
 /**
  * turn 级 auto-retry 策略（04 §3.3 条 6）：conversation 自持声明——值配置
@@ -620,8 +626,11 @@ export interface ExecSessionDeps {
   readonly currentMode: (sessionId?: string) => SandboxMode;
   /** 沙箱服务（受限档包装；缺席则受限档 fail-closed 拒裸跑） */
   readonly sandboxService?: SandboxService;
-  /** 升权审批面（缺席则升权请求 fail-closed 拒——不给「无审批静默放行」） */
-  readonly approval?: { ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome }> };
+  /** 升权审批面（缺席则升权请求 fail-closed 拒——不给「无审批静默放行」；policyMode 读面供真沙箱拒绝尾注〔S-B3〕消费） */
+  readonly approval?: {
+    ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome }>;
+    readonly policyMode?: ApprovalPolicyMode;
+  };
   /**
    * 会话授予根 live 取值器（六役 A1 复核定形——两道防线同根集，04 §7 补钉①
    * 六役定形注）：在场时 bash 沙箱 workspace-write 档可写根并入授予根（与
@@ -631,6 +640,13 @@ export interface ExecSessionDeps {
   readonly grantedRoots?: () => string[];
   /** 环境源（bash 发现序读面） */
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * B1 呈现消毒器（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权 ask
+   * 载荷携 toolCall〔消毒后形〕——与守门 (6) 同一 scrub seam）：open-tools 装配位把注入
+   * 守门行的同一闭包同时注入 exec 件。纯透传字段——消费语义在 exec 件 createBashTool；
+   * 缺省无消毒（原值透传——独立装配 / 单测形）。
+   */
+  readonly scrubForPresentation?: (args: Record<string, unknown>) => Record<string, unknown>;
 }
 
 /**

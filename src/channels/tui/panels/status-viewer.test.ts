@@ -12,6 +12,7 @@ import {
   buildStatusLines,
   homeRelativePath,
   middleTruncatePath,
+  PERMISSION_POLICY_WORDS,
   permissionsValue,
   StatusViewer,
   statusText,
@@ -179,19 +180,20 @@ describe('buildStatusLines 行集构造（纯函数——R87 FieldFormatter 形�
 });
 
 describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Codex card.rs:857-895）', () => {
-  it('【修前红】权限行：三档 sandbox × 两档 policy 文案表；danger + never 整词「完全访问」；装配缺席不推行', () => {
+  it('【完全访问勘正修前红】权限行：三档 sandbox × 三档 policy 恒取通式 `原词（策略词）`——danger + never 显「无沙箱（never）」（never = 直接拒，「完全访问」与机制相反）；装配缺席不推行', () => {
     expect(permissionsValue('只读', 'ask')).toBe('只读（ask）');
     expect(permissionsValue('只读', 'never')).toBe('只读（never）');
     expect(permissionsValue('工作区写', 'ask')).toBe('工作区写（ask）');
     expect(permissionsValue('工作区写', 'never')).toBe('工作区写（never）');
     expect(permissionsValue('无沙箱', 'ask')).toBe('无沙箱（ask）');
-    expect(permissionsValue('无沙箱', 'never')).toBe('完全访问');
+    expect(permissionsValue('无沙箱', 'never')).toBe('无沙箱（never）'); // 修前红锚：特判「完全访问」翻为通式
+    expect(permissionsValue('无沙箱', 'on-request')).toBe('无沙箱（on-request）'); // 等值子断言（修前回落裸词同串——非红锚，词表键锁见下例）
     const lines = buildStatusLines({
       ...DATA,
       permissions: permissionsValue('无沙箱', 'never'),
       instructionsFile: null,
     });
-    expect(valueOf(rowOf(lines, '权限')!)).toBe('完全访问');
+    expect(valueOf(rowOf(lines, '权限')!)).toBe('无沙箱（never）'); // 修前红锚（整卡渲染行值）
     expect(valueOf(rowOf(lines, '指令文件')!)).toBe('<无>'); // 缺席 `<无>`
     expect(valueOf(rowOf(buildStatusLines({ ...DATA, instructionsFile: 'AGENTS.md' }, undefined), '指令文件')!)).toBe(
       'AGENTS.md',
@@ -202,6 +204,19 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
     // 行序：运行时段 版本 → 模型 → 模型凭证 → 权限 → 指令文件
     const order = ['版本', '模型', '模型凭证', '权限', '指令文件'].map((label) => indexOfRow(lines, label));
     expect(order.every((idx, i) => idx > (i === 0 ? -1 : order[i - 1]!))).toBe(true);
+  });
+
+  it('【修前红】策略词表 PERMISSION_POLICY_WORDS 四值齐（ask / on-request / auto-approve / never——R190 三值补全 + 2026-12-07 闭集四值；未登记词回落裸词）', () => {
+    expect(Object.keys(PERMISSION_POLICY_WORDS).sort()).toEqual(['ask', 'auto-approve', 'never', 'on-request']);
+    expect(PERMISSION_POLICY_WORDS['on-request']).toBe('on-request');
+    expect(PERMISSION_POLICY_WORDS).toEqual({
+      ask: 'ask',
+      'on-request': 'on-request',
+      'auto-approve': 'auto-approve',
+      never: 'never',
+    });
+    // 权限行通式：「无沙箱（auto-approve）」不回落裸词形（修前 auto-approve 未登记——permissionsValue 回落原词恰等，词面不可辨；锁表在场）
+    expect(permissionsValue('无沙箱', 'auto-approve')).toBe('无沙箱（auto-approve）');
   });
 
   it('【修前红】模型行括号段附当前思考级别 dim（「（可用 3 档 · 思考 高）」——note 尾段）；缺席不出思考位', () => {

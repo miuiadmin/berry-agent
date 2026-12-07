@@ -86,6 +86,10 @@ import type { BudgetBroadcastEntry, BudgetBroadcastFace } from './budget-broadca
 // foldErrorText 单源折面（wf_3c8b00b8 组α）——onRestore 双保险 catch 消费
 import { foldErrorText } from '../channels/index.js';
 import type { SqliteDatabase } from '../persist/index.js';
+// 非 turn 体事件判定（session 件单源——05 §2.1 边缘纪律第五形批注）：boot 重挂回扫的中性词集按
+// 「非 turn 体事件 − 状态词」取（03 §10.8 obs-b 例外注行尾批注④ boot 侧——新核心非 turn 体词自动
+// 入集，不逐词列举）
+import { isInterTurnEvent } from '../session/index.js';
 import { createDangerGate, createSandboxService, DANGER_V1_ACTIONS, normalizeDangerMandate } from '../safety/index.js';
 // R1 桥 confine 类型面（SandboxMode = SharedPluginHostDeps.bootSandboxMode 位 /
 // SandboxService = confinedSpawnFace 包装位——03 §10.1:915-918）
@@ -1737,21 +1741,107 @@ export interface GoalFace {
 }
 
 /**
- * boot 重挂尾窗宽（goal L4-1 与 issue 停靠恢复批共用——04 §5 停靠登记
- * daemon 重启恢复律：装载期尾词回扫的尾窗 W 条。锚 obs-b STATE_SCAN_WINDOW
- * 同值另裁——判据射界分立〔05 §4 L4-1 对端注：obs-b 猝死中断态推导与本处恢复
- * 判据两实现禁互相调用/复用；goal 与 issue 两恢复判据同族同集，跳过判定
- * 单源共用不破射界〕）。
+ * boot 重挂回扫段长（goal L4-1 与 issue 停靠恢复批共用——04 §5 停靠登记 daemon 重启恢复律；行尾
+ * 2026-12-06 规范先行批注②）：不设固定窗——自尾**分段回扫**至首条非中性事件（中性词集见
+ * isReparkNeutralWord——03 §10.8 obs-b 例外注行尾批注④ boot 重挂回扫侧同一补集规则）：段长 96、
+ * 逐段向前、至日志起点止（钉到日志起点的末段段长收为余量）。定窗的漏挂形：goal 侧 run 桥接的计量笔
+ * 扇出（每条带计量的 assistant/message 结算后转抄一笔 llm/usage——结构性落在停靠词之后）吃掉余量，
+ * 桥接 ×28 + 摘要计量笔 + 64 条 surface 的块即漏挂；obs 侧同形把其前的 session/paused 挤出窗、
+ * 误落兜底。与 obs 侧 scanBackForState 的回扫射界分立〔04 §5 L4-1 行尾批注：两侧各立同集真值表锁、
+ * 禁互相调用 / 复用——分立的根据只剩判据语义不同（obs：四档映射 + 窗尽兜底；boot：停靠形 iff +
+ * 窗尽放过 / 清行）与读面不同；goal 与 issue 两恢复判据同族，回扫单源共用不破射界〕。
  */
-const BOOT_REPARK_SCAN_WINDOW = 20;
+const BOOT_REPARK_SCAN_SEGMENT = 96;
 
 /**
- * boot 重挂回扫的审计词跳过判定（goal L4-1 与 issue 停靠恢复批共用）：
- * 跳过集 = {llm/usage、compaction/*}（记账/压缩词不掩尾词、也不构成停靠
- * 形态）。射界注记同上——与 obs-b tailEvent 的 {compaction/*} 跳过集分立，
- * 禁互相调用/复用。
+ * boot 重挂回扫防御帽（条）：自尾回扫累计读到的中性事件数达帽即止——超出按窗尽处置（goal 侧
+ * 放过不挂、issue 侧按非停靠形清行）。≈ 三十个满块——审计尾超帽仍漏挂，人工道 /goal wake、
+ * 外部活动重触发兜底；真实流的中性尾远小于帽（单块 ≤ 67 事件 + 计量笔扇出）。
  */
-const isReparkAuditWord = (type: string): boolean => type === 'llm/usage' || type.startsWith('compaction/');
+const BOOT_REPARK_SCAN_LIMIT = 2_048;
+
+/**
+ * 自尾分段回扫至首条非中性事件（goal L4-1 与 issue 停靠恢复批共用——04 §5 两处行尾 2026-12-06
+ * 规范先行批注②）：读面给升序窄读（fromSeq + toSeq + limit——闭区间上界钉段：store 按 time 排序，
+ * fromSeq + limit 形在时钟回拨时会把段首行挤出 LIMIT → 放过 / 清行），每段取
+ * [segmentTop − 段长 + 1, segmentTop]，**段内先按 seq 升序排序**（段内序无关：store 段内
+ * `ORDER BY time, session_id, seq`，自返回数组尾端回溯则时钟回拨落在停靠词↔唤醒词 / 回合体之间时
+ * 先撞见回拨词——应不命中的命中、应命中的被挤出；闭区间 + limit = 区间宽取回区间内全部行，只差
+ * 次序）再自段尾回溯跳过中性词，首条非中性词即返；整段皆中性词则向前再取一段，至日志起点或防御帽
+ * 止 = undefined（窗尽——调用方按各自窗尽处置）。末段取 min(段长, 帽 − 已读) 条——帽是精确的累计条数。
+ * 坏行注：坏 data 行被读面跳过（warn 留痕）——不影响段衔接（衔接位由 seq 定、不由返回行数定）；
+ * 整段皆坏行时读面给空亦续接前段。
+ */
+function scanBackForState(
+  reads: {
+    queryEvents(filter: { sessionId: string; fromSeq: number; toSeq?: number; limit: number }): {
+      events: readonly SessionEvent[];
+    };
+  },
+  sessionId: string,
+  lastSeq: number,
+): SessionEvent | undefined {
+  let examined = 0;
+  let segmentTop = lastSeq;
+  while (segmentTop >= 0 && examined < BOOT_REPARK_SCAN_LIMIT) {
+    // 钉到日志起点的末段按实际行数取（不重读、examined 不多计）；帽按累计中性事件数精确
+    const size = Math.min(BOOT_REPARK_SCAN_SEGMENT, BOOT_REPARK_SCAN_LIMIT - examined, segmentTop + 1);
+    const fromSeq = Math.max(0, segmentTop - size + 1);
+    // 段读对 seq 区间精确：store 按 time 排序，fromSeq + limit 形在时钟回拨时会把段首行挤出 LIMIT
+    // ——闭区间上界钉住
+    const events = reads.queryEvents({ sessionId, fromSeq, toSeq: segmentTop, limit: size }).events;
+    // 读面给空（该段行皆坏——坏行跳过）：衔接位由 seq 定、不由返回行数定——续接前段，不按窗尽处置
+    // 段内按 seq 升序（段内序不依赖 time；拷贝后排序，不改读面返回数组）
+    const ordered = events.length > 1 ? [...events].sort((a, b) => a.seq - b.seq) : events;
+    for (let i = ordered.length - 1; i >= 0; i -= 1) {
+      const candidate = ordered[i]!;
+      if (candidate.seq > segmentTop) continue; // 读面多给（防御）
+      if (!isReparkNeutralWord(candidate)) return candidate;
+    }
+    examined += events.length;
+    segmentTop = fromSeq - 1;
+  }
+  return undefined;
+}
+
+/**
+ * boot 重挂回扫的中性词判定（goal L4-1 与 issue 停靠恢复批共用；事件级——03 §10.8 obs-b 例外注行尾
+ * 批注④「状态由状态决定词定档」boot 重挂回扫侧、04 §5 L4-1 / issue 两处行尾「对端二」批注）：回扫越过
+ * 中性词、首个非中性词定档（session/paused{budget} = goal 一形 / issue 第一形；user/message =
+ * issue 第二形判 source；回合体词 = 非停靠形）。
+ *
+ * 中性 = 一切不改变停靠态的词：
+ *  - 审计事件（llm/usage、compaction/*、摘要载体〔user/message source=compaction〕）；
+ *  - `llm/retry` 各相（停靠态不受重试影响——scheduled 相在本侧亦中性；obs 侧窗未闭是状态决定词，
+ *    上下文读法不同）；
+ *  - 审批对两腿 approval/asked / approval/decided（停靠态不受审批对影响）；
+ *  - 闲态宿主词与其余一切非 turn 体词（sandbox/mode、session/thinking-level、session/model、
+ *    session/notice 等）与自定义词——按「非 turn 体事件 − 状态词」取：isInterTurnEvent 单源
+ *    （session 件公开面），新核心非 turn 体词 / 新注册词自动入集，不逐词列举。
+ * 非中性：session/paused、非载体 user/message（两者是状态词）、`session/end-seed`（分叉种子边界——
+ * 分叉子会话不继承父会话的停靠登记，扫描遇之即止 → goal 不命中 / issue 清行；子会话自身其后落
+ * session/paused{budget} 的照常命中——那是它自己的停靠）、以及其余回合体词（turn 边界 / 请求头 /
+ * 消息 / 工具对 / todo / 守门决策——停靠形不跨 run；tool/result 在 boot 侧非中性〔回合活动〕）。
+ *
+ * 射界注记：与 obs 侧 plugins/obs/session-view.ts scanBackForState 的中性事件集两侧各自补全同集
+ * （两侧同集真值表锁对齐——src/host/core-plugins.test.ts「中性词同集真值表」），禁互相调用 / 复用。
+ * 读法注记：真实流里停靠词在结算拍落、重试终相在其前（真实流无「停靠词之后落终相」形），
+ * 终相入集中性只扩集不改命中判据。
+ */
+const isReparkNeutralWord = (event: SessionEvent): boolean => {
+  if (event.type === 'user/message') return isSummaryCarrierWord(event); // 载体中性；非载体 = issue 第二形指纹位
+  if (event.type === 'session/paused') return false; // 停靠词——状态词
+  if (event.type === 'session/end-seed') return false; // 分叉种子边界——非中性：子会话不继承父会话停靠登记
+  if (event.type === 'llm/retry') return true; // 各相皆中性
+  if (event.type === 'approval/asked' || event.type === 'approval/decided') return true;
+  return isInterTurnEvent(event); // 其余：非 turn 体即中性（审计词 / 闲态宿主词 / 自定义词）
+};
+
+/** 摘要载体判定（`user/message` source=compaction——压缩块结构第二件；boot 侧自持小谓词，词面独立律） */
+function isSummaryCarrierWord(event: SessionEvent): boolean {
+  const data = event.data as { source?: unknown } | null;
+  return data !== null && typeof data === 'object' && data.source === 'compaction';
+}
 
 /**
  * issue 会话日志读面（issue 停靠恢复批——04 §5 停靠登记 daemon 重启恢复律
@@ -1761,8 +1851,14 @@ const isReparkAuditWord = (type: string): boolean => type === 'llm/usage' || typ
  * boot 停靠扫描诚实跳过、登记行保留（诚实缺席律——生产装配恒注入）。
  */
 export interface IssueSessionReadsFace {
-  /** 会话事件尾窗窄读（fromSeq 闭区间 seq >= ? 升序只向前——GoalSessionFace.queryEvents 同形注记） */
-  queryEvents(filter: { sessionId: string; fromSeq: number; limit: number }): { events: readonly SessionEvent[] };
+  /**
+   * 会话事件尾窗窄读（fromSeq / toSeq 闭区间、升序只向前——GoalSessionFace.queryEvents 同形注记；
+   * toSeq：boot 停靠扫描分段回扫的段读对 seq 区间精确、不依赖 time 序——03 §10.8 issue 定形注行尾
+   * 2026-12-06 批注、04 §5 issue 行尾同日批注）
+   */
+  queryEvents(filter: { sessionId: string; fromSeq: number; toSeq?: number; limit: number }): {
+    events: readonly SessionEvent[];
+  };
   /** 会话行尾 seq 读面（lastSeq 取值源——缺席 = 会话记录不在，登记行清理） */
   getSessionRow(sessionId: string): { lastSeq: number } | undefined;
 }
@@ -2052,8 +2148,9 @@ function makeGoalPlugin(deps: CorePluginHostDeps): CorePluginReference {
       // 对偶 = 会话尾词 session/paused(reason='budget')。装载期扫描重建登记——
       // **boot 只登记不 submit**（唤醒经新事件——05 §4 对端注：唤醒走新事件非
       // 启动重放；首 tick budget-extended 电平判唤醒）。
-      // 尾窗宽与审计词跳过判定已升 module 级共用（BOOT_REPARK_SCAN_WINDOW /
-      // isReparkAuditWord——issue 停靠恢复批同族同集单源；goal 侧行为零变更）。
+      // 回扫段长 / 防御帽 / 中性词跳过判定已升 module 级共用（BOOT_REPARK_SCAN_SEGMENT /
+      // BOOT_REPARK_SCAN_LIMIT / isReparkNeutralWord / scanBackForState——issue 停靠恢复批同族同集单源；
+      // 停靠词之后落的闲态宿主词（session/model 等）与审计词同属中性——不再遮蔽停靠词）。
 
       /**
        * boot 重挂扫描主体：遍历 active goal 三级判据（挂钟行 enabled 读面 →
@@ -2067,8 +2164,9 @@ function makeGoalPlugin(deps: CorePluginHostDeps): CorePluginReference {
        *  3. jobEnabled false → 尾窗回扫定夺。
        *
        * 尾词命中 iff（判据真源单一——goals 行不加 parked 位，durable 停靠真源
-       * = 会话尾词）：自尾回溯跳过审计词封闭集 {llm/usage、compaction/*} 后首词
-       * 为 session/paused 且 data.reason==='budget'。wake-refused 形尾词仍带
+       * = 会话尾词）：自尾分段回溯（不设固定窗，段长 96 逐段向前至起点 / 防御帽 2,048 条）
+       * 跳过中性词集（审计词 + 重试各相 + 审批对 + 闲态宿主词，见 isReparkNeutralWord）后首词为
+       * session/paused 且 data.reason==='budget'。wake-refused 形尾词仍带
        * budget 指纹——④明裁行为零特判（重挂待下轮电平，三帽兜底已拒自动道）。
        *
        * 诚实边界（规范原文照写——两形皆人工道 /goal wake 兜底）：
@@ -2107,24 +2205,11 @@ function makeGoalPlugin(deps: CorePluginHostDeps): CorePluginReference {
             );
             continue;
           }
-          // 尾窗窄读：fromSeq = max(0, last_seq-(W-1)) 配 limit W（钉尾窗 W 条
-          // 不整载会话日志——W 窗尽未命中态词即不扩窗，非停靠形断然放过）
-          const fromSeq = Math.max(0, sessionRow.lastSeq - (BOOT_REPARK_SCAN_WINDOW - 1));
-          const tailWindow = queryEvents({
-            sessionId: row.sessionId,
-            fromSeq,
-            limit: BOOT_REPARK_SCAN_WINDOW,
-          }).events;
-          // 自尾回溯跳过审计词封闭集——射界分立（禁复用 obs-b tailEvent 实现）
-          let hit: SessionEvent | undefined;
-          for (let i = tailWindow.length - 1; i >= 0; i -= 1) {
-            const candidate = tailWindow[i]!;
-            if (isReparkAuditWord(candidate.type)) continue;
-            hit = candidate;
-            break;
-          }
-          if (hit === undefined) continue; // 窗尽无态词——放过（不无限扩窗）
-          // 命中 iff：回扫首条非审计词 = session/paused 且 reason='budget'
+          // 自尾分段回扫至首条非中性事件（段长 96 逐段向前、至起点止、防御帽 2,048 条；
+          // 不整载会话日志）——射界分立（禁复用 obs 侧 scanBackForState 实现）
+          const hit = scanBackForState({ queryEvents }, row.sessionId, sessionRow.lastSeq);
+          if (hit === undefined) continue; // 至起点 / 防御帽仍无态词——放过
+          // 命中 iff：回扫首条非中性词 = session/paused 且 reason='budget'
           if (hit.type !== 'session/paused' || (hit.data as { reason?: unknown }).reason !== 'budget') continue;
           // service 侧纯登记（终态竞速窗防御——reparkForBoot 幽灵守卫镜像）；
           // 不重复落词不重复 disable（durable 真源已在前进程落过、三级判据已
@@ -2938,22 +3023,9 @@ function makeIssuePlugin(deps: CorePluginHostDeps): CorePluginReference {
                 );
                 continue;
               }
-              // 尾窗窄读（goal L4-1 同形）：fromSeq = max(0, last_seq-(W-1)) 配
-              // limit W——W 窗尽未命中即不扩窗，非停靠形断然清理
-              const fromSeq = Math.max(0, sessionRow.lastSeq - (BOOT_REPARK_SCAN_WINDOW - 1));
-              const tailWindow = reads.queryEvents({
-                sessionId: row.sessionId,
-                fromSeq,
-                limit: BOOT_REPARK_SCAN_WINDOW,
-              }).events;
-              // 自尾回溯跳过审计词封闭集——goal L4-1 同族同集单源（isReparkAuditWord）
-              let hit: SessionEvent | undefined;
-              for (let i = tailWindow.length - 1; i >= 0; i -= 1) {
-                const candidate = tailWindow[i]!;
-                if (isReparkAuditWord(candidate.type)) continue;
-                hit = candidate;
-                break;
-              }
+              // 自尾分段回扫至首条非中性事件（goal L4-1 同族同集单源：段长 96 逐段向前、
+              // 至起点 / 防御帽 2,048 条）；帽尽 / 起点仍无态词 = 窗尽 → 下方按非停靠形清行
+              const hit = scanBackForState(reads, row.sessionId, sessionRow.lastSeq);
               // 两形停靠指纹（04 §5 定形注②③）：session/paused(reason='budget')
               // 〔停靠词〕或 user/message(source='budget-extended')〔shutdown 窗
               // 内唤醒注入落账形——前进程词先于行被清理的竞速窗指纹〕

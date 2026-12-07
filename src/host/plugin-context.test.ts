@@ -1494,12 +1494,9 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       hookDispatchGuard: guard,
     });
     channels.registerSession('s1');
-    guard.enter();
-    try {
+    await guard.run(async () => {
       expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
-    } finally {
-      guard.exit();
-    }
+    });
 
     // 3) 关闭会话 / 未开会话 → UI_ASK_SESSION_CLOSED
     expectCode(() => handle.ctx.ui.questions(qs, { sessionId: 'gone' }), 'UI_ASK_SESSION_CLOSED');
@@ -1637,7 +1634,7 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
     expect(full.calls.setStatus).toEqual(['busy']); // 照常扇出路由
   });
 
-  it('钩子窗禁律：guard 窗内阻塞三件拒 UI_ASK_WINDOW_INVALID——判序窗判前置锚判（显式 sessionId 亦拒）', () => {
+  it('钩子窗禁律：guard 窗内阻塞三件拒 UI_ASK_WINDOW_INVALID——判序窗判前置锚判（显式 sessionId 亦拒）', async () => {
     const guard = createHookDispatchGuard();
     const channels = createChannels();
     const { handle } = assemble({
@@ -1646,8 +1643,7 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       hookDispatchGuard: guard,
     });
     channels.registerSession('s1');
-    guard.enter();
-    try {
+    await guard.run(async () => {
       expectCode(() => handle.ctx.ui.confirm('x', { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
       expectCode(
         () => handle.ctx.ui.select('x', [{ value: 'a', label: 'A' }], { sessionId: 's1' }),
@@ -1655,12 +1651,51 @@ describe('ctx.ui 消费腿（ix-2——07 §4.3 会话锚定档位表）', () =>
       );
       expectCode(() => handle.ctx.ui.input('x', { sessionId: 's1' }), 'UI_ASK_WINDOW_INVALID');
       expect(() => handle.ctx.ui.setStatus('busy', { sessionId: 's1' })).not.toThrow(); // 单向原语窗内合法
-    } finally {
-      guard.exit();
-    }
+    });
     // 窗外恢复可挂
     handle.ctx.ui.confirm('x', { sessionId: 's1' }).catch(() => undefined);
     expect(channels.pendingAsks('s1')).toHaveLength(1);
+  });
+
+  it('(e) ctx.ui 窗判同作用域：他会话派发在飞不拒本会话命令锚内的阻塞三件（窗的作用域 = 该次派发的异步语境）', async () => {
+    const guard = createHookDispatchGuard();
+    const channels = createChannels();
+    const { backend } = makeFullBackend(); // confirm 永挂——队列不收口（在队真值可读）
+    channels.addBackend(backend);
+    // 两个插件 ctx 共享装配根同一 guard：A 的派发在飞；B 在本会话命令锚内调阻塞三件
+    const a = assemble({
+      pluginId: 'acme-a',
+      channels,
+      channelsUi: adaptChannelsUi(channels),
+      hookDispatchGuard: guard,
+    });
+    const b = assemble({
+      pluginId: 'acme-b',
+      channels,
+      channelsUi: adaptChannelsUi(channels),
+      hookDispatchGuard: guard,
+    });
+    channels.registerSession('s1');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    a.handle.ctx.on('session_start', async () => {
+      await gate; // 他会话的派发跨 await 在飞
+    });
+    const dispatchA = a.dispatch.emit('session_start', {}); // 不 await——派发在飞
+    // 本会话命令锚内（命令 handler 帧——不在该派发的调用链上）：修前进程级
+    // 深度计数读窗内 → UI_ASK_WINDOW_INVALID；窗随该次派发的异步语境开 → 受理
+    const pending: Promise<unknown>[] = [];
+    pending.push(runWithSessionAnchor('s1', () => b.handle.ctx.ui.confirm('继续?')));
+    expect(channels.pendingAsks('s1')).toEqual(['confirm']);
+    pending.push(runWithSessionAnchor('s1', () => b.handle.ctx.ui.select('选', [{ value: 'a', label: 'A' }])));
+    pending.push(runWithSessionAnchor('s1', () => b.handle.ctx.ui.input('名?')));
+    expect(channels.pendingAsks('s1')).toEqual(['confirm', 'select', 'input']);
+    // 派发仍在飞（未收口）——阻塞三件已全数受理
+    release();
+    await dispatchA;
+    for (const p of pending) p.catch(() => undefined); // 永挂后端——防收口腿的未处理拒绝
   });
 
   it('档位 3 单向原语：无锚 no-op warn 一行不炸；显式锚透传真身', () => {

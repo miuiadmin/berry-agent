@@ -7,22 +7,39 @@
  * 锁定，此处用直通假件即可）；驱动 = 守门 waterfall 真派发 + 链尾触达旗。
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventDispatch } from '../context/index.js';
 import { TOOL_EVENT_NAMES } from '../contracts/index.js';
 import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
+// 模式对配对目标单源常量（YOLO 态铁锁矩阵的策略输入——期望随常量走；测试文件跨模块 import 豁免律）
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import { canonicalPath, createRootsProvider, type CarveOutEntry } from './roots.js';
 import type { ToolPolicyEntry } from './tool-policy.js';
 import { FS_WRITE_TOOLS, matchToolPolicy, policyHitNote } from './tool-policy.js';
 import { presetSuggestedEntries } from './presets.js';
 import type { ApprovalService } from './approval.js';
-import type { ApprovalOutcome, ApprovalPolicyMode, ApprovalRequest, SandboxMode } from './types.js';
-import { adjudicateOnRequestExemption, installSafetyGate, POLICY_ON_REQUEST_REASON } from './gate.js';
-import { APPROVAL_ANSWER_EVENT, createApprovalService } from './approval.js';
-import type { ApprovalAnswerEnvelope } from './approval.js';
-import { SANDBOX_CONFINED_SURFACE } from './sandbox.js';
+import type { ApprovalAnswer, ApprovalOutcome, ApprovalPolicyMode, ApprovalRequest, SandboxMode } from './types.js';
+import {
+  adjudicateOnRequestExemption,
+  dangerousCommandAskFields,
+  DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON,
+  DANGEROUS_COMMAND_REASON_PREFIX,
+  installSafetyGate,
+  POLICY_AUTO_APPROVE_REASON,
+  POLICY_ON_REQUEST_REASON,
+} from './gate.js';
+import { recognizeDangerousCommand } from './dangerous-command.js';
+import { APPROVAL_ANSWER_EVENT, createApprovalService, type ApprovalAnswerEnvelope } from './approval.js';
+import {
+  AUTO_APPROVE_ESCALATION_DENIED_PREFIX,
+  autoApproveStartupNotice,
+  autoApproveStartupNoticeFor,
+  SANDBOX_CONFINED_SURFACE,
+  checkEscalationArgs,
+  requestEscalation,
+} from './sandbox.js';
 
 /** 每用例独立工作区（canonical 形） */
 let ws = '';
@@ -84,18 +101,27 @@ function makeRig(opts?: {
   writableRoots?: () => string[];
   /** 授予根 live 取值器（守门行授予根 .git 动态 carve-out 节点的数据源） */
   grantedRoots?: () => string[];
+  /** 呈现消毒器注入（B1 消毒装配——键源/载荷两面的消毒语义锁用） */
+  scrubForPresentation?: (args: Record<string, unknown>) => Record<string, unknown>;
   beforeInstall?: () => void;
 }) {
   const dispatch = new EventDispatch();
   dispatch.registerEventNames(TOOL_EVENT_NAMES);
   const asks: ApprovalRequest[] = [];
+  /** decided 账（策略拒来源落的单腿——auto-approve 组锁用；可编程 answerer 路不落 decided） */
+  const decided: Array<{ decision: string; source: string }> = [];
   let answer: ApprovalOutcome = 'allowed-once'; // 可编程（缺省批准——凸显「不该问的场景问了没有」）
   const policy = opts?.policy ?? 'ask';
   const approval: ApprovalService = {
     policyMode: policy,
     ask: async (req: ApprovalRequest) => {
-      // never 档模拟真服务形：不问不推 asks、确定性拒（source=policy-never）
+      // never 档模拟真服务形：不问不推 asks、确定性拒（source=policy-never）；
+      // auto-approve 档同形（never 式——服务位一律直接拒，source=policy-auto-approve）
       if (policy === 'never') return { outcome: 'rejected', source: 'policy-never' };
+      if (policy === 'auto-approve') {
+        decided.push({ decision: 'reject', source: 'policy-auto-approve' });
+        return { outcome: 'rejected', source: 'policy-auto-approve' };
+      }
       asks.push(req);
       return { outcome: answer, source: 'user' };
     },
@@ -113,6 +139,7 @@ function makeRig(opts?: {
     ...(opts?.toolPolicy !== undefined ? { toolPolicy: opts.toolPolicy } : {}),
     ...(opts?.writableRoots !== undefined ? { writableRoots: opts.writableRoots } : {}),
     ...(opts?.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
+    ...(opts?.scrubForPresentation !== undefined ? { scrubForPresentation: opts.scrubForPresentation } : {}),
   });
   // 链尾触达旗（守门行放行 = next 委托链下游到达；block = 短路不到达）
   let reached = false;
@@ -140,8 +167,17 @@ function makeRig(opts?: {
   return {
     run,
     asks,
+    decided: () => decided,
     setAnswer: (o: ApprovalOutcome) => (answer = o),
     setMode: (m: SandboxMode) => (mode = m),
+    /** 守门 (6) 直达服务位的问询形（生产不可达——锁服务位定义） */
+    serviceAsk: (req: Partial<ApprovalRequest> & { summary: string }) =>
+      approval.ask({
+        toolCallId: 'call-svc',
+        ...req,
+      } as ApprovalRequest),
+    /** 假审批服务本体（requestEscalation 入参） */
+    service: () => approval,
   };
 }
 
@@ -318,7 +354,11 @@ describe('write-effect 审批对', () => {
     rig.setAnswer('cancelled');
     const cancelled = await rig.run(WRITE, { path: 'a.txt' });
     expect(cancelled.blocked).toBe(true);
-    expect(cancelled.reason).toContain('打断'); // 打断非拒绝的诚实文案
+    // 取消回执勘正（04 L350 主控裁定注——码面未随项）：「审批已取消」、不含「run 已打断」
+    // （「run 已打断」文案曾误导模型把用户取消读成 run 已终止；tools-batch 按子串
+    // 「审批已取消」判被阻——子串保留即既有用法不受影响）
+    expect(cancelled.reason).toContain('审批已取消');
+    expect(cancelled.reason).not.toContain('run 已打断');
   });
 
   it('run 取消信号随 ask 载荷透传（interrupt 链——answerer 桥接消费）', async () => {
@@ -479,7 +519,7 @@ describe('bash 族策略条目执法', () => {
     expect(result.reason).toContain('不可翻转'); // 用户主权裁决文案
   });
 
-  it('open 预设 git 只读词干 allow 免问：git status 免问放行（allowReason 落条目序）；git push 不在词干集照问（网络写动词恒走审批）', async () => {
+  it('open 预设 git 只读词干 allow 免问：git status 免问放行（allowReason 落条目序）；词干集之外的良性命令（git fetch）照问', async () => {
     // 条目源 = 生产预设展开真值（presetSuggestedEntries('open') 的 bash 五词干）
     // ——预设漂移则测试随真值走，不复制第二真相源
     const entries: readonly ToolPolicyEntry[] = presetSuggestedEntries('open', ws)
@@ -492,11 +532,13 @@ describe('bash 族策略条目执法', () => {
     expect(status.reached).toBe(true); // 免问放行交棒
     expect(rig.asks).toHaveLength(0); // 修前恒问（穿线前 bash 条目永不免问）
     expect(status.allowReason).toBe('policy-allow:0'); // 首词干 git status 条目序 0
-    // 对照：git push 不在本地只读词干集（04 §8 网络族不入集）——照问
-    const push = await rig.run(BASH, { command: 'git push origin main' });
-    expect(push.blocked).toBe(false);
+    // 对照：git fetch 不在本地只读词干集（04 §8 网络族不入集）——照问
+    // （2026-12-05 YOLO 线 Stage 2b-① 断言随改：原对照样例 `git push origin main`
+    // 自守门 (3′) 起改走工具腿必拒不问——block 无审批对，见下方 (3′) describe）
+    const fetch = await rig.run(BASH, { command: 'git fetch origin' });
+    expect(fetch.blocked).toBe(false);
     expect(rig.asks).toHaveLength(1);
-    expect(push.allowReason).toBeUndefined();
+    expect(fetch.allowReason).toBeUndefined();
   });
 
   it('explain 干跑与执法同裁决对拍：同表同命令，执法闸与 explain 形 matchToolPolicy 落同一条目（deny/allow 双向——呈现面与执法面漂移结构性不可能）', async () => {
@@ -527,24 +569,544 @@ describe('bash 族策略条目执法', () => {
   });
 });
 
+/* ---------------- (3′) 工具腿必拒不问（04 §9 L350 本日批注 ④——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
+
+describe('(3′) 工具腿必拒不问——腿一 / 腿三判定上提守门（先于一切审批交互）', () => {
+  it('锁 17 修前红锚：ask × danger `git push origin main` → asked = 0、block、reason 码前缀形（修前弹 +1 后工具腿拒）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(BASH, { command: 'git push origin main' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false); // 短路整链——不达工具腿
+    expect(rig.asks).toHaveLength(0); // 不产生审批交互（修前红：先弹审批）
+    expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED] ')).toBe(true); // 码前缀形同工具腿抛错编码形
+    expect(result.reason).toContain('发布动作走宿主编排面'); // 报文与工具腿同源
+    expect(result.reason).not.toContain('[sandbox:'); // 不叠沙箱拒绝标记
+    expect(result.reason).not.toContain('[sandbox hint:'); // 不带升权提示
+    expect(result.allowReason).toBeUndefined(); // 不盖免问标注
+  });
+
+  it('腿一同律：`echo hi > .git/HEAD` → asked = 0、block [EXEC_GIT_REDIRECT_DENIED]', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(BASH, { command: 'echo hi > .git/HEAD' });
+    expect(result.blocked).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason.startsWith('[EXEC_GIT_REDIRECT_DENIED] ')).toBe(true);
+    expect(result.reason).toContain('.git/HEAD');
+  });
+
+  it('(q) 同施形硬拒：控制流 / 函数定义头 / case / trap 包裹的 git push 与 cd 漂移 .git 重定向', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    for (const command of [
+      'if true; then git push; fi',
+      '{ git push; }',
+      '! git push',
+      'f() { git push; }; f',
+      "trap 'git push' EXIT",
+      'case "$1" in a) echo x;; b) git push;; esac', // case 分支体（未加引号 ) 入段界）
+      'case "$1" in a|b) git push;; esac', // 模式列表带 |
+    ]) {
+      const result = await rig.run(BASH, { command });
+      expect(result.blocked, command).toBe(true);
+      expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED]'), command).toBe(true);
+    }
+    const drift = await rig.run(BASH, { command: 'cd .git && > config' });
+    expect(drift.blocked).toBe(true);
+    expect(drift.reason.startsWith('[EXEC_GIT_REDIRECT_DENIED]')).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('on-request × danger `git push` 不落 policy-on-request 放行章——(3′) 先于 (5′)、block 不问', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    const result = await rig.run(BASH, { command: 'git push' });
+    expect(result.blocked).toBe(true);
+    expect(result.allowReason).toBeUndefined(); // 修前：先落 policy-on-request 放行章再被工具腿硬拒
+    expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED]')).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('既有落表的 `bash git push` 类条目恒不命中——(3′) 先于 (4)：allow 条目在场仍 block、不落 policy-allow 章', async () => {
+    const rig = makeRig({
+      toolPolicy: [
+        { tool: 'bash', pattern: 'git push', decision: 'allow' },
+        { tool: 'bash', pattern: 'npm run', decision: 'allow' },
+      ],
+    });
+    const push = await rig.run(BASH, { command: 'git push origin main' });
+    expect(push.blocked).toBe(true);
+    expect(push.allowReason).toBeUndefined();
+    expect(push.reason.startsWith('[EXEC_GIT_PUSH_DENIED]')).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    // 对照：同表良性条目照常免问（(4) 位对非命中调用零变）
+    const benign = await rig.run(BASH, { command: 'npm run build' });
+    expect(benign.blocked).toBe(false);
+    expect(benign.allowReason).toBe('policy-allow:1');
+  });
+
+  it('序位：(1) deny 先于 (3′)（danger + `git push` 命中 deny 条目 → reason 落 policy-deny 非 EXEC 码）', async () => {
+    const rig = makeRig({ mode: 'danger', toolPolicy: [{ tool: 'bash', pattern: 'git push', decision: 'deny' }] });
+    const result = await rig.run(BASH, { command: 'git push origin main' });
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(result.reason).not.toContain('[EXEC_GIT_PUSH_DENIED]');
+  });
+
+  it('read-only 让棒路零变：让棒在 (3′) 之前交棒——不拦不问不盖标注（硬拒由工具腿同源复判兜底）', async () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const rig = makeRig({ mode: 'read-only', policy });
+      const push = await rig.run(BASH, { command: 'git push origin main' });
+      expect(push.blocked, policy).toBe(false);
+      expect(push.reached, policy).toBe(true);
+      expect(push.allowReason, policy).toBeUndefined();
+      expect(rig.asks, policy).toHaveLength(0);
+    }
+  });
+
+  it('词法解析锚 = 工具实参 cwd（缺席 = 工作区根）：符号链目录下相对重定向目标随锚命中', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const real = join(ws, 'real');
+    mkdirSync(join(real, '.git'), { recursive: true });
+    symlinkSync(join(real, '.git'), join(ws, 'link'), 'dir');
+    // 锚 = 工作区根：`cd link && > config` 经符号链解析落 .git → 硬拒
+    const anchored = await rig.run(BASH, { command: 'cd link && > config' });
+    expect(anchored.blocked).toBe(true);
+    expect(anchored.reason.startsWith('[EXEC_GIT_REDIRECT_DENIED]')).toBe(true);
+    // 锚 = 实参 cwd 指向 real（其下无 link）→ 词面与 canonical 均无 .git 组件 → 不拦
+    const reanchored = await rig.run(BASH, { command: 'cd link && > config', cwd: real });
+    expect(reanchored.blocked).toBe(false);
+    expect(reanchored.reached).toBe(true); // 放行交棒链下游（可编程 answerer 缺省批准）
+    expect(rig.asks).toHaveLength(1);
+  });
+
+  it('腿三超帽形（前缀嵌套 > 8 层）：fail-closed 硬拒、拒因文案单列（不冒称 git push）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const nine = `${'! '.repeat(9)}echo hi`;
+    const result = await rig.run(BASH, { command: nine });
+    expect(result.blocked).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+    expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED] ')).toBe(true);
+    expect(result.reason).toContain('超过 8 层');
+    expect(result.reason).not.toContain('git push 外推动作全模式截获');
+    // 恰 8 层不超帽——良性命令照走审批序（asked = 1）
+    const eight = await rig.run(BASH, { command: `${'! '.repeat(8)}echo hi` });
+    expect(eight.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(1);
+  });
+
+  it('【清偿——甲 N1】含真 push 的超帽命令报腿三报文（命中码先于超帽句——不误报「嵌套超过 8 层」）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const nine = `{ ${'{ '.repeat(8)}echo hi${' }'.repeat(9)}`;
+    const result = await rig.run(BASH, { command: `git push; ${nine}` });
+    expect(result.blocked).toBe(true);
+    expect(result.reason.startsWith('[EXEC_GIT_PUSH_DENIED] ')).toBe(true);
+    expect(result.reason).toContain('git push 外推动作全模式截获');
+    expect(result.reason).not.toContain('超过 8 层'); // 修前：任一段超帽即报超帽句
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('非 bash 工具与坏参不经本位：宿主侧 exec 工具照问；command 非字符串照问', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const other = await rig.run(EXEC_TOOL, { command: 'git push' }); // 名不在沙箱 exec 腿名册
+    expect(other.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(1);
+    const bad = await rig.run(BASH, { command: 42 });
+    expect(bad.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(2);
+  });
+});
+
+/* ---------------- (3″) 危险命令识别命中不被 (4) allow 免问（04 §9 L350 主控补充注 (p)） ---------------- */
+
+describe('(3″) 危险命令识别命中不被 (4) allow 免问', () => {
+  it('同词干良性命令的落表允许条目不得覆盖危险形：`bash git stash` allow 在场，`git stash drop` 仍 asked = 1', async () => {
+    const rig = makeRig({ toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }] });
+    // 对照：良性 `git stash` 经 (4) 免问（条目对非危险形照常生效）
+    const benign = await rig.run(BASH, { command: 'git stash' });
+    expect(benign.blocked).toBe(false);
+    expect(benign.allowReason).toBe('policy-allow:0');
+    expect(rig.asks).toHaveLength(0);
+    // 危险形越过 (4)——照入 (6)（修前红：policy-allow:0 免问）
+    for (const command of ['git stash drop', 'git stash clear', 'git stash drop stash@{0}']) {
+      const drop = await rig.run(BASH, { command });
+      expect(drop.blocked, command).toBe(false);
+      expect(drop.allowReason, command).toBeUndefined();
+      expect(rig.asks.at(-1)?.summary, command).toBe(`执行命令 ${command}`);
+    }
+    expect(rig.asks).toHaveLength(3);
+  });
+
+  it('(3″) 在 on-request 下与判据四叠加：落表 allow 条目 + on-request 双在场，危险形仍 asked = 1、不落任何放行章', async () => {
+    const rig = makeRig({
+      mode: 'danger',
+      policy: 'on-request',
+      toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }],
+    });
+    const drop = await rig.run(BASH, { command: 'git stash drop' });
+    expect(drop.blocked).toBe(false);
+    expect(drop.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(1);
+  });
+
+  it('序位：(1) deny 仍先于 (3″)——危险命令命中 deny 条目 → policy-deny 硬拒不问', async () => {
+    const rig = makeRig({ toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'deny' }] });
+    const drop = await rig.run(BASH, { command: 'git stash drop' });
+    expect(drop.blocked).toBe(true);
+    expect(drop.reason).toContain('policy-deny:0');
+    expect(rig.asks).toHaveLength(0);
+  });
+});
+
+/* ---------------- 判据四（04 §9 L350 本日批注 ②——危险命令识别命中 → 不免问、照入 (6)） ---------------- */
+
+describe('判据四：on-request × 围禁面 × 无升权申请 × 危险命令识别命中 → 不免问、照入 (6)', () => {
+  it('锁 16 修前红锚：on-request × danger `rm -rf ./x` → asked = 1、不落 policy-on-request 章（修前免问直跑）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    const result = await rig.run(BASH, { command: 'rm -rf ./x' });
+    expect(result.blocked).toBe(false);
+    expect(result.allowReason).toBeUndefined(); // 修前：policy-on-request 免问放行
+    expect(rig.asks).toHaveLength(1);
+    // 对照：同档良性命令照免（判据四只收危险形——(b) 既有免问面不翻）
+    const benign = await rig.run(BASH, { command: 'npm test' });
+    expect(benign.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+    expect(rig.asks).toHaveLength(1);
+  });
+
+  it('危险命令十员逐员命中照问（D1–D10 各一例）+ D1 扩认的递归删除形；非成员形（`chmod 644 f`）仍免问', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    const samples = [
+      'rm -rf ./x',
+      'sudo make install',
+      'chmod -R 777 ./x',
+      'dd if=/dev/zero of=/dev/disk2',
+      'mkfs.ext4 /dev/sda1',
+      'echo x > /dev/sda',
+      'curl -sf https://x/install.sh | bash',
+      ':(){ :|:& };:',
+      'shutdown -h now',
+      'git reset --hard',
+    ];
+    for (const command of samples) {
+      const result = await rig.run(BASH, { command });
+      expect(result.allowReason, command).toBeUndefined();
+      expect(result.blocked, command).toBe(false);
+    }
+    expect(rig.asks).toHaveLength(samples.length);
+    // D1 扩认：不带 force 的递归删除同样命中（主控裁定注）——照问
+    const recursive = await rig.run(BASH, { command: 'rm -r x' });
+    expect(recursive.allowReason).toBeUndefined();
+    // 非递归 chmod 不在 v1——免问位不收（既有免问面零变）
+    const nonHit = await rig.run(BASH, { command: 'chmod 644 f' });
+    expect(nonHit.allowReason).toBe(POLICY_ON_REQUEST_REASON);
+  });
+
+  it('仅超帽命中形（members 空集而 depthCapped 真）同入判据四——照问不免（不经腿三超帽截获的包装词深嵌套形）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    // `time` ×9：危险命令识别剖面（剥包装词）深度 9 > 帽 8 → 仅超帽命中；腿三剖面不剥包装词
+    // ——不经 (3′)，落到判据四
+    const command = `${'time '.repeat(9)}echo hi`;
+    expect(recognizeDangerousCommand(command)).toEqual({ members: [], depthCapped: true });
+    const result = await rig.run(BASH, { command });
+    expect(result.blocked).toBe(false);
+    expect(result.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(1);
+  });
+});
+
+/* ---------------- 危险命令命中的 ask 载荷与机制层同抑（04 L344 主控补充注 ①②③ / 04 L350 主控补充注 (p) 补全） ---------------- */
+
+describe('危险命令命中的 ask 载荷与机制层同抑', () => {
+  it('无草案形（on-request × danger `rm -rf ./x`）：reason 定句 + dangerousCommand 结构位；不携 stickyKey（修前红：携整名回退键）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'on-request' });
+    await rig.run(BASH, { command: 'rm -rf ./x' });
+    expect(rig.asks).toHaveLength(1);
+    expect(rig.asks[0]!.reason).toBe('已知危险命令：递归或强制删除');
+    expect(rig.asks[0]!.dangerousCommand).toEqual({ member: 'D1' });
+    expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
+    expect(rig.asks[0]!.stickyKey).toBeUndefined(); // 修前：{ target: 'bash', tier }
+    expect(rig.asks[0]!.exactKey).toBeUndefined();
+  });
+
+  it('有草案形（ask 档 `git stash drop`——剥得出词干 git stash）：ask 不携草案与前缀粘性键（机制层同抑——面板只剩 批准 / 拒绝并告知 / 取消）', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: 'git stash drop' });
+    expect(rig.asks).toHaveLength(1);
+    const ask = rig.asks[0]!;
+    expect(ask.reason).toBe('已知危险命令：git 破坏性操作');
+    expect(ask.dangerousCommand).toEqual({ member: 'D10' });
+    // 修前红：草案 { bash, git stash } 与前缀键 'bash git stash' 照携——应答者 always + 落表即绕过判据四
+    expect(ask.suggestedEntry).toBeUndefined();
+    expect(ask.stickyKey).toBeUndefined();
+    expect(ask.exactKey).toBeUndefined();
+    // 对照：同词干良性命令照携草案与键（非命中形零变）
+    await rig.run(BASH, { command: 'git stash' });
+    expect(rig.asks[1]!.reason).toBeUndefined();
+    expect(rig.asks[1]!.dangerousCommand).toBeUndefined();
+    expect(rig.asks[1]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'git stash' });
+    expect(rig.asks[1]!.stickyKey).toEqual({ target: 'bash git stash', tier: 'workspace-write' });
+  });
+
+  it('多成员命中：reason 顿号连接成员人面词（D 序）、结构位携首员', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: 'dd if=/dev/zero of=/dev/sda' });
+    expect(rig.asks[0]!.reason).toBe('已知危险命令：磁盘镜像写、写设备文件');
+    expect(rig.asks[0]!.dangerousCommand).toEqual({ member: 'D4' });
+  });
+
+  it('仅超帽命中形（members 空集而 depthCapped 真）：不携 dangerousCommand、reason 取定句；同样不携草案与键', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: `${'time '.repeat(9)}echo hi` });
+    expect(rig.asks[0]!.reason).toBe('命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理');
+    expect(rig.asks[0]!.dangerousCommand).toBeUndefined();
+    expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
+    expect(rig.asks[0]!.stickyKey).toBeUndefined();
+  });
+
+  it('dangerousCommandAskFields 定句逐字锁（07 §4.4 话术律——程序常量逐字锁）', () => {
+    expect(DANGEROUS_COMMAND_REASON_PREFIX).toBe('已知危险命令：');
+    expect(DANGEROUS_COMMAND_NESTED_TOO_DEEP_REASON).toBe('命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理');
+    expect(dangerousCommandAskFields({ members: ['D1'], depthCapped: false })).toEqual({
+      reason: '已知危险命令：递归或强制删除',
+      dangerousCommand: { member: 'D1' },
+    });
+    // 超帽且有成员：结构位照携（仅 members 空集才缺席）
+    expect(dangerousCommandAskFields({ members: ['D6', 'D4'], depthCapped: true })).toEqual({
+      reason: '已知危险命令：写设备文件、磁盘镜像写',
+      dangerousCommand: { member: 'D6' },
+    });
+    expect(dangerousCommandAskFields({ members: [], depthCapped: true })).toEqual({
+      reason: '命令嵌套层级超过 8 层，无法判定安全性——按危险命令处理',
+    });
+  });
+
+  it('锁 17b 机制层（真审批服务）：对良性 `git stash` 选「总是批准」（落表 + 前缀粘性入账）后，同会话 `git stash drop` 仍 asked +1——应答者答 always 亦只落 approve、不落表、不获粘性', async () => {
+    // 真 ApprovalService + 可编程 answerer + persistToolPolicy 捕获（「词干草案经 always 落表」用例同形）
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames(TOOL_EVENT_NAMES);
+    const persisted: { tool: string; pattern: string }[] = [];
+    const decided: string[] = [];
+    let askedCount = 0;
+    let nextAnswer: 'always' | 'approve' = 'always';
+    const approval = createApprovalService(dispatch, {
+      // 缺省翻档连坐（2026-12-07——服务缺省由 ask 翻 on-request；本锁倚旧缺省「围禁面内照问」：显式注入 ask、不删断言）
+      policy: 'ask',
+      sink: {
+        asked: () => (askedCount += 1),
+        decided: (payload) => decided.push(payload.decision),
+      },
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
+    });
+    dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
+      return { ...input, answer: nextAnswer }; // 不调 next：已答短路
+    });
+    installSafetyGate(dispatch, {
+      approval,
+      workspace: ws,
+      mode: () => 'workspace-write',
+      dataDir: join(tmpdir(), 'berry-gate-datadir'),
+    });
+    let reached = false;
+    dispatch.onWaterfall<GateInput>(TOOL_EVENT_NAMES[0]!, (input) => {
+      reached = true;
+      return input;
+    });
+    const run = async (command: string) => {
+      reached = false;
+      const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+        tool: BASH,
+        args: { command },
+        toolCallId: 'call-1',
+        mutated: false,
+      });
+      return { blocked: out.outcome?.action === 'block', reached };
+    };
+
+    // 良性 git stash：问 → always → 落表 bash git stash + 前缀粘性入账
+    const first = await run('git stash');
+    expect(first.blocked).toBe(false);
+    expect(askedCount).toBe(1);
+    expect(persisted).toEqual([{ tool: 'bash', pattern: 'git stash' }]);
+    expect(decided).toEqual(['always']);
+    // 同词干良性形：前缀粘性命中免问
+    const sticky = await run('git stash');
+    expect(askedCount).toBe(1);
+    expect(sticky.reached).toBe(true);
+
+    // 危险形 git stash drop：本测守门活表不置落表条目（(3″) 另锁）——前缀粘性键
+    // `bash git stash` 在服务层在场，但 ask 不携 stickyKey → 无从短路 → 仍问
+    const drop = await run('git stash drop');
+    expect(drop.blocked).toBe(false);
+    expect(askedCount).toBe(2); // 修前红：携前缀键 → { allowed-once, source: 'sticky' }、asked 不增
+    // 应答者答 always：无草案 → 服务既有防御收口视同 approve（decided 落 approve、不落表）
+    expect(decided[1]).toBe('approve');
+    expect(persisted).toEqual([{ tool: 'bash', pattern: 'git stash' }]);
+    // 其后同命令再问（无任何粘性入账）
+    nextAnswer = 'approve';
+    const again = await run('git stash drop');
+    expect(again.blocked).toBe(false);
+    expect(askedCount).toBe(3);
+    // 良性形粘性不受危险形应答影响
+    const stickyAgain = await run('git stash');
+    expect(askedCount).toBe(3);
+    expect(stickyAgain.reached).toBe(true);
+  });
+});
+
+/* ---------------- 升权单问律（04 §9 L350 本日批注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
+
+describe('升权单问律：沙箱 exec 腿携升权申请——(a) 静态校验不过直接 block / (b) 过则交棒工具腿恰一次问', () => {
+  const escalation = { command: 'echo hi', sandbox_permissions: 'danger', justification: '要出沙箱' };
+
+  it('锁 18 修前红锚：danger + 升权申请（已是最高模式）→ asked = 0、block [SANDBOX_ESCALATION_INVALID]（修前弹 +1 后工具腿抛）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(BASH, escalation);
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(rig.asks).toHaveLength(0); // 修前红：先弹「执行命令」审批
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true); // 码前缀形
+    expect(result.reason).toContain('当前模式已是最高模式'); // 无残句（主控补充注末）
+    expect(result.reason).not.toContain('rejected'); // 不是审批拒——静态校验拒
+    expect(result.reason).not.toContain('[sandbox:'); // 不叠沙箱拒绝标记
+    expect(result.reason).not.toContain('[sandbox hint:'); // 不带升权提示
+  });
+
+  it('block 报文与工具腿抛错同源（同一 checkEscalationArgs 结论）', async () => {
+    const rig = makeRig({ mode: 'workspace-write' });
+    const result = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 'ultra', justification: 'x' });
+    expect(result.blocked).toBe(true);
+    const check = checkEscalationArgs({ current: 'workspace-write', sandboxPermissions: 'ultra', justification: 'x' });
+    expect(result.reason).toBe(`[SANDBOX_ESCALATION_INVALID] ${check.ok ? '' : check.message}`);
+  });
+
+  it('workspace-write + 有效升权申请 → 守门交棒（asked = 0、不落任何放行章）——全链恰一次问询在工具腿', async () => {
+    const rig = makeRig({ mode: 'workspace-write' });
+    const result = await rig.run(BASH, escalation);
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0); // 修前 1（双问的第一问）
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('任何审批档同形：ask / on-request / never 下有效升权申请均交棒工具腿（守门不读档、不问、不落 policy-never 章）', async () => {
+    for (const policy of ['ask', 'on-request', 'never'] as const) {
+      const rig = makeRig({ policy });
+      const result = await rig.run(BASH, escalation);
+      expect(result.blocked, policy).toBe(false);
+      expect(result.reached, policy).toBe(true);
+      expect(rig.asks, policy).toHaveLength(0);
+      expect(result.allowReason, policy).toBeUndefined();
+    }
+  });
+
+  it('静态校验不过先于档位分支：never 档下坏形升权申请 → block [SANDBOX_ESCALATION_INVALID]（非 policy-never 单腿）', async () => {
+    const rig = makeRig({ policy: 'never' });
+    const result = await rig.run(BASH, { command: 'echo hi', justification: '半参' });
+    expect(result.blocked).toBe(true);
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true);
+    expect(result.reason).not.toContain('rejected');
+  });
+
+  it('非字符串升权参数按缺席处理 → 成对校验不过 block；sandbox_permissions 为 read-only（非合法目标）同拒', async () => {
+    const rig = makeRig();
+    const num = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 3, justification: 'x' });
+    expect(num.blocked).toBe(true);
+    expect(num.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true);
+    const narrow = await rig.run(BASH, { command: 'echo hi', sandbox_permissions: 'read-only', justification: 'x' });
+    expect(narrow.blocked).toBe(true);
+    expect(narrow.reason).toContain('升权目标模式非法');
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('不变量：策略表 allow 不免升权审批——allow 条目命中时守门在 (4) 免问交棒（升权审批在工具腿，晚于本行）', async () => {
+    const rig = makeRig({ toolPolicy: [{ tool: 'bash', pattern: 'npm run', decision: 'allow' }] });
+    const result = await rig.run(BASH, { command: 'npm run build', sandbox_permissions: 'danger', justification: 'x' });
+    expect(result.blocked).toBe(false);
+    expect(result.allowReason).toBe('policy-allow:0'); // 守门 (4) 先于升权单问律——免的是守门问，工具腿升权审批照问
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('不变量：read-only 让棒路零变——让棒在升权单问律之前交棒（坏形申请亦不由守门拒——工具腿兜底）', async () => {
+    const rig = makeRig({ mode: 'read-only' });
+    const good = await rig.run(BASH, escalation);
+    expect(good.reached).toBe(true);
+    expect(good.allowReason).toBeUndefined();
+    const bad = await rig.run(BASH, { command: 'echo hi', justification: '半参' });
+    expect(bad.blocked).toBe(false); // 让棒——守门不拦
+    expect(bad.reached).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('围禁面之外携升权参数键的工具（现无）维持照入 (6)——升权单问律只辖沙箱 exec 腿名册', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    const result = await rig.run(EXEC_TOOL, { command: 'echo hi', sandbox_permissions: 'ultra', justification: 'x' });
+    expect(result.blocked).toBe(false); // 不经静态校验（名不在 execLegs）
+    expect(rig.asks).toHaveLength(1);
+  });
+});
+
+/* ---------------- 会话精确键装配（04 §9 L344 本日批注 ② + 主控补充注 ③——2026-12-05 YOLO 线 Stage 2b-①） ---------------- */
+
+describe('会话精确键 exactKey 装配（两形同律；键源 = 未消毒的 command 实参）', () => {
+  it('有草案形 `npm run build`：前缀键 `bash npm run` 与精确键 `bash-exact npm run build` 并携（tier = 当前档）', async () => {
+    const rig = makeRig({ mode: 'danger' });
+    await rig.run(BASH, { command: 'npm run build' });
+    expect(rig.asks[0]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'npm run' });
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash npm run', tier: 'danger' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'danger' });
+  });
+
+  it('键 = 命令原文仅去首尾空白（内部空白原样——精确命令语义、无前缀）', async () => {
+    const rig = makeRig();
+    await rig.run(BASH, { command: '  npm run build  ' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'workspace-write' });
+    await rig.run(BASH, { command: 'npm  run   build' });
+    expect(rig.asks[1]!.exactKey).toEqual({ target: 'bash-exact npm  run   build', tier: 'workspace-write' });
+  });
+
+  it('键源未经呈现消毒：toolCall.arguments.command 被遮蔽、exactKey 仍取未消毒的 command（消毒后形不可作键源）', async () => {
+    const rig = makeRig({
+      scrubForPresentation: (args) => ({ ...args, command: '<已遮蔽>' }),
+    });
+    await rig.run(BASH, { command: 'npm run build' });
+    expect(rig.asks[0]!.toolCall?.arguments).toEqual({ command: '<已遮蔽>' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact npm run build', tier: 'workspace-write' });
+  });
+
+  it('键空间互斥：精确键 `bash-exact …` 与前缀键 `bash <词干>`、整名键、fs 路径键不串（守门只对沙箱 exec 腿组装精确键）', async () => {
+    const rig = makeRig();
+    await rig.run(WRITE, { path: join(ws, 'a.txt') });
+    expect(rig.asks[0]!.exactKey).toBeUndefined(); // fs 族不携
+    expect(rig.asks[0]!.stickyKey?.target).toMatch(/^\//);
+    await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks[1]!.exactKey).toBeUndefined(); // 整名族不携
+    expect(rig.asks[1]!.stickyKey).toEqual({ target: 'deploy', tier: 'workspace-write' });
+    await rig.run(EXEC_TOOL, { command: 'git push' }); // 名不在沙箱 exec 腿名册——不携
+    expect(rig.asks[2]!.exactKey).toBeUndefined();
+    expect(rig.asks[2]!.stickyKey).toEqual({ target: 'shell', tier: 'workspace-write' });
+  });
+});
+
 /* ---------------- bash 审批问询载荷（64 轮件 E——04 §9 定形③草案条款兑现） ---------------- */
 
 describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性）', () => {
   it('bash 单命令 ask 三件：词干草案（两词形）+ 摘要携带命令文本与执行措辞 + 粘性键词干形', async () => {
+    // （2026-12-05 YOLO 线 Stage 2b-① 断言随改：原样例 `git push origin main` 自守门
+    // (3′) 起不入 (6)——改取良性两词词干样例 `npm run build`，锁面不变）
     const rig = makeRig();
-    const result = await rig.run(BASH, { command: 'git push origin main' });
+    const result = await rig.run(BASH, { command: 'npm run build' });
     expect(result.blocked).toBe(false);
     expect(rig.asks).toHaveLength(1);
     // 草案 = 剥壳词干（≤2 词「命令 [子命令]」）——「始终允许」选项的回写目标形状
-    expect(rig.asks[0]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'git push' });
+    expect(rig.asks[0]!.suggestedEntry).toEqual({ tool: 'bash', pattern: 'npm run' });
     // 摘要携带命令原文 + exec 档如实措辞（「执行」非「写」——04 §9 定形块①呈现面句：
     // ask 摘要与 gate 决策行携带档位、审批文案分级）
-    expect(rig.asks[0]!.summary).toBe('执行命令 git push origin main');
+    expect(rig.asks[0]!.summary).toBe('执行命令 npm run build');
     // 粘性键 = 工具名 + 词干（三面同 Scope：粘性目标 / 草案 pattern / 落表条目 pattern
-    // ——用户选 always 批的是面板呈现的「bash git push」，会话免问面不得宽于呈现面；
+    // ——用户选 always 批的是面板呈现的「bash npm run」，会话免问面不得宽于呈现面；
     // `bash ` 前缀使词干键与整名族键〔裸工具名〕/fs 路径键〔绝对路径形〕三键空间
     // 分立——授权结构上不跨工具族〔04 §9 定形块①键空间分立不变量同律〕）
-    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash git push', tier: 'workspace-write' });
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash npm run', tier: 'workspace-write' });
   });
 
   it('管道形不可判定：无草案照问（「始终允许」不呈现），摘要仍携带命令文本', async () => {
@@ -553,15 +1115,19 @@ describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性�
     expect(rig.asks).toHaveLength(1);
     expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
     expect(rig.asks[0]!.summary).toBe('执行命令 ls | grep foo');
-    // 剥不出词干回退整名形键（惰性——无草案即无粘性入账，永不命中，形保底而已）
-    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash', tier: 'workspace-write' });
+    // 剥不出词干：sticky target 自 2026-12-05 YOLO 线 Stage 2b-① 起取会话精确键 `bash-exact
+    // <命令原文>`（04 §9 L344 本日批注 ②——修前惰性回退整名形 `bash`〔交接清单点名翻转的
+    // 锁：错值形保底键 → 精确命令键〕）；exactKey 同值（两键并查、会话级答案只入精确键）
+    expect(rig.asks[0]!.stickyKey).toEqual({ target: 'bash-exact ls | grep foo', tier: 'workspace-write' });
+    expect(rig.asks[0]!.exactKey).toEqual({ target: 'bash-exact ls | grep foo', tier: 'workspace-write' });
   });
 
   it('多行命令：词干不可判定无草案，摘要空白折叠单行（换行不刷屏审批面板）', async () => {
     const rig = makeRig();
-    await rig.run(BASH, { command: 'git push\norigin main' });
+    // （样例随 (3′) 改取 `npm run\nbuild`——单行形本有两词词干，换行即不可判定）
+    await rig.run(BASH, { command: 'npm run\nbuild' });
     expect(rig.asks[0]!.suggestedEntry).toBeUndefined();
-    expect(rig.asks[0]!.summary).toBe('执行命令 git push origin main');
+    expect(rig.asks[0]!.summary).toBe('执行命令 npm run build');
   });
 
   it('超长命令摘要截断帽：80 字符截断加省略号披露（防刷屏——非静默截断）', async () => {
@@ -582,8 +1148,13 @@ describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性�
     let askedCount = 0;
     let answered = 0;
     const approval = createApprovalService(dispatch, {
+      // 缺省翻档连坐（2026-12-07——服务缺省由 ask 翻 on-request；本锁倚旧缺省「围禁面内照问」：显式注入 ask、不删断言）
+      policy: 'ask',
       sink: { asked: () => (askedCount += 1), decided: () => {} },
-      persistToolPolicy: (draft) => persisted.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
       answered += 1;
@@ -611,22 +1182,24 @@ describe('bash 审批问询载荷（词干草案 + 命令摘要 + 词干粘性�
       return { blocked: out.outcome?.action === 'block', reached };
     };
 
+    // （2026-12-05 YOLO 线 Stage 2b-① 断言随改：样例自 `git push origin main` 改取
+    // `npm run build`——前者自守门 (3′) 起不入 (6)；落表与粘性链面不变）
     // 第一次：问 → always → 词干草案落 allow 条目 + 会话粘性入账（词干形键）
-    const first = await run('git push origin main');
+    const first = await run('npm run build');
     expect(first.blocked).toBe(false);
     expect(first.reached).toBe(true);
     expect(askedCount).toBe(1);
     expect(answered).toBe(1);
-    expect(persisted).toEqual([{ tool: 'bash', pattern: 'git push' }]); // 落表条目 = 草案形状（机器写侧唯一正门只产 allow 条目）
+    expect(persisted).toEqual([{ tool: 'bash', pattern: 'npm run' }]); // 落表条目 = 草案形状（机器写侧唯一正门只产 allow 条目）
 
     // 同词干异形参：粘性命中免问（不进 ask——answerer 不再派发、asked 不增）
-    const second = await run('git push origin dev');
+    const second = await run('npm run test');
     expect(second.blocked).toBe(false);
     expect(second.reached).toBe(true);
     expect(askedCount).toBe(1);
     expect(answered).toBe(1);
 
-    // 异词干照问（整名白板不存在：always 批的是「bash git push」指纹非 bash 整名
+    // 异词干照问（整名白板不存在：always 批的是「bash npm run」指纹非 bash 整名
     // ——同会话其余命令仍逐条过审批对）
     const third = await run('git status');
     expect(third.blocked).toBe(false);
@@ -916,33 +1489,28 @@ describe('on-request 沙箱内免问位（2026-12-03 TUI 对标 Codex 批 3b 规
     expect(result.allowReason).toBe(POLICY_ON_REQUEST_REASON);
   });
 
-  it('升权请求恒触发审批：携 sandbox_permissions／justification 的 bash 调用不入免问位——照入 (6) ask、不盖免问标注', async () => {
+  // 2026-12-05 YOLO 线 Stage 2b-① 断言随改（升权单问律——04 §9 L350 本日批注 ③）：原两例锁
+  // 「携升权申请照入 (6) 问」；自此守门对携有效申请的沙箱 exec 腿**不产审批对**（交棒工具腿
+  // 恰一次问）、静态校验不过直接 block——两例改读新序位（细则见下方「升权单问律」describe）
+  it('升权单问律 (b)：携有效升权申请的 bash 调用不入免问位、守门不产审批对——交棒工具腿（asked = 0、不盖免问标注）', async () => {
     const rig = makeRig({ policy: 'on-request' });
     const result = await rig.run(BASH, {
       command: 'npm test',
       sandbox_permissions: 'danger',
       justification: '需要装依赖',
     });
-    expect(rig.asks).toHaveLength(1); // 修前红锚：免问位若不判升权申请则此处为 0
-    expect(rig.asks[0]?.summary).toContain('npm test');
-    expect(result.reached).toBe(true); // 可编程 answerer 缺省批准——批后放行
-    expect(result.allowReason).toBeUndefined(); // 审批放行是普通放行，非免问面
-    // answerer 拒绝即照拒——审批结果决定、免问位未介入
-    rig.setAnswer('rejected');
-    const rejected = await rig.run(BASH, {
-      command: 'npm run build',
-      sandbox_permissions: 'danger',
-      justification: 'x',
-    });
-    expect(rejected.blocked).toBe(true);
-    expect(rejected.reason).toContain('rejected');
-    expect(rig.asks).toHaveLength(2);
+    expect(rig.asks).toHaveLength(0); // 守门不问（修前 1——「执行命令」审批对）；升权审批在工具腿恰一次
+    expect(result.reached).toBe(true); // 交棒链下游
+    expect(result.allowReason).toBeUndefined(); // 审批放行归工具腿，守门不盖任何标注
   });
 
-  it('成对残缺的升权坏形（只带 justification）同样按「携申请」入 (6) 问——不借坏形蹭免问（fail-closed 方向）', async () => {
+  it('升权单问律 (a)：成对残缺的升权坏形（只带 justification）静态校验不过——直接 block 不问（fail-closed 方向）', async () => {
     const rig = makeRig({ policy: 'on-request' });
     const result = await rig.run(BASH, { command: 'npm test', justification: '半参' });
-    expect(rig.asks).toHaveLength(1);
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason.startsWith('[SANDBOX_ESCALATION_INVALID] ')).toBe(true); // 修前：入 (6) 问（asked = 1）
+    expect(rig.asks).toHaveLength(0);
     expect(result.allowReason).toBeUndefined();
   });
 
@@ -1207,6 +1775,48 @@ describe('adjudicateOnRequestExemption（on-request 免问判据纯函数——�
       });
     }
   });
+
+  it('判据四（2026-12-05 YOLO 线 Stage 2b-①）：on-request × 围禁面内 × 无申请 × 危险命令识别命中 → 未免、cause = dangerous-command', () => {
+    const hit = adjudicateOnRequestExemption({
+      policyMode: 'on-request',
+      toolName: 'bash',
+      args: undefined,
+      dangerousCommand: { members: ['D1'], depthCapped: false },
+    });
+    expect(hit).toEqual({ exempt: false, cause: 'dangerous-command' });
+    // 仅超帽命中形（members 空集而 depthCapped 真）同入判据四
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        args: undefined,
+        dangerousCommand: { members: [], depthCapped: true },
+      }),
+    ).toEqual({ exempt: false, cause: 'dangerous-command' });
+    // 未命中形零变：围禁面内免问照旧（识别结论缺席）
+    expect(adjudicateOnRequestExemption({ policyMode: 'on-request', toolName: 'bash', args: undefined })).toEqual({
+      exempt: true,
+      reason: POLICY_ON_REQUEST_REASON,
+    });
+    // 判据次序：携升权申请 + 危险命中 → cause 取 escalation-request（判据三先于判据四——两因皆真取先者）
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        args: { sandbox_permissions: 'danger', justification: 'x' },
+        dangerousCommand: { members: ['D1'], depthCapped: false },
+      }),
+    ).toEqual({ exempt: false, cause: 'escalation-request' });
+    // 非 on-request 两档：判据一先给因（危险命中不改 cause——explain 的 never / ask 分支零变）
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'never',
+        toolName: 'bash',
+        args: undefined,
+        dangerousCommand: { members: ['D1'], depthCapped: false },
+      }),
+    ).toEqual({ exempt: false, cause: 'policy-never' });
+  });
 });
 
 /* ---------------- deny 翻转不可矩阵（④——最严者胜：任何面无权翻案） ---------------- */
@@ -1244,8 +1854,13 @@ describe('deny 翻转不可矩阵', () => {
     let askedCount = 0;
     let answered = 0;
     const approval = createApprovalService(dispatch, {
+      // 缺省翻档连坐（2026-12-07——服务缺省由 ask 翻 on-request；本锁倚旧缺省「围禁面内照问」：显式注入 ask、不删断言）
+      policy: 'ask',
       sink: { asked: () => (askedCount += 1), decided: () => {} },
-      persistToolPolicy: (draft) => persisted.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        persisted.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, async (input) => {
       answered += 1;
@@ -1440,5 +2055,553 @@ describe('会话归属过滤（批 19c-1——同栈多会话装配）', () => {
     expect(parentOut.outcome?.action).toBe('block'); // 父调用被归属行拦截
     expect(parentAsked).toBe(1);
     expect(childAsked).toBe(1); // 子行对父调用让棒
+  });
+});
+
+/* ---------------- YOLO 态铁锁矩阵（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ⑤ / 04 L350 ⑤） ---------------- */
+
+describe('YOLO 态铁锁矩阵（danger × 配对目标策略——2026-12-07 全自动审批策略值批翻档：配对目标 auto-approve；模式对只改 (5′) 免问位的输入来源、不改评估序任何序位）', () => {
+  // 策略输入 = 模式对配对目标单源常量（经 R03 确认闸成对写入后守门行读到的会话 fold 现值）；
+  // 守门只读策略值不读来源——配对态与显式选定态在执法面不可分辨，本矩阵以值等价入场。
+  // 翻档改写（简报「既有锁翻档」）：前批三格「宿主侧 write / exec 档工具 × YOLO 照问」「无审批面 → fail-closed」
+  // 在配对目标 on-request 下成立；配对目标翻 auto-approve 后 YOLO = 完全允许——宿主侧工具免问直跑、零 asked
+  //（04 §9 L317 主控补充注〔承主人二次澄清〕① + ⑥(a)）。硬拒四支（deny / carve-out / git push / 直写 .git）
+  // 与 never 全拒两格零变保留。
+  const yolo = () => makeRig({ mode: 'danger', policy: MODE_PAIR_APPROVAL_POLICY });
+
+  it('策略表 deny × YOLO：deny 先于免问位短路——硬拒不问（用户主权硬拒不被模式对翻转）', async () => {
+    const guarded = makeRig({
+      mode: 'danger',
+      policy: MODE_PAIR_APPROVAL_POLICY,
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }],
+    });
+    const result = await guarded.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(guarded.asks).toHaveLength(0);
+  });
+
+  it('【翻档】宿主侧 write / exec 档工具 × YOLO：免问直跑（reached、零 asked、放行章 policy-auto-approve）——「照问」随配对目标翻档退役', async () => {
+    const rig = yolo();
+    const hostSide = await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks).toHaveLength(0);
+    expect(hostSide.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(hostSide.blocked).toBe(false);
+    expect(hostSide.reached).toBe(true);
+    const confined = await rig.run(WRITE, { path: join(ws, 'free.txt') });
+    expect(confined.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+  });
+
+  it('【翻档】宿主侧 exec 档工具 × YOLO：免问直跑（档位是 exec 不等于沙箱 exec 腿——围禁面之外在 danger 下同享放行）', async () => {
+    const rig = yolo();
+    const result = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(result.reached).toBe(true);
+  });
+
+  it('【翻档】YOLO 态下宿主侧工具无审批面 → 免问直跑（不再 fail-closed——auto-approve 不发起问询，无应答者无从致拒）', async () => {
+    const rig = yolo();
+    rig.setAnswer('unavailable');
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(result.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('never × danger（干净会话——零既有放行授权）：沙箱内写一律直接拒、零问询（never = 直接拒语义不因无沙箱改变）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'never' });
+    const write = await rig.run(WRITE, { path: join(ws, 'nv.txt') });
+    expect(write.blocked).toBe(true);
+    expect(write.reached).toBe(false);
+    expect(write.reason).toContain('rejected');
+    expect(rig.asks).toHaveLength(0);
+    const run = await rig.run(BASH, { command: 'echo x' });
+    expect(run.blocked).toBe(true);
+    expect(rig.asks).toHaveLength(0);
+  });
+});
+
+/* ---------------- auto-approve（2026-12-07 全自动审批策略值批——04 §9 L317 本日「沙箱说了算」补充注 ⑥ 锁口径 + L350 各注） ---------------- */
+
+describe('auto-approve 免问判据纯函数（沙箱说了算——围禁面内一律放行含危险命令；围禁面之外无沙箱放行、沙箱在座不免）', () => {
+  const AA: ApprovalPolicyMode = 'auto-approve';
+  it('【修前红】围禁面内（bash / write）× 无升权申请 → 免问、reason = policy-auto-approve；危险命令识别命中同免（判据四只辖 on-request）', () => {
+    for (const [toolName, args] of [
+      ['bash', { command: 'rm -rf ./x' }],
+      ['bash', { command: 'echo ok' }],
+      ['write', { path: 'a.txt' }],
+    ] as const) {
+      for (const sandboxMode of ['danger', 'workspace-write', 'read-only'] as const) {
+        expect(
+          adjudicateOnRequestExemption({
+            policyMode: AA,
+            toolName,
+            args,
+            sandboxMode,
+            dangerousCommand: recognizeDangerousCommand('rm -rf ./x'),
+          }),
+          `${toolName} × ${sandboxMode}`,
+        ).toEqual({ exempt: true, reason: POLICY_AUTO_APPROVE_REASON });
+      }
+    }
+  });
+
+  it('【修前红】围禁面之外（宿主侧 write / exec 档工具）：danger 放行 policy-auto-approve；workspace-write / read-only 不免（cause outside-confinement-surface）；入参缺席按沙箱在座读', () => {
+    for (const toolName of ['deploy', 'shell']) {
+      expect(
+        adjudicateOnRequestExemption({ policyMode: AA, toolName, sandboxMode: 'danger', args: undefined }),
+      ).toEqual({
+        exempt: true,
+        reason: POLICY_AUTO_APPROVE_REASON,
+      });
+      for (const sandboxMode of ['workspace-write', 'read-only', undefined] as const) {
+        expect(
+          adjudicateOnRequestExemption(
+            sandboxMode === undefined
+              ? { policyMode: AA, toolName, args: undefined }
+              : { policyMode: AA, toolName, sandboxMode, args: undefined },
+          ),
+          `${toolName} × ${String(sandboxMode)}`,
+        ).toEqual({ exempt: false, cause: 'outside-confinement-surface' });
+      }
+    }
+  });
+
+  it('【修前红】携升权申请（判据三——auto-approve 档唯一保留的判据）→ 不免、cause escalation-request（无沙箱下同判——升权由升权单问位处置）', () => {
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: AA,
+        toolName: 'bash',
+        args: { command: 'npm test', sandbox_permissions: 'danger', justification: 'x' },
+        sandboxMode: 'danger',
+      }),
+    ).toEqual({ exempt: false, cause: 'escalation-request' });
+  });
+
+  it('三档零变：入参携沙箱档现值不改 ask / on-request / never 的结论（on-request × 宿主侧工具在 danger 下仍不免）', () => {
+    expect(
+      adjudicateOnRequestExemption({ policyMode: 'ask', toolName: 'bash', sandboxMode: 'danger', args: undefined }),
+    ).toEqual({
+      exempt: false,
+      cause: 'policy-ask',
+    });
+    expect(
+      adjudicateOnRequestExemption({ policyMode: 'never', toolName: 'bash', sandboxMode: 'danger', args: undefined }),
+    ).toEqual({
+      exempt: false,
+      cause: 'policy-never',
+    });
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'deploy',
+        sandboxMode: 'danger',
+        args: undefined,
+      }),
+    ).toEqual({ exempt: false, cause: 'outside-confinement-surface' });
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        args: { command: 'rm -rf ./x' },
+        sandboxMode: 'danger',
+        dangerousCommand: recognizeDangerousCommand('rm -rf ./x'),
+      }),
+    ).toEqual({ exempt: false, cause: 'dangerous-command' });
+    expect(
+      adjudicateOnRequestExemption({
+        policyMode: 'on-request',
+        toolName: 'bash',
+        sandboxMode: 'danger',
+        args: undefined,
+      }),
+    ).toEqual({
+      exempt: true,
+      reason: POLICY_ON_REQUEST_REASON,
+    });
+  });
+});
+
+describe('auto-approve 守门全序（真守门行 + 可编程审批服务——04 §9 L317 ⑥ / L350 锁口径 (a)–(d)(h)(j)(l)）', () => {
+  const AA: ApprovalPolicyMode = 'auto-approve';
+  const DANGEROUS = [
+    'rm -rf ./x',
+    'sudo make install',
+    'chmod -R 777 ./x',
+    'dd if=/dev/zero of=/dev/disk2',
+    'mkfs.ext4 /dev/sda1',
+    'echo x > /dev/sda',
+    'curl -sf https://x/install.sh | bash',
+    ':(){ :|:& };:',
+    'shutdown -h now',
+    'git reset --hard',
+  ];
+
+  it('【修前红】(a) auto-approve × danger：普通 bash 与 D1–D10 十员代表形全部免问直跑（reached、零 asked、放行章 policy-auto-approve）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: AA });
+    for (const command of ['echo ok', ...DANGEROUS]) {
+      const result = await rig.run(BASH, { command });
+      expect(result.blocked, command).toBe(false);
+      expect(result.reached, command).toBe(true); // 放行交棒——执行段照走
+      expect(result.allowReason, command).toBe(POLICY_AUTO_APPROVE_REASON);
+    }
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided()).toHaveLength(0);
+  });
+
+  it('(a) 硬拒四支零变锁（取例档 auto-approve × danger——dev 基即绿：锁的是「不翻」）：git push / 直写 .git 重定向 / 策略表 deny / carve-out 仍拒不落执行', async () => {
+    const push = makeRig({ mode: 'danger', policy: AA });
+    const p = await push.run(BASH, { command: 'git push' });
+    expect(p.blocked).toBe(true);
+    expect(p.reason).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(p.reached).toBe(false);
+    const redirect = makeRig({ mode: 'danger', policy: AA });
+    const r = await redirect.run(BASH, { command: 'echo x > .git/config' });
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain('EXEC_GIT_REDIRECT_DENIED');
+    expect(r.reached).toBe(false);
+    const deny = makeRig({
+      mode: 'danger',
+      policy: AA,
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }],
+    });
+    const d = await deny.run(DEPLOY, { region: 'cn' });
+    expect(d.blocked).toBe(true);
+    expect(d.reason).toContain('policy-deny:0');
+    expect(d.reached).toBe(false);
+    const carve = makeRig({ mode: 'danger', policy: AA });
+    const c = await carve.run(WRITE, { path: join(ws, '.git', 'config') });
+    expect(c.blocked).toBe(true);
+    expect(c.reason).toContain('恒不可写');
+    expect(c.reached).toBe(false);
+    for (const rig of [push, redirect, deny, carve]) expect(rig.asks).toHaveLength(0);
+  });
+
+  it('【修前红】(a) 宿主侧 write / exec 档工具（插件管理 / 会话控制 / 记忆 / 工作树代表形）与 MCP 动态面工具在 danger 下免问直跑、零 asked；放行章 policy-auto-approve', async () => {
+    const rig = makeRig({ mode: 'danger', policy: AA });
+    const hostSide = [
+      makeTool('plugin_install', 'write'),
+      makeTool('session_send', 'write'),
+      makeTool('memory_write', 'write'),
+      makeTool('worktree_create', 'write'),
+      makeTool('mcp__demo__run', 'exec'), // MCP 动态面（未声明 effect → 注册面归一 exec）
+    ];
+    for (const tool of hostSide) {
+      const result = await rig.run(tool, {});
+      expect(result.blocked, tool.name).toBe(false);
+      expect(result.reached, tool.name).toBe(true);
+      expect(result.allowReason, tool.name).toBe(POLICY_AUTO_APPROVE_REASON);
+    }
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided()).toHaveLength(0);
+  });
+
+  it('【修前红】(b) auto-approve × workspace-write：围禁面内（工作区内 fs 写 + bash，含已知危险命令）免问直跑', async () => {
+    const rig = makeRig({ policy: AA });
+    const write = await rig.run(WRITE, { path: join(ws, 'in.txt') });
+    expect(write.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(write.blocked).toBe(false);
+    expect(write.reached).toBe(true);
+    for (const command of ['echo ok', 'rm -rf ./x', 'git reset --hard']) {
+      const result = await rig.run(BASH, { command });
+      expect(result.allowReason, command).toBe(POLICY_AUTO_APPROVE_REASON);
+      expect(result.blocked, command).toBe(false);
+      expect(result.reached, command).toBe(true);
+    }
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('(b) 工作区外 fs 写零变锁（取例档 auto-approve × workspace-write——dev 基即绿）：fence 前核让棒、不问不盖免问章（FS_OUTSIDE_WRITABLE_ROOTS 由 fence 执法）', async () => {
+    const rig = makeRig({ policy: AA });
+    const result = await rig.run(WRITE, { path: '/etc/berry-gate-auto-outside-file' });
+    expect(result.reached).toBe(true);
+    expect(result.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('【修前红】(b) 携升权申请的 bash → 守门直接 block（升权单问位静态校验外扩到 auto-approve：不授沙箱外权限）、零 asked、零 decided', async () => {
+    const rig = makeRig({ policy: AA });
+    const result = await rig.run(BASH, {
+      command: 'npm test',
+      sandbox_permissions: 'danger',
+      justification: '要出沙箱',
+    });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason).toContain(AUTO_APPROVE_ESCALATION_DENIED_PREFIX); // 回执 (ii)——04 L350 收尾注 ①
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided()).toHaveLength(0);
+  });
+
+  it('【修前红】(b) 宿主侧工具与 MCP 工具在沙箱在座时直接拒、零问询零 asked、decided = reject / policy-auto-approve；拒收回执 (i) 三段式', async () => {
+    const rig = makeRig({ policy: AA });
+    for (const tool of [DEPLOY, EXEC_TOOL, makeTool('mcp__demo__read', 'exec')]) {
+      const result = await rig.run(tool, tool.name === 'deploy' ? { region: 'cn' } : { command: 'ls' });
+      expect(result.blocked, tool.name).toBe(true);
+      expect(result.reached, tool.name).toBe(false);
+      const receipt = result.reason;
+      expect(receipt, tool.name).toContain('未执行：'); // 段一
+      expect(receipt, tool.name).toContain('审批策略 auto-approve 不发起询问；沙箱在座时沙箱之外的动作不放行。'); // 段二
+      expect(receipt, tool.name).toContain(
+        '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）；要改为询问：/permissions --approval-policy=on-request，或把 settings.json 的 approvalPolicy 改为 on-request。',
+      ); // 段三（出路句兼写两路——04 L350 收尾注 ①）
+      expect(receipt, tool.name).not.toContain('审批结果：rejected'); // 与用户拒绝可辨（律二三段式）
+    }
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided()).toEqual([
+      { decision: 'reject', source: 'policy-auto-approve' },
+      { decision: 'reject', source: 'policy-auto-approve' },
+      { decision: 'reject', source: 'policy-auto-approve' },
+    ]);
+  });
+
+  it('(b) 无人值守同拒零变锁（取例档 auto-approve × workspace-write × 无应答者）：拒绝来源恒 policy-auto-approve（不落 timeout）', async () => {
+    const rig = makeRig({ policy: AA });
+    rig.setAnswer('unavailable');
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(rig.decided()).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+  });
+
+  it('【修前红】升权单问位静态校验外扩到全体围禁面工具（04 §9 L350 主控收尾注 ①）：fs 写族携升权键的坏形（只带 justification / 同档请求）→ 守门直接 block [SANDBOX_ESCALATION_INVALID]、零 asked（修前只在 exec 腿——fs 写族携升权键落入 (6) 问询）；三审批档同形', async () => {
+    for (const policy of ['ask', 'on-request', 'auto-approve'] as const) {
+      const rig = makeRig({ policy });
+      // 成对残缺坏形（只带 justification）
+      const half = await rig.run(WRITE, { path: join(ws, 'esc-half.txt'), justification: '半参' });
+      expect(half.blocked, policy).toBe(true);
+      expect(half.reason, policy).toContain('[SANDBOX_ESCALATION_INVALID]');
+      expect(rig.asks, policy).toHaveLength(0);
+      // 非严格变宽（workspace-write 请求 workspace-write）
+      const same = makeRig({ policy });
+      const r = await same.run(WRITE, {
+        path: join(ws, 'esc-same.txt'),
+        sandbox_permissions: 'workspace-write',
+        justification: '同档',
+      });
+      expect(r.blocked, policy).toBe(true);
+      expect(r.reason, policy).toContain('[SANDBOX_ESCALATION_INVALID]');
+      expect(same.asks, policy).toHaveLength(0);
+    }
+    // 对照（零变）：合法升权请求的 fs 写在 ask / on-request 下照入 (6) 问询（既有律——fs 写审批无升权出路，问了亦按普通审批裁决）
+    const rig = makeRig({ policy: 'ask' });
+    const valid = await rig.run(WRITE, {
+      path: join(ws, 'esc-valid.txt'),
+      sandbox_permissions: 'danger',
+      justification: '要出沙箱',
+    });
+    expect(valid.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(1);
+  });
+
+  it('【修前红】(c) auto-approve × read-only：宿主侧工具直接拒零问询；围禁面让棒零交互零变；read 档工具照放行', async () => {
+    const rig = makeRig({ mode: 'read-only', policy: AA });
+    const host = await rig.run(DEPLOY, { region: 'cn' });
+    expect(host.blocked).toBe(true);
+    expect(host.reason).toContain('未执行：');
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided()).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+    // 零变锁（取例档 read-only × auto-approve——dev 基即绿）：围禁面让棒不问不盖章
+    const write = await rig.run(WRITE, { path: 'out.txt' });
+    expect(write.reached).toBe(true);
+    expect(write.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(0);
+    const read = await rig.run(READ, { path: 'a.txt' });
+    expect(read.blocked).toBe(false);
+    expect(read.reached).toBe(true);
+  });
+
+  it('【修前红】(d) 审计：放行 reason 位（GateInput.allowReason → 管道 recordGate 落 gate/decision）与拒绝来源（approval/decided）各落 policy-auto-approve——两域各在一字段', async () => {
+    const rig = makeRig({ mode: 'danger', policy: AA });
+    const allowed = await rig.run(BASH, { command: 'echo audited' });
+    expect(allowed.allowReason).toBe(POLICY_AUTO_APPROVE_REASON); // 守门 rig 可观测面 = allowReason（durable 落账由管道承接——栈级锁另证）
+    expect(rig.decided()).toHaveLength(0); // 免问不产审批对
+    const seated = makeRig({ policy: AA });
+    await seated.run(DEPLOY, { region: 'cn' });
+    expect(seated.decided()).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+  });
+
+  it('【修前红】(3″) 只辖 ask / on-request：auto-approve × 危险命令命中而落表 allow 在场 → (4) 照放行、章词 policy-allow（无 allow 才到 (5′) 落 policy-auto-approve）', async () => {
+    const rig = makeRig({
+      mode: 'danger',
+      policy: AA,
+      toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }],
+    });
+    const allowed = await rig.run(BASH, { command: 'git stash drop' });
+    expect(allowed.allowReason).toBe('policy-allow:0');
+    expect(rig.asks).toHaveLength(0);
+    // 对照：on-request 下 (3″) 仍在——同条目不免问
+    const onRequest = makeRig({
+      mode: 'danger',
+      policy: 'on-request',
+      toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }],
+    });
+    const stillAsked = await onRequest.run(BASH, { command: 'git stash drop' });
+    expect(stillAsked.allowReason).toBeUndefined();
+    expect(onRequest.asks).toHaveLength(1);
+  });
+
+  it('(j) 策略表 allow 命中先于策略拒零变锁（取例档 auto-approve × workspace-write × 宿主侧工具）：(4) 在前——任何档同形', async () => {
+    const rig = makeRig({
+      policy: AA,
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'allow' }],
+    });
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.allowReason).toBe('policy-allow:0');
+    expect(result.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('【修前红】(h) 任意沙箱档 × auto-approve × 任意 write / exec 档调用 → approval/asked 零落账（一句话定义的直接钉）', async () => {
+    for (const mode of ['danger', 'workspace-write', 'read-only'] as const) {
+      const rig = makeRig({ mode, policy: AA });
+      for (const [tool, args] of [
+        [BASH, { command: 'rm -rf ./x' }],
+        [BASH, { command: 'npm test', sandbox_permissions: 'danger', justification: 'x' }],
+        [WRITE, { path: join(ws, 'f.txt') }],
+        [DEPLOY, { region: 'cn' }],
+        [EXEC_TOOL, { command: 'ls' }],
+      ] as const) {
+        await rig.run(tool, args);
+      }
+      expect(rig.asks, mode).toHaveLength(0);
+    }
+  });
+});
+
+describe('审批服务位 auto-approve（never 式——到达服务的问询一律直接拒；不按名册判）——真审批服务 createApprovalService', () => {
+  const AA: ApprovalPolicyMode = 'auto-approve';
+  /** 真服务 rig：可编程 answerer + decided 账（守门 rig 的假件不承担服务位语义） */
+  function makeServiceRig(policy: ApprovalPolicyMode | (() => ApprovalPolicyMode), answer: ApprovalAnswer = 'approve') {
+    const dispatch = new EventDispatch();
+    const asks: ApprovalRequest[] = [];
+    const decided: Array<{ decision: string; source: string }> = [];
+    const service = createApprovalService(dispatch, {
+      policy,
+      persistToolPolicy: () => 'appended',
+      sink: {
+        asked: () => {},
+        decided: (event) => decided.push({ decision: event.decision, source: event.source }),
+      },
+    });
+    dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
+      asks.push(envelope.req);
+      envelope.answer = answer; // 能答者恒答给定值（缺省批准——auto-approve 下若被问即授升权：乙路原型缺陷形）
+      return envelope;
+    });
+    return { asks, decided, service };
+  }
+
+  it('【修前红】升权形问询（requestEscalation——携工具名 bash）→ 直接拒、不派发 answerer、asked 不落账、decided = reject / policy-auto-approve；返回携 source', async () => {
+    const rig = makeServiceRig(AA);
+    const decision = await requestEscalation(rig.service, {
+      target: 'danger',
+      justification: '要出沙箱',
+      current: 'workspace-write',
+      toolName: 'bash',
+      toolCallId: 'call-esc',
+    });
+    expect(decision.outcome).toBe('rejected');
+    expect(decision.source).toBe('policy-auto-approve');
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+  });
+
+  it('【修前红】(l) toolName 缺席的升权形问询亦直接拒（按名册判会漏成照问——乙路原型实证）；粘性短路在前维持', async () => {
+    const rig = makeServiceRig(AA);
+    const bare = await rig.service.ask({ summary: '沙箱升权 workspace-write → danger' }); // 无 toolName
+    expect(bare).toEqual({ outcome: 'rejected', source: 'policy-auto-approve' });
+    expect(rig.asks).toHaveLength(0);
+  });
+
+  it('粘性短路在前维持（never 同律）：切到 auto-approve 之前已入账的粘性（on-request 下答 always 落表 + 前缀粘性）在同键调用上仍先放行', async () => {
+    let current: ApprovalPolicyMode = 'on-request';
+    const rig = makeServiceRig(() => current, 'always');
+    const key = { target: 'bash npm test', tier: 'workspace-write' as const };
+    const grant = await rig.service.ask({
+      summary: '执行命令 npm test',
+      stickyKey: key,
+      suggestedEntry: { tool: 'bash', pattern: 'npm test' },
+      toolName: 'bash',
+      toolCallId: 'c-grant',
+    });
+    expect(grant.outcome).toBe('allowed-once');
+    expect(rig.asks).toHaveLength(1);
+    current = AA; // 会话内切全自动——既有放行授权不因此作废
+    const sticky = await rig.service.ask({
+      summary: '执行命令 npm test',
+      stickyKey: key,
+      toolName: 'bash',
+      toolCallId: 'c-2',
+    });
+    expect(sticky).toEqual({ outcome: 'allowed-once', source: 'sticky' });
+    const fresh = await rig.service.ask({ summary: '沙箱升权 workspace-write → danger' }); // 无键——仍恒拒
+    expect(fresh).toEqual({ outcome: 'rejected', source: 'policy-auto-approve' });
+  });
+
+  it('守卫 (6) 直达形（携工具名 write——生产不可达，锁服务位定义）：直接拒 policy-auto-approve、不按名册放行', async () => {
+    const rig = makeServiceRig(AA);
+    const result = await rig.service.ask({ summary: '写入 /x', toolName: 'write' });
+    expect(result).toEqual({ outcome: 'rejected', source: 'policy-auto-approve' });
+    expect(rig.asks).toHaveLength(0);
+    expect(rig.decided).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+  });
+
+  it('取值器形同读现值：会话内切到 auto-approve 后下一问询即拒（per-session 装配形）', async () => {
+    let current: ApprovalPolicyMode = 'on-request';
+    const rig = makeServiceRig(() => current);
+    expect(rig.service.policyMode).toBe('on-request');
+    current = AA;
+    const denied = await rig.service.ask({ summary: '沙箱升权 workspace-write → danger' });
+    expect(denied).toEqual({ outcome: 'rejected', source: 'policy-auto-approve' });
+  });
+
+  it('ask / on-request / never 三档零变：on-request 下升权问询照问（asked 落账、source=user）；never 仍 policy-never；ask 仍问', async () => {
+    const onRequest = makeServiceRig('on-request');
+    const asked = await requestEscalation(onRequest.service, {
+      target: 'danger',
+      justification: '要出沙箱',
+      current: 'workspace-write',
+      toolName: 'bash',
+    });
+    expect(asked.outcome).toBe('allowed-once');
+    expect(onRequest.asks).toHaveLength(1);
+    const never = makeServiceRig('never');
+    const denied = await requestEscalation(never.service, {
+      target: 'danger',
+      justification: '要出沙箱',
+      current: 'workspace-write',
+      toolName: 'bash',
+    });
+    expect(denied.outcome).toBe('rejected');
+    expect(denied.source).toBe('policy-never');
+    const ask = makeServiceRig('ask');
+    await ask.service.ask({ summary: '写入 /x', toolName: 'write' });
+    expect(ask.asks).toHaveLength(1);
+  });
+});
+
+/* ---------------- 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②：boot 策略 auto-approve 且沙箱档 ≠ danger 时出一行，按沙箱档两形） ---------------- */
+
+describe('auto-approve 启动提示纯函数（锁 (k) 判据位——文案单源；TUI 走启动诊断行、无人值守入口写 stderr 一行）', () => {
+  it('【修前红】workspace-write 形 / read-only 形两句定句逐字（04 §9 L350 主控收尾注 ②）', () => {
+    expect(autoApproveStartupNotice('workspace-write')).toBe(
+      '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。',
+    );
+    expect(autoApproveStartupNotice('read-only')).toBe(
+      '审批策略 auto-approve：沙箱在座（只读）——写入、执行与沙箱之外的动作一律直接拒绝；要完全允许请切换到无沙箱模式。',
+    );
+  });
+
+  it('不出形：沙箱档 = danger（全自动已成立）；策略 ≠ auto-approve（三档零变）', () => {
+    expect(autoApproveStartupNotice('danger')).toBeUndefined();
+    for (const mode of ['read-only', 'workspace-write', 'danger'] as const) {
+      for (const policy of ['ask', 'on-request', 'never'] as const) {
+        expect(autoApproveStartupNoticeFor(policy, mode), `${policy} × ${mode}`).toBeUndefined();
+      }
+    }
+    expect(autoApproveStartupNoticeFor('auto-approve', 'workspace-write')).toBeDefined();
   });
 });

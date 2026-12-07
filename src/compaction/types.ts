@@ -58,8 +58,21 @@ export interface SessionBeforeCompactInput {
   readonly sessionId: string;
   /** 触发路径（U4 溢出应急路不派发——恒宿主缺省算法） */
   readonly reason: 'threshold';
-  /** 宿主规划器产出的区间（SegmentPlan 全形——调整途改写此位后 next） */
-  plan: SegmentPlan;
+  /**
+   * 宿主规划器产出的区间（调整途改写此位后 next）。类型 = `Pick<SegmentPlan, 'start' | 'end'>`
+   * 与**只读可选**的 `ranges` / `occluded` / 规模两件（05 §2.1 区间规划防嵌套段行尾
+   * 2026-12-06 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕线面句）：
+   *  - `start` / `end` = **外缘**（首区间起点 / 末区间终点）——多区间案下调整 = 收窄
+   *    外缘：宿主只读改写值的 `start` / `end`，宿主原案各区间按调整外缘裁剪、孔不变；
+   *    监听器自填的 `ranges` / 素材位宿主不采；
+   *  - `ranges` / `occluded` / `occludedMessages` / `occludedChars` 运行期恒在场（宿主派发
+   *    传 SegmentPlan 全形）、类型面可选——监听器读并集与区间表走可选位（把
+   *    `plan.start..plan.end` 当连续区间用的监听器须改读 `ranges` / `occluded`：外缘之内
+   *    可夹孔与让位段）；以对象字面量构造调整值 `{ ...value, plan: { start, end } }`
+   *    只需 `start` / `end`，不因 `ranges` 必填而类型层破坏。
+   */
+  plan: Pick<SegmentPlan, 'start' | 'end'> &
+    Readonly<Partial<Pick<SegmentPlan, 'ranges' | 'occluded' | 'occludedMessages' | 'occludedChars'>>>;
   /** 触发判据快照（阈值路必在——evaluateThreshold 产物） */
   readonly basis?: ThresholdBasis;
   /** 否决位（意见位无三振——落 start{willRetry:true} + end{vetoed} 对） */
@@ -100,15 +113,42 @@ export interface CompactionConfig {
   /** 兜底窗口 token 数：真 contextUsage 缺席时的换算分母（缺省 200_000） */
   readonly fallbackWindowTokens: number;
   /**
-   * 宿主缺省算法摘要素材预算字符（缺省 200_000）：素材（遮蔽区间投影 JSON）
-   * 超此值先降级再进 prompt——先削弱细节（工具结果逐条截断）再折叠旧结果，
-   * 防重度溢出时自救压缩请求自身超窗。**属宿主缺省算法内政**：插件算法
-   * 素材自治，不受此约束（05 §2.1 行为纪律三条之③）。
+   * 宿主缺省算法摘要素材预算——**token 估算值**（批 D·④：05 §2.1「摘要参数」行尾
+   * 2026-12-05 批注【批 D·④】⑴ + 主控裁定注读法乙）：素材（遮蔽区间投影 pretty JSON）
+   * 经 CJK 分道估算折 token（policy.estimateTokensOf——与阈值兜底估算同分道函数同
+   * 系数）后超此值先降级再进 prompt——降级序三级（工具结果逐条截断保头 → 长文本
+   * 消息截断保头 → 旧结果折叠；三路同享）+ 溢出兜底路终级（残余剥离 → 旧的非
+   * 工具结果消息折叠——只属溢出路，批 D·④b；档位词见 policy.MaterialStage），防
+   * 重度溢出时自救压缩请求自身超窗。**属宿主缺省算法内政**：插件算法素材自治，
+   * 不受此约束（05 §2.1 行为纪律三条之③）；溢出兜底路同享。
+   *
+   * 缺省 64_000 的实测定推导（2026-12-05 落码批；参照 = 研究档校准系数 glm-5.4
+   * 每汉字 ≈ 0.58 token / ASCII 4 字每 token，零真模型调用）：
+   *  - 约束窗 = 最小主流窗 128K（自定义渠道占位值同）：摘要调用的非素材开销最坏 =
+   *    固定指令头 161 + 前次摘要上限 7_200 + 产物两倍拒收线 14_400 ≈ 21.8K token
+   *    （典型 ≈ 5.7K）；
+   *  - 64K + 最坏开销 = 85.8K = 128K 的 67%；折算估误差 ×1.35 下 110.7K = 86.5%
+   *    （72K → 94.9%、80K → 103% 超窗——否决）；对 128K / 200K / 1M 三窗占比 =
+   *    50% / 32% / 6.4%；
+   *  - 修前字符制缺省 200K 字符对纯中文 / 纯 ASCII / 中英混合素材约合 106K / 50K /
+   *    78K token（128K 窗的 83% / 39% / 61%）——中文形已近占满、防线失准。
+   * 「首版定值，实测后调」律维持。
    */
-  readonly materialBudgetChars: number;
+  readonly materialBudgetTokens: number;
+  /**
+   * **兼容别名（退役）**——批 D·④ 前的字符制字段名。自批 D·④ 起只在**设置面**被认
+   * （`ctx.compaction.setConfig` 的 partial 与宿主装配覆盖 `options.config`）：
+   *  - 只设本键 = 原数值直接读作 token 预算（`materialBudgetTokens` 取同值）并落一次
+   *    warn 提示迁移（主控裁定注——别名风险：旧缺省 200k 下设过本键的插件预算面放宽，
+   *    属有意取舍）；
+   *  - 与 `materialBudgetTokens` 同设 = 新字段胜（本键忽略）；
+   *  - 生效配置（缺省常量与 `getConfig()` 产物）**恒不带本键**——一律以 `materialBudgetTokens`
+   *    表达（归一单源 slots.resolveMaterialBudgetOverride）。到期移除另立题。
+   */
+  readonly materialBudgetChars?: number;
 }
 
-/** 缺省配置（05 §2.1「摘要参数」+「防抖三件」+「阈值」段定值——首版实测后调） */
+/** 缺省配置（05 §2.1「摘要参数」+「防抖三件」+「阈值」段定值——首版实测后调；素材预算缺省推导见字段注） */
 export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   thresholdRatio: 0.5,
   tailKeep: 6,
@@ -117,7 +157,7 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   summaryMinChars: 2000,
   summaryMaxChars: 12000,
   fallbackWindowTokens: 200_000,
-  materialBudgetChars: 200_000,
+  materialBudgetTokens: 64_000,
 };
 
 /**
@@ -126,9 +166,15 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
  * 溢出应急路无判阈过程，不落。
  */
 export interface ThresholdBasis {
-  /** 判据来源：真 token 计量（usage）或投影字符估算（estimate——chars/4） */
+  /**
+   * 判据来源：真 token 计量（usage）或投影字符估算（estimate——批 C·④ 起汉字 / 其余
+   * 分道换算 `ceil(汉字 × 0.6 + 其余 / 4)`；原单道 chars/4）
+   */
   readonly basis: 'usage' | 'estimate';
-  /** 参与比较的 token 估算值（usage 路 = 真 input 值） */
+  /**
+   * 参与比较的 token 估算值（usage 路 = 在窗四桶全和〔批 A〕；estimate 路 = 分道估算值
+   * 〔批 C·④〕；回溯形下记被采用的那一笔）
+   */
   readonly estTokens: number;
   /** 实际生效的窗口大小（真 contextWindow 或 fallbackWindowTokens） */
   readonly effectiveWindow: number;
@@ -142,17 +188,44 @@ export interface ThresholdBasis {
   readonly cacheWrite?: number;
 }
 
-/** 区间规划产物（policy.planSegment 输出；start/end 为事件 seq 闭区间） */
-export interface SegmentPlan {
-  /** 遮蔽区间起始 seq（含）——对齐 turn 边界（head 保首个完整 turn / 紧接上次遮蔽终点） */
+/**
+ * 单个遮蔽区间（事件 seq 闭区间）——多区间案的元素形（05 §2.1 区间规划防嵌套段行尾
+ * 2026-12-06 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕线面句：
+ * `SegmentRange = { start, end }`；本区间规模由宿主自投影重算、不入 durable）。
+ */
+export interface SegmentRange {
+  /** 本区间起始 seq（含）——起点对齐 turn 边界（起点对齐律六形之一） */
   readonly start: number;
-  /** 遮蔽区间结束 seq（含）——不越最近完整 turn 边界、不侵入 tail */
+  /** 本区间结束 seq（含）——不越触发时刻 tail 界、不越孔界、配对完整 */
   readonly end: number;
-  /** 区间内投影消息条数（审计面——compaction/surface 载荷） */
+}
+
+/**
+ * 区间规划产物（policy.planSegment 输出；start/end 为事件 seq 闭区间）。
+ *
+ * 续接完整性律（多区间单块压缩——05 §2.1 区间规划防嵌套段行尾 2026-12-06 规范
+ * 先行批注）：一次压缩覆盖「上次压缩遮蔽终点之后、至触发时刻 tail 界为止」的全部
+ * 可压消息，落为一个块——每区间一条遮蔽指令（同一 `summarySeq`）、一个摘要载体、
+ * 一次摘要调用。线面：
+ *  - `ranges` = 入案区间表（seq 升序、互不相交）；
+ *  - `start` / `end` = **外缘**（首区间起点 / 末区间终点——只作端点位：素材、规模
+ *    两件、哈希、检索原文、调整空判一律逐区间取；外缘之内可夹可见投影消息——让位段、
+ *    孤儿载体）；
+ *  - `occluded` = 各区间并集按 seq 序；规模两件 = 各区间合计。
+ * 单区间案 `ranges.length === 1`（首次压缩与一切无孔形零变）。
+ */
+export interface SegmentPlan {
+  /** 外缘起点 seq（含）= 首区间起点——对齐 turn 边界（head 保首个完整 turn / 紧接上次遮蔽终点） */
+  readonly start: number;
+  /** 外缘终点 seq（含）= 末区间终点——不越触发时刻 tail 界、不侵入 tail */
+  readonly end: number;
+  /** 入案区间表（seq 升序、互不相交；同一块内每区间一条遮蔽指令、同一 summarySeq） */
+  readonly ranges: readonly SegmentRange[];
+  /** 各区间并集内投影消息条数（审计面——compaction/surface 载荷与 end 载荷取合计） */
   readonly occludedMessages: number;
-  /** 区间内投影字符量（与 fold.chars 同尺：逐消息 JSON 长度和——审计面） */
+  /** 各区间并集内投影字符量（与 fold.chars 同尺：逐消息 JSON 长度和——审计面） */
   readonly occludedChars: number;
-  /** 区间内投影消息本体（摘要提示词的素材——纯内存，不入账） */
+  /** 各区间并集内投影消息本体（摘要提示词的素材——按 seq 序；纯内存，不入账） */
   readonly occluded: readonly ProjectedMessage[];
 }
 
@@ -200,13 +273,32 @@ export interface ManualQueuedSettledEvent {
   readonly occludedMessages?: number;
   /** 已压缩字符量（end 载荷同笔——outcome='compacted' 在场） */
   readonly occludedChars?: number;
+  /**
+   * 失败原因句（outcome='failed' 可在场）——落账静默期律的「兑现丢弃」形专用：该形
+   * 零 durable 事件、无 end 载荷可补读，原因句由事件携带；在场时消费位优先取之
+   * （05 §2.2 compactNow 条 2026-12-05 手动路回执形批注）。其余 failed 形缺席——
+   * 消费位经日志末条 end 补读（载荷与出口同笔）。
+   */
+  readonly error?: string;
 }
 
-/** run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔） */
+/**
+ * run 结算计量事实（handleRunSettled 入参——主 loop 的真 token 笔）。判阈比较量
+ * 不是 `input` 单桶而是**在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注
+ * 【批 A·①】）：pi-ai 归一化后 `input` 不含缓存两桶，长会话缓存命中时只看
+ * input 会系统性低估——服务侧以契约面 `inWindowTokensOf` 求和，缺桶按 0 计。
+ */
 export interface RunUsageFact {
-  /** 本轮请求的 input token 真值（provider 报数） */
+  /** 本轮请求的 input token 真值（provider 报数——归一化后不含缓存两桶） */
   readonly input: number;
-  /** 模型上下文窗口（缺省用 fallbackWindowTokens） */
+  /** 同笔 output 桶（缺省按 0 计——计量事件未带该桶） */
+  readonly output?: number;
+  /**
+   * 模型上下文窗口——供笔随真值笔携带的旧形位（会话当前模型的目录窗口；05 篇 §2.1
+   * 「真值供笔定形注」批注【批 A·④】）。装配位现行形 = `handleRunSettled` 入参
+   * 顶层 `contextWindow`（真值缺席的估算路也携——同日主控裁定注），本位兼容保留；
+   * 两者皆缺 = 服务侧回落 fallbackWindowTokens。
+   */
   readonly contextWindow?: number;
   /**
    * 同笔 cacheRead 桶（RP4——basis 五件的数据源；与 input 同一事件同一读笔，
@@ -224,7 +316,7 @@ export interface CompactionService {
    * 投影字符数兜底），超过则排队压缩。异步执行与下一 turn 不竞速——本方法
    * 同步返回（fire-and-forget；失败面在内部收口不外抛）。
    */
-  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact }): void;
+  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void;
   /**
    * 溢出应急面（05 §2.3——恒提供，agent 缺席同）：不等冷却、不等 onRunSettled；
    * 与阈值路共享全局串行队列（在飞互斥；排空语义=先排完已排队压缩再执行）。

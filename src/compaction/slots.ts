@@ -76,14 +76,81 @@ export function forgeBeforeCompactIdentity(produced: unknown, received: unknown,
   return { ...record, takeover: { ...(takeover as Record<string, unknown>), pluginId } };
 }
 
+/* ---------------- 素材预算字段归一（批 D·④——05 §2.1「摘要参数」行尾主控裁定注读法乙） ---------------- */
+
+/** 素材预算覆盖源归一产物（resolveMaterialBudgetOverride 返回形） */
+export interface MaterialBudgetResolution {
+  /**
+   * 归一后的覆盖源：别名键摘除、只设别名时补 `materialBudgetTokens`（原数值同值）——
+   * 生效面恒以 token 制字段表达；其余字段原样透传。
+   */
+  readonly override: Partial<CompactionConfig>;
+  /** 别名读入的原数值（只设旧字段 `materialBudgetChars` 时在场——warn 面供数；其余 undefined） */
+  readonly aliasValue: number | undefined;
+}
+
+/**
+ * 素材预算覆盖源归一（纯函数——席位 partial 与宿主装配覆盖 `options.config` 共调）：
+ *  - 新字段 `materialBudgetTokens` 在场 = 新胜（别名丢弃、不告警）；
+ *  - 只设退役别名 `materialBudgetChars` = 原数值直接读作 token 预算（新字段取同值），
+ *    `aliasValue` 回携供调用方落一次 warn；
+ *  - 两键皆缺 = 原样（显式 `materialBudgetChars: undefined` 键随原样透传——由合并位
+ *    `mergeDefinedConfig` 略过，不入生效面）。
+ * 不 mutate 入参（新建对象）。数值域校验不在此（落席前的 assertConfigDomain 两键同查）。
+ */
+export function resolveMaterialBudgetOverride(override: Partial<CompactionConfig>): MaterialBudgetResolution {
+  if (override.materialBudgetTokens !== undefined) {
+    const { materialBudgetChars: _dropped, ...rest } = override;
+    return { override: rest, aliasValue: undefined };
+  }
+  if (override.materialBudgetChars !== undefined) {
+    const { materialBudgetChars, ...rest } = override;
+    return { override: { ...rest, materialBudgetTokens: materialBudgetChars }, aliasValue: materialBudgetChars };
+  }
+  return { override, aliasValue: undefined };
+}
+
+/**
+ * 配置合并（席位 partial → 基线 / 装配覆盖 → 缺省——两处同调）：**显式 `undefined` 值的键
+ * 视同未设**（Partial 语义——可选字段的 undefined 不得覆盖基线；合并只有「基线 ← 现席位
+ * partial」一层——席位重设即整体替换，不跨次叠加）。批 D·① 码面冷读清偿（甲路 S2 /
+ * 乙路 S5）：`setConfig({ materialBudgetChars: undefined })` 这类键在场、值缺席的形，值读法
+ * = 未设而键读法（展开合并）会把 undefined 带进生效配置——预算位失值后素材恒判超预算。
+ * 略过 undefined 值的键后两读法一致；退役别名键亦随之不入生效面。
+ * 写入走自有数据属性定义（码面冷读甲路收尾须修 R1）：下标赋值遇 partial 的自有 `'__proto__'`
+ * 键会命中 `Object.prototype` 的 setter——改写生效配置的原型并静默丢键；`defineProperty`
+ * 与展开合并同语义（自有键按数据属性保留，本仓同类位惯例）。
+ * 纯函数：不 mutate 入参（新建对象）。
+ */
+export function mergeDefinedConfig(
+  base: CompactionConfig,
+  partial: Partial<CompactionConfig> | undefined,
+): CompactionConfig {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(partial ?? {})) {
+    if (value === undefined) continue;
+    Object.defineProperty(merged, key, { value, enumerable: true, configurable: true, writable: true });
+  }
+  return merged as unknown as CompactionConfig;
+}
+
+/**
+ * 别名提示迁移的 warn 行（诊断道标签循 COMPACTION_ 族——非错误码）：owner = 设置者
+ * 归因（插件 id / 宿主装配覆盖）。
+ */
+export function materialBudgetAliasWarnLine(owner: string, aliasValue: number): string {
+  return `[COMPACTION_CONFIG_ALIAS] 数值配置槽：${owner}只设了已退役的兼容别名 materialBudgetChars=${aliasValue}——本次按原数值直接读作素材预算 ${aliasValue} token；请改用 materialBudgetTokens（到期移除别名，另立题）`;
+}
+
 /* ---------------- 席位容器（配置槽 + provider 槽） ---------------- */
 
 /**
- * 数值配置字段域表（setConfig fail-loud 判据单源）：八字段两族——正数域
+ * 数值配置字段域表（setConfig fail-loud 判据单源）：九字段两族——正数域
  * （0 亦拒：thresholdRatio 0 = 永不触发即静默停用压缩的装配错误；比率族
- * 同理；materialBudgetChars 0 = 素材零预算即全折叠的装配错误）与 ≥0/≥1 域
- * （0 合法位：cooldownMs 0 = 无冷却、summary 两帽 0 = 常量零；tailKeep 0 =
- * messages[length-0] 越界崩溃位故 ≥1 整数）。
+ * 同理；素材预算两键〔materialBudgetTokens / 退役别名 materialBudgetChars〕
+ * 0 = 素材零预算即全折叠的装配错误）与 ≥0/≥1 域（0 合法位：cooldownMs 0 =
+ * 无冷却、summary 两帽 0 = 常量零；tailKeep 0 = messages[length-0] 越界崩溃位
+ * 故 ≥1 整数）。
  * 判据为结构域检查非策略调参——坏值拒于落席，防 planSegment 越界崩溃
  * 与机制面行为静默异化（数值系宿主机制参数非策略算法，域不由插件定）。
  */
@@ -99,6 +166,7 @@ const CONFIG_FIELD_DOMAINS: ReadonlyArray<{
   { field: 'summaryMinChars', valid: (v) => v >= 0, domain: '≥0' },
   { field: 'summaryMaxChars', valid: (v) => v >= 0, domain: '≥0' },
   { field: 'fallbackWindowTokens', valid: (v) => v > 0, domain: '正数' },
+  { field: 'materialBudgetTokens', valid: (v) => v > 0, domain: '正数' },
   { field: 'materialBudgetChars', valid: (v) => v > 0, domain: '正数' },
 ];
 
@@ -127,12 +195,14 @@ function assertConfigDomain(pluginId: string, partial: Partial<CompactionConfig>
  */
 export interface CompactionPluginFace {
   /**
-   * 数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全八字段，两路同
-   * 生效：数值是宿主机制参数非策略算法）。席位者重设 = 更新己方 partial；
-   * 他插件后到拒 `COMPACTION_CONFIG_TAKEN`；数值域外值拒
-   * `COMPACTION_CONFIG_INVALID`（判据单源 CONFIG_FIELD_DOMAINS——tailKeep
-   * ≥1 整数、比率族正数、毫秒/字符帽 ≥0）。返回摘槽 disposer（幂等——只摘
-   * 自己的席位）。
+   * 数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全九字段〔含退役
+   * 别名 materialBudgetChars〕，两路同生效：数值是宿主机制参数非策略算法）。
+   * 席位者重设 = 更新己方 partial；他插件后到拒 `COMPACTION_CONFIG_TAKEN`；
+   * 数值域外值拒 `COMPACTION_CONFIG_INVALID`（判据单源 CONFIG_FIELD_DOMAINS——
+   * tailKeep ≥1 整数、比率族正数、毫秒/字符帽 ≥0、素材预算两键正数）。素材
+   * 预算别名归一（批 D·④ 读法乙）：只设旧字段 materialBudgetChars = 原数值直接
+   * 读作 token 预算 + 一次 warn 提示迁移；同设两键 = 新字段 materialBudgetTokens 胜。
+   * 返回摘槽 disposer（幂等——只摘自己的席位）。
    */
   setConfig(partial: Partial<CompactionConfig>): () => void;
   /**
@@ -165,6 +235,11 @@ export interface CompactionSlotsHandle {
 export interface CompactionSlotsOptions {
   /** 配置基线（缺省 DEFAULT_COMPACTION_CONFIG——服务面 options.config 装配时常量的容器位对应物） */
   readonly baseConfig?: CompactionConfig;
+  /**
+   * 别名提示迁移的可观测面（批 D·④——只设退役字段 materialBudgetChars 时落一次
+   * warn）：缺省 stderr 直写；装配根接 logger.warn（与 compaction 服务面 warn 注入同律）。
+   */
+  readonly warn?: (message: string) => void;
 }
 
 /**
@@ -172,13 +247,20 @@ export interface CompactionSlotsOptions {
  * releaseFor 回收、重启清零——压缩配置非 durable 语义（缺省恒在场兜底）。
  */
 export function createCompactionSlots(options: CompactionSlotsOptions = {}): CompactionSlotsHandle {
-  const baseConfig: CompactionConfig = options.baseConfig ?? DEFAULT_COMPACTION_CONFIG;
+  // 基线若携退役别名键（旧形装配残留）：摘除——基线必携 token 制字段（类型必填），
+  // 生效面恒以 materialBudgetTokens 表达（同设新胜律在基线位的体现）
+  const { materialBudgetChars: _baselineAlias, ...baseline } = options.baseConfig ?? DEFAULT_COMPACTION_CONFIG;
+  const baseConfig: CompactionConfig = baseline;
+  const warn = options.warn ?? ((message: string) => process.stderr.write(`${message}\n`));
   let configSeat: { pluginId: string; partial: Partial<CompactionConfig> } | undefined;
   let providerSeat: { pluginId: string; fn: SummarizerFn } | undefined;
+  /** 别名提示迁移旗（容器级一次——装配根单真身即进程内一次；缺配迁移是装配事件非运行抖动） */
+  let warnedMaterialBudgetAlias = false;
 
   return {
     getConfig(): CompactionConfig {
-      return { ...baseConfig, ...(configSeat?.partial ?? {}) };
+      // 合并略过显式 undefined 值的键（mergeDefinedConfig——Partial 语义）
+      return mergeDefinedConfig(baseConfig, configSeat?.partial);
     },
     getProvider() {
       return providerSeat;
@@ -204,7 +286,14 @@ export function createCompactionSlots(options: CompactionSlotsOptions = {}): Com
               `数值配置槽已被插件 ${configSeat.pluginId} 占据（插件 ${pluginId} 后到拒——单席位先到占；配置主权单源，两插件各设阈值 = 用户侧配置冲突，fail-loud 拒不静默 last-wins）`,
             );
           }
-          configSeat = { pluginId, partial };
+          // 素材预算别名归一（批 D·④ 读法乙）：落席的是归一后的 partial——生效面
+          // 恒以 materialBudgetTokens 表达；只设别名 → 一次 warn 提示迁移
+          const resolved = resolveMaterialBudgetOverride(partial);
+          if (resolved.aliasValue !== undefined && !warnedMaterialBudgetAlias) {
+            warnedMaterialBudgetAlias = true;
+            warn(materialBudgetAliasWarnLine(`插件 ${pluginId} `, resolved.aliasValue));
+          }
+          configSeat = { pluginId, partial: resolved.override };
           return () => {
             if (configSeat?.pluginId === pluginId) configSeat = undefined; // 幂等：只摘自己（后设者不误伤）
           };

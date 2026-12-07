@@ -92,6 +92,8 @@ function makeSession(options: {
     mode: modeClosure(session, boot),
     dataDir,
     workspace: () => workspace,
+    // 缺省翻档连坐（2026-12-07——服务位缺省翻 on-request 后围禁面内免问、审批对机制锁失效）：显式注入 ask、不删断言
+    policy: 'ask',
     ...(options.askApproval !== undefined ? { askApproval: options.askApproval } : {}),
     ...(options.persistToolPolicy !== undefined ? { persistToolPolicy: options.persistToolPolicy } : {}),
   });
@@ -193,7 +195,10 @@ describe('sandbox 档位 · 升权缓存收紧向失效', () => {
     const made = makeSession({
       sessionId: 's-sticky',
       askApproval: answer('always'),
-      persistToolPolicy: (draft) => entries.push({ tool: draft.tool, pattern: draft.pattern }),
+      persistToolPolicy: (draft) => {
+        entries.push({ tool: draft.tool, pattern: draft.pattern });
+        return 'appended';
+      },
     });
     // ① workspace-write 首写：always 答批 → 条目落账 + 会话粘性入账
     const first = await toolOf(made.assembly, 'write').execute('c-s1', { path: 't.txt', content: '1' });

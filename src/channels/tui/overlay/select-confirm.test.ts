@@ -1252,6 +1252,31 @@ describe('Wave 3b ApprovalPanel：R41 四族头形 / 单键直选 / R145 折叠�
     expect(ruleRow).toBeGreaterThanOrEqual(0);
     // 面板表面左 inset 2 列 + 「权限规则：」占 10 列 → 规则值起列 = 12
     expect(grid.getCell(ruleRow, 12)?.style?.fg).toEqual(theme.accent);
+    // 无命令位的升权请求不出命令块（旧调用形——ask 未携 toolCall）
+    expect(joined).not.toContain('$ ');
+  });
+
+  it('【修前红】升权头形增命令块（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 本日批注 ③）：理由行 → 「权限规则：」行 → `$ ` 起头命令全文（语法高亮、exec 族同形）', () => {
+    const req = {
+      kind: 'escalation' as const,
+      reason: '目标模式 danger；理由：要出沙箱装依赖',
+      permissionRule: '沙箱 workspace-write → danger（整档）',
+      command: 'npm install\nnpm run build',
+    };
+    const panel = new ApprovalPanel({ request: req, options: buildApprovalOptions(req), theme });
+    const { rows } = renderPanel(panel, 80);
+    const joined = rows.join('\n');
+    expect(joined).toContain('要授予这些权限吗？');
+    expect(joined).toContain('理由：目标模式 danger；理由：要出沙箱装依赖');
+    expect(joined).toContain('权限规则：沙箱 workspace-write → danger（整档）');
+    expect(joined).toContain('$ npm install'); // 修前：升权族不渲染命令块
+    expect(joined).toContain('npm run build');
+    // 次序：理由行 → 权限规则行 → 命令块
+    const reasonRow = rows.findIndex((r) => r.includes('理由：'));
+    const ruleRow = rows.findIndex((r) => r.includes('权限规则：'));
+    const commandRow = rows.findIndex((r) => r.includes('$ npm install'));
+    expect(reasonRow).toBeLessThan(ruleRow);
+    expect(ruleRow).toBeLessThan(commandRow);
   });
 
   it('R41 MCP elicitation 预留夹具帧：粗体问句「<server> 需要你的批准」+ 消息 + y/d/n 子集（缺 a/p）', () => {

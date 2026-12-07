@@ -16,7 +16,9 @@
  * fork 面系 2026-09-15 六役挂账收口批补钉）。第七码 THINKING_LEVEL_INVALID
  * 管 session/thinking-level 档位词汇 fail-loud（2026-09-17 会话档位切换面批
  * F1——append 校验与 fold 正扫两抛出位，SANDBOX_MODE_INVALID 同律防
- * fail-open）。
+ * fail-open）。APPROVAL_ 族首码 APPROVAL_POLICY_INVALID 管 session/approval-
+ * policy 档位 fail-loud（2026-12-05 YOLO 模式对与会话级审批策略规范先行批
+ * Stage 1——02 §5.3 预铸、落码批随本注册位入册；三律同源）。
  *
  * module 段 conversation——SESSION_ 前缀系跨功能域共用前缀（session 模块
  * 既有码族/批 13b SDK 面裸码〔module 段 session〕/obs 观测两码〔module 段
@@ -65,6 +67,12 @@ registerErrorCodes([
     module: 'conversation',
     description:
       'session/thinking-level 事件档位非法（七档词表 off/minimal/low/medium/high/xhigh/max 之外）——append 词法校验与 fold 全量正扫两抛出位（SANDBOX_MODE_INVALID 同律：静默跳过坏事件会沿用旧档属 fail-open，宁响亮失败；02 §5.3 THINKING_ 族 2026-09-17 会话档位切换面批入册；语义真源 05 §1.1 该行 + 07 §4.1 该批批注）',
+  },
+  {
+    code: 'APPROVAL_POLICY_INVALID',
+    module: 'conversation',
+    description:
+      'session/approval-policy 事件策略档非法（四值闭集 ask/on-request/auto-approve/never 之外，或载荷缺 policy / 非对象）——append 面词法校验（含 source 闭集外——写入者恒写）与 fold 全量正扫两抛出位（SANDBOX_MODE_INVALID / THINKING_LEVEL_INVALID 同律：静默跳过坏事件会沿用旧档属 fail-open，宁响亮失败；02 §5.3 APPROVAL_ 族首码 2026-12-05 YOLO 模式对与会话级审批策略批入册——规范先行批预铸、落码批随注册位入册；处置分位：执法位读失败 fail-closed 拒执行、呈现位按各位既有降级；语义真源 05 §1.1 该行 + 04 §9 L317 本日批注 ①）',
   },
   {
     code: 'SESSION_NOTICE_PAYLOAD_INVALID',

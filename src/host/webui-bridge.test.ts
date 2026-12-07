@@ -14,18 +14,18 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
-import { BaseError } from '../contracts/index.js';
-import { THINKING_LEVELS } from '../conversation/index.js';
+import { BaseError, isStandardMessage } from '../contracts/index.js';
+import { MODE_PAIR_APPROVAL_POLICY, THINKING_LEVELS } from '../conversation/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 import { sessionDisplayTitleOf } from '../persist/index.js';
 import { deriveMessages } from '../session/index.js';
 import { SANDBOX_MODES } from '../safety/index.js';
 import { createSdkHttpFace } from '../../plugins/sdk/index.js';
-import type { WebuiRouteDescriptor, WebuiRouteRegistrar } from '../../plugins/webui/index.js';
+import type { WebuiMessageItem, WebuiRouteDescriptor, WebuiRouteRegistrar } from '../../plugins/webui/index.js';
 
 import { createConversationStack } from './conversation-stack.js';
-import type { ConversationStack } from './conversation-stack.js';
+import type { ConversationStack, ConversationStackOptions } from './conversation-stack.js';
 import { createServeBridge } from './serve-entry.js';
 import { renderSessionMarkdown } from './session-export.js';
 import {
@@ -68,13 +68,14 @@ function rigDir(prefix: string): string {
 }
 
 /** 真栈 + faux provider 速记（真盘真库） */
-function rigStack(rt: HostRuntime) {
+function rigStack(rt: HostRuntime, overrides: Partial<ConversationStackOptions> = {}) {
   const faux = fauxProvider({ provider: 'faux-webui', models: [{ id: 'm1' }] });
   const stack = createConversationStack({
     runtime: rt,
     providers: [faux.provider] as readonly Provider[],
     model: 'faux-webui/m1',
     env: {},
+    ...overrides,
   });
   return { faux, stack };
 }
@@ -605,6 +606,51 @@ describe('openWebuiFace 桥单元', () => {
       expect(face.deps!.tailSeqOf!(id)).toBe(events.length - 1);
       // 腿② 无驱动档：无驱动诚实 undefined（活体视图位——boot 期库读不在此）
       expect(face.deps!.tailSeqOf!('不存在')).toBeUndefined();
+    } finally {
+      await rt.shutdown();
+    }
+  });
+
+  it('批 D·⑤ 桥侧 enrich：fetchMessages（投影读面）生效载体带 compactionSurfaceApplied=true、孤儿载体不带——与 TUI 重建路同一投影拉取腿（修前红：位缺席）', async () => {
+    // 07 篇 §4.1 分隔行词条行尾 2026-12-05 批注主控裁定注：webui 走桥侧 enrich——投影读面
+    // （建流 / 重连时的投影拉取）在消息帧上为生效载体附一位派生标记（线协议加法扩展）；
+    // 真身 = 桥 fetchMessages 所调的投影拉取腿 projectionWithSeqOf（宿主内取集经 session
+    // 公开面 effectiveSummarySeqsOf——桥与通道核零 session 触感）
+    const rt = createHostRuntime({ dataDir: rigDir('webui-bridge-surface-') });
+    const { faux, stack } = rigStack(rt);
+    const face = await openWebuiFace({
+      stack,
+      runtime: rt,
+      port: 0,
+      mountKit: mountKitOf(stack),
+      disclose: () => undefined,
+    });
+    try {
+      const id = face.deps!.sessions.createSession();
+      const log = stack.driverOf(id)!.session;
+      // 八轮对话直写日志 + 真压缩块（宿主通道 = faux 走真实 llm.complete 单发）+ 崩溃窗孤儿块
+      for (let i = 1; i <= 8; i++) {
+        log.append('turn/start', {});
+        log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+        log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+        log.append('turn/end', { reason: 'completed' });
+      }
+      faux.setResponses([() => messageOf()]);
+      await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+      const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+      log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+      const orphanSeq = log.append('user/message', {
+        content: '[COMPACTION-SUMMARY] 孤儿摘要',
+        source: 'compaction',
+      }).seq;
+      const items = await face.deps!.read.fetchMessages(id);
+      const isCarrier = (m: WebuiMessageItem): boolean =>
+        isStandardMessage(m) && m.role === 'user' && m.source === 'compaction';
+      const carriers = items.filter(isCarrier);
+      expect(carriers).toHaveLength(2);
+      expect(carriers.filter((m) => m.compactionSurfaceApplied === true).map((m) => m.seq)).toEqual([summarySeq]);
+      expect(items.find((m) => m.seq === orphanSeq)).not.toHaveProperty('compactionSurfaceApplied');
+      expect(items.filter((m) => !isCarrier(m)).every((m) => m.compactionSurfaceApplied === undefined)).toBe(true);
     } finally {
       await rt.shutdown();
     }
@@ -1435,6 +1481,107 @@ describe('webui 档位面桥真身（tiers 注入——/thinking //sandbox webui
       expect(statuses).toEqual([
         { sessionId: id, status: receipt },
         { sessionId: id, status: receipt2 },
+      ]);
+    } finally {
+      mount.detach();
+      await rt.shutdown();
+    }
+  });
+
+  // 码面冷读甲路 F1（变异 V-A10b：webui 基线硬编码 6/6 存活）——非缺省 boot 下锁基线活读
+  it('【修前红·变异】webui 写者基线活读：boot danger（栈 sandboxMode 取值器回 danger）切出 → 零恢复事件；boot never 配对态切出 → 恢复为 never', async () => {
+    const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-baseline-') });
+    const { stack } = rigStack(rt, { sandboxMode: () => 'danger', approvalPolicy: 'never' });
+    const face = createSdkHttpFace({
+      config: { tcp: { host: '127.0.0.1', port: 0 } },
+      bridge: createServeBridge(stack, rt, { cwd: process.cwd() }),
+    });
+    const mount = mountWebuiOnFace({ stack, face });
+    const traceOf = (sessionId: string): string[] =>
+      stack
+        .driverOf(sessionId)!
+        .session.events()
+        .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+        .map((event) =>
+          event.type === 'sandbox/mode'
+            ? `mode:${(event.data as { mode: string }).mode}`
+            : `policy:${(event.data as { policy: string; source: string }).policy}:${
+                (event.data as { source: string }).source
+              }`,
+        );
+    try {
+      const tiers = mount.deps.tiers!;
+      const id = stack.manager.create().sessionId;
+      const a = tiers.setSandboxMode(id, 'workspace-write'); // boot danger 切出——恢复值 never = 现值 → 零恢复事件
+      expect(a).toBe(sandboxModeReceipt('workspace-write'));
+      expect(traceOf(id)).toEqual(['mode:workspace-write']);
+      stack.driverOf(id)!.session.append('sandbox/mode', { mode: 'danger' });
+      stack
+        .driverOf(id)!
+        .session.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      const b = tiers.setSandboxMode(id, 'read-only'); // 恢复值 = boot never（变异硬编码 ask → 恢复成 ask 即红）
+      expect(b).toBe(sandboxModeReceipt('read-only', { policy: 'never', restored: true }));
+      expect(traceOf(id).slice(-2)).toEqual(['policy:never:mode-pair', 'mode:read-only']);
+    } finally {
+      mount.detach();
+      await rt.shutdown();
+    }
+  });
+
+  it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ⑤ / 05 §1.1）：webui 档位切换进 danger 不配对（零策略事件、无确认闸）；离开 danger 由同一入口恢复——恢复事件先于档位事件、值 = 最近 explicit ?? boot', async () => {
+    const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-pair-') });
+    // 缺省翻档连坐（2026-12-07）：boot 策略显式 ask——与配对目标 / 恢复值可辨（不依赖缺省；乙路 §3.2 (B) 同法）
+    const { stack } = rigStack(rt, { approvalPolicy: 'ask' });
+    const face = createSdkHttpFace({
+      config: { tcp: { host: '127.0.0.1', port: 0 } },
+      bridge: createServeBridge(stack, rt, { cwd: process.cwd() }),
+    });
+    const mount = mountWebuiOnFace({ stack, face });
+    const statuses: Array<{ sessionId: string; status: string }> = [];
+    /** 两轴事件序快照（sandbox/mode 与 session/approval-policy 按落账序） */
+    const tierTraceOf = (sessionId: string): string[] =>
+      stack
+        .driverOf(sessionId)!
+        .session.events()
+        .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+        .map((event) => {
+          const data = event.data as { mode?: string; policy?: string; source?: string };
+          return event.type === 'sandbox/mode' ? `mode:${data.mode}` : `policy:${data.policy}:${data.source}`;
+        });
+    /** 配对态策略事件的轨迹形（期望按单源常量拼——配对目标若改策略值，期望随常量走） */
+    const pairTrace = `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`;
+    try {
+      stack.channels.addBackend(tierSpyBackend(statuses));
+      const tiers = mount.deps.tiers!;
+      const id = stack.manager.create().sessionId;
+      // ① 进 danger：webui 只切沙箱轴——不配对（无确认闸的入口不得静默放宽审批）
+      const enterReceipt = tiers.setSandboxMode(id, 'danger');
+      expect(tierTraceOf(id)).toEqual(['mode:danger']);
+      expect(enterReceipt).toBe(sandboxModeReceipt('danger')); // 策略未变不出策略半边
+      // ② 切回 workspace-write：无配对事件在场 → 恢复值 = boot = 现值 → 零恢复事件
+      tiers.setSandboxMode(id, 'workspace-write');
+      expect(tierTraceOf(id)).toEqual(['mode:danger', 'mode:workspace-write']);
+      // ③ 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落（异源写入形：
+      // 本锁只验 webui 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+      const log = stack.driverOf(id)!.session;
+      log.append('sandbox/mode', { mode: 'danger' });
+      log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      // ④ 离开 danger 经 webui（恢复腿不以配对位为前提——凡写者同律）：先策略恢复、后档位
+      const leaveReceipt = tiers.setSandboxMode(id, 'read-only');
+      expect(tierTraceOf(id)).toEqual([
+        'mode:danger',
+        'mode:workspace-write',
+        'mode:danger',
+        pairTrace,
+        'policy:ask:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 ask）
+        'mode:read-only', // 后档位
+      ]);
+      // 【修前红】离开 danger 且策略实际变化 → 回执带恢复半边（07 L322 本日批注 ②「切档回执」——两装配面同文单源）
+      expect(leaveReceipt).toBe(sandboxModeReceipt('read-only', { policy: 'ask', restored: true }));
+      expect(leaveReceipt).toBe('沙箱模式：read-only（即刻生效于后续工具调用）；审批策略恢复为 ask（同时生效）');
+      expect(statuses.slice(-2).map((entry) => entry.status)).toEqual([
+        sandboxModeReceipt('workspace-write'),
+        leaveReceipt,
       ]);
     } finally {
       mount.detach();

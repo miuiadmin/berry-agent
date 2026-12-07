@@ -176,7 +176,13 @@ export function formatTokensCompact(n: number): string {
   return `${formatted}${suffix}`;
 }
 
-/** 上下文输出保留基线（token）——与自动压缩触发阈同基线（R14：显示与行为一致） */
+/**
+ * 上下文输出保留基线（token）——**只进呈现换算**（「剩 N%」= 预留输出余量后的剩余
+ * 率，R14 对端同算式）；自动压缩判阈不消费本基线（判据式 = 在窗全和 / 窗口 ≥
+ * thresholdRatio，原始窗口比——同已用值、同窗口值，触发点略早于「剩 N%」落到同一
+ * 数字；05 §2.1 阈值段 2026-12-05 主控裁定注读法甲。修前本注「与自动压缩触发阈
+ * 同基线（显示与行为一致）」失实——判阈从未消费基线）
+ */
 const CONTEXT_BASELINE_TOKENS = 12_000;
 
 /**

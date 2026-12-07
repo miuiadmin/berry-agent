@@ -23,3 +23,13 @@ export * from './seatbelt.js';
 export * from './bwrap.js';
 export * from './gate.js';
 export * from './danger.js';
+// shell 词法基元与腿一 / 腿三判定纯函数（2026-12-05 YOLO 线 Stage 2 词法层批——
+// 自 exec 件 git-guard 下沉；exec 件与守门 (3′) 序位同自此公开面回引）
+export * from './shell-lexicon.js';
+export * from './git-guard.js';
+// 危险命令识别 v1 闭集（04 §9 L350 本日批注 ②——守门 (5′) 判据四 / (3″) 的纯函数判；
+// 成员词汇与人面词映射自 contracts 取表）
+export * from './dangerous-command.js';
+// 工具腿必拒不问位（04 §9 L350 本日批注 ④——守门评估序 (3′) 与工具腿同源复判的判定
+// 与报文单源；2026-12-05 YOLO 线 Stage 2b-①）
+export * from './tool-leg-denial.js';

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '../contracts/index.js';
 import { deriveMessages } from './derive.js';
 import { TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, firstSeqBreak, recoverClosers } from './recover.js';
+import { SessionLog } from './session.js';
 
 /** 造事件 helper */
 function evt(seq: number, type: string, data: unknown = {}): SessionEvent {
@@ -179,5 +180,69 @@ describe('firstSeqBreak 完整性预检', () => {
 
   it('空日志连续（null）', () => {
     expect(firstSeqBreak([])).toBeNull();
+  });
+});
+
+describe('恢复协议不变式对照锁：块首区间〔compaction/start, 载体〕被后续块经正门遮蔽（压缩批 E 块首成段形）——recoverClosers 零合成、重开投影 = 增量 fold = 全量派生', () => {
+  /** 事件区间全列（溯源用） */
+  const seqsOf = (start: number, end: number): number[] => {
+    const out: number[] = [];
+    for (let seq = start; seq <= end; seq += 1) out.push(seq);
+    return out;
+  };
+
+  /**
+   * 锁的性质（码面冷读清偿乙 S2——改题缘由）：05 §4 未闭合压缩对「压缩对计数不预滤遮蔽」与「预滤遮蔽」
+   * 两种读法在**有效日志上等价**——start 必先于 end；带 surface 的块其结构尾（surface、end）留成孔、
+   * 不被遮；无 surface 的闭段对（start、end 相邻）只能整体同被遮——不存在「end 被遮而 start 可见」的
+   * 有效日志。本形（块首〔start, 载体〕被遮、end 留在孔内原样可见）下：不预滤读法 start 计数、end 减计
+   * ——平；预滤读法跳过该 start、其 end 在深度 0 处被 `compactionDepth > 0` 守卫忽略——同样不合成。
+   * 故本锁不是为判别两种读法而设：守的是不变式「块首成段之后零合成 closers + 三路投影逐条相等」
+   * （非回归对照），不以修前红为判别力来源。
+   */
+  it('块首区间〔compaction/start, 载体〕被后续块经正门遮蔽后：recoverClosers 零合成（被遮的 start 仍计数、孔内原样可见的 end 不被误当孤 end）；种子重开投影与增量 fold 逐条相等', () => {
+    // 夹具经真正门写入（session 件内自足——块形为四件：start / 载体 / 遮蔽指令 / end）
+    const log = new SessionLog({ sessionId: 's-recover-block-head' });
+    log.append('user/message', { content: '问', source: 'user' }); // 0
+    log.append('turn/start', {}); // 1
+    log.append('assistant/message', { content: [{ type: 'text', text: '答' }], stopReason: 'stop' }); // 2
+    log.append('turn/end', { reason: 'completed' }); // 3
+    // 失败尾 + retry 载体（携信封——块 X 的第六形前件）
+    const corpse = log.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' }); // 4
+    log.append('turn/end', { reason: 'error' }); // 5
+    log.appendWithSurfaceOp(
+      'llm/retry',
+      { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled' },
+      { op: 'replace', start: corpse.seq, end: 5 },
+      seqsOf(corpse.seq, 5),
+    ); // 6
+    log.append('llm/usage', { callId: 'u1', model: 'seed/m1', usage: { input: 0, output: 0 }, priority: 'foreground' }); // 7
+    // 块 X（自救块形——块首紧随 retry 载体之后的零笔计量）
+    const xHead = log.append('compaction/start', { reason: 'overflow', willRetry: false }).seq; // 8
+    const xCarrier = log.append('user/message', { content: '自救摘要', source: 'compaction' }).seq; // 9
+    log.appendWithSurfaceOp('compaction/surface', { summarySeq: xCarrier }, { op: 'replace', start: 0, end: 3 }, [
+      ...seqsOf(0, 3),
+      xCarrier,
+    ]); // 10
+    log.append('compaction/end', { reason: 'completed' }); // 11
+    // 块 Y（四件块形同 X）：续接压缩——块首成段，遮蔽 X 的〔start, 载体〕（批 E 落码前正门拒写该区间）
+    log.append('compaction/start', { reason: 'threshold', willRetry: true }); // 12
+    const yCarrier = log.append('user/message', { content: '后续摘要', source: 'compaction' }).seq; // 13
+    log.appendWithSurfaceOp(
+      'compaction/surface',
+      { summarySeq: yCarrier },
+      { op: 'replace', start: xHead, end: xCarrier },
+      [...seqsOf(xHead, xCarrier), yCarrier],
+    ); // 14
+    log.append('compaction/end', { reason: 'completed' }); // 15
+    // 块 X 的 start 已被遮、其 end 留在孔内原样可见——压缩对计数遍历全部事件（不预滤遮蔽）：
+    // X 的 start / end 成对、Y 的 start / end 成对——零合成（两读法在本形上同果，见 it 头注）
+    expect(recoverClosers(log.events())).toEqual([]);
+    // 种子重开（loadSession 重放构造）投影 = 活体增量 fold 投影
+    const reopened = new SessionLog({ sessionId: 's-recover-block-head', seed: log.events() });
+    expect(reopened.projection()).toEqual(log.projection());
+    expect(deriveMessages(log.events())).toEqual(log.projection());
+    // 投影面如实：X 的载体已被遮、Y 的载体在位（X 的 end@11 在孔内、不产消息）
+    expect(log.projection().map((message) => message.seq)).toEqual([13]);
   });
 });

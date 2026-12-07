@@ -26,13 +26,25 @@ import { createHostRuntime } from './runtime.js';
 import { judgeBootGuard } from './boot-guard.js';
 import { BOOT_GUARD_STATE_KEY, BOOT_GUARD_STATE_KIND } from './boot-guard.js';
 import type { BootGuardState, BootGuardStore } from './boot-guard.js';
-import { readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
+import { TOOL_POLICY_BASENAME, appendToolPolicyEntry, readToolPolicy } from './tool-policy-store.js';
 import { SETTINGS_BASENAME } from './settings-store.js';
 import { openWebuiFace } from './webui-bridge.js';
 import type { PluginRouteRegistry } from '../../plugins/sdk/index.js';
 import { canonicalWorkspaceRoot, clearWorkspaceRootCache } from '../context/index.js';
 import { canonicalPath } from '../safety/index.js';
-import { setSessionMode } from '../conversation/index.js';
+import { setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
+import type { ConversationStack } from './conversation-stack.js';
+
+/**
+ * 档位切换的会话基线（2026-12-07 YOLO 模式对 Stage 2b-②——setSessionMode 第三参必填：两轴
+ * boot 解析值；生产调用位同形活读栈基线 getter）
+ */
+function tierBaselineOf(stack: ConversationStack): {
+  readonly sandboxMode: 'read-only' | 'workspace-write' | 'danger';
+  readonly approvalPolicy: 'ask' | 'on-request' | 'auto-approve' | 'never';
+} {
+  return { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy };
+}
 import { createAuditFace } from '../persist/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
@@ -585,12 +597,12 @@ describe('assembleHostStack 成功档', () => {
         expect(res.isError).toBeFalsy();
         expect(textOf(res)).toContain('RAN:asm_live_a_write');
         // 落 read-only 切档事件 → live fence 根随 fold 收窄恒空 → 执法交集空拒跑
-        setSessionMode(session.driver.session, 'read-only');
+        setSessionMode(session.driver.session, 'read-only', tierBaselineOf(assembly.stack));
         res = await writeA!.execute({}, { toolCallId: 'a-ro', sessionId: session.sessionId });
         expect(res.isError).toBe(true); // 修前红位：槽漏传 → boot 档恒值 → 照跑非拒
         expect(textOf(res)).toContain('[FS_OUTSIDE_WRITABLE_ROOTS]');
         // 回 workspace-write（尾档胜出——(b) 腿 run 的守门行解档前提）
-        setSessionMode(session.driver.session, 'workspace-write');
+        setSessionMode(session.driver.session, 'workspace-write', tierBaselineOf(assembly.stack));
         // —— (b) 腿：授予根并入 live 根（frozen 恒空行恒拒 → 回执见 live 根列表面）
         const grantedPath = canonicalPath(join(repoParent, 'asm-live-repo-worktrees', 'asm-live-grant'));
         res = await writeB!.execute({}, { toolCallId: 'b-pre', sessionId: session.sessionId });
@@ -1147,6 +1159,8 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
       version: 'x',
       providers: [faux.provider],
       model: 'faux-r1/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
@@ -1183,6 +1197,185 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
       expect(load.entries[0]!.pattern?.endsWith('r1.txt')).toBe(true); // canonical 绝对路径（realpath 平台差异不锁全串）
     } finally {
       await assembly.runtime.shutdown();
+    }
+  });
+
+  it('【修前红】落表结果位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注）：装配后策略表文件转为坏形 → always 应答的 decided 不虚落 always、回落 approve 且不获粘性', async () => {
+    const dir = tmpDir('host-asm-r1-bad-');
+    const ws = tmpDir('host-asm-r1-bad-ws-');
+    const faux = fauxProvider({ provider: 'faux-r1-bad', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-r1-bad/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const backend = new R1ApprovalBackend('always');
+      assembly.stack.channels.addBackend(backend);
+      const session = assembly.stack.openStartupSession(ws);
+      // 装配期策略表健康（文件缺席 = 空清单 healthy）——写入回调已接线；其后文件转坏形
+      //（模拟手改写坏：JSON 不可解析）→ 写侧正门拒写（appendToolPolicyEntry → rejected）
+      const badJson = '{ "entries": [ { "tool": "write", ';
+      writeFileSync(join(dir, 'tool-policy.json'), badJson);
+      faux.setResponses([
+        () => toolCallOf('t-r1-bad', 'write', { path: join(ws, 'bad.txt'), content: 'hi' }),
+        () => toolCallOf('t-r1-bad-2', 'write', { path: join(ws, 'bad.txt'), content: 'hi' }),
+        () => fauxText('写好了'),
+      ]);
+      const receipt = await assembly.stack.submitText(session.sessionId, '写入');
+      expect(receipt).toMatchObject({ status: 'completed' });
+      // 两次写入各问一次（第二次未获粘性——条目未落表）
+      expect(backend.requests).toHaveLength(2);
+      const decided = session.driver.session
+        .events()
+        .filter((event) => event.type === 'approval/decided')
+        .map((event) => (event.data as { decision: string }).decision);
+      expect(decided).toEqual(['approve', 'approve']); // 修前：'always'（回调回 void、服务恒记在表）
+      expect(readFileSync(join(dir, 'tool-policy.json'), 'utf8')).toBe(badJson); // 坏形文件原样（机器不在坏文件上追加）
+      expect(readFileSync(join(ws, 'bad.txt'), 'utf8')).toBe('hi'); // 批本次照常生效
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
+
+describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主控裁定注读法乙：persistToolPolicy 追加入表成功即并入装配根活策略表）', () => {
+  it('【修前红】落表后同进程新会话对同条目免问 + 已装配会话经同一活表取值；duplicate / 追加被拒不并入（活表与文件不脱钩）', async () => {
+    const dir = tmpDir('host-asm-hot-');
+    const ws = tmpDir('host-asm-hot-ws-');
+    const faux = fauxProvider({ provider: 'faux-hot', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-hot/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const backend = new R1ApprovalBackend('always');
+      assembly.stack.channels.addBackend(backend);
+      /** 会话以 { sessionId } 表述（manager.create 形与启动会话形同用——驱动经 manager 单真源取） */
+      type SessionRef = { readonly sessionId: string };
+      const runWrite = async (session: SessionRef, callId: string, path: string, content: string): Promise<void> => {
+        faux.setResponses([() => toolCallOf(callId, 'write', { path, content }), () => fauxText('收口')]);
+        const receipt = await assembly.stack.submitText(session.sessionId, `写 ${callId}`);
+        expect(receipt).toMatchObject({ status: 'completed' });
+      };
+      const gateReasons = (session: SessionRef, callId: string): string[] =>
+        assembly.stack.manager
+          .driverOf(session.sessionId)!
+          .session.events()
+          .filter(
+            (event) => event.type === 'gate/decision' && (event.data as { toolCallId: string }).toolCallId === callId,
+          )
+          .map((event) => (event.data as { reason: string }).reason);
+      // ① 会话 A：首写被问 → always → 条目落表（写侧正门 appended）
+      const sessionA = { sessionId: assembly.stack.openStartupSession(ws).sessionId };
+      await runWrite(sessionA, 't-a1', join(ws, 'hot-a.txt'), 'a');
+      expect(backend.requests).toHaveLength(1);
+      expect(readToolPolicy(dir).entries).toHaveLength(1);
+      // ② 同进程新会话 B：同条目免问（修前红：新会话按 boot 快照〔空表〕照问 → 请求数 2）
+      const sessionB = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionB, 't-b1', join(ws, 'hot-a.txt'), 'b');
+      expect(backend.requests).toHaveLength(1);
+      expect(gateReasons(sessionB, 't-b1')).toEqual(['policy-allow:0']);
+      // ③ 已装配会话经同一活表取值：A 落第二条（另一目标）后，先于该条目装配的 B 对之免问
+      await runWrite(sessionA, 't-a2', join(ws, 'hot-b.txt'), 'a2');
+      expect(backend.requests).toHaveLength(2); // A 对新目标被问
+      expect(readToolPolicy(dir).entries).toHaveLength(2);
+      await runWrite(sessionB, 't-b2', join(ws, 'hot-b.txt'), 'b2');
+      expect(backend.requests).toHaveLength(2); // B 免问——B 的守门行持同一活表引用
+      expect(gateReasons(sessionB, 't-b2')).toEqual(['policy-allow:1']);
+      // ④ duplicate 形：手编新增条目（不在活表）→ C 被问、always 返 duplicate 不并入 → D 仍被问
+      //   （维持「手编改动须重启生效」——不借热载补读）
+      expect(appendToolPolicyEntry(dir, { tool: 'write', pattern: canonicalPath(join(ws, 'manual.txt')) })).toBe(
+        'appended',
+      );
+      expect(readToolPolicy(dir).entries).toHaveLength(3);
+      const sessionC = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionC, 't-c', join(ws, 'manual.txt'), 'c');
+      expect(backend.requests).toHaveLength(3); // 活表无手编条目——照问
+      const sessionD = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionD, 't-d', join(ws, 'manual.txt'), 'd');
+      expect(backend.requests).toHaveLength(4); // duplicate 未并入——D 仍照问
+      // ⑤ 追加被拒形：文件坏形期 always 返 rejected——不并入（活表与文件不脱钩）
+      writeFileSync(join(dir, TOOL_POLICY_BASENAME), '{broken');
+      const sessionE = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionE, 't-e', join(ws, 'hot-e.txt'), 'e');
+      expect(backend.requests).toHaveLength(5);
+      const sessionF = assembly.stack.manager.create({ workspaceRoot: ws });
+      await runWrite(sessionF, 't-f', join(ws, 'hot-e.txt'), 'f');
+      expect(backend.requests).toHaveLength(6); // rejected 未并入——F 仍照问
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+});
+
+/* ---------------- settings.json approvalPolicy 键 = 启动时读入一次（公开文档读法依据） ---------------- */
+
+describe('settings.json approvalPolicy 键 = 启动时读入一次（2026-12-05 码面冷读闸说明级 O5——docs/usage.md 该键读法「本次运行里新开的会话都以启动时读到的值为默认」的行为依据）', () => {
+  // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚「缺省 ask × 改写 on-request」差值；改法 = 启动值经 settings 显式写 ask，
+  // 改写目标换 auto-approve——锁义「启动时读入一次」零变）
+  it('启动后改写 settings.json approvalPolicy=auto-approve：同进程新会话仍按启动值 ask 执法（被问）；重启后的新装配读入新值（免问）', async () => {
+    const dir = tmpDir('host-asm-policy-boot-');
+    // 启动值显式写 settings.json（缺省已翻 on-request——差值须经持久层构造）
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'ask' }));
+    /** 一次装配 + approve 应答后端 + 单写驱动（每轮独立 provider id——目录不撞名） */
+    const rig = async (providerId: string) => {
+      const faux = fauxProvider({ provider: providerId, models: [{ id: 'm1' }] });
+      const assembly = await assembleHostStack({
+        runtime: { dataDir: dir },
+        noPlugins: false,
+        debug: false,
+        version: 'x',
+        providers: [faux.provider],
+        model: `${providerId}/m1`,
+      });
+      if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+      const backend = new R1ApprovalBackend('approve');
+      assembly.stack.channels.addBackend(backend);
+      const runWrite = async (session: { readonly sessionId: string }, callId: string, path: string): Promise<void> => {
+        faux.setResponses([() => toolCallOf(callId, 'write', { path, content: callId }), () => fauxText('收口')]);
+        const receipt = await assembly.stack.submitText(session.sessionId, `写 ${callId}`);
+        expect(receipt).toMatchObject({ status: 'completed' });
+      };
+      return { assembly, backend, runWrite };
+    };
+    // 第一次启动：settings.json approvalPolicy=ask → boot 审批策略 = ask
+    const first = await rig('faux-boot-a');
+    try {
+      expect(first.assembly.stack.approvalPolicy).toBe('ask');
+      // 启动后改写持久默认值（内联形写盘与手编同形——本例直写文件）
+      writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'auto-approve' }));
+      // 同进程新会话：回落**本次启动读到的值**（ask）——工作区内写照问（修前文档句「新会话回落本键」失准处）
+      const wsB = tmpDir('host-asm-policy-boot-ws-b-');
+      const sessionB = first.assembly.stack.manager.create({ workspaceRoot: wsB });
+      await first.runWrite(sessionB, 't-b', join(wsB, 'after.txt'));
+      expect(first.backend.requests).toHaveLength(1);
+    } finally {
+      await first.assembly.runtime.shutdown();
+    }
+    // 重启：新装配读入新值——工作区内写免问（auto-approve）
+    const second = await rig('faux-boot-b');
+    try {
+      expect(second.assembly.stack.approvalPolicy).toBe('auto-approve');
+      const wsC = tmpDir('host-asm-policy-boot-ws-c-');
+      const sessionC = second.assembly.stack.openStartupSession(wsC);
+      await second.runWrite(sessionC, 't-c', join(wsC, 'after.txt'));
+      expect(second.backend.requests).toHaveLength(0);
+    } finally {
+      await second.assembly.runtime.shutdown();
     }
   });
 });
@@ -1911,7 +2104,10 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(
         notified0.some((t) => t.includes('sandbox 模式 = workspace-write') && t.includes('默认（代码内置）')),
       ).toBe(true);
-      expect(notified0.some((t) => t.includes('审批 policy = ask') && t.includes('默认（代码内置）'))).toBe(true);
+      // 2026-12-07 缺省翻档（乙路 §3.2 (A) 类——断言翻值）：代码常量层 = on-request；来源词「默认（代码内置）」字面不变
+      expect(notified0.some((t) => t.includes('审批 policy = on-request') && t.includes('默认（代码内置）'))).toBe(
+        true,
+      );
     } finally {
       await asm0.runtime.shutdown();
     }
@@ -1963,7 +2159,10 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
         notified2.some((t) => t.includes('sandbox 模式 = workspace-write') && t.includes('CLI --preset balanced')),
       ).toBe(true);
       expect(notified2.some((t) => t.includes('sandbox 模式 = read-only'))).toBe(false);
-      expect(notified2.some((t) => t.includes('审批 policy = ask') && t.includes('默认（代码内置）'))).toBe(true);
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(notified2.some((t) => t.includes('审批 policy = on-request') && t.includes('默认（代码内置）'))).toBe(
+        true,
+      );
     } finally {
       await assembly2.runtime.shutdown();
     }
@@ -1987,7 +2186,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(
         notified.some((t) => t.includes('审批 policy = on-request') && t.includes('settings.json（保存的默认值）')),
       ).toBe(true);
-      expect(notified.some((t) => t.includes('值域 ask | on-request | never'))).toBe(true);
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(notified.some((t) => t.includes('值域 ask | on-request | auto-approve | never'))).toBe(true); // 值域四值
       // 栈读面（R190）：值 = 胜者、来源 = 与 /approval status 同一标注
       // （修前红：读面 approvalPolicySource 此前不存在——/permissions 行无从列来源）
       expect(assembly.stack.approvalPolicy).toBe('on-request');
@@ -1997,7 +2197,7 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     }
   });
 
-  it('R190：栈来源读面三值对称——CLI 位胜者带入口注入标注；缺省层 = 代码常量标注（缺省档仍 ask）', async () => {
+  it('R190：栈来源读面对称——CLI 位胜者带入口注入标注；缺省层 = 代码常量标注（2026-12-07 缺省翻档：缺省档 = on-request）', async () => {
     const dirCli = tmpDir('host-asm-r190-cli-');
     const cli = await assembleHostStack({
       runtime: { dataDir: dirCli },
@@ -2025,10 +2225,138 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     });
     if (!defaults.ok) throw new Error(`装配意外失败：${defaults.message}`);
     try {
-      expect(defaults.stack.approvalPolicy).toBe('ask'); // 缺省档不翻（R190 加法先行）
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(defaults.stack.approvalPolicy).toBe('on-request');
       expect(defaults.stack.approvalPolicySource).toBe('默认（代码内置）');
     } finally {
       await defaults.runtime.shutdown();
+    }
+  });
+
+  it('【修前红】/approval status 与 explain 读会话现值（04 §9 L352 ① / F4）：会话内切档 + 切策略后两行读会话 fold 现值、策略来源词随事件 source；无事件沿 boot 词；坏词事件落命令腿通用「命令异常：」回执', async () => {
+    const dir = tmpDir('host-asm-ap-read-');
+    const ws = tmpDir('host-asm-ap-read-ws-');
+    const faux = fauxProvider({ provider: 'faux-apr', models: [{ id: 'm1' }] });
+    const assembly = await assembleHostStack({
+      runtime: { dataDir: dir },
+      noPlugins: false,
+      debug: false,
+      version: 'x',
+      providers: [faux.provider],
+      model: 'faux-apr/m1',
+    });
+    if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+    try {
+      const notified: string[] = [];
+      assembly.stack.channels.addBackend(captureBackend(notified));
+      const session = assembly.stack.openStartupSession(ws);
+      const run = async (input: string): Promise<string> => {
+        const before = notified.length;
+        // 命令锚会话透传（TUI dispatchAnchored 同形——runWithSessionAnchor → dispatchCommand(input, sid)）
+        expect(await assembly.stack.channels.dispatchCommand(input, session.sessionId)).toBe(true);
+        await vi.waitFor(() => {
+          if (notified.length <= before) throw new Error('回执未达');
+        });
+        return notified.slice(before).join('\n');
+      };
+      // 基线：无会话事件——两行沿 boot 来源词（既有零变）
+      const boot = await run('/approval');
+      expect(boot).toContain('sandbox 模式 = workspace-write（来源：默认（代码内置））');
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(boot).toContain(
+        '审批 policy = on-request（来源：默认（代码内置）；值域 ask | on-request | auto-approve | never）',
+      );
+      // 邻句终形（04 §9 L352 F4 + R6——热载已落）：两轴读当前会话现值 + 策略表热载句
+      expect(boot).toContain('sandbox 模式与审批策略读当前会话现值');
+      expect(boot).not.toContain('启动时加载的副本');
+      // 会话内切档 danger + 切策略 never（explicit）：两行读会话 fold 现值、来源词随策略事件 source
+      //（修前红：status 读装配根注入的 boot 常量——同屏 /status 与 footer 已读会话现值、本面两行异源）
+      setSessionMode(session.driver.session, 'danger', tierBaselineOf(assembly.stack));
+      setSessionApprovalPolicy(session.driver.session, 'never', 'explicit');
+      const switched = await run('/approval');
+      expect(switched).toContain('sandbox 模式 = danger（来源：本会话内切换）');
+      expect(switched).not.toContain('sandbox 模式 = workspace-write');
+      expect(switched).toContain(
+        '审批 policy = never（来源：本会话内切换；值域 ask | on-request | auto-approve | never）',
+      ); // 值域四值（2026-12-07）
+      expect(switched).not.toContain('审批 policy = ask（');
+      // explain 干跑携会话现值：never → 直接拒（不发起问询）
+      const neverExplain = await run('/approval explain write /tmp/x');
+      expect(neverExplain).toContain('按当前审批档 never 判');
+      expect(neverExplain).toContain('直接拒（policy-never');
+      // mode-pair 来源词（模式对写入形——Stage 2 落码前以事件直写模拟）
+      setSessionApprovalPolicy(session.driver.session, 'on-request', 'mode-pair');
+      const paired = await run('/approval');
+      expect(paired).toContain('审批 policy = on-request（来源：随无沙箱模式切换；');
+      const pairedExplain = await run('/approval explain write /tmp/x');
+      expect(pairedExplain).toContain('按当前审批档 on-request 判');
+      expect(pairedExplain).toContain('免问放行（policy-on-request');
+      // 坏词事件：读失败上抛（执法位 fail-closed 的同一抛源——装配位不吞）；落点 = 命令腿
+      // 通用「命令异常：」回执（TUI 命令腿 .catch → notify + foldErrorText——tui-entry e2e
+      // 另锁；本层锁抛源码位与人读文）
+      session.driver.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      await expect(assembly.stack.channels.dispatchCommand('/approval', session.sessionId)).rejects.toMatchObject({
+        code: 'APPROVAL_POLICY_INVALID',
+        message: expect.stringContaining('审批策略无效'),
+      });
+      await expect(
+        assembly.stack.channels.dispatchCommand('/approval explain write /tmp/x', session.sessionId),
+      ).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    } finally {
+      await assembly.runtime.shutdown();
+    }
+  });
+
+  it('【修前红】/approval preset 建议条目展开热载：落表后同进程新会话对工作区前缀条目免问（两条写路同律——04 §9 L354 F6 ①）', async () => {
+    const dir = tmpDir('host-asm-hot-preset-');
+    const ws = tmpDir('host-asm-hot-preset-ws-');
+    const faux = fauxProvider({ provider: 'faux-hotp', models: [{ id: 'm1' }] });
+    // /approval preset 的建议集 pattern 锚 = canonicalWorkspaceRoot()（process.cwd 派生）——
+    // 切 cwd 到隔离工作区再装配（clearWorkspaceRootCache 清按 cwd 缓存；assembly-live 既有例同法）
+    const prevCwd = process.cwd();
+    process.chdir(ws);
+    clearWorkspaceRootCache();
+    try {
+      const assembly = await assembleHostStack({
+        runtime: { dataDir: dir },
+        noPlugins: false,
+        debug: false,
+        version: 'x',
+        providers: [faux.provider],
+        model: 'faux-hotp/m1',
+      });
+      if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+      try {
+        // 若被问则恒答 reject（免问失效时「零请求 + 产物在盘」断言即红——不静默放水）
+        const backend = new R1ApprovalBackend('reject');
+        assembly.stack.channels.addBackend(backend);
+        expect(await assembly.stack.channels.dispatchCommand('/approval preset open')).toBe(true);
+        // 建议集 fs 两条的工作区根前缀 = 隔离工作区（canonical 形）
+        const writeEntries = readToolPolicy(dir).entries.filter((e) => e.tool === 'write');
+        expect(writeEntries).toHaveLength(1);
+        expect(writeEntries[0]!.pattern).toBe(canonicalPath(ws));
+        // 同进程新会话：工作区内写命中前缀条目 → (4) 位免问（修前红：新会话按 boot 快照
+        // 空表照问——答拒、产物不在盘）
+        const session = assembly.stack.manager.create({ workspaceRoot: ws });
+        faux.setResponses([
+          () => toolCallOf('t-hotp', 'write', { path: join(ws, 'any.txt'), content: 'x' }),
+          () => fauxText('收口'),
+        ]);
+        const receipt = await assembly.stack.submitText(session.sessionId, '写');
+        expect(receipt).toMatchObject({ status: 'completed' });
+        expect(backend.requests).toHaveLength(0);
+        expect(readFileSync(join(ws, 'any.txt'), 'utf8')).toBe('x');
+        const reasons = session.driver.session
+          .events()
+          .filter((event) => event.type === 'gate/decision')
+          .map((event) => (event.data as { reason: string }).reason);
+        expect(reasons).toEqual([expect.stringMatching(/^policy-allow:\d+$/)]); // 来源 = 策略表条目
+      } finally {
+        await assembly.runtime.shutdown();
+      }
+    } finally {
+      process.chdir(prevCwd);
+      clearWorkspaceRootCache();
     }
   });
 
@@ -2048,7 +2376,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(await assembly.stack.channels.dispatchCommand('/approval preset open')).toBe(true);
       // settings 两键（合并写）
       const settings = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
-      expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'ask' });
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'on-request' }); // 预设翻档（open 配 on-request）
       // 建议集七条经写侧正门（fs 两件 workspace 根前缀 + bash 五词干）
       const load = readToolPolicy(dir);
       expect(load.healthy).toBe(true);
@@ -2067,12 +2396,21 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(rows).toEqual([
         {
           type: 'preset/applied',
-          data: { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'ask', appended: 7 },
+          // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+          data: { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'on-request', appended: 7 },
         },
       ]);
-      // 回执诚实句（生效时点——词面 04 §9 ⑥ 原句「下次启动/新装配生效」：
-      // 装配期单读，同进程新会话不重读）+ 当前进程不变（装配期快照——status 仍缺省档）
-      expect(notified.some((t) => t.includes('下次启动/新装配生效'))).toBe(true);
+      // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙）：
+      // 两旋钮 = 以后启动的默认值；策略表本进程写入即刻生效、手编改动须重启生效。
+      // 两旋钮半边标点取规范逐字（码面冷读二轮 S-4——07 §4.1 L322 主控裁定注 ②）：
+      // 「以后启动的默认值；当前会话不变（会话内经 /permissions 切换）」——命令面送达字面同锁
+      expect(notified.some((t) => t.includes('为以后启动的默认值；当前会话不变（会话内经 /permissions 切换）'))).toBe(
+        true,
+      );
+      expect(notified.some((t) => t.includes('默认值——当前会话不变'))).toBe(false);
+      expect(notified.some((t) => t.includes('以后启动的默认值'))).toBe(true);
+      expect(notified.some((t) => t.includes('策略表本进程写入的条目即刻生效，手编文件的改动须重启生效'))).toBe(true);
+      expect(notified.some((t) => t.includes('下次启动/新装配生效'))).toBe(false);
       expect(await assembly.stack.channels.dispatchCommand('/approval')).toBe(true);
       expect(notified.some((t) => t.includes('sandbox 模式 = workspace-write（来源：默认（代码内置）'))).toBe(true);
     } finally {

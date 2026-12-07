@@ -31,7 +31,9 @@ import type { SessionLog } from '../session/index.js';
 import { createRootsProvider, installSafetyGate, sensitiveReadFiles } from '../safety/index.js';
 import type {
   ToolPolicyDraft,
+  ToolPolicyPersistResult,
   ApprovalPolicyMode,
+  ApprovalPolicyResolver,
   ApprovalService,
   CarveOutEntry,
   SandboxMode,
@@ -66,13 +68,21 @@ export interface OpenToolsOptions {
   /** 审批 ask 呈现面（透传审批装配；缺席 = 无应答者 fail-closed） */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
   /**
-   * 审批策略档（缺省 'ask'——04 §9 三值闭集 ask／on-request／never，R190）。
+   * 审批策略档（缺省 = safety 单源常量 DEFAULT_APPROVAL_POLICY〔on-request〕——04 §9 四值闭集）。
    * 两消费位：审批服务 policyMode（never 拒／其余照问）与守门行 (5′) 免问位
    * （on-request → 沙箱内 write／exec 免问、携升权申请照问）。
+   * 两形（2026-12-05 YOLO 线 Stage 1）：定值（单会话测试形）或 per-session 取值器
+   * ——装配位传 `() => foldSessionApprovalPolicy(session.events(), boot)`，会话级
+   * 审批策略每次工具调用现取（守门行与审批服务同闭包同读——「即刻生效于后续
+   * 工具调用」的机制真身）；取值器读失败上抛 = 执法位 fail-closed。
    */
-  readonly policy?: ApprovalPolicyMode;
-  /** 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭） */
-  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => void;
+  readonly policy?: ApprovalPolicyMode | ApprovalPolicyResolver;
+  /**
+   * 「始终允许」条目写入回调（04 §9 粘性段定形③；缺省 always 面关闭）。返回落表结果
+   * （2026-12-05 YOLO 线 Stage 2b-①——04 §9 L354 行尾主控裁定注：`rejected` 时审批服务
+   * decided 不虚落 `always`）。
+   */
+  readonly persistToolPolicy?: (draft: ToolPolicyDraft) => ToolPolicyPersistResult;
   /** 跨会话工具策略表（04 §9 粘性第 3 款 + 审批分档批③④双面：allow 免问 / deny 硬拒；缺省功能关闭） */
   readonly toolPolicy?: readonly ToolPolicyEntry[];
   /** carve-out 例外条目（缺省内置 .git/.env 条目；传 [] 显式关闭例示面——数据目录条恒在） */
@@ -178,6 +188,24 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
     ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
   });
 
+  // A-1 收口（04 §9 B1 呈现消毒律）：toolCall.arguments 进 ask 载荷前过值基+模式两腿
+  // 消毒——与管道 update/result 出口同一 sensitiveValues 源（出口治理③ 单源；缺席 =
+  // 消毒降级档〔装配位应恒注入〕）。同一闭包双消费位（2026-12-05 YOLO 线 Stage 2b-①——
+  // 04 §9 L350 本日批注 ③ 配套「与 (6) 同一 scrub seam、经 exec 件依赖注入取得」）：
+  // 下方守门行 (6) 装配位与 exec 件升权 ask 装配位——此处条件展开保测试替身零扰动。
+  const scrubForPresentation =
+    opts.sensitiveValues !== undefined
+      ? (args: Record<string, unknown>) => {
+          let values: readonly string[] = [];
+          try {
+            values = opts.sensitiveValues!();
+          } catch {
+            /* provider 读取故障 → 空值表 = 纯模式腿（消毒诚实律——同管道出口） */
+          }
+          return redactArgsForPresentation(args, values);
+        }
+      : undefined;
+
   // ③ 守门安装（先装本行——waterfall 注册序即执行序，本行最先执法；
   // sessionId 归属位 = 会话归属过滤——他会话〔in-process 子代理等〕的工具
   // 调用本行让棒，防止同栈多会话装配时同一 toolCall 被多行各问一次审批）
@@ -187,23 +215,7 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
     workspace: workspaceRoot,
     mode: opts.mode,
     dataDir: opts.dataDir,
-    // A-1 收口（04 §9 B1 呈现消毒律）：toolCall.arguments 进 ask 载荷前过
-    // 值基+模式两腿消毒——与管道 update/result 出口同一 sensitiveValues
-    // 源（出口治理③ 单源；缺席 = gate 内恒等回落〔消毒降级档——装配位
-    // 应恒注入，此处条件展开保测试替身零扰动〕）
-    ...(opts.sensitiveValues !== undefined
-      ? {
-          scrubForPresentation: (args: Record<string, unknown>) => {
-            let values: readonly string[] = [];
-            try {
-              values = opts.sensitiveValues!();
-            } catch {
-              /* provider 读取故障 → 空值表 = 纯模式腿（消毒诚实律——同管道出口） */
-            }
-            return redactArgsForPresentation(args, values);
-          },
-        }
-      : {}),
+    ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
     // 守门行与 fence 同根集（六役 A1——SafetyGateOptions.writableRoots 注）
     writableRoots,
     // 授予根 live 透传（wt 挂账批——授予根 .git 同律遮蔽）：守门行按授予根
@@ -253,8 +265,16 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
           // 授予根 live 透传（六役 A1 复核定形——两道防线同根集）：bash 沙箱
           // workspace-write 档可写根并入授予根，与 fence 同 live 源
           ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
-          // 升权审批面绑本会话审批服务（结构窄面 {ask}——ApprovalService 满足）
-          approval: { ask: (req) => approvalWiring.approval.ask(req) },
+          // 升权审批面绑本会话审批服务（结构窄面 {ask, policyMode}——ApprovalService 满足；
+          // policyMode getter 现读本会话审批策略，供 bash 腿真沙箱拒绝尾注〔04 §9 L350 S-B3〕消费）
+          approval: {
+            ask: (req) => approvalWiring.approval.ask(req),
+            get policyMode() {
+              return approvalWiring.approval.policyMode;
+            },
+          },
+          // 呈现消毒器同一闭包（升权 ask 携 toolCall——与守门 (6) 同一 scrub seam）
+          ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
         })
       : undefined;
   // todo 工具：goal 换装注入位胜出（03 §10.5），缺省本域内置件

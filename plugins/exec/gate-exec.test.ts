@@ -14,7 +14,7 @@
  * 桩位：pipeline 全桩（捕获 request 返钦定 ExecResult）+ confine 捕获桩
  * （policy 断言面）——mock 只停在注入位（守门函数族全真）。
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -337,5 +337,94 @@ describe('createGateExec git push 截获（04 §8 腿三定形注——守门缺
     const result = await gate.execCommand('git commit -m push');
     expect(result.stderrTail).not.toContain('EXEC_GIT_PUSH_DENIED');
     expect(requests).toHaveLength(1); // 未截获——照常 spawn
+  });
+});
+
+/* ---------------- 第三消费位零变锁（04 §9 L350 主控补充注 (l)——词法基元下沉 safety 后同步回引） ---------------- */
+
+describe('createGateExec 词法基元第三消费位（(l) 零变锁——判定函数留 git-guard 保名、只换内部基元，本件零改动随动）', () => {
+  // 结构锁：三消费位仍自 ./git-guard.js 引判定名（回引保名——gate-exec.ts / index.ts
+  // 调用位不动）。bash.ts 行 2026-12-05 YOLO 线 Stage 2b-① 断言随改：腿一 / 腿三的
+  // 工具腿复判改经 safety 公开面 `adjudicateToolLegDenial`（守门 (3′) 与工具腿同源
+  // ——04 §9 L350 本日批注 ④），bash.ts 自 ./git-guard.js 只余腿二分类名
+  //（isGitMetadataExempt）；同源关系由下条「bash.ts 引 adjudicateToolLegDenial」锁住。
+  it.each([
+    ['bash.ts', ['isGitMetadataExempt']],
+    ['gate-exec.ts', ['findGitRedirectViolations', 'isGitMetadataExempt', 'isGitPushAttempt']],
+    ['index.ts', ['findGitRedirectViolations', 'isGitMetadataExempt']], // 公开面再导出（isGitPushAttempt 本就不在 exec 公开面）
+  ])('%s 仍自 ./git-guard.js 引判定名（调用位零改动——bash.ts 行随 (3′) 同源上提改读）', (file, names) => {
+    const source = readFileSync(join(import.meta.dirname, file), 'utf8');
+    expect(source).toContain("from './git-guard.js'");
+    for (const name of names) {
+      expect(source, `${file} 引 ${name}`).toMatch(new RegExp(`\\b${name}\\b`));
+    }
+  });
+
+  it('bash.ts 腿一 / 腿三复判经 safety 公开面 adjudicateToolLegDenial（守门 (3′) 与工具腿同码同文——不另写判定）', () => {
+    const source = readFileSync(join(import.meta.dirname, 'bash.ts'), 'utf8');
+    expect(source).toMatch(/\badjudicateToolLegDenial\b/);
+    // 两判定名不再在 bash.ts 出现（判定本体不双写——经 tool-leg-denial 单源）
+    expect(source).not.toMatch(/\bfindGitRedirectViolations\b/);
+    expect(source).not.toMatch(/\bisGitPushAttempt\b/);
+  });
+
+  // 行为锁：(q) 前缀规范化同施后第三消费位随动——控制流 / 函数定义头 / case 包裹的 push 与 cd 漂移 .git 重定向照拒
+  it.each([
+    ['if true; then git push; fi', '控制流前缀词'],
+    ['{ git push; }', '花括号'],
+    ['! git push', '取反'],
+    ['for r in origin; do git push "$r"; done', 'for 体'],
+    ['function p() { git push; }; p', 'function 定义头'],
+    ['f() ( git push ); f', 'name() 子壳体'],
+    ['case "$1" in a|b) git push;; esac', 'case 分支体'],
+    ["trap 'git push' EXIT", 'trap 引号载荷'],
+    ['GIT_DIR=$(x) git push', 'env 赋值词携替换'],
+  ])('(q) 形 %s（%s）硬拒：exitCode 1 + stderrTail 带 EXEC_GIT_PUSH_DENIED，pipeline 零收抵', async (command) => {
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline }));
+    const result = await gate.execCommand(command);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrTail).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('【清偿——乙 S10】拒因文案分档：仅前缀嵌套超帽的 gate 命令报超帽句（不冒称 git push）；含真 push 即报腿三文案', async () => {
+    const nine = `{ ${'{ '.repeat(8)}echo hi${' }'.repeat(9)}`;
+    const capped = createGateExec(factoryDeps({ pipeline: stubPipeline(execResult()).pipeline }));
+    const a = await capped.execCommand(nine);
+    expect(a.exitCode).toBe(1);
+    expect(a.stderrTail).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(a.stderrTail).toContain('超过 8 层'); // 修前：一律「gate 命令 git push 外推全模式截获」
+    expect(a.stderrTail).not.toContain('gate 命令 git push 外推全模式截获'); // 不冒称（超帽句自带「按 git push 外推同等截获」字样属定句）
+    const mixed = createGateExec(factoryDeps({ pipeline: stubPipeline(execResult()).pipeline }));
+    const b = await mixed.execCommand(`git push; ${nine}`);
+    expect(b.exitCode).toBe(1);
+    expect(b.stderrTail).toContain('git push 外推');
+    expect(b.stderrTail).not.toContain('超过 8 层');
+  });
+
+  it('(q) 形 cd 漂移 .git 重定向硬拒：EXEC_GIT_REDIRECT_DENIED', async () => {
+    const ws = tmpWs();
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline, ws }));
+    const result = await gate.execCommand(`f() { cd ${join(ws, '.git')} && > config; }`);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrTail).toContain('EXEC_GIT_REDIRECT_DENIED');
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['echo git push', '命令词非 git'],
+    ["echo 'then git push'", '引号内词'],
+    ['while true; do git fetch; done', '只读动词'],
+    ['git commit -m "x)y git push"', '引号内 )'],
+    ['echo "$(git push)"', '命令替换体（v1 诚实边界）'],
+    ['command git push', '包装词不在 (q) 射程'],
+  ])('不误伤：%s（%s）照常进执行段', async (command) => {
+    const { pipeline, requests } = stubPipeline(execResult());
+    const gate = createGateExec(factoryDeps({ pipeline }));
+    const result = await gate.execCommand(command);
+    expect(result.stderrTail).not.toContain('EXEC_GIT_');
+    expect(requests).toHaveLength(1);
   });
 });

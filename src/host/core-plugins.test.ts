@@ -17,9 +17,10 @@ import { execPath } from 'node:process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { EventDispatch, Scope } from '../context/index.js';
-import { BaseError } from '../contracts/index.js';
+import { BaseError, CORE_EVENT_TYPE_NAMES, getEventTypeMeta, registerEventType } from '../contracts/index.js';
 import type { GateInput, SessionEvent, UserMessage } from '../contracts/index.js';
 import type { CommandHandler } from '../channels/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
@@ -54,7 +55,7 @@ import {
 import { SCHEDULER_MIGRATION } from '../../plugins/scheduler/index.js';
 import { createSdkHttpFace } from '../../plugins/sdk/index.js';
 import type { SdkHttpFaceHandle } from '../../plugins/sdk/index.js';
-import { SessionLog } from '../session/index.js';
+import { SessionLog, isInterTurnEvent } from '../session/index.js';
 import { createJobRegistry, provideJobsService } from '../../plugins/subagent/index.js';
 
 import { createCorePlugins, dangerPushBranch } from './core-plugins.js';
@@ -62,11 +63,15 @@ import type { GoalFace, IssueSessionReadsFace, PushExecFile, SchedulerFace } fro
 import type { BudgetBroadcastFace } from './budget-broadcast.js';
 import { createBudgetBroadcast } from './budget-broadcast.js';
 import type { ConversationStack } from './conversation-stack.js';
+import { createConversationStack } from './conversation-stack.js';
 import type { WebuiFaceMount } from './webui-bridge.js';
 import type { WorktreeService } from '../tools/index.js';
 import { bootPlugins } from './plugin-boot.js';
 import type { PluginBootFs } from './plugin-boot.js';
 import type { HostRuntime } from './runtime.js';
+import { createHostRuntime } from './runtime.js';
+import { assembleHostStack } from './assembly.js';
+import { fauxProvider } from '../llm/index.js';
 import { assembleOpenTools } from '../conversation/open-tools.js';
 import type {
   AgentService,
@@ -75,9 +80,28 @@ import type {
   PreStepInput,
   RunSettledEvent,
 } from '../conversation/index.js';
-import { AGENT_PRE_STEP_EVENT, CONTEXT_TRANSFORM_EVENT } from '../conversation/index.js';
+import { AGENT_PRE_STEP_EVENT, CONTEXT_TRANSFORM_EVENT, setSessionModel } from '../conversation/index.js';
+import { createIssueSessionFactory } from './issue-session.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import { createSessionsFace, type SessionsFace, type SessionsDriverOf } from './sessions-face.js';
+
+/**
+ * 已注册自定义词（插件扩展词——registerEventType 唯一入口；进程级词汇注册表不可撤销，测试件内一次性
+ * 注册）：boot 侧真值表的自定义词行走它——rig 走真持久会话，append 过词汇闸（isKnownEventType）、
+ * write-behind 落库、queryEvents 读回；读面判中性（isInterTurnEvent——非 turn 体词自动入集）。obs 侧同表
+ * 的对应行是合成词 custom/word（假读面不过词汇闸）。
+ */
+const PROBE_CUSTOM_EVENT_TYPE = 'plugin:probe-tailscan/custom-word';
+if (getEventTypeMeta(PROBE_CUSTOM_EVENT_TYPE) === undefined) {
+  registerEventType({
+    type: PROBE_CUSTOM_EVENT_TYPE,
+    category: 'log-only',
+    owner: 'plugin:probe-tailscan',
+    tier: 'stable',
+    description: '测试——已注册自定义词（boot 重挂回扫真值表行）',
+    ignorable: true,
+  });
+}
 
 /** 临时目录族（统一清） */
 const dirs: string[] = [];
@@ -360,12 +384,25 @@ const approveAll = async () => 'approve' as const;
  */
 async function bootReparkRig(options: {
   goalId: string;
-  /** 会话事件词序（持久会话逐词 append 后 flush；undefined = 不建持久会话〔会话缺席形〕） */
-  events?: Array<[type: string, data: unknown]>;
+  /**
+   * 会话事件词序（持久会话逐词 append 后 flush；undefined = 不建持久会话〔会话缺席形〕）；第三位 = 显式 time
+   * （段内序锁用——任一词带显式 time 时其余词缺省 time = 1_000 + seq，回拨才是相对回拨）
+   */
+  events?: Array<[type: string, data: unknown, time?: number]>;
   /** 挂钟行 enabled 位；undefined = 不预置挂钟行（无行形——从未起拍/终态清账） */
   jobRowEnabled?: boolean;
   /** crash-loop 守卫判定冻结值（无人值守深化批——true = boot 重挂扫描跳过） */
   bootRecoveryGuard?: boolean;
+  /**
+   * 落库后、装载前的坏行注入位（坏行注锁用——boot 扫描在装载期同步读库，坏 data 行须在装载前造好）：
+   * 收到 sqlite 面与持久会话 id，直改 events 行
+   */
+  corruptAfterFlush?: (db: ReturnType<Persistence['store']['sqlite']>, sessionId: string) => void;
+  /**
+   * 读面选形：缺省 'persist'（真 Persistence.queryEvents——`ORDER BY time, session_id, seq`）；
+   * 'time-ordered-fake' = 真 store 同构夹具形读面（排序 / LIMIT 施于原始行同构，坏行面不在夹具内）
+   */
+  readFace?: 'persist' | 'time-ordered-fake';
 }) {
   const dataDir = mkdtempSync(join(tmpdir(), 'berry-coreplug-repark-'));
   dirs.push(dataDir);
@@ -383,16 +420,28 @@ async function bootReparkRig(options: {
       ...MEMORY_MIGRATIONS,
     ],
   });
-  // 持久会话预置（词序落库 + flush——尾窗窄读与 last_seq 读的都是库）
+  // 持久会话预置（词序落库 + flush——尾窗窄读与 last_seq 读的都是库）；词序带显式 time 时其余词
+  // 缺省 time = 1_000 + seq（SessionLog 缺省 clock = Date.now——不覆写则显式回拨值恒远早于其余行）
   let sessionId: string | undefined;
+  const timed = options.events?.some((word) => word[2] !== undefined) === true;
   if (options.events !== undefined) {
     const log = persistence.createSession({ origin: 'conversation' });
     sessionId = log.sessionId;
-    for (const [type, data] of options.events) log.append(type, data);
+    options.events.forEach(([type, data, time], seq) =>
+      log.append(type, data, timed ? { time: time ?? 1_000 + seq } : undefined),
+    );
     await persistence.flush();
   }
+  // 夹具形读面的行源（与持久会话同词序同 time；仅 readFace = 'time-ordered-fake' 时被读）
+  const fakeRows = (options.events ?? []).map(([type, data, time], seq) => ({
+    type,
+    data,
+    seq,
+    time: time ?? 1_000 + seq,
+  }));
   const sid = sessionId ?? 's-repark-ghost';
   const db = persistence.store.sqlite();
+  options.corruptAfterFlush?.(db, sid); // 坏行注入（落库后、装载前）
   // goals active 行直插（jobs 直插 :1029 先例同律——重启后库中既存事实）
   db.prepare(
     `INSERT INTO goals (id, session_id, objective, status, activated_seq, schedule, prompt_snapshot, created_at, updated_at)
@@ -407,14 +456,50 @@ async function bootReparkRig(options: {
   }
   // 活体 SessionLog 装载后零事件（events/length 不入扫描射程——扫描只走两透传读）
   const session = new SessionLog({ sessionId: sid });
+  // boot 回扫读耗计数（段读行数锁用——只计库读次数与返回行数，不改语义）+ 段读区间核对（段外行 / 去重）
+  const reads = { queries: 0, rows: 0 };
+  const range = { outOfRange: 0, seqs: new Set<number>() };
   const goalSession: GoalSessionFace = {
     events: (s) => (s === sid ? session.events() : []),
     length: (s) => (s === sid ? session.events().length : 0),
     appendPaused: (s) => {
       if (s === sid) session.append('session/paused', { reason: 'budget' });
     },
-    queryEvents: (filter) => persistence.queryEvents(filter),
-    getSessionRow: (s) => persistence.store.getSessionRow(s),
+    queryEvents:
+      options.readFace === 'time-ordered-fake'
+        ? (filter) => {
+            // 真 store 同构夹具形读面（单会话——ORDER BY time, session_id, seq 退化为 time, seq；LIMIT 施于原始行）
+            const rows = fakeRows
+              .filter((row) => row.seq >= filter.fromSeq && (filter.toSeq === undefined || row.seq <= filter.toSeq))
+              .sort((a, b) => a.time - b.time || a.seq - b.seq)
+              .slice(0, Math.max(1, filter.limit))
+              .map((row) => ({ type: row.type, seq: row.seq, time: row.time, data: row.data }));
+            reads.queries += 1;
+            reads.rows += rows.length;
+            for (const row of rows) {
+              range.seqs.add(row.seq);
+              if (filter.toSeq !== undefined && (row.seq < filter.fromSeq || row.seq > filter.toSeq))
+                range.outOfRange += 1;
+            }
+            return { events: rows, nextCursor: null };
+          }
+        : (filter) => {
+            const page = persistence.queryEvents(filter);
+            reads.queries += 1;
+            reads.rows += page.events.length;
+            for (const event of page.events) {
+              range.seqs.add(event.seq);
+              if (filter.toSeq !== undefined && (event.seq < filter.fromSeq || event.seq > filter.toSeq))
+                range.outOfRange += 1;
+            }
+            return page;
+          },
+    getSessionRow: (s) =>
+      options.readFace === 'time-ordered-fake'
+        ? s === sid
+          ? { lastSeq: fakeRows.length - 1 }
+          : undefined
+        : persistence.store.getSessionRow(s),
   };
   // 电平可控日池 + 假 stack（goal3 rig 同形——submit 受控 deferred）
   let affordOk = false;
@@ -466,6 +551,8 @@ async function bootReparkRig(options: {
     svc: svc!,
     persistence,
     notified,
+    reads,
+    range,
     afford: (ok: boolean) => {
       affordOk = ok;
     },
@@ -482,8 +569,15 @@ async function bootReparkRig(options: {
  * 注假（backend 构造期捕获全局引用——stub 须先于 bootCore）。
  */
 async function issueParkRig(options: {
-  /** 停靠登记行（逐行建持久会话 + 预植 store_state；sessionId 's-ghost' 特殊值 = 不建会话〔会话缺席形〕） */
-  rows: Array<{ repo: string; number: number; events: Array<[type: string, data: unknown]> | 'ghost' }>;
+  /**
+   * 停靠登记行（逐行建持久会话 + 预植 store_state；sessionId 's-ghost' 特殊值 = 不建会话〔会话缺席形〕）；
+   * 词序第三位 = 显式 time（同 bootReparkRig 律：任一词带显式 time 时其余词缺省 1_000 + seq）
+   */
+  rows: Array<{
+    repo: string;
+    number: number;
+    events: Array<[type: string, data: unknown, time?: number]> | 'ghost';
+  }>;
   /** true = 不注入 issueSessionReads（读面缺席形——扫描诚实跳过行保留） */
   omitReads?: boolean;
   /** crash-loop 守卫判定冻结值（无人值守深化批——true = boot 停靠扫描跳过） */
@@ -504,7 +598,10 @@ async function issueParkRig(options: {
       continue;
     }
     const log = persistence.createSession({ origin: 'conversation' });
-    for (const [type, data] of row.events) log.append(type, data);
+    const timed = row.events.some((word) => word[2] !== undefined);
+    row.events.forEach(([type, data, time], seq) =>
+      log.append(type, data, timed ? { time: time ?? 1_000 + seq } : undefined),
+    );
     await persistence.flush();
     parkedRows.push({ repo: row.repo, number: row.number, sessionId: log.sessionId });
     sessionIds.push(log.sessionId);
@@ -3159,6 +3256,306 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     }
   });
 
+  // ── 中性词行 / 决定行（03 §10.8 obs-b 例外注行尾批注④ + 04 §5 L4-1 行尾批注——boot 侧按「状态由状态决定词
+  //    定档」同一补集规则取中性事件；goal 侧与 issue 侧两表共用行源）：与 obs 侧 plugins/obs/session-view.test.ts
+  //    「粗状态一般形」中性事件行逐字同表（前 16 行；自定义词行两侧各取测试件内可达形——本侧是已注册词、obs 侧
+  //    是合成词；obs 上下文行——llm/retry{scheduled} 与审批对两腿——在 boot 侧皆中性〔停靠态不受重试与审批对
+  //    影响〕，故入本表中性行，共 19 行）。两侧不共享谓词（boot 侧 = isReparkNeutralWord 事件级判据；obs 侧 =
+  //    scanBackForState 内判档），各立同表锁——任一侧改集即红、逼两侧对表。每行 c：会话词序
+  //    〔turn/start, session/paused(budget), c〕→ 中性 → 回扫越过命中 paused；非中性 → 首个非中性词定档
+  //    （user/message = issue 第二形判 source；turn 体词 = 非停靠形）。──
+  const REPARK_NEUTRAL_ROWS: ReadonlyArray<readonly [string, unknown]> = [
+    ['llm/usage', {}],
+    ['llm/usage', { callId: 'probe:x' }],
+    ['compaction/start', { reason: 'threshold' }],
+    ['compaction/surface', { summarySeq: 1 }],
+    ['compaction/end', { reason: 'completed' }],
+    ['compaction/skip', { gate: 'cooldown' }],
+    ['compaction/fallback', { source: 'host', stage: 'rejected', error: 'x' }],
+    ['user/message', { content: '摘要', source: 'compaction' }],
+    // 重试各相（scheduled 相在 boot 侧亦中性——与 obs 侧上下文行不同）
+    ['llm/retry', { phase: 'aborted' }],
+    ['llm/retry', { phase: 'exhausted' }],
+    ['llm/retry', { phase: 'scheduled' }],
+    // 审批对两腿中性
+    ['approval/asked', { approvalId: 'ap-1', summary: '写 x' }],
+    ['approval/decided', { approvalId: 'ap-1', decision: 'unavailable', source: 'timeout' }],
+    // 闲态宿主词（非 turn 体核心词——按「非 turn 体事件 − 状态词」取）
+    ['sandbox/mode', { mode: 'read-only' }],
+    ['session/thinking-level', { level: 'high' }],
+    ['session/model', { model: 'p/m' }],
+    ['session/notice', { level: 'info', text: 'n' }],
+    ['session/review', { findings: [] }],
+    // 已注册自定义词（插件扩展词——非 turn 体词自动入中性集；obs 侧同表对应行是合成词 custom/word）
+    [PROBE_CUSTOM_EVENT_TYPE, { probe: true }],
+  ];
+  /** 非中性行（首词即定档——user/message 在 goal 侧无第二形、issue 侧按 source 判；回合体词 = 非停靠形） */
+  const REPARK_DECIDED_ROWS: ReadonlyArray<readonly [string, unknown]> = [
+    ['user/message', { content: '唤醒', source: 'budget-extended' }],
+    ['user/message', { content: '问', source: 'user' }],
+    ['user/message', { content: '修 issue', source: 'plugin:core:issue' }],
+    ['user/message', { content: '问' }],
+    ['user/message', { content: '问', source: 'Compaction' }],
+    ['turn/start', {}],
+    ['turn/end', { reason: 'completed' }],
+    ['request/header', { config: { model: 'm' } }],
+    ['assistant/message', { content: [{ type: 'text', text: 'a' }], stopReason: 'stop' }],
+    ['tool/call', { toolCallId: 't1', name: 'read' }],
+    ['tool/result', { toolCallId: 't1', content: 'ok' }],
+    ['todo/write', { items: [] }],
+    ['gate/decision', { toolCallId: 't1', decision: 'allow', reason: 'ok' }],
+    // 分叉种子边界非中性——分叉子会话不继承父会话的停靠登记，扫描遇之即止（03 §10.8 obs-b 例外注行尾批注④）
+    ['session/end-seed', {}],
+  ];
+  describe('中性词同集真值表（boot 侧——与 obs 侧中性行逐字同表）', () => {
+    // session/paused(budget) 行在 boot 侧是停靠形本身 → 命中（不回扫）——单列一锁，不入决定行循环
+    const rigOf = (goalId: string, events: Array<[string, unknown]>) =>
+      bootReparkRig({
+        goalId,
+        events: [['turn/start', {}], ['session/paused', { reason: 'budget' }], ...events],
+        jobRowEnabled: false,
+      });
+    it.each(REPARK_NEUTRAL_ROWS.map((c) => [c[0], JSON.stringify(c[1])] as const))(
+      '中性：%s %s → 回扫越过命中 paused → 三处登记重建（闲态宿主词修前红：零登记）',
+      async (type, data) => {
+        const goalId = `g-repark-tt-a-${type.replace(/\//g, '-')}`;
+        const rig = await rigOf(goalId, [[type, JSON.parse(data)]]);
+        try {
+          expect(rig.broadcast.size()).toBe(1);
+          expect(rig.svc.isParkedForBudget(goalId)).toBe(true);
+          expect(rig.reads).toEqual({ queries: 1, rows: 3 }); // 3 词会话：一段读全（segmentTop + 1 = 3）、不超读
+        } finally {
+          rig.broadcast.dispose();
+          await rig.persistence.close();
+        }
+      },
+    );
+    it.each(REPARK_DECIDED_ROWS.map((c) => [c[0], JSON.stringify(c[1])] as const))(
+      '非中性：%s %s → 首个非中性词非停靠形 → 零登记',
+      async (type, data) => {
+        const goalId = `g-repark-tt-n-${type.replace(/\//g, '-')}`;
+        const rig = await rigOf(goalId, [[type, JSON.parse(data)]]);
+        try {
+          expect(rig.broadcast.size()).toBe(0);
+          expect(rig.svc.isParkedForBudget(goalId)).toBe(false);
+          expect(rig.reads).toEqual({ queries: 1, rows: 3 });
+        } finally {
+          rig.broadcast.dispose();
+          await rig.persistence.close();
+        }
+      },
+    );
+    it('尾词即停靠词 session/paused(budget)（非中性、不入回扫）→ 命中', async () => {
+      const rig = await rigOf('g-repark-tt-paused-tail', [['session/paused', { reason: 'budget' }]]);
+      try {
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.svc.isParkedForBudget('g-repark-tt-paused-tail')).toBe(true);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+  });
+
+  it('goal L4-1 boot 重挂（中性事件）：停靠 → 审计词与闲态宿主词混排压尾（llm/usage → session/model → compaction/skip）→ 回扫越过命中 paused（修前红：止于 session/model 零登记）', async () => {
+    const rig = await bootReparkRig({
+      goalId: 'g-repark-neutral-mixed',
+      events: [
+        ['turn/start', {}],
+        ['assistant/message', { content: [], stopReason: 'stop' }],
+        ['turn/end', { reason: 'completed' }],
+        ['session/paused', { reason: 'budget' }],
+        ['llm/usage', {}],
+        ['session/model', { model: 'p/m2' }],
+        ['compaction/skip', { gate: 'cooldown' }],
+      ],
+      jobRowEnabled: false,
+    });
+    try {
+      expect(rig.broadcast.size()).toBe(1);
+      expect(rig.svc.isParkedForBudget('g-repark-neutral-mixed')).toBe(true);
+      expect(rig.submits).toHaveLength(0); // 只登记不提交
+    } finally {
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('goal L4-1 boot 重挂（中性事件）：停靠 → 唤醒消息（budget-extended）→ 块 → 闲态词 → 不命中（唤醒已消费、非停靠形——不变锁）', async () => {
+    const rig = await bootReparkRig({
+      goalId: 'g-repark-neutral-woken',
+      events: [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+        ['user/message', { content: '预算恢复续跑', source: 'budget-extended' }],
+        ['compaction/start', { reason: 'threshold' }],
+        ['compaction/end', { reason: 'completed' }],
+        ['session/model', { model: 'p/m2' }],
+      ],
+      jobRowEnabled: false,
+    });
+    try {
+      expect(rig.broadcast.size()).toBe(0);
+      expect(rig.svc.isParkedForBudget('g-repark-neutral-woken')).toBe(false);
+    } finally {
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('goal L4-1 boot 重挂（中性事件）：停靠 → 新 run 的 turn 体事件 → 其后闲态词 → 不命中（不变锁）', async () => {
+    const rig = await bootReparkRig({
+      goalId: 'g-repark-neutral-newrun',
+      events: [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+        ['turn/start', {}],
+        ['assistant/message', { content: [], stopReason: 'stop' }],
+        ['turn/end', { reason: 'completed' }],
+        ['session/model', { model: 'p/m2' }],
+      ],
+      jobRowEnabled: false,
+    });
+    try {
+      expect(rig.broadcast.size()).toBe(0);
+      expect(rig.svc.isParkedForBudget('g-repark-neutral-newrun')).toBe(false);
+    } finally {
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('goal L4-1 回扫边界（中性词混排：llm/usage 与 session/model 交替）：距尾 95 / 2,047 命中、2,048 出帽不命中', async () => {
+    const neutralWords = (count: number): Array<[string, unknown]> => {
+      const words: Array<[string, unknown]> = [];
+      for (let i = 0; i < count; i += 1)
+        words.push(i % 2 === 0 ? ['llm/usage', {}] : ['session/model', { model: `p/m${i}` }]);
+      return words;
+    };
+    const rigWith = (auditCount: number, goalId: string) =>
+      bootReparkRig({
+        goalId,
+        events: [['session/paused', { reason: 'budget' }], ...neutralWords(auditCount)],
+        jobRowEnabled: false,
+      });
+    const rig95 = await rigWith(95, 'g-repark-neutral-seg-95');
+    const rigCap = await rigWith(2_047, 'g-repark-neutral-cap-hit');
+    const rigMiss = await rigWith(2_048, 'g-repark-neutral-cap-miss');
+    try {
+      for (const [rig, goalId] of [
+        [rig95, 'g-repark-neutral-seg-95'],
+        [rigCap, 'g-repark-neutral-cap-hit'],
+      ] as const) {
+        expect(rig.broadcast.size(), goalId).toBe(1);
+        expect(rig.svc.isParkedForBudget(goalId), goalId).toBe(true);
+      }
+      expect(rigMiss.broadcast.size()).toBe(0);
+      expect(rigMiss.svc.isParkedForBudget('g-repark-neutral-cap-miss')).toBe(false);
+    } finally {
+      for (const rig of [rig95, rigCap, rigMiss]) {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    }
+  });
+
+  it('goal L4-1 boot 回扫读耗与段读行数（段读对 seq 区间精确、帽 = 精确的累计中性事件数、末段按实际行数取）：审计词混排与中性词混排同读——3 词 1 读 3 行 / 200 词 3 读 200 行 / 300 词 4 读 300 行；距尾 300 的形 4 读 302 行；帽尽形 22 读 2,048 行；段外行恒 0、读行数去重后 = 应读', async () => {
+    const mixOf =
+      (kind: 'audit' | 'neutral') =>
+      (count: number): Array<[string, unknown]> => {
+        const words: Array<[string, unknown]> = [];
+        for (let i = 0; i < count; i += 1)
+          words.push(
+            i % 2 === 0
+              ? ['llm/usage', {}]
+              : kind === 'audit'
+                ? ['compaction/skip', { gate: 'cooldown' }]
+                : ['session/model', { model: `p/m${i}` }],
+          );
+        return words;
+      };
+    const auditWords = mixOf('audit');
+    const neutralWords = mixOf('neutral');
+    const parked = ['session/paused', { reason: 'budget' }] as [string, unknown];
+    const forms: Array<{
+      name: string;
+      words: Array<[string, unknown]>;
+      expect: { queries: number; rows: number };
+      hit: boolean;
+    }> = [
+      {
+        name: '审计词混排 3 词',
+        words: [['turn/start', {}], parked, ['llm/usage', {}]],
+        expect: { queries: 1, rows: 3 },
+        hit: true,
+      },
+      // 200 词（turn/start@0, paused@1, 审计 2..199）：首段〔104..199〕96 行皆中性 → 第二段〔8..103〕96 行皆中性
+      // → 第三段 size = min(96, 帽余, 8) = 8 →〔0..7〕命中 paused@1 → 3 读 200 行（恰读全、不超读）
+      {
+        name: '审计词混排 200 词',
+        words: [['turn/start', {}], parked, ...auditWords(198)],
+        expect: { queries: 3, rows: 200 },
+        hit: true,
+      },
+      // 300 词（paused@1 + 审计 2..299）：段长 96 → 96 + 96 + 96 + 12（segmentTop + 1 = 12）= 300 行 4 读
+      {
+        name: '审计词混排 300 词',
+        words: [['turn/start', {}], parked, ...auditWords(298)],
+        expect: { queries: 4, rows: 300 },
+        hit: true,
+      },
+      {
+        name: '中性词混排 3 词',
+        words: [['turn/start', {}], parked, ['session/model', { model: 'p/m' }]],
+        expect: { queries: 1, rows: 3 },
+        hit: true,
+      },
+      {
+        name: '中性词混排 200 词',
+        words: [['turn/start', {}], parked, ...neutralWords(198)],
+        expect: { queries: 3, rows: 200 },
+        hit: true,
+      },
+      {
+        name: '中性词混排 300 词',
+        words: [['turn/start', {}], parked, ...neutralWords(298)],
+        expect: { queries: 4, rows: 300 },
+        hit: true,
+      },
+      // 距尾 300 的形（paused@1 + 中性词 ×300 = 302 事件）：96 × 3 + 14 = 302 行 4 读——恰读全
+      {
+        name: '距尾 300 的形（302 事件）',
+        words: [['turn/start', {}], parked, ...neutralWords(300)],
+        expect: { queries: 4, rows: 302 },
+        hit: true,
+      },
+      // 帽尽形（paused@1 + 中性词 ×2,048）：21 段 × 96 + 末段 32 = 2,048 行 22 读——恰读满帽、零重读 → 窗尽放过
+      {
+        name: '帽尽形（paused@1 + 2,048 条中性词）',
+        words: [['turn/start', {}], parked, ...neutralWords(2_048)],
+        expect: { queries: 22, rows: 2_048 },
+        hit: false,
+      },
+    ];
+    for (const [index, form] of forms.entries()) {
+      const rig = await bootReparkRig({
+        goalId: `g-repark-readcost-${index}`,
+        events: form.words,
+        jobRowEnabled: false,
+      });
+      try {
+        expect(rig.broadcast.size(), form.name).toBe(form.hit ? 1 : 0);
+        expect(rig.svc.isParkedForBudget(`g-repark-readcost-${index}`), form.name).toBe(form.hit);
+        expect(rig.reads, form.name).toEqual(form.expect);
+        expect(rig.range.outOfRange, `${form.name} 段外行`).toBe(0);
+        expect(rig.range.seqs.size, `${form.name} 去重行数`).toBe(form.expect.rows); // 读行数去重后 = 应读
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    }
+  });
+
   it('goal L4-1 会话缺席：warn 指路 /goal wake 与 /goal abandon 两人工道——不炸装配零登记', async () => {
     const rig = await bootReparkRig({
       goalId: 'g-repark-ghost-sess',
@@ -3175,25 +3572,39 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
     }
   });
 
-  it('goal L4-1 回扫窗 W=20 边界：paused 距尾 19（窗内最后一位）仍命中；距尾 20（出窗）不命中——窗尽不扩窗', async () => {
-    // 命中形：paused 在 seq 0，随后 19 条 llm/usage → lastSeq=19，fromSeq=0（窗恰含 paused）
-    const words: Array<[string, unknown]> = [['session/paused', { reason: 'budget' }]];
-    for (let i = 0; i < 19; i += 1) words.push(['llm/usage', {}]);
-    const rigHit = await bootReparkRig({ goalId: 'g-repark-w20-hit', events: words, jobRowEnabled: false });
-    // 不命中形：paused 后 20 条 llm/usage → lastSeq=20，fromSeq=1（paused 出窗）
-    const wordsFar: Array<[string, unknown]> = [['session/paused', { reason: 'budget' }]];
-    for (let i = 0; i < 20; i += 1) wordsFar.push(['llm/usage', {}]);
-    const rigMiss = await bootReparkRig({ goalId: 'g-repark-w20-miss', events: wordsFar, jobRowEnabled: false });
+  it('goal L4-1 回扫边界（分段回扫：不设固定窗——段长 96 逐段向前、防御帽 2,048 条）：paused 距尾 95 / 96 / 2,047 皆命中；距尾 2,048（出帽）不命中——帽尽放过', async () => {
+    const wordsWith = (auditCount: number, goalId: string) => {
+      const words: Array<[string, unknown]> = [['session/paused', { reason: 'budget' }]];
+      for (let i = 0; i < auditCount; i += 1) words.push(['llm/usage', {}]);
+      return bootReparkRig({ goalId, events: words, jobRowEnabled: false });
+    };
+    // 命中三形：距尾 95（首段最后一位）/ 96（第二段首位——定窗 96 头出窗）/ 2,047（帽内最后一位）
+    const rigHit95 = await wordsWith(95, 'g-repark-seg-95');
+    const rigHit96 = await wordsWith(96, 'g-repark-seg-96');
+    const rigHitCap = await wordsWith(2_047, 'g-repark-cap-hit');
+    // 不命中形：paused 后 2,048 条 llm/usage——累计审计事件数达防御帽仍无态词 → 放过
+    const rigMiss = await wordsWith(2_048, 'g-repark-cap-miss');
+    const rigs = [rigHit95, rigHit96, rigHitCap, rigMiss];
     try {
-      expect(rigHit.broadcast.size()).toBe(1); // 窗内最后一位——命中
-      expect(rigHit.svc.isParkedForBudget('g-repark-w20-hit')).toBe(true);
-      expect(rigMiss.broadcast.size()).toBe(0); // 出窗——放过（不无限扩窗）
-      expect(rigMiss.svc.isParkedForBudget('g-repark-w20-miss')).toBe(false);
+      const hits: Array<[typeof rigHit95, string]> = [
+        [rigHit95, 'g-repark-seg-95'],
+        [rigHit96, 'g-repark-seg-96'],
+        [rigHitCap, 'g-repark-cap-hit'],
+      ];
+      for (const [rig, goalId] of hits) {
+        expect(rig.broadcast.size(), goalId).toBe(1); // 分段回扫接到 paused
+        expect(rig.svc.isParkedForBudget(goalId), goalId).toBe(true);
+      }
+      // 段长 96 钉死：距尾 95 的形 = 停靠词 + 95 条中性词 = 96 事件——恰一段（1 读 96 行）；距尾 96 → 两段（2 读 97 行）
+      expect(rigHit95.reads).toEqual({ queries: 1, rows: 96 });
+      expect(rigHit96.reads).toEqual({ queries: 2, rows: 97 });
+      expect(rigMiss.svc.isParkedForBudget('g-repark-cap-miss')).toBe(false);
+      expect(rigMiss.broadcast.size()).toBe(0); // 出帽——放过（帽尽不无限回扫）
     } finally {
-      rigHit.broadcast.dispose();
-      await rigHit.persistence.close();
-      rigMiss.broadcast.dispose();
-      await rigMiss.persistence.close();
+      for (const rig of rigs) {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
     }
   });
 
@@ -3314,6 +3725,1009 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       rig.broadcast.dispose();
       await rig.persistence.close();
     }
+  });
+
+  it('issue 重启恢复中性词同集真值表（boot 侧——与 goal 侧 / obs 侧中性行逐字同表）：〔turn/start, paused, c〕每行 → 存活（行保留 + 登记）⟺ c 属中性事件或首个非中性词即两形停靠指纹（paused / budget-extended 第二形）；其余非中性尾词 = 清行零登记', async () => {
+    // 中性行号 1..19、决定行号 101..114（含 session/end-seed）、paused 尾词行 115——一次装载 34 行同扫（行号即判据键）
+    const rowOf = (number: number, c: readonly [string, unknown]) => ({
+      repo: 'owner/repo',
+      number,
+      events: [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+        [c[0], c[1]],
+      ] as Array<[string, unknown]>,
+    });
+    const pausedRowNumber = 101 + REPARK_DECIDED_ROWS.length;
+    const rig = await issueParkRig({
+      rows: [
+        ...REPARK_NEUTRAL_ROWS.map((c, i) => rowOf(i + 1, c)),
+        ...REPARK_DECIDED_ROWS.map((c, i) => rowOf(101 + i, c)),
+        rowOf(pausedRowNumber, ['session/paused', { reason: 'budget' }]),
+      ],
+    });
+    try {
+      const survivors = rig
+        .registry()
+        .map((r) => r.number)
+        .sort((x, y) => x - y);
+      // 存活 = 中性行（1..19）+ 两行「非中性但 boot 侧即停靠指纹」：101 = user/message(source=budget-extended)
+      // 〔issue 侧第二形——04 §5 定形注③ shutdown 窗内唤醒注入指纹；goal 侧无此形，同词在 goal 侧零登记〕、
+      // 115 = session/paused(budget)〔尾词即停靠形〕；其余非中性行清理（闲态宿主词行修前在清理列）
+      expect(survivors).toEqual([...REPARK_NEUTRAL_ROWS.map((_, i) => i + 1), 101, pausedRowNumber]);
+      expect(rig.broadcast.size()).toBe(1); // 存活行共用一枚 entry（多行单发律——见「issue 重启恢复多行单发」锁）
+      expect(rig.starts).toHaveLength(0);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('issue 重启恢复（中性事件）：停靠行 + 审计词与闲态宿主词混排压尾（llm/usage → session/model）→ 修前行清理零登记 → 修后存活并重新登记', async () => {
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 21,
+          events: [
+            ['turn/start', {}],
+            ['assistant/message', { content: [], stopReason: 'stop' }],
+            ['turn/end', { reason: 'completed' }],
+            ['session/paused', { reason: 'budget' }],
+            ['llm/usage', {}],
+            ['session/model', { model: 'p/m2' }],
+          ],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry().map((r) => r.number)).toEqual([21]); // 存活（修前：清行）
+      expect(rig.broadcast.size()).toBe(1);
+      expect(rig.notified.some((m) => m.includes('重启恢复') && m.includes('已重新登记'))).toBe(true);
+      expect(rig.notified.some((m) => m.includes('尾词非停靠形'))).toBe(false);
+      expect(rig.starts).toHaveLength(0);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('issue 重启恢复（中性事件）：停靠 → 唤醒消息 → 块 → 闲态词 → 存活（第二形指纹 budget-extended——goal 侧同词序不命中）', async () => {
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 22,
+          events: [
+            ['session/paused', { reason: 'budget' }],
+            ['user/message', { content: '预算恢复续跑', source: 'budget-extended' }],
+            ['compaction/start', { reason: 'threshold' }],
+            ['compaction/end', { reason: 'completed' }],
+            ['session/model', { model: 'p/m2' }],
+          ],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry().map((r) => r.number)).toEqual([22]);
+      expect(rig.broadcast.size()).toBe(1);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('issue 重启恢复（中性事件）：停靠 → 新 run 的 turn 体事件 → 闲态词 → 清行零登记（不变锁）', async () => {
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 23,
+          events: [
+            ['session/paused', { reason: 'budget' }],
+            ['turn/start', {}],
+            ['assistant/message', { content: [], stopReason: 'stop' }],
+            ['turn/end', { reason: 'completed' }],
+            ['session/model', { model: 'p/m2' }],
+          ],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry()).toEqual([]);
+      expect(rig.broadcast.size()).toBe(0);
+      expect(rig.notified.some((m) => m.includes('尾词非停靠形') && m.includes('登记行清理'))).toBe(true);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  // ── 段内 time 序无关（03 §10.8 obs-b 例外注行尾批注④ + 04 §5 L4-1 行尾批注——每段读出后先按 seq 升序排序
+  //    再自尾回溯）。store 段内 `ORDER BY time, session_id, seq`（src/persist/store.ts queryEvents）——时钟
+  //    回拨落在停靠词↔唤醒词 / 回合体之间时，回扫自返回数组尾端回溯会先撞见回拨词。真 persist
+  //    （append(type, data, { time })）与真 store 同构夹具形读面各一把；回拨落在停靠词↔其前回合体之间
+  //    （应命中——修前被回拨词挤出）。──
+  describe('boot 回扫段内序无关（时钟回拨落在停靠词两侧）', () => {
+    /** 词序（第三位 = 显式 time；任一词带 time 则其余词缺省 1_000 + seq——回拨是相对回拨） */
+    type TimedWord = [type: string, data: unknown, time?: number];
+    /** 停靠后被唤醒——唤醒词是首个非中性词（goal 无第二形 → 不命中；issue 第二形 → 存活） */
+    const wokenAfterPark = (skew: boolean): TimedWord[] => [
+      ['turn/start', {}],
+      ['session/paused', { reason: 'budget' }, skew ? 9_000 : undefined],
+      ['user/message', { content: '预算恢复续跑', source: 'budget-extended' }, skew ? 8_000 : undefined],
+      ['llm/usage', {}, skew ? 10_000 : undefined],
+    ];
+    /** 停靠后新 run 已收场——回合体词是首个非中性词（不命中 / 清行） */
+    const newRunAfterPark = (skew: boolean): TimedWord[] => [
+      ['turn/start', {}],
+      ['session/paused', { reason: 'budget' }, skew ? 9_900 : undefined],
+      ['turn/start', {}, skew ? 8_000 : undefined],
+      ['assistant/message', { content: [], stopReason: 'stop' }, skew ? 8_500 : undefined],
+      ['turn/end', { reason: 'completed' }, skew ? 9_000 : undefined],
+      ['llm/usage', {}, skew ? 10_000 : undefined],
+    ];
+    /** 回拨落在停靠词↔其前回合体之间——停靠词是首个非中性词（命中 / 存活） */
+    const skewAroundPark = (skew: boolean): TimedWord[] => [
+      ['turn/start', {}, skew ? 8_000 : undefined],
+      ['session/paused', { reason: 'budget' }, skew ? 5_000 : undefined],
+      ['llm/usage', {}, skew ? 9_000 : undefined],
+    ];
+    /**
+     * 多段形（段读精确区间——04 §5 L4-1 / issue 行尾批注②）：seq 0..96 计量笔（time 缺省 1_000 + seq）· 停靠词@97 ·
+     * seq 98..193 计量笔（回拨：time 500——后段时间更早）。fromSeq + limit 形读第二段〔2..97〕时候选集含后段 96 行，
+     * 按 time 排序它们占满 LIMIT——停靠词被挤出、重读后段 → 至起点 / 帽仍无态词（goal 不命中 / issue 清行）。
+     */
+    const laterRowsEarlier: TimedWord[] = Array.from({ length: 97 }, (_, seq): TimedWord => [
+      'llm/usage',
+      {},
+      1_000 + seq,
+    ]);
+    laterRowsEarlier.push(['session/paused', { reason: 'budget' }, 1_097]);
+    for (let seq = 98; seq <= 193; seq += 1) laterRowsEarlier.push(['llm/usage', {}, 500]);
+    const forms: Array<{ name: string; words: (skew: boolean) => TimedWord[]; hit: boolean }> = [
+      { name: '停靠后被唤醒', words: wokenAfterPark, hit: false },
+      { name: '停靠后新 run 已收场', words: newRunAfterPark, hit: false },
+      { name: '回拨落在停靠词↔其前回合体之间', words: skewAroundPark, hit: true },
+    ];
+    for (const readFace of ['persist', 'time-ordered-fake'] as const) {
+      it(`goal L4-1 段内序无关（读面 = ${readFace}）：回拨形读数与无回拨对照逐形相同（修前红：回拨形先撞见停靠词）`, async () => {
+        // 先收全部读数再断言（修前红证据：一次运行给出逐形读数，不因首形失配截断）
+        const readings: Array<{ form: string; skew: boolean; parked: boolean; registrations: number }> = [];
+        for (const [index, form] of forms.entries()) {
+          for (const skew of [false, true]) {
+            const goalId = `g-repark-skew-${index}-${skew ? 'skew' : 'plain'}`;
+            const rig = await bootReparkRig({ goalId, events: form.words(skew), jobRowEnabled: false, readFace });
+            try {
+              readings.push({
+                form: form.name,
+                skew,
+                parked: rig.svc.isParkedForBudget(goalId),
+                registrations: rig.broadcast.size(),
+              });
+            } finally {
+              rig.broadcast.dispose();
+              await rig.persistence.close();
+            }
+          }
+        }
+        expect(
+          readings.map((reading) => [reading.form, reading.skew, reading.parked, reading.registrations] as const),
+        ).toEqual(
+          forms.flatMap((form) => [
+            [form.name, false, form.hit, form.hit ? 1 : 0] as const,
+            [form.name, true, form.hit, form.hit ? 1 : 0] as const,
+          ]),
+        );
+      });
+    }
+    it('issue 重启恢复 段内序无关（真 persist）：回拨落在停靠词↔唤醒词 / 回合体之间 → 按 seq 序定档（存活 / 清行）；落在停靠词↔其前回合体之间 → 存活（修前红：清行）', async () => {
+      const rig = await issueParkRig({
+        rows: [
+          { repo: 'owner/repo', number: 31, events: wokenAfterPark(true) }, // seq 序：唤醒词 = 第二形指纹 → 存活（回拨与否同读）
+          { repo: 'owner/repo', number: 32, events: newRunAfterPark(true) }, // seq 序：新 run 回合体 → 清行（修前：回拨先撞见停靠词 → 存活）
+          { repo: 'owner/repo', number: 33, events: skewAroundPark(true) }, // seq 序：停靠词居首 → 存活（修前：回拨把停靠词挤到后位 → 清行）
+          { repo: 'owner/repo', number: 34, events: laterRowsEarlier }, // 多段形：停靠词在第二段首位 → 存活（段读不精确则清行）
+        ],
+      });
+      try {
+        expect(rig.registry().map((r) => r.number)).toEqual([31, 33, 34]); // 新 run 回合体行清行；唤醒词行 / 停靠词居首行 / 多段形存活
+      } finally {
+        rig.restore();
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('goal L4-1 段读精确区间（时钟回拨形·多段）：后段时间更早的行不得把段首行挤出 LIMIT——停靠词在第二段首位仍命中、2 读 192 行、零重读（fromSeq + limit 形重读后段、错过停靠词 → 不命中）', async () => {
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-skew-segment',
+        events: laterRowsEarlier,
+        jobRowEnabled: false,
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-skew-segment')).toBe(true);
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.reads).toEqual({ queries: 2, rows: 192 }); // 两段各 96 行——无重读
+        expect(rig.range.outOfRange).toBe(0);
+        expect(rig.range.seqs.size).toBe(192);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+  });
+
+  // ── 核心词表行为对拍（与 obs 侧 session-view.test.ts「核心词表行为对拍」同形的机械锁）：中性集 =
+  //    非 turn 体事件 − 状态词（isInterTurnEvent 单源）——新非 turn 体核心词自动中性；turn 体词（含非载体
+  //    user/message）的停靠词后读法逐词列于表，词表新增 turn 体词而读法未补即红。──
+  it('boot 核心词表行为对拍：CORE_EVENT_TYPE_NAMES 逐词 × isInterTurnEvent——非 turn 体非状态词自动中性（命中）；turn 体词按表（审批对两腿中性、其余非停靠形）', async () => {
+    const dataOf = (type: string): unknown => (type === 'user/message' ? { content: '问' } : {});
+    // turn 体词（session.ts TURN_BODY_EVENT_TYPES + 非载体 user/message）居停靠词之后 → 是否重挂命中
+    const turnUnitHit: Readonly<Record<string, boolean>> = {
+      'user/message': false,
+      'turn/start': false,
+      'turn/end': false,
+      'request/header': false,
+      'assistant/message': false,
+      'tool/call': false,
+      'tool/result': false,
+      'todo/write': false,
+      'approval/asked': true,
+      'approval/decided': true,
+      'gate/decision': false,
+    };
+    const neutralTypes: string[] = [];
+    for (const type of CORE_EVENT_TYPE_NAMES) {
+      if (type === 'session/paused') continue; // 状态词——尾词即停靠形另有专锁
+      // session/end-seed 是非 turn 体的状态词（分叉种子边界）——非中性、非停靠形 → 不命中
+      const expected = type === 'session/end-seed' ? false : null;
+      const goalId = `g-repark-vocab-${type.replace(/[^a-z]/g, '-')}`;
+      const rig = await bootReparkRig({
+        goalId,
+        events: [
+          ['turn/start', {}],
+          ['session/paused', { reason: 'budget' }],
+          [type, dataOf(type)],
+        ],
+        jobRowEnabled: false,
+      });
+      try {
+        const parked = rig.svc.isParkedForBudget(goalId);
+        if (expected !== null) {
+          expect(parked, type).toBe(expected);
+        } else if (isInterTurnEvent({ type, data: dataOf(type) })) {
+          expect(parked, type).toBe(true); // 非 turn 体非状态词 = 中性 → 回扫越过命中停靠词
+          neutralTypes.push(type);
+        } else {
+          expect(parked, type).toBe(turnUnitHit[type]);
+        }
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    }
+    // 词表演进：晚于真值表成表入册的核心非 turn 体词（档位族第四员 session/approval-policy 等）不在表内、
+    // 须由本锁逐词覆盖——显式点名，防「行为对拍只跑旧词」的空转
+    expect(neutralTypes).toContain('session/approval-policy');
+    expect(neutralTypes).toContain('sandbox/mode');
+    expect(neutralTypes.length).toBeGreaterThanOrEqual(16); // 核心词表过半是非 turn 体中性词（词表演进的哨兵下界）
+  });
+
+  // ── 分叉子会话（03 §10.8 obs-b 例外注行尾批注④——boot 侧重挂回扫 session/end-seed 非中性）：分叉子会话的
+  //    durable 日志 = 种子前缀 + end-seed，不继承父会话的停靠登记——边界落在父会话停靠词位（回看器锚在唤醒
+  //    消息 / 显式 upToSeq）时扫描遇 end-seed 即止：goal 不命中 / issue 清行；子会话自身其后落
+  //    session/paused{budget}（它自己的停靠）照常命中 / 存活。夹具 = 持久会话逐词 append（分叉子会话日志形的
+  //    合成替身——真 fork 形的 obs 读数见 session-view.test.ts）。──
+  describe('分叉子会话（session/end-seed 非中性）', () => {
+    /** 父会话停靠词位边界的子会话词序：前缀末态 = 停靠词，尾 = 分叉种子边界 */
+    const CHILD_OF_PARKED: Array<[string, unknown]> = [
+      ['turn/start', {}],
+      ['assistant/message', { content: [], stopReason: 'stop' }],
+      ['turn/end', { reason: 'completed' }],
+      ['session/paused', { reason: 'budget' }],
+      ['session/end-seed', {}],
+    ];
+    it('goal L4-1：父会话停靠词位边界的子会话 → 不命中零登记（不变锁——dev 基同读，守 session/end-seed 回中性）；子会话自身其后停靠 → 命中（不变锁）', async () => {
+      const childRig = await bootReparkRig({
+        goalId: 'g-repark-fork-child',
+        events: CHILD_OF_PARKED,
+        jobRowEnabled: false,
+      });
+      const selfParkedRig = await bootReparkRig({
+        goalId: 'g-repark-fork-self',
+        events: [...CHILD_OF_PARKED, ['session/paused', { reason: 'budget' }]],
+        jobRowEnabled: false,
+      });
+      try {
+        expect(childRig.broadcast.size()).toBe(0);
+        expect(childRig.svc.isParkedForBudget('g-repark-fork-child')).toBe(false);
+        expect(selfParkedRig.broadcast.size()).toBe(1);
+        expect(selfParkedRig.svc.isParkedForBudget('g-repark-fork-self')).toBe(true);
+      } finally {
+        childRig.broadcast.dispose();
+        await childRig.persistence.close();
+        selfParkedRig.broadcast.dispose();
+        await selfParkedRig.persistence.close();
+      }
+    });
+    it('issue 重启恢复：父会话停靠词位边界的子会话 → 清行（不变锁——dev 基同读，守 session/end-seed 回中性）；子会话自身其后停靠 → 存活（不变锁）', async () => {
+      const rig = await issueParkRig({
+        rows: [
+          { repo: 'owner/repo', number: 51, events: CHILD_OF_PARKED },
+          { repo: 'owner/repo', number: 52, events: [...CHILD_OF_PARKED, ['session/paused', { reason: 'budget' }]] },
+        ],
+      });
+      try {
+        expect(rig.registry().map((r) => r.number)).toEqual([52]); // 51 清行；52 存活
+        expect(rig.broadcast.size()).toBe(1);
+      } finally {
+        rig.restore();
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+  });
+
+  // ── 停靠词后落恢复合成 tool/result（登记锁——两侧读数分歧的登记形；合成形的生产不可达性见 03 §10.8
+  //    obs-b 例外注行尾批注④：依赖崩溃逃逸不可达三因 + 停靠词只经 onRunSettled〔run 已结算〕落笔——
+  //    孤儿 call 的崩溃路径不触发）。boot 侧 tool/result 非中性（回合体词）→ goal 不重挂 / issue 清行；
+  //    obs 侧同形读 paused。──
+  it('停靠词后落恢复合成 tool/result（合成形——登记锁）：goal 不重挂 / issue 清行（与 obs 侧读 paused 分歧）', async () => {
+    const synth: [string, unknown] = [
+      'tool/result',
+      { toolCallId: 'a', content: 'TOOL_NOT_STARTED: session recovered before completion', error: true },
+    ];
+    const goalRig = await bootReparkRig({
+      goalId: 'g-repark-synth',
+      events: [['turn/start', {}], ['turn/end', { reason: 'error' }], ['session/paused', { reason: 'budget' }], synth],
+      jobRowEnabled: false,
+    });
+    const issueRig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 41,
+          events: [
+            ['turn/start', {}],
+            ['turn/end', { reason: 'error' }],
+            ['session/paused', { reason: 'budget' }],
+            synth,
+          ],
+        },
+      ],
+    });
+    try {
+      expect(goalRig.broadcast.size()).toBe(0);
+      expect(issueRig.registry()).toEqual([]);
+    } finally {
+      goalRig.broadcast.dispose();
+      await goalRig.persistence.close();
+      issueRig.restore();
+      issueRig.broadcast.dispose();
+      await issueRig.persistence.close();
+    }
+  });
+
+  // ── 压缩块形（04 §5 L4-1 行尾批注回归锁口径）：停靠词之后落块——定窗 20 / 定窗 96 的漏挂形，分段回扫越过段界 ──
+  describe('goal L4-1 停靠词后落压缩块（分段回扫越过段界）', () => {
+    /** 真块词序（start → 摘要载体 → surface ×N → end）——写位序同压缩件 writeCompaction */
+    const blockWords = (surfaces: number): Array<[string, unknown]> => [
+      ['compaction/start', { reason: 'threshold' }],
+      ['user/message', { content: '摘要', source: 'compaction' }],
+      ...Array.from({ length: surfaces }, (): [string, unknown] => [
+        'compaction/surface',
+        { summarySeq: 1, occludedMessages: 1 },
+      ]),
+      ['compaction/end', { reason: 'completed' }],
+    ];
+    /** run 桥接计量笔扇出（每条带计量的 assistant/message 结算后转抄一笔——委派折叠中途越线停靠形 N 大） */
+    const bridgingWords = (count: number): Array<[string, unknown]> =>
+      Array.from({ length: count }, (_, i): [string, unknown] => ['llm/usage', { callId: `run:s1:${i}`, model: 'm' }]);
+
+    it('停靠 → 手动压缩块（载体 + surface ×3）→ 命中；停靠 → 64 条 surface 的块 → 命中；停靠 → compaction/skip 对照命中（修前红：止于载体 / 定窗 20 零登记）', async () => {
+      const forms: Array<{ name: string; events: Array<[string, unknown]> }> = [
+        {
+          name: '手动压缩块',
+          events: [
+            ['turn/start', {}],
+            ['assistant/message', { content: [], stopReason: 'stop' }],
+            ['turn/end', { reason: 'completed' }],
+            ['session/paused', { reason: 'budget' }],
+            ...blockWords(3),
+          ],
+        },
+        {
+          name: '64 条 surface 的块',
+          events: [['turn/start', {}], ['session/paused', { reason: 'budget' }], ...blockWords(64)],
+        },
+        {
+          name: 'compaction/skip 对照',
+          events: [
+            ['turn/start', {}],
+            ['session/paused', { reason: 'budget' }],
+            ['compaction/skip', { gate: 'cooldown' }],
+          ],
+        },
+      ];
+      for (const [index, form] of forms.entries()) {
+        const rig = await bootReparkRig({
+          goalId: `g-repark-block-${index}`,
+          events: form.events,
+          jobRowEnabled: false,
+        });
+        try {
+          expect(rig.broadcast.size(), form.name).toBe(1);
+          expect(rig.svc.isParkedForBudget(`g-repark-block-${index}`), form.name).toBe(true);
+          expect(rig.submits, form.name).toHaveLength(0); // 只登记不提交
+        } finally {
+          rig.broadcast.dispose();
+          await rig.persistence.close();
+        }
+      }
+    });
+
+    it('停靠 → 桥接扇出 ×28 + 摘要计量笔 + 64 条 surface 的块（96 事件）→ 命中（分段回扫越过段界——修前红：零登记）', async () => {
+      const events: Array<[string, unknown]> = [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+        ...bridgingWords(28),
+        ['llm/usage', { callId: 'summary:s1', model: 'm' }],
+        ...blockWords(64),
+      ];
+      expect(events.length - 2).toBe(96); // 停靠词之后恰 96 条中性事件
+      const rig = await bootReparkRig({ goalId: 'g-repark-block-bridging', events, jobRowEnabled: false });
+      try {
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.svc.isParkedForBudget('g-repark-block-bridging')).toBe(true);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('停靠 → 块 → 新 run 的 turn 体事件 → 不命中；停靠 → 块 → 唤醒消息 → 块 → 不命中（唤醒词是状态词——不变锁）', async () => {
+      const newRun = await bootReparkRig({
+        goalId: 'g-repark-block-newrun',
+        events: [
+          ['turn/start', {}],
+          ['session/paused', { reason: 'budget' }],
+          ...blockWords(3),
+          ['turn/start', {}],
+          ['turn/end', { reason: 'completed' }],
+        ],
+        jobRowEnabled: false,
+      });
+      const woken = await bootReparkRig({
+        goalId: 'g-repark-block-woken',
+        events: [
+          ['turn/start', {}],
+          ['session/paused', { reason: 'budget' }],
+          ['compaction/skip', { gate: 'cooldown' }],
+          ['user/message', { content: '预算恢复续跑', source: 'budget-extended' }],
+          ...blockWords(64),
+        ],
+        jobRowEnabled: false,
+      });
+      try {
+        for (const [rig, goalId] of [
+          [newRun, 'g-repark-block-newrun'],
+          [woken, 'g-repark-block-woken'],
+        ] as const) {
+          expect(rig.broadcast.size(), goalId).toBe(0);
+          expect(rig.svc.isParkedForBudget(goalId), goalId).toBe(false);
+        }
+      } finally {
+        newRun.broadcast.dispose();
+        await newRun.persistence.close();
+        woken.broadcast.dispose();
+        await woken.persistence.close();
+      }
+    });
+  });
+
+  // ── issue 侧：第二形与载体混排一例 + 载体不得被误认成唤醒消息（04 §5 issue 行尾批注回归锁口径）──
+  it('issue 重启恢复：停靠 → 唤醒消息（第二形）→ 含载体与 64 条 surface 的块 → 闲态词 → 存活（载体越过、budget-extended 命中）', async () => {
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 24,
+          events: [
+            ['turn/start', {}],
+            ['turn/end', { reason: 'completed' }],
+            ['session/paused', { reason: 'budget' }],
+            ['user/message', { content: '预算恢复续跑', source: 'budget-extended' }],
+            ['compaction/start', { reason: 'threshold' }],
+            ['user/message', { content: '摘要', source: 'compaction' }],
+            ...Array.from({ length: 64 }, (): [string, unknown] => [
+              'compaction/surface',
+              { summarySeq: 5, occludedMessages: 1 },
+            ]),
+            ['compaction/end', { reason: 'completed' }],
+            ['session/model', { model: 'p/m2' }],
+          ],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry().map((r) => r.number)).toEqual([24]);
+      expect(rig.broadcast.size()).toBe(1);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('issue 重启恢复：无停靠词、块居尾（摘要载体在块内）→ 清行零登记——载体不得被误认成唤醒消息（不变锁）', async () => {
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 25,
+          events: [
+            ['turn/start', {}],
+            ['turn/end', { reason: 'completed' }],
+            ['compaction/start', { reason: 'threshold' }],
+            ['user/message', { content: '摘要', source: 'compaction' }],
+            ['compaction/surface', { summarySeq: 3, occludedMessages: 1 }],
+            ['compaction/end', { reason: 'completed' }],
+          ],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry()).toEqual([]);
+      expect(rig.broadcast.size()).toBe(0);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  it('issue 重启恢复帽边界（中性词混排）：停靠行距尾 2,047 → 存活；2,048 → 出帽窗尽清行', async () => {
+    const neutralWords = (count: number): Array<[string, unknown]> => {
+      const words: Array<[string, unknown]> = [];
+      for (let i = 0; i < count; i += 1)
+        words.push(i % 2 === 0 ? ['llm/usage', {}] : ['session/model', { model: `p/m${i}` }]);
+      return words;
+    };
+    const rig = await issueParkRig({
+      rows: [
+        {
+          repo: 'owner/repo',
+          number: 26,
+          events: [['session/paused', { reason: 'budget' }], ...neutralWords(2_047)],
+        },
+        {
+          repo: 'owner/repo',
+          number: 27,
+          events: [['session/paused', { reason: 'budget' }], ...neutralWords(2_048)],
+        },
+      ],
+    });
+    try {
+      expect(rig.registry().map((r) => r.number)).toEqual([26]); // 27 出帽——窗尽按非停靠形清行
+      expect(rig.broadcast.size()).toBe(1);
+    } finally {
+      rig.restore();
+      rig.broadcast.dispose();
+      await rig.persistence.close();
+    }
+  });
+
+  // ── 坏行注（03 §10.8 obs-b 例外注行尾批注②——坏 data 行被读面跳过〔warn 留痕〕：不影响段衔接〔衔接位由 seq
+  //    定、不由返回行数定〕，坏行恰为态词时读到更早态词）：真 persist + 落库后装载前直改 events 行制造坏 data 行 ──
+  describe('boot 回扫坏行注（真 persist）', () => {
+    type Db = ReturnType<Persistence['store']['sqlite']>;
+    /** 把指定 seq 区间的 data 改成坏 JSON（读面 queryEvents 跳过 + warn） */
+    const corruptRanges =
+      (ranges: ReadonlyArray<readonly [number, number]>) =>
+      (db: Db, sessionId: string): void => {
+        for (const [from, to] of ranges) {
+          db.prepare('UPDATE events SET data = ? WHERE session_id = ? AND seq BETWEEN ? AND ?').run(
+            '{bad',
+            sessionId,
+            from,
+            to,
+          );
+        }
+      };
+    const neutralWords = (count: number): Array<[string, unknown]> =>
+      Array.from({ length: count }, (_, i): [string, unknown] => ['llm/usage', { callId: `c${i}` }]);
+
+    it('停靠词后一整段（96 行）皆坏行 → 读面给空不致窗尽——续接前段命中停靠词（修前红：零登记）', async () => {
+      // seq 0 turn/start · 1 paused · 2..194 中性词（193 行）；坏行 = seq 3..98（恰是第二段——段界〔99..194〕/〔3..98〕/〔0..2〕）
+      // 与 seq 100（首段内单行）：第二段读面给空 → 续接第三段〔0..2〕命中停靠词
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-badrow-segment',
+        events: [['turn/start', {}], ['session/paused', { reason: 'budget' }], ...neutralWords(193)],
+        jobRowEnabled: false,
+        corruptAfterFlush: corruptRanges([
+          [3, 98],
+          [100, 100],
+        ]),
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-badrow-segment')).toBe(true);
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.range.outOfRange).toBe(0);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('帽计已读行数——坏行不耗帽：2,000 条中性行 + 一整段坏行之后的停靠词仍在帽内 → 命中、23 读 2,002 行（帽按段宽计则 2,048 达帽、误放过）', async () => {
+      // seq 0 turn/start · 1 paused · 2..97 中性词〔整段改坏〕· 98..2097 中性词（2,000 行）
+      const events: Array<[string, unknown]> = [
+        ['turn/start', {}],
+        ['session/paused', { reason: 'budget' }],
+      ];
+      for (let i = 0; i < 2_096; i += 1) events.push(['llm/usage', { callId: `c${i}` }]);
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-badrow-cap',
+        events,
+        jobRowEnabled: false,
+        corruptAfterFlush: corruptRanges([[2, 97]]),
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-badrow-cap')).toBe(true);
+        expect(rig.broadcast.size()).toBe(1);
+        expect(rig.reads).toEqual({ queries: 23, rows: 2_002 }); // 20 段 × 96 + 80 + 0（坏段）+ 2
+        expect(rig.range.seqs.size).toBe(2_002);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+
+    it('停靠词自身坏行（坏行恰为态词）→ 读到更早态词（回合体词）→ 不命中 / 零登记（数据损坏面——一切读面既有；不变锁）', async () => {
+      const rig = await bootReparkRig({
+        goalId: 'g-repark-badrow-parked',
+        events: [['turn/start', {}], ['session/paused', { reason: 'budget' }], ...neutralWords(5)],
+        jobRowEnabled: false,
+        corruptAfterFlush: corruptRanges([[1, 1]]),
+      });
+      try {
+        expect(rig.svc.isParkedForBudget('g-repark-badrow-parked')).toBe(false);
+        expect(rig.broadcast.size()).toBe(0);
+      } finally {
+        rig.broadcast.dispose();
+        await rig.persistence.close();
+      }
+    });
+  });
+
+  // ── 装配根真栈（03 §10.8 obs-b 例外注行尾批注④ + 04 §5 L4-1 / issue 行尾批注回归锁口径「真栈一例」）：
+  //    goal 侧 = 全真装配（assembleHostStack——core 件真装载、真 driver、真压缩件；mock 只停模型层）；
+  //    issue 侧 = 真停靠写位 + 真管线 + 真装载扫描（真 createIssueSessionFactory·parkNow 落词、真 IssueService
+  //    enqueue → runOne → onParked 落登记行、真 bootCore 装载扫描；GitHub 外联 / worktree / 预算电平走替身）。──
+  describe('装配根真栈（重启后重挂）', () => {
+    /** 带计量的 faux 终态消息（run 桥接 / 摘要调用经宿主 onUsage 落 llm/usage） */
+    const withUsage = (text: string): PiAssistantMessage =>
+      ({
+        role: 'assistant',
+        content: [{ type: 'text', text }],
+        usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 3 },
+        stopReason: 'stop',
+        timestamp: 1,
+      }) as unknown as PiAssistantMessage;
+    const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    /** 等条件真（有界轮询——停靠链 / 广播 watcher 为异步落账） */
+    async function until(cond: () => boolean, ms: number, label: string): Promise<void> {
+      const deadline = Date.now() + ms;
+      while (!cond()) {
+        if (Date.now() > deadline) throw new Error(`测试超时：${label}`);
+        await sleep(10);
+      }
+    }
+
+    it('goal 侧（全真装配）：停靠 → 手动压缩真块 → /model 闲态词 → 重启后重挂命中、广播在册（修前红：boot 后 isParkedForBudget=false、obs 同形读 running）', async () => {
+      const dataDir = mkdtempSync(join(tmpdir(), 'berry-coreplug-repark-stack-'));
+      const workspace = mkdtempSync(join(tmpdir(), 'berry-coreplug-repark-stack-ws-'));
+      dirs.push(dataDir, workspace);
+      /** 全真装配（faux provider；goal 全环服务捕获位；env 控后台日池电平） */
+      const assemble = async (env: Record<string, string>) => {
+        const faux = fauxProvider({ provider: 'faux-repark-stack', models: [{ id: 'm1' }] });
+        faux.setResponses(Array.from({ length: 80 }, () => () => withUsage('推进了一步')));
+        let serviceRef: GoalService | undefined;
+        const assembly = await assembleHostStack({
+          runtime: { dataDir },
+          noPlugins: false,
+          debug: false,
+          version: 'test',
+          providers: [faux.provider],
+          model: 'faux-repark-stack/m1',
+          goalServiceSink: (service) => {
+            serviceRef = service;
+          },
+          env,
+        });
+        if (!assembly.ok) throw new Error(`装配失败：${assembly.message}`);
+        if (serviceRef === undefined) throw new Error('goal 全环服务未捕获');
+        return { assembly, service: serviceRef, shutdown: () => assembly.runtime.shutdown() };
+      };
+      // ── 首进程：关后台日池（canAfford 恒 false——停靠后广播不唤醒，尾形不被唤醒轮扰动）──
+      const first = await assemble({ BERRY_AGENT_BACKGROUND_BUDGET_TOKENS: '0' });
+      let sessionId = '';
+      let goalId = '';
+      let obsLive = '';
+      try {
+        ({ sessionId } = first.assembly.stack.manager.create({ workspaceRoot: workspace }));
+        const row = await first.service.activate({
+          sessionId,
+          objective: '真栈锁目标',
+          schedule: 'every:30m',
+          budgetMessagesCap: 5,
+        });
+        goalId = row.id;
+        // 压缩配置（装载窗口内经插件席位面）：阈值路全程不触发、tail 保留 2 条、零冷却
+        const face = first.assembly.stack.compactionSlots.bindForPlugin({
+          pluginId: 'test-repark-stack',
+          inLoadWindow: () => true,
+        });
+        face.setConfig({ thresholdRatio: 10, cooldownMs: 0, tailKeep: 2 });
+        for (const text of ['推进一', '推进二', '推进三', '推进四', '推进五']) {
+          expect((await first.assembly.stack.submitText(sessionId, text, { source: 'user' }))?.status).toBe(
+            'completed',
+          );
+        }
+        // run₆：复验刹停（零模型请求）收口 → 现判停靠（parkGoalForBudget 全链——生产写位 appendPaused）
+        expect((await first.assembly.stack.submitText(sessionId, '继续推进', { source: 'user' }))?.status).toBe(
+          'completed',
+        );
+        await until(() => first.service.isParkedForBudget(goalId), 6_000, 'goal 停靠登记');
+        const log = first.assembly.stack.driverOf(sessionId)!.session;
+        await until(() => log.events().some((e) => e.type === 'session/paused'), 6_000, '停靠词落账');
+        await sleep(80); // 结算链（钩子派发段）收尾——手动压缩在干净的调用上下文起跑
+        const pauseSeq = log.events().findIndex((e) => e.type === 'session/paused');
+        // 手动压缩（生产写位 compactNow——真块：摘要计量笔 + start / 载体 / surface / end）
+        expect(await first.assembly.stack.compaction.compactNow(log)).toBe('compacted');
+        setSessionModel(log, 'faux-repark-stack/m1'); // /model 生产写位（session-model.ts setSessionModel）
+        const tailTypes = log
+          .events()
+          .slice(pauseSeq)
+          .map((e) => e.type);
+        expect(tailTypes.slice(0, 2)).toEqual(['session/paused', 'llm/usage']);
+        expect(tailTypes.slice(2, -1)).toEqual([
+          'compaction/start',
+          'user/message',
+          'compaction/surface',
+          'compaction/end',
+        ]);
+        expect(tailTypes.at(-1)).toBe('session/model');
+        await first.assembly.runtime.persistence.flush();
+        // 尾形的 obs 读面（同一真栈的生产读面——TUI / webui 消费的同一实例）：修前 running → 修后 paused
+        obsLive = first.assembly.stack.sessionView.trace(sessionId).live;
+      } finally {
+        await first.shutdown();
+      }
+      // ── 重启：同 dataDir 重装配、开池（电平翻真——重挂登记后广播可唤醒）──
+      const second = await assemble({});
+      try {
+        const parkedAtBoot = second.service.isParkedForBudget(goalId); // 装载期同步读数——广播 watcher 首拍之前
+        const persistence = second.assembly.runtime.persistence;
+        const durableTail = persistence.queryEvents({ sessionId, fromSeq: 0, limit: 500 }).events;
+        const tailSeq = durableTail.at(-1)?.seq ?? -1;
+        let woke = false;
+        for (const deadline = Date.now() + 8_000; Date.now() <= deadline && !woke;) {
+          woke = persistence
+            .queryEvents({ sessionId, fromSeq: tailSeq + 1, limit: 50 })
+            .events.some((e) => e.type === 'user/message');
+          if (!woke) await sleep(20);
+        }
+        expect(parkedAtBoot, '重启后重挂命中').toBe(true);
+        expect(woke, '广播在册——预算恢复后唤醒消息落账').toBe(true);
+        expect(obsLive, '尾形的 obs 读面').toBe('paused');
+      } finally {
+        await second.shutdown();
+      }
+    }, 90_000);
+
+    it('issue 侧（真停靠写位 + 真管线 + 真装载扫描）：起跑前池尽停靠 → 块 → /model 闲态词 → 重启后存活并重新登记、预算恢复后重入（修前红：登记行当「尾词非停靠形」清掉）', async () => {
+      const dataDir = mkdtempSync(join(tmpdir(), 'berry-coreplug-ipark-stack-'));
+      const workspace = mkdtempSync(join(tmpdir(), 'berry-coreplug-ipark-stack-ws-'));
+      dirs.push(dataDir, workspace);
+      const runtime = createHostRuntime({ dataDir });
+      const faux = fauxProvider({ provider: 'faux-ipark-stack', models: [{ id: 'm1' }] });
+      faux.setResponses(Array.from({ length: 20 }, () => () => withUsage('ok')));
+      const stack = createConversationStack({
+        runtime,
+        providers: [faux.provider],
+        model: 'faux-ipark-stack/m1',
+        env: {},
+        workspace: () => workspace,
+      });
+      let affordOk = true; // 预算电平（日池判窄面——可翻旗）
+      const goalSession: GoalSessionFace = { events: () => [], length: () => 0, appendPaused: () => undefined };
+      const checkpointSession: SessionContextFace = { contextOf: () => undefined };
+      const checkpointFork: RewindForkFace = { fork: async () => ({ status: 'forked', sessionId: 'f-ipark-stack' }) };
+      const worktree = {
+        create: async (req: { name: string }) => ({ name: req.name, path: `/tmp/wt/${req.name}`, branch: req.name }),
+        clean: async (req: { name: string }) => ({ name: req.name, path: `/tmp/wt/${req.name}` }),
+        list: async () => [],
+        diffPatch: async () => '',
+        grant: async () => undefined,
+        grantedRoots: () => [],
+        releaseSession: () => [],
+      } as unknown as WorktreeService;
+      // GitHub 外联注假（backend 构造期捕获全局 fetch——stub 须先于装载）：单 issue 现取 200、其余 404
+      const fetchCalls: string[] = [];
+      vi.stubGlobal('fetch', async (url: unknown, init?: { method?: string }) => {
+        const path = String(url).replace('https://api.github.com', '');
+        fetchCalls.push(`${init?.method ?? 'GET'} ${path}`);
+        const single = /^\/repos\/owner\/repo\/issues\/(\d+)$/.exec(path);
+        const ok = single !== null;
+        const body = ok
+          ? {
+              number: Number(single![1]),
+              title: 't',
+              body: 'b',
+              labels: [],
+              assignees: [],
+              state: 'open',
+              updated_at: '2026-01-01T00:00:00Z',
+              html_url: 'https://github.com/owner/repo/issues/61',
+            }
+          : {};
+        return {
+          status: ok ? 200 : 404,
+          ok,
+          headers: { get: () => null },
+          json: async () => body,
+        } as unknown as Response;
+      });
+      const notified: string[] = [];
+      const notify = (source: string, message: string): void => {
+        if (source === 'issue') notified.push(message);
+      };
+      /** issue 会话日志读面（装载期冷读窗恒走库读——生产装配同形） */
+      const readsOf = (): IssueSessionReadsFace => ({
+        queryEvents: (filter) => runtime.persistence.queryEvents(filter),
+        getSessionRow: (sid) => runtime.persistence.store.getSessionRow(sid),
+      });
+      const registry = (): IssueParkedRow[] =>
+        (runtime.persistence.store.getStoreState(ISSUE_PARKED_REGISTRY_KEY)?.value as IssueParkedRow[] | undefined) ??
+        [];
+      const issueYaml = 'plugins:\n  - id: core:issue\n    config:\n      repos:\n        - owner/repo\n';
+      let obsLive = '';
+      const canAffordIssue = (): { ok: true } | { ok: false; reason: string } =>
+        affordOk ? { ok: true } : { ok: false, reason: '日池尽' };
+      try {
+        // ── 前进程：真停靠写位（createIssueSessionFactory.parkNow）+ 真管线（enqueue → runOne → onParked 落登记行）──
+        const broadcast1 = createBudgetBroadcast({ canAfford: () => affordOk, pollMs: 5 });
+        const factory = createIssueSessionFactory({
+          stack,
+          canAfford: () => affordOk,
+          warn: () => undefined,
+          broadcast: broadcast1,
+          pollMs: 5,
+        });
+        const first = await bootCore(
+          dataDir,
+          memoryFs({ [join(dataDir, 'enabled.yaml')]: issueYaml }),
+          {},
+          {
+            sqlite: () => runtime.persistence.store.sqlite(),
+            issueGithubToken: 'gh-token',
+            issueState: runtime.persistence.store,
+            issueBudget: { canAffordIssue },
+            issueSession: { startHeadless: factory.startHeadless },
+            worktree,
+            goalSession,
+            checkpointSession,
+            checkpointFork,
+            budgetBroadcast: broadcast1,
+            issueSessionReads: readsOf(),
+            notify,
+          },
+        );
+        let parkedSessionId = '';
+        try {
+          const enqueued = first.scope.tryGet<IssueService>('issue')!.enqueue({
+            repo: 'owner/repo',
+            number: 61,
+            title: 't',
+            body: 'b',
+            labels: [],
+            assignees: [],
+            state: 'open',
+            updatedAt: '2026-01-01T00:00:00Z',
+            htmlUrl: 'https://github.com/owner/repo/issues/61',
+          });
+          expect(enqueued).toMatchObject({ status: 'started' });
+          affordOk = false; // 入队后、起跑前日池翻尽——runRound 起跑前池检停靠（parkNow 落词 → onParked 落登记行）
+          await until(() => registry().some((r) => r.number === 61), 6_000, '停靠登记行');
+          parkedSessionId = registry().find((r) => r.number === 61)!.sessionId;
+          const log = stack.manager.open(parkedSessionId).driver.session;
+          expect(log.events().map((e) => e.type)).toEqual(['session/paused']); // 起跑前停靠——零模型事件
+          // 压缩块（真块对单 run 会话不可达——压缩规划 head 保首个完整 turn；词形与压缩件 writeCompaction 四件
+          // 同序经 SessionLog.append 落账）+ 闲态词（/model 生产写位）
+          const blockWords: Array<[string, unknown]> = [
+            ['compaction/start', { reason: 'threshold' }],
+            ['user/message', { content: '摘要', source: 'compaction' }],
+            ['compaction/surface', { summarySeq: 1, occludedMessages: 1 }],
+            ['compaction/end', { reason: 'completed' }],
+          ];
+          for (const [type, data] of blockWords) log.append(type, data);
+          setSessionModel(log, 'faux-ipark-stack/m1');
+          await runtime.persistence.flush();
+          const tailTypes = runtime.persistence
+            .queryEvents({ sessionId: parkedSessionId, fromSeq: 0, limit: 200 })
+            .events.map((e) => e.type);
+          expect(tailTypes).toEqual([
+            'session/paused',
+            'compaction/start',
+            'user/message',
+            'compaction/surface',
+            'compaction/end',
+            'session/model',
+          ]);
+          obsLive = stack.sessionView.trace(parkedSessionId).live; // 尾形的 obs 读面（断言在重启断言之后）
+        } finally {
+          // 前进程停机：工厂收口（停靠项 resolve paused——retain：登记行保留）→ 件作用域回卷（服务停摆）→ 广播件收口
+          factory.dispose();
+          await first.scope.dispose();
+          broadcast1.dispose();
+        }
+        // ── 重启：同一库上新装载（唤醒登记面进程内态天然空）——boot 停靠扫描 → 存活并重新登记；预算恢复 → 重入 ──
+        const broadcast2 = createBudgetBroadcast({ canAfford: () => affordOk, pollMs: 5 });
+        const starts: unknown[] = [];
+        const second = await bootCore(
+          dataDir,
+          memoryFs({ [join(dataDir, 'enabled.yaml')]: issueYaml }),
+          {},
+          {
+            sqlite: () => runtime.persistence.store.sqlite(),
+            issueGithubToken: 'gh-token',
+            issueState: runtime.persistence.store,
+            issueBudget: { canAffordIssue },
+            issueSession: {
+              startHeadless: async (req) => {
+                starts.push(req);
+                return {
+                  sessionId: `s-ipark-reenter-${starts.length}`,
+                  outcome: Promise.resolve({ status: 'completed' as const, messagesUsed: 1, summary: 'done' }),
+                };
+              },
+            },
+            worktree,
+            goalSession,
+            checkpointSession,
+            checkpointFork,
+            budgetBroadcast: broadcast2,
+            issueSessionReads: readsOf(),
+            notify,
+          },
+        );
+        try {
+          expect(
+            registry().map((r) => r.number),
+            '停靠行存活',
+          ).toEqual([61]);
+          expect(broadcast2.size(), '存活行重新登记——单枚预算广播 entry').toBe(1);
+          expect(notified.some((m) => m.includes('重启恢复') && m.includes('已重新登记'))).toBe(true);
+          expect(notified.some((m) => m.includes('尾词非停靠形'))).toBe(false);
+          affordOk = true; // 预算恢复 → 广播唤醒 → reenterParked 单程重入（getIssue 现取 → 入队 → 起 run → 清行）
+          await until(() => registry().length === 0 && starts.length === 1, 8_000, '重入起跑');
+          expect(fetchCalls).toContain('GET /repos/owner/repo/issues/61');
+          expect(obsLive, '尾形的 obs 读面').toBe('paused');
+        } finally {
+          await second.scope.dispose();
+          broadcast2.dispose();
+        }
+      } finally {
+        await runtime.shutdown().catch(() => undefined);
+        vi.unstubAllGlobals();
+      }
+    }, 60_000);
   });
 
   it('issue 重启恢复反例：尾词 turn/end（run 进行中重启翻尾）——行清理零登记（stale 行防重复投递）', async () => {

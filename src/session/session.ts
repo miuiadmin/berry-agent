@@ -14,7 +14,15 @@ import {
   type SurfaceOp,
 } from '../contracts/index.js';
 import { applyEventBudget } from './budget.js';
-import { applyOcclusion, createFoldState, snapshotProjection, stepFold, type ProjectedMessage } from './derive.js';
+import {
+  applyOcclusion,
+  createFoldState,
+  projectedCharCountsOf,
+  snapshotProjection,
+  stepFold,
+  type ProjectedCharCounts,
+  type ProjectedMessage,
+} from './derive.js';
 import type { SyntheticDraft } from './recover.js';
 import { deepFreeze, snapshotJsonValue } from './snapshot.js';
 
@@ -53,6 +61,85 @@ export interface AppendOptions {
   readonly time?: number;
   /** true = 读侧可以不认识此类型（向前兼容；词汇闸对 ignorable 事件放行） */
   readonly ignorable?: boolean;
+}
+
+/**
+ * turn 体事件类型（05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正——
+ * durable turn 的构件：必位于 `turn/start` 之后、`turn/end` 之前）。非摘要载体的
+ * `user/message` 是 turn 单元首位（同属 turn 体），其判定涉 data 位，另行处理。
+ * 核心词表新增 turn 体词时同步入集——`session-structure.test.ts` 的词表对拍锁执法。
+ */
+const TURN_BODY_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'turn/start',
+  'turn/end',
+  'request/header',
+  'assistant/message',
+  'tool/call',
+  'tool/result',
+  'todo/write',
+  'approval/asked',
+  'approval/decided',
+  'gate/decision',
+]);
+
+/**
+ * 非 turn 体事件判定（05 §2.1 边缘纪律段 2026-12-05 第五形批注——码面单源：正门
+ * 起点对齐律第五形与压缩区间规划的起点推进共调，两处口径恒同）。
+ *
+ * 非 turn 体事件 = 不属任何 durable turn 的事件——turn 体事件集的补集：计量笔
+ * （`llm/usage`）、重试编舞事实（`llm/retry`——含携遮蔽信封的 retry 载体）、
+ * `compaction/` 族、会话档位 / 通知 / 停靠词（`session/*`）、插件生命周期 / 开门 /
+ * 预设等宿主审计词、插件注册词，以及摘要载体（source = compaction 的
+ * `user/message`——事件类型虽是 user/message，但不是 turn 体）。
+ *
+ * 缘由（码面冷读甲路收尾二轮须修 F5）：结算链写 `turn/end → compaction/skip →
+ * llm/usage`，其后闲态落下的宿主事件（如轮间 `/model` 的 `session/model`）在下一
+ * turn 单元首位之前——若只越过「结构事件」四类，规划起点会停在该位而正门五形皆不
+ * 满足，且起点由日志结构固定、其后三路每触必败（会话恒不可压）。越过一切非 turn 体
+ * 事件落到 turn 体事件位，被越过的事件零投影（读面各按事件 fold，不受遮蔽影响）。
+ */
+export function isInterTurnEvent(event: Pick<SessionEvent, 'type' | 'data'>): boolean {
+  if (event.type === 'user/message') {
+    const data = event.data as { source?: unknown } | null;
+    return typeof data === 'object' && data !== null && data.source === 'compaction';
+  }
+  return !TURN_BODY_EVENT_TYPES.has(event.type);
+}
+
+/**
+ * 摘要载体事件判定（`source:'compaction'` 的 `user/message`——压缩块的摘要载体）：
+ * 起点对齐律第六形「压缩块首」的两事件形判据之一（start + 1 须为本块载体）。
+ * 只读事件 type / data 两位。
+ */
+function isSummaryCarrierEvent(event: Pick<SessionEvent, 'type' | 'data'>): boolean {
+  if (event.type !== 'user/message') return false;
+  const data = event.data as { source?: unknown } | null;
+  return typeof data === 'object' && data !== null && data.source === 'compaction';
+}
+
+/**
+ * 生效摘要载体 seq 集（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注「分隔行只为
+ * 生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：全日志 `compaction/surface` 事件
+ * `data.summarySeq` 的集合——呈现层分隔行判据的**唯一输入**（TUI 重建路 / TUI 直播路 /
+ * webui 桥三消费位共调，一事实一归属；channels 与本模块间无 DAG 边——呈现层经宿主
+ * 注入取集。TUI 直播路消费位随批 D-② 接线——承载位 `LiveTranscript.appendCompactionSeparator`
+ * 已落、编排层包装位未落，现只有重建路与 webui 桥在生产调用）。
+ *
+ * 载体被一条 compaction/surface 引用 = 五步之四已落账、遮蔽已生效（生效摘要载体）；
+ * 孤儿摘要载体（摘要已落而遮蔽指令未落——05 §2.1 成对写序崩溃窗 / 规划缺陷致正门
+ * 拒写形）不在集内——存量孤摘要不迁移（05 §4 既定条款），依本判据自然不出分隔行。
+ * 纯函数：只读事件 type / data 两位；坏形（data 缺席 / summarySeq 非非负整数）跳过
+ * ——判据不因坏形抛错（呈现面 fail-open）。
+ */
+export function effectiveSummarySeqsOf(events: readonly Pick<SessionEvent, 'type' | 'data'>[]): ReadonlySet<number> {
+  const seqs = new Set<number>();
+  for (const event of events) {
+    if (event.type !== 'compaction/surface') continue;
+    const data = event.data as { summarySeq?: unknown } | null;
+    const summarySeq = typeof data === 'object' && data !== null ? data.summarySeq : undefined;
+    if (typeof summarySeq === 'number' && Number.isInteger(summarySeq) && summarySeq >= 0) seqs.add(summarySeq);
+  }
+  return seqs;
 }
 
 /**
@@ -176,11 +263,29 @@ export class SessionLog {
   }
 
   /**
+   * 遮蔽指令只读干跑（05 §2.1 五步骨架批注【批 B·②】——start 落账前正门干跑）：
+   * 与 appendWithSurfaceOp **同一校验器同一码**——零落账、零投影步进，不过即抛
+   * `SESSION_SURFACE_OP_INVALID`（报文与正式落账被拒时逐字相同）。执法点仍是
+   * 正式落账——本口是同一校验器的只读调用，不构成第二校验面。
+   *
+   * 只为通用形载体服务（唯一消费位 = compaction 五步骨架）：干跑信封 = 载体类型
+   * `compaction/surface` + 与正式信封逐字相同的 `surfaceOp` + 溯源 = 区间全列
+   * （正式信封的摘要 seq 未分配前形——校验器对溯源列只有「覆盖区间」与「只引用
+   * 更早 seq」两条判据，data 位通用形不读；结论与正式落账恒等，前提是两者之间
+   * 日志只增不改）。传 `llm/retry` 会走 retry 形分支——只读无害，但不是本口的
+   * 设计用法。
+   */
+  dryRunSurfaceOp(type: string, data: unknown, surfaceOp: SurfaceOp, sourceEventSeqs?: readonly number[]): void {
+    this.validateSurfaceOp(type, data, surfaceOp, sourceEventSeqs);
+  }
+
+  /**
    * 装载面改投影历史的唯一正门（05 §2.1 appendWithSurfaceOp / §2.4 retry 形）：
    * 与 compaction 内部同一校验同一码（SESSION_SURFACE_OP_INVALID）——不是绕道口。
    * 两形在载体上分流（05 §2.4 retry 区间合法规约）：载体 = `llm/retry` 走
-   * retry 形分支（三判据换轨——起点=错误 assistant / call 尸体豁免 /
-   * 尾=高水位+含 turn/end）；其余载体走通用形。共用前置四条两形同执法
+   * retry 形分支（三判据换轨——起点=失败 assistant〔stopReason error 或
+   * length——批 C·③ 扩认〕/ call 尸体豁免 / 尾=高水位+含 turn/end）；其余载体
+   * 走通用形。共用前置四条两形同执法
    * （成对写序由调用方编排——compaction 五步骨架）：
    *  - 区间合法 + 溯源完整（sourceEventSeqs 覆盖区间全部 seq 且只引用更早 seq）；
    *  - 不遮带 surfaceOp 的事件（防嵌套遮蔽）；
@@ -188,7 +293,9 @@ export class SessionLog {
    * 通用形另执法两条：
    *  - 不遮进行中 turn（tool 配对完整性表检查——区间内每个 call 的配对 result
    *    也在区间内、反之亦然；无对可切、放行）；
-   *  - 区间起点对齐 turn 边界（start = 0 / 首条为 turn/start / 紧接上次遮蔽终点）。
+   *  - 区间起点对齐 turn 边界（start = 0 / 首条为 turn/start / 紧接上次遮蔽终点 /
+   *    紧随上一压缩块的闭段事件 / 结构尾之后的 turn 单元首位 / 压缩块首〔前件 = 非
+   *    turn 体尾内携 surfaceOp 的事件〕——六形详见校验器）。
    */
   appendWithSurfaceOp(
     type: string,
@@ -207,7 +314,8 @@ export class SessionLog {
   /**
    * 遮蔽指令校验（边缘纪律执法——appendWithSurfaceOp 与 compaction 内部共用）。
    * 两形分流（05 §2.4）：载体 `llm/retry` 走 retry 形（三判据换轨，通用形
-   * 的起点对齐与 call 侧配对两判据对其豁免）；其余载体走通用形。共用前置
+   * 的起点对齐与 call 侧配对两判据对其豁免；起点认 stopReason error / length
+   * ——批 C·③ length 终值进判桶的必要配套）；其余载体走通用形。共用前置
    * 四条（区间合法 / 溯源完整 / 防嵌套 / 不二次遮蔽）在分流前同执法。
    */
   private validateSurfaceOp(
@@ -283,14 +391,24 @@ export class SessionLog {
           `llm/retry 携带 surfaceOp 须 phase=scheduled（当前 ${String(phase)}）`,
         );
       }
-      // 起点判据：区间首条为 stopReason=error 的 assistant/message——失败 turn
-      // 的尸体起点不是 turn 边界（通用形起点对齐对本形豁免）
+      // 起点判据：区间首条为 stopReason ∈ {error, length} 的 assistant/message——失败
+      // turn 的尸体起点不是 turn 边界（通用形起点对齐对本形豁免）。length 一值随
+      // 批 C·③ 扩认（05 §2.4「起点判据」2026-12-05 批注——length 终值进判桶后，判
+      // overflow 的截断填满形同样走「遮蔽失败尾 → 压缩 → 续入」，其失败尾遮蔽的起点
+      // 是 stopReason=length 的 assistant/message；本扩认是该批的必要配套、不可拆
+      // ——不扩则溢出腿的失败尾遮蔽被正门拒、驱动抛错）。射界仅此一值：配对尸体
+      // 豁免（call 侧单向）、尾 = 高水位、区间含 turn/end 三判据与载体限定不变；
+      // 非 overflow 的 length 终值不进重试编舞（04 §3.5 主控裁定注读法甲），不会有
+      // 其它路以 length 消息起遮蔽
       const first = this.log[op.start]!;
       const firstData = first.data as { stopReason?: unknown } | null;
-      if (first.type !== 'assistant/message' || firstData?.stopReason !== 'error') {
+      if (
+        first.type !== 'assistant/message' ||
+        (firstData?.stopReason !== 'error' && firstData?.stopReason !== 'length')
+      ) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `retry 遮蔽区间起点须为 stopReason=error 的 assistant/message（seq ${op.start} 是 ${first.type}）`,
+          `retry 遮蔽区间起点须为 stopReason=error 或 length 的 assistant/message（seq ${op.start} 是 ${first.type}）`,
         );
       }
       // 尾=高水位：区间尾为追加时点日志末条 seq——盖住失败 turn 一切残余
@@ -353,18 +471,107 @@ export class SessionLog {
     // 紧随闭合 turn 的切点即次 turn 单元首位；U4-3 装配批集成勘正——原两形
     // 在真实日志形下永假致阈值路不可落账）/ 紧接上次遮蔽终点（连续压缩切点
     // ——判据是既存遮蔽区间终点恰为 start-1，全日志扫描；prev 事件自身携带
-    // surfaceOp 的旧判据是死码：被遮蔽节点永不带遮蔽）
+    // surfaceOp 的旧判据是死码：被遮蔽节点永不带遮蔽）/ 第四形「紧随上一压缩
+    // 块的闭段事件」（2026-12-05——05 §2.1 边缘纪律段批注：start-1 为
+    // compaction/end、start-2 为携信封的 compaction/surface。H1 形〔上一段终点 =
+    // 前次摘要载体 seq〕之后块的 surface / end 两件结构事件紧贴遮蔽终点之后，
+    // 起点推进越过两件落到块后首个事件——修前三形皆不满足、连续压缩第三段起
+    // 每触必拒。判据只认块尾两件：孤儿闭段对〔vetoed / failed 的两件形〕与其前
+    // 无遮蔽指令的 end 不设第四形）/ 第五形「结构尾之后的 turn 单元首位」
+    // （2026-12-05——同段第五形批注：start 位是 turn 单元首位〔user/message
+    // （source 非 compaction）或 turn/start〕，且自其前最近一条 turn/end 到
+    // start−1 之间只有非 turn 体事件〔isInterTurnEvent——turn 体事件集的补集〕。溢出腿在 retry 载体
+    // 〔携信封的 llm/retry〕与续入轮之间写入零笔 llm/usage 与自救块 / 失败闭段对
+    // / llm/retry{exhausted}——起点落到其后的 turn 单元首位时前三形皆不满足
+    // 〔前一位不是 turn/end〕；第四形是其特例。闭集外事件夹在其间 = 不设本形）
     if (op.start !== 0) {
       const first = this.log[op.start]!;
       const afterTurnEnd = this.log[op.start - 1]?.type === 'turn/end';
       const afterOcclusion = this.log.some((event) => event.surfaceOp?.end === op.start - 1);
-      if (first.type !== 'turn/start' && !afterTurnEnd && !afterOcclusion) {
+      const afterCompactionBlock =
+        this.log[op.start - 1]?.type === 'compaction/end' &&
+        this.log[op.start - 2]?.type === 'compaction/surface' &&
+        this.log[op.start - 2]?.surfaceOp !== undefined;
+      const afterInterTurnTail = this.landsOnUserHeadAfterInterTurnTail(op.start);
+      // 第六形「压缩块首」（05 §2.1 边缘纪律「遮蔽区间起点对齐 turn 边界」行尾 2026-12-06
+      // 规范先行批注〔批 E 续接完整性律：多区间单块压缩〕——定读句）：start 位事件 =
+      // compaction/start、start + 1 = 该块 source:'compaction' 载体、自前最近 turn/end
+      // 到 start − 1 只有非 turn 体事件且其中含携 surfaceOp 的事件、区间终点 = 载体 seq
+      // ——判据见 landsOnCompactionBlockHead。溢出自救块恒紧随 retry 载体写入、背靠背块
+      // 紧随上一压缩块结构尾写入——修前其载体落在孔内常驻投影，正门对块首区间的判词
+      // 是「区间起点未对齐 turn 边界」；其余五形零变、零新增判据面（块无载体的闭段对
+      // 不成段——其事件可作区间内零投影事件被覆盖）
+      const compactionBlockHead = this.landsOnCompactionBlockHead(op.start, op.end);
+      if (
+        first.type !== 'turn/start' &&
+        !afterTurnEnd &&
+        !afterOcclusion &&
+        !afterCompactionBlock &&
+        !afterInterTurnTail &&
+        !compactionBlockHead
+      ) {
         throw new BaseError(
           'SESSION_SURFACE_OP_INVALID',
-          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点）`,
+          `区间起点 ${op.start} 未对齐 turn 边界（首条 ${first.type}；须 start=0 / turn/start / 紧随 turn/end / 紧接上次遮蔽终点 / 紧随上一压缩块的闭段事件 / 非 turn 体事件尾之后的 turn 单元首位 / 压缩块首〔前件为携 surfaceOp 的事件〕）`,
         );
       }
     }
+  }
+
+  /**
+   * 起点对齐律第六形「压缩块首」判定（05 §2.1 边缘纪律段 2026-12-06 规范先行批注——
+   * 与压缩区间规划的块首落位〔compaction 规划面 compactionBlockHeadAt〕同判据）：
+   * start 位事件是 `compaction/start`、紧随其后（start + 1）是 `source:'compaction'`
+   * 摘要载体（写入序恒两事件），自其前最近一条 `turn/end` 到 start − 1 之间只有非
+   * turn 体事件且**其中含携 surfaceOp 的事件**（倒扫先遇 turn 体事件即不成立；其前
+   * 无 turn/end = 不设本形），且区间恰为块首两事件〔start, 载体〕。
+   *
+   * 前件 = 事件自身携 surfaceOp：携信封的 `llm/retry`（溢出自救块恒是）、上一压缩块
+   * 的 `compaction/surface`（背靠背块——两块之间零 turn 体事件、只夹摘要调用的
+   * `llm/usage`）、或插件经通用形写的遮蔽（有利——其后的宿主块首成段）。前件标记取
+   * 「事件自身携 surfaceOp」而非「compaction/end」：后者会把无 surface 的孤儿闭段对
+   * （vetoed / failed）的 end 也算前件——与第四形「其前无遮蔽指令的 end 不设」同读。
+   *
+   * 区间终点 = 载体 seq：块首区间只遮 start 与载体两事件。有 surface 的块其 surface
+   * 恒在载体后一位、防嵌套条本已禁含；终点钉载体 seq 把无 surface 的孤儿闭段形的
+   * `compaction/end` 同收在区间外——恢复协议的压缩对计数不预滤遮蔽（遍历全部事件），
+   * end 事件留在孔内原样可见、start / end 成对计数不破。
+   */
+  private landsOnCompactionBlockHead(start: number, end: number): boolean {
+    const head = this.log[start]!;
+    if (head.type !== 'compaction/start') return false;
+    const carrier = this.log[start + 1];
+    if (carrier === undefined || !isSummaryCarrierEvent(carrier)) return false;
+    if (end !== carrier.seq) return false; // 块首区间 = [start, 载体]——不越结构尾、不只遮 start
+    let sawOccluder = false;
+    for (let i = start - 1; i >= 0; i--) {
+      const event = this.log[i]!;
+      if (event.type === 'turn/end') return sawOccluder;
+      if (!isInterTurnEvent(event)) return false;
+      if (event.surfaceOp !== undefined) sawOccluder = true; // 携信封的 llm/retry / 上一压缩块的 compaction/surface / 插件通用形遮蔽
+    }
+    return false; // 其前无 turn/end = 不设本形
+  }
+
+  /**
+   * 起点对齐律第五形判定（05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」
+   * 勘正）：start 位是 turn 单元首位的 `user/message`（source 非 compaction——摘要
+   * 载体虽是 user/message 但不是 turn 体），且自其前最近一条 `turn/end` 到 start − 1
+   * 之间只有非 turn 体事件。倒扫遇 turn/end 即成立；先遇 turn 体事件即不成立；倒扫
+   * 到日志起点仍无 turn/end = 不设本形。规范句的另一首位形 `turn/start` 由第一形
+   * （首条为 turn/start）直接放行，不在本判定内重复。
+   */
+  private landsOnUserHeadAfterInterTurnTail(start: number): boolean {
+    const first = this.log[start]!;
+    if (first.type !== 'user/message') return false;
+    const firstData = first.data as { source?: unknown } | null;
+    if (typeof firstData === 'object' && firstData !== null && firstData.source === 'compaction') return false;
+    for (let i = start - 1; i >= 0; i--) {
+      const event = this.log[i]!;
+      if (event.type === 'turn/end') return true;
+      if (!isInterTurnEvent(event)) return false;
+    }
+    return false;
   }
 
   /** 日志只读视图（外部不可 push——冻结数组视图语义由约定 + append-only 纪律保） */
@@ -395,9 +602,22 @@ export class SessionLog {
     return snapshotProjection(this.fold);
   }
 
-  /** 投影字符数（阈值兜底判据查询面——FoldState.chars 读出） */
+  /**
+   * 投影字符数——单尺（逐消息紧凑 JSON 的 UTF-16 长度和；审计面读出：区间字符量 /
+   * CCR 标记行「N 字符」与之同尺）。批 C·④ 起阈值兜底换算改走下方双道读面，本尺
+   * 语义不动（持久化兼容——标记行格式串不改）。
+   */
   projectedChars(): number {
     return this.fold.chars;
+  }
+
+  /**
+   * 投影字符双道读面（批 C·④——05 §3.1 批注：汉字字符数 / 其余字符数，码点制）
+   * ——阈值兜底判据的换算源（compaction 策略面 `ceil(汉字 × 0.6 + 其余 / 4)`）。
+   * 与 projectedChars 同一可加律（append 加、遮蔽减），增量与全量重算一致。
+   */
+  projectedCharCounts(): ProjectedCharCounts {
+    return projectedCharCountsOf(this.fold);
   }
 
   /** 事件类型元信息查询透传（诊断面——类别/归属消费） */

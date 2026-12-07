@@ -8,7 +8,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { execPath } from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { Type } from 'typebox';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessageEventStream,
@@ -17,7 +19,14 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest } from '../contracts/index.js';
+import { CORE_EVENT_TYPE_NAMES, isStandardMessage } from '../contracts/index.js';
+import type {
+  AgentMessage,
+  ApprovalAskAnswer,
+  ApprovalAskRequest,
+  SessionEvent,
+  ToolDefinition,
+} from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
 import type { SessionEnvelope, UiBackend } from '../channels/index.js';
@@ -31,16 +40,28 @@ import type {
 } from '../channels/types.js';
 import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.js';
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
-import { setSessionMode } from '../conversation/index.js';
+import {
+  foldSessionApprovalPolicy,
+  MODE_PAIR_APPROVAL_POLICY,
+  setSessionApprovalPolicy,
+  setSessionMode,
+} from '../conversation/index.js';
+import type { SessionModeBaseline } from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import { fauxProvider } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
-import { createSandboxService } from '../safety/index.js';
+import {
+  AUTO_APPROVE_ESCALATION_DENIED_REASON,
+  createSandboxService,
+  DEFAULT_APPROVAL_POLICY,
+  escalationHintMarker,
+} from '../safety/index.js';
+import type { ConfinedArgv, SandboxService } from '../safety/index.js';
 import type { WorktreeService } from '../tools/index.js';
-import { SessionLog, deriveMessages } from '../session/index.js';
+import { SessionLog, deriveMessages, isInterTurnEvent } from '../session/index.js';
 // persist 域类型经公开面 index 取（模块边界执法——测试文件同律，不深挖 store.js）
 import {
   sessionDisplayTitleOf,
@@ -53,6 +74,7 @@ import {
 import { appendToolPolicyEntry, readToolPolicy, TOOL_POLICY_BASENAME } from './tool-policy-store.js';
 import {
   appendSessionNotice,
+  setSessionThinkingLevel,
   appendSessionReview,
   collectSessionNotices,
   setSessionModel,
@@ -77,6 +99,7 @@ import {
   SESSION_STALL_TIMEOUT_MS_ENV,
   startOfTodayMs,
   type ConversationStackOptions,
+  type ProjectionReadMessage,
 } from './conversation-stack.js';
 import { createPluginContext } from './plugin-context.js';
 import { createHostRuntime } from './runtime.js';
@@ -233,7 +256,11 @@ describe('tool_execution_admitted 两腿同发（04 §2 2026-12-03 ACP 挂账清
   it('审批批准伴改写入参（B1 决策袋 updatedInput → 守门 mutate 放行）同发 admitted、工具以改写后参数执行；两腿序 = channels 腿先于外部汇腿（落码冷读漏锁补钉）', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
-    const { faux, stack } = rigStack(rt, { workspace: () => ws });
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
     const backend = new RecordingBackend();
     stack.channels.addBackend(backend);
     stack.channels.addBackend(new ApproveWithRewriteBackend({ path: 'n1.txt', content: '改写后' }));
@@ -589,6 +616,89 @@ describe('createConversationStack 装配序', () => {
     await rt2.shutdown();
   });
 
+  /** 八轮对话直写日志（不经 run——压缩夹具：16 条投影消息；head 保首 turn + tailKeep 6 → 中段 8 条可遮） */
+  function appendTurns(log: SessionLog, turns: number): void {
+    for (let i = 1; i <= turns; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+  }
+
+  /** 崩溃窗孤儿块直写（start → 载体即断：摘要已落而遮蔽指令未落），返回载体 seq */
+  function appendOrphanSummary(log: SessionLog): number {
+    log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });
+    return log.append('user/message', { content: '[COMPACTION-SUMMARY] 崩溃窗孤儿摘要', source: 'compaction' }).seq;
+  }
+
+  /** 分隔行判据位断言（TUI 重建路 / webui 桥同一投影读面）：生效载体恰一条带位、孤儿与其余消息零位 */
+  function expectSurfaceMarker(items: readonly ProjectionReadMessage[], orphanSeq: number, summarySeq: number): void {
+    const isCarrier = (m: ProjectionReadMessage): boolean =>
+      isStandardMessage(m) && m.role === 'user' && m.source === 'compaction';
+    const carriers = items.filter(isCarrier);
+    expect(carriers).toHaveLength(2);
+    expect(carriers.filter((m) => m.compactionSurfaceApplied === true).map((m) => m.seq)).toEqual([summarySeq]);
+    expect(items.find((m) => m.seq === orphanSeq)).not.toHaveProperty('compactionSurfaceApplied');
+    expect(items.filter((m) => !isCarrier(m)).every((m) => m.compactionSurfaceApplied === undefined)).toBe(true);
+  }
+
+  it('批 D·⑤ 投影拉取腿随带压缩分隔行判据位：生效载体（被 compaction/surface 引用）带 compactionSurfaceApplied=true、孤儿载体不带（修前红：位缺席——呈现层无从分辨生效与孤儿）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    });
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    appendTurns(log, 8);
+    // 真压缩块经栈的 compaction 服务面（宿主通道 = faux provider 走真实 llm.complete 单发）
+    faux.setResponses([() => messageOf('stop')]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+    const orphanSeq = appendOrphanSummary(log);
+    const items = await stack.projectionWithSeqOf(session.sessionId);
+    expectSurfaceMarker(items, orphanSeq, summarySeq);
+    // 共享输出不受扰：projectionOf（模型 timeline 种子）仍不携位
+    const shared = await stack.projectionOf(session.sessionId);
+    expect(shared.every((m) => !('compactionSurfaceApplied' in m))).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('批 D·⑤ 存量会话重开：崩溃窗孤儿块经恢复协议合成 end(aborted) 后同一判据（孤儿仍不带位、生效载体带位——不迁移、自然不出分隔行）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stack-surface-reopen-'));
+    dirs.push(dir);
+    const ws = rigWorkspace();
+    // 第一段：真压缩块 + 孤儿块落库后优雅退出
+    const rt1 = createHostRuntime({ dataDir: dir });
+    const s1 = rigStack(rt1, { workspace: () => ws });
+    const session = s1.stack.openStartupSession(ws);
+    const log = s1.stack.driverOf(session.sessionId)!.session;
+    appendTurns(log, 8);
+    s1.faux.setResponses([() => messageOf('stop')]);
+    await expect(s1.stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
+    const orphanSeq = appendOrphanSummary(log);
+    await rt1.shutdown();
+    // 第二段：新运行时 open 既有会话——恢复协议合成 end(aborted) 收形
+    const rt2 = createHostRuntime({ dataDir: dir });
+    const s2 = rigStack(rt2, { workspace: () => ws });
+    s2.stack.manager.open(session.sessionId);
+    const reopened = s2.stack.driverOf(session.sessionId)!.session;
+    expect(reopened.eventsOfType('compaction/end').map((event) => event.data)).toEqual([
+      // 区间 = head 保首个完整 turn 之后的 turns 2–5（16 条投影 − head 2 − tail 6 = 8 条）
+      { reason: 'completed', occludedMessages: 8, occludedChars: expect.any(Number) },
+      { reason: 'aborted' },
+    ]);
+    expectSurfaceMarker(await s2.stack.projectionWithSeqOf(session.sessionId), orphanSeq, summarySeq);
+    await rt2.shutdown();
+  });
+
   it('焦点重画：focus 拉投影扇出 onRepaint（fetchProjection 注入腿）', async () => {
     const { rt } = rigRuntime();
     const { faux, stack } = rigStack(rt);
@@ -678,6 +788,21 @@ class ApprovalBackend implements UiBackend<AgentMessage> {
   }
 }
 
+/**
+ * bash 真执行装配（模块级——describe 内同名 execScope 的同构表达式；模式对栈级端到端锁消费）：
+ * exec 服务面注入真 bash 工具工厂（真子进程管线 + 沙箱服务）
+ */
+function bashExecScope(): Scope {
+  const scope = Scope.createRoot();
+  const pipeline = createSpawnPipeline();
+  const sandboxService = createSandboxService();
+  scope.provide('exec', {
+    // deps 显式注解（provide 宽收 object 无上下文推断——ExecToolService 同签名）
+    createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService, ...deps }),
+  });
+  return scope;
+}
+
 /** 会话事件 data 按类型取列（断言简写——与 open-tools 域同款） */
 function dataOf(driverSession: { events(): ReadonlyArray<{ type: string; data: unknown }> }, type: string): unknown[] {
   return driverSession
@@ -698,7 +823,9 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws, // 工具写目标锚定隔离工作区（不落真 cwd）
-      persistToolPolicy: (draft) => void appendToolPolicyEntry(dir, draft),
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+      persistToolPolicy: (draft) => appendToolPolicyEntry(dir, draft), // 回执原样回报（落表结果位）
     });
     const backend = new ApprovalBackend('always');
     stack.channels.addBackend(backend);
@@ -806,6 +933,461 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     ).toBe(true);
     await rt.shutdown();
   });
+
+  it('会话级审批策略（2026-12-05 YOLO 线 Stage 1——修前红）：boot ask 下会话内写 session/approval-policy {on-request} → 下一工具调用起免问（approval 服务 policyMode 构造期常量修前不生效）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // boot 解析值 = 代码常量 ask（未注入 approvalPolicy）——settings.json 自此只是
+    // 会话 fold 缺席时的回落值（04 §9 L317 ①）
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      approvalPolicy: 'ask', // 缺省翻档连坐——显式注入旧缺省（乙路 §3.2 (B) 类）
+    });
+    // 若被问则恒答 reject（取值器失效时本测「零请求 + 产物在盘」断言即红——不静默放水）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    // 会话内切策略（conversation 公开面单写者——等价 /permissions 条目选定 / 内联形）
+    setSessionApprovalPolicy(session.driver.session, 'on-request', 'explicit');
+    // 栈基线读面只回 boot（非执法面）——执法读位 = 会话 fold 现值 ?? 本基线
+    // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省 ask × 写 on-request 差值；改法 = 显式注入 ask、不删断言）
+    expect(stack.approvalPolicy).toBe('ask');
+
+    faux.setResponses([
+      () => toolCallOf('t-ap1', 'write', { path: 'n-ap.txt', content: 'free' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '免问写');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    // 修前红：approval 服务构造期定值 boot ask——本会话写策略后不生效、照问（答拒）
+    expect(backend.requests).toHaveLength(0);
+    expect(readFileSync(join(ws, 'n-ap.txt'), 'utf8')).toBe('free');
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(
+      dataOf(session.driver.session, 'gate/decision').some(
+        (d) =>
+          (d as { decision: string; reason: string }).decision === 'allow' &&
+          (d as { decision: string; reason: string }).reason === 'policy-on-request',
+      ),
+    ).toBe(true);
+    await rt.shutdown();
+  });
+
+  // 2026-12-07 全自动审批策略值批翻档（07 §9 L322 本日批注 ⑨「两档分立锁」）：YOLO = danger + auto-approve——
+  // 普通 bash 与已知危险命令全部免问直跑、git push 仍硬拒不落执行；Auto（on-request）下已知危险命令仍问
+  it('【修前红】模式对 · 栈级端到端：经配对进入的 YOLO 态下——① 普通 bash 与 ② 已知危险命令均免问直跑（放行章 policy-auto-approve）；③ git push 仍硬拒不问', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // boot = workspace-write × DEFAULT_APPROVAL_POLICY（缺省翻档后 = on-request）
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: bashExecScope(),
+    });
+    // 若被问则恒答 reject——免问失效即产物不在盘（① ② 两形皆以产物为判）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    const change = setSessionMode(
+      log,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    expect(change).toEqual({ mode: 'danger', approvalPolicy: { policy: MODE_PAIR_APPROVAL_POLICY, restored: false } });
+
+    faux.setResponses([
+      () => toolCallOf('t-yolo-1', 'bash', { command: 'printf free > yolo-free.txt' }),
+      () => toolCallOf('t-yolo-2', 'bash', { command: 'rm -rf ./yolo-victim && printf dn > yolo-danger.txt' }),
+      () => toolCallOf('t-yolo-3', 'bash', { command: 'git push' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, 'YOLO 下跑三条命令');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    const decisions = dataOf(log, 'gate/decision') as Array<{ toolCallId: string; decision: string; reason: string }>;
+    const results = dataOf(log, 'tool/result') as Array<{ toolCallId: string; error?: true; content: unknown }>;
+    // ① 免问直跑——放行来源 = 守门 (5′) 免问位（policy-auto-approve）
+    expect(readFileSync(join(ws, 'yolo-free.txt'), 'utf8')).toBe('free');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-1')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-auto-approve',
+    });
+    // ② 已知危险命令在 YOLO 下免问直跑（判据四只辖 on-request——修前红：on-request 配对下 asked = 1 被拒不执行）
+    expect(backend.requests).toHaveLength(0);
+    expect(dataOf(log, 'approval/asked')).toHaveLength(0);
+    expect(readFileSync(join(ws, 'yolo-danger.txt'), 'utf8')).toBe('dn');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-2')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-auto-approve',
+    });
+    expect(results.find((r) => r.toolCallId === 't-yolo-2')).not.toHaveProperty('error');
+    // ③ git push 仍硬拒——腿三预检（(3′) 先于 (5′)）：不问、工具腿自报 EXEC_GIT_PUSH_DENIED
+    expect(JSON.stringify(results.find((r) => r.toolCallId === 't-yolo-3'))).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-3')?.reason).not.toBe('policy-auto-approve');
+    expect(backend.requests).toHaveLength(0);
+    await rt.shutdown();
+  });
+
+  // 码面冷读乙路 S-B2（锁 (g) 补齐）：auto-approve × danger 下宿主侧工具经守门放行（零审批问询），
+  // 但工具体内调 ctx.ui.confirm 属交互提问原语而非审批问询——照常到达 UI 后端并返回用户答案
+  it('【S-B2 · 锁(g)】auto-approve × danger：宿主侧工具免审批放行（policy-auto-approve），体内 ctx.ui.confirm 照常到达后端', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    let stack!: ReturnType<typeof createConversationStack>;
+    const confirmCalls: string[] = [];
+    const approvalCalls: ApprovalAskRequest[] = [];
+    let uiCtx!: ReturnType<typeof createPluginContext>['ctx'];
+
+    // 注册一个调用 ctx.ui.confirm 的宿主侧自定义工具（经 bootTools 全局层走真守门行 + 真管道——
+    // 与 issue 起会腿 / 操控三件同注册位；ctx.ui 接 stack.channels 真身——assembly.ts channelsUi 同形）
+    const interactiveTool: ToolDefinition = {
+      name: 'deploy_confirm_tool',
+      description: '调用 ctx.ui.confirm 询问用户确认',
+      parameters: Type.Object({}),
+      execute: async (_args, toolCtx) => {
+        const ok = await uiCtx.ui.confirm('确认发起发布？', {
+          ...(toolCtx.sessionId !== undefined ? { sessionId: toolCtx.sessionId } : {}),
+        });
+        return { content: [{ type: 'text', text: ok ? 'confirmed-by-user' : 'cancelled-by-user' }] };
+      },
+    };
+
+    stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'danger',
+      approvalPolicy: 'auto-approve',
+      bootTools: () => [interactiveTool],
+    });
+    // 插件上下文按 assembly.ts 同形接 stack.channels（confirm 通道真身）
+    uiCtx = createPluginContext({
+      pluginId: 'acme-ui-ask',
+      scope: Scope.createRoot(),
+      dispatch: stack.dispatch,
+      hostFace: materializeHostFace({
+        version: '0.1.0-alpha.1',
+        apiVersion: '1.0',
+        capabilities: [],
+        experimentalKeys: [],
+      }),
+      channelsUi: {
+        notify: (message, opts) => stack.channels.notify('', message, opts),
+        confirm: (sid, message, opts) => stack.channels.confirm(sid, message, opts),
+        select: (sid, message, choices, opts) => stack.channels.select(sid, message, choices, opts),
+        input: (sid, message, opts) => stack.channels.input(sid, message, opts),
+        questions: (sid, questions, opts) => stack.channels.questions(sid, questions, opts),
+        setStatus: (sid, status) => stack.channels.setStatus(sid, status),
+        setWidget: (sid, node) => stack.channels.setWidget(sid, node),
+        hasAudience: () => stack.channels.hasAudience(),
+        isSessionLive: (sid) => stack.manager.isLive(sid),
+      },
+    }).ctx;
+
+    // 应答后端：confirm 能力位在（ UiBackend.confirm(message, opts)——会话位由核按锚补齐）、
+    // 审批能力位在（若被问即记账并拒——零问询即零记账）
+    const backend: UiBackend<AgentMessage> = {
+      id: 'ui-and-approver',
+      capabilities: {
+        notify: true,
+        confirm: true,
+        select: false,
+        input: false,
+        approval: true,
+        setStatus: true,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      onEnvelope: () => {},
+      onRepaint: () => {},
+      confirm: async (message) => {
+        confirmCalls.push(message);
+        return true;
+      },
+      askApproval: async (_sid, request) => {
+        approvalCalls.push(request);
+        return 'reject';
+      },
+    };
+    stack.channels.addBackend(backend);
+
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    faux.setResponses([() => toolCallOf('t-ui-confirm', 'deploy_confirm_tool', {}), () => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '跑交互工具');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    const decisions = dataOf(log, 'gate/decision') as Array<{ toolCallId: string; decision: string; reason: string }>;
+    const results = dataOf(log, 'tool/result') as Array<{ toolCallId: string; error?: true; content: unknown }>;
+    // 1. 审批面零问询，守门行以 policy-auto-approve 放行
+    expect(approvalCalls).toHaveLength(0);
+    expect(dataOf(log, 'approval/asked')).toHaveLength(0);
+    expect(decisions.find((d) => d.toolCallId === 't-ui-confirm')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-auto-approve',
+    });
+    // 2. 工具体内的 ctx.ui.confirm 照常到达后端并返回用户答案
+    expect(confirmCalls).toEqual(['确认发起发布？']);
+    expect(JSON.stringify(results.find((r) => r.toolCallId === 't-ui-confirm'))).toContain('confirmed-by-user');
+    await rt.shutdown();
+  });
+
+  // 码面冷读乙路 S-B3 栈级接线锁（open-tools.ts approval.policyMode live getter → createBashTool）：
+  // 会话内切 auto-approve 后真沙箱拒绝不拼升权提示、改拼同源原因句；切回 on-request 后沿旧拼升权提示
+  it('【S-B3 · 栈级接线】open-tools 透传 policyMode live getter：会话内切 auto-approve 拒回执不拼升权提示，切回 on-request 恢复升权提示', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // stub 沙箱：模拟真实沙箱策略拒绝（denialSignatures 命中——不依赖平台真沙箱）
+    const denySandbox: SandboxService = {
+      confine: (): ConfinedArgv => ({
+        argv: [execPath, '-e', "process.stderr.write('sandbox: operation not permitted\\n'); process.exit(1)"],
+        enforcement: 'full',
+        denialSignatures: ['operation not permitted'],
+        runnerFailureRules: [],
+      }),
+      registerBackend: () => () => {},
+      listBackends: () => [],
+    };
+    const scope = Scope.createRoot();
+    const pipeline = createSpawnPipeline();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService: denySandbox, ...deps }),
+    });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'workspace-write',
+      approvalPolicy: 'on-request',
+      scope,
+    });
+    stack.channels.addBackend(new ApprovalBackend('approve'));
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+
+    // 1. 会话内切 auto-approve（沙箱仍在 workspace-write）→ 拒绝回执拼同源原因句、不拼升权提示
+    setSessionApprovalPolicy(log, 'auto-approve', 'explicit');
+    faux.setResponses([() => toolCallOf('t-sb3-auto', 'bash', { command: 'touch /etc/x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, 'auto-approve 下触发拒绝')).toMatchObject({ status: 'completed' });
+    const results1 = dataOf(log, 'tool/result') as Array<{ toolCallId: string; content: unknown }>;
+    const autoText = JSON.stringify(results1.find((r) => r.toolCallId === 't-sb3-auto'));
+    expect(autoText).toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+    expect(autoText).not.toContain('[sandbox hint:');
+
+    // 2. 同一会话切回 on-request → live getter 感知切换，拒绝回执恢复拼升权提示
+    setSessionApprovalPolicy(log, 'on-request', 'explicit');
+    faux.setResponses([() => toolCallOf('t-sb3-onreq', 'bash', { command: 'touch /etc/x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, 'on-request 下触发拒绝')).toMatchObject({ status: 'completed' });
+    const results2 = dataOf(log, 'tool/result') as Array<{ toolCallId: string; content: unknown }>;
+    const onReqText = JSON.stringify(results2.find((r) => r.toolCallId === 't-sb3-onreq'));
+    expect(onReqText).toContain(escalationHintMarker());
+    expect(onReqText).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+    await rt.shutdown();
+  });
+
+  // 码面冷读甲路 F1（三写者「会话基线活读」无锁——变异 V-A10 硬编码基线 15/15 存活）+ 说明级 N9：非缺省 boot 下锁基线活读
+  it('【修前红·变异】基线活读（栈级 createConversationStack 直调写位——boot 经 baseline 形参）：boot danger 切出 → 零恢复事件；boot never 配对态切出 → 恢复为 never；恢复后下一工具调用照问', async () => {
+    const bootDanger: SessionModeBaseline = { sandboxMode: 'danger', approvalPolicy: 'ask' };
+    const a = new SessionLog({ sessionId: 's-baseline-boot-danger' });
+    expect(setSessionMode(a, 'workspace-write', bootDanger)).toEqual({
+      mode: 'workspace-write',
+      approvalPolicy: undefined,
+    });
+    expect(a.events().filter((event) => event.type === 'session/approval-policy')).toHaveLength(0); // 恢复值 ask = 现值 → 不写
+    const bootNever: SessionModeBaseline = { sandboxMode: 'workspace-write', approvalPolicy: 'never' };
+    const b = new SessionLog({ sessionId: 's-baseline-boot-never' });
+    setSessionMode(b, 'danger', bootNever, { pairApprovalPolicy: true });
+    expect(setSessionMode(b, 'read-only', bootNever)).toEqual({
+      mode: 'read-only',
+      approvalPolicy: { policy: 'never', restored: true },
+    });
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // 栈级：boot 经 createConversationStack 选项位（非缺省 boot × 非缺省策略）——写位基线由 tui-entry 同形表达式活读栈 getter
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'danger',
+      approvalPolicy: 'ask',
+    });
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    // boot danger：切出 → 恢复值 ask = 现值 → 零恢复事件
+    setSessionMode(log, 'workspace-write', { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
+    expect(log.events().filter((event) => event.type === 'session/approval-policy')).toHaveLength(0);
+    // 再进 danger（配对）后切出：恢复事件落、值回 boot ask → 下一工具调用照问（N9）
+    setSessionMode(
+      log,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    setSessionMode(log, 'workspace-write', { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
+    faux.setResponses([() => toolCallOf('t-n9', 'write', { path: 'n9.txt', content: 'x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, '恢复后写')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(1); // 照问（答拒）
+    expect(existsSync(join(ws, 'n9.txt'))).toBe(false);
+    await rt.shutdown();
+  });
+
+  it('两档分立对照：Auto（workspace-write × on-request——缺省即此）下已知危险命令仍问、普通命令免问——YOLO 翻档不波及 Auto 的拦截', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: bashExecScope(),
+    }); // 缺省 = workspace-write × on-request
+    expect(stack.approvalPolicy).toBe('on-request');
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    faux.setResponses([
+      () => toolCallOf('t-auto-1', 'bash', { command: 'printf free > auto-free.txt' }),
+      () => toolCallOf('t-auto-2', 'bash', { command: 'rm -rf ./auto-victim' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(session.sessionId, 'Auto 下跑两条命令')).toMatchObject({ status: 'completed' });
+    expect(readFileSync(join(ws, 'auto-free.txt'), 'utf8')).toBe('free'); // 普通命令免问直跑
+    expect(backend.requests).toHaveLength(1); // 已知危险命令仍拦下询问
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./auto-victim' });
+    await rt.shutdown();
+  });
+
+  it('【修前红】模式对 · 子代理会话回落 boot 值（07 L322 主控补充注 ⑦ / 05 §1.1 各会话独立 fold）：YOLO 父会话（配对态）的子代理会话无策略事件、仍按启动默认值问（被拒不执行）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: bashExecScope(), // 真 bash 工具（危险命令观测位需要 exec 腿在册）
+    }); // boot = workspace-write × DEFAULT_APPROVAL_POLICY（2026-12-07 缺省翻档后 = on-request——07 L322 ⑧ 翻档读法）
+    // 若被问则恒答 reject——子代理被问到即拒（产物不在盘）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const parent = stack.openStartupSession(ws);
+    setSessionMode(
+      parent.driver.session,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    // 父会话：YOLO 态下沙箱内写免问、工具真执行
+    faux.setResponses([
+      () => toolCallOf('t-yolo-p', 'write', { path: 'yolo-p.txt', content: 'free' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(parent.sessionId, '父会话写')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(0);
+    expect(readFileSync(join(ws, 'yolo-p.txt'), 'utf8')).toBe('free');
+
+    // 子代理会话（in-process 子代理装载位——各有其日志）：不继承父会话策略事件，回落栈级 boot 值
+    // （2026-12-07 缺省翻档后 = on-request——07 L322 ⑧：普通命令免问、**已知危险命令仍问**）。
+    // 观测位换危险命令：父会话 YOLO（auto-approve）下危险命令免问，子代理（on-request）下仍问——
+    // 「不继承」与「回落缺省 on-request」一锁双证（普通写在 on-request 下已免问，不再可辨）
+    const child = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
+    expect(dataOf(child.driver.session, 'session/approval-policy')).toHaveLength(0);
+    expect(foldSessionApprovalPolicy(child.driver.session.events(), stack.approvalPolicy)).toBe(
+      DEFAULT_APPROVAL_POLICY,
+    );
+    faux.setResponses([
+      () => toolCallOf('t-yolo-c', 'bash', { command: 'rm -rf ./yolo-victim' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(child.sessionId, '子代理跑危险命令')).toMatchObject({ status: 'completed' });
+    // 修前红位：若子代理继承父会话策略（或配对写成栈级状态）→ 免问直跑
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./yolo-victim' });
+    expect(dataOf(child.driver.session, 'approval/asked')).toHaveLength(1);
+    // 子代理在 on-request 下普通命令免问（缺省翻档的无人值守姿态——07 L322 ⑧ 前半句）
+    faux.setResponses([
+      () => toolCallOf('t-yolo-c2', 'bash', { command: 'printf free > yolo-c-free.txt' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(child.sessionId, '子代理跑普通命令')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(1);
+    expect(readFileSync(join(ws, 'yolo-c-free.txt'), 'utf8')).toBe('free');
+    await rt.shutdown();
+  });
+
+  it('会话级审批策略：切 never 后下一工具调用直接拒（policy-never 单腿、零问询）；坏词事件 → 守门 fail-closed（TOOL_GATE_FAILED）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    });
+    const backend = new ApprovalBackend('approve'); // 若被问则答批——never 下被问即「问都没问」律破
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    setSessionApprovalPolicy(session.driver.session, 'never', 'explicit');
+    faux.setResponses([
+      () => toolCallOf('t-ap2', 'write', { path: 'n-nv.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '拒写');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 拦在工具腿——run 照常收口
+    expect(backend.requests).toHaveLength(0);
+    expect(() => readFileSync(join(ws, 'n-nv.txt'), 'utf8')).toThrowError();
+    expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(0);
+    expect(dataOf(session.driver.session, 'approval/decided')).toEqual([
+      { approvalId: expect.any(String), decision: 'reject', source: 'policy-never' },
+    ]);
+    // 坏词事件（持久层坏行形）：守门读失败 fail-closed——工具腿收 TOOL_GATE_FAILED 携人读文
+    session.driver.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+    faux.setResponses([
+      () => toolCallOf('t-ap3', 'write', { path: 'n-bad.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    const badReceipt = await stack.submitText(session.sessionId, '坏词写');
+    expect(badReceipt).toMatchObject({ status: 'completed' });
+    // 守门异常先落 gate/decision（审计链不断头）再拒：reason 携 TOOL_GATE_FAILED 码 + 人读因
+    expect(dataOf(session.driver.session, 'gate/decision').at(-1)).toMatchObject({
+      toolCallId: 't-ap3',
+      decision: 'block',
+      reason: expect.stringContaining('TOOL_GATE_FAILED'),
+    });
+    expect(JSON.stringify(dataOf(session.driver.session, 'gate/decision').at(-1))).toContain('审批策略无效');
+    expect(backend.requests).toHaveLength(0);
+    await rt.shutdown();
+  });
 });
 
 /* ---------------- faux 发起工具面组合根穿线（批 C A1——研究批 P0-③ 主干环链） ---------------- */
@@ -872,7 +1454,7 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     await rt.shutdown();
   });
 
-  it('R190 on-request：沙箱内无申请的 bash 照免真跑；携升权申请的 bash 不入免问位——守门行照问（升权请求恒触发审批）', async () => {
+  it('R190 on-request：沙箱内无申请的 bash 照免真跑；携升权申请的 bash 不入免问位——升权审批恰一次（工具腿，守门不产审批对）', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
@@ -903,10 +1485,19 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     const receipt = await stack.submitText(session.sessionId, '免问跑命令');
     expect(receipt).toMatchObject({ status: 'completed' });
 
-    // 首条免问真跑（产物在盘、零审批交互）；次条携升权申请照问——恰好一问且问的是它
+    // 首条免问真跑（产物在盘、零审批交互）；次条携升权申请照问——恰好一问且问的是它。
+    // 2026-12-05 YOLO 线 Stage 2b-① 断言随改（升权单问律——04 §9 L350 本日批注 ③）：修前
+    // 唯一一问是守门「执行命令」审批对（摘要含命令文本）；自此守门不产审批对，唯一一问在
+    // 工具腿（升权族摘要「沙箱升权 workspace-write → danger」），命令文本在 toolCall.arguments
     expect(existsSync(join(ws, 'or-free.txt'))).toBe(true);
     expect(backend.requests).toHaveLength(1);
-    expect(backend.requests[0]?.summary).toContain('printf esc > or-esc.txt');
+    expect(backend.requests[0]?.summary).toBe('沙箱升权 workspace-write → danger');
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({
+      command: 'printf esc > or-esc.txt',
+      sandbox_permissions: 'danger',
+      justification: '要出沙箱',
+    });
+    expect(backend.requests[0]?.reason).toContain('要出沙箱');
     expect(existsSync(join(ws, 'or-esc.txt'))).toBe(false); // 被拒即不执行
     expect(dataOf(session.driver.session, 'approval/asked')).toHaveLength(1);
     await rt.shutdown();
@@ -1013,7 +1604,10 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     // 切 read-only（conversation 单写者 append 面——TUI /sandbox 选定闭包同源调用
     // 的就是这个公开面）；修前守门行在 read-only 档一切判定之前交棒——宿主侧
     // 写类工具不问不拦照达（让棒即无审放行）
-    setSessionMode(session.driver.session, 'read-only');
+    setSessionMode(session.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-ro-host-1', 'session_interrupt', { sessionId: 'no-such-session' }),
@@ -1056,7 +1650,10 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     // 不挂审批后端：围禁面在 (1′) 让棒——若误入 (6) 则此测「零审批对」断言即红
     stack.channels.addBackend(new RecordingBackend());
     const session = stack.openStartupSession(ws);
-    setSessionMode(session.driver.session, 'read-only');
+    setSessionMode(session.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-ro-fs-1', 'write', { path: 'ro-a.txt', content: 'x' }),
@@ -1169,17 +1766,18 @@ describe('阈值触发 usage 真值笔', () => {
     return { sessionId: 's-unit', events: () => events } as unknown as SessionLog;
   }
 
-  /** 合成 assistant/message 事件（携指定 input 计量） */
+  /** 合成 assistant/message 事件（携指定 input 计量；output 置 0——零计量形靠全和判） */
   function assistantEvent(input: number): { type: string; data: unknown } {
-    return { type: 'assistant/message', data: { usage: { input, output: 1 } } };
+    return { type: 'assistant/message', data: { usage: { input, output: 0 } } };
   }
 
   it('lastUsageFactOf 取值律：末条真值原样入笔；零计量/坏形/缺席不携带且不回溯', () => {
-    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1）
+    // 末条真计量：原样入笔（provider 报数随落账在场——05 §1.1；四桶同笔带出）
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }, assistantEvent(500)])).usage).toEqual({
       input: 500,
+      output: 0,
     });
-    // 末条零计量 + 前条真值：不回溯（上一轮 input 是上一形态的真值——旧值不冒充本轮）
+    // 末条零计量 + 前条真值：不回溯（上一轮读数是上一形态的真值——旧值不冒充本轮）
     expect(lastUsageFactOf(logOf([assistantEvent(500), assistantEvent(0)])).usage).toBeUndefined();
     // 末条坏形（usage 缺席）：无真值不猜
     expect(lastUsageFactOf(logOf([{ type: 'assistant/message', data: {} }])).usage).toBeUndefined();
@@ -1187,24 +1785,49 @@ describe('阈值触发 usage 真值笔', () => {
     expect(lastUsageFactOf(logOf([{ type: 'user/message', data: {} }])).usage).toBeUndefined();
   });
 
+  it('lastUsageFactOf 可信计量 = 在窗全和大于 0：100% 缓存命中（input 0 + cacheRead 满窗）供笔在场（修前红：整条真值被丢、回落估算）', () => {
+    const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
+    // 修前红锚：判据「input > 0」把缓存满窗的零 input 真值整条丢弃
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 130_000, cacheWrite: 0 })])).usage).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 130_000,
+      cacheWrite: 0,
+    });
+    // output 单桶有值同样可信
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 12 })])).usage).toEqual({ input: 0, output: 12 });
+    // 全零 = 无真值（中止早退 / 脚本零报形）
+    expect(lastUsageFactOf(logOf([ev({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })])).usage).toBeUndefined();
+    // input 位坏形（非数 / 非有限数）按 0 计——不致整笔丢弃，可信与否只看在窗全和
+    expect(lastUsageFactOf(logOf([ev({ input: 'x', cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    expect(lastUsageFactOf(logOf([ev({ input: Number.NaN, cacheRead: 9 })])).usage).toEqual({ input: 0, cacheRead: 9 });
+    // input 位坏形且其余桶无值 = 全和为 0 = 无真值
+    expect(lastUsageFactOf(logOf([ev({ input: 'x' })])).usage).toBeUndefined();
+  });
+
   it('lastUsageFactOf cache 两桶同笔（RP4 basis 五件数据源）：数型透传、缺桶/坏形不猜', () => {
     const ev = (usage: unknown) => ({ type: 'assistant/message', data: { usage } });
     // 数型在场同笔带出（与 input 同事件同一读笔）
     expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 70, cacheWrite: 30 })])).usage).toEqual({
       input: 500,
+      output: 1,
       cacheRead: 70,
       cacheWrite: 30,
     });
     // 缺桶：键缺席非零值（供应商未报/旧档——诚实缺席）
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1 })])).usage).toEqual({ input: 500, output: 1 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500 })])).usage).toEqual({ input: 500 });
     // 坏形桶（字符串）：不透传不猜
-    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({ input: 500 });
+    expect(lastUsageFactOf(logOf([ev({ input: 500, output: 1, cacheRead: 'x' })])).usage).toEqual({
+      input: 500,
+      output: 1,
+    });
   });
 
   it('全链：run 终态 handleRunSettled 收到日志末条 assistant 真计量（faux 实算值正数）', async () => {
     const { rt } = rigRuntime();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
-    const settled: Array<{ usage?: { input: number }; logSessionId: string }> = [];
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -1213,7 +1836,7 @@ describe('阈值触发 usage 真值笔', () => {
       // 计量服务替身（测试注入面）：只记录阈值触发的入参形状
       compaction: {
         handleRunSettled: (input) => {
-          settled.push({ usage: input.usage, logSessionId: input.log.sessionId });
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
         },
         compactForOverflow: async () => 'nothing' as const,
         // 手动路桩腿（05 §2.2 第四入口——接口扩面随迁；本测试不消费手动路）
@@ -1227,11 +1850,384 @@ describe('阈值触发 usage 真值笔', () => {
     expect(receipt).toMatchObject({ status: 'completed' });
     expect(settled).toHaveLength(1);
     expect(settled[0]!.logSessionId).toBe(session.sessionId);
-    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状；无
-    // contextWindow——fallback 分母归服务侧，与估算档同分母）
+    // 真 token 笔在场（faux chars/4 估算报数——值不锁具体数只锁真值形状）
     expect(typeof settled[0]!.usage?.input).toBe('number');
     expect(settled[0]!.usage!.input).toBeGreaterThan(0);
+    // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型的
+    // 目录窗口（faux 模型缺省 128K）——修前不携带、服务侧分母恒取回退值 200K
+    expect(settled[0]!.contextWindow).toBe(128_000);
     await rt.shutdown();
+  });
+
+  it('估算路（末条无可信计量）供笔仍携窗：usage 缺席、顶层 contextWindow = 目录窗口（修前红：估算路分母恒回落回退值）', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [zeroUsageProvider(faux)],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '零计量结算');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.usage).toBeUndefined(); // 末条四桶全零 = 无可信计量 → 估算路
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：估算路不携窗 → 服务侧分母回落 200K
+    await rt.shutdown();
+  });
+
+  it('供笔携窗随模型目录取：会话模型的目录声明窗口（m2 声明 64K）——与驱动取值器同语义', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-stack',
+      models: [{ id: 'm1' }, { id: 'm2', contextWindow: 64_000 }],
+    });
+    const settled: Array<{ usage?: { input: number }; contextWindow?: number; logSessionId: string }> = [];
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m2',
+      env: {},
+      compaction: {
+        handleRunSettled: (input) => {
+          settled.push({ usage: input.usage, contextWindow: input.contextWindow, logSessionId: input.log.sessionId });
+        },
+        compactForOverflow: async () => 'nothing' as const,
+        compactNow: async () => 'failed' as const,
+        drain: async () => undefined,
+      },
+    });
+    const session = stack.openStartupSession();
+    faux.setResponses([() => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '真计量');
+    expect(receipt).toMatchObject({ status: 'completed' });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.contextWindow).toBe(64_000); // 修前红锚：undefined
+    // per-session 显式覆盖优先：子会话覆盖到 m1（128K）——取窗与驱动模型取值器同语义
+    const child = stack.manager.create({ workspaceRoot: rigWorkspace(), origin: 'delegation', model: 'faux-stack/m1' });
+    faux.setResponses([() => messageOf('stop')]);
+    await stack.submitText(child.sessionId, '覆盖会话真计量');
+    expect(settled.find((entry) => entry.logSessionId === child.sessionId)?.contextWindow).toBe(128_000);
+    await rt.shutdown();
+  });
+});
+
+/**
+ * 写位律结构不变式（05 §2.1 边缘纪律段 2026-12-05「非 turn 体事件」勘正批注的主控补充注②）：
+ * turn 体事件只在 turn 体内写——`turn/start` 之后、`turn/end` 之前（非摘要载体的 `user/message`
+ * 是 turn 单元首位、先于 `turn/start` 落账，不在此列）。turn 体词若落在闲态（结算计量笔之后、
+ * 下一 turn 单元首位之前），规划起点推进不会越过它、正门五形皆不设——即 F5 的死锁形原样复发。
+ * 返回越位的 `seq:type` 列（空 = 守律）。真栈日志在收场后断言为空。
+ */
+function turnBodyWordsOutsideTurn(events: readonly SessionEvent[]): string[] {
+  let open = false;
+  const outside: string[] = [];
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      open = true;
+      continue;
+    }
+    if (event.type === 'turn/end') {
+      if (!open) outside.push(`${event.seq}:${event.type}`);
+      open = false;
+      continue;
+    }
+    if (event.type !== 'user/message' && !isInterTurnEvent(event) && !open) outside.push(`${event.seq}:${event.type}`);
+  }
+  return outside;
+}
+
+/* ---------------- 压缩落账静默期律（真栈——05 §2.1 触发两段式段 2026-12-05 批注） ---------------- */
+
+describe('压缩落账静默期律（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（基线 `82e13da` 同病——批 A / 批 B 修通判阈与规划后成主路径故障）：run 结算
+   * 触发的阈值压缩在摘要返回后四件落账；若此时下一 run 已在飞，落账改投影而在飞 run 的
+   * timeline 活数组仍是入口重播种时的镜像——其下一请求即请求关口总拍红（内部错误失败）。
+   * 修后：摘要期间该会话有在飞 run = 落账暂存（durable 零事件），该 run 结算时兑现。
+   */
+  const dataReason = (event: { data: unknown }): string => (event.data as { reason?: string }).reason ?? '';
+
+  /** exec 供栈（「faux 发起工具面组合根穿线」组同形——bash 真执行全链） */
+  function execScope(): Scope {
+    const scope = Scope.createRoot();
+    const pipeline = createSpawnPipeline();
+    const sandboxService = createSandboxService();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService, ...deps }),
+    });
+    return scope;
+  }
+
+  it('结算触发的压缩不在下一 run 在飞期落账：工具轮全程零对拍红、completed；压缩块落在该 run 结算拍（末条 turn/end 之后）四件同步兑现（修前红：该 run 下一请求对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      scope: execScope(),
+      toolPolicy: [{ tool: 'bash', pattern: 'printf', decision: 'allow' }],
+    });
+    stack.channels.addBackend(new ApprovalBackend('approve'));
+    // 可控摘要闸：压缩链停在摘要调用，测试点放行
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-gate', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 冷却长——只压这一次
+    face.registerSummarizer(async () => {
+      entered();
+      await gate;
+      return { text: '摘要' };
+    });
+    const session = stack.openStartupSession(ws);
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    for (let i = 1; i <= 4; i++) await ask(`第${i}轮任务`); // 第 4 轮结算触发压缩（摘要挂起）
+    await enteredP;
+    // 在飞 run = 工具轮（二请求：首请求 toolCall、二请求收尾）；首响应产出时放行摘要闸
+    faux.setResponses([
+      () => {
+        release();
+        return toolCallOf('t-race', 'bash', { command: 'printf race' });
+      },
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, '工具轮');
+    expect(receipt).toMatchObject({ status: 'completed' }); // 修前红：回执拒绝「模型可见即已记录对拍红」
+    await rt.shutdown(); // closer 序含 compaction-drain——排空后才断言
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const events = log.events();
+    const lastTurnEnd = events.findLast((event) => event.type === 'turn/end')!;
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.seq).toBeGreaterThan(lastTurnEnd.seq); // 落账位：该 run 末条事件之后
+    // 兑现序四件同步（其后是该 run 的计量落账——桥接笔在结算链后拍）
+    expect(
+      events
+        .slice(starts[0]!.seq)
+        .map((event) => event.type)
+        .slice(0, 4),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+  });
+
+  it('写位律不变式的灵敏度（合成序列）：turn 体词落在 turn 体外即报、体内与非 turn 体词不报', () => {
+    const ev = (seq: number, type: string): SessionEvent =>
+      ({ type, seq, time: 0, data: {} }) as unknown as SessionEvent;
+    const lawful = [
+      ev(0, 'user/message'), // turn 单元首位——先于 turn/start
+      ev(1, 'turn/start'),
+      ev(2, 'request/header'),
+      ev(3, 'assistant/message'),
+      ev(4, 'tool/call'),
+      ev(5, 'gate/decision'),
+      ev(6, 'tool/result'),
+      ev(7, 'turn/end'),
+      ev(8, 'llm/usage'), // 非 turn 体——闲态可落
+      ev(9, 'session/model'),
+      ev(10, 'user/message'),
+      ev(11, 'turn/start'),
+      ev(12, 'assistant/message'),
+      ev(13, 'turn/end'),
+    ];
+    expect(turnBodyWordsOutsideTurn(lawful)).toEqual([]);
+    // turn 体词落在闲态（结算位之后）——F5 的死锁形：turn 体词逐词（检出面不因检查器逻辑漂移
+    // 收窄到某一族——码面冷读乙路收尾四轮 G2）；词取核心词表里判为 turn 体的全部词
+    const turnBodyWords = CORE_EVENT_TYPE_NAMES.filter(
+      (type) =>
+        type !== 'user/message' &&
+        type !== 'turn/start' &&
+        type !== 'turn/end' &&
+        !isInterTurnEvent({ type, data: {} }),
+    );
+    expect(turnBodyWords.length).toBeGreaterThanOrEqual(8); // 断言面非空洞
+    for (const type of turnBodyWords) {
+      expect(
+        turnBodyWordsOutsideTurn([
+          ...lawful.slice(0, 10),
+          ev(10, type),
+          ...lawful.slice(10).map((e) => ({ ...e, seq: e.seq + 1 })),
+        ]),
+        type,
+      ).toEqual([`10:${type}`]);
+    }
+    // 无开 turn 的 turn/end
+    expect(turnBodyWordsOutsideTurn([ev(0, 'turn/end')])).toEqual(['0:turn/end']);
+  });
+
+  it('排队后继形：结算触发的压缩遇排队后继已起跑 → 暂存 → 后继结算时兑现；两 run 全 completed、零失败闭段', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-fast', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 2, cooldownMs: 60_000, tailKeep: 2 }); // 预热期不触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    for (let i = 1; i <= 3; i++) {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, `预热${i}`)).toMatchObject({ status: 'completed' });
+    }
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 });
+    // 后继在 run A 在飞期提交（排队——A 结算即起跑）；A 结算同时触发压缩
+    faux.setResponses([() => messageOf('stop'), () => messageOf('stop')]);
+    const first = stack.submitText(session.sessionId, '甲');
+    const second = stack.submitText(session.sessionId, '乙');
+    expect(await first).toMatchObject({ status: 'completed' });
+    expect(await second).toMatchObject({ status: 'completed' });
+    await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const events = log.events();
+    const starts = events.filter((event) => event.type === 'compaction/start');
+    expect(starts).toHaveLength(1);
+    // 兑现位：后继 run（乙）结算之后——其 turn/end 是日志末条 turn/end
+    expect(starts[0]!.seq).toBeGreaterThan(events.findLast((event) => event.type === 'turn/end')!.seq);
+    expect(events.filter((event) => event.type === 'compaction/end').map(dataReason)).toEqual(['completed']);
+    expect(events.filter((event) => event.type === 'assistant/message').map((event) => event.seq)).toHaveLength(5);
+  });
+
+  it('溢出自救之后的压缩链（真驱动落账序）：自救块紧随 retry 载体，其后每轮结算的阈值压缩全 completed、零失败闭段（修前红一：自救后起点停在结构尾——start + end(failed)；修前红二：结算压缩在下一 run 在飞期落账——对拍红）', async () => {
+    const { rt } = rigRuntime();
+    const { faux, stack } = rigStack(rt);
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-chain', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮任务');
+    await ask('第2轮任务');
+    await ask('第3轮任务');
+    // 溢出回合：首请求报溢出文案 → 驱动遮蔽失败尾（retry 载体）+ 溢出腿自救 → 续入请求成功
+    faux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [],
+          usage: NO_USAGE,
+          stopReason: 'error',
+          errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(session.sessionId, '将溢出的任务')).toMatchObject({ status: 'completed' });
+    const events = log.events();
+    const carrierSeq = events.findLast((event) => event.type === 'llm/retry' && event.surfaceOp !== undefined)!.seq;
+    // 真驱动落账形：载体之后是自救块（溢出腿在驱动结算序内调用——不暂存）
+    expect(events.slice(carrierSeq, carrierSeq + 5).map((event) => event.type)).toEqual([
+      'llm/retry',
+      'compaction/start',
+      'user/message',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    for (let i = 1; i <= 4; i++) await ask(`续${i}轮任务`);
+    await rt.shutdown();
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const after = log.events().filter((event) => event.seq > carrierSeq);
+    expect(after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'failed')).toEqual([]);
+    // 自救 1 + 其后每轮结算各兑现 1 段（末轮结算兑现与直写各一）——F4 真驱动形：自救之后
+    // 的压缩链全 completed（修前红一：第 2 段起点停在自救块首位 → start + end(failed)）
+    const completed = after.filter((event) => event.type === 'compaction/end' && dataReason(event) === 'completed');
+    expect(completed.length).toBeGreaterThanOrEqual(5);
+    // 起点对齐律第四 / 五形的真驱动落位：有一段起点 = 续入轮 turn 单元首位（紧随自救块）
+    const surfaces = log.events().filter((event) => event.type === 'compaction/surface');
+    expect(surfaces.map((event) => event.surfaceOp!.start)).toContain(carrierSeq + 5);
+    // 落账静默期律：自救之后的每个压缩块，前一位都是 run 收尾事件（turn/end / 其后的
+    // 计量笔）或上一压缩块的闭段事件（同拍连写）——从不是 run 体内事件
+    for (const start of after.filter((event) => event.type === 'compaction/start' && event.seq > carrierSeq + 4)) {
+      const before = log.events()[start.seq - 1]!;
+      expect(['turn/end', 'llm/usage', 'compaction/end']).toContain(before.type);
+    }
+  });
+});
+
+/* ---------------- 闲态事件与压缩起点（真栈——05 §2.1 边缘纪律段 2026-12-05 第五形批注「非 turn 体事件」勘正） ---------------- */
+
+describe('轮间闲态事件之后的压缩链（真栈真驱动）', () => {
+  /**
+   * 修前缺陷（码面冷读甲路收尾二轮须修 F5——真栈坐实）：结算链写 `turn/end →
+   * compaction/skip → llm/usage`，其后闲态落下的宿主事件 X（会话档位 / 通知 / 停靠词）在下一
+   * turn 单元首位之前；规划起点越过 llm/usage 停在 X——五形皆不满足，且起点由日志结构固定，
+   * 其后三路每触 start + end(failed)、永不自愈。修后：起点推进越过一切非 turn 体事件落到
+   * turn 单元首位，正门第五形倒扫同样只认 turn 体事件为阻。
+   */
+  const reasonsOf = (log: SessionLog): string[] =>
+    log
+      .events()
+      .filter((event) => event.type === 'compaction/end')
+      .map((event) => (event.data as { reason?: string }).reason ?? '');
+
+  async function runWithIdleEvent(
+    idle: (log: SessionLog, rt: HostRuntime) => void,
+    expectCompleted: boolean,
+  ): Promise<void> {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const stack = createConversationStack({ runtime: rt, providers: [faux.provider], model: 'faux-stack/m1', env: {} });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-idle', inLoadWindow: () => true });
+    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: '摘要' }));
+    const session = stack.openStartupSession();
+    const log = session.driver.session;
+    const ask = async (text: string): Promise<void> => {
+      faux.setResponses([() => messageOf('stop')]);
+      expect(await stack.submitText(session.sessionId, text)).toMatchObject({ status: 'completed' });
+    };
+    await ask('第1轮');
+    idle(log, rt); // 轮间闲态事件——落在第 1 轮结算的 llm/usage 与第 2 轮之间
+    for (let i = 2; i <= 5; i++) await ask(`第${i}轮`);
+    await rt.shutdown(); // closer 序含 compaction-drain
+    expect(turnBodyWordsOutsideTurn(log.events())).toEqual([]); // 写位律
+    const ends = reasonsOf(log);
+    expect(ends.length).toBeGreaterThanOrEqual(3); // 断言面非空洞
+    // 轮间事件落在位 7（0..4 首轮、5 compaction/skip、6 llm/usage）——起点须越过它
+    expect(log.events()[7]!.type).not.toBe('user/message');
+    if (expectCompleted) {
+      expect(ends).toEqual(ends.map(() => 'completed'));
+      for (const start of log.events().filter((event) => event.type === 'compaction/start')) {
+        expect(log.events()[start.seq + 1]!.type).toBe('user/message'); // 载体紧随 start
+      }
+    } else {
+      expect(ends.filter((reason) => reason === 'failed').length).toBeGreaterThan(0);
+    }
+  }
+
+  it('轮间换模型（session/model）之后：每轮结算的阈值压缩全 completed、每段起点都是 turn 单元首位（修前红：其后每触 start + end(failed)）', async () => {
+    await runWithIdleEvent((log) => void setSessionModel(log, 'faux-stack/m2'), true);
+  });
+
+  it('轮间通知（session/notice）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void appendSessionNotice(log, 'info', '升级提示样例'), true);
+  });
+
+  it('轮间思考档（session/thinking-level）之后：压缩链全 completed（修前红同上）', async () => {
+    await runWithIdleEvent((log) => void setSessionThinkingLevel(log, 'high'), true);
   });
 });
 
@@ -1328,14 +2324,21 @@ describe('sandbox 档位 · 组合根双会话隔离（A3 锁——装配位真�
   it('s1 切 read-only 写拒（error 工具面 + 零审批交互）/ s2 照写——两会话异档互不连坐', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
-    const { faux, stack } = rigStack(rt, { workspace: () => ws });
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
     const backend = new ApprovalBackend('approve');
     stack.channels.addBackend(backend);
     const s1 = stack.openStartupSession(ws);
     const s2 = stack.openStartupSession(ws);
     // s1 切 read-only（真写路径：conversation 单写者 append 面——TUI /sandbox
     // 选定闭包同源调用的就是这个公开面）
-    setSessionMode(s1.driver.session, 'read-only');
+    setSessionMode(s1.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-a3-1', 'write', { path: 'a3-s1.txt', content: 'x' }),
@@ -2191,6 +3194,38 @@ function gatewayRewriteProvider(
   return wrapped;
 }
 
+/**
+ * 零计量 provider 包装（估算路夹具——faux 恒实算 usage，须在终值处归零才能造出
+ * 「末条 assistant 无可信计量」的结算形）：终态 assistant 报文的四桶全归零，其余透传。
+ */
+function zeroUsageProvider(faux: ReturnType<typeof fauxProvider>): Provider {
+  const base = faux.provider;
+  const ZERO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  const zero = (message: unknown): unknown =>
+    (message as { role?: string; usage?: unknown } | undefined)?.role === 'assistant'
+      ? { ...(message as object), usage: ZERO_USAGE }
+      : message;
+  const wrapStream = (stream: AssistantMessageEventStream): AssistantMessageEventStream => {
+    const out = createAssistantMessageEventStream();
+    void (async () => {
+      for await (const event of stream) {
+        out.push(
+          event.type === 'done'
+            ? ({ ...event, message: zero((event as { message?: unknown }).message) } as typeof event)
+            : event,
+        );
+      }
+      out.end(zero(await stream.result()) as PiAssistantMessage);
+    })();
+    return out;
+  };
+  return {
+    ...base,
+    stream: (model, context, options) => wrapStream(base.stream(model, context, options)),
+    streamSimple: (model, context, options) => wrapStream(base.streamSimple(model, context, options)),
+  };
+}
+
 describe('预算读面接线 + usage 桥接单点（04 §5 #41/#44）', () => {
   /** 带计量的 faux assistant 消息（桥接窗扫的计量源——usage 非零可断言数值面） */
   const meteredMessage = (input: number, output: number): PiAssistantMessage =>
@@ -2711,7 +3746,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
     await rt.shutdown();
   });
 
-  it('context_usage maxTokens 供源（E-4——07 §4.1 注⑪⑥b）：目录在场携真值 / 目录缺席兜底 200k（compaction fallbackWindowTokens 同源）', async () => {
+  it('context_usage maxTokens 供源（E-4——07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句）：目录在场携真值 / 目录缺席回落配置槽 fallbackWindowTokens（缺省 200k）', async () => {
     const { rt } = rigRuntime();
     // 目录在场锚：m1 携 contextWindow 真值（pi-ai Model.contextWindow 必填——
     // faux 未指定时恒填 128k 缺省，真值锚须显式给值）
@@ -2731,7 +3766,7 @@ describe('模型循环基座（挂账解挂批 2026-09-15——ctrl+p 会话级�
       .map((env) => (env.event as { maxTokens?: number }).maxTokens);
     expect(maxTokensSeen).toHaveLength(2); // 单 turn run 恰一发（turn 收口随发——含错误终态 run）
     expect(maxTokensSeen[0]).toBe(12_345); // 装配位回归锁：目录真值直达事件（装配行被删/字段错写即红）
-    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（07 §4.1 注⑪⑥(b)）
+    expect(maxTokensSeen[1]).toBe(DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens); // 修前红锚：缺席形字段缺席——拍板兜底 200k（规范出处：07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注真源句——批 D·⑥ 改指）
     await rt.shutdown();
   });
 

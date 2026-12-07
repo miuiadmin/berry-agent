@@ -7,15 +7,18 @@
  */
 import { describe, it, expect } from 'vitest';
 import { EventDispatch } from '../context/index.js';
+import { BaseError } from '../contracts/index.js';
 import {
   APPROVAL_ANSWER_EVENT,
   APPROVAL_POLICY_MODES,
   bridgeApprovalSignal,
   createApprovalService,
+  DEFAULT_APPROVAL_POLICY,
   type ApprovalAnswerEnvelope,
   type ApprovalDecisionSink,
 } from './approval.js';
 import type { ApprovalAnswer, ApprovalPolicyMode, ApprovalRequest } from './types.js';
+import type { ApprovalDecisionPayload } from '../contracts/index.js';
 
 /** 审批对双腿记录器（durable sink 的测试注入形） */
 function makeSink() {
@@ -32,6 +35,7 @@ function makeSink() {
     source: string;
     updatedInput?: Record<string, unknown>;
     suggestionIndex?: number;
+    scope?: 'session';
   }> = [];
   const sink: ApprovalDecisionSink = {
     asked: (p) => asked.push({ ...p } as (typeof asked)[number]),
@@ -41,7 +45,10 @@ function makeSink() {
 }
 
 /** 组装「分派器 + 服务 + 可编程 answerer」一套（每用例独立——词汇撞名执法要求如此） */
-function makeRig(answer: ApprovalAnswer | undefined | Error, opts?: { policy?: ApprovalPolicyMode }) {
+function makeRig(
+  answer: ApprovalAnswer | undefined | Error,
+  opts?: { policy?: ApprovalPolicyMode | (() => ApprovalPolicyMode) },
+) {
   const dispatch = new EventDispatch();
   const rec = makeSink();
   const asks: ApprovalRequest[] = []; // answerer 侧捕获的请求（织入面断言用）
@@ -51,7 +58,10 @@ function makeRig(answer: ApprovalAnswer | undefined | Error, opts?: { policy?: A
   const service = createApprovalService(dispatch, {
     sink: rec.sink,
     policy: opts?.policy,
-    persistToolPolicy: (draft) => written.push(draft),
+    persistToolPolicy: (draft) => {
+      written.push(draft);
+      return 'appended';
+    },
   });
   if (answer !== undefined) {
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
@@ -147,10 +157,15 @@ describe('never 档', () => {
 /* ---------------- on-request 档（R190——免问执法位在守门行，服务层零豁免） ---------------- */
 
 describe('on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——经本服务的 ask 与 ask 档同路）', () => {
-  it('policyMode 如实上报 on-request（守门行免问位的档位判据同读此面）；值域表三值序即呈现序；缺省仍 ask', () => {
-    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'never']);
+  it('policyMode 如实上报 on-request（守门行免问位的档位判据同读此面）；值域表序即呈现序', () => {
     expect(makeRig(undefined, { policy: 'on-request' }).service.policyMode).toBe('on-request');
-    expect(makeRig(undefined).service.policyMode).toBe('ask');
+  });
+
+  // 2026-12-07 全自动审批策略值批（04 §9 L317 本日批注 ①②）
+  it('【修前红】值域四值（序即呈现序 ask / on-request / auto-approve / never）+ 缺省常量单源 = on-request（缺省翻档：服务位回落同值）', () => {
+    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'auto-approve', 'never']);
+    expect(DEFAULT_APPROVAL_POLICY).toBe('on-request');
+    expect(makeRig(undefined).service.policyMode).toBe(DEFAULT_APPROVAL_POLICY); // 服务位缺省回落 = 同一常量
   });
 
   it('经本服务的 ask 照常派发 answerer（升权请求恒触发审批——免问不在服务层）：审批对两腿落账、source=user', async () => {
@@ -173,6 +188,92 @@ describe('on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190�
     const rig = makeRig('reject', { policy: 'on-request' });
     const result = await rig.service.ask(req());
     expect(result).toEqual({ outcome: 'rejected', source: 'user' });
+  });
+});
+
+/* ---------------- 策略取值器（2026-12-05 YOLO 线 Stage 1——04 §9 L350 ①：policyMode 构造期定值改取值器） ---------------- */
+
+describe('策略取值器（会话级审批策略——05 §1.1 session/approval-policy 行：每次工具调用现取本会话 fold 现值 ?? boot）', () => {
+  it('【修前红】policy 接受取值器：policyMode 改 getter 现读（翻值后下一次读取随动——不再是构造期常量）', () => {
+    let current: ApprovalPolicyMode = 'ask';
+    const rig = makeRig(undefined, { policy: () => current });
+    expect(rig.service.policyMode).toBe('ask');
+    current = 'on-request';
+    expect(rig.service.policyMode).toBe('on-request'); // 修前红：构造期定值恒 'ask'（函数被判非 never 即落 ask 档）
+    current = 'never';
+    expect(rig.service.policyMode).toBe('never');
+  });
+
+  it('【修前红】ask 入口读一次现值供 never 分支与 asked 落账判：翻到 never → 下一问直接拒（不落 asked、不派发）；翻回 ask → 照问照落', async () => {
+    let current: ApprovalPolicyMode = 'ask';
+    let reads = 0;
+    const rig = makeRig('approve', {
+      policy: () => {
+        reads += 1;
+        return current;
+      },
+    });
+    // 基线：ask 档——照问照落
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(reads).toBe(1); // 一次 ask 恰读一次（入口单读——never 分支与 asked 落账判同值）
+    expect(rig.rec.asked).toHaveLength(1);
+    // 会话内切到 never（等价 session/approval-policy 事件 append 后的 fold 现值）
+    current = 'never';
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'rejected', source: 'policy-never' }); // 修前红：照问照批
+    expect(rig.rec.asked).toHaveLength(1); // never 不落 asked
+    expect(rig.rec.decided[1]).toMatchObject({ decision: 'reject', source: 'policy-never' });
+    expect(rig.asks).toHaveLength(1); // answerer 未被派发
+    // 切回 ask：下一问照旧
+    current = 'ask';
+    expect(await rig.service.ask(req())).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(rig.rec.asked).toHaveLength(2);
+    expect(reads).toBe(3);
+  });
+
+  it('【修前红】取值器读失败 fail-closed：ask 上抛（零审批对——asked / decided 均不落）；policyMode 同抛', async () => {
+    const boom = (): ApprovalPolicyMode => {
+      throw new BaseError('APPROVAL_POLICY_INVALID', 'session/approval-policy 事件的审批策略无效');
+    };
+    const rig = makeRig('approve', { policy: boom });
+    await expect(rig.service.ask(req())).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    expect(rig.rec.asked).toHaveLength(0);
+    expect(rig.rec.decided).toHaveLength(0);
+    expect(rig.asks).toHaveLength(0);
+    expect(() => rig.service.policyMode).toThrowError(BaseError); // 守门行 (5′) 位直读现值——同抛
+  });
+
+  it('【码面冷读补锁 O2】读位在粘性短路之前：粘性命中 + 取值器抛 → ask 上抛（零新审批对）——会话策略档未知 = 不可执法，粘性不旁路', async () => {
+    // 读位若挪到粘性短路之后，本例的第三次 ask 会命中粘性免问放行（allowed-once/sticky）而非上抛
+    let current: ApprovalPolicyMode | undefined = 'ask';
+    const rig = makeRig('always', {
+      policy: () => {
+        if (current === undefined) {
+          throw new BaseError('APPROVAL_POLICY_INVALID', 'session/approval-policy 事件的审批策略无效');
+        }
+        return current;
+      },
+    });
+    const key = { target: '/ws/src/a.ts', tier: 'workspace-write' as const };
+    // 建粘性（always → 条目写入 + 会话粘性面入账）
+    expect(
+      await rig.service.ask(req({ stickyKey: key, suggestedEntry: { tool: 'write', pattern: '/ws/src/a.ts' } })),
+    ).toEqual({ outcome: 'allowed-once', source: 'user' });
+    // 对照：合法词期同指纹命中粘性——免问放行
+    expect(await rig.service.ask(req({ stickyKey: key }))).toEqual({ outcome: 'allowed-once', source: 'sticky' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+    // 坏词期：同一粘性命中目标仍上抛——不产生免问放行、零新审批对
+    current = undefined;
+    await expect(rig.service.ask(req({ stickyKey: key }))).rejects.toMatchObject({ code: 'APPROVAL_POLICY_INVALID' });
+    expect(rig.rec.asked).toHaveLength(1);
+    expect(rig.rec.decided).toHaveLength(1);
+  });
+
+  it('定值形零变（旧调用方零破坏）：policy 传常量时行为与取值器闭包等价', async () => {
+    const constant = makeRig('approve', { policy: 'never' });
+    expect(constant.service.policyMode).toBe('never');
+    expect(await constant.service.ask(req())).toEqual({ outcome: 'rejected', source: 'policy-never' });
+    expect(makeRig(undefined).service.policyMode).toBe(DEFAULT_APPROVAL_POLICY); // 缺省 = 单源常量（2026-12-07 缺省翻档 on-request）
   });
 });
 
@@ -306,7 +407,10 @@ describe('B1 工具级审批双向协议（04 §9 重裁形——decision 袋消
     const written: { tool: string; pattern: string }[] = [];
     const service = createApprovalService(dispatch, {
       sink: rec.sink,
-      persistToolPolicy: (draft) => written.push(draft as { tool: string; pattern: string }),
+      persistToolPolicy: (draft) => {
+        written.push(draft as { tool: string; pattern: string });
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
       envelope.answer = 'always';
@@ -328,7 +432,10 @@ describe('B1 工具级审批双向协议（04 §9 重裁形——decision 袋消
     const written: unknown[] = [];
     const service = createApprovalService(dispatch, {
       sink: rec.sink,
-      persistToolPolicy: (draft) => written.push(draft),
+      persistToolPolicy: (draft) => {
+        written.push(draft);
+        return 'appended';
+      },
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
       envelope.answer = 'always';
@@ -381,7 +488,7 @@ describe('A-1/A-2 收口锁（消毒装配 + durable 四字段）', () => {
     const rec = makeSink();
     const service = createApprovalService(dispatch, {
       sink: rec.sink,
-      persistToolPolicy: () => undefined,
+      persistToolPolicy: () => 'appended',
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
       envelope.answer = 'always';
@@ -412,7 +519,7 @@ describe('A-1/A-2 收口锁（消毒装配 + durable 四字段）', () => {
     const rec = makeSink();
     const service = createApprovalService(dispatch, {
       sink: rec.sink,
-      persistToolPolicy: () => undefined,
+      persistToolPolicy: () => 'appended',
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
       envelope.answer = 'always';
@@ -439,7 +546,7 @@ describe('A-1/A-2 收口锁（消毒装配 + durable 四字段）', () => {
     const rec = makeSink();
     const service = createApprovalService(dispatch, {
       sink: rec.sink,
-      persistToolPolicy: () => undefined,
+      persistToolPolicy: () => 'appended',
     });
     dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
       envelope.answer = 'always';
@@ -462,5 +569,164 @@ describe('A-1/A-2 收口锁（消毒装配 + durable 四字段）', () => {
     await service.ask({ summary: 'x' });
     expect(rec.decided[0]?.decision).toBe('reject');
     expect(rec.decided[0]?.updatedInput).toBeUndefined();
+  });
+});
+
+/* ---------------- 会话级精确命令粘性与落表结果位（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 主控补充注 ③ / 04 L354 行尾主控裁定注） ---------------- */
+
+/** 本节测试替身：可编程 answerer（答案 + decision 伴行袋）+ 可编程写入回调（回报落表结果） */
+function scopedRig(opts: {
+  answer: 'always' | 'approve';
+  decision?: ApprovalDecisionPayload;
+  persistResult?: 'appended' | 'duplicate' | 'rejected';
+  onAsk?: (req: ApprovalRequest) => void;
+}) {
+  const dispatch = new EventDispatch();
+  const rec = makeSink();
+  let writes = 0;
+  const service = createApprovalService(dispatch, {
+    sink: rec.sink,
+    ...(opts.persistResult !== undefined
+      ? {
+          persistToolPolicy: () => {
+            writes += 1;
+            return opts.persistResult!;
+          },
+        }
+      : {}),
+  });
+  dispatch.onWaterfall<ApprovalAnswerEnvelope>(APPROVAL_ANSWER_EVENT, (envelope) => {
+    opts.onAsk?.(envelope.req);
+    envelope.answer = opts.answer;
+    if (opts.decision !== undefined) envelope.decision = opts.decision;
+    return envelope;
+  });
+  return { rec, service, writes: () => writes };
+}
+
+describe('会话级精确命令粘性（04 §9 L344 本日批注 ② + 主控补充注 ③——ask 第二键 exactKey；答案 always + scope: session 只入精确键）', () => {
+  const sessionAlways = { answer: 'always', decision: { scope: 'session' } } as const;
+
+  it('锁 19：会话级 always 后同命令免问（第二键命中 source=sticky）、decided 落 always + scope: session、不调写入回调', async () => {
+    const { rec, service, writes } = scopedRig({ ...sessionAlways, persistResult: 'appended' });
+    const exactKey = { target: 'bash-exact echo -n x', tier: 'workspace-write' as const };
+    const first = await service.ask({ summary: '执行命令 echo -n x', exactKey });
+    expect(first).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(rec.asked).toHaveLength(1);
+    expect(rec.decided).toEqual([
+      { approvalId: expect.any(String), decision: 'always', source: 'user', scope: 'session' },
+    ]);
+    expect(writes()).toBe(0); // 不落表（写入回调在场亦不调）
+    // 第二次同命令：精确键命中——免问（asked 不增）
+    const second = await service.ask({ summary: '执行命令 echo -n x', exactKey });
+    expect(second).toEqual({ outcome: 'allowed-once', source: 'sticky' });
+    expect(rec.asked).toHaveLength(1);
+  });
+
+  it('只入精确键、不动前缀键：会话级 always 后同词干异命令（npm run test）仍问；同命令携未入账前缀键 + 精确键亦免（两键并查）', async () => {
+    const seen: ApprovalRequest[] = [];
+    const { service } = scopedRig({ ...sessionAlways, onAsk: (req) => seen.push(req) });
+    const prefix = { target: 'bash npm run', tier: 'workspace-write' as const };
+    const exact = { target: 'bash-exact npm run build', tier: 'workspace-write' as const };
+    await service.ask({ summary: '执行命令 npm run build', stickyKey: prefix, exactKey: exact });
+    expect(seen).toHaveLength(1);
+    // 异命令（同词干）：携前缀键 `bash npm run`（未入账）+ 各自精确键 → 仍问
+    await service.ask({
+      summary: '执行命令 npm run test',
+      stickyKey: prefix,
+      exactKey: { target: 'bash-exact npm run test', tier: 'workspace-write' },
+    });
+    expect(seen).toHaveLength(2);
+    // 同命令（精确键命中）免问——即便同时携未入账的前缀键（两键并查：任一命中即免）
+    await service.ask({ summary: '执行命令 npm run build', stickyKey: prefix, exactKey: exact });
+    expect(seen).toHaveLength(2);
+  });
+
+  it('有草案形的会话级 always 同律：suggestedEntry 在场亦不落表（写入回调零调用）、decided 落 always + scope', async () => {
+    const { rec, service, writes } = scopedRig({ ...sessionAlways, persistResult: 'appended' });
+    const result = await service.ask({
+      summary: '执行命令 npm run build',
+      suggestedEntry: { tool: 'bash', pattern: 'npm run' },
+      stickyKey: { target: 'bash npm run', tier: 'workspace-write' },
+      exactKey: { target: 'bash-exact npm run build', tier: 'workspace-write' },
+    });
+    expect(result).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(writes()).toBe(0);
+    expect(rec.decided[0]).toMatchObject({ decision: 'always', scope: 'session' });
+    expect(rec.decided[0]?.suggestionIndex).toBeUndefined();
+  });
+
+  it('防御收口：scope: session 而精确键缺席 → 视同 approve（decided 落 approve、零副作用）；scope 搭非 always 答案 → 范围位忽略', async () => {
+    const { rec, service } = scopedRig({ ...sessionAlways, persistResult: 'appended' });
+    const key = { target: 'deploy', tier: 'workspace-write' as const };
+    const noKey = await service.ask({ summary: '整名族', stickyKey: key });
+    expect(noKey).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(rec.decided).toEqual([{ approvalId: expect.any(String), decision: 'approve', source: 'user' }]);
+    // 同 stickyKey 再问仍问（无粘性入账——前缀键亦不动）
+    await service.ask({ summary: '整名族', stickyKey: key });
+    expect(rec.asked).toHaveLength(2);
+    // approve + scope（schema 层应拒的坏形——服务纵深：范围位忽略、无副作用）
+    const other = scopedRig({ answer: 'approve', decision: { scope: 'session' } });
+    const exactKey = { target: 'bash-exact echo y', tier: 'workspace-write' as const };
+    await other.service.ask({ summary: '执行命令 echo y', exactKey });
+    await other.service.ask({ summary: '执行命令 echo y', exactKey });
+    expect(other.rec.asked).toHaveLength(2); // 未获会话粘性
+    expect(other.rec.decided[0]).toEqual({ approvalId: expect.any(String), decision: 'approve', source: 'user' });
+  });
+
+  it('两键并查的子集预批同律：精确键宽档（danger）入账后同命令更严档（workspace-write）免问 source=subset', async () => {
+    const { service } = scopedRig(sessionAlways);
+    await service.ask({
+      summary: '执行命令 npm run build',
+      exactKey: { target: 'bash-exact npm run build', tier: 'danger' },
+    });
+    const strict = await service.ask({
+      summary: '执行命令 npm run build',
+      exactKey: { target: 'bash-exact npm run build', tier: 'workspace-write' },
+    });
+    expect(strict).toEqual({ outcome: 'allowed-once', source: 'subset' });
+  });
+});
+
+describe('落表结果位（04 §9 L354 行尾主控裁定注——persistToolPolicy 返回 appended / duplicate / rejected）', () => {
+  const ask = {
+    summary: '执行命令 npm run build',
+    suggestedEntry: { tool: 'bash', pattern: 'npm run' },
+    stickyKey: { target: 'bash npm run', tier: 'workspace-write' as const },
+  };
+
+  it('appended：decided 落 always 且不携 scope（落表级——scope 只属会话级形；甲路 F1 / 变异 A05·A07）、粘性入账（同键再问免问）——既有形零变', async () => {
+    const { rec, service, writes } = scopedRig({ answer: 'always', persistResult: 'appended' });
+    await service.ask(ask);
+    // 整记录相等（非只取 decision 位）：落表级 always 的 decided 无 scope 键——条件若放宽到「任何在表形」即红
+    expect(rec.decided[0]).toEqual({ approvalId: expect.any(String), decision: 'always', source: 'user' });
+    expect(writes()).toBe(1);
+    await service.ask(ask);
+    expect(rec.asked).toHaveLength(1); // 粘性命中
+  });
+
+  it('【修前红】rejected（文件坏形期写盘被拒）：decided 不虚落 always——回落 approve、粘性不入账（同键再问仍问）', async () => {
+    const { rec, service, writes } = scopedRig({ answer: 'always', persistResult: 'rejected' });
+    const result = await service.ask(ask);
+    expect(result).toEqual({ outcome: 'allowed-once', source: 'user' });
+    expect(writes()).toBe(1);
+    expect(rec.decided[0]?.decision).toBe('approve'); // 修前：'always'（回调回 void、服务恒记在表）
+    expect(rec.decided[0]?.scope).toBeUndefined();
+    await service.ask(ask);
+    expect(rec.asked).toHaveLength(2); // 修前：1（粘性照入账）
+  });
+
+  it('duplicate（条目已在文件）：decided 落 always 且不携 scope（落表级）、粘性入账', async () => {
+    const { rec, service } = scopedRig({ answer: 'always', persistResult: 'duplicate' });
+    await service.ask(ask);
+    expect(rec.decided[0]).toEqual({ approvalId: expect.any(String), decision: 'always', source: 'user' });
+    await service.ask(ask);
+    expect(rec.asked).toHaveLength(1);
+  });
+
+  it('写入回调缺席：always 防御收口视同 approve（always 面关闭——既有形零变）', async () => {
+    const { rec, service } = scopedRig({ answer: 'always' });
+    await service.ask(ask);
+    expect(rec.decided[0]?.decision).toBe('approve');
   });
 });

@@ -275,7 +275,7 @@ import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
 import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
 import { PickerOverlayHost } from '../panels/picker-surface.js';
-import { DangerTierConfirm } from '../panels/danger-tier-confirm.js';
+import { DangerTierConfirm, type DangerConfirmPolicyInput } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
 import { MarketPicker, type MarketPanelActions, type MarketPanelModel } from '../panels/market-picker.js';
 import { SetupWizardPanel } from '../panels/setup-wizard.js';
@@ -2398,13 +2398,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly footerGitRoot: (() => string) | undefined;
   /** 行1 模型短名缓存（注⑪②——id 尾段；setFooterModel 活写，ctrl+p 联动回迁） */
   private footerModelShort = '';
-  /** 行1 模式词缓存（rebuildFooter 低频锚拉 tiers.mode——MODE_SHORT 装配侧换词） */
+  /** 行1 模式词缓存（rebuildFooter 低频锚拉 tiers.mode——modeShortWord 装配侧换词〔按档 × 策略对取〕） */
   private footerMode: string | null = null;
   /** 行1 思考短词缓存（rebuildFooter 低频锚拉） */
   private footerThinking: string | null = null;
   /** 行2 沙箱原词缓存（rebuildFooter 低频锚拉——原词表示，SANDBOX_MODE_SHORT） */
   private footerSandbox: string | null = null;
-  /** 行1 模式槽警示档缓存（tiers.sandboxDanger——YOLO error 色） */
+  /** 行1 模式槽警示档缓存（tiers.sandboxDanger——danger 档 error 色，按档取、不看审批策略） */
   private footerModeDanger = false;
   /**
    * shell 直达态缓存（47 轮件 B——syncShellMode 翻转守卫）：modeDanger 是
@@ -4242,17 +4242,30 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 切档、取消留原档；回调二择一恰一次（先收副屏再回调——picker 族同序律）。
    * 副屏占用返 false——调用位据此**保守不切档**（fail-closed：闸开不出来就不进
    * 档，无任何绕过路）。返 boolean 同 openPermissions 律。
+   *
+   * `policy` = 陈述段取形入参（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日
+   * 批注 ①「装配位入参增现策略词」+ 主控补充注〔承 S2〕② 第三形）：现策略词（开闸前读
+   * 的会话 fold 现值——读失败不开闸，归装配位）/ 本次命令的显式策略词 / 配对目标策略词；
+   * 本层只透传给面板件取形（channels 不 import conversation / host——策略词由宿主注入）。
    */
-  openDangerTierConfirm(onConfirm: () => void, onCancel: () => void): boolean {
+  openDangerTierConfirm(
+    onConfirm: () => void,
+    onCancel: () => void,
+    policy: DangerConfirmPolicyInput,
+    onClosed?: () => void,
+  ): boolean {
     if (this.hasOpenPanel()) return false;
     const handle = this.openFullView(
       new DangerTierConfirm({
         onConfirm,
         onCancel,
+        policy,
         sessionId: this.sessionId,
         theme: this.theme, // 头行 accent / 警示段 error 色 / 在选行样式派生
         onExit: () => this.closeAlt(),
         onQuit: this.quitFromOverlay(),
+        // 外部收屏单源钩（07 §4.1 L322 收尾注〔F-B2〕）：经 AltScreenHost / ViewStack onClosed 通知宿主结算
+        ...(onClosed !== undefined ? { onClosed } : {}),
       }),
     );
     if (handle === null) return false;

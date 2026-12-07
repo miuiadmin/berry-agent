@@ -99,7 +99,7 @@
       "since": "1.0",
       "desc": "审批 ask 呈现载荷（07 §4.3——通道侧形）：channels 与 safety 边表互无边（02 §4.1），safety 侧 ApprovalRequest 经装配根映射注入本形；`suggestedEntry` = 「始终允许」草案条目（04 §9 ③ 策略表 allow 条目回写目标；无草案 = always 选项语义上不呈现、防御收口视同 approve）",
       "kind": "interface",
-      "sig": "db0d0c6baa87b8c6"
+      "sig": "eeacaaea894cc790"
     },
     {
       "symbol": "ApprovalDecideAnswer",
@@ -117,7 +117,7 @@
       "since": "1.0",
       "desc": "审批应答伴行载荷（B1——04 §9：decision 袋——answer 位维持闭集不动，伴行键统一收本袋单源〔二轮快冷读新-2〕）",
       "kind": "interface",
-      "sig": "33da7d802b761260"
+      "sig": "6750bb4732a64451"
     },
     {
       "symbol": "AssistantMessage",
@@ -253,6 +253,33 @@
       "desc": "自定义角色消息（content 载荷形状由角色定义自裁——toLlm 映射的输入）",
       "kind": "interface",
       "sig": "06dea5b0a8b35e29"
+    },
+    {
+      "symbol": "DANGEROUS_COMMAND_MEMBERS",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "危险命令识别 v1 闭集的机面成员标识（十员 D1–D10——04 §9 L350 本日批注 ② 危险命令识别 v1 闭集 + 主控裁定注〔D1 扩认递归删除 / D3 扩认全 7 模式字面 / 新增 D10〕；成员取舍定形「成员总表自此十员」）",
+      "kind": "const",
+      "sig": "8bb2e2e4660580be"
+    },
+    {
+      "symbol": "DANGEROUS_COMMAND_MEMBER_NAMES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "成员人面词映射表",
+      "kind": "const",
+      "sig": "8646aeb8a5df0ee3"
+    },
+    {
+      "symbol": "DangerousCommandMember",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "危险命令成员机面标识（D1–D10 十员闭集）",
+      "kind": "type",
+      "sig": "911b6c4865fe41c6"
     },
     {
       "symbol": "DeliverChannel",
@@ -468,6 +495,15 @@
       "desc": "Job 终态载荷（settle 时落——first-wins 封口后的不可变值）",
       "kind": "interface",
       "sig": "8b37d3953546febf"
+    },
+    {
+      "symbol": "LENGTH_TRUNCATED_MESSAGE",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "length 截断宿主兜底文案（单源）：供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable 落库 / 投影拉取 / message_end 事件三路同源可见",
+      "kind": "const",
+      "sig": "b9f7859ba973fd47"
     },
     {
       "symbol": "LlmContext",
@@ -1429,6 +1465,15 @@
       "sig": "c1e61b6b589b7a21"
     },
     {
+      "symbol": "inWindowTokensOf",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "在窗口径 token 全和：`input + output + cacheRead + cacheWrite`——上下文槽呈现构造位（`context_usage.usedTokens`）与自动压缩判阈供笔位共调的**单源纯函数**（契约面，两处不各写一遍）",
+      "kind": "function",
+      "sig": "d1dd07978646649e"
+    },
+    {
       "symbol": "isKnownErrorCode",
       "module": "berry-agent",
       "tier": "stable",
@@ -1930,7 +1975,7 @@
       "module": "services",
       "tier": "stable",
       "since": "1.0",
-      "desc": "数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全八字段，两路同生效：数值是宿主机制参数非策略算法）",
+      "desc": "数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全九字段〔含退役别名 materialBudgetChars〕，两路同生效：数值是宿主机制参数非策略算法）",
       "sig": "eaed545e9db39e4a"
     },
     {
@@ -2334,18 +2379,25 @@
       "desc": "会话级沙箱状态 = fold(events)，append 即切换、重放即恢复（无独立配置存储）"
     },
     {
+      "symbol": "session/approval-policy",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "会话级审批策略档位 = fold(events)，append 即切换、重放即恢复（档位族第四员，sandbox/mode·session/thinking-level·session/model 同形——05 §1.1 2026-12-05 YOLO 模式对与会话级审批策略批入表行）：载荷 {policy（四值 ask／on-request／auto-approve／never）, source（explicit／mode-pair——写入者恒写，读侧两用：离开 danger 的恢复规则取最近一条 explicit ?? boot、/permissions 与 /approval status 的来源词；缺席或值域外按 mode-pair 保守读不铸码）}；fold 末条胜出、全量正扫，policy 坏词 fail-loud（APPROVAL_POLICY_INVALID——执法位读失败 fail-closed 拒执行、呈现位按各位既有降级）；fallback 必填 = boot 解析值（CLI 旗标 > settings.json approvalPolicy > 代码常量 on-request）；写入者 = conversation 件档位切换面（/permissions 弹层条目与内联形写 explicit、TUI 模式对经 R03 确认闸写 mode-pair；ACP session/set_mode 与 webui 档位面只写 sandbox/mode 不配对），插件面零写入位；执法消费 = 守门行 (5′) 免问位与审批服务 never 分支——即刻生效于后续工具调用；各会话独立 fold（子代理会话无策略事件时回落栈级 boot 值）；不进模型可见面（log-only——无披露腿）"
+    },
+    {
       "symbol": "session/end-seed",
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "fork 种子边界标记（data 为空对象，边界即事件自身 seq）"
+      "desc": "fork 种子边界标记（data 为空对象，边界即事件自身 seq）；会话粗状态的状态决定词——尾条即它读 idle（分叉子会话从未起跑，不继承种子前缀末态），boot 重挂回扫遇之即止（非中性——分叉子会话不继承父会话的停靠登记）"
     },
     {
       "symbol": "session/model",
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "会话级模型档位 = fold(events)，append 即切换、重放即恢复（挖掘 52 轮件 B 入册——档位族第三员，sandbox/mode·session/thinking-level 同形；写入者 = conversation 件档位切换面〔/model 面板与 ctrl+p 双入口单源〕，插件面零写入位单写者律；消费 = run 起 driver 取 fold 现值 ?? 栈基线 + 悬空校验回落〔指向已删渠道时 warn 降级〕）"
+      "desc": "会话级模型档位 = fold(events)，append 即切换、重放即恢复（挖掘 52 轮件 B 入册——档位族第三员，sandbox/mode·session/thinking-level 同形；写入者 = conversation 件档位切换面〔/model 面板与循环腿 global.model-cycle——现无缺省键、可自绑——双入口单源〕，插件面零写入位单写者律；消费 = run 起 driver 取 fold 现值 ?? 栈基线 + 悬空校验回落〔指向已删渠道时 warn 降级〕）"
     },
     {
       "symbol": "session/notice",

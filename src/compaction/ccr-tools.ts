@@ -75,16 +75,44 @@ function directoryText(events: readonly SessionEvent[]): string {
   return `本会话已归档压缩段（hash 传入 ccr_retrieve 可取回原文）：\n${lines.join('\n')}`;
 }
 
-/** 区间命中形：事件切片重导 + 分段续取窗口（冷读闸 M1——至少渲染一条 + 预算累加） */
+/**
+ * 命中区间表（05 §2.1 压缩可逆性 CCR 归档映射行尾 2026-12-06 批注〔批 E 续接完整性律〕
+ * 「检索命中主遮蔽指令后原文 = 同一 summarySeq 全部区间」）：主遮蔽指令（携 ccrHash 的
+ * 块内首条）与其从遮蔽指令（同 summarySeq、不携 ccrHash）的 surfaceOp 区间按 seq 升序
+ * 取齐——同一块的全部区间；坏形（缺 summarySeq / 缺信封）跳过。单区间块恒一段。
+ */
+function rangesOfHit(events: readonly SessionEvent[], hit: SessionEvent): { start: number; end: number }[] {
+  const hitData = hit.data as { summarySeq?: unknown } | null;
+  const summarySeq = typeof hitData === 'object' && hitData !== null ? hitData.summarySeq : undefined;
+  const ranges: { start: number; end: number }[] = [];
+  if (hit.surfaceOp !== undefined) ranges.push({ start: hit.surfaceOp.start, end: hit.surfaceOp.end });
+  if (typeof summarySeq !== 'number') return ranges;
+  for (const event of events) {
+    if (event === hit || event.type !== 'compaction/surface' || event.surfaceOp === undefined) continue;
+    const data = event.data as { summarySeq?: unknown } | null;
+    if (typeof data !== 'object' || data === null || data.summarySeq !== summarySeq) continue;
+    ranges.push({ start: event.surfaceOp.start, end: event.surfaceOp.end });
+  }
+  return ranges.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * 区间命中形：事件切片重导 + 分段续取窗口（冷读闸 M1——至少渲染一条 + 预算累加）。
+ * 多区间块：入参为区间表——各区间切片分别 deriveMessages 后按 seq 序拼接（区间互不
+ * 相交、各自配对完整——拼接序 = 并集的 seq 序）；`fromMessage` 为并集上的 0 基序、
+ * 跨区间连续（续取位律不变——检索续取位在并集上跨区间连续）。
+ */
 function rangeText(
   events: readonly SessionEvent[],
-  start: number,
-  end: number,
+  ranges: readonly { start: number; end: number }[],
   fromMessage: number,
   budget: number,
 ): string {
-  const slice = events.filter((event) => event.seq >= start && event.seq <= end);
-  const messages = deriveMessages(slice);
+  const messages: ProjectedMessage[] = [];
+  for (const range of ranges) {
+    const slice = events.filter((event) => event.seq >= range.start && event.seq <= range.end);
+    messages.push(...deriveMessages(slice));
+  }
   if (messages.length === 0) return '区间不可读：遮蔽区间内无可重导的消息（事件残缺或形态不规则）。';
   const from = Math.max(0, Math.min(fromMessage, messages.length - 1));
   const rendered: string[] = [];
@@ -149,13 +177,14 @@ export function createCcrRetrieveTool(deps: CcrToolsDeps): readonly ToolDefiniti
             ],
           };
         }
-        const op = hit.surfaceOp;
-        if (op === undefined) {
+        // 多区间块：命中主遮蔽指令后原文 = 同一 summarySeq 全部区间（主 + 从遮蔽指令）
+        const ranges = rangesOfHit(events, hit);
+        if (ranges.length === 0) {
           return { content: [{ type: 'text', text: '区间不可读：归档事件缺少区间信封（数据形态异常）。' }] };
         }
         const fromMessage =
           typeof args.fromMessage === 'number' && Number.isFinite(args.fromMessage) ? args.fromMessage : 0;
-        return { content: [{ type: 'text', text: rangeText(events, op.start, op.end, fromMessage, budget) }] };
+        return { content: [{ type: 'text', text: rangeText(events, ranges, fromMessage, budget) }] };
       },
     },
   ];

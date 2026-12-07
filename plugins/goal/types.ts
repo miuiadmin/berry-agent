@@ -170,13 +170,19 @@ export interface GoalSessionFace {
   appendPaused(sessionId: string): void;
   /**
    * 会话事件尾窗窄读（L4-1 boot 重挂腿——04 §5 停靠登记 daemon 重启恢复律：
-   * 装载期尾词判据的读面，钉尾窗 W 条不整载会话日志）。结构兼容 persist
-   * queryEvents（QueryEventsFilter 必填仅 sessionId；fromSeq 闭区间 seq >= ?
+   * 装载期尾词判据的读面，分段回扫每段钉 [fromSeq, toSeq] 闭区间配 limit 段长，不整载会话日志）。
+   * 结构兼容 persist queryEvents（QueryEventsFilter 必填仅 sessionId；fromSeq / toSeq 闭区间、
    * 升序只向前；返回 events 只读投影）。词面独立律照 GoalJobsFace 惯例——
    * 本面收窄形，装配真身透传 persistence。缺席（测试替身形）= boot 扫描
    * 诚实跳过（诚实缺席律——生产装配恒在场）。
    */
-  queryEvents?(filter: { sessionId: string; fromSeq: number; limit: number }): { events: readonly SessionEvent[] };
+  queryEvents?(filter: {
+    sessionId: string;
+    fromSeq: number;
+    /** 闭区间上界（boot 重挂回扫的段读对 seq 区间精确——不依赖 time 序；04 §5 L4-1 行尾 2026-12-06 批注） */
+    toSeq?: number;
+    limit: number;
+  }): { events: readonly SessionEvent[] };
   /**
    * 会话行尾 seq 读面（L4-1 同上——last_seq 取值源，obs-b tailEvent 同源读
    * 形）。结构兼容 persist SessionRow（lastSeq 字段超集收窄）。缺席 = boot

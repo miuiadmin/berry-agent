@@ -123,6 +123,8 @@ function rigStack(rt: HostRuntime, ws: string) {
     model: 'faux-sub/m1',
     env: {},
     workspace: () => ws,
+    // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本文件子代理审批升父面 / needs-human 等锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+    approvalPolicy: 'ask',
   });
   return { faux, stack };
 }

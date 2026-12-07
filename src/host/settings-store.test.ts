@@ -139,20 +139,28 @@ describe('readHostSettings（读侧——缺席零负担 + 坏形降级）', () 
     expect(load.settings).toEqual({ sandboxMode: 'read-only', approvalPolicy: 'ask' });
     expect(load.healthy).toBe(true);
   });
-  it('approvalPolicy 三值受理（R190——既有键加法扩值，缺省 ask 不动）：on-request 读入；值域外忽略点名（点名带三值域）', () => {
+  it('approvalPolicy 四值受理（R190 既有键加法扩值 + 2026-12-07 闭集四值——码面冷读甲路 S5：auto-approve 读入）：值域外忽略点名（点名带四值域；auto_approve / always 亦坏词）', () => {
     const dir = tmpDir('settings-policy-r190-');
-    for (const policy of ['ask', 'on-request', 'never'] as const) {
+    for (const policy of ['ask', 'on-request', 'auto-approve', 'never'] as const) {
       writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: policy }));
       // 修前红：旧值域表两值——on-request 落未知键 warn 被丢
       expect(readHostSettings(dir).settings).toEqual({ approvalPolicy: policy });
     }
     // 值域外：忽略该键 + warn 点名（好键照常生效）——点名清单列全三值
-    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'yolo', sandboxMode: 'read-only' }));
-    const { warnings, warn } = captureWarn();
-    const bad = readHostSettings(dir, { warn });
-    expect(bad.healthy).toBe(true);
-    expect(bad.settings).toEqual({ sandboxMode: 'read-only' });
-    expect(warnings.some((w) => w.includes('approvalPolicy 值域外') && w.includes('on-request'))).toBe(true);
+    for (const badWord of ['yolo', 'auto_approve', 'always']) {
+      writeFileSync(
+        join(dir, SETTINGS_BASENAME),
+        JSON.stringify({ approvalPolicy: badWord, sandboxMode: 'read-only' }),
+      );
+      const { warnings, warn } = captureWarn();
+      const bad = readHostSettings(dir, { warn });
+      expect(bad.healthy, badWord).toBe(true);
+      expect(bad.settings, badWord).toEqual({ sandboxMode: 'read-only' });
+      expect(
+        warnings.some((w) => w.includes('approvalPolicy 值域外') && w.includes('auto-approve')),
+        badWord,
+      ).toBe(true);
+    }
   });
   it('approvalPolicy 坏值点名文案表驱动（Wave 3b 泳道 1 冷读 S4）：值域列举取自 safety APPROVAL_POLICY_MODES——表内每一值都在点名文案里，用例随表走（下次扩值不漂移）', () => {
     const dir = tmpDir('settings-policy-warn-table-');
@@ -742,6 +750,150 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     expect(warnings.some((w) => w.includes('thinkingBudgets 级别「xhigh」不支持'))).toBe(true);
     expect(warnings.some((w) => w.includes('thinkingBudgets.low 须为 ≥1 的整数'))).toBe(true);
   });
+
+  it('批 C·① 上下文窗口声明位好形读入：渠道级 contextWindow + 按模型覆盖表两键原样入投影（修前红：两键按未知键丢条）', () => {
+    const dir = tmpDir('settings-c-window-good-');
+    const declared = {
+      ...GOOD['oa-gw'],
+      contextWindow: 200_000,
+      contextWindowByModel: { g1: 64_000 },
+    };
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customProviders: { 'win-gw': declared } }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(load.settings.customProviders?.['win-gw']).toEqual(declared);
+    expect(warnings).toEqual([]); // 全好零 warn（覆盖表键在清单内）
+  });
+
+  it('批 C·① 渠道级 contextWindow 值域：0 / 负 / 非整数 / 非数 / 小于 8,192 = 条目级坏形丢条点名（判据单源在 llm 域）', () => {
+    const dir = tmpDir('settings-c-window-bad-');
+    const bad = {
+      'win-zero': { ...GOOD['oa-gw'], contextWindow: 0 },
+      'win-neg': { ...GOOD['oa-gw'], contextWindow: -1 },
+      'win-frac': { ...GOOD['oa-gw'], contextWindow: 1.5 },
+      'win-str': { ...GOOD['oa-gw'], contextWindow: '128000' },
+      'win-small': { ...GOOD['oa-gw'], contextWindow: 8_191 },
+      'win-ok': { ...GOOD['oa-gw'], contextWindow: 8_192 },
+    };
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customProviders: bad }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(Object.keys(load.settings.customProviders ?? {})).toEqual(['win-ok']); // 下界 8,192 恰好放行
+    for (const id of ['win-zero', 'win-neg', 'win-frac', 'win-str', 'win-small']) {
+      expect(
+        warnings.some((w) => w.includes(`customProviders.${id} 坏形（contextWindow 须为不小于 8,192 的整数）`)),
+        id,
+      ).toBe(true);
+    }
+  });
+
+  it('批 C·① 键闭集 10 → 12：未知键仍丢条点名，点名文案计数随闭集单源（12）', () => {
+    const dir = tmpDir('settings-c-window-closed-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({ customProviders: { 'extra-key': { ...GOOD['oa-gw'], whoops: 1 } } }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(load.settings.customProviders).toEqual({});
+    expect(warnings.some((w) => w.includes('未知键「whoops」') && w.includes('仅认 12 个键'))).toBe(true);
+  });
+
+  it('批 C·① 覆盖表清单外键降子键：条目保留 + 该键丢弃 + warn 点名；坏值子键同律；好键与渠道级不动（修前红：整条按未知键丢）', () => {
+    const dir = tmpDir('settings-c-window-stray-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'win-gw': {
+            ...GOOD['oa-gw'],
+            models: ['g1', 'tiny'], // tiny 在清单内——走「坏值子键」律（gone 才是清单外键）
+            contextWindow: 128_000,
+            contextWindowByModel: { g1: 64_000, gone: 32_000, tiny: 100 },
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const def = load.settings.customProviders?.['win-gw'];
+    expect(def).toBeDefined(); // 条目保留（整条丢渠道过重——键域依赖 models 的嵌套记录）
+    expect(def?.contextWindow).toBe(128_000); // 渠道级不动
+    expect(def?.contextWindowByModel).toEqual({ g1: 64_000 }); // 清单外键 gone 与坏值 tiny 降子键
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.win-gw') && w.includes('「gone」') && w.includes('不在该渠道模型清单内'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.win-gw') && w.includes('「tiny」') && w.includes('不小于 8,192'),
+      ),
+    ).toBe(true);
+    // 乙 N6：子键坏值点名文案读顺（「…「tiny」值须为不小于 8,192 的整数——已忽略该键」，不再复用渠道级「contextWindow 须为」措辞）
+    expect(
+      warnings.some(
+        (w) =>
+          w === '配置键 customProviders.win-gw 的 contextWindowByModel「tiny」值须为不小于 8,192 的整数——已忽略该键',
+      ),
+    ).toBe(true);
+    expect(warnings.filter((w) => w.includes('customProviders.win-gw 坏形'))).toEqual([]); // 非条目级
+  });
+
+  it('批 C 冷读清偿（甲 S1）：覆盖表 `__proto__` 自有子键 → 点名丢弃、条目保留、兄弟好键不动（修前红：静默丢键零点名）', () => {
+    const dir = tmpDir('settings-c-window-proto-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'win-proto': {
+            ...GOOD['oa-gw'],
+            models: ['g1', '__proto__'],
+            contextWindowByModel: JSON.parse('{"__proto__":200000,"g1":64000}') as Record<string, number>,
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const def = load.settings.customProviders?.['win-proto'];
+    expect(def).toBeDefined(); // 条目保留
+    expect(def?.contextWindowByModel).toEqual({ g1: 64_000 });
+    expect(Object.hasOwn(def?.contextWindowByModel ?? {}, '__proto__')).toBe(false);
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.win-proto') && w.includes('「__proto__」') && w.includes('不允许作为覆盖键'),
+      ),
+    ).toBe(true);
+    expect(warnings.filter((w) => w.includes('customProviders.win-proto 坏形'))).toEqual([]);
+  });
+
+  it('批 C·① 覆盖表边界形：空表放行为无操作；非对象形 = 条目级坏形丢条点名；全表被修剪后键不落（空表无操作不留空壳）', () => {
+    const dir = tmpDir('settings-c-window-edge-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'win-empty': { ...GOOD['oa-gw'], contextWindowByModel: {} },
+          'win-arr': { ...GOOD['oa-gw'], contextWindowByModel: [] },
+          'win-num': { ...GOOD['oa-gw'], contextWindowByModel: 128000 },
+          'win-allgone': { ...GOOD['oa-gw'], contextWindowByModel: { gone: 64_000 } },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const providers = load.settings.customProviders ?? {};
+    expect(Object.keys(providers).sort()).toEqual(['win-allgone', 'win-empty']);
+    expect(providers['win-empty']?.contextWindowByModel).toEqual({}); // 空表原样（与 models 空数组放行同形）
+    expect(providers['win-allgone']).not.toHaveProperty('contextWindowByModel'); // 全表被修剪 → 键不落
+    expect(warnings.some((w) => w.includes('customProviders.win-arr 坏形（contextWindowByModel 须为对象）'))).toBe(
+      true,
+    );
+    expect(warnings.some((w) => w.includes('customProviders.win-num 坏形（contextWindowByModel 须为对象）'))).toBe(
+      true,
+    );
+  });
 });
 
 describe('readRawCustomProviders（#2 前半——写侧合并基单源：原始文件原样供料，04 §9 ⑥ 2026-09-29 笔）', () => {
@@ -922,5 +1074,63 @@ describe('Wave 3b R141：settings requestUserInput 布尔开关', () => {
     const disk = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
     expect(disk.requestUserInput).toBe(false);
     expect(disk.customKey).toBe(99);
+  });
+});
+
+describe('屏幕模型 B10：settings fullscreenTranscript 布尔键（04 篇 L354 校验律）', () => {
+  it('读侧接受 true/false，缺席为 undefined，非 boolean 忽略点名警告且不殃及其余键；写侧单键增量落盘保留未知键、坏文件拒写', () => {
+    const dir = tmpDir('settings-ft-');
+    // 1) true / false 均正常读入且不落未知键 warn
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({ fullscreenTranscript: true, sandboxMode: 'read-only' }),
+    );
+    const okTrue = captureWarn();
+    const loadTrue = readHostSettings(dir, { warn: okTrue.warn });
+    expect(loadTrue.healthy).toBe(true);
+    expect(loadTrue.settings.fullscreenTranscript).toBe(true);
+    expect(loadTrue.settings.sandboxMode).toBe('read-only');
+    expect(okTrue.warnings).toEqual([]);
+
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: false }));
+    const okFalse = captureWarn();
+    expect(readHostSettings(dir, { warn: okFalse.warn }).settings.fullscreenTranscript).toBe(false);
+    expect(okFalse.warnings).toEqual([]);
+
+    // 2) 非 boolean 忽略点名警告，好键照常生效
+    for (const badVal of ['true', '1', 1, null, {}]) {
+      writeFileSync(
+        join(dir, SETTINGS_BASENAME),
+        JSON.stringify({ fullscreenTranscript: badVal, sandboxMode: 'read-only' }),
+      );
+      const bad = captureWarn();
+      const loadBad = readHostSettings(dir, { warn: bad.warn });
+      expect(loadBad.healthy).toBe(true);
+      expect(loadBad.settings.fullscreenTranscript).toBeUndefined();
+      expect(loadBad.settings.sandboxMode).toBe('read-only');
+      expect(bad.warnings.some((w) => w.includes('fullscreenTranscript'))).toBe(true);
+    }
+
+    // 3) 缺席为 undefined
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({}));
+    expect(readHostSettings(dir).settings.fullscreenTranscript).toBeUndefined();
+
+    // 4) 写侧单键增量合并保留未知键与已有键
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark', userNote: 'keep-me' }));
+    expect(writeHostSettings(dir, { fullscreenTranscript: true })).toBe('written');
+    const diskAfterTrue = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(diskAfterTrue).toEqual({ theme: 'dark', userNote: 'keep-me', fullscreenTranscript: true });
+    // 写回 false 且写他键不动 fullscreenTranscript
+    expect(writeHostSettings(dir, { fullscreenTranscript: false })).toBe('written');
+    expect(writeHostSettings(dir, { sandboxMode: 'read-only' })).toBe('written');
+    const diskAfterOther = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
+    expect(diskAfterOther.fullscreenTranscript).toBe(false);
+    expect(diskAfterOther.sandboxMode).toBe('read-only');
+    expect(diskAfterOther.userNote).toBe('keep-me');
+
+    // 5) 坏 JSON 拒写返回 rejected
+    const badDir = tmpDir('settings-ft-bad-');
+    writeFileSync(join(badDir, SETTINGS_BASENAME), '{bad json');
+    expect(writeHostSettings(badDir, { fullscreenTranscript: true })).toBe('rejected');
   });
 });

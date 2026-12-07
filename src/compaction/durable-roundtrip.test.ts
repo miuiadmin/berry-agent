@@ -38,6 +38,7 @@ import {
 } from '../persist/index.js';
 import { deriveMessages, type ProjectedMessage, type SessionLog } from '../session/index.js';
 import { SUMMARY_PREFIX } from './policy.js';
+import { ccrDirectoryOf } from './ccr.js';
 import { createCompactionService } from './service.js';
 
 /** 摘要替身正文（测试 fixture——固定字符串非模型产物） */
@@ -167,5 +168,93 @@ describe('压缩事件 durable 往返（write-behind 落库 → 重开可见 →
     const forked = p2.createSeededSession(reopened, { origin: 'fork', parentId: log.sessionId });
     expect(forked.projection()).toEqual(liveProjection as ProjectedMessage[]);
     expect(forked.projectedChars()).toBe(log.projectedChars());
+  });
+});
+
+/** 失败尾 + retry 载体（driver occludeFailedTail 同形——蒙布 [错误 assistant, 高水位]） */
+function retryHole(log: SessionLog, n: number): void {
+  log.append('user/message', { content: `第${n}轮任务`, source: 'user' });
+  log.append('turn/start', {});
+  const corpse = log.append('assistant/message', { content: [], stopReason: 'error', errorMessage: 'x' });
+  log.append('turn/end', { reason: 'error' });
+  const end = log.events().length - 1;
+  const seqs: number[] = [];
+  for (let seq = corpse.seq; seq <= end; seq++) seqs.push(seq);
+  log.appendWithSurfaceOp(
+    'llm/retry',
+    { attempt: 1, maxAttempts: 5, delayMs: 0, phase: 'scheduled', reason: 'overflow' },
+    { op: 'replace', start: corpse.seq, end },
+    seqs,
+  );
+}
+
+describe('压缩批 E：多区间单块压缩的 durable 往返（05 §2.1 `compaction/surface` 词表行 2026-12-06 批注）', () => {
+  it('多 surface 块（蒙布两侧同一块）：start → 载体 → surface ×N 同 summarySeq → end 经异步批落重开全可见、各信封与溯源链往返保真、主 / 从指令载荷位保真、fold 重建 = 活体投影（重开与 fork 皆然）、回溯目录一压缩一条', async () => {
+    const dbPath = join(dir, 'rt-multi.db');
+    const secretKey = ephemeralSecretKey();
+    const p1 = openPersistence(dbPath, secretKey);
+    const log = p1.createSession({ origin: 'conversation' });
+    const service = createCompactionService({
+      channel: { complete: async () => ({ text: FIXED_SUMMARY }) },
+      config: FIRE_CONFIG,
+      warn: () => undefined,
+    });
+    for (let n = 1; n <= 4; n++) runRound(log, n);
+    retryHole(log, 5); // 蒙布孔——两侧的可压消息同一块入案（续接完整性律）
+    for (let n = 6; n <= 9; n++) runRound(log, n);
+    service.handleRunSettled({ log, usage: { input: 100_000 } });
+    await service.drain();
+
+    const liveEvents = log.events();
+    const liveSurfaces = liveEvents.filter((event) => event.type === 'compaction/surface');
+    expect(liveSurfaces.length).toBeGreaterThanOrEqual(2); // 蒙布之前 ｜ 孔后至 tail 界——两区间一块（修前：单区间止于蒙布之前）
+    const liveSummary = liveEvents.find(
+      (event) => event.type === 'user/message' && (event.data as { source?: string }).source === 'compaction',
+    )!;
+    const liveProjection = log.projection();
+    expect(liveEvents.filter((event) => event.type === 'compaction/start')).toHaveLength(1);
+    expect(liveEvents.at(-1)!.data).toMatchObject({ reason: 'completed' });
+    // 主 / 从指令载荷位：首条携 ccrHash、其余不携；规模两件 = 合计、同一 summarySeq
+    const endData = liveEvents.at(-1)!.data as { occludedMessages: number; occludedChars: number };
+    liveSurfaces.forEach((surface, index) => {
+      expect(surface.data).toMatchObject({
+        summarySeq: liveSummary.seq,
+        occludedMessages: endData.occludedMessages,
+        occludedChars: endData.occludedChars,
+      });
+      expect('ccrHash' in (surface.data as object)).toBe(index === 0);
+    });
+
+    await p1.close();
+
+    const p2 = openPersistence(dbPath, secretKey);
+    const loaded = p2.loadSession(log.sessionId);
+    const reopened = loaded.log.events();
+    const reopenedSurfaces = reopened.filter((event) => event.type === 'compaction/surface');
+    expect(reopened.map((event) => event.type)).toEqual(liveEvents.map((event) => event.type));
+    expect(reopened.map((event) => event.seq)).toEqual(liveEvents.map((event) => event.seq));
+    expect(reopenedSurfaces).toHaveLength(liveSurfaces.length);
+    // 各信封与溯源链逐键保真
+    reopenedSurfaces.forEach((surface, index) => {
+      expect(surface.surfaceOp).toEqual(liveSurfaces[index]!.surfaceOp);
+      expect(surface.sourceEventSeqs).toEqual(liveSurfaces[index]!.sourceEventSeqs);
+      expect(surface.data).toEqual(liveSurfaces[index]!.data);
+    });
+    const reopenedSummary = reopened.find(
+      (event) => event.type === 'user/message' && (event.data as { source?: string }).source === 'compaction',
+    )!;
+    expect(reopenedSummary.seq).toBe(liveSummary.seq);
+    // fold 重建对账：全量派生 = 活体投影 = 重开活体 fold；fork 同律
+    expect(deriveMessages(reopened)).toEqual(liveProjection as ProjectedMessage[]);
+    expect(loaded.log.projection()).toEqual(liveProjection as ProjectedMessage[]);
+    expect(loaded.log.projectedChars()).toBe(log.projectedChars());
+    const forked = p2.createSeededSession(reopened, { origin: 'fork', parentId: log.sessionId });
+    expect(forked.projection()).toEqual(liveProjection as ProjectedMessage[]);
+    // 回溯读数：重开日志上的 CCR 目录一压缩一条（只认主遮蔽指令）
+    expect(ccrDirectoryOf(reopened)).toHaveLength(1);
+    expect(ccrDirectoryOf(reopened)[0]).toMatchObject({
+      messages: endData.occludedMessages,
+      chars: endData.occludedChars,
+    });
   });
 });

@@ -17,7 +17,15 @@
  */
 
 import { BaseError } from '../contracts/index.js';
-import type { ApprovalOutcome, ApprovalRequest, SandboxBackend, SandboxMode, ToolPolicyDraft } from './types.js';
+import type {
+  ApprovalOutcome,
+  ApprovalPolicyMode,
+  ApprovalRequest,
+  DecisionSource,
+  SandboxBackend,
+  SandboxMode,
+  ToolPolicyDraft,
+} from './types.js';
 import { canonicalPath, deriveWritableRoots } from './roots.js';
 import { sensitiveReadFiles } from './sensitive.js';
 // 围禁面名册的 fs 写族面取自策略引擎同一名集（FS_WRITE_TOOLS——fs 写族定义唯一处）
@@ -291,41 +299,63 @@ export interface ValidEscalation {
   readonly justification: string;
 }
 
+/** 升权参数校验结论（非抛出形——守门评估序「升权单问律」(a) 位与工具腿同源消费） */
+export type EscalationCheck =
+  { readonly ok: true; readonly value: ValidEscalation } | { readonly ok: false; readonly message: string };
+
 /**
- * 升权参数校验（04 §8 严格变宽条全在此）：sandbox_permissions 与
- * justification 强制成对非空（空句同非法）；目标必须是合法升权档；必须
- * 严格变宽（非变宽请求不弹窗直接拒，防窄绕行与同档重试噪音）。
+ * 升权参数校验（非抛出形——2026-12-05 YOLO 线 Stage 2b-① 升权单问律：守门行 (a) 静态校验
+ * 位与工具腿前置校验同一纯函数，判据与报文单源）：sandbox_permissions 与 justification
+ * 强制成对非空（空句同非法）；目标必须是合法升权档；必须严格变宽（非变宽请求不弹窗
+ * 直接拒，防窄绕行与同档重试噪音）。抛出形见 validateEscalationArgs（同源——报文逐字同）。
  */
-export function validateEscalationArgs(args: EscalationArgs): ValidEscalation {
+export function checkEscalationArgs(args: EscalationArgs): EscalationCheck {
   const perm = args.sandboxPermissions?.trim();
   const just = args.justification?.trim();
   // 成对非空：一边有一边无 = 参数残缺，不给问询机会（04 §8「拒在 schema 段」）
   if (!perm && !just) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      '升权请求缺 sandbox_permissions 与 justification（两者必须成对提供）',
-    );
+    return {
+      ok: false,
+      message: '升权请求缺 sandbox_permissions 与 justification（两者必须成对提供）',
+    };
   }
   if (!perm || !just) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权参数不成对：sandbox_permissions=${JSON.stringify(perm ?? '')} justification=${JSON.stringify(just ?? '')}（两者必须成对非空）`,
-    );
+    return {
+      ok: false,
+      message: `升权参数不成对：sandbox_permissions=${JSON.stringify(perm ?? '')} justification=${JSON.stringify(just ?? '')}（两者必须成对非空）`,
+    };
   }
   if (!isSandboxMode(perm) || !ESCALATION_TARGETS.includes(perm)) {
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权目标模式非法：${perm}（合法目标：${ESCALATION_TARGETS.join(' / ')}）`,
-    );
+    return {
+      ok: false,
+      message: `升权目标模式非法：${perm}（合法目标：${ESCALATION_TARGETS.join(' / ')}）`,
+    };
   }
   if (!WIDER_MODES[args.current].includes(perm)) {
-    // 非严格变宽（变窄或同档）：不问询直接拒——变窄绕行与无意义重试都不进审批
-    throw new BaseError(
-      'SANDBOX_ESCALATION_INVALID',
-      `升权请求非严格变宽：${args.current} → ${perm}（当前模式只可升至 ${WIDER_MODES[args.current].join(' / ') || '（已是最高模式）'}）`,
-    );
+    // 非严格变宽（变窄或同档）：不问询直接拒——变窄绕行与无意义重试都不进审批。
+    // 无沙箱档报文（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 主控补充注末「残句随
+    // Stage 2 顺手修」）：已是最高模式不再拼「只可升至 （已是最高模式）」双括号残句
+    const wider = WIDER_MODES[args.current];
+    return {
+      ok: false,
+      message: `升权请求非严格变宽：${args.current} → ${perm}（${
+        wider.length > 0 ? `当前模式只可升至 ${wider.join(' / ')}` : '当前模式已是最高模式'
+      }）`,
+    };
   }
-  return { target: perm, justification: just };
+  return { ok: true, value: { target: perm, justification: just } };
+}
+
+/**
+ * 升权参数校验（抛出形——04 §8 严格变宽条：工具腿前置校验的既有消费位；判据与报文
+ * 经 checkEscalationArgs 单源，本函数只把不过结论折为 SANDBOX_ESCALATION_INVALID）。
+ */
+export function validateEscalationArgs(args: EscalationArgs): ValidEscalation {
+  const check = checkEscalationArgs(args);
+  if (!check.ok) {
+    throw new BaseError('SANDBOX_ESCALATION_INVALID', check.message);
+  }
+  return check.value;
 }
 
 /* ------------------------------------------------------------------ */
@@ -389,6 +419,64 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
   return `[sandbox: file access denied under ${mode}]`;
 }
 
+/** `auto-approve` 档升权拒回执前缀（守门升权单问位与 bash 腿升权审批拒回执共用——码前缀形、与 (3′) 同律不叠沙箱拒绝标记） */
+export const AUTO_APPROVE_ESCALATION_DENIED_PREFIX = '[sandbox: escalation denied]';
+
+/**
+ * `auto-approve` 档不发起升权原因句（单源——回执 (ii) `autoApproveEscalationDenial` 与 bash 腿
+ * 真沙箱拒绝尾注同引；04 §9 L350 2026-12-07 主控收尾注〔S-B3〕：`auto-approve` × 沙箱在座下
+ * 受真沙箱拒绝不拼 `escalationHintMarker()`，改拼本句，防模型循提示申请必拒升权白走一轮）。
+ */
+export const AUTO_APPROVE_ESCALATION_DENIED_REASON = '审批策略 auto-approve 不发起询问，也不授予沙箱外权限';
+
+/**
+ * `auto-approve` 档「围禁面之外的动作被拒」回执（`mode` = 当前沙箱档——拒收前缀沿既有
+ * `sandboxDenialMarker(mode)` 形；04 §9 L350 主控收尾注 ①(i) 定句逐字
+ * ——2026-12-07 全自动审批策略值批；07 §4.4 律二三段式：未执行 / 原因 / 出路；出路句
+ * 兼写 `/permissions` 与 settings.json 两路、不分入口形——「改 on-request」是恢复询问
+ * 不是放行，分两半如实）。**单源**：守门 (6) 恒拒位按本函数拼句；与拒收前缀同件。
+ */
+export function autoApproveOutsideDenial(mode: SandboxMode, summary: string): string {
+  return (
+    `${sandboxDenialMarker(mode)} 未执行：${summary}。审批策略 auto-approve 不发起询问；沙箱在座时沙箱之外的动作不放行。` +
+    '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）；' +
+    '要改为询问：/permissions --approval-policy=on-request，或把 settings.json 的 approvalPolicy 改为 on-request。'
+  );
+}
+
+/**
+ * `auto-approve` 档「携升权申请的围禁面调用被拒」回执（04 §9 L350 主控收尾注 ①(ii)
+ * 定句逐字——只在沙箱档 ≠ danger 时出；danger 下沿升权单问律同形处置、不出本句）。
+ * 升权拒回执不拼接「发起升权」提示（防模型循环升权——既有「拒绝是最终的」律同向）。
+ */
+export function autoApproveEscalationDenial(): string {
+  return (
+    `${AUTO_APPROVE_ESCALATION_DENIED_PREFIX} 未执行：沙箱升权申请。${AUTO_APPROVE_ESCALATION_DENIED_REASON}；` +
+    '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。'
+  );
+}
+
+/**
+ * `auto-approve` 启动提示（04 §9 L350 主控收尾注 ②——boot 解析值 = auto-approve 且沙箱档 ≠ danger
+ * 时出一行；按沙箱档两形定句逐字；文案单源——TUI 走既有启动诊断行、无人值守入口写 stderr
+ * 一行同引）。返回 undefined = 不出形（沙箱档 = danger：全自动已成立）。
+ */
+export function autoApproveStartupNotice(sandboxMode: SandboxMode): string | undefined {
+  switch (sandboxMode) {
+    case 'workspace-write':
+      return '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+    case 'read-only':
+      return '审批策略 auto-approve：沙箱在座（只读）——写入、执行与沙箱之外的动作一律直接拒绝；要完全允许请切换到无沙箱模式。';
+    default:
+      return undefined; // danger：全自动已成立——不出
+  }
+}
+
+/** 启动提示判据（锁 (k)：boot 策略 = auto-approve ∧ 沙箱档 ≠ danger——两入口同判同文案） */
+export function autoApproveStartupNoticeFor(policy: ApprovalPolicyMode, sandboxMode: SandboxMode): string | undefined {
+  return policy === 'auto-approve' ? autoApproveStartupNotice(sandboxMode) : undefined;
+}
+
 /** 升权提示标记：拒绝后引导模型基于真实 denial 走正道（明确不许投机） */
 export function escalationHintMarker(): string {
   return '[sandbox hint: 若确需本次访问，在同一工具调用中同时提供 sandbox_permissions（workspace-write 或 danger）与 justification 发起升权；拒绝是最终的——不许绕路、不许无真实拒绝依据的投机升权]';
@@ -409,17 +497,35 @@ export interface EscalationApprovalInput extends ValidEscalation {
   readonly suggestedEntry?: ToolPolicyDraft;
   /** 发起 run 的取消信号（调用方语境字段——answerer 桥接消费，机制不按它分支） */
   readonly signal?: AbortSignal;
+  /**
+   * tool 级裁决请求（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L350 本日批注 ③ 配套：升权
+   * ask 载荷自此携 toolCall〔消毒后形——与守门 (6) 同一 scrub seam、经 exec 件依赖注入
+   * 取得〕；escalation 族面板增命令块——单问必须让用户同时看见命令与理由；headless
+   * stderr 审批行取命令文本）。缺席 = 无工具级明细的调用形（旧调用方——面板不显命令块）。
+   */
+  readonly toolCall?: {
+    readonly callId: string;
+    readonly toolName: string;
+    readonly arguments: Record<string, unknown>;
+  };
+}
+
+/** 升权审批结论：outcome + 拒绝来源（bash 腿按来源拼回执——policy-auto-approve / policy-never 策略拒与人拒可辨） */
+export interface EscalationDecision {
+  readonly outcome: ApprovalOutcome;
+  readonly source?: DecisionSource;
 }
 
 /**
  * 走审批的升权序列：校验产物 → approval.ask（reason 注明目标档与理由）→
- * 原样返回结果元数据。allowed-once 的「只授予当次调用」由调用方保证（把
- * 返回的 target 仅用于本次 spawn，不写回会话 override）。
+ * 原样返回结果元数据（含 source——04 §9 L350 主控补充注〔承乙路 S11〕⑤：工具腿升权
+ * 审批的返回值须携拒绝来源，bash 腿按来源拼回执）。allowed-once 的「只授予当次
+ * 调用」由调用方保证（把返回的 target 仅用于本次 spawn，不写回会话 override）。
  */
 export function requestEscalation(
-  approval: { ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome }> },
+  approval: { ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome; source?: DecisionSource }> },
   input: EscalationApprovalInput,
-): Promise<{ outcome: ApprovalOutcome }> {
+): Promise<EscalationDecision> {
   return approval.ask({
     summary: `沙箱升权 ${input.current} → ${input.target}`,
     reason: `目标模式 ${input.target}；理由：${input.justification}`,
@@ -428,5 +534,7 @@ export function requestEscalation(
     // run 取消信号随 ask 载荷透传（undefined 不携带）
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(input.suggestedEntry !== undefined ? { suggestedEntry: input.suggestedEntry } : {}),
+    // tool 级裁决请求（消毒后形——undefined 不携带）
+    ...(input.toolCall !== undefined ? { toolCall: input.toolCall } : {}),
   });
 }

@@ -18,6 +18,22 @@
  * 恰一个（多余位置参数不 join——静默拼接是另一种「语义并进正文」）；TUI 入口
  * 位置参数 0..1（R61：`berry ["<prompt>"]`，多词请加引号）；`--port` 值域 =
  * 正整数 ≤ 65535（端口物理域）。
+ *
+ * 短旗别名与单横线律（2026-12-05 YOLO 模式对与会话级审批策略规范先行批 Stage 1
+ * ——07 §5 L807 本日批注 ② + 主控补充注 ①②③④）：
+ *  - 短旗是长旗的别名：旗标规格表增短名位（`FlagSchema.short`），同一表驱动扫描器
+ *    识别单横线词；贴值（`-sdanger`）与分写（`-s danger`）等价，缺值 / 空值 /
+ *    值域外的判据与报文同长形（报文点名长旗）；`-s=danger` 形不认（按未识别
+ *    单横线词处置——短旗取值只有贴值与分写两形）；
+ *  - 执法律① 对单 `-` 起头词扩句按**全入口**读（扫描器为各命令族共用）：未识别
+ *    的单横线词 = 用法错退 2（修前落成初始提示词——`berry -x` 起屏即把 `-x` 当
+ *    提示词提交；以 `-` 起头的提示词内容经裸 `--` 终结符送达）；**裸 `-`（恰一
+ *    横）不入本律**——run 入口的 stdin 哨兵 `berry run -`（07 §5 A1）与字面
+ *    位置参数 `-` 沿旧；
+ *  - TUI 入口四旗标先行（R177——`-s/--sandbox`、`-a/--approval`、`--preset`、
+ *    `-m/--model`；细则见 TUI_SCHEMAS 段注与 parseCli TUI 分支）；互斥组增
+ *    `-s × --preset`、`-a × --preset`（预设已含两轴——一轴一主）；`run` 入口补
+ *    `-s` / `-a` 另立题。
  */
 import type { CredentialsSub } from '../../plugins/credentials/index.js';
 // 子命令形单源再导出（credentials/commands.ts 立形——CLI 解析与命令语义共用；
@@ -30,6 +46,9 @@ export type { McpManageSub };
 // 同上单源再导出（doors-cmd.ts 立形——CLI 解析与 TUI argv 解析/命令语义共用）
 export type { DoorsSub };
 import { scanSessionExportFlags, type SessionExportFormat } from './session-export.js';
+// 两旋钮值域单源（safety 词表——TUI 四旗标的 values 域与 TuiFlags 类型位同源，闭集扩值一处改）
+import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
+import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
 /* ---------------- 命令形（tagged union——分派层的消费契约） ---------------- */
 
@@ -51,6 +70,30 @@ export interface TuiFlags {
   readonly pluginFlags?: ReadonlyMap<string, string | boolean>;
   /** 可选初始提示词（R61——07 §4.1 L807 执法律⑥：`berry ["<prompt>"]` 位置参数 0..1；起屏种草稿并在非受保护态自动提交） */
   readonly initialPrompt?: string;
+  /**
+   * `-s` / `--sandbox <read-only|workspace-write|danger>`：启动沙箱档位（R177 先行
+   * ——2026-12-05 YOLO 线 Stage 1；值域单源 safety SANDBOX_MODES）。经 TUI 入口透传
+   * 装配根 `sandboxMode` 位（CLI 层胜者；显式启动旗标不弹 R03 确认、不写会话事件、
+   * 不配对——07 L322 R177 括注既有裁决）。与 `--preset` 互斥。
+   */
+  readonly sandbox?: SandboxMode;
+  /**
+   * `-a` / `--approval <ask|on-request|auto-approve|never>`：启动审批策略档（值域单源 safety
+   * APPROVAL_POLICY_MODES）。透传装配根 `approvalPolicy` 位——四层解析胜者 = 会话无
+   * 策略事件时的回落值（04 §9 L317 ①）；`-s danger -a auto-approve` 即 YOLO 的全自动启动期
+   * 显式达成形（2026-12-07 翻档——`-s danger -a on-request` 归「无沙箱」）。与 `--preset` 互斥。
+   */
+  readonly approval?: ApprovalPolicyMode;
+  /** `--preset <名>`：权限预设逐次生效（RunFlags.preset 同位同语义——只动两旋钮不写盘；与 -s / -a 互斥） */
+  readonly preset?: 'conservative' | 'balanced' | 'open';
+  /** `-m` / `--model <模型>`：启动模型（与 BERRY_AGENT_MODEL 同位且旗标胜——透传装配根 model 位） */
+  readonly model?: string;
+  /**
+   * 强制驻主屏原生滚动（屏幕模型 B10——07 篇 L194/L490/L807；对偶 codex `--no-alt-screen`）：
+   * 显式给出即压倒 env `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT` 与 settings `fullscreenTranscript`；
+   * 故意不立 `--alt-screen` 正旗（强制全屏由 settings 键或 env 承担——裁定 9）。
+   */
+  readonly noAltScreen?: boolean;
 }
 
 /** run 旗标族（07 §5「run 旗标族扩展」全量——批 13 SDK 通道消费） */
@@ -217,6 +260,11 @@ export type CliParseResult =
 /** 旗标规格（表驱动） */
 interface FlagSchema {
   readonly name: string;
+  /**
+   * 短名位（单横线别名——恰一字符；缺省无短形）。同一表驱动扫描器识别单横线词：
+   * `-<short>` ≡ `--<name>`（取值形贴值 `-<short><值>` 与分写 `-<short> <值>` 同认）
+   */
+  readonly short?: string;
   readonly kind: 'boolean' | 'value' | 'optional-value';
   /** 值域枚举（值域外退 2——执法律③） */
   readonly values?: readonly string[];
@@ -236,9 +284,39 @@ interface ScanOutcome {
 }
 
 /**
+ * 取值旗标的值域执法（执法③——长短两形共用同一判据与报文：报文恒点名长旗名）：
+ * 值域枚举外 / 非正整数 / 非负整数域外 → 返回报文；合法 → undefined。
+ */
+function valueDomainError(schema: FlagSchema, value: string): string | undefined {
+  if (schema.values && !schema.values.includes(value)) {
+    return `--${schema.name} 值域外：${value}（合法值：${schema.values.join('|')}）`;
+  }
+  if (schema.positiveInt) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1 || n > schema.positiveInt.upTo) {
+      return `--${schema.name} 须为 1–${schema.positiveInt.upTo} 的整数（收到：${value}）`;
+    }
+  }
+  if (schema.nonNegativeInt) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > schema.nonNegativeInt.upTo) {
+      return `--${schema.name} 须为 0–${schema.nonNegativeInt.upTo} 的整数（收到：${value}）`;
+    }
+  }
+  return undefined;
+}
+
+/** 缺值报文（执法③——取值旗标值缺席 / 空串 / 以 `--` 起头的占位缺失裁量；长短两形同文） */
+const MISSING_VALUE_ERROR = (schema: FlagSchema): string => `--${schema.name} 须带值（后面要跟一个参数，空串不算）`;
+
+/**
  * 扫描一段 argv：旗标消费 + 裸 `--` 终结符 + 位置参数收集 + help/version 越位记录。
  *
- * - 未识别 `--` 词 → error（执法①）；
+ * - 未识别 `--` 词 → error（执法①）；**未识别的单横线词同律**（2026-12-05 YOLO 线
+ *   Stage 1——07 §5 L807 主控补充注 ③：执法律① 对单 `-` 起头词扩句按全入口读，
+ *   扫描器为各命令族共用；裸 `-`〔恰一横〕不入本律——run 的 stdin 哨兵沿旧）；
+ * - 短旗别名：`-<short>` ≡ `--<name>`，取值形贴值（`-sv`）与分写（`-s v`）同认；
+ *   贴值以 `=` 起头（`-s=danger` 形）不认——按未识别单横线词处置；
  * - 取值旗标值缺席 / 空串 / 以 `--` 起头（占位缺失裁量）/ 值域外 / 非正整数 → error（执法③）；
  * - optional-value 仅当下一词存在且不以 `--` 起头时消费（--fork 形专用）。
  */
@@ -248,12 +326,55 @@ function scanFlags(argv: readonly string[], schemas: readonly FlagSchema[]): Sca
   const literals: string[] = [];
   let overreach: string | undefined;
   const byName = new Map(schemas.map((s) => [s.name, s]));
+  // 短名索引（同表派生——短旗与长旗是同一规格的两个名字，值域 / 型 / 报文全同源）
+  const byShort = new Map(schemas.filter((s) => s.short !== undefined).map((s) => [s.short!, s]));
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i] as string;
     if (tok === '--') {
       // 裸终结符：余下全字面（执法②——正当以 -- 起头的消息内容保真送达）
       literals.push(...argv.slice(i + 1));
       break;
+    }
+    if (tok.startsWith('-') && !tok.startsWith('--') && tok !== '-') {
+      // —— 单横线词（短旗别名 / 未识别单横线律）——
+      const body = tok.slice(1);
+      const schema = byShort.get(body[0]!);
+      // 未识别：表内无此短名、或贴值以 = 起头（-s=danger 形不认）——一律执法① 报文
+      if (schema === undefined || (body.length > 1 && body[1] === '=')) {
+        return { booleans, values, literals, overreach, error: `未识别旗标 ${tok}（全部旗标见 --help）` };
+      }
+      const name = schema.name;
+      if (schema.kind === 'boolean') {
+        // 布尔短旗恰 `-<short>` 一形（无贴值语义——多出字符 = 未识别词）
+        if (body.length !== 1) {
+          return { booleans, values, literals, overreach, error: `未识别旗标 ${tok}（全部旗标见 --help）` };
+        }
+        booleans.add(name);
+        continue;
+      }
+      if (schema.kind === 'optional-value') {
+        // 可选值短旗：`-f` 在场无值（空串哨兵）/ `-f<值>` 贴值——与长形 --fork 同语义
+        values.set(name, body.length > 1 ? body.slice(1) : '');
+        continue;
+      }
+      // 取值短旗：贴值（-sv）或分写（-s v——缺值判据同长形）
+      let value: string;
+      if (body.length > 1) {
+        value = body.slice(1);
+      } else {
+        const next = argv[i + 1];
+        if (next === undefined || next === '' || next.startsWith('--')) {
+          return { booleans, values, literals, overreach, error: MISSING_VALUE_ERROR(schema) };
+        }
+        value = next;
+        i++;
+      }
+      const domainError = valueDomainError(schema, value);
+      if (domainError !== undefined) {
+        return { booleans, values, literals, overreach, error: domainError };
+      }
+      values.set(name, value);
+      continue;
     }
     if (tok.startsWith('--')) {
       const name = tok.slice(2);
@@ -282,45 +403,17 @@ function scanFlags(argv: readonly string[], schemas: readonly FlagSchema[]): Sca
       }
       const next = argv[i + 1];
       if (next === undefined || next === '' || next.startsWith('--')) {
-        return { booleans, values, literals, overreach, error: `--${name} 须带值（后面要跟一个参数，空串不算）` };
+        return { booleans, values, literals, overreach, error: MISSING_VALUE_ERROR(schema) };
       }
-      if (schema.values && !schema.values.includes(next)) {
-        return {
-          booleans,
-          values,
-          literals,
-          overreach,
-          error: `--${name} 值域外：${next}（合法值：${schema.values.join('|')}）`,
-        };
-      }
-      if (schema.positiveInt) {
-        const n = Number(next);
-        if (!Number.isInteger(n) || n < 1 || n > schema.positiveInt.upTo) {
-          return {
-            booleans,
-            values,
-            literals,
-            overreach,
-            error: `--${name} 须为 1–${schema.positiveInt.upTo} 的整数（收到：${next}）`,
-          };
-        }
-      }
-      if (schema.nonNegativeInt) {
-        const n = Number(next);
-        if (!Number.isInteger(n) || n < 0 || n > schema.nonNegativeInt.upTo) {
-          return {
-            booleans,
-            values,
-            literals,
-            overreach,
-            error: `--${name} 须为 0–${schema.nonNegativeInt.upTo} 的整数（收到：${next}）`,
-          };
-        }
+      const domainError = valueDomainError(schema, next);
+      if (domainError !== undefined) {
+        return { booleans, values, literals, overreach, error: domainError };
       }
       values.set(name, next);
       i++;
       continue;
     }
+    // 裸 `-`（恰一横）与其余非旗标词 = 位置参数（裸 - = run 的 stdin 哨兵——不入单横线律）
     literals.push(tok);
   }
   return { booleans, values, literals, overreach };
@@ -386,8 +479,36 @@ const NO_PLUGINS_FLAG: FlagSchema = { name: 'no-plugins', kind: 'boolean' };
 const DEBUG_FLAG: FlagSchema = { name: 'debug', kind: 'boolean' };
 /** 快速试件旗标（--plugin-file <path>——TUI/run 两入口收；dump-config 收而互斥拒） */
 const PLUGIN_FILE_FLAG: FlagSchema = { name: 'plugin-file', kind: 'value' };
+/** 驻主屏逃生旗标（B10——仅 TUI 主入口收；不增 --alt-screen 正旗——裁定 9） */
+const NO_ALT_SCREEN_FLAG: FlagSchema = { name: 'no-alt-screen', kind: 'boolean' };
 
-const TUI_SCHEMAS: readonly FlagSchema[] = [PORT_FLAG, NO_PLUGINS_FLAG, DEBUG_FLAG, PLUGIN_FILE_FLAG];
+/**
+ * TUI 入口会话起始旗标族先行四枚（R177——2026-12-05 YOLO 模式对与会话级审批策略规范
+ * 先行批 Stage 1：07 §5 L490 / L807 本日批注——审计台账记 R177「未起」属 Wave 5
+ * 排期项，四枚随本批先行；`-C` / `-i` / `--no-alt-screen`〔B10 支另批〕/ `--strict-config` /
+ * `-c` 维持 Wave 5——其中 `--no-alt-screen` 已随屏幕模型 B10 第一笔落，见上方
+ * NO_ALT_SCREEN_FLAG；合并 dev 后本注勘正）。短旗是长旗的别名（同表驱动——短名位）；值域单源 safety 词表。
+ * `-s danger` 显式启动旗标不弹 R03 确认、不写会话事件、不配对（07 L322 R177 括注
+ * 既有裁决）；`-a` 解析值经 TUI 入口透传装配根 `approvalPolicy`（四层解析胜者——
+ * 会话无策略事件时的回落值）；`-s danger -a auto-approve` 即 YOLO 的全自动启动期显式达成形
+ * （不立 `--yolo`）。
+ */
+const SANDBOX_FLAG: FlagSchema = { name: 'sandbox', short: 's', kind: 'value', values: SANDBOX_MODES };
+const APPROVAL_FLAG: FlagSchema = { name: 'approval', short: 'a', kind: 'value', values: APPROVAL_POLICY_MODES };
+const PRESET_FLAG: FlagSchema = { name: 'preset', kind: 'value', values: ['conservative', 'balanced', 'open'] };
+const MODEL_FLAG: FlagSchema = { name: 'model', short: 'm', kind: 'value' };
+
+const TUI_SCHEMAS: readonly FlagSchema[] = [
+  PORT_FLAG,
+  NO_PLUGINS_FLAG,
+  DEBUG_FLAG,
+  PLUGIN_FILE_FLAG,
+  NO_ALT_SCREEN_FLAG,
+  SANDBOX_FLAG,
+  APPROVAL_FLAG,
+  PRESET_FLAG,
+  MODEL_FLAG,
+];
 
 const RUN_SCHEMAS: readonly FlagSchema[] = [
   PORT_FLAG,
@@ -1065,6 +1186,20 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
     if (initialPrompt !== undefined && initialPrompt.trim() === '') {
       return usageFail('初始提示词不能为空（无参直接进入对话：berry）');
     }
+    // 互斥组执法（执法⑤——07 §5 L807 主控补充注 ④：同层定同一轴的两旗标互斥——
+    // 预设已含两旋钮，一轴一主；与 run 的 --read-only × --preset 同理）
+    if (scan.values.has('preset')) {
+      if (scan.values.has('sandbox')) {
+        return usageFail(
+          '--sandbox 与 --preset 互斥（--preset 已含沙箱设置：conservative=只读，balanced/open=可写工作区）',
+        );
+      }
+      if (scan.values.has('approval')) {
+        return usageFail(
+          '--approval 与 --preset 互斥（--preset 已含审批策略（conservative=ask，balanced/open=on-request；均不含 auto-approve））',
+        );
+      }
+    }
     const port = scan.values.get('port');
     const command: CliCommand = {
       kind: 'tui',
@@ -1075,6 +1210,12 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         pluginFile: scan.values.get('plugin-file'),
         ...(tuiPluginFlags !== undefined ? { pluginFlags: tuiPluginFlags } : {}),
         ...(initialPrompt !== undefined ? { initialPrompt } : {}),
+        // R177 四旗标（值域已由 scanFlags 执法——此处仅收面；透传装配根在 TUI 入口腿）
+        ...(scan.values.has('sandbox') ? { sandbox: scan.values.get('sandbox') as SandboxMode } : {}),
+        ...(scan.values.has('approval') ? { approval: scan.values.get('approval') as ApprovalPolicyMode } : {}),
+        ...(scan.values.has('preset') ? { preset: scan.values.get('preset') as NonNullable<TuiFlags['preset']> } : {}),
+        ...(scan.values.has('model') ? { model: scan.values.get('model')! } : {}),
+        ...(scan.booleans.has('no-alt-screen') ? { noAltScreen: true } : {}),
       },
     };
     return finish(scan, command);

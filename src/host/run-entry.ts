@@ -182,6 +182,8 @@ export async function runRunEntry(options: RunEntryOptions): Promise<number> {
     return assembly.exitCode;
   }
   const { runtime, stack, scope }: AssemblySuccess = assembly;
+  // auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：无人值守入口写 stderr 一行（stdout 纯净律；文案与 TUI 诊断行同源）
+  if (assembly.approvalPolicyNotice !== undefined) err.write(`${assembly.approvalPolicyNotice}\n`);
 
   let exitCode = 1;
   try {
@@ -207,6 +209,17 @@ const SCHEMA_ROOT_TYPE_VALUES = new Set(['object', 'array', 'string', 'number', 
 
 /** `-` stdin 哨兵形的输入帽（07 §5 A1——10 MiB 按 UTF-8 字节计；claude/gemini 管道帽对齐） */
 const STDIN_MESSAGE_CAP_BYTES = 10 * 1024 * 1024;
+
+/**
+ * headless 审批行的命令文本尾注（2026-12-05 YOLO 线 Stage 2b-①——07 §4.1 L417 主控补充注 ④：
+ * 升权单问后 stderr 审批行补命令文本〔取 `toolCall.arguments.command`〕——否则只剩「沙箱升权
+ * …」摘要）：ask 携工具级明细且 command 为字符串时追加 ` · 命令：<一行化命令>`（内部空白折叠
+ * ——stderr 一行制）；其余请求空串（摘要本身已载动作）。诊断道文案（日志行——不在话术律射程）。
+ */
+function approvalCommandNote(request: { readonly toolCall?: { readonly arguments: Record<string, unknown> } }): string {
+  const command = request.toolCall?.arguments?.command;
+  return typeof command === 'string' ? ` · 命令：${command.replace(/\s+/g, ' ')}` : '';
+}
 
 /** 真形态 stdin 全文读入（EOF 止——缺省 readStdin seam 的真身；TTY 形在调用前已拒） */
 function readAllStdin(): Promise<string> {
@@ -751,12 +764,14 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
             const table = prefillOf() ?? [];
             const hit = [...table].reverse().find(({ tool }) => matchPrefill(tool, request.toolName));
             if (hit !== undefined) {
-              err.write(`[审批预填] ${request.summary} → ${hit.answer === 'always' ? 'approve' : hit.answer}\n`);
+              err.write(
+                `[审批预填] ${request.summary}${approvalCommandNote(request)} → ${hit.answer === 'always' ? 'approve' : hit.answer}\n`,
+              );
               return Promise.resolve(hit.answer === 'always' ? 'approve' : hit.answer);
             }
             // 未命中：先呈摘要（无人值守可见性）再投 unavailable 票——交棒
             // 全链无答即 fail-closed 拒（04 §9 语义原样）
-            err.write(`[审批] ${request.summary}（无预填答案——fail-closed 拒）\n`);
+            err.write(`[审批] ${request.summary}${approvalCommandNote(request)}（无预填答案——fail-closed 拒）\n`);
             return Promise.resolve('unavailable');
           }
         : undefined,

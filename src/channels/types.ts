@@ -50,7 +50,12 @@ export type {
 
 // 审批 ask 词汇归位 contracts（批 11b——conversation 消费同形而边表不可达
 // channels）；本面 re-export 维持通道侧公开面不变
-export type { ApprovalAnswer, ApprovalAskAnswer, ApprovalAskRequest } from '../contracts/index.js';
+export type {
+  ApprovalAnswer,
+  ApprovalAskAnswer,
+  ApprovalAskRequest,
+  ApprovalDecisionPayload,
+} from '../contracts/index.js';
 
 // 本面内用的契约类型（R7 批 10k——ChannelsOptions 两注入位的载荷形；re-export
 // 块不进本文件作用域，值用须显式 import）
@@ -167,6 +172,21 @@ export interface AskSettledNotice {
   readonly answer?: string;
   /** 备注呈现段（R141 questions 专用，非空才出——渲染为 ` · 备注：…`；isSecret 题不落明文） */
   readonly note?: string;
+}
+
+/**
+ * 压缩分隔行判据的呈现层派生位（批 D·⑤——07 篇 §4.1 分隔行词条行尾 2026-12-05 批注
+ * 「分隔行只为生效摘要载体呈现」+ 主控裁定注「读法甲并单源化」）：宿主投影拉取腿在
+ * 投影**副本**上为生效摘要载体随带的位——`true` = 该 source='compaction' 的 user 载体
+ * 被一条 `compaction/surface` 引用（五步之四已落账、遮蔽已生效）；缺席 / false =
+ * 孤儿摘要载体（摘要已落而遮蔽指令未落）或非载体消息。判据输入 = session 公开面
+ * `effectiveSummarySeqsOf` 的事件派生集（投影面零改动）；channels 不 import session
+ * （02 §4.1 边表）——TUI 重建路经 onRepaint / openHistory 的投影入参读本位，webui 桥
+ * 在投影读面（GET 读面）随带同位。只增不改的加法位：旧读侧忽略未知键。
+ */
+export interface CompactionSurfaceMarker {
+  /** true = 生效摘要载体（出压缩时间线分隔行）；缺席 = 不出 */
+  readonly compactionSurfaceApplied?: boolean;
 }
 
 /**

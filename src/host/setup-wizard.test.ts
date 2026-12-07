@@ -187,7 +187,8 @@ function makeDeps(
 }
 
 /**
- * 表单应答速构（R195——五字段回值表；缺省 = 新建腿好形，与原 NEW_SCRIPT 值同）
+ * 表单应答速构（R195 五字段 → 批 C·① 六字段回值表；缺省 = 新建腿好形，与原
+ * NEW_SCRIPT 值同；上下文窗口缺省留空）
  */
 function formAnswer(overrides: Partial<Record<string, string>> = {}): Readonly<Record<string, string>> {
   return {
@@ -196,6 +197,7 @@ function formAnswer(overrides: Partial<Record<string, string>> = {}): Readonly<R
     baseUrl: 'https://gw.test/v1',
     apiKey: 'sk-gw-key',
     name: '',
+    contextWindow: '',
     ...overrides,
   };
 }
@@ -207,13 +209,14 @@ function makePrompterWithoutForm(script: ScriptedAnswers): { prompter: WizardPro
   return { prompter: rest, recorded: base.recorded };
 }
 
-/** 编辑重入表单应答（my-gw 当前值回填——id 字段不在表单） */
+/** 编辑重入表单应答（my-gw 当前值回填——id 字段不在表单；批 C·① 上下文窗口缺省留空） */
 function editAnswer(overrides: Partial<Record<string, string>> = {}): Readonly<Record<string, string>> {
   return {
     protocol: 'openai-completions',
     baseUrl: 'https://gw.test/v1',
     apiKey: 'sk-gw-current',
     name: '',
+    contextWindow: '',
     ...overrides,
   };
 }
@@ -627,7 +630,13 @@ describe('runSetupWizard 既有自定义渠道（编辑重入 / 删除）', () =
     await runSetupWizard(deps);
     // 重入默认值锁：表单 values 回填全值 / id 字段省略 / 手填预览现清单
     expect(recorded.forms[0]?.values).toEqual(editAnswer());
-    expect(recorded.forms[0]?.fields.map((f) => f.id)).toEqual(['protocol', 'baseUrl', 'apiKey', 'name']);
+    expect(recorded.forms[0]?.fields.map((f) => f.id)).toEqual([
+      'protocol',
+      'baseUrl',
+      'apiKey',
+      'name',
+      'contextWindow',
+    ]);
     expect(recorded.forms[0]?.title).toContain('my-gw');
     expect(recorded.texts[0]?.preview).toBe('old-a, old-b'); // 手填步预览现清单
     // 沿用当前值（baseUrl/key 空录入）+ 清单换新 + 更新 confirm 题
@@ -1695,7 +1704,7 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
     models: ['old-a', 'old-b'],
   };
 
-  it('新建腿：恰一次 form 请求（五字段、三必填）+ 不再出现「渠道 id」「Base URL」「API key」独立 text 请求与协议 select（修前红：六 text／select 请求）；headers 可选步与 confirm 全值维持', async () => {
+  it('新建腿：恰一次 form 请求（六字段〔批 C·① 增上下文窗口选填〕、三必填）+ 不再出现「渠道 id」「Base URL」「API key」独立 text 请求与协议 select（修前红：六 text／select 请求）；headers 可选步与 confirm 全值维持', async () => {
     const { prompter, recorded } = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
       form: [formAnswer({ name: '中转站' })],
@@ -1706,7 +1715,7 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
     await runSetupWizard(deps);
     expect(recorded.forms).toHaveLength(1);
     const req = recorded.forms[0]!;
-    expect(req.fields.map((f) => f.id)).toEqual(['id', 'protocol', 'baseUrl', 'apiKey', 'name']);
+    expect(req.fields.map((f) => f.id)).toEqual(['id', 'protocol', 'baseUrl', 'apiKey', 'name', 'contextWindow']);
     expect(req.fields.filter((f) => f.required === true).map((f) => f.id)).toEqual(['id', 'protocol', 'baseUrl']);
     expect(req.fields[1]?.options?.map((o) => o.id)).toEqual(['anthropic-messages', 'openai-completions']); // 协议闭集
     expect(req.nested).toBe(true);
@@ -1863,7 +1872,8 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
   it('契约可选性：prompter 无 form 法（七法旧实装）→ 流程自降级为逐步 text／select（字段序即步序；必填空提交携 error 重问当前字段），保存照常——零破坏', async () => {
     const { prompter, recorded } = makePrompterWithoutForm({
       select: ['__new_custom__', 'openai-completions', '__models_manual__'],
-      text: ['', 'my-relay', 'https://gw.test/v1', 'sk-gw-key', '', 'g1'], // id 必填空一次 → 好形；协议经 select；name 空
+      // id 必填空一次 → 好形；协议经 select；name 空；上下文窗口留空（批 C·① 第六字段）
+      text: ['', 'my-relay', 'https://gw.test/v1', 'sk-gw-key', '', '', 'g1'],
       confirm: [false, true, false],
     });
     const { deps, log } = makeDeps(prompter);
@@ -1881,8 +1891,11 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
       'Base URL',
       'API key',
       '名称',
+      '上下文窗口',
       '模型 id（逗号分隔）',
     ]);
+    // 字段级 hint 同文案两位（降级路径的 text 问句携 hint——与 form 相字段 hint 同一句）
+    expect(recorded.texts.find((t) => t.title === '上下文窗口')?.hint).toContain('不确定请留空');
     expect(log.savedChannels[0]?.def).toEqual({
       protocol: 'openai-completions',
       baseUrl: 'https://gw.test/v1',
@@ -2175,5 +2188,169 @@ describe('Wave 5 首轮冷读清偿（B1 空 key 保存 / S3 stripExportPrefix /
     expect(headersReqs[0]?.value).toBeUndefined();
     expect(headersReqs[1]?.value).toBe('X-New: 1'); // 本轮改过后返回重进带回
     expect(depsReenter.log.savedChannels[0]?.def.headers).toEqual({ 'X-New': '2' });
+  });
+});
+
+/* ---------------- 批 C·① 上下文窗口字段（04 §9 ⑥ 2026-12-05 批注 / 07 §4.1 L336 向导批注——上下文自动压缩修复） ---------------- */
+
+describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 / 透传点名与修剪 / 回执如实）', () => {
+  /** 既有渠道（编辑重入基线） */
+  const EXISTING: CustomProviderDef = {
+    protocol: 'openai-completions',
+    baseUrl: 'https://gw.test/v1',
+    models: ['old-a', 'old-b'],
+  };
+  /** 编辑重入脚本（按 ScriptedAnswers 字段类型声明——可变数组形，展开覆盖字段不撞 readonly） */
+  const EDIT_SCRIPT: {
+    select: SelectAnswer[];
+    form: FormAnswer[];
+    text: TextAnswer[];
+    confirm: ConfirmAnswer[];
+  } = {
+    select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+    form: [editAnswer()], // 表单当前值回填（上下文窗口留空）
+    text: ['old-a'], // 手填换新清单：只留 old-a（old-b 被移除——覆盖表随之修剪）
+    confirm: [false, true, false],
+  };
+  const CURRENT_KEY = (): string => 'sk-gw-current';
+
+  it('新建留空不写键（回落占位 128K——校验红字「留空则按 128K 估算」同义）；填值写键并活注册同面 + confirm 回执「上下文窗口：200000」', async () => {
+    // 留空：def 无 contextWindow 键（缺席非 0 非空串）
+    const blank = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer()],
+      text: ['g1'],
+      confirm: [false, true, false],
+    });
+    const blankDeps = makeDeps(blank.prompter);
+    await runSetupWizard(blankDeps.deps);
+    expect(blankDeps.log.savedChannels[0]?.def).not.toHaveProperty('contextWindow');
+    const blankConfirm = blank.recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
+    expect(blankConfirm.lines?.join('\n')).toContain('上下文窗口：未填（按 128K）');
+
+    // 填值：写键 + 活注册腿同面（draft.def 单点透传）+ confirm 如实回执
+    const filled = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer({ contextWindow: '200000' })],
+      text: ['g1'],
+      confirm: [false, true, false],
+    });
+    const filledDeps = makeDeps(filled.prompter);
+    await runSetupWizard(filledDeps.deps);
+    expect(filledDeps.log.savedChannels[0]?.def.contextWindow).toBe(200_000);
+    expect(filledDeps.log.registered[0]?.def.contextWindow).toBe(200_000);
+    const filledConfirm = filled.recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
+    expect(filledConfirm.lines).toContain('上下文窗口：200000');
+    expect(filledConfirm.lines?.join('\n')).not.toContain('单独声明'); // 覆盖表缺席不附注
+  });
+
+  it('坏值红字重问同一表单（errors.contextWindow 定句——非整数 / 小于 8,192 / 负数），二次好形通过；已录值带回', async () => {
+    for (const bad of ['abc', '100', '8191', '-1', '1.5', '8,192']) {
+      const { prompter, recorded } = makePrompter({
+        select: ['__new_custom__', '__models_manual__'],
+        form: [formAnswer({ contextWindow: bad }), formAnswer({ contextWindow: '8192' })],
+        text: ['g1'],
+        confirm: [false, true, false],
+      });
+      const { deps, log } = makeDeps(prompter);
+      await runSetupWizard(deps);
+      expect(recorded.forms, bad).toHaveLength(2); // 坏形不退出向导——重问同一表单
+      expect(recorded.forms[1]?.errors, bad).toEqual({
+        contextWindow: '上下文窗口须为不小于 8,192 的正整数（token 数），留空则按 128K 估算',
+      });
+      expect(recorded.forms[1]?.values, bad).toEqual(formAnswer({ contextWindow: bad })); // 坏值原样带回
+      expect(log.savedChannels[0]?.def.contextWindow, bad).toBe(8192); // 下界 8,192 恰好放行
+    }
+  });
+
+  it('表单字段相：上下文窗口字段选填（无 required）+ placeholder + hint 两侧风险提示定句（07 §4.1 L336 主控补充注 ③）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer()],
+      text: ['g1'],
+      confirm: [false, true, false],
+    });
+    await runSetupWizard(makeDeps(prompter).deps);
+    const field = recorded.forms[0]?.fields.find((f) => f.id === 'contextWindow');
+    expect(field?.label).toBe('上下文窗口');
+    expect(field?.required).toBeUndefined(); // 选填
+    expect(field?.placeholder).toContain('留空');
+    expect(field?.hint).toBe(
+      '填模型的真实上下文窗口（token）；不确定请留空。填得过小会截断模型输出，过大会让自动压缩偏晚。',
+    );
+  });
+
+  it('编辑重入回填现值；原值不动即保留（修前红：draft 不采该字段——编辑保存静默清除手编声明，R-3 丢键先例族）', async () => {
+    const existing: CustomProviderDef = { ...EXISTING, contextWindow: 200_000 };
+    const { prompter, recorded } = makePrompter({
+      ...EDIT_SCRIPT,
+      form: [editAnswer({ contextWindow: '200000' })], // 回填原值原样提交
+    });
+    const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(deps);
+    expect(recorded.forms[0]?.values?.contextWindow).toBe('200000'); // 回填现值
+    expect(log.savedChannels[0]?.def.contextWindow).toBe(200_000); // 保留
+    expect(log.registered[0]?.def.contextWindow).toBe(200_000);
+    const updateConfirm = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
+    expect(updateConfirm.lines).toContain('上下文窗口：200000');
+  });
+
+  it('编辑路径清空 = 删键（07 §4.1 L336 主控补充注 ②翻档——回落占位 128K；与校验红字「留空则按 128K 估算」一致）', async () => {
+    const existing: CustomProviderDef = { ...EXISTING, contextWindow: 200_000 };
+    const { prompter, recorded } = makePrompter(EDIT_SCRIPT); // editAnswer 缺省 contextWindow 留空
+    const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(deps);
+    expect(log.savedChannels[0]?.def).not.toHaveProperty('contextWindow'); // 删键（非保留原值）
+    expect(log.registered[0]?.def).not.toHaveProperty('contextWindow');
+    const updateConfirm = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
+    expect(updateConfirm.lines).toContain('上下文窗口：未填（按 128K）');
+  });
+
+  it('按模型覆盖表透传 + 按终版模型清单修剪（04 §9 ⑥ 主控补充注 ②(a)(c)；修前红：buildDraft 显式枚举键不点名——编辑保存静默清除手编覆盖表）', async () => {
+    const existing: CustomProviderDef = {
+      ...EXISTING,
+      contextWindowByModel: { 'old-a': 64_000, 'old-b': 128_000 },
+    };
+    const { prompter, recorded } = makePrompter(EDIT_SCRIPT); // 清单换成 ['old-a']——old-b 的覆盖键被修剪
+    const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(deps);
+    expect(log.savedChannels[0]?.def.contextWindowByModel).toEqual({ 'old-a': 64_000 }); // 透传 + 修剪
+    expect(log.registered[0]?.def.contextWindowByModel).toEqual({ 'old-a': 64_000 }); // 活注册腿同面
+    // 清单未动（手填空录入沿用现清单）→ 覆盖表原样透传
+    const keep = makePrompter({ ...EDIT_SCRIPT, text: [''] });
+    const keepDeps = makeDeps(keep.prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(keepDeps.deps);
+    expect(keepDeps.log.savedChannels[0]?.def.contextWindowByModel).toEqual({ 'old-a': 64_000, 'old-b': 128_000 });
+    // 覆盖键全被移除 → 键不落（空表不写）
+    const allGone = makePrompter({ ...EDIT_SCRIPT, text: ['new-x'] });
+    const allGoneDeps = makeDeps(allGone.prompter, {
+      customChannels: { 'my-gw': existing },
+      currentApiKeyOf: CURRENT_KEY,
+    });
+    await runSetupWizard(allGoneDeps.deps);
+    expect(allGoneDeps.log.savedChannels[0]?.def).not.toHaveProperty('contextWindowByModel');
+    expect(recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))).toBeDefined();
+  });
+
+  it('confirm 回执在覆盖表在场时如实：渠道级未填 → 「未填（按 128K；另有 N 个模型单独声明）」；已填 → 「N（另有 M 个模型单独声明）」', async () => {
+    // 未填 + 覆盖表在场
+    const existing: CustomProviderDef = { ...EXISTING, contextWindowByModel: { 'old-a': 64_000, 'old-b': 128_000 } };
+    const blankCase = makePrompter({ ...EDIT_SCRIPT, text: [''] }); // 清单不动 → 覆盖表两条保留
+    const blankDeps = makeDeps(blankCase.prompter, {
+      customChannels: { 'my-gw': existing },
+      currentApiKeyOf: CURRENT_KEY,
+    });
+    await runSetupWizard(blankDeps.deps);
+    const blankConfirm = blankCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
+    expect(blankConfirm.lines).toContain('上下文窗口：未填（按 128K；另有 2 个模型单独声明）');
+    // 已填 + 覆盖表在场（修剪后 1 条——text 换清单只留 old-a）
+    const filledCase = makePrompter({ ...EDIT_SCRIPT, form: [editAnswer({ contextWindow: '96000' })] });
+    const filledDeps = makeDeps(filledCase.prompter, {
+      customChannels: { 'my-gw': { ...existing, contextWindow: 200_000 } },
+      currentApiKeyOf: CURRENT_KEY,
+    });
+    await runSetupWizard(filledDeps.deps);
+    const filledConfirm = filledCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
+    expect(filledConfirm.lines).toContain('上下文窗口：96000（另有 1 个模型单独声明）');
   });
 });

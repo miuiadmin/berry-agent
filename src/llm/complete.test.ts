@@ -21,6 +21,7 @@ import { createLlmRuntime } from './runtime.js';
 import { createLlmService, type LlmServiceOptions } from './complete.js';
 import { budgetAdvisoryLevel, BUDGET_ADVISORY_THRESHOLDS, SUBAGENT_RESERVE_THRESHOLD } from './complete.js';
 import { InFlightTracker } from './inflight.js';
+import { classifyError } from './recovery.js';
 
 /* ---------------- 测试基建 ---------------- */
 
@@ -350,7 +351,7 @@ describe('complete：计量 seam', () => {
 
 /* ---------------- 目录投影与判定服务面 ---------------- */
 
-describe('listModels / getModel / isContextOverflowFor', () => {
+describe('listModels / getModel / classifyError（窗口携带——批 C·③）', () => {
   /** 带元数据的模型目录（contextWindow 已知——静默溢出判定的窗口源） */
   function makeCatalogService() {
     const faux = fauxProvider({
@@ -389,7 +390,7 @@ describe('listModels / getModel / isContextOverflowFor', () => {
     expect(service.getModel('faux-cat/m9')).toBeUndefined();
   });
 
-  it('isContextOverflowFor：窗口按目录活取（静默溢出可判）；缺模型诚实退化', () => {
+  it('classifyError 服务面携窗（批 C·③）：窗口经 getModel 点查携入——静默溢出 / length 零输出可判；缺模型不携窗即两路关闭（修前红：服务面无窗口位）', () => {
     const { service } = makeCatalogService();
     const silentOverflow: AssistantMessage = {
       role: 'assistant',
@@ -398,15 +399,31 @@ describe('listModels / getModel / isContextOverflowFor', () => {
       stopReason: 'stop',
       timestamp: 1,
     };
-    expect(service.isContextOverflowFor(silentOverflow, 'faux-cat/m1')).toBe(true); // 窗口 1000
-    // 缺模型 → 窗口 undefined → 静默溢出路关闭（诚实退化仅错误正则一路）
-    expect(service.isContextOverflowFor(silentOverflow, 'faux-cat/m9')).toBe(false);
+    const m1Window = service.getModel('faux-cat/m1')?.contextWindow; // 窗口 1000
+    expect(m1Window).toBe(1000);
+    expect(service.classifyError(silentOverflow, m1Window)).toBe('overflow'); // 修前红：non-retryable
+    // length 零输出形（1000 × 0.99 = 990——填满窗即判）
+    expect(
+      service.classifyError({ ...silentOverflow, stopReason: 'length', usage: { ...NO_USAGE, input: 990 } }, m1Window),
+    ).toBe('overflow');
+    // 缺模型 → 无窗口可携 → 静默溢出 / length 两路关闭（诚实退化仅错误正则一路）
+    const missingWindow = service.getModel('faux-cat/m9')?.contextWindow;
+    expect(missingWindow).toBeUndefined();
+    expect(service.classifyError(silentOverflow, missingWindow)).toBe('non-retryable');
     // 错误文案路不依赖窗口
     const explicit: AssistantMessage = {
       ...silentOverflow,
       stopReason: 'error',
       errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
     };
-    expect(service.isContextOverflowFor(explicit, 'faux-cat/m9')).toBe(true);
+    expect(service.classifyError(explicit)).toBe('overflow');
+    // 单一判定源：服务面与 recovery.classifyError 同值（不留第二套式）
+    expect(service.classifyError(explicit, m1Window)).toBe(classifyError(explicit, m1Window));
+  });
+
+  it('isContextOverflowFor 同义位退役（批 C·③ 二选一）：服务面不再挂该成员（修前红：在场）', () => {
+    const { service } = makeCatalogService();
+    expect(Object.hasOwn(service, 'isContextOverflowFor')).toBe(false);
+    expect((service as unknown as Record<string, unknown>)['isContextOverflowFor']).toBeUndefined();
   });
 });

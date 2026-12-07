@@ -11,6 +11,7 @@
 
 import type { AgentMessage } from '../contracts/index.js';
 import type { AssistantMessage, LlmContext, LlmTool, Message } from '../contracts/index.js';
+import { inWindowTokensOf, LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AgentContext, AgentLoopConfig, EmitFn } from './types.js';
 import type { AgentEvent } from './events.js';
 
@@ -19,8 +20,11 @@ import type { AgentEvent } from './events.js';
  * 供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable
  * 落库/投影拉取/message_end 事件三路同源可见（第十一役 finding 10——修前
  * 兜底只发生在 loop 局部变量，截断原因零持久呈现）。
+ * 定义自批 C·③ 起迁契约面（contracts/llm.ts——llm 错误桶判定的宿主补丁正则
+ * 须显式排除本串：length 终值进判桶后它会进文案正则面；agent 与 llm 无相互边，
+ * 居契约面即零新边——ccr-marker 同律）；此处 re-export 维持 agent 面不变。
  */
-export const LENGTH_TRUNCATED_MESSAGE = '输出被上下文窗口截断（stopReason=length）';
+export { LENGTH_TRUNCATED_MESSAGE };
 
 /**
  * 单轮流式请求：从 context 组装 LlmContext、消费流、终值落位并回推。
@@ -101,26 +105,29 @@ export async function streamAssistantResponse(
 }
 
 /**
- * E-4 context_usage 事件构造（04 §2 E-4 批——07 §4.1 注⑪⑥b；loop turn 收口
- * 随发的非族单发事件，族序律不涉）：usedTokens = 本 turn 终值 usage 账在窗
- * 口径（四桶全和 input+cacheRead+cacheWrite+output——与 pi-ai totalTokens
- * 同向；归一化后 input 不含 cache 桶，长会话 cache 命中时两桶并入才算满窗
- * ——07 注⑪⑥(b) 勘正，旧 input+output 口径系统性低估）；maxTokens = 模型
- * 目录窗口经注入闭包现取（agent 不 import llm 铁律——宿主装配侧供源）。两字段
- * 各自可选：零账（前置失败/中止早退形 usage 恒 0）与闭包返 undefined = 字段
- * 缺席（机制级 codex 语义——缺席即未知，消费端不显示；宿主装配已兜底 200k
- * 恒在场，目录缺席成因已退役——缺席形仅余非宿主装配路）；事件本体恒发（消费
- * 端零订阅零成本）。构造单源在本件（loop 只留骨架——≤150 行形态铁律）。
+ * E-4 context_usage 事件构造（04 §2 E-4 批；loop turn 收口随发的非族单发事件，
+ * 族序律不涉）：usedTokens = 本 turn 终值 usage 账在窗口径（四桶全和
+ * input+cacheRead+cacheWrite+output——与 pi-ai totalTokens 同向；归一化后 input
+ * 不含 cache 桶，长会话 cache 命中时两桶并入才算满窗，旧 input+output 口径系统性
+ * 低估——规范出处 = 07 篇 §4.1 注⑪底栏行尾 2026-12-05 批注【真源句】〔上下文自动
+ * 压缩修复——批 D 上下文槽三面同源真源句〕；本处原引「07 注⑪⑥(b) 勘正」在 07
+ * 正文检索不到，批 D·⑥ 改指）；maxTokens = 模型目录窗口经注入闭包现取（agent
+ * 不 import llm 铁律——宿主装配侧供源）。两字段各自可选：零账（前置失败/中止
+ * 早退形 usage 恒 0）与闭包返 undefined = 字段缺席（机制级 codex 语义——缺席即
+ * 未知，消费端不显示；宿主装配闭包恒兜底——目录不可得回落配置槽
+ * fallbackWindowTokens 活值、再回落静态常量 200K〔07 篇同批注真源句〕，缺席形
+ * 仅余非宿主装配路）；事件本体恒发（消费端零订阅零成本）。与自动压缩判阈
+ * **同输入单源、非事件消费**（04 篇 §2 AgentEvent 行尾 2026-12-05 批注
+ * 「context_usage 消费位复核」——判阈真值供笔 = 日志末条 assistant/message 的
+ * usage 快照，两路各自从同一份落账 usage 取数）。构造单源在本件（loop 只留
+ * 骨架——≤150 行形态铁律）。
  * 注意：四桶在 Usage 契约为必落字段，?? 0 仅防供应商适配器坏形（缺桶时降级
  * 为其余桶之和，非 NaN 缺席）；会话累计槽（agent_end usage）口径分立不动。
  */
 export function contextUsageEventOf(assistant: AssistantMessage, config: AgentLoopConfig): AgentEvent {
-  // 在窗账四桶全和（逐桶 ?? 0 防坏形——见上注）
-  const usedTokens =
-    (assistant.usage.input ?? 0) +
-    (assistant.usage.output ?? 0) +
-    (assistant.usage.cacheRead ?? 0) +
-    (assistant.usage.cacheWrite ?? 0);
+  // 在窗账四桶全和——契约面单源纯函数（与自动压缩判阈供笔位共调：用户看到多少
+  // 就是判阈看到多少；逐桶缺桶按 0 计防坏形——见上注）
+  const usedTokens = inWindowTokensOf(assistant.usage);
   const maxTokens = config.contextWindowOf?.(config.model);
   return {
     type: 'context_usage',

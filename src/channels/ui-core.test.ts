@@ -324,6 +324,36 @@ describe('ask 编舞单元边界', () => {
     expect(alwaysEntries).toEqual([]); // 修前红：superseded 腿的 always 回写照发（策略表被败腿污染）
   });
 
+  it('【修前红】会话级 always 不折叠（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③）：答案 always + scope: session 原样以结构形上行；无草案亦不折 approve、不触 onApprovalAlways', async () => {
+    const b = fakeBackend('tui');
+    const alwaysEntries: string[] = [];
+    const ui = makeCore([b.backend], (entry) => alwaysEntries.push(entry));
+    const sessionAlways = { answer: 'always', decision: { scope: 'session' } } as unknown as ApprovalAskAnswer;
+    // 无草案形（管道 / 带旗标命令——ask 不携 suggestedEntry）：修前折成一次性 approve，会话级答案到不了服务层
+    const p = ui.askApproval('s1', { summary: '执行命令 npm test --silent' });
+    b.approvalAsks[0]?.resolve(sessionAlways);
+    expect(await p).toEqual({ answer: 'always', decision: { scope: 'session' } }); // 修前：'approve'
+    expect(alwaysEntries).toEqual([]);
+    // 有草案形选「本会话不再询问此命令」：同样不落表（不调 onApprovalAlways）、结构形上行
+    const q = ui.askApproval('s1', { summary: '执行命令 npm test', suggestedEntry: 'bash npm' });
+    b.approvalAsks[1]?.resolve(sessionAlways);
+    expect(await q).toEqual({ answer: 'always', decision: { scope: 'session' } }); // 修前：'always' + onApprovalAlways('bash npm')
+    expect(alwaysEntries).toEqual([]);
+  });
+
+  it('落表级 always 零变：不带 scope 的 always + 草案 → onApprovalAlways 回写、裸答案上行；不带 scope 的 always 无草案 → 折 approve（既有防御收口）', async () => {
+    const b = fakeBackend('tui');
+    const alwaysEntries: string[] = [];
+    const ui = makeCore([b.backend], (entry) => alwaysEntries.push(entry));
+    const p = ui.askApproval('s1', { summary: '写入 /a', suggestedEntry: 'write /a' });
+    b.approvalAsks[0]?.resolve('always');
+    expect(await p).toBe('always');
+    const q = ui.askApproval('s1', { summary: '执行命令 ls | grep x' });
+    b.approvalAsks[1]?.resolve('always');
+    expect(await q).toBe('approve');
+    expect(alwaysEntries).toEqual(['write /a']);
+  });
+
   it('外部 abort 收口后迟到 always 腿静默：不触 always 回写副作用（修前红：腿 then 只检 decided 胜负门不检整体收口门——settleApprovalAlways 先求值，策略表被已收口 ask 污染）', async () => {
     const b = fakeBackend('tui');
     const alwaysEntries: string[] = [];

@@ -520,7 +520,10 @@ function bridgeDeps(
     },
     read: {
       // 卡② 腿①：GET 读面换腿带 seq 投影（副本位贴 seq 恒在场——共享输出
-      // projectionOf 与 Message 契约形零改动）
+      // projectionOf 与 Message 契约形零改动）。压缩分隔行判据位 compactionSurfaceApplied
+      // 随同一拉取腿带出（批 D·⑤——桥侧 enrich 的真身：栈投影拉取腿为生效摘要载体
+      // 贴位〔取集经 session 公开面 effectiveSummarySeqsOf〕；桥与 webui 件零 session
+      // 触感，本位零第二套取集逻辑）
       fetchMessages: (sessionId) => stack.projectionWithSeqOf(sessionId),
       // 无驱动（closed 会话）回 undefined——服务端 null 诚实空；fold 空事件得 []
       todoOf: (sessionId) => {
@@ -666,9 +669,19 @@ function bridgeDeps(
         if (driver === undefined) {
           throw new BaseError('SESSION_NOT_FOUND', `会话已结束（${sessionId}）——请刷新页面或重新打开会话`);
         }
-        // 坏词 SANDBOX_MODE_INVALID 同律上抛（append 面词法校验单源）
-        setSessionMode(driver.session, mode);
-        const receipt = sandboxModeReceipt(mode);
+        // 坏词 SANDBOX_MODE_INVALID 同律上抛（append 面词法校验单源）。会话基线
+        // = 两轴 boot 解析值（活读栈基线 getter——2026-12-07 YOLO 模式对 Stage 2b-②：
+        // setSessionMode 第三参必填）。**webui 档位切换只切沙箱轴、不配对、无确认闸**
+        //（07 篇 L322 本日批注 ⑤ / 04 §9 L315 ③：无确认闸的入口不得静默放宽审批——
+        // 不传配对位）；离开 danger 的恢复腿由同一入口自带（凡写者同律），恢复值 =
+        // 最近一条 explicit ?? boot，等于现值不写
+        const change = setSessionMode(driver.session, mode, {
+          sandboxMode: stack.sandboxMode,
+          approvalPolicy: stack.approvalPolicy,
+        });
+        // 切档回执扩策略半边（07 篇 L322 本日批注 ②——PUT 应答体 receipt 与 TUI setStatus 回执同文单源）：
+        // 离开 danger 的恢复写入在场才出「；审批策略恢复为 {策略词}（同时生效）」；webui 进 danger 不配对 → 无半边
+        const receipt = sandboxModeReceipt(mode, change.approvalPolicy);
         // 成功尾扇出同 thinking 律（CR-TIER-3 两向对称）
         stack.channels.setStatus(sessionId, receipt);
         return receipt;

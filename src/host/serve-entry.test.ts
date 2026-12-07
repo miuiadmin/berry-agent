@@ -13,6 +13,7 @@
  * 断言只对线面帧与行为（禁断言 AI 生成文本——事件类型与结构位为准）。
  */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { SETTINGS_BASENAME } from './settings-store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -123,11 +124,16 @@ function rigServe(
   onWebuiOpen?: (info: { port: number; token: string }) => void,
   /** faux 响应脚本覆盖位（缺省 4×messageOf 多轮余量；审批链路例注入 toolCall 序列） */
   responses?: Array<() => PiAssistantMessage>,
+  /** 审批策略经 settings.json 注入（serve 入口无 -a 旗标——缺省翻档 2026-12-07 后倚旧缺省的竞速锁显式注入 ask） */
+  approvalPolicy?: 'ask' | 'on-request' | 'auto-approve' | 'never',
 ) {
   const faux = fauxProvider({ provider: 'faux-serve', models: [{ id: 'm1' }] });
   faux.setResponses(responses ?? [() => messageOf(), () => messageOf(), () => messageOf(), () => messageOf()]); // 多轮余量
   const dataDir = mkdtempSync(join(tmpdir(), 'serve-data-'));
   dirs.push(dataDir);
+  if (approvalPolicy !== undefined) {
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy }));
+  }
   const rig = new WireRig();
   const providers: readonly Provider[] = [faux.provider];
   const ws = mkdtempSync(join(tmpdir(), 'serve-ws-')); // 新会话工作区根锚（不追踪清场——数据目录已隔离）
@@ -588,6 +594,8 @@ describe('双真后端并发观众（D1）', () => {
         () => toolCallOf('d1-write', 'write', { path: 'd1-race.txt', content: 'D1 race' }),
         () => messageOf(),
       ],
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：审批竞速帧倚旧缺省「工作区内写照问」；显式注入 ask、不删断言）
+      'ask',
     );
     try {
       await rig.until(() => opened !== undefined);
@@ -1520,6 +1528,46 @@ describe('stdio 入站环：过载断连后同 chunk 余行不再分派', () => 
       stderrSpy.mockRestore();
       output.destroy();
       await entry.catch(() => 1);
+    }
+  });
+});
+
+/* ---------------- auto-approve 启动提示（锁 (k)——码面冷读甲路 S4：serve 入口 stderr 写入位补锁） ---------------- */
+
+describe('auto-approve 启动提示 serve 入口 stderr 位（锁 (k)——2026-12-07 全自动审批策略值批）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  it('【修前红·变异】settings approvalPolicy=auto-approve → stderr 出提示行（stdout = 协议线零污染——WireRig 逐帧解析不炸）；缺省策略不出', async () => {
+    const loud = rigServe({ port: 0 }, undefined, undefined, undefined, 'auto-approve');
+    const errSpy: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      errSpy.push(chunk);
+      return true;
+    };
+    try {
+      // 任一合法帧往返即证协议线未被污染（WireRig 逐帧解析）
+      loud.rig.send({ verb: 'prompt', messageId: 'notice-1', content: '首问' });
+      await loud.rig.until(() => loud.rig.frames.some((f) => f.kind === 'ack'));
+      expect(errSpy.join('')).toContain(NOTICE_WW);
+      await closeExpect0(loud.rig, loud.entry);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+    }
+    const quiet = rigServe({ port: 0 });
+    const quietSpy: string[] = [];
+    const original2 = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      quietSpy.push(chunk);
+      return true;
+    };
+    try {
+      quiet.rig.send({ verb: 'prompt', messageId: 'notice-2', content: '首问' });
+      await quiet.rig.until(() => quiet.rig.frames.some((f) => f.kind === 'ack'));
+      expect(quietSpy.join('')).not.toContain('审批策略 auto-approve');
+      await closeExpect0(quiet.rig, quiet.entry);
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original2;
     }
   });
 });

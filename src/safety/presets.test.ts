@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { APPROVAL_PRESETS, APPROVAL_PRESET_NAMES, approvalPresetOf, presetSuggestedEntries } from './presets.js';
-import { APPROVAL_POLICY_MODES } from './approval.js';
+import { APPROVAL_POLICY_MODES, DEFAULT_APPROVAL_POLICY } from './approval.js';
 
 describe('三档打包对拍（04 §9 ⑥定名——两旋钮静态单源）', () => {
   it('三档名册恰 conservative|balanced|open', () => {
@@ -22,15 +22,17 @@ describe('三档打包对拍（04 §9 ⑥定名——两旋钮静态单源）', 
     expect(preset?.sandboxMode).toBe('read-only');
     expect(preset?.approvalPolicy).toBe('ask');
   });
-  it('balanced = workspace-write + ask（缺省档 = 现状打包，零行为变化）', () => {
+  // 2026-12-07 全自动审批策略值批（04 §9 L354 本日批注——预设翻档）：balanced / open 的 policy 由 ask 翻 on-request
+  it('【修前红】balanced = workspace-write + on-request（缺省档——04 §9 L354 本日批注：balanced 的 policy 翻 on-request）', () => {
     const preset = approvalPresetOf('balanced');
     expect(preset?.sandboxMode).toBe('workspace-write');
-    expect(preset?.approvalPolicy).toBe('ask');
+    expect(preset?.approvalPolicy).toBe('on-request');
+    expect(preset?.approvalPolicy).toBe(DEFAULT_APPROVAL_POLICY); // 缺省档的两旋钮与代码常量缺省同值
   });
-  it('open = workspace-write + ask（无静默审批不破——policy 闭集本无 yolo 档）', () => {
+  it('【修前红】open = workspace-write + on-request（三预设均不含 auto-approve——auto-approve 只经 R03 配对或显式选定到达）', () => {
     const preset = approvalPresetOf('open');
     expect(preset?.sandboxMode).toBe('workspace-write');
-    expect(preset?.approvalPolicy).toBe('ask');
+    expect(preset?.approvalPolicy).toBe('on-request');
   });
   it('未知名返 undefined（不抛——错误面归调用方）', () => {
     expect(approvalPresetOf('yolo')).toBeUndefined();
@@ -39,14 +41,19 @@ describe('三档打包对拍（04 §9 ⑥定名——两旋钮静态单源）', 
   it('三档 description 均非空（人面呈现面）', () => {
     for (const preset of APPROVAL_PRESETS) expect(preset.description.length).toBeGreaterThan(0);
   });
-  it('R190：三预设 policy 打包维持 ask（缺省翻档后置——balanced 不翻 on-request），且每值在三值闭集内', () => {
-    // 04 §9 ⑥ 预设段 R190 对端注：policy 闭集增 on-request 后「三预设的 policy
-    // 打包维持 ask」——加法先行、缺省不翻；预设值域随 ApprovalPolicyMode 类型扩
-    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'never']);
+  it('值域四值（04 §9 L317 本日批注 ①——序即呈现序 ask / on-request / auto-approve / never）；三预设每值在闭集内且无一预设打包 auto-approve', () => {
+    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'auto-approve', 'never']);
     for (const preset of APPROVAL_PRESETS) {
-      expect(preset.approvalPolicy).toBe('ask');
       expect(APPROVAL_POLICY_MODES).toContain(preset.approvalPolicy);
+      expect(preset.approvalPolicy).not.toBe('auto-approve');
     }
+  });
+
+  // 07 L807 主控补充注（承规范冷读乙路 CAP_FIX B5 与说明级 S6）：预设三句描述在 dev 零测试锁——字面锁（04 §9 L354 本日批注定句逐字）
+  it('【修前红】三预设描述句字面锁（04 §9 L354 本日批注定句——conservative 失实句勘正 / balanced 缺省 / open 建议集）', () => {
+    expect(approvalPresetOf('conservative')?.description).toBe('只读沙箱——文件写入与命令执行一律拦截（最严格）');
+    expect(approvalPresetOf('balanced')?.description).toBe('工作区可写 + 工作区内自动执行（默认）');
+    expect(approvalPresetOf('open')?.description).toBe('工作区可写 + 工作区内自动执行 + git 本地只读命令免问建议集');
   });
 });
 

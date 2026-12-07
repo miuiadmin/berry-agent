@@ -6,7 +6,7 @@
  *   自右起挤占仪表槽——与坍缩梯⑧同向衔接）；行2 = 环境栈（goal 态词首槽
  *   〔件 G——在场恒保位承行1 模式词律，暂停相首槽警示色承 danger 律〕/
  *   目录/短 id/⎇ 支名@短哈希/沙箱原词 + 教学提示 dim——同源两表示：行1
- *   模式词换词〔MODE_SHORT〕行2 沙箱原词〔SANDBOX_MODE_SHORT〕）；行3 =
+ *   模式词换词〔modeShortWord——按档 × 策略对取〕行2 沙箱原词〔SANDBOX_MODE_SHORT〕）；行3 =
  *   JobPanel（renderFixed 段八迁最底行——件内零涉）。
  * - **窄宽坍缩梯（注⑪⑧——右起丢）**：行2 教学先丢（承 V-3 律）→ 沙箱 → ⎇
  *   → 短 id → 目录（目录 ellipsize 兜底——fitFooter 整字截断律退役让位；

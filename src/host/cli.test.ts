@@ -19,6 +19,14 @@ function expectUsage(argv: readonly string[], keyword: string): void {
   }
 }
 
+/** 用法错报文取值（字面锁用——断言用法错后返回报文） */
+function usageMessage(argv: readonly string[]): string {
+  const r = parseCli(argv);
+  expect(r.ok).toBe(false);
+  if (!r.ok) return r.message;
+  throw new Error('预期用法错');
+}
+
 /** 成功路速记：断言 ok 后返回命令形（tagged union 收窄助手） */
 function expectCommand(argv: readonly string[]): CliCommand {
   const r = parseCli(argv);
@@ -210,6 +218,36 @@ describe('TUI 入口（无参主入口）', () => {
     expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBe('hello');
     expectUsage(['--', 'hello', 'world'], '位置参数数目不符');
   });
+
+  it('B10：--no-alt-screen 布尔旗标（TUI 入口收；不增 --alt-screen 正旗——裁定 9；非 TUI 入口拒收）', () => {
+    const r = parseCli(['--no-alt-screen']);
+    expect(r.ok).toBe(true);
+    if (r.ok && r.command.kind === 'tui') {
+      expect(r.command.flags.noAltScreen).toBe(true);
+    } else {
+      expect.unreachable('--no-alt-screen 应解析为 tui');
+    }
+    // 组合其它 TUI 旗标与位置参数
+    const combo = parseCli(['--no-alt-screen', '--debug', '你好']);
+    expect(combo.ok).toBe(true);
+    if (!combo.ok || combo.command.kind !== 'tui') expect.unreachable('--no-alt-screen 组合形应解析为 tui');
+    else {
+      expect(combo.command.flags.noAltScreen).toBe(true);
+      expect(combo.command.flags.debug).toBe(true);
+      expect(combo.command.flags.initialPrompt).toBe('你好');
+    }
+    // 旗缺席不入键（undefined 会被 JSON 丢键——诊断/序列化面键形稳定）
+    const absent = parseCli(['--debug']);
+    if (!absent.ok || absent.command.kind !== 'tui') expect.unreachable('应解析为 tui');
+    else expect(absent.command.flags).not.toHaveProperty('noAltScreen');
+    // 不增 --alt-screen 正旗（未识别旗标退 2）
+    expectUsage(['--alt-screen'], '未识别旗标');
+    // 宿主词保留集自动收录 no-alt-screen（防插件冲突）
+    expect(HOST_FLAG_WORDS).toContain('no-alt-screen');
+    // 非 TUI 入口不收 --no-alt-screen
+    expectUsage(['run', 'hi', '--no-alt-screen'], '未识别旗标');
+    expectUsage(['serve', '--no-alt-screen'], '未识别旗标');
+  });
 });
 
 describe('run 命令族', () => {
@@ -321,15 +359,12 @@ describe('run 命令族', () => {
     expectUsage(['run', '--tick', 'myjob', '-'], '互斥');
   });
 
-  it('- stdin 哨兵：非恰 `-` 词不误判（`-a` 系字面消息）', () => {
-    const r = parseCli(['run', '-a']);
-    expect(r.ok).toBe(true);
-    if (r.ok && r.command.kind === 'run') {
-      expect(r.command.message).toBe('-a');
-      expect(r.command.stdinMessage).toBeUndefined();
-    } else {
-      expect.unreachable('run -a 解析应成功');
-    }
+  it('- stdin 哨兵：非恰 `-` 词不误判（`-a` 自 2026-12-05 YOLO 线 Stage 1 起按未识别单横线词退 2——07 L807 主控补充注 ② 全入口律；修前落成字面消息）', () => {
+    // 执法律① 对单 `-` 起头词扩句按全入口读（扫描器共用）：run 入口未声明 `-a`
+    // （run 补 -s/-a 另立题）——「-a 当消息体送模型」的历史用法自此退 2；字面
+    // 消息以 `-` 起头的正道 = 裸 `--` 终结符（执法②）
+    expectUsage(['run', '-a'], '未识别旗标 -a');
+    expect(parseCli(['run', '--', '-a'])).toMatchObject({ ok: true, command: { kind: 'run', message: '-a' } });
   });
 
   it('acp 子命令：零旗标零位参受理（07 §5——mcp 形同构）', () => {
@@ -940,5 +975,125 @@ describe('TUI 入口可选初始 prompt（R61——07 §4.1 L807 执法律⑥ / 
   it('无参 = TUI 且 initialPrompt 缺席（既有形零变）', () => {
     const r = parseCli([]);
     expect(r.ok && r.command.kind === 'tui' && r.command.flags.initialPrompt).toBeUndefined();
+  });
+});
+
+/* ---------------- TUI 入口四旗标先行（R177——2026-12-05 YOLO 线 Stage 1：07 L490 / L807 本日批注 + 主控补充注） ---------------- */
+
+describe('TUI 四旗标 -s / -a / --preset / -m（R177 先行四枚——短旗是长旗的别名）', () => {
+  it('【修前红】短旗与长旗同收同值：-s/--sandbox、-a/--approval、--preset、-m/--model', () => {
+    for (const argv of [
+      ['-s', 'danger', '-a', 'on-request', '-m', 'faux/m1'],
+      ['--sandbox', 'danger', '--approval', 'on-request', '--model', 'faux/m1'],
+    ]) {
+      const command = expectCommand(argv);
+      expect(command.kind).toBe('tui');
+      if (command.kind !== 'tui') expect.unreachable('应为 TUI');
+      expect(command.flags.sandbox).toBe('danger');
+      expect(command.flags.approval).toBe('on-request');
+      expect(command.flags.model).toBe('faux/m1');
+      // 位置参数 0..1 律不破：取值旗标不落位置参数
+      expect(command.flags.initialPrompt).toBeUndefined();
+    }
+    // --preset 单给（与 -s / -a 互斥——见互斥用例）
+    for (const name of ['conservative', 'balanced', 'open'] as const) {
+      const presetCommand = expectCommand(['--preset', name]);
+      expect(presetCommand.kind).toBe('tui');
+      if (presetCommand.kind !== 'tui') expect.unreachable('应为 TUI');
+      expect(presetCommand.flags.preset).toBe(name);
+    }
+  });
+
+  it('【修前红】贴值与分写两形同认：-sdanger ≡ -s danger、-aon-request、-mfaux/m1', () => {
+    const attached = expectCommand(['-sdanger', '-aon-request', '-mfaux/m1', '你好']);
+    const split = expectCommand(['-s', 'danger', '-a', 'on-request', '-m', 'faux/m1', '你好']);
+    expect(attached).toEqual(split);
+    if (attached.kind !== 'tui') expect.unreachable('应为 TUI');
+    expect(attached.flags.sandbox).toBe('danger');
+    expect(attached.flags.initialPrompt).toBe('你好');
+  });
+
+  it('【修前红】缺值 / 空值 / 值域外：判据与报文同长形（报文点名长旗）', () => {
+    expectUsage(['-s'], '--sandbox 须带值');
+    expectUsage(['-s', ''], '--sandbox 须带值');
+    expectUsage(['-s', 'yolo'], '--sandbox 值域外：yolo');
+    expectUsage(['-a'], '--approval 须带值');
+    expectUsage(['-a', ''], '--approval 须带值');
+    expectUsage(['-a', 'sometimes'], '--approval 值域外：sometimes');
+    // 2026-12-07 闭集四值（07 L807 本日批注 ②）：auto_approve / yolo / always 仍坏词
+    expectUsage(['-a', 'auto_approve'], '--approval 值域外：auto_approve');
+    expectUsage(['-a', 'yolo'], '--approval 值域外：yolo');
+    expectUsage(['-a', 'always'], '--approval 值域外：always');
+    expectUsage(['-m'], '--model 须带值');
+    expectUsage(['--preset'], '--preset 须带值');
+    expectUsage(['--preset', 'yolo'], '--preset 值域外：yolo');
+    // 贴值形同受值域执法
+    expectUsage(['-syolo'], '--sandbox 值域外：yolo');
+    expectUsage(['-asometimes'], '--approval 值域外：sometimes');
+  });
+
+  it('【修前红】互斥表补全：-s × --preset 与 -a × --preset 皆用法错（预设已含两轴——一轴一主）', () => {
+    expectUsage(['-s', 'danger', '--preset', 'open'], '--sandbox 与 --preset 互斥');
+    expectUsage(['--sandbox', 'read-only', '--preset', 'conservative'], '--sandbox 与 --preset 互斥');
+    expectUsage(['-sdanger', '--preset', 'balanced'], '--sandbox 与 --preset 互斥'); // 贴值形同判在场
+    expectUsage(['-a', 'never', '--preset', 'open'], '--approval 与 --preset 互斥');
+    // 互斥文案随预设翻档（07 L807 本日批注 ③）：三预设均不含 auto-approve——balanced / open 配 on-request、conservative 配 ask
+    expect(usageMessage(['-a', 'auto-approve', '--preset', 'balanced'])).toContain(
+      '--preset 已含审批策略（conservative=ask，balanced/open=on-request；均不含 auto-approve）',
+    );
+    expectUsage(['--approval', 'ask', '--preset', 'balanced'], '--approval 与 --preset 互斥');
+    // 对照：-s 与 -a 同给合法（两旋钮各一主）；2026-12-07 起 YOLO 的启动期显式达成形 = -s danger -a auto-approve
+    expect(parseCli(['-s', 'danger', '-a', 'on-request']).ok).toBe(true);
+    expect(parseCli(['-s', 'danger', '-a', 'auto-approve']).ok).toBe(true);
+    expect(parseCli(['-a', 'auto-approve']).ok).toBe(true); // 单给 -a auto-approve 合法（沙箱在座的全自动——出启动提示）
+    // 对照：--preset 单给合法
+    expect(parseCli(['--preset', 'open']).ok).toBe(true);
+    // 对照：--preset 与 -m 并给合法（零变锚——07 L807 ④ 互斥表不含 -m：预设选的是
+    // 权限预设、-m 选的是模型，二者正交；解析面两值各自在场，透传面见 tui-entry 测试）
+    const presetWithModel = expectCommand(['--preset', 'open', '-m', 'faux/m1']);
+    expect(presetWithModel.kind === 'tui' && presetWithModel.flags.preset).toBe('open');
+    expect(presetWithModel.kind === 'tui' && presetWithModel.flags.model).toBe('faux/m1');
+  });
+
+  it('【修前红】未识别的单横线词 = 用法错退 2（全入口——扫描器共用；修前落成初始提示词送模型）', () => {
+    // TUI 入口：修前 `berry -x` 起屏即把 -x 当提示词提交
+    expectUsage(['-x'], '未识别旗标 -x（全部旗标见 --help）');
+    expectUsage(['-x', 'foo'], '未识别旗标 -x');
+    expectUsage(['-xyz'], '未识别旗标 -xyz'); // 无短名匹配的单横线词
+    // 对照：-abc = 短旗 -a 贴值「bc」——走值域执法（同退 2，报文点名长旗）
+    expectUsage(['-abc'], '--approval 值域外：bc');
+    // run 入口（未声明短旗的入口同律）
+    expectUsage(['run', '-x'], '未识别旗标 -x');
+    expectUsage(['run', '-x', 'hi'], '未识别旗标 -x');
+    // 子命令内部与零旗标面入口同律
+    expectUsage(['mcp', 'add', 'fs', '/bin/tool', '-x'], '未识别旗标 -x');
+    expectUsage(['acp', '-x'], '未识别旗标 -x');
+    // sessions 族首位置参数按子命令分派——`-x` 落「未知 sessions 子命令」同退 2（词在扫描器之前，
+    // 报文异而退出码同——全入口律的落点恒为用法错档）
+    expect(parseCli(['sessions', '-x'])).toMatchObject({ ok: false, exitCode: 2 });
+    // 既有律不破：以 `-` 起头的提示词内容经裸 -- 终结符送达
+    const literal = expectCommand(['--', '-x']);
+    expect(literal.kind === 'tui' && literal.flags.initialPrompt).toBe('-x');
+    const runLiteral = expectCommand(['run', '--', '-x']);
+    expect(runLiteral.kind === 'run' && runLiteral.message).toBe('-x');
+  });
+
+  it('【修前红】`-s=danger` 形不认——按未识别单横线词处置（短旗取值只有贴值与分写两形）', () => {
+    expectUsage(['-s=danger'], '未识别旗标 -s=danger');
+    expectUsage(['-a=on-request'], '未识别旗标 -a=on-request');
+    expectUsage(['-m=faux/m1'], '未识别旗标 -m=faux/m1');
+  });
+
+  it('裸 `-` 不入单横线律（恰一横 = run 的 stdin 哨兵 / 字面位置参数——07 §5 A1 既有律）', () => {
+    // run 的 stdin 哨兵沿旧（既有专测见上——本例为律文边界锁）
+    const sentinel = expectCommand(['run', '-']);
+    expect(sentinel.kind === 'run' && sentinel.stdinMessage).toBe(true);
+    // TUI 入口裸 - 仍是单位置参数（不入「未识别单横线词」——行为零变）
+    const tui = expectCommand(['-']);
+    expect(tui.kind === 'tui' && tui.flags.initialPrompt).toBe('-');
+  });
+
+  it('宿主旗标词聚合表随四旗标入册（B4 宿主词保留比对源——插件不得声明同名旗标）', () => {
+    for (const word of ['sandbox', 'approval', 'preset', 'model']) expect(HOST_FLAG_WORDS).toContain(word);
   });
 });

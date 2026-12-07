@@ -185,6 +185,8 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     return assembly.exitCode;
   }
   const { runtime, stack, logger }: AssemblySuccess = assembly;
+  // auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：无人值守入口写 stderr 一行（stdout = ACP 线协议通道，纯净律；文案与 TUI 诊断行同源）
+  if (assembly.approvalPolicyNotice !== undefined) stderr.write(`${assembly.approvalPolicyNotice}\n`);
 
   // —— 面亡执法（「sdk 禁 ⇒ 面亡」族第四入口——03 §10.6 A3 条：core:sdk
   // plan 行缺席/禁用即拒启退 2，daemon 形同码。判式 = boot.report.activated
@@ -282,7 +284,15 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
         setSessionModel(session, spec);
       },
       setSandboxMode: (sessionId, mode) => {
-        setSessionMode((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, mode);
+        // 会话基线 = 两轴 boot 解析值（活读栈基线 getter——2026-12-07 YOLO 模式对 Stage 2b-②：
+        // setSessionMode 第三参必填）。**ACP session/set_mode 只切沙箱轴、不配对、无确认闸**
+        //（05 §1.1 session/approval-policy 行 / 07 篇 L322 本日批注 ⑤：配对位协议面占位
+        // 未落码——无确认闸的入口不得静默放宽审批，不传配对位）；离开 danger 的恢复腿由
+        // 同一入口自带（凡写者同律）
+        setSessionMode((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, mode, {
+          sandboxMode: stack.sandboxMode,
+          approvalPolicy: stack.approvalPolicy,
+        });
       },
       resumeSession: (sessionId) => {
         stack.manager.open(sessionId);

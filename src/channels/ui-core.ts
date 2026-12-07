@@ -20,6 +20,7 @@ import type {
   ApprovalAnswer,
   ApprovalAskAnswer,
   ApprovalAskRequest,
+  ApprovalDecisionPayload,
   AskKind,
   AskSettledNotice,
   NotifyLevel,
@@ -400,9 +401,11 @@ export class UiCore {
                     return;
                   }
                   decided = true; // 真裁决首到置位——后到腿全静默
-                  const settled = this.settleApprovalAlways(answer, request);
+                  const settled = this.settleApprovalAlways(answer, request, decision);
                   // 伴行袋透传（真裁决结构形）；裸裁决旧形维持裸答案（零漂移）
-                  resolve(decision !== undefined ? { answer: settled, decision } : settled);
+                  resolve(
+                    typeof settled === 'string' && decision !== undefined ? { answer: settled, decision } : settled,
+                  );
                 },
                 // 迟到 reject 对已 settle 外层是 no-op 且零副作用（不经
                 // settleApprovalAlways——对称核，无需同门）
@@ -420,9 +423,22 @@ export class UiCore {
     );
   }
 
-  /** always 收口路：带草案回写策略表注入面；无草案防御视同 approve */
-  private settleApprovalAlways(answer: ApprovalAskAnswer, request: ApprovalAskRequest): ApprovalAskAnswer {
+  /**
+   * always 收口路：带草案回写策略表注入面；无草案防御视同 approve。
+   *
+   * 会话级范围不折叠（2026-12-05 YOLO 线 Stage 2b-①——04 §9 L344 本日主控补充注 ③「通道核
+   * `settleApprovalAlways` 对 `scope: 'session'` 不折叠——现把无草案的 always 折成 approve，
+   * 会话级答案到不了服务层」）：答案 `always` 携 decision 袋 `scope: 'session'`（用户选「本会话
+   * 不再询问此命令」）时原样以结构形答案上行——不调 onApprovalAlways（不落表）、不折成
+   * approve；入账与否由服务层按精确键判（键缺席的防御收口归服务层）。
+   */
+  private settleApprovalAlways(
+    answer: ApprovalAskAnswer,
+    request: ApprovalAskRequest,
+    decision: ApprovalDecisionPayload | undefined,
+  ): ApprovalAnswer {
     if (answer !== 'always') return answer;
+    if (decision?.scope === 'session') return { answer: 'always', decision }; // 会话级：不折叠、不落表
     if (request.suggestedEntry === undefined) return 'approve'; // 零草案零副作用（04 §9 ③）
     this.onApprovalAlways?.(request.suggestedEntry);
     return 'always';

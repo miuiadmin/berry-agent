@@ -21,6 +21,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryTerminalIO, ProcessTerminalIO } from '../../engine/index.js';
+// 模式对配对目标单源常量（R03 取形入参夹具——测试文件跨模块 import 豁免律）
+import { MODE_PAIR_APPROVAL_POLICY } from '../../../conversation/index.js';
+// R03 陈述段常量 / 模板（面板件公开面——首帧陈述段四行的期望单源）
+import {
+  DANGER_CONFIRM_NO_MORE_ASKS,
+  DANGER_CONFIRM_STILL_DENIED,
+  DANGER_CONFIRM_WARNING,
+  dangerConfirmPolicyChangeLine,
+} from '../panels/danger-tier-confirm.js';
 import { CellGrid, ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import { AskQueue } from '../../ask-queue.js';
@@ -155,6 +164,8 @@ function stripAnsi(out: string): string {
   return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 }
 
+/** R03 确认闸取形入参夹具（2026-12-07 YOLO 模式对 Stage 2b-②——陈述段四行三形的数据源；配对目标取单源常量） */
+const R03_POLICY = { currentPolicy: 'ask', pairPolicy: MODE_PAIR_APPROVAL_POLICY } as const;
 describe('TuiBackend 契约面', () => {
   it('id / capabilities / hasAudience（阻塞四件浮层呈现——批 10e-2 交互纵切翻真）', () => {
     const { backend } = makeBackend();
@@ -6715,7 +6726,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   /** /permissions 权限档三档条目（2026-09-17 F2 批 /sandbox 行集承袭——词序同 SANDBOX_MODES；R39 起由统一权限弹层承载） */
   const SANDBOX_ENTRIES = [
     { mode: 'read-only', detail: '只读——写与执行全拒' },
-    { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
+    { mode: 'workspace-write', detail: '工作区可写——越界写直接拒绝' },
     { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
   ];
 
@@ -6888,18 +6899,30 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   // 皆先弹确认；标题「启用无沙箱模式？」+ 红字后果句 + 否定项排前；确认后才切档）
   it('openDangerTierConfirm 编舞：副屏进 + 首帧标题 + 否定项排前且光标缺省落否定项；enter 缺省路 = 取消回调（零确认回调）', () => {
     const { io, backend } = rig();
+    // 陈述段四行全出的窗口高度（07 §9 L322 主控补充注〔承乙路 S1〕②——「四行同屏」限足高；缺省 10 行下按让位序
+    // 三行先让：矮窗形由面板件测试逐格锁，本锁验编舞取足高终端——rig 缺省行高的矮窗形另见下一例）
+    io.rows = 16;
     let confirmed = 0;
     let cancelled = 0;
     expect(
       backend.openDangerTierConfirm(
         () => (confirmed += 1),
         () => (cancelled += 1),
+        R03_POLICY,
       ),
     ).toBe(true);
     expect(backend.lifecycle).toBe('suspended');
     expect(io.frames[0]).toBe(MAIN_LEAVE);
     expect(io.frames[1]).toBe(ALT_ENTER);
     expect(io.bytes).toContain('启用无沙箱模式？');
+    // 【修前红】取形入参透传（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ①「装配位入参增现策略词」）：
+    // 首帧陈述段四行在场——次行有变化形携现策略词与配对目标、三行四行定句；红字警示段照在
+    //（长句在缺省列宽下折行——去空白比对：面板常量 / 模板单源拼期望）
+    const firstFrame = stripAnsi(io.bytes).replace(/\s+/g, '');
+    expect(firstFrame).toContain(dangerConfirmPolicyChangeLine('ask', MODE_PAIR_APPROVAL_POLICY).replace(/\s+/g, ''));
+    expect(firstFrame).toContain(DANGER_CONFIRM_NO_MORE_ASKS.replace(/\s+/g, '')); // 三行（auto-approve 形——2026-12-07 翻档）
+    expect(firstFrame).toContain(DANGER_CONFIRM_STILL_DENIED.replace(/\s+/g, ''));
+    expect(firstFrame).toContain(DANGER_CONFIRM_WARNING.slice(0, 12));
     // 否定项排前：取消行带光标 ›（缺省落点）且先于肯定项行
     const frame = io.bytes;
     const cancelRow = frame.indexOf('› 取消');
@@ -6915,6 +6938,20 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(confirmed).toBe(0);
   });
 
+  it('openDangerTierConfirm 缺省行高（10 行）矮窗形：按让位序三行先让——首帧不出三行、四行与次行仍在、红字首行恒在', () => {
+    const { io, backend } = rig(); // 10 行：预算 6 行——陈述段（80 列下次行折 2 行共 5 行）+ 两空行 + 警示 1 行超预算
+    backend.openDangerTierConfirm(
+      () => {},
+      () => {},
+      R03_POLICY,
+    );
+    const firstFrame = stripAnsi(io.bytes).replace(/\s+/g, '');
+    expect(firstFrame).not.toContain(DANGER_CONFIRM_NO_MORE_ASKS.replace(/\s+/g, '')); // 三行秩最大先让
+    expect(firstFrame).toContain(DANGER_CONFIRM_STILL_DENIED.replace(/\s+/g, '')); // 四行在（三行先于四行让出）
+    expect(firstFrame).toContain(dangerConfirmPolicyChangeLine('ask', MODE_PAIR_APPROVAL_POLICY).replace(/\s+/g, '')); // 次行在
+    expect(firstFrame).toContain(DANGER_CONFIRM_WARNING.slice(0, 12)); // 红字首行恒在
+  });
+
   it('openDangerTierConfirm ↓ + enter = 确认回调（先收副屏再回调）；q = 取消路；副屏占用时返 false（调用位据此 fail-closed 不切档）', () => {
     const { io, backend } = rig();
     let confirmed = 0;
@@ -6922,6 +6959,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     backend.openDangerTierConfirm(
       () => (confirmed += 1),
       () => (cancelled += 1),
+      R03_POLICY,
     );
     io.emitInput('\x1b[B'); // ↓ → 肯定项
     io.reset();
@@ -6933,6 +6971,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     backend.openDangerTierConfirm(
       () => (confirmed += 1),
       () => (cancelled += 1),
+      R03_POLICY,
     );
     io.reset();
     io.emitInput('q');
@@ -6945,6 +6984,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
       backend.openDangerTierConfirm(
         () => (confirmed += 1),
         () => (cancelled += 1),
+        R03_POLICY,
       ),
     ).toBe(false);
   });
@@ -19350,7 +19390,7 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
   ];
   const PERMS = [
     { mode: 'read-only', detail: '只读——写与执行全拒' },
-    { mode: 'workspace-write', detail: '工作区可写——越界写须审批' },
+    { mode: 'workspace-write', detail: '工作区可写——越界写直接拒绝' },
     { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
   ];
   const THEMES = [
@@ -19585,6 +19625,7 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
       backend.openDangerTierConfirm(
         () => {},
         () => {},
+        R03_POLICY,
       ),
     ).toBe(false);
     expect(backend.openHelp([])).toBe(false);
@@ -19604,6 +19645,7 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
             backend.openDangerTierConfirm(
               () => (confirmed += 1),
               () => (cancelled += 1),
+              R03_POLICY,
             ),
           ).toBe(true);
         }
