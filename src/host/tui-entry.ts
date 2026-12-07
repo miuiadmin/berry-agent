@@ -1347,6 +1347,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 闭包（settings 第八键单键增量——writeHostSettings 只动携带键、不触键
     // 清除）。dataDir 缺席（无数据目录运行形）= 无持久位可落，回 'absent'
     // 静默（theme 律同形）；'rejected' = 文件坏形拒写，调用方指路不阻断切换。
+    // 记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾）：记缺
+    // 省的主动作（面板 Enter / 循环委派）在落会话事件与写第八键的同一步换栈基线
+    // 档（stack.setModel——与向导腿同口；刷新先于写键、不依赖写键结果）——见
+    // applySessionModel 主动作支注。
     const persistDefaultModel = (spec: string): 'written' | 'rejected' | 'absent' => {
       if (runtime.dataDir === null) return 'absent';
       return writeHostSettings(runtime.dataDir, { defaultModel: spec });
@@ -1366,9 +1370,25 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.setFooterModel(spec);
       let detail: string;
       if (!persistDefault) {
-        // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings 第八键
+        // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings
+        // 第八键、不刷栈基线（仅本会话——其后新开的会话仍取基线）
         detail = '仅本会话，下一轮起生效';
       } else {
+        // 记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾）：修前
+        // 本支只做「落会话事件 + 写第八键」两件、不调栈基线换档——进程内基线停在
+        // 启动时解析出的旧缺省，同进程新开的会话（/new、会话切换器新建）与
+        // defaultModel() 消费位（memory review / consolidate 等不带逐次 model 的单发）
+        // 仍用旧模型。定形 = 凡写第八键的用户显式选定在同一步刷新栈基线（与 /setup
+        // 向导腿同口 setModel）；消费位三处既有结构随动、零新面——新开会话起始模型
+        //（fold 缺席回落位）、后台单发 defaultModel()、配置面；带 session/model 事件
+        // 的既有会话读自身事件、不受影响。三层解析序（-m > env > 第八键）只辖启动
+        // 期——显式位 / env 在场时本支同样刷新、不回写显式位与 env，重启后仍由显式
+        // 位 / env 胜出。
+        // 刷新不依赖写键结果、置于写键之前（主控补充注 ②）：written / rejected /
+        // absent 三形都照刷——第八键被拒（settings.json 坏形）时本次运行内新会话与
+        // 后台任务仍跟随用户选定（跨启动的持久位未落——回执沿用「默认未记」如实呈
+        // 报）；写键的 I/O 抛形（writeHostSettings 无 try）不连坐刷新。
+        stack.setModel(spec);
         // 写径两位之一（2026-11-09 持久化批——用户显式选定即记缺省）：notify
         // 附落键回执——已记点名、拒写指路、dataDir 缺席静默（三态单句不叠报）。
         // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
