@@ -348,7 +348,7 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
       // 审批对第一腿：请求落日志（问询真实发生的开头；never 档不问不落——判据
       // = 入口单读的策略现值）；B1 四字段透传（A-2 收口——toolCall 系 gate 组装
       // 位的消毒后形；suggestions 单条空格呈现形与 approval-wiring 投影同源）
-      if (policy !== 'never') {
+      if (policy !== 'never' && policy !== 'auto-approve') {
         sink.asked({
           approvalId,
           summary: req.summary,
@@ -376,11 +376,17 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
       // 'always' + scope: 'session'；undefined = 无在表事实（无草案 / 键缺席 / 写盘被拒）→
       // decided 落 'approve'
       let alwaysForm: 'table' | 'session' | undefined;
-      if (policy === 'never') {
+      if (policy === 'never' || policy === 'auto-approve') {
         // never：确定性拒绝，不派发 answerer（无人值守姿态没有「问谁」）；
-        // decided 单腿落账（source=policy-never——审计可分辨策略拒与人拒）
+        // decided 单腿落账（source=policy-never——审计可分辨策略拒与人拒）。
+        // auto-approve（2026-12-07 全自动审批策略值批——04 §9 L350 主控补充注〔承乙路
+        // B1〕①「服务位判别取乙」）：到达服务的问询**一律直接拒**（工具腿升权审批、
+        // read-only 让棒后的工具腿审批——无论载荷是否携工具名、不按名册判：按名册判时
+        // toolName 缺席的升权形会漏成照问、应答者批准即授升权），不发起问询、asked
+        // 不落账、来源 policy-auto-approve（决策理由来源第六值——04 §9 L338 本日批注）；
+        // 粘性短路在前维持（上方）
         outcome = 'rejected';
-        source = 'policy-never';
+        source = policy === 'never' ? 'policy-never' : 'policy-auto-approve';
       } else {
         try {
           // ask：waterfall 派发——answerer 能答者写 envelope.answer 且短路

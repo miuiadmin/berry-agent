@@ -344,14 +344,18 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
           if (decision.outcome !== 'allowed-once') {
             // 用户拒绝/取消/审批面不可用：拒绝是最终的——不带升权提示（不许
             // 投机重试；提示标记只随真实策略拒绝走）；R114 ③ 用户拒绝携结构化
-            // 拒绝标记供呈现层落独立简行（仍不铸 durationMs——未起进程诚实缺席）
+            // 拒绝标记供呈现层落独立简行（仍不铸 durationMs——未起进程诚实缺席）。
+            // 策略拒可辨（2026-12-07 全自动审批策略值批——04 §9 L350 主控补充注〔承乙路
+            // S11〕⑤）：拒绝来源在场即按来源拼句（policy-auto-approve = 全自动不发起询问、
+            // 不授予沙箱外权限——升权拒回执 (ii) 定句，不拼「发起升权」提示；policy-never /
+            // policy-auto-approve 策略拒与人拒「结果 rejected」可分辨）；来源缺席 = 既有形
+            //（never 形回执不在本批——同病另立题：沿旧「结果 rejected」形不动）
+            const text =
+              decision.source === 'policy-auto-approve'
+                ? `升权审批未通过（${mode} → ${valid.target}，审批策略 auto-approve 不发起询问，也不授予沙箱外权限——policy-auto-approve）——本次调用拒绝执行；要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）`
+                : `升权审批未通过（${mode} → ${valid.target}，结果 ${decision.outcome}）——本次调用拒绝执行`;
             return {
-              content: [
-                {
-                  type: 'text',
-                  text: `升权审批未通过（${mode} → ${valid.target}，结果 ${decision.outcome}）——本次调用拒绝执行`,
-                },
-              ],
+              content: [{ type: 'text', text }],
               isError: true,
               ...(decision.outcome === 'rejected' ? { details: { blocked: true, decision: 'reject' } } : {}),
             };

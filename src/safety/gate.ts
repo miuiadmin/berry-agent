@@ -103,6 +103,8 @@ import { commandStem, matchToolPolicy, policyHitNote, type ToolPolicyEntry } fro
 // 围禁面名册单源（fs 写族面 + 沙箱 exec 腿）与升权申请判定——免问判据的
 // 两个取值位同出 sandbox.ts；fs 写族集与 `bash` 名在本行不另写字面量
 import {
+  autoApproveEscalationDenial,
+  autoApproveOutsideDenial,
   SANDBOX_CONFINED_SURFACE,
   carriesEscalationRequest,
   checkEscalationArgs,
@@ -123,6 +125,12 @@ import { adjudicateToolLegDenial, toolLegDenialText } from './tool-leg-denial.js
  */
 export const POLICY_ON_REQUEST_REASON = 'policy-on-request';
 
+/**
+ * auto-approve 全自动免问的放行来源标注（04 §9 L350 本日批注 ①：放行章词两值分立——
+ * `on-request` → policy-on-request、`auto-approve` → **policy-auto-approve**；审计账可
+ * 分辨两种免问；本行 ④ 值域注的放行 reason 值域增此一值）。
+ */
+export const POLICY_AUTO_APPROVE_REASON = 'policy-auto-approve';
 /**
  * 危险命令识别命中的 ask 理由行前缀（07 篇 §4.1 L417 本日批注 ②——定句逐字：ask 载荷
  * `reason` 位携「已知危险命令：<成员名>」供面板「理由：」行呈现；成员名 = 04 L350 /
@@ -172,6 +180,14 @@ export interface OnRequestExemptionInput {
    * 会话现值 ?? boot〕）
    */
   readonly policyMode: ApprovalPolicyMode;
+  /**
+   * 沙箱档现值（2026-12-07 全自动审批策略值批——04 §9 L350 主控补充注〔承甲路 A1–A3〕①：
+   * 免问纯函数入参携沙箱档现值，守门行与 explain 同读会话 fold 现值 ?? boot 解析值
+   * ——与档位轴同律）。**只有 `auto-approve` 分支读本位**（围禁面之外的工具仅当
+   * 沙箱档 = danger 放行）；ask / on-request / never 三档不读——缺席按「沙箱在座」读
+   * （旧调用形零变：三档结论不因本位缺席而变）。
+   */
+  readonly sandboxMode?: SandboxMode;
   /** 工具名（宿主面统一词汇——围禁面名册按名判，名级） */
   readonly toolName: string;
   /**
@@ -198,8 +214,8 @@ export type OnRequestAskCause =
   /** 当前档 = never：直接拒、不发起问询 */
   | 'policy-never'
   /**
-   * on-request 档但工具不在围禁面名册（宿主侧 write／exec 档工具）——照问、
-   * 与 ask 档同形
+   * 工具不在围禁面名册（宿主侧 write／exec 档工具）：on-request 档——照问、与 ask 档
+   * 同形；auto-approve 档——沙箱在座时不免（守门 (6) 恒拒位直接拒、不问）
    */
   | 'outside-confinement-surface'
   /** on-request 档且在围禁面，但携升权申请——升权请求恒触发审批 */
@@ -212,7 +228,7 @@ export type OnRequestAskCause =
 
 /** 免问判据结论：免问（携放行来源标注）或未免（携原因） */
 export type OnRequestExemption =
-  | { readonly exempt: true; readonly reason: typeof POLICY_ON_REQUEST_REASON }
+  | { readonly exempt: true; readonly reason: typeof POLICY_ON_REQUEST_REASON | typeof POLICY_AUTO_APPROVE_REASON }
   | { readonly exempt: false; readonly cause: OnRequestAskCause };
 
 /**
@@ -237,6 +253,23 @@ export type OnRequestExemption =
  * 命中呈现；本函数只答「无前序命中时当前档放不放行」。
  */
 export function adjudicateOnRequestExemption(input: OnRequestExemptionInput): OnRequestExemption {
+  // —— auto-approve 档（2026-12-07 全自动审批策略值批——04 §9 L317 本日「沙箱说了算」
+  // 补充注 ①：不发起任何审批问询；围禁面内一律放行〔含已知危险命令——判据四只辖
+  // on-request〕；围禁面之外——无沙箱放行、沙箱在座不免）——
+  if (input.policyMode === 'auto-approve') {
+    // 判据三保留（唯一保留的判据）：携升权申请 → 不免（升权单问位 / 工具腿问询处置——
+    // auto-approve 不授沙箱外权限）；成对残缺坏形同样按「携申请」处理
+    if (carriesEscalationRequest(input.args)) {
+      return { exempt: false, cause: 'escalation-request' };
+    }
+    if (isSandboxConfinedTool(input.toolName)) {
+      return { exempt: true, reason: POLICY_AUTO_APPROVE_REASON };
+    }
+    // 围禁面之外（宿主侧 write / exec 档工具、MCP 动态面）：仅当沙箱档 = danger 放行
+    return input.sandboxMode === 'danger'
+      ? { exempt: true, reason: POLICY_AUTO_APPROVE_REASON }
+      : { exempt: false, cause: 'outside-confinement-surface' };
+  }
   // 判据一：策略档 = on-request（其余两档按档位给因——explain 的 never 分支
   // 与 ask 分支据此选结论行）
   if (input.policyMode !== 'on-request') {
@@ -583,7 +616,11 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 命中审计（04 §9 ④）：放行来源标注 policy-allow:<条目序> 落 GateInput
     // ——管道 recordGate 承接进 gate/decision 的 reason 位（免问放行仍可审计
     // ——不产生 approval 事件对，来源在此标注）
-    if (hit !== undefined && dangerousCommand === undefined) {
+    // (3″) 只辖 ask / on-request（2026-12-07 全自动审批策略值批——04 §9 L350 本日批注 ②
+    // + 主控补充注〔承乙路 S5〕③）：auto-approve 下该步不出——危险命令命中而落表
+    // allow 命中时 (4) 照放行、章词 policy-allow:<条目序>（前序步同形）
+    const autoApprove = approval.policyMode === 'auto-approve';
+    if (hit !== undefined && (dangerousCommand === undefined || autoApprove)) {
       input.allowReason = policyHitNote(hit);
       return next(input);
     }
@@ -647,6 +684,7 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // → 管道守门异常 TOOL_GATE_FAILED fail-closed 拒执行——执法位读失败不降级）。
     const exemption = adjudicateOnRequestExemption({
       policyMode: approval.policyMode,
+      sandboxMode: mode,
       toolName: tool.name,
       args: input.args,
       ...(dangerousCommand !== undefined ? { dangerousCommand } : {}),
@@ -668,7 +706,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 落直接拒，由工具腿经审批服务执法）；策略表 allow 不免升权审批（升权审批在工具腿、
     // 晚于本行）；read-only 让棒路不变（让棒在 (1) 之后、本律之前——工具腿照旧恰一次问）。
     // 围禁面之外携升权参数的工具（现无）维持照入 (6)。本位不读审批策略档——任何档同形。
-    if (isSandboxExecLeg(tool.name) && carriesEscalationRequest(input.args)) {
+    // 2026-12-07 全自动审批策略值批（04 §9 L350 主控收尾注 ①）：静态校验位自「沙箱 exec 腿」
+    // 外扩到**全体围禁面工具**（fs 写族携升权键的形同受 04 §8 严格变宽校验——现码只在
+    // exec 腿；danger 下携升权申请的围禁面调用沿升权单问律同形 block 不问、不出回执 ii）
+    if (isSandboxConfinedTool(tool.name) && carriesEscalationRequest(input.args)) {
       const check = checkEscalationArgs({
         current: mode,
         sandboxPermissions:
@@ -679,7 +720,13 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
         input.outcome = { action: 'block', reason: `[SANDBOX_ESCALATION_INVALID] ${check.message}` };
         return input; // 不调 next：短路整链（静态校验不过——不产生审批交互）
       }
-      return next(input); // 交棒——升权审批由工具腿恰一次问
+      // auto-approve × 沙箱在座：携升权申请的围禁面调用直接拒（不发起问询、不授沙箱外
+      // 权限）——回执 (ii)；danger 下有效申请不存在（上方静态校验已拦「已是最高模式」）
+      if (approval.policyMode === 'auto-approve' && mode !== 'danger') {
+        input.outcome = { action: 'block', reason: autoApproveEscalationDenial() };
+        return input;
+      }
+      return next(input); // 交棒——升权审批由工具腿恰一次问（auto-approve 下服务位直接拒）
     }
 
     /* ---- (6) write/exec 审批对 ask（03 §2.3；粘性短路在 ApprovalService 内） ---- */
@@ -750,6 +797,22 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // `approve`、decided 落 `approve`。`reason` 携人面句（面板「理由：」行直用）+
     // `dangerousCommand` 结构位（面板知「命中」——不出「总是批准」与「本会话不再询问
     // 此命令」）；仅超帽命中形不携结构位、reason 取定句（04 L350 行尾主控裁定注 A）。
+    // (6) 恒拒位（2026-12-07 全自动审批策略值批——04 §9 L350 主控补充注〔承甲路 A1–A3〕②：
+    // `auto-approve` 下 (6) 恒为拒位〔同 never 的入口形〕：凡未被 (5′) 放行而到达本位的
+    // 调用〔围禁面之外且沙箱在座〕一律直接拒、不发起问询、asked 不落账、来源
+    // policy-auto-approve——回执 (i) 三段式〔04 §9 L350 主控收尾注 ①〕；never 形回执沿旧）
+    if (approval.policyMode === 'auto-approve') {
+      // 经服务 ask 走 never 式拒（decided 单腿落账 source=policy-auto-approve——审计账与
+      // 升权拒同域可辨；服务位不派发 answerer、asked 不落账），守门按来源拼回执 (i)
+      await approval.ask({
+        summary,
+        toolName: tool.name,
+        toolCallId: input.toolCallId,
+        toolCall: { callId: input.toolCallId, toolName: tool.name, arguments: scrubForPresentation(input.args) },
+      });
+      input.outcome = { action: 'block', reason: autoApproveOutsideDenial(mode, summary) };
+      return input;
+    }
     const { outcome, updatedInput } = await approval.ask({
       summary,
       toolName: tool.name,
