@@ -1030,12 +1030,16 @@ describe('runTuiEntry 装配序', () => {
     expect(io.output).toContain('? 快捷键');
     expect(io.output).toContain(' · m1'); // 模型短名回迁锁（V-4 注⑪②——行1 仪表栈）
     expect(io.output).toContain('Auto'); // 模式词（MODE_SHORT 单源——装配投影）
-    // `?` 闲态教学键（V-3 注⑦④——text 路分诊）：直开帮助副屏（与 /help
-    // 命令同一开屏本体 openHelpPanel）
+    // `?` 空稿教学键（text 路翻转速查覆盖层——输入框上方展开常用键位速查；全量命令册归
+    // /help 命令，下段）：速查标题 + 三组键位在帧、footer 教学槽换关闭提示；底行自定义命令柄
+    // 只在命令已注册时供给——/keymap 本体未落地，速查不出底行（不指路未落地命令）
     io.send('?');
-    await until(() => io.output.includes('◉ 命令与键位帮助'));
-    io.send('q'); // q text 轨收副屏
-    await until(() => io.output.includes('\x1b[?1049l'));
+    await until(() => io.output.includes('键盘快捷键'));
+    expect(io.output).toContain('? / esc 关闭');
+    expect(io.output).not.toContain('/keymap');
+    io.send('?'); // 再按翻转键——收起（占位视图非副屏：零 1049 往返）
+    await until(() => io.output.includes('? 快捷键'));
+    expect(io.output).not.toContain('\x1b[?1049h');
     // /help 命令 → 帮助副屏：扩大视口使 R47 呈现序重排后的整张命令表首屏可见
     io.rows = 60;
     io.emitResize();

@@ -164,6 +164,12 @@ export interface FixedBudgetInput {
    * 草稿快照恢复 `restoreDraft`——十勘）变即不传本键，本件无感。
    */
   readonly prevClampHeight?: number;
+  /**
+   * `?` 速查覆盖层想占行数（R158——07 篇 L245 3d 规范先行，设计稿 §5.2 R-e above 槽位
+   * `shortcuts` 段；不可见恒 0）：**只吃梯后余量**——各段让位落定后仍有剩余预算行才取高，
+   * 不挤任何既有段（编辑器制度位 / 恒保段 / 低段让位序一并不受其影响），无余量即整段隐去。
+   */
+  readonly shortcuts?: number;
 }
 
 /** 截断后的段量高分配（status 钳 1-2——行1 恒保底，行2 极小终端让位） */
@@ -176,7 +182,11 @@ export interface FixedBudget {
   readonly tool: number;
   /** 状态行高（1-2：行1 仪表恒 1 + 行2 环境——极小终端让位可 1） */
   readonly status: number;
-  /** 分配后固定区总高（= 各段和；恒保段占满预算的极端形下可仍超预算——兜底归 baseRow 钳 0） */
+  /**
+   * `?` 速查覆盖层实得高（0 = 不在场或无余量——R158）：`min(想占, max(0, 预算 − 其余段实占和))`。
+   */
+  readonly shortcuts: number;
+  /** 分配后固定区总高（= 各段和〔含速查〕；恒保段占满预算的极端形下可仍超预算——兜底归 baseRow 钳 0） */
   readonly total: number;
   /**
    * 本帧编辑器是否夹态（实得高 < 内容行数——进内部滚动与右内衬 `↑`／`↓`）：
@@ -269,5 +279,9 @@ export function allocateFixedBudget(input: FixedBudgetInput, maxTotalRows?: numb
     // 夹态判据：实得高 < 内容行数（只吃垫——实得高 = 内容行数——不夹）
     editorClamped = editor < input.editorContent;
   }
-  return { overlay, ask, popup, editor, todo, tool, status, total: sum(), editorClamped };
+  // `?` 速查覆盖层（R158）：只吃梯后余量——不在 `sum()` 内（速查想占高再大也不触发截断态），
+  // 余量 = 预算 − 其余段实占和；恒保段占满预算的极端形下余量为负即隐去。不变式
+  // 「固定区总高 ≤ 预算」不受影响（余量本就是预算内未被占的行）
+  const shortcuts = Math.max(0, Math.min(input.shortcuts ?? 0, budget - sum()));
+  return { overlay, ask, popup, editor, todo, tool, status, shortcuts, total: sum() + shortcuts, editorClamped };
 }

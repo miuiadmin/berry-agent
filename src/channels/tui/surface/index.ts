@@ -99,3 +99,20 @@ export {
   type SideContentWidth,
 } from './list-selection-view.js';
 export { fitIndicatorViewport, stepCursorWrap, type IndicatorViewportFit } from './list-viewport.js';
+// B9 `?` 速查覆盖层（R158——行集现算 / 三二一列排版 / 渲染件；编排层以 shortcuts 段承载）
+export {
+  SHORTCUTS_COLUMN_GAP,
+  SHORTCUTS_HEADING,
+  SHORTCUTS_INDENT_COLS,
+  SHORTCUTS_RESIZE_HINT,
+  ShortcutsOverlay,
+  buildShortcutGroups,
+  layoutShortcutGroups,
+  type ShortcutChord,
+  type ShortcutEntry,
+  type ShortcutGroup,
+  type ShortcutGroupsInput,
+  type ShortcutLine,
+  type ShortcutSpan,
+  type ShortcutStyleEnv,
+} from './shortcuts-overlay.js';
