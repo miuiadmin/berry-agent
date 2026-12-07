@@ -32,7 +32,7 @@ import type {
 } from '../channels/types.js';
 import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.js';
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
-import { setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
+import { MODE_PAIR_APPROVAL_POLICY, setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
@@ -764,6 +764,21 @@ class ApprovalBackend implements UiBackend<AgentMessage> {
   }
 }
 
+/**
+ * bash 真执行装配（模块级——describe 内同名 execScope 的同构表达式；模式对栈级端到端锁消费）：
+ * exec 服务面注入真 bash 工具工厂（真子进程管线 + 沙箱服务）
+ */
+function bashExecScope(): Scope {
+  const scope = Scope.createRoot();
+  const pipeline = createSpawnPipeline();
+  const sandboxService = createSandboxService();
+  scope.provide('exec', {
+    // deps 显式注解（provide 宽收 object 无上下文推断——ExecToolService 同签名）
+    createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService, ...deps }),
+  });
+  return scope;
+}
+
 /** 会话事件 data 按类型取列（断言简写——与 open-tools 域同款） */
 function dataOf(driverSession: { events(): ReadonlyArray<{ type: string; data: unknown }> }, type: string): unknown[] {
   return driverSession
@@ -933,6 +948,110 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
           (d as { decision: string; reason: string }).reason === 'policy-on-request',
       ),
     ).toBe(true);
+    await rt.shutdown();
+  });
+
+  it('【修前红】模式对 · 栈级端到端（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ②⑤ / 04 L350 ⑤）：经配对进入的 YOLO 态下——① 普通 bash 不问直跑（放行章 policy-on-request、产物在盘、零审批对）；② 已知危险命令（rm -rf）仍问、被拒不执行；③ git push 仍硬拒不问', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // boot = workspace-write × ask（未注入 approvalPolicy——代码常量）
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: bashExecScope(),
+    });
+    // 若被问则恒答 reject——② 的「仍问」被问到即拒（产物不在盘）；① 若被误问即红
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    // 配对进 danger（TUI 经 R03 确认闸的确认回调消费的就是本公开面——配对位携 true）。
+    // 修前红位：配对写入缺席 → 会话策略仍 ask → 首条 bash 照问被拒、产物不在盘
+    const change = setSessionMode(
+      log,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    expect(change).toEqual({ mode: 'danger', approvalPolicy: { policy: MODE_PAIR_APPROVAL_POLICY, restored: false } });
+
+    faux.setResponses([
+      () => toolCallOf('t-yolo-1', 'bash', { command: 'printf free > yolo-free.txt' }),
+      () => toolCallOf('t-yolo-2', 'bash', { command: 'rm -rf ./yolo-victim' }),
+      () => toolCallOf('t-yolo-3', 'bash', { command: 'git push' }),
+      () => messageOf('stop'),
+    ]);
+    const receipt = await stack.submitText(session.sessionId, 'YOLO 下跑三条命令');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    const decisions = dataOf(log, 'gate/decision') as Array<{ toolCallId: string; decision: string; reason: string }>;
+    const results = dataOf(log, 'tool/result') as Array<{ toolCallId: string; error?: true; content: unknown }>;
+    // ① 免问直跑——放行来源 = 守门 (5′) 免问位、工具真执行
+    expect(readFileSync(join(ws, 'yolo-free.txt'), 'utf8')).toBe('free');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-1')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-on-request',
+    });
+    expect(results.find((r) => r.toolCallId === 't-yolo-1')).not.toHaveProperty('error');
+    // ② 已知危险命令仍问——恰一问、问的就是 rm -rf（判据四：命中不免问、照入 (6)）；被拒不执行
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./yolo-victim' });
+    expect(dataOf(log, 'approval/asked')).toHaveLength(1);
+    expect(results.find((r) => r.toolCallId === 't-yolo-2')).toMatchObject({ error: true });
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-2')?.reason).not.toBe('policy-on-request');
+    // ③ git push 仍硬拒——腿三预检（(3′) 先于 (5′)）：不问、工具腿自报 EXEC_GIT_PUSH_DENIED
+    expect(JSON.stringify(results.find((r) => r.toolCallId === 't-yolo-3'))).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-3')?.reason).not.toBe('policy-on-request');
+    await rt.shutdown();
+  });
+
+  it('【修前红】模式对 · 子代理会话回落 boot 值（07 L322 主控补充注 ⑦ / 05 §1.1 各会话独立 fold）：YOLO 父会话（配对态）的子代理会话无策略事件、仍按启动默认值问（被拒不执行）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+    }); // boot = workspace-write × ask
+    // 若被问则恒答 reject——子代理被问到即拒（产物不在盘）
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const parent = stack.openStartupSession(ws);
+    setSessionMode(
+      parent.driver.session,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    // 父会话：YOLO 态下沙箱内写免问、工具真执行
+    faux.setResponses([
+      () => toolCallOf('t-yolo-p', 'write', { path: 'yolo-p.txt', content: 'free' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(parent.sessionId, '父会话写')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(0);
+    expect(readFileSync(join(ws, 'yolo-p.txt'), 'utf8')).toBe('free');
+
+    // 子代理会话（in-process 子代理装载位——各有其日志）：不继承父会话策略事件，回落栈级 boot 值 ask
+    const child = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
+    expect(dataOf(child.driver.session, 'session/approval-policy')).toHaveLength(0);
+    faux.setResponses([
+      () => toolCallOf('t-yolo-c', 'write', { path: 'yolo-c.txt', content: 'x' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(child.sessionId, '子代理写')).toMatchObject({ status: 'completed' });
+    // 修前红位：若子代理继承父会话策略（或配对写成栈级状态）→ 免问直跑、产物在盘
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ path: 'yolo-c.txt', content: 'x' });
+    expect(existsSync(join(ws, 'yolo-c.txt'))).toBe(false);
+    expect(dataOf(child.driver.session, 'approval/asked')).toHaveLength(1);
     await rt.shutdown();
   });
 
@@ -1197,7 +1316,10 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     // 切 read-only（conversation 单写者 append 面——TUI /sandbox 选定闭包同源调用
     // 的就是这个公开面）；修前守门行在 read-only 档一切判定之前交棒——宿主侧
     // 写类工具不问不拦照达（让棒即无审放行）
-    setSessionMode(session.driver.session, 'read-only');
+    setSessionMode(session.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-ro-host-1', 'session_interrupt', { sessionId: 'no-such-session' }),
@@ -1240,7 +1362,10 @@ describe('faux 发起工具面组合根穿线（批 C A1——bash/edit 真执�
     // 不挂审批后端：围禁面在 (1′) 让棒——若误入 (6) 则此测「零审批对」断言即红
     stack.channels.addBackend(new RecordingBackend());
     const session = stack.openStartupSession(ws);
-    setSessionMode(session.driver.session, 'read-only');
+    setSessionMode(session.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-ro-fs-1', 'write', { path: 'ro-a.txt', content: 'x' }),
@@ -1918,7 +2043,10 @@ describe('sandbox 档位 · 组合根双会话隔离（A3 锁——装配位真�
     const s2 = stack.openStartupSession(ws);
     // s1 切 read-only（真写路径：conversation 单写者 append 面——TUI /sandbox
     // 选定闭包同源调用的就是这个公开面）
-    setSessionMode(s1.driver.session, 'read-only');
+    setSessionMode(s1.driver.session, 'read-only', {
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
 
     faux.setResponses([
       () => toolCallOf('t-a3-1', 'write', { path: 'a3-s1.txt', content: 'x' }),

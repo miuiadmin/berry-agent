@@ -33,6 +33,18 @@ import type { PluginRouteRegistry } from '../../plugins/sdk/index.js';
 import { canonicalWorkspaceRoot, clearWorkspaceRootCache } from '../context/index.js';
 import { canonicalPath } from '../safety/index.js';
 import { setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
+import type { ConversationStack } from './conversation-stack.js';
+
+/**
+ * 档位切换的会话基线（2026-12-07 YOLO 模式对 Stage 2b-②——setSessionMode 第三参必填：两轴
+ * boot 解析值；生产调用位同形活读栈基线 getter）
+ */
+function tierBaselineOf(stack: ConversationStack): {
+  readonly sandboxMode: 'read-only' | 'workspace-write' | 'danger';
+  readonly approvalPolicy: 'ask' | 'on-request' | 'never';
+} {
+  return { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy };
+}
 import { createAuditFace } from '../persist/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
@@ -585,12 +597,12 @@ describe('assembleHostStack 成功档', () => {
         expect(res.isError).toBeFalsy();
         expect(textOf(res)).toContain('RAN:asm_live_a_write');
         // 落 read-only 切档事件 → live fence 根随 fold 收窄恒空 → 执法交集空拒跑
-        setSessionMode(session.driver.session, 'read-only');
+        setSessionMode(session.driver.session, 'read-only', tierBaselineOf(assembly.stack));
         res = await writeA!.execute({}, { toolCallId: 'a-ro', sessionId: session.sessionId });
         expect(res.isError).toBe(true); // 修前红位：槽漏传 → boot 档恒值 → 照跑非拒
         expect(textOf(res)).toContain('[FS_OUTSIDE_WRITABLE_ROOTS]');
         // 回 workspace-write（尾档胜出——(b) 腿 run 的守门行解档前提）
-        setSessionMode(session.driver.session, 'workspace-write');
+        setSessionMode(session.driver.session, 'workspace-write', tierBaselineOf(assembly.stack));
         // —— (b) 腿：授予根并入 live 根（frozen 恒空行恒拒 → 回执见 live 根列表面）
         const grantedPath = canonicalPath(join(repoParent, 'asm-live-repo-worktrees', 'asm-live-grant'));
         res = await writeB!.execute({}, { toolCallId: 'b-pre', sessionId: session.sessionId });
@@ -2238,7 +2250,7 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(boot).not.toContain('启动时加载的副本');
       // 会话内切档 danger + 切策略 never（explicit）：两行读会话 fold 现值、来源词随策略事件 source
       //（修前红：status 读装配根注入的 boot 常量——同屏 /status 与 footer 已读会话现值、本面两行异源）
-      setSessionMode(session.driver.session, 'danger');
+      setSessionMode(session.driver.session, 'danger', tierBaselineOf(assembly.stack));
       setSessionApprovalPolicy(session.driver.session, 'never', 'explicit');
       const switched = await run('/approval');
       expect(switched).toContain('sandbox 模式 = danger（来源：本会话内切换）');

@@ -669,8 +669,13 @@ function bridgeDeps(
         if (driver === undefined) {
           throw new BaseError('SESSION_NOT_FOUND', `会话已结束（${sessionId}）——请刷新页面或重新打开会话`);
         }
-        // 坏词 SANDBOX_MODE_INVALID 同律上抛（append 面词法校验单源）
-        setSessionMode(driver.session, mode);
+        // 坏词 SANDBOX_MODE_INVALID 同律上抛（append 面词法校验单源）。会话基线
+        // = 两轴 boot 解析值（活读栈基线 getter——2026-12-07 YOLO 模式对 Stage 2b-②：
+        // setSessionMode 第三参必填）。**webui 档位切换只切沙箱轴、不配对、无确认闸**
+        //（07 篇 L322 本日批注 ⑤ / 04 §9 L315 ③：无确认闸的入口不得静默放宽审批——
+        // 不传配对位）；离开 danger 的恢复腿由同一入口自带（凡写者同律），恢复值 =
+        // 最近一条 explicit ?? boot，等于现值不写
+        setSessionMode(driver.session, mode, { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
         const receipt = sandboxModeReceipt(mode);
         // 成功尾扇出同 thinking 律（CR-TIER-3 两向对称）
         stack.channels.setStatus(sessionId, receipt);

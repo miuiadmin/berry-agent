@@ -15,7 +15,7 @@ import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { BaseError, isStandardMessage } from '../contracts/index.js';
-import { THINKING_LEVELS } from '../conversation/index.js';
+import { MODE_PAIR_APPROVAL_POLICY, THINKING_LEVELS } from '../conversation/index.js';
 import { fauxProvider } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 import { sessionDisplayTitleOf } from '../persist/index.js';
@@ -1480,6 +1480,64 @@ describe('webui 档位面桥真身（tiers 注入——/thinking //sandbox webui
       expect(statuses).toEqual([
         { sessionId: id, status: receipt },
         { sessionId: id, status: receipt2 },
+      ]);
+    } finally {
+      mount.detach();
+      await rt.shutdown();
+    }
+  });
+
+  it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ⑤ / 05 §1.1）：webui 档位切换进 danger 不配对（零策略事件、无确认闸）；离开 danger 由同一入口恢复——恢复事件先于档位事件、值 = 最近 explicit ?? boot', async () => {
+    const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-pair-') });
+    const { stack } = rigStack(rt);
+    const face = createSdkHttpFace({
+      config: { tcp: { host: '127.0.0.1', port: 0 } },
+      bridge: createServeBridge(stack, rt, { cwd: process.cwd() }),
+    });
+    const mount = mountWebuiOnFace({ stack, face });
+    const statuses: Array<{ sessionId: string; status: string }> = [];
+    /** 两轴事件序快照（sandbox/mode 与 session/approval-policy 按落账序） */
+    const tierTraceOf = (sessionId: string): string[] =>
+      stack
+        .driverOf(sessionId)!
+        .session.events()
+        .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+        .map((event) => {
+          const data = event.data as { mode?: string; policy?: string; source?: string };
+          return event.type === 'sandbox/mode' ? `mode:${data.mode}` : `policy:${data.policy}:${data.source}`;
+        });
+    /** 配对态策略事件的轨迹形（期望按单源常量拼——配对目标若改策略值，期望随常量走） */
+    const pairTrace = `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`;
+    try {
+      stack.channels.addBackend(tierSpyBackend(statuses));
+      const tiers = mount.deps.tiers!;
+      const id = stack.manager.create().sessionId;
+      // ① 进 danger：webui 只切沙箱轴——不配对（无确认闸的入口不得静默放宽审批）
+      const enterReceipt = tiers.setSandboxMode(id, 'danger');
+      expect(tierTraceOf(id)).toEqual(['mode:danger']);
+      expect(enterReceipt).toBe(sandboxModeReceipt('danger')); // 策略未变不出策略半边
+      // ② 切回 workspace-write：无配对事件在场 → 恢复值 = boot = 现值 → 零恢复事件
+      tiers.setSandboxMode(id, 'workspace-write');
+      expect(tierTraceOf(id)).toEqual(['mode:danger', 'mode:workspace-write']);
+      // ③ 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落（异源写入形：
+      // 本锁只验 webui 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+      const log = stack.driverOf(id)!.session;
+      log.append('sandbox/mode', { mode: 'danger' });
+      log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      // ④ 离开 danger 经 webui（恢复腿不以配对位为前提——凡写者同律）：先策略恢复、后档位
+      const leaveReceipt = tiers.setSandboxMode(id, 'read-only');
+      expect(tierTraceOf(id)).toEqual([
+        'mode:danger',
+        'mode:workspace-write',
+        'mode:danger',
+        pairTrace,
+        'policy:ask:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 ask）
+        'mode:read-only', // 后档位
+      ]);
+      expect(leaveReceipt).toBe(sandboxModeReceipt('read-only')); // 回执两装配面同文单源
+      expect(statuses.slice(-2).map((entry) => entry.status)).toEqual([
+        sandboxModeReceipt('workspace-write'),
+        leaveReceipt,
       ]);
     } finally {
       mount.detach();

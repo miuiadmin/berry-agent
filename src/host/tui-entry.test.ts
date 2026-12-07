@@ -2817,16 +2817,34 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         // 刷新帧：行 2「只读 · ? 快捷键」紧跟行 1「思考满」——行 2 原词与思考词照取、模式词已缩
         expect(frame).toContain('只读 · ? 快捷键思考满');
         expect(frame).not.toContain('? 快捷键计划'); // 修前红锚：行 2 之后不接模式词
-        // 既有律零变：档位 fold 抛 → 整段缩位（模式词 / 思考词 / 沙箱原词全缩）——切档点 refreshFooter 重读
+        // 既有律零变：档位 fold 抛 → 整段缩位（模式词 / 思考词 / 沙箱原词全缩）——footer 重读由等值再选
+        // 思考触发。2026-12-07 YOLO 模式对起本段改触发法：坏档位词会话下切档命令**不再落账**——
+        // setSessionMode 现值读取先于任何 append（离开 danger 的判定须读 fold 现值）、坏词 fail-loud
+        //（07 §4.1 L322 本日批注 ②）；修前 `/permissions read-only` 在坏档位词会话照常落账并回执
+        //「沙箱模式：read-only（即刻生效…）」——该回执失实（会话档位读不出、工具全被拒）
         stack.driverOf(sid)!.session.append('sandbox/mode', { mode: 'ULTRA' });
+        const modeEventsBefore = stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === 'sandbox/mode').length;
         mark = io.output.length;
         io.send('/permissions read-only\r');
-        await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+        await until(() => squash(io.output.slice(mark)).includes(squash('沙箱模式读取失败：SANDBOX_MODE_INVALID')));
         await tick();
-        const shrunk = stripAnsi(io.output.slice(mark));
-        expect(shrunk).not.toContain('计划');
-        expect(shrunk).not.toContain('思考满');
-        expect(shrunk).not.toContain('只读 ·');
+        const errored = squash(io.output.slice(mark));
+        // 写位读失败形：error 级标（与 R03 闸判据位 / 循环处理器两处同文同级）、零新档位事件、无失实回执
+        expect(errored).toContain(squash(`${notifySymbolOf('error')} 沙箱模式读取失败：SANDBOX_MODE_INVALID`));
+        expect(errored).not.toContain(squash(sandboxModeReceipt('read-only')));
+        expect(
+          stack
+            .driverOf(sid)!
+            .session.events()
+            .filter((event) => event.type === 'sandbox/mode'),
+        ).toHaveLength(modeEventsBefore);
+        const shrunkFrame = await reselectThinkingMax(io);
+        expect(shrunkFrame).not.toContain('计划');
+        expect(shrunkFrame).not.toContain('思考满');
+        expect(shrunkFrame).not.toContain('只读 ·');
         io.send('\x04');
         expect(await entry).toBe(0);
       } finally {
@@ -3488,8 +3506,11 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // 策略 fold 坏词回执（呈现位读失败降级「面板错误回执」不开屏——05 §1.1
     // session/approval-policy 行主控补充注 ②）→ 22；
     // +1 = YOLO 线码面冷读二轮（2026-12-05）——内联形写前读会话现值的读失败形回执
-    //（坏词会话：不写会话事件、不写盘——07 §4.1 L322 主控裁定注 ④ / 说明级 O4）→ 23
-    expect(source.split('foldErrorText(').length - 1).toBe(23);
+    //（坏词会话：不写会话事件、不写盘——07 §4.1 L322 主控裁定注 ④ / 说明级 O4）→ 23；
+    // +1 = YOLO 模式对 Stage 2b-②（2026-12-07）——切档写位 applySandboxMode 的读失败回执
+    //（setSessionMode 现值读取先于 append：坏档位词 →「沙箱模式读取失败」/ 离开 danger 时坏策略词
+    // →「审批策略读取失败」——两形同文单源，零入账不切档）→ 24
+    expect(source.split('foldErrorText(').length - 1).toBe(24);
     // 审批策略写位唯一性（2026-12-05——承内仓 08 篇 §4.2 内核入口函数名占位 setSessionApprovalPolicy，
     // 函数级单写者）：本件不再直接 append('session/approval-policy'，落账经 conversation 公开面
     // setSessionApprovalPolicy 恰一处调用（全仓面的「函数唯一」锁在 conversation 件测试）
@@ -5174,11 +5195,13 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       expectErrorMark(squash(io.output.slice(mark)));
       expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE);
       expect(eventsOf('sandbox/mode')).toHaveLength(modeCount);
-      // 循环处理器：先以等值切档把状态行换成档位回执（常驻状态行随重绘再发旧文——使循环路的回执只能来自本次按键），
-      // 再按 shift+tab → 读现值失败 → 错误回执
+      // 循环处理器：先把状态行换成另一条回执（常驻状态行随重绘再发旧文——使循环路的回执只能来自本次按键），
+      // 再按 shift+tab → 读现值失败 → 错误回执。
+      // 2026-12-07 YOLO 模式对起换状态行的手法由「等值切档」改为「等值写策略」：坏档位词会话下切档命令
+      // 不再落账（setSessionMode 现值读取先于 append、坏词 fail-loud——见上「footer 策略 fold 抛…」装配 B）
       mark = io.output.length;
-      io.send('/permissions workspace-write\r'); // 非 danger 档不读现值判据——直切（等值照写落一条档位事件）
-      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))));
+      io.send('/permissions --approval-policy=ask\r'); // 纯策略形不读档位 fold——等值选定照写、回执换状态行
+      await until(() => squash(io.output.slice(mark)).includes(squash('审批策略：ask（即刻生效于后续工具调用）')));
       modeCount = eventsOf('sandbox/mode').length;
       mark = io.output.length;
       io.send('\x1b[Z');
@@ -5228,6 +5251,49 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       expect(frame).toContain('思考满'); // 思考词照取
       expect(frame).not.toContain('计划'); // 行 1 模式词缩位
       expect(frame).not.toContain('Auto'); // 缓存行的原模式词不在刷新帧
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04'); // 断言失败路亦收屏退出（防 TUI 悬挂拖死进程）
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('【修前红】模式对 · 离开 danger 的恢复值先于任何 append 算出（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ② + 主控补充注〔承 S2〕④）：danger 会话含坏策略词事件时切出 danger →「审批策略读取失败」读失败形回执（error 级标）、档位不切、零入账', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-badpol-data-'), rigDir('tui-yolo-pair-badpol-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      // 先合法进 danger（shift+tab 循环 + R03 确认）
+      io.send('\x1b[Z');
+      await until(() => stripAnsi(io.output).includes('启用无沙箱模式？'));
+      io.send('\x1b[B');
+      io.send('\r');
+      await until(() => io.output.includes('无沙箱 · '));
+      const modeEvents = () =>
+        stack
+          .driverOf(sid)!
+          .session.events()
+          .filter((event) => event.type === 'sandbox/mode');
+      const before = modeEvents().length;
+      // 注入坏词策略事件（持久层坏行形）→ 切出 danger：恢复值读面先于任何 append 抛 → 读失败形回执、档位不切
+      stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
+      const mark = io.output.length;
+      io.send('/permissions read-only\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash('审批策略读取失败：APPROVAL_POLICY_INVALID')));
+      await tick();
+      const frame = squash(io.output.slice(mark));
+      // 修前红：写位不读策略 fold——档位照切并回执「沙箱模式：read-only（即刻生效…）」（半写形：
+      // 会话留在「只读 + 策略读不出」而回执称已生效）
+      expect(frame).toContain(squash(`${notifySymbolOf('error')} 审批策略读取失败：APPROVAL_POLICY_INVALID`));
+      expect(frame).toContain(squash('本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试'));
+      expect(frame).not.toContain(squash(sandboxModeReceipt('read-only'))); // 失实的「即刻生效」回执不出
+      expect(modeEvents()).toHaveLength(before); // 档位未切——零入账
+      expect(modeEvents().at(-1)!.data).toEqual({ mode: 'danger' }); // 仍在 danger
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
@@ -6884,6 +6950,8 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     bootSandbox: 'workspace-write' as SandboxMode,
     bootPolicy: 'ask' as ApprovalPolicyMode,
   };
+  /** setSessionMode 第三参（会话基线——两轴 boot 解析值；与 BOOT 同值） */
+  const MODE_BASE = { sandboxMode: BOOT.bootSandbox, approvalPolicy: BOOT.bootPolicy };
 
   it('三轴各读会话 fold 现值 ?? 栈基线；driver 缺席（events undefined）三轴全取 boot', () => {
     expect(footerTiersOf({ events: undefined, ...BOOT })).toEqual({
@@ -6895,7 +6963,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     expect(
       footerTiersOf({
         events: eventsOf((log) => {
-          setSessionMode(log, 'read-only');
+          setSessionMode(log, 'read-only', MODE_BASE);
           setSessionThinkingLevel(log, 'max');
           setSessionApprovalPolicy(log, 'never', 'explicit');
         }),
@@ -6906,7 +6974,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
 
   it('【修前红】策略 fold 抛只缩模式词——思考词与沙箱原词 / danger 警示位照取（两轴独立读位）', () => {
     const events = eventsOf((log) => {
-      setSessionMode(log, 'danger');
+      setSessionMode(log, 'danger', MODE_BASE);
       setSessionThinkingLevel(log, 'max');
       setSessionApprovalPolicy(log, 'on-request', 'mode-pair');
       log.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' }); // 持久层坏行形
@@ -6931,7 +6999,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
       sandboxDanger: false,
     });
     const badThinking = eventsOf((log) => {
-      setSessionMode(log, 'danger');
+      setSessionMode(log, 'danger', MODE_BASE);
       log.append('session/thinking-level', { level: 'ULTRA' });
     });
     expect(footerTiersOf({ events: badThinking, ...BOOT })).toEqual({
@@ -6945,7 +7013,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
   it('模式词本阶段仍按档单轴取（Stage 1 零变锚）：danger + on-request 与 danger + ask 同显 YOLO——按「档 × 策略」对取词属 Stage 2', () => {
     for (const policy of ['on-request', 'ask', 'never'] as const) {
       const events = eventsOf((log) => {
-        setSessionMode(log, 'danger');
+        setSessionMode(log, 'danger', MODE_BASE);
         setSessionApprovalPolicy(log, policy, 'explicit');
       });
       expect(footerTiersOf({ events, ...BOOT }).mode).toBe('YOLO');
@@ -6958,7 +7026,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     expect(
       headerTierOf({
         events: eventsOf((log) => {
-          setSessionMode(log, 'danger');
+          setSessionMode(log, 'danger', MODE_BASE);
           setSessionApprovalPolicy(log, 'never', 'explicit');
         }),
         ...base,
@@ -6967,7 +7035,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     expect(
       headerTierOf({
         events: eventsOf((log) => {
-          setSessionMode(log, 'danger');
+          setSessionMode(log, 'danger', MODE_BASE);
           log.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
         }),
         ...base,

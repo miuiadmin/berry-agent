@@ -94,9 +94,18 @@ export {
 // 档位切换面 sandbox 半边（2026-09-17 会话档位切换面批 F2——05 §1.1
 // sandbox/mode 行写入者兑现：append 面 + fold 读面〔委托 safety
 // resolveEffectiveMode 零新 fold〕；单写者律 = 宿主装配独占，host 跨模块
-// 消费走本公开面）
-export type { SandboxModeEventData } from './session-mode.js';
-export { foldSessionSandboxMode, setSessionMode } from './session-mode.js';
+// 消费走本公开面）。2026-12-07 YOLO 模式对 Stage 2b-②：append 面增会话基线
+// （两轴 boot 解析值——必填）与配对位（只在进 danger 时生效——有确认闸的入口
+// 显式传入），离开 danger 的恢复腿内聚于同一入口（凡写者同律）；返回随档位
+// 实际写入的策略半边（切档回执拼装的数据源）——08 篇 L333 内核入口函数契约）
+export type {
+  SessionModeBaseline,
+  SessionModeChange,
+  SessionModePolicyChange,
+  SetSessionModeOptions,
+  SandboxModeEventData,
+} from './session-mode.js';
+export { foldSessionSandboxMode, MODE_PAIR_APPROVAL_POLICY, setSessionMode } from './session-mode.js';
 // 档位切换面 model 半边（挖掘 52 轮件 B——05 §1.1 session/model 行写入者
 // 兑现：append 面 + fold 读面 + collect 全序列读面〔transcript model-change
 // 块重建腿数据源〕；单写者律 = 宿主装配独占，host 跨模块消费走本公开面）

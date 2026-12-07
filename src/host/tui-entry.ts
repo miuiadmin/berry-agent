@@ -74,6 +74,7 @@ import type { TranscriptMode, TranscriptModeResolution } from '../channels/index
 import { discoverProjectInstructions } from './project-instructions.js';
 import { sessionDisplayTitleOf } from '../persist/index.js';
 import { admitPasteImages } from './attachment-intake.js';
+import { BaseError } from '../contracts/index.js';
 import type { ImageRefContent, TextContent, UserMessage } from '../contracts/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import {
@@ -93,7 +94,12 @@ import {
   setSessionThinkingLevel,
   THINKING_LEVELS,
 } from '../conversation/index.js';
-import type { ApprovalSettledNotice, FoldedApprovalDecision, ForkLineageMark } from '../conversation/index.js';
+import type {
+  ApprovalSettledNotice,
+  FoldedApprovalDecision,
+  ForkLineageMark,
+  SessionModeBaseline,
+} from '../conversation/index.js';
 import type { ThinkingLevel } from '../contracts/index.js';
 import type { SessionLog } from '../session/index.js';
 import { sanitizeEntryForReadout, shortIdOf, type MemoryDao } from '../../plugins/memory/index.js';
@@ -1578,12 +1584,38 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 指路 /new 优于放行。读位单源 readSessionApprovalPolicyOrNotify（与内联形两半边
     // 共用——fold 调用零复制）；非 danger 档的切换不涉审批放宽、不经此读。只做读
     // 失败拦闸——R03 确认回调的成对写入与陈述段四行属 Stage 2b-②，本处不动。
+    //
+    // 会话基线（2026-12-07 YOLO 模式对 Stage 2b-②——setSessionMode 第三参必填：两轴
+    // boot 解析值 = 会话无对应事件时的回落值；离开 danger 的恢复腿「最近一条 explicit
+    // ?? boot」的回落位）。活读栈基线 getter（与执法位同一读面——每次切档现取，不缓存）。
+    const sessionModeBaseline = (): SessionModeBaseline => ({
+      sandboxMode: stack.sandboxMode,
+      approvalPolicy: stack.approvalPolicy,
+    });
     const applySandboxMode = (
       sid: string,
       driver: NonNullable<ReturnType<typeof stack.driverOf>>,
       mode: string,
     ): void => {
-      setSessionMode(driver.session, mode);
+      // 写位读失败（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日批注 ②「恢复值先于任何
+      // append 算出」「坏词 fail-loud 在 append 之前」）：setSessionMode 自此先读两轴现值（离开
+      // danger 的判定与恢复值都取自会话 fold）再落账——坏词会话（档位 fold 抛 SANDBOX_MODE_INVALID /
+      // 离开 danger 时策略 fold 抛 APPROVAL_POLICY_INVALID）在写位 fail-loud、零入账。此处收为
+      // 错误回执不切档（与 R03 闸判据位「沙箱模式读取失败」、内联形「审批策略读取失败」两形同文
+      // 同级——三条进档 / 出档路全归本闭包单一动作体）；修前非 danger 档的内联形在坏档位词会话
+      // 照常落账并回执「即刻生效」——该回执失实（会话档位读不出、工具全被拒）。
+      try {
+        setSessionMode(driver.session, mode, sessionModeBaseline());
+      } catch (err) {
+        const detail = foldErrorText(err);
+        backend.notify(
+          err instanceof BaseError && err.code === 'APPROVAL_POLICY_INVALID'
+            ? approvalPolicyReadFailureReceipt(detail)
+            : `沙箱模式读取失败：${detail}`,
+          { level: 'error' },
+        );
+        return;
+      }
       // 回执单源 + 通道核扇出同 thinking 律（CR-TIER-3 两向对称——第九役 C2）
       stack.channels.setStatus(sid, sandboxModeReceipt(mode));
       // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
@@ -1730,6 +1762,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 原行为。坏词会话的不可恢复性本身维持（fail-loud + 可诊断——与同族会话档位 fold 同律）。
     // 读位单源 readSessionApprovalPolicyOrNotify——策略半边与档位半边共用一次读（读位在内联
     // 形入口，不在 applyApprovalPolicy 之内——档位半边在其后才走）。
+    /** 审批策略读失败形回执（07 §4.1 L322 主控裁定注 ④ 定句——诚实律：不得称「即刻生效」；
+     *  折因经 foldErrorText 取单行；内联形写前读与切档写位两处同文单源） */
+    const approvalPolicyReadFailureReceipt = (detail: string): string =>
+      `审批策略读取失败：${detail}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试`;
     const readSessionApprovalPolicyOrNotify = (): boolean => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
@@ -1739,10 +1775,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         foldSessionApprovalPolicy(driver.session.events(), stack.approvalPolicy);
         return true;
       } catch (err) {
-        backend.notify(
-          `审批策略读取失败：${foldErrorText(err)}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试`,
-          { level: 'error' },
-        );
+        backend.notify(approvalPolicyReadFailureReceipt(foldErrorText(err)), { level: 'error' });
         return false;
       }
     };

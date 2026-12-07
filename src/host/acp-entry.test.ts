@@ -20,6 +20,7 @@ import { fauxProvider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import type { SubmitResult } from '../conversation/index.js';
 import type { PromptSettled } from '../../plugins/sdk/index.js';
 import { runAcpEntry, fanOutPromptSettled, fanOutSessionInterrupted } from './acp-entry.js';
@@ -1135,6 +1136,26 @@ async function committedModesOf(dataDir: string, sessionId: string): Promise<str
   }
 }
 
+/** durable 实证：该会话两轴切换落账序列（sandbox/mode 与 session/approval-policy 按落账序——模式对锁的读面） */
+async function committedTierTraceOf(dataDir: string, sessionId: string): Promise<string[]> {
+  const probe = Persistence.open({
+    dbPath: resolveDatabasePathIn(dataDir),
+    dataDir,
+    migrations: HOST_MIGRATION_TAIL,
+  });
+  try {
+    const events = [...probe.loadSession(sessionId).log.events()];
+    return events
+      .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+      .map((event) => {
+        const data = event.data as { mode?: string; policy?: string; source?: string };
+        return event.type === 'sandbox/mode' ? `mode:${data.mode}` : `policy:${data.policy}:${data.source}`;
+      });
+  } finally {
+    await probe.close();
+  }
+}
+
 describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 会话动词错误面专门律 + 错误码表）', () => {
   /** 同数据目录重开入口（新进程形——不新建会话，只验库面读路） */
   async function bootRelayRig(
@@ -1186,6 +1207,47 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
       input.end();
       await entry.catch(() => 1);
     }
+  });
+
+  it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——05 §1.1 / 07 L322 ⑤）：session/set_mode 进 danger 不配对（零策略事件、无确认闸）；配对态会话经 ACP 切出 danger → 恢复事件先于档位事件（跨进程续接形）', async () => {
+    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    // ① 进 danger：ACP 只切沙箱轴——不配对（协议面配对位 08 L333 为占位、未落码）
+    const enter = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'dont_ask' });
+    expect(errorOf(enter)).toBeUndefined();
+    expect(enter.result).toEqual({});
+    input.end();
+    await expect(entry).resolves.toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual(['mode:danger']); // 零策略事件
+
+    // ② 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落 durable（异源写入形：
+    // 本锁只验 ACP 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+    const seed = Persistence.open({ dbPath: resolveDatabasePathIn(dataDir), dataDir, migrations: HOST_MIGRATION_TAIL });
+    try {
+      seed
+        .loadSession(sessionId)
+        .log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      await seed.flush();
+    } finally {
+      await seed.close();
+    }
+
+    // ③ 新进程形冷态首调 session/set_mode（manager.open 回落装载）→ 切出 danger：恢复腿自带
+    const relay = await bootRelayRig(dataDir, ws);
+    try {
+      const leave = await rpcAsk(relay.input, relay.out, 'session/set_mode', { sessionId, modeId: 'read_only' });
+      expect(errorOf(leave)).toBeUndefined();
+      expect(leave.result).toEqual({}); // 协议动词结果形沿旧（既有锁同形）——恢复写入不进回执
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+    expect(await relay.entry).toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual([
+      'mode:danger',
+      `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`, // 配对态事件（期望按单源常量拼）
+      'policy:ask:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 ask）
+      'mode:read-only', // 后档位
+    ]);
   });
 
   it('会话不存在：resume / set_mode / 设置位两形 / prompt / load 同码同形（-32002 + data.sessionId + data.code），连接存活', async () => {

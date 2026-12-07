@@ -282,7 +282,15 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
         setSessionModel(session, spec);
       },
       setSandboxMode: (sessionId, mode) => {
-        setSessionMode((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, mode);
+        // 会话基线 = 两轴 boot 解析值（活读栈基线 getter——2026-12-07 YOLO 模式对 Stage 2b-②：
+        // setSessionMode 第三参必填）。**ACP session/set_mode 只切沙箱轴、不配对、无确认闸**
+        //（05 §1.1 session/approval-policy 行 / 07 篇 L322 本日批注 ⑤：配对位协议面占位
+        // 未落码——无确认闸的入口不得静默放宽审批，不传配对位）；离开 danger 的恢复腿由
+        // 同一入口自带（凡写者同律）
+        setSessionMode((stack.driverOf(sessionId) ?? stack.manager.open(sessionId).driver).session, mode, {
+          sandboxMode: stack.sandboxMode,
+          approvalPolicy: stack.approvalPolicy,
+        });
       },
       resumeSession: (sessionId) => {
         stack.manager.open(sessionId);
