@@ -1332,9 +1332,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     };
 
     // —— 模型选定与面板装配闭包（UX 对标批 ux-4 /model——TUI 本地拦截族；
-    // 挖掘 52 轮件 B durable 化翻档）：动作与 ctrl+p 循环同源——两入口一动作
+    // 挖掘 52 轮件 B durable 化翻档）：动作与模型循环键（global.model-cycle——
+    // 缺省键自 R55 撤下、可自绑）委派同源——两入口一动作
     //（onModelCycle 算档后即委派本闭包——动作体单源，不持第二拷贝）；清单
-    // 单源 = llmRuntime 目录现取（ctrl+p 宇宙同一读面不造第二清单）。落账走
+    // 单源 = llmRuntime 目录现取（循环键宇宙同一读面不造第二清单）。落账走
     // conversation 公开面单写者 setSessionModel（05 §1.1 单写者律——宿主装配
     // 独占；append 即切换、resume 重放即恢复，重启不再回落装配基线）；目标
     // 会话 = 聚焦位（selectSandbox 同位律），生效时机 = 下一 run 起（driver
@@ -1343,10 +1344,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 同步，选择期 sid 即屏上会话）；footer 行1 模型槽（V-4 注⑪②
     // ——setFooterModel 回迁）：切换即活写短名（id 尾段）
     // 持久缺省落键单点（2026-11-09 持久化批——写径两位共脚）：/model 面板
-    // （含 ctrl+p 循环委派）与 /setup 向导切模型两入口一动作族，落键同走本
+    // （含循环键委派）与 /setup 向导切模型两入口一动作族，落键同走本
     // 闭包（settings 第八键单键增量——writeHostSettings 只动携带键、不触键
     // 清除）。dataDir 缺席（无数据目录运行形）= 无持久位可落，回 'absent'
     // 静默（theme 律同形）；'rejected' = 文件坏形拒写，调用方指路不阻断切换。
+    // 记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾）：记缺
+    // 省的主动作（面板 Enter / 循环委派）在落会话事件与写第八键的同一步换栈基线
+    // 档（stack.setModel——与向导腿同口；刷新先于写键、不依赖写键结果）——见
+    // applySessionModel 主动作支注。
     const persistDefaultModel = (spec: string): 'written' | 'rejected' | 'absent' => {
       if (runtime.dataDir === null) return 'absent';
       return writeHostSettings(runtime.dataDir, { defaultModel: spec });
@@ -1366,9 +1371,25 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.setFooterModel(spec);
       let detail: string;
       if (!persistDefault) {
-        // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings 第八键
+        // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings
+        // 第八键、不刷栈基线（仅本会话——其后新开的会话仍取基线）
         detail = '仅本会话，下一轮起生效';
       } else {
+        // 记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾）：修前
+        // 本支只做「落会话事件 + 写第八键」两件、不调栈基线换档——进程内基线停在
+        // 启动时解析出的旧缺省，同进程新开的会话（/new、会话切换器新建）与
+        // defaultModel() 消费位（memory review / consolidate 等不带逐次 model 的单发）
+        // 仍用旧模型。定形 = 凡写第八键的用户显式选定在同一步刷新栈基线（与 /setup
+        // 向导腿同口 setModel）；消费位三处既有结构随动、零新面——新开会话起始模型
+        //（fold 缺席回落位）、后台单发 defaultModel()、配置面；带 session/model 事件
+        // 的既有会话读自身事件、不受影响。三层解析序（-m > env > 第八键）只辖启动
+        // 期——显式位 / env 在场时本支同样刷新、不回写显式位与 env，重启后仍由显式
+        // 位 / env 胜出。
+        // 刷新不依赖写键结果、置于写键之前（主控补充注 ②）：written / rejected /
+        // absent 三形都照刷——第八键被拒（settings.json 坏形）时本次运行内新会话与
+        // 后台任务仍跟随用户选定（跨启动的持久位未落——回执沿用「默认未记」如实呈
+        // 报）；写键的 I/O 抛形（writeHostSettings 无 try）不连坐刷新。
+        stack.setModel(spec);
         // 写径两位之一（2026-11-09 持久化批——用户显式选定即记缺省）：notify
         // 附落键回执——已记点名、拒写指路、dataDir 缺席静默（三态单句不叠报）。
         // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
@@ -2105,11 +2126,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             // 2026-09-28 模型渠道批 C-4 v2 文案）：首跑未配凭证用户的产品级
             // 指路（报错要诚实之外的「错了知道怎么改」面）——/setup 向导是
             // 主路（官方/自定义网关同场、当场生效），env 供血与换模型键为
-            // 手编路
+            // 手编路。换模型键指路（2026-12-07 勘正——07 篇 L253 / L336 R155 让位
+            // 翻档）：global.model-cycle 缺省键 ctrl+p 已撤下（现映射编辑器历史
+            // 位），模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表同口径
             title: '模型配置',
             lines: [
               '/setup 向导：选渠道（官方/自定义网关）→ 录 API key（明文）→ 立即生效',
-              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索，ctrl+p 快速切换）；更多方式见 docs/usage.md「模型配置」',
+              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索），或按 ctrl+x m 直达；更多方式见 docs/usage.md「模型配置」',
             ],
           },
           {
@@ -2810,7 +2833,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         );
         return true;
       },
-      // 模型循环柄（挂账解挂批 2026-09-15——ctrl+p 层③.5 应用动作路）：循环
+      // 模型循环柄（挂账解挂批 2026-09-15——层③.5 应用动作路；原缺省键 ctrl+p
+      // 自 R55 让位、现无缺省键可自绑）：循环
       // 宇宙 = 凭证就绪过滤集 + 当前模型恒在列（2026-10-16 ux-4 翻档——
       // configuredModelEntries 单源，/model 面板//status 计数三处一句闭环）；
       // 空集退化形 = 仅当前模型一条（循环恒返同项、notify 照发——零集合不虚
@@ -3713,8 +3737,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       process.stdout.write(
         `用量：${formatTokensCompact(u.input)} 入 · ${formatTokensCompact(u.output)} 出 · ${formatTokensCompact(u.cacheRead)} 缓存读 · ${u.turns} 轮${costSeg}\n`,
       );
-      // 续接行 cyan 高亮（退出后无主题面——固定色码不引 TUI 主题键）
-      process.stdout.write(`\x1b[36m继续会话：berry run --session ${exitSummary.sid}\x1b[0m\n`);
+      // 续接行 cyan 高亮（退出后无主题面——固定色码不引 TUI 主题键）。官形
+      //（2026-12-07 规范先行批注——07 篇 L349 行尾「续接行官形勘正」）：「继续会话：
+      // berry sessions resume <聚焦会话完整 id>」——整行照抄即用（sessions resume 按
+      // id 续接后进 TUI，与用户刚离开的界面同形）；id 位 = 完整 UUID——寻址层 ≥8 位
+      // 前缀可多名即 ambiguous，完整 id 为确定性所必需。原官形 berry run --session
+      // <id> 截掉了必填消息位、照抄必败（位置参数数目不符）；带消息位的命令行续跑
+      // 形不进本行（TUI 用户续接的正门是 TUI）
+      process.stdout.write(`\x1b[36m继续会话：berry sessions resume ${exitSummary.sid}\x1b[0m\n`);
     }
   }
   return exitCode;

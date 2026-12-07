@@ -42,6 +42,7 @@ import {
   APPROVAL_SETTLED_EVENT,
   setSessionApprovalPolicy,
   setSessionMode,
+  setSessionModel,
   setSessionThinkingLevel,
 } from '../conversation/index.js';
 import { SessionLog } from '../session/index.js';
@@ -69,6 +70,7 @@ import {
   saveTuiModePreference,
 } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
+import { parseCli } from './cli.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
 
 /* ---------------- 捕获缝：channels barrel passthrough（仅记录 todoFor 注入面） ---------------- */
@@ -258,6 +260,47 @@ function squash(out: string): string {
 /** ANSI 转义剥除（期望帧匹配用——界面美化役批⑦ user 块 '› ' 前缀段带样式，SGR 串隔断字面匹配） */
 function stripAnsi(out: string): string {
   return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+}
+
+/**
+ * 退出摘要直写位截获（R-10：出屏后 process.stdout 直写、不经 io——spy 只拦该位；
+ * 用完必 restore）。续接行两把锁（可执行性 / 双会话 id 位判别）共用。
+ */
+function spyStdoutWrite(): { chunks: string[]; restore: () => void } {
+  const chunks: string[] = [];
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((c: string | Uint8Array) => {
+    chunks.push(String(c));
+    return true;
+  }) as typeof process.stdout.write);
+  return { chunks, restore: () => spy.mockRestore() };
+}
+
+/**
+ * 退出摘要续接行解析（07 篇 L349 主控补充注 ③ 写法——可执行性锁与双会话 id 位判别锁共用）：
+ * 先剥 SGR（cyan 游程否则粘进程序词）→ 取「继续会话：」整行 → 之后按空白切词 →
+ * 剥程序词 berry（parseCli 收去程序词的 argv）后喂 parseCli。
+ */
+function parseResumeLine(stdoutText: string): { line: string; words: string[]; parsed: ReturnType<typeof parseCli> } {
+  const line = stripAnsi(stdoutText)
+    .split('\n')
+    .find((candidate) => candidate.startsWith('继续会话：'));
+  if (line === undefined) throw new Error('退出摘要未见续接行');
+  const words = line.slice('继续会话：'.length).trim().split(/\s+/);
+  return { line, words, parsed: parseCli(words.slice(1)) };
+}
+
+/**
+ * 续接行命令三断言（ok / kind === 'sessions' / sub.sub === 'resume'）→ 回 id 位。
+ * 用法错带解析器原话抛出（修前红落点：旧官形喂解析器 = 位置参数数目不符）。
+ */
+function resumeIdAsserting(parsed: ReturnType<typeof parseCli>): string {
+  if (!parsed.ok) throw new Error(`续接行不可执行（CLI 解析用法错）：${parsed.message}`);
+  expect(parsed.ok).toBe(true);
+  expect(parsed.command.kind).toBe('sessions');
+  if (parsed.command.kind !== 'sessions') throw new Error('续接行未解析为 sessions 命令');
+  expect(parsed.command.sub.sub).toBe('resume');
+  if (parsed.command.sub.sub !== 'resume') throw new Error('续接行未解析为 resume 子命令');
+  return parsed.command.sub.id;
 }
 
 /**
@@ -604,8 +647,12 @@ describe('runTuiEntry 装配序', () => {
     const out1 = chunks1.join('');
     // 用量行紧凑值形（formatTokensCompact 单源——R14 Codex 全规则：<1K 纯数字 / K·M·B·T 紧跟数字可带小数）
     expect(out1).toMatch(/用量：\d+(\.\d+)?[KMBT]? 入 · \d+(\.\d+)?[KMBT]? 出 · \d+(\.\d+)?[KMBT]? 缓存读 · \d+ 轮/);
-    // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）
-    expect(out1).toContain('继续会话：berry run --session ');
+    // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）。官形
+    // 2026-12-07 勘正（规范先行——07 篇 L349 行尾批注）：旧官形「berry run --session
+    // <id>」截掉了必填消息位、照抄必败 → 新官形「berry sessions resume <id>」整行
+    // 照抄即用（可执行性锁见下一测）
+    expect(out1).toContain('继续会话：berry sessions resume ');
+    expect(out1).not.toContain('berry run --session ');
     expect(out1).toContain('\x1b[36m');
 
     // 腿2：空壳会话（零轮零用量）→ 双零缺席守卫——两行皆不推（零轮会话
@@ -622,6 +669,65 @@ describe('runTuiEntry 装配序', () => {
     const out2 = chunks2.join('');
     expect(out2).not.toContain('用量：');
     expect(out2).not.toContain('继续会话：');
+  });
+
+  it('续接行可执行性锁（2026-12-07 规范先行——07 篇 L349 行尾「续接行官形勘正」批注 + 主控补充注 ③）：摘要行剥 SGR、取「继续会话：」之后整行切词、剥程序词 berry 后喂 parseCli——sessions resume <聚焦会话完整 id> 解析成功且 id 位全等；负对照旧官形 run --session <id> 为用法错', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('entry-r10c-data-'), rigDir('entry-r10c-ws-'), {
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    io.send('hi\r');
+    await until(() => io.output.includes('ok')); // 应答上屏——用量非零
+    // 聚焦会话 id（exitSummary.sid 同源位——聚焦位现取；完整 UUID 36 位形）
+    const focusedId = stack.channels.focusedId!;
+    expect(focusedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    // 摘要走 process.stdout.write 直写位（出屏后——不经 io）
+    const spied = spyStdoutWrite();
+    try {
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      spied.restore();
+    }
+    const { words, parsed } = parseResumeLine(spied.chunks.join(''));
+    expect(words[0]).toBe('berry');
+    expect(resumeIdAsserting(parsed)).toBe(focusedId); // id 位 = 聚焦会话完整 id（全等——短前缀可多名即 ambiguous）
+    // 负对照：旧官形 berry run --session <id>（无消息位）——位置参数数目不符（用法错退 2）
+    const legacy = parseCli(['run', '--session', focusedId]);
+    expect(legacy.ok).toBe(false);
+    if (!legacy.ok) expect(legacy.exitCode).toBe(2);
+  });
+
+  it('续接行 id 位判别锁（码面冷读甲 F1——07 篇 L349 主控补充注 ①「id 位 = 聚焦会话的完整 id…可执行性锁须同时断言 id 位全等」）：双会话退出（启动会话一轮 → /new 新会话一轮 → ctrl+d，聚焦 ≠ 启动）——续接行解析后 id 位全等聚焦会话 id 且 ≠ 启动会话 id（单会话 rig 聚焦 ≡ 启动、无此判别力）', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('entry-r10d-data-'), rigDir('entry-r10d-ws-'), {
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    // 启动会话 s1 一轮 → /new 新会话 s2 一轮（s2 非零用量——退出摘要双行照推、聚焦位供数）
+    io.send('启动会话一轮\r');
+    await until(() => io.output.includes('ok'));
+    const startupId = stack.channels.focusedId!;
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    const focusedId = stack.channels.focusedId!;
+    expect(focusedId).not.toBe(startupId);
+    const before = io.output.length;
+    io.send('新会话一轮\r');
+    await until(() => io.output.slice(before).includes('ok'));
+    const spied = spyStdoutWrite();
+    try {
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      spied.restore();
+    }
+    const resumeId = resumeIdAsserting(parseResumeLine(spied.chunks.join('')).parsed);
+    expect(resumeId).toBe(focusedId); // = 聚焦会话（R-10 注 ①「聚焦会话（空悬回退启动会话）」——回退只在焦点空悬时）
+    expect(resumeId).not.toBe(startupId); // ≠ 启动会话
   });
 
   it('提交流转全链：输入字节 → 编辑器 → 提交 → 驱动 → faux 模型 → 应答上屏', async () => {
@@ -941,6 +1047,11 @@ describe('runTuiEntry 装配序', () => {
     expect(io.output).toContain('/setup 向导');
     expect(io.output).toContain('/model 打开选择器');
     expect(io.output).toContain('docs/usage.md');
+    // 换模型键指路勘正（码面冷读甲 S4——07 篇 L253 / L336 R155 让位翻档：global.model-cycle
+    // 缺省键 ctrl+p 已撤下，模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表
+    // 同口径）：不再指已让位的 ctrl+p，改指 ctrl+x m
+    expect(io.output).toContain('ctrl+x m');
+    expect(io.output).not.toContain('ctrl+p 快速切换');
     io.send('q');
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');
@@ -6541,6 +6652,446 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
 
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+});
+
+describe('记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾：/model 面板与循环腿的记缺省主动作在落会话事件与第八键的同一步刷新栈基线 setModel；修前两腿只落事件 + 写第八键、基线停在启动解析值）', () => {
+  /** 双模型渠道 id（faux-mdr：m1 启动基线 → m2 所选——循环序 m1 → m2 → m1 可观测） */
+  const MDR = 'faux-mdr';
+  const M1 = `${MDR}/m1`;
+  const M2 = `${MDR}/m2`;
+
+  /** faux 工厂第 4 参 = 本次请求模型（pi-ai FauxResponseFactory 形参序——options 第 2 参无 model 键） */
+  const modelTagOf = (model: unknown): string => {
+    const m = model as { provider?: string; id?: string } | undefined;
+    return `${m?.provider ?? ''}/${m?.id ?? ''}`;
+  };
+
+  /**
+   * 双模型 rig（栈经 onStack 注入面捕获）。基线来源由 overrides 决定——缺省形 = 启动前
+   * 预写 settings 第八键（durable 启动形：零逐次显式位、零 env；主人真机「启动缺省取
+   * 持久位 / 随包常量」同形）。dataDir 缺席 = 无数据目录形（overrides 须携 memory: true）。
+   */
+  async function rigModelDefault(
+    dataDir: string | undefined,
+    cwd: string,
+    overrides: Partial<Parameters<typeof runTuiEntry>[0]> = {},
+    extraProviders: readonly Provider[] = [],
+  ) {
+    const faux = fauxProvider({ provider: MDR, models: [{ id: 'm1' }, { id: 'm2' }] });
+    const io = new FakeTerminalIO();
+    const stacks: ConversationStack[] = [];
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd,
+      version: 'test',
+      ...(dataDir !== undefined ? { dataDir } : {}),
+      providers: [...extraProviders, faux.provider],
+      // ux-4 凭证就绪过滤宇宙：补 env 键使 faux-mdr 就绪（缺席则面板只剩当前模型一条）
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_MDR_API_KEY: 'k' },
+      onStack: (stack) => void stacks.push(stack),
+      ...overrides,
+    });
+    await io.ready();
+    return { entry, io, faux, stack: stacks[0]! };
+  }
+
+  /** durable 启动形预写第八键（可选自绑循环键——global.model-cycle 缺省键自 R55 撤下，ctrl+p 现映射编辑器历史位） */
+  const seedDurableDefault = (dataDir: string, withCycleKey = false): void => {
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({
+        defaultModel: M1,
+        ...(withCycleKey ? { keybindings: { 'global.model-cycle': 'f9' } } : {}),
+      }),
+    );
+  };
+
+  /** 面板记缺省主动作：/model → ↓（预选当前 m1 → 下一档 m2）→ Enter；回执「模型已切换：…m2」落地即返 */
+  async function pickDownEnter(io: FakeTerminalIO): Promise<void> {
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('\x1b[B');
+    io.send('\r');
+    await until(() => io.output.includes(`模型已切换：${M2}`));
+  }
+
+  /** 回执可见性谓词（squash 去空白——长回执行折断字不误判） */
+  const receiptSeen = (io: FakeTerminalIO, text: string): boolean => squash(io.output).includes(squash(text));
+
+  /**
+   * defaultModel() 消费位探针：不带逐次 model 的单发（complete.ts 一处解析——memory review /
+   * consolidate / goal 沉淀 / 压缩摘要四位同源），回实录模型全形。归因声明携聚焦会话免丢账 warn。
+   * 逐个 rig faux 挂同一观测响应——请求打到哪个渠道都如实读数（未就绪渠道不给「队列空」假红）。
+   */
+  async function probeComplete(
+    stack: ConversationStack,
+    fauxs: readonly ReturnType<typeof fauxProvider>[],
+  ): Promise<string> {
+    const seen: string[] = [];
+    for (const faux of fauxs) {
+      faux.setResponses([
+        (_context: unknown, _options: unknown, _state: unknown, model: unknown) => {
+          seen.push(modelTagOf(model));
+          return messageOf();
+        },
+      ]);
+    }
+    await stack.llm.complete({
+      messages: [{ role: 'user', content: '基线探针', timestamp: Date.now() }],
+      priority: 'background',
+      metering: { sessionId: stack.channels.focusedId! },
+    });
+    return seen[0] ?? '';
+  }
+
+  it('(1) /model ↓ Enter 记缺省：第八键 = 所选、栈基线 = 所选、零事件既有会话与悬空会话随基线、其后 /new 新会话模型 = 所选（零 session/model 事件——供血 = 基线非事件）；带 session/model 事件的既有会话读自身事件不受基线换档影响', async () => {
+    const dataDir = rigDir('entry-mdr1-data-');
+    const ws = rigDir('entry-mdr1-ws-');
+    seedDurableDefault(dataDir);
+    const { entry, io, stack } = await rigModelDefault(dataDir, ws);
+    await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
+    const startupSid = stack.channels.focusedId!;
+    expect(stack.model).toBe(M1); // 启动基线 = 持久位
+
+    // 启动会话 A 先落一条 session/model 事件（数字直达等值选定 m1——主动作照落事件）：
+    // 此后它读自身事件，是「带事件的既有会话不随基线」的判别样本（选定动作须在另一会话做——
+    // Enter 会给聚焦会话追加事件）
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('1');
+    await until(() => io.output.includes(`模型已切换：${M1}`));
+    expect(stack.sessionModelOf(startupSid)).toBe(M1);
+
+    // 选定前先建一个零事件会话 Z（主控补充注 ⑥——(1) 内加：无事件的既有会话随基线）
+    const zeroSid = stack.manager.create({ workspaceRoot: ws }).sessionId;
+    stack.channels.registerSession(zeroSid);
+    expect(stack.sessionModelOf(zeroSid)).toBe(M1);
+
+    // 悬空会话 G（session/model 事件指向目录外渠道——既有「悬空回落栈基线」律；主控补充注 ③：
+    // 修后回落目标同为刷新后的基线）。setSessionModel 只执法语法——目录外合法形可直落
+    const dangling = stack.manager.create({ workspaceRoot: ws });
+    stack.channels.registerSession(dangling.sessionId);
+    setSessionModel(dangling.driver.session, 'faux-ghost/g9');
+    expect(stack.sessionModelOf(dangling.sessionId)).toBe(M1); // 悬空 → 回落启动基线
+
+    // 切到新会话 B 里做选定（/new——B 零事件、模型 = 基线 m1）
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    const pickedSid = stack.channels.focusedId!;
+    expect(pickedSid).not.toBe(startupSid);
+    expect(stack.sessionModelOf(pickedSid)).toBe(M1);
+
+    await pickDownEnter(io);
+    await until(() => receiptSeen(io, '已记为默认'));
+    // 六读面一次对账（修前红：基线 / 零事件会话 / 悬空会话仍 m1——第八键与 A 自身事件、B 自身事件三读数修前后同值）
+    expect({
+      durable: readHostSettings(dataDir).settings.defaultModel,
+      baseline: stack.model,
+      zeroEventSession: stack.sessionModelOf(zeroSid),
+      danglingSession: stack.sessionModelOf(dangling.sessionId),
+      startupOwnEvent: stack.sessionModelOf(startupSid),
+      pickedOwnEvent: stack.sessionModelOf(pickedSid),
+    }).toEqual({
+      durable: M2,
+      baseline: M2,
+      zeroEventSession: M2,
+      danglingSession: M2,
+      startupOwnEvent: M1,
+      pickedOwnEvent: M2,
+    });
+
+    // 其后 /new：新会话模型 = 所选，且零 session/model 事件（fold 缺席回落位 = 刷新后的基线）
+    io.output = '';
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    const newSid = stack.channels.focusedId!;
+    expect(newSid).not.toBe(pickedSid);
+    const modelEventsOfNew = stack
+      .driverOf(newSid)!
+      .session.events()
+      .filter((event) => event.type === 'session/model');
+    expect(modelEventsOfNew).toHaveLength(0);
+    expect(stack.sessionModelOf(newSid)).toBe(M2); // 修前红：m1
+
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(2) defaultModel() 消费位（不带逐次 model 的单发——四位消费位同源 complete.ts 一处）：选定后单发取到所选', async () => {
+    const dataDir = rigDir('entry-mdr2-data-');
+    seedDurableDefault(dataDir);
+    const { entry, io, faux, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr2-ws-'));
+    await until(() => io.output.includes('工作区写 · '));
+    expect(await probeComplete(stack, [faux])).toBe(M1); // 选定前：启动基线 m1
+    await pickDownEnter(io);
+    expect(await probeComplete(stack, [faux])).toBe(M2); // 修前红：仍 m1（基线停在启动解析值）
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(2b) 主人真机形——启动缺省 = 未就绪渠道（随包常量指向未配置渠道的同构）：面板数字直达选就绪模型后，基线 / 单发消费位 / 凭证态读面（配置面）随之翻转', async () => {
+    const dataDir = rigDir('entry-mdr2b-data-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ defaultModel: 'faux-orphan/o1' }));
+    // 未就绪渠道（无 env 键——凭证态 unconfigured）；就绪渠道 faux-mdr 由 rig 注入
+    const orphan = fauxProvider({ provider: 'faux-orphan', models: [{ id: 'o1' }] });
+    const { entry, io, faux, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr2b-ws-'), {}, [orphan.provider]);
+    await until(() => io.output.includes('工作区写 · '));
+    expect(stack.model).toBe('faux-orphan/o1');
+    expect(stack.modelCredentialStatus()).toBe('unconfigured');
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    // 过滤宇宙只列就绪渠道 faux-mdr 两条；当前档（未就绪 o1）恒在列——数字 2 直达 faux-mdr/m2
+    expect(stripAnsi(io.output)).toContain('faux-orphan/o1 (current)');
+    expect(stripAnsi(io.output)).toContain(M2);
+    io.output = '';
+    io.send('2');
+    await until(() => io.output.includes(`模型已切换：${M2}`));
+    // 三读面一次对账（修前红：o1 / o1 / unconfigured——「新会话回默认」「后台任务拿未配置渠道去调」同根因）
+    expect({
+      baseline: stack.model,
+      complete: await probeComplete(stack, [faux, orphan]),
+      credential: stack.modelCredentialStatus(),
+    }).toEqual({ baseline: M2, complete: M2, credential: 'ready' });
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M2);
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(3) s 腿不变锁（R167 不变）：仅本会话——基线不动、第八键不写、本会话 = 所选、其后 /new 新会话 ≠ 所选（仍 = 原基线）', async () => {
+    const dataDir = rigDir('entry-mdr3-data-');
+    seedDurableDefault(dataDir);
+    const { entry, io, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr3-ws-'));
+    await until(() => io.output.includes('工作区写 · '));
+    const startupSid = stack.channels.focusedId!;
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('\x1b[B');
+    io.send('s'); // s 仅本会话
+    await until(() => receiptSeen(io, `模型已切换：${M2}（仅本会话，下一轮起生效）`));
+    expect(receiptSeen(io, '已记为默认')).toBe(false);
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M1); // 第八键不写（启动值原样——写即 m2）
+    expect(stack.model).toBe(M1); // 基线不动
+    expect(stack.sessionModelOf(startupSid)).toBe(M2); // 本会话 = 所选
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    expect(stack.sessionModelOf(stack.channels.focusedId!)).toBe(M1); // ≠ 所选
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(4) 循环腿同律（global.model-cycle 自绑 f9——缺省键已撤）：循环换档 = 记缺省主动作，基线 / 第八键 / 下一 run / 新会话随所选；在飞 run 不受影响（run 起钉定——既有机制）', async () => {
+    const dataDir = rigDir('entry-mdr4-data-');
+    seedDurableDefault(dataDir, true);
+    const { entry, io, faux, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr4-ws-'));
+    await until(() => io.output.includes('工作区写 · '));
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    faux.setResponses([
+      // 首 run 响应挂起（busy 窗可控——循环键在飞击发）
+      async (_context: unknown, _options: unknown, _state: unknown, model: unknown) => {
+        seen.push(modelTagOf(model));
+        await gate;
+        return messageOf();
+      },
+      (_context: unknown, _options: unknown, _state: unknown, model: unknown) => {
+        seen.push(modelTagOf(model));
+        return messageOf();
+      },
+      (_context: unknown, _options: unknown, _state: unknown, model: unknown) => {
+        seen.push(modelTagOf(model));
+        return messageOf();
+      },
+    ]);
+    io.send('一问\r');
+    await until(() => seen.length >= 1); // 首 run 在飞（m1）
+    io.send('\x1b[20~'); // 自绑 f9——模型循环 m1 → m2
+    await until(() => receiptSeen(io, `模型已切换：${M2}（下一轮对话起生效，已记为默认）`));
+    expect(stack.model).toBe(M2); // 修前红：基线仍 m1
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M2);
+    expect(readHostSettings(dataDir).settings.keybindings).toEqual({ 'global.model-cycle': 'f9' }); // 单键增量不触他键
+    const beforeReply = io.output.length;
+    releaseFirst();
+    await until(() => io.output.slice(beforeReply).includes('ok')); // 在飞 run 收尾
+    expect(seen).toEqual([M1]); // 在飞 run 不换模型（run 起钉定）
+    const beforeSecond = io.output.length;
+    io.send('二问\r');
+    await until(() => seen.length >= 2 && io.output.slice(beforeSecond).includes('ok')); // 下一 run 起 + 应答上屏
+    expect(seen[1]).toBe(M2);
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    expect(stack.sessionModelOf(stack.channels.focusedId!)).toBe(M2); // 修前红：m1
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(5) 第八键写入被拒形（运行期写坏 settings.json）：会话事件照落、进程内基线照刷、回执携「默认未记」、坏文件未被覆写；单发消费位与新会话随基线；循环腿同形', async () => {
+    const dataDir = rigDir('entry-mdr5-data-');
+    seedDurableDefault(dataDir, true); // 循环键须启动期读到健康文件才装上——故先健康启动、再运行期写坏
+    const { entry, io, faux, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr5-ws-'));
+    await until(() => io.output.includes('工作区写 · '));
+    const focusedSid = stack.channels.focusedId!;
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ 坏形'); // 此后写径一律 'rejected'
+    // 面板腿：↓ Enter m2
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('\x1b[B');
+    io.send('\r');
+    const rejectedReceipt = `模型已切换：${M2}（下一轮对话起生效；默认未记——settings.json 写入失败）`;
+    await until(() => receiptSeen(io, rejectedReceipt));
+    expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe('{ 坏形'); // 坏文件未被覆写
+    expect(stack.sessionModelOf(focusedSid)).toBe(M2); // 会话事件照落
+    expect(stack.model).toBe(M2); // 修前红：基线仍 m1（持久位未落 ≠ 进程内基线不刷）
+    expect(await probeComplete(stack, [faux])).toBe(M2); // 修前红：单发仍 m1
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    expect(stack.sessionModelOf(stack.channels.focusedId!)).toBe(M2); // 修前红：m1
+    // 循环腿同形：被拒形照刷（m2 → m1）
+    io.output = '';
+    io.send('\x1b[20~');
+    await until(() => receiptSeen(io, `模型已切换：${M1}（下一轮对话起生效；默认未记——settings.json 写入失败）`));
+    expect(stack.model).toBe(M1);
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(6a) 显式位在场形（-m 旗标透传装配根模型位）：Enter 后栈基线与新会话 = 所选、第八键照写；次启基线仍 = 显式位值（三层序辖启动期——主控补充注 ①）', async () => {
+    const dataDir = rigDir('entry-mdr6a-data-');
+    const viaFlag = { flags: { noPlugins: false, debug: false, model: M1 } } as const;
+    const first = await rigModelDefault(dataDir, rigDir('entry-mdr6a-ws-'), viaFlag);
+    await until(() => first.io.output.includes('工作区写 · '));
+    expect(first.stack.model).toBe(M1); // 显式位胜（启动期）
+    await pickDownEnter(first.io);
+    await until(() => receiptSeen(first.io, '已记为默认'));
+    expect(first.stack.model).toBe(M2); // 修前红：m1
+    first.io.send('/new\r');
+    await until(() => first.io.output.includes('新会话：'));
+    expect(first.stack.sessionModelOf(first.stack.channels.focusedId!)).toBe(M2); // 修前红：m1
+    first.io.send('\x04');
+    expect(await first.entry).toBe(0);
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M2); // 第八键照写（显式位无持久载体、不被回写）
+    // 次启：显式位仍在场 → 基线仍 = 显式位值（持久键 ≠ 基线——重启后由显式位胜出）
+    const second = await rigModelDefault(dataDir, rigDir('entry-mdr6a2-ws-'), viaFlag);
+    expect(second.stack.model).toBe(M1);
+    second.io.send('\x04');
+    expect(await second.entry).toBe(0);
+  });
+
+  it('(6b) env 在场形（BERRY_AGENT_MODEL）：Enter 后栈基线与新会话 = 所选、第八键照写、env 位不被回写；次启基线仍 = env 值', async () => {
+    const dataDir = rigDir('entry-mdr6b-data-');
+    const env = { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_MDR_API_KEY: 'k', BERRY_AGENT_MODEL: M1 };
+    const first = await rigModelDefault(dataDir, rigDir('entry-mdr6b-ws-'), { env });
+    await until(() => first.io.output.includes('工作区写 · '));
+    expect(first.stack.model).toBe(M1); // env 胜（启动期）
+    await pickDownEnter(first.io);
+    await until(() => receiptSeen(first.io, '已记为默认'));
+    expect(first.stack.model).toBe(M2); // 修前红：m1
+    first.io.send('/new\r');
+    await until(() => first.io.output.includes('新会话：'));
+    expect(first.stack.sessionModelOf(first.stack.channels.focusedId!)).toBe(M2); // 修前红：m1
+    first.io.send('\x04');
+    expect(await first.entry).toBe(0);
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M2);
+    expect(env.BERRY_AGENT_MODEL).toBe(M1); // env 位不被回写
+    // 次启：env 仍在场 → 基线仍 = env 值
+    const second = await rigModelDefault(dataDir, rigDir('entry-mdr6b2-ws-'), { env });
+    expect(second.stack.model).toBe(M1);
+    second.io.send('\x04');
+    expect(await second.entry).toBe(0);
+  });
+
+  it('(7) 无数据目录形（注入位 memory: true——persistDefaultModel 返 absent）：基线照刷、新会话随基线、回执无尾注（向导腿先例同形）', async () => {
+    // 无数据目录 = 无持久位可落：启动基线只能来自逐次显式位（注入 model）
+    const { entry, io, stack } = await rigModelDefault(undefined, rigDir('entry-mdr7-ws-'), {
+      memory: true,
+      model: M1,
+    });
+    await until(() => io.output.includes('工作区写 · '));
+    expect(stack.model).toBe(M1);
+    await pickDownEnter(io);
+    await until(() => receiptSeen(io, `模型已切换：${M2}（下一轮对话起生效）`)); // 回执无尾注（absent 静默）
+    expect(receiptSeen(io, '已记为默认')).toBe(false);
+    expect(receiptSeen(io, '默认未记')).toBe(false);
+    expect(stack.model).toBe(M2); // 修前红：m1
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    expect(stack.sessionModelOf(stack.channels.focusedId!)).toBe(M2); // 修前红：m1
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(8) 写第八键 I/O 抛形（writeHostSettings 无 try——原子替换 tmp 位写失败上抛）：基线仍已刷新（setModel 先于写键、不依赖写键结果——主控补充注 ②「写键的 I/O 抛形不连坐刷新」）、会话事件照落、持久位未变', async () => {
+    const dataDir = rigDir('entry-mdr8-data-');
+    seedDurableDefault(dataDir);
+    const { entry, io, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr8-ws-'));
+    await until(() => io.output.includes('工作区写 · '));
+    const focusedSid = stack.channels.focusedId!;
+    // 占住原子替换的 tmp 位：settings.json 本体健康（过坏形闸）→ writeFileSync(tmp) 抛 EISDIR
+    mkdirSync(join(dataDir, `${SETTINGS_BASENAME}.tmp`));
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型'));
+    io.output = '';
+    io.send('\x1b[B');
+    // 写径 I/O 抛形同步回抛到按键注入位（键路全程同步无 try；面板先收层再回调——抛点不扰动视图栈）
+    expect(() => io.send('\r')).toThrow(/EISDIR/);
+    expect(stack.sessionModelOf(focusedSid)).toBe(M2); // 会话事件照落（抛点之前）
+    expect(stack.model).toBe(M2); // 修前红：基线不刷新
+    expect(readHostSettings(dataDir).settings.defaultModel).toBe(M1); // 持久位未变
+    expect(io.output).not.toContain('模型已切换：'); // 回执位在抛点之后——不发
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('(9) 焦点会话未开驱动早返形不变锁（码面冷读甲 S1——变异 N1d）：回执「先进入一个会话，再切换模型」、零 session/model 事件、第八键不写、基线不刷——零事件零写键即零刷新（回执与状态一致）', async () => {
+    const dataDir = rigDir('entry-mdr9-data-');
+    const ws = rigDir('entry-mdr9-ws-');
+    seedDurableDefault(dataDir);
+    // 第一程：启动会话 s1 与 /new 会话 s2 各落一轮（两行皆持久）
+    const r1 = await rigModelDefault(dataDir, ws);
+    await until(() => r1.io.output.includes('工作区写 · '));
+    r1.faux.setResponses([() => messageOf(), () => messageOf()]);
+    const s1 = r1.stack.channels.focusedId!;
+    r1.io.send('一轮\r');
+    await until(() => r1.io.output.includes('ok'));
+    r1.io.send('/new\r');
+    await until(() => r1.io.output.includes('新会话：'));
+    const r1Before = r1.io.output.length;
+    r1.io.send('二轮\r');
+    await until(() => r1.io.output.slice(r1Before).includes('ok'));
+    r1.io.send('\x04');
+    expect(await r1.entry).toBe(0);
+
+    // 第二程：启动续接 cwd 最新（s2 有驱动）；s1 为冷行——焦点直接落 s1（未开驱动）
+    const r2 = await rigModelDefault(dataDir, ws);
+    await until(() => r2.io.output.includes('工作区写 · '));
+    expect(r2.stack.driverOf(s1)).toBeUndefined();
+    await r2.stack.channels.focus(s1);
+    expect(r2.stack.channels.focusedId).toBe(s1);
+    expect(r2.stack.driverOf(s1)).toBeUndefined(); // 焦点会话未开驱动
+    const changesBefore = r2.stack.modelChangesOf(s1).length;
+    r2.io.send('/model\r');
+    await until(() => stripAnsi(r2.io.output).includes('切换模型'));
+    r2.io.output = '';
+    r2.io.send('\x1b[B');
+    r2.io.send('\r');
+    await until(() => receiptSeen(r2.io, '先进入一个会话，再切换模型'));
+    // 三读面一次对账（N1d——刷新挪到驱动早返之前即基线暗变而回执称未切换）
+    expect({
+      baseline: r2.stack.model,
+      durable: readHostSettings(dataDir).settings.defaultModel,
+      modelChangesDelta: r2.stack.modelChangesOf(s1).length - changesBefore,
+    }).toEqual({ baseline: M1, durable: M1, modelChangesDelta: 0 });
+    expect(receiptSeen(r2.io, '模型已切换')).toBe(false);
+    r2.io.send('\x04');
+    expect(await r2.entry).toBe(0);
   });
 });
 
