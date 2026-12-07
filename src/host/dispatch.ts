@@ -121,7 +121,7 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
   TUI 限定：-s/--sandbox <read-only|workspace-write|danger>  -a/--approval <ask|on-request|auto-approve|never>  --preset <名>  -m/--model <模型>  --no-alt-screen
             （短旗贴值与分写同认：-sdanger ≡ -s danger；-s / -a 与 --preset 互斥——预设已含两旋钮；
               -s danger -a auto-approve 即全自动启动形（无沙箱、不发起审批询问）——显式启动旗标不弹确认；-s danger -a on-request = 无沙箱、已知危险命令仍问；
-              缺省 -a = on-request（工作区内自动执行、已知危险命令仍问）；以 - 起头的提示词请写在裸 -- 之后；
+              不带 -a 时审批策略默认 on-request（工作区内自动执行、已知危险命令仍问）；以 - 起头的提示词请写在裸 -- 之后；
               --no-alt-screen 强制终端原生滚动模式，覆盖环境变量与 settings.json 的全屏设置）
   run 限定：--output-format <text|json|stream>  --output-last-message <file>  --ephemeral
             --max-turns <n>  --session <id>  --continue  --fork [id]  --read-only  --preset <名>  --tick <名>  --background
