@@ -170,11 +170,11 @@ import { panelBusyNotice } from './tui-panel-copy.js';
 import {
   APPROVAL_POLICY_SESSION_SOURCE_WORDS,
   DANGER_CONFIRM_CANCELLED_RECEIPT,
-  MODE_SHORT,
   SANDBOX_MODE_DETAILS,
   SANDBOX_MODE_SHORT,
   THINKING_LEVEL_DETAILS,
   THINKING_LEVEL_SHORT,
+  modeShortWord,
   permissionsApprovalLine,
   sandboxModeReceipt,
   thinkingLevelReceipt,
@@ -346,17 +346,6 @@ export function resolveTuiTierFlags(flags: TuiFlags): TuiTierFlagResolution {
   };
 }
 
-/**
- * footer 行 1 模式词（取值位扩策略半边——2026-12-05 YOLO 线 Stage 1：07 篇 L278 本日
- * 批注「取数位 = 聚焦会话两轴 fold 现值 ?? 栈基线」）。**词面按「档 × 策略」对取属
- * Stage 2**（`danger` + `on-request` → 「YOLO」、`danger` + `ask` / `never` → 原词
- * 「无沙箱」不显 YOLO——MODE_SHORT 表改取值函数）：本阶段仍按档单轴取词，策略
- * 入参是已就位的取数位（Stage 2 只改本函数体——调用位零变）。
- */
-function footerModeWordOf(sandbox: SandboxMode, _policy: ApprovalPolicyMode): string | null {
-  return MODE_SHORT[sandbox] ?? null;
-}
-
 /** footer 档位段取数入参（三轴 boot 基线 + 聚焦会话事件流） */
 export interface FooterTiersInput {
   /** 聚焦会话事件流（undefined = 焦点会话未开驱动——三轴全取 boot 基线） */
@@ -424,7 +413,7 @@ export function footerTiersOf(input: FooterTiersInput): FooterTiersValue {
   try {
     const policy =
       input.events !== undefined ? foldSessionApprovalPolicy(input.events, input.bootPolicy) : input.bootPolicy;
-    mode = footerModeWordOf(sandbox, policy);
+    mode = modeShortWord(sandbox, policy); // 模式词按「档 × 策略」对取（session-tier-copy 单源）
   } catch {
     mode = null; // 策略 fold 抛只缩模式词
   }
@@ -441,8 +430,7 @@ export function footerTiersOf(input: FooterTiersInput): FooterTiersValue {
  * fold 现值 ?? 栈基线，策略轴同取 `session/approval-policy` fold 现值 ?? boot）。
  * 读失败 **fail-open 落栈基线**（头卡是出生快照——判据失败不反噬装配；05 §1.1
  * 行主控补充注 ②「头卡位维持既有 fail-open 落栈基线」）。值词按「档 × 策略」对取
- * 属 Stage 2——本阶段 `permissionWord` 仍单轴判（非 danger 无此行、danger 显原词
- * 「无沙箱」），策略值是已就位的取数位。
+ * （modeShortWord 单源——danger + 配对目标 → 「YOLO」、danger + ask / never → 原词「无沙箱」）。
  */
 export function headerTierOf(input: {
   readonly events: readonly SessionEvent[] | undefined;
@@ -467,12 +455,12 @@ export function headerTierOf(input: {
 }
 
 /**
- * 会话头卡权限行值词（Stage 1：单轴判——danger 才有权限行、显原词「无沙箱」；
- * 07 篇 L194 本日批注的对判「danger + on-request → YOLO / danger + ask・never →
- * 无沙箱」属 Stage 2，届时只改本函数体）。
+ * 会话头卡权限行值词（07 篇 L194 本日批注——值词随「档 × 策略」对取：非 danger 无此行；
+ * danger 档取 modeShortWord 单源：danger + 配对目标 → 「YOLO」、danger + ask / never → 原词
+ * 「无沙箱」如实不称 YOLO）。
  */
-function headerPermissionWordOf(sandbox: SandboxMode, _policy: ApprovalPolicyMode): string | undefined {
-  return sandbox === 'danger' ? SANDBOX_MODE_SHORT.danger : undefined;
+function headerPermissionWordOf(sandbox: SandboxMode, policy: ApprovalPolicyMode): string | undefined {
+  return sandbox === 'danger' ? modeShortWord(sandbox, policy) : undefined;
 }
 
 /** lone-ESC 判定窗时长（对齐主屏管线 DEFAULT_ESCAPE_WINDOW_MS = 30ms——
@@ -2757,7 +2745,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       bootPolicy: stack.approvalPolicy,
     });
     const headerSandboxMode = headerTier.sandbox;
-    // 值词（Stage 1 单轴判——非 danger 无权限行；对判属 Stage 2 只改 helper 体）
+    // 值词（按「档 × 策略」对取——非 danger 无权限行；定格律维持：切档不回改、实时词归 footer 模式槽）
     const headerPermissionWord = headerPermissionWordOf(headerSandboxMode, headerTier.policy);
     // 提交前预检三检单源（R60——07 §4.1 L253 批注）：
     // ① 模型在当前目录（llm.getModel 同源）；
@@ -3195,7 +3183,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // footer 底栏三行栈供数（V-4 注⑪②③——笔3 装配面）：tiers = 档位段低频
       // 锚拉取（档位 = 聚焦会话 fold 现值 ?? 栈基线，与 openThinkingPanel/
       // openPermissionsPanel 同律：thinking 可无锚诚实缩位、sandbox 恒有锚）；mode
-      // = MODE_SHORT 换词（计划/Auto/YOLO——行1 首槽坍缩梯恒保位）、sandbox =
+      // = modeShortWord 换词（计划/Auto/YOLO——按档 × 策略对取；行1 首槽坍缩梯恒保位）、sandbox =
       // 原词（行2）两表示分职 session-tier-copy；sandboxDanger = danger 档标记
       // ——行1 模式槽 error 警示色判据。sessionSpent = 会话全 run token 耗聚合
       // 读面（渲染期活拉——行1 `累计 N`）；modelLabel = 初始全形（行1 呈短名

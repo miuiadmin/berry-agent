@@ -2349,7 +2349,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private readonly footerGitRoot: (() => string) | undefined;
   /** 行1 模型短名缓存（注⑪②——id 尾段；setFooterModel 活写，ctrl+p 联动回迁） */
   private footerModelShort = '';
-  /** 行1 模式词缓存（rebuildFooter 低频锚拉 tiers.mode——MODE_SHORT 装配侧换词） */
+  /** 行1 模式词缓存（rebuildFooter 低频锚拉 tiers.mode——modeShortWord 装配侧换词〔按档 × 策略对取〕） */
   private footerMode: string | null = null;
   /** 行1 思考短词缓存（rebuildFooter 低频锚拉） */
   private footerThinking: string | null = null;

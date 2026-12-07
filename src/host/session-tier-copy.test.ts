@@ -14,25 +14,31 @@ import { describe, expect, it } from 'vitest';
 import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import {
   approvalPolicyReceipt,
-  MODE_SHORT,
+  modeShortWord,
   SANDBOX_MODE_DETAILS,
   SANDBOX_MODE_SHORT,
   sandboxModeReceipt,
 } from './session-tier-copy.js';
 
-describe('短词两表全键值对直锁（MODE_SHORT 换词 / SANDBOX_MODE_SHORT 原词——值漂移即红）', () => {
-  // 逐档一一对应：行1 模式词（换词表）与行2 沙箱原词（原词表）同档双锁
+describe('档位模式词按「档 × 策略」对取（2026-12-07 YOLO 模式对 Stage 2b-②——07 L278 / L194 本日批注：modeShortWord 单源取值函数 + SANDBOX_MODE_SHORT 原词表）', () => {
+  // 逐档一一对应：行1 模式词（取值函数）与行2 沙箱原词（原词表）同档双锁
   it.each([
     ['read-only', '计划', '只读'],
     ['workspace-write', 'Auto', '工作区写'],
-    ['danger', 'YOLO', '无沙箱'],
-  ] as const)('档 %s：MODE_SHORT=%s + SANDBOX_MODE_SHORT=%s', (mode, modeShort, sandboxShort) => {
-    expect(MODE_SHORT[mode]).toBe(modeShort);
-    expect(SANDBOX_MODE_SHORT[mode]).toBe(sandboxShort);
-  });
+  ] as const)(
+    '非 danger 档 %s 不看审批策略：modeShortWord=%s + SANDBOX_MODE_SHORT=%s',
+    (mode, modeShort, sandboxShort) => {
+      for (const policy of ['ask', 'on-request', 'never'] as const) {
+        expect(modeShortWord(mode, policy)).toBe(modeShort);
+      }
+      expect(SANDBOX_MODE_SHORT[mode]).toBe(sandboxShort);
+    },
+  );
 
-  it('MODE_SHORT 整表全等（换词表——计划/Auto/YOLO 用户口述定词单源）', () => {
-    expect(MODE_SHORT).toEqual({ 'read-only': '计划', 'workspace-write': 'Auto', danger: 'YOLO' });
+  it('danger × 配对目标 → 「YOLO」；danger × ask / never → 原词「无沙箱」不显 YOLO（词面与机制对齐——配对目标取单源常量）', () => {
+    expect(modeShortWord('danger', MODE_PAIR_APPROVAL_POLICY)).toBe('YOLO');
+    expect(modeShortWord('danger', 'ask')).toBe(SANDBOX_MODE_SHORT.danger);
+    expect(modeShortWord('danger', 'never')).toBe('无沙箱');
   });
 
   it('SANDBOX_MODE_SHORT 整表全等（原词表——行2 沙箱原词 + picker 档位名单源）', () => {

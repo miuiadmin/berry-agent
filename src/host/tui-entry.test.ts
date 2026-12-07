@@ -2891,12 +2891,31 @@ describe('TUI 入口四旗标透传装配根（R177 先行四枚——2026-12-05
       .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy');
     expect(tierEvents).toHaveLength(0);
     expect(stripAnsi(io.output)).not.toContain('启用无沙箱模式？');
+    // 模式词按对取（07 L278 / L194 本日批注）：danger × on-request 的另一条无 R03 面板达成形——footer 行 1 与
+    // 会话头卡权限行同显「YOLO」（footer「YOLO」不作已确认闸的凭证——07 L293 主控补充注 ②）
+    expect(stripAnsi(io.output)).toContain('YOLO');
+    expect(stripAnsi(io.output)).toContain('  权限：YOLO');
     // 来源标注随值同源（/approval status 来源词——与 run 入口 --preset 标注同形）
     const mark = io.output.length;
     io.send('/approval\r');
     await until(() => io.output.slice(mark).includes('sandbox 模式 = '));
     expect(stripAnsi(io.output.slice(mark))).toContain('sandbox 模式 = danger（来源：CLI --sandbox danger）');
     expect(stripAnsi(io.output.slice(mark))).toContain('审批 policy = on-request（来源：CLI --approval on-request；');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
+  it('【修前红】模式词按对取——danger 单轴启动（-s danger，审批策略 boot ask）：footer 行 1 与会话头卡权限行显原词「无沙箱」、不显 YOLO（07 L278 本日批注：settings 直配 / CLI -s danger 单轴启动 → 行 1 显原词）', async () => {
+    const { entry, io } = await rigEntry(rigDir('entry-tier-danger-ask-data-'), rigDir('entry-tier-danger-ask-ws-'), {
+      flags: { noPlugins: false, debug: false, sandbox: 'danger' },
+    });
+    await until(() => stripAnsi(io.output).includes('>_ berry-agent'));
+    const screen = stripAnsi(io.output);
+    expect(screen).toContain('  权限：无沙箱'); // 头卡权限行值词（原词——如实，不称 YOLO）
+    expect(screen).not.toContain('权限：YOLO');
+    // 修前红：行 1 模式词按档单轴取——danger 恒显 YOLO（而审批策略仍是 ask、每条命令照问）
+    expect(screen).not.toContain('YOLO');
+    expect(screen).toContain('无沙箱 · '); // 行 2 沙箱原词照取
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -7304,13 +7323,15 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     });
   });
 
-  it('模式词本阶段仍按档单轴取（Stage 1 零变锚）：danger + on-request 与 danger + ask 同显 YOLO——按「档 × 策略」对取词属 Stage 2', () => {
+  // 2026-12-07 YOLO 模式对 Stage 2b-② 随行为翻（07 L278 本日批注「模式词按档 × 策略对取」）：修前 danger × ask / never
+  // 也显 YOLO——词面与机制不对齐（用户真机报的病灶词面：显 YOLO 而每条命令照问）
+  it('【修前红】模式词按「档 × 策略」对取：danger + 配对目标 → YOLO；danger + ask / never → 原词「无沙箱」不显 YOLO', () => {
     for (const policy of ['on-request', 'ask', 'never'] as const) {
       const events = eventsOf((log) => {
         setSessionMode(log, 'danger', MODE_BASE);
         setSessionApprovalPolicy(log, policy, 'explicit');
       });
-      expect(footerTiersOf({ events, ...BOOT }).mode).toBe('YOLO');
+      expect(footerTiersOf({ events, ...BOOT }).mode).toBe(policy === MODE_PAIR_APPROVAL_POLICY ? 'YOLO' : '无沙箱');
     }
   });
 

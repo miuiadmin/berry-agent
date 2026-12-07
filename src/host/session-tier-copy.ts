@@ -14,8 +14,9 @@
  * 本件只持呈现面文案（detail 行）与回执模板，不复制词表。
  */
 import type { ThinkingLevel } from '../contracts/index.js';
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import type { ApprovalPolicySource } from '../conversation/index.js';
-import type { SandboxMode } from '../safety/index.js';
+import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
 /**
  * 思考档位行说明（/thinking 副屏右段与 webui 档位浮层行集——2026-09-17 会话
@@ -81,17 +82,33 @@ export const SANDBOX_MODE_SHORT: Readonly<Record<SandboxMode, string>> = {
 };
 
 /**
- * 档位模式短词（V-4 注⑪②——footer 行1 模式槽单源）：只读 → 计划 /
- * 工作区写 → Auto / danger → YOLO（用户口述定词）。与 SANDBOX_MODE_SHORT
- * 两表分职：本表**换词**（行1 模式词——跨档语义名），后者**原词**（行2
- * 沙箱原词 + picker/webui 档位名——同源两表示，07 §4.1 注⑪③ 用户拍
- * 「两行都保留原词」句的行2 半边）；键集编译期锁三档全档（缺一键即红）。
+ * 非 danger 两档的模式词（V-4 注⑪②——footer 行1 模式槽：只读 → 计划 / 工作区写 →
+ * Auto；两档不看审批策略）。danger 档的词按「档 × 策略」对取——见 modeShortWord。
+ * 键集编译期锁两档（缺一键即红；danger 位由取值函数持——表内不设）。
  */
-export const MODE_SHORT: Readonly<Record<SandboxMode, string>> = {
+const MODE_SHORT_BY_TIER: Readonly<Record<Exclude<SandboxMode, 'danger'>, string>> = {
   'read-only': '计划',
   'workspace-write': 'Auto',
-  danger: 'YOLO',
 };
+
+/**
+ * 档位模式词——**按「档 × 策略」对取**（2026-12-07 YOLO 模式对 Stage 2b-②——07 篇 L278 本日批注
+ * 「模式词按档 × 策略对取」/ L194 头卡值词同判；对标 codex `has_yolo_permissions` 合取判据）：
+ *  - `read-only` → 「计划」、`workspace-write` → 「Auto」（两档不看审批策略）；
+ *  - `danger` + 配对目标（单源常量 MODE_PAIR_APPROVAL_POLICY——经 R03 确认闸成对写入、或
+ *    `-s danger -a on-request` 启动期显式达成、或会话内显式选定）→ 「YOLO」；
+ *  - `danger` + `ask` / `never`（settings 直配、CLI `-s danger` 单轴启动）→ 原词「无沙箱」**不显
+ *    YOLO**（词面与机制对齐——修前 `danger × ask` 显 YOLO 而每条命令照问，即用户真机报的病灶词面）。
+ * 与 SANDBOX_MODE_SHORT 分职：本函数**换词**（footer 行 1 模式词 + 会话头卡权限行值词），后者
+ * **原词**（行 2 沙箱原词 + picker/webui 档位名——07 §4.1 注⑪③ 用户拍「两行都保留原词」句的行 2 半边）。
+ * 改配对目标只动单源常量（本函数零字面量）。
+ */
+export function modeShortWord(sandbox: SandboxMode, policy: ApprovalPolicyMode): string {
+  if (sandbox === 'danger') {
+    return policy === MODE_PAIR_APPROVAL_POLICY ? 'YOLO' : SANDBOX_MODE_SHORT.danger;
+  }
+  return MODE_SHORT_BY_TIER[sandbox];
+}
 
 /**
  * 思考档位切换回执拼装（单源——TUI setStatus 回执与 webui PUT 应答体
