@@ -1582,8 +1582,17 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 读失败形（级别 error）——进 danger 档撤掉沙箱而审批策略无法读取，用户得到的
     // 是「没有沙箱、工具又全被拒」的最差组合，且确认面板的陈述不成立；如实回执并
     // 指路 /new 优于放行。读位单源 readSessionApprovalPolicyOrNotify（与内联形两半边
-    // 共用——fold 调用零复制）；非 danger 档的切换不涉审批放宽、不经此读。只做读
-    // 失败拦闸——R03 确认回调的成对写入与陈述段四行属 Stage 2b-②，本处不动。
+    // 共用——fold 调用零复制）；非 danger 档的切换不涉审批放宽、不经此读。
+    //
+    // **R03 确认 = 两轴会话事件的写入点**（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322
+    // 本日批注 ② / 04 §9 L315 ①③ / 08 篇 L333）：三条进档路的确认回调**成对写两条会话
+    // 事件**——sandbox/mode {danger} + session/approval-policy {配对目标, source: mode-pair}
+    //（配对目标单源 MODE_PAIR_APPROVAL_POLICY——落账在 conversation 件 setSessionMode 的配对位，
+    // 本闭包只传位）。**配对只发生在 R03 确认闸这一个入口**：弹层选定与循环键两路恒携配对位；
+    // 内联形携 `--approval-policy=<策略>` 时**显式位优先**——显式策略事件先落（执行序先策略后
+    // 档位），本命令内的档位切换不配对（permissionsInline 传 pairApprovalPolicy: false）；
+    // **非进档不配对**（已在 danger 再选 danger 无闸、只切沙箱轴——判定在 setSessionMode）。
+    // 离开 danger 的恢复腿内聚于同一入口（任何写者同律——本闭包零恢复逻辑）。
     //
     // 会话基线（2026-12-07 YOLO 模式对 Stage 2b-②——setSessionMode 第三参必填：两轴
     // boot 解析值 = 会话无对应事件时的回落值；离开 danger 的恢复腿「最近一条 explicit
@@ -1596,6 +1605,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       sid: string,
       driver: NonNullable<ReturnType<typeof stack.driverOf>>,
       mode: string,
+      pairApprovalPolicy: boolean,
     ): void => {
       // 写位读失败（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日批注 ②「恢复值先于任何
       // append 算出」「坏词 fail-loud 在 append 之前」）：setSessionMode 自此先读两轴现值（离开
@@ -1605,7 +1615,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 同级——三条进档 / 出档路全归本闭包单一动作体）；修前非 danger 档的内联形在坏档位词会话
       // 照常落账并回执「即刻生效」——该回执失实（会话档位读不出、工具全被拒）。
       try {
-        setSessionMode(driver.session, mode, sessionModeBaseline());
+        setSessionMode(driver.session, mode, sessionModeBaseline(), { pairApprovalPolicy });
       } catch (err) {
         const detail = foldErrorText(err);
         backend.notify(
@@ -1621,7 +1631,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
       backend.refreshFooter();
     };
-    const selectSandbox = (mode: string): void => {
+    const selectSandbox = (mode: string, options?: { readonly pairApprovalPolicy?: boolean }): void => {
+      // 配对位缺省 true（弹层选定 / 循环键两路——有 R03 确认闸的 TUI 路）；内联形携显式策略时传 false
+      const pairApprovalPolicy = options?.pairApprovalPolicy ?? true;
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
       if (driver === undefined) {
@@ -1650,7 +1662,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
               backend.notify('会话已不在——未切换沙箱模式', { level: 'warn' });
               return;
             }
-            applySandboxMode(confirmSid, confirmDriver, 'danger');
+            // R03 确认回调 = 成对写入点（携配对位——进 danger 且现值非 danger 时落策略事件）
+            applySandboxMode(confirmSid, confirmDriver, 'danger', pairApprovalPolicy);
           };
           if (
             !backend.openDangerTierConfirm(
@@ -1665,7 +1678,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           return;
         }
       }
-      applySandboxMode(sid, driver, mode);
+      applySandboxMode(sid, driver, mode, pairApprovalPolicy);
     };
 
     // —— /permissions 统一权限弹层开屏体（2026-12-02 TUI 对标 Codex 批 R39——07
@@ -1818,7 +1831,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         if (parsed.value.policy !== undefined && !readSessionApprovalPolicyOrNotify()) return;
         // 执行序维持先策略后档位（07 §4.1 L322 主控补充注 ①）
         if (parsed.value.policy !== undefined) applyApprovalPolicy(parsed.value.policy, parsed.value.tier);
-        if (parsed.value.tier !== undefined) selectSandbox(parsed.value.tier);
+        // 显式位优先（模式对——07 §4.1 L322 本日批注 ②）：本命令携 --approval-policy= 时档位半边
+        // 不配对——显式策略事件已先落，显式位在场即胜（同「持久位不覆盖逐次显式位」精神）
+        if (parsed.value.tier !== undefined) {
+          selectSandbox(parsed.value.tier, { pairApprovalPolicy: parsed.value.policy === undefined });
+        }
       },
     };
 

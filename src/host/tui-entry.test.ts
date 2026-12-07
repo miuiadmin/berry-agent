@@ -40,6 +40,8 @@ import { BaseError } from '../contracts/index.js';
 import type { JobEntry, JobKind, SessionEvent, ThinkingLevel } from '../contracts/index.js';
 import {
   APPROVAL_SETTLED_EVENT,
+  foldSessionApprovalPolicy,
+  MODE_PAIR_APPROVAL_POLICY,
   setSessionApprovalPolicy,
   setSessionMode,
   setSessionThinkingLevel,
@@ -2652,7 +2654,9 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
   // footer 行 1 取数同源）。修前两处取 stack.sandboxMode / stack.thinkingLevel 两
   // boot 值（conversation-stack 两 getter 自注「只回 boot，不是执法面」）——同屏
   // footer 显 YOLO 而 /status 显「工作区写（ask）」即用户真机所报。
-  it('/status 取数改会话现值：切 YOLO 后权限行显「无沙箱（ask）」（修前红：工作区写（ask））+ 切思考级别后模型行括号段随会话现值（修前红：boot 值缺席不出思考位）', async () => {
+  // 2026-12-07 YOLO 模式对 Stage 2b-② 随行为翻：经 R03 确认进 danger 即成对写 on-request（07 L322 本日批注 ②）
+  // ——权限行策略半边 = 会话 fold 现值 = 配对目标（修前「无沙箱（ask）」）；期望按单源常量拼
+  it('/status 取数改会话现值：切 YOLO 后权限行显「无沙箱（配对目标策略）」（修前红：工作区写（ask））+ 切思考级别后模型行括号段随会话现值（修前红：boot 值缺席不出思考位）', async () => {
     const { entry, io } = await rigEntry(rigDir('entry-status-live-data-'), rigDir('entry-status-live-ws-'));
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
     // 切 YOLO：shift+tab 循环至 danger（workspace-write → danger）+ R03 确认
@@ -2671,8 +2675,9 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     io.send('/status\r');
     await until(() => io.output.slice(before).includes('◉ 状态汇总')); // 副屏开屏
     const panel = stripAnsi(io.output.slice(before)); // 切片 = 副屏帧
-    // 权限行档位半边 = 会话 fold 现值（策略半边本阶段仍 boot 值 ask——随 Stage 1 补齐）
-    expect(panel).toContain('无沙箱（ask）');
+    // 权限行两轴半边 = 会话 fold 现值（07 L293 本日批注 ④ 行值定形「原词 + 策略原值」——不显 YOLO 换词）
+    expect(panel).toContain(`无沙箱（${MODE_PAIR_APPROVAL_POLICY}）`);
+    expect(panel).not.toContain('无沙箱（ask）'); // 模式对修前红锚：R03 确认只切沙箱轴、策略仍 boot ask
     expect(panel).not.toContain('工作区写（ask）'); // 修前红锚：boot 档位词
     // 模型行括号段思考级别 = 会话 fold 现值（R87 ①「当前思考级别」= 会话生效级别；
     // 短词表单源 THINKING_LEVEL_SHORT[max]「思考满」去「思考」前缀 → 裸档词「满」）
@@ -4526,7 +4531,13 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       io.send('\x1b[B');
       io.send('\r');
       await until(() => io.output.slice(mark).includes(sandboxModeReceipt('danger')));
-      expect(tierEventsSince().map((event) => event.type)).toEqual(['session/approval-policy', 'sandbox/mode']);
+      // 2026-12-07 YOLO 模式对 Stage 2b-② 断言随改（07 L322 本日批注 ②）：纯档位形经 R03 确认 → 确认回调
+      // 成对写——第三笔 = 配对事件（现值已是 on-request 的无变化形仍配对写，source mode-pair——规范冷读 S01 §9.3）
+      expect(tierEventsSince().map((event) => [event.type, event.data])).toEqual([
+        ['session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'explicit' }],
+        ['sandbox/mode', { mode: 'danger' }],
+        ['session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' }],
+      ]);
       // 同会话下一工具调用起免问：on-request × danger × 沙箱内写 → 零审批面板、工具真执行、放行章 policy-on-request
       //（修前红：内联形只写 settings.json、本会话仍 ask——首个工具调用即弹审批）
       faux.setResponses([
@@ -5471,6 +5482,231 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
 
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+
+  /* ---------------- 模式对（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ② / 08 篇 L333 / 05 §1.1） ---------------- */
+
+  /** 两轴事件轨迹（sandbox/mode 与 session/approval-policy 按落账序——模式对锁的事件序读面） */
+  const tierTraceOf = (stack: ConversationStack, sid: string): string[] =>
+    stack
+      .driverOf(sid)!
+      .session.events()
+      .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+      .map((event) => {
+        const data = event.data as { mode?: string; policy?: string; source?: string };
+        return event.type === 'sandbox/mode' ? `mode:${data.mode}` : `policy:${data.policy}:${data.source}`;
+      });
+  /** 配对态策略事件的轨迹形（期望按单源常量拼——配对目标若改策略值，本组期望随常量走） */
+  const PAIR_TRACE = `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`;
+  /** R03 确认闸的确认动作（↓ 到「是，仍要继续」+ enter） */
+  const confirmDanger = (io: FakeTerminalIO): void => {
+    io.send('\x1b[B');
+    io.send('\r');
+  };
+  /** 收屏退出（断言失败路亦收屏——防 TUI 悬挂拖死进程） */
+  const quitTui = async (entry: Promise<number>, io: FakeTerminalIO): Promise<void> => {
+    io.send('\x04');
+    await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  };
+
+  it('【修前红】模式对 · 路② shift+tab 循环至 danger + R03 确认 → 成对写两条会话事件（先 sandbox/mode danger、后 session/approval-policy 配对目标 mode-pair）；取消路与闸开未确认路零事件', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-cyc-data-'), rigDir('tui-yolo-pair-cyc-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const session = () => stack.driverOf(sid)!.session;
+      let mark = io.output.length;
+      io.send('\x1b[Z'); // workspace-write → danger 候选——先弹 R03 确认闸
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      expect(tierTraceOf(stack, sid)).toEqual([]); // 闸开而未确认——零写入
+      io.send('\x1b'); // esc = 取消——零事件、留原档
+      await until(() => stripAnsi(io.output.slice(mark)).includes('已取消'));
+      expect(tierTraceOf(stack, sid)).toEqual([]);
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · ')); // footer 行 2 换「无沙箱」= 切档落地
+      // 修前红：确认回调只写 sandbox/mode——审批策略仍是启动缺省 ask（主人真机报的病灶）
+      expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE]);
+      // 执法读面 = 会话 fold 现值（守门行 (5′) 免问位 / footer 行 1 模式词 / /status 权限行同读）
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
+      // 离开 danger（循环 danger → read-only）：恢复事件先于档位事件、值 = boot 解析值 ask
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE, 'policy:ask:mode-pair', 'mode:read-only']);
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe('ask');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
+  it('【修前红】模式对 · 路③ /permissions danger 内联形与路① 弹层选定同归 R03 确认回调成对写入；已在 danger 再选 danger（非进档、无闸）不写策略事件', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-pk-data-'), rigDir('tui-yolo-pair-pk-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const session = () => stack.driverOf(sid)!.session;
+      // 路③：内联纯档位形进 danger——R03 确认 → 成对写入
+      let mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · '));
+      expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE]);
+      // 切回 workspace-write 作路① 基线（离开 danger——恢复值 = boot ask = 现值 → 零恢复事件）
+      mark = io.output.length;
+      io.send('/permissions workspace-write\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('workspace-write'))));
+      expect(tierTraceOf(stack, sid)).toEqual([
+        'mode:danger',
+        PAIR_TRACE,
+        'policy:ask:mode-pair',
+        'mode:workspace-write',
+      ]);
+      // 路①：弹层选定 danger 行 → R03 确认 → 成对写入
+      io.send('/permissions\r');
+      await until(() => io.output.includes(PICKER_TITLE));
+      io.send('\x1b[4~'); // End → danger 行
+      mark = io.output.length;
+      io.send('\r');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · '));
+      expect(tierTraceOf(stack, sid).slice(-2)).toEqual(['mode:danger', PAIR_TRACE]);
+      // 非进档不配对：已在 danger 再选 danger——无 R03 闸、只写 sandbox/mode（等值选定照写）、零策略事件
+      mark = io.output.length;
+      io.send('/permissions danger\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('danger'))));
+      expect(tierTraceOf(stack, sid).slice(-1)).toEqual(['mode:danger']);
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
+  it('【修前红】模式对 · 显式位优先：/permissions danger --approval-policy=ask → 显式策略事件先落、R03 确认回调不配对（只写 sandbox/mode）——会话策略 = ask；其后离开 danger 零恢复事件（恢复基线 = 最近 explicit = 现值）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-exp-data-'), rigDir('tui-yolo-pair-exp-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const session = () => stack.driverOf(sid)!.session;
+      let mark = io.output.length;
+      io.send('/permissions danger --approval-policy=ask\r');
+      // 执行序先策略后档位：显式策略事件在 R03 闸打开之前已落（会话半边即刻生效——策略回执被随后的
+      // 确认副屏覆盖，收层后主屏重绘才可见；事件序是本锁的判别位）
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit']);
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · '));
+      // 修前红锚（显式位被配对覆写形）：确认回调若配对 → 末条成 mode-pair 的 on-request
+      expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit', 'mode:danger']);
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe('ask');
+      await until(() => squash(io.output.slice(mark)).includes(squash('审批策略：ask（即刻生效于后续工具调用）')));
+      mark = io.output.length;
+      io.send('/permissions read-only\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit', 'mode:danger', 'mode:read-only']); // 零恢复事件
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
+  it('模式对 · 无变化形回调仍配对写（规范冷读 S01 §9.3）：显式 on-request 在场时经 R03 进 danger → 配对事件照落（source mode-pair）；其后离开 danger 零恢复事件', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-nc-data-'), rigDir('tui-yolo-pair-nc-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const session = () => stack.driverOf(sid)!.session;
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=on-request\r');
+      await until(() =>
+        squash(io.output.slice(mark)).includes(
+          squash(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（即刻生效于后续工具调用）`),
+        ),
+      );
+      expect(tierTraceOf(stack, sid)).toEqual([`policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`]);
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · '));
+      expect(tierTraceOf(stack, sid)).toEqual([
+        `policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`,
+        'mode:danger',
+        PAIR_TRACE, // 无变化形仍配对写（现值 = 配对目标亦照写——等价选定照写律）
+      ]);
+      // 离开 danger：恢复基线 = 最近 explicit = 现值 → 零恢复事件（「等于声明离开无沙箱后不恢复」）
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(tierTraceOf(stack, sid).slice(-1)).toEqual(['mode:read-only']);
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
+  it('模式对 · 恢复值 = 最近一条 explicit ?? boot：显式 never → 经 R03 进 danger（配对）→ 切出恢复为 never（其后 mode-pair 条目不改写恢复基线）', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-rv-data-'), rigDir('tui-yolo-pair-rv-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const session = () => stack.driverOf(sid)!.session;
+      let mark = io.output.length;
+      io.send('/permissions --approval-policy=never\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash('审批策略：never（即刻生效于后续工具调用）')));
+      mark = io.output.length;
+      io.send('\x1b[Z');
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      confirmDanger(io);
+      await until(() => io.output.includes('无沙箱 · '));
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
+      mark = io.output.length;
+      io.send('/permissions read-only\r');
+      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      expect(tierTraceOf(stack, sid)).toEqual([
+        'policy:never:explicit',
+        'mode:danger',
+        PAIR_TRACE,
+        'policy:never:mode-pair', // 先策略恢复
+        'mode:read-only', // 后档位
+      ]);
+      expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe('never');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
   });
 });
 

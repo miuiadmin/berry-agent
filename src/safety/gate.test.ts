@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { EventDispatch } from '../context/index.js';
 import { TOOL_EVENT_NAMES } from '../contracts/index.js';
 import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
+// 模式对配对目标单源常量（YOLO 态铁锁矩阵的策略输入——期望随常量走；测试文件跨模块 import 豁免律）
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import { canonicalPath, createRootsProvider, type CarveOutEntry } from './roots.js';
 import type { ToolPolicyEntry } from './tool-policy.js';
 import { FS_WRITE_TOOLS, matchToolPolicy, policyHitNote } from './tool-policy.js';
@@ -2024,5 +2026,67 @@ describe('会话归属过滤（批 19c-1——同栈多会话装配）', () => {
     expect(parentOut.outcome?.action).toBe('block'); // 父调用被归属行拦截
     expect(parentAsked).toBe(1);
     expect(childAsked).toBe(1); // 子行对父调用让棒
+  });
+});
+
+/* ---------------- YOLO 态铁锁矩阵（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ⑤ / 04 L350 ⑤） ---------------- */
+
+describe('YOLO 态铁锁矩阵（danger × 配对目标策略——模式对只改 (5′) 免问位的输入来源、不改评估序任何序位）', () => {
+  // 策略输入 = 模式对配对目标单源常量（经 R03 确认闸成对写入后守门行读到的会话 fold 现值）；
+  // 守门只读策略值不读来源——配对态与显式选定态在执法面不可分辨，本矩阵以值等价入场。
+  // 既有同格锁（不重复）：(3′) git push 硬拒（上方「on-request × danger git push」）、判据四 rm -rf 仍问
+  //（「锁 16」）、carve-out 仍硬拒（「danger 档 + on-request」/「danger 档 carve-out 照走」）、
+  // read-only 让棒（「read-only 档 + on-request」）、无沙箱档升权恒无效（plugins/exec/bash.test「锁 18」）。
+  const yolo = () => makeRig({ mode: 'danger', policy: MODE_PAIR_APPROVAL_POLICY });
+
+  it('策略表 deny × YOLO：deny 先于免问位短路——硬拒不问（用户主权硬拒不被模式对翻转）', async () => {
+    const guarded = makeRig({
+      mode: 'danger',
+      policy: MODE_PAIR_APPROVAL_POLICY,
+      toolPolicy: [{ tool: 'deploy', pattern: '', decision: 'deny' }],
+    });
+    const result = await guarded.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.reason).toContain('policy-deny:0');
+    expect(guarded.asks).toHaveLength(0);
+  });
+
+  it('宿主侧 write 档工具 × YOLO：不在沙箱围禁面——照问（asked = 1、不落免问章）；沙箱内写照免（对照）', async () => {
+    const rig = yolo();
+    const hostSide = await rig.run(DEPLOY, { region: 'cn' });
+    expect(rig.asks).toHaveLength(1);
+    expect(hostSide.allowReason).toBeUndefined();
+    expect(hostSide.blocked).toBe(false); // 可编程 answerer 缺省批准 → 批后放行（普通放行，非免问面）
+    const confined = await rig.run(WRITE, { path: join(ws, 'free.txt') });
+    expect(confined.allowReason).toBe(POLICY_ON_REQUEST_REASON); // 围禁面内写照免——YOLO 的免问射界
+  });
+
+  it('宿主侧 exec 档工具 × YOLO：档位是 exec 不等于沙箱 exec 腿——按名册判，照问', async () => {
+    const rig = yolo();
+    const result = await rig.run(EXEC_TOOL, { command: 'ls' });
+    expect(rig.asks).toHaveLength(1);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('YOLO 态下宿主侧工具无审批面 → fail-closed（真问了、无人应答 → block，不因配对态静默放行）', async () => {
+    const rig = yolo();
+    rig.setAnswer('unavailable');
+    const result = await rig.run(DEPLOY, { region: 'cn' });
+    expect(result.blocked).toBe(true);
+    expect(result.reached).toBe(false);
+    expect(result.allowReason).toBeUndefined();
+  });
+
+  it('never × danger（干净会话——零既有放行授权）：沙箱内写一律直接拒、零问询（never = 直接拒语义不因无沙箱改变）', async () => {
+    const rig = makeRig({ mode: 'danger', policy: 'never' });
+    const write = await rig.run(WRITE, { path: join(ws, 'nv.txt') });
+    expect(write.blocked).toBe(true);
+    expect(write.reached).toBe(false);
+    expect(write.reason).toContain('rejected');
+    expect(rig.asks).toHaveLength(0);
+    const run = await rig.run(BASH, { command: 'echo x' });
+    expect(run.blocked).toBe(true);
+    expect(rig.asks).toHaveLength(0);
   });
 });
