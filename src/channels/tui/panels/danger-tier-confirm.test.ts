@@ -10,16 +10,27 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyEvent } from '../../engine/index.js';
-import { CellGrid, colorRgb, stringWidth } from '../../engine/index.js';
+import { CellGrid, colorRgb, stringWidth, wrapText } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
+// 模式对配对目标单源常量（面板取形入参的 pairPolicy——期望随常量走；测试文件跨模块 import 豁免律）
+import { MODE_PAIR_APPROVAL_POLICY } from '../../../conversation/index.js';
 import {
   DangerTierConfirm,
-  DANGER_CONFIRM_TITLE,
-  DANGER_CONFIRM_CONSEQUENCE,
-  DANGER_CONFIRM_WARNING,
+  DANGER_CONFIRM_ACCEPT,
+  DANGER_CONFIRM_ACCEPT_HINT,
   DANGER_CONFIRM_CANCEL,
   DANGER_CONFIRM_CANCEL_HINT,
-  DANGER_CONFIRM_ACCEPT,
+  DANGER_CONFIRM_CONSEQUENCE,
+  DANGER_CONFIRM_STILL_ASKED,
+  DANGER_CONFIRM_STILL_DENIED,
+  DANGER_CONFIRM_STATEMENT_YIELD_RANKS,
+  DANGER_CONFIRM_TITLE,
+  DANGER_CONFIRM_WARNING,
+  dangerConfirmAcceptHintOf,
+  dangerConfirmCopyOf,
+  dangerConfirmPolicyChangeLine,
+  dangerConfirmPolicyExplicitLine,
+  dangerConfirmPolicyKeepLine,
 } from './danger-tier-confirm.js';
 
 /** key 事件夹具 */
@@ -41,7 +52,10 @@ function readRow(grid: CellGrid, row: number, width: number): string {
   return out.trimEnd();
 }
 
-function makeConfirm() {
+/** 取形入参夹具：有变化形（现值 ask ≠ 配对目标）——各测试按需覆写 */
+const POLICY_CHANGE = { currentPolicy: 'ask', pairPolicy: MODE_PAIR_APPROVAL_POLICY } as const;
+
+function makeConfirm(policy: { currentPolicy: string; pairPolicy: string; explicitPolicy?: string } = POLICY_CHANGE) {
   const onConfirm = vi.fn();
   const onCancel = vi.fn();
   const onExit = vi.fn();
@@ -49,6 +63,7 @@ function makeConfirm() {
   const panel = new DangerTierConfirm({
     onConfirm,
     onCancel,
+    policy,
     sessionId: 'sess-abcdef1234567890',
     onExit,
     onQuit,
@@ -131,6 +146,7 @@ describe('DangerTierConfirm 呈现', () => {
     const customPanel = new DangerTierConfirm({
       onConfirm: () => {},
       onCancel: () => {},
+      policy: POLICY_CHANGE,
       sessionId: 'sess-abcdef1234567890',
       onExit: () => {},
       theme: custom,
@@ -215,6 +231,7 @@ describe('DangerTierConfirm 选中形（选中形单源——picker 族同律）
     const panel = new DangerTierConfirm({
       onConfirm: () => undefined,
       onCancel: () => undefined,
+      policy: POLICY_CHANGE,
       sessionId: 'sess-abcdef1234567890',
       onExit: () => undefined,
       theme: tc,
@@ -295,5 +312,176 @@ describe('DangerTierConfirm 键面', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
     const fresh = makeConfirm();
     expect(fresh.panel.handleEvent(k('z'))).toBe(true);
+  });
+});
+
+/* ---------------- 陈述段四行三形（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ① + 主控补充注〔承 S2〕①② / 〔承 S01 收尾〕②） ---------------- */
+
+describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同源）', () => {
+  const PAIR = MODE_PAIR_APPROVAL_POLICY;
+  /** 足宽——四行各不折行、肯定项说明整行可锚 */
+  const WIDE = 160;
+
+  /** 整帧各行（trimEnd） */
+  function frameRows(panel: DangerTierConfirm, width: number): string[] {
+    const grid = new CellGrid(width, panel.measure(width));
+    panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
+    return Array.from({ length: grid.rows }, (_, row) => readRow(grid, row, width));
+  }
+
+  it('【修前红】有变化形（不携显式策略且现值 ≠ 配对目标）：四行定句 + 肯定项说明「审批策略切到 X」——期望按面板常量 / 模板拼', () => {
+    const copy = dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR });
+    expect(copy.form).toBe('change');
+    expect(copy.statementLines).toEqual([
+      DANGER_CONFIRM_CONSEQUENCE,
+      dangerConfirmPolicyChangeLine('ask', PAIR),
+      DANGER_CONFIRM_STILL_ASKED,
+      DANGER_CONFIRM_STILL_DENIED,
+    ]);
+    // 定句字面锁（07 L322 ① + 主控补充注〔承 S2〕①——三行四行勘正后的逐字定稿）
+    expect(DANGER_CONFIRM_CONSEQUENCE).toBe('无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。');
+    expect(dangerConfirmPolicyChangeLine('ask', PAIR)).toBe(
+      `审批策略同时由 ask 切到 ${PAIR}：文件读写与命令执行不再询问。`,
+    );
+    expect(DANGER_CONFIRM_STILL_ASKED).toBe('仍会询问：已知危险命令、插件管理与会话控制等不在沙箱内的工具。');
+    expect(DANGER_CONFIRM_STILL_DENIED).toBe(
+      '仍直接拒绝：升权申请（无沙箱已是最高档）、git push、直接改写 .git 与数据目录、策略表中的拒绝条目。',
+    );
+    expect(copy.acceptHint).toBe(`${DANGER_CONFIRM_ACCEPT_HINT}；审批策略切到 ${PAIR}`);
+    expect(copy.acceptHint).toBe(dangerConfirmAcceptHintOf('change', PAIR, undefined));
+  });
+
+  it('【修前红】无变化形（不携显式策略且现值 = 配对目标）：次行「审批策略保持 X」、肯定项说明「审批策略保持 X」', () => {
+    const copy = dangerConfirmCopyOf({ currentPolicy: PAIR, pairPolicy: PAIR });
+    expect(copy.form).toBe('keep');
+    expect(copy.statementLines[1]).toBe(dangerConfirmPolicyKeepLine(PAIR));
+    expect(copy.statementLines[1]).toBe(`审批策略保持 ${PAIR}：文件读写与命令执行不再询问。`);
+    expect(copy.acceptHint).toBe(`${DANGER_CONFIRM_ACCEPT_HINT}；审批策略保持 ${PAIR}`);
+    expect(copy.statementLines[1]).not.toContain('切到');
+  });
+
+  it('【修前红】第三形（显式策略在场——不论显式值与现值是否相等）：次行「审批策略按本命令指定为 X，不随无沙箱模式切换。」、肯定项说明「审批策略为 X」——两处均不出现「切到 {配对目标}」', () => {
+    for (const [currentPolicy, explicitPolicy] of [
+      ['ask', 'ask'],
+      [PAIR, 'ask'],
+      ['ask', 'never'],
+      [PAIR, PAIR],
+    ] as const) {
+      const copy = dangerConfirmCopyOf({ currentPolicy, pairPolicy: PAIR, explicitPolicy });
+      expect(copy.form).toBe('explicit');
+      expect(copy.statementLines[1]).toBe(dangerConfirmPolicyExplicitLine(explicitPolicy));
+      expect(copy.statementLines[1]).toBe(`审批策略按本命令指定为 ${explicitPolicy}，不随无沙箱模式切换。`);
+      expect(copy.acceptHint).toBe(`${DANGER_CONFIRM_ACCEPT_HINT}；审批策略为 ${explicitPolicy}`);
+      expect(`${copy.statementLines.join()}\n${copy.acceptHint}`).not.toContain(`切到 ${PAIR}`);
+    }
+  });
+
+  it('措辞律（07 §4.4 律四与红线①）：三形陈述段与肯定项说明均不含「不经审批」及「不再询问一切」义；红字警示段字面不动', () => {
+    const copies = [
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR }),
+      dangerConfirmCopyOf({ currentPolicy: PAIR, pairPolicy: PAIR }),
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy: 'never' }),
+    ];
+    for (const copy of copies) {
+      const text = [...copy.statementLines, copy.acceptHint].join('\n');
+      expect(text).not.toContain('不经审批');
+      expect(text).not.toContain('不再询问一切');
+      expect(text).not.toContain('所有命令都不再询问');
+      expect(copy.statementLines).toHaveLength(4); // 恒四行
+      expect(copy.statementLines[0]).toBe(DANGER_CONFIRM_CONSEQUENCE); // 首行同 Stage 0 定句
+      expect(copy.statementLines[2]).toBe(DANGER_CONFIRM_STILL_ASKED);
+      expect(copy.statementLines[3]).toBe(DANGER_CONFIRM_STILL_DENIED);
+    }
+    expect(DANGER_CONFIRM_WARNING).toBe('启用无沙箱会显著增加数据丢失、泄露与意外行为的风险，请谨慎操作。');
+  });
+
+  it('【修前红】渲染同源：足宽帧四行依序落位（陈述不着色）、其后空行 → 红字警示 → 空行；肯定项说明带策略半边', () => {
+    const { panel } = makeConfirm();
+    const rows = frameRows(panel, WIDE);
+    expect(rows[0]).toContain(DANGER_CONFIRM_TITLE);
+    expect(rows[1]).toBe(`  ${DANGER_CONFIRM_CONSEQUENCE}`);
+    expect(rows[2]).toBe(`  审批策略同时由 ask 切到 ${PAIR}：文件读写与命令执行不再询问。`);
+    expect(rows[3]).toBe(`  ${DANGER_CONFIRM_STILL_ASKED}`);
+    expect(rows[4]).toBe(`  ${DANGER_CONFIRM_STILL_DENIED}`);
+    expect(rows[5]).toBe(''); // 设计间隙
+    expect(rows[6]).toBe(`  ${DANGER_CONFIRM_WARNING}`);
+    expect(rows[7]).toBe(''); // 设计间隙
+    expect(rows[8]).toContain(DANGER_CONFIRM_CANCEL);
+    expect(rows[9]).toContain(DANGER_CONFIRM_ACCEPT);
+    expect(rows[9]).toContain(`审批策略切到 ${PAIR}`); // 肯定项说明的策略半边
+    expect(rows[10]).toContain('enter 选定');
+    const grid = new CellGrid(WIDE, panel.measure(WIDE));
+    panel.render(grid, { row: 0, col: 0, width: WIDE, height: grid.rows });
+    for (const row of [1, 2, 3, 4]) {
+      expect(grid.getCell(row, 2)?.style?.fg).not.toBe(DEFAULT_THEME.error); // 陈述段不着红
+    }
+    expect(grid.getCell(6, 2)?.style?.fg).toBe(DEFAULT_THEME.error); // 警示段红
+  });
+
+  it('第三形与无变化形渲染：次行与肯定项说明随形（显式在场 → 「按本命令指定为」「审批策略为」；现值 = 配对目标 → 「保持」）', () => {
+    const explicit = frameRows(
+      makeConfirm({ currentPolicy: PAIR, pairPolicy: PAIR, explicitPolicy: 'ask' }).panel,
+      WIDE,
+    );
+    expect(explicit[2]).toBe(`  ${dangerConfirmPolicyExplicitLine('ask')}`);
+    expect(explicit[9]).toContain('审批策略为 ask');
+    expect(explicit[9]).not.toContain(`切到 ${PAIR}`);
+    const keep = frameRows(makeConfirm({ currentPolicy: PAIR, pairPolicy: PAIR }).panel, WIDE);
+    expect(keep[2]).toBe(`  ${dangerConfirmPolicyKeepLine(PAIR)}`);
+    expect(keep[9]).toContain(`审批策略保持 ${PAIR}`);
+  });
+
+  it('【修前红】矮窗让位序（数据驱动——现行「陈述段尾行先让、红字首行最后」）：秩表 = [1, 2, 3, 4]；窄窗下预算先给红字、陈述段保首行、四行先让', () => {
+    expect(DANGER_CONFIRM_STATEMENT_YIELD_RANKS).toEqual([1, 2, 3, 4]);
+    const width = 24; // 内容宽 20——四行各折多行
+    const { panel } = makeConfirm();
+    const cols = width - 4;
+    const wrapped = [
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR }).statementLines[0]!,
+      dangerConfirmPolicyChangeLine('ask', PAIR),
+      DANGER_CONFIRM_STILL_ASKED,
+      DANGER_CONFIRM_STILL_DENIED,
+    ].map((line) => wrapText(line, cols));
+    const statementRows = wrapped.reduce((sum, rows) => sum + rows.length, 0);
+    const warningRows = wrapText(DANGER_CONFIRM_WARNING, cols).length;
+    expect(statementRows).toBeGreaterThan(4); // 窄窗下陈述段确为多行（让位有对象）
+    // 全高：量高 = 头 + 陈述 + 空 + 警示 + 空 + 两选项 + 页脚
+    expect(panel.measure(width)).toBe(1 + statementRows + 1 + warningRows + 1 + 2 + 1);
+    // 窗高算式：头 1 + 陈述 N 行 + 空行 B + 警示 + 两选项 2 + 页脚 1（预算 = N + B + 警示行数）
+    const heightFor = (statementKept: number, blanks: number): number =>
+      1 + statementKept + blanks + warningRows + 2 + 1;
+    const warningFirst = wrapText(DANGER_CONFIRM_WARNING, cols)[0]!;
+    // 陈述段预算恰 2 行（零空行）：保的是首行的前两折行——尾行先让（四行 / 三行 / 次行整段先让）
+    const keepTwo = new CellGrid(width, heightFor(2, 0));
+    panel.render(keepTwo, { row: 0, col: 0, width, height: keepTwo.rows });
+    expect(readRow(keepTwo, 1, width)).toBe(`  ${wrapped[0]![0]}`);
+    expect(readRow(keepTwo, 2, width)).toBe(`  ${wrapped[0]![1]}`);
+    expect(readRow(keepTwo, 3, width)).toBe(`  ${warningFirst}`); // 紧接红字首行（零空行预算）
+    // 陈述段预算恰 3 行（陈述行优先于空行取预算——「先让空行、再让陈述段」既有律）：首行前三折行 → 红字
+    expect(wrapped[0]!.length).toBeGreaterThanOrEqual(3); // 首行窄窗下至少三折行（本例有对象）
+    const keepThree = new CellGrid(width, heightFor(3, 0));
+    panel.render(keepThree, { row: 0, col: 0, width, height: keepThree.rows });
+    expect(readRow(keepThree, 1, width)).toBe(`  ${wrapped[0]![0]}`);
+    expect(readRow(keepThree, 2, width)).toBe(`  ${wrapped[0]![1]}`);
+    expect(readRow(keepThree, 3, width)).toBe(`  ${wrapped[0]![2]}`);
+    expect(readRow(keepThree, 4, width)).toBe(`  ${warningFirst}`);
+    // 陈述段预算恰 1 行：只余首行首折行，其后即红字警示首行
+    const keepOne = new CellGrid(width, heightFor(1, 0));
+    panel.render(keepOne, { row: 0, col: 0, width, height: keepOne.rows });
+    expect(readRow(keepOne, 1, width)).toBe(`  ${wrapped[0]![0]}`);
+    expect(readRow(keepOne, 2, width)).toBe(`  ${warningFirst}`);
+    expect(keepOne.getCell(2, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
+    // 极矮（陈述整段让位）：红字首行仍在——警示段先于陈述段取预算
+    const bare = new CellGrid(width, heightFor(0, 0));
+    panel.render(bare, { row: 0, col: 0, width, height: bare.rows });
+    expect(readRow(bare, 1, width)).toBe(`  ${warningFirst}`);
+    // 首行保到陈述段最后：陈述段预算 = 总行数 − 1 时，让掉的是末行（四行）的尾折行，首行整段在
+    const allButOne = new CellGrid(width, heightFor(statementRows - 1, 0));
+    panel.render(allButOne, { row: 0, col: 0, width, height: allButOne.rows });
+    const lastPiece = wrapped[3]!.at(-1)!;
+    const fullRows = frameRows(panel, width);
+    const renderedArea = Array.from({ length: statementRows - 1 }, (_, i) => readRow(allButOne, 1 + i, width));
+    const expectedArea = fullRows.slice(1, 1 + statementRows).filter((text) => text !== `  ${lastPiece}`);
+    expect(renderedArea).toEqual(expectedArea); // 与全高帧相比恰少四行的尾折行
   });
 });

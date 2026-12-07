@@ -36,6 +36,15 @@ import { BOOT_FRAME_FAMILIES } from '../channels/tui/boot/boot-animation.js';
 import { DARK_PALETTE, resolveTheme } from '../channels/tui/theme/index.js';
 // 受控子代理只读门白名单单源（Wave 2 二轮冷读 #1 结构锁——深面 import 走测试文件豁免律）
 import { PARENT_OWNED_ALLOWED_COMMANDS } from '../channels/tui/backend/tui-backend.js';
+// R03 陈述段四行三形的常量 / 模板（面板件公开面——面板文本锁的期望单源；深面 import 走测试文件豁免律）
+import {
+  DANGER_CONFIRM_STILL_ASKED,
+  DANGER_CONFIRM_STILL_DENIED,
+  dangerConfirmAcceptHintOf,
+  dangerConfirmPolicyChangeLine,
+  dangerConfirmPolicyExplicitLine,
+  dangerConfirmPolicyKeepLine,
+} from '../channels/tui/panels/danger-tier-confirm.js';
 import { BaseError } from '../contracts/index.js';
 import type { JobEntry, JobKind, SessionEvent, ThinkingLevel } from '../contracts/index.js';
 import {
@@ -5529,7 +5538,21 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       mark = io.output.length;
       io.send('\x1b[Z');
       await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
-      confirmDanger(io);
+      // 【修前红】R03 陈述段四行三形——有变化形（现值 ask ≠ 配对目标）：次行「审批策略同时由 ask 切到 …」
+      //（07 L322 本日批注 ① 定句——修前面板只有单句陈述、不提策略变化）；长句终端折行——去空白比对
+      const gate = squash(io.output.slice(mark));
+      expect(gate).toContain(squash(dangerConfirmPolicyChangeLine('ask', MODE_PAIR_APPROVAL_POLICY)));
+      expect(gate).toContain(squash(DANGER_CONFIRM_STILL_ASKED));
+      expect(gate).toContain(squash(DANGER_CONFIRM_STILL_DENIED));
+      expect(gate).toContain(squash('无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。'));
+      expect(gate).not.toContain('不经审批'); // 措辞律
+      // 肯定项说明三形（↓ 移到「是，仍要继续」——右段说明带策略半边）
+      io.send('\x1b[B');
+      await tick();
+      expect(squash(io.output.slice(mark))).toContain(
+        squash(dangerConfirmAcceptHintOf('change', MODE_PAIR_APPROVAL_POLICY, undefined)),
+      );
+      io.send('\r');
       await until(() => io.output.includes('无沙箱 · ')); // footer 行 2 换「无沙箱」= 切档落地
       // 修前红：确认回调只写 sandbox/mode——审批策略仍是启动缺省 ask（主人真机报的病灶）
       expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE]);
@@ -5614,7 +5637,17 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       // 确认副屏覆盖，收层后主屏重绘才可见；事件序是本锁的判别位）
       await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
       expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit']);
-      confirmDanger(io);
+      // 【修前红】面板取第三形（显式策略在场——07 L322 主控补充注〔承 S2〕② / 〔承 S01 收尾〕②）：次行
+      //「审批策略按本命令指定为 ask，不随无沙箱模式切换。」——两处均不得出现「切到 {配对目标}」
+      const explicitGate = squash(io.output.slice(mark));
+      expect(explicitGate).toContain(squash(dangerConfirmPolicyExplicitLine('ask')));
+      expect(explicitGate).not.toContain(squash(`切到 ${MODE_PAIR_APPROVAL_POLICY}`));
+      io.send('\x1b[B');
+      await tick();
+      expect(squash(io.output.slice(mark))).toContain(
+        squash(dangerConfirmAcceptHintOf('explicit', MODE_PAIR_APPROVAL_POLICY, 'ask')),
+      );
+      io.send('\r');
       await until(() => io.output.includes('无沙箱 · '));
       // 修前红锚（显式位被配对覆写形）：确认回调若配对 → 末条成 mode-pair 的 on-request
       expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit', 'mode:danger']);
@@ -5652,7 +5685,16 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       mark = io.output.length;
       io.send('\x1b[Z');
       await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
-      confirmDanger(io);
+      // 面板取无变化形（无显式策略且现值 = 配对目标）：次行「审批策略保持 …」、肯定项说明「审批策略保持 …」
+      const keepGate = squash(io.output.slice(mark));
+      expect(keepGate).toContain(squash(dangerConfirmPolicyKeepLine(MODE_PAIR_APPROVAL_POLICY)));
+      expect(keepGate).not.toContain(squash(`切到 ${MODE_PAIR_APPROVAL_POLICY}`));
+      io.send('\x1b[B');
+      await tick();
+      expect(squash(io.output.slice(mark))).toContain(
+        squash(dangerConfirmAcceptHintOf('keep', MODE_PAIR_APPROVAL_POLICY, undefined)),
+      );
+      io.send('\r');
       await until(() => io.output.includes('无沙箱 · '));
       expect(tierTraceOf(stack, sid)).toEqual([
         `policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`,

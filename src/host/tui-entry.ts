@@ -80,6 +80,7 @@ import { canonicalWorkspaceRoot } from '../context/index.js';
 import {
   APPROVAL_SETTLED_EVENT,
   foldSessionApprovalPolicy,
+  MODE_PAIR_APPROVAL_POLICY,
   foldSessionSandboxMode,
   foldSessionThinkingLevel,
   foldSessionUsage,
@@ -1631,9 +1632,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
       backend.refreshFooter();
     };
-    const selectSandbox = (mode: string, options?: { readonly pairApprovalPolicy?: boolean }): void => {
-      // 配对位缺省 true（弹层选定 / 循环键两路——有 R03 确认闸的 TUI 路）；内联形携显式策略时传 false
-      const pairApprovalPolicy = options?.pairApprovalPolicy ?? true;
+    const selectSandbox = (mode: string, options?: { readonly explicitPolicy?: string }): void => {
+      // 配对位规则（显式位优先——07 §4.1 L322 本日批注 ②）：本次命令携显式策略（内联形
+      // --approval-policy=，explicitPolicy 在场）时档位半边不配对——显式策略事件已先落、显式位
+      // 在场即胜；其余调用（弹层选定 / 循环键 / 内联纯档位形）恒携配对位
+      const explicitPolicy = options?.explicitPolicy;
+      const pairApprovalPolicy = explicitPolicy === undefined;
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
       if (driver === undefined) {
@@ -1651,8 +1655,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         }
         if (current !== 'danger') {
           // 进 danger 前读一次会话审批策略现值（增量轮 ①）：读失败即出读失败形回执（error）、
-          // 不开闸、不切档——复用内联形的读位单源（与执法位同一读面与回落值）
-          if (!readSessionApprovalPolicyOrNotify()) return;
+          // 不开闸、不切档——复用内联形的读位单源（与执法位同一读面与回落值）。读到的现值
+          // 同时是 R03 陈述段的取形入参（有变化形的「由 X 切到」起点——07 L322 本日批注 ①）
+          const currentPolicy = readSessionApprovalPolicyOrNotify();
+          if (currentPolicy === undefined) return;
           // 确认回调：按确认时点的聚焦位重取（模态期切焦结构性不可达——防御位
           // 仍重取，不为陈旧 driver 落事件）
           const confirmDanger = (): void => {
@@ -1665,11 +1671,18 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             // R03 确认回调 = 成对写入点（携配对位——进 danger 且现值非 danger 时落策略事件）
             applySandboxMode(confirmSid, confirmDriver, 'danger', pairApprovalPolicy);
           };
+          // 陈述段取形入参（四行三形——判据先按「本命令是否携显式策略」二分、再按现值二分；
+          // 配对目标取单源常量——本闭包零字面量）
           if (
             !backend.openDangerTierConfirm(
               confirmDanger,
               // 取消 = 留原档零切档（回执措辞避开切档回执前缀族——不冒充切档）
               () => backend.notify(DANGER_CONFIRM_CANCELLED_RECEIPT, { level: 'info' }),
+              {
+                currentPolicy,
+                ...(explicitPolicy !== undefined ? { explicitPolicy } : {}),
+                pairPolicy: MODE_PAIR_APPROVAL_POLICY,
+              },
             )
           ) {
             // 副屏占用——闸开不出来就不进档（无绕过）
@@ -1779,17 +1792,21 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
      *  折因经 foldErrorText 取单行；内联形写前读与切档写位两处同文单源） */
     const approvalPolicyReadFailureReceipt = (detail: string): string =>
       `审批策略读取失败：${detail}——本会话的审批策略记录含非法值，无法切换；可用 /new 新建会话后重试`;
-    const readSessionApprovalPolicyOrNotify = (): boolean => {
+    /**
+     * 读会话审批策略现值（与执法位同一读面、同一回落值——fold 现值 ?? boot 解析值）：
+     * fold 坏词 fail-loud 收为读失败形回执（error）并返 undefined（调用位据此止步）；
+     * 未开驱动不读、回 boot 值（第五形回执归两半边各自的守卫——原行为）。返回值同时是
+     * R03 陈述段的取形入参（现策略词）。
+     */
+    const readSessionApprovalPolicyOrNotify = (): ApprovalPolicyMode | undefined => {
       const sid = stack.channels.focusedId ?? session.sessionId;
       const driver = stack.driverOf(sid);
-      if (driver === undefined) return true; // 未开驱动：不读——第五形回执归两半边各自的守卫（原行为）
+      if (driver === undefined) return stack.approvalPolicy;
       try {
-        // 取值即弃——只为触发 fold 的坏词 fail-loud（合法词期零副作用）
-        foldSessionApprovalPolicy(driver.session.events(), stack.approvalPolicy);
-        return true;
+        return foldSessionApprovalPolicy(driver.session.events(), stack.approvalPolicy);
       } catch (err) {
         backend.notify(approvalPolicyReadFailureReceipt(foldErrorText(err)), { level: 'error' });
-        return false;
+        return undefined;
       }
     };
     const applyApprovalPolicy = (policy: string, tier: SandboxMode | undefined): void => {
@@ -1828,13 +1845,16 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 写前读（读失败形——辖域 = 整条命令不执行，见 readSessionApprovalPolicyOrNotify 注）：
         // 命令携策略参数时先读会话现值，读失败即止——策略半边与档位半边皆不执行（含不开 R03 闸）；
         // 纯档位形不携策略参数、不经本读（原行为）
-        if (parsed.value.policy !== undefined && !readSessionApprovalPolicyOrNotify()) return;
+        if (parsed.value.policy !== undefined && readSessionApprovalPolicyOrNotify() === undefined) return;
         // 执行序维持先策略后档位（07 §4.1 L322 主控补充注 ①）
         if (parsed.value.policy !== undefined) applyApprovalPolicy(parsed.value.policy, parsed.value.tier);
-        // 显式位优先（模式对——07 §4.1 L322 本日批注 ②）：本命令携 --approval-policy= 时档位半边
-        // 不配对——显式策略事件已先落，显式位在场即胜（同「持久位不覆盖逐次显式位」精神）
+        // 显式位优先（模式对——07 §4.1 L322 本日批注 ②）：本命令携 --approval-policy= 时把显式策略词
+        // 交给档位半边——档位切换不配对（显式策略事件已先落，显式位在场即胜——同「持久位不覆盖逐次
+        // 显式位」精神），R03 陈述段取第三形
         if (parsed.value.tier !== undefined) {
-          selectSandbox(parsed.value.tier, { pairApprovalPolicy: parsed.value.policy === undefined });
+          selectSandbox(parsed.value.tier, {
+            ...(parsed.value.policy !== undefined ? { explicitPolicy: parsed.value.policy } : {}),
+          });
         }
       },
     };

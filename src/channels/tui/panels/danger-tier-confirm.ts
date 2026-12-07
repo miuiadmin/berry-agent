@@ -4,8 +4,8 @@
  * 行、shift+tab 循环键循环至 danger——含 /permissions <档> 内联形）都先弹本件，
  * 确认后才切档；取消 = 留原档零副作用。
  *
- * 形（规范钉死）：标题「启用无沙箱模式？」+ 红字后果句 + 否定项排前（「取消」
- * 在前、「是，仍要继续」在后）。
+ * 形（规范钉死）：标题「启用无沙箱模式？」+ 陈述段四行 + 红字警示句 + 否定项排前
+ * （「取消」在前、「是，仍要继续」在后）。
  *
  * 对标来源（只作注释引证——标识符零品牌词）：codex tui/src/chatwidget/
  * permission_popups.rs:340（requires_confirmation = preset.id == "full-access"）、
@@ -16,7 +16,16 @@
  * 两档、不含 Full Access——tui/src/chatwidget/permission_shortcuts.rs:56-59；
  * berry 循环宇宙含 danger 故两路皆设闸）。两处皆与「判据面属宿主裁决权」同向。
  *
- * - **红字后果句**：警示段着主题 error 语义键（红）——后果陈述段不着色（终端
+ * **陈述段四行三形**（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日批注 ①
+ * 措辞律与定句 + 主控补充注〔承 S2 须修 F1–F3〕①② + 〔承 S01 收尾 R3 / R4〕②）：
+ * 陈述段恒直陈四件事——无沙箱的事实、审批策略的变化、仍会询问的动作、仍直接
+ * 拒绝的动作；次行按三形互斥完备取（`dangerConfirmCopyOf`——判据先按「本命令
+ * 是否携显式策略」二分、再按现值二分）：有变化形 / 无变化形 / 显式策略在场的
+ * 第三形。**措辞律**：禁写「不经审批」及任何「不再询问一切」义；红字警示段字面
+ * 不动（红线④）。文案与让位序全收在具名常量 / 取值函数（单源——配对目标若改
+ * 策略值，面板只动本件的常量与取形入参）。
+ *
+ * - **红字后果句**：警示段着主题 error 语义键（红）——陈述段不着色（终端
  *   缺省前景）；两段按宽折行（engine wrapText 整字换行单源）；
  * - **否定项排前**：条目序 = [取消, 是，仍要继续]；光标缺省 0（取消）——
  *   enter / esc / q / ctrl+c 四键在缺省位皆落取消路（保守值）；
@@ -24,11 +33,13 @@
  *   闭锁后残键零二次回调；ctrl+d = 先收屏再转退出柄（件族同律——不切档）；
  * - **矮窗保底**：固行 = 头行 + 两选项 + 页脚恒在；后果句块（陈述 → 空 →
  *   警示 → 空）矮窗按优先级让位（Wave 1b 冷读闸乙-5——先让尾空行与中空行、再
- *   让陈述段尾行至首行、最后让警示段尾行，红字警示段首行保留到最后；measure /
- *   render 同源折行）；
+ *   让陈述段、最后让警示段尾行，红字警示段首行保留到最后；陈述段内部让位序
+ *   由 `DANGER_CONFIRM_STATEMENT_YIELD_RANKS` 数据驱动——现行 = 陈述段尾行先让、
+ *   首行最后；measure / render 同源折行）；
  * - **零边外面**：本件不持切档写面——确认回调归装配闭包（setSessionMode 单写者
  *   + 回执 + footer 刷新）；副屏占用时装配位 open 返 false → 调用位保守不切档
- *   （fail-closed：闸开不出来就不进档）。
+ *   （fail-closed：闸开不出来就不进档）。本件不 import conversation / host
+ *   （channels 边表律）——策略词作取形入参由装配位注入。
  */
 import type { CellBuffer, CellStyle, InputEvent, Region } from '../../engine/index.js';
 import { stringWidth, wrapText } from '../../engine/index.js';
@@ -51,17 +62,28 @@ import { DIM_STYLE } from '../../engine/index.js';
 /** 标题（07 §4.1 L322 翻档注钉死句） */
 export const DANGER_CONFIRM_TITLE = '启用无沙箱模式？';
 /**
- * 后果陈述段（不着色——事实陈述；danger 行警示语「任何命令直跑宿主」同义展开）。
+ * 陈述段首行（不着色——事实陈述；danger 行警示语「任何命令直跑宿主」同义展开）。
  *
  * 2026-12-05 YOLO 线 Stage 0 定句（07 §4.1 L322 本日批注 ①）：删修前末句
  * 「，不经审批」——缺省 `ask` 下确认后首个 bash 即弹审批，该句失实（系照译
  * 对标 full-access 警示句「without your approval」，对标成立因其同时置「从不
  * 询问」档；berry 的 `never` = 直接拒，无该档）。措辞律：陈述段禁写「不经
- * 审批」及任何「不再询问一切」义（违 07 §4.4 律四与红线①）。模式对（Stage 2）
- * 未落前只做一句止血——四行定句（无沙箱的事实 / 策略变化 / 仍会询问 / 仍直接
- * 拒绝）随模式对落码批；子串「直跑宿主」是既有两处测试锚，保留。
+ * 审批」及任何「不再询问一切」义（违 07 §4.4 律四与红线①）。2026-12-07 模式对
+ * Stage 2b-② 起为四行的首行（四行见 dangerConfirmCopyOf）；子串「直跑宿主」是
+ * 既有两处测试锚，保留。
  */
 export const DANGER_CONFIRM_CONSEQUENCE = '无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。';
+/**
+ * 陈述段三行（07 §4.1 L322 主控补充注〔承 S2 须修 F1–F3〕① 定句——删「升权申请」：
+ * 无沙箱已是最高档，升权申请恒判非严格变宽、直接拒而不问）。
+ */
+export const DANGER_CONFIRM_STILL_ASKED = '仍会询问：已知危险命令、插件管理与会话控制等不在沙箱内的工具。';
+/**
+ * 陈述段四行（同上定句——升权申请归「仍直接拒绝」；删「.env」：`.env` 在 bash 工具腿
+ * 无拒写面，文件工具直写 `.env` 的拒写归 fs 工具腿既有执法，不在本句枚举）。
+ */
+export const DANGER_CONFIRM_STILL_DENIED =
+  '仍直接拒绝：升权申请（无沙箱已是最高档）、git push、直接改写 .git 与数据目录、策略表中的拒绝条目。';
 /**
  * 警示段（红字恒 bold——status 单源工厂 Failure 档）。字面不动（07 §4.4 红线④
  * ——Stage 0 / Stage 2 两阶段均不随改）。
@@ -73,8 +95,107 @@ export const DANGER_CONFIRM_CANCEL = '取消';
 export const DANGER_CONFIRM_CANCEL_HINT = '不启用——保持当前沙箱模式';
 /** 肯定项（排后——须 ↓ 后 enter） */
 export const DANGER_CONFIRM_ACCEPT = '是，仍要继续';
-/** 肯定项说明 */
+/** 肯定项说明的基础段（三形的公共前半——策略半边随形追加） */
 export const DANGER_CONFIRM_ACCEPT_HINT = '切换到无沙箱（danger）';
+
+/**
+ * R03 面板取形入参（装配位注入——本件不 import conversation / host，策略词作输入；
+ * 配对目标单源常量由宿主传入，面板零字面量）。
+ */
+export interface DangerConfirmPolicyInput {
+  /** 现策略词（开闸前读的会话 fold 现值——有变化形的「由 X 切到」起点） */
+  readonly currentPolicy: string;
+  /** 本次命令携的显式策略词（`/permissions <档> --approval-policy=<策略>`——在场即取第三形） */
+  readonly explicitPolicy?: string;
+  /** 配对目标策略词（进 danger 经确认闸成对写入的策略值——宿主单源常量） */
+  readonly pairPolicy: string;
+}
+
+/** 陈述段次行的三形（互斥且完备——判据见 dangerConfirmCopyOf） */
+export type DangerConfirmPolicyForm = 'change' | 'keep' | 'explicit';
+
+/** 取形产出：形 + 陈述段四行 + 肯定项说明（三形随规则） */
+export interface DangerConfirmCopy {
+  readonly form: DangerConfirmPolicyForm;
+  /** 陈述段四行（首行 / 次行 / 三行 / 四行——落位与让位序的行序） */
+  readonly statementLines: readonly string[];
+  readonly acceptHint: string;
+}
+
+/**
+ * 次行三形模板（07 §4.1 L322 本日批注 ① + 主控补充注〔承 S2〕② + 〔承 S01 收尾〕② 定句）。
+ * 有变化形「审批策略同时由 {现策略词} 切到 on-request：文件读写与命令执行不再询问。」
+ */
+export function dangerConfirmPolicyChangeLine(currentPolicy: string, pairPolicy: string): string {
+  return `审批策略同时由 ${currentPolicy} 切到 ${pairPolicy}：文件读写与命令执行不再询问。`;
+}
+/** 无变化形（无显式策略且现值已是配对目标）「审批策略保持 on-request：文件读写与命令执行不再询问。」 */
+export function dangerConfirmPolicyKeepLine(pairPolicy: string): string {
+  return `审批策略保持 ${pairPolicy}：文件读写与命令执行不再询问。`;
+}
+/** 第三形（显式策略在场——不论显式值与现值是否相等）「审批策略按本命令指定为 {策略词}，不随无沙箱模式切换。」 */
+export function dangerConfirmPolicyExplicitLine(explicitPolicy: string): string {
+  return `审批策略按本命令指定为 ${explicitPolicy}，不随无沙箱模式切换。`;
+}
+/** 肯定项说明三形（基础段 + 策略半边：「审批策略切到 X」/「审批策略保持 X」/「审批策略为 X」） */
+export function dangerConfirmAcceptHintOf(
+  form: DangerConfirmPolicyForm,
+  pairPolicy: string,
+  explicitPolicy: string | undefined,
+): string {
+  const half =
+    form === 'change'
+      ? `审批策略切到 ${pairPolicy}`
+      : form === 'keep'
+        ? `审批策略保持 ${pairPolicy}`
+        : `审批策略为 ${explicitPolicy ?? pairPolicy}`;
+  return `${DANGER_CONFIRM_ACCEPT_HINT}；${half}`;
+}
+
+/**
+ * R03 面板取形（纯函数——陈述段四行与肯定项说明的唯一产地）。判据先按「本命令是否
+ * 携显式策略」二分、再按现值二分（规范冷读 S01 §9.3——三形两两互斥、并集覆盖全部
+ * 开闸场合）：
+ *  - 携显式策略 → 第三形（显式位优先：确认回调只写 sandbox/mode，不配对——两处文案
+ *    均不得出现「切到 {配对目标}」）；
+ *  - 不携且现值 ≠ 配对目标 → 有变化形（确认回调配对写配对目标）；
+ *  - 不携且现值 = 配对目标 → 无变化形（确认回调仍配对写——等价选定照写）。
+ */
+export function dangerConfirmCopyOf(input: DangerConfirmPolicyInput): DangerConfirmCopy {
+  if (input.explicitPolicy !== undefined) {
+    return {
+      form: 'explicit',
+      statementLines: [
+        DANGER_CONFIRM_CONSEQUENCE,
+        dangerConfirmPolicyExplicitLine(input.explicitPolicy),
+        DANGER_CONFIRM_STILL_ASKED,
+        DANGER_CONFIRM_STILL_DENIED,
+      ],
+      acceptHint: dangerConfirmAcceptHintOf('explicit', input.pairPolicy, input.explicitPolicy),
+    };
+  }
+  const form: DangerConfirmPolicyForm = input.currentPolicy === input.pairPolicy ? 'keep' : 'change';
+  return {
+    form,
+    statementLines: [
+      DANGER_CONFIRM_CONSEQUENCE,
+      form === 'keep'
+        ? dangerConfirmPolicyKeepLine(input.pairPolicy)
+        : dangerConfirmPolicyChangeLine(input.currentPolicy, input.pairPolicy),
+      DANGER_CONFIRM_STILL_ASKED,
+      DANGER_CONFIRM_STILL_DENIED,
+    ],
+    acceptHint: dangerConfirmAcceptHintOf(form, input.pairPolicy, undefined),
+  };
+}
+
+/**
+ * 陈述段让位秩（矮窗——07 §4.1 L322 本日批注 ①「矮窗让位序维持（陈述段尾行先让、
+ * 红字首行最后）」）：四行各配一秩，**秩大者先让**；同行内尾行先让。现行 = 尾行
+ * 先让的递增序（四行 → 三行 → 次行 → 首行）。改让位序只动本表（数据驱动——measure /
+ * render 同源消费）。
+ */
+export const DANGER_CONFIRM_STATEMENT_YIELD_RANKS: readonly number[] = [1, 2, 3, 4];
 
 /**
  * 警示段样式（主题 error 语义键——值位单源在主题色板，本件不写死色值）：
@@ -91,12 +212,42 @@ export interface DangerTierConfirmOptions {
   readonly onConfirm: () => void;
   /** 取消回调（留原档零副作用——回执归装配闭包） */
   readonly onCancel: () => void;
+  /** 取形入参（现策略词 / 显式策略词 / 配对目标——陈述段次行与肯定项说明的数据源） */
+  readonly policy: DangerConfirmPolicyInput;
   readonly sessionId: string;
   readonly onExit: () => void;
   /** 退出进程柄（ctrl+d——先收屏再转） */
   readonly onQuit?: () => void;
   /** 主题（头行 accent / 警示段 error 色 / 在选行样式派生——缺省 DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
+}
+
+/** 陈述段折行后的单行（行序 = 陈述段第几行、行内序 = 该行折后的第几行——让位算法的键） */
+interface StatementRow {
+  readonly text: string;
+  readonly line: number;
+  readonly row: number;
+}
+
+/**
+ * 让位算法：按（行的让位秩，行序，行内序）升序取前 keep 行——秩小者后让（首行保留
+ * 到陈述段最后），同行内首行先保、尾行先让；落位维持原视觉序（四行自上而下）。
+ * 秩表缺位（行数超出表长——防御位）回落行序本身。
+ */
+function keepStatementRows(rows: readonly StatementRow[], keep: number): readonly StatementRow[] {
+  if (keep >= rows.length) return rows;
+  const kept = rows
+    .map((statementRow, index) => ({ index, statementRow }))
+    .sort(
+      (a, b) =>
+        (DANGER_CONFIRM_STATEMENT_YIELD_RANKS[a.statementRow.line] ?? a.statementRow.line) -
+          (DANGER_CONFIRM_STATEMENT_YIELD_RANKS[b.statementRow.line] ?? b.statementRow.line) ||
+        a.statementRow.line - b.statementRow.line ||
+        a.statementRow.row - b.statementRow.row,
+    )
+    .slice(0, keep)
+    .sort((a, b) => a.index - b.index);
+  return kept.map((entry) => entry.statementRow);
 }
 
 /** key 事件窄化 */
@@ -108,12 +259,6 @@ function asKey(event: InputEvent): (InputEvent & { kind: 'key' }) | null {
 function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
   return !e.ctrl && !e.alt && !e.shift && !e.meta && e.key === key;
 }
-
-/** 两选项（否定项排前——序即语义，勿调） */
-const CHOICES: readonly { readonly label: string; readonly hint: string }[] = [
-  { label: DANGER_CONFIRM_CANCEL, hint: DANGER_CONFIRM_CANCEL_HINT },
-  { label: DANGER_CONFIRM_ACCEPT, hint: DANGER_CONFIRM_ACCEPT_HINT },
-];
 
 /**
  * danger 档确认闸内容件（OverlayContent——副屏 root 直收全屏 region）。快照档。
@@ -127,6 +272,10 @@ export class DangerTierConfirm implements OverlayContent {
   private cursor = 0;
   /** 结算闭锁（确认与取消两路共闭——残键零二次回调） */
   private settled = false;
+  /** 取形产出（陈述段四行 + 肯定项说明——构造期一次取形，快照档） */
+  private readonly copy: DangerConfirmCopy;
+  /** 两选项（否定项排前——序即语义，勿调；肯定项说明随取形） */
+  private readonly choices: readonly { readonly label: string; readonly hint: string }[];
   /** 头行 accent 派生样式 */
   private readonly headStyle: Readonly<CellStyle>;
   /**
@@ -144,6 +293,11 @@ export class DangerTierConfirm implements OverlayContent {
     this.onCancel = options.onCancel;
     this.onExit = options.onExit;
     this.onQuit = options.onQuit;
+    this.copy = dangerConfirmCopyOf(options.policy);
+    this.choices = [
+      { label: DANGER_CONFIRM_CANCEL, hint: DANGER_CONFIRM_CANCEL_HINT },
+      { label: DANGER_CONFIRM_ACCEPT, hint: this.copy.acceptHint },
+    ];
     const theme = options.theme ?? DEFAULT_THEME;
     this.headStyle = headStyleOf(theme);
     this.activeRowStyle = activeRowStyleOf(theme);
@@ -152,14 +306,19 @@ export class DangerTierConfirm implements OverlayContent {
   }
 
   /**
-   * 后果句折行（measure / render 单源——同一宽度同一折）：陈述段行 + 警示段行，
-   * 两段间空一行。
+   * 后果句折行（measure / render 单源——同一宽度同一折）：陈述段四行逐行折（行内
+   * 续行带行序与行内序——让位算法的键）+ 警示段行，两段间空一行。
    */
-  private wrapCopy(width: number): { readonly statement: readonly string[]; readonly warning: readonly string[] } {
+  private wrapCopy(width: number): {
+    readonly statement: readonly StatementRow[];
+    readonly warning: readonly string[];
+  } {
     // 内容宽 = 区域宽 − 左右各 2 列缩进（与渲染缩进同参）
     const cols = Math.max(1, width - 4);
     return {
-      statement: wrapText(DANGER_CONFIRM_CONSEQUENCE, cols),
+      statement: this.copy.statementLines.flatMap((line, lineIndex) =>
+        wrapText(line, cols).map((text, row) => ({ text, line: lineIndex, row })),
+      ),
       warning: wrapText(DANGER_CONFIRM_WARNING, cols),
     };
   }
@@ -167,10 +326,10 @@ export class DangerTierConfirm implements OverlayContent {
   /** 量高：头 1 + 陈述段 + 空行 1 + 警示段 + 空行 1 + 选项 2 + 页脚 1 */
   measure(width: number): number {
     const copy = this.wrapCopy(width);
-    return 1 + copy.statement.length + 1 + copy.warning.length + 1 + CHOICES.length + 1;
+    return 1 + copy.statement.length + 1 + copy.warning.length + 1 + this.choices.length + 1;
   }
 
-  /** 落位：头行 → 后果句块（陈述 → 空 → 警示〔红〕→ 空）→ 两选项 → 页脚；矮窗陈述段尾行先让、警示段红字首行保留到最后，固行（头 + 选项 + 页脚）恒在 */
+  /** 落位：头行 → 后果句块（陈述四行 → 空 → 警示〔红〕→ 空）→ 两选项 → 页脚；矮窗陈述段按让位秩让、警示段红字首行保留到最后，固行（头 + 选项 + 页脚）恒在 */
   render(buffer: CellBuffer, region: Region): void {
     const bottom = region.row + region.height;
     buffer.writeText(
@@ -181,18 +340,18 @@ export class DangerTierConfirm implements OverlayContent {
     );
     if (region.height < 4) return; // 极小终端：固行（头 + 两选项 + 页脚）放不下——只画头行不画半截
     // 后果句块（measure 同源折行）：矮窗保留序（Wave 1b 冷读闸乙-5）= 警示段（红
-    // 字）首行至尾行最先保 → 余预算按自上而下给陈述段（尾行先让、首行也在警示段
-    // 之后让）→ 再余预算补中空行 → 最后补尾空行。落位维持「陈述 → 空 → 警示 → 空」
-    // 视觉序；标题「启用无沙箱模式？」与两选项属固行恒在
+    // 字）首行至尾行最先保 → 余预算按让位秩给陈述段（秩大者先让——现行尾行先让、
+    // 首行也在警示段之后让）→ 再余预算补中空行 → 最后补尾空行。落位维持「陈述 → 空
+    // → 警示 → 空」视觉序；标题「启用无沙箱模式？」与两选项属固行恒在
     const copy = this.wrapCopy(region.width);
-    const budget = Math.max(0, region.height - 1 - CHOICES.length - 1);
+    const budget = Math.max(0, region.height - 1 - this.choices.length - 1);
     const warnKeep = Math.min(copy.warning.length, budget);
     const stmtKeep = Math.min(copy.statement.length, Math.max(0, budget - warnKeep));
     const afterText = budget - warnKeep - stmtKeep;
     const midBlank = stmtKeep > 0 && warnKeep > 0 && afterText >= 1;
     const tailBlank = afterText >= (midBlank ? 2 : 1);
     const shown: { readonly text: string; readonly style?: Readonly<CellStyle> }[] = [
-      ...copy.statement.slice(0, stmtKeep).map((text) => ({ text })),
+      ...keepStatementRows(copy.statement, stmtKeep).map(({ text }) => ({ text })),
       ...(midBlank ? [{ text: '' }] : []),
       ...copy.warning.slice(0, warnKeep).map((text) => ({ text, style: this.warningStyle })),
       ...(tailBlank ? [{ text: '' }] : []),
@@ -203,8 +362,8 @@ export class DangerTierConfirm implements OverlayContent {
       row += 1;
     }
     // 选项行锚底：页脚之上恰两行（固行——后果句让位后仍恒在）
-    row = bottom - 1 - CHOICES.length;
-    for (let i = 0; i < CHOICES.length; i++, row++) {
+    row = bottom - 1 - this.choices.length;
+    for (let i = 0; i < this.choices.length; i++, row++) {
       this.renderChoice(buffer, row, region.col, region.width, i);
     }
     buffer.writeText(
@@ -222,7 +381,7 @@ export class DangerTierConfirm implements OverlayContent {
    * 说明抢预算把标签截成「是，仍要…」（窄窗 24 列实证）。
    */
   private renderChoice(buffer: CellBuffer, row: number, col: number, width: number, index: number): void {
-    const choice = CHOICES[index]!;
+    const choice = this.choices[index]!;
     const prefix = index === this.cursor ? `${CURSOR_MARK} ` : '  ';
     const left = `${prefix}${choice.label}`;
     const fitsWithHint = stringWidth(left) + 1 + stringWidth(choice.hint) <= width;
@@ -256,7 +415,7 @@ export class DangerTierConfirm implements OverlayContent {
       }
       const nav = listActionOf(k);
       if (nav === 'move-up' || nav === 'move-down') {
-        this.cursor = stepCursorWrap(this.cursor, nav === 'move-down' ? 1 : -1, CHOICES.length);
+        this.cursor = stepCursorWrap(this.cursor, nav === 'move-down' ? 1 : -1, this.choices.length);
         return true;
       }
       if (k.ctrl || k.alt || k.shift || k.meta) return true; // 其余修饰键纯吞（模态独占）
@@ -265,7 +424,7 @@ export class DangerTierConfirm implements OverlayContent {
         return true;
       }
       if (isPlainKey(k, 'end')) {
-        this.cursor = CHOICES.length - 1;
+        this.cursor = this.choices.length - 1;
         return true;
       }
       if (isPlainKey(k, 'enter')) {
@@ -285,7 +444,7 @@ export class DangerTierConfirm implements OverlayContent {
         return true;
       }
       if (event.text === 'k' || event.text === 'j') {
-        this.cursor = stepCursorWrap(this.cursor, event.text === 'j' ? 1 : -1, CHOICES.length);
+        this.cursor = stepCursorWrap(this.cursor, event.text === 'j' ? 1 : -1, this.choices.length);
         return true;
       }
     }
