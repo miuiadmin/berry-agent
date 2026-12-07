@@ -1195,7 +1195,9 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         );
       }
       if (scan.values.has('approval')) {
-        return usageFail('--approval 与 --preset 互斥（--preset 已含审批策略：三预设均配 ask）');
+        return usageFail(
+          '--approval 与 --preset 互斥（--preset 已含审批策略（conservative=ask，balanced/open=on-request；均不含 auto-approve））',
+        );
       }
     }
     const port = scan.values.get('port');

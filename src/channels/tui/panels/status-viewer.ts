@@ -238,6 +238,7 @@ export function middleTruncatePath(value: string, maxWidth: number): string {
 export const PERMISSION_POLICY_WORDS: Readonly<Record<string, string>> = Object.freeze({
   ask: 'ask',
   'on-request': 'on-request',
+  'auto-approve': 'auto-approve', // 2026-12-07 闭集四值（07 L293 本日批注——四值齐）
   never: 'never',
 });
 

@@ -10,7 +10,7 @@
  * 语义（两旋钮分立——04 §9 两闸独立）：
  * - `<档>` = 会话档位（SANDBOX_MODES 三档闭集）——即刻生效于后续工具调用
  *   （setSessionMode 单写者，05 §1.1）；进 danger 经 R03 确认闸（装配位）；
- * - `--approval-policy=<ask|on-request|never>` = 审批策略**两路并写**（2026-12-05
+ * - `--approval-policy=<ask|on-request|auto-approve|never>` = 审批策略**两路并写**（2026-12-05
  *   YOLO 模式对与会话级审批策略规范先行批 Stage 1——07 §4.1 L322 本日批注 ③ +
  *   主控补充注 ①③；04 §9 L317 ① / L354 ② 生效时点翻档）：先写会话事件
  *   `session/approval-policy {policy, source: explicit}`——即刻生效于后续工具

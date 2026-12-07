@@ -64,18 +64,28 @@ export const APPROVAL_ANSWER_EVENT = 'approval/answer';
 const APPROVAL_POLICY_SET: Readonly<Record<ApprovalPolicyMode, true>> = {
   ask: true,
   'on-request': true,
+  'auto-approve': true,
   never: true,
 };
 
 /**
- * 审批策略档位值域表（04 §9 审批档位值集条——R190 三值闭集的运行期词法面；
- * 序即呈现序：ask／on-request／never——07 §4.1 L322 R190 注词序）。消费位 =
- * `/permissions` 内联实参校验与可用清单回执（host/permissions-args）、
- * `/approval status` 与 `/permissions` 审批策略行的三值列举。缺省档 `ask`
- * 不由本表承载（缺省 = 装配根代码常量，翻档后置）。本服务的 ask 对三档的
- * 分支只有 `never` 一支（下文 policy 判定）——`on-request` 的沙箱内免问在
- * 守门行评估序（gate.ts）执法、不经本服务：经本服务的 ask（升权请求 /
- * 粘性未命中的 write／exec）在 `on-request` 下与 `ask` 档同路照问。
+ * 审批策略档位的代码常量缺省（04 §9 L317 本日批注 ② 缺省翻档——主人一句话裁决
+ * 「对，自动执行」：boot 解析值末位由代码常量 `ask` 翻 **`on-request`**）。**单源**：
+ * 全入口（TUI 与 `run` / `serve` / SDK / ACP / MCP）同一常量——装配根四层解析胜者
+ * 的末位回落、会话栈取值器与 getter 的回落、本服务位的回落、balanced / open 预设
+ * 的 policy 打包同引本值；要回旧姿态 = `-a ask` / settings.json `approvalPolicy: "ask"`。
+ */
+export const DEFAULT_APPROVAL_POLICY: ApprovalPolicyMode = 'on-request';
+
+/**
+ * 审批策略档位值域表（04 §9 审批档位值集条——四值闭集的运行期词法面；序即
+ * 呈现序：ask／on-request／auto-approve／never——04 §9 L317 本日批注 ①）。消费位 =
+ * `/permissions` 内联实参校验与可用清单回执（host/permissions-args）、settings 读侧
+ * 校验（settings-store）、CLI `-a` 取值（cli.ts）、`/approval status` 与 `/permissions`
+ * 审批策略行的列举。缺省档不由本表承载（缺省 = DEFAULT_APPROVAL_POLICY 单源常量）。
+ * 本服务的 ask：`never`／`auto-approve` 两档直接拒（never 式——04 §9 L350 本日
+ * 「服务位判别取乙」补充注）、`ask`／`on-request` 照问；`on-request`／`auto-approve`
+ * 的围禁面内免问在守门行评估序（gate.ts）执法、不经本服务。
  */
 export const APPROVAL_POLICY_MODES: readonly ApprovalPolicyMode[] = Object.keys(
   APPROVAL_POLICY_SET,
@@ -210,8 +220,9 @@ export interface ApprovalService {
 /** 组装选项 */
 export interface ApprovalServiceOptions {
   /**
-   * 策略档（缺省 'ask'——缺省翻档后置；never = 无人值守确定性拒绝；
-   * on-request = 沙箱内免问〔免问执法位在守门行，本服务只承升权等照问路〕）。
+   * 策略档（缺省 = DEFAULT_APPROVAL_POLICY〔2026-12-07 缺省翻档 on-request〕；
+   * never = 无人值守确定性拒绝；auto-approve = 全自动〔本服务位对到达的问询一律
+   * 直接拒〕；on-request = 沙箱内免问〔免问执法位在守门行，本服务只承升权等照问路〕）。
    * 两形：定值（单会话测试形 / 旧调用方——行为与取值器闭包等价）或取值器
    * （per-session 装配——会话级审批策略 `session/approval-policy` 的执法读位，
    * 2026-12-05 YOLO 线 Stage 1：装配位传 `() => foldSessionApprovalPolicy(
@@ -276,7 +287,7 @@ export function createApprovalService(dispatch: EventDispatch, opts: ApprovalSer
   // 在 service 两读位（policyMode getter / ask 入口）同走本闭包
   const policyOption = opts.policy; // 局部常量承载——窄化在闭包内不保持（TS 控制流分析边界）
   const resolvePolicy: ApprovalPolicyResolver =
-    typeof policyOption === 'function' ? policyOption : () => policyOption ?? 'ask';
+    typeof policyOption === 'function' ? policyOption : () => policyOption ?? DEFAULT_APPROVAL_POLICY;
   const sink: ApprovalDecisionSink = opts.sink ?? { asked: () => {}, decided: () => {} };
   if (!dispatch.isRegistered(APPROVAL_ANSWER_EVENT)) {
     dispatch.registerEventNames([APPROVAL_ANSWER_EVENT]);

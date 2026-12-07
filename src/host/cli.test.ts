@@ -19,6 +19,14 @@ function expectUsage(argv: readonly string[], keyword: string): void {
   }
 }
 
+/** 用法错报文取值（字面锁用——断言用法错后返回报文） */
+function usageMessage(argv: readonly string[]): string {
+  const r = parseCli(argv);
+  expect(r.ok).toBe(false);
+  if (!r.ok) return r.message;
+  throw new Error('预期用法错');
+}
+
 /** 成功路速记：断言 ok 后返回命令形（tagged union 收窄助手） */
 function expectCommand(argv: readonly string[]): CliCommand {
   const r = parseCli(argv);
@@ -1012,6 +1020,10 @@ describe('TUI 四旗标 -s / -a / --preset / -m（R177 先行四枚——短旗�
     expectUsage(['-a'], '--approval 须带值');
     expectUsage(['-a', ''], '--approval 须带值');
     expectUsage(['-a', 'sometimes'], '--approval 值域外：sometimes');
+    // 2026-12-07 闭集四值（07 L807 本日批注 ②）：auto_approve / yolo / always 仍坏词
+    expectUsage(['-a', 'auto_approve'], '--approval 值域外：auto_approve');
+    expectUsage(['-a', 'yolo'], '--approval 值域外：yolo');
+    expectUsage(['-a', 'always'], '--approval 值域外：always');
     expectUsage(['-m'], '--model 须带值');
     expectUsage(['--preset'], '--preset 须带值');
     expectUsage(['--preset', 'yolo'], '--preset 值域外：yolo');
@@ -1025,9 +1037,15 @@ describe('TUI 四旗标 -s / -a / --preset / -m（R177 先行四枚——短旗�
     expectUsage(['--sandbox', 'read-only', '--preset', 'conservative'], '--sandbox 与 --preset 互斥');
     expectUsage(['-sdanger', '--preset', 'balanced'], '--sandbox 与 --preset 互斥'); // 贴值形同判在场
     expectUsage(['-a', 'never', '--preset', 'open'], '--approval 与 --preset 互斥');
+    // 互斥文案随预设翻档（07 L807 本日批注 ③）：三预设均不含 auto-approve——balanced / open 配 on-request、conservative 配 ask
+    expect(usageMessage(['-a', 'auto-approve', '--preset', 'balanced'])).toContain(
+      '--preset 已含审批策略（conservative=ask，balanced/open=on-request；均不含 auto-approve）',
+    );
     expectUsage(['--approval', 'ask', '--preset', 'balanced'], '--approval 与 --preset 互斥');
-    // 对照：-s 与 -a 同给合法（两旋钮各一主——YOLO 的启动期显式达成形，不弹 R03 不配对）
+    // 对照：-s 与 -a 同给合法（两旋钮各一主）；2026-12-07 起 YOLO 的启动期显式达成形 = -s danger -a auto-approve
     expect(parseCli(['-s', 'danger', '-a', 'on-request']).ok).toBe(true);
+    expect(parseCli(['-s', 'danger', '-a', 'auto-approve']).ok).toBe(true);
+    expect(parseCli(['-a', 'auto-approve']).ok).toBe(true); // 单给 -a auto-approve 合法（沙箱在座的全自动——出启动提示）
     // 对照：--preset 单给合法
     expect(parseCli(['--preset', 'open']).ok).toBe(true);
     // 对照：--preset 与 -m 并给合法（零变锚——07 L807 ④ 互斥表不含 -m：预设选的是

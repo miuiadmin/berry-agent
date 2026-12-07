@@ -2596,7 +2596,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 与描述同文——提即泄露隐藏别名）。/approval 既有子动词不动（另一命令）。
         name: 'permissions',
         description:
-          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|never>] 内联切换，进无沙箱须确认）',
+          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|auto-approve|never>] 内联切换，进无沙箱须确认）',
         aliases: ['sandbox'],
         run: () => openPermissionsPanel(),
         inlineArgs: permissionsInline,

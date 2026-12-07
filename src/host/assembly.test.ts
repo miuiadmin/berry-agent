@@ -41,7 +41,7 @@ import type { ConversationStack } from './conversation-stack.js';
  */
 function tierBaselineOf(stack: ConversationStack): {
   readonly sandboxMode: 'read-only' | 'workspace-write' | 'danger';
-  readonly approvalPolicy: 'ask' | 'on-request' | 'never';
+  readonly approvalPolicy: 'ask' | 'on-request' | 'auto-approve' | 'never';
 } {
   return { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy };
 }

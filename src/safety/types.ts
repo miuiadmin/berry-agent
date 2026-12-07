@@ -19,10 +19,12 @@ import type { RunnerFailureRule, SandboxEnforcement, SandboxPolicy } from './san
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
 
 /**
- * 审批策略档位闭集三值（04 §9 审批档位值集条——2026-12-03 TUI 对标 Codex
- * 批 3b 规范先行 R190：原「闭集恰两值」自此翻档，增 `on-request`；加法先行、
- * **缺省维持 `ask`**——balanced 预设的 policy 翻档后置，三判据齐备后由用户
- * 一句话翻）：
+ * 审批策略档位闭集四值（04 §9 审批档位值集条——2026-12-03 TUI 对标 Codex
+ * 批 3b 规范先行 R190：原「闭集恰两值」翻三值增 `on-request`；2026-12-07
+ * 全自动审批策略值批〔主人一句话裁决〕再翻**四值**增 `auto-approve`、**缺省翻
+ * `on-request`**——04 §9 L317 本日批注 ①②；序即呈现序）：
+ * - `ask` = write／exec 一律走审批对发起用户问询（悬置待决；无人应答
+ *   fail-closed）；
  * - `ask` = write／exec 一律走审批对发起用户问询（悬置待决；无人应答
  *   fail-closed）；
  * - `on-request` = **沙箱围禁面免问**（04 L350 追注——围禁面 = fs 写族与沙箱
@@ -40,17 +42,29 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger';
  *   ——deny 硬拒、allow 免问、本档下照问（免问位不辖围禁面之外）、无人应答
  *   fail-closed。对标来源（只作注释引证）：codex AskForApproval::OnRequest
  *   （protocol/src/protocol.rs:1205-1228）；
+ * - `auto-approve` = **全自动——不发起任何审批问询**（04 §9 L317 本日主控补充注
+ *   〔承规范冷读甲路 A1–A6〕①「沙箱说了算」终形）：围禁面内（fs 写族 ∪ 沙箱
+ *   exec 腿）一律放行、**含已知危险命令识别命中**（判据四只辖 `on-request`）；
+ *   围禁面之外（宿主侧 write／exec 档工具、MCP 动态面工具）——**无沙箱（danger）
+ *   放行、沙箱在座（workspace-write / read-only）直接拒并回执**；携升权申请与
+ *   read-only 让棒后的工具腿问询任何档直接拒（不授沙箱外权限）。放行 reason 与
+ *   拒绝来源各落 `policy-auto-approve`（审计两域各在一字段）。前序步（策略表
+ *   deny、carve-out、工具腿必拒 (3′)、fence 前核）零让步；`ask`／`on-request`／
+ *   `never` 三值语义零变；
  * - `never` = 确定性拒绝回执（不发起问询——策略面定死「问都不问」）。
  * 「无第三档」原句的 always 语义维持：粘性放行是答案侧效果，非策略档位。
  */
-export type ApprovalPolicyMode = 'ask' | 'on-request' | 'never';
+export type ApprovalPolicyMode = 'ask' | 'on-request' | 'auto-approve' | 'never';
 
 /** 审批结局闭集恰四值（04 §9 审批对条款；allowed-once 只授予当次调用） */
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable';
 
 /**
- * 审批决策理由来源闭集恰五值（04 §9 粘性段 2026-09-06 定形②）：审计面可
- * 分辨「谁放的行」——无第六值；粘性/子集命中短路在 ask 之前（无审批对），
+ * 审批决策理由来源闭集六值（04 §9 粘性段 2026-09-06 定形②「恰五值、无第六值」
+ * ——2026-12-07 全自动审批策略值批翻六值：04 §9 L338 本日批注增 `policy-auto-approve`
+ * ——`auto-approve` 档的策略拒来源，与 `policy-never` 同族〔策略档确定性拒绝，
+ * 非机器审核源——R149 不破〕）：审计面可分辨「谁放的行」；粘性/子集命中短路在
+ * ask 之前（无审批对），
  * 本字段出现在 ask 返回元数据与 approval/decided 落账载荷两处。
  * 边界注（2026-12-03 TUI 对标 Codex 批 3b R190）：`on-request` 档的沙箱内
  * 免问**不产审批对**（04 §9 ① 工具档三值条 R190 对端注），本闭集不增值——
@@ -63,7 +77,8 @@ export type DecisionSource =
   | 'sticky' // 会话键缓存命中（粘性第 1 款——同指纹 always 后免问）
   | 'subset' // 子集预批命中（粘性第 2 款——同目标更严档位请求被既有放行包含）
   | 'timeout' // 超时或无应答者收口（headless 无人挂同归此源——fail-closed）
-  | 'policy-never'; // never 档确定性拒绝（策略面定死「问都不问」）
+  | 'policy-never' // never 档确定性拒绝（策略面定死「问都不问」）
+  | 'policy-auto-approve'; // auto-approve 档确定性拒绝（不发起问询——沙箱外动作 / 升权与让棒问询；04 §9 L338 本日批注）
 
 /**
  * answerer（审批应答者）的答案闭集（04 §9）——经 approval/answer

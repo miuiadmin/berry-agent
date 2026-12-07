@@ -75,17 +75,17 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
     expect(out.message).toContain(PERMISSIONS_USAGE); // 用法行
   });
 
-  it('未知审批策略：回执带策略闭集清单（三值）+ 用法行', () => {
+  it('未知审批策略：回执带策略闭集清单（四值——2026-12-07 闭集扩 auto-approve，值域单源 APPROVAL_POLICY_MODES）+ 用法行', () => {
     const out = parsePermissionsArgs(['danger', '--approval-policy=yolo']);
     expect(out.ok).toBe(false);
     if (out.ok) throw new Error('unreachable');
     expect(out.message).toContain('未知审批策略「yolo」');
-    expect(out.message).toContain('ask | on-request | never'); // 可用清单三值（值域单源 APPROVAL_POLICY_MODES）
+    expect(out.message).toContain('ask | on-request | auto-approve | never'); // 可用清单四值（值域单源 APPROVAL_POLICY_MODES）
     expect(out.message).toContain(PERMISSIONS_USAGE);
   });
 
-  it('用法行策略闭集三值 + 生效时点新句（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ②：即刻生效 + 写入 settings.json 作以后启动的默认值；修前「持久写…下次启动/新装配生效；当前进程不变」退役）', () => {
-    expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|never>');
+  it('用法行策略闭集四值 + 生效时点新句（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ②：即刻生效 + 写入 settings.json 作以后启动的默认值；修前「持久写…下次启动/新装配生效；当前进程不变」退役）', () => {
+    expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|auto-approve|never>'); // 2026-12-07 四值
     expect(PERMISSIONS_USAGE).toContain('审批策略即刻生效于后续工具调用，并写入 settings.json 作为以后启动的默认值');
     // not.toContain 旧句锁防回潮
     expect(PERMISSIONS_USAGE).not.toContain('下次启动/新装配生效');
