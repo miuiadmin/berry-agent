@@ -25,7 +25,8 @@
  * 栈基线，另测在 host 域。
  *
  * 单写者律（05 §1.1）：本面不注册 ctx.get 服务面——插件零写入位，宿主装配
- * （TUI /model 面板与 ctrl+p 双入口单源闭包）独占。冷启动恢复零独立存储：
+ * （TUI /model 面板与循环腿〔global.model-cycle——现无缺省键、可自绑〕双入口
+ * 单源闭包）独占。冷启动恢复零独立存储：
  * resume 重放事件流 → fold 投影自然恢复（05 行「无独立配置存储」字面）。
  */
 import { BaseError } from '../contracts/index.js';
@@ -123,8 +124,9 @@ export function collectModelChanges(events: readonly SessionEvent[]): readonly M
 }
 
 /**
- * 档位切换 append 面（单写者律：宿主装配独占——TUI /model 面板与 ctrl+p
- * 双入口单源闭包消费；不注册 ctx.get 服务面，插件结构性不可达）。语法
+ * 档位切换 append 面（单写者律：宿主装配独占——TUI /model 面板与循环腿
+ * 〔global.model-cycle——现无缺省键、可自绑〕双入口单源闭包消费；不注册 ctx.get
+ * 服务面，插件结构性不可达）。语法
  * 校验 fail-loud 在 append **之前**——坏形不入账（parseModelSpec 抛
  * LLM_MODEL_SPEC_INVALID——首斜杠分割两段全形）；合法即 append
  * `session/model {model}` durable 事件（append 即切换、重放即恢复）。
