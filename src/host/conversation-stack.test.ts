@@ -38,6 +38,7 @@ import {
   setSessionApprovalPolicy,
   setSessionMode,
 } from '../conversation/index.js';
+import type { SessionModeBaseline } from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
@@ -964,11 +965,13 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     await rt.shutdown();
   });
 
-  it('【修前红】模式对 · 栈级端到端（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ②⑤ / 04 L350 ⑤）：经配对进入的 YOLO 态下——① 普通 bash 不问直跑（放行章 policy-on-request、产物在盘、零审批对）；② 已知危险命令（rm -rf）仍问、被拒不执行；③ git push 仍硬拒不问', async () => {
+  // 2026-12-07 全自动审批策略值批翻档（07 §9 L322 本日批注 ⑨「两档分立锁」）：YOLO = danger + auto-approve——
+  // 普通 bash 与已知危险命令全部免问直跑、git push 仍硬拒不落执行；Auto（on-request）下已知危险命令仍问
+  it('【修前红】模式对 · 栈级端到端：经配对进入的 YOLO 态下——① 普通 bash 与 ② 已知危险命令均免问直跑（放行章 policy-auto-approve）；③ git push 仍硬拒不问', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
-    // boot = workspace-write × ask（未注入 approvalPolicy——代码常量）
+    // boot = workspace-write × DEFAULT_APPROVAL_POLICY（缺省翻档后 = on-request）
     const stack = createConversationStack({
       runtime: rt,
       providers: [faux.provider],
@@ -977,13 +980,11 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       workspace: () => ws,
       scope: bashExecScope(),
     });
-    // 若被问则恒答 reject——② 的「仍问」被问到即拒（产物不在盘）；① 若被误问即红
+    // 若被问则恒答 reject——免问失效即产物不在盘（① ② 两形皆以产物为判）
     const backend = new ApprovalBackend('reject');
     stack.channels.addBackend(backend);
     const session = stack.openStartupSession(ws);
     const log = stack.driverOf(session.sessionId)!.session;
-    // 配对进 danger（TUI 经 R03 确认闸的确认回调消费的就是本公开面——配对位携 true）。
-    // 修前红位：配对写入缺席 → 会话策略仍 ask → 首条 bash 照问被拒、产物不在盘
     const change = setSessionMode(
       log,
       'danger',
@@ -994,7 +995,7 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
 
     faux.setResponses([
       () => toolCallOf('t-yolo-1', 'bash', { command: 'printf free > yolo-free.txt' }),
-      () => toolCallOf('t-yolo-2', 'bash', { command: 'rm -rf ./yolo-victim' }),
+      () => toolCallOf('t-yolo-2', 'bash', { command: 'rm -rf ./yolo-victim && printf dn > yolo-danger.txt' }),
       () => toolCallOf('t-yolo-3', 'bash', { command: 'git push' }),
       () => messageOf('stop'),
     ]);
@@ -1003,22 +1004,104 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
 
     const decisions = dataOf(log, 'gate/decision') as Array<{ toolCallId: string; decision: string; reason: string }>;
     const results = dataOf(log, 'tool/result') as Array<{ toolCallId: string; error?: true; content: unknown }>;
-    // ① 免问直跑——放行来源 = 守门 (5′) 免问位、工具真执行
+    // ① 免问直跑——放行来源 = 守门 (5′) 免问位（policy-auto-approve）
     expect(readFileSync(join(ws, 'yolo-free.txt'), 'utf8')).toBe('free');
     expect(decisions.find((d) => d.toolCallId === 't-yolo-1')).toMatchObject({
       decision: 'allow',
-      reason: 'policy-on-request',
+      reason: 'policy-auto-approve',
     });
-    expect(results.find((r) => r.toolCallId === 't-yolo-1')).not.toHaveProperty('error');
-    // ② 已知危险命令仍问——恰一问、问的就是 rm -rf（判据四：命中不免问、照入 (6)）；被拒不执行
-    expect(backend.requests).toHaveLength(1);
-    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./yolo-victim' });
-    expect(dataOf(log, 'approval/asked')).toHaveLength(1);
-    expect(results.find((r) => r.toolCallId === 't-yolo-2')).toMatchObject({ error: true });
-    expect(decisions.find((d) => d.toolCallId === 't-yolo-2')?.reason).not.toBe('policy-on-request');
+    // ② 已知危险命令在 YOLO 下免问直跑（判据四只辖 on-request——修前红：on-request 配对下 asked = 1 被拒不执行）
+    expect(backend.requests).toHaveLength(0);
+    expect(dataOf(log, 'approval/asked')).toHaveLength(0);
+    expect(readFileSync(join(ws, 'yolo-danger.txt'), 'utf8')).toBe('dn');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-2')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-auto-approve',
+    });
+    expect(results.find((r) => r.toolCallId === 't-yolo-2')).not.toHaveProperty('error');
     // ③ git push 仍硬拒——腿三预检（(3′) 先于 (5′)）：不问、工具腿自报 EXEC_GIT_PUSH_DENIED
     expect(JSON.stringify(results.find((r) => r.toolCallId === 't-yolo-3'))).toContain('EXEC_GIT_PUSH_DENIED');
-    expect(decisions.find((d) => d.toolCallId === 't-yolo-3')?.reason).not.toBe('policy-on-request');
+    expect(decisions.find((d) => d.toolCallId === 't-yolo-3')?.reason).not.toBe('policy-auto-approve');
+    expect(backend.requests).toHaveLength(0);
+    await rt.shutdown();
+  });
+
+  // 码面冷读甲路 F1（三写者「会话基线活读」无锁——变异 V-A10 硬编码基线 15/15 存活）+ 说明级 N9：非缺省 boot 下锁基线活读
+  it('【修前红·变异】基线活读（栈级 createConversationStack 直调写位——boot 经 baseline 形参）：boot danger 切出 → 零恢复事件；boot never 配对态切出 → 恢复为 never；恢复后下一工具调用照问', async () => {
+    const bootDanger: SessionModeBaseline = { sandboxMode: 'danger', approvalPolicy: 'ask' };
+    const a = new SessionLog({ sessionId: 's-baseline-boot-danger' });
+    expect(setSessionMode(a, 'workspace-write', bootDanger)).toEqual({
+      mode: 'workspace-write',
+      approvalPolicy: undefined,
+    });
+    expect(a.events().filter((event) => event.type === 'session/approval-policy')).toHaveLength(0); // 恢复值 ask = 现值 → 不写
+    const bootNever: SessionModeBaseline = { sandboxMode: 'workspace-write', approvalPolicy: 'never' };
+    const b = new SessionLog({ sessionId: 's-baseline-boot-never' });
+    setSessionMode(b, 'danger', bootNever, { pairApprovalPolicy: true });
+    expect(setSessionMode(b, 'read-only', bootNever)).toEqual({
+      mode: 'read-only',
+      approvalPolicy: { policy: 'never', restored: true },
+    });
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // 栈级：boot 经 createConversationStack 选项位（非缺省 boot × 非缺省策略）——写位基线由 tui-entry 同形表达式活读栈 getter
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'danger',
+      approvalPolicy: 'ask',
+    });
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    // boot danger：切出 → 恢复值 ask = 现值 → 零恢复事件
+    setSessionMode(log, 'workspace-write', { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
+    expect(log.events().filter((event) => event.type === 'session/approval-policy')).toHaveLength(0);
+    // 再进 danger（配对）后切出：恢复事件落、值回 boot ask → 下一工具调用照问（N9）
+    setSessionMode(
+      log,
+      'danger',
+      { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy },
+      { pairApprovalPolicy: true },
+    );
+    setSessionMode(log, 'workspace-write', { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
+    faux.setResponses([() => toolCallOf('t-n9', 'write', { path: 'n9.txt', content: 'x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, '恢复后写')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(1); // 照问（答拒）
+    expect(existsSync(join(ws, 'n9.txt'))).toBe(false);
+    await rt.shutdown();
+  });
+
+  it('两档分立对照：Auto（workspace-write × on-request——缺省即此）下已知危险命令仍问、普通命令免问——YOLO 翻档不波及 Auto 的拦截', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      scope: bashExecScope(),
+    }); // 缺省 = workspace-write × on-request
+    expect(stack.approvalPolicy).toBe('on-request');
+    const backend = new ApprovalBackend('reject');
+    stack.channels.addBackend(backend);
+    const session = stack.openStartupSession(ws);
+    faux.setResponses([
+      () => toolCallOf('t-auto-1', 'bash', { command: 'printf free > auto-free.txt' }),
+      () => toolCallOf('t-auto-2', 'bash', { command: 'rm -rf ./auto-victim' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(session.sessionId, 'Auto 下跑两条命令')).toMatchObject({ status: 'completed' });
+    expect(readFileSync(join(ws, 'auto-free.txt'), 'utf8')).toBe('free'); // 普通命令免问直跑
+    expect(backend.requests).toHaveLength(1); // 已知危险命令仍拦下询问
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./auto-victim' });
     await rt.shutdown();
   });
 

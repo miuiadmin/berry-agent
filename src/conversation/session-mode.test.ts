@@ -225,6 +225,31 @@ describe('模式对 · conversation 件档位切换面（setSessionMode 配对�
     expect(log.events().length).toBe(before);
   });
 
+  // 码面冷读乙路 F1（boot 回落位无锁——`foldSessionSandboxMode(events, baseline.sandboxMode)` 硬编码变异 555/555 存活）
+  it('【修前红·变异】boot danger 单轴启动形（-s danger、会话零档位事件）再选 danger = 非进档：携配对位也只写档位、零策略事件', () => {
+    const boot = baselineOf('danger', 'ask');
+    const log = new SessionLog({ sessionId: 's-pair-boot-danger-reselect' });
+    const change = setSessionMode(log, 'danger', boot, { pairApprovalPolicy: true });
+    expect(change).toEqual({ mode: 'danger', approvalPolicy: undefined });
+    expect(tierTrace(log)).toEqual(['mode:danger']);
+    expect(foldSessionApprovalPolicy(log.events(), boot.approvalPolicy)).toBe('ask');
+  });
+
+  it('【修前红·变异】boot danger × 零档位事件 × 异源 mode-pair 策略事件 → 离开 danger 仍评估恢复腿（恢复值 = 最近 explicit ?? boot）', () => {
+    const boot = baselineOf('danger', 'ask');
+    const log = new SessionLog({ sessionId: 's-pair-boot-danger-leave' });
+    log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+    expect(setSessionMode(log, 'workspace-write', boot)).toEqual({
+      mode: 'workspace-write',
+      approvalPolicy: { policy: 'ask', restored: true },
+    });
+    expect(tierTrace(log)).toEqual([
+      `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`,
+      'policy:ask:mode-pair',
+      'mode:workspace-write',
+    ]);
+  });
+
   it('非进非离（workspace-write → read-only）零策略事件——恢复腿只在离开 danger 时触发', () => {
     const log = new SessionLog({ sessionId: 's-pair-neutral' });
     const change = setSessionMode(log, 'read-only', BASE);

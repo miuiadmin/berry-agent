@@ -21,9 +21,12 @@ import {
   DANGER_CONFIRM_CANCEL,
   DANGER_CONFIRM_CANCEL_HINT,
   DANGER_CONFIRM_CONSEQUENCE,
+  DANGER_CONFIRM_NO_MORE_ASKS,
   DANGER_CONFIRM_STILL_ASKED,
+  DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT,
   DANGER_CONFIRM_STILL_DENIED,
   DANGER_CONFIRM_STATEMENT_YIELD_RANKS,
+  dangerConfirmThirdLineOf,
   DANGER_CONFIRM_TITLE,
   DANGER_CONFIRM_WARNING,
   dangerConfirmAcceptHintOf,
@@ -329,21 +332,23 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
     return Array.from({ length: grid.rows }, (_, row) => readRow(grid, row, width));
   }
 
-  it('【修前红】有变化形（不携显式策略且现值 ≠ 配对目标）：四行定句 + 肯定项说明「审批策略切到 X」——期望按面板常量 / 模板拼', () => {
+  // 2026-12-07 全自动审批策略值批翻档（07 §9 L322 五注——配对目标 auto-approve、次行两形、三行、第三形三行四句、让位序）：
+  // 期望按面板常量 / 模板拼——配对目标若再改策略值，本组期望随常量走
+  it('【修前红】有变化形（不携显式策略且现值 ≠ 配对目标）：四行定句（次行「所有动作都不再询问，包括已知危险命令」+ 三行「此后不再弹出任何审批询问。」）+ 肯定项说明', () => {
     const copy = dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR });
     expect(copy.form).toBe('change');
     expect(copy.statementLines).toEqual([
       DANGER_CONFIRM_CONSEQUENCE,
       dangerConfirmPolicyChangeLine('ask', PAIR),
-      DANGER_CONFIRM_STILL_ASKED,
+      DANGER_CONFIRM_NO_MORE_ASKS,
       DANGER_CONFIRM_STILL_DENIED,
     ]);
-    // 定句字面锁（07 L322 ① + 主控补充注〔承 S2〕①——三行四行勘正后的逐字定稿）
+    // 定句字面锁（07 §9 L322 主控补充注〔承主人二次澄清〕① 逐字定稿）
     expect(DANGER_CONFIRM_CONSEQUENCE).toBe('无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。');
     expect(dangerConfirmPolicyChangeLine('ask', PAIR)).toBe(
-      `审批策略同时由 ask 切到 ${PAIR}：文件读写与命令执行不再询问。`,
+      `审批策略同时由 ask 切到 ${PAIR}：命令执行、文件读写与插件管理等所有动作都不再询问，包括已知危险命令。`,
     );
-    expect(DANGER_CONFIRM_STILL_ASKED).toBe('仍会询问：已知危险命令、插件管理与会话控制等不在沙箱内的工具。');
+    expect(DANGER_CONFIRM_NO_MORE_ASKS).toBe('此后不再弹出任何审批询问。');
     expect(DANGER_CONFIRM_STILL_DENIED).toBe(
       '仍直接拒绝：升权申请（无沙箱已是最高档）、git push、直接改写 .git 与数据目录、策略表中的拒绝条目。',
     );
@@ -351,20 +356,25 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
     expect(copy.acceptHint).toBe(dangerConfirmAcceptHintOf('change', PAIR, undefined));
   });
 
-  it('【修前红】无变化形（不携显式策略且现值 = 配对目标）：次行「审批策略保持 X」、肯定项说明「审批策略保持 X」', () => {
+  it('【修前红】无变化形（不携显式策略且现值 = 配对目标）：次行「审批策略保持 auto-approve：……所有动作都不再询问……」、三行同、肯定项说明「审批策略保持 X」', () => {
     const copy = dangerConfirmCopyOf({ currentPolicy: PAIR, pairPolicy: PAIR });
     expect(copy.form).toBe('keep');
     expect(copy.statementLines[1]).toBe(dangerConfirmPolicyKeepLine(PAIR));
-    expect(copy.statementLines[1]).toBe(`审批策略保持 ${PAIR}：文件读写与命令执行不再询问。`);
+    expect(copy.statementLines[1]).toBe(
+      `审批策略保持 ${PAIR}：命令执行、文件读写与插件管理等所有动作都不再询问，包括已知危险命令。`,
+    );
+    expect(copy.statementLines[2]).toBe(DANGER_CONFIRM_NO_MORE_ASKS);
     expect(copy.acceptHint).toBe(`${DANGER_CONFIRM_ACCEPT_HINT}；审批策略保持 ${PAIR}`);
     expect(copy.statementLines[1]).not.toContain('切到');
   });
 
-  it('【修前红】第三形（显式策略在场——不论显式值与现值是否相等）：次行「审批策略按本命令指定为 X，不随无沙箱模式切换。」、肯定项说明「审批策略为 X」——两处均不出现「切到 {配对目标}」', () => {
+  it('【修前红】第三形（显式策略在场——不论显式值与现值是否相等）：次行不动；三行随指定策略词四句（07 §9 L322 主控补充注〔承乙路 B3〕①）；肯定项说明「审批策略为 X」', () => {
     for (const [currentPolicy, explicitPolicy] of [
       ['ask', 'ask'],
       [PAIR, 'ask'],
       ['ask', 'never'],
+      ['ask', 'on-request'],
+      [PAIR, 'on-request'],
       [PAIR, PAIR],
     ] as const) {
       const copy = dangerConfirmCopyOf({ currentPolicy, pairPolicy: PAIR, explicitPolicy });
@@ -374,23 +384,51 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
       expect(copy.acceptHint).toBe(`${DANGER_CONFIRM_ACCEPT_HINT}；审批策略为 ${explicitPolicy}`);
       expect(`${copy.statementLines.join()}\n${copy.acceptHint}`).not.toContain(`切到 ${PAIR}`);
     }
+    // 三行四句逐字（B3 定句）
+    expect(DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.ask).toBe(
+      '仍会询问：文件写入与命令执行每次询问，插件管理等不在沙箱内的工具同样询问。',
+    );
+    expect(DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT['on-request']).toBe(
+      '仍会询问：已知危险命令、插件管理与会话控制等不在沙箱内的工具。',
+    );
+    expect(DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.never).toBe('需要审批的动作一律直接拒绝。');
+    expect(
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy: PAIR }).statementLines[2],
+    ).toBe(DANGER_CONFIRM_NO_MORE_ASKS);
+    expect(
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy: 'never' }).statementLines[2],
+    ).toBe('需要审批的动作一律直接拒绝。');
   });
 
-  it('措辞律（07 §4.4 律四与红线①）：三形陈述段与肯定项说明均不含「不经审批」及「不再询问一切」义；红字警示段字面不动', () => {
-    const copies = [
-      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR }),
-      dangerConfirmCopyOf({ currentPolicy: PAIR, pairPolicy: PAIR }),
-      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy: 'never' }),
-    ];
-    for (const copy of copies) {
+  it('三行取值纯函数（按形）：auto-approve 两形恒 NO_MORE_ASKS；第三形随指定策略词——ask / on-request（= STILL_ASKED 定句）/ never / auto-approve 四句；未登记词回落 on-request 句', () => {
+    expect(dangerConfirmThirdLineOf('change', undefined)).toBe(DANGER_CONFIRM_NO_MORE_ASKS);
+    expect(dangerConfirmThirdLineOf('keep', undefined)).toBe(DANGER_CONFIRM_NO_MORE_ASKS);
+    expect(dangerConfirmThirdLineOf('explicit', 'auto-approve')).toBe(DANGER_CONFIRM_NO_MORE_ASKS);
+    expect(dangerConfirmThirdLineOf('explicit', 'ask')).toBe(DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.ask);
+    expect(dangerConfirmThirdLineOf('explicit', 'on-request')).toBe(DANGER_CONFIRM_STILL_ASKED);
+    expect(dangerConfirmThirdLineOf('explicit', 'never')).toBe(DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.never);
+    expect(dangerConfirmThirdLineOf('explicit', 'no-such')).toBe(DANGER_CONFIRM_STILL_ASKED); // 防御回落（解析面已拦——不可达）
+  });
+
+  it('措辞律（07 §9 L322 主控补充注〔承主人二次澄清〕② 翻档）：「禁写不经审批 / 不再询问一切义」只辖第三形的 ask / on-request / never 句；auto-approve 形如实写「不再弹出任何审批询问」；恒四行；红字警示段字面不动', () => {
+    const explicitCopies = (['ask', 'on-request', 'never'] as const).map((explicitPolicy) =>
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy }),
+    );
+    for (const copy of explicitCopies) {
       const text = [...copy.statementLines, copy.acceptHint].join('\n');
       expect(text).not.toContain('不经审批');
       expect(text).not.toContain('不再询问一切');
-      expect(text).not.toContain('所有命令都不再询问');
+      expect(text).not.toContain('此后不再弹出任何审批询问');
+    }
+    for (const copy of [
+      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR }),
+      dangerConfirmCopyOf({ currentPolicy: PAIR, pairPolicy: PAIR }),
+      ...explicitCopies,
+    ]) {
       expect(copy.statementLines).toHaveLength(4); // 恒四行
       expect(copy.statementLines[0]).toBe(DANGER_CONFIRM_CONSEQUENCE); // 首行同 Stage 0 定句
-      expect(copy.statementLines[2]).toBe(DANGER_CONFIRM_STILL_ASKED);
-      expect(copy.statementLines[3]).toBe(DANGER_CONFIRM_STILL_DENIED);
+      expect(copy.statementLines[3]).toBe(DANGER_CONFIRM_STILL_DENIED); // 四行不动
+      expect([...copy.statementLines, copy.acceptHint].join('\n')).not.toContain('不经审批'); // Stage 0 删句防回潮
     }
     expect(DANGER_CONFIRM_WARNING).toBe('启用无沙箱会显著增加数据丢失、泄露与意外行为的风险，请谨慎操作。');
   });
@@ -400,8 +438,8 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
     const rows = frameRows(panel, WIDE);
     expect(rows[0]).toContain(DANGER_CONFIRM_TITLE);
     expect(rows[1]).toBe(`  ${DANGER_CONFIRM_CONSEQUENCE}`);
-    expect(rows[2]).toBe(`  审批策略同时由 ask 切到 ${PAIR}：文件读写与命令执行不再询问。`);
-    expect(rows[3]).toBe(`  ${DANGER_CONFIRM_STILL_ASKED}`);
+    expect(rows[2]).toBe(`  ${dangerConfirmPolicyChangeLine('ask', PAIR)}`);
+    expect(rows[3]).toBe(`  ${DANGER_CONFIRM_NO_MORE_ASKS}`);
     expect(rows[4]).toBe(`  ${DANGER_CONFIRM_STILL_DENIED}`);
     expect(rows[5]).toBe(''); // 设计间隙
     expect(rows[6]).toBe(`  ${DANGER_CONFIRM_WARNING}`);
@@ -418,70 +456,80 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
     expect(grid.getCell(6, 2)?.style?.fg).toBe(DEFAULT_THEME.error); // 警示段红
   });
 
-  it('第三形与无变化形渲染：次行与肯定项说明随形（显式在场 → 「按本命令指定为」「审批策略为」；现值 = 配对目标 → 「保持」）', () => {
-    const explicit = frameRows(
+  it('第三形与无变化形渲染：次行 / 三行 / 肯定项说明随形（显式 ask → 「每次询问」句 + 「审批策略为 ask」；显式 never → 「一律直接拒绝」；现值 = 配对目标 → 「保持」）', () => {
+    const explicitAsk = frameRows(
       makeConfirm({ currentPolicy: PAIR, pairPolicy: PAIR, explicitPolicy: 'ask' }).panel,
       WIDE,
     );
-    expect(explicit[2]).toBe(`  ${dangerConfirmPolicyExplicitLine('ask')}`);
-    expect(explicit[9]).toContain('审批策略为 ask');
-    expect(explicit[9]).not.toContain(`切到 ${PAIR}`);
+    expect(explicitAsk[2]).toBe(`  ${dangerConfirmPolicyExplicitLine('ask')}`);
+    expect(explicitAsk[3]).toBe(`  ${DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.ask}`);
+    expect(explicitAsk[9]).toContain('审批策略为 ask');
+    expect(explicitAsk[9]).not.toContain(`切到 ${PAIR}`);
+    const explicitNever = frameRows(
+      makeConfirm({ currentPolicy: 'ask', pairPolicy: PAIR, explicitPolicy: 'never' }).panel,
+      WIDE,
+    );
+    expect(explicitNever[3]).toBe(`  ${DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT.never}`);
     const keep = frameRows(makeConfirm({ currentPolicy: PAIR, pairPolicy: PAIR }).panel, WIDE);
     expect(keep[2]).toBe(`  ${dangerConfirmPolicyKeepLine(PAIR)}`);
+    expect(keep[3]).toBe(`  ${DANGER_CONFIRM_NO_MORE_ASKS}`);
     expect(keep[9]).toContain(`审批策略保持 ${PAIR}`);
   });
 
-  it('【修前红】矮窗让位序（数据驱动——现行「陈述段尾行先让、红字首行最后」）：秩表 = [1, 2, 3, 4]；窄窗下预算先给红字、陈述段保首行、四行先让', () => {
-    expect(DANGER_CONFIRM_STATEMENT_YIELD_RANKS).toEqual([1, 2, 3, 4]);
+  it('【修前红】矮窗让位序（07 §9 L322 主控补充注〔承主人二次澄清〕②：三行先让 → 四行 → 次行；首行与红字沿既有律）：秩表 = [1, 2, 4, 3]；「三行在场 ⇒ 四行在场」恒成立；最小形只余首行与次行', () => {
+    expect(DANGER_CONFIRM_STATEMENT_YIELD_RANKS).toEqual([1, 2, 4, 3]);
     const width = 24; // 内容宽 20——四行各折多行
     const { panel } = makeConfirm();
     const cols = width - 4;
-    const wrapped = [
-      dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR }).statementLines[0]!,
-      dangerConfirmPolicyChangeLine('ask', PAIR),
-      DANGER_CONFIRM_STILL_ASKED,
-      DANGER_CONFIRM_STILL_DENIED,
-    ].map((line) => wrapText(line, cols));
+    const copy = dangerConfirmCopyOf({ currentPolicy: 'ask', pairPolicy: PAIR });
+    const wrapped = copy.statementLines.map((line) => wrapText(line, cols));
     const statementRows = wrapped.reduce((sum, rows) => sum + rows.length, 0);
     const warningRows = wrapText(DANGER_CONFIRM_WARNING, cols).length;
     expect(statementRows).toBeGreaterThan(4); // 窄窗下陈述段确为多行（让位有对象）
+    for (const rows of wrapped) expect(rows.length).toBeGreaterThanOrEqual(1);
     // 全高：量高 = 头 + 陈述 + 空 + 警示 + 空 + 两选项 + 页脚
     expect(panel.measure(width)).toBe(1 + statementRows + 1 + warningRows + 1 + 2 + 1);
-    // 窗高算式：头 1 + 陈述 N 行 + 空行 B + 警示 + 两选项 2 + 页脚 1（预算 = N + B + 警示行数）
     const heightFor = (statementKept: number, blanks: number): number =>
       1 + statementKept + blanks + warningRows + 2 + 1;
     const warningFirst = wrapText(DANGER_CONFIRM_WARNING, cols)[0]!;
-    // 陈述段预算恰 2 行（零空行）：保的是首行的前两折行——尾行先让（四行 / 三行 / 次行整段先让）
-    const keepTwo = new CellGrid(width, heightFor(2, 0));
-    panel.render(keepTwo, { row: 0, col: 0, width, height: keepTwo.rows });
-    expect(readRow(keepTwo, 1, width)).toBe(`  ${wrapped[0]![0]}`);
-    expect(readRow(keepTwo, 2, width)).toBe(`  ${wrapped[0]![1]}`);
-    expect(readRow(keepTwo, 3, width)).toBe(`  ${warningFirst}`); // 紧接红字首行（零空行预算）
-    // 陈述段预算恰 3 行（陈述行优先于空行取预算——「先让空行、再让陈述段」既有律）：首行前三折行 → 红字
-    expect(wrapped[0]!.length).toBeGreaterThanOrEqual(3); // 首行窄窗下至少三折行（本例有对象）
-    const keepThree = new CellGrid(width, heightFor(3, 0));
-    panel.render(keepThree, { row: 0, col: 0, width, height: keepThree.rows });
-    expect(readRow(keepThree, 1, width)).toBe(`  ${wrapped[0]![0]}`);
-    expect(readRow(keepThree, 2, width)).toBe(`  ${wrapped[0]![1]}`);
-    expect(readRow(keepThree, 3, width)).toBe(`  ${wrapped[0]![2]}`);
-    expect(readRow(keepThree, 4, width)).toBe(`  ${warningFirst}`);
-    // 陈述段预算恰 1 行：只余首行首折行，其后即红字警示首行
+    /** 陈述段预算恰 N 行时陈述区各行的文本 */
+    const statementAreaAt = (kept: number): string[] => {
+      const grid = new CellGrid(width, heightFor(kept, 0));
+      panel.render(grid, { row: 0, col: 0, width, height: grid.rows });
+      return Array.from({ length: kept }, (_, i) => readRow(grid, 1 + i, width));
+    };
+    const lineRows = (line: number): string[] => wrapped[line]!.map((text) => `  ${text}`);
+    // 预算 1 行：首行首折行（首行最后让）
+    expect(statementAreaAt(1)).toEqual(lineRows(0).slice(0, 1));
+    // 预算 = 首行行数 + 次行行数 − 1：首行整段 + 次行让掉尾折行——三行 / 四行整段已先让（三行先于四行）
+    const firstTwo = wrapped[0]!.length + wrapped[1]!.length;
+    expect(statementAreaAt(firstTwo - 1)).toEqual([...lineRows(0), ...lineRows(1).slice(0, -1)]);
+    // 预算 = 首行 + 次行 + 四行 − 1：三行整段先让、四行在次行之后让尾折行——「三行在场 ⇒ 四行在场」的逆否（三行缺席时四行可在场）
+    const withDenied = firstTwo + wrapped[3]!.length;
+    expect(statementAreaAt(withDenied - 1)).toEqual([...lineRows(0), ...lineRows(1), ...lineRows(3).slice(0, -1)]);
+    // 三行在场 ⇒ 四行在场：预算 = 首行 + 次行 + 四行（三行整段让出）之后再 +1（三行首折行回来）——四行整段已在
+    expect(statementAreaAt(withDenied + 1)).toEqual([
+      ...lineRows(0),
+      ...lineRows(1),
+      `  ${wrapped[2]![0]}`,
+      ...lineRows(3),
+    ]);
+    // 预算恰 1 行后紧接红字首行（零空行预算）
     const keepOne = new CellGrid(width, heightFor(1, 0));
     panel.render(keepOne, { row: 0, col: 0, width, height: keepOne.rows });
-    expect(readRow(keepOne, 1, width)).toBe(`  ${wrapped[0]![0]}`);
     expect(readRow(keepOne, 2, width)).toBe(`  ${warningFirst}`);
     expect(keepOne.getCell(2, 2)?.style?.fg).toBe(DEFAULT_THEME.error);
     // 极矮（陈述整段让位）：红字首行仍在——警示段先于陈述段取预算
     const bare = new CellGrid(width, heightFor(0, 0));
     panel.render(bare, { row: 0, col: 0, width, height: bare.rows });
     expect(readRow(bare, 1, width)).toBe(`  ${warningFirst}`);
-    // 首行保到陈述段最后：陈述段预算 = 总行数 − 1 时，让掉的是末行（四行）的尾折行，首行整段在
-    const allButOne = new CellGrid(width, heightFor(statementRows - 1, 0));
-    panel.render(allButOne, { row: 0, col: 0, width, height: allButOne.rows });
-    const lastPiece = wrapped[3]!.at(-1)!;
+    // 全高前再让一行 = 总行数 − 1：让掉的是三行的尾折行（三行秩最大、同行内尾行先让）
+    const thirdLast = wrapped[2]!.at(-1)!;
     const fullRows = frameRows(panel, width);
-    const renderedArea = Array.from({ length: statementRows - 1 }, (_, i) => readRow(allButOne, 1 + i, width));
-    const expectedArea = fullRows.slice(1, 1 + statementRows).filter((text) => text !== `  ${lastPiece}`);
-    expect(renderedArea).toEqual(expectedArea); // 与全高帧相比恰少四行的尾折行
+    const renderedArea = statementAreaAt(statementRows - 1);
+    const expectedArea = fullRows.slice(1, 1 + statementRows).filter((text) => text !== `  ${thirdLast}`);
+    expect(renderedArea).toEqual(expectedArea);
+    // 最小形（07 §9 L322 主控补充注〔承乙路 S1〕②）：首行 + 次行两行已载风险事实与策略变化——两行在场时首行整段 + 次行首折行
+    expect(statementAreaAt(firstTwo)).toEqual([...lineRows(0), ...lineRows(1)]);
   });
 });

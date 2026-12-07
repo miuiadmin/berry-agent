@@ -1267,6 +1267,50 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
       'mode:read-only', // 后档位
     ]);
   });
+  // 码面冷读甲路 F1（ACP 同形推断存活）——非缺省 boot 下锁基线活读：boot never 的会话在配对态切出 danger → 恢复为 never（变异硬编码 ask 即红）
+  it('【修前红·变异】ACP 写者基线活读：boot approvalPolicy=never 的会话在配对态切出 danger → 恢复事件值 = never（跨进程续接形）', async () => {
+    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({
+      env: { FAUX_ACP_API_KEY: 'k' },
+      approvalPolicy: 'never',
+    }); // boot 策略 never（非缺省——变异硬编码 ask 即红）
+    // ① 进 danger：ACP 只切沙箱轴——不配对（协议面配对位 08 L333 为占位、未落码）
+    const enter = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'dont_ask' });
+    expect(errorOf(enter)).toBeUndefined();
+    expect(enter.result).toEqual({});
+    input.end();
+    await expect(entry).resolves.toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual(['mode:danger']); // 零策略事件
+
+    // ② 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落 durable（异源写入形：
+    // 本锁只验 ACP 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+    const seed = Persistence.open({ dbPath: resolveDatabasePathIn(dataDir), dataDir, migrations: HOST_MIGRATION_TAIL });
+    try {
+      seed
+        .loadSession(sessionId)
+        .log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      await seed.flush();
+    } finally {
+      await seed.close();
+    }
+
+    // ③ 新进程形冷态首调 session/set_mode（manager.open 回落装载）→ 切出 danger：恢复腿自带
+    const relay = await bootRelayRig(dataDir, ws);
+    try {
+      const leave = await rpcAsk(relay.input, relay.out, 'session/set_mode', { sessionId, modeId: 'read_only' });
+      expect(errorOf(leave)).toBeUndefined();
+      expect(leave.result).toEqual({}); // 协议动词结果形沿旧（既有锁同形）——恢复写入不进回执
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+    expect(await relay.entry).toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual([
+      'mode:danger',
+      `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`, // 配对态事件（期望按单源常量拼）
+      'policy:never:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 never——变异硬编码 ask 即红）
+      'mode:read-only', // 后档位
+    ]);
+  });
 
   it('会话不存在：resume / set_mode / 设置位两形 / prompt / load 同码同形（-32002 + data.sessionId + data.code），连接存活', async () => {
     const { input, out, entry, ws } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });

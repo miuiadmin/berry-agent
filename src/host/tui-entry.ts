@@ -169,6 +169,7 @@ import type { UninstallChoice } from './marketplace-tui-face.js';
 import { panelBusyNotice } from './tui-panel-copy.js';
 import {
   APPROVAL_POLICY_SESSION_SOURCE_WORDS,
+  autoApproveSeatedReceiptNote,
   DANGER_CONFIRM_CANCELLED_RECEIPT,
   SANDBOX_MODE_DETAILS,
   SANDBOX_MODE_SHORT,
@@ -1580,7 +1581,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     //（配对目标单源 MODE_PAIR_APPROVAL_POLICY——落账在 conversation 件 setSessionMode 的配对位，
     // 本闭包只传位）。**配对只发生在 R03 确认闸这一个入口**：弹层选定与循环键两路恒携配对位；
     // 内联形携 `--approval-policy=<策略>` 时**显式位优先**——显式策略事件先落（执行序先策略后
-    // 档位），本命令内的档位切换不配对（permissionsInline 传 pairApprovalPolicy: false）；
+    // 档位），本命令内的档位切换不配对（permissionsInline 传 explicitPolicy，配对位由 selectSandbox 导出）；
     // **非进档不配对**（已在 danger 再选 danger 无闸、只切沙箱轴——判定在 setSessionMode）。
     // 离开 danger 的恢复腿内聚于同一入口（任何写者同律——本闭包零恢复逻辑）。
     //
@@ -1816,9 +1817,25 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.refreshFooter();
       // settings 半边：数据目录缺席（纯 memory 诊断形）由规划函数收为第四形
       const dataDir = runtime.dataDir;
+      // 沙箱在座尾注（07 §9 L322 主控补充注〔承乙路 S12〕④）：切完后沙箱档 ≠ danger 才出——本命令给了档位
+      // 取该档位（执行序先策略后档位：档位半边随后即切，按切完后的态判；经 R03 闸取消的形尾注已出——
+      // 策略半边不回滚沿旧律，尾注如实描述「策略已是 auto-approve 而沙箱在座」）；未给档位取会话现值
+      // 未给档位时读会话现值；档位 fold 抛（坏词会话）不拦策略半边——按「沙箱在座」读（保守：档位未知 ≠ danger，
+      // 尾注如实——策略半边自身的写入不因档位轴坏词而失败，与两旋钮互不回滚律同向）
+      let seatedSandbox: SandboxMode = 'workspace-write';
+      if (tier !== undefined) seatedSandbox = tier;
+      else {
+        try {
+          seatedSandbox = foldSessionSandboxMode(driver.session.events(), stack.sandboxMode);
+        } catch {
+          /* 坏档位词——按沙箱在座读（出尾注） */
+        }
+      }
+      const seatedNote = autoApproveSeatedReceiptNote(policy as ApprovalPolicyMode, seatedSandbox) !== undefined;
       const plan = planApprovalPolicySettingsWrite({
         policy: policy as ApprovalPolicyMode,
         ...(tier !== undefined ? { tier } : {}),
+        ...(seatedNote ? { seatedNote: true } : {}),
         dataDir,
         writeSettings:
           dataDir === null

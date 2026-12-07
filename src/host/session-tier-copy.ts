@@ -93,12 +93,16 @@ const MODE_SHORT_BY_TIER: Readonly<Record<Exclude<SandboxMode, 'danger'>, string
 
 /**
  * 档位模式词——**按「档 × 策略」对取**（2026-12-07 YOLO 模式对 Stage 2b-②——07 篇 L278 本日批注
- * 「模式词按档 × 策略对取」/ L194 头卡值词同判；对标 codex `has_yolo_permissions` 合取判据）：
- *  - `read-only` → 「计划」、`workspace-write` → 「Auto」（两档不看审批策略）；
+ * 「模式词按档 × 策略对取」/ L194 头卡值词同判；对标 codex `has_yolo_permissions` 合取判据；
+ * 同日全自动审批策略值批翻档——07 篇 L278 / L322 主控补充注〔承甲路 S9〕② 底栏四态）：
+ *  - `read-only` → 「计划」（不看审批策略）；
+ *  - `workspace-write` + 配对目标 `auto-approve` → 「**全自动**」（不显「Auto」——主人定义 Auto 是
+ *    「工作区内自动执行 + 已知危险命令拦截」，该格不拦危险命令；比既有三词宽两列）；
+ *  - `workspace-write` + `ask` / `on-request` / `never` → 「Auto」；
  *  - `danger` + 配对目标（单源常量 MODE_PAIR_APPROVAL_POLICY——经 R03 确认闸成对写入、或
- *    `-s danger -a on-request` 启动期显式达成、或会话内显式选定）→ 「YOLO」；
- *  - `danger` + `ask` / `never`（settings 直配、CLI `-s danger` 单轴启动）→ 原词「无沙箱」**不显
- *    YOLO**（词面与机制对齐——修前 `danger × ask` 显 YOLO 而每条命令照问，即用户真机报的病灶词面）。
+ *    `-s danger -a auto-approve` 启动期显式达成、或会话内显式选定）→ 「YOLO」；
+ *  - `danger` + `ask` / `on-request` / `never`（settings 直配、CLI `-s danger` 单轴启动）→ 原词
+ *    「无沙箱」**不显 YOLO**（词面与机制对齐）。
  * 与 SANDBOX_MODE_SHORT 分职：本函数**换词**（footer 行 1 模式词 + 会话头卡权限行值词），后者
  * **原词**（行 2 沙箱原词 + picker/webui 档位名——07 §4.1 注⑪③ 用户拍「两行都保留原词」句的行 2 半边）。
  * 改配对目标只动单源常量（本函数零字面量）。
@@ -106,6 +110,9 @@ const MODE_SHORT_BY_TIER: Readonly<Record<Exclude<SandboxMode, 'danger'>, string
 export function modeShortWord(sandbox: SandboxMode, policy: ApprovalPolicyMode): string {
   if (sandbox === 'danger') {
     return policy === MODE_PAIR_APPROVAL_POLICY ? 'YOLO' : SANDBOX_MODE_SHORT.danger;
+  }
+  if (sandbox === 'workspace-write' && policy === MODE_PAIR_APPROVAL_POLICY) {
+    return '全自动'; // 沙箱在座的全自动（围禁面内放行、沙箱外直接拒）——与「Auto」分立
   }
   return MODE_SHORT_BY_TIER[sandbox];
 }
@@ -166,6 +173,19 @@ export function sandboxModeReceipt(mode: string, approval?: SandboxModeReceiptAp
 export function approvalPolicyReceipt(policy: string): string {
   return `审批策略：${policy}（即刻生效于后续工具调用）`;
 }
+
+/**
+ * auto-approve 会话内切换的回执尾注（2026-12-07 全自动审批策略值批——07 §9 L322 主控补充注〔承乙路
+ * S12〕④：会话内经 `/permissions --approval-policy=auto-approve` 切到 auto-approve 而沙箱档 ≠ danger 时
+ * 回执加尾注；启动提示只钉 boot 形、会话内切换由本尾注承。两处同文单源（内联形回执与日后条目选定回执）。
+ * 判据纯函数：policy = auto-approve ∧ 沙箱档 ≠ danger；danger（全自动已成立）或其余三值不出。
+ */
+export function autoApproveSeatedReceiptNote(policy: string, sandboxMode: SandboxMode): string | undefined {
+  return policy === 'auto-approve' && sandboxMode !== 'danger' ? AUTO_APPROVE_SEATED_RECEIPT_NOTE : undefined;
+}
+
+/** 尾注定句（含前导分号——接在会话半边之后） */
+export const AUTO_APPROVE_SEATED_RECEIPT_NOTE = '；沙箱在座——沙箱之外的动作将直接拒绝';
 
 /**
  * 会话内审批策略来源词（04 §9 L352 本日批注 ①——`/permissions` 与 `/approval status`

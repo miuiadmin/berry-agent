@@ -92,6 +92,8 @@ function makeSession(options: {
     mode: modeClosure(session, boot),
     dataDir,
     workspace: () => workspace,
+    // 缺省翻档连坐（2026-12-07——服务位缺省翻 on-request 后围禁面内免问、审批对机制锁失效）：显式注入 ask、不删断言
+    policy: 'ask',
     ...(options.askApproval !== undefined ? { askApproval: options.askApproval } : {}),
     ...(options.persistToolPolicy !== undefined ? { persistToolPolicy: options.persistToolPolicy } : {}),
   });

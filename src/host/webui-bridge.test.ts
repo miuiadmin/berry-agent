@@ -1488,6 +1488,46 @@ describe('webui 档位面桥真身（tiers 注入——/thinking //sandbox webui
     }
   });
 
+  // 码面冷读甲路 F1（变异 V-A10b：webui 基线硬编码 6/6 存活）——非缺省 boot 下锁基线活读
+  it('【修前红·变异】webui 写者基线活读：boot danger（栈 sandboxMode 取值器回 danger）切出 → 零恢复事件；boot never 配对态切出 → 恢复为 never', async () => {
+    const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-baseline-') });
+    const { stack } = rigStack(rt, { sandboxMode: () => 'danger', approvalPolicy: 'never' });
+    const face = createSdkHttpFace({
+      config: { tcp: { host: '127.0.0.1', port: 0 } },
+      bridge: createServeBridge(stack, rt, { cwd: process.cwd() }),
+    });
+    const mount = mountWebuiOnFace({ stack, face });
+    const traceOf = (sessionId: string): string[] =>
+      stack
+        .driverOf(sessionId)!
+        .session.events()
+        .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+        .map((event) =>
+          event.type === 'sandbox/mode'
+            ? `mode:${(event.data as { mode: string }).mode}`
+            : `policy:${(event.data as { policy: string; source: string }).policy}:${
+                (event.data as { source: string }).source
+              }`,
+        );
+    try {
+      const tiers = mount.deps.tiers!;
+      const id = stack.manager.create().sessionId;
+      const a = tiers.setSandboxMode(id, 'workspace-write'); // boot danger 切出——恢复值 never = 现值 → 零恢复事件
+      expect(a).toBe(sandboxModeReceipt('workspace-write'));
+      expect(traceOf(id)).toEqual(['mode:workspace-write']);
+      stack.driverOf(id)!.session.append('sandbox/mode', { mode: 'danger' });
+      stack
+        .driverOf(id)!
+        .session.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      const b = tiers.setSandboxMode(id, 'read-only'); // 恢复值 = boot never（变异硬编码 ask → 恢复成 ask 即红）
+      expect(b).toBe(sandboxModeReceipt('read-only', { policy: 'never', restored: true }));
+      expect(traceOf(id).slice(-2)).toEqual(['policy:never:mode-pair', 'mode:read-only']);
+    } finally {
+      mount.detach();
+      await rt.shutdown();
+    }
+  });
+
   it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ⑤ / 05 §1.1）：webui 档位切换进 danger 不配对（零策略事件、无确认闸）；离开 danger 由同一入口恢复——恢复事件先于档位事件、值 = 最近 explicit ?? boot', async () => {
     const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-pair-') });
     // 缺省翻档连坐（2026-12-07）：boot 策略显式 ask——与配对目标 / 恢复值可辨（不依赖缺省；乙路 §3.2 (B) 同法）

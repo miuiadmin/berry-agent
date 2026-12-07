@@ -25,7 +25,7 @@ import { MemoryTerminalIO, ProcessTerminalIO } from '../../engine/index.js';
 import { MODE_PAIR_APPROVAL_POLICY } from '../../../conversation/index.js';
 // R03 陈述段常量 / 模板（面板件公开面——首帧陈述段四行的期望单源）
 import {
-  DANGER_CONFIRM_STILL_ASKED,
+  DANGER_CONFIRM_NO_MORE_ASKS,
   DANGER_CONFIRM_STILL_DENIED,
   DANGER_CONFIRM_WARNING,
   dangerConfirmPolicyChangeLine,
@@ -6899,6 +6899,9 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
   // 皆先弹确认；标题「启用无沙箱模式？」+ 红字后果句 + 否定项排前；确认后才切档）
   it('openDangerTierConfirm 编舞：副屏进 + 首帧标题 + 否定项排前且光标缺省落否定项；enter 缺省路 = 取消回调（零确认回调）', () => {
     const { io, backend } = rig();
+    // 陈述段四行全出的窗口高度（07 §9 L322 主控补充注〔承乙路 S1〕②——「四行同屏」限足高；缺省 10 行下按让位序
+    // 三行先让：矮窗形由面板件测试逐格锁，本锁验编舞取足高终端——rig 缺省行高的矮窗形另见下一例）
+    io.rows = 16;
     let confirmed = 0;
     let cancelled = 0;
     expect(
@@ -6917,7 +6920,7 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     //（长句在缺省列宽下折行——去空白比对：面板常量 / 模板单源拼期望）
     const firstFrame = stripAnsi(io.bytes).replace(/\s+/g, '');
     expect(firstFrame).toContain(dangerConfirmPolicyChangeLine('ask', MODE_PAIR_APPROVAL_POLICY).replace(/\s+/g, ''));
-    expect(firstFrame).toContain(DANGER_CONFIRM_STILL_ASKED.replace(/\s+/g, ''));
+    expect(firstFrame).toContain(DANGER_CONFIRM_NO_MORE_ASKS.replace(/\s+/g, '')); // 三行（auto-approve 形——2026-12-07 翻档）
     expect(firstFrame).toContain(DANGER_CONFIRM_STILL_DENIED.replace(/\s+/g, ''));
     expect(firstFrame).toContain(DANGER_CONFIRM_WARNING.slice(0, 12));
     // 否定项排前：取消行带光标 ›（缺省落点）且先于肯定项行
@@ -6933,6 +6936,20 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.lifecycle).toBe('running');
     expect(cancelled).toBe(1);
     expect(confirmed).toBe(0);
+  });
+
+  it('openDangerTierConfirm 缺省行高（10 行）矮窗形：按让位序三行先让——首帧不出三行、四行与次行仍在、红字首行恒在', () => {
+    const { io, backend } = rig(); // 10 行：预算 6 行——陈述段（80 列下次行折 2 行共 5 行）+ 两空行 + 警示 1 行超预算
+    backend.openDangerTierConfirm(
+      () => {},
+      () => {},
+      R03_POLICY,
+    );
+    const firstFrame = stripAnsi(io.bytes).replace(/\s+/g, '');
+    expect(firstFrame).not.toContain(DANGER_CONFIRM_NO_MORE_ASKS.replace(/\s+/g, '')); // 三行秩最大先让
+    expect(firstFrame).toContain(DANGER_CONFIRM_STILL_DENIED.replace(/\s+/g, '')); // 四行在（三行先于四行让出）
+    expect(firstFrame).toContain(dangerConfirmPolicyChangeLine('ask', MODE_PAIR_APPROVAL_POLICY).replace(/\s+/g, '')); // 次行在
+    expect(firstFrame).toContain(DANGER_CONFIRM_WARNING.slice(0, 12)); // 红字首行恒在
   });
 
   it('openDangerTierConfirm ↓ + enter = 确认回调（先收副屏再回调）；q = 取消路；副屏占用时返 false（调用位据此 fail-closed 不切档）', () => {

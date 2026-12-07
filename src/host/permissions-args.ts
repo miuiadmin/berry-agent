@@ -29,7 +29,7 @@
 import { parseCommandArgs } from '../contracts/index.js';
 import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
-import { approvalPolicyReceipt } from './session-tier-copy.js';
+import { approvalPolicyReceipt, AUTO_APPROVE_SEATED_RECEIPT_NOTE } from './session-tier-copy.js';
 import type { HostSettingsWriteResult } from './settings-store.js';
 
 /**
@@ -135,6 +135,12 @@ export interface ApprovalPolicySettingsWriteInput {
   readonly dataDir: string | null;
   /** 写盘腿（装配位接 writeHostSettings——I/O 异常可抛，本函数收为第三形回执） */
   readonly writeSettings: (policy: ApprovalPolicyMode) => HostSettingsWriteResult;
+  /**
+   * 沙箱在座尾注位（2026-12-07——07 §9 L322 主控补充注〔承乙路 S12〕④）：policy = auto-approve 且本次命令
+   * 切完后沙箱档 ≠ danger 时由调用位置 true——回执在会话半边之后接「；沙箱在座——沙箱之外的动作将直接
+   * 拒绝」（判据与文案单源 session-tier-copy autoApproveSeatedReceiptNote；本函数只拼装）。缺省不出。
+   */
+  readonly seatedNote?: boolean;
 }
 
 /**
@@ -158,7 +164,8 @@ export interface ApprovalPolicySettingsWriteInput {
 export function planApprovalPolicySettingsWrite(
   input: ApprovalPolicySettingsWriteInput,
 ): ApprovalPolicySettingsWritePlan {
-  const sessionHalf = approvalPolicyReceipt(input.policy);
+  // 尾注位（沙箱在座的全自动——会话半边之后、settings 半边之前：三段式如实）
+  const sessionHalf = `${approvalPolicyReceipt(input.policy)}${input.seatedNote === true ? AUTO_APPROVE_SEATED_RECEIPT_NOTE : ''}`;
   if (input.dataDir === null) {
     // 无数据目录（纯 memory 诊断形）：会话事件已写、无处保存默认值——不调写盘腿
     return { text: `${sessionHalf}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' };

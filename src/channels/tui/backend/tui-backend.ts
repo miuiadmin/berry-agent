@@ -2355,7 +2355,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private footerThinking: string | null = null;
   /** 行2 沙箱原词缓存（rebuildFooter 低频锚拉——原词表示，SANDBOX_MODE_SHORT） */
   private footerSandbox: string | null = null;
-  /** 行1 模式槽警示档缓存（tiers.sandboxDanger——YOLO error 色） */
+  /** 行1 模式槽警示档缓存（tiers.sandboxDanger——danger 档 error 色，按档取、不看审批策略） */
   private footerModeDanger = false;
   /**
    * shell 直达态缓存（47 轮件 B——syncShellMode 翻转守卫）：modeDanger 是

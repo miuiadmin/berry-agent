@@ -22,7 +22,7 @@
  *  - **配对位是该入口的显式选项**（`options.pairApprovalPolicy`）——只在进
  *    danger（现值非 danger 而目标为 danger）时生效：携 `true` 表示本次调用
  *    出自有确认闸的入口（TUI 的 R03 确认回调），先落 `sandbox/mode {danger}`、
- *    后落 `session/approval-policy {policy: on-request, source: mode-pair}`。
+ *    后落 `session/approval-policy {policy: auto-approve, source: mode-pair}`。
  *    **无确认闸的入口不得静默放宽审批**——其余取值与缺席一律只切沙箱轴
  *    （CLI `-s danger`、`--preset`、webui 与 ACP 的档位切换同律）；**非进档
  *    不配对**（已在 danger 再选 danger 只写 `sandbox/mode`——等值选定照写）。
@@ -31,7 +31,7 @@
  *    `source: explicit` 事件的值 ?? boot 解析值；不等于会话现值时**先**写
  *    `session/approval-policy {policy: 恢复值, source: mode-pair}`、**后**写
  *    档位事件（收紧向在前——两写之间被截断时留在「无沙箱 + 旧策略」的多问
- *    侧，而不是「工作区写 + on-request 滞留」）；等于现值时不写（零变化零
+ *    侧，而不是「工作区写 + auto-approve 滞留」）；等于现值时不写（零变化零
  *    落账）。
  *  - **恢复值先于任何 append 算出**：现值读取（两轴 fold——坏词 fail-loud）
  *    全部发生在第一次 append 之前，不产生「档位已切、策略未恢复」的半写形；
@@ -101,7 +101,7 @@ export interface SessionModeBaseline {
 /**
  * 随档位实际写入的策略半边（切档回执拼装的数据源——session-tier-copy
  * `sandboxModeReceipt` 第二参同形）：
- * - 非恢复形（进 danger 的配对写入）：policy = on-request、restored = false；
+ * - 非恢复形（进 danger 的配对写入）：policy = 配对目标 MODE_PAIR_APPROVAL_POLICY、restored = false；
  * - 恢复形（离开 danger 的恢复写入）：policy = 恢复值、restored = true。
  */
 export interface SessionModePolicyChange {
@@ -130,13 +130,15 @@ export interface SetSessionModeOptions {
 }
 
 /**
- * 模式对的配对目标策略值（**单源**——YOLO = danger + on-request，04 §9 L315 ② / 07 §4.1
- * L322 ④）：进 danger 经有确认闸的入口成对写入的审批策略值。写入面（本件 append 面）
+ * 模式对的配对目标策略值（**单源**——YOLO = danger + auto-approve：2026-12-07 全自动审批
+ * 策略值批翻档〔04 §9 L315 本日批注 ② / 07 §9 L322 本日批注 ①〕；修前 danger + on-request
+ * 自此归「值词维持原词『无沙箱』」一格）：进 danger 经有确认闸的入口成对写入的审批策略
+ * 值。写入面（本件 append 面）
  * 与呈现面（R03 确认面板的策略词与次行 / 切档回执的策略半边 / footer 与头卡的
  * 「档 × 策略 → 模式词」映射）同引本常量——改配对目标只动此一处；闭集字面量，词法
  * 合法性由类型承载（ApprovalPolicyMode）。
  */
-export const MODE_PAIR_APPROVAL_POLICY: ApprovalPolicyMode = 'on-request';
+export const MODE_PAIR_APPROVAL_POLICY: ApprovalPolicyMode = 'auto-approve';
 
 /** 模式对的写入来源（05 §1.1 `session/approval-policy` 行 `source` 位——配对写入与恢复写入同记 mode-pair） */
 const PAIR_SOURCE = 'mode-pair';
@@ -155,7 +157,7 @@ const PAIR_SOURCE = 'mode-pair';
  *     APPROVAL_POLICY_INVALID——先于任何 append）；不等于策略现值时先写恢复
  *     事件、后写档位事件；等于现值只写档位事件；
  *  4. **进 danger 且携配对位**：先写档位事件、后写配对事件
- *     `session/approval-policy {on-request, mode-pair}`；
+ *     `session/approval-policy {auto-approve, mode-pair}`；
  *  5. 其余：只写档位事件（两轴执法各读各的——行为零变）。
  *
  * 生效时机：执法消费（守门行 / fs fence / bash currentMode 三面单源闭包）

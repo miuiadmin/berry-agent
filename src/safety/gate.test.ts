@@ -2060,12 +2060,13 @@ describe('会话归属过滤（批 19c-1——同栈多会话装配）', () => {
 
 /* ---------------- YOLO 态铁锁矩阵（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ⑤ / 04 L350 ⑤） ---------------- */
 
-describe('YOLO 态铁锁矩阵（danger × 配对目标策略——模式对只改 (5′) 免问位的输入来源、不改评估序任何序位）', () => {
+describe('YOLO 态铁锁矩阵（danger × 配对目标策略——2026-12-07 全自动审批策略值批翻档：配对目标 auto-approve；模式对只改 (5′) 免问位的输入来源、不改评估序任何序位）', () => {
   // 策略输入 = 模式对配对目标单源常量（经 R03 确认闸成对写入后守门行读到的会话 fold 现值）；
   // 守门只读策略值不读来源——配对态与显式选定态在执法面不可分辨，本矩阵以值等价入场。
-  // 既有同格锁（不重复）：(3′) git push 硬拒（上方「on-request × danger git push」）、判据四 rm -rf 仍问
-  //（「锁 16」）、carve-out 仍硬拒（「danger 档 + on-request」/「danger 档 carve-out 照走」）、
-  // read-only 让棒（「read-only 档 + on-request」）、无沙箱档升权恒无效（plugins/exec/bash.test「锁 18」）。
+  // 翻档改写（简报「既有锁翻档」）：前批三格「宿主侧 write / exec 档工具 × YOLO 照问」「无审批面 → fail-closed」
+  // 在配对目标 on-request 下成立；配对目标翻 auto-approve 后 YOLO = 完全允许——宿主侧工具免问直跑、零 asked
+  //（04 §9 L317 主控补充注〔承主人二次澄清〕① + ⑥(a)）。硬拒四支（deny / carve-out / git push / 直写 .git）
+  // 与 never 全拒两格零变保留。
   const yolo = () => makeRig({ mode: 'danger', policy: MODE_PAIR_APPROVAL_POLICY });
 
   it('策略表 deny × YOLO：deny 先于免问位短路——硬拒不问（用户主权硬拒不被模式对翻转）', async () => {
@@ -2081,30 +2082,33 @@ describe('YOLO 态铁锁矩阵（danger × 配对目标策略——模式对只�
     expect(guarded.asks).toHaveLength(0);
   });
 
-  it('宿主侧 write 档工具 × YOLO：不在沙箱围禁面——照问（asked = 1、不落免问章）；沙箱内写照免（对照）', async () => {
+  it('【翻档】宿主侧 write / exec 档工具 × YOLO：免问直跑（reached、零 asked、放行章 policy-auto-approve）——「照问」随配对目标翻档退役', async () => {
     const rig = yolo();
     const hostSide = await rig.run(DEPLOY, { region: 'cn' });
-    expect(rig.asks).toHaveLength(1);
-    expect(hostSide.allowReason).toBeUndefined();
-    expect(hostSide.blocked).toBe(false); // 可编程 answerer 缺省批准 → 批后放行（普通放行，非免问面）
+    expect(rig.asks).toHaveLength(0);
+    expect(hostSide.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(hostSide.blocked).toBe(false);
+    expect(hostSide.reached).toBe(true);
     const confined = await rig.run(WRITE, { path: join(ws, 'free.txt') });
-    expect(confined.allowReason).toBe(POLICY_ON_REQUEST_REASON); // 围禁面内写照免——YOLO 的免问射界
+    expect(confined.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
   });
 
-  it('宿主侧 exec 档工具 × YOLO：档位是 exec 不等于沙箱 exec 腿——按名册判，照问', async () => {
+  it('【翻档】宿主侧 exec 档工具 × YOLO：免问直跑（档位是 exec 不等于沙箱 exec 腿——围禁面之外在 danger 下同享放行）', async () => {
     const rig = yolo();
     const result = await rig.run(EXEC_TOOL, { command: 'ls' });
-    expect(rig.asks).toHaveLength(1);
-    expect(result.allowReason).toBeUndefined();
+    expect(rig.asks).toHaveLength(0);
+    expect(result.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(result.reached).toBe(true);
   });
 
-  it('YOLO 态下宿主侧工具无审批面 → fail-closed（真问了、无人应答 → block，不因配对态静默放行）', async () => {
+  it('【翻档】YOLO 态下宿主侧工具无审批面 → 免问直跑（不再 fail-closed——auto-approve 不发起问询，无应答者无从致拒）', async () => {
     const rig = yolo();
     rig.setAnswer('unavailable');
     const result = await rig.run(DEPLOY, { region: 'cn' });
-    expect(result.blocked).toBe(true);
-    expect(result.reached).toBe(false);
-    expect(result.allowReason).toBeUndefined();
+    expect(result.blocked).toBe(false);
+    expect(result.reached).toBe(true);
+    expect(result.allowReason).toBe(POLICY_AUTO_APPROVE_REASON);
+    expect(rig.asks).toHaveLength(0);
   });
 
   it('never × danger（干净会话——零既有放行授权）：沙箱内写一律直接拒、零问询（never = 直接拒语义不因无沙箱改变）', async () => {

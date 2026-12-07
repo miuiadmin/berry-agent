@@ -17,13 +17,18 @@
  * berry 循环宇宙含 danger 故两路皆设闸）。两处皆与「判据面属宿主裁决权」同向。
  *
  * **陈述段四行三形**（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日批注 ①
- * 措辞律与定句 + 主控补充注〔承 S2 须修 F1–F3〕①② + 〔承 S01 收尾 R3 / R4〕②）：
- * 陈述段恒直陈四件事——无沙箱的事实、审批策略的变化、仍会询问的动作、仍直接
- * 拒绝的动作；次行按三形互斥完备取（`dangerConfirmCopyOf`——判据先按「本命令
- * 是否携显式策略」二分、再按现值二分）：有变化形 / 无变化形 / 显式策略在场的
- * 第三形。**措辞律**：禁写「不经审批」及任何「不再询问一切」义；红字警示段字面
- * 不动（红线④）。文案与让位序全收在具名常量 / 取值函数（单源——配对目标若改
- * 策略值，面板只动本件的常量与取形入参）。
+ * 措辞律与定句 + 主控补充注〔承 S2 须修 F1–F3〕①② + 〔承 S01 收尾 R3 / R4〕②；
+ * 同日全自动审批策略值批翻档——07 §9 L322 五注：配对目标 auto-approve、次行两形
+ * 「……所有动作都不再询问，包括已知危险命令」、三行「此后不再弹出任何审批询问。」、
+ * 四行不动、肯定项说明三形不变、矮窗让位序 = 三行先让 → 四行 → 次行）：陈述段
+ * 恒直陈四件事——无沙箱的事实、审批策略的变化、（auto-approve 形）此后不再有审批
+ * 询问 / （第三形）仍会询问的动作、仍直接拒绝的动作；次行按三形互斥完备取
+ * （`dangerConfirmCopyOf`——判据先按「本命令是否携显式策略」二分、再按现值二分）。
+ * **措辞律**（07 §9 L322 主控补充注〔承主人二次澄清〕② 翻档）：「禁写『不经审批』及
+ * 任何『不再询问一切』义」只辖 Stage 0 与 `on-request` 形；`auto-approve` 形如实写
+ * 「不再弹出任何审批询问」——所确认态下这是事实。红字警示段字面不动（红线④）。
+ * 文案与让位序全收在具名常量 / 取值函数（单源——配对目标若改策略值，面板只动本件
+ * 的常量与取形入参）。
  *
  * - **红字后果句**：警示段着主题 error 语义键（红）——陈述段不着色（终端
  *   缺省前景）；两段按宽折行（engine wrapText 整字换行单源）；
@@ -74,10 +79,26 @@ export const DANGER_CONFIRM_TITLE = '启用无沙箱模式？';
  */
 export const DANGER_CONFIRM_CONSEQUENCE = '无沙箱模式下任何命令直跑宿主——可读写本机任意文件、访问网络。';
 /**
- * 陈述段三行（07 §4.1 L322 主控补充注〔承 S2 须修 F1–F3〕① 定句——删「升权申请」：
- * 无沙箱已是最高档，升权申请恒判非严格变宽、直接拒而不问）。
+ * 陈述段三行——`auto-approve` 形（07 §9 L322 主控补充注〔承主人二次澄清〕① 定句：
+ * `auto-approve` 下宿主侧工具同样放行，「仍会询问：插件管理……」退役；次行已载
+ * 「都不再询问」，矮窗三行先让）。
+ */
+export const DANGER_CONFIRM_NO_MORE_ASKS = '此后不再弹出任何审批询问。';
+/**
+ * 陈述段三行——`on-request` 形（07 §4.1 L322 主控补充注〔承 S2 须修 F1–F3〕① 定句：
+ * 删「升权申请」——无沙箱已是最高档，升权申请恒判非严格变宽、直接拒而不问）。
+ * 本批配对目标已翻 auto-approve——本句只剩第三形（显式指定 on-request）消费。
  */
 export const DANGER_CONFIRM_STILL_ASKED = '仍会询问：已知危险命令、插件管理与会话控制等不在沙箱内的工具。';
+/**
+ * 陈述段三行——第三形随指定策略词取（07 §9 L322 主控补充注〔承乙路 CAP_FIX B3〕①）：
+ * ask / on-request / never 三句定句（auto-approve 取 NO_MORE_ASKS）。
+ */
+export const DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT: Readonly<Record<string, string>> = Object.freeze({
+  ask: '仍会询问：文件写入与命令执行每次询问，插件管理等不在沙箱内的工具同样询问。',
+  'on-request': DANGER_CONFIRM_STILL_ASKED,
+  never: '需要审批的动作一律直接拒绝。',
+});
 /**
  * 陈述段四行（同上定句——升权申请归「仍直接拒绝」；删「.env」：`.env` 在 bash 工具腿
  * 无拒写面，文件工具直写 `.env` 的拒写归 fs 工具腿既有执法，不在本句枚举）。
@@ -123,15 +144,25 @@ export interface DangerConfirmCopy {
 }
 
 /**
- * 次行三形模板（07 §4.1 L322 本日批注 ① + 主控补充注〔承 S2〕② + 〔承 S01 收尾〕② 定句）。
- * 有变化形「审批策略同时由 {现策略词} 切到 on-request：文件读写与命令执行不再询问。」
+ * 次行三形模板（07 §9 L322 本日批注 ① + 主控补充注〔承主人二次澄清〕① 定句翻档）。
+ * 有变化形「审批策略同时由 {现策略词} 切到 auto-approve：命令执行、文件读写与插件管理等
+ * 所有动作都不再询问，包括已知危险命令。」
  */
 export function dangerConfirmPolicyChangeLine(currentPolicy: string, pairPolicy: string): string {
-  return `审批策略同时由 ${currentPolicy} 切到 ${pairPolicy}：文件读写与命令执行不再询问。`;
+  return `审批策略同时由 ${currentPolicy} 切到 ${pairPolicy}：命令执行、文件读写与插件管理等所有动作都不再询问，包括已知危险命令。`;
 }
-/** 无变化形（无显式策略且现值已是配对目标）「审批策略保持 on-request：文件读写与命令执行不再询问。」 */
+/** 无变化形（无显式策略且现值已是配对目标）「审批策略保持 auto-approve：命令执行、文件读写与插件管理等所有动作都不再询问，包括已知危险命令。」 */
 export function dangerConfirmPolicyKeepLine(pairPolicy: string): string {
-  return `审批策略保持 ${pairPolicy}：文件读写与命令执行不再询问。`;
+  return `审批策略保持 ${pairPolicy}：命令执行、文件读写与插件管理等所有动作都不再询问，包括已知危险命令。`;
+}
+/** 三行取值（按形——auto-approve 形 / 第三形随指定策略词） */
+export function dangerConfirmThirdLineOf(form: DangerConfirmPolicyForm, explicitPolicy: string | undefined): string {
+  if (form === 'explicit') {
+    return explicitPolicy === 'auto-approve'
+      ? DANGER_CONFIRM_NO_MORE_ASKS
+      : (DANGER_CONFIRM_STILL_ASKED_BY_EXPLICIT[explicitPolicy ?? ''] ?? DANGER_CONFIRM_STILL_ASKED);
+  }
+  return DANGER_CONFIRM_NO_MORE_ASKS;
 }
 /** 第三形（显式策略在场——不论显式值与现值是否相等）「审批策略按本命令指定为 {策略词}，不随无沙箱模式切换。」 */
 export function dangerConfirmPolicyExplicitLine(explicitPolicy: string): string {
@@ -168,7 +199,7 @@ export function dangerConfirmCopyOf(input: DangerConfirmPolicyInput): DangerConf
       statementLines: [
         DANGER_CONFIRM_CONSEQUENCE,
         dangerConfirmPolicyExplicitLine(input.explicitPolicy),
-        DANGER_CONFIRM_STILL_ASKED,
+        dangerConfirmThirdLineOf('explicit', input.explicitPolicy),
         DANGER_CONFIRM_STILL_DENIED,
       ],
       acceptHint: dangerConfirmAcceptHintOf('explicit', input.pairPolicy, input.explicitPolicy),
@@ -182,7 +213,7 @@ export function dangerConfirmCopyOf(input: DangerConfirmPolicyInput): DangerConf
       form === 'keep'
         ? dangerConfirmPolicyKeepLine(input.pairPolicy)
         : dangerConfirmPolicyChangeLine(input.currentPolicy, input.pairPolicy),
-      DANGER_CONFIRM_STILL_ASKED,
+      dangerConfirmThirdLineOf(form, undefined),
       DANGER_CONFIRM_STILL_DENIED,
     ],
     acceptHint: dangerConfirmAcceptHintOf(form, input.pairPolicy, undefined),
@@ -190,12 +221,13 @@ export function dangerConfirmCopyOf(input: DangerConfirmPolicyInput): DangerConf
 }
 
 /**
- * 陈述段让位秩（矮窗——07 §4.1 L322 本日批注 ①「矮窗让位序维持（陈述段尾行先让、
- * 红字首行最后）」）：四行各配一秩，**秩大者先让**；同行内尾行先让。现行 = 尾行
- * 先让的递增序（四行 → 三行 → 次行 → 首行）。改让位序只动本表（数据驱动——measure /
- * render 同源消费）。
+ * 陈述段让位秩（矮窗——07 §9 L322 主控补充注〔承主人二次澄清〕②：`auto-approve` 形 =
+ * 三行先让〔次行已载「都不再询问」〕、再四行、再次行；首行与红字警示段沿既有律
+ * 〔陈述段先让、红字首行最后〕；第三形同序〔承乙路 B3〕①）：四行各配一秩，
+ * **秩大者先让**；同行内尾行先让。改让位序只动本表（数据驱动——measure / render
+ * 同源消费）。「三行在场 ⇒ 四行在场」恒成立（三行先于四行让出）。
  */
-export const DANGER_CONFIRM_STATEMENT_YIELD_RANKS: readonly number[] = [1, 2, 3, 4];
+export const DANGER_CONFIRM_STATEMENT_YIELD_RANKS: readonly number[] = [1, 2, 4, 3];
 
 /**
  * 警示段样式（主题 error 语义键——值位单源在主题色板，本件不写死色值）：
