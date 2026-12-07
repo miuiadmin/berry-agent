@@ -3733,8 +3733,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       process.stdout.write(
         `用量：${formatTokensCompact(u.input)} 入 · ${formatTokensCompact(u.output)} 出 · ${formatTokensCompact(u.cacheRead)} 缓存读 · ${u.turns} 轮${costSeg}\n`,
       );
-      // 续接行 cyan 高亮（退出后无主题面——固定色码不引 TUI 主题键）
-      process.stdout.write(`\x1b[36m继续会话：berry run --session ${exitSummary.sid}\x1b[0m\n`);
+      // 续接行 cyan 高亮（退出后无主题面——固定色码不引 TUI 主题键）。官形
+      //（2026-12-07 规范先行批注——07 篇 L349 行尾「续接行官形勘正」）：「继续会话：
+      // berry sessions resume <聚焦会话完整 id>」——整行照抄即用（sessions resume 按
+      // id 续接后进 TUI，与用户刚离开的界面同形）；id 位 = 完整 UUID——寻址层 ≥8 位
+      // 前缀可多名即 ambiguous，完整 id 为确定性所必需。原官形 berry run --session
+      // <id> 截掉了必填消息位、照抄必败（位置参数数目不符）；带消息位的命令行续跑
+      // 形不进本行（TUI 用户续接的正门是 TUI）
+      process.stdout.write(`\x1b[36m继续会话：berry sessions resume ${exitSummary.sid}\x1b[0m\n`);
     }
   }
   return exitCode;

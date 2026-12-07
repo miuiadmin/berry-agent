@@ -70,6 +70,7 @@ import {
   saveTuiModePreference,
 } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
+import { parseCli } from './cli.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
 
 /* ---------------- 捕获缝：channels barrel passthrough（仅记录 todoFor 注入面） ---------------- */
@@ -605,8 +606,12 @@ describe('runTuiEntry 装配序', () => {
     const out1 = chunks1.join('');
     // 用量行紧凑值形（formatTokensCompact 单源——R14 Codex 全规则：<1K 纯数字 / K·M·B·T 紧跟数字可带小数）
     expect(out1).toMatch(/用量：\d+(\.\d+)?[KMBT]? 入 · \d+(\.\d+)?[KMBT]? 出 · \d+(\.\d+)?[KMBT]? 缓存读 · \d+ 轮/);
-    // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）
-    expect(out1).toContain('继续会话：berry run --session ');
+    // 续接行官形词面 + cyan SGR（退出后无主题面——固定色码不引主题键）。官形
+    // 2026-12-07 勘正（规范先行——07 篇 L349 行尾批注）：旧官形「berry run --session
+    // <id>」截掉了必填消息位、照抄必败 → 新官形「berry sessions resume <id>」整行
+    // 照抄即用（可执行性锁见下一测）
+    expect(out1).toContain('继续会话：berry sessions resume ');
+    expect(out1).not.toContain('berry run --session ');
     expect(out1).toContain('\x1b[36m');
 
     // 腿2：空壳会话（零轮零用量）→ 双零缺席守卫——两行皆不推（零轮会话
@@ -623,6 +628,52 @@ describe('runTuiEntry 装配序', () => {
     const out2 = chunks2.join('');
     expect(out2).not.toContain('用量：');
     expect(out2).not.toContain('继续会话：');
+  });
+
+  it('续接行可执行性锁（2026-12-07 规范先行——07 篇 L349 行尾「续接行官形勘正」批注 + 主控补充注 ③）：摘要行剥 SGR、取「继续会话：」之后整行切词、剥程序词 berry 后喂 parseCli——sessions resume <聚焦会话完整 id> 解析成功且 id 位全等；负对照旧官形 run --session <id> 为用法错', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('entry-r10c-data-'), rigDir('entry-r10c-ws-'), {
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    io.send('hi\r');
+    await until(() => io.output.includes('ok')); // 应答上屏——用量非零
+    // 聚焦会话 id（exitSummary.sid 同源位——聚焦位现取；完整 UUID 36 位形）
+    const focusedId = stack.channels.focusedId!;
+    expect(focusedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    const chunks: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((c: string | Uint8Array) => {
+      chunks.push(String(c));
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    // 摘要走 process.stdout.write 直写位（出屏后——不经 io）；先剥 SGR（cyan 游程否则粘进程序词）
+    const resumeLine = stripAnsi(chunks.join(''))
+      .split('\n')
+      .find((line) => line.startsWith('继续会话：'));
+    expect(resumeLine).toBeDefined();
+    // 取「继续会话：」之后整行按空白切词、剥程序词 berry（parseCli 收去程序词的 argv）
+    const words = (resumeLine ?? '').slice('继续会话：'.length).trim().split(/\s+/);
+    expect(words[0]).toBe('berry');
+    const parsed = parseCli(words.slice(1));
+    // 修前红落点：旧官形喂解析器 = 用法错（位置参数数目不符）——原话随失败信息呈现
+    if (!parsed.ok) throw new Error(`续接行不可执行（CLI 解析用法错）：${parsed.message}`);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.command.kind).toBe('sessions');
+    if (parsed.command.kind !== 'sessions') throw new Error('续接行未解析为 sessions 命令');
+    expect(parsed.command.sub.sub).toBe('resume');
+    if (parsed.command.sub.sub !== 'resume') throw new Error('续接行未解析为 resume 子命令');
+    expect(parsed.command.sub.id).toBe(focusedId); // id 位 = 聚焦会话完整 id（全等——短前缀可多名即 ambiguous）
+    // 负对照：旧官形 berry run --session <id>（无消息位）——位置参数数目不符（用法错退 2）
+    const legacy = parseCli(['run', '--session', focusedId]);
+    expect(legacy.ok).toBe(false);
+    if (!legacy.ok) expect(legacy.exitCode).toBe(2);
   });
 
   it('提交流转全链：输入字节 → 编辑器 → 提交 → 驱动 → faux 模型 → 应答上屏', async () => {
