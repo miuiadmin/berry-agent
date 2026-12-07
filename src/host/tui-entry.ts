@@ -1332,9 +1332,10 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     };
 
     // —— 模型选定与面板装配闭包（UX 对标批 ux-4 /model——TUI 本地拦截族；
-    // 挖掘 52 轮件 B durable 化翻档）：动作与 ctrl+p 循环同源——两入口一动作
+    // 挖掘 52 轮件 B durable 化翻档）：动作与模型循环键（global.model-cycle——
+    // 缺省键自 R55 撤下、可自绑）委派同源——两入口一动作
     //（onModelCycle 算档后即委派本闭包——动作体单源，不持第二拷贝）；清单
-    // 单源 = llmRuntime 目录现取（ctrl+p 宇宙同一读面不造第二清单）。落账走
+    // 单源 = llmRuntime 目录现取（循环键宇宙同一读面不造第二清单）。落账走
     // conversation 公开面单写者 setSessionModel（05 §1.1 单写者律——宿主装配
     // 独占；append 即切换、resume 重放即恢复，重启不再回落装配基线）；目标
     // 会话 = 聚焦位（selectSandbox 同位律），生效时机 = 下一 run 起（driver
@@ -1343,7 +1344,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 同步，选择期 sid 即屏上会话）；footer 行1 模型槽（V-4 注⑪②
     // ——setFooterModel 回迁）：切换即活写短名（id 尾段）
     // 持久缺省落键单点（2026-11-09 持久化批——写径两位共脚）：/model 面板
-    // （含 ctrl+p 循环委派）与 /setup 向导切模型两入口一动作族，落键同走本
+    // （含循环键委派）与 /setup 向导切模型两入口一动作族，落键同走本
     // 闭包（settings 第八键单键增量——writeHostSettings 只动携带键、不触键
     // 清除）。dataDir 缺席（无数据目录运行形）= 无持久位可落，回 'absent'
     // 静默（theme 律同形）；'rejected' = 文件坏形拒写，调用方指路不阻断切换。
@@ -2830,7 +2831,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         );
         return true;
       },
-      // 模型循环柄（挂账解挂批 2026-09-15——ctrl+p 层③.5 应用动作路）：循环
+      // 模型循环柄（挂账解挂批 2026-09-15——层③.5 应用动作路；原缺省键 ctrl+p
+      // 自 R55 让位、现无缺省键可自绑）：循环
       // 宇宙 = 凭证就绪过滤集 + 当前模型恒在列（2026-10-16 ux-4 翻档——
       // configuredModelEntries 单源，/model 面板//status 计数三处一句闭环）；
       // 空集退化形 = 仅当前模型一条（循环恒返同项、notify 照发——零集合不虚

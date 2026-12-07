@@ -2551,8 +2551,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 内存换档不落事件——消费位 = defaultModel 闭包/fold 缺席回落位/配置面三处；
     // 调用位 = /setup 向导腿、删渠道复位腿与记缺省主动作（/model 面板 Enter 与循环
     // 委派——写第八键的同一步刷新基线、先于写键；2026-12-07 规范先行批注 04 篇
-    // L178 行尾）；会话档位切换走 durable 面 setSessionModel（TUI /model 与 ctrl+p
-    // 双入口单源），本面零广播零事件（纯拉取面——换档回执由调用方自行 notify）。
+    // L178 行尾）；会话档位切换走 durable 面 setSessionModel（TUI /model 面板与
+    // 循环键委派双入口单源），本面零广播零事件（纯拉取面——换档回执由调用方自行 notify）。
     setModel(id: string) {
       currentModel = id;
     },
