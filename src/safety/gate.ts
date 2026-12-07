@@ -726,7 +726,10 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
         input.outcome = { action: 'block', reason: autoApproveEscalationDenial() };
         return input;
       }
-      return next(input); // 交棒——升权审批由工具腿恰一次问（auto-approve 下服务位直接拒）
+      // 沙箱 exec 腿：交棒——升权审批由工具腿恰一次问（auto-approve 下服务位直接拒）。
+      // fs 写族（外扩位）：工具腿无升权审批——非 auto-approve 档下携申请的写照入 (6) 问询
+      //（外扩前同形；fs 写审批无升权出路，问了亦按普通审批裁决——不因外扩而放宽）
+      if (isSandboxExecLeg(tool.name)) return next(input);
     }
 
     /* ---- (6) write/exec 审批对 ask（03 §2.3；粘性短路在 ApprovalService 内） ---- */

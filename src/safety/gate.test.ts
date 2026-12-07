@@ -2366,6 +2366,36 @@ describe('auto-approve 守门全序（真守门行 + 可编程审批服务——
     expect(rig.decided()).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
   });
 
+  it('【修前红】升权单问位静态校验外扩到全体围禁面工具（04 §9 L350 主控收尾注 ①）：fs 写族携升权键的坏形（只带 justification / 同档请求）→ 守门直接 block [SANDBOX_ESCALATION_INVALID]、零 asked（修前只在 exec 腿——fs 写族携升权键落入 (6) 问询）；三审批档同形', async () => {
+    for (const policy of ['ask', 'on-request', 'auto-approve'] as const) {
+      const rig = makeRig({ policy });
+      // 成对残缺坏形（只带 justification）
+      const half = await rig.run(WRITE, { path: join(ws, 'esc-half.txt'), justification: '半参' });
+      expect(half.blocked, policy).toBe(true);
+      expect(half.reason, policy).toContain('[SANDBOX_ESCALATION_INVALID]');
+      expect(rig.asks, policy).toHaveLength(0);
+      // 非严格变宽（workspace-write 请求 workspace-write）
+      const same = makeRig({ policy });
+      const r = await same.run(WRITE, {
+        path: join(ws, 'esc-same.txt'),
+        sandbox_permissions: 'workspace-write',
+        justification: '同档',
+      });
+      expect(r.blocked, policy).toBe(true);
+      expect(r.reason, policy).toContain('[SANDBOX_ESCALATION_INVALID]');
+      expect(same.asks, policy).toHaveLength(0);
+    }
+    // 对照（零变）：合法升权请求的 fs 写在 ask / on-request 下照入 (6) 问询（既有律——fs 写审批无升权出路，问了亦按普通审批裁决）
+    const rig = makeRig({ policy: 'ask' });
+    const valid = await rig.run(WRITE, {
+      path: join(ws, 'esc-valid.txt'),
+      sandbox_permissions: 'danger',
+      justification: '要出沙箱',
+    });
+    expect(valid.blocked).toBe(false);
+    expect(rig.asks).toHaveLength(1);
+  });
+
   it('【修前红】(c) auto-approve × read-only：宿主侧工具直接拒零问询；围禁面让棒零交互零变；read 档工具照放行', async () => {
     const rig = makeRig({ mode: 'read-only', policy: AA });
     const host = await rig.run(DEPLOY, { region: 'cn' });
