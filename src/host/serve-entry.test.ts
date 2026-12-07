@@ -13,6 +13,7 @@
  * 断言只对线面帧与行为（禁断言 AI 生成文本——事件类型与结构位为准）。
  */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { SETTINGS_BASENAME } from './settings-store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -123,11 +124,16 @@ function rigServe(
   onWebuiOpen?: (info: { port: number; token: string }) => void,
   /** faux 响应脚本覆盖位（缺省 4×messageOf 多轮余量；审批链路例注入 toolCall 序列） */
   responses?: Array<() => PiAssistantMessage>,
+  /** 审批策略经 settings.json 注入（serve 入口无 -a 旗标——缺省翻档 2026-12-07 后倚旧缺省的竞速锁显式注入 ask） */
+  approvalPolicy?: 'ask' | 'on-request' | 'auto-approve' | 'never',
 ) {
   const faux = fauxProvider({ provider: 'faux-serve', models: [{ id: 'm1' }] });
   faux.setResponses(responses ?? [() => messageOf(), () => messageOf(), () => messageOf(), () => messageOf()]); // 多轮余量
   const dataDir = mkdtempSync(join(tmpdir(), 'serve-data-'));
   dirs.push(dataDir);
+  if (approvalPolicy !== undefined) {
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy }));
+  }
   const rig = new WireRig();
   const providers: readonly Provider[] = [faux.provider];
   const ws = mkdtempSync(join(tmpdir(), 'serve-ws-')); // 新会话工作区根锚（不追踪清场——数据目录已隔离）
@@ -588,6 +594,8 @@ describe('双真后端并发观众（D1）', () => {
         () => toolCallOf('d1-write', 'write', { path: 'd1-race.txt', content: 'D1 race' }),
         () => messageOf(),
       ],
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：审批竞速帧倚旧缺省「工作区内写照问」；显式注入 ask、不删断言）
+      'ask',
     );
     try {
       await rig.until(() => opened !== undefined);

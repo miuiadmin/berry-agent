@@ -135,7 +135,7 @@ import type {
   ToolPolicyEntry,
   ToolPolicyPersistResult,
 } from '../safety/index.js';
-import { matchToolPolicy } from '../safety/index.js';
+import { DEFAULT_APPROVAL_POLICY, matchToolPolicy } from '../safety/index.js';
 import { deriveMessages, effectiveSummarySeqsOf } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
@@ -182,7 +182,7 @@ export interface ConversationStackOptions {
   readonly sandboxMode?: () => SandboxMode;
   /**
    * 审批策略档（04 §9 两旋钮之二——ask／on-request／never 三值闭集，R190；
-   * 缺省不注入 = approval 服务内缺省 'ask'。装配根四层解析胜者注入：CLI
+   * 缺省不注入 = 单源常量 DEFAULT_APPROVAL_POLICY（2026-12-07 缺省翻档 on-request）。装配根四层解析胜者注入：CLI
    * --preset/旗标 > settings.json > 代码常量；会话策略层在驱动面另有 override，
    * 不经本位）
    */
@@ -445,7 +445,7 @@ export interface ConversationStack {
   /**
    * 审批策略 boot 解析值活读（2026-12-02 TUI 对标 Codex 批 R39——/permissions
    * 弹层「审批策略行」取数位）：装配根四层解析胜者（CLI > settings.json >
-   * 代码常量 'ask'）；本面 boot 恒定。2026-12-05 YOLO 线 Stage 1 生效时点翻档
+   * 代码常量 DEFAULT_APPROVAL_POLICY）；本面 boot 恒定。2026-12-05 YOLO 线 Stage 1 生效时点翻档
    * （04 §9 L317 ① / L350 ①、05 §1.1 session/approval-policy）起：执法面 =
    * per-session 取值器（会话 fold 现值 ?? 本 boot 值——createDriver 装配位），
    * 会话级切换面 = `session/approval-policy` 事件（TUI /permissions 内联形单写者）；
@@ -1981,14 +1981,14 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         // 审批策略档穿线（04 §9 两旋钮——2026-12-05 YOLO 线 Stage 1 生效时点翻档
         // 〔04 §9 L317 ① / L350 ①、05 §1.1 session/approval-policy 入表行〕）：
         // per-session 取值器 = 本会话 fold 现值 ?? boot 解析值（装配根四层解析
-        // 胜者 = CLI > settings.json > 代码常量 'ask'——fold 缺席时的回落值）。
+        // 胜者 = CLI > settings.json > 代码常量 DEFAULT_APPROVAL_POLICY——fold 缺席时的回落值）。
         // 守门行 (5′) 免问位与审批服务 never 分支每次工具调用现取同一闭包——
         // 「即刻生效于后续工具调用」的机制真身（与上方 mode 闭包同律；修前
         // approval 服务构造期定值、/permissions 写策略后本会话不生效）。坏词
         // fold 抛 APPROVAL_POLICY_INVALID：守门行 (5′) 位 / ask 入口同抛 →
         // TOOL_GATE_FAILED fail-closed（执法位读失败拒执行——同一坏词工具位
         // 两读位同拒）
-        policy: () => foldSessionApprovalPolicy(session.events(), options.approvalPolicy ?? 'ask'),
+        policy: () => foldSessionApprovalPolicy(session.events(), options.approvalPolicy ?? DEFAULT_APPROVAL_POLICY),
         // 会话维工具族并入扩展位（bootTools 同位——模型可见清单恒在律）；
         // 操控三件同位并入（e-4——恒挂载，门检在受理器内执法）；
         // ccr_retrieve 同位并入（05 §2.1 压缩可逆性——恒挂载：压缩归档原文
@@ -2686,7 +2686,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 位取值器闭包单源，本 getter 只回 boot、不是执法面；会话生效档以
     // `foldSessionApprovalPolicy(session.events(), 本基线)` 为准）。
     get approvalPolicy(): ApprovalPolicyMode {
-      return options.approvalPolicy ?? 'ask';
+      return options.approvalPolicy ?? DEFAULT_APPROVAL_POLICY; // 缺省翻档（2026-12-07）——单源常量
     },
     // 审批策略来源活读（R190——/permissions 审批策略行来源位）：装配根注入即
     // 透传；缺席 = undefined（诚实缺席——不按值反推来源词：值与来源的配对

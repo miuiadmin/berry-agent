@@ -32,14 +32,19 @@ import type {
 } from '../channels/types.js';
 import { canonicalWorkspaceRoot, EventDispatch, Scope } from '../context/index.js';
 import type { AuthRefreshSeam, ConversationDriverOptions, ExecSessionDeps } from '../conversation/types.js';
-import { MODE_PAIR_APPROVAL_POLICY, setSessionApprovalPolicy, setSessionMode } from '../conversation/index.js';
+import {
+  foldSessionApprovalPolicy,
+  MODE_PAIR_APPROVAL_POLICY,
+  setSessionApprovalPolicy,
+  setSessionMode,
+} from '../conversation/index.js';
 import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import { fauxProvider } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
-import { createSandboxService } from '../safety/index.js';
+import { createSandboxService, DEFAULT_APPROVAL_POLICY } from '../safety/index.js';
 import type { WorktreeService } from '../tools/index.js';
 import { SessionLog, deriveMessages, isInterTurnEvent } from '../session/index.js';
 // persist 域类型经公开面 index 取（模块边界执法——测试文件同律，不深挖 store.js）
@@ -236,7 +241,11 @@ describe('tool_execution_admitted 两腿同发（04 §2 2026-12-03 ACP 挂账清
   it('审批批准伴改写入参（B1 决策袋 updatedInput → 守门 mutate 放行）同发 admitted、工具以改写后参数执行；两腿序 = channels 腿先于外部汇腿（落码冷读漏锁补钉）', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
-    const { faux, stack } = rigStack(rt, { workspace: () => ws });
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
     const backend = new RecordingBackend();
     stack.channels.addBackend(backend);
     stack.channels.addBackend(new ApproveWithRewriteBackend({ path: 'n1.txt', content: '改写后' }));
@@ -799,6 +808,8 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws, // 工具写目标锚定隔离工作区（不落真 cwd）
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
       persistToolPolicy: (draft) => appendToolPolicyEntry(dir, draft), // 回执原样回报（落表结果位）
     });
     const backend = new ApprovalBackend('always');
@@ -920,6 +931,7 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws,
+      approvalPolicy: 'ask', // 缺省翻档连坐——显式注入旧缺省（乙路 §3.2 (B) 类）
     });
     // 若被问则恒答 reject（取值器失效时本测「零请求 + 产物在盘」断言即红——不静默放水）
     const backend = new ApprovalBackend('reject');
@@ -928,6 +940,7 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     // 会话内切策略（conversation 公开面单写者——等价 /permissions 条目选定 / 内联形）
     setSessionApprovalPolicy(session.driver.session, 'on-request', 'explicit');
     // 栈基线读面只回 boot（非执法面）——执法读位 = 会话 fold 现值 ?? 本基线
+    // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省 ask × 写 on-request 差值；改法 = 显式注入 ask、不删断言）
     expect(stack.approvalPolicy).toBe('ask');
 
     faux.setResponses([
@@ -1019,7 +1032,8 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
       model: 'faux-stack/m1',
       env: {},
       workspace: () => ws,
-    }); // boot = workspace-write × ask
+      scope: bashExecScope(), // 真 bash 工具（危险命令观测位需要 exec 腿在册）
+    }); // boot = workspace-write × DEFAULT_APPROVAL_POLICY（2026-12-07 缺省翻档后 = on-request——07 L322 ⑧ 翻档读法）
     // 若被问则恒答 reject——子代理被问到即拒（产物不在盘）
     const backend = new ApprovalBackend('reject');
     stack.channels.addBackend(backend);
@@ -1039,19 +1053,32 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     expect(backend.requests).toHaveLength(0);
     expect(readFileSync(join(ws, 'yolo-p.txt'), 'utf8')).toBe('free');
 
-    // 子代理会话（in-process 子代理装载位——各有其日志）：不继承父会话策略事件，回落栈级 boot 值 ask
+    // 子代理会话（in-process 子代理装载位——各有其日志）：不继承父会话策略事件，回落栈级 boot 值
+    // （2026-12-07 缺省翻档后 = on-request——07 L322 ⑧：普通命令免问、**已知危险命令仍问**）。
+    // 观测位换危险命令：父会话 YOLO（auto-approve）下危险命令免问，子代理（on-request）下仍问——
+    // 「不继承」与「回落缺省 on-request」一锁双证（普通写在 on-request 下已免问，不再可辨）
     const child = stack.manager.create({ workspaceRoot: ws, origin: 'delegation' });
     expect(dataOf(child.driver.session, 'session/approval-policy')).toHaveLength(0);
+    expect(foldSessionApprovalPolicy(child.driver.session.events(), stack.approvalPolicy)).toBe(
+      DEFAULT_APPROVAL_POLICY,
+    );
     faux.setResponses([
-      () => toolCallOf('t-yolo-c', 'write', { path: 'yolo-c.txt', content: 'x' }),
+      () => toolCallOf('t-yolo-c', 'bash', { command: 'rm -rf ./yolo-victim' }),
       () => messageOf('stop'),
     ]);
-    expect(await stack.submitText(child.sessionId, '子代理写')).toMatchObject({ status: 'completed' });
-    // 修前红位：若子代理继承父会话策略（或配对写成栈级状态）→ 免问直跑、产物在盘
+    expect(await stack.submitText(child.sessionId, '子代理跑危险命令')).toMatchObject({ status: 'completed' });
+    // 修前红位：若子代理继承父会话策略（或配对写成栈级状态）→ 免问直跑
     expect(backend.requests).toHaveLength(1);
-    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ path: 'yolo-c.txt', content: 'x' });
-    expect(existsSync(join(ws, 'yolo-c.txt'))).toBe(false);
+    expect(backend.requests[0]?.toolCall?.arguments).toEqual({ command: 'rm -rf ./yolo-victim' });
     expect(dataOf(child.driver.session, 'approval/asked')).toHaveLength(1);
+    // 子代理在 on-request 下普通命令免问（缺省翻档的无人值守姿态——07 L322 ⑧ 前半句）
+    faux.setResponses([
+      () => toolCallOf('t-yolo-c2', 'bash', { command: 'printf free > yolo-c-free.txt' }),
+      () => messageOf('stop'),
+    ]);
+    expect(await stack.submitText(child.sessionId, '子代理跑普通命令')).toMatchObject({ status: 'completed' });
+    expect(backend.requests).toHaveLength(1);
+    expect(readFileSync(join(ws, 'yolo-c-free.txt'), 'utf8')).toBe('free');
     await rt.shutdown();
   });
 
@@ -2036,7 +2063,11 @@ describe('sandbox 档位 · 组合根双会话隔离（A3 锁——装配位真�
   it('s1 切 read-only 写拒（error 工具面 + 零审批交互）/ s2 照写——两会话异档互不连坐', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
-    const { faux, stack } = rigStack(rt, { workspace: () => ws });
+    const { faux, stack } = rigStack(rt, {
+      workspace: () => ws,
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
+    });
     const backend = new ApprovalBackend('approve');
     stack.channels.addBackend(backend);
     const s1 = stack.openStartupSession(ws);

@@ -44,6 +44,7 @@ import type {
   ToolPolicyEntry,
   ToolPolicyPersistResult,
 } from '../safety/index.js';
+import { autoApproveStartupNoticeFor, DEFAULT_APPROVAL_POLICY } from '../safety/index.js';
 import {
   DEFAULT_SUBAGENT_PROVIDER,
   createJobRegistry,
@@ -169,9 +170,9 @@ export interface AssembleHostOptions {
   /** 沙箱档来源标注（/approval status 呈现——CLI 层胜者由入口注入，如「CLI --read-only」/「CLI --preset open」） */
   readonly sandboxModeSource?: string;
   /**
-   * 审批策略档（04 §9 两旋钮之二——三值闭集 ask／on-request／never〔R190〕；
-   * CLI --preset/--旗标层胜者；缺省走 settings.json 持久层或代码常量 'ask'——
-   * 缺省翻档后置）
+   * 审批策略档（04 §9 两旋钮之二——四值闭集 ask／on-request／auto-approve／never；
+   * CLI --preset/--旗标层胜者；缺省走 settings.json 持久层或代码常量
+   * DEFAULT_APPROVAL_POLICY〔2026-12-07 缺省翻档 on-request〕）
    */
   readonly approvalPolicy?: ApprovalPolicyMode;
   /** 审批策略档来源标注（同 sandboxModeSource——/approval status 与 /permissions 审批策略行同源） */
@@ -250,6 +251,13 @@ export interface AssemblySuccess {
   readonly rewindOpener: {
     current: ((entries: readonly UiRewindEntry[], actions: UiRewindActions) => boolean) | undefined;
   };
+  /**
+   * `auto-approve` 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②：
+   * boot 解析值 = auto-approve 且沙箱档 ≠ danger 时一行；两形按沙箱档）。装配根只算
+   * 不发——**TUI 走既有启动诊断行**（首画后 backend.notify warn）、**无人值守入口写
+   * stderr 一行**（run / serve / ACP / MCP——stdout 纯净律），入口各自消费本位；undefined = 不出形。
+   */
+  readonly approvalPolicyNotice: string | undefined;
   /**
    * 凭证人面写 seam（ob-3 /setup 向导 saveBinding 消费位）：store + 审计
    * 回调与 core:credentials 装配位（credentialsStore/credentialsOnChanged）
@@ -476,7 +484,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     // 选项〔/permissions 审批策略行「列三值与来源」的来源读面——栈在命令注册
     // 之前构造，故须先算〕与 /approval status 快照。上提零语义变化：三输入
     // （CLI 位 / CLI 来源标注 / settings 位）此刻均已就绪）
-    const effectivePolicy: ApprovalPolicyMode = options.approvalPolicy ?? settingsPolicy ?? 'ask';
+    // 末位回落 = DEFAULT_APPROVAL_POLICY 单源常量（2026-12-07 缺省翻档——04 §9 L317 本日批注 ②；
+    // 修前字面 'ask'）
+    const effectivePolicy: ApprovalPolicyMode = options.approvalPolicy ?? settingsPolicy ?? DEFAULT_APPROVAL_POLICY;
     const policySource =
       options.approvalPolicySource ??
       (options.approvalPolicy !== undefined
@@ -2216,6 +2226,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       reloader,
       rewindOpener,
       credentialsWrite,
+      approvalPolicyNotice: autoApproveStartupNoticeFor(effectivePolicy, bootSandboxMode),
       // 后台任务拉取面（界面美化役批6）：闭包晚绑注册表（jobs 在装配序前段
       // 已建——调用时点恒在装配完成后）；与 todoFor 同形（呈现面零注册表触感）
       jobRows: {

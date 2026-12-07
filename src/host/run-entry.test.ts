@@ -19,7 +19,7 @@
  * 断言只对行为与结构位（禁断言 AI 生成文本——'ok'/'例行巡检' 等均为测试
  * 自造常量经 faux 脚本原样透传）。
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +168,11 @@ async function rigRun(opts: {
   wallMs?: number;
   /** env 面（缺省 {} 隔离——预算旋钮等 BERRY_AGENT_* 测试注入位） */
   env?: Record<string, string | undefined>;
+  /**
+   * 审批策略经 settings.json 注入（无人值守入口无 -a 旗标——持久层是唯一合法路；缺省翻档
+   * 2026-12-07 后倚旧缺省 ask 的机制锁显式注入本位，不删断言）
+   */
+  approvalPolicy?: 'ask' | 'on-request' | 'auto-approve' | 'never';
   /** stdin 哨兵形注入族（07 §5 A1——三 seam 透传，零真管道依赖） */
   stdinMessage?: boolean;
   readStdin?: () => Promise<string>;
@@ -179,6 +184,10 @@ async function rigRun(opts: {
   const err = new LineRig();
   const dataDir = opts.dataDir ?? tmpDir('run-data-');
   const cwd = opts.cwd ?? tmpDir('run-ws-');
+  if (opts.approvalPolicy !== undefined) {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: opts.approvalPolicy }));
+  }
   // ephemeral 形 env 锚定（75 轮件2）：dataDir 缺省修真（resolveDataDir() 显式
   // 传入）后，不传 options.dataDir 的真形（main 分派同形）经 env 梯子
   // BERRY_AGENT_DATA_DIR 解析数据目录——hermetic 纪律禁触真 ~/.berry-agent，
@@ -1655,6 +1664,7 @@ describe('runRunEntry --answers 审批预填（07 §5 B3——CLI/SDK 进化批�
 
   it('命中 approve：预填即答 → write 真执行（产物在盘 + 预填行可见）', async () => {
     const run = await rigRun({
+      approvalPolicy: 'ask', // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：--answers 预填对围禁面调用的消费倚旧缺省照问；显式注入 ask、不删断言）
       responses: writeScript('prefill-out.txt', '预填产物'),
       flags: { answers: [{ tool: 'write', answer: 'approve' }] },
     });
@@ -1681,6 +1691,7 @@ describe('runRunEntry --answers 审批预填（07 §5 B3——CLI/SDK 进化批�
 
   it('未命中：先呈摘要再 fail-closed 拒（无产物 + stderr 可见 + run 不挂死）', async () => {
     const run = await rigRun({
+      approvalPolicy: 'ask', // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：--answers 预填对围禁面调用的消费倚旧缺省照问；显式注入 ask、不删断言）
       responses: writeScript('prefill-deny.txt', 'x'),
       flags: { answers: [{ tool: 'bash', answer: 'reject' }] }, // 只预填 bash——write 未命中
     });
@@ -1692,6 +1703,7 @@ describe('runRunEntry --answers 审批预填（07 §5 B3——CLI/SDK 进化批�
 
   it('always 只做会话内粘性：逐 ask 命中即批 + 不落 tool-policy（B-4 修前红锚——常态 run 恒注入回写回调）', async () => {
     const run = await rigRun({
+      approvalPolicy: 'ask', // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：--answers 预填对围禁面调用的消费倚旧缺省照问；显式注入 ask、不删断言）
       responses: [
         toolCallOf('t-pf1', 'write', { path: 'pf-a.txt', content: 'a' }), // 首轮 write ask
         toolCallOf('t-pf2', 'write', { path: 'pf-b.txt', content: 'b' }), // 次轮再 write（粘性等效验证）
@@ -1709,6 +1721,7 @@ describe('runRunEntry --answers 审批预填（07 §5 B3——CLI/SDK 进化批�
 
   it('命中 reject：工具被拒（无产物 + 预填行可见）', async () => {
     const run = await rigRun({
+      approvalPolicy: 'ask', // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：--answers 预填对围禁面调用的消费倚旧缺省照问；显式注入 ask、不删断言）
       responses: writeScript('pf-r.txt', 'r'),
       flags: { answers: [{ tool: 'write', answer: 'reject' }] },
     });
@@ -1728,8 +1741,10 @@ describe('runRunEntry × on-request 审批档（R190——headless 等价「沙�
   /** 未命中预填表（预填面在场、全不命中——无应答即落显式 fail-closed 行，与 --answers 既有测试同形） */
   const unanswered = { answers: [{ tool: 'no-such-tool', answer: 'reject' as const }] };
 
-  it('基线锁：缺省 ask 档 headless 无审批面——write 被 fail-closed 拒（无产物 + stderr 可见）', async () => {
-    const run = await rigRun({ responses: writeScript('ask-deny.txt', 'x'), flags: unanswered });
+  // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) run 入口 ×5 之基线锁）：缺省已翻 on-request——本锁显式注入 ask（经 settings.json）保「ask 档
+  // headless 无审批面 → fail-closed 拒」的机制锁义；缺省翻档后的无人值守姿态另立锁 (m)
+  it('基线锁：ask 档（settings 显式——缺省已翻 on-request）headless 无审批面——write 被 fail-closed 拒（无产物 + stderr 可见）', async () => {
+    const run = await rigRun({ responses: writeScript('ask-deny.txt', 'x'), flags: unanswered, approvalPolicy: 'ask' });
     await expect(run.entry).resolves.toBe(0); // 工具被拒是结果非 run 失败
     expect(existsSync(join(run.cwd, 'ask-deny.txt'))).toBe(false);
     expect(run.err.text).toContain('[审批]');
@@ -1776,5 +1791,64 @@ describe('runRunEntry × on-request 审批档（R190——headless 等价「沙�
     // 守门不再另落「执行命令」审批行（恰一次问询在工具腿）
     expect(run.err.text).toContain('[审批] 沙箱升权 workspace-write → danger · 命令：printf esc > or-esc.txt');
     expect(run.err.text).not.toContain('[审批] 执行命令'); // 修前双行（守门「执行命令」+ 工具腿「沙箱升权」）
+  });
+
+  // 锁 (m)（04 §9 L350 主控补充注〔承乙路 S16〕⑥——属缺省翻档 on-request 的无人值守姿态，与 auto-approve 各锁分属两策略）
+  it('【修前红】锁 (m) 缺省翻档的无人值守姿态：无旗标无 settings × 无应答者 × workspace-write → 工作区内 bash 免问直跑、宿主侧工具 unavailable fail-closed、已知危险命令 unavailable', async () => {
+    const run = await rigRun({
+      responses: [
+        toolCallOf('t-m1', 'bash', { command: 'printf m > m-free.txt' }), // 工作区内普通命令——免问直跑
+        toolCallOf('t-m2', 'skill_manage', { action: 'list' }), // 宿主侧 write 档工具——围禁面外照问、无人应答
+        toolCallOf('t-m3', 'bash', { command: 'rm -rf ./m-victim' }), // 已知危险命令——判据四照问、无人应答
+        messageOf(),
+      ],
+      flags: { answers: [{ tool: 'no-such-tool', answer: 'reject' as const }] }, // 预填面在场、全不命中
+    });
+    await expect(run.entry).resolves.toBe(0);
+    expect(readFileSync(join(run.cwd, 'm-free.txt'), 'utf8')).toBe('m'); // ① 免问真跑（修前：缺省 ask → fail-closed 拒、无产物）
+    expect(existsSync(join(run.cwd, 'm-victim'))).toBe(false);
+    const approvalLines = run.err.text.split('\n').filter((line) => line.includes('[审批]'));
+    // ② ③ 恰两问（宿主侧 skill_manage / 危险命令 rm -rf）、均无应答 fail-closed；普通命令零审批行
+    expect(approvalLines.some((line) => line.includes('skill_manage'))).toBe(true);
+    expect(approvalLines.some((line) => line.includes('rm -rf ./m-victim'))).toBe(true);
+    expect(approvalLines.some((line) => line.includes('printf m > m-free.txt'))).toBe(false);
+    expect(run.err.text).toContain('fail-closed');
+  });
+});
+
+describe('runRunEntry × auto-approve 启动提示（锁 (k)——2026-12-07 全自动审批策略值批：无人值守入口 stderr 两形与不出形）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  it('【修前红】settings approvalPolicy=auto-approve × 缺省 workspace-write → stderr 一行（工作区写形）；stdout 零污染', async () => {
+    const run = await rigRun({ approvalPolicy: 'auto-approve' });
+    await expect(run.entry).resolves.toBe(0);
+    expect(run.err.text).toContain(NOTICE_WW);
+    expect(run.out.text).not.toContain('审批策略 auto-approve');
+  });
+  it('【修前红】settings 两键 auto-approve + read-only → stderr 一行（只读形）', async () => {
+    const dataDir = tmpDir('run-data-notice-ro-');
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({ approvalPolicy: 'auto-approve', sandboxMode: 'read-only' }),
+    );
+    const run = await rigRun({ dataDir, approvalPolicy: undefined });
+    // rigRun 的 approvalPolicy 速记缺席不写——上面已手写两键
+    await expect(run.entry).resolves.toBe(0);
+    expect(run.err.text).toContain(
+      '审批策略 auto-approve：沙箱在座（只读）——写入、执行与沙箱之外的动作一律直接拒绝；要完全允许请切换到无沙箱模式。',
+    );
+  });
+  it('不出形：settings 两键同设 danger + auto-approve（全自动已成立）；或缺省策略（on-request）——stderr 零提示行', async () => {
+    const full = tmpDir('run-data-notice-full-');
+    writeFileSync(
+      join(full, SETTINGS_BASENAME),
+      JSON.stringify({ approvalPolicy: 'auto-approve', sandboxMode: 'danger' }),
+    );
+    const a = await rigRun({ dataDir: full });
+    await expect(a.entry).resolves.toBe(0);
+    expect(a.err.text).not.toContain('审批策略 auto-approve');
+    const b = await rigRun({});
+    await expect(b.entry).resolves.toBe(0);
+    expect(b.err.text).not.toContain('审批策略 auto-approve');
   });
 });

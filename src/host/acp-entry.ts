@@ -185,6 +185,8 @@ export async function runAcpEntry(options: AcpEntryOptions): Promise<number> {
     return assembly.exitCode;
   }
   const { runtime, stack, logger }: AssemblySuccess = assembly;
+  // auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：无人值守入口写 stderr 一行（stdout = ACP 线协议通道，纯净律；文案与 TUI 诊断行同源）
+  if (assembly.approvalPolicyNotice !== undefined) stderr.write(`${assembly.approvalPolicyNotice}\n`);
 
   // —— 面亡执法（「sdk 禁 ⇒ 面亡」族第四入口——03 §10.6 A3 条：core:sdk
   // plan 行缺席/禁用即拒启退 2，daemon 形同码。判式 = boot.report.activated

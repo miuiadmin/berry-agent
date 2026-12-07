@@ -34,6 +34,8 @@ import { recognizeDangerousCommand } from './dangerous-command.js';
 import { APPROVAL_ANSWER_EVENT, createApprovalService, type ApprovalAnswerEnvelope } from './approval.js';
 import {
   AUTO_APPROVE_ESCALATION_DENIED_PREFIX,
+  autoApproveStartupNotice,
+  autoApproveStartupNoticeFor,
   SANDBOX_CONFINED_SURFACE,
   checkEscalationArgs,
   requestEscalation,
@@ -2544,5 +2546,28 @@ describe('审批服务位 auto-approve（never 式——到达服务的问询一
     const ask = makeServiceRig('ask');
     await ask.service.ask({ summary: '写入 /x', toolName: 'write' });
     expect(ask.asks).toHaveLength(1);
+  });
+});
+
+/* ---------------- 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②：boot 策略 auto-approve 且沙箱档 ≠ danger 时出一行，按沙箱档两形） ---------------- */
+
+describe('auto-approve 启动提示纯函数（锁 (k) 判据位——文案单源；TUI 走启动诊断行、无人值守入口写 stderr 一行）', () => {
+  it('【修前红】workspace-write 形 / read-only 形两句定句逐字（04 §9 L350 主控收尾注 ②）', () => {
+    expect(autoApproveStartupNotice('workspace-write')).toBe(
+      '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。',
+    );
+    expect(autoApproveStartupNotice('read-only')).toBe(
+      '审批策略 auto-approve：沙箱在座（只读）——写入、执行与沙箱之外的动作一律直接拒绝；要完全允许请切换到无沙箱模式。',
+    );
+  });
+
+  it('不出形：沙箱档 = danger（全自动已成立）；策略 ≠ auto-approve（三档零变）', () => {
+    expect(autoApproveStartupNotice('danger')).toBeUndefined();
+    for (const mode of ['read-only', 'workspace-write', 'danger'] as const) {
+      for (const policy of ['ask', 'on-request', 'never'] as const) {
+        expect(autoApproveStartupNoticeFor(policy, mode), `${policy} × ${mode}`).toBeUndefined();
+      }
+    }
+    expect(autoApproveStartupNoticeFor('auto-approve', 'workspace-write')).toBeDefined();
   });
 });

@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import { fauxProvider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
+import { SETTINGS_BASENAME } from './settings-store.js';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
 import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
@@ -43,6 +44,17 @@ afterAll(() => {
 function tmpDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
+  return dir;
+}
+
+/**
+ * 造「审批策略显式 ask」的数据目录（缺省翻档连坐——2026-12-07 全自动审批策略值批：ACP 入口无 -a 旗标，
+ * 等待 request_permission 的锁倚旧缺省「围禁面内照问」；乙路 §3.2 (B) 类改法 = 经 settings.json 显式注入 ask、
+ * 不删断言——缺省已翻 on-request，faux 的 write / bash 调用在 (5′) 免问、等不到审批帧）
+ */
+function tmpDirWithAskPolicy(prefix: string, policy: 'ask' | 'on-request' | 'auto-approve' | 'never' = 'ask'): string {
+  const dir = tmpDir(prefix);
+  writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: policy }));
   return dir;
 }
 
@@ -887,6 +899,8 @@ interface GateRigOpts {
   readonly env: Record<string, string>;
   /** faux 回文注入位（在场即真跑一轮 turn——session/prompt → end_turn） */
   readonly reply?: PiAssistantMessage;
+  /** 数据目录预写审批策略（缺省翻档 2026-12-07 后倚旧缺省 ask 的锁显式注入——乙路 §3.2 (B) 类） */
+  readonly approvalPolicy?: 'ask' | 'on-request' | 'auto-approve' | 'never';
 }
 
 /** 就绪闸起手：真装配 + 握手 + 建会话，回 session/new 的 models 块 */
@@ -909,7 +923,8 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
   const input = new PassThrough();
   const out = new LineRig();
   const ws = tmpDir('acp-ws-');
-  const dataDir = tmpDir('acp-data-');
+  const dataDir =
+    opts.approvalPolicy !== undefined ? tmpDirWithAskPolicy('acp-data-', opts.approvalPolicy) : tmpDir('acp-data-');
   const entry = runAcpEntry({
     io: { input, output: out.stream },
     cwd: ws,
@@ -1210,7 +1225,10 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
   });
 
   it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——05 §1.1 / 07 L322 ⑤）：session/set_mode 进 danger 不配对（零策略事件、无确认闸）；配对态会话经 ACP 切出 danger → 恢复事件先于档位事件（跨进程续接形）', async () => {
-    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({
+      env: { FAUX_ACP_API_KEY: 'k' },
+      approvalPolicy: 'ask',
+    }); // 缺省翻档连坐——boot 策略显式 ask（与配对目标可辨）
     // ① 进 danger：ACP 只切沙箱轴——不配对（协议面配对位 08 L333 为占位、未落码）
     const enter = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'dont_ask' });
     expect(errorOf(enter)).toBeUndefined();
@@ -1830,7 +1848,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('写入完成'),
     ]);
     const ws = tmpDir('acp-admit-gate-ws-');
-    const dataDir = tmpDir('acp-admit-gate-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-gate-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-gate/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1858,7 +1876,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     const faux = fauxProvider({ provider: 'faux-admit-timing', models: [{ id: 'm1' }] });
     faux.setResponses([() => toolCallMessage('call-slow', 'bash', { command: 'sleep 1.2' }), () => messageOf('跑完')]);
     const ws = tmpDir('acp-admit-timing-ws-');
-    const dataDir = tmpDir('acp-admit-timing-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-timing-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-timing/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1895,7 +1913,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('收到拒绝结果'),
     ]);
     const ws = tmpDir('acp-admit-rej-ws-');
-    const dataDir = tmpDir('acp-admit-rej-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-rej-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-rej/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1925,7 +1943,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('已处理'),
     ]);
     const ws = tmpDir('acp-perm-danger-ws-');
-    const dataDir = tmpDir('acp-perm-danger-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-danger-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-danger/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1962,7 +1980,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('升权演示完成'),
     ]);
     const ws = tmpDir('acp-perm-id-ws-');
-    const dataDir = tmpDir('acp-perm-id-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-id-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-id/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -2034,7 +2052,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('收到拒绝结果'),
     ]);
     const ws = tmpDir('acp-perm-err-ws-');
-    const dataDir = tmpDir('acp-perm-err-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-err-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-err/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -2077,7 +2095,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('写入成功'),
     ]);
     const ws = tmpDir('acp-perm-race-ws-');
-    const dataDir = tmpDir('acp-perm-race-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-race-data-');
     const holder = bootAcp({ faux, model: 'faux-perm-race/m1', ws, dataDir });
     const sockRig = await connectRig(acpSocketPath(dataDir));
     try {
@@ -3371,7 +3389,7 @@ describe('ACP 入口·低级与残余遗漏清偿（真组合根——03 §10.6 
       () => messageOf('写完了'),
     ]);
     const ws = tmpDir('acp-perm-aff-ws-');
-    const dataDir = tmpDir('acp-perm-aff-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-aff-data-');
     const holder = bootAcp({ faux, model: 'faux-perm-aff/m1', ws, dataDir });
     const sockRig = await connectRig(acpSocketPath(dataDir));
     try {

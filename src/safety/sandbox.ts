@@ -19,6 +19,7 @@
 import { BaseError } from '../contracts/index.js';
 import type {
   ApprovalOutcome,
+  ApprovalPolicyMode,
   ApprovalRequest,
   DecisionSource,
   SandboxBackend,
@@ -446,6 +447,27 @@ export function autoApproveEscalationDenial(): string {
     `${AUTO_APPROVE_ESCALATION_DENIED_PREFIX} 未执行：沙箱升权申请。审批策略 auto-approve 不发起询问，也不授予沙箱外权限；` +
     '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。'
   );
+}
+
+/**
+ * `auto-approve` 启动提示（04 §9 L350 主控收尾注 ②——boot 解析值 = auto-approve 且沙箱档 ≠ danger
+ * 时出一行；按沙箱档两形定句逐字；文案单源——TUI 走既有启动诊断行、无人值守入口写 stderr
+ * 一行同引）。返回 undefined = 不出形（沙箱档 = danger：全自动已成立）。
+ */
+export function autoApproveStartupNotice(sandboxMode: SandboxMode): string | undefined {
+  switch (sandboxMode) {
+    case 'workspace-write':
+      return '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+    case 'read-only':
+      return '审批策略 auto-approve：沙箱在座（只读）——写入、执行与沙箱之外的动作一律直接拒绝；要完全允许请切换到无沙箱模式。';
+    default:
+      return undefined; // danger：全自动已成立——不出
+  }
+}
+
+/** 启动提示判据（锁 (k)：boot 策略 = auto-approve ∧ 沙箱档 ≠ danger——两入口同判同文案） */
+export function autoApproveStartupNoticeFor(policy: ApprovalPolicyMode, sandboxMode: SandboxMode): string | undefined {
+  return policy === 'auto-approve' ? autoApproveStartupNotice(sandboxMode) : undefined;
 }
 
 /** 升权提示标记：拒绝后引导模型基于真实 denial 走正道（明确不许投机） */

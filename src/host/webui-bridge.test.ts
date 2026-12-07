@@ -25,7 +25,7 @@ import { createSdkHttpFace } from '../../plugins/sdk/index.js';
 import type { WebuiMessageItem, WebuiRouteDescriptor, WebuiRouteRegistrar } from '../../plugins/webui/index.js';
 
 import { createConversationStack } from './conversation-stack.js';
-import type { ConversationStack } from './conversation-stack.js';
+import type { ConversationStack, ConversationStackOptions } from './conversation-stack.js';
 import { createServeBridge } from './serve-entry.js';
 import { renderSessionMarkdown } from './session-export.js';
 import {
@@ -68,13 +68,14 @@ function rigDir(prefix: string): string {
 }
 
 /** 真栈 + faux provider 速记（真盘真库） */
-function rigStack(rt: HostRuntime) {
+function rigStack(rt: HostRuntime, overrides: Partial<ConversationStackOptions> = {}) {
   const faux = fauxProvider({ provider: 'faux-webui', models: [{ id: 'm1' }] });
   const stack = createConversationStack({
     runtime: rt,
     providers: [faux.provider] as readonly Provider[],
     model: 'faux-webui/m1',
     env: {},
+    ...overrides,
   });
   return { faux, stack };
 }
@@ -1489,7 +1490,8 @@ describe('webui 档位面桥真身（tiers 注入——/thinking //sandbox webui
 
   it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 ⑤ / 05 §1.1）：webui 档位切换进 danger 不配对（零策略事件、无确认闸）；离开 danger 由同一入口恢复——恢复事件先于档位事件、值 = 最近 explicit ?? boot', async () => {
     const rt = createHostRuntime({ dataDir: rigDir('webui-tiers-pair-') });
-    const { stack } = rigStack(rt);
+    // 缺省翻档连坐（2026-12-07）：boot 策略显式 ask——与配对目标 / 恢复值可辨（不依赖缺省；乙路 §3.2 (B) 同法）
+    const { stack } = rigStack(rt, { approvalPolicy: 'ask' });
     const face = createSdkHttpFace({
       config: { tcp: { host: '127.0.0.1', port: 0 } },
       bridge: createServeBridge(stack, rt, { cwd: process.cwd() }),

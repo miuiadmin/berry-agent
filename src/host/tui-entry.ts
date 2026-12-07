@@ -3641,6 +3641,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     if (missingModel !== null) {
       backend.notify(`当前模型 ${missingModel} 不在目录——用 /model 选择`, { level: 'warn' });
     }
+    // —— auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：boot 策略 =
+    // auto-approve 且沙箱档 ≠ danger 时一行（文案单源 safety/sandbox.ts——与无人值守入口 stderr 行同文）；
+    // 走既有启动诊断行（模型目录 warn 同位——首画后一次性；沙箱档 = danger 或策略 ≠ auto-approve 不出）
+    if (assembly.approvalPolicyNotice !== undefined) {
+      backend.notify(assembly.approvalPolicyNotice, { level: 'warn' });
+    }
     // —— Apple Terminal over SSH 自动降级告知（屏幕模型 B10——设计稿 §7.4 L322）：
     // 仅在配置偏好解为 owned 但探针判定经 SSH 连入 Apple Terminal 并压回 inline 时发一次性 warn
     if (resolvedTranscriptMode.degradedReason === 'apple-terminal-over-ssh') {

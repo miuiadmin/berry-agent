@@ -1159,6 +1159,8 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
       version: 'x',
       providers: [faux.provider],
       model: 'faux-r1/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
@@ -1209,6 +1211,8 @@ describe('serve/daemon 形 always 回写同律（R-1——U3-0 台账记账项�
       version: 'x',
       providers: [faux.provider],
       model: 'faux-r1-bad/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
@@ -1253,6 +1257,8 @@ describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主
       version: 'x',
       providers: [faux.provider],
       model: 'faux-hot/m1',
+      // 缺省翻档连坐（2026-12-07 全自动审批策略值批——乙路 §3.2 (B) 类：本锁倚旧缺省「围禁面内照问」；显式注入 ask、不删断言）
+      approvalPolicy: 'ask',
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
@@ -1319,8 +1325,12 @@ describe('always 回写热载（2026-12-05 YOLO 线 Stage 1——04 §9 L354 主
 /* ---------------- settings.json approvalPolicy 键 = 启动时读入一次（公开文档读法依据） ---------------- */
 
 describe('settings.json approvalPolicy 键 = 启动时读入一次（2026-12-05 码面冷读闸说明级 O5——docs/usage.md 该键读法「本次运行里新开的会话都以启动时读到的值为默认」的行为依据）', () => {
-  it('启动后改写 settings.json approvalPolicy=on-request：同进程新会话仍按启动值 ask 执法（被问）；重启后的新装配读入新值（免问）', async () => {
+  // 缺省翻档连坐（2026-12-07——乙路 §3.2 (B) 类：本锁倚「缺省 ask × 改写 on-request」差值；改法 = 启动值经 settings 显式写 ask，
+  // 改写目标换 auto-approve——锁义「启动时读入一次」零变）
+  it('启动后改写 settings.json approvalPolicy=auto-approve：同进程新会话仍按启动值 ask 执法（被问）；重启后的新装配读入新值（免问）', async () => {
     const dir = tmpDir('host-asm-policy-boot-');
+    // 启动值显式写 settings.json（缺省已翻 on-request——差值须经持久层构造）
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'ask' }));
     /** 一次装配 + approve 应答后端 + 单写驱动（每轮独立 provider id——目录不撞名） */
     const rig = async (providerId: string) => {
       const faux = fauxProvider({ provider: providerId, models: [{ id: 'm1' }] });
@@ -1342,12 +1352,12 @@ describe('settings.json approvalPolicy 键 = 启动时读入一次（2026-12-05 
       };
       return { assembly, backend, runWrite };
     };
-    // 第一次启动：settings.json 缺席 → boot 审批策略 = 代码常量 ask
+    // 第一次启动：settings.json approvalPolicy=ask → boot 审批策略 = ask
     const first = await rig('faux-boot-a');
     try {
       expect(first.assembly.stack.approvalPolicy).toBe('ask');
       // 启动后改写持久默认值（内联形写盘与手编同形——本例直写文件）
-      writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'on-request' }));
+      writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: 'auto-approve' }));
       // 同进程新会话：回落**本次启动读到的值**（ask）——工作区内写照问（修前文档句「新会话回落本键」失准处）
       const wsB = tmpDir('host-asm-policy-boot-ws-b-');
       const sessionB = first.assembly.stack.manager.create({ workspaceRoot: wsB });
@@ -1356,10 +1366,10 @@ describe('settings.json approvalPolicy 键 = 启动时读入一次（2026-12-05 
     } finally {
       await first.assembly.runtime.shutdown();
     }
-    // 重启：新装配读入新值——工作区内写免问（on-request）
+    // 重启：新装配读入新值——工作区内写免问（auto-approve）
     const second = await rig('faux-boot-b');
     try {
-      expect(second.assembly.stack.approvalPolicy).toBe('on-request');
+      expect(second.assembly.stack.approvalPolicy).toBe('auto-approve');
       const wsC = tmpDir('host-asm-policy-boot-ws-c-');
       const sessionC = second.assembly.stack.openStartupSession(wsC);
       await second.runWrite(sessionC, 't-c', join(wsC, 'after.txt'));
@@ -2094,7 +2104,10 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(
         notified0.some((t) => t.includes('sandbox 模式 = workspace-write') && t.includes('默认（代码内置）')),
       ).toBe(true);
-      expect(notified0.some((t) => t.includes('审批 policy = ask') && t.includes('默认（代码内置）'))).toBe(true);
+      // 2026-12-07 缺省翻档（乙路 §3.2 (A) 类——断言翻值）：代码常量层 = on-request；来源词「默认（代码内置）」字面不变
+      expect(notified0.some((t) => t.includes('审批 policy = on-request') && t.includes('默认（代码内置）'))).toBe(
+        true,
+      );
     } finally {
       await asm0.runtime.shutdown();
     }
@@ -2146,7 +2159,10 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
         notified2.some((t) => t.includes('sandbox 模式 = workspace-write') && t.includes('CLI --preset balanced')),
       ).toBe(true);
       expect(notified2.some((t) => t.includes('sandbox 模式 = read-only'))).toBe(false);
-      expect(notified2.some((t) => t.includes('审批 policy = ask') && t.includes('默认（代码内置）'))).toBe(true);
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(notified2.some((t) => t.includes('审批 policy = on-request') && t.includes('默认（代码内置）'))).toBe(
+        true,
+      );
     } finally {
       await assembly2.runtime.shutdown();
     }
@@ -2170,7 +2186,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(
         notified.some((t) => t.includes('审批 policy = on-request') && t.includes('settings.json（保存的默认值）')),
       ).toBe(true);
-      expect(notified.some((t) => t.includes('值域 ask | on-request | never'))).toBe(true);
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(notified.some((t) => t.includes('值域 ask | on-request | auto-approve | never'))).toBe(true); // 值域四值
       // 栈读面（R190）：值 = 胜者、来源 = 与 /approval status 同一标注
       // （修前红：读面 approvalPolicySource 此前不存在——/permissions 行无从列来源）
       expect(assembly.stack.approvalPolicy).toBe('on-request');
@@ -2180,7 +2197,7 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     }
   });
 
-  it('R190：栈来源读面三值对称——CLI 位胜者带入口注入标注；缺省层 = 代码常量标注（缺省档仍 ask）', async () => {
+  it('R190：栈来源读面对称——CLI 位胜者带入口注入标注；缺省层 = 代码常量标注（2026-12-07 缺省翻档：缺省档 = on-request）', async () => {
     const dirCli = tmpDir('host-asm-r190-cli-');
     const cli = await assembleHostStack({
       runtime: { dataDir: dirCli },
@@ -2208,7 +2225,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
     });
     if (!defaults.ok) throw new Error(`装配意外失败：${defaults.message}`);
     try {
-      expect(defaults.stack.approvalPolicy).toBe('ask'); // 缺省档不翻（R190 加法先行）
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(defaults.stack.approvalPolicy).toBe('on-request');
       expect(defaults.stack.approvalPolicySource).toBe('默认（代码内置）');
     } finally {
       await defaults.runtime.shutdown();
@@ -2244,7 +2262,10 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       // 基线：无会话事件——两行沿 boot 来源词（既有零变）
       const boot = await run('/approval');
       expect(boot).toContain('sandbox 模式 = workspace-write（来源：默认（代码内置））');
-      expect(boot).toContain('审批 policy = ask（来源：默认（代码内置）；值域 ask | on-request | never）');
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(boot).toContain(
+        '审批 policy = on-request（来源：默认（代码内置）；值域 ask | on-request | auto-approve | never）',
+      );
       // 邻句终形（04 §9 L352 F4 + R6——热载已落）：两轴读当前会话现值 + 策略表热载句
       expect(boot).toContain('sandbox 模式与审批策略读当前会话现值');
       expect(boot).not.toContain('启动时加载的副本');
@@ -2255,7 +2276,9 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       const switched = await run('/approval');
       expect(switched).toContain('sandbox 模式 = danger（来源：本会话内切换）');
       expect(switched).not.toContain('sandbox 模式 = workspace-write');
-      expect(switched).toContain('审批 policy = never（来源：本会话内切换；值域 ask | on-request | never）');
+      expect(switched).toContain(
+        '审批 policy = never（来源：本会话内切换；值域 ask | on-request | auto-approve | never）',
+      ); // 值域四值（2026-12-07）
       expect(switched).not.toContain('审批 policy = ask（');
       // explain 干跑携会话现值：never → 直接拒（不发起问询）
       const neverExplain = await run('/approval explain write /tmp/x');
@@ -2353,7 +2376,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(await assembly.stack.channels.dispatchCommand('/approval preset open')).toBe(true);
       // settings 两键（合并写）
       const settings = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
-      expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'ask' });
+      // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+      expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'on-request' }); // 预设翻档（open 配 on-request）
       // 建议集七条经写侧正门（fs 两件 workspace 根前缀 + bash 五词干）
       const load = readToolPolicy(dir);
       expect(load.healthy).toBe(true);
@@ -2372,7 +2396,8 @@ describe('审批分档收口锁 e2e（ap-4——§8 四层解析装配执法 + /
       expect(rows).toEqual([
         {
           type: 'preset/applied',
-          data: { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'ask', appended: 7 },
+          // 缺省翻档连坐（2026-12-07——乙路 §3.2 (A) 类：断言翻值；来源词字面不变）
+          data: { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'on-request', appended: 7 },
         },
       ]);
       // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注读法乙）：
