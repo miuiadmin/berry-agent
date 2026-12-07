@@ -188,6 +188,16 @@ export function autoApproveSeatedReceiptNote(policy: string, sandboxMode: Sandbo
 export const AUTO_APPROVE_SEATED_RECEIPT_NOTE = '；沙箱在座——沙箱之外的动作将直接拒绝';
 
 /**
+ * 回执拼尾注（单源）：尾注在场 → 插在会话半边「（即刻生效于后续工具调用）」之后、settings 半边之前（三段式）；
+ * 缺席 → 原文零变。内联形回执发射器与规划函数拼装位同引。
+ */
+export function withSeatedReceiptNote(receipt: string, note: string | undefined): string {
+  return note === undefined
+    ? receipt
+    : receipt.replace('（即刻生效于后续工具调用）', `（即刻生效于后续工具调用）${note}`);
+}
+
+/**
  * 会话内审批策略来源词（04 §9 L352 本日批注 ①——`/permissions` 与 `/approval status`
  * 的来源词表增两值）：会话事件 `source: explicit` → 「本会话内切换」、
  * `source: mode-pair` → 「随无沙箱模式切换」。无策略事件时沿既有 boot 三来源词

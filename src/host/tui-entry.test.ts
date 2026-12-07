@@ -5853,7 +5853,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
   });
 
   // 07 §9 L322 主控补充注〔承乙路 S12〕④：会话内切到 auto-approve 而沙箱档 ≠ danger → 回执加尾注（两处同文单源）
-  it('【修前红】auto-approve 会话内切换回执尾注：/permissions --approval-policy=auto-approve（沙箱在座）→ 尾注「；沙箱在座——沙箱之外的动作将直接拒绝」；并给 danger（切完后 danger）与 on-request 不出', async () => {
+  // 07 §9 L322 主控补充注〔承乙路 S12〕④ + 主控承落码增补报告 §9.2 定读：尾注判据 = **回执时点的实际档位**（会话 fold 现值 ?? boot）
+  // ≠ danger 即出——并给形下策略半边的回执延后到档位半边结算后发（R03 闸取消 → 沙箱仍在座、策略已写 → 尾注出；
+  // 确认切 danger → 不出；切非 danger 档 → 出）。两处同文单源。
+  it('【修前红】auto-approve 会话内切换回执尾注（判据 = 回执时点实际档位）：纯策略形沙箱在座 → 尾注出；on-request 不出；并给 read-only 切完后在座 → 尾注出', async () => {
     const stacks: ConversationStack[] = [];
     const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-seated-data-'), rigDir('tui-yolo-pair-seated-ws-'), {
       flags: { noPlugins: false, debug: false, approval: 'ask' },
@@ -5875,14 +5878,87 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
         squash(io.output.slice(mark)).includes(squash('审批策略：on-request（即刻生效于后续工具调用）')),
       );
       expect(squash(io.output.slice(mark))).not.toContain('沙箱在座——沙箱之外');
-      // 并给 danger：档位半边经 R03 闸——确认后切完是 danger，回执无尾注
+      // 并给 read-only（无闸——直切；切完后沙箱在座）→ 策略回执带尾注
+      mark = io.output.length;
+      io.send(`/permissions read-only --approval-policy=${MODE_PAIR_APPROVAL_POLICY}\r`);
+      await until(() =>
+        squash(io.output.slice(mark)).includes(
+          squash('审批策略：auto-approve（即刻生效于后续工具调用）；沙箱在座——沙箱之外的动作将直接拒绝'),
+        ),
+      );
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await quitTui(entry, io);
+    }
+  });
+
+  it('【修前红】并给 danger 的取消形：策略半边已写（不回滚）而沙箱仍在座 → 策略回执**出**尾注（用户实际落进「沙箱在座 + auto-approve」）；确认形：切完是 danger → 策略回执**不出**尾注且回执在确认后可见', async () => {
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(rigDir('tui-yolo-pair-seated-d-data-'), rigDir('tui-yolo-pair-seated-d-ws-'), {
+      flags: { noPlugins: false, debug: false, approval: 'ask' },
+      onStack: (stack) => void stacks.push(stack),
+    });
+    const NOTE = '沙箱在座——沙箱之外的动作将直接拒绝';
+    notifyCapture.calls.length = 0; // 发射账清零（模块级累积——本锁的全程账自此起算）
+    try {
+      await until(() => io.output.includes(FOOTER_READY));
+      const stack = stacks[0]!;
+      const sid = stack.channels.focusedId!;
+      const tierTraceOf = (sessionId: string): string[] =>
+        stack
+          .driverOf(sessionId)!
+          .session.events()
+          .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+          .map((event) =>
+            event.type === 'sandbox/mode'
+              ? `mode:${(event.data as { mode: string }).mode}`
+              : `policy:${(event.data as { policy: string }).policy}:${(event.data as { source: string }).source}`,
+          );
+      // —— 取消形 ——
+      let mark = io.output.length;
+      io.send(`/permissions danger --approval-policy=${MODE_PAIR_APPROVAL_POLICY}\r`);
+      await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+      io.send('\x1b'); // esc = 取消
+      await until(() => stripAnsi(io.output.slice(mark)).includes('已取消'));
+      // 策略事件已落、档位事件未落（两旋钮互不回滚——既有律）
+      expect(tierTraceOf(sid)).toEqual([`policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`]);
+      // 修前红：策略回执在闸前已发且按「本命令给的档位 = danger」判为不出尾注——用户落进「沙箱在座 + auto-approve」却无提示
+      await until(() =>
+        squash(io.output.slice(mark)).includes(
+          squash(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（即刻生效于后续工具调用）；${NOTE}`),
+        ),
+      );
+      // —— 确认形 ——
       mark = io.output.length;
       io.send(`/permissions danger --approval-policy=${MODE_PAIR_APPROVAL_POLICY}\r`);
       await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
-      expect(squash(io.output.slice(mark))).not.toContain('沙箱在座——沙箱之外');
       io.send('\x1b[B');
       io.send('\r');
-      await until(() => io.output.includes('无沙箱 · '));
+      await until(() => io.output.includes('无沙箱 · ')); // 切完是 danger
+      // 策略回执在档位结算后可见（副屏收层后主屏重绘）——切完 danger → 无尾注
+      await until(() =>
+        squash(io.output.slice(mark)).includes(
+          squash(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（即刻生效于后续工具调用）`),
+        ),
+      );
+      // 取最后一次出现的策略回执（主屏 persist 档重绘会重发取消形那次带尾注的旧回执——以最新一次为准）
+      const after = squash(io.output.slice(mark));
+      const receiptHead = squash(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（即刻生效于后续工具调用）`);
+      const policyReceiptAt = after.lastIndexOf(receiptHead);
+      expect(policyReceiptAt).toBeGreaterThanOrEqual(0);
+      const window = after.slice(policyReceiptAt, policyReceiptAt + receiptHead.length + NOTE.length + 30);
+      expect(window).not.toContain(squash(NOTE));
+      // 发射账直证（不依赖屏幕重绘）：确认形发射的策略回执 notify 原文不带尾注；全程带尾注的策略回执恰一次（取消形）
+      const policyReceipts = notifyCapture.calls.filter((call) =>
+        call.message.startsWith(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（`),
+      );
+      expect(policyReceipts.filter((call) => call.message.includes(NOTE))).toHaveLength(1);
+      expect(policyReceipts.at(-1)?.message.includes(NOTE)).toBe(false);
+      expect(tierTraceOf(sid).slice(-2)).toEqual([
+        `policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`,
+        'mode:danger', // 显式位优先——确认回调不配对
+      ]);
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
