@@ -263,6 +263,47 @@ function stripAnsi(out: string): string {
 }
 
 /**
+ * 退出摘要直写位截获（R-10：出屏后 process.stdout 直写、不经 io——spy 只拦该位；
+ * 用完必 restore）。续接行两把锁（可执行性 / 双会话 id 位判别）共用。
+ */
+function spyStdoutWrite(): { chunks: string[]; restore: () => void } {
+  const chunks: string[] = [];
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((c: string | Uint8Array) => {
+    chunks.push(String(c));
+    return true;
+  }) as typeof process.stdout.write);
+  return { chunks, restore: () => spy.mockRestore() };
+}
+
+/**
+ * 退出摘要续接行解析（07 篇 L349 主控补充注 ③ 写法——可执行性锁与双会话 id 位判别锁共用）：
+ * 先剥 SGR（cyan 游程否则粘进程序词）→ 取「继续会话：」整行 → 之后按空白切词 →
+ * 剥程序词 berry（parseCli 收去程序词的 argv）后喂 parseCli。
+ */
+function parseResumeLine(stdoutText: string): { line: string; words: string[]; parsed: ReturnType<typeof parseCli> } {
+  const line = stripAnsi(stdoutText)
+    .split('\n')
+    .find((candidate) => candidate.startsWith('继续会话：'));
+  if (line === undefined) throw new Error('退出摘要未见续接行');
+  const words = line.slice('继续会话：'.length).trim().split(/\s+/);
+  return { line, words, parsed: parseCli(words.slice(1)) };
+}
+
+/**
+ * 续接行命令三断言（ok / kind === 'sessions' / sub.sub === 'resume'）→ 回 id 位。
+ * 用法错带解析器原话抛出（修前红落点：旧官形喂解析器 = 位置参数数目不符）。
+ */
+function resumeIdAsserting(parsed: ReturnType<typeof parseCli>): string {
+  if (!parsed.ok) throw new Error(`续接行不可执行（CLI 解析用法错）：${parsed.message}`);
+  expect(parsed.ok).toBe(true);
+  expect(parsed.command.kind).toBe('sessions');
+  if (parsed.command.kind !== 'sessions') throw new Error('续接行未解析为 sessions 命令');
+  expect(parsed.command.sub.sub).toBe('resume');
+  if (parsed.command.sub.sub !== 'resume') throw new Error('续接行未解析为 resume 子命令');
+  return parsed.command.sub.id;
+}
+
+/**
  * notify 级标符号（2026-12-05 码面冷读四轮——回执级别锁）：只读 tui-backend 的
  * `NOTIFY_SYMBOLS` 表（件内私有、不为测试开导出面、本测试不改件）——级标锁据此取符号，
  * 表若改字则锁随表。回执行首 = 「{符号} {正文}」。
@@ -642,38 +683,51 @@ describe('runTuiEntry 装配序', () => {
     // 聚焦会话 id（exitSummary.sid 同源位——聚焦位现取；完整 UUID 36 位形）
     const focusedId = stack.channels.focusedId!;
     expect(focusedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-    const chunks: string[] = [];
-    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((c: string | Uint8Array) => {
-      chunks.push(String(c));
-      return true;
-    }) as typeof process.stdout.write);
+    // 摘要走 process.stdout.write 直写位（出屏后——不经 io）
+    const spied = spyStdoutWrite();
     try {
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
-      spy.mockRestore();
+      spied.restore();
     }
-    // 摘要走 process.stdout.write 直写位（出屏后——不经 io）；先剥 SGR（cyan 游程否则粘进程序词）
-    const resumeLine = stripAnsi(chunks.join(''))
-      .split('\n')
-      .find((line) => line.startsWith('继续会话：'));
-    expect(resumeLine).toBeDefined();
-    // 取「继续会话：」之后整行按空白切词、剥程序词 berry（parseCli 收去程序词的 argv）
-    const words = (resumeLine ?? '').slice('继续会话：'.length).trim().split(/\s+/);
+    const { words, parsed } = parseResumeLine(spied.chunks.join(''));
     expect(words[0]).toBe('berry');
-    const parsed = parseCli(words.slice(1));
-    // 修前红落点：旧官形喂解析器 = 用法错（位置参数数目不符）——原话随失败信息呈现
-    if (!parsed.ok) throw new Error(`续接行不可执行（CLI 解析用法错）：${parsed.message}`);
-    expect(parsed.ok).toBe(true);
-    expect(parsed.command.kind).toBe('sessions');
-    if (parsed.command.kind !== 'sessions') throw new Error('续接行未解析为 sessions 命令');
-    expect(parsed.command.sub.sub).toBe('resume');
-    if (parsed.command.sub.sub !== 'resume') throw new Error('续接行未解析为 resume 子命令');
-    expect(parsed.command.sub.id).toBe(focusedId); // id 位 = 聚焦会话完整 id（全等——短前缀可多名即 ambiguous）
+    expect(resumeIdAsserting(parsed)).toBe(focusedId); // id 位 = 聚焦会话完整 id（全等——短前缀可多名即 ambiguous）
     // 负对照：旧官形 berry run --session <id>（无消息位）——位置参数数目不符（用法错退 2）
     const legacy = parseCli(['run', '--session', focusedId]);
     expect(legacy.ok).toBe(false);
     if (!legacy.ok) expect(legacy.exitCode).toBe(2);
+  });
+
+  it('续接行 id 位判别锁（码面冷读甲 F1——07 篇 L349 主控补充注 ①「id 位 = 聚焦会话的完整 id…可执行性锁须同时断言 id 位全等」）：双会话退出（启动会话一轮 → /new 新会话一轮 → ctrl+d，聚焦 ≠ 启动）——续接行解析后 id 位全等聚焦会话 id 且 ≠ 启动会话 id（单会话 rig 聚焦 ≡ 启动、无此判别力）', async () => {
+    let stack!: ConversationStack;
+    const { entry, io } = await rigEntry(rigDir('entry-r10d-data-'), rigDir('entry-r10d-ws-'), {
+      onStack: (s) => {
+        stack = s;
+      },
+    });
+    // 启动会话 s1 一轮 → /new 新会话 s2 一轮（s2 非零用量——退出摘要双行照推、聚焦位供数）
+    io.send('启动会话一轮\r');
+    await until(() => io.output.includes('ok'));
+    const startupId = stack.channels.focusedId!;
+    io.send('/new\r');
+    await until(() => io.output.includes('新会话：'));
+    const focusedId = stack.channels.focusedId!;
+    expect(focusedId).not.toBe(startupId);
+    const before = io.output.length;
+    io.send('新会话一轮\r');
+    await until(() => io.output.slice(before).includes('ok'));
+    const spied = spyStdoutWrite();
+    try {
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      spied.restore();
+    }
+    const resumeId = resumeIdAsserting(parseResumeLine(spied.chunks.join('')).parsed);
+    expect(resumeId).toBe(focusedId); // = 聚焦会话（R-10 注 ①「聚焦会话（空悬回退启动会话）」——回退只在焦点空悬时）
+    expect(resumeId).not.toBe(startupId); // ≠ 启动会话
   });
 
   it('提交流转全链：输入字节 → 编辑器 → 提交 → 驱动 → faux 模型 → 应答上屏', async () => {
