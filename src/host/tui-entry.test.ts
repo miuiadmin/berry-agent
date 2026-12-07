@@ -42,9 +42,9 @@ import {
   APPROVAL_SETTLED_EVENT,
   setSessionApprovalPolicy,
   setSessionMode,
+  setSessionModel,
   setSessionThinkingLevel,
 } from '../conversation/index.js';
-import { setSessionModel } from '../conversation/index.js';
 import { SessionLog } from '../session/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 import type { ApprovalSettledNotice } from '../conversation/index.js';
