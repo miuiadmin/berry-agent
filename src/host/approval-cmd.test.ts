@@ -681,7 +681,8 @@ describe('explain 四档分支 auto-approve（2026-12-07 全自动审批策略�
     expect(execLine).toContain('免问放行（advisory——confine/沙箱面照走）');
     expect(execLine).not.toContain('无命中'); // 头句「无命中的结论按…判」是条件从句——只判结论行
     expect(text.text).not.toContain('policy-auto-approve'); // (4) 在前——章词是 policy-allow，不落 (5′)
-    expect(text.text).toContain('git stash'); // 条目行在场
+    // 条目行特征串（码面冷读甲路闭合确认 N1——修前 toContain('git stash') 被结论行的命令原文满足：弱锁）
+    expect(text.text).toContain('[0] tool=bash pattern=git stash decision=allow');
     // 无 allow 命中（空表）才到 (5′)——既有读数零变
     const noHit = runApprovalCommand(
       { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },

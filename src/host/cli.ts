@@ -78,10 +78,10 @@ export interface TuiFlags {
    */
   readonly sandbox?: SandboxMode;
   /**
-   * `-a` / `--approval <ask|on-request|never>`：启动审批策略档（值域单源 safety
+   * `-a` / `--approval <ask|on-request|auto-approve|never>`：启动审批策略档（值域单源 safety
    * APPROVAL_POLICY_MODES）。透传装配根 `approvalPolicy` 位——四层解析胜者 = 会话无
-   * 策略事件时的回落值（04 §9 L317 ①）；`-s danger -a on-request` 即 YOLO 的启动期
-   * 显式达成形。与 `--preset` 互斥。
+   * 策略事件时的回落值（04 §9 L317 ①）；`-s danger -a auto-approve` 即 YOLO 的全自动启动期
+   * 显式达成形（2026-12-07 翻档——`-s danger -a on-request` 归「无沙箱」）。与 `--preset` 互斥。
    */
   readonly approval?: ApprovalPolicyMode;
   /** `--preset <名>`：权限预设逐次生效（RunFlags.preset 同位同语义——只动两旋钮不写盘；与 -s / -a 互斥） */
@@ -490,7 +490,7 @@ const NO_ALT_SCREEN_FLAG: FlagSchema = { name: 'no-alt-screen', kind: 'boolean' 
  * NO_ALT_SCREEN_FLAG；合并 dev 后本注勘正）。短旗是长旗的别名（同表驱动——短名位）；值域单源 safety 词表。
  * `-s danger` 显式启动旗标不弹 R03 确认、不写会话事件、不配对（07 L322 R177 括注
  * 既有裁决）；`-a` 解析值经 TUI 入口透传装配根 `approvalPolicy`（四层解析胜者——
- * 会话无策略事件时的回落值）；`-s danger -a on-request` 即 YOLO 的启动期显式达成形
+ * 会话无策略事件时的回落值）；`-s danger -a auto-approve` 即 YOLO 的全自动启动期显式达成形
  * （不立 `--yolo`）。
  */
 const SANDBOX_FLAG: FlagSchema = { name: 'sandbox', short: 's', kind: 'value', values: SANDBOX_MODES };

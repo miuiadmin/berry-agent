@@ -307,7 +307,7 @@ export interface TuiEntryOptions {
  *   的是权限预设、`-m` 选的是模型，预设在场时模型位照并入（2026-12-05 码面冷读
  *   闸须修 F-1 / N1 清偿：修前预设支提前 return 不带 `model`，`berry --preset <名>
  *   -m <模型>` 的 `-m` 被静默吞、装配根模型位回落代码缺省模型）；
- * - `-s` / `-a` 单轴：各取解析值；`-s danger -a on-request` 即 YOLO 的启动期显式
+ * - `-s` / `-a` 单轴：各取解析值；`-s danger -a auto-approve` 即 YOLO 的全自动启动期显式
  *   达成形——显式启动旗标不弹 R03、不写会话事件、不配对（07 L322 R177 括注
  *   既有裁决；配对只在 R03 确认闸这一个入口）；
  * - `-m`：模型位（与 BERRY_AGENT_MODEL 同位且旗标胜——装配根 `model` 位承逐次

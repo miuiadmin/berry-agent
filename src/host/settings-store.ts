@@ -212,7 +212,7 @@ export interface HostSettingsLoad {
 
 const SANDBOX_MODES: readonly string[] = ['read-only', 'workspace-write', 'danger'];
 /**
- * 审批策略键集表（R190 三值：ask／on-request／never）——**不在本面另立**：
+ * 审批策略键集表（四值：ask／on-request／auto-approve／never——2026-12-07 闭集四值）——**不在本面另立**：
  * 值域与读侧校验、坏值点名文案三处同取 safety APPROVAL_POLICY_MODES（其
  * Record 形编译期双向锁在 approval.ts——类型增值而表缺键即红、表多未知键亦
  * 红；session-tier-copy 文案表同律）。原「配置件不拖入 safety 运行期模块图」

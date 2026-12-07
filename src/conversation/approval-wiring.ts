@@ -78,7 +78,8 @@ export interface SessionApprovalOptions {
    */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
   /**
-   * 策略档（缺省 'ask'；never = 无人值守确定性拒绝；on-request = 沙箱内免问
+   * 策略档（缺省 = safety 单源常量 DEFAULT_APPROVAL_POLICY〔on-request〕；never = 无人值守确定性拒绝；
+   * on-request = 沙箱内免问；auto-approve = 全自动
    * 〔R190——免问执法位在守门行，经本服务 askApproval 的升权等请求在该档下
    * 照问；headless／serve 无呈现面时升权 fail-closed 拒——unavailable／timeout〕）。
    * 两形：定值或取值器（2026-12-05 YOLO 线 Stage 1——per-session 装配传

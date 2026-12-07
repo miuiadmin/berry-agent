@@ -6,7 +6,7 @@
  * 四动词（无参 = status 缺省）：
  *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（读当前会话现值
  *    ?? 启动期四层解析胜者——装配根注入；无会话事件时来源词沿四层解析胜者标注
- *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域三值
+ *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域四值（2026-12-07 增 auto-approve）
  *    ask／on-request／never——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：
  *    07 §4.1 L322 R190注「/approval status 列值域与来源」——2026-12-07 闭集四值）+ 三档预设一览；
  *  - `entries`——策略表全列（**活体现读** tool-policy.json——执法面的活表 =
@@ -142,7 +142,7 @@ export interface ApprovalCommandDeps {
   readonly workspace: () => string;
   /**
    * preset/applied 落账 seam（写盘成功尾恰一次——载荷 {preset, sandboxMode,
-   * approvalPolicy, appended}；approvalPolicy 值域随 ApprovalPolicyMode 三值
+   * approvalPolicy, appended}；approvalPolicy 值域随 ApprovalPolicyMode 四值
    * 扩——R190，现三预设打包恒 `ask`；落账失败由包装方 warn 不阻塞——写盘已生效）。
    */
   readonly onPresetApplied?: (
@@ -214,8 +214,8 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   lines.push('当前态（四层解析胜者——工具参数 > 会话策略 > CLI 旗标 > settings.json > 代码常量）：');
   lines.push(`  sandbox 模式 = ${deps.status.mode}（来源：${deps.status.modeSource}）`);
   // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列值域与来源」——2026-12-07 四值）：
-  // 当前值 + 来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——用户在本面
-  // 即可见 on-request 为合法可选档，缺省仍 ask）；当前值 / 来源 = 注入面会话现值
+  // 当前值 + 来源 + 值域四值列举（词序单源 safety APPROVAL_POLICY_MODES——2026-12-07 缺省 on-request、
+  // auto-approve 为合法可选档）；当前值 / 来源 = 注入面会话现值
   //（04 §9 L352 ①）
   lines.push(
     `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,

@@ -227,8 +227,8 @@ const CURRENT_POLICY_MARK = '（当前）';
  * 文案）。预设清单空时省预设段（不写空「预设 」）。
  *
  * R190 扩形（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
- * 「/permissions 审批策略行列三值 ask／on-request／never」+ 04 §9 审批档位值集
- * 条「/permissions 与 /approval status 列三值与来源」）：行内列全值域、当前值
+ * 「/permissions 审批策略行列值域」+ 04 §9 审批档位值集条「/permissions 与 /approval status 列值域与来源」
+ * ——2026-12-07 闭集四值 ask／on-request／auto-approve／never）：行内列全值域、当前值
  * 带「（当前）」标记（picker 条目行同词），来源段 =
  * 装配根注入的来源词（与 /approval status 的 policySource 同一标注；缺席诚实
  * 省段不臆造）。段序 = 值域 → 来源 → 预设：规范点名的必列项排前，窄窗（< 约

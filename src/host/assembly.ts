@@ -481,7 +481,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     const settingsPolicy = settingsLoad?.settings.approvalPolicy;
     // 审批策略四层解析胜者 + 来源标注（2026-12-03 TUI 对标 Codex 批 3b 规范先行
     // R190 起自 /approval 命令注册段上提至此——两消费位同源：下方组合根 stack
-    // 选项〔/permissions 审批策略行「列三值与来源」的来源读面——栈在命令注册
+    // 选项〔/permissions 审批策略行「列值域与来源」的来源读面——栈在命令注册
     // 之前构造，故须先算〕与 /approval status 快照。上提零语义变化：三输入
     // （CLI 位 / CLI 来源标注 / settings 位）此刻均已就绪）
     // 末位回落 = DEFAULT_APPROVAL_POLICY 单源常量（2026-12-07 缺省翻档——04 §9 L317 本日批注 ②；
