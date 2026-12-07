@@ -675,8 +675,13 @@ function bridgeDeps(
         //（07 篇 L322 本日批注 ⑤ / 04 §9 L315 ③：无确认闸的入口不得静默放宽审批——
         // 不传配对位）；离开 danger 的恢复腿由同一入口自带（凡写者同律），恢复值 =
         // 最近一条 explicit ?? boot，等于现值不写
-        setSessionMode(driver.session, mode, { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy });
-        const receipt = sandboxModeReceipt(mode);
+        const change = setSessionMode(driver.session, mode, {
+          sandboxMode: stack.sandboxMode,
+          approvalPolicy: stack.approvalPolicy,
+        });
+        // 切档回执扩策略半边（07 篇 L322 本日批注 ②——PUT 应答体 receipt 与 TUI setStatus 回执同文单源）：
+        // 离开 danger 的恢复写入在场才出「；审批策略恢复为 {策略词}（同时生效）」；webui 进 danger 不配对 → 无半边
+        const receipt = sandboxModeReceipt(mode, change.approvalPolicy);
         // 成功尾扇出同 thinking 律（CR-TIER-3 两向对称）
         stack.channels.setStatus(sessionId, receipt);
         return receipt;

@@ -5556,12 +5556,23 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await until(() => io.output.includes('无沙箱 · ')); // footer 行 2 换「无沙箱」= 切档落地
       // 修前红：确认回调只写 sandbox/mode——审批策略仍是启动缺省 ask（主人真机报的病灶）
       expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE]);
+      // 【修前红】切档回执扩策略半边（07 L322 本日批注 ②「切档回执」——session-tier-copy 单源）：
+      // 进 danger 的配对写入形「沙箱模式：danger（即刻生效于后续工具调用）；审批策略：{配对目标}（同时生效）」
+      const enterReceipt = squash(io.output.slice(mark));
+      expect(enterReceipt).toContain(
+        squash(sandboxModeReceipt('danger', { policy: MODE_PAIR_APPROVAL_POLICY, restored: false })),
+      );
       // 执法读面 = 会话 fold 现值（守门行 (5′) 免问位 / footer 行 1 模式词 / /status 权限行同读）
       expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
       // 离开 danger（循环 danger → read-only）：恢复事件先于档位事件、值 = boot 解析值 ask
       mark = io.output.length;
       io.send('\x1b[Z');
-      await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
+      // 【修前红】离开 danger 且策略实际变化 → 「沙箱模式：{档}（即刻生效于后续工具调用）；审批策略恢复为 {策略词}（同时生效）」
+      await until(() =>
+        squash(io.output.slice(mark)).includes(
+          squash(sandboxModeReceipt('read-only', { policy: 'ask', restored: true })),
+        ),
+      );
       expect(tierTraceOf(stack, sid)).toEqual(['mode:danger', PAIR_TRACE, 'policy:ask:mode-pair', 'mode:read-only']);
       expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe('ask');
       io.send('\x04');
@@ -5613,6 +5624,8 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       io.send('/permissions danger\r');
       await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('danger'))));
       expect(tierTraceOf(stack, sid).slice(-1)).toEqual(['mode:danger']);
+      // 非进档回执无策略半边（配对未发生——律六无变化不出）
+      expect(squash(io.output.slice(mark))).not.toContain(squash('审批策略：'));
       expect(foldSessionApprovalPolicy(session().events(), stack.approvalPolicy)).toBe(MODE_PAIR_APPROVAL_POLICY);
       io.send('\x04');
       expect(await entry).toBe(0);
@@ -5657,6 +5670,9 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       io.send('/permissions read-only\r');
       await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
       expect(tierTraceOf(stack, sid)).toEqual(['policy:ask:explicit', 'mode:danger', 'mode:read-only']); // 零恢复事件
+      // 策略未变不出策略半边（律六无变化不出）——回执 = 单轴形逐字
+      expect(squash(io.output.slice(mark))).toContain(squash(sandboxModeReceipt('read-only')));
+      expect(squash(io.output.slice(mark))).not.toContain('审批策略恢复为');
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {

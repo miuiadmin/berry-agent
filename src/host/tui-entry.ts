@@ -100,6 +100,7 @@ import type {
   FoldedApprovalDecision,
   ForkLineageMark,
   SessionModeBaseline,
+  SessionModeChange,
 } from '../conversation/index.js';
 import type { ThinkingLevel } from '../contracts/index.js';
 import type { SessionLog } from '../session/index.js';
@@ -1615,8 +1616,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 错误回执不切档（与 R03 闸判据位「沙箱模式读取失败」、内联形「审批策略读取失败」两形同文
       // 同级——三条进档 / 出档路全归本闭包单一动作体）；修前非 danger 档的内联形在坏档位词会话
       // 照常落账并回执「即刻生效」——该回执失实（会话档位读不出、工具全被拒）。
+      let change: SessionModeChange;
       try {
-        setSessionMode(driver.session, mode, sessionModeBaseline(), { pairApprovalPolicy });
+        change = setSessionMode(driver.session, mode, sessionModeBaseline(), { pairApprovalPolicy });
       } catch (err) {
         const detail = foldErrorText(err);
         backend.notify(
@@ -1627,8 +1629,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         );
         return;
       }
-      // 回执单源 + 通道核扇出同 thinking 律（CR-TIER-3 两向对称——第九役 C2）
-      stack.channels.setStatus(sid, sandboxModeReceipt(mode));
+      // 回执单源 + 通道核扇出同 thinking 律（CR-TIER-3 两向对称——第九役 C2）。切档回执扩策略半边
+      //（2026-12-07 YOLO 模式对 Stage 2b-②——07 §4.1 L322 本日批注 ②「切档回执」）：本次随档位实际写入的
+      // 策略事件在场才出——进 danger 配对形「；审批策略：{配对目标}（同时生效）」、离开 danger 恢复形
+      //「；审批策略恢复为 {策略词}（同时生效）」；策略未变不出（律六无变化不出——sandboxModeReceipt 单源拼装）
+      stack.channels.setStatus(sid, sandboxModeReceipt(mode, change.approvalPolicy));
       // 批B：档位切换点刷新锚（selectThinking 同律——回执保留双载体各司其职）
       backend.refreshFooter();
     };

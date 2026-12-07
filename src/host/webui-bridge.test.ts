@@ -1534,7 +1534,9 @@ describe('webui 档位面桥真身（tiers 注入——/thinking //sandbox webui
         'policy:ask:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 ask）
         'mode:read-only', // 后档位
       ]);
-      expect(leaveReceipt).toBe(sandboxModeReceipt('read-only')); // 回执两装配面同文单源
+      // 【修前红】离开 danger 且策略实际变化 → 回执带恢复半边（07 L322 本日批注 ②「切档回执」——两装配面同文单源）
+      expect(leaveReceipt).toBe(sandboxModeReceipt('read-only', { policy: 'ask', restored: true }));
+      expect(leaveReceipt).toBe('沙箱模式：read-only（即刻生效于后续工具调用）；审批策略恢复为 ask（同时生效）');
       expect(statuses.slice(-2).map((entry) => entry.status)).toEqual([
         sandboxModeReceipt('workspace-write'),
         leaveReceipt,

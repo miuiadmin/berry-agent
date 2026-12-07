@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import {
   approvalPolicyReceipt,
   MODE_SHORT,
@@ -64,6 +65,15 @@ describe('审批策略回执与切档回执策略半边（2026-12-05 YOLO 线 St
     );
     expect(sandboxModeReceipt('workspace-write', { policy: 'ask', restored: true })).toBe(
       '沙箱模式：workspace-write（即刻生效于后续工具调用）；审批策略恢复为 ask（同时生效）',
+    );
+  });
+
+  it('【修前红】模式对两形的策略词取单源常量（2026-12-07 YOLO 模式对 Stage 2b-②——07 L322 本日批注 ②「切档回执」）：进 danger 配对形与离开恢复形的字面随配对目标常量走', () => {
+    expect(sandboxModeReceipt('danger', { policy: MODE_PAIR_APPROVAL_POLICY, restored: false })).toBe(
+      `沙箱模式：danger（即刻生效于后续工具调用）；审批策略：${MODE_PAIR_APPROVAL_POLICY}（同时生效）`,
+    );
+    expect(sandboxModeReceipt('read-only', { policy: 'ask', restored: true })).toBe(
+      '沙箱模式：read-only（即刻生效于后续工具调用）；审批策略恢复为 ask（同时生效）',
     );
   });
 
