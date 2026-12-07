@@ -17,6 +17,7 @@ import { BaseError, type AgentToolResult, type ToolDefinition } from '../../src/
 import { Type } from 'typebox';
 import {
   adjudicateToolLegDenial,
+  AUTO_APPROVE_ESCALATION_DENIED_REASON,
   autoApproveEscalationDenial,
   canonicalPath,
   deriveWritableRoots,
@@ -27,6 +28,7 @@ import {
 } from '../../src/safety/index.js';
 import type {
   ApprovalOutcome,
+  ApprovalPolicyMode,
   ApprovalRequest,
   ConfinedArgv,
   SandboxMode,
@@ -202,8 +204,11 @@ export interface BashToolDeps {
   readonly currentMode: (sessionId?: string) => SandboxMode;
   /** 沙箱服务（三档一律包装——04 §8 定形②；缺席恒 fail-closed 拒裸跑） */
   readonly sandboxService?: SandboxService;
-  /** 升权审批面（缺席则升权请求 fail-closed 拒——不给「无审批静默放行」） */
-  readonly approval?: { ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome }> };
+  /** 升权审批面（缺席则升权请求 fail-closed 拒——不给「无审批静默放行」；policyMode 读面供真沙箱拒绝尾注〔S-B3〕消费） */
+  readonly approval?: {
+    ask(req: ApprovalRequest): Promise<{ outcome: ApprovalOutcome }>;
+    readonly policyMode?: ApprovalPolicyMode;
+  };
   /**
    * 会话授予根 live 取值器（六役 A1 复核定形——两道防线同根集，04 §7 补钉①
    * 六役定形注）：在场时 workspace-write 档沙箱可写根并入授予根——与 fs fence
@@ -507,16 +512,28 @@ export function createBashTool(deps: BashToolDeps): ToolDefinition {
               fatalDetails,
             );
           }
-          // 策略拒绝（denialSignatures 命中）：拒绝标记 + 真实 stderr + 升权提示
-          //（时长同铸——进程真跑过真计时；二轮乙 #1：正文刻意不分节，不带 combinedOutput
-          // 免 stderr 字面分节行触发合并替换吞掉升权提示，且不上浮 exitCode 守无码错误族定位）
+          // 策略拒绝（denialSignatures 命中）：拒绝标记 + 真实 stderr + 尾注
+          //（04 §9 L350 收尾注〔S-B3〕：auto-approve × 沙箱在座下升权恒被拒，不拼「发起升权」提示，
+          // 改拼与回执 (ii) 同源的原因句 AUTO_APPROVE_ESCALATION_DENIED_REASON；其余策略与无沙箱档沿旧拼
+          // escalationHintMarker()。时长同铸——进程真跑过真计时；二轮乙 #1：正文刻意不分节，不带
+          // combinedOutput 免 stderr 字面分节行触发合并替换吞掉尾注，且不上浮 exitCode 守无码错误族定位）
           const denied = confined.denialSignatures.some((sig) => lower.includes(sig.toLowerCase()));
           if (denied) {
+            let currentPolicy: ApprovalPolicyMode | undefined;
+            try {
+              currentPolicy = deps.approval?.policyMode;
+            } catch {
+              /* 坏词会话策略 getter 抛——降级按非 auto-approve 读（进程已走完沙箱尾段） */
+            }
+            const tailNote =
+              mode !== 'danger' && currentPolicy === 'auto-approve'
+                ? AUTO_APPROVE_ESCALATION_DENIED_REASON
+                : escalationHintMarker();
             return {
               content: [
                 {
                   type: 'text',
-                  text: `${sandboxDenialMarker(mode)}\n${result.stderr.trim()}\n${escalationHintMarker()}`,
+                  text: `${sandboxDenialMarker(mode)}\n${result.stderr.trim()}\n${tailNote}`,
                 },
               ],
               isError: true,

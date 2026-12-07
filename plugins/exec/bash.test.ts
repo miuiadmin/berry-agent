@@ -19,8 +19,10 @@ import { BaseError, getErrorCodeInfo, isKnownErrorCode } from '../../src/contrac
 import { EventDispatch } from '../../src/context/index.js';
 import {
   APPROVAL_ANSWER_EVENT,
+  AUTO_APPROVE_ESCALATION_DENIED_REASON,
   canonicalPath,
   createApprovalService,
+  escalationHintMarker,
   installSafetyGate,
 } from '../../src/safety/index.js';
 import type {
@@ -277,6 +279,52 @@ describe('createBashTool 沙箱消费三分类（stub 后端）', () => {
     expect(textOf(result)).toContain('[sandbox hint:');
     expect(textOf(result)).toContain('operation not permitted');
   });
+
+  // 码面冷读乙路 S-B3（04 §9 L350 收尾注）：auto-approve × 沙箱在座下受真沙箱拒绝不拼「发起升权」提示，
+  // 改拼与回执 (ii) 同源的原因句 AUTO_APPROVE_ESCALATION_DENIED_REASON；其余策略与无沙箱档沿旧拼升权提示
+  it(
+    '【修前红·S-B3】策略拒绝尾注：auto-approve × 沙箱在座不拼升权提示、改拼同源原因句；其余策略与 danger 沿旧拼升权提示',
+    { timeout: 15_000 },
+    async () => {
+      const denySandbox = stubSandbox("process.stderr.write('sandbox: operation not permitted\\n'); process.exit(1)");
+      const runWith = (mode: SandboxMode, policyMode: ApprovalPolicyMode) =>
+        createBashTool({
+          pipeline: createSpawnPipeline(),
+          workspaceRoot: () => process.cwd(),
+          currentMode: () => mode,
+          sandboxService: denySandbox,
+          approval: {
+            ask: async () => ({ outcome: 'rejected' as const }),
+            policyMode,
+          },
+        }).execute({ command: 'touch /etc/x' }, CTX);
+
+      // 1. auto-approve × workspace-write / read-only：不拼升权提示，拼同源原因句
+      for (const mode of ['workspace-write', 'read-only'] as const) {
+        const res = await runWith(mode, 'auto-approve');
+        expect(res.isError).toBe(true);
+        const text = textOf(res);
+        expect(text).toContain(`[sandbox: file access denied under ${mode}]`);
+        expect(text).toContain('operation not permitted');
+        expect(text).toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+        expect(text).not.toContain('[sandbox hint:');
+        expect(text).not.toContain('发起升权');
+      }
+      // 2. 其余策略（on-request / ask / never）× workspace-write：沿旧拼升权提示
+      for (const policy of ['on-request', 'ask', 'never'] as const) {
+        const res = await runWith('workspace-write', policy);
+        expect(res.isError).toBe(true);
+        const text = textOf(res);
+        expect(text).toContain(escalationHintMarker());
+        expect(text).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+      }
+      // 3. 无沙箱档（danger）× auto-approve（防御位——即便桩返回 denialSignatures 亦沿旧不进沙箱在座分支）
+      const dangerRes = await runWith('danger', 'auto-approve');
+      expect(dangerRes.isError).toBe(true);
+      expect(textOf(dangerRes)).toContain(escalationHintMarker());
+      expect(textOf(dangerRes)).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+    },
+  );
 
   it(
     '【二轮乙 #1 修前红】策略拒绝双流非空不带 combinedOutput / exitCode；fatal 同样不上浮 exitCode',

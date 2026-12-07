@@ -36,6 +36,10 @@
  *   enter / esc / q / ctrl+c 四键在缺省位皆落取消路（保守值）；
  * - **先收副屏再回调**（picker 族同序律）：onConfirm / onCancel 二择一恰一次，
  *   闭锁后残键零二次回调；ctrl+d = 先收屏再转退出柄（件族同律——不切档）；
+ * - **外部收屏结算**（07 §4.1 L322 2026-12-07 主控收尾注〔F-B2〕）：ask 扇出 /
+ *   collapseAltScreen / stop 不经键面收屏——经 OverlayContent.onClosed 单源钩闭锁并
+ *   通知装配位（`onClosed` 选项：结算挂起的策略回执、清空待发位）；内部键面已收口时
+ *   幂等零动作。确认 / 取消 / ctrl+d / 外部收屏——任一收场路上 onClosed 选项至多一次；
  * - **矮窗保底**：固行 = 头行 + 两选项 + 页脚恒在；后果句块（陈述 → 空 →
  *   警示 → 空）矮窗按优先级让位（Wave 1b 冷读闸乙-5——先让尾空行与中空行、再
  *   让陈述段、最后让警示段尾行，红字警示段首行保留到最后；陈述段内部让位序
@@ -250,6 +254,12 @@ export interface DangerTierConfirmOptions {
   readonly onExit: () => void;
   /** 退出进程柄（ctrl+d——先收屏再转） */
   readonly onQuit?: () => void;
+  /**
+   * 非确认/非取消收场回调（AltScreenHost.close / ViewStack.closeEntry 经 OverlayContent.onClosed
+   * 单源触发，或 ctrl+d 退场——07 §4.1 L322 收尾注〔F-B2〕）：供装配位结算并给形挂起策略回执并清空
+   * 待发位；内部确认/取消收口由 `onConfirm` / `onCancel` 各自结算，不重复调本回调。
+   */
+  readonly onClosed?: () => void;
   /** 主题（头行 accent / 警示段 error 色 / 在选行样式派生——缺省 DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
 }
@@ -300,6 +310,7 @@ export class DangerTierConfirm implements OverlayContent {
   private readonly onCancel: () => void;
   private readonly onExit: () => void;
   private readonly onQuit: (() => void) | undefined;
+  private readonly onClosedCallback: (() => void) | undefined;
   /** 光标行（0 = 取消——缺省落否定项） */
   private cursor = 0;
   /** 结算闭锁（确认与取消两路共闭——残键零二次回调） */
@@ -325,6 +336,7 @@ export class DangerTierConfirm implements OverlayContent {
     this.onCancel = options.onCancel;
     this.onExit = options.onExit;
     this.onQuit = options.onQuit;
+    this.onClosedCallback = options.onClosed;
     this.copy = dangerConfirmCopyOf(options.policy);
     this.choices = [
       { label: DANGER_CONFIRM_CANCEL, hint: DANGER_CONFIRM_CANCEL_HINT },
@@ -434,9 +446,11 @@ export class DangerTierConfirm implements OverlayContent {
     if (this.settled) return true;
     const k = asKey(event);
     if (k !== null && k.phase !== 'release') {
-      // ctrl+d = 先收屏再转退出柄（件族同律——退进程路不切档、不发取消回执）
+      // ctrl+d = 先收屏再结算悬垂回执并转退出柄（件族同律——退进程路不切档、不发取消回执；
+      // 但若装配位有挂起策略回执须随退场清算——07 §4.1 L322 收尾注〔F-B2〕全收场路不变量）
       if (k.ctrl && !k.alt && !k.shift && !k.meta && k.key === 'd') {
         this.close();
+        this.onClosedCallback?.();
         this.onQuit?.();
         return true;
       }
@@ -481,6 +495,19 @@ export class DangerTierConfirm implements OverlayContent {
       }
     }
     return true; // 未消费键终局吞（模态独占）
+  }
+
+  /**
+   * 外部收屏通知（OverlayContent.onClosed——AltScreenHost.close / ViewStack.closeEntry 单源位调，
+   * 07 §4.1 L322 2026-12-07 主控收尾注〔F-B2〕）：外部收屏路（ask 扇出 / collapseAltScreen /
+   * stop）不经面板键面，若面板尚未通过内部键面结算（确认 / 取消 / ctrl+d），在此闭锁并通知装配位
+   * 结算（发射挂起策略回执、清空待发位）；内部键面收口（`this.close()` 已先行置 `this.settled = true`）
+   * 时幂等零动作，确保确认 / 取消各自完成后由其回调结算、不提前误判档位。
+   */
+  onClosed(): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.onClosedCallback?.();
   }
 
   /** 取消路（保守值——留原档）：收屏后回调 onCancel 恰一次 */

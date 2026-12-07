@@ -68,7 +68,7 @@ import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 import { createHostRuntime, HOST_MIGRATION_TAIL } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
 import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME } from './settings-store.js';
-import { sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
+import { AUTO_APPROVE_SEATED_RECEIPT_NOTE, sandboxModeReceipt, thinkingLevelReceipt } from './session-tier-copy.js';
 import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
 import {
   countRunningTasksForQuit,
@@ -5965,6 +5965,71 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await quitTui(entry, io);
     }
   });
+
+  // 码面冷读乙路 F-B2（07 §4.1 L322 收尾注）：并给形开 R03 确认闸窗内到达外部审批询问 →
+  // UiCore.ask 触发 collapseAltScreen 外部收屏（闸既未确认也未取消）→ 策略回执必须随收屏结算发射
+  // 恰一次且带沙箱在座尾注；pendingPolicyReceipt 结算即清，其后纯档位形零补发。
+  // 两驱动各一把：inline（AltScreenHost.close 单源位调 onClosed）/ owned（ViewStack.closeEntry 单源位转发）
+  it.each(['inline', 'owned'] as const)(
+    '【修前红·F-B2】并给 danger 开 R03 闸窗内遇外部审批收屏（%s）：策略回执随收屏结算发射恰一条且带尾注；其后纯档位形零补发',
+    async (transcriptMode) => {
+      const stacks: ConversationStack[] = [];
+      const { entry, io } = await rigEntry(
+        rigDir(`tui-yolo-fb2-${transcriptMode}-data-`),
+        rigDir(`tui-yolo-fb2-${transcriptMode}-ws-`),
+        {
+          flags: { noPlugins: false, debug: false, approval: 'ask' },
+          transcriptMode,
+          onStack: (stack) => void stacks.push(stack),
+        },
+      );
+      notifyCapture.calls.length = 0; // 发射账清零（模块级累积）
+      try {
+        await until(() => io.output.includes(FOOTER_READY));
+        const stack = stacks[0]!;
+        const sid = stack.channels.focusedId!;
+        const tierTraceOf = (sessionId: string): string[] =>
+          stack
+            .driverOf(sessionId)!
+            .session.events()
+            .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+            .map((event) =>
+              event.type === 'sandbox/mode'
+                ? `mode:${(event.data as { mode: string }).mode}`
+                : `policy:${(event.data as { policy: string }).policy}:${(event.data as { source: string }).source}`,
+            );
+        // 1. 并给形开 R03 确认闸（策略半边已落、策略回执挂起待档位半边结算）
+        let mark = io.output.length;
+        io.send(`/permissions danger --approval-policy=${MODE_PAIR_APPROVAL_POLICY}\r`);
+        await until(() => io.output.slice(mark).includes(CONFIRM_TITLE));
+        // 2. 闸窗内审批询问到达 → UiCore.ask 收屏扇出（collapseAltScreen → AltScreenHost.close / ViewStack.closeEntry）
+        const ask = stack.channels.askApproval(sid, {
+          approvalId: 'ap-fb2-external-close',
+          summary: '修改 config.ts',
+          toolName: 'write',
+        });
+        await until(() => stripAnsi(io.output.slice(mark)).includes('要进行以下修改吗？'));
+        // 3. 断言：策略回执随外部收屏结算发射恰一条、带沙箱在座尾注；会话事件恰 policy:auto-approve:explicit（未切 danger）
+        const policyReceipts = (): Array<{ readonly message: string; readonly level?: string }> =>
+          notifyCapture.calls.filter((call) => call.message.startsWith(`审批策略：${MODE_PAIR_APPROVAL_POLICY}（`));
+        expect(policyReceipts()).toHaveLength(1);
+        expect(policyReceipts()[0]!.message).toContain(AUTO_APPROVE_SEATED_RECEIPT_NOTE);
+        expect(tierTraceOf(sid)).toEqual([`policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`]);
+        // 4. 结掉在飞审批，再跑一条纯档位形 → 待发位已清，策略回执总数仍恰 1（零补发）
+        io.send('n');
+        expect(await ask).toBe('reject');
+        mark = io.output.length;
+        io.send('/permissions read-only\r');
+        await until(() => io.output.slice(mark).includes('计划 · '));
+        expect(policyReceipts()).toHaveLength(1);
+        expect(tierTraceOf(sid)).toEqual([`policy:${MODE_PAIR_APPROVAL_POLICY}:explicit`, 'mode:read-only']);
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        await quitTui(entry, io);
+      }
+    },
+  );
 
   it('模式对 · 恢复值 = 最近一条 explicit ?? boot：显式 never → 经 R03 进 danger（配对）→ 切出恢复为 never（其后 mode-pair 条目不改写恢复基线）', async () => {
     const stacks: ConversationStack[] = [];

@@ -1632,7 +1632,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       mode: string,
       options?: {
         readonly explicitPolicy?: string;
-        /** 档位半边结算回调（并给形的策略回执延后到此发射——取消 / 闸开不出 / 直切 / 确认四路） */ readonly onSettled?: () => void;
+        /** 档位半边结算回调（并给形的策略回执延后到此发射——确认 / 取消 / 闸开不出 / 直切 / 会话已不在 / 外部收屏全收场路恰一次） */ readonly onSettled?: () => void;
       },
     ): void => {
       // 配对位规则（显式位优先——07 §4.1 L322 本日批注 ②）：本次命令携显式策略（内联形
@@ -1697,6 +1697,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
                 ...(explicitPolicy !== undefined ? { explicitPolicy } : {}),
                 pairPolicy: MODE_PAIR_APPROVAL_POLICY,
               },
+              // 外部收屏路（ask 扇出 / collapseAltScreen / stop / ctrl+d——07 §4.1 L322 收尾注〔F-B2〕）：
+              // 闸既未确认也未取消时仍经 AltScreenHost / ViewStack onClosed 单源位触发 settled → emitPolicyReceipt
+              settled,
             )
           ) {
             // 副屏占用——闸开不出来就不进档（无绕过）
@@ -1857,8 +1860,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const applyApprovalPolicy = (
       policy: string,
       tier: SandboxMode | undefined,
-      // 回执发射时机（主控承落码增补报告 §9.2 定读）：纯策略形立即发；并给形由档位半边的结算点触发
-      //（R03 闸取消 / 闸开不出 / 直切 / 确认回调——四处结算后各发一次）
+      // 回执发射时机（主控承落码增补报告 §9.2 定读 + F-B2 收尾注）：纯策略形立即发；并给形由档位半边全收场路
+      // 结算触发（确认 / 取消 / 闸开不出 / 直切 / 会话已不在 / 外部收屏——任一路恰一次、结算即清）
       emitReceipt: () => void = emitPolicyReceipt,
     ): void => {
       const sid = stack.channels.focusedId ?? session.sessionId;

@@ -4195,7 +4195,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 的会话 fold 现值——读失败不开闸，归装配位）/ 本次命令的显式策略词 / 配对目标策略词；
    * 本层只透传给面板件取形（channels 不 import conversation / host——策略词由宿主注入）。
    */
-  openDangerTierConfirm(onConfirm: () => void, onCancel: () => void, policy: DangerConfirmPolicyInput): boolean {
+  openDangerTierConfirm(
+    onConfirm: () => void,
+    onCancel: () => void,
+    policy: DangerConfirmPolicyInput,
+    onClosed?: () => void,
+  ): boolean {
     if (this.hasOpenPanel()) return false;
     const handle = this.driver.openFull(
       new DangerTierConfirm({
@@ -4206,6 +4211,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         theme: this.theme, // 头行 accent / 警示段 error 色 / 在选行样式派生
         onExit: () => this.closeAlt(),
         onQuit: this.quitFromOverlay(),
+        // 外部收屏单源钩（07 §4.1 L322 收尾注〔F-B2〕）：经 AltScreenHost / ViewStack onClosed 通知宿主结算
+        ...(onClosed !== undefined ? { onClosed } : {}),
       }),
     );
     if (handle === null) return false;

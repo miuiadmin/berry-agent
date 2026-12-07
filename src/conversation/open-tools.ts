@@ -265,8 +265,14 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
           // 授予根 live 透传（六役 A1 复核定形——两道防线同根集）：bash 沙箱
           // workspace-write 档可写根并入授予根，与 fence 同 live 源
           ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
-          // 升权审批面绑本会话审批服务（结构窄面 {ask}——ApprovalService 满足）
-          approval: { ask: (req) => approvalWiring.approval.ask(req) },
+          // 升权审批面绑本会话审批服务（结构窄面 {ask, policyMode}——ApprovalService 满足；
+          // policyMode getter 现读本会话审批策略，供 bash 腿真沙箱拒绝尾注〔04 §9 L350 S-B3〕消费）
+          approval: {
+            ask: (req) => approvalWiring.approval.ask(req),
+            get policyMode() {
+              return approvalWiring.approval.policyMode;
+            },
+          },
           // 呈现消毒器同一闭包（升权 ask 携 toolCall——与守门 (6) 同一 scrub seam）
           ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
         })

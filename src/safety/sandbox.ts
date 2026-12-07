@@ -423,6 +423,13 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
 export const AUTO_APPROVE_ESCALATION_DENIED_PREFIX = '[sandbox: escalation denied]';
 
 /**
+ * `auto-approve` 档不发起升权原因句（单源——回执 (ii) `autoApproveEscalationDenial` 与 bash 腿
+ * 真沙箱拒绝尾注同引；04 §9 L350 2026-12-07 主控收尾注〔S-B3〕：`auto-approve` × 沙箱在座下
+ * 受真沙箱拒绝不拼 `escalationHintMarker()`，改拼本句，防模型循提示申请必拒升权白走一轮）。
+ */
+export const AUTO_APPROVE_ESCALATION_DENIED_REASON = '审批策略 auto-approve 不发起询问，也不授予沙箱外权限';
+
+/**
  * `auto-approve` 档「围禁面之外的动作被拒」回执（`mode` = 当前沙箱档——拒收前缀沿既有
  * `sandboxDenialMarker(mode)` 形；04 §9 L350 主控收尾注 ①(i) 定句逐字
  * ——2026-12-07 全自动审批策略值批；07 §4.4 律二三段式：未执行 / 原因 / 出路；出路句
@@ -444,7 +451,7 @@ export function autoApproveOutsideDenial(mode: SandboxMode, summary: string): st
  */
 export function autoApproveEscalationDenial(): string {
   return (
-    `${AUTO_APPROVE_ESCALATION_DENIED_PREFIX} 未执行：沙箱升权申请。审批策略 auto-approve 不发起询问，也不授予沙箱外权限；` +
+    `${AUTO_APPROVE_ESCALATION_DENIED_PREFIX} 未执行：沙箱升权申请。${AUTO_APPROVE_ESCALATION_DENIED_REASON}；` +
     '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。'
   );
 }

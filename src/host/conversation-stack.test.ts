@@ -8,7 +8,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { execPath } from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { Type } from 'typebox';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessageEventStream,
@@ -18,7 +20,13 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { CORE_EVENT_TYPE_NAMES, isStandardMessage } from '../contracts/index.js';
-import type { AgentMessage, ApprovalAskAnswer, ApprovalAskRequest, SessionEvent } from '../contracts/index.js';
+import type {
+  AgentMessage,
+  ApprovalAskAnswer,
+  ApprovalAskRequest,
+  SessionEvent,
+  ToolDefinition,
+} from '../contracts/index.js';
 import type { AgentEvent } from '../agent/index.js';
 import { materializeHostFace } from '../contracts/api.js';
 import type { SessionEnvelope, UiBackend } from '../channels/index.js';
@@ -45,7 +53,13 @@ import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import { fauxProvider } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
-import { createSandboxService, DEFAULT_APPROVAL_POLICY } from '../safety/index.js';
+import {
+  AUTO_APPROVE_ESCALATION_DENIED_REASON,
+  createSandboxService,
+  DEFAULT_APPROVAL_POLICY,
+  escalationHintMarker,
+} from '../safety/index.js';
+import type { ConfinedArgv, SandboxService } from '../safety/index.js';
 import type { WorktreeService } from '../tools/index.js';
 import { SessionLog, deriveMessages, isInterTurnEvent } from '../session/index.js';
 // persist 域类型经公开面 index 取（模块边界执法——测试文件同律，不深挖 store.js）
@@ -1023,6 +1037,170 @@ describe('审批 always 回写与策略表免问（批 12f-4——04 §9 粘性�
     expect(JSON.stringify(results.find((r) => r.toolCallId === 't-yolo-3'))).toContain('EXEC_GIT_PUSH_DENIED');
     expect(decisions.find((d) => d.toolCallId === 't-yolo-3')?.reason).not.toBe('policy-auto-approve');
     expect(backend.requests).toHaveLength(0);
+    await rt.shutdown();
+  });
+
+  // 码面冷读乙路 S-B2（锁 (g) 补齐）：auto-approve × danger 下宿主侧工具经守门放行（零审批问询），
+  // 但工具体内调 ctx.ui.confirm 属交互提问原语而非审批问询——照常到达 UI 后端并返回用户答案
+  it('【S-B2 · 锁(g)】auto-approve × danger：宿主侧工具免审批放行（policy-auto-approve），体内 ctx.ui.confirm 照常到达后端', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    let stack!: ReturnType<typeof createConversationStack>;
+    const confirmCalls: string[] = [];
+    const approvalCalls: ApprovalAskRequest[] = [];
+    let uiCtx!: ReturnType<typeof createPluginContext>['ctx'];
+
+    // 注册一个调用 ctx.ui.confirm 的宿主侧自定义工具（经 bootTools 全局层走真守门行 + 真管道——
+    // 与 issue 起会腿 / 操控三件同注册位；ctx.ui 接 stack.channels 真身——assembly.ts channelsUi 同形）
+    const interactiveTool: ToolDefinition = {
+      name: 'deploy_confirm_tool',
+      description: '调用 ctx.ui.confirm 询问用户确认',
+      parameters: Type.Object({}),
+      execute: async (_args, toolCtx) => {
+        const ok = await uiCtx.ui.confirm('确认发起发布？', {
+          ...(toolCtx.sessionId !== undefined ? { sessionId: toolCtx.sessionId } : {}),
+        });
+        return { content: [{ type: 'text', text: ok ? 'confirmed-by-user' : 'cancelled-by-user' }] };
+      },
+    };
+
+    stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'danger',
+      approvalPolicy: 'auto-approve',
+      bootTools: () => [interactiveTool],
+    });
+    // 插件上下文按 assembly.ts 同形接 stack.channels（confirm 通道真身）
+    uiCtx = createPluginContext({
+      pluginId: 'acme-ui-ask',
+      scope: Scope.createRoot(),
+      dispatch: stack.dispatch,
+      hostFace: materializeHostFace({
+        version: '0.1.0-alpha.1',
+        apiVersion: '1.0',
+        capabilities: [],
+        experimentalKeys: [],
+      }),
+      channelsUi: {
+        notify: (message, opts) => stack.channels.notify('', message, opts),
+        confirm: (sid, message, opts) => stack.channels.confirm(sid, message, opts),
+        select: (sid, message, choices, opts) => stack.channels.select(sid, message, choices, opts),
+        input: (sid, message, opts) => stack.channels.input(sid, message, opts),
+        questions: (sid, questions, opts) => stack.channels.questions(sid, questions, opts),
+        setStatus: (sid, status) => stack.channels.setStatus(sid, status),
+        setWidget: (sid, node) => stack.channels.setWidget(sid, node),
+        hasAudience: () => stack.channels.hasAudience(),
+        isSessionLive: (sid) => stack.manager.isLive(sid),
+      },
+    }).ctx;
+
+    // 应答后端：confirm 能力位在（ UiBackend.confirm(message, opts)——会话位由核按锚补齐）、
+    // 审批能力位在（若被问即记账并拒——零问询即零记账）
+    const backend: UiBackend<AgentMessage> = {
+      id: 'ui-and-approver',
+      capabilities: {
+        notify: true,
+        confirm: true,
+        select: false,
+        input: false,
+        approval: true,
+        setStatus: true,
+        setWidget: false,
+      },
+      hasAudience: () => true,
+      notify: () => {},
+      onEnvelope: () => {},
+      onRepaint: () => {},
+      confirm: async (message) => {
+        confirmCalls.push(message);
+        return true;
+      },
+      askApproval: async (_sid, request) => {
+        approvalCalls.push(request);
+        return 'reject';
+      },
+    };
+    stack.channels.addBackend(backend);
+
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+    faux.setResponses([() => toolCallOf('t-ui-confirm', 'deploy_confirm_tool', {}), () => messageOf('stop')]);
+    const receipt = await stack.submitText(session.sessionId, '跑交互工具');
+    expect(receipt).toMatchObject({ status: 'completed' });
+
+    const decisions = dataOf(log, 'gate/decision') as Array<{ toolCallId: string; decision: string; reason: string }>;
+    const results = dataOf(log, 'tool/result') as Array<{ toolCallId: string; error?: true; content: unknown }>;
+    // 1. 审批面零问询，守门行以 policy-auto-approve 放行
+    expect(approvalCalls).toHaveLength(0);
+    expect(dataOf(log, 'approval/asked')).toHaveLength(0);
+    expect(decisions.find((d) => d.toolCallId === 't-ui-confirm')).toMatchObject({
+      decision: 'allow',
+      reason: 'policy-auto-approve',
+    });
+    // 2. 工具体内的 ctx.ui.confirm 照常到达后端并返回用户答案
+    expect(confirmCalls).toEqual(['确认发起发布？']);
+    expect(JSON.stringify(results.find((r) => r.toolCallId === 't-ui-confirm'))).toContain('confirmed-by-user');
+    await rt.shutdown();
+  });
+
+  // 码面冷读乙路 S-B3 栈级接线锁（open-tools.ts approval.policyMode live getter → createBashTool）：
+  // 会话内切 auto-approve 后真沙箱拒绝不拼升权提示、改拼同源原因句；切回 on-request 后沿旧拼升权提示
+  it('【S-B3 · 栈级接线】open-tools 透传 policyMode live getter：会话内切 auto-approve 拒回执不拼升权提示，切回 on-request 恢复升权提示', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }] });
+    // stub 沙箱：模拟真实沙箱策略拒绝（denialSignatures 命中——不依赖平台真沙箱）
+    const denySandbox: SandboxService = {
+      confine: (): ConfinedArgv => ({
+        argv: [execPath, '-e', "process.stderr.write('sandbox: operation not permitted\\n'); process.exit(1)"],
+        enforcement: 'full',
+        denialSignatures: ['operation not permitted'],
+        runnerFailureRules: [],
+      }),
+      registerBackend: () => () => {},
+      listBackends: () => [],
+    };
+    const scope = Scope.createRoot();
+    const pipeline = createSpawnPipeline();
+    scope.provide('exec', {
+      createBashTool: (deps: ExecSessionDeps) => createBashTool({ pipeline, sandboxService: denySandbox, ...deps }),
+    });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      workspace: () => ws,
+      sandboxMode: () => 'workspace-write',
+      approvalPolicy: 'on-request',
+      scope,
+    });
+    stack.channels.addBackend(new ApprovalBackend('approve'));
+    const session = stack.openStartupSession(ws);
+    const log = stack.driverOf(session.sessionId)!.session;
+
+    // 1. 会话内切 auto-approve（沙箱仍在 workspace-write）→ 拒绝回执拼同源原因句、不拼升权提示
+    setSessionApprovalPolicy(log, 'auto-approve', 'explicit');
+    faux.setResponses([() => toolCallOf('t-sb3-auto', 'bash', { command: 'touch /etc/x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, 'auto-approve 下触发拒绝')).toMatchObject({ status: 'completed' });
+    const results1 = dataOf(log, 'tool/result') as Array<{ toolCallId: string; content: unknown }>;
+    const autoText = JSON.stringify(results1.find((r) => r.toolCallId === 't-sb3-auto'));
+    expect(autoText).toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+    expect(autoText).not.toContain('[sandbox hint:');
+
+    // 2. 同一会话切回 on-request → live getter 感知切换，拒绝回执恢复拼升权提示
+    setSessionApprovalPolicy(log, 'on-request', 'explicit');
+    faux.setResponses([() => toolCallOf('t-sb3-onreq', 'bash', { command: 'touch /etc/x' }), () => messageOf('stop')]);
+    expect(await stack.submitText(session.sessionId, 'on-request 下触发拒绝')).toMatchObject({ status: 'completed' });
+    const results2 = dataOf(log, 'tool/result') as Array<{ toolCallId: string; content: unknown }>;
+    const onReqText = JSON.stringify(results2.find((r) => r.toolCallId === 't-sb3-onreq'));
+    expect(onReqText).toContain(escalationHintMarker());
+    expect(onReqText).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
     await rt.shutdown();
   });
 

@@ -532,4 +532,101 @@ describe('DangerTierConfirm 陈述段四行三形（取形纯函数 + 渲染同�
     // 最小形（07 §9 L322 主控补充注〔承乙路 S1〕②）：首行 + 次行两行已载风险事实与策略变化——两行在场时首行整段 + 次行首折行
     expect(statementAreaAt(firstTwo)).toEqual([...lineRows(0), ...lineRows(1)]);
   });
+
+  it('外部收屏钩（OverlayContent.onClosed——F-B2）：未结算时触发一次且闭锁残键；内部确认/取消收屏不重调；ctrl+d 亦结算一次', () => {
+    let closed = 0;
+    let confirmed = 0;
+    let cancelled = 0;
+    // 1. 外部收屏（不经键面）：触发 onClosed 恰一次，二次调用幂等，此后按键零确认/零取消
+    const ext = new DangerTierConfirm({
+      onConfirm: () => {
+        confirmed += 1;
+      },
+      onCancel: () => {
+        cancelled += 1;
+      },
+      onClosed: () => {
+        closed += 1;
+      },
+      policy: { currentPolicy: 'ask', pairPolicy: PAIR },
+      sessionId: 's-ext',
+      onExit: () => {},
+    });
+    ext.onClosed();
+    ext.onClosed();
+    ext.handleEvent({ kind: 'key', key: 'down', ctrl: false, alt: false, shift: false, meta: false, phase: 'press' });
+    ext.handleEvent({ kind: 'key', key: 'enter', ctrl: false, alt: false, shift: false, meta: false, phase: 'press' });
+    expect({ closed, confirmed, cancelled }).toEqual({ closed: 1, confirmed: 0, cancelled: 0 });
+
+    // 2. 内部确认收口（onExit 同步触发 onClosed）：不重调 options.onClosed，只走 onConfirm
+    closed = 0;
+    confirmed = 0;
+    let confirmPanel!: DangerTierConfirm;
+    confirmPanel = new DangerTierConfirm({
+      onConfirm: () => {
+        confirmed += 1;
+      },
+      onCancel: () => {
+        cancelled += 1;
+      },
+      onClosed: () => {
+        closed += 1;
+      },
+      policy: { currentPolicy: 'ask', pairPolicy: PAIR },
+      sessionId: 's-confirm',
+      onExit: () => {
+        // 模拟 AltScreenHost.close / ViewStack.closeEntry 在收屏时同步回调 content.onClosed()
+        confirmPanel.onClosed();
+      },
+    });
+    confirmPanel.handleEvent({
+      kind: 'key',
+      key: 'down',
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press',
+    });
+    confirmPanel.handleEvent({
+      kind: 'key',
+      key: 'enter',
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press',
+    });
+    expect({ closed, confirmed, cancelled }).toEqual({ closed: 0, confirmed: 1, cancelled: 0 });
+
+    // 3. ctrl+d 退场：先收屏再结算一次 + 转 onQuit
+    closed = 0;
+    let quit = 0;
+    let quitPanel!: DangerTierConfirm;
+    quitPanel = new DangerTierConfirm({
+      onConfirm: () => {},
+      onCancel: () => {},
+      onClosed: () => {
+        closed += 1;
+      },
+      onQuit: () => {
+        quit += 1;
+      },
+      policy: { currentPolicy: 'ask', pairPolicy: PAIR },
+      sessionId: 's-quit',
+      onExit: () => {
+        quitPanel.onClosed();
+      },
+    });
+    quitPanel.handleEvent({
+      kind: 'key',
+      key: 'd',
+      ctrl: true,
+      alt: false,
+      shift: false,
+      meta: false,
+      phase: 'press',
+    });
+    expect({ closed, quit }).toEqual({ closed: 1, quit: 1 });
+  });
 });
