@@ -7044,6 +7044,50 @@ describe('记缺省即刷新进程内基线（2026-12-07 规范先行批注—�
     io.send('\x04');
     expect(await entry).toBe(0);
   });
+
+  it('(9) 焦点会话未开驱动早返形不变锁（码面冷读甲 S1——变异 N1d）：回执「先进入一个会话，再切换模型」、零 session/model 事件、第八键不写、基线不刷——零事件零写键即零刷新（回执与状态一致）', async () => {
+    const dataDir = rigDir('entry-mdr9-data-');
+    const ws = rigDir('entry-mdr9-ws-');
+    seedDurableDefault(dataDir);
+    // 第一程：启动会话 s1 与 /new 会话 s2 各落一轮（两行皆持久）
+    const r1 = await rigModelDefault(dataDir, ws);
+    await until(() => r1.io.output.includes('工作区写 · '));
+    r1.faux.setResponses([() => messageOf(), () => messageOf()]);
+    const s1 = r1.stack.channels.focusedId!;
+    r1.io.send('一轮\r');
+    await until(() => r1.io.output.includes('ok'));
+    r1.io.send('/new\r');
+    await until(() => r1.io.output.includes('新会话：'));
+    const r1Before = r1.io.output.length;
+    r1.io.send('二轮\r');
+    await until(() => r1.io.output.slice(r1Before).includes('ok'));
+    r1.io.send('\x04');
+    expect(await r1.entry).toBe(0);
+
+    // 第二程：启动续接 cwd 最新（s2 有驱动）；s1 为冷行——焦点直接落 s1（未开驱动）
+    const r2 = await rigModelDefault(dataDir, ws);
+    await until(() => r2.io.output.includes('工作区写 · '));
+    expect(r2.stack.driverOf(s1)).toBeUndefined();
+    await r2.stack.channels.focus(s1);
+    expect(r2.stack.channels.focusedId).toBe(s1);
+    expect(r2.stack.driverOf(s1)).toBeUndefined(); // 焦点会话未开驱动
+    const changesBefore = r2.stack.modelChangesOf(s1).length;
+    r2.io.send('/model\r');
+    await until(() => stripAnsi(r2.io.output).includes('切换模型'));
+    r2.io.output = '';
+    r2.io.send('\x1b[B');
+    r2.io.send('\r');
+    await until(() => receiptSeen(r2.io, '先进入一个会话，再切换模型'));
+    // 三读面一次对账（N1d——刷新挪到驱动早返之前即基线暗变而回执称未切换）
+    expect({
+      baseline: r2.stack.model,
+      durable: readHostSettings(dataDir).settings.defaultModel,
+      modelChangesDelta: r2.stack.modelChangesOf(s1).length - changesBefore,
+    }).toEqual({ baseline: M1, durable: M1, modelChangesDelta: 0 });
+    expect(receiptSeen(r2.io, '模型已切换')).toBe(false);
+    r2.io.send('\x04');
+    expect(await r2.entry).toBe(0);
+  });
 });
 
 describe('Wave 3b 审批面板宿主装配接线（R148(a) onFocusSession / sessionTitleOf / approvalId 决策行）', () => {
