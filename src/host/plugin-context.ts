@@ -341,20 +341,20 @@ export interface PluginContextOptions {
   /** 命令注册表（缺席同上） */
   readonly commands?: CommandRegistryLike;
   /**
-   * 钩子派发段 guard 开合面（03 §3.4 执法形——cache 经济批 ca-3）：全局
-   * guard 真身住装配根（host/hook-dispatch-guard 单实例），此处收 enter/exit
-   * 窄面——withCallbackWindow（钩子派发两腿专用包裹）随回调窗同步开合深度
-   * 计数；llm 双入口只读面经装配另路注入（本面不持）。**只包钩子派发不包
-   * 工具执行体**（03 §3.4 只禁钩子段——enterHostCallback 外包的工具执行期
-   * 不经本面）。缺席 = 不计数（直测形）——llm 侧执法面亦缺席时整体不执法。
+   * 钩子派发段 guard 开合面（03 §3.4 执法载体）：全局 guard 真身住装配根
+   * （host/hook-dispatch-guard 单实例），此处收 run 窄面——withCallbackWindow
+   * （钩子派发两腿专用包裹）以之包 handler 全执行段（窗的作用域 = 该次派发
+   * 的异步语境，派发收口即闭窗）；llm 双入口只读面经装配另路注入（本面不
+   * 持）。**只包钩子派发不包工具执行体**（03 §3.4 只禁钩子段——
+   * enterHostCallback 外包的工具执行期不经本面）。缺席 = 不开窗（直测形）
+   * ——llm 侧执法面亦缺席时整体不执法。
    */
   readonly hookDispatchGuard?: {
-    readonly enter: () => void;
-    readonly exit: () => void;
+    readonly run: <T>(fn: () => T | Promise<T>) => Promise<T>;
     /**
      * 窗内只读判定（ix-2——ctx.ui 阻塞三件钩子窗禁律）：真身 createHookDispatchGuard
-     * 本有此读位（HookDispatchGuardFace 同形）；窄面此前只收开合两法，本批扩
-     * 只读位供 ctx.ui 窗判（判序窗判前置锚判——窗内即使显式 sessionId 亦拒）。
+     * 本有此读位（HookDispatchGuardFace 同形）；窄面此前只收开合面（现为一元 run），
+     * ix-2 扩只读位供 ctx.ui 窗判（判序窗判前置锚判——窗内即使显式 sessionId 亦拒）。
      * 可选 = 测试替身零成本缺席（缺席 = 不执法窗判，同 llm 面缺席律）。
      */
     readonly inHookDispatch?: () => boolean;
@@ -732,21 +732,28 @@ export function createPluginContext(options: PluginContextOptions): PluginContex
   /**
    * 回调窗包裹：handler 体前后开合（同步/异步腿都收口——finally 恢复）。
    * 本包裹只用于钩子派发两腿（waterfall/notify）——回调窗与钩子派发段窗
-   * （guard 深度计数，03 §3.4 执法）同开同合；工具执行体走 loader 侧
-   * enterHostCallback 外包，不经本面（钩子段禁模型、工具段不禁的分界位）。
+   * （guard，03 §3.4 执法）同开同合；工具执行体走 loader 侧 enterHostCallback
+   * 外包，不经本面（钩子段禁模型、工具段不禁的分界位）。
+   *
+   * 派发段窗 = 该次派发的异步语境（非进程）：guard.run 以在窗旗起语境并包
+   * handler 全执行段，派发 Promise 收口即翻旗——handler 调用链上的续体读窗内，
+   * 与之无调用链关系的续体（他会话的请求 / 宿主后台压缩）读窗外；嵌套派发由
+   * 语境嵌套自然覆盖（内层收口只闭内层窗）。
    */
   const withCallbackWindow = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     hostCallbackDepth++;
-    options.hookDispatchGuard?.enter(); // 钩子派发段开窗（await 跨度覆盖 handler 全执行段）
     try {
       // 钩子派发段语境遮蔽（ix-2——07 §4.3 档位 2 两处遮蔽之一）：ambient
       // 命令锚不穿透进钩子 handler（钩子语境结构性无自动锚——单向原语 no-op
       // warn、阻塞三件另由窗判拒）。ALS.exit 语境跟随 async 执行：handler
       // 全执行段（含 await 续体）均在遮蔽内；fire-and-forget 尾链（派发收口
       // 后自起）在遮蔽外——ambient 锚自然恢复（「锚判随后自理」的边界即此）。
-      return await withoutSessionAnchor(fn);
+      // 嵌套序：guard 语境外层、锚遮蔽内层（两枚 AsyncLocalStorage 互不相扰）
+      const body = (): T | Promise<T> => withoutSessionAnchor(fn);
+      // 钩子派发段开窗（await 跨度覆盖 handler 全执行段；收口即闭窗——
+      // fire-and-forget 尾链窗外合法）。guard 缺席 = 直测形不开窗
+      return await (options.hookDispatchGuard !== undefined ? options.hookDispatchGuard.run(body) : body());
     } finally {
-      options.hookDispatchGuard?.exit(); // 派发收口即闭窗（fire-and-forget 尾链窗外合法）
       hostCallbackDepth--;
     }
   };

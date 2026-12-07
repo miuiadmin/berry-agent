@@ -416,15 +416,14 @@ export interface PluginBootOptions {
   /** core: 官方引用注册表（内置全启；缺省空——core 件随各件装配批入册） */
   readonly corePlugins?: readonly CorePluginReference[];
   /**
-   * 钩子派发段 guard 开合面（03 §3.4 执法形——cache 经济批 ca-3）：装配根
-   * 全局单实例 guard 的 enter/exit 窄面，透传 createPluginContext——钩子
-   * 派发两腿（waterfall/notify）随回调窗同步开合；llm 双入口只读面由
-   * conversation-stack 另路注入（同一 guard 两窄面）。缺席 = 不计数
-   * （直测形）。
+   * 钩子派发段 guard 开合面（03 §3.4 执法载体）：装配根全局单实例 guard 的
+   * run 窄面，透传 createPluginContext——钩子派发两腿（waterfall/notify）以之
+   * 包 handler 全执行段（窗的作用域 = 该次派发的异步语境，派发收口即闭窗）；
+   * llm 双入口只读面由 conversation-stack 另路注入（同一 guard 两窄面）。
+   * 缺席 = 不开窗（直测形）。
    */
   readonly hookDispatchGuard?: {
-    readonly enter: () => void;
-    readonly exit: () => void;
+    readonly run: <T>(fn: () => T | Promise<T>) => Promise<T>;
     /** 窗内只读判定（ix-2——ctx.ui 钩子窗禁律消费；真身本有，窄面扩只读位） */
     readonly inHookDispatch?: () => boolean;
   };
@@ -974,7 +973,8 @@ export async function bootPlugins(options: PluginBootOptions): Promise<PluginBoo
       commands: options.commands,
       llm: options.llm,
       promptSections,
-      // 钩子派发段 guard 开合面透传（ca-3——全部插件 ctx 共享同一全局深度计数）
+      // 钩子派发段 guard 开合面透传（全部插件 ctx 共享装配根同一 guard——窗的
+      // 作用域 = 该次派发的异步语境，llm 只读面须经同一实例才读得到本窗）
       ...(options.hookDispatchGuard !== undefined ? { hookDispatchGuard: options.hookDispatchGuard } : {}),
       // ctx.ui 消费腿通道核窄面 + 降档 warn 出口透传（ix-2——fork 级联共享
       // 单真身；缺席时阻塞三件/notify/hasAudience 响亮缺位、单向原语降档）

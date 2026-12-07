@@ -44,7 +44,7 @@ import { customThinkingBudgetsFor } from './custom-provider-factory.js';
  * （02 §4.1）——本域自持同形结构副本，装配注入。
  */
 export interface HookDispatchWindow {
-  /** true = 当前调用栈在钩子派发段内（深度 > 0） */
+  /** true = 当前续体在钩子派发段内（某个未收口派发的调用链上——嵌套时取最近一层未收口派发计） */
   readonly inHookDispatch: () => boolean;
 }
 
@@ -118,8 +118,9 @@ export function createStreamFn(
 ): StreamFn {
   return (context: LlmContext, options: StreamFnOptions, signal?: AbortSignal): AssistantStream => {
     // 钩子派发段前置查（03 §3.4）：钩子 handler 内 await 流式模型面 = 耦合
-    // 违法（fire-and-forget 尾链窗外合法——guard 深度随派发收口归零）；先于
-    // 模型解析（调用方违例与模型配置无关，最先判）
+    // 违法（fire-and-forget 尾链窗外合法——guard 窗随派发收口即闭；窗的作用域
+    // = 该次派发的异步语境，他会话的请求不被误拒）；先于模型解析（调用方违例
+    // 与模型配置无关，最先判）
     if (hookDispatch?.inHookDispatch() === true) {
       return errorStream(
         '钩子执行段禁模型调用（钩子 handler 内 await 流式即耦合；起异步任务不等结果合法）',

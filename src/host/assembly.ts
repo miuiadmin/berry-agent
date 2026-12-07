@@ -303,10 +303,11 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       else options.warn?.(message);
     },
   });
-  // 钩子派发段 guard（03 §3.4 执法形——cache 经济批 ca-3）：全局单实例深度
-  // 计数；两窄面分路注入——enter/exit 随 bootPlugins 透传插件 ctx（钩子派发
-  // 两腿开合）、只读面随 conversation-stack 注入 llm 双入口前置查
-  // （LLM_CALL_IN_HOOK）。同一真身保证「谁开窗谁可见」跨插件嵌套正确
+  // 钩子派发段 guard（03 §3.4 执法载体）：全局单实例（窗的作用域 = 该次派发
+  // 的异步语境——AsyncLocalStorage 语境存储随实例走，多实例互不可见）；两窄面
+  // 分路注入——run 随 bootPlugins 透传插件 ctx（钩子派发两腿包 handler 全执行
+  // 段）、只读面随 conversation-stack 注入 llm 双入口前置查（LLM_CALL_IN_HOOK）。
+  // 同一真身保证「谁开窗谁可见」跨插件嵌套正确
   const hookDispatchGuard = createHookDispatchGuard();
   // 披露第六件晚绑定槽（F2——2026-09-17 会话档位切换面批）：沙箱行数据源
   // 依赖 stack（会话事件读面 driverOf）与 logger（warn 降级位）——两者均在
@@ -1200,9 +1201,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
           runtime: rt,
           scope,
           dispatch,
-          // 钩子派发段 guard 开合面（ca-3——全部插件 ctx 钩子派发两腿开合同
-          // 一全局深度计数；只读面已随 stack 注入 llm 双入口，ctx.ui 窗判
-          // 消费同一真身只读位〔ix-2〕）
+          // 钩子派发段 guard 开合面（全部插件 ctx 钩子派发两腿共用装配根同一
+          // guard——窗的作用域 = 该次派发的异步语境；只读面已随 stack 注入
+          // llm 双入口，ctx.ui 窗判消费同一真身只读位〔ix-2〕）
           hookDispatchGuard,
           // ctx.ui 消费腿通道核窄面（ix-2——07 §4.3 消费腿条款）：ChannelsService
           // 七原语结构适配闭包（notify 首参空位——核层 void 该位恒扇出语义；
