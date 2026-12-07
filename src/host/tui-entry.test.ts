@@ -1047,6 +1047,11 @@ describe('runTuiEntry 装配序', () => {
     expect(io.output).toContain('/setup 向导');
     expect(io.output).toContain('/model 打开选择器');
     expect(io.output).toContain('docs/usage.md');
+    // 换模型键指路勘正（码面冷读甲 S4——07 篇 L253 / L336 R155 让位翻档：global.model-cycle
+    // 缺省键 ctrl+p 已撤下，模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表
+    // 同口径）：不再指已让位的 ctrl+p，改指 ctrl+x m
+    expect(io.output).toContain('ctrl+x m');
+    expect(io.output).not.toContain('ctrl+p 快速切换');
     io.send('q');
     await until(() => io.output.includes('\x1b[?1049l'));
     io.send('\x04');

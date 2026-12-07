@@ -2126,11 +2126,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             // 2026-09-28 模型渠道批 C-4 v2 文案）：首跑未配凭证用户的产品级
             // 指路（报错要诚实之外的「错了知道怎么改」面）——/setup 向导是
             // 主路（官方/自定义网关同场、当场生效），env 供血与换模型键为
-            // 手编路
+            // 手编路。换模型键指路（2026-12-07 勘正——07 篇 L253 / L336 R155 让位
+            // 翻档）：global.model-cycle 缺省键 ctrl+p 已撤下（现映射编辑器历史
+            // 位），模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表同口径
             title: '模型配置',
             lines: [
               '/setup 向导：选渠道（官方/自定义网关）→ 录 API key（明文）→ 立即生效',
-              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索，ctrl+p 快速切换）；更多方式见 docs/usage.md「模型配置」',
+              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索），或按 ctrl+x m 直达；更多方式见 docs/usage.md「模型配置」',
             ],
           },
           {
