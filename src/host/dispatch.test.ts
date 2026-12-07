@@ -204,11 +204,20 @@ describe('dispatchCli 非 TTY 指引覆盖带初始 prompt 的入口（R61——
     expect(HELP_TEXT).toContain('["<prompt>"]');
   });
 
+  // 07 L807 主控补充注（承规范冷读乙路 CAP_FIX B5 与说明级 S6）：CLI 顶层帮助句翻档——修前「-s danger -a on-request 即无沙箱免问的启动形」失实
+  it('【修前红】HELP_TEXT 启动形句翻档（2026-12-07 全自动审批策略值批）：全自动启动形 = -s danger -a auto-approve；-s danger -a on-request = 无沙箱、已知危险命令仍问', () => {
+    expect(HELP_TEXT).toContain(
+      '-s danger -a auto-approve 即全自动启动形（无沙箱、不发起审批询问）——显式启动旗标不弹确认',
+    );
+    expect(HELP_TEXT).toContain('-s danger -a on-request = 无沙箱、已知危险命令仍问');
+    expect(HELP_TEXT).not.toContain('-s danger -a on-request 即无沙箱免问的启动形');
+  });
+
   it('【修前红】HELP_TEXT 列 TUI 四旗标（R177 先行——短长两形、贴值分写、与 --preset 互斥括注）+ 单横线律句（未识别 - 词退 2、裸 - 除外）', () => {
     // 「全部旗标见 --help」是未识别旗标报文的指路——帮助文案必须列全四旗标（注随解析真源翻新）
     const line = HELP_TEXT.split('\n').find((l) => l.includes('-s/--sandbox'));
     expect(line).toBeDefined();
-    expect(line).toContain('-a/--approval <ask|on-request|never>');
+    expect(line).toContain('-a/--approval <ask|on-request|auto-approve|never>'); // 2026-12-07 闭集四值
     expect(line).toContain('--preset <名>');
     expect(line).toContain('-m/--model <模型>');
     const note = HELP_TEXT.split('\n').find((l) => l.includes('贴值'));

@@ -14,8 +14,9 @@
  * 本件只持呈现面文案（detail 行）与回执模板，不复制词表。
  */
 import type { ThinkingLevel } from '../contracts/index.js';
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import type { ApprovalPolicySource } from '../conversation/index.js';
-import type { SandboxMode } from '../safety/index.js';
+import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
 /**
  * 思考档位行说明（/thinking 副屏右段与 webui 档位浮层行集——2026-09-17 会话
@@ -81,17 +82,40 @@ export const SANDBOX_MODE_SHORT: Readonly<Record<SandboxMode, string>> = {
 };
 
 /**
- * 档位模式短词（V-4 注⑪②——footer 行1 模式槽单源）：只读 → 计划 /
- * 工作区写 → Auto / danger → YOLO（用户口述定词）。与 SANDBOX_MODE_SHORT
- * 两表分职：本表**换词**（行1 模式词——跨档语义名），后者**原词**（行2
- * 沙箱原词 + picker/webui 档位名——同源两表示，07 §4.1 注⑪③ 用户拍
- * 「两行都保留原词」句的行2 半边）；键集编译期锁三档全档（缺一键即红）。
+ * 非 danger 两档的模式词（V-4 注⑪②——footer 行1 模式槽：只读 → 计划 / 工作区写 →
+ * Auto；两档不看审批策略）。danger 档的词按「档 × 策略」对取——见 modeShortWord。
+ * 键集编译期锁两档（缺一键即红；danger 位由取值函数持——表内不设）。
  */
-export const MODE_SHORT: Readonly<Record<SandboxMode, string>> = {
+const MODE_SHORT_BY_TIER: Readonly<Record<Exclude<SandboxMode, 'danger'>, string>> = {
   'read-only': '计划',
   'workspace-write': 'Auto',
-  danger: 'YOLO',
 };
+
+/**
+ * 档位模式词——**按「档 × 策略」对取**（2026-12-07 YOLO 模式对 Stage 2b-②——07 篇 L278 本日批注
+ * 「模式词按档 × 策略对取」/ L194 头卡值词同判；对标 codex `has_yolo_permissions` 合取判据；
+ * 同日全自动审批策略值批翻档——07 篇 L278 / L322 主控补充注〔承甲路 S9〕② 底栏四态）：
+ *  - `read-only` → 「计划」（不看审批策略）；
+ *  - `workspace-write` + 配对目标 `auto-approve` → 「**全自动**」（不显「Auto」——主人定义 Auto 是
+ *    「工作区内自动执行 + 已知危险命令拦截」，该格不拦危险命令；比既有三词宽两列）；
+ *  - `workspace-write` + `ask` / `on-request` / `never` → 「Auto」；
+ *  - `danger` + 配对目标（单源常量 MODE_PAIR_APPROVAL_POLICY——经 R03 确认闸成对写入、或
+ *    `-s danger -a auto-approve` 启动期显式达成、或会话内显式选定）→ 「YOLO」；
+ *  - `danger` + `ask` / `on-request` / `never`（settings 直配、CLI `-s danger` 单轴启动）→ 原词
+ *    「无沙箱」**不显 YOLO**（词面与机制对齐）。
+ * 与 SANDBOX_MODE_SHORT 分职：本函数**换词**（footer 行 1 模式词 + 会话头卡权限行值词），后者
+ * **原词**（行 2 沙箱原词 + picker/webui 档位名——07 §4.1 注⑪③ 用户拍「两行都保留原词」句的行 2 半边）。
+ * 改配对目标只动单源常量（本函数零字面量）。
+ */
+export function modeShortWord(sandbox: SandboxMode, policy: ApprovalPolicyMode): string {
+  if (sandbox === 'danger') {
+    return policy === MODE_PAIR_APPROVAL_POLICY ? 'YOLO' : SANDBOX_MODE_SHORT.danger;
+  }
+  if (sandbox === 'workspace-write' && policy === MODE_PAIR_APPROVAL_POLICY) {
+    return '全自动'; // 沙箱在座的全自动（围禁面内放行、沙箱外直接拒）——与「Auto」分立
+  }
+  return MODE_SHORT_BY_TIER[sandbox];
+}
 
 /**
  * 思考档位切换回执拼装（单源——TUI setStatus 回执与 webui PUT 应答体
@@ -151,6 +175,29 @@ export function approvalPolicyReceipt(policy: string): string {
 }
 
 /**
+ * auto-approve 会话内切换的回执尾注（2026-12-07 全自动审批策略值批——07 §9 L322 主控补充注〔承乙路
+ * S12〕④：会话内经 `/permissions --approval-policy=auto-approve` 切到 auto-approve 而沙箱档 ≠ danger 时
+ * 回执加尾注；启动提示只钉 boot 形、会话内切换由本尾注承。两处同文单源（内联形回执与日后条目选定回执）。
+ * 判据纯函数：policy = auto-approve ∧ 沙箱档 ≠ danger；danger（全自动已成立）或其余三值不出。
+ */
+export function autoApproveSeatedReceiptNote(policy: string, sandboxMode: SandboxMode): string | undefined {
+  return policy === 'auto-approve' && sandboxMode !== 'danger' ? AUTO_APPROVE_SEATED_RECEIPT_NOTE : undefined;
+}
+
+/** 尾注定句（含前导分号——接在会话半边之后） */
+export const AUTO_APPROVE_SEATED_RECEIPT_NOTE = '；沙箱在座——沙箱之外的动作将直接拒绝';
+
+/**
+ * 回执拼尾注（单源）：尾注在场 → 插在会话半边「（即刻生效于后续工具调用）」之后、settings 半边之前（三段式）；
+ * 缺席 → 原文零变。内联形回执发射器与规划函数拼装位同引。
+ */
+export function withSeatedReceiptNote(receipt: string, note: string | undefined): string {
+  return note === undefined
+    ? receipt
+    : receipt.replace('（即刻生效于后续工具调用）', `（即刻生效于后续工具调用）${note}`);
+}
+
+/**
  * 会话内审批策略来源词（04 §9 L352 本日批注 ①——`/permissions` 与 `/approval status`
  * 的来源词表增两值）：会话事件 `source: explicit` → 「本会话内切换」、
  * `source: mode-pair` → 「随无沙箱模式切换」。无策略事件时沿既有 boot 三来源词
@@ -180,8 +227,8 @@ const CURRENT_POLICY_MARK = '（当前）';
  * 文案）。预设清单空时省预设段（不写空「预设 」）。
  *
  * R190 扩形（2026-12-03 TUI 对标 Codex 批 3b 规范先行——07 §4.1 L322 R190 注
- * 「/permissions 审批策略行列三值 ask／on-request／never」+ 04 §9 审批档位值集
- * 条「/permissions 与 /approval status 列三值与来源」）：行内列全值域、当前值
+ * 「/permissions 审批策略行列值域」+ 04 §9 审批档位值集条「/permissions 与 /approval status 列值域与来源」
+ * ——2026-12-07 闭集四值 ask／on-request／auto-approve／never）：行内列全值域、当前值
  * 带「（当前）」标记（picker 条目行同词），来源段 =
  * 装配根注入的来源词（与 /approval status 的 policySource 同一标注；缺席诚实
  * 省段不臆造）。段序 = 值域 → 来源 → 预设：规范点名的必列项排前，窄窗（< 约

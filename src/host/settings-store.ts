@@ -7,8 +7,8 @@
  * 持久位不覆盖逐次显式位（装配根做 gaps 填充，run-entry 只传显式胜者）。
  *
  * 键面（六键）：`sandboxMode?` / `approvalPolicy?`——预设展开的持久
- * 缺省位（`approvalPolicy` 值域三值 ask／on-request／never——2026-12-03 TUI
- * 对标 Codex 批 3b 规范先行 R190：既有键加法扩值，缺省 `ask` 不动；读侧值域外
+ * 缺省位（`approvalPolicy` 值域四值 ask／on-request／auto-approve／never——2026-12-07 闭集四值；2026-12-03 TUI
+ * 对标 Codex 批 3b 规范先行 R190：既有键加法扩值（2026-12-07 缺省翻 on-request、闭集四值）；读侧值域外
  * 忽略点名走缺省、写侧合并承既有律——04 篇 L354 键面清单与校验律）；**非敏感件**（两旋钮无秘密，不入 SENSITIVE_READ_DATA_PATHS——
  * 模型可读面不设防，恰四件敏感清单测试锁不动；2026-09-14 五役 CL-1 集员
  * 扩容 + 数组名自 BASENAMES 勘正后注笔随勘）。
@@ -105,7 +105,7 @@ import {
   pruneContextWindowByModel,
 } from '../llm/index.js';
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js';
-// 审批策略值域表（值导入——R190 三值闭集的运行期词法面单源；读侧值域校验与
+// 审批策略值域表（值导入——四值闭集的运行期词法面单源；读侧值域校验与
 // 坏值点名文案同取此表：Wave 3b 泳道 1 冷读 S4——文案原为硬编码字面量，表扩
 // 值即漂移）。host → safety 属 DAG 合法边，本件消费位均在 host 装配链上。
 import { APPROVAL_POLICY_MODES, type ApprovalPolicyMode, type SandboxMode } from '../safety/index.js';
@@ -212,7 +212,7 @@ export interface HostSettingsLoad {
 
 const SANDBOX_MODES: readonly string[] = ['read-only', 'workspace-write', 'danger'];
 /**
- * 审批策略键集表（R190 三值：ask／on-request／never）——**不在本面另立**：
+ * 审批策略键集表（四值：ask／on-request／auto-approve／never——2026-12-07 闭集四值）——**不在本面另立**：
  * 值域与读侧校验、坏值点名文案三处同取 safety APPROVAL_POLICY_MODES（其
  * Record 形编译期双向锁在 approval.ts——类型增值而表缺键即红、表多未知键亦
  * 红；session-tier-copy 文案表同律）。原「配置件不拖入 safety 运行期模块图」
@@ -462,7 +462,7 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     }
   }
   if (approvalPolicy !== undefined) {
-    // 值域三值（R190）：读侧值域外忽略点名走缺省（缺省 ask 由装配根代码常量
+    // 值域四值（R190 三值 + 2026-12-07 auto-approve）：读侧值域外忽略点名走缺省（缺省 on-request 由装配根单源常量
     // 承载）。值域校验与点名文案同取 safety APPROVAL_POLICY_MODES——表驱动，
     // 下次扩值文案随表走（冷读 S4：原文案为硬编码字面量）
     if (typeof approvalPolicy === 'string' && APPROVAL_POLICY_MODES.includes(approvalPolicy as ApprovalPolicyMode)) {

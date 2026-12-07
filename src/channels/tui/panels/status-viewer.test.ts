@@ -206,10 +206,17 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
     expect(order.every((idx, i) => idx > (i === 0 ? -1 : order[i - 1]!))).toBe(true);
   });
 
-  it('【修前红】策略词表 PERMISSION_POLICY_WORDS 三值齐（ask / on-request / never——R190 三值闭集补全；修前只列两值）', () => {
-    expect(Object.keys(PERMISSION_POLICY_WORDS).sort()).toEqual(['ask', 'never', 'on-request']);
+  it('【修前红】策略词表 PERMISSION_POLICY_WORDS 四值齐（ask / on-request / auto-approve / never——R190 三值补全 + 2026-12-07 闭集四值；未登记词回落裸词）', () => {
+    expect(Object.keys(PERMISSION_POLICY_WORDS).sort()).toEqual(['ask', 'auto-approve', 'never', 'on-request']);
     expect(PERMISSION_POLICY_WORDS['on-request']).toBe('on-request');
-    expect(PERMISSION_POLICY_WORDS).toEqual({ ask: 'ask', 'on-request': 'on-request', never: 'never' });
+    expect(PERMISSION_POLICY_WORDS).toEqual({
+      ask: 'ask',
+      'on-request': 'on-request',
+      'auto-approve': 'auto-approve',
+      never: 'never',
+    });
+    // 权限行通式：「无沙箱（auto-approve）」不回落裸词形（修前 auto-approve 未登记——permissionsValue 回落原词恰等，词面不可辨；锁表在场）
+    expect(permissionsValue('无沙箱', 'auto-approve')).toBe('无沙箱（auto-approve）');
   });
 
   it('【修前红】模型行括号段附当前思考级别 dim（「（可用 3 档 · 思考 高）」——note 尾段）；缺席不出思考位', () => {

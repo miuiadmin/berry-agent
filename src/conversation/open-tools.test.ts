@@ -43,6 +43,9 @@ function makeAssembly(overrides?: Partial<OpenToolsOptions>) {
     mode: () => 'workspace-write',
     dataDir,
     workspace: () => workspace,
+    // 缺省翻档连坐（2026-12-07 全自动审批策略值批——服务位缺省由 ask 翻 on-request；本文件审批对机制锁
+    // 倚旧缺省「围禁面内照问」：显式注入 ask、不删断言——乙路 §3.2 (B) 类同法）
+    policy: 'ask',
     ...overrides,
   });
   return { workspace, dataDir, session, dispatch, scope, assembly };

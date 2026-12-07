@@ -182,6 +182,8 @@ export async function runRunEntry(options: RunEntryOptions): Promise<number> {
     return assembly.exitCode;
   }
   const { runtime, stack, scope }: AssemblySuccess = assembly;
+  // auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：无人值守入口写 stderr 一行（stdout 纯净律；文案与 TUI 诊断行同源）
+  if (assembly.approvalPolicyNotice !== undefined) err.write(`${assembly.approvalPolicyNotice}\n`);
 
   let exitCode = 1;
   try {

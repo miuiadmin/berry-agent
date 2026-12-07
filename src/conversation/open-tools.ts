@@ -68,7 +68,7 @@ export interface OpenToolsOptions {
   /** 审批 ask 呈现面（透传审批装配；缺席 = 无应答者 fail-closed） */
   readonly askApproval?: (request: ApprovalAskRequest, opts?: { signal?: AbortSignal }) => Promise<ApprovalAnswer>;
   /**
-   * 审批策略档（缺省 'ask'——04 §9 三值闭集 ask／on-request／never，R190）。
+   * 审批策略档（缺省 = safety 单源常量 DEFAULT_APPROVAL_POLICY〔on-request〕——04 §9 四值闭集）。
    * 两消费位：审批服务 policyMode（never 拒／其余照问）与守门行 (5′) 免问位
    * （on-request → 沙箱内 write／exec 免问、携升权申请照问）。
    * 两形（2026-12-05 YOLO 线 Stage 1）：定值（单会话测试形）或 per-session 取值器
@@ -265,8 +265,14 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
           // 授予根 live 透传（六役 A1 复核定形——两道防线同根集）：bash 沙箱
           // workspace-write 档可写根并入授予根，与 fence 同 live 源
           ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
-          // 升权审批面绑本会话审批服务（结构窄面 {ask}——ApprovalService 满足）
-          approval: { ask: (req) => approvalWiring.approval.ask(req) },
+          // 升权审批面绑本会话审批服务（结构窄面 {ask, policyMode}——ApprovalService 满足；
+          // policyMode getter 现读本会话审批策略，供 bash 腿真沙箱拒绝尾注〔04 §9 L350 S-B3〕消费）
+          approval: {
+            ask: (req) => approvalWiring.approval.ask(req),
+            get policyMode() {
+              return approvalWiring.approval.policyMode;
+            },
+          },
           // 呈现消毒器同一闭包（升权 ask 携 toolCall——与守门 (6) 同一 scrub seam）
           ...(scrubForPresentation !== undefined ? { scrubForPresentation } : {}),
         })

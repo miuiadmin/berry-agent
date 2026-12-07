@@ -18,8 +18,10 @@ import { join } from 'node:path';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 import { fauxProvider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
+import { SETTINGS_BASENAME } from './settings-store.js';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
+import { MODE_PAIR_APPROVAL_POLICY } from '../conversation/index.js';
 import type { SubmitResult } from '../conversation/index.js';
 import type { PromptSettled } from '../../plugins/sdk/index.js';
 import { runAcpEntry, fanOutPromptSettled, fanOutSessionInterrupted } from './acp-entry.js';
@@ -42,6 +44,17 @@ afterAll(() => {
 function tmpDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
+  return dir;
+}
+
+/**
+ * 造「审批策略显式 ask」的数据目录（缺省翻档连坐——2026-12-07 全自动审批策略值批：ACP 入口无 -a 旗标，
+ * 等待 request_permission 的锁倚旧缺省「围禁面内照问」；乙路 §3.2 (B) 类改法 = 经 settings.json 显式注入 ask、
+ * 不删断言——缺省已翻 on-request，faux 的 write / bash 调用在 (5′) 免问、等不到审批帧）
+ */
+function tmpDirWithAskPolicy(prefix: string, policy: 'ask' | 'on-request' | 'auto-approve' | 'never' = 'ask'): string {
+  const dir = tmpDir(prefix);
+  writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ approvalPolicy: policy }));
   return dir;
 }
 
@@ -886,6 +899,8 @@ interface GateRigOpts {
   readonly env: Record<string, string>;
   /** faux 回文注入位（在场即真跑一轮 turn——session/prompt → end_turn） */
   readonly reply?: PiAssistantMessage;
+  /** 数据目录预写审批策略（缺省翻档 2026-12-07 后倚旧缺省 ask 的锁显式注入——乙路 §3.2 (B) 类） */
+  readonly approvalPolicy?: 'ask' | 'on-request' | 'auto-approve' | 'never';
 }
 
 /** 就绪闸起手：真装配 + 握手 + 建会话，回 session/new 的 models 块 */
@@ -908,7 +923,8 @@ async function bootGateRig(opts: GateRigOpts): Promise<{
   const input = new PassThrough();
   const out = new LineRig();
   const ws = tmpDir('acp-ws-');
-  const dataDir = tmpDir('acp-data-');
+  const dataDir =
+    opts.approvalPolicy !== undefined ? tmpDirWithAskPolicy('acp-data-', opts.approvalPolicy) : tmpDir('acp-data-');
   const entry = runAcpEntry({
     io: { input, output: out.stream },
     cwd: ws,
@@ -1135,6 +1151,26 @@ async function committedModesOf(dataDir: string, sessionId: string): Promise<str
   }
 }
 
+/** durable 实证：该会话两轴切换落账序列（sandbox/mode 与 session/approval-policy 按落账序——模式对锁的读面） */
+async function committedTierTraceOf(dataDir: string, sessionId: string): Promise<string[]> {
+  const probe = Persistence.open({
+    dbPath: resolveDatabasePathIn(dataDir),
+    dataDir,
+    migrations: HOST_MIGRATION_TAIL,
+  });
+  try {
+    const events = [...probe.loadSession(sessionId).log.events()];
+    return events
+      .filter((event) => event.type === 'sandbox/mode' || event.type === 'session/approval-policy')
+      .map((event) => {
+        const data = event.data as { mode?: string; policy?: string; source?: string };
+        return event.type === 'sandbox/mode' ? `mode:${data.mode}` : `policy:${data.policy}:${data.source}`;
+      });
+  } finally {
+    await probe.close();
+  }
+}
+
 describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 会话动词错误面专门律 + 错误码表）', () => {
   /** 同数据目录重开入口（新进程形——不新建会话，只验库面读路） */
   async function bootRelayRig(
@@ -1186,6 +1222,94 @@ describe('ACP 入口·会话动词错误面（真装配——03 篇 2026-12-02 �
       input.end();
       await entry.catch(() => 1);
     }
+  });
+
+  it('【修前红】模式对一切写者同律（2026-12-07 YOLO 模式对 Stage 2b-②——05 §1.1 / 07 L322 ⑤）：session/set_mode 进 danger 不配对（零策略事件、无确认闸）；配对态会话经 ACP 切出 danger → 恢复事件先于档位事件（跨进程续接形）', async () => {
+    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({
+      env: { FAUX_ACP_API_KEY: 'k' },
+      approvalPolicy: 'ask',
+    }); // 缺省翻档连坐——boot 策略显式 ask（与配对目标可辨）
+    // ① 进 danger：ACP 只切沙箱轴——不配对（协议面配对位 08 L333 为占位、未落码）
+    const enter = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'dont_ask' });
+    expect(errorOf(enter)).toBeUndefined();
+    expect(enter.result).toEqual({});
+    input.end();
+    await expect(entry).resolves.toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual(['mode:danger']); // 零策略事件
+
+    // ② 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落 durable（异源写入形：
+    // 本锁只验 ACP 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+    const seed = Persistence.open({ dbPath: resolveDatabasePathIn(dataDir), dataDir, migrations: HOST_MIGRATION_TAIL });
+    try {
+      seed
+        .loadSession(sessionId)
+        .log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      await seed.flush();
+    } finally {
+      await seed.close();
+    }
+
+    // ③ 新进程形冷态首调 session/set_mode（manager.open 回落装载）→ 切出 danger：恢复腿自带
+    const relay = await bootRelayRig(dataDir, ws);
+    try {
+      const leave = await rpcAsk(relay.input, relay.out, 'session/set_mode', { sessionId, modeId: 'read_only' });
+      expect(errorOf(leave)).toBeUndefined();
+      expect(leave.result).toEqual({}); // 协议动词结果形沿旧（既有锁同形）——恢复写入不进回执
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+    expect(await relay.entry).toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual([
+      'mode:danger',
+      `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`, // 配对态事件（期望按单源常量拼）
+      'policy:ask:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 ask）
+      'mode:read-only', // 后档位
+    ]);
+  });
+  // 码面冷读甲路 F1（ACP 同形推断存活）——非缺省 boot 下锁基线活读：boot never 的会话在配对态切出 danger → 恢复为 never（变异硬编码 ask 即红）
+  it('【修前红·变异】ACP 写者基线活读：boot approvalPolicy=never 的会话在配对态切出 danger → 恢复事件值 = never（跨进程续接形）', async () => {
+    const { input, out, entry, dataDir, sessionId, ws } = await bootGateRig({
+      env: { FAUX_ACP_API_KEY: 'k' },
+      approvalPolicy: 'never',
+    }); // boot 策略 never（非缺省——变异硬编码 ask 即红）
+    // ① 进 danger：ACP 只切沙箱轴——不配对（协议面配对位 08 L333 为占位、未落码）
+    const enter = await rpcAsk(input, out, 'session/set_mode', { sessionId, modeId: 'dont_ask' });
+    expect(errorOf(enter)).toBeUndefined();
+    expect(enter.result).toEqual({});
+    input.end();
+    await expect(entry).resolves.toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual(['mode:danger']); // 零策略事件
+
+    // ② 会话进入配对态——两轴事件按 TUI 经 R03 确认闸的成对写入形直落 durable（异源写入形：
+    // 本锁只验 ACP 写者离开 danger 的恢复腿，配对写入本体归 conversation 件测试）
+    const seed = Persistence.open({ dbPath: resolveDatabasePathIn(dataDir), dataDir, migrations: HOST_MIGRATION_TAIL });
+    try {
+      seed
+        .loadSession(sessionId)
+        .log.append('session/approval-policy', { policy: MODE_PAIR_APPROVAL_POLICY, source: 'mode-pair' });
+      await seed.flush();
+    } finally {
+      await seed.close();
+    }
+
+    // ③ 新进程形冷态首调 session/set_mode（manager.open 回落装载）→ 切出 danger：恢复腿自带
+    const relay = await bootRelayRig(dataDir, ws);
+    try {
+      const leave = await rpcAsk(relay.input, relay.out, 'session/set_mode', { sessionId, modeId: 'read_only' });
+      expect(errorOf(leave)).toBeUndefined();
+      expect(leave.result).toEqual({}); // 协议动词结果形沿旧（既有锁同形）——恢复写入不进回执
+    } finally {
+      relay.input.end();
+      await relay.entry.catch(() => 1);
+    }
+    expect(await relay.entry).toBe(0);
+    expect(await committedTierTraceOf(dataDir, sessionId)).toEqual([
+      'mode:danger',
+      `policy:${MODE_PAIR_APPROVAL_POLICY}:mode-pair`, // 配对态事件（期望按单源常量拼）
+      'policy:never:mode-pair', // 先策略恢复（最近 explicit 缺席 → boot 解析值 never——变异硬编码 ask 即红）
+      'mode:read-only', // 后档位
+    ]);
   });
 
   it('会话不存在：resume / set_mode / 设置位两形 / prompt / load 同码同形（-32002 + data.sessionId + data.code），连接存活', async () => {
@@ -1768,7 +1892,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('写入完成'),
     ]);
     const ws = tmpDir('acp-admit-gate-ws-');
-    const dataDir = tmpDir('acp-admit-gate-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-gate-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-gate/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1796,7 +1920,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     const faux = fauxProvider({ provider: 'faux-admit-timing', models: [{ id: 'm1' }] });
     faux.setResponses([() => toolCallMessage('call-slow', 'bash', { command: 'sleep 1.2' }), () => messageOf('跑完')]);
     const ws = tmpDir('acp-admit-timing-ws-');
-    const dataDir = tmpDir('acp-admit-timing-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-timing-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-timing/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1833,7 +1957,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('收到拒绝结果'),
     ]);
     const ws = tmpDir('acp-admit-rej-ws-');
-    const dataDir = tmpDir('acp-admit-rej-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-admit-rej-data-');
     const rig = bootAcp({ faux, model: 'faux-admit-rej/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1863,7 +1987,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('已处理'),
     ]);
     const ws = tmpDir('acp-perm-danger-ws-');
-    const dataDir = tmpDir('acp-perm-danger-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-danger-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-danger/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1900,7 +2024,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('升权演示完成'),
     ]);
     const ws = tmpDir('acp-perm-id-ws-');
-    const dataDir = tmpDir('acp-perm-id-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-id-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-id/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -1972,7 +2096,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('收到拒绝结果'),
     ]);
     const ws = tmpDir('acp-perm-err-ws-');
-    const dataDir = tmpDir('acp-perm-err-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-err-data-');
     const rig = bootAcp({ faux, model: 'faux-perm-err/m1', ws, dataDir });
     try {
       await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
@@ -2015,7 +2139,7 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
       () => messageOf('写入成功'),
     ]);
     const ws = tmpDir('acp-perm-race-ws-');
-    const dataDir = tmpDir('acp-perm-race-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-race-data-');
     const holder = bootAcp({ faux, model: 'faux-perm-race/m1', ws, dataDir });
     const sockRig = await connectRig(acpSocketPath(dataDir));
     try {
@@ -3309,7 +3433,7 @@ describe('ACP 入口·低级与残余遗漏清偿（真组合根——03 §10.6 
       () => messageOf('写完了'),
     ]);
     const ws = tmpDir('acp-perm-aff-ws-');
-    const dataDir = tmpDir('acp-perm-aff-data-');
+    const dataDir = tmpDirWithAskPolicy('acp-perm-aff-data-');
     const holder = bootAcp({ faux, model: 'faux-perm-aff/m1', ws, dataDir });
     const sockRig = await connectRig(acpSocketPath(dataDir));
     try {
@@ -4181,5 +4305,39 @@ describe('ACP 入口·彻底收官批组合锁（真组合根——03 §10.6 202
       faceAIn.end();
       await entry.catch(() => 1);
     }
+  });
+});
+
+/* ---------------- auto-approve 启动提示（锁 (k)——码面冷读甲路 S4：ACP 入口 stderr 写入位补锁） ---------------- */
+
+describe('auto-approve 启动提示 ACP 入口 stderr 位（锁 (k)——2026-12-07 全自动审批策略值批）', () => {
+  const NOTICE_WW =
+    '审批策略 auto-approve：沙箱在座（工作区写）——沙箱内动作免问直跑，沙箱之外的动作直接拒绝；要完全允许请切换到无沙箱模式。';
+  it('【修前红·变异】settings approvalPolicy=auto-approve → stderr 出提示行（stdout = ACP 线协议通道零污染——握手与建会话照常）；缺省策略不出', async () => {
+    // 提示行在装配后立即写（bootGateRig 返回前）——spy 须在起 rig 之前装
+    const errSpy: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: string) => boolean }).write = (chunk: string): boolean => {
+      errSpy.push(chunk);
+      return true;
+    };
+    let loud: Awaited<ReturnType<typeof bootGateRig>> | undefined;
+    let quiet: Awaited<ReturnType<typeof bootGateRig>> | undefined;
+    try {
+      loud = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' }, approvalPolicy: 'auto-approve' });
+      // bootGateRig 已完成 initialize + session/new（协议线往返正常 = stdout 未污染）
+      expect(loud.out.lines.length).toBeGreaterThan(0);
+      expect(errSpy.join('')).toContain(NOTICE_WW);
+      errSpy.length = 0;
+      quiet = await bootGateRig({ env: { FAUX_ACP_API_KEY: 'k' } });
+      expect(errSpy.join('')).not.toContain('审批策略 auto-approve');
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = original;
+      loud?.input.end();
+      quiet?.input.end();
+      await Promise.allSettled([loud?.entry, quiet?.entry]);
+    }
+    await expect(loud!.entry).resolves.toBe(0);
+    await expect(quiet!.entry).resolves.toBe(0);
   });
 });

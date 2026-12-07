@@ -75,17 +75,30 @@ describe('parsePermissionsArgs——非法形（回执带可用清单 + 用法�
     expect(out.message).toContain(PERMISSIONS_USAGE); // 用法行
   });
 
-  it('未知审批策略：回执带策略闭集清单（三值）+ 用法行', () => {
+  it('auto-approve 受理（2026-12-07 闭集四值）：--approval-policy=auto-approve 两路并写形解析通过、tier 与 policy 如值', () => {
+    const out = parsePermissionsArgs(['danger', '--approval-policy=auto-approve']);
+    expect(out).toEqual({ ok: true, value: { tier: 'danger', policy: 'auto-approve' } });
+    const pure = parsePermissionsArgs(['--approval-policy=auto-approve']);
+    expect(pure).toEqual({ ok: true, value: { policy: 'auto-approve' } });
+  });
+
+  it('未知审批策略：回执带策略闭集清单（四值——2026-12-07 闭集扩 auto-approve，值域单源 APPROVAL_POLICY_MODES）+ 用法行', () => {
+    // 码面冷读甲路 S5：auto_approve / always 两坏词同拦（04 §9 L317 ④）
+    for (const bad of ['yolo', 'auto_approve', 'always']) {
+      const rejected = parsePermissionsArgs(['danger', `--approval-policy=${bad}`]);
+      expect(rejected.ok, bad).toBe(false);
+      if (!rejected.ok) expect(rejected.message, bad).toContain(`未知审批策略「${bad}」`);
+    }
     const out = parsePermissionsArgs(['danger', '--approval-policy=yolo']);
     expect(out.ok).toBe(false);
     if (out.ok) throw new Error('unreachable');
     expect(out.message).toContain('未知审批策略「yolo」');
-    expect(out.message).toContain('ask | on-request | never'); // 可用清单三值（值域单源 APPROVAL_POLICY_MODES）
+    expect(out.message).toContain('ask | on-request | auto-approve | never'); // 可用清单四值（值域单源 APPROVAL_POLICY_MODES）
     expect(out.message).toContain(PERMISSIONS_USAGE);
   });
 
-  it('用法行策略闭集三值 + 生效时点新句（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ②：即刻生效 + 写入 settings.json 作以后启动的默认值；修前「持久写…下次启动/新装配生效；当前进程不变」退役）', () => {
-    expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|never>');
+  it('用法行策略闭集四值 + 生效时点新句（2026-12-05 YOLO 线 Stage 1——07 §4.1 L322 主控补充注 ②：即刻生效 + 写入 settings.json 作以后启动的默认值；修前「持久写…下次启动/新装配生效；当前进程不变」退役）', () => {
+    expect(PERMISSIONS_USAGE).toContain('--approval-policy=<ask|on-request|auto-approve|never>'); // 2026-12-07 四值
     expect(PERMISSIONS_USAGE).toContain('审批策略即刻生效于后续工具调用，并写入 settings.json 作为以后启动的默认值');
     // not.toContain 旧句锁防回潮
     expect(PERMISSIONS_USAGE).not.toContain('下次启动/新装配生效');

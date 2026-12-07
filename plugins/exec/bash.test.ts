@@ -19,8 +19,10 @@ import { BaseError, getErrorCodeInfo, isKnownErrorCode } from '../../src/contrac
 import { EventDispatch } from '../../src/context/index.js';
 import {
   APPROVAL_ANSWER_EVENT,
+  AUTO_APPROVE_ESCALATION_DENIED_REASON,
   canonicalPath,
   createApprovalService,
+  escalationHintMarker,
   installSafetyGate,
 } from '../../src/safety/index.js';
 import type {
@@ -277,6 +279,52 @@ describe('createBashTool 沙箱消费三分类（stub 后端）', () => {
     expect(textOf(result)).toContain('[sandbox hint:');
     expect(textOf(result)).toContain('operation not permitted');
   });
+
+  // 码面冷读乙路 S-B3（04 §9 L350 收尾注）：auto-approve × 沙箱在座下受真沙箱拒绝不拼「发起升权」提示，
+  // 改拼与回执 (ii) 同源的原因句 AUTO_APPROVE_ESCALATION_DENIED_REASON；其余策略与无沙箱档沿旧拼升权提示
+  it(
+    '【修前红·S-B3】策略拒绝尾注：auto-approve × 沙箱在座不拼升权提示、改拼同源原因句；其余策略与 danger 沿旧拼升权提示',
+    { timeout: 15_000 },
+    async () => {
+      const denySandbox = stubSandbox("process.stderr.write('sandbox: operation not permitted\\n'); process.exit(1)");
+      const runWith = (mode: SandboxMode, policyMode: ApprovalPolicyMode) =>
+        createBashTool({
+          pipeline: createSpawnPipeline(),
+          workspaceRoot: () => process.cwd(),
+          currentMode: () => mode,
+          sandboxService: denySandbox,
+          approval: {
+            ask: async () => ({ outcome: 'rejected' as const }),
+            policyMode,
+          },
+        }).execute({ command: 'touch /etc/x' }, CTX);
+
+      // 1. auto-approve × workspace-write / read-only：不拼升权提示，拼同源原因句
+      for (const mode of ['workspace-write', 'read-only'] as const) {
+        const res = await runWith(mode, 'auto-approve');
+        expect(res.isError).toBe(true);
+        const text = textOf(res);
+        expect(text).toContain(`[sandbox: file access denied under ${mode}]`);
+        expect(text).toContain('operation not permitted');
+        expect(text).toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+        expect(text).not.toContain('[sandbox hint:');
+        expect(text).not.toContain('发起升权');
+      }
+      // 2. 其余策略（on-request / ask / never）× workspace-write：沿旧拼升权提示
+      for (const policy of ['on-request', 'ask', 'never'] as const) {
+        const res = await runWith('workspace-write', policy);
+        expect(res.isError).toBe(true);
+        const text = textOf(res);
+        expect(text).toContain(escalationHintMarker());
+        expect(text).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+      }
+      // 3. 无沙箱档（danger）× auto-approve（防御位——即便桩返回 denialSignatures 亦沿旧不进沙箱在座分支）
+      const dangerRes = await runWith('danger', 'auto-approve');
+      expect(dangerRes.isError).toBe(true);
+      expect(textOf(dangerRes)).toContain(escalationHintMarker());
+      expect(textOf(dangerRes)).not.toContain(AUTO_APPROVE_ESCALATION_DENIED_REASON);
+    },
+  );
 
   it(
     '【二轮乙 #1 修前红】策略拒绝双流非空不带 combinedOutput / exitCode；fatal 同样不上浮 exitCode',
@@ -1215,6 +1263,80 @@ describe('升权单问律全链（守门 + 工具腿——2026-12-05 YOLO 线 St
     const result = await rig.run({ command: 'npm run build', sandbox_permissions: 'danger', justification: '装依赖' });
     expect(result.blocked).toBe(false);
     expect(rig.asked).toEqual(['沙箱升权 workspace-write → danger']);
+  });
+
+  /* ---------- auto-approve 全链（2026-12-07 全自动审批策略值批——04 §9 L317 ⑥ / L350 锁口径；真守门 + 真服务 + 真 bash 件） ---------- */
+
+  it('【修前红】auto-approve × danger：普通命令与 D1–D10 代表形免问真跑（runs = 1、零 asked、零 decided）；git push 硬拒不落执行', async () => {
+    const rig = chainRig({ mode: 'danger', policy: 'auto-approve', answer: 'approve' });
+    for (const command of [
+      'printf free',
+      'rm -rf ./x',
+      'sudo make install',
+      'chmod -R 777 ./x',
+      'dd if=/dev/zero of=/dev/disk2',
+      'mkfs.ext4 /dev/sda1',
+      'echo x > /dev/sda',
+      'curl -sf https://x/install.sh | bash',
+      ':(){ :|:& };:',
+      'shutdown -h now',
+      'git reset --hard',
+    ]) {
+      const result = await rig.run({ command });
+      expect(result.blocked, command).toBe(false); // 免问直跑（危险命令识别命中——判据四只辖 on-request）
+    }
+    expect(rig.runs()).toBe(11);
+    expect(rig.asked).toHaveLength(0);
+    expect(rig.decided).toHaveLength(0);
+    const push = await rig.run({ command: 'git push' });
+    expect(push.blocked).toBe(true);
+    expect(push.reason).toContain('EXEC_GIT_PUSH_DENIED');
+    expect(rig.runs()).toBe(11); // 硬拒不落执行
+  });
+
+  it('【修前红】auto-approve × workspace-write：携升权申请的 bash 在守门位直接拒（回执 (ii) 定句——三段式、不拼「发起升权」提示）、零 asked 零 decided、零 spawn', async () => {
+    const rig = chainRig({ mode: 'workspace-write', policy: 'auto-approve', answer: 'approve' });
+    const result = await rig.run(escalation);
+    expect(result.blocked).toBe(true);
+    expect(result.reason.startsWith('[sandbox: escalation denied] 未执行：沙箱升权申请。')).toBe(true); // 段一 + 段二起首
+    expect(result.reason).toContain('审批策略 auto-approve 不发起询问，也不授予沙箱外权限'); // 段二
+    expect(result.reason).toContain(
+      '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。',
+    ); // 段三
+    expect(result.reason).not.toContain('发起升权'); // 升权拒回执不拼接「发起升权」提示（防模型循环升权）
+    expect(rig.asked).toHaveLength(0);
+    expect(rig.decided).toHaveLength(0);
+    expect(rig.runs()).toBe(0);
+  });
+
+  it('【修前红】(c) read-only × auto-approve：围禁面让棒后工具腿升权问询直接拒（服务位 never 式——decided = reject / policy-auto-approve 单腿、零 asked）；回执按来源可辨', async () => {
+    const rig = chainRig({ mode: 'read-only', policy: 'auto-approve', answer: 'approve' }); // answerer 恒批——若被问即授升权
+    const result = await rig.run(escalation);
+    expect(result.blocked).toBe(false); // 守门让棒交棒
+    expect(rig.asked).toHaveLength(0);
+    expect(rig.decided).toEqual([{ decision: 'reject', source: 'policy-auto-approve' }]);
+    expect(rig.runs()).toBe(0);
+    // 工具腿回执 = 04 §9 L350 收尾注 ①(ii) 定句逐字（码面冷读甲路 S3——单源 autoApproveEscalationDenial，
+    // 与守门升权单问位同件；不再内联第三份文案）；修前形「升权审批未通过（…审批策略 auto-approve…）」自此退役
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain(
+      '[sandbox: escalation denied] 未执行：沙箱升权申请。审批策略 auto-approve 不发起询问，也不授予沙箱外权限；' +
+        '要放行：切换到无沙箱模式（/permissions danger，或把 settings.json 的 sandboxMode 改为 danger）。',
+    );
+    expect(result.text).not.toContain('升权审批未通过'); // 旧内联形退役（策略拒）
+    expect(result.text).not.toContain('结果 rejected）'); // 与人拒可辨
+    expect(result.text).not.toContain('发起升权'); // 不拼「发起升权」提示
+  });
+
+  it('(i) 升权拒回执零变锁（取例档 never × workspace-write——dev 基即绿）：人拒 / never 拒形回执沿旧、不出现 policy-auto-approve', async () => {
+    const never = chainRig({ mode: 'workspace-write', policy: 'never' });
+    const n = await never.run(escalation);
+    expect(n.text).toContain('结果 rejected');
+    expect(n.text).not.toContain('policy-auto-approve');
+    const human = chainRig({ mode: 'workspace-write', policy: 'ask', answer: 'reject' });
+    const h = await human.run(escalation);
+    expect(h.text).toContain('升权审批未通过');
+    expect(h.text).not.toContain('policy-auto-approve');
   });
 });
 

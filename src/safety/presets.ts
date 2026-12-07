@@ -1,11 +1,13 @@
 /**
  * L3 safety — 权限预设打包（04 §9 定形块⑥·RP5——纯数据半边，2026-09-11
- * 审批分档批 ap-3）。
+ * 审批分档批 ap-3；2026-12-07 全自动审批策略值批预设翻档——04 §9 L354 本日批注）。
  *
  * 预设 = sandbox 档 × 审批 policy × 策略表建议集的**打包缺省**，三档定名：
- * - `conservative`：read-only + ask + 空建议集；
- * - `balanced`：workspace-write + ask + 空建议集——**缺省档 = 现状打包**，零行为变化；
- * - `open`：workspace-write + ask + 建议集 = 工作区根 fs 写前缀两件 +
+ * - `conservative`：read-only + ask + 空建议集（不动——read-only 下围禁面写与
+ *   执行由 fence 全拒，策略值只辖宿主侧工具）；
+ * - `balanced`：workspace-write + **on-request** + 空建议集——**缺省档**（policy 由
+ *   `ask` 翻 `on-request`——与代码常量缺省 DEFAULT_APPROVAL_POLICY 同值）；
+ * - `open`：workspace-write + **on-request** + 建议集 = 工作区根 fs 写前缀两件 +
  *   git 本地只读词干五件（04 §8 GIT_METADATA_COMMANDS 闭集取本地只读子集
  *   ——**pull/fetch 网络族不入集**：§13「此类词干不经 allowlist 放行」
  *   不因预设翻转，git push 恒走危险闸〔冷读闸 M5 定形；2026-09-14 呈拍
@@ -15,16 +17,15 @@
  * （sandboxMode/approvalPolicy）与 allow 草案清单；草案经写侧唯一正门
  * `appendToolPolicyEntry` 落盘（host 消费腿），机器条目无 reason/effect/
  * expiresAt（与审批服务 suggestedEntry 同形——ToolPolicyDraft 两字段）。
- * 无静默审批不破：open 档不含任何 yolo 形自动放行——policy 闭集自 2026-12-03
- * TUI 对标 Codex 批 3b 规范先行 R190 起为三值（ask／on-request／never——
- * 04 §9 审批档位值集条翻档注；原「闭集 ask/never」增读为三值），**三预设的
- * policy 打包维持 `ask`**：balanced 的 policy 由 ask 翻 on-request 是安全姿态
- * 缺省变更，翻档后置——沙箱围禁成熟／危险命令识别／elicitation 问询全覆盖
- * 三判据（主控终裁 1）齐备后由用户一句话翻，本件不翻（04 §9 ⑥ 预设段 R190
- * 对端注）。`on-request` 的免问以沙箱围禁为前提、预检硬拒恒拒、升权与危险
- * 命令识别恒问，不属 yolo 形自动放行；预设只打包既有合法态组合。
+ * 无静默审批不破：policy 闭集四值（ask／on-request／auto-approve／never——04 §9
+ * L317 本日批注 ①），**三预设仍不含 `auto-approve`**（`auto-approve` 只经 R03 确认闸
+ * 配对或用户显式选定到达）；预设打包的 `on-request` 是「沙箱内免问」的策略侧免问
+ * （危险命令识别命中照问——Auto 的拦截），非替用户裁决的放行。上 R190 对端注「三预设
+ * 的 policy 打包维持 `ask`」「balanced 缺省句本批不动」自此翻档（主人一句话裁决——
+ * 04 §9 L354 本日批注；与 Codex Default 预设的有意分歧退役）。
  */
 
+import { DEFAULT_APPROVAL_POLICY } from './approval.js';
 import type { ToolPolicyDraft } from './types.js';
 import type { ApprovalPolicyMode, SandboxMode } from './types.js';
 
@@ -42,31 +43,30 @@ export interface ApprovalPreset {
 }
 
 /**
- * 三档打包表（静态单源）。balanced = 现状（workspace-write + ask）零变化；
- * conservative 只收紧沙箱档（policy 仍 ask——never 档缺省不给：无人应答
- * fail-closed 已是缺省语义，无需用户选「直接拒」档防身）。**三档 policy 均
- * 维持 `ask`**（R190——`on-request` 档自本批可经 settings.json／
- * `/permissions --approval-policy=on-request` 显式选用，但不入任何预设打包：
- * 预设翻 on-request = 缺省姿态变更，后置——见文件头注）。
+ * 三档打包表（静态单源）。balanced = workspace-write + on-request（缺省档——policy
+ * 取 DEFAULT_APPROVAL_POLICY 单源常量）；conservative 只收紧沙箱档（policy 仍 ask——
+ * read-only 下围禁面由 fence 全拒，策略值只辖宿主侧工具；也是比旧姿态更严的一档）。
+ * 三预设均不含 `auto-approve`。描述句按事实（04 §9 L354 本日批注——conservative
+ * 「文件写/执行全走审批」失实勘正：read-only 下由 fence 全拒、零审批）。
  */
 export const APPROVAL_PRESETS: readonly ApprovalPreset[] = [
   {
     name: 'conservative',
     sandboxMode: 'read-only',
     approvalPolicy: 'ask',
-    description: '只读沙箱——文件写/执行全走审批（最严格）',
+    description: '只读沙箱——文件写入与命令执行一律拦截（最严格）',
   },
   {
     name: 'balanced',
     sandboxMode: 'workspace-write',
-    approvalPolicy: 'ask',
-    description: '工作区可写 + 审批如常（默认 = 现状打包，零行为变化）',
+    approvalPolicy: DEFAULT_APPROVAL_POLICY,
+    description: '工作区可写 + 工作区内自动执行（默认）',
   },
   {
     name: 'open',
     sandboxMode: 'workspace-write',
-    approvalPolicy: 'ask',
-    description: '工作区可写 + fs 写与 git 本地只读命令免问建议集（不含网络写动词族）',
+    approvalPolicy: DEFAULT_APPROVAL_POLICY,
+    description: '工作区可写 + 工作区内自动执行 + git 本地只读命令免问建议集',
   },
 ];
 

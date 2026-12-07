@@ -77,6 +77,8 @@ export async function runMcpEntry(options: McpEntryOptions): Promise<number> {
     return assembly.exitCode;
   }
   const { runtime, stack, logger }: AssemblySuccess = assembly;
+  // auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：无人值守入口写 stderr 一行（stdout 纯净律；文案与 TUI 诊断行同源）
+  if (assembly.approvalPolicyNotice !== undefined) stderr.write(`${assembly.approvalPolicyNotice}\n`);
 
   // —— 面亡执法补齐（「sdk 禁 ⇒ 面亡」族第五入口——03 §10.6 MCP 形 2026-11-09
   // A3 批注：mcp-entry 先行直调恒活形就此收口，与 acp-entry 第四入口同批同

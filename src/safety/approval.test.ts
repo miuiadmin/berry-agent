@@ -13,6 +13,7 @@ import {
   APPROVAL_POLICY_MODES,
   bridgeApprovalSignal,
   createApprovalService,
+  DEFAULT_APPROVAL_POLICY,
   type ApprovalAnswerEnvelope,
   type ApprovalDecisionSink,
 } from './approval.js';
@@ -156,10 +157,15 @@ describe('never 档', () => {
 /* ---------------- on-request 档（R190——免问执法位在守门行，服务层零豁免） ---------------- */
 
 describe('on-request 档（2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190——经本服务的 ask 与 ask 档同路）', () => {
-  it('policyMode 如实上报 on-request（守门行免问位的档位判据同读此面）；值域表三值序即呈现序；缺省仍 ask', () => {
-    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'never']);
+  it('policyMode 如实上报 on-request（守门行免问位的档位判据同读此面）；值域表序即呈现序', () => {
     expect(makeRig(undefined, { policy: 'on-request' }).service.policyMode).toBe('on-request');
-    expect(makeRig(undefined).service.policyMode).toBe('ask');
+  });
+
+  // 2026-12-07 全自动审批策略值批（04 §9 L317 本日批注 ①②）
+  it('【修前红】值域四值（序即呈现序 ask / on-request / auto-approve / never）+ 缺省常量单源 = on-request（缺省翻档：服务位回落同值）', () => {
+    expect(APPROVAL_POLICY_MODES).toEqual(['ask', 'on-request', 'auto-approve', 'never']);
+    expect(DEFAULT_APPROVAL_POLICY).toBe('on-request');
+    expect(makeRig(undefined).service.policyMode).toBe(DEFAULT_APPROVAL_POLICY); // 服务位缺省回落 = 同一常量
   });
 
   it('经本服务的 ask 照常派发 answerer（升权请求恒触发审批——免问不在服务层）：审批对两腿落账、source=user', async () => {
@@ -267,7 +273,7 @@ describe('策略取值器（会话级审批策略——05 §1.1 session/approval
     const constant = makeRig('approve', { policy: 'never' });
     expect(constant.service.policyMode).toBe('never');
     expect(await constant.service.ask(req())).toEqual({ outcome: 'rejected', source: 'policy-never' });
-    expect(makeRig(undefined).service.policyMode).toBe('ask'); // 缺省 'ask'（缺省翻档后置）
+    expect(makeRig(undefined).service.policyMode).toBe(DEFAULT_APPROVAL_POLICY); // 缺省 = 单源常量（2026-12-07 缺省翻档 on-request）
   });
 });
 

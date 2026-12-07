@@ -6,9 +6,9 @@
  * 四动词（无参 = status 缺省）：
  *  - `status`——当前态：sandbox 档 + 审批 policy 各自值与来源（读当前会话现值
  *    ?? 启动期四层解析胜者——装配根注入；无会话事件时来源词沿四层解析胜者标注
- *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域三值
+ *    〔2026-12-05 YOLO 线 Stage 1：04 §9 L352 ①〕；policy 行并列值域四值（2026-12-07 增 auto-approve）
  *    ask／on-request／never——2026-12-03 TUI 对标 Codex 批 3b 规范先行 R190：
- *    07 §4.1 L322 R190注「/approval status 列三值与来源」）+ 三档预设一览；
+ *    07 §4.1 L322 R190注「/approval status 列值域与来源」——2026-12-07 闭集四值）+ 三档预设一览；
  *  - `entries`——策略表全列（**活体现读** tool-policy.json——执法面的活表 =
  *    启动加载 + 本进程追加并入〔04 §9 L354 主控裁定注读法乙 热载〕，手编条目须
  *    重启才入表；含文件路径与命中序说明：deny 命中恒最先终局、allow 取首个）；
@@ -46,6 +46,7 @@ import {
   canonicalPath,
   dangerousCommandAskFields,
   FS_WRITE_TOOLS,
+  isSandboxConfinedTool,
   isSandboxExecLeg,
   matchToolPolicy,
   policyHitNote,
@@ -141,7 +142,7 @@ export interface ApprovalCommandDeps {
   readonly workspace: () => string;
   /**
    * preset/applied 落账 seam（写盘成功尾恰一次——载荷 {preset, sandboxMode,
-   * approvalPolicy, appended}；approvalPolicy 值域随 ApprovalPolicyMode 三值
+   * approvalPolicy, appended}；approvalPolicy 值域随 ApprovalPolicyMode 四值
    * 扩——R190，现三预设打包恒 `ask`；落账失败由包装方 warn 不阻塞——写盘已生效）。
    */
   readonly onPresetApplied?: (
@@ -212,9 +213,9 @@ function renderStatus(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
   // 注入面两值为准（本会话内切换 / 随无沙箱模式切换）
   lines.push('当前态（四层解析胜者——工具参数 > 会话策略 > CLI 旗标 > settings.json > 代码常量）：');
   lines.push(`  sandbox 模式 = ${deps.status.mode}（来源：${deps.status.modeSource}）`);
-  // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列三值与来源」）：
-  // 当前值 + 来源 + 值域三值列举（词序单源 safety APPROVAL_POLICY_MODES——用户在本面
-  // 即可见 on-request 为合法可选档，缺省仍 ask）；当前值 / 来源 = 注入面会话现值
+  // 审批 policy 行（R190——07 §4.1 L322 R190 注「/approval status 列值域与来源」——2026-12-07 四值）：
+  // 当前值 + 来源 + 值域四值列举（词序单源 safety APPROVAL_POLICY_MODES——2026-12-07 缺省 on-request、
+  // auto-approve 为合法可选档）；当前值 / 来源 = 注入面会话现值
   //（04 §9 L352 ①）
   lines.push(
     `  审批 policy = ${deps.status.policy}（来源：${deps.status.policySource}；值域 ${APPROVAL_POLICY_MODES.join(' | ')}）`,
@@ -280,6 +281,13 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
  * - 免问（on-request × 围禁面内）→「免问放行（policy-on-request——沙箱内免
  *   问）」+「携升权申请时由工具腿升权审批恰一次问询」尾注（04 §9 L352 本日批注 ②
  *   ——升权单问后旧尾注「照入审批」读作恰一次问询）；
+ * - auto-approve 四档分支（2026-12-07 全自动审批策略值批——04 §9 L352 本日批注 + 主控
+ *   补充注〔承甲路 A1〕〔承乙路 B2 / S3 / S4〕）：围禁面内且无升权申请 →「免问放行
+ *   （policy-auto-approve——全自动，含已知危险命令）」；围禁面之外 → 沙箱档 danger
+ *   「免问放行（policy-auto-approve——全自动，含宿主侧工具）」/ 沙箱在座「直接拒
+ *   （policy-auto-approve——沙箱在座，不授沙箱外权限）」；该档下 explain 任一处不出
+ *   「照问照审」；免问放行行尾注「携升权申请时直接拒、不发起询问」（干跑恒无实参——
+ *   升权形结构性不可达，只作尾注）；
  * - policy-never →「直接拒（policy-never——不发起问询）」（「无审批面」专指
  *   headless 无应答者，不在此用）；
  * - dangerous-command（判据四——04 §9 L352 本日批注 ②：on-request × 围禁面 × 无
@@ -293,18 +301,29 @@ function renderEntries(deps: ApprovalCommandDeps): ApprovalCommandOutcome {
  */
 function renderPolicyVerdict(
   policy: ApprovalPolicyMode,
+  sandboxMode: SandboxMode,
   toolName: string,
   carryNote?: string,
   dangerous?: DangerousCommandRecognition,
 ): string {
   const verdict = adjudicateOnRequestExemption({
     policyMode: policy,
+    sandboxMode,
     toolName,
     args: undefined,
     ...(dangerous !== undefined ? { dangerousCommand: dangerous } : {}),
   });
   if (verdict.exempt) {
+    // auto-approve 免问放行行（括注按调用位两形——围禁面内「含已知危险命令」/ 围禁面之外
+    // 「含宿主侧工具」；呈现位按名册判，名册判据单源）：升权尾注 = 直接拒、不发起询问
+    if (verdict.reason === 'policy-auto-approve') {
+      const scopeNote = isSandboxConfinedTool(toolName) ? '全自动，含已知危险命令' : '全自动，含宿主侧工具';
+      return `免问放行（${verdict.reason}——${scopeNote}${carryNote !== undefined ? `；${carryNote}` : ''}）——携升权申请时直接拒、不发起询问`;
+    }
     return `免问放行（${verdict.reason}——沙箱内免问${carryNote !== undefined ? `；${carryNote}` : ''}）——携升权申请时由工具腿升权审批恰一次问询`;
+  }
+  if (verdict.cause === 'outside-confinement-surface' && policy === 'auto-approve') {
+    return '直接拒（policy-auto-approve——沙箱在座，不授沙箱外权限）';
   }
   switch (verdict.cause) {
     case 'policy-never':
@@ -374,7 +393,7 @@ function renderExplain(
     );
     lines.push(
       hit === undefined
-        ? `  write 级别（写目标 ${target}）：无命中——${renderPolicyVerdict(policy, sub.tool, 'fence/可写根照走')}`
+        ? `  write 级别（写目标 ${target}）：无命中——${renderPolicyVerdict(policy, deps.status.mode, sub.tool, 'fence/可写根照走')}`
         : `  write 级别（写目标 ${target}）：命中 ${policyHitNote(hit)} → ${hit.entry.decision === 'deny' ? '硬拒（用户主权，任何面不可翻转）' : '免问放行（advisory——fence/可写根照走）'}`,
     );
     if (hit !== undefined) lines.push(renderEntry(hit.entry, hit.index));
@@ -423,18 +442,33 @@ function renderExplain(
         lines.push(`${execHead}直接拒绝（${reason}${joiner}当前审批策略下不问）`);
         return { ok: true, text: lines.join('\n') };
       }
+      if (policy === 'auto-approve') {
+        // auto-approve（2026-12-07）：(3″) 只辖 ask / on-request——危险命令命中行不出。与守门同判
+        //（04 §9 L350 承乙路 B1/B4 注 ③——码面冷读甲路 F1）：危险命令命中而落表 allow 命中时 (4) 照放行、
+        // 章词 policy-allow:<条目序>（先判 allow 命中——deny 命中已在 ① 先出）；无 allow 命中才到 (5′)
+        // 落 policy-auto-approve 免问放行行
+        if (hit !== undefined && hit.entry.decision === 'allow') {
+          lines.push(`${execHead}命中 ${policyHitNote(hit)} → 免问放行（advisory——confine/沙箱面照走）`);
+          lines.push(renderEntry(hit.entry, hit.index));
+          return { ok: true, text: lines.join('\n') };
+        }
+        lines.push(
+          `${execHead}无命中——${renderPolicyVerdict(policy, deps.status.mode, sub.tool, 'confine/沙箱面照走', dangerous)}`,
+        );
+        return { ok: true, text: lines.join('\n') };
+      }
       // (3″) 命中行；其后 allow 命中行不出（该条目对本命令不免问——S-a）
       lines.push(`${execHead}照问照审（${reason}${joiner}落表允许条目与粘性不免问）`);
       // 档位分支（判据四形 / ask 档沿旧）
       lines.push(
-        `  （当前审批档 ${policy}：${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走', dangerous)}）`,
+        `  （当前审批档 ${policy}：${renderPolicyVerdict(policy, deps.status.mode, sub.tool, 'confine/沙箱面照走', dangerous)}）`,
       );
       return { ok: true, text: lines.join('\n') };
     }
     // ④ allow 命中行（(4)）→ ⑤ 档位分支（无命中）
     lines.push(
       hit === undefined
-        ? `${execHead}无命中——${renderPolicyVerdict(policy, sub.tool, 'confine/沙箱面照走')}`
+        ? `${execHead}无命中——${renderPolicyVerdict(policy, deps.status.mode, sub.tool, 'confine/沙箱面照走')}`
         : `${execHead}命中 ${policyHitNote(hit)} → 免问放行（advisory——confine/沙箱面照走）`,
     );
     if (hit !== undefined) lines.push(renderEntry(hit.entry, hit.index));
@@ -452,7 +486,7 @@ function renderExplain(
       // read 档行：任何审批档都走 (3) 放行，不进档位分支（ deny 可拦 read 档
       // 工具——那是命中行，已在上方呈现）；write／exec 档行进档位分支
       lines.push(
-        `  ${effect} 级别：无命中——${effect === 'read' ? 'read 档放行（只读不经审批对，任何审批档同形）' : renderPolicyVerdict(policy, sub.tool)}`,
+        `  ${effect} 级别：无命中——${effect === 'read' ? 'read 档放行（只读不经审批对，任何审批档同形）' : renderPolicyVerdict(policy, deps.status.mode, sub.tool)}`,
       );
       continue;
     }
@@ -465,11 +499,22 @@ function renderExplain(
   if (!any) {
     // 汇总行同档位感知（write／exec 档结论与各档位行同源同判——不再以「照问
     // 照审」一语概括 never／on-request 两档）
-    const verdict = adjudicateOnRequestExemption({ policyMode: policy, toolName: sub.tool, args: undefined });
-    const tail =
-      !verdict.exempt && verdict.cause === 'policy-never'
+    const verdict = adjudicateOnRequestExemption({
+      policyMode: policy,
+      sandboxMode: deps.status.mode,
+      toolName: sub.tool,
+      args: undefined,
+    });
+    const tail = !verdict.exempt
+      ? verdict.cause === 'policy-never'
         ? 'write／exec 档直接拒（policy-never——不发起问询）'
-        : '该工具照问照审';
+        : verdict.cause === 'outside-confinement-surface' && policy === 'auto-approve'
+          ? // auto-approve × 沙箱在座（2026-12-07——乙路 B2：汇总行按同一纯函数取尾句，修前「照问照审」误呈）
+            'write／exec 档直接拒（policy-auto-approve——沙箱在座，不授沙箱外权限）'
+          : '该工具照问照审'
+      : verdict.reason === 'policy-auto-approve'
+        ? 'write／exec 档免问放行（policy-auto-approve——全自动，含宿主侧工具）'
+        : '该工具免问放行（policy-on-request）';
     lines.push(`  （无任何命中——${tail}）`);
   }
   return { ok: true, text: lines.join('\n') };

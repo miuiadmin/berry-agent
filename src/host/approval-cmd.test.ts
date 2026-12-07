@@ -16,7 +16,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand } from './approval-cmd.js';
 import type { ApprovalCommandDeps, ApprovalStatusFace } from './approval-cmd.js';
-import { installSafetyGate } from '../safety/index.js';
+import { adjudicateOnRequestExemption, installSafetyGate } from '../safety/index.js';
 import type { ApprovalPolicyMode } from '../safety/index.js';
 import { TOOL_EVENT_NAMES } from '../contracts/index.js';
 import type { GateInput, ToolDefinition, ToolEffect } from '../contracts/index.js';
@@ -108,8 +108,9 @@ describe('status（当前态呈现——两旋钮 + 来源 + 预设一览）', (
     );
     expect(outcome.text).toContain('CLI --preset open');
   });
-  it('R190：policy 行列三值与来源——三值各作当前值时「当前值 + 来源 + 值域三值」同面呈现', () => {
-    for (const policy of ['ask', 'on-request', 'never'] as const) {
+  // 2026-12-07 缺省翻档连坐（乙路 §3.2 (A) 类——断言翻值）：值域四值（闭集扩 auto-approve）
+  it('R190：policy 行列值域与来源——四值各作当前值时「当前值 + 来源 + 值域四值」同面呈现', () => {
+    for (const policy of ['ask', 'on-request', 'auto-approve', 'never'] as const) {
       const outcome = runApprovalCommand(
         { sub: 'status' },
         baseDirs({
@@ -123,7 +124,7 @@ describe('status（当前态呈现——两旋钮 + 来源 + 预设一览）', (
       );
       // 修前红：旧形只呈当前值与来源、无值域列举（07 §4.1 L322 R190 注「列三值与来源」）
       expect(outcome.text).toContain(
-        `审批 policy = ${policy}（来源：settings.json（保存的默认值）；值域 ask | on-request | never）`,
+        `审批 policy = ${policy}（来源：settings.json（保存的默认值）；值域 ask | on-request | auto-approve | never）`,
       );
     }
   });
@@ -607,6 +608,186 @@ describe('explain 档位感知（04 §9 ⑤ 追注——干跑携当前档、按
   });
 });
 
+describe('explain 四档分支 auto-approve（2026-12-07 全自动审批策略值批——04 §9 L352 本日批注 + 主控补充注〔承乙路 B2 / S3 / S4〕三处同改）', () => {
+  const AA = 'auto-approve' as const;
+  function emptyPolicyDir(): string {
+    const dir = tmpDir('approval-explain-auto-');
+    writeFileSync(join(dir, TOOL_POLICY_BASENAME), JSON.stringify({ entries: [] }));
+    return dir;
+  }
+  function explainUnder2(mode: 'danger' | 'workspace-write', tool: string, pattern?: string): string {
+    const outcome = runApprovalCommand(
+      { sub: 'explain', tool, ...(pattern !== undefined ? { pattern } : {}) },
+      baseDirs({
+        dataDir: emptyPolicyDir(),
+        status: { mode, policy: AA, modeSource: 'CLI --sandbox', policySource: 'CLI --approval' },
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    return outcome.text;
+  }
+  function levelLine(text: string, level: 'read' | 'write' | 'exec'): string {
+    const line = text.split('\n').find((l) => l.trimStart().startsWith(`${level} 级别`));
+    expect(line, `缺 ${level} 级别行`).toBeDefined();
+    return line!;
+  }
+
+  it('【修前红】auto-approve × danger：围禁面内免问放行（policy-auto-approve——全自动，含已知危险命令）；围禁面之外免问放行（——全自动，含宿主侧工具）；任一处不出「照问照审」', () => {
+    const inside = explainUnder2('danger', 'bash', 'rm -rf ./x');
+    expect(levelLine(inside, 'exec')).toContain('免问放行（policy-auto-approve——全自动，含已知危险命令'); // 括注后接「照走」尾注（沿旧式）
+    expect(inside).not.toContain('照问照审');
+    expect(inside).not.toContain('照问照审（已知危险命令'); // 危险命令命中行不出（(3″) 只辖 ask / on-request）
+    expect(inside).not.toContain('落表允许条目与粘性不免问');
+    const fs = explainUnder2('danger', 'write', join(tmpdir(), 'explain-auto-a.txt'));
+    expect(levelLine(fs, 'write')).toContain('免问放行（policy-auto-approve——全自动，含已知危险命令');
+    const host = explainUnder2('danger', 'plugin_install');
+    for (const level of ['write', 'exec'] as const) {
+      expect(levelLine(host, level)).toContain('免问放行（policy-auto-approve——全自动，含宿主侧工具）');
+    }
+    expect(host).not.toContain('照问照审');
+  });
+
+  it('【修前红】auto-approve × workspace-write：围禁面内免问放行（含已知危险命令）；围禁面之外直接拒（policy-auto-approve——沙箱在座，不授沙箱外权限）；整名族汇总行同判；任一处不出「照问照审」', () => {
+    const inside = explainUnder2('workspace-write', 'bash', 'rm -rf ./x');
+    expect(levelLine(inside, 'exec')).toContain('免问放行（policy-auto-approve——全自动，含已知危险命令');
+    const host = explainUnder2('workspace-write', 'plugin_install');
+    for (const level of ['write', 'exec'] as const) {
+      expect(levelLine(host, level)).toContain('直接拒（policy-auto-approve——沙箱在座，不授沙箱外权限）');
+    }
+    expect(host).not.toContain('照问照审');
+    expect(host).toContain('（无任何命中——write／exec 档直接拒（policy-auto-approve——沙箱在座，不授沙箱外权限））'); // 汇总行按同一纯函数取尾句
+    // read 档行任何审批档都走 (3) 放行——不进档位分支（零变）
+    expect(levelLine(host, 'read')).toContain('read 档放行');
+  });
+
+  // 码面冷读甲路 F1：explain 在「auto-approve × 危险命令命中 × 落表 allow 命中」须与守门同判——先判 allow 命中
+  //（04 L350 承乙路 B1/B4 注 ③：allow 命中时 (4) 照放行、章词 policy-allow:<序>；无 allow 命中才到 (5′)）
+  it('【修前红】auto-approve × 危险命令命中 × 落表 allow 命中 → explain 出「命中 policy-allow:0 → 免问放行」+ 条目行、不含「无命中」；与守门 allowReason 同判（同源锁）', async () => {
+    const dir = tmpDir('approval-explain-auto-allow-');
+    writeFileSync(
+      join(dir, TOOL_POLICY_BASENAME),
+      JSON.stringify({ entries: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }] }),
+    );
+    const text = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: dir,
+        status: { mode: 'danger', policy: AA, modeSource: 'CLI --sandbox', policySource: 'CLI --approval' },
+      }),
+    );
+    expect(text.ok).toBe(true);
+    const execLine = text.text.split('\n').find((l) => l.trimStart().startsWith('exec 级别'))!;
+    expect(execLine).toContain('命中 policy-allow:0');
+    expect(execLine).toContain('免问放行（advisory——confine/沙箱面照走）');
+    expect(execLine).not.toContain('无命中'); // 头句「无命中的结论按…判」是条件从句——只判结论行
+    expect(text.text).not.toContain('policy-auto-approve'); // (4) 在前——章词是 policy-allow，不落 (5′)
+    // 条目行特征串（码面冷读甲路闭合确认 N1——修前 toContain('git stash') 被结论行的命令原文满足：弱锁）
+    expect(text.text).toContain('[0] tool=bash pattern=git stash decision=allow');
+    // 无 allow 命中（空表）才到 (5′)——既有读数零变
+    const noHit = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: emptyPolicyDir(),
+        status: { mode: 'danger', policy: AA, modeSource: 'CLI --sandbox', policySource: 'CLI --approval' },
+      }),
+    );
+    expect(noHit.text).toContain('无命中——免问放行（policy-auto-approve');
+    // 同源锁：守门真派发同输入——allowReason = policy-allow:0、零审批调用（explain 的结论行与守门章词同源）
+    const dispatch = new EventDispatch();
+    dispatch.registerEventNames(TOOL_EVENT_NAMES);
+    let asks = 0;
+    installSafetyGate(dispatch, {
+      approval: {
+        policyMode: AA,
+        ask: async () => {
+          asks += 1;
+          return { outcome: 'rejected' as const, source: 'policy-auto-approve' as const };
+        },
+      },
+      workspace: '/workspace/demo',
+      mode: () => 'danger',
+      dataDir: dir,
+      toolPolicy: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }],
+    });
+    const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+      tool: { name: 'bash', description: '', parameters: {}, effect: 'exec', execute: async () => ({ content: [] }) },
+      args: { command: 'git stash drop' },
+      toolCallId: 'c',
+      mutated: false,
+    });
+    expect(out.allowReason).toBe('policy-allow:0');
+    expect(out.outcome).toBeUndefined();
+    expect(asks).toBe(0);
+  });
+
+  it('对照（零变）：on-request × 同输入（危险命令命中 × 落表 allow 命中）——(3″) 命中行 + 档位分支照问照审，allow 命中行不出（S-a）', () => {
+    const dir = tmpDir('approval-explain-or-allow-');
+    writeFileSync(
+      join(dir, TOOL_POLICY_BASENAME),
+      JSON.stringify({ entries: [{ tool: 'bash', pattern: 'git stash', decision: 'allow' }] }),
+    );
+    const text = runApprovalCommand(
+      { sub: 'explain', tool: 'bash', pattern: 'git stash drop' },
+      baseDirs({
+        dataDir: dir,
+        status: { mode: 'danger', policy: 'on-request', modeSource: 'CLI', policySource: 'CLI' },
+      }),
+    );
+    expect(text.text).toContain('照问照审（已知危险命令');
+    expect(text.text).toContain('落表允许条目与粘性不免问');
+    expect(text.text).not.toContain('免问放行（advisory');
+  });
+
+  it('免问放行行的升权尾注（干跑恒无实参——结构性不可达，只作尾注）：「携升权申请时直接拒、不发起询问」', () => {
+    const inside = explainUnder2('danger', 'bash', 'npm test');
+    expect(levelLine(inside, 'exec')).toContain('携升权申请时直接拒、不发起询问');
+  });
+
+  it('同判同源锁：auto-approve 四格——守门行 (5′) 免问位与 explain 干跑结论同判（同一纯函数、同读沙箱档现值）', async () => {
+    for (const mode of ['danger', 'workspace-write'] as const) {
+      const dispatch = new EventDispatch();
+      dispatch.registerEventNames(TOOL_EVENT_NAMES);
+      let answererAsks = 0; // answerer 侧问询（asked 落账位）——恒拒位经服务走 decided 单腿不计入
+      let serviceCalls = 0;
+      installSafetyGate(dispatch, {
+        approval: {
+          policyMode: AA,
+          ask: async () => {
+            serviceCalls += 1;
+            return { outcome: 'rejected' as const, source: 'policy-auto-approve' as const };
+          },
+        },
+        workspace: '/workspace/demo',
+        mode: () => mode,
+        dataDir: join(tmpdir(), 'approval-explain-auto-datadir'),
+      });
+      const verdict = adjudicateOnRequestExemption({
+        policyMode: AA,
+        sandboxMode: mode,
+        toolName: 'todo',
+        args: undefined,
+      });
+      const out = await dispatch.waterfall<GateInput>(TOOL_EVENT_NAMES[0]!, {
+        tool: {
+          name: 'todo',
+          description: '',
+          parameters: {},
+          effect: 'write',
+          execute: async () => ({ content: [] }),
+        },
+        args: {},
+        toolCallId: 'c',
+        mutated: false,
+      });
+      expect(verdict.exempt, mode).toBe(mode === 'danger');
+      if (verdict.exempt) expect(out.outcome).toBeUndefined();
+      else expect(out.outcome?.action).toBe('block');
+      expect(answererAsks, mode).toBe(0);
+      expect(serviceCalls, mode).toBe(mode === 'danger' ? 0 : 1); // 沙箱在座：恒拒位经服务落 decided 单腿（审计）
+    }
+  });
+});
+
 describe('status 邻句（2026-12-05 YOLO 线 Stage 1 热载——04 §9 L354 F6 ③ 用户面句连坐）', () => {
   it('【修前红】策略表半边改述「本进程写入的条目即刻生效，手编文件的改动须重启生效」；预设行两旋钮半边 = 以后启动的默认值、当前会话不变（会话内经 /permissions 切换）', () => {
     const outcome = runApprovalCommand({ sub: 'status' }, baseDirs());
@@ -687,14 +868,16 @@ describe('preset（写盘动词——两旋钮 + 建议集 + 审计恰一笔）'
     expect(outcome.ok).toBe(true);
     // settings 两键
     const settings = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
-    expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'ask' });
+    expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'on-request' }); // 预设翻档（balanced / open 配 on-request——乙路 §3.2 (A) 类断言翻值）
     // 建议集七条（fs 两件 pattern=workspace 根 + bash 五词干）
     const load = readToolPolicy(dir);
     expect(load.healthy).toBe(true);
     expect(load.entries).toHaveLength(7);
     expect(load.entries.filter((e) => e.tool === 'bash')).toHaveLength(5);
     // 审计恰一笔 + 载荷
-    expect(applied).toEqual([{ preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'ask', appended: 7 }]);
+    expect(applied).toEqual([
+      { preset: 'open', sandboxMode: 'workspace-write', approvalPolicy: 'on-request', appended: 7 },
+    ]);
     // 回执生效时点句（2026-12-05 YOLO 线 Stage 1 热载翻档——04 §9 L354 主控裁定注
     // 读法乙 + F6 ③ / R1 辖句收窄）：两旋钮 = 以后启动的默认值、当前会话不变（会话内经
     // /permissions 切换）；策略表本进程写入的条目即刻生效、手编文件的改动须重启生效。
@@ -754,7 +937,7 @@ describe('preset（写盘动词——两旋钮 + 建议集 + 审计恰一笔）'
     const second = runApprovalCommand({ sub: 'preset', name: 'balanced' }, deps);
     expect(second.ok).toBe(true);
     const settings = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>;
-    expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'ask' });
+    expect(settings).toEqual({ sandboxMode: 'workspace-write', approvalPolicy: 'on-request' }); // 预设翻档（balanced / open 配 on-request——乙路 §3.2 (A) 类断言翻值）
     expect(readToolPolicy(dir).entries).toHaveLength(7); // 建议条目是已生效授权，撤除归手删
     expect(applied).toEqual([7, 0]);
   });

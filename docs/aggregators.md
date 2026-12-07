@@ -29,7 +29,7 @@ berry run -- -                           # 字面 "-" 作消息（`--` 终结符
 | 产物位     | `--output-last-message <file>`（末条 assistant 文本原子写文件——CI 取产物不解析 stdout）；`--output-schema <file>`（typebox JSON Schema 收场约束，不合退 1 带 `STRUCTURED_OUTPUT_*` 码）                                                                                                                                      |
 | 预算/沙箱  | `--read-only`（只读沙箱单发）/ `--preset conservative\|balanced\|open`（权限预设逐次生效）；`--max-turns <n>`（到帽截断，status 如实标 `truncated`）                                                                                                                                                                         |
 | 降流量     | `--no-delta`（退订 `message_update`——run stream 剥的是累计快照，serve 线面剥的是增量帧；整消息事件仍在）；`--ephemeral`（零落盘单发——不留会话痕，聚合器自管留档时用）                                                                                                                                                                                                    |
-| 审批通道   | run 无交互应答者：未预填时审批类原语 fail-closed（不挂死）——无人值守预填用 `--answers "tool=answer,..."`（approve/reject/always 三值、全等或 `前缀*` 通配；**always 只做会话内粘性、不落跨会话策略表**）；交互审批转发走 serve 面的 `decide`（B1 决策袋：approve 伴 `updatedInput` 改写 / always 伴 `suggestionIndex` 选定） |
+| 审批通道   | run 无交互应答者：未预填时审批类原语 fail-closed（不挂死）——无人值守预填用 `--answers "tool=answer,..."`（approve/reject/always 三值、全等或 `前缀*` 通配；**always 只做会话内粘性、不落跨会话策略表**；默认审批策略 `on-request` 下工作区内的文件写入与命令执行免问直跑——预填「拒」不再拦它们，预填只对宿主侧工具与已知危险命令的问询生效；要什么都不执行用 `--read-only` / `--preset conservative`）；交互审批转发走 serve 面的 `decide`（B1 决策袋：approve 伴 `updatedInput` 改写 / always 伴 `suggestionIndex` 选定） |
 
 ## 三、常驻服务面：`berry serve`（多会话 / 流式 / 审批双向）
 

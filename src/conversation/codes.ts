@@ -72,7 +72,7 @@ registerErrorCodes([
     code: 'APPROVAL_POLICY_INVALID',
     module: 'conversation',
     description:
-      'session/approval-policy 事件策略档非法（三值闭集 ask/on-request/never 之外，或载荷缺 policy / 非对象）——append 面词法校验（含 source 闭集外——写入者恒写）与 fold 全量正扫两抛出位（SANDBOX_MODE_INVALID / THINKING_LEVEL_INVALID 同律：静默跳过坏事件会沿用旧档属 fail-open，宁响亮失败；02 §5.3 APPROVAL_ 族首码 2026-12-05 YOLO 模式对与会话级审批策略批入册——规范先行批预铸、落码批随注册位入册；处置分位：执法位读失败 fail-closed 拒执行、呈现位按各位既有降级；语义真源 05 §1.1 该行 + 04 §9 L317 本日批注 ①）',
+      'session/approval-policy 事件策略档非法（四值闭集 ask/on-request/auto-approve/never 之外，或载荷缺 policy / 非对象）——append 面词法校验（含 source 闭集外——写入者恒写）与 fold 全量正扫两抛出位（SANDBOX_MODE_INVALID / THINKING_LEVEL_INVALID 同律：静默跳过坏事件会沿用旧档属 fail-open，宁响亮失败；02 §5.3 APPROVAL_ 族首码 2026-12-05 YOLO 模式对与会话级审批策略批入册——规范先行批预铸、落码批随注册位入册；处置分位：执法位读失败 fail-closed 拒执行、呈现位按各位既有降级；语义真源 05 §1.1 该行 + 04 §9 L317 本日批注 ①）',
   },
   {
     code: 'SESSION_NOTICE_PAYLOAD_INVALID',
