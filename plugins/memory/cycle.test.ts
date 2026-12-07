@@ -30,7 +30,12 @@ const DAY = 86_400_000;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'berry-memory-cycle-'));
-  nowMs = Date.parse('2026-09-08T08:00:00.000Z');
+  // 夹具钟取真实墙钟快照（2026-12-07 勘正——原为固定日期 2026-09-08T08:00:00Z）：经 cycle()
+  // 装配的轮次走周期路缺省自建的 consolidator，它用**真实墙钟**判老化（阈值 90 天），而
+  // 行的 updatedAt 落本夹具钟——固定日期在第 90 天恰好压上老化线，「新摄入未老化」的夹具
+  // 被判老化、整理拍照发，全量主轨自 2026-12-07 起定时红。两钟同源取真实钟后行龄恒 0 天，
+  // 不再随日历腐烂；要拨老化钟的用例仍走 cycleWithClock（注入位传偏移后的时钟）。
+  nowMs = Date.now();
   idSeq = 0;
   dbSeq = 0;
   warn.mockClear();
@@ -116,7 +121,7 @@ function cycle(
 
 /**
  * 定时钟编排件装配（consolidator 注入位传测试钟——周期路缺省自建 consolidator
- * 用真实墙钟判老化，本夹具钟 2026-09-08 相对真实钟恒新鲜；注入后老化判据可确定性拨钟）。
+ * 用真实墙钟判老化，本夹具钟与之同源、行龄恒新鲜；注入后老化判据可确定性拨钟）。
  */
 function cycleWithClock(
   dao: MemoryDao,
