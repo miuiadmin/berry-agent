@@ -3,7 +3,9 @@
  *
  * 触发判据（插件钩子正门 03 §2.4——tools_pre_execute waterfall 监听者，
  * 不私开管道接缝）：
- *   1. effect === 'write'（契约既有字段——零名单新面）；
+ *   1. effect === 'write' 且工具未显式声明 workspaceMutation === false
+ *      （03 §2.3 2026-12-08 批注——严格等 `=== false` 放行工作区外写效果工具，
+ *      非布尔值按未声明触发；read / exec 档不触发）；
  *   2. 载荷带 sessionId 且会话语境可解（无会话 = 非本件域，静默放行）；
  *   3. 会话无 workspaceRoot 锚 = 放行 + warn（配置缺口非仓故障两分——
  *      特性不适用位不放行会拦掉全部无锚会话的写工具）；
@@ -58,8 +60,9 @@ export function createCheckpointGate(deps: CheckpointGateDeps): CheckpointGateLi
   const lastCapturedBoundary = new Map<string, number>();
 
   return async (input, next) => {
-    // 判据 1：只管写意图（read 工具不触发快照——03 §2.3 effect 面）
-    if (input.tool.effect !== 'write') return next(input);
+    // 判据 1：只管可能改变会话工作区文件的写效果工具（03 §2.3 effect +
+    // workspaceMutation 位——严格等 === false 放行，非布尔值按未声明处置）
+    if (input.tool.effect !== 'write' || input.tool.workspaceMutation === false) return next(input);
     // 判据 2：无会话键 = 非本件域（测试/系统调用形态——静默放行）
     const sessionId = input.sessionId;
     if (sessionId === undefined) return next(input);
