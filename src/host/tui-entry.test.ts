@@ -8733,6 +8733,40 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
     }
   });
 
+  it('初始观测位读 settings 键（非运行态）：盘上 fullscreenTranscript=true 且 env=0 压回 inline → 首开即标 fullscreen (current)；选同项照写盘照回执', async () => {
+    const dataDir = rigDir('b10-cmd-initial-data-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
+    screenModelCapture.value = undefined;
+    notifyCapture.calls.length = 0;
+    const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-initial-ws-'), {
+      env: { [TRANSCRIPT_MODE_ENV]: '0' },
+    });
+    try {
+      await until(() => io.output.includes(TUI_FOOTER_READY));
+      expect(screenModelCapture.value).toBeUndefined(); // 运行态 = env 压回 inline（盘上键 true 不等于运行态）
+      const mark = io.output.length;
+      io.send('/tui\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
+      const plain = stripAnsi(io.output.slice(mark));
+      expect(plain).not.toContain('scrollback (current)');
+      expect(io.output.slice(mark)).toContain('\x1b[?1049h');
+      // 选同项（Enter 确认当前项）照写盘照回执——等值再选不短路
+      const closeMark = io.output.length;
+      io.send('\r');
+      await until(
+        () =>
+          io.output.slice(closeMark).includes('\x1b[?1049l') &&
+          squash(io.output.slice(closeMark)).includes(squash(formatTuiModeSavedReceipt(true))),
+      );
+      expect(readHostSettings(dataDir).settings.fullscreenTranscript).toBe(true);
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
   it('取消族（Esc / q / ctrl+c）零写盘，ctrl+d 收层退场零写盘', async () => {
     const dataDir = rigDir('b10-cmd-cancel-data-');
     const rawSettings = JSON.stringify({ theme: 'dark' });
