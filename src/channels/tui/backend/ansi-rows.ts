@@ -166,10 +166,10 @@ export function buildSgr(style: {
 }
 
 /**
- * 网格行 → ANSI 文本（无内容返回空串——调用方据此跳过写出）。
- * 行尾变空白不产 EL（直写正文行是追加语义、行尾从无旧残留——EL 归擦区编舞）。
+ * 网格行 → ANSI 文本及满宽判定（内部单源：供 gridRowToAnsi 与 renderFixedRegionDiff 共用）。
+ * `fullWidth` 严格要求 `last >= 0 && last === grid.columns - 1`（`last >= 0` 防 `columns === 0` 退化误命中）。
  */
-export function gridRowToAnsi(grid: CellGrid, row: number): string {
+function gridRowToAnsiWithEdge(grid: CellGrid, row: number): { readonly text: string; readonly fullWidth: boolean } {
   // 内容末列 = 最右非空格格（续格属首格字素占位、算内容延伸）
   let last = -1;
   for (let col = grid.columns - 1; col >= 0; col--) {
@@ -178,7 +178,7 @@ export function gridRowToAnsi(grid: CellGrid, row: number): string {
       break;
     }
   }
-  if (last < 0) return '';
+  if (last < 0) return { text: '', fullWidth: false };
   let out = '';
   // 当前样式序列（'' = 裸文本态；同样式零冗余、变化点复位再设——与 diff 件同纪律）
   let currentSgr = '';
@@ -186,6 +186,11 @@ export function gridRowToAnsi(grid: CellGrid, row: number): string {
     const cell = grid.getCell(row, col);
     if (cell !== null && cell.width === 0) continue; // 续格跳过
     if (cell === null) {
+      // 行中空洞先归零样式再写空格，防止前段样式（尤其背景色）泄漏进同行后续空洞
+      if (currentSgr !== '') {
+        out += SGR_RESET;
+        currentSgr = '';
+      }
       out += ' '; // 语义空格（行中内容洞）字面写
       continue;
     }
@@ -197,7 +202,15 @@ export function gridRowToAnsi(grid: CellGrid, row: number): string {
     out += cell.grapheme;
   }
   if (currentSgr !== '') out += SGR_RESET; // 行尾归零——不染后续写出
-  return out;
+  return { text: out, fullWidth: last >= 0 && last === grid.columns - 1 };
+}
+
+/**
+ * 网格行 → ANSI 文本（无内容返回空串——调用方据此跳过写出）。
+ * 行尾变空白不产 EL（直写正文行是追加语义、行尾从无旧残留——EL 归擦区编舞）。
+ */
+export function gridRowToAnsi(grid: CellGrid, row: number): string {
+  return gridRowToAnsiWithEdge(grid, row).text;
 }
 
 /**
@@ -805,16 +818,17 @@ function applySgrParameters(seq: string, base: CellStyle): CellStyle {
 
 /**
  * 固定区行级差分（行粒度——变行整行重写、未变行零写出）。
- * 返回 ANSI 串（含定位与行尾 EL——擦除只走 EL 禁空格填充）；行位以
- * baseRow 屏偏移绝对定位（固定区钉屏底、区外位可知）。
+ * 返回 ANSI 串（含定位与行尾 EL——擦除只走 EL 禁空格填充；满宽行豁免尾随 EL 防
+ * VT100 pending-wrap 擦除末列，对齐 writeLine 与 diff.ts）；行位以 baseRow 屏偏移
+ * 绝对定位（固定区钉屏底、区外位可知）。
  */
 export function renderFixedRegionDiff(from: CellGrid | null, to: CellGrid, baseRow: number): string {
   let out = '';
   for (let row = 0; row < to.rows; row++) {
     if (from !== null && row < from.rows && gridRowEquals(from, to, row)) continue; // 未变行零写出
-    const text = gridRowToAnsi(to, row);
-    // 定位行首 → 复位 →（有内容写内容）→ 无条件 EL（行尾残留擦除——与 diff 件同律）
-    out += cup(baseRow + row, 0) + SGR_RESET + (text !== '' ? text + SGR_RESET : '') + EL_TO_EOL;
+    const { text, fullWidth } = gridRowToAnsiWithEdge(to, row);
+    // 定位行首 → 复位 →（有内容写内容）→ 非满宽行补 EL 擦行尾残留（满宽行光标在末列 pending-wrap，禁发 EL）
+    out += cup(baseRow + row, 0) + SGR_RESET + (text !== '' ? text + SGR_RESET : '') + (fullWidth ? '' : EL_TO_EOL);
   }
   return out;
 }

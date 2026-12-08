@@ -837,7 +837,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     // 即帧三件：新几何 DECSTBM（14 - 固定区 6 - 间隔 1 = 7）+ 光标归新屏底 + 固定区按新宽落位
     expect(io.bytes).toContain('\x1b[1;7r');
     expect(io.bytes).toContain('\x1b[14;1H');
-    expect(io.bytes).toContain('\x1b[1m› \x1b[0m'); // 固定区编辑器行（renderFixed 字形——bold 提示符）
+    expect(io.bytes).toContain('\x1b[1m›\x1b[0m '); // 固定区编辑器行（P0-6：› 后空洞前先 SGR_RESET，bold 不染空洞）
     expect(io.bytes).toContain('\x1b[9;1H'); // 固定区落新位：6 行占 0 基行 8..13——首行 1 基 9 定位在场
     expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 无清屏——首帧非空白帧
     expect(io.bytes).not.toContain('内容'); // 行集重写不在此帧（归防抖后权威重建）
@@ -2138,9 +2138,9 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     const p = backend.confirm('上方确认？');
     pump();
     const frame = lastFullFrame(io, () => clock.advance(75));
-    // 锚定编辑器提示符行：模态面板占焦期编辑器失焦，› 降档 dim（R70——区别于面板内
+    // 锚定编辑器提示符行：模态面板占焦期编辑器失焦，› 降档 dim（R70 + P0-6 空洞前复位 SGR——区别于面板内
     // 选项行 accent 的 `› ` 沟槽；首个普通 `›` 已不可用作编辑器锚——甲 N-5 精化）
-    const prompt = frame.search(/\x1b\[2m› /);
+    const prompt = frame.search(/\x1b\[2m›\x1b\[0m /);
     const panel = frame.indexOf('上方确认');
     expect(prompt).toBeGreaterThanOrEqual(0); // 编辑器在屏（全量帧含失焦 dim ›）
     expect(panel).toBeGreaterThanOrEqual(0); // 面板在场
@@ -2160,8 +2160,8 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     ]);
     pump();
     const frame = lastFullFrame(io, () => clock.advance(75));
-    // 编辑器锚 = 失焦 dim `› ` 提示符（面板占焦期——同 confirm 锁注）
-    const prompt = frame.search(/\x1b\[2m› /);
+    // 编辑器锚 = 失焦 dim `›` 提示符（P0-6 空洞前复位 SGR；面板占焦期——同 confirm 锁注）
+    const prompt = frame.search(/\x1b\[2m›\x1b\[0m /);
     const panel = frame.indexOf('上方单选');
     expect(prompt).toBeGreaterThanOrEqual(0);
     expect(panel).toBeGreaterThanOrEqual(0);
@@ -2231,10 +2231,10 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
     io.emitInput('/he');
     clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——查询落层弹层在场
     const frame = lastFullFrame(io, () => clock.advance(75));
-    // 编辑器行锚 = 聚焦 › 提示符转义形（bold + 空格 + reset——R-6 翻档后
-    // 聚焦 › 恒 bold 默认前景）；弹层 label 行 2 空格前缀（光标符已退役）
-    // 不含 › 字符——› 字符全域唯 composer 提示符位
-    const editorRow = frame.indexOf('\x1b[1m› \x1b[0m');
+    // 编辑器行锚 = 聚焦 › 提示符转义形（bold + reset + 空洞空格——R-6 翻档后
+    // 聚焦 › 恒 bold 默认前景，P0-6 空洞前先 SGR_RESET）；弹层 label 行 2 空格前缀
+    // （光标符已退役）不含 › 字符——› 字符全域唯 composer 提示符位
+    const editorRow = frame.indexOf('\x1b[1m›\x1b[0m ');
     expect(frame.indexOf('帮助')).toBeGreaterThanOrEqual(0);
     expect(editorRow).toBeGreaterThanOrEqual(0);
     expect(frame.indexOf('帮助')).toBeLessThan(editorRow); // R29 修前红：旧段序把弹层画在编辑器下方

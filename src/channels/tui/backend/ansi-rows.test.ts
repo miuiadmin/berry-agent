@@ -3,7 +3,7 @@
  * 原语——2026-09-20 TUI 修复组 1 批 F2/F4 锁）。
  */
 import { describe, expect, it } from 'vitest';
-import { ansiColor, color256, colorRgbOf, EMPTY_STYLE, stringWidth } from '../../engine/index.js';
+import { ansiColor, CellGrid, color256, colorRgbOf, EMPTY_STYLE, stringWidth } from '../../engine/index.js';
 import {
   ansiLineWidth,
   buildSgr,
@@ -11,10 +11,12 @@ import {
   capStyledLine,
   clampRuns,
   docRowToStyledLine,
+  gridRowToAnsi,
   measureTerminalWrap,
   OSC8_CLOSE,
   osc8Open,
   parseAnsiRuns,
+  renderFixedRegionDiff,
   styledLineToAnsi,
   type StyledLine,
 } from './ansi-rows.js';
@@ -521,5 +523,59 @@ describe('Wave 2 第二轮冷读 N2：measureTerminalWrap 终端软折物理行�
         6,
       ),
     ).toEqual({ plain: '  \t', runs: [] });
+  });
+});
+
+describe('Phase 0 P0-6：renderFixedRegionDiff 满宽行 pending-wrap 豁免 EL + gridRowToAnsi 空洞 SGR 复位', () => {
+  it('renderFixedRegionDiff 满宽行不发尾随 \\x1b[K（防 VT100 pending-wrap 擦末列），非满宽行与空行仍发 \\x1b[K', () => {
+    const fullAscii = new CellGrid(10, 2);
+    fullAscii.writeText(0, 0, '0123456789'); // 恰满 10 列
+    fullAscii.writeText(1, 0, 'short'); // 非满宽（5 列）
+    const out = renderFixedRegionDiff(null, fullAscii, 5);
+    // 按行定位切片分别核验：行 0（row 6 in 1-based）禁发 EL，行 1（row 7）必发 EL
+    const row1Idx = out.indexOf('\x1b[7;1H');
+    expect(row1Idx).toBeGreaterThan(0);
+    const row0Seg = out.slice(0, row1Idx);
+    const row1Seg = out.slice(row1Idx);
+    expect(row0Seg).toContain('0123456789');
+    expect(row0Seg).not.toContain('\x1b[K');
+    expect(row1Seg).toContain('short');
+    expect(row1Seg).toContain('\x1b[K');
+
+    // 双宽字写满末列（续格占 col 9）同样豁免 EL
+    const fullCjk = new CellGrid(10, 1);
+    fullCjk.writeText(0, 0, '中文测试啊'); // 5 × 2 = 10 列
+    const cjkOut = renderFixedRegionDiff(null, fullCjk, 0);
+    expect(cjkOut).toContain('中文测试啊');
+    expect(cjkOut).not.toContain('\x1b[K');
+
+    // 整行清空（旧满宽 → 新空行）仍须发 EL 擦除残留
+    const cleared = new CellGrid(10, 1);
+    const clearOut = renderFixedRegionDiff(fullCjk, cleared, 0);
+    expect(clearOut).toContain('\x1b[K');
+  });
+
+  it('gridRowToAnsi 样式格后遇 null 空洞先发 SGR_RESET 复位再写空格（不染空洞）', () => {
+    const grid = new CellGrid(10, 1);
+    const bg = ansiColor(4);
+    grid.writeText(0, 0, 'A', { bg });
+    // col 1 保持 null 空洞
+    grid.writeText(0, 2, 'B');
+    const out = gridRowToAnsi(grid, 0);
+    expect(out).toBe(`${buildSgr({ bg })}A\x1b[0m B`);
+
+    // 样式格 + null 空洞 + 同样式格：空洞前复位，次段重新着样式
+    const grid2 = new CellGrid(10, 1);
+    grid2.writeText(0, 0, 'A', { fg: ansiColor(1) });
+    grid2.writeText(0, 2, 'B', { fg: ansiColor(1) });
+    expect(gridRowToAnsi(grid2, 0)).toBe(
+      `${buildSgr({ fg: ansiColor(1) })}A\x1b[0m ${buildSgr({ fg: ansiColor(1) })}B\x1b[0m`,
+    );
+
+    // 无样式格 + null 空洞 + 无样式格：零多余 SGR_RESET
+    const plain = new CellGrid(10, 1);
+    plain.writeText(0, 0, 'A');
+    plain.writeText(0, 2, 'B');
+    expect(gridRowToAnsi(plain, 0)).toBe('A B');
   });
 });
