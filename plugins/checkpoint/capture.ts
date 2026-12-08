@@ -68,6 +68,18 @@ export interface CaptureOptions {
  */
 const baseCacheByStore = new WeakMap<CheckpointStore, Map<string, string>>();
 
+/**
+ * 按 store 实例共享的捕获单飞表（05 §5.3 2026-12-08 批注定形 B）：
+ * 键为 `(sessionId, boundarySeq)`、**不分 trigger**。
+ *
+ * 按 store 共享（而非闭包私持）：restore.ts 每次恢复都会新建一个 capture
+ * 实例，只有按 store 共享单飞表才能让 pre-rewind 保底拍并入正在执行中的
+ * mutation 守门拍（并入者拿到的是变更前的真实快照；并入者的 `protectId`
+ * 不生效，但无风险——restoreRewind 载入目标后已全程持有 `store.protect(目标 id)`）。
+ * 表项成功或失败落定即从表内同步出册，保证失败后同边界可重新起拍、表不长持。
+ */
+const inflightByStore = new WeakMap<CheckpointStore, Map<string, Promise<CheckpointManifest>>>();
+
 /** 获取或初始化 store 对应的基缓存 Map */
 function getBaseCache(store: CheckpointStore): Map<string, string> {
   let cache = baseCacheByStore.get(store);
@@ -76,6 +88,16 @@ function getBaseCache(store: CheckpointStore): Map<string, string> {
     baseCacheByStore.set(store, cache);
   }
   return cache;
+}
+
+/** 获取或初始化 store 对应的捕获单飞 Map */
+function getInflightMap(store: CheckpointStore): Map<string, Promise<CheckpointManifest>> {
+  let map = inflightByStore.get(store);
+  if (map === undefined) {
+    map = new Map<string, Promise<CheckpointManifest>>();
+    inflightByStore.set(store, map);
+  }
+  return map;
 }
 
 /** 判定 manifest 是否全量条目带 stamp（空 files 真空成立——可作基） */
@@ -102,8 +124,9 @@ export function createCapture(store: CheckpointStore, opts: CaptureOptions = {})
   const walk = opts.walk ?? walkWorkspaceFiles;
   const volume = opts.volume ?? createVolumeJudge();
   const baseCache = getBaseCache(store);
+  const inflight = getInflightMap(store);
 
-  return async ({ sessionId, boundarySeq, workspaceRoot, trigger, protectId }) => {
+  const runCapture: CaptureFn = async ({ sessionId, boundarySeq, workspaceRoot, trigger, protectId }) => {
     // 1. 最先取捕获开始时刻（walk 之前——防线二竞态窗判据的基准）
     const capturedAt = now();
 
@@ -249,5 +272,24 @@ export function createCapture(store: CheckpointStore, opts: CaptureOptions = {})
     // protectId 豁免集穿针（十六役补扫 N4——恢复目标保护，见 CaptureFn 注）
     await store.prune(protectId !== undefined ? new Set([protectId]) : undefined);
     return manifest;
+  };
+
+  return (input) => {
+    // 单飞键仅取 (sessionId, boundarySeq)、不分 trigger（见 inflightByStore 注）
+    const flightKey = `${input.sessionId}\0${input.boundarySeq}`;
+    const existing = inflight.get(flightKey);
+    if (existing !== undefined) return existing;
+
+    // 在 async IIFE 内部的 finally 同步出册，保证 promise settle 前已完成清理——
+    // 失败后调用方 catch 内立即重试同边界可重新起拍，零微任务竞窗
+    const flight = (async () => {
+      try {
+        return await runCapture(input);
+      } finally {
+        inflight.delete(flightKey);
+      }
+    })();
+    inflight.set(flightKey, flight);
+    return flight;
   };
 }
