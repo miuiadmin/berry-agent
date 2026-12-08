@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import { access, constants, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BaseError } from '../../src/contracts/index.js';
+import { ENTRY_STAMP_RE } from './stamp.js';
 import { CHECKPOINT_RETENTION_PER_WORKSPACE, type CheckpointManifest, type CheckpointTrigger } from './types.js';
 
 /** manifest id 合法形（自产 uuid 子集；用户输入面的路径段白名单） */
@@ -74,8 +75,16 @@ export interface CheckpointStore {
    * 格式异常抛 CHECKPOINT_STORE_CORRUPT（路径段白名单同律——fail-loud）。
    */
   blobExists(hash: string): Promise<boolean>;
-  /** 存 manifest（tmp+rename 原子） */
-  saveManifest(manifest: CheckpointManifest): Promise<void>;
+  /**
+   * 存 manifest（tmp+rename 原子；写侧同律校验 files[].stamp 格式，非法立即拒
+   * CHECKPOINT_STORE_CORRUPT 不落盘）。
+   *
+   * `writtenHashes` 为本次捕获实际调用过 `writeBlob` 的多重数组（不去重）：
+   * 传入时逐条注销在飞计数（增量复用条目未调 writeBlob，不得误减并发他路在飞
+   * 计数；同拍多文件同 hash 计 +2 则逐条 -1 精确归零）；缺席时沿用按
+   * `manifest.files` 全量注销（兼容旧调用方）。
+   */
+  saveManifest(manifest: CheckpointManifest, writtenHashes?: readonly string[]): Promise<void>;
   /** 读 manifest（缺席 = NOT_FOUND；坏形 = STORE_CORRUPT） */
   loadManifest(id: string): Promise<CheckpointManifest>;
   /** 全部 manifest（capturedAt 降序；坏件逐条隔离跳过+warn——见 05 §5.3 定形注） */
@@ -155,9 +164,20 @@ function validateManifest(raw: unknown, source: string): CheckpointManifest {
     const mode = e.mode;
     if (mode !== undefined && (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > 0o777))
       throw corrupt(`${source} files[${i}].mode 格式异常（须为 0..0o777 整数——整理形 & 0o777）`);
-    return mode === undefined
-      ? { path: e.path, hash: e.hash, bytes: e.bytes }
-      : { path: e.path, hash: e.hash, bytes: e.bytes, mode };
+    // stamp 可选位（2026-12-08 增量捕获批）：在场须为字符串且匹配单源正则
+    // ENTRY_STAMP_RE（非字符串或格式异常 = STORE_CORRUPT fail-loud）；缺席 =
+    // 旧 manifest 回落形（可读可恢复、不可作增量基）。重建条目须显式透传 stamp，
+    // 否则读出恒缺席导致增量永不命中
+    const stamp = e.stamp;
+    if (stamp !== undefined && (typeof stamp !== 'string' || !ENTRY_STAMP_RE.test(stamp)))
+      throw corrupt(`${source} files[${i}].stamp 格式异常`);
+    return {
+      path: e.path,
+      hash: e.hash,
+      bytes: e.bytes,
+      ...(mode !== undefined ? { mode } : {}),
+      ...(stamp !== undefined ? { stamp } : {}),
+    };
   });
   return {
     id,
@@ -314,18 +334,32 @@ export function openCheckpointStore(
       }
     },
 
-    async saveManifest(manifest) {
+    async saveManifest(manifest, writtenHashes) {
       // id 白名单校验（防路径注入——manifest id 亦是路径段）
       if (!MANIFEST_ID_RE.test(manifest.id)) throw corrupt(`manifest id 格式异常：${manifest.id}`);
+      // 写侧同律校验（05 §5.3 二补注④）：files[].stamp 在场须为合法字符串，
+      // 非法立即拒 CHECKPOINT_STORE_CORRUPT（不落盘）
+      for (let i = 0; i < manifest.files.length; i += 1) {
+        const stamp = manifest.files[i]!.stamp;
+        if (stamp !== undefined && (typeof stamp !== 'string' || !ENTRY_STAMP_RE.test(stamp))) {
+          throw corrupt(`manifest ${manifest.id} files[${i}].stamp 格式异常`);
+        }
+      }
       // 方法级串行链入队（挖掘 21 轮件8）：落册 + 引用接管（注销）与 prune
       // 段二扫描/rm 互斥——修前可落进引用快照后的 await 边（快照陈旧 + 在飞
       // 归零双条件过 → blob 误删 → 落册引用悬空）。写失败抛出则链上 reject
       //（不注销——计数残留=安全向豁免，同段一崩溃残留形）
       await serialized(async () => {
         await atomicWrite(join(baseDir, 'manifests', `${manifest.id}.json`), JSON.stringify(manifest, null, 2));
-        // 落册即引用接管（ckpt-gc 定形注）：files 各 hash 在飞计数注销——此后
-        // 豁免归引用扫描（manifest 已在册，prune 引用集看得到）
-        for (const file of manifest.files) releaseInflight(file.hash);
+        // 落册即引用接管（ckpt-gc 定形注 + 2026-12-08 增量捕获批）：传入
+        // writtenHashes 时仅逐条注销本次实际调用过 writeBlob 的多重数组
+        // （不去重：同拍多文件同 hash 各计 +1 则逐条 -1 精确归零；复用条目
+        // 不注销，防误减并发他路在飞计数）；缺席沿用全量注销兼容旧调用方
+        if (writtenHashes !== undefined) {
+          for (const hash of writtenHashes) releaseInflight(hash);
+        } else {
+          for (const file of manifest.files) releaseInflight(file.hash);
+        }
       });
     },
 
@@ -423,6 +457,7 @@ export function openCheckpointStore(
           else byWorkspace.set(m.workspaceRoot, [m]);
         }
         let removedManifests = 0;
+        const removedIds = new Set<string>();
         for (const [, bucket] of byWorkspace) {
           // listManifests 已 capturedAt 降序——保前 N 删余；豁免件不入淘汰
           // （十六役补扫 N4 恢复目标保护：帽外多留是恢复窗瞬态，非稳态）
@@ -431,13 +466,17 @@ export function openCheckpointStore(
             // 豁免）∪ store 集（restore 窗全程持有的他路任意 prune 豁免）
             if (protectedIds?.has(stale.id) || (restoreHolders.get(stale.id) ?? 0) > 0) continue;
             await this.deleteManifest(stale.id);
+            removedIds.add(stale.id);
             removedManifests += 1;
           }
         }
 
         /* ---- 段二：blob 引用计数 GC（扫全仓在册 manifest——跨 workspace 共享不误杀） ---- */
+        // 清单读收一遍（05 §5.3 2026-12-08 批注）：prune 整体在 serialized 链内，
+        // 段一到段二无并发 saveManifest，直接复用段一清单剔除已删 id 集即可
         const referenced = new Set<string>();
-        for (const m of await this.listManifests()) {
+        for (const m of all) {
+          if (removedIds.has(m.id)) continue;
           for (const f of m.files) referenced.add(f.hash);
         }
         let removedBlobs = 0;

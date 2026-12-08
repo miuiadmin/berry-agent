@@ -33,6 +33,43 @@ export const CHECKPOINT_SINGLE_FILE_BYTE_CAP = 50 * 1024 * 1024;
  */
 export const CHECKPOINT_SNAPSHOT_TOTAL_BYTE_CAP = 512 * 1024 * 1024;
 
+/**
+ * 增量捕获防线二竞态窗宽度（ms——05 §5.3 2026-12-08 批注）：白名单内最粗
+ * 时间戳粒度（1s——HFS+ 与旧内核 XFS / Btrfs）的两倍。仅当
+ * `基.capturedAt − max(mtimeMs, ctimeMs) > CHECKPOINT_RACE_WINDOW_MS` 时
+ * 条目可复用；恰等于 2000ms 及未来时间戳一律保守重读，闭合粒度内同 tick
+ * 二次修改与 `utimes` 回设 mtime 的窄窗。
+ */
+export const CHECKPOINT_RACE_WINDOW_MS = 2_000;
+
+/**
+ * 增量捕获基缓存逐出帽（05 §5.3 2026-12-08 批注）：按 workspaceRoot 进程内
+ * 持有最近一份已落册的合格基 manifest id（FIFO 逐最旧，与游标逐出帽同律），
+ * 让清单读不进每拍热路径。
+ */
+export const CHECKPOINT_BASE_CACHE_CAP = 32;
+
+/**
+ * 增量捕获防线一 Linux 卷类型白名单（内核 UAPI `statfs.f_type` 无符号 32 位
+ * 固定魔数——05 §5.3 2026-12-08 二补注）：
+ *   - 0xef53：ext2 / ext3 / ext4（EXT4_SUPER_MAGIC）
+ *   - 0x58465342：XFS（XFS_SUPER_MAGIC）
+ *   - 0x9123683e：Btrfs（BTRFS_SUPER_MAGIC）
+ *   - 0x2fc12fc1：ZFS（ZFS_SUPER_MAGIC）
+ *   - 0x01021994：tmpfs（TMPFS_MAGIC）
+ * 不单列 overlayfs（内核 ovl_statfs 返下层类型，单列会掩盖下层非白名单卷）。
+ */
+export const CHECKPOINT_TRUSTED_LINUX_FS_TYPES: ReadonlySet<number> = new Set([
+  0xef53, 0x58465342, 0x9123683e, 0x2fc12fc1, 0x01021994,
+]);
+
+/**
+ * 增量捕获防线一 macOS 卷类型白名单（`/sbin/mount` 输出的 `f_fstypename`——
+ * 05 §5.3 2026-12-08 二补注 / 三补注）：仅纳入 POSIX ctime 独立于 mtime 的
+ * 本地卷（APFS / HFS+）；XNU `f_type` 为动态 `vfc_typenum` 不可硬编码数字。
+ */
+export const CHECKPOINT_TRUSTED_MAC_FS_NAMES: ReadonlySet<string> = new Set(['apfs', 'hfs']);
+
 /** manifest 触发形（mutation = 变异前拍；pre-rewind = rewind 段二保底拍） */
 export type CheckpointTrigger = 'mutation' | 'pre-rewind';
 
@@ -48,6 +85,13 @@ export interface CheckpointFileEntry {
    * 执行位、0600 敏感文件不放宽）。
    */
   readonly mode?: number;
+  /**
+   * 枚举时点 stat 签名串（`s=<size>;m=<mtimeMs>;c=<ctimeMs>;i=<ino>`——05
+   * §5.3 2026-12-08 增量捕获批）：可选位——旧 manifest 缺席 = 回落形，可读
+   * 可恢复、不可作增量基；在场时读写两侧均按 ENTRY_STAMP_RE 校验，preview /
+   * restore / 选择器不消费本位。
+   */
+  readonly stamp?: string;
 }
 
 /** 快照 manifest（快照仓的目录面——files 即恢复清单） */

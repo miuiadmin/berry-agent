@@ -341,6 +341,69 @@ describe('manifest CRUD', () => {
     }
   });
 
+  it('锁 (5)：files[].stamp 可选位在场保位往返（含负 mtimeMs）+ 缺位回落形', async () => {
+    // 常规与负 mtimeMs 两形往返均保位
+    const m = manifest({
+      id: 'mstamp',
+      files: [
+        { path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: 's=1;m=1700000000000.25;c=1700000000001;i=42' },
+        { path: 'old.txt', hash: 'b'.repeat(64), bytes: 2, mode: 0o644, stamp: 's=2;m=-315648000000;c=-100.5;i=7' },
+      ],
+    });
+    await store.saveManifest(m);
+    expect(await store.loadManifest('mstamp')).toEqual(m);
+
+    // 缺位回落形（旧 manifest）：可读且 stamp 保持缺席（undefined）
+    const legacy = manifest({ id: 'mlegacy', files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1 }] });
+    await store.saveManifest(legacy);
+    const loadedLegacy = await store.loadManifest('mlegacy');
+    expect(loadedLegacy).toEqual(legacy);
+    expect(loadedLegacy.files[0]?.stamp).toBeUndefined();
+    expect('stamp' in loadedLegacy.files[0]!).toBe(false);
+  });
+
+  it('锁 (5)：files[].stamp 读侧格式异常 = STORE_CORRUPT（字段缺 / 多字符 / 非字符串：数字、null、对象）', async () => {
+    await mkdir(join(store.baseDir, 'manifests'), { recursive: true });
+    const base = manifest({ id: 'badstamp' });
+    for (const bad of [
+      '',
+      's=1;m=2;c=3',
+      's=1;m=2;c=3;i=4x',
+      's=1;m=2;c=3;i=-1',
+      's=1;m=1e5;c=3;i=4',
+      12345,
+      null,
+      { s: 1 },
+      true,
+    ]) {
+      await writeFile(
+        join(store.baseDir, 'manifests', 'badstamp.json'),
+        JSON.stringify({ ...base, files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: bad }] }),
+        'utf8',
+      );
+      await expect(store.loadManifest('badstamp'), String(bad)).rejects.toMatchObject({
+        code: 'CHECKPOINT_STORE_CORRUPT',
+      });
+    }
+  });
+
+  it('锁 (5)：saveManifest 写侧同律校验——拒格式异常 stamp（CHECKPOINT_STORE_CORRUPT）且不落盘', async () => {
+    for (const [idx, bad] of [
+      's=1;m=2;c=3',
+      's=1;m=2;c=3;i=4extra',
+      '',
+      123 as unknown as string,
+      null as unknown as string,
+      {} as unknown as string,
+    ].entries()) {
+      const id = `badwrite${idx}`;
+      await expect(
+        store.saveManifest(manifest({ id, files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: bad }] })),
+      ).rejects.toMatchObject({ code: 'CHECKPOINT_STORE_CORRUPT' });
+      expect(existsSync(join(store.baseDir, 'manifests', `${id}.json`))).toBe(false);
+    }
+  });
+
   it('坏 JSON = STORE_CORRUPT', async () => {
     await mkdir(join(store.baseDir, 'manifests'), { recursive: true });
     await writeFile(join(store.baseDir, 'manifests', 'bad.json'), '{not json', 'utf8');

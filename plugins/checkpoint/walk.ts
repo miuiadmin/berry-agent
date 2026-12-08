@@ -27,6 +27,7 @@ import type { Dirent, Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import ignore from 'ignore';
 import { BaseError } from '../../src/contracts/index.js';
+import { encodeStamp } from './stamp.js';
 import {
   CHECKPOINT_SINGLE_FILE_BYTE_CAP,
   CHECKPOINT_SNAPSHOT_TOTAL_BYTE_CAP,
@@ -138,6 +139,10 @@ export interface WalkedFile {
   readonly bytes: number;
   /** 权限位整理形（stat.mode & 0o777——manifest mode 位的单源） */
   readonly mode: number;
+  /** 枚举时点 stat 签名（encodeStamp 产物——增量捕获的复用判据位；不可编码 = undefined） */
+  readonly stamp: string | undefined;
+  /** 所在卷（stat.dev——防线一按 dev 分组判定） */
+  readonly dev: number;
 }
 
 /** 字节配额帽注入形（测试面小值注入——真 OOM 不可测，注入形锁拒快照判据） */
@@ -255,7 +260,16 @@ async function walkDir(
         `[CHECKPOINT_CAPTURE_FAILED] 工作区文件总量超快照字节上限（累计 ${budget.totalBytes} > ${budget.totalByteCap} 字节，触界文件 ${rel}）——疑似误指巨型目录，已拒绝创建快照。`,
       );
     }
-    files.push({ path: rel, absPath: fullPath, bytes: st.size, mode: st.mode & 0o777 });
+    files.push({
+      path: rel,
+      absPath: fullPath,
+      bytes: st.size,
+      mode: st.mode & 0o777,
+      // 签名与卷号取自同一次 stat（2026-12-08 增量捕获批——零额外 syscall）：
+      // stamp 供增量复用判据、dev 供防线一按卷分组判定
+      stamp: encodeStamp({ size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino }),
+      dev: st.dev,
+    });
   }
 }
 
