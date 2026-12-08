@@ -1750,3 +1750,209 @@ describe('Phase 0 P0-1 / P0-2：MainScreen 单帧原子提交、三态光标状�
     expect(rowOf(4)).toContain('固定区顶');
   });
 });
+
+describe('Phase 0 P0-8：tailCap 对齐 capacity、尾窗与引导抵底免尾随 LF、Smooth 物理高顺取与 retakeGeometry 钳 0', () => {
+  async function renderXterm(cols: number, rows: number, frames: readonly string[]): Promise<Terminal> {
+    const term = new Terminal({ cols, rows, allowProposedApi: true });
+    for (const chunk of frames) {
+      await new Promise<void>((resolve) => term.write(chunk, resolve));
+    }
+    return term;
+  }
+
+  const rowOf = (term: Terminal, r: number): string =>
+    term.buffer.active.getLine(term.buffer.active.baseY + r)?.translateToString(true) ?? '';
+
+  it('满屏 overflow === 0 两行尾窗两行皆渲染且末行落抵 regionBottom 免尾随 LF、不触滚不留空行（P0-8）', async () => {
+    // 40×10, fixed=2 → regionBottom=6（0..6 共 7 行）。先写 5 行 durable（行 0..4 → durableEndRow=5），
+    // capacity = 6 - 5 + 1 = 2；2 行流式槽（头垫 + 正文 = 2 行）overflow = 0，应恰占行 5 与行 6 且零触滚。
+    const io = new MemoryTerminalIO(40, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    screen.start();
+    const durable: TranscriptBlock[] = [
+      { kind: 'tool-call', name: 'read', brief: '(1)' },
+      { kind: 'tool-call', name: 'read', brief: '(2)' },
+      { kind: 'tool-call', name: 'read', brief: '(3)' },
+    ]; // 首块 1 行 + 后两块各 2 行 = 5 行（行 0..4，durableEndRow = 5）
+    screen.present(durable);
+    const streamStart = io.frames.length;
+    screen.present([...durable, slotBlock('抵底末行正文')]);
+
+    const term = await renderXterm(40, 10, io.frames);
+    // 零触滚：scrollback（baseY）必为 0，首 durable 行仍在 row 0
+    expect(term.buffer.active.baseY).toBe(0);
+    expect(rowOf(term, 0)).toContain('(1)');
+    // 两行尾窗均渲染：行 5 为槽头垫空行，行 6（regionBottom）承载真实末行，不再恒空
+    expect(rowOf(term, 5)).toBe('');
+    expect(rowOf(term, 6)).toBe('• 抵底末行正文');
+    // 末条槽行免尾随 LF（写完抵底末行正文直接回 cup，不附 \n）
+    const slotFrame = io.frames.slice(streamStart).join('');
+    expect(slotFrame).toContain('抵底末行正文\x1b[K\x1b[10;1H');
+  });
+
+  it('抵底 2→1 回缩：未省略 LF 时 clearStart === cursorRow，精准擦净原 regionBottom 残行（P0-8）', async () => {
+    const io = new MemoryTerminalIO(40, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    screen.start();
+    const durable: TranscriptBlock[] = [
+      { kind: 'tool-call', name: 'read', brief: '(1)' },
+      { kind: 'tool-call', name: 'read', brief: '(2)' },
+      { kind: 'tool-call', name: 'read', brief: '(3)' },
+    ]; // 行 0..4，durableEndRow = 5，regionBottom = 6
+    screen.present(durable);
+    // 帧 1：2 行内容（头垫行 5 + 行 6），末行抵底 regionBottom
+    screen.present([...durable, slotBlock('第一帧填满行六')]);
+    const termMid = await renderXterm(40, 10, io.frames);
+    expect(rowOf(termMid, 6)).toBe('• 第一帧填满行六'); // 前提：收缩前 regionBottom 确有内容
+    // 帧 2：无槽收口（或回缩为空/单行），原行 6 残行必须被 D 段擦净
+    screen.present(durable);
+
+    const term = await renderXterm(40, 10, io.frames);
+    expect(term.buffer.active.baseY).toBe(0);
+    expect(rowOf(term, 5)).toBe('');
+    expect(rowOf(term, 6)).toBe('');
+
+    // 对照：槽内 2 行（无头垫，首槽占行 5..6）回缩为 1 行（占行 5，未抵底不省 LF），原行 6 残行须被 D 段擦净
+    const io2 = new MemoryTerminalIO(40, 10);
+    const screen2 = new MainScreen(io2, { fixedHeight: 2 });
+    screen2.start();
+    // 写 5 行首槽抵底（regionBottom=6）：5 行先填行 0..4，再长到 7 行抵底行 6，然后回缩到 6 行（占行 0..5）
+    const sevenLines = Array.from({ length: 7 }, (_, i) => `row-${i}`).join('\n');
+    const sixLines = Array.from({ length: 6 }, (_, i) => `row-${i}`).join('\n');
+    screen2.present([slotBlock(sevenLines)]);
+    screen2.present([slotBlock(sixLines)]);
+    const term2 = await renderXterm(40, 10, io2.frames);
+    expect(term2.buffer.active.baseY).toBe(0);
+    expect(rowOf(term2, 5)).toBe('  row-5');
+    expect(rowOf(term2, 6)).toBe(''); // 原 regionBottom 的 row-6 残行被 D 段擦净
+  });
+
+  it('多物理行 URL 抵底 noTrailingLf 按 physical - 1 步进不漂账（P0-8）', async () => {
+    // 20 列 × 10 行, fixed=2 → regionBottom=6（0..6 共 7 行）。
+    // 4 行头卡（行 0..3，durableEndRow=4）→ capacity = 6 - 4 + 1 = 3；
+    // 流式槽：头垫空行（行 4）+ 2 物理行 URL（行 5..6，恰抵 regionBottom=6）→ overflow=0，末段免尾随 LF 且推进 physical-1=1 步
+    const io = new MemoryTerminalIO(20, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2 });
+    screen.start();
+    const header: TranscriptBlock = {
+      kind: 'session-header',
+      version: '0.1.1',
+      model: 'm1',
+      directory: '/d',
+      theme: DEFAULT_THEME,
+    };
+    screen.present([header]); // durableEndRow = 4
+    const url = 'https://ex.test/abcdef0123456789'; // '• ' + 32 = 34 列 @20 列 → 2 物理行
+    const urlDoc = new StreamingMarkdown();
+    urlDoc.update(url);
+    screen.present([header, slotBlockOf(url, urlDoc)]);
+    const term1 = await renderXterm(20, 10, io.frames);
+    expect(term1.buffer.active.baseY).toBe(0); // 零触滚（不因多物理行 URL 末段 LF 顶掉头卡）
+    expect(rowOf(term1, 5)).toBe('• https://ex.test/ab');
+    expect(rowOf(term1, 6)).toBe('cdef0123456789');
+
+    // 下一帧回缩为 'ok'（头垫行 4 + '• ok' 行 5）：若多步进漂账或腐蚀 durableEndRow，将覆写头卡或漏擦行 6
+    const shortDoc = new StreamingMarkdown();
+    shortDoc.update('ok');
+    screen.present([header, slotBlockOf('ok', shortDoc)]);
+    const term2 = await renderXterm(20, 10, io.frames);
+    expect(term2.buffer.active.baseY).toBe(0);
+    expect(rowOf(term2, 3)).toContain('/d'); // 头卡末行完好（durableEndRow 未被腐蚀）
+    expect(rowOf(term2, 5)).toBe('• ok');
+    expect(rowOf(term2, 6)).toBe(''); // 原 URL 续行被 D 段擦净
+  });
+
+  it('Smooth 积压含多物理行 URL：按 frozenBand.heights 顺向累加物理高至 tailCap，零触滚且定稿每行恰 1 份（P0-8）', async () => {
+    // 20 列 × 10 行, fixed=2 → regionBottom=6（容量 7）。启用 streamReleasePacing。
+    const io = new MemoryTerminalIO(20, 10);
+    const screen = new MainScreen(io, { fixedHeight: 2, streamReleasePacing: true });
+    screen.start();
+    const doc = new StreamingMarkdown();
+    // 首帧建立基准（1 行稳定，released = 1）
+    const p1 = 'h1\n\n';
+    doc.update(p1);
+    screen.present([docSlot(p1, doc)], 0, { now: 0 });
+    // 帧 2：一次推进 4 条多物理行 URL 稳定行 + 未稳尾（backlog < 8 进 Smooth 匀速 +2 行）。
+    // 每条 URL 占 2 物理行（@20 列），若按渲染行 slice(freezeNow, freezeNow + tailCap) 会写出 > tailCap 物理行触滚造双份重影！
+    const u1 = 'https://e.co/1111111111111';
+    const u2 = 'https://e.co/2222222222222';
+    const u3 = 'https://e.co/3333333333333';
+    const u4 = 'https://e.co/4444444444444';
+    const text2 = `h1\n\n${u1}\n${u2}\n${u3}\n${u4}\nTAIL_UNSTABLE`;
+    doc.update(text2);
+    const f2Start = io.frames.length;
+    screen.present([docSlot(text2, doc)], 0, { now: 16 });
+    expect(screen.releaseBacklogActive).toBe(true); // 确进 Smooth 积压分支
+    const frame2Plain = stripAnsi(io.frames.slice(f2Start).join(''));
+    // 本帧冻结 h1+空行+u1（占行 0..3，tailCap=3），顺向按物理高仅容 u2（2 物理行），不得跳前写 TAIL_UNSTABLE 或越 tailCap 写 u3/u4
+    expect(frame2Plain).not.toContain('TAIL_UNSTABLE');
+    expect(frame2Plain).not.toContain('3333333');
+    expect(frame2Plain).not.toContain('4444444');
+    // 验证 frame2 时刻零越界触滚
+    const termMid = await renderXterm(20, 10, io.frames);
+    expect(termMid.buffer.active.baseY).toBe(0);
+
+    // 持续推进直到积压排空，再以定稿 markdown 收口；检查每条 URL 在 scrollback + 视口中恰出现 1 份
+    screen.present([docSlot(text2, doc)], 0, { now: 32 });
+    screen.present([docSlot(text2, doc)], 0, { now: 48 });
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(text2) }], 0, { now: 64 });
+
+    const term = await renderXterm(20, 10, io.frames);
+    const fullBufferLines: string[] = [];
+    for (let i = 0; i < term.buffer.active.length; i++) {
+      const line = term.buffer.active.getLine(i);
+      if (line) fullBufferLines.push(line.translateToString(true));
+    }
+    const joined = fullBufferLines.join('\n');
+    // 每条 URL 唯一尾码（1111/2222/3333/4444）在整份 scrollback + 视口中恰出现 1 次，零双份重影
+    for (const tag of ['1111111', '2222222', '3333333', '4444444']) {
+      expect(joined.split(tag).length - 1).toBe(1);
+    }
+    expect(joined.split('TAIL_UNSTABLE').length - 1).toBe(1);
+  });
+
+  it('drawEmptyGuide 末行抵底（10 行屏 5 行引导 / 14 行屏 4 行头卡 + 5 行引导）免尾随 LF，零触滚不腐蚀 durableEndRow（P0-8）', async () => {
+    // 场景 A：10 行屏 × 固定区 4（3 行空框 + 1 状态行）→ 滚动区 5 行（0..4），5 行引导恰落抵 regionBottom=4
+    const io10 = new MemoryTerminalIO(40, 10);
+    const s10 = new MainScreen(io10, { fixedHeight: 4 });
+    s10.start();
+    s10.setEmptyGuide(['G1', 'G2', 'G3', 'G4', 'G5']);
+    s10.present([]);
+    const t10 = await renderXterm(40, 10, io10.frames);
+    expect(t10.buffer.active.baseY).toBe(0); // 零触滚
+    expect(rowOf(t10, 0)).toBe('G1'); // 首行未被顶掉
+    expect(rowOf(t10, 4)).toBe('G5'); // 末行落于 regionBottom
+
+    // 场景 B：14 行屏 × 固定区 4 → 滚动区 9 行（0..8），4 行头卡（0..3，durableEndRow=4）+ 5 行引导（4..8）恰落抵 regionBottom=8
+    const io14 = new MemoryTerminalIO(60, 14);
+    const s14 = new MainScreen(io14, { fixedHeight: 4 });
+    s14.start();
+    const header: TranscriptBlock = {
+      kind: 'session-header',
+      version: '0.1.1',
+      model: 'm1',
+      directory: '/d',
+      theme: DEFAULT_THEME,
+    };
+    s14.setEmptyGuide(['G1', 'G2', 'G3', 'G4', 'G5']);
+    s14.present([header]);
+    // 随后首条用户块到达：若 drawEmptyGuide 触滚腐蚀 durableEndRow（4→3），新块会覆写头卡末行！
+    s14.present([header, userBlock('首条提问')]);
+    const t14 = await renderXterm(60, 14, io14.frames);
+    expect(t14.buffer.active.baseY).toBe(0); // 头卡期引导零触滚（首块到来后才按正常 3+1 行落位）
+    expect(rowOf(t14, 1)).toContain('berry-agent'); // 头卡未被顶掉
+    expect(rowOf(t14, 3)).toContain('/d'); // 头卡末行未被新块覆写（durableEndRow 未被腐蚀）
+  });
+
+  it('retakeGeometry 极小屏缩行时 durableEndRow 下界钳 0，不落负行（P0-8）', () => {
+    const io = new MemoryTerminalIO(40, 12);
+    const screen = new MainScreen(io, { fixedHeight: 6 });
+    screen.start();
+    screen.present([userBlock('第一')]); // durableEndRow = 3
+    // 缩至极小屏 4 行（rows - fixedHeight - gap - 1 = 4 - 6 - 1 - 1 = -4）
+    io.rows = 4;
+    screen.retakeGeometry();
+    const probe = screen as unknown as { durableEndRow: number };
+    expect(probe.durableEndRow).toBe(0); // 下界钳 0，绝不为负
+  });
+});

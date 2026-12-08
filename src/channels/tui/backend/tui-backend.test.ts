@@ -11323,8 +11323,10 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['先想想'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('先想想');
-    expect(stripAnsi(io.bytes)).not.toContain('思考中');
+    expect(stripAnsi(io.bytes)).toContain('• 先想想'); // 任务行活头（`• ` 前缀——区别于思考块头行）
+    // Phase 0 P0-D tailCap 对齐 capacity 后，同帧尾窗可见思考块头行「思考中 · 先想想」——
+    // 本断言收窄为任务行面：任务行不得再显「• 思考中」缺省兜底
+    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
     io.bytes = '';
     // text 尾块到达且文本落屏 → R80 任务行量高 0 隐藏（「本轮 N」挪 footer 尾注），不显「生成中」
     emit(backend, {
@@ -11332,7 +11334,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['先想想'], ['你好']),
     });
-    expect(stripAnsi(io.bytes)).not.toContain('生成中');
+    expect(stripAnsi(io.bytes)).not.toContain('• 生成中');
     expect(stripAnsi(io.bytes)).toContain('本轮 5');
     io.bytes = '';
     // message_end 携 toolCall → 立即恢复态①「正在对话中」（R80 恢复判据）
@@ -11363,8 +11365,9 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['先想想再说'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('先想想再说');
-    expect(stripAnsi(io.bytes)).not.toContain('思考中');
+    expect(stripAnsi(io.bytes)).toContain('• 先想想再说');
+    // Phase 0 P0-D：同帧尾窗可见思考块头行（含「思考中」字样）——断言收窄为任务行面
+    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
     // 最新摘要行律：逐句随流推进——末条非空行即头（旧式钉死首个粗体段）
     io.bytes = '';
     emit(backend, {
@@ -11372,8 +11375,8 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['先想想再说\n**解析用户意图**\n需要核对配置'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('需要核对配置'); // 末条非空行整行当头
-    expect(stripAnsi(io.bytes)).not.toContain('解析用户意图');
+    expect(stripAnsi(io.bytes)).toContain('• 需要核对配置'); // 末条非空行整行当头
+    expect(stripAnsi(io.bytes)).not.toContain('• 解析用户意图');
     // 粗体行形：取粗体 + 闭合 ** 之后的尾文（Codex format!("{bold}{trailing}")）
     io.bytes = '';
     emit(backend, {
@@ -11381,7 +11384,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['需要核对配置\n**核对配置**：先看 env\n'], []), // 尾空行跳过
     });
-    expect(stripAnsi(io.bytes)).toContain('核对配置：先看 env');
+    expect(stripAnsi(io.bytes)).toContain('• 核对配置：先看 env');
     // 无闭合粗体行不可用 → 回退更早行（旧式「待后续增量」语义对齐：本块前行顶上）
     io.bytes = '';
     emit(backend, {
@@ -11389,7 +11392,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       partial: mixedSnapshot(['需要核对配置\n**开了没闭'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('需要核对配置');
+    expect(stripAnsi(io.bytes)).toContain('• 需要核对配置');
     // 注释行与空行跳过；前导 # 剥除
     io.bytes = '';
     emit(backend, {
@@ -11439,8 +11442,10 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
         timestamp: 1,
       },
     });
-    expect(stripAnsi(io.bytes)).toContain('再想想别的');
-    expect(stripAnsi(io.bytes)).not.toContain('解析用户意图');
+    // Phase 0 P0-D：tailCap 对齐 capacity 后同帧尾窗可见首思考块头行「思考中 · 解析用户意图」——
+    // 「旧头不残留」断言收窄为任务行面：任务行活头已是新块「• 再想想别的」，不再显旧块头
+    expect(stripAnsi(io.bytes)).toContain('• 再想想别的');
+    expect(stripAnsi(io.bytes)).not.toContain('• 解析用户意图');
     // 块内无命中沿用上一活头（同块后续增量全空 / 仅注释——不闪回「思考中」）
     io.bytes = '';
     emit(backend, {
@@ -16796,14 +16801,15 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       partial: mixedSnapshot(['先看配置文件。然后核对迁移脚本与连接串'], []),
     });
     const frame = stripAnsi(io.bytes);
-    expect(frame).toContain('先看配置文件。'); // 活头 = 首句
+    expect(frame).toContain('• 先看配置文件。'); // 任务行活头 = 首句（`• ` 前缀——Phase 0 P0-D 后同帧尾窗另含思考块头行，收窄到任务行面）
     // 详情行是 header 行之下的另一行：`  └ ` 首行形上屏（R78 × 屏幕 B4 合流起 layoutFixed
     // 按 taskLine.measure 给行——修前固定区只给 1 行、详情行不可见；差分帧内相邻屏行
     // 无换行分隔，故以 `  └ ` 转折前缀切分：前缀之前 = header 行、之后 = 详情行）
     const detailIdx = frame.indexOf('  └ 然后核对迁移脚本与连接串');
     expect(detailIdx).toBeGreaterThan(0);
-    const headerIdx = frame.indexOf('先看配置文件。');
+    const headerIdx = frame.indexOf('• 先看配置文件。');
     expect(headerIdx).toBeLessThan(detailIdx);
+    // header 行（`• ` 起、`  └ ` 止）内不含详情句
     expect(frame.slice(headerIdx, detailIdx)).not.toContain('然后核对迁移脚本');
     expect(taskLineOf(backend).measure(80)).toBe(2); // 详情在场：header + 1 行详情
     // 无句读长句：整行当头、无详情
@@ -16814,7 +16820,7 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       partial: mixedSnapshot(['没有任何句读的长句继续'], []),
     });
     expect(taskLineOf(backend).measure(80)).toBe(1);
-    expect(stripAnsi(io.bytes)).toContain('没有任何句读的长句继续');
+    expect(stripAnsi(io.bytes)).toContain('• 没有任何句读的长句继续');
   });
 
   it('【R78】工具已在进度面板建行 → 详情行不出该工具行（面板尾行已呈现——避免双显）', () => {

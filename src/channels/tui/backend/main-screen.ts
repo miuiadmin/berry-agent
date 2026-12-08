@@ -357,6 +357,7 @@ export class MainScreen {
 
     // C. 槽换装（光标已在槽尾段首 = durable 末；partial 是完整快照——逐行整写）
     let slotTotalPhysical = 0; // 槽总物理高（R32——余行清除上界账源）
+    let tailOmittedLf = false; // 本帧 C 段末条尾窗行是否实际省略了尾随 LF（D 段条件化 clearStart 依据）
     if (slot !== null) {
       // R-1 首槽豁免位（B 段首块判据同源）：槽即绝对首块（无 durable 前块且无
       // 裁块前缀）时无头垫——判据跨 epoch 稳定（durable 前块 append-only 不
@@ -449,25 +450,31 @@ export class MainScreen {
         this.frozenSlotLines += freezeNow;
         this.durableEndRow = this.cursorRow;
       }
-      // 尾窗带（43 轮件 B——writeFrom 截断退役）：帽 = 底 W 行（区底锚下限 1
-      //——钉底形新内容可见性；W = 零触滚余量·冻结后值），行集起点自带回抬
-      // 语义 effectiveStart = max(frozen, total − W)——**起点恒取 frozen
-      //（冻结后 ≡ released——溢出冻结消费到位；非溢出零冻结，released 越
-      // 过的稳定行〔含槽头垫行〕回尾窗可见域——冻结行为唯一推进器）**：未冻
-      // 结稳定行与不稳尾在 mutable 区可见 = codex 队列语义等价；帽外顶行
-      // 流式期不渲染（mutable tail 语义——不稳内容永不滚入 scrollback，残卷
-      // 病灶根除）；深溢出钉底形 W = 1 区底锚单行（写出触滚 1 行旧内容合法
-      //——新内容可见性优先）；冻结段滚动是唯一批量滚动源。
+      // 尾窗带（Phase 0 P0-D 翻档勘正）：tailCap 与 capacity 同尺 Math.max(1, regionBottom - durableEndRow + 1)，
+      // 末条物理行落抵 regionBottom 时免尾随 LF 不触滚不留恒空行，消灭 capacity/tailCap 差一跳行死区；
+      // Smooth 积压未清时自 frozenBand[freezeNow..] 按物理高 heights 顺向累加至 tailCap（首条保底），
+      // 消除倒取未来尾行跳前闪现与多物理行 URL 触滚双份重影；常规支保持单源尾窗逆向截尾。
       this.gotoRow(this.durableEndRow);
-      const tail = renderSlotTailLines(
-        slot,
-        this.columns,
-        this.frozenSlotLines,
-        slotLeadingGap,
-        Math.max(1, regionBottom - this.durableEndRow),
-      );
-      for (let i = 0; i < tail.lines.length; i++) {
-        this.writeSlotLine(tail.lines[i]!);
+      const tailCap = Math.max(1, regionBottom - this.durableEndRow + 1);
+      let tailLines: readonly string[];
+      if (this.releasedSlotLines < stableNow) {
+        const picked: string[] = [];
+        let accPhysical = 0;
+        for (let i = freezeNow; i < frozenBand.lines.length; i++) {
+          const h = frozenBand.heights[i] ?? 1;
+          if (picked.length > 0 && accPhysical + h > tailCap) break;
+          picked.push(frozenBand.lines[i]!);
+          accPhysical += h;
+        }
+        tailLines = picked;
+      } else {
+        const tail = renderSlotTailLines(slot, this.columns, this.frozenSlotLines, slotLeadingGap, tailCap);
+        tailLines = tail.lines;
+      }
+      for (let i = 0; i < tailLines.length; i++) {
+        const isLast = i === tailLines.length - 1;
+        const omitted = this.writeSlotLine(tailLines[i]!, isLast ? { noTrailingLf: true } : undefined);
+        if (isLast) tailOmittedLf = omitted;
       }
       // 帧末快照（tick 排空腿观测面——backend 只读不重算）：溢出且未追平 = 积压在场
       this.releaseBacklogActive = overflow > 0 && this.releasedSlotLines < stableNow;
@@ -476,16 +483,19 @@ export class MainScreen {
     }
 
     // D. 余行清除（新槽末到上次槽末之间的 stale 行——EL 擦除禁空格填充）；
-    // 上界 = 间隔行之上（间隔行不被内容写出恒素空——无需擦）
+    // 上界 = 间隔行之上（间隔行不被内容写出恒素空——无需擦）。
+    // Phase 0 cr1：条件化 clearStart——仅本帧 C 段末条尾窗实际省略尾随 LF 时起点后移 +1
+    // （此时 cursorRow === regionBottom，跳过不误擦末行）；未省略 LF（回缩 / 槽收口 / 引导撤除）维持 cursorRow。
     const fixedTop = this.rows - this.fixedHeight;
+    const clearStart = tailOmittedLf ? this.cursorRow + 1 : this.cursorRow;
     const clearEnd = Math.min(fixedTop - TRANSCRIPT_FIXED_GAP - 1, prevBottomRow);
-    for (let row = this.cursorRow; row <= clearEnd; row++) {
-      this.emit((row > this.cursorRow ? cud(1) : '') + CR + EL_TO_EOL);
+    for (let row = clearStart; row <= clearEnd; row++) {
+      const move = row > this.cursorRow ? cud(row === clearStart ? row - this.cursorRow : 1) : '';
+      this.emit(move + CR + EL_TO_EOL);
       this.cursorCol = -1;
     }
-    // 行账同步（R133 落码细则⑥）：循环内每个 cud(1) 都真实下移了光标——不回写
-    // cursorRow 则紧随的相对定位（drawEmptyGuide 的 gotoRow）按陈值算距，引导整体下坠
-    if (clearEnd > this.cursorRow) this.cursorRow = clearEnd;
+    // 行账同步（R133 落码细则⑥ + Phase 0 cr1 守卫）：仅实际进入循环且下移过光标时回写 cursorRow
+    if (clearEnd >= clearStart && clearEnd > this.cursorRow) this.cursorRow = clearEnd;
 
     // E. 固定区差分重画 + 光标归位（呈现不变式）
     // E'. 空态引导呈现（07 §4.1 空转写态注 2026-10-05）：零块无槽态在 durable
@@ -525,8 +535,10 @@ export class MainScreen {
       return;
     }
     this.gotoRow(this.durableEndRow);
-    for (const line of lines) {
-      this.writeLine(line);
+    // Phase 0 cr1：末行同传 noTrailingLf，使 10 行屏 5 行引导与 14 行屏 4 行头卡 + 5 行引导
+    // 恰落抵 regionBottom 时不触滚顶掉首行、不腐蚀 durableEndRow
+    for (let i = 0; i < lines.length; i++) {
+      this.writeLine(lines[i]!, i === lines.length - 1 ? { noTrailingLf: true } : undefined);
     }
     this.guideRows = lines.length;
     this.guideSig = lines.join('\n');
@@ -715,7 +727,11 @@ export class MainScreen {
       this.rows = size.rows;
       this.applyScrollRegion();
       this.prevFixed = null;
-      this.durableEndRow = Math.min(this.durableEndRow, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1);
+      // Phase 0 P0-D：下界钳 0（与 setFixed 同式），防极小屏缩行时 durableEndRow 落负行
+      this.durableEndRow = Math.max(
+        0,
+        Math.min(this.durableEndRow, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1),
+      );
     });
   }
 
@@ -773,10 +789,13 @@ export class MainScreen {
    * 而账只 +1 即漂账——后续追加块从回执中段起笔覆写正文（tmux 实红在案）。
    * 拆段后物理行账与终端一致；raw 模式 LF 纯行进不回列，每段显式 CR 起笔。
    */
-  private writeLine(text: string): void {
+  private writeLine(text: string, opts?: { readonly noTrailingLf?: boolean }): boolean {
     const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
     const cols = Math.max(1, this.columns);
-    for (const line of text.split('\n')) {
+    const segs = text.split('\n');
+    let lastOmittedLf = false;
+    for (let s = 0; s < segs.length; s++) {
+      const line = segs[s]!;
       // 控制字节兜底（2026-09-20 TUI 修复组 1 批 F2；第五役 G7 扩 tab；2026-12-03
       // R121 翻档——07 篇 L219 writeLine 消毒律勘注：上注「tab 先展两空格」不再适用）：
       // 残余 C0/DEL 剥除——CR 落屏即回列覆写正文、其余 C0 终端误解执行；LF 已按段
@@ -814,15 +833,21 @@ export class MainScreen {
       //   VT100 pending-wrap 态光标停在末列，此时发 EL 0 会擦除末列字符。
       const hasTrailingEl = clean.endsWith(EL_TO_EOL + SGR_RESET) || clean.endsWith(EL_TO_EOL);
       const eolClear = hasTrailingEl || endsAtColumnEdge ? '' : EL_TO_EOL;
-      this.emit(CR + clean + eolClear + LF);
+      // Phase 0 P0-D：仅末段且实时物理末行落抵 regionBottom 时省略尾随 LF（不触滚、不留恒空行）
+      const omitLf =
+        opts?.noTrailingLf === true && s === segs.length - 1 && this.cursorRow + physical - 1 >= regionBottom;
+      this.emit(CR + clean + eolClear + (omitLf ? '' : LF));
       this.cursorCol = -1;
       // 每物理行一步：区底内下移、触滚（终端 autowrap 越区底即滚——与 LF 触滚同效）
-      // durableEndRow 同步减一（账不漂移）
-      for (let p = 0; p < physical; p++) {
+      // durableEndRow 同步减一（账不漂移）；省略尾随 LF 时少推进末行换行的 1 步（steps = physical - 1）
+      const steps = omitLf ? physical - 1 : physical;
+      for (let p = 0; p < steps; p++) {
         if (this.cursorRow < regionBottom) this.cursorRow++;
         else if (this.durableEndRow > 0) this.durableEndRow--; // 触滚：已写内容上移（B 段随后整账重赋、槽写路保持真值）
       }
+      lastOmittedLf = omitLf;
     }
+    return lastOmittedLf;
   }
 
   /** 光标归行（present 入口光标在固定区末行——CUU 相对定位即可达全屏任意行） */
@@ -890,9 +915,9 @@ export class MainScreen {
     this.cursorCol = targetCol;
   }
 
-  /** 槽行直写（含帧字节计量——冻结段与换装段共用；编舞同 writeLine） */
-  private writeSlotLine(text: string): void {
+  /** 槽行直写（含帧字节计量——冻结段与换装段共用；透传 noTrailingLf 并返回末段是否省略尾随 LF） */
+  private writeSlotLine(text: string, opts?: { readonly noTrailingLf?: boolean }): boolean {
     this.slotFrameBytes += text.length;
-    this.writeLine(text);
+    return this.writeLine(text, opts);
   }
 }
