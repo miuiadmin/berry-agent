@@ -139,6 +139,15 @@ function projectEntries(files: readonly CheckpointFileEntry[]) {
 }
 
 /** 恒可信卷判定（独立于宿主磁盘类型的逻辑用例夹具） */
+/** 手控门闸（构造确定性并发交错窗） */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 const trustedVolume: VolumeJudge = { eligible: async () => true };
 
 describe('增量捕获：复用与变更（锁 1–2）', () => {
@@ -478,6 +487,308 @@ describe('基保护（锁 8）', () => {
     await store.prune();
     await expect(store.loadManifest(m2.id)).rejects.toMatchObject({ code: 'CHECKPOINT_NOT_FOUND' });
   });
+
+  it('锁 (8) 取基线性化序：缓存命中与未命中两路皆「同步 protect(id)」紧接「loadManifest(id)」复核（两者之间不得有 await）', async () => {
+    await put('a.txt', 'order-pin');
+    const rawStore = openCheckpointStore(dataDir);
+    const ops: string[] = [];
+    const tracked: CheckpointStore = {
+      ...rawStore,
+      protect: (id) => {
+        ops.push(`protect:${id}`);
+        rawStore.protect(id);
+      },
+      release: (id) => {
+        ops.push(`release:${id}`);
+        rawStore.release(id);
+      },
+      loadManifest: async (id) => {
+        ops.push(`load:${id}`);
+        return rawStore.loadManifest(id);
+      },
+      saveManifest: async (manifest, writtenHashes) => {
+        ops.push(`save:${manifest.id}`);
+        return rawStore.saveManifest(manifest, writtenHashes);
+      },
+    };
+    let idSeq = 0;
+    const cap = createCapture(tracked, {
+      now: makeFutureClock(),
+      newId: () => `ord-${(idSeq += 1)}`,
+      volume: trustedVolume,
+    });
+
+    // 未命中路（首拍无基不取；二拍清单读出 ord-1 后须 protect → load 复核）
+    await cap({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+    ops.length = 0;
+    await cap({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+    const beforeSave = () => {
+      const idx = ops.findIndex((o) => o.startsWith('save:'));
+      return idx === -1 ? [...ops] : ops.slice(0, idx);
+    };
+    // 二拍：此时基缓存已指向 ord-1（落册即刷新）→ 命中路：恰 protect → load
+    expect(beforeSave()).toEqual(['protect:ord-1', 'load:ord-1']);
+    const saveIdx = ops.findIndex((o) => o.startsWith('save:'));
+    expect(ops.slice(saveIdx, saveIdx + 2)).toEqual(['save:ord-2', 'release:ord-1']);
+
+    // 未命中路：另起 store 实例（空基缓存）→ 清单读（内部逐件 load）后紧接 protect → load
+    const rawStore2 = openCheckpointStore(dataDir);
+    const ops2: string[] = [];
+    const tracked2: CheckpointStore = {
+      ...rawStore2,
+      protect: (id) => {
+        ops2.push(`protect:${id}`);
+        rawStore2.protect(id);
+      },
+      loadManifest: async (id) => {
+        ops2.push(`load:${id}`);
+        return rawStore2.loadManifest(id);
+      },
+      saveManifest: async (manifest, writtenHashes) => {
+        ops2.push(`save:${manifest.id}`);
+        return rawStore2.saveManifest(manifest, writtenHashes);
+      },
+    };
+    const cap2 = createCapture(tracked2, {
+      now: makeFutureClock(),
+      newId: () => 'ord-miss',
+      volume: trustedVolume,
+    });
+    await cap2({ sessionId: 's1', boundarySeq: 3, workspaceRoot: ws, trigger: 'mutation' });
+    const idx2 = ops2.findIndex((o) => o.startsWith('save:'));
+    expect(ops2.slice(idx2 - 2, idx2)).toEqual(['protect:ord-2', 'load:ord-2']);
+  });
+
+  it('锁 (8) 并发 3A（甲路 F1 / 乙路 N1）：未命中基缓存 listManifests await 边内并发 prune 删基与独占 blob → 复核在册失败走全量读，不产悬空引用', async () => {
+    await put('secret.txt', 'solo-secret-3a');
+    // 种子实例拍基（liveStore 的基缓存为空——随后的捕获必走未命中 listManifests 分支）
+    const seedStore = openCheckpointStore(dataDir);
+    let clock = Date.now() + 10_000;
+    const m1 = await createCapture(seedStore, {
+      now: () => (clock += 100),
+      newId: () => 'c3a-m1',
+      volume: trustedVolume,
+    })({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+    const soloHash = m1.files[0]!.hash;
+
+    // 模拟进程重启后的单 store 实例（baseCache 为空 → 必走 listManifests 未命中分支）
+    const liveStore = openCheckpointStore(dataDir, { warn: () => undefined });
+    const reachedDeleteBlob = deferred();
+    const releaseDeleteBlob = deferred();
+    const reachedChain = deferred();
+    let pruneDone: Promise<unknown> = Promise.resolve();
+
+    const origList = liveStore.listManifests.bind(liveStore);
+    const origDeleteBlob = liveStore.deleteBlob.bind(liveStore);
+    const origWriteBlob = liveStore.writeBlob.bind(liveStore);
+    const origSave = liveStore.saveManifest.bind(liveStore);
+    let intercepted = false;
+
+    liveStore.listManifests = async () => {
+      const rows = await origList();
+      if (!intercepted) {
+        intercepted = true;
+        // listManifests 已读出 [m1]（尚未返回给 capture、尚未 protect）→ 此时他路
+        // 写满帽新件（capturedAt 介于 m1 与 m2 之间，把 m1 挤到第 11 位、m2 仍居首位）
+        // 并跑 prune：段一删 m1，段二挂在删 soloHash 之前
+        for (let k = 0; k < CHECKPOINT_RETENTION_PER_WORKSPACE; k += 1) {
+          await origSave({
+            id: `c3a-flood-${k}`,
+            sessionId: 'other',
+            boundarySeq: 10 + k,
+            workspaceRoot: ws,
+            capturedAt: m1.capturedAt + 10 + k * 10,
+            trigger: 'mutation',
+            files: [],
+          });
+        }
+        pruneDone = liveStore.prune();
+        await reachedDeleteBlob.promise;
+      }
+      return rows;
+    };
+    liveStore.deleteBlob = async (hash) => {
+      if (hash === soloHash) {
+        reachedDeleteBlob.resolve();
+        await releaseDeleteBlob.promise;
+      }
+      return origDeleteBlob(hash);
+    };
+    liveStore.writeBlob = async (hash, content) => {
+      reachedChain.resolve();
+      return origWriteBlob(hash, content);
+    };
+    liveStore.saveManifest = async (manifest, writtenHashes) => {
+      reachedChain.resolve();
+      return origSave(manifest, writtenHashes);
+    };
+
+    const reader = countedReader();
+    const capPromise = createCapture(liveStore, {
+      now: () => (clock += 500),
+      newId: () => 'c3a-m2',
+      volume: trustedVolume,
+      readFile: reader.fn,
+    })({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+
+    await reachedChain.promise;
+    releaseDeleteBlob.resolve();
+    const [m2] = await Promise.all([capPromise, pruneDone]);
+
+    // 修后：未命中分支同样先 protect 再 loadManifest 复核——m1 已被段一删去即 NOT_FOUND，走全量读
+    expect(reader.readPaths).toEqual(['secret.txt']);
+    // 不变量：新落册 manifest 在册且其引用的 blob 必在场可读（修前红：blobExists 放行复用后被删 → 悬空）
+    await expect(liveStore.loadManifest(m2.id)).resolves.toMatchObject({ id: m2.id });
+    expect(m2.files[0]!.hash).toBe(soloHash);
+    expect(await liveStore.blobExists(soloHash)).toBe(true);
+    expect((await liveStore.readBlob(soloHash)).toString('utf8')).toBe('solo-secret-3a');
+  });
+
+  it('锁 (8) 并发 3B（甲路 F2 / 乙路 N1）：prune 段一 deleteManifest await 边内并发缓存命中取基——栅栏阻读在删件，不产悬空引用', async () => {
+    await put('secret.txt', 'solo-secret-3b');
+    const liveStore = openCheckpointStore(dataDir, { warn: () => undefined });
+    let clock = Date.now() + 10_000;
+    let idSeq = 0;
+    const cap = createCapture(liveStore, {
+      now: () => (clock += 100),
+      newId: () => `c3b-m${(idSeq += 1)}`,
+      volume: trustedVolume,
+    });
+    // ① 拍基 m1（liveStore 基缓存[ws] = c3b-m1）
+    const m1 = await cap({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+    const soloHash = m1.files[0]!.hash;
+    // ② 满帽新件把 m1 挤到第 11 位（缓存滞后窗——基缓存仍指向 m1）
+    for (let k = 0; k < CHECKPOINT_RETENTION_PER_WORKSPACE; k += 1) {
+      await liveStore.saveManifest({
+        id: `c3b-flood-${k}`,
+        sessionId: 'other',
+        boundarySeq: 50 + k,
+        workspaceRoot: ws,
+        capturedAt: (clock += 10),
+        trigger: 'mutation',
+        files: [],
+      });
+    }
+
+    // ③ 钉交错：prune 段一已过豁免检查、进入 deleteManifest(m1.id)（unlink 未落地）时
+    //    发起缓存命中的并发 capture，待其走到首个入链调用（saveManifest 或 writeBlob）再放行 unlink
+    const reachedChain = deferred();
+    const origDeleteManifest = liveStore.deleteManifest.bind(liveStore);
+    const origWriteBlob = liveStore.writeBlob.bind(liveStore);
+    const origSave = liveStore.saveManifest.bind(liveStore);
+    let capPromise: ReturnType<typeof cap> | undefined;
+    let armed = true;
+    liveStore.deleteManifest = async (id) => {
+      if (id === m1.id && armed) {
+        armed = false;
+        capPromise = cap({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+        await reachedChain.promise;
+      }
+      return origDeleteManifest(id);
+    };
+    liveStore.writeBlob = async (hash, content) => {
+      reachedChain.resolve();
+      return origWriteBlob(hash, content);
+    };
+    liveStore.saveManifest = async (manifest, writtenHashes) => {
+      reachedChain.resolve();
+      return origSave(manifest, writtenHashes);
+    };
+
+    const firstPrune = liveStore.prune();
+    await reachedChain.promise;
+    await firstPrune;
+    const m2 = await capPromise!;
+
+    // 不变量：新落册 manifest 引用的 blob 必在场可读（修前红：unlink 前读出僵尸基跳过 writeBlob → 段二删 blob）
+    expect(m2.files[0]!.hash).toBe(soloHash);
+    expect(await liveStore.blobExists(soloHash)).toBe(true);
+    expect((await liveStore.readBlob(soloHash)).toString('utf8')).toBe('solo-secret-3b');
+    expect((await liveStore.listManifests()).map((m) => m.id)).not.toContain(m1.id);
+  });
+
+  it('锁 (8) 并发 3C（双轮连续 prune）：仅修段二 restoreHolders 复查无法阻挡二轮 prune 删僵尸基 blob，须靠 deletingManifests 栅栏彻底封闭', async () => {
+    await put('a-keep.txt', 'solo-secret-3c');
+    await put('b-edit.txt', 'v1');
+    const liveStore = openCheckpointStore(dataDir, { warn: () => undefined });
+    let clock = Date.now() + 10_000;
+    let idSeq = 0;
+
+    // ① 拍基 m1（写入基缓存[ws] = c3c-m1）
+    const m1 = await createCapture(liveStore, {
+      now: () => (clock += 100),
+      newId: () => `c3c-m${(idSeq += 1)}`,
+      volume: trustedVolume,
+    })({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+    const soloHash = m1.files.find((f) => f.path === 'a-keep.txt')!.hash;
+
+    // ② 修改 b-edit.txt 使第二拍必进 b-edit.txt 的 readFile（a-keep.txt 按字典序先遍历）
+    await put('b-edit.txt', 'v2-changed');
+    for (let k = 0; k < CHECKPOINT_RETENTION_PER_WORKSPACE; k += 1) {
+      await liveStore.saveManifest({
+        id: `c3c-flood-${k}`,
+        sessionId: 'other',
+        boundarySeq: 80 + k,
+        workspaceRoot: ws,
+        capturedAt: (clock += 10),
+        trigger: 'mutation',
+        files: [],
+      });
+    }
+
+    // ③ 钉交错：首轮 prune 在 deleteManifest(m1) 挂起时发起缓存命中 capture：
+    //    - 无栅栏（僵尸基）：a-keep.txt 复用跳 writeBlob → 进 b-edit.txt readFile 触发 readyForUnlink
+    //      并挂起 → 首轮 prune unlink m1 → 二轮 prune 扫不到 m1 删 soloHash → 落册悬空
+    //    - 有栅栏（修后）：loadManifest(m1) 同步 NOT_FOUND → 全量读 a-keep.txt 进 writeBlob 触发
+    //      readyForUnlink（排在首轮 prune 后、二轮 prune 前重写并登记 inflight）→ 双轮 prune 后完好
+    const readyForUnlink = deferred();
+    const releaseEditRead = deferred();
+    const origDeleteManifest = liveStore.deleteManifest.bind(liveStore);
+    const origWriteBlob = liveStore.writeBlob.bind(liveStore);
+    const reader = countedReader();
+    let capPromise: Promise<Awaited<ReturnType<ReturnType<typeof createCapture>>>> | undefined;
+    let armed = true;
+
+    const cap = createCapture(liveStore, {
+      now: () => (clock += 500),
+      newId: () => `c3c-m${(idSeq += 1)}`,
+      volume: trustedVolume,
+      readFile: async (absPath) => {
+        if (absPath.endsWith('b-edit.txt')) {
+          readyForUnlink.resolve();
+          await releaseEditRead.promise;
+        }
+        return reader.fn(absPath);
+      },
+    });
+
+    liveStore.writeBlob = async (hash, content) => {
+      readyForUnlink.resolve();
+      return origWriteBlob(hash, content);
+    };
+    liveStore.deleteManifest = async (id) => {
+      if (id === m1.id && armed) {
+        armed = false;
+        capPromise = cap({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+        await readyForUnlink.promise;
+      }
+      return origDeleteManifest(id);
+    };
+
+    const firstPrune = liveStore.prune();
+    await readyForUnlink.promise;
+    await firstPrune;
+    // 首轮 prune 已把 m1.json unlink；若无 deletingManifests 栅栏，二轮 prune 扫不到 m1 会物理删 soloHash
+    await liveStore.prune();
+    releaseEditRead.resolve();
+    const m2 = await capPromise!;
+
+    // 栅栏生效：m1 在删即 NOT_FOUND → 回落无基全量读（a-keep.txt 亦重读入 inflight），双轮 prune 后完好
+    expect(await liveStore.blobExists(soloHash)).toBe(true);
+    expect((await liveStore.readBlob(soloHash)).toString('utf8')).toBe('solo-secret-3c');
+    expect(reader.readPaths.sort()).toEqual(['a-keep.txt', 'b-edit.txt']);
+    expect(m2.files.find((f) => f.path === 'a-keep.txt')!.hash).toBe(soloHash);
+  });
 });
 
 describe('两道防线：卷白名单与竞态窗（锁 11–12）', () => {
@@ -651,25 +962,26 @@ describe('基缓存（锁 13）', () => {
     expect(opsBeforeSave()).toEqual([`loadManifest:${m2.id}`]);
     expect(reader.readPaths).toEqual([]);
 
-    // ④ 外部删除当前缓存基 m3 → 定点读失败 → 未命中回落 listManifests 重取次新件 m2，仍增量零源读且产物正确
+    // ④ 外部删除当前缓存基 m3 → 定点读失败 → 未命中回落 listManifests 重取次新件 m2，
+    // 再先 protect 后 loadManifest(m2) 复核在册，仍增量零源读且产物正确
     await rawStore.deleteManifest(m3.id);
     ops.length = 0;
     reader.reset();
     const m4 = await cap({ sessionId: 's1', boundarySeq: 4, workspaceRoot: ws, trigger: 'mutation' });
-    expect(opsBeforeSave()).toEqual([`loadManifest:${m3.id}`, 'listManifests']);
+    expect(opsBeforeSave()).toEqual([`loadManifest:${m3.id}`, 'listManifests', `loadManifest:${m2.id}`]);
     expect(reader.readPaths).toEqual([]);
     expect(projectEntries(m4.files)).toEqual(await fullCaptureProjection(ws));
 
-    // ⑤ 外部损坏当前缓存基 m4 → 定点读 STORE_CORRUPT → 未命中回落 listManifests（隔离坏件重取 m2）
+    // ⑤ 外部损坏当前缓存基 m4 → 定点读 STORE_CORRUPT → 未命中回落 listManifests（隔离坏件重取 m2 并复核）
     await writeFile(join(rawStore.baseDir, 'manifests', `${m4.id}.json`), '{corrupt', 'utf8');
     ops.length = 0;
     reader.reset();
     const m5 = await cap({ sessionId: 's1', boundarySeq: 5, workspaceRoot: ws, trigger: 'mutation' });
-    expect(opsBeforeSave()).toEqual([`loadManifest:${m4.id}`, 'listManifests']);
+    expect(opsBeforeSave()).toEqual([`loadManifest:${m4.id}`, 'listManifests', `loadManifest:${m2.id}`]);
     expect(reader.readPaths).toEqual([]);
     expect(projectEntries(m5.files)).toEqual(await fullCaptureProjection(ws));
 
-    // ⑥ 基缓存逐出帽（32）：再拍 32 个其它空工作区，将 ws 逐出后重拍 ws 必回落 listManifests
+    // ⑥ 基缓存逐出帽（32）：再拍 32 个其它空工作区，将 ws 逐出后重拍 ws 必回落 listManifests 并复核 m5
     for (let i = 0; i < CHECKPOINT_BASE_CACHE_CAP; i += 1) {
       const otherWs = await mkdtemp(join(tmpdir(), `berry-ckpt-cap-${i}-`));
       extraDirs.push(otherWs);
@@ -677,7 +989,7 @@ describe('基缓存（锁 13）', () => {
     }
     ops.length = 0;
     await cap({ sessionId: 's1', boundarySeq: 200, workspaceRoot: ws, trigger: 'mutation' });
-    expect(opsBeforeSave()).toEqual(['listManifests']);
+    expect(opsBeforeSave()).toEqual(['listManifests', `loadManifest:${m5.id}`]);
   });
 });
 

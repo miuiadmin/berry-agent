@@ -371,6 +371,7 @@ describe('manifest CRUD', () => {
       's=1;m=2;c=3;i=4x',
       's=1;m=2;c=3;i=-1',
       's=1;m=1e5;c=3;i=4',
+      `s=1;m=${'9'.repeat(400)};c=3;i=4`,
       12345,
       null,
       { s: 1 },
@@ -391,6 +392,7 @@ describe('manifest CRUD', () => {
     for (const [idx, bad] of [
       's=1;m=2;c=3',
       's=1;m=2;c=3;i=4extra',
+      `s=1;m=${'9'.repeat(400)};c=3;i=4`,
       '',
       123 as unknown as string,
       null as unknown as string,
@@ -477,6 +479,32 @@ describe('清单面坏件隔离（十六役扫 #4——05 §5.3 定形注）', (
     expect(receipt).toEqual({ removedManifests: 0, removedBlobs: 0 });
     expect((await store.listManifests()).map((m) => m.id)).toEqual(['keep0']);
     expect(existsSync(join(store.baseDir, 'manifests', 'iso2.json'))).toBe(true);
+  });
+
+  it('deletingManifests 同步栅栏：prune 段一删除 await 边内 loadManifest 拒读僵尸件、listManifests 静默跳过不误打坏件告警', async () => {
+    const warned: string[] = [];
+    const s = openCheckpointStore(dir, { warn: (m) => warned.push(m) });
+    for (let i = 0; i < CHECKPOINT_RETENTION_PER_WORKSPACE + 1; i += 1) {
+      await s.saveManifest(manifest({ id: `fence-${i}`, capturedAt: 1_000 + i }));
+    }
+    let seenLoadErr: unknown;
+    let listDuringDelete: string[] = [];
+    const origDelete = s.deleteManifest.bind(s);
+    s.deleteManifest = async (id: string) => {
+      if (id === 'fence-0') {
+        try {
+          await s.loadManifest('fence-0');
+        } catch (err) {
+          seenLoadErr = err;
+        }
+        listDuringDelete = (await s.listManifests()).map((m) => m.id);
+      }
+      return origDelete(id);
+    };
+    await s.prune();
+    expect(seenLoadErr).toMatchObject({ code: 'CHECKPOINT_NOT_FOUND' });
+    expect(listDuringDelete).not.toContain('fence-0');
+    expect(warned).toEqual([]);
   });
 });
 

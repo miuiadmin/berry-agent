@@ -216,4 +216,59 @@ describe('捕获单飞（锁 6）', () => {
     expect(walkCount).toBe(3);
     expect(new Set([mA.id, mB.id, mC.id]).size).toBe(3);
   });
+
+  it('单飞并入时后到调用方携 protectId：在飞拍尾部满帽 prune 不得淘汰该目标，落定后释放不漏持', async () => {
+    const store = openCheckpointStore(dataDir);
+    let clock = Date.now() + 10_000;
+    // 先落目标 manifest（最旧）+ 10 份更新 manifest，使目标处于第 11 位会被下一次 prune 淘汰
+    await store.saveManifest({
+      id: 'sf-target-old',
+      sessionId: 's0',
+      boundarySeq: 0,
+      workspaceRoot: ws,
+      capturedAt: 1_000,
+      trigger: 'mutation',
+      files: [],
+    });
+    for (let i = 0; i < 10; i += 1) {
+      await store.saveManifest({
+        id: `sf-fill-${i}`,
+        sessionId: 'other',
+        boundarySeq: i,
+        workspaceRoot: ws,
+        capturedAt: 2_000 + i * 10,
+        trigger: 'mutation',
+        files: [],
+      });
+    }
+
+    const gate = deferred<void>();
+    const cap = createCapture(store, {
+      now: () => (clock += 100),
+      newId: () => 'sf-prot-new',
+      walk: async (root) => {
+        await gate.promise;
+        return walkWorkspaceFiles(root);
+      },
+      volume: { eligible: async () => true },
+    });
+
+    // 先到者未传 protectId；后到者并入时传 protectId='sf-target-old'
+    const pFirst = cap({ sessionId: 's1', boundarySeq: 12, workspaceRoot: ws, trigger: 'mutation' });
+    const pJoin = cap({
+      sessionId: 's1',
+      boundarySeq: 12,
+      workspaceRoot: ws,
+      trigger: 'pre-rewind',
+      protectId: 'sf-target-old',
+    });
+    gate.resolve();
+    const [m1, m2] = await Promise.all([pFirst, pJoin]);
+    expect(m1).toBe(m2);
+    // 尾部 prune 期间目标受并入者 protectId 豁免，必须幸存
+    await expect(store.loadManifest('sf-target-old')).resolves.toMatchObject({ id: 'sf-target-old' });
+    // 落定后自动 release，再调一次无豁免 prune 可正常淘汰（不漏持）
+    await store.prune();
+    await expect(store.loadManifest('sf-target-old')).rejects.toMatchObject({ code: 'CHECKPOINT_NOT_FOUND' });
+  });
 });

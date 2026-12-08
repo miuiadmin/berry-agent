@@ -65,8 +65,8 @@ describe('createVolumeJudge 平台分流', () => {
     });
     expect(await signedBtrfs.eligible(1, '/tmp/btrfs')).toBe(true);
 
-    // 白名单外：exFAT / FAT / overlayfs / SMB → false
-    for (const untrusted of [0x2011bab0, 0x4d44, 0x794c7630, 0xfe534d42, 0x5346544e]) {
+    // 白名单外：exFAT / FAT / overlayfs / SMB / 越 32 位界 / 小数 → false
+    for (const untrusted of [0x2011bab0, 0x4d44, 0x794c7630, 0xfe534d42, 0x5346544e, 0x10000ef53, 0xef53 + 0.5]) {
       const judge = createVolumeJudge({
         platform: 'linux',
         statfs: async () => ({ type: untrusted }),

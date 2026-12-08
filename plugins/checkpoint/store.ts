@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { access, constants, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BaseError } from '../../src/contracts/index.js';
-import { ENTRY_STAMP_RE } from './stamp.js';
+import { parseStamp } from './stamp.js';
 import { CHECKPOINT_RETENTION_PER_WORKSPACE, type CheckpointManifest, type CheckpointTrigger } from './types.js';
 
 /** manifest id 合法形（自产 uuid 子集；用户输入面的路径段白名单） */
@@ -164,12 +164,12 @@ function validateManifest(raw: unknown, source: string): CheckpointManifest {
     const mode = e.mode;
     if (mode !== undefined && (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > 0o777))
       throw corrupt(`${source} files[${i}].mode 格式异常（须为 0..0o777 整数——整理形 & 0o777）`);
-    // stamp 可选位（2026-12-08 增量捕获批）：在场须为字符串且匹配单源正则
-    // ENTRY_STAMP_RE（非字符串或格式异常 = STORE_CORRUPT fail-loud）；缺席 =
-    // 旧 manifest 回落形（可读可恢复、不可作增量基）。重建条目须显式透传 stamp，
-    // 否则读出恒缺席导致增量永不命中
+    // stamp 可选位（2026-12-08 增量捕获批）：在场须为字符串且可由 parseStamp
+    // 解码（同时校 ENTRY_STAMP_RE 与四元有限数——防超长数字串溢出 Infinity
+    // 逃过正则却不可作基）；缺席 = 旧 manifest 回落形（可读可恢复、不可作基）。
+    // 重建条目须显式透传 stamp，否则读出恒缺席导致增量永不命中
     const stamp = e.stamp;
-    if (stamp !== undefined && (typeof stamp !== 'string' || !ENTRY_STAMP_RE.test(stamp)))
+    if (stamp !== undefined && (typeof stamp !== 'string' || parseStamp(stamp) === undefined))
       throw corrupt(`${source} files[${i}].stamp 格式异常`);
     return {
       path: e.path,
@@ -254,6 +254,15 @@ export function openCheckpointStore(
    */
   const restoreHolders = new Map<string, number>();
   /**
+   * prune 段一正在删除的 manifest 同步栅栏（2026-12-08 码面冷读 cr1 清偿——
+   * 05 §5.3 L478）：段一通过 restoreHolders 豁免检查后同步入集、`deleteManifest`
+   * 完成 finally 出集；loadManifest 入口同步见在集即抛 CHECKPOINT_NOT_FOUND
+   * （listManifests 同跳不打假坏件告警）。与 capture 的「同步 protect(id) →
+   * 同步进 loadManifest(id)」形成单线程严格线性化，杜绝 deleteManifest await
+   * 边读出僵尸基及双轮连续 prune 删独占 blob。
+   */
+  const deletingManifests = new Set<string>();
+  /**
    * 方法级串行链（05 §5.3 ckpt-gc 延伸批——挖掘 16 轮）：writeBlob（探测/写
    * 段）与 prune（检查/rm 段）互斥——闭包 promise 链尾接。辖「方法内窗」：
    * prune 段二 inflight 检查（同步）与 deleteBlob rm（await 边）之间，他路
@@ -337,11 +346,12 @@ export function openCheckpointStore(
     async saveManifest(manifest, writtenHashes) {
       // id 白名单校验（防路径注入——manifest id 亦是路径段）
       if (!MANIFEST_ID_RE.test(manifest.id)) throw corrupt(`manifest id 格式异常：${manifest.id}`);
-      // 写侧同律校验（05 §5.3 二补注④）：files[].stamp 在场须为合法字符串，
+      // 写侧同律校验（05 §5.3 二补注④）：files[].stamp 在场须为合法可解码串
+      // （同 validateManifest 共享 parseStamp——拦正则外与溢出 Infinity 两形），
       // 非法立即拒 CHECKPOINT_STORE_CORRUPT（不落盘）
       for (let i = 0; i < manifest.files.length; i += 1) {
         const stamp = manifest.files[i]!.stamp;
-        if (stamp !== undefined && (typeof stamp !== 'string' || !ENTRY_STAMP_RE.test(stamp))) {
+        if (stamp !== undefined && (typeof stamp !== 'string' || parseStamp(stamp) === undefined)) {
           throw corrupt(`manifest ${manifest.id} files[${i}].stamp 格式异常`);
         }
       }
@@ -365,6 +375,8 @@ export function openCheckpointStore(
 
     async loadManifest(id) {
       if (!MANIFEST_ID_RE.test(id)) throw notFound(id);
+      // 同步栅栏：prune 段一已决定淘汰的 manifest 逻辑上已出册，拒绝读出僵尸件
+      if (deletingManifests.has(id)) throw notFound(id);
       let text: string;
       try {
         text = await readFile(join(baseDir, 'manifests', `${id}.json`), 'utf8');
@@ -400,6 +412,11 @@ export function openCheckpointStore(
         try {
           loaded.push(await this.loadManifest(id));
         } catch (err) {
+          // 并发淘汰竞态（prune 段一正在删——删除栅栏命中）不是坏件：静默跳过
+          // 不上报、不占坏件告警去重账
+          if (err instanceof BaseError && err.code === 'CHECKPOINT_NOT_FOUND' && deletingManifests.has(id)) {
+            continue;
+          }
           if (!warnedManifestIds.has(id)) {
             warnedManifestIds.add(id);
             warn(`[checkpoint] 清单面坏件已隔离（id ${id}）：${err instanceof Error ? err.message : String(err)}`);
@@ -465,15 +482,23 @@ export function openCheckpointStore(
             // 豁免并集（ckpt-gc 延伸批）：参数集（N4 拍摄自身 prune 的单次
             // 豁免）∪ store 集（restore 窗全程持有的他路任意 prune 豁免）
             if (protectedIds?.has(stale.id) || (restoreHolders.get(stale.id) ?? 0) > 0) continue;
-            await this.deleteManifest(stale.id);
-            removedIds.add(stale.id);
-            removedManifests += 1;
+            // 同步置入删除栅栏（零 await 间隙），阻断并发 loadManifest 在 unlink 前读出僵尸件
+            deletingManifests.add(stale.id);
+            try {
+              await this.deleteManifest(stale.id);
+              removedIds.add(stale.id);
+              removedManifests += 1;
+            } finally {
+              deletingManifests.delete(stale.id);
+            }
           }
         }
 
         /* ---- 段二：blob 引用计数 GC（扫全仓在册 manifest——跨 workspace 共享不误杀） ---- */
         // 清单读收一遍（05 §5.3 2026-12-08 批注）：prune 整体在 serialized 链内，
         // 段一到段二无并发 saveManifest，直接复用段一清单剔除已删 id 集即可
+        //（被持有的件在段一即豁免、不会进 removedIds——删除栅栏保证「先检查后
+        // 入栅」零 await 间隙，无须在段二复查持有数）
         const referenced = new Set<string>();
         for (const m of all) {
           if (removedIds.has(m.id)) continue;

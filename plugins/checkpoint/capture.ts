@@ -3,10 +3,11 @@
  *
  * 捕获序：
  *   1. 取捕获开始时刻 `capturedAt = now()`（walk 之前——竞态窗基准）；
- *   2. 严格读法取基（按 workspaceRoot 进程内基缓存〔帽 32、FIFO〕→ 命中先
- *      protect 再 loadManifest 确认；未命中读一遍 listManifests 取最新件且
- *      须全量带 stamp——不得回落更早带 stamp 件）；持基保护至 saveManifest
- *      落册后立即释放（先于尾部 prune；异常路 finally 兜底释放）；
+ *   2. 严格读法取基（按 workspaceRoot 进程内基缓存〔帽 32、FIFO〕；缓存命中与
+ *      未命中两路皆「同步 protect → loadManifest 复核在册」；未命中读一遍
+ *      listManifests 取最新件且须全量带 stamp——不得回落更早带 stamp 件）；
+ *      持基保护至 saveManifest 落册后立即释放（先于尾部 prune；异常路
+ *      finally 兜底释放）；
  *   3. 枚举 walk 域（walk.ts 同一次 stat 兼携 stamp 与 dev）→ 逐文件判复用
  *      （基条目在场带 stamp + 签名等 + 离基 capturedAt 竞态窗 > 2000ms +
  *      单拍按 dev 去重卷白名单可信 + blobExists 在场）→ 复用零源读，否则
@@ -74,8 +75,10 @@ const baseCacheByStore = new WeakMap<CheckpointStore, Map<string, string>>();
  *
  * 按 store 共享（而非闭包私持）：restore.ts 每次恢复都会新建一个 capture
  * 实例，只有按 store 共享单飞表才能让 pre-rewind 保底拍并入正在执行中的
- * mutation 守门拍（并入者拿到的是变更前的真实快照；并入者的 `protectId`
- * 不生效，但无风险——restoreRewind 载入目标后已全程持有 `store.protect(目标 id)`）。
+ * mutation 守门拍（并入者拿到的是变更前的真实快照）。并入者携 `protectId`
+ * 时由并入者自持该保护至飞行落定（见入口处）；restoreRewind 本就全程持有
+ * `store.protect(目标 id)`。浅拷贝包装（`{ ...store }`）会得到独立的单飞表
+ * 与基缓存——装配根单实例直传不涉此形。
  * 表项成功或失败落定即从表内同步出册，保证失败后同边界可重新起拍、表不长持。
  */
 const inflightByStore = new WeakMap<CheckpointStore, Map<string, Promise<CheckpointManifest>>>();
@@ -130,39 +133,41 @@ export function createCapture(store: CheckpointStore, opts: CaptureOptions = {})
     // 1. 最先取捕获开始时刻（walk 之前——防线二竞态窗判据的基准）
     const capturedAt = now();
 
-    // 2. 严格读法取基 + 基保护（缓存命中先 protect 再 loadManifest 确认，防 await
-    // 期间被并发 prune 淘汰；未命中读一遍 listManifests 取最新件且须全量带 stamp——
-    // 不得回落到更早的带 stamp 件）
+    // 2. 严格读法取基 + 基保护（两路皆「同步 protect → loadManifest 复核在册」——
+    // 码面冷读 cr1 清偿：未命中分支的 listManifests await 窗内基可能已被并发
+    // prune 段一淘汰，迟到的 protect 无效；store 的删除栅栏令在删件 loadManifest
+    // 即 NOT_FOUND。复核失败即 release 走无基全量读，不产出悬空 blob 引用。
+    // 未命中读一遍 listManifests 取最新件且须全量带 stamp——不得回落到更早
+    // 带 stamp 件）
     let base: CheckpointManifest | undefined;
     let baseProtected = false;
 
-    const cachedId = baseCache.get(workspaceRoot);
-    if (cachedId !== undefined) {
-      store.protect(cachedId);
+    const tryAdoptBase = async (candidateId: string): Promise<void> => {
+      store.protect(candidateId);
       try {
-        const loaded = await store.loadManifest(cachedId);
+        const loaded = await store.loadManifest(candidateId);
         if (loaded.workspaceRoot === workspaceRoot && isAllStamped(loaded)) {
           base = loaded;
           baseProtected = true;
         } else {
-          store.release(cachedId);
-          baseCache.delete(workspaceRoot);
+          store.release(candidateId);
         }
       } catch {
-        // 缓存基已出册（NOT_FOUND）或损坏（STORE_CORRUPT）→ 释放并清缓存视为未命中
-        store.release(cachedId);
-        baseCache.delete(workspaceRoot);
+        // 已出册（NOT_FOUND——含正在被 prune 淘汰）或损坏（STORE_CORRUPT）→ 释放，视为未命中
+        store.release(candidateId);
       }
+    };
+
+    const cachedId = baseCache.get(workspaceRoot);
+    if (cachedId !== undefined) {
+      await tryAdoptBase(cachedId);
+      if (base === undefined) baseCache.delete(workspaceRoot);
     }
 
     if (base === undefined) {
       const all = await store.listManifests();
       const latest = all.find((m) => m.workspaceRoot === workspaceRoot);
-      if (latest !== undefined && isAllStamped(latest)) {
-        store.protect(latest.id);
-        base = latest;
-        baseProtected = true;
-      }
+      if (latest !== undefined && isAllStamped(latest)) await tryAdoptBase(latest.id);
     }
 
     // 3. 持有基保护的执行体（成功至 saveManifest 落册后立即 release，先于尾部 prune；
@@ -278,7 +283,19 @@ export function createCapture(store: CheckpointStore, opts: CaptureOptions = {})
     // 单飞键仅取 (sessionId, boundarySeq)、不分 trigger（见 inflightByStore 注）
     const flightKey = `${input.sessionId}\0${input.boundarySeq}`;
     const existing = inflight.get(flightKey);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined) {
+      // 并入者携 protectId：飞行体按先到者入参跑尾部 prune、看不到并入者的
+      // protectId——由并入者自持该保护至飞行落定（飞行体的 prune 见持有数 > 0
+      // 即豁免淘汰），两路结局皆释放、不漏持
+      if (input.protectId !== undefined) {
+        const protectId = input.protectId;
+        store.protect(protectId);
+        return existing.finally(() => {
+          store.release(protectId);
+        });
+      }
+      return existing;
+    }
 
     // 在 async IIFE 内部的 finally 同步出册，保证 promise settle 前已完成清理——
     // 失败后调用方 catch 内立即重试同边界可重新起拍，零微任务竞窗

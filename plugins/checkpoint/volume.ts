@@ -20,8 +20,8 @@ import { CHECKPOINT_TRUSTED_LINUX_FS_TYPES, CHECKPOINT_TRUSTED_MAC_FS_NAMES } fr
 
 const execFileAsync = promisify(execFile);
 
-/** macOS `/sbin/mount` 执行超时（ms——低于 5s 钩子消费钟，超时按失败保守降级） */
-const MOUNT_COMMAND_TIMEOUT_MS = 3_000;
+/** macOS `/sbin/mount` 执行超时（ms——实测 3–6ms；1s 兼顾百倍余量与 5s 钩子钟下留足降级全量读预算） */
+const MOUNT_COMMAND_TIMEOUT_MS = 1_000;
 
 /** 卷判定面（eligible 永不抛——故障一律保守返回 false 触发全量读） */
 export interface VolumeJudge {
@@ -101,7 +101,15 @@ export function createVolumeJudge(deps: VolumeJudgeDeps = {}): VolumeJudge {
       async eligible(_dev, sampleAbsPath) {
         try {
           const info = await statfsFn(sampleAbsPath);
-          if (typeof info.type !== 'number' || !Number.isFinite(info.type)) return false;
+          // 严格校验 32 位整数（有符号或无符号区间——拦小数与高 32 位非零值被 >>> 0 静默截断）
+          if (
+            typeof info.type !== 'number' ||
+            !Number.isInteger(info.type) ||
+            info.type < -0x80000000 ||
+            info.type > 0xffffffff
+          ) {
+            return false;
+          }
           // 归一化为无符号 32 位，避免高位为 1 的魔数（如 Btrfs 0x9123683e）出现有符号偏差
           return CHECKPOINT_TRUSTED_LINUX_FS_TYPES.has(info.type >>> 0);
         } catch {
