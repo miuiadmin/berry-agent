@@ -3,9 +3,16 @@
  * 平台分流——Linux 经 statfs 魔数五值、macOS 经 /sbin/mount 仅 stat 白名单
  * 本地卷、其它平台恒 false；不跨拍缓存防拔盘换卷复用同 st.dev）。
  */
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { stat, statfs } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { CHECKPOINT_TRUSTED_LINUX_FS_TYPES, CHECKPOINT_TRUSTED_MAC_FS_NAMES } from './types.js';
 import { createVolumeJudge, parseMountTable } from './volume.js';
+
+const execFileAsync = promisify(execFile);
 
 describe('parseMountTable（macOS /sbin/mount 输出解析）', () => {
   it('锁 (14)(b)：覆盖 map auto_home、含空格与括号挂载点、选项段含空格（root data）', () => {
@@ -171,4 +178,54 @@ describe('createVolumeJudge 平台分流', () => {
     expect(readMountTable).not.toHaveBeenCalled();
     expect(stat).not.toHaveBeenCalled();
   });
+});
+
+describe('信息性实证锁：Linux / macOS 真实卷类型（CI 腿回填规范）', () => {
+  it.runIf(process.platform === 'linux')(
+    'Linux：statfs(os.tmpdir()).type 命中白名单且 createVolumeJudge 返回 true；/dev/shm 在场时为 tmpfs (0x01021994)',
+    async () => {
+      const tmp = tmpdir();
+      const [info, st] = await Promise.all([statfs(tmp), stat(tmp)]);
+      const fsType = info.type >>> 0;
+      const expectedHex = [...CHECKPOINT_TRUSTED_LINUX_FS_TYPES].map((v) => `0x${v.toString(16)}`);
+      console.log(
+        `[checkpoint-volume-probe][linux] tmpdir=${tmp} dev=${st.dev} statfs.type=${info.type} (uint32=0x${fsType.toString(16)}) expected=${expectedHex.join(',')}`,
+      );
+      expect(CHECKPOINT_TRUSTED_LINUX_FS_TYPES.has(fsType)).toBe(true);
+      expect(await createVolumeJudge().eligible(st.dev, tmp)).toBe(true);
+
+      if (existsSync('/dev/shm')) {
+        const [shmInfo, shmSt] = await Promise.all([statfs('/dev/shm'), stat('/dev/shm')]);
+        const shmType = shmInfo.type >>> 0;
+        console.log(
+          `[checkpoint-volume-probe][linux] /dev/shm dev=${shmSt.dev} statfs.type=${shmInfo.type} (uint32=0x${shmType.toString(16)})`,
+        );
+        expect(shmType).toBe(0x01021994);
+        expect(await createVolumeJudge().eligible(shmSt.dev, '/dev/shm')).toBe(true);
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'darwin')(
+    'macOS：os.tmpdir() 经真实 /sbin/mount 判定命中白名单本地卷且 createVolumeJudge 返回 true',
+    async () => {
+      const tmp = tmpdir();
+      const [st, sfs, mountRes] = await Promise.all([stat(tmp), statfs(tmp), execFileAsync('/sbin/mount', [])]);
+      const mounts = parseMountTable(mountRes.stdout);
+      const matched: Array<{ mountpoint: string; fstype: string }> = [];
+      for (const m of mounts) {
+        if (!CHECKPOINT_TRUSTED_MAC_FS_NAMES.has(m.fstype)) continue;
+        try {
+          if ((await stat(m.mountpoint)).dev === st.dev) matched.push(m);
+        } catch {
+          // 忽略无法访问挂载点
+        }
+      }
+      console.log(
+        `[checkpoint-volume-probe][darwin] tmpdir=${tmp} dev=${st.dev} statfs.type(vfc_typenum)=${sfs.type} matched=${JSON.stringify(matched)}`,
+      );
+      expect(matched.length).toBeGreaterThanOrEqual(1);
+      expect(await createVolumeJudge().eligible(st.dev, tmp)).toBe(true);
+    },
+  );
 });
