@@ -198,6 +198,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       { additionalProperties: false },
     ),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args, toolCtx): Promise<AgentToolResult> => {
       try {
         // ISO → 毫秒（批 ev-1——工具面收 ISO 字符串，dao 只收毫秒；坏形拒与
@@ -259,6 +260,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       { additionalProperties: false },
     ),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args): Promise<AgentToolResult> => {
       try {
         const row = dao.forget(
@@ -285,6 +287,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       { additionalProperties: false },
     ),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args): Promise<AgentToolResult> => {
       try {
         const row = dao.restore(args.id as string, typeof args.revision === 'number' ? args.revision : undefined);
@@ -449,6 +452,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       '语义；幂等）。用户终审的正向档：用户可撤销（unfreeze），forget 撞冻结拒。',
     parameters: Type.Object({ id: Type.String({ description: '完整条目 id' }) }, { additionalProperties: false }),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args): Promise<AgentToolResult> => {
       try {
         return holdingReceipt('已冻结', dao.freeze(args.id as string));
@@ -464,6 +468,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       '解冻一条记忆（恢复常规流转——按留存策略重算过期钟〔冻结期不计时〕；幂等）。' + '解冻是 forget/改留存的前置路径。',
     parameters: Type.Object({ id: Type.String({ description: '完整条目 id' }) }, { additionalProperties: false }),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args): Promise<AgentToolResult> => {
       try {
         return holdingReceipt('已解冻', dao.unfreeze(args.id as string));
@@ -488,6 +493,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): ToolDefinition[] {
       { additionalProperties: false },
     ),
     effect: 'write',
+    workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
     execute: async (args): Promise<AgentToolResult> => {
       try {
         const days = args.days === null ? null : (args.days as number);

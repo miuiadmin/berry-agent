@@ -95,6 +95,15 @@ describe('两层解析（listFor / agentToolsFor）', () => {
     expect(defs.find((d) => d.name === 'one-shot')!.repeatable).toBe(false);
   });
 
+  it('workspaceMutation 声明位随归一副本保留（false 是有义的显式声明——展开不得丢；03 §2.3 2026-12-08 批注）', () => {
+    const { registry } = makeRig();
+    registry.register(makeDef({ name: 'outside', effect: 'write', workspaceMutation: false }));
+    registry.register(makeDef({ name: 'plain', effect: 'write' }));
+    const defs = registry.listFor('any');
+    expect(defs.find((d) => d.name === 'outside')!.workspaceMutation).toBe(false);
+    expect(defs.find((d) => d.name === 'plain')!.workspaceMutation).toBeUndefined();
+  });
+
   it('toAgentTool 透传 effect（write/exec 屏障键到达 loop 消费面——03 §2.3 尾注三值调度）', () => {
     const executor = vi.fn(async () => ({ content: [] }));
     const readTool = toAgentTool(makeDef({ name: 'r', effect: 'read' }), executor);

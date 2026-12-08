@@ -89,6 +89,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 45_000,
       execute: run(async (page, args) => {
         const r = await page.navigate(str(args, 'url'));
@@ -100,6 +101,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
       description: '浏览器后退一步（导航史前一步）。无前史时回执「无前一步」不算错误。',
       parameters: Type.Object({}, { additionalProperties: false }),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 45_000,
       execute: run(async (page) => {
         const r = await page.back();
@@ -111,6 +113,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
       description: '浏览器前进一步（导航史后一步）。无后史时回执「无后一步」不算错误。',
       parameters: Type.Object({}, { additionalProperties: false }),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 45_000,
       execute: run(async (page) => {
         const r = await page.forward();
@@ -138,6 +141,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 30_000,
       execute: run(async (page, args) => {
         await page.click(str(args, 'ref'));
@@ -156,6 +160,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 30_000,
       execute: run(async (page, args) => {
         await page.type(str(args, 'ref'), str(args, 'text'));
@@ -179,6 +184,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 30_000,
       execute: run(async (page, args) => {
         await page.press(str(args, 'key'));
@@ -198,6 +204,7 @@ export function buildBrowserTools(source: BrowserToolPageSource): ToolDefinition
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 30_000,
       execute: run(async (page, args) => {
         const raw = args as { direction?: unknown; amount?: unknown };

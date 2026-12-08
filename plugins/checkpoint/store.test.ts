@@ -2,12 +2,13 @@
  * store 测试——blob 仓/manifest CRUD/坏形两分/裁剪帽+引用计数 GC 的回归锁
  * （05 §5.3 批 15d）。
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, constants as fsConstants, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { contentHash, openCheckpointStore, type CheckpointStore } from './store.js';
+import { createCapture } from './capture.js';
+import { contentHash, openCheckpointStore, type CheckpointStore, type CheckpointStoreIo } from './store.js';
 import { CHECKPOINT_RETENTION_PER_WORKSPACE, type CheckpointManifest } from './types.js';
 
 let dir: string;
@@ -144,6 +145,95 @@ describe('blob 仓', () => {
     expect(await store.readBlob(hash)).toEqual(content);
   });
 
+  it('blobExists：在场返 true、缺席返 false、格式异常哈希抛 STORE_CORRUPT，且只探不读', async () => {
+    let blobReads = 0;
+    let blobProbes = 0;
+    const io: CheckpointStoreIo = {
+      readBlobFile: async (absPath) => {
+        blobReads += 1;
+        return readFile(absPath);
+      },
+      probeBlobFile: async (absPath) => {
+        blobProbes += 1;
+        await access(absPath, fsConstants.R_OK);
+      },
+    };
+    const counted = openCheckpointStore(dir, { io });
+    const content = Buffer.from('probe-only-blob');
+    const hash = contentHash(content);
+
+    // 缺席：false（零内容读、一次探测）
+    expect(await counted.blobExists(hash)).toBe(false);
+    expect(blobReads).toBe(0);
+    expect(blobProbes).toBe(1);
+
+    // 写入后：true（仍零内容读）
+    await counted.writeBlob(hash, content);
+    blobReads = 0;
+    blobProbes = 0;
+    expect(await counted.blobExists(hash)).toBe(true);
+    expect(blobReads).toBe(0);
+    expect(blobProbes).toBe(1);
+
+    // 路径注入 / 格式异常哈希：fail-loud CHECKPOINT_STORE_CORRUPT
+    await expect(counted.blobExists('../../etc/passwd')).rejects.toMatchObject({
+      code: 'CHECKPOINT_STORE_CORRUPT',
+    });
+    await expect(counted.blobExists('not-a-sha256')).rejects.toMatchObject({
+      code: 'CHECKPOINT_STORE_CORRUPT',
+    });
+  });
+
+  it('锁 (10)：热拍期间 blobs/ 路径内容读次数为零（A → B → A 第三拍重读命中在场 blob 走存在性探测）', async () => {
+    let blobReads = 0;
+    let blobProbes = 0;
+    const io: CheckpointStoreIo = {
+      readBlobFile: async (absPath) => {
+        blobReads += 1;
+        return readFile(absPath);
+      },
+      probeBlobFile: async (absPath) => {
+        blobProbes += 1;
+        await access(absPath, fsConstants.R_OK);
+      },
+    };
+    const counted = openCheckpointStore(dir, { io });
+    const ws = await mkdtemp(join(tmpdir(), 'berry-checkpoint-lock10-ws-'));
+    try {
+      let seq = 0;
+      const cap = createCapture(counted, {
+        now: () => 10_000 + seq * 100,
+        newId: () => `lock10-${(seq += 1)}`,
+      });
+      const filePath = join(ws, 'doc.txt');
+
+      // 第 1 拍：内容 A → 落盘 blob(A)
+      await writeFile(filePath, 'content-A', 'utf8');
+      const m1 = await cap({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+      const hashA = m1.files[0]!.hash;
+
+      // 第 2 拍：改成内容 B → 落盘 blob(B)
+      await writeFile(filePath, 'content-B-longer', 'utf8');
+      await cap({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+
+      // 第 3 拍：改回内容 A——条目必被重读（内容/签名与第 2 拍不同），但 blob(A) 已在场
+      await writeFile(filePath, 'content-A', 'utf8');
+      blobReads = 0;
+      blobProbes = 0;
+      const m3 = await cap({ sessionId: 's1', boundarySeq: 3, workspaceRoot: ws, trigger: 'mutation' });
+      expect(m3.files[0]!.hash).toBe(hashA);
+      // 核心锁：热拍期间对 blobs/ 零内容读，且确有走探测位
+      expect(blobReads).toBe(0);
+      expect(blobProbes).toBeGreaterThanOrEqual(1);
+
+      // 核对计数面真接通：显式 readBlob 必触发一次 readBlobFile
+      expect((await counted.readBlob(hashA)).toString('utf8')).toBe('content-A');
+      expect(blobReads).toBe(1);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+
   it('缺席 blob 读 = STORE_CORRUPT（fail-loud 宁拒不误读）', async () => {
     await expect(store.readBlob('b'.repeat(64))).rejects.toMatchObject({
       code: 'CHECKPOINT_STORE_CORRUPT',
@@ -251,6 +341,71 @@ describe('manifest CRUD', () => {
     }
   });
 
+  it('锁 (5)：files[].stamp 可选位在场保位往返（含负 mtimeMs）+ 缺位回落形', async () => {
+    // 常规与负 mtimeMs 两形往返均保位
+    const m = manifest({
+      id: 'mstamp',
+      files: [
+        { path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: 's=1;m=1700000000000.25;c=1700000000001;i=42' },
+        { path: 'old.txt', hash: 'b'.repeat(64), bytes: 2, mode: 0o644, stamp: 's=2;m=-315648000000;c=-100.5;i=7' },
+      ],
+    });
+    await store.saveManifest(m);
+    expect(await store.loadManifest('mstamp')).toEqual(m);
+
+    // 缺位回落形（旧 manifest）：可读且 stamp 保持缺席（undefined）
+    const legacy = manifest({ id: 'mlegacy', files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1 }] });
+    await store.saveManifest(legacy);
+    const loadedLegacy = await store.loadManifest('mlegacy');
+    expect(loadedLegacy).toEqual(legacy);
+    expect(loadedLegacy.files[0]?.stamp).toBeUndefined();
+    expect('stamp' in loadedLegacy.files[0]!).toBe(false);
+  });
+
+  it('锁 (5)：files[].stamp 读侧格式异常 = STORE_CORRUPT（字段缺 / 多字符 / 非字符串：数字、null、对象）', async () => {
+    await mkdir(join(store.baseDir, 'manifests'), { recursive: true });
+    const base = manifest({ id: 'badstamp' });
+    for (const bad of [
+      '',
+      's=1;m=2;c=3',
+      's=1;m=2;c=3;i=4x',
+      's=1;m=2;c=3;i=-1',
+      's=1;m=1e5;c=3;i=4',
+      `s=1;m=${'9'.repeat(400)};c=3;i=4`,
+      12345,
+      null,
+      { s: 1 },
+      true,
+    ]) {
+      await writeFile(
+        join(store.baseDir, 'manifests', 'badstamp.json'),
+        JSON.stringify({ ...base, files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: bad }] }),
+        'utf8',
+      );
+      await expect(store.loadManifest('badstamp'), String(bad)).rejects.toMatchObject({
+        code: 'CHECKPOINT_STORE_CORRUPT',
+      });
+    }
+  });
+
+  it('锁 (5)：saveManifest 写侧同律校验——拒格式异常 stamp（CHECKPOINT_STORE_CORRUPT）且不落盘', async () => {
+    for (const [idx, bad] of [
+      's=1;m=2;c=3',
+      's=1;m=2;c=3;i=4extra',
+      `s=1;m=${'9'.repeat(400)};c=3;i=4`,
+      '',
+      123 as unknown as string,
+      null as unknown as string,
+      {} as unknown as string,
+    ].entries()) {
+      const id = `badwrite${idx}`;
+      await expect(
+        store.saveManifest(manifest({ id, files: [{ path: 'a.txt', hash: 'a'.repeat(64), bytes: 1, stamp: bad }] })),
+      ).rejects.toMatchObject({ code: 'CHECKPOINT_STORE_CORRUPT' });
+      expect(existsSync(join(store.baseDir, 'manifests', `${id}.json`))).toBe(false);
+    }
+  });
+
   it('坏 JSON = STORE_CORRUPT', async () => {
     await mkdir(join(store.baseDir, 'manifests'), { recursive: true });
     await writeFile(join(store.baseDir, 'manifests', 'bad.json'), '{not json', 'utf8');
@@ -324,6 +479,32 @@ describe('清单面坏件隔离（十六役扫 #4——05 §5.3 定形注）', (
     expect(receipt).toEqual({ removedManifests: 0, removedBlobs: 0 });
     expect((await store.listManifests()).map((m) => m.id)).toEqual(['keep0']);
     expect(existsSync(join(store.baseDir, 'manifests', 'iso2.json'))).toBe(true);
+  });
+
+  it('deletingManifests 同步栅栏：prune 段一删除 await 边内 loadManifest 拒读僵尸件、listManifests 静默跳过不误打坏件告警', async () => {
+    const warned: string[] = [];
+    const s = openCheckpointStore(dir, { warn: (m) => warned.push(m) });
+    for (let i = 0; i < CHECKPOINT_RETENTION_PER_WORKSPACE + 1; i += 1) {
+      await s.saveManifest(manifest({ id: `fence-${i}`, capturedAt: 1_000 + i }));
+    }
+    let seenLoadErr: unknown;
+    let listDuringDelete: string[] = [];
+    const origDelete = s.deleteManifest.bind(s);
+    s.deleteManifest = async (id: string) => {
+      if (id === 'fence-0') {
+        try {
+          await s.loadManifest('fence-0');
+        } catch (err) {
+          seenLoadErr = err;
+        }
+        listDuringDelete = (await s.listManifests()).map((m) => m.id);
+      }
+      return origDelete(id);
+    };
+    await s.prune();
+    expect(seenLoadErr).toMatchObject({ code: 'CHECKPOINT_NOT_FOUND' });
+    expect(listDuringDelete).not.toContain('fence-0');
+    expect(warned).toEqual([]);
   });
 });
 

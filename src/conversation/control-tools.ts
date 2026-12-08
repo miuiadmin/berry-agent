@@ -70,6 +70,7 @@ export function createControlTools(deps: ControlToolsDeps): readonly ToolDefinit
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
           const receipt = await control.send({
@@ -95,6 +96,7 @@ export function createControlTools(deps: ControlToolsDeps): readonly ToolDefinit
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
           const receipt = await control.interrupt({
@@ -119,6 +121,7 @@ export function createControlTools(deps: ControlToolsDeps): readonly ToolDefinit
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
           const receipt = await control.withdraw({

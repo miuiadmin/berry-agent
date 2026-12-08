@@ -95,6 +95,14 @@ describe('skill_manage list', () => {
   });
 });
 
+describe('skill_manage 契约位', () => {
+  it('工作区变异位（03 §2.3 2026-12-08 批注） ④：不声明 workspaceMutation——写工作区内技能目录，按缺省触发变异前快照（声明 false 即静默丢修改前快照）', async () => {
+    const fx = await setup();
+    expect(fx.tool.effect).toBe('write');
+    expect(fx.tool.workspaceMutation).toBeUndefined();
+  });
+});
+
 describe('skill_manage create', () => {
   it('全链成功——写盘真形（frontmatter 物化）+ 写后刷新入册', async () => {
     const f = await setup();

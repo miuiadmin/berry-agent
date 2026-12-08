@@ -211,6 +211,10 @@ describe('工具面（三件词面与 effect）', () => {
     expect(byName.get('worktree_create')?.effect).toBe('write');
     expect(byName.get('worktree_list')?.effect).toBe('read');
     expect(byName.get('worktree_clean')?.effect).toBe('write');
+    // 工作区变异位不声明（03 §2.3 2026-12-08 批注 ④——产物在仓同级，工作区根高于仓根时落工作区内：
+    // 按缺省触发变异前快照；声明 false 即该形静默丢修改前快照）
+    expect(byName.get('worktree_create')?.workspaceMutation).toBeUndefined();
+    expect(byName.get('worktree_clean')?.workspaceMutation).toBeUndefined();
     // create 工具腿：toolCtx.sessionId 透传授予
     const result = await byName
       .get('worktree_create')!

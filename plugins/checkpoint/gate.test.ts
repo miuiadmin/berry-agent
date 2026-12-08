@@ -9,21 +9,26 @@ import type { GateInput, ToolDefinition } from '../../src/contracts/index.js';
 import { CHECKPOINT_SESSION_CURSOR_CAP, createCheckpointGate } from './gate.js';
 import type { CheckpointManifest, CheckpointTrigger, SessionContextFace } from './types.js';
 
-/** 工具定义快捷形（effect 面） */
-function tool(effect: 'read' | 'write' | undefined): ToolDefinition {
+/** 工具定义快捷形（effect 与 workspaceMutation 面） */
+function tool(effect: 'read' | 'write' | 'exec' | undefined, workspaceMutation?: unknown): ToolDefinition {
   return {
     name: 'demo',
     description: 'demo',
     parameters: { type: 'object', properties: {} },
     ...(effect !== undefined ? { effect } : {}),
+    ...(workspaceMutation !== undefined ? { workspaceMutation: workspaceMutation as boolean } : {}),
     execute: async () => ({ content: [] }),
   };
 }
 
 /** 载荷快捷形 */
-function input(effect: 'read' | 'write' | undefined, sessionId?: string): GateInput {
+function input(
+  effect: 'read' | 'write' | 'exec' | undefined,
+  sessionId?: string,
+  workspaceMutation?: unknown,
+): GateInput {
   return {
-    tool: tool(effect),
+    tool: tool(effect, workspaceMutation),
     args: {},
     toolCallId: 'call-1',
     mutated: false,
@@ -91,6 +96,54 @@ describe('createCheckpointGate 守门语义', () => {
     });
     await gate(input(undefined, 's1'), pass);
     expect(cap.calls).toEqual([]);
+  });
+
+  it('锁 (7)：声明 workspaceMutation: false 的写效果工具零捕获且不推进游标，后续未声明写工具仍正常触发', async () => {
+    const cap = fakeCapture();
+    const drain = vi.fn();
+    const gate = createCheckpointGate({
+      capture: cap.fn,
+      session: fakeSession({ lastClosedBoundary: 5, workspaceRoot: '/ws' }).face,
+      drain,
+    });
+    // 浏览器 / 记忆 / 插件管理等工作区外写效果工具（workspaceMutation: false）→ 放行零捕获零排干
+    const out1 = await gate(input('write', 's1', false), pass);
+    expect(pass).toHaveBeenCalledTimes(1);
+    expect(cap.calls).toEqual([]);
+    expect(drain).not.toHaveBeenCalled();
+    expect(out1.outcome).toBeUndefined();
+
+    // 同 run 随后调用未声明 workspaceMutation 的写效果工具（如 write_file）→ 仍正常触发捕获
+    await gate(input('write', 's1'), pass);
+    expect(cap.calls).toHaveLength(1);
+    expect(drain).toHaveBeenCalledTimes(1);
+  });
+
+  it('锁 (7)：effect: read / exec 不触发（含 workspaceMutation: true）；显式 workspaceMutation: true 的 write 触发', async () => {
+    const cap = fakeCapture();
+    const gate = createCheckpointGate({
+      capture: cap.fn,
+      session: fakeSession({ lastClosedBoundary: 5, workspaceRoot: '/ws' }).face,
+    });
+    await gate(input('read', 's1', true), pass);
+    await gate(input('exec', 's1'), pass);
+    await gate(input('exec', 's1', true), pass);
+    expect(cap.calls).toEqual([]);
+
+    await gate(input('write', 's1', true), pass);
+    expect(cap.calls).toHaveLength(1);
+  });
+
+  it('锁 (7)：workspaceMutation 非布尔值（0 / "false" / null / ""）按未声明触发（严格等 === false）', async () => {
+    for (const [idx, nonBool] of [0, 'false', null, ''].entries()) {
+      const cap = fakeCapture();
+      const gate = createCheckpointGate({
+        capture: cap.fn,
+        session: fakeSession({ lastClosedBoundary: 5, workspaceRoot: '/ws' }).face,
+      });
+      await gate(input('write', `s-nb-${idx}`, nonBool), pass);
+      expect(cap.calls, `nonBool=${JSON.stringify(nonBool)}`).toHaveLength(1);
+    }
   });
 
   it('无 sessionId 放行不拍（系统/测试调用形态）', async () => {

@@ -181,6 +181,7 @@ export default async function apply(ctx, config) {
   parameters: Type.Object({ ... }),    // JSON Schema（根须 object；typebox 产物或等价手写）
   effect: 'write',                     // 'read' | 'write' | 'exec'——默认 exec（未知默认最危律）；调度语义 + 审批触发
   repeatable: false,                   // 默认 true；false = 禁静默重试（副作用型）
+  workspaceMutation: false,            // 默认按 effect 推定（write 视为会改会话工作区文件）；false = 声明「不改变会话工作区内的文件」（浏览器 / 记忆类工具用——不触发修改前快照）
   timeoutMs: 30_000,                   // 默认走管道 60s
   // owner：无需传——宿主注册受理壳无条件覆写为注册者 pluginId（自报值恒不达
   // 注册表，冒名结构性不存在）；归因随 tool/call 审计载荷写时带出

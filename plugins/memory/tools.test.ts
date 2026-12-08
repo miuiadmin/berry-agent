@@ -127,6 +127,20 @@ describe('名册与 effect 分账', () => {
     expect(reads).toEqual(['memory_read', 'memory_search', 'memory_access_log', 'memory_lineage']);
   });
 
+  it('工作区变异位（03 §2.3 2026-12-08 批注）：写六件声明 workspaceMutation false——效果在数据目录、不改变会话工作区文件，不触发变异前快照（修前红：位缺席恒 undefined）', () => {
+    const { tools } = setup();
+    for (const name of [
+      'memory_write',
+      'memory_forget',
+      'memory_restore',
+      'memory_freeze',
+      'memory_unfreeze',
+      'memory_ttl',
+    ]) {
+      expect(byName(tools, name).workspaceMutation, `${name} 应声明 false`).toBe(false);
+    }
+  });
+
   it('参数面根 object + additionalProperties: false 全十件（03 §10.6 收口同律）', () => {
     const { tools } = setup();
     for (const t of tools) {

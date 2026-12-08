@@ -119,6 +119,15 @@ describe('read（观察登记的唯一天然入口）', () => {
   });
 });
 
+describe('工作区变异位（03 §2.3 2026-12-08 批注 ④）', () => {
+  it('write / edit 不声明 workspaceMutation——按缺省触发变异前快照（声明 false 即静默丢修改前快照）', () => {
+    expect(tool('write').effect).toBe('write');
+    expect(tool('write').workspaceMutation).toBeUndefined();
+    expect(tool('edit').effect).toBe('write');
+    expect(tool('edit').workspaceMutation).toBeUndefined();
+  });
+});
+
 describe('write（观察态分派 + fence）', () => {
   it('未读 + 不在 → create-if-absent 新建（UTF-8 落盘 + 观察回填）', async () => {
     const result = await exec('write', { path: 'new.txt', content: '第一行\n第二行' });

@@ -13,7 +13,11 @@
 import './codes.js';
 
 export {
+  CHECKPOINT_BASE_CACHE_CAP,
+  CHECKPOINT_RACE_WINDOW_MS,
   CHECKPOINT_RETENTION_PER_WORKSPACE,
+  CHECKPOINT_TRUSTED_LINUX_FS_TYPES,
+  CHECKPOINT_TRUSTED_MAC_FS_NAMES,
   CHECKPOINT_WALK_FILE_CAP,
   type CheckpointFileEntry,
   type CheckpointManifest,
@@ -23,9 +27,13 @@ export {
   type SessionContextFace,
 } from './types.js';
 
+export { ENTRY_STAMP_RE, encodeStamp, parseStamp, type ParsedStamp } from './stamp.js';
+
+export { createVolumeJudge, parseMountTable, type VolumeJudge, type VolumeJudgeDeps } from './volume.js';
+
 export { readWorkspaceFile, walkWorkspaceFiles, type WalkedFile } from './walk.js';
 
-export { contentHash, openCheckpointStore, type CheckpointStore } from './store.js';
+export { contentHash, openCheckpointStore, type CheckpointStore, type CheckpointStoreIo } from './store.js';
 
 export { createCapture, type CaptureFn, type CaptureOptions } from './capture.js';
 

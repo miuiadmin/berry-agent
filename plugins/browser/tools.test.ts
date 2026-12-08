@@ -62,6 +62,14 @@ describe('buildBrowserTools', () => {
     }
   });
 
+  it('工作区变异位（03 §2.3 2026-12-08 批注）：交互族七件声明 workspaceMutation false——效果在浏览器进程、不改变会话工作区文件，不触发变异前快照（修前红：位缺席恒 undefined）', () => {
+    const defs = buildBrowserTools({ pageFor: async () => ({}) as BrowserPage });
+    const byName = new Map(defs.map((d) => [d.name, d]));
+    for (const name of ['navigate', 'back', 'forward', 'click', 'type', 'press', 'scroll']) {
+      expect(byName.get(name)!.workspaceMutation, `${name} 应声明 false`).toBe(false);
+    }
+  });
+
   it('会话路由：toolCtx.sessionId 透传；缺席/空串/非串折 default', async () => {
     const { source, routed } = makeSource({ snapshot: () => '快照' });
     const snapshot = buildBrowserTools(source).find((d) => d.name === 'snapshot')!;

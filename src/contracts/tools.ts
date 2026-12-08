@@ -142,6 +142,18 @@ export interface ToolDefinition {
    */
   repeatable?: boolean;
   /**
+   * 工作区变异位（03 §2.3 2026-12-08 批注）：该工具的执行能否改变**会话工作区
+   * （workspaceRoot 遍历域——05 §5.3 快照域）内的文件**。缺省 = 按效果面推定
+   * （`write` 视为可变异——保守向；`read` / `exec` 不由本位触发任何行为）；
+   * `false` = 插件显式声明「效果在工作区之外」（浏览器 / 记忆 / 插件管理 /
+   * 会话控制族）。消费位恰一处——core:checkpoint 的变异前快照触发判据
+   * （`effect:'write'` 且未声明 `workspaceMutation: false` 才触发捕获）；
+   * 调度语义与审批对不读本位（`effect` 一位两用不动——本位是它的补位、非
+   * 第二轴）。声明位不执法：谎报的后果 = 该工具造成的工作区改动没有修改前
+   * 快照，不构成审批绕过面。
+   */
+  workspaceMutation?: boolean;
+  /**
    * 归因铸造位（03 §2.3 尾注——T9 案一批 R1 定形）：**注册面铸造、插件不可
    * 自报**——ctx.tools.register 受理壳（fork 级闭包携 pluginId）无条件覆写
    * 为注册者 pluginId，defineTool 输入形状无 owner 参数位（传入自报值恒不达

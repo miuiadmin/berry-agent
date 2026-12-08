@@ -2360,7 +2360,8 @@ function makeCheckpointPlugin(deps: CorePluginHostDeps): CorePluginReference {
       // 最小可见面）
       context.provide('checkpoint', { store });
 
-      // 守门监听（effect:'write' + 会话边界推进判据——per-run 一 manifest；
+      // 守门监听（effect:'write' 且未声明 workspaceMutation: false + 会话边界推进判据
+      // ——per-run 一 manifest；03 §2.3 & 05 §5.3 2026-12-08 批注定形 C；
       // 类型适配在边界收口：PluginHookHandler unknown 面与 GateInput 收窄一处。
       // 拍摄前屏障 drain 位透传（D② 治本批）：排干先于 capture——boundarySeq
       // 拍下即有 durable 承载；缺席即不排干（诚实降级）
