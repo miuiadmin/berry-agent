@@ -184,13 +184,16 @@ describe('TuiBackend 契约面', () => {
     expect(backend.hasAudience()).toBe(true);
   });
 
-  it('start：主屏形模式串 + 清屏 + 滚动区 + 固定区首画（编辑器 + 状态行）', () => {
+  it('start：主屏形模式串 + 清屏 + 滚动区 + 固定区首画（编辑器 + 状态行 + DEC 2026 帧内配对藏显光标）', () => {
     const { io } = makeBackend();
-    // 主屏形模式串：粘贴开 + kitty 推栈——无 1049 备屏、无光标藏（与全屏形分立）
+    // 主屏形模式串：粘贴开 + kitty 推栈——无 1049 备屏；帧内成对 ?2026h/?2026l + ?25l/?25h，空闲终态光标可见
     expect(io.bytes).toContain('\x1b[?2004h');
     expect(io.bytes).toContain('\x1b[>5u');
     expect(io.bytes).not.toContain('\x1b[?1049h');
-    expect(io.bytes).not.toContain('\x1b[?25l');
+    expect(io.bytes).toContain('\x1b[?2026h\x1b[?25l');
+    expect(io.bytes).toContain('\x1b[?25h\x1b[?2026l');
+    expect(io.bytes.split('\x1b[?2026h').length).toBe(io.bytes.split('\x1b[?2026l').length);
+    expect(io.bytes.lastIndexOf('\x1b[?25h')).toBeGreaterThan(io.bytes.lastIndexOf('\x1b[?25l'));
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
     expect(io.bytes).toContain('\x1b[1;3r'); // 10 行 - 固定区 6（编辑器 5 = 呈现最小高 3 + 垫 2〔五件批 A+B〕+ 状态行 1）- R-1 间隔 1
     expect(io.bytes).toContain('›'); // 编辑器 composer 提示符（V-0 注③——框线零占位）
@@ -1071,7 +1074,7 @@ describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
     io.emitInput('hi');
     pump();
     expect(io.bytes).toContain('hi'); // 编辑器框内文本
-    expect(io.bytes.endsWith('\x1b[6;5H')).toBe(true); // 光标声明（文尾——五件批 A+B 固定区 6：composer 内容行 = baseRow 4 + 上垫 1 = 0 基行 5；1 基列 = › 前缀 2 + 文宽 2 + 1）
+    expect(io.bytes.endsWith('\x1b[6;5H\x1b[?25h\x1b[?2026l')).toBe(true); // 光标声明（文尾 + 先定位后显 + 2026l——五件批 A+B 固定区 6：composer 内容行 = baseRow 4 + 上垫 1 = 0 基行 5；1 基列 = › 前缀 2 + 文宽 2 + 1）
     expect(calls.submitted).toEqual([]);
     io.emitInput('\r');
     pump();
@@ -2017,7 +2020,8 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
     pump();
     expect(io.bytes).not.toContain('\x1b[1m›'); // 非聚焦 › 降档 dim——bold 退场（R-6 翻档：secondary 退役）
     expect(io.bytes).toContain('\x1b[2m›'); // dim › 在场
-    expect(io.bytes.endsWith('\x1b[10;1H')).toBe(true); // 无光标声明回退屏底
+    expect(io.bytes.endsWith('\x1b[10;1H\x1b[?2026l')).toBe(true); // 无光标声明回退屏底且模态期不显光标（P0-2）
+    expect(io.bytes).not.toContain('\x1b[?25h');
     io.emitInput('\r');
     io.bytes = '';
     pump();
@@ -2045,8 +2049,8 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
   ): string => {
     io.emitResize(); // resize 路 75ms 尾随防抖（41 轮件 I）——flushResize 推窗到点触发全量重画帧
     flushResizeDebounce();
-    // 全量重画 = 末个清屏帧（\x1b[2J）起的整段写出（后续 region/cup/行写出/
-    // 归位尾帧同属一次重画编舞）——拼接后文本序即屏上行序
+    // 全量重画 = 末个清屏帧（\x1b[2J）起的整段写出（Phase 0 P0-1 起 repaint 单次
+    // 原子写出，2J 与正文/固定区同在 frames[clearIdx] 内）——拼接后文本序即屏上行序
     let clearIdx = -1;
     for (let i = io.frames.length - 1; i >= 0; i--) {
       if (io.frames[i]!.includes('\x1b[2J')) {
@@ -2054,7 +2058,7 @@ describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面�
         break;
       }
     }
-    return io.frames.slice(clearIdx + 1).join('');
+    return io.frames.slice(clearIdx).join('');
   };
 
   // B4 冷读甲 ③（设计稿 §5.2 R-e / §5.3 + 07 篇 L416 翻档注）：「视图栈非空时弹层
@@ -3264,7 +3268,7 @@ describe('TuiBackend 终端外显（件 7）', () => {
 /* ================= 主屏挂起面（批 10f-4——AltScreenPrimary 交出面） ================= */
 
 /** 主屏形出 / 进屏模式串（tui-backend 单源常量的字节真源——对称反序互证锚） */
-const MAIN_LEAVE = '\x1b[<u\x1b[?1004l\x1b[?2004l';
+const MAIN_LEAVE = '\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?2026l\x1b[?25h';
 const MAIN_ENTER = '\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[?u\x1b[c';
 /** 副屏 Engine 进出屏字节（集成测试序锚） */
 const ALT_ENTER = '\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[?u\x1b[c\x1b[?1002h\x1b[?1006h'; // 鼠标准入尾随（mu-2）+ 焦点应答位（notify-osc9）+ 推栈 >5u（52 轮件 C）
@@ -7091,13 +7095,19 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     });
     emit(backend, { type: 'agent_start' }); // 转轮 accent 载体（R-6 翻档——编辑器 › 不再携 accent）
     expect(io.bytes).toContain('\x1b[33m'); // dark 基板 + 覆盖 accent 3（转轮载体）
+    const themeProbe = backend as unknown as { theme: { dark: boolean }; themeRevision: number };
+    expect(themeProbe.theme.dark).toBe(true);
+    const revBefore = themeProbe.themeRevision;
     io.reset();
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 亮底应答——重合成
-    expect(io.bytes).not.toBe(''); // 重画路过（换装四面重渲染发生了）
+    // 基板确已翻亮且换装路径跑过（themeRevision +1）；覆盖键 accent=3 未变，P0-1 零变更短路下零冗余写出
+    expect(themeProbe.theme.dark).toBe(false);
+    expect(themeProbe.themeRevision).toBe(revBefore + 1);
     expect(io.bytes).not.toContain('\x1b[38;2;28;100;200m'); // 覆盖键未被冲掉（丢失则差分必现 light 基板 accent——R08 精确色形）
     expect(io.bytes).not.toContain('\x1b[38;2;99;168;248m'); // 亦未回落 dark 基板 accent
     io.reset();
     io.emitInput('\x1b]11;rgb:ffff/ffff/ffff\x07'); // 同板应答——零重画
+    expect(themeProbe.themeRevision).toBe(revBefore + 1);
     expect(io.bytes).toBe('');
     expect(backend.themeChoice).toBe('custom-x');
   });

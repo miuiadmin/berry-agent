@@ -50,8 +50,12 @@ export interface InlineDriverBottomAreaOptions {
 
 /** 主屏形进屏模式串：粘贴开 + 焦点开（1004）+ kitty 推栈（>5u）+ 探测哨兵（无光标藏无 1049） */
 export const ENTER_MAIN = '\x1b[?2004h' + '\x1b[?1004h' + '\x1b[>5u' + '\x1b[?u' + '\x1b[c';
-/** 出屏模式串（与进屏严格对称反序——单源常量） */
-export const LEAVE_MAIN = '\x1b[<u' + '\x1b[?1004l' + '\x1b[?2004l';
+/**
+ * 出屏模式串（单源常量）：前三段与进屏严格对称反序；末补 `\x1b[?2026l\x1b[?25h`
+ * 属「帧级动态模式的单向幂等安全复位」明示例外（07 篇 L219 Phase 0 批注），
+ * 防异常退出、挂起或交出 shell 后终端滞留 DEC 2026 同步态或隐藏光标。
+ */
+export const LEAVE_MAIN = '\x1b[<u' + '\x1b[?1004l' + '\x1b[?2004l' + '\x1b[?2026l' + '\x1b[?25h';
 /** DECSTBM 滚动区复位（终端侧状态不随进程退出自复位——退出与交出 shell 必写） */
 export const SCROLL_REGION_RESET = '\x1b[r';
 /** ED 0（R74 终退清固定区——擦除光标起至屏尾，避免 composer 残影滞留主屏） */
@@ -334,9 +338,16 @@ export class InlineDriver implements ScreenDriver {
     this.unsubInput = this.io.onInput(this.handleInput);
     this.io.resume();
     // 甲 N-5 兜底自愈：挂起/副屏期终端尺寸若发生变化，复起前先收敛 MainScreen 几何
-    // （尺寸未变时 retakeGeometry 为零成本 no-op）
+    // （尺寸未变时 retakeGeometry 为零成本 no-op）；同时显式失效跨帧光标三态缓存
+    // （对标 Codex invalidate_cursor_state——挂起期外部终端或子进程可能改写光标显隐与位置）
     this.screen.retakeGeometry();
+    this.screen.invalidateCursorState();
     this.onFullResume?.();
+  }
+
+  /** 可重入单帧原子提交批钩（透传 MainScreen.withFrame，将多步写合并为单次 io.write 与单对 DEC 2026） */
+  withFrame(fn: () => void): void {
+    this.screen.withFrame(fn);
   }
 
   /** 请求帧（通知编排层驱动帧落地；无挂接回调时 no-op） */
@@ -626,7 +637,8 @@ export class InlineDriver implements ScreenDriver {
         // 同上
       }
       try {
-        this.io.write(SCROLL_REGION_RESET + cup(this.exitClearRow(), 0) + ERASE_BELOW);
+        // 1049l 回主屏后、R75 诊断之前：先解 DEC 2026 同步态 → 复位滚动区 + ED 0 清固定区 → 恢复光标显
+        this.io.write('\x1b[?2026l' + SCROLL_REGION_RESET + cup(this.exitClearRow(), 0) + ERASE_BELOW + '\x1b[?25h');
       } catch {
         // 同上
       }

@@ -522,3 +522,108 @@ describe('InlineDriver.inlineSurfaceOptions（设计稿 §6.2 inline 降级表�
     });
   });
 });
+
+describe('Phase 0 P0-1 / P0-2：LEAVE_MAIN 安全复位、armSuspendExitRestore 定序、resume 光标失效与 withFrame', () => {
+  class OrderedCapturingProcessIO extends ProcessTerminalIO {
+    readonly log: { kind: 'write' | 'diag'; payload: string }[] = [];
+    override write(data: string): void {
+      this.log.push({ kind: 'write', payload: data });
+    }
+    override setRawMode(_raw: boolean): void {
+      // 测试不触真 tty raw mode
+    }
+  }
+
+  it('LEAVE_MAIN 尾补 \\x1b[?2026l\\x1b[?25h，ENTER_MAIN 维持无 1049h 与无 ?25l（P0-2）', () => {
+    expect(ENTER_MAIN).not.toContain('\x1b[?1049h');
+    expect(ENTER_MAIN).not.toContain('\x1b[?25l');
+    expect(LEAVE_MAIN.endsWith('\x1b[?2026l\x1b[?25h')).toBe(true);
+    expect(LEAVE_MAIN).toBe('\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?2026l\x1b[?25h');
+  });
+
+  it('armSuspendExitRestore：1049l 之后、R75 诊断之前写出 ?2026l → SCROLL_REGION_RESET + ED 0 → ?25h（P0-2）', () => {
+    const io = new OrderedCapturingProcessIO();
+    const driver = new InlineDriver(io, {
+      exitDiagnostic: () => '挂起崩溃诊断',
+      writeDiagnostic: (line) => io.log.push({ kind: 'diag', payload: line }),
+    });
+    const before = new Set(process.listeners('exit'));
+    driver.start();
+    const altView: OverlayContent = {
+      measure: () => 1,
+      render: (buf, region) => buf.writeText(region.row, region.col, 'alt'),
+      handleEvent: () => true,
+    };
+    driver.openFull(altView);
+    const added = process.listeners('exit').filter((l) => !before.has(l));
+    io.log.length = 0;
+
+    (added[0] as () => void)();
+
+    const altLeaveIdx = io.log.findIndex((e) => e.kind === 'write' && e.payload.includes('\x1b[?1049l'));
+    const restoreIdx = io.log.findIndex(
+      (e) =>
+        e.kind === 'write' &&
+        e.payload.includes('\x1b[?2026l') &&
+        e.payload.includes(SCROLL_REGION_RESET) &&
+        e.payload.includes(ERASE_BELOW) &&
+        e.payload.includes('\x1b[?25h'),
+    );
+    const diagIdx = io.log.findIndex((e) => e.kind === 'diag');
+    expect(altLeaveIdx).toBeGreaterThanOrEqual(0);
+    expect(restoreIdx).toBeGreaterThan(altLeaveIdx);
+    expect(diagIdx).toBeGreaterThan(restoreIdx);
+    const payload = io.log[restoreIdx]!.payload;
+    // 串内序：?2026l 先于 SCROLL_REGION_RESET/ED 0，?25h 殿后
+    expect(payload.indexOf('\x1b[?2026l')).toBeLessThan(payload.indexOf(SCROLL_REGION_RESET));
+    expect(payload.indexOf(ERASE_BELOW)).toBeLessThan(payload.indexOf('\x1b[?25h'));
+
+    for (const fn of added) process.removeListener('exit', fn as () => void);
+  });
+
+  it('suspend → resume 调用 invalidateCursorState：复起后同固定区网格须重同步光标而不短路（P0-1 / P0-2）', () => {
+    const io = new MemoryTerminalIO(80, 12);
+    const driver = new InlineDriver(io, { fixedHeight: 2 });
+    driver.start();
+    const layout = makeFixedLayout(80, ['› ready', 'status'], { row: 0, col: 7 });
+    driver.setFixedLayout(layout);
+
+    // 复起前同网格短路验证
+    io.reset();
+    driver.setFixedLayout(layout);
+    expect(io.frames).toHaveLength(0);
+
+    // 挂起再复起（尺寸不变，retakeGeometry 为 no-op；仅靠 invalidateCursorState 破除短路）
+    driver.suspend('handoff');
+    driver.resume();
+    io.reset();
+    driver.setFixedLayout(layout);
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toContain('\x1b[?2026h\x1b[?25l');
+    expect(io.bytes.endsWith('\x1b[11;8H\x1b[?25h\x1b[?2026l')).toBe(true);
+
+    driver.stop();
+  });
+
+  it('withFrame 透传 MainScreen：将 setFixedLayout + present 合并为单次 io.write 与单对 DEC 2026（P0-1）', () => {
+    const io = new MemoryTerminalIO(80, 12);
+    const driver = new InlineDriver(io, { fixedHeight: 2 });
+    const theme = resolveTheme(builtinPalette('dark'), '16');
+    const transcript = new LiveTranscript({ theme });
+    driver.start();
+    const layout = makeFixedLayout(80, ['› msg', 'status'], { row: 0, col: 5 });
+    transcript.applyEvent(
+      { sessionId: 's1', event: { type: 'message_end', message: { role: 'user', content: 'hi', timestamp: 1 } } },
+      true,
+    );
+    io.reset();
+    driver.withFrame(() => {
+      driver.setFixedLayout(layout);
+      driver.present({ blocks: transcript.snapshot, offset: transcript.trimmedBlockCount });
+    });
+    expect(io.frames).toHaveLength(1);
+    expect(io.frames[0]!.split('\x1b[?2026h').length - 1).toBe(1);
+    expect(io.frames[0]!.split('\x1b[?2026l').length - 1).toBe(1);
+    driver.stop();
+  });
+});

@@ -62,32 +62,52 @@ function fixedGrid(text: string): CellGrid {
 }
 
 describe('MainScreen 启动与基础编舞', () => {
-  it('start：清屏 + 滚动区确立 + 光标归固定区末行', () => {
+  it('start：清屏 + 滚动区确立 + 光标归固定区末行（单帧 DEC 2026 + 帧内藏光标）', () => {
     const { io, screen } = makeScreen();
     screen.start();
-    expect(io.bytes).toBe('\x1b[2J\x1b[H' + '\x1b[1;7r' + '\x1b[10;1H'); // R-1 间隔折入：10−2−1 = 7
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe(
+      '\x1b[?2026h\x1b[?25l' + '\x1b[2J\x1b[H' + '\x1b[1;7r' + '\x1b[10;1H' + '\x1b[?25h\x1b[?2026l',
+    ); // R-1 间隔折入：10−2−1 = 7
   });
 
   it('首块直写：CUU 归追加位 + CR 行内容 LF 推进 + 光标归位', () => {
     const { io, screen } = makeScreen();
     screen.start();
-    io.bytes = '';
+    io.reset();
     screen.present([userBlock('你好')]);
     // 追加位 = 行 0（光标从行 9 上移 9）→ 写行（2026-12-03 L206 落码注：writeLine 尾补 EL_TO_EOL）→ 光标归固定区末行。
     // user 块三要素（界面美化役批⑦）：上下空行包夹 + `› ` 前缀 bold+dim 游程
-    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[K\n' + '\r\x1b[1;2m› \x1b[0m你好\x1b[K\n' + '\r\x1b[K\n' + '\x1b[10;1H');
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe(
+      '\x1b[?2026h\x1b[?25l' +
+        '\x1b[9A' +
+        '\r\x1b[K\n' +
+        '\r\x1b[1;2m› \x1b[0m你好\x1b[K\n' +
+        '\r\x1b[K\n' +
+        '\x1b[10;1H' +
+        '\x1b[?25h\x1b[?2026l',
+    );
   });
 
   it('增量追加：第二块从 durable 末起笔（CUU 距离随账推进）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     screen.present([userBlock('第一')]);
-    io.bytes = '';
+    io.reset();
     screen.present([userBlock('第一'), userBlock('第二')]);
     // 前块 3 行（空行 + 正文 + 空行——首块豁免无垫）→ 追加位行 3：CUU 距离
     // = 9 - 3 = 6；第二块 R-1 块前垫 1 行 + 三明治 3 行
+    expect(io.frames).toHaveLength(1);
     expect(io.bytes).toBe(
-      '\x1b[6A' + '\r\x1b[K\n' + '\r\x1b[K\n' + '\r\x1b[1;2m› \x1b[0m第二\x1b[K\n' + '\r\x1b[K\n' + '\x1b[10;1H',
+      '\x1b[?2026h\x1b[?25l' +
+        '\x1b[6A' +
+        '\r\x1b[K\n' +
+        '\r\x1b[K\n' +
+        '\r\x1b[1;2m› \x1b[0m第二\x1b[K\n' +
+        '\r\x1b[K\n' +
+        '\x1b[10;1H' +
+        '\x1b[?25h\x1b[?2026l',
     );
   });
 
@@ -129,30 +149,53 @@ describe('MainScreen 流式槽与固定区', () => {
     const { io, screen } = makeScreen();
     screen.start();
     screen.present([userBlock('问')]);
-    io.bytes = '';
+    io.reset();
     screen.present([userBlock('问'), slotBlock('流式回答')]);
     // user 块 3 行（行 0..2）→ 槽首 = 行 3：光标从行 9 CUU 6 → 写槽行 → 归位；
     // R-1 非首槽头垫 1 行（durable 前块在场）；• 前缀 dim（R-4）
-    expect(io.bytes).toBe('\x1b[6A' + '\r\x1b[K\n' + '\r\x1b[2m• \x1b[0m流式回答\x1b[K\n' + '\x1b[10;1H');
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe(
+      '\x1b[?2026h\x1b[?25l' +
+        '\x1b[6A' +
+        '\r\x1b[K\n' +
+        '\r\x1b[2m• \x1b[0m流式回答\x1b[K\n' +
+        '\x1b[10;1H' +
+        '\x1b[?25h\x1b[?2026l',
+    );
   });
 
   it('槽增长换装：整槽重写（旧槽行被覆盖）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     screen.present([slotBlock('短')]);
-    io.bytes = '';
+    io.reset();
     screen.present([slotBlock('短文变长了')]);
-    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0m短文变长了\x1b[K\n' + '\x1b[10;1H');
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe(
+      '\x1b[?2026h\x1b[?25l' +
+        '\x1b[9A' +
+        '\r\x1b[2m• \x1b[0m短文变长了\x1b[K\n' +
+        '\x1b[10;1H' +
+        '\x1b[?25h\x1b[?2026l',
+    );
   });
 
   it('槽回缩：余行 EL 清除（EL 擦除禁空格填充）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     screen.present([slotBlock('a'.repeat(100))]); // 100 列 → 槽两行（行 0..1）
-    io.bytes = '';
+    io.reset();
     screen.present([slotBlock('b')]);
     // 新槽一行（行 0，行尾 EL_TO_EOL）→ 余行清除：行 1（cursorRow=1 位 CR+EL）→ 归位
-    expect(io.bytes).toBe('\x1b[9A' + '\r\x1b[2m• \x1b[0mb\x1b[K\n' + '\r\x1b[K' + '\x1b[10;1H');
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe(
+      '\x1b[?2026h\x1b[?25l' +
+        '\x1b[9A' +
+        '\r\x1b[2m• \x1b[0mb\x1b[K\n' +
+        '\r\x1b[K' +
+        '\x1b[10;1H' +
+        '\x1b[?25h\x1b[?2026l',
+    );
   });
 
   it('定稿换装：槽关闭 + markdown 块追加（旧槽行清除）', () => {
@@ -171,9 +214,9 @@ describe('MainScreen 流式槽与固定区', () => {
     screen.start();
     screen.setFixed(fixedGrid('状态A|输入'));
     const firstPaint = io.bytes.length;
-    screen.setFixed(fixedGrid('状态A|输入')); // 同帧
-    // 差分空帧：变行零写出、只余呈现不变式归位 CUP
-    expect(io.bytes.slice(firstPaint)).toBe('\x1b[10;1H');
+    screen.setFixed(fixedGrid('状态A|输入')); // 同帧（内容与光标均未变）
+    // Phase 0 P0-1：五元联合短路——零内容变更且光标未变时整帧零写出（不再发冗余归位 CUP）
+    expect(io.bytes.slice(firstPaint)).toBe('');
 
     io.bytes = '';
     screen.setFixed(fixedGrid('状态B|输入')); // 变行 0
@@ -201,28 +244,30 @@ describe('MainScreen 流式槽与固定区', () => {
     grid.setCursor(0, 3);
     io.bytes = '';
     screen.setFixed(grid);
-    // 尾帧落声明位 cup(7,3)（非屏底不变式位——编辑光标外显）
-    expect(io.bytes.endsWith('\x1b[8;4H')).toBe(true);
+    // 尾帧落声明位 cup(7,3) + 先定位后显示 ?25h + 2026l（非屏底不变式位——编辑光标外显）
+    expect(io.bytes.endsWith('\x1b[8;4H\x1b[?25h\x1b[?2026l')).toBe(true);
     // 行账同步：后续 present 归 durable 末（行 3）应 CUU 4（若账留屏底行 9 则误发 CUU 6）
     io.bytes = '';
     screen.present([userBlock('问'), userBlock('答')]);
-    expect(io.bytes.startsWith('\x1b[4A')).toBe(true);
+    expect(io.bytes.startsWith('\x1b[?2026h\x1b[?25l\x1b[4A')).toBe(true);
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m答\x1b[K\n');
   });
 
-  it('setFixed 无光标声明：回退屏底归位（呈现不变式原样）', () => {
+  it('setFixed 无光标声明：回退屏底归位且帧尾保持光标隐藏（cursor: null 模态语义）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     io.bytes = '';
-    screen.setFixed(fixedGrid('状态A|输入')); // 无 setCursor
-    expect(io.bytes.endsWith('\x1b[10;1H')).toBe(true);
+    screen.setFixed(fixedGrid('状态A|输入')); // 无 setCursor → cursor: null
+    expect(io.bytes.endsWith('\x1b[10;1H\x1b[?2026l')).toBe(true);
+    expect(io.bytes).not.toContain('\x1b[?25h');
     // clearCursor 显式撤声明同回退（末次声明为准）
     const grid = fixedGrid('状态B|输入');
     grid.setCursor(0, 2);
     grid.clearCursor();
     io.bytes = '';
     screen.setFixed(grid);
-    expect(io.bytes.endsWith('\x1b[10;1H')).toBe(true);
+    expect(io.bytes.endsWith('\x1b[10;1H\x1b[?2026l')).toBe(true);
+    expect(io.bytes).not.toContain('\x1b[?25h');
   });
 });
 
@@ -235,7 +280,7 @@ describe('MainScreen 滚动与重建', () => {
     screen.present(blocks);
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 0\x1b[K\n');
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m行 11\x1b[K\n');
-    expect(io.bytes.endsWith('\x1b[10;1H')).toBe(true); // 尾帧光标归位不变式
+    expect(io.bytes.endsWith('\x1b[10;1H\x1b[?25h\x1b[?2026l')).toBe(true); // 尾帧光标归位不变式
   });
 
   it('repaint：清屏 + 全量重写（writtenBlocks 归零）', () => {
@@ -1189,7 +1234,7 @@ describe('MainScreen 不预折 URL 行物理行账（R32）', () => {
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(url) }, userBlock('第二')]);
     // 首块 1 渲染行 = 2 物理行 → durable 末 = 行 2 → CUU 距离 9 − 2 = 7（修前 8A）
-    expect(io.bytes.startsWith('\x1b[7A')).toBe(true);
+    expect(io.bytes.startsWith('\x1b[?2026h\x1b[?25l\x1b[7A')).toBe(true);
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m第二\x1b[K\n');
   });
 
@@ -1221,7 +1266,7 @@ describe('MainScreen 不预折 URL 行物理行账（R32）', () => {
     // 恰满帧槽账 1 → 新槽 2 物理行写至更底；回缩方向另测——此处锁恰满不产幻影第 2 行：
     // 2 物理行写前有 1 次续行预清（\x1b7\x1b[1B\r\x1b[K\x1b8），行写完 LF 后直归屏底（零 D 段余行清除）
     expect(io.bytes).toContain('\x1b7\x1b[1B\r\x1b[K\x1b8');
-    expect(io.bytes.endsWith('\x1b[K\n\x1b[10;1H')).toBe(true);
+    expect(io.bytes.endsWith('\x1b[K\n\x1b[10;1H\x1b[?25h\x1b[?2026l')).toBe(true);
   });
 });
 
@@ -1550,5 +1595,133 @@ describe('MainScreen 宽字 URL 列缘早折物理行账（N2——@xterm/headle
     expect(rowText(term, 0)).toBe('• ok');
     expect(rowText(term, 1)).toBe('');
     expect(rowText(term, 2)).toBe('');
+  });
+});
+
+describe('Phase 0 P0-1 / P0-2：MainScreen 单帧原子提交、三态光标状态机与异常安全', () => {
+  it('单帧单次 io.write + 成对 DEC 2026 + 帧内藏光标；repaint 整段亦单次写出；withFrame 可重入合帧（P0-1）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const g = fixedGrid('› 输入');
+    g.setCursor(0, 2);
+    screen.setFixed(g);
+
+    // repaint 整段（REPAINT_PURGE_CLEAR + DECSTBM + 正文 + 固定区 + 光标）合并为单次 io.write
+    io.reset();
+    screen.repaint([userBlock('第一'), userBlock('第二')]);
+    expect(io.frames).toHaveLength(1);
+    const rep = io.frames[0]!;
+    expect(rep.startsWith('\x1b[?2026h\x1b[?25l')).toBe(true);
+    expect(rep.endsWith('\x1b[9;3H\x1b[?25h\x1b[?2026l')).toBe(true);
+    expect(rep.split('\x1b[?2026h').length - 1).toBe(1);
+    expect(rep.split('\x1b[?2026l').length - 1).toBe(1);
+
+    // withFrame 可重入合帧：setFixed + present 合并为单次 io.write 与单对 2026
+    io.reset();
+    const g2 = fixedGrid('› 更新');
+    g2.setCursor(0, 4);
+    screen.withFrame(() => {
+      screen.setFixed(g2);
+      screen.present([userBlock('第一'), userBlock('第二'), userBlock('第三')]);
+    });
+    expect(io.frames).toHaveLength(1);
+    const merged = io.frames[0]!;
+    expect(merged.startsWith('\x1b[?2026h\x1b[?25l')).toBe(true);
+    expect(merged.endsWith('\x1b[9;5H\x1b[?25h\x1b[?2026l')).toBe(true);
+    expect(merged.split('\x1b[?2026h').length - 1).toBe(1);
+    expect(merged.split('\x1b[?2026l').length - 1).toBe(1);
+  });
+
+  it('零变更帧零写出；正文有写但固定区 diff 空且编辑光标未变仍发 cup 归位（P0-1）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const g = fixedGrid('› hi');
+    g.setCursor(0, 4);
+    screen.setFixed(g);
+
+    // 同网格同光标：五元短路，零写出
+    io.reset();
+    screen.setFixed(g);
+    expect(io.frames).toHaveLength(0);
+    expect(io.bytes).toBe('');
+
+    // 正文有写但固定区 diff 为空、光标声明未变：不得短路，须发 cup(8, 4) 再 ?25h
+    io.reset();
+    screen.present([userBlock('新增正文')]);
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toContain('新增正文');
+    expect(io.bytes.endsWith('\x1b[9;5H\x1b[?25h\x1b[?2026l')).toBe(true);
+  });
+
+  it('仅 cursor 显隐翻转不短路；模态 cursor: null 不发 ?25h，退出恢复先 cup 后 ?25h（P0-1 / P0-2）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    // 1. 模态无输入固定区（cursor: null）→ 帧尾不发 ?25h
+    const hiddenGrid = fixedGrid('模态覆盖层');
+    io.reset();
+    screen.setFixed(hiddenGrid);
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes.startsWith('\x1b[?2026h\x1b[?25l')).toBe(true);
+    expect(io.bytes.endsWith('\x1b[10;1H\x1b[?2026l')).toBe(true);
+    expect(io.bytes).not.toContain('\x1b[?25h');
+
+    // 2. 同内容同位置（rows-1, 0），仅 cursor 由 null 翻显：不可短路，须先 cup(9,0) 后 ?25h
+    const shownSamePos = fixedGrid('模态覆盖层');
+    shownSamePos.setCursor(FIXED - 1, 0);
+    io.reset();
+    screen.setFixed(shownSamePos);
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe('\x1b[?2026h\x1b[?25l\x1b[10;1H\x1b[?25h\x1b[?2026l');
+
+    // 3. 再同内容同位置由显翻隐：不可短路，写出 ?25l + cup + ?2026l（无 ?25h）
+    io.reset();
+    screen.setFixed(fixedGrid('模态覆盖层'));
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe('\x1b[?2026h\x1b[?25l\x1b[10;1H\x1b[?2026l');
+
+    // 4. 再发一次同态隐帧：五元短路，零写出
+    io.reset();
+    screen.setFixed(fixedGrid('模态覆盖层'));
+    expect(io.frames).toHaveLength(0);
+  });
+
+  it('withFrame 异常安全：内层抛错后清空脏缓冲、frameDepth 归零、失效光标态，后续帧不卡死（P0-1）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const g = fixedGrid('› ok');
+    g.setCursor(0, 4);
+    screen.setFixed(g);
+    io.reset();
+
+    expect(() => {
+      screen.withFrame(() => {
+        screen.present([userBlock('半截脏帧')]);
+        throw new Error('boom');
+      });
+    }).toThrow('boom');
+    // 异常退出：脏缓冲丢弃、零写出
+    expect(io.frames).toHaveLength(0);
+    expect(io.bytes).toBe('');
+
+    // 后续同网格 setFixed 因光标已失效不会短路，且正常单帧落盘（frameDepth 已归 0）
+    screen.setFixed(g);
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes).toBe('\x1b[?2026h\x1b[?25l\x1b[9;5H\x1b[?25h\x1b[?2026l');
+  });
+
+  it('invalidateCursorState 失效后同网格同光标须重同步，不短路（P0-1）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const g = fixedGrid('› stay');
+    g.setCursor(0, 6);
+    screen.setFixed(g);
+    io.reset();
+    screen.setFixed(g);
+    expect(io.frames).toHaveLength(0); // 失效前短路
+
+    screen.invalidateCursorState();
+    screen.setFixed(g);
+    expect(io.frames).toHaveLength(1); // 失效后重发 cup + ?25h 重同步
+    expect(io.bytes).toBe('\x1b[?2026h\x1b[?25l\x1b[9;7H\x1b[?25h\x1b[?2026l');
   });
 });

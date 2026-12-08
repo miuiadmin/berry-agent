@@ -191,6 +191,11 @@ export interface ScreenDriver {
   readonly releaseBacklogActive: boolean;
   /** 释放资源（停机清扫——同 `stop()` 幂等） */
   dispose(): void;
+  /**
+   * 可重入单帧原子提交批钩（Phase 0——inline 专用；`OwnedDriver` 不实现）：
+   * 将同帧内的固定区更新、正文呈现与尾步复查合并为单次终端写出与单对 DEC 2026 同步块。
+   */
+  withFrame?(fn: () => void): void;
 
   /* ---------------- owned 专属可选成员（B6——inline 实装缺席即零行为，编排层以 `?.` 消费） ---------------- */
 
