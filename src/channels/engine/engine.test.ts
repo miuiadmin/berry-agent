@@ -204,7 +204,7 @@ describe('生命周期闸门（竞态不靠时序靠闸门）', () => {
 });
 
 describe('resize 弃旧换新', () => {
-  it('几何变更：新缓冲 + 2J 清屏锤 + resize 事件 + 全量重绘', () => {
+  it('几何变更：新缓冲 + 2J 清屏并入 DEC 2026 同步帧 + resize 事件 + 全量重绘（P0-7）', () => {
     const { engine, io, clock } = rig();
     clock.advance(0);
     io.reset();
@@ -212,11 +212,33 @@ describe('resize 弃旧换新', () => {
     engine.on('resize', (size) => resizes.push(size));
     io.columns = 20;
     io.emitResize();
-    expect(io.frames[0]).toBe('\x1b[2J'); // 清屏锤即时写
+    // 同步块外禁止裸写 \x1b[2J（消灭清屏与重绘间的黑屏间隙）
+    expect(io.frames.length).toBe(0);
     expect(resizes).toEqual([{ columns: 20, rows: 6 }]);
     clock.advance(20);
-    expect(io.frames.length).toBe(2); // 2J + 全量重绘帧
+    expect(io.frames.length).toBe(1); // 2J 与全量重绘同帧合出
+    expect(io.frames[0]!.startsWith('\x1b[?2026h\x1b[2J')).toBe(true);
+    expect(io.frames[0]!.endsWith('\x1b[?2026l')).toBe(true);
+    expect(io.frames[0]).toContain('hello');
     expect(engine.columns).toBe(20);
+  });
+
+  it('resize 后全空帧不吞清屏：仍在 DEC 2026 内写出 \\x1b[2J 并复位 pendingClear（P0-7）', () => {
+    const { engine, io, clock } = rig();
+    // 切换为空根（render 不写入任何单元、不设光标）
+    engine.setRoot({ measure: () => 0, render: () => {} });
+    clock.advance(20);
+    io.reset();
+    io.columns = 25;
+    io.emitResize();
+    expect(io.frames.length).toBe(0); // 不在 2026 外裸发 2J
+    clock.advance(20);
+    // 全空帧仍须在 2026 同步块内写出 2J 清屏
+    expect(io.frames).toEqual(['\x1b[?2026h\x1b[2J\x1b[?2026l']);
+    // 下一空帧 pendingClear 已复位，零写出
+    io.reset();
+    engine.renderNow();
+    expect(io.frames.length).toBe(0);
   });
 
   it('同尺寸 resize：no-op（无锤无事件）', () => {
@@ -259,16 +281,18 @@ describe('挂起 / 复起交出面', () => {
     expect((inputs[0] as KeyEvent).key).toBe('enter');
   });
 
-  it('复起几何核对：挂起期 resize 被闸门吞——复起重查真值失配即弃旧换新', () => {
+  it('复起几何核对：挂起期 resize 被闸门吞——复起重查真值失配即弃旧换新（2J 并入同步帧）', () => {
     const { engine, io, clock } = rig();
     clock.advance(0);
     engine.suspend();
     io.reset();
     io.columns = 20; // 挂起期几何已变（resize 事件被闸门吞）
     engine.resume();
-    expect(io.frames[0]).toBe(ENTER_INLINE);
-    expect(io.frames[1]).toBe('\x1b[2J'); // 几何核对失配——清屏锤
+    expect(io.frames).toEqual([ENTER_INLINE]); // 不在 2026 外裸写 2J
     clock.advance(20);
+    expect(io.frames.length).toBe(2);
+    expect(io.frames[1]!.startsWith('\x1b[?2026h\x1b[2J')).toBe(true); // 2J 并入重绘同步帧
+    expect(io.frames[1]!.endsWith('\x1b[?2026l')).toBe(true);
     expect(engine.columns).toBe(20);
   });
 

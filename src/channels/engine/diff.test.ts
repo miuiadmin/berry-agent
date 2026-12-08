@@ -81,12 +81,12 @@ describe('行差分与 EL 纪律', () => {
 });
 
 describe('帧尾光标统一落位（显隐态跨帧去重）', () => {
-  it('隐 → 显：SHOW + 定位', () => {
+  it('隐 → 显：先定位后 SHOW（防无 2026 终端旧位闪现，P0-7）', () => {
     const a = frameOf(['x']);
     const b = frameOf(['x']);
     b.setCursor(0, 1);
     const out = renderFrameDiff(a, b);
-    expect(out.endsWith(SHOW + '\x1b[1;2H')).toBe(true);
+    expect(out.endsWith('\x1b[1;2H' + SHOW)).toBe(true);
   });
 
   it('显 → 隐：HIDE', () => {
@@ -105,23 +105,23 @@ describe('帧尾光标统一落位（显隐态跨帧去重）', () => {
     expect(renderFrameDiff(a, b)).toBe('');
   });
 
-  it('同态但内容有写出：帧首抑制 + 帧尾恢复原位（配对）', () => {
+  it('同态但内容有写出：帧首抑制 + 帧尾先定位后恢复显示（配对，P0-7）', () => {
     const a = frameOf(['x']);
     a.setCursor(0, 1);
     const b = frameOf(['y']); // 内容变、光标同态
     b.setCursor(0, 1);
     const out = renderFrameDiff(a, b);
     expect(out.startsWith(HIDE)).toBe(true); // 帧首抑制
-    expect(out.endsWith(SHOW + '\x1b[1;2H')).toBe(true); // 帧尾恢复
+    expect(out.endsWith('\x1b[1;2H' + SHOW)).toBe(true); // 帧尾先定位后恢复
   });
 
-  it('光标位置迁移：帧尾重定位', () => {
+  it('光标位置迁移：帧尾先定位后显示（P0-7）', () => {
     const a = frameOf(['x']);
     a.setCursor(0, 0);
     const b = frameOf(['x']);
     b.setCursor(2, 3);
     const out = renderFrameDiff(a, b);
-    expect(out.endsWith(SHOW + '\x1b[3;4H')).toBe(true);
+    expect(out.endsWith('\x1b[3;4H' + SHOW)).toBe(true);
   });
 });
 
@@ -228,7 +228,7 @@ describe('OSC-8 超链接双维切游程（R131——(style, href) 与无链帧�
     b2.writeText(1, 0, 'x');
     b2.setCursor(1, 0);
     expect(renderFrameDiff(a2, b2)).toBe(
-      '\u001b[?25l\u001b[1;1H\u001b[0m\u001b[0m\u001b[1;33mhi\u001b[0m\u001b[K\u001b[?25h\u001b[2;1H',
+      '\u001b[?25l\u001b[1;1H\u001b[0m\u001b[0m\u001b[1;33mhi\u001b[0m\u001b[K\u001b[2;1H\u001b[?25h',
     );
 
     // 清行 + 中洞 + 光标迁移
@@ -241,7 +241,7 @@ describe('OSC-8 超链接双维切游程（R131——(style, href) 与无链帧�
     b3.writeText(1, 2, 'c');
     b3.setCursor(1, 1);
     expect(renderFrameDiff(a3, b3)).toBe(
-      '\u001b[?25l\u001b[1;1H\u001b[0m\u001b[K\u001b[2;1H\u001b[0ma c\u001b[0m\u001b[K\u001b[?25h\u001b[2;2H',
+      '\u001b[?25l\u001b[1;1H\u001b[0m\u001b[K\u001b[2;1H\u001b[0ma c\u001b[0m\u001b[K\u001b[2;2H\u001b[?25h',
     );
   });
 });

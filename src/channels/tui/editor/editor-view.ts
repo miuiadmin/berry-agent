@@ -16,7 +16,7 @@
  *   子代理只读态的禁用占位同组（setDisabled——› dim、禁用文案 dim、隐光标）；
  * - 底色染色块（userMessageBg）：探测背景在场时整 region 铺底再覆写前缀/
  *   正文；缺席零背景带诚实回退——› 前缀独挑边界；
- * - 呈现最小高 3 + 上下空行垫各 1（2026-10-08 TUI 对标 Codex 五件批 A+B：
+ * - 呈现最小高 1 + 上下空行垫各 1（2026-10-08 TUI 对标 Codex 五件批 A+B 起；2026-12-09 Phase 0 P0-G 由 3 纠偏为 1——空稿 1 内容 + 2 垫 = 3 行，对齐 Codex 空输入框：
  *   空稿视觉块体量化、底栈视觉呼吸垫——垫随高度一并让路的高位先行分档）；
  * - 长行折行（词边界软折 + 超宽词字素硬折——2026-12-02 R30 翻档）的视觉行视口
  *   ——光标恒可视（渲染时滚动夹取）；折点悬挂空白只落 region 内（越右界裁剪）
@@ -92,7 +92,14 @@ export class EditorView implements Renderable {
   private lastVisibleRows = 0;
   /** 上次呈现行数（迟滞带决策输入——R3 批 10j） */
   private lastShownLines = 0;
-  /** 呈现最小高（缺省规范值 3——五件批 A+B；底铬瞬时输入行显式 1 回归旧几何） */
+  /**
+   * 上次量高时的草稿整替世代（Phase 0 P0-G——`EditorModel.getReplaceGeneration()` 观测位）：
+   * 世代变（`setText` / undo / redo / 快照恢复）或草稿为空（提交清稿——十勘契约下世代不变）
+   * 即复位 `lastShownLines = 0`，令 `presentedLineCount` 按新稿即时落高、不把上一稿的
+   * 迟滞保持值带入新稿（20 行稿夹高后整替 2 行稿仍显 3 的死锁形）。
+   */
+  private lastReplaceGen = -1;
+  /** 呈现最小高（缺省规范值 1——Phase 0 P0-G；底铬瞬时输入行显式 1 同值） */
   private minPresentedLines: number;
   /** 上下空行垫行数（缺省规范值 2——五件批 A+B；底铬瞬时输入行显式 0） */
   private padRows: number;
@@ -218,7 +225,7 @@ export class EditorView implements Renderable {
     } = {},
   ) {
     this.maxVisibleLines = Math.max(1, options.maxVisibleLines ?? DEFAULT_MAX_VISIBLE_LINES);
-    // 呈现策略参数化（五件批 A+B）：缺省 = 规范值（主 composer——最小高 3 +
+    // 呈现策略参数化（五件批 A+B）：缺省 = 规范值（主 composer——最小高 1〔Phase 0 P0-G〕+
     // 垫 2）；底铬瞬时输入行（viewer 导出/搜索行——单行形设计锁）显式
     // { minPresentedLines: 1, padRows: 0 } 回归旧几何——A+B 辖主 composer 不辖底铬。
     // 空稿占位符（R-6 参数化续位）：同族第三参——缺省 = composer 占位文，
@@ -360,7 +367,7 @@ export class EditorView implements Renderable {
   /**
    * 量高：呈现行数 + 上下空行垫（V-0 注③——框线零占位，量高即内容行数；
    * 迟滞带——R3 批 10j：增长即时夹帽、恰降 1 行保持上次防抖、降 2 行才缩；
-   * 五件批 A+B——呈现行数最小高 3 钳底〔内容不足 3 铺空行至 3〕、上下空行
+   * 五件批 A+B——呈现行数最小高钳底〔Phase 0 P0-G 后最小高 1：空稿不铺空内容行；实例值见构造参数〕、上下空行
    * 垫各 1 共 +2〔帽外叠加——与上方任务状态行/下方面板族的视觉呼吸垫〕；
    * 量高即分配承诺——不超卖）。
    * 回搜态 +1（挖掘 31 轮 [3]）：搜索行在呈现最小高铺垫之外另起一行；自 R69 九勘①
@@ -371,6 +378,15 @@ export class EditorView implements Renderable {
     this.model.setLayoutWidth(innerWidth(width));
     const count = this.model.visualLines().length;
     this.lastContentRows = count;
+    // 草稿整替 / 清稿即复位迟滞输入（Phase 0 P0-G）：世代变（setText / 快照恢复类）或空稿
+    // （提交清稿——R69 十勘契约下 replaceGeneration 不变，故须兼看 isEmpty()）令下式
+    // presentedLineCount 不沿用上一稿的保持值；增量编辑（逐字 / 退格 / 粘贴）不复位，
+    // ±1 防抖照常。**只读本位——不改 EditorModel.replaceGeneration 契约**
+    const gen = this.model.getReplaceGeneration();
+    if (gen !== this.lastReplaceGen || this.model.isEmpty()) {
+      this.lastShownLines = 0;
+      this.lastReplaceGen = gen;
+    }
     const shown = presentedLineCount(count, this.maxVisibleLines, this.lastShownLines, this.minPresentedLines);
     this.lastShownLines = shown;
     const searchRows = this.model.getHistorySearch() !== null ? 1 : 0;
@@ -417,7 +433,7 @@ export class EditorView implements Renderable {
     const map = this.model.visualLines();
     const cursorVL = this.model.currentVisualLine(map);
     // 决议内容区高（就地重推不读迟滞账——迟滞归 measure 量高位，render 只需
-    // 目标值分档垫）：呈现最小高钳底（实例值——主 composer 3 / 底铬 1）+ 帽
+    // 目标值分档垫）：呈现最小高钳底（实例值——主 composer 1〔Phase 0 P0-G〕/ 底铬 1）+ 帽
     // 辖上限（与 presentedLineCount 同式）
     const wanted = Math.min(this.maxVisibleLines, Math.max(this.minPresentedLines, map.length));
     // 上下空行垫分档（五件批 A+B——「垫随高度一并让路」）：高足全垫（决议高

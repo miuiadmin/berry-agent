@@ -34,30 +34,73 @@ function viewOf(
 }
 
 describe('EditorView 量高', () => {
-  it('空输入呈现最小高 3 + 上下垫 2——量高 5（五件批 A+B）', () => {
+  it('空输入呈现 1 行 + 上下垫 2——量高 3（Phase 0 P0-G：对齐 Codex 3 行空框，五件批双计勘正）', () => {
     const { view } = viewOf('');
-    expect(view.measure(20)).toBe(5); // 内容 1 铺空行至 3 + 垫 2
+    expect(view.measure(20)).toBe(3); // 内容 1（MIN_PRESENTED_LINES = 1）+ 垫 2
   });
 
-  it('视觉行数夹 maxVisibleLines（帽 ≥ 最小高形帽辖内容；帽 < 3 退化形帽辖优先——生产帽恒 ≥5 不遇）', () => {
+  it('视觉行数夹 maxVisibleLines（帽 ≥ 最小高形帽辖内容）', () => {
     const wide = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 4 });
     expect(wide.view.measure(20)).toBe(6); // 内容 5 夹帽 4 + 垫 2
     const narrow = viewOf('a\nb\nc\nd\ne', { maxVisibleLines: 2 });
     expect(narrow.view.measure(20)).toBe(4); // 帽 2 辖上限 + 垫 2（page 步幅与帽同源——帽语义不动承重旧不变式）
   });
 
-  it('迟滞带（R3 批 10j）：恰降 1 行保持上次、降 2 行才缩（垫 +2 恒叠加）', () => {
+  it('迟滞带（R3 批 10j）：恰降 1 行保持上次、降 2 行才缩（垫 +2 恒叠加；增量退格路测防抖）', () => {
     const { view, model } = viewOf('a\nb\nc\nd', { maxVisibleLines: 8 });
     expect(view.measure(20)).toBe(6); // 4 行即时 + 垫 2
-    model.setText('a\nb\nc'); // 降 1 行——保持 4（空白垫底）+ 垫 2
+    // 增量退格（非 setText 整替——整替会复位 lastShownLines 即时落高）：4 → 3 恰降 1 行保持 4
+    model.moveEnd();
+    model.backspace(); // 删 'd' → 'a\nb\nc\n'（仍 4 行——末行空）
     expect(view.measure(20)).toBe(6);
-    model.setText('a\nb'); // 降 2 行——缩至最小高 3 + 垫 2
-    expect(view.measure(20)).toBe(5);
+    model.backspace(); // 删末行换行 → 'a\nb\nc'（3 行：恰降 1——迟滞保持 4）
+    expect(view.measure(20)).toBe(6); // 保持 4 + 垫 2
+    model.backspace(); // 删 'c' → 'a\nb\n'（仍 3 行——持平）
+    expect(view.measure(20)).toBe(6);
+    model.backspace(); // 删换行 → 'a\nb'（2 行：相对保持值 4 降 2——跟随缩）
+    expect(view.measure(20)).toBe(4); // 2 + 垫 2
+    model.backspace(); // 删 'b' → 'a\n'（仍 2 行）
+    model.backspace(); // 删换行 → 'a'（1 行：回到 minLines 即刻退出迟滞——P0-9 归底退出律）
+    expect(view.measure(20)).toBe(3); // 1 + 垫 2（不死锁 2 行）
   });
 
-  it('长行折行计入量高（字素硬折——不足 3 行同铺至 3）', () => {
+  it('迟滞带 3→2 / 2→1 退格链：3 行降 2 保持 3；2 降 1 回到 minLines 即刻缩（P0-9 归底退出律）', () => {
+    const { view, model } = viewOf('a\nb\nc', { maxVisibleLines: 8 });
+    expect(view.measure(20)).toBe(5); // 3 + 垫 2
+    model.moveEnd();
+    model.backspace(); // → 'a\nb\n'（3 行持平）
+    model.backspace(); // → 'a\nb'（2 行：恰降 1 迟滞保持 3）
+    expect(view.measure(20)).toBe(5);
+    model.backspace(); // → 'a\n'（2 行持平）
+    model.backspace(); // → 'a'（1 行：totalRows === minLines 即刻退出——修前红：永久锁死 3）
+    expect(view.measure(20)).toBe(3);
+  });
+
+  it('setText 整替即时落高（不迟滞）：4 行稿整替为 2 行稿即显 2（+垫 2 = 4）；清稿立即回 3 行', () => {
+    const { view, model } = viewOf('a\nb\nc\nd', { maxVisibleLines: 8 });
+    expect(view.measure(20)).toBe(6); // 4 + 垫 2
+    model.setText('a\nb'); // 整替（replaceGeneration 递增）——复位 lastShownLines 即时落高
+    expect(view.measure(20)).toBe(4); // 2 + 垫 2（修前红：迟滞按 4 行稿保持 3 → 5）
+    model.setText(''); // 清稿整替
+    expect(view.measure(20)).toBe(3); // 空稿 1 + 垫 2
+  });
+
+  it('2 行稿退格 / 提交清稿立即回到 3 行（P0-9 死锁回归锁：不死锁 4 行）', () => {
+    const { view, model } = viewOf('a\nb', { maxVisibleLines: 8 });
+    expect(view.measure(20)).toBe(4); // 2 + 垫 2
+    model.moveEnd();
+    model.backspace();
+    model.backspace(); // 'a\nb' → 'a\n' → 'a'（2 行 → 1 行）
+    expect(view.measure(20)).toBe(3); // 修前红：迟滞 4 行死锁
+    model.setText('a\nb');
+    expect(view.measure(20)).toBe(4);
+    model.submit(); // 提交清稿（replaceGeneration 不变——R69 十勘契约）→ 须靠 isEmpty() 观测复位
+    expect(view.measure(20)).toBe(3); // 修前红：4 行死锁
+  });
+
+  it('长行折行计入量高（字素硬折——2 行稿 4 行总高）', () => {
     const { view } = viewOf('aaaaaaaaaa', { layoutWidth: 8 });
-    expect(view.measure(10)).toBe(5); // 8 列折两行——铺至 3 + 垫 2
+    expect(view.measure(10)).toBe(4); // 8 列折两行——2 + 垫 2
   });
 
   it('【sweep23-件1 修前红→回归锁】contentRows 帽内口径：长稿裸行数夹呈现帽（超帽不可呈现——垫行不得借道内容地板保位）', () => {
@@ -92,15 +135,15 @@ describe('EditorView 量高', () => {
   });
 });
 
-describe('EditorView 上下空行垫（五件批 A+B——量高 +2 的渲染侧分档）', () => {
+describe('EditorView 上下空行垫（量高 +2 的渲染侧分档）', () => {
   it('高足全垫：上垫行空白 + › 行落第二行 + 下垫行空白——光标随内容行偏移', () => {
     const { view } = viewOf('ab');
     view.setFocused(true);
-    const grid = new CellGrid(10, 5);
-    view.render(grid, { row: 0, col: 0, width: 6, height: 5 }); // 量高恰 5（内容 1 铺 3 + 垫 2）
+    const grid = new CellGrid(10, 3);
+    view.render(grid, { row: 0, col: 0, width: 6, height: 3 }); // 量高恰 3（内容 1 + 垫 2）
     expect(readRow(grid, 0, 10)).toBe(''); // 上垫——空行（呼吸垫，非内容行）
     expect(readRow(grid, 1, 10)).toBe('› ab'); // 内容首行（上垫之下）
-    expect(readRow(grid, 4, 10)).toBe(''); // 下垫——空行
+    expect(readRow(grid, 2, 10)).toBe(''); // 下垫——空行
     expect(grid.cursor).toEqual({ row: 1, col: 4, visible: true }); // 光标随内容行偏移 +1
   });
 
@@ -109,25 +152,25 @@ describe('EditorView 上下空行垫（五件批 A+B——量高 +2 的渲染侧
     expect(theme.userMessageBg).toBeDefined(); // rig 自证：混合腿确产底色键
     const { view } = viewOf('ab');
     view.setTheme(theme);
-    const grid = new CellGrid(10, 5);
-    view.render(grid, { row: 0, col: 0, width: 10, height: 5 });
+    const grid = new CellGrid(10, 3);
+    view.render(grid, { row: 0, col: 0, width: 10, height: 3 });
     expect(grid.getCell(0, 0)?.style?.bg).toEqual(theme.userMessageBg); // 上垫行铺底
-    expect(grid.getCell(4, 9)?.style?.bg).toEqual(theme.userMessageBg); // 下垫行铺底
+    expect(grid.getCell(2, 9)?.style?.bg).toEqual(theme.userMessageBg); // 下垫行铺底
   });
 
   it('垫让路分档：决议高 +1 单上垫；恰决议高零垫全内容；深截断内容区收窄', () => {
-    const { view } = viewOf('ab');
+    const { view } = viewOf('a\nb\nc\nd');
+    const five = new CellGrid(10, 5);
+    view.render(five, { row: 0, col: 0, width: 6, height: 5 }); // 决议高 4 + 1——单上垫（上侧优先）
+    expect(readRow(five, 0, 10)).toBe('');
+    expect(readRow(five, 1, 10)).toBe('› a');
     const four = new CellGrid(10, 4);
-    view.render(four, { row: 0, col: 0, width: 6, height: 4 }); // 决议高 3 + 1——单上垫（上侧优先）
-    expect(readRow(four, 0, 10)).toBe('');
-    expect(readRow(four, 1, 10)).toBe('› ab');
-    const three = new CellGrid(10, 3);
-    view.render(three, { row: 0, col: 0, width: 6, height: 3 }); // 恰决议高——垫全让
-    expect(readRow(three, 0, 10)).toBe('› ab');
-    expect(readRow(three, 2, 10)).toBe('');
+    view.render(four, { row: 0, col: 0, width: 6, height: 4 }); // 恰决议高——垫全让
+    expect(readRow(four, 0, 10)).toBe('› a');
+    expect(readRow(four, 3, 10)).toBe('  d');
     const one = new CellGrid(10, 1);
     view.render(one, { row: 0, col: 0, width: 6, height: 1 }); // 深截断——内容区 1 行
-    expect(readRow(one, 0, 10)).toBe('› ab');
+    expect(readRow(one, 0, 10)).toBe('› d  ↑'); // 光标归尾沉底——上方隐藏 3 行，右内衬列 ↑
   });
 
   it('多行稿截断（高 < 决议高）：内容区内滚 + 右内衬列指示写首/末内容行（垫已让路）', () => {
@@ -141,7 +184,8 @@ describe('EditorView 上下空行垫（五件批 A+B——量高 +2 的渲染侧
 
 describe('EditorView 呈现策略参数化（五件批 A+B——底铬瞬时输入行 opt-out）', () => {
   it('minPresentedLines 1 + padRows 0 + placeholder null：空稿量高恒 1 零铺垫零垫——› 落 region 首行独占（单行档回归旧几何）', () => {
-    // viewer 导出/搜索行（单行形设计锁）显式 opt-out——A+B 最小高 3+垫 2
+    // viewer 导出/搜索行（单行形设计锁）显式 opt-out——主 composer 呈现最小高
+    // + 垫（A+B 时 3+2，Phase 0 P0-G 后 1+2）
     // 辖主 composer 不辖底铬；R-6 占位符同族第三参——功能输入行 null 退役
     // （composer 占位文不辖该位）；此锁钉参数化契约本体（viewer 测试只传递覆盖）
     const model = new EditorModel();
@@ -153,7 +197,7 @@ describe('EditorView 呈现策略参数化（五件批 A+B——底铬瞬时输�
       padRows: 0,
       placeholder: null,
     });
-    expect(view.measure(20)).toBe(1); // 空稿零铺垫（无最小高 3）零垫
+    expect(view.measure(20)).toBe(1); // 空稿零铺垫（minPresentedLines 1）零垫
     const grid = new CellGrid(10, 3);
     view.setFocused(true);
     view.render(grid, { row: 0, col: 0, width: 6, height: 3 }); // 高足——垫分档退化恒零垫
@@ -165,7 +209,7 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
   it('› 前缀 + 正文落位、region 内零框字符', () => {
     const { view } = viewOf('ab');
     const grid = new CellGrid(10, 5);
-    view.render(grid, { row: 0, col: 0, width: 6, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 6, height: 1 }); // 恰决议高（内容 1——Phase 0 P0-G 空框收 3 后 1 行稿决议高 1）
     expect(readRow(grid, 0, 10)).toBe('› ab');
     expect(readRow(grid, 1, 10)).toBe(''); // 框退役——上下边框行零占位
     expect(readRow(grid, 2, 10)).toBe('');
@@ -216,14 +260,15 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     view.setTheme(theme);
     view.setFocused(true);
     model.setPreedit('zu');
+    // Phase 0 P0-G：1 行稿决议高 1——区域高 1 即恰决议高零垫（内容落行 0，行列表述不变）
     const focused = new CellGrid(12, 3);
-    view.render(focused, { row: 0, col: 0, width: 12, height: 3 });
+    view.render(focused, { row: 0, col: 0, width: 12, height: 1 });
     expect(focused.getCell(0, 0)?.style.dim).toBeUndefined(); // 聚焦 › 无 dim
     expect(focused.getCell(0, 2)?.style.dim).toBeUndefined(); // 聚焦正文无 dim
     expect(focused.getCell(0, 4)?.style.dim).toBeUndefined(); // 聚焦预编辑无 dim
     view.setFocused(false);
     const dimmed = new CellGrid(12, 3);
-    view.render(dimmed, { row: 0, col: 0, width: 12, height: 3 });
+    view.render(dimmed, { row: 0, col: 0, width: 12, height: 1 });
     expect(dimmed.getCell(0, 0)?.style.dim).toBe(true); // › dim（既有）
     expect(dimmed.getCell(0, 2)?.style.dim).toBe(true); // 修前红：正文无 dim
     expect(dimmed.getCell(0, 4)?.style.dim).toBe(true); // 修前红：预编辑无 dim
@@ -264,8 +309,9 @@ describe('EditorView composer 形（V-0 注③——全宽框退役）', () => {
     const { view, model } = viewOf('git status');
     view.setFocused(true);
     view.setShellMode(true);
+    // Phase 0 P0-G：1 行稿决议高 1——区域高 1 即恰决议高零垫（`!` 落行 0，行列表述不变）
     const grid = new CellGrid(20, 3);
-    view.render(grid, { row: 0, col: 0, width: 20, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 20, height: 1 });
     expect(grid.getCell(0, 0)?.grapheme).toBe('!'); // 修前红：'›'
     expect(grid.getCell(0, 0)?.style.bold).toBe(true);
     expect(grid.getCell(0, 0)?.style.fg).toBeDefined(); // error 语义色（主题键）
@@ -388,7 +434,7 @@ describe('EditorView 长行折行', () => {
     // region 13 → 内容宽 13−3 = 10
     const { view } = viewOf('hello world foo', { layoutWidth: 10 });
     const grid = new CellGrid(13, 5);
-    view.render(grid, { row: 0, col: 0, width: 13, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 13, height: 2 }); // 恰决议高 2（两视觉行）——零垫
     expect(readRow(grid, 0, 13)).toBe('› hello'); // 修前「› hello worl」
     expect(readRow(grid, 1, 13)).toBe('  world foo'); // 修前「  d foo」
   });
@@ -399,7 +445,7 @@ describe('EditorView 长行折行', () => {
     const { view } = viewOf('ab      cd', { layoutWidth: 4 });
     const grid = new CellGrid(16, 3);
     for (let col = 7; col < 16; col++) grid.setCell(0, col, 'X'); // region 右侧哨兵
-    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 7, height: 2 }); // 恰决议高 2——零垫
     expect(readRow(grid, 0, 7)).toBe('› ab');
     expect(readRow(grid, 1, 7)).toBe('  cd');
     for (let col = 7; col < 16; col++) expect(grid.getCell(0, col)?.grapheme).toBe('X'); // 修前：col 7..9 被空格覆写
@@ -713,14 +759,14 @@ describe('EditorView 光标声明', () => {
     model.moveHome();
     model.moveRight();
     model.moveRight(); // col 2：'ab' 可见尾 → 行 0 列 2+2
-    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 7, height: 2 }); // 恰决议高 2——零垫
     expect(grid.cursor).toEqual({ row: 0, col: 4, visible: true });
     model.moveEnd(); // col 10：次段 'cd' 尾 → 行 1 列 2+2
-    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 7, height: 2 });
     expect(grid.cursor).toEqual({ row: 1, col: 4, visible: true });
     model.moveHome();
     for (let i = 0; i < 5; i++) model.moveRight(); // col 5：悬挂空格内——显示列 5 越内容宽
-    view.render(grid, { row: 0, col: 0, width: 7, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 7, height: 2 });
     // 前缀 2 + 显示列 5 = 7 恰在 region 右界外 → 钳到末格 6（修前：越界声明 col 7）
     expect(grid.cursor).toEqual({ row: 0, col: 6, visible: true });
   });
@@ -785,7 +831,7 @@ describe('EditorView IME 预编辑折点归属（与 findVisualLineAt 同律）'
     for (let i = 0; i < 4; i++) model.moveRight(); // 光标 col 4（折点）
     model.setPreedit('x');
     const grid = new CellGrid(10, 5);
-    view.render(grid, { row: 0, col: 0, width: 7, height: 3 }); // 恰决议高 3——零垫（A+B 件后高度 ≥ 决议高 +1 才有上垫）
+    view.render(grid, { row: 0, col: 0, width: 7, height: 2 }); // 恰决议高 2——零垫（高度 ≥ 决议高 +1 才有上垫）
     // 内容区（两视觉行 × 5 列，前缀 2 起）扫下划线字形——恰一处（后段行首），
     // 修前 [{row:0,col:5},{row:1,col:2}] 双现
     const hits: Array<{ row: number; col: number }> = [];
@@ -859,13 +905,13 @@ describe('EditorView 焦点提示符随换装（V-0 注③——框退役后焦�
 });
 
 describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', () => {
-  it('量高 +1 / 收场复位：搜索态空稿 6（3+2+1）、cancel 回 5', () => {
+  it('量高 +1 / 收场复位：搜索态空稿 4（1+2+1）、cancel 回 3（Phase 0 P0-G 空框收 3）', () => {
     const { view, model } = viewOf('');
-    expect(view.measure(20)).toBe(5); // 非搜索态基线
+    expect(view.measure(20)).toBe(3); // 非搜索态基线（空稿 1 + 垫 2）
     model.beginHistorySearch();
-    expect(view.measure(20)).toBe(6); // +搜索行
+    expect(view.measure(20)).toBe(4); // +搜索行（1 + 回搜 1 + 垫 2）
     model.cancelHistorySearch();
-    expect(view.measure(20)).toBe(5); // 收场复位
+    expect(view.measure(20)).toBe(3); // 收场复位
   });
 
   it('顶行字面：「回搜：」前缀 + query 正文色 + R56 match 键位提示 + 正文预览整体下移一行', () => {
@@ -874,8 +920,8 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     model.addToHistory('beta');
     model.beginHistorySearch();
     model.updateSearchQuery('be');
-    const grid = new CellGrid(34, 8);
-    view.render(grid, { row: 0, col: 0, width: 34, height: 6 });
+    const grid = new CellGrid(34, 4);
+    view.render(grid, { row: 0, col: 0, width: 34, height: 4 }); // 回搜 1 + 上垫 1 + 内容 1 + 下垫 1
     expect(readRow(grid, 0, 34)).toBe('回搜：be  enter 采编 · esc 取消'); // 顶行搜索行（R56 ② match 态缀键位提示）
     expect(grid.getCell(0, 0)?.style?.dim).toBe(true); // 前缀 dim
     expect(grid.getCell(0, 6)?.style?.dim).toBeUndefined(); // query 正文色（列 6 起——「回搜：」全角三字宽 6）
@@ -887,8 +933,8 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
     const { view, model } = viewOf('');
     model.beginHistorySearch();
     model.updateSearchQuery('zz'); // 无命中
-    const grid = new CellGrid(22, 8);
-    view.render(grid, { row: 0, col: 0, width: 22, height: 6 });
+    const grid = new CellGrid(22, 4);
+    view.render(grid, { row: 0, col: 0, width: 22, height: 4 });
     // 「回搜：」6 + 'zz' 2 + 「（未找到）」10 = 18 列（全角宽算术）
     expect(readRow(grid, 0, 22)).toBe('回搜：zz（未找到）');
     expect(grid.getCell(0, 8)?.style?.dim).toBe(true); // 缀同 dim（列 8 起）
@@ -897,7 +943,7 @@ describe('EditorView 回搜行（挖掘 31 轮 [3]——搜索态顶行 +1）', 
   it('非搜索态零扰动：常态渲染不出现搜索行（显式对照锁）', () => {
     const { view } = viewOf('ab');
     const grid = new CellGrid(10, 5);
-    view.render(grid, { row: 0, col: 0, width: 10, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 10, height: 1 }); // 恰决议高 1——零垫（正文落首行）
     expect(readRow(grid, 0, 10)).toBe('› ab'); // 正文仍在首行
     expect(readRow(grid, 1, 10)).not.toContain('回搜'); // 无搜索行字面
   });
@@ -969,7 +1015,7 @@ describe('EditorView 提及着色（R63——只对插件/技能类提及着 acc
     view.setTheme(theme);
     view.setMentionTokens(new Set(['@plug', '$review']));
     const grid = new CellGrid(50, 3);
-    view.render(grid, { row: 0, col: 0, width: 50, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 50, height: 1 }); // 恰决议高 1——零垫（Phase 0 P0-G 空框收 3）;
     expect(readRow(grid, 0, 50)).toBe('› use @plug and @src/a.ts and $review');
     // col 2+4=6 起为 '@plug' → accent 着色
     expect(grid.getCell(0, 6)?.style?.fg).toBe(theme.accent);
@@ -989,7 +1035,7 @@ describe('EditorView 提及着色（R63——只对插件/技能类提及着 acc
     view.setTheme(theme);
     view.setMentionTokens(new Set(['@插件']));
     const grid = new CellGrid(30, 3);
-    view.render(grid, { row: 0, col: 0, width: 30, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 30, height: 1 }); // 恰决议高 1——零垫（Phase 0 P0-G 空框收 3）;
     expect(readRow(grid, 0, 30)).toBe('› 看🎉@插件 结束');
     // 显示列：›(0) ' '(1) 看(2-3) 🎉(4-5) @(6) 插(7-8) 件(9-10)
     expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined();
@@ -1010,7 +1056,7 @@ describe('EditorView 提及着色（R63——只对插件/技能类提及着 acc
     view.setMentionTokens(new Set(['@plug']));
     view.setSensitive(true);
     const grid = new CellGrid(20, 3);
-    view.render(grid, { row: 0, col: 0, width: 20, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 20, height: 1 }); // 恰决议高 1——零垫（Phase 0 P0-G 空框收 3）;
     expect(readRow(grid, 0, 20)).toBe('› *******'); // 掩码态整稿点符（空白亦掩码——既有 sensitive 律）
     expect(grid.getCell(0, 2)?.style?.fg).toBeUndefined(); // 掩码段不着 accent
   });
@@ -1022,7 +1068,7 @@ describe('EditorView 提及着色（R63——只对插件/技能类提及着 acc
     view.setTheme(theme);
     view.setMentionTokens(new Set(['$review']));
     const grid = new CellGrid(30, 3);
-    view.render(grid, { row: 0, col: 0, width: 30, height: 3 });
+    view.render(grid, { row: 0, col: 0, width: 30, height: 1 }); // 恰决议高 1——零垫（Phase 0 P0-G 空框收 3）;
     expect(grid.getCell(0, 2)?.grapheme).toBe('a');
     expect(grid.getCell(0, 8)?.grapheme).toBe('$'); // 修前红：stringWidth('a\t') 偏小导致覆盖在 tab 展开区内
     expect(grid.getCell(0, 8)?.style?.fg).toBe(theme.accent);

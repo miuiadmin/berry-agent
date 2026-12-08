@@ -144,20 +144,20 @@ function renderRowDiff(from: CellBuffer, to: CellBuffer, row: number): string {
   return out;
 }
 
-/** 帧尾光标落位（跨帧同态去重——值全等即零序列） */
+/** 帧尾光标落位（跨帧同态去重——值全等即零序列；先定位后显示防无 2026 终端旧位闪现） */
 function renderCursorDiff(from: CellBuffer, to: CellBuffer, cursorSuppressed: boolean): string {
   const fromCursor = from.cursor;
   const toCursor = to.cursor;
   // 同态（含双 null / 值全等）零冗余序列——「显隐态跨帧去重」执法位
   if (fromCursor === null && toCursor === null) return '';
   if (fromCursor !== null && toCursor !== null && cursorSame(fromCursor, toCursor)) {
-    // 内容有写出且帧首已抑制光标、声明仍显 → 恢复显示在原位（抑制的反向配对）
-    if (cursorSuppressed) return SHOW_CURSOR + cup(toCursor.row, toCursor.col);
+    // 内容有写出且帧首已抑制光标、声明仍显 → 先定位再恢复显示（抑制的反向配对）
+    if (cursorSuppressed) return cup(toCursor.row, toCursor.col) + SHOW_CURSOR;
     return '';
   }
   if (toCursor === null) return HIDE_CURSOR; // 显 → 隐
-  // 隐 → 显 / 位置迁移：显 + 定位（SHOW 幂等——重复发无害；帧首抑制已发则仍显式定位）
-  return SHOW_CURSOR + cup(toCursor.row, toCursor.col);
+  // 隐 → 显 / 位置迁移：先定位再显示（SHOW 幂等——先定位消除不支持 DEC 2026 终端上的旧位闪现）
+  return cup(toCursor.row, toCursor.col) + SHOW_CURSOR;
 }
 
 /** 光标声明值相等（row / col / visible 三元） */

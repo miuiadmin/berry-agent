@@ -3180,16 +3180,19 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.editor.setMaxVisibleLines(
       this.fixedEditorCap ?? editorHeightCapForMode(this.driver.geometry.rows, this.editorCapMode()),
     );
-    // 全帧重画：几何真值重取（吸收停屏期 resize）+ 清屏 + 行集全量重写（含停屏期 durable 事件）
-    this.driver.handleResize(this.rowsSource());
-    this.refreshFooterGit();
-    this.refreshFooter();
-    const transients = this.suspendedTransients;
-    this.suspendedTransients = [];
-    this.replayTransients(transients);
-    // R146：复起后检查挂起期积压或已到点的延后审批，同帧唤起并随 renderFixed 落屏
-    this.maybePromoteDelayedApprovals();
-    this.renderFixed();
+    // 全帧重画：几何真值重取（吸收停屏期 resize）+ 清屏 + 行集全量重写（含停屏期 durable 事件）；
+    // 外层经 runInFrame 合为单次原子写出，消除重画与 renderFixed 之间的撕裂中间帧
+    this.runInFrame(() => {
+      this.driver.handleResize(this.rowsSource());
+      this.refreshFooterGit();
+      this.refreshFooter();
+      const transients = this.suspendedTransients;
+      this.suspendedTransients = [];
+      this.replayTransients(transients);
+      // R146：复起后检查挂起期积压或已到点的延后审批，同帧唤起并随 renderFixed 落屏
+      this.maybePromoteDelayedApprovals();
+      this.renderFixed();
+    });
     if (this.scheduleFn !== null && this.animationsEnabled && !this.shuttingDown) this.armTick();
   }
 
@@ -5371,12 +5374,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // streaming/controller.rs:698-713 needs_scrollback_reflow）。读清在闸前：挂起态
     //（副屏 / 外编 / 挂壳）不重画、复起全帧重画自然吸收（onRepaint / handleResize
     // 两路 suspendedMain 闸同律——停屏期零写出）
+    let repainted = false;
     if (this.transcript.consumeAuthoritativeRepaintRequest() && !this.suspendedMain) {
       this.authoritativeRepaint();
+      repainted = true;
     }
     this.settleAwaitingEcho(); // 等回声复位（用户块回声落地——空态引导闪现防线解锁）
-    this.enqueuePresent();
-    this.requestRender();
+    // Phase 0 P0-C：R107 权威重建已将最新投影与终态块全量落盘，同轮跳过冗余 enqueuePresent()；
+    // 切勿提前 return，确保下方 trackProgress / trackDesktopNotice / applyFocusedEvent / syncEmptyGuide 照常收口
+    if (!repainted) {
+      this.enqueuePresent();
+      this.requestRender();
+    }
     this.trackProgress(env); // 件 7：按会话净计数（终端级注意力——任一会话在飞即忙）
     this.trackDesktopNotice(env); // 件 7 第三写点：桌面通知触发路由（notify-osc9——不问聚焦位，后台终态可达）
     if (focused) this.applyFocusedEvent(env.event);
@@ -5473,19 +5482,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       return;
     }
     // B6：owned 每会话一份 TranscriptView——切焦先取用该会话视图（阅读位与缓存按会话分账；
-    // inline 无此成员——`?.` 短路零行为变化）
-    this.driver.selectSession?.(sessionId);
-    this.driver.repaint(this.rowsSource());
-    this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
-    // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），唤醒待释延后审批防挂死
-    this.maybePromoteDelayedApprovals();
-    this.renderFixed();
+    // inline 无此成员——`?.` 短路零行为变化）；多步编舞合入单帧原子写出
+    this.runInFrame(() => {
+      this.driver.selectSession?.(sessionId);
+      this.driver.repaint(this.rowsSource());
+      this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+      // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），唤醒待释延后审批防挂死
+      this.maybePromoteDelayedApprovals();
+      this.renderFixed();
+    });
   }
 
   /**
    * 任务行动画推帧（自驱定时器内调；公开面留装配侧手动驱动——忙态外
    * 零开销）。界面美化役批 4：忙态呈现（转轮/速度/耗时）迁移至任务行——
    * 状态行专注 footer 常驻段 + 闲态尾注，忙态不再驱动故不推帧。
+   * Phase 0 P0-C：删除末尾无条件 touchFixed()，恢复 task-status-line.ts R80 隐藏守卫
+   * （streamTailHidden === false 时由 taskLine.tick() → onChange → touchFixed() 正常驱动）。
    */
   tick(): void {
     if (!this.animationsEnabled) return; // 禁用形零推帧零重绘（挖掘 35 轮 B2+B4）
@@ -5501,7 +5514,6 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.enqueuePresent();
       this.requestRender();
     }
-    this.touchFixed();
   }
 
   /** run 级用量累计观测面（件 6——装配/宿主侧二次消费） */
@@ -5562,12 +5574,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private redrawFixedOnResize(): void {
     if (this.suspendedMain) return;
-    this.driver.retakeGeometry();
-    this.editor.setMaxVisibleLines(
-      this.fixedEditorCap ?? editorHeightCapForMode(this.io.size().rows, this.editorCapMode()),
-    );
-    this.rebuildFooter();
-    this.renderFixed();
+    this.runInFrame(() => {
+      this.driver.retakeGeometry();
+      this.editor.setMaxVisibleLines(
+        this.fixedEditorCap ?? editorHeightCapForMode(this.io.size().rows, this.editorCapMode()),
+      );
+      this.rebuildFooter();
+      this.renderFixed();
+    });
   }
 
   /**
@@ -5610,16 +5624,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.syncEmptyGuide();
     this.pendingOps = [];
     this.needFixed = false;
-    this.driver.handleResize(this.rowsSource());
-    // footer 段集（V-4 注⑪ 笔3——resize 高频路只刷低频缓存零 git 读盘〔⎇ 槽
-    // 归 refreshFooterGit 独立低频锚〕；坍缩几何随渲染期现宽自适应）。**必须
-    // 后于 screen.handleResize**：缺省同步 flush 档（scheduleFn null）下拼段的
-    // touchFixed 即触发 flush——Screen 几何若未先收敛，中途全量写出按旧行位
-    // 落杯 = 缩窗后越屏定位（挂账解挂批 C② 修前红实证——极小终端固定区截断
-    // 测试抓获：12 行屏杯位写上 5 行屏）。
-    this.rebuildFooter();
-    this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
-    this.renderFixed();
+    this.runInFrame(() => {
+      this.driver.handleResize(this.rowsSource());
+      // footer 段集（V-4 注⑪ 笔3——resize 高频路只刷低频缓存零 git 读盘〔⎇ 槽
+      // 归 refreshFooterGit 独立低频锚〕；坍缩几何随渲染期现宽自适应）。**必须
+      // 后于 screen.handleResize**：缺省同步 flush 档（scheduleFn null）下拼段的
+      // touchFixed 即触发 flush——Screen 几何若未先收敛，中途全量写出按旧行位
+      // 落杯 = 缩窗后越屏定位（挂账解挂批 C② 修前红实证——极小终端固定区截断
+      // 测试抓获：12 行屏杯位写上 5 行屏）。
+      this.rebuildFooter();
+      this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+      this.renderFixed();
+    });
   }
 
   /* ---------------- 阻塞四件（浮层面板呈现——07 §4.3） ---------------- */
@@ -7373,8 +7389,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.syncEmptyGuide();
     this.pendingOps = [];
     this.needFixed = false;
-    this.driver.repaint(this.rowsSource());
-    this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+    this.runInFrame(() => {
+      this.driver.repaint(this.rowsSource());
+      this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+    });
   }
 
   /**
@@ -9019,44 +9037,59 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
   }
 
-  /** 帧落地：op 队列按到达序执行 + 固定区脏位一帧一次重建 */
+  /** 若驱动提供单帧批钩（inline）则合为单次原子写出，否则直跑 */
+  private runInFrame(fn: () => void): void {
+    if (this.driver.withFrame !== undefined) this.driver.withFrame(fn);
+    else fn();
+  }
+
+  /** 帧落地：外层经 driver.withFrame 合帧，先定固定区几何再执行 op 队列，尾步复查固定区脏位 */
   private flush(): void {
     if (!this.running || this.suspendedMain) return; // 挂起闸（防御位——suspendMain 已收在飞帧回调）
     this.maybePromoteDelayedApprovals(); // R146 每帧前 tick：流停 ∧ 打字空闲 ≥ 1s 释放延后审批队列
     this.lastFlushAt = this.now();
     const ops = this.pendingOps;
     this.pendingOps = [];
-    // 帧序真源：present op 的行集是入队时的真相（transcript.snapshot 可能已前进
-    // ——本循环只按 op 自带快照判定，不回看 flush 时刻 snapshot）
-    for (const op of ops) {
-      if (op.kind === 'present') {
-        this.driver.present(
-          { blocks: op.blocks, offset: op.offset, themeRevision: op.themeRevision },
-          { now: this.now() },
-        );
-        // 流式帧字节帽（批 10h R1 perf 护栏）：冻结编舞下常态帧为视口量级，
-        // 超帽即病理性重排（巨表/超长开栏）——降档纯文本直推，下条消息重试
-        //（帽值经选项注入面可测——缺省生产定值，见 streamFrameByteCap）
-        if (this.driver.lastFrameBytes > this.streamFrameByteCap) this.transcript.setStreamingPlain();
-        // 关槽帧（入队时真相末块非 streaming）补吐槽期缓冲瞬时行（到达序保持——定稿块之后）
-        if (op.blocks.at(-1)?.kind !== 'streaming') this.drainSlotTransients();
-      } else {
-        // transient op 的槽判定已在入队时刻完成（appendTransientLines——到达时刻
-        // 真相）：op 在队即到达时无槽，此处无条件直写（到达序呈现位——同帧后续
-        // 开槽 present 在其下起笔）；drainSlotTransients 防御序保留（snapshot 现
-        // 判无槽时排空陈缓冲——replayTransients 同形）
-        if (op.persist) this.landTransientLines(op.lines); // 保全档落屏入账（权威重建补吐源——竞窗根因修）
-        // 空态引导第四门：瞬时行落地即收引导（先置态 null——appendTransient
-        // 余行清除仍以旧 guideRows 并账清引导尾，随后走无引导支清账）
-        this.retireEmptyGuideAtLanding();
-        this.driver.appendTransient(op.lines);
-        this.drainSlotTransients();
+    this.runInFrame(() => {
+      // Phase 0 P0-B：先消费 needFixed 确立本帧 fixedHeight / regionBottom，再跑正文 ops，
+      // 消除非满屏增高后覆写刚写尾行及单帧双重 redrawFixed
+      if (this.needFixed) {
+        this.needFixed = false;
+        this.renderFixed();
       }
-    }
-    if (this.needFixed) {
-      this.needFixed = false;
-      this.renderFixed();
-    }
+      // 帧序真源：present op 的行集是入队时的真相（transcript.snapshot 可能已前进
+      // ——本循环只按 op 自带快照判定，不回看 flush 时刻 snapshot）
+      for (const op of ops) {
+        if (op.kind === 'present') {
+          this.driver.present(
+            { blocks: op.blocks, offset: op.offset, themeRevision: op.themeRevision },
+            { now: this.now() },
+          );
+          // 流式帧字节帽（批 10h R1 perf 护栏）：冻结编舞下常态帧为视口量级，
+          // 超帽即病理性重排（巨表/超长开栏）——降档纯文本直推，下条消息重试
+          //（帽值经选项注入面可测——缺省生产定值，见 streamFrameByteCap）
+          if (this.driver.lastFrameBytes > this.streamFrameByteCap) this.transcript.setStreamingPlain();
+          // 关槽帧（入队时真相末块非 streaming）补吐槽期缓冲瞬时行（到达序保持——定稿块之后）
+          if (op.blocks.at(-1)?.kind !== 'streaming') this.drainSlotTransients();
+        } else {
+          // transient op 的槽判定已在入队时刻完成（appendTransientLines——到达时刻
+          // 真相）：op 在队即到达时无槽，此处无条件直写（到达序呈现位——同帧后续
+          // 开槽 present 在其下起笔）；drainSlotTransients 防御序保留（snapshot 现
+          // 判无槽时排空陈缓冲——replayTransients 同形）
+          if (op.persist) this.landTransientLines(op.lines); // 保全档落屏入账（权威重建补吐源——竞窗根因修）
+          // 空态引导第四门：瞬时行落地即收引导（先置态 null——appendTransient
+          // 余行清除仍以旧 guideRows 并账清引导尾，随后走无引导支清账）
+          this.retireEmptyGuideAtLanding();
+          this.driver.appendTransient(op.lines);
+          this.drainSlotTransients();
+        }
+      }
+      // 尾步复查：吸收循环内（drainSlotTransients / retireEmptyGuideAtLanding 等）新置的固定区脏位
+      if (this.needFixed) {
+        this.needFixed = false;
+        this.renderFixed();
+      }
+    });
   }
 
   /** 槽期瞬时行缓冲补吐（无槽在场才吐——调用位已判；防御再判一次） */
@@ -10416,7 +10449,7 @@ function renderQueueSegment(
  *   （腿不预扣）；其余恒保段 = ask 行与同栈其余 overlay 层（审批组先量占帽、常规组
  *   以残余帽再量——两组序不变）；编辑器保底槽 = `min(内容行数, EDITOR_RESERVE_ROWS)`
  *   （稿区 `Min(3)` 同义；内容行数 = 帽内视觉行数 + 回搜行——九勘①单源
- *   `Editor.contentRows()`，回搜态下保底槽的 3 含回搜行 1、与呈现最小高 3 非两面
+ *   `Editor.contentRows()`，回搜态下保底槽的 3 含回搜行 1、与呈现最小高（Phase 0 P0-G 后为 1）非两面
  *   一数〔九勘④〕）。任务状态行 / 排队预览 / JobPanel 是让位腿、**不入帽式预留**；
  * - 任务行让位律（R78 × 屏幕 B4 合流——07 篇 L271 落码注）：任务行是让位腿——header 行
  *   沿「最小必保段超截断预算时整段隐」律；详情行（含内联消息溢出行）是**最低优先让位腿**：
@@ -10712,7 +10745,7 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const r = m.renderSegments;
   const segments: FixedSegment[] = [];
   if (budget.todo > 0) segments.push({ id: 'todo', height: budget.todo, render: r.todo });
-  if (taskRows > 0) segments.push({ id: 'task', height: 1, render: r.task });
+  if (taskRows > 0) segments.push({ id: 'task', height: taskRows, render: r.task });
   if (queueRows > 0) {
     const groupedLines = m.groupedQueueLines;
     const legacyPreviews = m.queuePreviews;

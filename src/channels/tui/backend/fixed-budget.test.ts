@@ -14,7 +14,14 @@
  * （七勘①——12 / 11 / 6 / 5 行屏四锁）与回搜行计入内容行数（九勘①）。
  */
 import { describe, expect, it } from 'vitest';
-import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows, overlayCapRows } from './fixed-budget.js';
+import { MIN_PRESENTED_LINES } from '../editor/height-cap.js';
+import {
+  allocateFixedBudget,
+  EDITOR_MIN_HEIGHT,
+  EDITOR_RESERVE_ROWS,
+  fixedBudgetRows,
+  overlayCapRows,
+} from './fixed-budget.js';
 
 describe('allocateFixedBudget 固定区段优先级截断', () => {
   it('预算充足：恒等直通零截断（各段原值 + statusWanted 直通）', () => {
@@ -652,7 +659,7 @@ describe('allocateFixedBudget 回搜行计入内容行数（R69 九勘①②—�
       ...clampBase,
       viewportRows: 6,
       popup: 4,
-      editor: 6, // 量高 = 最小高 3 + 垫 2 + 回搜行 1
+      editor: 6, // 夹具量高（Phase 0 P0-G 前空稿同态值 = 呈现最小高 3 + 垫 2 + 回搜行 1；现值 4——输入仍合法）
       editorContent: 2, // 视觉 1 + 回搜 1
       editorSearchRows: 1,
       statusWanted: 1,
@@ -865,5 +872,10 @@ describe('allocateFixedBudget `?` 速查覆盖层位（R158——07 篇 L245 3d 
     const owned = allocateFixedBudget({ viewportRows: 24, ...EMPTY_DRAFT, shortcuts: 12 }, 8);
     expect(owned.shortcuts).toBe(3);
     expect(owned.total).toBe(8);
+  });
+
+  it('Phase 0 P0-9：EDITOR_RESERVE_ROWS 独立维持 3，不随 MIN_PRESENTED_LINES 纠偏为 1 而联动（九勘④两数各计）', () => {
+    expect(MIN_PRESENTED_LINES).toBe(1);
+    expect(EDITOR_RESERVE_ROWS).toBe(3);
   });
 });

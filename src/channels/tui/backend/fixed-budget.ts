@@ -4,7 +4,7 @@
  * 极小终端形（固定区各段量高总和 > 视口行数）依规范牺牲步序截断：
  * - 截断目标：固定区总高 ≤ 视口 - 1（正文滚动区至少 1 行）；
  * - 编辑器收缩制度位先行（2026-10-08 TUI 对标 Codex 五件批 A+B 语义收窄的
- *   态判定形）：进入截断态即先收编辑器至内容高（弃上下垫与最小高 3 铺垫
+ *   态判定形）：进入截断态即先收编辑器至内容高（弃上下垫与呈现最小高铺垫
  *   ——**饰高最先行让**；下限 = max(EDITOR_MIN_HEIGHT, 内容高)，空稿形即 1
  *   ——V-0 注③ 框退役后框线零占位，composer 形下限即 1 不变）。序位定谳据：
  *   若编辑器收缩滞留梯内后段（旧序形），中间 sum 按量高原值（含垫与铺垫）
@@ -63,8 +63,8 @@ export const EDITOR_MIN_HEIGHT = 1;
  * 再勘正② / 七勘①；`layoutFixed` 帽式与本件弹层步同引、不双写）：
  * `min(内容行数, 本值)`——稿区 `Min(3)` 同义（codex chat_composer/composer_layout.rs:
  * 138-148「Preserve the draft first, then its footer, and use remaining space」）。
- * 与 height-cap `MIN_PRESENTED_LINES` 同值但**非两面一数**（九勘④）：内容行数自九勘①
- * 起含回搜行——回搜态下保底槽的 3 = 回搜行 1 + 正文 2，呈现最小高 3 仍只铺正文
+ * 与 height-cap `MIN_PRESENTED_LINES`（2026-12-09 Phase 0 P0-G 后为 1）**各计、不互引**（九勘④）：内容行数自九勘①
+ * 起含回搜行——回搜态下保底槽的 3 = 回搜行 1 + 正文 2，呈现最小高 1 仍只铺正文
  * （`presentedLineCount` 不计回搜行）——两数各计、不互引。
  */
 export const EDITOR_RESERVE_ROWS = 3;
@@ -220,7 +220,7 @@ export function allocateFixedBudget(input: FixedBudgetInput, maxTotalRows?: numb
   let editorClamped = false;
   if (sum() > budget) {
     // 编辑器收缩制度位（五件批 A+B——态判定先于低段牺牲梯）：进入截断态即
-    // 弃上下垫与最小高 3 铺垫、收缩至帽内内容高（editorContent 夹帽供数——
+    // 弃上下垫与呈现最小高铺垫、收缩至帽内内容高（editorContent 夹帽供数——
     // sweep23-件1 口径：长稿形收缩到帽值非裸值；下限 = 内容 1 行——空稿形
     // 即 1，到下限恒不再下压。挖 24 勘正：原句「裸内容高」系 18bb067 旧词
     // 漏迁）。饰高先行让位防梯贪心错位：中间 sum 按量高
