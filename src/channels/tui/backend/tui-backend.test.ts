@@ -6918,6 +6918,24 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(false);
   });
 
+  it('【修前红·乙 MINOR-4】inline 视图栈在场（confirm 浮层占栈）时 openPicker 同拒开返 false——不把 picker 盖到待答浮层上', async () => {
+    const { io, backend } = rig({}, 20);
+    const confirmP = backend.confirm('占栈确认？');
+    io.reset(); // confirm 自身的落帧不计入——只观测其后拒开是否零写出
+    expect(backend.openTuiModePicker(false, () => {})).toBe(false);
+    expect(backend.openThinking(THINKING_ENTRIES, 'off', () => {})).toBe(false);
+    expect(io.frames).toEqual([]); // 拒开零写出（不进 1049—— MAIN_LEAVE / ALT_ENTER 均不出现）
+    io.emitInput('n'); // 应答否定释放视图栈
+    await expect(confirmP).resolves.toBe(false);
+    io.reset();
+    expect(backend.openTuiModePicker(false, () => {})).toBe(true); // 栈空后恢复可开
+    expect(io.frames[0]).toBe(MAIN_LEAVE);
+    expect(io.frames[1]).toBe(ALT_ENTER);
+    io.reset();
+    io.emitInput('q');
+    expect(io.frames[0]).toBe(ALT_LEAVE);
+  });
+
   it('openTuiModePicker 显式确认与选定回执：数字键 2 只移光标不回调，Enter 先收副屏再回调 boolean 且释放互斥位；q 取消零回调', () => {
     const { io, backend } = rig({}, 20);
     const selected: boolean[] = [];
@@ -19452,7 +19470,7 @@ describe('TuiBackend R141 / R143 questions 多问题提问面板与两模式承�
   });
 });
 
-describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载与帧断言（§10 B8）——[%s]', (mode) => {
+describe.each<ScreenMode>(['inline', 'owned'])('B8 五枚 picker 双模式承载与帧断言（§10 B8 / B10）——[%s]', (mode) => {
   const MODELS = [
     { spec: 'zai/glm-5', provider: 'zai', model: 'glm-5', description: '128K 上下文 · 支持思考' },
     { spec: 'zai/glm-4.5', provider: 'zai', model: 'glm-4.5', description: '128K 上下文' },
@@ -19652,6 +19670,43 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
     rig.pump();
     expect(selected).toEqual([true]);
     expect(draftTextOf(backend)).toBe('保稿测tui');
+
+    // ctrl+c 只关层不打断、零回调（两模式同律）
+    io.reset();
+    expect(backend.openTuiModePicker(false, (enabled) => selected.push(enabled))).toBe(true);
+    rig.pump();
+    io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.interrupted).toEqual([]);
+    expect(selected).toEqual([true]);
+    expect(draftTextOf(backend)).toBe('保稿测tui');
+
+    // owned 专属：ctrl+d 收层后转 requestQuit（空闲直退 + 有运行中任务弹退出确认）
+    if (mode === 'owned') {
+      io.reset();
+      expect(backend.openTuiModePicker(false, (enabled) => selected.push(enabled))).toBe(true);
+      rig.pump();
+      io.emitInput('\x04');
+      rig.pump();
+      expect(rig.calls.quit).toBe(1);
+      expect(selected).toEqual([true]);
+
+      const busyRig = makeModeRig('owned', { countRunningTasks: () => 1 }, 24);
+      const busySelected: boolean[] = [];
+      expect(busyRig.backend.openTuiModePicker(false, (enabled) => busySelected.push(enabled))).toBe(true);
+      busyRig.pump();
+      busyRig.io.reset();
+      busyRig.io.emitInput('\x04');
+      busyRig.pump();
+      expect(busyRig.calls.quit).toBe(0); // 有运行中任务：先弹退出确认不直退
+      expect(stripAnsi(busyRig.io.bytes)).toContain('退出并停止 1 个运行中任务？');
+      expect(busySelected).toEqual([]);
+      // Esc 取消退出确认：留下不退
+      busyRig.io.emitInput('\x1b');
+      busyRig.clock.advance(50);
+      busyRig.pump();
+      expect(busyRig.calls.quit).toBe(0);
+    }
   });
 });
 

@@ -137,7 +137,13 @@ import {
 } from './mention-completions.js';
 import { resolveSkillMentionsInText, skillPopupItems } from './skill-mentions.js';
 import { commandArgumentItems, EXIT_DESCRIPTIONS, EXIT_WORDS } from './static-completions.js';
-import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
+import {
+  readHostSettings,
+  readRawCustomProviders,
+  SETTINGS_BASENAME,
+  writeHostSettings,
+  type ReadHostSettingsOptions,
+} from './settings-store.js';
 import {
   builtinProviderIds,
   createCustomChannelProvider,
@@ -527,13 +533,29 @@ export type TuiModeSaveOutcome =
 /**
  * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L321 / L322）：
  * 单键增量写 `settings.json` `fullscreenTranscript`，不改当前会话已定格的屏幕模式；
- * 无数据目录返回 warn，文件损坏期拒绝写入返回 error，成功返回单源回执文案。
+ * 无数据目录返回 warn，文件损坏期拒绝写入或写盘 I/O 异常返回 error（绝不抛出砸死 TUI），
+ * 成功返回单源回执文案；可选 `options` 透传 `writeHostSettings`（路由警告至 logger）。
  */
-export function saveTuiModePreference(dataDir: string | null, fullscreenTranscript: boolean): TuiModeSaveOutcome {
+export function saveTuiModePreference(
+  dataDir: string | null,
+  fullscreenTranscript: boolean,
+  options?: ReadHostSettingsOptions,
+): TuiModeSaveOutcome {
   if (dataDir === null) {
     return { ok: false, level: 'warn', message: '无数据目录——TUI 模式无处可写（纯内存诊断模式）' };
   }
-  if (writeHostSettings(dataDir, { fullscreenTranscript }) === 'rejected') {
+  let written: ReturnType<typeof writeHostSettings>;
+  try {
+    written = writeHostSettings(dataDir, { fullscreenTranscript }, options);
+  } catch (err) {
+    // 写被拒之外的 I/O 异常（权限 / 磁盘 / 临时位冲突）：同步输入链不得逃逸砸死 TUI
+    return {
+      ok: false,
+      level: 'error',
+      message: `settings.json 写入失败（${foldErrorText(err)}）——TUI 模式未保存`,
+    };
+  }
+  if (written === 'rejected') {
     return {
       ok: false,
       level: 'error',
@@ -1520,12 +1542,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     };
 
     // —— `/tui` 下次启动屏幕模式选择（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10）：
-    // 只写盘不改当前已定格的屏幕模式；`savedTuiModeFullscreen` 记最近一次已持久化的
-    // `fullscreenTranscript` 布尔值，重开 `/tui` 时据此标 `(current)` 与预选（写盘失败
-    // 不翻位——观测位与磁盘真值同源）。
+    // 只写盘不改当前已定格的屏幕模式；`savedTuiModeFullscreen` 记最近一次已知健康盘值，
+    // 开窗前重读 `settings.json`（仅 `healthy` 时同步，防外部编辑或修好启动坏文件后
+    // `(current)` 漂移；仍坏时保守沿用原观测位），写盘失败不翻位。
     let savedTuiModeFullscreen = themeLoad?.settings.fullscreenTranscript ?? false;
     const selectTuiMode = (fullscreenTranscript: boolean): void => {
-      const outcome = saveTuiModePreference(runtime.dataDir, fullscreenTranscript);
+      const outcome = saveTuiModePreference(runtime.dataDir, fullscreenTranscript, { warn: (m) => logger.warn(m) });
       if (outcome.ok) {
         savedTuiModeFullscreen = fullscreenTranscript;
         backend.notify(outcome.receipt, { level: 'info' });
@@ -1534,6 +1556,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
     const openTuiModePanel = (): void => {
+      if (runtime.dataDir !== null) {
+        const live = readHostSettings(runtime.dataDir, { warn: () => {} });
+        if (live.healthy) {
+          savedTuiModeFullscreen = live.settings.fullscreenTranscript ?? false;
+        }
+      }
       if (!backend.openTuiModePicker(savedTuiModeFullscreen, selectTuiMode)) {
         backend.notify(panelBusyNotice('TUI 模式选择'), { level: 'warn' });
       }
@@ -2618,9 +2646,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     const DISPATCH_ON_TAB_COMMANDS: ReadonlySet<string> = new Set(['skills']);
 
     // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 §4.1 L288 逐名映射：
-    // TUI 本地拦截族 false 组 = /theme（Theme，原 /themes 主名——R172）/ /vim（Vim）/ /update（无 Codex
-    // 对位、主控裁取 false——安全面：在飞 run 期自更新避开）/ /delete（Delete）；
-    // /new 属切焦类例外维持可用——多会话「切焦不打断——in-flight run 跨切焦
+    // TUI 本地拦截族 false 组 = /theme（Theme，原 /themes 主名——R172）/ /tui（Tui——B10 第二笔）/
+    // /vim（Vim）/ /update（无 Codex 对位、主控裁取 false——安全面：在飞 run 期自更新避开）/
+    // /delete（Delete）；/new 属切焦类例外维持可用——多会话「切焦不打断——in-flight run 跨切焦
     // 继续」成文语义优先，记有意偏离）；其余缺省 true。
     const localCommands = [
       {
@@ -2691,9 +2719,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         availableDuringTask: false,
       },
       {
+        // B10 第二笔（07 §4.1 L288 R27 / 设计稿 §7.4 L321）：任务门 false 对齐 Codex Tui
+        // （与 `/theme`、`/vim` 同律——聚焦会话 run 在飞时拒绝并保留草稿）；不入 R36 只读白名单
         name: 'tui',
         description: '选择下次启动的 TUI 模式（终端滚动 / 全屏视图——enter 确认后保存，重启生效；启动旗标仍优先）',
         run: () => openTuiModePanel(),
+        availableDuringTask: false,
       },
       {
         name: 'thinking',

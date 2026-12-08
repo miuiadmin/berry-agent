@@ -4081,9 +4081,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * - inline 模式：维持 `driver.openFull` 1049 往返恰一次，经 `PickerOverlayHost` 呈现 Panel overlay 形。
    */
   private openPicker(createView: (onExit: () => void) => SurfaceView): boolean {
-    if (this.hasOpenPanel()) return false;
+    // 双向互斥：既有全屏面板 / 底部区 picker / 视图栈在场（审批·确认·选择浮层）时两模式均拒开
+    if (this.hasOpenPanel() || this.stack.size > 0) return false;
     if (this.driver.geometry.ownsScreen) {
-      if (this.driver.lifecycle !== 'running' || this.stack.size > 0) return false;
+      if (this.driver.lifecycle !== 'running') return false;
       this.driver.discardPendingInput('escape+preedit');
       this.disarmBacktrack();
       this.disarmLeaderWindow();

@@ -1,12 +1,12 @@
 /**
- * 四枚选择器的共享承载与交互辅助件（B8——设计稿 §5.4 / §6.1 / §10 B8）：
+ * 五枚选择器的共享承载与交互辅助件（B8/B10——设计稿 §5.4 / §6.1 / §7.4 / §10 B8·B10）：
  *
  * - **`PickerOverlayHost`**：inline 模式（1049 `openFull`）的 overlay 呈现壳——把
  *   `ListSelectionView` Panel 面按实测高度 `min(region.height, inner.measure(width))`
  *   锚顶呈现在 1049 备屏上，不再把 `userMessageBg` 拉伸填满整屏，也不再使用旧全屏
  *   `HEAD_MARKS` 面板铬件；owned 模式直将选择器推入底部区 `ViewStack`（`presentation(): 'inline'`），
  *   不经本壳；
- * - **公共键/滚轮/初始下标助手**：四枚选择器共用的 `q` 退出键识别、滚轮 ±3 行夹取步进
+ * - **公共键/滚轮/初始下标助手**：五枚选择器共用的 `q` 退出键识别、滚轮 ±3 行夹取步进
  *   （inline 1049 鼠标可用；owned 期 1 鼠标抑制下不触发）、以及 `isCurrent` 初始预选下标计算。
  */
 import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
