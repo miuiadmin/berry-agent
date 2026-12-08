@@ -81,6 +81,5 @@ export {
   shouldProbeAppleTerminalOverSsh,
   withReplayedInput,
 } from './drivers/transcript-mode.js';
-// `/tui` 落盘回执与脚注文案单源（B10——选择器件本体件内消费不出面；`/tui` 命令注册与编排层
-// 开窗位归 B10 第二笔）
+// `/tui` 落盘回执与脚注文案单源（B10——选择器件本体件内消费不出面）
 export { formatTuiModeSavedReceipt } from './panels/tui-mode-picker.js';

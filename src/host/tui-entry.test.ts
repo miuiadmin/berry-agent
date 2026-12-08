@@ -24,6 +24,7 @@ import { colorSgrFg } from '../channels/engine/index.js';
 import {
   APPLE_TERMINAL_SSH_DEGRADE_NOTICE,
   detectHyperlinkCarrier,
+  formatTuiModeSavedReceipt,
   hyperlinkEnvOf,
   TRANSCRIPT_MODE_ENV,
   withReplayedInput,
@@ -116,6 +117,7 @@ const commandSurfaceCapture = vi.hoisted(() => ({
         readonly description?: string;
         readonly aliases?: readonly string[];
         readonly availableDuringTask?: boolean;
+        readonly hidden?: boolean;
         readonly run?: () => void;
         /** 内联实参位（R39——带参形执行体；Wave 7 冷读首轮 F2 面板闸锁经此直调真实装配闭包） */
         readonly inlineArgs?: {
@@ -5636,8 +5638,19 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(missing).toEqual([]);
     // 零任务门 false 词（修前红：themes / memory 均 availableDuringTask: false）
     expect(taskGated).toEqual([]);
-    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列；乙 S3 并列 theme）
-    for (const writeCmd of ['plugins', 'skills', 'memory', 'theme', 'themes', 'doors', 'approval', 'rename', 'model']) {
+    // 具写盘 / 重载 / 发问 / 写 settings 能力命令严禁入白名单（修前红：plugins / skills 在列；乙 S3 并列 theme；B10 第二笔并列 tui）
+    for (const writeCmd of [
+      'plugins',
+      'skills',
+      'memory',
+      'theme',
+      'themes',
+      'tui',
+      'doors',
+      'approval',
+      'rename',
+      'model',
+    ]) {
       expect(PARENT_OWNED_ALLOWED_COMMANDS.has(writeCmd), `禁止写/开关命令入只读白名单：${writeCmd}`).toBe(false);
     }
 
@@ -8347,8 +8360,8 @@ describe('屏幕模型 B10：启动期一次性消解优先级链（CLI > env > 
       expect(code).toBe(0);
       expect(screenModel).toBe(expected);
       expect(degradeNoticesOf(notifyCalls)).toEqual([]); // 未经探针压回——零告知
-      // `/tui` 命令未注册（开窗位须动编排层——归 B10 第二笔）：真装配的本地命令册无该项
-      expect(commandSurfaceCapture.localCommands?.some((command) => command.name === 'tui')).toBe(false);
+      // `/tui` 命令已注册（B10 第二笔）：真装配的本地命令册在列
+      expect(commandSurfaceCapture.localCommands?.some((command) => command.name === 'tui')).toBe(true);
     },
     30_000,
   );
@@ -8593,5 +8606,323 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     );
     expect(source).toContain('await probeAppleTerminalOverSsh(io)');
     expect(source).toContain('backendIo = withReplayedInput(io, outcome.replay)');
+  });
+});
+
+describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => {
+  const TUI_FOOTER_READY = '工作区写 · ';
+  const TUI_BUSY_HINT = '\x1b]9;4;3\x07';
+  const TUI_IDLE_HINT = '\x1b]9;4;0\x07';
+
+  it('命令册在场与属性：无 aliases / inlineArgs / hidden，availableDuringTask 缺省可用；补全源与 /help 命令册在列', async () => {
+    const { entry, io } = await rigEntry(rigDir('b10-cmd-reg-data-'), rigDir('b10-cmd-reg-ws-'));
+    try {
+      await until(() => io.output.includes(TUI_FOOTER_READY));
+      const localCommands = commandSurfaceCapture.localCommands ?? [];
+      const tuiCmd = localCommands.find((cmd) => cmd.name === 'tui');
+      expect(tuiCmd).toBeDefined();
+      expect(tuiCmd?.description).toContain('下次启动的 TUI 模式');
+      expect(tuiCmd?.aliases).toBeUndefined();
+      expect(tuiCmd?.availableDuringTask).toBeUndefined();
+      expect(tuiCmd?.inlineArgs).toBeUndefined();
+      expect(tuiCmd?.hidden).toBeUndefined();
+      // 静态补全源在列
+      expect(commandItems(localCommands, 'tu').map((item) => item.label)).toContain('/tui');
+      // /help 命令册在列
+      io.rows = 120;
+      io.emitResize();
+      await tick();
+      const mark = io.output.length;
+      io.send('/help\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
+      expect(stripAnsi(io.output.slice(mark))).toContain('/tui');
+      io.send('q');
+      await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('inline 打开选择器 → 选定增量写盘保他键 + 回执 + 不改当前运行态 + 重开观测位翻 fullscreen (current) 再翻回 scrollback (current)', async () => {
+    const dataDir = rigDir('b10-cmd-select-data-');
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ theme: 'dark', keepOther: 42 }));
+    notifyCapture.calls.length = 0;
+    screenModelCapture.value = undefined;
+    const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-select-ws-'));
+    try {
+      await until(() => io.output.includes(TUI_FOOTER_READY));
+      expect(screenModelCapture.value).toBeUndefined(); // 当前运行态 = inline
+
+      // 首次打开：1049 进屏 + 标题 + scrollback (current) + 脚注
+      let mark = io.output.length;
+      io.send('/tui\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+      const open1 = io.output.slice(mark);
+      expect(open1).toContain('\x1b[?1049h');
+      const plain1 = stripAnsi(open1);
+      expect(plain1).toContain('scrollback (current)');
+      expect(plain1).not.toContain('fullscreen (current)');
+      expect(plain1).toContain('屏幕阅读器与终端原生查找用户的正式退路');
+      expect(plain1).toContain('重启后生效；启动旗标仍优先');
+
+      // requireExplicitConfirmation：数字键 2 只移光标，不退屏不写盘
+      io.send('2');
+      await tick();
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049l');
+      expect(
+        (JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')) as Record<string, unknown>)
+          .fullscreenTranscript,
+      ).toBeUndefined();
+
+      // Enter 确认：1049 收屏 + 单键增量写盘保留他键 + info 回执 + 不改当前运行态
+      notifyCapture.calls.length = 0;
+      const enterMark = io.output.length;
+      io.send('\r');
+      await until(
+        () =>
+          io.output.slice(enterMark).includes('\x1b[?1049l') &&
+          squash(io.output.slice(enterMark)).includes(squash(formatTuiModeSavedReceipt(true))),
+      );
+      expect(notifyCapture.calls).toContainEqual({
+        message: formatTuiModeSavedReceipt(true),
+        level: 'info',
+      });
+      expect(JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8'))).toEqual({
+        theme: 'dark',
+        keepOther: 42,
+        fullscreenTranscript: true,
+      });
+      expect(screenModelCapture.value).toBeUndefined(); // 当前运行态不变
+
+      // 重开观测位翻 fullscreen (current)（仍走 inline 1049 往返——运行态未切）
+      mark = io.output.length;
+      io.send('/tui\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
+      const open2 = io.output.slice(mark);
+      expect(open2).toContain('\x1b[?1049h');
+      expect(stripAnsi(open2)).not.toContain('scrollback (current)');
+
+      // 上移选回 scrollback 并确认：写盘翻 false + 回执
+      notifyCapture.calls.length = 0;
+      const enterMark2 = io.output.length;
+      io.send('\x1b[A');
+      io.send('\r');
+      await until(
+        () =>
+          io.output.slice(enterMark2).includes('\x1b[?1049l') &&
+          squash(io.output.slice(enterMark2)).includes(squash(formatTuiModeSavedReceipt(false))),
+      );
+      expect(notifyCapture.calls).toContainEqual({
+        message: formatTuiModeSavedReceipt(false),
+        level: 'info',
+      });
+      expect(JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8'))).toEqual({
+        theme: 'dark',
+        keepOther: 42,
+        fullscreenTranscript: false,
+      });
+
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('取消族（Esc / q / ctrl+c）零写盘，ctrl+d 收层退场零写盘', async () => {
+    const dataDir = rigDir('b10-cmd-cancel-data-');
+    const rawSettings = JSON.stringify({ theme: 'dark' });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), rawSettings);
+    const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-cancel-ws-'));
+    try {
+      await until(() => io.output.includes(TUI_FOOTER_READY));
+      for (const cancelKey of ['\x1b', 'q', '\x03']) {
+        notifyCapture.calls.length = 0;
+        const mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        io.send('\x1b[B'); // 移到 fullscreen 后取消，确证未落盘
+        const closeMark = io.output.length;
+        io.send(cancelKey);
+        await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+        expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(rawSettings);
+        expect(notifyCapture.calls.filter((c) => c.message.includes('已保存 TUI 模式'))).toEqual([]);
+      }
+      // ctrl+d 收层并优雅退出（零写盘、退出码 0）
+      const mark = io.output.length;
+      io.send('/tui\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+      io.send('\x1b[B');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+      expect(io.output.slice(mark)).toContain('\x1b[?1049l');
+      expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(rawSettings);
+    } finally {
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+
+  it('坏 settings.json 拒写 error（不覆写、观测位不翻）；dataDir: null（:memory:）warn（不崩、观测位不翻）；占用中 warn', async () => {
+    // ① 坏 settings.json
+    {
+      const dataDir = rigDir('b10-cmd-bad-data-');
+      writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken json');
+      const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-bad-ws-'));
+      try {
+        await until(() => io.output.includes(TUI_FOOTER_READY));
+        notifyCapture.calls.length = 0;
+        let mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        const closeMark = io.output.length;
+        io.send('\x1b[B');
+        io.send('\r');
+        await until(
+          () =>
+            io.output.slice(closeMark).includes('\x1b[?1049l') &&
+            notifyCapture.calls.some((c) => c.message.includes('TUI 模式未保存')),
+        );
+        expect(notifyCapture.calls).toContainEqual({
+          message: expect.stringContaining('settings.json 格式异常期间拒绝写入'),
+          level: 'error',
+        });
+        expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe('{ broken json');
+        // 写盘失败不翻 savedTuiModeFullscreen：重开仍标 scrollback (current)
+        mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('scrollback (current)'));
+        expect(stripAnsi(io.output.slice(mark))).not.toContain('fullscreen (current)');
+        io.send('q');
+        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+
+        // 占用中调用 /tui：返回 warn 降级回执
+        mark = io.output.length;
+        io.send('/help\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('命令与键位帮助'));
+        notifyCapture.calls.length = 0;
+        const tuiCmd = commandSurfaceCapture.localCommands?.find((cmd) => cmd.name === 'tui');
+        tuiCmd?.run?.();
+        expect(notifyCapture.calls).toContainEqual({
+          message: expect.stringContaining('TUI 模式选择暂不可用'),
+          level: 'warn',
+        });
+        io.send('q');
+        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        io.send('\x04');
+        await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+    }
+
+    // ② dataDir: null（:memory: 运行态）
+    {
+      const ws = rigDir('b10-cmd-mem-ws-');
+      const faux = fauxProvider({ provider: 'faux-b10-mem', models: [{ id: 'm1' }] });
+      faux.setResponses([() => messageOf()]);
+      const io = new FakeTerminalIO();
+      const entry = runTuiEntry({
+        flags: { noPlugins: false, debug: false },
+        io,
+        cwd: ws,
+        version: 'test',
+        memory: true,
+        providers: [faux.provider],
+        model: 'faux-b10-mem/m1',
+        env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_B10_MEM_API_KEY: 'k' },
+      });
+      try {
+        await io.ready();
+        await until(() => io.output.includes(TUI_FOOTER_READY));
+        notifyCapture.calls.length = 0;
+        let mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        const closeMark = io.output.length;
+        io.send('\x1b[B');
+        io.send('\r');
+        await until(
+          () =>
+            io.output.slice(closeMark).includes('\x1b[?1049l') &&
+            notifyCapture.calls.some((c) => c.message.includes('无数据目录')),
+        );
+        expect(notifyCapture.calls).toContainEqual({
+          message: expect.stringContaining('无数据目录'),
+          level: 'warn',
+        });
+        // 写盘失败不翻位：重开仍标 scrollback (current)
+        mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('scrollback (current)'));
+        io.send('q');
+        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        io.send('\x04');
+        await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+    }
+  }, 60_000);
+
+  it('任务运行中可开且 ctrl+c 取消不打断在飞 run；带参 /tui foo fail-loud 零写盘不送模型', async () => {
+    const dataDir = rigDir('b10-cmd-busy-data-');
+    const ws = rigDir('b10-cmd-busy-ws-');
+    const { entry, io, faux } = await rigEntry(dataDir, ws, { env: { FAUX_ENTRY_API_KEY: 'ready-key' } });
+    let release!: () => void;
+    try {
+      await until(() => io.output.includes(TUI_FOOTER_READY));
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      faux.setResponses([
+        async () => {
+          await gate;
+          return messageOf();
+        },
+      ]);
+      io.send('在飞一问\r');
+      await until(() => io.output.includes(TUI_BUSY_HINT));
+
+      // 忙态可开 /tui（无 availableDuringTask:false 拦截）
+      let mark = io.output.length;
+      io.send('/tui\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+      expect(io.output.slice(mark)).not.toContain("'/tui' 在任务进行中不可用");
+
+      // ctrl+c 取消：只收选择器，不打断在飞 run，零写盘
+      const closeMark = io.output.length;
+      io.send('\x03');
+      await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+      expect(existsSync(join(dataDir, SETTINGS_BASENAME))).toBe(false);
+      // 放行后 run 正常完结（非「已中止」）
+      const idleMark = io.output.length;
+      release();
+      await until(() => io.output.slice(idleMark).includes(TUI_IDLE_HINT));
+      expect(stripAnsi(io.output.slice(closeMark))).not.toContain('已中止');
+      expect(faux.state.callCount).toBe(1);
+
+      // 带参 /tui foo：用法 fail-loud、不送模型、零写盘
+      mark = io.output.length;
+      io.send('/tui foo\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('/tui 不带参数'));
+      expect(faux.state.callCount).toBe(1);
+      expect(existsSync(join(dataDir, SETTINGS_BASENAME))).toBe(false);
+
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      release?.();
+      io.send('\x04');
+      await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
   });
 });

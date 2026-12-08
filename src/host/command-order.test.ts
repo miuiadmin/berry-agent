@@ -32,4 +32,13 @@ describe('PRESENTATION_ORDER 与 mergeCommandItems（R47）', () => {
     const exact = mergeCommandItems(entries, 'exit');
     expect(exact.map((i) => i.label)).toEqual(['/exit', '/exit-now']);
   });
+
+  it('PRESENTATION_ORDER 包含 tui，且紧邻位于 memory-export 之后、diff 之前（屏幕模型 B10 第二笔）', () => {
+    const memExportIdx = PRESENTATION_ORDER.indexOf('memory-export');
+    const tuiIdx = PRESENTATION_ORDER.indexOf('tui');
+    const diffIdx = PRESENTATION_ORDER.indexOf('diff');
+    expect(memExportIdx).toBeGreaterThanOrEqual(0);
+    expect(tuiIdx).toBe(memExportIdx + 1);
+    expect(diffIdx).toBe(tuiIdx + 1);
+  });
 });

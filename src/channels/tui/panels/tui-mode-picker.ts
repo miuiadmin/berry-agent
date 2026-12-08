@@ -3,7 +3,8 @@
  * 对偶 codex `chatwidget/tui_mode_picker.rs:11-42` + `app/tui_mode_picker.rs:9-33`）。
  *
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'`——
- *   owned 入底部区替换 composer、inline 挂编辑器上方段；零 1049）；
+ *   owned 入底部区替换 composer、草稿保留、零 1049；inline 经 `openPicker`（`PickerOverlayHost`）
+ *   走 1049 恰一次往返）；
  * - **两项与文案**：
  *   1. `scrollback`（`fullscreenTranscript = false`）：终端原生复制、粘贴与滚动回看
  *      （屏幕阅读器与终端原生查找用户的正式退路）；

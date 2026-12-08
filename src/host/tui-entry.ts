@@ -1519,6 +1519,26 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
 
+    // —— `/tui` 下次启动屏幕模式选择（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10）：
+    // 只写盘不改当前已定格的屏幕模式；`savedTuiModeFullscreen` 记最近一次已持久化的
+    // `fullscreenTranscript` 布尔值，重开 `/tui` 时据此标 `(current)` 与预选（写盘失败
+    // 不翻位——观测位与磁盘真值同源）。
+    let savedTuiModeFullscreen = themeLoad?.settings.fullscreenTranscript ?? false;
+    const selectTuiMode = (fullscreenTranscript: boolean): void => {
+      const outcome = saveTuiModePreference(runtime.dataDir, fullscreenTranscript);
+      if (outcome.ok) {
+        savedTuiModeFullscreen = fullscreenTranscript;
+        backend.notify(outcome.receipt, { level: 'info' });
+      } else {
+        backend.notify(outcome.message, { level: outcome.level });
+      }
+    };
+    const openTuiModePanel = (): void => {
+      if (!backend.openTuiModePicker(savedTuiModeFullscreen, selectTuiMode)) {
+        backend.notify(panelBusyNotice('TUI 模式选择'), { level: 'warn' });
+      }
+    };
+
     // —— 思考档位选定闭包（2026-09-17 会话档位切换面批 F1 /thinking）：append
     // 走 conversation 公开面单写者（宿主装配独占——不注册 ctx.get，插件结构
     // 性不可达）；回执 = setStatus「<档>（下一 run 起生效；档位是否生效随
@@ -2669,6 +2689,11 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         aliases: ['themes'],
         run: () => openThemesPanel(),
         availableDuringTask: false,
+      },
+      {
+        name: 'tui',
+        description: '选择下次启动的 TUI 模式（终端滚动 / 全屏视图——enter 确认后保存，重启生效；启动旗标仍优先）',
+        run: () => openTuiModePanel(),
       },
       {
         name: 'thinking',

@@ -274,6 +274,7 @@ import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picke
 import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
 import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
+import { TuiModePicker } from '../panels/tui-mode-picker.js';
 import { PickerOverlayHost } from '../panels/picker-surface.js';
 import { DangerTierConfirm, type DangerConfirmPolicyInput } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
@@ -1974,7 +1975,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 取得（句柄带 `requestRepaint` 重画位）；副屏宿主本体归驱动持有。
    */
   private altHandle: FullOverlayHandle | null = null;
-  /** owned 模式下底部区在场 picker 句柄（B8：四枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
+  /** owned 模式下底部区在场 picker 句柄（B8/B10：五枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
   private pickerHandle: OverlayHandle | null = null;
   /** owned 模式下当前用户主动打开的底部区 picker 视图身份（乙 F1：`stack.open` 前置位，供 `syncAttentionTitle` 排除注意态） */
   private pickerView: SurfaceView | null = null;
@@ -4075,7 +4076,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 四枚 picker 双模式统一开层（B8——设计稿 §5.4 / §6.1 / §10 B8）：
+   * 五枚 picker（`/model` `/thinking` `/permissions` `/theme` `/tui`）双模式统一开层（B8/B10——设计稿 §5.4 / §6.1 / §7.4）：
    * - owned 模式：推入底部区 `ViewStack`（`presentation(): 'inline'` 替换 composer、草稿保留、零 1049）；
    * - inline 模式：维持 `driver.openFull` 1049 往返恰一次，经 `PickerOverlayHost` 呈现 Panel overlay 形。
    */
@@ -4234,6 +4235,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onInterrupt: this.onInterrupt,
+          onQuit: this.quitFromOverlay(),
+        }),
+    );
+  }
+
+  /**
+   * 开 `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10；
+   * 建在 `ListSelectionView` Panel 面之上——owned 入底部区替换 composer、零 1049，
+   * inline 经 `PickerOverlayHost` 走 1049 往返恰一次；返 boolean 与 `openThinking` 同律）。
+   */
+  openTuiModePicker(currentFullscreen: boolean, onSelect: (fullscreenTranscript: boolean) => void): boolean {
+    return this.openPicker(
+      (onExit) =>
+        new TuiModePicker({
+          currentFullscreen,
+          onSelect,
+          theme: this.theme,
+          onExit,
           onQuit: this.quitFromOverlay(),
         }),
     );

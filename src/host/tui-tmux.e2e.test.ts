@@ -1003,6 +1003,41 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
   );
 
   it.skipIf(!hasUsableTmux())(
+    '/tui 模式选择器（屏幕模型 B10 第二笔）：标题与两项呈现 → Down+Enter 选定 fullscreen → settings.json 落盘 fullscreenTranscript=true 且屏见回执',
+    async () => {
+      const session = startTuiSession();
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/tui');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        '/tui 副屏进屏（标题 + scrollback (current) + fullscreen + 脚注）',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
+          lines.some((line) => line.includes('scrollback (current)')) &&
+          lines.some((line) => line.includes('fullscreen')) &&
+          lines.some((line) => line.includes('重启后生效；启动旗标仍优先')),
+      );
+      sendKey(session.name, 'Down');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        '/tui 选定收屏回主屏（标题消失 + 回执落屏）',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          !lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
+          lines.some((line) => line.includes('已保存 TUI 模式：全屏视图（fullscreen）')),
+      );
+      const settingsPath = join(session.dataDir, 'settings.json');
+      expect(existsSync(settingsPath)).toBe(true);
+      const saved = JSON.parse(readFileSync(settingsPath, 'utf8')) as { fullscreenTranscript?: unknown };
+      expect(saved.fullscreenTranscript).toBe(true);
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
     '/rename 改名（2026-09-30 人面改名批）：带参直通回执行含新名 + /sessions 清单显式题呈现 → esc 收屏',
     async () => {
       const session = startTuiSession();

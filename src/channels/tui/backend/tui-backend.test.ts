@@ -6899,6 +6899,51 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(true);
   });
 
+  // —— `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10）
+  it('openTuiModePicker 编舞：主屏出屏 → 副屏进 → 首帧（标题 + scrollback/fullscreen + (current) + 脚注 + 退路说明）；副屏占用返 false', () => {
+    const { io, backend } = rig({}, 20);
+    expect(backend.openTuiModePicker(false, () => {})).toBe(true);
+    expect(backend.lifecycle).toBe('suspended');
+    expect(io.frames[0]).toBe(MAIN_LEAVE);
+    expect(io.frames[1]).toBe(ALT_ENTER);
+    const screen = stripAnsi(io.bytes);
+    expect(screen).toContain('下次启动的 TUI 模式');
+    expect(screen).toContain('scrollback (current)');
+    expect(screen).toContain('fullscreen');
+    expect(screen).not.toContain('fullscreen (current)');
+    expect(screen.replace(/\s+/g, '')).toContain('屏幕阅读器与终端原生查找用户的正式退路');
+    expect(screen).toContain('重启后生效；启动旗标仍优先');
+    // 副屏占用再开返 false（双向互斥律）
+    expect(backend.openTuiModePicker(true, () => {})).toBe(false);
+    expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(false);
+  });
+
+  it('openTuiModePicker 显式确认与选定回执：数字键 2 只移光标不回调，Enter 先收副屏再回调 boolean 且释放互斥位；q 取消零回调', () => {
+    const { io, backend } = rig({}, 20);
+    const selected: boolean[] = [];
+    expect(backend.openTuiModePicker(false, (enabled) => selected.push(enabled))).toBe(true);
+    // requireExplicitConfirmation：数字键 2 只移光标，不收层不回调
+    io.emitInput('2');
+    expect(selected).toEqual([]);
+    expect(backend.lifecycle).toBe('suspended');
+    io.reset();
+    io.emitInput('\r'); // enter 确认
+    expect(io.frames[0]).toBe(ALT_LEAVE); // 先收副屏再回调
+    expect(io.frames[1]).toBe(MAIN_ENTER);
+    expect(backend.lifecycle).toBe('running');
+    expect(selected).toEqual([true]);
+    // 互斥位释放：重开当前项为 fullscreen，按 q 取消零回调
+    io.reset();
+    expect(backend.openTuiModePicker(true, (enabled) => selected.push(enabled))).toBe(true);
+    expect(stripAnsi(io.bytes)).toContain('fullscreen (current)');
+    io.reset();
+    io.emitInput('q');
+    expect(io.frames[0]).toBe(ALT_LEAVE);
+    expect(io.frames[1]).toBe(MAIN_ENTER);
+    expect(backend.lifecycle).toBe('running');
+    expect(selected).toEqual([true]);
+  });
+
   // —— danger 档确认闸承载件（2026-12-02 R03——07 §4.1 L322 翻档注：进 danger 两路
   // 皆先弹确认；标题「启用无沙箱模式？」+ 红字后果句 + 否定项排前；确认后才切档）
   it('openDangerTierConfirm 编舞：副屏进 + 首帧标题 + 否定项排前且光标缺省落否定项；enter 缺省路 = 取消回调（零确认回调）', () => {
@@ -19557,6 +19602,57 @@ describe.each<ScreenMode>(['inline', 'owned'])('B8 四枚 picker 双模式承载
     rig.clock.advance(50);
     rig.pump();
   });
+
+  it('/tui：两模式帧含标题 / 两项说明 / (current) / 脚注；数字键只移光标须 Enter 确认；owned 入底部区零 1049 且草稿保留', () => {
+    const rig = makeModeRig(mode, {}, 24);
+    const { io, backend } = rig;
+    // 先打草稿验证 owned 下替换 composer 不丢草稿
+    io.emitInput('保稿测tui');
+    rig.pump();
+    io.reset();
+    const selected: boolean[] = [];
+    expect(backend.openTuiModePicker(false, (enabled) => selected.push(enabled))).toBe(true);
+    rig.pump();
+    const opened = stripAnsi(io.bytes);
+    expect(opened).toContain('下次启动的 TUI 模式');
+    expect(opened).toContain('scrollback (current)');
+    expect(opened).toContain('fullscreen');
+    expect(opened).toContain('重启后生效；启动旗标仍优先');
+    // 占用中互斥返 false
+    expect(backend.openTuiModePicker(true, () => {})).toBe(false);
+    if (mode === 'owned') {
+      expect(countOf(io.bytes, '\x1b[?1049h')).toBe(0);
+      expect(countOf(io.bytes, '\x1b[?1049l')).toBe(0);
+      expect(backend.lifecycle).toBe('running');
+    } else {
+      expect(countOf(io.bytes, '\x1b[?1049h')).toBe(1);
+    }
+    // 数字键 2 只移光标，不触发回调也不收层
+    io.emitInput('2');
+    rig.pump();
+    expect(selected).toEqual([]);
+    // Enter 确认 → 收层 + 回调 true
+    io.emitInput('\r');
+    rig.pump();
+    expect(selected).toEqual([true]);
+    if (mode === 'inline') {
+      expect(countOf(io.bytes, '\x1b[?1049l')).toBe(1);
+    }
+    // 关层后草稿完整保留
+    expect(draftTextOf(backend)).toBe('保稿测tui');
+
+    // 重开观测位 currentFullscreen=true → 标 fullscreen (current)；q 取消零回调
+    io.reset();
+    expect(backend.openTuiModePicker(true, (enabled) => selected.push(enabled))).toBe(true);
+    rig.pump();
+    const reopened = stripAnsi(io.bytes);
+    expect(reopened).toContain('fullscreen (current)');
+    expect(reopened).not.toContain('scrollback (current)');
+    io.emitInput('q');
+    rig.pump();
+    expect(selected).toEqual([true]);
+    expect(draftTextOf(backend)).toBe('保稿测tui');
+  });
 });
 
 describe('B8 编排层直调 EditorView.setDialogBackdrop（§5.2 R-c ③）', () => {
@@ -19611,7 +19707,7 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
   ];
   const APPROVAL = '审批策略：ask（当前） | on-request | never · 来源：默认 · 预设 conservative / balanced / open';
 
-  it('owned 打开四枚用户主动 picker 全程零 `[ ! ] 待处置` 标题帧与零 1s 闪烁（乙 F1）', async () => {
+  it('owned 打开五枚用户主动 picker 全程零 `[ ! ] 待处置` 标题帧与零 1s 闪烁（乙 F1 + B10 第二笔）', async () => {
     const rig = makeModeRig('owned', {}, 24);
     const { io, backend, clock } = rig;
     const openers: readonly (() => boolean)[] = [
@@ -19619,6 +19715,7 @@ describe('B8 owned 模式 picker 注意态 / 双向互斥 / 生命周期回归�
       () => backend.openThinking(THINKINGS, 'medium', () => {}),
       () => backend.openPermissions(PERMS, 'workspace-write', APPROVAL, () => {}),
       () => backend.openThemes(THEMES, 'dark', () => {}),
+      () => backend.openTuiModePicker(false, () => {}),
     ];
     for (const open of openers) {
       io.reset();
