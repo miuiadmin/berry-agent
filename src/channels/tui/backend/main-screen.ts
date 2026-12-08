@@ -640,12 +640,12 @@ export class MainScreen {
         // 槽行账保留（R133 落码细则④）：在屏槽行仍在原位（收缩）或随推送量上移（增高），
         // 余行清除上界 = min(新区底, durable 末 + max(槽行数, 引导行数) − 1) 继续覆盖它们
         // ——修前此处无条件清零，紧随一帧的余行清除够不到旧槽尾（槽回缩后旧折行尾巴滞屏）
-        // 空态引导账随几何重推（07 §4.1 空转写态注）：引导底行仍在新区内 = 屏上
-        // 原位仍有效（固定区只覆写自身行——账保持，防「账清零 + 屏上残画」分叉
-        // 漏清残行）；底行越入固定区（durable 末被钳或区缩）= 固定区全量重画已
-        // 覆写该行——账清零（下帧 present 按态重画于新位）
+        // 空态引导账随几何重推（Phase 0 cr1 勘正——与 R133 ④ slotLineCount 不清零同律）：
+        // 引导底行越过新区底时仅清空 guideSig（强制下帧 present 重评不短路），严禁清零
+        // guideRows——否则 flush() 先 setFixed 后 present 时 D 段 prevBottomRow 丢失仍在
+        // 滚动区内的上半截引导行，导致引导退场/容不下时旧引导残屏（D 段与 appendTransient
+        // 的 clearEnd 均已按 newRegionBottom 截断，确保安全擦净区内残行）
         if (this.durableEndRow + this.guideRows - 1 > this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1) {
-          this.guideRows = 0;
           this.guideSig = '';
         }
       }

@@ -1724,4 +1724,29 @@ describe('Phase 0 P0-1 / P0-2：MainScreen 单帧原子提交、三态光标状�
     expect(io.frames).toHaveLength(1); // 失效后重发 cup + ?25h 重同步
     expect(io.bytes).toBe('\x1b[?2026h\x1b[?25l\x1b[9;7H\x1b[?25h\x1b[?2026l');
   });
+
+  it('setFixed 增高使空态引导越过 newRegionBottom 时仅清 guideSig 不清 guideRows：同帧 present 擦净区内残行无引导残影（P0-4）', async () => {
+    const io = new MemoryTerminalIO(40, 12);
+    const screen = new MainScreen(io, { fixedHeight: 4 });
+    screen.start();
+    screen.setEmptyGuide(['引导一', '引导二', '引导三', '引导四', '引导五']);
+    screen.present([]); // 12 - 4 - 1 = 7 行滚动区（0..6），5 行引导落于 0..4
+    // 模拟 flush 调序：先 setFixed 增高至 8 行（newRegionBottom = 12 - 8 - 1 - 1 = 2，引导底行 4 > 2），再 present([])
+    const tall = new CellGrid(40, 8);
+    tall.writeText(0, 0, '固定区顶');
+    screen.withFrame(() => {
+      screen.setFixed(tall);
+      screen.present([]);
+    });
+    const term = new Terminal({ cols: 40, rows: 12, allowProposedApi: true });
+    for (const chunk of io.frames) {
+      await new Promise<void>((resolve) => term.write(chunk, resolve));
+    }
+    const rowOf = (r: number): string => term.buffer.active.getLine(r)?.translateToString(true) ?? '';
+    // 新滚动区 0..2 内不得遗留任何旧引导残影（修前 setFixed 清零 guideRows 致 D 段漏清行 0..2）
+    expect(rowOf(0)).toBe('');
+    expect(rowOf(1)).toBe('');
+    expect(rowOf(2)).toBe('');
+    expect(rowOf(4)).toContain('固定区顶');
+  });
 });

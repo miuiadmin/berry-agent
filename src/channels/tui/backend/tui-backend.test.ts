@@ -21096,3 +21096,189 @@ describe('Wave 3b R91 退出序两件：运行中任务退出确认 + 关闭期�
     expect(ownedStackRig.io.bytes).not.toContain('底层选项');
   });
 });
+
+describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合帧、R107 去冗余帧与 owned taskRows', () => {
+  it('P0-3：streamTailHidden === true 且无释放积压时 tick() 零固定区写出且零 setFixedLayout 调用', () => {
+    const { io, backend, clock, pump } = makeInteractive({}, 16);
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('流式正文开始输出') });
+    pump();
+
+    const probe = backend as unknown as {
+      taskLine: { readonly isBusy: boolean; readonly isStreamTailHidden: boolean };
+      driver: { setFixedLayout: (...args: unknown[]) => void; readonly releaseBacklogActive: boolean };
+    };
+    expect(probe.taskLine.isBusy).toBe(true);
+    expect(probe.taskLine.isStreamTailHidden).toBe(true);
+    expect(probe.driver.releaseBacklogActive).toBe(false);
+
+    let setFixedCalls = 0;
+    const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
+    probe.driver.setFixedLayout = (...args: unknown[]) => {
+      setFixedCalls += 1;
+      origSetFixed(...args);
+    };
+    io.reset();
+    // 连续 5 个 tick 周期（覆盖 32ms/80ms 节拍）：零写出且零 setFixedLayout（防被 P0-1 零 diff 短路掩蔽）
+    for (let i = 0; i < 5; i++) {
+      backend.tick();
+      clock.advance(40);
+    }
+    expect(setFixedCalls).toBe(0);
+    expect(io.frames).toHaveLength(0);
+
+    // 对照：进入 thinking 段后 streamTailHidden 翻 false，tick 经 taskLine.onChange 照常驱动固定区更新
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '思考中' }],
+        timestamp: 2,
+      },
+    });
+    pump();
+    expect(probe.taskLine.isStreamTailHidden).toBe(false);
+    setFixedCalls = 0;
+    backend.tick();
+    pump();
+    expect(setFixedCalls).toBeGreaterThan(0);
+  });
+
+  it('P0-4：flush 同帧兼有 needFixed（增高）与 present 时先 setFixed 再按新区底写正文，合为单次 io.write 与单对 DEC 2026', () => {
+    const { io, backend, pump } = makeInteractive({}, 14);
+    const probe = backend as unknown as {
+      driver: {
+        setFixedLayout: (...args: unknown[]) => void;
+        present: (...args: unknown[]) => void;
+      };
+    };
+    const order: string[] = [];
+    const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
+    const origPresent = probe.driver.present.bind(probe.driver);
+    probe.driver.setFixedLayout = (...args: unknown[]) => {
+      order.push('setFixedLayout');
+      origSetFixed(...args);
+    };
+    probe.driver.present = (...args: unknown[]) => {
+      order.push('present');
+      origPresent(...args);
+    };
+
+    order.length = 0;
+    // 同帧兼有固定区增高（开 confirm 面板）+ 正文落地（user message_end）
+    const p = backend.confirm('同帧增高？');
+    emit(backend, { type: 'message_end', message: { role: 'user', content: '同帧正文', timestamp: 1 } });
+    // 清空 confirm 开层时的同步 OSC 0 标题帧，精准观测 flush() 单次原子落盘
+    io.reset();
+    pump();
+
+    expect(order).toEqual(['setFixedLayout', 'present']); // 先定几何再写正文，单帧只画一次固定区
+    expect(io.frames).toHaveLength(1); // 外层 withFrame 合并为单次 io.write
+    const frame = io.frames[0]!;
+    expect(frame.split('\x1b[?2026h').length - 1).toBe(1);
+    expect(frame.split('\x1b[?2026l').length - 1).toBe(1);
+    expect(frame).toContain('同帧正文');
+    expect(frame).toContain('同帧增高？');
+    io.emitInput('\r');
+    pump();
+    void p;
+  });
+
+  it('P0-5：R107 authoritativeRepaint 后跳过同轮冗余 enqueuePresent，且 message_end 后续收口（usage / 忙闲态）照常执行', () => {
+    const { io, backend, pump } = makeInteractive({}, 14);
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('见 [foo][1] 说明\n') });
+    pump();
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistantMsg('见 [foo][1] 说明\n\n[1]: https://e.com/one\n'),
+    });
+    pump();
+
+    const probe = backend as unknown as {
+      driver: {
+        repaint: (...args: unknown[]) => void;
+        present: (...args: unknown[]) => void;
+      };
+    };
+    let repaintCalls = 0;
+    let presentCalls = 0;
+    const origRepaint = probe.driver.repaint.bind(probe.driver);
+    const origPresent = probe.driver.present.bind(probe.driver);
+    probe.driver.repaint = (...args: unknown[]) => {
+      repaintCalls += 1;
+      origRepaint(...args);
+    };
+    probe.driver.present = (...args: unknown[]) => {
+      presentCalls += 1;
+      origPresent(...args);
+    };
+
+    io.reset();
+    emit(backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: '见 [foo][1] 说明\n\n[1]: https://e.com/one\n' }],
+        usage: {
+          input: 12,
+          output: 34,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 46,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        timestamp: 2,
+      },
+    });
+    pump();
+
+    expect(repaintCalls).toBe(1); // R107 权威重建执行 1 次
+    expect(presentCalls).toBe(0); // 跳过同轮冗余 present
+    expect(io.bytes).toContain('\x1b[3J');
+    expect(io.bytes).toMatch(/\x1b\]8;;https:\/\/e\.com\/one\x1b\\foo\x1b\]8;;\x1b\\/);
+
+    // 确认未误用提前 return：message_end 后续 applyFocusedEvent（pendingUsage）照常执行，turn_end 落账正确
+    emit(backend, { type: 'turn_end', message: assistantMsg('ok'), toolResults: [] });
+    expect(backend.usageView.input).toBe(12);
+    expect(backend.usageView.output).toBe(34);
+  });
+
+  it('P0-10：owned layoutOwnedFixed 在任务行携详情行（taskRows > 1）时按 taskRows 渲染不截断', () => {
+    // 纯函数锁：taskWanted=3（1 头行 + 2 详情行）时 task 段高必为 3 而非硬编码 1
+    const res = layoutFixed(
+      measureBase({
+        rows: 24,
+        editorMeasure: 5,
+        editorContentRows: 3,
+        taskWanted: 3,
+        owned: { views: [], editorReplaced: false, maxTotalRows: 16 },
+      }),
+    );
+    const taskSeg = res.layout.segments.find((s) => s.id === 'task');
+    expect(taskSeg?.height).toBe(3);
+    expect(res.layout.total).toBeLessThanOrEqual(16);
+
+    // 端到端 owned 驱动锁：思考摘要携后续句 → taskRows = 2，详情行真实呈现不截断
+    const rig = makeModeRig('owned', {}, 24);
+    const probe = probeLayout(rig.backend);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '正在分析渲染物理。第二步检查详情行截断。' }],
+        timestamp: 1,
+      },
+    });
+    rig.pump();
+    expect(probe.seen.at(-1)!.heights.task).toBe(2);
+    expect(seen(rig.io.bytes)).toContain('第二步检查详情行截断');
+  });
+});
