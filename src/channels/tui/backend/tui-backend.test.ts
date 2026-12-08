@@ -17526,8 +17526,8 @@ function makeModeRig(mode: ScreenMode, options: Partial<TuiBackendOptions> = {},
 }
 
 /**
- * 帧末光标声明（两模式同一断言面）：owned 经 Engine 帧尾 `SHOW_CURSOR + cup` 落位（隐 → `HIDE_CURSOR`）；
- * inline 由 MainScreen 直写 cup。返回可见光标位（0 基）或 null（隐藏 / 无声明）。
+ * 帧末光标声明（两模式同一断言面）：owned 经 Engine 帧尾 `cup + SHOW_CURSOR` 落位（隐 → `HIDE_CURSOR`）；
+ * inline 经 MainScreen 单帧 `cup + SHOW_CURSOR`（或旧直写 cup）。返回可见光标位（0 基）或 null（隐藏 / 无声明）。
  */
 function cursorStateOf(out: string): { row: number; col: number } | null {
   const re = /\x1b\[(\d+);(\d+)H/g;
@@ -17535,9 +17535,19 @@ function cursorStateOf(out: string): { row: number; col: number } | null {
   const shown = out.lastIndexOf('\x1b[?25h');
   const hidden = out.lastIndexOf('\x1b[?25l');
   if (shown >= 0 && shown > hidden) {
-    // 显式显示：取 SHOW_CURSOR 之后的第一个 cup
-    const m = /\x1b\[(\d+);(\d+)H/.exec(out.slice(shown));
-    return m === null ? null : { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };
+    // 兼容两种序：若 SHOW_CURSOR 之后仍有 cup 取其末个；否则按现行「先定位后显示」取 SHOW_CURSOR 之前末个 cup
+    const after = out.slice(shown);
+    let found: { row: number; col: number } | null = null;
+    for (let m = re.exec(after); m !== null; m = re.exec(after)) {
+      found = { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };
+    }
+    if (found !== null) return found;
+    re.lastIndex = 0;
+    const before = out.slice(0, shown);
+    for (let m = re.exec(before); m !== null; m = re.exec(before)) {
+      found = { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };
+    }
+    return found;
   }
   if (hidden >= 0 && hidden > shown) return null; // 显式隐藏
   for (let m = re.exec(out); m !== null; m = re.exec(out)) last = { row: Number(m[1]) - 1, col: Number(m[2]) - 1 };

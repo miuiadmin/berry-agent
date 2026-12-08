@@ -191,6 +191,8 @@ export class Engine {
 
   /** 全量帧旗标（首帧 / 复起重进 / resize——front 基线失真时置位） */
   private forceFull = true;
+  /** resize 挂起清屏旗标（随下一帧并入同一 DEC 2026 同步块写出——消灭裸 2J 黑屏间隙） */
+  private pendingClear = false;
   /** 帧定时器句柄（null = 无在飞帧——请求合并的合并位） */
   private frameHandle: unknown = null;
   /** 上帧时刻（FPS 帽锚——调度时刻滚；-Infinity = 首帧立即出） */
@@ -397,10 +399,11 @@ export class Engine {
     this.root.render(this.back, region);
     const content = renderFrameDiff(this.front, this.back);
     this.lastFrameBytesWritten = content.length; // B6 观测位：零写出帧记 0
-    if (content.length === 0) return; // 内容与光标双零才整帧零写出
-    // DECSET 2026 同步输出包裹：内容 + 光标同帧原子呈现（不支持的主流外终端
-    // 撕裂自担——赌主流不探测）
-    this.io.write(`\x1b[?2026h${content}\x1b[?2026l`);
+    if (content.length === 0 && !this.pendingClear) return; // 内容、光标与挂起清屏三零才整帧零写出
+    const clear = this.pendingClear ? '\x1b[2J' : '';
+    this.pendingClear = false;
+    // DECSET 2026 同步输出包裹：resize 清屏 + 内容 + 光标同帧原子呈现（全空帧挂起清屏亦不吞）
+    this.io.write(`\x1b[?2026h${clear}${content}\x1b[?2026l`);
     // 双缓冲换位：back 升格屏上真相（新 back 为旧 front——复用内存零分配）
     const t = this.front;
     this.front = this.back;
@@ -599,7 +602,7 @@ export class Engine {
     }
   }
 
-  /** resize 处理器：缓冲弃旧换新 + 清屏锤 + 全量重绘 + 事件上抛 */
+  /** resize 处理器：缓冲弃旧换新 + 挂起清屏入同步块 + 全量重绘 + 事件上抛 */
   private readonly handleResize = (): void => {
     if (this.state !== 'running') return; // 迟到 resize 静默吞（闸门）
     const { columns, rows } = this.io.size();
@@ -607,8 +610,8 @@ export class Engine {
     this.front = new CellGrid(columns, rows); // 弃旧换新（不做原地搬运——宽字符 reflow 必失真）
     this.back = new CellGrid(columns, rows);
     this.forceFull = true;
-    // 清屏锤：resize 后终端可能 reflow 残留——2J 全清 + 全量重绘兜底
-    this.io.write('\x1b[2J');
+    // 清屏入帧：resize 后终端可能 reflow 残留——标记 pendingClear 并入下一帧 DEC 2026 同步块写出
+    this.pendingClear = true;
     this.events.emit('resize', { columns, rows });
     this.requestRender();
   };
