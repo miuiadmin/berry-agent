@@ -1653,6 +1653,26 @@ describe('Phase 0 P0-1 / P0-2：MainScreen 单帧原子提交、三态光标状�
     expect(io.bytes.endsWith('\x1b[9;5H\x1b[?25h\x1b[?2026l')).toBe(true);
   });
 
+  it('同帧内已 cup 落位后其后再零写出的 redrawFixed 仍发 cup（五元短路首项 frame.length === 0 的字节级锁——去掉该项即红）', () => {
+    // 首项的唯一可分辨形（码面冷读甲路 R3）：同一 withFrame 内首次 setFixed 已把光标 cup 落位
+    //（cursorRow / cursorCol 与声明一致、cursorVisible 已对齐），其后无任何写出再调一次同网格
+    // setFixed——此时其余四元全等，仅「帧缓冲非空」一项可分辨。规范 L219 cr1 ②(b) 定五元为
+    // 零写出短路的**充要条件**（帧内已有写出即不得短路——不逐字追踪「末笔恰为 cup」）：修后
+    // 行为 = 仍追加一枚 cup；去掉首项的变异即短路少发（恰 1 枚）——本锁由此打红。
+    const { io, screen } = makeScreen();
+    screen.start();
+    const g = fixedGrid('› 同帧双调');
+    g.setCursor(0, 2);
+    io.reset();
+    screen.withFrame(() => {
+      screen.setFixed(g);
+      screen.setFixed(g); // 帧内零新增写出——按规范充要条件仍须落位（不短路）
+    });
+    expect(io.frames).toHaveLength(1);
+    expect(io.bytes.split('\x1b[9;3H').length - 1).toBe(2); // 两次 redrawFixed 各落位一枚
+    expect(io.bytes.endsWith('\x1b[9;3H\x1b[9;3H\x1b[?25h\x1b[?2026l')).toBe(true);
+  });
+
   it('仅 cursor 显隐翻转不短路；模态 cursor: null 不发 ?25h，退出恢复先 cup 后 ?25h（P0-1 / P0-2）', () => {
     const { io, screen } = makeScreen();
     screen.start();

@@ -89,8 +89,8 @@ export interface EditorOptions {
    */
   maxVisibleLines?: number;
   /**
-   * 呈现最小高（五件批 A+B——缺省规范值 3：内容不足 3 行铺空行至 3，主
-   * composer 视觉块体量化）。底铬瞬时输入行（viewer 导出/搜索行——单行形
+   * 呈现最小高（五件批 A+B 起；2026-12-09 Phase 0 P0-G——缺省规范值 1：空稿不铺空内容行，
+   * composer 总高 = 内容 1 + 上下垫 2 = 3 行，对齐 Codex 空输入框）。底铬瞬时输入行（viewer 导出/搜索行——单行形
    * 设计锁）显式传 1 回归旧几何——A+B 呈现策略辖主 composer 不辖底铬。
    */
   minPresentedLines?: number;

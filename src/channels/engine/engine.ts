@@ -94,7 +94,7 @@ const LEAVE_MODES_BASE: Record<ScreenForm, string> = {
 export interface EngineEventMap {
   /** 结构化输入事件（key/text/ime/paste/mouse 五分——decoder 产出） */
   input: InputEvent;
-  /** 几何变更（缓冲已弃旧换新、清屏锤已写——消费方按新几何重排） */
+  /** 几何变更（缓冲已弃旧换新、清屏挂起入下一帧同步块〔pendingClear〕——消费方按新几何重排） */
   resize: { columns: number; rows: number };
   /** kitty 探测落定（应答前缺省 legacy） */
   keyboardProtocol: KeyboardProtocol;
@@ -446,7 +446,8 @@ export class Engine {
     this.io.resume();
     this.state = 'running';
     // 几何核对：失配即走 handleResize 同款重分配（此时 state 已 running——
-    // 新 CellBuffer×2 + 2J 清屏锤 + resize 事件 + forceFull，尾部自带
+    // 新 CellBuffer×2 + resize 事件 + forceFull + 挂起清屏（pendingClear——2J 随下一帧
+    // 在 DEC 2026 同步块内写出），尾部自带
     // requestRender 直接收口）。修前不核对：按旧尺寸全量重绘——终端已缩则
     // 差分写出含越界定位 / 旧宽折行，已扩则桌面不扩张
     const { columns, rows } = this.io.size();
