@@ -302,6 +302,7 @@ export function createPluginLifecycleTools(deps: PluginLifecycleToolsDeps): read
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 600_000, // npm/git 网络腿长动作（CLI 面无帽同义——10 分钟模型面帽）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
@@ -328,6 +329,7 @@ export function createPluginLifecycleTools(deps: PluginLifecycleToolsDeps): read
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
           // 行编辑腿执行面门双条件化（77 轮件2）：memory 同构诊断形 dataDir
@@ -362,6 +364,7 @@ export function createPluginLifecycleTools(deps: PluginLifecycleToolsDeps): read
         '挂载生效需 /reload（模型面不自动链）。',
       parameters: Type.Object({ id: Type.String({ description: '插件 id' }) }, { additionalProperties: false }),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
           // 行编辑腿执行面门双条件化（77 轮件2）：memory 同构诊断形 dataDir
@@ -382,6 +385,7 @@ export function createPluginLifecycleTools(deps: PluginLifecycleToolsDeps): read
         '（模型面不自动链）。',
       parameters: Type.Object({ id: Type.String({ description: '插件 id' }) }, { additionalProperties: false }),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       repeatable: false, // 翻旗标非幂等——重试决策须回模型不静默重放（03 §2.3）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {
@@ -416,6 +420,7 @@ export function createPluginLifecycleTools(deps: PluginLifecycleToolsDeps): read
         { additionalProperties: false },
       ),
       effect: 'write',
+      workspaceMutation: false, // 效果在工作区之外（不改变会话工作区内的文件）——不触发变异前快照（03 §2.3 2026-12-08 批注）
       timeoutMs: 600_000, // npm/git 网络腿长动作（与 plugin_install 同帽）
       execute: async (args): Promise<AgentToolResult> =>
         guard(async () => {

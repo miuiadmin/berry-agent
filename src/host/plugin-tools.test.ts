@@ -187,6 +187,17 @@ describe('面结构（八件在场 + 三档分级声明锁）', () => {
     }
   });
 
+  it('工作区变异位（03 §2.3 2026-12-08 批注）：写类五件声明 workspaceMutation false——效果在数据目录与插件源、不改变会话工作区文件，不触发变异前快照（修前红：位缺席恒 undefined）', async () => {
+    const rig_ = rig();
+    try {
+      for (const name of ['plugin_install', 'plugin_mount', 'plugin_unmount', 'plugin_toggle', 'plugin_update']) {
+        expect(toolOf(rig_.tools, name).workspaceMutation, `${name} 应声明 false`).toBe(false);
+      }
+    } finally {
+      rig_.close();
+    }
+  });
+
   it('plugin_toggle repeatable false（翻旗标非幂等——重放即翻回）；install/update 长动作帽在位', async () => {
     const rig_ = rig();
     try {

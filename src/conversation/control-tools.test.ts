@@ -65,6 +65,10 @@ describe('操控工具族——三件在场与薄包装', () => {
     for (const def of defs) expect(def.effect).toBe('write');
   });
 
+  it('工作区变异位（03 §2.3 2026-12-08 批注）：三件声明 workspaceMutation false——效果在进程内会话队列、不改变会话工作区文件，不触发变异前快照（修前红：位缺席恒 undefined）', () => {
+    for (const def of toolsFor(recordingControl().face)) expect(def.workspaceMutation, def.name).toBe(false);
+  });
+
   it('session_send：caller 闭包归因 {kind:"session",sessionId}——模型传不进身份', async () => {
     const rec = recordingControl();
     const send = tool(toolsFor(rec.face, 's-a'), 'session_send');
