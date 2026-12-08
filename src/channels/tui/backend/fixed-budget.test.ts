@@ -659,7 +659,7 @@ describe('allocateFixedBudget 回搜行计入内容行数（R69 九勘①②—�
       ...clampBase,
       viewportRows: 6,
       popup: 4,
-      editor: 6, // 量高 = 最小高 3 + 垫 2 + 回搜行 1
+      editor: 6, // 夹具量高（Phase 0 P0-G 前空稿同态值 = 呈现最小高 3 + 垫 2 + 回搜行 1；现值 4——输入仍合法）
       editorContent: 2, // 视觉 1 + 回搜 1
       editorSearchRows: 1,
       statusWanted: 1,

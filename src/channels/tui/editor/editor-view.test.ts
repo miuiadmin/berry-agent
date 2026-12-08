@@ -184,7 +184,8 @@ describe('EditorView 上下空行垫（量高 +2 的渲染侧分档）', () => {
 
 describe('EditorView 呈现策略参数化（五件批 A+B——底铬瞬时输入行 opt-out）', () => {
   it('minPresentedLines 1 + padRows 0 + placeholder null：空稿量高恒 1 零铺垫零垫——› 落 region 首行独占（单行档回归旧几何）', () => {
-    // viewer 导出/搜索行（单行形设计锁）显式 opt-out——A+B 最小高 3+垫 2
+    // viewer 导出/搜索行（单行形设计锁）显式 opt-out——主 composer 呈现最小高
+    // + 垫（A+B 时 3+2，Phase 0 P0-G 后 1+2）
     // 辖主 composer 不辖底铬；R-6 占位符同族第三参——功能输入行 null 退役
     // （composer 占位文不辖该位）；此锁钉参数化契约本体（viewer 测试只传递覆盖）
     const model = new EditorModel();
@@ -196,7 +197,7 @@ describe('EditorView 呈现策略参数化（五件批 A+B——底铬瞬时输�
       padRows: 0,
       placeholder: null,
     });
-    expect(view.measure(20)).toBe(1); // 空稿零铺垫（无最小高 3）零垫
+    expect(view.measure(20)).toBe(1); // 空稿零铺垫（minPresentedLines 1）零垫
     const grid = new CellGrid(10, 3);
     view.setFocused(true);
     view.render(grid, { row: 0, col: 0, width: 6, height: 3 }); // 高足——垫分档退化恒零垫
