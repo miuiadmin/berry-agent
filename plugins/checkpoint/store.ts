@@ -23,7 +23,7 @@
  * 哈希（跨 workspace 共享不误杀），无引用才删。
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BaseError } from '../../src/contracts/index.js';
 import { CHECKPOINT_RETENTION_PER_WORKSPACE, type CheckpointManifest, type CheckpointTrigger } from './types.js';
@@ -45,6 +45,20 @@ function isSafeEntryPath(path: string): boolean {
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
+/**
+ * 快照仓 blob 文件 IO 注入面（2026-12-08 变异前拍热路径批——读次数锁的
+ * 计数位）：真身 = node:fs/promises 的 readFile / access(…, R_OK)；测试面
+ * 包一层计数装饰经 openCheckpointStore 的 io 位注入（不 mock fs 本身——
+ * 计数一律经注入面）。两法只辖 blobs/ 下的内容读与可读性探测，manifest
+ * 的读写不经此面。
+ */
+export interface CheckpointStoreIo {
+  /** 整读 blob 文件（readBlob 的内容读位——校验哈希的源） */
+  readBlobFile(absPath: string): Promise<Buffer>;
+  /** 可读性探测（writeBlob 在场跳写腿与 blobExists 的在场判定——不整读） */
+  probeBlobFile(absPath: string): Promise<void>;
+}
+
 /** 快照仓公开面（openCheckpointStore 产物） */
 export interface CheckpointStore {
   /** 仓根绝对路径（诊断面） */
@@ -53,6 +67,13 @@ export interface CheckpointStore {
   writeBlob(hash: string, content: Buffer): Promise<void>;
   /** 读 blob（缺席或哈希不符 = STORE_CORRUPT fail-loud） */
   readBlob(hash: string): Promise<Buffer>;
+  /**
+   * blob 在场判定（存在性探测——不整读、不入串行链；只读面）。增量捕获的
+   * 复用判据位（「基条目 hash 的 blob 在场」）：其安全性由「基在册引用 +
+   * 基保护」承担——基 manifest 在册即 blob 恒入 prune 段二引用集。哈希
+   * 格式异常抛 CHECKPOINT_STORE_CORRUPT（路径段白名单同律——fail-loud）。
+   */
+  blobExists(hash: string): Promise<boolean>;
   /** 存 manifest（tmp+rename 原子） */
   saveManifest(manifest: CheckpointManifest): Promise<void>;
   /** 读 manifest（缺席 = NOT_FOUND；坏形 = STORE_CORRUPT） */
@@ -176,10 +197,18 @@ export function openCheckpointStore(
   options?: {
     /** 告警面（缺省 console.warn——清单面坏件隔离的上报位） */
     readonly warn?: (message: string) => void;
+    /** blob 文件 IO 面（缺省 node:fs/promises 真身——读次数锁的注入位） */
+    readonly io?: CheckpointStoreIo;
   },
 ): CheckpointStore {
   const baseDir = join(dataDir, 'data', 'checkpoint');
   const warn = options?.warn ?? ((message: string) => console.warn(message));
+  // blob 文件 IO 面（注入位缺省 fs 真身——readBlob / writeBlob / blobExists
+  // 只经此面读 / 探）
+  const io: CheckpointStoreIo = options?.io ?? {
+    readBlobFile: (absPath) => readFile(absPath),
+    probeBlobFile: (absPath) => access(absPath, constants.R_OK),
+  };
   /**
    * 在飞引用计数（05 §5.3 ckpt-gc 定形注——挖掘 15 轮）：hash → 已落 blob
    * 未入册 manifest 的在飞引用数。并发捕获交错窗（capture B 段一~段二的
@@ -243,7 +272,11 @@ export function openCheckpointStore(
         try {
           const target = blobPath(baseDir, hash);
           try {
-            await readFile(target);
+            // 存在性探测（2026-12-08 热路径批定形 D）：在场判定不再整读 blob
+            // ——热拍读两遍全量字节的第二遍自此归零。探测仍在串行链内同位
+            // （链外探测即重开「ckpt-串行链」窗——与 prune 段二 rm 交错时
+            // 「已确保在场」承诺悬空）
+            await io.probeBlobFile(target);
             return; // 在场即跳过——内容寻址共享，同内容零重写（计数留给
             // saveManifest 注销——在场腿同样在「未入册」窗内）
           } catch {
@@ -261,12 +294,24 @@ export function openCheckpointStore(
       if (!BLOB_HASH_RE.test(hash)) throw corrupt(`blob 哈希格式异常：${hash}`);
       let content: Buffer;
       try {
-        content = await readFile(blobPath(baseDir, hash));
+        content = await io.readBlobFile(blobPath(baseDir, hash));
       } catch {
         throw corrupt(`blob 缺席：${hash}`);
       }
       if (contentHash(content) !== hash) throw corrupt(`blob 哈希不符：${hash}`);
       return content;
+    },
+
+    async blobExists(hash) {
+      // 哈希格式异常 fail-loud（路径段白名单同律——不触盘）
+      if (!BLOB_HASH_RE.test(hash)) throw corrupt(`blob 哈希格式异常：${hash}`);
+      try {
+        await io.probeBlobFile(blobPath(baseDir, hash));
+        return true;
+      } catch {
+        // 缺席 / 不可读 = 不在场（增量捕获按不可复用处置——重读重写）
+        return false;
+      }
     },
 
     async saveManifest(manifest) {

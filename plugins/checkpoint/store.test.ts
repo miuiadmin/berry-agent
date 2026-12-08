@@ -2,12 +2,13 @@
  * store 测试——blob 仓/manifest CRUD/坏形两分/裁剪帽+引用计数 GC 的回归锁
  * （05 §5.3 批 15d）。
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, constants as fsConstants, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { contentHash, openCheckpointStore, type CheckpointStore } from './store.js';
+import { createCapture } from './capture.js';
+import { contentHash, openCheckpointStore, type CheckpointStore, type CheckpointStoreIo } from './store.js';
 import { CHECKPOINT_RETENTION_PER_WORKSPACE, type CheckpointManifest } from './types.js';
 
 let dir: string;
@@ -142,6 +143,95 @@ describe('blob 仓', () => {
     await store.writeBlob(hash, content);
     await store.writeBlob(hash, content); // 二次写 no-op
     expect(await store.readBlob(hash)).toEqual(content);
+  });
+
+  it('blobExists：在场返 true、缺席返 false、格式异常哈希抛 STORE_CORRUPT，且只探不读', async () => {
+    let blobReads = 0;
+    let blobProbes = 0;
+    const io: CheckpointStoreIo = {
+      readBlobFile: async (absPath) => {
+        blobReads += 1;
+        return readFile(absPath);
+      },
+      probeBlobFile: async (absPath) => {
+        blobProbes += 1;
+        await access(absPath, fsConstants.R_OK);
+      },
+    };
+    const counted = openCheckpointStore(dir, { io });
+    const content = Buffer.from('probe-only-blob');
+    const hash = contentHash(content);
+
+    // 缺席：false（零内容读、一次探测）
+    expect(await counted.blobExists(hash)).toBe(false);
+    expect(blobReads).toBe(0);
+    expect(blobProbes).toBe(1);
+
+    // 写入后：true（仍零内容读）
+    await counted.writeBlob(hash, content);
+    blobReads = 0;
+    blobProbes = 0;
+    expect(await counted.blobExists(hash)).toBe(true);
+    expect(blobReads).toBe(0);
+    expect(blobProbes).toBe(1);
+
+    // 路径注入 / 格式异常哈希：fail-loud CHECKPOINT_STORE_CORRUPT
+    await expect(counted.blobExists('../../etc/passwd')).rejects.toMatchObject({
+      code: 'CHECKPOINT_STORE_CORRUPT',
+    });
+    await expect(counted.blobExists('not-a-sha256')).rejects.toMatchObject({
+      code: 'CHECKPOINT_STORE_CORRUPT',
+    });
+  });
+
+  it('锁 (10)：热拍期间 blobs/ 路径内容读次数为零（A → B → A 第三拍重读命中在场 blob 走存在性探测）', async () => {
+    let blobReads = 0;
+    let blobProbes = 0;
+    const io: CheckpointStoreIo = {
+      readBlobFile: async (absPath) => {
+        blobReads += 1;
+        return readFile(absPath);
+      },
+      probeBlobFile: async (absPath) => {
+        blobProbes += 1;
+        await access(absPath, fsConstants.R_OK);
+      },
+    };
+    const counted = openCheckpointStore(dir, { io });
+    const ws = await mkdtemp(join(tmpdir(), 'berry-checkpoint-lock10-ws-'));
+    try {
+      let seq = 0;
+      const cap = createCapture(counted, {
+        now: () => 10_000 + seq * 100,
+        newId: () => `lock10-${(seq += 1)}`,
+      });
+      const filePath = join(ws, 'doc.txt');
+
+      // 第 1 拍：内容 A → 落盘 blob(A)
+      await writeFile(filePath, 'content-A', 'utf8');
+      const m1 = await cap({ sessionId: 's1', boundarySeq: 1, workspaceRoot: ws, trigger: 'mutation' });
+      const hashA = m1.files[0]!.hash;
+
+      // 第 2 拍：改成内容 B → 落盘 blob(B)
+      await writeFile(filePath, 'content-B-longer', 'utf8');
+      await cap({ sessionId: 's1', boundarySeq: 2, workspaceRoot: ws, trigger: 'mutation' });
+
+      // 第 3 拍：改回内容 A——条目必被重读（内容/签名与第 2 拍不同），但 blob(A) 已在场
+      await writeFile(filePath, 'content-A', 'utf8');
+      blobReads = 0;
+      blobProbes = 0;
+      const m3 = await cap({ sessionId: 's1', boundarySeq: 3, workspaceRoot: ws, trigger: 'mutation' });
+      expect(m3.files[0]!.hash).toBe(hashA);
+      // 核心锁：热拍期间对 blobs/ 零内容读，且确有走探测位
+      expect(blobReads).toBe(0);
+      expect(blobProbes).toBeGreaterThanOrEqual(1);
+
+      // 核对计数面真接通：显式 readBlob 必触发一次 readBlobFile
+      expect((await counted.readBlob(hashA)).toString('utf8')).toBe('content-A');
+      expect(blobReads).toBe(1);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
   });
 
   it('缺席 blob 读 = STORE_CORRUPT（fail-loud 宁拒不误读）', async () => {
