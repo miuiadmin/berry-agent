@@ -226,7 +226,7 @@ describe('resize 弃旧换新', () => {
   it('resize 后全空帧不吞清屏：仍在 DEC 2026 内写出 \\x1b[2J 并复位 pendingClear（P0-7）', () => {
     const { engine, io, clock } = rig();
     // 切换为空根（render 不写入任何单元、不设光标）
-    engine.setRoot({ render: () => {} });
+    engine.setRoot({ measure: () => 0, render: () => {} });
     clock.advance(20);
     io.reset();
     io.columns = 25;

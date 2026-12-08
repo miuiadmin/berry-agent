@@ -473,9 +473,9 @@ describe('Editor 帽随几何重算（批 10k 遗漏修——resize 重接线）
     const editor = new Editor({ maxVisibleLines: 5 });
     for (const ch of 'abcdef') editor.handleEvent(text(ch)); // 单行 6 字符（宽 80 不折行）
     editor.handleEvent(key('enter', { shift: true })); // 第二行
-    expect(editor.measure(80)).toBe(5); // 内容 2 铺至最小高 3 + 垫 2（五件批 A+B——V-0 注③ 框退役零占位）
+    expect(editor.measure(80)).toBe(4); // 内容 2 + 垫 2（Phase 0 P0-G：呈现最小高 1——V-0 注③ 框退役零占位）
     editor.setMaxVisibleLines(1); // 终端缩窗——帽随几何收紧
-    expect(editor.measure(80)).toBe(3); // 帽 1 辖上限 + 垫 2（帽 < 3 退化形帽辖优先）
+    expect(editor.measure(80)).toBe(3); // 帽 1 辖上限 + 垫 2
     const at = (): number => editor.model.currentVisualLine(editor.model.visualLines());
     editor.model.moveUp(); // 回首行——步幅可观测（光标本在末行时任何步幅都落末行）
     expect(at()).toBe(0);
@@ -1009,8 +1009,8 @@ describe('Editor 历史回搜（ctrl+r——挖掘 31 轮 [3]）', () => {
     expect(editor.isSearchingHistory()).toBe(false);
     expect(editor.handleEvent(key('r', { ctrl: true }))).toBe(true);
     expect(editor.isSearchingHistory()).toBe(true);
-    // 空稿量高：最小高 3 + 上下垫 2 + 搜索行 1 = 6（呈现最小高只铺正文——contentRows 自 R69 九勘①起同计回搜行）
-    expect(editor.measure(40)).toBe(6);
+    // 空稿量高：最小高 1 + 上下垫 2 + 搜索行 1 = 4（Phase 0 P0-G 空框收 3；呈现最小高只铺正文——contentRows 自 R69 九勘①起同计回搜行）
+    expect(editor.measure(40)).toBe(4);
     expect(editor.contentRows()).toBe(2); // 视觉 1（铺垫不计）+ 回搜 1——九勘①单源
     expect(editor.searchRows()).toBe(1);
   });

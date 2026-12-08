@@ -92,7 +92,14 @@ export class EditorView implements Renderable {
   private lastVisibleRows = 0;
   /** 上次呈现行数（迟滞带决策输入——R3 批 10j） */
   private lastShownLines = 0;
-  /** 呈现最小高（缺省规范值 3——五件批 A+B；底铬瞬时输入行显式 1 回归旧几何） */
+  /**
+   * 上次量高时的草稿整替世代（Phase 0 P0-G——`EditorModel.getReplaceGeneration()` 观测位）：
+   * 世代变（`setText` / undo / redo / 快照恢复）或草稿为空（提交清稿——十勘契约下世代不变）
+   * 即复位 `lastShownLines = 0`，令 `presentedLineCount` 按新稿即时落高、不把上一稿的
+   * 迟滞保持值带入新稿（20 行稿夹高后整替 2 行稿仍显 3 的死锁形）。
+   */
+  private lastReplaceGen = -1;
+  /** 呈现最小高（缺省规范值 1——Phase 0 P0-G；底铬瞬时输入行显式 1 同值） */
   private minPresentedLines: number;
   /** 上下空行垫行数（缺省规范值 2——五件批 A+B；底铬瞬时输入行显式 0） */
   private padRows: number;
@@ -371,6 +378,15 @@ export class EditorView implements Renderable {
     this.model.setLayoutWidth(innerWidth(width));
     const count = this.model.visualLines().length;
     this.lastContentRows = count;
+    // 草稿整替 / 清稿即复位迟滞输入（Phase 0 P0-G）：世代变（setText / 快照恢复类）或空稿
+    // （提交清稿——R69 十勘契约下 replaceGeneration 不变，故须兼看 isEmpty()）令下式
+    // presentedLineCount 不沿用上一稿的保持值；增量编辑（逐字 / 退格 / 粘贴）不复位，
+    // ±1 防抖照常。**只读本位——不改 EditorModel.replaceGeneration 契约**
+    const gen = this.model.getReplaceGeneration();
+    if (gen !== this.lastReplaceGen || this.model.isEmpty()) {
+      this.lastShownLines = 0;
+      this.lastReplaceGen = gen;
+    }
     const shown = presentedLineCount(count, this.maxVisibleLines, this.lastShownLines, this.minPresentedLines);
     this.lastShownLines = shown;
     const searchRows = this.model.getHistorySearch() !== null ? 1 : 0;

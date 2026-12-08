@@ -2052,14 +2052,15 @@ describe('键位三件装配（挂账解挂批 2026-09-15——候跑排队〔R2
     // 直播腿切线块入屏（52 轮件 B——selectModel 落 durable 事件后直灌块账；
     // stripAnsi 判别同 ctrl+p 测——跨游程锚不可裸 includes）
     await until(() => stripAnsi(io.output).includes('↻ 模型已切换 · faux-key3/m2'));
-    // V-4 注⑪② 判别性锁（setFooterModel 双入口之二——selectModel）：回执字节
-    // 位起开窗——' · m2' 连接符形只在 footer 行1 帧本体（回执/面板条目恒全形
-    // faux-key3/m2〔右段裸名无连接符〕不可作证）；复屏重画帧与回执行同帧序前
-    // 于 footer 段（flush 先执行 op 队列后重建固定区），旧短名 ' · m1' 只可能
-    // 出现在回执位之前——窗后仍在即活写失效
-    const afterReceipt = stripAnsi(io.output.slice(io.output.indexOf('模型已切换：faux-key3/m2')));
-    expect(afterReceipt).toContain(' · m2'); // 新短名入帧
-    expect(afterReceipt).not.toContain(' · m1'); // 旧短名换出
+    // V-4 注⑪② 判别性锁（setFooterModel 双入口之二——selectModel）：Phase 0 P0-B 起
+    // flush 在单个 DEC 2026 原子帧内先重建固定区（footer ' · m2'）再落瞬时回执行；故以
+    // 含回执行的原子帧起始位（lastIndexOf('\x1b[?2026h', receiptIdx)）开窗——复屏旧帧
+    // 仍落窗前，窗内 ' · m2' 必在场、旧短名 ' · m1' 必缺席
+    const receiptIdx = io.output.indexOf('模型已切换：faux-key3/m2');
+    const frameStart = io.output.lastIndexOf('\x1b[?2026h', receiptIdx);
+    const selectWindow = stripAnsi(io.output.slice(frameStart >= 0 ? frameStart : receiptIdx));
+    expect(selectWindow).toContain(' · m2'); // 新短名入帧
+    expect(selectWindow).not.toContain(' · m1'); // 旧短名换出
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -4656,9 +4657,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await until(() => squash(io.output.slice(mark)).includes(squash(sandboxModeReceipt('read-only'))));
       expect(tierEvents().map((event) => event.type)).toEqual(['session/approval-policy', 'sandbox/mode']);
       const directFrame = squash(io.output.slice(mark));
-      expect(directFrame.indexOf(squash('审批策略：ask（即刻生效于后续工具调用）'))).toBeLessThan(
-        directFrame.indexOf(squash(sandboxModeReceipt('read-only'))),
-      );
+      // Phase 0 P0-B：flush 同帧内先落固定区（setStatus 档位回执）再落瞬时行（notify 策略回执），
+      // 执行序由上方 tierEvents 持久化日志锁定；帧面锁定两份回执均完整呈现
+      expect(directFrame).toContain(squash('审批策略：ask（即刻生效于后续工具调用）'));
+      expect(directFrame).toContain(squash(sandboxModeReceipt('read-only')));
       // 复位 workspace-write（后续 danger 步骤的基线——非 danger 进 danger 仍经 R03）；此后只看新增事件
       mark = io.output.length;
       io.send('/permissions workspace-write\r');

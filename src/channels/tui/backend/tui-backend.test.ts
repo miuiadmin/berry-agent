@@ -195,7 +195,7 @@ describe('TuiBackend 契约面', () => {
     expect(io.bytes.split('\x1b[?2026h').length).toBe(io.bytes.split('\x1b[?2026l').length);
     expect(io.bytes.lastIndexOf('\x1b[?25h')).toBeGreaterThan(io.bytes.lastIndexOf('\x1b[?25l'));
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
-    expect(io.bytes).toContain('\x1b[1;3r'); // 10 行 - 固定区 6（编辑器 5 = 呈现最小高 3 + 垫 2〔五件批 A+B〕+ 状态行 1）- R-1 间隔 1
+    expect(io.bytes).toContain('\x1b[1;5r'); // 10 行 - 固定区 4（编辑器 3 = 空稿内容 1 + 垫 2〔Phase 0 P0-G 空框收 3〕+ 状态行 1）- R-1 间隔 1
     expect(io.bytes).toContain('›'); // 编辑器 composer 提示符（V-0 注③——框线零占位）
     expect(io.raw).toBe(true); // raw 模式置位
   });
@@ -804,7 +804,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     io.emitResize();
     clock.advance(75); // 尾随防抖窗到（41 轮件 I）——handleResize 汇流末次事件
     expect(io.bytes).toContain('\x1b[2J\x1b[H');
-    expect(io.bytes).toContain('\x1b[1;3r'); // 6 行 - 固定区 2（状态 1 + 编辑器 1——V-0 注③ 框退役）- R-1 间隔 1 = DECSTBM 1..3
+    expect(io.bytes).toContain('\x1b[1;1r'); // 6 行 - 固定区 4（编辑器 3〔Phase 0 P0-G 空框收 3〕+ 状态 1）- R-1 间隔 1 = DECSTBM 1..1
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n'); // 行集重画
   });
 
@@ -837,11 +837,11 @@ describe('TuiBackend notify / repaint / resize', () => {
     io.columns = 40;
     io.rows = 14;
     io.emitResize(); // 事件到达——即刻路（修前：75ms 内零写出，bytes 恒空）
-    // 即帧三件：新几何 DECSTBM（14 - 固定区 6 - 间隔 1 = 7）+ 光标归新屏底 + 固定区按新宽落位
-    expect(io.bytes).toContain('\x1b[1;7r');
+    // 即帧三件：新几何 DECSTBM（14 - 固定区 4 - 间隔 1 = 9——Phase 0 P0-G 空稿编辑器 3 + 状态行 1）+ 光标归新屏底 + 固定区按新宽落位
+    expect(io.bytes).toContain('\x1b[1;9r');
     expect(io.bytes).toContain('\x1b[14;1H');
     expect(io.bytes).toContain('\x1b[1m›\x1b[0m '); // 固定区编辑器行（P0-6：› 后空洞前先 SGR_RESET，bold 不染空洞）
-    expect(io.bytes).toContain('\x1b[9;1H'); // 固定区落新位：6 行占 0 基行 8..13——首行 1 基 9 定位在场
+    expect(io.bytes).toContain('\x1b[11;1H'); // 固定区落新位：4 行占 0 基行 10..13——首行 1 基 11 定位在场
     expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 无清屏——首帧非空白帧
     expect(io.bytes).not.toContain('内容'); // 行集重写不在此帧（归防抖后权威重建）
     clock.advance(75);
@@ -890,7 +890,7 @@ describe('TuiBackend notify / repaint / resize', () => {
       io.emitResize();
     }
     // 三事件三即帧：DECSTBM 随 retake 重设三次（行数未变仍重设——几何收敛幂等写出）
-    expect(io.bytes.split('\x1b[1;3r').length - 1).toBe(3);
+    expect(io.bytes.split('\x1b[1;5r').length - 1).toBe(3); // 10 行 - 固定区 4（Phase 0 P0-G 空稿编辑器 3 + 状态行 1）- 间隔 1
     expect(io.bytes).not.toContain('\x1b[2J\x1b[H'); // 窗内零权威重建
     clock.advance(75);
     expect(io.bytes.split('\x1b[2J\x1b[H').length - 1).toBe(1); // 末次后恰一次
@@ -908,7 +908,7 @@ describe('TuiBackend notify / repaint / resize', () => {
     expect(io.bytes).toBe('');
     io.reset();
     backend.resumeMain();
-    expect(io.bytes).toContain('\x1b[1;3r'); // 复起按停屏期新几何重取（80→40 列、10 行：固定区 6 → DECSTBM 1..3）
+    expect(io.bytes).toContain('\x1b[1;5r'); // 复起按停屏期新几何重取（80→40 列、10 行：固定区 4〔Phase 0 P0-G 编辑器 3 + 状态行 1〕→ DECSTBM 1..5）
     expect(io.bytes).toContain('\r\x1b[1;2m› \x1b[0m内容\x1b[K\n');
   });
 
@@ -1074,7 +1074,7 @@ describe('TuiBackend 输入管线（自持——不经 Engine）', () => {
     io.emitInput('hi');
     pump();
     expect(io.bytes).toContain('hi'); // 编辑器框内文本
-    expect(io.bytes.endsWith('\x1b[6;5H\x1b[?25h\x1b[?2026l')).toBe(true); // 光标声明（文尾 + 先定位后显 + 2026l——五件批 A+B 固定区 6：composer 内容行 = baseRow 4 + 上垫 1 = 0 基行 5；1 基列 = › 前缀 2 + 文宽 2 + 1）
+    expect(io.bytes.endsWith('\x1b[8;5H\x1b[?25h\x1b[?2026l')).toBe(true); // 光标声明（文尾 + 先定位后显 + 2026l——Phase 0 P0-G 固定区 4：composer 内容行 = baseRow 6 + 上垫 1 = 0 基行 7〔1 基 8〕；1 基列 = › 前缀 2 + 文宽 2 + 1）
     expect(calls.submitted).toEqual([]);
     io.emitInput('\r');
     pump();
@@ -2652,10 +2652,10 @@ describe('TuiBackend todo 面板（件 4）', () => {
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
     expect(io.bytes).toContain('☑ 写规范'); // 刷新三时点之三——拉到新快照（行级差分写变行）
-    // R-1 间隔迁移：todos 2→1 行固定区 8→7 收缩重设——新底 = 10-7-1 = 2 在场；
-    // 旧底 1（todos 2 行形 10-8-1）不残留（agent_end 窗内零旧值重设）
-    expect(io.bytes).toContain('\x1b[1;2r');
-    expect(io.bytes).not.toContain('\x1b[1;1r');
+    // R-1 间隔迁移 + Phase 0 P0-G：todos 2→1 行固定区 6→5（todo + 编辑器 3 + 状态 1）收缩重设——新底 = 10-5-1 = 4 在场；
+    // 旧底 3（todos 2 行形 10-6-1）不残留（agent_end 窗内零旧值重设）
+    expect(io.bytes).toContain('\x1b[1;4r');
+    expect(io.bytes).not.toContain('\x1b[1;3r');
   });
 
   it('空表清板（null 与 [] 同义——面板退场）', () => {
@@ -2666,7 +2666,7 @@ describe('TuiBackend todo 面板（件 4）', () => {
     todos = [];
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
-    expect(io.bytes).toContain('\x1b[1;3r'); // 固定区高回缩（清板——编辑器 5 + 状态行 1）→ 滚动区 1..3（R-1 间隔 1：10-6-1）——滚动区重设在场
+    expect(io.bytes).toContain('\x1b[1;5r'); // 固定区高回缩（清板——空稿编辑器 3 + 状态行 1 = 4）→ 滚动区 1..5（R-1 间隔 1：10-4-1）——滚动区重设在场
     expect(io.bytes).not.toContain('☐ 任务');
   });
 
@@ -8307,12 +8307,12 @@ describe('主屏空态引导（07 §4.1 空转写态注 2026-10-05——零块�
     expect(io.bytes).not.toContain('输入消息开始对话');
   });
 
-  it('【sweep23-件3 修前红→直接回归锁——修前序复原即红】「放不下不写」缺席律：10 行屏转录区 4 < 引导 5 行——诚实缺席零画出（renderFixed 序倒退即红；删缺席守卫突变路同断言亦红）', () => {
-    const io = new MemoryTerminalIO(COLS, 10); // 固定区 6（编辑器 5 + 状态 1）→ 转录区 4 行
+  it('【sweep23-件3 修前红→直接回归锁——修前序复原即红】「放不下不写」缺席律：9 行屏转录区 4 < 引导 5 行——诚实缺席零画出（Phase 0 P0-G 空框 5→3 后 10 行屏可容 5 行引导、缺席屏高迁 9；删缺席守卫突变路同断言亦红）', () => {
+    const io = new MemoryTerminalIO(COLS, 9); // 固定区 4（编辑器 3 + 状态 1）+ 间隔 1 → 转录区 4 行 < 引导 5 行
     const backend = new TuiBackend(io, { sessionId: SESSION });
     backend.start();
     expect(io.bytes).toContain('›'); // 固定区在场（缺席不殃及主屏——编辑器与状态行如常写出）
-    expect(io.bytes).not.toContain('输入消息开始对话'); // 引导放不下不写——诚实缺席优于截半画出一半字形（修前红=直接红：修前序复原即红〔renderFixed 后置令预备几何 4 误判可容→画出且永驻〕——挖 24 勘正：原注「突变形」低估锁强度；删缺席守卫突变路同断言亦红）
+    expect(io.bytes).not.toContain('输入消息开始对话'); // 引导放不下不写——诚实缺席优于截半画出一半字形
   });
 });
 
@@ -10897,7 +10897,7 @@ describe('TuiBackend R69 inline 钳制承载面（07 篇 L211 落码勘正 / 勘
     model.beginHistorySearch(); // 回搜行在场（稿件预览占据——仍 1 行稿）
     const view = new EditorView(model, { maxVisibleLines: Infinity });
     view.setFocused(true);
-    expect(view.measure(80)).toBe(6); // 最小高 3 + 垫 2 + 回搜行 1
+    expect(view.measure(80)).toBe(4); // Phase 0 P0-G：最小高 1 + 垫 2 + 回搜行 1
     expect(view.contentRows()).toBe(2); // 九勘①：视觉 1 + 回搜 1
     expect(view.searchRows()).toBe(1);
     const grid = new CellGrid(80, 2);
@@ -11303,11 +11303,11 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(stripAnsi(io.bytes)).toContain('• 正在对话中'); // 态① 活动指示（R21 bullet 样式——真彩档微光 •，文案段真彩扫光 SGR 在剥除后相连）
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 态① 基础文案
     expect(io.bytes).toContain('按 ESC 取消对话'); // keyText('global.interrupt') 首键 escape → ESC 显示单源
-    expect(io.bytes).toContain('\x1b[1;2r'); // 10 行 - 固定区 7（任务行 1 + 编辑器 5〔上垫 1+呈现 3+下垫 1〕+ 状态行 1——五件批 A+B）- R-1 间隔 1
+    expect(io.bytes).toContain('\x1b[1;4r'); // 10 行 - 固定区 5（任务行 1 + 编辑器 3〔Phase 0 P0-G 上垫 1+呈现 1+下垫 1〕+ 状态行 1）- R-1 间隔 1
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
     expect(stripAnsi(io.bytes)).not.toContain('正在对话中'); // 闲态零高度缺席（忙态呈现不驻留）
-    expect(io.bytes).toContain('\x1b[1;3r'); // 固定区回 6 行（任务行退役→编辑器 5+状态 1）——高度变更滚动区重设（10-6-1=R-1 间隔）
+    expect(io.bytes).toContain('\x1b[1;5r'); // 固定区回 4 行（任务行退役→编辑器 3+状态 1）——高度变更滚动区重设（10-4-1=R-1 间隔）
   });
 
   it('态② 细分（V-4 注⑪⑦）：message_start → 「思考中」；尾块分诊 thinking/text → 思考中/生成中；message_end 归态①', () => {
@@ -11463,8 +11463,10 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
         timestamp: 1,
       },
     });
-    expect(stripAnsi(io.bytes)).toContain('再想想别的');
-    expect(stripAnsi(io.bytes)).not.toContain('思考中');
+    // Phase 0 P0-D/P0-G：滚动区增高后同帧尾窗含折叠思考头行「思考中 · 解析用户意图」——
+    // 断言收窄为任务行面：任务行活头仍沿用「• 再想想别的」、不闪回「• 思考中」
+    expect(stripAnsi(io.bytes)).toContain('• 再想想别的');
+    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
     // 行内多空白折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠；
     // Codex trim-only 取单行等价——新律按行取头，换行折叠不再有语义面）
     io.bytes = '';
@@ -21236,7 +21238,7 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
           cacheRead: 0,
           cacheWrite: 0,
           totalTokens: 46,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: { input: 0, output: 0, total: 0 },
         },
         timestamp: 2,
       },
@@ -21249,7 +21251,7 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     expect(io.bytes).toMatch(/\x1b\]8;;https:\/\/e\.com\/one\x1b\\foo\x1b\]8;;\x1b\\/);
 
     // 确认未误用提前 return：message_end 后续 applyFocusedEvent（pendingUsage）照常执行，turn_end 落账正确
-    emit(backend, { type: 'turn_end', message: assistantMsg('ok'), toolResults: [] });
+    emit(backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
     expect(backend.usageView.input).toBe(12);
     expect(backend.usageView.output).toBe(34);
   });

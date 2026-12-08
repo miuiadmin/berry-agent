@@ -205,7 +205,8 @@ describe('MainScreen 固定区增高推送（R133 落码细则——07 篇 L219 
     const from = io.frames.length;
     screen.setFixed(fixedGrid('grown', 6, COLS)); // 区底 8 → 6：durable 末行越界 2 行
     const bytes = bytesSince(io, from);
-    expect(bytes.startsWith(cup(regionBottomOf(4), 0) + (CR + LF).repeat(2))).toBe(true); // 推送在重设滚动区之前、于旧区底
+    // Phase 0 P0-A：帧首包 DEC 2026 + ?25l，紧随其后即推送字节（仍在重设滚动区之前、于旧区底）
+    expect(bytes.startsWith('\x1b[?2026h\x1b[?25l' + cup(regionBottomOf(4), 0) + (CR + LF).repeat(2))).toBe(true);
     expect(bytes).toContain(cup(gapRowOf(6), 0) + SGR_RESET + EL_TO_EOL); // 新间隔行显式擦除
 
     const pushed = await bufferOf(io, COLS, ROWS);
