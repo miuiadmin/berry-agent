@@ -21581,3 +21581,112 @@ describe('宿主写盘 I/O 异常收敛律连带：/skills 开关视图 onToggle
     }
   });
 });
+
+/* ==================================================================================================
+ * 宿主写盘 I/O 异常收敛律连带⑤（2026-12-09 规范先行——07 篇 L322 行尾批注）：延后审批晋升路在
+ * presentApprovalRequest 内 signal 已中止早退之后、openAskLayer 之前补 collapseAltScreen()——
+ * owned 下在场的 full 视图 / picker 先收，否则审批层成为不可见的栈顶层并独占键面
+ * ================================================================================================== */
+
+describe('宿主写盘 I/O 异常收敛律连带⑤：延后审批晋升路先收在场 full 视图（presentApprovalRequest 补 collapseAltScreen）', () => {
+  it('【修前红】owned 下 full 视图在场（/help）→ 打字延后一件审批 → 到点 → 视图已收、屏上有审批面板文本且审批层可见恰一层 → 按键结算值与所见一致（先断言屏上有审批文本再按键）', async () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft'); // 主编辑器打字活动——其后 1s 内到达的审批进延后队列（R146）
+    rig.pump();
+    expect(backend.openHelp([])).toBe(true); // owned：同屏换根开 full 视图
+    rig.pump();
+    expect(seen(io.bytes)).toContain('命令与键位帮助');
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-promote', toolName: 'bash', arguments: { command: 'echo PROMOTE_LOCK' } },
+    });
+    rig.pump();
+    // 延后期内：帮助页在场、审批未上屏（栈 = [full 包装器]）
+    expect(backend.hasProtectedUiState()).toBe(true);
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+    // 到点（打字空闲满 1s）→ 延后队首晋升
+    io.reset();
+    rig.clock.advance(1100);
+    rig.pump();
+    // 修前红：审批层叠在 full 视图之下不可见——屏上是帮助页而无审批面板文本，stack.size === 2；
+    // 在场按键（y）会结算一条从未看见的审批
+    const frame = seen(io.bytes);
+    expect(frame).toContain('要运行下面的命令吗？'); // 先断言屏上有审批面板文本
+    expect(frame).toContain('echo PROMOTE_LOCK');
+    expect(frame).not.toContain('命令与键位帮助'); // full 视图已收——帮助页文本不再上屏
+    expect((backend as unknown as { driver: { fullOpen: boolean } }).driver.fullOpen).toBe(false); // full 视图已收
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1); // 审批层可见恰一层
+    expect(backend.hasProtectedUiState()).toBe(true);
+    // 审批只经已可见的层面板结算：单键 y → approve（结算值与所见一致）
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+    expect(backend.hasProtectedUiState()).toBe(false);
+    // 帮助页已被收（晋升前收层）——主屏 composer 回场可继续输入
+    io.emitInput('x');
+    rig.pump();
+    expect(draftTextOf(backend)).toBe('draftx');
+  });
+
+  it('对照（inline）：延后审批晋升时无副屏可达（挂起期不晋升）——收屏钩零副作用、审批照常上屏', async () => {
+    const rig = makeModeRig('inline', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft');
+    rig.pump();
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-inline', toolName: 'bash', arguments: { command: 'echo INLINE_LOCK' } },
+    });
+    rig.pump();
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    rig.clock.advance(1100);
+    rig.pump();
+    expect(seen(io.bytes)).toContain('echo INLINE_LOCK');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+  });
+
+  it('【修前红·picker 半边】owned 下底部区 picker 在场（/model）→ 打字延后一件审批 → 到点 → picker 已收、屏上有审批面板文本且审批层可见恰一层 → 按键结算值与所见一致', async () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft');
+    rig.pump();
+    expect(backend.openModelPicker([{ spec: 'p/m1', provider: 'p', model: 'm1' }], 'p/m1', () => {})).toBe(true); // owned：入底部区视图栈
+    rig.pump();
+    expect(seen(io.bytes)).toContain('切换模型');
+    expect((backend as unknown as { pickerHandle: unknown }).pickerHandle).not.toBeNull();
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-picker', toolName: 'bash', arguments: { command: 'echo PICKER_LOCK' } },
+    });
+    rig.pump();
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    rig.clock.advance(1100);
+    rig.pump();
+    // 修前红：picker 未收——审批层叠在 picker 之上不可见（stack.size === 2）
+    const frame = seen(io.bytes);
+    expect(frame).toContain('要运行下面的命令吗？');
+    expect(frame).toContain('echo PICKER_LOCK');
+    expect((backend as unknown as { pickerHandle: unknown }).pickerHandle).toBeNull(); // picker 已收
+    expect((backend as unknown as { pickerView: unknown }).pickerView).toBeNull();
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1); // 审批层可见恰一层
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+  });
+});

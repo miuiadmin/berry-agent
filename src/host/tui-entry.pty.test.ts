@@ -321,7 +321,7 @@ function hasPtyRelay(): boolean {
 }
 
 /**
- * 隔离宿主 env（本文件各起跑位同律）——从宿主 env 拷贝后剥两组键：
+ * 隔离宿主 env（本文件各起跑位同律）——从宿主 env 拷贝后剥三组键：
  * - `BERRY_AGENT_MODEL`：宿主带无 key 的模型覆盖（如 newapi/glm-5.3）会让凭证态按 provider 键族判负
  *   （newapi 键族是 NEWAPI_API_KEY——`ANTHROPIC_API_KEY` fixture 失效）→ 首启引导面板拦屏卡死测试。
  *   注意不能用「键: undefined」补丁形——该形行为无契约且随 Node 版本漂移（旧版折字面量 "undefined"
@@ -330,11 +330,15 @@ function hasPtyRelay(): boolean {
  *   Apple Terminal 探针触发门以「无复用器」为环境位判据——宿主若正在 tmux / screen / zellij 内，
  *   继承进去会令探针永不发起、B10 探针腿各等满 60s 假红（2026-12-05 落码冷读乙路二轮 F4；
  *   键集与 `shouldProbeAppleTerminalOverSsh` 判据表逐键对应）。
+ * - `BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT`（屏幕模型 B10 逐次覆盖位——07 篇 L322 行尾 2026-12-09
+ *   批注「连带」）：宿主 env 残值会压倒 settings / 缺省的屏幕模式消解（CLI `--no-alt-screen` > env >
+ *   settings > 缺省），继承进去令各用例的屏幕模式前提失真；用例要设显式经 `extraEnv` 注入。
  */
 function isolatedHostEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of [
     'BERRY_AGENT_MODEL',
+    'BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT',
     'TMUX',
     'TMUX_PANE',
     'STY',

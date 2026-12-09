@@ -6224,6 +6224,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       resolve('cancel');
       return;
     }
+    // 晋升前先收在场 full 视图 / picker（2026-12-09 宿主写盘 I/O 异常收敛律连带⑤——07 篇 L322
+    // 行尾批注）：到达路（UiCore.ask 入口）早已扇出 collapseAltScreen，但延后队列的晋升路
+    // （maybePromoteDelayedApprovals）不经过该入口——owned 下在场的 full 视图〔回看器 / 帮助 /
+    // 状态 / 技能开关等〕是同屏换根的引擎根，审批层入栈后叠在其下不可见却独占键面，在场
+    // 按键会结算一条从未看见的审批。与到达路扇出位同一入口（closeAlt + closePicker——幂等），
+    // 两支共用；延后队不分来源会话（任一会话的审批不得叠在开着的 picker 或 full 视图之上）；
+    // inline 下副屏挂起期不晋升，该位零可达——零行为变化。位置定死：signal 已中止早退之后
+    //（零呈现 = 零呈现面副作用，不误收在场视图）、openAskLayer 之前。
+    this.collapseAltScreen();
     // 真正上屏时以当前聚焦会话更新 presentedSessionId（延后期间可能发生过切焦）
     if (request.approvalId !== undefined) {
       const existing = this.approvalOriginNames.get(request.approvalId);
