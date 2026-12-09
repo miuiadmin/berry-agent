@@ -1310,6 +1310,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
    * 按 sessionId 登记（携所属驱动——摘除时的身份闸）；同会话重装配 = 后写覆盖（新驱动无
    * onEvent 即摘）；随驱动处置摘除（manager 会话关闭收口 seam——retire 成功路 + dispose
    * 全量拆解路两路同发）。摘除只认登记所属驱动已 dismantle 的件——旧驱动处置不得摘除新登记。
+   * 后写覆盖 / 不携即摘 / 身份闸摘除三行是规范字面防御位——经会话管理器结构上不可达（驱动
+   * 工厂的唯一调用位在 manager 的登记尾 adopt，旧驱动的处置不晚于新登记的建立）、防手写装配序。
    * 进度 seam 按会话 id 取用；无登记 = 仅通道腿。
    */
   const externalEventSinks = new Map<string, { readonly sink: AgentEventSink; readonly driver: ConversationDriver }>();

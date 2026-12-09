@@ -462,8 +462,9 @@ describe('compaction_progress 两腿同发（04 §2 2026-12-09 上下文压缩�
 
   // 标题如实：本例经 manager 可达路取证——retire 已摘旧登记、open 重装配的驱动不携 onEvent
   // （resume 不回放）；「同会话二次进驱动工厂且携新汇 = 后写覆盖」经 manager 结构上不可达
-  // （open 对在册会话回既有驱动、create / fork 铸新 id、open 无 overrides），实现里的后写覆盖
-  // 与身份闸两行是规范字面防御位、无直接锁。
+  // （驱动工厂的唯一调用位在会话管理器的登记尾 adopt——create / open / fork 共尾：open 对在册
+  // 会话回既有驱动、create / fork 铸新 id；同名重装配须先经 retire / 删除 / 处置封印摘旧驱动），
+  // 实现里的后写覆盖 / 不携即摘 / 身份闸摘除三行是规范字面防御位、无直接锁（不硬凑锁）。
   it('同会话重装配（retire 后 open——resume 不回放 onEvent）：旧登记随 retire 摘除、重装配驱动无汇不残留——旧汇不接新驱动的进度帧', async () => {
     const { rt } = rigRuntime();
     const ws = rigWorkspace();
@@ -579,7 +580,14 @@ describe('compaction_progress 两腿同发（04 §2 2026-12-09 上下文压缩�
       },
     });
     expect(result.message.stopReason).toBe('stop');
-    expect(warnings.some((w) => w.includes('增量回调异常') && w.includes('s-progress-handoff'))).toBe(true);
+    // warn 携交接位 info 的两键：请求标识（model= 段）与会话归因（session= 段——取 metering 声明）
+    // ——两段各锁（变异锚：交接 warn 丢 model 位即红）
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('增量回调异常') && w.includes('model=faux-stack/m1') && w.includes('session=s-progress-handoff'),
+      ),
+    ).toBe(true);
     await rt.shutdown().catch(() => {});
   });
 });
