@@ -723,6 +723,26 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     expect(h.calls.overload).toEqual([]);
   });
 
+  // 直出正例补位（同类余量锁——修前修后恒绿）：上例只证「队空（drain 后）不丢」——「队非空
+  // 未满」的背压中间窗口无锁，可丢档实现成「队非空即弃」即漏。本例在队 2/4 且 sink 不可写时
+  // 连推同两型：照常入队、零让位
+  it('队非空未满期的可丢帧照常入队（直出正例补位）：非队满期让位不发生——「让位只在队满期」的中间窗口', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 4 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'tool_execution_update', toolCallId: 'tc', update: { done: 1 } });
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 });
+    expect(h.core.droppedFrameCount).toBe(0); // 变异锚——队非空即弃（未满也丢）的实现即红
+    h.setSinkWritable(true);
+    expect(h.core.drain()).toBe(4); // hello + replay-end + 两活体帧全数按序冲刷
+    expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'event', 'event']);
+    expect(h.frames.slice(2)).toMatchObject([
+      { kind: 'event', sessionId: 's1', event: { type: 'tool_execution_update', toolCallId: 'tc' } },
+      { kind: 'event', sessionId: 's1', event: { type: 'compaction_progress', stage: 'summarizing' } },
+    ]);
+    expect(h.calls.overload).toEqual([]);
+  });
+
   it('可丢闭集恰三型（判据面直锁）：update 两型与压缩进度型可丢；锚定 / 放行 / 等待 event 帧与线控 / 审批外推帧不可丢', () => {
     const eventFrame = (event: AgentEvent): SdkWireFrame => ({ kind: 'event', sessionId: 's1', seq: 0, event });
     // 恰三型可丢（message_update / tool_execution_update / compaction_progress）
