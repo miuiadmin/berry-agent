@@ -3,7 +3,8 @@
  * 对偶 codex `chatwidget/tui_mode_picker.rs:11-42` + `app/tui_mode_picker.rs:9-33`）。
  *
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'`——
- *   owned 入底部区替换 composer、inline 挂编辑器上方段；零 1049）；
+ *   owned 入底部区替换 composer、草稿保留、零 1049；inline 经 `openPicker`（`PickerOverlayHost`）
+ *   走 1049 恰一次往返）；
  * - **两项与文案**：
  *   1. `scrollback`（`fullscreenTranscript = false`）：终端原生复制、粘贴与滚动回看
  *      （屏幕阅读器与终端原生查找用户的正式退路）；
@@ -81,6 +82,13 @@ export interface TuiModePickerOptions {
   readonly onQuit?: () => void;
   /** 主题快照（缺省 DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
+  /**
+   * 开窗期提示（可选——宿主在 `settings.json` 格式异常期注入）：呈现在标题下副标题位
+   * （按宽折行），选择期内即可见；缺席时不占行、规范脚注位不受影响。编排层
+   * `openTuiModePicker` 按承载模式单落位——仅 inline（1049 副屏承载）注入本位，
+   * owned 承载改发转录区 notify 行。
+   */
+  readonly notice?: string;
 }
 
 /** 页脚键位提示 */
@@ -107,6 +115,7 @@ export class TuiModePicker implements SurfaceView {
     const { items, initialSelectedIndex } = buildTuiModeSelectionItems(options.currentFullscreen);
     this.list = new ListSelectionView({
       title: '下次启动的 TUI 模式',
+      ...(options.notice !== undefined ? { subtitle: options.notice } : {}),
       items,
       initialSelectedIndex,
       theme: options.theme ?? DEFAULT_THEME,

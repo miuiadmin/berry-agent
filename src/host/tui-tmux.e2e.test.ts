@@ -252,8 +252,9 @@ function startTuiSession(dirs?: { dataDir: string; wsDir: string }): TmuxSession
     // 血统 = vitest env → 自起 tmux 服务端 → 合并 env，本地 shell 导出残值会一路透传、TUI
     // 开错库（轻则 /resume 两腿分家 flaky、重则对被劫持真库跑 schema 迁移）——seed 位
     // （BERRY_AGENT_DB_PATH: ''）与 tui-entry.pty / sigterm-e2e / kill-recovery 四件同防御形，
-    // 本 pane TUI 真身位 2026-11-10 补齐批漏补、当批 workflow 对抗验证补上
-    `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH BERRY_AGENT_DATA_DIR='${dataDir}' ` +
+    // 本 pane TUI 真身位 2026-11-10 补齐批漏补、当批 workflow 对抗验证补上；另剥除
+    // BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT 防宿主环境污染 inline 腿
+    `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH -u BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT BERRY_AGENT_DATA_DIR='${dataDir}' ` +
     `BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_MODEL='${MODEL_ID}' BERRY_AGENT_SKIP_UPDATE_CHECK=1 ` +
     // 模型凭证态 env 键 fixture（ob-2——tmux 真窗满足键源在场律，空数据目录
     // 无凭证会让启动引导面板拦住主屏卡死本 e2e；dummy provider 走一般律键）
@@ -998,6 +999,82 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
           !lines.some((line) => line.includes('启用无沙箱模式？')) &&
           lines.some((line) => line.includes('沙箱模式：danger（即刻生效')),
       );
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    '/tui 模式选择器（屏幕模型 B10 第二笔）：标题与两项呈现 → Down+Enter 选定 fullscreen → settings.json 落盘 fullscreenTranscript=true 且屏见回执',
+    async () => {
+      const session = startTuiSession();
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/tui');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        '/tui 副屏进屏（标题 + scrollback (current) + fullscreen + 脚注）',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
+          lines.some((line) => line.includes('scrollback (current)')) &&
+          lines.some((line) => line.includes('fullscreen')) &&
+          lines.some((line) => line.includes('重启后生效；启动旗标仍优先')),
+      );
+      sendKey(session.name, 'Down');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        '/tui 选定收屏回主屏（标题消失 + 回执落屏）',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          !lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
+          lines.some((line) => line.includes('已保存 TUI 模式：全屏视图（fullscreen）')),
+      );
+      const settingsPath = join(session.dataDir, 'settings.json');
+      expect(existsSync(settingsPath)).toBe(true);
+      const saved = JSON.parse(readFileSync(settingsPath, 'utf8')) as { fullscreenTranscript?: unknown };
+      expect(saved.fullscreenTranscript).toBe(true);
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    '/tui 遇坏 settings.json（cr2 MINOR-2）：选择器帧内即见提示（选定前即知不会保存）→ q 取消后主屏无该行、坏文件不被覆写',
+    async () => {
+      // 数据目录提前造好并预置坏文件（/resume 腿同律——TUI 开库前落盘，避开同库竞窗）
+      const dataDir = makeTmpDir('tui-tmux-data-');
+      const wsDir = makeTmpDir('tui-tmux-ws-');
+      const broken = '{ broken at boot';
+      const settingsPath = join(dataDir, 'settings.json');
+      writeFileSync(settingsPath, broken);
+      const session = startTuiSession({ dataDir, wsDir });
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/tui');
+      sendKey(session.name, 'Enter');
+      // inline 1049 承载：提示只落选择器帧内（标题下）——notify 行须待收层复起才补吐，故 inline 不发（真终端可见性判据）
+      await waitForScreen(
+        '/tui 副屏进屏（标题 + 帧内提示行 + 保守沿用 scrollback (current)）',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
+          lines.some((line) => line.includes('当前标注可能已过期，本次选定不会保存')) &&
+          lines.some((line) => line.includes('scrollback (current)')) &&
+          lines.some((line) => line.includes('重启后生效；启动旗标仍优先')) &&
+          !lines.some((line) => line.includes('⚠')), // 选择器帧内无 notify 行形
+      );
+      sendKey(session.name, 'q');
+      await waitForScreen(
+        '/tui 收屏回主屏（标题消失 + footer 复在场）',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('下次启动的 TUI 模式')) && lines.some(isFooterLine),
+      );
+      await sleep(600); // 复起补吐窗（若有 notify 行会在此落屏）——稳态后断言主屏无该行
+      const after = captureLines(session.name);
+      expect(after.some(isFooterLine)).toBe(true);
+      expect(after.some((line) => line.includes('当前标注可能已过期'))).toBe(false); // inline 零 notify——收层后主屏无该行
+      expect(readFileSync(settingsPath, 'utf8')).toBe(broken); // 取消零写盘、坏文件不被覆写
     },
     90_000,
   );

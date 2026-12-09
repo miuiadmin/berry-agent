@@ -221,4 +221,41 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(picker.measure(96)).toBeLessThanOrEqual(4);
     expect(dumpLines(picker, 96).lines.length).toBeLessThanOrEqual(4);
   });
+
+  it('【修前红·cr2 MINOR-2】可选 notice：提示行落在标题下（选择期可见、量高随增），窄宽按宽折行；缺席时零提示行且规范脚注位不变', () => {
+    const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
+    const firstRowOf = (lines: readonly string[]): number =>
+      lines.findIndex((l) => /›\s*1\.\s*scrollback \(current\)/.test(l));
+    const plain = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
+    const plainLines = dumpLines(plain, 108).lines;
+    expect(plainLines.join('\n')).not.toContain('当前标注可能已过期');
+    const plainTitleRow = plainLines.findIndex((l) => l.trim() === '下次启动的 TUI 模式');
+    const plainFirstRow = firstRowOf(plainLines);
+    expect(plainTitleRow).toBeGreaterThanOrEqual(0);
+    expect(plainFirstRow).toBeGreaterThan(plainTitleRow); // 缺席：标题与其后行集之间无提示行
+
+    const withNotice = new TuiModePicker({
+      currentFullscreen: false,
+      onSelect: () => {},
+      onExit: () => {},
+      notice: NOTICE,
+    });
+    // 量高随提示行增 1（宽屏单行）
+    expect(withNotice.measure(108)).toBe(plain.measure(108) + 1);
+    const { grid, lines } = dumpLines(withNotice, 108);
+    const titleRow = lines.findIndex((l) => l.trim() === '下次启动的 TUI 模式');
+    expect(lines[titleRow + 1]?.trim()).toBe(NOTICE); // 提示行紧随标题
+    // 行集整体下移恰 1 行（提示行占位——标题到首行的行距 +1）
+    expect(firstRowOf(lines)).toBe(titleRow + (plainFirstRow - plainTitleRow) + 1);
+    expect(lines[titleRow + 1]).not.toMatch(/scrollback/); // 提示行不吞行集
+    expect(lines.find((l) => l.includes('重启后生效'))?.trim()).toBe(TUI_MODE_FOOTER_NOTE); // 规范脚注位不被挤占
+    // 提示行 dim（副标题样式——与标题 accent/bold 分档）
+    const noticeCell = grid.getCell(titleRow + 1, 0);
+    expect(noticeCell?.style?.dim).toBe(true);
+    expect(noticeCell?.style?.bold).not.toBe(true);
+    // 窄宽（40 列）按宽折行不丢字、不崩
+    const narrow = dumpLines(withNotice, 40).lines.join('');
+    expect(narrow.replace(/\s+/g, '')).toContain(NOTICE.replace(/\s+/g, ''));
+    expect(withNotice.completion()).toBe('active');
+  });
 });

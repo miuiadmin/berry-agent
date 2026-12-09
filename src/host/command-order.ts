@@ -41,6 +41,7 @@ export const PRESENTATION_ORDER: readonly string[] = Object.freeze([
   'copy',
   'export',
   'memory-export',
+  'tui',
   'diff',
   'status',
   'usage',

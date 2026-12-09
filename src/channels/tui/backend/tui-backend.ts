@@ -274,6 +274,7 @@ import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picke
 import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
 import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
+import { TuiModePicker } from '../panels/tui-mode-picker.js';
 import { PickerOverlayHost } from '../panels/picker-surface.js';
 import { DangerTierConfirm, type DangerConfirmPolicyInput } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
@@ -1974,7 +1975,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 取得（句柄带 `requestRepaint` 重画位）；副屏宿主本体归驱动持有。
    */
   private altHandle: FullOverlayHandle | null = null;
-  /** owned 模式下底部区在场 picker 句柄（B8：四枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
+  /** owned 模式下底部区在场 picker 句柄（B8/B10：五枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
   private pickerHandle: OverlayHandle | null = null;
   /** owned 模式下当前用户主动打开的底部区 picker 视图身份（乙 F1：`stack.open` 前置位，供 `syncAttentionTitle` 排除注意态） */
   private pickerView: SurfaceView | null = null;
@@ -4075,14 +4076,24 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 四枚 picker 双模式统一开层（B8——设计稿 §5.4 / §6.1 / §10 B8）：
+   * picker 可开判据（互斥位 + owned 运行态——`openPicker` 守卫与开窗前置落位决策共用单源）：
+   * 既有全屏面板 / 底部区 picker / 视图栈在场（审批·确认·选择浮层）时两模式均不可开；
+   * owned 另须驱动在 running 态。
+   */
+  private canOpenPicker(): boolean {
+    if (this.hasOpenPanel() || this.stack.size > 0) return false;
+    return !this.driver.geometry.ownsScreen || this.driver.lifecycle === 'running';
+  }
+
+  /**
+   * 五枚 picker（`/model` `/thinking` `/permissions` `/theme` `/tui`）双模式统一开层（B8/B10——设计稿 §5.4 / §6.1 / §7.4）：
    * - owned 模式：推入底部区 `ViewStack`（`presentation(): 'inline'` 替换 composer、草稿保留、零 1049）；
    * - inline 模式：维持 `driver.openFull` 1049 往返恰一次，经 `PickerOverlayHost` 呈现 Panel overlay 形。
    */
   private openPicker(createView: (onExit: () => void) => SurfaceView): boolean {
-    if (this.hasOpenPanel()) return false;
+    // 双向互斥判据单源 canOpenPicker
+    if (!this.canOpenPicker()) return false;
     if (this.driver.geometry.ownsScreen) {
-      if (this.driver.lifecycle !== 'running' || this.stack.size > 0) return false;
       this.driver.discardPendingInput('escape+preedit');
       this.disarmBacktrack();
       this.disarmLeaderWindow();
@@ -4235,6 +4246,40 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           onExit,
           onInterrupt: this.onInterrupt,
           onQuit: this.quitFromOverlay(),
+        }),
+    );
+  }
+
+  /**
+   * 开 `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10；
+   * 建在 `ListSelectionView` Panel 面之上——owned 入底部区替换 composer、零 1049，
+   * inline 经 `PickerOverlayHost` 走 1049 往返恰一次；返 boolean 与 `openThinking` 同律）。
+   *
+   * 可选 `notice`（cr2 MINOR-2——宿主在 `settings.json` 格式异常期注入的「本次选定不会保存」提示文案）：
+   * 同一文案按承载模式**单落位、恰一处可见**——
+   * - owned（底部区承载）：只发转录区 notify warn（选择器上方即可见），选择器不带帧内提示；
+   * - inline（1049 副屏承载）：只落选择器标题下的帧内提示行——notify 行须待收层复起才补吐，发了徒留一行。
+   * 提示随选择器开窗落位：占用拒开时不出现（占用回执归宿主位）。
+   */
+  openTuiModePicker(
+    currentFullscreen: boolean,
+    onSelect: (fullscreenTranscript: boolean) => void,
+    notice?: string,
+  ): boolean {
+    const owned = this.driver.geometry.ownsScreen;
+    const frameNotice = notice !== undefined && !owned ? notice : undefined;
+    if (notice !== undefined && owned && this.canOpenPicker()) {
+      this.notify(notice, { level: 'warn' });
+    }
+    return this.openPicker(
+      (onExit) =>
+        new TuiModePicker({
+          currentFullscreen,
+          onSelect,
+          theme: this.theme,
+          onExit,
+          onQuit: this.quitFromOverlay(),
+          ...(frameNotice !== undefined ? { notice: frameNotice } : {}),
         }),
     );
   }
