@@ -407,9 +407,11 @@ class ObsServiceImpl implements ObsService {
       if (now - lastFiredAt < cooldownMs) return;
 
       try {
-        // ObsNotifyFace 面（词面独立——notify(message, opts) 单方法）
+        // ObsNotifyFace 面（词面独立——notify / formatTokens 两法）
+        // 花销数经面注入的格式化器（07 篇 L278 token 计数一律紧凑形——12,345 → 12.3K）；
+        // 阈值数维持配置精确值（非计量读数位）
         this.notify.notify(
-          `[obs] 当前小时 token 花销 ${mainBillable} 已超阈值 ${rule.thresholdTokens}（主计费桶 input+output；cache 桶不计）`,
+          `[obs] 当前小时 token 花销 ${this.notify.formatTokens(mainBillable)} 已超阈值 ${rule.thresholdTokens}（主计费桶 input+output；cache 桶不计）`,
           { level: 'warn' },
         );
       } catch (err) {

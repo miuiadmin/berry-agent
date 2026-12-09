@@ -2605,7 +2605,9 @@ function makeObsPlugin(deps: CorePluginHostDeps): CorePluginReference {
       const service = createObsService({
         dbPath: join(dataDir, 'data', 'obs', 'rollup.db'),
         events,
-        notify: deps.obsNotify ?? { notify: () => undefined },
+        // 缺省回退（装配位未注入通知面——测试与诊断形）：notify 无操作；formatTokens 取恒等形
+        // ——该路本就不出告警文案，不引 channels 边（07 篇 L278 token 计数一律紧凑形 ②(g)）
+        notify: deps.obsNotify ?? { notify: () => undefined, formatTokens: (n) => String(n) },
         audience: deps.obsAudience ?? { hasAudience: () => false },
         ...(alerts.length > 0 ? { alerts } : {}),
         warn,

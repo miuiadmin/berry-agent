@@ -16,7 +16,13 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { ACTIVE_MARKER_BASENAME } from './single-instance.js';
-import { assembleHostStack, createControlOpensFor, readDoorsSegmentLive, readTriggerOpensLive } from './assembly.js';
+import {
+  assembleHostStack,
+  createControlOpensFor,
+  obsNotifyFaceOf,
+  readDoorsSegmentLive,
+  readTriggerOpensLive,
+} from './assembly.js';
 import type { AssemblySuccess } from './assembly.js';
 import type { CorePluginReference } from './loader.js';
 import type { PluginContext } from './plugin-context.js';
@@ -4405,5 +4411,20 @@ describe('命令面任务门位装配（2026-12-02 TUI 对标 Codex 批 R27—�
     } finally {
       await assembly.runtime.shutdown();
     }
+  });
+});
+
+describe('obs 通知面装配（07 篇 L278 token 计数一律紧凑形 ②(g)——格式化器经宿主窄面注入）', () => {
+  it('【修前红】obsNotifyFaceOf：notify 经 obs 源转发 channels.notify；formatTokens = 宿主紧凑形单源（12345 → 12.3K）', () => {
+    const seen: unknown[][] = [];
+    const face = obsNotifyFaceOf({
+      notify: ((...args: unknown[]) => {
+        seen.push(args);
+      }) as unknown as Parameters<typeof obsNotifyFaceOf>[0]['notify'],
+    });
+    expect(face.formatTokens(12_345)).toBe('12.3K'); // 修前：面无 formatTokens（obs 件自带裸整数）
+    expect(face.formatTokens(1_234_567)).toBe('1.23M');
+    face.notify('[obs] 当前小时 token 花销 12.3K 已超阈值 1000', { level: 'warn' });
+    expect(seen).toEqual([['obs', '[obs] 当前小时 token 花销 12.3K 已超阈值 1000', { level: 'warn' }]]);
   });
 });

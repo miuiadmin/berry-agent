@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseError, type SessionEvent } from '../../src/contracts/index.js';
 import { openAuxDatabase } from '../../src/persist/index.js';
 import { openRollupDatabase } from './db.js';
+import { formatTokensCompact } from '../../src/channels/index.js';
 import { createObsService } from './service.js';
 import type { ObsAlertRule, ObsEventsFace, ObsNotifyFace, ObsService } from './types.js';
 
@@ -71,6 +72,11 @@ class FakeNotify implements ObsNotifyFace {
       throw new Error('notify 面炸了');
     }
     this.calls.push({ message, ...(opts?.level !== undefined ? { level: opts.level } : {}) });
+  }
+
+  /** token 花销读数格式化（面必填位——取宿主同款紧凑形，装配位注入的单源在此以同一函数代） */
+  formatTokens(n: number): string {
+    return formatTokensCompact(n);
   }
 }
 
@@ -319,6 +325,26 @@ describe('② 闭日物化：只在闭日后、跨日无新事件也物化', () 
 });
 
 describe('③ 告警：只通知不执法 + 冷却 + 观众前置', () => {
+  it('【修前红】告警「花销」数经通知面 formatTokens 格式化（12345 → 12.3K——07 篇 L278 token 计数一律紧凑形 ②(g)）；阈值数维持配置精确值', () => {
+    const h0 = Date.UTC(2026, 8, 7, 8);
+    usage(h0 + 1000, { input: 6_000, output: 6_345 }); // 主计费桶 12,345 > 1,000
+    const service = make({ alerts: [{ kind: 'token_spend_hourly', thresholdTokens: 1_000, cooldownMs: 5 * 60_000 }] });
+    nowMs = h0 + 10 * 60_000;
+    service.refresh();
+    expect(notify.calls).toHaveLength(1); // 修前：面无 formatTokens——异常被既有 try/catch 吞成「告警不发」
+    expect(notify.calls[0]!.message).toContain('token 花销 12.3K 已超阈值 1000');
+    expect(notify.calls[0]!.message).not.toContain('12,345');
+    service.dispose();
+  });
+
+  it('ObsNotifyFace.formatTokens 必填——缺席即类型红（下方 @ts-expect-error 指令一旦「未使用」即 tsc 红：面被改回可选时本锁自红）', () => {
+    // @ts-expect-error 面缺 formatTokens（07 篇 L278 ②(g)；03 篇 §10 L1070 对端）——必填位的类型面锁
+    const missing: ObsNotifyFace = { notify: () => undefined };
+    expect(missing).toBeDefined();
+    const full: ObsNotifyFace = { notify: () => undefined, formatTokens: formatTokensCompact };
+    expect(full.formatTokens(12_345)).toBe('12.3K');
+  });
+
   it('超阈 notify warn；冷却窗内抑制；窗过重发', () => {
     const h0 = Date.UTC(2026, 8, 7, 8);
     usage(h0 + 1000, { input: 60, output: 50 }); // 主计费桶 110 > 100
