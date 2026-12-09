@@ -700,6 +700,29 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'ack']);
   });
 
+  // 直出正例（同类余量锁——修前修后恒绿；04 §2 同日批注 ⑥「出站队列满队解除后照常出队」）：
+  // 上例只钉满队期让位——可丢档被误当恒丢档（非队满期也丢）对后两型无人拦（首型另有正例类）。
+  // 满队解除后（sink 可写 + 队空）连推同两型：让位只在队满期，非背压期照常出队到达 sink
+  it('满队解除后进度帧照常出队（直出正例）：tool_execution_update / compaction_progress 在非队满期直达 sink、零让位零过载', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 3 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }); // 队 3 满
+    h.core.handleRequest({ verb: 'prompt', sessionId: 's1', messageId: 'm-1', content: 'x' }); // 进度帧被让位
+    expect(h.core.droppedFrameCount).toBe(1);
+    h.setSinkWritable(true);
+    expect(h.core.drain()).toBe(3); // 队清——背压解除
+    h.frames.length = 0; // 只看解除后的帧
+    h.core.pushEvent('s1', { type: 'tool_execution_update', toolCallId: 'tc', update: { done: 1 } });
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'done', startedAt: 1 });
+    expect(h.frames).toMatchObject([
+      { kind: 'event', sessionId: 's1', event: { type: 'tool_execution_update', toolCallId: 'tc' } },
+      { kind: 'event', sessionId: 's1', event: { type: 'compaction_progress', stage: 'done' } },
+    ]); // 按到达序恰两帧——变异锚：任一型被改成无条件丢即缺帧而红
+    expect(h.core.droppedFrameCount).toBe(1); // 非队满期零让位（计数停在上例让位的那一枚）
+    expect(h.calls.overload).toEqual([]);
+  });
+
   it('可丢闭集恰三型（判据面直锁）：update 两型与压缩进度型可丢；锚定 / 放行 / 等待 event 帧与线控 / 审批外推帧不可丢', () => {
     const eventFrame = (event: AgentEvent): SdkWireFrame => ({ kind: 'event', sessionId: 's1', seq: 0, event });
     // 恰三型可丢（message_update / tool_execution_update / compaction_progress）

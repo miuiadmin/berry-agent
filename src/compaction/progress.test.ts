@@ -515,7 +515,7 @@ describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义�
 /* ---------------- (d) 节流（假钟 + 假回调序列差分锁） ---------------- */
 
 describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing 增量帧）', () => {
-  it('或判据差分：首枚文本增量即发；其后距上枚增量帧 ≥ 250ms 或比率增量 ≥ 0.02 满足其一即发；无新增文本不发；钳于预算后读数不越', async () => {
+  it('或判据差分：首枚文本增量即发；其后距上枚增量帧 ≥ 250ms 或比率增量 ≥ 0.02 满足其一即发；无新增文本不发〔含被压读数满 250ms 后原样重报不发——闸基准 = 迄今见过的全文〕；钳于预算后读数不越', async () => {
     const long = 'x'.repeat(2_100);
     let rig!: ReturnType<typeof makeRig>;
     rig = makeRig([
@@ -525,18 +525,24 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
           onProgress?.(text);
         };
         report(1_000, long.slice(0, 20)); // 首枚文本增量 → 发（比率 0.01 < 0.02、距起点 0ms 亦发——首枚无「上枚」）
-        report(1_010, long.slice(0, 110)); // Δ0.045 ≥ 0.02 → 发（比率判据）
-        report(1_020, long.slice(0, 151)); // Δ0.0205 ≥ 0.02 → 发
-        report(1_030, long.slice(0, 160)); // Δ0.0045 / 10ms → 不发
-        report(1_030, long.slice(0, 160)); // 无新增文本 → 不发
-        report(1_260, long.slice(0, 164)); // 距上枚 240ms / Δ0.0065 → 不发（时间判据未达 250）
-        report(1_269, long.slice(0, 165)); // 距上枚 249ms / Δ0.007 → 不发（有新增文本而时间判据差 1ms）
-        report(1_270, long.slice(0, 166)); // 距上枚恰 250ms → 发（时间判据——≥ 非 >）
-        report(1_271, long.slice(0, 170)); // 1ms / Δ0.002 → 不发
-        report(1_521, long.slice(0, 171)); // 距上枚 251ms → 发
-        report(1_800, long.slice(0, 171)); // 无新增文本 → 不发（距上枚 279ms 满足时间判据亦不发——无新增文本优先）
-        report(1_801, long.slice(0, 2_100)); // 越预算：钳于 2000 → 发（Δ0.914）
-        report(1_802, long.slice(0, 2_100)); // 无新增文本 → 不发
+        // 闸基准三连（判别力锁——修前修后恒绿）：闸的基准 = 迄今见过的全文（每次回调都前移、被节流
+        // 压掉的读数也计入）。变异锚：基准改成「上枚已发帧的全文」→ 被压读数不前移基准 → 其原样
+        // 重报被当成新文本、又满足时间判据而误发，即与下方已发序列对撞而红
+        report(1_010, long.slice(0, 30)); // Δ10 / 10ms → 被节流压掉（两判据皆未达；基准照常前移到 30 字符全文）
+        report(1_300, long.slice(0, 30)); // 被压读数满 290ms 后原样重报 → 不发（无新增文本优先于时间判据）
+        report(1_301, long.slice(0, 40)); // 有新增文本 / 距上枚已发帧 301ms → 发（时间判据——闸只拦原样重报、不卡后续新文本）
+        report(1_310, long.slice(0, 130)); // 自上枚已发帧〔40〕起 Δ0.045 ≥ 0.02 → 发（比率判据）
+        report(1_320, long.slice(0, 171)); // Δ0.0205 ≥ 0.02 → 发
+        report(1_330, long.slice(0, 180)); // Δ0.0045 / 10ms → 不发
+        report(1_330, long.slice(0, 180)); // 无新增文本 → 不发
+        report(1_560, long.slice(0, 184)); // 距上枚 240ms / Δ0.0065 → 不发（时间判据未达 250）
+        report(1_569, long.slice(0, 185)); // 距上枚 249ms / Δ0.007 → 不发（有新增文本而时间判据差 1ms）
+        report(1_570, long.slice(0, 186)); // 距上枚恰 250ms → 发（时间判据——≥ 非 >）
+        report(1_571, long.slice(0, 190)); // 1ms / Δ0.002 → 不发
+        report(1_821, long.slice(0, 191)); // 距上枚 251ms → 发
+        report(2_100, long.slice(0, 191)); // 无新增文本 → 不发（距上枚 279ms 满足时间判据亦不发——无新增文本优先）
+        report(2_101, long.slice(0, 2_100)); // 越预算：钳于 2000 → 发（Δ0.9045）
+        report(2_102, long.slice(0, 2_100)); // 无新增文本 → 不发
         return long.slice(0, 1_800);
       },
     ]);
@@ -545,17 +551,20 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
     const increments = rig.frames.filter(
       (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
     );
+    // 已发序列头两枚 = 闸基准三连的落点（首枚 + 新文本 301ms 那枚；被压读数与其原样重报皆不在列）
     expect(increments.map((f) => [f.at, f.event.generatedChars, f.event.targetChars])).toEqual([
       [1_000, 20, 2_000],
-      [1_010, 110, 2_000],
-      [1_020, 151, 2_000],
-      [1_270, 166, 2_000],
-      [1_521, 171, 2_000],
-      [1_801, 2_000, 2_000],
+      [1_301, 40, 2_000],
+      [1_310, 130, 2_000],
+      [1_320, 171, 2_000],
+      [1_570, 186, 2_000],
+      [1_821, 191, 2_000],
+      [2_101, 2_000, 2_000],
     ]);
     // 阶段帧与终帧不受节流、必发（同一拍内 planning → summarizing 紧连；writing / done 紧随其后）
     expect(stagesOf(rig.frames)).toEqual([
       'planning',
+      'summarizing',
       'summarizing',
       'summarizing',
       'summarizing',

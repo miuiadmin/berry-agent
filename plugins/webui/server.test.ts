@@ -58,6 +58,7 @@ import type {
 } from './index.js';
 import { mountWebui } from './server.js';
 import { WEBUI_ENDPOINTS as WEBUI_ENDPOINTS_SERVER, type WebuiMessageItem } from './types.js';
+import type { WebuiRouteRegistrar, WebuiRouteSseOptions } from './types.js';
 import { WEBUI_ENDPOINTS as WEBUI_ENDPOINTS_CLIENT } from './client/protocol.js';
 
 /**
@@ -532,6 +533,32 @@ async function expectSilence(reader: SseReader): Promise<void> {
   expect(await reader.next()).toBeUndefined();
 }
 
+/**
+ * 面级开流选项探针（注册器外包装位）：会话事件流路由的 handler 收到的 ctx 换成
+ * openSse 记录形——开流选项入账后原样透传面级 openSse（零行为改动，只观测
+ * 注入位实参的判据面）。
+ */
+function openSseProbe(
+  captured: Array<WebuiRouteSseOptions | undefined>,
+): (register: WebuiRouteRegistrar) => WebuiRouteRegistrar {
+  return (register) => (descriptor) =>
+    register(
+      descriptor.path !== WEBUI_ENDPOINTS_SERVER.sessionEvents
+        ? descriptor
+        : {
+            ...descriptor,
+            handler: (req, res, ctx) =>
+              descriptor.handler(req, res, {
+                ...ctx,
+                openSse: (response, opts) => {
+                  captured.push(opts);
+                  return ctx.openSse(response, opts);
+                },
+              }),
+          },
+    );
+}
+
 /** node:http 裸请求（Host/Origin/cookie 防线测试位——fetch 禁改受限头） */
 function rawRequest(
   port: number,
@@ -564,15 +591,16 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
   let token: string;
   let dir: string | undefined;
 
-  /** 单装配（面注册器直注——结构兼容互证位） */
+  /** 单装配（面注册器直注——结构兼容互证位；wrapRegister = 注册器外包装位——开流选项探针用） */
   const rig = async (
     deps: WebuiDeps,
     mount?: WebuiMountOptions,
+    wrapRegister?: (register: WebuiRouteRegistrar) => WebuiRouteRegistrar,
   ): Promise<{ face: SdkHttpFaceHandle; webui: WebuiMountHandle; port: number; token: string }> => {
     const f = createSdkHttpFace({ config: { tcp: { host: '127.0.0.1', port: 0 } }, bridge: makeBridge() });
     // face.register（SdkRouteRegistrar）直注 WebuiMountDeps.register——
     // 方向性结构兼容（WebuiRouteDescriptor 可赋值 SdkRouteDescriptor）
-    const w = mountWebui({ ...deps, register: f.register }, mount);
+    const w = mountWebui({ ...deps, register: wrapRegister?.(f.register) ?? f.register }, mount);
     const info = await f.start();
     return { face: f, webui: w, port: info.tcp[0]!.port, token: f.token };
   };
@@ -581,6 +609,7 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
     readonly extraDeps?: Pick<WebuiDeps, 'staticDir'>;
     readonly mount?: WebuiMountOptions;
     readonly stubOpts?: Parameters<typeof makeDeps>[0];
+    readonly wrapRegister?: (register: WebuiRouteRegistrar) => WebuiRouteRegistrar;
   }): Promise<void> => {
     // 重启面（静态面在场例）：先收口旧面——监听不泄漏
     if (face !== undefined) {
@@ -588,7 +617,7 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
       await face.stop();
     }
     stub = makeDeps(opts?.stubOpts);
-    const r = await rig({ ...stub.deps, ...opts?.extraDeps }, opts?.mount);
+    const r = await rig({ ...stub.deps, ...opts?.extraDeps }, opts?.mount, opts?.wrapRegister);
     face = r.face;
     webui = r.webui;
     port = r.port;
@@ -1759,6 +1788,77 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
       expect(isDroppableEnvelope(env)).toBe(DROPPABLE_DISPLAY_EVENT_TYPES.has(type));
     },
   );
+
+  // 信封族合取项锁（逐词——上例只走 display 族）：谓词去掉族合取项（只剩事件词清单）即
+  // session 镜像族信封只要载荷位是三型事件词也被判可丢（durable 镜像帧背压期让位）而无人
+  // 拦。本例遍历联合全词逐词断言：session 镜像族信封恒不可丢——与载荷位事件词无关
+  it.each(Object.keys(ALL_AGENT_EVENT_TYPES) as AgentEvent['type'][])(
+    '信封族合取项逐词锁：%s——session 镜像族信封的谓词结果恒 false',
+    (type) => {
+      const env = { kind: 'session', sessionId: 's-1', payload: { type } } as unknown as WebuiEnvelope;
+      expect(isDroppableEnvelope(env)).toBe(false);
+    },
+  );
+
+  it('信封族合取项锁——notify / status 族信封恒不可丢（载荷位带三型事件词亦然：族合取项对全部非 display 族生效）', () => {
+    for (const type of DROPPABLE_DISPLAY_EVENT_TYPES) {
+      // 判据面构造（强制转型）：notify / status 族载荷本无事件词位——以此钉「谓词先看族、
+      // 不看载荷」（变异锚 = 去掉族合取项即红）
+      const notify = { kind: 'notify', payload: { type } } as unknown as WebuiEnvelope;
+      const status = { kind: 'status', sessionId: 's-1', payload: { type } } as unknown as WebuiEnvelope;
+      expect(isDroppableEnvelope(notify)).toBe(false);
+      expect(isDroppableEnvelope(status)).toBe(false);
+    }
+    // 真形状各一枚（面内实际会流过的信封——恒不可丢）
+    expect(isDroppableEnvelope({ kind: 'notify', payload: { message: 'm' } })).toBe(false);
+    expect(isDroppableEnvelope({ kind: 'status', sessionId: 's-1', payload: { status: 'idle' } })).toBe(false);
+  });
+
+  it('面级开流注入位逐词锁：会话事件流开流带 droppable——对三型（message_update / tool_execution_update / compaction_progress）为真、对其余 display 族信封与全部非 display 族信封为假', async () => {
+    // 注入位 + 判据面合锁（修前修后恒绿）：谓词锁只证 isDroppableEnvelope「怎么判」，不证
+    // 面级开流位「真的把它注入了」——wiring 遗漏方向虽 fail-safe（droppable 不注入 = 永不
+    // 丢），名实却会脱节（谓词锁全绿而 shedding 从不生效）。本例经注册器外包装位取开流
+    // 实参直锁（变异锚：开流不带选项 / 注入谓词窄到只剩 message_update / 放宽 即红）。
+    // 界注记不变：真背压下的真丢帧路径不可确定性实测、不由本锁辖——本锁只辖注入位的判据
+    // 面；背压期的让位路径由 sdk/http 背压例按词覆盖
+    const captured: Array<WebuiRouteSseOptions | undefined> = [];
+    await boot({ wrapRegister: openSseProbe(captured) });
+    const reader = await openSse(port, 's-1', token);
+    try {
+      // 开流位恰经一次、实参在场（先断言在场——缺席取断言红，不走解引用崩溃红）
+      expect(captured).toHaveLength(1);
+      const options = captured[0];
+      expect(options).toBeDefined();
+      expect(typeof options?.droppable).toBe('function');
+      const droppable = options!.droppable!;
+      // 三型为真（逐词）
+      for (const type of DROPPABLE_DISPLAY_EVENT_TYPES) {
+        expect(droppable({ kind: 'display', sessionId: 's-1', payload: { type } })).toBe(true);
+      }
+      // 其余 display 族信封为假（逐词——注入谓词被放宽即红）
+      for (const type of Object.keys(ALL_AGENT_EVENT_TYPES) as AgentEvent['type'][]) {
+        if (DROPPABLE_DISPLAY_EVENT_TYPES.has(type)) continue;
+        expect(droppable({ kind: 'display', sessionId: 's-1', payload: { type } })).toBe(false);
+      }
+      // ask/settled display 帧不弃（决策通知非可再生物）
+      const askSettled: WebuiEnvelope = {
+        kind: 'display',
+        sessionId: 's-1',
+        payload: { type: 'ask/settled', sessionId: 's-1', kind: 'input', question: 'Q', outcome: 'cancelled' },
+      };
+      expect(droppable(askSettled)).toBe(false);
+      // 非 display 族恒不可丢（族合取项——session 镜像族载荷位即便是三型事件词亦然；
+      // notify / status 族各一枚真形状）
+      for (const type of DROPPABLE_DISPLAY_EVENT_TYPES) {
+        expect(droppable({ kind: 'session', sessionId: 's-1', payload: { type } })).toBe(false);
+      }
+      expect(droppable({ kind: 'notify', payload: { message: 'm' } })).toBe(false);
+      expect(droppable({ kind: 'status', sessionId: 's-1', payload: { status: 'idle' } })).toBe(false);
+      await expectSilence(reader); // 探针零行为改动——开流照常（静默流不哑不炸）
+    } finally {
+      reader.abort();
+    }
+  });
 
   it('compaction_progress 经桥落 display 族（非终结活体——SSE 外推信封族别锁；变异锚——桥把新词归终结型落 session 族即红）', async () => {
     const reader = await openSse(port, 's-1', token);
