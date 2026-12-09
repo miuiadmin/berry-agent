@@ -9,15 +9,17 @@ import { describe, expect, it } from 'vitest';
 import { fauxProvider } from './index.js';
 // pi-ai 1.0 起 TranscriptContext 不再携带独立 systemPrompt 字段（normalizeContext
 // 折叠进 messages 头部 system message）——提示词面改经包公开 helper 提取
-import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, fauxAssistantMessage, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import type {
   AssistantMessage as PiAssistantMessage,
+  AssistantMessageEvent,
+  AssistantMessageEventStream,
   TranscriptContext,
   SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import type { AssistantMessage, Message } from '../contracts/index.js';
 import { BaseError } from '../contracts/index.js';
-import { createLlmRuntime } from './runtime.js';
+import { createLlmRuntime, type LlmRuntime } from './runtime.js';
 import { createLlmService, type LlmServiceOptions } from './complete.js';
 import { budgetAdvisoryLevel, BUDGET_ADVISORY_THRESHOLDS, SUBAGENT_RESERVE_THRESHOLD } from './complete.js';
 import { InFlightTracker } from './inflight.js';
@@ -425,5 +427,287 @@ describe('listModels / getModel / classifyError（窗口携带——批 C·③�
     const { service } = makeCatalogService();
     expect(Object.hasOwn(service, 'isContextOverflowFor')).toBe(false);
     expect((service as unknown as Record<string, unknown>)['isContextOverflowFor']).toBeUndefined();
+  });
+});
+
+/* ---------------- 增量回调 onProgress（04 §3.7 2026-12-09 上下文压缩进度呈现批注） ---------------- */
+
+/** 让出一拍宏任务（受控流的事件消费全在微任务序——推入后让微任务排空再断言） */
+const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** pi-ai 面流中消息（content 块数组——受控流事件载荷用；stopReason 位不被消费面读取） */
+function partialOf(content: PiAssistantMessage['content']): PiAssistantMessage {
+  return {
+    role: 'assistant',
+    content,
+    usage: NO_USAGE,
+    stopReason: 'stop',
+    timestamp: 1,
+  } as unknown as PiAssistantMessage;
+}
+
+/** thinking / text 内容块工厂（受控流脚本用——类型收口在此单点） */
+const th = (value: string): PiAssistantMessage['content'][number] => ({ type: 'thinking', thinking: value });
+const tx = (value: string): PiAssistantMessage['content'][number] => ({ type: 'text', text: value });
+
+/** 终态消息（受控流 done 事件载荷：thinking 块 + 两段文本块） */
+function finalOf(): PiAssistantMessage {
+  return partialOf([th('让我想想'), tx('摘要'), tx('后段')]);
+}
+
+/**
+ * 受控流脚本（start → thinking 期 → text_start｜pause「首 token 前」→ 文本增量与第二文本块
+ * 逐枚｜每枚后 pause → done）。pause 回调被 await——测试在其间断言回调账（逐事件到达形）。
+ */
+async function runScript(
+  stream: AssistantMessageEventStream,
+  pause: (phase: 'before-first-token' | 'after-delta') => Promise<void>,
+): Promise<void> {
+  const thinkingDone = [th('让我想想')];
+  const lead: AssistantMessageEvent[] = [
+    { type: 'start', partial: partialOf([]) },
+    { type: 'thinking_start', contentIndex: 0, partial: partialOf([th('')]) },
+    { type: 'thinking_delta', contentIndex: 0, delta: '让我想想', partial: partialOf(thinkingDone) },
+    { type: 'thinking_end', contentIndex: 0, content: '让我想想', partial: partialOf(thinkingDone) },
+    { type: 'text_start', contentIndex: 1, partial: partialOf([...thinkingDone, tx('')]) },
+  ];
+  for (const event of lead) {
+    stream.push(event);
+    await tick();
+  }
+  await pause('before-first-token');
+  const deltas: AssistantMessageEvent[] = [
+    { type: 'text_delta', contentIndex: 1, delta: '摘要', partial: partialOf([...thinkingDone, tx('摘要')]) },
+    { type: 'text_end', contentIndex: 1, content: '摘要', partial: partialOf([...thinkingDone, tx('摘要')]) },
+    { type: 'text_start', contentIndex: 2, partial: partialOf([...thinkingDone, tx('摘要'), tx('')]) },
+    {
+      type: 'text_delta',
+      contentIndex: 2,
+      delta: '后段',
+      partial: partialOf([...thinkingDone, tx('摘要'), tx('后段')]),
+    },
+  ];
+  for (const event of deltas) {
+    stream.push(event);
+    await tick();
+    await pause('after-delta');
+  }
+  stream.push({ type: 'done', reason: 'stop', message: finalOf() });
+}
+
+/**
+ * 探针流（迭代器被取用即记账——「complete 是否走流式事件消费」的直接观测位）+ 模型层
+ * 替身服务：`runtime.models.streamSimple` 恒回 `current` 指向的流（测试逐例换装）。
+ * 替身停在模型层（mock 只停模型层纪律）且直达 complete 的消费面——不经 pi-ai lazyStream
+ * 转发层（转发层自身会迭代 provider 流，provider 位探针会失真）。
+ */
+function makeProbeService(overrides: Partial<LlmServiceOptions> = {}) {
+  let current: AssistantMessageEventStream = createAssistantMessageEventStream();
+  const model = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] }).models[0]!;
+  const runtime = {
+    models: { streamSimple: () => current },
+    resolveModel: () => model,
+    listModels: () => [model],
+  } as unknown as LlmRuntime;
+  const service = createLlmService({
+    runtime,
+    defaultModel: () => 'faux-probe/m1',
+    retry: { enabled: false, maxRetries: 0, baseDelayMs: 1 },
+    ...overrides,
+  });
+  /** 换装探针流：零事件、迭代即记账、result() 直回指定终值 */
+  const probe = (final: PiAssistantMessage): { iterations: () => number } => {
+    let count = 0;
+    current = {
+      [Symbol.asyncIterator]() {
+        count += 1;
+        return (async function* () {})();
+      },
+      result: () => Promise.resolve(final),
+    } as unknown as AssistantMessageEventStream;
+    return { iterations: () => count };
+  };
+  /** 换装官方受控流（测试逐事件推入） */
+  const controlled = (): AssistantMessageEventStream => {
+    current = createAssistantMessageEventStream();
+    return current;
+  };
+  /** 换装自定义流（合成形——终值可取时刻与事件排空时刻分立的锁用） */
+  const install = (stream: AssistantMessageEventStream): void => {
+    current = stream;
+  };
+  return { service, probe, controlled, install };
+}
+
+describe('complete：增量回调 onProgress（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②③⑤）', () => {
+  it('(b) 在场 onProgress：受控流逐事件到达——回调序列为迄今全文的单调增长形（文本块拼接、thinking 块不计；thinking 期与首 token 前零回调、首枚回调全文非空）；终值与无回调形同值', async () => {
+    const seen: string[] = [];
+    // 受控流先换装再起补全（streamSimple 在 complete 调用的同步段被调——晚换装即错流）
+    const a = makeProbeService();
+    const streamA = a.controlled();
+    const pending = a.service.complete({ messages: [userMsg('摘要这段')], onProgress: (text) => seen.push(text) });
+    const seenAtPause: string[][] = [];
+    await runScript(streamA, async () => {
+      seenAtPause.push([...seen]);
+    });
+    const withCallback = await pending;
+    // 首 token 前（thinking 期 + text_start）零回调；其后逐增量到达——text_end / 次 text_start
+    // 不是文本增量（零回调），两枚 text_delta 各到一枚
+    expect(seenAtPause[0]).toEqual([]);
+    expect(seenAtPause.slice(1)).toEqual([['摘要'], ['摘要'], ['摘要'], ['摘要', '摘要后段']]);
+    // 单调增长形：文本块拼接串、thinking 块不计、首枚回调全文非空
+    expect(seen).toEqual(['摘要', '摘要后段']);
+    expect(seen.every((text, i) => text.length > 0 && (i === 0 || text.startsWith(seen[i - 1]!)))).toBe(true);
+    // 终值仍取终态消息——与无回调形同值
+    const b = makeProbeService();
+    const streamB = b.controlled();
+    const bare = b.service.complete({ messages: [userMsg('摘要这段')] });
+    await runScript(streamB, async () => {});
+    expect((await bare).message).toEqual(withCallback.message);
+    expect(withCallback.message.stopReason).toBe('stop');
+  });
+
+  it('(b′) 空增量不是文本增量：空 delta 的 text_delta 零回调（首枚回调全文非空——odd provider 形防御位）', async () => {
+    const seen: string[] = [];
+    const rig = makeProbeService();
+    const stream = rig.controlled();
+    const pending = rig.service.complete({ messages: [userMsg('x')], onProgress: (text) => seen.push(text) });
+    stream.push({ type: 'start', partial: partialOf([]) });
+    stream.push({ type: 'text_start', contentIndex: 0, partial: partialOf([tx('')]) });
+    stream.push({ type: 'text_delta', contentIndex: 0, delta: '', partial: partialOf([tx('')]) });
+    await tick();
+    expect(seen).toEqual([]); // 空增量——零回调
+    stream.push({ type: 'text_delta', contentIndex: 0, delta: 'a', partial: partialOf([tx('a')]) });
+    await tick();
+    expect(seen).toEqual(['a']);
+    stream.push({ type: 'done', reason: 'stop', message: partialOf([tx('a')]) });
+    expect((await pending).message.stopReason).toBe('stop');
+  });
+
+  it('(b″) 消费是补全路径的一部分：终值先于事件流排空可取时，补全仍等增量全部上报后才 resolve（终值返回后无迟到回调）', async () => {
+    const rig = makeProbeService();
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    const reported: string[] = [];
+    let resolved = false;
+    // 合成流：result() 即回终值，事件流在第二枚增量前挂起（事件排空晚于终值可取的形）
+    const stream = {
+      [Symbol.asyncIterator]() {
+        return (async function* () {
+          yield { type: 'text_delta', contentIndex: 0, delta: 'a', partial: partialOf([tx('a')]) };
+          await gate;
+          yield { type: 'text_delta', contentIndex: 0, delta: 'b', partial: partialOf([tx('ab')]) };
+        })();
+      },
+      result: () => Promise.resolve(partialOf([tx('ab')])),
+    } as unknown as AssistantMessageEventStream;
+    rig.install(stream);
+    const pending = rig.service
+      .complete({
+        messages: [userMsg('x')],
+        onProgress: (text) => {
+          reported.push(text);
+        },
+      })
+      .then((result) => {
+        resolved = true;
+        return result;
+      });
+    await tick();
+    expect(resolved).toBe(false); // 增量未全部上报——补全未 resolve
+    expect(reported).toEqual(['a']);
+    openGate();
+    const result = await pending;
+    expect(resolved).toBe(true);
+    expect(reported).toEqual(['a', 'ab']);
+    expect(result.message.stopReason).toBe('stop');
+  });
+
+  it('(c) 缺席 = 零回调、结果不变；现行消费形态零变（流不被迭代——result() 直取；在场形对照迭代恰一次）', async () => {
+    const callbacks: string[] = [];
+    // 在场形：探针流被迭代恰一次（修前红锚——修前 onProgress 被忽略、零迭代）
+    const present = makeProbeService();
+    const presentProbe = present.probe(messageOf('stop'));
+    const withCallback = await present.service.complete({
+      messages: [userMsg('x')],
+      onProgress: (text) => callbacks.push(text),
+    });
+    expect(presentProbe.iterations()).toBe(1);
+    expect(callbacks).toEqual([]); // 探针流零事件——零回调
+    // 缺席形：零回调、结果不变、流不被迭代（现行消费形态零变）
+    const absent = makeProbeService();
+    const absentProbe = absent.probe(messageOf('stop'));
+    const bare = await absent.service.complete({ messages: [userMsg('x')] });
+    expect(absentProbe.iterations()).toBe(0);
+    expect(bare.message).toEqual(withCallback.message);
+    expect(bare.message.stopReason).toBe('stop');
+  });
+
+  it('(d) transient 重试续发——回调自空重起、如实上报（全文短于前值照报）；终值 = 续发那次', async () => {
+    const seen: string[] = [];
+    const { faux, service } = makeService({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+    faux.setResponses([
+      () => fauxAssistantMessage('abcdefghij', { stopReason: 'error', errorMessage: 'rate limit exceeded' }),
+      () => fauxAssistantMessage('xy', { stopReason: 'stop' }),
+    ]);
+    const result = await service.complete({ messages: [userMsg('x')], onProgress: (text) => seen.push(text) });
+    expect(result.message.stopReason).toBe('stop');
+    expect(faux.state.callCount).toBe(2);
+    // 两次尝试各一枚文本增量（短串单块）：首次 'abcdefghij' 即 transient 败；续发自空重起报 'xy'
+    // （如实——不因短于前值被吞）
+    expect(seen).toEqual(['abcdefghij', 'xy']);
+  });
+
+  it('(e) 回调抛错——补全结果不受影响、onProgressError 收到异常（info 键无 callId、sessionId 取 metering 归因）；LLM_COMPLETE_FAILED 失败路径不变；交接位缺席 = 静默隔离', async () => {
+    const seen: Array<{ err: unknown; info: Record<string, unknown> }> = [];
+    const { faux, service } = makeService({ onProgressError: (err, info) => seen.push({ err, info: { ...info } }) });
+    faux.setResponses([() => fauxAssistantMessage('摘要全文')]);
+    const boom = (): never => {
+      throw new Error('进度消费者故障（预期）');
+    };
+    const result = await service.complete({
+      messages: [userMsg('x')],
+      metering: { sessionId: 's-progress' },
+      onProgress: boom,
+    });
+    expect(result.message.stopReason).toBe('stop'); // 补全照常成功
+    expect(seen.length).toBeGreaterThan(0);
+    for (const { err, info } of seen) {
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe('进度消费者故障（预期）');
+      expect(info['model']).toBe('faux-test/m1');
+      expect(info['sessionId']).toBe('s-progress');
+      expect(Object.hasOwn(info, 'callId')).toBe(false); // callId 补全成功后才铸——回调期不可用
+    }
+    // 归因缺席形：info 不携 sessionId 键
+    seen.length = 0;
+    faux.setResponses([() => fauxAssistantMessage('再来一段摘要')]);
+    await service.complete({ messages: [userMsg('x')], onProgress: boom });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(Object.hasOwn(seen[0]!.info, 'sessionId')).toBe(false);
+    // 失败路径不变：在场 onProgress 下错误终态照抛 LLM_COMPLETE_FAILED
+    faux.setResponses([() => fauxAssistantMessage('先出一点', { stopReason: 'error', errorMessage: 'provider 500' })]);
+    await expect(service.complete({ messages: [userMsg('x')], onProgress: () => {} })).rejects.toMatchObject({
+      code: 'LLM_COMPLETE_FAILED',
+    });
+    // 交接位缺席 = 静默隔离（结果不受影响、零抛错）
+    const bare = makeService();
+    bare.faux.setResponses([() => fauxAssistantMessage('静默隔离')]);
+    await expect(bare.service.complete({ messages: [userMsg('x')], onProgress: boom })).resolves.toMatchObject({
+      message: { stopReason: 'stop' },
+    });
+  });
+
+  it('(f) 非流式替身零回调、结果不变（流不产增量事件——终值直接落定）', async () => {
+    const seen: string[] = [];
+    const a = makeProbeService();
+    a.controlled().end(messageOf('stop')); // 非流式形：零 text_delta、终值直接 settle
+    const result = await a.service.complete({ messages: [userMsg('x')], onProgress: (text) => seen.push(text) });
+    expect(seen).toEqual([]);
+    const b = makeProbeService();
+    b.controlled().end(messageOf('stop'));
+    const bare = await b.service.complete({ messages: [userMsg('x')] });
+    expect(result.message).toEqual(bare.message);
+    expect(result.message.stopReason).toBe('stop');
   });
 });
