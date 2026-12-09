@@ -15,6 +15,7 @@ import type { AgentEvent, RetryProbe } from '../../contracts/index.js';
 import type { SdkCapabilities, SdkDurableEntry, SdkWireFrame } from './protocol.js';
 import {
   createDeltaProjector,
+  isDroppableFrame,
   SdkWireCore,
   type SdkSessionState,
   type SdkSubmitInput,
@@ -31,6 +32,40 @@ function entry(seq: number, type = 'user/message'): SdkDurableEntry {
 function partialMsg(): { role: string; content: unknown; timestamp: number } {
   return { role: 'test/partial', content: '', timestamp: 0 };
 }
+
+/**
+ * AgentEvent 联合成员名闭集（编译面即词汇锁——Record 键集 = AgentEvent['type']：联合加词而
+ * 漏登本清单即 tsc 红；词汇清单的另一道同源锁在 contracts/agent-events.test.ts〔源码解析形〕）。
+ * 消费位 = 下方「可丢闭集逐词锁」——遍历全词断言可丢谓词恰在 DROPPABLE_EVENT_TYPES 上为真。
+ */
+const ALL_AGENT_EVENT_TYPES: Record<AgentEvent['type'], true> = {
+  agent_start: true,
+  agent_end: true,
+  turn_start: true,
+  turn_end: true,
+  message_start: true,
+  message_update: true,
+  message_end: true,
+  tool_execution_start: true,
+  tool_execution_update: true,
+  tool_execution_admitted: true,
+  tool_execution_end: true,
+  retry_wait_start: true,
+  retry_wait_end: true,
+  context_usage: true,
+  compaction_progress: true,
+};
+
+/** 可丢闭集（恰三型——与谓词逐词对拍的上界清单；清单外的词入集合 = tsc 红） */
+const DROPPABLE_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+  'message_update',
+  'tool_execution_update',
+  'compaction_progress',
+]);
+
+/** 按词造最小 event 帧（谓词只读 event.type——载荷位不参与判定，故不构造） */
+const eventFrameOf = (type: AgentEvent['type']): SdkWireFrame =>
+  ({ kind: 'event', sessionId: 's1', seq: 0, event: { type } }) as unknown as SdkWireFrame;
 
 /** 会话台账桩（状态/高水位/日志/dedupe 索引——装配桥 13c 的最小同构） */
 interface SessionStub {
@@ -651,6 +686,95 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     expect(h.core.droppedFrameCount).toBe(1); // 队满即弃入站可丢帧
     expect(h.calls.overload).toEqual([]); // 可丢不触发过载
   });
+
+  it('compaction_progress 进度帧同属纯活体可丢档：满队下让位给线控帧（队内最旧进度帧被 shed、无断连——修前红锚：满队下该帧不让位即过载）', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 3 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }); // 队 3 满
+    h.core.handleRequest({ verb: 'prompt', sessionId: 's1', messageId: 'm-1', content: 'x' }); // ack 不可丢
+    expect(h.calls.overload).toEqual([]); // 有可丢可让——不过载
+    expect(h.core.droppedFrameCount).toBe(1); // 进度帧被让位
+    h.setSinkWritable(true);
+    h.core.drain();
+    expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'ack']);
+  });
+
+  // 直出正例（同类余量锁——修前修后恒绿；04 §2 同日批注 ⑥「出站队列满队解除后照常出队」）：
+  // 上例只钉满队期让位——可丢档被误当恒丢档（非队满期也丢）对后两型无人拦（首型另有正例类）。
+  // 满队解除后（sink 可写 + 队空）连推同两型：让位只在队满期，非背压期照常出队到达 sink
+  it('满队解除后进度帧照常出队（直出正例）：tool_execution_update / compaction_progress 在非队满期直达 sink、零让位零过载', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 3 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }); // 队 3 满
+    h.core.handleRequest({ verb: 'prompt', sessionId: 's1', messageId: 'm-1', content: 'x' }); // 进度帧被让位
+    expect(h.core.droppedFrameCount).toBe(1);
+    h.setSinkWritable(true);
+    expect(h.core.drain()).toBe(3); // 队清——背压解除
+    h.frames.length = 0; // 只看解除后的帧
+    h.core.pushEvent('s1', { type: 'tool_execution_update', toolCallId: 'tc', update: { done: 1 } });
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'done', startedAt: 1 });
+    expect(h.frames).toMatchObject([
+      { kind: 'event', sessionId: 's1', event: { type: 'tool_execution_update', toolCallId: 'tc' } },
+      { kind: 'event', sessionId: 's1', event: { type: 'compaction_progress', stage: 'done' } },
+    ]); // 按到达序恰两帧——变异锚：任一型被改成无条件丢即缺帧而红
+    expect(h.core.droppedFrameCount).toBe(1); // 非队满期零让位（计数停在上例让位的那一枚）
+    expect(h.calls.overload).toEqual([]);
+  });
+
+  // 直出正例补位（同类余量锁——修前修后恒绿）：上例只证「队空（drain 后）不丢」——「队非空
+  // 未满」的背压中间窗口无锁，可丢档实现成「队非空即弃」即漏。本例在队 2/4 且 sink 不可写时
+  // 连推同两型：照常入队、零让位
+  it('队非空未满期的可丢帧照常入队（直出正例补位）：非队满期让位不发生——「让位只在队满期」的中间窗口', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 4 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'tool_execution_update', toolCallId: 'tc', update: { done: 1 } });
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 });
+    expect(h.core.droppedFrameCount).toBe(0); // 变异锚——队非空即弃（未满也丢）的实现即红
+    h.setSinkWritable(true);
+    expect(h.core.drain()).toBe(4); // hello + replay-end + 两活体帧全数按序冲刷
+    expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'event', 'event']);
+    expect(h.frames.slice(2)).toMatchObject([
+      { kind: 'event', sessionId: 's1', event: { type: 'tool_execution_update', toolCallId: 'tc' } },
+      { kind: 'event', sessionId: 's1', event: { type: 'compaction_progress', stage: 'summarizing' } },
+    ]);
+    expect(h.calls.overload).toEqual([]);
+  });
+
+  it('可丢闭集恰三型（判据面直锁）：update 两型与压缩进度型可丢；锚定 / 放行 / 等待 event 帧与线控 / 审批外推帧不可丢', () => {
+    const eventFrame = (event: AgentEvent): SdkWireFrame => ({ kind: 'event', sessionId: 's1', seq: 0, event });
+    // 恰三型可丢（message_update / tool_execution_update / compaction_progress）
+    expect(isDroppableFrame(eventFrame({ type: 'message_update', role: 'assistant', partial: partialMsg() }))).toBe(
+      true,
+    );
+    expect(isDroppableFrame(eventFrame({ type: 'tool_execution_update', toolCallId: 'tc', update: null }))).toBe(true);
+    expect(isDroppableFrame(eventFrame({ type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }))).toBe(
+      true,
+    );
+    // 其余 event 帧不可丢（谓词按事件词判定——退化成「凡 event 帧皆可丢」即红）
+    expect(
+      isDroppableFrame(eventFrame({ type: 'tool_execution_start', toolCallId: 'tc', name: 'read', arguments: {} })),
+    ).toBe(false);
+    expect(isDroppableFrame(eventFrame({ type: 'tool_execution_admitted', toolCallId: 'tc' }))).toBe(false);
+    expect(isDroppableFrame(eventFrame({ type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: 0 }))).toBe(
+      false,
+    );
+    // 线控 / 审批外推帧不可丢
+    expect(isDroppableFrame({ kind: 'replay-end', sessionId: 's1', lastReplayedSeq: -1 })).toBe(false);
+    expect(isDroppableFrame({ kind: 'ask', sessionId: 's1', approvalId: 'ap-1', summary: '审批' })).toBe(false);
+  });
+
+  // 可丢闭集上界锁（逐词）：上例只钉三正例 + 三枚反例，联合其余九型未钉——谓词多纳任一第四型
+  // （如 context_usage）即与「恰三型」名实不符而无人拦。本例遍历联合全词（ALL_AGENT_EVENT_TYPES——
+  // 编译面词汇锁）逐词断言「谓词结果 = 是否在恰三型清单内」：多纳即红、漏列即红、加词漏登即 tsc 红
+  it.each(Object.keys(ALL_AGENT_EVENT_TYPES) as AgentEvent['type'][])(
+    '可丢闭集逐词锁：%s——谓词结果 = 是否在恰三型清单内',
+    (type) => {
+      expect(isDroppableFrame(eventFrameOf(type))).toBe(DROPPABLE_EVENT_TYPES.has(type));
+    },
+  );
 });
 
 describe('close 生命周期间隙', () => {

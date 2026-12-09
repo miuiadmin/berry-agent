@@ -105,7 +105,7 @@ import { inWindowTokensOf } from '../contracts/index.js';
 import type { AssistantMessage, ErrorBucket, UserMessage } from '../contracts/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import type { AuthRefreshSeam } from '../conversation/types.js';
-import type { AgentEvent } from '../agent/index.js';
+import type { AgentEvent, AgentEventSink } from '../agent/index.js';
 import {
   classifyError,
   createLlmRuntime,
@@ -1214,6 +1214,14 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         `llm/usage 单发落账回调异常（丢账可观测）：callId=${info.callId} model=${info.model}——${err instanceof Error ? err.message : String(err)}`,
       );
     },
+    // onProgress 回调异常的观测交接（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②——进度是观测面、
+    // 不拖垮补全；llm 件窄面回调落 ctx warn）。info 无 callId（补全成功后才铸、回调期不可用）；
+    // sessionId 取请求的 metering 归因声明（压缩通道 = 压缩会话）、缺席不带键
+    onProgressError: (err, info) => {
+      warn(
+        `llm/complete 增量回调异常（进度观测面，已隔离）：model=${info.model}${info.sessionId !== undefined ? ` session=${info.sessionId}` : ''}——${err instanceof Error ? err.message : String(err)}`,
+      );
+    },
   });
 
   /**
@@ -1263,6 +1271,57 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     }
   };
 
+  /**
+   * 活体事件两腿同发的两腿核心（04 §2 2026-12-09 上下文压缩进度呈现批注 ④——驱动闭包 emitLive
+   * 与压缩进度 seam 共用的**同一两腿函数**，禁两处各写一遍）：通道腿 channels.emit 在先、外部汇
+   * 腿尾调；两腿各自异常隔离（通道腿 try / catch、外部汇腿同步 try / catch + 异步 Promise
+   * .catch——warn 不反噬）。externalEventSink 缺席 = 仅通道腿、零抛错（无驱动会话形）。
+   * channels 晚于本构造位声明——TDZ 晚绑（只在事件发射期调用、构造期零调用）。
+   */
+  const emitLiveTwoLegs = (
+    sessionId: string,
+    event: AgentEvent,
+    externalEventSink: AgentEventSink | undefined,
+  ): void => {
+    // 通道腿异常隔离（03 §10.6 2026-12-04 彻底收官批丙①）：与下方外部汇腿对称隔离——
+    // 即便 channels.emit 自身同步抛错也不阻断 externalEventSink 或驱动终态收口
+    try {
+      channels.emit({ sessionId, event });
+    } catch (err) {
+      warn(`会话事件通道推送抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+    }
+    // 外部汇尾调（07 §4.1 V-0 注①供数链——子代理重试计数供数桥）：
+    // channels.emit 之后 + 异常隔离（warn 不反卷驱动事件流；sink 返回
+    // Promise 的异步腿同样兜住——防 unhandledRejection）
+    if (externalEventSink !== undefined) {
+      try {
+        Promise.resolve(externalEventSink(event)).catch((err) =>
+          warn(`会话事件外部汇异步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`),
+        );
+      } catch (err) {
+        warn(`会话事件外部汇抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  /**
+   * 栈级 per-session 外部汇登记面（同批注 ④——两腿在装配点的可达形不对称：外部汇是驱动
+   * 工厂入参 onEvent 的闭包、压缩服务在工厂之外装配无句柄）：驱动工厂把 externalEventSink
+   * 按 sessionId 登记（携所属驱动——摘除时的身份闸）；同会话重装配 = 后写覆盖（新驱动无
+   * onEvent 即摘）；随驱动处置摘除（manager 会话关闭收口 seam——retire 成功路 + dispose
+   * 全量拆解路两路同发）。摘除只认登记所属驱动已 dismantle 的件——旧驱动处置不得摘除新登记。
+   * 后写覆盖 / 不携即摘 / 身份闸摘除三行是规范字面防御位——经会话管理器结构上不可达（驱动
+   * 工厂的唯一调用位在 manager 的登记尾 adopt，旧驱动的处置不晚于新登记的建立）、防手写装配序。
+   * 进度 seam 按会话 id 取用；无登记 = 仅通道腿。
+   */
+  const externalEventSinks = new Map<string, { readonly sink: AgentEventSink; readonly driver: ConversationDriver }>();
+
+  /** 驱动处置摘除（身份闸：登记所属驱动已 dismantle 才摘——新驱动的登记不被旧驱动的处置摘走） */
+  const unregisterExternalEventSink = (sessionId: string): void => {
+    const registered = externalEventSinks.get(sessionId);
+    if (registered !== undefined && registered.driver.dismantled) externalEventSinks.delete(sessionId);
+  };
+
   // ③ compaction：SummaryChannel 适配（maxChars 由 prompt 指令承载——complete
   // 单发面无 maxTokens 参数；输出防御性截断兜底）。阈值触发器接线：run 终态
   // 订阅 → handleRunSettled（真 token 笔从日志末条 assistant 计量供笔——见
@@ -1290,13 +1349,16 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     options.compaction ??
     createCompactionService({
       channel: {
-        complete: async ({ prompt, maxChars, sessionId }) => {
+        // 第二参透传（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②）：compaction 服务传入的
+        // 增量回调袋（onProgress）原样交给 llm.complete——缺席不带键（seam 缺席形通道零回调）
+        complete: async ({ prompt, maxChars, sessionId }, completeOptions) => {
           const result = await llm.complete({
             messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
             priority: 'foreground',
             // 单发计量归因（04 §5 mq）：sessionId 穿线 → metering 声明（真源在
             // 调用方 service 侧 runHost——本适配器只透传）
             ...(sessionId !== undefined ? { metering: { sessionId } } : {}),
+            ...(completeOptions?.onProgress !== undefined ? { onProgress: completeOptions.onProgress } : {}),
           });
           // 文本块拼接 + 预算截断（防御位——prompt 指令是主预算通道）
           const text = result.message.content
@@ -1370,6 +1432,13 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           });
         }
       },
+      // 压缩进度帧两腿同发（04 §2 2026-12-09 上下文压缩进度呈现批注 ④——05 §2.1 同日批注 ①）：
+      // channels.emit 腿由本装配点直发；外部汇腿经栈级 per-session 登记面取用（外部汇是驱动
+      // 工厂入参闭包、本装配点不可直达）；无登记 = 仅通道腿。两腿同发与异常隔离取
+      // emitLiveTwoLegs（与驱动闭包 emitLive 同一函数）。回调异常已在服务侧隔离（进度发射
+      // try/catch warn）——两腿各自隔离是第二道。externalEventSinks 晚绑（压缩链执行期才
+      // 读、构造期零调用）
+      onProgress: (sessionId, event) => emitLiveTwoLegs(sessionId, event, externalEventSinks.get(sessionId)?.sink),
       warn,
     });
 
@@ -1831,25 +1900,9 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
       // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
       const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
-      // 通道腿异常隔离（03 §10.6 2026-12-04 彻底收官批丙①）：与下方外部汇腿对称隔离——
-      // 即便 channels.emit 自身同步抛错也不阻断 externalEventSink 或驱动终态收口
-      try {
-        channels.emit({ sessionId, event: guided ?? event });
-      } catch (err) {
-        warn(`会话事件通道推送抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
-      }
-      // 外部汇尾调（07 §4.1 V-0 注①供数链——子代理重试计数供数桥）：
-      // channels.emit 之后 + 异常隔离（warn 不反卷驱动事件流；sink 返回
-      // Promise 的异步腿同样兜住——防 unhandledRejection）
-      if (externalEventSink !== undefined) {
-        try {
-          Promise.resolve(externalEventSink(guided ?? event)).catch((err) =>
-            warn(`会话事件外部汇异步抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`),
-          );
-        } catch (err) {
-          warn(`会话事件外部汇抛错（已隔离）：${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
+      // 两腿同发取栈级两腿核心 emitLiveTwoLegs（04 §2 2026-12-09 上下文压缩进度呈现批注 ④
+      // ——压缩进度 seam 与本闭包同一函数；通道腿在先 + 两腿异常隔离见其定义，禁两处各写一遍）
+      emitLiveTwoLegs(sessionId, guided ?? event, externalEventSink);
     };
     let refreshToolFace: (() => readonly AgentTool[]) | undefined;
     if (options.runtime.dataDir !== null) {
@@ -2141,6 +2194,12 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       onEvent: emitLive,
       retry: DEFAULT_RETRY_POLICY,
     });
+    // 栈级 per-session 外部汇登记（04 §2 2026-12-09 上下文压缩进度呈现批注 ④——压缩进度
+    // seam 的外部汇腿取用面，见 externalEventSinks 定义注）：携 onEvent 即登记（后写覆盖
+    // ——同会话重装配的新驱动胜出）、不携即摘（新驱动无外部汇 = 旧登记不残留）。摘除
+    // 随驱动处置（manager 会话关闭收口 seam → unregisterExternalEventSink 身份闸）
+    if (externalEventSink !== undefined) externalEventSinks.set(sessionId, { sink: externalEventSink, driver });
+    else externalEventSinks.delete(sessionId);
     return driver;
   };
   // 开机会话缺省策略（提取为函数声明——栈字面量 openStartupSession 与删除
@@ -2207,8 +2266,15 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // 外部观察者尾调（原 seam 消费位——异常由 manager 发射位吞隔离）
       options.onSessionRetired?.(sessionId);
     },
-    // 会话关闭收口穿线（六役 CL-C ④——缺席形不设位保持测试替身零行为）
-    ...(options.onSessionClosed !== undefined ? { onSessionClosed: options.onSessionClosed } : {}),
+    // 会话关闭收口穿线（六役 CL-C ④）：本栈恒设组合位——先摘 per-session 外部汇登记
+    // （04 §2 2026-12-09 上下文压缩进度呈现批注 ④——随驱动处置摘除；retire 成功路与
+    // dispose 全量拆解路两路同发），再尾调调用方 seam（缺席形可链零动作——组合位只多
+    // 一次登记面出册，测试替身零行为差）。出册步是 Map 操作不抛；调用方 seam 异常由
+    // manager 发射位吞隔离（既有——不回卷收口序）
+    onSessionClosed: (sessionId) => {
+      unregisterExternalEventSink(sessionId);
+      options.onSessionClosed?.(sessionId);
+    },
     // —— 删除编排三 seam（05 §2.5 会话删除编排定形注②——编排真身 =
     // manager.deleteSession，装配位在此接线；缺席形不设位保持测试替身零行为）——
     // ① channels 收口步：unregisterSession（提问队列收口 + widget 清空——

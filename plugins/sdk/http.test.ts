@@ -540,6 +540,63 @@ describe('sdk/http 传输面（一核多流）', () => {
     }
   });
 
+  it('背压让位按词判定（非首型可丢帧逐词）：读侧暂停期间 tool_execution_update / compaction_progress 帧被丢、不可丢界标照达；读侧恢复后同两型照达（直出正例——让位只在背压期）', async () => {
+    // 扇出位注入的判据 = isDroppableFrame（可丢恰三型）。上例只用 message_update 把注入位锁到
+    // 「首型可丢」——注入位若窄于谓词（漏列后两型）无人拦。本例在同一背压窗内连推两枚非首型
+    // 可丢帧（变异锚——注入位漏列任一型即该帧照达而红）；界标后补恢复腿——同两型在非背压期
+    // 照常到达（同类余量锁，修前修后恒绿：可丢档只在背压期让位，被改成无条件丢即缺帧而红）
+    stub.setSession('s-1', 'open');
+    const raw = openRawSse(info.tcp[0]!.port, '/v1/events?sessionId=s-1', baseHeaders());
+    try {
+      for (let i = 0; i < 200 && !face.core.isSubscribed('s-1'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(face.core.isSubscribed('s-1')).toBe(true);
+      // 读侧暂停：不可丢帧持续写满服务端缓冲 → 流进入背压态（同上例）
+      const pad = 'x'.repeat(1 << 20);
+      for (let i = 0; i < 16; i++) {
+        face.core.pushEvent('s-1', {
+          type: 'tool_execution_start',
+          toolCallId: `pad-${i}`,
+          name: 'pad',
+          arguments: { pad },
+        } as unknown as PushedEvent);
+      }
+      face.core.pushEvent('s-1', { type: 'tool_execution_update', toolCallId: 'tc-1', update: { done: 1 } }); // 背压期可丢——被丢
+      face.core.pushEvent('s-1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }); // 同上
+      face.core.pushEvent('s-1', { type: 'turn_start' } as unknown as PushedEvent); // 不可丢界标
+      raw.resume();
+      expect(await raw.until((f) => eventTypeOf(f) === 'turn_start', 15_000)).toBe(true);
+      // 帧按到达序解析——界标已入账即其前各帧皆已入账
+      const types = raw.frames().map(eventTypeOf);
+      expect(types).toContain('turn_start');
+      expect(types).not.toContain('tool_execution_update');
+      expect(types).not.toContain('compaction_progress');
+      const markerIndex = raw.frames().findIndex((f) => eventTypeOf(f) === 'turn_start');
+      // 恢复腿：读侧已恢复、界标之后服务端缓冲排空即背压解除；此时连推同两型——照常到达。
+      // 两帧各带区分位（tc-2 / writing），不与上方背压期被丢的 tc-1 / summarizing 相混
+      await new Promise((resolve) => setTimeout(resolve, 300)); // 等服务端 drain 落定（同邻例）
+      face.core.pushEvent('s-1', { type: 'tool_execution_update', toolCallId: 'tc-2', update: { done: 2 } });
+      face.core.pushEvent('s-1', { type: 'compaction_progress', stage: 'writing', startedAt: 1 });
+      const stageOf = (frame: SdkWireFrame | undefined): string | undefined =>
+        frame?.kind === 'event' && frame.event.type === 'compaction_progress' ? frame.event.stage : undefined;
+      const toolCallIdOf = (frame: SdkWireFrame | undefined): string | undefined =>
+        frame?.kind === 'event' && frame.event.type === 'tool_execution_update' ? frame.event.toolCallId : undefined;
+      expect(await raw.until((f) => stageOf(f) === 'writing', 5_000)).toBe(true);
+      // writing 帧已入账即其前各帧皆已入账：界标之后的活体帧恰两枚、按推序到达
+      // （面级心跳帧是线控帧非活体——按帧族滤出后再比）
+      const recovered = raw
+        .frames()
+        .slice(markerIndex + 1)
+        .filter((f) => f.kind === 'event');
+      expect(recovered.map(eventTypeOf)).toEqual(['tool_execution_update', 'compaction_progress']);
+      expect(toolCallIdOf(recovered[0])).toBe('tc-2');
+      expect(stageOf(recovered[1])).toBe('writing');
+    } finally {
+      raw.close(); // 断言失败也不留裸 TCP socket
+    }
+  });
+
   it('扩展路由的 openSse 流不受扇出投影影响：核直播不外泄到它，路由自写的 message_update 快照原样到达', async () => {
     // 逐流投影只作用于 /v1/events 的订阅流账；扩展路由流（webui events 等）自管载荷。
     // 核须对 s-1 有真实订阅——否则 core.pushEvent 在核内早退，根本走不到扇出位（假锁形）

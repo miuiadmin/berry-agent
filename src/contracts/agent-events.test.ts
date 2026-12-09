@@ -35,6 +35,7 @@ const KNOWN_AGENT_EVENT_TYPES = [
   'retry_wait_start',
   'retry_wait_end',
   'context_usage',
+  'compaction_progress',
 ] as const;
 
 /** 样例构造（编译面即词汇锁——联合外成员名 tsc 红） */
@@ -132,6 +133,73 @@ describe('AgentEvent 活体词汇（04 §2 2026-12-03 ACP 挂账清零批丁③�
   it('durable 零新词红线：守门放行词不入 durable 词汇注册表（纯活体——与 retry_wait_* 同红线）', () => {
     expect([...CORE_EVENT_TYPE_NAMES], '活体词 tool_execution_admitted 不得泄入 durable 注册表').not.toContain(
       'tool_execution_admitted',
+    );
+  });
+});
+
+describe('AgentEvent 活体词汇（04 §2 2026-12-09 上下文压缩进度呈现批注——压缩进度单发型）', () => {
+  /** 样例构造（编译面即词汇锁——联合外成员名 tsc 红） */
+  const planning: AgentEvent = { type: 'compaction_progress', stage: 'planning', startedAt: 1_767_000_000_000 };
+  const increment: AgentEvent = {
+    type: 'compaction_progress',
+    stage: 'summarizing',
+    startedAt: 1_767_000_000_000,
+    occludedMessages: 4,
+    occludedChars: 900,
+    generatedChars: 300,
+    targetChars: 2_000,
+  };
+  const done: AgentEvent = {
+    type: 'compaction_progress',
+    stage: 'done',
+    startedAt: 1_767_000_000_000,
+    occludedMessages: 4,
+    occludedChars: 900,
+    tokensBefore: 205_000,
+    tokensAfter: 81_200,
+  };
+
+  it('compaction_progress 在册：stage 闭集五值（planning / summarizing / writing / done / deferred——前三执行阶段、后二终帧）', () => {
+    for (const stage of ['planning', 'summarizing', 'writing', 'done', 'deferred'] as const) {
+      const ev: AgentEvent = { type: 'compaction_progress', stage, startedAt: 1 };
+      expect(ev).toMatchObject({ type: 'compaction_progress', stage });
+    }
+    expect(planning).toMatchObject({ type: 'compaction_progress', stage: 'planning' });
+  });
+
+  it('载荷可选性：startedAt 必携、其余六位各自可选（缺席缩位——阶段帧不携产出两位、deferred 不携前后估算）', () => {
+    // 阶段帧最小形：只携 stage + startedAt
+    expect(Object.keys(planning).sort()).toEqual(['stage', 'startedAt', 'type']);
+    // 增量帧：产出两位成对在场
+    expect(increment).toMatchObject({ generatedChars: 300, targetChars: 2_000 });
+    expect(Object.hasOwn(increment, 'tokensBefore')).toBe(false);
+    // 终帧 done：前后估算两位在场、产出两位缺席
+    expect(done).toMatchObject({ tokensBefore: 205_000, tokensAfter: 81_200 });
+    expect(Object.hasOwn(done, 'generatedChars')).toBe(false);
+    expect(Object.hasOwn(done, 'targetChars')).toBe(false);
+  });
+
+  it('编译期词汇锁（运行期零断言面）：缺 stage / 缺 startedAt / 闭集外 stage / 多余字段 / 未知成员名 tsc 即红', () => {
+    // @ts-expect-error 缺 stage 不属联合
+    const missingStage: AgentEvent = { type: 'compaction_progress', startedAt: 1 };
+    // @ts-expect-error 缺 startedAt 不属联合（各帧必携——绝对时刻律）
+    const missingStartedAt: AgentEvent = { type: 'compaction_progress', stage: 'planning' };
+    // @ts-expect-error 闭集外 stage 不属联合
+    const unknownStage: AgentEvent = { type: 'compaction_progress', stage: 'failed', startedAt: 1 };
+    // @ts-expect-error 多余字段不属联合（判别联合字面量余属性检查）
+    const extraField: AgentEvent = { type: 'compaction_progress', stage: 'done', startedAt: 1, extra: 1 };
+    // @ts-expect-error 未知事件名不属联合
+    const unknownType: AgentEvent = { type: 'compaction_progress_v2', stage: 'done', startedAt: 1 };
+    void missingStage;
+    void missingStartedAt;
+    void unknownStage;
+    void extraField;
+    void unknownType;
+  });
+
+  it('durable 零新词红线（护栏——修前修后恒绿）：压缩进度词不入 durable 词汇注册表（纯活体——compaction/* 五词零增零改）', () => {
+    expect([...CORE_EVENT_TYPE_NAMES], '活体词 compaction_progress 不得泄入 durable 注册表').not.toContain(
+      'compaction_progress',
     );
   });
 });
