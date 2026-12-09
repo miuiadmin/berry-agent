@@ -2150,6 +2150,40 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     expect(await entry).toBe(0);
   });
 
+  it('【修前红】/model 条目描述的窗口数取紧凑形单源（07 篇 L278 token 计数一律紧凑形 ②(h)）：200,000 → 200K、8,192 → 8.19K、1,048,576 → 1.05M', async () => {
+    // 散拷格式器（Math.round 取整 K / M）退役：锁值须取非整千窗——200,000 在两形下同串
+    const faux = fauxProvider({
+      provider: 'faux-key3',
+      models: [
+        { id: 'w200k', contextWindow: 200_000 },
+        { id: 'w8k', contextWindow: 8_192 },
+        { id: 'w1m', contextWindow: 1_048_576 },
+      ],
+    });
+    const io = new FakeTerminalIO();
+    const entry = runTuiEntry({
+      flags: { noPlugins: false, debug: false },
+      io,
+      cwd: rigDir('entry-ws-h-'),
+      version: 'test',
+      dataDir: rigDir('entry-h-'),
+      providers: [faux.provider],
+      model: 'faux-key3/w8k',
+      env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_KEY3_API_KEY: 'k' },
+    });
+    await io.ready();
+    await until(() => io.output.includes('工作区写 · '));
+    io.send('/model\r');
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('3 个模型'));
+    const screen = stripAnsi(io.output);
+    expect(screen).toContain('200K 上下文');
+    expect(screen).toContain('8.19K 上下文'); // 修前：散拷格式器「8K 上下文」
+    expect(screen).toContain('1.05M 上下文'); // 修前：「1M 上下文」
+    io.send('q');
+    io.send('\x04');
+    expect(await entry).toBe(0);
+  });
+
   it('当前模型恒在列（● 锚不丢——provider 未就绪也保留该条）', async () => {
     const { entry, io } = await rigFilteredEntry(rigDir('entry-mf-b-'), rigDir('entry-ws-mf-b-'), 'faux-orphan/x1');
     await until(() => io.output.includes('工作区写 · '));

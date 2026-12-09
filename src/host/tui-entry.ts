@@ -1489,14 +1489,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     ): string | undefined => {
       const parts: string[] = [];
       if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
-        const cw = model.contextWindow;
-        parts.push(
-          cw >= 1_000_000
-            ? `${Math.round(cw / 100_000) / 10}M 上下文`
-            : cw >= 1_000
-              ? `${Math.round(cw / 1_000)}K 上下文`
-              : `${cw} 上下文`,
-        );
+        // 窗口数取紧凑形单源（07 篇 L278 token 计数一律紧凑形 ②(h)）——与行 1 上下文槽的
+        // 窗读数同式（8,192 → 8.19K、1,048,576 → 1.05M）；此前本地散拷格式器取整（8K / 1M）
+        parts.push(`${formatTokensCompact(model.contextWindow)} 上下文`);
       }
       if (model.reasoning === true) parts.push('支持思考');
       if (customChannel && typeof model.baseUrl === 'string' && model.baseUrl.length > 0) {
