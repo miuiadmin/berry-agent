@@ -454,24 +454,26 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
    * 四族（字面族口径——按标识符 / 字面片段匹配，别名与改写形一并入网）：
    * formatCount 标识符 / 千位分组前瞻正则字面量（`(?=(\d{3})` 及其字符串构式、`\d\d\d` 变体）/
    * toLocaleString / NumberFormat（解构别名、`Intl['NumberFormat']`、`Number.prototype.toLocaleString`
-   * 等不含原完整串的写法也在内——独立复核实证的八种绕过写法逐条入自测）。
+   * 等不含原完整串的写法也在内——独立复核实证的九种绕过写法逐条入自测）。
    * 面外：手写分组循环、模板里的字面逗号（L245 对端已声明）。
    */
   const FAMILIES = [
     { name: 'formatCount 标识符', re: /\bformatCount\b/g },
-    { name: '千位分组正则字面量', re: /\(\?=\((?:\\+d\{3\}|\\+d\\+d\\+d)/g },
-    { name: 'toLocaleString(', re: /\btoLocaleString\b/g },
-    { name: 'Intl.NumberFormat', re: /\bNumberFormat\b/g },
+    { name: '千位分组前瞻正则', re: /\(\?=\((?:\\+d\{3\}|\\+d\\+d\\+d|\[0-9\]\{3\})/g },
+    { name: 'toLocaleString', re: /\btoLocaleString\b/g },
+    { name: 'NumberFormat', re: /\bNumberFormat\b/g },
   ] as const;
 
   /**
    * 白名单——仅三处（都是非 token 计数：输入精确值与字符数）；日后新增非 token 计数分组位须显式入此。
-   * 键 = 仓根相对路径（/ 分隔）× 族名；值 = 允许的命中次数（陈旧白名单——命中消失——同样红）
+   * 键 = 仓根相对路径（/ 分隔）× 族名；值 = 允许的命中次数（陈旧白名单——命中消失——同样红）。
+   * 族按标识符 / 字面片段匹配：日后出现日期显示的 `toLocaleString()`、货币 / 百分比等非 token 的
+   * `NumberFormat` 用法同样会响红——届时显式入此并注明口径（响红型防线，不会静默漏过）。
    */
   const WHITELIST: Record<string, number> = {
-    'src/host/setup-wizard.ts×千位分组正则字面量': 1, // thousandsOf：向导上下文窗口阈值——用户须照值键入的输入精确值
-    'src/llm/custom-provider-factory.ts×千位分组正则字面量': 1, // thousandsOf：读侧规则句阈值——同上
-    'src/channels/tui/backend/tui-backend.ts×toLocaleString(': 2, // 输入超长提示的字符数（当前值与上限各一）
+    'src/host/setup-wizard.ts×千位分组前瞻正则': 1, // thousandsOf：向导上下文窗口阈值——用户须照值键入的输入精确值
+    'src/llm/custom-provider-factory.ts×千位分组前瞻正则': 1, // thousandsOf：读侧规则句阈值——同上
+    'src/channels/tui/backend/tui-backend.ts×toLocaleString': 2, // 输入超长提示的字符数（当前值与上限各一）
   };
 
   const ROOT = fileURLToPath(new URL('../../../../', import.meta.url)); // panels → tui → channels → src → 仓根
@@ -501,6 +503,7 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
       '.toLocaleString.call(n)',
       "new RegExp('\\\\B(?=(\\\\d{3})+(?!\\\\d))', 'g')",
       '/(\\d)(?=(\\d\\d\\d)+$)/',
+      '/(?=([0-9]{3})+(?![0-9]))/',
     ];
     const missed = bypasses.filter((text) => !FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text)));
     expect(missed).toEqual([]);
