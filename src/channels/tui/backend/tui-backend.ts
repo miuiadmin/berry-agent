@@ -5118,7 +5118,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 行1 上下文槽文案（注⑪② 三件套）：max 在场 = `上下文 12 K / 1 M · 剩 62%`
+   * 行1 上下文槽文案（注⑪② 三件套）：max 在场 = `上下文 384K / 1M · 剩 62%`
    * （K/M 单源 formatTokensCompact；百分比 = 剩余口径带向标词——挖掘 44 轮
    * 件 B 与 /usage 余量行同式同值，单源 contextRemainingPercent，已用率裸形
    * 退役）；缺席 = 二件套（无帽无百分比）；双缺席整段缩位。流中平滑 =
