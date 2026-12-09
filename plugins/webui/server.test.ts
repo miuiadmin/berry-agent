@@ -42,7 +42,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSdkHttpFace, type SdkHttpFaceHandle } from '../../plugins/sdk/http.js';
 import type { SdkHttpBridge } from '../../plugins/sdk/types.js';
 import { BaseError } from '../../src/contracts/index.js';
-import type { AgentMessage, UiSessionDeleteResult } from '../../src/contracts/index.js';
+import type { AgentEvent, AgentMessage, UiSessionDeleteResult } from '../../src/contracts/index.js';
 import type { SessionEnvelope } from '../../src/channels/index.js';
 import type { AskSettledNotice } from '../../src/channels/index.js';
 // 对拍锁消费（挖掘 20 轮件3）：channels 公开面（sdk index `export *` 通）
@@ -59,6 +59,36 @@ import type {
 import { mountWebui } from './server.js';
 import { WEBUI_ENDPOINTS as WEBUI_ENDPOINTS_SERVER, type WebuiMessageItem } from './types.js';
 import { WEBUI_ENDPOINTS as WEBUI_ENDPOINTS_CLIENT } from './client/protocol.js';
+
+/**
+ * AgentEvent 联合成员名闭集（编译面即词汇锁——Record 键集 = AgentEvent['type']：联合加词而
+ * 漏登本清单即 tsc 红；词汇清单的另一道同源锁在 src/contracts/agent-events.test.ts〔源码解析形〕）。
+ * 消费位 = 下方「可丢闭集逐词锁」——遍历全词断言 display 族信封的可丢谓词恰在三型上为真。
+ */
+const ALL_AGENT_EVENT_TYPES: Record<AgentEvent['type'], true> = {
+  agent_start: true,
+  agent_end: true,
+  turn_start: true,
+  turn_end: true,
+  message_start: true,
+  message_update: true,
+  message_end: true,
+  tool_execution_start: true,
+  tool_execution_update: true,
+  tool_execution_admitted: true,
+  tool_execution_end: true,
+  retry_wait_start: true,
+  retry_wait_end: true,
+  context_usage: true,
+  compaction_progress: true,
+};
+
+/** display 族可丢闭集（恰三型——与谓词逐词对拍的上界清单；清单外的词入集合 = tsc 红） */
+const DROPPABLE_DISPLAY_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+  'message_update',
+  'tool_execution_update',
+  'compaction_progress',
+]);
 
 /* ---------------- 注入面桩（装配桥最小同构） ---------------- */
 
@@ -1717,6 +1747,30 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
         payload: { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 },
       }),
     ).toBe(true);
+  });
+
+  // 可丢闭集上界锁（逐词）：上例只钉新词正例——谓词多纳任一第四型（如 context_usage）即与
+  // 「恰三型」名实不符而无人拦。本例遍历联合全词（ALL_AGENT_EVENT_TYPES——编译面词汇锁）逐词
+  // 断言「谓词结果 = 是否在恰三型清单内」：多纳即红、漏列即红、加词漏登即 tsc 红
+  it.each(Object.keys(ALL_AGENT_EVENT_TYPES) as AgentEvent['type'][])(
+    '可丢闭集逐词锁：%s——display 族信封的谓词结果 = 是否在恰三型清单内',
+    (type) => {
+      const env = { kind: 'display', sessionId: 's-1', payload: { type } } as unknown as WebuiEnvelope;
+      expect(isDroppableEnvelope(env)).toBe(DROPPABLE_DISPLAY_EVENT_TYPES.has(type));
+    },
+  );
+
+  it('compaction_progress 经桥落 display 族（非终结活体——SSE 外推信封族别锁；变异锚——桥把新词归终结型落 session 族即红）', async () => {
+    const reader = await openSse(port, 's-1', token);
+    try {
+      pushEnvelope({ sessionId: 's-1', event: { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 } });
+      const frame = await reader.next();
+      expect(frame).toMatchObject({ kind: 'display', sessionId: 's-1' });
+      expect((frame as { payload: { type: string } }).payload.type).toBe('compaction_progress');
+      await expectSilence(reader); // 恰一帧——不重放不循环
+    } finally {
+      reader.abort();
+    }
   });
 
   it('断线重连一致性（D2①）：close 销账 hasAudience 翻 false → 断线窗事件零滞留 → 新流只收后续帧（live-only）', async () => {

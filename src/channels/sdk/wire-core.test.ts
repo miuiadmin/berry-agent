@@ -33,6 +33,40 @@ function partialMsg(): { role: string; content: unknown; timestamp: number } {
   return { role: 'test/partial', content: '', timestamp: 0 };
 }
 
+/**
+ * AgentEvent 联合成员名闭集（编译面即词汇锁——Record 键集 = AgentEvent['type']：联合加词而
+ * 漏登本清单即 tsc 红；词汇清单的另一道同源锁在 contracts/agent-events.test.ts〔源码解析形〕）。
+ * 消费位 = 下方「可丢闭集逐词锁」——遍历全词断言可丢谓词恰在 DROPPABLE_EVENT_TYPES 上为真。
+ */
+const ALL_AGENT_EVENT_TYPES: Record<AgentEvent['type'], true> = {
+  agent_start: true,
+  agent_end: true,
+  turn_start: true,
+  turn_end: true,
+  message_start: true,
+  message_update: true,
+  message_end: true,
+  tool_execution_start: true,
+  tool_execution_update: true,
+  tool_execution_admitted: true,
+  tool_execution_end: true,
+  retry_wait_start: true,
+  retry_wait_end: true,
+  context_usage: true,
+  compaction_progress: true,
+};
+
+/** 可丢闭集（恰三型——与谓词逐词对拍的上界清单；清单外的词入集合 = tsc 红） */
+const DROPPABLE_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+  'message_update',
+  'tool_execution_update',
+  'compaction_progress',
+]);
+
+/** 按词造最小 event 帧（谓词只读 event.type——载荷位不参与判定，故不构造） */
+const eventFrameOf = (type: AgentEvent['type']): SdkWireFrame =>
+  ({ kind: 'event', sessionId: 's1', seq: 0, event: { type } }) as unknown as SdkWireFrame;
+
 /** 会话台账桩（状态/高水位/日志/dedupe 索引——装配桥 13c 的最小同构） */
 interface SessionStub {
   state: SdkSessionState;
@@ -688,6 +722,16 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     expect(isDroppableFrame({ kind: 'replay-end', sessionId: 's1', lastReplayedSeq: -1 })).toBe(false);
     expect(isDroppableFrame({ kind: 'ask', sessionId: 's1', approvalId: 'ap-1', summary: '审批' })).toBe(false);
   });
+
+  // 可丢闭集上界锁（逐词）：上例只钉三正例 + 三枚反例，联合其余九型未钉——谓词多纳任一第四型
+  // （如 context_usage）即与「恰三型」名实不符而无人拦。本例遍历联合全词（ALL_AGENT_EVENT_TYPES——
+  // 编译面词汇锁）逐词断言「谓词结果 = 是否在恰三型清单内」：多纳即红、漏列即红、加词漏登即 tsc 红
+  it.each(Object.keys(ALL_AGENT_EVENT_TYPES) as AgentEvent['type'][])(
+    '可丢闭集逐词锁：%s——谓词结果 = 是否在恰三型清单内',
+    (type) => {
+      expect(isDroppableFrame(eventFrameOf(type))).toBe(DROPPABLE_EVENT_TYPES.has(type));
+    },
+  );
 });
 
 describe('close 生命周期间隙', () => {

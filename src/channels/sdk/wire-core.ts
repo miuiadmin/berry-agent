@@ -904,7 +904,7 @@ export class SdkWireCore {
         sub.stage = null; // 工具间隙（下一 message_start/tool_execution_start/update 再立）
         break;
       default:
-        break; // turn_*/重试窗两型/占用快照不改阶段账（turn 族与窗口事件不承载阶段语义）
+        break; // turn_*/重试窗两型/占用快照/压缩进度不改阶段账（四族皆不承载阶段语义——压缩进度不是心跳阶段）
     }
   }
 
