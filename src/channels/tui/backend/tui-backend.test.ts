@@ -17014,10 +17014,13 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       const rawRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
       const taskRow = rawRow.split(/› |思考中 · /)[0] ?? '';
       const shown = taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
-      expect(
-        shown === whole || shown === ellipsize(whole, stringWidth(shown)),
-        `${label}: |${shown}| vs |${whole}|`,
-      ).toBe(true);
+      // 期望 = 按本帧活头余量的精确形：整行装得下取整行，否则取该余量下的合法省略形——后端自行
+      // 预截（任意长度的 ellipsize 帽）即失配
+      const rest = taskRow.slice(2 + shown.length); // 同行其余段（尾段 / 括号段 / 内联）
+      const room = io.size().columns - 2 - stringWidth(rest);
+      expect(shown, `${label}: |${shown}| vs |${whole}| (room=${room})`).toBe(
+        stringWidth(whole) <= room ? whole : ellipsize(whole, room),
+      );
     }
     backend.stop();
   });

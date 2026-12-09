@@ -1189,6 +1189,9 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(rowAt(44)).toBe(`• ${ellipsize(long, 31)}${TRAILER}`);
   });
 
+  /** 批量扫描失配上报帽（条） */
+  const MISMATCH_REPORT_CAP = 40;
+
   /** 网格级交叉核对抽样：每 16 列取一点（自宽 8 起） */
   const gridSample = (width: number): boolean => (width - 8) % 16 === 0;
 
@@ -1201,8 +1204,9 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
   /**
    * 布局直读比对（批量）：对 (活头 × 括号段 × 尾段 × 屏宽) 全域逐点调私有 `layout()` 拼行，与参考
    * 实现逐点比对，失配与律一不变量破坏累进 `mismatches` 后**只断言一次**——逐点 `expect` 在覆盖率
-   * 插桩下会使上万点的扫描撞 15s 用例超时（CI 实红过）。每 16 列抽一点走网格渲染交叉核对
-   * 「布局直读 ≡ 渲染屏面」（屏面断言仍以渲染为准，直读只是省成本的全域载体）。
+   * 插桩下会使上万点的扫描撞 15s 用例超时（CI 实红过）；每点只调一次 `layout()`、定位标签惰性拼接。
+   * 每 16 列抽一点走网格渲染与 `measure()` 本尊交叉核对「布局直读 ≡ 渲染屏面」（屏面断言仍以
+   * 渲染为准，直读只是省成本的全域载体）。
    */
   function scanThinkingLayout(
     reference: (header: string, trailer: string, paren: string, width: number) => string,
@@ -1222,23 +1226,36 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
           const probe = line as unknown as { layout(w: number): LayoutLike };
           for (const [from, to] of widths) {
             for (let width = from; width <= to; width += 1) {
-              const tag = `paren=${paren === '' ? '∅' : 'Y'} trailer=${trailer === '' ? '∅' : 'Y'} hdr=${w(header)} w=${width}`;
-              if (line.measure(width) !== 1) mismatches.push(`量高 ≠ 1 @ ${tag}`);
+              // 每点只调一次 layout()：量高由同一次直读推出（与 measure 同式——header 1 行 + 内联
+              // 溢出行 + 详情行数）；定位标签与失配描述按需惰性拼接（逐点拼串在插桩下是主要成本）
               const layout = probe.layout(width);
-              if (layout.overflowLine !== null) mismatches.push(`溢出行在场 @ ${tag}`);
-              if (layout.details.length !== 0) mismatches.push(`详情行在场 @ ${tag}`);
+              const height = 1 + (layout.overflowLine !== null ? 1 : 0) + layout.details.length;
               const actual = `• ${layout.leading}${layout.header}${layout.trailer}${layout.paren}${layout.inline}`;
               const expected = reference(header, trailer, paren, width);
-              if (actual !== expected) mismatches.push(`${tag}: |${actual}| ≠ |${expected}|`);
-              if (w(actual) > width) mismatches.push(`整行越帽 @ ${tag}`);
-              if (gridSample(width) && rowOf(line, width) !== actual) mismatches.push(`直读 ≠ 渲染屏面 @ ${tag}`);
+              const sampled = gridSample(width);
+              const gridRow = sampled ? rowOf(line, width) : null;
+              if (
+                height !== 1 ||
+                actual !== expected ||
+                w(actual) > width ||
+                (gridRow !== null && (gridRow !== actual || line.measure(width) !== 1))
+              ) {
+                mismatches.push(
+                  `paren=${paren === '' ? '∅' : 'Y'} trailer=${trailer === '' ? '∅' : 'Y'} hdr=${w(header)} w=${width}: 量高=${height} |${actual}| ≠ |${expected}|${gridRow === null ? '' : gridRow === actual ? '' : ' 直读≠渲染屏面'}`,
+                );
+              }
               compared += 1;
             }
           }
         }
       }
     }
-    expect(mismatches).toEqual([]);
+    // 系统性失配时只报前 40 条加总数（逐条全打在插桩下可达数万条——CI 真红日志失控）
+    expect(
+      mismatches.length > MISMATCH_REPORT_CAP
+        ? [...mismatches.slice(0, MISMATCH_REPORT_CAP), `…共 ${mismatches.length} 条`]
+        : mismatches,
+    ).toEqual([]);
     return compared;
   }
 
