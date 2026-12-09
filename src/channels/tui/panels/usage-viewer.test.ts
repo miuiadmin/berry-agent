@@ -571,10 +571,12 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
       '/\\p{ASCII}{3}/u',
       '/(?=[0-9][0-9][0-9])/',
     ];
+    // 条数锁：名单即契约——漏抄 / 误删一条时 filter 恒绿会掩盖覆盖面收缩（24 = 11 + 3 + 1 + 9）
+    expect(bypasses.length).toBe(24);
     const missed = bypasses.filter((text) => !FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text)));
     expect(missed).toEqual([]);
     // 不误伤：非分组的 lookahead、位数不是 3 的前瞻与普通数字写法不入网
-    for (const innocent of [
+    const innocents = [
       '(?=(\\d{2})',
       '(?=\\d{2})',
       '(?=[0-9]{2})',
@@ -583,7 +585,9 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
       'toLocaleStringify',
       'NumberFormats',
       'formatCounter',
-    ]) {
+    ];
+    expect(innocents.length).toBe(8); // 条数锁：不误伤面同属契约（静默收缩的误伤锁等于失锁）
+    for (const innocent of innocents) {
       expect(
         FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(innocent)),
         innocent,
