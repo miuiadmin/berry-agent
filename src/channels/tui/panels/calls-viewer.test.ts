@@ -47,6 +47,11 @@ describe('callEntryLine 行段构造（纯函数）', () => {
     expect(callEntryLine(entry())).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12.3K · —'); // tokens 短形随 formatTokensCompact 单源（R14）
   });
 
+  it('【判别锁】tokens 段不补位（07 篇 L278 ⑤(a) 快照位——整串等值；1,100 / 12,000 属补位类，上条基线 12.3K 两形同串）', () => {
+    expect(callEntryLine(entry({ tokens: 1_100 }))).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 1.1K · —');
+    expect(callEntryLine(entry({ tokens: 12_000 }))).toBe('10-05 14:32 · claude-sonnet-5 · 完成 · 12K · —');
+  });
+
   it('状态词族五档：完成/调工具/截断/失败/中止（toolUse 档显「调工具」）', () => {
     expect(callEntryLine(entry({ status: 'toolUse' }))).toContain('· 调工具 ·');
     expect(callEntryLine(entry({ status: 'length' }))).toContain('· 截断 ·');

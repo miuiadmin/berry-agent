@@ -330,16 +330,21 @@ it('【修前红】四桶各 12345 → 四行 12.3K、合计（含缓存）49.4K
   expect(lines.join('\n')).not.toMatch(/\d,\d{3}/);
 });
 
-it('【修前红·判别锁】快照位不补位——/usage 分表取不补位的紧凑形（窄值与定宽形不同串）', () => {
-  const lines = buildUsageLines(
-    summary({ input: 1_100, output: 2_000, cacheRead: 12_000, cacheWrite: 999, totalTokens: 15_099 }),
-  );
+it('【修前红·判别锁】快照位不补位——/usage 分表六行逐行取不补位的紧凑形（夹具六值全取补位类——定宽形逐行不同串）', () => {
+  // 判别力来自夹具取值：六值全落「舍入后 < 3 位段」（定宽形会左补 1–3 空格）——两形同串的值
+  // （`999`——<1K 档本就 3 列；`15.1K` 等已 5 列的值）对补位形不红，不进本夹具。逐行整串锁：
+  // 六行各自调用一次格式化件——任一行的格式化位改取定宽形即红（下方夹具自证逐值判别）
+  const fixture = { input: 1_100, output: 2_000, cacheRead: 12_000, cacheWrite: 4_900, totalTokens: 20_000 };
+  const lines = buildUsageLines(summary(fixture));
   expect(lines[3]).toBe(row('输入', '1.1K')); // 定宽形会是「 1.1K」
-  expect(lines[4]).toBe(row('输出', '2K'));
-  expect(lines[5]).toBe(row('缓存读', '12K'));
-  expect(lines[6]).toBe(row('缓存写', '999'));
-  expect(lines[7]).toBe(row('合计（含缓存）', '15.1K'));
-  expect(lines[8]).toBe(row('非缓存合计', '3.1K'));
+  expect(lines[4]).toBe(row('输出', '2K')); // 「   2K」
+  expect(lines[5]).toBe(row('缓存读', '12K')); // 「   12K」
+  expect(lines[6]).toBe(row('缓存写', '4.9K')); // 「 4.9K」
+  expect(lines[7]).toBe(row('合计（含缓存）', '20K')); // 「   20K」（四桶之和 20,000）
+  expect(lines[8]).toBe(row('非缓存合计', '3.1K')); // 「 3.1K」
+  // 夹具自证（防空转）：六值在两形下逐值不同串
+  for (const n of [1_100, 2_000, 12_000, 4_900, 20_000, 3_100])
+    expect(formatTokensCompactFixed(n), `n=${n}`).not.toBe(formatTokensCompact(n));
 });
 
 describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追加）', () => {
@@ -484,14 +489,17 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
 describe('千位分组对 token 退役——非测试源码分组形残留扫描（四族 × 白名单三处）', () => {
   /**
    * 四族（字面族口径——按标识符 / 字面片段匹配，别名与改写形一并入网）：
-   * formatCount 标识符 / 千位分组前瞻正则字面量（`(?=(\d{3})` 及其字符串构式、`\d\d\d` 变体）/
-   * toLocaleString / NumberFormat（解构别名、`Intl['NumberFormat']`、`Number.prototype.toLocaleString`
-   * 等不含原完整串的写法也在内——独立复核实证的十种绕过写法逐条入自测）。
+   * formatCount 标识符 / 千位分组前瞻正则字面量（`(?=(\d{3})` 及其字符串构式〔双反斜杠〕、`\d\d\d`、
+   * `[0-9]{3}`、`[\d]{3}`、非捕获组 `(?:` 各变体）/ toLocaleString / NumberFormat（解构别名、
+   * `Intl['NumberFormat']`、`Number.prototype.toLocaleString` 等不含原完整串的写法也在内——
+   * 独立复核实证的十一种绕过写法逐条入自测）。
+   * **族口径自此冻结——响红型启发式、非穷举**：`(\\d){3}`、`new RegExp` 拼接构式等改写形仍可过
+   * （规范 07 篇 L278 ⑤(c) 同日定界——再遇自然变体按需入网，不追穷举）。
    * 面外：手写分组循环、模板里的字面逗号（L245 对端已声明）。
    */
   const FAMILIES = [
     { name: 'formatCount 标识符', re: /\bformatCount\b/g },
-    { name: '千位分组前瞻正则', re: /\(\?=\((?:\?:)?(?:\\+d\{3\}|\\+d\\+d\\+d|\[0-9\]\{3\})/g },
+    { name: '千位分组前瞻正则', re: /\(\?=\((?:\?:)?(?:\\+d\{3\}|\\+d\\+d\\+d|\[0-9\]\{3\}|\[\\+d\]\{3\})/g },
     { name: 'toLocaleString', re: /\btoLocaleString\b/g },
     { name: 'NumberFormat', re: /\bNumberFormat\b/g },
   ] as const;
@@ -537,6 +545,7 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
       '/(\\d)(?=(\\d\\d\\d)+$)/',
       '/(?=([0-9]{3})+(?![0-9]))/',
       '/(?=(?:\\d{3})+(?!\\d))/',
+      '/([\\d])(?=([\\d]{3})+(?![\\d]))/',
     ];
     const missed = bypasses.filter((text) => !FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text)));
     expect(missed).toEqual([]);

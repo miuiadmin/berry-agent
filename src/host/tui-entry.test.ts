@@ -54,6 +54,7 @@ import {
   APPROVAL_SETTLED_EVENT,
   foldSessionApprovalPolicy,
   MODE_PAIR_APPROVAL_POLICY,
+  ZERO_SESSION_USAGE,
   setSessionApprovalPolicy,
   setSessionMode,
   setSessionModel,
@@ -74,6 +75,7 @@ import { AUTO_APPROVE_SEATED_RECEIPT_NOTE, sandboxModeReceipt, thinkingLevelRece
 import { exitCommandItems, commandArgumentItems, commandItems } from './static-completions.js';
 import {
   countRunningTasksForQuit,
+  formatExitUsageLine,
   footerTiersOf,
   headerTierOf,
   approvalDecisionLinesOf,
@@ -643,6 +645,16 @@ describe('runTuiEntry 装配序', () => {
     });
     io.send('\x04');
     await expect(entry).resolves.toBe(1);
+  });
+
+  it('【判别锁】退出收尾摘要用量行不补位（07 篇 L278 ⑤(d) 不变位——formatExitUsageLine 纯函数直锁）', () => {
+    // 读数全取补位类（定宽形会左补空格：`用量：  1.1K 入 ·    2K 出 ·    12K 缓存读`——退出摘要是一次性
+    // 快照、非活读数位）；费用段两形（缺席 / 在场）
+    const usage = { ...ZERO_SESSION_USAGE, turns: 3, input: 1_100, output: 2_000, cacheRead: 12_000 };
+    expect(formatExitUsageLine(usage)).toBe('用量：1.1K 入 · 2K 出 · 12K 缓存读 · 3 轮');
+    expect(formatExitUsageLine({ ...usage, cost: 0.1234, currency: 'USD' })).toBe(
+      '用量：1.1K 入 · 2K 出 · 12K 缓存读 · 3 轮 · 0.1234 USD',
+    );
   });
 
   it('退出收尾摘要（R-10）：非零用量退出推用量行+续接行 cyan；空壳会话双零缺席零摘要', async () => {
@@ -2158,6 +2170,7 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
         { id: 'w200k', contextWindow: 200_000 },
         { id: 'w8k', contextWindow: 8_192 },
         { id: 'w1m', contextWindow: 1_048_576 },
+        { id: 'w032k', contextWindow: 32_000 },
       ],
     });
     const io = new FakeTerminalIO();
@@ -2174,11 +2187,16 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     await io.ready();
     await until(() => io.output.includes('工作区写 · '));
     io.send('/model\r');
-    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('3 个模型'));
+    await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('4 个模型'));
     const screen = stripAnsi(io.output);
     expect(screen).toContain('200K 上下文');
     expect(screen).toContain('8.19K 上下文'); // 修前：散拷格式器「8K 上下文」
     expect(screen).toContain('1.05M 上下文'); // 修前：「1M 上下文」
+    // 不补位的判别锁（07 篇 L278 ⑤(a)）：32K 属补位类——定宽形会在数前再补 2 列（描述段整段
+    // 右移）；上列三值在两形下同串（`200K` 4 列、`8.19K` / `1.05M` 已 5 列）不具判别力。
+    // 条目行整串等值（名列定宽——w032k 与 w200k 同为 5 字符，两行描述列同左缘）
+    expect(screen).toContain('  1. faux-key3/w200k          200K 上下文');
+    expect(screen).toContain('  4. faux-key3/w032k          32K 上下文');
     io.send('q');
     io.send('\x04');
     expect(await entry).toBe(0);

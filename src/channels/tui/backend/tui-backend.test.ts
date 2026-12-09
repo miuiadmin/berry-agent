@@ -17696,7 +17696,12 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     expect(formatTokensCompact(summary.input + summary.output)).toBe('2K');
     const usageRow = usageLines.find((line) => line.startsWith('  非缓存合计:'))!;
     expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2K'); // 紧凑形同数（修前红：千位分组「2,000」）
-    expect(usageLines.find((line) => line.startsWith('  合计（含缓存）:'))!.endsWith('11K')).toBe(true);
+    // 合计行整串等值（值列补齐空格随行锁——07 篇 L278 快照位不补位的判别锁：补位形是「    11K」；
+    // 此前的 endsWith('11K') 对补位形同样成立、不具判别力）
+    const totalRow = '  合计（含缓存）:';
+    expect(usageLines.find((line) => line.startsWith(totalRow))).toBe(
+      `${totalRow}${' '.repeat(19 - stringWidth(totalRow))}11K`,
+    );
   });
 });
 

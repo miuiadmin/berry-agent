@@ -4429,15 +4429,58 @@ describe('obs 通知面装配（07 篇 L278 token 计数一律紧凑形 ②(g)�
     expect(seen).toEqual([['obs', '[obs] 当前小时 token 花销 12.3K 已超阈值 1000', { level: 'warn' }]]);
   });
 
+  /**
+   * 装配源文本里 obs 通知面接线位的候选行 = 含标识符 `obsNotify`（词界——`obsNotifyFaceOf` 不计）的非
+   * 整行注释行（行首为 `*` / `//` / `/*` 的行不计）。合法接线形恰一行：
+   * `obsNotify: obsNotifyFaceOf(stack.channels),`（可带行尾注释）。
+   */
+  const obsNotifySiteLines = (source: string): string[] =>
+    source.split('\n').filter((line) => /\bobsNotify\b/.test(line) && !/^\s*(\*|\/\/|\/\*)/.test(line));
+  const OBS_NOTIFY_WIRED = /^\s*obsNotify:\s*obsNotifyFaceOf\(stack\.channels\),?\s*(?:\/\/.*)?$/;
+  const isObsNotifyWired = (source: string): boolean => {
+    const sites = obsNotifySiteLines(source);
+    return sites.length === 1 && OBS_NOTIFY_WIRED.test(sites[0]!);
+  };
+
   it('【变异锚·接线位】装配位的 obs 通知面取 obsNotifyFaceOf——不得内联另写一面（内联恒等格式化器类型兼容、可静默回退）', () => {
     // 上条只锁被调函数；调用点若内联 `{ notify, formatTokens: (n) => String(n) }` 类型同样兼容、全量零红——
-    // 故对装配源文本的接线位本身上锁（只看非注释行：行首为 `*` / `//` 的整行注释不计；捕获止于行内首个逗号）
+    // 故对装配源文本的接线位本身上锁：含标识符 `obsNotify` 的非注释行恰一行，且整行是合法接线形
+    // （速记属性 / 计算键 / 引号键 / 块注释诱饵 / 他行尾注释诱饵，都会成为多出的那一行或令该行失配而红）
     const source = readFileSync(fileURLToPath(new URL('./assembly.ts', import.meta.url)), 'utf8');
-    const sites = source
-      .split('\n')
-      .filter((line) => /\bobsNotify:\s/.test(line) && !/^\s*(\*|\/\/)/.test(line))
-      .map((line) => line.match(/\bobsNotify:\s*([^,\n]+)/)![1]!.trim());
-    expect(sites.length).toBeGreaterThanOrEqual(1); // 解析面自检锚（装配位漂移——本锁须随更）
-    expect(sites).toEqual(sites.map(() => 'obsNotifyFaceOf(stack.channels)'));
+    const sites = obsNotifySiteLines(source);
+    expect(sites.length).toBe(1); // 解析面自检锚（装配位漂移或新增同名标识符——本锁须随更）
+    expect(sites[0]).toMatch(OBS_NOTIFY_WIRED);
+  });
+
+  it('接线位锁解析面自测：合法形过（含整行注释与尾注释）；蓄意绕过形逐条红', () => {
+    const good = '              obsNotify: obsNotifyFaceOf(stack.channels),\n';
+    expect(isObsNotifyWired(good)).toBe(true);
+    expect(isObsNotifyWired('              obsNotify: obsNotifyFaceOf(stack.channels), // 经宿主窄面注入\n')).toBe(
+      true,
+    );
+    // 三种整行注释（含诱饵串）不计——仍恰一行
+    expect(
+      isObsNotifyWired(
+        '   * obsNotify: 旧形说明\n' +
+          good +
+          '// obsNotify: obsNotifyFaceOf(stack.channels),\n' +
+          '/* obsNotify: obsNotifyFaceOf(stack.channels), */\n',
+      ),
+    ).toBe(true);
+    for (const bad of [
+      // 单行内联另写一面
+      'obsNotify: { notify: (message, opts) => stack.channels.notify("obs", message, opts), formatTokens: (n) => String(n) },\n',
+      // 调用换行（整行失配）
+      'obsNotify: obsNotifyFaceOf(\n  stack.channels,\n),\n',
+      // 计算键 + 诱饵行
+      "['obsNotify']: inline,\nconst decoy = `obsNotify: obsNotifyFaceOf(stack.channels),`;\n",
+      // 块注释诱饵 + 速记属性（真接线行不带 `obsNotify:`）
+      '/* obsNotify: obsNotifyFaceOf(stack.channels), */\n...(() => {\n  const obsNotify = inline;\n  return { obsNotify };\n})(),\n',
+      // 他行尾注释诱饵
+      'foo: bar, // obsNotify: obsNotifyFaceOf(stack.channels),\n',
+      // 合法行之后再展开覆写（多出一行）
+      `${good}obsNotify: Object.assign({}, obsNotifyFaceOf(stack.channels), { formatTokens: (n) => String(n) }),\n`,
+    ])
+      expect(isObsNotifyWired(bad), bad).toBe(false);
   });
 });
