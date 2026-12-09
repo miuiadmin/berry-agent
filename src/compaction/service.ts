@@ -21,6 +21,13 @@
  * 边，host 装配把 dispatch.waterfall 接进来）。算法执行段 60s 预算、回落三律、
  * 三振熔断（pluginId 合并计数、任一路成功复位）皆本件执法。手动路（05 §2.2）
  * 恒宿主缺省算法——两 seam 射程维持「只作用阈值路」不扩。
+ *
+ * 压缩进度事件（05 §2.1 触发两段式段行尾 2026-12-09 规范先行批注〔上下文压缩进度
+ * 呈现〕）：组装选项进度 seam `onProgress`——fiveStep 进摘要算法之前起、至终帧止
+ * （阈值 / 溢出 / 手动三路共用的唯一发射位），纯活体（不落 durable、不改写序、不
+ * 参与恢复）；通道增量回调经 `SummaryChannel.complete` 第二参接入、发射侧节流。与
+ * start 后置 / 落账静默期律的关系一字不动——只把算法执行期这段此前 durable 流零
+ * 事件的窗口以活体帧呈现。
  */
 import { inWindowTokensOf } from '../contracts/index.js';
 import type { ProjectedMessage, SessionLog } from '../session/index.js';
@@ -39,6 +46,7 @@ import type {
   SummarizerFn,
   SummaryChannel,
   ThresholdBasis,
+  CompactionProgressEvent,
 } from './types.js';
 import { DEFAULT_COMPACTION_CONFIG } from './types.js';
 import {
@@ -46,6 +54,7 @@ import {
   clipRangesToOuterBounds,
   degradeImageRefsForMaterial,
   dropProjectionEmptyRanges,
+  estimateTokensOf,
   evaluateThreshold,
   normalizeClippedRanges,
   planFromRanges,
@@ -119,6 +128,35 @@ const FALLBACK_ERROR_MAX = 500;
 const PARKED_CAP = 64;
 
 /**
+ * 增量帧节流——时间判据（05 §2.1 触发两段式段行尾 2026-12-09 规范先行批注〔上下文压缩
+ * 进度呈现〕③：距上枚增量帧 ≥ 250ms 或自上帧起比率增量 ≥ 0.02，二者满足其一即发；
+ * 无新增文本不发；阶段帧与终帧不受节流、必发）。
+ */
+const PROGRESS_INCREMENT_MIN_INTERVAL_MS = 250;
+
+/** 增量帧节流——比率判据（自上枚已发增量帧起的目标比率增量；目标比率 = 已产出字符数 / 摘要预算上限） */
+const PROGRESS_INCREMENT_MIN_RATIO_DELTA = 0.02;
+
+/**
+ * 单次压缩的进度发射器（同日批注 ①③ 的实现位——fiveStep 进摘要算法之前起、至终帧止；
+ * 载荷逐字段真源 08 篇 §5.2 表末行同日批注）。纯活体：不落 durable、不改写序、不参与
+ * 恢复——只把「算法执行期」这段此前 durable 流零事件的窗口以活体帧呈现。
+ */
+interface ProgressTracker {
+  /** 阶段帧（planning / summarizing / writing——不受节流、必发；不携产出两位） */
+  stage(stage: 'planning' | 'summarizing' | 'writing'): void;
+  /**
+   * 通道回调迄今全文（增量帧——经节流）。targetChars = 本次宿主通道调用的摘要预算上限
+   * （与适配器终值按 maxChars 截断同尺——回调侧同钳，读数不越预算）
+   */
+  text(fullTextSoFar: string, targetChars: number): void;
+  /** 终帧（立即落账形）：四件同步落账**之后**调——后值估算只能落账后算 */
+  done(): void;
+  /** 终帧（暂存形）：落账待静默期——不携前后估算两值 */
+  deferred(): void;
+}
+
+/**
  * 当轮算法选择（05 §2.1 竞争裁决——生效序 takeover > provider 槽 > 宿主
  * complete 通道；「回落直达宿主不串联」= 失败回落射界，熔断忽略是资格除名后
  * 重选、不走该条款）。
@@ -168,6 +206,17 @@ export interface CompactionServiceOptions {
    * 隔离（warn 可观测不反噬排干路径——emit 族同律）。缺省无消费者。
    */
   readonly onManualQueuedSettled?: (event: ManualQueuedSettledEvent) => void;
+  /**
+   * 压缩进度发射 seam（05 §2.1 触发两段式段行尾 2026-12-09 规范先行批注〔上下文压缩进度
+   * 呈现〕①——先例 onManualQueuedSettled / warn；本模块零 context 边不变）：每枚进度帧
+   * 携压缩会话 id 调一次（载荷 = contracts 活体词汇 `compaction_progress` 的成员形——
+   * 逐字段真源 08 篇 §5.2 表末行同日批注）。发射位 = fiveStep 进摘要算法之前起、至终帧
+   * 止（阈值 / 溢出 / 手动三路共用）；不发形 = 一切在 fiveStep 之前收场的路（skip 门 /
+   * 薄会话 nothing / 干跑不过闭段 / 接管缝 veto）。宿主装配位接活体汇两腿（channels.emit
+   * 腿 + 外部汇腿——04 §2 同日批注 ④）。回调异常隔离（warn 可观测、不反噬压缩路径——
+   * emit 族同律）。缺省无消费者（通道亦不接增量回调——零观测零开销）。
+   */
+  readonly onProgress?: (sessionId: string, event: CompactionProgressEvent) => void;
   /** 算法执行段预算毫秒（U4 两帽分立之算法段——缺省 60s；provider 槽同帽） */
   readonly algoTimeoutMs?: number;
   /**
@@ -291,6 +340,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   const getProvider = options.getProvider;
   const onBeforeCompact = options.onBeforeCompact;
   const onManualQueuedSettled = options.onManualQueuedSettled;
+  const onProgress = options.onProgress;
   const algoTimeoutMs = options.algoTimeoutMs ?? 60_000;
   /** 空闲态逐出帽（缺省 IDLE_STATES_CAP；注入缝——测试小帽加速逐出路径） */
   const idleStatesCap = options.idleStatesCap ?? IDLE_STATES_CAP;
@@ -442,6 +492,8 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * `reason` = 调用路（fiveStep 穿线——级④的触发判据与 warn 行 reason= 字段的
    * 取值源）。产物两查：空文本、显著超预算（超 maxChars 两倍——行为纪律三条
    * 之②防「遮五千换一万二」负收益压缩）皆按通道失败收口。
+   * `progress` = 本次压缩的进度发射器（在场时通道接增量回调——回调携迄今全文、经发射器
+   * 节流后转 `compaction_progress` 增量帧；seam 缺席形不接回调，04 §3.7 同日批注 ①）。
    */
   async function runHost(
     log: SessionLog,
@@ -449,6 +501,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     reason: CompactionReason,
     windowTokens: number,
     instructions?: string,
+    progress?: ProgressTracker,
   ): Promise<string> {
     const maxChars = summaryBudgetFor(plan.occludedChars, getConfig());
     // 降级序判据预算随窗（05 §2.1「摘要参数」行尾 2026-12-06 批注〔批 E 对端〕）：
@@ -466,20 +519,26 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage} reason=${reason}（摘要素材超预算已降级——按序四级：工具结果截断保头 → 长文本消息截断保头 → 旧结果折叠 → 旧消息折叠〔先残余剥离、再折叠旧的非工具结果消息；级④只属溢出兜底路〕；重度溢出时防自救调用自身溢出）`,
       );
     }
-    const response = await channel!.complete({
-      prompt: buildSummaryPrompt({
-        occluded: material.messages,
-        previousSummary: previousSummaryText(log.events()),
+    const response = await channel!.complete(
+      {
+        prompt: buildSummaryPrompt({
+          occluded: material.messages,
+          previousSummary: previousSummaryText(log.events()),
+          maxChars,
+          // 补充指引（手动路 /compact 尾参——指引作用于摘要生成非区间规划；
+          // 空白视为缺席，自动两路恒 undefined）
+          ...(instructions !== undefined && instructions.trim().length > 0 ? { instructions } : {}),
+        }),
         maxChars,
-        // 补充指引（手动路 /compact 尾参——指引作用于摘要生成非区间规划；
-        // 空白视为缺席，自动两路恒 undefined）
-        ...(instructions !== undefined && instructions.trim().length > 0 ? { instructions } : {}),
-      }),
-      maxChars,
-      // 归因穿线（04 §5 单发计量批 mq）：压缩会话 id 供通道真身落 llm/usage——
-      // 「压缩本就是该会话的压缩」归因就近诚实
-      sessionId: log.sessionId,
-    });
+        // 归因穿线（04 §5 单发计量批 mq）：压缩会话 id 供通道真身落 llm/usage——
+        // 「压缩本就是该会话的压缩」归因就近诚实
+        sessionId: log.sessionId,
+      },
+      // 增量回调（04 §3.7 2026-12-09 同日批注 ①——complete 第二参）：进度发射器在场才接
+      // （回调全文计长钳于本次调用预算 maxChars——与下方终值截断同尺）；seam 缺席形
+      // 通道零回调
+      progress === undefined ? undefined : { onProgress: (text) => progress.text(text, maxChars) },
+    );
     // 空摘要 = 通道质量异常——按通道失败收口（把内容遮在空摘要后是静默信息丢失）
     if (response.text.trim().length === 0) throw new Error('摘要通道返回空文本');
     // 显著超预算 = 通道质量异常同族——负收益压缩拒收（遮蔽量 < 摘要量时照常
@@ -514,6 +573,8 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 上抛（失败终局恒宿主通道失败）。instructions 只进宿主通道（手动路恒
    * host 直选——插件分支仅在阈值路，无指引形）。`reason` = 调用路（fiveStep
    * 穿线至宿主通道——直选与回落两位同传：素材降级终级④的触发判据）。
+   * `progress` = 进度发射器：只接宿主通道（插件算法路 SummarizerFn 无回调——只有
+   * 阶段帧；插件失败 / 超时回落宿主后增量帧照发，05 §2.1 同日批注 ③）。
    */
   async function runAlgo(
     log: SessionLog,
@@ -522,9 +583,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     reason: CompactionReason,
     windowTokens: number,
     instructions?: string,
+    progress?: ProgressTracker,
   ): Promise<{ text: string; summarizer: string }> {
     if (algo.kind === 'host') {
-      return { text: await runHost(log, plan, reason, windowTokens, instructions), summarizer: 'host' };
+      return { text: await runHost(log, plan, reason, windowTokens, instructions, progress), summarizer: 'host' };
     }
     try {
       const maxChars = summaryBudgetFor(plan.occludedChars, getConfig());
@@ -560,7 +622,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       strikes.set(algo.pluginId, count);
       appendFallback(log, `plugin:${algo.pluginId}`, stage, err, circuit);
       // 回落不失败：当轮直达宿主通道继续完成（策略可崩、机制不塌——三律第 1 律）
-      return { text: await runHost(log, plan, reason, windowTokens), summarizer: 'host' };
+      return { text: await runHost(log, plan, reason, windowTokens, undefined, progress), summarizer: 'host' };
     }
   }
 
@@ -727,6 +789,79 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   }
 
   /**
+   * 起一次压缩的进度发射器（05 §2.1 触发两段式段行尾 2026-12-09 规范先行批注〔上下文压缩
+   * 进度呈现〕①③——fiveStep 进摘要算法**之前**调：起点时刻 startedAt 与前值估算在此定格；
+   * 区间定案与只读干跑已过、接管缝已派发）。进度 seam 缺席 = 不设发射器（通道亦不接
+   * 增量回调——零观测零开销；lib / 测试直装形）。
+   * 发射 seam 异常隔离（批注 ①：回调抛错不反噬压缩路径——warn 可观测，emit 族同律）。
+   * 前后 token 估算 = 投影字符计数经 estimateTokensOf 现算（08 §5.2 表末行同日批注：
+   * 前值取进摘要之前、后值取落账之后——后值只能落账后算，故 done 晚于 compaction/end
+   * 的 append 时刻）。
+   */
+  function startProgress(
+    log: SessionLog,
+    plan: Pick<SegmentPlan, 'occludedMessages' | 'occludedChars'>,
+  ): ProgressTracker | undefined {
+    if (onProgress === undefined) return undefined;
+    const startedAt = now();
+    const tokensBefore = estimateTokensOf(log.projectedCharCounts());
+    // 各帧同值的公共位（绝对时刻律：startedAt 每帧携、不传 tick；规模两件与 compaction/end 同笔同值）
+    const common = { startedAt, occludedMessages: plan.occludedMessages, occludedChars: plan.occludedChars };
+    const emit = (event: CompactionProgressEvent): void => {
+      try {
+        onProgress(log.sessionId, event);
+      } catch (err) {
+        warn(`[COMPACTION_PROGRESS_EMIT_FAILED] ${log.sessionId}: 进度事件发射回调异常（已隔离）：${String(err)}`);
+      }
+    };
+    // 增量帧节流账：上枚已发增量帧的采样时刻 / 目标比率；lastSeen = 迄今见过的回调全文
+    let lastAt: number | undefined;
+    let lastRatio = 0;
+    let lastSeen = '';
+    return {
+      stage(stage) {
+        emit({ type: 'compaction_progress', stage, ...common });
+      },
+      text(fullTextSoFar, targetChars) {
+        // 无新增文本不发（全文未变）；全文回落（通道 transient 重试续发——全文自空重起）
+        // 是新尝试的文本、非「无新增」，如实上报（显示侧单调律归消费端）
+        if (fullTextSoFar === lastSeen) return;
+        lastSeen = fullTextSoFar;
+        // 只计文本块（回调携文本块拼接串——thinking 块不计）、钳于预算（与适配器终值
+        // 按 maxChars 截断同尺——读数不越预算）
+        const generatedChars = Math.min(fullTextSoFar.length, targetChars);
+        const ratio = generatedChars / targetChars;
+        const at = now();
+        // 或判据（满足其一即发）：首枚增量帧无「上枚」即发；其后距上枚 ≥ 250ms 或
+        // 自上枚起比率增量 ≥ 0.02
+        if (
+          lastAt !== undefined &&
+          at - lastAt < PROGRESS_INCREMENT_MIN_INTERVAL_MS &&
+          ratio - lastRatio < PROGRESS_INCREMENT_MIN_RATIO_DELTA
+        ) {
+          return;
+        }
+        lastAt = at;
+        lastRatio = ratio;
+        emit({ type: 'compaction_progress', stage: 'summarizing', ...common, generatedChars, targetChars });
+      },
+      done() {
+        // 后值落账后现算（调用方在四件同步落账之后调）
+        emit({
+          type: 'compaction_progress',
+          stage: 'done',
+          ...common,
+          tokensBefore,
+          tokensAfter: estimateTokensOf(log.projectedCharCounts()),
+        });
+      },
+      deferred() {
+        emit({ type: 'compaction_progress', stage: 'deferred', ...common });
+      },
+    };
+  }
+
+  /**
    * 五步骨架（05 §2.1；手动路 05 §2.2 复用同一漏斗）：算法解析先行（摘要产出）
    * → 四件同步落账。失败即 start + end{failed} 闭段（防孤 start 悬挂）后原样
    * 上抛——上层按路收口（阈值路 warn、溢出路/手动路 'failed'）。start 后置于算法
@@ -741,6 +876,14 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    * 产出时该会话有在飞 run（宿主注入忙判定）→ 暂存、返 'deferred'（durable 零
    * 事件——在飞 run 的 timeline 活数组是入口重播种时的投影镜像，在飞期落账即
    * 该 run 下一请求对拍红）；溢出不暂存（驱动在自身结算序内调用——本就是静默点）。
+   *
+   * 进度事件（05 §2.1 同日批注 ①③——上下文压缩进度呈现）：本位是唯一发射位（三路
+   * 共用）——进摘要算法之前起 planning 帧（与 summarizing 首帧同步连发、其间无让出点）
+   * → 增量帧（通道回调经发射器节流）→ 终帧二选一：立即落账形 = writing 帧（四件落账
+   * 之前）+ done（四件同步落账之后）；暂存形 = deferred（不携前后两值）。失败形不发
+   * 终帧（由同步闭段的 start + end{failed} 镜像收尾）。不发形 = 一切在本函数之前收场
+   * 的路（skip 门 / nothing / 干跑不过闭段 / veto）。与 start 后置的关系一字不动：
+   * 进度事件不落 durable、不改写序、不参与恢复。
    */
   async function fiveStep(
     log: SessionLog,
@@ -751,14 +894,20 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     algo: Algo = { kind: 'host' },
     instructions?: string,
   ): Promise<'written' | 'deferred'> {
+    // 进度发射器：进摘要算法之前起（起点时刻 / 前值估算定格）——阶段帧 planning 与
+    // summarizing 首帧同步连发（其间无让出点），先于摘要通道调用
+    const progress = startProgress(log, plan);
+    progress?.stage('planning');
+    progress?.stage('summarizing');
     // 步 2 前置（算法解析——U4）：willRetry 语义不变（阈值路失败后下轮触发自然
     // 重做，溢出路/手动路一次性）。windowTokens = 生效窗口（降级序判据预算随窗——
     // 调用方穿线，必填）
     let produced: { readonly text: string; readonly summarizer: string };
     try {
-      produced = await runAlgo(log, plan, algo, reason, windowTokens, instructions);
+      produced = await runAlgo(log, plan, algo, reason, windowTokens, instructions, progress);
     } catch (err) {
-      // 失败即时闭段（防孤 start 悬挂——§4 恢复协议按未完成压缩重做）
+      // 失败即时闭段（防孤 start 悬挂——§4 恢复协议按未完成压缩重做）；失败形不发
+      // 进度终帧（由本闭段镜像收尾）
       log.append('compaction/start', {
         reason,
         willRetry: reason === 'threshold',
@@ -770,9 +919,12 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     }
     if (reason !== 'overflow' && isBusy !== undefined && isBusy(log)) {
       park(log.sessionId, { reason, plan, basis, text: produced.text, summarizer: produced.summarizer });
+      progress?.deferred(); // 暂存形终帧——durable 零事件，态在场时界面由本帧收态
       return 'deferred';
     }
+    progress?.stage('writing'); // 与四件落账同 tick、先于 start（阶段真实性登记在协议面）
     writeCompaction(log, { reason, plan, basis, text: produced.text, summarizer: produced.summarizer });
+    progress?.done(); // 四件同步落账之后（后值估算只能落账后算）；落账抛错即不到此——零终帧
     return 'written';
   }
 

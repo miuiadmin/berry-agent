@@ -1,0 +1,628 @@
+/**
+ * compaction 进度事件回归锁（05 §2.1 触发两段式段行尾 2026-12-09 规范先行批注〔上下文
+ * 压缩进度呈现〕⑤ 回归锁口径 (a)–(f)；词面与定性真源 04 §2 同日批注；载荷真源 08 §5.2
+ * 表末行同日批注）。
+ *
+ * 锁面：
+ *  (a) 发射位——阈值 / 溢出 / 手动三路各一例（受控摘要通道闸挂起期间收到 planning 帧
+ *      〔先于通道调用〕与 summarizing 帧）；不发形四例（skip 门 / nothing / 干跑不过
+ *      闭段 / veto）零帧；
+ *  (b) 帧序与终帧——立即落账形 writing → 四件 append → done（done 晚于 compaction/end
+ *      的 append 时刻）；暂存形 deferred 恰一次、durable 零事件；失败形零终帧；插件
+ *      算法路只有阶段帧；插件失败回落宿主通道 = 阶段帧后增量帧照发；
+ *  (c) 载荷——startedAt 各帧同值；规模两件与 compaction/end 载荷同笔同值；
+ *      generatedChars 钳于 targetChars；targetChars = summaryBudgetFor(...)；done 携
+ *      前后估算两值、后值落账后现算；
+ *  (d) 节流——假钟 + 假回调序列差分锁（≥ 250ms 或比率增量 ≥ 0.02 的或判据、无新增
+ *      文本不发、阶段帧不受节流）；
+ *  (e) 不入日志（守栏——发射后 log.events() 零 compaction_progress、durable 注册表不含）；
+ *  (f) seam 异常隔离——回调抛错不反噬压缩路径（四件照常落账、出口值不变）。
+ *  (g) 两腿锁在 host/conversation-stack.test.ts（外部汇腿经栈级登记面取用）。
+ *
+ * 纪律：SessionLog 全真；摘要通道是注入面（可编程替身——纪录 / 屏障 / 回调序列脚本，
+ * 非被测机制的替身）；无模型层（通道增量回调的流式消费锁在 llm/complete.test.ts）。
+ */
+import { describe, expect, it } from 'vitest';
+import { CORE_EVENT_TYPE_NAMES } from '../contracts/index.js';
+import { SessionLog } from '../session/index.js';
+import { createCompactionService, type CompactionServiceOptions } from './service.js';
+import { DEFAULT_COMPACTION_CONFIG, type CompactionProgressEvent, type SummaryChannel } from './types.js';
+import { estimateTokensOf, summaryBudgetFor } from './policy.js';
+
+/* ---------------- 测试构造件 ---------------- */
+
+/** 通道步骤上下文（替身通道调步骤时供给——增量回调位与本次调用的预算上限） */
+interface StepContext {
+  readonly onProgress: ((text: string) => void) | undefined;
+  readonly maxChars: number;
+}
+
+/** 可编程通道步骤：产出摘要文本（可经上下文的回调位逐增量上报）；抛错 = 通道失败 */
+type ChannelStep = (ctx: StepContext) => string | Promise<string>;
+
+/** 通道脚本项：固定文本 | 可编程步骤（耗尽后回落固定文本「摘要#N」） */
+type ChannelScript = string | ChannelStep;
+
+interface RigOptions extends Partial<CompactionServiceOptions> {
+  /** 假钟初值（缺省 1 000） */
+  readonly clock?: number;
+}
+
+/**
+ * 组装服务 + 可编程通道 + 假钟 + 进度帧账。帧账携采样时刻（假钟读数——节流判据的
+ * 时间维由测试逐回调设定）；options.onProgress 覆写位在帧账之后尾调（时序锚 / 抛错形
+ * 皆经此注入——帧账恒全量）。
+ */
+function makeRig(scripts: ChannelScript[] = [], options: RigOptions = {}) {
+  const { clock: initialClock = 1_000, config, onProgress, ...seamOptions } = options;
+  const calls: Array<{ maxChars: number; hasProgress: boolean }> = [];
+  let clock = initialClock;
+  const frames: Array<{ at: number; event: CompactionProgressEvent }> = [];
+  const warns: string[] = [];
+  const channel: SummaryChannel = {
+    complete: async (request, channelOptions) => {
+      const item = scripts.shift() ?? `摘要#${calls.length + 1}`;
+      const step: ChannelStep = typeof item === 'string' ? () => item : item;
+      calls.push({ maxChars: request.maxChars, hasProgress: channelOptions?.onProgress !== undefined });
+      return { text: await step({ onProgress: channelOptions?.onProgress, maxChars: request.maxChars }) };
+    },
+  };
+  const service = createCompactionService({
+    channel,
+    now: () => clock,
+    warn: (message) => warns.push(message),
+    config: { cooldownMs: 0, ...config },
+    onProgress: (sessionId, event) => {
+      frames.push({ at: clock, event });
+      onProgress?.(sessionId, event);
+    },
+    ...seamOptions,
+  });
+  return {
+    service,
+    calls,
+    frames,
+    warns,
+    setClock: (at: number) => (clock = at),
+    advance: (ms: number) => (clock += ms),
+  };
+}
+
+/** 六轮日志（12 条投影消息——tailKeep 6 常规夹具：中段 4 条可遮） */
+function sixTurnLog(sessionId = 's-1'): SessionLog {
+  const log = new SessionLog({ sessionId });
+  for (let i = 1; i <= 6; i++) {
+    log.append('turn/start', {});
+    log.append('user/message', { content: `任务指令 ${i}`, source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+    log.append('turn/end', { reason: 'completed' });
+  }
+  return log;
+}
+
+/** 真token 触发笔（input 100k / 窗 200k = 50% 达阈） */
+const FIRE_USAGE = { input: 100_000, contextWindow: 200_000 };
+
+/** 帧阶段序列速记 */
+const stagesOf = (frames: readonly { event: CompactionProgressEvent }[]): string[] => frames.map((f) => f.event.stage);
+
+/** 进程内 durable 压缩事件（start / end / surface / skip / fallback 五词） */
+const durableCompactionEvents = (log: SessionLog) =>
+  log.events().filter((event) => event.type.startsWith('compaction/'));
+
+/* ---------------- (a) 发射位：三路各一例 + 不发形四例 ---------------- */
+
+describe('进度事件发射位（05 §2.1 同日批注 ①③——fiveStep 进摘要之前起、至终帧止）', () => {
+  /** 闸挂起步骤工厂：通道进入即登记（时序锚）、放行前阻塞 */
+  function barrierStep(timeline: string[]) {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const step: ChannelStep = async () => {
+      timeline.push('channel');
+      enter();
+      await gate;
+      return '闸放行后的摘要';
+    };
+    return { step, entered, release: () => release() };
+  }
+
+  it('手动路：通道闸挂起期间已收 planning 帧（先于通道调用）与 summarizing 帧；放行后 writing → done', async () => {
+    const timeline: string[] = [];
+    const barrier = barrierStep(timeline);
+    const rig = makeRig([barrier.step], {
+      onProgress: (_sessionId, event) => {
+        timeline.push(`frame:${event.stage}`);
+      },
+    });
+    const log = sixTurnLog('s-manual-progress');
+    const outcome = rig.service.compactNow(log);
+    await barrier.entered;
+    // 挂起期：两枚阶段帧已到、且 planning 先于通道调用（发射位 = 调摘要通道之前）
+    expect(timeline).toEqual(['frame:planning', 'frame:summarizing', 'channel']);
+    barrier.release();
+    await expect(outcome).resolves.toBe('compacted');
+    expect(timeline.slice(3)).toEqual(['frame:writing', 'frame:done']);
+  });
+
+  it('阈值路：同一发射位（fire-and-forget 排队体内——planning / summarizing 先于通道调用）', async () => {
+    const timeline: string[] = [];
+    const barrier = barrierStep(timeline);
+    const rig = makeRig([barrier.step], {
+      onProgress: (_sessionId, event) => {
+        timeline.push(`frame:${event.stage}`);
+      },
+    });
+    const log = sixTurnLog('s-threshold-progress');
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await barrier.entered;
+    expect(timeline).toEqual(['frame:planning', 'frame:summarizing', 'channel']);
+    barrier.release();
+    await rig.service.drain();
+    expect(timeline).toEqual(['frame:planning', 'frame:summarizing', 'channel', 'frame:writing', 'frame:done']);
+  });
+
+  it('溢出路：同一发射位（可等待入口——planning / summarizing 先于通道调用）', async () => {
+    const timeline: string[] = [];
+    const barrier = barrierStep(timeline);
+    const rig = makeRig([barrier.step], {
+      onProgress: (_sessionId, event) => {
+        timeline.push(`frame:${event.stage}`);
+      },
+    });
+    const log = sixTurnLog('s-overflow-progress');
+    const outcome = rig.service.compactForOverflow(log);
+    await barrier.entered;
+    expect(timeline).toEqual(['frame:planning', 'frame:summarizing', 'channel']);
+    barrier.release();
+    await expect(outcome).resolves.toBe('compacted');
+    expect(timeline).toEqual(['frame:planning', 'frame:summarizing', 'channel', 'frame:writing', 'frame:done']);
+  });
+
+  it('不发形①：skip 门（cooldown）零帧——一切在 fiveStep 之前收场的路界面不入态', async () => {
+    const rig = makeRig(['首压摘要'], { config: { cooldownMs: 600_000 } });
+    const log = sixTurnLog('s-skip-gate');
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    const framesAfterFirst = rig.frames.length;
+    expect(framesAfterFirst).toBeGreaterThan(0); // 夹具自证：首压确有帧
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE }); // 冷却窗内——skip{cooldown}
+    await rig.service.drain();
+    expect(log.eventsOfType('compaction/skip').at(-1)?.data).toMatchObject({ gate: 'cooldown' });
+    expect(rig.frames).toHaveLength(framesAfterFirst); // 零新帧
+  });
+
+  it('不发形②：薄会话 nothing 零帧（手动路 / 溢出路同判——零通道调用）', async () => {
+    const rig = makeRig();
+    const thin = new SessionLog({ sessionId: 's-thin' });
+    thin.append('turn/start', {});
+    thin.append('user/message', { content: '只有一轮', source: 'user' });
+    thin.append('assistant/message', { content: [{ type: 'text', text: '答' }] });
+    thin.append('turn/end', { reason: 'completed' });
+    await expect(rig.service.compactNow(thin)).resolves.toBe('nothing');
+    await expect(rig.service.compactForOverflow(thin)).resolves.toBe('nothing');
+    expect(rig.frames).toEqual([]);
+    expect(rig.calls).toEqual([]);
+  });
+
+  it('不发形③：干跑不过闭段零帧（start + end{failed} 闭段照常、不调摘要通道）', async () => {
+    const rig = makeRig(['不应被调']);
+    const log = sixTurnLog('s-gate-reject');
+    // 白盒直替干跑位供数源：正门校验器拒（SESSION_SURFACE_OP_INVALID）——区间定案后、调通道前闭段
+    log.dryRunSurfaceOp = () => {
+      throw Object.assign(new Error('区间未对齐 turn 边界'), { code: 'SESSION_SURFACE_OP_INVALID' });
+    };
+    await expect(rig.service.compactNow(log)).resolves.toBe('failed');
+    expect(rig.frames).toEqual([]);
+    expect(rig.calls).toEqual([]);
+    expect(
+      log
+        .events()
+        .slice(-2)
+        .map((event) => event.type),
+    ).toEqual(['compaction/start', 'compaction/end']);
+    expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'failed' });
+  });
+
+  it('不发形④：接管缝 veto 零帧（start{willRetry:true} + end{vetoed} 对照常落账）', async () => {
+    const rig = makeRig([], {
+      onBeforeCompact: async (input) => ({ value: { ...input, veto: { reason: '任务进行中不宜压' } } }),
+    });
+    const log = sixTurnLog('s-veto');
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'vetoed' });
+    expect(rig.frames).toEqual([]);
+    expect(rig.calls).toEqual([]);
+  });
+});
+
+/* ---------------- (b) 帧序与终帧 ---------------- */
+
+describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
+  it('立即落账形：planning → summarizing → 增量帧 → writing → 四件 append → done（writing 先于 start、done 晚于 compaction/end 的 append）', async () => {
+    const log = sixTurnLog('s-written');
+    const seenAtFrame: Record<string, { start: number; end: number }> = {};
+    const rig = makeRig(
+      [
+        ({ onProgress }) => {
+          onProgress?.('摘要前半');
+          onProgress?.('摘要前半后半');
+          return '摘要前半后半';
+        },
+      ],
+      {
+        onProgress: (_sessionId, event) => {
+          seenAtFrame[event.stage] = {
+            start: log.eventsOfType('compaction/start').length,
+            end: log.eventsOfType('compaction/end').length,
+          };
+        },
+      },
+    );
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'summarizing', 'writing', 'done']);
+    // writing 帧：与四件落账同 tick、先于 start（阶段真实性登记在协议面）
+    expect(seenAtFrame['writing']).toEqual({ start: 0, end: 0 });
+    // done 帧：四件同步落账之后（后值只能落账后算）
+    expect(seenAtFrame['done']).toEqual({ start: 1, end: 1 });
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+  });
+
+  it('暂存形（摘要期间起跑 run）：planning → summarizing → 增量帧 → deferred 恰一次、durable 零事件；兑现时四件同步落账、零新帧', async () => {
+    let busy = false;
+    const rig = makeRig(
+      [
+        ({ onProgress }) => {
+          busy = true; // 摘要期间起跑 run
+          onProgress?.('暂存摘要');
+          return '暂存摘要';
+        },
+      ],
+      { isBusy: () => busy },
+    );
+    const log = sixTurnLog('s-deferred');
+    await expect(rig.service.compactNow(log)).resolves.toBe('queued');
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'summarizing', 'deferred']);
+    const deferred = rig.frames.filter((f) => f.event.stage === 'deferred');
+    expect(deferred).toHaveLength(1);
+    // deferred 终帧不携前后估算两值（两值仅 done 在场）
+    expect(Object.hasOwn(deferred[0]!.event, 'tokensBefore')).toBe(false);
+    expect(Object.hasOwn(deferred[0]!.event, 'tokensAfter')).toBe(false);
+    expect(durableCompactionEvents(log)).toEqual([]);
+    // 兑现：静默期结算拍——四件同步落账、其时不发进度帧（durable 对按回放形呈现）
+    busy = false;
+    const framesBefore = rig.frames.length;
+    log.append('turn/start', {});
+    log.append('user/message', { content: '续', source: 'user' });
+    log.append('assistant/message', { content: [{ type: 'text', text: '答' }] });
+    log.append('turn/end', { reason: 'completed' });
+    rig.service.handleRunSettled({ log });
+    await rig.service.drain();
+    expect(durableCompactionEvents(log).map((event) => event.type)).toEqual([
+      'compaction/start',
+      'compaction/surface',
+      'compaction/end',
+    ]);
+    expect(rig.frames).toHaveLength(framesBefore);
+  });
+
+  it('失败形：零终帧（planning / summarizing 之后无 writing / done / deferred）——由 start + end{failed} 闭段收尾', async () => {
+    const rig = makeRig([
+      () => {
+        throw new Error('通道断电');
+      },
+    ]);
+    const log = sixTurnLog('s-failed');
+    await expect(rig.service.compactNow(log)).resolves.toBe('failed');
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing']);
+    expect(
+      log
+        .events()
+        .slice(-2)
+        .map((event) => event.type),
+    ).toEqual(['compaction/start', 'compaction/end']);
+    expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'failed' });
+  });
+
+  it('插件算法路（SummarizerFn 无回调）：只有阶段帧——planning / summarizing / writing / done、无增量帧', async () => {
+    const rig = makeRig(['不应被调'], {
+      getProvider: () => ({ pluginId: 'sum-plugin', fn: async () => ({ text: '插件摘要' }) }),
+    });
+    const log = sixTurnLog('s-plugin');
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'writing', 'done']);
+    expect(rig.frames.every((f) => !Object.hasOwn(f.event, 'generatedChars'))).toBe(true);
+    expect(rig.calls).toEqual([]);
+  });
+
+  it('插件失败回落宿主通道：阶段帧之后增量帧照发（呈现侧自首枚增量帧转确定形）', async () => {
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig(
+      [
+        ({ onProgress }) => {
+          onProgress?.('回落摘要前段');
+          rig.advance(300); // 拨过节流窗——次枚回调照发（节流只辖增量帧，回落形不另设门）
+          onProgress?.('回落摘要前段后段');
+          return '回落摘要前段后段';
+        },
+      ],
+      {
+        getProvider: () => ({
+          pluginId: 'sum-boom',
+          fn: async () => {
+            throw new Error('插件算法崩了');
+          },
+        }),
+      },
+    );
+    const log = sixTurnLog('s-fallback');
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
+    await rig.service.drain();
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'summarizing', 'summarizing', 'writing', 'done']);
+    expect(log.eventsOfType('compaction/fallback')).toHaveLength(1);
+    const increments = rig.frames.filter((f) => Object.hasOwn(f.event, 'generatedChars'));
+    expect(increments.map((f) => f.event.generatedChars)).toEqual(['回落摘要前段'.length, '回落摘要前段后段'.length]);
+  });
+});
+
+/* ---------------- (c) 载荷 ---------------- */
+
+describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义）', () => {
+  it('startedAt 为 Unix 毫秒且各帧同值（摘要期间假钟推进不随帧变）；耗时由消费端本地钟渲染', async () => {
+    const started = 1_767_000_000_000;
+    const rig = makeRig(
+      [
+        ({ onProgress }) => {
+          rig.setClock(started + 4_000);
+          onProgress?.('摘要');
+          rig.setClock(started + 9_000);
+          return '摘要';
+        },
+      ],
+      { clock: started },
+    );
+    const log = sixTurnLog('s-started-at');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    expect(rig.frames.length).toBeGreaterThan(2);
+    for (const frame of rig.frames) {
+      expect(frame.event.startedAt).toBe(started);
+      expect(Number.isInteger(frame.event.startedAt)).toBe(true);
+    }
+    expect(rig.frames.at(-1)!.at).toBe(started + 9_000); // 夹具自证：终帧时假钟已推进
+  });
+
+  it('规模两件（occludedMessages / occludedChars）planning 起在场、与 compaction/end 载荷同笔同值', async () => {
+    const rig = makeRig(['摘要']);
+    const log = sixTurnLog('s-scale');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const end = log.eventsOfType('compaction/end')[0]!.data as { occludedMessages: number; occludedChars: number };
+    expect(rig.frames.length).toBeGreaterThan(0);
+    for (const frame of rig.frames) {
+      expect(frame.event.occludedMessages).toBe(end.occludedMessages);
+      expect(frame.event.occludedChars).toBe(end.occludedChars);
+    }
+  });
+
+  it('generatedChars 钳于 targetChars：回调全文越过预算时读数不越预算（与适配器终值按 maxChars 截断同尺——非截断形与终值 .length 同值）', async () => {
+    const long = 'x'.repeat(5_000);
+    const rig = makeRig([
+      ({ onProgress, maxChars }) => {
+        onProgress?.(long.slice(0, 1_000));
+        onProgress?.(long.slice(0, 3_000));
+        onProgress?.(long);
+        return long.slice(0, maxChars); // 适配器终值按 maxChars 截断
+      },
+    ]);
+    const log = sixTurnLog('s-clamp');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.length).toBeGreaterThan(0);
+    for (const frame of increments) {
+      expect(frame.event.targetChars).toBeDefined();
+      expect(frame.event.generatedChars!).toBeLessThanOrEqual(frame.event.targetChars!);
+    }
+    // 末枚增量帧读数 = 钳于预算 = 终值文本长度
+    expect(increments.at(-1)!.event.generatedChars).toBe(increments.at(-1)!.event.targetChars);
+    const carrier = log.eventsOfType('user/message').at(-1)!.data as { content: string };
+    expect(carrier.content).toContain(long.slice(0, rig.calls[0]!.maxChars));
+  });
+
+  it('targetChars = summaryBudgetFor(occludedChars, config)：缺省配置钳 2000–12000；设置面可覆盖（min/max/ratio 三值随配置）', async () => {
+    const run = async (config: Partial<typeof DEFAULT_COMPACTION_CONFIG>) => {
+      // 步骤逐增量上报一次——产出两位随首枚增量帧在场
+      const rig = makeRig(
+        [
+          ({ onProgress }) => {
+            onProgress?.('摘要');
+            return '摘要';
+          },
+        ],
+        { config },
+      );
+      const log = sixTurnLog('s-target');
+      await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+      const end = log.eventsOfType('compaction/end')[0]!.data as { occludedChars: number };
+      const increment = rig.frames.find((f) => f.event.stage === 'summarizing' && f.event.targetChars !== undefined);
+      return { target: increment?.event.targetChars, occludedChars: end.occludedChars };
+    };
+    const byDefault = await run({});
+    expect(byDefault.target).toBe(summaryBudgetFor(byDefault.occludedChars, DEFAULT_COMPACTION_CONFIG));
+    expect(byDefault.target).toBe(2_000); // 小日志：钳下限
+    const tuned = await run({ summaryRatio: 0.5, summaryMinChars: 500, summaryMaxChars: 600 });
+    expect(tuned.target).toBe(
+      summaryBudgetFor(tuned.occludedChars, {
+        ...DEFAULT_COMPACTION_CONFIG,
+        summaryRatio: 0.5,
+        summaryMinChars: 500,
+        summaryMaxChars: 600,
+      }),
+    );
+    expect(tuned.target).toBeGreaterThanOrEqual(500);
+    expect(tuned.target).toBeLessThanOrEqual(600);
+  });
+
+  it('done 携前后估算两值：前值取进摘要之前、后值落账后现算（投影字符计数经 estimateTokensOf）；其余帧不携', async () => {
+    const rig = makeRig(['短摘要']);
+    const log = sixTurnLog('s-tokens');
+    const before = estimateTokensOf(log.projectedCharCounts());
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const done = rig.frames.find((f) => f.event.stage === 'done')!;
+    expect(done.event.tokensBefore).toBe(before);
+    expect(done.event.tokensAfter).toBe(estimateTokensOf(log.projectedCharCounts()));
+    expect(done.event.tokensAfter).not.toBe(done.event.tokensBefore); // 后值确在落账之后算（修前红锚：同值 = 落账前算）
+    for (const frame of rig.frames) {
+      const carries = Object.hasOwn(frame.event, 'tokensBefore') || Object.hasOwn(frame.event, 'tokensAfter');
+      expect(carries).toBe(frame.event.stage === 'done');
+    }
+  });
+});
+
+/* ---------------- (d) 节流（假钟 + 假回调序列差分锁） ---------------- */
+
+describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing 增量帧）', () => {
+  it('或判据差分：首枚文本增量即发；其后距上枚增量帧 ≥ 250ms 或比率增量 ≥ 0.02 满足其一即发；无新增文本不发；钳于预算后读数不越', async () => {
+    const long = 'x'.repeat(2_100);
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig([
+      ({ onProgress }) => {
+        const report = (at: number, text: string): void => {
+          rig.setClock(at);
+          onProgress?.(text);
+        };
+        report(1_000, long.slice(0, 20)); // 首枚文本增量 → 发（比率 0.01 < 0.02、距起点 0ms 亦发——首枚无「上枚」）
+        report(1_010, long.slice(0, 110)); // Δ0.045 ≥ 0.02 → 发（比率判据）
+        report(1_020, long.slice(0, 151)); // Δ0.0205 ≥ 0.02 → 发
+        report(1_030, long.slice(0, 160)); // Δ0.0045 / 10ms → 不发
+        report(1_030, long.slice(0, 160)); // 无新增文本 → 不发
+        report(1_260, long.slice(0, 164)); // 距上枚 240ms / Δ0.0065 → 不发（时间判据未达 250）
+        report(1_270, long.slice(0, 165)); // 距上枚恰 250ms → 发（时间判据——≥ 非 >）
+        report(1_271, long.slice(0, 170)); // 1ms / Δ0.0025 → 不发
+        report(1_521, long.slice(0, 171)); // 距上枚 251ms → 发
+        report(1_800, long.slice(0, 171)); // 无新增文本 → 不发（距上枚 279ms 满足时间判据亦不发——无新增文本优先）
+        report(1_801, long.slice(0, 2_100)); // 越预算：钳于 2000 → 发（Δ0.914）
+        report(1_802, long.slice(0, 2_100)); // 无新增文本 → 不发
+        return long.slice(0, 1_800);
+      },
+    ]);
+    const log = sixTurnLog('s-throttle');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.map((f) => [f.at, f.event.generatedChars, f.event.targetChars])).toEqual([
+      [1_000, 20, 2_000],
+      [1_010, 110, 2_000],
+      [1_020, 151, 2_000],
+      [1_270, 165, 2_000],
+      [1_521, 171, 2_000],
+      [1_801, 2_000, 2_000],
+    ]);
+    // 阶段帧与终帧不受节流、必发（同一拍内 planning → summarizing 紧连；writing / done 紧随其后）
+    expect(stagesOf(rig.frames)).toEqual([
+      'planning',
+      'summarizing',
+      'summarizing',
+      'summarizing',
+      'summarizing',
+      'summarizing',
+      'summarizing',
+      'summarizing',
+      'writing',
+      'done',
+    ]);
+  });
+
+  it('全文回落如实上报（通道 transient 重试续发形——全文自空重起是新尝试的文本，不按「无新增文本」吞）；比率基准随上枚已发帧', async () => {
+    const long = 'x'.repeat(2_100);
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig([
+      ({ onProgress }) => {
+        const report = (at: number, text: string): void => {
+          rig.setClock(at);
+          onProgress?.(text);
+        };
+        report(1_000, long.slice(0, 1_000)); // 0.5 → 发
+        report(1_600, 'y'.repeat(30)); // 续发重起：全文自空重起（短于前值）→ 如实上报（距上枚 600ms）→ 发
+        report(1_605, 'y'.repeat(60)); // Δ = 0.03 − 0.015 = 0.015 / 5ms → 不发
+        report(1_610, 'y'.repeat(110)); // Δ = 0.055 − 0.015 = 0.04 ≥ 0.02 → 发
+        return 'y'.repeat(110);
+      },
+    ]);
+    const log = sixTurnLog('s-throttle-restart');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.map((f) => [f.at, f.event.generatedChars])).toEqual([
+      [1_000, 1_000],
+      [1_600, 30],
+      [1_610, 110],
+    ]);
+  });
+});
+
+/* ---------------- (e) 不入日志（守栏）+ (f) seam 异常隔离 ---------------- */
+
+describe('纯活体与 seam 异常隔离', () => {
+  it('seam 缺席 = 零发射零回调（守栏——lib / 测试直装形零行为变）：通道不接增量回调、零 warn、压缩照常', async () => {
+    const progressWired: boolean[] = [];
+    const warns: string[] = [];
+    const channel: SummaryChannel = {
+      complete: async (_request, options) => {
+        progressWired.push(options?.onProgress !== undefined);
+        return { text: '摘要' };
+      },
+    };
+    const service = createCompactionService({
+      channel,
+      now: () => 1_000,
+      warn: (message) => warns.push(message),
+      config: { cooldownMs: 0 },
+    });
+    const log = sixTurnLog('s-no-seam');
+    await expect(service.compactNow(log)).resolves.toBe('compacted');
+    expect(progressWired).toEqual([false]);
+    expect(warns).toEqual([]);
+    expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'completed' });
+  });
+
+  it('(e) 不入日志：发射后 log.events() 零 compaction_progress、durable 注册表不含（守栏——修前即绿）', async () => {
+    const rig = makeRig(['摘要']);
+    const log = sixTurnLog('s-no-durable');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    expect(rig.frames.length).toBeGreaterThan(0);
+    expect(log.events().some((event) => event.type === 'compaction_progress')).toBe(false);
+    expect([...CORE_EVENT_TYPE_NAMES]).not.toContain('compaction_progress');
+  });
+
+  it('(f) seam 异常隔离：进度回调逐帧抛错不反噬压缩路径——四件照常落账、出口值不变、warn 可观测', async () => {
+    const rig = makeRig(['照常落账的摘要'], {
+      onProgress: () => {
+        throw new Error('进度消费者故障（预期）');
+      },
+    });
+    const log = sixTurnLog('s-seam-boom');
+    // 帧账先于抛错覆写落账（rig 头注）——帧数可直断：逐帧抛错逐帧隔离，不因首抛停发
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'writing', 'done']);
+    expect(
+      log
+        .events()
+        .slice(-4)
+        .map((event) => event.type),
+    ).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
+    expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'completed' });
+    expect(rig.warns.length).toBeGreaterThan(0);
+    expect(rig.warns.every((message) => message.includes('[COMPACTION_PROGRESS_EMIT_FAILED]'))).toBe(true);
+  });
+});

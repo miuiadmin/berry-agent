@@ -10,6 +10,28 @@
  *  - CompactionService：服务面四入口（阈值触发 / 溢出应急 / 手动压缩 / 排空收口）。
  */
 import type { ProjectedMessage, SessionLog } from '../session/index.js';
+import type { AgentEvent } from '../contracts/index.js';
+
+/**
+ * 压缩进度帧载荷（04 §2 2026-12-09 上下文压缩进度呈现批注——活体词汇 `compaction_progress`
+ * 的 contracts 类型提取形；逐字段定义真源 = 08 篇 §5.2 表末行同日批注）。本域不持第二份
+ * 定义——发射 seam 以 contracts 类型注入宿主装配位。
+ */
+export type CompactionProgressEvent = Extract<AgentEvent, { type: 'compaction_progress' }>;
+
+/**
+ * `SummaryChannel.complete` 第二参（04 §3.7 同日批注 ①——options 袋自此设立、本批只入
+ * 增量回调位；既有单参调用位零迁移——可选带出形）。
+ */
+export interface SummaryCompleteOptions {
+  /**
+   * 增量回调：携**迄今全文**（文本块拼接串，thinking 块不计）。只读观测位——产物仍以
+   * 终值为准，回调内容不截断不采信。只在首枚文本增量后出现（不设「流已建立」空回调）；
+   * transient 重试续发时全文自空重起、如实上报；非流式通道零回调。发射侧（service）
+   * 把它接入进度事件并节流。回调异常由通道真身隔离（进度是观测面——不拖垮补全）。
+   */
+  readonly onProgress?: (fullTextSoFar: string) => void;
+}
 
 /**
  * 摘要通道（complete 单发——04 篇 §3.7）：结构注入而非模块依赖，host 装配
@@ -21,9 +43,13 @@ export interface SummaryChannel {
    * 单发补全：prompt 进、text 出（失败抛错——五步骨架落 end-failed 闭段）。
    * sessionId 可选归因穿线（04 §5 单发计量批 mq——只穿线不落账，归因真源在
    * metering）：service 侧 runHost(log) 以压缩会话 id 供；测试替身/旧形缺席 =
-   * 通道真身不声明归因（装配层丢账可观测）。
+   * 通道真身不声明归因（装配层丢账可观测）。第二参 = 增量回调袋（可选——
+   * 见 SummaryCompleteOptions）。
    */
-  complete(request: { prompt: string; maxChars: number; sessionId?: string }): Promise<{ text: string }>;
+  complete(
+    request: { prompt: string; maxChars: number; sessionId?: string },
+    options?: SummaryCompleteOptions,
+  ): Promise<{ text: string }>;
 }
 
 /** SummarizerFn 输入（05 §2.1 U4 provider 槽——素材给足、输出只要文本） */
