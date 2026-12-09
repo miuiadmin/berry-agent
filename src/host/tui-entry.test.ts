@@ -648,12 +648,16 @@ describe('runTuiEntry 装配序', () => {
   });
 
   it('【判别锁】退出收尾摘要用量行不补位（07 篇 L278 ⑤(d) 不变位——formatExitUsageLine 纯函数直锁）', () => {
-    // 读数全取补位类（定宽形会左补空格：`用量：  1.1K 入 ·    2K 出 ·    12K 缓存读`——退出摘要是一次性
-    // 快照、非活读数位）；费用段两形（缺席 / 在场）
+    // 读数全取补位类（定宽形会左补空格：`用量： 1.1K 入 ·    2K 出 ·   12K 缓存读`——退出摘要是一次性
+    // 快照、非活读数位）；费用段三形（缺席 / 在场 / 币种在场而费用为 0——费用段判据只问币种在场，
+    // 段守卫若添「费用 > 0」条件，第三形的费用段即缺席而红）
     const usage = { ...ZERO_SESSION_USAGE, turns: 3, input: 1_100, output: 2_000, cacheRead: 12_000 };
     expect(formatExitUsageLine(usage)).toBe('用量：1.1K 入 · 2K 出 · 12K 缓存读 · 3 轮');
     expect(formatExitUsageLine({ ...usage, cost: 0.1234, currency: 'USD' })).toBe(
       '用量：1.1K 入 · 2K 出 · 12K 缓存读 · 3 轮 · 0.1234 USD',
+    );
+    expect(formatExitUsageLine({ ...usage, cost: 0, currency: 'USD' })).toBe(
+      '用量：1.1K 入 · 2K 出 · 12K 缓存读 · 3 轮 · 0.0000 USD',
     );
   });
 

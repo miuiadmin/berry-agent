@@ -1464,6 +1464,32 @@ describe('活读数位定宽律（07 篇 L278 批注 2026-12-09 token 计数一�
     }
   });
 
+  it('【守栏·18 格补】各段自身临界宽 W*−1：该段读数下尾段缺而括号段在（两相位 × 三段——补齐 ⑤(e) 18 格中此前未入锁的 4 格）', () => {
+    // ⑤(e) 18 格 = 两相位 × 三段 × {临界宽 W*、宽屏 80、临界宽 W*−1}：
+    // 「修前红·定宽律」覆盖前两列（12 格）、「守栏·防空转」覆盖 5 列位段 W*−1（2 格），
+    // 余 4 格（<1K 档与舍入后 ≥ 3 位段各自的 W*−1 × 两相位）由本测补齐；
+    // 并按段内全部夹具读数逐值断言——同段读数格式化宽相等，让位行为必须一致。
+    const bad: string[] = [];
+    for (const thinking of [false, true]) {
+      for (const seg of SEGMENTS) {
+        const { line, setTokens } = lineOf(thinking);
+        const star = criticalWidth(thinking, seg.width);
+        for (const tokens of seg.tokens) {
+          setTokens(tokens);
+          const layout = layoutOf(line, star - 1);
+          // 段内任一读数在自身 W*−1 处：定宽尾段让位（缺）、括号段仍在（括号段不参与让位）
+          if (layout.trailer !== '' || layout.paren === '')
+            bad.push(
+              `${thinking ? '思考' : '工作'}态 ${seg.name} w=${star - 1} tokens=${tokens}：` +
+                `尾段${layout.trailer === '' ? '缺' : `在（${layout.trailer}）`} ` +
+                `括号段${layout.paren === '' ? '缺' : '在'}`,
+            );
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
   it('尾段文本 = ` · 本轮 ` + 定宽读数（与后端 turnTokensText 同式）', () => {
     const { line, setTokens } = lineOf(false);
     for (const [tokens, trailer] of [

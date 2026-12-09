@@ -338,9 +338,9 @@ it('【修前红·判别锁】快照位不补位——/usage 分表六行逐行�
   const lines = buildUsageLines(summary(fixture));
   expect(lines[3]).toBe(row('输入', '1.1K')); // 定宽形会是「 1.1K」
   expect(lines[4]).toBe(row('输出', '2K')); // 「   2K」
-  expect(lines[5]).toBe(row('缓存读', '12K')); // 「   12K」
+  expect(lines[5]).toBe(row('缓存读', '12K')); // 「  12K」
   expect(lines[6]).toBe(row('缓存写', '4.9K')); // 「 4.9K」
-  expect(lines[7]).toBe(row('合计（含缓存）', '20K')); // 「   20K」（四桶之和 20,000）
+  expect(lines[7]).toBe(row('合计（含缓存）', '20K')); // 「  20K」（四桶之和 20,000）
   expect(lines[8]).toBe(row('非缓存合计', '3.1K')); // 「 3.1K」
   // 夹具自证（防空转）：六值在两形下逐值不同串
   for (const n of [1_100, 2_000, 12_000, 4_900, 20_000, 3_100])
@@ -490,16 +490,24 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
   /**
    * 四族（字面族口径——按标识符 / 字面片段匹配，别名与改写形一并入网）：
    * formatCount 标识符 / 千位分组前瞻正则字面量（`(?=(\d{3})` 及其字符串构式〔双反斜杠〕、`\d\d\d`、
-   * `[0-9]{3}`、`[\d]{3}`、非捕获组 `(?:` 各变体）/ toLocaleString / NumberFormat（解构别名、
-   * `Intl['NumberFormat']`、`Number.prototype.toLocaleString` 等不含原完整串的写法也在内——
-   * 独立复核实证的十一种绕过写法逐条入自测）。
+   * `[0-9]{3}`、`[0-9][0-9][0-9]` 重复形、`[\d]{3}`、`\p{Nd}{3}`、内层括号可缺的裸前瞻形
+   * `(?=\d{3}`、非捕获组 `(?:` 各变体；数字类骨架按正则源工作形 `\\+p\{[^}]+\}\{3\}` 泛化——
+   * 合法属性别名 `\p{Decimal_Number}` / `\p{gc=Nd}` / `\p{General_Category=Decimal_Number}` 与
+   * 同类变体一体入网；两条宽松骨架 `\\+p\{[^}]+\}[\]\)]*\{3\}` 与三连写
+   * `(?:\\+p\{[^}]+\}){3}` 纳 `[\p{Nd}]{3}` / `(?:\p{Nd}){3}` / `\p{Nd}\p{Nd}\p{Nd}`
+   * 〔`(?<=` / `(?!` 环视形仍按冻结口径在外〕）/
+   * toLocaleString / NumberFormat（解构别名、`Intl['NumberFormat']`、`Number.prototype.toLocaleString`
+   * 等不含原完整串的写法也在内——独立复核实证的廿四种绕过写法逐条入自测）。
    * **族口径自此冻结——响红型启发式、非穷举**：`(\\d){3}`、`new RegExp` 拼接构式等改写形仍可过
    * （规范 07 篇 L278 ⑤(c) 同日定界——再遇自然变体按需入网，不追穷举）。
    * 面外：手写分组循环、模板里的字面逗号（L245 对端已声明）。
    */
   const FAMILIES = [
     { name: 'formatCount 标识符', re: /\bformatCount\b/g },
-    { name: '千位分组前瞻正则', re: /\(\?=\((?:\?:)?(?:\\+d\{3\}|\\+d\\+d\\+d|\[0-9\]\{3\}|\[\\+d\]\{3\})/g },
+    {
+      name: '千位分组前瞻正则',
+      re: /\(\?=(?:\()?(?:\?:)?(?:\\+d\{3\}|\\+d\\+d\\+d|\[0-9\]\{3\}|\[0-9\]\[0-9\]\[0-9\]|\[\\+d\]\{3\}|\\+p\{[^}]+\}\{3\})|(?:\\+p\{[^}]+\}[\]\)]*\{3\})|(?:(?:\\+p\{[^}]+\}){3})/g,
+    },
     { name: 'toLocaleString', re: /\btoLocaleString\b/g },
     { name: 'NumberFormat', re: /\bNumberFormat\b/g },
   ] as const;
@@ -546,11 +554,36 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
       '/(?=([0-9]{3})+(?![0-9]))/',
       '/(?=(?:\\d{3})+(?!\\d))/',
       '/([\\d])(?=([\\d]{3})+(?![\\d]))/',
+      // 裸前瞻三形（内层括号可缺）与 Unicode 数字类形——代码冷读带出（首版族正则要求内层括号在场，四形漏网）
+      '/(?=\\d{3}+$)/',
+      '/(?=[0-9]{3})/',
+      '/(?=[\\d]{3})/',
+      '/(?=\\p{Nd}{3})/u',
+      // 泛化骨架九形（v16 定稿）：\p{…} 属性别名变体（Decimal_Number / gc= / General_Category= / 非数字类）
+      // 与括号 / 非捕获组 / 三连写变体；重复形 [0-9][0-9][0-9] 前瞻
+      '/(?=[\\p{Nd}]{3})/u',
+      '/(?:(?:\\p{Nd})){3}/u',
+      '/\\p{Nd}\\p{Nd}\\p{Nd}/u',
+      '/\\p{Decimal_Number}{3}/u',
+      '/\\p{gc=Nd}{3}/u',
+      '/\\p{General_Category=Decimal_Number}{3}/u',
+      '/\\p{Number}{3}/u',
+      '/\\p{ASCII}{3}/u',
+      '/(?=[0-9][0-9][0-9])/',
     ];
     const missed = bypasses.filter((text) => !FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text)));
     expect(missed).toEqual([]);
-    // 不误伤：非分组的 lookahead 与普通数字写法不入网
-    for (const innocent of ['(?=(\\d{2})', 'toLocaleStringify', 'NumberFormats', 'formatCounter']) {
+    // 不误伤：非分组的 lookahead、位数不是 3 的前瞻与普通数字写法不入网
+    for (const innocent of [
+      '(?=(\\d{2})',
+      '(?=\\d{2})',
+      '(?=[0-9]{2})',
+      '(?=\\p{Nd})',
+      '\\d{3}', // 裸三位数字类（无前瞻语境——非分组位）
+      'toLocaleStringify',
+      'NumberFormats',
+      'formatCounter',
+    ]) {
       expect(
         FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(innocent)),
         innocent,
