@@ -17004,9 +17004,15 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       // 律二·活头整行：锚须跨过首个句读——长行取末行前 6 字（首句截断形不满足），短行
       // （显示宽 ≤ 20）取整行。取任务行本体比对：同帧转录区标签行含思考全文，裸 toContain 会假绿
       const whole = latestLine(thinking);
-      const anchor = stringWidth(whole) <= 20 ? whole : [...whole].slice(0, 6).join('');
+      const chars = [...whole];
       const taskRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
-      expect(taskRow.startsWith(`• ${anchor}`), `${label}: |${taskRow}|`).toBe(true);
+      if (chars.length > 24) {
+        // 长行：锚两段——首 6 字（跨过首个句读：拆首句形不满足）与第 12–24 字（活头被截短形不满足）
+        expect(taskRow.includes(chars.slice(0, 6).join('')), `${label}: |${taskRow}|`).toBe(true);
+        expect(taskRow.includes(chars.slice(12, 24).join('')), `${label}: |${taskRow}|`).toBe(true);
+      } else {
+        expect(taskRow.startsWith(`• ${whole}`), `${label}: |${taskRow}|`).toBe(true);
+      }
     }
     backend.stop();
   });

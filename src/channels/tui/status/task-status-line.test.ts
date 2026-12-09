@@ -1113,6 +1113,10 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     // 对照：态① 受理详情行（供数位只在思考相位关闭）
     line.setDetailsText('然后核对迁移脚本');
     expect(line.measure(60)).toBe(2);
+    // 反向：态① 带详情 → enterThinking（态迁移连清）——量高 1、无详情行
+    line.enterThinking();
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
   });
 
   it('【修前红·律一】思考相位内联溢出行不出：内联消息同行装不下量高仍 1（态① 对照 +1）', () => {
@@ -1254,5 +1258,13 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     line.enterRetry(2, 3, p.now() + 3_000, 'x');
     expect(rowOf(line, 26)).toBe('• ⚠ x · 重试中 第 2/3 次');
     expect(rowOf(line, 30)).toBe('• ⚠ x · 重试中 第 2/3 次');
+    // 态① 默认头窄宽（修前行尾 ` · 本`）/ 态② generating 窄宽（修前 ` · 本` 同形）/ 态③ 无因窄宽
+    // （修前行尾 ` · ` / ` · 3s`）——规范 ⑦(d) 点名的其余可见形
+    line.enterWorking();
+    expect(rowOf(line, 16)).toBe('• 正在对话中');
+    line.enterGenerating();
+    expect(rowOf(line, 12)).toBe('• 生成中');
+    line.enterRetry(1, 3, p.now() + 3_000);
+    expect(rowOf(line, 22)).toBe('• 重试中 第 1/3 次');
   });
 });
