@@ -7,9 +7,9 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "AgentEvent 联合（04 §2——开放词汇表：E-1 起 12 型基线、E-4 批 13 型、2026-12-03 ACP 挂账清零批丁③ 14 型——增 `tool_execution_admitted` 守门放行型）",
+      "desc": "AgentEvent 联合（04 §2——开放词汇表：E-1 起 12 型基线、E-4 批 13 型、2026-12-03 ACP 挂账清零批丁③ 14 型——增 `tool_execution_admitted` 守门放行型、2026-12-09 上下文压缩进度呈现批 15 型——增 `compaction_progress` 压缩进度型）",
       "kind": "type",
-      "sig": "af0d7f7b59a69ba8"
+      "sig": "520eff767d32f285"
     },
     {
       "symbol": "AgentEventSink",

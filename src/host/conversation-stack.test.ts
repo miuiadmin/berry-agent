@@ -317,6 +317,281 @@ describe('tool_execution_admitted 两腿同发（04 §2 2026-12-03 ACP 挂账清
   });
 });
 
+describe('compaction_progress 两腿同发（04 §2 2026-12-09 上下文压缩进度呈现批注 ④——栈级 per-session 外部汇登记面）', () => {
+  /** 进度帧筛选（两腿事件流的公共投影） */
+  const progressOf = (events: readonly AgentEvent[]): AgentEvent[] =>
+    events.filter((e) => e.type === 'compaction_progress');
+  const stagesOf = (events: readonly AgentEvent[]): string[] =>
+    progressOf(events).map((e) => (e as { stage: string }).stage);
+  /** 通道腿事件流（RecordingBackend 信封 → 事件） */
+  const viaChannelsOf = (backend: RecordingBackend, sessionId: string): AgentEvent[] =>
+    backend.envelopes.filter((env) => env.sessionId === sessionId).map((env) => env.event as AgentEvent);
+
+  /** 通道腿到达标记后端（跨腿次序锁用：通道腿每收一枚进度帧记 'chan'；与外部汇腿的 'ext' 同册） */
+  class TaggingBackend extends RecordingBackend {
+    constructor(private readonly marks: string[]) {
+      super();
+    }
+    override onEnvelope(env: SessionEnvelope): void {
+      super.onEnvelope(env);
+      if (env.event.type === 'compaction_progress') this.marks.push('chan');
+    }
+  }
+
+  /** 定块长 faux（tokenSize 钉 4 → 16 字符一块：增量帧序列只随比率判据走，确定性）+ 栈 + 记录后端 */
+  function rigProgressStack(rt: HostRuntime, overrides: Partial<ConversationStackOptions> = {}) {
+    const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }], tokenSize: { min: 4, max: 4 } });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-stack/m1',
+      env: {},
+      ...overrides,
+    });
+    const backend = new RecordingBackend();
+    stack.channels.addBackend(backend);
+    return { faux, stack, backend };
+  }
+
+  /** 八轮问答直写日志（压缩夹具：16 条投影消息；head 保首 turn + tailKeep 6 → 中段 8 条可遮） */
+  function appendQaTurns(log: SessionLog, turns: number, label = '任务'): void {
+    for (let i = 1; i <= turns; i++) {
+      log.append('turn/start', {});
+      log.append('user/message', { content: `${label} ${i}`, source: 'user' });
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
+      log.append('turn/end', { reason: 'completed' });
+    }
+  }
+
+  /** 长摘要响应（3000 字符——越过缺省预算下限 2000，增量帧经比率判据成串） */
+  const longSummary = (): PiAssistantMessage =>
+    ({
+      role: 'assistant',
+      content: [{ type: 'text', text: '摘要'.repeat(1_500) }],
+      usage: NO_USAGE,
+      stopReason: 'stop',
+      timestamp: 1,
+    }) as unknown as PiAssistantMessage;
+
+  it('带外部汇的驱动在场：外部汇与 channels.emit 同帧同序收到全部进度帧（含终帧）——同一事件对象、信封携会话归属', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const warnings: string[] = [];
+    const { faux, stack, backend } = rigProgressStack(rt, { warn: (message) => warnings.push(message) });
+    // 跨腿次序册：通道腿记 chan、外部汇腿记 ext（同一推动作内两腿的先后）
+    const marks: string[] = [];
+    stack.channels.addBackend(new TaggingBackend(marks));
+    const external: AgentEvent[] = [];
+    const session = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => {
+        if (event.type === 'compaction_progress') marks.push('ext');
+        void external.push(event);
+      },
+    });
+    const log = stack.driverOf(session.sessionId)!.session;
+    appendQaTurns(log, 8);
+    faux.setResponses([longSummary]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const viaChannels = viaChannelsOf(backend, session.sessionId);
+    // 帧形自证：planning → summarizing 首帧 → 增量帧成串 → writing → done
+    const stages = stagesOf(viaChannels);
+    expect(stages.length).toBeGreaterThan(10);
+    expect(stages.slice(0, 2)).toEqual(['planning', 'summarizing']);
+    expect(stages.at(-2)).toBe('writing');
+    expect(stages.at(-1)).toBe('done');
+    expect(progressOf(viaChannels).some((e) => (e as { generatedChars?: number }).generatedChars !== undefined)).toBe(
+      true,
+    );
+    // 外部汇腿：与通道腿同帧同序全量（含终帧）——同一事件对象
+    expect(progressOf(external)).toEqual(progressOf(viaChannels));
+    expect(progressOf(external).every((event, i) => event === progressOf(viaChannels)[i])).toBe(true);
+    // 外部汇腿只收本会话的帧（登记面按 sessionId 取用）
+    expect(progressOf(external)).toHaveLength(stages.length);
+    // 跨腿次序：逐帧通道腿在先、外部汇尾调（既有 emitLive 两腿次序经同一两腿函数保持）
+    expect(marks).toEqual(stages.flatMap(() => ['chan', 'ext']));
+    expect(warnings.some((w) => w.includes('COMPACTION_PROGRESS_EMIT_FAILED'))).toBe(false);
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('无驱动会话（无登记）：进度帧仅走通道腿、零抛错、进度路径零 warn', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const warnings: string[] = [];
+    const { faux, stack, backend } = rigProgressStack(rt, { warn: (message) => warnings.push(message) });
+    // 驱动不在册的会话日志（纯日志形——manager.create/open 均未调）
+    const log = rt.persistence.createSession({ origin: 'conversation', workspaceRoot: ws });
+    appendQaTurns(log, 8);
+    faux.setResponses([longSummary]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const stages = stagesOf(viaChannelsOf(backend, log.sessionId));
+    expect(stages.length).toBeGreaterThan(0);
+    expect(stages.at(-1)).toBe('done');
+    // 零抛错 + 进度路径零 warn（外部汇缺席不报错）：只查进度路径三族 warn——无驱动
+    // 会话的用量落账读库告警（会话行未落库形）是既有行为、与本批无关，不在本锁判据内
+    expect(warnings.some((w) => w.includes('COMPACTION_PROGRESS_EMIT_FAILED'))).toBe(false);
+    expect(warnings.some((w) => w.includes('会话事件'))).toBe(false);
+    expect(warnings.some((w) => w.includes('增量回调异常'))).toBe(false);
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('驱动处置后登记摘除（dispose 全量拆解路）：其后进度帧不走已摘除的外部汇、通道腿照收', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack, backend } = rigProgressStack(rt);
+    const external: AgentEvent[] = [];
+    const session = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => void external.push(event),
+    });
+    const log = stack.driverOf(session.sessionId)!.session;
+    appendQaTurns(log, 8);
+    faux.setResponses([longSummary, longSummary]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    const before = progressOf(external).length;
+    expect(before).toBeGreaterThan(0);
+    stack.manager.dispose(); // 驱动处置——会话关闭收口序发射、登记摘除
+    const channelFramesBefore = progressOf(viaChannelsOf(backend, session.sessionId)).length;
+    // 其后该会话的进度帧（同一日志再压一次）：通道腿照收、已摘除的外部汇零新帧
+    appendQaTurns(log, 8, '续');
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    expect(progressOf(viaChannelsOf(backend, session.sessionId)).length).toBeGreaterThan(channelFramesBefore);
+    expect(progressOf(external)).toHaveLength(before);
+    await rt.shutdown().catch(() => {});
+  });
+
+  // 标题如实：本例经 manager 可达路取证——retire 已摘旧登记、open 重装配的驱动不携 onEvent
+  // （resume 不回放）；「同会话二次进驱动工厂且携新汇 = 后写覆盖」经 manager 结构上不可达
+  // （驱动工厂的唯一调用位在会话管理器的登记尾 adopt——create / open / fork 共尾：open 对在册
+  // 会话回既有驱动、create / fork 铸新 id；同名重装配须先经 retire / 删除 / 处置封印摘旧驱动），
+  // 实现里的后写覆盖 / 不携即摘 / 身份闸摘除三行是规范字面防御位、无直接锁（不硬凑锁）。
+  it('同会话重装配（retire 后 open——resume 不回放 onEvent）：旧登记随 retire 摘除、重装配驱动无汇不残留——旧汇不接新驱动的进度帧', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack, backend } = rigProgressStack(rt);
+    const external: AgentEvent[] = [];
+    const session = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => void external.push(event),
+    });
+    appendQaTurns(stack.driverOf(session.sessionId)!.session, 8);
+    faux.setResponses([longSummary, longSummary]);
+    await expect(stack.compaction.compactNow(stack.driverOf(session.sessionId)!.session)).resolves.toBe('compacted');
+    const before = progressOf(external).length;
+    expect(before).toBeGreaterThan(0);
+    expect(stack.manager.retire(session.sessionId)).toBe(true);
+    stack.manager.open(session.sessionId); // 重装配：resumed 形、onEvent 不回放
+    const reopened = stack.driverOf(session.sessionId)!.session;
+    const channelFramesBefore = progressOf(viaChannelsOf(backend, session.sessionId)).length;
+    appendQaTurns(reopened, 8, '续');
+    await expect(stack.compaction.compactNow(reopened)).resolves.toBe('compacted');
+    expect(progressOf(viaChannelsOf(backend, session.sessionId)).length).toBeGreaterThan(channelFramesBefore);
+    expect(progressOf(external)).toHaveLength(before); // 旧汇不接
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('登记面按会话取用：两会话各带外部汇——各自进度帧只落本会话的外部汇（互不串）', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const { faux, stack } = rigProgressStack(rt);
+    const first: AgentEvent[] = [];
+    const second: AgentEvent[] = [];
+    const s1 = stack.manager.create({ workspaceRoot: ws, onEvent: (event) => void first.push(event) });
+    const s2 = stack.manager.create({ workspaceRoot: ws, onEvent: (event) => void second.push(event) });
+    const log1 = stack.driverOf(s1.sessionId)!.session;
+    const log2 = stack.driverOf(s2.sessionId)!.session;
+    appendQaTurns(log1, 8);
+    appendQaTurns(log2, 8);
+    faux.setResponses([longSummary, longSummary]);
+    await expect(stack.compaction.compactNow(log1)).resolves.toBe('compacted');
+    expect(stagesOf(first).at(-1)).toBe('done');
+    expect(progressOf(second)).toEqual([]); // 会话 2 的外部汇不接会话 1 的帧（无 run——两汇只可能收进度帧）
+    await expect(stack.compaction.compactNow(log2)).resolves.toBe('compacted');
+    expect(stagesOf(second).at(-1)).toBe('done');
+    expect(progressOf(first).filter((e) => (e as { stage: string }).stage === 'done')).toHaveLength(1); // 会话 1 的汇不接会话 2 的帧
+    await rt.shutdown().catch(() => {});
+  });
+
+  it('进度帧两腿异常隔离（同一两腿函数）：通道腿抛错不阻断外部汇腿、外部汇腿抛错不阻断通道腿与压缩路径', async () => {
+    const { rt } = rigRuntime();
+    const ws = rigWorkspace();
+    const warnings: string[] = [];
+    const { faux, stack, backend } = rigProgressStack(rt, { warn: (message) => warnings.push(message) });
+    // (a) 外部汇腿对进度帧抛错：通道腿照收全量、压缩照常落账
+    const viaChannelsA: AgentEvent[] = [];
+    const a = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) => {
+        if (event.type === 'compaction_progress') throw new Error('进度外部汇故障（预期）');
+      },
+    });
+    const logA = stack.driverOf(a.sessionId)!.session;
+    appendQaTurns(logA, 8);
+    faux.setResponses([longSummary, longSummary]);
+    await expect(stack.compaction.compactNow(logA)).resolves.toBe('compacted');
+    viaChannelsA.push(...progressOf(viaChannelsOf(backend, a.sessionId)));
+    expect(viaChannelsA.at(-1)).toMatchObject({ type: 'compaction_progress', stage: 'done' });
+    expect(logA.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(warnings.some((w) => w.includes('会话事件外部汇抛错（已隔离）'))).toBe(true);
+    // (b) 通道腿抛错：外部汇腿照收全量、压缩照常
+    const externalB: AgentEvent[] = [];
+    const b = stack.manager.create({ workspaceRoot: ws, onEvent: (event) => void externalB.push(event) });
+    const logB = stack.driverOf(b.sessionId)!.session;
+    appendQaTurns(logB, 8);
+    const emitSpy = vi.spyOn(stack.channels, 'emit').mockImplementation(() => {
+      throw new Error('channels.emit sync boom');
+    });
+    try {
+      await expect(stack.compaction.compactNow(logB)).resolves.toBe('compacted');
+    } finally {
+      emitSpy.mockRestore();
+    }
+    expect(stagesOf(externalB).at(-1)).toBe('done');
+    expect(logB.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+    expect(warnings.some((w) => w.includes('会话事件通道推送抛错（已隔离）'))).toBe(true);
+    // (c) 外部汇腿异步拒绝：异步 .catch 兜住——warn 落「异步抛错（已隔离）」、无未处理拒绝
+    // （vitest 把未处理拒绝记为错误——.catch 被删本例即红）；通道腿照收、压缩照常
+    const c = stack.manager.create({
+      workspaceRoot: ws,
+      onEvent: (event) =>
+        event.type === 'compaction_progress' ? Promise.reject(new Error('进度外部汇异步故障（预期）')) : undefined,
+    });
+    const logC = stack.driverOf(c.sessionId)!.session;
+    appendQaTurns(logC, 8);
+    faux.setResponses([longSummary]);
+    await expect(stack.compaction.compactNow(logC)).resolves.toBe('compacted');
+    expect(stagesOf(viaChannelsOf(backend, c.sessionId)).at(-1)).toBe('done');
+    await new Promise((resolve) => setImmediate(resolve)); // 微任务序——.catch 的 warn 落账后再断言
+    expect(warnings.some((w) => w.includes('会话事件外部汇异步抛错（已隔离）'))).toBe(true);
+    await rt.shutdown().catch(() => {});
+  });
+
+  // 交接位接线锁（适配器透传由上方各例的增量帧锁——通道回调经 channel.complete 第二参到达 llm.complete）
+  it('交接位接线：llm.complete 增量回调抛错经 onProgressError 落栈级 warn（补全结果不受影响、warn 携会话归因）', async () => {
+    const { rt } = rigRuntime();
+    const warnings: string[] = [];
+    const { faux, stack } = rigStack(rt, { warn: (message) => warnings.push(message) });
+    faux.setResponses([() => messageOf('stop')]);
+    const result = await stack.llm.complete({
+      messages: [{ role: 'user', content: '摘要这段', timestamp: 1 }],
+      metering: { sessionId: 's-progress-handoff' },
+      onProgress: () => {
+        throw new Error('进度消费者故障（预期）');
+      },
+    });
+    expect(result.message.stopReason).toBe('stop');
+    // warn 携交接位 info 的两键：请求标识（model= 段）与会话归因（session= 段——取 metering 声明）
+    // ——两段各锁（变异锚：交接 warn 丢 model 位即红）
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('增量回调异常') && w.includes('model=faux-stack/m1') && w.includes('session=s-progress-handoff'),
+      ),
+    ).toBe(true);
+    await rt.shutdown().catch(() => {});
+  });
+});
+
 describe('createConversationStack 装配序', () => {
   it('workspaceAnchor 栈级锚取值器：显式锚优先 / 缺省归一根（03 §10.7 会话锚源回落位——委派子会话父行无锚时消费）', () => {
     const { rt } = rigRuntime(true);

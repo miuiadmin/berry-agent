@@ -27,7 +27,7 @@ import type { HookDispatchWindow, StreamFnDefaults } from './stream-fn.js';
 import { stripWatchdogDefaults, observationCallbacks } from './stream-fn.js';
 import type { InFlightTracker } from './inflight.js';
 import { classifyError, type ErrorBucket, retryAssistantCall, type RetryPolicy } from './recovery.js';
-import type { Message as PiMessage, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import type { Message as PiMessage, AssistantMessageEvent, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** 单发补全请求（调用方参数面——凭证禁入：一律走 CredentialStore 缺省解析） */
 export interface CompleteRequest {
@@ -56,6 +56,16 @@ export interface CompleteRequest {
    * 压缩会话流 / goal → 绑定会话流 / memory → 周期触发会话流。
    */
   metering?: { sessionId: string };
+  /**
+   * 增量回调（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②）：在场时单发实现改走主流式
+   * 事件逐事件消费（累计文本块、逐增量回调；终值仍取终态消息——与现行 `stream.result()`
+   * 消费同值），对调用方仍是单发 Promise；缺席时现行消费形态零变。回调携**迄今全文**
+   * （文本块拼接串、thinking 块不计），只在首枚文本增量后出现（不设「流已建立」空回调
+   * ——思考期与首 token 前零回调）；transient 重试续发时全文自空重起、如实上报；非流式
+   * 通道零回调。只读观测位——产物以终值为准、回调内容不截断不采信。回调异常隔离
+   * （`onUsage` 同律——观测位 = 装配选项 onProgressError）。
+   */
+  onProgress?: (fullTextSoFar: string) => void;
 }
 
 /** 单发补全结果：终态消息 + 用量 + 计量身份（usage 已过 onUsage 计量回调） */
@@ -162,6 +172,14 @@ export interface LlmServiceOptions {
    */
   onUsageError?: (err: unknown, info: { callId: string; model: string }) => void;
   /**
+   * onProgress 回调异常的观测交接位（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②——
+   * 进度是观测面，不拖垮补全）：携带 { model, sessionId? } 上抛给接线面落 warn。
+   * 不复用 onUsageError——其 info 以 callId 为键，而 CompleteResult.callId 补全成功
+   * 后才铸、回调期不可用；sessionId 取请求的 metering 归因声明（缺席不带键）。缺省
+   * 不接 = 静默隔离（lib 形态）。
+   */
+  onProgressError?: (err: unknown, info: { model: string; sessionId?: string }) => void;
+  /**
    * 钩子派发段只读面（03 §3.4 执法——02 §5.3 LLM_CALL_IN_HOOK 接线：钩子
    * handler 执行段内 complete 单发即耦合死锁位，入口前置查命中抛
    * `LLM_CALL_IN_HOOK`；不传 = 该执法缺席〔lib/测试形〕。与 createStreamFn
@@ -226,6 +244,33 @@ export function budgetAdvisoryLevel(ratio: number): BudgetAdvisoryLevel | null {
   if (ratio >= BUDGET_ADVISORY_THRESHOLDS.urgent) return 'urgent';
   if (ratio >= BUDGET_ADVISORY_THRESHOLDS.notice) return 'notice';
   return null;
+}
+
+/**
+ * 主流式事件的增量消费（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②③）：逐事件累计
+ * `text_delta`（文本块拼接串——thinking / 工具块不计），每枚文本增量回调一次迄今全文。
+ * 回调只在首枚文本增量后出现：空 delta 不是文本增量（全文仍空即不回调——首枚回调全文
+ * 非空；不设「流已建立」空回调）。本次尝试的全文自空起算——transient 重试续发即自空
+ * 重起、如实上报（显示侧单调律归消费端）。回调异常逐枚隔离（进度是观测面、不拖垮补全
+ * ——`onUsage` 同律；经 onProgressError 交接，交接位缺席 = 静默）。迭代只观测不取值
+ * ——终值仍由调用方的 `stream.result()` 取终态消息（与无回调形同值）。
+ */
+async function consumeStreamForProgress(
+  stream: AsyncIterable<AssistantMessageEvent>,
+  onProgress: (fullTextSoFar: string) => void,
+  onError: (err: unknown) => void,
+): Promise<void> {
+  let text = '';
+  for await (const event of stream) {
+    if (event.type !== 'text_delta') continue; // start / thinking 族 / 工具族 / end 族不计
+    text += event.delta;
+    if (text.length === 0) continue; // 空增量——首枚回调全文非空
+    try {
+      onProgress(text);
+    } catch (err) {
+      onError(err);
+    }
+  }
 }
 
 /**
@@ -355,6 +400,17 @@ export function createLlmService(options: LlmServiceOptions): LlmService {
           }
           try {
             const stream = runtime.models.streamSimple(model, piContext, piOptions);
+            // 增量回调在场（04 §3.7 2026-12-09 同日批注 ②）：改走主流式事件逐事件消费
+            // （累计文本块、逐增量回调）；缺席时现行消费形态零变（不迭代、result() 直取）。
+            // 观测交接位 info：model = 请求标识、sessionId = metering 归因声明（缺席不带键）
+            if (req.onProgress !== undefined) {
+              const onProgress = req.onProgress;
+              const info = {
+                model: modelSpec,
+                ...(req.metering !== undefined ? { sessionId: req.metering.sessionId } : {}),
+              };
+              await consumeStreamForProgress(stream, onProgress, (err) => options.onProgressError?.(err, info));
+            }
             return (await stream.result()) as unknown as AssistantMessage;
           } finally {
             slot?.release(); // result() 即流终结：单发消费面只走这一条路，finally 必达

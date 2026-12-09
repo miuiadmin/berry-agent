@@ -399,6 +399,54 @@ describe('runRunEntry 输出三档（07 §5）', () => {
     expect(err.text).not.toContain('run 进行中');
   });
 
+  it('stream 档直出 compaction_progress（同类余量锁——修前修后恒绿）：溢出自救压缩的进度帧经 NDJSON 直出——阶段序完整、落在 run 期内（首枚 turn_start 之后、末条 agent_end 之前）', async () => {
+    // 进度帧只在摘要算法进场后发（规划无合法段的薄会话零帧）：先种 4 轮会话（缺省
+    // tailKeep 6——投影消息 ≥ 8 才有可压段），再以显式溢出文案的首响应触发溢出腿——
+    // 驱动在自身结算序内调用压缩（失败尝试收口之后、续入起拍之前；run 仍在飞、
+    // stream 出站位仍订阅）。让位只发生在线面背压期，本档无背压面——本型照常直出
+    // （变异锚：出站位把本型筛掉即本例红）
+    const dataDir = tmpDir('run-data-');
+    const cwd = tmpDir('run-ws-');
+    const seed = await seedAssembly(dataDir, { responses: [1, 2, 3, 4].map(() => messageOf()) });
+    const sessionId = seed.createSession(canonicalWorkspaceRoot(cwd));
+    for (let i = 1; i <= 4; i++) {
+      await expect(seed.submit(sessionId, `预热第${i}轮`)).resolves.toMatchObject({ status: 'completed' });
+    }
+    await seed.shutdown();
+    // 请求序 = 溢出 run 首请求（显式溢出文案）→ 溢出腿摘要请求 → 续入请求
+    const overflow = {
+      role: 'assistant',
+      content: [],
+      usage: NO_USAGE,
+      stopReason: 'error',
+      errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+    const { entry, out } = await rigRun({
+      message: '触发溢出',
+      flags: { outputFormat: 'stream', session: sessionId },
+      dataDir,
+      cwd,
+      responses: [overflow, messageOf(), messageOf()],
+    });
+    await expect(entry).resolves.toBe(0); // 溢出自救续入 completed
+    const events = out.lines.map((line) => JSON.parse(line) as AgentEvent);
+    const types = events.map((event) => event.type);
+    const firstProgress = types.indexOf('compaction_progress');
+    expect(firstProgress).toBeGreaterThan(-1); // 先断言在场——缺席取断言红（不走解引用崩溃红）
+    // 阶段序（按首现去重——summarizing 增量帧并入同阶段）：planning → summarizing → writing → done
+    const stages = [
+      ...new Set(events.filter((event) => event.type === 'compaction_progress').map((event) => event.stage)),
+    ];
+    expect(stages).toEqual(['planning', 'summarizing', 'writing', 'done']);
+    // run 期内直出：进度帧在首枚 turn_start 之后、末条 agent_end 之前（run 入口出站位在飞期——非事后补发）
+    const lastProgress = types.lastIndexOf('compaction_progress');
+    expect(types.indexOf('turn_start')).toBeGreaterThan(-1);
+    expect(types.indexOf('turn_start')).toBeLessThan(firstProgress);
+    expect(lastProgress).toBeLessThan(types.lastIndexOf('agent_end'));
+    expect(types[types.length - 1]).toBe('agent_end');
+  });
+
   it('--no-delta：stream 档滤 message_update（整消息事件不受影响）', async () => {
     const { entry, out } = await rigRun({ flags: { outputFormat: 'stream', noDelta: true } });
     await expect(entry).resolves.toBe(0);
