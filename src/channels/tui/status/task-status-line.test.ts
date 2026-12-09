@@ -1092,6 +1092,8 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(grid.rows).toBe(1);
     expect(readRow(grid, 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
     expect(notified).toBe(0); // 不存不留零通知
+    // 「不存」直读位：供数被拒后详情位仍为空（态迁移连清对此断言不敏感——此处才是「不存」的锁）
+    expect((line as unknown as { detailsText: string | null }).detailsText).toBeNull();
     // 纵深防御（layout 闸）：绕过 setter 直写详情——量高单源处仍不出行
     // （与 setDetailsText 闸互为兜底：单变异互不敏感、双变异被下方量高断言打红）
     (line as unknown as { detailsText: string | null }).detailsText = '绕过 setter 的详情';
