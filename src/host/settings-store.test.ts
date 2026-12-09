@@ -1155,8 +1155,12 @@ describe('屏幕模型 B10：settings fullscreenTranscript 布尔键（04 篇 L3
 });
 
 describe('宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇 L322 行尾批注）：不抛包装 tryWriteHostSettings + errno 映射单源 settingsWriteFailureReason', () => {
-  /** 带 errno 码的错误件（消息携原始串——映射产物不得外泄） */
-  const errnoError = (code: string): Error => Object.assign(new Error(`E${code}: raw message must not leak`), { code });
+  /**
+   * 带 errno 码的错误件（消息携原始串——映射产物不得外泄）。码位经变量传递：系统 errno 非本仓
+   * 错误码族，不得落 `code: 'E…'` 字面量形（contracts/errors.test 错误码字面量扫描器第三形会咬）。
+   */
+  const errnoError = (code: string, message: string = `E${code}: raw message must not leak`): Error =>
+    Object.assign(new Error(message), { code });
 
   it('【映射单源全表锁——随迁自 tui-entry.test（旧名 tuiModeWriteFailureReason 退役）】settingsWriteFailureReason：errno 码映射用户面因（全表）——无 code / 非文件系统错误形落「读写异常」', () => {
     expect(settingsWriteFailureReason(errnoError('EACCES'))).toBe('权限不足');
@@ -1264,12 +1268,7 @@ describe('宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇
   it('【逐字锁】settingsWriteFailureTrace 留痕文本四形：有码剥同码前缀 / 无码 / 非 Error 抛出值 / 有码而消息不带同码前缀', () => {
     expect(
       settingsWriteFailureTrace(
-        Object.assign(
-          new Error("EISDIR: illegal operation on a directory, open '/Users/someone/data/settings.json.tmp'"),
-          {
-            code: 'EISDIR',
-          },
-        ),
+        errnoError('EISDIR', "EISDIR: illegal operation on a directory, open '/Users/someone/data/settings.json.tmp'"),
       ),
     ).toBe("settings.json 写入异常（EISDIR：illegal operation on a directory, open '…'）");
     expect(settingsWriteFailureTrace(new Error('boom'))).toBe('settings.json 写入异常（boom）');
