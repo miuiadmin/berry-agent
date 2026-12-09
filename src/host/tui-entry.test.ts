@@ -9506,6 +9506,8 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
     const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
     expect(source.split('writeHostSettings(').length - 1).toBe(0); // 裸调零残留
     expect(source.split('tryWriteHostSettings(').length - 1).toBe(8); // 八写位：/tui、/skills 启停、/theme、记缺省单点、/permissions、向导存、向导删、会话选择器视图
+    // 向导存删两腿的写盘失败回执文本同单源（存腿 / 删腿各恰一消费位——两腿逐字同句）
+    expect(source.split('channelSettingsWriteFailedText(written)').length - 1).toBe(2);
   });
 
   it('/theme 选定写盘 I/O 异常（占位目录 EISDIR）：不逃逸输入链——TUI 存活、运行态已换装不回滚、error 回执带映射因、盘上值不翻', async () => {
@@ -9751,6 +9753,51 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
       expect(readRawCustomProviders(dataDir)?.['my-new']).toBeDefined(); // 渠道存腿已落（不受切模型写键失败连坐）
       expect(squash(io.output.slice(mark))).toContain(squash('已切换模型：my-new/model-a'));
       io.send(' '); // outro 任意键收屏（他键——选单 enter 结算的 1s 同键守卫窗外）
+      await until(() => io.output.includes(ALT_LEAVE));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+  it('向导渠道删腿写盘 I/O 异常：{ok:false, text} 取映射因（与存腿同单源、逐字同句）——回执不带原始 errno 串与绝对路径、outro 标题与分档不变（删除未完全成功·部分完成）、运行时除名不连坐、盘上条目不翻', async () => {
+    const dataDir = rigDir('entry-swio-wizdel-data-');
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'my-gw': { protocol: 'openai-completions', baseUrl: 'https://gw-del.example.test/v1', models: ['m1'] },
+        },
+      }),
+    );
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-wizdel-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(READY));
+      expect(stacks[0]!.llm.listModels('my-gw').length).toBeGreaterThan(0); // boot 注册入运行时表
+      io.send('/setup\r');
+      await until(() => io.output.includes('选择模型渠道'));
+      io.send('\r'); // 自定义桶首项 my-gw（faux-only rig 官方桶空）
+      await until(() => io.output.includes('设为当前渠道'));
+      io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+      await until(() => io.output.includes('删除自定义渠道 my-gw？'));
+      occupyTmp(dataDir); // 确认前占位——settings 删除写入步抛 EISDIR
+      const confirmMark = io.output.length;
+      io.send('y');
+      await until(() => io.output.includes('· 删除未完全成功'));
+      const outro = squash(io.output.slice(confirmMark));
+      expect(outro).toContain(squash(`settings.json 写入失败（${MAPPED}）——修好后重试`)); // 与存腿逐字同句
+      expect(outro).toContain(squash('删除未完全成功（部分完成）')); // outro 标题与分档不变
+      expect(outro).not.toContain('操作异常：');
+      expect(outro).not.toContain('EISDIR');
+      expect(outro).not.toContain(squash(dataDir));
+      expect(outro).not.toContain('settings.json.tmp');
+      // 第三步运行时除名不连坐 + 盘上条目不翻（写盘失败——重启后按剩余配置生效）
+      expect(stacks[0]!.llm.listModels('my-gw')).toEqual([]);
+      expect(readRawCustomProviders(dataDir)?.['my-gw']).toBeDefined();
+      io.send('\r'); // outro 任意键收屏（上一键 y——非同键守卫窗）
       await until(() => io.output.includes(ALT_LEAVE));
       io.send('\x04');
       expect(await entry).toBe(0);

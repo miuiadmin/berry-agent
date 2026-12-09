@@ -818,6 +818,20 @@ export function writeHostSettings(
 }
 
 /**
+ * 写盘异常留痕文本（诊断道单源——不进用户面）：`settings.json 写入异常（{错误码}：{去路径消息}）`；
+ * 无错误码 = `settings.json 写入异常（{去路径消息}）`。Node fs 错误消息自带 `{code}: ` 前缀
+ * （如 `EISDIR: illegal operation…`）——有码且消息以同码前缀起头时剥去，防同码重出。
+ */
+export function settingsWriteFailureTrace(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = errnoCodeOf(err);
+  const detail = scrubPathsInMessage(message);
+  if (code === undefined) return `settings.json 写入异常（${detail}）`;
+  const prefix = `${code}: `;
+  return `settings.json 写入异常（${code}：${detail.startsWith(prefix) ? detail.slice(prefix.length) : detail}）`;
+}
+
+/**
  * 不抛包装（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：内部调
  * `writeHostSettings` 并捕获**一切**抛出，以 errno 映射单源 `settingsWriteFailureReason`
  * 折 `{ status: 'failed', reason }`——TUI 宿主内用户动作写盘位一律经本包装调用，
@@ -825,10 +839,11 @@ export function writeHostSettings(
  * 真机 tmux exit 1 形）。`writeHostSettings` 正门契约不动（'written' | 'rejected'；
  * 抛形留给非输入链调用位自决——`/approval preset` 命令腿不辖）。
  *
- * 原始错只经 `options.warn` 留痕（本件为纯 fs 件不持 logger；留痕文本 = 错误码 +
- * 去路径后的消息——路径段折省略号，用户主目录绝对路径不进日志）；未传 `options.warn`
- * 时沿 `writeHostSettings` / `readHostSettings` 既有缺省落 `process.stderr.write`
- * （TUI 持屏期经 stderr 抑制面落 `tui-stderr.log`，不上屏）。调用位零接触原始错。
+ * 原始错只经 `options.warn` 留痕（本件为纯 fs 件不持 logger；留痕文本单源
+ * `settingsWriteFailureTrace` = 错误码 + 去路径后的消息——路径段折省略号，用户主目录
+ * 绝对路径不进日志）；未传 `options.warn` 时沿 `writeHostSettings` / `readHostSettings`
+ * 既有缺省落 `process.stderr.write`（TUI 持屏期经 stderr 抑制面落 `tui-stderr.log`，
+ * 不上屏）。调用位零接触原始错。
  */
 export function tryWriteHostSettings(
   dataDir: string,
@@ -839,9 +854,7 @@ export function tryWriteHostSettings(
     return writeHostSettings(dataDir, patch, options);
   } catch (err) {
     const warn = options.warn ?? ((message) => process.stderr.write(`${message}\n`));
-    const message = err instanceof Error ? err.message : String(err);
-    const code = errnoCodeOf(err);
-    warn(`settings.json 写入异常（${code !== undefined ? `${code}：` : ''}${scrubPathsInMessage(message)}）`);
+    warn(settingsWriteFailureTrace(err));
     return { status: 'failed', reason: settingsWriteFailureReason(err) };
   }
 }

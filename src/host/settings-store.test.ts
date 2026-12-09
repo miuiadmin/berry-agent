@@ -27,6 +27,7 @@ import {
   scrubPathsInMessage,
   SETTINGS_BASENAME,
   settingsWriteFailureReason,
+  settingsWriteFailureTrace,
   tryWriteHostSettings,
   writeHostSettings,
 } from './settings-store.js';
@@ -1228,22 +1229,21 @@ describe('宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇
     }
   });
 
-  it('原始错经 options.warn 留痕（错误码 + 去路径后的消息——路径段折省略号，单行；留痕面同样零绝对路径）', () => {
+  it('原始错经 options.warn 留痕（错误码 + 去路径后的消息——路径段折省略号，单行；留痕面同样零绝对路径；整句逐字锁）', () => {
     const dir = tmpDir('settings-try-trace-');
     mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`));
     const sink = captureWarn();
     tryWriteHostSettings(dir, { theme: 'dark' }, { warn: sink.warn });
     expect(sink.warnings).toHaveLength(1);
     const trace = sink.warnings[0]!;
-    expect(trace).toContain('EISDIR'); // 错误码在场
-    expect(trace).toContain('illegal operation on a directory'); // 去路径后的消息在场
+    // 留痕文本逐字锁（规范侧定句形：错误码不重出——Node 消息自带的 `EISDIR: ` 前缀已剥）
+    expect(trace).toBe("settings.json 写入异常（EISDIR：illegal operation on a directory, open '…'）");
     expect(trace).not.toContain(dir); // 绝对路径不出留痕
     expect(trace).not.toContain(`${SETTINGS_BASENAME}.tmp`);
-    expect(trace).toContain('…'); // 路径段折省略号
     expect(trace).not.toContain('\n'); // 单行
   });
 
-  it('未传 options.warn：沿 writeHostSettings 既有缺省落 process.stderr.write（持屏期经抑制面落日志不上屏）——留痕面零绝对路径', () => {
+  it('未传 options.warn：沿 writeHostSettings 既有缺省落 process.stderr.write（持屏期经抑制面落日志不上屏）——留痕面零绝对路径、整句逐字', () => {
     const dir = tmpDir('settings-try-default-warn-');
     mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`));
     const stderrChunks: string[] = [];
@@ -1257,9 +1257,26 @@ describe('宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇
       stderrSpy.mockRestore();
     }
     const joined = stderrChunks.join('');
-    expect(joined).toContain('EISDIR');
+    expect(joined).toBe("settings.json 写入异常（EISDIR：illegal operation on a directory, open '…'）\n");
     expect(joined).not.toContain(dir);
-    expect(joined.endsWith('\n')).toBe(true);
+  });
+
+  it('【逐字锁】settingsWriteFailureTrace 留痕文本四形：有码剥同码前缀 / 无码 / 非 Error 抛出值 / 有码而消息不带同码前缀', () => {
+    expect(
+      settingsWriteFailureTrace(
+        Object.assign(
+          new Error("EISDIR: illegal operation on a directory, open '/Users/someone/data/settings.json.tmp'"),
+          {
+            code: 'EISDIR',
+          },
+        ),
+      ),
+    ).toBe("settings.json 写入异常（EISDIR：illegal operation on a directory, open '…'）");
+    expect(settingsWriteFailureTrace(new Error('boom'))).toBe('settings.json 写入异常（boom）');
+    expect(settingsWriteFailureTrace('weird')).toBe('settings.json 写入异常（weird）');
+    expect(settingsWriteFailureTrace(Object.assign(new Error('permission denied'), { code: 'EACCES' }))).toBe(
+      'settings.json 写入异常（EACCES：permission denied）',
+    );
   });
 
   it('留痕去路径三形：引号包裹路径段 / 裸 POSIX 绝对路径 / win32 盘符路径皆折省略号——非路径引号段原样保留', () => {
