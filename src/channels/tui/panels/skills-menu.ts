@@ -63,11 +63,34 @@ export interface SkillsToggleSummary {
   readonly disabledCount: number;
 }
 
+/**
+ * 开关写盘折面（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：宿主持久位
+ * 写盘 I/O 异常已被不抛包装折面——`reason` 为 errno 映射的用户面因（映射单源在宿主，
+ * 不带路径与原始 errno 串）。编排层包装层据此走面板自身收层路后发 error。
+ */
+export interface SkillsToggleWriteFailure {
+  readonly status: 'failed';
+  readonly reason: string;
+}
+
+/**
+ * 开关写盘回执（`onToggle` 返回位——宿主写盘包装面三态的结构化镜像：channels 不 import host）：
+ * - `'written'` / `'rejected'`（坏形拒写）：编排层零动作（坏形 warn 由宿主自发、面板留层——不对称登记）；
+ * - `{ status: 'failed' }`：编排层走面板自身收层路（摘要行照出）后发 error；
+ * - `void`：无写盘动作（宿主无持久位可落）。
+ */
+export type SkillsToggleWriteResult = 'written' | 'rejected' | SkillsToggleWriteFailure;
+
+/** 开关写盘回执 'failed' 形判别（编排层包装层消费——三态 + void 的窄化单源） */
+export function isSkillsToggleWriteFailure(result: SkillsToggleWriteResult | void): result is SkillsToggleWriteFailure {
+  return typeof result === 'object';
+}
+
 /** 开关视图配置 */
 export interface SkillsToggleViewOptions {
   readonly entries: readonly SkillToggleEntry[];
-  /** space/enter 切换即回调写盘 */
-  readonly onToggle: (baseDir: string, enabled: boolean) => void;
+  /** space/enter 切换即回调写盘——返回写盘回执（透传给编排层包装层判定收层，面板自身不解释） */
+  readonly onToggle: (baseDir: string, enabled: boolean) => SkillsToggleWriteResult | void;
   /** 关闭时对比初始态回调（含变化计数） */
   readonly onClose?: (summary: SkillsToggleSummary) => void;
   readonly onExit: () => void;
@@ -237,7 +260,7 @@ export class SkillsToggleView implements OverlayContent {
     readonly authorHidden: boolean;
     enabled: boolean;
   }>;
-  private readonly onToggle: (baseDir: string, enabled: boolean) => void;
+  private readonly onToggle: (baseDir: string, enabled: boolean) => SkillsToggleWriteResult | void;
   private readonly onClose: ((summary: SkillsToggleSummary) => void) | undefined;
   private readonly onExit: () => void;
   private readonly onQuit: (() => void) | undefined;
@@ -430,7 +453,10 @@ export class SkillsToggleView implements OverlayContent {
     return true;
   }
 
-  /** 切换当前高亮项启停态并即时回调写盘 */
+  /**
+   * 切换当前高亮项启停态并即时回调写盘（返回写盘回执原样透传——面板不解释：
+   * 'failed' 的收层编排归编排层包装层，经 `closeWithSummary()` 走面板自身收层路）
+   */
   private toggleCurrent(): void {
     const actualIdx = this.filteredIndices[this.cursor];
     if (actualIdx === undefined) return;
@@ -481,7 +507,12 @@ export class SkillsToggleView implements OverlayContent {
     }
   }
 
-  private closeWithSummary(): void {
+  /**
+   * 面板自身收层路（公开面——2026-12-09 宿主写盘 I/O 异常收敛律：编排层包装层在写盘折面
+   * 'failed' 时调本路收层，摘要行照出）：键面退出键同一体——先 onExit（收层）后摘要回调
+   * （对比初始态三形）；幂等（已收层再调 / 再按键零动作）。
+   */
+  closeWithSummary(): void {
     if (this.exited) return;
     this.exited = true;
     let enabledCount = 0;

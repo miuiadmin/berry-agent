@@ -62,10 +62,13 @@ import { editorHeightCapForMode } from '../editor/height-cap.js';
 import { OwnedDriver, type ScreenDriverFactory } from '../drivers/index.js';
 import { shortIdOf } from './transcript.js';
 import { AUTOCOMPLETE_DEBOUNCE_MS } from '../autocomplete/async.js';
+import type { AutocompleteItem } from '../autocomplete/provider.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { EditorView } from '../editor/editor-view.js';
 import type { MemoryViewerDataDeps } from '../memory/memory-viewer.js';
+// /skills 开关视图契约类型（onToggle 返回位——测试文件跨模块 import 豁免律）
+import type { SkillToggleEntry, SkillsToggleWriteResult } from '../panels/skills-menu.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type {
   AgentMessage,
@@ -1769,6 +1772,52 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe('approve');
+  });
+
+  // —— F1 端到端锁（2026-12-09 落码冷读乙路——085cb6db 文本锚取自光标现行引入的回归）：
+  // `@` 文件提及源恒异步（冷索引行走期窗口最长）——在途期光标移行，结果落位时光标
+  // 在别行；修前锚取光标现行，回到 token 尾后新鲜结果被判陈旧：Tab 穿透 = Tab 提交键
+  // （R25 ①）、Enter 穿透 = 提交 → 半截 `@sr` 稿被提交。回行键取弹层不吃的 `→`
+  // （光标在 @ token 外时穿透归编辑键面——token 内 ←/→ 归弹层切标签）+ End。
+
+  it('F1 端到端：异步 @ 源在途期移行、结果落位后回 token 尾 → Tab / Enter 照常代换、零提交（修前红：判陈旧穿透——半截稿被提交）', async () => {
+    /** 宏任务等待（异步源交付走微 task 链——源落定后推两个宏任务确保结果已落层） */
+    const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    for (const pressed of ['\t', '\r']) {
+      let release: (items: readonly AutocompleteItem[]) => void = () => {};
+      const rig = makeInteractive(
+        {
+          autocomplete: {
+            mentions: () =>
+              new Promise<readonly AutocompleteItem[]>((resolve) => {
+                release = resolve;
+              }),
+          },
+        },
+        24, // 容得下 17 行 @ 弹层 + 编辑器 + 状态行
+      );
+      rig.io.emitInput('第一行');
+      rig.io.emitInput('\x1b[13;3u'); // alt+enter = 换行
+      rig.io.emitInput('@sr');
+      rig.clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——发查（异步源挂起，等待态占位在场）
+      expect(popupVisibleOf(rig.backend)).toBe(true);
+      rig.io.emitInput('\x1b[A'); // ↑——等待态空集穿透归编辑器：光标离开 token 行
+      release([{ label: 'src/', replacement: '@src/ ', kind: 'dir' }]);
+      await tick();
+      await tick(); // 结果经微 task 链交付落层（此刻光标在别行）
+      rig.pump();
+      expect(popupVisibleOf(rig.backend)).toBe(true);
+      // 回行：→ ×3（别行半字位 → 行尾 → 折到 token 行首）+ End（token 尾）
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[F');
+      rig.pump();
+      rig.io.emitInput(pressed); // Tab / Enter——弹层在场即归层③（应用补全，不落提交路）
+      rig.pump();
+      expect(draftTextOf(rig.backend)).toBe('第一行\n@src/ '); // 修前红：''（半截稿 '第一行\n@sr' 被提交）
+      expect(rig.calls.submitted).toEqual([]); // 弹层在场——补全键不落提交路
+    }
   });
 
   // —— escape 关层联动收防抖窗（组 2 修前红）：popup 消费 escape 关本轮但
@@ -21510,5 +21559,181 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     rig.pump();
     expect(probe.seen.at(-1)!.heights.task).toBe(2);
     expect(seen(rig.io.bytes)).toContain('第二步检查详情行截断');
+  });
+});
+
+/* ==================================================================================================
+ * 宿主写盘 I/O 异常收敛律连带（2026-12-09 规范先行——07 篇 L322 行尾批注）：/skills 开关写盘折面的
+ * 编排层包装层——onToggle 契约扩为返回写盘结果，'failed' 由编排层走面板自身收层路（closeWithSummary）
+ * 后发 error；坏形拒写留层（宿主自发 warn——不对称登记）
+ * ================================================================================================== */
+
+describe('宿主写盘 I/O 异常收敛律连带：/skills 开关视图 onToggle 写盘折面（编排层包装层）', () => {
+  const ENTRIES: readonly SkillToggleEntry[] = [
+    { name: 'alpha', displayName: 'alpha', description: '代码审查', baseDir: '/s/alpha', enabled: true },
+    {
+      name: 'beta',
+      displayName: 'beta',
+      description: '隐藏件',
+      baseDir: '/s/beta',
+      enabled: false,
+      authorHidden: true,
+    },
+  ];
+  const FAILURE = '技能开关本次运行内已生效，但未保存：settings.json 写入失败（临时文件被占用）';
+
+  /** 开菜单 → ↓ enter 进开关视图（两模式同一脚本） */
+  const openToggleView = (
+    rig: ReturnType<typeof makeModeRig>,
+    onToggle: () => SkillsToggleWriteResult | void,
+  ): void => {
+    expect(rig.backend.openSkillsMenu({ toggles: ENTRIES, onToggle })).toBe(true);
+    rig.pump();
+    rig.io.emitInput('\x1b[B');
+    rig.io.emitInput('\r');
+    rig.pump();
+    expect(seen(rig.io.bytes)).toContain('技能开或关');
+    expect(rig.backend.hasProtectedUiState()).toBe(true);
+  };
+
+  describe.each<ScreenMode>(['inline', 'owned'])('[%s]', (mode) => {
+    it('【修前红】onToggle 返 failed：面板走自身收层路（摘要行照出）后发 error 带因——收层先于回执（开层期回执不可见、收层后可见）', () => {
+      const rig = makeModeRig(mode, {}, 24);
+      openToggleView(rig, () => ({ status: 'failed', reason: '临时文件被占用' }));
+      rig.io.reset();
+      rig.io.emitInput(' '); // 翻转 alpha → 宿主写盘折 failed
+      rig.pump();
+      // 收层：面板不在场（inline = 1049 往返；owned = 同屏换根零 1049）
+      expect(rig.backend.hasProtectedUiState()).toBe(false);
+      if (mode === 'inline') expect(countOf(rig.io.bytes, '\x1b[?1049l')).toBe(1);
+      else expect(rig.io.bytes).not.toContain('\x1b[?1049');
+      // 摘要行照出 + error 回执在收层之后（屏上次序：摘要先于 error）
+      const frame = seen(rig.io.bytes);
+      expect(frame).toContain('已禁用 1 个技能');
+      expect(frame).toContain(FAILURE);
+      expect(frame.indexOf('已禁用 1 个技能')).toBeLessThan(frame.indexOf(FAILURE));
+    });
+  });
+
+  it('留层形不变量：onToggle 返 rejected / written / void——面板留层、零 error 回执（坏形 warn 由宿主自发——不对称登记）', () => {
+    for (const outcome of ['rejected', 'written', undefined] as const) {
+      const rig = makeModeRig('inline', {}, 24);
+      openToggleView(rig, () => outcome);
+      rig.io.reset();
+      rig.io.emitInput(' ');
+      rig.pump();
+      expect(rig.backend.hasProtectedUiState()).toBe(true); // 留层
+      expect(seen(rig.io.bytes)).not.toContain('未保存');
+      expect(rig.io.bytes).not.toContain('\x1b[?1049l');
+    }
+  });
+});
+
+/* ==================================================================================================
+ * 宿主写盘 I/O 异常收敛律连带⑤（2026-12-09 规范先行——07 篇 L322 行尾批注）：延后审批晋升路在
+ * presentApprovalRequest 内 signal 已中止早退之后、openAskLayer 之前补 collapseAltScreen()——
+ * owned 下在场的 full 视图 / picker 先收，否则审批层成为不可见的栈顶层并独占键面
+ * ================================================================================================== */
+
+describe('宿主写盘 I/O 异常收敛律连带⑤：延后审批晋升路先收在场 full 视图（presentApprovalRequest 补 collapseAltScreen）', () => {
+  it('【修前红】owned 下 full 视图在场（/help）→ 打字延后一件审批 → 到点 → 视图已收、屏上有审批面板文本且审批层可见恰一层 → 按键结算值与所见一致（先断言屏上有审批文本再按键）', async () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft'); // 主编辑器打字活动——其后 1s 内到达的审批进延后队列（R146）
+    rig.pump();
+    expect(backend.openHelp([])).toBe(true); // owned：同屏换根开 full 视图
+    rig.pump();
+    expect(seen(io.bytes)).toContain('命令与键位帮助');
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-promote', toolName: 'bash', arguments: { command: 'echo PROMOTE_LOCK' } },
+    });
+    rig.pump();
+    // 延后期内：帮助页在场、审批未上屏（栈 = [full 包装器]）
+    expect(backend.hasProtectedUiState()).toBe(true);
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+    // 到点（打字空闲满 1s）→ 延后队首晋升
+    io.reset();
+    rig.clock.advance(1100);
+    rig.pump();
+    // 修前红：审批层叠在 full 视图之下不可见——屏上是帮助页而无审批面板文本，stack.size === 2；
+    // 在场按键（y）会结算一条从未看见的审批
+    const frame = seen(io.bytes);
+    expect(frame).toContain('要运行下面的命令吗？'); // 先断言屏上有审批面板文本
+    expect(frame).toContain('echo PROMOTE_LOCK');
+    expect(frame).not.toContain('命令与键位帮助'); // full 视图已收——帮助页文本不再上屏
+    expect((backend as unknown as { driver: { fullOpen: boolean } }).driver.fullOpen).toBe(false); // full 视图已收
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1); // 审批层可见恰一层
+    expect(backend.hasProtectedUiState()).toBe(true);
+    // 审批只经已可见的层面板结算：单键 y → approve（结算值与所见一致）
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+    expect(backend.hasProtectedUiState()).toBe(false);
+    // 帮助页已被收（晋升前收层）——主屏 composer 回场可继续输入
+    io.emitInput('x');
+    rig.pump();
+    expect(draftTextOf(backend)).toBe('draftx');
+  });
+
+  it('对照（inline）：延后审批晋升时无副屏可达（挂起期不晋升）——收屏钩零副作用、审批照常上屏', async () => {
+    const rig = makeModeRig('inline', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft');
+    rig.pump();
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-inline', toolName: 'bash', arguments: { command: 'echo INLINE_LOCK' } },
+    });
+    rig.pump();
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    rig.clock.advance(1100);
+    rig.pump();
+    expect(seen(io.bytes)).toContain('echo INLINE_LOCK');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1);
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+  });
+
+  it('【修前红·picker 半边】owned 下底部区 picker 在场（/model）→ 打字延后一件审批 → 到点 → picker 已收、屏上有审批面板文本且审批层可见恰一层 → 按键结算值与所见一致', async () => {
+    const rig = makeModeRig('owned', { footer: FOOTER_RIG }, 24);
+    const { io, backend } = rig;
+    rig.pump();
+    io.emitInput('draft');
+    rig.pump();
+    expect(backend.openModelPicker([{ spec: 'p/m1', provider: 'p', model: 'm1' }], 'p/m1', () => {})).toBe(true); // owned：入底部区视图栈
+    rig.pump();
+    expect(seen(io.bytes)).toContain('切换模型');
+    expect((backend as unknown as { pickerHandle: unknown }).pickerHandle).not.toBeNull();
+    io.reset();
+    const ask = backend.askApproval('s1', {
+      summary: '执行命令',
+      toolName: 'bash',
+      toolCall: { callId: 'c-picker', toolName: 'bash', arguments: { command: 'echo PICKER_LOCK' } },
+    });
+    rig.pump();
+    expect(seen(io.bytes)).not.toContain('要运行下面的命令吗？');
+    rig.clock.advance(1100);
+    rig.pump();
+    // 修前红：picker 未收——审批层叠在 picker 之上不可见（stack.size === 2）
+    const frame = seen(io.bytes);
+    expect(frame).toContain('要运行下面的命令吗？');
+    expect(frame).toContain('echo PICKER_LOCK');
+    expect((backend as unknown as { pickerHandle: unknown }).pickerHandle).toBeNull(); // picker 已收
+    expect((backend as unknown as { pickerView: unknown }).pickerView).toBeNull();
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(1); // 审批层可见恰一层
+    io.emitInput('y');
+    rig.pump();
+    await expect(ask).resolves.toBe('approve');
+    expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
   });
 });

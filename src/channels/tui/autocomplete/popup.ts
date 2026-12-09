@@ -107,6 +107,15 @@ function tabAccepts(mode: MentionTabMode, item: AutocompleteItem): boolean {
 /** 弹层件：三源分形渲染 + 键面路由 + 模型代换原语调用 */
 export class AutocompletePopup implements Renderable {
   private result: AutocompleteResult | null = null;
+  /**
+   * 结果锚（2026-12-09——陈旧判定行面 + 文本面）：结果落位时的**发查行**与该行代换区间内的
+   * 稿面原文。结果只对其发查 token 行的落位时文本有效——
+   * - 其后同位不同文（提交清稿后重敲等长稿 / undo / 史目召回 / 粘贴整替）即陈旧；
+   * - 发查后光标已离开 token 行即陈旧（同文异行亦陈旧——只认 token 行）。
+   * `resultStale` 据此对拍；随每次 applyResult 落位滚动（applyResult 成对写——结果在场
+   * 即锚在场；弹层自有收层位〔applySelection / R52 直贴〕只清 result，锚随之不被读）。
+   */
+  private anchor: { readonly line: number; readonly text: string } | null = null;
   private activeIndex = 0;
   private windowStart = 0;
   /** `@` 弹层过滤标签态（R45——同弹层内跨查询保持、关层重开复位） */
@@ -187,6 +196,7 @@ export class AutocompletePopup implements Renderable {
     }
     if (result === null) {
       this.result = null;
+      this.anchor = null;
       this.activeIndex = 0;
       this.windowStart = 0;
       this.mentionTab = 'all';
@@ -213,6 +223,8 @@ export class AutocompletePopup implements Renderable {
     // R48 热更新按条目身份（replacement）保选中
     const prevSelectedIdentity = sameSession ? this.visibleItems(prev)[this.activeIndex]?.replacement : undefined;
     this.result = effectiveResult;
+    // 锚随每次落位滚动（R51 等待态合并 / R48 热更新同此——锚 = 本次结果发查行的区间现文）
+    this.anchor = this.anchorOf(effectiveResult);
     const nextVisible = this.visibleItems(effectiveResult);
     if (prevSelectedIdentity !== undefined && nextVisible.length > 0) {
       const found = nextVisible.findIndex((item) => item.replacement === prevSelectedIdentity);
@@ -900,14 +912,45 @@ export class AutocompletePopup implements Renderable {
     return line.slice(result.replaceStart, result.replaceEnd) === want;
   }
 
-  /** 陈旧判定：result 代换区间对拍光标 token 现区间（兼容邻接 sigil 子区间） */
+  /**
+   * 结果锚：**发查 token 所在行**（结果携行位 line）的代换区间现文。落位时取——补全调度器
+   * 的 request id 错序防护保证「发查后稿面有变即作废迟到交付」，故落位时刻该行即结果计算
+   * 时的稿面。
+   *
+   * 不得取光标现行（2026-12-09 落码冷读乙路 F1 勘正）：异步源（`@` 文件提及恒异步——
+   * 冷索引行走期窗口最长）在途期光标可已移至别行（光标移动不触发重发），取光标现行则
+   * 锚落别行——回到 token 尾后新鲜结果被判陈旧（Tab / Enter 不代换，Enter 穿透即提交
+   * 半截稿），留在别行时别行同位同文反被判新鲜（别行整段被代换）。旧夹具缺 line 位时
+   * 退取落位时光标行（兼容形——同步落位下两者同值）。
+   */
+  private anchorOf(result: AutocompleteResult): { readonly line: number; readonly text: string } {
+    const lineNo = result.line ?? this.model.getCursor().line;
+    const lineText = this.model.getLines()[lineNo] ?? '';
+    return { line: lineNo, text: lineText.slice(result.replaceStart, result.replaceEnd) };
+  }
+
+  /**
+   * 陈旧判定：result 代换区间对拍光标 token 现区间（兼容邻接 sigil 子区间）+
+   * **文本面对拍**（2026-12-09——#117 `/tui` 忙态锁满载 flake 根因）：修前只比位置，
+   * 同位不同文（提交清稿后重敲与旧 query 等长的稿——防抖窗内无新结果交付）被判新鲜，
+   * Enter 把稿面整段替换成陈旧命令项并派发（用户输入被吞、命令二次执行）。结果只对其
+   * 落位时的 token 文本有效：代换区间现文 ≠ 锚文本即陈旧。
+   *
+   * **行面对拍**（2026-12-09 落码冷读乙路 F1 勘正）：光标已离开发查 token 行即陈旧——
+   * 同文异行亦陈旧（只认 token 行；位置 / 文本两面对拍都以光标行文本为基，行不同则
+   * 代换坐标整体失效）。行面在前——异行上位置与文本对拍无意义。
+   */
   private resultStale(): boolean {
     const result = this.result;
     if (result === null) return false;
     const cursor = this.model.getCursor();
+    const anchor = this.anchor;
+    if (anchor === null) return true; // 防御位：结果在场而锚缺席（applyResult 成对写——恒不可达）
+    if (cursor.line !== anchor.line) return true; // 光标已离开发查 token 行（同文异行亦陈旧）
     const line = this.model.getLines()[cursor.line] ?? '';
     const token = tokenAtCursor(line, cursor.col);
     if (token === null) return true;
+    if (line.slice(result.replaceStart, result.replaceEnd) !== anchor.text) return true;
     // 常规形 token.start === result.replaceStart；邻接 sigil（如 @$a）时 replaceStart > token.start
     return token.end !== result.replaceEnd || result.replaceStart < token.start || result.replaceStart >= token.end;
   }

@@ -197,6 +197,18 @@ describe('planApprovalPolicySettingsWrite——内联形 settings.json 半边回
     });
   });
 
+  it('【修前红·2026-12-09 宿主写盘 I/O 异常收敛律】写盘腿返 failed 折面形（注入腿经不抛包装 tryWriteHostSettings）= 第三形同文（不变锁：与抛错形回执逐字节同；映射因不入回执——定句维持；修前非 rejected 即落「已写入」info 形失实）', () => {
+    const plan = planApprovalPolicySettingsWrite({
+      policy: 'ask',
+      dataDir: '/tmp/x',
+      writeSettings: () => ({ status: 'failed', reason: '临时文件被占用' }),
+    });
+    expect(plan).toEqual({
+      text: '审批策略：ask（即刻生效于后续工具调用）；settings.json 写入失败，未保存为默认值',
+      level: 'error',
+    });
+  });
+
   it('无数据目录（纯 memory 诊断形）= 「…；当前运行环境没有数据目录，未保存为默认值」（不调写盘腿）', () => {
     let called = 0;
     const plan = planApprovalPolicySettingsWrite({

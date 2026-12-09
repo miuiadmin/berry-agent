@@ -709,6 +709,65 @@ export function readRawCustomProviders(dataDir: string): Record<string, unknown>
 export type HostSettingsWriteResult = 'written' | 'rejected';
 
 /**
+ * 写侧 I/O 异常折面（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+ * 不抛包装 `tryWriteHostSettings` 的 `'failed'` 形——`reason` 为 errno 映射的
+ * 用户面因（单源 settingsWriteFailureReason），不带路径与原始 errno 串；
+ * 调用位零接触原始错（原始错只经 `options.warn` 留痕）。
+ */
+export interface HostSettingsWriteFailure {
+  readonly status: 'failed';
+  readonly reason: string;
+}
+
+/** 不抛包装面回执三态：写盘成功 / 坏形拒写（writeHostSettings 原契约两态）/ I/O 异常折面 */
+export type TryHostSettingsWriteResult = HostSettingsWriteResult | HostSettingsWriteFailure;
+
+/** 错误件 errno 码读取（仅 Error 实例的字符串 `code`——映射与留痕共用的判据面） */
+function errnoCodeOf(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+}
+
+/**
+ * 写盘失败因的用户面词（errno 码映射单源——纯函数；2026-12-09 自 tui-entry
+ * `tuiModeWriteFailureReason` 更名上提，旧名退役）：
+ * 回执只带映射后的短因，不带原始 errno 串与文件路径（屏面不外泄用户主目录绝对路径，
+ * 录屏 / 共享屏不带出用户名；回执保持单行）；无 `code` 的 Error、`code` 非串、
+ * 非 Error 抛出值、非 Error 实例却带 `code` 的对象与表外 errno 码一律落「读写异常」。
+ */
+export function settingsWriteFailureReason(err: unknown): string {
+  switch (errnoCodeOf(err)) {
+    case 'EACCES':
+    case 'EPERM':
+      return '权限不足';
+    case 'EISDIR':
+      return '临时文件被占用';
+    case 'ENOSPC':
+      return '磁盘空间不足';
+    case 'EROFS':
+      return '文件系统只读';
+    default:
+      return '读写异常';
+  }
+}
+
+/**
+ * 留痕文本去路径（用户主目录绝对路径不进留痕——共享日志 / 诊断包不带出用户名）：
+ * - 引号包裹段内含路径特征（段首为 `/`、`~/`、win32 盘符形，或 `://` 后的路径段）
+ *   → 整段内容折省略号（引号保留）；非路径引号段（错误码 / 系统调用名）原样保留；
+ * - 裸 POSIX 绝对路径段（前一字符非字母数字 / 冒号 / 点 / 斜杠——不误吞 URL 的
+ *   `//host/path`）→ 省略号；
+ * - win32 盘符路径段（`C:\…`）→ 省略号。
+ */
+export function scrubPathsInMessage(message: string): string {
+  return message
+    .replace(/'[^']*'/g, (quoted) =>
+      /^'(?:\/|~\/|[A-Za-z]:[\\/])/.test(quoted) || /:\/\/./.test(quoted) ? "'…'" : quoted,
+    )
+    .replace(/(?<![\w:.\\/])\/[^\s'"]*/g, '…')
+    .replace(/\b[A-Za-z]:[\\/][^\s'"]*/g, '…');
+}
+
+/**
  * 写侧合并面：**只动 patch 携带键**（在场键落值、缺席键不动现状——预设展开
  * 只写该预设携带的旋钮），未知键原样保留（用户手编面不因预设切换损毁）；原子
  * 替换落盘（tmp + rename）；文件级坏形期拒写。
@@ -756,4 +815,46 @@ export function writeHostSettings(
   writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, path);
   return 'written';
+}
+
+/**
+ * 写盘异常留痕文本（诊断道单源——不进用户面）：`settings.json 写入异常（{错误码}：{去路径消息}）`；
+ * 无错误码 = `settings.json 写入异常（{去路径消息}）`。Node fs 错误消息自带 `{code}: ` 前缀
+ * （如 `EISDIR: illegal operation…`）——有码且消息以同码前缀起头时剥去，防同码重出。
+ */
+export function settingsWriteFailureTrace(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = errnoCodeOf(err);
+  const detail = scrubPathsInMessage(message);
+  if (code === undefined) return `settings.json 写入异常（${detail}）`;
+  const prefix = `${code}: `;
+  return `settings.json 写入异常（${code}：${detail.startsWith(prefix) ? detail.slice(prefix.length) : detail}）`;
+}
+
+/**
+ * 不抛包装（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：内部调
+ * `writeHostSettings` 并捕获**一切**抛出，以 errno 映射单源 `settingsWriteFailureReason`
+ * 折 `{ status: 'failed', reason }`——TUI 宿主内用户动作写盘位一律经本包装调用，
+ * I/O 异常不得逃逸输入链砸死 TUI（只读目录 / 临时文件占位即从同步按键链回抛的
+ * 真机 tmux exit 1 形）。`writeHostSettings` 正门契约不动（'written' | 'rejected'；
+ * 抛形留给非输入链调用位自决——`/approval preset` 命令腿不辖）。
+ *
+ * 原始错只经 `options.warn` 留痕（本件为纯 fs 件不持 logger；留痕文本单源
+ * `settingsWriteFailureTrace` = 错误码 + 去路径后的消息——路径段折省略号，用户主目录
+ * 绝对路径不进日志）；未传 `options.warn` 时沿 `writeHostSettings` / `readHostSettings`
+ * 既有缺省落 `process.stderr.write`（TUI 持屏期经 stderr 抑制面落 `tui-stderr.log`，
+ * 不上屏）。调用位零接触原始错。
+ */
+export function tryWriteHostSettings(
+  dataDir: string,
+  patch: HostSettings,
+  options: ReadHostSettingsOptions = {},
+): TryHostSettingsWriteResult {
+  try {
+    return writeHostSettings(dataDir, patch, options);
+  } catch (err) {
+    const warn = options.warn ?? ((message) => process.stderr.write(`${message}\n`));
+    warn(settingsWriteFailureTrace(err));
+    return { status: 'failed', reason: settingsWriteFailureReason(err) };
+  }
 }

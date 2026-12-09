@@ -82,7 +82,6 @@ import {
   readSingleKeyFromIo,
   readLogTailLines,
   saveTuiModePreference,
-  tuiModeWriteFailureReason,
 } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { parseCli } from './cli.js';
@@ -7759,7 +7758,7 @@ describe('记缺省即刷新进程内基线（2026-12-07 规范先行批注—�
     expect(await entry).toBe(0);
   });
 
-  it('(8) 写第八键 I/O 抛形（writeHostSettings 无 try——原子替换 tmp 位写失败上抛）：基线仍已刷新（setModel 先于写键、不依赖写键结果——主控补充注 ②「写键的 I/O 抛形不连坐刷新」）、会话事件照落、持久位未变', async () => {
+  it('(8) 写第八键 I/O 异常形（占位目录 EISDIR——2026-12-09 宿主写盘 I/O 异常收敛律：写径经不抛包装 tryWriteHostSettings，原「同步回抛到按键注入位」形退役）：不逃逸输入链、基线已刷新（setModel 先于写键不回滚）、会话事件照落、持久位未变、回执整句升级 error 带映射因', async () => {
     const dataDir = rigDir('entry-mdr8-data-');
     seedDurableDefault(dataDir);
     const { entry, io, stack } = await rigModelDefault(dataDir, rigDir('entry-mdr8-ws-'));
@@ -7767,16 +7766,28 @@ describe('记缺省即刷新进程内基线（2026-12-07 规范先行批注—�
     const focusedSid = stack.channels.focusedId!;
     // 占住原子替换的 tmp 位：settings.json 本体健康（过坏形闸）→ writeFileSync(tmp) 抛 EISDIR
     mkdirSync(join(dataDir, `${SETTINGS_BASENAME}.tmp`));
+    notifyCapture.calls.length = 0;
     io.send('/model\r');
     await until(() => stripAnsi(io.output).includes('切换模型'));
     io.output = '';
     io.send('\x1b[B');
-    // 写径 I/O 抛形同步回抛到按键注入位（键路全程同步无 try；面板先收层再回调——抛点不扰动视图栈）
-    expect(() => io.send('\r')).toThrow(/EISDIR/);
-    expect(stack.sessionModelOf(focusedSid)).toBe(M2); // 会话事件照落（抛点之前）
-    expect(stack.model).toBe(M2); // 修前红：基线不刷新
+    // 修前红：写径 I/O 抛形同步回抛到按键注入位（键路全程同步无 try）——真机 = 进程退出 1
+    expect(() => io.send('\r')).not.toThrow();
+    const failedReceipt = `模型已切换：${M2}（下一轮对话起生效；默认未记——settings.json 写入失败（临时文件被占用））`;
+    await until(() => receiptSeen(io, failedReceipt));
+    expect(notifyCapture.calls).toContainEqual({ message: failedReceipt, level: 'error' });
+    // 回执面卫生：单行、不带数据目录绝对路径 / 临时文件名 / 原始 errno 串
+    const call = notifyCapture.calls.find((c) => c.message === failedReceipt)!;
+    expect(call.message).not.toContain(dataDir);
+    expect(call.message).not.toContain('settings.json.tmp');
+    expect(call.message).not.toContain('EISDIR');
+    expect(call.message).not.toContain('\n');
+    expect(squash(io.output)).not.toContain(squash(dataDir));
+    expect(io.output).not.toContain('EISDIR');
+    expect(stack.sessionModelOf(focusedSid)).toBe(M2); // 会话事件照落
+    expect(stack.model).toBe(M2); // 基线已刷新（不回滚）
     expect(readHostSettings(dataDir).settings.defaultModel).toBe(M1); // 持久位未变
-    expect(io.output).not.toContain('模型已切换：'); // 回执位在抛点之后——不发
+    // TUI 存活且仍可交互：ctrl+d 空框优雅退出 0
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -8637,29 +8648,12 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     expect(stderrChunks.join('')).toBe('');
   });
 
-  it('【修前红·cr2 MINOR-1】tuiModeWriteFailureReason：errno 码映射用户面因（全表）——无 code / 非文件系统错误形落「读写异常」', () => {
-    const errnoError = (code: string): Error =>
-      Object.assign(new Error(`E${code}: raw message must not leak`), { code });
-    expect(tuiModeWriteFailureReason(errnoError('EACCES'))).toBe('权限不足');
-    expect(tuiModeWriteFailureReason(errnoError('EPERM'))).toBe('权限不足');
-    expect(tuiModeWriteFailureReason(errnoError('EISDIR'))).toBe('临时文件被占用');
-    expect(tuiModeWriteFailureReason(errnoError('ENOSPC'))).toBe('磁盘空间不足');
-    expect(tuiModeWriteFailureReason(errnoError('EROFS'))).toBe('文件系统只读');
-    // 表外 errno 码：落通用因（不带原始码）
-    expect(tuiModeWriteFailureReason(errnoError('ENOENT'))).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(errnoError('EMFILE'))).toBe('读写异常');
-    // 无 code 的 Error / 非 Error 抛出值 / 非 Error 实例却带 code 的对象：均落通用因
-    expect(tuiModeWriteFailureReason(new Error('boom'))).toBe('读写异常');
-    expect(tuiModeWriteFailureReason('boom')).toBe('读写异常');
-    expect(tuiModeWriteFailureReason({ code: 'EACCES' })).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(null)).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(undefined)).toBe('读写异常');
-    // 映射产物恒为单行短词（不含路径分隔符、换行与原始 errno 串）
-    for (const reason of new Set(
-      ['EACCES', 'EPERM', 'EISDIR', 'ENOSPC', 'EROFS', 'ENOENT'].map((c) => tuiModeWriteFailureReason(errnoError(c))),
-    )) {
-      expect(reason).not.toMatch(/[/\\\nE]/);
-    }
+  it('映射单源上提词法锁（2026-12-09 宿主写盘 I/O 异常收敛律）：errno 映射更名上提为 settings-store 模块级 settingsWriteFailureReason——本件零本地映射拷贝、旧名 tuiModeWriteFailureReason 退役、/tui 写盘腿经不抛包装 tryWriteHostSettings', () => {
+    // 映射全表锁随迁至 settings-store.test.ts（「映射单源全表锁」用例——消费面从 /tui 位扩为全族写位）
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('tuiModeWriteFailureReason').length - 1).toBe(0); // 旧名退役
+    expect(source.split("return '读写异常';").length - 1).toBe(0); // 本件零本地映射拷贝
+    expect(source.split('tryWriteHostSettings(dataDir, { fullscreenTranscript }, options)').length - 1).toBe(1); // /tui 写盘腿经包装
   });
 
   it('引导面板单键读经回放适配器：待回放字节作为首个按键到账，其后经适配器订阅零重影、实时字节直达', async () => {
@@ -9446,6 +9440,369 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       release2?.();
       io.send('\x04');
       await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  });
+});
+
+/* ================= 宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇 L322 行尾批注） ================= */
+
+describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经不抛包装 tryWriteHostSettings（I/O 异常不逃逸输入链、进程存活）', () => {
+  const READY = '工作区写 · ';
+  const ALT_LEAVE = '\x1b[?1049l';
+  /** 占位目录形的 errno 映射因（映射单源 settings-store settingsWriteFailureReason） */
+  const MAPPED = '临时文件被占用';
+
+  /** 占住原子替换 tmp 位：settings.json 本体健康（过坏形闸）→ writeFileSync(tmp) 抛 EISDIR */
+  const occupyTmp = (dataDir: string): string => {
+    const tmp = join(dataDir, `${SETTINGS_BASENAME}.tmp`);
+    mkdirSync(tmp);
+    return tmp;
+  };
+
+  const failureCallOf = (message: string): { message: string; level: string | undefined } | undefined =>
+    notifyCapture.calls.find((c) => c.message === message);
+
+  /** 回执面卫生：单行、不带数据目录绝对路径 / 临时文件名 / 原始 errno 串（屏面同步断言） */
+  function expectReceiptHygiene(message: string, dataDir: string, screen: string): void {
+    expect(message).not.toContain('\n');
+    expect(message).not.toContain(dataDir);
+    expect(message).not.toContain('settings.json.tmp');
+    expect(message).not.toContain('EISDIR');
+    expect(squash(screen)).not.toContain(squash(dataDir));
+    expect(screen).not.toContain('EISDIR');
+  }
+
+  /** 收尾（失败路也退干净——免 hung promise 污染后续用例） */
+  async function teardown(io: FakeTerminalIO, entry: Promise<number>): Promise<void> {
+    io.send('\x04');
+    await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  }
+
+  /** 向导新建腿到保存确认问句（#2 用例同脚本——API key 留空：settings 败 = 「保存失败」单档） */
+  async function wizardToSaveConfirm(io: FakeTerminalIO): Promise<void> {
+    io.send('/setup\r');
+    await until(() => io.output.includes('选择模型渠道'));
+    io.send('\x1b[B\r'); // 「+ 新建自定义渠道」
+    await until(() => io.output.includes('渠道 id'));
+    io.send('my-new\r'); // 渠道 id → 协议
+    io.send('\r'); // 协议缺省首项 → Base URL
+    await until(() => io.output.includes('Base URL'));
+    io.send('https://gw-swio.example.test\r'); // → API key
+    io.send('\r'); // API key 留空 → 名称
+    io.send('\r'); // 名称 → 上下文窗口
+    io.send('\r'); // 上下文窗口留空 → 保存行
+    await until(() => io.output.includes('› 保存'));
+    io.send('\r'); // 提交 → 模型清单步
+    await until(() => io.output.includes('· 模型清单'));
+    io.send('\x1b[B\r'); // 清单端点不可用兜底——转「手动填写」
+    await until(() => io.output.includes('· 模型 id（逗号分隔）'));
+    io.send('model-a\r');
+    await until(() => io.output.includes('添加自定义请求头？'));
+    io.send('n');
+    await until(() => io.output.includes('保存自定义渠道 my-new？'));
+  }
+
+  it('写位迁经包装词法锁：tui-entry 零裸调 writeHostSettings(（TUI 宿主内用户动作写盘位一律经包装——/tui /skills /theme /model /permissions /setup /sessions 七位）', () => {
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('writeHostSettings(').length - 1).toBe(0); // 裸调零残留
+    expect(source.split('tryWriteHostSettings(').length - 1).toBe(8); // 八写位：/tui、/skills 启停、/theme、记缺省单点、/permissions、向导存、向导删、会话选择器视图
+    // 向导存删两腿的写盘失败回执文本同单源（存腿 / 删腿各恰一消费位——两腿逐字同句）
+    expect(source.split('channelSettingsWriteFailedText(written)').length - 1).toBe(2);
+  });
+
+  it('/theme 选定写盘 I/O 异常（占位目录 EISDIR）：不逃逸输入链——TUI 存活、运行态已换装不回滚、error 回执带映射因、盘上值不翻', async () => {
+    const dataDir = rigDir('entry-swio-theme-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-theme-ws-'));
+    try {
+      await until(() => io.output.includes(READY));
+      occupyTmp(dataDir);
+      notifyCapture.calls.length = 0;
+      let mark = io.output.length;
+      io.send('/theme\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('选择主题'));
+      expect(squash(io.output.slice(mark))).toContain('auto(current)'); // 写前：当前档 auto
+      const closeMark = io.output.length;
+      io.send('\x1b[B'); // auto → dark
+      // 修前红：写径 I/O 抛形同步回抛到按键注入位（键路全程同步无 try）——真机 = 进程退出 1
+      expect(() => io.send('\r')).not.toThrow();
+      const failure = `主题已切换，但未保存：settings.json 写入失败（${MAPPED}）`;
+      await until(
+        () =>
+          io.output.slice(closeMark).includes(ALT_LEAVE) &&
+          squash(io.output.slice(closeMark)).includes(squash(failure)) &&
+          failureCallOf(failure) !== undefined,
+      );
+      expect(notifyCapture.calls).toContainEqual({ message: failure, level: 'error' });
+      expectReceiptHygiene(failureCallOf(failure)!.message, dataDir, io.output.slice(closeMark));
+      // 本次只有该 error 一条主题回执（成功态零回执不变量——无「已保存」类 info 叠报）
+      expect(notifyCapture.calls.filter((c) => c.message.includes('主题'))).toEqual([
+        { message: failure, level: 'error' },
+      ]);
+      // 运行态已换装不回滚（读运行态的观测位照翻）：重开选择器 (current) 落 dark
+      mark = io.output.length;
+      io.send('/theme\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('选择主题'));
+      const reopened = squash(io.output.slice(mark));
+      expect(reopened).toContain('dark(current)');
+      expect(reopened).not.toContain('auto(current)');
+      io.send('\x1b');
+      await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+      // 盘上值不翻：theme 键未落
+      expect(readHostSettings(dataDir).settings.theme).toBeUndefined();
+      // TUI 存活且仍可交互：ctrl+d 空框优雅退出 0
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+
+  it('/skills 启停写盘 I/O 异常（占位目录 EISDIR）：不逃逸输入链——开关本次运行内已生效、面板走自身收层路（摘要行照出）后发 error 带映射因、盘上值不翻', async () => {
+    const dataDir = rigDir('entry-swio-skills-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-skills-ws-'));
+    try {
+      await until(() => io.output.includes(READY));
+      occupyTmp(dataDir);
+      notifyCapture.calls.length = 0;
+      let mark = io.output.length;
+      io.send('/skills\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('启用·禁用技能'));
+      io.send('\x1b[B'); // 技能清单 → 启用·禁用技能
+      io.send('\r');
+      await until(
+        () => stripAnsi(io.output.slice(mark)).includes('技能开或关') && squash(io.output.slice(mark)).includes('›[x]'),
+      );
+      // 开关视图整帧切片：尾次完整帧 = 末个视图头「◆启用·禁用技能」起至其底行提示止（主屏重画不入比对面）
+      const toggleFrameOf = (out: string): string => {
+        const sq = squash(out);
+        const head = sq.lastIndexOf('◆启用·禁用技能');
+        const hint = 'space/enter切换·esc关闭';
+        const tail = sq.indexOf(hint, head);
+        return sq.slice(head, tail === -1 ? undefined : tail + hint.length);
+      };
+      // 开关视图首行（光标行）启用态：› [x]
+      const beforeFrame = toggleFrameOf(io.output.slice(mark));
+      expect(beforeFrame).toContain('›[x]');
+      const closeMark = io.output.length;
+      // 修前红：写径 I/O 抛形同步回抛到按键注入位——真机 = 进程退出 1
+      expect(() => io.send(' ')).not.toThrow();
+      const failure = `技能开关本次运行内已生效，但未保存：settings.json 写入失败（${MAPPED}）`;
+      await until(
+        () =>
+          io.output.slice(closeMark).includes(ALT_LEAVE) &&
+          squash(io.output.slice(closeMark)).includes('已禁用1个技能') &&
+          squash(io.output.slice(closeMark)).includes(squash(failure)) &&
+          failureCallOf(failure) !== undefined,
+      );
+      expect(notifyCapture.calls).toContainEqual({ message: failure, level: 'error' });
+      expectReceiptHygiene(failureCallOf(failure)!.message, dataDir, io.output.slice(closeMark));
+      // 摘要行照出（面板自身收层路——非外部强收）且先于 error 回执（收层之后发）
+      const summaryIdx = notifyCapture.calls.findIndex((c) => c.message === '已禁用 1 个技能' && c.level === 'info');
+      const failureIdx = notifyCapture.calls.findIndex((c) => c.message === failure);
+      expect(summaryIdx).toBeGreaterThanOrEqual(0);
+      expect(failureIdx).toBeGreaterThan(summaryIdx);
+      expect(squash(io.output.slice(closeMark))).toContain('已禁用1个技能');
+      // 运行态已生效不回滚（setEnabled 先于写盘）：重开开关视图——同一清单仅光标行 [x] → [ ]
+      mark = io.output.length;
+      io.send('/skills\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('启用·禁用技能'));
+      io.send('\x1b[B');
+      io.send('\r');
+      await until(
+        () =>
+          squash(io.output.slice(mark)).includes('›[]') && squash(io.output.slice(mark)).includes('space/enter切换'),
+      );
+      const afterFrame = toggleFrameOf(io.output.slice(mark));
+      expect(afterFrame).toContain('›[]');
+      expect(afterFrame).not.toContain('›[x]');
+      expect(afterFrame.replace('›[]', '›[x]')).toBe(beforeFrame); // 除光标行开关位外整帧逐字节同
+      const reopenCloseMark = io.output.length; // 新锚——此前切片已含菜单收层的 1049l
+      io.send('\x1b');
+      await until(() => io.output.slice(reopenCloseMark).includes(ALT_LEAVE));
+      // 盘上值不翻：skillsDisabled 键未落
+      expect(readHostSettings(dataDir).settings.skillsDisabled).toBeUndefined();
+      // TUI 存活且仍可交互：ctrl+d 空框优雅退出 0
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+
+  it('/permissions 内联形注入腿换经包装——不变锁：写盘 I/O 抛形的回执与现行逐字节同（第三形定句维持、level error）、会话半边照落、盘上值不翻', async () => {
+    const dataDir = rigDir('entry-swio-perm-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-perm-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(READY));
+      occupyTmp(dataDir);
+      notifyCapture.calls.length = 0;
+      const mark = io.output.length;
+      io.send('/permissions --approval-policy=never\r'); // 只给策略不给档——档位不动
+      const receipt = '审批策略：never（即刻生效于后续工具调用）；settings.json 写入失败，未保存为默认值';
+      await until(
+        () => failureCallOf(receipt) !== undefined && squash(io.output.slice(mark)).includes(squash(receipt)),
+      );
+      expect(notifyCapture.calls).toContainEqual({ message: receipt, level: 'error' });
+      expect(squash(io.output.slice(mark))).toContain(squash(receipt));
+      // 会话半边照落（即刻生效——写入者恒写 source explicit）
+      const stack = stacks[0]!;
+      const policyEvents = stack
+        .driverOf(stack.channels.focusedId!)!
+        .session.events()
+        .filter((event) => event.type === 'session/approval-policy');
+      expect(policyEvents.map((event) => event.data)).toEqual([{ policy: 'never', source: 'explicit' }]);
+      // 盘上值不翻：settings.json 未落
+      expect(existsSync(join(dataDir, SETTINGS_BASENAME))).toBe(false);
+      // TUI 存活且仍可交互：ctrl+d 空框优雅退出 0
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+
+  it('会话选择器视图写盘腿换经包装——不变锁：写盘 I/O 抛形走内联错误行「无法切换视图」（与现行逐字节同）、盘上值不翻、进程存活', async () => {
+    const dataDir = rigDir('entry-swio-picker-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-picker-ws-'));
+    try {
+      await until(() => io.output.includes(READY));
+      occupyTmp(dataDir);
+      let mark = io.output.length;
+      io.send('/sessions\r');
+      await until(() => stripAnsi(io.output.slice(mark)).includes('切换会话'));
+      await until(() => stripAnsi(io.output.slice(mark)).includes('紧凑')); // normal 视图页脚显「ctrl+o 紧凑」
+      mark = io.output.length;
+      io.send('\x0f'); // ctrl+o 切换至 dense 紧凑视图——写盘抛形折 false → 内联错误行
+      await until(() => stripAnsi(io.output.slice(mark)).includes('无法切换视图'));
+      expect(existsSync(join(dataDir, SETTINGS_BASENAME))).toBe(false); // 盘上值不翻
+      io.send('\x03'); // Ctrl+C 收副屏
+      await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+
+  it('向导渠道存腿写盘 I/O 异常：{ok:false, text} 取映射因——回执不带原始 errno 串与绝对路径、outro 标题与分档不变（保存失败）、向导照常收尾', async () => {
+    const dataDir = rigDir('entry-swio-wizsave-data-');
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-wizsave-ws-'));
+    try {
+      await until(() => io.output.includes(READY));
+      await wizardToSaveConfirm(io);
+      occupyTmp(dataDir); // 确认前占位——settings 写入步抛 EISDIR
+      const mark = io.output.length;
+      io.send('y');
+      await until(() => io.output.includes('· 保存失败'));
+      // outro 首行 = saveCustomChannel 回执文本：映射因形（修前红：safeCall 折「操作异常：EISDIR: … open '<绝对路径>'」）
+      const outro = squash(io.output.slice(mark));
+      expect(outro).toContain(squash(`settings.json 写入失败（${MAPPED}）——修好后重试`));
+      expect(outro).not.toContain('操作异常：');
+      expect(outro).not.toContain('EISDIR');
+      expect(outro).not.toContain(squash(dataDir));
+      expect(outro).not.toContain('settings.json.tmp');
+      // outro 标题与分档不变（API key 留空 = 「保存失败」单档）+ #24 指路行在场
+      expect(outro).toContain('·保存失败');
+      expect(outro).not.toContain('部分完成');
+      expect(outro).toContain(
+        squash('渠道配置写入失败（未进渠道清单）——重启不会生效。可 /setup 重新配置，或修复 settings.json 后重试。'),
+      );
+      // 向导照常收尾：outro 任意键收屏回主屏
+      io.send('\r');
+      await until(() => io.output.includes(ALT_LEAVE));
+      expect(readRawCustomProviders(dataDir)).toBeUndefined(); // 盘上值不翻
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+
+  it('向导切模型腿写盘 I/O 异常：failed 出 error 带因 notify、栈基线已切不回滚、持久位未变、向导照常收尾（outro 在场）', async () => {
+    const dataDir = rigDir('entry-swio-wizswitch-data-');
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-wizswitch-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(READY));
+      const mark = io.output.length;
+      await wizardToSaveConfirm(io);
+      io.send('y'); // 写序落库健康（凭证行先、settings 后）
+      await until(() => io.output.includes('立即切换到 my-new 的模型？'));
+      occupyTmp(dataDir); // 切模型步的写键位占位
+      notifyCapture.calls.length = 0;
+      io.send('\x1b[Ay'); // 他键解守卫后再按 y（保存确认刚按过 y——R94 同键 1s 窗）
+      await until(() => io.output.includes('选 my-new 的模型'));
+      io.send('\r'); // 选首个模型 → switchModel：setModel 先于写键
+      const failure = `默认模型未记——settings.json 写入失败（${MAPPED}）`;
+      // 修前红：裸调抛形走流程 async 链落 .catch——「配置向导异常」notify、向导流中止无 outro
+      //（API key 留空 = 无可探密钥，流程跳过探针问句直进 outro——outro 在场即向导照常收尾）
+      await until(() => failureCallOf(failure) !== undefined && stripAnsi(io.output).includes('· 渠道已保存'));
+      expect(notifyCapture.calls).toContainEqual({ message: failure, level: 'error' });
+      expect(failureCallOf(failure)!.message).not.toContain(dataDir);
+      expect(failureCallOf(failure)!.message).not.toContain('EISDIR');
+      expect(notifyCapture.calls.some((c) => c.message.startsWith('配置向导异常'))).toBe(false);
+      expect(squash(io.output.slice(mark))).not.toContain(squash(dataDir));
+      expect(io.output.slice(mark)).not.toContain('EISDIR');
+      expect(stacks[0]!.model).toBe('my-new/model-a'); // 栈基线已切（不回滚）
+      expect(readHostSettings(dataDir).settings.defaultModel).toBeUndefined(); // 持久位未变
+      expect(readRawCustomProviders(dataDir)?.['my-new']).toBeDefined(); // 渠道存腿已落（不受切模型写键失败连坐）
+      expect(squash(io.output.slice(mark))).toContain(squash('已切换模型：my-new/model-a'));
+      io.send(' '); // outro 任意键收屏（他键——选单 enter 结算的 1s 同键守卫窗外）
+      await until(() => io.output.includes(ALT_LEAVE));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
+    }
+  });
+  it('向导渠道删腿写盘 I/O 异常：{ok:false, text} 取映射因（与存腿同单源、逐字同句）——回执不带原始 errno 串与绝对路径、outro 标题与分档不变（删除未完全成功·部分完成）、运行时除名不连坐、盘上条目不翻', async () => {
+    const dataDir = rigDir('entry-swio-wizdel-data-');
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'my-gw': { protocol: 'openai-completions', baseUrl: 'https://gw-del.example.test/v1', models: ['m1'] },
+        },
+      }),
+    );
+    const stacks: ConversationStack[] = [];
+    const { entry, io } = await rigEntry(dataDir, rigDir('entry-swio-wizdel-ws-'), {
+      onStack: (stack) => void stacks.push(stack),
+    });
+    try {
+      await until(() => io.output.includes(READY));
+      expect(stacks[0]!.llm.listModels('my-gw').length).toBeGreaterThan(0); // boot 注册入运行时表
+      io.send('/setup\r');
+      await until(() => io.output.includes('选择模型渠道'));
+      io.send('\r'); // 自定义桶首项 my-gw（faux-only rig 官方桶空）
+      await until(() => io.output.includes('设为当前渠道'));
+      io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+      await until(() => io.output.includes('删除自定义渠道 my-gw？'));
+      occupyTmp(dataDir); // 确认前占位——settings 删除写入步抛 EISDIR
+      const confirmMark = io.output.length;
+      io.send('y');
+      await until(() => io.output.includes('· 删除未完全成功'));
+      const outro = squash(io.output.slice(confirmMark));
+      expect(outro).toContain(squash(`settings.json 写入失败（${MAPPED}）——修好后重试`)); // 与存腿逐字同句
+      expect(outro).toContain(squash('删除未完全成功（部分完成）')); // outro 标题与分档不变
+      expect(outro).not.toContain('操作异常：');
+      expect(outro).not.toContain('EISDIR');
+      expect(outro).not.toContain(squash(dataDir));
+      expect(outro).not.toContain('settings.json.tmp');
+      // 第三步运行时除名不连坐 + 盘上条目不翻（写盘失败——重启后按剩余配置生效）
+      expect(stacks[0]!.llm.listModels('my-gw')).toEqual([]);
+      expect(readRawCustomProviders(dataDir)?.['my-gw']).toBeDefined();
+      io.send('\r'); // outro 任意键收屏（上一键 y——非同键守卫窗）
+      await until(() => io.output.includes(ALT_LEAVE));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      await teardown(io, entry);
     }
   });
 });

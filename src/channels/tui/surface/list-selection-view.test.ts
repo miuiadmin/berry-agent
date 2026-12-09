@@ -335,7 +335,7 @@ describe('autoNumberShortcuts 编号行形（R165）', () => {
     });
     expect(unselected.selectedIndex).toBe(0);
     expect(renderView(unselected, 40).lines[1]!).toBe('  2. alpha (current)');
-    // 消费位要光标落当前项即显式传其下标（codex `initialSelectedIdx` 对位——四枚 picker 同律）
+    // 消费位要光标落当前项即显式传其下标（codex `initialSelectedIdx` 对位——五枚 picker 同律：/model /thinking /permissions /theme /tui）
     const preselected = new ListSelectionView({
       items: [{ name: 'beta' }, { name: 'alpha', isCurrent: true }, { name: 'gamma' }],
       initialSelectedIndex: 1,
