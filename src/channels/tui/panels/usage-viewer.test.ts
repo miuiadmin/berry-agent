@@ -1,9 +1,13 @@
 /**
  * /usage 用量副屏件测试（批 10k R7）：buildUsageLines 行集（口径注记 /
- * 千位分组 / 费用两态）直锁 + 副屏键面三件套（与 HelpViewer 同律——只锁
+ * token 值紧凑形 / 费用两态）直锁 + 副屏键面三件套（与 HelpViewer 同律——只锁
  * 差异面：头行文案与数据行）。
  */
 import { describe, expect, it, vi } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import type { KeyEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import type { UiUsageSummary } from '../../../contracts/index.js';
@@ -50,17 +54,17 @@ const row = (text: string, value: string): string =>
   `  ${text}:${' '.repeat(Math.max(0, USAGE_VALUE_COL - stringWidth(`  ${text}:`)))}${value}`;
 
 describe('buildUsageLines 行集构造（纯函数——R87 formatFields 排版）', () => {
-  it('口径注记 + 分表行（标签列随本卡最长标签现算——原固定 8 列退役 + 千位分组）', () => {
+  it('口径注记 + 分表行（标签列随本卡最长标签现算——原固定 8 列退役；token 值取紧凑形——07 篇 L278 token 计数一律紧凑形，修前红：千位分组「12,345」）', () => {
     const lines = buildUsageLines(summary());
     expect(lines[0]).toBe('本会话累计（含未显示的重试——重试同样消耗 token）');
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe(row('轮次', '3'));
-    expect(lines[3]).toBe(row('输入', '12,345'));
-    expect(lines[4]).toBe(row('输出', '6,789'));
-    expect(lines[5]).toBe(row('缓存读', '100,000'));
-    expect(lines[6]).toBe(row('缓存写', '2,500'));
-    expect(lines[7]).toBe(row('合计（含缓存）', '121,634')); // R87：标签改「合计（含缓存）」
-    expect(lines[8]).toBe(row('非缓存合计', '19,134')); // R87：input + output（/status Token 用量同口径）
+    expect(lines[3]).toBe(row('输入', '12.3K'));
+    expect(lines[4]).toBe(row('输出', '6.79K'));
+    expect(lines[5]).toBe(row('缓存读', '100K'));
+    expect(lines[6]).toBe(row('缓存写', '2.5K'));
+    expect(lines[7]).toBe(row('合计（含缓存）', '122K')); // R87：标签改「合计（含缓存）」
+    expect(lines[8]).toBe(row('非缓存合计', '19.1K')); // R87：input + output（/status Token 用量同口径）
   });
 
   it('费用行两态：无上报（currency null 且 cost 0）/ 四位小数 + 币种', () => {
@@ -313,6 +317,19 @@ describe('contextRemainingPercent 单源（R14——12K 基线剩余率：footer
   });
 });
 
+it('【修前红】四桶各 12345 → 四行 12.3K、合计（含缓存）49.4K、非缓存合计 24.7K（合计两行是派生和——各自取紧凑形）；全卡零千位分组形', () => {
+  const lines = buildUsageLines(
+    summary({ input: 12_345, output: 12_345, cacheRead: 12_345, cacheWrite: 12_345, totalTokens: 49_380 }),
+  );
+  expect(lines[3]).toBe(row('输入', '12.3K'));
+  expect(lines[4]).toBe(row('输出', '12.3K'));
+  expect(lines[5]).toBe(row('缓存读', '12.3K'));
+  expect(lines[6]).toBe(row('缓存写', '12.3K'));
+  expect(lines[7]).toBe(row('合计（含缓存）', '49.4K'));
+  expect(lines[8]).toBe(row('非缓存合计', '24.7K'));
+  expect(lines.join('\n')).not.toMatch(/\d,\d{3}/);
+});
+
 describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追加）', () => {
   /** 两行 byModel 语料（B2 词面锁同款——手造数值） */
   const twoRows = [
@@ -329,15 +346,15 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
     expect(lines[12]).toBe('按模型');
   });
 
-  it('B2 分段行词面：短名 + 三段数值（formatCount 全值分组形）+ 占比%（round 四舍五入）', () => {
+  it('B2 分段行词面：短名 + 三段数值（紧凑形——列宽按紧凑值现算）+ 占比%（round 四舍五入）', () => {
     const lines = buildUsageLines(summary({ totalTokens: 20634, byModel: twoRows }), {
       used: 400_000,
       max: 1_000_000,
     });
     expect(lines[13]).toContain('glm-4.7');
-    expect(lines[13]).toContain('输入 12,345');
-    expect(lines[13]).toContain('输出 6,789');
-    expect(lines[13]).toContain('合计 19,134');
+    expect(lines[13]).toContain('输入 12.3K');
+    expect(lines[13]).toContain('输出 6.79K');
+    expect(lines[13]).toContain('合计 19.1K');
     expect(lines[13]).toContain('93%'); // 19134/20634 = 92.78% → round 93
     expect(lines[14]).toContain('kimi-k2');
     expect(lines[14]).toContain('7%'); // 1500/20634 = 7.27% → round 7
@@ -427,5 +444,64 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
     expect(cont.length).toBeGreaterThan(2);
     expect(cont.startsWith('  ')).toBe(true);
     expect(cont[2]).not.toBe(' ');
+  });
+});
+
+/* ---------- 千位分组对 token 退役（07 篇 L278 token 计数一律紧凑形 ③⑤(c)）——分组形残留扫描 ---------- */
+
+describe('千位分组对 token 退役——非测试源码分组形残留扫描（四族 × 白名单三处）', () => {
+  /** 四族：formatCount 标识符 / 千位分组正则字面量 / toLocaleString( / Intl.NumberFormat */
+  const FAMILIES = [
+    { name: 'formatCount 标识符', re: /\bformatCount\b/g },
+    { name: '千位分组正则字面量', re: /\(\?=\(\\d\{3\}\)/g },
+    { name: 'toLocaleString(', re: /\btoLocaleString\(/g },
+    { name: 'Intl.NumberFormat', re: /\bIntl\.NumberFormat\b/g },
+  ] as const;
+
+  /**
+   * 白名单——仅三处（都是非 token 计数：输入精确值与字符数）；日后新增非 token 计数分组位须显式入此。
+   * 键 = 仓根相对路径（/ 分隔）× 族名；值 = 允许的命中次数（陈旧白名单——命中消失——同样红）
+   */
+  const WHITELIST: Record<string, number> = {
+    'src/host/setup-wizard.ts×千位分组正则字面量': 1, // thousandsOf：向导上下文窗口阈值——用户须照值键入的输入精确值
+    'src/llm/custom-provider-factory.ts×千位分组正则字面量': 1, // thousandsOf：读侧规则句阈值——同上
+    'src/channels/tui/backend/tui-backend.ts×toLocaleString(': 2, // 输入超长提示的字符数（当前值与上限各一）
+  };
+
+  const ROOT = fileURLToPath(new URL('../../../../', import.meta.url)); // panels → tui → channels → src → 仓根
+  const listSourceFiles = (dir: string, out: string[]): string[] => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      // 产物与依赖不入扫；测试文件、声明文件不属于「非测试源码」面
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) listSourceFiles(full, out);
+      else if (
+        /\.(ts|tsx|mts|cts)$/.test(entry.name) &&
+        !/\.(test|spec)\.[cm]?tsx?$/.test(entry.name) &&
+        !/\.d\.ts$/.test(entry.name)
+      )
+        out.push(full);
+    }
+    return out;
+  };
+
+  it('四族在非测试源码（剥注释后）只命中白名单三处——多一处即红、白名单陈旧亦红', () => {
+    const files = ['src', 'plugins', 'packages'].flatMap((dir) => listSourceFiles(join(ROOT, dir), []));
+    expect(files.length).toBeGreaterThan(100); // 解析面自检锚（目录结构漂移——空扫恒绿防线）
+    const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+    const hits: Record<string, number> = {};
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      // 预筛：原文（含注释）四族皆不中即跳过——打印机只跑候选件
+      if (!FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text))) continue;
+      // 经 TypeScript 解析器建 AST 后由打印机剥注释（字符串 / 正则字面量 / 模板串内的注释形字符不误剥）
+      const stripped = printer.printFile(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+      const rel = file.slice(ROOT.length).split('\\').join('/');
+      for (const family of FAMILIES) {
+        const count = (stripped.match(new RegExp(family.re.source, 'g')) ?? []).length;
+        if (count > 0) hits[`${rel}×${family.name}`] = count;
+      }
+    }
+    expect(hits).toEqual(WHITELIST);
   });
 });

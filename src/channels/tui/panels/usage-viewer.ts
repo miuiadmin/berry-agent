@@ -101,11 +101,6 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
   return !e.ctrl && !e.alt && !e.shift && !e.meta && e.key === key;
 }
 
-/** token 数千位分组（单源——tui-backend 状态行 import 同消费；顺既有边 tui-backend→usage-viewer 无环） */
-export function formatCount(n: number): string {
-  return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 /**
  * 速度格式化（三反馈批C；V-4 注⑪⑦ 自 tui-backend 迁入——任务行速段与尾注
  * 速段双退役后本件持单源）三档（TUI 对标 Codex 五件批 E 件翻档——千分位
@@ -397,13 +392,13 @@ export function buildUsageFields(
 ): FormattedFields {
   const rows: { label: string; value: string }[] = [
     { label: '轮次', value: `${summary.turns}` },
-    { label: '输入', value: formatCount(summary.input) },
-    { label: '输出', value: formatCount(summary.output) },
-    { label: '缓存读', value: formatCount(summary.cacheRead) },
-    { label: '缓存写', value: formatCount(summary.cacheWrite) },
+    { label: '输入', value: formatTokensCompact(summary.input) },
+    { label: '输出', value: formatTokensCompact(summary.output) },
+    { label: '缓存读', value: formatTokensCompact(summary.cacheRead) },
+    { label: '缓存写', value: formatTokensCompact(summary.cacheWrite) },
     // R87：「合计」标签改「合计（含缓存）」并补「非缓存合计」行（/status Token 用量同口径）
-    { label: '合计（含缓存）', value: formatCount(summary.totalTokens) },
-    { label: '非缓存合计', value: formatCount(summary.input + summary.output) },
+    { label: '合计（含缓存）', value: formatTokensCompact(summary.totalTokens) },
+    { label: '非缓存合计', value: formatTokensCompact(summary.input + summary.output) },
     {
       label: '费用',
       value:
@@ -433,7 +428,7 @@ export function buildUsageFields(
     const presentName = (r: (typeof modelRows)[number]): string =>
       r.model === '' ? '未标识' : (shortCounts.get(modelShortOf(r.model)) ?? 0) >= 2 ? r.model : modelShortOf(r.model);
     const nameWidth = Math.min(MODEL_COLUMN_CAP, Math.max(8, ...modelRows.map((r) => stringWidth(presentName(r)))));
-    const count = (n: number): string => formatCount(n);
+    const count = (n: number): string => formatTokensCompact(n);
     const widthOf = (vals: string[]): number => Math.max(...vals.map((v) => v.length));
     const wIn = widthOf(modelRows.map((r) => count(r.input)));
     const wOut = widthOf(modelRows.map((r) => count(r.output)));

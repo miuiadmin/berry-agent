@@ -30,7 +30,7 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { hintLine } from '../keys/hint.js';
 import { fitLine } from '../row-segments.js';
 import { VIEWER_HEAD_MARK, headStyleOf, renderViewerHintBar, weakLineStyle } from './panel-chrome.js';
-import { formatCount, formatTokensCompact, contextRemainingPercent } from './usage-viewer.js';
+import { formatTokensCompact, contextRemainingPercent } from './usage-viewer.js';
 import { formatFields, type FormattedFields } from './format-fields.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 
@@ -285,7 +285,7 @@ export function buildStatusFields(data: StatusPanelData, columns?: number): Form
   if (data.gitHead != null && data.gitHead !== '') sessionRows.push({ label: 'git', value: data.gitHead });
   if (data.turns != null) sessionRows.push({ label: '轮次', value: `${data.turns}` });
   if (data.todaySpent != null && data.todaySpent > 0)
-    sessionRows.push({ label: '今日', value: formatCount(data.todaySpent) });
+    sessionRows.push({ label: '今日', value: formatTokensCompact(data.todaySpent) }); // token 值紧凑形（07 篇 L278 token 计数一律紧凑形）
   const usageRows: { label: string; value: string; note?: string }[] = [];
   if (data.tokenUsage != null) {
     const { input, output } = data.tokenUsage;

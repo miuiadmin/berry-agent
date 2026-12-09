@@ -2871,7 +2871,7 @@ describe('TuiBackend usage 状态行（件 6）', () => {
     emit(backend, { type: 'agent_end', status: 'completed' });
     expect(io.bytes).toContain('✓ 用量 100');
     expect(io.bytes).not.toContain('tok/s'); // 速度段退役（速度面归行1——V-4 笔3）
-    // 千分位格式化面维持（usage 值列 formatCount 单源不随速段退役）
+    // 用量值格式面维持（usage 值列取紧凑形——07 篇 L278 token 计数一律紧凑形；不随速段退役）
     let t2 = 0;
     const rig2 = makeBackend({ now: () => t2 });
     emit(rig2.backend, { type: 'agent_start' });
@@ -4908,14 +4908,14 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(bare.backend.lifecycle).toBe('running'); // 现行为零变
   });
 
-  it('openUsage 编舞：用量面板首帧（短 id 头行 + 分表千位分组 + 费用）', () => {
+  it('openUsage 编舞：用量面板首帧（短 id 头行 + 分表紧凑形 + 费用）', () => {
     const { io, backend } = rig();
     expect(backend.openUsage('sess-dddddddddd', SUMMARY)).toBe(true);
     expect(backend.lifecycle).toBe('suspended');
     expect(io.frames[0]).toBe(MAIN_LEAVE);
     expect(io.frames[1]).toBe(ALT_ENTER);
     expect(io.bytes).toContain('◉ 会话用量 · sess-ddd'); // 头行（参数会话非交互位；短 id 8 字符；❄/⧗→◉ 图标收敛批）
-    expect(io.bytes).toContain('12,345'); // 输入分表千位分组
+    expect(io.bytes).toContain('12.3K'); // 输入分表紧凑形（修前红：千位分组「12,345」）
     expect(io.bytes).toContain('0.5000 USD'); // 费用行
   });
 
@@ -17675,7 +17675,7 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     backend.stop();
   });
 
-  it('用量行与 /usage 同源数值相等（/status Token 用量 total == compact(input+output)；/usage 非缓存合计 == formatCount(input+output)）', () => {
+  it('用量行与 /usage 同源数值相等（/status Token 用量 total == compact(input+output)；/usage 非缓存合计 == 紧凑形(input+output)）', () => {
     const summary = {
       turns: 3,
       input: 1_500,
@@ -17695,8 +17695,8 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     expect(statusRow.slice(statusRow.indexOf(':') + 1).trim()).toBe('2K total（1.5K input + 500 output）');
     expect(formatTokensCompact(summary.input + summary.output)).toBe('2K');
     const usageRow = usageLines.find((line) => line.startsWith('  非缓存合计:'))!;
-    expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2,000'); // formatCount 同数
-    expect(usageLines.find((line) => line.startsWith('  合计（含缓存）:'))!.endsWith('11,000')).toBe(true);
+    expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2K'); // 紧凑形同数（修前红：千位分组「2,000」）
+    expect(usageLines.find((line) => line.startsWith('  合计（含缓存）:'))!.endsWith('11K')).toBe(true);
   });
 });
 

@@ -107,7 +107,7 @@ describe('buildStatusLines 行集构造（纯函数——R87 FieldFormatter 形�
     expect(buildStatusLines({ ...DATA, todaySpent: 0 }).every((line) => !line.startsWith('  今日:'))).toBe(true);
     const lines = buildStatusLines({ ...DATA, todaySpent: 12_345 });
     const todayLine = rowOf(lines, '今日')!;
-    expect(valueOf(todayLine)).toBe('12,345'); // formatCount 千位分组单源
+    expect(valueOf(todayLine)).toBe('12.3K'); // 紧凑形单源 formatTokensCompact（07 篇 L278——修前红：千位分组「12,345」）
     const turnsIdx = indexOfRow(lines, '轮次');
     const envIdx = lines.indexOf('── 环境 ──');
     const todayIdx = lines.indexOf(todayLine);
