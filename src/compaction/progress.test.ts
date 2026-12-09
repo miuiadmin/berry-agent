@@ -596,7 +596,9 @@ describe('纯活体与 seam 异常隔离', () => {
     expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'completed' });
   });
 
-  it('(e) 不入日志：发射后 log.events() 零 compaction_progress、durable 注册表不含（守栏——修前即绿）', async () => {
+  // 标题如实：判据性质（进度帧不入日志 / 不入 durable）修前恒真〔修前零发射〕；本例取在场形
+  // 取证——前置「帧账非空」依赖发射器在场，故修前红在该前置（修前红复取实测：expected 0 > 0）。
+  it('(e) 不入日志：发射后 log.events() 零 compaction_progress、durable 注册表不含（守栏——判据性质修前恒真；在场形取证故修前红在「帧账非空」前置）', async () => {
     const rig = makeRig(['摘要']);
     const log = sixTurnLog('s-no-durable');
     await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
