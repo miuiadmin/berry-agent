@@ -124,17 +124,22 @@ describe('formatTokensCompact 紧凑格式（footer 行1 上下文三件套单�
   });
 });
 
-describe('formatTokensCompactFixed 紧凑形档内定宽（活读数位定宽律——07 篇 L278 token 计数一律紧凑形 ①′）', () => {
-  it('规范 ①′ 例表六值逐字（左补空格到档宽：<1K 档 3 列、K / M / B / T 档 5 列）', () => {
+describe('formatTokensCompactFixed 紧凑形定宽（活读数位定宽律——07 篇 L278 token 计数一律紧凑形 ①′：量级档 × 舍入后整数部分分位）', () => {
+  /** 定宽后的显示宽（ASCII——长度即显示宽） */
+  const widthOf = (n: number): number => formatTokensCompactFixed(n).length;
+
+  it('规范 ①′ 例表逐字（左补空格到位宽：<1K 档 3 列；舍入后 < 3 位段 5 列；舍入后 ≥ 3 位段 4 列）', () => {
     expect(formatTokensCompactFixed(350)).toBe('350');
     expect(formatTokensCompactFixed(1_094)).toBe('1.09K');
     expect(formatTokensCompactFixed(1_100)).toBe(' 1.1K'); // 去尾零致 4 列 → 补 1 空格
     expect(formatTokensCompactFixed(12_000)).toBe('  12K'); // 去尾零致 3 列 → 补 2 空格
-    expect(formatTokensCompactFixed(999_499)).toBe(' 999K');
+    expect(formatTokensCompactFixed(99_949)).toBe('99.9K');
+    expect(formatTokensCompactFixed(99_950)).toBe('100K'); // 分位界：舍入后整数部分已 3 位——不补
+    expect(formatTokensCompactFixed(123_000)).toBe('123K'); // `100K`–`999K` 段整段恒 4 列
     expect(formatTokensCompactFixed(1_015_000_000_000)).toBe('1.01T');
   });
 
-  it('档内宽度恒定：各量级档输出显示宽恒等档宽（<1K 全量 / K 档全量 / M·B·T 档密采样——批量断言）', () => {
+  it('段内宽度恒定：<1K 恒 3 列 / 舍入后 < 3 位段恒 5 列 / 舍入后 ≥ 3 位段恒 4 列（K 档两段全量、M·B·T 各段密采样——批量断言）', () => {
     const bad: string[] = [];
     const check = (n: number, width: number): void => {
       const text = formatTokensCompactFixed(n);
@@ -142,33 +147,55 @@ describe('formatTokensCompactFixed 紧凑形档内定宽（活读数位定宽律
         bad.push(`${n} → ${JSON.stringify(text)}（宽 ${text.length} ≠ ${width}）`);
     };
     for (let n = 0; n < 1_000; n++) check(n, 3);
-    for (let n = 1_000; n <= 999_499; n++) check(n, 5);
-    // M / B / T 档：各取 20 万点密采样（含档界两侧）
-    const span = (lo: number, hi: number): void => {
+    for (let n = 1_000; n <= 99_949; n++) check(n, 5);
+    for (let n = 99_950; n <= 999_499; n++) check(n, 4);
+    // M / B / T 档：每段 20 万点密采样（段界即舍入后整数部分跨 3 位处 = 99.95 × 档单位）
+    const span = (lo: number, hi: number, width: number): void => {
       const steps = 200_000;
-      for (let i = 0; i <= steps; i++) check(Math.floor(lo + ((hi - lo) * i) / steps), 5);
+      for (let i = 0; i <= steps; i++) check(Math.floor(lo + ((hi - lo) * i) / steps), width);
     };
-    span(999_500, 999_499_999);
-    span(999_500_000, 999_499_999_999);
-    span(999_500_000_000, 9_007_199_254_740_991);
+    span(999_500, 99_949_999, 5);
+    span(99_950_000, 999_499_999, 4);
+    span(999_500_000, 99_949_999_999, 5);
+    span(99_950_000_000, 999_499_999_999, 4);
+    span(999_500_000_000, 99_949_999_999_999, 5);
+    expect(bad).toEqual([]);
+  });
+
+  it('宽度只在档切换与跨分位界处一次性变化：各界两侧相邻值对 + 界窗内逐相邻对扫描（界外零变化——批量断言）', () => {
+    // [界值, 界前一值宽, 界值宽]
+    const bounds: readonly (readonly [number, number, number])[] = [
+      [1_000, 3, 5], // <1K → K：999 → 1K（变宽）
+      [99_950, 5, 4], // K 档分位界：99.9K → 100K（变窄）
+      [999_500, 4, 5], // K → M：999K → 1M（变宽）
+      [99_950_000, 5, 4],
+      [999_500_000, 4, 5],
+      [99_950_000_000, 5, 4],
+      [999_500_000_000, 4, 5],
+      [99_950_000_000_000, 5, 4],
+    ];
+    const bad: string[] = [];
+    for (const [at, before, after] of bounds) {
+      if (widthOf(at - 1) !== before || widthOf(at) !== after)
+        bad.push(`界 ${at}：${widthOf(at - 1)} → ${widthOf(at)}（应为 ${before} → ${after}）`);
+      let prev = widthOf(at - 2000);
+      for (let n = at - 1999; n <= at + 2000; n++) {
+        const cur = widthOf(n);
+        if (cur !== prev && n !== at && bad.length < 8) bad.push(`非界处变化：${n - 1} → ${n} 宽 ${prev} → ${cur}`);
+        prev = cur;
+      }
+    }
     expect(bad).toEqual([]);
   });
 
   it('包装不改规则：去前导空格后与 formatTokensCompact 逐值同串（规则单源在原函数）', () => {
     const samples = [
-      0, 1, 50, 999, 1_000, 1_099, 1_100, 1_234, 12_345, 99_949, 99_950, 999_499, 999_500, 1_048_576, 2_500_000_000,
-      1_015_000_000_000,
+      0, 1, 50, 999, 1_000, 1_099, 1_100, 1_234, 12_345, 99_949, 99_950, 123_000, 999_499, 999_500, 1_048_576,
+      2_500_000_000, 1_015_000_000_000,
     ];
     for (const n of samples) {
       expect(formatTokensCompactFixed(n).trimStart(), `n=${n}`).toBe(formatTokensCompact(n));
     }
-  });
-
-  it('只在档切换时一次性变宽：<1K → K 在 1000 处 3 → 5 列；K → M（999499 → 999500）同宽 5', () => {
-    expect(formatTokensCompactFixed(999).length).toBe(3);
-    expect(formatTokensCompactFixed(1_000).length).toBe(5);
-    expect(formatTokensCompactFixed(999_499).length).toBe(5);
-    expect(formatTokensCompactFixed(999_500).length).toBe(5);
   });
 
   it('非正值与 NaN 不抛（负值下夹 0 → 定宽 3 列 `  0`；NaN 走 K 档宽不炸）', () => {
