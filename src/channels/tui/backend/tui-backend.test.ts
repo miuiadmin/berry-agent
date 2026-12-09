@@ -21861,7 +21861,8 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       if (text !== `本轮 ${formatTokensCompactFixed(tokens)}`)
         return `tokens=${tokens}：|${text}| ≠ |本轮 ${formatTokensCompactFixed(tokens)}|（供数器未取定宽形）`;
       const width = stringWidth(text);
-      if (width !== 5 + expectedWidthOf(tokens)) return `tokens=${tokens} → |${text}|（宽 ${width} ≠ ${5 + expectedWidthOf(tokens)}）`;
+      if (width !== 5 + expectedWidthOf(tokens))
+        return `tokens=${tokens} → |${text}|（宽 ${width} ≠ ${5 + expectedWidthOf(tokens)}）`;
       return null;
     };
     // 态① 对照自证：供数器确在读估值器、且取定宽形（50 → `本轮  50`）；估值器回 0 = 尾段缺席
@@ -21879,7 +21880,8 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     scan(1, 999, 1); // <1K 档全量
     scan(1_000, 99_949, 7); // 舍入后 < 3 位段密采样
     scan(99_950, 999_499, 997); // 舍入后 ≥ 3 位段
-    for (const n of [999_499, 999_500, 1_048_576, 99_949_999, 99_950_000, 999_499_999, 999_500_000, 2_500_000_000]) scan(n, n, 1);
+    for (const n of [999_499, 999_500, 1_048_576, 99_949_999, 99_950_000, 999_499_999, 999_500_000, 2_500_000_000])
+      scan(n, n, 1);
     expect(bad).toEqual([]);
   });
 });
