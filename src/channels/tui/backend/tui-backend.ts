@@ -263,11 +263,13 @@ import {
 import { SkillsViewer, type SkillListEntry } from '../panels/skills-viewer.js';
 import {
   formatSkillsToggleSummary,
+  isSkillsToggleWriteFailure,
   SkillsActionMenu,
   SkillsToggleView,
   type SkillToggleEntry,
   type SkillsMenuAction,
   type SkillsToggleSummary,
+  type SkillsToggleWriteResult,
 } from '../panels/skills-menu.js';
 import { ThemePicker, type ThemePickEntry } from '../panels/theme-picker.js';
 import { ThinkingPicker, type ThinkingPickEntry } from '../panels/thinking-picker.js';
@@ -3933,8 +3935,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * - 「技能清单」→ 收屏后向稿内插入 `$`（打开技能提及弹层——codex open_skills_list 同形）；
    * - 「启用·禁用技能」→ 无技能 notify info「无可用技能」，有则开开关视图；
    * - 「完整清单」→ 回调宿主开既有 SkillsViewer（onFull）。
-   * 开关视图 space/enter 切换即回调 onToggle 写盘、关闭对比初始态回调 onClose。
-   * 返 boolean 同 openHelp 律。
+   * 开关视图 space/enter 切换即回调 onToggle 写盘（返回写盘回执——见 openSkillsToggle）、
+   * 关闭对比初始态回调 onClose。返 boolean 同 openHelp 律。
    */
   openSkillsMenu(
     options: {
@@ -3942,7 +3944,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       readonly toggles: readonly SkillToggleEntry[];
       /** 「完整清单」动作（宿主开 SkillsViewer） */
       readonly onFull?: () => void;
-      readonly onToggle: (baseDir: string, enabled: boolean) => void;
+      /** space/enter 切换即回调写盘——返回写盘回执（'failed' 形由本层收层后发 error） */
+      readonly onToggle: (baseDir: string, enabled: boolean) => SkillsToggleWriteResult | void;
       readonly onCloseToggle?: (summary: SkillsToggleSummary) => void;
     },
     onAction?: (action: SkillsMenuAction) => void,
@@ -3978,26 +3981,42 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 开副屏技能级启停开关视图（R50）：`› [x] 名称 + 描述` 行、space/enter 切换即
    * 回调写盘（settings `skillsDisabled`——宿主持久位）、关闭对比初始态回调摘要。
+   *
+   * 写盘折面编排层包装层（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+   * 宿主 onToggle 返 `'failed'` 形（写盘 I/O 异常已被宿主不抛包装折面——开关本次运行内
+   * 已生效、未保存）时，本层走面板自身收层路 `closeWithSummary()`（摘要行照出——onClose
+   * 编舞不变）**后**发 `level: 'error'` 回执带映射因：开层期（inline 1049 / owned 同屏
+   * 换根）回执不可见，收层之后才可见，故次序定死先收层后发。`'rejected'`（坏形拒写）
+   * 面板留层、warn 由宿主自发——不对称登记；`'written'` / void 零动作。
    */
   private openSkillsToggle(
     entries: readonly SkillToggleEntry[],
-    onToggle: (baseDir: string, enabled: boolean) => void,
+    onToggle: (baseDir: string, enabled: boolean) => SkillsToggleWriteResult | void,
     onClose?: (summary: SkillsToggleSummary) => void,
   ): void {
-    const handle = this.openFullView(
-      new SkillsToggleView({
-        entries,
-        onToggle,
-        onClose: (summary) => {
-          onClose?.(summary);
-          const msg = formatSkillsToggleSummary(summary);
-          if (msg !== null) this.notify(msg, { level: 'info' });
-        },
-        onExit: () => this.closeAlt(),
-        onQuit: this.quitFromOverlay(),
-        theme: this.theme,
-      }),
-    );
+    const view = new SkillsToggleView({
+      entries,
+      onToggle: (baseDir, enabled) => {
+        const result = onToggle(baseDir, enabled);
+        if (isSkillsToggleWriteFailure(result)) {
+          // 先收层（摘要行照出）后发 error——回执在收层之后可见
+          view.closeWithSummary();
+          this.notify(`技能开关本次运行内已生效，但未保存：settings.json 写入失败（${result.reason}）`, {
+            level: 'error',
+          });
+        }
+        return result;
+      },
+      onClose: (summary) => {
+        onClose?.(summary);
+        const msg = formatSkillsToggleSummary(summary);
+        if (msg !== null) this.notify(msg, { level: 'info' });
+      },
+      onExit: () => this.closeAlt(),
+      onQuit: this.quitFromOverlay(),
+      theme: this.theme,
+    });
+    const handle = this.openFullView(view);
     if (handle === null) return;
     this.altHandle = handle;
   }

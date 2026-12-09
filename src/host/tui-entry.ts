@@ -142,7 +142,8 @@ import {
   readRawCustomProviders,
   SETTINGS_BASENAME,
   tryWriteHostSettings,
-  writeHostSettings,
+  type HostSettingsWriteFailure,
+  type HostSettingsWriteResult,
   type ReadHostSettingsOptions,
 } from './settings-store.js';
 import {
@@ -574,6 +575,18 @@ export function saveTuiModePreference(
     };
   }
   return { ok: true, receipt: formatTuiModeSavedReceipt(fullscreenTranscript) };
+}
+
+/**
+ * 向导渠道存删腿的 settings 写盘失败回执文本（存删两腿单源——2026-12-09 宿主写盘
+ * I/O 异常收敛律：07 篇 L322 行尾批注）：'failed'（I/O 异常折面）取 errno 映射因——
+ * 不带原始 errno 串与绝对路径；'rejected'（坏形拒写）维持原句。outro 标题与分档
+ * 由流程件按 ok 位定（本函数只供首行文本）。
+ */
+function channelSettingsWriteFailedText(write: HostSettingsWriteFailure | 'rejected'): string {
+  return typeof write === 'object'
+    ? `settings.json 写入失败（${write.reason}）——修好后重试`
+    : 'settings.json 写入失败（文件格式有误？）——修好后重试';
 }
 
 /** /debug 尾窗读初始窗字节（64KiB——开面板读成本钉 O(初始窗 + 扩窗)，不随日志总长增长） */
@@ -1309,13 +1322,20 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           authorHidden: skill.disableModelInvocation,
         })),
         onToggle: (baseDir, enabled) => {
+          // setEnabled 先于写盘不回滚（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+          // 开关本次运行内已生效；写盘经不抛包装——'failed' 回传编排层包装层（面板走自身
+          // 收层路后发 error 带映射因）；'rejected'（坏形拒写）留层发 warn——不对称登记
           const nextDisabled = skillsDisabledCtl?.setEnabled(baseDir, enabled);
-          if (nextDisabled !== undefined && runtime.dataDir !== null) {
-            const write = writeHostSettings(runtime.dataDir, { skillsDisabled: nextDisabled });
-            if (write === 'rejected') {
-              backend.notify('settings.json 坏形，技能开关仅本次生效未落盘', { level: 'warn' });
-            }
+          if (nextDisabled === undefined || runtime.dataDir === null) return;
+          const write = tryWriteHostSettings(
+            runtime.dataDir,
+            { skillsDisabled: nextDisabled },
+            { warn: (m) => logger.warn(m) },
+          );
+          if (write === 'rejected') {
+            backend.notify('settings.json 坏形，技能开关仅本次生效未落盘', { level: 'warn' });
           }
+          return write;
         },
         onFull: () => {
           const enabledSkills = registry.listEnabled();
@@ -1343,7 +1363,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 坏文件拒载律）；换装走 backend.setThemeChoice 单入口（OSC 11 探测开闭
     // 编舞后端内执法）。持久化 = settings.json 只写 theme 键（写侧合并面保
     // 留未知键）；坏形期拒写 'rejected' = 换装照做 + 诚实呈报暂离（运行态不
-    // 回滚——重启回落盘态）。
+    // 回滚——重启回落盘态）。写盘 I/O 异常（2026-12-09 宿主写盘 I/O 异常收敛律
+    // ——07 篇 L322 行尾批注）：换装先于写盘不回滚，写盘经不抛包装——'failed' 出
+    // level error 带映射因（成功态维持零回执）；I/O 异常不得从同步输入链逃逸。
     const selectTheme = (name: string): void => {
       if (name === 'dark' || name === 'light' || name === 'auto') {
         backend.setThemeChoice(name, null);
@@ -1358,8 +1380,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         }
         backend.setThemeChoice(name, overlay);
       }
-      if (runtime.dataDir !== null && writeHostSettings(runtime.dataDir, { theme: name }) === 'rejected') {
-        backend.notify('主题已切换，但保存失败：settings.json 格式有误——修好后可再保存', { level: 'warn' });
+      if (runtime.dataDir !== null) {
+        const write = tryWriteHostSettings(runtime.dataDir, { theme: name }, { warn: (m) => logger.warn(m) });
+        if (typeof write === 'object') {
+          backend.notify(`主题已切换，但未保存：settings.json 写入失败（${write.reason}）`, { level: 'error' });
+        } else if (write === 'rejected') {
+          backend.notify('主题已切换，但保存失败：settings.json 格式有误——修好后可再保存', { level: 'warn' });
+        }
       }
     };
 
@@ -1379,14 +1406,17 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // （含循环键委派）与 /setup 向导切模型两入口一动作族，落键同走本
     // 闭包（settings 第八键单键增量——writeHostSettings 只动携带键、不触键
     // 清除）。dataDir 缺席（无数据目录运行形）= 无持久位可落，回 'absent'
-    // 静默（theme 律同形）；'rejected' = 文件坏形拒写，调用方指路不阻断切换。
+    // 静默（theme 律同形）；'rejected' = 文件坏形拒写，调用方指路不阻断切换；
+    // 'failed' 形 = 写盘 I/O 异常（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322
+    // 行尾批注：写盘经不抛包装 tryWriteHostSettings，原「writeHostSettings 无 try
+    // 同步上抛砸死 TUI」形退役），携 errno 映射的用户面因，调用位零接触原始错。
     // 记缺省即刷新进程内基线（2026-12-07 规范先行批注——04 篇 L178 行尾）：记缺
     // 省的主动作（面板 Enter / 循环委派）在落会话事件与写第八键的同一步换栈基线
     // 档（stack.setModel——与向导腿同口；刷新先于写键、不依赖写键结果）——见
     // applySessionModel 主动作支注。
-    const persistDefaultModel = (spec: string): 'written' | 'rejected' | 'absent' => {
+    const persistDefaultModel = (spec: string): HostSettingsWriteResult | 'absent' | HostSettingsWriteFailure => {
       if (runtime.dataDir === null) return 'absent';
-      return writeHostSettings(runtime.dataDir, { defaultModel: spec });
+      return tryWriteHostSettings(runtime.dataDir, { defaultModel: spec }, { warn: (m) => logger.warn(m) });
     };
 
     const applySessionModel = (spec: string, persistDefault: boolean): void => {
@@ -1402,6 +1432,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       backend.appendModelChangeLine({ seq: driver.session.events().length - 1, model: spec });
       backend.setFooterModel(spec);
       let detail: string;
+      let level: 'info' | 'error' = 'info';
       if (!persistDefault) {
         // R167 / 07 篇 L336：`s` 会话级次要动作只写 session/model 事件、不写 settings
         // 第八键、不刷栈基线（仅本会话——其后新开的会话仍取基线）
@@ -1418,19 +1449,31 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 期——显式位 / env 在场时本支同样刷新、不回写显式位与 env，重启后仍由显式
         // 位 / env 胜出。
         // 刷新不依赖写键结果、置于写键之前（主控补充注 ②）：written / rejected /
-        // absent 三形都照刷——第八键被拒（settings.json 坏形）时本次运行内新会话与
-        // 后台任务仍跟随用户选定（跨启动的持久位未落——回执沿用「默认未记」如实呈
-        // 报）；写键的 I/O 抛形（writeHostSettings 无 try）不连坐刷新。
+        // absent / failed 四形都照刷——第八键被拒（settings.json 坏形）或写盘 I/O 异常
+        // 时本次运行内新会话与后台任务仍跟随用户选定（跨启动的持久位未落——回执沿用
+        // 「默认未记」如实呈报）；写键的 I/O 异常经不抛包装折面、不连坐刷新。
         stack.setModel(spec);
         // 写径两位之一（2026-11-09 持久化批——用户显式选定即记缺省）：notify
         // 附落键回执——已记点名、拒写指路、dataDir 缺席静默（三态单句不叠报）。
-        // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
+        // 词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」。
+        // 写盘 I/O 异常形（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+        // 整句升级 level error「…；默认未记——settings.json 写入失败（{映射因}）」——沿
+        // L336 定句前半与生效时点半边；过渡期登记：R202 settingsWriteReceipt 落地前
+        // 无 §4.4 律二第三段（出路句）。
         const persist = persistDefaultModel(spec);
+        const failed = typeof persist === 'object' ? persist : undefined;
         const suffix =
-          persist === 'written' ? '，已记为默认' : persist === 'rejected' ? '；默认未记——settings.json 写入失败' : '';
+          persist === 'written'
+            ? '，已记为默认'
+            : persist === 'rejected'
+              ? '；默认未记——settings.json 写入失败'
+              : failed !== undefined
+                ? `；默认未记——settings.json 写入失败（${failed.reason}）`
+                : '';
         detail = `下一轮对话起生效${suffix}`;
+        if (failed !== undefined) level = 'error';
       }
-      backend.notify(`模型已切换：${spec}（${detail}）`, { level: 'info' });
+      backend.notify(`模型已切换：${spec}（${detail}）`, { level });
     };
     const selectModel = (spec: string): void => applySessionModel(spec, true);
     const selectModelSessionOnly = (spec: string): void => applySessionModel(spec, false);
@@ -1960,7 +2003,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 档位切换点刷新锚同律（selectThinking / applySandboxMode）——策略事件改写
       // footer 取数位（模式词按对取——取数位读策略 fold）
       backend.refreshFooter();
-      // settings 半边：数据目录缺席（纯 memory 诊断形）由规划函数收为第四形
+      // settings 半边：数据目录缺席（纯 memory 诊断形）由规划函数收为第四形。
+      // 注入腿经不抛包装（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+      // 'failed' 折面由规划函数收为第三形回执（定句维持）；原始错经 logger 留痕
       const dataDir = runtime.dataDir;
       const plan = planApprovalPolicySettingsWrite({
         policy: policy as ApprovalPolicyMode,
@@ -1969,7 +2014,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         writeSettings:
           dataDir === null
             ? () => 'rejected' // 不可达（规划函数无数据目录形不调写盘腿）——类型闭合位
-            : (next) => writeHostSettings(dataDir, { approvalPolicy: next }),
+            : (next) => tryWriteHostSettings(dataDir, { approvalPolicy: next }, { warn: (m) => logger.warn(m) }),
       });
       pendingPolicyReceipt = { policy, plan };
       emitReceipt();
@@ -2580,34 +2625,38 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 面同判据：撞名条装配即拒注 + 向导全域不可见，落了即死条）。
         // #2 写侧合并基 = **原始文件**（readRawCustomProviders 单源）——不得取
         // readHostSettings 投影（丢坏形条目后整键覆写会静默清除手编坏形兄弟
-        // 条目）；删除腿同律
+        // 条目）；删除腿同律。
+        // 向导渠道存删写盘经不抛包装（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇
+        // L322 行尾批注）：现状已不逃逸（流程件 safeCall 折同步抛）但回执带原始
+        // errno 串与绝对路径——改 {ok:false, text} 取 errno 映射因（不带路径与原始
+        // 串），outro 标题与分档不变。存删两腿回执文本单源 channelSettingsWriteFailedText。
         saveCustomChannel: (id, def) => {
           if (dataDir === null) return { ok: false, text: '数据目录不可用——无法保存渠道配置' };
           if (builtinProviderIds().includes(id)) {
             return { ok: false, text: `渠道 id ${id} 与内置渠道重名——换一个` };
           }
           const existing = rawCustomMergeBase(dataDir);
-          const written = writeHostSettings(
+          const written = tryWriteHostSettings(
             dataDir,
             { customProviders: { ...existing, [id]: def } as Record<string, CustomProviderDef> },
             { warn: settingsWarn },
           );
           return written === 'written'
             ? { ok: true, text: `渠道配置已保存（settings.json customProviders.${id}——重启后仍可用）` }
-            : { ok: false, text: 'settings.json 写入失败（文件格式有误？）——修好后重试' };
+            : { ok: false, text: channelSettingsWriteFailedText(written) };
         },
         removeCustomChannel: (id) => {
           if (dataDir === null) return { ok: false, text: '数据目录不可用——无法修改渠道配置' };
           const next: Record<string, unknown> = { ...rawCustomMergeBase(dataDir) };
           delete next[id];
-          const written = writeHostSettings(
+          const written = tryWriteHostSettings(
             dataDir,
             { customProviders: next as Record<string, CustomProviderDef> },
             { warn: settingsWarn },
           );
           return written === 'written'
             ? { ok: true, text: `渠道配置已移除（customProviders.${id}）` }
-            : { ok: false, text: 'settings.json 写入失败（文件格式有误？）——修好后重试' };
+            : { ok: false, text: channelSettingsWriteFailedText(written) };
         },
         // 活注册（向导路当场生效）：透传 stack 注册口（R-1 执法单源——拒注
         // 回执原样透传，流程件折注册注记分档；resolveKey 供血真源 = 绑定行
@@ -2636,13 +2685,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         switchModel: (spec) => {
           stack.setModel(spec);
           // 写径两位之二（2026-11-09 持久化批——04 §5 同批注）：向导切模型即
-          // 记缺省，与 /model 面板同律（用户显式选定即记）；拒写 warn 指路
-          // 不阻断向导收尾（'absent' 静默——面板位同律）。词面遵 07 §4.4
-          // 禁替表：用户面「缺省」替「默认」
-          if (persistDefaultModel(spec) === 'rejected') {
+          // 记缺省，与 /model 面板同律（用户显式选定即记）；setModel 先于写键不
+          // 回滚；拒写 warn 指路不阻断向导收尾（'absent' 静默——面板位同律）。
+          // 写盘 I/O 异常形（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾
+          // 批注）：原裸调不逃逸只靠流程 async 链落 .catch——回执带路径且异常中止
+          // 向导流（无 outro）；改经不抛包装——'failed' 出 level error 带因 notify、
+          // 向导照常收尾。词面遵 07 §4.4 禁替表：用户面「缺省」替「默认」
+          const persist = persistDefaultModel(spec);
+          if (persist === 'rejected') {
             backend.notify('默认模型未记——settings.json 写入失败（文件格式有误？修好后可再保存）', {
               level: 'warn',
             });
+          } else if (typeof persist === 'object') {
+            backend.notify(`默认模型未记——settings.json 写入失败（${persist.reason}）`, { level: 'error' });
           }
         },
       }).catch((err: unknown) => {
@@ -3320,13 +3375,15 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       onSessionPickerViewChange: (next) => {
         // :memory: 运行态（dataDir 缺席）= 无持久位可落，静默返 true 免落盘——与同文件
         // theme / defaultModel / skillsDisabled 的「无数据目录零写」口径一致；修前返
-        // false 会让切换器红字「无法切换视图」（并非失败，只是没有盘可写）
+        // false 会让切换器红字「无法切换视图」（并非失败，只是没有盘可写）。
+        // 写盘腿经不抛包装（2026-12-09 宿主写盘 I/O 异常收敛律——07 篇 L322 行尾批注）：
+        // 维持 07 篇 L220——'rejected' 与 'failed' 同折 false、走内联错误行「无法切换视图」、
+        // 后端内存缓存写盘成功才翻；本位无「写盘门控的即时生效」动作，只换写盘腿行为零变化
         if (runtime.dataDir === null) return true;
-        try {
-          return writeHostSettings(runtime.dataDir, { sessionPickerView: next }) === 'written';
-        } catch {
-          return false;
-        }
+        return (
+          tryWriteHostSettings(runtime.dataDir, { sessionPickerView: next }, { warn: (m) => logger.warn(m) }) ===
+          'written'
+        );
       },
       // 桌面通知门（挖掘 36 轮 notify-osc9）：生产恒传（对位——缺席注入律的
       // 生产半边）；载波探测 env **引用**直传（R13——每次发送现读，非启动期快照；

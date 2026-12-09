@@ -66,6 +66,8 @@ import type { OverlayContent } from '../overlay/overlay.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { EditorView } from '../editor/editor-view.js';
 import type { MemoryViewerDataDeps } from '../memory/memory-viewer.js';
+// /skills 开关视图契约类型（onToggle 返回位——测试文件跨模块 import 豁免律）
+import type { SkillToggleEntry, SkillsToggleWriteResult } from '../panels/skills-menu.js';
 import type { AgentEvent } from '../../../agent/index.js';
 import type {
   AgentMessage,
@@ -21510,5 +21512,72 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     rig.pump();
     expect(probe.seen.at(-1)!.heights.task).toBe(2);
     expect(seen(rig.io.bytes)).toContain('第二步检查详情行截断');
+  });
+});
+
+/* ==================================================================================================
+ * 宿主写盘 I/O 异常收敛律连带（2026-12-09 规范先行——07 篇 L322 行尾批注）：/skills 开关写盘折面的
+ * 编排层包装层——onToggle 契约扩为返回写盘结果，'failed' 由编排层走面板自身收层路（closeWithSummary）
+ * 后发 error；坏形拒写留层（宿主自发 warn——不对称登记）
+ * ================================================================================================== */
+
+describe('宿主写盘 I/O 异常收敛律连带：/skills 开关视图 onToggle 写盘折面（编排层包装层）', () => {
+  const ENTRIES: readonly SkillToggleEntry[] = [
+    { name: 'alpha', displayName: 'alpha', description: '代码审查', baseDir: '/s/alpha', enabled: true },
+    {
+      name: 'beta',
+      displayName: 'beta',
+      description: '隐藏件',
+      baseDir: '/s/beta',
+      enabled: false,
+      authorHidden: true,
+    },
+  ];
+  const FAILURE = '技能开关本次运行内已生效，但未保存：settings.json 写入失败（临时文件被占用）';
+
+  /** 开菜单 → ↓ enter 进开关视图（两模式同一脚本） */
+  const openToggleView = (
+    rig: ReturnType<typeof makeModeRig>,
+    onToggle: () => SkillsToggleWriteResult | void,
+  ): void => {
+    expect(rig.backend.openSkillsMenu({ toggles: ENTRIES, onToggle })).toBe(true);
+    rig.pump();
+    rig.io.emitInput('\x1b[B');
+    rig.io.emitInput('\r');
+    rig.pump();
+    expect(seen(rig.io.bytes)).toContain('技能开或关');
+    expect(rig.backend.hasProtectedUiState()).toBe(true);
+  };
+
+  describe.each<ScreenMode>(['inline', 'owned'])('[%s]', (mode) => {
+    it('【修前红】onToggle 返 failed：面板走自身收层路（摘要行照出）后发 error 带因——收层先于回执（开层期回执不可见、收层后可见）', () => {
+      const rig = makeModeRig(mode, {}, 24);
+      openToggleView(rig, () => ({ status: 'failed', reason: '临时文件被占用' }));
+      rig.io.reset();
+      rig.io.emitInput(' '); // 翻转 alpha → 宿主写盘折 failed
+      rig.pump();
+      // 收层：面板不在场（inline = 1049 往返；owned = 同屏换根零 1049）
+      expect(rig.backend.hasProtectedUiState()).toBe(false);
+      if (mode === 'inline') expect(countOf(rig.io.bytes, '\x1b[?1049l')).toBe(1);
+      else expect(rig.io.bytes).not.toContain('\x1b[?1049');
+      // 摘要行照出 + error 回执在收层之后（屏上次序：摘要先于 error）
+      const frame = seen(rig.io.bytes);
+      expect(frame).toContain('已禁用 1 个技能');
+      expect(frame).toContain(FAILURE);
+      expect(frame.indexOf('已禁用 1 个技能')).toBeLessThan(frame.indexOf(FAILURE));
+    });
+  });
+
+  it('留层形不变量：onToggle 返 rejected / written / void——面板留层、零 error 回执（坏形 warn 由宿主自发——不对称登记）', () => {
+    for (const outcome of ['rejected', 'written', undefined] as const) {
+      const rig = makeModeRig('inline', {}, 24);
+      openToggleView(rig, () => outcome);
+      rig.io.reset();
+      rig.io.emitInput(' ');
+      rig.pump();
+      expect(rig.backend.hasProtectedUiState()).toBe(true); // 留层
+      expect(seen(rig.io.bytes)).not.toContain('未保存');
+      expect(rig.io.bytes).not.toContain('\x1b[?1049l');
+    }
   });
 });

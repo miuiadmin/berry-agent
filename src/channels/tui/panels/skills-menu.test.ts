@@ -73,7 +73,9 @@ describe('SkillsToggleView 启停开关视图（R50）', () => {
     const summaries: SkillsToggleSummary[] = [];
     const view = new SkillsToggleView({
       entries: ENTRIES,
-      onToggle: (dir, on) => toggled.push([dir, on]),
+      onToggle: (dir, on) => {
+        toggled.push([dir, on]);
+      },
       onClose: (s) => summaries.push(s),
       onExit: () => {},
     });
@@ -172,7 +174,9 @@ describe('SkillsToggleView 启停开关视图（R50）', () => {
         { name: 'alpha', displayName: 'alpha', description: 'a', baseDir: '/s/a', enabled: true },
         { name: 'jolly', displayName: 'jolly', description: 'j', baseDir: '/s/j', enabled: false },
       ],
-      onToggle: (dir, on) => toggled.push([dir, on]),
+      onToggle: (dir, on) => {
+        toggled.push([dir, on]);
+      },
       onExit: () => {},
     });
     view.handleEvent(k('n', { ctrl: true })); // 光标移到 jolly
@@ -185,5 +189,29 @@ describe('SkillsToggleView 启停开关视图（R50）', () => {
     expect(readRow(g, 2, 60)).toContain('j');
     expect(readRow(g, 3, 60)).toContain('jolly');
     expect(readRow(g, 4, 60)).toBe('');
+  });
+
+  it('onToggle 契约扩为返回写盘结果（2026-12-09 宿主写盘 I/O 异常收敛律——面板透传不解释：failed 形不自行收层，收层编排归编排层包装层）+ closeWithSummary 公开面（编排层面板自身收层路——摘要回调恰一次、幂等）', () => {
+    const exits: string[] = [];
+    const summaries: SkillsToggleSummary[] = [];
+    const view = new SkillsToggleView({
+      entries: ENTRIES,
+      onToggle: () => ({ status: 'failed', reason: '临时文件被占用' }),
+      onClose: (s) => summaries.push(s),
+      onExit: () => exits.push('exit'),
+    });
+    view.handleEvent({ kind: 'text', text: ' ' }); // 翻转 alpha → 宿主写盘折 failed
+    expect(exits).toEqual([]); // 面板不因 failed 自行收层（收层编排归编排层包装层）
+    expect(summaries).toEqual([]);
+    // 编排层走面板自身收层路：先 onExit（收层）后摘要回调（相对初始态恰一条）——恰一次
+    view.closeWithSummary();
+    expect(exits).toEqual(['exit']);
+    expect(summaries).toEqual([{ enabledCount: 0, disabledCount: 1 }]);
+    // 幂等：再调 / 已收层后按键零动作
+    view.closeWithSummary();
+    view.handleEvent(k('escape'));
+    view.handleEvent({ kind: 'text', text: ' ' });
+    expect(exits).toEqual(['exit']);
+    expect(summaries).toEqual([{ enabledCount: 0, disabledCount: 1 }]);
   });
 });

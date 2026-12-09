@@ -30,7 +30,7 @@ import { parseCommandArgs } from '../contracts/index.js';
 import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 import { approvalPolicyReceipt } from './session-tier-copy.js';
-import type { HostSettingsWriteResult } from './settings-store.js';
+import type { HostSettingsWriteFailure, HostSettingsWriteResult } from './settings-store.js';
 
 /**
  * 审批策略闭集（04 §9 三值——值域单源 safety APPROVAL_POLICY_MODES，与
@@ -133,8 +133,13 @@ export interface ApprovalPolicySettingsWriteInput {
   readonly tier?: SandboxMode;
   /** 数据目录（null = 纯 memory 诊断形——无落点） */
   readonly dataDir: string | null;
-  /** 写盘腿（装配位接 writeHostSettings——I/O 异常可抛，本函数收为第三形回执） */
-  readonly writeSettings: (policy: ApprovalPolicyMode) => HostSettingsWriteResult;
+  /**
+   * 写盘腿（装配位接不抛包装 tryWriteHostSettings——2026-12-09 宿主写盘 I/O 异常收敛律：
+   * 生产腿不再抛，I/O 异常以 'failed' 折面形回传、由本函数收为第三形回执；仍可抛的
+   * 注入腿〔测试形 / 他装配方〕由下方防御 try/catch 同收第三形——纯函数「异常不外泄」
+   * 契约不因包装面引入而放宽）
+   */
+  readonly writeSettings: (policy: ApprovalPolicyMode) => HostSettingsWriteResult | HostSettingsWriteFailure;
 }
 
 /**
@@ -151,7 +156,9 @@ export interface ApprovalPolicySettingsWriteInput {
  *     默认值——修复该文件后重试 /permissions {档} --approval-policy={策略词}」
  *     （error；未给档位 = 省略档位段「修复该文件后重试 /permissions
  *     --approval-policy={策略词}」）；
- *  3. 写盘抛错（I/O 异常）→ 「…；settings.json 写入失败，未保存为默认值」（error）；
+ *  3. 写盘 I/O 异常 → 「…；settings.json 写入失败，未保存为默认值」（error）——两形同文：
+ *     注入腿返 'failed' 折面形（生产腿 = 不抛包装 tryWriteHostSettings，2026-12-09 宿主写盘
+ *     I/O 异常收敛律）或注入腿同步抛（防御层收）；
  *  4. 无数据目录 → 「…；当前运行环境没有数据目录，未保存为默认值」（warn；不调
  *     写盘腿）。
  */
@@ -163,11 +170,18 @@ export function planApprovalPolicySettingsWrite(
     // 无数据目录（纯 memory 诊断形）：会话事件已写、无处保存默认值——不调写盘腿
     return { text: `${sessionHalf}；当前运行环境没有数据目录，未保存为默认值`, level: 'warn' };
   }
-  let write: HostSettingsWriteResult;
+  let write: HostSettingsWriteResult | HostSettingsWriteFailure;
   try {
     write = input.writeSettings(input.policy);
   } catch {
-    // 写被拒之外的第三形：I/O 异常（权限 / 磁盘）——异常不外泄，落定句回执
+    // 写被拒之外的第三形：I/O 异常（权限 / 磁盘）——异常不外泄，落定句回执。
+    // 生产腿已经不抛包装（'failed' 折面走下方同形分支）；本 catch 是对仍可抛的注入腿
+    // （测试形 / 他装配方）的防御层——纯函数契约不因包装面引入而放宽
+    return { text: `${sessionHalf}；settings.json 写入失败，未保存为默认值`, level: 'error' };
+  }
+  if (typeof write === 'object') {
+    // 第三形（不抛包装折面）：'failed' = 写盘 I/O 异常已被宿主包装面折叠——回执定句维持
+    // （映射因不入回执，07 篇 L322 行尾批注「/permissions 内联形写盘腿：定句维持」）
     return { text: `${sessionHalf}；settings.json 写入失败，未保存为默认值`, level: 'error' };
   }
   if (write === 'rejected') {
