@@ -554,7 +554,8 @@ export function tuiModeWriteFailureReason(err: unknown): string {
 }
 
 /**
- * `/tui` 开窗期坏文件提示（文案单源——notify warn 行与选择器帧内提示行同文）：
+ * `/tui` 开窗期坏文件提示（文案单源——交 `TuiBackend.openTuiModePicker` 按承载模式单落位：
+ * owned 发转录区 notify warn 行、inline 落选择器帧内提示行，两处同文）：
  * `settings.json` 格式异常期 `(current)` 观测位可能已过期且本次选定不会保存，
  * 措辞与既有坏文件拒写回执同口径（07 §4.4 话术律——单源件 + 载体间零漂移）。
  */
@@ -1587,8 +1588,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
     const openTuiModePanel = (): void => {
-      // 坏文件期不静默（cr2 MINOR-2）：开窗即发 warn（主屏留痕），并把同文提示带进选择器帧
-      // （inline 下 notify 行须待收层复起才补吐——选择期内靠帧内提示行在选定前告知不会保存）。
+      // 坏文件期不静默（cr2 MINOR-2）：把提示文案交给编排层——落位按承载模式单选在
+      // `openTuiModePicker` 内（owned 发转录区 warn 行、inline 落选择器帧内提示行），宿主不感知模式。
       let notice: string | undefined;
       if (runtime.dataDir !== null) {
         const live = readHostSettings(runtime.dataDir, { warn: () => {} });
@@ -1596,7 +1597,6 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           savedTuiModeFullscreen = live.settings.fullscreenTranscript ?? false;
         } else {
           notice = TUI_MODE_UNHEALTHY_SETTINGS_NOTICE;
-          backend.notify(notice, { level: 'warn' });
         }
       }
       if (!backend.openTuiModePicker(savedTuiModeFullscreen, selectTuiMode, notice)) {

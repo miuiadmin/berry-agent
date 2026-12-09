@@ -84,7 +84,9 @@ export interface TuiModePickerOptions {
   readonly theme?: ResolvedTheme;
   /**
    * 开窗期提示（可选——宿主在 `settings.json` 格式异常期注入）：呈现在标题下副标题位
-   * （按宽折行），两模式选择期内均可见；缺席时不占行、规范脚注位不受影响。
+   * （按宽折行），选择期内即可见；缺席时不占行、规范脚注位不受影响。编排层
+   * `openTuiModePicker` 按承载模式单落位——仅 inline（1049 副屏承载）注入本位，
+   * owned 承载改发转录区 notify 行。
    */
   readonly notice?: string;
 }

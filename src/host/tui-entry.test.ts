@@ -9070,12 +9070,13 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
     }
   });
 
-  it('【修前红·cr2 MINOR-2】开窗遇坏 settings.json 不再静默：开窗即 warn + 选择器帧内可见提示（选定前即知不会保存）；修好后零 warn；:memory: 不读盘零 warn', async () => {
+  it('【修前红·cr2 MINOR-2 续】坏文件提示单源、按承载模式单落位——inline 只在选择器帧内（零 notify、收层后主屏无该行）；owned 只发转录区 warn（恰 1 条、选择器帧不带提示）；修好后零提示零 notify；:memory: 零提示', async () => {
     const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
-    // 主屏 notify 行形（「{级标符号} {正文}」——符号取 NOTIFY_SYMBOLS 表单源）
-    const warnLine = squash(`${notifySymbolOf('warn')} ${NOTICE}`);
+    // notify 行形（「{级标符号} {正文}」——符号取 NOTIFY_SYMBOLS 表单源；去空白比对防折行断字）
+    const warnSymbol = notifySymbolOf('warn');
+    const warnLine = squash(`${warnSymbol} ${NOTICE}`);
 
-    // ① inline：启动期坏文件 → /tui 开窗即发 warn，选择器帧内带提示行；取消零写盘，收层后主屏补吐 warn 行
+    // ① inline（1049 副屏承载）：提示只落选择器帧内——不发 notify（发了也要收层后才补吐，徒留一行）
     {
       const dataDir = rigDir('b10-cmd-unhealthy-data-');
       writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken at boot');
@@ -9087,18 +9088,32 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         let mark = io.output.length;
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
-        // 开窗即 warn（非按 Enter 才知）
-        expect(notifyCapture.calls).toContainEqual({ message: NOTICE, level: 'warn' });
-        // 选择器帧内可见提示：inline 下 notify 行须待收层复起才补吐，选择期内靠帧内提示行告知
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]); // inline 零 notify
         const openText = io.output.slice(mark);
-        expect(squash(openText)).toContain(squash(NOTICE));
+        const openSquashed = squash(openText);
+        // 恰一处可见（载体唯一）：提示只以选择器帧内形出现——每一次出现都不带 notify 级标前缀
+        expect(openSquashed).toContain(squash(NOTICE));
+        expect(openSquashed).not.toContain(warnLine);
+        expect(
+          openSquashed
+            .split(squash(NOTICE))
+            .slice(0, -1)
+            .every((prefix) => !prefix.endsWith(warnSymbol)),
+        ).toBe(true);
+        expect(openSquashed.indexOf(squash(NOTICE))).toBeGreaterThan(
+          openSquashed.indexOf(squash('下次启动的 TUI 模式')),
+        ); // 提示在标题下
         expect(stripAnsi(openText)).toContain('scrollback (current)'); // 观测位保守沿用
         expect(stripAnsi(openText)).toContain('重启后生效；启动旗标仍优先'); // 规范脚注位不被挤占
+        // 取消零写盘；收层后主屏复起帧落定，其上无该提示行（无 notify 即无补吐）
         const closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
-        await until(() => squash(io.output.slice(closeMark)).includes(warnLine)); // 收层后主屏补吐 notify 行
-        expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe('{ broken at boot'); // 取消零写盘、坏文件不被覆写
+        await until(() => squash(io.output.slice(closeMark)).includes(squash(TUI_FOOTER_READY))); // 主屏 footer 复在场
+        await tick();
+        await tick();
+        expect(squash(io.output.slice(closeMark))).not.toContain(squash(NOTICE));
+        expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe('{ broken at boot'); // 坏文件不被覆写
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]);
 
         // ② 外部修好 → 重开零 warn、帧内零提示、观测位翻新
         writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
@@ -9119,7 +9134,7 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       }
     }
 
-    // ③ owned：坏文件 + env=1 起 owned → 主屏不挂起，warn 行落在选择器标题之前（同帧可见——先见提示再见标题）
+    // ③ owned（底部区承载）：提示只发转录区 notify warn——恰 1 条，落在选择器标题之前；选择器帧不带提示
     {
       const dataDir = rigDir('b10-cmd-unhealthy-owned-data-');
       writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken owned');
@@ -9136,12 +9151,20 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         const mark = io.output.length;
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
-        expect(notifyCapture.calls).toContainEqual({ message: NOTICE, level: 'warn' });
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([{ message: NOTICE, level: 'warn' }]); // 恰 1 条
         const frame = squash(io.output.slice(mark));
         const warnAt = frame.indexOf(warnLine);
         const titleAt = frame.indexOf(squash('下次启动的 TUI 模式'));
         expect(warnAt).toBeGreaterThanOrEqual(0);
         expect(titleAt).toBeGreaterThan(warnAt); // warn 行先于选择器标题落屏
+        // 恰一处可见（载体唯一）：提示的每一次出现都是 notify 行（带级标前缀）——选择器帧不带提示
+        expect(frame).toContain(warnLine);
+        expect(
+          frame
+            .split(squash(NOTICE))
+            .slice(0, -1)
+            .every((prefix) => prefix.endsWith(warnSymbol)),
+        ).toBe(true);
         expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // owned 底部区承载
         io.send('q');
         await tick();
@@ -9258,17 +9281,16 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('q');
         await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
 
-        // 占用中调用 /tui：返回 warn 降级回执
+        // 占用中调用 /tui（inline + 坏文件）：选择器拒开——提示随开窗落位，故只有占用降级回执恰 1 条 warn
         mark = io.output.length;
         io.send('/help\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('命令与键位帮助'));
         notifyCapture.calls.length = 0;
         const tuiCmd = commandSurfaceCapture.localCommands?.find((cmd) => cmd.name === 'tui');
         tuiCmd?.run?.();
-        expect(notifyCapture.calls).toContainEqual({
-          message: expect.stringContaining('TUI 模式选择暂不可用'),
-          level: 'warn',
-        });
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([
+          { message: expect.stringContaining('TUI 模式选择暂不可用'), level: 'warn' },
+        ]);
         io.send('q');
         await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
 

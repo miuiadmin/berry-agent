@@ -6918,36 +6918,71 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(false);
   });
 
-  it('【修前红·cr2 MINOR-2】openTuiModePicker 可选 notice：首帧含提示行（标题下）；缺席时零提示行——两模式同形', () => {
+  it('【修前红·cr2 MINOR-2 续】openTuiModePicker 可选 notice 按承载模式单落位：inline 只在选择器帧内（零 notify）；owned 只发转录区 warn（选择器帧不带提示）；缺席两模式零提示零 notify；占用拒开时提示不落位', () => {
     const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
-    // inline（1049 副屏帧）
+    const squashText = (text: string): string => stripAnsi(text).replace(/\s+/g, ''); // notify 行按宽折行——去空白比对
+
+    // inline（1049 副屏承载）：提示只落选择器帧内（标题下、行集之前）；零 notify、无级标行形
     {
       const { io, backend } = rig({}, 20);
+      const notifySpy = vi.spyOn(backend, 'notify');
       expect(backend.openTuiModePicker(false, () => {}, NOTICE)).toBe(true);
       const screen = stripAnsi(io.bytes);
       expect(screen.indexOf(NOTICE)).toBeGreaterThan(screen.indexOf('下次启动的 TUI 模式'));
       expect(screen.indexOf('scrollback (current)')).toBeGreaterThan(screen.indexOf(NOTICE));
       expect(screen).toContain('重启后生效；启动旗标仍优先');
-      expect(backend.openTuiModePicker(false, () => {}, undefined)).toBe(false); // 占用中——notice 缺席形同律拒开
+      expect(screen).not.toContain('⚠');
+      expect(notifySpy).not.toHaveBeenCalled();
+      // 占用中——notice 缺席形同律拒开，零 notify
+      expect(backend.openTuiModePicker(false, () => {}, undefined)).toBe(false);
+      expect(notifySpy).not.toHaveBeenCalled();
+      notifySpy.mockRestore();
       io.emitInput('q');
     }
+    // inline 缺席：零提示行
     {
       const { io, backend } = rig({}, 20);
       expect(backend.openTuiModePicker(false, () => {})).toBe(true);
       expect(stripAnsi(io.bytes)).not.toContain('当前标注可能已过期');
       io.emitInput('q');
     }
-    // owned（底部区帧）
+    // owned（底部区承载）：只发转录区 notify warn 恰 1 条（选择器标题之前）；选择器帧不带提示
     {
       const rigOwned = makeModeRig('owned', {}, 24);
+      const notifySpy = vi.spyOn(rigOwned.backend, 'notify');
       expect(rigOwned.backend.openTuiModePicker(false, () => {}, NOTICE)).toBe(true);
       rigOwned.pump();
-      const screen = stripAnsi(rigOwned.io.bytes);
-      expect(screen.indexOf(NOTICE)).toBeGreaterThan(screen.indexOf('下次启动的 TUI 模式'));
-      expect(screen.indexOf('scrollback (current)')).toBeGreaterThan(screen.indexOf(NOTICE));
+      expect(notifySpy).toHaveBeenCalledTimes(1);
+      expect(notifySpy).toHaveBeenCalledWith(NOTICE, { level: 'warn' });
+      const flat = squashText(rigOwned.io.bytes);
+      const warnAt = flat.indexOf(squashText(`⚠ ${NOTICE}`));
+      const titleAt = flat.indexOf(squashText('下次启动的 TUI 模式'));
+      expect(warnAt).toBeGreaterThanOrEqual(0);
+      expect(titleAt).toBeGreaterThan(warnAt); // warn 行先于选择器标题
+      expect(flat.indexOf(squashText(NOTICE), titleAt)).toBe(-1); // 选择器帧不带提示（标题之后零出现）
       expect(countOf(rigOwned.io.bytes, '\x1b[?1049h')).toBe(0);
+      notifySpy.mockRestore();
       rigOwned.io.emitInput('q');
       rigOwned.pump();
+      rigOwned.backend.stop();
+    }
+    // owned 缺席：零提示零 notify；占用拒开（/model 在场）时提示不落位
+    {
+      const rigOwned = makeModeRig('owned', {}, 24);
+      const notifySpy = vi.spyOn(rigOwned.backend, 'notify');
+      expect(rigOwned.backend.openTuiModePicker(false, () => {})).toBe(true);
+      rigOwned.pump();
+      expect(stripAnsi(rigOwned.io.bytes)).not.toContain('当前标注可能已过期');
+      expect(notifySpy).not.toHaveBeenCalled();
+      rigOwned.io.emitInput('q');
+      rigOwned.pump();
+      expect(
+        rigOwned.backend.openModelPicker([{ spec: 'zai/glm-5', provider: 'zai', model: 'glm-5' }], undefined, () => {}),
+      ).toBe(true);
+      rigOwned.pump();
+      expect(rigOwned.backend.openTuiModePicker(false, () => {}, NOTICE)).toBe(false); // 占用拒开
+      expect(notifySpy).not.toHaveBeenCalled(); // 提示随开窗落位——未开窗不发
+      notifySpy.mockRestore();
       rigOwned.backend.stop();
     }
   });

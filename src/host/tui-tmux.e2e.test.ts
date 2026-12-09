@@ -1039,7 +1039,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
   );
 
   it.skipIf(!hasUsableTmux())(
-    '/tui 遇坏 settings.json（cr2 MINOR-2）：选择器帧内即见提示（选定前即知不会保存）→ q 取消后主屏留 warn 行、坏文件不被覆写',
+    '/tui 遇坏 settings.json（cr2 MINOR-2）：选择器帧内即见提示（选定前即知不会保存）→ q 取消后主屏无该行、坏文件不被覆写',
     async () => {
       // 数据目录提前造好并预置坏文件（/resume 腿同律——TUI 开库前落盘，避开同库竞窗）
       const dataDir = makeTmpDir('tui-tmux-data-');
@@ -1051,7 +1051,7 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       await waitForStartup(session.name);
       sendLiteral(session.name, '/tui');
       sendKey(session.name, 'Enter');
-      // inline 1049 下 notify 行须待收层复起才补吐——选择期内靠帧内提示行告知（真终端可见性判据）
+      // inline 1049 承载：提示只落选择器帧内（标题下）——notify 行须待收层复起才补吐，故 inline 不发（真终端可见性判据）
       await waitForScreen(
         '/tui 副屏进屏（标题 + 帧内提示行 + 保守沿用 scrollback (current)）',
         STEP_TIMEOUT_MS,
@@ -1060,18 +1060,20 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
           lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
           lines.some((line) => line.includes('当前标注可能已过期，本次选定不会保存')) &&
           lines.some((line) => line.includes('scrollback (current)')) &&
-          lines.some((line) => line.includes('重启后生效；启动旗标仍优先')),
+          lines.some((line) => line.includes('重启后生效；启动旗标仍优先')) &&
+          !lines.some((line) => line.includes('⚠')), // 选择器帧内无 notify 行形
       );
       sendKey(session.name, 'q');
       await waitForScreen(
-        '/tui 收屏回主屏（标题消失 + footer 复在场 + 主屏留 warn 行）',
+        '/tui 收屏回主屏（标题消失 + footer 复在场）',
         ESC_DISMISS_TIMEOUT_MS,
         session.name,
-        (lines) =>
-          !lines.some((line) => line.includes('下次启动的 TUI 模式')) &&
-          lines.some(isFooterLine) &&
-          lines.some((line) => line.includes('⚠') && line.includes('当前标注可能已过期')),
+        (lines) => !lines.some((line) => line.includes('下次启动的 TUI 模式')) && lines.some(isFooterLine),
       );
+      await sleep(600); // 复起补吐窗（若有 notify 行会在此落屏）——稳态后断言主屏无该行
+      const after = captureLines(session.name);
+      expect(after.some(isFooterLine)).toBe(true);
+      expect(after.some((line) => line.includes('当前标注可能已过期'))).toBe(false); // inline 零 notify——收层后主屏无该行
       expect(readFileSync(settingsPath, 'utf8')).toBe(broken); // 取消零写盘、坏文件不被覆写
     },
     90_000,
