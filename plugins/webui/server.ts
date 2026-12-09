@@ -224,9 +224,10 @@ function queryOf(req: IncomingMessage): URLSearchParams {
  * **不弃**（决策通知非可再生物质——丢即永失，与 update 帧的「新帧自覆盖旧帧」可再
  * 生性分立）。导出 = 判据面锁消费位（server.test 谓词锁——真背压在回环上
  * 不可确定性实测〔routes.test 覆盖界注记先例〕，谓词单源在此执法；wiring
- * 遗漏方向**不是** fail-safe——droppable 不注入 = 该型永不让位、队满过载
- * 断连（04 §2 同日批注「注入位不窄于谓词」），面级开流注入位另有逐词锁直锁
- * ——ASM-1 族边界如实注记）。
+ * 遗漏方向**不是** fail-safe——droppable 不注入 = 该型永不让位、背压超窗
+ * 判死 reap（webui / HTTP SSE 形——plugins/sdk/http.ts 写侧看门狗 90s；
+ * 「队满过载断连」为 stdio 线协议形）（04 §2 同日批注「注入位不窄于谓词」），
+ * 面级开流注入位另有逐词锁直锁——ASM-1 族边界如实注记）。
  */
 export function isDroppableEnvelope(env: WebuiEnvelope): boolean {
   return (
