@@ -21757,8 +21757,11 @@ describe('宿主写盘 I/O 异常收敛律连带⑤：延后审批晋升路先�
 describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回执 / 累计槽 / 本轮尾段 / 上下文槽已用值）', () => {
   /** 定制 output 的 assistant 消息（本轮 N 的真值读数取 output——与 usageMsg 同律） */
   const outputMsg = (output: number): AgentMessage => ({
-    ...usageMsg(output + 50),
+    role: 'assistant',
+    content: [{ type: 'text', text: '答' }],
     usage: { input: 50, output, cacheRead: 0, cacheWrite: 0, totalTokens: output + 50 },
+    stopReason: 'stop',
+    timestamp: 1,
   });
   const contextFooter = { modelLabel: 'm', cwdLabel: () => 'w' } as const;
 
