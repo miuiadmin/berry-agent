@@ -1528,3 +1528,109 @@ describe('规范先行批 3a：R44 / R45 / R46 / R48 / R49 / R51 / R52 / R54 回
     expect(row0).toContain('File');
   });
 });
+
+/* ---------------- 陈旧判定文本锚定（2026-12-09——#117 /tui 忙态锁满载 flake 根因） ---------------- */
+
+describe('AutocompletePopup 陈旧判定文本锚定（2026-12-09——结果只对其落位时的 token 文本有效：修前 resultStale 只对拍代换区间位置，同位不同文被判新鲜）', () => {
+  /** 命令路结果夹具（`/tui` 的去前缀 query；replacement 尾空格铸造形）——代换区间 [0,4) */
+  const TUI_RESULT = {
+    items: [{ label: '/tui', replacement: '/tui ' }],
+    query: 'tui',
+    replaceStart: 0,
+    replaceEnd: 4,
+    route: 'command' as const,
+  };
+
+  it('【修前红】同位不同文：结果落位后稿面整段换成等长文本（提交清稿后重敲等长稿——防抖窗内无新结果交付）→ Enter 判陈旧穿透回编辑器：稿面不被改写、零派发、弹层收层', () => {
+    const model = new EditorModel();
+    model.setText('/tui');
+    const popup = new AutocompletePopup(model);
+    const dispatched: string[] = [];
+    popup.onEnterDispatch = () => dispatched.push(model.getText());
+    popup.applyResult(TUI_RESULT);
+    // 提交清稿 → 重敲等长稿（区间同为 [0,4)，位置对拍通过——修前判新鲜）
+    model.setText('在飞二问');
+    const consumed = popup.handleEvent(key('enter'));
+    expect(model.getText()).toBe('在飞二问'); // 修前红：稿面被整段替换成 '/tui '（用户输入被吞）
+    expect(dispatched).toEqual([]); // 修前红：陈旧命令项被派发（/tui 二次开层、主屏挂起）
+    expect(consumed).toBe(false); // 穿透——提交归编辑器
+    expect(popup.visible).toBe(false); // 陈旧结果即收
+  });
+
+  it('同位同文不误伤（R38 律不破）：结果落位后稿面不动 → 半输入 Enter 仍「补全并执行」、全量输入仍穿透提交', () => {
+    const model = new EditorModel();
+    model.setText('/tu');
+    const popup = new AutocompletePopup(model);
+    const dispatched: string[] = [];
+    popup.onEnterDispatch = () => dispatched.push(model.getText());
+    popup.applyResult({ ...TUI_RESULT, query: 'tu', replaceEnd: 3 }); // '/tu' 区间 [0,3)
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/tui ');
+    expect(dispatched).toEqual(['/tui ']);
+
+    const full = new EditorModel();
+    full.setText('/tui');
+    const popup2 = new AutocompletePopup(full);
+    const dispatched2: number[] = [];
+    popup2.onEnterDispatch = () => dispatched2.push(1);
+    popup2.applyResult(TUI_RESULT);
+    expect(popup2.handleEvent(key('enter'))).toBe(false); // 全量输入穿透律
+    expect(full.getText()).toBe('/tui');
+    expect(dispatched2).toEqual([]);
+  });
+
+  it('文本锚随新结果交付滚动（R48 同弹层刷新）：换文后新 query 结果落位 → 按新文本判新鲜（Enter 补全并执行）', () => {
+    const model = new EditorModel();
+    model.setText('/tui');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult(TUI_RESULT);
+    model.setText('/mo'); // 换文（等长）——旧结果即刻陈旧
+    popup.applyResult({
+      // 新结果落位：锚随之下 rolled 到现文
+      items: [{ label: '/model', replacement: '/model ' }],
+      query: 'mo',
+      replaceStart: 0,
+      replaceEnd: 3,
+      route: 'command',
+    });
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    expect(popup.handleEvent(key('enter'))).toBe(true);
+    expect(model.getText()).toBe('/model ');
+    expect(dispatched).toEqual([1]);
+  });
+
+  it('Tab 与 `/` 两路同受文本锚保护：陈旧结果下 Tab 穿透不代换、裸 `/` 收层不应用', () => {
+    const model = new EditorModel();
+    model.setText('/tui');
+    const popup = new AutocompletePopup(model);
+    popup.applyResult(TUI_RESULT);
+    model.setText('在飞二问');
+    expect(popup.handleEvent(key('tab'))).toBe(false); // 陈旧 → 收层穿透
+    expect(model.getText()).toBe('在飞二问');
+    expect(popup.visible).toBe(false);
+
+    const model2 = new EditorModel();
+    model2.setText('/tui');
+    const popup2 = new AutocompletePopup(model2);
+    popup2.applyResult(TUI_RESULT);
+    model2.setText('在飞二问');
+    expect(popup2.handleEvent({ kind: 'text', text: '/' })).toBe(false); // 陈旧 → 收层、不应用
+    expect(model2.getText()).toBe('在飞二问');
+    expect(popup2.visible).toBe(false);
+  });
+
+  it('空稿清稿后（无 token）本就陈旧——不变量：Enter 穿透、零派发', () => {
+    const model = new EditorModel();
+    model.setText('/tui');
+    const popup = new AutocompletePopup(model);
+    const dispatched: number[] = [];
+    popup.onEnterDispatch = () => dispatched.push(1);
+    popup.applyResult(TUI_RESULT);
+    model.setText('');
+    expect(popup.handleEvent(key('enter'))).toBe(false);
+    expect(model.getText()).toBe('');
+    expect(dispatched).toEqual([]);
+    expect(popup.visible).toBe(false);
+  });
+});

@@ -107,6 +107,12 @@ function tabAccepts(mode: MentionTabMode, item: AutocompleteItem): boolean {
 /** 弹层件：三源分形渲染 + 键面路由 + 模型代换原语调用 */
 export class AutocompletePopup implements Renderable {
   private result: AutocompleteResult | null = null;
+  /**
+   * 结果锚文本（2026-12-09——陈旧判定文本面）：结果落位时代换区间内的稿面原文。
+   * 结果只对其落位时的 token 文本有效——其后同位不同文（提交清稿后重敲等长稿 /
+   * undo / 史目召回 / 粘贴整替）即陈旧，`resultStale` 据此对拍（null = 无结果）。
+   */
+  private anchorText: string | null = null;
   private activeIndex = 0;
   private windowStart = 0;
   /** `@` 弹层过滤标签态（R45——同弹层内跨查询保持、关层重开复位） */
@@ -187,6 +193,7 @@ export class AutocompletePopup implements Renderable {
     }
     if (result === null) {
       this.result = null;
+      this.anchorText = null;
       this.activeIndex = 0;
       this.windowStart = 0;
       this.mentionTab = 'all';
@@ -213,6 +220,8 @@ export class AutocompletePopup implements Renderable {
     // R48 热更新按条目身份（replacement）保选中
     const prevSelectedIdentity = sameSession ? this.visibleItems(prev)[this.activeIndex]?.replacement : undefined;
     this.result = effectiveResult;
+    // 文本锚随每次落位滚动（R51 等待态合并 / R48 热更新同此——锚 = 本次结果对应的稿面现文）
+    this.anchorText = this.anchorTextOf(effectiveResult);
     const nextVisible = this.visibleItems(effectiveResult);
     if (prevSelectedIdentity !== undefined && nextVisible.length > 0) {
       const found = nextVisible.findIndex((item) => item.replacement === prevSelectedIdentity);
@@ -900,7 +909,23 @@ export class AutocompletePopup implements Renderable {
     return line.slice(result.replaceStart, result.replaceEnd) === want;
   }
 
-  /** 陈旧判定：result 代换区间对拍光标 token 现区间（兼容邻接 sigil 子区间） */
+  /**
+   * 结果锚文本：结果代换区间内的稿面现文（光标行）。落位时取——补全调度器的 request id
+   * 错序防护保证「发查后稿面有变即作废迟到交付」，故落位时刻稿面即结果计算时的稿面。
+   */
+  private anchorTextOf(result: AutocompleteResult): string {
+    const cursor = this.model.getCursor();
+    const line = this.model.getLines()[cursor.line] ?? '';
+    return line.slice(result.replaceStart, result.replaceEnd);
+  }
+
+  /**
+   * 陈旧判定：result 代换区间对拍光标 token 现区间（兼容邻接 sigil 子区间）+
+   * **文本面对拍**（2026-12-09——#117 `/tui` 忙态锁满载 flake 根因）：修前只比位置，
+   * 同位不同文（提交清稿后重敲与旧 query 等长的稿——防抖窗内无新结果交付）被判新鲜，
+   * Enter 把稿面整段替换成陈旧命令项并派发（用户输入被吞、命令二次执行）。结果只对其
+   * 落位时的 token 文本有效：代换区间现文 ≠ 锚文本即陈旧。
+   */
   private resultStale(): boolean {
     const result = this.result;
     if (result === null) return false;
@@ -908,6 +933,7 @@ export class AutocompletePopup implements Renderable {
     const line = this.model.getLines()[cursor.line] ?? '';
     const token = tokenAtCursor(line, cursor.col);
     if (token === null) return true;
+    if (line.slice(result.replaceStart, result.replaceEnd) !== this.anchorText) return true;
     // 常规形 token.start === result.replaceStart；邻接 sigil（如 @$a）时 replaceStart > token.start
     return token.end !== result.replaceEnd || result.replaceStart < token.start || result.replaceStart >= token.end;
   }
