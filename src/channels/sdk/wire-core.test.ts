@@ -15,6 +15,7 @@ import type { AgentEvent, RetryProbe } from '../../contracts/index.js';
 import type { SdkCapabilities, SdkDurableEntry, SdkWireFrame } from './protocol.js';
 import {
   createDeltaProjector,
+  isDroppableFrame,
   SdkWireCore,
   type SdkSessionState,
   type SdkSubmitInput,
@@ -663,6 +664,29 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     h.setSinkWritable(true);
     h.core.drain();
     expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'ack']);
+  });
+
+  it('可丢闭集恰三型（判据面直锁）：update 两型与压缩进度型可丢；锚定 / 放行 / 等待 event 帧与线控 / 审批外推帧不可丢', () => {
+    const eventFrame = (event: AgentEvent): SdkWireFrame => ({ kind: 'event', sessionId: 's1', seq: 0, event });
+    // 恰三型可丢（message_update / tool_execution_update / compaction_progress）
+    expect(isDroppableFrame(eventFrame({ type: 'message_update', role: 'assistant', partial: partialMsg() }))).toBe(
+      true,
+    );
+    expect(isDroppableFrame(eventFrame({ type: 'tool_execution_update', toolCallId: 'tc', update: null }))).toBe(true);
+    expect(isDroppableFrame(eventFrame({ type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }))).toBe(
+      true,
+    );
+    // 其余 event 帧不可丢（谓词按事件词判定——退化成「凡 event 帧皆可丢」即红）
+    expect(
+      isDroppableFrame(eventFrame({ type: 'tool_execution_start', toolCallId: 'tc', name: 'read', arguments: {} })),
+    ).toBe(false);
+    expect(isDroppableFrame(eventFrame({ type: 'tool_execution_admitted', toolCallId: 'tc' }))).toBe(false);
+    expect(isDroppableFrame(eventFrame({ type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: 0 }))).toBe(
+      false,
+    );
+    // 线控 / 审批外推帧不可丢
+    expect(isDroppableFrame({ kind: 'replay-end', sessionId: 's1', lastReplayedSeq: -1 })).toBe(false);
+    expect(isDroppableFrame({ kind: 'ask', sessionId: 's1', approvalId: 'ap-1', summary: '审批' })).toBe(false);
   });
 });
 
