@@ -21884,4 +21884,57 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       scan(n, n, 1);
     expect(bad).toEqual([]);
   });
+  it('累计槽同锁：读数 1 → 1,200,000——槽文本宽度按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化；其后速度槽与上下文槽文本恒定（起点随累计槽位内恒定）', () => {
+    let spent = 0;
+    const { backend } = makeBackend({
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读' }),
+        sessionSpent: () => spent,
+        modelLabel: 'm',
+        cwdLabel: () => 'w',
+      },
+    });
+    // 速度槽文本夹具钉死：原型 getter（settled 真值）以实例属性遮蔽——恒 '50 tok/s'
+    Object.defineProperty(backend, 'speedView', { value: 50, configurable: true });
+    // 上下文槽在场：已用 384K 属舍入后 ≥ 3 位段（不补位——与累计读数互不干扰）
+    emit(backend, { type: 'context_usage', usedTokens: 384_000, maxTokens: 1_000_000 });
+    const slotsOf = (): string[] => (backend as unknown as { instrumentSlots(): string[] }).instrumentSlots();
+    /** ①′ 位宽参考规则（与包装件实现分立） */
+    const expectedWidthOf = (tokens: number): number => {
+      if (tokens < 1_000) return 3;
+      const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
+      return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
+    };
+    // 夹具自证：四槽在场且后三槽文本如下（防空转——后随槽缺席时「起点恒定」恒真）
+    spent = 500;
+    expect(slotsOf()).toEqual(['Auto', 'm', '累计 500', '50 tok/s', '上下文 384K / 1M · 剩 62%']);
+    const cumulativeOf = (slots: readonly string[]): string => slots.find((slot) => slot.startsWith('累计 ')) ?? '';
+    const followersOf = (slots: readonly string[]): string[] => slots.filter((slot) => !slot.startsWith('累计 '));
+    const bad: string[] = [];
+    const check = (n: number): void => {
+      spent = n;
+      const slots = slotsOf();
+      const cumulative = cumulativeOf(slots);
+      if (cumulative !== `累计 ${formatTokensCompactFixed(n)}` && bad.length < 8)
+        bad.push(`n=${n}：|${cumulative}| ≠ |累计 ${formatTokensCompactFixed(n)}|`);
+      // 前缀 `累计 ` 显示宽 5（CJK 2 列 × 2 + 空格 1）
+      if (stringWidth(cumulative) !== 5 + expectedWidthOf(n) && bad.length < 8)
+        bad.push(`n=${n}：累计槽宽 ${stringWidth(cumulative)} ≠ ${5 + expectedWidthOf(n)}`);
+      // 后随槽（模式 / 模型 / 速度 / 上下文）文本恒定——它们的起点只随累计槽宽度移动
+      if (followersOf(slots).join(' · ') !== 'Auto · m · 50 tok/s · 上下文 384K / 1M · 剩 62%')
+        bad.push(`n=${n}：后随槽变动 |${slots.join(' · ')}|`);
+    };
+    // 全域步长 97 + 三处界 ±50 逐值（位内宽度恒定由包装件单元锁全量保证——此处锁槽文本与后随槽）
+    for (let n = 1; n <= 1_200_000; n += 97) check(n);
+    for (const bound of [1_000, 99_950, 999_500]) for (let n = bound - 50; n <= bound + 50; n++) check(n);
+    // 三界两侧的一次性变化（3 → 5 / 5 → 4 / 4 → 5）
+    const cumulativeWidthAt = (n: number): number => {
+      spent = n;
+      return stringWidth(cumulativeOf(slotsOf()));
+    };
+    expect([cumulativeWidthAt(999), cumulativeWidthAt(1_000)]).toEqual([8, 10]); // 3 → 5
+    expect([cumulativeWidthAt(99_949), cumulativeWidthAt(99_950)]).toEqual([10, 9]); // 5 → 4（分位界）
+    expect([cumulativeWidthAt(999_499), cumulativeWidthAt(999_500)]).toEqual([9, 10]); // 4 → 5
+    expect(bad).toEqual([]);
+  });
 });
