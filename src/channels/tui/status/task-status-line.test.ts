@@ -1092,9 +1092,22 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(grid.rows).toBe(1);
     expect(readRow(grid, 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
     expect(notified).toBe(0); // 不存不留零通知
-    // 出思考相位（enterWorking 不清详情）——陈详情不得复现
+    // 纵深防御（layout 闸）：绕过 setter 直写详情——量高单源处仍不出行
+    // （与 setDetailsText 闸互为兜底：单变异互不敏感、双变异被下方量高断言打红）
+    (line as unknown as { detailsText: string | null }).detailsText = '绕过 setter 的详情';
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
+    (line as unknown as { detailsText: string | null }).detailsText = null;
+    // 思考相位供数后出相位：态迁移连清详情——量高 1、无 `  └ `（enterGenerating / enterWorking 两形）
+    line.setDetailsText('思考相位供数');
+    line.enterGenerating();
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
+    line.enterThinking();
+    line.setDetailsText('思考相位供数');
     line.enterWorking();
     expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
     // 对照：态① 受理详情行（供数位只在思考相位关闭）
     line.setDetailsText('然后核对迁移脚本');
     expect(line.measure(60)).toBe(2);
@@ -1146,7 +1159,7 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(rowAt(44)).toBe(`• ${ellipsize(long, 31)}${TRAILER}`);
   });
 
-  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（活头宽 0–120 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 252 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
     const parens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''];
     const trailers = [TRAILER, ' · 本轮 5', ''];
     const elapsedOf = (paren: string): number | null =>
@@ -1211,7 +1224,7 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(compared).toBeGreaterThan(10_000);
   });
 
-  it('【修前红·顺带勘正】让位链末级尾段残片：态① 长工具名 / 态③ 长原因窄宽形——末级「括号与尾段皆让」后整行不越帽、零半尾段', () => {
+  it('【修前红·顺带勘正】让位链末级尾段残片：态① 长工具名 / 态③ 携短因窄宽形——末级「括号与尾段皆让」后零半尾段', () => {
     // 态①：活头 30 列（`⚙ ` + 27 + ` …`）在宽 40（avail 38）下四级皆装不下 → 末级；修前 trailerOut 未清
     // → ` · 本轮 1` 接在占满余量的活头后越帽，被网格截成半尾段
     const p = makeProviders();
@@ -1229,11 +1242,15 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(w(row)).toBeLessThanOrEqual(40);
     expect(row).toBe(`• ${toolHeader}`);
     expect(row).not.toContain('本轮');
-    // 态③携因：长原因 + 窄宽 → 末级（原因段帽截断）；倒计时段须让（修前残片）
+    // 态③携长因 + 窄宽 → 末级（原因段帽截断恰占满余量——倒计时段整段落行外、修前亦无残片；守成断言）
     line.enterRetry(2, 3, p.now() + 3_000, 'r'.repeat(80));
     row = rowOf(line, 40);
     expect(w(row)).toBeLessThanOrEqual(40);
     expect(row).not.toContain('后'); // 零半倒计时段
     expect(row).toContain('重试中 第 2/3 次');
+    // 态③携短因窄宽——残片实际可见形（修前行尾出 `第 2/3 次 ·` / ` · 3s` 半倒计时段）
+    line.enterRetry(2, 3, p.now() + 3_000, 'x');
+    expect(rowOf(line, 26)).toBe('• ⚠ x · 重试中 第 2/3 次');
+    expect(rowOf(line, 30)).toBe('• ⚠ x · 重试中 第 2/3 次');
   });
 });

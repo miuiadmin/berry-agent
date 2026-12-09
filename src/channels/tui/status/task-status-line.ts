@@ -125,7 +125,7 @@ const RETRY_WARN_MARK = '⚠';
  * 保整后活头余量低于此列数即让该段（活头本就不超该余量时整段保整）。CJK 8 字 /
  * ASCII 16 字符：低于此活头不可读，不如让段退场换活头整行宽。
  */
-export const THINKING_HEADER_KEEP_COLS = 16;
+const THINKING_HEADER_KEEP_COLS = 16;
 
 /** 任务行态 + 离场态（idle = 零高度缺席；注⑪⑦：streaming 拆 thinking/generating 双态；R79：第五态 compacting） */
 export type TaskLineState = 'idle' | 'working' | 'thinking' | 'generating' | 'retrying' | 'error' | 'compacting';
@@ -170,7 +170,9 @@ interface HeaderLayout {
  * - (c) 活头 = `ellipsize(活头, avail − 保整段宽之和)`（不超宽原样）。
  * `min(H, wH)` 项 = 活头全文本就装得下该余量时整段保整（无挤压即无让位）——推论：
  * 活头宽 ≤ `H` 时三段去留与原四级让位链逐字等价（含兜底词「思考中」）。
- * 两判据随 `avail` 单调（宽度增减不来回翻）；输出恒单行（任何宽度量高 1）。
+ * 宽度轴去留序：括号段保整随 `avail` 单调（缺席 → 保整不回翻）；尾段在括号段去留不变的单调区内
+ * 单调——括号段由退场转保整的翻转点上尾段可由保整改让、宽度续增后复保（修前四级链在
+ * 宽度轴上同序）；输出恒单行（任何宽度量高 1）。
  * 纯函数（measure 与 render 同源调用）。
  */
 function thinkingHeaderLayout(
@@ -206,7 +208,7 @@ export class TaskStatusLine implements Renderable {
   /** 态② 思考活状态头（message_update 末思考块最新摘要行——backend 派生注入；
    * null = 缺席兜底「思考中」——挖掘 31 轮 [2] 词面律） */
   private thinkingHeader: string | null = null;
-  /** 详情行文本（R78——思考后续句 / 工具末行输出 / 态⑤ 固定详情；null = 零占行） */
+  /** 详情行文本（R78——事件驱动供数位：工具末行输出 / 态⑤ 固定详情；思考相位不受理〔律一〕；null = 零占行） */
   private detailsText: string | null = null;
   /** 行尾内联消息（R78 通用供数位——`(…) · msg` dim；null = 缺席） */
   private inlineMessage: string | null = null;
@@ -320,7 +322,7 @@ export class TaskStatusLine implements Renderable {
     if (this.state === 'compacting') return;
     this.state = 'working';
     this.thinkingHeader = null;
-    this.detailsText = null; // 思考后续句随活头清（R78）
+    this.detailsText = null; // 详情行连清（态迁移连清律）
     if (visibleNow) this.streamTailHidden = false;
     this.onChange?.();
   }
@@ -366,13 +368,13 @@ export class TaskStatusLine implements Renderable {
 
   /** 态② 思考中（注⑪⑦ 细分双态之一——message_start 起跑缺省 / thinking 尾块
    * 维持；assistant 流式窗口开，message_end 归态①）。活头重置（新段起步语义
-   * ——块界清头重建的组件半边，backend 下一 delta 重提）；R80：纯思考期状态行
+   * ——块界清头重建的组件半边，backend 下一条带可读行的 update 重提）；R80：纯思考期状态行
    * 在场——enterThinking 连清隐藏位 */
   enterThinking(): void {
     if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'thinking';
     this.thinkingHeader = null;
-    this.detailsText = null; // 详情行随活头重建（R78——backend 下一 delta 重提）
+    this.detailsText = null; // 详情行连清（态迁移连清律——思考相位本就不受理详情）
     this.retryReason = null;
     this.streamTailHidden = false;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
@@ -385,7 +387,7 @@ export class TaskStatusLine implements Renderable {
     if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
-    this.detailsText = null; // 思考后续句随活头退场（R78）
+    this.detailsText = null; // 详情行连清（态迁移连清律）
     this.retryReason = null;
     if (streamTailHidden !== undefined) this.streamTailHidden = streamTailHidden;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();

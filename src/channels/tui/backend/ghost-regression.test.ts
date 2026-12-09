@@ -103,18 +103,25 @@ type ScreenGeometry = {
 };
 
 class Harness {
-  readonly io = new MemoryTerminalIO(COLS, ROWS);
+  readonly io: MemoryTerminalIO;
   readonly anomalies: Anomaly[] = [];
   private readonly clock = new ManualClock();
   private readonly backend: TuiBackend;
-  private readonly term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true, scrollback: 5000 });
+  private readonly term: Terminal;
   private frameIdx = 0;
-  private regionBottom1 = ROWS;
+  private regionBottom1: number;
   /** 已定稿标记（所属消息 message_end 时在缓冲的标记）——「不丢」只对它们查 */
   private readonly committed = new Set<string>();
   private step = 0;
 
-  constructor() {
+  /** 列 / 行缺省 = 模块常量（80×24）；宽形回放锁另传（如 120×40——律与宽度无关的回放证据） */
+  constructor(
+    cols: number = COLS,
+    private readonly rows: number = ROWS,
+  ) {
+    this.io = new MemoryTerminalIO(cols, rows);
+    this.term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 5000 });
+    this.regionBottom1 = rows;
     this.backend = new TuiBackend(this.io, {
       externalEditor: async () => ({ status: 'missing-editor' as const }),
       schedule: this.clock.schedule,
@@ -159,7 +166,7 @@ class Harness {
    */
   geometry(): ScreenGeometry {
     const all = this.bufferLines();
-    const view = all.slice(Math.max(0, all.length - ROWS));
+    const view = all.slice(Math.max(0, all.length - this.rows));
     let comp = -1;
     for (let y = view.length - 1; y >= 0; y--) {
       if ((view[y] ?? '').startsWith('›')) {
@@ -177,8 +184,8 @@ class Harness {
       task,
       taskRows,
       comp,
-      fixed: comp >= 0 ? ROWS - comp : 0,
-      scrollback: Math.max(0, all.length - ROWS),
+      fixed: comp >= 0 ? this.rows - comp : 0,
+      scrollback: Math.max(0, all.length - this.rows),
       label: view.findIndex((line) => line.startsWith('思考中')),
     };
   }
@@ -202,12 +209,12 @@ class Harness {
     // 跟踪最近一次写出的 DECSTBM bottom（1 基）——间隔行 0 基行号与之相等
     const re = /\x1b\[(\d+);(\d+)r|\x1b\[r/gu;
     for (let m = re.exec(fresh); m !== null; m = re.exec(fresh))
-      this.regionBottom1 = m[2] !== undefined ? Number(m[2]) : ROWS;
+      this.regionBottom1 = m[2] !== undefined ? Number(m[2]) : this.rows;
     await new Promise<void>((resolve) => this.term.write(fresh, () => resolve()));
     this.check(`#${this.step} ${label}`);
   }
 
-  /** 全缓冲行（scrollback + 视口——视口恒末 ROWS 行） */
+  /** 全缓冲行（scrollback + 视口——视口恒末 this.rows 行） */
   private bufferLines(): string[] {
     const active = this.term.buffer.active;
     return Array.from({ length: active.length }, (_, y) => active.getLine(y)?.translateToString(true) ?? '');
@@ -215,7 +222,7 @@ class Harness {
 
   private check(at: string): void {
     const all = this.bufferLines();
-    const base = Math.max(0, all.length - ROWS);
+    const base = Math.max(0, all.length - this.rows);
     const view = all.slice(base);
     const counts = new Map<string, number>();
     for (const line of all) {
@@ -230,10 +237,10 @@ class Harness {
       }
     }
     const gap = this.regionBottom1;
-    if (gap > 0 && gap < ROWS && (view[gap] ?? '').trim() !== '') {
+    if (gap > 0 && gap < this.rows && (view[gap] ?? '').trim() !== '') {
       this.anomalies.push({ at, kind: 'gap-dirty', detail: `间隔行 v${gap} = |${view[gap]}|` });
     }
-    for (let i = 1; i < ROWS; i++) {
+    for (let i = 1; i < this.rows; i++) {
       const a = (view[i - 1] ?? '').trim();
       const b = (view[i] ?? '').trim();
       if (a.length >= 4 && a === b) this.anomalies.push({ at, kind: 'adjacent', detail: `v${i - 1}===v${i} |${a}|` });
@@ -600,6 +607,16 @@ describe('思考相位任务行稳定呈现律——屏面回放锁（07 篇 L27
     expectFrozen(geometries);
     expect(geometries[0]!.scrollback).toBe(0);
     expect(geometries[0]!.label).toBeGreaterThanOrEqual(0); // 非满屏：标签行在场且位恒
+  });
+
+  it('【修前红】宽形 120×40 非满屏：思考流式期任务行行位行数恒定、`思考中` 标签行位恒定、scrollback 零增量（修前详情折行时至 4 行）', async () => {
+    const h = new Harness(120, 40);
+    const geometries = await streamThinking(h);
+    h.stop();
+    expectFrozen(geometries);
+    expect(geometries[0]!.scrollback).toBe(0);
+    expect(geometries[0]!.label).toBeGreaterThanOrEqual(0); // 宽形非满屏：标签行在场且位恒
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
   });
 
   it('【修前红】满屏：思考流式期任务行行位行数恒定、scrollback 零增量（修前详情行翻转逐次推史入 scrollback）', async () => {

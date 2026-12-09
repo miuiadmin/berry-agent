@@ -17000,10 +17000,13 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       expect(taskLineOf(backend).measure(80), label).toBe(1); // 律一·量高恒一
       expect(probe.seen.at(-1)?.heights.task, label).toBe(1); // 任务行段高恒 1
       const frame = stripAnsi(io.bytes);
-      expect(frame, label).not.toContain('  └ ');
-      // 律二·活头整行：整行单行化形（含句读后文字）——80 列下活头余量 ≥ 8 列，末行首 4 字
-      // （≤ 8 列）必在屏，以其为锚
-      expect(frame, label).toContain(`• ${latestLine(thinking).slice(0, 4)}`);
+      expect(frame, label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
+      // 律二·活头整行：锚须跨过首个句读——长行取末行前 6 字（首句截断形不满足），短行
+      // （显示宽 ≤ 20）取整行。取任务行本体比对：同帧转录区标签行含思考全文，裸 toContain 会假绿
+      const whole = latestLine(thinking);
+      const anchor = stringWidth(whole) <= 20 ? whole : [...whole].slice(0, 6).join('');
+      const taskRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
+      expect(taskRow.startsWith(`• ${anchor}`), `${label}: |${taskRow}|`).toBe(true);
     }
     backend.stop();
   });
