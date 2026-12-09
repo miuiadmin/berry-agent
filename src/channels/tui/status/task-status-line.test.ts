@@ -23,14 +23,18 @@
  * 不推帧）、态③携因（`⚠ 原因 · 重试中 …`——⚠ 与原因段 dim、倒计时段先让）、
  * 状态详情行（`  └ ` 首行 + 4 空格续行、按词折、帽 3 行末行 …）与内联消息位、
  * 第五态「压缩中」与守恒律。
+ *
+ * 2026-12-09 思考相位任务行稳定呈现律（07 篇 L271 批注——用户真机报「思考中」随实时
+ * 输出行数逐 delta 闪烁）：律一 思考相位量高恒 1（详情行 / 内联溢出行不受理）；律二
+ * 活头整行（`splitThinkingSummary` 删除——其用例随删）；律三 活头先让两判据（差分
+ * 扫描 + 与原四级让位链的逐字等价推论）；顺带勘正原让位链末级尾段残片。
  */
 import { describe, expect, it } from 'vitest';
-import { CellGrid, colorRgb, colorRgbOf, stringWidth } from '../../engine/index.js';
+import { CellGrid, colorRgb, colorRgbOf, ellipsize, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
 import {
   TaskStatusLine,
-  splitThinkingSummary,
   STATUS_DETAILS_MAX_LINES,
   STATUS_DETAILS_PREFIX_FIRST,
   STATUS_DETAILS_PREFIX_REST,
@@ -930,27 +934,6 @@ describe('R78 状态详情行（07 篇 L271 批注——`  └ ` 首行 + 4 空�
     expect(line.measure(40)).toBe(1);
   });
 
-  it('splitThinkingSummary：首句为活头、后续句入详情；无句读 details null；缩写／序号形不切', () => {
-    expect(splitThinkingSummary('先看配置。然后核对迁移脚本。最后决定下一步')).toEqual({
-      header: '先看配置。',
-      details: '然后核对迁移脚本。最后决定下一步',
-    });
-    expect(splitThinkingSummary('Check the config, then verify the migration script. Decide next.')).toEqual({
-      header: 'Check the config, then verify the migration script.',
-      details: 'Decide next.',
-    });
-    expect(splitThinkingSummary('没有任何句读的长句')).toEqual({ header: '没有任何句读的长句', details: null });
-    expect(splitThinkingSummary('**核对**配置文件. Then run tests')).toEqual({
-      header: '**核对**配置文件.',
-      details: 'Then run tests',
-    });
-    // 缩写（e.g.）与序号（1.）不切
-    expect(splitThinkingSummary('e.g. this is one sentence. Second one').header).toBe('e.g. this is one sentence.');
-    expect(splitThinkingSummary('1. Do the thing. 2. Do another').header).toBe('1. Do the thing.');
-    expect(splitThinkingSummary('版本 v2.0 不切')).toEqual({ header: '版本 v2.0 不切', details: null });
-    expect(splitThinkingSummary('')).toEqual({ header: '', details: null });
-  });
-
   it('行尾内联消息位 `(…) · msg` dim；装不下同行时转 `  └ ` 另起一行（measure +1）', () => {
     const p = makeProviders();
     const line = new TaskStatusLine(p);
@@ -1047,5 +1030,300 @@ describe('R79 第五态「压缩中」与守恒律（07 篇 L271 批注——Cod
     line.enterWorking();
     expect(line.taskState).toBe('working');
     expect(readRow(renderLine(line), 0, 60)).toBe('• 正在对话中');
+  });
+});
+
+describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09——量高恒一 / 活头先让两判据）', () => {
+  const TRAILER = ' · 本轮 120';
+  const PAREN = ' (1m 02s · 按 ESC 取消对话)';
+  const H = 16; // 活头保段余量（件内常量 THINKING_HEADER_KEEP_COLS 的规范值）
+  const w = stringWidth;
+
+  /** 思考相位速构：活头在场 + 计时 + 本轮段 + 中断提示（各段按需覆写成缺席 / 他形） */
+  function thinkingLine(
+    header: string,
+    over: { turnTokens?: string; elapsed?: number | null; hint?: string } = {},
+  ): { line: TaskStatusLine; p: ReturnType<typeof makeProviders> } {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterThinking();
+    p.setElapsed(over.elapsed === undefined ? 62_000 : over.elapsed);
+    p.setTurnTokens(over.turnTokens === undefined ? '本轮 120' : over.turnTokens);
+    p.setHint(over.hint === undefined ? '按 ESC 取消对话' : over.hint);
+    line.setThinkingHeader(header);
+    return { line, p };
+  }
+
+  /** 律三两判据的规范字面参考实现（批注 ④ (a)(b)(c) 逐条转写——差分对拍基准） */
+  function specRow(header: string, trailer: string, paren: string, width: number): string {
+    const avail = Math.max(0, width - 2);
+    const keepRoom = Math.min(H, w(header));
+    const keepParen = avail - w(paren) >= keepRoom;
+    const keepTrailer = avail - w(trailer) - (keepParen ? w(paren) : 0) >= keepRoom;
+    const room = avail - (keepParen ? w(paren) : 0) - (keepTrailer ? w(trailer) : 0);
+    return `• ${ellipsize(header, room)}${keepTrailer ? trailer : ''}${keepParen ? paren : ''}`;
+  }
+
+  /**
+   * 修前让位链参考实现（四级：全装 → 尾段先让 → 括号段退场尾段保留 → 活头独占 ellipsize、
+   * 尾段让）——律三「活头显示宽 ≤ H 时逐字等价」推论的对拍基准（按修前 `layout()` 字面手写；
+   * 末级取规范语义「括号与尾段皆让」，现码该级漏清尾段的残片另锁）。
+   */
+  function legacyRow(header: string, trailer: string, paren: string, width: number): string {
+    const avail = Math.max(0, width - 2);
+    const total = (segs: string[]): number => segs.reduce((sum, seg) => sum + w(seg), 0);
+    if (total([header, trailer, paren]) <= avail) return `• ${header}${trailer}${paren}`;
+    if (total([header, paren]) <= avail) return `• ${header}${paren}`;
+    if (total([header, trailer]) <= avail) return `• ${header}${trailer}`;
+    return `• ${ellipsize(header, avail)}`;
+  }
+
+  const rowOf = (line: TaskStatusLine, width: number): string => readRow(renderLine(line, width), 0, width);
+
+  /** 布局判定的私有读取面（measure 与 render 的单源 `layout()`——白盒直读） */
+  interface LayoutLike {
+    readonly leading: string;
+    readonly header: string;
+    readonly trailer: string;
+    readonly paren: string;
+    readonly inline: string;
+    readonly overflowLine: string | null;
+    readonly details: readonly string[];
+  }
+
+  it('【修前红·律一】思考相位详情行不受理：setDetailsText 供数后量高仍 1、无 `  └ `、零通知；出相位无陈详情复现；态① 同供数量高 2（对照）', () => {
+    const { line } = thinkingLine('先看配置');
+    let notified = 0;
+    line.onChange = () => {
+      notified += 1;
+    };
+    line.setDetailsText('然后核对迁移脚本');
+    expect(line.measure(60)).toBe(1);
+    const grid = renderRows(line, 60);
+    expect(grid.rows).toBe(1);
+    expect(readRow(grid, 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
+    expect(notified).toBe(0); // 不存不留零通知
+    // 「不存」直读位：供数被拒后详情位仍为空（态迁移连清对此断言不敏感——此处才是「不存」的锁）
+    expect((line as unknown as { detailsText: string | null }).detailsText).toBeNull();
+    // 纵深防御（layout 闸）：绕过 setter 直写详情——量高单源处仍不出行
+    // （与 setDetailsText 闸互为兜底；直写形本身由文末态① 对照自证——私有字段改名重构不空转）
+    (line as unknown as { detailsText: string | null }).detailsText = '绕过 setter 的详情';
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
+    (line as unknown as { detailsText: string | null }).detailsText = null;
+    // 思考相位供数后出相位：态迁移连清详情——量高 1、无 `  └ `（enterGenerating / enterWorking 两形）
+    line.setDetailsText('思考相位供数');
+    line.enterGenerating();
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
+    line.enterThinking();
+    line.setDetailsText('思考相位供数');
+    line.enterWorking();
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
+    // enterWorking 自身清详情：态① 带详情 → enterWorking（重入态①）——量高 1
+    line.setDetailsText('态① 的详情');
+    expect(line.measure(60)).toBe(2);
+    line.enterWorking();
+    expect(line.measure(60)).toBe(1);
+    // 对照：态① 受理详情行（供数位只在思考相位关闭）
+    line.setDetailsText('然后核对迁移脚本');
+    expect(line.measure(60)).toBe(2);
+    // 直写形自证：态① 同一直写形量高 2（上方思考相位的直写锁因而不是空转）
+    line.setDetailsText(null);
+    (line as unknown as { detailsText: string | null }).detailsText = '态① 直写';
+    expect(line.measure(60)).toBe(2);
+    (line as unknown as { detailsText: string | null }).detailsText = null;
+    line.setDetailsText('态① 带详情');
+    expect(line.measure(60)).toBe(2);
+    // 反向：态① 带详情 → enterThinking（态迁移连清）——详情位为空（直读——清位本身上锁）、量高 1、无详情行
+    line.enterThinking();
+    expect((line as unknown as { detailsText: string | null }).detailsText).toBeNull();
+    expect(line.measure(60)).toBe(1);
+    expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
+  });
+
+  it('【修前红·律一】思考相位内联溢出行不出：内联消息同行装不下量高仍 1（态① 对照 +1）', () => {
+    const { line } = thinkingLine('先看配置');
+    line.setInlineMessage('正在等待后台任务');
+    // 宽 44：活头 + 括号段同行、内联消息装不下——修前转 `  └ ` 另起一行（measure 2）
+    expect(line.measure(44)).toBe(1);
+    const grid = renderRows(line, 44);
+    expect(grid.rows).toBe(1);
+    expect(readRow(grid, 0, 44)).not.toContain('正在等待后台任务');
+    expect(readRow(grid, 0, 44)).toContain('(1m 02s · 按 ESC 取消对话)');
+    // 对照：态① 同供数溢出行在场
+    line.enterGenerating();
+    line.setInlineMessage(null);
+    line.enterWorking();
+    line.setInlineMessage('正在等待后台任务');
+    expect(line.measure(44)).toBe(2);
+  });
+
+  it('【修前红·律三】长活头先让：尾段与括号段保整、活头截到余量（修前长活头把两段整段挤掉）', () => {
+    const long = 'Let me list 18 frontend frameworks: React, Vue, Angular, Svelte, Solid.js, Next';
+    expect(w(long)).toBeGreaterThan(H);
+    const { line } = thinkingLine(long);
+    const width = 80;
+    const room = width - 2 - w(TRAILER) - w(PAREN); // 78 − 11 − 27 = 40
+    expect(room).toBeGreaterThanOrEqual(H);
+    expect(line.measure(width)).toBe(1);
+    expect(rowOf(line, width)).toBe(`• ${ellipsize(long, room)}${TRAILER}${PAREN}`);
+    // 修前形（修前红锚）：同活头同宽下括号段整段退场
+    expect(legacyRow(long, TRAILER, PAREN, width)).toBe(`• ${ellipsize(long, width - 2)}`);
+  });
+
+  it('【修前红·律三】两判据阈值边界（长活头 wH = 120 > H）：括号段界（宽 45 / 44）、括号段在场时尾段界（宽 56 / 55）、括号段退场后尾段界（宽 29 / 28）', () => {
+    const long = 'x'.repeat(120);
+    const rowAt = (width: number): string => rowOf(thinkingLine(long).line, width);
+    // (a) 括号段保整 ⇔ avail − w(括号段) ≥ H：宽 45 → 43 − 27 = 16 恰保整；宽 44 → 15 退场
+    expect(rowAt(45)).toBe(`• ${ellipsize(long, H)}${PAREN}`);
+    expect(rowAt(44)).not.toContain('取消对话');
+    // (b) 括号段在场时尾段保整 ⇔ avail − w(尾段) − w(括号段) ≥ H：宽 56 → 54 − 38 = 16 恰保整；宽 55 → 15 让
+    expect(rowAt(56)).toBe(`• ${ellipsize(long, H)}${TRAILER}${PAREN}`);
+    expect(rowAt(55)).toBe(`• ${ellipsize(long, 26)}${PAREN}`); // 活头余量 = avail − 括号段
+    // (c) 括号段退场后尾段保整 ⇔ avail − w(尾段) ≥ H：宽 29 → 27 − 11 = 16 恰保整；宽 28 → 15 让
+    expect(rowAt(29)).toBe(`• ${ellipsize(long, H)}${TRAILER}`);
+    expect(rowAt(28)).toBe(`• ${ellipsize(long, 26)}`);
+    // 括号段退场、尾段在场带宽内（宽 44）：活头余量 = avail − 尾段
+    expect(rowAt(44)).toBe(`• ${ellipsize(long, 31)}${TRAILER}`);
+  });
+
+  /** 批量扫描失配上报帽（条） */
+  const MISMATCH_REPORT_CAP = 40;
+
+  /** 网格级交叉核对抽样：每 16 列取一点（自宽 8 起） */
+  const gridSample = (width: number): boolean => (width - 8) % 16 === 0;
+
+  /** 扫描组合的供数参数（括号段四形 × 尾段三形——耗时位宽随括号段形） */
+  const scanParens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''] as const;
+  const scanTrailers = [TRAILER, ' · 本轮 5', ''] as const;
+  const elapsedOf = (paren: string): number | null =>
+    paren === '' ? null : paren.includes('1h') ? 3_600_000 : paren.includes('9s') ? 9_000 : 62_000;
+
+  /**
+   * 布局直读比对（批量）：对 (活头 × 括号段 × 尾段 × 屏宽) 全域逐点调私有 `layout()` 拼行，与参考
+   * 实现逐点比对，失配与律一不变量破坏累进 `mismatches` 后**只断言一次**——逐点 `expect` 在覆盖率
+   * 插桩下会使上万点的扫描撞 15s 用例超时（CI 实红过）；每点只调一次 `layout()`、定位标签惰性拼接。
+   * 每 16 列抽一点走网格渲染与 `measure()` 本尊交叉核对「布局直读 ≡ 渲染屏面」（屏面断言仍以
+   * 渲染为准，直读只是省成本的全域载体）。
+   */
+  function scanThinkingLayout(
+    reference: (header: string, trailer: string, paren: string, width: number) => string,
+    headers: readonly string[],
+    widths: readonly (readonly [number, number])[],
+  ): number {
+    const mismatches: string[] = [];
+    let compared = 0;
+    for (const paren of scanParens) {
+      for (const trailer of scanTrailers) {
+        for (const header of headers) {
+          const { line } = thinkingLine(header, {
+            turnTokens: trailer.slice(3),
+            elapsed: elapsedOf(paren),
+            hint: paren === '' ? '' : '按 ESC 取消对话',
+          });
+          const probe = line as unknown as { layout(w: number): LayoutLike };
+          for (const [from, to] of widths) {
+            for (let width = from; width <= to; width += 1) {
+              // 每点只调一次 layout()：量高由同一次直读推出（与 measure 同式——header 1 行 + 内联
+              // 溢出行 + 详情行数）；定位标签与失配描述按需惰性拼接（逐点拼串在插桩下是主要成本）
+              const layout = probe.layout(width);
+              const height = 1 + (layout.overflowLine !== null ? 1 : 0) + layout.details.length;
+              const actual = `• ${layout.leading}${layout.header}${layout.trailer}${layout.paren}${layout.inline}`;
+              const expected = reference(header, trailer, paren, width);
+              const sampled = gridSample(width);
+              const gridRow = sampled ? rowOf(line, width) : null;
+              if (
+                height !== 1 ||
+                actual !== expected ||
+                w(actual) > width ||
+                (gridRow !== null && (gridRow !== actual || line.measure(width) !== 1))
+              ) {
+                mismatches.push(
+                  `paren=${paren === '' ? '∅' : 'Y'} trailer=${trailer === '' ? '∅' : 'Y'} hdr=${w(header)} w=${width}: 量高=${height} |${actual}| ≠ |${expected}|${gridRow === null ? '' : gridRow === actual ? '' : ' 直读≠渲染屏面'}`,
+                );
+              }
+              compared += 1;
+            }
+          }
+        }
+      }
+    }
+    // 系统性失配时只报前 40 条加总数（逐条全打在插桩下可达数万条——CI 真红日志失控）
+    expect(
+      mismatches.length > MISMATCH_REPORT_CAP
+        ? [...mismatches.slice(0, MISMATCH_REPORT_CAP), `…共 ${mismatches.length} 条`]
+        : mismatches,
+    ).toEqual([]);
+    return compared;
+  }
+
+  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 260 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+    const compared = scanThinkingLayout(
+      specRow,
+      [
+        'x'.repeat(120),
+        '思'.repeat(80),
+        'Let me list 18 种前端框架各自最大的一个优点和一个缺点，每个一行。'.repeat(4),
+        'OK',
+        '思考中',
+      ],
+      [[8, 160]],
+    );
+    expect(compared).toBe(5 * 4 * 3 * 153);
+  });
+
+  it('【修前红（末级尾段残片）·律三推论不变锁】活头显示宽 ≤ H 时三段去留与修前让位链逐字等价（活头宽 1–16 × 屏宽 8–120 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+    const headers: string[] = [];
+    for (let hw = 1; hw <= H; hw++) {
+      for (const header of [
+        'x'.repeat(hw),
+        '思'.repeat(Math.ceil(hw / 2)),
+        `ab${'思'.repeat(Math.max(0, Math.floor((hw - 2) / 2)))}`,
+      ]) {
+        if (w(header) <= H) headers.push(header);
+      }
+    }
+    const compared = scanThinkingLayout(legacyRow, headers, [[8, 120]]);
+    expect(compared).toBeGreaterThan(10_000);
+  });
+
+  it('【修前红·顺带勘正】让位链末级尾段残片：态① 长工具名 / 态③ 携短因窄宽形——末级「括号与尾段皆让」后零半尾段', () => {
+    // 态①：活头 30 列（`⚙ ` + 27 + ` …`）在宽 40（avail 38）下四级皆装不下 → 末级；修前 trailerOut 未清
+    // → ` · 本轮 1` 接在占满余量的活头后越帽，被网格截成半尾段
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.enterWorking();
+    p.setElapsed(62_000);
+    p.setTurnTokens('本轮 1');
+    p.setHint('按 ESC 取消对话');
+    const toolHeader = `⚙ ${'x'.repeat(26)} …`; // 态① header 词 `⚙ 名 …`
+    line.setTool('x'.repeat(26));
+    // 活头单独装得下 avail（38）、连同尾段装不下——落末级
+    expect(w(toolHeader)).toBeLessThanOrEqual(38);
+    expect(w(toolHeader) + w(' · 本轮 1')).toBeGreaterThan(38);
+    let row = rowOf(line, 40);
+    expect(w(row)).toBeLessThanOrEqual(40);
+    expect(row).toBe(`• ${toolHeader}`);
+    expect(row).not.toContain('本轮');
+    // 态③携长因 + 窄宽 → 末级（原因段帽截断恰占满余量——倒计时段整段落行外、修前亦无残片；守成断言）
+    line.enterRetry(2, 3, p.now() + 3_000, 'r'.repeat(80));
+    row = rowOf(line, 40);
+    expect(w(row)).toBeLessThanOrEqual(40);
+    expect(row).not.toContain('后'); // 零半倒计时段
+    expect(row).toContain('重试中 第 2/3 次');
+    // 态③携短因窄宽——残片实际可见形（修前行尾出 `第 2/3 次 ·` / ` · 3s` 半倒计时段）
+    line.enterRetry(2, 3, p.now() + 3_000, 'x');
+    expect(rowOf(line, 26)).toBe('• ⚠ x · 重试中 第 2/3 次');
+    expect(rowOf(line, 30)).toBe('• ⚠ x · 重试中 第 2/3 次');
+    // 态① 默认头窄宽（修前行尾 ` · 本`）/ 态② generating 窄宽（修前 ` · 本` 同形）/ 态③ 无因窄宽
+    // （修前行尾 ` · ` / ` · 3s`）——规范 ⑦(d) 点名的其余可见形
+    line.enterWorking();
+    expect(rowOf(line, 16)).toBe('• 正在对话中');
+    line.enterGenerating();
+    expect(rowOf(line, 12)).toBe('• 生成中');
+    line.enterRetry(1, 3, p.now() + 3_000);
+    expect(rowOf(line, 22)).toBe('• 重试中 第 1/3 次');
   });
 });

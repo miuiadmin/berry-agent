@@ -7,7 +7,8 @@
  * 未按按键）。修前根因在 `MainScreen.setFixed`（见同目录 main-screen-grow.test.ts 头注）；
  * 本件锁编排层真实帧序下的触发面——底部区域变高的那一刻（前三条零按键、第四条含击键）：
  *  - 工具回合：正文 → 工具调用边界任务行恢复 +1；
- *  - 交错思考：正文之后再入思考段，思考详情行到位使任务行增高；
+ *  - 交错思考：正文之后再入思考段，任务行由 R80 隐藏复见 +1（2026-12-09 思考相位任务行
+ *    稳定呈现律前为「思考详情行到位使任务行增高 +2」——思考详情供数位已退役）；
  *  - 面板弹出：工具进度面板首 update（+N 行）；
  *  - 流式中键入多行稿：输入框变高（用户击键触发面）。
  *
@@ -91,19 +92,36 @@ interface Anomaly {
   readonly detail: string;
 }
 
+/** 屏面几何快照（Harness.geometry 返回形） */
+type ScreenGeometry = {
+  readonly task: number;
+  readonly taskRows: number;
+  readonly comp: number;
+  readonly fixed: number;
+  readonly scrollback: number;
+  readonly label: number;
+};
+
 class Harness {
-  readonly io = new MemoryTerminalIO(COLS, ROWS);
+  readonly io: MemoryTerminalIO;
   readonly anomalies: Anomaly[] = [];
   private readonly clock = new ManualClock();
   private readonly backend: TuiBackend;
-  private readonly term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true, scrollback: 5000 });
+  private readonly term: Terminal;
   private frameIdx = 0;
-  private regionBottom1 = ROWS;
+  private regionBottom1: number;
   /** 已定稿标记（所属消息 message_end 时在缓冲的标记）——「不丢」只对它们查 */
   private readonly committed = new Set<string>();
   private step = 0;
 
-  constructor() {
+  /** 列 / 行缺省 = 模块常量（80×24）；宽形回放锁另传（如 120×40——律与宽度无关的回放证据） */
+  constructor(
+    cols: number = COLS,
+    private readonly rows: number = ROWS,
+  ) {
+    this.io = new MemoryTerminalIO(cols, rows);
+    this.term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 5000 });
+    this.regionBottom1 = rows;
     this.backend = new TuiBackend(this.io, {
       externalEditor: async () => ({ status: 'missing-editor' as const }),
       schedule: this.clock.schedule,
@@ -141,6 +159,37 @@ class Harness {
     return marks;
   }
 
+  /**
+   * 屏面几何快照（思考相位任务行稳定呈现律的屏面回放锁用——07 篇 L271 批注 2026-12-09）：
+   * 任务行行位与行数（`•` 起头行起、至输入框行前的连续非空行）、输入框行（自屏底起首个
+   * `›` 起头行）、固定区行数、scrollback 行数（全缓冲 − 视口）、`思考中` 标签行位（缺席 −1）。
+   */
+  geometry(): ScreenGeometry {
+    const all = this.bufferLines();
+    const view = all.slice(Math.max(0, all.length - this.rows));
+    let comp = -1;
+    for (let y = view.length - 1; y >= 0; y--) {
+      if ((view[y] ?? '').startsWith('›')) {
+        comp = y;
+        break;
+      }
+    }
+    const task = view.findIndex((line) => line.startsWith('•'));
+    let taskRows = 0;
+    for (let y = task; y >= 0 && y < comp; y++) {
+      if ((view[y] ?? '').trim() === '') break;
+      taskRows += 1;
+    }
+    return {
+      task,
+      taskRows,
+      comp,
+      fixed: comp >= 0 ? this.rows - comp : 0,
+      scrollback: Math.max(0, all.length - this.rows),
+      label: view.findIndex((line) => line.startsWith('思考中')),
+    };
+  }
+
   /** 某一固定串在全缓冲（scrollback + 视口）的出现行数——单行输出标记的终态计数断言用 */
   countLinesContaining(text: string): number {
     return this.bufferLines().filter((line) => line.includes(text)).length;
@@ -160,12 +209,12 @@ class Harness {
     // 跟踪最近一次写出的 DECSTBM bottom（1 基）——间隔行 0 基行号与之相等
     const re = /\x1b\[(\d+);(\d+)r|\x1b\[r/gu;
     for (let m = re.exec(fresh); m !== null; m = re.exec(fresh))
-      this.regionBottom1 = m[2] !== undefined ? Number(m[2]) : ROWS;
+      this.regionBottom1 = m[2] !== undefined ? Number(m[2]) : this.rows;
     await new Promise<void>((resolve) => this.term.write(fresh, () => resolve()));
     this.check(`#${this.step} ${label}`);
   }
 
-  /** 全缓冲行（scrollback + 视口——视口恒末 ROWS 行） */
+  /** 全缓冲行（scrollback + 视口——视口恒末 this.rows 行） */
   private bufferLines(): string[] {
     const active = this.term.buffer.active;
     return Array.from({ length: active.length }, (_, y) => active.getLine(y)?.translateToString(true) ?? '');
@@ -173,7 +222,7 @@ class Harness {
 
   private check(at: string): void {
     const all = this.bufferLines();
-    const base = Math.max(0, all.length - ROWS);
+    const base = Math.max(0, all.length - this.rows);
     const view = all.slice(base);
     const counts = new Map<string, number>();
     for (const line of all) {
@@ -188,10 +237,10 @@ class Harness {
       }
     }
     const gap = this.regionBottom1;
-    if (gap > 0 && gap < ROWS && (view[gap] ?? '').trim() !== '') {
+    if (gap > 0 && gap < this.rows && (view[gap] ?? '').trim() !== '') {
       this.anomalies.push({ at, kind: 'gap-dirty', detail: `间隔行 v${gap} = |${view[gap]}|` });
     }
-    for (let i = 1; i < ROWS; i++) {
+    for (let i = 1; i < this.rows; i++) {
       const a = (view[i - 1] ?? '').trim();
       const b = (view[i] ?? '').trim();
       if (a.length >= 4 && a === b) this.anomalies.push({ at, kind: 'adjacent', detail: `v${i - 1}===v${i} |${a}|` });
@@ -300,7 +349,7 @@ async function normalTurn(h: Harness, t: number, answer: string, withTool = fals
   await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
 }
 
-/** 交错思考回合：思考 → 正文 → 再入思考段（详情行到位使任务行增高）→ 续正文；可选工具进度面板 6 行 */
+/** 交错思考回合：思考 → 正文 → 再入思考段（任务行复见 +1 使固定区增高）→ 续正文；可选工具进度面板 6 行 */
 async function interleavedTurn(h: Harness, t: number, withToolPanel: boolean): Promise<void> {
   await h.emit(`user message_end ${t}`, {
     type: 'message_end',
@@ -453,7 +502,7 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
     expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
   });
 
-  it('交错思考回合（正文之后再入思考段——思考详情行到位使任务行增高）：标记不丢不重、间隔行素空（修前红：相邻两行同文）', async () => {
+  it('交错思考回合（正文之后再入思考段——任务行复见 +1 使固定区增高）：标记不丢不重、间隔行素空（修前红：相邻两行同文）', async () => {
     const h = new Harness();
     await fillScreen(h);
     for (const t of [1, 2]) await interleavedTurn(h, t, false);
@@ -505,5 +554,93 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
     // 「隔一行多一份截断残片」在 xterm-headless 下不复现，由真 tmux 腿坐实）；计数断言
     // 独立于上面的已定稿账，重影形一旦在本装置出现即直接可见
     expect(h.countLinesContaining('#SINGLE#')).toBe(1);
+  });
+});
+
+describe('思考相位任务行稳定呈现律——屏面回放锁（07 篇 L271 批注 2026-12-09；真后端 + inline 主屏 + xterm 全序列回放）', () => {
+  /** 句读与行界密集的思考文本：句读落行中 / 句读恰落行尾 / 新行起头三形反复（修前逐 delta 翻转详情行） */
+  const THINK = [
+    '先看配置文件。然后核对迁移脚本与连接串。最后给出初步结论。',
+    '继续核对工具调用的参数。接着确认返回值',
+    '与预期一致。复查边界条件！完毕',
+    'OK. Now check the tool arguments. Verify the results. Finally.',
+  ].join('\n');
+
+  /** 逐 token 流思考（每 token 落帧后取屏面几何）；返回逐帧几何序列 */
+  async function streamThinking(h: Harness): Promise<ScreenGeometry[]> {
+    await h.emit('user message_end', {
+      type: 'message_end',
+      message: { role: 'user', content: '#U90# 交错句读的思考回合', timestamp: 90 } as unknown as AgentMessage,
+    });
+    await h.emit('agent_start', { type: 'agent_start' });
+    await h.emit('turn_start', { type: 'turn_start', turn: 1 });
+    await h.emit('message_start', { type: 'message_start', role: 'assistant' });
+    const geometries: ScreenGeometry[] = [];
+    let th = '';
+    for (const tk of tokens(THINK)) {
+      th += tk;
+      await h.emit('thinking delta', {
+        type: 'message_update',
+        role: 'assistant',
+        partial: assistant([{ type: 'thinking', thinking: th }]),
+      });
+      geometries.push(h.geometry());
+    }
+    return geometries;
+  }
+
+  /** 逐帧几何断言：思考流式期屏面零几何变化 */
+  function expectFrozen(geometries: readonly ScreenGeometry[]): void {
+    expect(geometries.length).toBeGreaterThan(20); // 序列够长——句读 / 行界三形均已走到
+    const first = geometries[0]!;
+    expect(first.task).toBeGreaterThanOrEqual(0); // 任务行在场
+    expect(first.taskRows).toBe(1); // 律一·量高恒一
+    for (const [i, geo] of geometries.entries()) {
+      expect({ ...geo, i }, `frame ${i}`).toEqual({ ...first, i }); // 行位行数 / scrollback / 标签行位逐帧恒定
+    }
+  }
+
+  it('【修前红】非满屏：思考流式期任务行行位行数恒定、`思考中` 标签行位恒定、scrollback 零增量', async () => {
+    const h = new Harness();
+    const geometries = await streamThinking(h);
+    h.stop();
+    expectFrozen(geometries);
+    expect(geometries[0]!.scrollback).toBe(0);
+    expect(geometries[0]!.label).toBeGreaterThanOrEqual(0); // 非满屏：标签行在场且位恒
+  });
+
+  it('【修前红】宽形 120×40 满屏：思考流式期任务行行位行数恒定、scrollback 零增量（修前详情折行多行）', async () => {
+    const h = new Harness(120, 40);
+    expect(h.io.size()).toEqual({ columns: 120, rows: 40 });
+    await fillScreen(h);
+    const before = h.geometry().scrollback;
+    const geometries = await streamThinking(h);
+    h.stop();
+    expect(geometries[0]!.scrollback).toBeGreaterThan(before); // 满屏前置成立
+    expectFrozen(geometries);
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+  });
+
+  it('【修前红】宽形 120×40 非满屏：思考流式期任务行行位行数恒定、`思考中` 标签行位恒定、scrollback 零增量（修前详情折行时至 4 行）', async () => {
+    const h = new Harness(120, 40);
+    expect(h.io.size()).toEqual({ columns: 120, rows: 40 }); // 自证维度（Harness 缺省回常量时本锁即红）
+    const geometries = await streamThinking(h);
+    h.stop();
+    expectFrozen(geometries);
+    expect(geometries[0]!.scrollback).toBe(0);
+    expect(geometries[0]!.label).toBeGreaterThanOrEqual(0); // 宽形非满屏：标签行在场且位恒
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+  });
+
+  it('【修前红】满屏：思考流式期任务行行位行数恒定、scrollback 零增量（修前详情行翻转逐次推史入 scrollback）', async () => {
+    const h = new Harness();
+    await fillScreen(h);
+    const before = h.geometry().scrollback;
+    const geometries = await streamThinking(h);
+    h.stop();
+    // 满屏前置成立：提问消息块已入史（事件驱动——思考流式期之前）
+    expect(geometries[0]!.scrollback).toBeGreaterThan(before);
+    expectFrozen(geometries); // 逐帧几何全等——含 scrollback 行数：思考 delta 零推史
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
   });
 });

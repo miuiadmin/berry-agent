@@ -30,7 +30,7 @@ import {
   DANGER_CONFIRM_WARNING,
   dangerConfirmPolicyChangeLine,
 } from '../panels/danger-tier-confirm.js';
-import { CellGrid, ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
+import { CellGrid, ansiColor, colorRgb, ellipsize, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import { AskQueue } from '../../ask-queue.js';
 import { UiCore } from '../../ui-core.js';
@@ -16974,37 +16974,55 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     expect(frame2).not.toContain('⚠');
   });
 
-  it('【R78】思考流式摘要：首句为活头、后续句入详情行（量高 2——详情在场）；text 尾块 / message_end 清详情', () => {
-    const { io, backend } = makeBackend();
+  it('【思考相位任务行稳定呈现律·修前红】多句思考 message_update 序列（句读落行中 / 句读恰落行尾 / 新行起头 / 句读后文字超宽折行）：任务行量高恒 1、段高恒 1、活头 = 整行单行化形、帧内无 `  └ `', () => {
+    // 2026-12-09（07 篇 L271 批注）：R78「思考后续句入详情行」供数位退役——修前首句为活头、
+    // 后续句入详情行，量高随句读与行界逐 delta 在 1 / 2（折行时至 4）间翻转，固定区每变一行
+    // 主屏尾段即整段重排（`思考中` 标签行闪烁的根因）
+    const { io, backend, pump } = makeInteractive({}, 40);
+    const probe = probeLayout(backend);
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['先看配置文件。然后核对迁移脚本与连接串'], []),
-    });
-    const frame = stripAnsi(io.bytes);
-    expect(frame).toContain('• 先看配置文件。'); // 任务行活头 = 首句（`• ` 前缀——Phase 0 P0-D 后同帧尾窗另含思考块头行，收窄到任务行面）
-    // 详情行是 header 行之下的另一行：`  └ ` 首行形上屏（R78 × 屏幕 B4 合流起 layoutFixed
-    // 按 taskLine.measure 给行——修前固定区只给 1 行、详情行不可见；差分帧内相邻屏行
-    // 无换行分隔，故以 `  └ ` 转折前缀切分：前缀之前 = header 行、之后 = 详情行）
-    const detailIdx = frame.indexOf('  └ 然后核对迁移脚本与连接串');
-    expect(detailIdx).toBeGreaterThan(0);
-    const headerIdx = frame.indexOf('• 先看配置文件。');
-    expect(headerIdx).toBeLessThan(detailIdx);
-    // header 行（`• ` 起、`  └ ` 止）内不含详情句
-    expect(frame.slice(headerIdx, detailIdx)).not.toContain('然后核对迁移脚本');
-    expect(taskLineOf(backend).measure(80)).toBe(2); // 详情在场：header + 1 行详情
-    // 无句读长句：整行当头、无详情
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['没有任何句读的长句继续'], []),
-    });
-    expect(taskLineOf(backend).measure(80)).toBe(1);
-    expect(stripAnsi(io.bytes)).toContain('• 没有任何句读的长句继续');
+    // 期望活头 = 末思考块最新摘要行（最后一条非空行）整行的单行化形（律二——latest_summary_line 律）
+    const latestLine = (text: string): string => {
+      for (const line of text.split(/\r?\n/).reverse()) if (line.trim() !== '') return line.trim();
+      return '';
+    };
+    const cases: readonly (readonly [string, string])[] = [
+      ['句读落行中', '先看配置。然后核对迁移脚本与连接串'], // 修前：首句活头 + 详情 1 行（量高 2）
+      ['句读恰落行尾', '先看配置文件，再核对迁移脚本。'],
+      ['新行起头', '先看配置文件，再核对迁移脚本。\n继续核对'], // 活头随行界迁到新行
+      // 非周期长行（周期文本会让中段子串在别处重复命中——锚失去唯一性）
+      [
+        '句读后文字超宽折行',
+        '先看配置。然后逐项核对迁移脚本与数据库连接串的取值，再检查回滚预案与监控告警是否齐备，最后整理成清单归档备查',
+      ], // 修前：详情 3 行（量高 4）
+    ];
+    for (const [label, thinking] of cases) {
+      io.bytes = '';
+      emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([thinking], []) });
+      pump();
+      expect(taskLineOf(backend).measure(80), label).toBe(1); // 律一·量高恒一
+      expect(probe.seen.at(-1)?.heights.task, label).toBe(1); // 任务行段高恒 1
+      const frame = stripAnsi(io.bytes);
+      expect(frame, label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
+      // 律二·活头整行：任务行本体上的活头段（自 `• ` 起、至尾段 ` · 本轮` 或括号段 ` (` 起头止）
+      // 须 === 整行单行化形，或 === 该形按自身显示宽的合法省略形（ellipsize）——拆首句 / 截短 /
+      // 前缀后缀拼接 / 字符抽换诸形皆不满足。取任务行本体比对（同帧转录区标签行含思考首行预览，
+      // 裸 toContain 会假绿）；帧内行不一定换行分隔（任务行可与输入框行粘连）——于首个输入提示符
+      // 或标签行起头处截断
+      const whole = latestLine(thinking);
+      const rawRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
+      const taskRow = rawRow.split(/› |思考中 · /)[0] ?? '';
+      const shown = taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
+      // 期望 = 按本帧活头余量的精确形：整行装得下取整行，否则取该余量下的合法省略形——后端自行
+      // 预截（任意长度的 ellipsize 帽）即失配
+      const rest = taskRow.slice(2 + shown.length); // 同行其余段（尾段 / 括号段 / 内联）
+      const room = io.size().columns - 2 - stringWidth(rest);
+      expect(shown, `${label}: |${shown}| vs |${whole}| (room=${room})`).toBe(
+        stringWidth(whole) <= room ? whole : ellipsize(whole, room),
+      );
+    }
+    backend.stop();
   });
 
   it('【R78】工具已在进度面板建行 → 详情行不出该工具行（面板尾行已呈现——避免双显）', () => {
@@ -17327,10 +17345,12 @@ describe('R78 × 屏幕 B4 合流：layoutFixed 任务行按量高给位与让�
     pump();
     expect(seen.at(-1)?.taskHeight).toBe(1);
     expect(io.bytes).not.toContain('  └ ');
-    // 思考摘要活头 + 后续长句（≥ 3 折行）→ 详情 3 行（帽 3）：段高 4、`  └ ` 首行 + 4 空格续行上屏
-    emit(backend, { type: 'message_start', role: 'assistant' });
+    // 详情 3 行 → 段高 4、`  └ ` 首行 + 4 空格续行上屏。载体 = 任务行组件供数位直驱（态①
+    // 受理详情行）：思考供数位已于 2026-12-09（律一·量高恒一）退役，编排层现码零多行
+    // 详情供数位——本锁只守 layoutFixed「任务行按量高给位」的帧证据
+    const taskLineProbe = (backend as unknown as { taskLine: { setDetailsText(text: string): void } }).taskLine;
     const tail = '后续句'.repeat(60); // 180 字 → 内容宽 76 → 3 折行
-    emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([`先看配置。${tail}`], []) });
+    taskLineProbe.setDetailsText(tail);
     pump();
     expect(taskLineOf(backend).measure(80)).toBe(4);
     expect(seen.at(-1)?.taskHeight).toBe(4);
@@ -17339,7 +17359,7 @@ describe('R78 × 屏幕 B4 合流：layoutFixed 任务行按量高给位与让�
     // 4 空格续行两行（帽 3 行 = 首行 + 2 续行；CJK 按字素硬折——续行首字随折点浮动，以 4 空格前缀 + 尾句字锚定）
     expect(frame.match(/    [后续句]/g)?.length ?? 0).toBe(2);
     expect(frame).toMatch(/后续…› 输入消息…/); // 末行 `…` 收口（帽 3 行末行省略号）后接编辑器行
-    // 详情收场（message_end → 态① 清详情）：段高回 1
+    // 详情收场（态迁移连清详情）：段高回 1
     emit(backend, {
       type: 'message_end',
       message: mixedSnapshot([`先看配置。${tail}`], ['答']),
@@ -21542,20 +21562,14 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     expect(taskSeg?.height).toBe(3);
     expect(res.layout.total).toBeLessThanOrEqual(16);
 
-    // 端到端 owned 驱动锁：思考摘要携后续句 → taskRows = 2，详情行真实呈现不截断
+    // 端到端 owned 驱动锁：任务行携详情行（态① 组件供数位直驱——思考供数位已于
+    // 2026-12-09 律一退役）→ taskRows = 2，详情行真实呈现不截断
     const rig = makeModeRig('owned', {}, 24);
     const probe = probeLayout(rig.backend);
     emit(rig.backend, { type: 'agent_start' });
-    emit(rig.backend, { type: 'message_start', role: 'assistant' });
-    emit(rig.backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: {
-        role: 'assistant',
-        content: [{ type: 'thinking', thinking: '正在分析渲染物理。第二步检查详情行截断。' }],
-        timestamp: 1,
-      },
-    });
+    (rig.backend as unknown as { taskLine: { setDetailsText(text: string): void } }).taskLine.setDetailsText(
+      '第二步检查详情行截断。',
+    );
     rig.pump();
     expect(probe.seen.at(-1)!.heights.task).toBe(2);
     expect(seen(rig.io.bytes)).toContain('第二步检查详情行截断');

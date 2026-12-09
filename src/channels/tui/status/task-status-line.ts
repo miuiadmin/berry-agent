@@ -43,12 +43,29 @@
  *
  * **状态详情行**（R78——Codex `status_indicator_widget.rs:47-48, :135-153,
  * :190-214, :262-267`）：header 行下可选详情行——`  └ ` dim 首行 + 4 空格 dim
- * 续行、按词折、帽 3 行末行 `…`、空详情零占行；供数 = 思考流式摘要活头之外
- * 的后续句（splitThinkingSummary——L351 对端）与工具末行输出（进度面板已为
- * 该工具建行时 backend 跳过）；行尾通用内联消息位 `(…) · {msg}` dim（装不下
- * 整段时转 `  └ ` 另起一行——对标 hook_overflow 同律）。量高随行数
- * （measure = 1 + 详情行数）——固定区布局须按 measure 给行（只给 1 行时
- * render 只写 header 行，不越 region）。
+ * 续行、按词折、帽 3 行末行 `…`、空详情零占行；行尾通用内联消息位 `(…) · {msg}`
+ * dim（装不下整段时转 `  └ ` 另起一行——对标 hook_overflow 同律）。量高随行数
+ * （measure = 1 + 内联溢出行 + 详情行数）——固定区布局须按 measure 给行（只给
+ * 1 行时 render 只写 header 行，不越 region）。〔2026-12-09 思考相位任务行稳定
+ * 呈现律（07 篇 L271 批注）——R78「思考流式摘要后续句入详情行」供数位退役：
+ * 思考相位只收活头，详见下段。〕
+ *
+ * **思考相位任务行稳定呈现律**（2026-12-09——07 篇 L271 批注；用户真机报
+ * 「思考中随模型实时输出行数逐 delta 跳动闪烁」）：
+ * - 律一·量高恒一：态② thinking 在场时量高恒 1 行——思考相位只收活头，详情行
+ *   与内联溢出行**不受理、不出行**（`setDetailsText` 思考相位忽略；`layout`
+ *   思考相位详情行集恒空、溢出行恒缺席——`measure` 与 `render` 同源）。修前
+ *   思考后续句入详情行令量高随句读与行界逐 delta 在 1 / 2 行（折行时至 4）间
+ *   翻转，固定区每变一行主屏尾段即整段重排（任务行行位上下跳、标签行消失／复现）。
+ * - 律二·活头整行：活头 = 末思考块最新摘要行整行（backend 消毒 + 单行化后
+ *   注入——本件零拆句知识，`splitThinkingSummary` 已删除）。
+ * - 律三·活头先让（`thinkingHeaderLayout`）：思考相位让位取「段保整判据 + 活头
+ *   截余量」——括号段 / 尾段保整 ⇔ 保整后活头余量 ≥ min(保段余量, 活头宽)；活头
+ *   = ellipsize(活头, 余量)。计时与中断提示在活头余量充足时恒可见（活头取自模型
+ *   思考行、长度不可控）；活头宽 ≤ 保段余量时与原四级让位链逐字等价。其余态让位
+ *   链语义不变（末级漏清尾段的残片同批勘正）。
+ * - 通则·流式期固定区几何稳定：delta 驱动的供数位只许行内变文、不许改固定区
+ *   行数——本件内凡随 delta 重供数的位（活头、本轮段、耗时段）均不得改量高。
  *
  * 供数器（elapsed/turnTokens/interruptHint/now）全注入——本件零装配知识，测试
  * 确定性前提（件内零自驱时钟，与 StatusLine 同律）。
@@ -103,33 +120,12 @@ export const COMPACTION_DETAILS = '腾出空间以继续';
 /** 态③ 携因头符（九符闭集 ⚠ 位——与 notify warn 档同符；态④「⚠ dim 进状态行」自 R81 由此兑现） */
 const RETRY_WARN_MARK = '⚠';
 
-/** 句读切分（活头 = 首句、后续句入详情行）：CJK 句末符即切；ASCII 句末符须后随空白或行尾 */
-const SENTENCE_END_RE = /[。！？]|[.!?](?=\s|$)/g;
-
 /**
- * 思考流式摘要拆分（R78——L351「活头之外的后续句入任务状态行详情行」对端）：
- * 首句为活头（header），其后的后续句归详情（details；无后续句 null）。ASCII
- * 句点避坑两形：单字母缩写（`e.g.`）与列表序号（`1. Do`）不切——句点前为
- * 单字母／数字且再前为行首或空白时续扫。输入须已单行化（backend singleLineHeader）。
+ * 思考相位活头保段余量（律三——07 篇 L271 批注 `H`）：段保整的代价上限——尾段 / 括号段
+ * 保整后活头余量低于此列数即让该段（活头本就不超该余量时整段保整）。CJK 8 字 /
+ * ASCII 16 字符：低于此活头不可读，不如让段退场换活头整行宽。
  */
-export function splitThinkingSummary(line: string): { readonly header: string; readonly details: string | null } {
-  const text = line.trim();
-  if (text === '') return { header: '', details: null };
-  SENTENCE_END_RE.lastIndex = 0;
-  for (let match = SENTENCE_END_RE.exec(text); match !== null; match = SENTENCE_END_RE.exec(text)) {
-    const at = match.index;
-    if (match[0] === '.') {
-      const prev = at > 0 ? text[at - 1]! : '';
-      const before = at > 1 ? text[at - 2]! : ' ';
-      // 缩写（e.g. / i.e.）与序号（1. / 2.）形不切——句点前为单字母/数字且其前为空白、行首或另一句点
-      if ((/[a-z]/i.test(prev) || /[0-9]/.test(prev)) && (before === ' ' || before === '.')) continue;
-    }
-    const header = text.slice(0, at + match[0].length).trimEnd();
-    const details = text.slice(at + match[0].length).trim();
-    return { header, details: details === '' ? null : details };
-  }
-  return { header: text, details: null };
-}
+const THINKING_HEADER_KEEP_COLS = 16;
 
 /** 任务行态 + 离场态（idle = 零高度缺席；注⑪⑦：streaming 拆 thinking/generating 双态；R79：第五态 compacting） */
 export type TaskLineState = 'idle' | 'working' | 'thinking' | 'generating' | 'retrying' | 'error' | 'compacting';
@@ -164,6 +160,44 @@ interface HeaderLayout {
   readonly details: readonly string[];
 }
 
+/**
+ * 思考相位让位（律三·活头先让——07 篇 L271 批注 2026-12-09 (a)(b)(c)）：两判据定
+ * 段去留、活头截余量。活头取自模型思考行、长度不可控；计时与中断提示（括号段）是
+ * 状态行核心可供性，活头为辅助语境——故长活头先让。
+ * - (a) 括号段保整 ⇔ `avail − w(括号段) ≥ min(H, wH)`，否则整段退场（不截半括号）；
+ * - (b) 尾段保整 ⇔ `avail − w(尾段) − (括号段保整 ? w(括号段) : 0) ≥ min(H, wH)`，
+ *   否则让（在括号段去留定后判）；
+ * - (c) 活头 = `ellipsize(活头, avail − 保整段宽之和)`（不超宽原样）。
+ * `min(H, wH)` 项 = 活头全文本就装得下该余量时整段保整（无挤压即无让位）——推论：
+ * 活头宽 ≤ `H` 时三段去留与原四级让位链逐字等价（含兜底词「思考中」）。
+ * 宽度轴去留序：括号段保整随 `avail` 单调（缺席 → 保整不回翻）；尾段在括号段去留不变的单调区内
+ * 单调——括号段由退场转保整的翻转点上尾段可由保整改让、宽度续增后复保（修前四级链在
+ * 宽度轴上同序）；输出恒单行（任何宽度量高 1）。
+ * 纯函数（measure 与 render 同源调用）。
+ */
+function thinkingHeaderLayout(
+  header: string,
+  trailer: string,
+  paren: string,
+  avail: number,
+): { readonly header: string; readonly trailer: string; readonly paren: string } {
+  // 保段余量：活头比 H 窄时取活头自身宽——活头全文装得下即整段保整
+  const keepRoom = Math.min(THINKING_HEADER_KEEP_COLS, stringWidth(header));
+  const parenWidth = stringWidth(paren);
+  const trailerWidth = stringWidth(trailer);
+  // (a) 括号段保整判据
+  const keepParen = avail - parenWidth >= keepRoom;
+  // (b) 尾段保整判据（括号段去留定后判）
+  const keepTrailer = avail - trailerWidth - (keepParen ? parenWidth : 0) >= keepRoom;
+  // (c) 活头截余量（两判据成立时余量 ≥ keepRoom ≥ 0）
+  const room = Math.max(0, avail - (keepParen ? parenWidth : 0) - (keepTrailer ? trailerWidth : 0));
+  return {
+    header: ellipsize(header, room),
+    trailer: keepTrailer ? trailer : '',
+    paren: keepParen ? paren : '',
+  };
+}
+
 /** 任务状态行（量高随态：忙态/终态 header 1 行 + 可选详情行、闲态 0 行——零高度缺席律） */
 export class TaskStatusLine implements Renderable {
   /** 状态变更通知（装配层接重绘请求） */
@@ -174,7 +208,7 @@ export class TaskStatusLine implements Renderable {
   /** 态② 思考活状态头（message_update 末思考块最新摘要行——backend 派生注入；
    * null = 缺席兜底「思考中」——挖掘 31 轮 [2] 词面律） */
   private thinkingHeader: string | null = null;
-  /** 详情行文本（R78——思考后续句 / 工具末行输出 / 态⑤ 固定详情；null = 零占行） */
+  /** 详情行文本（R78——事件驱动供数位：工具末行输出 / 态⑤ 固定详情；思考相位不受理〔律一〕；null = 零占行） */
   private detailsText: string | null = null;
   /** 行尾内联消息（R78 通用供数位——`(…) · msg` dim；null = 缺席） */
   private inlineMessage: string | null = null;
@@ -255,7 +289,7 @@ export class TaskStatusLine implements Renderable {
     this.indicatorStyle = style;
   }
 
-  /** 量高：闲态零高度缺席、流式尾在场隐藏期零高度（R80）、其余 header 1 行 + 内联溢出行 + 详情行（R78） */
+  /** 量高：闲态零高度缺席、流式尾在场隐藏期零高度（R80）、思考相位恒 1 行（律一——详情行与内联溢出行不出）、其余态 header 1 行 + 内联溢出行 + 详情行（R78） */
   measure(width: number): number {
     if (this.state === 'idle' || this.streamTailHidden || width <= 0) return 0;
     const layout = this.layout(width);
@@ -288,7 +322,7 @@ export class TaskStatusLine implements Renderable {
     if (this.state === 'compacting') return;
     this.state = 'working';
     this.thinkingHeader = null;
-    this.detailsText = null; // 思考后续句随活头清（R78）
+    this.detailsText = null; // 详情行连清（态迁移连清律）
     if (visibleNow) this.streamTailHidden = false;
     this.onChange?.();
   }
@@ -334,13 +368,13 @@ export class TaskStatusLine implements Renderable {
 
   /** 态② 思考中（注⑪⑦ 细分双态之一——message_start 起跑缺省 / thinking 尾块
    * 维持；assistant 流式窗口开，message_end 归态①）。活头重置（新段起步语义
-   * ——块界清头重建的组件半边，backend 下一 delta 重提）；R80：纯思考期状态行
+   * ——块界清头重建的组件半边，backend 下一条带可读行的 update 重提）；R80：纯思考期状态行
    * 在场——enterThinking 连清隐藏位 */
   enterThinking(): void {
     if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'thinking';
     this.thinkingHeader = null;
-    this.detailsText = null; // 详情行随活头重建（R78——backend 下一 delta 重提）
+    this.detailsText = null; // 详情行连清（态迁移连清律——思考相位本就不受理详情）
     this.retryReason = null;
     this.streamTailHidden = false;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
@@ -353,7 +387,7 @@ export class TaskStatusLine implements Renderable {
     if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'generating';
     this.thinkingHeader = null; // 活头退场（text 相位只辖 thinking 词面——挖掘 31 轮 [2]）
-    this.detailsText = null; // 思考后续句随活头退场（R78）
+    this.detailsText = null; // 详情行连清（态迁移连清律）
     this.retryReason = null;
     if (streamTailHidden !== undefined) this.streamTailHidden = streamTailHidden;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
@@ -455,12 +489,14 @@ export class TaskStatusLine implements Renderable {
   }
 
   /**
-   * 详情行文本（R78——供数 = 思考流式摘要活头之外的后续句 / 工具末行输出〔进度
-   * 面板已为该工具建行时 backend 不调〕；backend 已消毒单行化）：null/空白 =
-   * 零占行；同值零通知。态⑤ 守恒——压缩在场详情固定「腾出空间以继续」，外部供数忽略。
+   * 详情行文本（R78——供数 = 工具末行输出〔进度面板已为该工具建行时 backend 不调〕
+   * 等事件驱动供数位；backend 已消毒单行化）：null/空白 = 零占行；同值零通知。
+   * 态⑤ 守恒——压缩在场详情固定「腾出空间以继续」，外部供数忽略。
+   * 态② thinking 不受理（律一·量高恒一——2026-12-09 思考相位任务行稳定呈现律：
+   * 思考供数位退役，不存不留零通知，态迁移后无陈详情复现）。
    */
   setDetailsText(text: string | null): void {
-    if (this.state === 'compacting') return;
+    if (this.state === 'compacting' || this.state === 'thinking') return;
     const next = text !== null && text.trim() !== '' ? text : null;
     if (this.detailsText === next) return;
     this.detailsText = next;
@@ -561,10 +597,12 @@ export class TaskStatusLine implements Renderable {
   /**
    * 行布局（measure 与 render 共用——宽度分配单源）：
    * 段序 = 前导（态③ `⚠ 原因 · ` dim）→ header 词 → 尾段（态③ 倒计时 / 态①②
-   * 本轮段 dim）→ 括号段 dim → 内联消息 dim。让位律：全段装不下时**尾段先让**
-   * （态③ 倒计时段先让——原因段保真，R81；态①② 本轮段同理），括号段装不下
-   * 整段退场（不截半括号）；仍超宽时 header 核心词保整、原因段经 ellipsize 帽
-   * 截断（再不够整段 ellipsize）。内联消息装不下同行转另起一行（对标 hook_overflow）。
+   * 本轮段 dim）→ 括号段 dim → 内联消息 dim。态② thinking 走律三·活头先让
+   * （thinkingHeaderLayout）；其余态让位律：全段装不下时**尾段先让**（态③ 倒计时
+   * 段先让——原因段保真，R81；态① 本轮段同理），括号段装不下整段退场（不截半
+   * 括号）；仍超宽时 header 核心词保整、原因段经 ellipsize 帽截断（再不够整段
+   * ellipsize），该级尾段一并让。内联消息装不下同行转另起一行（对标 hook_overflow；
+   * 思考相位不出该行）。
    */
   private layout(width: number): HeaderLayout {
     const nowMs = this.providers.now();
@@ -590,20 +628,30 @@ export class TaskStatusLine implements Renderable {
     const avail = Math.max(0, width - base);
     const total = (segments: string[]): number => segments.reduce((sum, segment) => sum + stringWidth(segment), 0);
     const fits = (segments: string[]): boolean => total(segments) <= avail;
-    const detailLines = this.detailLines(width);
+    // 律一：思考相位详情行集恒空（setDetailsText 已不受理——量高单源处的第二道闸）
+    const detailLines = this.state === 'thinking' ? [] : this.detailLines(width);
     let leadingOut = leading;
     let headerOut = header;
     let trailerOut = trailer;
     let parenOut = '';
-    if (fits([leading, header, trailer, paren])) {
+    if (this.state === 'thinking') {
+      // 律三·活头先让（07 篇 L271 批注——段保整判据 + 活头截余量，见 thinkingHeaderLayout）
+      const yielded = thinkingHeaderLayout(header, trailer, paren, avail);
+      headerOut = yielded.header;
+      trailerOut = yielded.trailer;
+      parenOut = yielded.paren;
+    } else if (fits([leading, header, trailer, paren])) {
       parenOut = paren;
     } else if (fits([leading, header, paren])) {
       parenOut = paren;
-      trailerOut = ''; // 尾段先让（R81 让位律——态③ 倒计时段先让、原因段保真；态①② 本轮段同理）
+      trailerOut = ''; // 尾段先让（R81 让位律——态③ 倒计时段先让、原因段保真；态① 本轮段同理）
     } else if (fits([leading, header, trailer])) {
       // 括号段装不下——整段退场（不截半括号），尾段保留
     } else {
       // 超宽：括号与尾段皆让——header 核心词保整、原因段帽截断；再不够整段 ellipsize
+      // （2026-12-09 顺带勘正：本支原漏清尾段——末级且活头未占满余量时尾段接在活头之后、
+      // 被网格截成半尾段残片；四级链末级语义「括号与尾段皆让」自此成文，此处补清）
+      trailerOut = '';
       if (withReason) {
         const fixed = total([RETRY_WARN_MARK, ' ', ' · ', header]);
         if (fixed < avail) {
@@ -625,8 +673,9 @@ export class TaskStatusLine implements Renderable {
       trailer: trailerOut,
       paren: parenOut,
       inline: inlineFits ? inlineText : '',
+      // 律一：思考相位内联溢出行不出（装不下即整段缺席——同行段在不改量高的前提下维持）
       overflowLine:
-        inlineText !== '' && !inlineFits && width > STATUS_DETAILS_PREFIX_FIRST.length
+        this.state !== 'thinking' && inlineText !== '' && !inlineFits && width > STATUS_DETAILS_PREFIX_FIRST.length
           ? ellipsize(this.inlineMessage ?? '', width - STATUS_DETAILS_PREFIX_FIRST.length)
           : null,
       details: detailLines,

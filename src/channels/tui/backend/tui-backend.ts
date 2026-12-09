@@ -167,7 +167,7 @@ import {
 } from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows, overlayCapRows } from './fixed-budget.js';
 import { StatusLine } from '../status/status-line.js';
-import { TaskStatusLine, splitThinkingSummary, type ActivityIndicatorStyle } from '../status/task-status-line.js';
+import { TaskStatusLine, type ActivityIndicatorStyle } from '../status/task-status-line.js';
 import { createStreamingTokenEstimator } from '../status/streaming-token-estimator.js';
 import { TodoPanel } from '../panels/todo-panel.js';
 import { ToolProgressPanel } from '../panels/tool-progress-panel.js';
@@ -9514,7 +9514,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 态② 词面细分驱动（V-4 注⑪⑦）：尾块分诊 thinking/text → 思考中/
         // 生成中（词面迁移才触任务行通知——同词零重复 onChange）；同帧喂估值器
         // （本轮 N 差分累计——⑥c）。touchFixed 随帧收口本轮读数（渲染合并路
-        // fps 帽合帧——非逐 delta 全帧）。正文流式归直播路——固定区其余零扰动
+        // fps 帽合帧——非逐 delta 全帧）。正文流式归直播路——固定区其余零扰动；
+        // 思考期任务行量高恒 1（2026-12-09 思考相位任务行稳定呈现律·通则：delta
+        // 驱动的供数位只许行内变文、不许改固定区行数）
         if (event.role === 'assistant') {
           // R134 切回在飞会话首条 update（未见 message_start）：同步开流中相位窗
           if (!this.contextStreamLive) {
@@ -9542,11 +9544,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             }
             const header = thinkingTailHeader(event.partial);
             if (header !== null) {
-              // R78（07 篇 L271／L351 批注）：思考流式摘要首句为活头、活头之外的
-              // 后续句入任务状态行详情行（`  └ ` 3 行帽）——拆分单源 splitThinkingSummary
-              const summary = splitThinkingSummary(singleLineHeader(header));
-              this.taskLine.setThinkingHeader(summary.header);
-              this.taskLine.setDetailsText(summary.details);
+              // 思考相位任务行稳定呈现律（2026-12-09——07 篇 L271 批注）：律二·活头 = 末
+              // 思考块最新摘要行**整行**（消毒 + 空白折叠单行化，超宽由组件让位律收口）
+              // ——不拆句；律一·思考相位只收活头，详情行不供数（原 R78「后续句入详情
+              // 行」供数位退役：详情行随句读与行界逐 delta 翻转令固定区行数逐 delta 变
+              // 化、主屏尾段逐 delta 重排——`思考中` 标签行闪烁的根因）
+              this.taskLine.setThinkingHeader(singleLineHeader(header));
             }
           } else if (tail === 'text') {
             if (this.taskLine.taskState !== 'generating') this.taskLine.enterGenerating(hideForStreamTail);
@@ -9580,7 +9583,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.toolPanel.applyUpdate(event.toolCallId, event.update); // 件 5：首 update 建行
         // R78 详情行供数律（07 篇 L271「工具末行输出——进度面板已为该工具建行时
         // 跳过，面板保留为 berry 特色」）：applyUpdate 首 update 即建行——面板已在
-        // 呈现该工具尾行，详情行不双显；连清思考期残留详情（供数位留给组件单测锁）
+        // 呈现该工具尾行，详情行不双显；详情位清空（防御位——现码思考相位不受理
+        // 详情供数，此处置空恒为幂等；供数位语义留给组件单测锁）
         this.taskLine.setDetailsText(null);
         this.touchFixed();
         break;
