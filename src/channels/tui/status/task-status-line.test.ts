@@ -1095,7 +1095,7 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     // 「不存」直读位：供数被拒后详情位仍为空（态迁移连清对此断言不敏感——此处才是「不存」的锁）
     expect((line as unknown as { detailsText: string | null }).detailsText).toBeNull();
     // 纵深防御（layout 闸）：绕过 setter 直写详情——量高单源处仍不出行
-    // （与 setDetailsText 闸互为兜底：单变异互不敏感、双变异被下方量高断言打红）
+    // （与 setDetailsText 闸互为兜底；直写形本身由文末态① 对照自证——私有字段改名重构不空转）
     (line as unknown as { detailsText: string | null }).detailsText = '绕过 setter 的详情';
     expect(line.measure(60)).toBe(1);
     expect(readRow(renderRows(line, 60), 0, 60)).toBe('• 先看配置 · 本轮 120 (1m 02s · 按 ESC 取消对话)');
@@ -1110,8 +1110,20 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     line.enterWorking();
     expect(line.measure(60)).toBe(1);
     expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
+    // enterWorking 自身清详情：态① 带详情 → enterWorking（重入态①）——量高 1
+    line.setDetailsText('态① 的详情');
+    expect(line.measure(60)).toBe(2);
+    line.enterWorking();
+    expect(line.measure(60)).toBe(1);
     // 对照：态① 受理详情行（供数位只在思考相位关闭）
     line.setDetailsText('然后核对迁移脚本');
+    expect(line.measure(60)).toBe(2);
+    // 直写形自证：态① 同一直写形量高 2（上方思考相位的直写锁因而不是空转）
+    line.setDetailsText(null);
+    (line as unknown as { detailsText: string | null }).detailsText = '态① 直写';
+    expect(line.measure(60)).toBe(2);
+    (line as unknown as { detailsText: string | null }).detailsText = null;
+    line.setDetailsText('态① 带详情');
     expect(line.measure(60)).toBe(2);
     // 反向：态① 带详情 → enterThinking（态迁移连清）——量高 1、无详情行
     line.enterThinking();
@@ -1165,7 +1177,7 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(rowAt(44)).toBe(`• ${ellipsize(long, 31)}${TRAILER}`);
   });
 
-  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 252 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 260 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
     const parens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''];
     const trailers = [TRAILER, ' · 本轮 5', ''];
     const elapsedOf = (paren: string): number | null =>

@@ -609,8 +609,21 @@ describe('思考相位任务行稳定呈现律——屏面回放锁（07 篇 L27
     expect(geometries[0]!.label).toBeGreaterThanOrEqual(0); // 非满屏：标签行在场且位恒
   });
 
+  it('【修前红】宽形 120×40 满屏：思考流式期任务行行位行数恒定、scrollback 零增量（修前详情折行多行）', async () => {
+    const h = new Harness(120, 40);
+    expect(h.io.size()).toEqual({ columns: 120, rows: 40 });
+    await fillScreen(h);
+    const before = h.geometry().scrollback;
+    const geometries = await streamThinking(h);
+    h.stop();
+    expect(geometries[0]!.scrollback).toBeGreaterThan(before); // 满屏前置成立
+    expectFrozen(geometries);
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+  });
+
   it('【修前红】宽形 120×40 非满屏：思考流式期任务行行位行数恒定、`思考中` 标签行位恒定、scrollback 零增量（修前详情折行时至 4 行）', async () => {
     const h = new Harness(120, 40);
+    expect(h.io.size()).toEqual({ columns: 120, rows: 40 }); // 自证维度（Harness 缺省回常量时本锁即红）
     const geometries = await streamThinking(h);
     h.stop();
     expectFrozen(geometries);
