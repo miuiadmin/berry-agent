@@ -450,12 +450,18 @@ describe('按模型分段（挖掘 44 轮件 A——buildUsageLines 绝对尾追
 /* ---------- 千位分组对 token 退役（07 篇 L278 token 计数一律紧凑形 ③⑤(c)）——分组形残留扫描 ---------- */
 
 describe('千位分组对 token 退役——非测试源码分组形残留扫描（四族 × 白名单三处）', () => {
-  /** 四族：formatCount 标识符 / 千位分组正则字面量 / toLocaleString( / Intl.NumberFormat */
+  /**
+   * 四族（字面族口径——按标识符 / 字面片段匹配，别名与改写形一并入网）：
+   * formatCount 标识符 / 千位分组前瞻正则字面量（`(?=(\d{3})` 及其字符串构式、`\d\d\d` 变体）/
+   * toLocaleString / NumberFormat（解构别名、`Intl['NumberFormat']`、`Number.prototype.toLocaleString`
+   * 等不含原完整串的写法也在内——独立复核实证的八种绕过写法逐条入自测）。
+   * 面外：手写分组循环、模板里的字面逗号（L245 对端已声明）。
+   */
   const FAMILIES = [
     { name: 'formatCount 标识符', re: /\bformatCount\b/g },
-    { name: '千位分组正则字面量', re: /\(\?=\(\\d\{3\}\)/g },
-    { name: 'toLocaleString(', re: /\btoLocaleString\(/g },
-    { name: 'Intl.NumberFormat', re: /\bIntl\.NumberFormat\b/g },
+    { name: '千位分组正则字面量', re: /\(\?=\((?:\\+d\{3\}|\\+d\\+d\\+d)/g },
+    { name: 'toLocaleString(', re: /\btoLocaleString\b/g },
+    { name: 'Intl.NumberFormat', re: /\bNumberFormat\b/g },
   ] as const;
 
   /**
@@ -484,6 +490,28 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
     }
     return out;
   };
+
+  it('族正则覆盖别名与改写形（独立复核实证的绕过写法——逐条须至少中一族）', () => {
+    const bypasses = [
+      'const { NumberFormat: NF } = Intl;',
+      'const I = Intl; new I.NumberFormat();',
+      "Intl['NumberFormat']",
+      'n.toLocaleString?.()',
+      'Number.prototype.toLocaleString',
+      '.toLocaleString.call(n)',
+      "new RegExp('\\\\B(?=(\\\\d{3})+(?!\\\\d))', 'g')",
+      '/(\\d)(?=(\\d\\d\\d)+$)/',
+    ];
+    const missed = bypasses.filter((text) => !FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(text)));
+    expect(missed).toEqual([]);
+    // 不误伤：非分组的 lookahead 与普通数字写法不入网
+    for (const innocent of ['(?=(\\d{2})', 'toLocaleStringify', 'NumberFormats', 'formatCounter']) {
+      expect(
+        FAMILIES.some((f) => new RegExp(f.re.source, f.re.flags).test(innocent)),
+        innocent,
+      ).toBe(false);
+    }
+  });
 
   it('四族在非测试源码（剥注释后）只命中白名单三处——多一处即红、白名单陈旧亦红', () => {
     const files = ['src', 'plugins', 'packages'].flatMap((dir) => listSourceFiles(join(ROOT, dir), []));

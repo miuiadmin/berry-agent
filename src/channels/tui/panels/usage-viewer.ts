@@ -185,8 +185,10 @@ function compactParts(n: number): CompactParts {
  *
  * 舍入数值路径与对端同走 f64 + 定点格式化（非十进制平局逐值一致）；二进制
  * 精确平局（如 0.125 取两位）对端 Rust `{:.N}` 取偶、JS toFixed 半上——此位
- * 显式取偶对齐（125 → `0.12K`）。消费面 = 开屏快照位（`/usage`、`/status` 的
- * 行值与上下文行）；活读数位取补位形 formatTokensCompactFixed。
+ * 显式取偶对齐（125 → `0.12K`）。消费面 = 不补位的 token 读数位：开屏快照位（`/usage`、
+ * `/status` 的行值与上下文行）、行 1 上下文槽的窗口上限、轮末回执「用量」、`/model` 条目
+ * 描述的窗口数、`/calls` tokens 列、退出摘要、用量告警（经通知面注入）；逐事件刷新的
+ * 活读数位取补位形 formatTokensCompactFixed。
  */
 export function formatTokensCompact(n: number): string {
   return compactParts(n).text;
