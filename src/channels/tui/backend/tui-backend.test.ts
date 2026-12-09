@@ -16991,7 +16991,11 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       ['句读落行中', '先看配置。然后核对迁移脚本与连接串'], // 修前：首句活头 + 详情 1 行（量高 2）
       ['句读恰落行尾', '先看配置文件，再核对迁移脚本。'],
       ['新行起头', '先看配置文件，再核对迁移脚本。\n继续核对'], // 活头随行界迁到新行
-      ['句读后文字超宽折行', `先看配置。${'后续句'.repeat(60)}`], // 修前：详情 3 行（量高 4）
+      // 非周期长行（周期文本会让中段子串在别处重复命中——锚失去唯一性）
+      [
+        '句读后文字超宽折行',
+        '先看配置。然后逐项核对迁移脚本与数据库连接串的取值，再检查回滚预案与监控告警是否齐备，最后整理成清单归档备查',
+      ], // 修前：详情 3 行（量高 4）
     ];
     for (const [label, thinking] of cases) {
       io.bytes = '';
@@ -17001,15 +17005,17 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       expect(probe.seen.at(-1)?.heights.task, label).toBe(1); // 任务行段高恒 1
       const frame = stripAnsi(io.bytes);
       expect(frame, label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
-      // 律二·活头整行：锚须跨过首个句读——长行取末行前 6 字（首句截断形不满足），短行
-      // （显示宽 ≤ 20）取整行。取任务行本体比对：同帧转录区标签行含思考全文，裸 toContain 会假绿
+      // 律二·活头整行：锚须跨过首个句读——长行（> 24 字）取末行首 6 字（首句截断形不满足）与
+      // 第 12–20 字（活头被截短形不满足；80 列下活头余量 ≥ 43 列 = 21 个 CJK 字，第 12–20 字必在屏）；
+      // 短行取整行。取任务行本体比对（同帧转录区标签行含思考首行预览，裸 toContain 会假绿）；
+      // 帧内行不一定换行分隔（任务行可与输入框行粘连）——于首个输入提示符或标签行起头处截断
       const whole = latestLine(thinking);
       const chars = [...whole];
-      const taskRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
+      const rawRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
+      const taskRow = rawRow.split(/› |思考中 · /)[0] ?? '';
       if (chars.length > 24) {
-        // 长行：锚两段——首 6 字（跨过首个句读：拆首句形不满足）与第 12–24 字（活头被截短形不满足）
         expect(taskRow.includes(chars.slice(0, 6).join('')), `${label}: |${taskRow}|`).toBe(true);
-        expect(taskRow.includes(chars.slice(12, 24).join('')), `${label}: |${taskRow}|`).toBe(true);
+        expect(taskRow.includes(chars.slice(12, 20).join('')), `${label}: |${taskRow}|`).toBe(true);
       } else {
         expect(taskRow.startsWith(`• ${whole}`), `${label}: |${taskRow}|`).toBe(true);
       }
