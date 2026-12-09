@@ -82,7 +82,6 @@ import {
   readSingleKeyFromIo,
   readLogTailLines,
   saveTuiModePreference,
-  tuiModeWriteFailureReason,
 } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { parseCli } from './cli.js';
@@ -8637,29 +8636,12 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     expect(stderrChunks.join('')).toBe('');
   });
 
-  it('【修前红·cr2 MINOR-1】tuiModeWriteFailureReason：errno 码映射用户面因（全表）——无 code / 非文件系统错误形落「读写异常」', () => {
-    const errnoError = (code: string): Error =>
-      Object.assign(new Error(`E${code}: raw message must not leak`), { code });
-    expect(tuiModeWriteFailureReason(errnoError('EACCES'))).toBe('权限不足');
-    expect(tuiModeWriteFailureReason(errnoError('EPERM'))).toBe('权限不足');
-    expect(tuiModeWriteFailureReason(errnoError('EISDIR'))).toBe('临时文件被占用');
-    expect(tuiModeWriteFailureReason(errnoError('ENOSPC'))).toBe('磁盘空间不足');
-    expect(tuiModeWriteFailureReason(errnoError('EROFS'))).toBe('文件系统只读');
-    // 表外 errno 码：落通用因（不带原始码）
-    expect(tuiModeWriteFailureReason(errnoError('ENOENT'))).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(errnoError('EMFILE'))).toBe('读写异常');
-    // 无 code 的 Error / 非 Error 抛出值 / 非 Error 实例却带 code 的对象：均落通用因
-    expect(tuiModeWriteFailureReason(new Error('boom'))).toBe('读写异常');
-    expect(tuiModeWriteFailureReason('boom')).toBe('读写异常');
-    expect(tuiModeWriteFailureReason({ code: 'EACCES' })).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(null)).toBe('读写异常');
-    expect(tuiModeWriteFailureReason(undefined)).toBe('读写异常');
-    // 映射产物恒为单行短词（不含路径分隔符、换行与原始 errno 串）
-    for (const reason of new Set(
-      ['EACCES', 'EPERM', 'EISDIR', 'ENOSPC', 'EROFS', 'ENOENT'].map((c) => tuiModeWriteFailureReason(errnoError(c))),
-    )) {
-      expect(reason).not.toMatch(/[/\\\nE]/);
-    }
+  it('映射单源上提词法锁（2026-12-09 宿主写盘 I/O 异常收敛律）：errno 映射更名上提为 settings-store 模块级 settingsWriteFailureReason——本件零本地映射拷贝、旧名 tuiModeWriteFailureReason 退役、/tui 写盘腿经不抛包装 tryWriteHostSettings', () => {
+    // 映射全表锁随迁至 settings-store.test.ts（「映射单源全表锁」用例——消费面从 /tui 位扩为全族写位）
+    const source = readFileSync(new URL('./tui-entry.ts', import.meta.url), 'utf8');
+    expect(source.split('tuiModeWriteFailureReason').length - 1).toBe(0); // 旧名退役
+    expect(source.split("return '读写异常';").length - 1).toBe(0); // 本件零本地映射拷贝
+    expect(source.split('tryWriteHostSettings(dataDir, { fullscreenTranscript }, options)').length - 1).toBe(1); // /tui 写盘腿经包装
   });
 
   it('引导面板单键读经回放适配器：待回放字节作为首个按键到账，其后经适配器订阅零重影、实时字节直达', async () => {

@@ -5,13 +5,31 @@
  *
  * 真盘临时目录（文件 IO 件全栈惯例——tool-policy-store.test 同形）。
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { APPROVAL_POLICY_MODES } from '../safety/index.js';
-import { readHostSettings, readRawCustomProviders, SETTINGS_BASENAME, writeHostSettings } from './settings-store.js';
+import {
+  readHostSettings,
+  readRawCustomProviders,
+  scrubPathsInMessage,
+  SETTINGS_BASENAME,
+  settingsWriteFailureReason,
+  tryWriteHostSettings,
+  writeHostSettings,
+} from './settings-store.js';
 
 /** 临时数据目录族（统一清） */
 const dirs: string[] = [];
@@ -1132,5 +1150,131 @@ describe('屏幕模型 B10：settings fullscreenTranscript 布尔键（04 篇 L3
     const badDir = tmpDir('settings-ft-bad-');
     writeFileSync(join(badDir, SETTINGS_BASENAME), '{bad json');
     expect(writeHostSettings(badDir, { fullscreenTranscript: true })).toBe('rejected');
+  });
+});
+
+describe('宿主写盘 I/O 异常收敛律（2026-12-09 规范先行——07 篇 L322 行尾批注）：不抛包装 tryWriteHostSettings + errno 映射单源 settingsWriteFailureReason', () => {
+  /** 带 errno 码的错误件（消息携原始串——映射产物不得外泄） */
+  const errnoError = (code: string): Error => Object.assign(new Error(`E${code}: raw message must not leak`), { code });
+
+  it('【映射单源全表锁——随迁自 tui-entry.test（旧名 tuiModeWriteFailureReason 退役）】settingsWriteFailureReason：errno 码映射用户面因（全表）——无 code / 非文件系统错误形落「读写异常」', () => {
+    expect(settingsWriteFailureReason(errnoError('EACCES'))).toBe('权限不足');
+    expect(settingsWriteFailureReason(errnoError('EPERM'))).toBe('权限不足');
+    expect(settingsWriteFailureReason(errnoError('EISDIR'))).toBe('临时文件被占用');
+    expect(settingsWriteFailureReason(errnoError('ENOSPC'))).toBe('磁盘空间不足');
+    expect(settingsWriteFailureReason(errnoError('EROFS'))).toBe('文件系统只读');
+    // 表外 errno 码：落通用因（不带原始码）
+    expect(settingsWriteFailureReason(errnoError('ENOENT'))).toBe('读写异常');
+    expect(settingsWriteFailureReason(errnoError('EMFILE'))).toBe('读写异常');
+    // 无 code 的 Error / 非 Error 抛出值 / 非 Error 实例却带 code 的对象：均落通用因
+    expect(settingsWriteFailureReason(new Error('boom'))).toBe('读写异常');
+    expect(settingsWriteFailureReason('boom')).toBe('读写异常');
+    expect(settingsWriteFailureReason({ code: 'EACCES' })).toBe('读写异常');
+    expect(settingsWriteFailureReason(null)).toBe('读写异常');
+    expect(settingsWriteFailureReason(undefined)).toBe('读写异常');
+    // code 非串（数字形 errno / 对象形）：落通用因（不凭 String 碰巧命中表项）
+    expect(settingsWriteFailureReason({ code: 13 })).toBe('读写异常');
+    expect(settingsWriteFailureReason(Object.assign(new Error('numeric'), { code: 13 }))).toBe('读写异常');
+    // 映射产物恒为单行短词（不含路径分隔符、换行与原始 errno 串）
+    for (const reason of new Set(
+      ['EACCES', 'EPERM', 'EISDIR', 'ENOSPC', 'EROFS', 'ENOENT'].map((c) => settingsWriteFailureReason(errnoError(c))),
+    )) {
+      expect(reason).not.toMatch(/[/\\\nE]/);
+    }
+  });
+
+  it('writeHostSettings 契约不动：I/O 异常照抛（裸调形——包装面之外的正门语义零变化；TUI 写位一律经包装）', () => {
+    const dir = tmpDir('settings-throw-raw-');
+    mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`)); // 占住原子替换 tmp 位 → writeFileSync 抛 EISDIR
+    expect(() => writeHostSettings(dir, { theme: 'dark' })).toThrow(/EISDIR/);
+  });
+
+  it('透传两形零变化：写盘成功 = written（真落盘）；坏形期 = rejected（原契约 written | rejected 语义不变）', () => {
+    const dir = tmpDir('settings-try-ok-');
+    expect(tryWriteHostSettings(dir, { theme: 'dark' }, { warn: () => {} })).toBe('written');
+    expect(readHostSettings(dir).settings.theme).toBe('dark');
+    const badDir = tmpDir('settings-try-bad-');
+    writeFileSync(join(badDir, SETTINGS_BASENAME), '{bad json');
+    expect(tryWriteHostSettings(badDir, { theme: 'dark' }, { warn: () => {} })).toBe('rejected');
+    expect(readFileSync(join(badDir, SETTINGS_BASENAME), 'utf8')).toBe('{bad json'); // 坏文件未被覆写
+  });
+
+  it('【变异锁——包装退化为裸调须红】占位目录形（EISDIR）：不抛、折 failed 携映射因——回执不带原始 errno 串与路径', () => {
+    const dir = tmpDir('settings-try-eisdir-');
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ theme: 'auto' }));
+    mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`)); // 占住原子替换 tmp 位 → writeFileSync 抛 EISDIR
+    const sink = captureWarn();
+    // 修前红（裸调形）：writeHostSettings 同步抛 EISDIR 逃逸到调用位
+    const result = tryWriteHostSettings(dir, { theme: 'dark' }, { warn: sink.warn });
+    expect(result).toEqual({ status: 'failed', reason: '临时文件被占用' });
+    // 调用位零接触原始错：回执面只有映射因
+    expect(JSON.stringify(result)).not.toContain(dir);
+    expect(JSON.stringify(result)).not.toContain('EISDIR');
+    expect(JSON.stringify(result)).not.toContain('settings.json.tmp');
+    // 盘上值不翻（观测位律）
+    expect(readHostSettings(dir).settings.theme).toBe('auto');
+  });
+
+  it('只读目录形（EACCES——win32 / root 护栏）：不抛、折 failed 携映射因', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const dir = tmpDir('settings-try-eacces-');
+    chmodSync(dir, 0o500);
+    try {
+      const result = tryWriteHostSettings(dir, { theme: 'dark' }, { warn: () => {} });
+      expect(result).toEqual({ status: 'failed', reason: '权限不足' });
+      expect(existsSync(join(dir, SETTINGS_BASENAME))).toBe(false); // 未落盘
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it('原始错经 options.warn 留痕（错误码 + 去路径后的消息——路径段折省略号，单行；留痕面同样零绝对路径）', () => {
+    const dir = tmpDir('settings-try-trace-');
+    mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`));
+    const sink = captureWarn();
+    tryWriteHostSettings(dir, { theme: 'dark' }, { warn: sink.warn });
+    expect(sink.warnings).toHaveLength(1);
+    const trace = sink.warnings[0]!;
+    expect(trace).toContain('EISDIR'); // 错误码在场
+    expect(trace).toContain('illegal operation on a directory'); // 去路径后的消息在场
+    expect(trace).not.toContain(dir); // 绝对路径不出留痕
+    expect(trace).not.toContain(`${SETTINGS_BASENAME}.tmp`);
+    expect(trace).toContain('…'); // 路径段折省略号
+    expect(trace).not.toContain('\n'); // 单行
+  });
+
+  it('未传 options.warn：沿 writeHostSettings 既有缺省落 process.stderr.write（持屏期经抑制面落日志不上屏）——留痕面零绝对路径', () => {
+    const dir = tmpDir('settings-try-default-warn-');
+    mkdirSync(join(dir, `${SETTINGS_BASENAME}.tmp`));
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      expect(tryWriteHostSettings(dir, { theme: 'dark' })).toEqual({ status: 'failed', reason: '临时文件被占用' });
+    } finally {
+      stderrSpy.mockRestore();
+    }
+    const joined = stderrChunks.join('');
+    expect(joined).toContain('EISDIR');
+    expect(joined).not.toContain(dir);
+    expect(joined.endsWith('\n')).toBe(true);
+  });
+
+  it('留痕去路径三形：引号包裹路径段 / 裸 POSIX 绝对路径 / win32 盘符路径皆折省略号——非路径引号段原样保留', () => {
+    expect(
+      scrubPathsInMessage("EISDIR: illegal operation on a directory, open '/Users/someone/data/settings.json.tmp'"),
+    ).toBe("EISDIR: illegal operation on a directory, open '…'");
+    expect(scrubPathsInMessage('EACCES: permission denied, scandir /home/alice/.berry-agent')).toBe(
+      'EACCES: permission denied, scandir …',
+    );
+    expect(scrubPathsInMessage("EPERM: operation not permitted, open 'C:\\Users\\bob\\data\\settings.json.tmp'")).toBe(
+      "EPERM: operation not permitted, open '…'",
+    );
+    // 非路径引号段（错误码 / 系统调用名）原样保留——去路径不吞诊断信息
+    expect(scrubPathsInMessage("ENOENT: no such file or directory, open 'EACCES'")).toBe(
+      "ENOENT: no such file or directory, open 'EACCES'",
+    );
   });
 });

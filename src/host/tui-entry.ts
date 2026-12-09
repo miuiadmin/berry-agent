@@ -141,6 +141,7 @@ import {
   readHostSettings,
   readRawCustomProviders,
   SETTINGS_BASENAME,
+  tryWriteHostSettings,
   writeHostSettings,
   type ReadHostSettingsOptions,
 } from './settings-store.js';
@@ -531,29 +532,6 @@ export type TuiModeSaveOutcome =
   | { readonly ok: false; readonly level: 'warn' | 'error'; readonly message: string };
 
 /**
- * `/tui` 写盘失败因的用户面词（errno 码映射——纯函数，测试消费面）：
- * 回执只带映射后的短因，不带原始 errno 串与文件路径（屏面不外泄用户主目录绝对路径，
- * 录屏 / 共享屏不带出用户名；回执保持单行）；无 `code` 的 Error、非 Error 抛出值、
- * 非 Error 实例却带 `code` 的对象与表外 errno 码一律落「读写异常」。
- */
-export function tuiModeWriteFailureReason(err: unknown): string {
-  const code = err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : undefined;
-  switch (code) {
-    case 'EACCES':
-    case 'EPERM':
-      return '权限不足';
-    case 'EISDIR':
-      return '临时文件被占用';
-    case 'ENOSPC':
-      return '磁盘空间不足';
-    case 'EROFS':
-      return '文件系统只读';
-    default:
-      return '读写异常';
-  }
-}
-
-/**
  * `/tui` 开窗期坏文件提示（文案单源——交 `TuiBackend.openTuiModePicker` 按承载模式单落位：
  * owned 发转录区 notify warn 行、inline 落选择器帧内提示行，两处同文）：
  * `settings.json` 格式异常期 `(current)` 观测位可能已过期且本次选定不会保存，
@@ -566,7 +544,10 @@ const TUI_MODE_UNHEALTHY_SETTINGS_NOTICE =
  * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L321 / L322）：
  * 单键增量写 `settings.json` `fullscreenTranscript`，不改当前会话已定格的屏幕模式；
  * 无数据目录返回 warn，文件损坏期拒绝写入或写盘 I/O 异常返回 error（绝不抛出砸死 TUI），
- * 成功返回单源回执文案；可选 `options` 透传 `writeHostSettings`（路由警告至 logger）。
+ * 成功返回单源回执文案；可选 `options` 透传写盘腿（路由警告至 logger）。
+ * 写盘腿经不抛包装 `tryWriteHostSettings`（2026-12-09 宿主写盘 I/O 异常收敛律——本位原持
+ * 的 try/catch 与 errno 映射函数更名上提为 settings-store 模块级单源后迁经包装；
+ * 回执定句不变）。
  */
 export function saveTuiModePreference(
   dataDir: string | null,
@@ -576,15 +557,13 @@ export function saveTuiModePreference(
   if (dataDir === null) {
     return { ok: false, level: 'warn', message: '无数据目录——TUI 模式无处可写（纯内存诊断模式）' };
   }
-  let written: ReturnType<typeof writeHostSettings>;
-  try {
-    written = writeHostSettings(dataDir, { fullscreenTranscript }, options);
-  } catch (err) {
-    // 写被拒之外的 I/O 异常（权限 / 磁盘 / 临时位冲突）：同步输入链不得逃逸砸死 TUI
+  // 写被拒之外的 I/O 异常（权限 / 磁盘 / 临时位冲突）由包装折面：同步输入链不得逃逸砸死 TUI
+  const written = tryWriteHostSettings(dataDir, { fullscreenTranscript }, options);
+  if (typeof written === 'object') {
     return {
       ok: false,
       level: 'error',
-      message: `settings.json 写入失败（${tuiModeWriteFailureReason(err)}）——TUI 模式未保存`,
+      message: `settings.json 写入失败（${written.reason}）——TUI 模式未保存`,
     };
   }
   if (written === 'rejected') {
