@@ -1727,9 +1727,9 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
     // 判据面锁（真路径不可确定性实测——回环真写不背压，routes.test 覆盖界
     // 注记先例）：可丢闭集恰 update 两型 + 压缩进度型（三型）；ask/settled
     // display 帧不弃（决策通知非可再生物——丢即永失）；session 镜像/notify/
-    // status 族不弃恒律。wiring 遗漏方向 fail-safe（droppable 不注入 = 永不
-    // 丢）——ASM-1 族边界如实注记：本锁辖判据面，面级开流位的注入选项另由
-    // 「面级开流注入位逐词锁」例直锁。
+    // status 族不弃恒律。wiring 遗漏方向**不是** fail-safe——droppable 不注
+    // 入 = 该型永不让位、队满过载断连（04 §2「注入位不窄于谓词」）：本锁辖
+    // 判据面，面级开流位的注入选项另由「面级开流注入位逐词锁」例直锁。
     const askFrame: WebuiEnvelope = {
       kind: 'display',
       sessionId: 's-1',
@@ -1817,8 +1817,9 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
 
   it('面级开流注入位逐词锁：会话事件流开流带 droppable——对三型（message_update / tool_execution_update / compaction_progress）为真、对其余 display 族信封与全部非 display 族信封为假', async () => {
     // 注入位 + 判据面合锁（修前修后恒绿）：谓词锁只证 isDroppableEnvelope「怎么判」，不证
-    // 面级开流位「真的把它注入了」——wiring 遗漏方向虽 fail-safe（droppable 不注入 = 永不
-    // 丢），名实却会脱节（谓词锁全绿而 shedding 从不生效）。本例经注册器外包装位取开流
+    // 面级开流位「真的把它注入了」——wiring 遗漏方向**不是** fail-safe（droppable 不注入
+    // = 永不让位 → 队满过载断连，04 §2），且名实脱节（谓词锁全绿而 shedding 从不生效）。
+    // 本例经注册器外包装位取开流
     // 实参直锁（变异锚：开流不带选项 / 注入谓词窄到只剩 message_update / 放宽 即红）。
     // 界注记不变：真背压下的真丢帧路径不可确定性实测、不由本锁辖——本锁只辖注入位的判据
     // 面；背压期的让位路径由 sdk/http 背压例按词覆盖
