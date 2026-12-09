@@ -21840,11 +21840,15 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
 
   it('供数器直锁：turnTokensText = `本轮 ` + 定宽读数（位宽按 ①′ 参考规则对拍——<1K 档 3 列 / 舍入后 < 3 位段 5 列 / 舍入后 ≥ 3 位段 4 列）', () => {
     const { backend } = makeBackend({ footer: contextFooter });
-    emit(backend, { type: 'agent_start' });
-    emit(backend, { type: 'message_start', role: 'assistant' });
-    // 白盒直读（任务行尾段与 R80 尾注两载体的唯一供数器——直锁一处即全覆盖）
-    const probe = backend as unknown as { turnTokensText(): string; turnEstimator: { estimate(): number } };
-    const textOf = (): string => probe.turnTokensText();
+    // 估值器以可控替身直替（白盒）：本锁只锁供数器的格式与位宽——估值器本体另有既有锁
+    // （「本轮 N 边跑边涨 + 真值校正」）；走真 message_update 逐值驱动要整帧渲染，覆盖率插桩下撞 15s
+    // 用例超时（CI 实红过）
+    let estimate = 0;
+    Object.defineProperty(backend, 'turnEstimator', {
+      value: { estimate: () => estimate },
+      configurable: true,
+    });
+    const textOf = (): string => (backend as unknown as { turnTokensText(): string }).turnTokensText();
     /** ①′ 位宽参考规则（与包装件实现分立——以裸紧凑形的尾数位数判段） */
     const expectedWidthOf = (tokens: number): number => {
       if (tokens < 1_000) return 3;
@@ -21852,19 +21856,19 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
     };
     const check = (tokens: number): string | null => {
-      emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('字'.repeat(tokens)) });
-      const actual = probe.turnEstimator.estimate(); // 实际估值（估值器非逐字精确——位宽按实际值判，不按输入字数）
+      estimate = tokens;
       const text = textOf();
-      if (text !== `本轮 ${formatTokensCompactFixed(actual)}`)
-        return `tokens=${tokens}：|${text}| ≠ |本轮 ${formatTokensCompactFixed(actual)}|（供数器未取定宽形）`;
+      if (text !== `本轮 ${formatTokensCompactFixed(tokens)}`)
+        return `tokens=${tokens}：|${text}| ≠ |本轮 ${formatTokensCompactFixed(tokens)}|（供数器未取定宽形）`;
       const width = stringWidth(text);
-      if (width !== 5 + expectedWidthOf(actual))
-        return `tokens=${tokens}（估值 ${actual}）→ |${text}|（宽 ${width} ≠ ${5 + expectedWidthOf(actual)}）`;
+      if (width !== 5 + expectedWidthOf(tokens)) return `tokens=${tokens} → |${text}|（宽 ${width} ≠ ${5 + expectedWidthOf(tokens)}）`;
       return null;
     };
-    // 态① 对照自证：供数器确在读数、且取定宽形（50 → `本轮  50`）
+    // 态① 对照自证：供数器确在读估值器、且取定宽形（50 → `本轮  50`）；估值器回 0 = 尾段缺席
     expect(check(50)).toBeNull();
     expect(textOf()).toBe('本轮  50');
+    estimate = 0;
+    expect(textOf()).toBe('');
     const bad: string[] = [];
     const scan = (lo: number, hi: number, step: number): void => {
       for (let n = lo; n <= hi && bad.length < 8; n += step) {
@@ -21872,10 +21876,10 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
         if (miss !== null) bad.push(miss);
       }
     };
-    scan(1, 999, 37);
-    scan(1_000, 99_949, 1_009);
-    scan(123_000, 384_000, 261_000);
-    scan(999_500, 999_500, 1);
+    scan(1, 999, 1); // <1K 档全量
+    scan(1_000, 99_949, 7); // 舍入后 < 3 位段密采样
+    scan(99_950, 999_499, 997); // 舍入后 ≥ 3 位段
+    for (const n of [999_499, 999_500, 1_048_576, 99_949_999, 99_950_000, 999_499_999, 999_500_000, 2_500_000_000]) scan(n, n, 1);
     expect(bad).toEqual([]);
   });
 });
