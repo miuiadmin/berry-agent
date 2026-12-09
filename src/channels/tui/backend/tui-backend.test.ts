@@ -21884,6 +21884,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       scan(n, n, 1);
     expect(bad).toEqual([]);
   });
+
   it('累计槽同锁：读数 1 → 1,200,000——槽文本宽度按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化；其后速度槽与上下文槽文本恒定（起点随累计槽位内恒定）', () => {
     let spent = 0;
     const { backend } = makeBackend({
@@ -21905,7 +21906,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
       return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
     };
-    // 夹具自证：四槽在场且后三槽文本如下（防空转——后随槽缺席时「起点恒定」恒真）
+    // 夹具自证：五槽在场（模式 / 模型 / 累计 / 速度 / 上下文）且后随槽文本如下（防空转——后随槽缺席时「起点恒定」恒真）
     spent = 500;
     expect(slotsOf()).toEqual(['Auto', 'm', '累计 500', '50 tok/s', '上下文 384K / 1M · 剩 62%']);
     const cumulativeOf = (slots: readonly string[]): string => slots.find((slot) => slot.startsWith('累计 ')) ?? '';
@@ -21921,7 +21922,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       if (stringWidth(cumulative) !== 5 + expectedWidthOf(n) && bad.length < 8)
         bad.push(`n=${n}：累计槽宽 ${stringWidth(cumulative)} ≠ ${5 + expectedWidthOf(n)}`);
       // 后随槽（模式 / 模型 / 速度 / 上下文）文本恒定——它们的起点只随累计槽宽度移动
-      if (followersOf(slots).join(' · ') !== 'Auto · m · 50 tok/s · 上下文 384K / 1M · 剩 62%')
+      if (followersOf(slots).join(' · ') !== 'Auto · m · 50 tok/s · 上下文 384K / 1M · 剩 62%' && bad.length < 8)
         bad.push(`n=${n}：后随槽变动 |${slots.join(' · ')}|`);
     };
     // 全域步长 97 + 三处界 ±50 逐值（位内宽度恒定由包装件单元锁全量保证——此处锁槽文本与后随槽）
@@ -21935,6 +21936,63 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     expect([cumulativeWidthAt(999), cumulativeWidthAt(1_000)]).toEqual([8, 10]); // 3 → 5
     expect([cumulativeWidthAt(99_949), cumulativeWidthAt(99_950)]).toEqual([10, 9]); // 5 → 4（分位界）
     expect([cumulativeWidthAt(999_499), cumulativeWidthAt(999_500)]).toEqual([9, 10]); // 4 → 5
+    expect(bad).toEqual([]);
+  });
+
+  it('上下文槽已用值同锁：已用 1 → 1,200,000——槽文本 = `上下文 ` + 定宽已用 + 静态上限段，` / ` 起点按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化（三件套与二件套两形）', () => {
+    // 流中估值窗门控开 + 估值器以可控替身直替（白盒）：已用 = settled(1) + 估值——
+    // 只锁上下文槽供数位的格式与位宽，不走流式渲染路（覆盖率插桩下的耗时防线）
+    let estimate = 0;
+    const rig = (withMax: boolean) => {
+      const made = makeBackend({ sessionId: SESSION, footer: contextFooter });
+      emit(
+        made.backend,
+        withMax
+          ? { type: 'context_usage', usedTokens: 1, maxTokens: 1_000_000 }
+          : { type: 'context_usage', usedTokens: 1 },
+      );
+      Object.defineProperty(made.backend, 'turnEstimator', { value: { estimate: () => estimate }, configurable: true });
+      Object.defineProperty(made.backend, 'contextStreamLive', { value: true, writable: true, configurable: true });
+      return made.backend as unknown as { contextSlotText(): string };
+    };
+    const threePiece = rig(true);
+    const twoPiece = rig(false);
+    /** ①′ 位宽参考规则（与包装件实现分立） */
+    const expectedWidthOf = (tokens: number): number => {
+      if (tokens < 1_000) return 3;
+      const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
+      return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
+    };
+    const textAt = (used: number, slot: { contextSlotText(): string }): string => {
+      estimate = used - 1;
+      return slot.contextSlotText();
+    };
+    /** ` / ` 起点列 = 前缀 `上下文 `（显示宽 7——CJK 3 字 × 2 列 + 空格）+ 已用读数位宽；无上限段 = -1 */
+    const slashStartOf = (used: number): number => {
+      const text = textAt(used, threePiece);
+      const at = text.indexOf(' / ');
+      return at < 0 ? -1 : stringWidth(text.slice(0, at));
+    };
+    // 在场自证（防空转）：三件套与二件套各一——已用 1100 → ` 1.1K`（补 1 空格）
+    expect(textAt(1_100, threePiece)).toBe('上下文  1.1K / 1M · 剩 100%');
+    expect(textAt(1_100, twoPiece)).toBe('上下文  1.1K');
+    const bad: string[] = [];
+    const check = (used: number): void => {
+      const three = textAt(used, threePiece);
+      if (!three.startsWith(`上下文 ${formatTokensCompactFixed(used)} / 1M · 剩 `) && bad.length < 8)
+        bad.push(`used=${used}：|${three}| 前缀 / 上限段不符`);
+      if (slashStartOf(used) !== 7 + expectedWidthOf(used) && bad.length < 8)
+        bad.push(`used=${used}：\` / \` 起点 ${slashStartOf(used)} ≠ ${7 + expectedWidthOf(used)}`);
+      const two = textAt(used, twoPiece);
+      if (two !== `上下文 ${formatTokensCompactFixed(used)}` && bad.length < 8)
+        bad.push(`used=${used}：二件套 |${two}|`);
+    };
+    for (let used = 1; used <= 1_200_000; used += 97) check(used);
+    for (const bound of [1_000, 99_950, 999_500]) for (let used = bound - 50; used <= bound + 50; used++) check(used);
+    // 三界两侧的一次性变化（3 → 5 / 5 → 4 / 4 → 5）：其后上限段起点随之一变
+    expect([slashStartOf(999), slashStartOf(1_000)]).toEqual([10, 12]);
+    expect([slashStartOf(99_949), slashStartOf(99_950)]).toEqual([12, 11]);
+    expect([slashStartOf(999_499), slashStartOf(999_500)]).toEqual([11, 12]);
     expect(bad).toEqual([]);
   });
 });
