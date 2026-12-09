@@ -82,6 +82,11 @@ export interface TuiModePickerOptions {
   readonly onQuit?: () => void;
   /** 主题快照（缺省 DEFAULT_THEME） */
   readonly theme?: ResolvedTheme;
+  /**
+   * 开窗期提示（可选——宿主在 `settings.json` 格式异常期注入）：呈现在标题下副标题位
+   * （按宽折行），两模式选择期内均可见；缺席时不占行、规范脚注位不受影响。
+   */
+  readonly notice?: string;
 }
 
 /** 页脚键位提示 */
@@ -108,6 +113,7 @@ export class TuiModePicker implements SurfaceView {
     const { items, initialSelectedIndex } = buildTuiModeSelectionItems(options.currentFullscreen);
     this.list = new ListSelectionView({
       title: '下次启动的 TUI 模式',
+      ...(options.notice !== undefined ? { subtitle: options.notice } : {}),
       items,
       initialSelectedIndex,
       theme: options.theme ?? DEFAULT_THEME,

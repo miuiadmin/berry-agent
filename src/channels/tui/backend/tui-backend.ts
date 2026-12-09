@@ -4245,8 +4245,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 开 `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10；
    * 建在 `ListSelectionView` Panel 面之上——owned 入底部区替换 composer、零 1049，
    * inline 经 `PickerOverlayHost` 走 1049 往返恰一次；返 boolean 与 `openThinking` 同律）。
+   * 可选 `notice`（cr2 MINOR-2）：在场时呈现在选择器标题下（两模式选择期内均可见）——
+   * 宿主在 `settings.json` 格式异常期注入「本次选定不会保存」提示；缺席时不占行。
    */
-  openTuiModePicker(currentFullscreen: boolean, onSelect: (fullscreenTranscript: boolean) => void): boolean {
+  openTuiModePicker(
+    currentFullscreen: boolean,
+    onSelect: (fullscreenTranscript: boolean) => void,
+    notice?: string,
+  ): boolean {
     return this.openPicker(
       (onExit) =>
         new TuiModePicker({
@@ -4255,6 +4261,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onQuit: this.quitFromOverlay(),
+          ...(notice !== undefined ? { notice } : {}),
         }),
     );
   }

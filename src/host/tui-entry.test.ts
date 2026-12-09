@@ -82,6 +82,7 @@ import {
   readSingleKeyFromIo,
   readLogTailLines,
   saveTuiModePreference,
+  tuiModeWriteFailureReason,
 } from './tui-entry.js';
 import type { ConversationStack } from './conversation-stack.js';
 import { parseCli } from './cli.js';
@@ -3671,8 +3672,10 @@ describe('foldErrorText 收口与行为件（alpha.33 处置批 Lane2）', () =>
     // +1 = YOLO 模式对 Stage 2b-②（2026-12-07）——切档写位 applySandboxMode 的读失败回执
     //（setSessionMode 现值读取先于 append：坏档位词 →「沙箱模式读取失败」/ 离开 danger 时坏策略词
     // →「审批策略读取失败」——两形同文单源，零入账不切档）→ 24；
-    // +1 = 屏幕模型 B10 第二笔冷读清偿 M1（saveTuiModePreference 写盘 I/O 异常折面回执，不砸死 TUI）→ 25
-    expect(source.split('foldErrorText(').length - 1).toBe(25);
+    // +1 = 屏幕模型 B10 第二笔冷读清偿 M1（saveTuiModePreference 写盘 I/O 异常折面回执，不砸死 TUI）→ 25；
+    // −1 = cr2 复核 MINOR-1（同折点改 errno 码映射 tuiModeWriteFailureReason——回执不带原始串与路径，
+    // 不再经 foldErrorText）→ 24
+    expect(source.split('foldErrorText(').length - 1).toBe(24);
     // 审批策略写位唯一性（2026-12-05——承内仓 08 篇 §4.2 内核入口函数名占位 setSessionApprovalPolicy，
     // 函数级单写者）：本件不再直接 append('session/approval-policy'，落账经 conversation 公开面
     // setSessionApprovalPolicy 恰一处调用（全仓面的「函数唯一」锁在 conversation 件测试）
@@ -8580,22 +8583,36 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     // M1：I/O 异常（settings.json.tmp 被目录占住 → EISDIR）捕获返 error 不抛异常
     const eisdirDir = rigDir('b10-save-eisdir-');
     mkdirSync(join(eisdirDir, `${SETTINGS_BASENAME}.tmp`));
-    expect(saveTuiModePreference(eisdirDir, true, { warn: () => {} })).toEqual({
+    // cr2 MINOR-1：回执只带 errno 映射的用户面因——不带原始 errno 串、不带临时文件名与主目录绝对路径，保持单行
+    const eisdirOutcome = saveTuiModePreference(eisdirDir, true, { warn: () => {} });
+    expect(eisdirOutcome).toEqual({
       ok: false,
       level: 'error',
-      message: expect.stringContaining('settings.json 写入失败'),
+      message: 'settings.json 写入失败（临时文件被占用）——TUI 模式未保存',
     });
+    if (!eisdirOutcome.ok) {
+      expect(eisdirOutcome.message).not.toContain(eisdirDir);
+      expect(eisdirOutcome.message).not.toContain('settings.json.tmp');
+      expect(eisdirOutcome.message).not.toContain('EISDIR');
+      expect(eisdirOutcome.message).not.toContain('\n');
+    }
 
     // M1：只读目录 EACCES（POSIX 且非 root 下真文件系统权限拒写）同样捕获返 error 不抛异常
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       const roDir = rigDir('b10-save-eacces-');
       chmodSync(roDir, 0o500);
       try {
-        expect(saveTuiModePreference(roDir, true, { warn: () => {} })).toEqual({
+        const roOutcome = saveTuiModePreference(roDir, true, { warn: () => {} });
+        expect(roOutcome).toEqual({
           ok: false,
           level: 'error',
-          message: expect.stringContaining('settings.json 写入失败'),
+          message: 'settings.json 写入失败（权限不足）——TUI 模式未保存',
         });
+        if (!roOutcome.ok) {
+          expect(roOutcome.message).not.toContain(roDir);
+          expect(roOutcome.message).not.toContain('EACCES');
+          expect(roOutcome.message).not.toContain('\n');
+        }
       } finally {
         chmodSync(roDir, 0o700);
       }
@@ -8618,6 +8635,31 @@ describe('屏幕模型 B10：/tui 落盘件与回放面接线', () => {
     }
     expect(capturedWarns.some((m) => m.includes('unknownKeyForWarnTest'))).toBe(true);
     expect(stderrChunks.join('')).toBe('');
+  });
+
+  it('【修前红·cr2 MINOR-1】tuiModeWriteFailureReason：errno 码映射用户面因（全表）——无 code / 非文件系统错误形落「读写异常」', () => {
+    const errnoError = (code: string): Error =>
+      Object.assign(new Error(`E${code}: raw message must not leak`), { code });
+    expect(tuiModeWriteFailureReason(errnoError('EACCES'))).toBe('权限不足');
+    expect(tuiModeWriteFailureReason(errnoError('EPERM'))).toBe('权限不足');
+    expect(tuiModeWriteFailureReason(errnoError('EISDIR'))).toBe('临时文件被占用');
+    expect(tuiModeWriteFailureReason(errnoError('ENOSPC'))).toBe('磁盘空间不足');
+    expect(tuiModeWriteFailureReason(errnoError('EROFS'))).toBe('文件系统只读');
+    // 表外 errno 码：落通用因（不带原始码）
+    expect(tuiModeWriteFailureReason(errnoError('ENOENT'))).toBe('读写异常');
+    expect(tuiModeWriteFailureReason(errnoError('EMFILE'))).toBe('读写异常');
+    // 无 code 的 Error / 非 Error 抛出值 / 非 Error 实例却带 code 的对象：均落通用因
+    expect(tuiModeWriteFailureReason(new Error('boom'))).toBe('读写异常');
+    expect(tuiModeWriteFailureReason('boom')).toBe('读写异常');
+    expect(tuiModeWriteFailureReason({ code: 'EACCES' })).toBe('读写异常');
+    expect(tuiModeWriteFailureReason(null)).toBe('读写异常');
+    expect(tuiModeWriteFailureReason(undefined)).toBe('读写异常');
+    // 映射产物恒为单行短词（不含路径分隔符、换行与原始 errno 串）
+    for (const reason of new Set(
+      ['EACCES', 'EPERM', 'EISDIR', 'ENOSPC', 'EROFS', 'ENOENT'].map((c) => tuiModeWriteFailureReason(errnoError(c))),
+    )) {
+      expect(reason).not.toMatch(/[/\\\nE]/);
+    }
   });
 
   it('引导面板单键读经回放适配器：待回放字节作为首个按键到账，其后经适配器订阅零重影、实时字节直达', async () => {
@@ -8994,9 +9036,17 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
           notifyCapture.calls.some((c) => c.message.includes('settings.json 写入失败')),
       );
       expect(notifyCapture.calls).toContainEqual({
-        message: expect.stringContaining('settings.json 写入失败'),
+        message: 'settings.json 写入失败（临时文件被占用）——TUI 模式未保存',
         level: 'error',
       });
+      // cr2 MINOR-1：屏面回执不带主目录绝对路径、不带临时文件名与原始 errno 串，保持单行
+      const failureCall = notifyCapture.calls.find((c) => c.message.includes('settings.json 写入失败'));
+      expect(failureCall?.message).not.toContain(dataDir);
+      expect(failureCall?.message).not.toContain('settings.json.tmp');
+      expect(failureCall?.message).not.toContain('EISDIR');
+      expect(failureCall?.message).not.toContain('\n');
+      expect(squash(io.output.slice(closeMark))).not.toContain(squash(`${SETTINGS_BASENAME}.tmp`));
+      expect(squash(io.output.slice(closeMark))).not.toContain(squash(dataDir));
       // TUI 存活且写盘失败未翻观测位：重开仍标 scrollback (current)
       mark = io.output.length;
       io.send('/tui\r');
@@ -9019,6 +9069,127 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       expect(line.startsWith('配置含未知键')).toBe(false);
     }
   });
+
+  it('【修前红·cr2 MINOR-2】开窗遇坏 settings.json 不再静默：开窗即 warn + 选择器帧内可见提示（选定前即知不会保存）；修好后零 warn；:memory: 不读盘零 warn', async () => {
+    const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
+    // 主屏 notify 行形（「{级标符号} {正文}」——符号取 NOTIFY_SYMBOLS 表单源）
+    const warnLine = squash(`${notifySymbolOf('warn')} ${NOTICE}`);
+
+    // ① inline：启动期坏文件 → /tui 开窗即发 warn，选择器帧内带提示行；取消零写盘，收层后主屏补吐 warn 行
+    {
+      const dataDir = rigDir('b10-cmd-unhealthy-data-');
+      writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken at boot');
+      notifyCapture.calls.length = 0;
+      const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-unhealthy-ws-'));
+      try {
+        await until(() => io.output.includes(TUI_FOOTER_READY));
+        notifyCapture.calls.length = 0;
+        let mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        // 开窗即 warn（非按 Enter 才知）
+        expect(notifyCapture.calls).toContainEqual({ message: NOTICE, level: 'warn' });
+        // 选择器帧内可见提示：inline 下 notify 行须待收层复起才补吐，选择期内靠帧内提示行告知
+        const openText = io.output.slice(mark);
+        expect(squash(openText)).toContain(squash(NOTICE));
+        expect(stripAnsi(openText)).toContain('scrollback (current)'); // 观测位保守沿用
+        expect(stripAnsi(openText)).toContain('重启后生效；启动旗标仍优先'); // 规范脚注位不被挤占
+        const closeMark = io.output.length;
+        io.send('q');
+        await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+        await until(() => squash(io.output.slice(closeMark)).includes(warnLine)); // 收层后主屏补吐 notify 行
+        expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe('{ broken at boot'); // 取消零写盘、坏文件不被覆写
+
+        // ② 外部修好 → 重开零 warn、帧内零提示、观测位翻新
+        writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
+        notifyCapture.calls.length = 0;
+        mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]);
+        expect(squash(io.output.slice(mark))).not.toContain(squash(NOTICE));
+        io.send('q');
+        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        io.send('\x04');
+        await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+    }
+
+    // ③ owned：坏文件 + env=1 起 owned → 主屏不挂起，warn 行落在选择器标题之前（同帧可见——先见提示再见标题）
+    {
+      const dataDir = rigDir('b10-cmd-unhealthy-owned-data-');
+      writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken owned');
+      notifyCapture.calls.length = 0;
+      screenModelCapture.value = undefined;
+      const { entry, io } = await rigEntry(dataDir, rigDir('b10-cmd-unhealthy-owned-ws-'), {
+        platform: 'darwin',
+        env: { [TRANSCRIPT_MODE_ENV]: '1' },
+      });
+      try {
+        await until(() => io.output.includes(TUI_FOOTER_READY));
+        expect(screenModelCapture.value).toBe('owned');
+        notifyCapture.calls.length = 0;
+        const mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        expect(notifyCapture.calls).toContainEqual({ message: NOTICE, level: 'warn' });
+        const frame = squash(io.output.slice(mark));
+        const warnAt = frame.indexOf(warnLine);
+        const titleAt = frame.indexOf(squash('下次启动的 TUI 模式'));
+        expect(warnAt).toBeGreaterThanOrEqual(0);
+        expect(titleAt).toBeGreaterThan(warnAt); // warn 行先于选择器标题落屏
+        expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // owned 底部区承载
+        io.send('q');
+        await tick();
+        await tick();
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        io.send('\x04');
+        await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+    }
+
+    // ④ :memory:（dataDir 缺席）：不读盘、零 warn、帧内零提示，照常可开可取消
+    {
+      const ws = rigDir('b10-cmd-unhealthy-mem-ws-');
+      const faux = fauxProvider({ provider: 'faux-b10-unh-mem', models: [{ id: 'm1' }] });
+      faux.setResponses([() => messageOf()]);
+      const io = new FakeTerminalIO();
+      notifyCapture.calls.length = 0;
+      const entry = runTuiEntry({
+        flags: { noPlugins: false, debug: false },
+        io,
+        cwd: ws,
+        version: 'test',
+        memory: true,
+        providers: [faux.provider],
+        model: 'faux-b10-unh-mem/m1',
+        env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_B10_UNH_MEM_API_KEY: 'k' },
+      });
+      try {
+        await io.ready();
+        await until(() => io.output.includes(TUI_FOOTER_READY));
+        notifyCapture.calls.length = 0;
+        const mark = io.output.length;
+        io.send('/tui\r');
+        await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]);
+        expect(squash(io.output.slice(mark))).not.toContain(squash(NOTICE));
+        io.send('q');
+        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        io.send('\x04');
+        expect(await entry).toBe(0);
+      } finally {
+        io.send('\x04');
+        await Promise.race([entry, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+    }
+  }, 60_000);
 
   it('取消族（Esc / q / ctrl+c）零写盘，ctrl+d 收层退场零写盘', async () => {
     const dataDir = rigDir('b10-cmd-cancel-data-');

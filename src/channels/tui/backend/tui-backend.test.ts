@@ -6918,6 +6918,40 @@ describe('TuiBackend /themes · /diff 副屏装配 + 主题切换面（/themes �
     expect(backend.openThemes(THEME_ENTRIES, 'dark', () => {})).toBe(false);
   });
 
+  it('【修前红·cr2 MINOR-2】openTuiModePicker 可选 notice：首帧含提示行（标题下）；缺席时零提示行——两模式同形', () => {
+    const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
+    // inline（1049 副屏帧）
+    {
+      const { io, backend } = rig({}, 20);
+      expect(backend.openTuiModePicker(false, () => {}, NOTICE)).toBe(true);
+      const screen = stripAnsi(io.bytes);
+      expect(screen.indexOf(NOTICE)).toBeGreaterThan(screen.indexOf('下次启动的 TUI 模式'));
+      expect(screen.indexOf('scrollback (current)')).toBeGreaterThan(screen.indexOf(NOTICE));
+      expect(screen).toContain('重启后生效；启动旗标仍优先');
+      expect(backend.openTuiModePicker(false, () => {}, undefined)).toBe(false); // 占用中——notice 缺席形同律拒开
+      io.emitInput('q');
+    }
+    {
+      const { io, backend } = rig({}, 20);
+      expect(backend.openTuiModePicker(false, () => {})).toBe(true);
+      expect(stripAnsi(io.bytes)).not.toContain('当前标注可能已过期');
+      io.emitInput('q');
+    }
+    // owned（底部区帧）
+    {
+      const rigOwned = makeModeRig('owned', {}, 24);
+      expect(rigOwned.backend.openTuiModePicker(false, () => {}, NOTICE)).toBe(true);
+      rigOwned.pump();
+      const screen = stripAnsi(rigOwned.io.bytes);
+      expect(screen.indexOf(NOTICE)).toBeGreaterThan(screen.indexOf('下次启动的 TUI 模式'));
+      expect(screen.indexOf('scrollback (current)')).toBeGreaterThan(screen.indexOf(NOTICE));
+      expect(countOf(rigOwned.io.bytes, '\x1b[?1049h')).toBe(0);
+      rigOwned.io.emitInput('q');
+      rigOwned.pump();
+      rigOwned.backend.stop();
+    }
+  });
+
   it('【修前红·乙 MINOR-4】inline 视图栈在场（confirm 浮层占栈）时 openPicker 同拒开返 false——不把 picker 盖到待答浮层上', async () => {
     const { io, backend } = rig({}, 20);
     const confirmP = backend.confirm('占栈确认？');

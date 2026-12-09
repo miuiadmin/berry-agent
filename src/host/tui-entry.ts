@@ -531,6 +531,37 @@ export type TuiModeSaveOutcome =
   | { readonly ok: false; readonly level: 'warn' | 'error'; readonly message: string };
 
 /**
+ * `/tui` 写盘失败因的用户面词（errno 码映射——纯函数，测试消费面）：
+ * 回执只带映射后的短因，不带原始 errno 串与文件路径（屏面不外泄用户主目录绝对路径，
+ * 录屏 / 共享屏不带出用户名；回执保持单行）；无 `code` 的 Error、非 Error 抛出值、
+ * 非 Error 实例却带 `code` 的对象与表外 errno 码一律落「读写异常」。
+ */
+export function tuiModeWriteFailureReason(err: unknown): string {
+  const code = err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return '权限不足';
+    case 'EISDIR':
+      return '临时文件被占用';
+    case 'ENOSPC':
+      return '磁盘空间不足';
+    case 'EROFS':
+      return '文件系统只读';
+    default:
+      return '读写异常';
+  }
+}
+
+/**
+ * `/tui` 开窗期坏文件提示（文案单源——notify warn 行与选择器帧内提示行同文）：
+ * `settings.json` 格式异常期 `(current)` 观测位可能已过期且本次选定不会保存，
+ * 措辞与既有坏文件拒写回执同口径（07 §4.4 话术律——单源件 + 载体间零漂移）。
+ */
+const TUI_MODE_UNHEALTHY_SETTINGS_NOTICE =
+  'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
+
+/**
  * `/tui` 模式持久化写盘（屏幕模型 B10——设计稿 §7.4 L321 / L322）：
  * 单键增量写 `settings.json` `fullscreenTranscript`，不改当前会话已定格的屏幕模式；
  * 无数据目录返回 warn，文件损坏期拒绝写入或写盘 I/O 异常返回 error（绝不抛出砸死 TUI），
@@ -552,7 +583,7 @@ export function saveTuiModePreference(
     return {
       ok: false,
       level: 'error',
-      message: `settings.json 写入失败（${foldErrorText(err)}）——TUI 模式未保存`,
+      message: `settings.json 写入失败（${tuiModeWriteFailureReason(err)}）——TUI 模式未保存`,
     };
   }
   if (written === 'rejected') {
@@ -1556,13 +1587,19 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
     const openTuiModePanel = (): void => {
+      // 坏文件期不静默（cr2 MINOR-2）：开窗即发 warn（主屏留痕），并把同文提示带进选择器帧
+      // （inline 下 notify 行须待收层复起才补吐——选择期内靠帧内提示行在选定前告知不会保存）。
+      let notice: string | undefined;
       if (runtime.dataDir !== null) {
         const live = readHostSettings(runtime.dataDir, { warn: () => {} });
         if (live.healthy) {
           savedTuiModeFullscreen = live.settings.fullscreenTranscript ?? false;
+        } else {
+          notice = TUI_MODE_UNHEALTHY_SETTINGS_NOTICE;
+          backend.notify(notice, { level: 'warn' });
         }
       }
-      if (!backend.openTuiModePicker(savedTuiModeFullscreen, selectTuiMode)) {
+      if (!backend.openTuiModePicker(savedTuiModeFullscreen, selectTuiMode, notice)) {
         backend.notify(panelBusyNotice('TUI 模式选择'), { level: 'warn' });
       }
     };
