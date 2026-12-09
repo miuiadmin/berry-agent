@@ -1707,6 +1707,18 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
     expect(isDroppableEnvelope({ kind: 'notify', payload: { message: 'm' } })).toBe(false);
   });
 
+  it('compaction_progress 进度帧属纯活体可丢档（上下文压缩进度呈现批——可丢闭集恰三型：update 两型 + 压缩进度型）', () => {
+    // 修前红锚：可丢闭集恰两型时本帧判不可丢（队满即过载断连而非让位）；谓词按事件词
+    // 判定（丢帧语义——含终帧例外——由协议面登记，非谓词分档）
+    expect(
+      isDroppableEnvelope({
+        kind: 'display',
+        sessionId: 's-1',
+        payload: { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 },
+      }),
+    ).toBe(true);
+  });
+
   it('断线重连一致性（D2①）：close 销账 hasAudience 翻 false → 断线窗事件零滞留 → 新流只收后续帧（live-only）', async () => {
     const r1 = await openSse(port, 's-1', token);
     // 在场观众登记（订阅即入册）

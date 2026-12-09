@@ -288,12 +288,18 @@ export type EnqueueStatus = 'sent' | 'queued' | 'dropped' | 'overload';
 
 /**
  * 判帧是否纯活体可丢（⑦ 背压 shedding 面——03 §10.6「纯活体帧可丢」）：
- * message_update delta 与 tool_execution_update 进度帧——丢帧无害，durable
- * 定稿/锚定帧兜底（双轨律掉帧语义）。其余 event 帧与全部线控/回执帧不可丢。
+ * message_update delta、tool_execution_update 进度帧与 compaction_progress 压缩
+ * 进度帧（2026-12-09 上下文压缩进度呈现批——可丢帧恰三型，08 §5.2 同日翻档注）
+ * ——丢帧无害，durable 定稿/锚定帧兜底（双轨律掉帧语义；压缩进度的终值由 entry
+ * compaction/end 镜像校正）。其余 event 帧与全部线控/回执帧不可丢。谓词按事件词
+ * 判定、不分 stage——丢帧语义（含 deferred 终帧例外）由协议面登记。
  */
 export function isDroppableFrame(frame: SdkWireFrame): boolean {
   return (
-    frame.kind === 'event' && (frame.event.type === 'message_update' || frame.event.type === 'tool_execution_update')
+    frame.kind === 'event' &&
+    (frame.event.type === 'message_update' ||
+      frame.event.type === 'tool_execution_update' ||
+      frame.event.type === 'compaction_progress')
   );
 }
 

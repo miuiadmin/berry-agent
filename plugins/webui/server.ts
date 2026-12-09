@@ -30,7 +30,8 @@
  *   run 终态 setStatus 生产者缺席〕；词汇零新增原帧复播，closed 空流恒静默
  *   不破）；全局连接帽 16
  *   件侧自记账（面级 openStreams 不暴露
- *   计数）超帽 503；背压 shedding 判据 = display 的 update 两型（session/
+ *   计数）超帽 503；背压 shedding 判据 = display 的 update 两型与压缩进度型
+ *   （compaction_progress——2026-12-09 起可丢恰三型；session/
  *   notify/status 镜像帧不弃）。
  * - **微路由语义**：会话存在性分账（missing submit/events/messages/todo
  *   404 not_found / closed submit 404 closed；messages/todo 不受闭态拦——
@@ -217,16 +218,20 @@ function queryOf(req: IncomingMessage): URLSearchParams {
 }
 
 /**
- * 判信封是否纯活体可丢（背压 shedding 面——display 族的 update 两型；session
- * 镜像/notify/status 不弃）。挖掘 37 轮件 4 扩注：ask/settled 收场帧**不弃**
- * （决策通知非可再生物质——丢即永失，与 update 帧的「新帧自覆盖旧帧」可再
+ * 判信封是否纯活体可丢（背压 shedding 面——display 族的 update 两型与压缩进度型
+ * compaction_progress〔2026-12-09 上下文压缩进度呈现批——可丢帧恰三型，08 §5.2 同日
+ * 翻档注〕；session 镜像/notify/status 不弃）。挖掘 37 轮件 4 扩注：ask/settled 收场帧
+ * **不弃**（决策通知非可再生物质——丢即永失，与 update 帧的「新帧自覆盖旧帧」可再
  * 生性分立）。导出 = 判据面锁消费位（server.test 谓词锁——真背压在回环上
  * 不可确定性实测〔routes.test 覆盖界注记先例〕，谓词单源在此执法；wiring
  * 遗漏方向是 fail-safe〔droppable 不注入 = 永不丢〕——ASM-1 族边界如实注记）。
  */
 export function isDroppableEnvelope(env: WebuiEnvelope): boolean {
   return (
-    env.kind === 'display' && (env.payload.type === 'message_update' || env.payload.type === 'tool_execution_update')
+    env.kind === 'display' &&
+    (env.payload.type === 'message_update' ||
+      env.payload.type === 'tool_execution_update' ||
+      env.payload.type === 'compaction_progress')
   );
 }
 
@@ -513,7 +518,7 @@ export function mountWebui(deps: WebuiMountDeps, options: WebuiMountOptions = {}
 
   /* ---- 问答收场订阅腿（挖掘 37 轮件 4——ask/settled 总线单播） ---- */
   // seam 缺席 = 零订阅零帧（旧装配兼容）；display 族承载——背压 shedding
-  // 不辖（isDroppableEnvelope 只认 update 两型——决策通知非可再生物质）；
+  // 不辖（isDroppableEnvelope 只认 update 两型与压缩进度型——决策通知非可再生物质）；
   // payload = 通知整体外挂 type/sessionId 铸帧（answer 已经 answerOf 掩码
   // 单源〔件 3〕——明文不达流）。退订闭包进 detachers（detach 全量收口）。
   if (deps.askSettled !== undefined) {

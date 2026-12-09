@@ -152,7 +152,7 @@ export interface WebuiAskSettledPayload extends AskSettledNotice {
  * 事件信封流）/ `notify`·`status`。分档判据：终结型（message_end/
  * tool_execution_end）与 asked 镜像 → session 族，其余活体 → display 族
  * （ask/settled 收场镜像经 display 族按会话单播——挖掘 37 轮件 4：背压
- * shedding 不辖〔isDroppableEnvelope 只认 update 两型〕——决策通知非可
+ * shedding 不辖〔isDroppableEnvelope 只认 update 两型与压缩进度型〕——决策通知非可
  * 再生物质）。
  */
 export type WebuiEnvelope =
@@ -432,7 +432,7 @@ export interface WebuiRouteSseStream {
   close(): void;
 }
 
-/** openSse 选项（背压 shedding 谓词注入——webui 侧判据 = display 族 update 两型可丢） */
+/** openSse 选项（背压 shedding 谓词注入——webui 侧判据 = display 族 update 两型与压缩进度型可丢） */
 export interface WebuiRouteSseOptions {
   readonly droppable?: (data: unknown) => boolean;
 }

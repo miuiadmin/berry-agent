@@ -651,6 +651,19 @@ describe('背压腿（⑦ 有界队列：shedding / 过载断连 / FIFO drain）
     expect(h.core.droppedFrameCount).toBe(1); // 队满即弃入站可丢帧
     expect(h.calls.overload).toEqual([]); // 可丢不触发过载
   });
+
+  it('compaction_progress 进度帧同属纯活体可丢档：满队下让位给线控帧（队内最旧进度帧被 shed、无断连——修前红锚：满队下该帧不让位即过载）', () => {
+    const h = createHarness({ sinkWritable: false, queueCap: 3 });
+    seedS1(h);
+    h.core.handleRequest({ verb: 'hello', protocolVersion: 1, sessionId: 's1' }); // 队 2（hello+replay-end）
+    h.core.pushEvent('s1', { type: 'compaction_progress', stage: 'summarizing', startedAt: 1 }); // 队 3 满
+    h.core.handleRequest({ verb: 'prompt', sessionId: 's1', messageId: 'm-1', content: 'x' }); // ack 不可丢
+    expect(h.calls.overload).toEqual([]); // 有可丢可让——不过载
+    expect(h.core.droppedFrameCount).toBe(1); // 进度帧被让位
+    h.setSinkWritable(true);
+    h.core.drain();
+    expect(h.frames.map((f) => f.kind)).toEqual(['hello', 'replay-end', 'ack']);
+  });
 });
 
 describe('close 生命周期间隙', () => {
