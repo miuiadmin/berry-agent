@@ -851,7 +851,8 @@ export function mountWebui(deps: WebuiMountDeps, options: WebuiMountOptions = {}
         return;
       }
       // 面级开流（帧形/ping/看门狗面单源；shedding 判据 = display 的 update
-      // 两型可丢——unknown 域收敛转型 = 本面流载荷恒 WebuiEnvelope 的件内不变式）
+      // 两型 + 压缩进度型可丢〔恰三型〕——unknown 域收敛转型 = 本面流载荷恒
+      // WebuiEnvelope 的件内不变式）
       const stream = ctx.openSse(res, {
         droppable: (data): boolean => isDroppableEnvelope(data as WebuiEnvelope),
       });

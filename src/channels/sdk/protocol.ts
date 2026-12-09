@@ -64,8 +64,10 @@ export type SdkHeartbeatStage =
  * 缓冲，无跨段去重面。掉帧语义：纯活体帧（message_update 增量/工具进度/压缩
  * 进度——2026-12-09 上下文压缩进度呈现批起可丢恰三型）丢失即流式中间态缺口
  * （纯活体帧 seq 同号——调用方无从侦测），终值由直播 `message_end` 或断连后的
- * 重放（assistant/message 终值）校正；压缩进度的终值同理取 durable
- * `compaction/end`（重放流里有）。
+ * 重放（assistant/message 终值）校正；压缩进度的成败同理取 durable
+ * `compaction/end`（重放流里有）。终帧例外 `deferred`：它是暂存形的终帧——
+ * 摘要已产出、落账等静默期，兑现前没有 durable 对应物，该帧被丢即调用方的
+ * 压缩态悬挂到兑现（其间无 `entry` 可校正）。
  */
 export interface SdkEventFrame {
   kind: 'event';

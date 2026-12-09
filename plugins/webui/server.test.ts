@@ -1723,12 +1723,13 @@ describe('webui/server 传输面（微路由 + SSE + 跨入口审批）', () => 
     }
   });
 
-  it('ask/settled 帧背压不可丢（件 4）：isDroppableEnvelope 判据闭集——update 两型可丢、收场帧不弃', () => {
+  it('ask/settled 帧背压不可丢（件 4）：isDroppableEnvelope 判据闭集——update 两型 + 压缩进度型（恰三型）可丢、收场帧不弃', () => {
     // 判据面锁（真路径不可确定性实测——回环真写不背压，routes.test 覆盖界
-    // 注记先例）：可丢闭集恰 update 两型；ask/settled display 帧不弃（决策
-    // 通知非可再生物——丢即永失）；session 镜像/notify/status 族不弃恒律。
-    // wiring 遗漏方向 fail-safe（droppable 不注入 = 永不丢）——ASM-1 族边界
-    // 如实注记：本锁辖判据面，L764 注入位由单播例同链覆盖。
+    // 注记先例）：可丢闭集恰 update 两型 + 压缩进度型（三型）；ask/settled
+    // display 帧不弃（决策通知非可再生物——丢即永失）；session 镜像/notify/
+    // status 族不弃恒律。wiring 遗漏方向 fail-safe（droppable 不注入 = 永不
+    // 丢）——ASM-1 族边界如实注记：本锁辖判据面，面级开流位的注入选项另由
+    // 「面级开流注入位逐词锁」例直锁。
     const askFrame: WebuiEnvelope = {
       kind: 'display',
       sessionId: 's-1',
