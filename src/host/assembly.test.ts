@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -4426,5 +4427,17 @@ describe('obs 通知面装配（07 篇 L278 token 计数一律紧凑形 ②(g)�
     expect(face.formatTokens(1_234_567)).toBe('1.23M');
     face.notify('[obs] 当前小时 token 花销 12.3K 已超阈值 1000', { level: 'warn' });
     expect(seen).toEqual([['obs', '[obs] 当前小时 token 花销 12.3K 已超阈值 1000', { level: 'warn' }]]);
+  });
+
+  it('【变异锚·接线位】装配位的 obs 通知面取 obsNotifyFaceOf——不得内联另写一面（内联恒等格式化器类型兼容、可静默回退）', () => {
+    // 上条只锁被调函数；调用点若内联 `{ notify, formatTokens: (n) => String(n) }` 类型同样兼容、全量零红——
+    // 故对装配源文本的接线位本身上锁（只看非注释行：行首为 `*` / `//` 的整行注释不计；捕获止于行内首个逗号）
+    const source = readFileSync(fileURLToPath(new URL('./assembly.ts', import.meta.url)), 'utf8');
+    const sites = source
+      .split('\n')
+      .filter((line) => /\bobsNotify:\s/.test(line) && !/^\s*(\*|\/\/)/.test(line))
+      .map((line) => line.match(/\bobsNotify:\s*([^,\n]+)/)![1]!.trim());
+    expect(sites.length).toBeGreaterThanOrEqual(1); // 解析面自检锚（装配位漂移——本锁须随更）
+    expect(sites).toEqual(sites.map(() => 'obsNotifyFaceOf(stack.channels)'));
   });
 });
