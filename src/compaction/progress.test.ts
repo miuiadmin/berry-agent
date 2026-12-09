@@ -8,13 +8,14 @@
  *      〔先于通道调用〕与 summarizing 帧）；不发形四例（skip 门 / nothing / 干跑不过
  *      闭段 / veto）零帧；
  *  (b) 帧序与终帧——立即落账形 writing → 四件 append → done（done 晚于 compaction/end
- *      的 append 时刻）；暂存形 deferred 恰一次、durable 零事件；失败形零终帧；插件
- *      算法路只有阶段帧；插件失败回落宿主通道 = 阶段帧后增量帧照发；
+ *      的 append 时刻）；暂存形 deferred 恰一次、durable 零事件；失败形零终帧〔摘要段与
+ *      落账段各一例〕；插件算法路只有阶段帧；插件失败回落宿主通道 = 阶段帧后增量帧照发；
  *  (c) 载荷——startedAt 各帧同值；规模两件与 compaction/end 载荷同笔同值；
  *      generatedChars 钳于 targetChars；targetChars = summaryBudgetFor(...)；done 携
  *      前后估算两值、后值落账后现算；
- *  (d) 节流——假钟 + 假回调序列差分锁（≥ 250ms 或比率增量 ≥ 0.02 的或判据、无新增
- *      文本不发、阶段帧不受节流）；
+ *  (d) 节流——假钟 + 假回调序列差分锁（≥ 250ms 或比率增量 ≥ 0.02 的或判据〔两判据
+ *      边界值各采样——比率判据走整数域比较〕、首枚增量帧即发、无新增文本不发、全文回落
+ *      过「无新增」闸而仍受节流、预算非正只按时间节流、阶段帧不受节流）；
  *  (e) 不入日志（守栏——发射后 log.events() 零 compaction_progress、durable 注册表不含）；
  *  (f) seam 异常隔离——回调抛错不反噬压缩路径（四件照常落账、出口值不变）。
  *  (g) 两腿锁在 host/conversation-stack.test.ts（外部汇腿经栈级登记面取用）。
@@ -22,7 +23,7 @@
  * 纪律：SessionLog 全真；摘要通道是注入面（可编程替身——纪录 / 屏障 / 回调序列脚本，
  * 非被测机制的替身）；无模型层（通道增量回调的流式消费锁在 llm/complete.test.ts）。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CORE_EVENT_TYPE_NAMES } from '../contracts/index.js';
 import { SessionLog } from '../session/index.js';
 import { createCompactionService, type CompactionServiceOptions } from './service.js';
@@ -331,6 +332,29 @@ describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
     expect(log.eventsOfType('compaction/end')[0]!.data).toMatchObject({ reason: 'failed' });
   });
 
+  it('失败形（落账段）：零终帧——四件落账抛错由 start + end{failed} 闭段收尾，writing 之后不发 done / deferred（变异锚——落账抛错仍发 done 即红）', async () => {
+    const rig = makeRig(['落账前已就绪的摘要']);
+    const log = sixTurnLog('s-failed-write');
+    // 落账段注入：遮蔽指令写入位抛错（appendWithSurfaceOp 只在 writeCompaction 内调用——
+    // 干跑走 log.dryRunSurfaceOp，不触本桩）；首件 compaction/start 已落、其后抛错
+    const writeSpy = vi.spyOn(log, 'appendWithSurfaceOp').mockImplementation(() => {
+      throw new Error('落账抛错');
+    });
+    await expect(rig.service.compactNow(log)).resolves.toBe('failed');
+    expect(writeSpy).toHaveBeenCalledTimes(1); // 桩恰中一次（干跑不触——先断言后复原：复原清调用账）
+    writeSpy.mockRestore();
+    // 阶段序列止于 writing（落账前的阶段帧照发——发射位在通道调用之前、四件落账之前）
+    expect(stagesOf(rig.frames)).toEqual(['planning', 'summarizing', 'writing']);
+    // durable 闭段 = compaction/start{manual} + compaction/end{failed}（镜像收尾——零终帧形下界面由它
+    // 收态）；其间摘要的 user/message 已落、遮蔽指令零条（桩在首个写入位即抛）
+    const closure = durableCompactionEvents(log).slice(-2);
+    expect(closure.map((event) => event.type)).toEqual(['compaction/start', 'compaction/end']);
+    expect(closure[0]!.data).toMatchObject({ reason: 'manual' });
+    expect(closure[1]!.data).toMatchObject({ reason: 'failed', error: 'Error: 落账抛错' });
+    expect(log.events().at(-1)!.type).toBe('compaction/end');
+    expect(log.eventsOfType('compaction/surface')).toHaveLength(0);
+  });
+
   it('插件算法路（SummarizerFn 无回调）：只有阶段帧——planning / summarizing / writing / done、无增量帧', async () => {
     const rig = makeRig(['不应被调'], {
       getProvider: () => ({ pluginId: 'sum-plugin', fn: async () => ({ text: '插件摘要' }) }),
@@ -476,10 +500,11 @@ describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义�
     const log = sixTurnLog('s-tokens');
     const before = estimateTokensOf(log.projectedCharCounts());
     await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
-    const done = rig.frames.find((f) => f.event.stage === 'done')!;
-    expect(done.event.tokensBefore).toBe(before);
-    expect(done.event.tokensAfter).toBe(estimateTokensOf(log.projectedCharCounts()));
-    expect(done.event.tokensAfter).not.toBe(done.event.tokensBefore); // 后值确在落账之后算（修前红锚：同值 = 落账前算）
+    const done = rig.frames.find((f) => f.event.stage === 'done');
+    expect(done).toBeDefined(); // 先断言在场——终帧缺席取断言红（不走非空断言解引用的崩溃红）
+    expect(done!.event.tokensBefore).toBe(before);
+    expect(done!.event.tokensAfter).toBe(estimateTokensOf(log.projectedCharCounts()));
+    expect(done!.event.tokensAfter).not.toBe(done!.event.tokensBefore); // 后值确在落账之后算（修前红锚：同值 = 落账前算）
     for (const frame of rig.frames) {
       const carries = Object.hasOwn(frame.event, 'tokensBefore') || Object.hasOwn(frame.event, 'tokensAfter');
       expect(carries).toBe(frame.event.stage === 'done');
@@ -505,8 +530,9 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
         report(1_030, long.slice(0, 160)); // Δ0.0045 / 10ms → 不发
         report(1_030, long.slice(0, 160)); // 无新增文本 → 不发
         report(1_260, long.slice(0, 164)); // 距上枚 240ms / Δ0.0065 → 不发（时间判据未达 250）
-        report(1_270, long.slice(0, 165)); // 距上枚恰 250ms → 发（时间判据——≥ 非 >）
-        report(1_271, long.slice(0, 170)); // 1ms / Δ0.0025 → 不发
+        report(1_269, long.slice(0, 165)); // 距上枚 249ms / Δ0.007 → 不发（有新增文本而时间判据差 1ms）
+        report(1_270, long.slice(0, 166)); // 距上枚恰 250ms → 发（时间判据——≥ 非 >）
+        report(1_271, long.slice(0, 170)); // 1ms / Δ0.002 → 不发
         report(1_521, long.slice(0, 171)); // 距上枚 251ms → 发
         report(1_800, long.slice(0, 171)); // 无新增文本 → 不发（距上枚 279ms 满足时间判据亦不发——无新增文本优先）
         report(1_801, long.slice(0, 2_100)); // 越预算：钳于 2000 → 发（Δ0.914）
@@ -523,7 +549,7 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
       [1_000, 20, 2_000],
       [1_010, 110, 2_000],
       [1_020, 151, 2_000],
-      [1_270, 165, 2_000],
+      [1_270, 166, 2_000],
       [1_521, 171, 2_000],
       [1_801, 2_000, 2_000],
     ]);
@@ -542,7 +568,91 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
     ]);
   });
 
-  it('全文回落如实上报（通道 transient 重试续发形——全文自空重起是新尝试的文本，不按「无新增文本」吞）；比率基准随上枚已发帧', async () => {
+  it('比率判据边界（整数域）：恰 0.02 即发——预算 2000 下 20 → 60 字符（Δ40 / 2000；浮点减法在该对读数下得 0.0199…——修前红锚）；差 1 字符即压；基准取上枚已发帧', async () => {
+    const long = 'x'.repeat(2_100);
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig([
+      ({ onProgress }) => {
+        const report = (at: number, text: string): void => {
+          rig.setClock(at);
+          onProgress?.(text);
+        };
+        report(1_000, long.slice(0, 20)); // 首枚 → 发（0.01）
+        report(1_001, long.slice(0, 59)); // Δ39 / 2000 = 0.0195 < 0.02 / 1ms → 不发
+        report(1_002, long.slice(0, 60)); // Δ40 / 2000 恰 0.02 → 发（≥ 非 >——变异锚：比率判据 < 换 <= 即红）
+        report(1_003, long.slice(0, 99)); // 自上枚已发帧〔60〕起 Δ39 / 2000 = 0.0195 → 不发
+        report(1_004, long.slice(0, 100)); // 自上枚已发帧起 Δ40 / 2000 恰 0.02 → 发
+        return long.slice(0, 100);
+      },
+    ]);
+    const log = sixTurnLog('s-throttle-boundary');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.map((f) => [f.at, f.event.generatedChars, f.event.targetChars])).toEqual([
+      [1_000, 20, 2_000],
+      [1_002, 60, 2_000],
+      [1_004, 100, 2_000],
+    ]);
+  });
+
+  it('比率判据定标（整数域常数逐值）：预算 5100 下 Δ100 / 5100 ≈ 0.0196 → 不发、Δ102 / 5100 恰 0.02 → 发（变异锚——定标常数 50 改 51〔放宽〕或 49〔收紧〕即红；预算 2000 下整数域对这两枚变异等价、分辨不出，故换预算）', async () => {
+    const long = 'x'.repeat(5_200);
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig(
+      [
+        ({ onProgress }) => {
+          const report = (at: number, text: string): void => {
+            rig.setClock(at);
+            onProgress?.(text);
+          };
+          report(1_000, long.slice(0, 2)); // 首枚 → 发
+          report(1_001, long.slice(0, 102)); // Δ100 / 5100 ≈ 0.0196 < 0.02 / 1ms → 不发
+          report(1_002, long.slice(0, 104)); // 自上枚已发帧〔2〕起 Δ102 / 5100 恰 0.02 → 发
+          return long.slice(0, 104);
+        },
+      ],
+      { config: { ...DEFAULT_COMPACTION_CONFIG, summaryMinChars: 5_100, summaryMaxChars: 5_100 } },
+    );
+    const log = sixTurnLog('s-throttle-scale');
+    await expect(rig.service.compactNow(log)).resolves.toBe('compacted');
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.map((f) => [f.at, f.event.generatedChars, f.event.targetChars])).toEqual([
+      [1_000, 2, 5_100],
+      [1_002, 104, 5_100],
+    ]);
+  });
+
+  it('预算非正的退化配置（设置面摘要两帽取 0 → 预算 0）：增量帧只按时间节流——同拍多枚文本增量只发首枚、其后距上枚 ≥ 250ms 才发（修前红锚：比率 NaN 致节流失效、逐增量一帧）；载荷成对携 0 / 0', async () => {
+    let rig!: ReturnType<typeof makeRig>;
+    rig = makeRig(
+      [
+        ({ onProgress }) => {
+          for (let i = 1; i <= 8; i++) onProgress?.('z'.repeat(i)); // 同拍 8 枚文本增量 → 只发首枚
+          rig.advance(250);
+          onProgress?.('z'.repeat(9)); // 距上枚恰 250ms → 发
+          rig.advance(1);
+          onProgress?.('z'.repeat(10)); // 距上枚 1ms → 不发
+          return 'z'.repeat(10);
+        },
+      ],
+      { config: { ...DEFAULT_COMPACTION_CONFIG, summaryMinChars: 0, summaryMaxChars: 0 } },
+    );
+    const log = sixTurnLog('s-throttle-zero-budget');
+    await expect(rig.service.compactNow(log)).resolves.toBe('failed'); // 空预算下摘要产物必被拒收（超预算两倍）
+    const increments = rig.frames.filter(
+      (f) => f.event.stage === 'summarizing' && Object.hasOwn(f.event, 'generatedChars'),
+    );
+    expect(increments.map((f) => [f.at, f.event.generatedChars, f.event.targetChars])).toEqual([
+      [1_000, 0, 0],
+      [1_250, 0, 0],
+    ]);
+  });
+
+  it('全文回落过「无新增文本」闸、仍受节流（通道 transient 重试续发形——全文自空重起是新尝试的文本，不按「无新增文本」吞；回落帧的比率增量为负——距上枚已发帧不足 250ms 即压）；比率基准随上枚已发帧', async () => {
     const long = 'x'.repeat(2_100);
     let rig!: ReturnType<typeof makeRig>;
     rig = makeRig([
@@ -552,9 +662,10 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
           onProgress?.(text);
         };
         report(1_000, long.slice(0, 1_000)); // 0.5 → 发
-        report(1_600, 'y'.repeat(30)); // 续发重起：全文自空重起（短于前值）→ 如实上报（距上枚 600ms）→ 发
-        report(1_605, 'y'.repeat(60)); // Δ = 0.03 − 0.015 = 0.015 / 5ms → 不发
-        report(1_610, 'y'.repeat(110)); // Δ = 0.055 − 0.015 = 0.04 ≥ 0.02 → 发
+        report(1_100, 'y'.repeat(30)); // 续发重起：全文自空重起（短于前值）→ 过「无新增」闸、距上枚 100ms → 受节流不发
+        report(1_200, 'y'.repeat(60)); // 距上枚 200ms → 仍不发
+        report(1_350, 'y'.repeat(70)); // 距上枚 350ms ≥ 250 → 发（回落帧如实上报——只在时间判据满足时）
+        report(1_355, 'y'.repeat(110)); // 自上枚已发帧〔70〕起 Δ40 / 2000 = 0.02 / 5ms → 发
         return 'y'.repeat(110);
       },
     ]);
@@ -565,8 +676,8 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
     );
     expect(increments.map((f) => [f.at, f.event.generatedChars])).toEqual([
       [1_000, 1_000],
-      [1_600, 30],
-      [1_610, 110],
+      [1_350, 70],
+      [1_355, 110],
     ]);
   });
 });

@@ -134,8 +134,12 @@ const PARKED_CAP = 64;
  */
 const PROGRESS_INCREMENT_MIN_INTERVAL_MS = 250;
 
-/** 增量帧节流——比率判据（自上枚已发增量帧起的目标比率增量；目标比率 = 已产出字符数 / 摘要预算上限） */
-const PROGRESS_INCREMENT_MIN_RATIO_DELTA = 0.02;
+/**
+ * 增量帧节流——比率判据（自上枚已发增量帧起的目标比率增量；目标比率 = 已产出字符数 / 摘要预算上限）。
+ * 规范句「比率增量 ≥ 0.02」走**整数域**比较：Δ字符数 × 50 ≥ 预算上限（50 = 1 / 0.02）——
+ * 浮点减法在恰值处有噪声（60 / 2000 − 20 / 2000 = 0.0199…），整数域下「≥」逐值成立。
+ */
+const PROGRESS_INCREMENT_MIN_RATIO_SCALE = 50;
 
 /**
  * 单次压缩的进度发射器（同日批注 ①③ 的实现位——fiveStep 进摘要算法之前起、至终帧止；
@@ -814,9 +818,9 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         warn(`[COMPACTION_PROGRESS_EMIT_FAILED] ${log.sessionId}: 进度事件发射回调异常（已隔离）：${String(err)}`);
       }
     };
-    // 增量帧节流账：上枚已发增量帧的采样时刻 / 目标比率；lastSeen = 迄今见过的回调全文
+    // 增量帧节流账：上枚已发增量帧的采样时刻 / 已产出字符数；lastSeen = 迄今见过的回调全文
     let lastAt: number | undefined;
-    let lastRatio = 0;
+    let lastGenerated = 0;
     let lastSeen = '';
     return {
       stage(stage) {
@@ -824,25 +828,26 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       },
       text(fullTextSoFar, targetChars) {
         // 无新增文本不发（全文未变）；全文回落（通道 transient 重试续发——全文自空重起）
-        // 是新尝试的文本、非「无新增」，如实上报（显示侧单调律归消费端）
+        // 是另一次尝试的文本、非「无新增」——过本闸，但**仍受下方节流**（回落帧的比率增量为负：
+        // 只在距上枚已发帧 ≥ 250ms 时发；显示侧单调律归消费端）
         if (fullTextSoFar === lastSeen) return;
         lastSeen = fullTextSoFar;
         // 只计文本块（回调携文本块拼接串——thinking 块不计）、钳于预算（与适配器终值
         // 按 maxChars 截断同尺——读数不越预算）
         const generatedChars = Math.min(fullTextSoFar.length, targetChars);
-        const ratio = generatedChars / targetChars;
         const at = now();
+        // 比率判据（整数域）：自上枚已发帧起的 Δ字符数 × 50 ≥ 预算上限 ⇔ 比率增量 ≥ 0.02；
+        // 预算非正（设置面摘要两帽取 0 的退化配置——summaryBudgetFor 随之返回 0）时比率判据
+        // 恒不成立、只按时间节流（0 / 0 的 NaN 比率会让「< 0.02」恒假而节流失效）
+        const ratioDeltaHit =
+          targetChars > 0 && (generatedChars - lastGenerated) * PROGRESS_INCREMENT_MIN_RATIO_SCALE >= targetChars;
         // 或判据（满足其一即发）：首枚增量帧无「上枚」即发；其后距上枚 ≥ 250ms 或
         // 自上枚起比率增量 ≥ 0.02
-        if (
-          lastAt !== undefined &&
-          at - lastAt < PROGRESS_INCREMENT_MIN_INTERVAL_MS &&
-          ratio - lastRatio < PROGRESS_INCREMENT_MIN_RATIO_DELTA
-        ) {
+        if (lastAt !== undefined && at - lastAt < PROGRESS_INCREMENT_MIN_INTERVAL_MS && !ratioDeltaHit) {
           return;
         }
         lastAt = at;
-        lastRatio = ratio;
+        lastGenerated = generatedChars;
         emit({ type: 'compaction_progress', stage: 'summarizing', ...common, generatedChars, targetChars });
       },
       done() {
