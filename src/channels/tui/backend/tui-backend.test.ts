@@ -30,7 +30,7 @@ import {
   DANGER_CONFIRM_WARNING,
   dangerConfirmPolicyChangeLine,
 } from '../panels/danger-tier-confirm.js';
-import { CellGrid, ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
+import { CellGrid, ansiColor, colorRgb, ellipsize, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import { AskQueue } from '../../ask-queue.js';
 import { UiCore } from '../../ui-core.js';
@@ -17005,20 +17005,19 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
       expect(probe.seen.at(-1)?.heights.task, label).toBe(1); // 任务行段高恒 1
       const frame = stripAnsi(io.bytes);
       expect(frame, label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
-      // 律二·活头整行：锚须跨过首个句读——长行（> 24 字）取末行首 6 字（首句截断形不满足）与
-      // 第 12–20 字（活头被截短形不满足；80 列下活头余量 ≥ 43 列 = 21 个 CJK 字，第 12–20 字必在屏）；
-      // 短行取整行。取任务行本体比对（同帧转录区标签行含思考首行预览，裸 toContain 会假绿）；
-      // 帧内行不一定换行分隔（任务行可与输入框行粘连）——于首个输入提示符或标签行起头处截断
+      // 律二·活头整行：任务行本体上的活头段（自 `• ` 起、至尾段 ` · 本轮` 或括号段 ` (` 起头止）
+      // 须 === 整行单行化形，或 === 该形按自身显示宽的合法省略形（ellipsize）——拆首句 / 截短 /
+      // 前缀后缀拼接 / 字符抽换诸形皆不满足。取任务行本体比对（同帧转录区标签行含思考首行预览，
+      // 裸 toContain 会假绿）；帧内行不一定换行分隔（任务行可与输入框行粘连）——于首个输入提示符
+      // 或标签行起头处截断
       const whole = latestLine(thinking);
-      const chars = [...whole];
       const rawRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
       const taskRow = rawRow.split(/› |思考中 · /)[0] ?? '';
-      if (chars.length > 24) {
-        expect(taskRow.includes(chars.slice(0, 6).join('')), `${label}: |${taskRow}|`).toBe(true);
-        expect(taskRow.includes(chars.slice(12, 20).join('')), `${label}: |${taskRow}|`).toBe(true);
-      } else {
-        expect(taskRow.startsWith(`• ${whole}`), `${label}: |${taskRow}|`).toBe(true);
-      }
+      const shown = taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
+      expect(
+        shown === whole || shown === ellipsize(whole, stringWidth(shown)),
+        `${label}: |${shown}| vs |${whole}|`,
+      ).toBe(true);
     }
     backend.stop();
   });

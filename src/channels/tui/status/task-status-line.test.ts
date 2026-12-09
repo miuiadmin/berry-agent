@@ -1080,6 +1080,17 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
 
   const rowOf = (line: TaskStatusLine, width: number): string => readRow(renderLine(line, width), 0, width);
 
+  /** 布局判定的私有读取面（measure 与 render 的单源 `layout()`——白盒直读） */
+  interface LayoutLike {
+    readonly leading: string;
+    readonly header: string;
+    readonly trailer: string;
+    readonly paren: string;
+    readonly inline: string;
+    readonly overflowLine: string | null;
+    readonly details: readonly string[];
+  }
+
   it('【修前红·律一】思考相位详情行不受理：setDetailsText 供数后量高仍 1、无 `  └ `、零通知；出相位无陈详情复现；态① 同供数量高 2（对照）', () => {
     const { line } = thinkingLine('先看配置');
     let notified = 0;
@@ -1125,8 +1136,9 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     (line as unknown as { detailsText: string | null }).detailsText = null;
     line.setDetailsText('态① 带详情');
     expect(line.measure(60)).toBe(2);
-    // 反向：态① 带详情 → enterThinking（态迁移连清）——量高 1、无详情行
+    // 反向：态① 带详情 → enterThinking（态迁移连清）——详情位为空（直读——清位本身上锁）、量高 1、无详情行
     line.enterThinking();
+    expect((line as unknown as { detailsText: string | null }).detailsText).toBeNull();
     expect(line.measure(60)).toBe(1);
     expect(readRow(renderRows(line, 60), 0, 60)).not.toContain('  └ ');
   });
@@ -1177,68 +1189,86 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(rowAt(44)).toBe(`• ${ellipsize(long, 31)}${TRAILER}`);
   });
 
-  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 260 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
-    const parens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''];
-    const trailers = [TRAILER, ' · 本轮 5', ''];
-    const elapsedOf = (paren: string): number | null =>
-      paren === '' ? null : paren.includes('1h') ? 3_600_000 : paren.includes('9s') ? 9_000 : 62_000;
-    const headers = [
-      'x'.repeat(120),
-      '思'.repeat(80),
-      'Let me list 18 种前端框架各自最大的一个优点和一个缺点，每个一行。'.repeat(4),
-      'OK',
-      '思考中',
-    ];
-    let compared = 0;
-    for (const header of headers) {
-      for (const paren of parens) {
-        for (const trailer of trailers) {
-          for (let width = 8; width <= 160; width += 1) {
-            const { line } = thinkingLine(header, {
-              turnTokens: trailer.slice(3),
-              elapsed: elapsedOf(paren),
-              hint: paren === '' ? '' : '按 ESC 取消对话',
-            });
-            expect(line.measure(width), `w=${width}`).toBe(1);
-            const actual = rowOf(line, width);
-            expect(w(actual), `整行不越帽 w=${width}`).toBeLessThanOrEqual(width);
-            expect(actual, `w=${width} hdr=${w(header)}`).toBe(specRow(header, trailer, paren, width));
-            compared += 1;
-          }
-        }
-      }
-    }
-    expect(compared).toBe(5 * 4 * 3 * 153);
-  });
+  /** 网格级交叉核对抽样：每 16 列取一点（自宽 8 起） */
+  const gridSample = (width: number): boolean => (width - 8) % 16 === 0;
 
-  it('【修前红（末级尾段残片）·律三推论不变锁】活头显示宽 ≤ H 时三段去留与修前让位链逐字等价（活头宽 1–16 × 屏宽 8–120 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
-    const parens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''];
-    const trailers = [TRAILER, ' · 本轮 5', ''];
-    const elapsedOf = (paren: string): number | null =>
-      paren === '' ? null : paren.includes('1h') ? 3_600_000 : paren.includes('9s') ? 9_000 : 62_000;
+  /** 扫描组合的供数参数（括号段四形 × 尾段三形——耗时位宽随括号段形） */
+  const scanParens = [PAREN, ' (9s · 按 ESC 取消对话)', ' (1h 00m 00s · 按 ESC 取消对话)', ''] as const;
+  const scanTrailers = [TRAILER, ' · 本轮 5', ''] as const;
+  const elapsedOf = (paren: string): number | null =>
+    paren === '' ? null : paren.includes('1h') ? 3_600_000 : paren.includes('9s') ? 9_000 : 62_000;
+
+  /**
+   * 布局直读比对（批量）：对 (活头 × 括号段 × 尾段 × 屏宽) 全域逐点调私有 `layout()` 拼行，与参考
+   * 实现逐点比对，失配与律一不变量破坏累进 `mismatches` 后**只断言一次**——逐点 `expect` 在覆盖率
+   * 插桩下会使上万点的扫描撞 15s 用例超时（CI 实红过）。每 16 列抽一点走网格渲染交叉核对
+   * 「布局直读 ≡ 渲染屏面」（屏面断言仍以渲染为准，直读只是省成本的全域载体）。
+   */
+  function scanThinkingLayout(
+    reference: (header: string, trailer: string, paren: string, width: number) => string,
+    headers: readonly string[],
+    widths: readonly (readonly [number, number])[],
+  ): number {
+    const mismatches: string[] = [];
     let compared = 0;
-    for (let hw = 1; hw <= H; hw++) {
-      for (const header of [
-        'x'.repeat(hw),
-        '思'.repeat(Math.ceil(hw / 2)),
-        `ab${'思'.repeat(Math.max(0, Math.floor((hw - 2) / 2)))}`,
-      ]) {
-        if (w(header) > H) continue;
-        for (const paren of parens) {
-          for (const trailer of trailers) {
-            for (let width = 8; width <= 120; width += 1) {
-              const { line } = thinkingLine(header, {
-                turnTokens: trailer.slice(3),
-                elapsed: elapsedOf(paren),
-                hint: paren === '' ? '' : '按 ESC 取消对话',
-              });
-              expect(rowOf(line, width), `w=${width} hdr=${w(header)}`).toBe(legacyRow(header, trailer, paren, width));
+    for (const paren of scanParens) {
+      for (const trailer of scanTrailers) {
+        for (const header of headers) {
+          const { line } = thinkingLine(header, {
+            turnTokens: trailer.slice(3),
+            elapsed: elapsedOf(paren),
+            hint: paren === '' ? '' : '按 ESC 取消对话',
+          });
+          const probe = line as unknown as { layout(w: number): LayoutLike };
+          for (const [from, to] of widths) {
+            for (let width = from; width <= to; width += 1) {
+              const tag = `paren=${paren === '' ? '∅' : 'Y'} trailer=${trailer === '' ? '∅' : 'Y'} hdr=${w(header)} w=${width}`;
+              if (line.measure(width) !== 1) mismatches.push(`量高 ≠ 1 @ ${tag}`);
+              const layout = probe.layout(width);
+              if (layout.overflowLine !== null) mismatches.push(`溢出行在场 @ ${tag}`);
+              if (layout.details.length !== 0) mismatches.push(`详情行在场 @ ${tag}`);
+              const actual = `• ${layout.leading}${layout.header}${layout.trailer}${layout.paren}${layout.inline}`;
+              const expected = reference(header, trailer, paren, width);
+              if (actual !== expected) mismatches.push(`${tag}: |${actual}| ≠ |${expected}|`);
+              if (w(actual) > width) mismatches.push(`整行越帽 @ ${tag}`);
+              if (gridSample(width) && rowOf(line, width) !== actual) mismatches.push(`直读 ≠ 渲染屏面 @ ${tag}`);
               compared += 1;
             }
           }
         }
       }
     }
+    expect(mismatches).toEqual([]);
+    return compared;
+  }
+
+  it('【修前红·律三】差分扫描：思考相位整行 ≡ 两判据规范字面（五形活头——宽 2 / 6 / 120 / 160 / 260 × 屏宽 8–160 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+    const compared = scanThinkingLayout(
+      specRow,
+      [
+        'x'.repeat(120),
+        '思'.repeat(80),
+        'Let me list 18 种前端框架各自最大的一个优点和一个缺点，每个一行。'.repeat(4),
+        'OK',
+        '思考中',
+      ],
+      [[8, 160]],
+    );
+    expect(compared).toBe(5 * 4 * 3 * 153);
+  });
+
+  it('【修前红（末级尾段残片）·律三推论不变锁】活头显示宽 ≤ H 时三段去留与修前让位链逐字等价（活头宽 1–16 × 屏宽 8–120 × 尾段 / 括号段在缺席 × 耗时位宽）', () => {
+    const headers: string[] = [];
+    for (let hw = 1; hw <= H; hw++) {
+      for (const header of [
+        'x'.repeat(hw),
+        '思'.repeat(Math.ceil(hw / 2)),
+        `ab${'思'.repeat(Math.max(0, Math.floor((hw - 2) / 2)))}`,
+      ]) {
+        if (w(header) <= H) headers.push(header);
+      }
+    }
+    const compared = scanThinkingLayout(legacyRow, headers, [[8, 120]]);
     expect(compared).toBeGreaterThan(10_000);
   });
 
