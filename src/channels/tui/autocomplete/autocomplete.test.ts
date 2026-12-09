@@ -261,6 +261,25 @@ describe('CombinedAutocompleteProvider 三源路由', () => {
     expect(isPromiseOutcome(outcome)).toBe(true);
     expect(((await outcome) as AutocompleteResult | null)?.route).toBe('mention');
   });
+
+  it('发查行号收口注入（2026-12-09 落码冷读乙路 F1——弹层锚行单源）：三路由 + 异步腿 + 等待态占位的 line = 发查 token 所在行（修前红：result 无行位——弹层锚只能取光标现行）', async () => {
+    const provider = new CombinedAutocompleteProvider({
+      commands: () => [item('/model')],
+      commandArguments: () => [item('sn')],
+      mentions: () => [item('docs/', '@/docs/')],
+    });
+    // 多行稿：mention 可在任意行——line 即发查 token 所在行（光标在行 1 发查）
+    expect(syncOf(provider.getCompletions({ lines: ['第一行', '@do'], cursorLine: 1, cursorCol: 3 }))?.line).toBe(1);
+    // 等待态占位同携行位（R51——在途期先落层的占位与真结果同锚）
+    expect(provider.describePending({ lines: ['第一行', '@'], cursorLine: 1, cursorCol: 1 })?.line).toBe(1);
+    // 命令名段 / 参数段限首逻辑行——line 恒 0
+    expect(syncOf(provider.getCompletions({ lines: ['/mo'], cursorLine: 0, cursorCol: 3 }))?.line).toBe(0);
+    expect(syncOf(provider.getCompletions({ lines: ['/model sn'], cursorLine: 0, cursorCol: 9 }))?.line).toBe(0);
+    // 异步腿同收口（`@` 文件提及源恒异步——F1 触发形正是异步腿）
+    const asyncMention = new CombinedAutocompleteProvider({ mentions: () => Promise.resolve([item('x')]) });
+    const awaited = await asyncMention.getCompletions({ lines: ['第一行', '@x'], cursorLine: 1, cursorCol: 2 });
+    expect(awaited?.line).toBe(1);
+  });
 });
 
 /* ---------------- 弹层 ---------------- */

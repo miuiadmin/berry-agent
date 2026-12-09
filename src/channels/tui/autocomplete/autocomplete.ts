@@ -56,6 +56,8 @@ export interface AutocompleteSources {
 interface ResolvedRoute {
   readonly route: AutocompleteRoute;
   readonly query: string;
+  /** 发查 token 所在逻辑行（代换坐标的行位——context.cursorLine；弹层锚行单源） */
+  readonly line: number;
   readonly replaceStart: number;
   readonly replaceEnd: number;
   /** 条目空即关层（参数段 / `$` 歧义形——R51 空态三语义） */
@@ -95,6 +97,7 @@ export class CombinedAutocompleteProvider {
         return {
           route: 'mention',
           query: leading.query,
+          line: context.cursorLine,
           replaceStart: leading.start,
           replaceEnd: token.end,
           closeWhenEmpty: false,
@@ -110,6 +113,7 @@ export class CombinedAutocompleteProvider {
       return {
         route: 'skill',
         query: leading.query,
+        line: context.cursorLine,
         replaceStart: leading.start,
         replaceEnd: token.end,
         closeWhenEmpty: ambiguous, // 歧义形仅有候选时弹
@@ -134,6 +138,7 @@ export class CombinedAutocompleteProvider {
       return {
         route: 'command',
         query,
+        line: context.cursorLine,
         replaceStart: token.start,
         replaceEnd: token.end,
         closeWhenEmpty: false,
@@ -154,6 +159,7 @@ export class CombinedAutocompleteProvider {
     return {
       route: 'argument',
       query: token.text,
+      line: context.cursorLine,
       replaceStart: token.start,
       replaceEnd: token.end,
       closeWhenEmpty: true, // R51：参数位空集关层
@@ -172,6 +178,7 @@ export class CombinedAutocompleteProvider {
     return {
       items: [],
       query: resolved.query,
+      line: resolved.line,
       replaceStart: resolved.replaceStart,
       replaceEnd: resolved.replaceEnd,
       route: resolved.route,
@@ -183,21 +190,24 @@ export class CombinedAutocompleteProvider {
   /**
    * 取补全（R6 union 异步协议 + R44 source 注入 + R49 `$` 源 + R51 空态三语义）：
    * 同步源同步交付（快路）、异步源经 then 微task 交付，signal 线传源侧取消在途。
+   * 发查行位 line 同收口（同步腿 / 异步腿同形——弹层锚行不因交付腿别而漂移）。
    */
   getCompletions(context: AutocompleteContext, signal?: AbortSignal): AutocompleteOutcome {
     const effectiveSignal = signal ?? new AbortController().signal;
     const resolved = this.resolve(context);
     if (resolved === null || resolved.fetch === undefined) return null;
     const items = resolved.fetch(effectiveSignal);
-    const { route, query, replaceStart, replaceEnd, closeWhenEmpty } = resolved;
+    const { route, query, line, replaceStart, replaceEnd, closeWhenEmpty } = resolved;
     const source = sourceForRoute(route);
     // 源结果收口（union 形透传——异步源 then 收口同形）
     if (isThenable(items)) {
       return items.then((list) =>
-        closeWhenEmpty && list.length === 0 ? null : { items: list, query, replaceStart, replaceEnd, route, source },
+        closeWhenEmpty && list.length === 0
+          ? null
+          : { items: list, query, line, replaceStart, replaceEnd, route, source },
       );
     }
     if (closeWhenEmpty && items.length === 0) return null;
-    return { items, query, replaceStart, replaceEnd, route, source };
+    return { items, query, line, replaceStart, replaceEnd, route, source };
   }
 }

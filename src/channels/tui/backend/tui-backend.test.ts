@@ -62,6 +62,7 @@ import { editorHeightCapForMode } from '../editor/height-cap.js';
 import { OwnedDriver, type ScreenDriverFactory } from '../drivers/index.js';
 import { shortIdOf } from './transcript.js';
 import { AUTOCOMPLETE_DEBOUNCE_MS } from '../autocomplete/async.js';
+import type { AutocompleteItem } from '../autocomplete/provider.js';
 import type { OverlayContent } from '../overlay/overlay.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { EditorView } from '../editor/editor-view.js';
@@ -1771,6 +1772,52 @@ describe('TuiBackend 补全弹层（三源路由）', () => {
     io.emitInput('\r');
     pump();
     await expect(p).resolves.toBe('approve');
+  });
+
+  // —— F1 端到端锁（2026-12-09 落码冷读乙路——085cb6db 文本锚取自光标现行引入的回归）：
+  // `@` 文件提及源恒异步（冷索引行走期窗口最长）——在途期光标移行，结果落位时光标
+  // 在别行；修前锚取光标现行，回到 token 尾后新鲜结果被判陈旧：Tab 穿透 = Tab 提交键
+  // （R25 ①）、Enter 穿透 = 提交 → 半截 `@sr` 稿被提交。回行键取弹层不吃的 `→`
+  // （光标在 @ token 外时穿透归编辑键面——token 内 ←/→ 归弹层切标签）+ End。
+
+  it('F1 端到端：异步 @ 源在途期移行、结果落位后回 token 尾 → Tab / Enter 照常代换、零提交（修前红：判陈旧穿透——半截稿被提交）', async () => {
+    /** 宏任务等待（异步源交付走微 task 链——源落定后推两个宏任务确保结果已落层） */
+    const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    for (const pressed of ['\t', '\r']) {
+      let release: (items: readonly AutocompleteItem[]) => void = () => {};
+      const rig = makeInteractive(
+        {
+          autocomplete: {
+            mentions: () =>
+              new Promise<readonly AutocompleteItem[]>((resolve) => {
+                release = resolve;
+              }),
+          },
+        },
+        24, // 容得下 17 行 @ 弹层 + 编辑器 + 状态行
+      );
+      rig.io.emitInput('第一行');
+      rig.io.emitInput('\x1b[13;3u'); // alt+enter = 换行
+      rig.io.emitInput('@sr');
+      rig.clock.advance(AUTOCOMPLETE_DEBOUNCE_MS + 1); // 防抖窗到——发查（异步源挂起，等待态占位在场）
+      expect(popupVisibleOf(rig.backend)).toBe(true);
+      rig.io.emitInput('\x1b[A'); // ↑——等待态空集穿透归编辑器：光标离开 token 行
+      release([{ label: 'src/', replacement: '@src/ ', kind: 'dir' }]);
+      await tick();
+      await tick(); // 结果经微 task 链交付落层（此刻光标在别行）
+      rig.pump();
+      expect(popupVisibleOf(rig.backend)).toBe(true);
+      // 回行：→ ×3（别行半字位 → 行尾 → 折到 token 行首）+ End（token 尾）
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[C');
+      rig.io.emitInput('\x1b[F');
+      rig.pump();
+      rig.io.emitInput(pressed); // Tab / Enter——弹层在场即归层③（应用补全，不落提交路）
+      rig.pump();
+      expect(draftTextOf(rig.backend)).toBe('第一行\n@src/ '); // 修前红：''（半截稿 '第一行\n@sr' 被提交）
+      expect(rig.calls.submitted).toEqual([]); // 弹层在场——补全键不落提交路
+    }
   });
 
   // —— escape 关层联动收防抖窗（组 2 修前红）：popup 消费 escape 关本轮但

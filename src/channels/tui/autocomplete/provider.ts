@@ -12,6 +12,8 @@
  * - 路由扩第四源 `skill`（`$` 技能提及）；
  * - 结果增源标识 `source: 'mention' | 'command' | 'skill'`（弹层按源分三形与固定视口）；
  * - 结果增等待态 `pending?: boolean`（源在途且空集首行显「加载中…」）。
+ * 2026-12-09（落码冷读乙路 F1 勘正）：结果增**发查行位** `line`（代换坐标的行位——
+ * 弹层锚行单源：锚文本取自发查 token 所在行、陈旧判定对拍光标行）。
  */
 
 /** 补全上下文（多行输入件坐标——模型只读投影） */
@@ -83,7 +85,7 @@ export type AutocompleteRoute = 'command' | 'argument' | 'mention' | 'skill';
  */
 export type AutocompleteSource = 'mention' | 'command' | 'skill';
 
-/** 取补全结果（token 代换区间 = 光标所在逻辑行的 [start,end)） */
+/** 取补全结果（token 代换区间 = 发查 token 所在逻辑行的 [start,end)） */
 export interface AutocompleteResult {
   readonly items: readonly AutocompleteItem[];
   /**
@@ -92,6 +94,14 @@ export interface AutocompleteResult {
    * 参数 token 原文）。
    */
   readonly query: string;
+  /**
+   * 发查 token 所在逻辑行（2026-12-09 落码冷读乙路 F1 勘正——代换坐标的行位，与
+   * replaceStart / replaceEnd 合成完整坐标「行 + 行内区间」）：provider 发查时自上下文
+   * cursorLine 注入（同步腿 / 异步腿 / 等待态占位三处同收口）。弹层锚行单源——锚文本
+   * 取自该行（结果落位时光标可能已移至别行，不得以光标现行取锚）、陈旧判定对拍光标行。
+   * 缺席 = 兼容旧夹具（弹层退取落位时光标行）。
+   */
+  readonly line?: number;
   /** 行内 UTF-16 起点（token 首，或邻接 sigil 时更靠右 sigil 的起点） */
   readonly replaceStart: number;
   /** 行内 UTF-16 终点（= 光标位——只代换光标前段） */

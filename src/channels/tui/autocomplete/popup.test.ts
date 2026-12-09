@@ -14,6 +14,9 @@ import { CellGrid, stringWidth } from '../../engine/index.js';
 import { EditorModel } from '../editor/editor-model.js';
 import { AutocompletePopup } from './popup.js';
 import { tokenAtCursor } from './token.js';
+import { AutocompleteCompleter } from './async.js';
+import { CombinedAutocompleteProvider } from './autocomplete.js';
+import type { AutocompleteItem } from './provider.js';
 import { builtinPalette, DARK_PALETTE, DEFAULT_THEME, resolveTheme } from '../theme/index.js';
 
 /** 键事件便捷构造 */
@@ -1633,4 +1636,130 @@ describe('AutocompletePopup 陈旧判定文本锚定（2026-12-09——结果只
     expect(dispatched).toEqual([]);
     expect(popup.visible).toBe(false);
   });
+});
+
+/* ---------------- 陈旧判定锚行（2026-12-09——落码冷读乙路 F1：085cb6db 文本锚取自光标现行） ---------------- */
+
+describe('AutocompletePopup 陈旧判定锚行（2026-12-09——锚文本取自发查 token 所在行；发查后光标离开 token 行即陈旧：修前锚取结果落位时的光标现行）', () => {
+  /** 宏任务等待（异步源交付走微 task 链——源落定后推两个宏任务确保结果已落层） */
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+  /**
+   * 真调度器链装配（tui-backend 补全三件同构：provider 路由 → 防抖调度器 → 弹层落位）：
+   * 真 EditorModel + 真 AutocompleteCompleter + 真 CombinedAutocompleteProvider（`@` 源
+   * 恒异步——对拍生产面 FileMentionSource 裸段全库异步腿，冷索引行走期窗口最长）+ 弹层。
+   * schedule 注入缺席 = 立即发（同步单测语义——防抖窗与本题无关）；等待态供数同构
+   * （在途期先交付 pending 占位）。源交付时序由测试掌控（release）。
+   */
+  function chainRig(draft: string) {
+    const model = new EditorModel();
+    model.setText(draft); // 光标归尾（末行 token 尾——发查位）
+    const popup = new AutocompletePopup(model);
+    let release: (items: readonly AutocompleteItem[]) => void = () => {};
+    const provider = new CombinedAutocompleteProvider({
+      mentions: () =>
+        new Promise<readonly AutocompleteItem[]>((resolve) => {
+          release = resolve;
+        }),
+    });
+    /** 发查上下文（backend query / pendingResult 闭包同形——fire 时自取编辑器现态） */
+    const contextOf = () => {
+      const cursor = model.getCursor();
+      return { lines: model.getLines(), cursorLine: cursor.line, cursorCol: cursor.col };
+    };
+    const completer = new AutocompleteCompleter({
+      query: (signal) => provider.getCompletions(contextOf(), signal),
+      pendingResult: () => provider.describePending(contextOf()),
+      onResult: (result) => popup.applyResult(result),
+    });
+    return { model, popup, completer, release: (items: readonly AutocompleteItem[]) => release(items) };
+  }
+
+  /** 异步 `@` 源结果夹具（`sr` 的目录命中——replacement 带尾空格铸造形） */
+  const SRC_DIR_ITEM: AutocompleteItem = { label: 'src/', replacement: '@src/ ', kind: 'dir' };
+
+  /**
+   * 公共前摇（F1 触发形）：发查（异步源挂起）→ 在途期上移离开 token 行 → 释放结果 →
+   * 等落层。返回时光标仍停在别行（结果落位时光标不在发查行）。
+   */
+  async function parkedAboveTokenLine(draft: string) {
+    const rig = chainRig(draft);
+    rig.completer.request(); // 发查——异步 `@` 源挂起（冷索引行走期）
+    expect(rig.popup.visible).toBe(true); // R51 等待态占位先落层（此刻光标仍在发查行）
+    rig.model.moveUp(); // 在途期光标离开 token 行（光标移动不触发重发——弹层与在途查询原样）
+    rig.release([SRC_DIR_ITEM]);
+    await tick();
+    await tick(); // 结果经微 task 链交付落位（此刻光标仍在别行）
+    expect(rig.popup.visible).toBe(true); // 结果在场
+    expect(rig.model.getCursor().line).toBe(0); // 落位时刻光标在别行（发查行 = 1）
+    return rig;
+  }
+
+  it('链上守成：发查后光标未离 token 行——结果落位照常代换（行面对拍不误伤常规轮）', async () => {
+    const rig = chainRig('第一行\n@sr');
+    rig.completer.request();
+    rig.release([SRC_DIR_ITEM]);
+    await tick();
+    await tick();
+    expect(rig.popup.handleEvent(key('tab'))).toBe(true);
+    expect(rig.model.getText()).toBe('第一行\n@src/ ');
+    expect(rig.popup.visible).toBe(false);
+  });
+
+  it('【修前红】在途期移行再回到 token 尾：Tab 照常代换（锚取自发查 token 行——不取结果落位时的光标现行）', async () => {
+    const { model, popup } = await parkedAboveTokenLine('第一行\n@sr');
+    model.moveDown();
+    model.moveEnd(); // 回到 token 尾（1,3）
+    expect(model.getCursor()).toEqual({ line: 1, col: 3 });
+    expect(popup.handleEvent(key('tab'))).toBe(true); // 修前红：false——锚取自别行「第一行」≠「@sr」判陈旧穿透
+    expect(model.getText()).toBe('第一行\n@src/ '); // 修前红：稿面停在半截「第一行\n@sr」
+    expect(popup.visible).toBe(false); // 应用即隐
+  });
+
+  it('【修前红】在途期移行再回到 token 尾：Enter 同形照常代换（修前穿透回编辑器——半截 @sr 稿被提交）', async () => {
+    const { model, popup } = await parkedAboveTokenLine('第一行\n@sr');
+    const dispatched: string[] = [];
+    popup.onEnterDispatch = () => dispatched.push(model.getText());
+    model.moveDown();
+    model.moveEnd();
+    expect(popup.handleEvent(key('enter'))).toBe(true); // 修前红：false（穿透 = 提交归编辑器）
+    expect(model.getText()).toBe('第一行\n@src/ ');
+    expect(dispatched).toEqual([]); // 提及路无派发
+    expect(popup.visible).toBe(false);
+  });
+
+  for (const pressed of ['tab', 'enter'] as const) {
+    it(`在途期移行后留在别行（token 中段）按 ${pressed}：判陈旧——收层穿透、不代换、稿面原样、零派发（守成锁——此形 ↑ 落别行半字位，位置面对拍既有守卫本就拦住）`, async () => {
+      const { model, popup } = await parkedAboveTokenLine('第一行\n@sr');
+      expect(model.getCursor()).toEqual({ line: 0, col: 1 }); // ↑ sticky 列落别行 CJK 半字位
+      const dispatched: number[] = [];
+      popup.onEnterDispatch = () => dispatched.push(1);
+      expect(popup.handleEvent(key(pressed))).toBe(false); // 陈旧 → 收层穿透（不代换）
+      expect(model.getText()).toBe('第一行\n@sr');
+      expect(dispatched).toEqual([]);
+      expect(popup.visible).toBe(false);
+    });
+
+    it(`【修前红】在途期移行后停在别行行尾（同位同文——唯行不同）按 ${pressed}：判陈旧——收层穿透、不代换、稿面原样（修前锚取自光标现行且与按键时同文——别行整段被当 token 换成 '@src/ '）`, async () => {
+      const { model, popup } = await parkedAboveTokenLine('第一行\n@sr');
+      model.moveEnd(); // 停在别行行尾——token 区间 [0,3) 与结果代换区间全同
+      const dispatched: number[] = [];
+      popup.onEnterDispatch = () => dispatched.push(1);
+      expect(popup.handleEvent(key(pressed))).toBe(false); // 修前红：true（别行被判新鲜并代换）
+      expect(model.getText()).toBe('第一行\n@sr'); // 修前红位：'@src/ \n@sr'（别行「第一行」被劫）
+      expect(dispatched).toEqual([]);
+      expect(popup.visible).toBe(false);
+    });
+  }
+
+  it.each(['tab', 'enter'] as const)(
+    '【修前红】同文异行亦陈旧（只认 token 行）：`@sr\\n@sr` 在途期移到另一行同文处按 %s 不代换',
+    async (pressed) => {
+      const { model, popup } = await parkedAboveTokenLine('@sr\n@sr');
+      expect(model.getCursor()).toEqual({ line: 0, col: 3 }); // 另一行同文 token 尾——区间与文本全同，唯行不同
+      expect(popup.handleEvent(key(pressed))).toBe(false); // 修前红：true（别行同文被判新鲜）
+      expect(model.getText()).toBe('@sr\n@sr'); // 修前红位：'@src/ \n@sr'（行 0 被代换）
+      expect(popup.visible).toBe(false);
+    },
+  );
 });
