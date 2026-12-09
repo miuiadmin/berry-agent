@@ -176,6 +176,39 @@ export function formatTokensCompact(n: number): string {
   return `${formatted}${suffix}`;
 }
 
+/** 紧凑形 `<1K` 档的定宽列数（原值最多 3 位） */
+const COMPACT_TIER_WIDTH_BELOW_1K = 3;
+/**
+ * 紧凑形 K / M / B / T 四档的定宽列数（各档最大串宽实测 3 / 5 / 5 / 5——
+ * `999` / `1.09K` / `99.9T` / `9007T`；单位与数字间无空格）
+ */
+const COMPACT_TIER_WIDTH_UNIT = 5;
+
+/**
+ * token 数紧凑格式·档内定宽形（活读数位定宽律——07 篇 L278「token 计数一律
+ * 紧凑形」批注 ①′）：内部调 formatTokensCompact（规则单源不动），再按量级档
+ * 左补空格到档宽——`<1K` 档 3 列、K / M / B / T 档一律 5 列。
+ *
+ * 立律理由：紧凑形去尾零令读数宽度非单调（`1.09K` → `1.1K` → `1.11K` 为
+ * 5 → 4 → 5 列；`1.99K` → `2K` → `2.01K` 为 5 → 2 → 5 列）。逐事件重供数的
+ * token 活读数位——任务行「本轮」尾段、R80 流式隐藏期行 1 尾注、行 1 累计槽、
+ * 行 1 上下文槽已用值——裸用会让其后的在屏位（任务行括号段、速度与上下文两
+ * 槽、` / <max> · 剩 N%`）起点逐值横移再回位；定宽后后随位起点在档内恒定、
+ * 只在档切换时一次性变宽。
+ *
+ * 消费面只限活读数位：开屏快照位（`/usage`、`/status` 的行值与上下文行）取
+ * 不补位的 formatTokensCompact。例：350 → `350`、1094 → `1.09K`、
+ * 1100 → ` 1.1K`、12000 → `  12K`、999499 → ` 999K`、1_015_000_000_000 → `1.01T`。
+ */
+export function formatTokensCompactFixed(n: number): string {
+  const text = formatTokensCompact(n);
+  // 档宽判据与 formatTokensCompact 的首分支同式（负值下夹 0、非整数向下取整）；
+  // NaN 两比较皆假 → 落单位档宽（不炸——文本形仍由原函数给）
+  const value = Math.max(0, Math.floor(n));
+  const width = value < 1_000 ? COMPACT_TIER_WIDTH_BELOW_1K : COMPACT_TIER_WIDTH_UNIT;
+  return text.length >= width ? text : `${' '.repeat(width - text.length)}${text}`;
+}
+
 /**
  * 上下文输出保留基线（token）——**只进呈现换算**（「剩 N%」= 预留输出余量后的剩余
  * 率，R14 对端同算式）；自动压缩判阈不消费本基线（判据式 = 在窗全和 / 窗口 ≥

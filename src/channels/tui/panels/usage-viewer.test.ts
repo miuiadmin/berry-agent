@@ -11,6 +11,7 @@ import {
   buildUsageLines,
   contextRemainingPercent,
   formatTokensCompact,
+  formatTokensCompactFixed,
   formatTokensPerSecond,
   UsageViewer,
 } from './usage-viewer.js';
@@ -120,6 +121,59 @@ describe('formatTokensCompact 紧凑格式（footer 行1 上下文三件套单�
     expect(formatTokensCompact(1_875)).toBe('1.88K');
     // 非精确平局走 f64 定点格式化（与对端同值）：1.015 的 f64 略低于平局 → 1.01
     expect(formatTokensCompact(1_015)).toBe('1.01K');
+  });
+});
+
+describe('formatTokensCompactFixed 紧凑形档内定宽（活读数位定宽律——07 篇 L278 token 计数一律紧凑形 ①′）', () => {
+  it('规范 ①′ 例表六值逐字（左补空格到档宽：<1K 档 3 列、K / M / B / T 档 5 列）', () => {
+    expect(formatTokensCompactFixed(350)).toBe('350');
+    expect(formatTokensCompactFixed(1_094)).toBe('1.09K');
+    expect(formatTokensCompactFixed(1_100)).toBe(' 1.1K'); // 去尾零致 4 列 → 补 1 空格
+    expect(formatTokensCompactFixed(12_000)).toBe('  12K'); // 去尾零致 3 列 → 补 2 空格
+    expect(formatTokensCompactFixed(999_499)).toBe(' 999K');
+    expect(formatTokensCompactFixed(1_015_000_000_000)).toBe('1.01T');
+  });
+
+  it('档内宽度恒定：各量级档输出显示宽恒等档宽（<1K 全量 / K 档全量 / M·B·T 档密采样——批量断言）', () => {
+    const bad: string[] = [];
+    const check = (n: number, width: number): void => {
+      const text = formatTokensCompactFixed(n);
+      if (text.length !== width && bad.length < 8)
+        bad.push(`${n} → ${JSON.stringify(text)}（宽 ${text.length} ≠ ${width}）`);
+    };
+    for (let n = 0; n < 1_000; n++) check(n, 3);
+    for (let n = 1_000; n <= 999_499; n++) check(n, 5);
+    // M / B / T 档：各取 20 万点密采样（含档界两侧）
+    const span = (lo: number, hi: number): void => {
+      const steps = 200_000;
+      for (let i = 0; i <= steps; i++) check(Math.floor(lo + ((hi - lo) * i) / steps), 5);
+    };
+    span(999_500, 999_499_999);
+    span(999_500_000, 999_499_999_999);
+    span(999_500_000_000, 9_007_199_254_740_991);
+    expect(bad).toEqual([]);
+  });
+
+  it('包装不改规则：去前导空格后与 formatTokensCompact 逐值同串（规则单源在原函数）', () => {
+    const samples = [
+      0, 1, 50, 999, 1_000, 1_099, 1_100, 1_234, 12_345, 99_949, 99_950, 999_499, 999_500, 1_048_576, 2_500_000_000,
+      1_015_000_000_000,
+    ];
+    for (const n of samples) {
+      expect(formatTokensCompactFixed(n).trimStart(), `n=${n}`).toBe(formatTokensCompact(n));
+    }
+  });
+
+  it('只在档切换时一次性变宽：<1K → K 在 1000 处 3 → 5 列；K → M（999499 → 999500）同宽 5', () => {
+    expect(formatTokensCompactFixed(999).length).toBe(3);
+    expect(formatTokensCompactFixed(1_000).length).toBe(5);
+    expect(formatTokensCompactFixed(999_499).length).toBe(5);
+    expect(formatTokensCompactFixed(999_500).length).toBe(5);
+  });
+
+  it('非正值与 NaN 不抛（负值下夹 0 → 定宽 3 列 `  0`；NaN 走 K 档宽不炸）', () => {
+    expect(formatTokensCompactFixed(-5)).toBe('  0');
+    expect(() => formatTokensCompactFixed(Number.NaN)).not.toThrow();
   });
 });
 
