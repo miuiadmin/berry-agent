@@ -284,6 +284,12 @@ describe('buildUsageLines 上下文余量条形行（挖掘 31 轮 [6]；R87 起
     expect(buildUsageLines(summary())).toHaveLength(10);
   });
 
+  it('【批 D·③】used 缺席分形：窗在场 = `用量未知 / <窗>`（无条形、无百分比）；窗亦缺席 = 整段缺席', () => {
+    expect(buildUsageLines(summary(), { used: null, max: 1_000_000 })[10]).toBe(row('上下文', '用量未知 / 1M'));
+    expect(buildUsageLines(summary(), { used: null, max: 0 })).toHaveLength(10); // 窗缺席 → 整段缺席
+    expect(buildUsageLines(summary(), { used: null, max: null })).toHaveLength(10);
+  });
+
   it('互补律与 footer 百分比同源：384 K 帽 1 M → 剩 62%（footer 双面同值语料）', () => {
     expect(buildUsageLines(summary(), { used: 384_000, max: 1_000_000 })[10]).toContain('剩 62%');
   });

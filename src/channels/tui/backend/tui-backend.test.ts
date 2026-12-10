@@ -47,6 +47,7 @@ import {
   type TuiLocalCommand,
 } from './tui-backend.js';
 import type { GitQuery, GitQueryResult } from '../status/branch-stats.js';
+import { COMPACTION_SETTLE_MAX_MS } from '../status/compaction-progress.js';
 import { CHORD_WINDOW_MS, PERSISTENT_WINDOW_MS, REPRESS_CONFIRM_MS } from '../keys/leader.js';
 import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
@@ -17035,31 +17036,42 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     expect(taskLineOf(backend).measure(80)).toBe(1);
   });
 
-  it('【R79 修前红】compaction/start → 任务行在场「正在压缩上下文」；end completed → 离场且写出 `• 上下文已压缩 · 耗时`', () => {
+  it('【R79 修前红·批 2 定形】planning 帧入态「正在压缩上下文」+ 守恒；done 帧出 `• 上下文已压缩 · 令牌 · 耗时`；缓动上限到点归闲；记录缺席的回放形不附时长', () => {
     const rig = makeInteractive();
     rig.io.bytes = '';
-    rig.backend.enterCompacting(rig.clock.now() - 8_000); // 闲态也可入；事件时刻 = 8s 前
+    const startedAt = rig.clock.now() - 8_000; // 事件时刻 = 8s 前（身份键兼独立计时起点）
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'planning', startedAt } },
+      true,
+    );
     rig.pump();
     let frame = stripAnsi(rig.io.bytes);
     expect(frame).toContain('正在压缩上下文');
-    expect(frame).toContain('(8s'); // 独立计时起点 = 注入时刻
+    expect(frame).toContain('(8s'); // 独立计时起点 = 进度帧 startedAt
     expect(taskLineOf(rig.backend).taskState).toBe('compacting');
     // 压缩在场：run 事件不改写压缩头（守恒律）
     rig.backend.onEnvelope({ sessionId: 's1', event: { type: 'agent_start' } }, true);
     expect(taskLineOf(rig.backend).taskState).toBe('compacting');
-    // end completed → 归 idle + info 行携时长（live 路时长 = 自入态注入钟起点；
-    // 2s 内的 tick 重画字节先清账——只断言收尾帧）
+    // done 帧 → 完成行携令牌两读数与耗时（doneArrivedAt − startedAt = 10s）
     rig.clock.advance(2_000);
     rig.io.bytes = '';
-    rig.backend.leaveCompacting('completed');
+    rig.backend.onEnvelope(
+      {
+        sessionId: 's1',
+        event: { type: 'compaction_progress', stage: 'done', startedAt, tokensBefore: 205_000, tokensAfter: 81_000 },
+      },
+      true,
+    );
     rig.pump();
     frame = stripAnsi(rig.io.bytes);
-    expect(frame).toContain('上下文已压缩 · 2s'); // 修前红：方法缺席 / 零写出
-    expect(frame).not.toContain('正在压缩上下文');
-    expect(taskLineOf(rig.backend).taskState).toBe('idle');
-    // 回放形（未见 start）：end 仍出 info 但不附时长
+    expect(frame).toContain('上下文已压缩 · 205K → 81K · 10s');
+    // 缓动延后上限到点 = 删记录 + 复原律（守恒探针 agent_start 已起 run → 复原态①
+    // 在飞重建；归闲路见 vetoed 例）
+    rig.clock.advance(COMPACTION_SETTLE_MAX_MS);
+    expect(taskLineOf(rig.backend).taskState).toBe('working');
+    // 回放形（未见任何进度帧 / 记录已清）：end completed 仍出 info 但不附令牌与时长
     rig.io.bytes = '';
-    rig.backend.leaveCompacting('completed');
+    rig.backend.applyCompactionEndMirror('s1', 'completed');
     rig.pump();
     expect(stripAnsi(rig.io.bytes)).toContain('上下文已压缩');
     expect(stripAnsi(rig.io.bytes)).not.toContain('上下文已压缩 ·');
@@ -17110,56 +17122,109 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
   });
 
   it('【R79】手动路（reason=manual）成功收尾不出 info（回执归 /compact 命令腿携耗时）；失败仍走态④', () => {
-    const { io, backend } = makeBackend();
-    io.bytes = '';
-    backend.enterCompacting(undefined, { manual: true });
-    backend.leaveCompacting('completed');
-    expect(stripAnsi(io.bytes)).not.toContain('上下文已压缩');
-    expect(taskLineOf(backend).taskState).toBe('idle');
-    io.bytes = '';
-    backend.enterCompacting(undefined, { manual: true });
-    backend.leaveCompacting('failed', '摘要通道失败');
-    expect(stripAnsi(io.bytes)).toContain('✗ 失败 · 摘要通道失败');
+    const rig = makeInteractive();
+    rig.io.bytes = '';
+    // 手动旗在 start 镜像暂存，closing 迁移拍快照——done 判据取快照
+    rig.backend.applyCompactionStartMirror('s1', true);
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'planning', startedAt: 0 } },
+      true,
+    );
+    rig.pump();
+    rig.backend.applyCompactionEndMirror('s1', 'completed');
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'done', startedAt: 0 } },
+      true,
+    );
+    rig.clock.advance(COMPACTION_SETTLE_MAX_MS);
+    expect(stripAnsi(rig.io.bytes)).not.toContain('上下文已压缩');
+    expect(taskLineOf(rig.backend).taskState).toBe('idle');
+    // 失败路不收手旗影响——仍落态④
+    rig.io.bytes = '';
+    rig.backend.applyCompactionStartMirror('s1', true);
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'planning', startedAt: 1_000 } },
+      true,
+    );
+    rig.pump();
+    rig.backend.applyCompactionEndMirror('s1', 'failed', '摘要通道失败');
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes)).toContain('✗ 失败 · 摘要通道失败');
+    expect(taskLineOf(rig.backend).taskState).toBe('error');
+    rig.backend.stop();
   });
 
-  it('【R79】end failed → 态④携因（✗ 失败 · 原因）；vetoed / aborted → 归 idle 零通知', () => {
-    const { io, backend } = makeBackend();
-    io.bytes = '';
-    backend.enterCompacting();
-    backend.leaveCompacting('failed', '摘要通道失败');
-    const frame = stripAnsi(io.bytes);
+  it('【R79】end failed → 态④携因（✗ 失败 · 原因）；vetoed / aborted → 删记录走复原律（⑤在场归闲、零完成行）', () => {
+    const rig = makeInteractive();
+    rig.io.bytes = '';
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'summarizing', startedAt: 0 } },
+      true,
+    );
+    rig.pump();
+    expect(taskLineOf(rig.backend).taskState).toBe('compacting');
+    // 首帧同形锁：量高 2（详情单行）、详情行不定形阶段词在场
+    expect(taskLineOf(rig.backend).measure(COLS)).toBe(2);
+    expect(stripAnsi(rig.io.bytes)).toContain('生成摘要');
+    // vetoed：删记录 + 复原律（④不在屏、无在飞驱动 → 归闲；零完成行）
+    rig.backend.applyCompactionEndMirror('s1', 'vetoed');
+    rig.pump();
+    expect(taskLineOf(rig.backend).taskState).toBe('idle');
+    expect(stripAnsi(rig.io.bytes)).not.toContain('上下文已压缩');
+    // failed：态④携因（④ > ⑤——压缩头让位）
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'summarizing', startedAt: 5_000 } },
+      true,
+    );
+    rig.pump();
+    rig.io.bytes = '';
+    rig.backend.applyCompactionEndMirror('s1', 'failed', '摘要通道失败');
+    rig.pump();
+    const frame = stripAnsi(rig.io.bytes);
     expect(frame).toContain('✗ 失败 · 摘要通道失败');
-    expect(taskLineOf(backend).taskState).toBe('error');
-    io.bytes = '';
-    backend.enterCompacting();
-    backend.leaveCompacting('vetoed');
-    expect(taskLineOf(backend).taskState).toBe('idle');
-    expect(stripAnsi(io.bytes)).not.toContain('上下文已压缩');
+    expect(taskLineOf(rig.backend).taskState).toBe('error');
+    rig.backend.stop();
   });
 
-  it('【B-F6 修前红】onRepaint 切焦清 compactionLiveSinceMs / compactionManual：s1 手动压缩切 s2 后，s2 自动压缩 completed 正常出 info 且不借用旧焦假时长', () => {
-    let t = 1_000;
-    const { io, backend } = makeBackend({ now: () => t });
-    // s1 手动压缩在途
-    backend.enterCompacting(t, { manual: true });
-    t += 5_000;
-    // 切焦到 s2：清旧焦手动压缩标志与 live 起点
-    backend.onRepaint('sess-other-2', [], null);
-    io.bytes = '';
-    // s2 收到自动压缩 completed（本屏未见 s2 start——回放/后台完成形）：须正常出 info 且无假耗时
-    backend.leaveCompacting('completed');
-    const out1 = stripAnsi(io.bytes);
-    expect(out1).toContain('上下文已压缩');
-    expect(out1).not.toContain('上下文已压缩 ·');
-    // 同理：s1 自动压缩推进 8s 后切焦 s2 → s2 未见 start 的 completed 不应借用 s1 的 8s 假时长
-    backend.enterCompacting(t);
-    t += 8_000;
-    backend.onRepaint('sess-other-3', [], null);
-    io.bytes = '';
-    backend.leaveCompacting('completed');
-    const out2 = stripAnsi(io.bytes);
-    expect(out2).toContain('上下文已压缩');
-    expect(out2).not.toContain('8s');
+  it('【B-F6→批 2 定形】切焦不清压缩记录：同焦重画重建态⑤；非聚焦完成行进待吐账、回看补吐一次且不附假时长', () => {
+    const rig = makeInteractive();
+    rig.io.bytes = '';
+    const startedAt = rig.clock.now() - 5_000;
+    // s1 手动压缩在途（记录按会话分账——切焦不清、任务行零写）
+    rig.backend.applyCompactionStartMirror('s1', true);
+    rig.backend.onEnvelope(
+      { sessionId: 's1', event: { type: 'compaction_progress', stage: 'planning', startedAt } },
+      true,
+    );
+    rig.pump();
+    expect(taskLineOf(rig.backend).taskState).toBe('compacting');
+    // 同焦重画：记录在场 = 任务行最后写呈⑤（重建不清账）
+    rig.backend.onRepaint('s1', [], null);
+    expect(taskLineOf(rig.backend).taskState).toBe('compacting');
+    // 切焦 s2：s1 记录留存、新焦无记录 = 不呈⑤
+    rig.backend.onRepaint('sess-other-2', [], null);
+    expect(taskLineOf(rig.backend).taskState).toBe('idle');
+    // 非聚焦会话（s-other-3）自动压缩 completed 且记录缺席 → 回放形行进待吐账，非聚焦零直出
+    rig.clock.advance(5_000);
+    const before = rig.io.bytes;
+    rig.backend.applyCompactionEndMirror('sess-other-3', 'completed');
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes.slice(before.length))).not.toContain('上下文已压缩');
+    // 回看 s-other-3：待吐账在救助重放之后补吐一次、不附假时长（记录缺席无耗时）
+    rig.io.bytes = '';
+    rig.backend.onRepaint('sess-other-3', [], null);
+    rig.pump();
+    let out = stripAnsi(rig.io.bytes);
+    expect(out).toContain('上下文已压缩');
+    expect(out).not.toContain('上下文已压缩 ·');
+    expect(out.split('上下文已压缩').length - 1).toBe(1); // 只吐一次（持久行随重建重放一份）
+    // 补吐即清账：再次重画不新增行（持久瞬时行由重建重放一份，非账重放）
+    rig.io.bytes = '';
+    rig.backend.onRepaint('sess-other-3', [], null);
+    rig.pump();
+    out = stripAnsi(rig.io.bytes);
+    expect(out.split('上下文已压缩').length - 1).toBe(1);
+    rig.backend.stop();
   });
 });
 
@@ -21999,5 +22064,25 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     expect([slashStartOf(99_949), slashStartOf(99_950)]).toEqual([12, 11]);
     expect([slashStartOf(999_499), slashStartOf(999_500)]).toEqual([11, 12]);
     expect(bad).toEqual([]);
+  });
+
+  it('上下文槽「用量未知」形：压缩完成清位后（下一次 context_usage 到达前）= `上下文 用量未知 / <窗>`；双缺席整段缩位（批 D·②/③ 三面同形）', () => {
+    const made = makeBackend({ sessionId: SESSION, footer: contextFooter });
+    const slot = made.backend as unknown as { contextSlotText(): string };
+    expect(slot.contextSlotText()).toBe(''); // 窗与已用双缺席——整段缩位（不虚报 0）
+    emit(made.backend, { type: 'context_usage', usedTokens: 46_000, maxTokens: 200_000 });
+    expect(slot.contextSlotText()).toContain('/ 200K'); // 前置：真值形在场
+    expect(slot.contextSlotText()).not.toContain('用量未知');
+    // 压缩完成回执清已用值（聚焦会话——批 D·②）→ 用量未知形（窗保留）
+    made.backend.applyCompactionEndMirror(SESSION, 'completed');
+    expect(slot.contextSlotText()).toBe('上下文 用量未知 / 200K');
+    // 下一次 context_usage 真值到达 → 回落真值形（清位是过渡态；读数与剩余率精确回落——
+    // 40K / 剩 85% 锁「下一帧恢复真值、已用值不陈旧、12K 基线算式」；「用量未知」形的
+    // 真红锚是上面的精确全串断言——若 openStatus 回归成 `?? 0`，那里即红）
+    emit(made.backend, { type: 'context_usage', usedTokens: 40_000, maxTokens: 200_000 });
+    expect(slot.contextSlotText()).not.toContain('用量未知');
+    expect(slot.contextSlotText()).toContain('40K');
+    expect(slot.contextSlotText()).toContain('/ 200K');
+    expect(slot.contextSlotText()).toContain('剩 85%');
   });
 });

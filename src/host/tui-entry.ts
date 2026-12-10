@@ -3686,27 +3686,28 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     }
 
     // —— 态⑤ 压缩中驱动（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271
-    // 态⑤ 批注；终裁 13 取甲：复用既有 durable 词 compaction/start／compaction/end 经
-    // session/event 活体镜像桥消费——零新事件词）：聚焦会话过滤（他会话压缩零本屏
-    // 呈现——切焦回看路自投影重建）；start → 任务行入态⑤（事件时刻 = 独立计时起点、
-    // 闲态也可入）；end completed → 归 idle + info「上下文已压缩 · {耗时}」（live 路
-    // 附时长——start 经本屏亲见才有）、failed → 态④携因（end 载荷 error）、vetoed／
-    // aborted → 归 idle 零通知。词汇在 bootPlugins 预注册（noPlugins 纯诊断形不注册
-    // ——isRegistered 守卫前置同 session/event 桥律）。
+    // 态⑤ 批注；2026-12-09 批 2 界面侧重定形：复用既有 durable 词 compaction/start／
+    // compaction/end 经 session/event 活体镜像桥消费——零新事件词）：本腿只做**记录
+    // 机镜像投递、不做聚焦过滤**——后端按会话持记录（每会话至多一条）、呈现只在
+    // 聚焦会话落任务行，非聚焦会话的完成行按会话暂存账在切焦回看时补播（跨会话
+    // 压缩不再丢账）。start → 暂存 manual 旗（磨坊/手动处置面，不是入态触发器）；
+    // end completed → 记录转 closing 等终帧（悬停有上界）或记录缺席的即时重放形行、
+    // failed → 态④携因、vetoed／aborted → 删记录走复原律。词汇在 bootPlugins 预注册
+    //（noPlugins 纯诊断形不注册——isRegistered 守卫前置同 session/event 桥律）。
     if (dispatch.isRegistered('session/event')) {
       dispatch.on('session/event', (payload) => {
         const { sessionId, event } = payload as { sessionId: string; event: SessionEvent };
-        if (sessionId !== stack.channels.focusedId) return; // 聚焦限定
         if (event.type === 'compaction/start') {
           // 手动路（reason=manual）成功回执由 /compact 命令腿携耗时——收尾 info 不双出（L302 B2 定形注）
           const manual = (event.data as { reason?: unknown } | undefined)?.reason === 'manual';
-          backend.enterCompacting(event.time, { manual });
+          backend.applyCompactionStartMirror(sessionId, manual);
           return;
         }
         if (event.type === 'compaction/end') {
           const data = event.data as { reason?: unknown; error?: unknown };
           const reason = data.reason;
-          backend.leaveCompacting(
+          backend.applyCompactionEndMirror(
+            sessionId,
             reason === 'completed' || reason === 'failed' || reason === 'aborted' ? reason : 'vetoed',
             typeof data.error === 'string' ? data.error : undefined,
           );

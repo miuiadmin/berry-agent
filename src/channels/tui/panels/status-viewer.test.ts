@@ -310,9 +310,14 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
     // 用量段在会话段之后、环境段之前
     expect(lines.indexOf('── 用量 ──')).toBeGreaterThan(lines.indexOf('── 会话 ──'));
     expect(lines.indexOf('── 用量 ──')).toBeLessThan(lines.indexOf('── 环境 ──'));
-    // max 缺席 / 非正 → 上下文省行；tokenUsage 缺席 → 段省
+    // 批 D·③ 三面同形分形：used 在场 ∧ 帽缺席 = 裸呈紧凑值（/status 不省行）；
+    // used 缺席 ∧ 窗在场 = 值位「用量未知」+ 注文 ` · <窗>`；两者皆缺席 = 整段缺席
+    const maxAbsent = buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: 12_345, max: null } });
+    expect(valueOf(rowOf(maxAbsent, '上下文')!)).toBe('12.3K');
+    const usedAbsent = buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: null, max: 200_000 } });
+    expect(valueOf(rowOf(usedAbsent, '上下文')!)).toBe('用量未知 · 200K');
     expect(
-      buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: 12_345, max: null } }).some((line) =>
+      buildStatusLines({ ...DATA, tokenUsage: usage, context: { used: null, max: null } }).some((line) =>
         line.startsWith('  上下文:'),
       ),
     ).toBe(false);

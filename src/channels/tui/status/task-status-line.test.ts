@@ -34,6 +34,7 @@ import { CellGrid, colorRgb, colorRgbOf, ellipsize, stringWidth } from '../../en
 import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
 import { formatTokensCompactFixed } from '../panels/usage-viewer.js';
+import { COMPACTION_SETTLE_MAX_MS } from './compaction-progress.js';
 import {
   TaskStatusLine,
   STATUS_DETAILS_MAX_LINES,
@@ -973,20 +974,22 @@ describe('R78 状态详情行（07 篇 L271 批注——`  └ ` 首行 + 4 空�
 });
 
 describe('R79 第五态「压缩中」与守恒律（07 篇 L271 批注——Codex compaction.rs 同位）', () => {
-  it('【修前红】enterCompacting 后 measure ≥ 1 且文案含「正在压缩上下文」、计时起点 = 注入时刻、闲态也可入', () => {
+  it('enterCompacting 后 measure 2 且文案含「正在压缩上下文」、括号段只括耗时、计时起点 = 注入时刻、闲态也可入', () => {
     const p = makeProviders(); // now = 1_000_000
     const line = new TaskStatusLine(p);
     p.setHint('按 ESC 取消对话');
     line.enterCompacting(1_000_000 - 5_000); // 压缩起点 = 5s 前（事件时刻）
     expect(line.taskState).toBe('compacting');
     expect(line.isBusy).toBe(true);
-    expect(line.measure(60)).toBe(2); // header + 详情「腾出空间以继续」
+    expect(line.measure(60)).toBe(2); // header + 进度详情（恒单行）
     const grid = renderRows(line, 60);
-    // 括号段耗时自压缩起点独立计时（5s），不读 run 耗时供数器
-    expect(readRow(grid, 0, 60)).toBe('• 正在压缩上下文 (5s · 按 ESC 取消对话)');
-    expect(readRow(grid, 1, 60)).toBe('  └ 腾出空间以继续');
+    // 括号段耗时自压缩起点独立计时（5s），不读 run 耗时供数器；压缩不可取消——
+    // 中断提示对态⑤不咨询（v16 翻档：去「按 esc 取消对话」）
+    expect(readRow(grid, 0, 60)).toBe('• 正在压缩上下文 (5s)');
+    // 无进度视图 = 防御形：不定形条纹 + 阶段词（不造比率；条纹相位按 5s 起算位移）
+    expect(readRow(grid, 1, 60)).toBe(`  └ [${'░█░░'.repeat(5)}] 生成摘要`);
     p.advance(3_000);
-    expect(readRow(renderRows(line, 60), 0, 60)).toContain('(8s ·');
+    expect(readRow(renderRows(line, 60), 0, 60)).toContain('(8s)');
   });
 
   it('守恒律：压缩在场时 enterWorking／enterThinking／enterGenerating／enterRetry／setTool／流式隐藏位 不改头，enterError 覆盖', () => {
@@ -1010,7 +1013,7 @@ describe('R79 第五态「压缩中」与守恒律（07 篇 L271 批注——Cod
     expect(line.measure(60)).toBe(2);
     const grid = renderRows(line, 60);
     expect(readRow(grid, 0, 60)).toContain('正在压缩上下文');
-    expect(readRow(grid, 1, 60)).toBe('  └ 腾出空间以继续');
+    expect(readRow(grid, 1, 60)).toBe(`  └ [${'█░░░'.repeat(5)}] 生成摘要`);
     // 终态④不被压缩头覆盖——enterError 覆盖
     line.enterError('压缩失败');
     expect(line.taskState).toBe('error');
@@ -1031,6 +1034,196 @@ describe('R79 第五态「压缩中」与守恒律（07 篇 L271 批注——Cod
     line.enterWorking();
     expect(line.taskState).toBe('working');
     expect(readRow(renderLine(line), 0, 60)).toBe('• 正在对话中');
+  });
+});
+
+describe('态⑤ 压缩进度呈现律（v16——07 篇 L271 批注 ⑤⑥ 组件半边）', () => {
+  /** 确定形视图夹具（缺省 3.2K / 12K → 27%） */
+  const V = (over: Record<string, unknown> = {}) =>
+    ({
+      startedAt: 1_000_000,
+      phase: 'active',
+      determinate: true,
+      reachedRatio: 0.27,
+      doneArrivedAt: null,
+      r0: null,
+      generatedChars: 3_200,
+      targetChars: 12_000,
+      ...over,
+    }) as Parameters<TaskStatusLine['setCompactionProgress']>[0];
+  const FULL_BAR = `[${'█'.repeat(20)}]`;
+
+  it('确定形详情行逐字（20 格、Math.round 格数、定宽已产出、量纲「字」）与括号段只括耗时', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    p.setHint('按 ESC 取消对话');
+    line.setCompactionProgress(V({ startedAt: p.now() - 12_000 }));
+    expect(line.measure(60)).toBe(2);
+    const grid = renderRows(line, 60);
+    expect(readRow(grid, 0, 60)).toBe('• 正在压缩上下文 (12s)'); // 无中断提示
+    expect(readRow(grid, 1, 60)).toBe('  └ [█████░░░░░░░░░░░░░░░] 生成摘要 ·  3.2K / 12K 字');
+  });
+
+  it('不定形 → 首枚增量帧转确定形：显示比率自 0 起缓动（同拍 0 格），读数即落', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V({ determinate: false, reachedRatio: 0, generatedChars: null, targetChars: null }));
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ [${'█░░░'.repeat(5)}] 生成摘要`);
+    p.advance(32);
+    line.setCompactionProgress(V({ reachedRatio: 0.02, generatedChars: 240 }));
+    // 锚点 = 迁移前显示值 0；32ms 后仍不足半格 → 0 格（自 0 起缓动，不跳 1 格）
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ [${'░'.repeat(20)}] 生成摘要 · 240 / 12K 字`);
+    // 达到 27% 帧后远拍趋近：3.2K / 12K ≈ 27% → 5 格（Math.round(5.4)）
+    p.advance(32);
+    line.setCompactionProgress(V());
+    p.advance(10_000);
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe('  └ [█████░░░░░░░░░░░░░░░] 生成摘要 ·  3.2K / 12K 字');
+  });
+
+  it('active → closing 迁移拍文本逐字相同（显示比率连续——变异锚：迁移拍重置为已达比率即红）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V({ reachedRatio: 0.95, generatedChars: 11_400 }));
+    p.advance(32); // 缓动滞后拍（远未贴顶）
+    const before = readRow(renderRows(line, 60), 1, 60);
+    line.setCompactionProgress(V({ phase: 'closing', reachedRatio: 0.95, generatedChars: 11_400 }));
+    const after = readRow(renderRows(line, 60), 1, 60);
+    expect(after).toBe(before);
+    expect(after).not.toContain(FULL_BAR); // 迁移拍未跳满
+  });
+
+  it('done 拍采样返回值 = 迁移前显示比率（无上跳）；扫满在缓动延后上限前到满；读数定格', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    // 入态不定形 → 首枚增量帧 27%（锚 0）→ 缓动滞后拍后 done
+    line.setCompactionProgress(V({ determinate: false, reachedRatio: 0, generatedChars: null, targetChars: null }));
+    p.advance(32);
+    line.setCompactionProgress(V());
+    p.advance(288);
+    const before = readRow(renderRows(line, 60), 1, 60);
+    const sampled = line.setCompactionProgress(V({ phase: 'easing', doneArrivedAt: p.now() }));
+    // 迁移拍：渲染文本逐字连续（`easing` 自 r0 = 采样值扫满）
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(before);
+    expect(sampled).toBeGreaterThan(0);
+    expect(sampled).toBeLessThan(0.27);
+    // 上限常量 − 一个 32ms 帧距：已满格；读数定格末枚增量帧值
+    p.advance(COMPACTION_SETTLE_MAX_MS - 32);
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ ${FULL_BAR} 生成摘要 ·  3.2K / 12K 字`);
+  });
+
+  it('done 到达拍仍不定形：转确定形自空格扫满、读数段缺席', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V({ determinate: false, reachedRatio: 0, generatedChars: null, targetChars: null }));
+    p.advance(64);
+    line.setCompactionProgress(
+      V({
+        phase: 'easing',
+        determinate: false,
+        reachedRatio: 0,
+        generatedChars: null,
+        targetChars: null,
+        doneArrivedAt: p.now(),
+      }),
+    );
+    // done 拍：确定形条形自 0 格起
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ [${'░'.repeat(20)}] 生成摘要`);
+    p.advance(COMPACTION_SETTLE_MAX_MS - 32);
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ ${FULL_BAR} 生成摘要`);
+  });
+
+  it('动效关：逐档跳变（确定形即显已达比率）、不定形条形段缺席、done 即满', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setAnimations(false);
+    line.setCompactionProgress(V({ determinate: false, reachedRatio: 0, generatedChars: null, targetChars: null }));
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe('  └ 生成摘要');
+    line.setCompactionProgress(V());
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe('  └ [█████░░░░░░░░░░░░░░░] 生成摘要 ·  3.2K / 12K 字');
+    p.advance(32);
+    line.setCompactionProgress(V({ phase: 'easing', doneArrivedAt: p.now() }));
+    expect(readRow(renderRows(line, 60), 1, 60)).toBe(`  └ ${FULL_BAR} 生成摘要 ·  3.2K / 12K 字`);
+  });
+
+  it('量高恒 2 与详情恒单行：屏宽 5–160 × 两形 × 两相位（active/easing）× 动效开关（批量断言）；width ≤ 4 守卫形量高 1', () => {
+    // 屏宽全量（非采样档）：5–160 逐宽断言——量高恒 2、详情行恒单行且以 `  └ ` 前缀在位
+    const widths = Array.from({ length: 156 }, (_, i) => i + 5);
+    for (const animations of [true, false]) {
+      for (const determinate of [true, false]) {
+        for (const phase of ['active', 'easing'] as const) {
+          const p = makeProviders();
+          const line = new TaskStatusLine(p);
+          line.setAnimations(animations);
+          const shape = determinate
+            ? {}
+            : { determinate: false, reachedRatio: 0, generatedChars: null, targetChars: null };
+          // easing 相位（done 后缓动收尾）同锁量高恒 2——条形扫满态不破详情行单行律
+          line.setCompactionProgress(
+            phase === 'easing' ? V({ ...shape, phase: 'easing', doneArrivedAt: p.now(), r0: 0 }) : V(shape),
+          );
+          for (const width of widths) {
+            expect(line.measure(width)).toBe(2);
+            const grid = renderRows(line, width);
+            expect(grid.rows).toBe(2);
+            // 详情行以 `  └ ` 前缀在位且恒单行（让位梯收口——不折第二行）
+            expect(readRow(grid, 1, width).startsWith('  └ ')).toBe(true);
+            expect(stringWidth(readRow(grid, 1, width))).toBeLessThanOrEqual(width);
+          }
+          expect(line.measure(4)).toBe(1); // 屏宽下界 = 5 的守卫形（前缀 4 列 + 至少 1 列）
+          expect(line.measure(0)).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('态⑤ 内联溢出行不受理：内联消息同行装不下即整段缺席、量高恒 2（对照：态① 溢出行 +1 量高 2）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V());
+    line.setInlineMessage('正在等待后台任务');
+    // 宽 30：头行（`• 正在压缩上下文 (0s)` ≈ 21 列）+ 内联消息（≈ 19 列）装不下——
+    // 修前形会另起 `  └ ` 溢出行改写量高（3）；态⑤ 同律思考相位：溢出行整段缺席
+    expect(line.measure(30)).toBe(2);
+    const grid = renderRows(line, 30);
+    expect(grid.rows).toBe(2);
+    expect(readRow(grid, 0, 30)).not.toContain('正在等待后台任务');
+    // 详情行仍在位（进度读数，而非内联溢出行）
+    expect(readRow(grid, 1, 30).startsWith('  └ ')).toBe(true);
+    expect(readRow(grid, 1, 30)).toContain('生成摘要');
+    // 对照：态① 同供数溢出行在场（量高 2 = 头行 + 溢出行；自证断言不空转）
+    line.enterGenerating();
+    line.setInlineMessage(null);
+    line.enterWorking();
+    line.setInlineMessage('正在等待后台任务');
+    expect(line.measure(30)).toBe(2);
+  });
+
+  it('推帧：动效开下态⑤逐拍通知（缓动 / 条纹驱动）；动效关零通知（秒针拍由后端定时器承载）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V());
+    let changes = 0;
+    line.onChange = () => {
+      changes += 1;
+    };
+    line.tick();
+    expect(changes).toBe(1);
+    line.setAnimations(false);
+    line.tick();
+    expect(changes).toBe(1); // 动效关早退——秒针拍不在组件 tick
+  });
+
+  it('换装：新件视图使计时与条形自新件起算（旧件锚点不承接）', () => {
+    const p = makeProviders();
+    const line = new TaskStatusLine(p);
+    line.setCompactionProgress(V({ startedAt: p.now() - 30_000, reachedRatio: 0.9, generatedChars: 10_800 }));
+    p.advance(60_000);
+    // 新件：同一 now，startedAt 不同 → 入场（括号耗时自新件起点；条形取新件已达比率）
+    const startedAt = p.now();
+    line.setCompactionProgress(V({ startedAt, reachedRatio: 0.15, generatedChars: 1_800 }));
+    const grid = renderRows(line, 60);
+    expect(readRow(grid, 0, 60)).toBe('• 正在压缩上下文 (0s)');
+    expect(readRow(grid, 1, 60)).toBe('  └ [███░░░░░░░░░░░░░░░░░] 生成摘要 ·  1.8K / 12K 字');
   });
 });
 
