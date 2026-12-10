@@ -15,7 +15,7 @@
  * 固定文案——地址细节不透面） / 网络返回后重读三形（拉取窗内渠道移除·
  * 协议翻形·baseUrl 改动 → 退 1 指路重跑零写盘）。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -273,6 +273,80 @@ describe('models discover CLI 入口全环（2026-12-10 批）', () => {
   it('HELP_TEXT 收录 models 行（07 §5 命令族呈现面）', () => {
     expect(HELP_TEXT).toContain('models <sub>');
     expect(HELP_TEXT).toContain('discover <channelId> [--apply]');
+  });
+});
+
+describe('models status CLI 入口全环（2026-12-11 模型配置状态面批）', () => {
+  it('人读档：四段全呈 + 目录隔离指路同源 + 退 0（坏态仍是报告成功）', async () => {
+    const dataDir = join(dir, 'data');
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: false },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        writeOut: (text) => out.push(text),
+        writeErr: (text) => errLines.push(text),
+        env: { BERRY_AGENT_DATA_DIR: dataDir, BERRY_AGENT_MODEL: 'newapi/glm-5.4' },
+      },
+    );
+    expect(code).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('数据目录：');
+    expect(text).toContain(dataDir);
+    expect(text).toContain('BERRY_AGENT_DATA_DIR 覆盖');
+    expect(text).toContain('settings.json 不存在');
+    expect(text).toContain('当前模型：newapi/glm-5.4');
+    // 三成因指路与失败面同源（目录隔离分叉全文在场）
+    expect(text).toContain('无 settings.json');
+    expect(text).toContain('下一步');
+    // 零写盘：数据目录未被创建（status 不开库不落盘）
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it('JSON 档：可解析 + 键集稳定 + 渠道/绑定行就绪点名（聚合端编程消费面）', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://gw.example.test/v1?apikey=q',
+            models: ['glm-5.3'],
+          },
+        },
+      }),
+    );
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-status-cli-7f', modelProvider: 'newapi' },
+      { dataDir, dbPath: join(dir, 'cli.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: true },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        writeOut: (text) => out.push(text),
+        writeErr: () => {},
+        env: { BERRY_AGENT_MODEL: 'newapi/glm-5.4' },
+      },
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out.join('\n')) as {
+      channels: Array<{ id: string; apiKeyBound: boolean; baseUrl: string }>;
+      effectiveModel: { guidance?: string };
+    };
+    expect(parsed.channels).toContainEqual(
+      expect.objectContaining({ id: 'newapi', apiKeyBound: true, baseUrl: 'https://gw.example.test/v1' }),
+    );
+    expect(parsed.effectiveModel.guidance).toContain('不在其 models 清单');
+    // 凭证值零外泄（JSON 档）
+    expect(out.join('\n')).not.toContain('sk-status-cli-7f');
   });
 });
 

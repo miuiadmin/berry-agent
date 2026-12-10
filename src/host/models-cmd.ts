@@ -50,10 +50,22 @@ import { readRawCustomProviders, SETTINGS_BASENAME, tryWriteHostSettings } from 
 // 可写模型 id 分流（两路共用判据单源——含 "/" 的组织式 id 不进候选）
 import { splitWritableModelIds } from './channel-models-fetch.js';
 import { createModelBindingResolver } from './model-binding.js';
+import {
+  modelConfigStatusJson,
+  openStatusStore,
+  readModelConfigStatus,
+  renderModelConfigStatus,
+  type StatusStoreFace,
+} from './model-config-status.js';
 import { HOST_MIGRATION_TAIL } from './runtime.js';
 
-/** 子命令形（cli 解析与命令语义共用——单源再导出于 cli.ts） */
-export type ModelsCommand = { readonly sub: 'discover'; readonly channel: string; readonly apply: boolean };
+/**
+ * 子命令形（cli 解析与命令语义共用——单源再导出于 cli.ts）。
+ * status（2026-12-11 模型配置状态面批）：零参状态读面 + `--json` 结构化档。
+ */
+export type ModelsCommand =
+  | { readonly sub: 'discover'; readonly channel: string; readonly apply: boolean }
+  | { readonly sub: 'status'; readonly json: boolean };
 
 /** 入口选项（main 分派接线 + 测试注入面） */
 export interface ModelsEntryOptions {
@@ -70,15 +82,19 @@ export interface ModelsEntryOptions {
   readonly fetchImpl?: FetchLike;
   /** DNS 解析注入位（SSRF 守卫私网判定的测试注入面） */
   readonly resolveDns?: DnsResolver;
+  /** env 面（status 读面用——BERRY_AGENT_MODEL 与官方渠道 env 键判据；缺省 process.env，测试隔离注入位） */
+  readonly env?: Record<string, string | undefined>;
 }
 
-/** models 子命令族主入口。返回进程退出码（0/1；用法错归解析层退 2） */
+/** models 子命令族主入口。返回进程退出码（0 报告成功含坏态 / 1 执行失败；用法错归解析层退 2） */
 export async function runModelsEntry(sub: ModelsCommand, options: ModelsEntryOptions = {}): Promise<number> {
   const out = options.writeOut ?? ((text) => processStdout.write(`${text}\n`));
   const err = options.writeErr ?? ((text) => processStderr.write(`${text}\n`));
+  if (sub.sub === 'status') return runStatus(sub, options, out, err);
   if (sub.sub !== 'discover') {
-    // 解析层闭集执法后不可达（防御位——诚实退 1 非崩）
-    err(`未知 models 子命令：${sub.sub}`);
+    // 解析层闭集执法后不可达（防御位——as 收口保联合窄化，诚实退 1 非崩）
+    const unknown = sub as { sub: string };
+    err(`未知 models 子命令：${unknown.sub}`);
     return 1;
   }
   const dataDir = options.dataDir ?? resolveDataDir();
@@ -311,4 +327,45 @@ async function runDiscover(
     out(`缺失 ${diff.missing.length} 个保留未删（网关未返回——如确认下线可手编 settings.json 移除）`);
   }
   return 0;
+}
+
+/**
+ * status 动词本体（2026-12-11 模型配置状态面批——04 §5 同批注）：状态读面
+ * 单源直呈——人读行文或 JSON 档（`--json`）。纯读零装配：不开运行时不装
+ * 插件零写盘；凭证库文件在场才开（零创建副作用）。退出码 0 = 报告成功
+ * （含坏态——诚实报告非失败）；1 = 执行失败（库开不了等）；环境目录来源
+ * 由 env BERRY_AGENT_DATA_DIR 判（状态面回答「新起进程会看到什么」）。
+ */
+async function runStatus(
+  sub: { readonly json: boolean },
+  options: ModelsEntryOptions,
+  out: (text: string) => void,
+  err: (text: string) => void,
+): Promise<number> {
+  const env = options.env ?? process.env;
+  const dataDir = options.dataDir ?? resolveDataDir();
+  const dataDirSource: 'env' | 'default' =
+    env.BERRY_AGENT_DATA_DIR !== undefined && env.BERRY_AGENT_DATA_DIR !== '' ? 'env' : 'default';
+  // 凭证库在场才开（缺席形零创建副作用——status 是体检不是治疗）
+  const dbPath = options.dbPath ?? resolveDatabasePathIn(dataDir);
+  const store: { store: StatusStoreFace; close: () => Promise<void> } | undefined = openStatusStore(dataDir, dbPath);
+  if (store === undefined && options.dbPath !== undefined && !existsSync(options.dbPath)) {
+    // 显式注入库路径缺席 = 诚实告警（其余形静默「无凭证库」）
+    err(`凭证库不在场（${dbPath}）——凭证绑定态按未初始化呈报`);
+  }
+  try {
+    const status = readModelConfigStatus(dataDir, env, dataDirSource, store?.store);
+    if (sub.json) {
+      out(modelConfigStatusJson(status));
+    } else {
+      for (const line of renderModelConfigStatus(status)) out(line);
+    }
+    return 0;
+  } catch (caught) {
+    // 防御位（读面自身异常——诚实退 1 非崩）
+    err(`状态读取失败：${caught instanceof Error ? caught.message : String(caught)}`);
+    return 1;
+  } finally {
+    await store?.close();
+  }
 }

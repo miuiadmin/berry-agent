@@ -1013,6 +1013,8 @@ function parseSessions(rest: readonly string[]): CliParseResult {
 const NAMESPACE_FLAG: FlagSchema = { name: 'namespace', kind: 'value' };
 /** --apply（models discover 专属——纯读发现缺省，显式确认才写 settings） */
 const APPLY_FLAG: FlagSchema = { name: 'apply', kind: 'boolean' };
+/** models status 的 JSON 档旗标（2026-12-11 模型配置状态面批——结构化输出位） */
+const JSON_FLAG: FlagSchema = { name: 'json', kind: 'boolean' };
 /** 模型供应商绑定旗标（ob-1——add 专属；rm/list 白名单不含即天然拒，与 TUI 面显式拒同律） */
 const MODEL_PROVIDER_FLAG: FlagSchema = { name: 'model-provider', kind: 'value' };
 
@@ -1074,16 +1076,28 @@ function parseCredentials(rest: readonly string[]): CliParseResult {
 
 /**
  * models 子命令族解析（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同
- * 批注 / 07 §5 命令族行）：discover <channelId> [--apply]。纯读发现缺省，
- * `--apply` 才写 settings（语义执法归执行层 runModelsEntry）；本层只执法
- * 解析律（子命令闭集 / 位置参数恰一 / 布尔旗标识别）。
+ * 批注 / 07 §5 命令族行；2026-12-11 模型配置状态面批增 status）：discover
+ * <channelId> [--apply] 与 status [--json]。纯读发现缺省，`--apply` 才写
+ * settings；status 零参（`--json` 出结构化形——聚合端编程消费位）；语义
+ * 执法归执行层 runModelsEntry，本层只执法解析律（子命令闭集 / 位置参数
+ * 数目 / 布尔旗标识别）。
  */
 function parseModels(rest: readonly string[]): CliParseResult {
   const [head, ...tail] = rest as string[];
   if (head === undefined || head.startsWith('--')) {
-    return usageFail('models 须带子命令（discover）');
+    return usageFail('models 须带子命令（status / discover）');
   }
   switch (head) {
+    case 'status': {
+      const scan = scanFlags(tail, [JSON_FLAG]);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 0, 0, 'berry models status [--json]');
+      if ('exitCode' in args) return args;
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'status', json: scan.booleans.has('json') },
+      });
+    }
     case 'discover': {
       const scan = scanFlags(tail, [APPLY_FLAG]);
       if (scan.error) return usageFail(scan.error);
@@ -1095,7 +1109,7 @@ function parseModels(rest: readonly string[]): CliParseResult {
       });
     }
     default:
-      return usageFail(`未知 models 子命令：${head}（合法：discover）`);
+      return usageFail(`未知 models 子命令：${head}（合法：status / discover）`);
   }
 }
 

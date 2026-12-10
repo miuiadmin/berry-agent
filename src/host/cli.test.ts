@@ -815,6 +815,17 @@ describe('models 子命令族（2026-12-10 模型解析指路与清单发现批�
     });
   });
 
+  it('status（2026-12-11 模型配置状态面批）：零参与 --json 解析成功', () => {
+    expect(expectCommand(['models', 'status'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'status', json: false },
+    });
+    expect(expectCommand(['models', 'status', '--json'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'status', json: true },
+    });
+  });
+
   it('缺子命令/未知动词/arity 错/未识别旗标退 2（解析律——发现面语义执法归命令件）', () => {
     expectUsage(['models'], '须带子命令');
     expectUsage(['models', '--apply'], '须带子命令');
@@ -822,6 +833,9 @@ describe('models 子命令族（2026-12-10 模型解析指路与清单发现批�
     expectUsage(['models', 'discover'], '位置参数数目不符');
     expectUsage(['models', 'discover', 'a', 'b'], '位置参数数目不符');
     expectUsage(['models', 'discover', 'newapi', '--write'], '未识别旗标');
+    expectUsage(['models', 'status', 'extra'], '位置参数数目不符');
+    expectUsage(['models', 'status', '--yaml'], '未识别旗标');
+    expectUsage(['models', 'discover', 'newapi', '--json'], '未识别旗标');
   });
 });
 
