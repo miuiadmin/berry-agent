@@ -46,9 +46,9 @@ export interface StatusTokenUsage {
   readonly output: number;
 }
 
-/** 上下文占用快照（R87——footer 行1 三件套同源：used / max；max ≤ 0 省行） */
+/** 上下文占用快照（R87——footer 行1 三件套同源：used / max；max ≤ 0 省行。批 D·③ 起 used 可空——「用量未知」态，面板落两段布局值位 `用量未知`、注文 ` · <窗>`） */
 export interface StatusContextUsage {
-  readonly used: number;
+  readonly used: number | null;
   readonly max: number | null;
 }
 
@@ -295,12 +295,30 @@ export function buildStatusFields(data: StatusPanelData, columns?: number): Form
       note: `（${formatTokensCompact(input)} input + ${formatTokensCompact(output)} output）`,
     });
   }
-  if (data.context != null && data.context.max !== null && data.context.max > 0) {
-    usageRows.push({
-      label: '上下文',
-      value: `剩 ${contextRemainingPercent(data.context.used, data.context.max)}%`,
-      note: ` · ${formatTokensCompact(data.context.used)} / ${formatTokensCompact(data.context.max)}`,
-    });
+  if (data.context != null) {
+    // 批 D·③ 三面同形分形（/status 两段布局——不省行）：
+    // - used 缺席 ∧ 窗在场 = 值位 `用量未知`、注文 ` · <窗>`；
+    // - used 缺席 ∧ 窗亦缺席 = 整段缺席（免空行）；
+    // - used 在场 ∧ 帽缺席 = 裸呈紧凑值（行仍在）；两者在场 = 剩比 + 注文。
+    const max = data.context.max;
+    const hasMax = max !== null && max > 0;
+    const used = data.context.used;
+    if (used === null) {
+      if (hasMax)
+        usageRows.push({
+          label: '上下文',
+          value: '用量未知',
+          note: ` · ${formatTokensCompact(max)}`,
+        });
+    } else if (hasMax) {
+      usageRows.push({
+        label: '上下文',
+        value: `剩 ${contextRemainingPercent(used, max)}%`,
+        note: ` · ${formatTokensCompact(used)} / ${formatTokensCompact(max)}`,
+      });
+    } else {
+      usageRows.push({ label: '上下文', value: formatTokensCompact(used) });
+    }
   }
   return formatFields({
     sections: [

@@ -167,6 +167,13 @@ import {
 } from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows, overlayCapRows } from './fixed-budget.js';
 import { StatusLine } from '../status/status-line.js';
+import {
+  COMPACTION_SECONDS_TICK_MS,
+  COMPACTION_SETTLE_MAX_MS,
+  compactionTargetRatio,
+  type CompactionProgressPhase,
+  type CompactionProgressView,
+} from '../status/compaction-progress.js';
 import { TaskStatusLine, type ActivityIndicatorStyle } from '../status/task-status-line.js';
 import { createStreamingTokenEstimator } from '../status/streaming-token-estimator.js';
 import { TodoPanel } from '../panels/todo-panel.js';
@@ -1790,6 +1797,42 @@ function truncateUtf8Bytes(text: string, cap: number): string {
 }
 
 /**
+ * 压缩进度帧类型窄化（契约 `compaction_progress`——07 篇 L271 2026-12-09 批注 ⑤⑥
+ * 的 live 供数面；只读、可丢、不持久）。
+ */
+type CompactionProgressFrame = Extract<AgentEvent, { type: 'compaction_progress' }>;
+
+/**
+ * 压缩在场记录（07 篇 L271 2026-12-09 批注 ③——每会话至多一条、唯一真源）。
+ * 身份键 = 本次压缩 `startedAt`（协议帧携带；同键 = 同一压缩，异键 = 换装）。
+ */
+interface CompactionRecord {
+  /** 记录身份键与计时起点（`compaction_progress.startedAt`） */
+  readonly startedAt: number;
+  /** 相位（active 生成期 / closing 已收 `end{completed}` 待终帧 / easing 终帧已到缓动收满） */
+  phase: CompactionProgressPhase;
+  /** 是否已到达过携已产出且预算为正的增量帧（确定形判据——读数段与确定条形只在真时出） */
+  determinate: boolean;
+  /** 已达显示比率（迄今目标比率最大值；`done` 的 1 不计入——单调律的回退下限） */
+  reachedRatio: number;
+  /** 读数（定格末枚增量帧——单调取最大，目标回落不回退） */
+  generatedChars: number | null;
+  targetChars: number | null;
+  /** `done` 到达字段时间（easing 曲线起点；其余相位 null） */
+  doneArrivedAt: number | null;
+  /** easing 缓动起点比率（done 拍采样 / 重建路供数；其余相位 null） */
+  r0: number | null;
+  /** 收尾旗快照（`closing` 建立拍自手动暂存位采样一次——`done` 拍手动判据） */
+  closingManual: boolean;
+  /**
+   * 被盖④快照（记录建立拍任务行呈④时存入）：null = 无快照；`{ reason }` = 在场
+   * （reason null = 裸形 `✗ 失败`）。收态复原律的呈④源；`agent_start` / 换装承接
+   * / 删记录三处为唯一流转面。
+   */
+  coveredError: { readonly reason: string | null } | null;
+}
+
+/**
  * TUI 后端：单终端 inline 主屏 + 自持输入管线。构造后须 start()（模式串 +
  * 清屏 + 滚动区确立）再接核事件；stop() 对称出屏（模式串反序 + raw 复原）。
  */
@@ -1818,10 +1861,32 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 离场；构造须晚于 keymap/now 赋值〔供数器闭包消费〕、早于 injectTheme）。
    */
   private readonly taskLine: TaskStatusLine;
-  /** 态⑤ 压缩 live 路起点（R79——enterCompacting 置位、leaveCompacting 消费即清；null = 未见 start） */
-  private compactionLiveSinceMs: number | null = null;
-  /** 态⑤ 手动路旗（R79——compaction/start reason=manual：成功 info 不双出，回执归 /compact 命令腿） */
-  private compactionManual = false;
+  /**
+   * 态⑤ 压缩在场记录（每会话至多一条——07 篇 L271 2026-12-09 批注 ③ 唯一真源）：
+   * 键 = 会话 id；写入在聚焦过滤之前（非聚焦会话的压缩也建档——切焦重建与完成行
+   * 待吐账皆以此为源）。只由进度帧消费 / 两条镜像 / 收尾定时器回调写。
+   */
+  private readonly compactionRecords = new Map<string, CompactionRecord>();
+  /**
+   * 压缩手动旗暂存位（per-session——`compaction/start` 镜像整值覆写、独立于记录；
+   * 记录建立时不拷贝：`done` 拍 active 读现值、`closing` 读建立拍快照）。
+   */
+  private readonly compactionManualStaging = new Map<string, boolean>();
+  /**
+   * 非聚焦会话完成行待吐账（per-session 队列——切到该会话的 onRepaint 重建、
+   * 既有瞬时行救助重放之后按到达序各吐一次、吐即清；不持久化不设帽）。
+   */
+  private readonly compactionPendingLines = new Map<string, string[]>();
+  /** 压缩收尾定时器句柄（per-session 一次性——closing 挂起 / easing 到点；删记录即撤） */
+  private readonly compactionTimerHandles = new Map<string, unknown>();
+  /** 态⑤ 秒针拍定时器句柄（动效关下态⑤在场期周期 1000ms——回调只请帧） */
+  private compactionSecondsHandle: unknown = null;
+  /**
+   * 末枚 delta 的尾块类别（thinking / text / 空）——复原律重建态① 时重算 R80
+   * 隐藏位的留存输入（帧内局部量 `tailBlockKind` 出帧即弃，此位留存；新消息
+   * 起跑复位）。
+   */
+  private lastTailKind: 'thinking' | 'text' | null = null;
   /**
    * 活动指示样式（R21／R77——settings activityIndicator 键装配铸值；任务状态行与
    * 回看器历史加载行同源消费：缺省 bullet〔微光〕/ braille〔可选转轮〕）
@@ -3104,6 +3169,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.cancelTimer('frame');
     this.cancelTimer('tick');
     this.cancelTimer('notice'); // 通知合并窗收口（notify-osc9——窗内未 flush 零写出）
+    this.cancelTimer('compaction'); // 态⑤ 秒针拍收口（动效关）
+    this.cancelAllCompactionTimers(); // 压缩收尾定时器全清（终退零迟到写）
     // 测试通知排程收口（R73——在飞排程随 stop 摘针，到点零写出）
     if (this.notifyTestHandle !== null) {
       this.cancelFn(this.notifyTestHandle);
@@ -3144,6 +3211,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.pendingOps = [];
     this.cancelTimer('frame'); // 在飞帧收口（挂起期零写出的调度半边）
     this.cancelTimer('tick'); // 任务行转轮停摆（防后台空转——复起重摆）
+    this.cancelTimer('compaction'); // 态⑤ 秒针拍停摆（挂起期零请帧——复起随记录重摆）
     // R146：主屏挂起期取消延后审批定时器，防副屏/外编/shell 挂起期间到点误开层（复起 onDriverResumed 复醒）
     if (this.delayedApprovalHandle !== null) {
       this.cancelFn(this.delayedApprovalHandle);
@@ -3197,6 +3265,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.renderFixed();
     });
     if (this.scheduleFn !== null && this.animationsEnabled && !this.shuttingDown) this.armTick();
+    // 态⑤ 秒针拍复醒（动效关下挂起期停摆——记录仍呈⑤则重摆；回调自重排）
+    this.armCompactionSecondsTick();
   }
 
   /**
@@ -3662,14 +3732,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   openUsage(sessionId: string, summary: UiUsageSummary): boolean {
     if (this.hasOpenPanel()) return false;
     // 上下文余量快照（挖掘 31 轮 [6]）：开屏单源现算——contextUsedNow 与 footer
-    // 三件套同链（settled + 流中估值）；未落账 null = 行集维持既有 10 行。
-    // 快照档静态律（HelpViewer 同族）——面板开屏后不活跟新值
+    // 三件套同链（settled + 流中估值）。批 D·③ 分形：used 可空——仅当两值皆
+    // 缺席才整段缺席（行集免空行）；used 缺席而窗在场 = 面板行落 `用量未知 / <窗>`
+    // 形（D·③ 三消费位同形）。快照档静态律（HelpViewer 同族）——开屏后不活跟
     const contextUsed = this.contextUsedNow();
+    const contextMax = this.contextMaxTokens;
     const handle = this.openFullView(
       new UsageViewer({
         sessionId,
         summary,
-        context: contextUsed === null ? null : { used: contextUsed, max: this.contextMaxTokens },
+        context: contextUsed === null && contextMax === null ? null : { used: contextUsed, max: contextMax },
         theme: this.theme, // 头行 accent 着色（界面美化役——主会话接线）
         onExit: () => this.closeAlt(),
         onInterrupt: this.onInterrupt,
@@ -3831,9 +3903,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   openStatus(data: StatusPanelData): boolean {
     if (this.hasOpenPanel()) return false;
     // 上下文占用（R87「上下文」行供数——backend 自持的 context_usage 落账现值；装配位
-    // 显式注入优先）：max 缺席由面板省行
+    // 显式注入优先）：批 D·③ 分形——used 可空直传（面板按三面同形落 `用量未知` 值位
+    // 与 ` · <窗>` 注文，不省行）；`?? 0` 会把未知虚报成 0
     const context =
-      data.context === undefined ? { used: this.contextUsedTokens ?? 0, max: this.contextMaxTokens } : data.context;
+      data.context === undefined ? { used: this.contextUsedTokens, max: this.contextMaxTokens } : data.context;
     const handle = this.openFullView(
       new StatusViewer({
         data: { ...data, context },
@@ -4674,49 +4747,423 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 态⑤ 压缩中入态（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行，07 篇 L271
-   * 态⑤ 批注）：装配根订阅 `session/event` 活体镜像桥的 `compaction/start`（聚焦
-   * 会话）驱动——零新事件词（终裁 13 取甲：复用既有 durable 词经总线镜像消费）。
-   * startedAt = 事件时刻（Unix ms；缺席取注入钟）；闲态也可入；记 live 路起点
-   * （end 携时长的判据——本屏亲见 start 才附时长，只见 end 的回放/切焦形不附）。
+   * 压缩开始镜像（`compaction/start` durable 词经宿主订阅桥——07 篇 L271
+   * 2026-12-09 批注 ③）：手动旗暂存位整值覆写，独立于记录、不触发入态、不作
+   * 计时起点（身份键与计时起点取进度帧 `startedAt`）；聚焦与否皆记账（非聚焦
+   * 会话照常走完记录机）。手动路（reason=manual）成功回执由 /compact 命令腿
+   * 携耗时——收尾完成行不双出（L302 B2 定形注）。
    */
-  enterCompacting(startedAt?: number, options?: { readonly manual?: boolean }): void {
-    this.compactionLiveSinceMs = this.now();
-    this.compactionManual = options?.manual === true; // 手动路收尾由 /compact 命令回执携耗时——info 不双出
-    this.taskLine.enterCompacting(startedAt);
+  applyCompactionStartMirror(sessionId: string, manual: boolean): void {
+    this.compactionManualStaging.set(sessionId, manual === true);
+  }
+
+  /**
+   * 压缩结束镜像（`compaction/end`——批注 ③ 处置表）：
+   * - `completed`：记录在 `active` → 转 `closing`（采样暂存位入收尾旗快照、
+   *   起挂起定时器、不出完成行——等终帧）；记录已在 `closing`/`easing`（迟到/
+   *   重复镜像）忽略；记录不在场 → 即出回放形完成行（`上下文已压缩`，收尾旗
+   *   真则不出）、任务行不动。聚焦会话须清已用值（批 D·②——下一次
+   *   `context_usage` 真值到达前按「用量未知 / <窗>」缺席形呈现）。
+   * - `failed`：记录（任一相位，连同④快照）删除；聚焦会话任务行落④携因
+   *   （失败直呈律——④ 覆盖⑤，守恒律的另一半）。
+   * - `vetoed` / `aborted`：删记录 + 任务行按复原律归位（在飞重建态①/③、
+   *   携带④快照复原④、否则归闲——**不**无条件 `goIdle`）。
+   * 记录层先于聚焦门消费（非聚焦会话照常流转——完成行入待吐账）。
+   */
+  applyCompactionEndMirror(
+    sessionId: string,
+    outcome: 'completed' | 'failed' | 'aborted' | 'vetoed',
+    error?: string,
+  ): void {
+    const focused = sessionId === this.sessionId;
+    const record = this.compactionRecords.get(sessionId);
+    if (outcome === 'failed') {
+      this.deleteCompactionRecord(sessionId, record, false); // 记录先行删（含挂起/缓动定时器）
+      if (focused) {
+        // 终态④覆盖压缩头（enterError 覆盖态⑤——放行栏；裸形 reason 缺席）
+        this.taskLine.enterError(error !== undefined && error !== '' ? singleLineHeader(error) : undefined);
+        this.touchFixed();
+      }
+      return;
+    }
+    if (outcome === 'completed') {
+      if (record !== undefined && record.phase === 'active') {
+        record.phase = 'closing';
+        // 收尾旗快照恰采样一次（此后暂存位变化不改本次判定）
+        record.closingManual = this.compactionManualStaging.get(sessionId) ?? false;
+        this.armCompactionTimer(sessionId, COMPACTION_SETTLE_MAX_MS, () => {
+          const current = this.compactionRecords.get(sessionId);
+          if (current === undefined || current.phase !== 'closing') return;
+          // 挂起超时 = 回放形完成行（收尾旗真则不出）+ 删记录 + 复原律
+          this.finishCompactionRecord(sessionId, current, true);
+        });
+        // active → closing 迁移拍只走供数位（显示比率自现值继续缓动、计时起点不动）
+        if (focused && this.taskLine.taskState === 'compacting') {
+          this.taskLine.setCompactionProgress(this.recordView(record));
+          this.touchFixed();
+        }
+      } else if (record === undefined) {
+        // 回放形（镜像先于任何进度帧 / 兑现后迟到）：回放形完成行、任务行不动
+        const manual = this.compactionManualStaging.get(sessionId) ?? false;
+        if (!manual) this.emitCompactionLine(sessionId, '上下文已压缩', focused);
+      }
+      // 记录已在 closing / easing：重复 / 迟到镜像忽略（终帧处置归 done）
+      if (focused) {
+        // 批 D·②：压缩后读数清位——已用值清空、窗保留（清位只挂聚焦会话）；
+        // 下一次 context_usage 真值到达前按「用量未知 / <窗>」缺席形呈现
+        this.contextUsedTokens = null;
+        this.refreshFooter();
+        this.touchFixed();
+      }
+      return;
+    }
+    // vetoed / aborted：删记录 + 复原律（记录不在场 = 零任务行写入）
+    this.finishCompactionRecord(sessionId, record, false);
+  }
+
+  /**
+   * 压缩进度帧消费（live 路——07 篇 L271 批注 ③⑤⑥）。写入在聚焦过滤之前：
+   * 非聚焦会话照常建档流转（完成行入待吐账），聚焦会话才写任务行。
+   * - `planning` / `summarizing`（含增量帧）：无记录 / 异键 → 建 active（异键 =
+   *   换装）；同键 active → 更新（目标比率单调、读数定格）；同键 `closing` /
+   *   `easing` → 陈旧增量帧忽略（收态后不回退相位）。
+   * - `done`：记录不在场 / 异键 / 已 `easing` → 零呈现；同键 active/closing →
+   *   终帧处置（完成行 + 缓动收满 / 动效关删记录复原）；非聚焦删记录 + 行入账。
+   * - `deferred`：同键 active → 删记录 + 复原律；其余零呈现。
+   * - `writing`：协议阶段帧无专属呈现形、不作入态触发——零动作。
+   */
+  private applyCompactionProgress(sessionId: string, frame: CompactionProgressFrame, focused: boolean): void {
+    const stage = frame.stage;
+    if (stage === 'planning' || stage === 'summarizing') {
+      const record = this.compactionRecords.get(sessionId);
+      if (record === undefined || record.startedAt !== frame.startedAt) {
+        this.createCompactionRecord(sessionId, frame, focused, record);
+      } else if (record.phase === 'active') {
+        this.updateCompactionRecord(record, frame);
+        if (focused) this.reconcileCompaction();
+      }
+      return;
+    }
+    if (stage === 'done') {
+      this.applyCompactionDone(sessionId, frame, focused);
+      return;
+    }
+    if (stage === 'deferred') {
+      const record = this.compactionRecords.get(sessionId);
+      if (record === undefined || record.startedAt !== frame.startedAt || record.phase !== 'active') return;
+      this.finishCompactionRecord(sessionId, record, false); // 产出停止待落账——复原律归位
+      return;
+    }
+    // writing：零动作（见方法注）
+  }
+
+  /** 记录建立（入态帧 / 换装）：④快照承接 + 旧件结清 + 聚焦会话入态（记录建立拍例外——盖④） */
+  private createCompactionRecord(
+    sessionId: string,
+    frame: CompactionProgressFrame,
+    focused: boolean,
+    stale: CompactionRecord | undefined,
+  ): void {
+    // ④ 快照：聚焦会话任务行呈④取任务行（裸形 reason = null）；否则承接旧件
+    // （换装拍④的逻辑在场不随换装消失）。非聚焦换装一律承接旧件。
+    const coveredError =
+      focused && this.taskLine.taskState === 'error'
+        ? { reason: this.taskLine.errorReason }
+        : (stale?.coveredError ?? null);
+    if (stale !== undefined) this.abandonCompactionRecord(sessionId, stale, focused);
+    const determinate = frame.generatedChars !== undefined && frame.targetChars !== undefined && frame.targetChars > 0;
+    const ratio = determinate ? (compactionTargetRatio(frame.generatedChars, frame.targetChars) ?? 0) : 0;
+    const record: CompactionRecord = {
+      startedAt: frame.startedAt,
+      phase: 'active',
+      determinate,
+      reachedRatio: ratio,
+      generatedChars: frame.generatedChars ?? null,
+      targetChars: frame.targetChars ?? null,
+      doneArrivedAt: null,
+      r0: null,
+      closingManual: false,
+      coveredError,
+    };
+    this.compactionRecords.set(sessionId, record);
+    if (focused) this.enterCompactionPresentation(record);
+  }
+
+  /**
+   * 换装旧件结清：`closing` 相位先按回放形结清（收尾旗快照真则不出），`easing` /
+   * `active` 直接作废；随后删记录与定时器（新件承接由调用方完成）。
+   */
+  private abandonCompactionRecord(sessionId: string, record: CompactionRecord, focused: boolean): void {
+    if (record.phase === 'closing' && !record.closingManual) {
+      this.emitCompactionLine(sessionId, '上下文已压缩', focused);
+    }
+    this.cancelCompactionTimer(sessionId);
+    this.compactionRecords.delete(sessionId);
+  }
+
+  /** 同键 active 增量帧：目标比率取 max（单调律）；读数定格末枚正值帧（预算回落不回退已达比率） */
+  private updateCompactionRecord(record: CompactionRecord, frame: CompactionProgressFrame): void {
+    if (frame.targetChars !== undefined) record.targetChars = frame.targetChars;
+    if (frame.generatedChars !== undefined) {
+      record.generatedChars = Math.max(record.generatedChars ?? 0, frame.generatedChars);
+    }
+    const ratio = compactionTargetRatio(record.generatedChars, record.targetChars);
+    if (ratio !== null) {
+      record.determinate = true;
+      record.reachedRatio = Math.max(record.reachedRatio, ratio);
+    }
+  }
+
+  /** `done` 到达拍（终帧处置）：完成行 + 相位迁移（缓动 / 动效关 / 非聚焦删记录） */
+  private applyCompactionDone(sessionId: string, frame: CompactionProgressFrame, focused: boolean): void {
+    const record = this.compactionRecords.get(sessionId);
+    if (record === undefined || record.startedAt !== frame.startedAt || record.phase === 'easing') return;
+    // 到达拍时间只取一次（完成行耗时与缓动起点同源——⑥ 严格式 doneArrivedAt − startedAt）
+    const arrivedAt = this.now();
+    // 手动判据：closing 读收尾旗快照、active 读暂存位现值（start 镜像未达 = 自动路）
+    const manual =
+      record.phase === 'closing' ? record.closingManual : (this.compactionManualStaging.get(sessionId) ?? false);
+    if (!manual) {
+      // live 完成行：令牌两读数（任一侧缺席则整段省）+ 耗时（doneArrivedAt − startedAt）
+      const elapsedMs = Math.max(0, arrivedAt - record.startedAt);
+      const tokens =
+        frame.tokensBefore !== undefined && frame.tokensAfter !== undefined
+          ? ` · ${formatTokensCompact(frame.tokensBefore)} → ${formatTokensCompact(frame.tokensAfter)}`
+          : '';
+      this.emitCompactionLine(sessionId, `上下文已压缩${tokens} · ${formatElapsedRecap(elapsedMs)}`, focused);
+    }
+    this.cancelCompactionTimer(sessionId); // closing 挂起定时器撤（终帧已到）
+    if (!this.animationsEnabled) {
+      // 动效关：done 即时扫满由复原律归位兑现——删记录 + 复原律（无缓动帧、完成行已出）
+      this.finishCompactionRecord(sessionId, record, false);
+      return;
+    }
+    if (!focused) {
+      // 非聚焦：随终帧删记录、不起定时器（任务行零写入——完成行已入待吐账）
+      this.compactionRecords.delete(sessionId);
+      return;
+    }
+    // 转 easing：done 到达拍仍不定形的转确定形（自空格扫满、读数段缺席）
+    let r0: number;
+    if (this.taskLine.taskState === 'compacting') {
+      // 采样面 = 同一供数调用的返回值（组件按迁移前事件态现算显示比率）；r0 由组件
+      // 随入口视图取 preDisplay，此处把采样值回填记录供重建路复算
+      r0 = this.taskLine.setCompactionProgress({
+        startedAt: record.startedAt,
+        phase: 'easing',
+        determinate: true,
+        reachedRatio: record.reachedRatio,
+        doneArrivedAt: arrivedAt,
+        r0: null,
+        generatedChars: record.generatedChars,
+        targetChars: record.targetChars,
+      });
+    } else {
+      // 任务行④盖⑤ / 无呈现史：r0 = 已达比率（不定形 r0 = 0）——done 拍无上跳
+      r0 = record.determinate ? record.reachedRatio : 0;
+    }
+    record.phase = 'easing';
+    record.doneArrivedAt = arrivedAt;
+    record.r0 = r0;
+    record.determinate = true; // done 转确定形（读数段按定格值——不定形转定形时读数缺席）
+    // 采样调用即供数收口（③ 定源句：done 拍采样取其一、不另立调用位）——组件按入口
+    // 视图完成 active/closing → easing 换装，easing 曲线自 r0/doneArrivedAt 续算；
+    // 重绘由组件 onChange → touchFixed 承接。
+    this.armCompactionTimer(sessionId, COMPACTION_SETTLE_MAX_MS, () => {
+      const current = this.compactionRecords.get(sessionId);
+      if (current === undefined || current.phase !== 'easing' || current.startedAt !== record.startedAt) return;
+      this.finishCompactionRecord(sessionId, current, false); // 缓动到点 = 删记录 + 复原律
+    });
+  }
+
+  /**
+   * 记录收态：`emitReplayLine` 为真先按回放形结清（完成行——收尾旗快照真则不出），
+   * 随后删记录并按复原律归位；`false` = 零行结清（vetoed/aborted / deferred /
+   * failed / done）。
+   */
+  private finishCompactionRecord(
+    sessionId: string,
+    record: CompactionRecord | undefined,
+    emitReplayLine: boolean,
+  ): void {
+    if (record !== undefined && emitReplayLine && !record.closingManual) {
+      this.emitCompactionLine(sessionId, '上下文已压缩', sessionId === this.sessionId);
+    }
+    this.deleteCompactionRecord(sessionId, record, true);
+  }
+
+  /** 删记录（含定时器 / 秒针）；`restore` = 按复原律归位任务行（非聚焦零写入） */
+  private deleteCompactionRecord(sessionId: string, record: CompactionRecord | undefined, restore: boolean): void {
+    this.cancelCompactionTimer(sessionId);
+    this.compactionRecords.delete(sessionId);
+    if (sessionId === this.sessionId) this.stopCompactionSecondsTick();
+    if (restore) this.settleCompactionPresentation(sessionId, record);
+  }
+
+  /**
+   * 任务行复原律（批注 ③）：记录收态后按四路复原——④在屏（`taskState ===
+   * 'error'`）任务行不动；驱动在飞（在飞净计数 > 0 或退避窗在账）重建态①/③
+   * （重建态① 重算 R80 隐藏位）；记录携④快照 → 复原④；否则归闲。非聚焦零写。
+   * 组件态⑤ 守卫拦下 enterWorking / enterRetry——故先 `goIdle()` 离场再归位。
+   */
+  private settleCompactionPresentation(sessionId: string, record: CompactionRecord | undefined): void {
+    if (sessionId !== this.sessionId) return; // 非聚焦——零任务行写入
+    if (record === undefined && this.taskLine.taskState !== 'compacting') return; // 无记录且未呈⑤——无任务行义
+    if (this.taskLine.taskState === 'error') return; // ④在屏——任务行不动（收态不改写最新态）
+    this.taskLine.goIdle(); // 先离场（态⑤ 守卫下的态①②③写入须在离场后）
+    if (record === undefined) {
+      this.touchFixed();
+      return;
+    }
+    const inFlight = (this.inFlightBySession.get(sessionId) ?? 0) > 0;
+    const retryWait = this.retryWaitBySession.get(sessionId);
+    if (inFlight) {
+      this.taskLine.enterWorking();
+      // 重建态① 的 R80 隐藏位重算：槽开 ∧ 文本尾窗行数 > 0 ∧ 末枚 delta 尾类非思考
+      if (this.compactionStreamTailHidden()) this.taskLine.setStreamTailHidden(true);
+    } else if (retryWait !== undefined) {
+      if (retryWait === null)
+        this.taskLine.enterWorking(); // 续入待起跑占位态①
+      else this.taskLine.enterRetry(retryWait.attempt, retryWait.maxAttempts, retryWait.nextAt);
+    } else if (record.coveredError !== null) {
+      this.taskLine.enterError(record.coveredError.reason ?? undefined); // 复原④（裸形 reason = null）
+    }
     this.touchFixed();
   }
 
   /**
-   * 态⑤ 收尾（R79——`compaction/end` 镜像驱动）：completed → 归 idle + notify info
-   * 「上下文已压缩 · {耗时}」（live 路附时长、回放不附——耗时自 enterCompacting
-   * 的注入钟起点现算，formatElapsedRecap 秒不补零形）；failed → 态④携因（end
-   * 载荷 error——失败直呈律）；aborted / vetoed → 归 idle 零通知。非在场（未见
-   * start——切焦/回放形）仍出 info：压缩事实与呈现态无关（回放不附时长）。
+   * 重建态① 的 R80 隐藏位（三真：流式槽开 ∧ 文本尾窗行数 > 0 ∧ 末枚 delta 尾类
+   * 非思考——07 篇 L271 复原律）。尾类为帧内局部量，后端留存 `lastTailKind`；
+   * 槽未开（切焦 / repaint 后投影重建无流式块）恒不隐藏。
    */
-  leaveCompacting(outcome: 'completed' | 'failed' | 'aborted' | 'vetoed', error?: string): void {
-    const liveMs = this.compactionLiveSinceMs;
-    const manual = this.compactionManual;
-    this.compactionLiveSinceMs = null;
-    this.compactionManual = false;
-    if (outcome === 'failed') {
-      // 终态④覆盖压缩头（守恒律的另一半——enterError 覆盖态⑤）
-      this.taskLine.enterError(error !== undefined && error !== '' ? singleLineHeader(error) : undefined);
-      this.touchFixed();
+  private compactionStreamTailHidden(): boolean {
+    if (this.transcript.snapshot.at(-1)?.kind !== 'streaming') return false;
+    if (this.transcript.streamingTextLineCount(this.io.size().columns) <= 0) return false;
+    return this.lastTailKind !== 'thinking';
+  }
+
+  /** 记录 → 组件供数视图（只读快照） */
+  private recordView(record: CompactionRecord): CompactionProgressView {
+    return {
+      startedAt: record.startedAt,
+      phase: record.phase,
+      determinate: record.determinate,
+      reachedRatio: record.reachedRatio,
+      doneArrivedAt: record.doneArrivedAt,
+      r0: record.r0,
+      generatedChars: record.generatedChars,
+      targetChars: record.targetChars,
+    };
+  }
+
+  /** 态⑤ 入态 / 换装 / 重建（记录为准——任务行前后皆呈⑤亦重取锚点）；动效关起秒针拍 */
+  private enterCompactionPresentation(record: CompactionRecord): void {
+    this.taskLine.enterCompacting(record.startedAt);
+    this.taskLine.setCompactionProgress(this.recordView(record));
+    if (!this.animationsEnabled) this.armCompactionSecondsTick();
+    this.touchFixed();
+  }
+
+  /**
+   * 态⑤ 呈现对账（幂等）：聚焦会话记录在场 ∧ 任务行未呈④（或 `force` = ④ 逻辑
+   * 离场拍）→ 入态 / 供数；已呈⑤ = 只走供数位（增量帧与 active→closing 迁移拍
+   * 零重置）；任务行呈④ = 进度帧只写记录、不改任务行。
+   */
+  private reconcileCompaction(force = false): void {
+    const record = this.compactionRecords.get(this.sessionId);
+    if (record === undefined) return;
+    if (this.taskLine.taskState === 'error' && !force) return; // ④在屏——不盖④
+    if (this.taskLine.taskState !== 'compacting') {
+      this.enterCompactionPresentation(record); // 记录建立拍例外 / ④ 离场拍重入
       return;
     }
-    this.taskLine.goIdle();
-    if (outcome === 'completed' && !manual) {
-      // 自动路（阈值/溢出）与排队兑现形出 info；手动路成功回执已携时长段（compact-cmd
-      // ——07 篇 L302 B2 定形注），不双出
-      this.notify(
-        liveMs === null ? '上下文已压缩' : `上下文已压缩 · ${formatElapsedRecap(Math.max(0, this.now() - liveMs))}`,
-        {
-          level: 'info',
-        },
-      );
-    }
+    this.taskLine.setCompactionProgress(this.recordView(record)); // 供数位
     this.touchFixed();
+  }
+
+  /** 完成行吐字：聚焦会话即时 notify（瞬时 info 行）；非聚焦入待吐账（切焦后补吐一次） */
+  private emitCompactionLine(sessionId: string, message: string, focused: boolean): void {
+    if (focused) {
+      this.notify(message, { level: 'info' });
+      return;
+    }
+    const pending = this.compactionPendingLines.get(sessionId);
+    if (pending === undefined) this.compactionPendingLines.set(sessionId, [message]);
+    else pending.push(message);
+  }
+
+  /** 切焦 onRepaint：既有瞬时行救助重放之后按到达序补吐完成行、吐即清 */
+  private replayPendingCompactionLines(sessionId: string): void {
+    const pending = this.compactionPendingLines.get(sessionId);
+    if (pending === undefined) return;
+    this.compactionPendingLines.delete(sessionId);
+    for (const line of pending) this.notify(line, { level: 'info' });
+  }
+
+  /** per-session 收尾定时器（一次性）：先撤旧柄再摆新柄；schedule 缺席 = 零摆（测试直驱） */
+  private armCompactionTimer(sessionId: string, delayMs: number, onFire: () => void): void {
+    this.cancelCompactionTimer(sessionId);
+    if (this.scheduleFn === null) return;
+    const token: { handle: unknown } = { handle: null };
+    const run = (): void => {
+      if (this.compactionTimerHandles.get(sessionId) !== token.handle) return; // 已撤/已换柄——陈旧拍忽略
+      this.compactionTimerHandles.delete(sessionId);
+      onFire();
+    };
+    token.handle = this.scheduleFn(run, delayMs);
+    this.compactionTimerHandles.set(sessionId, token.handle);
+  }
+
+  /** 撤 per-session 收尾定时器（幂等） */
+  private cancelCompactionTimer(sessionId: string): void {
+    const handle = this.compactionTimerHandles.get(sessionId);
+    if (handle === undefined) return;
+    this.compactionTimerHandles.delete(sessionId);
+    this.cancelFn(handle);
+  }
+
+  /** 停机全清 per-session 收尾定时器（终退零迟到写） */
+  private cancelAllCompactionTimers(): void {
+    for (const sessionId of [...this.compactionTimerHandles.keys()]) this.cancelCompactionTimer(sessionId);
+  }
+
+  /** 态⑤ 在屏判据（聚焦会话记录在场 ∧ 任务行呈⑤——④盖⑤期不走秒针） */
+  private compactionPresented(): boolean {
+    return this.compactionRecords.has(this.sessionId) && this.taskLine.taskState === 'compacting';
+  }
+
+  /**
+   * 任务行守恒闸（07 篇 L271 批注 ③ ⑧——结构闸）：闸谓词 = **聚焦会话记录在场**
+   * （任一相位），不按任务行呈⑤判、不按事件名点名。为真期任务行的态①②③ /
+   * R80 隐藏位 / 详情 / 活头写入一律拦下（呈现留给态⑤ 供数位）；事件账照常记
+   * （trackProgress / 工具账 / 用量），收态按事件账与④快照复原。
+   * 放行栏：`enterError`（④ > ⑤）、对账位（帧到达 / agent_start ④离场拍 /
+   * onRepaint 重建）、态⑤ 自身供数位；`agent_end{completed|aborted}` 的
+   * `goIdle` 归延后栏（记录在场不归闲——态⑤ 维持至收态）。
+   */
+  private get compactionHoldsTaskLine(): boolean {
+    return this.compactionRecords.has(this.sessionId);
+  }
+
+  /** 秒针拍（动效关、态⑤在屏期）：周期只请帧（耗时括号段与详情随渲染现算） */
+  private armCompactionSecondsTick(): void {
+    if (this.scheduleFn === null || this.animationsEnabled || this.compactionSecondsHandle !== null) return;
+    if (!this.compactionPresented()) return;
+    const tick = (): void => {
+      this.compactionSecondsHandle = null;
+      if (!this.running || this.suspendedMain || this.shuttingDown) return;
+      if (!this.compactionPresented()) return; // 离场即停摆
+      this.touchFixed(); // 只请帧——组件渲染期按注入钟现算读数
+      this.armCompactionSecondsTick();
+    };
+    this.compactionSecondsHandle = this.scheduleFn(tick, COMPACTION_SECONDS_TICK_MS);
+  }
+
+  /** 停秒针拍（幂等） */
+  private stopCompactionSecondsTick(): void {
+    if (this.compactionSecondsHandle === null) return;
+    this.cancelFn(this.compactionSecondsHandle);
+    this.compactionSecondsHandle = null;
   }
 
   /**
@@ -5129,9 +5576,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private contextSlotText(): string {
     const used = this.contextUsedNow();
-    if (used === null) return '';
     const max = this.contextMaxTokens;
-    if (max === null || max <= 0) return `上下文 ${formatTokensCompactFixed(used)}`;
+    const hasMax = max !== null && max > 0;
+    if (used === null) {
+      // 批 D·③ 分形：已用缺席而窗在场 = 「用量未知 / <窗>」（压缩后清位 /
+      // provider 未报 usage）；窗亦缺席 = 整段缺席（不虚报 0）
+      return hasMax ? `上下文 用量未知 / ${formatTokensCompact(max)}` : '';
+    }
+    if (!hasMax) return `上下文 ${formatTokensCompactFixed(used)}`;
     return `上下文 ${formatTokensCompactFixed(used)} / ${formatTokensCompact(max)} · 剩 ${contextRemainingPercent(used, max)}%`;
   }
 
@@ -5461,7 +5913,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     this.trackProgress(env); // 件 7：按会话净计数（终端级注意力——任一会话在飞即忙）
     this.trackDesktopNotice(env); // 件 7 第三写点：桌面通知触发路由（notify-osc9——不问聚焦位，后台终态可达）
-    if (focused) this.applyFocusedEvent(env.event);
+    // 态⑤ 进度帧记录机：写入在聚焦过滤之前（非聚焦会话照常建档流转；任务行写入
+    // 由 focused 参数门控——07 篇 L271 2026-12-09 批注 ③）
+    if (env.event.type === 'compaction_progress') this.applyCompactionProgress(env.sessionId, env.event, focused);
+    if (focused) {
+      this.applyFocusedEvent(env.event);
+      // ④ 离场拍：agent_start 的态① 写入被守恒闸拦下（记录在场），此位重入态⑤
+      // 盖掉④（记录建立拍例外对称；无记录零动作）
+      if (env.event.type === 'agent_start') this.reconcileCompaction(true);
+    }
     this.syncEmptyGuide(); // 空态引导对账（块集/忙闲两翻转源之后——本帧驱动收敛）
   }
 
@@ -5481,9 +5941,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.disarmLeaderWindow(); // D6 连带：切焦收 leader 待续位——持久待续下不收即无界残留（新焦按分支字母会被旧焦的待续位吞键派发）
       this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
       this.swapFocusDraft(previousSessionId, sessionId);
-      // R79：压缩 live 起点与手动标志归属旧焦——切焦清账，防跨会话串账吞自动压缩通知或借用旧焦假时长
-      this.compactionLiveSinceMs = null;
-      this.compactionManual = false;
+      // 态⑤ 记录按会话分账（compactionRecords）——切焦不清账；新焦记录存在时
+      // 由下方「按聚焦会话记录重建态⑤」入态（07 篇 L271 2026-12-09 批注 ③）
       // R146：进入受限只读子代理会话清延后队列（从未在屏零撤销行）
       if (this.focusedSessionParentOwned()) this.clearDelayedApprovals();
     }
@@ -5525,15 +5984,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         else this.taskLine.enterRetry(retryWait.attempt, retryWait.maxAttempts, retryWait.nextAt);
       }
     }
+    // 态⑤ 按聚焦会话记录重建（批注 ③ 复原律——切焦与同焦重画同路）：既有清账
+    // 面照旧（含清④——④ 不在重建路，记录的④快照随记录留存、收态复原）；记录
+    // 在场 = 任务行最后写呈⑤（active 已达比率与连续计时 / closing 读数定格 /
+    // easing 读数定格、目标 1、自 doneArrivedAt 续算缓动——手动路命令尾重画后
+    // 条形照常缓动收尾）；无记录 = 不入态。秒针拍先停后随入态重摆（动效关）。
+    this.stopCompactionSecondsTick();
+    const compactionRecord = this.compactionRecords.get(sessionId);
+    if (compactionRecord !== undefined) this.enterCompactionPresentation(compactionRecord);
     this.toolPanel.clear(); // 件 5：瞬时面不跨 repaint 保存
     // 切焦低频锚族（注⑪②③）：⎇ 槽 git 重读（cwd 漂移——git IO 三锚之一：
     // 构造期/本位 onRepaint/会话复起 resumeMain）
     // + 上下文清位（首轮前整段缺席律 per focus——新焦首轮 context_usage 落
     // 账前不虚承旧焦窗口占用；resetUsage 不清此对——上下文是会话级量，跨
-    // run 边界幸存供下一 run 平滑基线）
+    // run 边界幸存供下一 run 平滑基线）。批 D·② 收窄：同焦重画只清 used
+    // （压缩后读数刷新经 channels.refresh 同焦路必经）、切焦才双清（max 是
+    // 会话级量，同焦重画无「虚承旧焦窗口」问题——手动 /compact 收尾同焦清
+    // max 会使 D·③ 分形不可达）
     this.refreshFooterGit();
     this.contextUsedTokens = null;
-    this.contextMaxTokens = null;
+    if (focusSwitched) this.contextMaxTokens = null;
     this.refreshFooter(); // footer 低频缓存随切焦重拉（tiers fold/cwd 现值）
     this.osc.setTitle(`${this.titleBaseline} · ${shortIdOf(sessionId)}`); // 件 7：title 点缀会话短 id（终端级外显——挂起期照常，批 10f-4 裁）
     // 权威全量重建——排队旧帧作废（repaint 是新真相，合并无意义）；清点前先
@@ -5560,6 +6030,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.driver.selectSession?.(sessionId);
       this.driver.repaint(this.rowsSource());
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+      // 非聚焦会话完成行待吐账：救助重放之后按到达序各吐一次、吐即清（批注 ③⑦）
+      this.replayPendingCompactionLines(sessionId);
       // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），唤醒待释延后审批防挂死
       this.maybePromoteDelayedApprovals();
       this.renderFixed();
@@ -7143,7 +7615,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         return true;
       }
       // 模态不处理——直通中断或统一退出路（不清稿不弹；R91 ①② 过运行中任务确认 + 关闭期反馈）
-      if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
+      if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
       else this.requestQuit();
       return true;
     }
@@ -7182,7 +7654,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     // ⑥ 稿空：忙态打断 / 闲态走统一退出路（R91 ①②：运行中任务退出确认 + 关闭期反馈；
     //    ctrl+c 永不受 R94 守卫影响，无需传 activationKey）
-    if (this.taskLine.isBusy) this.onInterrupt?.(this.sessionId);
+    if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
     else this.requestQuit();
     return true;
   }
@@ -7639,7 +8111,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // dispatchQueuedCommand 路由解析分流 continue / stop（R27/R06 不在此拦）。
     if (
       opts?.queueFollowUp === true &&
-      this.focusedTaskRunning() &&
+      this.focusedDriverInFlight() &&
       commandForm &&
       parseSlashCommandName(submitText) !== null
     ) {
@@ -8656,6 +9128,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 聚焦会话驱动在飞判据（R65 命令稿电容位——07 篇 L271 2026-12-09 批注 ⑧ ⑩(h)）：
+   * 在飞净计数 > 0 或退避窗在账。与 `focusedTaskRunning` 的差 = **不读任务行忙态**
+   * ——态⑤ 呈现期驱动可闲（手动 /compact 在轮间跑），Tab 候跑的 `/词` 稿按驱动态
+   * 分流：驱动在飞才入队、否则即时执行（队列无压缩消费位，入队会滞到下一 run）。
+   * 任务门（R27）仍读 `focusedTaskRunning`（含⑤ 忙态——压缩期命令照堵）。
+   */
+  private focusedDriverInFlight(): boolean {
+    return (this.inFlightBySession.get(this.sessionId) ?? 0) > 0 || this.retryWaitBySession.has(this.sessionId);
+  }
+
+  /**
    * 聚焦会话是否「受父会话控制」（R36——07 §4.1 L340 批注：委派来源 + 该子代理
    * 任务仍在运行两条件并存）。来源 = sessionOriginOf 活体面（已开子会话在册；
    * 已 retire 的完成子会话不在册 → 条件即破，门开可续写）；运行态 = focusedTaskRunning
@@ -8720,8 +9203,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     if (attempt === null) return false; // 不作命令的形——照常送模型
     // R65 排队的斜杠命令件（07 §4.1 L253）：任务中 Tab（候跑提交）的 `/` 命令稿
-    // 延迟到出队时再判未识别与执行——R06 即时提示与 R27 任务门只辖即时 Enter 路
-    if (opts?.queueFollowUp === true && this.focusedTaskRunning()) return false;
+    // 延迟到出队时再判未识别与执行——R06 即时提示与 R27 任务门只辖即时 Enter 路。
+    // 电容判据 = 驱动态（不读任务行忙态——态⑤ 呈现期驱动可闲，入队会滞到下一 run）
+    if (opts?.queueFollowUp === true && this.focusedDriverInFlight()) return false;
     const { name } = attempt;
     if (!this.isCommandRegistered(name)) {
       this.notify(UNKNOWN_COMMAND_TEXT(name), { level: 'info' });
@@ -9228,8 +9712,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }, TICK_INTERVAL_MS);
   }
 
-  /** 定时器收口（frame/tick/notice 三名——lone-ESC 窗随自持输入管线归驱动） */
-  private cancelTimer(which: 'frame' | 'tick' | 'notice'): void {
+  /** 定时器收口（frame/tick/notice/compaction 四名——lone-ESC 窗随自持输入管线归驱动） */
+  private cancelTimer(which: 'frame' | 'tick' | 'notice' | 'compaction'): void {
+    if (which === 'compaction') {
+      this.stopCompactionSecondsTick(); // 态⑤ 秒针拍单源收口
+      return;
+    }
     const handle = which === 'frame' ? this.frameHandle : which === 'tick' ? this.tickHandle : this.noticeHandle;
     if (handle !== null) this.cancelFn(handle);
     if (which === 'frame') this.frameHandle = null;
@@ -9411,7 +9899,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         }
         this.pendingFailReason = null; // 失败原因持有档清账（V-0 注②——新 run 起陈原因不残留）
         this.toolPanel.clear(); // 件 5：瞬时面清板（静默先行——enterWorking 即帧，序倒中间帧重绘陈旧行）
-        this.taskLine.enterWorking(); // 态① 正在对话中（工具段让位律——见 tool_execution_start）
+        // 守恒闸拦下：记录在场期态① 不进场；④ 的逻辑离场由 onEnvelope 的
+        // agent_start 对账位重入态⑤ 盖掉（批注 ③——同一事件位的两处写分归两栏）
+        if (!this.compactionHoldsTaskLine) this.taskLine.enterWorking(); // 态① 正在对话中（工具段让位律——见 tool_execution_start）
         this.touchFixed();
         break;
       case 'agent_end':
@@ -9425,7 +9915,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 退避窗计时计入 run 时长）、任务行保持忙态转轮不停（不闪「✗」）、
           // footer 尾注不落（防翻档前一帧伪终态）
           this.pendingFailReason = event.errorMessage ?? null; // 失败直呈律（V-0 注②）：原因存账随揭示同句供位
-          this.taskLine.setStreamTailHidden(false); // R80：failed 持有档期强制可见（不因流式尾隐藏静默黑屏）
+          if (!this.compactionHoldsTaskLine) {
+            this.taskLine.setStreamTailHidden(false); // R80：failed 持有档期强制可见（不因流式尾隐藏静默黑屏；守恒闸拦下）
+          }
           this.toolPanel.clear();
           this.refreshTodo(); // 件 4：刷新（失败收场 todo 状态可能推进）
           this.refreshFooter(); // 低频锚：累计段随 run 落账拉现值（⑥a 刷新锚）
@@ -9450,7 +9942,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // tick 忙态门控零周期帧不自愈——与同排「✓ 用量」矛盾共处）；终帧
         // 现算此刻全账已齐（accumulateUsage 已于各 turn_end 落账完毕）
         this.speedDisplayCache = null;
-        this.taskLine.goIdle(); // 忙态离场（零高度缺席；onChange → 首帧）
+        // 延后栏（批注 ③）：记录在场期任务行不归闲——态⑤ 维持至收态（done /
+        // 挂起超时 / 复原律接手）；终态账与收尾行照常落
+        if (!this.compactionHoldsTaskLine) this.taskLine.goIdle(); // 忙态离场（零高度缺席；onChange → 首帧）
         // 件 6：落行（与 setStatus 同载体 last-writer-wins）——终态分档
         // （2026-09-19 P0 静默链修复批：failed ✗ / aborted ⏹ 不显用量成功形——
         // 与件 9 摘要行「失败与中止显式分档、不得伪装成功」同律；failed 腿的
@@ -9477,13 +9971,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // R81 携因（07 篇 L271 态③ 批注）：原因取 agent_end failed 持有档 pendingFailReason
         // （04 篇 L115 实测 failed 先于 retry_wait_start 到达——原因已在手），
         // 经 singleLineHeader 消毒 + ellipsize 帽；缺席兜底现行形；resumed 续入
-        // 走 enterWorking 连清原因
-        this.taskLine.enterRetry(
-          event.attempt,
-          event.maxAttempts,
-          event.nextAt,
-          this.pendingFailReason !== null ? singleLineHeader(this.pendingFailReason) : undefined,
-        );
+        // 走 enterWorking 连清原因。守恒闸：记录在场期态③ 不进场（事件账照常记）
+        if (!this.compactionHoldsTaskLine) {
+          this.taskLine.enterRetry(
+            event.attempt,
+            event.maxAttempts,
+            event.nextAt,
+            this.pendingFailReason !== null ? singleLineHeader(this.pendingFailReason) : undefined,
+          );
+        }
         this.touchFixed();
         break;
       case 'retry_wait_end':
@@ -9491,7 +9987,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.disarmBacktrack(); // R10：续入忙态解除 prime
           // 续入：下一 agent_start 消费标记（run 账不清）+ 任务行归态①
           this.retryContinuation = true;
-          this.taskLine.enterWorking();
+          if (!this.compactionHoldsTaskLine) this.taskLine.enterWorking(); // 守恒闸拦下（记录在场）
         } else {
           // aborted / exhausted：终态揭示——红 ✗ 驻留 + 账冻结（V-3 注⑧：
           // footer 尾注腿退役——件 12 态④ 输入框上方位为失败唯一主呈位，
@@ -9515,7 +10011,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.turnEstimator.reset(); // 本轮重置（每 turn 起跑——基线重建，重试续入同律新账）
           this.turnStreamStartedAt = this.now(); // 流中相位分母起跑（注⑪⑥c 速度腿——行1 速度槽流中读数）
           this.contextStreamLive = true; // 上下文流中平滑开窗（注⑪②——settled + 估值器）
-          this.taskLine.enterThinking();
+          // 守恒闸：记录在场期态② 不进场（事件账照常记）；新消息起跑——留存的
+          // 末枚 delta 尾类复位（复原律重建态① 的三真输入之一）
+          this.lastTailKind = null;
+          if (!this.compactionHoldsTaskLine) this.taskLine.enterThinking();
           this.thinkingHeaderBlockIndex = null; // 新消息——块身份账重开（R29/spec-97 块界判据）
           this.modelCallStartedAt = this.now(); // R99 模型调用起点
         }
@@ -9536,12 +10035,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.turnEstimator.onUpdate(event.partial);
           const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
           const tail = tailBlockKind(event.partial);
+          this.lastTailKind = tail; // 留存（复原律重建态① 的 R80 隐藏位三真输入之一）
           // R80 流式尾在场隐藏律（07 §4.1 L219）：槽开 ∧ 本帧文本尾窗写出行数 > 0
           // （思考标签行不计；interleaved 重入思考段时恢复显活头）→ 状态行量高 0，
           // 本轮读数临时挪至 footer 行 1 尾注；纯思考期仍在场显活头，无时间阈值
           const hideForStreamTail = tail !== 'thinking' && hasTextTail;
+          // 守恒闸（批注 ③）：记录在场期本事件块对任务行的全部改写拦下（态②③、
+          // R80 隐藏位、活头）；内部账（估值器 / 块身份 / 尾类留存）照常。
+          const holdsTaskLine = this.compactionHoldsTaskLine;
           if (tail === 'thinking') {
-            if (this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
+            if (!holdsTaskLine && this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
             // 活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行
             // 替位「思考中」（纯文本行亦出头）；块界判据 = 末块在 content 的下标
             // ——换块清头重建（新块暂无可读行即兜底「思考中」）；同块无命中沿用
@@ -9550,10 +10053,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             const blockIndex = Array.isArray(partialContent) ? partialContent.length - 1 : null;
             if (blockIndex !== this.thinkingHeaderBlockIndex) {
               this.thinkingHeaderBlockIndex = blockIndex;
-              this.taskLine.setThinkingHeader(null);
+              if (!holdsTaskLine) this.taskLine.setThinkingHeader(null);
             }
             const header = thinkingTailHeader(event.partial);
-            if (header !== null) {
+            if (header !== null && !holdsTaskLine) {
               // 思考相位任务行稳定呈现律（2026-12-09——07 篇 L271 批注）：律二·活头 = 末
               // 思考块最新摘要行**整行**（消毒 + 空白折叠单行化，超宽由组件让位律收口）
               // ——不拆句；律一·思考相位只收活头，详情行不供数（原 R78「后续句入详情
@@ -9562,22 +10065,25 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
               this.taskLine.setThinkingHeader(singleLineHeader(header));
             }
           } else if (tail === 'text') {
-            if (this.taskLine.taskState !== 'generating') this.taskLine.enterGenerating(hideForStreamTail);
+            if (!holdsTaskLine && this.taskLine.taskState !== 'generating') {
+              this.taskLine.enterGenerating(hideForStreamTail);
+            }
           }
-          this.taskLine.setStreamTailHidden(hideForStreamTail);
+          if (!holdsTaskLine) this.taskLine.setStreamTailHidden(hideForStreamTail);
           this.touchFixed();
         }
         break;
       case 'tool_execution_start':
         this.runToolCount += 1; // 收尾行纯对话轮判据（重试续入不清——整 run 口径）
         if (this.runStartedAt === null) this.runCountsPartial = true; // 部分观察旗：未见 agent_start 窗内累加即置位（计数=接入点起算的部分值）
-        this.taskLine.setTool(toolFaceZh(event.name)); // 态① 工具段 `⚙ 动词 …` 优先（V-0 注⑤用户面动词）
+        // 守恒闸：记录在场期工具段写入拦下（事件账 / 工具面板照常）
+        if (!this.compactionHoldsTaskLine) this.taskLine.setTool(toolFaceZh(event.name)); // 态① 工具段 `⚙ 动词 …` 优先（V-0 注⑤用户面动词）
         this.toolPanel.begin(event.toolCallId, event.name, event.arguments); // 件 5：建档不建行（原始名建档——插件腿查表依赖；行呈现位转写）
         this.toolStartedAt.set(event.toolCallId, this.now()); // R99 工具累计时长起点
         this.touchFixed();
         break;
       case 'tool_execution_end':
-        this.taskLine.setTool(null);
+        if (!this.compactionHoldsTaskLine) this.taskLine.setTool(null); // 守恒闸拦下
         this.toolPanel.end(event.toolCallId); // 件 5：end 即摘行
         // R99 工具累计时长结差（注入钟起止差——本地观察账；倒钟防御 max 0）
         const toolStartedAt = this.toolStartedAt.get(event.toolCallId);
@@ -9594,8 +10100,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // R78 详情行供数律（07 篇 L271「工具末行输出——进度面板已为该工具建行时
         // 跳过，面板保留为 berry 特色」）：applyUpdate 首 update 即建行——面板已在
         // 呈现该工具尾行，详情行不双显；详情位清空（防御位——现码思考相位不受理
-        // 详情供数，此处置空恒为幂等；供数位语义留给组件单测锁）
-        this.taskLine.setDetailsText(null);
+        // 详情供数，此处置空恒为幂等；供数位语义留给组件单测锁）；守恒闸拦下
+        if (!this.compactionHoldsTaskLine) this.taskLine.setDetailsText(null);
         this.touchFixed();
         break;
       case 'message_end':
@@ -9614,7 +10120,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             liveGroups !== null
               ? liveGroups.steer.length > 0 || liveGroups.queued.length > 0
               : (this.readLegacyQueuePreviews()?.length ?? 0) > 0;
-          this.taskLine.endStream(hasToolCall || hasQueued);
+          // 守恒闸：记录在场期态① 回场与 R80 恢复位拦下（收态复原律按事件账重算）
+          if (!this.compactionHoldsTaskLine) this.taskLine.endStream(hasToolCall || hasQueued);
           // R99 模型调用计一次 + 累计时长结差（起点缺席〔中途附着〕只计数不计时）
           this.runModelCallCount += 1;
           if (this.modelCallStartedAt !== null) {
@@ -9850,6 +10357,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (event.type === 'agent_start') {
       this.inFlightBySession.set(env.sessionId, (this.inFlightBySession.get(env.sessionId) ?? 0) + 1);
       this.retryWaitBySession.delete(env.sessionId); // 代理轮起跑——退避窗 / 续入待起跑占位清位
+      // ④ 快照随新 run 离场（批注 ③）：记录保留、其④快照丢弃（新 run 的 agent_start
+      // 即④的逻辑离场——任务行④ 由 onEnvelope 对账位重入态⑤ 盖掉）
+      const record = this.compactionRecords.get(env.sessionId);
+      if (record !== undefined) record.coveredError = null;
     } else if (event.type === 'agent_end') {
       // clamp ≥ 0：净计数不越零（重复 end 不累积负账）；归零删条目
       const next = Math.max(0, (this.inFlightBySession.get(env.sessionId) ?? 0) - 1);

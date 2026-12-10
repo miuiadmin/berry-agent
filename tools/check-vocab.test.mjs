@@ -275,4 +275,18 @@ describe('check-vocab 守护炮自测（spawn 全闸形态）', () => {
     expect(status).toBe(0);
     expect(out).toContain('check-vocab 绿');
   });
+
+  // 2026-12-09 上下文压缩进度呈现律批（界面侧）——态⑤ 详情词「生成摘要」、完成行
+  // 正词「上下文已压缩」与批 D·③ 未知态词「用量未知」三新用户面词随批入批准词面
+  // （词面真源 task-status-line.ts / tui-backend.ts / usage-viewer.ts）
+  it('查四批准词锁：压缩进度三词「生成摘要/上下文已压缩/用量未知」→ 绿（本批新用户面词入册）', () => {
+    const root = fixture('userface-approved-compaction-progress', {
+      'src/channels/tui/status/task-status-line.ts': "export const words = ['生成摘要'];\n",
+      'src/channels/tui/backend/tui-backend.ts': "export const words = ['上下文已压缩', '上下文 用量未知 / 200K'];\n",
+      'src/channels/tui/panels/usage-viewer.ts': "export const words = ['用量未知'];\n",
+    });
+    const { status, out } = runCheck(root);
+    expect(status).toBe(0);
+    expect(out).toContain('check-vocab 绿');
+  });
 });

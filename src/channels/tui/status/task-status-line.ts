@@ -16,9 +16,13 @@
  * - ④ error 错误终态：红 ✗ 恒 bold（status 单源工厂 Failure 档——R82「status
  *   消费位恒 bold」；agent_end(failed) 的终态揭示——retry_wait_end
  *   aborted/exhausted 翻档位；在下次 agent_start 前驻留）；
- * - ⑤ compacting 压缩中（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行）：
- *   词面「正在压缩上下文」+ 详情「腾出空间以继续」，独立计时起点、闲态也可入；
- *   守恒律——压缩在场期间态①②③不改写压缩头，终态④不被覆盖（enterError 覆盖）。
+ * - ⑤ compacting 压缩中（R79——2026-12-03 TUI 对标 Codex 批 3c 规范先行；
+ *   2026-12-09 上下文压缩进度呈现律翻档，07 篇 L271 批注）：词面「正在压缩
+ *   上下文」+ 括号段**只括耗时**（压缩不可取消——中断提示对态⑤不咨询）；详情
+ *   行 = 单行进度读数（不定形条纹 / 确定形条形 + 阶段词 + 读数段，见
+ *   `compaction-progress.ts` 与 `setCompactionProgress`），量高恒 2（width ≤ 4
+ *   守卫形量高 1）；独立计时起点、闲态也可入；守恒律——压缩在场期间态①②③
+ *   不改写压缩头（各改写位 `compacting` 守卫早退），终态④覆盖（enterError）。
  *
  * **活动指示位**（R21——2026-12-02 TUI 对标 Codex 批 07 篇 L271 翻档：对标来源
  * tui/src/motion.rs:73-115 activity_indicator 形）：缺省 `bullet` 样式——动效开
@@ -89,6 +93,13 @@ import { DIM_STYLE, ellipsize, stringWidth, wrapText } from '../../engine/index.
 import { formatElapsedCompact, joinSegments } from '../../../contracts/index.js';
 import { DEFAULT_THEME, statusStyle, type ResolvedTheme } from '../theme/index.js';
 import { HEAD_MARKS } from '../panels/panel-chrome.js';
+import {
+  approachCompactionRatio,
+  compactionDetailLine,
+  sweepCompactionRatio,
+  type CompactionProgressPhase,
+  type CompactionProgressView,
+} from './compaction-progress.js';
 import { LOADING_FRAME_MS, LOADING_FRAMES } from './loading-glyph.js';
 import { shimmerIntensity, shimmerStyleAt, writeSummaryShimmer, type ShimmerBlend } from './shimmer.js';
 
@@ -114,8 +125,6 @@ export const STATUS_DETAILS_PREFIX_REST = '    ';
 
 /** 态⑤ 压缩中词面（R79——对标来源 chatwidget/compaction.rs:7 COMPACTION_HEADER 同位） */
 export const COMPACTION_HEADER = '正在压缩上下文';
-/** 态⑤ 压缩中详情（对标来源 compaction.rs:8 COMPACTION_DETAILS 同位） */
-export const COMPACTION_DETAILS = '腾出空间以继续';
 
 /** 态③ 携因头符（九符闭集 ⚠ 位——与 notify warn 档同符；态④「⚠ dim 进状态行」自 R81 由此兑现） */
 const RETRY_WARN_MARK = '⚠';
@@ -198,6 +207,55 @@ function thinkingHeaderLayout(
   };
 }
 
+/**
+ * 态⑤ 渲染事件态（组件半边——后端记录机在 backend；07 篇 L271 批注 ⑥「缓动的
+ * 锚点属组件事件态」）：`anchorRatio` / `anchorAt` = 上一显示值与其时刻（32ms
+ * 渲染期按注入钟现算显示比率）；`reachedRatio` / `generatedChars` 单调（目标回落
+ * 不回退——重试是另一次尝试、不是进度倒退）；`easing` 相位的曲线仅由
+ * `doneArrivedAt` + `r0` + 注入钟确定（后端采样 `r0` 后随记录留存）。
+ */
+interface CompactionSmoothing {
+  readonly startedAt: number;
+  readonly phase: CompactionProgressPhase;
+  readonly determinate: boolean;
+  readonly reachedRatio: number;
+  readonly doneArrivedAt: number | null;
+  readonly r0: number | null;
+  readonly targetChars: number | null;
+  /** 已达已产出读数（单调——条形与读数同取已达值，不得自相矛盾） */
+  readonly generatedChars: number | null;
+  readonly anchorRatio: number;
+  readonly anchorAt: number;
+}
+
+/** 取渲染视图形（详情行片段的入参面） */
+function viewOfSmoothing(smoothing: CompactionSmoothing): CompactionProgressView {
+  return {
+    startedAt: smoothing.startedAt,
+    phase: smoothing.phase,
+    determinate: smoothing.determinate,
+    reachedRatio: smoothing.reachedRatio,
+    doneArrivedAt: smoothing.doneArrivedAt,
+    r0: smoothing.r0,
+    generatedChars: smoothing.generatedChars,
+    targetChars: smoothing.targetChars,
+  };
+}
+
+/** 空视图（防御形：态⑤在场而视图缺席——只留阶段词，不造比率） */
+function emptyCompactionView(startedAt: number): CompactionProgressView {
+  return {
+    startedAt,
+    phase: 'active',
+    determinate: false,
+    reachedRatio: 0,
+    doneArrivedAt: null,
+    r0: null,
+    generatedChars: null,
+    targetChars: null,
+  };
+}
+
 /** 任务状态行（量高随态：忙态/终态 header 1 行 + 可选详情行、闲态 0 行——零高度缺席律） */
 export class TaskStatusLine implements Renderable {
   /** 状态变更通知（装配层接重绘请求） */
@@ -231,10 +289,12 @@ export class TaskStatusLine implements Renderable {
   private headerKey: string | null = null;
   /** 态⑤ 压缩起点（R79 独立计时——括号段耗时自此起算） */
   private compactionSinceMs: number | null = null;
+  /** 态⑤ 进度渲染事件态（`setCompactionProgress` 供数位唯一写面；null = 无进度视图——防御形） */
+  private compactionView: CompactionSmoothing | null = null;
   /** 活动指示样式（R21：缺省 bullet；braille = settings 键装配位注入的可选转轮） */
   private indicatorStyle: ActivityIndicatorStyle = 'bullet';
   /** 态④ 失败原因（失败直呈律 V-0 注②——同句携因；null = 无因裸形） */
-  private errorReason: string | null = null;
+  private lastErrorReason: string | null = null;
   /** 转轮样式（braille 样式 accent 派生——主题单源，setTheme 重建） */
   private spinnerStyle: Readonly<CellStyle> = Object.freeze({ fg: DEFAULT_THEME.accent });
   /**
@@ -344,6 +404,15 @@ export class TaskStatusLine implements Renderable {
   }
 
   /**
+   * 态④ 原因位只读观测（07 篇 L271 批注 ③「记录建立拍④快照的唯一读位」）：
+   * 快照在场判据由后端取 `taskState === 'error'` 判定，本值只作快照内容——
+   * 裸形（`✗ 失败`）时为 null、与「无快照」不同层（null 快照 = 在场裸形）。
+   */
+  get errorReason(): string | null {
+    return this.lastErrorReason;
+  }
+
+  /**
    * 当前转轮帧观测面（braille 样式——R77 帧按墙钟推导：自忙态起点 elapsed ÷
    * 100ms 取帧，与 tick 节拍无关；起点缺席按 elapsed 0 首帧）
    */
@@ -427,10 +496,11 @@ export class TaskStatusLine implements Renderable {
     this.retryReason = null;
     this.streamTailHidden = false;
     this.compactionSinceMs = null;
+    this.compactionView = null;
     this.busySinceMs = null; // 忙态起点清（终态——下一 fresh run 重钉）
     this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
     this.headerSinceMs = null;
-    this.errorReason = reason !== undefined && reason !== '' ? reason : null;
+    this.lastErrorReason = reason !== undefined && reason !== '' ? reason : null;
     this.onChange?.();
   }
 
@@ -443,6 +513,7 @@ export class TaskStatusLine implements Renderable {
     this.retryReason = null;
     this.streamTailHidden = false;
     this.compactionSinceMs = null;
+    this.compactionView = null;
     this.busySinceMs = null; // 忙态起点清（离场——下一 fresh run 重钉）
     this.headerKey = null; // 离场清 header 相位基准（R77——跨回合再入同 header 重起 600ms 起扫延迟）
     this.headerSinceMs = null;
@@ -450,11 +521,12 @@ export class TaskStatusLine implements Renderable {
   }
 
   /**
-   * 态⑤ 压缩中（R79——backend 消费 `compaction/start` 驱动）：词面「正在压缩
-   * 上下文」+ 详情「腾出空间以继续」；独立计时起点（startedAt = 事件时刻 /
-   * 缺席取注入钟——括号段耗时自此起算，闲态也可入）；守恒律——在场期间
-   * enterWorking／enterThinking／enterGenerating／enterRetry／setTool／流式隐藏位
-   * 皆不改写压缩头，终态④（enterError）覆盖。
+   * 态⑤ 压缩中入态（R79——backend 记录建立拍驱动；2026-12-09 进度呈现律翻档）：
+   * 词面「正在压缩上下文」；独立计时起点（startedAt = 记录身份键与计时起点 /
+   * 缺席取注入钟——括号段耗时自此起算，闲态也可入）；详情行不再写固定文案、
+   * 由同位随后的 `setCompactionProgress` 供数（记录建立拍例外：入态盖④同拍）。
+   * 守恒律——在场期间 enterWorking／enterThinking／enterGenerating／enterRetry／
+   * setTool／流式隐藏位等改写位皆早退，终态④（enterError）覆盖。
    */
   enterCompacting(startedAt?: number): void {
     this.state = 'compacting';
@@ -463,9 +535,101 @@ export class TaskStatusLine implements Renderable {
     this.toolName = null;
     this.thinkingHeader = null;
     this.retryReason = null;
-    this.detailsText = COMPACTION_DETAILS;
+    this.detailsText = null; // 详情行由进度视图现算（不再是固定文案）
     this.streamTailHidden = false;
+    this.compactionView = null; // 旧视图不承接（换装由随后供数重建）
     this.onChange?.();
+  }
+
+  /**
+   * 态⑤ 进度供数（2026-12-09 上下文压缩进度呈现律——07 篇 L271 批注 ⑤⑥；
+   * 后端记录机 → 组件的唯一写面，归放行栏 ⑧）：
+   * - 入场 / 换装（无同键视图）：锚点 = `active`/`closing` 取已达比率（入态拍）、
+   *   `easing` 取视图 `r0`（重建路）——任务行已呈⑤、量高不变；
+   * - 同键连续帧：锚点前移（同拍显示值），目标 = 单调已达比率（目标回落不回退，
+   *   读数同律）；`active → closing` 迁移拍显示比率连续（从锚点续走衰减尾）；
+   *   `done` 到达拍转 `easing`：采样播放前显示值入 `r0`，随后自 `doneArrivedAt`
+   *   扫满；
+   * - 动效关 = 逐档跳变（`active`/`closing` 显示 = 已达比率、`easing` 即满）。
+   * 返回调用拍现算的显示比率——`done` 拍采样面（后端入记录 `r0`）。
+   */
+  setCompactionProgress(view: CompactionProgressView): number {
+    const nowMs = this.providers.now();
+    const current = this.compactionView;
+    if (this.state !== 'compacting' || current === null || current.startedAt !== view.startedAt) {
+      // 入场 / 换装：旧件的锚点不承接（计时与条形皆自新件起算）
+      const easingIn = view.phase === 'easing' && view.r0 !== null;
+      const anchorRatio = easingIn ? view.r0! : view.reachedRatio;
+      const anchorAt = easingIn && view.doneArrivedAt !== null ? view.doneArrivedAt : nowMs;
+      this.state = 'compacting';
+      this.compactionSinceMs = view.startedAt;
+      this.busySinceMs = view.startedAt;
+      this.toolName = null;
+      this.thinkingHeader = null;
+      this.detailsText = null;
+      this.retryReason = null;
+      this.streamTailHidden = false;
+      this.compactionView = {
+        startedAt: view.startedAt,
+        phase: view.phase,
+        // `done` 缓动期恒确定形（入场后仍不定形而 done 到达 = 条形自空格转确定形扫满）
+        determinate: view.determinate || view.phase === 'easing',
+        reachedRatio: view.reachedRatio,
+        doneArrivedAt: view.doneArrivedAt,
+        r0: view.r0,
+        targetChars: view.targetChars,
+        generatedChars: view.generatedChars,
+        anchorRatio,
+        anchorAt,
+      };
+      const display = this.compactionDisplayRatio(this.compactionView, nowMs);
+      this.onChange?.();
+      return display;
+    }
+    // 同键连续供数：迁移前显示值（同一注入钟——`easing` 起点采样面）
+    const preDisplay = this.compactionDisplayRatio(current, nowMs);
+    const next: CompactionSmoothing = {
+      ...current,
+      phase: view.phase,
+      determinate: current.determinate || view.determinate || view.phase === 'easing',
+      reachedRatio: Math.max(current.reachedRatio, view.reachedRatio),
+      targetChars: view.targetChars ?? current.targetChars,
+      generatedChars:
+        view.generatedChars === null
+          ? current.generatedChars
+          : Math.max(current.generatedChars ?? 0, view.generatedChars),
+    };
+    let transitionedToEasing = false;
+    if (view.phase === 'easing' && current.phase !== 'easing') {
+      const r0 = view.r0 ?? preDisplay;
+      Object.assign(next, {
+        doneArrivedAt: view.doneArrivedAt ?? nowMs,
+        r0,
+        anchorRatio: r0,
+        anchorAt: view.doneArrivedAt ?? nowMs,
+      });
+      transitionedToEasing = true;
+    } else if (view.phase === 'easing') {
+      // 重建路：r0 由视图供、曲线自 doneArrivedAt 续算
+      const r0 = view.r0 ?? current.r0 ?? preDisplay;
+      const arrivedAt = view.doneArrivedAt ?? current.doneArrivedAt ?? nowMs;
+      Object.assign(next, { doneArrivedAt: arrivedAt, r0, anchorRatio: r0, anchorAt: arrivedAt });
+    } else {
+      // `active` / `closing`：锚点前移（显示比率连续——迁移拍无上跳 / 回落）
+      Object.assign(next, { doneArrivedAt: null, r0: null, anchorRatio: preDisplay, anchorAt: nowMs });
+    }
+    this.compactionView = next;
+    this.onChange?.();
+    return transitionedToEasing ? preDisplay : this.compactionDisplayRatio(next, nowMs);
+  }
+
+  /** 态⑤ 显示比率（渲染期现算——动效关逐档跳变；`easing` 限拍扫满、`active`/`closing` 指数趋近） */
+  private compactionDisplayRatio(smoothing: CompactionSmoothing, nowMs: number): number {
+    if (!this.animationsEnabled) return smoothing.phase === 'easing' ? 1 : smoothing.reachedRatio;
+    if (smoothing.phase === 'easing' && smoothing.doneArrivedAt !== null && smoothing.r0 !== null) {
+      return sweepCompactionRatio(smoothing.r0, nowMs - smoothing.doneArrivedAt);
+    }
+    return approachCompactionRatio(smoothing.anchorRatio, smoothing.reachedRatio, nowMs - smoothing.anchorAt);
   }
 
   /** 实时工具名（tool_execution_start → name；null 清——态① 优先段；R80：非空
@@ -491,7 +655,8 @@ export class TaskStatusLine implements Renderable {
   /**
    * 详情行文本（R78——供数 = 工具末行输出〔进度面板已为该工具建行时 backend 不调〕
    * 等事件驱动供数位；backend 已消毒单行化）：null/空白 = 零占行；同值零通知。
-   * 态⑤ 守恒——压缩在场详情固定「腾出空间以继续」，外部供数忽略。
+   * 态⑤ 守恒——压缩在场详情行由进度视图现算（`setCompactionProgress` 单写面），
+   * 外部供数忽略。
    * 态② thinking 不受理（律一·量高恒一——2026-12-09 思考相位任务行稳定呈现律：
    * 思考供数位退役，不存不留零通知，态迁移后无陈详情复现）。
    */
@@ -578,14 +743,13 @@ export class TaskStatusLine implements Renderable {
     return this.state === 'retrying' ? `retry:${this.retryAttempt}/${this.retryMaxAttempts}` : header;
   }
 
-  /** 括号段（dim——` (1m 02s · 按 ESC 取消对话)`；两段各自缩位，双缺席无括号；态⑤ 耗时自压缩起点独立计时） */
+  /** 括号段（dim——` (1m 02s · 按 ESC 取消对话)`；两段各自缩位，双缺席无括号；态⑤ 耗时自压缩起点独立计时、**不咨询中断提示**——压缩不可取消，`按 esc 取消对话` 失实） */
   private parenText(): string {
-    const raw =
-      this.state === 'compacting'
-        ? this.compactionSinceMs === null
-          ? null
-          : Math.max(0, this.providers.now() - this.compactionSinceMs)
-        : this.providers.elapsedMs();
+    if (this.state === 'compacting') {
+      if (this.compactionSinceMs === null) return '';
+      return ` (${formatElapsedCompact(Math.max(0, this.providers.now() - this.compactionSinceMs))})`;
+    }
+    const raw = this.providers.elapsedMs();
     const elapsed = raw === null ? '' : formatElapsedCompact(raw);
     const hint = this.providers.interruptHint();
     // 空段过滤 + 「 · 」串接 = joinSegments 单源语义（filter 旧形即其语义）；
@@ -628,8 +792,14 @@ export class TaskStatusLine implements Renderable {
     const avail = Math.max(0, width - base);
     const total = (segments: string[]): number => segments.reduce((sum, segment) => sum + stringWidth(segment), 0);
     const fits = (segments: string[]): boolean => total(segments) <= avail;
-    // 律一：思考相位详情行集恒空（setDetailsText 已不受理——量高单源处的第二道闸）
-    const detailLines = this.state === 'thinking' ? [] : this.detailLines(width);
+    // 律一：思考相位详情行集恒空（setDetailsText 已不受理——量高单源处的第二道闸）；
+    // 态⑤：单行进度读数（让位梯在 compaction-progress 内收口，恒单行）
+    const detailLines =
+      this.state === 'thinking'
+        ? []
+        : this.state === 'compacting'
+          ? this.compactionDetailLines(width)
+          : this.detailLines(width);
     let leadingOut = leading;
     let headerOut = header;
     let trailerOut = trailer;
@@ -673,9 +843,14 @@ export class TaskStatusLine implements Renderable {
       trailer: trailerOut,
       paren: parenOut,
       inline: inlineFits ? inlineText : '',
-      // 律一：思考相位内联溢出行不出（装不下即整段缺席——同行段在不改量高的前提下维持）
+      // 律一：思考相位内联溢出行不出（装不下即整段缺席——同行段在不改量高的前提下维持）；
+      // 态⑤ 同律（进度读数在场——量高恒 2 不得被溢出行改写）
       overflowLine:
-        this.state !== 'thinking' && inlineText !== '' && !inlineFits && width > STATUS_DETAILS_PREFIX_FIRST.length
+        this.state !== 'thinking' &&
+        this.state !== 'compacting' &&
+        inlineText !== '' &&
+        !inlineFits &&
+        width > STATUS_DETAILS_PREFIX_FIRST.length
           ? ellipsize(this.inlineMessage ?? '', width - STATUS_DETAILS_PREFIX_FIRST.length)
           : null,
       details: detailLines,
@@ -695,6 +870,38 @@ export class TaskStatusLine implements Renderable {
     return capped;
   }
 
+  /**
+   * 态⑤ 进度详情行（2026-12-09 压缩进度呈现律 ⑤——恒单行、不走 R78 按词折 /
+   * 3 行帽 / 续行；让位梯与两形文案在 `compaction-progress` 单源收口）。
+   * 视图缺席 = 防御形（只留阶段词——不造比率）；`width ≤ 4` 守卫形 = 详情行
+   * 缺席（量高 1，登记项）。
+   */
+  private compactionDetailLines(width: number): string[] {
+    const contentWidth = width - STATUS_DETAILS_PREFIX_FIRST.length;
+    if (contentWidth <= 0) return [];
+    const nowMs = this.providers.now();
+    const elapsedMs = this.compactionSinceMs === null ? 0 : Math.max(0, nowMs - this.compactionSinceMs);
+    const smoothing = this.compactionView;
+    if (smoothing === null) {
+      const line = compactionDetailLine({
+        view: emptyCompactionView(this.compactionSinceMs ?? nowMs),
+        displayRatio: 0,
+        elapsedMs,
+        animations: this.animationsEnabled,
+        contentWidth,
+      });
+      return line === null ? [] : [line];
+    }
+    const line = compactionDetailLine({
+      view: viewOfSmoothing(smoothing),
+      displayRatio: this.compactionDisplayRatio(smoothing, nowMs),
+      elapsedMs,
+      animations: this.animationsEnabled,
+      contentWidth,
+    });
+    return line === null ? [] : [line];
+  }
+
   /** 落位（左起：活动指示/✗ + header 分段 + dim 尾段/括号段/内联消息 → 内联溢出行 → 详情行；只写 region 内行） */
   render(buffer: CellBuffer, region: Region): void {
     if (this.state === 'idle' || this.streamTailHidden || region.width <= 0 || region.height <= 0) return;
@@ -703,7 +910,7 @@ export class TaskStatusLine implements Renderable {
       // 已退役，用量经行1 累计槽；速度段亦退役 V-4 注⑪⑦）；失败直呈律
       // （V-0 注②）同句携因 `✗ 失败 · 原因`（缺席裸形兜底）；原因行宽帽 = 段帽
       // （ellipsize 一句话帽——不溢行产漂账物理行）
-      const text = this.errorReason === null ? '✗ 失败' : `✗ 失败 · ${this.errorReason}`;
+      const text = this.lastErrorReason === null ? '✗ 失败' : `✗ 失败 · ${this.lastErrorReason}`;
       buffer.writeText(region.row, region.col, ellipsize(text, region.width), this.errorStyle);
       return;
     }

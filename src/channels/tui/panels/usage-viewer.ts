@@ -25,13 +25,14 @@ import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
 
 /**
  * 上下文余量快照（挖掘 31 轮 [6]——条形行数据源）：used = 已用 token（settled
- * 真值 + 流中估值——装配位单源算式）；max = 帽（null/≤0 = 供数端未报帽——
+ * 真值 + 流中估值——装配位单源算式；批 D·③ 起可空——压缩完成清位 / provider
+ * 未报 usage 的「用量未知」态）；max = 帽（null/≤0 = 供数端未报帽——
  * 裸呈紧凑值不画条形）。扩参不动 UiUsageSummary 契约面（累计分表与余量行
  * 分账：累计 = 会话全 run 聚合、余量 = 当前上下文窗——两口径不同源）。
  */
 export interface UsageContextSnapshot {
-  /** 已用 token（开屏快照档——面板静态不活跟） */
-  readonly used: number;
+  /** 已用 token（开屏快照档——面板静态不活跟；null = 用量未知） */
+  readonly used: number | null;
   /** 帽（null = 未报帽；≤0 同缺席处理——非正值无百分比义） */
   readonly max: number | null;
 }
@@ -389,6 +390,8 @@ export class UsageViewer extends ScrollView implements OverlayContent {
  * byModel ≥2 行才出段，缺席律冷启动零噪声）。
  * max>0 形 = `[bar] 剩 N% · used / max`（紧凑值单源 formatTokensCompact；百分比单源
  * contextRemainingPercent）；缺席双态（context null / max 缺报）裸呈紧凑值不画条形。
+ * 批 D·③ 增形：used 缺席而窗在场 = `用量未知 / <窗>`；窗亦缺席 = 整段缺席（不省形
+ * 冲突——context 行在场与否只由快照两值决定，装配位已把双缺席折成 null）。
  */
 export function buildUsageFields(
   summary: UiUsageSummary,
@@ -412,13 +415,22 @@ export function buildUsageFields(
     },
   ];
   if (context !== null) {
-    rows.push({
-      label: '上下文',
-      value:
-        context.max !== null && context.max > 0
-          ? `${renderRemainingBar(context.used, context.max)} 剩 ${contextRemainingPercent(context.used, context.max)}% · ${formatTokensCompact(context.used)} / ${formatTokensCompact(context.max)}`
+    // 批 D·③ 分形（三消费位同形）：
+    // - used 缺席 ∧ 窗在场 = 值 `用量未知 / <窗>`（不画条形、不出百分比）；
+    // - used 缺席 ∧ 窗亦缺席 = 整段缺席（免空行——诚实缺席）；
+    // - used 在场 ∧ 帽缺席 = 裸呈紧凑值（既有形）；两者在场 = 条形形。
+    const max = context.max;
+    const hasMax = max !== null && max > 0;
+    if (context.used === null) {
+      if (hasMax) rows.push({ label: '上下文', value: `用量未知 / ${formatTokensCompact(max)}` });
+    } else {
+      rows.push({
+        label: '上下文',
+        value: hasMax
+          ? `${renderRemainingBar(context.used, max)} 剩 ${contextRemainingPercent(context.used, max)}% · ${formatTokensCompact(context.used)} / ${formatTokensCompact(max)}`
           : formatTokensCompact(context.used),
-    });
+      });
+    }
   }
   // 按模型分段（挖掘 44 轮件 A——尾注位）：缺席律 = 分组键 <2 整段缺席
   const epilogue: string[] = [];
