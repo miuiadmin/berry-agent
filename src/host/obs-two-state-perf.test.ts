@@ -103,7 +103,7 @@ function bootAmbient(dir: string, withObs: boolean, opts: { refreshMs: number; c
     ? createObsService({
         dbPath: join(dir, 'data', 'obs', 'rollup.db'),
         events: store,
-        notify: { notify: () => undefined },
+        notify: { notify: () => undefined, formatTokens: (n) => String(n) },
         audience: { hasAudience: () => false },
         refreshMs: opts.refreshMs,
         warn: () => {},

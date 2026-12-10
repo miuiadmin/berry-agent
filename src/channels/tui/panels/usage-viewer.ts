@@ -101,11 +101,6 @@ function isPlainKey(e: InputEvent & { kind: 'key' }, key: string): boolean {
   return !e.ctrl && !e.alt && !e.shift && !e.meta && e.key === key;
 }
 
-/** token 数千位分组（单源——tui-backend 状态行 import 同消费；顺既有边 tui-backend→usage-viewer 无环） */
-export function formatCount(n: number): string {
-  return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 /**
  * 速度格式化（三反馈批C；V-4 注⑪⑦ 自 tui-backend 迁入——任务行速段与尾注
  * 速段双退役后本件持单源）三档（TUI 对标 Codex 五件批 E 件翻档——千分位
@@ -122,27 +117,23 @@ export function formatTokensPerSecond(n: number): string {
   return n.toFixed(1).replace(/\.0$/, '');
 }
 
-/**
- * token 数紧凑格式（V-4 注⑪②——footer 行1 上下文三件套单源）：R14（2026-12-02
- * TUI 对标 Codex 批，07 篇 L278 批注②）取对标来源全规则
- * （tui/src/status/helpers.rs:106-146 format_tokens_compact）：
- * - 零 → `0`；<1K 原值；负值下夹 0、非整数向下取整（token 计数整数口径——
- *   对端 i64 入参）；
- * - 进位阈值**提前升档**：≥999,500 升 M、≥999,500,000 升 B、≥999,500,000,000
- *   升 T，否则 K（「999,500 起进位」——阈值前一值留原档）；
- * - 缩放值 <10 两位小数 / <100 一位小数 / 否则整数，去尾零与小数点；
- * - 单位 K / M / B / T 与数字间**无空格**（`1.9K` / `2.25K` / `272K`——旧空格
- *   形 `12 K / 1 M` 随批退役）。
- *
- * 舍入数值路径与对端同走 f64 + 定点格式化（非十进制平局逐值一致）；二进制
- * 精确平局（如 0.125 取两位）对端 Rust `{:.N}` 取偶、JS toFixed 半上——此位
- * 显式取偶对齐（125 → `0.12K`）。与 formatCount 千位分组分职（累计段用全值
- * 分组形——槽位充裕；上下文段用紧凑形——三件套并列省宽）。
- */
-export function formatTokensCompact(n: number): string {
+/** 紧凑形拆解件（formatTokensCompact 与定宽包装共用的单源——阈值与舍入只此一处） */
+interface CompactParts {
+  /** 紧凑形文本（单位与数字间无空格） */
+  readonly text: string;
+  /** `<1K` 档——原值直出 */
+  readonly below1K: boolean;
+  /**
+   * 舍入后整数部分 ≥ 3 位（`100K`–`999K` 一族）：整段宽度恒定、无去尾零抖动
+   * （含舍入窗 99,950–99,999——一位小数舍入后成 `100`）
+   */
+  readonly hundreds: boolean;
+}
+
+function compactParts(n: number): CompactParts {
   const value = Math.max(0, Math.floor(n));
-  if (value === 0) return '0';
-  if (value < 1_000) return `${value}`;
+  if (value === 0) return { text: '0', below1K: true, hundreds: false };
+  if (value < 1_000) return { text: `${value}`, below1K: true, hundreds: false };
   let scaled: number;
   let suffix: string;
   if (value >= 999_500_000_000) {
@@ -173,7 +164,68 @@ export function formatTokensCompact(n: number): string {
     formatted = scaled.toFixed(decimals);
   }
   if (formatted.includes('.')) formatted = formatted.replace(/0+$/, '').replace(/\.$/, '');
-  return `${formatted}${suffix}`;
+  return {
+    text: `${formatted}${suffix}`,
+    below1K: false,
+    hundreds: !formatted.includes('.') && formatted.length >= 3,
+  };
+}
+
+/**
+ * token 数紧凑格式（V-4 注⑪②——footer 行1 上下文三件套单源）：R14（2026-12-02
+ * TUI 对标 Codex 批，07 篇 L278 批注②）取对标来源全规则
+ * （tui/src/status/helpers.rs:106-146 format_tokens_compact）：
+ * - 零 → `0`；<1K 原值；负值下夹 0、非整数向下取整（token 计数整数口径——
+ *   对端 i64 入参）；
+ * - 进位阈值**提前升档**：≥999,500 升 M、≥999,500,000 升 B、≥999,500,000,000
+ *   升 T，否则 K（「999,500 起进位」——阈值前一值留原档）；
+ * - 缩放值 <10 两位小数 / <100 一位小数 / 否则整数，去尾零与小数点；
+ * - 单位 K / M / B / T 与数字间**无空格**（`1.9K` / `2.25K` / `272K`——旧空格
+ *   形 `12 K / 1 M` 随批退役）。
+ *
+ * 舍入数值路径与对端同走 f64 + 定点格式化（非十进制平局逐值一致）；二进制
+ * 精确平局（缩放值恰落 `x…x5`——如 `1,125` 缩放为 `1.125` 取两位、`112,500`
+ * 缩放为 `112.5` 取整数）对端 Rust `{:.N}` 取偶、JS toFixed 半上——此位
+ * 显式取偶对齐（`1,125 → 1.12K`、`112,500 → 112K`；纯 toFixed 得 `1.13K` /
+ * `113K`）。消费面 = 不补位的 token 读数位：开屏快照位（`/usage`、
+ * `/status` 的行值与上下文行）、行 1 上下文槽的窗口上限、轮末回执「用量」、`/model` 条目
+ * 描述的窗口数、`/calls` tokens 列、退出摘要、用量告警（经通知面注入）；逐事件刷新的
+ * 活读数位取补位形 formatTokensCompactFixed。
+ */
+export function formatTokensCompact(n: number): string {
+  return compactParts(n).text;
+}
+
+/** 定宽列数三段（活读数位定宽律 ①′）：`<1K` 档——原值最多 3 位 */
+const COMPACT_WIDTH_BELOW_1K = 3;
+/** 定宽列数三段：舍入后整数部分 ≥ 3 位段——`100K`–`999K` 整段恒 4 列（T 档缩放值 ≥ 1000 时实串 5 列——不补） */
+const COMPACT_WIDTH_HUNDREDS = 4;
+/** 定宽列数三段：舍入后整数部分 < 3 位段——去尾零致宽 2–5 列（`1M` / `12K` / `1.1K` / `1.09K`），补到 5 */
+const COMPACT_WIDTH_BELOW_HUNDREDS = 5;
+
+/**
+ * token 数紧凑格式·定宽形（活读数位定宽律——07 篇 L278「token 计数一律紧凑形」
+ * 批注 ①′）：文本取 formatTokensCompact 同一拆解（规则单源），再按「量级档 ×
+ * 舍入后整数部分」分位左补空格到位宽——`<1K` 档 3 列；K / M / B / T 档内舍入后
+ * 整数部分 < 3 位（`1K`–`99.9K`）5 列、≥ 3 位（`100K`–`999K`——整段恒 4 列、零
+ * 抖动）4 列（上段定宽零收益而有三项代价——恒多一空格、窄屏让位早 1 列、文档
+ * 例形漂移，故不补）。
+ *
+ * 立律理由：紧凑形去尾零令读数宽度非单调（`1.09K` → `1.1K` → `1.11K` 为
+ * 5 → 4 → 5 列；`1.99K` → `2K` → `2.01K` 为 5 → 2 → 5 列）。逐事件重供数的
+ * token 活读数位——任务行「本轮」尾段、R80 流式隐藏期行 1 尾注、行 1 累计槽、
+ * 行 1 上下文槽已用值——裸用会让其后的在屏位（任务行括号段、速度与上下文两
+ * 槽、` / <max> · 剩 N%`）起点逐值横移再回位；定宽后后随位起点在位内恒定，只在
+ * 档切换与跨分位界（`99.9K` → `100K`）处一次性变宽 / 变窄。
+ *
+ * 消费面只限活读数位；开屏快照位取不补位的 formatTokensCompact。
+ * 例：350 → `350`、1094 → `1.09K`、1100 → ` 1.1K`、12000 → `  12K`、
+ * 99950 → `100K`、123000 → `123K`、1_015_000_000_000 → `1.01T`。
+ */
+export function formatTokensCompactFixed(n: number): string {
+  const { text, below1K, hundreds } = compactParts(n);
+  const width = below1K ? COMPACT_WIDTH_BELOW_1K : hundreds ? COMPACT_WIDTH_HUNDREDS : COMPACT_WIDTH_BELOW_HUNDREDS;
+  return text.length >= width ? text : `${' '.repeat(width - text.length)}${text}`;
 }
 
 /**
@@ -344,13 +396,13 @@ export function buildUsageFields(
 ): FormattedFields {
   const rows: { label: string; value: string }[] = [
     { label: '轮次', value: `${summary.turns}` },
-    { label: '输入', value: formatCount(summary.input) },
-    { label: '输出', value: formatCount(summary.output) },
-    { label: '缓存读', value: formatCount(summary.cacheRead) },
-    { label: '缓存写', value: formatCount(summary.cacheWrite) },
+    { label: '输入', value: formatTokensCompact(summary.input) },
+    { label: '输出', value: formatTokensCompact(summary.output) },
+    { label: '缓存读', value: formatTokensCompact(summary.cacheRead) },
+    { label: '缓存写', value: formatTokensCompact(summary.cacheWrite) },
     // R87：「合计」标签改「合计（含缓存）」并补「非缓存合计」行（/status Token 用量同口径）
-    { label: '合计（含缓存）', value: formatCount(summary.totalTokens) },
-    { label: '非缓存合计', value: formatCount(summary.input + summary.output) },
+    { label: '合计（含缓存）', value: formatTokensCompact(summary.totalTokens) },
+    { label: '非缓存合计', value: formatTokensCompact(summary.input + summary.output) },
     {
       label: '费用',
       value:
@@ -380,7 +432,7 @@ export function buildUsageFields(
     const presentName = (r: (typeof modelRows)[number]): string =>
       r.model === '' ? '未标识' : (shortCounts.get(modelShortOf(r.model)) ?? 0) >= 2 ? r.model : modelShortOf(r.model);
     const nameWidth = Math.min(MODEL_COLUMN_CAP, Math.max(8, ...modelRows.map((r) => stringWidth(presentName(r)))));
-    const count = (n: number): string => formatCount(n);
+    const count = (n: number): string => formatTokensCompact(n);
     const widthOf = (vals: string[]): number => Math.max(...vals.map((v) => v.length));
     const wIn = widthOf(modelRows.map((r) => count(r.input)));
     const wOut = widthOf(modelRows.map((r) => count(r.output)));

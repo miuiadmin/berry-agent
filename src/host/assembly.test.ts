@@ -6,17 +6,32 @@
  * （PLUGIN_ROW_INVALID 先收口再返回——标记释放即证据）× 崩溃取证档
  * （意外异常 crashed:true + crash.log 按 memory 位跳过——诊断形 dataDir
  * 在场仍跳过）。真盘真库（临时目录）+ 真装载管线（core 件 in-process）。
+ *
+ * 失真源登记（07 篇 §7.5 一行一源）——只假 `Date` 的 obs 告警 e2e 锁：现象 = 该用例在
+ * UTC 整点桶界附近偶发「事件时刻在未来」零帧红（真挂钟下事件时刻与评估时刻的先后关系随
+ * 桶界漂移）；根因 = 告警评估只读 `now` 所在小时桶、扫描窗只收时刻 ≤ `now` 的事件；判别法 =
+ * 用例内 `vi.useFakeTimers({ toFake: ['Date'], now })` 把 `now` 钉在任一 UTC 小时桶的第 30
+ * 分钟处、夹具事件时刻取 `Date.now()`——此时红即装配位接线 / 格式化器 / 文案位真缺陷，
+ * 不再怀疑时钟。
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage as PiAssistantMessage } from '@earendil-works/pi-ai';
 
 import { ACTIVE_MARKER_BASENAME } from './single-instance.js';
-import { assembleHostStack, createControlOpensFor, readDoorsSegmentLive, readTriggerOpensLive } from './assembly.js';
+import {
+  assembleHostStack,
+  createControlOpensFor,
+  obsNotifyFaceOf,
+  readDoorsSegmentLive,
+  readTriggerOpensLive,
+} from './assembly.js';
 import type { AssemblySuccess } from './assembly.js';
 import type { CorePluginReference } from './loader.js';
 import type { PluginContext } from './plugin-context.js';
@@ -46,6 +61,11 @@ function tierBaselineOf(stack: ConversationStack): {
   return { sandboxMode: stack.sandboxMode, approvalPolicy: stack.approvalPolicy };
 }
 import { createAuditFace } from '../persist/index.js';
+// obs 端到端告警锁的夹具件（07 篇 L278 ⑤(f)）：事件写入经 persist 公开面类型、事件源经 session 公开面——
+// 「测试文件同律，不深挖 store.js」
+import type { EventWrite, SessionRegistration } from '../persist/index.js';
+import { SessionLog } from '../session/index.js';
+import type { ObsService } from '../../plugins/obs/index.js';
 import { openCheckpointStore } from '../../plugins/checkpoint/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import type {
@@ -68,6 +88,8 @@ import { fauxProvider } from '../llm/index.js';
 // pi-ai 1.0 起 TranscriptContext 不再携带独立 systemPrompt 字段（normalizeContext
 // 折叠进 messages 头部 system message）——外发提示词面改经包公开 helper 提取
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+// 装配位接线锁取语法面（解析器建树 + 打印机剥注释——与分组形残留扫描同一手法）
+import ts from 'typescript';
 
 /** 临时数据目录族（统一清） */
 const dirs: string[] = [];
@@ -4404,6 +4426,433 @@ describe('命令面任务门位装配（2026-12-02 TUI 对标 Codex 批 R27—�
       expect(byName.compact?.description).toContain('回复进行中不可用');
     } finally {
       await assembly.runtime.shutdown();
+    }
+  });
+});
+
+describe('obs 通知面装配（07 篇 L278 token 计数一律紧凑形 ②(g)——格式化器经宿主窄面注入）', () => {
+  it('【修前红】obsNotifyFaceOf：notify 经 obs 源转发 channels.notify；formatTokens = 宿主紧凑形单源（三十值直锁）', () => {
+    const seen: unknown[][] = [];
+    const face = obsNotifyFaceOf({
+      notify: ((...args: unknown[]) => {
+        seen.push(args);
+      }) as unknown as Parameters<typeof obsNotifyFaceOf>[0]['notify'],
+    });
+    // 注入面直锁三十值（07 篇 L278 ⑤(a)——修前：面无 formatTokens〔obs 件自带裸整数〕）：
+    // · 判别值：1,100 / 12,000 在紧凑形与定宽形下不同串（` 1.1K` / `  12K`——两形不同串才具判别力；
+    //   同判另有 999,500 / 999,500,000 / 999,500,000,000 三档升档界值（定宽形 `   1M` / `   1B` / `   1T`）；
+    //   原锁值 12,345 → `12.3K` 两形同串，只辨千位分组 / 恒等 / 整档取整，不辨定宽与尾零未去）；
+    // · 平局判别值：1,125 → `1.12K`——精确二进制平局取偶支路（纯 toFixed 半上得 `1.13K`）；
+    // · 全域采样 27 值（<1K 一值 + K / M / B / T 四档深采样）：各值期望串逐值锚定，
+    //   `<1K` 档 `0.xK` / `<10K` 档一位小数 / `≥10K` 档整档取整 / 进位档不进位 / M 档一位小数
+    //   诸走样形皆在判别域内；123,456 与 999,500 两值另补千位档一位小数与升档不退两形。
+    const table: ReadonlyArray<readonly [number, string]> = [
+      [1_100, '1.1K'], // 判别值一（定宽形 ` 1.1K`）
+      [12_000, '12K'], // 判别值二（定宽形 `  12K`）
+      [1_125, '1.12K'], // 平局取偶支路（toFixed 半上 `1.13K`）
+      [999, '999'],
+      [1_090, '1.09K'],
+      [12_345, '12.3K'],
+      [123_456, '123K'],
+      [99_949, '99.9K'],
+      [99_950, '100K'],
+      [999_499, '999K'],
+      [999_500, '1M'],
+      [1_234_567, '1.23M'],
+      [12_345_678, '12.3M'],
+      [123_456_789, '123M'],
+      [99_949_999, '99.9M'],
+      [99_950_000, '100M'],
+      [999_499_999, '999M'],
+      [999_500_000, '1B'],
+      [1_234_567_890, '1.23B'],
+      [12_345_678_901, '12.3B'],
+      [123_456_789_012, '123B'],
+      [99_949_999_999, '99.9B'],
+      [99_950_000_000, '100B'],
+      [999_499_999_999, '999B'],
+      [999_500_000_000, '1T'],
+      [1_234_567_890_123, '1.23T'],
+      [12_345_678_901_234, '12.3T'],
+      [123_456_789_012_345, '123T'],
+      [99_949_999_999_999, '99.9T'],
+      [99_950_000_000_000, '100T'],
+    ];
+    expect(table.length).toBe(30);
+    for (const [value, expected] of table) expect(face.formatTokens(value), String(value)).toBe(expected);
+    face.notify('[obs] 当前小时 token 花销 1.1K 已超阈值 1000', { level: 'warn' });
+    expect(seen).toEqual([['obs', '[obs] 当前小时 token 花销 1.1K 已超阈值 1000', { level: 'warn' }]]);
+  });
+
+  /* ─────────── 节点读锁（07 篇 L278 ⑤(f) 读法四句）─────────── */
+
+  /** 剥括号——`createCorePlugins(({ … }))` 按字面量读；类型断言 / `satisfies` / IIFE 壳不剥（过严无害） */
+  const stripParens = (node: ts.Expression): ts.Expression => {
+    let current = node;
+    while (ts.isParenthesizedExpression(current)) current = current.expression;
+    return current;
+  };
+
+  /** 成员名还原（标识符 / 字符串字面量——转义拼写已由解析器还原）；其余键形（计算键）返回 undefined */
+  const staticKeyName = (name: ts.PropertyName): string | undefined => {
+    if (ts.isIdentifier(name)) return name.text;
+    if (ts.isStringLiteral(name)) return name.text;
+    return undefined;
+  };
+
+  /**
+   * 关键站点（读法第三句）：名为 `obsNotify` 的成员（属性赋值 / 速记属性 / 方法 / 存取器
+   * 不论种类）与计算键成员（键名运行期才定、字面不可判，不论键名一律计站点——模板 / 拼接 /
+   * 引号计算键皆入网）。
+   */
+  const isKeySite = (member: ts.ObjectLiteralElementLike): boolean => {
+    // 展开已被 readSpread 读入而不登记于本层；此处防御剥除（SpreadAssignment 无成员名）
+    if (ts.isSpreadAssignment(member)) return false;
+    if (ts.isComputedPropertyName(member.name)) return true;
+    return staticKeyName(member.name) === 'obsNotify';
+  };
+
+  type ReadMember = { member: ts.ObjectLiteralElementLike; depth: number };
+
+  /** 展开实参读取（读法第二句）：条件表达式两臂各按本法读（臂同一层、壳不计层）、对象字面量
+   * 取其属性列表；剥括号后其余形态（标识符 / 成员访问 / 调用结果 / 类型断言 / satisfies 壳）为
+   * 不可判展开——直接判红（字面判不出它是否覆写接线，不留盲区） */
+  const readSpread = (expr: ts.Expression, depth: number, out: ReadMember[]): boolean => {
+    const inner = stripParens(expr);
+    if (ts.isConditionalExpression(inner)) {
+      return readSpread(inner.whenTrue, depth, out) && readSpread(inner.whenFalse, depth, out);
+    }
+    if (ts.isObjectLiteralExpression(inner)) return readObject(inner, depth, out);
+    return false;
+  };
+
+  /** 对象字面量读取：逐属性——展开按 readSpread 读入（层深加一），其余成员原样登记于本层 */
+  const readObject = (obj: ts.ObjectLiteralExpression, depth: number, out: ReadMember[]): boolean =>
+    obj.properties.every((member) => {
+      if (ts.isSpreadAssignment(member)) return readSpread(member.expression, depth + 1, out);
+      out.push({ member, depth });
+      return true;
+    });
+
+  /** 调用位采集（读法第一句）：被调表达式恰为标识符 `createCorePlugins` 的出现计数——
+   * `(0, createCorePlugins)(` / `.call` / 别名被调皆不计（逗号被调 / 别名 / 断言壳诸裹写
+   * 一律判红——过严无害） */
+  const findCreateCorePluginsCalls = (file: ts.SourceFile): ts.CallExpression[] => {
+    const found: ts.CallExpression[] = [];
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'createCorePlugins'
+      ) {
+        found.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return found;
+  };
+
+  /** 语法面打印机（剥注释；注释不进语法面——块注释裸续行同属注释） */
+  const nodePrinter = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+  /** 折行归一的比较形：去全部空白（本装 TypeScript 打印机对调用折行归单行、对成员访问链的
+   * 折行不归一一—噪点仍留空白；去空白令折行形与单行形同判——结构差异〔括号 / 断言 / 方法 /
+   * 存取器 / 条件式〕不受影响，过严无害） */
+  const canonicalNodeText = (text: string): string => text.replace(/\s+/gu, '');
+
+  /** 接线锁判定（读法四句）：返回判定与说明（失败说明进断言消息） */
+  const judgeObsNotifyWiring = (source: string): { ok: boolean; note: string } => {
+    const file = ts.createSourceFile('assembly-wiring-probe.ts', source, ts.ScriptTarget.Latest, true);
+    const calls = findCreateCorePluginsCalls(file);
+    if (calls.length !== 1) return { ok: false, note: `createCorePlugins 调用位 ${calls.length} 处（应恰 1）` };
+    const arg = calls[0]!.arguments[0];
+    if (!arg) return { ok: false, note: 'createCorePlugins 首实参缺席' };
+    const first = stripParens(arg);
+    if (!ts.isObjectLiteralExpression(first)) return { ok: false, note: '首实参剥括号后非对象字面量' };
+    const read: ReadMember[] = [];
+    if (!readObject(first, 0, read)) {
+      return { ok: false, note: '读域含不可判展开（标识符 / 成员访问 / 调用结果 / 断言壳）' };
+    }
+    const sites = read.filter(({ member }) => isKeySite(member));
+    if (sites.length !== 1) return { ok: false, note: `键站点 ${sites.length} 处（应恰 1）` };
+    const site = sites[0]!;
+    if (site.depth !== 0) return { ok: false, note: `键站点层深 ${site.depth}（应 0——顶层属性）` };
+    const printed = nodePrinter.printNode(ts.EmitHint.Unspecified, site.member, file);
+    if (canonicalNodeText(printed) !== canonicalNodeText('obsNotify: obsNotifyFaceOf(stack.channels)')) {
+      return { ok: false, note: `键站点打印文本失配（实得 \`${printed}\`）` };
+    }
+    return { ok: true, note: printed };
+  };
+
+  /** 语法合法闸（自测夹具先过 `ts.transpileModule` 零诊断——`SourceFile.parseDiagnostics`
+   * 不在公开类型面上；裸模板串作属性名本身是语法错误，藏写形须写成模板计算键） */
+  const syntaxErrorsOf = (source: string): string[] => {
+    const result = ts.transpileModule(source, {
+      reportDiagnostics: true,
+      compilerOptions: { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext },
+    });
+    return (result.diagnostics ?? [])
+      .filter((d) => d.category === ts.DiagnosticCategory.Error)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+  };
+
+  it('【变异锚·接线位】装配位的 obs 通知面取 obsNotifyFaceOf——节点读四句（07 篇 L278 ⑤(f)：调用位一处 / 读域 / 键站点 / 顶层整节点等值）', () => {
+    // 上条只锁被调函数本体；调用点若内联另写一面类型同样兼容、全量零红——故对装配源文本上节点读锁。
+    // 节点读不辨语义：调用位是否真被执行（死代码 / 逗号被调）、`obsNotifyFaceOf` 绑定到谁（闭包遮蔽）
+    // 皆不辨——须与下方端到端告警锁同批协同，两层各自成立、不互为前提。
+    // 真源对读（修前红落在真源上——开发期实证，不在测试内取 git 对象）：探针对本批头装配源绿、
+    // 对 dev 基线 `97207926` 红（键站点是内联旧面）；试写探针五十二形读数与预期不符零形。
+    const source = readFileSync(fileURLToPath(new URL('./assembly.ts', import.meta.url)), 'utf8');
+    const verdict = judgeObsNotifyWiring(source);
+    expect(verdict.ok, verdict.note).toBe(true);
+  });
+
+  it('接线位锁解析面自测：合法形十七全绿；蓄意绕过形三十五逐条红（52 形先过语法合法闸）', () => {
+    // 夹具一律为完整模块串——读法四句按语法树节点判定，注释 / 模板串文本 / 类型标注 / 他属性值
+    // 里的嵌套字面量皆不在读域；原文赝品〔块注释裸续行 / 多行模板串 / 行尾注释〕原样留着也不计。
+    const WIRED = '  obsNotify: obsNotifyFaceOf(stack.channels),\n';
+    const withDeps = (members: string): string => `const deps = createCorePlugins({\n${members}});\n`;
+    const blockDecoy = '  /**\n  obsNotify: obsNotifyFaceOf(stack.channels),\n  */\n';
+    const legal: Array<[string, string]> = [
+      ['裸行', withDeps(WIRED)],
+      ['行尾注释', withDeps('  obsNotify: obsNotifyFaceOf(stack.channels), // 经宿主窄面注入\n')],
+      ['整行注释·`//` 行', withDeps('  // obsNotify: 旧形说明\n' + WIRED)],
+      ['整行注释·单行块注释', withDeps('  /* obsNotify: obsNotifyFaceOf(stack.channels), */\n' + WIRED)],
+      [
+        '整行注释·多行块注释（星号续行在真块注释内）',
+        withDeps('  /**\n   * obsNotify: obsNotifyFaceOf(stack.channels),\n   */\n' + WIRED),
+      ],
+      ['裸续行块注释诱饵（行首不带 *）', withDeps(blockDecoy + WIRED)],
+      ['调用折行（打印机归一为单行）', withDeps('  obsNotify: obsNotifyFaceOf(\n    stack.channels,\n  ),\n')],
+      [
+        '表达式内折行（比较形去空白等价）',
+        withDeps('  obsNotify: obsNotifyFaceOf(\n    stack\n      .channels,\n  ),\n'),
+      ],
+      ['合法属性与邻属性同行', withDeps('  foo: 1, obsNotify: obsNotifyFaceOf(stack.channels), bar: 2,\n')],
+      ['顶层他属性值里的属性访问', withDeps('  cap: someObj.obsNotify,\n' + WIRED)],
+      ['顶层他属性值里箭头函数体内的字面量同名成员', withDeps('  make: () => ({ obsNotify: 1 }),\n' + WIRED)],
+      ['文件他处类型标注的同名成员', 'type Probe = { obsNotify: string };\n' + withDeps(WIRED)],
+      ['文件他处对象字面量的同名成员', 'const other = { obsNotify: 1 };\n' + withDeps(WIRED)],
+      ['deps 内他属性值里的嵌套字面量同名成员', withDeps('  nested: { obsNotify: 1 },\n' + WIRED)],
+      ['展开臂内嵌套字面量的同名成员', withDeps('  ...(flag ? { memory, nested: { obsNotify: 1 } } : {}),\n' + WIRED)],
+      ['合法行之前带速记成员的条件展开（成员名非 obsNotify）', withDeps('  ...(flag ? { obsMemory } : {}),\n' + WIRED)],
+      ['臂内再条件', withDeps('  ...(flag ? (other ? { a } : {}) : {}),\n' + WIRED)],
+    ];
+    const bypasses: Array<[string, string]> = [
+      // 单行内联另写一面（键站点整节点不等于规范串）
+      [
+        '单行内联另写一面',
+        withDeps(
+          '  obsNotify: { notify: (message, opts) => stack.channels.notify("obs", message, opts), formatTokens: (n) => String(n) },\n',
+        ),
+      ],
+      // 计算键成员不论键名一律计站点——合法行 + 计算键 = 两站点
+      ['计算键 + 合法行', withDeps("  ['obsNotify']: inline,\n" + WIRED)],
+      // 展开实参是 IIFE 调用结果——不可判展开直接判红
+      [
+        '块注释诱饵 + 速记属性',
+        withDeps(
+          '  /* obsNotify: obsNotifyFaceOf(stack.channels), */\n  ...(() => {\n    const obsNotify = inline;\n    return { obsNotify };\n  })(),\n',
+        ),
+      ],
+      // 注释不进语法面——剥注释后零站点
+      ['他行尾注释诱饵', withDeps('  foo: bar, // obsNotify: obsNotifyFaceOf(stack.channels),\n')],
+      // 键名藏写三型（转义两种拼写 / 拼接 / 模板）+ 裸续行诱饵：真键还原为 obsNotify 而整节点不等值
+      ['转义键 + 裸续行诱饵（拼写一）', withDeps("  'obsNotif\\u0079': inline,\n" + blockDecoy)],
+      ['转义键 + 裸续行诱饵（拼写二）', withDeps("  'obsNotif\\u{79}': inline,\n" + blockDecoy)],
+      ['拼接计算键 + 裸续行诱饵', withDeps("  ['obs' + 'Notify']: inline,\n" + blockDecoy)],
+      ['模板计算键 + 裸续行诱饵', withDeps("  [`obs${''}Notify`]: inline,\n" + blockDecoy)],
+      // 展开覆写七形（合法行之后六形 + 合法行之前同形——位置不计、行为虽未坏、字面即红）
+      ['展开覆写·裸对象（合法行之后）', withDeps(WIRED + '  ...{ obsNotify: { formatTokens: (n) => String(n) } },\n')],
+      ['展开覆写·条件两臂', withDeps(WIRED + '  ...(flag ? { obsNotify: a } : { obsNotify: b }),\n')],
+      ['展开覆写·括号包裹', withDeps(WIRED + '  ...({ obsNotify: a }),\n')],
+      ['展开覆写·内层再展开', withDeps(WIRED + '  ...{ ...(flag ? { obsNotify: a } : {}) },\n')],
+      ['展开覆写·展开对象内速记', withDeps(WIRED + '  ...{ obsNotify },\n')],
+      ['展开覆写·臂内计算键', withDeps(WIRED + "  ...(flag ? { ['obsNotify']: a } : {}),\n")],
+      ['展开覆写·合法行之前的同形', withDeps('  ...{ obsNotify: a },\n' + WIRED)],
+      // 多行模板串诱饵两处（模块顶层 / deps 内他属性值里）+ 真接线删除——模板文本不读、零站点
+      [
+        '多行模板串诱饵（模块顶层）+ 真接线删除',
+        'const NOTE = `\nobsNotify: obsNotifyFaceOf(stack.channels),\n`;\n' + withDeps('  foo: 1,\n'),
+      ],
+      [
+        '多行模板串诱饵（deps 内他属性值里）+ 真接线删除',
+        withDeps('  note: `\nobsNotify: obsNotifyFaceOf(stack.channels),\n`,\n'),
+      ],
+      // 死代码合法形诱饵（永不可达条件展开——站点在展开层深一）+ 真接线删除
+      [
+        '死代码合法形诱饵 + 真接线整条删除',
+        withDeps('  ...(false ? { obsNotify: obsNotifyFaceOf(stack.channels) } : {}),\n  foo: 1,\n'),
+      ],
+      [
+        '死代码诱饵 + 转义键真接线',
+        withDeps(
+          '  ...(false ? { obsNotify: obsNotifyFaceOf(stack.channels) } : {}),\n' + "  'obsNotif\\u0079': inline,\n",
+        ),
+      ],
+      [
+        '死代码诱饵 + 拼接键真接线',
+        withDeps(
+          '  ...(false ? { obsNotify: obsNotifyFaceOf(stack.channels) } : {}),\n' + "  ['obs' + 'Notify']: inline,\n",
+        ),
+      ],
+      [
+        '死代码诱饵 + 模板计算键真接线',
+        withDeps(
+          '  ...(false ? { obsNotify: obsNotifyFaceOf(stack.channels) } : {}),\n' + "  [`obs${''}Notify`]: inline,\n",
+        ),
+      ],
+      // 键站点整节点形态走样
+      ['合法行改条件表达式', withDeps('  obsNotify: flag ? obsNotifyFaceOf(stack.channels) : inline,\n')],
+      [
+        '方法成员替代',
+        withDeps('  obsNotify(message, opts) { return obsNotifyFaceOf(stack.channels).notify(message, opts); },\n'),
+      ],
+      ['存取器成员替代', withDeps('  get obsNotify() { return obsNotifyFaceOf(stack.channels); },\n')],
+      // 调用位与首实参
+      ['调用位两处', withDeps(WIRED) + withDeps(WIRED).replace('const deps', 'const deps2')],
+      ['首实参非对象字面量', 'const deps = createCorePlugins(makeDeps());\n'],
+      // 不可判展开六形——直接判红
+      ['不可判展开·标识符', withDeps('  ...inner,\n' + WIRED)],
+      ['不可判展开·成员访问', withDeps('  ...ns.inner,\n' + WIRED)],
+      ['不可判展开·调用结果', withDeps('  ...makeFace(),\n' + WIRED)],
+      ['不可判展开·条件臂裹类型断言', withDeps('  ...(flag ? (inner as Face) : {}),\n' + WIRED)],
+      ['不可判展开·展开实参裹类型断言', withDeps('  ...(inner as Face),\n' + WIRED)],
+      ['不可判展开·展开实参裹 satisfies', withDeps('  ...(inner satisfies Face),\n' + WIRED)],
+      // 模块顶层多行模板串诱饵 + 键名藏写真接线三型
+      [
+        '模块顶层模板诱饵 + 转义键真接线',
+        'const NOTE = `\nobsNotify: obsNotifyFaceOf(stack.channels),\n`;\n' +
+          withDeps("  'obsNotif\\u0079': inline,\n"),
+      ],
+      [
+        '模块顶层模板诱饵 + 拼接键真接线',
+        'const NOTE = `\nobsNotify: obsNotifyFaceOf(stack.channels),\n`;\n' +
+          withDeps("  ['obs' + 'Notify']: inline,\n"),
+      ],
+      [
+        '模块顶层模板诱饵 + 模板计算键真接线',
+        'const NOTE = `\nobsNotify: obsNotifyFaceOf(stack.channels),\n`;\n' +
+          withDeps("  [`obs${''}Notify`]: inline,\n"),
+      ],
+    ];
+    expect(legal.length).toBe(17);
+    expect(bypasses.length).toBe(35);
+    for (const [name, source] of legal) {
+      expect(syntaxErrorsOf(source), `合法夹具语法应过：${name}`).toEqual([]);
+      const verdict = judgeObsNotifyWiring(source);
+      expect(verdict.ok, `${name}：${verdict.note}`).toBe(true);
+    }
+    for (const [name, source] of bypasses) {
+      expect(syntaxErrorsOf(source), `绕过夹具语法应过：${name}`).toEqual([]);
+      expect(judgeObsNotifyWiring(source).ok, name).toBe(false);
+    }
+  });
+
+  it('【行为层兜底·端到端】经真装配的 obs 阈值告警整串——花销数取宿主紧凑形（两值判别，07 篇 L278 ⑤(f)）', async () => {
+    // 上条节点读锁不辨语义——须两处协同的非自然回潮形文本锁、类型、格式皆绿而行为已坏。本锁走真
+    // assembleHostStack，把告警整条链拉通后整串等值：enabled.yaml 告警配置 → obs 服务 → 听众判定
+    // （缺席即整跳静默不发）→ 冷却 → 求值 → 通知面格式化器（装配位接线；缺席走装载位缺省回退面）
+    // → 告警文案 → 通道后端。
+    // 两值合看令千位分组 / 恒等 / 定宽 / 尾零未去〔`1.10K`、`12.0K`〕/ 整档取整〔`1K`〕各形全部异串。
+    //
+    // 挂钟钉法（07 篇 L278 ⑤(f)）：只假 `Date`——定时器照真；`now` 钉任一 UTC 小时桶的第 30 分钟处
+    // （桶界按 UTC 整点算、与本地时区无关）；夹具事件时刻取 `Date.now()`。**装钟在装配前**：装配后装
+    // 时事件时刻须仍落在摄取窗（装载首拍水位 −1 h 重叠窗）内，同桶内早于水位 ≤ 1 小时照绿、逾 1 小时
+    // 则事件落窗外零帧——装配前装钟令水位与事件同刻，免此依赖。用例收尾 `vi.useRealTimers()`。
+    const dir = tmpDir('assembly-obs-e2e-');
+    // 冷却 0 = 每拍皆可发（冷却窗不耗尽则第二条被吞）
+    writeFileSync(
+      join(dir, 'enabled.yaml'),
+      [
+        'plugins:',
+        '  - id: core:obs',
+        '    config:',
+        '      alerts:',
+        '        - kind: token_spend_hourly',
+        '          thresholdTokens: 1000',
+        '          cooldownMs: 0',
+        '',
+      ].join('\n'),
+    );
+    // 钉值：任一 UTC 小时桶（UTC 整点界）的第 30 分钟处
+    const pin = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: pin });
+    try {
+      const assembly = await assembleHostStack({
+        runtime: { dataDir: dir },
+        noPlugins: false,
+        debug: false,
+        version: 'x',
+      });
+      if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
+      try {
+        const service = assembly.scope.tryGet<ObsService>('obs');
+        if (!service) throw new Error('obs 服务未登记——本锁失去被测对象');
+        // 类形后端（`implements UiBackend<never>`——类形缺能力位在类声明处即红 TS2416，夹具一律写成类形；
+        // 写全七项的对象字面量形与 satisfies 形照过、单断言 as 对缺成员形一律照过，故本例取类形）
+        class ObsE2eCaptureBackend implements UiBackend<never> {
+          readonly id = 'obs-e2e-probe';
+          readonly capabilities = {
+            notify: true,
+            confirm: false,
+            select: false,
+            input: false,
+            approval: false,
+            setStatus: false,
+            setWidget: false,
+          } as const;
+          readonly notified: string[] = [];
+          /** 告警评估前置判据——返 false 则整跳、零帧且冷却不烧 */
+          hasAudience(): boolean {
+            return true;
+          }
+          notify(message: string, opts?: { level?: 'info' | 'success' | 'warn' | 'error'; hint?: string }): void {
+            this.notified.push(`${opts?.level ?? 'info'}|${message}`);
+          }
+        }
+        const backend = new ObsE2eCaptureBackend();
+        const notified = backend.notified;
+        assembly.stack.channels.addBackend(backend);
+        // 主计费桶只计 input + output（cache 桶不计）；rollup 按 callId 去重——逐笔唯一。
+        // 事件时刻取 `Date.now()`（假钟钉值）；登记五字段——workspaceRoot 不落目录（无工作区语义）。
+        const seedInput = (input: number): void => {
+          const sessionId = `obs-e2e-${randomUUID()}`;
+          const log = new SessionLog({ sessionId });
+          log.append('llm/usage', {
+            callId: `seed:${sessionId}`,
+            model: 'seed/m1',
+            usage: { input, output: 0, cacheRead: 0, cacheWrite: 0 },
+            priority: 'foreground',
+          });
+          const registration: SessionRegistration = {
+            origin: 'conversation',
+            parentId: undefined,
+            seedLength: 0,
+            workspaceRoot: undefined,
+            title: undefined,
+          };
+          const writes: EventWrite[] = log.events().map((event) => ({ sessionId, event, registration }));
+          assembly.runtime.persistence.store.writeEvents(writes);
+        };
+        // 落库 → refresh() → 断言三步同步（其间无让出点——自驱拍插不进来）
+        seedInput(1_100);
+        service.refresh();
+        expect(notified).toEqual([
+          'warn|[obs] 当前小时 token 花销 1.1K 已超阈值 1000（主计费桶 input+output；cache 桶不计）',
+        ]);
+        // 再注入 10,900 = 累计 12,000 → `12K`（两值合看：千位分组 / 尾零未去 / 整档取整诸形异串）
+        seedInput(10_900);
+        service.refresh();
+        expect(notified).toEqual([
+          'warn|[obs] 当前小时 token 花销 1.1K 已超阈值 1000（主计费桶 input+output；cache 桶不计）',
+          'warn|[obs] 当前小时 token 花销 12K 已超阈值 1000（主计费桶 input+output；cache 桶不计）',
+        ]);
+      } finally {
+        await assembly.runtime.shutdown();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

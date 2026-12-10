@@ -229,8 +229,8 @@ import { HelpViewer, type HelpCommandEntry } from '../panels/help-viewer.js';
 import { CallsViewer } from '../panels/calls-viewer.js';
 import {
   contextRemainingPercent,
-  formatCount,
   formatTokensCompact,
+  formatTokensCompactFixed,
   formatTokensPerSecond,
   UsageViewer,
 } from '../panels/usage-viewer.js';
@@ -5049,10 +5049,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.touchFixed();
   }
 
-  /** 本轮 token 实时读数单源（taskLine 非隐藏忙态与 footer R80 streamingTurnUsage 共用） */
+  /**
+   * 本轮 token 实时读数单源（taskLine 非隐藏忙态与 footer R80 streamingTurnUsage 共用）。
+   * 取紧凑形 + 定宽形（07 篇 L278 token 计数一律紧凑形 ①′ 活读数位定宽律）——逐 delta
+   * 重供数的读数若宽度随值变（去尾零：`1.09K` → `1.1K` → `1.11K`），任务行括号段起点
+   * 与 R80 尾注其后的在屏位会逐帧横移；档内左补空格后起点恒定。
+   */
   private turnTokensText(): string {
     const tokens = this.turnEstimator.estimate();
-    return tokens > 0 ? `本轮 ${formatCount(tokens)}` : '';
+    return tokens > 0 ? `本轮 ${formatTokensCompactFixed(tokens)}` : '';
   }
 
   /** R80 流式隐藏期 footer 行 1 尾注读数（任务行量高 0 时承载「本轮 N」，其余缺席） */
@@ -5076,7 +5081,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.footerSessionSpent !== undefined) {
       try {
         const spent = this.footerSessionSpent();
-        if (spent > 0) slots.push(`累计 ${formatCount(spent)}`);
+        // 紧凑形 + 定宽形（07 篇 L278 ①′）：累计读数逐落账更新，其后依次是速度与上下文两槽——
+        // 读数变窄会让后两槽横移再回位，档内左补空格后速度槽起点恒定
+        if (spent > 0) slots.push(`累计 ${formatTokensCompactFixed(spent)}`);
       } catch {
         // fail-open：累计段缩位不虚报
       }
@@ -5111,19 +5118,21 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 行1 上下文槽文案（注⑪② 三件套）：max 在场 = `上下文 12 K / 1 M · 剩 62%`
+   * 行1 上下文槽文案（注⑪② 三件套）：max 在场 = `上下文 384K / 1M · 剩 62%`
    * （K/M 单源 formatTokensCompact；百分比 = 剩余口径带向标词——挖掘 44 轮
    * 件 B 与 /usage 余量行同式同值，单源 contextRemainingPercent，已用率裸形
    * 退役）；缺席 = 二件套（无帽无百分比）；双缺席整段缩位。流中平滑 =
    * settled + 估值器（contextStreamLive 门控——流式窗内开、真值收口关，防
-   * turn 间双计）。
+   * turn 间双计）。已用值取定宽形 formatTokensCompactFixed（07 篇 L278 ①′——
+   * 流中估值窗逐 delta 重供数，定宽后 ` / <max> · 剩 N%` 起点恒定）；`<max>`
+   * 静态、维持不补位。
    */
   private contextSlotText(): string {
     const used = this.contextUsedNow();
     if (used === null) return '';
     const max = this.contextMaxTokens;
-    if (max === null || max <= 0) return `上下文 ${formatTokensCompact(used)}`;
-    return `上下文 ${formatTokensCompact(used)} / ${formatTokensCompact(max)} · 剩 ${contextRemainingPercent(used, max)}%`;
+    if (max === null || max <= 0) return `上下文 ${formatTokensCompactFixed(used)}`;
+    return `上下文 ${formatTokensCompactFixed(used)} / ${formatTokensCompact(max)} · 剩 ${contextRemainingPercent(used, max)}%`;
   }
 
   /**
@@ -9450,8 +9459,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.statusLine.setStatus('⏹ 已中止');
           this.appendClosingLine('aborted', event.durationMs);
         } else {
-          // V-4 注⑪⑦：尾注速段退役（速度面归行1 笔3——speedView 观测面保留）
-          this.statusLine.setStatus(`✓ 用量 ${formatCount(this.usageTotal.totalTokens)}`);
+          // V-4 注⑪⑦：尾注速段退役（速度面归行1 笔3——speedView 观测面保留）；
+          // 用量值取紧凑形（07 篇 L278 token 计数一律紧凑形——回执维持在场、头符不动）
+          this.statusLine.setStatus(`✓ 用量 ${formatTokensCompact(this.usageTotal.totalTokens)}`);
           this.appendClosingLine('completed', event.durationMs);
         }
         this.runSeedAt = null; // 种子消费即清（防无后继 fresh start 的残值复用）

@@ -52,7 +52,7 @@ import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
 import { buildStatusLines, type StatusPanelData } from '../panels/status-viewer.js';
-import { buildUsageLines, formatTokensCompact } from '../panels/usage-viewer.js';
+import { buildUsageLines, formatTokensCompact, formatTokensCompactFixed } from '../panels/usage-viewer.js';
 import { buildOsc52Copy } from './osc.js';
 import { builtinPalette, DEFAULT_THEME, detectColorDepth, resolveTheme } from '../theme/index.js';
 import { AltScreenHost } from '../overlay/alt-screen.js';
@@ -2776,7 +2776,7 @@ describe('TuiBackend usage 状态行（件 6）', () => {
     expect(io.bytes).toContain('✓ 用量 150');
   });
 
-  it('多轮累加 + 千位分组', () => {
+  it('多轮累加 + 紧凑形（07 篇 L278 token 计数一律紧凑形——修前红：千位分组「4,000」）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_end', message: usageMsg(1_500) });
@@ -2785,7 +2785,7 @@ describe('TuiBackend usage 状态行（件 6）', () => {
     emit(backend, { type: 'turn_end', turn: 2, stopReason: 'stop' });
     io.bytes = '';
     emit(backend, { type: 'agent_end', status: 'completed' });
-    expect(io.bytes).toContain('✓ 用量 4,000');
+    expect(io.bytes).toContain('✓ 用量 4K');
   });
 
   it('agent_start 归零清行（上一 run 尾注不跨 run）', () => {
@@ -2871,7 +2871,7 @@ describe('TuiBackend usage 状态行（件 6）', () => {
     emit(backend, { type: 'agent_end', status: 'completed' });
     expect(io.bytes).toContain('✓ 用量 100');
     expect(io.bytes).not.toContain('tok/s'); // 速度段退役（速度面归行1——V-4 笔3）
-    // 千分位格式化面维持（usage 值列 formatCount 单源不随速段退役）
+    // 用量值格式面维持（usage 值列取紧凑形——07 篇 L278 token 计数一律紧凑形；不随速段退役）
     let t2 = 0;
     const rig2 = makeBackend({ now: () => t2 });
     emit(rig2.backend, { type: 'agent_start' });
@@ -2880,7 +2880,7 @@ describe('TuiBackend usage 状态行（件 6）', () => {
     t2 += 1000;
     rig2.io.bytes = '';
     emit(rig2.backend, { type: 'agent_end', status: 'completed' });
-    expect(rig2.io.bytes).toContain('✓ 用量 2,500');
+    expect(rig2.io.bytes).toContain('✓ 用量 2.5K');
     expect(rig2.io.bytes).not.toContain('tok/s');
   });
 
@@ -4908,14 +4908,14 @@ describe('TuiBackend /sessions · /usage · /help 副屏装配（R7 批 10k）',
     expect(bare.backend.lifecycle).toBe('running'); // 现行为零变
   });
 
-  it('openUsage 编舞：用量面板首帧（短 id 头行 + 分表千位分组 + 费用）', () => {
+  it('openUsage 编舞：用量面板首帧（短 id 头行 + 分表紧凑形 + 费用）', () => {
     const { io, backend } = rig();
     expect(backend.openUsage('sess-dddddddddd', SUMMARY)).toBe(true);
     expect(backend.lifecycle).toBe('suspended');
     expect(io.frames[0]).toBe(MAIN_LEAVE);
     expect(io.frames[1]).toBe(ALT_ENTER);
     expect(io.bytes).toContain('◉ 会话用量 · sess-ddd'); // 头行（参数会话非交互位；短 id 8 字符；❄/⧗→◉ 图标收敛批）
-    expect(io.bytes).toContain('12,345'); // 输入分表千位分组
+    expect(io.bytes).toContain('12.3K'); // 输入分表紧凑形（修前红：千位分组「12,345」）
     expect(io.bytes).toContain('0.5000 USD'); // 费用行
   });
 
@@ -7521,10 +7521,10 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('你好世界') }); // 估值 +4
-    expect(io.bytes).toContain('上下文 1K / 1M · 剩 100%'); // 流中平滑：996 + 4 → 1000 → '1K'（R14：修前红 '1 K / 1 M'）
+    expect(io.bytes).toContain('上下文    1K / 1M · 剩 100%'); // 流中平滑：996 + 4 → 1000 → '1K'（R14：修前红 '1 K / 1 M'）
     // 平滑帧晚于 agent_start 间隙帧（turn 边界 settled 996 = 合法中间态——上下文
     // 会话级量跨 run 幸存；判据 = 终态帧序非全程缺席）
-    expect(io.bytes.lastIndexOf('上下文 1K / 1M · 剩 100%')).toBeGreaterThan(io.bytes.lastIndexOf('上下文 996'));
+    expect(io.bytes.lastIndexOf('上下文    1K / 1M · 剩 100%')).toBeGreaterThan(io.bytes.lastIndexOf('上下文 996'));
     // 切焦清位（onRepaint → resetUsage 连清——首轮前整段缺席律 per focus）
     backend.onRepaint('sess-bbbbbbbbbbbb', [], null);
     io.bytes = '';
@@ -7548,7 +7548,7 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     backend.setStatus(SESSION, '相位观测');
     expect(io.bytes).toContain('上下文 996 / 1M · 剩 100%'); // settled 纯值（<1K 原值直读）
-    expect(io.bytes).not.toContain('上下文 1K'); // 双计形缺席（996 + 40/50 估值残值 → 1036/1046 → '1K'——关窗失效形）
+    expect(io.bytes).not.toMatch(/上下文\s+1K/); // 双计形缺席（定宽形 `上下文    1K`——裸串 not.toContain 补位后恒真而失明，取正则（996 + 40/50 估值残值 → 1036/1046 → '1K'——关窗失效形）
   });
 
   it('context_usage 双可选缺席 = 未知不显示（E-4 事件型语义——诚实缩位）', () => {
@@ -7658,7 +7658,7 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'agent_end', status: 'completed' }); // 终帧：分母冻结 4.45s
     expect(io.bytes).toContain('674 tok/s'); // 修前红：同相位窗内持旧 '135'（run 后 tick 忙态门控零帧不自愈）——终帧失效现算 3000/4.45s ≈ 674
     expect(io.bytes).not.toContain('135 tok/s'); // 陈值不冻结为 run 终读数
-    expect(io.bytes).toContain('用量 3,000'); // 同排用量真值——速度与用量不再自相矛盾
+    expect(io.bytes).toContain('用量 3K'); // 同排用量真值——速度与用量不再自相矛盾
   });
 
   it('【sweep23-件4 修前红→回归锁】相位键独立锁：相位翻转 500ms 窗内即刷（删相位键=纯时间节流持旧相位值——既有面突变全绿不拦）', () => {
@@ -7780,10 +7780,10 @@ describe('TuiBackend footer 三行栈（V-4 注⑪ 笔3——行1 仪表/行2 �
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('a'.repeat(400)) }); // 估值 100 → 速度 50 tok/s；上下文 996+100 → 1.1K（R14 紧凑格式）
     const line = stripAnsi(io.bytes);
     // 整行1 连接序恰为六槽序（' · ' 连接——整行显示宽 71 < 80 无坍缩无损）
-    expect(line).toContain('Auto · 思考高 · glm-4.7 · 累计 500 · 50 tok/s · 上下文 1.1K / 1M · 剩 100%');
+    expect(line).toContain('Auto · 思考高 · glm-4.7 · 累计 500 · 50 tok/s · 上下文  1.1K / 1M · 剩 100%');
     // 各槽锚词相对位置严格右移（缺席 indexOf -1 即红——判别锚：调换速度/上下文 push 序本断言红）
     let at = -1;
-    for (const anchor of ['Auto', '思考高', 'glm-4.7', '累计 500', '50 tok/s', '上下文 1.1K / 1M · 剩 100%']) {
+    for (const anchor of ['Auto', '思考高', 'glm-4.7', '累计 500', '50 tok/s', '上下文  1.1K / 1M · 剩 100%']) {
       const next = line.indexOf(anchor, at + 1);
       expect(next).toBeGreaterThan(at);
       at = next;
@@ -8636,7 +8636,7 @@ describe('TuiBackend footer 扩容段（三反馈批B→V-4 注⑪ 翻档——�
     io.bytes = '';
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     clock.advance(1); // 泵帧
-    expect(stripAnsi(io.bytes)).toContain('⚙ 搜索文本 … · 本轮 50'); // 工具段后拼本轮段（' · ' 连接）
+    expect(stripAnsi(io.bytes)).toContain('⚙ 搜索文本 … · 本轮  50'); // 工具段后拼本轮段（' · ' 连接）
     expect(io.bytes).not.toContain('tok/s'); // 速度段退役（注⑪⑦——速度面归行1 笔3）
   });
 });
@@ -11517,7 +11517,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       partial: mixedSnapshot(['先想想'], ['你好']),
     });
     expect(stripAnsi(io.bytes)).not.toContain('• 生成中');
-    expect(stripAnsi(io.bytes)).toContain('本轮 5');
+    expect(stripAnsi(io.bytes)).toContain('本轮   5');
     io.bytes = '';
     // message_end 携 toolCall → 立即恢复态①「正在对话中」（R80 恢复判据）
     emit(backend, {
@@ -11667,19 +11667,19 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     emit(backend, { type: 'message_start', role: 'assistant' });
     io.bytes = '';
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('你') });
-    expect(stripAnsi(io.bytes)).toContain('本轮 1'); // CJK 1 token/字（首快照全量）
+    expect(stripAnsi(io.bytes)).toContain('本轮   1'); // CJK 1 token/字（首快照全量）
     io.bytes = '';
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('你好世界') });
-    expect(stripAnsi(io.bytes)).toContain('本轮 4'); // 差分 +3（非重算形）
+    expect(stripAnsi(io.bytes)).toContain('本轮   4'); // 差分 +3（非重算形）
     io.bytes = '';
     // message_end 真值校正：output = 50 顶替估值（单次收敛）
     emit(backend, { type: 'message_end', message: usageMsg(100) });
-    expect(stripAnsi(io.bytes)).toContain('本轮 50');
+    expect(stripAnsi(io.bytes)).toContain('本轮  50');
     io.bytes = '';
     // 下一 turn 起跑：reset 重建基线（agent_start fresh 清账 + message_start 复位）
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('新') });
-    expect(stripAnsi(io.bytes)).toContain('本轮 1'); // 前轮账已清——差分从零重计
+    expect(stripAnsi(io.bytes)).toContain('本轮   1'); // 前轮账已清——差分从零重计
   });
 
   it('态③ 重试倒计时：retry_wait_start → 「重试中 第 n/N 次 · Ns 后」+ 活动指示持续推帧', () => {
@@ -16149,7 +16149,7 @@ describe('R80 流式期隐藏任务状态行与 footer streamingTurnUsage 尾注
     expect(frame).toContain('流式首行输出');
     expect(frame).not.toContain('生成中');
     expect(frame).toContain('Auto');
-    expect(frame).toContain('本轮 6'); // 6 个 CJK 字符 → 本轮 6 在 footer 行 1 尾注呈现
+    expect(frame).toContain('本轮   6'); // 6 个 CJK 字符 → 本轮 6 在 footer 行 1 尾注呈现
   });
 
   it('纯思考期（无文本尾行）任务状态行仍在场且显示思考活头', () => {
@@ -17675,7 +17675,7 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     backend.stop();
   });
 
-  it('用量行与 /usage 同源数值相等（/status Token 用量 total == compact(input+output)；/usage 非缓存合计 == formatCount(input+output)）', () => {
+  it('用量行与 /usage 同源数值相等（/status Token 用量 total == compact(input+output)；/usage 非缓存合计 == 紧凑形(input+output)）', () => {
     const summary = {
       turns: 3,
       input: 1_500,
@@ -17695,8 +17695,13 @@ describe('R87 /status `c` 键复制（07 篇 L293 排版批注——writeClipboa
     expect(statusRow.slice(statusRow.indexOf(':') + 1).trim()).toBe('2K total（1.5K input + 500 output）');
     expect(formatTokensCompact(summary.input + summary.output)).toBe('2K');
     const usageRow = usageLines.find((line) => line.startsWith('  非缓存合计:'))!;
-    expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2,000'); // formatCount 同数
-    expect(usageLines.find((line) => line.startsWith('  合计（含缓存）:'))!.endsWith('11,000')).toBe(true);
+    expect(usageRow.slice(usageRow.indexOf(':') + 1).trim()).toBe('2K'); // 紧凑形同数（修前红：千位分组「2,000」）
+    // 合计行整串等值（值列补齐空格随行锁——07 篇 L278 快照位不补位的判别锁：补位形是「    11K」；
+    // 此前的 endsWith('11K') 对补位形同样成立、不具判别力）
+    const totalRow = '  合计（含缓存）:';
+    expect(usageLines.find((line) => line.startsWith(totalRow))).toBe(
+      `${totalRow}${' '.repeat(19 - stringWidth(totalRow))}11K`,
+    );
   });
 });
 
@@ -21749,5 +21754,250 @@ describe('宿主写盘 I/O 异常收敛律连带⑤：延后审批晋升路先�
     rig.pump();
     await expect(ask).resolves.toBe('approve');
     expect((backend as unknown as { stack: { size: number } }).stack.size).toBe(0);
+  });
+});
+
+/* ================= token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——活读数位定宽律 ①′） ================= */
+
+describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回执 / 累计槽 / 本轮尾段 / 上下文槽已用值）', () => {
+  /** 定制 output 的 assistant 消息（本轮 N 的真值读数取 output——与 usageMsg 同律） */
+  const outputMsg = (output: number): AgentMessage => ({
+    role: 'assistant',
+    content: [{ type: 'text', text: '答' }],
+    usage: { input: 50, output, cacheRead: 0, cacheWrite: 0, totalTokens: output + 50 },
+    stopReason: 'stop',
+    timestamp: 1,
+  });
+  const contextFooter = { modelLabel: 'm', cwdLabel: () => 'w' } as const;
+
+  it('【修前红】轮末成功回执「✓ 用量」取紧凑形、头符钉住（12345 → 12.3K；修前千位分组「12,345」）', () => {
+    const { io, backend } = makeBackend();
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'message_end', message: usageMsg(12_345) });
+    emit(backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
+    io.bytes = '';
+    emit(backend, { type: 'agent_end', status: 'completed' });
+    expect(io.bytes).toContain('✓ 用量 12.3K'); // 头符与用量同串（误删 ✓ 即红）
+    expect(io.bytes).not.toContain('✓ 用量 12,345');
+  });
+
+  it('【修前红】累计槽取紧凑形 + 定宽形（28,398 → 28.4K 不补 / 1,100 → ` 1.1K` 补 1 / 999,499 → 999K 不补 / 999,500 → `   1M` 补 3）', () => {
+    const cases: readonly (readonly [number, string])[] = [
+      [28_398, '累计 28.4K'],
+      [1_100, '累计  1.1K'],
+      [999_499, '累计 999K'],
+      [999_500, '累计    1M'],
+    ];
+    for (const [spent, text] of cases) {
+      const { io, backend } = makeBackend({
+        footer: { tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读' }), sessionSpent: () => spent },
+      });
+      emit(backend, { type: 'agent_start' });
+      emit(backend, { type: 'agent_end', status: 'completed' });
+      expect(io.bytes, `spent=${spent}`).toContain(text);
+      expect(io.bytes, `spent=${spent} 零千位分组形`).not.toMatch(/累计\s+[\d,]+,\d/);
+    }
+  });
+
+  it('【修前红】任务行「本轮」尾段与 R80 行 1 尾注同供数器同读数——取定宽形（12,345 → 12.3K；12,000 → `   12K`）', () => {
+    // 任务行尾段：message_end 真值收口后的工具相位（与既有「忙态任务行拼本轮段」用例同流程）
+    const task = makeInteractive({
+      sessionId: 's1',
+      footer: { tiers: () => ({ mode: 'Auto', thinking: '思考高', sandbox: '只读' }) },
+    });
+    emit(task.backend, { type: 'agent_start' });
+    emit(task.backend, { type: 'message_start', role: 'assistant' });
+    emit(task.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('答') });
+    emit(task.backend, { type: 'message_end', message: outputMsg(12_345) });
+    emit(task.backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
+    task.clock.advance(1);
+    task.io.bytes = '';
+    emit(task.backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
+    task.clock.advance(1);
+    expect(stripAnsi(task.io.bytes)).toContain('⚙ 搜索文本 … · 本轮 12.3K');
+    expect(stripAnsi(task.io.bytes)).not.toContain('12,345');
+    // R80 行 1 尾注：流式文本尾行落屏后任务行隐藏——估值 12,345 / 12,000 CJK 字 → 本轮 12.3K / 12K（去尾零致 3 列 → 补 2）
+    for (const [tokens, text] of [
+      [12_345, '本轮 12.3K'],
+      [12_000, '本轮   12K'],
+    ] as const) {
+      const { io, backend } = makeBackend({ sessionId: 's2', footer: contextFooter });
+      emit(backend, { type: 'agent_start' });
+      emit(backend, { type: 'message_start', role: 'assistant' });
+      io.bytes = '';
+      emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('字'.repeat(tokens)) });
+      expect(stripAnsi(io.bytes), `tokens=${tokens}`).toContain(text);
+    }
+  });
+
+  it('【修前红】上下文槽已用值取定宽形——其后 ` / <max> · 剩 N%` 不随已用值横移；舍入后 ≥ 3 位段不补位；二件套同取', () => {
+    const { io, backend } = makeBackend({ sessionId: SESSION, footer: contextFooter });
+    emit(backend, { type: 'context_usage', usedTokens: 1_100, maxTokens: 1_000_000 });
+    expect(io.bytes).toContain('上下文  1.1K / 1M · 剩 100%'); // 修前裸紧凑形「上下文 1.1K」（1.1K 去尾零致 4 列）
+    io.bytes = '';
+    emit(backend, { type: 'context_usage', usedTokens: 384_000, maxTokens: 1_000_000 });
+    expect(io.bytes).toContain('上下文 384K / 1M · 剩 62%'); // `100K`–`999K` 段整段 4 列——逐字不变
+    io.bytes = '';
+    emit(backend, { type: 'context_usage', usedTokens: 1_100 }); // 二件套（maxTokens 缺席）
+    expect(io.bytes).toContain('上下文  1.1K');
+    expect(io.bytes).not.toContain(' · 剩');
+  });
+
+  it('供数器直锁：turnTokensText = `本轮 ` + 定宽读数（位宽按 ①′ 参考规则对拍——<1K 档 3 列 / 舍入后 < 3 位段 5 列 / 舍入后 ≥ 3 位段 4 列）', () => {
+    const { backend } = makeBackend({ footer: contextFooter });
+    // 估值器以可控替身直替（白盒）：本锁只锁供数器的格式与位宽——估值器本体另有既有锁
+    // （「本轮 N 边跑边涨 + 真值校正」）；走真 message_update 逐值驱动要整帧渲染，覆盖率插桩下撞 15s
+    // 用例超时（CI 实红过）
+    let estimate = 0;
+    Object.defineProperty(backend, 'turnEstimator', {
+      value: { estimate: () => estimate },
+      configurable: true,
+    });
+    const textOf = (): string => (backend as unknown as { turnTokensText(): string }).turnTokensText();
+    /** ①′ 位宽参考规则（与包装件实现分立——以裸紧凑形的尾数位数判段） */
+    const expectedWidthOf = (tokens: number): number => {
+      if (tokens < 1_000) return 3;
+      const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
+      return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
+    };
+    const check = (tokens: number): string | null => {
+      estimate = tokens;
+      const text = textOf();
+      if (text !== `本轮 ${formatTokensCompactFixed(tokens)}`)
+        return `tokens=${tokens}：|${text}| ≠ |本轮 ${formatTokensCompactFixed(tokens)}|（供数器未取定宽形）`;
+      const width = stringWidth(text);
+      if (width !== 5 + expectedWidthOf(tokens))
+        return `tokens=${tokens} → |${text}|（宽 ${width} ≠ ${5 + expectedWidthOf(tokens)}）`;
+      return null;
+    };
+    // 态① 对照自证：供数器确在读估值器、且取定宽形（50 → `本轮  50`）；估值器回 0 = 尾段缺席
+    expect(check(50)).toBeNull();
+    expect(textOf()).toBe('本轮  50');
+    estimate = 0;
+    expect(textOf()).toBe('');
+    const bad: string[] = [];
+    const scan = (lo: number, hi: number, step: number): void => {
+      for (let n = lo; n <= hi && bad.length < 8; n += step) {
+        const miss = check(n);
+        if (miss !== null) bad.push(miss);
+      }
+    };
+    scan(1, 999, 1); // <1K 档全量
+    scan(1_000, 99_949, 7); // 舍入后 < 3 位段密采样
+    scan(99_950, 999_499, 997); // 舍入后 ≥ 3 位段
+    for (const n of [999_499, 999_500, 1_048_576, 99_949_999, 99_950_000, 999_499_999, 999_500_000, 2_500_000_000])
+      scan(n, n, 1);
+    expect(bad).toEqual([]);
+  });
+
+  it('累计槽同锁：读数 1 → 1,200,000——槽文本宽度按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化；其后速度槽与上下文槽文本恒定（起点随累计槽位内恒定）', () => {
+    let spent = 0;
+    const { backend } = makeBackend({
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '只读' }),
+        sessionSpent: () => spent,
+        modelLabel: 'm',
+        cwdLabel: () => 'w',
+      },
+    });
+    // 速度槽文本夹具钉死：原型 getter（settled 真值）以实例属性遮蔽——恒 '50 tok/s'
+    Object.defineProperty(backend, 'speedView', { value: 50, configurable: true });
+    // 上下文槽在场：已用 384K 属舍入后 ≥ 3 位段（不补位——与累计读数互不干扰）
+    emit(backend, { type: 'context_usage', usedTokens: 384_000, maxTokens: 1_000_000 });
+    const slotsOf = (): string[] => (backend as unknown as { instrumentSlots(): string[] }).instrumentSlots();
+    /** ①′ 位宽参考规则（与包装件实现分立） */
+    const expectedWidthOf = (tokens: number): number => {
+      if (tokens < 1_000) return 3;
+      const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
+      return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
+    };
+    // 夹具自证：五槽在场（模式 / 模型 / 累计 / 速度 / 上下文）且后随槽文本如下（防空转——后随槽缺席时「起点恒定」恒真）
+    spent = 500;
+    expect(slotsOf()).toEqual(['Auto', 'm', '累计 500', '50 tok/s', '上下文 384K / 1M · 剩 62%']);
+    const cumulativeOf = (slots: readonly string[]): string => slots.find((slot) => slot.startsWith('累计 ')) ?? '';
+    const followersOf = (slots: readonly string[]): string[] => slots.filter((slot) => !slot.startsWith('累计 '));
+    const bad: string[] = [];
+    const check = (n: number): void => {
+      spent = n;
+      const slots = slotsOf();
+      const cumulative = cumulativeOf(slots);
+      if (cumulative !== `累计 ${formatTokensCompactFixed(n)}` && bad.length < 8)
+        bad.push(`n=${n}：|${cumulative}| ≠ |累计 ${formatTokensCompactFixed(n)}|`);
+      // 前缀 `累计 ` 显示宽 5（CJK 2 列 × 2 + 空格 1）
+      if (stringWidth(cumulative) !== 5 + expectedWidthOf(n) && bad.length < 8)
+        bad.push(`n=${n}：累计槽宽 ${stringWidth(cumulative)} ≠ ${5 + expectedWidthOf(n)}`);
+      // 后随槽（模式 / 模型 / 速度 / 上下文）文本恒定——它们的起点只随累计槽宽度移动
+      if (followersOf(slots).join(' · ') !== 'Auto · m · 50 tok/s · 上下文 384K / 1M · 剩 62%' && bad.length < 8)
+        bad.push(`n=${n}：后随槽变动 |${slots.join(' · ')}|`);
+    };
+    // 全域步长 97 + 三处界 ±50 逐值（位内宽度恒定由包装件单元锁全量保证——此处锁槽文本与后随槽）
+    for (let n = 1; n <= 1_200_000; n += 97) check(n);
+    for (const bound of [1_000, 99_950, 999_500]) for (let n = bound - 50; n <= bound + 50; n++) check(n);
+    // 三界两侧的一次性变化（3 → 5 / 5 → 4 / 4 → 5）
+    const cumulativeWidthAt = (n: number): number => {
+      spent = n;
+      return stringWidth(cumulativeOf(slotsOf()));
+    };
+    expect([cumulativeWidthAt(999), cumulativeWidthAt(1_000)]).toEqual([8, 10]); // 3 → 5
+    expect([cumulativeWidthAt(99_949), cumulativeWidthAt(99_950)]).toEqual([10, 9]); // 5 → 4（分位界）
+    expect([cumulativeWidthAt(999_499), cumulativeWidthAt(999_500)]).toEqual([9, 10]); // 4 → 5
+    expect(bad).toEqual([]);
+  });
+
+  it('上下文槽已用值同锁：已用 1 → 1,200,000——槽文本 = `上下文 ` + 定宽已用 + 静态上限段，` / ` 起点按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化（三件套与二件套两形）', () => {
+    // 流中估值窗门控开 + 估值器以可控替身直替（白盒）：已用 = settled(1) + 估值——
+    // 只锁上下文槽供数位的格式与位宽，不走流式渲染路（覆盖率插桩下的耗时防线）
+    let estimate = 0;
+    const rig = (withMax: boolean) => {
+      const made = makeBackend({ sessionId: SESSION, footer: contextFooter });
+      emit(
+        made.backend,
+        withMax
+          ? { type: 'context_usage', usedTokens: 1, maxTokens: 1_000_000 }
+          : { type: 'context_usage', usedTokens: 1 },
+      );
+      Object.defineProperty(made.backend, 'turnEstimator', { value: { estimate: () => estimate }, configurable: true });
+      Object.defineProperty(made.backend, 'contextStreamLive', { value: true, writable: true, configurable: true });
+      return made.backend as unknown as { contextSlotText(): string };
+    };
+    const threePiece = rig(true);
+    const twoPiece = rig(false);
+    /** ①′ 位宽参考规则（与包装件实现分立） */
+    const expectedWidthOf = (tokens: number): number => {
+      if (tokens < 1_000) return 3;
+      const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
+      return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
+    };
+    const textAt = (used: number, slot: { contextSlotText(): string }): string => {
+      estimate = used - 1;
+      return slot.contextSlotText();
+    };
+    /** ` / ` 起点列 = 前缀 `上下文 `（显示宽 7——CJK 3 字 × 2 列 + 空格）+ 已用读数位宽；无上限段 = -1 */
+    const slashStartOf = (used: number): number => {
+      const text = textAt(used, threePiece);
+      const at = text.indexOf(' / ');
+      return at < 0 ? -1 : stringWidth(text.slice(0, at));
+    };
+    // 在场自证（防空转）：三件套与二件套各一——已用 1100 → ` 1.1K`（补 1 空格）
+    expect(textAt(1_100, threePiece)).toBe('上下文  1.1K / 1M · 剩 100%');
+    expect(textAt(1_100, twoPiece)).toBe('上下文  1.1K');
+    const bad: string[] = [];
+    const check = (used: number): void => {
+      const three = textAt(used, threePiece);
+      if (!three.startsWith(`上下文 ${formatTokensCompactFixed(used)} / 1M · 剩 `) && bad.length < 8)
+        bad.push(`used=${used}：|${three}| 前缀 / 上限段不符`);
+      if (slashStartOf(used) !== 7 + expectedWidthOf(used) && bad.length < 8)
+        bad.push(`used=${used}：\` / \` 起点 ${slashStartOf(used)} ≠ ${7 + expectedWidthOf(used)}`);
+      const two = textAt(used, twoPiece);
+      if (two !== `上下文 ${formatTokensCompactFixed(used)}` && bad.length < 8)
+        bad.push(`used=${used}：二件套 |${two}|`);
+    };
+    for (let used = 1; used <= 1_200_000; used += 97) check(used);
+    for (const bound of [1_000, 99_950, 999_500]) for (let used = bound - 50; used <= bound + 50; used++) check(used);
+    // 三界两侧的一次性变化（3 → 5 / 5 → 4 / 4 → 5）：其后上限段起点随之一变
+    expect([slashStartOf(999), slashStartOf(1_000)]).toEqual([10, 12]);
+    expect([slashStartOf(99_949), slashStartOf(99_950)]).toEqual([12, 11]);
+    expect([slashStartOf(999_499), slashStartOf(999_500)]).toEqual([11, 12]);
+    expect(bad).toEqual([]);
   });
 });

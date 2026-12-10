@@ -17,6 +17,7 @@ import {
   StatusViewer,
   statusText,
 } from './status-viewer.js';
+import { contextRemainingPercent, formatTokensCompact, formatTokensCompactFixed } from './usage-viewer.js';
 import type { StatusPanelData } from './status-viewer.js';
 
 /** key 事件夹具 */
@@ -107,7 +108,7 @@ describe('buildStatusLines 行集构造（纯函数——R87 FieldFormatter 形�
     expect(buildStatusLines({ ...DATA, todaySpent: 0 }).every((line) => !line.startsWith('  今日:'))).toBe(true);
     const lines = buildStatusLines({ ...DATA, todaySpent: 12_345 });
     const todayLine = rowOf(lines, '今日')!;
-    expect(valueOf(todayLine)).toBe('12,345'); // formatCount 千位分组单源
+    expect(valueOf(todayLine)).toBe('12.3K'); // 紧凑形单源 formatTokensCompact（07 篇 L278——修前红：千位分组「12,345」）
     const turnsIdx = indexOfRow(lines, '轮次');
     const envIdx = lines.indexOf('── 环境 ──');
     const todayIdx = lines.indexOf(todayLine);
@@ -316,6 +317,32 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
       ),
     ).toBe(false);
     expect(buildStatusLines(DATA).some((line) => line === '── 用量 ──')).toBe(false);
+  });
+
+  it('【判别锁】快照位不补位——今日 / Token 用量（值段 + 括注两读数）/ 上下文（已用 + 上限）整串等值（07 篇 L278 ⑤(a)；夹具五读数全取补位类）', () => {
+    // 上条经 valueOf 取值——剥前导空格、对「数前补位」不具判别力；本条整串等值（值列取本卡实算）。
+    // 夹具：1,100 → `1.1K`（补 1）/ 2,000 → `2K`（补 3）/ 12,000 → `12K`（补 2）/ 20,000 → `20K`（补 2）
+    // ——定宽形逐读数前多出前导空格，整串必不等
+    const data: StatusPanelData = {
+      ...DATA,
+      todaySpent: 1_100,
+      tokenUsage: { input: 1_100, output: 2_000 },
+      context: { used: 12_000, max: 20_000 },
+    };
+    const fields = buildStatusFields(data);
+    const lines = fields.lines;
+    const expectRow = (label: string, value: string): void => {
+      const line = rowOf(lines, label);
+      const valueCol = fields.fieldAt(lines.indexOf(line!))?.valueCol;
+      const head = `  ${label}:`;
+      expect(line).toBe(head + ' '.repeat(valueCol! - stringWidth(head)) + value);
+    };
+    expectRow('今日', '1.1K');
+    expectRow('Token 用量', '3.1K total（1.1K input + 2K output）');
+    expectRow('上下文', `剩 ${contextRemainingPercent(12_000, 20_000)}% · 12K / 20K`);
+    // 夹具自证：五读数在两形下逐个不同串（否则本条对补位不具判别力）
+    for (const n of [1_100, 2_000, 3_100, 12_000, 20_000])
+      expect(formatTokensCompactFixed(n), `n=${n}`).not.toBe(formatTokensCompact(n));
   });
 });
 

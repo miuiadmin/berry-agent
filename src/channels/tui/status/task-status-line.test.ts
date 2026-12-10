@@ -33,6 +33,7 @@ import { describe, expect, it } from 'vitest';
 import { CellGrid, colorRgb, colorRgbOf, ellipsize, stringWidth } from '../../engine/index.js';
 import { DARK_PALETTE, DEFAULT_THEME, overlayBoard, resolveTheme } from '../theme/index.js';
 import { formatElapsedCompact } from '../../../contracts/index.js';
+import { formatTokensCompactFixed } from '../panels/usage-viewer.js';
 import {
   TaskStatusLine,
   STATUS_DETAILS_MAX_LINES,
@@ -1325,5 +1326,182 @@ describe('思考相位任务行稳定呈现律（07 篇 L271 批注 2026-12-09�
     expect(rowOf(line, 12)).toBe('• 生成中');
     line.enterRetry(1, 3, p.now() + 3_000);
     expect(rowOf(line, 22)).toBe('• 重试中 第 1/3 次');
+  });
+});
+
+describe('活读数位定宽律（07 篇 L278 批注 2026-12-09 token 计数一律紧凑形 ①′——「本轮」尾段定宽）', () => {
+  const HEAD = '正在对话中';
+  /** 思考相位长活头（40 个 CJK 字 = 80 列 > 保整阈——律三「活头先让」形） */
+  const LONG_HEAD = '先梳理调用链再核对边界条件与并发窗口下的状态迁移逐项验证后给出结论与遗留风险清单';
+  const PAREN = ' (1m 02s · 按 ESC 取消对话)';
+  const PREFIX = ' · 本轮 ';
+  const H = 16; // 思考相位活头保整阈（律三——件内常量 THINKING_HEADER_KEEP_COLS 的规范值）
+  const w = stringWidth;
+
+  /** 三段读数位宽（①′）：<1K 档 3 列；舍入后 < 3 位段 5 列；舍入后 ≥ 3 位段 4 列 */
+  const SEGMENTS = [
+    { name: '<1K 档', width: 3, tokens: [1, 50, 350, 999] },
+    { name: '舍入后 < 3 位段', width: 5, tokens: [1_000, 1_100, 1_234, 12_345, 99_949] },
+    { name: '舍入后 ≥ 3 位段', width: 4, tokens: [99_950, 123_000, 384_000, 999_499] },
+  ] as const;
+
+  /** 临界宽 W*（恰容该位宽的定宽尾段——按结构定义算术现算，不由实现输出反推）：
+   *  工作态 = 2 + 头宽 + 尾段宽 + 括号段宽；思考态 = 2 + H + 尾段宽 + 括号段宽 */
+  const criticalWidth = (thinking: boolean, digitWidth: number): number =>
+    2 + (thinking ? H : w(HEAD)) + w(PREFIX) + digitWidth + w(PAREN);
+
+  interface LayoutLike {
+    readonly leading: string;
+    readonly header: string;
+    readonly trailer: string;
+    readonly paren: string;
+  }
+  /** 速构：可变读数的供数器（与后端 turnTokensText 同式——`本轮 ` + 定宽读数） */
+  function lineOf(thinking: boolean): { line: TaskStatusLine; setTokens(n: number): void } {
+    let tokens = 0;
+    const line = new TaskStatusLine(
+      makeProviders({
+        elapsedMs: () => 62_000,
+        interruptHint: () => '按 ESC 取消对话',
+        turnTokensText: () => `本轮 ${formatTokensCompactFixed(tokens)}`,
+      }),
+    );
+    if (thinking) {
+      line.enterThinking();
+      line.setThinkingHeader(LONG_HEAD);
+    } else {
+      line.enterWorking();
+    }
+    return {
+      line,
+      setTokens(n) {
+        tokens = n;
+      },
+    };
+  }
+  const layoutOf = (line: TaskStatusLine, width: number): LayoutLike =>
+    (line as unknown as { layout(w: number): LayoutLike }).layout(width);
+  const parenStart = (l: LayoutLike): number => w(`• ${l.leading}${l.header}${l.trailer}`);
+
+  it('夹具自证：活头宽 > 保整阈；括号段 27 列；三段临界宽 50/51/52（工作态）与 56/57/58（思考态）', () => {
+    expect(w(LONG_HEAD)).toBeGreaterThan(H);
+    expect(w(PAREN)).toBe(27);
+    expect([3, 5, 4].map((d) => criticalWidth(false, d))).toEqual([50, 52, 51]);
+    expect([3, 5, 4].map((d) => criticalWidth(true, d))).toEqual([56, 58, 57]);
+  });
+
+  it('【修前红·定宽律】括号段起点在位内恒定：两相位 × 各段临界宽与宽屏 80 × 三段读数逐值（批量断言 + 在场形自证）', () => {
+    const bad: string[] = [];
+    for (const thinking of [false, true]) {
+      const { line, setTokens } = lineOf(thinking);
+      for (const seg of SEGMENTS) {
+        const star = criticalWidth(thinking, seg.width);
+        for (const width of [star, 80]) {
+          const starts = new Set<number>();
+          for (const tokens of seg.tokens) {
+            setTokens(tokens);
+            const layout = layoutOf(line, width);
+            // 在场形自证（防空转）：临界宽与宽屏处尾段、括号段皆在
+            if ((layout.trailer === '' || layout.paren === '') && bad.length < 8)
+              bad.push(
+                `${thinking ? '思考' : '工作'}态 w=${width} tokens=${tokens}：尾段${layout.trailer === '' ? '缺' : '在'} 括号段${layout.paren === '' ? '缺' : '在'}`,
+              );
+            starts.add(parenStart(layout));
+          }
+          if (starts.size !== 1)
+            bad.push(
+              `${thinking ? '思考' : '工作'}态 w=${width} ${seg.name}：括号段起点 ${[...starts].join('/')}（须恰 1 个）`,
+            );
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('三段起点互异（档切换与跨分位界各一次性变化）+ 跨分位界处尾段在临界宽 W*−1 回场是律文允许的一次性翻转', () => {
+    const startsAt = (thinking: boolean, tokens: number, width: number): number =>
+      parenStart(
+        layoutOf(
+          (() => {
+            const l = lineOf(thinking);
+            l.setTokens(tokens);
+            return l.line;
+          })(),
+          width,
+        ),
+      );
+    expect(startsAt(false, 350, 80)).toBe(startsAt(false, 999, 80));
+    expect(startsAt(false, 1_234, 80)).toBe(startsAt(false, 99_949, 80));
+    expect(startsAt(false, 123_000, 80)).toBe(startsAt(false, 999_499, 80));
+    expect(startsAt(false, 999, 80)).toBeLessThan(startsAt(false, 1_234, 80));
+    expect(startsAt(false, 123_000, 80)).toBeLessThan(startsAt(false, 1_234, 80));
+    // 跨分位界：99,949 → `99.9K`（补到 5 列，尾段 13）→ 99,950 `100K`（4 列，尾段 12）；
+    // 工作态宽 51（= 5 列位临界宽 52 − 1）处前者尾段让、后者回场——一次性翻转，非抖动
+    const { line, setTokens } = lineOf(false);
+    setTokens(99_949);
+    expect(layoutOf(line, 51).trailer).toBe('');
+    expect(layoutOf(line, 51).paren).not.toBe('');
+    setTokens(99_950);
+    expect(layoutOf(line, 51).trailer).toBe(` · 本轮 100K`);
+  });
+
+  it('【守栏·防空转】在场形：临界宽 W*−1 处舍入后 < 3 位段读数下尾段缺而括号段在；<1K 档与舍入后 ≥ 3 位段读数下尾段仍在（两相位）', () => {
+    for (const thinking of [false, true]) {
+      const { line, setTokens } = lineOf(thinking);
+      const star = criticalWidth(thinking, 5);
+      expect(star).toBe(thinking ? 58 : 52);
+      setTokens(12_345);
+      expect(layoutOf(line, star).trailer).not.toBe('');
+      expect(layoutOf(line, star).paren).not.toBe('');
+      expect(layoutOf(line, star - 1).trailer).toBe('');
+      expect(layoutOf(line, star - 1).paren).not.toBe('');
+      setTokens(350);
+      expect(layoutOf(line, star - 1).trailer).not.toBe('');
+      expect(layoutOf(line, star - 1).paren).not.toBe('');
+      setTokens(123_000);
+      expect(layoutOf(line, star - 1).trailer).not.toBe('');
+      expect(layoutOf(line, star - 1).paren).not.toBe('');
+    }
+  });
+
+  it('【守栏·18 格补】各段自身临界宽 W*−1：该段读数下尾段缺而括号段在（两相位 × 三段——补齐 ⑤(e) 18 格中此前未入锁的 4 格）', () => {
+    // ⑤(e) 18 格 = 两相位 × 三段 × {临界宽 W*、宽屏 80、临界宽 W*−1}：
+    // 「修前红·定宽律」覆盖前两列（12 格）、「守栏·防空转」覆盖 5 列位段 W*−1（2 格），
+    // 余 4 格（<1K 档与舍入后 ≥ 3 位段各自的 W*−1 × 两相位）由本测补齐；
+    // 并按段内全部夹具读数逐值断言——同段读数格式化宽相等，让位行为必须一致。
+    const bad: string[] = [];
+    for (const thinking of [false, true]) {
+      for (const seg of SEGMENTS) {
+        const { line, setTokens } = lineOf(thinking);
+        const star = criticalWidth(thinking, seg.width);
+        for (const tokens of seg.tokens) {
+          setTokens(tokens);
+          const layout = layoutOf(line, star - 1);
+          // 段内任一读数在自身 W*−1 处：定宽尾段让位（缺）、括号段仍在（括号段不参与让位）
+          if (layout.trailer !== '' || layout.paren === '')
+            bad.push(
+              `${thinking ? '思考' : '工作'}态 ${seg.name} w=${star - 1} tokens=${tokens}：` +
+                `尾段${layout.trailer === '' ? '缺' : `在（${layout.trailer}）`} ` +
+                `括号段${layout.paren === '' ? '缺' : '在'}`,
+            );
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('尾段文本 = ` · 本轮 ` + 定宽读数（与后端 turnTokensText 同式）', () => {
+    const { line, setTokens } = lineOf(false);
+    for (const [tokens, trailer] of [
+      [350, ' · 本轮 350'],
+      [50, ' · 本轮  50'],
+      [1_100, ' · 本轮  1.1K'],
+      [12_000, ' · 本轮   12K'],
+      [100_000, ' · 本轮 100K'],
+      [999_500, ' · 本轮    1M'],
+    ] as const) {
+      setTokens(tokens);
+      expect(layoutOf(line, 80).trailer, `tokens=${tokens}`).toBe(trailer);
+    }
   });
 });

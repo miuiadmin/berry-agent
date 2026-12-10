@@ -33,6 +33,12 @@ export interface ObsEventsFace {
 export interface ObsNotifyFace {
   /** 一次性通知（level 三档子集——success 档与告警语义无关不收） */
   notify(message: string, opts?: { level?: 'info' | 'warn' | 'error' }): void;
+  /**
+   * token 花销读数的格式化器（告警文案「当前小时 token 花销 <N>」的 N 经它格式化——07 篇 L278
+   * token 计数一律紧凑形：宿主装配位注入 `formatTokensCompact`；本件不新增 channels 边）。
+   * 阈值数是用户配置的精确值——不经本位（维持原值）。
+   */
+  formatTokens(n: number): string;
 }
 
 /** 观众探针面（结构兼容 ctx.ui.hasAudience——无观众跳过评估且不耗冷却） */

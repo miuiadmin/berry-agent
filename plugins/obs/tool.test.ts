@@ -52,7 +52,7 @@ function makeService(rows: SessionEvent[]): ObsService {
   service = createObsService({
     dbPath: join(dir, 'rollup.db'),
     events: new FixedEvents(rows),
-    notify: { notify: () => {} },
+    notify: { notify: () => {}, formatTokens: (n) => String(n) },
     audience: { hasAudience: () => false },
     refreshMs: 0,
     clock: () => nowMs,

@@ -768,6 +768,17 @@ export function countRunningTasksForQuit(input: CountRunningTasksInput): number 
 }
 
 /**
+ * 退出收尾摘要用量行（R-10——出屏后 stdout 直写；纯函数供直锁）：
+ * `用量：<入> 入 · <出> 出 · <缓存读> 缓存读 · <轮> 轮[ · <费用> <币种>]`
+ * token 值取**不补位**的紧凑形（07 篇 L278 token 计数一律紧凑形 ⑤(d)——退出摘要是一次性
+ * 快照、非活读数位，不在 ①′ 活读数位定宽律射程）；费用段无上报缺席（/usage 费用行同形）。
+ */
+export function formatExitUsageLine(usage: ReturnType<typeof foldSessionUsage>): string {
+  const costSeg = usage.currency !== null ? ` · ${usage.cost.toFixed(4)} ${usage.currency}` : '';
+  return `用量：${formatTokensCompact(usage.input)} 入 · ${formatTokensCompact(usage.output)} 出 · ${formatTokensCompact(usage.cacheRead)} 缓存读 · ${usage.turns} 轮${costSeg}`;
+}
+
+/**
  * TUI 主入口。阻塞至用户退出（ctrl+d 空框）或异常；返回进程退出码。
  */
 export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
@@ -1489,14 +1500,9 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     ): string | undefined => {
       const parts: string[] = [];
       if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
-        const cw = model.contextWindow;
-        parts.push(
-          cw >= 1_000_000
-            ? `${Math.round(cw / 100_000) / 10}M 上下文`
-            : cw >= 1_000
-              ? `${Math.round(cw / 1_000)}K 上下文`
-              : `${cw} 上下文`,
-        );
+        // 窗口数取紧凑形单源（07 篇 L278 token 计数一律紧凑形 ②(h)）——与行 1 上下文槽的
+        // 窗读数同式（8,192 → 8.19K、1,048,576 → 1.05M）；此前本地散拷格式器取整（8K / 1M）
+        parts.push(`${formatTokensCompact(model.contextWindow)} 上下文`);
       }
       if (model.reasoning === true) parts.push('支持思考');
       if (customChannel && typeof model.baseUrl === 'string' && model.baseUrl.length > 0) {
@@ -4002,11 +4008,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // 缺席守卫（turns ∧ totalTokens 双零 = 空壳会话）两行皆不推（零轮会话
     // 续接无意义不导流——诚实缺席）；费用段无上报缺席（/usage 费用行同形）
     if (exitCode === 0 && exitSummary !== undefined && exitSummary.usage.totalTokens > 0) {
-      const u = exitSummary.usage;
-      const costSeg = u.currency !== null ? ` · ${u.cost.toFixed(4)} ${u.currency}` : '';
-      process.stdout.write(
-        `用量：${formatTokensCompact(u.input)} 入 · ${formatTokensCompact(u.output)} 出 · ${formatTokensCompact(u.cacheRead)} 缓存读 · ${u.turns} 轮${costSeg}\n`,
-      );
+      // 用量行词面单源 = formatExitUsageLine（纯函数——07 篇 L278 ⑤(d) 不变位直锁）
+      process.stdout.write(`${formatExitUsageLine(exitSummary.usage)}\n`);
       // 续接行 cyan 高亮（退出后无主题面——固定色码不引 TUI 主题键）。官形
       //（2026-12-07 规范先行批注——07 篇 L349 行尾「续接行官形勘正」）：「继续会话：
       // berry sessions resume <聚焦会话完整 id>」——整行照抄即用（sessions resume 按

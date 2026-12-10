@@ -35,6 +35,7 @@ import type { MemoryLlmFace } from '../../plugins/memory/index.js';
 import type { GoalSummarizerFace } from '../../plugins/goal/index.js';
 import type { GoalService } from '../../plugins/goal/index.js';
 import type { RewindForkFace, SessionContextFace } from '../../plugins/checkpoint/index.js';
+import type { ObsNotifyFace } from '../../plugins/obs/index.js';
 import { gitSummary } from '../../plugins/exec/index.js';
 import type { GitSummary, SpawnPipeline } from '../../plugins/exec/index.js';
 import type {
@@ -83,7 +84,7 @@ import {
 } from '../conversation/index.js';
 // 工具渲染器注册表受理真源（收官批③——ctx.ui.registerRenderer 委派位；与
 // TUI 消费位 lookupToolRenderer 同册两钉——channels 模块级单册）
-import { foldErrorText, registerToolRenderer } from '../channels/index.js';
+import { foldErrorText, formatTokensCompact, registerToolRenderer } from '../channels/index.js';
 import { createWorktreeService } from '../tools/index.js';
 import type { CorePluginReference } from './loader.js';
 import { hostPackageRoot } from './loader.js';
@@ -287,6 +288,21 @@ export interface AssemblySuccess {
    * （28 席 DAG 零新边：channels 不 import persist，face 真源只经装配到达）。
    */
   readonly inputHistory: InputHistoryFace;
+}
+
+/**
+ * obs 通知面装配（03 篇 §10「告警只通知不执法」的唯一出口——经 `channels.notify` 的 obs 源）。
+ * token 花销读数的格式化器由本位注入（07 篇 L278 token 计数一律紧凑形 ②(g)：
+ * `ObsNotifyFace.formatTokens` 必填；格式化单源在 channels，obs 件 deps 不新增边——
+ * 宿主装配位带到位；缺省回退字面量在 core-plugins 取恒等形）。
+ */
+export function obsNotifyFaceOf(channels: {
+  notify(source: string, message: string, opts?: { level?: 'info' | 'warn' | 'error' }): void;
+}): ObsNotifyFace {
+  return {
+    notify: (message, opts) => channels.notify('obs', message, opts),
+    formatTokens: formatTokensCompact,
+  };
 }
 
 /** 宿主装配序主入口（async——装载管线内含 jiti ESM 求值） */
@@ -1567,9 +1583,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
               // （core-plugins 诚实缺席律既有语义零新面；ephemeral 会话
               // obs_query 缺席随主闸语义；与件2 写侧门控同笔互引一致）
               ...(runtimeNow.memory ? {} : { obsEvents: runtimeNow.persistence.store }),
-              obsNotify: {
-                notify: (message, opts) => stack.channels.notify('obs', message, opts),
-              },
+              obsNotify: obsNotifyFaceOf(stack.channels),
               obsAudience: { hasAudience: () => stack.channels.hasAudience() },
               // issue 五位：state = store_state 三法真身直传（不自建账本——
               // 宪章二）；budget = 04 §5 日池判适配（background 档——停靠不
