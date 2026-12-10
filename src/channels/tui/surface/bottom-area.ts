@@ -67,7 +67,7 @@ export interface BottomLayout {
   readonly popup: Region | null;
   /** 状态行三行栈矩形（`status` 段——高即 `budget.status` 1..2；行 3 JobPanel 不在此内） */
   readonly status: Region | null;
-  /** 底栈带末段（composer 之下顺序流的末段——通常即状态行；审批面板 / JobPanel 在场时为其矩形），供光标让位与查找投影 */
+  /** 底栈带末段（composer 之下顺序流的末段——通常即状态行；审批面板 / JobPanel / 工具进度面板在场时为其矩形），供光标让位与查找投影 */
   readonly footer: Region | null;
   /** Centered 对话框矩形（宽 `min(72, max(min(w, 8), w - 4))`，高 `min(desiredHeight, area.height)`，居中于 `area`） */
   readonly dialog: Region | null;

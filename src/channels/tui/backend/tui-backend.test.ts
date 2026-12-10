@@ -2086,6 +2086,9 @@ describe('TuiBackend 阻塞四件（浮层面板呈现）', () => {
 // 律/键路由/排队 FIFO 零变化（呈现位迁移非交互语义迁移）；补全弹层已随
 // 2026-10-10 Codex 样式复刻批 R-6 迁编辑器下方弹出位（段序：编辑器 → 弹层 →
 // ask 行/应答段；fixed-budget 梯不动——牺牲序不变）。
+// 2026-12-10 用户令随动：工具进度面板自本段所述「footer 之上」翻为底栈带最底行
+// （段序：编辑器 → 状态行 → 审批 → JobPanel → **工具进度面板**——07 篇同日批注）；
+// 本注释其余形制为历史记录，现行段序以 `layoutFixed` 与 `段序` 回归锁为准。
 describe('TuiBackend 应答段底部迁移（07 §4.3 呈现位翻档——面板/ask 行居编辑器下方）', () => {
   /**
    * 屏上行序取证（行序断言辅助）：差分帧序 ≠ 屏上行序（增量帧只重写变更
@@ -2761,6 +2764,43 @@ describe('TuiBackend 工具进度面板（件 5）', () => {
     emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
     expect(io.bytes).not.toContain('• 搜索文本'); // 建档无行——工具名只进状态行
     expect(stripAnsi(io.bytes)).toContain('⚙ 搜索文本 …');
+  });
+
+  // 2026-12-10 用户令（屏面行序回归锁——修前红）：工具进度面板位于状态行与 JobPanel 之下。
+  // 差分帧序 ≠ 屏上行序——resize 全量重画帧（\x1b[2J 起）内文本序即屏上行序（同「应答段
+  // 底部迁移」取证法）。状态行锚取行 2 沙箱原词（忙态教学位换 busy 文案、不可作锚）。
+  it('段序在屏：状态行 → JobPanel → 工具进度面板（修前红：工具面板夹在输入框与状态行之间）', () => {
+    const jobs: JobEntry[] = [
+      { id: 'job-1', name: '后台探查', kind: 'subagent', owner: SESSION, status: 'running', startedAt: 0 },
+    ];
+    const { io, backend, clock } = makeInteractive({
+      sessionId: SESSION,
+      footer: {
+        tiers: () => ({ mode: 'Auto', thinking: null, sandbox: '工作区写' }),
+        cwdLabel: () => 'berry-agent',
+      },
+      jobs: { running: () => jobs, list: () => jobs },
+    });
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'tool_execution_start', toolCallId: 't1', name: 'grep', arguments: {} });
+    emit(backend, { type: 'tool_execution_update', toolCallId: 't1', update: '扫描中' });
+    clock.advance(1);
+    io.emitResize(); // 全量重画帧（75ms 尾随防抖——flush 推到点）
+    clock.advance(75);
+    let clearIdx = -1;
+    for (let i = io.frames.length - 1; i >= 0; i--) {
+      if (io.frames[i]!.includes('\x1b[2J')) {
+        clearIdx = i;
+        break;
+      }
+    }
+    const frame = io.frames.slice(clearIdx).join('');
+    const statusAt = frame.indexOf('工作区写'); // 状态行行 2（沙箱原词）
+    const jobsAt = frame.indexOf('后台探查');
+    const toolAt = frame.indexOf('• 搜索文本');
+    expect(statusAt).toBeGreaterThanOrEqual(0);
+    expect(jobsAt).toBeGreaterThan(statusAt); // JobPanel 在状态行之下
+    expect(toolAt).toBeGreaterThan(jobsAt); // 工具进度面板为屏底末段（修前红：位在编辑器与状态行之间）
   });
 });
 
@@ -10884,6 +10924,28 @@ describe('layoutFixed 纯函数（R69——恒满高族按帽式取满高 → �
       else if (key === 'total') expect(result.layout.total).toBe(value);
       else expect(heightOf(key), `段 ${key} 高`).toBe(value);
     }
+  });
+
+  // 2026-12-10 用户令回归锁（修前红）：工具进度面板段序——底栈带最底行。
+  // 修前段序 = editor → tool → status → jobs（工具面板夹在输入框与状态行之间——
+  // 用户令「输入框下面不是还有一个显示各种状态的地方吗？应该放在最底下哦」）；
+  // 修后 = editor → status → jobs → tool（inline 与 owned 两腿同形）。
+  it('段序：工具进度面板在状态行与 JobPanel 之后（底栈带最底行，两模式同形）', () => {
+    const ids = (overrides: Partial<FixedLayoutMeasure>): string[] =>
+      layoutFixed(measureBase(overrides)).layout.segments.map((s) => s.id);
+    // inline：状态行 → JobPanel → 工具进度面板
+    expect(ids({ tool: 2, jobsWanted: 2 })).toEqual(['editor', 'status', 'jobs', 'tool']);
+    // owned：同形（视图栈空、编辑器未替换）
+    expect(ids({ tool: 2, jobsWanted: 2, owned: { views: [], editorReplaced: false, maxTotalRows: 16 } })).toEqual([
+      'editor',
+      'status',
+      'jobs',
+      'tool',
+    ]);
+    // 工具面板缺席：JobPanel 仍为末段（既有「维持最底行」形零回归）
+    expect(ids({ jobsWanted: 2 })).toEqual(['editor', 'status', 'jobs']);
+    // 工具单独在场（无 JobPanel）：仍贴底（状态行之后末段）
+    expect(ids({ tool: 2 })).toEqual(['editor', 'status', 'tool']);
   });
 });
 

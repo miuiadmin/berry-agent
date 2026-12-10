@@ -29,10 +29,10 @@
  *   审批面板已随件 B〔2026-10-16 用户三反馈〕再迁底栈带〔段八之一.五〕；
  *   栈序叠放，锚定自由定位路已整域清退〔fx2-D +
  *   第五役 F3 一刀清〕；视口帽收口 fx2-B；占焦模态律与键路由不变——呈现
- *   位迁移非交互语义迁移〕，在场才占行）→ 工具进度面板（件 5——与状态行
- *   分职互补相邻）→ 状态行底栏三行栈（行1 仪表 + 行2 环境，1-2 行）→
- *   审批组（件 B——ApprovalPanel 呈现带，与 JobPanel 同带相邻）→ 后台
- *   任务面板（注⑪① 行3——迁最底行）；
+ *   位迁移非交互语义迁移〕，在场才占行）→ 状态行底栏三行栈（行1 仪表 +
+ *   行2 环境，1-2 行）→ 审批组（件 B——ApprovalPanel 呈现带，与 JobPanel
+ *   同带相邻）→ 后台任务面板（注⑪① 行3）→ 工具进度面板（件 5——2026-12-10
+ *   用户令迁底栈带最底行，同在场为屏底末段；07 篇同日批注）；
  * - **渲染合并**：调度注入后 op 队列合并（连续 present 留末次、transient
  *   到达序保持、固定区脏位重建一帧一次）+ fps 帽 60 + tick 80ms 自重排
  *   驱动任务行转轮；**无注入调度 = 同步直出**（测试语义——合并与自驱 tick
@@ -10643,11 +10643,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 再迁底栈带〔段八之一.五〕、应答段收缩为常规组；在场才占行、
    * 入恒保底族〔段内超帽走 fx2-B 滚动窗——不整段隐没〕；占焦模态律与键
    * 路由不变——呈现位迁移非交互语义迁移，键路由按 stack.size 判定与渲染
-   * 位零耦合）→ 工具进度面板（件 5——与状态行分职互补相邻）→ 状态行底栏
-   * 三行栈（行1 仪表 + 行2 环境——1-2 行，注⑪①）→ **审批组**（件 B——
-   * ApprovalPanel 呈现带：footer 之后、JobPanel 之前钉位，用户令「跟子代理
-   * 是一个区域的」）→ 后台任务面板（注⑪①
-   * 行3——迁最底行，V-1 漂移补列）。编辑光标经 EditorView setCursor 声明 →
+   * 位零耦合）→ 状态行底栏三行栈（行1 仪表 + 行2 环境——1-2 行，注⑪①）→
+   * **审批组**（件 B——ApprovalPanel 呈现带：footer 之后、JobPanel 之前钉位，
+   * 用户令「跟子代理是一个区域的」）→ 后台任务面板（注⑪① 行3）→ 工具进度
+   * 面板（件 5——2026-12-10 用户令迁底栈带最底行，同在场为屏底末段；07 篇
+   * 同日批注）。编辑光标经 EditorView setCursor 声明 →
    * MainScreen.setFixed 声明位落 cup。
    *
    * 段量高经固定区段优先级截断（07 §4.1 挂账解挂批 C②）：极小终端固定区
@@ -11039,7 +11039,9 @@ function renderQueueSegment(
  * 1. todo 面板 → 2. 任务状态行 → 3. 排队预览 → 4. 补全弹层（R29 回迁编辑器上方）→
  * 5. select / confirm 面板（R29 回迁编辑器上方）→ 6. 编辑器 →
  * 7. ask 提示行（3a R62 inline 例外维持编辑器下方、不占 above 槽位）→
- * 8. 工具进度 → 9. 状态行三行栈 → 10. 审批面板（R29 inline 底栈带）→ 11. JobPanel。
+ * 8. 状态行三行栈 → 9. 审批面板（R29 inline 底栈带）→ 10. JobPanel →
+ * 11. 工具进度面板（2026-12-10 用户令迁底栈带最底行——与 JobPanel 同在场时为
+ * 屏底末段；07 篇同日批注）。
  *
  * **序（R69）= 恒满高族按帽式取满高 → 让位腿按余量让位 → 编辑器末位再夹**：
  * - 恒满高族（select / confirm / 审批 overlay 与 ask 行）视口帽 =
@@ -11192,19 +11194,21 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   segments.push({ id: 'editor', height: budget.editor, render: r.editor, cursorOwner: true });
   // 段七：input-ask 提示行（3a R62 inline 例外——维持编辑器下方、不占 above 槽位；恒保不截；R148(a) 异会话 sourceLabel 占 3 行）
   if (m.askRows > 0) segments.push({ id: 'ask', height: m.askRows, render: r.ask });
-  // 段八：工具进度面板（件 5——正在流 partial 的工具各占一行；清板即零行）
-  if (budget.tool > 0) segments.push({ id: 'tool', height: budget.tool, render: r.tool });
-  // 段九：状态行底栏三行栈（V-4 注⑪① 笔3——行1 仪表 + 行2 环境；极小终端行2 让位可 1）
+  // 段八：状态行底栏三行栈（V-4 注⑪① 笔3——行1 仪表 + 行2 环境；极小终端行2 让位可 1）
   segments.push({ id: 'status', height: budget.status, render: r.status });
-  // 段十：审批组（件 B / R29 inline 底栈带——footer 之后、JobPanel 之前；恒保底族）
+  // 段九：审批组（件 B / R29 inline 底栈带——状态行之后、JobPanel 之前；恒保底族）
   for (let i = 0; i < m.overlayApproval.length; i++) {
     const content = m.overlayApproval[i]!;
     const height = approvalHeights[i]!;
     if (height > 0)
       segments.push({ id: 'approval', height, render: (buffer, region) => content.render(buffer, region) });
   }
-  // 段十一：后台任务面板（注⑪① 行3——钉屏底；段内低段高容量收口在 JobPanel.render 容量自洽）
+  // 段十：后台任务面板（注⑪① 行3——状态行之下；段内低段高容量收口在 JobPanel.render 容量自洽）
   if (jobRows > 0) segments.push({ id: 'jobs', height: jobRows, render: r.jobs });
+  // 段十一：工具进度面板（件 5——正在流 partial 的工具各占一行；清板即零行）
+  // 〔2026-12-10 用户令：自「编辑器与状态行之间」迁底栈带最底行（07 篇 L278 同日批注）——
+  // 与 JobPanel 同在场时为屏底末段；牺牲梯等级不变（LOW_YIELD 族、先缩后隐）〕
+  if (budget.tool > 0) segments.push({ id: 'tool', height: budget.tool, render: r.tool });
   return {
     layout: createFixedLayout(columns, segments),
     popupFrameRows: budget.popup,
@@ -11251,7 +11255,8 @@ function measureOwnedViews(
  * 自上而下 = todo → 任务状态行 → 排队预览 → 补全弹层 → ask 提示行（R29 Codex 序：编辑器上方）
  * → **视图承载段（按栈序落在 composer 位：上层替换 composer、前序紧邻其上——不沿用 inline 的
  * 「常规组在编辑器上方、审批组在状态行之后」两处分离序）** → 编辑器（被 Inline 视图替换时出流）
- * → 工具进度 → 状态行三行栈 → JobPanel。
+ * → 状态行三行栈 → JobPanel → 工具进度面板（2026-12-10 用户令迁底栈带最底行——与 inline 腿同形，
+ * 同在场为屏底末段；07 篇同日批注）。
  *
  * 预算 = `fixedBudgetRows(rows, maxTotalRows)`（R69 owned 帽同值——与 `editor.setMaxHeight` 同一
  * cap）；量高 / 截断算术与 inline 分支同式（编辑器出流时 editor / editorContent 供 0——不让幽灵
@@ -11380,9 +11385,11 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   if (!owned.editorReplaced) {
     segments.push({ id: 'editor', height: budget.editor, render: r.editor, cursorOwner: true });
   }
-  if (budget.tool > 0) segments.push({ id: 'tool', height: budget.tool, render: r.tool });
+  // 2026-12-10 用户令：工具进度面板迁底栈带最底行（owned 与 inline `layoutFixed` 同形——
+  // 同在场时为屏底末段；07 篇 L278 同日批注）
   segments.push({ id: 'status', height: budget.status, render: r.status });
   if (jobRows > 0) segments.push({ id: 'jobs', height: jobRows, render: r.jobs });
+  if (budget.tool > 0) segments.push({ id: 'tool', height: budget.tool, render: r.tool });
   // 夹高回传与 inline 分支同形（N6——修前恒 null：owned 长稿夹帽形下夹高账永不入账、迟滞不生效）：
   // 夹态 = 实得高 < 内容行数 → 存实得高为下帧输入；否则 null——编排层据此回存 / 清
   return {

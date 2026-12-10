@@ -878,7 +878,8 @@ describe('BottomArea inline blitter 逐字节等价（设计稿 §9.3 接缝字�
   }
 
   it('R29 段序 + R62 ask 例外全段布局：经 BottomArea 渲染与直写 CellGrid 逐格逐字节等价', () => {
-    // inline 段序（layoutFixed 现行）：todo → task → queue → popup → overlay → editor → ask → tool → status → approval → jobs
+    // inline 段序（layoutFixed 现行——2026-12-10 用户令工具进度面板迁底栈带最底行）：
+    // todo → task → queue → popup → overlay → editor → ask → status → approval → jobs → tool
     const segments: FixedSegment[] = [
       textSeg('todo', 2, 'td'),
       textSeg('task', 1, 'tk'),
@@ -887,10 +888,10 @@ describe('BottomArea inline blitter 逐字节等价（设计稿 §9.3 接缝字�
       textSeg('overlay', 3, 'ov'),
       textSeg('editor', 5, 'ed', { cursor: { rowOff: 1, col: 7 }, cursorOwner: true }),
       textSeg('ask', 1, 'ask-hint'),
-      textSeg('tool', 2, 'tool-row'),
       textSeg('status', 2, 'st'),
       textSeg('approval', 4, 'ap'),
       textSeg('jobs', 1, 'jb'),
+      textSeg('tool', 2, 'tool-row'),
     ];
     const fixed = createFixedLayout(W, segments);
     const viaArea = new CellGrid(W, fixed.total);
@@ -901,12 +902,12 @@ describe('BottomArea inline blitter 逐字节等价（设计稿 §9.3 接缝字�
       height: fixed.total,
     });
     expectIdentical(viaArea, directGrid(segments));
-    // 五矩形与段序对位：above = todo..overlay（11 行）、composer = editor（5 行）、status = st、footer = jobs
+    // 五矩形与段序对位：above = todo..overlay（11 行）、composer = editor（5 行）、status = st、footer = tool
     expect(plan.above).toEqual({ row: 0, col: 0, width: W, height: 11 });
     expect(plan.popup).toEqual({ row: 5, col: 0, width: W, height: 3 });
     expect(plan.composer).toEqual({ row: 11, col: 0, width: W, height: 5 });
-    expect(plan.status).toEqual({ row: 19, col: 0, width: W, height: 2 });
-    expect(plan.footer).toEqual({ row: 25, col: 0, width: W, height: 1 });
+    expect(plan.status).toEqual({ row: 17, col: 0, width: W, height: 2 });
+    expect(plan.footer).toEqual({ row: 24, col: 0, width: W, height: 2 });
     expect(plan.cursorHost).toBe('composer');
     expect(viaArea.cursor).toEqual({ row: 12, col: 7, visible: true });
   });
