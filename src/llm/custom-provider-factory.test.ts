@@ -16,13 +16,18 @@ import {
   customCompatKeys,
   customContextWindowByModelShapeProblem,
   customContextWindowProblem,
+  customMaxTokensByModelShapeProblem,
+  customMaxTokensProblem,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsFor,
   customThinkingBudgetsProblem,
   fauxProvider,
+  MAX_TOKENS_RULE,
   MIN_DECLARED_CONTEXT_WINDOW,
+  MIN_DECLARED_MAX_TOKENS,
   pruneContextWindowByModel,
+  pruneMaxTokensByModel,
   resolveModel,
   unregisterCustomProviderDef,
   type CustomProviderDef,
@@ -618,5 +623,122 @@ describe('批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注—�
     // 子键坏值点名文案：值域判据串不再复用渠道级措辞（「contextWindow 须为…」→「值须为…」）
     const badValue = pruneContextWindowByModel({ 'model-b': 100 }, ['model-a', 'model-b']);
     expect(badValue.dropped).toEqual([{ model: 'model-b', problem: '值须为不小于 8,192 的整数' }]);
+  });
+});
+
+describe('2026-12-10 输出上限可声明（maxTokens 键对——04 §9 ⑥ 批注；skipped-parse 根因修复）', () => {
+  /** 声明面最小渠道定义件 */
+  function declaredDef(extra: Partial<CustomProviderDef>): CustomProviderDef {
+    return {
+      protocol: 'openai-completions',
+      baseUrl: 'https://gw.example.test/v1',
+      models: ['model-a', 'model-b'],
+      ...extra,
+    };
+  }
+
+  it('渠道级 maxTokens 生效于 Model（修前红：工厂硬挂占位 8,192、声明键读侧按未知键丢条）', () => {
+    const provider = createCustomChannelProvider('mt-gw', declaredDef({ maxTokens: 32_768 }), () => 'sk-test');
+    // 未声明回落占位 8,192
+    const legacy = createCustomChannelProvider('mt-legacy', declaredDef({}), () => 'sk-test');
+    try {
+      for (const m of provider.getModels()) expect(m.maxTokens).toBe(32_768);
+      for (const m of legacy.getModels()) expect(m.maxTokens).toBe(8_192);
+    } finally {
+      unregisterCustomProviderDef('mt-gw');
+      unregisterCustomProviderDef('mt-legacy');
+    }
+  });
+
+  it('解析序：按模型覆盖 > 渠道级 > 占位 8,192（覆盖表只盖被点名的模型）', () => {
+    const provider = createCustomChannelProvider(
+      'mt-order',
+      declaredDef({ maxTokens: 32_768, maxTokensByModel: { 'model-a': 16_384 } }),
+      () => 'sk-test',
+    );
+    const partial = createCustomChannelProvider(
+      'mt-partial',
+      declaredDef({ maxTokensByModel: { 'model-b': 64_000 } }),
+      () => 'sk-test',
+    );
+    try {
+      const byId = new Map(provider.getModels().map((m) => [m.id, m.maxTokens]));
+      expect(byId.get('model-a')).toBe(16_384); // 按模型胜渠道级
+      expect(byId.get('model-b')).toBe(32_768); // 未点名取渠道级
+      const partialById = new Map(partial.getModels().map((m) => [m.id, m.maxTokens]));
+      expect(partialById.get('model-a')).toBe(8_192); // 未点名且渠道级缺席 → 占位
+      expect(partialById.get('model-b')).toBe(64_000);
+    } finally {
+      unregisterCustomProviderDef('mt-order');
+      unregisterCustomProviderDef('mt-partial');
+    }
+  });
+
+  it('自有键律：模型 id 撞原型链键名（constructor）不得查出函数当输出上限', () => {
+    const provider = createCustomChannelProvider(
+      'mt-proto',
+      declaredDef({
+        models: ['constructor', 'toString'],
+        maxTokens: 33_000,
+        maxTokensByModel: { toString: 65_536 },
+      }),
+      () => 'sk-test',
+    );
+    try {
+      const byId = new Map(provider.getModels().map((m) => [m.id, m.maxTokens]));
+      expect(byId.get('constructor')).toBe(33_000); // 表内无此自有键 → 渠道级
+      expect(byId.get('toString')).toBe(65_536); // 表内自有键 → 按模型
+    } finally {
+      unregisterCustomProviderDef('mt-proto');
+    }
+  });
+
+  it('判据单源 customMaxTokensProblem：正整数且不小于 1,024（0 / 负 / 非整数 / 非数 / 1,023 坏；1,024 与大值好）', () => {
+    expect(MIN_DECLARED_MAX_TOKENS).toBe(1_024);
+    expect(MAX_TOKENS_RULE).toContain('1,024');
+    for (const good of [1_024, 1_025, 8_192, 32_768]) {
+      expect(customMaxTokensProblem(good), `好值 ${String(good)}`).toBeUndefined();
+    }
+    for (const bad of [0, -1, 1_023, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '32768', null, true]) {
+      expect(customMaxTokensProblem(bad), `坏值 ${String(bad)}`).toContain('不小于 1,024');
+    }
+    // 缺席（undefined）= 未声明——非坏值（渠道级键可选）
+    expect(customMaxTokensProblem(undefined)).toBeUndefined();
+  });
+
+  it('覆盖表形判据：非对象 / 数组 = 条目级坏形（须为对象）；对象（含空表）放行', () => {
+    for (const bad of ['x', 32768, [], null]) {
+      expect(customMaxTokensByModelShapeProblem(bad), `坏形 ${JSON.stringify(bad)}`).toContain('须为对象');
+    }
+    expect(customMaxTokensByModelShapeProblem({})).toBeUndefined();
+    expect(customMaxTokensByModelShapeProblem({ 'model-a': 16_384 })).toBeUndefined();
+  });
+
+  it('覆盖表修剪 pruneMaxTokensByModel：清单外键 / 坏值子键丢弃点名、好键保留；全好零丢弃；空表无操作', () => {
+    const stray = pruneMaxTokensByModel({ gone: 16_384, 'model-a': 32_000 }, ['model-a', 'model-b']);
+    expect(stray.kept).toEqual({ 'model-a': 32_000 });
+    expect(stray.dropped).toHaveLength(1);
+    expect(stray.dropped[0]!.model).toBe('gone');
+    expect(stray.dropped[0]!.problem).toContain('不在该渠道模型清单内');
+    // 坏值子键丢弃点名（值域同渠道级）
+    const badValue = pruneMaxTokensByModel({ 'model-a': 100, 'model-b': 64_000 }, ['model-a', 'model-b']);
+    expect(badValue.kept).toEqual({ 'model-b': 64_000 });
+    expect(badValue.dropped).toEqual([{ model: 'model-a', problem: '值须为不小于 1,024 的正整数' }]);
+    // 全好零丢弃 / 空表无操作
+    expect(pruneMaxTokensByModel({ 'model-a': 64_000 }, ['model-a'])).toEqual({
+      kept: { 'model-a': 64_000 },
+      dropped: [],
+    });
+    expect(pruneMaxTokensByModel({}, ['model-a'])).toEqual({ kept: {}, dropped: [] });
+  });
+
+  it('`__proto__` 自有键点名丢弃（不静默丢、不撞 setter）', () => {
+    const table = JSON.parse('{"__proto__":200000,"model-a":64000}') as Record<string, number>;
+    expect(Object.hasOwn(table, '__proto__')).toBe(true);
+    const pruned = pruneMaxTokensByModel(table, ['__proto__', 'model-a']);
+    expect(Object.keys(pruned.kept)).toEqual(['model-a']);
+    expect(pruned.dropped).toEqual([{ model: '__proto__', problem: expect.stringContaining('不允许作为覆盖键') }]);
+    expect(Object.hasOwn(pruned.kept, '__proto__')).toBe(false);
+    expect(pruned.kept['model-a']).toBe(64_000);
   });
 });

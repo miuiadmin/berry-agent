@@ -105,6 +105,24 @@ export interface CustomProviderDef {
    * settings.json（公开文档写明），向导编辑保存按透传律点名透传并按终版模型清单修剪。
    */
   readonly contextWindowByModel?: Readonly<Record<string, number>>;
+  /**
+   * 输出上限声明——渠道级（04 §9 ⑥ 2026-12-10 批注）：渠道下全部模型同帽。
+   * 值域 = **正整数且不小于 1,024**（判据单源 = customMaxTokensProblem；读侧
+   * settings-store 按条目级坏形律丢条点名）。消费方 = pi-ai 输出预算
+   * （openai 腿 max_tokens 直取、anthropic 腿思考预算基数）——声明过低会让长
+   * 回复被上游钉 `finish_reason:'length'` 截断（思考模型 reasoning tokens 计入
+   * 输出预算，8k 占位对长回复有害）；未声明回落占位 8,192。
+   */
+  readonly maxTokens?: number;
+  /**
+   * 按模型输出上限覆盖表（04 §9 ⑥ 2026-12-10 批注）：键 = 该条目 models 清单
+   * 内的裸模型 id，值域同渠道级。解析序 = `maxTokensByModel[模型 id]` >
+   * 渠道级 `maxTokens` > 占位值 8_192（createCustomChannelProvider 工厂取值）。
+   * 与 contextWindowByModel 同律：读侧对清单外键 / 坏值**降子键**丢弃点名、
+   * 条目保留（pruneMaxTokensByModel）；空表 = 无操作；向导只露渠道级一项，
+   * 本表供手编 settings.json，向导编辑保存按透传律点名透传并按终版模型清单修剪。
+   */
+  readonly maxTokensByModel?: Readonly<Record<string, number>>;
 }
 
 /** 取 key 闭包（host 装配位接凭证表绑定行现算——undefined = 未配置） */
@@ -471,6 +489,85 @@ export function pruneContextWindowByModel(
   return { kept: Object.fromEntries(keptEntries), dropped };
 }
 
+// —— 输出上限声明判据单源（04 §9 ⑥ 2026-12-10 批注；读侧 settings-store 与向导
+// 表单校验两方消费，值域不双写） ——
+
+/**
+ * 声明输出上限值域下界（1,024 tokens——04 §9 ⑥ 2026-12-10 批注）：单位手误
+ * 护栏（如把 32,768 填成 327 这类形）；不是配额保证——真实上限由上游模型决定，
+ * 超限由上游报错自曝（不做臆造帽）。
+ */
+export const MIN_DECLARED_MAX_TOKENS = 1_024;
+
+/** 值域规则句（渠道级键与覆盖表子键的点名文案共用——读侧 warn 拼接的 reason 段） */
+export const MAX_TOKENS_RULE = `不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数`;
+
+/**
+ * 渠道级 / 按模型输出上限值域判据（undefined = 好形）：正整数且不小于 1,024。
+ * 0 / 负 / 非整数 / 非数 / NaN / 非有限数一律坏值（Number.isSafeInteger 同时拒绝
+ * 超安全整数——值域无**显式**上界，隐式上界即此）。undefined = 未声明（可选键的
+ * 缺席形非坏值）。
+ */
+export function customMaxTokensProblem(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_DECLARED_MAX_TOKENS) {
+    return `maxTokens 须为${MAX_TOKENS_RULE}`;
+  }
+  return undefined;
+}
+
+/**
+ * 覆盖表整体形判据（undefined = 好形）：须为非数组对象。空表放行为无操作（与
+ * models 空数组同形）；整体形坏 = 条目级坏形（与 contextWindowByModel 同律）。
+ */
+export function customMaxTokensByModelShapeProblem(raw: unknown): string | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'maxTokensByModel 须为对象';
+  return undefined;
+}
+
+/** 覆盖表修剪产物：kept = 保留的自有键子表（新对象）；dropped = 被丢弃子键的点名清单 */
+export interface MaxTokensByModelPrune {
+  readonly kept: Readonly<Record<string, number>>;
+  readonly dropped: ReadonlyArray<{ readonly model: string; readonly problem: string }>;
+}
+
+/**
+ * 覆盖表逐键修剪（04 §9 ⑥ 2026-12-10 批注——与 pruneContextWindowByModel 同律）：
+ * 键不在该条目 models 清单内 = 该键丢弃 + 点名（条目保留）；值域坏的子键同律丢弃
+ * 点名（点名文案「值须为…」——子键语境不复用渠道级的「maxTokens 须为」措辞）；
+ * 好键原值保留。调用前提 = raw 已过 customMaxTokensByModelShapeProblem（非对象形
+ * 不进本函数）。只认自有键（Object.entries 天然只枚举自有键）。
+ *
+ * `__proto__` 自有键（JSON.parse 可造）点名丢弃（与 contextWindow 先例同族）——
+ * 即便 models 清单含同名模型 id 也不入表（原型链保留名不作覆盖键）。kept 经条目
+ * 对 + Object.fromEntries 收集（自有数据属性定义，不经 setter）。
+ */
+export function pruneMaxTokensByModel(
+  raw: Readonly<Record<string, number>>,
+  models: readonly string[],
+): MaxTokensByModelPrune {
+  const modelSet = new Set(models);
+  const keptEntries: Array<[string, number]> = [];
+  const dropped: Array<{ model: string; problem: string }> = [];
+  for (const [model, value] of Object.entries(raw)) {
+    if (model === '__proto__') {
+      dropped.push({ model, problem: '不允许作为覆盖键（原型链保留名）' });
+      continue;
+    }
+    if (!modelSet.has(model)) {
+      dropped.push({ model, problem: '不在该渠道模型清单内' });
+      continue;
+    }
+    const problem = customMaxTokensProblem(value);
+    if (problem !== undefined) {
+      dropped.push({ model, problem: `值须为${MAX_TOKENS_RULE}` });
+      continue;
+    }
+    keptEntries.push([model, value]);
+  }
+  return { kept: Object.fromEntries(keptEntries), dropped };
+}
+
 /**
  * 占位元数据（自定义渠道无价目/窗口数据——v1 拍保守占位，对象形扩展挂账）：
  * - contextWindow 128k：**未声明时的回落值**（批 C·① 翻档——04 §9 ⑥ 2026-12-05
@@ -479,7 +576,11 @@ export function pruneContextWindowByModel(
  *   maxTokens / 零成本两件维持占位）。占位 128k = 主流中位保守低报：占位小于
  *   真窗 ⇒ 判阈分母更小 ⇒ 早触发（安全侧），底栏「满」失实；占位大于真窗 ⇒
  *   触发偏晚（风险侧，不取虚报 200k）；
- * - maxTokens 8k：输出帽保守低报（预算/护栏面低报无害）；
+ * - maxTokens 8k：**未声明时的回落值**（04 §9 ⑥ 2026-12-10 批注：maxTokens 随
+ *   本批升格为可声明面，解析序 = 按模型覆盖 `maxTokensByModel` > 渠道级
+ *   `maxTokens` > 本占位；四件占位族余零成本一件维持占位）。原「输出帽保守
+ *   低报无害」理由作废——低报**有害**：思考模型 reasoning tokens 计入输出预算，
+ *   8k 占位使长回复被上游钉 `finish_reason:'length'` 截断；
  * - cost 四率全零：预算面诚实「无价目数据」（高报/臆造价目即预算护栏失真）；
  * - input 恒 ['text']、reasoning 缺省 false（pi-4 批经 def.reasoning 升格）：
  *   不宣称网关不可知的图像/推理支持。
@@ -521,8 +622,9 @@ export function customThinkingBudgetsFor(
  * @param id 渠道 id（settings customProviders 的 Record 键——保留字执法单源
  *   在 stack.registerCustomProvider 注册口〔R-1 评审修复役——装配/向导/编辑
  *   三腿同口；拒注回执 + host 侧 warn 跳条〕，本工厂不重复执法）
- * @param def 渠道定义件（protocol/baseUrl/models/headers + 上下文窗口声明两键——
- *   渠道级 contextWindow / 按模型 contextWindowByModel，批 C·①）
+ * @param def 渠道定义件（protocol/baseUrl/models/headers + 声明键对两族——上下文
+ *   窗口 contextWindow/contextWindowByModel〔批 C·①〕与输出上限
+ *   maxTokens/maxTokensByModel〔2026-12-10 批〕）
  * @param resolveKey 凭证取值闭包（装配位接凭证表现算——缺席 = 未配置态）
  */
 export function createCustomChannelProvider(
@@ -542,9 +644,14 @@ export function createCustomChannelProvider(
   // 键只认自有键（Object.hasOwn——模型 id 撞原型链键名时 table[id] 会查出
   // Object.prototype 成员当窗口；读侧修剪后表内只剩自有键，此处再兜一道）。
   // 值域执法在读侧（条目级丢条 / 子键降级点名），此处不重复校验（判据单源律）。
+  // 2026-12-10 输出上限批：解析序 = maxTokensByModel[裸 id] > 渠道级 maxTokens >
+  // 占位 8K（同 contextWindow 三阶形；覆盖表查键只认自有键——兜底同上）。
   const models: Model<Api>[] = def.models.map((bareId) => {
     const byModel = def.contextWindowByModel;
     const declaredWindow = byModel !== undefined && Object.hasOwn(byModel, bareId) ? byModel[bareId] : undefined;
+    const byMaxTokens = def.maxTokensByModel;
+    const declaredMaxTokens =
+      byMaxTokens !== undefined && Object.hasOwn(byMaxTokens, bareId) ? byMaxTokens[bareId] : undefined;
     return {
       id: bareId,
       name: bareId,
@@ -555,7 +662,7 @@ export function createCustomChannelProvider(
       input: ['text'],
       cost: { ...ZERO_COST },
       contextWindow: declaredWindow ?? def.contextWindow ?? PLACEHOLDER_CONTEXT_WINDOW,
-      maxTokens: PLACEHOLDER_MAX_TOKENS,
+      maxTokens: declaredMaxTokens ?? def.maxTokens ?? PLACEHOLDER_MAX_TOKENS,
       // 自定义渠道头透传（非鉴权材料——定性见 CustomProviderDef 头注）
       ...(def.headers !== undefined ? { headers: { ...def.headers } } : {}),
       ...(def.compat !== undefined ? { compat: { ...def.compat } as Model<Api>['compat'] } : {}),

@@ -81,6 +81,12 @@ export interface ConsolidateRunResult {
   readonly rejectedGroups: number;
   /** 集外 id / 存活重验败 / 执行被拒（计数面——诊断） */
   readonly ignoredSuggestions: number;
+  /**
+   * LLM 停止原因（2026-12-10 输出上限与截断抢救批——`'length'` = 输出被上限
+   * 截断；缺席 = 非 length / 旧替身未提供）。周期告警据此分型措辞。consolidate
+   * 不做元素抢救（期望单对象计划——截断即坏形走 skipped-parse）。
+   */
+  readonly stopReason?: string;
 }
 
 /** 整理器公开面（实例持有水位/anchor 内存态——编排件生命周期 = 进程） */
@@ -263,6 +269,7 @@ export function createConsolidator(deps: ConsolidateDeps): Consolidator {
 
       // —— LLM 拍
       let plan: ConsolidatePlan | null;
+      let stopReason: string | undefined;
       try {
         const completion = await llm.complete({
           systemPrompt: CONSOLIDATE_SYSTEM_PROMPT,
@@ -276,6 +283,7 @@ export function createConsolidator(deps: ConsolidateDeps): Consolidator {
           // 计量归因穿线（04 §5 mq）：与 review 同归因到周期触发会话（cycle.fire 供）
           ...(input?.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
         });
+        stopReason = completion.message.stopReason;
         const parsed = parseJsonPayload(llmTextOf(completion.message.content));
         plan = parsed !== null && Value.Check(PLAN, parsed) ? (parsed as ConsolidatePlan) : null;
       } catch (error) {
@@ -283,7 +291,7 @@ export function createConsolidator(deps: ConsolidateDeps): Consolidator {
         warn(`memory consolidation 拍失败（跳过本轮）：${error instanceof Error ? error.message : String(error)}`);
         return result('skipped-error');
       }
-      if (plan === null) return result('skipped-parse'); // 计划整体坏形——下周期重试
+      if (plan === null) return result('skipped-parse', stopReason !== undefined ? { stopReason } : {}); // 计划整体坏形——下周期重试
 
       // —— 执行腿（护栏逐条执法；物理动作全走 DAO 既有路径）
       let merged = 0;
@@ -345,7 +353,14 @@ export function createConsolidator(deps: ConsolidateDeps): Consolidator {
       const settleClock = now();
       lastRunClock = settleClock;
       baselineIntakeAt = Math.max(baselineIntakeAt ?? 0, settleClock);
-      return result('ran', { candidateCount: candidates.size, merged, decayed, rejectedGroups, ignoredSuggestions });
+      return result('ran', {
+        candidateCount: candidates.size,
+        merged,
+        decayed,
+        rejectedGroups,
+        ignoredSuggestions,
+        ...(stopReason !== undefined ? { stopReason } : {}),
+      });
     },
   };
 }

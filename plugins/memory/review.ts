@@ -11,7 +11,10 @@
  *
  * **JSON 三试**（定形注）：直取 → 剥代码围栏 → 首平衡段扫描（字符串字面量
  * 跳越配平）；三试皆败 = 整体坏形；成功后**按条丢弃不弃批**（TypeBox 深校验
- * 未知字段拒收——单条坏形只丢该条）。
+ * 未知字段拒收——单条坏形只丢该条）。**尾段完整元素抢救**（2026-12-10 输出
+ * 上限与截断抢救批——review 面专属第四试）：三试皆败且回复是被截断的 JSON
+ * 数组时，从数组头部抢救完整元素（`salvageCompleteElements`）；抢救数计入
+ * 结果 `truncatedSalvage`，停止原因经 `stopReason` 上呈供告警分型。
  *
  * **预算护栏**：canAfford('background') 拒 → 跳过本轮（06 §4 字面）；LLM 经
  * MemoryLlmFace 窄面注入（词面独立律）。**溯源**：sourceSeq ∈ 窗内转录行 seq
@@ -100,7 +103,65 @@ export function parseJsonPayload(text: string): unknown {
   return null;
 }
 
-/* ---------------- 转录纪律（纯函数） ---------------- */
+/**
+ * 尾段完整元素抢救（2026-12-10 输出上限与截断抢救批——06 §4 落码定形注 A4）：
+ * 回复是**被截断的 JSON 数组**时（输出上限耗尽——思考型模型推理吃预算的持续
+ * 形），三试皆败但数组头部元素可能完整。判据：定位首个 `[`，其后逐元素做
+ * 字符串/转义感知的配平扫描（花括号与方括号双深——嵌套数组里的对象不算
+ * 数组顶层元素），每个**完整**数组顶层 `{…}` 单独 `JSON.parse`（形状
+ * 校验仍归调用方 TypeBox 面）；至少抢救 1 条 → 返回元素数组，零条 → null
+ * （与三试皆败等价）。只在 review 面做——consolidate 期望单个对象计划，不做
+ * 元素抢救（见 consolidate 调用位）。
+ */
+export function salvageCompleteElements(text: string): unknown[] | null {
+  const open = text.indexOf('[');
+  if (open < 0) return null;
+  const salvaged: unknown[] = [];
+  let depth = 0; // 花括号深（元素内层嵌套不进 objStart 候选）
+  let arrayDepth = 0; // 方括号深（>0 = 身处嵌套数组，其内对象不是外层数组顶层元素）
+  let inString = false;
+  let escaped = false;
+  let objStart = -1;
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '[') {
+      arrayDepth++;
+    } else if (ch === ']') {
+      // 嵌套数组闭合只降深；depth===0 的 ']' 即外层数组闭合，停止扫描（截断形无此符号，
+      // 自然到串尾）；depth>0 且无嵌套数组可归 = 对象内畸形 ']'——忽略，不中断后续元素救援
+      if (arrayDepth > 0) arrayDepth--;
+      else if (depth === 0) break;
+    } else if (ch === '{') {
+      if (depth === 0 && arrayDepth === 0) objStart = i;
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        // 完整数组顶层对象——单独解析（坏形丢弃该元素，不中断后续）
+        try {
+          salvaged.push(JSON.parse(text.slice(objStart, i + 1)));
+        } catch {
+          /* 该元素坏形——丢弃 */
+        }
+        objStart = -1;
+        // 候选顶层对象已闭合——其内未闭合的 '['（坏形）作废，不再压住后续顶层扫描
+        arrayDepth = 0;
+      } else if (depth < 0) {
+        // 越过数组边界（畸形）——停止扫描
+        break;
+      }
+    }
+  }
+  return salvaged.length > 0 ? salvaged : null;
+}
 
 /** 转录行（审阅窗文本面——seq 与 sourceSeq 校验面共用） */
 export interface ReviewTranscriptItem {
@@ -205,6 +266,17 @@ export interface ReviewRunResult {
   readonly extracted: number;
   /** 按条丢弃数（schema 败/入库拒〔secret 命中等〕/seq 越窗不致丢——回落锚） */
   readonly discarded: number;
+  /**
+   * LLM 停止原因（2026-12-10 输出上限与截断抢救批——`'length'` = 输出被上限
+   * 截断；缺席 = 非 length / 旧替身未提供）。周期告警据此分型措辞。
+   */
+  readonly stopReason?: string;
+  /**
+   * 尾段完整元素抢救数（2026-12-10——三试皆败后从截断数组抢救出的完整元素
+   * 条数；仅在 >0 时在场——旧 `toEqual({outcome, extracted, discarded})` 断言
+   * 不受影响）。
+   */
+  readonly truncatedSalvage?: number;
 }
 
 /** review 系统提示词（只出 JSON 数组——五类闭集 + sourceSeq 指认） */
@@ -235,6 +307,8 @@ export async function runMemoryReview(
 
   const lines = transcript.items.map((i) => `[seq=${i.seq} ${i.role}] ${i.text}`).join('\n');
   let parsed: unknown;
+  let stopReason: string | undefined;
+  let truncatedSalvage = 0;
   try {
     const completion = await deps.llm.complete({
       systemPrompt: REVIEW_SYSTEM_PROMPT,
@@ -243,12 +317,31 @@ export async function runMemoryReview(
       // 计量归因穿线（04 §5 mq）：周期触发会话——fire(sessionId) 满阈所在会话
       sessionId,
     });
-    parsed = parseJsonPayload(llmTextOf(completion.message.content));
+    stopReason = completion.message.stopReason;
+    const text = llmTextOf(completion.message.content);
+    parsed = parseJsonPayload(text);
+    if (parsed === null) {
+      // 三试皆败（null）才进第四试——某试成功但值非数组（如对象包裹）不抢救、
+      // 按形状律落 skipped-parse（2026-12-10 输出上限与截断抢救批——review 面
+      // 专属：数组头部完整元素单独解析；consolidate 期望单对象计划不做元素抢救）
+      const salvaged = salvageCompleteElements(text);
+      if (salvaged !== null) {
+        parsed = salvaged;
+        truncatedSalvage = salvaged.length;
+      }
+    }
   } catch (error) {
     warn(`memory 周期路 review 拍失败（跳过本轮）：${error instanceof Error ? error.message : String(error)}`);
     return { outcome: 'skipped-error', extracted: 0, discarded: 0 };
   }
-  if (!Array.isArray(parsed)) return { outcome: 'skipped-parse', extracted: 0, discarded: 0 };
+  if (!Array.isArray(parsed)) {
+    return {
+      outcome: 'skipped-parse',
+      extracted: 0,
+      discarded: 0,
+      ...(stopReason !== undefined ? { stopReason } : {}),
+    };
+  }
 
   let extracted = 0;
   let discarded = 0;
@@ -277,5 +370,11 @@ export async function runMemoryReview(
       discarded++;
     }
   }
-  return { outcome: 'ran', extracted, discarded };
+  return {
+    outcome: 'ran',
+    extracted,
+    discarded,
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(truncatedSalvage > 0 ? { truncatedSalvage } : {}),
+  };
 }

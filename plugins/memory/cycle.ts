@@ -222,10 +222,12 @@ function pollutedNowRef(pollution: PollutionTracker, sessionId: string): CycleFi
  * 事件词不入词汇表）。
  *
  * 入线档：① skipped-parse（两拍各计——LLM 持续坏 JSON 轮轮零候选，库面与
- * ran-真拍-0-提取同形不可区分，持续形是模型/提示词回归信号不可静默）；
- * ② 非零运维计数（review.discarded 按条丢弃 / consolidation.rejectedGroups
- * 理由护栏驳回 / ignoredSuggestions 集外忽略——自进化管线取舍信号，零 durable
- * 对应物不落版本链）。
+ * ran-真拍-0-提取同形不可区分，持续形是模型/提示词回归信号不可静默；**停止
+ * 原因为 length 时**（2026-12-10 输出上限与截断抢救批）措辞改指截断——思考型
+ * 模型耗尽输出预算的根因面）；② 非零运维计数（review.discarded 按条丢弃 /
+ * consolidation.rejectedGroups 理由护栏驳回 / ignoredSuggestions 集外忽略——
+ * 自进化管线取舍信号，零 durable 对应物不落版本链）；③ review 尾段抢救数
+ * （truncatedSalvage>0——三试皆败但从截断数组抢救出完整元素，须告知降级面）。
  *
  * 零投影档（常态）：ran（含 0 提取——真拍了）/skipped-empty/skipped-budget/
  * skipped-inflight/skipped-polluted/skipped-anchor/skipped-watermark + 全零计数
@@ -239,14 +241,29 @@ function projectCycleReport(
   report: { readonly review?: ReviewRunResult; readonly consolidation?: ConsolidateRunResult },
 ): void {
   const review = report.review;
-  // review 类恰一笔：skipped-parse 与 discarded>0 并入同一汇总行（现行构造互斥——防御并形）
-  if (review !== undefined && (review.outcome === 'skipped-parse' || review.discarded > 0)) {
+  // review 类恰一笔：skipped-parse / discarded>0 / 尾段抢救>0 并入同一汇总行
+  // （现行构造 skipped-parse 与 抢救 互斥——抢救成功即转 ran；防御并形）
+  if (
+    review !== undefined &&
+    (review.outcome === 'skipped-parse' || review.discarded > 0 || (review.truncatedSalvage ?? 0) > 0)
+  ) {
     const parts: string[] = [];
     if (review.outcome === 'skipped-parse') {
-      parts.push('解析全败 skipped-parse（回复整体非 JSON——持续形是模型/提示词回归信号）');
+      parts.push(
+        review.stopReason === 'length'
+          ? '解析全败 skipped-parse（回复整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）'
+          : '解析全败 skipped-parse（回复整体非 JSON——持续形是模型/提示词回归信号）',
+      );
     }
     if (review.discarded > 0) {
       parts.push(`按条丢弃 ${review.discarded} 条（schema 败/入库拒取舍信号）`);
+    }
+    if ((review.truncatedSalvage ?? 0) > 0) {
+      parts.push(
+        review.stopReason === 'length'
+          ? `截断抢救 ${review.truncatedSalvage} 条（输出被截断——建议核对模型输出上限声明）`
+          : `尾段完整元素抢救 ${review.truncatedSalvage} 条（回复未能整体解析，已保留完整元素）`,
+      );
     }
     warn(`[MEMORY_CYCLE_REVIEW] review 拍异常信号：${parts.join('；')}`);
   }
@@ -260,7 +277,11 @@ function projectCycleReport(
   ) {
     const parts: string[] = [];
     if (consolidation.outcome === 'skipped-parse') {
-      parts.push('计划解析全败 skipped-parse（计划整体非 JSON——持续形是模型/提示词回归信号）');
+      parts.push(
+        consolidation.stopReason === 'length'
+          ? '计划解析全败 skipped-parse（计划整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）'
+          : '计划解析全败 skipped-parse（计划整体非 JSON——持续形是模型/提示词回归信号）',
+      );
     }
     if (consolidation.rejectedGroups > 0) {
       parts.push(`理由护栏驳回 ${consolidation.rejectedGroups} 组`);

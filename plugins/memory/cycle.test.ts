@@ -68,8 +68,8 @@ function ev(type: string, seq: number, data: unknown): SessionEvent {
   return { type, seq, time: nowMs, data };
 }
 
-/** LLM 桩（reply = complete 回的文本；calls 面供零调用断言） */
-function llmStub(opts: { reply?: string } = {}): {
+/** LLM 桩（reply = complete 回的文本；stopReason = 停止原因透传；calls 面供零调用断言） */
+function llmStub(opts: { reply?: string; stopReason?: string } = {}): {
   face: MemoryLlmFace;
   prompts: string[];
   sessionIds: (string | undefined)[];
@@ -80,7 +80,12 @@ function llmStub(opts: { reply?: string } = {}): {
     async complete(req) {
       prompts.push(req.messages[0]!.content);
       sessionIds.push(req.sessionId); // 计量归因穿线收集（04 §5 mq——review 与 consolidation 同收）
-      return { message: { content: opts.reply ?? '[]' } };
+      return {
+        message: {
+          content: opts.reply ?? '[]',
+          ...(opts.stopReason !== undefined ? { stopReason: opts.stopReason } : {}),
+        },
+      };
     },
     canAfford: () => true,
   };
@@ -321,6 +326,63 @@ describe('fire 序（sweep 首步 → 资格 → review → consolidation → �
     expect(consolidateWarns).toHaveLength(1);
     expect(reviewWarns[0]![0]).toContain('skipped-parse'); // 关键短语：解析全败档
     expect(consolidateWarns[0]![0]).toContain('skipped-parse');
+  });
+
+  it('停止原因为 length 时措辞改指截断（2026-12-10 输出上限与截断抢救批——review 与 consolidation 两拍分型）', async () => {
+    const dao = openDao();
+    // 老化候选：consolidation 候选集非空才能拍到 parse 位
+    dao.ingest({
+      ownerKey: 'global',
+      kind: 'fact',
+      summary: 'stale note',
+      content: 'stale',
+      confidence: 0.5,
+      sourceRefs: [{ sessionId: 's1', seq: 1 }],
+    });
+    const { face } = llmStub({ reply: '这不是 JSON', stopReason: 'length' });
+    const c = cycleWithClock(dao, face, turns(2), nowMs + 91 * DAY);
+    await c.fire('s1');
+    const reviewWarns = warn.mock.calls.filter(([m]) => typeof m === 'string' && m.startsWith('[MEMORY_CYCLE_REVIEW]'));
+    const consolidateWarns = warn.mock.calls.filter(
+      ([m]) => typeof m === 'string' && m.startsWith('[MEMORY_CYCLE_CONSOLIDATE]'),
+    );
+    expect(reviewWarns).toHaveLength(1);
+    // 06 篇点名句逐字锁（输出被上游截断（stopReason=length）+ 两键声明建议）
+    expect(reviewWarns[0]![0]).toBe(
+      '[MEMORY_CYCLE_REVIEW] review 拍异常信号：解析全败 skipped-parse（回复整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）',
+    );
+    expect(consolidateWarns).toHaveLength(1);
+    // 06 篇冷读 nit 收口批① consolidation 侧逐字定形句
+    expect(consolidateWarns[0]![0]).toBe(
+      '[MEMORY_CYCLE_CONSOLIDATE] consolidation 拍异常信号：计划解析全败 skipped-parse（计划整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）',
+    );
+  });
+
+  it('review 尾段抢救入线（truncatedSalvage>0——ran 档但须告知降级面；length 与非 length 两形措辞）', async () => {
+    // length 形：截断抢救
+    const dao = openDao();
+    const lengthStub = llmStub({
+      reply: '[{"kind":"fact","summary":"s","content":"c","sourceSeq":1},{"kind":"fact","summary":"trunc',
+      stopReason: 'length',
+    });
+    const r1 = await cycle(dao, lengthStub.face, turns(2)).fire('s1');
+    expect(r1.review).toMatchObject({ outcome: 'ran', extracted: 1, truncatedSalvage: 1 });
+    const reviewWarns1 = warn.mock.calls.filter(
+      ([m]) => typeof m === 'string' && m.startsWith('[MEMORY_CYCLE_REVIEW]'),
+    );
+    expect(reviewWarns1[0]![0]).toContain('截断抢救 1 条');
+    expect(reviewWarns1[0]![0]).toContain('模型输出上限声明');
+    // 非 length 形：中性尾段抢救措辞（不断言截断）
+    warn.mockClear();
+    const neutralStub = llmStub({
+      reply: '[{"kind":"fact","summary":"s2","content":"c2","sourceSeq":1},{"kind":"fact","summary":"trunc',
+    });
+    await cycle(dao, neutralStub.face, turns(2)).fire('s1');
+    const reviewWarns2 = warn.mock.calls.filter(
+      ([m]) => typeof m === 'string' && m.startsWith('[MEMORY_CYCLE_REVIEW]'),
+    );
+    expect(reviewWarns2[0]![0]).toContain('尾段完整元素抢救 1 条');
+    expect(reviewWarns2[0]![0]).not.toContain('截断');
   });
 
   it('discarded>0 并入 review 类恰一笔（ran + 按条丢弃计数——修前必红）', async () => {
