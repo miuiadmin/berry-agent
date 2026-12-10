@@ -6318,8 +6318,10 @@ describe('R175 sessions-076 启动期模型目录探测 warn（07 §4.1 L276/L81
     const badWs = rigDir('tui-r175-076-bad-ws-');
     const bad = await rigEntry(badData, badWs, { model: 'faux-entry/ghost-model' });
     await until(() => stripAnsi(bad.io.output).includes('不在目录'));
-    expect(stripAnsi(bad.io.output)).toContain('当前模型 faux-entry/ghost-model 不在目录');
-    expect(stripAnsi(bad.io.output)).toContain('无 settings.json');
+    // notify 按终端宽度折行：断言一律走 squash（CI ubuntu 的 tmp 路径更短，
+    // 折行位点落进「无 settings.json」内部——修前红：macOS 绿 / ubuntu 红）
+    expect(squash(bad.io.output)).toContain(squash('当前模型 faux-entry/ghost-model 不在目录'));
+    expect(squash(bad.io.output)).toContain(squash('无 settings.json'));
     // 路径断言走 squash（notify 行按终端宽度折行——去空白后连续比对）
     expect(squash(bad.io.output)).toContain(squash(badData));
     bad.io.send('\x04');
