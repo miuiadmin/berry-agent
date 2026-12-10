@@ -79,6 +79,7 @@
  *   整键覆写会静默清除手编坏形兄弟条目），原始面零校验零 warn 供原文。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import {
@@ -93,6 +94,7 @@ import {
   type ThemeSetting,
 } from '../channels/index.js';
 import { UI_SESSION_PICKER_DENSITY_VALUES, type UiSessionPickerDensity } from '../contracts/index.js';
+import { DEFAULT_DATA_DIR_BASENAME } from '../persist/index.js';
 import {
   CUSTOM_PROVIDER_PROTOCOLS,
   customCompatProblem,
@@ -108,7 +110,7 @@ import {
   pruneContextWindowByModel,
   pruneMaxTokensByModel,
 } from '../llm/index.js';
-import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js';
+import type { CustomProviderDef, CustomProviderProtocol, ModelResolutionContext } from '../llm/index.js';
 // 审批策略值域表（值导入——四值闭集的运行期词法面单源；读侧值域校验与
 // 坏值点名文案同取此表：Wave 3b 泳道 1 冷读 S4——文案原为硬编码字面量，表扩
 // 值即漂移）。host → safety 属 DAG 合法边，本件消费位均在 host 装配链上。
@@ -751,6 +753,52 @@ export function readRawCustomProviders(dataDir: string): Record<string, unknown>
   const value = (doc as Record<string, unknown>).customProviders;
   // 键缺席 = undefined；在场即原样返回（非对象形也照返——合并基要原文不要判断）
   return value === undefined ? undefined : (value as Record<string, unknown>);
+}
+
+/**
+ * 读模型解析诊断上下文（2026-12-10 模型解析指路批——04 §5 批注）：
+ * LLM_MODEL_NOT_FOUND 的 hint 分叉用事实位单源读面（run 入口 stderr / 通道
+ * 信封 enrich / 启动期模型目录探测 warn 三消费位共用）。
+ *
+ * 读侧纪律：customProviders 走**原始面**（readRawCustomProviders 同源）——
+ * 诊断要说「用户文件里实际有什么」，不是「投影后剩什么」（坏形条目照样
+ * 点名，用户才知道去修）；条目 models 取原始串数组（非数组成员静默过滤，
+ * 诊断面不校验不 warn——校验归 readHostSettings 投影面两读位各司其职）。
+ * dataDir 归绝对路径（hint 点名位——相对注入形可读）；默认目录 =
+ * `~/.berry-agent` 不随 BERRY_AGENT_DATA_DIR env 走（对照位要的是「没注入
+ * 时会在哪」）。零凭证值入上下文（hint 面禁泄值）。
+ * @param dataDir 当前数据目录
+ * @param modelSpec 出错模型标识（provider 前段定 providerModels 取位）
+ */
+export function readModelResolutionContext(dataDir: string, modelSpec: string): ModelResolutionContext {
+  const absolute = resolve(dataDir);
+  const settingsPath = join(absolute, SETTINGS_BASENAME);
+  const raw = readRawCustomProviders(absolute);
+  // 原始面健形防御：非对象形（数组/字符串）键集不参与点名（readRawCustomProviders
+  // 原样返回——此处折空清单，与投影面「整键坏形」分立）
+  const entries = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : undefined;
+  const customProviderIds = entries !== undefined ? Object.keys(entries) : [];
+  // provider 前段宽松提取（与 llm 域 providerNameOf 同形——非法形整串透传，
+  // hint 分叉函数对不可提取形不接管，本读面不放大不拒收）
+  const slash = modelSpec.indexOf('/');
+  const providerId = slash > 0 ? modelSpec.slice(0, slash) : modelSpec;
+  const entry = entries?.[providerId];
+  const rawModels =
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      ? (entry as { models?: unknown }).models
+      : undefined;
+  const providerModels =
+    Array.isArray(rawModels) && rawModels.every((id) => typeof id === 'string')
+      ? (rawModels as readonly string[])
+      : undefined;
+  return {
+    dataDir: absolute,
+    settingsPath,
+    settingsExists: existsSync(settingsPath),
+    customProviderIds,
+    ...(providerModels !== undefined ? { providerModels } : {}),
+    defaultDataDir: join(homedir(), DEFAULT_DATA_DIR_BASENAME),
+  };
 }
 
 /** 写侧回执（与 appendToolPolicyEntry 同族三态） */

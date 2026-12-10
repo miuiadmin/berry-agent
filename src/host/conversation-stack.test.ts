@@ -52,6 +52,7 @@ import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/t
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
 import { fauxProvider } from '../llm/index.js';
+import type { ModelResolutionContext } from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
 import {
   AUTO_APPROVE_ESCALATION_DENIED_REASON,
@@ -4942,6 +4943,32 @@ describe('provider 失败指路通道呈现面 enrich（07 §5 扩面笔——TU
       message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
     } as unknown as AgentEvent;
     expect(providerGuidanceForMessageEvent(plain, 'm')).toBeUndefined();
+  });
+
+  it('模型解析指路（2026-12-10 模型解析指路批——04 §5 批注）：上下文在场 → errorMessage 副本换三类成因指路（修前红：分叉文案不在）', () => {
+    // 目录隔离形（聚合端注入 BERRY_AGENT_DATA_DIR 的真实故障复现形）
+    const raw = failEnd('[LLM_MODEL_NOT_FOUND] 模型解析失败：[LLM_MODEL_NOT_FOUND] provider 未注册：newapi');
+    const context: ModelResolutionContext = {
+      dataDir: '/tmp/berry-probe',
+      settingsPath: '/tmp/berry-probe/settings.json',
+      settingsExists: false,
+      customProviderIds: [],
+      defaultDataDir: '/Users/example/.berry-agent',
+    };
+    const guided = providerGuidanceForMessageEvent(raw, 'newapi/glm-5.3', context);
+    expect(guided).toBeDefined();
+    const text = (guided as unknown as { message: { errorMessage: string } }).message.errorMessage;
+    expect(text).toContain('无 settings.json');
+    expect(text).toContain('/tmp/berry-probe');
+    // 副本律维持——原件原文不动
+    expect((raw as unknown as { message: { errorMessage: string } }).message.errorMessage).toContain(
+      'provider 未注册：newapi',
+    );
+    // 上下文缺席：通道面回落通用文案（BERRY_AGENT_MODEL 途径在场）
+    const withoutContext = providerGuidanceForMessageEvent(raw, 'newapi/glm-5.3');
+    const genericText = (withoutContext as unknown as { message: { errorMessage: string } }).message.errorMessage;
+    expect(genericText).toContain('BERRY_AGENT_MODEL');
+    expect(genericText).not.toContain('无 settings.json');
   });
 });
 

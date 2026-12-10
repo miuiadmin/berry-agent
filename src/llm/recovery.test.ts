@@ -20,9 +20,11 @@ import {
   diagnoseProviderFailure,
   isContextOverflow,
   isRecoverableLength,
+  modelResolutionHint,
   retryAssistantCall,
   QUOTA_TEXT_PATTERN,
 } from './recovery.js';
+import type { ModelResolutionContext } from './recovery.js';
 
 /* ---------------- 测试基建 ---------------- */
 
@@ -346,6 +348,128 @@ describe('diagnoseProviderFailure（07 §5 provider 产品级文案律——两�
     expect(diagnoseProviderFailure({ errorMessage: 'rate limit exceeded' }, 'acme/ultra-1')).toBeUndefined();
     expect(diagnoseProviderFailure({ errorMessage: 'insufficient_quota: billing' }, 'acme/ultra-1')).toBeUndefined();
     expect(diagnoseProviderFailure({}, 'acme/ultra-1')).toBeUndefined(); // 空文案不判 auth
+  });
+});
+
+/* ---------------- 模型解析指路（2026-12-10 模型解析指路批——04 §5 批注） ---------------- */
+
+/** 上下文构造基（缺省 = 目录隔离形；分叉字段按用例覆写） */
+function contextOf(over: Partial<ModelResolutionContext> = {}): ModelResolutionContext {
+  return {
+    dataDir: '/tmp/berry-probe',
+    settingsPath: '/tmp/berry-probe/settings.json',
+    settingsExists: false,
+    customProviderIds: [],
+    defaultDataDir: '/Users/example/.berry-agent',
+    ...over,
+  };
+}
+
+describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（2026-12-10 模型解析指路批）', () => {
+  it('目录隔离形：数据目录 ≠ 默认目录且无 settings.json → hint 点名目录绝对路径与「无 settings.json」（修前红：现行文案两事实皆不含）', () => {
+    const context = contextOf();
+    const hint = modelResolutionHint('newapi/glm-5.3', context);
+    expect(hint).toBeDefined();
+    expect(hint).toContain('/tmp/berry-probe'); // 目录绝对路径点名
+    expect(hint).toContain('无 settings.json'); // settings 缺席点名
+    expect(hint).toContain('/Users/example/.berry-agent'); // 默认目录对照位（换目录即换配置）
+    // diagnose 面：同分叉文案进 unconfigured hint（含上游原文附注）
+    const diagnostic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型解析失败：provider 未注册：newapi' },
+      'newapi/glm-5.3',
+      context,
+    );
+    expect(diagnostic?.kind).toBe('unconfigured');
+    expect(diagnostic?.hint).toContain('无 settings.json');
+    expect(diagnostic?.hint).toContain('/tmp/berry-probe');
+  });
+
+  it('渠道未定义形：settings 在场但 customProviders 无该 id → hint 点名现有渠道清单（修前红）', () => {
+    const context = contextOf({
+      settingsExists: true,
+      customProviderIds: ['other-gw', 'relay'],
+    });
+    const hint = modelResolutionHint('newapi/glm-5.3', context);
+    expect(hint).toBeDefined();
+    expect(hint).toContain('未定义渠道 "newapi"');
+    expect(hint).toContain('other-gw');
+    expect(hint).toContain('relay'); // 清单全列——用户一眼区分成因
+    expect(hint).toContain('settings.json');
+  });
+
+  it('渠道未定义形：现有渠道为零 → 清单位如实「无」（不臆造）', () => {
+    const context = contextOf({ settingsExists: true });
+    const hint = modelResolutionHint('newapi/glm-5.3', context);
+    expect(hint).toContain('现有渠道：无');
+  });
+
+  it('模型 id 缺席形：provider 在册但 id 不在 models 清单 → hint 点名清单内容（修前红：照抄可修形）', () => {
+    const context = contextOf({
+      settingsExists: true,
+      customProviderIds: ['newapi'],
+      providerModels: ['glm-5.3', 'glm-5.2'],
+    });
+    const hint = modelResolutionHint('newapi/glm-5.4', context);
+    expect(hint).toBeDefined();
+    expect(hint).toContain('渠道 "newapi" 已注册');
+    expect(hint).toContain('模型 id "glm-5.4"');
+    expect(hint).toContain('glm-5.3');
+    expect(hint).toContain('glm-5.2'); // 清单内容点名
+    // diagnose 面同分叉（「模型不存在」报文形）
+    const diagnostic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型不存在：newapi/glm-5.4' },
+      'newapi/glm-5.4',
+      context,
+    );
+    expect(diagnostic?.kind).toBe('unconfigured');
+    expect(diagnostic?.hint).toContain('不在其 models 清单');
+    expect(diagnostic?.hint).toContain('glm-5.3');
+  });
+
+  it('内置渠道形：provider 是内置目录 id → 不走目录隔离/渠道未定义分叉（拼写指路归通用文案）', () => {
+    const context = contextOf(); // 无 settings.json 的隔离目录
+    expect(modelResolutionHint('anthropic/claude-typo-model', context)).toBeUndefined();
+    // diagnose 面回落通用文案（含 BERRY_AGENT_MODEL 途径）
+    const diagnostic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型不存在：anthropic/claude-typo-model' },
+      'anthropic/claude-typo-model',
+      context,
+    );
+    expect(diagnostic?.kind).toBe('unconfigured');
+    expect(diagnostic?.hint).toContain('BERRY_AGENT_MODEL');
+    expect(diagnostic?.hint).not.toContain('无 settings.json'); // 内置渠道不走目录分叉
+  });
+
+  it('上下文缺席 = 通用文案零变化（旧调用面兼容）；清单超帽截断计数', () => {
+    // 缺席：分叉函数回 undefined、diagnose 回通用文案
+    expect(modelResolutionHint('newapi/glm-5.3', undefined)).toBeUndefined();
+    const diagnostic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型解析失败：provider 未注册：newapi' },
+      'newapi/glm-5.3',
+    );
+    expect(diagnostic?.hint).toContain('BERRY_AGENT_MODEL');
+    expect(diagnostic?.hint).not.toContain('无 settings.json');
+    // 超帽：20 项清单只列前 8 + 计数（防 hint 刷屏）
+    const many = Array.from({ length: 20 }, (_, i) => `model-${i}`);
+    const hint = modelResolutionHint(
+      'newapi/glm-5.4',
+      contextOf({ settingsExists: true, customProviderIds: ['newapi'], providerModels: many }),
+    );
+    expect(hint).toContain('model-7');
+    expect(hint).not.toContain('model-8');
+    expect(hint).toContain('20');
+  });
+
+  it('标识形非法（SPEC_INVALID 族）→ 分叉函数不接管（provider 段不可提取，通用文案归位）', () => {
+    const context = contextOf({ settingsExists: true, customProviderIds: ['newapi'] });
+    expect(modelResolutionHint('no-slash', context)).toBeUndefined();
+    const diagnostic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_SPEC_INVALID] 模型标识格式非法' },
+      'no-slash',
+      context,
+    );
+    expect(diagnostic?.kind).toBe('unconfigured');
+    expect(diagnostic?.hint).toContain('模型标识格式非法'); // 上游原文附注在场
   });
 });
 

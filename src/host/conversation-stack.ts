@@ -115,9 +115,10 @@ import {
   diagnoseProviderFailure,
   InFlightTracker,
   resolveDefaultModelSpec,
+  parseModelSpec,
   usageBucketsOf,
 } from '../llm/index.js';
-import type { LlmRuntime, LlmService, LlmUsageEventData, Provider } from '../llm/index.js';
+import type { LlmRuntime, LlmService, LlmUsageEventData, ModelResolutionContext, Provider } from '../llm/index.js';
 import type { QueryEventsFilter, QueryEventsResult } from '../persist/index.js';
 import {
   clampTitleText,
@@ -141,6 +142,7 @@ import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
 
 import type { HostRuntime } from './runtime.js';
+import { readModelResolutionContext } from './settings-store.js';
 import { lastResponseMarkdownOf } from './session-export.js';
 import type { HookDispatchGuardFace } from './hook-dispatch-guard.js';
 import type { GoalFace } from './core-plugins.js';
@@ -518,6 +520,8 @@ export interface ConversationStack {
    * 消费位 = tui-entry 首画后一次性探测。
    */
   checkModelInCatalog(sessionId?: string): string | null;
+  /** 模型解析失败的文件与运行目录事实；只在有失败需要呈现时读取。 */
+  modelResolutionContext(spec: string): ModelResolutionContext | undefined;
   /**
    * 当前模型凭证完整值读面（C-4 全明文翻裁——/status 人面完整值入面）：
    * **值取序与供血判据同序同源**（#26——修前 env 先行，插件域行不受 env
@@ -696,13 +700,31 @@ export interface ConversationStack {
  * 实录与投影重建（切焦/回看）仍走原文——enrich 只发生在 onEvent 通道信封
  * 适配位（与 auth seam 通知同律：即时指路非档案事实）。非命中形返 undefined
  * ——调用位直发原件。
+ *
+ * 第三参（2026-12-10 模型解析指路批——04 §5 批注）：可选诊断上下文——
+ * LLM_MODEL_NOT_FOUND 族 hint 按三类成因分叉（目录隔离/渠道未定义/模型 id
+ * 缺席）；上下文由调用位在 message_end 携 errorMessage 时**惰性现算**注入
+ * （settings 可中途改——失败时点现读即现状；happy path 零 IO）。
  */
-export function providerGuidanceForMessageEvent(event: AgentEvent, modelSpec: string): AgentEvent | undefined {
+export function providerGuidanceForMessageEvent(
+  event: AgentEvent,
+  modelSpec: string,
+  context?: ModelResolutionContext,
+): AgentEvent | undefined {
+  // ACP 的错误应答由 agent_end 的失败项结算，不消费 message_end 的指路。
+  if (
+    event.type === 'agent_end' &&
+    event.status === 'failed' &&
+    event.errorMessage?.includes('[LLM_MODEL_NOT_FOUND]')
+  ) {
+    const diagnostic = diagnoseProviderFailure({ errorMessage: event.errorMessage }, modelSpec, context);
+    return diagnostic !== undefined ? { ...event, errorMessage: diagnostic.hint } : undefined;
+  }
   if (event.type !== 'message_end') return undefined;
   const message = event.message as { errorMessage?: string };
   const raw = message.errorMessage;
   if (raw === undefined || raw === '') return undefined;
-  const diagnostic = diagnoseProviderFailure({ errorMessage: raw }, modelSpec);
+  const diagnostic = diagnoseProviderFailure({ errorMessage: raw }, modelSpec, context);
   if (diagnostic === undefined || diagnostic.kind !== 'unconfigured') return undefined;
   return { ...event, message: { ...message, errorMessage: diagnostic.hint } } as AgentEvent;
 }
@@ -1003,6 +1025,20 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       if (envOccupied) return undefined;
     }
     return winner.apiKey;
+  };
+
+  /** 文件中声明与运行目录实际注册是两件事，分别记录，避免把被忽略的声明误报成已注册。 */
+  const modelResolutionContext = (spec: string): ModelResolutionContext | undefined => {
+    if (options.runtime.dataDir === null) return undefined;
+    const context = readModelResolutionContext(options.runtime.dataDir, spec);
+    try {
+      const { provider, id } = parseModelSpec(spec);
+      const registered = llmRuntime.models.getProvider(provider) !== undefined;
+      const modelInProviderCatalog = registered && llmRuntime.models.getModel(provider, id) !== undefined;
+      return { ...context, providerRegisteredInCatalog: registered, modelInProviderCatalog };
+    } catch {
+      return context; // 格式错误仍由解析器原有文案说明。
+    }
   };
 
   const baseStreamFn = createStreamFn(
@@ -1898,8 +1934,22 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // onLiveEvent 之外），不提出来就会绕过外部汇腿
     const emitLive = (event: AgentEvent): void => {
       // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
-      // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
-      const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
+      // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）。
+      // 诊断上下文惰性现算（2026-12-10 模型解析指路批——04 §5 批注）：只在
+      // message_end 携 errorMessage 的失败形才读盘（happy path 零 IO）；
+      // settings 可中途改（向导写盘），失败时点现读即现状不缓存。
+      let guided: AgentEvent | undefined;
+      const errorMessage =
+        event.type === 'message_end'
+          ? (event.message as { errorMessage?: string }).errorMessage
+          : event.type === 'agent_end' && event.status === 'failed'
+            ? event.errorMessage
+            : undefined;
+      if (errorMessage) {
+        const spec = sessionModel ?? resolveSessionModelOrBaseline(session);
+        const context = errorMessage.includes('[LLM_MODEL_NOT_FOUND]') ? modelResolutionContext(spec) : undefined;
+        guided = providerGuidanceForMessageEvent(event, spec, context);
+      }
       // 两腿同发取栈级两腿核心 emitLiveTwoLegs（04 §2 2026-12-09 上下文压缩进度呈现批注 ④
       // ——压缩进度 seam 与本闭包同一函数；通道腿在先 + 两腿异常隔离见其定义，禁两处各写一遍）
       emitLiveTwoLegs(sessionId, guided ?? event, externalEventSink);
@@ -2674,6 +2724,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 的生效模型优先序（sessionModelOverrides → session/model fold → 栈基线 currentModel）
     // 解析唯一生效模型，再做一次目录解析——合法即返 null（folded 合法不再落空误报
     // 陈旧基线），不在目录返该模型标识；纯读零 durable 副作用
+    modelResolutionContext,
     checkModelInCatalog(sessionId) {
       let spec: string | undefined = sessionId !== undefined ? sessionModelOverrides.get(sessionId) : undefined;
       if (spec === undefined && sessionId !== undefined) {

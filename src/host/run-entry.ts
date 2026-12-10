@@ -901,8 +901,15 @@ ${schemaRaw}
     if (finalStatus === 'truncated') {
       err.write(`已达 --max-turns ${flags.maxTurns} 上限，本次运行结束（truncated——因达到上限而截断，非失败）\n`);
     } else if (result.status === 'failed') {
-      // provider 两形态产品级文案（07 §5 provider 产品级文案律）；其余失败原文直出
-      const diagnostic = diagnoseProviderFailure({ errorMessage: result.errorMessage }, stack.model);
+      // provider 两形态产品级文案（07 §5 provider 产品级文案律）；其余失败原文直出。
+      // 诊断上下文（2026-12-10 模型解析指路批——04 §5 批注）：LLM_MODEL_NOT_FOUND
+      // 族按三类成因分叉指路（目录隔离/渠道未定义/模型 id 缺席）——装配根现算
+      // 注入（读 settings 原始面单源；memory 形 dataDir null 恒缺席 = 通用文案）
+      const spec = stack.sessionModelOf(sessionId);
+      const context = result.errorMessage?.includes('[LLM_MODEL_NOT_FOUND]')
+        ? stack.modelResolutionContext(spec)
+        : undefined;
+      const diagnostic = diagnoseProviderFailure({ errorMessage: result.errorMessage }, spec, context);
       if (diagnostic !== undefined) {
         err.write(`${diagnostic.hint}\n`);
       } else if (result.errorMessage !== undefined && result.errorMessage !== '') {

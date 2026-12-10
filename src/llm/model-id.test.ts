@@ -3,6 +3,7 @@
  *
  * faux provider 注入 Models 目录（零网络的真实 pi-ai 代码路径）。
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { fauxProvider } from './index.js';
 import { createLlmRuntime } from './runtime.js';
@@ -87,5 +88,23 @@ describe('resolveModel（目录判定，fail-loud）', () => {
   it('格式非法先于目录判定 → LLM_MODEL_SPEC_INVALID（语法层先行）', () => {
     const { runtime } = makeFauxRuntime();
     expectCode(() => resolveModel(runtime.models, 'faux-test'), 'LLM_MODEL_SPEC_INVALID');
+  });
+});
+
+/* ---------------- 零 IO 纯函数面源码锁（2026-12-10 模型解析指路批——04 §5 批注） ---------------- */
+
+describe('model-id 零 IO 纯函数面（源码锁）', () => {
+  it('源文件零 fs 导入与零 fs 调用——解析位不读磁盘（诊断上下文在 recovery 消费位注入，不进解析位）', () => {
+    const source = readFileSync(new URL('./model-id.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/from\s+['"]node:fs/);
+    expect(source).not.toMatch(/require\(\s*['"]node:fs/);
+    expect(source).not.toMatch(/node:fs\/promises/);
+    // 同步/异步 fs 族调用名（含 append/exists/stat/lstat/readdir/unlink/rename/mkdir）
+    expect(source).not.toMatch(
+      /\b(?:read|write|append|exists|stat|lstat|readdir|unlink|rename|mkdir|rm|open|copyFile)r?Sync\s*\(/,
+    );
+    expect(source).not.toMatch(/promises\.\w+\(/);
+    // 零网络（fetch/Agent 形）
+    expect(source).not.toMatch(/\bfetch\s*\(/);
   });
 });

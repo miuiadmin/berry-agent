@@ -6308,13 +6308,18 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
 });
 
 describe('R175 sessions-076 启动期模型目录探测 warn（07 §4.1 L276/L811 批注）', () => {
-  it('当前生效模型不在目录 → 首画后发瞬时 warn「当前模型 X 不在目录——用 /model 选择」（不落 durable）；在目录时零提示', async () => {
-    // 支 A：模型不在目录 → warn 呈现
+  it('当前生效模型不在目录 → 首画后发瞬时 warn，携三类成因指路（2026-12-10 模型解析指路批——同判据同一套指路）；在目录时零提示', async () => {
+    // 支 A：模型不在目录 → warn 呈现。隔离数据目录无 settings.json → 指路
+    // 点名目录与「无 settings.json」（与 run 入口 stderr 同源分叉——修前红：
+    // 旧文案两事实皆不含）
     const badData = rigDir('tui-r175-076-bad-data-');
     const badWs = rigDir('tui-r175-076-bad-ws-');
     const bad = await rigEntry(badData, badWs, { model: 'faux-entry/ghost-model' });
     await until(() => stripAnsi(bad.io.output).includes('不在目录'));
-    expect(stripAnsi(bad.io.output)).toContain('当前模型 faux-entry/ghost-model 不在目录——用 /model 选择');
+    expect(stripAnsi(bad.io.output)).toContain('当前模型 faux-entry/ghost-model 不在目录');
+    expect(stripAnsi(bad.io.output)).toContain('无 settings.json');
+    // 路径断言走 squash（notify 行按终端宽度折行——去空白后连续比对）
+    expect(squash(bad.io.output)).toContain(squash(badData));
     bad.io.send('\x04');
     expect(await bad.entry).toBe(0);
 
