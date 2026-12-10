@@ -44,6 +44,16 @@ const BOX_PREFIX = 'v1:';
  * @param warn 权限修复告警面（0600 自检修复 + warn，05 §6.6 同款纪律）
  * @returns 32 字节密钥
  */
+/**
+ * 只读面密钥读取（2026-12-11 模型配置对抗审查清偿批——openStoreReadonly 消费位）：
+ * 在场才读、缺席返 undefined **不创建**（诊断面不得触碰被诊断物——与
+ * loadOrCreate 的「自举创建」语义分立）。
+ */
+export function loadSecretKey(dataDir: string, warn: (message: string) => void): Buffer | undefined {
+  const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
+  return existsSync(keyPath) ? readExistingKey(keyPath, warn) : undefined;
+}
+
 export function loadOrCreateSecretKey(dataDir: string, warn: (message: string) => void): Buffer {
   const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
   if (existsSync(keyPath)) {

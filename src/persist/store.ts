@@ -14,7 +14,13 @@ import { BaseError, getEventTypeMeta, type SessionEvent, type SessionOrigin } fr
 import { snapshotJsonValue } from '../session/index.js';
 import { normalizeMigrations, type MigrationSpec } from './migrations.js';
 import { ensureDataDir, MEMORY_DB_PATH, repairFileMode, resolveDataDir } from './paths.js';
-import { decryptSecret, encryptSecret, ephemeralSecretKey, loadOrCreateSecretKey } from './secret-box.js';
+import {
+  decryptSecret,
+  encryptSecret,
+  ephemeralSecretKey,
+  loadOrCreateSecretKey,
+  loadSecretKey,
+} from './secret-box.js';
 import { APPLICATION_ID, CANONICAL_DDL, SCHEMA_VERSION } from './schema.js';
 
 /** 会话登记信息（sessions 行身份列——enqueue 时快照，首登为准不回改） */
@@ -406,6 +412,53 @@ function parseJsonColumn(raw: string, where: string): unknown {
  * 高于 head 拒开 / 低于 head 备份后逐版迁移）→ 密钥装配。
  * @returns 就绪的 Store（调用方负责 close——退出 checkpoint 编舞在 close 内）
  */
+/**
+ * 只读开库面（2026-12-11 模型配置对抗审查清偿批——05 §537「只读诊断例外」
+ * 条款的具体契约承载）：
+ * - readonly 连接（不建目录、不跑迁移链、不修文件权限、不以 loadOrCreate 造
+ *   密钥、不开活跃标记）；
+ * - 密钥缺席 → 返 undefined（调用方如实呈报「绑定态未初始化」——**不降级为
+ *   写开**：诊断面不得触碰被诊断物）；
+ * - 只读打开失败（WAL 残卷缺 -shm 等形）→ warn 后返 undefined（调用方指路
+ *   开一次 berry 进程即恢复）；
+ * - close 的 checkpoint 在 readonly 连接上 warn 收卷失败不炸（既有防御）。
+ * 消费位 = CLI 只读动词族（models status/list/discover/test——绑定行扫描与
+ * 解密均为 SELECT，无写路径）。
+ */
+export interface OpenStoreReadonlyOptions {
+  /** 库文件路径（须在场——调用位先 existsSync；缺席形调用方直接不开） */
+  readonly dbPath: string;
+  /** 数据目录（密钥定位；缺省 resolveDataDir()） */
+  readonly dataDir?: string;
+  readonly warn?: (message: string) => void;
+  /** 凭证密钥注入（测试位；缺省 = 数据目录 loadSecretKey 在场才读） */
+  readonly secretKey?: Buffer;
+}
+
+/**
+ * 只读开库（契约见 OpenStoreReadonlyOptions 头注）：undefined = 只读面不可用
+ * （密钥缺席 ∨ 打开失败——两形都由调用方如实呈报，不静默降级）。
+ */
+export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | undefined {
+  const warn = options.warn ?? ((message) => console.error(message));
+  const dataDir = options.dataDir ?? resolveDataDir();
+  const secretKey = options.secretKey ?? loadSecretKey(dataDir, warn);
+  if (secretKey === undefined) return undefined;
+  let db: Database.Database;
+  try {
+    db = new Database(options.dbPath, { readonly: true });
+  } catch (err) {
+    warn(
+      `[persist] 凭证库只读打开失败（${options.dbPath}）：` +
+        `${err instanceof Error ? err.message : String(err)}——绑定态按未初始化呈报（开一次 berry 进程通常即恢复）`,
+    );
+    return undefined;
+  }
+  // headVersion 记账位按当前链头（只读面不迁移——低于链头的旧库查询失败由
+  // 调用方的逐查询 catch 兜底，与绑定行扫描的 fail-open 律一致）
+  return new Store(db, options.dbPath, SCHEMA_VERSION, secretKey, warn, () => Date.now());
+}
+
 export function openStore(options: OpenStoreOptions = {}): Store {
   const warn = options.warn ?? ((message) => console.error(message));
   const dbPath = options.dbPath ?? MEMORY_DB_PATH;

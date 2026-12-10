@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { stdout as processStdout, stderr as processStderr } from 'node:process';
 
 import { BaseError } from '../contracts/index.js';
-import { Persistence, resolveDataDir, resolveDatabasePathIn } from '../persist/index.js';
+import { DEFAULT_DB_BASENAME, resolveDataDir } from '../persist/index.js';
 import {
   createCustomChannelProvider,
   createLlmRuntime,
@@ -66,7 +66,6 @@ import {
   renderModelConfigStatus,
   type StatusStoreFace,
 } from './model-config-status.js';
-import { HOST_MIGRATION_TAIL } from './runtime.js';
 
 /**
  * 子命令形（cli 解析与命令语义共用——单源再导出于 cli.ts）。
@@ -78,6 +77,38 @@ export type ModelsCommand =
   | { readonly sub: 'test'; readonly target: string }
   | { readonly sub: 'set'; readonly model: string }
   | { readonly sub: 'list'; readonly provider?: string; readonly json: boolean };
+
+/**
+ * 数据目录解析（env 一致性——2026-12-11 对抗审查清偿）：显式注入位 > 注入
+ * env 梯子 > process env 梯子（resolveDataDir 单源缺省）。修前 resolveDataDir
+ * 只读 process.env——注入 env 形下目录与来源判定分叉。
+ */
+function dataDirOf(env: Record<string, string | undefined>, injected?: string): string {
+  if (injected !== undefined) return injected;
+  const fromEnv = env.BERRY_AGENT_DATA_DIR;
+  return fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : resolveDataDir();
+}
+
+/**
+ * 库路径解析（同律）：显式注入位 > 注入 env 的 BERRY_AGENT_DB_PATH（含
+ * ':memory:' 哨兵直通）> 数据目录内缺省名（resolveDatabasePathIn 语义镜像
+ * ——该函数只读 process.env，注入 env 形须本地镜像）。
+ */
+function dbPathOf(env: Record<string, string | undefined>, dataDir: string, injected?: string): string {
+  if (injected !== undefined) return injected;
+  const fromEnv = env.BERRY_AGENT_DB_PATH;
+  return fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : join(dataDir, DEFAULT_DB_BASENAME);
+}
+
+/**
+ * 目录来源判定（对抗审查清偿）：'env' 仅当生效目录确实来自 env 梯子——
+ * 显式注入 dataDir 与 env 同值视同 env 来源；显式注入独有值不谎标 env。
+ */
+function dataDirSourceOf(env: Record<string, string | undefined>, effectiveDir: string): 'env' | 'default' {
+  const fromEnv = env.BERRY_AGENT_DATA_DIR;
+  if (fromEnv === undefined || fromEnv.trim() === '') return 'default';
+  return effectiveDir === fromEnv ? 'env' : 'default';
+}
 
 /** 入口选项（main 分派接线 + 测试注入面） */
 export interface ModelsEntryOptions {
@@ -221,22 +252,20 @@ async function runDiscover(
   }
   const baseUrl = first.baseUrl;
 
-  // ② 凭证表绑定行取 key（零装配直开库——credentials 读腿同形；迁移链尾单源
-  //    HOST_MIGRATION_TAIL：链必须与运行时全同，短链开真库会被同库拒降级；
-  //    胜出解析单源 host/model-binding 共享件——与运行时供血同序）
-  const persistence = Persistence.open({
-    ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
-    ...(options.dataDir !== undefined
-      ? { dataDir: options.dataDir, dbPath: options.dbPath ?? resolveDatabasePathIn(options.dataDir) }
-      : {}),
-    migrations: HOST_MIGRATION_TAIL,
-    warn: (message) => err(`warn：${message}`),
-  });
+  // ② 凭证表绑定行取 key（只读开库——对抗审查清偿：discover 的库访问全程
+  //    只读，走 openStatusStore（persist 只读开库面）；胜出解析单源
+  //    host/model-binding 共享件——与运行时供血同序）
+  const env = options.env ?? process.env;
+  const dbPath = dbPathOf(env, options.dataDir ?? dataDirOf(env, options.dataDir), options.dbPath);
+  const store = openStatusStore(options.dataDir ?? dataDirOf(env, options.dataDir), dbPath, (m) => err(`warn：${m}`));
   let apiKey: string | undefined;
   try {
-    apiKey = createModelBindingResolver(persistence.store, (message) => err(`warn：${message}`))(channel)?.apiKey;
+    apiKey =
+      store !== undefined
+        ? createModelBindingResolver(store.store, (message) => err(`warn：${message}`))(channel)?.apiKey
+        : undefined;
   } finally {
-    await persistence.close().catch(() => {});
+    await store?.close();
   }
   if (apiKey === undefined) {
     err(
@@ -362,15 +391,18 @@ async function runStatus(
   err: (text: string) => void,
 ): Promise<number> {
   const env = options.env ?? process.env;
-  const dataDir = options.dataDir ?? resolveDataDir();
-  const dataDirSource: 'env' | 'default' =
-    env.BERRY_AGENT_DATA_DIR !== undefined && env.BERRY_AGENT_DATA_DIR !== '' ? 'env' : 'default';
-  // 凭证库在场才开（缺席形零创建副作用——status 是体检不是治疗）
-  const dbPath = options.dbPath ?? resolveDatabasePathIn(dataDir);
-  const store: { store: StatusStoreFace; close: () => Promise<void> } | undefined = openStatusStore(dataDir, dbPath);
-  if (store === undefined && options.dbPath !== undefined && !existsSync(options.dbPath)) {
-    // 显式注入库路径缺席 = 诚实告警（其余形静默「无凭证库」）
-    err(`凭证库不在场（${dbPath}）——凭证绑定态按未初始化呈报`);
+  const dataDir = dataDirOf(env, options.dataDir);
+  const dataDirSource = dataDirSourceOf(env, dataDir);
+  // 凭证库只读开（在场才开——缺席形零创建；在场形零写：只读开库面）
+  const dbPath = dbPathOf(env, dataDir, options.dbPath);
+  const store: { store: StatusStoreFace; close: () => Promise<void> } | undefined = openStatusStore(
+    dataDir,
+    dbPath,
+    (m) => err(`warn：${m}`),
+  );
+  if (store === undefined && existsSync(dbPath)) {
+    // 库在场但只读面不可用（密钥缺席 / WAL 残卷）——openStatusStore 已 warn 原因
+    err('凭证绑定态按未初始化呈报（只读开库不可用——详见上方告警）');
   }
   try {
     const status = readModelConfigStatus(dataDir, env, dataDirSource, store?.store);
@@ -405,8 +437,8 @@ function modelsCatalogFace(
   // 测试 seam：注入形整体替代内置目录（mock 停在模型层——零真网络）；
   // 真跑形 = 内置目录 + 自定义渠道注册（resolveKey = 绑定行胜出，同供血序）
   const runtime = createLlmRuntime(options.providers !== undefined ? { providers: options.providers } : {});
-  const dbPath = options.dbPath ?? resolveDatabasePathIn(dataDir);
-  const store = openStatusStore(dataDir, dbPath);
+  const dbPath = dbPathOf(env, dataDir, options.dbPath);
+  const store = openStatusStore(dataDir, dbPath, (m) => err(`warn：${m}`));
   const resolver = store !== undefined ? createModelBindingResolver(store.store, (m) => err(`warn：${m}`)) : undefined;
   const customProviders = projected;
   if (options.providers === undefined) {
@@ -423,6 +455,23 @@ function modelsCatalogFace(
     return resolver?.(providerId)?.apiKey;
   };
   return { runtime, customProviders, credentialKeyOf, store };
+}
+
+/**
+ * 探针失败折面（对抗审查清偿——固定文案三档）：模型层/网络栈原始报文零透
+ * 面（网关错误回显 Authorization 头即泄密——正则黑名单追不上回显形态，整
+ * 面封死）。鉴权族 / 超时族 / 通用三档与 discover 的 discoveryFailureOf 同
+ * 纪律（正则判族、文案定句）。
+ */
+function probeFailureTextOf(raw: string | undefined): string {
+  const text = raw ?? '';
+  if (/超时|aborted|timeout/i.test(text)) return '超时未返回（网关慢或地址不对，可重试）';
+  if (
+    /(\b401\b|\b403\b|unauthorized|invalid[^\n]{0,40}api.?key|api key not (?:valid|found)|authentication)/i.test(text)
+  ) {
+    return '网关拒绝鉴权（检查 API key 与渠道地址——berry models status 可查绑定态）';
+  }
+  return '模型层返回错误（原始报文不透面——可重试，或 berry models status 查配置态）';
 }
 
 /**
@@ -492,14 +541,18 @@ async function runTest(
       for await (const _event of stream) void _event; // 消费至终态（agent/stream 同范式）
       const result = await stream.result();
       if (result.stopReason === 'error' || result.stopReason === 'aborted') {
-        err(`连通验证失败（${spec}）：${result.errorMessage ?? `stopReason=${result.stopReason}`}`);
+        // 失败折面固定文案（对抗审查清偿）：模型层原始报文零透面——网关错误
+        // 回显 Authorization 头 / 带 query URL 的泄密面整面封死（discover 的
+        // discoveryFailureOf 折面纪律同族）
+        err(`连通验证失败（${spec}）：${probeFailureTextOf(result.errorMessage)}`);
         return 1;
       }
       const spent = result.usage.input + result.usage.output;
       out(`连通验证通过：${spec}——${result.provider}/${result.model} 返回正常（${spent} tokens）`);
       return 0;
     } catch (caught) {
-      err(`连通验证失败（${spec}）：${caught instanceof Error ? caught.message : String(caught)}`);
+      // 折面同律（上注）——注入实现/网络栈原始异常文本零透面
+      err(`连通验证失败（${spec}）：${probeFailureTextOf(caught instanceof Error ? caught.message : String(caught))}`);
       return 1;
     }
   } finally {
@@ -519,7 +572,7 @@ async function runSet(
   out: (text: string) => void,
   err: (text: string) => void,
 ): Promise<number> {
-  const dataDir = options.dataDir ?? resolveDataDir();
+  const dataDir = dataDirOf(options.env ?? process.env, options.dataDir);
   const slash = sub.model.indexOf('/');
   if (slash <= 0 || slash === sub.model.length - 1) {
     err(`模型标识须为 <渠道id>/<模型id> 形（收到 "${sub.model}"）`);
@@ -570,7 +623,7 @@ async function runList(
   err: (text: string) => void,
 ): Promise<number> {
   const env = options.env ?? process.env;
-  const dataDir = options.dataDir ?? resolveDataDir();
+  const dataDir = dataDirOf(env, options.dataDir);
   const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
   try {
     const durable = readHostSettings(dataDir, { warn: (m) => err(`warn：${m}`) }).settings.defaultModel;
@@ -601,6 +654,10 @@ async function runList(
         models,
       });
     }
+    // 当前模型恒在列（对抗审查清偿——/model 面板同语义）：就绪过滤把当前模型
+    // 所在行整行滤掉时强制并入该行（凭证态如实标未就绪、仅当前模型入列——
+    // 未就绪渠道的其余模型不借道本行虚列）
+    ensureCurrentModelRow(spec, customProviders, runtime, rows);
     const filtered = sub.provider !== undefined ? rows.filter((row) => row.provider === sub.provider) : rows;
     if (sub.json) {
       out(
@@ -626,8 +683,14 @@ async function runList(
     }
     const builtins = filtered.filter((row) => row.kind === 'builtin');
     if (builtins.length > 0) {
-      const viaNote = (row: ModelListProviderRow) => (row.credentialVia === 'env' ? 'env 变量' : '凭证绑定行');
-      out(`官方渠道（凭证就绪，${builtins.length} 条）：`);
+      // 未就绪行（当前模型强制并入形）如实点名——不虚标就绪
+      const viaNote = (row: ModelListProviderRow) =>
+        row.credentialReady
+          ? row.credentialVia === 'env'
+            ? 'env 变量'
+            : '凭证绑定行'
+          : '无 API key——未就绪（当前模型所在行）';
+      out(`官方渠道（${builtins.length} 条）：`);
       for (const row of builtins) {
         out(`  ${row.provider}（${viaNote(row)}）：${renderModelsOf(row, spec)}`);
       }
@@ -637,6 +700,27 @@ async function runList(
   } finally {
     await store?.close();
   }
+}
+
+/**
+ * 当前模型行强制并入（就绪过滤剔除形）：自定义渠道行恒在（无须并入）；
+ * 官方渠道行被滤 → 补一行 { kind:'builtin', credentialReady:false, models:[当前 id] }。
+ */
+function ensureCurrentModelRow(
+  spec: string,
+  customProviders: Record<string, CustomProviderDef>,
+  runtime: LlmRuntime,
+  rows: ModelListProviderRow[],
+): void {
+  const slash = spec.indexOf('/');
+  if (slash <= 0 || slash === spec.length - 1) return;
+  const providerId = spec.slice(0, slash);
+  const modelId = spec.slice(slash + 1);
+  if (customProviders[providerId] !== undefined) return; // 自定义行恒在（模型清单已含）
+  if (rows.some((row) => row.provider === providerId)) return; // 行已在列
+  const inCatalog = runtime.listModels(providerId).some((model) => model.id === modelId);
+  if (!inCatalog) return; // 不在册的当前模型（解析失败形）不虚列——status 面另有指路
+  rows.push({ provider: providerId, kind: 'builtin', credentialReady: false, models: [modelId] });
 }
 
 /** 模型清单渲染（当前模型标注 (current)——与 /model 面板同词） */

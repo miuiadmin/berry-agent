@@ -32,11 +32,11 @@ import {
   type CustomProviderDef,
   type ModelResolutionContext,
 } from '../llm/index.js';
-import { DEFAULT_DATA_DIR_BASENAME, Persistence } from '../persist/index.js';
+import { DEFAULT_DATA_DIR_BASENAME, openStoreReadonly } from '../persist/index.js';
 
+import { displayBaseUrlOf } from './channel-models-fetch.js';
 import { providerApiKeyEnvNames } from './conversation-stack.js';
 import { createModelBindingResolver } from './model-binding.js';
-import { HOST_MIGRATION_TAIL } from './runtime.js';
 import {
   readHostSettings,
   readModelResolutionContext,
@@ -255,12 +255,6 @@ function scanBindingRows(store: StatusStoreFace | undefined): number {
   }
 }
 
-/** baseUrl 显示面 query 剥除（query 内嵌凭证形不进状态面——与 discover 面同律） */
-function displayBaseUrlOf(baseUrl: string): string {
-  const cut = baseUrl.indexOf('?');
-  return cut === -1 ? baseUrl : baseUrl.slice(0, cut);
-}
-
 /** 下一步指路（动态三则——体检与治疗分立：指路不代改；成因指路已在当前模型行呈现不重复） */
 function nextStepsOf(
   warningCount: number,
@@ -342,12 +336,18 @@ export function modelConfigStatusJson(status: ModelConfigStatus): string {
   return JSON.stringify(status, null, 2);
 }
 
-/** 库文件在场探测 + 开只读句柄（入口位——缺席形返 undefined 不开库） */
+/**
+ * 库文件在场探测 + 只读开库（2026-12-11 对抗审查清偿批——05 §537「只读诊断
+ * 例外」兑现）：persist `openStoreReadonly`（不迁移不修权限不造密钥；密钥
+ * 缺席或只读打开失败返 undefined——绑定态按未初始化如实呈报，**不降级为
+ * 写开**：诊断面不得触碰被诊断物）。库文件缺席同样返 undefined（零创建）。
+ */
 export function openStatusStore(
   dataDir: string,
   dbPath: string,
+  warn: (message: string) => void = () => {},
 ): { store: StatusStoreFace; close: () => Promise<void> } | undefined {
   if (!existsSync(dbPath)) return undefined;
-  const persistence = Persistence.open({ dataDir, dbPath, migrations: HOST_MIGRATION_TAIL });
-  return { store: persistence.store, close: () => persistence.close().catch(() => {}) };
+  const store = openStoreReadonly({ dbPath, dataDir, warn });
+  return store === undefined ? undefined : { store, close: () => Promise.resolve(store.close()) };
 }

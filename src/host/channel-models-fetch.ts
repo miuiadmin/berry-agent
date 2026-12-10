@@ -78,6 +78,25 @@ export function splitWritableModelIds(ids: readonly string[]): {
   return { writable, skipped };
 }
 
+/**
+ * 渠道地址显示面（2026-12-11 模型配置对抗审查清偿批——输出面凭证禁泄）：
+ * URL 三形剥除 userinfo / query / fragment（`https://user:pass@host/v1?k=v#f`
+ * 形的内嵌凭证不进任何输出面——含 JSON 档；status 渠道行与 discover 回执
+ * 两消费面共用本单源）。坏形（URL 解析失败）原样返回——读侧已挡，诚实面。
+ */
+export function displayBaseUrlOf(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return baseUrl;
+  }
+}
+
 /** 按协议分叉鉴权头（v1 按协议标准头——头风格推断挂账） */
 function channelModelsHeaders(req: ChannelModelsRequest): Record<string, string> {
   return req.protocol === 'openai-completions'

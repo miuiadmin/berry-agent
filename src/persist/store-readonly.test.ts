@@ -1,0 +1,85 @@
+/**
+ * persist 只读开库面测试（2026-12-11 模型配置对抗审查清偿批——05 §537
+ * 「只读诊断例外」条款的契约锁）。
+ *
+ * 锁面：诊断面不得触碰被诊断物——开库全程零写（库文件与密钥字节不变、
+ * 不创建缺席密钥、不跑迁移不修权限）；绑定行读面与写开同解；两形不可用
+ * （密钥缺席 ∨ WAL 残卷打开失败）返 undefined 由调用方如实呈报。
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { CREDENTIALS_MIGRATION } from '../../plugins/credentials/index.js';
+import { openStore, openStoreReadonly, Store } from './index.js';
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'berry-store-readonly-test-'));
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** 种子库：写开 + 录一条凭证绑定行 + 关库（checkpoint 收卷） */
+function seedStore(): { dbPath: string } {
+  const dbPath = join(dir, 'sessions.db');
+  const store = openStore({ dbPath, dataDir: dir, migrations: [CREDENTIALS_MIGRATION] });
+  store.setCredential('host', 'probe-key', { apiKey: 'sk-readonly-face', meta: { modelProvider: 'faux-ro' } });
+  store.close();
+  return { dbPath };
+}
+
+describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
+  it('绑定行读面与写开同解（解密真路）+ 关库零写（库与密钥字节不变）', () => {
+    const { dbPath } = seedStore();
+    const dbHash = sha256Of(dbPath);
+    const keyPath = join(dir, 'secret.key');
+    const keyHash = sha256Of(keyPath);
+    const warns: string[] = [];
+    const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
+    expect(ro).toBeDefined();
+    expect(ro!.getCredential('host', 'probe-key')).toMatchObject({ apiKey: 'sk-readonly-face' });
+    expect(warns).toEqual([]); // 只读开零告警（无权限修复/迁移噪声）
+    ro!.close();
+    expect(warns.filter((m) => m.includes('wal_checkpoint'))).toHaveLength(0); // readonly 上 checkpoint 不写（无收卷动作）
+    // 零写铁证：库与密钥字节不变
+    expect(sha256Of(dbPath)).toBe(dbHash);
+    expect(sha256Of(keyPath)).toBe(keyHash);
+  });
+
+  it('密钥缺席形：返 undefined 不创建（诊断面不得触碰被诊断物）', () => {
+    const { dbPath } = seedStore();
+    const keyPath = join(dir, 'secret.key');
+    rmSync(keyPath);
+    const warns: string[] = [];
+    const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
+    expect(ro).toBeUndefined();
+    expect(existsSync(keyPath)).toBe(false); // 不创建
+  });
+
+  it('库文件缺席形：只读打开失败返 undefined + warn 指路（不抛不降级）', () => {
+    seedStore(); // 先在场化密钥（缺席密钥形另有专测）
+    const warns: string[] = [];
+    const ro = openStoreReadonly({ dbPath: join(dir, 'no-such.db'), dataDir: dir, warn: (m) => warns.push(m) });
+    expect(ro).toBeUndefined();
+    expect(warns.join('\n')).toContain('只读打开失败');
+  });
+
+  it('写开路径零变化（对照锁：openStore 仍走完整自举——权限/秘钥面不受本批影响）', () => {
+    const dbPath = join(dir, 'write-open.db');
+    const store = openStore({ dbPath, dataDir: dir, migrations: [CREDENTIALS_MIGRATION] });
+    expect(store).toBeInstanceOf(Store);
+    store.close();
+    expect(existsSync(join(dir, 'secret.key'))).toBe(true); // 写开自举密钥（既有语义）
+  });
+});
+
+/** 文件内容哈希（零写铁证断言位） */
+function sha256Of(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}

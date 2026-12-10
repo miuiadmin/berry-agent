@@ -15,7 +15,7 @@
  * 固定文案——地址细节不透面） / 网络返回后重读三形（拉取窗内渠道移除·
  * 协议翻形·baseUrl 改动 → 退 1 指路重跑零写盘）。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -580,6 +580,203 @@ describe('models test/set/list CLI 入口全环（2026-12-11 命令族对等批�
     };
     expect(parsed.effectiveModel.spec).toBe('newapi/glm-5.4');
     expect(parsed.providers.find((row) => row.provider === 'newapi')?.models).toEqual(['glm-5.3', 'glm-5.4']);
+  });
+});
+
+describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findings 的回归面）', () => {
+  /** faux 回文速记（本块局部——同外层块形） */
+  const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  function messageOf(stopReason: 'stop' | 'error'): PiAssistantMessage {
+    return {
+      role: 'assistant',
+      content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
+      usage: NO_USAGE,
+      stopReason,
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+  }
+
+  /** 入口速记（本块局部） */
+  async function runVerb(
+    sub: ModelsCommand,
+    options: { dataDir: string; env?: Record<string, string | undefined> },
+  ): Promise<{ code: number; out: string[]; errLines: string[] }> {
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(sub, {
+      dataDir: options.dataDir,
+      dbPath: join(dir, 'cli.db'),
+      writeOut: (t) => out.push(t),
+      writeErr: (t) => errLines.push(t),
+      ...(options.env !== undefined ? { env: options.env } : {}),
+    });
+    return { code, out, errLines };
+  }
+
+  /** 只读开库铁证断言位：库与密钥字节哈希 */
+  const sha256Of = (path: string): string => {
+    const { createHash } = require('node:crypto') as typeof import('node:crypto');
+    return createHash('sha256').update(readFileSync(path)).digest('hex');
+  };
+
+  it('status 库在场亦零写（只读开库面——库与密钥字节不变）', async () => {
+    const dataDir = join(dir, 'ro-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.test/v1', models: ['glm-5.3'] },
+        },
+      }),
+    );
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-ro-batch-5a', modelProvider: 'newapi' },
+      { dataDir, dbPath: join(dataDir, 'sessions.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    const dbPath = join(dataDir, 'sessions.db');
+    const keyPath = join(dataDir, 'secret.key');
+    const dbHash = sha256Of(dbPath);
+    const keyHash = sha256Of(keyPath);
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: false },
+      { dataDir, dbPath, writeOut: (t) => out.push(t), writeErr: () => {}, env: {} },
+    );
+    expect(code).toBe(0);
+    expect(out.join('\n')).toContain('API key 已绑定'); // 只读面绑定判定可用
+    expect(sha256Of(dbPath)).toBe(dbHash); // 库零写
+    expect(sha256Of(keyPath)).toBe(keyHash); // 密钥零写
+  });
+
+  it('status 输出面 URL 三形剥除（userinfo/query/fragment——凭证禁泄）', async () => {
+    const dataDir = join(dir, 'url-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://user:secret%40pass@gw.example.test/v1?apikey=q1#frag',
+            models: ['glm-5.3'],
+          },
+        },
+      }),
+    );
+    const out: string[] = [];
+    const jsonOut: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: false },
+      { dataDir, dbPath: join(dataDir, 'no.db'), writeOut: (t) => out.push(t), writeErr: () => {}, env: {} },
+    );
+    const jsonCode = await runModelsEntry(
+      { sub: 'status', json: true },
+      { dataDir, dbPath: join(dataDir, 'no.db'), writeOut: (t) => jsonOut.push(t), writeErr: () => {}, env: {} },
+    );
+    expect(code).toBe(0);
+    expect(jsonCode).toBe(0);
+    for (const text of [out.join('\n'), jsonOut.join('\n')]) {
+      expect(text).toContain('https://gw.example.test/v1');
+      expect(text).not.toContain('secret%40pass');
+      expect(text).not.toContain('apikey=');
+      expect(text).not.toContain('#frag');
+    }
+  });
+
+  it('env 注入一致性：仅注入 env（无 options.dataDir）→ 目录与来源同源解析', async () => {
+    const dataDir = join(dir, 'env-only');
+    mkdirSync(dataDir, { recursive: true });
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: true },
+      { writeOut: (t) => out.push(t), writeErr: () => {}, env: { BERRY_AGENT_DATA_DIR: dataDir } },
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out.join('\n')) as { dataDir: string; dataDirSource: string };
+    expect(parsed.dataDir).toBe(dataDir);
+    expect(parsed.dataDirSource).toBe('env');
+  });
+
+  it('test 失败折面固定文案（模型层原始报文零透面——含 key 形不外泄）', async () => {
+    const dataDir = join(dir, 'fold-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    const failing = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] });
+    const leaky = messageOf('error') as unknown as Record<string, unknown>;
+    leaky['errorMessage'] = '401 Unauthorized: Authorization Bearer sk-leaky-77f rejected by https://gw/v1?apikey=zz';
+    failing.setResponses([() => leaky as unknown as PiAssistantMessage]);
+    const errLines: string[] = [];
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'test', target: 'faux-probe/m1' },
+      {
+        dataDir,
+        dbPath: join(dir, 'fold.db'),
+        writeOut: (t) => out.push(t),
+        writeErr: (t) => errLines.push(t),
+        providers: [failing.provider],
+        env: { FAUX_PROBE_API_KEY: 'faux-key' },
+        probeTimeoutMs: 2_000,
+      },
+    );
+    expect(code).toBe(1);
+    const text = errLines.join('\n');
+    expect(text).toContain('连通验证失败');
+    expect(text).toContain('网关拒绝鉴权'); // 鉴权族折面
+    expect(text).not.toContain('sk-leaky-77f'); // 原始报文零透面
+    expect(text).not.toContain('apikey=');
+  });
+
+  it('list 当前模型恒在列：未就绪官方渠道行被滤 → 强制并入（凭证态如实）', async () => {
+    const dataDir = join(dir, 'force-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    // 当前模型 = faux-official/m1（env 只给了 FAUX_LIST_API_KEY——faux-official 未就绪）
+    const faux = fauxProvider({ provider: 'faux-official', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const ready = fauxProvider({ provider: 'faux-list', models: [{ id: 'r1' }] });
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'list', json: false },
+      {
+        dataDir,
+        dbPath: join(dir, 'no.db'),
+        writeOut: (t) => out.push(t),
+        writeErr: () => {},
+        providers: [faux.provider, ready.provider],
+        env: { BERRY_AGENT_MODEL: 'faux-official/m1', FAUX_LIST_API_KEY: 'ready' },
+      },
+    );
+    expect(code).toBe(0);
+    const text = out.join('\n');
+    expect(text).toContain('faux-official');
+    expect(text).toContain('m1 (current)');
+    expect(text).not.toContain('m2 (current)');
+    // 未就绪行如实点名（不虚标就绪）
+    expect(text.match(/faux-official（[^）]*）/)?.[0]).toContain('无 API key');
+  });
+
+  it('set 同值幂等零写盘（mtime 不变铁证）', async () => {
+    const dataDir = join(dir, 'mtime-data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.test/v1', models: ['glm-5.4'] },
+        },
+      }),
+    );
+    const first = await runVerb({ sub: 'set', model: 'newapi/glm-5.4' }, { dataDir, env: {} });
+    expect(first.code).toBe(0);
+    // 主动写一次（改内容）确保 mtime 变化可观测后，再跑同值 set——mtime 不动
+    const settingsPath = join(dataDir, 'settings.json');
+    const before = statSync(settingsPath).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 12)); // 文件系统 mtime 粒度让位
+    const again = await runVerb({ sub: 'set', model: 'newapi/glm-5.4' }, { dataDir, env: {} });
+    expect(again.code).toBe(0);
+    expect(statSync(settingsPath).mtimeMs).toBe(before); // 零写盘铁证（早退不落盘）
   });
 });
 

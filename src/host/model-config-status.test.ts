@@ -194,6 +194,56 @@ describe('readModelConfigStatus（状态读面单源——零装配纯读）', (
     expect(JSON.parse(modelConfigStatusJson(status))).toEqual(status);
   });
 
+  it('官方渠道就绪绑绑定行腿（对抗审查清偿——env 腿之外的另一腿）', async () => {
+    writeSettings({ customProviders: { newapi: channelEntry(['glm-5.3']) } });
+    const seed = await runCredentialsEntry(
+      { sub: 'add', name: 'anthropic-key', value: 'sk-binding-leg-3d', modelProvider: 'anthropic' },
+      { dataDir: dir, dbPath: join(dir, 'sessions.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seed).toBe(0);
+    const { store, close } = await openStore();
+    try {
+      const status = readModelConfigStatus(dir, {}, 'default', store);
+      expect(status.builtinCredentialReady).toContainEqual({ provider: 'anthropic', via: 'binding' });
+      expect(renderModelConfigStatus(status).join('\n')).not.toContain('sk-binding-leg-3d');
+    } finally {
+      await close();
+    }
+  });
+
+  it('读侧告警原文精确锁（对抗审查清偿——丢条点名全文入状态）', () => {
+    writeSettings({
+      customProviders: {
+        newapi: channelEntry(['glm-5.3']),
+        'bad-sib': { baseUrl: 'https://half.example.test/v1', models: ['m1'] },
+      },
+    });
+    const status = readModelConfigStatus(dir, {}, 'default');
+    // 告警原文（非仅 id 命中）：settings-store 丢条点名句式整句在场
+    const warningText = status.settingsWarnings.find((w) => w.includes('bad-sib'));
+    expect(warningText).toBeDefined();
+    expect(warningText).toContain('customProviders.bad-sib');
+    expect(warningText).toContain('protocol');
+    expect(renderModelConfigStatus(status).join('\n')).toContain(warningText ?? '');
+  });
+
+  it('URL 显示面三形剥除（userinfo/query/fragment——凭证禁泄）', () => {
+    writeSettings({
+      customProviders: {
+        leak: {
+          ...channelEntry(['m1']),
+          baseUrl: 'https://user:secret%40pass@gw.example.test/v1?apikey=q1#frag',
+        },
+      },
+    });
+    const status = readModelConfigStatus(dir, {}, 'default');
+    expect(status.channels.find((row) => row.id === 'leak')?.baseUrl).toBe('https://gw.example.test/v1');
+    const json = modelConfigStatusJson(status);
+    expect(json).not.toContain('secret%40pass');
+    expect(json).not.toContain('apikey=');
+    expect(json).not.toContain('#frag');
+  });
+
   it('渲染行文：四段全呈 + 下一步指路在场', () => {
     writeSettings({ customProviders: { newapi: channelEntry(['glm-5.3']) } });
     const status = readModelConfigStatus(dir, { BERRY_AGENT_MODEL: 'newapi/glm-5.4' }, 'env');
