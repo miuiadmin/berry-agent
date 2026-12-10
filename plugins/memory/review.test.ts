@@ -200,9 +200,16 @@ describe('runMemoryReview（编排全 outcome 面）', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('skipped-parse：回复整体非 JSON 数组（闲话/坏形对象）', async () => {
+  it('skipped-parse：回复整体非 JSON 数组（闲话/坏形对象/对象包裹——合法非数组不抢救）', async () => {
     const dao = openDao();
-    for (const reply of ['我认为没有值得提取的记忆', '{"items":[]}', '["数组但', 'null']) {
+    // 末项修前红锚：合法对象包裹完整元素——旧门 `!Array.isArray` 会误抢救转 ran
+    for (const reply of [
+      '我认为没有值得提取的记忆',
+      '{"items":[]}',
+      '["数组但',
+      'null',
+      '{"items":[{"kind":"fact","summary":"包在对象里","content":"c","sourceSeq":1}]}',
+    ]) {
       const { face } = llmStub({ reply });
       const r = await runMemoryReview({ dao, llm: face }, 's1', sampleWindow());
       expect(r).toEqual({ outcome: 'skipped-parse', extracted: 0, discarded: 0 });
@@ -291,6 +298,10 @@ describe('salvageCompleteElements（尾段完整元素抢救——第四试，re
     // 第一个对象含裸标识符（JSON.parse 失败）——丢弃；第二个好
     const text = '[{bad json},{"good":true}]';
     expect(salvageCompleteElements(text)).toEqual([{ good: true }]);
+  });
+
+  it('嵌套数组里的对象不算数组顶层元素（方括号深 >0 跳过，只救外层顶层对象）', () => {
+    expect(salvageCompleteElements('[[{"a":1}],{"b":2}]')).toEqual([{ b: 2 }]);
   });
 
   it('无 [ / 零完整元素 → null（与三试皆败等价）', () => {

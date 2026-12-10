@@ -107,7 +107,8 @@ export function parseJsonPayload(text: string): unknown {
  * 尾段完整元素抢救（2026-12-10 输出上限与截断抢救批——06 §4 落码定形注 A4）：
  * 回复是**被截断的 JSON 数组**时（输出上限耗尽——思考型模型推理吃预算的持续
  * 形），三试皆败但数组头部元素可能完整。判据：定位首个 `[`，其后逐元素做
- * 字符串/转义感知的配平扫描，每个**完整**顶层 `{…}` 单独 `JSON.parse`（形状
+ * 字符串/转义感知的配平扫描（花括号与方括号双深——嵌套数组里的对象不算
+ * 数组顶层元素），每个**完整**数组顶层 `{…}` 单独 `JSON.parse`（形状
  * 校验仍归调用方 TypeBox 面）；至少抢救 1 条 → 返回元素数组，零条 → null
  * （与三试皆败等价）。只在 review 面做——consolidate 期望单个对象计划，不做
  * 元素抢救（见 consolidate 调用位）。
@@ -116,7 +117,8 @@ export function salvageCompleteElements(text: string): unknown[] | null {
   const open = text.indexOf('[');
   if (open < 0) return null;
   const salvaged: unknown[] = [];
-  let depth = 0;
+  let depth = 0; // 花括号深（元素内层嵌套不进 objStart 候选）
+  let arrayDepth = 0; // 方括号深（>0 = 身处嵌套数组，其内对象不是外层数组顶层元素）
   let inString = false;
   let escaped = false;
   let objStart = -1;
@@ -130,13 +132,19 @@ export function salvageCompleteElements(text: string): unknown[] | null {
     }
     if (ch === '"') {
       inString = true;
+    } else if (ch === '[') {
+      arrayDepth++;
+    } else if (ch === ']') {
+      // 外层数组闭合即停止（截断形无此符号，自然到串尾）；嵌套数组闭合只降深
+      if (arrayDepth > 0) arrayDepth--;
+      else break;
     } else if (ch === '{') {
-      if (depth === 0) objStart = i;
+      if (depth === 0 && arrayDepth === 0) objStart = i;
       depth++;
     } else if (ch === '}') {
       depth--;
       if (depth === 0 && objStart >= 0) {
-        // 完整顶层对象——单独解析（坏形丢弃该元素，不中断后续）
+        // 完整数组顶层对象——单独解析（坏形丢弃该元素，不中断后续）
         try {
           salvaged.push(JSON.parse(text.slice(objStart, i + 1)));
         } catch {
@@ -148,8 +156,6 @@ export function salvageCompleteElements(text: string): unknown[] | null {
         break;
       }
     }
-    // 数组闭括号 ']' 在 depth 0 时即停止（截断形无此符号，自然到串尾）
-    if (ch === ']' && depth === 0) break;
   }
   return salvaged.length > 0 ? salvaged : null;
 }
@@ -311,9 +317,10 @@ export async function runMemoryReview(
     stopReason = completion.message.stopReason;
     const text = llmTextOf(completion.message.content);
     parsed = parseJsonPayload(text);
-    if (!Array.isArray(parsed)) {
-      // 三试皆败——截断抢救（2026-12-10 输出上限与截断抢救批——review 面专属：
-      // 数组头部完整元素单独解析；consolidate 期望单对象计划不做元素抢救）
+    if (parsed === null) {
+      // 三试皆败（null）才进第四试——某试成功但值非数组（如对象包裹）不抢救、
+      // 按形状律落 skipped-parse（2026-12-10 输出上限与截断抢救批——review 面
+      // 专属：数组头部完整元素单独解析；consolidate 期望单对象计划不做元素抢救）
       const salvaged = salvageCompleteElements(text);
       if (salvaged !== null) {
         parsed = salvaged;

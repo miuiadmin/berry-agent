@@ -500,7 +500,7 @@ export function pruneContextWindowByModel(
 export const MIN_DECLARED_MAX_TOKENS = 1_024;
 
 /** 值域规则句（渠道级键与覆盖表子键的点名文案共用——读侧 warn 拼接的 reason 段） */
-export const MAX_TOKENS_RULE = `不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的整数`;
+export const MAX_TOKENS_RULE = `不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数`;
 
 /**
  * 渠道级 / 按模型输出上限值域判据（undefined = 好形）：正整数且不小于 1,024。

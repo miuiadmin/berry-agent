@@ -626,7 +626,7 @@ describe('批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注—�
   });
 });
 
-describe('2026-12-10 输出上限可声明（maxTokens 键对——08 §9 ⑥ 批注；skipped-parse 根因修复）', () => {
+describe('2026-12-10 输出上限可声明（maxTokens 键对——04 §9 ⑥ 批注；skipped-parse 根因修复）', () => {
   /** 声明面最小渠道定义件 */
   function declaredDef(extra: Partial<CustomProviderDef>): CustomProviderDef {
     return {
@@ -723,7 +723,7 @@ describe('2026-12-10 输出上限可声明（maxTokens 键对——08 §9 ⑥ �
     // 坏值子键丢弃点名（值域同渠道级）
     const badValue = pruneMaxTokensByModel({ 'model-a': 100, 'model-b': 64_000 }, ['model-a', 'model-b']);
     expect(badValue.kept).toEqual({ 'model-b': 64_000 });
-    expect(badValue.dropped).toEqual([{ model: 'model-a', problem: '值须为不小于 1,024 的整数' }]);
+    expect(badValue.dropped).toEqual([{ model: 'model-a', problem: '值须为不小于 1,024 的正整数' }]);
     // 全好零丢弃 / 空表无操作
     expect(pruneMaxTokensByModel({ 'model-a': 64_000 }, ['model-a'])).toEqual({
       kept: { 'model-a': 64_000 },

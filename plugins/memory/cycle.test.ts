@@ -347,11 +347,15 @@ describe('fire 序（sweep 首步 → 资格 → review → consolidation → �
       ([m]) => typeof m === 'string' && m.startsWith('[MEMORY_CYCLE_CONSOLIDATE]'),
     );
     expect(reviewWarns).toHaveLength(1);
-    expect(reviewWarns[0]![0]).toContain('输出被截断');
-    expect(reviewWarns[0]![0]).toContain('模型输出上限声明');
+    // 06 篇点名句逐字锁（输出被上游截断（stopReason=length）+ 两键声明建议）
+    expect(reviewWarns[0]![0]).toBe(
+      '[MEMORY_CYCLE_REVIEW] review 拍异常信号：解析全败 skipped-parse（回复整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）',
+    );
     expect(consolidateWarns).toHaveLength(1);
-    expect(consolidateWarns[0]![0]).toContain('输出被截断');
-    expect(consolidateWarns[0]![0]).toContain('模型输出上限声明');
+    // 06 篇冷读 nit 收口批① consolidation 侧逐字定形句
+    expect(consolidateWarns[0]![0]).toBe(
+      '[MEMORY_CYCLE_CONSOLIDATE] consolidation 拍异常信号：计划解析全败 skipped-parse（计划整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）',
+    );
   });
 
   it('review 尾段抢救入线（truncatedSalvage>0——ran 档但须告知降级面；length 与非 length 两形措辞）', async () => {

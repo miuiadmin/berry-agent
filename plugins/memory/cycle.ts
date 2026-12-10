@@ -251,7 +251,7 @@ function projectCycleReport(
     if (review.outcome === 'skipped-parse') {
       parts.push(
         review.stopReason === 'length'
-          ? '解析全败 skipped-parse（输出被截断——停止原因为长度上限，回复整体非 JSON；建议核对模型输出上限声明）'
+          ? '解析全败 skipped-parse（回复整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）'
           : '解析全败 skipped-parse（回复整体非 JSON——持续形是模型/提示词回归信号）',
       );
     }
@@ -279,7 +279,7 @@ function projectCycleReport(
     if (consolidation.outcome === 'skipped-parse') {
       parts.push(
         consolidation.stopReason === 'length'
-          ? '计划解析全败 skipped-parse（输出被截断——停止原因为长度上限，计划整体非 JSON；建议核对模型输出上限声明）'
+          ? '计划解析全败 skipped-parse（计划整体非 JSON——输出被上游截断（stopReason=length），疑输出上限声明过低，建议声明 maxTokens/maxTokensByModel 输出上限）'
           : '计划解析全败 skipped-parse（计划整体非 JSON——持续形是模型/提示词回归信号）',
       );
     }

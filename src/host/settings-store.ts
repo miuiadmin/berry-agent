@@ -26,8 +26,9 @@
  *
  * 第五键 `customProviders?`（2026-09-28 模型渠道批 C-1——04 §9 ⑥ 键面扩容
  * ）：自定义模型渠道定义件（id → {name?, protocol, baseUrl, models,
- * headers?, …；条目键闭集 12——批 C·① 2026-12-05 增上下文窗口声明两键
- * `contextWindow` 渠道级 / `contextWindowByModel` 按模型覆盖表；条目形真源 =
+ * headers?, …；条目键闭集 14——批 C·① 2026-12-05 增上下文窗口声明两键
+ * `contextWindow` 渠道级 / `contextWindowByModel` 按模型覆盖表、2026-12-10
+ * 输出上限批增同形两键 `maxTokens` / `maxTokensByModel`；条目形真源 =
  * llm 域 CustomProviderDef）。**非敏感件**（key 不入
  * 此表、走凭证表绑定行单源；headers 不得含鉴权材料——定性条款归规范面）；
  * 条目级坏形 = 丢该条点名不殃及全键（keybindings 先例同形——04 §9 定形块⑥ 键面条款定形）；
@@ -309,7 +310,7 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
   // ——未知键从「放行幸存」改坏形丢条点名；三键判据单源在 llm 域三函数，
   // pi-ai 知识不出 llm 域；破坏性收紧有意为之——boot warn 指路手编修复） ——
   // 未知键闭集：手编额外键原「读侧过校验+工厂不消费 = 纯静默死键」，pi-8 批收口
-  // （计数取闭集 size——批 C·① 扩 12 键随表走）
+  // （计数取闭集 size——批 C·① 扩键与 2026-12-10 输出上限两键随表走）
   for (const key of Object.keys(def)) {
     if (!CUSTOM_PROVIDER_ENTRY_KEYS.has(key)) {
       return `未知键「${key}」（customProviders 条目仅认 ${CUSTOM_PROVIDER_ENTRY_KEYS.size} 个键）——丢该条`;

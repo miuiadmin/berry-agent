@@ -599,10 +599,10 @@ const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsO
  * 留空走占位。用户面说「自动压缩」之外不引机制词（07 §4.4）。
  */
 const MAX_TOKENS_FIELD_HINT =
-  '填模型单次回复的输出上限（token）；不确定请留空。思考型模型会消耗输出预算，填得过小可能导致回复被截断。';
+  '填模型单次回复的输出上限（token）；不确定请留空（按 8,192 估算）。思考型模型的推理也计入输出预算，声明过低会截断长回复。';
 
 /** 输出上限校验红字（下界单源 = llm 域常量；留空按 8,192 估算） */
-const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的整数（token 数），留空则按 8,192 估算`;
+const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数（token 数），留空则按 8,192 估算`;
 
 /**
  * 表单输出上限值解析（undefined = 留空——不写键；好值 = 声明值；坏值由

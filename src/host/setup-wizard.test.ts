@@ -2367,7 +2367,7 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
   });
 });
 
-/* ---------------- 2026-12-10 输出上限字段（08 §9 ⑥ 批注 / 07 §4.1 向导批注——skipped-parse 根因修复） ---------------- */
+/* ---------------- 2026-12-10 输出上限字段（04 §9 ⑥ 批注 / 07 §4.1 向导批注——skipped-parse 根因修复） ---------------- */
 
 describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / 透传点名与修剪 / 回执如实）', () => {
   /** 既有渠道（编辑重入基线） */
@@ -2430,7 +2430,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
       await runSetupWizard(deps);
       expect(recorded.forms, bad).toHaveLength(2); // 坏形不退出向导——重问同一表单
       expect(recorded.forms[1]?.errors, bad).toEqual({
-        maxTokens: '输出上限须为不小于 1,024 的整数（token 数），留空则按 8,192 估算',
+        maxTokens: '输出上限须为不小于 1,024 的正整数（token 数），留空则按 8,192 估算',
       });
       expect(recorded.forms[1]?.values, bad).toEqual(formAnswer({ maxTokens: bad })); // 坏值原样带回
       expect(log.savedChannels[0]?.def.maxTokens, bad).toBe(1_024); // 下界 1,024 恰好放行
@@ -2450,7 +2450,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     expect(field?.required).toBeUndefined(); // 选填
     expect(field?.placeholder).toContain('留空');
     expect(field?.hint).toBe(
-      '填模型单次回复的输出上限（token）；不确定请留空。思考型模型会消耗输出预算，填得过小可能导致回复被截断。',
+      '填模型单次回复的输出上限（token）；不确定请留空（按 8,192 估算）。思考型模型的推理也计入输出预算，声明过低会截断长回复。',
     );
   });
 

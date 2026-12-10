@@ -944,7 +944,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     expect(Object.keys(load.settings.customProviders ?? {})).toEqual(['mt-ok']); // 下界 1,024 恰好放行
     for (const id of ['mt-zero', 'mt-neg', 'mt-frac', 'mt-str', 'mt-small']) {
       expect(
-        warnings.some((w) => w.includes(`customProviders.${id} 坏形（maxTokens 须为不小于 1,024 的整数）`)),
+        warnings.some((w) => w.includes(`customProviders.${id} 坏形（maxTokens 须为不小于 1,024 的正整数）`)),
         id,
       ).toBe(true);
     }
@@ -981,7 +981,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     ).toBe(true);
     expect(
       warnings.some(
-        (w) => w === '配置键 customProviders.mt-gw 的 maxTokensByModel「tiny」值须为不小于 1,024 的整数——已忽略该键',
+        (w) => w === '配置键 customProviders.mt-gw 的 maxTokensByModel「tiny」值须为不小于 1,024 的正整数——已忽略该键',
       ),
     ).toBe(true);
     expect(warnings.filter((w) => w.includes('customProviders.mt-gw 坏形'))).toEqual([]);
