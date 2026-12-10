@@ -372,6 +372,7 @@ describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（
     expect(hint).toBeDefined();
     expect(hint).toContain('/tmp/berry-probe'); // 目录绝对路径点名
     expect(hint).toContain('无 settings.json'); // settings 缺席点名
+    expect(hint).toContain('berry models status'); // 交叉引用状态面（对等批注⑨——headless 可达出路）
     expect(hint).toContain('/Users/example/.berry-agent'); // 默认目录对照位（换目录即换配置）
     // diagnose 面：同分叉文案进 unconfigured hint（含上游原文附注）
     const diagnostic = diagnoseProviderFailure(
@@ -392,6 +393,7 @@ describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（
     const hint = modelResolutionHint('newapi/glm-5.3', context);
     expect(hint).toBeDefined();
     expect(hint).toContain('未定义渠道 "newapi"');
+    expect(hint).toContain('berry models status'); // 渠道未定义形交叉引用（对等批注⑨）
     expect(hint).toContain('other-gw');
     expect(hint).toContain('relay'); // 清单全列——用户一眼区分成因
     expect(hint).toContain('settings.json');
@@ -423,6 +425,7 @@ describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（
     );
     expect(diagnostic?.kind).toBe('unconfigured');
     expect(diagnostic?.hint).toContain('不在其 models 清单');
+    expect(diagnostic?.hint).toContain('berry models discover'); // id 缺席形交叉引用发现动词
     expect(diagnostic?.hint).toContain('glm-5.3');
   });
 

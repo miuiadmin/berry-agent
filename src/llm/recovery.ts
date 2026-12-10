@@ -290,32 +290,35 @@ export function modelResolutionHint(
   const id = modelSpec.slice(slash + 1);
   // 内置渠道：目录恒在册，①②两成因结构性缺席——拼写指路归通用文案
   if (builtinProviderIds().includes(provider)) return undefined;
+  // 指路交叉引用尾（04 §5 对等批注⑨）：headless（run/ACP）场景 /setup 不可
+  // 达，三成因分支统一附状态面动词给可达出路；TUI 警告面同文（单源零漂移）
+  const statusTail = '；berry models status 可查当前配置态';
   // ① 目录隔离形（最高特异性）：无 settings.json 且目录 ≠ 默认目录
   if (!context.settingsExists) {
     if (context.dataDir !== context.defaultDataDir) {
       return (
         `当前数据目录 ${context.dataDir} 无 settings.json——` +
         `现有自定义渠道：无，未定义渠道 "${provider}"。` +
-        `渠道定义与凭证都在数据目录内，换目录即换配置（默认目录：${context.defaultDataDir}）；检查 BERRY_AGENT_DATA_DIR`
+        `渠道定义与凭证都在数据目录内，换目录即换配置（默认目录：${context.defaultDataDir}）；检查 BERRY_AGENT_DATA_DIR${statusTail}`
       );
     }
-    return `数据目录 ${context.dataDir} 无 settings.json——尚未定义任何自定义渠道；/setup 向导可配置或手编 settings.json`;
+    return `数据目录 ${context.dataDir} 无 settings.json——尚未定义任何自定义渠道；/setup 向导可配置或手编 settings.json${statusTail}`;
   }
   const inventory = `当前数据目录 ${context.dataDir} 有 settings.json（${context.settingsPath}）；现有渠道：${listingOf(context.customProviderIds)}`;
   if (!context.customProviderIds.includes(provider)) {
-    return `${inventory}。settings.json 未定义渠道 "${provider}"——手编 settings.json 下次启动生效，/setup 向导保存当场生效`;
+    return `${inventory}。settings.json 未定义渠道 "${provider}"——手编 settings.json 下次启动生效，/setup 向导保存当场生效${statusTail}`;
   }
   if (context.providerRegisteredInCatalog === false) {
-    return `${inventory}。settings.json 定义了渠道 "${provider}"，但当前模型目录未注册该渠道——检查渠道配置和启动警告，修正后重启`;
+    return `${inventory}。settings.json 定义了渠道 "${provider}"，但当前模型目录未注册该渠道——检查渠道配置和启动警告，修正后重启${statusTail}`;
   }
   if (
     context.providerModels !== undefined &&
     !context.providerModels.includes(id) &&
     context.modelInProviderCatalog !== true
   ) {
-    return `${inventory}。渠道 "${provider}" 已注册，但模型 id "${id}" 不在其 models 清单（现有：${listingOf(context.providerModels)}）——把该 id 补进 settings.json 的 customProviders.${provider}.models 后重启，或使用 /setup`;
+    return `${inventory}。渠道 "${provider}" 已注册，但模型 id "${id}" 不在其 models 清单（现有：${listingOf(context.providerModels)}）——把该 id 补进 settings.json 的 customProviders.${provider}.models 后重启，或使用 /setup；或 berry models discover ${provider} 从网关拉清单对照`;
   }
-  return `${inventory}。settings.json 已定义渠道 "${provider}"——检查启动警告；手编配置需要重启后才生效`;
+  return `${inventory}。settings.json 已定义渠道 "${provider}"——检查启动警告；手编配置需要重启后才生效${statusTail}`;
 }
 
 /**
