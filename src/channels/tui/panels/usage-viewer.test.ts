@@ -542,6 +542,8 @@ describe('千位分组对 token 退役——非测试源码分组形残留扫描
   };
 
   it('族正则覆盖别名与改写形（独立复核实证的绕过写法——逐条须至少中一族）', () => {
+    // 族条数锁：陈旧白名单判据只兜有白名单键的两族——删「formatCount」「NumberFormat」族会静默少扫
+    expect(FAMILIES.length).toBe(4);
     const bypasses = [
       'const { NumberFormat: NF } = Intl;',
       'const I = Intl; new I.NumberFormat();',
