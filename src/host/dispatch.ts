@@ -23,6 +23,7 @@ import type {
   DumpConfigFlags,
   MarketplaceCommand,
   McpManageSub,
+  ModelsCommand,
   PluginsCommand,
   RunFlags,
   ServeFlags,
@@ -58,6 +59,8 @@ export interface CommandHandlers {
   readonly sessions?: (sub: SessionsCommand) => Promise<number>;
   /** 凭证人面命令族（03 §10.9——c-5 接线：零装配直开库） */
   readonly credentials?: (sub: CredentialsSub) => Promise<number>;
+  /** 模型渠道清单命令族（2026-12-10 模型解析指路与清单发现批——零装配直开库；discover = 纯读发现 + --apply 写侧合并） */
+  readonly models?: (sub: ModelsCommand) => Promise<number>;
   /** 开门制人面命令族（03 §4.6 / 07 §5 定名——g-2 接线：list 只读零装配、写动词语义拒） */
   readonly doors?: (sub: DoorsSub) => Promise<number>;
   /** 升级维护动词（§8.5 发布契约批接线） */
@@ -111,6 +114,7 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
   marketplace <sub>       插件市场（add/remove/update/list/discover/install/uninstall/upgrade——装机寻址形 <name@market>）
   sessions <sub>          会话管理（list/resume <id|名>/fork <id|名>/rename <id|名> <title>/search <query>/export <id> [--format markdown|jsonl]/import <file>/delete <id|名> [--confirm]/archive <id|名>/unarchive <id|名>/reindex——<id|名> 位收会话 UUID、8 位短 id 前缀或唯一会话名）
   credentials <sub>       凭证管理命令（add <name> <value>/list/rm <name>；--namespace <ns> 指定域；--model-provider <id> 绑定模型渠道——add 专属）
+  models <sub>            模型渠道清单（discover <channelId> [--apply]：从 openai 兼容网关拉模型清单并对照 settings 差异；--apply 才写盘）
   doors <sub>             高危权限面管理（list 只读——七枚高危面清单与当前开态两处同时显示；写动词 TUI /doors 专属）
   update（别名 upgrade）  升级维护动词
 
@@ -210,6 +214,8 @@ export async function dispatchCli(
         return requireHandler(handlers.sessions, 'sessions')(command.sub);
       case 'credentials':
         return requireHandler(handlers.credentials, 'credentials')(command.sub);
+      case 'models':
+        return requireHandler(handlers.models, 'models')(command.sub);
       case 'doors':
         return requireHandler(handlers.doors, 'doors')(command.sub);
       case 'upgrade':

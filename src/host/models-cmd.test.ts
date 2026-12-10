@@ -1,0 +1,519 @@
+/**
+ * host/models-cmd 测试（2026-12-10 模型解析指路与清单发现批——CLI 入口全环）。
+ *
+ * 真库全环（credentials-cmd 同形）：临时目录 + 真数据目录 + 注入输出面
+ * 收集；HTTP 走注入 fetch 桩（SSRF 守卫包裹注入——mock 只停在模型层同律，
+ * 零真网络）。凭证经 `--model-provider` 绑定行录入（真实凭证命令链路——
+ * credentials add 后 models discover 凭绑定行闭包取 key）。
+ *
+ * 锁面：差异两列呈现 / 纯读不写盘 / --apply 写侧合并保留手编兄弟条目与
+ * 条目内兄弟键（R-3 丢键族回归锁） / 渠道未定义·协议不支持·凭证缺席·
+ * 网关失败四退 1 形 / CLI 顶层 help 收录 models 行。
+ *
+ * P1 复审加固锁（2026-12-10 同批）：完整候选列表呈现 / baseUrl 显示面剥
+ * query + 密钥零泄面（全部输出不含 key 值） / SSRF 守卫保留（私网地址退 1
+ * 固定文案——地址细节不透面） / 网络返回后重读三形（拉取窗内渠道移除·
+ * 协议翻形·baseUrl 改动 → 退 1 指路重跑零写盘）。
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { runCredentialsEntry } from './credentials-cmd.js';
+import { runModelsEntry } from './models-cmd.js';
+import { HELP_TEXT } from './dispatch.js';
+import { SETTINGS_BASENAME } from './settings-store.js';
+import type { DnsResolver, FetchLike } from '../../plugins/web/index.js';
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'berry-agent-models-cli-test-'));
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** 公网 DNS 桩（channel-models-fetch.test 同形——假域走通字面+DNS 两查） */
+const publicDns: DnsResolver = async () => ['93.184.216.34'];
+
+/** 桩 fetch（可编程应答——URL/init 断言省略，回执面走真 Response；respond 可同步可异步） */
+function fetchStub(
+  respond: () => { status: number; body: string } | Promise<{ status: number; body: string }>,
+): FetchLike {
+  return async () => {
+    const r = await respond();
+    return new Response(r.body, { status: r.status });
+  };
+}
+
+/** 入口速记（输出面收集 + 注入 fetch 桩） */
+async function runDiscover(
+  channel: string,
+  apply: boolean,
+  options: { fetchImpl?: FetchLike; settings?: Record<string, unknown> } = {},
+): Promise<{ code: number; out: string[]; errLines: string[]; dataDir: string }> {
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  if (options.settings !== undefined) {
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(options.settings, null, 2));
+  }
+  const out: string[] = [];
+  const errLines: string[] = [];
+  const code = await runModelsEntry(
+    { sub: 'discover', channel, apply },
+    {
+      dataDir,
+      dbPath: join(dir, 'cli.db'),
+      writeOut: (text) => out.push(text),
+      writeErr: (text) => errLines.push(text),
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+      resolveDns: publicDns,
+    },
+  );
+  return { code, out, errLines, dataDir };
+}
+
+/** 录入渠道绑定行（真实凭证命令链路——meta.modelProvider 供血位） */
+async function seedBinding(dataDir: string, channel: string, key: string): Promise<void> {
+  const code = await runCredentialsEntry(
+    { sub: 'add', name: `${channel}-key`, value: key, modelProvider: channel },
+    { dataDir, dbPath: join(dir, 'cli.db'), writeOut: () => {}, writeErr: () => {} },
+  );
+  expect(code).toBe(0);
+}
+
+/** 网关桩体（17 个 id——真实故障批的网关形缩影：含 glm-5.4） */
+const GATEWAY_BODY = JSON.stringify({
+  object: 'list',
+  data: Array.from({ length: 17 }, (_, i) => ({ id: `glm-5.${i}` })),
+});
+
+/** 渠道定义（含手编兄弟键——写侧合并律的保全断言面） */
+function channelSettings(models: readonly string[]): Record<string, unknown> {
+  return {
+    customProviders: {
+      newapi: {
+        name: '自建网关',
+        protocol: 'openai-completions',
+        baseUrl: 'https://newapi.example.com/v1',
+        models: [...models],
+        // 手编兄弟键（R-3 丢键族回归锁面——--apply 逐键仍在）
+        compat: { supportsStore: true },
+        samplingParams: { temperature: 0.3 },
+        reasoning: true,
+        contextWindow: 131072,
+        contextWindowByModel: { [models[0] ?? 'glm-5.0']: 65536 },
+        maxTokens: 16384,
+        maxTokensByModel: { [models[0] ?? 'glm-5.0']: 8192 },
+        thinkingBudgets: { low: 2048 },
+      },
+    },
+  };
+}
+
+describe('models discover CLI 入口全环（2026-12-10 批）', () => {
+  it('纯读发现：差异两列呈现（新增/缺失）+ 未写盘 + 退 0', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.2', 'legacy-1'])));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    const before = readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8');
+
+    const r = await runDiscover('newapi', false, {
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(0);
+    expect(r.out.join('\n')).toContain('网关返回 17 个模型');
+    expect(r.out.join('\n')).toContain('新增 16 个'); // 17 - 1 已收录（glm-5.2 在网关清单内）
+    expect(r.out.join('\n')).toContain('glm-5.4');
+    expect(r.out.join('\n')).toContain('缺失 1 个（清单已收录、网关未返回——保留不删）：legacy-1');
+    expect(r.out.join('\n')).toContain('纯读发现——未写 settings.json');
+    // 纯读不写盘律：文件字节零变化
+    expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(before);
+  });
+
+  it('--apply：新增并入 + 手编兄弟条目与条目内兄弟键逐键保留（R-3 丢键族回归锁） + 坏形兄弟条目原样保留（raw 合并基证） + 完整候选呈现 + 缺失保留', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    // 手编兄弟条目（另一渠道 + 坏形条目 null——读侧投影会丢条，写侧合并基
+    // = 原始文件须原样保留：只保合法兄弟证不了 raw 基，null 形才是证体）
+    const settings = channelSettings(['glm-5.2']);
+    (settings['customProviders'] as Record<string, unknown>)['relay-gw'] = {
+      protocol: 'openai-completions',
+      baseUrl: 'https://relay.example.com/v1',
+      models: ['r-1'],
+    };
+    (settings['customProviders'] as Record<string, unknown>)['broken-gw'] = null;
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(settings, null, 2));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+
+    const r = await runDiscover('newapi', true, {
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(0);
+    // --apply 路同样打印完整候选列表（17 个 id 全量点名——不止计数）
+    const appliedText = r.out.join('\n');
+    for (let i = 0; i < 17; i++) {
+      expect(appliedText).toContain(`glm-5.${i}`);
+    }
+    expect(appliedText).toContain('已把 16 个新增模型并入');
+    expect(appliedText).toContain('缺失 0 个');
+
+    // 写侧合并：重读文件逐键断言（discover 产物直接喂给 confirm 写入的链路闭环）
+    const doc = JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')) as {
+      customProviders: Record<string, Record<string, unknown>>;
+    };
+    const entry = doc.customProviders['newapi']!;
+    // 并入律：既有序在前 + 新增按发现序追加（glm-5.2 已收录 → 其余 16 个按网关序）
+    expect(entry['models']).toEqual([
+      'glm-5.2',
+      ...Array.from({ length: 17 }, (_, i) => `glm-5.${i}`).filter((id) => id !== 'glm-5.2'),
+    ]);
+    // 兄弟键逐键保留（防 R-3 丢键族复发）
+    expect(entry['compat']).toEqual({ supportsStore: true });
+    expect(entry['samplingParams']).toEqual({ temperature: 0.3 });
+    expect(entry['reasoning']).toBe(true);
+    expect(entry['contextWindow']).toBe(131072);
+    expect(entry['contextWindowByModel']).toEqual({ 'glm-5.2': 65536 });
+    expect(entry['maxTokens']).toBe(16384);
+    expect(entry['maxTokensByModel']).toEqual({ 'glm-5.2': 8192 });
+    expect(entry['thinkingBudgets']).toEqual({ low: 2048 });
+    expect(entry['name']).toBe('自建网关');
+    // 手编兄弟条目原样保留（写侧合并基 = 原始文件）
+    expect(doc.customProviders['relay-gw']).toEqual({
+      protocol: 'openai-completions',
+      baseUrl: 'https://relay.example.com/v1',
+      models: ['r-1'],
+    });
+    // 坏形兄弟条目 null 原样保留（读侧投影丢条形——raw 合并基证：并入不清手编坏形）
+    expect(doc.customProviders['broken-gw']).toBeNull();
+  });
+
+  it('零差异：--apply 幂等（文件 models 序零变化）退 0', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.0'])));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    // 网关只回 glm-5.0——零新增零缺失
+    const r = await runDiscover('newapi', true, {
+      fetchImpl: fetchStub(async () => ({ status: 200, body: JSON.stringify({ data: [{ id: 'glm-5.0' }] }) })),
+    });
+    expect(r.code).toBe(0);
+    expect(r.out.join('\n')).toContain('新增 0 个');
+    const doc = JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')) as {
+      customProviders: Record<string, { models: string[] }>;
+    };
+    expect(doc.customProviders['newapi']!.models).toEqual(['glm-5.0']);
+  });
+
+  it('渠道未定义：退 1 点名现有渠道清单与 settings 路径', async () => {
+    const r = await runDiscover('ghost-gw', false, {
+      settings: channelSettings(['glm-5.0']),
+    });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('未在 settings.json 定义');
+    expect(r.errLines.join('\n')).toContain('newapi');
+    expect(r.errLines.join('\n')).toContain('settings.json');
+  });
+
+  it('settings 缺席：退 1 指路数据目录无 settings.json（目录隔离成因同判据）', async () => {
+    const r = await runDiscover('newapi', false, {});
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('未在 settings.json 定义');
+    expect(r.errLines.join('\n')).toContain('当前数据目录无 settings.json');
+  });
+
+  it('协议不支持：anthropic 兼容渠道退 1 指路向导拉取腿', async () => {
+    const r = await runDiscover('anth-gw', false, {
+      settings: {
+        customProviders: {
+          'anth-gw': { protocol: 'anthropic-messages', baseUrl: 'https://x.example', models: ['a-1'] },
+        },
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('只支持 openai 兼容渠道');
+    expect(r.errLines.join('\n')).toContain('anthropic-messages');
+  });
+
+  it('凭证行缺席：退 1 指路 credentials add --model-provider（key 不写 settings）', async () => {
+    const r = await runDiscover('newapi', false, {
+      settings: channelSettings(['glm-5.0']),
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('没有可用的 API key');
+    expect(r.errLines.join('\n')).toContain(`--model-provider newapi`);
+    // key 不入 settings（鉴权走凭证表绑定行——settings 面零凭证值）
+    expect(readFileSync(join(r.dataDir, SETTINGS_BASENAME), 'utf8')).not.toContain('sk-gw-key');
+  });
+
+  it('网关失败两形（非 2xx / 响应非 models 形）：退 1 结构化 reason', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.0'])));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    const unauthorized = await runDiscover('newapi', false, {
+      fetchImpl: fetchStub(async () => ({ status: 401, body: 'nope' })),
+    });
+    expect(unauthorized.code).toBe(1);
+    expect(unauthorized.errLines.join('\n')).toContain('发现失败');
+    expect(unauthorized.errLines.join('\n')).toContain('401');
+
+    const badShape = await runDiscover('newapi', false, {
+      fetchImpl: fetchStub(async () => ({ status: 200, body: '<html>login page</html>' })),
+    });
+    expect(badShape.code).toBe(1);
+    expect(badShape.errLines.join('\n')).toContain('清单格式异常');
+  });
+
+  it('HELP_TEXT 收录 models 行（07 §5 命令族呈现面）', () => {
+    expect(HELP_TEXT).toContain('models <sub>');
+    expect(HELP_TEXT).toContain('discover <channelId> [--apply]');
+  });
+});
+
+describe('models discover P1 复审加固锁（2026-12-10 同批）', () => {
+  /** 手动装配速记（并发改动测试须在网络窗内改文件——fetchImpl 闭包持 dataDir） */
+  async function discoverRaw(
+    channel: string,
+    apply: boolean,
+    setup: { settings: Record<string, unknown>; fetchImpl?: FetchLike; resolveDns?: DnsResolver },
+  ): Promise<{ code: number; out: string[]; errLines: string[]; dataDir: string }> {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(setup.settings, null, 2));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'discover', channel, apply },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        writeOut: (text) => out.push(text),
+        writeErr: (text) => errLines.push(text),
+        ...(setup.fetchImpl !== undefined ? { fetchImpl: setup.fetchImpl } : {}),
+        resolveDns: setup.resolveDns ?? publicDns,
+      },
+    );
+    return { code, out, errLines, dataDir };
+  }
+
+  it('完整候选呈现：网关返回的全部 id 逐一点名（不止计数）', async () => {
+    const r = await discoverRaw('newapi', false, {
+      settings: channelSettings(['glm-5.2', 'legacy-1']),
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(0);
+    const text = r.out.join('\n');
+    // 完整候选列表（17 条全量点名——首行即清单非计数）
+    for (let i = 0; i < 17; i++) {
+      expect(text).toContain(`glm-5.${i}`);
+    }
+    // 差异两列完整点名（新增 16 + 缺失 1——缺失形在零差异外的对照）
+    expect(text).toContain('新增 16 个');
+    expect(text).toContain('legacy-1');
+  });
+
+  it('URL 零输出：渠道名即锚——userinfo/query 凭证形不进任何输出（密钥零泄面）', async () => {
+    const settings = channelSettings(['glm-5.0']);
+    (settings['customProviders'] as Record<string, unknown>)['newapi'] = {
+      ...((settings['customProviders'] as Record<string, unknown>)['newapi'] as Record<string, unknown>),
+      baseUrl: 'https://user:pass@newapi.example.com/v1?token=sk-query-secret#frag',
+    };
+    const r = await discoverRaw('newapi', false, {
+      settings,
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(0);
+    const text = [...r.out, ...r.errLines].join('\n');
+    // 渠道行零 URL（渠道名即锚——无 userinfo/query/片段可泄）
+    expect(text).toContain('渠道 "newapi" 网关返回 17 个模型');
+    expect(text).not.toContain('newapi.example.com');
+    expect(text).not.toContain('sk-query-secret');
+    expect(text).not.toContain('user:pass');
+    // 凭证行 key 同零泄面（绑定行供血值不出现在任何输出）
+    expect(text).not.toContain('sk-gw-key');
+  });
+
+  it('customProviders 键 null 形：不炸（Object.hasOwn(null) 修前红）折「未定义」退 1', async () => {
+    const r = await discoverRaw('newapi', false, {
+      settings: { customProviders: null },
+      fetchImpl: fetchStub(async () => ({ status: 200, body: GATEWAY_BODY })),
+    });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('未在 settings.json 定义');
+    expect(r.errLines.join('\n')).toContain('现有渠道：无');
+  });
+
+  it('可写 id 分流：含 "/" 的组织式 id 跳过点名不进候选/差异/并入（写入即坏渠道条目）', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.2']), null, 2));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    // 网关返回 3 id：1 已收录 + 1 裸 id + 1 组织式 id（含 "/"）
+    const body = JSON.stringify({ data: [{ id: 'glm-5.2' }, { id: 'glm-5.4' }, { id: 'org/glm-9' }] });
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'discover', channel: 'newapi', apply: true },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        writeOut: (text) => out.push(text),
+        writeErr: (text) => errLines.push(text),
+        fetchImpl: fetchStub(async () => ({ status: 200, body })),
+        resolveDns: publicDns,
+      },
+    );
+    expect(code).toBe(0);
+    const text = out.join('\n');
+    // 跳过行如实点名（不静默吞）
+    expect(text).toContain('跳过 1 个含 "/" 的 id');
+    expect(text).toContain('org/glm-9');
+    // 候选/差异两列均不含组织式 id
+    expect(text).toContain('新增 1 个（网关有、清单未收录）：glm-5.4');
+    const doc = JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')) as {
+      customProviders: Record<string, { models: string[] }>;
+    };
+    // 并入零斜杠 id（写入即坏渠道条目——settings 读侧拒绝 models 含 "/"）
+    expect(doc.customProviders['newapi']!.models).toEqual(['glm-5.2', 'glm-5.4']);
+  });
+
+  it('网关失败（401）零密钥泄面：reason 结构化不带 key 值', async () => {
+    const r = await discoverRaw('newapi', false, {
+      settings: channelSettings(['glm-5.0']),
+      fetchImpl: fetchStub(async () => ({ status: 401, body: 'nope' })),
+    });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('401');
+    expect([...r.out, ...r.errLines].join('\n')).not.toContain('sk-gw-key');
+  });
+
+  it('SSRF 守卫保留：私网 baseUrl 退 1 折固定文案（地址细节不透面）', async () => {
+    const settings = channelSettings(['glm-5.0']);
+    (settings['customProviders'] as Record<string, unknown>)['newapi'] = {
+      ...((settings['customProviders'] as Record<string, unknown>)['newapi'] as Record<string, unknown>),
+      baseUrl: 'http://127.0.0.1:8080/v1',
+    };
+    let fetchCalled = false;
+    const r = await discoverRaw('newapi', false, {
+      settings,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response(GATEWAY_BODY, { status: 200 });
+      },
+    });
+    expect(r.code).toBe(1);
+    // 守卫先拒（字面私网 IP 在 DNS 前拦截——fetch 不被调）
+    expect(fetchCalled).toBe(false);
+    const text = r.errLines.join('\n');
+    expect(text).toContain('发现失败');
+    expect(text).toContain('私网/保留段');
+    // 固定文案锁：原始守卫 message 携地址细节不透面
+    expect(text).not.toContain('127.0.0.1');
+    expect(text).not.toContain('8080');
+  });
+
+  it('网络返回后重读三形：拉取窗内渠道移除/协议翻形/baseUrl 改动 → 退 1 指路重跑 + 零写盘', async () => {
+    const cases: Array<{ label: string; next: Record<string, unknown>; match: string }> = [
+      {
+        label: '渠道移除',
+        next: { customProviders: {} },
+        match: '已不在 customProviders',
+      },
+      {
+        label: '协议翻形',
+        next: {
+          customProviders: {
+            newapi: { protocol: 'anthropic-messages', baseUrl: 'https://newapi.example.com/v1', models: ['glm-5.0'] },
+          },
+        },
+        match: '协议已改为 anthropic-messages',
+      },
+      {
+        label: 'baseUrl 改动',
+        next: {
+          customProviders: {
+            newapi: {
+              ...((channelSettings(['glm-5.0'])['customProviders'] as Record<string, unknown>)['newapi'] as Record<
+                string,
+                unknown
+              >),
+              baseUrl: 'https://other.example.com/v1',
+            },
+          },
+        },
+        match: 'Base URL 已改动',
+      },
+    ];
+    for (const testCase of cases) {
+      const dataDir = join(dir, 'data');
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.0']), null, 2));
+      await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+      const concurrentBytes = `${JSON.stringify(testCase.next, null, 2)}\n`;
+      const out: string[] = [];
+      const errLines: string[] = [];
+      const code = await runModelsEntry(
+        { sub: 'discover', channel: 'newapi', apply: true },
+        {
+          dataDir,
+          dbPath: join(dir, 'cli.db'),
+          writeOut: (text) => out.push(text),
+          writeErr: (text) => errLines.push(text),
+          // 拉取窗内并发改动：网络返回前另一进程落盘新 settings
+          fetchImpl: async () => {
+            writeFileSync(join(dataDir, SETTINGS_BASENAME), concurrentBytes);
+            return new Response(GATEWAY_BODY, { status: 200 });
+          },
+          resolveDns: publicDns,
+        },
+      );
+      expect(code, testCase.label).toBe(1);
+      const text = errLines.join('\n');
+      expect(text, testCase.label).toContain('发现期间 settings.json 发生变化');
+      expect(text, testCase.label).toContain(testCase.match);
+      expect(text, testCase.label).toContain('请重跑');
+      // 零写盘：文件保持并发改动后的原文（陈化合并基不覆写并发改动）
+      expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8'), testCase.label).toBe(concurrentBytes);
+    }
+  });
+
+  it('网络返回后重读：清单本身被并发补录 → 差异按重读基算（不按陈化基）', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(channelSettings(['glm-5.2']), null, 2));
+    await seedBinding(dataDir, 'newapi', 'sk-gw-key');
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'discover', channel: 'newapi', apply: true },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        writeOut: (text) => out.push(text),
+        writeErr: (text) => errLines.push(text),
+        // 拉取窗内另一进程已把 glm-5.4 并入清单（并发 --apply 形）
+        fetchImpl: async () => {
+          const settings = channelSettings(['glm-5.2', 'glm-5.4']);
+          writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify(settings, null, 2));
+          return new Response(GATEWAY_BODY, { status: 200 });
+        },
+        resolveDns: publicDns,
+      },
+    );
+    expect(code).toBe(0);
+    // 差异按重读基：glm-5.4 已在清单 → 新增计数 15 非 16（陈化基会误报 16）
+    expect(out.join('\n')).toContain('新增 15 个');
+    const doc = JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')) as {
+      customProviders: Record<string, { models: string[] }>;
+    };
+    // 写侧并入基于重读基：glm-5.4 不重复（幂等并入）
+    expect(doc.customProviders['newapi']!.models.filter((id) => id === 'glm-5.4')).toHaveLength(1);
+  });
+});

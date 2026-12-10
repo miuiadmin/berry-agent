@@ -803,6 +803,28 @@ describe('credentials 子命令族（c-5——03 §10.9 人面命令 CLI 面）'
   });
 });
 
+describe('models 子命令族（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ / 07 §5）', () => {
+  it('discover 全形（含 --apply）解析成功', () => {
+    expect(expectCommand(['models', 'discover', 'newapi'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'discover', channel: 'newapi', apply: false },
+    });
+    expect(expectCommand(['models', 'discover', 'newapi', '--apply'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'discover', channel: 'newapi', apply: true },
+    });
+  });
+
+  it('缺子命令/未知动词/arity 错/未识别旗标退 2（解析律——发现面语义执法归命令件）', () => {
+    expectUsage(['models'], '须带子命令');
+    expectUsage(['models', '--apply'], '须带子命令');
+    expectUsage(['models', 'fetch', 'x'], '未知 models 子命令');
+    expectUsage(['models', 'discover'], '位置参数数目不符');
+    expectUsage(['models', 'discover', 'a', 'b'], '位置参数数目不符');
+    expectUsage(['models', 'discover', 'newapi', '--write'], '未识别旗标');
+  });
+});
+
 describe('doors 子命令族（g-2——03 §4.6 / 07 §5 定名：CLI 面 list 只读、写动词解析受理执行层语义拒）', () => {
   it('list/open/close 解析成功（open/close 为合法解析形——语义拒退 1 归执行层）', () => {
     expect(expectCommand(['doors', 'list'])).toMatchObject({ kind: 'doors', sub: { sub: 'list' } });

@@ -104,6 +104,13 @@ export BERRY_AGENT_MODEL=anthropic/claude-opus-5   # 或覆盖任意已注册 pr
 
 API key 不入 `settings.json`——凭证行走凭证盒：`/setup` 向导录入，或 `berry credentials add <渠道id> <key> --model-provider <渠道id>`。手编 `settings.json` 下次启动生效（例外：与插件注册的运行时 provider id 重名的渠道条目重启同样拒注不生效——须换 id；占用判据三腿见上表）；`/setup` 路径当场注册即生效（两层同写，缺一即有「重启丢配置」或「当场不可用」假象——向导路径两层都写）。
 
+`models` 清单可从网关发现（不必逐个手填）：`berry models discover <渠道id>` 拉 `GET {baseUrl}/models` 并打印差异（新增 = 网关有、清单未收录；缺失 = 清单已收录、网关未返回——保留不删）；核对无误加 `--apply` 把新增模型并入 `customProviders` 的 `models` 清单（手编的兄弟条目与条目内其余键逐键保留；重启后生效）。鉴权走凭证表绑定行（`--model-provider` 录入位）——key 不写 `settings.json`、不进渠道 `headers`。CLI 发现只支持 OpenAI 兼容渠道（`protocol: openai-completions`）；向导可通过「从网关注入模型清单」拉取后勾选。发现命令读取本次 `BERRY_AGENT_DATA_DIR` 指向的配置及凭证；从聚合器接入时，请核对它和 ACP 进程使用的是否为同一个目录。网关不可达、返回错误状态、响应格式不符或超时，命令会说明原因并以状态码 1 退出。示例：
+
+```bash
+berry models discover my-gateway            # 纯读：看差异，不动 settings.json
+berry models discover my-gateway --apply    # 确认后把新增模型并入清单
+```
+
 ## 入口命令族
 
 ```
@@ -122,12 +129,13 @@ berry [命令] [旗标]
 | `marketplace <sub>` | 插件市场：`add` / `remove` / `update` / `list` / `discover` / `install` / `uninstall` / `upgrade`（安装寻址形 `name@市场名`；明细见下文「marketplace 市场聚合」节）                                                                                                                                                                                              |
 | `sessions <sub>`    | 会话管理：`list` / `resume <id\|名>` / `fork <id\|名>` / `rename <id\|名> <title>` / `search <query>` / `export <id> [--format markdown\|jsonl]` / `import <file>` / `delete <id\|名> [--confirm]` / `archive <id\|名>` / `unarchive <id\|名>` / `reindex`（`<id\|名>` 位收会话 UUID、8 位短 id 前缀或唯一会话名——多名须用 id 消歧）                                                                                                                                                                   |
 | `credentials <sub>` | 凭证管理：`add <name> <value>` / `list` / `rm <name>`（`--namespace <ns>` 指定域；oauth 授权流仅在 TUI `/credentials`）                                                                                                                                                                                                                                          |
+| `models <sub>`      | 模型渠道清单：`discover <channelId> [--apply]`——对 OpenAI 兼容自定义渠道拉网关模型清单并对照 `settings.json` 差异（新增/缺失两列点名；纯读不写盘，`--apply` 才把新增并入清单——手编条目逐键保留）                                                                                                                                                                    |
 | `doors <sub>`       | 开门制门态只读：`list`（开/关编辑走 TUI `/doors open\|close`）                                                                                                                                                                                                                                                                                                   |
 | `update`            | 升级维护动词（`upgrade` 同义别名）：npm 全局形查 registry dist-tags，有新版即代执行 `npm i -g berry-agent@<latest>` 并提示重启生效（v1 不热换）；pnpm / yarn / bun / 源码形只打对应管理器指引不代执行；远端 `latest` 非 semver 白名单形诚实拒（registry 响应不可信——不达 spawn 插值位）                                                                          |
 
 退出码四档：**0** 成功（含诚实空——空清单/零命中非失败）/ **1** 执行失败 / **2** 环境态误用（用法错、TUI 在非交互环境）/ **130** 中止（run aborted——SIGINT 协作中止，「取消 ≠ 出错」脚本可判别）。
 
-通用旗标：`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
+通用旗标：`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/models/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
 
 ### 命令名与包名
 

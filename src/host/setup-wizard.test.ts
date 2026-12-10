@@ -196,6 +196,7 @@ function formAnswer(overrides: Partial<Record<string, string>> = {}): Readonly<R
     protocol: 'openai-completions',
     baseUrl: 'https://gw.test/v1',
     apiKey: 'sk-gw-key',
+    modelsSource: 'choose',
     name: '',
     contextWindow: '',
     maxTokens: '',
@@ -216,6 +217,7 @@ function editAnswer(overrides: Partial<Record<string, string>> = {}): Readonly<R
     protocol: 'openai-completions',
     baseUrl: 'https://gw.test/v1',
     apiKey: 'sk-gw-current',
+    modelsSource: 'choose',
     name: '',
     contextWindow: '',
     maxTokens: '',
@@ -636,6 +638,7 @@ describe('runSetupWizard 既有自定义渠道（编辑重入 / 删除）', () =
       'protocol',
       'baseUrl',
       'apiKey',
+      'modelsSource',
       'name',
       'contextWindow',
       'maxTokens',
@@ -715,6 +718,36 @@ describe('runSetupWizard 既有自定义渠道（编辑重入 / 删除）', () =
     expect(log.savedChannels[0]?.def.thinkingBudgets).toEqual({ low: 4096, high: 16384 });
     // 活注册腿同透传（draft.def 单点——两腿同面）
     expect(log.registered[0]?.def.reasoning).toBe(true);
+  });
+
+  it('批 C·①/输出上限批透传律：编辑保存透传 contextWindow/contextWindowByModel/maxTokens/maxTokensByModel（2026-12-10 模型解析指路与清单发现批回归锁——覆盖表是 form 相外的手编键，防 R-3 丢键族复发）', async () => {
+    const existing: CustomProviderDef = {
+      ...EXISTING,
+      contextWindow: 131072,
+      contextWindowByModel: { 'old-a': 65536 },
+      maxTokens: 16384,
+      maxTokensByModel: { 'old-b': 8192 },
+    };
+    const { prompter } = makePrompter({
+      select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+      // 渠道级两键是表单字段（回填现值）；覆盖表两键无采集位——纯透传位
+      form: [editAnswer({ contextWindow: '131072', maxTokens: '16384' })],
+      text: ['old-a,old-b'], // 清单保持不变——覆盖表按终版清单修剪零动
+      confirm: [false, true, false],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      customChannels: { 'my-gw': existing },
+      currentApiKeyOf: () => 'sk-gw-current',
+    });
+    await runSetupWizard(deps);
+    const def = log.savedChannels[0]?.def!;
+    expect(def.contextWindow).toBe(131072);
+    expect(def.contextWindowByModel).toEqual({ 'old-a': 65536 });
+    expect(def.maxTokens).toBe(16384);
+    expect(def.maxTokensByModel).toEqual({ 'old-b': 8192 });
+    // 活注册腿同透传（draft.def 单点——两腿同面）
+    expect(log.registered[0]?.def.contextWindowByModel).toEqual({ 'old-a': 65536 });
+    expect(log.registered[0]?.def.maxTokensByModel).toEqual({ 'old-b': 8192 });
   });
 
   it('删除：confirm 缺省否 + 拒 → 零删；允 → 写序（凭证行先、settings 后）', async () => {
@@ -1512,7 +1545,12 @@ describe('R193 逐级返回（WIZARD_BACK 哨兵）与向导键面（首问 desc
     const { deps } = makeDeps(prompter, { customChannels: { 'my-gw': EXISTING } });
     await runSetupWizard(deps);
     const sub = recorded.selects[1]!;
-    expect(sub.items.map((item) => item.id)).toEqual(['__entry_use_current__', '__entry_edit__', '__entry_delete__']); // 修前红：两项
+    expect(sub.items.map((item) => item.id)).toEqual([
+      '__entry_use_current__',
+      '__entry_edit__',
+      '__entry_discover__',
+      '__entry_delete__',
+    ]); // 修前红：两项 → 三项（R193）→ 四项（2026-12-10 清单发现批发现新模型）
     expect(sub.items[0]?.label).toBe('设为当前渠道');
     expect(sub.nested).toBe(true);
     expect(recorded.selects).toHaveLength(3); // 子选单 esc → 分桶重问（第三问 = 分桶）
@@ -1707,7 +1745,7 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
     models: ['old-a', 'old-b'],
   };
 
-  it('新建腿：恰一次 form 请求（七字段〔批 C·① 增上下文窗口选填 + 2026-12-10 增输出上限选填〕、三必填）+ 不再出现「渠道 id」「Base URL」「API key」独立 text 请求与协议 select（修前红：六 text／select 请求）；headers 可选步与 confirm 全值维持', async () => {
+  it('新建腿：恰一次 form 请求（八字段〔批 C·① 增上下文窗口选填 + 2026-12-10 增输出上限与模型清单来源选填〕、三必填）+ 不再出现「渠道 id」「Base URL」「API key」独立 text 请求与协议 select（修前红：六 text／select 请求）；headers 可选步与 confirm 全值维持', async () => {
     const { prompter, recorded } = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
       form: [formAnswer({ name: '中转站' })],
@@ -1723,12 +1761,17 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
       'protocol',
       'baseUrl',
       'apiKey',
+      'modelsSource',
       'name',
       'contextWindow',
       'maxTokens',
     ]);
     expect(req.fields.filter((f) => f.required === true).map((f) => f.id)).toEqual(['id', 'protocol', 'baseUrl']);
     expect(req.fields[1]?.options?.map((o) => o.id)).toEqual(['anthropic-messages', 'openai-completions']); // 协议闭集
+    // 模型清单来源闭集（发现开关——选填非必填）
+    expect(req.fields[4]?.options?.map((o) => o.id)).toEqual(['choose', 'fetch']);
+    expect(req.fields[4]?.required).toBeUndefined();
+    expect(req.values?.['modelsSource']).toBe('choose'); // 缺省 choose = 既有二选
     expect(req.nested).toBe(true);
     // 独立 text 请求退役（只剩模型清单手填一步）；协议 select 退役
     expect(recorded.texts.map((t) => t.title)).toEqual(['模型 id（逗号分隔）']);
@@ -1882,8 +1925,8 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
 
   it('契约可选性：prompter 无 form 法（七法旧实装）→ 流程自降级为逐步 text／select（字段序即步序；必填空提交携 error 重问当前字段），保存照常——零破坏', async () => {
     const { prompter, recorded } = makePrompterWithoutForm({
-      select: ['__new_custom__', 'openai-completions', '__models_manual__'],
-      // id 必填空一次 → 好形；协议经 select；name 空；上下文窗口／输出上限留空
+      select: ['__new_custom__', 'openai-completions', 'choose', '__models_manual__'],
+      // id 必填空一次 → 好形；协议经 select；来源开关经 select（缺省 choose）；name 空；上下文窗口／输出上限留空
       text: ['', 'my-relay', 'https://gw.test/v1', 'sk-gw-key', '', '', '', 'g1'],
       confirm: [false, true, false],
     });
@@ -1892,6 +1935,10 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
     expect(recorded.forms).toHaveLength(0);
     expect(recorded.selects[1]?.title).toBe('协议'); // 闭集字段 → select
     expect(recorded.selects[1]?.items.map((i) => i.id)).toEqual(['anthropic-messages', 'openai-completions']);
+    // 模型清单来源闭集字段 → select（降级路径同协议字段——发现开关缺省 choose）
+    expect(recorded.selects[2]?.title).toBe('模型清单来源');
+    expect(recorded.selects[2]?.items.map((i) => i.id)).toEqual(['choose', 'fetch']);
+    expect(recorded.selects[2]?.preselect).toBe('choose');
     const idTexts = recorded.texts.filter((t) => t.title === '渠道 id');
     expect(idTexts).toHaveLength(2); // 必填空提交重问当前字段
     expect(idTexts[0]?.required).toBe(true);
@@ -2524,5 +2571,242 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     await runSetupWizard(filledDeps.deps);
     const filledConfirm = filledCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
     expect(filledConfirm.lines).toContain('输出上限：16384（另有 1 个模型单独声明）');
+  });
+});
+
+describe('向导发现面（2026-12-10 清单发现批——表单发现开关 + 子菜单发现腿）', () => {
+  /** 子菜单发现腿脚本体（my-gw 双模型 + 供血 key） */
+  const DISCOVER_DEF: CustomProviderDef = {
+    name: '既有网关',
+    protocol: 'openai-completions',
+    baseUrl: 'https://gw.test/v1',
+    models: ['old-a', 'old-b'],
+    compat: { supportsStore: true },
+    contextWindowByModel: { 'old-a': 65536 },
+  };
+  const discoverDeps = (
+    prompter: WizardPrompter,
+    overrides: Partial<SetupWizardDeps> = {},
+  ): { deps: SetupWizardDeps; log: ReturnType<typeof makeDeps>['log'] } =>
+    makeDeps(prompter, {
+      customChannels: { 'my-gw': DISCOVER_DEF },
+      currentApiKeyOf: (providerId) => (providerId === 'my-gw' ? 'sk-gw-current' : undefined),
+      ...overrides,
+    });
+
+  it('表单发现开关（fetch 位）：表单后跳过二选直进拉取 + 新建候选全量默认勾 + confirm 落盘', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__'],
+      form: [formAnswer({ modelsSource: 'fetch' })],
+      multiselect: [['gw-a', 'gw-b'] as readonly string[]],
+      confirm: [false, true, false],
+    });
+    const { deps, log } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    // 直进拉取：二选问句（「模型清单」title）零出现
+    expect(recorded.selects.some((s) => s.title === '模型清单')).toBe(false);
+    expect(recorded.multiselects).toHaveLength(1);
+    // 新建形候选全量默认勾（拉取即「我要这些」——保存仍走 confirm）
+    expect(recorded.multiselects[0]?.preselect).toEqual(['gw-a', 'gw-b']);
+    expect(log.savedChannels[0]?.def.models).toEqual(['gw-a', 'gw-b']);
+  });
+
+  it('表单发现开关缺省（choose）：既有二选行为零变化', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_fetch__'],
+      form: [formAnswer()],
+      multiselect: [['gw-a'] as readonly string[]],
+      confirm: [false, true, false],
+    });
+    const { deps } = makeDeps(prompter);
+    await runSetupWizard(deps);
+    expect(recorded.selects.some((s) => s.title === '模型清单')).toBe(true); // 二选仍在
+    expect(recorded.forms[0]?.values?.['modelsSource']).toBe('choose');
+  });
+
+  it('子菜单发现腿透传：fetchModels 请求形 = 渠道 def baseUrl/协议 + 绑定行 key（透传测试）', async () => {
+    const { prompter } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+      multiselect: [['gw-b'] as readonly string[]],
+      confirm: [true],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      fetchModels: (req) => {
+        log.fetched.push({ baseUrl: req.baseUrl, protocol: req.protocol, apiKey: req.apiKey });
+        return Promise.resolve({ kind: 'ok', models: ['old-a', 'gw-b'] } satisfies ChannelModelsResult);
+      },
+    });
+    await runSetupWizard(deps);
+    expect(log.fetched).toEqual([
+      { baseUrl: 'https://gw.test/v1', protocol: 'openai-completions', apiKey: 'sk-gw-current' },
+    ]);
+  });
+
+  it('子菜单发现腿加法并入：候选 = 仅新增清单、旧模型不出场不可移除；确认缺省否；旧清单原序 + 勾选新增追加；兄弟键与覆盖表全保留', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+      multiselect: [['gw-b'] as readonly string[]],
+      confirm: [true],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['old-a', 'gw-b'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(deps);
+    // 候选 = 新增清单（gw-b）——旧模型 old-a/old-b 不在候选即不可被移除
+    expect(recorded.multiselects[0]?.items.map((i) => i.id)).toEqual(['gw-b']);
+    expect(recorded.multiselects[0]?.preselect).toBeUndefined(); // 'none' 档——并入属显式勾选
+    expect(recorded.multiselects[0]?.note).toContain('网关未返回 1 个（旧清单保留不删）');
+    // 写入正门：confirm 缺省否（新增入口显式写盘——防回车误确认）
+    const confirm = recorded.confirms.find((c) => c.title.includes('并入 my-gw'))!;
+    expect(confirm.defaultYes).toBe(false);
+    expect(confirm.lines?.join('\n')).toContain('旧清单原序全保留');
+    expect(confirm.lines?.join('\n')).toContain('保留不删（移除走「编辑配置」）');
+    // 并入律：旧清单原序在前 + 勾选新增追加；缺失项（old-b）保留不删
+    expect(log.savedChannels[0]?.def.models).toEqual(['old-a', 'old-b', 'gw-b']);
+    // 兄弟键与覆盖表全保留（加法零删除——R-3 丢键族防御 + 覆盖表键域全在旧清单内）
+    expect(log.savedChannels[0]?.def.name).toBe('既有网关');
+    expect(log.savedChannels[0]?.def.compat).toEqual({ supportsStore: true });
+    expect(log.savedChannels[0]?.def.contextWindowByModel).toEqual({ 'old-a': 65536 });
+    // 活注册（向导路立即生效——注册 def 同并入面）
+    expect(log.registered[0]?.def.models).toEqual(['old-a', 'old-b', 'gw-b']);
+  });
+
+  it('子菜单发现腿内联失败：失败原因就地呈「重试/返回」二选——重试再拉、返回回子选单（不折中止零写盘）', async () => {
+    const fetches: string[] = [];
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__', '__discover_retry__', '__discover_back__', undefined],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      fetchModels: () => {
+        fetches.push('call');
+        return Promise.resolve({ kind: 'failed', message: '端点返回 401' } satisfies ChannelModelsResult);
+      },
+    });
+    await runSetupWizard(deps);
+    // 失败二选就地呈现（失败原因进 note——内联不折中止）
+    const failureSelect = recorded.selects.find((s) => s.title === '发现失败')!;
+    expect(failureSelect.note).toContain('端点返回 401');
+    expect(failureSelect.items.map((i) => i.id)).toEqual(['__discover_retry__', '__discover_back__']);
+    // 重试再拉（两次 fetch）+ 返回回子选单重问（末问 = 子选单——undefined 折中止收场）
+    expect(fetches).toHaveLength(2);
+    expect(recorded.selects.at(-1)?.title).toBe('自定义渠道 既有网关（my-gw）');
+    expect(log.savedChannels).toEqual([]); // 零写盘
+  });
+
+  it('子菜单发现腿 seam 抛异常：折通用失败 reason 内联（原始错零透面）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__', '__discover_back__'],
+    });
+    const { deps } = discoverDeps(prompter, {
+      fetchModels: () => {
+        throw new Error('ECONNREFUSED 内部细节');
+      },
+    });
+    await runSetupWizard(deps);
+    const failureSelect = recorded.selects.find((s) => s.title === '发现失败')!;
+    expect(failureSelect.note).toContain('拉取异常（网关或网络不可达）');
+    expect(failureSelect.note).not.toContain('ECONNREFUSED'); // 原始错零透面
+  });
+
+  it('子菜单发现腿无 key：诚实 outro 指路「编辑配置」——零拉取零写盘', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+    });
+    const { deps, log } = discoverDeps(prompter, { currentApiKeyOf: () => undefined });
+    await runSetupWizard(deps);
+    const outro = recorded.outros.find((o) => o.title === '无法发现')!;
+    expect(outro.lines.join('\n')).toContain('没有可用的 API key');
+    expect(outro.lines.join('\n')).toContain('编辑配置');
+    expect(log.savedChannels).toEqual([]);
+  });
+
+  it('子菜单发现腿 esc 路由：勾选步 esc / 全不选 = 回子选单重问（零写盘）', async () => {
+    // 勾选步 esc
+    const back = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__', undefined],
+      multiselect: [WIZARD_BACK],
+    });
+    const backDeps = discoverDeps(back.prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['old-a', 'gw-b'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(backDeps.deps);
+    expect(back.recorded.selects.at(-1)?.title).toBe('自定义渠道 既有网关（my-gw）'); // 勾选步 esc → 回子选单重问
+    expect(backDeps.log.savedChannels).toEqual([]);
+    // 全不选 + enter = 取消不改动
+    const empty = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__', undefined],
+      multiselect: [[] as readonly string[]],
+    });
+    const emptyDeps = discoverDeps(empty.prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['old-a', 'gw-b'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(emptyDeps.deps);
+    expect(emptyDeps.log.savedChannels).toEqual([]); // 取消零写盘
+  });
+
+  it('子菜单发现腿零新增：网关清单已全部收录 → 无新增 outro 如实（缺失保留注记）零写盘', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['old-a'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(deps);
+    const outro = recorded.outros.find((o) => o.title === '无新增模型')!;
+    expect(outro.lines.join('\n')).toContain('清单有 1 个网关未返回——保留不删');
+    expect(outro.lines.join('\n')).toContain('未写 settings.json');
+    expect(log.savedChannels).toEqual([]);
+  });
+
+  it('子菜单发现腿可写 id 分流：含 "/" 组织式 id 不进候选（跳过计数附注）零落盘', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+      multiselect: [['gw-new'] as readonly string[]],
+      confirm: [true],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      customChannels: {
+        'my-gw': { ...DISCOVER_DEF, models: ['old-a'] },
+      },
+      fetchModels: () =>
+        Promise.resolve({ kind: 'ok', models: ['old-a', 'org/gw-x', 'gw-new'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(deps);
+    // 候选只有可写裸 id（org/gw-x 含 "/" 不进——写入即坏渠道条目）
+    expect(recorded.multiselects[0]?.items.map((i) => i.id)).toEqual(['gw-new']);
+    expect(recorded.multiselects[0]?.note).toContain('已跳过 1 个含 "/" 的 id');
+    expect(log.savedChannels[0]?.def.models).toEqual(['old-a', 'gw-new']);
+  });
+
+  it('子菜单发现腿保存失败：诚实 outro 指路重试——零活注册', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['custom:my-gw', '__entry_discover__'],
+      multiselect: [['gw-b'] as readonly string[]],
+      confirm: [true],
+    });
+    const { deps, log } = discoverDeps(prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['old-a', 'gw-b'] } satisfies ChannelModelsResult),
+      saveCustomChannel: () => ({ ok: false, text: '渠道配置写入失败（读写异常）' }),
+    });
+    await runSetupWizard(deps);
+    const outro = recorded.outros.find((o) => o.title === '保存失败')!;
+    expect(outro.lines.join('\n')).toContain('读写异常');
+    expect(log.registered).toEqual([]); // 保存败零活注册
+  });
+
+  it('表单腿拉取候选可写 id 分流：multiselect 只收裸 id + 跳过计数附注（两路同判据）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_fetch__'],
+      form: [formAnswer()],
+      multiselect: [['gw-a'] as readonly string[]],
+      confirm: [false, true, false],
+    });
+    const { deps, log } = makeDeps(prompter, {
+      fetchModels: () => Promise.resolve({ kind: 'ok', models: ['gw-a', 'org/gw-b'] } satisfies ChannelModelsResult),
+    });
+    await runSetupWizard(deps);
+    expect(recorded.multiselects[0]?.items.map((i) => i.id)).toEqual(['gw-a']);
+    expect(recorded.multiselects[0]?.note).toContain('已跳过 1 个含 "/" 的 id');
+    expect(log.savedChannels[0]?.def.models).toEqual(['gw-a']);
   });
 });

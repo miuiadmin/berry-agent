@@ -3408,7 +3408,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('faux-entry\r'); // 渠道 id → 协议
     io.send('\r'); // 协议（缺省首项 Anthropic 兼容）→ Base URL
     io.send('https://gw.example.test/v1\r'); // → API key
-    io.send('\r'); // API key（可选留空）→ 名称
+    io.send('\r'); // API key（可选留空）→ 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
     io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
     io.send('\r'); // 输出上限（留空）→ 保存行
@@ -3462,7 +3463,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('\r'); // 协议缺省首项（Anthropic 兼容）→ Base URL
     await until(() => io.output.includes('Base URL'));
     io.send('https://gw-save.example.test\r'); // → API key
-    io.send('sk-wizard-key\r'); // → 名称
+    io.send('sk-wizard-key\r'); // → 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
     io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
     io.send('\r'); // 输出上限（留空）→ 保存行
@@ -3533,14 +3535,14 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw').length).toBeGreaterThan(0);
     expect(stack.bindingApiKeyOf('my-gw/m1')).toBe('sk-del-key');
     // 向导删除腿走完：桶选（my-gw 首项——#3 后官方桶空，自定义桶 [my-gw]，
-    // 坏形兄弟读侧已丢不入桶）→ 条目子选第三项「删除渠道」→ confirm y
-    //（R193 子选单三段：设为当前渠道 / 编辑配置 / 删除渠道——↓×2 到删除；
-    // 首个 ↓ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
+    // 坏形兄弟读侧已丢不入桶）→ 条目子选末项「删除渠道」→ confirm y
+    //（R193 子选单支持环绕，↑ 一次直达末项；
+    // ↑ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
     io.send('\r');
     await until(() => io.output.includes('设为当前渠道'));
-    io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+    io.send('\x1b[A\r'); // 环绕到末项：删除渠道
     await until(() => io.output.includes('删除自定义渠道 my-gw？'));
     io.send('y');
     await until(() => io.output.includes('· 已删除'));
@@ -9551,7 +9553,8 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
     io.send('\r'); // 协议缺省首项 → Base URL
     await until(() => io.output.includes('Base URL'));
     io.send('https://gw-swio.example.test\r'); // → API key
-    io.send('\r'); // API key 留空 → 名称
+    io.send('\r'); // API key 留空 → 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口
     io.send('\r'); // 上下文窗口留空 → 输出上限
     io.send('\r'); // 输出上限留空 → 保存行
@@ -9845,7 +9848,7 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
       await until(() => io.output.includes('选择模型渠道'));
       io.send('\r'); // 自定义桶首项 my-gw（faux-only rig 官方桶空）
       await until(() => io.output.includes('设为当前渠道'));
-      io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+      io.send('\x1b[A\r'); // 环绕到末项：删除渠道
       await until(() => io.output.includes('删除自定义渠道 my-gw？'));
       occupyTmp(dataDir); // 确认前占位——settings 删除写入步抛 EISDIR
       const confirmMark = io.output.length;
