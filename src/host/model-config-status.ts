@@ -29,6 +29,7 @@ import {
   createLlmRuntime,
   modelResolutionHint,
   resolveDefaultModelSpec,
+  type CustomProviderDef,
   type ModelResolutionContext,
 } from '../llm/index.js';
 import { DEFAULT_DATA_DIR_BASENAME, Persistence } from '../persist/index.js';
@@ -93,6 +94,46 @@ export interface ModelConfigStatus {
 }
 
 /**
+ * 模型解析判定（导出单源——status 状态面与 set 写径前置执法共用）：
+ * provider 注册 = 自定义投影在场 ∨ 内置目录 id；模型在册 = 条目清单 ∨
+ * 内置目录 getModel；不可用时指路 = modelResolutionHint 同函数同文案
+ * （三成因分叉——目录隔离 / 渠道未定义 / 模型 id 缺席）。
+ */
+export function modelResolutionVerdict(dataDir: string, modelSpec: string): { resolvable: boolean; guidance?: string } {
+  const absolute = resolve(dataDir);
+  const projected = readHostSettings(absolute, { warn: () => {} }).settings.customProviders ?? {};
+  return resolutionVerdictWith(absolute, projected, modelSpec);
+}
+
+/** 判定实现（投影已读的调用位复用——status 不双读文件） */
+function resolutionVerdictWith(
+  dataDir: string,
+  projected: Record<string, CustomProviderDef>,
+  spec: string,
+): { resolvable: boolean; guidance?: string } {
+  const builtinSet = new Set(builtinProviderIds());
+  const runtime = createLlmRuntime(); // 内置目录零装配查询位（不注册自定义——判定分支自带）
+  const slash = spec.indexOf('/');
+  if (slash <= 0 || slash === spec.length - 1) return { resolvable: false };
+  const provider = spec.slice(0, slash);
+  const id = spec.slice(slash + 1);
+  const customEntry = projected[provider];
+  const providerRegistered = builtinSet.has(provider) || customEntry !== undefined;
+  const modelInCatalog = builtinSet.has(provider)
+    ? runtime.models.getModel(provider, id) !== undefined
+    : customEntry !== undefined && customEntry.models.includes(id);
+  if (providerRegistered && modelInCatalog) return { resolvable: true };
+  // 三成因指路同源（与失败面同一函数——目录隔离/渠道未定义/id 缺席分叉）
+  const context: ModelResolutionContext = {
+    ...readModelResolutionContext(dataDir, spec),
+    providerRegisteredInCatalog: providerRegistered,
+    modelInProviderCatalog: modelInCatalog,
+  };
+  const guidance = modelResolutionHint(spec, context);
+  return { resolvable: false, ...(guidance !== undefined ? { guidance } : {}) };
+}
+
+/**
  * 状态读面主函数。纯读：不开运行时不装插件零写盘；store 注入位由入口传
  * （库缺席传 undefined——绑定态恒 false、计数 0，不隐式开库）。
  *
@@ -125,32 +166,14 @@ export function readModelConfigStatus(
         ? 'settings'
         : 'default';
 
-  // 解析判定（注册 = 自定义投影在场 ∨ 内置目录 id；在册 = 条目清单 ∨ 内置 getModel）
+  // 解析判定（单源导出 modelResolutionVerdict——status 与 set 共用）
   const projected = load.settings.customProviders ?? {};
+  const verdict = resolutionVerdictWith(absolute, projected, spec);
+  const resolvable = verdict.resolvable;
+  const guidance = verdict.guidance;
+
+  // 内置目录 id 集（渠道注册态三值判定位——撞名拒注形）
   const builtinSet = new Set(builtinProviderIds());
-  const runtime = createLlmRuntime(); // 内置目录零装配查询位（不注册自定义——判定分支自带）
-  let resolvable = false;
-  let guidance: string | undefined;
-  const slash = spec.indexOf('/');
-  if (slash > 0 && slash < spec.length - 1) {
-    const provider = spec.slice(0, slash);
-    const id = spec.slice(slash + 1);
-    const customEntry = projected[provider];
-    const providerRegistered = builtinSet.has(provider) || customEntry !== undefined;
-    const modelInCatalog = builtinSet.has(provider)
-      ? runtime.models.getModel(provider, id) !== undefined
-      : customEntry !== undefined && customEntry.models.includes(id);
-    resolvable = providerRegistered && modelInCatalog;
-    if (!resolvable) {
-      // 三成因指路同源（与失败面同一函数——目录隔离/渠道未定义/id 缺席分叉）
-      const context: ModelResolutionContext = {
-        ...readModelResolutionContext(absolute, spec),
-        providerRegisteredInCatalog: providerRegistered,
-        modelInProviderCatalog: modelInCatalog,
-      };
-      guidance = modelResolutionHint(spec, context);
-    }
-  }
 
   // 凭证绑定面（胜出序单源——与请求期供血同判据；库缺席恒无绑定）
   const bindingRows = scanBindingRows(store);

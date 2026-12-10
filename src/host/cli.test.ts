@@ -826,6 +826,29 @@ describe('models 子命令族（2026-12-10 模型解析指路与清单发现批�
     });
   });
 
+  it('test/set/list（2026-12-11 命令族对等批）：位置参数与旗标解析成功', () => {
+    expect(expectCommand(['models', 'test', 'newapi'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'test', target: 'newapi' },
+    });
+    expect(expectCommand(['models', 'test', 'newapi/glm-5.4'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'test', target: 'newapi/glm-5.4' },
+    });
+    expect(expectCommand(['models', 'set', 'newapi/glm-5.4'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'set', model: 'newapi/glm-5.4' },
+    });
+    expect(expectCommand(['models', 'list'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'list', json: false },
+    });
+    expect(expectCommand(['models', 'list', '--provider', 'newapi', '--json'])).toMatchObject({
+      kind: 'models',
+      sub: { sub: 'list', provider: 'newapi', json: true },
+    });
+  });
+
   it('缺子命令/未知动词/arity 错/未识别旗标退 2（解析律——发现面语义执法归命令件）', () => {
     expectUsage(['models'], '须带子命令');
     expectUsage(['models', '--apply'], '须带子命令');
@@ -836,6 +859,12 @@ describe('models 子命令族（2026-12-10 模型解析指路与清单发现批�
     expectUsage(['models', 'status', 'extra'], '位置参数数目不符');
     expectUsage(['models', 'status', '--yaml'], '未识别旗标');
     expectUsage(['models', 'discover', 'newapi', '--json'], '未识别旗标');
+    expectUsage(['models', 'test'], '位置参数数目不符');
+    expectUsage(['models', 'test', 'a', 'b'], '位置参数数目不符');
+    expectUsage(['models', 'set'], '位置参数数目不符');
+    expectUsage(['models', 'list', 'extra'], '位置参数数目不符');
+    expectUsage(['models', 'list', '--provider'], '须带值');
+    expectUsage(['models', 'set', 'm', '--json'], '未识别旗标');
   });
 });
 

@@ -20,8 +20,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { AssistantMessage as PiAssistantMessage, Provider } from '@earendil-works/pi-ai';
+import { fauxProvider } from '../llm/index.js';
 import { runCredentialsEntry } from './credentials-cmd.js';
-import { runModelsEntry } from './models-cmd.js';
+import { runModelsEntry, type ModelsCommand } from './models-cmd.js';
 import { HELP_TEXT } from './dispatch.js';
 import { SETTINGS_BASENAME } from './settings-store.js';
 import type { DnsResolver, FetchLike } from '../../plugins/web/index.js';
@@ -347,6 +349,237 @@ describe('models status CLI 入口全环（2026-12-11 模型配置状态面批�
     expect(parsed.effectiveModel.guidance).toContain('不在其 models 清单');
     // 凭证值零外泄（JSON 档）
     expect(out.join('\n')).not.toContain('sk-status-cli-7f');
+  });
+});
+
+describe('models test/set/list CLI 入口全环（2026-12-11 命令族对等批）', () => {
+  /** faux 回文速记（探针测试桩——pi-ai 面形状，mock 停在模型层） */
+  const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  function messageOf(stopReason: 'stop' | 'error'): PiAssistantMessage {
+    return {
+      role: 'assistant',
+      content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
+      usage: NO_USAGE,
+      stopReason,
+      timestamp: 1,
+    } as unknown as PiAssistantMessage;
+  }
+
+  /** 入口速记（三动词共用） */
+  async function runVerb(
+    sub: ModelsCommand,
+    options: {
+      dataDir: string;
+      env?: Record<string, string | undefined>;
+      providers?: readonly Provider[];
+      dbPath?: string;
+    },
+  ): Promise<{ code: number; out: string[]; errLines: string[] }> {
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const code = await runModelsEntry(sub, {
+      dataDir: options.dataDir,
+      dbPath: options.dbPath ?? join(dir, 'cli.db'),
+      writeOut: (text) => out.push(text),
+      writeErr: (text) => errLines.push(text),
+      ...(options.env !== undefined ? { env: options.env } : {}),
+      ...(options.providers !== undefined ? { providers: options.providers } : {}),
+      ...(sub.sub === 'test' ? { probeTimeoutMs: 2_000 } : {}),
+    });
+    return { code, out, errLines };
+  }
+
+  it('test（探针对等）：通过形回执含模型标识与 token 数；失败形带归因退 1', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    const ok = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] });
+    const usageMessage = messageOf('stop') as unknown as Record<string, unknown>;
+    usageMessage['usage'] = { ...NO_USAGE, input: 3, output: 1, totalTokens: 4 };
+    ok.setResponses([() => usageMessage as unknown as PiAssistantMessage]);
+    const passed = await runVerb(
+      { sub: 'test', target: 'faux-probe/m1' },
+      { dataDir, providers: [ok.provider], env: { FAUX_PROBE_API_KEY: 'faux-key' } },
+    );
+    expect(passed.code).toBe(0);
+    expect(passed.out.join('\n')).toContain('连通验证通过');
+    expect(passed.out.join('\n')).toContain('faux-probe/m1');
+    expect(passed.out.join('\n')).toContain('4 tokens');
+
+    const failing = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] });
+    failing.setResponses([() => messageOf('error')]);
+    const failed = await runVerb(
+      { sub: 'test', target: 'faux-probe/m1' },
+      { dataDir, providers: [failing.provider], env: { FAUX_PROBE_API_KEY: 'faux-key' } },
+    );
+    expect(failed.code).toBe(1);
+    expect(failed.errLines.join('\n')).toContain('连通验证失败');
+  });
+
+  it('test：自定义渠道绑定行供血 + 裸 id 取目录首模型；无 key 退 1 指路', async () => {
+    const dataDir = join(dir, 'data-key');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://gw.example.test/v1',
+            models: ['glm-5.3', 'glm-5.4'],
+          },
+        },
+      }),
+    );
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-probe-31', modelProvider: 'newapi' },
+      { dataDir, dbPath: join(dir, 'cli.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    // 裸 id 形：取目录首模型 glm-5.3——探针真发（faux provider 借 providers 注入顶目录）
+    const faux = fauxProvider({ provider: 'newapi', models: [{ id: 'glm-5.3' }, { id: 'glm-5.4' }] });
+    faux.setResponses([() => messageOf('stop')]);
+    const r = await runVerb({ sub: 'test', target: 'newapi' }, { dataDir, providers: [faux.provider], env: {} });
+    expect(r.code).toBe(0);
+    expect(r.out.join('\n')).toContain('newapi/glm-5.3');
+    // 输出零 key 值
+    expect(r.out.join('\n')).not.toContain('sk-probe-31');
+    expect(r.errLines.join('\n')).not.toContain('sk-probe-31');
+
+    // 无 key 形：不注入绑定行的干净目录退 1 指路
+    const bare = join(dir, 'data-bare');
+    mkdirSync(bare, { recursive: true });
+    writeFileSync(
+      join(bare, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.test/v1', models: ['glm-5.3'] },
+        },
+      }),
+    );
+    const noKey = await runVerb(
+      { sub: 'test', target: 'newapi' },
+      { dataDir: bare, dbPath: join(bare, 'no.db'), env: {} },
+    );
+    expect(noKey.code).toBe(1);
+    expect(noKey.errLines.join('\n')).toContain('没有可用的 API key');
+    expect(noKey.errLines.join('\n')).toContain('--model-provider newapi');
+  });
+
+  it('set（写径对等）：可解析才写 + 原始面合并保留未知键与手编条目；同值幂等', async () => {
+    const dataDir = join(dir, 'data-set');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.test/v1', models: ['glm-5.4'] },
+        },
+        handWrittenKey: 'keep-me',
+      }),
+    );
+    const r = await runVerb({ sub: 'set', model: 'newapi/glm-5.4' }, { dataDir, env: {} });
+    expect(r.code).toBe(0);
+    expect(r.out.join('\n')).toContain('已把默认模型设为 newapi/glm-5.4');
+    expect(r.out.join('\n')).toContain('新会话');
+    const doc = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as {
+      defaultModel: string;
+      handWrittenKey: string;
+      customProviders: Record<string, unknown>;
+    };
+    expect(doc.defaultModel).toBe('newapi/glm-5.4');
+    expect(doc.handWrittenKey).toBe('keep-me'); // 未知键保留
+    expect(doc.customProviders['newapi']).toBeDefined(); // 手编条目保留
+
+    // 同值幂等：文件不再变化（mtime 内容一致即零写）
+    const before = readFileSync(join(dataDir, 'settings.json'), 'utf8');
+    const again = await runVerb({ sub: 'set', model: 'newapi/glm-5.4' }, { dataDir, env: {} });
+    expect(again.code).toBe(0);
+    expect(again.out.join('\n')).toContain('默认模型已是 newapi/glm-5.4');
+    expect(readFileSync(join(dataDir, 'settings.json'), 'utf8')).toBe(before);
+  });
+
+  it('set：不可解析退 1 附三成因指路且 settings 零变化；坏形 spec 拒', async () => {
+    const dataDir = join(dir, 'data-set-bad');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.test/v1', models: ['glm-5.3'] },
+        },
+      }),
+    );
+    const before = readFileSync(join(dataDir, 'settings.json'), 'utf8');
+    const r = await runVerb({ sub: 'set', model: 'newapi/glm-5.4' }, { dataDir, env: {} });
+    expect(r.code).toBe(1);
+    expect(r.errLines.join('\n')).toContain('不在其 models 清单');
+    expect(r.errLines.join('\n')).toContain('glm-5.3');
+    expect(readFileSync(join(dataDir, 'settings.json'), 'utf8')).toBe(before); // 零变化
+
+    const shape = await runVerb({ sub: 'set', model: 'no-slash' }, { dataDir, env: {} });
+    expect(shape.code).toBe(1);
+    expect(shape.errLines.join('\n')).toContain('须为 <渠道id>/<模型id>');
+  });
+
+  it('list（列示对等）：自定义渠道分组 + 官方就绪点名 + 当前标注 + provider 过滤 + JSON 档', async () => {
+    const dataDir = join(dir, 'data-list');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        defaultModel: 'newapi/glm-5.4',
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://gw.example.test/v1',
+            models: ['glm-5.3', 'glm-5.4'],
+          },
+          relay: { protocol: 'anthropic-messages', baseUrl: 'https://relay.example.test', models: ['r-1'] },
+        },
+      }),
+    );
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-list-17', modelProvider: 'newapi' },
+      { dataDir, dbPath: join(dir, 'cli.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    const env = { BERRY_AGENT_MODEL: 'newapi/glm-5.4', FAUX_LIST_API_KEY: 'ready' };
+    const faux = fauxProvider({ provider: 'faux-list', models: [{ id: 'm1' }, { id: 'm2' }] });
+    const r = await runVerb(
+      { sub: 'list', provider: undefined, json: false },
+      { dataDir, env, providers: [faux.provider] },
+    );
+    expect(r.code).toBe(0);
+    const text = r.out.join('\n');
+    expect(text).toContain('当前模型：newapi/glm-5.4');
+    expect(text).toContain('newapi');
+    expect(text).toContain('glm-5.4 (current)');
+    expect(text).toContain('relay');
+    expect(text).toContain('无 API key'); // 未就绪渠道如实点名
+    expect(text).toContain('faux-list');
+    // 值零外泄
+    expect(text).not.toContain('sk-list-17');
+
+    const filtered = await runVerb(
+      { sub: 'list', provider: 'newapi', json: false },
+      { dataDir, env, providers: [faux.provider] },
+    );
+    expect(filtered.code).toBe(0);
+    expect(filtered.out.join('\n')).toContain('newapi');
+    expect(filtered.out.join('\n')).not.toContain('relay');
+
+    const json = await runVerb(
+      { sub: 'list', provider: undefined, json: true },
+      { dataDir, env, providers: [faux.provider] },
+    );
+    expect(json.code).toBe(0);
+    const parsed = JSON.parse(json.out.join('\n')) as {
+      effectiveModel: { spec: string };
+      providers: Array<{ provider: string; models: string[] }>;
+    };
+    expect(parsed.effectiveModel.spec).toBe('newapi/glm-5.4');
+    expect(parsed.providers.find((row) => row.provider === 'newapi')?.models).toEqual(['glm-5.3', 'glm-5.4']);
   });
 });
 

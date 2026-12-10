@@ -109,6 +109,9 @@ API key 不入 `settings.json`——凭证行走凭证盒：`/setup` 向导录�
 ```bash
 berry models status            # 人读行文
 berry models status --json     # 结构化形（jq 等工具可编程消费）
+berry models list              # 可选用模型（凭证就绪过滤 + 当前标注）
+berry models test newapi       # 渠道连通探针（裸 id = 目录首模型）
+berry models set newapi/glm-5.4   # 记默认模型（不可解析会被拒并指路）
 ```
 
 `models` 清单可从网关发现（不必逐个手填）：`berry models discover <渠道id>` 拉 `GET {baseUrl}/models` 并打印差异（新增 = 网关有、清单未收录；缺失 = 清单已收录、网关未返回——保留不删）；核对无误加 `--apply` 把新增模型并入 `customProviders` 的 `models` 清单（手编的兄弟条目与条目内其余键逐键保留；重启后生效）。鉴权走凭证表绑定行（`--model-provider` 录入位）——key 不写 `settings.json`、不进渠道 `headers`。CLI 发现只支持 OpenAI 兼容渠道（`protocol: openai-completions`）；向导可通过「从网关注入模型清单」拉取后勾选。发现命令读取本次 `BERRY_AGENT_DATA_DIR` 指向的配置及凭证；从聚合器接入时，请核对它和 ACP 进程使用的是否为同一个目录。网关不可达、返回错误状态、响应格式不符或超时，命令会说明原因并以状态码 1 退出。示例：
