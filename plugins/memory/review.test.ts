@@ -304,6 +304,13 @@ describe('salvageCompleteElements（尾段完整元素抢救——第四试，re
     expect(salvageCompleteElements('[[{"a":1}],{"b":2}]')).toEqual([{ b: 2 }]);
   });
 
+  it('畸形括号不中断后续元素救援：对象内多余 ] 忽略、对象内未闭合 [ 随对象闭合作废', () => {
+    // 第一个元素含对象内多余 ']'（坏形）——丢弃该元素，后面的好元素仍救
+    expect(salvageCompleteElements('[{"a":]},{"b":2}]')).toEqual([{ b: 2 }]);
+    // 第一个元素含未闭合的嵌套 '['（坏形）——对象闭合后方括号深复位，后面的好元素仍救
+    expect(salvageCompleteElements('[{"a":[1,2},{"b":2}]')).toEqual([{ b: 2 }]);
+  });
+
   it('无 [ / 零完整元素 → null（与三试皆败等价）', () => {
     expect(salvageCompleteElements('完全没有数组')).toBeNull();
     expect(salvageCompleteElements('[{"unterminated":true')).toBeNull(); // 无完整元素

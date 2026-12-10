@@ -135,9 +135,10 @@ export function salvageCompleteElements(text: string): unknown[] | null {
     } else if (ch === '[') {
       arrayDepth++;
     } else if (ch === ']') {
-      // 外层数组闭合即停止（截断形无此符号，自然到串尾）；嵌套数组闭合只降深
+      // 嵌套数组闭合只降深；depth===0 的 ']' 即外层数组闭合，停止扫描（截断形无此符号，
+      // 自然到串尾）；depth>0 且无嵌套数组可归 = 对象内畸形 ']'——忽略，不中断后续元素救援
       if (arrayDepth > 0) arrayDepth--;
-      else break;
+      else if (depth === 0) break;
     } else if (ch === '{') {
       if (depth === 0 && arrayDepth === 0) objStart = i;
       depth++;
@@ -151,6 +152,8 @@ export function salvageCompleteElements(text: string): unknown[] | null {
           /* 该元素坏形——丢弃 */
         }
         objStart = -1;
+        // 候选顶层对象已闭合——其内未闭合的 '['（坏形）作废，不再压住后续顶层扫描
+        arrayDepth = 0;
       } else if (depth < 0) {
         // 越过数组边界（畸形）——停止扫描
         break;

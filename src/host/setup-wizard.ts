@@ -729,7 +729,7 @@ function validateChannelFields(
   if (windowText !== '' && parseContextWindowValue(windowText) === undefined) {
     errors[FIELD_CONTEXT_WINDOW] = CONTEXT_WINDOW_INVALID_TEXT;
   }
-  // 2026-12-10 输出上限（选填）：留空合法；非空须过 llm 域值域判据（整数且不小于
+  // 2026-12-10 输出上限（选填）：留空合法；非空须过 llm 域值域判据（正整数且不小于
   // 1,024——与读侧同一函数，红字文案是向导面的定句）
   const maxTokensText = (values[FIELD_MAX_TOKENS] ?? '').trim();
   if (maxTokensText !== '' && parseMaxTokensValue(maxTokensText) === undefined) {
