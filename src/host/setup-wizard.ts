@@ -51,7 +51,12 @@
 import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js'; // host → llm 既有边（工厂定义件类型真源）
 // 批 C·① 上下文窗口声明位（04 §9 ⑥ 2026-12-05 批注 / 07 §4.1 ob-3 向导批注）：表单校验
 // 与读侧同一判据单源（值域在 llm 域，host 不双写）
-import { customContextWindowProblem, MIN_DECLARED_CONTEXT_WINDOW } from '../llm/index.js';
+import {
+  customContextWindowProblem,
+  customMaxTokensProblem,
+  MIN_DECLARED_CONTEXT_WINDOW,
+  MIN_DECLARED_MAX_TOKENS,
+} from '../llm/index.js';
 import type {
   WizardBack,
   WizardFormField,
@@ -569,6 +574,8 @@ const FIELD_API_KEY = 'apiKey';
 const FIELD_NAME = 'name';
 /** 上下文窗口（批 C·①——选填；token 数；留空 = 不写键〔回落占位 128K〕） */
 const FIELD_CONTEXT_WINDOW = 'contextWindow';
+/** 输出上限（2026-12-10 输出上限可声明批——选填；token 数；留空 = 不写键〔回落 8,192 估算〕） */
+const FIELD_MAX_TOKENS = 'maxTokens';
 
 /** 千分位格式化（校验红字用——不依赖运行时 ICU 数据） */
 function thousandsOf(value: number): string {
@@ -585,6 +592,28 @@ const CONTEXT_WINDOW_FIELD_HINT =
 
 /** 上下文窗口校验红字（07 §4.1 L336 定句 + 主控补充注 ③「不小于 8,192」；下界单源 = llm 域常量） */
 const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的正整数（token 数），留空则按 128K 估算`;
+
+/**
+ * 输出上限字段级输入提示（2026-12-10 输出上限可声明批——07 §4.1 定句）：提示
+ * 声明值同时喂输出余量计算；思考型模型推理吃预算，声明过小会截断回复；不确定
+ * 留空走占位。用户面说「自动压缩」之外不引机制词（07 §4.4）。
+ */
+const MAX_TOKENS_FIELD_HINT =
+  '填模型单次回复的输出上限（token）；不确定请留空。思考型模型会消耗输出预算，填得过小可能导致回复被截断。';
+
+/** 输出上限校验红字（下界单源 = llm 域常量；留空按 8,192 估算） */
+const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的整数（token 数），留空则按 8,192 估算`;
+
+/**
+ * 表单输出上限值解析（undefined = 留空——不写键；好值 = 声明值；坏值由
+ * validateChannelFields 以红字呈现——本函数对坏值同样回 undefined，构造面不落坏键）。
+ */
+function parseMaxTokensValue(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (trimmed === '') return undefined;
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  return Number.isSafeInteger(parsed) && customMaxTokensProblem(parsed) === undefined ? parsed : undefined;
+}
 
 /**
  * 表单上下文窗口值解析（undefined = 留空——不写键；好值 = 声明值；坏值由
@@ -605,9 +634,10 @@ const PROTOCOL_OPTIONS: readonly WizardSelectItem[] = [
 
 /**
  * 表单字段集（R195 五字段三必填 → 批 C·① 六字段：渠道 id*／协议*／Base URL*／
- * API key／名称／上下文窗口〔选填〕）：编辑重入 id 固定不可改（省略 id 字段，
- * 题面点名）；闭集协议字段呈选项切换。上下文窗口只露渠道级一项（按模型覆盖表
- * 供手编 settings.json——04 §9 ⑥ 主控裁定注），hint 位两侧风险提示。
+ * API key／名称／上下文窗口〔选填〕→ 2026-12-10 七字段：+ 输出上限〔选填〕）：
+ * 编辑重入 id 固定不可改（省略 id 字段，题面点名）；闭集协议字段呈选项切换。
+ * 上下文窗口／输出上限只露渠道级各项（按模型覆盖表供手编 settings.json——04 §9 ⑥
+ * 主控裁定注），hint 位两侧风险提示。
  */
 function formFieldsOf(existing: { readonly id: string } | undefined): readonly WizardFormField[] {
   return [
@@ -621,6 +651,12 @@ function formFieldsOf(existing: { readonly id: string } | undefined): readonly W
       label: '上下文窗口',
       placeholder: '可选——不确定就留空',
       hint: CONTEXT_WINDOW_FIELD_HINT,
+    },
+    {
+      id: FIELD_MAX_TOKENS,
+      label: '输出上限',
+      placeholder: '可选——不确定就留空',
+      hint: MAX_TOKENS_FIELD_HINT,
     },
   ];
 }
@@ -638,6 +674,8 @@ function formValuesOf(
     [FIELD_NAME]: existing.def.name ?? '',
     // 批 C·① 现值回填（编辑重入）；清空提交 = 删键（07 §4.1 L336 主控补充注 ②）
     [FIELD_CONTEXT_WINDOW]: existing.def.contextWindow !== undefined ? String(existing.def.contextWindow) : '',
+    // 2026-12-10 输出上限现值回填（编辑重入）；清空提交 = 删键
+    [FIELD_MAX_TOKENS]: existing.def.maxTokens !== undefined ? String(existing.def.maxTokens) : '',
   };
 }
 
@@ -690,6 +728,12 @@ function validateChannelFields(
   const windowText = (values[FIELD_CONTEXT_WINDOW] ?? '').trim();
   if (windowText !== '' && parseContextWindowValue(windowText) === undefined) {
     errors[FIELD_CONTEXT_WINDOW] = CONTEXT_WINDOW_INVALID_TEXT;
+  }
+  // 2026-12-10 输出上限（选填）：留空合法；非空须过 llm 域值域判据（整数且不小于
+  // 1,024——与读侧同一函数，红字文案是向导面的定句）
+  const maxTokensText = (values[FIELD_MAX_TOKENS] ?? '').trim();
+  if (maxTokensText !== '' && parseMaxTokensValue(maxTokensText) === undefined) {
+    errors[FIELD_MAX_TOKENS] = MAX_TOKENS_INVALID_TEXT;
   }
   return Object.keys(errors).length > 0 ? errors : undefined;
 }
@@ -906,6 +950,8 @@ async function customFormLeg(
         name: (values[FIELD_NAME] ?? '').trim(),
         // 批 C·① 上下文窗口（选填——留空不写键 / 编辑清空 = 删键）
         contextWindow: parseContextWindowValue(values[FIELD_CONTEXT_WINDOW] ?? ''),
+        // 2026-12-10 输出上限（选填——留空不写键 / 编辑清空 = 删键）
+        maxTokens: parseMaxTokensValue(values[FIELD_MAX_TOKENS] ?? ''),
       });
       const yes = await saveConfirmAsk(p, draft);
       if (isBack(yes)) {
@@ -955,13 +1001,30 @@ function pruneContextWindowByModelFor(
 }
 
 /**
- * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单采六字段
- * （id／协议／Base URL／API key／名称／上下文窗口〔批 C·① 选填〕），`draft.def`
- * 其余键（compat／samplingParams／samplingParamsByThinkingLevel／reasoning／
- * thinkingBudgets／contextWindowByModel）编辑重入必透传——「向导编辑保存即静默
- * 清除手编键」是 R-3 name 丢键先例 bug 族的复发面，透传是防丢键义务非 UX 扩展。
- * 按模型覆盖表 contextWindowByModel 是显式枚举键——不点名即编辑保存静默清除手编
- * 覆盖表（04 §9 ⑥ 主控补充注 ②(a)）；透传时按终版模型清单**修剪被移除模型的
+ * 按模型覆盖表透传修剪（2026-12-10 输出上限可声明批——与 contextWindowByModel 同律）：
+ * 编辑保存时把既有 maxTokensByModel 按**终版模型清单**修剪——模型清单步移除的模型，
+ * 其覆盖键随之摘除（读侧兜底同 contextWindowByModel）。新建腿无既有表 = undefined；
+ * 修剪后空表不落键。
+ */
+function pruneMaxTokensByModelFor(
+  table: Readonly<Record<string, number>> | undefined,
+  models: readonly string[],
+): Readonly<Record<string, number>> | undefined {
+  if (table === undefined) return undefined;
+  const modelSet = new Set(models);
+  const kept = Object.fromEntries(Object.entries(table).filter(([model]) => modelSet.has(model)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
+ * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单采七字段
+ * （id／协议／Base URL／API key／名称／上下文窗口〔批 C·① 选填〕／输出上限
+ * 〔2026-12-10 选填〕），`draft.def` 其余键（compat／samplingParams／
+ * samplingParamsByThinkingLevel／reasoning／thinkingBudgets／contextWindowByModel／
+ * maxTokensByModel）编辑重入必透传——「向导编辑保存即静默清除手编键」是 R-3 name
+ * 丢键先例 bug 族的复发面，透传是防丢键义务非 UX 扩展。按模型覆盖表
+ * contextWindowByModel／maxTokensByModel 是显式枚举键——不点名即编辑保存静默清除
+ * 手编覆盖表（04 §9 ⑥ 主控补充注 ②(a)）；透传时按终版模型清单**修剪被移除模型的
  * 覆盖键**（②(c) 保洁——读侧降子键是兜底），修剪后空表不落键。
  */
 function buildDraft(
@@ -979,10 +1042,13 @@ function buildDraft(
     readonly name: string;
     /** 上下文窗口（批 C·① 选填——undefined = 留空不写键；编辑重入清空 = 删键） */
     readonly contextWindow: number | undefined;
+    /** 输出上限（2026-12-10 选填——undefined = 留空不写键；编辑重入清空 = 删键） */
+    readonly maxTokens: number | undefined;
   },
 ): CustomChannelDraft {
   // 按模型覆盖表透传 + 按终版模型清单修剪（批 C·①——R-3 丢键先例锁的扩面）
   const byModel = pruneContextWindowByModelFor(existing?.def.contextWindowByModel, values.models);
+  const byMaxTokens = pruneMaxTokensByModelFor(existing?.def.maxTokensByModel, values.models);
   return {
     id: values.id,
     def: {
@@ -992,6 +1058,7 @@ function buildDraft(
       models: values.models,
       ...(values.headers !== undefined ? { headers: values.headers } : {}),
       ...(values.contextWindow !== undefined ? { contextWindow: values.contextWindow } : {}),
+      ...(values.maxTokens !== undefined ? { maxTokens: values.maxTokens } : {}),
       ...(existing?.def.compat !== undefined ? { compat: existing.def.compat } : {}),
       ...(existing?.def.samplingParams !== undefined ? { samplingParams: existing.def.samplingParams } : {}),
       ...(existing?.def.samplingParamsByThinkingLevel !== undefined
@@ -1002,6 +1069,7 @@ function buildDraft(
       ...(existing?.def.reasoning !== undefined ? { reasoning: existing.def.reasoning } : {}),
       ...(existing?.def.thinkingBudgets !== undefined ? { thinkingBudgets: existing.def.thinkingBudgets } : {}),
       ...(byModel !== undefined ? { contextWindowByModel: byModel } : {}),
+      ...(byMaxTokens !== undefined ? { maxTokensByModel: byMaxTokens } : {}),
     },
     apiKey: values.apiKey,
     ...(values.existingApiKey !== undefined ? { existingApiKey: values.existingApiKey } : {}),
@@ -1027,6 +1095,23 @@ function contextWindowReceiptLine(def: CustomProviderDef): string {
   return overrides > 0 ? `上下文窗口：${declared}（另有 ${overrides} 个模型单独声明）` : `上下文窗口：${declared}`;
 }
 
+/**
+ * 输出上限回执行（2026-12-10 输出上限可声明批——与上下文窗口同律）：渠道级已填 =
+ * 「输出上限：N」；未填 = 「未填（按 8,192 估算）」；按模型覆盖表在场时附「另有 N 个
+ * 模型单独声明」——未填形的括注并入（被覆盖模型不走 8,192，「按 8,192 估算」单说失实）、
+ * 已填形尾接。覆盖表 N = 终版 draft 里的条数（已按模型清单修剪）。
+ */
+function maxTokensReceiptLine(def: CustomProviderDef): string {
+  const overrides = def.maxTokensByModel !== undefined ? Object.keys(def.maxTokensByModel).length : 0;
+  const declared = def.maxTokens !== undefined ? String(def.maxTokens) : undefined;
+  if (declared === undefined) {
+    return overrides > 0
+      ? `输出上限：未填（按 8,192 估算；另有 ${overrides} 个模型单独声明）`
+      : '输出上限：未填（按 8,192 估算）';
+  }
+  return overrides > 0 ? `输出上限：${declared}（另有 ${overrides} 个模型单独声明）` : `输出上限：${declared}`;
+}
+
 /** 保存前 confirm 全值回执问句（新建 / 更新两题；附呈行 = 所录全值；空 key 如实标注沿用/未配置） */
 function saveConfirmAsk(p: WizardPrompter, draft: CustomChannelDraft): Promise<boolean | WizardBack | undefined> {
   const { def, apiKey, existingApiKey, isNew, headersClearedFrom } = draft;
@@ -1047,6 +1132,8 @@ function saveConfirmAsk(p: WizardPrompter, draft: CustomChannelDraft): Promise<b
       `模型（${def.models.length} 个）：${def.models.length > 0 ? def.models.join(', ') : '（空——以后再运行 /setup 可以补填）'}`,
       // 批 C·① 上下文窗口如实回执（渠道级填 / 未填 + 按模型覆盖表在场附注）
       contextWindowReceiptLine(def),
+      // 2026-12-10 输出上限如实回执（渠道级填 / 未填 + 按模型覆盖表在场附注）
+      maxTokensReceiptLine(def),
       ...(def.headers !== undefined ? [`请求头：${headersPreviewOf(def.headers)}`] : []),
       // 编辑腿清除 headers 的诚实回执行（R-3——清除可核）
       ...(headersClearedFrom !== undefined ? [`请求头：清除（原 ${headersClearedFrom} 条）`] : []),

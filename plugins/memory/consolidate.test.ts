@@ -82,7 +82,9 @@ function sql(text: string, ...params: (string | number)[]): void {
 
 /** LLM 桩（计划注入式——complete 回 plan 的 JSON 串；onCall 钩子模拟拍间变更；预算闸可拨；
  *  空计划归一为规范空形 {merges:[],decays:[]}） */
-function llmStub(opts: { plan?: unknown; raw?: string; affordable?: boolean; onCall?: () => void } = {}): {
+function llmStub(
+  opts: { plan?: unknown; raw?: string; affordable?: boolean; stopReason?: string; onCall?: () => void } = {},
+): {
   face: MemoryLlmFace;
   prompts: string[];
   sessionIds: (string | undefined)[];
@@ -100,7 +102,12 @@ function llmStub(opts: { plan?: unknown; raw?: string; affordable?: boolean; onC
       prompts.push(req.messages[0]!.content);
       sessionIds.push(req.sessionId); // 计量归因穿线收集（04 §5 mq）
       opts.onCall?.();
-      return { message: { content: opts.raw ?? JSON.stringify(normalizePlan(opts.plan)) } };
+      return {
+        message: {
+          content: opts.raw ?? JSON.stringify(normalizePlan(opts.plan)),
+          ...(opts.stopReason !== undefined ? { stopReason: opts.stopReason } : {}),
+        },
+      };
     },
     canAfford: () => affordable,
   };
@@ -472,5 +479,21 @@ describe('consolidation 编排（护栏四件 + 候选集三源）', () => {
     expect(r.merged).toBe(0);
     expect(r.ignoredSuggestions).toBe(3); // ghost drop + 拍间冻结 drop + ghost decay
     expect(dao.get(dropId)!.status).toBe('active'); // 吸收未执行（冻结拒被吞）
+  });
+
+  it('停止原因透传（2026-12-10 输出上限与截断抢救批）：stopReason 随 ran / skipped-parse 上呈；旧替身缺席则不落键', async () => {
+    const dao = openDao();
+    const id = seed(dao);
+    makeStale(id, 91);
+    // ran 形：stopReason 上呈
+    const ran = llmStub({ plan: {}, stopReason: 'length' });
+    const r = await consolidator(dao, ran.face, { staleDays: 90 }).run();
+    expect(r.outcome).toBe('ran');
+    expect(r.stopReason).toBe('length');
+    // skipped-parse 形（计划整体坏形）：stopReason 上呈供告警分型
+    const bad = llmStub({ raw: '完全不是 JSON', stopReason: 'length' });
+    const r2 = await consolidator(dao, bad.face, { staleDays: 90 }).run();
+    expect(r2.outcome).toBe('skipped-parse');
+    expect(r2.stopReason).toBe('length');
   });
 });

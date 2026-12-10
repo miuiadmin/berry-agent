@@ -171,7 +171,18 @@ export interface MemoryLlmFace {
      * 缺席 = 不声明归因（装配层丢账可观测；测试替身旧形兼容）。
      */
     sessionId?: string;
-  }): Promise<{ message: { content: string | readonly { type: string; text?: string }[] } }>;
+  }): Promise<{
+    message: {
+      content: string | readonly { type: string; text?: string }[];
+      /**
+       * 停止原因（2026-12-10 输出上限与截断抢救批——06 §4 落码定形注）：pi-ai
+       * `AssistantMessage.stopReason` 同名字段；`'length'` 表示输出被输出上限
+       * 截断（思考型模型耗尽预算的持续形）。宿主适配面天然透传全量
+       * `CompleteResult`，旧替身缺席此键 = 一律按非截断处理（向后兼容）。
+       */
+      stopReason?: string;
+    };
+  }>;
   canAfford(priority: 'background' | 'foreground'): boolean;
 }
 

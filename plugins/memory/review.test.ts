@@ -14,7 +14,7 @@ import { ephemeralSecretKey, openStore, type Store } from '../../src/persist/ind
 import type { SessionEvent } from '../../src/contracts/index.js';
 import { createMemoryDao, type MemoryDao } from './dao.js';
 import { MEMORY_MIGRATIONS } from './migration.js';
-import { parseJsonPayload, runMemoryReview, transcribeForReview } from './review.js';
+import { parseJsonPayload, runMemoryReview, salvageCompleteElements, transcribeForReview } from './review.js';
 import type { MemoryLlmFace } from './types.js';
 
 let dir: string;
@@ -59,8 +59,8 @@ function ev(type: string, seq: number, data: unknown): SessionEvent {
   return { type, seq, time: nowMs, data };
 }
 
-/** LLM 桩（reply = complete 回的文本；throws = complete 抛；affordable = 预算闸） */
-function llmStub(opts: { reply?: string; throws?: boolean; affordable?: boolean } = {}): {
+/** LLM 桩（reply = complete 回的文本；throws = complete 抛；affordable = 预算闸；stopReason = 停止原因透传） */
+function llmStub(opts: { reply?: string; throws?: boolean; affordable?: boolean; stopReason?: string } = {}): {
   face: MemoryLlmFace;
   prompts: string[];
   systemPrompts: string[];
@@ -75,7 +75,12 @@ function llmStub(opts: { reply?: string; throws?: boolean; affordable?: boolean 
       sessionIds.push(req.sessionId); // 计量归因穿线收集（04 §5 mq）
       if (req.systemPrompt !== undefined) systemPrompts.push(req.systemPrompt);
       if (opts.throws) throw new Error('llm down');
-      return { message: { content: opts.reply ?? '[]' } };
+      return {
+        message: {
+          content: opts.reply ?? '[]',
+          ...(opts.stopReason !== undefined ? { stopReason: opts.stopReason } : {}),
+        },
+      };
     },
     canAfford: () => opts.affordable ?? true,
   };
@@ -262,5 +267,78 @@ describe('runMemoryReview（编排全 outcome 面）', () => {
     expect(r).toEqual({ outcome: 'ran', extracted: 2, discarded: 0 });
     expect(dao.listVisible()).toHaveLength(1); // exact 分支吸收
     expect(dao.listVisible()[0]!.evidenceCount).toBe(2);
+  });
+});
+
+describe('salvageCompleteElements（尾段完整元素抢救——第四试，review 面专属）', () => {
+  it('截断数组：头上完整元素各自解析、被截断的尾元素丢弃', () => {
+    // 第二个元素被截断（无闭括号）——只抢救第一个
+    const text = '[{"kind":"fact","summary":"a","content":"c1"}, {"kind":"fact","summary":"b","con';
+    expect(salvageCompleteElements(text)).toEqual([{ kind: 'fact', summary: 'a', content: 'c1' }]);
+  });
+
+  it('前缀闲话 + 首 [ 定位：数组前有闲话，从首个 [ 起扫描', () => {
+    const text = '好的，结果如下 [{"a":1},{"b":2}] 请查收';
+    expect(salvageCompleteElements(text)).toEqual([{ a: 1 }, { b: 2 }]);
+  });
+
+  it('字符串内花括号/转义跳越：字符串字面量里的 } 不误闭合', () => {
+    const text = '[{"summary":"说 } 花括号","content":"c"}]';
+    expect(salvageCompleteElements(text)).toEqual([{ summary: '说 } 花括号', content: 'c' }]);
+  });
+
+  it('坏形元素丢弃不中断后续：坏 JSON 元素跳过、好元素保留', () => {
+    // 第一个对象含裸标识符（JSON.parse 失败）——丢弃；第二个好
+    const text = '[{bad json},{"good":true}]';
+    expect(salvageCompleteElements(text)).toEqual([{ good: true }]);
+  });
+
+  it('无 [ / 零完整元素 → null（与三试皆败等价）', () => {
+    expect(salvageCompleteElements('完全没有数组')).toBeNull();
+    expect(salvageCompleteElements('[{"unterminated":true')).toBeNull(); // 无完整元素
+    expect(salvageCompleteElements('')).toBeNull();
+  });
+});
+
+describe('runMemoryReview 停止原因与截断抢救（2026-12-10 输出上限与截断抢救批）', () => {
+  it('stopReason 透传到结果（非 length 形照常 ran）；旧替身缺席则不落键（toHaveProperty 反向锁）', async () => {
+    const dao = openDao();
+    const ran = llmStub({
+      reply: '[{"kind":"fact","summary":"s","content":"c","sourceSeq":1}]',
+      stopReason: 'stop',
+    });
+    const r = await runMemoryReview({ dao, llm: ran.face }, 's1', sampleWindow());
+    expect(r).toEqual({ outcome: 'ran', extracted: 1, discarded: 0, stopReason: 'stop' });
+    // 旧替身（不提供 stopReason）——结果不含该键
+    const legacy = llmStub({ reply: '[{"kind":"fact","summary":"s2","content":"c2","sourceSeq":1}]' });
+    const r2 = await runMemoryReview({ dao, llm: legacy.face }, 's1', sampleWindow());
+    expect(r2).not.toHaveProperty('stopReason');
+  });
+
+  it('skipped-parse：stopReason 随结果上呈（length 供周期告警分型）', async () => {
+    const dao = openDao();
+    const { face } = llmStub({ reply: '完全不是 JSON', stopReason: 'length' });
+    const r = await runMemoryReview({ dao, llm: face }, 's1', sampleWindow());
+    expect(r).toEqual({ outcome: 'skipped-parse', extracted: 0, discarded: 0, stopReason: 'length' });
+  });
+
+  it('三试皆败但数组头部完整 → 抢救入库：outcome=ran + truncatedSalvage 计数（修前红：整体 skipped-parse 零候选）', async () => {
+    const dao = openDao();
+    // 第二个元素被截断——完整首元素抢救入库
+    const reply = [
+      '{"kind":"fact","summary":"抢救条","content":"从截断数组抢救","sourceSeq":1}',
+      '{"kind":"fact","summary":"被截断的尾',
+    ].join(',');
+    const { face } = llmStub({ reply: `[${reply}`, stopReason: 'length' });
+    const r = await runMemoryReview({ dao, llm: face }, 's1', sampleWindow());
+    expect(r).toEqual({ outcome: 'ran', extracted: 1, discarded: 0, stopReason: 'length', truncatedSalvage: 1 });
+    expect(dao.listVisible()[0]!.summary).toBe('抢救条');
+  });
+
+  it('三试皆败且零完整元素 → 仍 skipped-parse（抢救失败不伪造结果）', async () => {
+    const dao = openDao();
+    const { face } = llmStub({ reply: '[{"kind":"fact","summary":"未', stopReason: 'length' });
+    const r = await runMemoryReview({ dao, llm: face }, 's1', sampleWindow());
+    expect(r).toEqual({ outcome: 'skipped-parse', extracted: 0, discarded: 0, stopReason: 'length' });
   });
 });

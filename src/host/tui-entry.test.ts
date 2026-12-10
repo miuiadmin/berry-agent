@@ -3410,7 +3410,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('https://gw.example.test/v1\r'); // → API key
     io.send('\r'); // API key（可选留空）→ 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
-    io.send('\r'); // 上下文窗口（留空）→ 保存行
+    io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
+    io.send('\r'); // 输出上限（留空）→ 保存行
     await until(() => io.output.includes('› 保存'));
     io.send('\r'); // 提交
     await until(() => io.output.includes('· 模型清单')); // 放行证：id 不拦直进模型清单步
@@ -3463,7 +3464,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('https://gw-save.example.test\r'); // → API key
     io.send('sk-wizard-key\r'); // → 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
-    io.send('\r'); // 上下文窗口（留空）→ 保存行
+    io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
+    io.send('\r'); // 输出上限（留空）→ 保存行
     await until(() => io.output.includes('› 保存'));
     io.send('\r'); // 提交 → 模型清单步
     await until(() => io.output.includes('· 模型清单'));
@@ -9546,7 +9548,8 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
     io.send('https://gw-swio.example.test\r'); // → API key
     io.send('\r'); // API key 留空 → 名称
     io.send('\r'); // 名称 → 上下文窗口
-    io.send('\r'); // 上下文窗口留空 → 保存行
+    io.send('\r'); // 上下文窗口留空 → 输出上限
+    io.send('\r'); // 输出上限留空 → 保存行
     await until(() => io.output.includes('› 保存'));
     io.send('\r'); // 提交 → 模型清单步
     await until(() => io.output.includes('· 模型清单'));

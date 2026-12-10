@@ -806,7 +806,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     }
   });
 
-  it('批 C·① 键闭集 10 → 12：未知键仍丢条点名，点名文案计数随闭集单源（12）', () => {
+  it('批 C·① 键闭集 10 → 12 → 14（2026-12-10 输出上限键对）：未知键仍丢条点名，点名文案计数随闭集单源（14）', () => {
     const dir = tmpDir('settings-c-window-closed-');
     writeFileSync(
       join(dir, SETTINGS_BASENAME),
@@ -815,7 +815,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     const { warnings, warn } = captureWarn();
     const load = readHostSettings(dir, { warn });
     expect(load.settings.customProviders).toEqual({});
-    expect(warnings.some((w) => w.includes('未知键「whoops」') && w.includes('仅认 12 个键'))).toBe(true);
+    expect(warnings.some((w) => w.includes('未知键「whoops」') && w.includes('仅认 14 个键'))).toBe(true);
   });
 
   it('批 C·① 覆盖表清单外键降子键：条目保留 + 该键丢弃 + warn 点名；坏值子键同律；好键与渠道级不动（修前红：整条按未知键丢）', () => {
@@ -912,6 +912,129 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     expect(warnings.some((w) => w.includes('customProviders.win-num 坏形（contextWindowByModel 须为对象）'))).toBe(
       true,
     );
+  });
+
+  it('2026-12-10 输出上限声明位好形读入：渠道级 maxTokens + 按模型覆盖表两键原样入投影（修前红：两键按未知键丢条）', () => {
+    const dir = tmpDir('settings-mt-good-');
+    const declared = {
+      ...GOOD['oa-gw'],
+      maxTokens: 32_768,
+      maxTokensByModel: { g1: 16_384 },
+    };
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customProviders: { 'mt-gw': declared } }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(load.settings.customProviders?.['mt-gw']).toEqual(declared);
+    expect(warnings).toEqual([]); // 全好零 warn（覆盖表键在清单内）
+  });
+
+  it('2026-12-10 渠道级 maxTokens 值域：0 / 负 / 非整数 / 非数 / 小于 1,024 = 条目级坏形丢条点名（判据单源在 llm 域）', () => {
+    const dir = tmpDir('settings-mt-bad-');
+    const bad = {
+      'mt-zero': { ...GOOD['oa-gw'], maxTokens: 0 },
+      'mt-neg': { ...GOOD['oa-gw'], maxTokens: -1 },
+      'mt-frac': { ...GOOD['oa-gw'], maxTokens: 1.5 },
+      'mt-str': { ...GOOD['oa-gw'], maxTokens: '32768' },
+      'mt-small': { ...GOOD['oa-gw'], maxTokens: 1_023 },
+      'mt-ok': { ...GOOD['oa-gw'], maxTokens: 1_024 },
+    };
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customProviders: bad }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(Object.keys(load.settings.customProviders ?? {})).toEqual(['mt-ok']); // 下界 1,024 恰好放行
+    for (const id of ['mt-zero', 'mt-neg', 'mt-frac', 'mt-str', 'mt-small']) {
+      expect(
+        warnings.some((w) => w.includes(`customProviders.${id} 坏形（maxTokens 须为不小于 1,024 的整数）`)),
+        id,
+      ).toBe(true);
+    }
+  });
+
+  it('2026-12-10 覆盖表清单外键降子键：条目保留 + 该键丢弃 + warn 点名；坏值子键同律；好键与渠道级不动（修前红：整条按未知键丢）', () => {
+    const dir = tmpDir('settings-mt-stray-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'mt-gw': {
+            ...GOOD['oa-gw'],
+            models: ['g1', 'tiny'],
+            maxTokens: 32_768,
+            maxTokensByModel: { g1: 16_384, gone: 8_192, tiny: 100 },
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const def = load.settings.customProviders?.['mt-gw'];
+    expect(def).toBeDefined();
+    expect(def?.maxTokens).toBe(32_768);
+    expect(def?.maxTokensByModel).toEqual({ g1: 16_384 });
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.mt-gw') && w.includes('「gone」') && w.includes('不在该渠道模型清单内'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) => w.includes('customProviders.mt-gw') && w.includes('「tiny」') && w.includes('不小于 1,024')),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) => w === '配置键 customProviders.mt-gw 的 maxTokensByModel「tiny」值须为不小于 1,024 的整数——已忽略该键',
+      ),
+    ).toBe(true);
+    expect(warnings.filter((w) => w.includes('customProviders.mt-gw 坏形'))).toEqual([]);
+  });
+
+  it('2026-12-10 覆盖表 `__proto__` 自有子键 → 点名丢弃、条目保留、兄弟好键不动', () => {
+    const dir = tmpDir('settings-mt-proto-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'mt-proto': {
+            ...GOOD['oa-gw'],
+            models: ['g1', '__proto__'],
+            maxTokensByModel: JSON.parse('{"__proto__":200000,"g1":64000}') as Record<string, number>,
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const def = load.settings.customProviders?.['mt-proto'];
+    expect(def).toBeDefined();
+    expect(def?.maxTokensByModel).toEqual({ g1: 64_000 });
+    expect(Object.hasOwn(def?.maxTokensByModel ?? {}, '__proto__')).toBe(false);
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.mt-proto') && w.includes('「__proto__」') && w.includes('不允许作为覆盖键'),
+      ),
+    ).toBe(true);
+  });
+
+  it('2026-12-10 覆盖表边界形：空表放行为无操作；非对象形 = 条目级坏形丢条点名；全表被修剪后键不落', () => {
+    const dir = tmpDir('settings-mt-edge-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'mt-empty': { ...GOOD['oa-gw'], maxTokensByModel: {} },
+          'mt-arr': { ...GOOD['oa-gw'], maxTokensByModel: [] },
+          'mt-num': { ...GOOD['oa-gw'], maxTokensByModel: 32_768 },
+          'mt-allgone': { ...GOOD['oa-gw'], maxTokensByModel: { gone: 16_384 } },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const providers = load.settings.customProviders ?? {};
+    expect(Object.keys(providers).sort()).toEqual(['mt-allgone', 'mt-empty']);
+    expect(providers['mt-empty']?.maxTokensByModel).toEqual({});
+    expect(providers['mt-allgone']).not.toHaveProperty('maxTokensByModel');
+    expect(warnings.some((w) => w.includes('customProviders.mt-arr 坏形（maxTokensByModel 须为对象）'))).toBe(true);
+    expect(warnings.some((w) => w.includes('customProviders.mt-num 坏形（maxTokensByModel 须为对象）'))).toBe(true);
   });
 });
 
