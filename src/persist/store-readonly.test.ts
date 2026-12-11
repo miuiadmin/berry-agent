@@ -1,5 +1,5 @@
 /**
- * persist 只读开库面测试（2026-12-11 模型配置对抗审查清偿批——05 §537
+ * persist 只读开库面测试（2026-12-11 模型配置对抗审查清偿批——05 §6.6
  * 「只读诊断例外」条款的契约锁）。
  *
  * 锁面：诊断面不得触碰被诊断物——开库全程零写（库文件与密钥字节不变、
@@ -85,6 +85,20 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     ro!.close();
     expect(modeOf(keyPath)).toBe(0o644); // 不修权限（写开路径才自检修复）
     expect(warns.join('\n')).not.toContain('权限'); // 零修复告警
+  });
+
+  it('密钥读取极端错（EACCES 形）折 warn 不抛（冷读 N2——修前穿透顶层 catch 走错文案）', () => {
+    const { dbPath } = seedStore();
+    const keyPath = join(dir, 'secret.key');
+    chmodSync(keyPath, 0o000); // 属主无读——readFileSync EACCES
+    try {
+      const warns: string[] = [];
+      const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
+      expect(ro).toBeUndefined(); // 边界内折 undefined（不抛不降级写开）
+      expect(warns.join('\n')).toContain('只读读取失败');
+    } finally {
+      chmodSync(keyPath, 0o600); // 复原防 rmSync 受阻
+    }
   });
 
   it('headVersion 记实际库版本（不冒用基线 1——增量审查 MINOR 5 清偿）', () => {
