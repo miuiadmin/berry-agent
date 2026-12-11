@@ -9,7 +9,7 @@
  * 的机器执法位）。
  *
  * 三条律（判据单源 = vitest.config.ts **模块导入**的各轨 projects include/exclude 实值〔冷读 CRITICAL 清偿：文本字面解析对数组展开与 configDefaults 双失明——两形假绿，模块导入两形皆红，判据见 inVitestOf、两反例锁见对抗锁 describe〕 + 本件自持形闭集——名册、
- * exclude、setupFiles 一律按块取其内单引号字面，不扫配置全文）：
+ * exclude/setupFiles 从模块导入实值取各轨并集）：
  *  ① 入轨——仓内每个测试件（文件名 `*.test.<ext>` / `*.spec.<ext>`）必在「vitest 命中面 ∪ 自持形
  *     闭集」内：「盘上测试件集 − vitest 命中面」与自持形闭集两向相等（写了没登记 = 静默不跑；
  *     登记了不存在 = 名册腐坏）。命名反向律（机器面）：静态 import-from 裸包名 vitest / node:test
@@ -154,7 +154,7 @@ const trackEntries = projectTracks.map((track) => {
     setupFiles: track.setupFiles ?? [],
   };
 });
-/** 名册（律② 腐坏检查的点名面 = 各轨点名条目并集） */
+/** 名册（点名面 = 各轨点名条目并集——「登记了不存在 = 名册腐坏」断言的取值源〔该断言位于律① describe 内的独立 it——旧注误称律②，二轮冷读 NIT 勘正〕） */
 const rosterNamed = [...new Set(trackEntries.flatMap((track) => track.named))];
 /** setupFiles（命名反向律例外——各轨并集） */
 const setupFiles = [...new Set(trackEntries.flatMap((track) => track.setupFiles))];
@@ -170,6 +170,20 @@ const inVitestOf = (tracks) => (file) =>
       !track.excludes.some(({ regex }) => regex.test(file)),
   );
 const inVitest = inVitestOf(trackEntries);
+
+// 模式支持域校验（二轮冷读 MINOR 清偿）：globToRegExp 只实现星号族——
+// `?` 按字面、`{}`/`[]`/`!`/`()` 不支持，而 vitest 底层（tinyglobby）支持更广。
+// 近似差只在「配置出现不支持形」时开口：越域即红（fail-loud——配置作者改用
+// 受支持形或本件扩匹配器，近似不再静默）。
+const UNSUPPORTED_CHARS = /[?{}[\]!()+@,]/;
+for (const track of trackEntries) {
+  const entries = [...track.named, ...track.globs.map((g) => g.pattern), ...track.excludes.map((x) => x.pattern)];
+  for (const entry of entries) {
+    if (UNSUPPORTED_CHARS.test(entry)) {
+      throw new Error(`名册判据不支持的 glob 形：${JSON.stringify(entry)}（只支持星号族——改用受支持形或扩匹配器）`);
+    }
+  }
+}
 
 const repoFiles = listRepoFiles(ROOT).sort();
 
@@ -220,14 +234,17 @@ describe('测试件入轨闭集（07 §7.5）——律①入轨', () => {
     expect(SELF_CONTAINED.filter(importsRunner)).toEqual([]);
   });
 
-  it('名册解析面自检：通配条目逐条至少命中一件盘上测试件（空转的通配条目 = 名册腐坏）', () => {
+  it('名册解析面自检：通配条目逐条至少有效入轨一件盘上测试件（二轮冷读清偿：原查只验原始命中——glob 命中 ∧ 同轨未被排除才算有效；被同轨排除全灭的通配 = 空转条目即名册腐坏）', () => {
     const rosterGlobs = trackEntries.flatMap((track) => track.globs); // 各轨通配并集（模块导入实值）
     expect(rosterGlobs.length).toBeGreaterThan(1); // node 轨与 webui-client 轨并集都在解析面内
-    for (const { pattern, regex } of rosterGlobs)
-      expect(
-        diskTests.some((file) => regex.test(file)),
-        pattern,
-      ).toBe(true);
+    for (const track of trackEntries) {
+      for (const { pattern, regex } of track.globs) {
+        expect(
+          diskTests.some((file) => regex.test(file) && !track.excludes.some(({ regex: ex }) => ex.test(file))),
+          pattern,
+        ).toBe(true);
+      }
+    }
   });
 
   it('入轨判据对抗锁（冷读 CRITICAL 清偿——修前文本字面解析对两形均假绿）：点名摘除退化形 / 同轨点名排除形', () => {
@@ -236,7 +253,6 @@ describe('测试件入轨闭集（07 §7.5）——律①入轨', () => {
     const degenerate = trackEntries.map((track) => ({
       ...track,
       named: track.named.filter((entry) => entry !== 'src/host/tui-tmux.e2e.test.ts'),
-      include: undefined,
     }));
     expect(inVitestOf(degenerate)('src/host/tui-tmux.e2e.test.ts')).toBe(false); // 修前：glob+不可见排除 → 假绿
     // 对照：现实轨集该件入轨（timing 点名在场）

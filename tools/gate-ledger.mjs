@@ -221,8 +221,10 @@ export const GATES = [
   },
   {
     name: 'test',
-    // 两段式（三轨批）：并行轨先收口、timing 轨独立进程后跑——首段失败即短路。
-    // 展开串与 package.json scripts.test 逐字对拍（漂移执法面）。
+    // 两段式（三轨批）：并行轨先收口、timing 轨独立进程后跑——npm test 首
+    // 段红即短路；**本台账包装器两段全跑**（腿内全跑采证设计——两段失败 ID
+    // 都入账、退出码取首败，二轮冷读勘正：注释原「短路」易误读为包装器亦
+    // 短路）。展开串与 package.json scripts.test 逐字对拍（漂移执法面）。
     steps: [
       {
         label: 'vitest run 并行轨（node + webui-client）',
