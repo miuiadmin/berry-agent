@@ -56,6 +56,25 @@ test('better-sqlite3 零安装脚本旗标（prebuildify 形——原生件核�
   );
 });
 
+test('shell 脚本变量展开后不紧跟多字节字符（bash 3.2 吞字节陷阱）', () => {
+  // 2026-12-11 CI macOS-26 腿实证：bash 3.2.57 把 `$data_dir（` 中全角括号的
+  // 首字节并进变量名——`set -u` 下报 `data_dir<乱码>: unbound variable` 退 1；
+  // 本机与 ubuntu 腿不复现（不同 bash 构建/字节解析路径）。故修法 = 变量一律
+  // 用 `${var}` 显式定界。此锁防再犯：扫两份安装脚本的执行行（注释行不执行不查）。
+  const offenders = [];
+  for (const rel of ['scripts/install.sh', 'scripts/uninstall.sh']) {
+    const lines = readFileSync(path.join(repoRoot, rel), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (/^\s*#/.test(line)) return; // 注释行不执行
+      // `$name` / `$1` 后紧跟非 ASCII 字节（含全角标点）——变量名与字符边界靠字节猜
+      if (/\$([A-Za-z_][A-Za-z0-9_]*|[0-9])[^\x00-\x7F]/.test(line)) {
+        offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  expect(offenders, '用 ${var} 显式定界（bash 3.2 多字节变量名陷阱）').toEqual([]);
+});
+
 // 卸载脚本的数据目录解析回归锁（2026-12-11 遗漏审计批）：
 // 宿主各入口都收 --data-dir（全入口通用旗标，优先于 BERRY_AGENT_DATA_DIR），
 // 卸载脚本原先只读 env——换过目录的用户按默认路径清理会扑空、数据留在原地

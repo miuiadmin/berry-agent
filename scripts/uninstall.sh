@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     *)
-      warn "未知参数：$1（用法：sh uninstall.sh [--data-dir <path>]）"
+      warn "未知参数：${1}（用法：sh uninstall.sh [--data-dir <path>]）"
       exit 2
       ;;
   esac
@@ -71,11 +71,11 @@ if [ -d "$data_dir" ]; then
       warn "已删除 $data_dir"
       ;;
     *)
-      warn "已保留 $data_dir（稍后可手动删除）。"
+      warn "已保留 ${data_dir}（稍后可手动删除）。"
       ;;
   esac
 else
-  warn "数据目录不在场：$data_dir（无需清理）。"
+  warn "数据目录不在场：${data_dir}（无需清理）。"
 fi
 
 printf '卸载完成。\n'
