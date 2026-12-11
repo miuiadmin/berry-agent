@@ -8,7 +8,7 @@
  * 是逐件点名，漏登记即静默不跑的假绿（vitest.config.ts 注释「缺本行即迁移测试静默不跑整类假绿」
  * 的机器执法位）。
  *
- * 三条律（判据单源 = vitest.config.ts 各轨 projects 的 include 块字面〔三轨批起含 timing 轨点名——点名条目对 exclude 否决优先〕 + 本件自持形闭集——名册、
+ * 三条律（判据单源 = vitest.config.ts **模块导入**的各轨 projects include/exclude 实值〔冷读 CRITICAL 清偿：文本字面解析对数组展开与 configDefaults 双失明——两形假绿，模块导入两形皆红，判据见 inVitestOf、两反例锁见对抗锁 describe〕 + 本件自持形闭集——名册、
  * exclude、setupFiles 一律按块取其内单引号字面，不扫配置全文）：
  *  ① 入轨——仓内每个测试件（文件名 `*.test.<ext>` / `*.spec.<ext>`）必在「vitest 命中面 ∪ 自持形
  *     闭集」内：「盘上测试件集 − vitest 命中面」与自持形闭集两向相等（写了没登记 = 静默不跑；
@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SPAWN_SYNC_CAP } from './spawn-sync-cap.mjs';
+import vitestConfig from '../vitest.config.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -134,45 +135,43 @@ function stripComments(source) {
 }
 
 /**
- * vitest 配置字面解析（纯函数——各轨 projects 的 include 块取并集〔三轨批起点名优先判据见 inVitestOf〕；stripComments 不识别正则字面量〔含 `//`
- * 或引号的 `/…/` 会错位剥离——现配置无此形，与 check-mock-targets.mjs 已登记的同类近似〕；exclude 块与 setupFiles 块同法按块取
- * 其内单引号字面）。先剥注释、不扫配置全文：注释里的引号样例不入册、`exclude:` 条目不被当成命中面（落码冷读
- * 二轮：按全文取字面时，exclude 掉的测试件照样算「已入轨」——正是本锁要防的假绿路径）。条目内含 `]`
- * 的形不在支持面（现配置无此形）。
+ * 配置轨集（模块导入求值——冷读 CRITICAL 清偿定形）：import vitest.config.ts
+ * 取 `test.projects` 各轨 include/exclude **实值**（数组展开与 configDefaults
+ * 已求值——文本字面解析对 `...TIMING_TRACK_FILES` 与 `...configDefaults.exclude`
+ * 双失明：展开内容既不入册也不入排除集，判据对「同轨点名又排除」「点名被摘
+ * 退化为 glob+exclude 静默不跑」两形均假绿——模块导入使两形皆红）。书写形
+ * （computed / 展开）不再是执法盲区；条目书写纪律降为评审面。
  */
-function parseVitestConfig(rawConfigText) {
-  const configText = stripComments(rawConfigText);
-  const blocks = (key) => [...configText.matchAll(new RegExp(`\\b${key}:\\s*\\[([^\\]]*)\\]`, 'g'))].map((m) => m[1]);
-  const literals = (block) => [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  const include = blocks('include')
-    .flatMap(literals)
-    .filter((entry) => TEST_FILE.test(entry));
+const projectTracks = vitestConfig.test.projects.map((project) => project.test);
+/** 各轨归一：include（点名 / 通配）与 exclude——globToRegExp 对点名式同式精确匹配 */
+const trackEntries = projectTracks.map((track) => {
+  const include = (track.include ?? []).filter((entry) => typeof entry === 'string');
+  const exclude = (track.exclude ?? []).filter((entry) => typeof entry === 'string');
   return {
-    /** 点名条目（无通配） */
-    rosterNamed: include.filter((entry) => !entry.includes('*')),
-    /** 通配条目 → 正则 */
-    rosterGlobs: include
-      .filter((entry) => entry.includes('*'))
-      .map((pattern) => ({ pattern, regex: globToRegExp(pattern) })),
-    /** vitest 自定义排除（include 命中而 exclude 命中 = 不在命中面——落盘即律①红） */
-    excludes: blocks('exclude')
-      .flatMap(literals)
-      .map((pattern) => ({ pattern, regex: globToRegExp(pattern) })),
-    /** vitest setupFiles（命名反向律的例外面——setup 件 import vitest 是其本职；从配置读，不另抄） */
-    setupFiles: blocks('setupFiles').flatMap(literals),
+    named: include.filter((entry) => !entry.includes('*')),
+    globs: include.filter((entry) => entry.includes('*')).map((pattern) => ({ pattern, regex: globToRegExp(pattern) })),
+    excludes: exclude.map((pattern) => ({ pattern, regex: globToRegExp(pattern) })),
+    setupFiles: track.setupFiles ?? [],
   };
-}
-/** 命中面判据（点名优先〔三轨批：A 轨 glob 收进又被 A 轨 exclude 排除、
- * 同时被 B 轨点名 = 显式入轨意志不算排除〕；纯 glob 命中 ∧ 无点名 ∧ 被
- * exclude = 静默不跑即律①红） */
-const inVitestOf = (parsed) => (file) =>
-  parsed.rosterNamed.includes(file) ||
-  (parsed.rosterGlobs.some(({ regex }) => regex.test(file)) && !parsed.excludes.some(({ regex }) => regex.test(file)));
+});
+/** 名册（律② 腐坏检查的点名面 = 各轨点名条目并集） */
+const rosterNamed = [...new Set(trackEntries.flatMap((track) => track.named))];
+/** setupFiles（命名反向律例外——各轨并集） */
+const setupFiles = [...new Set(trackEntries.flatMap((track) => track.setupFiles))];
+/** 命中面判据（冷读 CRITICAL 清偿终形）：**各轨（include − exclude）取并集**——
+ * 文件在任一轨被 include 命中（点名或通配）且未被**同轨** exclude 命中即入轨；
+ * 「同轨点名又排除」= 该轨不收（点名不豁免同轨排除）；「A 轨 glob+exclude
+ * 排除而 B 轨点名」= B 轨收（跨轨 enroll 为显式意志）——两形与 vitest 实际
+ * 发现语义一致，退化（点名被摘）即律① 红。 */
+const inVitestOf = (tracks) => (file) =>
+  tracks.some(
+    (track) =>
+      (track.named.includes(file) || track.globs.some(({ regex }) => regex.test(file))) &&
+      !track.excludes.some(({ regex }) => regex.test(file)),
+  );
+const inVitest = inVitestOf(trackEntries);
 
 const repoFiles = listRepoFiles(ROOT).sort();
-const parsed = parseVitestConfig(readFileSync(join(ROOT, 'vitest.config.ts'), 'utf8'));
-const { rosterNamed, rosterGlobs, setupFiles } = parsed;
-const inVitest = inVitestOf(parsed);
 
 const diskTests = repoFiles.filter((file) => TEST_FILE.test(file)).sort();
 /** 律③范围（枚举即真源——新增不被 tsc 覆盖的脚本目录时扩本枚举） */
@@ -222,6 +221,7 @@ describe('测试件入轨闭集（07 §7.5）——律①入轨', () => {
   });
 
   it('名册解析面自检：通配条目逐条至少命中一件盘上测试件（空转的通配条目 = 名册腐坏）', () => {
+    const rosterGlobs = trackEntries.flatMap((track) => track.globs); // 各轨通配并集（模块导入实值）
     expect(rosterGlobs.length).toBeGreaterThan(1); // node 轨与 webui-client 轨并集都在解析面内
     for (const { pattern, regex } of rosterGlobs)
       expect(
@@ -230,28 +230,38 @@ describe('测试件入轨闭集（07 §7.5）——律①入轨', () => {
       ).toBe(true);
   });
 
-  it('名册解析面自检（夹具配置——落码冷读二轮）：include 块取并集；exclude 块命中的测试件不在命中面；注释里的引号样例不入册；setupFiles 按块取', () => {
-    const fixture = [
-      "// 注释样例（不入册）：'src/not-a-roster-entry.test.ts' 与 exclude: ['src/comment-ghost.test.ts']",
-      'export default defineConfig({ test: { projects: [',
-      "  { test: { name: 'node', include: ['src/**/*.test.ts', 'tools/a.test.mjs'], setupFiles: ['tools/vitest-setup.mjs'] } },",
-      "  { test: { name: 'webui-client', include: ['plugins/webui/client/**/*.test.tsx'], exclude: ['plugins/webui/client/skipped.test.tsx'] } },",
-      '] } });',
-    ].join('\n');
-    const fixtureParsed = parseVitestConfig(fixture);
-    expect(fixtureParsed.rosterGlobs.map(({ pattern }) => pattern)).toEqual([
-      'src/**/*.test.ts',
-      'plugins/webui/client/**/*.test.tsx',
-    ]);
-    expect(fixtureParsed.rosterNamed).toEqual(['tools/a.test.mjs']);
-    expect(fixtureParsed.excludes.map(({ pattern }) => pattern)).toEqual(['plugins/webui/client/skipped.test.tsx']);
-    expect(fixtureParsed.setupFiles).toEqual(['tools/vitest-setup.mjs']);
-    const hit = inVitestOf(fixtureParsed);
-    expect(hit('src/x.test.ts')).toBe(true);
-    expect(hit('tools/a.test.mjs')).toBe(true);
-    // exclude 掉的测试件不在命中面——落盘即律①红（「登记了却被排除、从不跑」的假绿路径由此堵死）
-    expect(hit('plugins/webui/client/skipped.test.tsx')).toBe(false);
-    expect(hit('src/comment-ghost.test.ts')).toBe(true); // 注释里的 exclude 样例不生效
+  it('入轨判据对抗锁（冷读 CRITICAL 清偿——修前文本字面解析对两形均假绿）：点名摘除退化形 / 同轨点名排除形', () => {
+    // 反例①：timing 轨点名被摘（内存轨集 = 现实轨集去掉 timing 对 tui-tmux 的点名）——
+    // node 轨 glob 收进但被同轨 exclude 排除、无任何轨再收 → 未入轨（落盘即律①红）
+    const degenerate = trackEntries.map((track) => ({
+      ...track,
+      named: track.named.filter((entry) => entry !== 'src/host/tui-tmux.e2e.test.ts'),
+      include: undefined,
+    }));
+    expect(inVitestOf(degenerate)('src/host/tui-tmux.e2e.test.ts')).toBe(false); // 修前：glob+不可见排除 → 假绿
+    // 对照：现实轨集该件入轨（timing 点名在场）
+    expect(inVitestOf(trackEntries)('src/host/tui-tmux.e2e.test.ts')).toBe(true);
+    // 反例②：同轨点名又排除（点名不豁免同轨排除——跨轨 enroll 才是显式意志）
+    const sameTrack = [
+      {
+        named: ['src/x.test.ts'],
+        globs: [],
+        excludes: [{ pattern: 'src/x.test.ts', regex: globToRegExp('src/x.test.ts') }],
+        setupFiles: [],
+      },
+    ];
+    expect(inVitestOf(sameTrack)('src/x.test.ts')).toBe(false); // 修前「点名优先」判据 → 假绿
+    // 反例③（判据正形）：A 轨 glob+exclude 排除、B 轨点名收——跨轨 enroll 为显式意志
+    const crossTrack = [
+      {
+        named: [],
+        globs: [{ pattern: 'src/**/*.test.ts', regex: globToRegExp('src/**/*.test.ts') }],
+        excludes: [{ pattern: 'src/y.test.ts', regex: globToRegExp('src/y.test.ts') }],
+        setupFiles: [],
+      },
+      { named: ['src/y.test.ts'], globs: [], excludes: [], setupFiles: [] },
+    ];
+    expect(inVitestOf(crossTrack)('src/y.test.ts')).toBe(true);
   });
 
   it('注释剥离四态逐形（落码冷读三轮锁缺口）：行注释 / 块注释 / 串内 `//` 与 `/*` / 模板串 / 转义引号——字符串内容原样保留、注释内容移除', () => {

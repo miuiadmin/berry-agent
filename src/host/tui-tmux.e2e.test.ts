@@ -120,15 +120,18 @@ function spawnOk(result: SpawnSyncReturns<string>): boolean {
 
 /**
  * 服务端 pid 稳态捕获（重试形——重载下单发可超时）：至多 3 发、发间 250ms
- * 让位；3 发皆不可用返 undefined（调用方按「本套件不设基线」处置——锁静默
- * 缺席优于假基线假红）。本形为 pid 单代结构锁专用——其余 tmux 调用位维持
- * 既有直接调用（失败即各断言位自红，无假成功面）。
+ * **同步退避**（Atomics.wait 阻塞本 worker 定时器与 hook 回调——非事件循环
+ * 让位；本文件无并发用例、串行轨内安全）；成功判据 = spawnOk ∧ stdout
+ * 非空（status 0 + 空输出形不设基线——空白不是合法 pid，冷读清偿：修前
+ * spawnOk 即返、空串仍可成基线假红复发位）；3 发皆败返 undefined（调用方按
+ * 「本套件不设基线 / 锁缺席」处置）。本形为 pid 单代结构锁专用——其余 tmux
+ * 调用位维持既有直接调用（失败即各断言位自红，无假成功面）。
  */
 function captureServerPid(session: string): string | undefined {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
     const pid = tmux(['display-message', '-p', '-t', session, '#{pid}']);
-    if (spawnOk(pid)) return (pid.stdout ?? '').trim();
+    if (spawnOk(pid) && (pid.stdout ?? '').trim() !== '') return (pid.stdout ?? '').trim();
   }
   return undefined;
 }
@@ -236,16 +239,22 @@ afterEach(() => {
  * afterAll 对拍——修前（无 keeper）每 afterEach 边界服务端必死重生，pid 跨测
  * 必变 = 必红；修后 keeper 保活单代恒绿。兼防外部杀服务端（OOM 等）。 */
 let serverPid: string | undefined;
+// 60s 帽（冷读清偿：重试捕获最坏 3×15s + 2×250ms ≈ 45.5s 超 10s 缺省 hook 帽——
+// 显式抬帽防钩子中途死、清理不执行；「断言红后 kill-server 仍必达」由 finally 承载）
 afterAll(() => {
-  if (serverPid !== undefined) {
-    // 对拍位同修（换代竞速役）：pidNow 单发可 ETIMEDOUT——空 stdout 对真基线
-    // 亦假红（反向形）；走重试捕获，三发皆败 = 负载形不可判（锁缺席非换代）
-    const pidNow = captureServerPid(KEEPER);
-    expect(pidNow, 'keeper 对拍捕获失败（三发 ETIMEDOUT——重载形，非服务端换代）').toBeDefined();
-    expect(pidNow, '服务端跨测换代（exit-empty 自灭竞速复发——keeper 保活失效）').toBe(serverPid);
+  try {
+    if (serverPid !== undefined) {
+      // 对拍位（换代竞速役）：重试捕获；耗尽按锁缺席处置（分名报错——重载形 ≠ 换代形）
+      const pidNow = captureServerPid(KEEPER);
+      expect(pidNow, 'keeper 对拍捕获失败（三发皆败——重载形，非服务端换代）').toBeDefined();
+      expect(pidNow, '服务端跨测换代（exit-empty 自灭竞速复发——keeper 保活失效）').toBe(serverPid);
+    }
+  } finally {
+    // 服务端级兜杀：pane 内 TUI 进程与 keeper 随服务端终结（无孤儿律）——
+    // 断言抛错后仍必达（冷读清偿：修前红跑后跳过本行、keeper 可留孤）
+    tmux(['kill-server']);
   }
-  tmux(['kill-server']); // 服务端级兜杀：pane 内 TUI 进程与 keeper 随服务端终结（无孤儿律）
-});
+}, 60_000);
 
 /** 测间会话名唯一计数器（pid + 计数后缀防串——立项档①条款） */
 let sessionCounter = 0;
