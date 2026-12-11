@@ -239,8 +239,10 @@ afterEach(() => {
  * afterAll 对拍——修前（无 keeper）每 afterEach 边界服务端必死重生，pid 跨测
  * 必变 = 必红；修后 keeper 保活单代恒绿。兼防外部杀服务端（OOM 等）。 */
 let serverPid: string | undefined;
-// 60s 帽（冷读清偿：重试捕获最坏 3×15s + 2×250ms ≈ 45.5s 超 10s 缺省 hook 帽——
-// 显式抬帽防钩子中途死、清理不执行；「断言红后 kill-server 仍必达」由 finally 承载）
+// 90s 帽（二轮冷读勘正：重试捕获最坏 3×15s + 2×250ms ≈ 45.5s，叠加 finally
+// 里 kill-server 单发 15s 帽 = 名义 60.5s——60s 帽恰卡名义上限零余量，抬至
+// 90s 留调度余量；「断言红后 kill-server 仍必达」由 finally 承载〔发起必达
+// ≠ 兜杀必成——kill-server 自身超时形由 15s 帽诚实收口〕）
 afterAll(() => {
   try {
     if (serverPid !== undefined) {
