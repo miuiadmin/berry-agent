@@ -109,6 +109,30 @@ function tmux(args: readonly string[]): SpawnSyncReturns<string> {
   return spawnSync('tmux', tmuxArgs(args), { encoding: 'utf8', timeout: 15_000 });
 }
 
+/**
+ * spawnSync 成功判据（2026-12-11 tmux 换代竞速役定谳）：**超时形 status 可为 0**
+ * （error: ETIMEDOUT + 空 stdout + status 0 实测——重载下 tmux 客户端超 15s 帽
+ * 即此形）——判成功必须兼查 `error === undefined`，否则空 stdout 被当成功捕获。
+ */
+function spawnOk(result: SpawnSyncReturns<string>): boolean {
+  return result.error === undefined && result.status === 0;
+}
+
+/**
+ * 服务端 pid 稳态捕获（重试形——重载下单发可超时）：至多 3 发、发间 250ms
+ * 让位；3 发皆不可用返 undefined（调用方按「本套件不设基线」处置——锁静默
+ * 缺席优于假基线假红）。本形为 pid 单代结构锁专用——其余 tmux 调用位维持
+ * 既有直接调用（失败即各断言位自红，无假成功面）。
+ */
+function captureServerPid(session: string): string | undefined {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    const pid = tmux(['display-message', '-p', '-t', session, '#{pid}']);
+    if (spawnOk(pid)) return (pid.stdout ?? '').trim();
+  }
+  return undefined;
+}
+
 /** tmux 二进制在场探针（缺席 = 非 POSIX tmux 环境，诚实跳过） */
 function hasTmuxBinary(): boolean {
   return spawnSync('tmux', ['-V'], { stdio: 'ignore', timeout: 10_000 }).status === 0;
@@ -214,9 +238,11 @@ afterEach(() => {
 let serverPid: string | undefined;
 afterAll(() => {
   if (serverPid !== undefined) {
-    const pidNow = tmux(['display-message', '-p', '-t', KEEPER, '#{pid}']);
-    expect(pidNow.status, 'keeper 会话缺席（服务端已换代或被外部杀——单代前提破坏）').toBe(0);
-    expect((pidNow.stdout ?? '').trim(), '服务端跨测换代（exit-empty 自灭竞速复发——keeper 保活失效）').toBe(serverPid);
+    // 对拍位同修（换代竞速役）：pidNow 单发可 ETIMEDOUT——空 stdout 对真基线
+    // 亦假红（反向形）；走重试捕获，三发皆败 = 负载形不可判（锁缺席非换代）
+    const pidNow = captureServerPid(KEEPER);
+    expect(pidNow, 'keeper 对拍捕获失败（三发 ETIMEDOUT——重载形，非服务端换代）').toBeDefined();
+    expect(pidNow, '服务端跨测换代（exit-empty 自灭竞速复发——keeper 保活失效）').toBe(serverPid);
   }
   tmux(['kill-server']); // 服务端级兜杀：pane 内 TUI 进程与 keeper 随服务端终结（无孤儿律）
 });
@@ -268,8 +294,9 @@ function startTuiSession(dirs?: { dataDir: string; wsDir: string }): TmuxSession
   // 单代结构锁前半：首测记档服务端 pid（display-message '#{pid}' = 服务端 pid
   // 非会话/pane pid——afterAll 位对拍断言跨测不变）
   if (serverPid === undefined) {
-    const pid = tmux(['display-message', '-p', '-t', name, '#{pid}']);
-    if (pid.status === 0) serverPid = (pid.stdout ?? '').trim();
+    // 重试捕获（换代竞速役）：单发 ETIMEDOUT 形 status 亦 0——旧守卫把空串
+    // 记成基线、afterAll 对拍必假红（「keeper 保活失效」文案误导两轮排查）
+    serverPid = captureServerPid(name);
   }
   liveSessions.push(name);
   return { name, dataDir, wsDir, exitFile };
@@ -612,8 +639,9 @@ function startTuiSessionOwned(): TmuxSession {
     throw new Error(`tmux new-session（owned）失败（status=${created.status}）：${created.stderr ?? ''}`);
   }
   if (serverPid === undefined) {
-    const pid = tmux(['display-message', '-p', '-t', name, '#{pid}']);
-    if (pid.status === 0) serverPid = (pid.stdout ?? '').trim();
+    // 重试捕获（换代竞速役）：单发 ETIMEDOUT 形 status 亦 0——旧守卫把空串
+    // 记成基线、afterAll 对拍必假红（「keeper 保活失效」文案误导两轮排查）
+    serverPid = captureServerPid(name);
   }
   liveSessions.push(name);
   return { name, dataDir, wsDir, exitFile };
