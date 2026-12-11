@@ -31,40 +31,51 @@ import type {
   TuiFlags,
 } from './cli.js';
 
+/**
+ * 分派上下文（2026-12-11 多开与指纹批）：命令面解析出的**全入口通用位**随
+ * 派发下发，执行器据此换数据目录——`--data-dir` 逐次旗标 > env
+ * `BERRY_AGENT_DATA_DIR` > 缺省 `~/.berry-agent`（三层梯子单源在 main 装配位）。
+ * 修前执行器各自调 resolveDataDir()（只看 env），CLI 面无法表达"换目录多开"。
+ */
+export interface DispatchContext {
+  /** 数据目录逐次显式位（--data-dir；缺席 = 执行器走 env/缺省梯子） */
+  readonly dataDir?: string;
+}
+
 /** 命令执行器族（缺省缺席 = 尚未装配退 1；12d/12e 与 conversation 装配批逐席充实） */
 export interface CommandHandlers {
   /** TUI 主入口（12e 装配：起运行时 + 通道栈 + 会话选取） */
-  readonly tui?: (flags: TuiFlags) => Promise<number>;
+  readonly tui?: (flags: TuiFlags, ctx: DispatchContext) => Promise<number>;
   /** 单次执行（conversation 装配批：一轮对话 → stdout）——stdinMessage = `-` 哨兵形（07 §5 A1：message 体自 stdin 读入，run-entry 解析位） */
-  readonly run?: (message: string, flags: RunFlags, stdinMessage?: boolean) => Promise<number>;
+  readonly run?: (message: string, flags: RunFlags, stdinMessage: boolean, ctx: DispatchContext) => Promise<number>;
   /** 常驻宿主（SDK 批：stdio JSONL 线协议） */
-  readonly serve?: (flags: ServeFlags) => Promise<number>;
+  readonly serve?: (flags: ServeFlags, ctx: DispatchContext) => Promise<number>;
   /** serve 探活报告（0 = 在跑 / 1 = 未跑） */
-  readonly serveStatus?: () => Promise<number>;
+  readonly serveStatus?: (ctx: DispatchContext) => Promise<number>;
   /** serve 优雅停（发 SIGTERM → 待退出 → 清登记；未运行幂等退 0） */
-  readonly serveStop?: () => Promise<number>;
+  readonly serveStop?: (ctx: DispatchContext) => Promise<number>;
   /** MCP server 包装形态（core:sdk 件承载） */
-  readonly mcp?: () => Promise<number>;
+  readonly mcp?: (ctx: DispatchContext) => Promise<number>;
   /** MCP 客户端管理族（07 §5 B5——list/add/remove 零装配直读写侧） */
-  readonly mcpManage?: (sub: McpManageSub) => Promise<number>;
+  readonly mcpManage?: (sub: McpManageSub, ctx: DispatchContext) => Promise<number>;
   /** ACP server 包装形态（core:sdk 件承载第四形态——CLI/SDK 进化批 A3） */
-  readonly acp?: () => Promise<number>;
+  readonly acp?: (ctx: DispatchContext) => Promise<number>;
   /** 打印实际生效装配（:memory: 同构——12d 装载器接线后可执行） */
-  readonly dumpConfig?: (flags: DumpConfigFlags) => Promise<number>;
+  readonly dumpConfig?: (flags: DumpConfigFlags, ctx: DispatchContext) => Promise<number>;
   /** 插件生命周期命令族（12d 装载器装配批接线） */
-  readonly plugins?: (sub: PluginsCommand) => Promise<number>;
+  readonly plugins?: (sub: PluginsCommand, ctx: DispatchContext) => Promise<number>;
   /** 市场命令族（03 §9.6——mp-3/mp-4 八动词全形接线：装机编舞恒复用 installPlugin；update/upgrade 真身在席） */
-  readonly marketplace?: (sub: MarketplaceCommand) => Promise<number>;
+  readonly marketplace?: (sub: MarketplaceCommand, ctx: DispatchContext) => Promise<number>;
   /** 会话管理命令族（conversation/持久面装配批接线） */
-  readonly sessions?: (sub: SessionsCommand) => Promise<number>;
+  readonly sessions?: (sub: SessionsCommand, ctx: DispatchContext) => Promise<number>;
   /** 凭证人面命令族（03 §10.9——c-5 接线：零装配直开库） */
-  readonly credentials?: (sub: CredentialsSub) => Promise<number>;
+  readonly credentials?: (sub: CredentialsSub, ctx: DispatchContext) => Promise<number>;
   /** 模型渠道清单命令族（2026-12-10 模型解析指路与清单发现批——零装配直开库；discover = 纯读发现 + --apply 写侧合并） */
-  readonly models?: (sub: ModelsCommand) => Promise<number>;
+  readonly models?: (sub: ModelsCommand, ctx: DispatchContext) => Promise<number>;
   /** 开门制人面命令族（03 §4.6 / 07 §5 定名——g-2 接线：list 只读零装配、写动词语义拒） */
-  readonly doors?: (sub: DoorsSub) => Promise<number>;
+  readonly doors?: (sub: DoorsSub, ctx: DispatchContext) => Promise<number>;
   /** 升级维护动词（§8.5 发布契约批接线） */
-  readonly upgrade?: () => Promise<number>;
+  readonly upgrade?: (ctx: DispatchContext) => Promise<number>;
 }
 
 /** 分派环境（TTY 谓词与输出面全注入——main 装配位接 process） */
@@ -119,7 +130,8 @@ export const HELP_TEXT = `berry — 单一可扩展的个人 Agent
   update（别名 upgrade）  升级维护动词
 
 常用旗标：
-  --help / --version / --debug / --port <n>（TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 零旗标面）
+  --data-dir <path>  数据目录（全入口通用；逐次显式位高于 BERRY_AGENT_DATA_DIR——同一目录只容一个活跃进程，要并行开多个实例就各用各的目录）
+  --help / --version / --debug / --port <n>（TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 除 --data-dir 外零旗标面）
   --no-plugins  安全模式：插件装载全跳过只起宿主固定件（仅 TUI / run / dump-config 收——serve/mcp/acp 传入即用法错退 2）
   --plugin-file <path>  临时加载插件（插件目录或单文件入口 .js/.mjs/.ts——纯内存注入不写入磁盘；TUI / run 收，dump-config 互斥拒）
   TUI 限定：-s/--sandbox <read-only|workspace-write|danger>  -a/--approval <ask|on-request|auto-approve|never>  --preset <名>  -m/--model <模型>  --no-alt-screen
@@ -186,40 +198,42 @@ export async function dispatchCli(
   }
 
   // 执行器派发：缺席 = 尚未装配（fail-loud 退 1）；在席 = 交执（抛错退 1）
+  // 上下文按命令面现算（--data-dir 逐次位；缺席 = 执行器回落 env/缺省梯子）
+  const ctx: DispatchContext = command.dataDir === undefined ? {} : { dataDir: command.dataDir };
   const invoke = async (): Promise<number> => {
     switch (command.kind) {
       case 'tui':
-        return requireHandler(handlers.tui, 'TUI 主入口')(command.flags);
+        return requireHandler(handlers.tui, 'TUI 主入口')(command.flags, ctx);
       case 'run':
-        return requireHandler(handlers.run, 'run')(command.message, command.flags, command.stdinMessage === true);
+        return requireHandler(handlers.run, 'run')(command.message, command.flags, command.stdinMessage === true, ctx);
       case 'serve':
-        return requireHandler(handlers.serve, 'serve')(command.flags);
+        return requireHandler(handlers.serve, 'serve')(command.flags, ctx);
       case 'serve-status':
-        return requireHandler(handlers.serveStatus, 'serve status')();
+        return requireHandler(handlers.serveStatus, 'serve status')(ctx);
       case 'serve-stop':
-        return requireHandler(handlers.serveStop, 'serve stop')();
+        return requireHandler(handlers.serveStop, 'serve stop')(ctx);
       case 'mcp':
-        return requireHandler(handlers.mcp, 'mcp')();
+        return requireHandler(handlers.mcp, 'mcp')(ctx);
       case 'mcp-manage':
-        return requireHandler(handlers.mcpManage, 'mcp 管理族')(command.manage);
+        return requireHandler(handlers.mcpManage, 'mcp 管理族')(command.manage, ctx);
       case 'acp':
-        return requireHandler(handlers.acp, 'acp')();
+        return requireHandler(handlers.acp, 'acp')(ctx);
       case 'dump-config':
-        return requireHandler(handlers.dumpConfig, 'dump-config')(command.flags);
+        return requireHandler(handlers.dumpConfig, 'dump-config')(command.flags, ctx);
       case 'plugins':
-        return requireHandler(handlers.plugins, 'plugins')(command.sub);
+        return requireHandler(handlers.plugins, 'plugins')(command.sub, ctx);
       case 'marketplace':
-        return requireHandler(handlers.marketplace, 'marketplace')(command.sub);
+        return requireHandler(handlers.marketplace, 'marketplace')(command.sub, ctx);
       case 'sessions':
-        return requireHandler(handlers.sessions, 'sessions')(command.sub);
+        return requireHandler(handlers.sessions, 'sessions')(command.sub, ctx);
       case 'credentials':
-        return requireHandler(handlers.credentials, 'credentials')(command.sub);
+        return requireHandler(handlers.credentials, 'credentials')(command.sub, ctx);
       case 'models':
-        return requireHandler(handlers.models, 'models')(command.sub);
+        return requireHandler(handlers.models, 'models')(command.sub, ctx);
       case 'doors':
-        return requireHandler(handlers.doors, 'doors')(command.sub);
+        return requireHandler(handlers.doors, 'doors')(command.sub, ctx);
       case 'upgrade':
-        return requireHandler(handlers.upgrade, 'upgrade')();
+        return requireHandler(handlers.upgrade, 'upgrade')(ctx);
     }
   };
   try {

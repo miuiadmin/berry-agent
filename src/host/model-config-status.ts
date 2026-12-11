@@ -77,7 +77,8 @@ export interface BuiltinCredentialReadyRow {
 /** 状态面结构化形（人读行文与 JSON 档同一单源——防两套口径漂移） */
 export interface ModelConfigStatus {
   readonly dataDir: string;
-  readonly dataDirSource: 'env' | 'default';
+  /** 目录来源（2026-12-11 多开与指纹批：'flag' = `--data-dir` 逐次显式位） */
+  readonly dataDirSource: 'flag' | 'env' | 'default';
   readonly settingsPath: string;
   readonly settingsExists: boolean;
   /** false = 整文件坏形（读侧已降级 {}；告警原文在 settingsWarnings） */
@@ -139,13 +140,13 @@ function resolutionVerdictWith(
  *
  * @param dataDir 当前数据目录（入口已解析——env 梯子归入口）
  * @param env env 面（BERRY_AGENT_MODEL 与官方渠道 env 键判据——测试隔离注入位）
- * @param dataDirSource 目录来源（env 覆盖 ∨ 默认——入口按 BERRY_AGENT_DATA_DIR 判）
+ * @param dataDirSource 目录来源（`--data-dir` 逐次位 ∨ env 覆盖 ∨ 默认——入口判，本面只呈现）
  * @param store 凭证库读面（缺席 = 库文件不在场——不隐式开库）
  */
 export function readModelConfigStatus(
   dataDir: string,
   env: Record<string, string | undefined>,
-  dataDirSource: 'env' | 'default',
+  dataDirSource: 'flag' | 'env' | 'default',
   store?: StatusStoreFace,
 ): ModelConfigStatus {
   const absolute = resolve(dataDir);
@@ -279,10 +280,14 @@ function nextStepsOf(
 /** 人读行文（行序：目录 → 当前模型 → 渠道 → 官方就绪 → 凭证行 → 告警 → 下一步） */
 export function renderModelConfigStatus(status: ModelConfigStatus): readonly string[] {
   const lines: string[] = [];
+  // 三来源如实分档（'flag' 形修前会谎标「默认目录」——用户显式选了目录却被
+  // 告知「默认」，多开切换场景直接误导）
   const dirNote =
-    status.dataDirSource === 'env'
-      ? `数据目录：${status.dataDir}（BERRY_AGENT_DATA_DIR 覆盖；默认 ${join(homedir(), DEFAULT_DATA_DIR_BASENAME)}）`
-      : `数据目录：${status.dataDir}（默认目录）`;
+    status.dataDirSource === 'flag'
+      ? `数据目录：${status.dataDir}（--data-dir 指定）`
+      : status.dataDirSource === 'env'
+        ? `数据目录：${status.dataDir}（BERRY_AGENT_DATA_DIR 覆盖；默认 ${join(homedir(), DEFAULT_DATA_DIR_BASENAME)}）`
+        : `数据目录：${status.dataDir}（默认目录）`;
   const settingsNote = status.settingsExists
     ? status.settingsHealthy
       ? '——settings.json 在场'

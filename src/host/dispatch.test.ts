@@ -104,7 +104,7 @@ describe('dispatchCli HELP_TEXT 旗标归属注（括注挂靠勘正——第八
     expect(line).toContain('serve/mcp/acp 传入即用法错退 2');
   });
 
-  it('四旗标行归属括注：TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 零旗标面——不再挂「不透传」', () => {
+  it('四旗标行归属括注：TUI / run / serve / dump-config 收；update 仅收 --debug；mcp/acp 除 --data-dir 外零旗标面——不再挂「不透传」', () => {
     // serve 前台实收且消费 --debug/--port（07 §5 旗标表现句）——修前整行
     // 「serve/mcp 不透传」对四旗标中两位是假话，随 C3 收窄翻新；update 主名
     // 化跟进复核收窄：update 段 schema 单旗标 [DEBUG_FLAG] 不含 --port——
@@ -114,7 +114,9 @@ describe('dispatchCli HELP_TEXT 旗标归属注（括注挂靠勘正——第八
     expect(line).toBeDefined();
     expect(line).toContain('TUI / run / serve / dump-config 收');
     expect(line).toContain('update 仅收 --debug');
-    expect(line).toContain('mcp/acp 零旗标面');
+    // 2026-12-11 多开与指纹批：acp/mcp 收全入口通用旗标 --data-dir——
+    // 「零旗标面」表述随之限定为「除 --data-dir 外」
+    expect(line).toContain('mcp/acp 除 --data-dir 外零旗标面');
     expect(line).not.toContain('不透传');
   });
 
@@ -244,5 +246,53 @@ describe('dispatchCli 非 TTY 指引覆盖带初始 prompt 的入口（R61——
   it('B10：HELP_TEXT 列出 TUI 专属 --no-alt-screen 旗标且不列 --alt-screen', () => {
     expect(HELP_TEXT).toContain('--no-alt-screen');
     expect(HELP_TEXT).not.toContain('--alt-screen');
+  });
+});
+
+/**
+ * 分派上下文（2026-12-11 多开与指纹批）：`--data-dir` 逐次位经派发下发执行器。
+ *
+ * 修前执行器各自调 resolveDataDir()（只看 env）——CLI 旗标即使解析出来也无
+ * 路进装配根；本批以 DispatchContext 单点透传，全部入口同面。
+ */
+describe('--data-dir 经分派上下文下发', () => {
+  it('run：执行器收到目录位', async () => {
+    let seen: string | undefined;
+    const { code } = await run(['run', 'hi', '--data-dir', '/tmp/berry-dd'], {
+      run: async (_message, _flags, _stdin, ctx) => {
+        seen = ctx.dataDir;
+        return 0;
+      },
+    });
+    expect(code).toBe(0);
+    expect(seen).toBe('/tmp/berry-dd');
+  });
+
+  it('TUI / acp：同一上下文面（全入口通用位）', async () => {
+    const seen: (string | undefined)[] = [];
+    await run(['--data-dir', '/tmp/berry-tui'], {
+      tui: async (_f, ctx) => {
+        seen.push(ctx.dataDir);
+        return 0;
+      },
+    });
+    await run(['acp', '--data-dir', '/tmp/berry-acp'], {
+      acp: async (ctx) => {
+        seen.push(ctx.dataDir);
+        return 0;
+      },
+    });
+    expect(seen).toEqual(['/tmp/berry-tui', '/tmp/berry-acp']);
+  });
+
+  it('无旗标 → 上下文缺席（不虚构缺省——回落归执行器 env 梯子）', async () => {
+    let ctxSeen: Record<string, unknown> | undefined;
+    await run(['run', 'hi'], {
+      run: async (_m, _f, _s, ctx) => {
+        ctxSeen = { ...ctx };
+        return 0;
+      },
+    });
+    expect(ctxSeen).toEqual({});
   });
 });

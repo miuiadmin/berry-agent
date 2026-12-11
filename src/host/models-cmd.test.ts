@@ -700,6 +700,34 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
     expect(parsed.dataDirSource).toBe('env');
   });
 
+  it('--data-dir 显式位 → 来源标 flag（修前谎标「默认目录」）', async () => {
+    const dataDir = join(dir, 'flag-dir');
+    mkdirSync(dataDir, { recursive: true });
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'status', json: true },
+      {
+        dataDir,
+        dataDirSource: 'flag',
+        writeOut: (t) => out.push(t),
+        writeErr: () => {},
+        // env 未设——修前该形会被判成 'default'（显式位与默认位混为一谈）
+        env: {},
+      },
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out.join('\n')) as { dataDirSource: string };
+    expect(parsed.dataDirSource).toBe('flag');
+
+    const human: string[] = [];
+    await runModelsEntry(
+      { sub: 'status', json: false },
+      { dataDir, dataDirSource: 'flag', writeOut: (t) => human.push(t), writeErr: () => {}, env: {} },
+    );
+    expect(human.join('\n')).toContain('--data-dir 指定');
+    expect(human.join('\n')).not.toContain('（默认目录）');
+  });
+
   it('test 失败折面固定文案（模型层原始报文零透面——含 key 形不外泄）', async () => {
     const dataDir = join(dir, 'fold-data');
     mkdirSync(dataDir, { recursive: true });

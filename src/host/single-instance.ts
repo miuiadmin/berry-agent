@@ -10,8 +10,16 @@
  *
  * 裁量钉位（规范未明文、本笔定形）：标记文件名 `active.json`（05 §6.6 只钉
  * 「数据目录下活跃标记文件（pid + 启动时戳）」未定名）；记录形
- * `{ pid, startedAt }` 单 JSON 行。
+ * `{ pid, startedAt, processStartMarker? }` 单 JSON 行。
+ *
+ * 进程启动指纹（2026-12-11 多开与指纹批——05 §6.6 同批注）：pid 会被系统
+ * 复用给同号新进程，只凭「信号 0 探活」会把复用后的陌生进程当作持锁者，
+ * 表现为**永久误挡**（持锁进程早已退出，标记却恒判活）。故记录增
+ * `processStartMarker`——持锁者的进程启动指纹；判活后比对标记指纹与
+ * 「该 pid 当前进程」的指纹，不等即认定 pid 复用 = 陈旧标记接管。
+ * 指纹缺一（旧标记 / 平台读不到）时降级为 pid-only 判据（旧语义，不误拒）。
  */
+import { execFileSync } from 'node:child_process';
 import { readFileSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -20,18 +28,55 @@ import { BaseError } from '../contracts/index.js';
 /** 活跃标记文件名（数据目录下——本笔裁量钉位） */
 export const ACTIVE_MARKER_BASENAME = 'active.json';
 
-/** 活跃标记记录形（pid + 启动时戳——05 §6.6） */
+/** 活跃标记记录形（pid + 启动时戳 + 进程启动指纹——05 §6.6） */
 export interface ActiveMarkerRecord {
   readonly pid: number;
   readonly startedAt: number;
+  /**
+   * 进程启动指纹（2026-12-11 多开与指纹批）：同号不同进程的判别依据。
+   * 旧标记（本批之前写入）缺席本字段 = 按 pid-only 判（旧语义不误拒）；
+   * 平台读不到时同样缺席。形 = `linux:<starttime>` / `ps:<lstart>`。
+   */
+  readonly processStartMarker?: string;
 }
 
-/** acquire 失败面——标记在场且 pid 活（拒入；不打既有进程——fail-loud 不执法） */
+/** 进程启动指纹读默认实现（同号不同进程判别面——见记录形注） */
+function defaultReadStartMarker(pid: number): string | undefined {
+  try {
+    if (process.platform === 'linux') {
+      // /proc/<pid>/stat：comm 之后第 20 个字段 = starttime（开机以来 tick 数）
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const commEnd = stat.lastIndexOf(')');
+      if (commEnd < 0) return undefined;
+      const starttime = stat.slice(commEnd + 2).split(' ')[19];
+      return starttime === undefined ? undefined : `linux:${starttime}`;
+    }
+    // 非 Linux（macOS 等）：lstart = 进程启动墙钟时刻，同号不同进程必然不同
+    const text = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim();
+    return text === '' ? undefined : `ps:${text}`;
+  } catch {
+    // 进程已退 / 无权限 / 平台缺 ps —— 降级 pid-only（宁降级勿误拒）
+    return undefined;
+  }
+}
+
+/**
+ * acquire 失败面——标记在场且 pid 活（拒入；不打既有进程——fail-loud 不执法）。
+ *
+ * 报文载双诊断面（2026-12-11 多开与指纹批）：①数据目录绝对路径（用户常
+ * 在多套目录间切换，"哪个目录忙了"必须先说清）；②多开正道——换数据目录
+ * （`--data-dir` 逐次旗标 / `BERRY_AGENT_DATA_DIR` env），或结束该进程。
+ * 修前只报 pid 不提出路，用户只能撞墙。
+ */
 export class DataDirBusyError extends BaseError {
-  constructor(busy: ActiveMarkerRecord) {
+  constructor(busy: ActiveMarkerRecord, dataDir?: string) {
     super(
       'HOST_DATA_DIR_BUSY',
-      `数据目录已有活跃进程（pid ${busy.pid}，启动于 ${new Date(busy.startedAt).toISOString()}）——同一数据目录同一时刻恰一活跃进程；如确系残留标记且该 pid 已死会自动接管`,
+      `数据目录已有活跃进程（pid ${busy.pid}，启动于 ${new Date(busy.startedAt).toISOString()}` +
+        `${dataDir !== undefined ? `，数据目录 ${dataDir}` : ''}）——同一数据目录同一时刻恰一活跃进程；` +
+        `如确系残留标记且该 pid 已死会自动接管。` +
+        `要并行开第二个实例请换数据目录：berry --data-dir <另一目录>（或 BERRY_AGENT_DATA_DIR=<另一目录> berry）；` +
+        `若该进程已不需要：kill ${busy.pid} 后重试`,
     );
   }
 }
@@ -66,6 +111,11 @@ export interface AcquireOptions {
   readonly pid?: number;
   readonly now?: () => number;
   readonly isAlive?: (pid: number) => boolean;
+  /**
+   * 进程启动指纹读（缺省 defaultReadStartMarker；测试注入免真进程依赖）。
+   * 判据：标记带指纹且该 pid 当前进程指纹不同 → pid 复用 = 陈旧标记接管。
+   */
+  readonly readStartMarker?: (pid: number) => string | undefined;
   /** 目录建（缺省 mkdirSync recursive——测试注 noop 免真目录） */
   readonly ensureDir?: (dir: string) => void;
   /**
@@ -120,6 +170,7 @@ function acquireMarkerInner(dataDir: string, opts: AcquireOptions, depth: number
   const pid = opts.pid ?? process.pid;
   const now = opts.now ?? (() => Date.now());
   const isAlive = opts.isAlive ?? defaultIsAlive;
+  const readStartMarker = opts.readStartMarker ?? defaultReadStartMarker;
   const ensureDir = opts.ensureDir ?? ((dir) => mkdirSync(dir, { recursive: true }));
   const writeFile = opts.writeFile ?? ((path, text) => writeFileSync(path, text, { flag: 'wx' }));
   const readFile = opts.readFile ?? ((path) => readFileSync(path, 'utf8'));
@@ -138,6 +189,19 @@ function acquireMarkerInner(dataDir: string, opts: AcquireOptions, depth: number
   };
 
   let tookOver = false;
+  /**
+   * 同号新进程判据（pid 复用——2026-12-11 多开与指纹批）：标记带指纹且该
+   * pid 当前进程指纹不同 → 持锁者早已退出、pid 被系统复用，按陈旧标记接管。
+   * 修前此处只看「信号 0 探活」，复用后的陌生进程令标记恒判活 = 永久误挡。
+   * 任一指纹缺席（旧标记 / 平台读不到）→ false：降级 pid-only 判据，宁误拒
+   * 不乱开双实例（单写者律不让）。
+   */
+  const isPidReused = (prev: Partial<ActiveMarkerRecord>): boolean => {
+    const prevFingerprint = typeof prev.processStartMarker === 'string' ? prev.processStartMarker : undefined;
+    if (prevFingerprint === undefined || typeof prev.pid !== 'number') return false;
+    const current = readStartMarker(prev.pid);
+    return current !== undefined && current !== prevFingerprint;
+  };
   const prevText = readMarker();
   if (prevText !== null) {
     let prev: Partial<ActiveMarkerRecord> | null = null;
@@ -147,20 +211,32 @@ function acquireMarkerInner(dataDir: string, opts: AcquireOptions, depth: number
       prev = null; // 坏 JSON——残缺标记
     }
     if (prev !== null && typeof prev.pid === 'number' && Number.isInteger(prev.pid) && prev.pid > 0) {
-      if (isAlive(prev.pid)) {
-        // 活进程持锁——拒入（携带既有记录供诊断面呈现）
-        throw new DataDirBusyError({
-          pid: prev.pid,
-          startedAt: typeof prev.startedAt === 'number' ? prev.startedAt : 0,
-        });
+      if (isAlive(prev.pid) && !isPidReused(prev)) {
+        // 活进程持锁——拒入（携带既有记录与数据目录供诊断面呈现）
+        throw new DataDirBusyError(
+          {
+            pid: prev.pid,
+            startedAt: typeof prev.startedAt === 'number' ? prev.startedAt : 0,
+            ...(typeof prev.processStartMarker === 'string' ? { processStartMarker: prev.processStartMarker } : {}),
+          },
+          dataDir,
+        );
       }
-      tookOver = true; // pid 判死 → 陈旧标记接管
+      tookOver = true; // pid 判死 / pid 复用 → 陈旧标记接管
     } else {
       tookOver = true; // 残缺（坏 JSON / pid 字段坏）→ 视同陈旧（宁接管勿误拒）
     }
   }
 
-  const record: ActiveMarkerRecord = { pid, startedAt: now() };
+  const record: ActiveMarkerRecord = (() => {
+    // 自进程指纹（判后继启动的同号复用；读不到则省略字段——降级 pid-only）
+    const selfFingerprint = readStartMarker(pid);
+    return {
+      pid,
+      startedAt: now(),
+      ...(selfFingerprint !== undefined ? { processStartMarker: selfFingerprint } : {}),
+    };
+  })();
   const text = `${JSON.stringify(record)}\n`;
   /** 独占写（在场即 EEXIST——竞窗判据面） */
   const writeExclusive = (): void => {
@@ -207,10 +283,10 @@ function acquireMarkerInner(dataDir: string, opts: AcquireOptions, depth: number
     } catch {
       raced = null; // 残缺——清障重试
     }
-    if (raced !== null && isAlive(raced.pid)) {
-      throw new DataDirBusyError(raced);
+    if (raced !== null && isAlive(raced.pid) && !isPidReused(raced)) {
+      throw new DataDirBusyError(raced, dataDir);
     }
-    tookOver = true; // 竞窗发现的标记判死/残缺/已撤 → 接管语义
+    tookOver = true; // 竞窗发现的标记判死/pid 复用/残缺/已撤 → 接管语义
     // 清障安全闸（挖掘 21 轮件9 同律）：raced 判死与 unlink 之间他人仍可能
     // 落新标——已变则重走判序（ENOENT 幂等位：已撤形 judgeText=null 与当前
     // null 相等照走 no-op 清障，与旧语义同）

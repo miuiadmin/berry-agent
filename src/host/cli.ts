@@ -224,34 +224,49 @@ export type SessionsCommand =
   | { readonly sub: 'archive'; readonly target: string }
   | { readonly sub: 'unarchive'; readonly target: string };
 
-/** 命令 tagged union（07 §5 命令族全量） */
-export type CliCommand =
-  | { readonly kind: 'tui'; readonly flags: TuiFlags }
-  | { readonly kind: 'run'; readonly message: string; readonly stdinMessage?: true; readonly flags: RunFlags }
-  | { readonly kind: 'serve'; readonly flags: ServeFlags }
-  | { readonly kind: 'serve-status' }
-  | { readonly kind: 'serve-stop' }
-  | { readonly kind: 'mcp' }
-  /** MCP 客户端管理族（07 §5 B5——list/add/remove；零装配直读写侧） */
-  | { readonly kind: 'mcp-manage'; readonly manage: McpManageSub }
-  /** ACP server 包装形态（07 §5 命令族·CLI/SDK 进化批 A3——零旗标面同 mcp 形） */
-  | { readonly kind: 'acp' }
-  | { readonly kind: 'dump-config'; readonly flags: DumpConfigFlags }
-  | { readonly kind: 'plugins'; readonly sub: PluginsCommand }
-  /** marketplace 子命令族（03 §9.6——装机编舞恒复用既有 installPlugin） */
-  | { readonly kind: 'marketplace'; readonly sub: MarketplaceCommand }
-  | { readonly kind: 'sessions'; readonly sub: SessionsCommand }
-  /** credentials 子命令族（03 §10.9 人面命令 CLI 对等——sub 形单源 credentials/commands.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
-  | { readonly kind: 'credentials'; readonly sub: CredentialsSub }
-  /** models 子命令族（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同批注；sub 形单源 host/models-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
-  | { readonly kind: 'models'; readonly sub: ModelsCommand }
-  /** doors 子命令族（03 §4.6 / 07 §5 定名——sub 形单源 host/doors-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union；open/close 为合法解析形、CLI 执行层语义拒退 1） */
-  | { readonly kind: 'doors'; readonly sub: DoorsSub }
-  | { readonly kind: 'upgrade' }
-  /** --help 短路（overreach = 首个越位词原文——分派层打帮助退 0） */
-  | { readonly kind: 'help'; readonly overreach?: string }
-  /** --version 短路（同上） */
-  | { readonly kind: 'version'; readonly overreach?: string };
+/**
+ * 命令 tagged union（07 §5 命令族全量）。
+ *
+ * `dataDir`（2026-12-11 多开与指纹批——07 §5 同批注）：**全入口通用旗标**
+ * `--data-dir <path>` 的解析产物。语义 = 逐次显式位，优先级高于 env
+ * `BERRY_AGENT_DATA_DIR`（三层梯子：逐次旗标 > env > 缺省 `~/.berry-agent`）。
+ * 修前换数据目录只能靠 env，多开（同类宿主并行）在 CLI 面不可表达——这正是
+ * 「数据目录忙」后用户唯一正解走不通的根因。
+ */
+interface DataDirCarrier {
+  /** 数据目录逐次显式位（--data-dir；缺席 = 走 env/缺省梯子） */
+  readonly dataDir?: string;
+}
+
+export type CliCommand = DataDirCarrier &
+  (
+    | { readonly kind: 'tui'; readonly flags: TuiFlags }
+    | { readonly kind: 'run'; readonly message: string; readonly stdinMessage?: true; readonly flags: RunFlags }
+    | { readonly kind: 'serve'; readonly flags: ServeFlags }
+    | { readonly kind: 'serve-status' }
+    | { readonly kind: 'serve-stop' }
+    | { readonly kind: 'mcp' }
+    /** MCP 客户端管理族（07 §5 B5——list/add/remove；零装配直读写侧） */
+    | { readonly kind: 'mcp-manage'; readonly manage: McpManageSub }
+    /** ACP server 包装形态（07 §5 命令族·CLI/SDK 进化批 A3——除 --data-dir 外零旗标面） */
+    | { readonly kind: 'acp' }
+    | { readonly kind: 'dump-config'; readonly flags: DumpConfigFlags }
+    | { readonly kind: 'plugins'; readonly sub: PluginsCommand }
+    /** marketplace 子命令族（03 §9.6——装机编舞恒复用既有 installPlugin） */
+    | { readonly kind: 'marketplace'; readonly sub: MarketplaceCommand }
+    | { readonly kind: 'sessions'; readonly sub: SessionsCommand }
+    /** credentials 子命令族（03 §10.9 人面命令 CLI 对等——sub 形单源 credentials/commands.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
+    | { readonly kind: 'credentials'; readonly sub: CredentialsSub }
+    /** models 子命令族（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同批注；sub 形单源 host/models-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
+    | { readonly kind: 'models'; readonly sub: ModelsCommand }
+    /** doors 子命令族（03 §4.6 / 07 §5 定名——sub 形单源 host/doors-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union；open/close 为合法解析形、CLI 执行层语义拒退 1） */
+    | { readonly kind: 'doors'; readonly sub: DoorsSub }
+    | { readonly kind: 'upgrade' }
+    /** --help 短路（overreach = 首个越位词原文——分派层打帮助退 0） */
+    | { readonly kind: 'help'; readonly overreach?: string }
+    /** --version 短路（同上） */
+    | { readonly kind: 'version'; readonly overreach?: string }
+  );
 
 /** 解析结果：用法错统一 exitCode 2（07 §5 退出码三态契约之「用法错」档） */
 export type CliParseResult =
@@ -1247,7 +1262,7 @@ const TOP_LEVEL_SUBCOMMANDS = new Set([
   'upgrade',
 ]);
 
-export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags): CliParseResult {
+function parseCliInner(argv: readonly string[], declared?: DeclaredPluginFlags): CliParseResult {
   const [head, ...rest] = argv as string[];
   if (head === undefined || head.startsWith('--') || !TOP_LEVEL_SUBCOMMANDS.has(head)) {
     // B4 + R61：TUI 受理面——声明集并表（未声明照拒——执法律① 不破）；位置参数 0..1
@@ -1411,4 +1426,56 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
         `未知子命令：${head}（合法：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/models/doors/update/upgrade；无参 = TUI 主入口）`,
       );
   }
+}
+
+/**
+ * 通用旗标提取：`--data-dir <path>`（2026-12-11 多开与指纹批——07 §5 同批注）。
+ *
+ * 为什么在扫描器之外单做一遍（而非逐入口 schema 各加一枚）：本旗标是**全
+ * 入口通用面**（TUI / run / serve / mcp / acp / dump-config 与全部子命令族
+ * 都该能换数据目录），逐表加一枚等于十余处表 + 十余处 union 变体同步维护，
+ * 漏一处就是"某些入口悄悄不支持多开"。前置提取只此一段，覆盖面由结构保证。
+ *
+ * 纪律与 scanFlags 对齐：`--` 之后的词全字面（不提取）；值缺席 / 空串 / 以
+ * `--` 起头 = 用法错退 2；重复出现后者胜（与 scanFlags 的 Map 语义同）。不认
+ * `--data-dir=<path>` 贴值形——与本仓旗标扫描器一致（贴值形一律未识别词）。
+ */
+function extractDataDir(
+  argv: readonly string[],
+): { readonly ok: true; readonly argv: readonly string[]; readonly dataDir?: string } | UsageFail {
+  const rest: string[] = [];
+  let dataDir: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i] as string;
+    if (tok === '--') {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (tok !== '--data-dir') {
+      rest.push(tok);
+      continue;
+    }
+    const value = argv[i + 1];
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      return usageFail('--data-dir 须带值（数据目录路径——如 --data-dir ~/.berry-agent-2）');
+    }
+    dataDir = value;
+    i++;
+  }
+  return dataDir === undefined ? { ok: true, argv: rest } : { ok: true, argv: rest, dataDir };
+}
+
+/**
+ * 解析进程 argv（对外入口）：先摘全入口通用旗标 `--data-dir`，再走各命令族
+ * 分派（parseCliInner）。摘出的目录挂到命令对象上——执行层按
+ * 「逐次旗标 > env > 缺省」三层梯子消费。
+ */
+export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags): CliParseResult {
+  const extracted = extractDataDir(argv);
+  if ('exitCode' in extracted) return extracted;
+  const inner = parseCliInner(extracted.argv, declared);
+  if (!inner.ok) return inner;
+  // help/version 短路不携带目录位（无执行面）
+  if (extracted.dataDir === undefined) return inner;
+  return { ok: true, command: Object.assign(inner.command, { dataDir: extracted.dataDir }) };
 }

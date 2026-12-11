@@ -114,6 +114,12 @@ function dataDirSourceOf(env: Record<string, string | undefined>, effectiveDir: 
 export interface ModelsEntryOptions {
   /** 数据目录（缺省 resolveDataDir()——env 梯子 BERRY_AGENT_DATA_DIR 由此接通） */
   readonly dataDir?: string;
+  /**
+   * 目录来源（2026-12-11 多开与指纹批）：'flag' = 调用方经 `--data-dir` 显式位
+   * 传入。缺席时按 env 梯子自判（旧语义）；在场即照实呈报——修前 status 把
+   * `--data-dir` 指定的目录谎标「默认目录」。
+   */
+  readonly dataDirSource?: 'flag' | 'env' | 'default';
   /** 库文件路径（缺省三级梯子；显式 dataDir 在场时锚定该目录——唯
    * BERRY_AGENT_DB_PATH tier-2 env 恒赢；测试隔离注入位） */
   readonly dbPath?: string;
@@ -392,7 +398,7 @@ async function runStatus(
 ): Promise<number> {
   const env = options.env ?? process.env;
   const dataDir = dataDirOf(env, options.dataDir);
-  const dataDirSource = dataDirSourceOf(env, dataDir);
+  const dataDirSource = options.dataDirSource ?? dataDirSourceOf(env, dataDir);
   // 凭证库只读开（在场才开——缺席形零创建；在场形零写：只读开库面）
   const dbPath = dbPathOf(env, dataDir, options.dbPath);
   const store: { store: StatusStoreFace; close: () => Promise<void> } | undefined = openStatusStore(

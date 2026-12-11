@@ -27,7 +27,7 @@ import { parseCli } from './cli.js';
 import type { ServeFlags } from './cli.js';
 import { defaultFs, readDeclaredPluginFlags } from './plugin-boot.js';
 import { dispatchCli } from './dispatch.js';
-import type { CommandHandlers } from './dispatch.js';
+import type { CommandHandlers, DispatchContext } from './dispatch.js';
 import { appendCrashLog } from './runtime.js';
 import type { HostRuntime } from './runtime.js';
 import { installCrashChoreography, installSignalChoreography } from './signals.js';
@@ -71,11 +71,11 @@ function readVersion(): string {
 /** serve 分派三态执行器族（注入面——测试记调用序与透传；缺省与产线接线逐字同形） */
 export interface ServeDispatchRunners {
   /** daemon child 腿（env CHILD 标记形——HTTP 面常驻主体） */
-  readonly daemon: (flags: ServeFlags) => Promise<number>;
+  readonly daemon: (flags: ServeFlags, dataDir?: string) => Promise<number>;
   /** spawner 腿（`--daemon` 拉起者——spawn 自镜像后即退） */
-  readonly spawner: (flags: ServeFlags) => Promise<number>;
+  readonly spawner: (flags: ServeFlags, dataDir?: string) => Promise<number>;
   /** stdio 前台腿（缺省形态） */
-  readonly foreground: (flags: ServeFlags) => Promise<number>;
+  readonly foreground: (flags: ServeFlags, dataDir?: string) => Promise<number>;
 }
 
 /**
@@ -89,107 +89,145 @@ export interface ServeDispatchRunners {
  * 缺省值与产线接线逐字同形（version/onRuntime 装配位保留在缺省闭包内）——
  * 注入形只换三腿路由本体，行为零变更。
  */
+/** 产线三腿缺省接线（供 dispatchServe 缺省值与测试对拍共用——同形单源） */
+const defaultServeRunners: ServeDispatchRunners = {
+  daemon: (f, dataDir) =>
+    runDaemonServe({
+      flags: f,
+      version: readVersion(),
+      onRuntime: attachRuntime,
+      // 逐次旗标位（--data-dir）在场才下发——缺席不虚构，让各形态走自己的 env/缺省梯子
+      ...(dataDir !== undefined ? { dataDir } : {}),
+    }),
+  spawner: (f, dataDir) => spawnDaemonServe({ flags: f, ...(dataDir !== undefined ? { dataDir } : {}) }),
+  foreground: (f, dataDir) =>
+    runServeEntry({
+      flags: f,
+      version: readVersion(),
+      onRuntime: attachRuntime,
+      ...(dataDir !== undefined ? { dataDir } : {}),
+    }),
+};
+
 export function dispatchServe(
   flags: ServeFlags,
-  runners: ServeDispatchRunners = {
-    daemon: (f) => runDaemonServe({ flags: f, version: readVersion(), onRuntime: attachRuntime }),
-    spawner: (f) => spawnDaemonServe({ flags: f }),
-    foreground: (f) => runServeEntry({ flags: f, version: readVersion(), onRuntime: attachRuntime }),
-  },
+  runners: ServeDispatchRunners = defaultServeRunners,
+  ctx: DispatchContext = {},
 ): Promise<number> {
+  // 三层梯子逐次位（--data-dir）：缺席 = 各形态自己走 env/缺省（不虚构位）
+  const { dataDir } = ctx;
   if (process.env[DAEMON_CHILD_ENV] === '1') {
     // child 形态：HTTP 面常驻主体（spawner 已 detached + stderr 重定向 log）
-    return runners.daemon(flags);
+    return runners.daemon(flags, dataDir);
   }
   if (flags.daemon) {
     // spawner 形态：spawn 自镜像后即退（起活确认窗内报结果；child 独立生命周期）
-    return runners.spawner(flags);
+    return runners.spawner(flags, dataDir);
   }
-  return runners.foreground(flags);
+  return runners.foreground(flags, dataDir);
 }
+
+/**
+ * 数据目录三层梯子消费位（2026-12-11 多开与指纹批）：逐次旗标 `--data-dir`
+ * 恒胜；缺席回落 resolveDataDir()（env `BERRY_AGENT_DATA_DIR` > 缺省
+ * `~/.berry-agent`）。全入口同此一处，禁各执行器自拼梯子（双源漂移面）。
+ */
+const dataDirOf = (ctx: DispatchContext): string => ctx.dataDir ?? resolveDataDir();
 
 /** 执行器族（12c 空起——逐批充实；12e TUI / 13c serve stdio / 13e-3 daemon 编舞 + status/stop / 13f mcp 包装 / 12f-3 dump-config + plugins / 20b run / 20d sessions / g-2 doors / 07 §8.5 upgrade 三态已接线） */
 const handlers: CommandHandlers = {
-  tui: (flags) =>
+  tui: (flags, ctx) =>
     runTuiEntry({
       flags,
       version: readVersion(), // OSC title 基线真值（批 12 挂账兑现）
       onRuntime: attachRuntime, // 信号/崩溃编舞切运行时本体
+      dataDir: dataDirOf(ctx),
     }),
-  serve: (flags) => dispatchServe(flags),
+  serve: (flags, ctx) => dispatchServe(flags, defaultServeRunners, ctx),
   // run 单次执行（20b 接线——07 §5 run 旗标族全量消费位；tick 形 message 为
   // 空串占位——提示词在 jobs 行内，由 run-entry 经行读取；stdinMessage = `-`
   // 哨兵形透传〔07 §5 A1——CLI/SDK 进化批〕）
-  run: (message, flags, stdinMessage) =>
+  run: (message, flags, stdinMessage, ctx) =>
     runRunEntry({
       message,
       flags,
+      dataDir: dataDirOf(ctx),
       ...(stdinMessage ? { stdinMessage: true } : {}),
       version: readVersion(),
       onRuntime: attachRuntime, // 信号/崩溃编舞切运行时本体
     }),
-  serveStatus: () => runServeStatus({ dataDir: resolveDataDir() }),
-  serveStop: () => runServeStop({ dataDir: resolveDataDir() }),
+  serveStatus: (ctx) => runServeStatus({ dataDir: dataDirOf(ctx) }),
+  serveStop: (ctx) => runServeStop({ dataDir: dataDirOf(ctx) }),
   // MCP server 包装形态（13f 接线——零旗标面；serverInfo 版本真值同 tui 路径）
-  mcp: () =>
+  mcp: (ctx) =>
     runMcpEntry({
       version: readVersion(),
       onRuntime: attachRuntime, // 信号/崩溃编舞切运行时本体
+      dataDir: dataDirOf(ctx),
     }),
   // MCP 客户端管理族（B5——零装配直读写侧；bare server 形在 mcp 位）
-  mcpManage: (sub) =>
+  mcpManage: (sub, ctx) =>
     runMcpManageEntry(sub, {
-      dataDir: resolveDataDir(),
+      dataDir: dataDirOf(ctx),
     }),
   // ACP server 包装形态（CLI/SDK 进化批 A3——零旗标面同 mcp 形；面亡执法
   // 与 createSession 注入见 acp-entry 头注）
-  acp: () =>
+  acp: (ctx) =>
     runAcpEntry({
       version: readVersion(),
       onRuntime: attachRuntime, // 信号/崩溃编舞切运行时本体
+      dataDir: dataDirOf(ctx),
     }),
   // dump-config :memory: 同构诊断（12f-3——07 §5 禁侧门纪律，assembly 公共段）
-  dumpConfig: (flags) =>
+  dumpConfig: (flags, ctx) =>
     runDumpConfigEntry({
       flags,
       version: readVersion(),
       onRuntime: attachRuntime,
+      dataDir: dataDirOf(ctx),
     }),
   // plugins 子命令族 CLI 面（12f-3——list 同构装配 / check 纯只读骨架 / 写侧六动词诚实退 1）
-  plugins: (sub) =>
+  plugins: (sub, ctx) =>
     runPluginsEntry(sub, {
       version: readVersion(),
       onRuntime: attachRuntime,
+      dataDir: dataDirOf(ctx),
     }),
   // marketplace 子命令族 CLI 面（03 §9.6——mp-3/mp-4 八动词全形：装机编舞恒复用
   // installPlugin；update 整源刷新/upgrade 对拍换装真身在席）
-  marketplace: (sub) => runMarketplaceEntry(sub, {}),
+  marketplace: (sub, ctx) => runMarketplaceEntry(sub, { dataDir: dataDirOf(ctx) }),
   // sessions 子命令族 CLI 面（20d——list/search/reindex 读腿零装配、resume 进
   // TUI〔resumeSessionId 载体〕、fork 全装配同 run --fork 机；delete 第八动词
   // 零装配直删两段式〔05 §2.5 定形注④〕；07 §5 定名）
-  sessions: (sub) =>
+  sessions: (sub, ctx) =>
     runSessionsEntry(sub, {
       version: readVersion(),
       onRuntime: attachRuntime, // fork/resume 装配路径——信号/崩溃编舞切运行时本体
+      dataDir: dataDirOf(ctx),
     }),
   // credentials 子命令族 CLI 面（c-5——03 §10.9 人面命令：零装配直开库，
   // 动词语义单源 credentials/commands 与 TUI /credentials 同底座）
-  credentials: (sub) => runCredentialsEntry(sub, {}),
+  credentials: (sub, ctx) => runCredentialsEntry(sub, { dataDir: dataDirOf(ctx) }),
   // models 子命令族 CLI 面（2026-12-10 模型解析指路与清单发现批——零装配
   // 直开库；discover = 纯读发现 + --apply 写侧合并）
-  models: (sub) => runModelsEntry(sub, {}),
+  models: (sub, ctx) =>
+    runModelsEntry(sub, {
+      dataDir: dataDirOf(ctx),
+      // 来源如实呈报（'flag' 档）：--data-dir 显式位不等于「默认目录」
+      ...(ctx.dataDir !== undefined ? { dataDirSource: 'flag' as const } : {}),
+    }),
   // doors 子命令族 CLI 面（g-2——03 §4.6 / 07 §5 定名：list 只读零装配零库
   // 纯文件读；open/close 合法解析形、执行层语义拒退 1——写动词 TUI /doors 专属）
-  doors: (sub) => runDoorsEntry(sub, {}),
+  doors: (sub, ctx) => runDoorsEntry(sub, { dataDir: dataDirOf(ctx) }),
   // 升级维护动词（07 §8.5 第 1 条三态——2026-09-19 启动版本检查批接线，原
   // 诚实退 1 空席充实）：装机形态甄别（realpath 归一入口真身）→ npm 全局形
   // 查 dist-tags → spawn npm i -g（stdio 继承）；其余形态指引不代执行
-  upgrade: () =>
+  upgrade: (ctx) =>
     runUpgradeCommand({
       currentVersion: readVersion(),
       realEntryPath: realpathSync(fileURLToPath(import.meta.url)),
       spawn: createDefaultSpawnRunner(),
-      dataDir: resolveDataDir(),
+      dataDir: dataDirOf(ctx),
       fs: createNodeUpdateCheckFs(),
       now: () => Date.now(),
       writeOut: (text) => stdout.write(`${text}\n`),

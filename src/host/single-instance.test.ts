@@ -276,3 +276,81 @@ describe('defaultTryUnlink（缺省实现 fail-loud——第十五役 α4 修）
     }
   });
 });
+
+/**
+ * 进程启动指纹（2026-12-11 多开与指纹批——05 §6.6 同批注）。
+ *
+ * 修前只凭「信号 0 探活」判持锁者：pid 被系统复用给陌生进程后，标记恒判
+ * 活 = **永久误挡**（真持锁者早已退出）。修后记录带 `processStartMarker`，
+ * 判活后再比对指纹——不同即 pid 复用，按陈旧标记接管。
+ */
+describe('进程启动指纹（pid 复用防线）', () => {
+  /** 指纹注入形 acquire（fs/探活/指纹全注入——零真进程依赖） */
+  function acquireWith(
+    initial: Record<string, string>,
+    opts: {
+      alive?: (pid: number) => boolean;
+      marker?: (pid: number) => string | undefined;
+      pid?: number;
+    } = {},
+  ) {
+    const fs = memFs(initial);
+    const lease = acquireActiveMarker(DIR, {
+      pid: opts.pid ?? 101,
+      now: () => 1_700_000_000_000,
+      isAlive: opts.alive ?? (() => true),
+      readStartMarker: opts.marker ?? (() => undefined),
+      ...fs,
+    });
+    return { lease, fs };
+  }
+
+  it('pid 活但指纹不同（pid 复用）→ 接管不误挡（修前红：恒拒入）', () => {
+    const marker = `${JSON.stringify({ pid: 999, startedAt: 1, processStartMarker: 'ps:old-owner' })}\n`;
+    const { lease } = acquireWith(
+      { [`${DIR}/${ACTIVE_MARKER_BASENAME}`]: marker },
+      { marker: (p) => (p === 999 ? 'ps:new-owner' : 'ps:self') },
+    );
+    expect(lease.tookOver).toBe(true); // 同号新进程不是持锁者 → 接管
+  });
+
+  it('指纹相同 → 真持锁者仍在，照旧拒入（不因本批放宽）', () => {
+    const marker = `${JSON.stringify({ pid: 999, startedAt: 1, processStartMarker: 'ps:same' })}\n`;
+    expect(() =>
+      acquireWith({ [`${DIR}/${ACTIVE_MARKER_BASENAME}`]: marker }, { marker: () => 'ps:same' }),
+    ).toThrowError(/HOST_DATA_DIR_BUSY|数据目录已有活跃进程/);
+  });
+
+  it('标记无指纹（本批之前的旧标记）→ 降级 pid-only 拒入（旧语义不误开）', () => {
+    const marker = `${JSON.stringify({ pid: 999, startedAt: 1 })}\n`;
+    expect(() =>
+      acquireWith({ [`${DIR}/${ACTIVE_MARKER_BASENAME}`]: marker }, { marker: () => 'ps:whatever' }),
+    ).toThrowError(/数据目录已有活跃进程（pid 999/);
+  });
+
+  it('当前进程指纹读不到（平台不支持）→ 降级 pid-only 拒入（宁误拒不乱开）', () => {
+    const marker = `${JSON.stringify({ pid: 999, startedAt: 1, processStartMarker: 'ps:old-owner' })}\n`;
+    expect(() =>
+      acquireWith({ [`${DIR}/${ACTIVE_MARKER_BASENAME}`]: marker }, { marker: () => undefined }),
+    ).toThrowError(/数据目录已有活跃进程（pid 999/);
+  });
+
+  it('自写标记带自进程指纹（后继启动才能判同号复用）', () => {
+    const { lease } = acquireWith({}, { marker: (p) => `ps:${p}` });
+    expect(lease.record.processStartMarker).toBe('ps:101');
+    expect(lease.tookOver).toBe(false);
+  });
+
+  it('busy 报文载数据目录与多开正道（--data-dir 指路）', () => {
+    const marker = `${JSON.stringify({ pid: 999, startedAt: 1 })}\n`;
+    try {
+      acquireWith({ [`${DIR}/${ACTIVE_MARKER_BASENAME}`]: marker });
+      throw new Error('预期拒入');
+    } catch (err) {
+      const message = (err as Error).message;
+      expect(message).toContain(DIR); // 数据目录绝对路径（哪个目录忙先说清）
+      expect(message).toContain('--data-dir'); // 多开正道
+      expect(message).toContain('kill 999'); // 或结束占用进程
+    }
+  });
+});

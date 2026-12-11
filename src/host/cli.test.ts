@@ -1162,3 +1162,52 @@ describe('TUI 四旗标 -s / -a / --preset / -m（R177 先行四枚——短旗�
     for (const word of ['sandbox', 'approval', 'preset', 'model']) expect(HOST_FLAG_WORDS).toContain(word);
   });
 });
+
+/**
+ * 全入口通用旗标 `--data-dir`（2026-12-11 多开与指纹批——07 §5 同批注）。
+ *
+ * 修前换数据目录只能靠 env `BERRY_AGENT_DATA_DIR`：CLI 面无表达位，撞「数据
+ * 目录已有活跃进程」后用户唯一正解走不通。本批前置提取一遍、全入口通用。
+ */
+describe('全入口通用旗标 --data-dir', () => {
+  it('TUI 主入口收（命令面带目录位）', () => {
+    const cmd = expectCommand(['--data-dir', '/tmp/berry-b2']);
+    expect(cmd.kind).toBe('tui');
+    expect(cmd.dataDir).toBe('/tmp/berry-b2');
+  });
+
+  it('run 收（旗标位置无关——前置提取先于命令分派）', () => {
+    const cmd = expectCommand(['run', '--data-dir', '/tmp/berry-b2', 'hi']);
+    expect(cmd.kind).toBe('run');
+    expect(cmd.dataDir).toBe('/tmp/berry-b2');
+  });
+
+  it('子命令族同收（sessions 形）', () => {
+    const cmd = expectCommand(['sessions', 'list', '--data-dir', '/tmp/berry-b3']);
+    expect(cmd.kind).toBe('sessions');
+    expect(cmd.dataDir).toBe('/tmp/berry-b3');
+  });
+
+  it('缺值 / 空串 / 以 -- 起头 → 用法错退 2（与扫描器缺值律同）', () => {
+    expectUsage(['--data-dir'], '--data-dir 须带值');
+    expectUsage(['run', 'hi', '--data-dir'], '--data-dir 须带值');
+    expectUsage(['--data-dir', '--debug'], '--data-dir 须带值');
+  });
+
+  it('裸 -- 之后的 --data-dir 不提取（消息内容保真——执法② 不让位）', () => {
+    const cmd = expectCommand(['run', '--', '--data-dir']);
+    expect(cmd.kind).toBe('run');
+    expect(cmd.dataDir).toBeUndefined();
+    if (cmd.kind === 'run') expect(cmd.message).toBe('--data-dir');
+  });
+
+  it('重复出现后者胜（与扫描器 Map 语义同）', () => {
+    const cmd = expectCommand(['--data-dir', '/tmp/a', '--data-dir', '/tmp/b']);
+    expect(cmd.dataDir).toBe('/tmp/b');
+  });
+
+  it('缺席 → 命令形不带目录位（执行器走 env/缺省梯子）', () => {
+    const cmd = expectCommand([]);
+    expect(cmd.dataDir).toBeUndefined();
+  });
+});
