@@ -66,7 +66,7 @@ CI（`.github/workflows/ci.yml`）各 job 与本地命令对照——CI 红先�
 | repo-files（配套面在场锁）               | 逐件 `[ -s <文件> ]`（六件清单见 ci.yml repo-files 步——SECURITY.md / CODEOWNERS / issue 模板三件 / PR 模板）                |
 | install-script（语法 + 文案 + 真跑装机） | `sh -n scripts/install.sh` + 管道直灌 grep（正则见 ci.yml 同名步）                                                          |
 | audit                                    | `npm audit --omit=dev`                                                                                                      |
-| release-drill                            | `npm run release -- --dry-run` + `npm run release:sdk -- --dry-run`（CI 形另含临时 bump——本地直跑即近似）                |
+| release-drill                            | `npm run release -- --dry-run` + `npm run release:sdk -- --dry-run`（CI 形另含临时 bump——本地直跑即近似）                   |
 | typecheck / lint / format                | 同名 npm script（`npm run typecheck` / `npm run lint:topology` / `npm run format:check`）                                   |
 | test（ubuntu 腿）                        | `npm test`（macOS 腿本地即本机平台）                                                                                        |
 | coverage                                 | `npx vitest run --coverage`                                                                                                 |
@@ -176,6 +176,7 @@ docs/                   公开文档面（本六册，含 aggregators）
 - vitest 吞 console——调试走 `appendFileSync` 到 `/tmp`（判别法：测试内 console.log 静默 ≠ 未执行）；
 - faux provider **恒实算 usage** 覆写脚本值——usage 断言按实算结果写，不按脚本注入值写；
 - exec spawn 截尾测试满载偶发 flake（单跑恒绿）——观察项：全量跑红时先单跑复核再定位；
+- **真 PTY / tmux / 壁钟预算锁族本机全量连跑轮转红**（multiplexer.pty / engine-restore.pty / tui-entry.pty / tui-tmux.e2e / obs-two-state-perf / transcript-view）——根因 = node 轨全量并行下壁钟断言被 CPU 竞争拖红 + 真 PTY/tmux 会话互扰（CI 专用 runner 负载低未复现）；已结构性收口（2026-12-11 三轨批——六件点名入 timing 轨 `fileParallelism: false` 串行；收口后本机三连全量全绿）——判别法：timing 轨件再红时先孤立复跑再定位（串行后仍红大概率非竞争形）；新增时延敏感件须同笔扩 `vitest.config.ts` 的 `TIMING_TRACK_FILES` 与 node 轨 exclude；
 - **vitest 下绿 ≠ 原生 Node 可解析**——vitest node 轨经 vite 的 SSR 模块改写加载 ESM（具名 import 被改写为命名空间属性访问、不再声明本地绑定，原生 ESM 的重复绑定约束因此不可见），`tools/` 下的 `.mjs` 与 `examples/` 又不在任何 tsconfig 覆盖面（实证：一件带重复 import 的 `tools/` 测试文件四门禁全绿，`node --check` 直接报语法错）——判别法：对不在 tsc 面的脚本件跑 `node --check <件>`；已由 `tools/test-roster.test.mjs` 的原生语法锁接管；
 - **显式可选腿在门禁下恒跳过**——`src/host/plugin-market/fetch.test.ts` 的网络真测腿要 `BERRY_AGENT_MP_REMOTE_E2E` 在场才跑（CI 与 vitest setup 均不设），门禁里的绿不含它；pty / tmux e2e 腿按本机工具链可用性跳过——判别法：看 `Tests` 行的 `skipped` 计数，想真跑时自设对应 env / 工具链；
 - ENOSPC 真注入测试（`src/persist/enospc.test.ts`，`hdiutil` 造 2MB 卷）的卸卷 `afterAll` 在全量并行满载下偶发 `HookTimeoutError`（用例全过、单跑恒绿）——根因 = `hdiutil detach` 同步子进程可慢于 10s 缺省钩子上限，而同步阻塞期 vitest 定时器不点火；已修（钩子 120s 帽 + `hdiutil` 调用 60s 子进程帽）——判别法：红的只有该文件的 `afterAll`、`Tests` 行零失败，即按抖动处置；
@@ -208,11 +209,11 @@ docs/                   公开文档面（本六册，含 aggregators）
 
 发布机器 = `tools/release.mjs`（六道契约编舞——门禁前置 / registry 探测 / 构建验收与安装冒烟 / publish 单点 / dist-tag 终态断言 / 尾件 git tag）。执行形三分（`resolveReleaseForm` 单源解析：`--local-publish` 旗标 > env `BERRY_AGENT_RELEASE_MODE=ci` > 包描述符 `publishMode` 默认）：
 
-| 执行形                                                   | 谁跑                         | 语义                                                                                                                                            |
-| -------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 本机触发腿（双包默认）                                   | 维护者本机 `npm run release` / `npm run release:sdk` | 预检 → 打 tag push 交棒 → 轮询 CI run → registry 重新探测收口 → preview 期本机 `dist-tag set latest` → 终态复断。本机零 publish                     |
-| CI 发布腿（`.github/workflows/release.yml`）             | tag `v*` / `sdk-v*` push 触发 | OIDC 免令牌免 2FA publish；契约 5 只读断言 `next`、契约 6 只校验既有 tag；链尾归档当版 API 面快照挂该版 GitHub Release（assets——版本化 API 史；归档步仅主包，SDK run 跳过） |
-| 令牌全本地旧序（`--local-publish` 显式应急）             | 本机 npm 凭证                | 六道契约原序全本地                                                                                                                              |
+| 执行形                                       | 谁跑                                                 | 语义                                                                                                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 本机触发腿（双包默认）                       | 维护者本机 `npm run release` / `npm run release:sdk` | 预检 → 打 tag push 交棒 → 轮询 CI run → registry 重新探测收口 → preview 期本机 `dist-tag set latest` → 终态复断。本机零 publish                                             |
+| CI 发布腿（`.github/workflows/release.yml`） | tag `v*` / `sdk-v*` push 触发                        | OIDC 免令牌免 2FA publish；契约 5 只读断言 `next`、契约 6 只校验既有 tag；链尾归档当版 API 面快照挂该版 GitHub Release（assets——版本化 API 史；归档步仅主包，SDK run 跳过） |
+| 令牌全本地旧序（`--local-publish` 显式应急） | 本机 npm 凭证                                        | 六道契约原序全本地                                                                                                                                                          |
 
 常规发版（主包）：改 `package.json` version → commit → `npm run release`——脚本完成交棒、等待 CI（gh CLI 轮询，30 分钟上限）、收口与 latest 挪位，全绿即发版完成。SDK：改 `packages/berry-agent-sdk/package.json` version → `npm run release:sdk`——同一条编舞（交棒 `sdk-v*` tag、CI OIDC publish、本机 latest 挪位），差异全在包描述符。
 
