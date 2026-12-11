@@ -1,7 +1,7 @@
 # 开发指南
 
 > **EN TL;DR**: You need Node.js ≥ 24 (aggressive mainline tracking — LTS-only
-> users cannot install yet). The full suite is ~370 test files / 7,000+ cases
+> users cannot install yet). The full suite is ~500 test files / 14,700+ cases
 > (counts drift with each batch — CI is the source of truth) and takes a few
 > minutes on a normal laptop; CI covers Linux and macOS only,
 > Windows is untested. Make the four gates green before every PR, and target
@@ -16,7 +16,7 @@
 
 ## 环境搭建
 
-要求 Node.js ≥ 24。版本钉位单源：根 `.nvmrc`（内容 `24`）——`nvm use` 直接对齐；CI 全部 setup-node（十二处——`ci.yml` 十 + `golden-refresh.yml`/`release.yml` 各一）一律 `node-version-file: .nvmrc` 读同源。`engines` 的 `>=24` 是**安装下限**，CI 实测面钉 24.x——换大版本时只改 `.nvmrc` 一处。
+要求 Node.js ≥ 24。版本钉位单源：根 `.nvmrc`（内容 `24`）——`nvm use` 直接对齐；CI 全部 setup-node（十三处——`ci.yml` 十一 + `golden-refresh.yml`/`release.yml` 各一）一律 `node-version-file: .nvmrc` 读同源。`engines` 的 `>=24` 是**安装下限**，CI 实测面钉 24.x——换大版本时只改 `.nvmrc` 一处。
 
 **为什么 ≥24**：本仓随主流运行时激进跟进——跟踪当期主线版本、及时采用新语言与运行时特性，而不是等 LTS 排期。代价如实写明：仍在旧 LTS 线上的环境暂不可安装，属已知取舍而非疏漏。
 
@@ -24,7 +24,7 @@
 
 **Linux 测试前提**：本地跑全量测试须 bubblewrap 真装（沙箱腿真跑不 mock）——Ubuntu 24.04 起 AppArmor 默认限制非特权 userns，bwrap 建命名空间会被拒，须放行 `kernel.apparmor_restrict_unprivileged_userns`（与 CI Linux 腿同款前提）；macOS 不需此步（seatbelt 内建）。容器内复现的完整命令与注记见[CI 红归因对轨的 Linux-only 复现谱](#ci-红归因对轨本地复现哪个-job-红了)。
 
-**测试规模预期**：全量测试约 370 个测试文件、7,000+ 用例（数字随批漂移——以 CI 实测为准）——普通开发机（近几年主流配置的笔记本）本地全量数分钟；CI 在双 OS 上各完整跑一遍。
+**测试规模预期**：全量测试约 500 个测试文件、14,700+ 用例（数字随批漂移——以 CI 实测为准）——普通开发机（近几年主流配置的笔记本）本地全量数分钟；CI 在双 OS 上各完整跑一遍。
 
 **可选测试依赖**：python3（pty 腿中继）/ tmux / screen / macOS `hdiutil`——缺席即 `skipIf` 静默跳过不红；CI 侧全装真跑（实测面以 CI 为准），本地 skip 数偏大属预期、不是失真。
 
@@ -68,7 +68,8 @@ CI（`.github/workflows/ci.yml`）各 job 与本地命令对照——CI 红先�
 | audit                                    | `npm audit --omit=dev`                                                                                                      |
 | release-drill                            | `npm run release -- --dry-run` + `npm run release:sdk -- --dry-run`（CI 形另含临时 bump——本地直跑即近似）                   |
 | typecheck / lint / format                | 同名 npm script（`npm run typecheck` / `npm run lint:topology` / `npm run format:check`）                                   |
-| test（ubuntu 腿）                        | `npm test`（macOS 腿本地即本机平台）                                                                                        |
+| build（发布物复合链）                    | `npm run build`（PR 级；vite → tsc 直出 → API 声明 → 溯源戳 → bin 可执行位）                                                |
+| test（ubuntu 腿）                        | `npm test`（两段式；macOS 腿本地即本机平台）                                                                                |
 | coverage                                 | `npx vitest run --coverage`                                                                                                 |
 | soak（nightly 19:23 UTC + 手动）         | `node tools/soak.mjs --rounds 3 --mode quick --kill-exercise --rss-budget-mb 384 --unattended`（与 ci.yml soak 步同款单源） |
 | flaky-probe（nightly 双跑腿）            | 同 commit 连跑两次 `npm test`——任一红即 CI 同款告警形                                                                       |
@@ -135,7 +136,7 @@ src/
                         memory mcp lsp browser webui sdk obs issue credentials
 packages/
   berry-agent-sdk/      类型化 SDK 客户端包（stdio/HTTP 两传输）
-tools/                  门禁检查器族（check-topology / check-api / emit-api-decls）
+tools/                  门禁检查器族（check-topology / check-api / check-vocab / check-hook-coverage / check-public-docs；emit-api-decls 属构建链）
 docs/                   公开文档面（本六册，含 aggregators）
 ```
 

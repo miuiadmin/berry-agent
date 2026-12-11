@@ -228,8 +228,8 @@ Los seis volúmenes están escritos actualmente en chino:
 ```bash
 npm install
 npm run typecheck       # barrera 1: tsc --noEmit
-npm test                # barrera 2: vitest run
-npm run lint:topology   # barrera 3: DAG de módulos + snapshot de API + vocabulario
+npm test                # barrera 2: vitest run en dos fases (proyectos paralelos primero, timing al final)
+npm run lint:topology   # barrera 3: DAG de módulos + snapshot de API + vocabulario + cobertura de hooks + estructura de docs públicos
 npm run format:check    # barrera 4: prettier
 npm run build           # cadena de build (webui → tsc → snapshot de declaraciones API)
 ```

@@ -217,8 +217,8 @@ graph TD
 ```bash
 npm install
 npm run typecheck       # 게이트 1: tsc --noEmit
-npm test                # 게이트 2: vitest run
-npm run lint:topology   # 게이트 3: 모듈 DAG + API 스냅샷 + 어휘 게이트
+npm test                # 게이트 2: 2단계 vitest run (병렬 프로젝트 먼저, timing 마지막)
+npm run lint:topology   # 게이트 3: 모듈 DAG + API 스냅샷 + 어휘 + 훅 커버리지 + 공개 문서 구조 검사
 npm run format:check    # 게이트 4: prettier
 npm run build           # 빌드 체인 (webui → tsc → API 선언 스냅샷)
 ```

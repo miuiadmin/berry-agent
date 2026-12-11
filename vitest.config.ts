@@ -16,7 +16,8 @@ const TIMING_TRACK_FILES = [
 ] as const;
 
 /**
- * 测试配置（07 篇 §2.3 / §7.5）——批 18a-2 起 projects 双轨：
+ * 测试配置（07 篇 §2.3 / §7.5）——批 18a-2 起 projects 双轨，2026-12-11 三轨批
+ * 增 timing 轨（现行三轨：node / timing / webui-client）：
  * - **node 轨**（既有全量）：测试文件与被测模块同目录（src/<模块>/*.test.ts），
  *   只覆盖本模块与跨 contracts 的公开面；分层纪律：单元纯逻辑 → 组合根
  *   全栈（mock 只停模型层）。setupFiles 钉扎数据目录（tools/vitest-setup.mjs）：
@@ -43,7 +44,7 @@ export default defineConfig({
       {
         // v5 起内联 project 缺省继承根 test 块（extends 缺省翻 true——v4 时代
         // 不继承）；显式 extends: false 锁 v4 形轨隔离：根级未来加钩子
-        // （setupFiles/globalSetup 等）不静默波及本轨——双轨各自显式自持
+        // （setupFiles/globalSetup 等）不静默波及本轨——各轨各自显式自持
         // （批 18a-2 双轨分立设计意图书面化，sweep22 vitest5-inline-inherit）。
         extends: false,
         test: {

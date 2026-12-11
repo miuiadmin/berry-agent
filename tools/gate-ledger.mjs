@@ -135,10 +135,10 @@ export function parseTypecheckIds(stepResults) {
  * test 腿解析：抽失败测试文件路径。vitest 失败摘要两种文件粒度行都捕：
  *   `FAIL |tag| <file>`（失败用例归属行）与 `❯ |tag| <file>`（失败文件汇总行）。
  * 为什么 id 粒度是文件而非用例：文件 = 回归锁语义（立题档拍板——用例名含
- * 中文/变量，作 id 不稳）。`|tag|` 是 vitest 的 project 标签（本仓双轨
- * |node| 与 |webui-client|——2026-11-10 实测：webui-client 轨失败行同样带
- * 标签，只锚 |node| 会整轨漏捕降级到 unparsed 哨兵），故按标签字符集泛化
- * `\|[\w-]+\|`——新增第三轨自动覆盖，不随 vitest.config 漂移。
+ * 中文/变量，作 id 不稳）。`|tag|` 是 vitest 的 project 标签（本仓三轨
+ * |node| / |webui-client| / |timing|——2026-11-10 实测：webui-client 轨失败
+ * 行同样带标签，只锚 |node| 会整轨漏捕降级到 unparsed 哨兵），故按标签字符集
+ * 泛化 `\|[\w-]+\|`——新增轨自动覆盖，不随 vitest.config 漂移。
  * 标签锚必须保留：失败详情的堆栈行 `❯ <file>:行:列` 以 ❯ 开头但**无标签**
  * （实测形态），去锚即误捕。skip-only 文件行前缀是 `✓` 非 `❯`（实测），
  * 零失败文件不会经 ❯ 支混入。`❯`/`FAIL` 形可能带 `:行:列` 尾巴，剥掉归一；

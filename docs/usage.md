@@ -50,10 +50,10 @@ node dist/src/host/main.js --help
 
 ```bash
 npm rm -g berry-agent        # 程序（源码形态删除 clone 目录即可）
-rm -rf ~/.berry-agent/       # 数据目录——含记忆/会话历史/已安装插件，删除不可恢复
+rm -rf ~/.berry-agent/       # 数据目录——默认路径；重定位过的换成 --data-dir / BERRY_AGENT_DATA_DIR 所指，删除不可恢复
 ```
 
-数据目录不会随程序卸载删除——内含记忆/会话历史/凭证盒（加密存储 + `secret.key` 加密钥，两者同在才可解密）/已安装插件；如需保留记忆，删除前请先在 TUI 内执行 `/memory-export` 导出。交互式卸载（带确认与指引）可用卸载脚本：
+数据目录不会随程序卸载删除——内含记忆/会话历史/凭证盒（加密存储 + `secret.key` 加密钥，两者同在才可解密）/已安装插件；如需保留记忆，删除前请先在 TUI 内执行 `/memory-export` 导出。交互式卸载（带确认与指引）可用卸载脚本（数据目录重定位过的用 `--data-dir <path>` 点名，或先导出 `BERRY_AGENT_DATA_DIR`）：
 
 ```bash
 curl -fsSL -o uninstall.sh https://raw.githubusercontent.com/miuiadmin/berry-agent/main/scripts/uninstall.sh
@@ -104,7 +104,7 @@ export BERRY_AGENT_MODEL=anthropic/claude-opus-5   # 或覆盖任意已注册 pr
 
 API key 不入 `settings.json`——凭证行走凭证盒：`/setup` 向导录入，或 `berry credentials add <渠道id> <key> --model-provider <渠道id>`。手编 `settings.json` 下次启动生效（例外：与插件注册的运行时 provider id 重名的渠道条目重启同样拒注不生效——须换 id；占用判据三腿见上表）；`/setup` 路径当场注册即生效（两层同写，缺一即有「重启丢配置」或「当场不可用」假象——向导路径两层都写）。
 
-配置状态一键全见（含从聚合器接入时的排障）：`berry models status`——零装配只读，报数据目录与来源（env 覆盖还是默认 `~/.berry-agent`）、settings 在场与否与读侧告警、每个自定义渠道的协议/地址/模型数/凭证绑定态/注册态（含读侧丢条与撞内置 id 拒注形）、生效模型与来源（`BERRY_AGENT_MODEL` > `defaultModel` > 随包常量）及其可用性判定（不可用时给出与对话失败时同一套指路）、官方渠道凭证就绪点名与下一步建议。输出不含任何凭证值。`--json` 输出同一结构化形，hapi 类聚合端可在拉起 berry 子进程前后用它核对「子进程将看到什么配置」。示例：
+配置状态一键全见（含从聚合器接入时的排障）：`berry models status`——零装配只读，报数据目录与来源（`--data-dir` > `BERRY_AGENT_DATA_DIR` > 默认 `~/.berry-agent`）、settings 在场与否与读侧告警、每个自定义渠道的协议/地址/模型数/凭证绑定态/注册态（含读侧丢条与撞内置 id 拒注形）、生效模型与来源（`BERRY_AGENT_MODEL` > `defaultModel` > 随包常量）及其可用性判定（不可用时给出与对话失败时同一套指路）、官方渠道凭证就绪点名与下一步建议。输出不含任何凭证值。`--json` 输出同一结构化形，hapi 类聚合端可在拉起 berry 子进程前后用它核对「子进程将看到什么配置」。示例：
 
 ```bash
 berry models status            # 人读行文
@@ -114,7 +114,7 @@ berry models test newapi       # 渠道连通探针（裸 id = 目录首模型�
 berry models set newapi/glm-5.4   # 记默认模型（不可解析会被拒并指路）
 ```
 
-`models` 清单可从网关发现（不必逐个手填）：`berry models discover <渠道id>` 拉 `GET {baseUrl}/models` 并打印差异（新增 = 网关有、清单未收录；缺失 = 清单已收录、网关未返回——保留不删）；核对无误加 `--apply` 把新增模型并入 `customProviders` 的 `models` 清单（手编的兄弟条目与条目内其余键逐键保留；重启后生效）。鉴权走凭证表绑定行（`--model-provider` 录入位）——key 不写 `settings.json`、不进渠道 `headers`。CLI 发现只支持 OpenAI 兼容渠道（`protocol: openai-completions`）；向导可通过「从网关注入模型清单」拉取后勾选。发现命令读取本次 `BERRY_AGENT_DATA_DIR` 指向的配置及凭证；从聚合器接入时，请核对它和 ACP 进程使用的是否为同一个目录。网关不可达、返回错误状态、响应格式不符或超时，命令会说明原因并以状态码 1 退出。示例：
+`models` 清单可从网关发现（不必逐个手填）：`berry models discover <渠道id>` 拉 `GET {baseUrl}/models` 并打印差异（新增 = 网关有、清单未收录；缺失 = 清单已收录、网关未返回——保留不删）；核对无误加 `--apply` 把新增模型并入 `customProviders` 的 `models` 清单（手编的兄弟条目与条目内其余键逐键保留；重启后生效）。鉴权走凭证表绑定行（`--model-provider` 录入位）——key 不写 `settings.json`、不进渠道 `headers`。CLI 发现只支持 OpenAI 兼容渠道（`protocol: openai-completions`）；向导可通过「从网关注入模型清单」拉取后勾选。发现命令读取本次 `--data-dir` / `BERRY_AGENT_DATA_DIR` 指向的配置及凭证（旗标优先）；从聚合器接入时，请核对它和 ACP 进程使用的是否为同一个目录。网关不可达、返回错误状态、响应格式不符或超时，命令会说明原因并以状态码 1 退出。示例：
 
 ```bash
 berry models discover my-gateway            # 纯读：看差异，不动 settings.json
@@ -145,7 +145,7 @@ berry [命令] [旗标]
 
 退出码四档：**0** 成功（含诚实空——空清单/零命中非失败）/ **1** 执行失败 / **2** 环境态误用（用法错、TUI 在非交互环境）/ **130** 中止（run aborted——SIGINT 协作中止，「取消 ≠ 出错」脚本可判别）。
 
-通用旗标：`--data-dir <path>` **全入口通用**（TUI / run / serve 三态 / status·stop / mcp 及其管理族 / acp / dump-config / plugins / marketplace / sessions / credentials / models / doors / upgrade 都收）——数据目录逐次显式位，优先于 `BERRY_AGENT_DATA_DIR`；同一目录同一时刻只容一个活跃进程，**要并行开多个实例就各用各的目录**（`berry --data-dir ~/.berry-agent-2`）；缺值或以 `--` 起头即用法错退 2，裸 `--` 之后的内容不再提取。`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/models/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
+通用旗标：`--data-dir <path>` **全入口通用**（TUI / run / serve 三态 / status·stop / mcp 及其管理族 / acp / dump-config / plugins / marketplace / sessions / credentials / models / doors / upgrade 都收）——数据目录逐次显式位，优先于 `BERRY_AGENT_DATA_DIR`；同一目录同一时刻只容一个活跃进程，**要并行开多个实例就各用各的目录**（`berry --data-dir ~/.berry-agent-2`）；缺值或以 `--` 起头即用法错退 2，裸 `--` 之后的内容不再提取。`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/models/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp / acp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
 
 ### 命令名与包名
 
@@ -576,7 +576,7 @@ berry marketplace remove <市场名>     # 移除源（连同缓存目录清理�
 | 变量                                    | 作用                                                                                                                                                                                                                                    | 默认                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | `BERRY_AGENT_MODEL`                     | 覆盖默认模型                                                                                                                                                                                                                            | `anthropic/claude-sonnet-5` |
-| `BERRY_AGENT_DATA_DIR`                  | 数据目录（逐次可用 `--data-dir <path>` 覆盖，旗标优先）                                                                                                                                                                                  | `~/.berry-agent`            |
+| `BERRY_AGENT_DATA_DIR`                  | 数据目录（逐次可用 `--data-dir <path>` 覆盖，旗标优先）                                                                                                                                                                                 | `~/.berry-agent`            |
 | `BERRY_AGENT_DB_PATH`                   | 库文件路径（独立梯子——重定向库文件而不动数据目录）                                                                                                                                                                                      | `<数据目录>/sessions.db`    |
 | `BERRY_AGENT_LOG_LEVEL`                 | 日志级别：error / warn / info / debug / silent                                                                                                                                                                                          | `info`                      |
 | `BERRY_AGENT_TUI_ANIMATIONS`            | TUI 动效逐次开关：`0\|1`（env 胜 settings.json `animations` 键——见「用户设置」；坏值警告后走持久键）                                                                                                                                    | 未设（走 settings.json）    |
