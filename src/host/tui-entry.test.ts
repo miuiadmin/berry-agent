@@ -6935,6 +6935,13 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     await until(() => rig.io.output.includes(FOOTER_READY));
     rig.io.columns = 240; // 加宽——回执携全路径，macOS 临时根下 100 列即硬折行（全文匹配须单行）
     rig.io.emitResize();
+    // resize 帧静默位（tui-entry 计数 +1 假红两 sighting 定谳——12-09 夜跑
+    // B10 同族 + coverage 插桩慢执行）：resize 触发全帧重画 + 75ms 权威重建，
+    // 慢执行下重建帧可晚于紧随取值落帧——「会话零触碰」计数基线被迟到帧
+    // 多算一行。先跨 75ms 权威重建窗、再等一拍等长（无在飞帧）才取基线。
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    let stableLen = rig.io.output.length;
+    await until(() => rig.io.output.length === stableLen, 3_000);
     const oldShort = titleShorts(rig.io.output).at(-1)!;
     // 目标非目录：文件路径 → 错误行「无法切换：…」+ 会话零触碰（title 不变）
     const filePath = join(target, 'not-a-dir.txt');
