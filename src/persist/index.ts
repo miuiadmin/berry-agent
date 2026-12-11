@@ -27,12 +27,14 @@ export {
 } from './paths.js';
 export {
   SECRET_KEY_BASENAME,
+  SECRET_KEY_LENGTH,
   loadOrCreateSecretKey,
   loadSecretKey,
   encryptSecret,
   decryptSecret,
   ephemeralSecretKey,
 } from './secret-box.js';
+export type { SecretKeyLoad } from './secret-box.js';
 export {
   FIRST_QUESTION_SUMMARY_MAX_CHARS,
   openStore,

@@ -21,6 +21,7 @@ import {
   loadOrCreateSecretKey,
   loadSecretKey,
   SECRET_KEY_BASENAME,
+  SECRET_KEY_LENGTH,
 } from './secret-box.js';
 import { APPLICATION_ID, CANONICAL_DDL, SCHEMA_VERSION } from './schema.js';
 
@@ -438,7 +439,8 @@ export interface OpenStoreReadonlyOptions {
 
 /**
  * 只读开库（契约见 OpenStoreReadonlyOptions 头注）：undefined = 只读面不可用
- * （密钥缺席 ∨ 打开失败——两形都由调用方如实呈报，不静默降级）。
+ * （密钥缺席 / 坏长度 / 只读打开失败——**三形**都由调用方如实呈报，不静默降级；
+ * 前两形 warn 分句对症指路〔终审 M1〕）。
  */
 export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | undefined {
   const warn = options.warn ?? ((message) => console.error(message));
@@ -455,7 +457,7 @@ export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | un
       );
     } else {
       warn(
-        `[persist] 凭证密钥坏长度（${join(dataDir, SECRET_KEY_BASENAME)}：${secretLoad.length} 字节 ≠ 32）——` +
+        `[persist] 凭证密钥坏长度（${join(dataDir, SECRET_KEY_BASENAME)}：${secretLoad.length} 字节 ≠ ${SECRET_KEY_LENGTH}）——` +
           '移除该密钥文件并重录凭证可恢复（开进程不修复——写开路径将拒开）',
       );
     }

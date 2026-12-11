@@ -892,8 +892,10 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
         }),
       );
     }
-    // 绑定行种在 B（process env 指向 A——修前 test 的 settings 腿读 A、
-    // 此处渠道缺席退 1；新梯子两腿同 B、探针可达）
+    // 绑定行种在 B（process env 指向 A——修前 test 独留 process 梯子：settings
+    // 腿与密钥/绑定腿都落到 A、A 无 secret.key → 只读库不可用 → 「没有可用
+    // API key」退 1；新梯子两腿同 B、探针可达〔微审 N4：失效机理在绑定腿
+    // 非渠道缺席——A/B 两目录都定义了渠道〕）
     const seeded = await runCredentialsEntry(
       { sub: 'add', name: 'newapi-key', value: 'sk-ladder-b-4', modelProvider: 'newapi' },
       { dataDir: dirB, dbPath: join(dirB, 'sessions.db'), writeOut: () => {}, writeErr: () => {} },
@@ -958,7 +960,7 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
       expect(code).toBe(0);
       expect(jsonCode).toBe(0);
       const errText = errLines.join('\n');
-      expect(errText).toContain('内存库无持久绑定可读'); // 如实 warn（终审 M2——修前静默）
+      expect(errText).toContain('（内存库）——无持久绑定可读'); // 如实 warn（终审 M2——修前静默；N3 归因去 env 钉死）
       expect(errText).not.toContain('只读打开失败'); // 不误报内存库「打开失败」
       expect(out.join('\n')).toContain('凭证库不在场'); // 修前：撞名文件 + 密钥在场 → 幻影库 dbAvailable:true
       expect((JSON.parse(jsonOut.join('\n')) as { dbAvailable: boolean }).dbAvailable).toBe(false);

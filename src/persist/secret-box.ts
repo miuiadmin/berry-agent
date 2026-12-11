@@ -21,8 +21,8 @@ import { dataFilePath, repairFileMode } from './paths.js';
 /** 密钥文件名（数据目录内） */
 export const SECRET_KEY_BASENAME = 'secret.key';
 
-/** 密钥长度（AES-256 位） */
-const SECRET_KEY_LENGTH = 32;
+/** 密钥长度（字节——AES-256；导出供跨文件 warn 文案单源引用） */
+export const SECRET_KEY_LENGTH = 32;
 
 /** GCM 推荐 iv 长度（12 字节） */
 const IV_LENGTH = 12;
