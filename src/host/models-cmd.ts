@@ -246,7 +246,8 @@ async function runDiscover(
     // 腿双协议既有面承接 anthropic 渠道）
     err(
       `渠道 "${channel}" 的协议是 ${String(first.protocol)}——发现面只支持 openai 兼容渠道` +
-        `（protocol 须为 openai-completions）；Anthropic 兼容渠道用 /setup 向导的模型清单拉取`,
+        `（protocol 须为 openai-completions）；Anthropic 兼容渠道用 /setup 向导的模型清单拉取，` +
+        `headless 场景手编 settings.json 的 customProviders.${channel}.models`,
     );
     return 1;
   }

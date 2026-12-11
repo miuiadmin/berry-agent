@@ -415,7 +415,7 @@ function parseJsonColumn(raw: string, where: string): unknown {
  * @returns 就绪的 Store（调用方负责 close——退出 checkpoint 编舞在 close 内）
  */
 /**
- * 只读开库面（2026-12-11 模型配置对抗审查清偿批——05 §537「只读诊断例外」
+ * 只读开库面（2026-12-11 模型配置对抗审查清偿批——05 §6.6「只读诊断例外」
  * 条款的具体契约承载）：
  * - readonly 连接（不建目录、不跑迁移链、不修文件权限、不以 loadOrCreate 造
  *   密钥、不开活跃标记）；
@@ -445,8 +445,19 @@ export interface OpenStoreReadonlyOptions {
 export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | undefined {
   const warn = options.warn ?? ((message) => console.error(message));
   const dataDir = options.dataDir ?? resolveDataDir();
-  const secretLoad =
-    options.secretKey !== undefined ? ({ kind: 'key', key: options.secretKey } as const) : loadSecretKey(dataDir);
+  // 密钥读取包 try（冷读 N2 清偿）：EACCES 等极端读取错修前穿透到调用方顶层
+  // catch——退 1 兑现但文案走错面；只读面边界内折 warn + undefined
+  let secretLoad: ReturnType<typeof loadSecretKey>;
+  try {
+    secretLoad =
+      options.secretKey !== undefined ? ({ kind: 'key', key: options.secretKey } as const) : loadSecretKey(dataDir);
+  } catch (err) {
+    warn(
+      `[persist] 凭证密钥只读读取失败（${join(dataDir, SECRET_KEY_BASENAME)}）：` +
+        `${err instanceof Error ? err.message : String(err)}——绑定态按未初始化呈报`,
+    );
+    return undefined;
+  }
   if (secretLoad.kind !== 'key') {
     // 密钥两形分立指路（终审 M1 清偿——修前合一文案「开一次 berry 即恢复」
     // 对坏长度形是错误指路：写开路径 loadOrCreateSecretKey 会 fail-loud 拒开）

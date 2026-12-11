@@ -878,6 +878,29 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
     }
   });
 
+  it('discover anthropic 协议拒文含 headless 手编出路（冷读 M3——修前只指 /setup 死指路）', async () => {
+    const dataDir = join(dir, 'anproto');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          an: { protocol: 'anthropic-messages', baseUrl: 'https://an.example.com', models: ['claude-x'] },
+        },
+      }),
+    );
+    const errLines: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'discover', channel: 'an', apply: false },
+      { dataDir, dbPath: join(dir, 'an.db'), writeOut: () => {}, writeErr: (t) => errLines.push(t), env: {} },
+    );
+    expect(code).toBe(1);
+    const text = errLines.join('\n');
+    expect(text).toContain('只支持 openai 兼容渠道');
+    expect(text).toContain('/setup 向导');
+    expect(text).toContain('手编 settings.json 的 customProviders.an.models'); // headless 可达出路（修前缺）
+  });
+
   it('test 动词目录梯子同族统一（终审 M3——修前独留 process env 梯子，settings 腿与库腿可跨目录）', async () => {
     const dirA = join(dir, 'test-ladder-a');
     const dirB = join(dir, 'test-ladder-b');

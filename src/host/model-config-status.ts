@@ -337,7 +337,7 @@ export function modelConfigStatusJson(status: ModelConfigStatus): string {
 }
 
 /**
- * 库文件在场探测 + 只读开库（2026-12-11 对抗审查清偿批——05 §537「只读诊断
+ * 库文件在场探测 + 只读开库（2026-12-11 对抗审查清偿批——05 §6.6「只读诊断
  * 例外」兑现）：persist `openStoreReadonly`（不迁移不修权限不造密钥；密钥
  * 缺席或只读打开失败返 undefined——绑定态按未初始化如实呈报，**不降级为
  * 写开**：诊断面不得触碰被诊断物）。库文件缺席同样返 undefined（零创建）。
