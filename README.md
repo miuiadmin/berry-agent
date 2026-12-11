@@ -226,7 +226,7 @@ All six volumes are currently written in Chinese:
 ```bash
 npm install
 npm run typecheck       # gate 1: tsc --noEmit
-npm test                # gate 2: vitest run
+npm test                # gate 2: two-phase vitest run (parallel tracks first, timing track last)
 npm run lint:topology   # gate 3: module DAG + API snapshot + vocabulary gates
 npm run format:check    # gate 4: prettier
 npm run build           # build chain (webui → tsc → API declaration snapshot)
