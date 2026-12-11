@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -52,4 +54,50 @@ test('better-sqlite3 零安装脚本旗标（prebuildify 形——原生件核�
   expect(entry.hasInstallScript, 'better-sqlite3 须保持 prebuildify 形（升级换代时此红 = 承诺破位需复审）').not.toBe(
     true,
   );
+});
+
+// 卸载脚本的数据目录解析回归锁（2026-12-11 遗漏审计批）：
+// 宿主各入口都收 --data-dir（全入口通用旗标，优先于 BERRY_AGENT_DATA_DIR），
+// 卸载脚本原先只读 env——换过目录的用户按默认路径清理会扑空、数据留在原地
+// 而脚本报「无需清理」。修前红：本测试在旧脚本上「--data-dir 优先」用例必红
+// （实际清理的是默认目录、临时目录仍在）。
+test('uninstall.sh 数据目录解析与宿主同序（--data-dir 优先 / env 兜底 / 缺值用法错）', () => {
+  const script = path.join(repoRoot, 'scripts/uninstall.sh');
+  const root = mkdtempSync(path.join(tmpdir(), 'berry-uninstall-'));
+  // PATH 收窄到系统目录：确保 command -v berry / berry-agent 不命中真实全局
+  // 安装（本测试只验解析与确认段，绝不碰真装机/真数据目录）。
+  const baseEnv = { ...process.env, HOME: root, PATH: '/usr/bin:/bin' };
+  delete baseEnv.BERRY_AGENT_DATA_DIR;
+  const makeDir = (name) => {
+    const dir = path.join(root, name);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const run = (args, input, env = baseEnv) => spawnSync('/bin/sh', [script, ...args], { env, input, encoding: 'utf8' });
+  try {
+    // ① --data-dir 优先于 env：确认 y 即删除点名目录
+    const byFlag = makeDir('by-flag');
+    const r1 = run(['--data-dir', byFlag], 'y\n');
+    expect(r1.status).toBe(0);
+    expect(existsSync(byFlag)).toBe(false);
+
+    // ② 确认 n 保留点名目录
+    const keep = makeDir('keep');
+    const r2 = run(['--data-dir', keep], 'n\n');
+    expect(r2.status).toBe(0);
+    expect(existsSync(keep)).toBe(true);
+
+    // ③ 无旗标时 env 兜底不回归
+    const byEnv = makeDir('by-env');
+    const r3 = run([], 'y\n', { ...baseEnv, BERRY_AGENT_DATA_DIR: byEnv });
+    expect(r3.status).toBe(0);
+    expect(existsSync(byEnv)).toBe(false);
+
+    // ④ 缺值 / 以 -- 起头的值 / 未知参数 = 用法错退 2（与宿主 CLI 同判）
+    expect(run(['--data-dir'], '').status).toBe(2);
+    expect(run(['--data-dir', '--oops'], '').status).toBe(2);
+    expect(run(['--bogus'], '').status).toBe(2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

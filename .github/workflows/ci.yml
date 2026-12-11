@@ -20,10 +20,13 @@
 #
 # - 四问评估落地三件（2026-09-15 W1 簇）：
 #   ① job 级 timeout-minutes 全覆盖——挂死不再烧满 runner 缺省 6h 配额；
-#     定值自实测时长定量级帽（绿跑 34881738624：repo-files 6s /
+#     定值自实测时长定量级帽（2026-09-15 首测 run 34881738624：repo-files 6s /
 #     install-script 12s / audit 7s / format 31s / typecheck 26s / test
-#     ubuntu 1m47s·macos 1m39s / lint 32s / release-drill 2m38s），约 4-10x
-#     余量；
+#     ubuntu 1m47s·macos 1m39s / lint 32s / release-drill 2m38s）；
+#     2026-12-11 两段式批后重测（run 48768990294 绿跑）：test ubuntu 6m06s /
+#     macos 7m13s / coverage 6m18s / release-drill 15m00s / build 29s /
+#     flaky-probe 单跑约 6min——test / release-drill / flaky-probe 三帽随之上调
+#     （20 / 30 / 25min，约 2-3x 余量；见各 job 行内注）；
 #   ② coverage 收集 job——v8 provider + text/json-summary 双出口 +
 #      actions/upload-artifact 归档（不接第三方服务；阈值门禁未拍板不入，
 #      先收集后立线）；
@@ -36,15 +39,15 @@
 #      表达零风险）。
 #
 # Node 版本单源（研究档 E4）：全部 setup-node 一律 node-version-file: .nvmrc
-# （根 .nvmrc 内容 24；CI 治理批后共十处——原八处 + coverage-weekly/flaky-probe
-# 两新 job）——版本换代只改 .nvmrc 一处，CI 实测面与本地 nvm use
+# （根 .nvmrc 内容 24；CI 治理批后共十一处——原八处 + coverage-weekly/flaky-probe
+# 两新 job + build〔2026-12-11 build 批〕）——版本换代只改 .nvmrc 一处，CI 实测面与本地 nvm use
 # 同源；engines >=24 是安装下限，CI 实测面钉 24.x（docs/development.md 环境节）。
 #
 # - CI 治理批（2026-09-16，研究档 E2-E8/C4'/C5'）：
 #   coverage 周序列留档（周一 03:41 UTC 独立 cron——三百分比追加 pinned
 #   issue，只立趋势不动阈值）+ flaky-probe 夜间双跑腿（同 commit 连跑两次
 #   全量测试，红时 label 查重开 issue——抖动信号有人收）+ Node 版本单源
-#   .nvmrc（全部 setup-node node-version-file——十处）+ PR 模板入配套面在场锁六件
+#   .nvmrc（全部 setup-node node-version-file——十一处）+ PR 模板入配套面在场锁六件
 #   （.github/*.md 出 paths-ignore——配套面删清须有 CI 可见性）+ soak
 #   --unattended 无人值守三腿（判据单源 tools/soak-verdict.mjs）。
 #
@@ -59,10 +62,11 @@
 # 必检列治理注记（批 D E1 立项；2026-09-17 E1 落地终态）：分支保护真源
 # 在 GitHub 仓库设置（branches/dev/protection），CI 文件改不动它。必检列
 # 现为八 context（typecheck / test (ubuntu-latest) / test (macos-latest) /
-# lint / format / repo-files / install-script / audit，strict 已开）——
-# 覆盖 CI 全部 PR 阻断 job（soak / coverage / flaky-probe / coverage-weekly
-# 为 nightly/周检腿，有意不入必检）。后续改必检列经 administration 写权
-# API（gh OAuth token 对该写面可能恒 404——面不可见非拒绝，须 classic PAT
+# lint / format / repo-files / install-script / audit，strict 已开；2026-12-11
+# 经 API 复核）。build 与 coverage 也是 push/PR 级 job 但当前不在必检列
+# （build 于 2026-12-11 建 job，待经 API 增列）；nightly 腿 = soak / flaky-probe，
+# 周检腿 = coverage-weekly——三者有意不入必检。后续改必检列经 administration
+# 写权 API（gh OAuth token 对该写面可能恒 404——面不可见非拒绝，须 classic PAT
 # repo 权或 fine-grained administration:write；或网页 Settings → Branches
 # 手工改）。
 # 用 PUT 子资源端点（只覆写必检列一面，不碰 enforce_admins 等其余保护字段；
@@ -186,7 +190,7 @@ jobs:
     # 维护者在 dev 直推即触发
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # 实测 2m38s——内嵌四门禁全量彩排，余量给冷缓存 npm ci
+    timeout-minutes: 30 # 实测 15m00s（两段式后，2026-12-11）——内嵌四门禁全量彩排，余量给冷缓存 npm ci
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -225,7 +229,7 @@ jobs:
   typecheck:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # 实测 26s——tsc 三连
+    timeout-minutes: 10 # 实测 49s——tsc 三连（2026-12-11）
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -243,7 +247,7 @@ jobs:
   build:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # 实测本地秒级 + npm ci 后分钟级
+    timeout-minutes: 10 # 实测 29s（2026-12-11 绿跑）——含 npm ci 后分钟级
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -262,7 +266,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15 # 实测 ubuntu 1m47s / macos 1m39s——含 npm ci + apt 装腿
+    timeout-minutes: 20 # 实测 ubuntu 6m06s / macos 7m13s（两段式，2026-12-11）——含 npm ci + apt 装腿
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -292,7 +296,7 @@ jobs:
   coverage:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # test 面 1m47s + 插桩开销约 2x 估
+    timeout-minutes: 20 # 实测 6m18s（两段式后，2026-12-11；含插桩 + 装腿）
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -460,13 +464,14 @@ jobs:
   # 同 commit 连跑两次全量 npm test，双绿 = 该夜无 flaky 信号；任一红 = 开
   # issue（label 查重）——同 commit push CI 绿而夜间红 = 抖动信号，先本地
   # 单跑复核再定位（失真源登记册纪律，docs/development.md）。不设 vitest
-  # retry——重试会吃掉 flaky 信号本身。timeout 15min = test 面 2 倍 + 装腿。
+  # retry——重试会吃掉 flaky 信号本身。timeout 25min = 两段式 test 单跑约
+  # 6min × 2 + 装腿（2026-12-11 实测合计 11m35s，留约 2x 余量）。
   # 双 cron 并存，if 钉 github.event.schedule 判别——周跑不误触本档。夜间
-  # 每日 +1 次全量测试跑（约 2min ubuntu）额度影响可忽略。
+  # 每日 +1 次全量测试跑（两段式后约 6min ubuntu）额度影响可忽略。
   flaky-probe:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '23 19 * * *')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       issues: write
     steps:
@@ -526,7 +531,7 @@ jobs:
   lint:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # 实测 32s
+    timeout-minutes: 10 # 实测 31s
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -539,7 +544,7 @@ jobs:
   format:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # 实测 31s
+    timeout-minutes: 10 # 实测 45s（2026-12-11）
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

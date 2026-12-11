@@ -195,8 +195,8 @@ graph TD
 ```bash
 npm install
 npm run typecheck       # 门禁一：tsc --noEmit
-npm test                # 门禁二：vitest run
-npm run lint:topology   # 门禁三：模块 DAG + API 快照 + 词汇查项门禁
+npm test                # 门禁二：两段式 vitest run（并行轨先收口、timing 轨独立进程后跑）
+npm run lint:topology   # 门禁三：模块 DAG + API 快照 + 词汇查项 + 钩子覆盖 + 公开文档结构查项
 npm run format:check    # 门禁四：prettier 检查
 npm run build           # 构建链（webui → tsc → API 声明快照）
 ```

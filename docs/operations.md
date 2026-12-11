@@ -10,15 +10,15 @@
 | --------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sessions.db`         | 主库（SQLite） | 会话/事件/FTS/记忆/定时任务/目标全在这一个文件；0600 权限自检修复。`BERRY_AGENT_DB_PATH` 三级梯子可独立重定向（重定向库文件不动数据目录其余件）                                                                                                                       |
 | `secret.key`          | 加密钥         | 凭证加密钥——**与主库同备份或都不备**（钥失配即旧凭证不可解）                                                                                                                                                                                                          |
-| `active.json`         | 单活跃机标记   | `{ pid, startedAt }`；启动即写，pid 死自动接管                                                                                                                                                                                                                        |
+| `active.json`         | 单活跃机标记   | `{ pid, startedAt, processStartMarker }`；启动即写，pid 死或 pid 被系统复用（启动指纹不符）自动接管                                                                                                                                                                   |
 | `enabled.yaml`        | 启用清单       | 插件启用面（见[下文](#启用清单-enabledyaml)）                                                                                                                                                                                                                         |
 | `plugins/ledger.json` | 安装账本       | 装了什么（与 enabled.yaml「要什么」两账两名对仗）                                                                                                                                                                                                                     |
-| `plugins/<id>/`       | 插件文件         | 磁盘插件包体                                                                                                                                                                                                                                                          |
-| `skills/`             | 用户技能层     | SKILL.md 目录（六位发现层第二位——发现层序列单源见[使用指南](./usage.md)「技能与记忆」节）                                                                                                                                                                              |
+| `plugins/<id>/`       | 插件文件       | 磁盘插件包体                                                                                                                                                                                                                                                          |
+| `skills/`             | 用户技能层     | SKILL.md 目录（六位发现层第二位——发现层序列单源见[使用指南](./usage.md)「技能与记忆」节）                                                                                                                                                                             |
 | `agents/`             | 用户子代理层   | frontmatter 子代理定义目录（四位子代理发现层第二位）                                                                                                                                                                                                                  |
 | `tool-policy.json`    | 工具策略表     | 审批选 always 的工具+参数条目持久回写 + 用户手写 `deny` 主权硬拒条目（用户资产，非配置）；更名前的旧审批清单文件存在时自动升格读入、旧文件留置不动（机器永不写旧名）                                                                                                  |
 | `data/obs/rollup.db`  | 观测自管库     | core:obs 派生观测数据（可删——重建即恢复）                                                                                                                                                                                                                             |
-| `diagnostics/`        | 诊断包         | TUI `/feedback` 导出的反馈诊断包（`feedback-<时间戳>.md`——本机留存不上传；收集排障材料时可直接取用）                                                                                                                            |
+| `diagnostics/`        | 诊断包         | TUI `/feedback` 导出的反馈诊断包（`feedback-<时间戳>.md`——本机留存不上传；收集排障材料时可直接取用）                                                                                                                                                                  |
 | `crash.log`           | 崩溃取证       | 崩溃路径先写一行再退；排障第一站                                                                                                                                                                                                                                      |
 | `serve/`              | 常驻宿主足迹   | daemon 形三件：`daemon.pid`（pid 登记——status/stop 消费）/ `daemon.sock`（unix sock 默认接入点）/ `daemon.log`（stderr 重定向日志——**daemon 形自动生成 token 的明文披露位**，敏感读集成员）；目录常态可缺席、`berry serve --daemon` 启动才建、`berry serve stop` 清除 |
 
@@ -30,11 +30,14 @@
 # 停常驻宿主（如在运行）
 berry serve stop
 
+# 数据目录（默认 ~/.berry-agent；逐次 --data-dir 用过的换成该路径）
+data_dir="${BERRY_AGENT_DATA_DIR:-$HOME/.berry-agent}"
+
 # 整目录打包（主库 + 密钥 + 清单 + 技能一次全备）
-tar czf berry-agent-backup.tar.gz -C ~ .berry-agent
+tar czf berry-agent-backup.tar.gz -C "$(dirname "$data_dir")" "$(basename "$data_dir")"
 ```
 
-恢复 = 解包回原位。单活跃机标记 `active.json` 无需保真——恢复后首启若报「已有活跃进程」，确认无真进程在跑即重启自接管。
+恢复 = 解包回原位。单活跃机标记 `active.json` 无需保真——恢复后首启若报「已有活跃进程」，确认无真进程在跑即重启自接管。若曾用 `BERRY_AGENT_DB_PATH` 把库文件独立重定向到数据目录之外，主库不在上述打包内，需另行备份该文件（与 `secret.key` 同备份或都不备）。
 
 只备份对话历史：`sessions.db` 单文件即全量（事件流 + FTS 索引 + 投影派生物全在内库）。**不要**在进程运行中热拷贝 SQLite 文件——可能拷到撕裂态。
 

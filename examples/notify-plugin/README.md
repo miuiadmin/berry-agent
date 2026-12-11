@@ -139,5 +139,5 @@ node examples/notify-plugin/test/lifecycle.test.ts
 （终态在场 / 缺席两形）/ 双后端假发送器注入 + 失败降级。**发送缝**
 `__senders`（named export）是唯一测试替身位——SMTP 真腿与 Telegram
 fetch 真腿在测试全程零触达；node 直跑 / vitest / node:test 均可（宿主
-vitest 不收录 examples/**——模板文件不在宿主门禁内执行，本测试同样以
-node 直跑为准）。
+vitest 只点名收录 `examples/telegram-channel/test/**`——本件维持 node 直跑
+自持形，不在宿主门禁内执行，同 `vitest.config.ts` 的收录注）。

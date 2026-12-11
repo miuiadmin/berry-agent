@@ -12,7 +12,7 @@
 
 全仓 28 席模块单向 DAG（`npm run lint:topology` 执法——相对导入只走边表白名单，边表双向校验）。
 
-工程验收面：全量测试 7,000+ 用例随四门禁常绿（测试数随版本增长，现数以 CI 为真源）；发布走六道机器验收契约——门禁净树前置、registry 探测、包内容白名单、深对照幂等 + README 六语版本一致性、dist-tag 传播复核、tag 收口（`tools/release.mjs` 单源）。
+工程验收面：全量测试 14,700+ 用例随四门禁常绿（测试数随版本增长，现数以 CI 为真源）；发布走六道机器验收契约——门禁净树前置、registry 探测、包内容白名单、深对照幂等 + README 六语版本一致性、dist-tag 传播复核、tag 收口（`tools/release.mjs` 单源）。
 
 ### 宿主固定件 12（卸掉任一件，首启「问→做→守→存」循环断）
 
@@ -39,9 +39,9 @@
 | `core:skills`      | 技能装载（SKILL.md 双层结构、六位发现层、渐进披露、load_skill 按需装载〔节级寻址 / mode 行级过滤〕、skill_manage）                                                                                                            |
 | `core:web`         | 网络取数（fetch 工具 + ctx.fetch + SSRF 五卫生件）                                                                                                                                                                            |
 | `core:scheduler`   | 定时任务（jobs 表、抢占、`/tick`、cron 可选后端）                                                                                                                                                                             |
-| `core:goal`        | 目标续跑（goals 表族、计划态 fold、wake 双复位、预算双轨、达上限停靠-唤醒）                                                                                                                                                       |
+| `core:goal`        | 目标续跑（goals 表族、计划态 fold、wake 双复位、预算双轨、达上限停靠-唤醒）                                                                                                                                                   |
 | `core:subagent`    | 子代理（Job 注册表、provider 面、声明式物化）                                                                                                                                                                                 |
-| `core:checkpoint`  | 边界快照（修改前快照、blob 仓、`/rewind`）                                                                                                                                                                             |
+| `core:checkpoint`  | 边界快照（修改前快照、blob 仓、`/rewind`）                                                                                                                                                                                    |
 | `core:memory`      | 记忆（表族、合并/极性、注入两路、周期提取、导入导出）                                                                                                                                                                         |
 | `core:mcp`         | MCP 客户端桥（stdio JSON-RPC 手写最小桥）                                                                                                                                                                                     |
 | `core:lsp`         | LSP 客户端桥（Content-Length 帧、惰性实例、诊断回流）                                                                                                                                                                         |
@@ -69,14 +69,14 @@ bin (berry) → host/main
 
 要点：
 
-- **单活跃机**：同一数据目录同一时刻恰一活跃进程（`active.json` 标记 + pid 判活，死 pid 自动接管）；
+- **单活跃机**：同一数据目录同一时刻恰一活跃进程（`active.json` 标记携进程启动指纹——pid 判活，死 pid 或 pid 被系统复用〔指纹不符〕自动接管）；
 - **插件装载**：core: 注册表内置全启（例外 `core:issue`——默认无 `config` 即零装载）+ `enabled.yaml` 用户行覆盖；装载判据面含 API 版本治理门（manifest `api` 块 × 宿主 apiVersion 三色裁决——红即行级隔离拒载、core 件红即宿主 fail-loud 拒启）；Kahn 轮次按 `ctx.provide` 依赖解锁排序；装载失败三档（跳过 / 降级 / 拒启）分立；
 - **`:memory:` 同构纪律**：诊断命令与真实入口走同一装配序真源（`assembleHostStack`），防侧门件；
-- **退出码三态**：0 成功 / 1 执行失败 / 2 环境态误用（用法错、非 TTY）。
+- **退出码四档**：0 成功（含诚实空）/ 1 执行失败 / 2 环境态误用（用法错、非 TTY）/ 130 中止（run 协作中止——SIGINT，「取消 ≠ 出错」）。
 
 ## 会话与存储
 
-- **单库单文件**：`~/.berry-agent/sessions.db`（SQLite；`BERRY_AGENT_DB_PATH` 三级梯子可重定位），0600 权限自检；
+- **单库单文件**：`<数据目录>/sessions.db`（SQLite；数据目录默认 `~/.berry-agent`，`--data-dir` > `BERRY_AGENT_DATA_DIR` > 默认；库文件另走 `BERRY_AGENT_DB_PATH` 三级梯子可独立重定位），0600 权限自检；
 - **durable 事件流**：会话内 `seq` 单调、append-only；投影（transcript / todo / 快照）全是 fold 派生物——坏投影可由事件流重建；
 - **FTS**：`session_fts` 全文索引（trigram、bm25）跨会话检索——派生物不修不补，`sessions reindex` 重建即修复；
 - **fork**：边界快照分叉（种子事件只随种子走，活体优先事实源）；

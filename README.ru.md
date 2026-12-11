@@ -226,8 +226,8 @@ graph TD
 ```bash
 npm install
 npm run typecheck       # барьер 1: tsc --noEmit
-npm test                # барьер 2: vitest run
-npm run lint:topology   # барьер 3: DAG модулей + снапшоты API + лексика
+npm test                # барьер 2: vitest run в два этапа (параллельные проекты сначала, timing последним)
+npm run lint:topology   # барьер 3: DAG модулей + снапшоты API + лексика + покрытие хуков + структура публичных доков
 npm run format:check    # барьер 4: prettier
 npm run build           # цепочка сборки (webui → tsc → снапшот деклараций API)
 ```

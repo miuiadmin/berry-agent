@@ -3,7 +3,7 @@
 #
 # 用法（两段式——先落盘再执行）：
 #   curl -fsSL -o uninstall.sh https://raw.githubusercontent.com/miuiadmin/berry-agent/main/scripts/uninstall.sh
-#   sh uninstall.sh
+#   sh uninstall.sh [--data-dir <path>]
 #
 # 编舞：npm 全局卸载（源码形态打印指引）→ 数据目录清理（交互确认——
 # 含记忆/会话历史/插件装机物，删除不可恢复；确认前提示先导出记忆）。
@@ -23,7 +23,38 @@ fi
 warn '源码形态安装：直接删除 clone 目录即可，无需本脚本。'
 
 # ---------- 数据目录清理 ----------
-data_dir=${BERRY_AGENT_DATA_DIR:-"$HOME/.berry-agent"}
+# 数据目录解析与宿主同序：--data-dir <path>（优先）> BERRY_AGENT_DATA_DIR > ~/.berry-agent。
+# 宿主各入口都收 --data-dir（全入口通用旗标），卸载脚本对齐——否则换过目录的
+# 用户按默认路径清理会扑空（数据留在原地而脚本报「无需清理」）。
+data_dir=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --data-dir)
+      # 缺值或以 -- 起头即用法错（与宿主 CLI 同判——裸 -- 之后不再提取）
+      if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then
+        warn '--data-dir 缺值（用法：sh uninstall.sh [--data-dir <path>]）'
+        exit 2
+      fi
+      data_dir=$2
+      shift 2
+      ;;
+    --data-dir=*)
+      data_dir=${1#--data-dir=}
+      if [ -z "$data_dir" ] || [ "${data_dir#--}" != "$data_dir" ]; then
+        warn '--data-dir 缺值（用法：sh uninstall.sh [--data-dir <path>]）'
+        exit 2
+      fi
+      shift
+      ;;
+    *)
+      warn "未知参数：$1（用法：sh uninstall.sh [--data-dir <path>]）"
+      exit 2
+      ;;
+  esac
+done
+if [ -z "$data_dir" ]; then
+  data_dir=${BERRY_AGENT_DATA_DIR:-"$HOME/.berry-agent"}
+fi
 if [ -d "$data_dir" ]; then
   warn ''
   warn "数据目录在场：$data_dir"
