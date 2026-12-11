@@ -88,7 +88,7 @@ berry mcp                            # stdio MCP server（行帧 JSON-RPC）
 
 ## 六、ACP 面：`berry acp`（已落地）
 
-ACP（Agent Client Protocol）v1 agent 侧包装——Zed / paseo / hapi / t3 型宿主经 ACP 连驱 berry 的入口位。stdio 行帧 JSON-RPC、零旗标面：
+ACP（Agent Client Protocol）v1 agent 侧包装——Zed / paseo / hapi / t3 型宿主经 ACP 连驱 berry 的入口位。stdio 行帧 JSON-RPC、除全入口通用的 `--data-dir <path>` 外零旗标面（数据目录逐次位——聚合端要隔离到自有目录时用它，替代对 `BERRY_AGENT_DATA_DIR` 的依赖）：
 
 ```bash
 berry acp     # stdio 直连（客户端 spawn 形态——宿主配置里填可执行名 + 参数）

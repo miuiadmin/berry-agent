@@ -42,7 +42,7 @@ npm run build
 node dist/src/host/main.js --help
 ```
 
-首次启动自动创建数据目录 `~/.berry-agent/`（可用 `BERRY_AGENT_DATA_DIR` 重定位）。
+首次启动自动创建数据目录 `~/.berry-agent/`（重定位：逐次用 `--data-dir <path>`，或长期用 `BERRY_AGENT_DATA_DIR` 环境变量——旗标优先于环境变量）。
 
 ## 卸载
 
@@ -145,7 +145,7 @@ berry [命令] [旗标]
 
 退出码四档：**0** 成功（含诚实空——空清单/零命中非失败）/ **1** 执行失败 / **2** 环境态误用（用法错、TUI 在非交互环境）/ **130** 中止（run aborted——SIGINT 协作中止，「取消 ≠ 出错」脚本可判别）。
 
-通用旗标：`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/models/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
+通用旗标：`--data-dir <path>` **全入口通用**（TUI / run / serve 三态 / status·stop / mcp 及其管理族 / acp / dump-config / plugins / marketplace / sessions / credentials / models / doors / upgrade 都收）——数据目录逐次显式位，优先于 `BERRY_AGENT_DATA_DIR`；同一目录同一时刻只容一个活跃进程，**要并行开多个实例就各用各的目录**（`berry --data-dir ~/.berry-agent-2`）；缺值或以 `--` 起头即用法错退 2，裸 `--` 之后的内容不再提取。`--help` / `--version` 各入口收（`--help` 短路排在子命令自身校验之后——如 `run` 缺 message 时 `--help` 先吃用法错退 2，`serve --help` 则正常打帮助退 0）；`--debug`（日志提级）主入口族收（无参 TUI / `run` / `serve` / `dump-config`）——子命令族（plugins/marketplace/sessions/credentials/models/doors/mcp）不设此旗标，传入即用法错退 2；例外：`upgrade` 亦收 `--debug`（三态已启用——2026-09-19 启动版本检查批）。`--port <n>` TUI / run / serve / dump-config 收（dump-config 忽略不起监听）；`--no-plugins` 安全模式不入自动化入口 serve / mcp；`--plugin-file <path>` 快速试用（插件目录或单文件入口 `.js`/`.mjs`/`.ts`——纯内存注入，退出即消失零落盘；TUI / run 收，`dump-config` 互斥拒）。
 
 ### 命令名与包名
 

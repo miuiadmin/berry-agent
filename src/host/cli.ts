@@ -590,6 +590,9 @@ const INSTALL_SCHEMAS: readonly FlagSchema[] = [
 export const HOST_FLAG_WORDS: readonly string[] = [
   'help',
   'version',
+  // 全入口通用旗标（2026-12-11 多开与指纹批）：解析面单独提取、不在各入口
+  // schema 表内——词表须显式收录，否则插件可声明同名旗标撞车而撞名判据看不见。
+  'data-dir',
   ...[TUI_SCHEMAS, RUN_SCHEMAS, SERVE_SCHEMAS, DUMP_SCHEMAS, INSTALL_SCHEMAS, UNINSTALL_SCHEMAS].flatMap((schemas) =>
     schemas.map((schema) => schema.name),
   ),

@@ -1206,6 +1206,12 @@ describe('全入口通用旗标 --data-dir', () => {
     expect(cmd.dataDir).toBe('/tmp/b');
   });
 
+  it('HOST_FLAG_WORDS 收录 data-dir（插件旗标撞名判据 + 词表完整性）', () => {
+    // 解析面单独提取、不进各入口 schema 表——词表须显式收，否则插件可声明同名
+    // 旗标而撞名判据看不见（修前漏词）
+    expect(HOST_FLAG_WORDS).toContain('data-dir');
+  });
+
   it('缺席 → 命令形不带目录位（执行器走 env/缺省梯子）', () => {
     const cmd = expectCommand([]);
     expect(cmd.dataDir).toBeUndefined();

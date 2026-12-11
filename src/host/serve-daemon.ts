@@ -838,6 +838,10 @@ export async function spawnDaemonServe(options: SpawnDaemonOptions): Promise<num
     self.mainPath,
     'serve',
     '--daemon',
+    // 数据目录逐次位（2026-12-11 多开与指纹批）：spawner 与 child 必须同目录，
+    // 否则 child 落回 env/缺省目录、spawner 却在另一目录探登记（起活确认恒失败，
+    // 或旧 daemon 冒认）。逐次位在场才转发——缺席不虚构，child 自己走 env 梯子。
+    ...(options.dataDir !== undefined ? ['--data-dir', options.dataDir] : []),
     ...(options.flags.port !== undefined ? ['--port', String(options.flags.port)] : []),
     ...(options.flags.sdkPort !== undefined ? ['--sdk-port', String(options.flags.sdkPort)] : []),
     ...(options.flags.sdkHost !== undefined ? ['--sdk-host', options.flags.sdkHost] : []),

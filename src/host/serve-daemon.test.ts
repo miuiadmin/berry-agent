@@ -559,11 +559,49 @@ describe('spawnDaemonServe（spawner 编舞——注入面）', () => {
     expect(spawns).toHaveLength(1);
     expect(spawns[0]!.cmd).toBe('node-bin');
     // --debug 不在 argv（env-only 对称封口——第八轮深扫 C2 随迁断言）
-    expect(spawns[0]!.args).toEqual(['main.js', 'serve', '--daemon', '--sdk-port', '8080', '--no-delta']);
+    // 数据目录逐次位随 argv 下发（2026-12-11 多开与指纹批）：修前 child 落回
+    // env/缺省目录、spawner 却在 dataDir 探登记——起活确认恒失败或旧 daemon 冒认
+    expect(spawns[0]!.args).toEqual([
+      'main.js',
+      'serve',
+      '--daemon',
+      '--data-dir',
+      '/data',
+      '--sdk-port',
+      '8080',
+      '--no-delta',
+    ]);
     expect(spawns[0]!.args).not.toContain('--debug');
     expect(spawns[0]!.opts.env[DAEMON_CHILD_ENV]).toBe('1'); // 防递归标记
     expect(spawns[0]!.opts.env.PATH).toBe('/usr/bin'); // 原 env 透传
     expect(spawns[0]!.opts.logPath).toBe(paths.logPath); // stderr 重定向位
+  });
+
+  it('无 dataDir 时 argv 不带 --data-dir（缺席不虚构——child 走自己的 env 梯子）', async () => {
+    const fs = memFs();
+    const spawns: string[][] = [];
+    // 时钟递进（真实 spawner 语义）：本用例只断言 argv 形状，child 登记故意
+    // 落在别的目录 → 起活确认窗到点走「未起」腿，argv 断言先于退码取值
+    let clock = 0;
+    const code = await spawnDaemonServe({
+      flags: { daemon: true, noDelta: false, debug: false },
+      dataDir: undefined,
+      env: baseEnv,
+      self: { execPath: 'node-bin', mainPath: 'main.js' },
+      spawnFn: (_cmd, args) => {
+        spawns.push([...args]);
+        return fakeChild(4242);
+      },
+      isAlive: () => true,
+      fs,
+      now: () => clock,
+      sleep: async () => {
+        clock += 60_000;
+      },
+      writeErr: () => {},
+    });
+    expect(code).toBe(1); // 登记缺席 → 未起腿（本用例不考起活，只考 argv）
+    expect(spawns[0]).toEqual(['main.js', 'serve', '--daemon']);
   });
 
   it("`--port` 透传（18a-3'）：人面旗标 argv 先于 SDK 面族——child 侧同参组态", async () => {
@@ -591,7 +629,9 @@ describe('spawnDaemonServe（spawner 编舞——注入面）', () => {
       writeErr: () => {},
     });
     expect(code).toBe(0);
-    expect(spawns[0]!.args).toEqual(['main.js', 'serve', '--daemon', '--port', '7860']);
+    // 数据目录逐次位先于其余人面旗标（2026-12-11 多开与指纹批——argv 序：
+    // 目录 → port → SDK 面族 → no-delta）
+    expect(spawns[0]!.args).toEqual(['main.js', 'serve', '--daemon', '--data-dir', '/data', '--port', '7860']);
   });
 
   it('child 秒死：转发退出码 + daemon.log 尾行转述', async () => {
