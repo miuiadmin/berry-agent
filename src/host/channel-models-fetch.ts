@@ -82,7 +82,8 @@ export function splitWritableModelIds(ids: readonly string[]): {
  * 渠道地址显示面（2026-12-11 模型配置对抗审查清偿批——输出面凭证禁泄）：
  * URL 三形剥除 userinfo / query / fragment（`https://user:pass@host/v1?k=v#f`
  * 形的内嵌凭证不进任何输出面——含 JSON 档；status 渠道行与 discover 回执
- * 两消费面共用本单源）。坏形（URL 解析失败）原样返回——读侧已挡，诚实面。
+ * 两消费面共用本单源）。坏形（URL 解析失败）折固定占位「（地址格式异常）」——
+ * 坏形原串不回流（终审 N1：注释与实现对齐）。
  */
 export function displayBaseUrlOf(baseUrl: string): string {
   try {

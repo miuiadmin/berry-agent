@@ -443,16 +443,25 @@ export interface OpenStoreReadonlyOptions {
 export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | undefined {
   const warn = options.warn ?? ((message) => console.error(message));
   const dataDir = options.dataDir ?? resolveDataDir();
-  const secretKey = options.secretKey ?? loadSecretKey(dataDir);
-  if (secretKey === undefined) {
-    // 密钥缺席/坏长度（loadSecretKey 不抛不修——只读面语义）：如实 warn 后
-    // 返 undefined（修前该形静默 undefined——status 面提示「见上方告警」落空）
-    warn(
-      `[persist] 凭证密钥缺席或坏长度（${join(dataDir, SECRET_KEY_BASENAME)}）——` +
-        '绑定态按未初始化呈报（开一次 berry 进程即恢复）',
-    );
+  const secretLoad =
+    options.secretKey !== undefined ? ({ kind: 'key', key: options.secretKey } as const) : loadSecretKey(dataDir);
+  if (secretLoad.kind !== 'key') {
+    // 密钥两形分立指路（终审 M1 清偿——修前合一文案「开一次 berry 即恢复」
+    // 对坏长度形是错误指路：写开路径 loadOrCreateSecretKey 会 fail-loud 拒开）
+    if (secretLoad.kind === 'absent') {
+      warn(
+        `[persist] 凭证密钥缺席（${join(dataDir, SECRET_KEY_BASENAME)}）——绑定态按未初始化呈报` +
+          '（开一次 berry 进程即自举新钥；既有密文行随之作废，需重录凭证恢复）',
+      );
+    } else {
+      warn(
+        `[persist] 凭证密钥坏长度（${join(dataDir, SECRET_KEY_BASENAME)}：${secretLoad.length} 字节 ≠ 32）——` +
+          '移除该密钥文件并重录凭证可恢复（开进程不修复——写开路径将拒开）',
+      );
+    }
     return undefined;
   }
+  const secretKey = secretLoad.key;
   let db: Database.Database;
   try {
     db = new Database(options.dbPath, { readonly: true });

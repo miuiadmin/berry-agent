@@ -60,7 +60,8 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
     expect(ro).toBeUndefined();
     expect(existsSync(keyPath)).toBe(false); // 不创建
-    expect(warns.join('\n')).toContain('密钥缺席'); // 修前静默 undefined——status「见上方告警」落空
+    expect(warns.join('\n')).toContain('凭证密钥缺席'); // 修前静默 undefined——status「见上方告警」落空
+    expect(warns.join('\n')).toContain('自举新钥'); // 缺席形对症指路（开进程自举）
   });
 
   it('坏长度密钥形：折 undefined + warn（不抛不修——只读面语义）', () => {
@@ -69,7 +70,9 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     const warns: string[] = [];
     const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
     expect(ro).toBeUndefined();
-    expect(warns.join('\n')).toContain('密钥缺席或坏长度');
+    expect(warns.join('\n')).toContain('凭证密钥坏长度');
+    expect(warns.join('\n')).toContain('移除该密钥文件'); // 对症指路（终审 M1——开进程不修复）
+    expect(warns.join('\n')).not.toContain('开一次 berry 进程即恢复'); // 合一文案的误导形封死
   });
 
   it('密钥权限 0644 保持不动（只读读取不 chmod——增量审查 MAJOR 2 清偿）', () => {

@@ -347,9 +347,13 @@ export function openStatusStore(
   dbPath: string,
   warn: (message: string) => void = () => {},
 ): { store: StatusStoreFace; close: () => Promise<void> } | undefined {
-  // ':memory:' 哨兵（增量审查 MINOR 4 清偿）：内存库无持久绑定可读——直接
-  // 缺席形（修前 existsSync(':memory:') 按当前目录撞名与否随机分叉）
-  if (dbPath === MEMORY_DB_PATH) return undefined;
+  // ':memory:' 哨兵（增量审查 MINOR 4 清偿 + 终审 M2）：内存库无持久绑定可
+  // 读——缺席形 + 如实 warn（修前 existsSync(':memory:') 按当前目录撞名与否
+  // 随机分叉；静默缺席令调用方「原因见上方告警」落空）
+  if (dbPath === MEMORY_DB_PATH) {
+    warn("[persist] BERRY_AGENT_DB_PATH=':memory:'——内存库无持久绑定可读，绑定态按未初始化呈报");
+    return undefined;
+  }
   if (!existsSync(dbPath)) return undefined;
   const store = openStoreReadonly({ dbPath, dataDir, warn });
   return store === undefined ? undefined : { store, close: () => Promise.resolve(store.close()) };

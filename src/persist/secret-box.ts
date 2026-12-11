@@ -34,6 +34,27 @@ const TAG_LENGTH = 16;
 const BOX_PREFIX = 'v1:';
 
 /**
+ * 只读面密钥读取（2026-12-11 模型配置对抗审查清偿批——openStoreReadonly 消费位）：
+ * 在场才读、缺席折 `{kind:'absent'}` **不创建、不修权限**（诊断面不得触碰被诊断物
+ * ——与 loadOrCreate 的「自举创建 + 权限自检修复」语义分立：readExistingKey
+ * 的 repairFileMode 在只读路径会 chmod 密钥文件）；坏长度折 `{kind:'bad-length'}`
+ * 不抛——两形分立返回（终审 M1 清偿：缺席形的「开进程自举新钥」与坏长度形的
+ * 「移除文件重录凭证（开进程不修复——写开将拒开）」指路相反，须可判别）。
+ */
+export type SecretKeyLoad =
+  | { readonly kind: 'key'; readonly key: Buffer }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'bad-length'; readonly length: number };
+
+export function loadSecretKey(dataDir: string): SecretKeyLoad {
+  const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
+  if (!existsSync(keyPath)) return { kind: 'absent' };
+  const key = readFileSync(keyPath);
+  if (key.length !== SECRET_KEY_LENGTH) return { kind: 'bad-length', length: key.length };
+  return { kind: 'key', key };
+}
+
+/**
  * 加载或生成数据密钥（幂等自举）：
  *  - 在场：读出并校验长度（长度异常 = 密钥文件损坏 → fail-loud，宁拒勿猜）；
  *  - 缺席：randomBytes(32) 以 wx（O_EXCL）独占创建落盘（0600——写入即带权限，
@@ -44,21 +65,6 @@ const BOX_PREFIX = 'v1:';
  * @param warn 权限修复告警面（0600 自检修复 + warn，05 §6.6 同款纪律）
  * @returns 32 字节密钥
  */
-/**
- * 只读面密钥读取（2026-12-11 模型配置对抗审查清偿批——openStoreReadonly 消费位）：
- * 在场才读、缺席返 undefined **不创建、不修权限**（诊断面不得触碰被诊断物
- * ——与 loadOrCreate 的「自举创建 + 权限自检修复」语义分立：readExistingKey
- * 的 repairFileMode 在只读路径会 chmod 密钥文件——增量审查 MAJOR 2 清偿，
- * 此处走免修复读取；长度校验保留〔坏长度密钥折 undefined 由调用方 warn〕）。
- */
-export function loadSecretKey(dataDir: string): Buffer | undefined {
-  const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
-  if (!existsSync(keyPath)) return undefined;
-  const key = readFileSync(keyPath);
-  if (key.length !== SECRET_KEY_LENGTH) return undefined; // 坏长度形折缺席（开库方 warn——不抛不修）
-  return key;
-}
-
 export function loadOrCreateSecretKey(dataDir: string, warn: (message: string) => void): Buffer {
   const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
   if (existsSync(keyPath)) {

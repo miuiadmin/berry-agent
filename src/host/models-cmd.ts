@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { stdout as processStdout, stderr as processStderr } from 'node:process';
 
 import { BaseError } from '../contracts/index.js';
-import { DEFAULT_DB_BASENAME, resolveDataDir } from '../persist/index.js';
+import { DEFAULT_DB_BASENAME, MEMORY_DB_PATH, resolveDataDir } from '../persist/index.js';
 import {
   createCustomChannelProvider,
   createLlmRuntime,
@@ -400,8 +400,9 @@ async function runStatus(
     dbPath,
     (m) => err(`warn：${m}`),
   );
-  if (store === undefined && existsSync(dbPath)) {
+  if (store === undefined && dbPath !== MEMORY_DB_PATH && existsSync(dbPath)) {
     // 库在场但只读面不可用（密钥缺席 / WAL 残卷）——openStatusStore 已 warn 原因
+    // （哨兵形排除——防与「凭证库不在场」双口径矛盾〔终审 M2〕）
     err('凭证绑定态按未初始化呈报（只读开库不可用——原因见上方告警）');
   }
   try {
@@ -494,7 +495,8 @@ async function runTest(
   out: (text: string) => void,
   err: (text: string) => void,
 ): Promise<number> {
-  const dataDir = options.dataDir ?? resolveDataDir();
+  const env = options.env ?? process.env;
+  const dataDir = dataDirOf(env, options.dataDir); // 终审 M3：同族五动词统一梯子（修前 test 独留 process env 形——settings 腿与库腿可跨目录）
   const timeoutMs = options.probeTimeoutMs ?? SETUP_PROBE_TIMEOUT_MS;
   const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
   try {

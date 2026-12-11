@@ -15,6 +15,7 @@
  * 固定文案——地址细节不透面） / 网络返回后重读三形（拉取窗内渠道移除·
  * 协议翻形·baseUrl 改动 → 退 1 指路重跑零写盘）。
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -355,7 +356,7 @@ describe('models status CLI 入口全环（2026-12-11 模型配置状态面批�
 describe('models test/set/list CLI 入口全环（2026-12-11 命令族对等批）', () => {
   /** faux 回文速记（探针测试桩——pi-ai 面形状，mock 停在模型层） */
   const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
-  function messageOf(stopReason: 'stop' | 'error'): PiAssistantMessage {
+  function messageOf(stopReason: 'stop' | 'error' | 'aborted'): PiAssistantMessage {
     return {
       role: 'assistant',
       content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
@@ -586,7 +587,7 @@ describe('models test/set/list CLI 入口全环（2026-12-11 命令族对等批�
 describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findings 的回归面）', () => {
   /** faux 回文速记（本块局部——同外层块形） */
   const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
-  function messageOf(stopReason: 'stop' | 'error'): PiAssistantMessage {
+  function messageOf(stopReason: 'stop' | 'error' | 'aborted'): PiAssistantMessage {
     return {
       role: 'assistant',
       content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
@@ -788,6 +789,10 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
     expect(await runOnce(make('fetch failed: ETIMEDOUT'))).toContain('超时未返回');
     expect(await runOnce(make('Request timed out'))).toContain('超时未返回');
     expect(await runOnce(make('Incorrect API key provided'))).toContain('网关拒绝鉴权');
+    // aborted 无报文形归超时（终审 M5——探针帽 signal 归宿分支，修前零覆盖）
+    const aborted = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] });
+    aborted.setResponses([() => messageOf('aborted')]);
+    expect(await runOnce(aborted)).toContain('超时未返回');
   });
 
   it('跨目录串用封死：注入 env 目录与进程 env 目录分立时双腿同目录', async () => {
@@ -873,15 +878,65 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
     }
   });
 
-  it('":memory:" 哨兵：不按当前目录撞名探测（增量审查 MINOR 4）', async () => {
+  it('test 动词目录梯子同族统一（终审 M3——修前独留 process env 梯子，settings 腿与库腿可跨目录）', async () => {
+    const dirA = join(dir, 'test-ladder-a');
+    const dirB = join(dir, 'test-ladder-b');
+    for (const d of [dirA, dirB]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(
+        join(d, 'settings.json'),
+        JSON.stringify({
+          customProviders: {
+            newapi: { protocol: 'openai-completions', baseUrl: 'https://gw.example.com/v1', models: ['glm-5.3'] },
+          },
+        }),
+      );
+    }
+    // 绑定行种在 B（process env 指向 A——修前 test 的 settings 腿读 A、
+    // 此处渠道缺席退 1；新梯子两腿同 B、探针可达）
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-ladder-b-4', modelProvider: 'newapi' },
+      { dataDir: dirB, dbPath: join(dirB, 'sessions.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    const faux = fauxProvider({ provider: 'newapi', models: [{ id: 'glm-5.3' }] });
+    faux.setResponses([() => messageOf('stop')]);
+    const out: string[] = [];
+    const errLines: string[] = [];
+    const prev = process.env.BERRY_AGENT_DATA_DIR;
+    process.env.BERRY_AGENT_DATA_DIR = dirA; // 进程面故意指 A
+    try {
+      const code = await runModelsEntry(
+        { sub: 'test', target: 'newapi' },
+        {
+          dbPath: join(dirB, 'sessions.db'),
+          writeOut: (t) => out.push(t),
+          writeErr: (t) => errLines.push(t),
+          providers: [faux.provider],
+          probeTimeoutMs: 2_000,
+          env: { BERRY_AGENT_DATA_DIR: dirB },
+        },
+      );
+      expect(code).toBe(0); // 修前：settings 腿读 A 目录 → 渠道缺席退 1
+      expect(out.join('\n')).toContain('newapi/glm-5.3');
+    } finally {
+      if (prev === undefined) delete process.env.BERRY_AGENT_DATA_DIR;
+      else process.env.BERRY_AGENT_DATA_DIR = prev;
+    }
+  });
+
+  it('":memory:" 哨兵：不按当前目录撞名探测且 warn 如实（终审 M4 加固——密钥在场才构成修前红锚）', async () => {
     const dataDir = join(dir, 'memguard');
     mkdirSync(dataDir, { recursive: true });
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    // 密钥在场（修前形：openStoreReadonly 会开出幻影内存库——dbAvailable 误报 true）
+    writeFileSync(join(dataDir, 'secret.key'), randomBytes(32));
     // 当前目录放一个名为 :memory: 的普通文件——哨兵形须先于 existsSync 判
     writeFileSync(join(process.cwd(), ':memory:'), 'x');
     try {
       const errLines: string[] = [];
       const out: string[] = [];
+      const jsonOut: string[] = [];
       const code = await runModelsEntry(
         { sub: 'status', json: false },
         {
@@ -891,9 +946,23 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
           env: { BERRY_AGENT_DB_PATH: ':memory:' },
         },
       );
+      const jsonCode = await runModelsEntry(
+        { sub: 'status', json: true },
+        {
+          dataDir,
+          writeOut: (t) => jsonOut.push(t),
+          writeErr: () => {},
+          env: { BERRY_AGENT_DB_PATH: ':memory:' },
+        },
+      );
       expect(code).toBe(0);
-      expect(errLines.join('\n')).not.toContain('只读打开失败'); // 不误报内存库「打开失败」
-      expect(out.join('\n')).toContain('凭证库不在场');
+      expect(jsonCode).toBe(0);
+      const errText = errLines.join('\n');
+      expect(errText).toContain('内存库无持久绑定可读'); // 如实 warn（终审 M2——修前静默）
+      expect(errText).not.toContain('只读打开失败'); // 不误报内存库「打开失败」
+      expect(out.join('\n')).toContain('凭证库不在场'); // 修前：撞名文件 + 密钥在场 → 幻影库 dbAvailable:true
+      expect((JSON.parse(jsonOut.join('\n')) as { dbAvailable: boolean }).dbAvailable).toBe(false);
+      expect(errText).not.toContain('只读开库不可用'); // 双口径矛盾封死（终审 M2）
     } finally {
       rmSync(join(process.cwd(), ':memory:'), { force: true });
     }
