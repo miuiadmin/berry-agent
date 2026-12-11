@@ -8,7 +8,7 @@
  * 是逐件点名，漏登记即静默不跑的假绿（vitest.config.ts 注释「缺本行即迁移测试静默不跑整类假绿」
  * 的机器执法位）。
  *
- * 三条律（判据单源 = vitest.config.ts 两 projects 的 include 块字面 + 本件自持形闭集——名册、
+ * 三条律（判据单源 = vitest.config.ts 各轨 projects 的 include 块字面〔三轨批起含 timing 轨点名——点名条目对 exclude 否决优先〕 + 本件自持形闭集——名册、
  * exclude、setupFiles 一律按块取其内单引号字面，不扫配置全文）：
  *  ① 入轨——仓内每个测试件（文件名 `*.test.<ext>` / `*.spec.<ext>`）必在「vitest 命中面 ∪ 自持形
  *     闭集」内：「盘上测试件集 − vitest 命中面」与自持形闭集两向相等（写了没登记 = 静默不跑；
@@ -134,7 +134,7 @@ function stripComments(source) {
 }
 
 /**
- * vitest 配置字面解析（纯函数——两 projects 的 include 块取并集；stripComments 不识别正则字面量〔含 `//`
+ * vitest 配置字面解析（纯函数——各轨 projects 的 include 块取并集〔三轨批起点名优先判据见 inVitestOf〕；stripComments 不识别正则字面量〔含 `//`
  * 或引号的 `/…/` 会错位剥离——现配置无此形，与 check-mock-targets.mjs 已登记的同类近似〕；exclude 块与 setupFiles 块同法按块取
  * 其内单引号字面）。先剥注释、不扫配置全文：注释里的引号样例不入册、`exclude:` 条目不被当成命中面（落码冷读
  * 二轮：按全文取字面时，exclude 掉的测试件照样算「已入轨」——正是本锁要防的假绿路径）。条目内含 `]`
@@ -162,10 +162,12 @@ function parseVitestConfig(rawConfigText) {
     setupFiles: blocks('setupFiles').flatMap(literals),
   };
 }
-/** 命中面判据（通配或点名 ∧ 未被 exclude） */
+/** 命中面判据（点名优先〔三轨批：A 轨 glob 收进又被 A 轨 exclude 排除、
+ * 同时被 B 轨点名 = 显式入轨意志不算排除〕；纯 glob 命中 ∧ 无点名 ∧ 被
+ * exclude = 静默不跑即律①红） */
 const inVitestOf = (parsed) => (file) =>
-  (parsed.rosterGlobs.some(({ regex }) => regex.test(file)) || parsed.rosterNamed.includes(file)) &&
-  !parsed.excludes.some(({ regex }) => regex.test(file));
+  parsed.rosterNamed.includes(file) ||
+  (parsed.rosterGlobs.some(({ regex }) => regex.test(file)) && !parsed.excludes.some(({ regex }) => regex.test(file)));
 
 const repoFiles = listRepoFiles(ROOT).sort();
 const parsed = parseVitestConfig(readFileSync(join(ROOT, 'vitest.config.ts'), 'utf8'));

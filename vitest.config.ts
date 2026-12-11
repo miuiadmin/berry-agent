@@ -1,4 +1,19 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+
+/**
+ * 时延敏感轨点名件（2026-12-11 三轨批——真 PTY / tmux / 壁钟预算锁族）：
+ * node 轨 glob 并行下壁钟断言被竞争拖红轮转抖动（本机全量连跑轮红、孤立恒绿）——
+ * 点名入 timing 轨串行隔离（fileParallelism: false）。清单即名册：增件须同笔扩此处与
+ * node 轨 exclude（test-roster 闭集律对两面同执法）。
+ */
+const TIMING_TRACK_FILES = [
+  'src/channels/engine/engine-restore.pty.test.ts',
+  'src/channels/engine/multiplexer.pty.test.ts',
+  'src/host/tui-entry.pty.test.ts',
+  'src/host/tui-tmux.e2e.test.ts',
+  'src/host/obs-two-state-perf.test.ts',
+  'src/channels/tui/surface/transcript-view.test.ts',
+] as const;
 
 /**
  * 测试配置（07 篇 §2.3 / §7.5）——批 18a-2 起 projects 双轨：
@@ -41,6 +56,9 @@ export default defineConfig({
           // 测试经相对导入吃主仓 src 契约，单轨即闭环。
           // 件区测试（plugins/<id>/——2026-10-17 ④试点件迁移落码批随迁
           // core:obs/core:goal 测试入轨；缺本行即迁移测试静默不跑整类假绿）
+          // 时延敏感件让位 timing 轨（三轨批——configDefaults 缺省排除面保全 +
+          // 点名排除；点名排除与 timing 轨点名 include 互为显式意志，名册律不视为缺席）
+          exclude: [...configDefaults.exclude, ...TIMING_TRACK_FILES],
           include: [
             'src/**/*.test.ts',
             'packages/berry-agent-sdk/src/**/*.test.ts',
@@ -81,6 +99,21 @@ export default defineConfig({
           // per-test 兜底时限（承 berry 壁钟教训：重载全栈用例并行下 5s 可超）；
           // 内层等待各自的窄帽先红，外层兜底不是常态路径。
           testTimeout: 15_000,
+        },
+      },
+      {
+        // 时延敏感轨（2026-12-11 三轨批——07 §7.5 批注）：真 PTY / tmux / 壁钟预算
+        // 锁件点名串行（fileParallelism: false）——node 轨全量并行下的竞争拖红收口；
+        // 同 node 轨自持形（extends: false——根级钩子不静默波及），setupFiles / 超时同律。
+        extends: false,
+        test: {
+          name: 'timing',
+          include: [...TIMING_TRACK_FILES],
+          environment: 'node',
+          setupFiles: ['tools/vitest-setup.mjs'],
+          fileParallelism: false,
+          testTimeout: 15_000,
+          clearMocks: true,
         },
       },
       {
