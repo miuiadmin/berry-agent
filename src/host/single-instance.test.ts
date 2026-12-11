@@ -32,13 +32,20 @@ function memFs(initial: Record<string, string> = {}) {
 
 const DIR = '/data';
 
-/** acquire 速记（固定时钟 + 可注探活） */
+/** acquire 速记（固定时钟 + 可注探活 + 指纹缺省 undefined——见下注） */
 function acquire(initial: Record<string, string>, alive: (pid: number) => boolean, pid = 101) {
   const fs = memFs(initial);
   const lease = acquireActiveMarker(DIR, {
     pid,
     now: () => 1_700_000_000_000,
     isAlive: alive,
+    // 指纹读注入缺省 undefined（2026-12-11 linux 偶发修）：不注则真身
+    // defaultReadStartMarker 读真 /proc/<pid>/stat——CI runner 上 mock pid
+    // 恰有同名真进程时记录多出 processStartMarker 键、深等假红（run
+    // 48727650390 实证：pid 101 在场 → "linux:31" 多键；重跑 pid 缺席 →
+    // 读取抛错折 undefined → toEqual 忽略 → 绿——pid 存在性轮盘）。本块
+    // 测 pid-only 语义，指纹用例在下方 acquireWith 块（彼已注入）。
+    readStartMarker: () => undefined,
     ...fs,
   });
   return { lease, fs };

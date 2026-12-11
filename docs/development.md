@@ -184,7 +184,8 @@ docs/                   公开文档面（本六册，含 aggregators）
 - **tmux 服务端 pid 单代锁假红（2026-12-11 换代竞速役定谳——原「归因未闭合」族主体闭合）**：现象 = tui-tmux.e2e afterAll 报「服务端跨测换代（keeper 保活失效）」且断言形为 `expected '<pid>' to be ''`（基线为空串）；根因 = **Node `spawnSync` 超时形可返 `status: 0` + 空 stdout + `error: ETIMEDOUT`**（诊断档实测：重载下 tmux 客户端调用超 15s 帽即此形）——pid 捕获守卫只查 `status === 0` 不查 `error`，空串被记为基线、afterAll 真 pid 对拍必假红；双全量并行复现率 2/2、常载 0 复现。修 = 捕获与对拍位走重试捕获（3 发 + 250ms 让位，`spawnOk` 判据兼查 `error === undefined`）、三发皆败按「负载形锁缺席」处置不误报换代；判别法 = 断言消息分名（「三发 ETIMEDOUT——重载形」≠「服务端跨测换代」）；**通用坑**：一切 `spawnSync` 后只查 `status === 0` 的成功判据都有同一盲区——超时被误判成功（本仓 tmux e2e 已修，其余调用位失败即各自断言自红、无假成功面）；
 - tmux e2e「server exited unexpectedly」new-session 9ms 瞬死——根因已定谳并已修（84a447c keeper 保活会话结构修 + pid 单代锁 + 在场锁，修前红 9/9 实证；根因 = 套件曾把服务端生命周期悬空给 exit-empty 自灭，CI 重载把停机窗拉宽到测间 gap、下一测 new-session connect 进垂死服务端收 EOF）——判别法：错误串 + new-session 瞬死（9ms 量级非 15s 上限挂起形）+ rerun 绿；再红即 keeper 失效回潮（afterAll pid 锁应同步红——对表即定）；
 - nightly flaky-probe 双跑腿（CI `flaky-probe` job，label `flaky-nightly` issue 告警）：同 commit 推送 CI 绿而夜间双跑任一红 = 抖动信号（非回归定论）——处置序：先本地 `npm test` 单跑复核（登记册各行逐源判别）再定位；两次全绿的 commit 即 close 告警 issue；
-- macOS 开发机是 BSD grep/sed（不支持 GNU 的 `\|` 交替等）——仓内脚本与手工排查用 `grep -E`/`perl -pi -e`，勿照搬 GNU 语法。
+- macOS 开发机是 BSD grep/sed（不支持 GNU 的 `\|` 交替等）——仓内脚本与手工排查用 `grep -E`/`perl -pi -e`，勿照搬 GNU 语法；
+- **single-instance 首占锁 linux CI 偶发假红（2026-12-11 定谳并修）**：现象 = 「标记缺席 = 首占」深等多出 `processStartMarker: "linux:<tick>"` 键；根因 = 测试 mock pid=101 而指纹读未注入——真身 `defaultReadStartMarker` 读真 `/proc/101/stat`，**CI runner 上恰有 pid 101 真进程时多键红、缺席时读取抛错折 undefined 被 toEqual 忽略而绿**（pid 存在性轮盘——同树同平台一跑红一跑绿的机理；run 48727650390 实证）；修 = 测试助手注入 `readStartMarker: () => undefined`（pid-only 语义块；指纹用例块本就注入）；判别法 = 深等差异恰为 processStartMarker 单键 + mock pid 在平台上偶有真进程；**通用坑** = mock pid 而不 mock 指纹读 = 测试确定性与 runner 进程号分配耦合。
 
 ## API 治理面
 
