@@ -93,7 +93,10 @@ export function displayBaseUrlOf(baseUrl: string): string {
     parsed.hash = '';
     return parsed.toString();
   } catch {
-    return baseUrl;
+    // 坏形占位（增量审查 MAJOR 1 清偿）：修前回退返回原串——`https://[bad]/v1?key=…`
+    // 形 URL 解析失败后 query 凭证原样回流输出面。占位不泄任何片段；读侧
+    // 丢条告警已点名该条目（状态面渠道行的其余列如实呈报）
+    return '（地址格式异常）';
   }
 }
 

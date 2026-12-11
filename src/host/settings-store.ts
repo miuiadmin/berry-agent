@@ -791,12 +791,17 @@ export function readModelResolutionContext(dataDir: string, modelSpec: string): 
     Array.isArray(rawModels) && rawModels.every((id) => typeof id === 'string')
       ? (rawModels as readonly string[])
       : undefined;
+  const providerProtocol =
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      ? (entry as { protocol?: unknown }).protocol
+      : undefined;
   return {
     dataDir: absolute,
     settingsPath,
     settingsExists: existsSync(settingsPath),
     customProviderIds,
     ...(providerModels !== undefined ? { providerModels } : {}),
+    ...(typeof providerProtocol === 'string' ? { providerProtocol } : {}),
     defaultDataDir: join(homedir(), DEFAULT_DATA_DIR_BASENAME),
   };
 }

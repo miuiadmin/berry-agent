@@ -9,7 +9,7 @@
  */
 import Database from 'better-sqlite3';
 import { mkdirSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { BaseError, getEventTypeMeta, type SessionEvent, type SessionOrigin } from '../contracts/index.js';
 import { snapshotJsonValue } from '../session/index.js';
 import { normalizeMigrations, type MigrationSpec } from './migrations.js';
@@ -20,6 +20,7 @@ import {
   ephemeralSecretKey,
   loadOrCreateSecretKey,
   loadSecretKey,
+  SECRET_KEY_BASENAME,
 } from './secret-box.js';
 import { APPLICATION_ID, CANONICAL_DDL, SCHEMA_VERSION } from './schema.js';
 
@@ -442,8 +443,16 @@ export interface OpenStoreReadonlyOptions {
 export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | undefined {
   const warn = options.warn ?? ((message) => console.error(message));
   const dataDir = options.dataDir ?? resolveDataDir();
-  const secretKey = options.secretKey ?? loadSecretKey(dataDir, warn);
-  if (secretKey === undefined) return undefined;
+  const secretKey = options.secretKey ?? loadSecretKey(dataDir);
+  if (secretKey === undefined) {
+    // 密钥缺席/坏长度（loadSecretKey 不抛不修——只读面语义）：如实 warn 后
+    // 返 undefined（修前该形静默 undefined——status 面提示「见上方告警」落空）
+    warn(
+      `[persist] 凭证密钥缺席或坏长度（${join(dataDir, SECRET_KEY_BASENAME)}）——` +
+        '绑定态按未初始化呈报（开一次 berry 进程即恢复）',
+    );
+    return undefined;
+  }
   let db: Database.Database;
   try {
     db = new Database(options.dbPath, { readonly: true });
@@ -454,9 +463,24 @@ export function openStoreReadonly(options: OpenStoreReadonlyOptions): Store | un
     );
     return undefined;
   }
-  // headVersion 记账位按当前链头（只读面不迁移——低于链头的旧库查询失败由
-  // 调用方的逐查询 catch 兜底，与绑定行扫描的 fail-open 律一致）
-  return new Store(db, options.dbPath, SCHEMA_VERSION, secretKey, warn, () => Date.now());
+  // 最小读验证（增量审查 MINOR 1 清偿）：打开成功但首查不可读（WAL 侧车缺
+  // 失且目录不可写等 SQLITE_READONLY_DIRECTORY 形）在边界内发现并关句柄——
+  // 修前该形返句柄、首次扫描才炸，调用方把「库不可读」误报成「零绑定」
+  try {
+    db.prepare('SELECT count(*) FROM credentials').get();
+  } catch (err) {
+    db.close();
+    warn(
+      `[persist] 凭证库只读首查失败（${options.dbPath}）：` +
+        `${err instanceof Error ? err.message : String(err)}——绑定态按未初始化呈报`,
+    );
+    return undefined;
+  }
+  // 版本记账按库内实际 user_version（增量审查 MINOR 5 清偿——修前冒用基线
+  // SCHEMA_VERSION=1，公开属性 headVersion 谎报；只读面不迁移，低于链头的旧
+  // 库查询失败由调用方逐查询 catch 兜底，与绑定行扫描的 fail-open 律一致）
+  const actualVersion = db.pragma('user_version', { simple: true }) as number;
+  return new Store(db, options.dbPath, actualVersion, secretKey, warn, () => Date.now(), undefined, true);
 }
 
 export function openStore(options: OpenStoreOptions = {}): Store {
@@ -823,6 +847,8 @@ export class Store implements WriteTarget {
   /** 预编译语句缓存（热路径免重复 prepare） */
   private readonly statements = new Map<string, Database.Statement>();
   private closed = false;
+  /** 只读开库标记（openStoreReadonly 位——close 跳 checkpoint） */
+  private readonly readonlyOpen: boolean;
 
   constructor(
     db: Database.Database,
@@ -832,8 +858,11 @@ export class Store implements WriteTarget {
     warn: (message: string) => void,
     clock: () => number,
     scanProbe?: (info: QuestionScanProbeInfo) => void,
+    /** 只读开库标记（openStoreReadonly 位）：close 跳过 checkpoint——readonly 连接上 checkpoint 必失败（纯白噪告警） */
+    readonlyOpen = false,
   ) {
     this.db = db;
+    this.readonlyOpen = readonlyOpen;
     this.dbPath = dbPath;
     this.headVersion = headVersion;
     this.secretKey = secretKey;
@@ -1789,7 +1818,8 @@ export class Store implements WriteTarget {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    if (this.dbPath !== MEMORY_DB_PATH) {
+    // 只读句柄跳 checkpoint（readonly 连接上必失败——SQLITE_IOERR_WRITE 白噪）
+    if (this.dbPath !== MEMORY_DB_PATH && !this.readonlyOpen) {
       checkpointTruncate(this.db, this.warn);
     }
     this.db.close();

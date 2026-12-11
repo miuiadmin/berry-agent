@@ -366,6 +366,33 @@ function contextOf(over: Partial<ModelResolutionContext> = {}): ModelResolutionC
 }
 
 describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（2026-12-10 模型解析指路批）', () => {
+  it('模型 id 缺席形对症尾按协议分叉（增量审查 MINOR 3——anthropic-messages 渠道不指路必败的 discover）', () => {
+    const openai = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型解析失败' },
+      'newapi/glm-x',
+      contextOf({
+        settingsExists: true,
+        customProviderIds: ['newapi'],
+        providerModels: ['glm-5.3'],
+        providerProtocol: 'openai-completions',
+      }),
+    );
+    expect(openai?.hint).toContain('berry models discover newapi');
+
+    const anthropic = diagnoseProviderFailure(
+      { errorMessage: '[LLM_MODEL_NOT_FOUND] 模型解析失败' },
+      'an-relay/claude-x',
+      contextOf({
+        settingsExists: true,
+        customProviderIds: ['an-relay'],
+        providerModels: ['claude-5'],
+        providerProtocol: 'anthropic-messages',
+      }),
+    );
+    expect(anthropic?.hint).not.toContain('berry models discover'); // 必败命令不指路
+    expect(anthropic?.hint).toContain('berry models status'); // status 出路恒在
+  });
+
   it('目录隔离形：数据目录 ≠ 默认目录且无 settings.json → hint 点名目录绝对路径与「无 settings.json」（修前红：现行文案两事实皆不含）', () => {
     const context = contextOf();
     const hint = modelResolutionHint('newapi/glm-5.3', context);
@@ -410,6 +437,7 @@ describe('modelResolutionHint / diagnoseProviderFailure 诊断上下文分叉（
       settingsExists: true,
       customProviderIds: ['newapi'],
       providerModels: ['glm-5.3', 'glm-5.2'],
+      providerProtocol: 'openai-completions', // 协议在场才附 discover 尾（⑨+增量 MINOR 3 同律）
     });
     const hint = modelResolutionHint('newapi/glm-5.4', context);
     expect(hint).toBeDefined();

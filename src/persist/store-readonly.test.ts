@@ -7,7 +7,7 @@
  * （密钥缺席 ∨ WAL 残卷打开失败）返 undefined 由调用方如实呈报。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,7 +52,7 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     expect(sha256Of(keyPath)).toBe(keyHash);
   });
 
-  it('密钥缺席形：返 undefined 不创建（诊断面不得触碰被诊断物）', () => {
+  it('密钥缺席形：返 undefined 不创建 + 如实 warn（诊断面不得触碰被诊断物）', () => {
     const { dbPath } = seedStore();
     const keyPath = join(dir, 'secret.key');
     rmSync(keyPath);
@@ -60,6 +60,36 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
     expect(ro).toBeUndefined();
     expect(existsSync(keyPath)).toBe(false); // 不创建
+    expect(warns.join('\n')).toContain('密钥缺席'); // 修前静默 undefined——status「见上方告警」落空
+  });
+
+  it('坏长度密钥形：折 undefined + warn（不抛不修——只读面语义）', () => {
+    const { dbPath } = seedStore();
+    writeFileSync(join(dir, 'secret.key'), Buffer.alloc(8)); // 坏长度
+    const warns: string[] = [];
+    const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
+    expect(ro).toBeUndefined();
+    expect(warns.join('\n')).toContain('密钥缺席或坏长度');
+  });
+
+  it('密钥权限 0644 保持不动（只读读取不 chmod——增量审查 MAJOR 2 清偿）', () => {
+    const { dbPath } = seedStore();
+    const keyPath = join(dir, 'secret.key');
+    chmodSync(keyPath, 0o644); // 外部权限漂移形
+    const warns: string[] = [];
+    const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: (m) => warns.push(m) });
+    expect(ro).toBeDefined(); // 读取不受权限漂移影响（读权限仍在）
+    ro!.close();
+    expect(modeOf(keyPath)).toBe(0o644); // 不修权限（写开路径才自检修复）
+    expect(warns.join('\n')).not.toContain('权限'); // 零修复告警
+  });
+
+  it('headVersion 记实际库版本（不冒用基线 1——增量审查 MINOR 5 清偿）', () => {
+    const { dbPath } = seedStore(); // CREDENTIALS_MIGRATION v7 建链
+    const ro = openStoreReadonly({ dbPath, dataDir: dir, warn: () => {} });
+    expect(ro).toBeDefined();
+    expect((ro as unknown as { headVersion: number }).headVersion).toBe(7);
+    ro!.close();
   });
 
   it('库文件缺席形：只读打开失败返 undefined + warn 指路（不抛不降级）', () => {
@@ -78,6 +108,11 @@ describe('openStoreReadonly（只读诊断例外——契约锁）', () => {
     expect(existsSync(join(dir, 'secret.key'))).toBe(true); // 写开自举密钥（既有语义）
   });
 });
+
+/** 文件权限位读取 */
+function modeOf(path: string): number {
+  return statSync(path).mode & 0o777;
+}
 
 /** 文件内容哈希（零写铁证断言位） */
 function sha256Of(path: string): string {

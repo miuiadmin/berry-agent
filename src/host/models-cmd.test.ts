@@ -757,6 +757,148 @@ describe('models 对抗审查清偿锁（2026-12-11 批——双路红队 findin
     expect(text.match(/faux-official（[^）]*）/)?.[0]).toContain('无 API key');
   });
 
+  it('折面优先序：鉴权先于超时（「401 + token timeout」形不误折）+ aborted 归超时', async () => {
+    const dataDir = join(dir, 'fold-prio');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    const make = (errorMessage: string) => {
+      const faux = fauxProvider({ provider: 'faux-probe', models: [{ id: 'm1' }] });
+      const msg = messageOf('error') as unknown as Record<string, unknown>;
+      msg['errorMessage'] = errorMessage;
+      faux.setResponses([() => msg as unknown as PiAssistantMessage]);
+      return faux;
+    };
+    const runOnce = async (faux: ReturnType<typeof fauxProvider>): Promise<string> => {
+      const errLines: string[] = [];
+      await runModelsEntry(
+        { sub: 'test', target: 'faux-probe/m1' },
+        {
+          dataDir,
+          dbPath: join(dir, 'prio.db'),
+          writeOut: () => {},
+          writeErr: (t) => errLines.push(t),
+          providers: [faux.provider],
+          env: { FAUX_PROBE_API_KEY: 'k' },
+          probeTimeoutMs: 2_000,
+        },
+      );
+      return errLines.join('\n');
+    };
+    expect(await runOnce(make('401 Unauthorized: token timeout'))).toContain('网关拒绝鉴权');
+    expect(await runOnce(make('fetch failed: ETIMEDOUT'))).toContain('超时未返回');
+    expect(await runOnce(make('Request timed out'))).toContain('超时未返回');
+    expect(await runOnce(make('Incorrect API key provided'))).toContain('网关拒绝鉴权');
+  });
+
+  it('跨目录串用封死：注入 env 目录与进程 env 目录分立时双腿同目录', async () => {
+    // 进程 env 指向目录 A（旧值），注入 env 指向目录 B——渠道定义与绑定行都须取 B
+    const dirA = join(dir, 'cross-a');
+    const dirB = join(dir, 'cross-b');
+    for (const d of [dirA, dirB]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(
+        join(d, 'settings.json'),
+        JSON.stringify({
+          customProviders: {
+            newapi: {
+              protocol: 'openai-completions',
+              baseUrl: `https://gw-${d.slice(-1)}.example.com/v1`,
+              models: ['glm-5.3'],
+            },
+          },
+        }),
+      );
+    }
+    const seeded = await runCredentialsEntry(
+      { sub: 'add', name: 'newapi-key', value: 'sk-cross-b-9', modelProvider: 'newapi' },
+      { dataDir: dirB, dbPath: join(dirB, 'sessions.db'), writeOut: () => {}, writeErr: () => {} },
+    );
+    expect(seeded).toBe(0);
+    const out: string[] = [];
+    const errLines: string[] = [];
+    let requests = 0;
+    const fetchImpl = (async (url: string | URL | Request) => {
+      requests += 1;
+      // 断言位：请求须打向 B 目录的网关（A 的网关名含 'gw-a'）
+      expect(String(url)).toContain('gw-b');
+      return new Response(JSON.stringify({ data: [{ id: 'glm-5.3' }, { id: 'glm-9.9' }] }), { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+    const prev = process.env.BERRY_AGENT_DATA_DIR;
+    process.env.BERRY_AGENT_DATA_DIR = dirA; // 进程面故意指 A
+    try {
+      const code = await runModelsEntry(
+        { sub: 'discover', channel: 'newapi', apply: false },
+        {
+          writeOut: (t) => out.push(t),
+          writeErr: (t) => errLines.push(t),
+          fetchImpl: fetchImpl as unknown as never,
+          resolveDns: publicDns,
+          env: { BERRY_AGENT_DATA_DIR: dirB },
+        },
+      );
+      expect(code).toBe(0);
+      expect(requests).toBe(1);
+      expect(errLines.join('\n')).not.toContain('cross-a');
+    } finally {
+      if (prev === undefined) delete process.env.BERRY_AGENT_DATA_DIR;
+      else process.env.BERRY_AGENT_DATA_DIR = prev;
+    }
+  });
+
+  it('坏形 URL 占位：query 凭证不借解析失败回流（增量审查 MAJOR 1）', async () => {
+    const dataDir = join(dir, 'badurl');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          broken: { protocol: 'openai-completions', baseUrl: 'https://[bad-host]/v1?q=leak-77c', models: ['m1'] },
+        },
+      }),
+    );
+    const out: string[] = [];
+    const jsonOut: string[] = [];
+    await runModelsEntry(
+      { sub: 'status', json: false },
+      { dataDir, dbPath: join(dataDir, 'no.db'), writeOut: (t) => out.push(t), writeErr: () => {}, env: {} },
+    );
+    await runModelsEntry(
+      { sub: 'status', json: true },
+      { dataDir, dbPath: join(dataDir, 'no.db'), writeOut: (t) => jsonOut.push(t), writeErr: () => {}, env: {} },
+    );
+    for (const text of [out.join('\n'), jsonOut.join('\n')]) {
+      expect(text).toContain('（地址格式异常）');
+      expect(text).not.toContain('leak-77c');
+      expect(text).not.toContain('[bad-host]');
+    }
+  });
+
+  it('":memory:" 哨兵：不按当前目录撞名探测（增量审查 MINOR 4）', async () => {
+    const dataDir = join(dir, 'memguard');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+    // 当前目录放一个名为 :memory: 的普通文件——哨兵形须先于 existsSync 判
+    writeFileSync(join(process.cwd(), ':memory:'), 'x');
+    try {
+      const errLines: string[] = [];
+      const out: string[] = [];
+      const code = await runModelsEntry(
+        { sub: 'status', json: false },
+        {
+          dataDir,
+          writeOut: (t) => out.push(t),
+          writeErr: (t) => errLines.push(t),
+          env: { BERRY_AGENT_DB_PATH: ':memory:' },
+        },
+      );
+      expect(code).toBe(0);
+      expect(errLines.join('\n')).not.toContain('只读打开失败'); // 不误报内存库「打开失败」
+      expect(out.join('\n')).toContain('凭证库不在场');
+    } finally {
+      rmSync(join(process.cwd(), ':memory:'), { force: true });
+    }
+  });
+
   it('set 同值幂等零写盘（mtime 不变铁证）', async () => {
     const dataDir = join(dir, 'mtime-data');
     mkdirSync(dataDir, { recursive: true });

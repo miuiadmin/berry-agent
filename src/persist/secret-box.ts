@@ -46,12 +46,17 @@ const BOX_PREFIX = 'v1:';
  */
 /**
  * 只读面密钥读取（2026-12-11 模型配置对抗审查清偿批——openStoreReadonly 消费位）：
- * 在场才读、缺席返 undefined **不创建**（诊断面不得触碰被诊断物——与
- * loadOrCreate 的「自举创建」语义分立）。
+ * 在场才读、缺席返 undefined **不创建、不修权限**（诊断面不得触碰被诊断物
+ * ——与 loadOrCreate 的「自举创建 + 权限自检修复」语义分立：readExistingKey
+ * 的 repairFileMode 在只读路径会 chmod 密钥文件——增量审查 MAJOR 2 清偿，
+ * 此处走免修复读取；长度校验保留〔坏长度密钥折 undefined 由调用方 warn〕）。
  */
-export function loadSecretKey(dataDir: string, warn: (message: string) => void): Buffer | undefined {
+export function loadSecretKey(dataDir: string): Buffer | undefined {
   const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
-  return existsSync(keyPath) ? readExistingKey(keyPath, warn) : undefined;
+  if (!existsSync(keyPath)) return undefined;
+  const key = readFileSync(keyPath);
+  if (key.length !== SECRET_KEY_LENGTH) return undefined; // 坏长度形折缺席（开库方 warn——不抛不修）
+  return key;
 }
 
 export function loadOrCreateSecretKey(dataDir: string, warn: (message: string) => void): Buffer {

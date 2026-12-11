@@ -32,7 +32,7 @@ import {
   type CustomProviderDef,
   type ModelResolutionContext,
 } from '../llm/index.js';
-import { DEFAULT_DATA_DIR_BASENAME, openStoreReadonly } from '../persist/index.js';
+import { DEFAULT_DATA_DIR_BASENAME, MEMORY_DB_PATH, openStoreReadonly } from '../persist/index.js';
 
 import { displayBaseUrlOf } from './channel-models-fetch.js';
 import { providerApiKeyEnvNames } from './conversation-stack.js';
@@ -347,6 +347,9 @@ export function openStatusStore(
   dbPath: string,
   warn: (message: string) => void = () => {},
 ): { store: StatusStoreFace; close: () => Promise<void> } | undefined {
+  // ':memory:' 哨兵（增量审查 MINOR 4 清偿）：内存库无持久绑定可读——直接
+  // 缺席形（修前 existsSync(':memory:') 按当前目录撞名与否随机分叉）
+  if (dbPath === MEMORY_DB_PATH) return undefined;
   if (!existsSync(dbPath)) return undefined;
   const store = openStoreReadonly({ dbPath, dataDir, warn });
   return store === undefined ? undefined : { store, close: () => Promise.resolve(store.close()) };

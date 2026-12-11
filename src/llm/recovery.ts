@@ -247,6 +247,8 @@ export interface ModelResolutionContext {
   readonly defaultDataDir: string;
   readonly providerRegisteredInCatalog?: boolean;
   readonly modelInProviderCatalog?: boolean;
+  /** 出错 provider 的协议（settings 原始面——openai-completions 形才附 discover 尾；anthropic-messages 形该动词必拒） */
+  readonly providerProtocol?: string;
 }
 
 /** 渠道/模型清单并列点名帽（超帽截断 + 计数——防 hint 刷屏；RunOutcome.error 同族考量） */
@@ -316,7 +318,14 @@ export function modelResolutionHint(
     !context.providerModels.includes(id) &&
     context.modelInProviderCatalog !== true
   ) {
-    return `${inventory}。渠道 "${provider}" 已注册，但模型 id "${id}" 不在其 models 清单（现有：${listingOf(context.providerModels)}）——把该 id 补进 settings.json 的 customProviders.${provider}.models 后重启，或使用 /setup；或 berry models discover ${provider} 从网关拉清单对照`;
+    // 对症尾按协议分叉（增量审查 MINOR 3 清偿）：discover 动词只受理
+    // openai-completions 渠道——anthropic-messages 形指路必失败命令，改附
+    // status 出路
+    const modelTail =
+      context.providerProtocol === 'openai-completions'
+        ? `；或 berry models discover ${provider} 从网关拉清单对照`
+        : statusTail;
+    return `${inventory}。渠道 "${provider}" 已注册，但模型 id "${id}" 不在其 models 清单（现有：${listingOf(context.providerModels)}）——把该 id 补进 settings.json 的 customProviders.${provider}.models 后重启，或使用 /setup${modelTail}`;
   }
   return `${inventory}。settings.json 已定义渠道 "${provider}"——检查启动警告；手编配置需要重启后才生效${statusTail}`;
 }

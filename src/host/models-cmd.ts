@@ -147,7 +147,7 @@ export async function runModelsEntry(sub: ModelsCommand, options: ModelsEntryOpt
     err(`未知 models 子命令：${unknown.sub}`);
     return 1;
   }
-  const dataDir = options.dataDir ?? resolveDataDir();
+  const dataDir = dataDirOf(options.env ?? process.env, options.dataDir);
   return runDiscover(sub.channel, sub.apply, dataDir, options, out, err);
 }
 
@@ -256,8 +256,8 @@ async function runDiscover(
   //    只读，走 openStatusStore（persist 只读开库面）；胜出解析单源
   //    host/model-binding 共享件——与运行时供血同序）
   const env = options.env ?? process.env;
-  const dbPath = dbPathOf(env, options.dataDir ?? dataDirOf(env, options.dataDir), options.dbPath);
-  const store = openStatusStore(options.dataDir ?? dataDirOf(env, options.dataDir), dbPath, (m) => err(`warn：${m}`));
+  const dbPath = dbPathOf(env, dataDir, options.dbPath);
+  const store = openStatusStore(dataDir, dbPath, (m) => err(`warn：${m}`));
   let apiKey: string | undefined;
   try {
     apiKey =
@@ -402,7 +402,7 @@ async function runStatus(
   );
   if (store === undefined && existsSync(dbPath)) {
     // 库在场但只读面不可用（密钥缺席 / WAL 残卷）——openStatusStore 已 warn 原因
-    err('凭证绑定态按未初始化呈报（只读开库不可用——详见上方告警）');
+    err('凭证绑定态按未初始化呈报（只读开库不可用——原因见上方告警）');
   }
   try {
     const status = readModelConfigStatus(dataDir, env, dataDirSource, store?.store);
@@ -463,13 +463,19 @@ function modelsCatalogFace(
  * 面封死）。鉴权族 / 超时族 / 通用三档与 discover 的 discoveryFailureOf 同
  * 纪律（正则判族、文案定句）。
  */
-function probeFailureTextOf(raw: string | undefined): string {
+function probeFailureTextOf(stopReason: 'error' | 'aborted', raw: string | undefined): string {
   const text = raw ?? '';
-  if (/超时|aborted|timeout/i.test(text)) return '超时未返回（网关慢或地址不对，可重试）';
+  // 鉴权族先于超时族（「401 Unauthorized: token timeout」形泛超时词先命中会
+  // 误折——增量审查 MINOR 2 清偿）；aborted 无报文形归超时（探针帽 signal 归宿）
   if (
-    /(\b401\b|\b403\b|unauthorized|invalid[^\n]{0,40}api.?key|api key not (?:valid|found)|authentication)/i.test(text)
+    /(\b401\b|\b403\b|unauthorized|invalid[^\n]{0,40}api.?key|incorrect api key|api key not (?:valid|found)|authentication)/i.test(
+      text,
+    )
   ) {
     return '网关拒绝鉴权（检查 API key 与渠道地址——berry models status 可查绑定态）';
+  }
+  if (stopReason === 'aborted' || /超时|aborted|timeout|timed out|etimedout/i.test(text)) {
+    return '超时未返回（网关慢或地址不对，可重试）';
   }
   return '模型层返回错误（原始报文不透面——可重试，或 berry models status 查配置态）';
 }
@@ -544,7 +550,7 @@ async function runTest(
         // 失败折面固定文案（对抗审查清偿）：模型层原始报文零透面——网关错误
         // 回显 Authorization 头 / 带 query URL 的泄密面整面封死（discover 的
         // discoveryFailureOf 折面纪律同族）
-        err(`连通验证失败（${spec}）：${probeFailureTextOf(result.errorMessage)}`);
+        err(`连通验证失败（${spec}）：${probeFailureTextOf(result.stopReason, result.errorMessage)}`);
         return 1;
       }
       const spent = result.usage.input + result.usage.output;
@@ -552,7 +558,9 @@ async function runTest(
       return 0;
     } catch (caught) {
       // 折面同律（上注）——注入实现/网络栈原始异常文本零透面
-      err(`连通验证失败（${spec}）：${probeFailureTextOf(caught instanceof Error ? caught.message : String(caught))}`);
+      err(
+        `连通验证失败（${spec}）：${probeFailureTextOf('error', caught instanceof Error ? caught.message : String(caught))}`,
+      );
       return 1;
     }
   } finally {
