@@ -74,23 +74,34 @@ test('uninstall.sh 数据目录解析与宿主同序（--data-dir 优先 / env �
     return dir;
   };
   const run = (args, input, env = baseEnv) => spawnSync('/bin/sh', [script, ...args], { env, input, encoding: 'utf8' });
+  // 退出码断言带子进程现场（status/signal/error + 双流）——CI 无终端，
+  // 裸状态码对不上时无从定位（2026-12-11 macOS-26 腿实测：确认 n 用例
+  // 退 1 而本机/ubuntu 全绿，现场进错文可直接读出脚本实际走了哪一支）。
+  const assertStatus = (result, want, label) => {
+    if (result.status !== want) {
+      throw new Error(
+        `${label} 退出码 ${result.status} ≠ ${want}（signal=${result.signal ?? '无'}，error=${result.error ?? '无'}）\n` +
+          `stderr=${JSON.stringify(result.stderr)}\nstdout=${JSON.stringify(result.stdout)}`,
+      );
+    }
+  };
   try {
     // ① --data-dir 优先于 env：确认 y 即删除点名目录
     const byFlag = makeDir('by-flag');
     const r1 = run(['--data-dir', byFlag], 'y\n');
-    expect(r1.status).toBe(0);
+    assertStatus(r1, 0, '① --data-dir 优先');
     expect(existsSync(byFlag)).toBe(false);
 
     // ② 确认 n 保留点名目录
     const keep = makeDir('keep');
     const r2 = run(['--data-dir', keep], 'n\n');
-    expect(r2.status).toBe(0);
+    assertStatus(r2, 0, '② 确认 n 保留');
     expect(existsSync(keep)).toBe(true);
 
     // ③ 无旗标时 env 兜底不回归
     const byEnv = makeDir('by-env');
     const r3 = run([], 'y\n', { ...baseEnv, BERRY_AGENT_DATA_DIR: byEnv });
-    expect(r3.status).toBe(0);
+    assertStatus(r3, 0, '③ env 兜底');
     expect(existsSync(byEnv)).toBe(false);
 
     // ④ 缺值 / 以 -- 起头的值 / 未知参数 = 用法错退 2（与宿主 CLI 同判）
