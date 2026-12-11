@@ -12,7 +12,7 @@
 
 ```bash
 npm run typecheck       # tsc 三连——主 tsconfig + sdk 测试配置 + webui-client（门禁一）
-npm test                # vitest run（门禁二）
+npm test                # 门禁二（三轨批起两段式）：vitest run --project=node --project=webui-client && vitest run --project=timing——并行轨先收口、timing 轨独立进程后跑
 npm run lint:topology   # 模块 DAG 边表 + API 快照 + 词汇查项 + 钩子覆盖门禁 + 公开文档结构查项（门禁三）
 npm run format:check    # prettier 检查（门禁四）
 npm run format          # prettier 写入
