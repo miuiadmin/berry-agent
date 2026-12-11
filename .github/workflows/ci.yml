@@ -235,6 +235,24 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
 
+  # 发布物复合链 PR 级验证（2026-12-11 build 作业批——07 §7.5）：typecheck 只
+  # 验 --noEmit 面；本 job 走 npm run build 全链（vite 打包 / tsc dist 直出 /
+  # API 声明发射对账 / 溯源戳 / bin 可执行位）——PR 合并前挡住 dist 发射边
+  # 断点（这类断点原本要等到 release 演练或真发布才现形）。单 ubuntu 形——
+  # 发射链与 OS 无关，OS 差异面归 test 矩阵。
+  build:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # 实测本地秒级 + npm ci 后分钟级
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
   # 双 OS 矩阵：唯一带平台分支的面（sandbox 默认链按平台断言 / PTY 用例按
   # python3 可用性探测）；fail-fast 关——单 OS 红不取消另一 OS 的可见性
   test:
