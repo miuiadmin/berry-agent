@@ -221,7 +221,16 @@ export const GATES = [
   },
   {
     name: 'test',
-    steps: [{ label: 'vitest run', cmd: 'vitest', args: ['run'] }],
+    // 两段式（三轨批）：并行轨先收口、timing 轨独立进程后跑——首段失败即短路。
+    // 展开串与 package.json scripts.test 逐字对拍（漂移执法面）。
+    steps: [
+      {
+        label: 'vitest run 并行轨（node + webui-client）',
+        cmd: 'vitest',
+        args: ['run', '--project=node', '--project=webui-client'],
+      },
+      { label: 'vitest run timing 轨', cmd: 'vitest', args: ['run', '--project=timing'] },
+    ],
     parseIds: parseTestIds,
   },
   {

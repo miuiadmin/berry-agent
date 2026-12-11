@@ -235,7 +235,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
 
-  # 发布物复合链 PR 级验证（2026-12-11 build 作业批——07 §7.5）：typecheck 只
+  # 发布物复合链 PR 级验证（2026-12-11 build 作业批——07 §7.4 CI 门禁行）：typecheck 只
   # 验 --noEmit 面；本 job 走 npm run build 全链（vite 打包 / tsc dist 直出 /
   # API 声明发射对账 / 溯源戳 / bin 可执行位）——PR 合并前挡住 dist 发射边
   # 断点（这类断点原本要等到 release 演练或真发布才现形）。单 ubuntu 形——
