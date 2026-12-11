@@ -115,9 +115,10 @@ import {
   diagnoseProviderFailure,
   InFlightTracker,
   resolveDefaultModelSpec,
+  parseModelSpec,
   usageBucketsOf,
 } from '../llm/index.js';
-import type { LlmRuntime, LlmService, LlmUsageEventData, Provider } from '../llm/index.js';
+import type { LlmRuntime, LlmService, LlmUsageEventData, ModelResolutionContext, Provider } from '../llm/index.js';
 import type { QueryEventsFilter, QueryEventsResult } from '../persist/index.js';
 import {
   clampTitleText,
@@ -141,6 +142,8 @@ import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
 
 import type { HostRuntime } from './runtime.js';
+import { readModelResolutionContext } from './settings-store.js';
+import { createModelBindingResolver } from './model-binding.js';
 import { lastResponseMarkdownOf } from './session-export.js';
 import type { HookDispatchGuardFace } from './hook-dispatch-guard.js';
 import type { GoalFace } from './core-plugins.js';
@@ -518,6 +521,8 @@ export interface ConversationStack {
    * 消费位 = tui-entry 首画后一次性探测。
    */
   checkModelInCatalog(sessionId?: string): string | null;
+  /** 模型解析失败的文件与运行目录事实；只在有失败需要呈现时读取。 */
+  modelResolutionContext(spec: string): ModelResolutionContext | undefined;
   /**
    * 当前模型凭证完整值读面（C-4 全明文翻裁——/status 人面完整值入面）：
    * **值取序与供血判据同序同源**（#26——修前 env 先行，插件域行不受 env
@@ -696,13 +701,31 @@ export interface ConversationStack {
  * 实录与投影重建（切焦/回看）仍走原文——enrich 只发生在 onEvent 通道信封
  * 适配位（与 auth seam 通知同律：即时指路非档案事实）。非命中形返 undefined
  * ——调用位直发原件。
+ *
+ * 第三参（2026-12-10 模型解析指路批——04 §5 批注）：可选诊断上下文——
+ * LLM_MODEL_NOT_FOUND 族 hint 按三类成因分叉（目录隔离/渠道未定义/模型 id
+ * 缺席）；上下文由调用位在 message_end 携 errorMessage 时**惰性现算**注入
+ * （settings 可中途改——失败时点现读即现状；happy path 零 IO）。
  */
-export function providerGuidanceForMessageEvent(event: AgentEvent, modelSpec: string): AgentEvent | undefined {
+export function providerGuidanceForMessageEvent(
+  event: AgentEvent,
+  modelSpec: string,
+  context?: ModelResolutionContext,
+): AgentEvent | undefined {
+  // ACP 的错误应答由 agent_end 的失败项结算，不消费 message_end 的指路。
+  if (
+    event.type === 'agent_end' &&
+    event.status === 'failed' &&
+    event.errorMessage?.includes('[LLM_MODEL_NOT_FOUND]')
+  ) {
+    const diagnostic = diagnoseProviderFailure({ errorMessage: event.errorMessage }, modelSpec, context);
+    return diagnostic !== undefined ? { ...event, errorMessage: diagnostic.hint } : undefined;
+  }
   if (event.type !== 'message_end') return undefined;
   const message = event.message as { errorMessage?: string };
   const raw = message.errorMessage;
   if (raw === undefined || raw === '') return undefined;
-  const diagnostic = diagnoseProviderFailure({ errorMessage: raw }, modelSpec);
+  const diagnostic = diagnoseProviderFailure({ errorMessage: raw }, modelSpec, context);
   if (diagnostic === undefined || diagnostic.kind !== 'unconfigured') return undefined;
   return { ...event, message: { ...message, errorMessage: diagnostic.hint } } as AgentEvent;
 }
@@ -913,73 +936,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   // namespace——消毒腿全表 live 读同律）经 StreamFnOptions.apiKey 既有 seam
   // 透传：无缓存即无陈值，刷新链 rotate 后重试拿到新值由结构性保证。
   const credentialEnvFace = options.env ?? process.env;
-  // 撞绑 warn 每 provider 恰一笔（进程内不刷屏——配置歧义一次留痕即够）
-  const bindingCollisionWarned = new Set<string>();
-  // 库读失败 warn 首笔留痕后静默 fail-open（逐请求 live 读下重复 warn 只刷屏）
-  let bindingScanFailureWarned = false;
-
-  /**
-   * 撞绑解析胜者行形（供血面与胜者域探测共享——ns/行名/供血值三元）
-   */
-  type BindingWinnerRow = { readonly ns: string; readonly name: string; readonly apiKey: string };
-
-  /**
-   * 绑定行撞绑解析（66 轮件 H 提为共享私有函数——03 §10.6 B3 条 8 批注
-   * 「探测位与 liveBindingApiKey 扫描同实现」）：全表 live 读（无缓存）扫
-   * modelProvider 绑定键行（坏形 meta 行不参与绑定、空值行不供血、单行解密
-   * 失败跳过不连坐——消毒腿 :591 同律）+ 撞绑稳定全序（B3 冷读 M5 落码批
-   * 定形——host 域 rank 0 → namespace 字典序 → 行名字典序，不随装载/插入序
-   * 漂移）+ 撞绑 warn 每 provider 恰一笔。库读失败 catch 后 warn 首笔留痕、
-   * fail-open 返 undefined。消费方两路同源单源：liveBindingApiKey（供血值
-   * 面）与 bindingWinnerNamespaceOf（胜者域探测面）。
-   */
-  const resolveBindingWinnerRow = (providerId: string): BindingWinnerRow | undefined => {
-    const hits: BindingWinnerRow[] = [];
-    try {
-      for (const row of options.runtime.persistence.store.listCredentialProviders()) {
-        const meta = row.meta;
-        if (typeof meta !== 'object' || meta === null) continue;
-        if ((meta as Record<string, unknown>).modelProvider !== providerId) continue;
-        try {
-          const entry = options.runtime.persistence.store.getCredential(row.namespace, row.provider);
-          if (entry !== undefined && entry.apiKey.length > 0) {
-            hits.push({ ns: row.namespace, name: row.provider, apiKey: entry.apiKey });
-          }
-        } catch {
-          /* 单行坏跳过——供血面按行降级，不炸请求路 */
-        }
-      }
-    } catch (err) {
-      if (!bindingScanFailureWarned) {
-        bindingScanFailureWarned = true;
-        warn(
-          `凭证绑定行扫描失败（provider=${providerId}，供血面 fail-open 不透传，后续同类失败静默）：` +
-            `${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      return undefined;
-    }
-    if (hits.length === 0) return undefined;
-    // 撞绑稳定全序：host 域 rank 0 → namespace 字典序 → 行名字典序
-    const rank = (ns: string): number => (ns === HOST_NAMESPACE ? 0 : 1);
-    hits.sort(
-      (a, b) =>
-        rank(a.ns) - rank(b.ns) ||
-        (a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : 0) ||
-        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-    );
-    if (hits.length > 1 && !bindingCollisionWarned.has(providerId)) {
-      bindingCollisionWarned.add(providerId);
-      // 括号句随胜者域分形（纯插件域撞绑不印「host 域优先」——通则句与
-      // 本例胜出原因分立，2026-09-16 装配簇核验微瑕修）
-      const ruleText = hits[0]!.ns === HOST_NAMESPACE ? 'host 域优先' : '插件域字典序首行';
-      warn(
-        `provider ${providerId} 绑定行撞绑（${hits.length} 行声明 modelProvider）——取 ${hits[0]!.ns}/${hits[0]!.name}` +
-          `（${ruleText}），其余行忽略`,
-      );
-    }
-    return hits[0]!;
-  };
+  // 和清单发现共用绑定位与撞绑顺序；会话流的环境变量优先级仍在下方单独处理。
+  const resolveBindingWinnerRow = createModelBindingResolver(options.runtime.persistence.store, warn);
 
   /**
    * 逐请求现取绑定行供血值：撞绑裁决（resolveBindingWinnerRow 同源）+ env
@@ -1003,6 +961,20 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       if (envOccupied) return undefined;
     }
     return winner.apiKey;
+  };
+
+  /** 文件中声明与运行目录实际注册是两件事，分别记录，避免把被忽略的声明误报成已注册。 */
+  const modelResolutionContext = (spec: string): ModelResolutionContext | undefined => {
+    if (options.runtime.dataDir === null) return undefined;
+    const context = readModelResolutionContext(options.runtime.dataDir, spec);
+    try {
+      const { provider, id } = parseModelSpec(spec);
+      const registered = llmRuntime.models.getProvider(provider) !== undefined;
+      const modelInProviderCatalog = registered && llmRuntime.models.getModel(provider, id) !== undefined;
+      return { ...context, providerRegisteredInCatalog: registered, modelInProviderCatalog };
+    } catch {
+      return context; // 格式错误仍由解析器原有文案说明。
+    }
   };
 
   const baseStreamFn = createStreamFn(
@@ -1898,8 +1870,22 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // onLiveEvent 之外），不提出来就会绕过外部汇腿
     const emitLive = (event: AgentEvent): void => {
       // provider 失败指路呈现面 enrich（07 §5 扩面笔——见
-      // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）
-      const guided = providerGuidanceForMessageEvent(event, sessionModel ?? resolveSessionModelOrBaseline(session));
+      // providerGuidanceForMessageEvent 头注；auth 族不入/档案实录原文同注）。
+      // 诊断上下文惰性现算（2026-12-10 模型解析指路批——04 §5 批注）：只在
+      // message_end 携 errorMessage 的失败形才读盘（happy path 零 IO）；
+      // settings 可中途改（向导写盘），失败时点现读即现状不缓存。
+      let guided: AgentEvent | undefined;
+      const errorMessage =
+        event.type === 'message_end'
+          ? (event.message as { errorMessage?: string }).errorMessage
+          : event.type === 'agent_end' && event.status === 'failed'
+            ? event.errorMessage
+            : undefined;
+      if (errorMessage) {
+        const spec = sessionModel ?? resolveSessionModelOrBaseline(session);
+        const context = errorMessage.includes('[LLM_MODEL_NOT_FOUND]') ? modelResolutionContext(spec) : undefined;
+        guided = providerGuidanceForMessageEvent(event, spec, context);
+      }
       // 两腿同发取栈级两腿核心 emitLiveTwoLegs（04 §2 2026-12-09 上下文压缩进度呈现批注 ④
       // ——压缩进度 seam 与本闭包同一函数；通道腿在先 + 两腿异常隔离见其定义，禁两处各写一遍）
       emitLiveTwoLegs(sessionId, guided ?? event, externalEventSink);
@@ -2674,6 +2660,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 的生效模型优先序（sessionModelOverrides → session/model fold → 栈基线 currentModel）
     // 解析唯一生效模型，再做一次目录解析——合法即返 null（folded 合法不再落空误报
     // 陈旧基线），不在目录返该模型标识；纯读零 durable 副作用
+    modelResolutionContext,
     checkModelInCatalog(sessionId) {
       let spec: string | undefined = sessionId !== undefined ? sessionModelOverrides.get(sessionId) : undefined;
       if (spec === undefined && sessionId !== undefined) {

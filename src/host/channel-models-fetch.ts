@@ -23,6 +23,9 @@
  */
 import { BaseError } from '../contracts/index.js';
 import type { CustomProviderProtocol } from '../llm/index.js';
+// 两腿共享帽常量单源（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同批注）：
+// 8s 帽与 256KiB 体帽改消费 llm 域导出（发现腿 models-discovery 同值——防两腿漂移）
+import { DISCOVER_MODELS_MAX_BYTES, DISCOVER_MODELS_TIMEOUT_MS, parseModelsDocument } from '../llm/index.js';
 import { createSsrfGuardedFetch, pinnedFetch, type DnsResolver, type FetchLike } from '../../plugins/web/index.js';
 
 /** 拉取请求（渠道定义件三要素 + 凭证行 key——向导装配位现算注入） */
@@ -43,15 +46,59 @@ export interface ChannelModelsFetchDeps {
   readonly timeoutMs?: number;
 }
 
-/** 超时帽 8s（07 §8.4 尾注细则——用户面前的交互步不可久等） */
-const CHANNEL_MODELS_TIMEOUT_MS = 8_000;
-/** 体帽 256KiB（清单数百条 id 富余；先验 content-length 后复验文本长） */
-const CHANNEL_MODELS_MAX_BYTES = 256 * 1024;
+/** 超时帽（07 §8.4 尾注细则——用户面前的交互步不可久等；两腿单源 = llm 域常量） */
+const CHANNEL_MODELS_TIMEOUT_MS = DISCOVER_MODELS_TIMEOUT_MS;
+/** 体帽（清单数百条 id 富余；先验 content-length 后复验文本长；两腿单源 = llm 域常量） */
+const CHANNEL_MODELS_MAX_BYTES = DISCOVER_MODELS_MAX_BYTES;
 
 /** 按协议分叉拼接端点 URL（openai 不重拼 /v1——见头注评审 #6） */
 export function channelModelsEndpoint(baseUrl: string, protocol: CustomProviderProtocol): string {
   const root = baseUrl.replace(/\/+$/, ''); // 尾斜杠容错（拼接单源）
   return protocol === 'openai-completions' ? `${root}/models` : `${root}/v1/models`;
+}
+
+/**
+ * 可写模型 id 分流（2026-12-10 清单发现批——两腿共用判据单源）：settings 读
+ * 侧校验明确拒绝 `models` 元素含 `/`（全形 spec 分割律——含斜杠条目坏形丢
+ * 整条渠道），网关组织式 id（如 `org/model`）直接写入即下次启动整渠道被
+ * 拒。拉取/发现两腿（向导 modelsStep·发现腿 / CLI models discover）一律经
+ * 本分流只放行可写裸 id；被跳过者如实点名（人面告知不静默吞）。
+ */
+export function splitWritableModelIds(ids: readonly string[]): {
+  readonly writable: readonly string[];
+  readonly skipped: readonly string[];
+} {
+  const writable: string[] = [];
+  const skipped: string[] = [];
+  for (const id of ids) {
+    // 含 '/' 即不可写（settings 模型 id 词法——写侧并入面前置挡，防坏条目落盘）
+    if (id.includes('/')) skipped.push(id);
+    else writable.push(id);
+  }
+  return { writable, skipped };
+}
+
+/**
+ * 渠道地址显示面（2026-12-11 模型配置对抗审查清偿批——输出面凭证禁泄）：
+ * URL 三形剥除 userinfo / query / fragment（`https://user:pass@host/v1?k=v#f`
+ * 形的内嵌凭证不进任何输出面——含 JSON 档；status 渠道行与 discover 回执
+ * 两消费面共用本单源）。坏形（URL 解析失败）折固定占位「（地址格式异常）」——
+ * 坏形原串不回流（终审 N1：注释与实现对齐）。
+ */
+export function displayBaseUrlOf(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    // 坏形占位（增量审查 MAJOR 1 清偿）：修前回退返回原串——`https://[bad]/v1?key=…`
+    // 形 URL 解析失败后 query 凭证原样回流输出面。占位不泄任何片段；读侧
+    // 丢条告警已点名该条目（状态面渠道行的其余列如实呈报）
+    return '（地址格式异常）';
+  }
 }
 
 /** 按协议分叉鉴权头（v1 按协议标准头——头风格推断挂账） */
@@ -128,26 +175,9 @@ export async function fetchChannelModels(
     if (text === undefined) {
       return { kind: 'failed', message: `清单文档过大（>${CHANNEL_MODELS_MAX_BYTES} bytes）` };
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return { kind: 'failed', message: '清单格式异常（不是 JSON）' };
-    }
-    const data = (parsed as { data?: unknown }).data;
-    if (!Array.isArray(data)) {
-      return { kind: 'failed', message: '清单格式异常（缺少 data 键或不是数组）' };
-    }
-    // id 串形过滤 + 去重保序（网关清单偶见重复条目）
-    const seen = new Set<string>();
-    const models: string[] = [];
-    for (const entry of data) {
-      const id = (entry as { id?: unknown }).id;
-      if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
-      seen.add(id);
-      models.push(id);
-    }
-    return { kind: 'ok', models };
+    // 两种协议的模型列表同形，和 CLI 共用解析，避免某个坏候选中断整份清单。
+    const parsed = parseModelsDocument(text);
+    return parsed.ok ? { kind: 'ok', models: parsed.ids } : { kind: 'failed', message: parsed.reason };
   } catch (err) {
     return { kind: 'failed', message: fetchFailureMessage(err, timeoutMs) };
   }

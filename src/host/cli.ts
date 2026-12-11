@@ -41,10 +41,11 @@ import type { CredentialsSub } from '../../plugins/credentials/index.js';
 export type { CredentialsSub };
 import type { DoorsSub } from './doors-cmd.js';
 import type { McpManageSub } from './mcp-cmd.js';
+import type { ModelsCommand } from './models-cmd.js';
 
 export type { McpManageSub };
-// 同上单源再导出（doors-cmd.ts 立形——CLI 解析与 TUI argv 解析/命令语义共用）
 export type { DoorsSub };
+export type { ModelsCommand };
 import { scanSessionExportFlags, type SessionExportFormat } from './session-export.js';
 // 两旋钮值域单源（safety 词表——TUI 四旗标的 values 域与 TuiFlags 类型位同源，闭集扩值一处改）
 import { APPROVAL_POLICY_MODES, SANDBOX_MODES } from '../safety/index.js';
@@ -242,6 +243,8 @@ export type CliCommand =
   | { readonly kind: 'sessions'; readonly sub: SessionsCommand }
   /** credentials 子命令族（03 §10.9 人面命令 CLI 对等——sub 形单源 credentials/commands.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
   | { readonly kind: 'credentials'; readonly sub: CredentialsSub }
+  /** models 子命令族（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同批注；sub 形单源 host/models-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union） */
+  | { readonly kind: 'models'; readonly sub: ModelsCommand }
   /** doors 子命令族（03 §4.6 / 07 §5 定名——sub 形单源 host/doors-cmd.ts：解析〔cli〕与语义〔件〕共用同一 tagged union；open/close 为合法解析形、CLI 执行层语义拒退 1） */
   | { readonly kind: 'doors'; readonly sub: DoorsSub }
   | { readonly kind: 'upgrade' }
@@ -1008,6 +1011,12 @@ function parseSessions(rest: readonly string[]): CliParseResult {
 
 /** credentials 子命令族解析（03 §10.9 人面命令 CLI 面——c-5；namespace 值域执法归命令件单源，本层只执法解析律） */
 const NAMESPACE_FLAG: FlagSchema = { name: 'namespace', kind: 'value' };
+/** --apply（models discover 专属——纯读发现缺省，显式确认才写 settings） */
+const APPLY_FLAG: FlagSchema = { name: 'apply', kind: 'boolean' };
+/** models status/list 的 JSON 档旗标（2026-12-11 模型配置状态面批——结构化输出位） */
+const JSON_FLAG: FlagSchema = { name: 'json', kind: 'boolean' };
+/** models list 的渠道过滤旗标（2026-12-11 命令族对等批——单渠道列示） */
+const PROVIDER_FLAG: FlagSchema = { name: 'provider', kind: 'value' };
 /** 模型供应商绑定旗标（ob-1——add 专属；rm/list 白名单不含即天然拒，与 TUI 面显式拒同律） */
 const MODEL_PROVIDER_FLAG: FlagSchema = { name: 'model-provider', kind: 'value' };
 
@@ -1064,6 +1073,77 @@ function parseCredentials(rest: readonly string[]): CliParseResult {
     }
     default:
       return usageFail(`未知 credentials 子命令：${head}（合法：add/list/rm）`);
+  }
+}
+
+/**
+ * models 子命令族解析（2026-12-10 模型解析指路与清单发现批——04 §9 ⑥ 同
+ * 批注 / 07 §5 命令族行；2026-12-11 模型配置状态面批增 status、命令族对等
+ * 批增 test/set/list）：status [--json] / discover <channelId> [--apply] /
+ * test <渠道id|全形spec> / set <model> / list [--provider <id>] [--json]。
+ * 纯读发现缺省，`--apply` 才写 settings；语义执法（可解析性/凭证/写侧）归
+ * 执行层 runModelsEntry，本层只执法解析律（子命令闭集 / 位置参数数目 /
+ * 旗标识别与值形）。
+ */
+function parseModels(rest: readonly string[]): CliParseResult {
+  const [head, ...tail] = rest as string[];
+  if (head === undefined || head.startsWith('--')) {
+    return usageFail('models 须带子命令（status / discover / test / set / list）');
+  }
+  switch (head) {
+    case 'status': {
+      const scan = scanFlags(tail, [JSON_FLAG]);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 0, 0, 'berry models status [--json]');
+      if ('exitCode' in args) return args;
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'status', json: scan.booleans.has('json') },
+      });
+    }
+    case 'test': {
+      const scan = scanFlags(tail, []);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 1, 1, 'berry models test <渠道id|全形spec>');
+      if ('exitCode' in args) return args;
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'test', target: args[0] as string },
+      });
+    }
+    case 'set': {
+      const scan = scanFlags(tail, []);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 1, 1, 'berry models set <model>');
+      if ('exitCode' in args) return args;
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'set', model: args[0] as string },
+      });
+    }
+    case 'list': {
+      const scan = scanFlags(tail, [PROVIDER_FLAG, JSON_FLAG]);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 0, 0, 'berry models list [--provider <id>] [--json]');
+      if ('exitCode' in args) return args;
+      const provider = scan.values.get('provider');
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'list', ...(provider !== undefined ? { provider } : {}), json: scan.booleans.has('json') },
+      });
+    }
+    case 'discover': {
+      const scan = scanFlags(tail, [APPLY_FLAG]);
+      if (scan.error) return usageFail(scan.error);
+      const args = expectArity(scan.literals, 1, 1, 'berry models discover <channelId> [--apply]');
+      if ('exitCode' in args) return args;
+      return finish(scan, {
+        kind: 'models',
+        sub: { sub: 'discover', channel: args[0] as string, apply: scan.booleans.has('apply') },
+      });
+    }
+    default:
+      return usageFail(`未知 models 子命令：${head}（合法：status / discover / test / set / list）`);
   }
 }
 
@@ -1161,6 +1241,7 @@ const TOP_LEVEL_SUBCOMMANDS = new Set([
   'marketplace',
   'sessions',
   'credentials',
+  'models',
   'doors',
   'update',
   'upgrade',
@@ -1179,7 +1260,7 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
       scan.literals,
       0,
       1,
-      'berry ["<prompt>"]（多词请加引号；合法子命令：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/doors/update/upgrade）',
+      'berry ["<prompt>"]（多词请加引号；合法子命令：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/models/doors/update/upgrade）',
     );
     if ('exitCode' in arity) return arity;
     const initialPrompt = arity[0];
@@ -1310,6 +1391,8 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
       return parseSessions(rest);
     case 'credentials':
       return parseCredentials(rest);
+    case 'models':
+      return parseModels(rest);
     case 'doors':
       return parseDoors(rest);
     // update 主名 + upgrade 别名（UX 对标批 2026-09-30——Claude Code
@@ -1325,7 +1408,7 @@ export function parseCli(argv: readonly string[], declared?: DeclaredPluginFlags
     }
     default:
       return usageFail(
-        `未知子命令：${head}（合法：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/doors/update/upgrade；无参 = TUI 主入口）`,
+        `未知子命令：${head}（合法：run/serve/mcp/acp/dump-config/plugins/marketplace/sessions/credentials/models/doors/update/upgrade；无参 = TUI 主入口）`,
       );
   }
 }

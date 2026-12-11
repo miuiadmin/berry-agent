@@ -42,6 +42,7 @@ import { runDumpConfigEntry } from './dump-config.js';
 import { runPluginsEntry } from './plugins-cmd.js';
 import { runSessionsEntry } from './sessions-cmd.js';
 import { runCredentialsEntry } from './credentials-cmd.js';
+import { runModelsEntry } from './models-cmd.js';
 import { runDoorsEntry } from './doors-cmd.js';
 import { runMarketplaceEntry } from './marketplace-cmd.js';
 import { hostPackageRoot } from './loader.js';
@@ -174,6 +175,9 @@ const handlers: CommandHandlers = {
   // credentials 子命令族 CLI 面（c-5——03 §10.9 人面命令：零装配直开库，
   // 动词语义单源 credentials/commands 与 TUI /credentials 同底座）
   credentials: (sub) => runCredentialsEntry(sub, {}),
+  // models 子命令族 CLI 面（2026-12-10 模型解析指路与清单发现批——零装配
+  // 直开库；discover = 纯读发现 + --apply 写侧合并）
+  models: (sub) => runModelsEntry(sub, {}),
   // doors 子命令族 CLI 面（g-2——03 §4.6 / 07 §5 定名：list 只读零装配零库
   // 纯文件读；open/close 合法解析形、执行层语义拒退 1——写动词 TUI /doors 专属）
   doors: (sub) => runDoorsEntry(sub, {}),

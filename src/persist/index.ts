@@ -27,14 +27,18 @@ export {
 } from './paths.js';
 export {
   SECRET_KEY_BASENAME,
+  SECRET_KEY_LENGTH,
   loadOrCreateSecretKey,
+  loadSecretKey,
   encryptSecret,
   decryptSecret,
   ephemeralSecretKey,
 } from './secret-box.js';
+export type { SecretKeyLoad } from './secret-box.js';
 export {
   FIRST_QUESTION_SUMMARY_MAX_CHARS,
   openStore,
+  openStoreReadonly,
   Store,
   sanitizeTitleText,
   clampTitleText,
@@ -109,6 +113,7 @@ export type {
   FtsRebuildResult,
   FtsGlobalHit,
   OpenStoreOptions,
+  OpenStoreReadonlyOptions,
 } from './store.js';
 export { WriteBehind } from './write-behind.js';
 export type { WriteBehindOptions } from './write-behind.js';

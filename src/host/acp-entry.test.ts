@@ -4341,3 +4341,23 @@ describe('auto-approve 启动提示 ACP 入口 stderr 位（锁 (k)——2026-12
     await expect(quiet!.entry).resolves.toBe(0);
   });
 });
+
+describe('ACP 模型解析失败指路', () => {
+  it('隔离目录缺配置时，session/prompt 的 JSON-RPC 错误直接指出有效数据目录', async () => {
+    const dataDir = tmpDir('acp-model-guidance-');
+    const ws = tmpDir('acp-model-guidance-ws-');
+    const faux = fauxProvider({ provider: 'faux-model-guidance', models: [{ id: 'm1' }] });
+    const rig = bootAcp({ faux, dataDir, ws, model: 'newapi/glm-5.4' });
+    try {
+      await rpcAsk(rig.input, rig.out, 'initialize', { protocolVersion: 1 });
+      const created = await rpcAsk(rig.input, rig.out, 'session/new', { cwd: ws, mcpServers: [] });
+      const { sessionId } = created.result as { sessionId: string };
+      const reply = await rpcAsk(rig.input, rig.out, 'session/prompt', promptOf(sessionId, 'ping'));
+      expect(reply.error).toMatchObject({ code: -32603, message: expect.stringContaining('无 settings.json') });
+      expect(reply.error).toMatchObject({ message: expect.stringContaining(dataDir) });
+    } finally {
+      rig.input.end();
+      await rig.entry;
+    }
+  });
+});

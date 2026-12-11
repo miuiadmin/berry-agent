@@ -3408,7 +3408,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('faux-entry\r'); // 渠道 id → 协议
     io.send('\r'); // 协议（缺省首项 Anthropic 兼容）→ Base URL
     io.send('https://gw.example.test/v1\r'); // → API key
-    io.send('\r'); // API key（可选留空）→ 名称
+    io.send('\r'); // API key（可选留空）→ 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
     io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
     io.send('\r'); // 输出上限（留空）→ 保存行
@@ -3462,7 +3463,8 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     io.send('\r'); // 协议缺省首项（Anthropic 兼容）→ Base URL
     await until(() => io.output.includes('Base URL'));
     io.send('https://gw-save.example.test\r'); // → API key
-    io.send('sk-wizard-key\r'); // → 名称
+    io.send('sk-wizard-key\r'); // → 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口（批 C·① 第六字段，选填）
     io.send('\r'); // 上下文窗口（留空）→ 输出上限（选填）
     io.send('\r'); // 输出上限（留空）→ 保存行
@@ -3533,14 +3535,14 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     expect(stack.llm.listModels('my-gw').length).toBeGreaterThan(0);
     expect(stack.bindingApiKeyOf('my-gw/m1')).toBe('sk-del-key');
     // 向导删除腿走完：桶选（my-gw 首项——#3 后官方桶空，自定义桶 [my-gw]，
-    // 坏形兄弟读侧已丢不入桶）→ 条目子选第三项「删除渠道」→ confirm y
-    //（R193 子选单三段：设为当前渠道 / 编辑配置 / 删除渠道——↓×2 到删除；
-    // 首个 ↓ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
+    // 坏形兄弟读侧已丢不入桶）→ 条目子选末项「删除渠道」→ confirm y
+    //（R193 子选单支持环绕，↑ 一次直达末项；
+    // ↑ 兼解 R94 桶选 enter 结算的 1s 同键守卫）
     io.send('/setup\r');
     await until(() => io.output.includes('选择模型渠道'));
     io.send('\r');
     await until(() => io.output.includes('设为当前渠道'));
-    io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+    io.send('\x1b[A\r'); // 环绕到末项：删除渠道
     await until(() => io.output.includes('删除自定义渠道 my-gw？'));
     io.send('y');
     await until(() => io.output.includes('· 已删除'));
@@ -6308,13 +6310,20 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
 });
 
 describe('R175 sessions-076 启动期模型目录探测 warn（07 §4.1 L276/L811 批注）', () => {
-  it('当前生效模型不在目录 → 首画后发瞬时 warn「当前模型 X 不在目录——用 /model 选择」（不落 durable）；在目录时零提示', async () => {
-    // 支 A：模型不在目录 → warn 呈现
+  it('当前生效模型不在目录 → 首画后发瞬时 warn，携三类成因指路（2026-12-10 模型解析指路批——同判据同一套指路）；在目录时零提示', async () => {
+    // 支 A：模型不在目录 → warn 呈现。隔离数据目录无 settings.json → 指路
+    // 点名目录与「无 settings.json」（与 run 入口 stderr 同源分叉——修前红：
+    // 旧文案两事实皆不含）
     const badData = rigDir('tui-r175-076-bad-data-');
     const badWs = rigDir('tui-r175-076-bad-ws-');
     const bad = await rigEntry(badData, badWs, { model: 'faux-entry/ghost-model' });
     await until(() => stripAnsi(bad.io.output).includes('不在目录'));
-    expect(stripAnsi(bad.io.output)).toContain('当前模型 faux-entry/ghost-model 不在目录——用 /model 选择');
+    // notify 按终端宽度折行：断言一律走 squash（CI ubuntu 的 tmp 路径更短，
+    // 折行位点落进「无 settings.json」内部——修前红：macOS 绿 / ubuntu 红）
+    expect(squash(bad.io.output)).toContain(squash('当前模型 faux-entry/ghost-model 不在目录'));
+    expect(squash(bad.io.output)).toContain(squash('无 settings.json'));
+    // 路径断言走 squash（notify 行按终端宽度折行——去空白后连续比对）
+    expect(squash(bad.io.output)).toContain(squash(badData));
     bad.io.send('\x04');
     expect(await bad.entry).toBe(0);
 
@@ -9546,7 +9555,8 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
     io.send('\r'); // 协议缺省首项 → Base URL
     await until(() => io.output.includes('Base URL'));
     io.send('https://gw-swio.example.test\r'); // → API key
-    io.send('\r'); // API key 留空 → 名称
+    io.send('\r'); // API key 留空 → 模型清单来源
+    io.send('\r'); // 保持默认「表单后再选」→ 名称
     io.send('\r'); // 名称 → 上下文窗口
     io.send('\r'); // 上下文窗口留空 → 输出上限
     io.send('\r'); // 输出上限留空 → 保存行
@@ -9840,7 +9850,7 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
       await until(() => io.output.includes('选择模型渠道'));
       io.send('\r'); // 自定义桶首项 my-gw（faux-only rig 官方桶空）
       await until(() => io.output.includes('设为当前渠道'));
-      io.send('\x1b[B\x1b[B\r'); // 第三项：删除渠道
+      io.send('\x1b[A\r'); // 环绕到末项：删除渠道
       await until(() => io.output.includes('删除自定义渠道 my-gw？'));
       occupyTmp(dataDir); // 确认前占位——settings 删除写入步抛 EISDIR
       const confirmMark = io.output.length;

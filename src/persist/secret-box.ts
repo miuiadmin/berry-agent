@@ -21,8 +21,8 @@ import { dataFilePath, repairFileMode } from './paths.js';
 /** 密钥文件名（数据目录内） */
 export const SECRET_KEY_BASENAME = 'secret.key';
 
-/** 密钥长度（AES-256 位） */
-const SECRET_KEY_LENGTH = 32;
+/** 密钥长度（字节——AES-256；导出供跨文件 warn 文案单源引用） */
+export const SECRET_KEY_LENGTH = 32;
 
 /** GCM 推荐 iv 长度（12 字节） */
 const IV_LENGTH = 12;
@@ -32,6 +32,27 @@ const TAG_LENGTH = 16;
 
 /** 密文版本前缀（自描述格式——未来算法升级走 v2 前缀，v1 读侧永在） */
 const BOX_PREFIX = 'v1:';
+
+/**
+ * 只读面密钥读取（2026-12-11 模型配置对抗审查清偿批——openStoreReadonly 消费位）：
+ * 在场才读、缺席折 `{kind:'absent'}` **不创建、不修权限**（诊断面不得触碰被诊断物
+ * ——与 loadOrCreate 的「自举创建 + 权限自检修复」语义分立：readExistingKey
+ * 的 repairFileMode 在只读路径会 chmod 密钥文件）；坏长度折 `{kind:'bad-length'}`
+ * 不抛——两形分立返回（终审 M1 清偿：缺席形的「开进程自举新钥」与坏长度形的
+ * 「移除文件重录凭证（开进程不修复——写开将拒开）」指路相反，须可判别）。
+ */
+export type SecretKeyLoad =
+  | { readonly kind: 'key'; readonly key: Buffer }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'bad-length'; readonly length: number };
+
+export function loadSecretKey(dataDir: string): SecretKeyLoad {
+  const keyPath = dataFilePath(dataDir, SECRET_KEY_BASENAME);
+  if (!existsSync(keyPath)) return { kind: 'absent' };
+  const key = readFileSync(keyPath);
+  if (key.length !== SECRET_KEY_LENGTH) return { kind: 'bad-length', length: key.length };
+  return { kind: 'key', key };
+}
 
 /**
  * 加载或生成数据密钥（幂等自举）：

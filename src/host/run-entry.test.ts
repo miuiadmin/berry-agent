@@ -1505,13 +1505,72 @@ describe('runRunEntry --port 咬合 / provider 失败面', () => {
     expect(err.text).toContain('Web 界面组件未安装'); // warn 披露（件未装载语义族）
   });
 
-  it('provider unconfigured：产品级文案点名模型 + 配置途径（07 §5）退 1', async () => {
-    // providers 只有 faux-run 而点名缺席模型 → LLM_MODEL_NOT_FOUND → run failed
-    const { entry, err } = await rigRun({ model: 'faux-x/m1' });
+  it('provider unconfigured：内置渠道形通用文案点名模型 + 配置途径（07 §5 + 04 §5 2026-12-10 批——上下文在场但分叉不接管）退 1', async () => {
+    // providers 注入集替换内置目录（createLlmRuntime 律）→ anthropic 不在册
+    // → LLM_MODEL_NOT_FOUND；诊断上下文在场但 provider 是内置目录 id——分叉
+    // 不接管，通用文案（含 BERRY_AGENT_MODEL 途径）维持
+    const { entry, err } = await rigRun({ model: 'anthropic/claude-typo-model' });
     await expect(entry).resolves.toBe(1);
     expect(err.text).toContain('模型不可用'); // 产品级文案（非裸报文）
-    expect(err.text).toContain('faux-x/m1'); // 点名模型标识
+    expect(err.text).toContain('anthropic/claude-typo-model'); // 点名模型标识
     expect(err.text).toContain('BERRY_AGENT_MODEL'); // 配置途径指路
+    expect(err.text).not.toContain('无 settings.json'); // 内置渠道不走目录隔离分叉
+  });
+
+  /* ---------------- 模型解析指路三类成因（2026-12-10 模型解析指路批——04 §5 批注） ---------------- */
+
+  it('模型解析指路·目录隔离：隔离数据目录无 settings.json → stderr 含目录绝对路径与「无 settings.json」（修前红）', async () => {
+    // hapi→ACP 真实故障复现形：BERRY_AGENT_DATA_DIR 指到隔离目录（rigRun 缺省
+    // tmp dataDir），渠道定义与凭证都在默认目录 → hint 分叉目录隔离成因
+    const { entry, err, dataDir } = await rigRun({ model: 'newapi/glm-5.3' });
+    await expect(entry).resolves.toBe(1);
+    expect(err.text).toContain('模型不可用');
+    expect(err.text).toContain(dataDir); // 目录绝对路径点名（不用看源码即知当前目录）
+    expect(err.text).toContain('无 settings.json');
+    expect(err.text).toContain('换目录即换配置');
+    expect(err.text).toContain('.berry-agent'); // 默认目录对照位
+  });
+
+  it('模型解析指路·渠道未定义：settings 有 customProviders 但无该 id → stderr 点名现有渠道清单（修前红）', async () => {
+    const dataDir = tmpDir('run-models-ctx-undef-');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'other-gw': { protocol: 'openai-completions', baseUrl: 'https://example.invalid/v1', models: ['o1'] },
+        },
+      }),
+    );
+    const { entry, err } = await rigRun({ dataDir, model: 'newapi/glm-5.3' });
+    await expect(entry).resolves.toBe(1);
+    expect(err.text).toContain('未定义渠道 "newapi"');
+    expect(err.text).toContain('other-gw'); // 现有渠道清单点名
+    expect(err.text).toContain('settings.json');
+  });
+
+  it('模型解析指路·模型 id 缺席：provider 已定义但 id 不在 models 清单 → stderr 点名清单内容（修前红：照抄可修形）', async () => {
+    const dataDir = tmpDir('run-models-ctx-missing-');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://example.invalid/v1',
+            models: ['glm-5.3', 'glm-5.2'],
+          },
+        },
+      }),
+    );
+    const { entry, err } = await rigRun({ dataDir, model: 'newapi/glm-5.4' });
+    await expect(entry).resolves.toBe(1);
+    expect(err.text).toContain('渠道 "newapi" 已注册');
+    expect(err.text).toContain('模型 id "glm-5.4"');
+    expect(err.text).toContain('不在其 models 清单');
+    expect(err.text).toContain('glm-5.3'); // 清单内容点名
+    expect(err.text).toContain('glm-5.2');
   });
 
   it('--port 端口占用：干净退 1 + 不写 crash.log（:438 注释承诺的回归锁）', async () => {

@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { channelModelsEndpoint, fetchChannelModels } from './channel-models-fetch.js';
+import { channelModelsEndpoint, fetchChannelModels, splitWritableModelIds } from './channel-models-fetch.js';
 import type { DnsResolver, FetchLike } from '../../plugins/web/index.js';
 
 /** 公网 DNS 桩（守卫测试同形——假域走通字面+DNS 两查；SSRF 拒锁用例字面拒先于 DNS，注入无害） */
@@ -38,6 +38,19 @@ describe('channelModelsEndpoint（协议分叉拼接——评审 #6 回归锁）
   });
   it('anthropic 形：根地址拼 /v1/models', () => {
     expect(channelModelsEndpoint('https://gw.test', 'anthropic-messages')).toBe('https://gw.test/v1/models');
+  });
+});
+
+describe('splitWritableModelIds（可写模型 id 分流——2026-12-10 清单发现批两路共用判据）', () => {
+  it('含 "/" 的组织式 id 跳过（settings 模型 id 不支持斜杠——写入即坏渠道条目），裸 id 保序放行', () => {
+    expect(splitWritableModelIds(['glm-5.4', 'org/glm-9', 'a/b/c', 'glm-5.2'])).toEqual({
+      writable: ['glm-5.4', 'glm-5.2'],
+      skipped: ['org/glm-9', 'a/b/c'],
+    });
+  });
+  it('全裸 id 零跳过 / 全斜杠 id 零可写（两极形）', () => {
+    expect(splitWritableModelIds(['a', 'b'])).toEqual({ writable: ['a', 'b'], skipped: [] });
+    expect(splitWritableModelIds(['x/y'])).toEqual({ writable: [], skipped: ['x/y'] });
   });
 });
 

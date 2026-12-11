@@ -149,6 +149,7 @@ import {
 import {
   builtinProviderIds,
   createCustomChannelProvider,
+  modelResolutionHint,
   unregisterCustomProviderDef,
   type CustomProviderDef,
 } from '../llm/index.js';
@@ -3868,10 +3869,20 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
 
     // —— 启动期模型目录探测 warn（R175 sessions-076——07 §4.1 L276/L811 批注）：
     // 首画后探测当前生效模型（会话档 ?? 缺省档）是否在目录——不在目录发瞬时 warn
-    // 告知（不落 durable——codex session_lifecycle.rs:1294-1307 同形，去掉账号门）
+    // 告知（不落 durable——codex session_lifecycle.rs:1294-1307 同形，去掉账号门）。
+    // 文案同源（2026-12-10 模型解析指路批——04 §5 批注）：诊断上下文经
+    // modelResolutionHint 同一分叉函数指路（与 run 失败 stderr 同判据同一套
+    // 指路）；不接管形维持「用 /model 选择」旧文案
     const missingModel = stack.checkModelInCatalog(session.sessionId);
     if (missingModel !== null) {
-      backend.notify(`当前模型 ${missingModel} 不在目录——用 /model 选择`, { level: 'warn' });
+      const context = stack.modelResolutionContext(missingModel);
+      const guidance = modelResolutionHint(missingModel, context);
+      backend.notify(
+        guidance !== undefined
+          ? `当前模型 ${missingModel} 不在目录——${guidance}`
+          : `当前模型 ${missingModel} 不在目录——用 /model 选择`,
+        { level: 'warn' },
+      );
     }
     // —— auto-approve 启动提示（2026-12-07 全自动审批策略值批——04 §9 L350 主控收尾注 ②）：boot 策略 =
     // auto-approve 且沙箱档 ≠ danger 时一行（文案单源 safety/sandbox.ts——与无人值守入口 stderr 行同文）；

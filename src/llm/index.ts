@@ -45,6 +45,19 @@ export {
   type ResolveCustomProviderKey,
 } from './custom-provider-factory.js';
 export { createStreamFn, type StreamFnDefaults } from './stream-fn.js';
+export {
+  DISCOVER_MODELS_MAX_BYTES,
+  DISCOVER_MODELS_TIMEOUT_MS,
+  diffChannelModels,
+  discoverChannelModels,
+  mergeDiscoveredModels,
+  parseModelsDocument,
+  type ChannelModelsDiff,
+  type DiscoverModelsOptions,
+  type DiscoverModelsRequest,
+  type DiscoverModelsResult,
+  type ModelsFetchLike,
+} from './models-discovery.js';
 export { InFlightTracker, DEFAULT_MAX_INFLIGHT_PER_PROVIDER, type InFlightSlot } from './inflight.js';
 export {
   authFamily,
@@ -53,8 +66,10 @@ export {
   isContextOverflow,
   isRecoverableLength,
   isRetryableAssistantError,
+  modelResolutionHint,
   retryAssistantCall,
   type ErrorBucket,
+  type ModelResolutionContext,
   type ProviderFailureDiagnostic,
   type RetryPolicy,
   type RetryCallbacks,

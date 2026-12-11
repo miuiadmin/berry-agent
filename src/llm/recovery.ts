@@ -22,6 +22,7 @@ import type {
 } from '@earendil-works/pi-ai';
 import { LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AssistantMessage, ErrorBucket } from '../contracts/index.js';
+import { builtinProviderIds } from './runtime.js';
 // ErrorBucket 词汇归 contracts 单源（批 11b——conversation 注入消费同形）；
 // 此处 re-export 维持 llm 公开面不变，实现（四桶判定）仍单源于本文件
 export type { ErrorBucket };
@@ -224,6 +225,112 @@ export interface ProviderFailureDiagnostic {
 }
 
 /**
+ * 模型解析诊断上下文（2026-12-10 模型解析指路批——04 §5 批注）：
+ * host 装配位在失败交给 recovery 之前注入（读侧单源 = settings-store
+ * 原始面 readRawCustomProviders——host 侧构造，llm 域只消费不读盘；
+ * model-id.ts 零 IO 纯函数面维持）。同一条 LLM_MODEL_NOT_FOUND 至少三
+ * 成因（渠道没定义 / 渠道定义了但模型 id 不在 models 清单 / 当前数据
+ * 目录根本不是你以为的那个），本上下文携带区分三类成因所需的事实位。
+ */
+export interface ModelResolutionContext {
+  /** 当前数据目录（绝对路径——目录隔离分支点名位） */
+  readonly dataDir: string;
+  /** settings.json 完整路径（渠道未定义/模型 id 缺席分支点名位） */
+  readonly settingsPath: string;
+  /** settings.json 是否在场（文件级存在性——非解析成功位） */
+  readonly settingsExists: boolean;
+  /** settings customProviders 实际在场的渠道 id 清单（原始面键序） */
+  readonly customProviderIds: readonly string[];
+  /** 出错 provider 的 models 清单（settings 原始面——provider 在 customProviders 时在场） */
+  readonly providerModels?: readonly string[];
+  /** 默认数据目录（~/.berry-agent——目录隔离分支对照位） */
+  readonly defaultDataDir: string;
+  readonly providerRegisteredInCatalog?: boolean;
+  readonly modelInProviderCatalog?: boolean;
+  /** 出错 provider 的协议（settings 原始面——openai-completions 形才附 discover 尾；anthropic-messages 形该动词必拒） */
+  readonly providerProtocol?: string;
+}
+
+/** 渠道/模型清单并列点名帽（超帽截断 + 计数——防 hint 刷屏；RunOutcome.error 同族考量） */
+const LISTING_CAP = 8;
+
+/** 清单并列点名（空集如实「无」；超帽列前 8 + 总数计数） */
+function listingOf(ids: readonly string[]): string {
+  if (ids.length === 0) return '无';
+  const shown = ids.slice(0, LISTING_CAP).join('、');
+  return ids.length > LISTING_CAP ? `${shown} 等 ${ids.length} 个` : shown;
+}
+
+/**
+ * 模型解析指路单源分叉（2026-12-10 模型解析指路批——04 §5 批注）：按诊断
+ * 上下文把 LLM_MODEL_NOT_FOUND 的三类成因各自指路，**回 undefined = 不接管**
+ * （调用方回落通用文案）。消费面两处同源：diagnoseProviderFailure 的
+ * unconfigured hint（run 入口 stderr + 通道信封 enrich）与启动期模型目录
+ * 探测 warn（tui-entry checkModelInCatalog 消费位）。
+ *
+ * 分叉序（特异性降序）：
+ * ① 目录隔离——数据目录 ≠ 默认目录且无 settings.json（聚合端注入
+ *    BERRY_AGENT_DATA_DIR 的真实故障主形态：渠道定义与凭证全在另一目录）；
+ * ② 渠道未定义——settings 在场但 customProviders 无该 provider（点名现有
+ *    渠道清单 + 手编/向导两路生效时点差）；
+ * ③ 模型 id 缺席——provider 已定义但 id 不在其 models 清单（点名清单内容，
+ *    照抄可修形）。
+ * 边界：上下文缺席 = 不接管（旧调用面零变化）；provider 是内置目录 id =
+ * 不接管（内置渠道无①②两成因，拼写指路归通用文案）；标识形非法（无斜杠/
+ * 空段）= 不接管（provider 段不可提取）。文案遵 07 §4.4 替词表（用户面
+ * 「默认」非「缺省」）；零凭证值入面。
+ */
+export function modelResolutionHint(
+  modelSpec: string,
+  context: ModelResolutionContext | undefined,
+): string | undefined {
+  if (context === undefined) return undefined;
+  // 标识形非法：provider 段不可提取（SPEC_INVALID 族归通用文案，本函数不接管）
+  const slash = modelSpec.indexOf('/');
+  if (slash <= 0 || slash === modelSpec.length - 1) return undefined;
+  const provider = modelSpec.slice(0, slash);
+  const id = modelSpec.slice(slash + 1);
+  // 内置渠道：目录恒在册，①②两成因结构性缺席——拼写指路归通用文案
+  if (builtinProviderIds().includes(provider)) return undefined;
+  // 指路交叉引用尾（04 §5 对等批注⑨）：headless（run/ACP）场景 /setup 不可
+  // 达，三成因分支统一附状态面动词给可达出路；TUI 警告面同文（单源零漂移）
+  const statusTail = '；berry models status 可查当前配置态';
+  // ① 目录隔离形（最高特异性）：无 settings.json 且目录 ≠ 默认目录
+  if (!context.settingsExists) {
+    if (context.dataDir !== context.defaultDataDir) {
+      return (
+        `当前数据目录 ${context.dataDir} 无 settings.json——` +
+        `现有自定义渠道：无，未定义渠道 "${provider}"。` +
+        `渠道定义与凭证都在数据目录内，换目录即换配置（默认目录：${context.defaultDataDir}）；检查 BERRY_AGENT_DATA_DIR${statusTail}`
+      );
+    }
+    return `数据目录 ${context.dataDir} 无 settings.json——尚未定义任何自定义渠道；/setup 向导可配置或手编 settings.json${statusTail}`;
+  }
+  const inventory = `当前数据目录 ${context.dataDir} 有 settings.json（${context.settingsPath}）；现有渠道：${listingOf(context.customProviderIds)}`;
+  if (!context.customProviderIds.includes(provider)) {
+    return `${inventory}。settings.json 未定义渠道 "${provider}"——手编 settings.json 下次启动生效，/setup 向导保存当场生效${statusTail}`;
+  }
+  if (context.providerRegisteredInCatalog === false) {
+    return `${inventory}。settings.json 定义了渠道 "${provider}"，但当前模型目录未注册该渠道——检查渠道配置和启动警告，修正后重启${statusTail}`;
+  }
+  if (
+    context.providerModels !== undefined &&
+    !context.providerModels.includes(id) &&
+    context.modelInProviderCatalog !== true
+  ) {
+    // 对症尾按协议分叉（增量审查 MINOR 3 清偿）：discover 动词只受理
+    // openai-completions 渠道——anthropic-messages 形指路必失败命令，改附
+    // status 出路
+    const modelTail =
+      context.providerProtocol === 'openai-completions'
+        ? `；或 berry models discover ${provider} 从网关拉清单对照`
+        : statusTail;
+    return `${inventory}。渠道 "${provider}" 已注册，但模型 id "${id}" 不在其 models 清单（现有：${listingOf(context.providerModels)}）——把该 id 补进 settings.json 的 customProviders.${provider}.models 后重启，或使用 /setup${modelTail}`;
+  }
+  return `${inventory}。settings.json 已定义渠道 "${provider}"——检查启动警告；手编配置需要重启后才生效${statusTail}`;
+}
+
+/**
  * 鉴权失败文案族（401/403/invalid api key 族——provider 报文人间千姿，
  * 正则面兜大类；provider 真错误码归一挂 provider 钩子纵切落码前，文案
  * 正则是唯一现实判位——与错误桶表 quota 族判据同境况）。
@@ -283,10 +390,17 @@ function upstreamNote(text: string): string {
  * - auth：错误文案正则。
  * 非三形态回 undefined——调用方原文直出（transient/quota 族已有桶语义，
  * 不在本面越俎）。
+ *
+ * 第三参（2026-12-10 模型解析指路批——04 §5 批注）：可选诊断上下文——
+ * unconfigured 模型族命中且 modelResolutionHint 接管时，hint 换三类成因
+ * 指路文案（目录隔离/渠道未定义/模型 id 缺席）；上下文缺席或 hint 不接管
+ * = 现行通用文案零变化（旧调用面兼容）。装配位注入（host 侧 settings-store
+ * 原始面构造），本函数仍是纯函数零 IO。
  */
 export function diagnoseProviderFailure(
   failure: { readonly errorMessage?: string; readonly errorCode?: string },
   modelSpec: string,
+  context?: ModelResolutionContext,
 ): ProviderFailureDiagnostic | undefined {
   const text = failure.errorMessage ?? '';
   if (
@@ -295,12 +409,16 @@ export function diagnoseProviderFailure(
     text.includes('[LLM_MODEL_NOT_FOUND]') ||
     text.includes('[LLM_MODEL_SPEC_INVALID]')
   ) {
+    // 三类成因指路（上下文在场且分叉函数接管时替换通用文案——04 §5 批注）
+    const specific = modelResolutionHint(modelSpec, context);
     return {
       kind: 'unconfigured',
       hint:
-        `模型不可用：${modelSpec}——provider 未注册或目录中无此模型。` +
-        `检查模型标识拼写（形如 provider/model-id）；更换默认模型设 BERRY_AGENT_MODEL 环境变量。` +
-        `上游报文：${upstreamNote(text)}`,
+        specific !== undefined
+          ? `模型不可用：${modelSpec}——${specific}。上游报文：${upstreamNote(text)}`
+          : `模型不可用：${modelSpec}——provider 未注册或目录中无此模型。` +
+            `检查模型标识拼写（形如 provider/model-id）；更换默认模型设 BERRY_AGENT_MODEL 环境变量。` +
+            `上游报文：${upstreamNote(text)}`,
     };
   }
   // pi-ai 原生未配置报文形（P0 批第三判据）：凭证解析失败非模型缺席——

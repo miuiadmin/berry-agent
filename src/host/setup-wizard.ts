@@ -54,6 +54,8 @@ import type { CustomProviderDef, CustomProviderProtocol } from '../llm/index.js'
 import {
   customContextWindowProblem,
   customMaxTokensProblem,
+  diffChannelModels,
+  mergeDiscoveredModels,
   MIN_DECLARED_CONTEXT_WINDOW,
   MIN_DECLARED_MAX_TOKENS,
 } from '../llm/index.js';
@@ -67,6 +69,9 @@ import type {
 // 逐级返回哨兵（R193——值导出：流程侧各步判 BACK 与中止分立；host → channels 既有边）
 import { WIZARD_BACK } from '../channels/index.js';
 import type { ChannelModelsRequest, ChannelModelsResult } from './channel-models-fetch.js';
+// 可写模型 id 分流（2026-12-10 清单发现批——两路共用判据单源：含 "/" 的
+// 组织式 id 不进候选，settings 模型 id 不支持斜杠）
+import { splitWritableModelIds } from './channel-models-fetch.js';
 // 渠道 id slug 规约单源（R-2 D4 裁决：host 域共享常量——settings 读侧同判据双消费）
 import { CUSTOM_CHANNEL_ID_RE } from './settings-store.js';
 
@@ -164,9 +169,10 @@ const OFFICIAL_PREFIX = 'official:';
 const CUSTOM_PREFIX = 'custom:';
 /** 「+ 新建自定义渠道」尾项哨兵 id */
 const NEW_CUSTOM_ID = '__new_custom__';
-/** 既有自定义渠道子选单哨兵（R193——首项「设为当前渠道」+ 既有编辑 / 删除） */
+/** 既有自定义渠道子选单哨兵（R193——首项「设为当前渠道」+ 既有编辑 / 删除 + 2026-12-10 清单发现批「发现新模型」） */
 const ENTRY_USE_CURRENT = '__entry_use_current__';
 const ENTRY_EDIT = '__entry_edit__';
+const ENTRY_DISCOVER = '__entry_discover__';
 const ENTRY_DELETE = '__entry_delete__';
 /** 模型清单步二选哨兵 */
 const MODELS_FETCH = '__models_fetch__';
@@ -489,6 +495,7 @@ async function customEntryLeg(deps: SetupWizardDeps, p: WizardPrompter, id: stri
       items: [
         { id: ENTRY_USE_CURRENT, label: '设为当前渠道', desc: '跳过表单——选模型即用' },
         { id: ENTRY_EDIT, label: '编辑配置', desc: '带当前值重走表单（改 key / 补模型清单等）' },
+        { id: ENTRY_DISCOVER, label: '发现新模型', desc: '从网关拉清单对照现有清单——勾选并入（保存前确认）' },
         { id: ENTRY_DELETE, label: '删除渠道', desc: '保存的 API key 与 settings 配置同删——不可恢复' },
       ],
     });
@@ -500,6 +507,11 @@ async function customEntryLeg(deps: SetupWizardDeps, p: WizardPrompter, id: stri
     }
     if (action === ENTRY_EDIT) {
       if ((await customFormLeg(deps, p, { id, def })) === 'back') continue; // 表单 esc → 回子选单
+      return 'done';
+    }
+    if (action === ENTRY_DISCOVER) {
+      // 发现新模型腿（2026-12-10 清单发现批——拉网关清单对照现有勾选并入）
+      if ((await discoverModelsLeg(deps, p, id, def)) === 'back') continue; // 发现腿 esc → 回子选单
       return 'done';
     }
     if (action === ENTRY_DELETE) {
@@ -549,6 +561,156 @@ async function useCurrentLeg(
   }
 }
 
+/* ---------------- 发现新模型腿（清单发现批——加法并入，删除归编辑） ---------------- */
+
+/** 发现腿内联失败二选哨兵（重试 / 返回子选单——不折中止） */
+const DISCOVER_RETRY = '__discover_retry__';
+const DISCOVER_BACK = '__discover_back__';
+
+/**
+ * 「发现新模型」腿（2026-12-10 清单发现批——向导显式发现入口）：对既有渠道
+ * 经拉取 seam（deps.fetchModels——双协议向导腿）拉网关清单 → 差异对照 →
+ * **只勾选新增候选**（旧清单不可在此移除）→ confirm 显式确认（缺省否——
+ * 新增入口的写盘须显式允）→ **加法固定追加**（mergeDiscoveredModels 单源：
+ * 旧清单原序在前 + 勾选新增按勾选序追加；缺失项保留不删——移除归
+ * 「编辑配置」显式手删，本腿零删除路径）→ 整条透传保存（兄弟键与覆盖表
+ * 全保留——R-3 丢键族防御）+ 活注册（向导路立即生效律）。差异计算单源 =
+ * llm 域 diffChannelModels（与 CLI `models discover` 同判据）。
+ *
+ * 候选卫生（两路判据单源 splitWritableModelIds）：含 "/" 的组织式 id 不进
+ * 候选（settings 模型 id 不支持斜杠——写入即坏渠道条目），跳过计数如实附注。
+ *
+ * 内联失败律：拉取失败/网关零模型/**seam 抛异常**不折中止——失败就地呈
+ * 「重试 / 返回」二选（seam 抛异常折通用 reason——原始错不透面）；无绑定行
+ * key = 诚实 outro 指路「编辑配置」录入。勾选全不选 + enter = 取消不改动
+ * （回子选单）；confirm 拒 = 保存前零改动收场（Esc 任意步中止律）；零新增
+ * 候选不进勾选步（清单已覆盖——如实收场零写盘）。
+ */
+async function discoverModelsLeg(
+  deps: SetupWizardDeps,
+  p: WizardPrompter,
+  id: string,
+  def: CustomProviderDef,
+): Promise<LegOutcome> {
+  // 无 key 前置（发现须鉴权——绑定行唯一供血源；空值行同无 key 形）
+  const apiKey = deps.currentApiKeyOf?.(id);
+  if (apiKey === undefined || apiKey === '') {
+    await p.outro('无法发现', [`渠道 ${id} 还没有可用的 API key——选「编辑配置」录入后再来发现新模型`]);
+    return 'done';
+  }
+  for (;;) {
+    // 拉取（busy 短等反馈——可选法缺席 no-op；finally 恒清——D6；seam 抛异常
+    // 折通用失败 reason——生产 fetchChannelModels 不抛，测试桩/换代窗防御）
+    const clearBusy = showBusy(p, `正在从网关拉取 ${id} 的模型清单…`);
+    let result: ChannelModelsResult;
+    try {
+      result = await deps.fetchModels({ baseUrl: def.baseUrl, protocol: def.protocol, apiKey });
+    } catch {
+      result = { kind: 'failed', message: '拉取异常（网关或网络不可达）' };
+    } finally {
+      clearBusy();
+    }
+    // 候选卫生：含 "/" 组织式 id 不进候选（可写裸 id 判据单源——两路共用）
+    const candidates =
+      result.kind === 'ok' ? splitWritableModelIds(result.models) : { writable: [], skipped: [] as string[] };
+    if (result.kind !== 'ok' || candidates.writable.length === 0) {
+      // 内联失败（拉取失败 / 网关零模型 / 全 id 不可写同形）：原因就地呈现 + 重试/返回二选
+      const note =
+        result.kind === 'failed'
+          ? `拉取失败：${result.message}`
+          : result.kind === 'ok' && result.models.length > 0
+            ? `网关 ${result.models.length} 个 id 全含 "/"（模型 id 不支持斜杠）`
+            : '网关返回 0 个模型';
+      const action = await p.select({
+        title: '发现失败',
+        nested: true,
+        items: [
+          { id: DISCOVER_RETRY, label: '重试', desc: '再拉一次网关清单' },
+          { id: DISCOVER_BACK, label: '返回', desc: '回渠道子选单（不改动）' },
+        ],
+        note: `${note}——可重试，或返回后用「编辑配置」的模型清单拉取`,
+      });
+      if (action === undefined) return abortLeg(p); // 取消 = 中止形（保存前零改动）
+      if (isBack(action) || action === DISCOVER_BACK) return 'back';
+      continue; // 重试
+    }
+    // 差异对照（llm 域判据单源——新增 = 网关有清单未收录 / 缺失 = 清单已收录
+    // 网关未返回；缺失项保留不删——本腿零删除路径，移除归「编辑配置」）
+    const diff = diffChannelModels(def.models, candidates.writable);
+    if (diff.added.length === 0) {
+      await p.outro('无新增模型', [
+        `网关清单已全部收录（网关 ${candidates.writable.length} 个、清单 ${def.models.length} 个）`,
+        ...(diff.missing.length > 0
+          ? [`清单有 ${diff.missing.length} 个网关未返回——保留不删（移除走「编辑配置」）`]
+          : []),
+        '未写 settings.json（不改动）',
+      ]);
+      return 'done';
+    }
+    // 勾选步复用（候选 = 新增清单——旧模型不出场即不可被移除；预选档
+    // 'none'：并入属用户显式勾选，与 CLI --apply 显式确认同律）
+    const outcome = await pickFromCandidates(p, {
+      candidates: diff.added,
+      preselectMode: 'none',
+      unfilteredEmptyNote: '空格勾选 · 全不选 + enter = 取消（不改动）',
+      diffNote:
+        `网关新增候选 ${diff.added.length} 个 · 网关未返回 ${diff.missing.length} 个（旧清单保留不删）` +
+        (candidates.skipped.length > 0 ? ` · 已跳过 ${candidates.skipped.length} 个含 "/" 的 id` : ''),
+    });
+    if (outcome === 'back') return 'back'; // 勾选步 esc → 回子选单
+    if (outcome === 'aborted') return 'done'; // abortOut 已收场
+    if (outcome === 'manual') return 'back'; // 全不选 = 取消不改动（回子选单）
+    const chosenAdded = outcome.models;
+    // 加法固定追加（mergeDiscoveredModels 单源——旧清单原序在前 + **勾选的**
+    // 新增按勾选序追加；未勾选候选不并入；缺失项不在 added 故天然保留——
+    // 覆盖表键域全在旧清单内，零修剪零删除）
+    const merged = mergeDiscoveredModels(def.models, { added: chosenAdded, missing: diff.missing });
+    // 显式确认（写入唯一正门 = 用户显式确认——缺省否防回车误写盘）
+    const yes = await p.confirm({
+      title: `把勾选的 ${chosenAdded.length} 个新模型并入 ${id} 的清单？`,
+      lines: [
+        `清单 ${def.models.length} 个 → ${merged.length} 个（旧清单原序全保留）`,
+        `新增并入 ${chosenAdded.length} 个：${chosenAdded.join('、')}`,
+        ...(diff.missing.length > 0 ? [`网关未返回 ${diff.missing.length} 个保留不删（移除走「编辑配置」）`] : []),
+        '整条保存（其余键原样透传）——已注册渠道立即生效',
+      ],
+      defaultYes: false,
+      nested: true,
+    });
+    if (isBack(yes)) return 'back'; // 确认步 esc → 回子选单
+    if (yes !== true) return abortLeg(p); // 拒 = 保存前零改动收场
+    // 整条透传保存（draft 单点同律——兄弟键 compat/samplingParams/覆盖表等
+    // 全透传且全保留，R-3 丢键族防御）；失败诚实收场指路重试
+    const nextDef: CustomProviderDef = { ...def, models: merged };
+    const saved = safeCall(() => deps.saveCustomChannel(id, nextDef));
+    if (!saved.ok) {
+      await p.outro('保存失败', [saved.text, '清单未写入——可重试「发现新模型」，或用「编辑配置」补齐']);
+      return 'done';
+    }
+    // 活注册（向导路立即生效——registerCustomProvider 拒注回执折注记分档）
+    let registerNote: string;
+    try {
+      const registration = deps.registerCustomProvider(id, nextDef);
+      registerNote = registration.ok
+        ? '已注册——立即生效（无需重启）'
+        : `注册被拒：${registration.reason ?? '渠道 id 被占用'}——配置已保存，但重启后也会被拒`;
+    } catch (err) {
+      registerNote = `注册异常：${err instanceof Error ? err.message : String(err)}——配置已保存，重启后生效`;
+    }
+    await p.outro(
+      '模型清单已更新',
+      [
+        saved.text,
+        registerNote,
+        `新增并入 ${chosenAdded.length} 个：${chosenAdded.join('、')}`,
+        ...(diff.missing.length > 0 ? [`网关未返回 ${diff.missing.length} 个保留不删（移除走「编辑配置」）`] : []),
+      ],
+      'success',
+    );
+    return 'done';
+  }
+}
+
 /* ---------------- 自定义渠道表单腿（新建 / 编辑重入共用） ---------------- */
 
 /** 表单产物（confirm 回执与落库的值集） */
@@ -572,10 +734,23 @@ const FIELD_PROTOCOL = 'protocol';
 const FIELD_BASE_URL = 'baseUrl';
 const FIELD_API_KEY = 'apiKey';
 const FIELD_NAME = 'name';
+/**
+ * 模型清单来源开关（2026-12-10 清单发现批——表单内显式发现入口）：表单自身
+ * 的选填闭集字段；缺省/「表单后再选」维持既有模型来源二选（拉取/手填），
+ * 选「从网关发现」则表单后**直进拉取 + 勾选**（跳过二选问句——R195 form 相
+ * 的发现开关，用户点名）。
+ */
+const FIELD_MODELS_SOURCE = 'modelsSource';
 /** 上下文窗口（批 C·①——选填；token 数；留空 = 不写键〔回落占位 128K〕） */
 const FIELD_CONTEXT_WINDOW = 'contextWindow';
 /** 输出上限（2026-12-10 输出上限可声明批——选填；token 数；留空 = 不写键〔回落 8,192 估算〕） */
 const FIELD_MAX_TOKENS = 'maxTokens';
+
+/** 模型清单来源选项（闭集——缺省 choose：表单后走既有二选；fetch：直进拉取勾选。label 用语对齐公开文档「从网关注入模型清单」） */
+const MODELS_SOURCE_OPTIONS: readonly WizardSelectItem[] = [
+  { id: 'choose', label: '表单后再选', desc: '后续步选「从网关注入模型清单」或「手动填写」（默认）' },
+  { id: 'fetch', label: '从网关注入模型清单', desc: '表单后直接拉取清单并勾选（只发鉴权头，8s 超时）' },
+];
 
 /** 千分位格式化（校验红字用——不依赖运行时 ICU 数据） */
 function thousandsOf(value: number): string {
@@ -633,11 +808,13 @@ const PROTOCOL_OPTIONS: readonly WizardSelectItem[] = [
 ];
 
 /**
- * 表单字段集（R195 五字段三必填 → 批 C·① 六字段：渠道 id*／协议*／Base URL*／
- * API key／名称／上下文窗口〔选填〕→ 2026-12-10 七字段：+ 输出上限〔选填〕）：
- * 编辑重入 id 固定不可改（省略 id 字段，题面点名）；闭集协议字段呈选项切换。
- * 上下文窗口／输出上限只露渠道级各项（按模型覆盖表供手编 settings.json——04 §9 ⑥
- * 主控裁定注），hint 位两侧风险提示。
+ * 表单字段集（R195 五字段三必填 → 批 C·① 六字段 → 2026-12-10 七字段〔+
+ * 输出上限选填〕→ 同批八字段〔+ 模型清单来源选填——表单内发现开关〕）：
+ * 渠道 id*／协议*／Base URL*／API key／**模型清单来源〔选填闭集〕**／名称／
+ * 上下文窗口〔选填〕／输出上限〔选填〕：编辑重入 id 固定不可改（省略 id
+ * 字段，题面点名）；闭集协议字段呈选项切换。上下文窗口／输出上限只露渠道级
+ * 各项（按模型覆盖表供手编 settings.json——04 §9 ⑥ 主控裁定注），hint 位
+ * 两侧风险提示。
  */
 function formFieldsOf(existing: { readonly id: string } | undefined): readonly WizardFormField[] {
   return [
@@ -645,6 +822,8 @@ function formFieldsOf(existing: { readonly id: string } | undefined): readonly W
     { id: FIELD_PROTOCOL, label: '协议', required: true, options: PROTOCOL_OPTIONS },
     { id: FIELD_BASE_URL, label: 'Base URL', required: true, placeholder: 'https://gw.example.com/v1' },
     { id: FIELD_API_KEY, label: 'API key', placeholder: 'sk-…（可留空——以后再录）' },
+    // 模型清单来源（发现开关——选填闭集；缺省 choose 维持既有二选）
+    { id: FIELD_MODELS_SOURCE, label: '模型清单来源', options: MODELS_SOURCE_OPTIONS },
     { id: FIELD_NAME, label: '名称', placeholder: '可选——展示名' },
     {
       id: FIELD_CONTEXT_WINDOW,
@@ -661,13 +840,16 @@ function formFieldsOf(existing: { readonly id: string } | undefined): readonly W
   ];
 }
 
-/** 表单初值（编辑重入 = 当前值回填；新建 = 空） */
+/** 表单初值（编辑重入 = 当前值回填 + 来源开关缺省；新建 = 来源开关缺省） */
 function formValuesOf(
   deps: SetupWizardDeps,
   existing: { readonly id: string; readonly def: CustomProviderDef } | undefined,
 ): Readonly<Record<string, string>> {
-  if (existing === undefined) return {};
+  // 来源开关缺省 = choose（表单后再选——既有二选语义零变化；无「当前值」概念）
+  const sourceDefault = { [FIELD_MODELS_SOURCE]: 'choose' };
+  if (existing === undefined) return sourceDefault;
   return {
+    ...sourceDefault,
     [FIELD_PROTOCOL]: existing.def.protocol,
     [FIELD_BASE_URL]: existing.def.baseUrl,
     [FIELD_API_KEY]: deps.currentApiKeyOf?.(existing.id) ?? '',
@@ -857,6 +1039,8 @@ async function customFormLeg(
           apiKey: fetchApiKey,
         },
         existing?.def.models,
+        // 表单发现开关（FIELD_MODELS_SOURCE 'fetch' 位）→ 直进拉取跳过二选
+        { directFetch: values[FIELD_MODELS_SOURCE] === 'fetch' },
       );
       if (outcome === 'back') {
         step = 'form'; // 模型清单步 esc → 回表单（已录值带回）
@@ -1177,32 +1361,145 @@ function parseHeaders(raw: string): Record<string, string> | undefined | null {
 type ModelsStepOutcome = { readonly models: readonly string[] } | 'back' | 'aborted';
 
 /**
+ * 勾选步结算（拉取结果消费单源——modelsStep 与「发现新模型」腿共用）：
+ * 好形 = 选定清单；'back' = esc 回上层（二选 / 子选单）；'manual' = 未过滤
+ * 态全不选（语义归调用方——modelsStep 折手填、发现腿折取消）；'aborted' =
+ * 已中止收场。
+ */
+type CandidatePickOutcome = { readonly models: readonly string[] } | 'back' | 'manual' | 'aborted';
+
+/** 勾选步请求面（modelsStep 与发现腿共用——语境差异参数化） */
+interface CandidatePickRequest {
+  /** 候选全量（网关清单——过滤闸与勾选的基准集） */
+  readonly candidates: readonly string[];
+  /**
+   * 预选档（缺省按既有清单推导：有既有清单 = 'existing' 交集、无 = 'all'
+   * 新建形全候选默认勾〔拉取即「我要这些」，保存仍走 confirm〕；发现腿显式
+   * 'none'——并入属用户显式勾选）
+   */
+  readonly preselectMode?: 'existing' | 'all' | 'none';
+  /** 重入既有清单（'existing' 档的交集判据） */
+  readonly existingModels?: readonly string[];
+  /** 未过滤态全不选的语义注（modelsStep = 改手填；发现腿 = 取消不改动） */
+  readonly unfilteredEmptyNote: string;
+  /** 差异附注（拼进勾选面尾注单行——发现腿差异计数 / 斜杠跳过计数） */
+  readonly diffNote?: string;
+}
+
+/**
+ * 勾选步（拉取结果消费单源——modelsStep 与「发现新模型」腿共用）：过滤闸
+ * （> MODELS_FILTER_GATE 先筛后选，大小写不敏感子串、**空录入 = 全量直进**、
+ * 零匹配不折手填带因重问、过滤态全不选 = 回过滤步重筛）+ multiselect 循环。
+ * 预选档见 CandidatePickRequest.preselectMode（'all' 判据随过滤视图收窄——
+ * 默认勾当前视图全量）。
+ */
+async function pickFromCandidates(p: WizardPrompter, req: CandidatePickRequest): Promise<CandidatePickOutcome> {
+  const hasExisting = req.existingModels !== undefined && req.existingModels.length > 0;
+  const preselectMode = req.preselectMode ?? (hasExisting ? 'existing' : 'all');
+  let filtered: readonly string[] | undefined; // undefined = 未过滤（全量直进）
+  let lastKeyword = ''; // 零匹配带因重问的提示语载体（空 = 首问提示）
+  for (;;) {
+    if (filtered === undefined && req.candidates.length > MODELS_FILTER_GATE) {
+      const keyword = await p.text({
+        title: `拉到 ${req.candidates.length} 个模型——先筛后选`,
+        nested: true,
+        hint:
+          lastKeyword === ''
+            ? '输入关键字过滤（如 glm）——空录入 = 全量清单'
+            : `「${lastKeyword}」无匹配——换个关键字，或清空看全部`,
+      });
+      if (isBack(keyword)) return 'back';
+      if (keyword === undefined) {
+        await abortOut(p);
+        return 'aborted';
+      }
+      const kw = keyword.trim().toLowerCase();
+      if (kw !== '') {
+        lastKeyword = kw;
+        const matches = req.candidates.filter((model) => model.toLowerCase().includes(kw));
+        if (matches.length === 0) continue; // 零匹配不折手填——带因重问
+        filtered = matches;
+      }
+    }
+    const view = filtered ?? req.candidates;
+    // 预选档（existing = 既有 ∩ 视图；all = 视图全量默认勾；none = 全不勾）
+    const preselect =
+      preselectMode === 'none'
+        ? []
+        : preselectMode === 'all'
+          ? view
+          : (req.existingModels ?? []).filter((model) => view.includes(model));
+    const chosen = await p.multiselect({
+      nested: true,
+      title:
+        filtered !== undefined
+          ? `匹配 ${filtered.length}/${req.candidates.length} 个——勾选要用的`
+          : `拉到 ${req.candidates.length} 个模型——勾选要用的`,
+      items: view.map((model) => ({ id: model, label: model })),
+      note:
+        (filtered !== undefined ? '关键字已过滤 · 空格勾选 · 全不选 + enter = 重筛' : req.unfilteredEmptyNote) +
+        (req.diffNote !== undefined ? ` · ${req.diffNote}` : ''),
+      ...(preselect.length > 0 ? { preselect } : {}),
+    });
+    if (isBack(chosen)) return 'back';
+    if (chosen === undefined) {
+      await abortOut(p);
+      return 'aborted';
+    }
+    if (chosen.length > 0) return { models: chosen };
+    if (filtered !== undefined) {
+      filtered = undefined; // 过滤态空选 = 回过滤步
+      lastKeyword = ''; // 重筛是新一次筛——零匹配提示语复位
+      continue;
+    }
+    return 'manual'; // 未过滤空选——语义归调用方（手填 / 取消）
+  }
+}
+
+/**
  * 模型清单步：拉取/手填二选 → 拉取（C-2 件）成功转 multiselect 勾选、失败
  * 附原因落手填；手填逗号分隔。逐级返回（R193）：「拉取/手填」二选 esc → 回
- * 上一级（表单）；步内各问 esc → 回二选重问。
+ * 上一级（表单）；步内各问 esc → 回二选重问。勾选面本体 =
+ * pickFromCandidates（发现腿共用单源——过滤闸 + 预选判据全同）。
+ * `opts.directFetch`（表单发现开关 'fetch' 位注入）：首圈跳过二选直进拉取
+ * ——失败仍落手填兜底；任何回圈（esc / 手填后重问）恢复二选问句（开关只
+ * 短路首问，不改步内导航律）。
  */
 async function modelsStep(
   deps: SetupWizardDeps,
   p: WizardPrompter,
   req: ChannelModelsRequest,
   existingModels?: readonly string[],
+  opts: { readonly directFetch?: boolean } = {},
 ): Promise<ModelsStepOutcome> {
+  let direct = opts.directFetch === true; // 首圈短路位——回圈即复位（二选导航律不破）
   outer: for (;;) {
-    const how = await p.select({
-      title: '模型清单',
-      nested: true,
-      items: [
-        { id: MODELS_FETCH, label: '从网关拉取', desc: `从网关拉取模型列表（只发鉴权头，8s 超时；失败转手填）` },
-        { id: MODELS_MANUAL, label: '手动填写', desc: '逗号分隔模型 id——拉取失败时手填' },
-      ],
-      ...(existingModels !== undefined && existingModels.length > 0
-        ? { note: `当前清单：${existingModels.join(', ')}` }
-        : {}),
-    });
-    if (isBack(how)) return 'back';
-    if (how === undefined) {
-      await abortOut(p);
-      return 'aborted';
+    let how: string;
+    if (direct) {
+      direct = false; // 只短路首问：后续回圈走二选（esc/手填重问同律）
+      how = MODELS_FETCH;
+    } else {
+      const picked = await p.select({
+        title: '模型清单',
+        nested: true,
+        items: [
+          {
+            id: MODELS_FETCH,
+            label: '从网关注入模型清单',
+            desc: `从网关拉取模型列表（只发鉴权头，8s 超时；失败转手填）`,
+          },
+          { id: MODELS_MANUAL, label: '手动填写', desc: '逗号分隔模型 id——拉取失败时手填' },
+        ],
+        ...(existingModels !== undefined && existingModels.length > 0
+          ? { note: `当前清单：${existingModels.join(', ')}` }
+          : {}),
+      });
+      if (isBack(picked)) return 'back';
+      if (picked === undefined) {
+        await abortOut(p);
+        return 'aborted';
+      }
+      how = picked;
     }
     let fetchNote = '';
     if (how === MODELS_FETCH) {
@@ -1215,69 +1512,25 @@ async function modelsStep(
         clearBusy();
       }
       if (result.kind === 'ok' && result.models.length > 0) {
-        // 过滤闸（2026-11-09 模型清单步过滤闸批——07 §8.4 尾注细则批注）：
-        // 聚合端网关常回全量数千条，直进 multiselect 即呈现洪水（HAPI 接入
-        // 挂账销）。> 闸值先入过滤步（大小写不敏感子串）；**空录入 = 全量直进
-        // multiselect**（原行为）；零匹配不折手填——带因重问过滤步（换词或清
-        // 空看全量）；过滤态全不选 + enter = 回过滤步重筛，未过滤态全不选 +
-        // enter = 手填（手填语义不变）。preselect 判据随过滤视图收窄（既有
-        // 清单 ∩ 当前视图）。
-        let filtered: readonly string[] | undefined; // undefined = 未过滤（全量直进）
-        let lastKeyword = ''; // 零匹配带因重问的提示语载体（空 = 首问提示）
-        for (;;) {
-          if (filtered === undefined && result.models.length > MODELS_FILTER_GATE) {
-            const keyword = await p.text({
-              title: `拉到 ${result.models.length} 个模型——先筛后选`,
-              nested: true,
-              hint:
-                lastKeyword === ''
-                  ? '输入关键字过滤（如 glm）——空录入 = 全量清单'
-                  : `「${lastKeyword}」无匹配——换个关键字，或清空看全部`,
-            });
-            if (isBack(keyword)) continue outer; // 过滤步 esc → 回二选重问
-            if (keyword === undefined) {
-              await abortOut(p);
-              return 'aborted';
-            }
-            const kw = keyword.trim().toLowerCase();
-            if (kw !== '') {
-              lastKeyword = kw;
-              const matches = result.models.filter((model) => model.toLowerCase().includes(kw));
-              if (matches.length === 0) continue; // 零匹配不折手填——带因重问
-              filtered = matches;
-            }
-          }
-          const view = filtered ?? result.models;
-          const chosen = await p.multiselect({
-            nested: true,
-            title:
-              filtered !== undefined
-                ? `匹配 ${filtered.length}/${result.models.length} 个——勾选要用的`
-                : `拉到 ${result.models.length} 个模型——勾选要用的`,
-            items: view.map((model) => ({ id: model, label: model })),
-            note:
-              filtered !== undefined
-                ? '关键字已过滤 · 空格勾选 · 全不选 + enter = 重筛'
-                : '空格勾选 · 全不选 + enter = 改手填',
-            // R-3 preselect 接线：重入默认勾当前清单——判据随过滤视图收窄
-            //（在当前视图内的条目）
-            ...(existingModels !== undefined && existingModels.length > 0
-              ? { preselect: existingModels.filter((model) => view.includes(model)) }
+        // 候选卫生（两路判据单源 splitWritableModelIds）：含 "/" 的组织式 id
+        // 不进候选（settings 模型 id 不支持斜杠——写入即坏渠道条目），跳过
+        // 计数如实附注（勾选面尾注）
+        const { writable, skipped } = splitWritableModelIds(result.models);
+        if (writable.length === 0) {
+          fetchNote = `网关 ${result.models.length} 个 id 全含 "/"（模型 id 不支持斜杠）——改手填`;
+        } else {
+          const outcome = await pickFromCandidates(p, {
+            candidates: writable,
+            ...(existingModels !== undefined ? { existingModels } : {}),
+            unfilteredEmptyNote: '空格勾选 · 全不选 + enter = 改手填',
+            ...(skipped.length > 0
+              ? { diffNote: `已跳过 ${skipped.length} 个含 "/" 的 id（模型 id 不支持斜杠）` }
               : {}),
           });
-          if (isBack(chosen)) continue outer; // 勾选步 esc → 回二选重问
-          if (chosen === undefined) {
-            await abortOut(p);
-            return 'aborted';
-          }
-          if (chosen.length > 0) return { models: chosen };
-          if (filtered !== undefined) {
-            filtered = undefined; // 过滤态空选 = 回过滤步
-            lastKeyword = ''; // 重筛是新一次筛——零匹配提示语复位
-            continue;
-          }
+          if (outcome === 'back') continue outer; // 勾选步 esc → 回二选重问
+          if (outcome === 'aborted') return 'aborted';
+          if (typeof outcome === 'object') return { models: outcome.models };
           fetchNote = ''; // 未过滤空选 = 手填（原语义不变）
-          break;
         }
       } else if (result.kind === 'failed') {
         fetchNote = `拉取失败：${result.message}——改手填`;
