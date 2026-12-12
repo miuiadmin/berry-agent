@@ -17,8 +17,12 @@ berry --plugin-file ./examples/telegram-channel
 ```
 
 `--plugin-file` 为纯内存注入（装载计划 `_quick_test` 行，退出即消失）；
-**试件形动作即授予**——试跑下 `node:https` 生效集 = 清单声明全集，零开门
-即可装载（正式装机才须开门，见下）。试跑下没有录入 token 时，装载期即见
+**试件形仅自动授予 `grants.node-builtins`**——试跑下 `node:https` 免开（正式
+装机才须在 `opens` 里声明）。但 `channels.ui-backend` 与
+`triggers.start-run` 不在自动授予面：试跑前须在 `enabled.yaml` 顶层 `doors`
+段开门（如 `doors: [channels.ui-backend, triggers.start-run]`，或 TUI
+`/doors open` 后重启试跑）——未开门 apply 会以
+`PLUGIN_CAPABILITY_DOOR_CLOSED` 拒载。试跑下没有录入 token 时，装载期即见
 缺凭证 warn（降级语义自证——收发循环不起）。
 
 ## 装机（两形）
@@ -41,7 +45,8 @@ berry marketplace install telegram-channel@berry-agent-examples
 `~/.berry-agent/enabled.yaml` 的本件行 `opens` 里开（默认全关；开门路两门
 分立：`channels.ui-backend` / `triggers.start-run` 进程级另可走顶层 `doors`
 段 / TUI `/doors open` 两源任一含即门开，而 `grants.node-builtins` 系插件
-道独面——**只行 `opens` 一源**；试件形 `--plugin-file` 动作即授予除外）：
+道独面——**只行 `opens` 一源**；试件形 `--plugin-file` 仅自动授予本维
+（`grants.node-builtins`），上面两门仍须行 `opens` 或顶层 `doors` 段）：
 
 ```yaml
 plugins:

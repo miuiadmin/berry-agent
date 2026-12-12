@@ -26,7 +26,7 @@ the same mechanism; there is no first-class private lane.
   <a href="README.ru.md">Русский</a>
 </p>
 
-**16** built-in capabilities ship with the package · **0** telemetry — no usage
+**17** built-in capabilities ship with the package · **0** telemetry — no usage
 stats, no crash reports
 
 > Status: `0.1.1-alpha.21` — early alpha, moving fast; the plugin API may
@@ -64,7 +64,7 @@ evolution's reach, for good.
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Unattended by design**        | Goal-driven runs that keep going — soak-tested for hours and verified to recover after a hard `kill -9`. Less human intervention, full autonomy as the goal.                            |
 | **Knows you better every session** | A bounded self-evolution loop — sessions settle into memory, preferences and skills; behavior improves with use. Auditable and erasable: evolution only ever touches data, never the safety surface. |
-| **Everything is a plugin**      | Shell, skills, web fetch, cron, goals, sub-agents, checkpoints, memory, MCP, LSP, browser, web UI… all 16 official capabilities mount through the same mechanism your own extensions use. |
+| **Everything is a plugin**      | Shell, skills, web fetch, cron, goals, sub-agents, checkpoints, memory, MCP, LSP, browser, web UI… all 17 official capabilities mount through the same mechanism your own extensions use. |
 | **Capability doors, not vibes** | Dangerous capabilities sit behind explicit doors — `berry doors list` shows each one's state. Installing a plugin never implies granting it permissions.                                |
 | **Model-agnostic**              | Anthropic, OpenAI, Google and more behind one interface. Switch with one env var, no code changes, no lock-in.                                                                          |
 | **Sessions you can trust**      | Every session lives in SQLite — fork, resume, search, reindex. A runtime assertion guarantees that what the model saw is exactly what got recorded.                                     |
@@ -133,11 +133,12 @@ built-in providers and custom Anthropic/OpenAI-compatible gateways, and takes ef
 immediately); override with `BERRY_AGENT_MODEL`. The full command,
 flag, environment-variable and TUI-keybinding reference lives in the [usage guide](./docs/usage.md) (Chinese).
 
-## The 16 built-in plugins
+## The 17 built-in plugins
 
-All ship with the package; 15 are enabled by default and each can be
-disabled individually — `core:issue` only loads once configured (see the
-usage guide).
+All ship with the package and are enabled by default; each can be
+disabled individually. `core:issue` only loads once configured, and
+`core:request-user-input` registers its tool only after you turn it on
+(see the usage guide).
 
 | Plugin             | Brings you                                           |
 | ------------------ | ---------------------------------------------------- |
@@ -157,6 +158,7 @@ usage guide).
 | `core:obs`         | observability                                        |
 | `core:issue`       | issue-driven work mode                               |
 | `core:credentials` | credential vault — env injection & OAuth device flow |
+| `core:request-user-input` | structured multi-question prompts to you (opt-in) |
 
 Writing your own: a plugin is a manifest plus one entry file — see the
 [plugin development guide](./docs/plugin-development.md) (Chinese) and the
@@ -186,7 +188,7 @@ marketplace catalog can aggregate distribution, and this repository's own
 ## Architecture
 
 Mechanism in the substrate, policy in the plugins: the host owns extension points,
-hooks, events and safety gates; capabilities are expressed as plugins. The 28
+hooks, events and safety gates; capabilities are expressed as plugins. The 29
 modules form a one-way DAG — the direction of every dependency is
 [machine-enforced](./docs/architecture.md) (Chinese).
 
@@ -197,7 +199,7 @@ graph TD
     WEB["Web UI + /v1/* HTTP"]
     HOST["Host — assembly hub<br/>capability doors · audit timeline · budgets"]
     LOOP["Agent loop — model-agnostic StreamFn"]
-    PLUGINS["Plugin layer<br/>20 extension points · 16 built-in plugins"]
+    PLUGINS["Plugin layer<br/>20 extension points · 17 built-in plugins"]
     STORE[("SQLite<br/>sessions · memory · audit")]
     CLI --> HOST
     TUI --> HOST

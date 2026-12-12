@@ -107,12 +107,12 @@ Dependabot 周检自动开更新 PR（`.github/dependabot.yml`——dev 依赖�
 
 ## 模块拓扑（DAG 律）
 
-全仓 28 席模块单向 DAG，边表真源在 `tools/check-topology.mjs`（`MODULE_EDGES`）。执法面：
+全仓 29 席模块单向 DAG，边表真源在 `tools/check-topology.mjs`（`MODULE_EDGES`）。执法面：
 
-- 相对导入只走边表白名单——未声明边红、声明未用死边红（**双向执法**）；
+- 相对导入只走边表白名单——未声明边红（「声明未用」死边暂不执法，随多模块期再启用）；
 - 裸导入白名单**两账分离**（产码账 / 测试账——测试需求不给产码白名单续命）；
 - 公开面收敛：跨模块只走对方 `index.ts` / `types.ts` / `events.ts` 三名；
-- 「N 模块」宣称 ≡ 边表实数（计数锚——数字漂移即红）。
+- 扫描面自检：产码 glob 真源与实际消费集交叉对拍（防消费清单漏件；不校验文档计数）。
 
 两条硬边界常踩：`better-sqlite3` 只准出现在 `persist`；`agent` 不 import `llm`（loop 只认 StreamFn 签名）。新增跨模块消费先查边表、再改边表（新席入册）。
 
@@ -132,8 +132,8 @@ src/
   channels/     呈现通道核（信封路由 + TUI 引擎件族全套）
   conversation/ 对话组合域（driver、三通道路由、todo）
   host/         装配根（CLI、运行时、插件装载、六入口）
-  <16 个 core: 插件域>  exec skills web scheduler goal subagent checkpoint
-                        memory mcp lsp browser webui sdk obs issue credentials
+plugins/                core: 官方插件区（双区制——17 件：exec skills web scheduler goal subagent
+                        checkpoint memory mcp lsp browser webui sdk obs issue credentials request-user-input）
 packages/
   berry-agent-sdk/      类型化 SDK 客户端包（stdio/HTTP 两传输）
 tools/                  门禁检查器族（check-topology / check-api / check-vocab / check-hook-coverage / check-public-docs；emit-api-decls 属构建链）

@@ -1,9 +1,11 @@
 /**
  * host/core-plugins — core: 官方件注册表单源（批 19a 装载态集成）。
  *
- * 16 件权威清单 = 02 篇 §4.1 core: 行（skills/memory/subagent/exec/mcp/
+ * 17 件权威清单 = 02 篇 §4.1 core: 行（skills/memory/subagent/exec/mcp/
  * web/browser/lsp/checkpoint/scheduler/goal/obs/webui/sdk/issue +
- * credentials〔c-3 增席 #16——02 §4.1 #28 席〕）——v1 全量
+ * credentials〔c-3 增席 #16——02 §4.1 #28 席〕+ request-user-input
+ * 〔R141 增席 #17——02 §4.1 #29 席；缺省零工具，settings.requestUserInput
+ * 开启后才注册〕）——v1 全量
  * 带上默认启用，经同一插件装载面（第一方禁私有车道：对象直调 apply 零
  * jiti 零 import 门禁，03 §1.4 官方引用形）。本件逐件入册（批 19a 起，
  * 每纵切笔入册一批——**批 19e 齐 15 件**，此销账注记兑现：exec/web/

@@ -1,6 +1,6 @@
 ---
 name: plugins-quickstart
-description: 插件快速上手——最小骨架（package.json 清单 + 入口文件）、清单键白名单、装机双路（CLI 与 TUI 分立）、装后三色体检；完整面指路插件开发文档。
+description: 插件快速上手——最小骨架（package.json 清单 + 入口文件）、清单键白名单、装机双路（CLI 与 TUI 分立）、装后 API 治理体检；完整面指路插件开发文档。
 ---
 
 # plugins-quickstart（插件快速上手）
@@ -8,7 +8,7 @@ description: 插件快速上手——最小骨架（package.json 清单 + 入口
 一切能力以**插件**装载。本技能给出从零到一个可装机插件的最短路径：
 最小骨架 → 零装机试跑 → 正式装机 → 装后体检。
 
-## 最小骨架（三件套）
+## 最小骨架（两文件）
 
 一个代码插件 = 包目录内两文件：
 
@@ -49,8 +49,9 @@ export default async (ctx) => {
 `skills/` 目录整包为技能载荷，包主入口不执行。
 
 **清单键白名单**：`berryAgent` 下是闭集——`id` / `label` / `entry` /
-`grants` / `config` / `configSchema` / `api` / `skills` / `agents`，
-未知键拒载（fail-closed）。`keywords` 带 `berry-agent-plugin` 便于生态检索。
+`grants` / `config` / `configSchema` / `api` / `skills` / `agents` /
+`server` / `flags`，未知键拒载（fail-closed）。`keywords` 带
+`berry-agent-plugin` 便于生态检索。
 
 ## 装机双路（CLI 与 TUI 各司其职）
 
@@ -73,13 +74,17 @@ berry plugins uninstall my-plugin --confirm     # 卸载双相确认
 config——install 与 uninstall 不在面板内。生命周期动词统一
 install / uninstall / mount / unmount / toggle / update。
 
-## 装后验证（三色体检）
+## 装后验证（API 治理体检）
 
 ```bash
 berry plugins check
 ```
 
-逐插件输出绿（装载健康）/ 黄（可运行但有警告）/ 红（拒载——附原因）。
+逐插件分四段呈现：绿 = admit（API 治理通过——生效 target 取 min(宿主,
+target)）/ 红 = 拒载（含悬空装机记录与坏清单，附 expected/actual 与升级
+指引）/ legacy = `api` 块未声明（兼容窗内单列、不计红，建议补
+`api.minApiVersion`）/ 黄 = 已使用废弃面（`plugin/deprecation-used` 遥测，
+空集无黄行）。退出码以红为轴：任一红 = 1，全绿 = 0——黄与 legacy 不改码。
 装完必跑一次；红件按原因修清单或入口，不改宿主。
 
 ## 深入

@@ -15,9 +15,13 @@ berry --plugin-file ./examples/notify-plugin
 ```
 
 `--plugin-file` 为纯内存注入（装载计划 `_quick_test` 行，退出即消失）；
-**试件形动作即授予**——试跑下 `node:tls` / `node:net` 生效集 = 清单声明
-全集，零开门即可装载（正式装机才须开门，见下）。试跑下没有真实 SMTP /
-Telegram 配置时，装载期即见逐后端缺配置 warn（降级语义自证）。
+**试件形仅自动授予 `grants.node-builtins`**——试跑下 `node:tls` / `node:net`
+免开（正式装机才须在 `opens` 里声明）。但本件订阅跨会话生命周期
+（`sessions.observe-cross`）不在自动授予面：试跑前须在 `enabled.yaml`
+顶层 `doors` 段开门（如 `doors: [sessions.observe-cross]`，或 TUI
+`/doors open sessions.observe-cross` 后重启试跑）——未开门 apply 会以
+`PLUGIN_CAPABILITY_DOOR_CLOSED` 拒载。试跑下没有真实 SMTP / Telegram
+配置时，装载期即见逐后端缺配置 warn（降级语义自证）。
 
 ## 装机（两形）
 

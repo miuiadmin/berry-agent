@@ -21,7 +21,7 @@
  *
  * W5 批（2026-09-15 拓扑门禁强化）两腿：
  *   5. SDK 包产码（packages/berry-agent-sdk/src）入扫描面——SDK 包不是
- *      28 席 DAG 成员、不执法边表维度；执法面 = 裸包分账 + 相对导入落点
+ *      29 席 DAG 成员、不执法边表维度；执法面 = 裸包分账 + 相对导入落点
  *      收敛（指入主仓 src 的须命中公开面三名或深挖面册〔共享 DEEP_FACES
  *      ∪ SDK 专属册 SDK_DEEP_FACES〕；包内相对导入豁免）；
  *   6. 扫描面自检锚——独立 glob 真源（src 全树 + packages 下各包 src 全树）
@@ -32,14 +32,15 @@ import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** 模块边表（28 席；02 篇 §4.1 依赖列全量转录——L3/L4 对 contracts 共边不省略。
- * 三次加席 26→27→28 注释计数随批更新。
+/** 模块边表（29 席；02 篇 §4.1 依赖列全量转录——L3/L4 对 contracts 共边不省略。
+ * 四次加席 26→27→28→29（2026-12-11 R141 core:request-user-input）注释计数随批更新。
  * 双区制布局（2026-10-17 ④试点件迁移落码批——02 §4.1 席位表双区制）：宿主区
- * 12 席居 src/<id>/；core: 16 席中 obs/goal（④试点批）+ exec/checkpoint/
+ * 12 席居 src/<id>/；core: 迁移时 16 席（obs/goal（④试点批）+ exec/checkpoint/
  * skills（④批量迁移 A 腿）+ memory/subagent/issue（④批量迁移 B 腿）+ web/
  * browser/lsp/mcp（④批量迁移 C 腿）+ scheduler/webui/sdk/credentials
- * （④批量迁移 D 腿）全数 16 席迁件区 plugins/<id>/（「暂留宿主区」过渡段
- * 收档；席位名与边关系两区同表单源，物理位置由 PLUGIN_ZONE 声明）。 */
+ * （④批量迁移 D 腿））全数迁件区 plugins/<id>/，第 17 席 request-user-input
+ * 于 2026-12-11 R141 直接落件区（「暂留宿主区」过渡段收档；席位名与边关系
+ * 两区同表单源，物理位置由 PLUGIN_ZONE 声明）。 */
 const MODULE_EDGES = {
   // ===== 宿主区（src/<id>/——12 席）=====
   contracts: [],
@@ -422,7 +423,8 @@ const SRC = join(ROOT, 'src');
 /** 件区根（plugins/<id>/——2026-10-17 ④双区制批链起：core:obs/core:goal
  * （试点批）与 exec/checkpoint/skills（④批量迁移 A 腿）及 memory/subagent/
  * issue（④批量迁移 B 腿）与 web/browser/lsp/mcp（④批量迁移 C 腿）及
- * scheduler/webui/sdk/credentials（④批量迁移 D 腿——core: 16 席全数迁入）
+ * scheduler/webui/sdk/credentials（④批量迁移 D 腿——迁移时 core: 16 席全数迁入；
+ * 第 17 席 request-user-input 于 2026-12-11 R141 直接落件区）
  * 迁入；夹具根可能无 plugins/ 树，消费位 existsSync 先判） */
 const PLUGINS = join(ROOT, 'plugins');
 /** SDK 包产码根（W5 任务①入扫描面——packages/berry-agent-sdk/src；夹具根
@@ -478,8 +480,8 @@ function seatOf(file) {
 }
 
 /** 件区席位清单（物理位置单源——席位名与边关系仍在 MODULE_EDGES 单表；
- * core: 16 席全数入册＝试点批 2 席 + ④批量迁移 A-D 腿 14 席——D 腿
- * 〔scheduler/webui/sdk/credentials〕收尾、「暂留宿主区」清零）。
+ * core: 17 席全数入册＝迁移批 16 席（试点批 2 席 + ④批量迁移 A-D 腿 14 席）
+ * + R141 第 17 席 request-user-input——D 腿收尾、「暂留宿主区」清零）。
  * plugins/ 下目录不入本清单即
  * fail-loud（未入册件区目录——立题档硬约束 3 执法面）。 */
 const PLUGIN_ZONE = new Set([
@@ -618,7 +620,7 @@ function importSpecifiers(text) {
 }
 
 // ---- SDK 包产码扫描（W5 任务①）----
-// SDK 包不是 28 席 DAG 成员——不执法边表维度；执法面 = 裸包分账 +
+// SDK 包不是 29 席 DAG 成员——不执法边表维度；执法面 = 裸包分账 +
 // 相对导入落点收敛。packages/ 树缺席（夹具根形态）时整段跳过。
 if (existsSync(SDK_PACKAGE_SRC)) {
   for (const file of collectSourceFiles(SDK_PACKAGE_SRC)) {

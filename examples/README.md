@@ -22,10 +22,12 @@ berry --plugin-file ./examples/minimal-code-plugin
 # 纯技能包——装载 markdown-table 技能
 berry --plugin-file ./examples/pure-skill-pack
 
-# 范式件——run 收口通知（试件形动作即授予：零开门可装载；无真实配置时见降级 warn）
+# 范式件——run 收口通知（试件形仅自动授予 node: 内建；sessions.observe-cross 仍须开门——
+# enabled.yaml 顶层 doors 段如 `doors: [sessions.observe-cross]`；未开门会以 PLUGIN_CAPABILITY_DOOR_CLOSED 拒载）
 berry --plugin-file ./examples/notify-plugin
 
-# 双向渠道范式件——TG /start 起会 + 终态推回（试件形动作即授予；无 token 时见缺凭证降级 warn）
+# 双向渠道范式件——TG /start 起会 + 终态推回（试件形仅自动授予 node: 内建；
+# channels.ui-backend 与 triggers.start-run 仍须开门；无 token 时见缺凭证降级 warn）
 berry --plugin-file ./examples/telegram-channel
 ```
 

@@ -10,7 +10,7 @@
 
 ## 分层：宿主固定件 + core: 官方插件
 
-全仓 28 席模块单向 DAG（`npm run lint:topology` 执法——相对导入只走边表白名单，边表双向校验）。
+全仓 29 席模块单向 DAG（`npm run lint:topology` 执法——相对导入只走边表白名单，未声明边即红；「声明未用」死边暂不执法）。
 
 工程验收面：全量测试 14,700+ 用例随四门禁常绿（测试数随版本增长，现数以 CI 为真源）；发布走六道机器验收契约——门禁净树前置、registry 探测、包内容白名单、深对照幂等 + README 六语版本一致性、dist-tag 传播复核、tag 收口（`tools/release.mjs` 单源）。
 
@@ -29,9 +29,9 @@
 | `compaction`   | 上下文压缩（摘要折叠 + 压缩归档可逆回归——`ccr_retrieve` 原文检索服务面）             |
 | `channels`     | 呈现通道核（信封路由、backend 注册、TUI 引擎全套件族）                               |
 | `conversation` | 对话组合域（ConversationDriver、三通道路由、todo 机器）                              |
-| `host`         | 装配根（CLI 解析/分派、运行时组装、插件装载、五个入口）                              |
+| `host`         | 装配根（CLI 解析/分派、运行时组装、插件装载、六入口）                                |
 
-### core: 官方插件 16（随包出厂；15 件默认启用可禁用，`core:issue` 需 `enabled.yaml` 配 `config` 才装载；id 以 `core:` 前缀，同装载纪律装配——第一方无私有车道（指同轨面：启用清单合成 / apply 契约 / 依赖轮次；不指装载机制单轨——官方件引用形直调、社区件磁盘装载））
+### core: 官方插件 17（随包出厂、默认启用可禁用；`core:issue` 需 `enabled.yaml` 配 `config` 才装载，`core:request-user-input` 需设置开启 `requestUserInput` 后才注册工具；id 以 `core:` 前缀，同装载纪律装配——第一方无私有车道（指同轨面：启用清单合成 / apply 契约 / 依赖轮次；不指装载机制单轨——官方件引用形直调、社区件磁盘装载））
 
 | 插件               | 能力                                                                                                                                                                                                                          |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,6 +51,7 @@
 | `core:obs`         | 观测（rollup 表族、`obs_query`、告警通知；自管库）                                                                                                                                                                            |
 | `core:issue`       | issue 模式（GitHub 轮询 + webhook、worktree 隔离 + 前次分支指路、交付验证门〔verifyCommand 真跑、未过拒交付〕、escalation 登记转人审、编排定序〔验证门→escalation→模式〕、核对纪律句、needs-human 判词、draft/auto 交付映射） |
 | `core:credentials` | 凭证代管（加密存储、`ctx.get("secrets")` 受理制开启、`@credentials:` env 注入、oauth 流与刷新链、`/credentials` 界面）                                                                                                        |
+| `core:request-user-input` | 结构化多问题提问工具（模型向你提问；默认关闭——`settings.requestUserInput` 开启后注册）                                                                                                                               |
 
 ## 运行时骨架
 

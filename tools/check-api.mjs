@@ -405,7 +405,7 @@ const DEPRECATIONS =
   // `berryAgent` 字段单一形状、禁双载体——旧腿 2026-09-14 遗漏扫描四役批整段
   // 删除。真身（ag 批同日激活）= 扫 core: 官方引用注册表：core: 件无磁盘
   // package.json，CorePluginReference.api 即官方清单载体（03 §8.4 定形注②）。
-  // 判据三重：①api 块在场（官方 16 件恒必填——legacy 容忍态只属第三方磁盘行）；
+  // 判据三重：①api 块在场（官方 17 件恒必填——legacy 容忍态只属第三方磁盘行）；
   // ②min/target 格式合法 + min ≤ target 不变式；③装载门裁决 admit（同仓同
   // 版本恒过形态）。坐标 = 面快照 apiVersion（与查 2/查 9 同一坐标系）。
   // 拒载形 try/catch 包裹以文案红——裸调让拒载炸掉整个闸进程，会吞掉其余各

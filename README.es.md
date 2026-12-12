@@ -27,7 +27,7 @@ existe ninguna vía privada de primer partido.
   <a href="README.ru.md">Русский</a>
 </p>
 
-**16** funciones integradas incluidas en el paquete · **0** telemetría — sin
+**17** funciones integradas incluidas en el paquete · **0** telemetría — sin
 estadísticas ni informes de fallos
 
 > Estado: `0.1.1-alpha.21` — alpha temprana, evolución rápida; la API de
@@ -68,7 +68,7 @@ del alcance de la evolución, para siempre.
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Autónomo por diseño**                  | Ejecuciones guiadas por objetivos que no se detienen — probadas en soak durante horas y con recuperación verificada tras un `kill -9`. Menos intervención humana, autonomía total como meta.                     |
 | **Te conoce mejor en cada sesión**       | Un bucle de autoevolución acotado — las sesiones se sedimentan en memoria, preferencias y habilidades; el comportamiento mejora con el uso. Auditable y borrable: la evolución solo toca datos, jamás la superficie de seguridad. |
-| **Todo es un plugin**                    | Shell, habilidades, fetch web, cron, objetivos, subagentes, checkpoints, memoria, MCP, LSP, navegador, interfaz web… las 16 capacidades oficiales se montan por el mismo mecanismo que tus propias extensiones. |
+| **Todo es un plugin**                    | Shell, habilidades, fetch web, cron, objetivos, subagentes, checkpoints, memoria, MCP, LSP, navegador, interfaz web… las 17 capacidades oficiales se montan por el mismo mecanismo que tus propias extensiones. |
 | **Puertas de capacidad, no intuiciones** | Las capacidades peligrosas viven detrás de puertas explícitas — `berry doors list` muestra el estado de cada una. Instalar un plugin nunca implica concederle permisos.                                          |
 | **Agnóstico del modelo**                 | Anthropic, OpenAI, Google y más detrás de una sola interfaz. Cambia de modelo con una variable de entorno, sin tocar código, sin encerrarse.                                                                     |
 | **Sesiones de fiar**                     | Cada sesión vive en SQLite — fork, resume, search, reindex. Una aserción en tiempo de ejecución garantiza que lo que el modelo vio es exactamente lo que quedó registrado.                                       |
@@ -134,11 +134,12 @@ personalizados compatibles con Anthropic/OpenAI y surte efecto al instante);
 sobrescríbelo con `BERRY_AGENT_MODEL`. La referencia completa de comandos, banderas, variables de
 entorno y atajos de TUI está en la [guía de uso](./docs/usage.md) (en chino).
 
-## Los 16 plugins integrados
+## Los 17 plugins integrados
 
-Todos se envían con el paquete; 15 están activados por defecto y cada uno
-puede desactivarse individualmente — `core:issue` solo se carga una vez
-configurado (consulta la guía de uso).
+Todos se envían con el paquete y están activados por defecto; cada uno
+puede desactivarse individualmente. `core:issue` solo se carga una vez
+configurado, y `core:request-user-input` registra su herramienta solo tras
+activarlo (consulta la guía de uso).
 
 | Plugin             | Aporta                                                      |
 | ------------------ | ----------------------------------------------------------- |
@@ -158,6 +159,7 @@ configurado (consulta la guía de uso).
 | `core:obs`         | observabilidad                                              |
 | `core:issue`       | modo de trabajo guiado por issues                           |
 | `core:credentials` | bóveda de credenciales — inyección env y flujo OAuth device |
+| `core:request-user-input` | preguntas estructuradas al usuario (opcional) |
 
 Escribe el tuyo: un plugin es un manifiesto más un archivo de entrada — consulta la
 [guía de desarrollo de plugins](./docs/plugin-development.md) (en chino) y los
@@ -189,7 +191,7 @@ el `examples/` de este repositorio incluye uno que puedes probar con
 
 El mecanismo en el sustrato, la política en los plugins: el host es dueño de los
 puntos de extensión, hooks, eventos y barreras de seguridad; las capacidades se
-expresan como plugins. Los 28 módulos forman un DAG unidireccional — la dirección
+expresan como plugins. Los 29 módulos forman un DAG unidireccional — la dirección
 de cada dependencia está [impuesta por máquina](./docs/architecture.md) (en chino).
 
 ```mermaid
@@ -199,7 +201,7 @@ graph TD
     WEB["Interfaz web + HTTP /v1/*"]
     HOST["Host — centro de ensamblaje<br/>puertas de capacidad · cronología de auditoría · presupuestos"]
     LOOP["Bucle del agente — StreamFn agnóstico del modelo"]
-    PLUGINS["Capa de plugins<br/>20 puntos de extensión · 16 plugins integrados"]
+    PLUGINS["Capa de plugins<br/>20 puntos de extensión · 17 plugins integrados"]
     STORE[("SQLite<br/>sesiones · memoria · auditoría")]
     CLI --> HOST
     TUI --> HOST

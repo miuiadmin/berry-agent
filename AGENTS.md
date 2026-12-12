@@ -24,7 +24,7 @@ npm run build           # 发布物复合链——webui (vite) + tsc 直出 dist
 ## 工程纪律（硬规则——PR 评审逐条执行）
 
 - **契约先行**：新模块先定义契约（types / 错误码 / 事件词汇 + 测试），再写实现；
-- **模块边界**：28 席单向 DAG，跨模块只走对方公开面（`index.ts` / `types.ts` / `events.ts` 三名）；`lint:topology` 执法；better-sqlite3 只准出现在 persist；agent 不 import llm；
+- **模块边界**：29 席单向 DAG，跨模块只走对方公开面（`index.ts` / `types.ts` / `events.ts` 三名）；`lint:topology` 执法；better-sqlite3 只准出现在 persist；agent 不 import llm；
 - **注释中文、标识符英文**：新写代码充分中文注释（JSDoc + 关键分支行内——写「为什么」）；
 - **命名去品牌化**：代码标识符禁品牌词（允许位：package.json name/keywords、bin 命令、UI 文案/文档标题、对外声明值位如 `BERRY_AGENT_*`）；
 - **词汇**：扩展单位一律叫「插件」（plugin）——「应用/app」是禁用词；生命周期动词 install/uninstall/mount/unmount/toggle/update（enable/disable 弃用）；
